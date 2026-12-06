@@ -317,6 +317,9 @@ void gdft_pin_threads(int nthreads);
 int gdft_cosx_ex(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
     const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
     const double *D_f, int nthreads, double *ex);
+int gdft_cosx_ex_omega(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
+    const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
+    const double *D_f, double omega, int nthreads, double *ex);
 int gdft_cosx_tk_batch(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci,
     const gdft_xcgrid *restrict grid, const int *restrict atm, int natm, const int *restrict bas, int nbas,
     const double *env, int env_len, const double *P_batch, int64_t cnt, int sym, int nthreads, double *K_batch);

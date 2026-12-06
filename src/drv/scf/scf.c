@@ -522,8 +522,12 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     nfit_aux += gdft_nfn(job->aux[k].shs[s].l, 0);
     const double df_bytes = (double)n * (double)n * (double)nfit_aux * (double)sizeof(double);
     const int too_big = df_bytes > _DFK_BYTES_MAX;
+    const char *env_cosx = getenv("GDFT_COSX");
+    const int force_cosx = (env_cosx && env_cosx[0] == '1');
+    const int disable_cosx = (env_cosx && env_cosx[0] == '0');
+    const int has_hyb = (fs.hyb_x != 0.0 || fs.hyb_lr != 0.0);
     int cosx_faster = 0;
-    if (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 && !too_big) {
+    if (allow_cosx && !disable_cosx && !job->ref && has_hyb && !too_big) {
         const double ptol = gdft_cosx_pair_tol(job);
         int64_t np_low = 0, np_high = 0;
         for (int a = 0; a < m.nbas; a++) {
@@ -548,7 +552,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             + ngrid_est * (_COSX_LOWL_EQ_FLOP * (double)np_low + _COSX_HIGHL_EQ_FLOP * (double)np_high);
         cosx_faster = (dfk_flops >= cosx_eq_flops);
     }
-    const int use_cosx = (allow_cosx && !job->ref && fs.hyb_x != 0.0 && fs.hyb_lr == 0.0 && (cosx_faster || too_big));
+    const int use_cosx = (allow_cosx && !disable_cosx && !job->ref && has_hyb && (force_cosx || cosx_faster || too_big));
     const int want_marij = (!job->ref && !too_big && m.natm >= 48 && gdft_fmm_marij_should_use(m.natm, m.xyz_f));
     gdft_dfit dctx = { 0 }, dctx_lr = { 0 };
     double *dfb = !job->ref ? ((use_cosx && !want_marij) ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
@@ -594,7 +598,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 m.ao_offs, schwarz, S_d, nthreads, gdft_cosx_pair_tol(job)))
             status = -1;
     }
-    double *dfb_lr = (!job->ref && fs.hyb_lr != 0.0 && fs.omega > 0.0)
+    double *dfb_lr = (!job->ref && !use_cosx && fs.hyb_lr != 0.0 && fs.omega > 0.0)
         ? gdft_dfit_init_omega(&dctx_lr, job, &m, schwarz, fs.omega)
         : NULL;
     const gdft_tbls tbls = { m.natm, m.nbas, n, m.atm, m.bas, m.env, m.ao_offs, m.sh_atm };
@@ -618,7 +622,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const int scf_lim = (solv && job->solv_maxextit > 0 && job->solv_maxextit < max_it) ? job->solv_maxextit
                                                                                         : max_it;
     const int64_t nfit = dctx.nfit, nfit_lr = dctx_lr.nfit;
-    double *jk_lr = dfb_lr ? calloc((size_t)(ns * nn), sizeof(double)) : NULL;
+    double *jk_lr = (dfb_lr || (use_cosx && fs.hyb_lr != 0.0 && fs.omega > 0.0)) ? calloc((size_t)(ns * nn), sizeof(double)) : NULL;
     /* occupied factors L_s of the densities, one set after the other */
     double *df_occ = NULL;
     int64_t df_no[2] = { nel[0], nel[1] }, df_at[2] = { 0, n * n };
@@ -677,6 +681,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *inc_dJ = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
     double *inc_Ds = (dfb && use_cosx) ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL;
     double *inc_Kc = (dfb && use_cosx) ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL;
+    double *inc_Kc_lr = (dfb && use_cosx && jk_lr) ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL;
     int inc_valid = 0, inc_steps = 0;
     int gpu_j_active = (use_gpu_scf && !carried), was_gpu_j = 0;
     double inc_base_norm = 0.0;
@@ -738,9 +743,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 }
             }
             for (int s = 0; nk_need && s < ns; s++) {
-                if (use_cosx && fs.hyb_x != 0.0) {
-                    if (do_inc && inc_Ds && inc_Kc) {
-                        double ds_max = 0.0;
+                if (use_cosx) {
+                    const int inc_ok = (do_inc && inc_Ds && inc_Kc && (!jk_lr || inc_Kc_lr));
+                    double ds_max = 0.0;
+                    if (inc_ok) {
                         for (int64_t i = 0; i < nn; i++) {
                             const double dv = D_d[s * nn + i] - inc_Ds[s * nn + i];
                             Ds_f[i] = dv;
@@ -748,27 +754,50 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                             if (av > ds_max)
                                 ds_max = av;
                         }
-                        if (ds_max > 1e-14) {
-                            status |= gdft_cosx_ex(&cosx, &bl, ci, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas,
-                                m.env, m.env_len, Ds_f, nthreads, jk_d + (1 + s) * nn);
-#pragma omp simd
-                            for (int64_t i = 0; i < nn; i++)
-                                jk_d[(1 + s) * nn + i] += inc_Kc[s * nn + i];
-                        } else {
-                            memcpy(jk_d + (1 + s) * nn, inc_Kc + s * nn, (size_t)nn * sizeof(double));
-                        }
-                        memcpy(inc_Ds + s * nn, D_d + s * nn, (size_t)nn * sizeof(double));
-                        memcpy(inc_Kc + s * nn, jk_d + (1 + s) * nn, (size_t)nn * sizeof(double));
                     } else {
                         for (int64_t i = 0; i < nn; i++)
                             Ds_f[i] = D_d[s * nn + i];
-                        status |= gdft_cosx_ex(&cosx, &bl, ci, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas,
-                            m.env, m.env_len, Ds_f, nthreads, jk_d + (1 + s) * nn);
-                        if (inc_Ds && inc_Kc) {
-                            memcpy(inc_Ds + s * nn, D_d + s * nn, (size_t)nn * sizeof(double));
-                            memcpy(inc_Kc + s * nn, jk_d + (1 + s) * nn, (size_t)nn * sizeof(double));
-                        }
                     }
+                    if (fs.hyb_x != 0.0) {
+                        if (inc_ok) {
+                            if (ds_max > 1e-14) {
+                                status |= gdft_cosx_ex(&cosx, &bl, ci, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas,
+                                    m.env, m.env_len, Ds_f, nthreads, jk_d + (1 + s) * nn);
+#pragma omp simd
+                                for (int64_t i = 0; i < nn; i++)
+                                    jk_d[(1 + s) * nn + i] += inc_Kc[s * nn + i];
+                            } else {
+                                memcpy(jk_d + (1 + s) * nn, inc_Kc + s * nn, (size_t)nn * sizeof(double));
+                            }
+                        } else {
+                            status |= gdft_cosx_ex(&cosx, &bl, ci, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas,
+                                m.env, m.env_len, Ds_f, nthreads, jk_d + (1 + s) * nn);
+                        }
+                        if (inc_Kc)
+                            memcpy(inc_Kc + s * nn, jk_d + (1 + s) * nn, (size_t)nn * sizeof(double));
+                    } else {
+                        memset(jk_d + (1 + s) * nn, 0, (size_t)nn * sizeof(double));
+                    }
+                    if (jk_lr && fs.hyb_lr != 0.0 && fs.omega > 0.0) {
+                        if (inc_ok) {
+                            if (ds_max > 1e-14) {
+                                status |= gdft_cosx_ex_omega(&cosx, &bl, ci, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas,
+                                    m.env, m.env_len, Ds_f, fs.omega, nthreads, jk_lr + s * nn);
+#pragma omp simd
+                                for (int64_t i = 0; i < nn; i++)
+                                    jk_lr[s * nn + i] += inc_Kc_lr[s * nn + i];
+                            } else {
+                                memcpy(jk_lr + s * nn, inc_Kc_lr + s * nn, (size_t)nn * sizeof(double));
+                            }
+                        } else {
+                            status |= gdft_cosx_ex_omega(&cosx, &bl, ci, &cosx_grid.xc_grid, m.atm, m.natm, m.bas, m.nbas,
+                                m.env, m.env_len, Ds_f, fs.omega, nthreads, jk_lr + s * nn);
+                        }
+                        if (inc_Kc_lr)
+                            memcpy(inc_Kc_lr + s * nn, jk_lr + s * nn, (size_t)nn * sizeof(double));
+                    }
+                    if (inc_Ds)
+                        memcpy(inc_Ds + s * nn, D_d + s * nn, (size_t)nn * sizeof(double));
                     continue;
                 }
                 if (it > 0 && !used_damp && !used_fermi) {
@@ -1478,23 +1507,38 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     }
                     gdft_arena_free(qmark);
                 } else {
-                                        if (n > 1500 && gap_cur > 0.05 && !rohf && !used_fermi && it > 2) {
+                    enum { SCF_BCSR_BSZ = 32, SCF_BCSR_MIN_BLKS = 8 };
+                    const char *env_bcsr = getenv("GDFT_PEXSI");
+                    const int disable_bcsr = (env_bcsr && env_bcsr[0] == '0');
+                    if (!disable_bcsr && n >= SCF_BCSR_BSZ * SCF_BCSR_MIN_BLKS && gap_cur > 0.05 && !rohf && !used_fermi && it > 2 && max_err > 1e-4) {
                         const gdft_mark bmk = gdft_arena_mark();
-                        gdft_bcsr Fb, Sb, Zb, Pb, Eb;
-                        if (!gdft_bcsr_from_dense(n, 32, F_d + s * nn, 1e-8, &Fb)
-                            && !gdft_bcsr_from_dense(n, 32, S_d, 1e-8, &Sb)
+                        const int64_t bsz = SCF_BCSR_BSZ;
+                        gdft_bcsr Fb, Sb, Zb, Pb;
+                        int sp2_ok = 0;
+                        const double dense_eigh_flops = (10.0 / 3.0) * (double)n * (double)n * (double)n;
+                        if (!gdft_bcsr_from_dense(n, bsz, F_d + s * nn, 1e-8, &Fb)
+                            && Fb.nblk > 0
+                            && (80.0 * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk)) * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk)) * (double)n * (double)n * (double)n) < dense_eigh_flops
+                            && !gdft_bcsr_from_dense(n, bsz, S_d, 1e-8, &Sb)
                             && !gdft_bcsr_sinvhalf(&bl, &Sb, 1e-8, 1e-10, 30, &Zb, NULL, nthreads)) {
-                            gdft_bcsr FZ, ZFZ;
-                            gdft_bcsr_gemm(&bl, &Fb, &Zb, 1.0, 1e-8, &FZ, nthreads);
-                            gdft_bcsr_gemm(&bl, &Zb, &FZ, 1.0, 1e-8, &ZFZ, nthreads);
-                            if (gap_cur < 0.15)
-                                gdft_bcsr_trs4(&bl, nel[s], &ZFZ, 1e-8, 1e-10, 50, &Pb, NULL, nthreads);
-                            else
-                                gdft_bcsr_sp2(&bl, nel[s], &ZFZ, 1e-8, 1e-10, 60, &Pb, NULL, nthreads);
-                            (void)scf_diis_err_bcsr(&bl, n, F_d + s * nn, D_d + s * nn, S_d, 1e-8, T1_d, nthreads);
-                            (void)Eb;
+                            gdft_bcsr FZ, ZFZ, ZP, Pao;
+                            if (!gdft_bcsr_gemm(&bl, &Fb, &Zb, 1.0, 1e-8, &FZ, nthreads)
+                                && !gdft_bcsr_gemm(&bl, &Zb, &FZ, 1.0, 1e-8, &ZFZ, nthreads)
+                                && (gap_cur < 0.15
+                                    ? !gdft_bcsr_trs4(&bl, nel[s], &ZFZ, 1e-8, 1e-10, 50, &Pb, NULL, nthreads)
+                                    : !gdft_bcsr_sp2(&bl, nel[s], &ZFZ, 1e-8, 1e-10, 60, &Pb, NULL, nthreads))
+                                && !gdft_bcsr_gemm(&bl, &Zb, &Pb, 1.0, 1e-8, &ZP, nthreads)
+                                && !gdft_bcsr_gemm(&bl, &ZP, &Zb, 1.0, 1e-8, &Pao, nthreads)) {
+                                gdft_bcsr_to_dense(&Pao, D_d + s * nn);
+                                if (ns == 1)
+                                    for (int64_t k = 0; k < nn; k++)
+                                        D_d[k] *= 2.0;
+                                sp2_ok = 1;
+                            }
                         }
                         gdft_arena_free(bmk);
+                        if (sp2_ok)
+                            continue;
                     }
                     if (soao.nirr > 1 && (ns == 1 || soao_mat_is_sym(&soao, F_d + s * nn)))
                         gdft_scf_diag_soao_d(&bl, n, nmo, F_d + s * nn, X_d, soao.nirr, soao.mo_off, soao.mo_n, C_d + s * nn, eps_d + s * n);
@@ -1506,6 +1550,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     gap_cur = g_s;
                 const char *env_px = getenv("GDFT_PEXSI");
                 const int force_px = (env_px && env_px[0] == '1');
+                const int disable_px = (env_px && env_px[0] == '0');
                 const int degen_smear = !rohf && fs.is_dft && ns == 1 && !use_qc && (gap_cur < 1e-3 || (used_fermi && gap_cur < 0.005)) && shift == 0.0;
                 const int want_smear = degen_smear || (!rohf && !use_qc && !smear_done && shift == 0.0 && ((used_fermi && max_err > 0.01 && gap_cur < 0.015 && it < (2 * max_it) / 3) || (!used_fermi && stalled && max_err > 0.02 && gap_cur < 0.012 && it < max_it / 2)));
                 if (used_fermi && !want_smear && job->scf_fermi <= 0.0) {
@@ -1517,12 +1562,16 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                                                                                       : 0.0;
                 if (sig > 0.0 && nel[s] > 0) {
                     int pexsi_ok = 0;
-                    if (n >= 64 && gap_cur < 0.02 && force_px) {
+                    enum { PEXSI_BSZ = 32, PEXSI_MIN_BLKS = 8, PEXSI_POLES = 16 };
+                    if (!disable_px && gap_cur < 0.02 && ((n >= 64 && force_px) || n >= PEXSI_BSZ * PEXSI_MIN_BLKS)) {
                         const gdft_mark pxm = gdft_arena_mark();
-                        const int64_t blk_sz = (n >= 64) ? 16 : 8;
+                        const int64_t blk_sz = (n >= PEXSI_BSZ * PEXSI_MIN_BLKS) ? PEXSI_BSZ : 16;
                         gdft_bcsr Fb, Sb, Pb;
                         double mu_px = (nel[s] > 0 && nel[s] < nmo) ? 0.5 * (eps_d[s * n + nel[s] - 1] + eps_d[s * n + nel[s]]) : 0.0;
+                        const double dense_eigh_flops = (10.0 / 3.0) * (double)n * (double)n * (double)n;
                         if (gdft_bcsr_from_dense(n, blk_sz, F_d + s * nn, 1e-12, &Fb) == 0
+                            && Fb.nblk > 0
+                            && (force_px || ((double)PEXSI_POLES * (2.0 / 3.0) * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk)) * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk)) * (double)n * (double)n * (double)n) < dense_eigh_flops)
                             && gdft_bcsr_from_dense(n, blk_sz, S_d, 1e-12, &Sb) == 0
                             && gdft_pexsi_solve_bcsr(&bl, &Fb, &Sb, nel[s], 1.0 / sig, 16, 1e-8, &Pb, &mu_px, nthreads) == 0) {
                             gdft_bcsr_to_dense(&Pb, D_d + s * nn);
