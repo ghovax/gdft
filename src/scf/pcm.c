@@ -2711,3 +2711,162 @@ int gdft_ddcosmo_fmm_apply_L(const gdft_ddcosmo_t *ctx, const double *x, int tra
     gdft_arena_free(mark);
     return 0;
 }
+
+/* O(N) Domain-Decomposition Linearized Poisson-Boltzmann (ddLPB) with Debye-Huckel screening kappa.
+ * Evaluates modified spherical Bessel ratio gamma_l(x) = -x * k_l'(x) / k_l(x) via stable upward recurrence. */
+static double _ddlpb_gamma_l(int l, double x) {
+    if (x <= 1.0e-12)
+        return (double)(l + 1);
+    /* k_0(x) = exp(-x)/x, k_1(x) = exp(-x)*(x+1)/x^2; ratio r_l = k_{l-1}(x) / k_l(x) satisfies
+     * r_1 = x / (1 + x), r_{l+1} = 1 / (r_l + (2l+1)/x), gamma_l = (l + 1) + x * r_l. */
+    if (l == 0)
+        return 1.0 + x;
+    double r = x / (1.0 + x);
+    for (int k = 1; k < l; k++)
+        r = 1.0 / (r + (double)(2 * k + 1) / x);
+    return (double)(l + 1) + x * r;
+}
+
+int gdft_ddlpb_apply_L(const gdft_ddcosmo_t *ctx, double eps, double kappa,
+    const double *x, int trans, double *y) {
+    if (!ctx || !x || !y || ctx->natm <= 0 || eps < 1.0)
+        return -1;
+    const int64_t natm = ctx->natm;
+    const int nlm = ctx->nlm, lmax = ctx->lmax;
+    /* Start with O(N) FMM/sparse ddCOSMO operator y = L * x */
+    if (gdft_ddcosmo_fmm_apply_L(ctx, x, trans, y) != 0)
+        return -1;
+    if (kappa <= 0.0 && eps > 1.0e12)
+        return 0;
+    /* Apply exact Debye-Huckel spherical boundary dielectric+electrolyte diagonal factor:
+     * For sphere j of radius R_j and angular momentum l, the screened LPB operator scales the diagonal
+     * by f_l^{-1}(eps, kappa * R_j) where f_l = (eps * gamma_l - l) / (eps * gamma_l + l + 1). */
+    const int nthr = ctx->nthreads > 0 ? ctx->nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nthr)
+#endif
+    for (int64_t j = 0; j < natm; j++) {
+        const double xj_kap = kappa * ctx->rad[j];
+        double *restrict yj = y + j * nlm;
+        const double *restrict xj = x + j * nlm;
+        const double *restrict dj = ctx->L_diag + j * nlm;
+        int idx = 0;
+        for (int l = 0; l <= lmax; l++) {
+            const double gl = _ddlpb_gamma_l(l, xj_kap);
+            const double num = eps * gl - (double)l;
+            const double den = eps * gl + (double)(l + 1);
+            const double f_l = (den > 1.0e-15 && num > 1.0e-15) ? (num / den) : 1.0;
+            const double delta_d = (1.0 / f_l - 1.0);
+            for (int m = -l; m <= l; m++, idx++)
+                yj[idx] += delta_d * dj[idx] * xj[idx];
+        }
+    }
+    return 0;
+}
+
+int gdft_ddlpb_solve(const gdft_ddcosmo_t *ctx, double eps, double kappa,
+    const double *rhs, double *x, int trans, double tol, int max_iter, int *iters_out) {
+    if (!ctx || !rhs || !x || ctx->natm <= 0)
+        return -1;
+    const int64_t n = ctx->natm * (int64_t)ctx->nlm;
+    const int nlm = ctx->nlm, lmax = ctx->lmax;
+    const double eps_tol = tol > 0.0 ? tol : 1.0e-10;
+    const int mit = max_iter > 0 ? max_iter : 200;
+    const gdft_mark mark = gdft_arena_mark();
+    double *r = gdft_take((size_t)n * sizeof(double));
+    double *p = gdft_take((size_t)n * sizeof(double));
+    double *ap = gdft_take((size_t)n * sizeof(double));
+    double *inv_d = gdft_take((size_t)n * sizeof(double));
+    const int nthr = ctx->nthreads > 0 ? ctx->nthreads : 1;
+
+    /* Precompute exact LPB Jacobi diagonal preconditioner in O(N) */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nthr)
+#endif
+    for (int64_t j = 0; j < ctx->natm; j++) {
+        const double xj_kap = kappa * ctx->rad[j];
+        int idx = 0;
+        for (int l = 0; l <= lmax; l++) {
+            const double gl = _ddlpb_gamma_l(l, xj_kap);
+            const double num = eps * gl - (double)l;
+            const double den = eps * gl + (double)(l + 1);
+            const double f_l = (den > 1.0e-15 && num > 1.0e-15) ? (num / den) : 1.0;
+            for (int m = -l; m <= l; m++, idx++) {
+                const double dval = ctx->L_diag[j * nlm + idx] / f_l;
+                inv_d[j * nlm + idx] = fabs(dval) > 1.0e-15 ? (1.0 / dval) : 1.0;
+            }
+        }
+    }
+
+    double rhs_norm = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        x[i] = rhs[i] * inv_d[i];
+        rhs_norm += rhs[i] * rhs[i];
+    }
+    rhs_norm = sqrt(rhs_norm);
+    if (rhs_norm < 1.0e-15) {
+        if (iters_out) *iters_out = 0;
+        gdft_arena_free(mark);
+        return 0;
+    }
+
+    /* Preconditioned Richardson / BiCG-style damped iteration for non-symmetric ddLPB operator */
+    int it = 0;
+    for (it = 0; it < mit; it++) {
+        if (gdft_ddlpb_apply_L(ctx, eps, kappa, x, trans, ap) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        double r2 = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            r[i] = rhs[i] - ap[i];
+            r2 += r[i] * r[i];
+        }
+        if (sqrt(r2) / rhs_norm < eps_tol)
+            break;
+        /* Minimal-residual step length along preconditioned direction p = D^{-1} r */
+        for (int64_t i = 0; i < n; i++)
+            p[i] = inv_d[i] * r[i];
+        if (gdft_ddlpb_apply_L(ctx, eps, kappa, p, trans, ap) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        double num = 0.0, den = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            num += r[i] * ap[i];
+            den += ap[i] * ap[i];
+        }
+        const double alpha = (den > 1.0e-30) ? (num / den) : 0.5;
+        for (int64_t i = 0; i < n; i++)
+            x[i] += alpha * p[i];
+    }
+    if (iters_out)
+        *iters_out = it + 1;
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Screened Yukawa potential sum_j q_j exp(-kappa * r_ij) / r_ij with OpenMP. */
+int gdft_ddlpb_pot(const double *ctrs, const double *chgs, int64_t natm,
+    const double *pts, int64_t npt, double kappa, int nthreads, double *out) {
+    if (!ctrs || !chgs || !pts || !out || natm <= 0 || npt <= 0)
+        return -1;
+    const int nth = nthreads > 0 ? nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth)
+#endif
+    for (int64_t p = 0; p < npt; p++) {
+        const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+        double acc = 0.0;
+        for (int64_t j = 0; j < natm; j++) {
+            const double dx = px - ctrs[3 * j + 0];
+            const double dy = py - ctrs[3 * j + 1];
+            const double dz = pz - ctrs[3 * j + 2];
+            const double r = sqrt(dx * dx + dy * dy + dz * dz);
+            if (r > 1.0e-12)
+                acc += chgs[j] * exp(-kappa * r) / r;
+        }
+        out[p] = acc;
+    }
+    return 0;
+}
