@@ -22,7 +22,7 @@ class Boys:
         mol: Mole,
         mo_coeff: np.ndarray | None = None,
         *,
-        max_cycle: int = 200,
+        max_cycle: int = 1000,
         conv_tol: float = 1e-6,
     ) -> None:
         if not isinstance(mol, Mole):

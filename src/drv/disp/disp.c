@@ -143,14 +143,16 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
                     dE_dr = c6 * (6.0 * s6 * r2 * r2 * r / (d6 * d6) + 8.0 * s8 * qfac * r6 * r / (d8 * d8));
                 }
             } else {
-                const double sr6 = a1 * r0, sr8 = r0;
-                const double t6 = pow(r / sr6, -14.0), t8 = pow(r / sr8, -16.0);
+                const int hi = za > zb ? za : zb, lo = za > zb ? zb : za;
+                const double rvdw = D3_VDWR[(size_t)(lo + hi * (hi - 1) / 2) - 1];
+                const double sr6 = a1 > 0.0 ? a1 : 1.0;
+                const double t6 = pow(r / (sr6 * rvdw), -14.0), t8 = pow(r / rvdw, -16.0);
                 const double f6 = 1.0 / (1.0 + 6.0 * t6), f8 = 1.0 / (1.0 + 6.0 * t8);
                 e_ab = -(s6 * c6 * f6 / r6 + s8 * c8 * f8 / r8);
                 if (grad) {
                     dE_dc6 = -(s6 * f6 / r6 + s8 * qfac * f8 / r8);
-                    const double df6 = 6.0 * 14.0 * t6 * f6 * f6 / r;
-                    const double df8 = 6.0 * 16.0 * t8 * f8 * f8 / r;
+                    const double df6 = 84.0 * t6 * f6 * f6 / r;
+                    const double df8 = 96.0 * t8 * f8 * f8 / r;
                     dE_dr = s6 * c6 * (6.0 * f6 / (r6 * r) - df6 / r6) + s8 * c8 * (8.0 * f8 / (r8 * r) - df8 / r8);
                 }
             }
@@ -168,6 +170,32 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
             grad[3 * a + 1] += ga1;
             grad[3 * a + 2] += ga2;
             dE_dcn[a] = de_cn_a;
+        }
+    }
+    if (grad) {
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (natm >= 16 && nth > 1)
+#endif
+        for (int a = 0; a < natm; a++) {
+            double ga0 = 0.0, ga1 = 0.0, ga2 = 0.0;
+            const double dea = dE_dcn[a];
+            for (int b = 0; b < natm; b++) {
+                if (b == a)
+                    continue;
+                const double dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
+                const double dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
+                const double dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                if (r2 < 1e-12 || r2 > d3_rcut2)
+                    continue;
+                const double c = (dea + dE_dcn[b]) * dcn_dr[a * natm + b] / sqrt(r2);
+                ga0 += c * dx;
+                ga1 += c * dy;
+                ga2 += c * dz;
+            }
+            grad[3 * a + 0] += ga0;
+            grad[3 * a + 1] += ga1;
+            grad[3 * a + 2] += ga2;
         }
     }
     if (energy)

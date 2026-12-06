@@ -27,7 +27,7 @@ def _pmol(atom: str, basis: str, charge: int = 0, spin: int = 0) -> pgto.Mole:
 @pytest.mark.parametrize(
     "xc_g,xc_p", [("b3lyp", "b3lypg"), ("pbe0", "pbe0"), ("blyp", "blyp")]
 )
-def test_ghost_atom_order_and_bsse_dft_vs_pyscf(xc_g: str, xc_p: str) -> None:
+def test_ghost_atom_order_bsse_dft_vs_pyscf(xc_g: str, xc_p: str) -> None:
     """Ghost-first vs ghost-last SAD/SAP initial guess and DFT BSSE must match PySCF."""
     dimer = "N 0 0 -2.0; N 0 0 -0.9; N 0 0 0.9; N 0 0 2.0"
     ghost_last = "N 0 0 -2.0; N 0 0 -0.9; ghost:N 0 0 0.9; ghost:N 0 0 2.0"
@@ -130,7 +130,7 @@ def test_open_shell_uhf_uks_rohf_vs_pyscf(atom: str, charge: int, spin: int) -> 
         ("tpss", "tpss"),
     ],
 )
-def test_rsh_and_metagga_e_grad_hess_vs_pyscf(xc_g: str, xc_p: str) -> None:
+def test_rsh_metagga_e_grad_hess_vs_pyscf(xc_g: str, xc_p: str) -> None:
     """Range-separated hybrids and meta-GGAs match PySCF on energy, analytic gradient, and analytic Hessian."""
     h2o = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
     pm = _pmol(h2o, "def2-svp")
@@ -210,7 +210,7 @@ def test_large_basis_diffuse_benzene_vs_pyscf() -> None:
     assert abs(gdft_dft.RKS(gm, xc="cam-b3lyp").kernel() - mp_cam.kernel()) < 2e-4
 
 
-def test_tddft_singlet_and_triplet_rsh_vs_pyscf() -> None:
+def test_tddft_singlet_triplet_rsh_vs_pyscf() -> None:
     """B3LYP and CAM-B3LYP singlet TD-DFT and triplet TDA excitations match PySCF."""
     h2co = "C 0 0 0; O 0 0 1.205; H 0 0.94 -0.58; H 0 -0.94 -0.58"
     pm = _pmol(h2co, "def2-svp")

@@ -40,7 +40,7 @@ int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const d
         u[i * norb + i] = 1.0;
 
     int converged = (norb <= 1);
-    int it = 0;
+    int it = 0, flat_cnt = 0;
     double prev_l = 0.0;
     for (int64_t i = 0; i < norb; i++)
         for (int ax = 0; ax < 3; ax++) {
@@ -82,7 +82,7 @@ int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const d
                         a_ij += dij * dij - 0.25 * diff * diff;
                         b_ij += dij * diff;
                     }
-                    if (fabs(b_ij) < 1.0e-14 && a_ij <= 0.0) {
+                    if ((fabs(b_ij) < 1.0e-14 && a_ij <= 0.0) || (fabs(b_ij) < 1.0e-13 && fabs(a_ij) < 1.0e-13)) {
                         rr_c[p_id] = 1.0; rr_s[p_id] = 0.0;
                     } else {
                         const double theta = 0.25 * atan2(b_ij, -a_ij);
@@ -200,7 +200,11 @@ int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const d
             }
         const double dl = fabs(cur_l - prev_l);
         prev_l = cur_l;
-        if (max_s < eps || (max_s < 1.0e-4 && dl <= 1.0e-13 * (1.0 + cur_l))) {
+        if (dl <= 1.0e-11 * (1.0 + cur_l))
+            flat_cnt++;
+        else
+            flat_cnt = 0;
+        if (max_s < eps || (max_s < 1.0e-4 && dl <= 1.0e-13 * (1.0 + cur_l)) || flat_cnt >= 3) {
             converged = 1;
             it++;
             break;
@@ -333,7 +337,7 @@ int gdft_boys_localize_sparse(const gdft_blas *blas, int64_t nao, int64_t norb, 
         u[i * norb + i] = 1.0;
 
     int converged = (norb <= 1);
-    int it = 0;
+    int it = 0, flat_cnt = 0;
     double prev_l = 0.0;
     for (int64_t i = 0; i < norb; i++)
         for (int ax = 0; ax < 3; ax++) {
@@ -417,7 +421,11 @@ int gdft_boys_localize_sparse(const gdft_blas *blas, int64_t nao, int64_t norb, 
             }
         const double dl = fabs(cur_l - prev_l);
         prev_l = cur_l;
-        if (max_s < eps || (max_s < 1.0e-4 && dl <= 1.0e-13 * (1.0 + cur_l))) {
+        if (dl <= 1.0e-11 * (1.0 + cur_l))
+            flat_cnt++;
+        else
+            flat_cnt = 0;
+        if (max_s < eps || (max_s < 1.0e-4 && dl <= 1.0e-13 * (1.0 + cur_l)) || flat_cnt >= 3) {
             converged = 1;
             it++;
             break;

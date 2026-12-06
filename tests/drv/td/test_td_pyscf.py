@@ -780,7 +780,7 @@ def test_utddft_open_shell_oh_no_o2_vs_pyscf(geom: str, spin: int) -> None:
     mp.kernel()
     mg = gdft_dft.UKS(gm, xc="pbe0").run()
 
-    # Request nstates=8 in PySCF so Davidson does not miss the 3rd root on H2CO.
+    # Request nstates=8 in PySCF so Davidson does not miss the lowest 3 open-shell roots.
     for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
         eg = (
             np.sort(np.asarray(cls_g(mg, nstates=3).kernel()[0], dtype=float))
