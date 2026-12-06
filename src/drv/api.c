@@ -323,7 +323,7 @@ int gdft_validate_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gd
         return rc;
     if (!cfg)
         return set_diag(diag, GDFT_ERR_NULL, "cc", "CC configuration is NULL");
-    if (cfg->kind < GDFT_CC_CCSD || cfg->kind > GDFT_CC_MP4SDQ)
+    if (cfg->kind < GDFT_CC_CCSD || cfg->kind > GDFT_CC_EOM_EA)
         return set_diag(diag, GDFT_ERR_METHOD_COMPAT, "kind", "unknown coupled-cluster / CI method kind");
     if (scf->method != GDFT_METHOD_RHF && scf->method != GDFT_METHOD_UHF)
         return set_diag(diag, GDFT_ERR_METHOD_COMPAT, "method",

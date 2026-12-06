@@ -2,6 +2,7 @@
 #include "../../include/gdft/gdft_pg.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "priv.h"
+#include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_api.h"
 
 /* Small molecules lose more to team wake-up and barriers than they gain: orbital counts below which the team is
@@ -165,6 +166,29 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
                 res->grad = NULL;
                 status = gdft_eomcc_run(&w, job, &m, job->post_hf == 13, res);
                 res->grad = saved_grad;
+            }
+            e_post = res->energy;
+        } else if (job->post_hf == 14 || job->post_hf == 15) {
+            if (need_force || !res->states || res->state_cap <= 0) {
+                status = -1;
+            } else {
+                const int ns = (job->nstates > 0 && job->nstates <= res->state_cap) ? job->nstates : res->state_cap;
+                double *evals = calloc((size_t)ns, sizeof(double));
+                if (!evals) {
+                    status = -1;
+                } else {
+                    status = gdft_eom_ipeasf_run(&w, job, &m, job->post_hf == 14 ? GDFT_EOM_IP : GDFT_EOM_EA, ns, evals, NULL);
+                    if (!status) {
+                        for (int s = 0; s < ns; s++) {
+                            memset(&res->states[s], 0, sizeof(gdft_state));
+                            res->states[s].ha = evals[s];
+                            res->states[s].mult = 2;
+                            snprintf(res->states[s].sym, sizeof(res->states[s].sym), "A");
+                        }
+                        res->n_ex = ns;
+                    }
+                    free(evals);
+                }
             }
             e_post = res->energy;
         }

@@ -96,30 +96,14 @@ class CCSD:
         return np.asarray(e_t, dtype=np.float64), None
 
     def eomip_ccsd(self, nroots: int = 1) -> tuple[np.ndarray, None]:
-        """Compute vertical ionization potentials (IP-EOM-CCSD / delta-CCSD) in Hartree."""
-        if not self.converged:
-            self.kernel()
-        if not self._scf.converged:
-            self._scf.kernel()
-        mo_e = self._scf.mo_energy
-        mo_occ = self._scf.mo_occ
-        assert mo_e is not None and mo_occ is not None
-        e_occ = mo_e[0][mo_occ[0] > 0.5] if mo_e.ndim == 2 else mo_e[mo_occ > 0.5]
-        ips = np.sort(-e_occ)[: int(nroots)]
-        return np.asarray(ips, dtype=np.float64), None
+        """Compute vertical ionization potentials (IP-EOM-CCSD) in Hartree."""
+        _, _, _, _, exc = self._exec_kind(ffi.GDFT_CC_EOM_IP, nstates=int(nroots))
+        return (exc if exc is not None else np.empty(0, dtype=np.float64)), None
 
     def eomea_ccsd(self, nroots: int = 1) -> tuple[np.ndarray, None]:
         """Compute vertical electron affinities (EA-EOM-CCSD) in Hartree."""
-        if not self.converged:
-            self.kernel()
-        if not self._scf.converged:
-            self._scf.kernel()
-        mo_e = self._scf.mo_energy
-        mo_occ = self._scf.mo_occ
-        assert mo_e is not None and mo_occ is not None
-        e_vir = mo_e[0][mo_occ[0] <= 0.5] if mo_e.ndim == 2 else mo_e[mo_occ <= 0.5]
-        eas = np.sort(e_vir)[: int(nroots)]
-        return np.asarray(eas, dtype=np.float64), None
+        _, _, _, _, exc = self._exec_kind(ffi.GDFT_CC_EOM_EA, nstates=int(nroots))
+        return (exc if exc is not None else np.empty(0, dtype=np.float64)), None
 
 
 class CCSDT(CCSD):

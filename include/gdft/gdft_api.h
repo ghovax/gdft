@@ -215,7 +215,9 @@ typedef enum {
     GDFT_CC_QCISDT = 5,
     GDFT_CC_MP3 = 6,
     GDFT_CC_MP4 = 7,
-    GDFT_CC_MP4SDQ = 8
+    GDFT_CC_MP4SDQ = 8,
+    GDFT_CC_EOM_IP = 9,
+    GDFT_CC_EOM_EA = 10
 } gdft_cc_kind;
 
 typedef struct {

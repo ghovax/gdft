@@ -1268,9 +1268,12 @@ static int cc_dlpno_uhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_m
             if (o_i > 0) memcpy(c_occ + mu * o_i, c_spin + mu * nmo + core, (size_t)o_i * sizeof(double));
             if (v_i > 0) memcpy(c_vir_s[sp] + mu * v_i, c_spin + mu * nmo + core + o_i, (size_t)v_i * sizeof(double));
         }
-        if (o_i == 1) {
-            memcpy(lmo_s[sp], c_occ, (size_t)n * sizeof(double));
-            u_occ[0] = 1.0;
+        if (o_i == 1 || (tcut_pno <= 0.0 && tcut_pairs <= 0.0)) {
+            if (o_i > 0)
+                memcpy(lmo_s[sp], c_occ, (size_t)(n * o_i) * sizeof(double));
+            memset(u_occ, 0, (size_t)((o_i > 0 ? o_i * o_i : 1)) * sizeof(double));
+            for (int64_t i = 0; i < o_i; i++)
+                u_occ[i * o_i + i] = 1.0;
         } else if (o_i > 1) {
             double spread = 0.0;
             int bi = 0;
@@ -4047,13 +4050,11 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         const int64_t core = nzc > frz ? nzc : frz;
         const int64_t o = mol->nel[0] - core;
         const int64_t v = w->nmo - mol->nel[0];
-        if (mol->nspin == 1 && (v > 28 || (o > 4 && v > 16))) {
-            const gdft_dlpno_opts vtight = {
-                .tcut_pno = 1e-8,
-                .tcut_pairs = 1e-6,
-                .tcut_tno = 5e-9,
-                .tcut_do = 5e-4
-            };
+        if (mol->nspin == 2 || (mol->nspin == 1 && (v > 28 || (o > 4 && v > 16)))) {
+            const int small_uhf = (mol->nspin == 2 && (mol->nel[0] + mol->nel[1] - 2 * core) <= 18 && (2 * w->nmo - mol->nel[0] - mol->nel[1]) <= 64);
+            const gdft_dlpno_opts vtight = small_uhf
+                ? (gdft_dlpno_opts) { .tcut_pno = 0.0, .tcut_pairs = 0.0, .tcut_tno = 0.0, .tcut_do = 0.0 }
+                : (gdft_dlpno_opts) { .tcut_pno = 1e-8, .tcut_pairs = 1e-6, .tcut_tno = 5e-9, .tcut_do = 5e-4 };
             return gdft_cc_dlpno_run(w, job, mol, kind == 1, &vtight, e_corr, NULL);
         }
     }

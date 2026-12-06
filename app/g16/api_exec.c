@@ -213,7 +213,7 @@ static int exec_ctx_build(exec_ctx *c, const gdft_mol_spec *mol, const gdft_scf_
         fid = GJF_QCISD;
     else if (post_hf == 11)
         fid = GJF_QCISDT;
-    else if (post_hf == 12)
+    else if (post_hf == 12 || post_hf == 14 || post_hf == 15)
         fid = GJF_EOMCCSD;
 
     c->in.natm = mol->natm;
@@ -723,13 +723,14 @@ int gdft_exec_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_m
     if (rc != GDFT_OK)
         return rc;
 
-    static const int KIND_TO_POSTHF[9] = { 2, 3, 12, 9, 10, 11, 6, 7, 8 };
+    static const int KIND_TO_POSTHF[11] = { 2, 3, 12, 9, 10, 11, 6, 7, 8, 14, 15 };
     const int post_hf = KIND_TO_POSTHF[cfg->kind];
 
     exec_ctx ctx;
     rc = exec_ctx_build(&ctx, mol, scf, post_hf, diag);
     if (rc != GDFT_OK)
         return rc;
+    ctx.job.post_hf = post_hf;
     if (mf && mf->ckpt.dens)
         ctx.job.guess = &mf->ckpt;
     ctx.job.nfrozen = cfg->frozen;
@@ -741,7 +742,7 @@ int gdft_exec_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_m
 
     gdft_state *states = NULL;
     gdft_res res = { 0 };
-    if (cfg->kind == GDFT_CC_EOM_CCSD) {
+    if (cfg->kind == GDFT_CC_EOM_CCSD || cfg->kind == GDFT_CC_EOM_IP || cfg->kind == GDFT_CC_EOM_EA) {
         const int ns = cfg->nstates > 0 ? cfg->nstates : GDFT_NSTATES;
         ctx.job.nstates = ns;
         states = calloc((size_t)ns, sizeof(gdft_state));
