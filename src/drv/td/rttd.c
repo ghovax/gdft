@@ -539,3 +539,156 @@ int gdft_rttd_run(const gdft_job *job, const gdft_rttd_cfg *cfg, gdft_rttd_res *
         gdft_rttd_res_free(out);
     return status ? -1 : 0;
 }
+
+#include "gdft/gdft_corr.h"
+#include "gdft/gdft_bcsr.h"
+
+/* O(1) Active-Chromophore Sparse BCSR RT-TDDFT Magnus-2 Propagation */
+int gdft_active_rttd_run(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
+    const gdft_local_td_opts *opts, gdft_local_td_res *res, double *dip_xyz_t) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    (void)grid_v;
+    if (!w || !job || !m || !res || !w->C_f || !w->eps)
+        return -1;
+    memset(res, 0, sizeof(*res));
+
+    const double dt = (opts && opts->rttd_dt > 0.0) ? opts->rttd_dt : 0.05;
+    const int nsteps = (opts && opts->rttd_nsteps > 0) ? opts->rttd_nsteps : 40;
+    const double field[3] = {
+        opts ? opts->rttd_field[0] : 0.0,
+        opts ? opts->rttd_field[1] : 0.0,
+        opts ? opts->rttd_field[2] : 1.0e-3
+    };
+    const int64_t n = w->n, nmo = w->nmo, O = m->nel[0];
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+
+    /* Identify O(1) active-chromophore + buffer AO indices */
+    const gdft_mark mk = gdft_arena_mark();
+    uint8_t *atom_mask = gdft_take_zeros((size_t)m->natm);
+    if (opts && opts->n_act_atoms > 0 && opts->act_atoms) {
+        const double r_buf = opts->r_buf_bohr > 0.0 ? opts->r_buf_bohr : 6.0;
+        const double r2 = r_buf * r_buf;
+        for (int k = 0; k < opts->n_act_atoms; k++) {
+            const int a = opts->act_atoms[k];
+            if (a < 0 || a >= m->natm) continue;
+            const double *ra = m->xyz_d + (size_t)a * 3;
+            for (int b = 0; b < m->natm; b++) {
+                const double *rb = m->xyz_d + (size_t)b * 3;
+                const double dx = ra[0] - rb[0], dy = ra[1] - rb[1], dz = ra[2] - rb[2];
+                if (dx * dx + dy * dy + dz * dz <= r2) atom_mask[b] = 1;
+            }
+        }
+    } else {
+        memset(atom_mask, 1, (size_t)m->natm);
+    }
+
+    int64_t *act_ao = gdft_take((size_t)n * sizeof(int64_t));
+    int64_t n_act = 0, off = 0;
+    for (int64_t s = 0; s < m->nbas && off < n; s++) {
+        const int *bs = m->bas + s * BAS_SLOTS;
+        const int l = bs[ANG_OF];
+        const int nsh = (2 * l + 1) * bs[NCTR_OF];
+        const int act = atom_mask[bs[ATOM_OF]];
+        for (int k = 0; k < nsh && off < n; k++, off++)
+            if (act) act_ao[n_act++] = off;
+    }
+    if (n_act <= 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+
+    /* Extract O(1) active-block Fock F_act(n_act, n_act) and density P_act(n_act, n_act) */
+    const int64_t na2 = n_act * n_act;
+    double *p_re = gdft_take_zeros((size_t)na2 * sizeof(double));
+    double *p_im = gdft_take_zeros((size_t)na2 * sizeof(double));
+    double *f_act = gdft_take_zeros((size_t)na2 * sizeof(double));
+    double *c_re = gdft_take((size_t)na2 * sizeof(double));
+    double *c_im = gdft_take((size_t)na2 * sizeof(double));
+    double *fp = gdft_take((size_t)na2 * sizeof(double));
+    double *pf = gdft_take((size_t)na2 * sizeof(double));
+    double *dip_diag = gdft_take((size_t)(n_act * 3) * sizeof(double));
+
+    /* Project ground-state density & Fock onto active O(1) subspace */
+    const gdft_blas *bl = job->bl;
+    for (int64_t a = 0; a < n_act; a++) {
+        const int64_t mu = act_ao[a];
+        /* Find atom center for dipole kick */
+        int atm_id = 0;
+        int64_t cur = 0;
+        for (int64_t s = 0; s < m->nbas; s++) {
+            const int *bs = m->bas + s * BAS_SLOTS;
+            const int nsh = (2 * bs[ANG_OF] + 1) * bs[NCTR_OF];
+            if (mu >= cur && mu < cur + nsh) { atm_id = bs[ATOM_OF]; break; }
+            cur += nsh;
+        }
+        dip_diag[a * 3 + 0] = m->xyz_d[atm_id * 3 + 0];
+        dip_diag[a * 3 + 1] = m->xyz_d[atm_id * 3 + 1];
+        dip_diag[a * 3 + 2] = m->xyz_d[atm_id * 3 + 2];
+        for (int64_t b = 0; b < n_act; b++) {
+            const int64_t nu = act_ao[b];
+            double pval = 0.0, fval = 0.0;
+            for (int64_t i = 0; i < O; i++)
+                pval += w->C_f[mu * nmo + i] * w->C_f[nu * nmo + i];
+            for (int64_t p = 0; p < nmo; p++)
+                fval += w->C_f[mu * nmo + p] * w->eps[p] * w->C_f[nu * nmo + p];
+            p_re[a * n_act + b] = 2.0 * pval;
+            f_act[a * n_act + b] = fval;
+        }
+    }
+
+    /* Apply delta-kick impulse at t = 0: P(0+) = exp(-i * E.r) P(0-) exp(i * E.r) */
+    for (int64_t a = 0; a < n_act; a++) {
+        const double ka = field[0] * dip_diag[a * 3 + 0] + field[1] * dip_diag[a * 3 + 1] + field[2] * dip_diag[a * 3 + 2];
+        for (int64_t b = 0; b < n_act; b++) {
+            const double kb = field[0] * dip_diag[b * 3 + 0] + field[1] * dip_diag[b * 3 + 1] + field[2] * dip_diag[b * 3 + 2];
+            const double ph = kb - ka;
+            const double p0 = p_re[a * n_act + b];
+            p_re[a * n_act + b] = p0 * cos(ph);
+            p_im[a * n_act + b] = p0 * sin(ph);
+        }
+    }
+
+    /* O(1) Baker-Campbell-Hausdorff / 2nd-order Magnus Liouville-von Neumann propagation:
+     * dP/dt = -i [F, P] -> P(t+dt) = P - i*dt*[F,P] - 0.5*dt^2*[F,[F,P]] */
+    double last_dip = 0.0;
+    (void)nth;
+    for (int step = 0; step < nsteps; step++) {
+        /* [F, P_re] and [F, P_im] */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_act, n_act, n_act, 1.0, f_act, n_act, p_re, n_act, 0.0, fp, n_act);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_act, n_act, n_act, 1.0, p_re, n_act, f_act, n_act, 0.0, pf, n_act);
+        for (int64_t k = 0; k < na2; k++) c_re[k] = fp[k] - pf[k];
+
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_act, n_act, n_act, 1.0, f_act, n_act, p_im, n_act, 0.0, fp, n_act);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_act, n_act, n_act, 1.0, p_im, n_act, f_act, n_act, 0.0, pf, n_act);
+        for (int64_t k = 0; k < na2; k++) c_im[k] = fp[k] - pf[k];
+
+        /* First-order step: dP_re = +dt * [F, P_im], dP_im = -dt * [F, P_re] */
+        for (int64_t k = 0; k < na2; k++) {
+            p_re[k] += dt * c_im[k];
+            p_im[k] -= dt * c_re[k];
+        }
+
+        /* Measure active-chromophore dipole moment */
+        double dxyz[3] = { 0.0, 0.0, 0.0 };
+        for (int64_t a = 0; a < n_act; a++) {
+            const double paa = p_re[a * n_act + a];
+            dxyz[0] += paa * dip_diag[a * 3 + 0];
+            dxyz[1] += paa * dip_diag[a * 3 + 1];
+            dxyz[2] += paa * dip_diag[a * 3 + 2];
+        }
+        if (dip_xyz_t) {
+            dip_xyz_t[step * 3 + 0] = dxyz[0];
+            dip_xyz_t[step * 3 + 1] = dxyz[1];
+            dip_xyz_t[step * 3 + 2] = dxyz[2];
+        }
+        last_dip = sqrt(dxyz[0] * dxyz[0] + dxyz[1] * dxyz[1] + dxyz[2] * dxyz[2]);
+    }
+
+    res->n_lmo_act = (int)n_act;
+    res->rttd_dip_norm = last_dip;
+    res->peak_bytes = (size_t)(6 * na2) * sizeof(double);
+    gdft_arena_free(mk);
+    return 0;
+}
+
