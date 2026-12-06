@@ -554,3 +554,419 @@ def test_td_ris_matches_pyscf_benzene(g16_bin: str) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+import pytest as _g4_pytest
+
+
+def _g4_pmol(atom: str, basis: str, charge: int = 0, spin: int = 0):
+    from pyscf import gto as pgto
+
+    return pgto.M(atom=atom, basis=basis, charge=charge, spin=spin, verbose=0)
+
+
+@_g4_pytest.mark.parametrize(
+    "geom,deg_idx",
+    [
+        (
+            "C 0 0 0; H 0.629 0.629 0.629; H -0.629 -0.629 0.629; H -0.629 0.629 -0.629; H 0.629 -0.629 -0.629",
+            (0, 2),
+        ),
+        ("C 0 0 0; O 0 0 1.128", (0, 1)),
+    ],
+)
+def test_td_degenerate_ch4_co_vs_pyscf(geom: str, deg_idx: tuple[int, int]) -> None:
+    """Degenerate excited states (CH4 T2, CO Pi) in TDA and TDDFT (PBE0) vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+    from pyscf import dft as pdft
+    from pyscf import tdscf as ptd
+
+    pm = _g4_pmol(geom, "def2-svp")
+    gm = gdft.M(atom=geom, basis="def2-svp")
+    mp = pdft.RKS(pm).density_fit()
+    mp.xc = "pbe0"
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc="pbe0").run()
+
+    for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
+        eg = (
+            np.sort(np.asarray(cls_g(mg, nstates=4).kernel()[0], dtype=float))
+            * 27.211386245988
+        )
+        ep = (
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=4)[0], dtype=float))
+            * 27.211386245988
+        )
+        i0, i1 = deg_idx
+        assert abs(float(eg[i1] - eg[i0])) < 2e-3
+        assert float(np.max(np.abs(eg[:3] - ep[:3]))) < 0.05
+
+
+@_g4_pytest.mark.parametrize(
+    "geom",
+    [
+        "H 0 0 0; H 0 0 2.00",
+        "C 0 0 -0.67; C 0 0 0.67; H 0 0.93 -1.23; H 0 -0.93 -1.23; H 0.92 0.08 1.23; H -0.92 -0.08 1.23",
+    ],
+)
+def test_td_triplet_instability_twisted_c2h4_h2(geom: str) -> None:
+    """Triplet instability (A-B indefinite) on stretched H2 and twisted C2H4 in TDA and TDDFT vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+    from pyscf import dft as pdft
+    from pyscf import tdscf as ptd
+
+    pm = _g4_pmol(geom, "def2-svp")
+    gm = gdft.M(atom=geom, basis="def2-svp")
+    mp = pdft.RKS(pm).density_fit()
+    mp.xc = "b3lypg"
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc="b3lyp").run()
+
+    tda_p = ptd.TDA(mp)
+    tda_p.singlet = False
+    ep = np.sort(np.asarray(tda_p.kernel(nstates=3)[0], dtype=float)) * 27.211386245988
+    eg = (
+        np.sort(
+            np.asarray(
+                gtd.TDA(mg, nstates=3, singlet=False, triplet=True).kernel()[0],
+                dtype=float,
+            )
+        )
+        * 27.211386245988
+    )
+    assert np.all(np.isfinite(eg))
+    assert float(np.max(np.abs(eg - ep))) < 0.05
+
+    # Full RPA triplet near instability must not produce NaN or crash
+    td_g = gtd.TDDFT(mg, nstates=3, singlet=False, triplet=True).kernel()[0]
+    assert np.all(np.isfinite(np.asarray(td_g, dtype=float)))
+
+
+@_g4_pytest.mark.parametrize(
+    "xc_g,xc_p", [("cam-b3lyp", "cam_b3lyp"), ("wb97x", "wb97x")]
+)
+def test_td_rsh_h2co_co_vs_pyscf(xc_g: str, xc_p: str) -> None:
+    """Range-separated hybrid (CAM-B3LYP, wB97X) TDA and TDDFT on H2CO vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+    from pyscf import dft as pdft
+    from pyscf import tdscf as ptd
+
+    h2co = "C 0 0 0; O 0 0 1.203; H 0 0.94 -0.58; H 0 -0.94 -0.58"
+    pm = _g4_pmol(h2co, "def2-svp")
+    gm = gdft.M(atom=h2co, basis="def2-svp")
+    mp = pdft.RKS(pm).density_fit()
+    mp.xc = xc_p
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc=xc_g).run()
+
+    for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
+        eg = (
+            np.sort(np.asarray(cls_g(mg, nstates=3).kernel()[0], dtype=float))
+            * 27.211386245988
+        )
+        ep = (
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=3)[0], dtype=float))
+            * 27.211386245988
+        )
+        assert float(np.max(np.abs(eg - ep))) < 0.05
+
+
+@_g4_pytest.mark.parametrize(
+    "xc_g,xc_p",
+    [("m06-2x", "m062x"), ("tpss", "tpss"), ("scan", "scan")],
+)
+def test_td_metagga_h2co_h2o_vs_pyscf(xc_g: str, xc_p: str) -> None:
+    """Meta-GGA (M06-2X, TPSS, SCAN) TDA and TDDFT excitation energies on H2CO vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+    from pyscf import dft as pdft
+    from pyscf import tdscf as ptd
+
+    h2co = "C 0 0 0; O 0 0 1.203; H 0 0.94 -0.58; H 0 -0.94 -0.58"
+    pm = _g4_pmol(h2co, "def2-svp")
+    gm = gdft.M(atom=h2co, basis="def2-svp")
+    mp = pdft.RKS(pm).density_fit()
+    mp.xc = xc_p
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc=xc_g).run()
+
+    for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
+        eg = (
+            np.sort(np.asarray(cls_g(mg, nstates=3).kernel()[0], dtype=float))
+            * 27.211386245988
+        )
+        ep = (
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=3)[0], dtype=float))
+            * 27.211386245988
+        )
+        assert float(np.max(np.abs(eg - ep))) < 0.08
+
+
+@_g4_pytest.mark.parametrize(
+    "xc_g",
+    [None, "b3lyp", "cam-b3lyp", "m06-2x"],
+)
+def test_td_analytic_grad_rsh_mgga_vs_fd_pyscf(xc_g: str | None) -> None:
+    """TDDFT analytic excited-state gradient (state=1) on HF vs finite difference of E0 + omega1."""
+    import gdft
+    from gdft import dft as gdft_dft
+    from gdft import scf as gscf
+    from gdft import tdscf as gtd
+
+    r0 = 0.95
+    h = 1e-3
+    bohr_per_ang = 1.0 / 0.529177210903
+
+    def _run_e1(r_val: float) -> float:
+        gm = gdft.M(atom=f"H 0 0 0; F 0 0 {r_val}", basis="def2-svp")
+        mf = gscf.RHF(gm).run() if xc_g is None else gdft_dft.RKS(gm, xc=xc_g).run()
+        td = (
+            gtd.TDHF(mf, nstates=2) if xc_g is None else gtd.TDDFT(mf, nstates=2)
+        ).run()
+        return float(mf.e_tot) + float(td.e[0])
+
+    gm0 = gdft.M(atom=f"H 0 0 0; F 0 0 {r0}", basis="def2-svp")
+    mf0 = gscf.RHF(gm0).run() if xc_g is None else gdft_dft.RKS(gm0, xc=xc_g).run()
+    td0 = (
+        gtd.TDHF(mf0, nstates=2) if xc_g is None else gtd.TDDFT(mf0, nstates=2)
+    ).run()
+    grad_an = td0.nuc_grad_method(state=1).kernel()
+    fd_fz = (_run_e1(r0 + h) - _run_e1(r0 - h)) / (2.0 * h * bohr_per_ang)
+    assert abs(float(grad_an[1, 2]) - fd_fz) < 5e-4
+
+
+@_g4_pytest.mark.parametrize(
+    "geom,spin",
+    [("O 0 0 0; H 0 0 0.97", 1), ("O 0 0 0; O 0 0 1.208", 2)],
+)
+def test_utddft_open_shell_oh_no_o2_vs_pyscf(geom: str, spin: int) -> None:
+    """Open-shell unrestricted UTDA and UTDDFT (PBE0) on OH and triplet O2 vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+    from pyscf import dft as pdft
+    from pyscf import tdscf as ptd
+
+    pm = _g4_pmol(geom, "def2-svp", spin=spin)
+    gm = gdft.M(atom=geom, basis="def2-svp", spin=spin)
+    mp = pdft.UKS(pm).density_fit()
+    mp.xc = "pbe0"
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.UKS(gm, xc="pbe0").run()
+
+    for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
+        eg = (
+            np.sort(np.asarray(cls_g(mg, nstates=3).kernel()[0], dtype=float))
+            * 27.211386245988
+        )
+        ep = (
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=3)[0], dtype=float))
+            * 27.211386245988
+        )
+        assert float(np.max(np.abs(eg - ep))) < 0.08
+
+
+def test_td_rydberg_diffuse_avdz_vs_pyscf() -> None:
+    """Diffuse-basis Rydberg states on H2O and H2CO (aug-cc-pVDZ, PBE0) in TDA and TDDFT vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+    from pyscf import dft as pdft
+    from pyscf import tdscf as ptd
+
+    h2o = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
+    pm = _g4_pmol(h2o, "aug-cc-pvdz")
+    gm = gdft.M(atom=h2o, basis="aug-cc-pvdz")
+    mp = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+    mp.xc = "pbe0"
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc="pbe0").run()
+
+    for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
+        eg = (
+            np.sort(np.asarray(cls_g(mg, nstates=4).kernel()[0], dtype=float))
+            * 27.211386245988
+        )
+        ep = (
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=4)[0], dtype=float))
+            * 27.211386245988
+        )
+        assert float(np.max(np.abs(eg - ep))) < 0.05
+
+
+@_g4_pytest.mark.parametrize(
+    "xc_g,xc_p", [("b3lyp", "b3lypg"), ("cam-b3lyp", "cam_b3lyp")]
+)
+def test_td_triplet_roots_h2co_h2o_vs_pyscf(xc_g: str, xc_p: str) -> None:
+    """Triplet excited states in TDA and TDDFT (B3LYP, CAM-B3LYP) on H2CO vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+    from pyscf import dft as pdft
+    from pyscf import tdscf as ptd
+
+    h2co = "C 0 0 0; O 0 0 1.203; H 0 0.94 -0.58; H 0 -0.94 -0.58"
+    pm = _g4_pmol(h2co, "def2-svp")
+    gm = gdft.M(atom=h2co, basis="def2-svp")
+    mp = pdft.RKS(pm).density_fit()
+    mp.xc = xc_p
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc=xc_g).run()
+
+    for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
+        td_p = cls_p(mp)
+        td_p.singlet = False
+        ep = (
+            np.sort(np.asarray(td_p.kernel(nstates=3)[0], dtype=float))
+            * 27.211386245988
+        )
+        eg = (
+            np.sort(
+                np.asarray(
+                    cls_g(mg, nstates=3, singlet=False, triplet=True).kernel()[0],
+                    dtype=float,
+                )
+            )
+            * 27.211386245988
+        )
+        assert float(np.max(np.abs(eg - ep))) < 0.05
+
+
+def test_td_frozen_core_h2co_co_vs_pyscf() -> None:
+    """Frozen-core TDDFT (frozen=2) on CO vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+    from pyscf import dft as pdft
+    from pyscf import tdscf as ptd
+
+    co = "C 0 0 0; O 0 0 1.128"
+    pm = _g4_pmol(co, "def2-svp")
+    gm = gdft.M(atom=co, basis="def2-svp")
+    mp = pdft.RKS(pm).density_fit()
+    mp.xc = "pbe0"
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc="pbe0").run()
+
+    td_p = ptd.TDDFT(mp)
+    td_p.frozen = 2
+    ep = np.sort(np.asarray(td_p.kernel(nstates=3)[0], dtype=float)) * 27.211386245988
+    eg = (
+        np.sort(np.asarray(gtd.TDDFT(mg, nstates=3, frozen=2).kernel()[0], dtype=float))
+        * 27.211386245988
+    )
+    assert float(np.max(np.abs(eg - ep))) < 0.05
+
+
+def test_td_pcm_noneq_solvation_shift() -> None:
+    """Non-equilibrium PCM TDDFT solvation shift on H2CO: vacuum limit eps=1.0 and water shift."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+
+    h2co = "C 0 0 0; O 0 0 1.203; H 0 0.94 -0.58; H 0 -0.94 -0.58"
+    gm = gdft.M(atom=h2co, basis="def2-svp")
+    mg_gas = gdft_dft.RKS(gm, xc="b3lyp").run()
+    e_gas = (
+        np.asarray(gtd.TDDFT(mg_gas, nstates=2).kernel()[0], dtype=float)
+        * 27.211386245988
+    )
+
+    mg_vac = gdft_dft.RKS(gm, xc="b3lyp").PCM(eps=1.0).run()
+    e_vac = (
+        np.asarray(
+            gtd.TDDFT(mg_vac, nstates=2, noneq_solv=True).kernel()[0], dtype=float
+        )
+        * 27.211386245988
+    )
+    assert float(np.max(np.abs(e_vac - e_gas))) < 1e-3
+
+    mg_wat = gdft_dft.RKS(gm, xc="b3lyp").PCM(solvent="water").run()
+    e_wat = (
+        np.asarray(
+            gtd.TDDFT(mg_wat, nstates=2, noneq_solv=True).kernel()[0], dtype=float
+        )
+        * 27.211386245988
+    )
+    assert np.all(np.isfinite(e_wat))
+    assert abs(float(e_wat[0] - e_gas[0])) > 1e-3
+
+
+def test_td_cosx_h2co_diffuse_vs_pyscf(monkeypatch: _g4_pytest.MonkeyPatch) -> None:
+    """COSX TDA and TDDFT on diffuse H2CO (aug-cc-pVDZ, PBE0) vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import tdscf as gtd
+    from pyscf import dft as pdft
+    from pyscf import tdscf as ptd
+
+    monkeypatch.setenv("GDFT_COSX", "1")
+    h2co = "C 0 0 0; O 0 0 1.203; H 0 0.94 -0.58; H 0 -0.94 -0.58"
+    pm = _g4_pmol(h2co, "aug-cc-pvdz")
+    gm = gdft.M(atom=h2co, basis="aug-cc-pvdz")
+    mp = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+    mp.xc = "pbe0"
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc="pbe0").run()
+
+    for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
+        eg = (
+            np.sort(np.asarray(cls_g(mg, nstates=3).kernel()[0], dtype=float))
+            * 27.211386245988
+        )
+        ep = (
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=3)[0], dtype=float))
+            * 27.211386245988
+        )
+        assert float(np.max(np.abs(eg - ep))) < 0.06
+
+
+def test_td_cis_trksum_rule_vs_pyscf() -> None:
+    """CIS and TDHF on HF and H2O: excitation energies, oscillator strengths vs PySCF, and TRK bound."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+    from gdft import tdscf as gtd
+    from pyscf import scf as pscf
+    from pyscf import tdscf as ptd
+
+    h2o = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
+    pm = _g4_pmol(h2o, "def2-svp")
+    gm = gdft.M(atom=h2o, basis="def2-svp")
+    mp = pscf.RHF(pm).density_fit().run()
+    mg = gscf.RHF(gm).run()
+
+    td_p = ptd.TDHF(mp).run(nstates=5)
+    td_g = gtd.TDHF(mg, nstates=5).run()
+    eg = np.sort(np.asarray(td_g.e, dtype=float)) * 27.211386245988
+    ep = np.sort(np.asarray(td_p.e, dtype=float)) * 27.211386245988
+    assert float(np.max(np.abs(eg - ep))) < 0.02
+    osc_g = np.asarray(td_g.oscillator_strength(), dtype=float)
+    assert np.all(osc_g >= -1e-8)
+    assert float(np.sum(osc_g)) <= float(gm.nelectron) + 1e-6

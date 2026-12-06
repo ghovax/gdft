@@ -357,3 +357,319 @@ def test_freq_pyscf_full_suite(g16_bin: str) -> None:
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+import pytest
+
+
+def _g2_pmol(
+    atom: str, basis: str, charge: int = 0, spin: int = 0, ecp: str | None = None
+):
+    from pyscf import gto as pgto
+
+    return pgto.M(
+        atom=atom, basis=basis, charge=charge, spin=spin, ecp=ecp or {}, verbose=0
+    )
+
+
+@pytest.mark.parametrize(
+    "geom",
+    [
+        "C 0 0 0; O 0 0 1.16; O 0 0 -1.16",
+        "H 0 0 -1.06; C 0 0 0; N 0 0 1.15",
+        "N 0 0 0; N 0 0 1.10",
+    ],
+)
+def test_linear_mol_hess_freq_vs_pyscf(geom: str) -> None:
+    """Linear molecules (CO2, HCN, N2) RHF and B3LYP analytic Hessian and 3N-5 modes vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import scf as gscf
+    from pyscf import dft as pdft
+    from pyscf import scf as pscf
+    from pyscf.hessian import thermo as pthermo
+
+    pm = _g2_pmol(geom, "def2-svp")
+    gm = gdft.M(atom=geom, basis="def2-svp")
+
+    mp_hf = pscf.RHF(pm).density_fit().run()
+    mg_hf = gscf.RHF(gm).run()
+    hp = mp_hf.Hessian().kernel()
+    hg = mg_hf.Hessian().kernel()
+    assert float(np.max(np.abs(hg - hp))) < 1e-4
+    fp = np.asarray(pthermo.harmonic_analysis(pm, hp)["freq_wavenumber"], dtype=float)
+    fg = np.asarray(
+        gdft.hessian.thermo.harmonic_analysis(gm, hg)["freq_wavenumber"], dtype=float
+    )
+    assert len(fg) == 3 * gm.natm - 5
+    assert float(np.max(np.abs(np.sort(fg) - np.sort(fp)))) < 2.0
+
+    mp_ks = pdft.RKS(pm).density_fit()
+    mp_ks.xc = "b3lypg"
+    mp_ks.grids.level = 4
+    mp_ks.kernel()
+    mg_ks = gdft_dft.RKS(gm, xc="b3lyp").run()
+    assert (
+        float(np.max(np.abs(mg_ks.Hessian().kernel() - mp_ks.Hessian().kernel())))
+        < 2e-3
+    )
+
+
+@pytest.mark.parametrize(
+    "geom,spin",
+    [("O 0 0 0; H 0 0 0.97", 1), ("O 0 0 0; O 0 0 1.208", 2)],
+)
+@pytest.mark.parametrize("xc_g,xc_p", [("m06-2x", "m062x"), ("scan", "scan")])
+def test_open_shell_uks_mgga_grad_hess_vs_pyscf(
+    geom: str, spin: int, xc_g: str, xc_p: str
+) -> None:
+    """Open-shell UKS meta-GGA (M06-2X, SCAN) analytic gradient and Hessian vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from pyscf import dft as pdft
+
+    pm = _g2_pmol(geom, "def2-svp", spin=spin)
+    gm = gdft.M(atom=geom, basis="def2-svp", spin=spin)
+    mp = pdft.UKS(pm).density_fit()
+    mp.xc = xc_p
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.UKS(gm, xc=xc_g).run()
+    assert mg.converged
+    gp = mp.nuc_grad_method().kernel()
+    gg = mg.nuc_grad_method().kernel()
+    assert float(np.max(np.abs(gg - gp))) < 5e-4
+    hp = mp.Hessian().kernel()
+    hg = mg.Hessian().kernel()
+    assert float(np.max(np.abs(hg - hp))) < 3e-3
+
+
+@pytest.mark.parametrize(
+    "xc_g,xc_p",
+    [("scan", "scan"), ("r2scan", "r2scan"), ("m06-2x", "m062x")],
+)
+def test_diffuse_mgga_grid_weight_hess_vs_pyscf(xc_g: str, xc_p: str) -> None:
+    """Diffuse aug-cc-pVDZ + meta-GGA grid-weight derivative Hessian on H2O vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from pyscf import dft as pdft
+
+    h2o = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
+    pm = _g2_pmol(h2o, "aug-cc-pvdz")
+    gm = gdft.M(atom=h2o, basis="aug-cc-pvdz")
+    mp = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+    mp.xc = xc_p
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc=xc_g).run()
+    assert mg.converged
+    assert (
+        float(
+            np.max(
+                np.abs(mg.nuc_grad_method().kernel() - mp.nuc_grad_method().kernel())
+            )
+        )
+        < 5e-4
+    )
+    assert float(np.max(np.abs(mg.Hessian().kernel() - mp.Hessian().kernel()))) < 3e-3
+
+
+def test_nld_h2_avtz_grad_hess_vs_pyscf() -> None:
+    """Near-linear dependence (nmo < nao) crushed H2 aug-cc-pVTZ analytic Hessian vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+    from pyscf import scf as pscf
+
+    geom = "H 0 0 0; H 0 0 0.55"
+    pm = _g2_pmol(geom, "aug-cc-pvtz")
+    gm = gdft.M(atom=geom, basis="aug-cc-pvtz")
+    mp = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+    mg = gscf.RHF(gm).run()
+    assert (
+        float(
+            np.max(
+                np.abs(mg.nuc_grad_method().kernel() - mp.nuc_grad_method().kernel())
+            )
+        )
+        < 1e-4
+    )
+    assert float(np.max(np.abs(mg.Hessian().kernel() - mp.Hessian().kernel()))) < 5e-4
+
+
+@pytest.mark.parametrize("xc", [None, "b3lyp", "m06-2x", "scan", "cam-b3lyp"])
+def test_grad_hess_translational_invariance(xc: str | None) -> None:
+    """Translational invariance (net force = 0, acoustic sum rule sum_A H_AB = 0) across functionals."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import scf as gscf
+
+    h2o = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
+    gm = gdft.M(atom=h2o, basis="def2-svp")
+    mg = gscf.RHF(gm).run() if xc is None else gdft_dft.RKS(gm, xc=xc).run()
+    g = mg.nuc_grad_method().kernel()
+    h = mg.Hessian().kernel()
+    assert float(np.max(np.abs(np.sum(g, axis=0)))) < 5e-5
+    assert float(np.max(np.abs(np.sum(h, axis=0)))) < 5e-4
+
+
+@pytest.mark.parametrize(
+    "geom,spin,xc",
+    [
+        ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", 0, None),
+        ("O 0 0 0; H 0 0 0.97", 1, None),
+        ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", 0, "b3lyp"),
+        ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", 0, "m06-2x"),
+        ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", 0, "scan"),
+        ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", 0, "cam-b3lyp"),
+    ],
+)
+def test_hess_exact_symmetry_across_methods(
+    geom: str, spin: int, xc: str | None
+) -> None:
+    """Analytic Hessian must be symmetric (H_ij = H_ji) to 1e-8 across RHF, UHF, and DFT."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from gdft import scf as gscf
+
+    gm = gdft.M(atom=geom, basis="def2-svp", spin=spin)
+    if xc is None:
+        mg = (gscf.UHF(gm) if spin else gscf.RHF(gm)).run()
+    else:
+        mg = (gdft_dft.UKS(gm, xc=xc) if spin else gdft_dft.RKS(gm, xc=xc)).run()
+    h = mg.Hessian().kernel()
+    h2d = h.transpose(0, 2, 1, 3).reshape(3 * gm.natm, 3 * gm.natm)
+    assert float(np.max(np.abs(h2d - h2d.T))) < 1e-8
+
+
+def test_cosx_hess_symmetry_accuracy(monkeypatch: pytest.MonkeyPatch) -> None:
+    """COSX CPHF/Hessian symmetry (H_ij = H_ji) and PySCF accuracy on H2O."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+    from pyscf import scf as pscf
+
+    monkeypatch.setenv("GDFT_COSX", "1")
+    h2o = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
+    pm = _g2_pmol(h2o, "def2-svp")
+    gm = gdft.M(atom=h2o, basis="def2-svp")
+    mp = pscf.RHF(pm).density_fit().run()
+    mg = gscf.RHF(gm).run()
+    hg = mg.Hessian().kernel()
+    hp = mp.Hessian().kernel()
+    h2d = hg.transpose(0, 2, 1, 3).reshape(3 * gm.natm, 3 * gm.natm)
+    assert float(np.max(np.abs(h2d - h2d.T))) < 1e-6
+    assert float(np.max(np.abs(hg - hp))) < 2e-3
+
+
+def test_ecp_grad_hess_vs_pyscf() -> None:
+    """ECP (def2-svp on HI) analytic gradient and Hessian vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+    from pyscf import scf as pscf
+
+    geom = "H 0 0 0; I 0 0 1.609"
+    pm = _g2_pmol(geom, "def2-svp", ecp="def2-svp")
+    gm = gdft.M(atom=geom, basis="def2-svp", ecp="def2-svp")
+    mp = pscf.RHF(pm).density_fit().run()
+    mg = gscf.RHF(gm).run()
+    assert abs(mg.e_tot - mp.e_tot) < 5e-5
+    assert (
+        float(
+            np.max(
+                np.abs(mg.nuc_grad_method().kernel() - mp.nuc_grad_method().kernel())
+            )
+        )
+        < 1e-4
+    )
+    assert float(np.max(np.abs(mg.Hessian().kernel() - mp.Hessian().kernel()))) < 5e-4
+
+
+def test_ghost_atom_hess_vs_pyscf() -> None:
+    """Ghost atom N2 dimer analytic Hessian vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+    from pyscf import scf as pscf
+
+    geom = "N 0 0 -2.0; N 0 0 -0.9; ghost:N 0 0 0.9; ghost:N 0 0 2.0"
+    pm = _g2_pmol(geom, "def2-svp")
+    gm = gdft.M(atom=geom, basis="def2-svp")
+    mp = pscf.RHF(pm).density_fit().run()
+    mg = gscf.RHF(gm).run()
+    assert float(np.max(np.abs(mg.Hessian().kernel() - mp.Hessian().kernel()))) < 2e-4
+
+
+@pytest.mark.parametrize("xc_g,xc_p", [("cam-b3lyp", "cam_b3lyp"), ("wb97x", "wb97x")])
+def test_rsh_h2co_co2_grad_hess_vs_pyscf(xc_g: str, xc_p: str) -> None:
+    """Range-separated hybrid (CAM-B3LYP, wB97X) analytic grad and Hessian on H2CO vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import dft as gdft_dft
+    from pyscf import dft as pdft
+
+    h2co = "C 0 0 0; O 0 0 1.203; H 0 0.94 -0.58; H 0 -0.94 -0.58"
+    pm = _g2_pmol(h2co, "def2-svp")
+    gm = gdft.M(atom=h2co, basis="def2-svp")
+    mp = pdft.RKS(pm).density_fit()
+    mp.xc = xc_p
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc=xc_g).run()
+    assert (
+        float(
+            np.max(
+                np.abs(mg.nuc_grad_method().kernel() - mp.nuc_grad_method().kernel())
+            )
+        )
+        < 5e-4
+    )
+    assert float(np.max(np.abs(mg.Hessian().kernel() - mp.Hessian().kernel()))) < 3e-3
+
+
+def test_high_l_ccpvtz_grad_hess_vs_pyscf() -> None:
+    """High-angular-momentum (f-shells in cc-pVTZ) analytic grad and Hessian on HF vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+    from pyscf import scf as pscf
+
+    geom = "H 0 0 0; F 0 0 0.917"
+    pm = _g2_pmol(geom, "cc-pvtz")
+    gm = gdft.M(atom=geom, basis="cc-pvtz")
+    mp = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+    mg = gscf.RHF(gm).run()
+    assert (
+        float(
+            np.max(
+                np.abs(mg.nuc_grad_method().kernel() - mp.nuc_grad_method().kernel())
+            )
+        )
+        < 1e-4
+    )
+    assert float(np.max(np.abs(mg.Hessian().kernel() - mp.Hessian().kernel()))) < 5e-4
+
+
+def test_dcpscf_vs_mocphf_hess_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D-CPSCF (GDFT_DCPSCF=1) matches MO-CPHF analytic Hessian on H2O and nmo < nao crushed H2."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+
+    for geom, basis in [
+        ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", "def2-svp"),
+        ("H 0 0 0; H 0 0 0.55", "aug-cc-pvtz"),
+    ]:
+        monkeypatch.delenv("GDFT_DCPSCF", raising=False)
+        gm1 = gdft.M(atom=geom, basis=basis)
+        h_mo = gscf.RHF(gm1).run().Hessian().kernel()
+        monkeypatch.setenv("GDFT_DCPSCF", "1")
+        gm2 = gdft.M(atom=geom, basis=basis)
+        h_dc = gscf.RHF(gm2).run().Hessian().kernel()
+        assert float(np.max(np.abs(h_dc - h_mo))) < 1e-6

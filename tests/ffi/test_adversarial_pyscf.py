@@ -287,3 +287,344 @@ def test_third_row_diffuse_avtz_scf_parity() -> None:
         ks_g = gdft_dft.RKS(gm, xc="b3lyp").run()
         assert ks_g.converged
         assert abs(ks_g.e_tot - ks_p.e_tot) < 5e-4
+
+
+def test_nld_h2_avtz_rhf_rks_grad() -> None:
+    """Near-linear dependence (nmo < nao) on crushed H2 aug-cc-pVTZ in RHF, B3LYP, and grad vs PySCF."""
+    geom = "H 0 0 0; H 0 0 0.55"
+    pm = _pmol(geom, "aug-cc-pvtz")
+    gm = gdft.M(atom=geom, basis="aug-cc-pvtz")
+
+    mp_hf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+    mg_hf = gscf.RHF(gm).run()
+    assert mg_hf.converged
+    assert abs(mg_hf.e_tot - mp_hf.e_tot) < 1e-5
+    gp_hf = mp_hf.nuc_grad_method().kernel()
+    gg_hf = mg_hf.nuc_grad_method().kernel()
+    assert float(np.max(np.abs(gg_hf - gp_hf))) < 1e-4
+
+    mp_ks = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+    mp_ks.xc = "b3lypg"
+    mp_ks.grids.level = 4
+    mp_ks.kernel()
+    mg_ks = gdft_dft.RKS(gm, xc="b3lyp").run()
+    assert mg_ks.converged
+    assert abs(mg_ks.e_tot - mp_ks.e_tot) < 2e-4
+
+
+def test_nld_h4_linear_avdz_scf() -> None:
+    """Linear H4 chain with aug-cc-pVDZ near-singular overlap in RHF and PBE vs PySCF."""
+    geom = "H 0 0 0; H 0 0 0.70; H 0 0 1.40; H 0 0 2.10"
+    pm = _pmol(geom, "aug-cc-pvdz")
+    gm = gdft.M(atom=geom, basis="aug-cc-pvdz")
+
+    mp_hf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+    mg_hf = gscf.RHF(gm).run()
+    assert mg_hf.converged
+    assert abs(mg_hf.e_tot - mp_hf.e_tot) < 1e-5
+
+    mp_ks = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+    mp_ks.xc = "pbe"
+    mp_ks.grids.level = 4
+    mp_ks.kernel()
+    mg_ks = gdft_dft.RKS(gm, xc="pbe").run()
+    assert mg_ks.converged
+    assert abs(mg_ks.e_tot - mp_ks.e_tot) < 2e-4
+
+
+@pytest.mark.parametrize("geom,charge", [("F 0 0 0", -1), ("H 0 0 0", -1)])
+@pytest.mark.parametrize(
+    "xc_g,xc_p,tol",
+    [
+        (None, None, 5e-5),
+        ("b3lyp", "b3lypg", 3e-4),
+        ("scan", "scan", 5e-4),
+        ("r2scan", "r2scan", 5e-4),
+    ],
+)
+def test_diffuse_anions_f_h_mgga(
+    geom: str, charge: int, xc_g: str | None, xc_p: str | None, tol: float
+) -> None:
+    """Diffuse anions F- and H- in aug-cc-pVDZ across RHF, B3LYP, SCAN, and r2SCAN vs PySCF."""
+    pm = _pmol(geom, "aug-cc-pvdz", charge=charge, spin=0)
+    gm = gdft.M(atom=geom, basis="aug-cc-pvdz", charge=charge, spin=0)
+    if xc_g is None:
+        mp = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+        mg = gscf.RHF(gm).run()
+    else:
+        mp = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+        mp.xc = xc_p
+        mp.grids.level = 4
+        mp.kernel()
+        mg = gdft_dft.RKS(gm, xc=xc_g).run()
+    assert mg.converged
+    assert abs(mg.e_tot - mp.e_tot) < tol
+
+
+@pytest.mark.parametrize(
+    "geom,spin",
+    [("O 0 0 0; H 0 0 0.97", 1), ("O 0 0 0; O 0 0 1.208", 2)],
+)
+@pytest.mark.parametrize(
+    "xc_g,xc_p",
+    [("scan", "scan"), ("r2scan", "r2scan"), ("m06-2x", "m062x"), ("tpss", "tpss")],
+)
+def test_metagga_open_shell_tau_limit(
+    geom: str, spin: int, xc_g: str, xc_p: str
+) -> None:
+    """Open-shell meta-GGA tau -> tau_W stability on OH and triplet O2 vs PySCF."""
+    pm = _pmol(geom, "def2-svp", spin=spin)
+    gm = gdft.M(atom=geom, basis="def2-svp", spin=spin)
+    mp = pdft.UKS(pm).density_fit()
+    mp.xc = xc_p
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.UKS(gm, xc=xc_g).run()
+    assert mg.converged
+    assert abs(mg.e_tot - mp.e_tot) < 5e-4
+
+
+@pytest.mark.parametrize(
+    "xc_g,xc_p",
+    [
+        (None, None),
+        ("pbe", "pbe"),
+        ("b3lyp", "b3lypg"),
+        ("scan", "scan"),
+        ("m06-2x", "m062x"),
+    ],
+)
+def test_one_electron_h_atom_uks_roks(xc_g: str | None, xc_p: str | None) -> None:
+    """One-electron H atom (rho_beta = 0) in UHF/UKS vs PySCF without NaN or spin breakdown."""
+    pm = _pmol("H 0 0 0", "def2-tzvp", spin=1)
+    gm = gdft.M(atom="H 0 0 0", basis="def2-tzvp", spin=1)
+    if xc_g is None:
+        mp = pscf.UHF(pm).density_fit().run()
+        mg = gscf.UHF(gm).run()
+        tol = 5e-5
+    else:
+        mp = pdft.UKS(pm).density_fit()
+        mp.xc = xc_p
+        mp.grids.level = 4
+        mp.kernel()
+        mg = gdft_dft.UKS(gm, xc=xc_g).run()
+        tol = 3e-4
+    assert mg.converged
+    assert np.isfinite(mg.e_tot)
+    assert abs(mg.e_tot - mp.e_tot) < tol
+
+
+@pytest.mark.parametrize(
+    "xc_g,xc_p",
+    [("pbe", "pbe"), ("b3lyp", "b3lypg"), ("scan", "scan"), ("m06-2x", "m062x")],
+)
+def test_near_zero_density_tail_he2(xc_g: str, xc_p: str) -> None:
+    """Near-zero density tail on He2 at 5.0 A in GGA/hybrid/meta-GGA vs PySCF."""
+    geom = "He 0 0 0; He 0 0 5.0"
+    pm = _pmol(geom, "def2-svp")
+    gm = gdft.M(atom=geom, basis="def2-svp")
+    mp = pdft.RKS(pm).density_fit()
+    mp.xc = xc_p
+    mp.grids.level = 4
+    mp.kernel()
+    mg = gdft_dft.RKS(gm, xc=xc_g).run()
+    assert mg.converged
+    assert abs(mg.e_tot - mp.e_tot) < 3e-4
+
+
+@pytest.mark.parametrize(
+    "geom,spin,xc_g,xc_p",
+    [
+        ("C 0 0 0; C 0 0 1.80", 0, None, None),
+        ("Be 0 0 0; Be 0 0 2.45", 0, "pbe", "pbe"),
+        ("H 0 0 0; H 0 0 2.50", 0, "b3lyp", "b3lypg"),
+    ],
+)
+def test_stretched_bond_small_gap_c2_be2(
+    geom: str, spin: int, xc_g: str | None, xc_p: str | None
+) -> None:
+    """Small HOMO-LUMO gap and stretched-bond SCF convergence vs PySCF."""
+    pm = _pmol(geom, "def2-svp", spin=spin)
+    gm = gdft.M(atom=geom, basis="def2-svp", spin=spin)
+    if xc_g is None:
+        mp = pscf.RHF(pm).density_fit().run()
+        mg = gscf.RHF(gm).run()
+        tol = 5e-5
+    else:
+        mp = pdft.RKS(pm).density_fit()
+        mp.xc = xc_p
+        mp.grids.level = 4
+        mp.kernel()
+        mg = gdft_dft.RKS(gm, xc=xc_g).run()
+        tol = 3e-4
+    assert mg.converged
+    assert abs(mg.e_tot - mp.e_tot) < tol
+
+
+@pytest.mark.parametrize(
+    "geom,spin",
+    [
+        ("N 0 0 0; O 0 0 1.151", 1),
+        ("C 0 0 0; H 0 0.99 0.42; H 0 -0.99 0.42", 2),
+        ("O 0 0 0; O 0 0 1.208", 2),
+    ],
+)
+def test_rohf_roks_open_shell_molecules(geom: str, spin: int) -> None:
+    """ROHF and ROKS (PBE, B3LYP) on open-shell NO, triplet CH2, and triplet O2 vs PySCF."""
+    pm = _pmol(geom, "def2-svp", spin=spin)
+    gm = gdft.M(atom=geom, basis="def2-svp", spin=spin)
+
+    mp_r = pscf.ROHF(pm).density_fit().run()
+    mg_r = gscf.ROHF(gm).run()
+    assert mg_r.converged
+    assert abs(mg_r.e_tot - mp_r.e_tot) < 1e-5
+
+    for xc_g, xc_p in [("pbe", "pbe"), ("b3lyp", "b3lypg")]:
+        mp_k = pdft.ROKS(pm).density_fit()
+        mp_k.xc = xc_p
+        mp_k.grids.level = 4
+        mp_k.kernel()
+        mg_k = gdft_dft.ROKS(gm, xc=xc_g).run()
+        assert mg_k.converged
+        assert abs(mg_k.e_tot - mp_k.e_tot) < 3e-4
+
+
+def test_high_angular_momentum_ccpvqz() -> None:
+    """High angular momentum (f/g shells in cc-pVQZ) on HF in RHF and B3LYP vs PySCF."""
+    geom = "H 0 0 0; F 0 0 0.917"
+    pm = _pmol(geom, "cc-pvqz")
+    gm = gdft.M(atom=geom, basis="cc-pvqz")
+    mp_hf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+    mg_hf = gscf.RHF(gm).run()
+    assert mg_hf.converged
+    assert abs(mg_hf.e_tot - mp_hf.e_tot) < 5e-5
+
+    mp_ks = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+    mp_ks.xc = "b3lypg"
+    mp_ks.grids.level = 4
+    mp_ks.kernel()
+    mg_ks = gdft_dft.RKS(gm, xc="b3lyp").run()
+    assert mg_ks.converged
+    assert abs(mg_ks.e_tot - mp_ks.e_tot) < 3e-4
+
+
+def test_ghost_atom_rsh_mgga_open_shell() -> None:
+    """Ghost atoms with CAM-B3LYP, M06-2X, SCAN, and open-shell OH + ghost:H vs PySCF."""
+    geom_cl = "H 0 0 0; F 0 0 0.92; ghost:F 0 0 2.5"
+    pm = _pmol(geom_cl, "def2-svp")
+    gm = gdft.M(atom=geom_cl, basis="def2-svp")
+    for xc_g, xc_p in [
+        ("cam-b3lyp", "cam_b3lyp"),
+        ("m06-2x", "m062x"),
+        ("scan", "scan"),
+    ]:
+        mp = pdft.RKS(pm).density_fit()
+        mp.xc = xc_p
+        mp.grids.level = 4
+        mp.kernel()
+        mg = gdft_dft.RKS(gm, xc=xc_g).run()
+        assert mg.converged
+        assert abs(mg.e_tot - mp.e_tot) < 5e-4
+
+    geom_op = "O 0 0 0; H 0 0 0.97; ghost:H 0 0 2.4"
+    pm_o = _pmol(geom_op, "def2-svp", spin=1)
+    gm_o = gdft.M(atom=geom_op, basis="def2-svp", spin=1)
+    mp_o = pdft.UKS(pm_o).density_fit()
+    mp_o.xc = "b3lypg"
+    mp_o.grids.level = 4
+    mp_o.kernel()
+    mg_o = gdft_dft.UKS(gm_o, xc="b3lyp").run()
+    assert mg_o.converged
+    assert abs(mg_o.e_tot - mp_o.e_tot) < 3e-4
+
+
+@pytest.mark.parametrize(
+    "geom",
+    [
+        "C 0 0 0; O 0 0 1.16; O 0 0 -1.16",
+        "C 0 0 -0.665; C 0 0 0.665; H 0 0.924 -1.23; H 0 -0.924 -1.23; H 0 0.924 1.23; H 0 -0.924 1.23",
+    ],
+)
+def test_collinear_coplanar_becke_grid(geom: str) -> None:
+    """Collinear CO2 and coplanar C2H4 Becke quadrature stability across PBE, SCAN, M06-2X vs PySCF."""
+    pm = _pmol(geom, "def2-svp")
+    gm = gdft.M(atom=geom, basis="def2-svp")
+    for xc_g, xc_p in [("pbe", "pbe"), ("scan", "scan"), ("m06-2x", "m062x")]:
+        mp = pdft.RKS(pm).density_fit()
+        mp.xc = xc_p
+        mp.grids.level = 4
+        mp.kernel()
+        mg = gdft_dft.RKS(gm, xc=xc_g).run()
+        assert mg.converged
+        assert abs(mg.e_tot - mp.e_tot) < 5e-4
+
+
+def test_cosx_diffuse_ghost_rsh(monkeypatch: pytest.MonkeyPatch) -> None:
+    """COSX seminumerical exchange on diffuse H2O, F-, ghost N2, and CAM-B3LYP vs PySCF."""
+    monkeypatch.setenv("GDFT_COSX", "1")
+    cases = [
+        (
+            "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+            "aug-cc-pvdz",
+            0,
+            None,
+            None,
+            5e-4,
+        ),
+        ("F 0 0 0", "aug-cc-pvdz", -1, None, None, 5e-4),
+        (
+            "N 0 0 -2.0; N 0 0 -0.9; ghost:N 0 0 0.9; ghost:N 0 0 2.0",
+            "def2-svp",
+            0,
+            None,
+            None,
+            5e-4,
+        ),
+        (
+            "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+            "def2-svp",
+            0,
+            "cam-b3lyp",
+            "cam_b3lyp",
+            5e-4,
+        ),
+    ]
+    for geom, basis, charge, xc_g, xc_p, tol in cases:
+        pm = _pmol(geom, basis, charge=charge)
+        gm = gdft.M(atom=geom, basis=basis, charge=charge)
+        if xc_g is None:
+            mp = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+            mg = gscf.RHF(gm).run()
+        else:
+            mp = pdft.RKS(pm).density_fit(auxbasis="def2-universal-jkfit")
+            mp.xc = xc_p
+            mp.grids.level = 4
+            mp.kernel()
+            mg = gdft_dft.RKS(gm, xc=xc_g).run()
+        assert mg.converged
+        assert abs(mg.e_tot - mp.e_tot) < tol
+
+
+def test_daug_diffuse_metric_conditioning() -> None:
+    """Doubly augmented d-aug-cc-pVDZ metric Cholesky conditioning on H2O and He2 vs PySCF."""
+    for geom in [
+        "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+        "He 0 0 0; He 0 0 2.5",
+    ]:
+        pm = _pmol(geom, "d-aug-cc-pvdz")
+        gm = gdft.M(atom=geom, basis="d-aug-cc-pvdz")
+        mp = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+        mg = gscf.RHF(gm).run()
+        assert mg.converged
+        assert abs(mg.e_tot - mp.e_tot) < 2e-4
+
+
+def test_newton_qc_scf_oscillating_c2_n2() -> None:
+    """Second-order QC-SCF (newton) on small-gap C2 (1.8 A) and stretched N2 (2.2 A) vs PySCF."""
+    for geom in ["C 0 0 0; C 0 0 1.80", "N 0 0 0; N 0 0 2.20"]:
+        pm = _pmol(geom, "def2-svp")
+        gm = gdft.M(atom=geom, basis="def2-svp")
+        mp = pscf.RHF(pm).density_fit().newton().run()
+        mg = gscf.RHF(gm).newton().run()
+        assert mg.converged
+        assert abs(mg.e_tot - mp.e_tot) < 1e-4

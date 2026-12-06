@@ -130,3 +130,71 @@ def test_iop_range_separated_sr_lr_hfx(g16_bin):
     assert abs(e_both - e_sr) > 1e-3, (
         f"expected LR HF weight to shift energy: {e_both:.8f} vs {e_sr:.8f}"
     )
+
+
+def test_g16_zmatrix_collinear_dummy_signed() -> None:
+    """G16 Z-matrix with dummy atom X, collinear CO2, negative dihedral, and Variables matches Cartesian."""
+    import gdft
+
+    gjf_cart = "# HF/def2-svp\n\nco2\n\n0 1\nC 0 0 0\nO 0 0 1.16\nO 0 0 -1.16\n"
+    gjf_zmat = (
+        "# HF/def2-svp\n\nco2 zmat\n\n0 1\n"
+        "C\n"
+        "X 1 1.0\n"
+        "O 1 rco 2 90.0\n"
+        "O 1 rco 2 90.0 3 -180.0\n\n"
+        "rco=1.16\n"
+    )
+    e_cart = gdft.g16.run(gjf_cart).e_tot
+    res_z = gdft.g16.run(gjf_zmat)
+    assert res_z.converged
+    assert abs(res_z.e_tot - e_cart) < 1e-7
+
+
+def test_g16_counterpoise_bsse_vs_pyscf() -> None:
+    """G16 Counterpoise=2 on He2 dimer matches PySCF BSSE-corrected interaction energy."""
+    import gdft
+    from pyscf import scf as pscf
+
+    gjf = (
+        "# HF/def2-svp Counterpoise=2\n\nhe2 cp\n\n0 1\n"
+        "He(Fragment=1) 0.0 0.0 0.0\n"
+        "He(Fragment=2) 0.0 0.0 2.5\n"
+    )
+    res = gdft.g16.run(gjf)
+    assert res.converged
+    m_ab = (
+        pscf.RHF(gto.M(atom="He 0 0 0; He 0 0 2.5", basis="def2-svp", verbose=0))
+        .density_fit()
+        .run()
+    )
+    m_a = (
+        pscf.RHF(gto.M(atom="He 0 0 0; ghost:He 0 0 2.5", basis="def2-svp", verbose=0))
+        .density_fit()
+        .run()
+    )
+    e_cp_ref = float(m_ab.e_tot) - 2.0 * float(m_a.e_tot)
+    m_cp = re.search(r"Counterpoise corrected energy\s*=\s*([-0-9.]+)", res.log)
+    assert m_cp is not None
+    # Check total counterpoise-corrected energy vs PySCF
+    m_mono = (
+        pscf.RHF(gto.M(atom="He 0 0 0", basis="def2-svp", verbose=0))
+        .density_fit()
+        .run()
+    )
+    e_tot_cp_ref = 2.0 * float(m_mono.e_tot) + e_cp_ref
+    assert abs(float(m_cp.group(1)) - e_tot_cp_ref) < 2e-4
+
+
+def test_g16_smd_gd3bj_no_silent_drop() -> None:
+    """G16 route modifiers SMD and EmpiricalDispersion=GD3BJ must not be silently dropped."""
+    import gdft
+
+    base = gdft.g16.run(f"# B3LYP/def2-svp\n\nh2o\n\n{H2O_GJF}")
+    smd = gdft.g16.run(f"# B3LYP/def2-svp SCRF=(SMD,Solvent=Water)\n\nh2o\n\n{H2O_GJF}")
+    disp = gdft.g16.run(
+        f"# B3LYP/def2-svp EmpiricalDispersion=GD3BJ\n\nh2o\n\n{H2O_GJF}"
+    )
+    assert base.converged and smd.converged and disp.converged
+    assert smd.e_tot < base.e_tot - 1e-3
+    assert disp.e_tot < base.e_tot - 1e-4

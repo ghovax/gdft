@@ -53,3 +53,89 @@ def test_h2_g4_cbsqb3_composite(g16_bin: str) -> None:
         e_g = parse_scf(log)
         assert rc == 0 and "Normal termination" in log and e_g is not None
         assert e_g < -1.10
+
+
+def test_tric_linear_angle_co2_hcn_opt() -> None:
+    """TRIC geometry optimization on linear CO2 and HCN converges without B-matrix singularity."""
+    import gdft
+
+    for gjf in [
+        "# HF/sto-3g Opt\n\nco2\n\n0 1\nC 0 0 0\nO 0 0 1.25\nO 0 0 -1.25\n",
+        "# HF/sto-3g Opt\n\nhcn\n\n0 1\nH 0 0 -1.15\nC 0 0 0\nN 0 0 1.22\n",
+    ]:
+        res = gdft.g16.run(gjf)
+        assert res.converged
+        assert "Stationary point found" in res.log
+
+
+def test_tric_disconnected_dimer_he2_opt() -> None:
+    """TRIC geometry optimization on disconnected He...He dimer converges without NaN."""
+    import gdft
+
+    gjf = "# B3LYP/def2-svp EmpiricalDispersion=GD3BJ Opt\n\nhe2\n\n0 1\nHe 0 0 0\nHe 0 0 3.2\n"
+    res = gdft.g16.run(gjf)
+    assert res.converged
+    assert "NaN" not in res.log and "nan" not in res.log.lower()
+
+
+def test_dispersion_d3bj_grad_vs_fd() -> None:
+    """EmpiricalDispersion=GD3BJ analytic gradient on He2 matches finite difference."""
+    import re
+
+    import gdft
+
+    r0 = 2.8
+    h = 1e-3
+    bohr_per_ang = 1.0 / 0.529177210903
+    ep = gdft.g16.run(
+        f"# B3LYP/def2-svp EmpiricalDispersion=GD3BJ\n\nhe2\n\n0 1\nHe 0 0 0\nHe 0 0 {r0 + h}\n"
+    ).e_tot
+    em = gdft.g16.run(
+        f"# B3LYP/def2-svp EmpiricalDispersion=GD3BJ\n\nhe2\n\n0 1\nHe 0 0 0\nHe 0 0 {r0 - h}\n"
+    ).e_tot
+    fd_fz = (ep - em) / (2.0 * h * bohr_per_ang)
+    rf = gdft.g16.run(
+        f"# B3LYP/def2-svp EmpiricalDispersion=GD3BJ Force\n\nhe2\n\n0 1\nHe 0 0 0\nHe 0 0 {r0}\n"
+    )
+    assert rf.converged
+    fidx = rf.log.find("Forces (Hartrees/Bohr)")
+    assert fidx != -1
+    m = re.search(
+        r"^\s*2\s+2\s+[-0-9.]+\s+[-0-9.]+\s+([-0-9.]+)", rf.log[fidx:], re.MULTILINE
+    )
+    assert m is not None
+    an_fz = -float(m.group(1))
+    assert abs(an_fz - fd_fz) < 5e-4
+
+
+def test_boys_pm_localization_degenerate_ch4_pgroup() -> None:
+    """Boys/PipekMezey localization on degenerate CH4 preserves unitarity; pgroup symmetry tolerances."""
+    import gdft
+    import numpy as np
+    from gdft import lo as glo
+    from gdft import scf as gscf
+    from gdft import symm as gsym
+
+    ch4 = (
+        "C 0 0 0; H 0.629 0.629 0.629; H -0.629 -0.629 0.629; "
+        "H -0.629 0.629 -0.629; H 0.629 -0.629 -0.629"
+    )
+    gm = gdft.M(atom=ch4, basis="def2-svp")
+    mf = gscf.RHF(gm).run()
+    occ = mf.mo_coeff[:, :5]
+    ovlp = gm.intor("int1e_ovlp")
+
+    for loc_cls in (glo.Boys, glo.PipekMezey):
+        c_loc = loc_cls(gm, occ).kernel()
+        gram = c_loc.T @ ovlp @ c_loc
+        assert float(np.max(np.abs(gram - np.eye(5)))) < 1e-8
+
+    # Exact Td vs slightly perturbed C1 near-symmetry tolerance
+    pg_exact = gsym.detect_symm(gm)[0]
+    assert pg_exact.lower() in ("td", "d2d", "c2v")
+    ch4_pert = (
+        "C 0 0 0; H 0.629 0.629 0.629; H -0.629 -0.629 0.629; "
+        "H -0.629 0.629 -0.629; H 0.629 -0.629 -0.619"
+    )
+    pg_pert = gsym.detect_symm(gdft.M(atom=ch4_pert, basis="sto-3g"))[0]
+    assert pg_pert.lower() != "td"

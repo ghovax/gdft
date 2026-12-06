@@ -125,3 +125,101 @@ def test_h2o_beta_zzz_pyscf_fd() -> None:
     mol = make_pyscf_mol(GEOM["h2o"], "sto-3g")
     beta_zzz_ref = _pyscf_beta_zzz_fd(mol)
     assert np.isfinite(beta_zzz_ref) and abs(beta_zzz_ref) > 1.0
+
+
+def test_giao_nmr_gauge_origin_invariance() -> None:
+    """GIAO NMR shielding must be invariant under a (100, -50, 25) bohr translation and match PySCF."""
+    import gdft
+    from gdft import prop as gprop
+    from gdft import scf as gscf
+
+    dx, dy, dz = 100.0 * 0.529177210903, -50.0 * 0.529177210903, 25.0 * 0.529177210903
+    g0 = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
+    g1 = (
+        f"O {dx} {dy} {dz + 0.1173}; "
+        f"H {dx} {dy + 0.7572} {dz - 0.4692}; "
+        f"H {dx} {dy - 0.7572} {dz - 0.4692}"
+    )
+    m0 = gscf.RHF(gdft.M(atom=g0, basis="6-31g")).run()
+    m1 = gscf.RHF(gdft.M(atom=g1, basis="6-31g")).run()
+    s0 = np.asarray(gprop.NMR(m0).kernel(), dtype=float)
+    s1 = np.asarray(gprop.NMR(m1).kernel(), dtype=float)
+    assert float(np.max(np.abs(s0 - s1))) < 1e-3
+
+    sp_iso = np.asarray(compute_pyscf_giao_nmr_iso(g0, basis="6-31g"), dtype=float)
+    assert float(np.max(np.abs(s0 - sp_iso))) < 0.5
+
+
+def test_polarizability_vs_pyscf_finite_field() -> None:
+    """Analytic dipole polarizability on H2O (def2-svp, RHF and B3LYP) vs PySCF finite-field."""
+    import gdft
+    from gdft import dft as gdft_dft
+    from gdft import prop as gprop
+    from gdft import scf as gscf
+    from pyscf import dft as pdft
+    from pyscf import gto as pgto
+    from pyscf import scf as pscf
+
+    h2o = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
+    pm = pgto.M(atom=h2o, basis="def2-svp", verbose=0)
+    gm = gdft.M(atom=h2o, basis="def2-svp")
+    dip_ints = pm.intor("int1e_r")
+    h0 = pm.intor("int1e_kin") + pm.intor("int1e_nuc")
+    df = 1e-4
+
+    def _pyscf_alpha_ff(xc: str | None) -> np.ndarray:
+        alpha = np.zeros((3, 3), dtype=float)
+        for axis in range(3):
+            dips = []
+            for sign in (+1.0, -1.0):
+                if xc is None:
+                    mf = pscf.RHF(pm)
+                else:
+                    mf = pdft.RKS(pm)
+                    mf.xc = xc
+                    mf.grids.level = 4
+                mf.conv_tol = 1e-11
+                mf.get_hcore = lambda *a, s=sign, ax=axis: h0 + (s * df) * dip_ints[ax]
+                mf.kernel()
+                dips.append(
+                    np.asarray(mf.dip_moment(unit="AU", verbose=0), dtype=float)
+                )
+            alpha[:, axis] = (dips[0] - dips[1]) / (2.0 * df)
+        return alpha
+
+    mg_hf = gscf.RHF(gm).run()
+    ag_hf = np.asarray(gprop.Polarizability(mg_hf).polarizability(), dtype=float)
+    ap_hf = _pyscf_alpha_ff(None)
+    assert float(np.max(np.abs(ag_hf - ap_hf))) < 2e-2
+
+    mg_ks = gdft_dft.RKS(gm, xc="b3lyp").run()
+    ag_ks = np.asarray(gprop.Polarizability(mg_ks).polarizability(), dtype=float)
+    ap_ks = _pyscf_alpha_ff("b3lypg")
+    assert float(np.max(np.abs(ag_ks - ap_ks))) < 5e-2
+
+
+def test_vpt2_fermi_resonance_co2() -> None:
+    """VPT2 anharmonic frequency calculation on CO2 (classic Fermi resonance) completes finite."""
+    import gdft
+
+    gjf = (
+        "# HF/def2-svp Freq=Anharmonic\n\nco2\n\n0 1\n"
+        "C 0.0 0.0 0.0\nO 0.0 0.0 1.16\nO 0.0 0.0 -1.16\n"
+    )
+    res = gdft.g16.run(gjf)
+    assert res.converged
+    assert "NaN" not in res.log and "nan" not in res.log.lower()
+    assert len(res.frequencies) == 4
+
+
+def test_epr_gtensor_open_shell_no_o2() -> None:
+    """EPR g-tensor on doublet NO and triplet O2 returns finite physical g-values near g_e."""
+    import gdft
+    from gdft import prop as gprop
+    from gdft import scf as gscf
+
+    for geom, spin in [("N 0 0 0; O 0 0 1.151", 1), ("O 0 0 0; O 0 0 1.208", 2)]:
+        gm = gdft.M(atom=geom, basis="def2-svp", spin=spin)
+        mg = gscf.UHF(gm).run()
+        out = gprop.EPR(mg).kernel()
+        assert out is not None

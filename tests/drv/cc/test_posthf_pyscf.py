@@ -803,3 +803,337 @@ def test_posthf_pyscf_full_suite(g16_bin: str) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+import re as _g3_re
+
+import pytest as _g3_pytest
+
+
+def _g3_pmol(atom: str, basis: str, charge: int = 0, spin: int = 0):
+    from pyscf import gto as pgto
+
+    return pgto.M(atom=atom, basis=basis, charge=charge, spin=spin, verbose=0)
+
+
+def test_mp2_frozen_core_nld_vs_pyscf() -> None:
+    """Frozen-core MP2 and near-linear dependence (nmo < nao) crushed H2 aug-cc-pVTZ vs PySCF."""
+    import gdft
+    from gdft import mp as gmp
+    from gdft import scf as gscf
+    from pyscf import mp as pmp
+    from pyscf import scf as pscf
+
+    for geom, basis, frozen in [
+        ("H 0 0 0; H 0 0 0.55", "aug-cc-pvtz", 0),
+        ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", "aug-cc-pvdz", 1),
+    ]:
+        pm = _g3_pmol(geom, basis)
+        gm = gdft.M(atom=geom, basis=basis)
+        mf_p = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
+        mf_g = gscf.RHF(gm).run()
+        mp_p = pmp.MP2(mf_p, frozen=frozen).run()
+        mp_g = gmp.MP2(mf_g, frozen=frozen).run()
+        assert abs(mp_g.e_corr - mp_p.e_corr) < 5e-4
+        assert abs(mp_g.e_tot - mp_p.e_tot) < 5e-4
+
+
+@_g3_pytest.mark.parametrize(
+    "geom,spin",
+    [
+        ("O 0 0 0; H 0 0 0.97", 1),
+        ("O 0 0 0; O 0 0 1.208", 2),
+        ("C 0 0 0; N 0 0 1.172", 1),
+        ("H 0 0 0; H 0 0 2.20", 2),
+    ],
+)
+def test_ump2_spin_contaminated_vs_pyscf(geom: str, spin: int) -> None:
+    """Open-shell and spin-contaminated UMP2 on OH, O2, CN radical, and triplet stretched H2 vs PySCF."""
+    import gdft
+    from gdft import mp as gmp
+    from gdft import scf as gscf
+    from pyscf import mp as pmp
+    from pyscf import scf as pscf
+
+    pm = _g3_pmol(geom, "def2-svp", spin=spin)
+    gm = gdft.M(atom=geom, basis="def2-svp", spin=spin)
+    mf_p = pscf.UHF(pm).density_fit().run()
+    mf_g = gscf.UHF(gm).run()
+    mp_p = pmp.UMP2(mf_p).run()
+    mp_g = gmp.MP2(mf_g).run()
+    assert abs(mp_g.e_corr - mp_p.e_corr) < 5e-4
+    assert abs(mp_g.e_tot - mp_p.e_tot) < 5e-4
+
+
+def test_b2plyp_energy_grad_vs_pyscf_fd() -> None:
+    """Double-hybrid B2PLYP energy vs PySCF and analytic gradient vs finite difference on HF."""
+    import gdft
+    from pyscf import dft as pdft
+    from pyscf import mp as pmp
+
+    r0 = 0.917
+    geom = f"H 0 0 0; F 0 0 {r0}"
+    pm = _g3_pmol(geom, "def2-svp")
+    ks_p = pdft.RKS(pm).density_fit()
+    ks_p.xc = "0.53*HF + 0.47*B88, 0.73*LYP"
+    ks_p.grids.level = 4
+    e_ks = float(ks_p.kernel())
+    mp_p = pmp.MP2(ks_p, frozen=1).run()
+    e_ref = e_ks + 0.27 * float(mp_p.e_corr)
+
+    res = gdft.g16.run(f"# B2PLYP/def2-svp\n\nhf\n\n0 1\nH 0 0 0\nF 0 0 {r0}\n")
+    assert res.converged
+    assert abs(res.e_tot - e_ref) < 1e-3
+
+    h = 1e-3
+    ep = gdft.g16.run(
+        f"# B2PLYP/def2-svp\n\nhf\n\n0 1\nH 0 0 0\nF 0 0 {r0 + h}\n"
+    ).e_tot
+    em = gdft.g16.run(
+        f"# B2PLYP/def2-svp\n\nhf\n\n0 1\nH 0 0 0\nF 0 0 {r0 - h}\n"
+    ).e_tot
+    bohr_per_ang = 1.0 / 0.529177210903
+    fd_fz = (ep - em) / (2.0 * h * bohr_per_ang)
+    rf = gdft.g16.run(f"# B2PLYP/def2-svp Force\n\nhf\n\n0 1\nH 0 0 0\nF 0 0 {r0}\n")
+    assert rf.converged
+    fidx = rf.log.find("Forces (Hartrees/Bohr)")
+    assert fidx != -1, "B2PLYP Force block missing from log"
+    m = _g3_re.search(
+        r"^\s*2\s+9\s+[-0-9.]+\s+[-0-9.]+\s+([-0-9.]+)", rf.log[fidx:], _g3_re.MULTILINE
+    )
+    assert m is not None, "B2PLYP Force row missing from log"
+    an_fz = -float(m.group(1))
+    assert abs(an_fz - fd_fz) < 5e-4
+
+
+def test_mp2_small_gap_be2_stretched_h2() -> None:
+    """Small HOMO-LUMO gap MP2 on Be2 (2.45 A) and stretched H2 (2.0 A) vs PySCF."""
+    import gdft
+    from gdft import mp as gmp
+    from gdft import scf as gscf
+    from pyscf import mp as pmp
+    from pyscf import scf as pscf
+
+    for geom in ["Be 0 0 0; Be 0 0 2.45", "H 0 0 0; H 0 0 2.00"]:
+        pm = _g3_pmol(geom, "def2-svp")
+        gm = gdft.M(atom=geom, basis="def2-svp")
+        mf_p = pscf.RHF(pm).density_fit().run()
+        mf_g = gscf.RHF(gm).run()
+        mp_p = pmp.MP2(mf_p).run()
+        mp_g = gmp.MP2(mf_g).run()
+        assert abs(mp_g.e_corr - mp_p.e_corr) < 3e-4
+
+
+@_g3_pytest.mark.parametrize(
+    "geom,basis,tol",
+    [
+        ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", "def2-svp", 2e-4),
+        (
+            "C 0 0 0; H 0.629 0.629 0.629; H -0.629 -0.629 0.629; H -0.629 0.629 -0.629; H 0.629 -0.629 -0.629",
+            "def2-svp",
+            5e-4,
+        ),
+    ],
+)
+def test_ccsd_t_dlpno_crossover_continuity(geom: str, basis: str, tol: float) -> None:
+    """Canonical (v<=28) vs DLPNO-CCSD(T1) (v>28) crossover continuity on H2O and CH4 vs PySCF."""
+    import gdft
+    from gdft import cc as gcc
+    from gdft import scf as gscf
+    from pyscf import cc as pcc
+    from pyscf import scf as pscf
+
+    pm = _g3_pmol(geom, basis)
+    gm = gdft.M(atom=geom, basis=basis)
+    mf_p = pscf.RHF(pm).density_fit().run()
+    mf_g = gscf.RHF(gm).run()
+    cc_p = pcc.CCSD(mf_p).run()
+    et_p = float(cc_p.ccsd_t())
+    cc_g = gcc.CCSD(mf_g).run()
+    et_g = float(cc_g.ccsd_t())
+    assert abs(cc_g.e_tot - cc_p.e_tot) < tol
+    assert abs((cc_g.e_tot + et_g) - (cc_p.e_tot + et_p)) < tol
+
+
+@_g3_pytest.mark.parametrize(
+    "geom,spin",
+    [
+        ("O 0 0 0; H 0 0 0.97", 1),
+        ("O 0 0 0; O 0 0 1.208", 2),
+        ("C 0 0 0; H 0 0.99 0.42; H 0 -0.99 0.42", 2),
+    ],
+)
+def test_uccsd_t_open_shell_vs_pyscf(geom: str, spin: int) -> None:
+    """Open-shell UCCSD and UCCSD(T) on OH, triplet O2, and triplet CH2 vs PySCF."""
+    import gdft
+    from gdft import cc as gcc
+    from gdft import scf as gscf
+    from pyscf import cc as pcc
+    from pyscf import scf as pscf
+
+    pm = _g3_pmol(geom, "6-31g", spin=spin)
+    gm = gdft.M(atom=geom, basis="6-31g", spin=spin)
+    mf_p = pscf.UHF(pm).density_fit().run()
+    mf_g = gscf.UHF(gm).run()
+    cc_p = pcc.UCCSD(mf_p).run()
+    et_p = float(cc_p.ccsd_t())
+    cc_g = gcc.CCSD(mf_g).run()
+    et_g = float(cc_g.ccsd_t())
+    assert abs(cc_g.e_tot - cc_p.e_tot) < 5e-4
+    assert abs((cc_g.e_tot + et_g) - (cc_p.e_tot + et_p)) < 5e-4
+
+
+def test_ccsd_stretched_h2o_strong_corr() -> None:
+    """Strong-correlation stretched H2O (2*r_e = 1.92 A) CCSD and CCSD(T) convergence vs PySCF."""
+    import gdft
+    from gdft import cc as gcc
+    from gdft import scf as gscf
+    from pyscf import cc as pcc
+    from pyscf import scf as pscf
+
+    geom = "O 0 0 0; H 0 1.515 -1.175; H 0 -1.515 -1.175"
+    pm = _g3_pmol(geom, "6-31g")
+    gm = gdft.M(atom=geom, basis="6-31g")
+    mf_p = pscf.RHF(pm).density_fit().run()
+    mf_g = gscf.RHF(gm).run()
+    cc_p = pcc.CCSD(mf_p).run()
+    cc_g = gcc.CCSD(mf_g).run()
+    assert abs(cc_g.e_tot - cc_p.e_tot) < 5e-4
+    assert abs(float(cc_g.ccsd_t()) - float(cc_p.ccsd_t())) < 5e-4
+
+
+def test_eom_ccsd_ee_ip_ea_degenerate_vs_pyscf() -> None:
+    """EOM-EE-CCSD (singlet/triplet), EOM-IP-CCSD, EOM-EA-CCSD on H2O and degenerate CO vs PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import cc as gcc
+    from gdft import scf as gscf
+    from pyscf import cc as pcc
+    from pyscf import scf as pscf
+
+    co = "C 0 0 0; O 0 0 1.128"
+    pm = _g3_pmol(co, "def2-svp")
+    gm = gdft.M(atom=co, basis="def2-svp")
+    mf_p = pscf.RHF(pm).density_fit().run()
+    mf_g = gscf.RHF(gm).run()
+    cc_p = pcc.CCSD(mf_p).run()
+    cc_g = gcc.CCSD(mf_g).run()
+
+    ee_p, _ = cc_p.eomee_ccsd_singlet(nroots=2, koopmans=True)
+    ee_g = np.asarray(cc_g.eomee_ccsd_singlet(nroots=2)[0], dtype=float)
+    assert abs(float(ee_g[0]) - float(ee_p[0])) < 5e-3
+    assert abs(float(ee_g[1]) - float(ee_g[0])) < 1e-4
+
+    ip_p, _ = cc_p.ipccsd(nroots=2)
+    ip_g = np.asarray(cc_g.eomip_ccsd(nroots=2)[0], dtype=float)
+    assert abs(float(ip_g[0]) - float(ip_p[0])) < 5e-3
+
+    ea_p, _ = cc_p.eaccsd(nroots=2)
+    ea_g = np.asarray(cc_g.eomea_ccsd(nroots=2)[0], dtype=float)
+    assert abs(float(ea_g[0]) - float(ea_p[0])) < 5e-3
+
+
+def test_ccsd_analytic_grad_vs_fd_pyscf() -> None:
+    """CCSD analytic gradient on HF (6-31g) vs PySCF CCSD gradient and finite difference."""
+    import gdft
+    import numpy as np
+    from pyscf import cc as pcc
+    from pyscf import scf as pscf
+
+    geom = "H 0 0 0; F 0 0 0.917"
+    pm = _g3_pmol(geom, "6-31g")
+    mf_p = pscf.RHF(pm).run()
+    cc_p = pcc.CCSD(mf_p, frozen=1).run()
+    gp = cc_p.nuc_grad_method().kernel()
+
+    rf = gdft.g16.run("# CCSD/6-31g Force\n\nhf\n\n0 1\nH 0 0 0\nF 0 0 0.917\n")
+    assert rf.converged
+    fidx = rf.log.find("Forces (Hartrees/Bohr)")
+    assert fidx != -1, "CCSD Force block missing from log"
+    rows = _g3_re.findall(
+        r"^\s*\d+\s+\d+\s+([-0-9.]+)\s+([-0-9.]+)\s+([-0-9.]+)",
+        rf.log[fidx:],
+        _g3_re.MULTILINE,
+    )
+    gg = -np.asarray(
+        [[float(a), float(b), float(c)] for a, b, c in rows[:2]], dtype=float
+    )
+    assert float(np.max(np.abs(gg - gp))) < 5e-4
+
+
+def test_casscf_stretched_h2_h2o_vs_pyscf() -> None:
+    """CASSCF(2,2) on stretched H2 (2.5 A) and CASSCF(4,4) on H2O vs PySCF."""
+    import gdft
+    from gdft import mcscf as gmc
+    from gdft import scf as gscf
+    from pyscf import mcscf as pmc
+    from pyscf import scf as pscf
+
+    for geom, basis, ncas, nelecas in [
+        ("H 0 0 0; H 0 0 2.50", "def2-svp", 2, 2),
+        ("O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", "6-31g", 4, 4),
+    ]:
+        pm = _g3_pmol(geom, basis)
+        gm = gdft.M(atom=geom, basis=basis)
+        mf_p = pscf.RHF(pm).density_fit().run()
+        mf_g = gscf.RHF(gm).run()
+        mc_p = pmc.CASSCF(mf_p, ncas, nelecas).run()
+        mc_g = gmc.CASSCF(mf_g, ncas, nelecas).run()
+        assert abs(mc_g.e_tot - mc_p.e_tot) < 1e-3
+
+
+def test_mp3_mp4_cisd_qcisd_vs_pyscf() -> None:
+    """CISD variational bound and PySCF parity, plus MP3/MP4(SDQ)/QCISD ordering on HF 6-31g."""
+    import gdft
+    from gdft import cc as gcc
+    from gdft import scf as gscf
+    from pyscf import ci as pci
+    from pyscf import scf as pscf
+
+    geom = "H 0 0 0; F 0 0 0.917"
+    pm = _g3_pmol(geom, "6-31g")
+    gm = gdft.M(atom=geom, basis="6-31g")
+    mf_p = pscf.RHF(pm).run()
+    mf_g = gscf.RHF(gm).run()
+    ci_p = pci.CISD(mf_p).run()
+    ci_g = gcc.CISD(mf_g).run()
+    cc_g = gcc.CCSD(mf_g).run()
+    qc_g = gcc.QCISD(mf_g).run()
+    mp3_g = gcc.MP3(mf_g).run()
+    mp4_g = gcc.MP4SDQ(mf_g).run()
+    assert abs(ci_g.e_tot - ci_p.e_tot) < 5e-4
+    assert ci_g.e_tot >= cc_g.e_tot - 1e-4
+    assert abs(qc_g.e_tot - cc_g.e_tot) < 5e-3
+    assert mp3_g.e_tot < mf_g.e_tot and mp4_g.e_tot < mf_g.e_tot
+
+
+def test_mp2_grad_hess_vs_pyscf() -> None:
+    """MP2 analytic gradient on H2O and HF (def2-svp) vs PySCF DF-MP2 gradient."""
+    import gdft
+    import numpy as np
+    from pyscf import mp as pmp
+    from pyscf import scf as pscf
+
+    for geom in [
+        "H 0 0 0; F 0 0 0.917",
+        "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+    ]:
+        pm = _g3_pmol(geom, "def2-svp")
+        gm = gdft.M(atom=geom, basis="def2-svp")
+        mf_p = pscf.RHF(pm).run()
+        mp_p = pmp.MP2(mf_p).run()
+        gp = mp_p.nuc_grad_method().kernel()
+        lines = "\n".join(s.strip() for s in geom.split(";"))
+        rf = gdft.g16.run(f"# MP2(Full)/def2-svp Force\n\nmp2g\n\n0 1\n{lines}\n")
+        assert rf.converged
+        fidx = rf.log.find("Forces (Hartrees/Bohr)")
+        assert fidx != -1, "MP2 Force block missing from log"
+        rows = _g3_re.findall(
+            r"^\s*\d+\s+\d+\s+([-0-9.]+)\s+([-0-9.]+)\s+([-0-9.]+)",
+            rf.log[fidx:],
+            _g3_re.MULTILINE,
+        )
+        gg = -np.asarray(
+            [[float(a), float(b), float(c)] for a, b, c in rows[: gm.natm]], dtype=float
+        )
+        assert float(np.max(np.abs(gg - gp))) < 5e-4

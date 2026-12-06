@@ -552,3 +552,95 @@ def test_ddcosmo_pyscf_oracle(g16_bin: str) -> None:
 
 if __name__ == "__main__":
     main()
+
+
+def test_pcm_vacuum_conductor_limits() -> None:
+    """PCM/CPCM eps -> 1 vacuum limit matches gas phase; eps = 1e6 conductor limit matches CPCM."""
+    import gdft
+    from gdft import scf as gscf
+
+    h2o = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
+    gm = gdft.M(atom=h2o, basis="def2-svp")
+    e_gas = float(gscf.RHF(gm).run().e_tot)
+    e_vac = float(gscf.RHF(gm).PCM(eps=1.0001).run().e_tot)
+    assert abs(e_vac - e_gas) < 1e-4
+
+    e_ief_inf = float(gscf.RHF(gm).PCM(method="IEFPCM", eps=1e6).run().e_tot)
+    e_cpcm_inf = float(gscf.RHF(gm).CPCM(eps=1e6).run().e_tot)
+    assert abs(e_ief_inf - e_cpcm_inf) < 1e-4
+
+
+def test_pcm_cpcm_ddcosmo_grad_vs_fd() -> None:
+    """Analytic nuclear gradients for IEFPCM, CPCM, and ddCOSMO match finite difference on HF."""
+    import gdft
+    from gdft import scf as gscf
+
+    r0 = 0.95
+    h = 1e-3
+    bohr_per_ang = 1.0 / 0.529177210903
+
+    def _build(r_val: float, kind: str):
+        gm = gdft.M(atom=f"H 0 0 0; F 0 0 {r_val}", basis="def2-svp")
+        mf = gscf.RHF(gm)
+        if kind == "ief":
+            return mf.PCM(solvent="water", method="IEFPCM").run()
+        if kind == "cpcm":
+            return mf.CPCM(solvent="water").run()
+        return mf.ddCOSMO(solvent="water").run()
+
+    for kind in ("ief", "cpcm", "ddcosmo"):
+        m0 = _build(r0, kind)
+        g_an = float(m0.nuc_grad_method().kernel()[1, 2])
+        ep = float(_build(r0 + h, kind).e_tot)
+        em = float(_build(r0 - h, kind).e_tot)
+        g_fd = (ep - em) / (2.0 * h * bohr_per_ang)
+        assert abs(g_an - g_fd) < 5e-4, f"{kind}: an={g_an} fd={g_fd}"
+
+
+def test_pcm_swig_switching_smoothness() -> None:
+    """PCM SWIG cavity switching produces smooth energy and gradient across HF bond stretch."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+
+    rs = np.linspace(0.85, 1.85, 11)
+    es = []
+    gs = []
+    for rv in rs:
+        gm = gdft.M(atom=f"H 0 0 0; F 0 0 {rv:.4f}", basis="def2-svp")
+        mf = gscf.RHF(gm).PCM(solvent="water").run()
+        es.append(float(mf.e_tot))
+        gs.append(float(mf.nuc_grad_method().kernel()[1, 2]))
+    assert np.all(np.isfinite(es)) and np.all(np.isfinite(gs))
+    # Second differences of gradient must remain smooth (no switching discontinuity spike)
+    d2g = np.diff(gs, 2)
+    assert float(np.max(np.abs(d2g))) < 0.15
+
+
+def test_smd_solvation_grad_vs_fd() -> None:
+    """SMD water solvation shift is exothermic and analytic gradient matches finite difference on HF."""
+    import gdft
+    from gdft import scf as gscf
+
+    r0 = 0.95
+    h = 1e-3
+    bohr_per_ang = 1.0 / 0.529177210903
+    gm0 = gdft.M(atom=f"H 0 0 0; F 0 0 {r0}", basis="def2-svp")
+    e_gas = float(gscf.RHF(gm0).run().e_tot)
+    m0 = gscf.RHF(gm0).SMD(solvent="water").run()
+    assert m0.e_tot < e_gas
+    g_an = float(m0.nuc_grad_method().kernel()[1, 2])
+    ep = float(
+        gscf.RHF(gdft.M(atom=f"H 0 0 0; F 0 0 {r0 + h}", basis="def2-svp"))
+        .SMD(solvent="water")
+        .run()
+        .e_tot
+    )
+    em = float(
+        gscf.RHF(gdft.M(atom=f"H 0 0 0; F 0 0 {r0 - h}", basis="def2-svp"))
+        .SMD(solvent="water")
+        .run()
+        .e_tot
+    )
+    g_fd = (ep - em) / (2.0 * h * bohr_per_ang)
+    assert abs(g_an - g_fd) < 5e-4

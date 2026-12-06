@@ -165,3 +165,56 @@ def test_anthracene_rhf_ccpvdz(g16_bin: str) -> None:
         tol=1e-4,
         timeout=180,
     )
+
+
+def test_x2c_nonrelativistic_c_inf_limit() -> None:
+    """X2C and DKH2 1e core Hamiltonians converge to non-relativistic T+V as c -> inf."""
+    import gdft
+    import numpy as np
+    from gdft import x2c as gx2c
+
+    gm = gdft.M(atom="H 0 0 0; Br 0 0 1.414", basis="def2-svp")
+    h_nr = gm.intor("int1e_kin") + gm.intor("int1e_nuc")
+    h_x2c_inf = gx2c.get_hcore(gm, method="x2c", light_speed=1e6)
+    h_dkh_inf = gx2c.get_hcore(gm, method="dkh2", light_speed=1e6)
+    assert float(np.max(np.abs(h_x2c_inf - h_nr))) < 1e-6
+    assert float(np.max(np.abs(h_dkh_inf - h_nr))) < 1e-6
+
+
+def test_x2c_dkh2_heavy_hbr_vs_pyscf() -> None:
+    """Scalar-relativistic sfx2c1e on heavy HBr (def2-svp) and HF (def2-tzvp) matches PySCF."""
+    import gdft
+    from gdft import scf as gscf
+    from pyscf import gto as pgto
+    from pyscf import scf as pscf
+
+    for geom, basis in [
+        ("H 0 0 0; Br 0 0 1.414", "def2-svp"),
+        ("H 0 0 0; F 0 0 0.917", "def2-tzvp"),
+    ]:
+        pm = pgto.M(atom=geom, basis=basis, verbose=0)
+        gm = gdft.M(atom=geom, basis=basis)
+        mp = pscf.RHF(pm).density_fit().sfx2c1e().run()
+        mg = gscf.RHF(gm).x2c().run()
+        assert mg.converged
+        assert abs(mg.e_tot - mp.e_tot) < 5e-4
+
+
+def test_ecp_lanl2dz_hi_i2_vs_pyscf() -> None:
+    """ECP (lanl2dz) on HI and I2 RHF energy and analytic gradient match PySCF."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+    from pyscf import gto as pgto
+    from pyscf import scf as pscf
+
+    for geom in ["H 0 0 0; I 0 0 1.609", "I 0 0 0; I 0 0 2.666"]:
+        pm = pgto.M(atom=geom, basis="lanl2dz", ecp="lanl2dz", verbose=0)
+        gm = gdft.M(atom=geom, basis="lanl2dz", ecp="lanl2dz")
+        mp = pscf.RHF(pm).run()
+        mg = gscf.RHF(gm).run()
+        assert mg.converged
+        assert abs(mg.e_tot - mp.e_tot) < 5e-4
+        gp = mp.nuc_grad_method().kernel()
+        gg = mg.nuc_grad_method().kernel()
+        assert float(np.max(np.abs(gg - gp))) < 5e-4
