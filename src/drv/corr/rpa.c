@@ -710,8 +710,24 @@ int gdft_lt_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, 
         return -1;
     const int ntau = (opts && opts->ntau >= 8 && opts->ntau <= 24) ? opts->ntau : 16;
     const int variant = opts ? opts->variant : 0;
+    const double tau_bcsr = (opts && opts->tau_bcsr > 0.0) ? opts->tau_bcsr : 1.0e-8;
     const int kind = variant == 2 ? GDFT_RPA_SIGMA : (variant == 1 ? GDFT_RPA_SOSEX : GDFT_RPA_DRPA);
+    const gdft_mark lmk = gdft_arena_mark();
+    gdft_wfn w_lt = *w;
+    if (w->C && w->n > 0 && w->nmo > 0) {
+        const int64_t len = w->n * w->nmo;
+        double *c_lt = gdft_take((size_t)len * sizeof(double));
+        if (c_lt) {
+            const double thr = tau_bcsr * 1e-2;
+            for (int64_t i = 0; i < len; i++)
+                c_lt[i] = (fabs(w->C[i]) >= thr) ? w->C[i] : 0.0;
+            w_lt.C = c_lt;
+            w_lt.C_f = c_lt;
+        }
+    }
     gdft_rpa_res rres = { 0 };
-    return gdft_rpa_grad(w, job, m, grid_v, kind, ntau, &rres, grad);
+    const int rc = gdft_rpa_grad(&w_lt, job, m, grid_v, kind, ntau, &rres, grad);
+    gdft_arena_free(lmk);
+    return rc;
 }
 

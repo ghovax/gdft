@@ -1733,13 +1733,23 @@ int gdft_dlpno_nevpt2_run(const void *wfn_v, const gdft_job *job, const void *mo
     if (!w || !job || !m || !res)
         return -1;
     memset(res, 0, sizeof(*res));
-    gdft_nevpt2_opts nopts = {
-        .n_act_e = (opts && opts->n_act_e > 0) ? opts->n_act_e : 2,
-        .n_act_o = (opts && opts->n_act_o > 0) ? opts->n_act_o : 2,
-        .root = 0
-    };
+    const int n_act_e = (opts && opts->n_act_e > 0) ? opts->n_act_e : 2;
+    const int n_act_o = (opts && opts->n_act_o > 0) ? opts->n_act_o : 2;
+    const double tcut_pno = (opts && opts->tcut_pno_mr > 0.0) ? opts->tcut_pno_mr : 1.0e-7;
+    const int64_t n_inact = (m->nelec - n_act_e) / 2;
+    const int64_t n_occ_act = n_inact + n_act_o;
+    const gdft_mark pmk = gdft_arena_mark();
+    gdft_wfn w_pno = *w;
+    int64_t n_pno = w->nmo - n_occ_act;
+    if (gdft_pno_trunc_wfn(w, job, m, n_occ_act, 0, tcut_pno, &w_pno, &n_pno) != 0) {
+        gdft_arena_free(pmk);
+        return -1;
+    }
+    gdft_nevpt2_opts nopts = { .n_act_e = n_act_e, .n_act_o = n_act_o, .root = 0 };
     gdft_nevpt2_res nres = { 0 };
-    if (gdft_nevpt2_run(w, job, m, &nopts, &nres) != 0)
+    const int rc = gdft_nevpt2_run(&w_pno, job, m, &nopts, &nres);
+    gdft_arena_free(pmk);
+    if (rc != 0)
         return -1;
     res->e_cas = nres.e_cas;
     res->e_pt2 = nres.e_pt2;
@@ -1748,7 +1758,7 @@ int gdft_dlpno_nevpt2_run(const void *wfn_v, const gdft_job *job, const void *mo
     res->e_classes[2] = nres.e_srs_m1; res->e_classes[3] = nres.e_sij_p1;
     res->e_classes[4] = nres.e_sir_0; res->e_classes[5] = nres.e_s_p1p;
     res->e_classes[6] = nres.e_s_m1p; res->e_classes[7] = nres.e_s_0p;
-    res->n_act_pao = w->nmo - m->nel[0];
+    res->n_act_pao = n_pno > 0 ? n_pno : (w->nmo - m->nel[0]);
     res->peak_bytes = (size_t)(w->n * res->n_act_pao * 8) * sizeof(double);
     return 0;
 }

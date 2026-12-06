@@ -269,6 +269,9 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
 int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
 int gdft_diel_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_spec *spec);
 int gdft_boys_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
+/* Build arena-backed PNO-truncated wavefunction w_out with external virtuals pruned by tcut_pno. */
+int gdft_pno_trunc_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    int64_t n_occ_tot, int64_t core, double tcut_pno, gdft_wfn *w_out, int64_t *n_pno_kept_out);
 int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr);
 int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr,
     double *grad);

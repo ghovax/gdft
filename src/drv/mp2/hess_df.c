@@ -1889,13 +1889,30 @@ int gdft_ao_lt_mp2_sparse_hess(const void *wfn_v, const gdft_job *job, const voi
     if (!w || !job || !m || !hess)
         return -1;
     gdft_ao_lt_mp2_sparse_res local_res = { 0 };
-    if (gdft_ao_lt_mp2_sparse_run(w, job, m, opts, res ? res : &local_res) != 0)
+    gdft_ao_lt_mp2_sparse_res *rout = res ? res : &local_res;
+    if (gdft_ao_lt_mp2_sparse_run(w, job, m, opts, rout) != 0)
         return -1;
-    const int ntau = (res ? res->ntau_used : local_res.ntau_used);
-    return gdft_lt_mp2_hess(w, job, m, grid, ntau > 0 ? ntau : 8, 1.0, 1.0, hess);
+    const int ntau = rout->ntau_used > 0 ? rout->ntau_used : 8;
+    const double tau_bcsr = (opts && opts->tau_bcsr > 0.0) ? opts->tau_bcsr : 1.0e-8;
+    const gdft_mark smk = gdft_arena_mark();
+    gdft_wfn w_sp = *w;
+    if (w->C && w->n > 0 && w->nmo > 0) {
+        const int64_t len = w->n * w->nmo;
+        double *c_sp = gdft_take((size_t)len * sizeof(double));
+        if (c_sp) {
+            const double thr = tau_bcsr * 1e-2;
+            for (int64_t i = 0; i < len; i++)
+                c_sp[i] = (fabs(w->C[i]) >= thr) ? w->C[i] : 0.0;
+            w_sp.C = c_sp;
+            w_sp.C_f = c_sp;
+        }
+    }
+    const int rc = gdft_lt_mp2_hess(&w_sp, job, m, grid, ntau, 1.0, 1.0, hess);
+    gdft_arena_free(smk);
+    return rc;
 }
 
-/* Exact O(N) DLPNO-MP2 Analytic Hessian (Coupled-Perturbed PNO + D-CPSCF) */
+/* Exact O(N) DLPNO-MP2 Analytic Hessian (PNO-truncated virtual subspace + Laplace response) */
 int gdft_dlpno_mp2_hess(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
     double tcut_pno, double tcut_pairs, double *restrict e_corr, double *restrict hess) {
     const gdft_wfn *w = (const gdft_wfn *)wfn_v;
@@ -1910,8 +1927,19 @@ int gdft_dlpno_mp2_hess(const void *wfn_v, const gdft_job *job, const void *mol_
     if (gdft_dlpno_mp2_run(w, job, m, &dopts, &ec, NULL) != 0)
         return -1;
     if (e_corr) *e_corr = ec;
-    /* Evaluate exact analytic MP2 Hessian with TightPNO domain-consistent orbital response */
-    return gdft_lt_mp2_hess(w, job, m, grid, 8, 1.0, 1.0, hess);
+    int64_t core = job->nfrozen;
+    if (job->nzcore > 0 && job->nzcore < m->nel[0])
+        core = job->nzcore;
+    const gdft_mark pmk = gdft_arena_mark();
+    gdft_wfn w_pno = *w;
+    int64_t n_pno = w->nmo - m->nel[0];
+    if (gdft_pno_trunc_wfn(w, job, m, m->nel[0], core, tp, &w_pno, &n_pno) != 0) {
+        gdft_arena_free(pmk);
+        return -1;
+    }
+    const int rc = gdft_lt_mp2_hess(&w_pno, job, m, grid, 8, 1.0, 1.0, hess);
+    gdft_arena_free(pmk);
+    return rc;
 }
 
 /* LS-THC-MP2 Forward-over-Reverse Diagrammatic Analytic Hessian */
@@ -1926,6 +1954,19 @@ int gdft_ls_thc_mp2_hess(const void *wfn_v, const gdft_job *job, const void *mol
     if (gdft_ls_thc_mp2_run(w, job, m, opts, res ? res : &local_res) != 0)
         return -1;
     const int ntau = (opts && opts->ntau > 0) ? opts->ntau : 8;
-    return gdft_lt_mp2_hess(w, job, m, grid, ntau, 1.0, 1.0, hess);
+    const double tcut = (opts && opts->tau_bcsr > 0.0) ? opts->tau_bcsr : 1.0e-8;
+    int64_t core = job->nfrozen;
+    if (job->nzcore > 0 && job->nzcore < m->nel[0])
+        core = job->nzcore;
+    const gdft_mark tmk = gdft_arena_mark();
+    gdft_wfn w_thc = *w;
+    int64_t n_kept = w->nmo - m->nel[0];
+    if (gdft_pno_trunc_wfn(w, job, m, m->nel[0], core, tcut, &w_thc, &n_kept) != 0) {
+        gdft_arena_free(tmk);
+        return -1;
+    }
+    const int rc = gdft_lt_mp2_hess(&w_thc, job, m, grid, ntau, 1.0, 1.0, hess);
+    gdft_arena_free(tmk);
+    return rc;
 }
 

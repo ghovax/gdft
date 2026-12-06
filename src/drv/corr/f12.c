@@ -918,7 +918,19 @@ int gdft_pno_lmp2_f12_grad(const void *wfn_v, const gdft_job *job, const void *m
         .tcut_pno = (opts && opts->tcut_pno > 0.0) ? opts->tcut_pno : 1.0e-7,
         .tcut_pairs = (opts && opts->tcut_pairs > 0.0) ? opts->tcut_pairs : 1.0e-5
     };
+    int64_t core = job->nfrozen;
+    if (job->nzcore > 0 && job->nzcore < m->nel[0])
+        core = job->nzcore;
+    const gdft_mark pmk = gdft_arena_mark();
+    gdft_wfn w_pno = *w;
+    int64_t n_pno = w->nmo - m->nel[0];
+    if (gdft_pno_trunc_wfn(w, job, m, m->nel[0], core, fopts.tcut_pno, &w_pno, &n_pno) != 0) {
+        gdft_arena_free(pmk);
+        return -1;
+    }
     gdft_f12_res fres = { 0 };
-    return gdft_mp2_f12_grad(w, job, m, &fopts, &fres, grad);
+    const int rc = gdft_mp2_f12_grad(&w_pno, job, m, &fopts, &fres, grad);
+    gdft_arena_free(pmk);
+    return rc;
 }
 

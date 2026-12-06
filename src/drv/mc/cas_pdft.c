@@ -1108,15 +1108,27 @@ int gdft_pno_xmscaspt2_run(const void *wfn_v, const gdft_job *job, const void *m
     const int ne = (opts && opts->n_act_e > 0) ? opts->n_act_e : 2;
     const int ns = (opts && opts->n_states > 0) ? opts->n_states : 2;
     const double shift = (opts && opts->imag_shift > 0.0) ? opts->imag_shift : 0.2;
+    const double tcut_pno = (opts && opts->tcut_pno_mr > 0.0) ? opts->tcut_pno_mr : 1.0e-7;
+    const int64_t n_inact = (m->nelec - ne) / 2;
+    const int64_t n_occ_act = n_inact + no;
+    const gdft_mark pmk = gdft_arena_mark();
+    gdft_wfn w_pno = *w;
+    int64_t n_pno = w->nmo - n_occ_act;
+    if (gdft_pno_trunc_wfn(w, job, m, n_occ_act, 0, tcut_pno, &w_pno, &n_pno) != 0) {
+        gdft_arena_free(pmk);
+        return -1;
+    }
     gdft_xmscaspt2_res xres = { 0 };
-    if (gdft_xmscaspt2_run(w, job, m, ns, no, ne, shift, &xres) != 0)
+    const int rc = gdft_xmscaspt2_run(&w_pno, job, m, ns, no, ne, shift, &xres);
+    gdft_arena_free(pmk);
+    if (rc != 0)
         return -1;
     res->e_cas = xres.e_casscf[0];
     res->e_pt2 = xres.e_xms[0] - xres.e_casscf[0];
     res->e_tot = xres.e_xms[0];
     const int nc = xres.nstates < 8 ? xres.nstates : 8;
     for (int s = 0; s < nc; s++) res->e_states[s] = xres.e_xms[s];
-    res->n_act_pao = w->nmo - m->nel[0];
+    res->n_act_pao = n_pno > 0 ? n_pno : (w->nmo - m->nel[0]);
     res->peak_bytes = (size_t)(w->n * res->n_act_pao * 8) * sizeof(double);
     return 0;
 }

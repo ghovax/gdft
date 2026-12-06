@@ -1,3 +1,7 @@
+#include "gdft_linalg.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "../mp2/priv.h"
 
 int gdft_df_grad_2e_raw(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const double *wts_fit,
@@ -346,4 +350,185 @@ int gdft_posthf_grad_from_rdm(const gdft_wfn *w, const gdft_job *job, const gdft
     free(m_fit), free(y_pq), free(p_oo_full), free(p_unrel), free(v_unrel), free(p_tot), free(v_tot);
     free(rhs), free(z_sol), free(w_mo), free(w_ao), free(part);
     return status;
+}
+
+int gdft_pno_trunc_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    int64_t n_occ_tot, int64_t core, double tcut_pno, gdft_wfn *w_out, int64_t *n_pno_kept_out) {
+    if (!w || !job || !m || !w_out || !w->C || !w->eps)
+        return -1;
+    *w_out = *w;
+    const int64_t n = w->n, nmo = w->nmo;
+    const int64_t v = nmo - n_occ_tot;
+    const int64_t o = n_occ_tot - core;
+    if (n_pno_kept_out) *n_pno_kept_out = v > 0 ? v : 0;
+    if (v <= 1 || o <= 0 || !w->dfb || w->df.pack || w->df.nfit <= 0 || tcut_pno <= 0.0)
+        return 0;
+
+    const gdft_blas *bl = job->bl;
+    const int64_t nfit = w->df.nfit, nn = n * n;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+
+    /* Transform B_ov(nfit, o, v) using current MOs */
+    double *c_occ = gdft_take((size_t)(n * o) * sizeof(double));
+    double *c_vir = gdft_take((size_t)(n * v) * sizeof(double));
+    double *b_ov = gdft_take((size_t)(nfit * o * v) * sizeof(double));
+    double *d_pno = gdft_take_zeros((size_t)(v * v) * sizeof(double));
+    if (!c_occ || !c_vir || !b_ov || !d_pno)
+        return -1;
+
+    for (int64_t mu = 0; mu < n; mu++) {
+        for (int64_t i = 0; i < o; i++)
+            c_occ[mu * o + i] = w->C[mu * nmo + core + i];
+        for (int64_t a = 0; a < v; a++)
+            c_vir[mu * v + a] = w->C[mu * nmo + n_occ_tot + a];
+    }
+
+    const int saved_bl = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads && nth > 1)
+        bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nth > 1 && nfit >= 4)
+#endif
+    {
+        const gdft_mark tmk = gdft_arena_mark();
+        double *tmp = gdft_take((size_t)(n * o) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int64_t P = 0; P < nfit; P++) {
+            if (!tmp) continue;
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, w->dfb + P * nn, n, c_occ, o, 0.0, tmp, o);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0, tmp, o, c_vir, v, 0.0, b_ov + P * (o * v), v);
+        }
+        gdft_arena_free(tmk);
+    }
+
+    /* Accumulate total external MP2 pair natural orbital density D_vv = sum_{i<=j} w_ij (tt^T t + t^T tt) */
+    const int64_t npair = o * (o + 1) / 2;
+    double *d_thr = gdft_take_zeros((size_t)nth * (size_t)(v * v) * sizeof(double));
+    if (!d_thr) {
+        if (bl->set_threads && saved_bl > 0) bl->set_threads(saved_bl);
+        return -1;
+    }
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nth > 1 && npair >= 4)
+#endif
+    {
+        const int tid =
+#ifdef _OPENMP
+            omp_get_thread_num();
+#else
+            0;
+#endif
+        double *d_loc = d_thr + (size_t)tid * (size_t)(v * v);
+        const gdft_mark tmk = gdft_arena_mark();
+        double *bi = gdft_take((size_t)(nfit * v) * sizeof(double));
+        double *bj = gdft_take((size_t)(nfit * v) * sizeof(double));
+        double *kij = gdft_take((size_t)(v * v) * sizeof(double));
+        double *tij = gdft_take((size_t)(v * v) * sizeof(double));
+        double *ttij = gdft_take((size_t)(v * v) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t p = 0; p < npair; p++) {
+            if (!bi || !bj || !kij || !tij || !ttij) continue;
+            int64_t i = 0, rem = p;
+            while (rem >= o - i) { rem -= (o - i); i++; }
+            const int64_t j = i + rem;
+            for (int64_t P = 0; P < nfit; P++) {
+                memcpy(bi + P * v, b_ov + (P * o + i) * v, (size_t)v * sizeof(double));
+                if (i != j)
+                    memcpy(bj + P * v, b_ov + (P * o + j) * v, (size_t)v * sizeof(double));
+            }
+            const double *b2 = (i == j) ? bi : bj;
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit, 1.0, bi, v, b2, v, 0.0, kij, v);
+            const double eij = w->eps[core + i] + w->eps[core + j];
+            for (int64_t a = 0; a < v; a++) {
+                const double ea = w->eps[n_occ_tot + a];
+                for (int64_t b = 0; b < v; b++) {
+                    const double den = eij - ea - w->eps[n_occ_tot + b];
+                    tij[a * v + b] = (fabs(den) > 1e-12) ? (kij[a * v + b] / den) : 0.0;
+                }
+            }
+            for (int64_t a = 0; a < v; a++)
+                for (int64_t b = 0; b < v; b++)
+                    ttij[a * v + b] = 2.0 * tij[a * v + b] - tij[b * v + a];
+            const double sc = (i == j) ? 1.0 : 2.0;
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, v, sc, ttij, v, tij, v, 1.0, d_loc, v);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, v, sc, tij, v, ttij, v, 1.0, d_loc, v);
+        }
+        gdft_arena_free(tmk);
+    }
+    if (bl->set_threads && saved_bl > 0)
+        bl->set_threads(saved_bl);
+
+    for (int t = 0; t < nth; t++) {
+        const double *dl = d_thr + (size_t)t * (size_t)(v * v);
+        for (int64_t e = 0; e < v * v; e++)
+            d_pno[e] += dl[e];
+    }
+    for (int64_t a = 0; a < v; a++)
+        for (int64_t b = a + 1; b < v; b++)
+            d_pno[a * v + b] = d_pno[b * v + a] = 0.5 * (d_pno[a * v + b] + d_pno[b * v + a]);
+
+    double *occ_pno = gdft_take((size_t)v * sizeof(double));
+    if (!occ_pno || gdft_eigh(bl, v, d_pno, occ_pno) != 0)
+        return 0;
+
+    int64_t n_keep = 0;
+    for (int64_t k = 0; k < v; k++)
+        if (occ_pno[k] >= tcut_pno)
+            n_keep++;
+    const int64_t min_keep = o < v ? o : v;
+    if (n_keep < min_keep)
+        n_keep = min_keep;
+    if (n_keep >= v) {
+        if (n_pno_kept_out) *n_pno_kept_out = v;
+        return 0;
+    }
+
+    /* Extract top n_keep eigenvectors U_keep (v x n_keep) and canonicalize F_vv in PNO basis */
+    double *u_keep = gdft_take((size_t)(v * n_keep) * sizeof(double));
+    double *fu = gdft_take((size_t)(v * n_keep) * sizeof(double));
+    double *f_pno = gdft_take((size_t)(n_keep * n_keep) * sizeof(double));
+    double *e_pno = gdft_take((size_t)n_keep * sizeof(double));
+    double *u_can = gdft_take((size_t)(v * n_keep) * sizeof(double));
+    double *c_vir_pno = gdft_take((size_t)(n * n_keep) * sizeof(double));
+    const int64_t nmo_new = n_occ_tot + n_keep;
+    double *c_new = gdft_take((size_t)(n * nmo_new) * sizeof(double));
+    double *eps_new = gdft_take((size_t)nmo_new * sizeof(double));
+    if (!u_keep || !fu || !f_pno || !e_pno || !u_can || !c_vir_pno || !c_new || !eps_new)
+        return -1;
+
+    for (int64_t k = 0; k < n_keep; k++) {
+        const int64_t src = v - 1 - k;
+        for (int64_t a = 0; a < v; a++) {
+            const double val = d_pno[src * v + a];
+            u_keep[a * n_keep + k] = val;
+            fu[a * n_keep + k] = w->eps[n_occ_tot + a] * val;
+        }
+    }
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n_keep, n_keep, v, 1.0, u_keep, n_keep, fu, n_keep, 0.0, f_pno, n_keep);
+    for (int64_t p = 0; p < n_keep; p++)
+        for (int64_t q = p + 1; q < n_keep; q++)
+            f_pno[p * n_keep + q] = f_pno[q * n_keep + p] = 0.5 * (f_pno[p * n_keep + q] + f_pno[q * n_keep + p]);
+    if (gdft_eigh(bl, n_keep, f_pno, e_pno) != 0)
+        return 0;
+    /* u_can (v x n_keep) = u_keep * f_pno^T */
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, n_keep, n_keep, 1.0, u_keep, n_keep, f_pno, n_keep, 0.0, u_can, n_keep);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n_keep, v, 1.0, c_vir, v, u_can, n_keep, 0.0, c_vir_pno, n_keep);
+
+    for (int64_t mu = 0; mu < n; mu++) {
+        memcpy(c_new + mu * nmo_new, w->C + mu * nmo, (size_t)n_occ_tot * sizeof(double));
+        memcpy(c_new + mu * nmo_new + n_occ_tot, c_vir_pno + mu * n_keep, (size_t)n_keep * sizeof(double));
+    }
+    memcpy(eps_new, w->eps, (size_t)n_occ_tot * sizeof(double));
+    memcpy(eps_new + n_occ_tot, e_pno, (size_t)n_keep * sizeof(double));
+
+    w_out->nmo = nmo_new;
+    w_out->C = c_new;
+    w_out->C_f = c_new;
+    w_out->eps = eps_new;
+    if (n_pno_kept_out) *n_pno_kept_out = n_keep;
+    return 0;
 }
