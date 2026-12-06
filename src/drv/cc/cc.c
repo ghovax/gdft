@@ -2579,7 +2579,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 int64_t cnt = 0;
                 for (int64_t q = 0; q < naux; q++)
                     if (dom_atm[i * natm + aux_atm[q]]) cnt++;
-                if (cnt > 0 && cnt < (naux * 3) / 4) n_loc_lmo++;
+                if (cnt > 0 && cnt < (naux * 17) / 20) n_loc_lmo++;
             }
             if (n_loc_lmo * 4 >= o && dlpno_build_loc_aux_cache(w, job, mol, n, o, nbas, naux, lmo_occ, nth,
                     &v2c_aux, &g_ao_aux, &g_oo_aux, &g_oa_aux) == 0)
@@ -2817,7 +2817,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         const int a = aux_atm[q];
                         if (dom_atm[i * natm + a] || dom_atm[j * natm + a]) n_la++;
                     }
-                    if (n_la > 0 && n_la < (naux * 4) / 5) {
+                    if (n_la > 0 && n_la < (naux * 7) / 8) {
                         int64_t *aidx = malloc((size_t)n_la * sizeof(int64_t));
                         double *ch = malloc((size_t)(n_la * n_la) * sizeof(double));
                         if (aidx && ch) {
@@ -4435,7 +4435,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                                 if (dom_atm[i * natm + a] || dom_atm[j * natm + a] || dom_atm[k * natm + a])
                                     aidx_t[n_lt++] = q;
                             }
-                            if (n_lt > 0 && n_lt < (naux * 4) / 5) {
+                            if (n_lt > 0 && n_lt < (naux * 7) / 8) {
                                 chol_t = cc_tbuf_alloc(&tb, (size_t)(n_lt * n_lt) * sizeof(double), 0);
                                 if (dlpno_loc_metric_chol(bl, naux, v2c_aux, aidx_t, n_lt, chol_t) == 0) {
                                     nf_t = n_lt;
@@ -4944,7 +4944,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                                             if (dom_atm[i * natm + a] || dom_atm[j * natm + a] || dom_atm[k * natm + a])
                                                 aidx_t[n_lt++] = q;
                                         }
-                                        if (n_lt > 0 && n_lt < (naux * 4) / 5) {
+                                        if (n_lt > 0 && n_lt < (naux * 7) / 8) {
                                             chol_t = cc_tbuf_alloc(&tb, (size_t)(n_lt * n_lt) * sizeof(double), 0);
                                             if (dlpno_loc_metric_chol(bl, naux, v2c_aux, aidx_t, n_lt, chol_t) == 0) {
                                                 nf_t = n_lt;
