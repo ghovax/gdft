@@ -128,6 +128,21 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
                 nat_f++;
             }
         }
+        static const int CP_CORE_CUT[] = { 2, 10, 18, 36, 54, 86 };
+        int fnfrozen = 0;
+        if (job->nfrozen > 0) {
+            for (int a = 0; a < in->natm; a++) {
+                const int in_f = (in->frag_idx[a] ? in->frag_idx[a] : (a % nf) + 1) == f;
+                if (!in_f)
+                    continue;
+                int corb = 0;
+                for (int k = 0; k < 6; k++)
+                    if (in->z[a] > CP_CORE_CUT[k])
+                        corb = CP_CORE_CUT[k] / 2;
+                const int left = corb - in->ncore[a] / 2;
+                fnfrozen += left > 0 ? left : 0;
+            }
+        }
         gdft_job j_cp = *job, j_mono = *job;
         const int fchg = (f - 1 < 16) ? in->frag_chg[f - 1] : 0;
         const int fmult = (f - 1 < 16 && in->frag_mult[f - 1] > 0) ? in->frag_mult[f - 1] : 1;
@@ -140,6 +155,7 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
         j_cp.unres = funres;
         j_cp.rohf = frohf;
         j_cp.func = g16_func_get(func, funres || frohf);
+        j_cp.nfrozen = fnfrozen;
         j_cp.on_scf = NULL;
         j_cp.on_td = NULL;
         j_mono.ghost = NULL;
@@ -151,6 +167,7 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
         j_mono.unres = funres;
         j_mono.rohf = frohf;
         j_mono.func = j_cp.func;
+        j_mono.nfrozen = fnfrozen;
         j_mono.on_scf = NULL;
         j_mono.on_td = NULL;
         gdft_res r_cp = { 0 }, r_mono = { 0 };

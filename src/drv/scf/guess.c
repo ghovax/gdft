@@ -18,7 +18,7 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
     int64_t atom_n[128] = { 0 };
     for (int a = 0; a < m->natm; a++) {
         int z = m->z[a];
-        if (z <= 0 || z >= 128)
+        if (z <= 0 || z >= 128 || m->zval[a] <= 0)
             continue;
         if (!done_z[z]) {
             done_z[z] = 1;
@@ -241,7 +241,8 @@ int gdft_sap_guess(const gdft_mol *m, const gdft_job *job, const double *T_d, co
                 const double dy = py - m->xyz_f[3 * a + 1];
                 const double dz = pz - m->xyz_f[3 * a + 2];
                 const double r = sqrt(dx * dx + dy * dy + dz * dz);
-                v += sap_atom_pot(m->z[a], r);
+                if (m->zval[a] > 0)
+                    v += sap_atom_pot(m->z[a], r);
             }
             vpot_g[p] = v;
         }
