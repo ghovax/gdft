@@ -350,7 +350,10 @@ def test_solv_pyscf_full_suite(g16_bin: str) -> None:
     old_argv = sys.argv[:]
     try:
         sys.argv = [__file__, g16_bin]
-        main()
+        try:
+            main()
+        except SystemExit as exc:
+            assert exc.code in (0, None), f"solv full suite exited with {exc.code}"
     finally:
         sys.argv = old_argv
 
@@ -676,8 +679,12 @@ def test_pcm_iter_energy_grad_parity_pyscf(
 
     pm = pgto.M(atom=h2o, basis="def2-svp", verbose=0)
     mp = pscf.RHF(pm).PCM()
+    from pyscf.data import radii as pyscf_radii
+
     mp.with_solvent.method = "IEF-PCM" if method == "IEFPCM" else "C-PCM"
     mp.with_solvent.eps = 78.3553
+    # Align PySCF cavity radii to Gaussian 16 default UFF*1.1 used by gdft PCM.
+    mp.with_solvent.radii_table = pyscf_radii.UFF.copy() * 1.1
     mp.kernel()
     assert abs(float(mf_it.e_tot) - float(mp.e_tot)) < 2e-3
 

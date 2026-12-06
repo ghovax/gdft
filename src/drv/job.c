@@ -72,7 +72,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     gdft_job capped = *job;
     capped.nthreads = team_cap(job->nthreads, m.nao, job, work);
     if (job->func && job->func->is_dft && (work == GDFT_FORCE || work == GDFT_FREQ) && capped.grid_lvl == 0)
-        capped.grid_lvl = 3;
+        capped.grid_lvl = (job->func->level >= 2 && work == GDFT_FREQ) ? 4 : 3;
     gdft_pin_threads(capped.nthreads);
     job = &capped;
     const gdft_func *fs = job->func;

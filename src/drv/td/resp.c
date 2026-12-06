@@ -7,7 +7,7 @@ enum { XC_CHUNK = 4096,
     RESP_BATCH = 4,
     TK_BATCH = 32 };
 /* densities below this carry no weight in the quadrature, and their derivatives overflow single precision */
-static const double KERN_CUT = 1e-8;
+static const double KERN_CUT = 1e-12;
 static const double _TD_COSX_WORK_MIN = 3.0e7;
 static const double _TD_RIS_THETA = 0.2;
 static const double _TD_RIS_TOL = 1e-11;
@@ -76,7 +76,7 @@ static int kern_chunk(const gdft_xcfxc *f, int c, int64_t np, const double *rho,
 #pragma omp simd
             for (int64_t p = 0; p < np; p++) {
                 const double val = src[p * wide];
-                const int keep = fabs(val) <= 3.4e38 && rho[2 * p] + rho[2 * p + 1] >= KERN_CUT;
+                const int keep = isfinite(val) && rho[2 * p] + rho[2 * p + 1] >= KERN_CUT;
                 dst[p] += keep ? wt * val : 0.0;
             }
         }
@@ -218,7 +218,7 @@ int td_kern_dir(const gdft_xcfxc *f, int64_t np, const double *rho, const double
                 for (int a = 0; a < part[t].wide; a++)
                     for (int64_t p = 0; p < len; p++) {
                         const double val = part[t].src[p * part[t].wide + a];
-                        const int keep = fabs(val) <= 3.4e38 && r[2 * p] + r[2 * p + 1] >= KERN_CUT;
+                        const int keep = isfinite(val) && r[2 * p] + r[2 * p + 1] >= KERN_CUT;
                         part[t].dst[a * np + h0 + p] += keep ? f->wt[c] * val : 0.0;
                     }
         }

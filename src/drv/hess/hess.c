@@ -942,7 +942,7 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
             double *vs = calloc((size_t)(nsig * np), sizeof(double));
             double *vt = calloc((size_t)(ns * np), sizeof(double));
             status = !fld || !erho || !esig || !etau || !exc || !vr || !vs || !vt
-                || gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, w->Ds_f, job->nthreads, fld);
+                || gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, ns == 1 ? w->D_f : w->Ds_f, job->nthreads, fld);
             if (!status) {
                 for (int64_t p = 0; p < np; p++) {
                     if (ns == 1) {

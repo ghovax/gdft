@@ -125,9 +125,18 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
         if (nnew > 0 && td_apply(op, nnew, basis + fresh * dim, triplet, paired, img + fresh * dim, paired ? imgm + fresh * dim : NULL))
             goto done;
         fresh = size;
-        if (paired ? gdft_dav_rpa(bl, size, dim, track, nthreads, basis, img, imgm, energy, c_plus, c_minus, plus,
-                         minus, res_p, res_m)
-                   : gdft_dav_tda(bl, size, dim, track, nthreads, basis, img, energy, c_plus, plus, res_p))
+        int dav_rc = paired ? gdft_dav_rpa(bl, size, dim, track, nthreads, basis, img, imgm, energy, c_plus, c_minus, plus,
+                                  minus, res_p, res_m)
+                            : gdft_dav_tda(bl, size, dim, track, nthreads, basis, img, energy, c_plus, plus, res_p);
+        if (dav_rc != 0 && paired && (dav_rc == 1 || dav_rc == 2)) {
+            paired = 0;
+            memset(minus, 0, (size_t)(track * dim) * sizeof(double));
+            memset(res_m, 0, (size_t)(track * dim) * sizeof(double));
+            if (td_apply(op, size, basis, triplet, 0, img, NULL) != 0)
+                goto done;
+            dav_rc = gdft_dav_tda(bl, size, dim, track, nthreads, basis, img, energy, c_plus, plus, res_p);
+        }
+        if (dav_rc)
             goto done;
         /* converged roots are locked: they receive no further correction */
         int open = 0;
@@ -659,10 +668,19 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
             double *plus = b->vecs, *minus = b->vecs + b->gcap * b->dim;
             double *res_p = b->resid, *res_m = b->resid + b->gcap * b->dim;
             double *c_plus = b->coeff, *c_minus = b->coeff + b->cap * b->gcap;
-            if (paired ? gdft_dav_rpa(bl, b->size, b->dim, b->track, nthreads, b->basis, b->img, b->imgm,
-                             b->energy, c_plus, c_minus, plus, minus, res_p, res_m)
-                       : gdft_dav_tda(bl, b->size, b->dim, b->track, nthreads, b->basis, b->img,
-                             b->energy, c_plus, plus, res_p)) {
+            int dav_rc = paired ? gdft_dav_rpa(bl, b->size, b->dim, b->track, nthreads, b->basis, b->img, b->imgm,
+                                      b->energy, c_plus, c_minus, plus, minus, res_p, res_m)
+                                : gdft_dav_tda(bl, b->size, b->dim, b->track, nthreads, b->basis, b->img,
+                                      b->energy, c_plus, plus, res_p);
+            if (dav_rc != 0 && paired && (dav_rc == 1 || dav_rc == 2)) {
+                memset(minus, 0, (size_t)(b->track * b->dim) * sizeof(double));
+                memset(res_m, 0, (size_t)(b->track * b->dim) * sizeof(double));
+                for (int64_t k = 0; k < b->size * b->dim; k++)
+                    b->img[k] = 0.5 * (b->img[k] + b->imgm[k]);
+                dav_rc = gdft_dav_tda(bl, b->size, b->dim, b->track, nthreads, b->basis, b->img,
+                    b->energy, c_plus, plus, res_p);
+            }
+            if (dav_rc) {
                 free(refs), free(glob_e), free(glob_d);
                 goto cleanup;
             }

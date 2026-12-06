@@ -458,7 +458,7 @@ static int clip_segs(seg_t *segs, int nseg, double a, double b) {
     for (int i = 0; i < nseg; i++) {
         const double x = segs[i].a > a ? segs[i].a : a;
         const double y = segs[i].b < b ? segs[i].b : b;
-        if (y - x > 1e-12 && nout < 128)
+        if (y - x > 1e-7 && nout < 128)
             out[nout++] = (seg_t) { x, y };
     }
     memcpy(segs, out, (size_t)nout * sizeof(seg_t));
@@ -589,7 +589,7 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, double
                     segs[nseg++] = s2[q];
             }
         }
-        if (nseg >= 2 && fabs(segs[0].a) < 1e-11 && fabs(segs[nseg - 1].b - 2.0 * M_PI) < 1e-11) {
+        if (nseg >= 2 && fabs(segs[0].a) < 1e-7 && fabs(segs[nseg - 1].b - 2.0 * M_PI) < 1e-7) {
             segs[nseg - 1].b = 2.0 * M_PI + segs[0].b;
             for (int q = 0; q < nseg - 1; q++)
                 segs[q] = segs[q + 1];
@@ -599,6 +599,8 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, double
         const double rj = rad[j], d = darr[m], cj = carr[m], sj = sarr[m];
         for (int s = 0; s < nseg; s++) {
             const double p0 = segs[s].a, p1 = segs[s].b, dp = p1 - p0;
+            if (dp < 1e-7)
+                continue;
             if (datar) {
                 const double cu = ri * ri * (d * d - ri * ri + rj * rj) / (2.0 * ri * d * d) * dp;
                 const double ce1 = -ri * ri * sj / d * (sin(p1) - sin(p0));
@@ -665,7 +667,11 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, double
             omega += 2.0 * M_PI - sum_g - sum_t;
             nloop++;
         }
-        omega -= cap_loss;
+        /* Each loop (p0->p1 CCW around +u) bounds a buried cap union on its left;
+         * exposed solid angle is 4*pi minus total buried solid angle (mod 4*pi). */
+        omega = 4.0 * M_PI - omega - cap_loss;
+        while (omega < -1e-8)
+            omega += 4.0 * M_PI;
         while (omega > 4.0 * M_PI + 1e-8)
             omega -= 4.0 * M_PI;
         if (omega < 0.0)

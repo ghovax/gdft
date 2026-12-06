@@ -372,7 +372,7 @@ void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord,
         mkgrid(g, m, &uf, cache_ord, nthreads);
         return;
     }
-    if (lvl == 4) {
+    if (lvl >= 4) {
         const qgrid_t sf = { 150, 175, LEB_N, LEB_PTS };
         mkgrid(g, m, &sf, cache_ord, nthreads);
         return;
