@@ -631,3 +631,61 @@ def test_newton_qc_scf_oscillating_c2_n2() -> None:
         mg = gscf.RHF(gm).newton().run()
         assert mg.converged
         assert abs(mg.e_tot - mp.e_tot) < 1e-4
+
+
+@pytest.mark.parametrize("xc_g,xc_p", [("cam-b3lyp", "cam-b3lyp"), ("wb97x", "wb97x")])
+def test_rsh_cosx_cam_b3lyp_wb97x_vs_pyscf(
+    monkeypatch: pytest.MonkeyPatch, xc_g: str, xc_p: str
+) -> None:
+    """Range-separated hybrid COSX exchange (GDFT_COSX=1) matches default DF and PySCF on H2O/cc-pVTZ."""
+    h2o = "O 0.0 0.0 0.1173; H 0.0 0.7572 -0.4692; H 0.0 -0.7572 -0.4692"
+    gm = gdft.M(atom=h2o, basis="cc-pvtz")
+
+    monkeypatch.setenv("GDFT_COSX", "0")
+    e_df = float(gdft_dft.RKS(gm, xc=xc_g).run().e_tot)
+
+    monkeypatch.setenv("GDFT_COSX", "1")
+    mf_cosx = gdft_dft.RKS(gm, xc=xc_g).run()
+    assert mf_cosx.converged
+    e_cosx = float(mf_cosx.e_tot)
+
+    pm = _pmol(h2o, "cc-pvtz")
+    mp = pdft.RKS(pm).density_fit()
+    mp.xc = xc_p
+    mp.grids.level = 4
+    e_py = float(mp.kernel())
+
+    assert abs(e_cosx - e_df) < 5e-4, f"{xc_g} COSX={e_cosx:.6f} vs DF={e_df:.6f}"
+    assert abs(e_cosx - e_py) < 5e-4, f"{xc_g} COSX={e_cosx:.6f} vs PySCF={e_py:.6f}"
+
+
+@pytest.mark.parametrize("xc", [None, "pbe"], ids=["rhf", "pbe"])
+def test_metric_h2_ulv_hf_pbe_vs_pyscf(
+    monkeypatch: pytest.MonkeyPatch, xc: str | None
+) -> None:
+    """H2-ULV DF metric factorization (GDFT_METRIC_H2=1) matches dense Cholesky DF and PySCF on H2O/cc-pVDZ."""
+    h2o = "O 0.0 0.0 0.1173; H 0.0 0.7572 -0.4692; H 0.0 -0.7572 -0.4692"
+    gm = gdft.M(atom=h2o, basis="cc-pvdz")
+
+    def _run_gdft():
+        return gscf.RHF(gm).run() if xc is None else gdft_dft.RKS(gm, xc=xc).run()
+
+    monkeypatch.setenv("GDFT_METRIC_H2", "0")
+    e_chol = float(_run_gdft().e_tot)
+
+    monkeypatch.setenv("GDFT_METRIC_H2", "1")
+    mf_h2 = _run_gdft()
+    assert mf_h2.converged
+    e_h2 = float(mf_h2.e_tot)
+
+    pm = _pmol(h2o, "cc-pvdz")
+    if xc is None:
+        e_py = float(pscf.RHF(pm).density_fit().kernel())
+    else:
+        mp = pdft.RKS(pm).density_fit()
+        mp.xc = xc
+        mp.grids.level = 4
+        e_py = float(mp.kernel())
+
+    assert abs(e_h2 - e_chol) < 1e-4, f"H2-ULV={e_h2:.6f} vs Chol={e_chol:.6f}"
+    assert abs(e_h2 - e_py) < 5e-4, f"H2-ULV={e_h2:.6f} vs PySCF={e_py:.6f}"
