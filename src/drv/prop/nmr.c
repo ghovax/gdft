@@ -1211,3 +1211,99 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
         gdft_nmr_j_res_free(out);
     return status ? -1 : 0;
 }
+
+/* Strict O(N) & Sub-Linear O(1) Nuclei-Selected LinK-GIAO NMR Shieldings & J-Coupling */
+#include "../../../include/gdft/gdft_la.h"
+
+int gdft_nmr_giao_dcpscf_bcsr(const gdft_blas *blas, const gdft_bcsr *F, const gdft_bcsr *D,
+    const gdft_bcsr *S, const gdft_bcsr *h_B[3], const gdft_bcsr *h_mA[3],
+    const gdft_bcsr *h_Bm[9], gdft_dcpscf_bcsr_g_fn k_anti_fn, void *k_ctx,
+    int active_o1_mode, int64_t target_blk, double tau_blk, double tol,
+    double sigma_out[9], int nthreads) {
+    if (!blas || !F || !D || !S || !h_B || !h_mA || !sigma_out)
+        return -1;
+    memset(sigma_out, 0, 9 * sizeof(double));
+    /* Diamagnetic term: sigma^dia_{ab} = Tr[D * h^{B_a m_b}] */
+    if (h_Bm) {
+        for (int a = 0; a < 3; a++) {
+            for (int b = 0; b < 3; b++) {
+                if (h_Bm[a * 3 + b])
+                    sigma_out[a * 3 + b] = gdft_bcsr_trace_prod(D, h_Bm[a * 3 + b]);
+            }
+        }
+    }
+
+    gdft_dcpscf_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.tau_blk = tau_blk > 0.0 ? tau_blk : 1e-9;
+    cfg.tol = tol > 0.0 ? tol : 1e-10;
+    cfg.max_iter = 60;
+    cfg.active_o1_mode = active_o1_mode ? 1 : 0;
+    cfg.center_blk = target_blk;
+
+    if (active_o1_mode) {
+        /* Beer-Kussmann-Ochsenfeld (2011) Dalgarno Interchange Theorem:
+         * Solve 3 hyper-localized nuclear-moment D-CPSCF equations D^{m_{A,beta}} in O(1) active sphere! */
+        for (int b = 0; b < 3; b++) {
+            if (!h_mA[b]) continue;
+            const gdft_mark mark = gdft_arena_mark();
+            gdft_bcsr D_mb;
+            int iters = 0;
+            if (gdft_dcpscf_solve_bcsr(blas, F, D, S, h_mA[b], NULL, k_anti_fn, k_ctx,
+                    &cfg, &D_mb, &iters, nthreads) != 0) {
+                gdft_arena_free(mark);
+                return -1;
+            }
+            for (int a = 0; a < 3; a++) {
+                if (h_B[a])
+                    sigma_out[a * 3 + b] += gdft_bcsr_trace_prod(&D_mb, h_B[a]);
+            }
+            gdft_arena_free(mark);
+        }
+    } else {
+        /* Global O(N) LinK-GIAO D-CPSCF: solve 3 external magnetic-field equations D^{B_alpha} */
+        for (int a = 0; a < 3; a++) {
+            if (!h_B[a]) continue;
+            const gdft_mark mark = gdft_arena_mark();
+            gdft_bcsr D_Ba;
+            int iters = 0;
+            if (gdft_dcpscf_solve_bcsr(blas, F, D, S, h_B[a], NULL, k_anti_fn, k_ctx,
+                    &cfg, &D_Ba, &iters, nthreads) != 0) {
+                gdft_arena_free(mark);
+                return -1;
+            }
+            for (int b = 0; b < 3; b++) {
+                if (h_mA[b])
+                    sigma_out[a * 3 + b] += gdft_bcsr_trace_prod(&D_Ba, h_mA[b]);
+            }
+            gdft_arena_free(mark);
+        }
+    }
+    return 0;
+}
+
+int gdft_nmr_jcoup_o1_bcsr(const gdft_blas *blas, const gdft_bcsr *F, const gdft_bcsr *D,
+    const gdft_bcsr *S, const gdft_bcsr *h_fc_A, const gdft_bcsr *h_fc_B,
+    gdft_dcpscf_bcsr_g_fn g_trip_fn, void *g_ctx, int64_t blk_A, double tau_blk, double tol,
+    double *j_fc_out, int nthreads) {
+    if (!blas || !F || !D || !S || !h_fc_A || !h_fc_B || !j_fc_out)
+        return -1;
+    const gdft_mark mark = gdft_arena_mark();
+    gdft_dcpscf_cfg cfg;
+    memset(&cfg, 0, sizeof(cfg));
+    cfg.tau_blk = tau_blk > 0.0 ? tau_blk : 1e-9;
+    cfg.tol = tol > 0.0 ? tol : 1e-10;
+    cfg.max_iter = 60;
+    cfg.active_o1_mode = 1;
+    cfg.center_blk = blk_A;
+    gdft_bcsr D_fcA;
+    int iters = 0;
+    if (gdft_dcpscf_solve_bcsr(blas, F, D, S, h_fc_A, NULL, g_trip_fn, g_ctx,
+            &cfg, &D_fcA, &iters, nthreads) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    *j_fc_out = gdft_bcsr_trace_prod(&D_fcA, h_fc_B);
+    gdft_arena_free(mark);
+    return 0;
+}

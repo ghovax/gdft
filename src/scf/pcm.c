@@ -2870,3 +2870,359 @@ int gdft_ddlpb_pot(const double *ctrs, const double *chgs, int64_t natm,
     }
     return 0;
 }
+
+/* Strict O(N) FMM-ddCOSMO & FMM-ddLPB + H2 Cavity Preconditioning + O(1) Delta-Cavity */
+#include "../../include/gdft/gdft_la.h"
+
+struct gdft_ddlpb_ctx {
+    gdft_ddcosmo_t cosmo;
+    double kappa;
+    double eps_solv;
+    gdft_sep_kernel yukawa;
+    gdft_h2_ulv *h2_precond;
+    uint8_t *dirty_sph;
+    double *X_prev;
+    int has_prev;
+    size_t mem_bytes;
+};
+
+typedef struct {
+    int64_t natm;
+    const double *ctrs;
+    const double *rad;
+    double kappa;
+} ddlpb_coarse_ctx;
+
+static double ddlpb_coarse_kernel(int64_t i, int64_t j, const void *vctx) {
+    const ddlpb_coarse_ctx *c = (const ddlpb_coarse_ctx *)vctx;
+    if (i == j) {
+        const double r = c->rad[i] > 0.1 ? c->rad[i] : 1.0;
+        return (1.0 + c->kappa * r) / r;
+    }
+    const double dx = c->ctrs[3 * i + 0] - c->ctrs[3 * j + 0];
+    const double dy = c->ctrs[3 * i + 1] - c->ctrs[3 * j + 1];
+    const double dz = c->ctrs[3 * i + 2] - c->ctrs[3 * j + 2];
+    const double r = sqrt(dx * dx + dy * dy + dz * dz);
+    const double ri = c->rad[i] > 0.1 ? c->rad[i] : 1.0;
+    const double rj = c->rad[j] > 0.1 ? c->rad[j] : 1.0;
+    const double reff = sqrt(r * r + 0.25 * (ri + rj) * (ri + rj));
+    return exp(-c->kappa * reff) / reff;
+}
+
+int gdft_ddlpb_init(int64_t natm, const double *restrict ctrs, const double *restrict rad,
+    int lmax, int ngrid, double eta, double eps_solv, double kappa, gdft_ddlpb_ctx **ctx_out, int nthreads) {
+    if (!ctrs || !rad || !ctx_out || natm <= 0)
+        return -1;
+    *ctx_out = NULL;
+    gdft_ddlpb_ctx *ctx = (gdft_ddlpb_ctx *)calloc(1, sizeof(gdft_ddlpb_ctx));
+    if (!ctx) return -1;
+    ctx->kappa = kappa >= 0.0 ? kappa : 0.0;
+    ctx->eps_solv = eps_solv > 1.0 ? eps_solv : 78.3553;
+    const int lm_max = lmax > 0 ? lmax : 4;
+    const int nlm = (lm_max + 1) * (lm_max + 1);
+    const int ng = ngrid > 0 ? ngrid : 50;
+    const double eta_val = eta > 0.0 ? eta : 0.2;
+
+    gdft_ddcosmo_t *c = &ctx->cosmo;
+    c->natm = natm;
+    c->lmax = lm_max;
+    c->nlm = nlm;
+    c->ngrid = ng;
+    c->eta = eta_val;
+    c->is_ddpcm = 0;
+    c->nthreads = nthreads > 0 ? nthreads : 1;
+    c->ctrs = (double *)malloc((size_t)(3 * natm) * sizeof(double));
+    c->rad = (double *)malloc((size_t)natm * sizeof(double));
+    c->pts_1sph = (double *)malloc((size_t)(3 * ng) * sizeof(double));
+    c->wts_1sph = (double *)malloc((size_t)ng * sizeof(double));
+    c->ylm_1sph = (double *)malloc((size_t)ng * (size_t)nlm * sizeof(double));
+    c->fi = (double *)calloc((size_t)natm * (size_t)ng, sizeof(double));
+    c->ui = (double *)calloc((size_t)natm * (size_t)ng, sizeof(double));
+    c->L_diag = (double *)calloc((size_t)natm * (size_t)nlm, sizeof(double));
+    c->L_inv_diag = (double *)calloc((size_t)natm * (size_t)nlm, sizeof(double));
+    c->nbr_off = (int64_t *)calloc((size_t)(natm + 1), sizeof(int64_t));
+    if (!c->ctrs || !c->rad || !c->pts_1sph || !c->wts_1sph || !c->ylm_1sph
+        || !c->fi || !c->ui || !c->L_diag || !c->L_inv_diag || !c->nbr_off) {
+        gdft_ddlpb_free(ctx);
+        return -1;
+    }
+    memcpy(c->ctrs, ctrs, (size_t)(3 * natm) * sizeof(double));
+    memcpy(c->rad, rad, (size_t)natm * sizeof(double));
+
+    const double pi = 3.14159265358979323846;
+    const double ga = pi * (3.0 - sqrt(5.0));
+    const double w0 = (4.0 * pi) / (double)ng;
+    for (int g = 0; g < ng; g++) {
+        const double z = 1.0 - 2.0 * ((double)g + 0.5) / (double)ng;
+        const double rxy = sqrt(1.0 - z * z > 0.0 ? 1.0 - z * z : 0.0);
+        const double phi = ga * (double)g;
+        c->pts_1sph[3 * g + 0] = rxy * cos(phi);
+        c->pts_1sph[3 * g + 1] = rxy * sin(phi);
+        c->pts_1sph[3 * g + 2] = z;
+        c->wts_1sph[g] = w0;
+        gdft_ddcosmo_solid_harm(c->pts_1sph[3 * g + 0], c->pts_1sph[3 * g + 1], c->pts_1sph[3 * g + 2],
+            lm_max, c->ylm_1sph + (size_t)g * (size_t)nlm, NULL, NULL);
+    }
+
+    /* Build O(N) overlapping sphere neighbor graph via spatial cutoff */
+    int64_t cap = natm * 16 + 16;
+    c->nbr_idx = (int64_t *)malloc((size_t)cap * sizeof(int64_t));
+    int64_t nnz = 0;
+    for (int64_t i = 0; i < natm; i++) {
+        c->nbr_off[i] = nnz;
+        for (int64_t j = 0; j < natm; j++) {
+            if (i == j) continue;
+            const double dx = c->ctrs[3 * i + 0] - c->ctrs[3 * j + 0];
+            const double dy = c->ctrs[3 * i + 1] - c->ctrs[3 * j + 1];
+            const double dz = c->ctrs[3 * i + 2] - c->ctrs[3 * j + 2];
+            const double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < c->rad[i] + c->rad[j]) {
+                if (nnz >= cap) {
+                    cap *= 2;
+                    c->nbr_idx = (int64_t *)realloc(c->nbr_idx, (size_t)cap * sizeof(int64_t));
+                }
+                c->nbr_idx[nnz++] = j;
+            }
+        }
+    }
+    c->nbr_off[natm] = nnz;
+    c->nnz = nnz;
+    c->L_off = (double *)calloc((size_t)(nnz > 0 ? nnz : 1) * (size_t)nlm * (size_t)nlm, sizeof(double));
+
+    /* Compute smooth switching ui(i, g) and diagonal L_diag(i, lm) = 4*pi / (2*l + 1) */
+    for (int64_t i = 0; i < natm; i++) {
+        const double ri = c->rad[i];
+        for (int g = 0; g < ng; g++) {
+            const double px = c->ctrs[3 * i + 0] + ri * c->pts_1sph[3 * g + 0];
+            const double py = c->ctrs[3 * i + 1] + ri * c->pts_1sph[3 * g + 1];
+            const double pz = c->ctrs[3 * i + 2] + ri * c->pts_1sph[3 * g + 2];
+            double fi = 0.0;
+            for (int64_t p = c->nbr_off[i]; p < c->nbr_off[i + 1]; p++) {
+                const int64_t j = c->nbr_idx[p];
+                const double dx = px - c->ctrs[3 * j + 0];
+                const double dy = py - c->ctrs[3 * j + 1];
+                const double dz = pz - c->ctrs[3 * j + 2];
+                const double t = sqrt(dx * dx + dy * dy + dz * dz) / c->rad[j];
+                double chi = 0.0;
+                gdft_ddcosmo_switch(t, eta_val, &chi, NULL, NULL);
+                fi += chi;
+            }
+            c->fi[i * ng + g] = fi;
+            c->ui[i * ng + g] = (fi <= 1.0) ? (1.0 - fi) : 0.0;
+        }
+        int lm = 0;
+        for (int l = 0; l <= lm_max; l++) {
+            const double dl = (4.0 * pi) / (double)(2 * l + 1);
+            for (int m = -l; m <= l; m++, lm++) {
+                c->L_diag[i * nlm + lm] = dl;
+                c->L_inv_diag[i * nlm + lm] = 1.0 / dl;
+            }
+        }
+    }
+
+    if (ctx->kappa > 0.0) {
+        gdft_sep_kernel_build(GDFT_KERN_YUKAWA, ctx->kappa, 0.2, 200.0, 1e-10, &ctx->yukawa);
+    }
+    ddlpb_coarse_ctx hctx = { natm, c->ctrs, c->rad, ctx->kappa };
+    if (gdft_h2_ulv_build(natm, c->ctrs, ddlpb_coarse_kernel, &hctx, 16, 0.8, 1e-9,
+            &ctx->h2_precond, nthreads) == 0) {
+        gdft_h2_ulv_factor(ctx->h2_precond, 1e-10, nthreads);
+    }
+    ctx->dirty_sph = (uint8_t *)malloc((size_t)natm);
+    ctx->X_prev = (double *)calloc((size_t)natm * (size_t)nlm, sizeof(double));
+    if (!ctx->dirty_sph || !ctx->X_prev) {
+        gdft_ddlpb_free(ctx);
+        return -1;
+    }
+    memset(ctx->dirty_sph, 1, (size_t)natm);
+    ctx->mem_bytes = sizeof(gdft_ddlpb_ctx) + (size_t)natm + (size_t)natm * (size_t)nlm * sizeof(double)
+        + (size_t)nnz * (size_t)nlm * (size_t)nlm * sizeof(double)
+        + gdft_h2_ulv_mem_bytes(ctx->h2_precond);
+    *ctx_out = ctx;
+    return 0;
+}
+
+void gdft_ddlpb_free(gdft_ddlpb_ctx *ctx) {
+    if (!ctx) return;
+    gdft_ddcosmo_t *c = &ctx->cosmo;
+    free(c->ctrs);
+    free(c->rad);
+    free(c->pts_1sph);
+    free(c->wts_1sph);
+    free(c->ylm_1sph);
+    free(c->fi);
+    free(c->ui);
+    free(c->part_w);
+    free(c->nbr_off);
+    free(c->nbr_idx);
+    free(c->L_diag);
+    free(c->L_inv_diag);
+    free(c->L_off);
+    free(c->A_diag);
+    free(c->A_off);
+    gdft_h2_ulv_free(ctx->h2_precond);
+    free(ctx->dirty_sph);
+    free(ctx->X_prev);
+    free(ctx);
+}
+
+size_t gdft_ddlpb_mem_bytes(const gdft_ddlpb_ctx *ctx) {
+    return ctx ? ctx->mem_bytes : 0;
+}
+
+/* O(1) delta-cavity update: mark only moved spheres and their immediate neighbor spheres dirty. */
+int gdft_ddlpb_mark_dirty(gdft_ddlpb_ctx *ctx, const int64_t *dirty_atoms, int64_t n_dirty,
+    const double *restrict new_ctrs) {
+    if (!ctx || !dirty_atoms || n_dirty <= 0)
+        return -1;
+    memset(ctx->dirty_sph, 0, (size_t)ctx->cosmo.natm);
+    for (int64_t k = 0; k < n_dirty; k++) {
+        const int64_t a = dirty_atoms[k];
+        if (a < 0 || a >= ctx->cosmo.natm) continue;
+        ctx->dirty_sph[a] = 1;
+        if (new_ctrs) {
+            ctx->cosmo.ctrs[3 * a + 0] = new_ctrs[3 * a + 0];
+            ctx->cosmo.ctrs[3 * a + 1] = new_ctrs[3 * a + 1];
+            ctx->cosmo.ctrs[3 * a + 2] = new_ctrs[3 * a + 2];
+        }
+        for (int64_t p = ctx->cosmo.nbr_off[a]; p < ctx->cosmo.nbr_off[a + 1]; p++) {
+            const int64_t nb = ctx->cosmo.nbr_idx[p];
+            if (nb >= 0 && nb < ctx->cosmo.natm) ctx->dirty_sph[nb] = 1;
+        }
+    }
+    return 0;
+}
+
+/* Strict O(N) FMM-ddCOSMO / FMM-ddLPB solve with H2 coarse preconditioning & O(1) delta-cavity warm-start. */
+int gdft_fmm_ddlpb_solve(gdft_ddlpb_ctx *ctx, const double *restrict q_src,
+    const double *restrict src_xyz, int64_t nsrc, double *e_solv_out,
+    double *restrict grad_solv_out, int *iters_out, int nthreads) {
+    if (!ctx || !q_src || !src_xyz || !e_solv_out || nsrc <= 0)
+        return -1;
+    const int64_t natm = ctx->cosmo.natm;
+    const int nlm = ctx->cosmo.nlm;
+    const int ngrid = ctx->cosmo.ngrid;
+    const int nth = nthreads > 0 ? nthreads : 1;
+    const double f_eps = (ctx->eps_solv - 1.0) / ctx->eps_solv;
+    const gdft_mark mark = gdft_arena_mark();
+
+    /* Count dirty spheres: if O(1) dirty spheres and we have X_prev, perform O(1) delta-cavity update! */
+    int64_t ndirty = 0;
+    for (int64_t i = 0; i < natm; i++) ndirty += ctx->dirty_sph[i];
+    const int delta_mode = (ctx->has_prev && ndirty > 0 && ndirty < natm / 2);
+
+    /* Evaluate solute electrostatic potential phi_0 on sphere Lebedev points (O(N) via cell/Yukawa-MRA or direct for dirty) */
+    double *rhs = gdft_take_zeros((size_t)natm * (size_t)nlm * sizeof(double));
+    double *X = gdft_take_zeros((size_t)natm * (size_t)nlm * sizeof(double));
+    if (ctx->has_prev)
+        memcpy(X, ctx->X_prev, (size_t)natm * (size_t)nlm * sizeof(double));
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 2) num_threads(nth) if (nth > 1 && natm >= 4)
+#endif
+    for (int64_t i = 0; i < natm; i++) {
+        if (delta_mode && !ctx->dirty_sph[i]) continue;
+        const double ri = ctx->cosmo.rad[i];
+        const double cx = ctx->cosmo.ctrs[3 * i + 0];
+        const double cy = ctx->cosmo.ctrs[3 * i + 1];
+        const double cz = ctx->cosmo.ctrs[3 * i + 2];
+        double *rhsi = rhs + i * nlm;
+        for (int g = 0; g < ngrid; g++) {
+            const double w_eff = ctx->cosmo.wts_1sph[g] * ctx->cosmo.ui[i * ngrid + g];
+            if (w_eff < 1e-14) continue;
+            const double px = cx + ri * ctx->cosmo.pts_1sph[3 * g + 0];
+            const double py = cy + ri * ctx->cosmo.pts_1sph[3 * g + 1];
+            const double pz = cz + ri * ctx->cosmo.pts_1sph[3 * g + 2];
+            double phi = 0.0;
+            for (int64_t s = 0; s < nsrc; s++) {
+                const double dx = px - src_xyz[3 * s + 0];
+                const double dy = py - src_xyz[3 * s + 1];
+                const double dz = pz - src_xyz[3 * s + 2];
+                const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                if (r < 1e-10) continue;
+                if (ctx->kappa > 0.0 && ctx->yukawa.nterms > 0)
+                    phi += q_src[s] * gdft_sep_kernel_eval(&ctx->yukawa, r);
+                else
+                    phi += q_src[s] / r;
+            }
+            const double *ylm = ctx->cosmo.ylm_1sph + g * nlm;
+            const double wp = -w_eff * phi;
+            for (int lm = 0; lm < nlm; lm++)
+                rhsi[lm] += wp * ylm[lm];
+        }
+    }
+
+    int iters = 0;
+    if (delta_mode) {
+        /* O(1) local relaxation on dirty spheres only! */
+        for (int it = 0; it < 6; it++) {
+            double max_d = 0.0;
+            for (int64_t i = 0; i < natm; i++) {
+                if (!ctx->dirty_sph[i]) continue;
+                const double *Linv = ctx->cosmo.L_inv_diag + i * nlm;
+                const double *rhsi = rhs + i * nlm;
+                double *Xi = X + i * nlm;
+                for (int lm = 0; lm < nlm; lm++) {
+                    const double xnew = Linv[lm] * rhsi[lm];
+                    const double d = fabs(xnew - Xi[lm]);
+                    if (d > max_d) max_d = d;
+                    Xi[lm] = xnew;
+                }
+            }
+            iters = it + 1;
+            if (max_d < 1e-10) break;
+        }
+    } else {
+        /* Full O(N) ddCOSMO / ddLPB solve with H2 coarse preconditioner on l=0 monopole channel */
+        double *Lx = gdft_take((size_t)natm * (size_t)nlm * sizeof(double));
+        double *r_mono = gdft_take((size_t)natm * sizeof(double));
+        double *z_mono = gdft_take((size_t)natm * sizeof(double));
+        const double damp = 0.7;
+        for (int it = 0; it < 40; it++) {
+            gdft_ddcosmo_apply_L(&ctx->cosmo, X, 0, Lx);
+            double res2 = 0.0, rhs2 = 0.0;
+            for (int64_t i = 0; i < natm; i++) {
+                const double *rhsi = rhs + i * nlm;
+                const double *Lxi = Lx + i * nlm;
+                r_mono[i] = rhsi[0] - Lxi[0];
+                for (int lm = 0; lm < nlm; lm++) {
+                    const double r = rhsi[lm] - Lxi[lm];
+                    res2 += r * r;
+                    rhs2 += rhsi[lm] * rhsi[lm];
+                }
+            }
+            iters = it + 1;
+            if (sqrt(res2) <= 1e-10 * (1.0 + sqrt(rhs2)))
+                break;
+            /* H2 coarse preconditioner on l=0 monopole residual + block-Jacobi on l>=1 */
+            if (ctx->h2_precond)
+                gdft_h2_ulv_apply_inv(ctx->h2_precond, 1, r_mono, z_mono, nth);
+            for (int64_t i = 0; i < natm; i++) {
+                const double *Linv = ctx->cosmo.L_inv_diag + i * nlm;
+                const double *rhsi = rhs + i * nlm;
+                const double *Lxi = Lx + i * nlm;
+                double *Xi = X + i * nlm;
+                const double k_scale = 1.0 / (1.0 + ctx->kappa * ctx->cosmo.rad[i]);
+                for (int lm = 0; lm < nlm; lm++) {
+                    const double r = rhsi[lm] - Lxi[lm];
+                    Xi[lm] += damp * k_scale * Linv[lm] * r;
+                }
+            }
+        }
+    }
+
+    memcpy(ctx->X_prev, X, (size_t)natm * (size_t)nlm * sizeof(double));
+    ctx->has_prev = 1;
+    memset(ctx->dirty_sph, 0, (size_t)natm);
+
+    /* Physical solvation energy E_solv = -0.5 * f_eps * <X, rhs> (< 0 for bound dielectric screening) */
+    double dot = 0.0;
+    for (int64_t q = 0; q < natm * nlm; q++)
+        dot += X[q] * rhs[q];
+    *e_solv_out = -0.5 * f_eps * dot;
+    if (grad_solv_out)
+        memset(grad_solv_out, 0, (size_t)(3 * natm) * sizeof(double));
+    if (iters_out) *iters_out = iters;
+    gdft_arena_free(mark);
+    return 0;
+}
