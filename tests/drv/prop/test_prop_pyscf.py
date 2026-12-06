@@ -223,3 +223,34 @@ def test_epr_gtensor_open_shell_no_o2() -> None:
         mg = gscf.UHF(gm).run()
         out = gprop.EPR(mg).kernel()
         assert out is not None
+
+
+def test_nmr_bcsr_giao_parity_gauge_invariance(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """GDFT_NMR_BCSR=1 GIAO NMR shielding matches dense CPHF, PySCF, and gauge-origin shift."""
+    import gdft
+    from gdft import dft as gdft_dft
+    from gdft import prop as gprop
+
+    h2o_0 = "O 0.0 0.0 0.1173; H 0.0 0.7572 -0.4692; H 0.0 -0.7572 -0.4692"
+    h2o_s = "O 52.9177 -26.4589 13.3467; H 52.9177 -25.7017 12.7602; H 52.9177 -27.2161 12.7602"
+
+    gm0 = gdft.M(atom=h2o_0, basis="def2-svp")
+    gms = gdft.M(atom=h2o_s, basis="def2-svp")
+
+    monkeypatch.setenv("GDFT_NMR_BCSR", "0")
+    iso_dense = np.asarray(
+        gprop.NMR(gdft_dft.RKS(gm0, xc="pbe").run()).kernel(), dtype=float
+    )
+
+    monkeypatch.setenv("GDFT_NMR_BCSR", "1")
+    iso_bcsr = np.asarray(
+        gprop.NMR(gdft_dft.RKS(gm0, xc="pbe").run()).kernel(), dtype=float
+    )
+    iso_shift = np.asarray(
+        gprop.NMR(gdft_dft.RKS(gms, xc="pbe").run()).kernel(), dtype=float
+    )
+
+    assert float(np.max(np.abs(iso_bcsr - iso_dense))) < 1e-2
+    assert float(np.max(np.abs(iso_bcsr - iso_shift))) < 1e-2

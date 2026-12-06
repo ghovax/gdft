@@ -19,6 +19,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 WATER = "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n"
 METHANE = "C 0 0 0\nH 0.629118 0.629118 0.629118\nH -0.629118 -0.629118 0.629118\nH -0.629118 0.629118 -0.629118\nH 0.629118 -0.629118 -0.629118\n"
 AMMONIUM = "N 0.0 0.0 0.0\nH 0.629118 0.629118 0.629118\nH -0.629118 -0.629118 0.629118\nH -0.629118 0.629118 -0.629118\nH 0.629118 -0.629118 -0.629118\n"
@@ -644,3 +646,93 @@ def test_smd_solvation_grad_vs_fd() -> None:
     )
     g_fd = (ep - em) / (2.0 * h * bohr_per_ang)
     assert abs(g_an - g_fd) < 5e-4
+
+
+@pytest.mark.parametrize("method", ["IEFPCM", "CPCM"])
+def test_pcm_iter_energy_grad_parity_pyscf(
+    monkeypatch: pytest.MonkeyPatch, method: str
+) -> None:
+    """Iterative GMRES PCM (GDFT_PCM_ITER=1) matches dense LU and PySCF for IEFPCM/CPCM energy and gradient."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+    from pyscf import gto as pgto
+    from pyscf import scf as pscf
+
+    h2o = "O 0.0 0.0 0.1173; H 0.0 0.7572 -0.4692; H 0.0 -0.7572 -0.4692"
+    gm = gdft.M(atom=h2o, basis="def2-svp")
+
+    monkeypatch.setenv("GDFT_PCM_ITER", "0")
+    mf_lu = gscf.RHF(gm).PCM(solvent="water", method=method).run()
+    g_lu = np.asarray(mf_lu.nuc_grad_method().kernel(), dtype=float)
+
+    monkeypatch.setenv("GDFT_PCM_ITER", "1")
+    mf_it = gscf.RHF(gm).PCM(solvent="water", method=method).run()
+    g_it = np.asarray(mf_it.nuc_grad_method().kernel(), dtype=float)
+
+    assert mf_it.converged and mf_lu.converged
+    assert abs(float(mf_it.e_tot) - float(mf_lu.e_tot)) < 1e-8
+    assert float(np.max(np.abs(g_it - g_lu))) < 1e-7
+
+    pm = pgto.M(atom=h2o, basis="def2-svp", verbose=0)
+    mp = pscf.RHF(pm).PCM()
+    mp.with_solvent.method = "IEF-PCM" if method == "IEFPCM" else "C-PCM"
+    mp.with_solvent.eps = 78.3553
+    mp.kernel()
+    assert abs(float(mf_it.e_tot) - float(mp.e_tot)) < 2e-3
+
+
+def test_smd_openmp_multi_atom_grad_fd(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OpenMP SMD CDS (natm >= 16) is thread-deterministic and matches central FD gradient."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+
+    # Pentane (17 atoms >= 16) triggers both OpenMP loops in smd.c
+    base = [
+        ("C", -2.54, 0.25, 0.0),
+        ("C", -1.27, -0.58, 0.0),
+        ("C", 0.00, 0.25, 0.0),
+        ("C", 1.27, -0.58, 0.0),
+        ("C", 2.54, 0.25, 0.0),
+        ("H", -3.44, -0.37, 0.0),
+        ("H", -2.57, 0.89, 0.88),
+        ("H", -2.57, 0.89, -0.88),
+        ("H", -1.27, -1.23, 0.88),
+        ("H", -1.27, -1.23, -0.88),
+        ("H", 0.00, 0.90, 0.88),
+        ("H", 0.00, 0.90, -0.88),
+        ("H", 1.27, -1.23, 0.88),
+        ("H", 1.27, -1.23, -0.88),
+        ("H", 3.44, -0.37, 0.0),
+        ("H", 2.57, 0.89, 0.88),
+        ("H", 2.57, 0.89, -0.88),
+    ]
+
+    def _fmt(coords):
+        return "; ".join(f"{s} {x:.8f} {y:.8f} {z:.8f}" for s, x, y, z in coords)
+
+    gm = gdft.M(atom=_fmt(base), basis="sto-3g")
+    monkeypatch.setenv("OMP_NUM_THREADS", "1")
+    m1 = gscf.RHF(gm).SMD(solvent="water").run()
+    g1 = np.asarray(m1.nuc_grad_method().kernel(), dtype=float)
+
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    m4 = gscf.RHF(gm).SMD(solvent="water").run()
+    g4 = np.asarray(m4.nuc_grad_method().kernel(), dtype=float)
+
+    assert abs(float(m1.e_tot) - float(m4.e_tot)) < 1e-10
+    assert float(np.max(np.abs(g1 - g4))) < 1e-9
+
+    h = 1e-3
+    bohr_per_ang = 1.0 / 0.529177210903
+    cp = [(s, x + (h if i == 0 else 0.0), y, z) for i, (s, x, y, z) in enumerate(base)]
+    cm = [(s, x - (h if i == 0 else 0.0), y, z) for i, (s, x, y, z) in enumerate(base)]
+    ep = float(
+        gscf.RHF(gdft.M(atom=_fmt(cp), basis="sto-3g")).SMD(solvent="water").run().e_tot
+    )
+    em = float(
+        gscf.RHF(gdft.M(atom=_fmt(cm), basis="sto-3g")).SMD(solvent="water").run().e_tot
+    )
+    g_fd = (ep - em) / (2.0 * h * bohr_per_ang)
+    assert abs(float(g4[0, 0]) - g_fd) < 5e-4

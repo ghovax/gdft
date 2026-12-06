@@ -218,3 +218,61 @@ def test_ecp_lanl2dz_hi_i2_vs_pyscf() -> None:
         gp = mp.nuc_grad_method().kernel()
         gg = mg.nuc_grad_method().kernel()
         assert float(np.max(np.abs(gg - gp))) < 5e-4
+
+
+def test_x2c_1e_grad_hess_fd_pyscf() -> None:
+    """X2C-1e energy, analytic gradient, and analytic Hessian on HBr match central FD and PySCF sfx2c1e."""
+    import gdft
+    import numpy as np
+    from gdft import scf as gscf
+    from pyscf import gto as pgto
+    from pyscf import scf as pscf
+
+    r0 = 1.414
+    h = 1e-3
+    bohr_per_ang = 1.0 / 0.529177210903
+    geom = f"H 0 0 0; Br 0 0 {r0}"
+
+    pm = pgto.M(atom=geom, basis="def2-svp", verbose=0)
+    mp = pscf.RHF(pm).density_fit().sfx2c1e().run()
+    gm = gdft.M(atom=geom, basis="def2-svp")
+    mg = gscf.RHF(gm).x2c().run()
+    assert mg.converged
+    assert abs(float(mg.e_tot) - float(mp.e_tot)) < 5e-4
+
+    g_an = np.asarray(mg.nuc_grad_method().kernel(), dtype=float)
+    ep = float(
+        gscf.RHF(gdft.M(atom=f"H 0 0 0; Br 0 0 {r0 + h}", basis="def2-svp"))
+        .x2c()
+        .run()
+        .e_tot
+    )
+    em = float(
+        gscf.RHF(gdft.M(atom=f"H 0 0 0; Br 0 0 {r0 - h}", basis="def2-svp"))
+        .x2c()
+        .run()
+        .e_tot
+    )
+    g_fd = (ep - em) / (2.0 * h * bohr_per_ang)
+    assert abs(float(g_an[1, 2]) - g_fd) < 5e-4
+
+    h_an = np.asarray(mg.Hessian().kernel(), dtype=float)
+    assert float(np.max(np.abs(h_an - h_an.transpose(1, 0, 3, 2)))) < 1e-7
+    gp = np.asarray(
+        gscf.RHF(gdft.M(atom=f"H 0 0 0; Br 0 0 {r0 + h}", basis="def2-svp"))
+        .x2c()
+        .run()
+        .nuc_grad_method()
+        .kernel(),
+        dtype=float,
+    )
+    gm_grad = np.asarray(
+        gscf.RHF(gdft.M(atom=f"H 0 0 0; Br 0 0 {r0 - h}", basis="def2-svp"))
+        .x2c()
+        .run()
+        .nuc_grad_method()
+        .kernel(),
+        dtype=float,
+    )
+    h_fd_zz = float(gp[1, 2] - gm_grad[1, 2]) / (2.0 * h * bohr_per_ang)
+    assert abs(float(h_an[1, 1, 2, 2]) - h_fd_zz) < 2e-3

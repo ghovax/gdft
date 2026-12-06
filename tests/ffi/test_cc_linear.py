@@ -204,3 +204,25 @@ def test_c6h6_ccsd_t_correlation_recovery_9999_pyscf() -> None:
         f"C6H6 CCSD(T) correlation recovery {recovery_pct:.4f}% < 99.985% "
         f"(gdft={e_corr_gdft:.7f} vs PySCF={e_corr_ref:.7f} Ha)"
     )
+
+
+def test_dlpno_ccsdt1_conjugated_hcn_dimer_recovery_pyscf() -> None:
+    """Two-tier DLPNO-CCSD(T1) recovers >= 99.99% of canonical CCSD(T) correlation on conjugated HCN dimer/cc-pVDZ."""
+    g16 = _g16_bin()
+    hcn2 = (
+        "N 0.0 0.0 -2.65\nC 0.0 0.0 -1.50\nH 0.0 0.0 -0.43\n"
+        "N 0.0 0.0  1.75\nC 0.0 0.0  2.90\nH 0.0 0.0  3.97"
+    )
+    _, e_corr_ref = _pyscf_sp_ccsdt(hcn2, "cc-pvdz")
+    out = _run_g16(
+        g16, f"%nprocshared=4\n#p ccsd(t)/cc-pvdz sp\n\nhcn2\n\n0 1\n{hcn2}\n\n"
+    )
+    e_hf = _extract_last(out, r"SCF Done:.*?=\s*([+-]?\d+\.\d+)")
+    e_tot = _extract_last(out, r"CCSD\(T\)=\s*([+-]?\d+\.\d+)")
+    e_corr_gdft = e_tot - e_hf
+    recovery_pct = 100.0 * e_corr_gdft / e_corr_ref
+    assert recovery_pct >= 99.99, (
+        f"HCN dimer CCSD(T) recovery {recovery_pct:.4f}% < 99.99% "
+        f"(gdft={e_corr_gdft:.7f} vs PySCF={e_corr_ref:.7f} Ha)"
+    )
+    assert abs(e_corr_gdft - e_corr_ref) * HA2KCAL < 0.1
