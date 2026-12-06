@@ -1,4 +1,4 @@
-/* N08/N19: Direct 3-index DF-CCSD(T)/QCISD(T)/CISD/MPn analytic gradients (Bozkaya & Sherrill 2017).
+/* Direct 3-index DF-CCSD(T)/QCISD(T)/CISD/MPn analytic gradients (Bozkaya & Sherrill 2017).
  * ZERO gamma_mo[m^4], ZERO gsym[m^4], ZERO eri[m^4], BLAS-3 (T) contractions, and ZERO solver mallocs! */
 #include "priv.h"
 #include "../mp2/priv.h"
