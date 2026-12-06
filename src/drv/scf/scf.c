@@ -763,8 +763,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 const int can_occ_rik = (it > 0 && !used_damp && !used_fermi && !rohf && df_no[s] > 0 && 2 * df_no[s] < n);
                 if (df_no[s] && fs.hyb_x != 0.0) {
                     if (can_occ_rik) {
-                        (void)gdft_df_csr_occ_rik;
-                        (void)gdft_tensor_contract;
                         status |= gdft_df_occ_rik_d(&bl, nfit, n, df_no[s], dfb, df_occ + df_at[s], S_d, occ, 32, nthreads, ex);
                         used_occ_rik = 1;
                     } else {
