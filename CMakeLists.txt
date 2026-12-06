@@ -502,6 +502,13 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         add_test(NAME test_v2_resp_spec COMMAND test_v2_resp_spec)
         set_tests_properties(test_v2_resp_spec PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
+    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_v4_spec_nqd.c")
+        add_executable(test_v4_spec_nqd "tests/core/test_v4_spec_nqd.c")
+        target_include_directories(test_v4_spec_nqd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
+        target_link_libraries(test_v4_spec_nqd PRIVATE gdft_app)
+        add_test(NAME test_v4_spec_nqd COMMAND test_v4_spec_nqd)
+        set_tests_properties(test_v4_spec_nqd PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
+    endif()
     # twin of tests/drv/mp2/test_mp2_parts.py: the library and front end with mp2.c replaced by a copy that records its stages, as a
     # test and as the library the oracle loads
     if(NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/drv/mp2/test_mp2_parts.c")
