@@ -135,9 +135,13 @@ static int mp2_pdm_rmp2_deriv_batch(const gdft_blas *bl, int64_t nfit, int64_t c
             gdft_arena_free(tm);
         }
 
+        int tuse_pdm = nthreads > 1 ? nthreads : 1;
+        if (nx * npair * vv2 < 65536)
+            tuse_pdm = 1;
+        const int lockfree_x = (nx >= (int64_t)tuse_pdm);
 #ifdef _OPENMP
-        omp_lock_t *xlocks = malloc((size_t)nx * sizeof(*xlocks));
-        omp_lock_t *glocks = malloc((size_t)(nx * oo) * sizeof(*glocks));
+        omp_lock_t *xlocks = (!lockfree_x && tuse_pdm > 1) ? malloc((size_t)nx * sizeof(*xlocks)) : NULL;
+        omp_lock_t *glocks = (!lockfree_x && tuse_pdm > 1) ? malloc((size_t)(nx * oo) * sizeof(*glocks)) : NULL;
         if (xlocks)
             for (int64_t x = 0; x < nx; x++)
                 omp_init_lock(&xlocks[x]);
@@ -148,7 +152,7 @@ static int mp2_pdm_rmp2_deriv_batch(const gdft_blas *bl, int64_t nfit, int64_t c
         const int64_t no = core + oo;
         const double third = 1.0 / 3.0;
         const int64_t jblk = oo < 8 ? oo : 8;
-#pragma omp parallel num_threads(nthreads)
+#pragma omp parallel num_threads(tuse_pdm) if (tuse_pdm > 1)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *t_loc = gdft_take((size_t)vv2 * sizeof(double));
@@ -161,7 +165,7 @@ static int mp2_pdm_rmp2_deriv_batch(const gdft_blas *bl, int64_t nfit, int64_t c
             double *poo_loc = gdft_take_zeros((size_t)(oo * oo) * sizeof(double));
             int64_t cur_x = -1;
             int dirty = 0;
-#pragma omp for collapse(2) schedule(guided)
+#pragma omp for schedule(dynamic, 1)
             for (int64_t x = 0; x < nx; x++) {
                 for (int64_t i = 0; i < oo; i++) {
                     if (x != cur_x) {
