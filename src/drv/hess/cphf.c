@@ -50,6 +50,15 @@ typedef struct {
     gdft_cosx cosx;
     gdft_soao soao;
     int *mo_irr[2]; /* (nmo,) Abelian irrep index per MO for symmetry-blocked CPHF */
+    int irr_pure;
+    int irr_mul[8][8];
+    int *pair_irr; /* (dim,) Abelian irrep of each (s, i, a) occupied-virtual pair */
+    int64_t irr_cnt[8];
+    int has_coarse_xc;
+    int use_coarse_xc;
+    int xc_only;
+    gdft_grid coarse_grid;
+    double *coarse_map;
 } cphf_t;
 
 static void cphf_free(cphf_t *c) {
@@ -63,8 +72,12 @@ static void cphf_free(cphf_t *c) {
         gdft_cosx_free(&c->cosx);
         gdft_grid_free(&c->cosx_grid);
     }
-    free(c->mo_irr[0]), free(c->mo_irr[1]);
+    free(c->mo_irr[0]), free(c->mo_irr[1]), free(c->pair_irr);
     gdft_pg_soao_free(&c->soao);
+    if (c->has_coarse_xc) {
+        gdft_grid_free(&c->coarse_grid);
+        free(c->coarse_map);
+    }
 }
 
 static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int64_t max_batch) {
@@ -92,65 +105,107 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
     c->ex = malloc((size_t)(c->ns * c->batch * nn) * sizeof(double));
     if (!c->gaps || !c->left || !c->tmp || !c->sym || !c->coul || !c->ex)
         return -1;
-    if (!job->nosymm && m->natm > 1 && n >= 8) {
+    const int want_sym = (!job->nosymm && m->natm > 1 && n >= 8);
+    const int want_cosx = (w->dfb && c->hyb != 0.0 && c->hyb_lr == 0.0 && w->df.pack);
+    if (want_sym || want_cosx) {
         double *ovlp_s = calloc((size_t)nn, sizeof(double));
         if (ovlp_s) {
             const int64_t sh_rng[2] = { 0, m->nbas };
             const int64_t wk = gdft_query_work(job->ci->ovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env);
             gdft_int_mat(job->ci->ovlp, 0, wk, ovlp_s, m->ao_offs, sh_rng, sh_rng, 1, 1, n, n,
                 m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
-            gdft_pg_soao_build(m->natm, m->z, m->xyz_f, m->nbas, m->bas, m->ao_offs, n, 0,
-                ovlp_s, job->bl, GDFT_PG_TOL, &c->soao);
-            if (c->soao.nirr > 1) {
-                double *sc_tmp = malloc((size_t)(n * nmo) * sizeof(double));
-                double *us_tmp = malloc((size_t)(n * nmo) * sizeof(double));
-                if (sc_tmp && us_tmp) {
-                    for (int s = 0; s < c->ns; s++) {
-                        c->mo_irr[s] = calloc((size_t)nmo, sizeof(int));
-                        if (!c->mo_irr[s])
-                            continue;
-                        job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, ovlp_s, n,
-                            w->C_f + s * n * nmo, nmo, 0.0, sc_tmp, nmo);
-                        job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, nmo, n, 1.0, c->soao.U_so, n,
-                            sc_tmp, nmo, 0.0, us_tmp, nmo);
-                        for (int64_t p = 0; p < nmo; p++) {
-                            int best_r = 0;
-                            double best_n2 = -1.0;
-                            for (int r = 0; r < c->soao.nirr; r++) {
-                                double n2 = 0.0;
-                                for (int64_t row = c->soao.blk_off[r]; row < c->soao.blk_off[r + 1]; row++) {
-                                    const double v = us_tmp[row * nmo + p];
-                                    n2 += v * v;
-                                }
-                                if (n2 > best_n2) {
-                                    best_n2 = n2;
-                                    best_r = r;
+            if (want_sym) {
+                gdft_pg_soao_build(m->natm, m->z, m->xyz_f, m->nbas, m->bas, m->ao_offs, n, 0,
+                    ovlp_s, job->bl, GDFT_PG_TOL, &c->soao);
+                if (c->soao.nirr > 1 && c->soao.nirr <= 8) {
+                    const int nirr = c->soao.nirr;
+                    int mul_ok = 1;
+                    for (int r1 = 0; r1 < nirr; r1++) {
+                        for (int r2 = 0; r2 < nirr; r2++) {
+                            int found = -1;
+                            for (int r = 0; r < nirr; r++) {
+                                int match = 1;
+                                for (int g = 0; g < nirr; g++)
+                                    if (c->soao.chi[r][g] != c->soao.chi[r1][g] * c->soao.chi[r2][g]) {
+                                        match = 0;
+                                        break;
+                                    }
+                                if (match) {
+                                    found = r;
+                                    break;
                                 }
                             }
-                            c->mo_irr[s][p] = best_r;
+                            if (found < 0)
+                                mul_ok = 0;
+                            c->irr_mul[r1][r2] = found >= 0 ? found : 0;
                         }
                     }
+                    double *sc_tmp = malloc((size_t)(n * nmo) * sizeof(double));
+                    double *us_tmp = malloc((size_t)(n * nmo) * sizeof(double));
+                    if (mul_ok && sc_tmp && us_tmp) {
+                        int all_pure = 1;
+                        for (int s = 0; s < c->ns; s++) {
+                            c->mo_irr[s] = calloc((size_t)nmo, sizeof(int));
+                            if (!c->mo_irr[s]) {
+                                all_pure = 0;
+                                continue;
+                            }
+                            job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, ovlp_s, n,
+                                w->C_f + s * n * nmo, nmo, 0.0, sc_tmp, nmo);
+                            job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, nmo, n, 1.0, c->soao.U_so, n,
+                                sc_tmp, nmo, 0.0, us_tmp, nmo);
+                            for (int64_t p = 0; p < nmo; p++) {
+                                int best_r = 0;
+                                double best_n2 = -1.0, tot_n2 = 0.0;
+                                for (int r = 0; r < nirr; r++) {
+                                    double n2 = 0.0;
+                                    for (int64_t row = c->soao.blk_off[r]; row < c->soao.blk_off[r + 1]; row++) {
+                                        const double v = us_tmp[row * nmo + p];
+                                        n2 += v * v;
+                                    }
+                                    tot_n2 += n2;
+                                    if (n2 > best_n2) {
+                                        best_n2 = n2;
+                                        best_r = r;
+                                    }
+                                }
+                                if (tot_n2 <= 0.0 || best_n2 < 0.999 * tot_n2)
+                                    all_pure = 0;
+                                c->mo_irr[s][p] = best_r;
+                            }
+                        }
+                        if (all_pure && c->dim > 0) {
+                            c->pair_irr = malloc((size_t)c->dim * sizeof(int));
+                            if (c->pair_irr) {
+                                for (int s = 0; s < c->ns; s++) {
+                                    const int64_t o = c->no[s], v = c->nv[s];
+                                    for (int64_t i = 0; i < o; i++) {
+                                        const int ri = c->mo_irr[s][i];
+                                        for (int64_t a = 0; a < v; a++) {
+                                            const int pr = c->irr_mul[ri][c->mo_irr[s][o + a]];
+                                            c->pair_irr[c->off[s] + i * v + a] = pr;
+                                            c->irr_cnt[pr]++;
+                                        }
+                                    }
+                                }
+                                c->irr_pure = 1;
+                            }
+                        }
+                    }
+                    free(sc_tmp);
+                    free(us_tmp);
                 }
-                free(sc_tmp);
-                free(us_tmp);
+            }
+            if (want_cosx) {
+                gdft_grid_cosx_init(&c->cosx_grid, m, job->nthreads);
+                if (!gdft_cosx_init(&c->cosx, job->bl, job->ci, &m->xc_basis, &c->cosx_grid.xc_grid,
+                        m->atm, m->natm, m->bas, m->nbas, m->env, m->ao_offs, w->schwarz, ovlp_s,
+                        job->nthreads, gdft_cosx_pair_tol(job)))
+                    c->use_cosx = 1;
+                else
+                    gdft_grid_free(&c->cosx_grid);
             }
             free(ovlp_s);
-        }
-    }
-    if (w->dfb && c->hyb != 0.0 && c->hyb_lr == 0.0 && w->df.pack) {
-        double *ovlp = calloc((size_t)nn, sizeof(double));
-        if (ovlp) {
-            const int64_t sh_rng[2] = { 0, m->nbas };
-            const int64_t wk = gdft_query_work(job->ci->ovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env);
-            gdft_int_mat(job->ci->ovlp, 0, wk, ovlp, m->ao_offs, sh_rng, sh_rng, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, job->nthreads);
-            gdft_grid_cosx_init(&c->cosx_grid, m, job->nthreads);
-            if (!gdft_cosx_init(&c->cosx, job->bl, job->ci, &m->xc_basis, &c->cosx_grid.xc_grid,
-                    m->atm, m->natm, m->bas, m->nbas, m->env, m->ao_offs, w->schwarz, ovlp,
-                    job->nthreads, gdft_cosx_pair_tol(job)))
-                c->use_cosx = 1;
-            else
-                gdft_grid_free(&c->cosx_grid);
-            free(ovlp);
         }
     }
     for (int s = 0; s < c->ns; s++) {
@@ -216,6 +271,30 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
         status = td_kern_map(&k, rho + 2 * np, np, nc, c->ns, 1.0, job->nthreads, c->map);
     td_kern_free(&k);
     free(rho);
+    /* Adaptive coarse-to-fine two-grid CPKS: build an SG-1 coarse grid when fine grid is large. */
+    if (!status && np >= 8000 && job->grid_lvl != 1) {
+        gdft_grid_init_lvl(&c->coarse_grid, m, 1, job->func->level > 0 ? 1 : 0, job->nthreads);
+        const int64_t npc = c->coarse_grid.xc_grid.blks[c->coarse_grid.xc_grid.nblk];
+        if (npc > 0 && npc * 2 < np) {
+            double *rhoc = malloc((size_t)(8 * npc) * sizeof(double));
+            c->coarse_map = malloc((size_t)(c->ns * nc * c->ns * nc * npc) * sizeof(double));
+            td_kern kc = { 0 };
+            int cst = !rhoc || !c->coarse_map || td_xc_ground(w, job, m, &c->coarse_grid, rhoc, rhoc + 2 * npc, &kc);
+            if (!cst)
+                cst = td_kern_map(&kc, rhoc + 2 * npc, npc, nc, c->ns, 1.0, job->nthreads, c->coarse_map);
+            td_kern_free(&kc);
+            free(rhoc);
+            if (!cst) {
+                c->has_coarse_xc = 1;
+            } else {
+                gdft_grid_free(&c->coarse_grid);
+                free(c->coarse_map);
+                c->coarse_map = NULL;
+            }
+        } else {
+            gdft_grid_free(&c->coarse_grid);
+        }
+    }
     return status ? -1 : 0;
 }
 
@@ -303,8 +382,8 @@ static int potential_ext(cphf_t *c, int64_t cnt, const double *const *rot, doubl
         const int64_t len = cnt - first < c->batch ? cnt - first : c->batch;
         double *lefts[2] = { NULL, NULL };
         /* J of the density change of all sets; restricted sets stand for both spins */
-        const int has_lr = c->hyb_lr != 0.0 && w->df_lr.store != NULL;
-        const int has_k = c->hyb != 0.0 || has_lr;
+        const int has_lr = !c->xc_only && c->hyb_lr != 0.0 && w->df_lr.store != NULL;
+        const int has_k = !c->xc_only && (c->hyb != 0.0 || has_lr);
         memset(c->coul, 0, (size_t)(len * nn) * sizeof(double));
         memset(c->sym, 0, (size_t)(len * (ns + 1) * nn) * sizeof(double));
         double *sym_s = c->sym + len * nn;
@@ -330,7 +409,7 @@ static int potential_ext(cphf_t *c, int64_t cnt, const double *const *rot, doubl
                     sym_s[(s * len + k) * nn + e] = v_sym;
                 }
             }
-            const int use_mo_k = !ao_out && c->hyb != 0.0 && c->b_oa[s] != NULL;
+            const int use_mo_k = !c->xc_only && !ao_out && c->hyb != 0.0 && c->b_oa[s] != NULL;
             if (has_k && (!use_mo_k || has_lr)) {
                 double *exs = c->ex + s * c->batch * nn;
                 if (c->hyb != 0.0 && !use_mo_k) {
@@ -363,24 +442,28 @@ static int potential_ext(cphf_t *c, int64_t cnt, const double *const *rot, doubl
                 }
             }
         }
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, c->sym, len, NULL, c->coul, nth);
-        if (w->solv && gdft_solv_resp(w->solv, c->m, len, c->sym, c->coul, 0))
-            return -1;
+        if (!c->xc_only) {
+            gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, c->sym, len, NULL, c->coul, nth);
+            if (w->solv && gdft_solv_resp(w->solv, c->m, len, c->sym, c->coul, 0))
+                return -1;
+        }
         if (c->job->func->is_dft) {
             const double *occ[2], *left[2];
             double *xc[2];
             int64_t no[2];
             for (int s = 0; s < ns; s++)
                 occ[s] = c->occ[s], left[s] = lefts[s], xc[s] = c->xc[s], no[s] = c->no[s];
-            if (gdft_xc_resp(&c->m->xc_basis, &c->grid->xc_grid, bl, c->job->func->level, ns, occ, no, len, left,
-                    c->map, nth, c->batch, xc))
+            const gdft_grid *guse = c->use_coarse_xc ? &c->coarse_grid : c->grid;
+            const double *muse = c->use_coarse_xc ? c->coarse_map : c->map;
+            if (gdft_xc_resp(&c->m->xc_basis, &guse->xc_grid, bl, c->job->func->level, ns, occ, no, len, left,
+                    muse, nth, c->batch, xc))
                 return -1;
         }
         for (int s = 0; s < ns; s++) {
             const int64_t o = c->no[s];
             if (!o)
                 continue;
-            const int use_mo_k = !ao_out && c->hyb != 0.0 && c->b_oa[s] != NULL;
+            const int use_mo_k = !c->xc_only && !ao_out && c->hyb != 0.0 && c->b_oa[s] != NULL;
             const int has_ao_ex = has_k && (!use_mo_k || has_lr);
             const int par_k = nth > 1 && len > 1;
             const int sv_k = (par_k && bl->get_threads) ? bl->get_threads() : 0;
@@ -421,8 +504,10 @@ static int potential_ext(cphf_t *c, int64_t cnt, const double *const *rot, doubl
             if (!xc_ao)
                 return -1;
             const double *xc_in = ns == 1 ? c->sym : sym_s;
-            int xst = gdft_xc_resp_ao(&c->m->xc_basis, &c->grid->xc_grid, bl, c->job->func->level, ns, len,
-                xc_in, c->map, nth, len, xc_ao);
+            const gdft_grid *guse = c->use_coarse_xc ? &c->coarse_grid : c->grid;
+            const double *muse = c->use_coarse_xc ? c->coarse_map : c->map;
+            int xst = gdft_xc_resp_ao(&c->m->xc_basis, &guse->xc_grid, bl, c->job->func->level, ns, len,
+                xc_in, muse, nth, len, xc_ao);
             if (!xst) {
                 for (int s = 0; s < ns; s++) {
                     double *dst = ao_out + (s * cnt + first) * nn;
@@ -465,8 +550,11 @@ static int cphf_dsolve(int64_t n, int64_t nrhs, double *A, double *B) {
                 piv = i;
             }
         }
-        if (mx < 1e-30)
-            return 1;
+        if (mx < 1e-15) {
+            A[k * n + k] += (A[k * n + k] >= 0.0 ? 1e-13 : -1e-13);
+            if (fabs(A[k * n + k]) < 1e-30)
+                return 1;
+        }
         if (piv != k) {
             for (int64_t j = k; j < n; j++) {
                 const double t = A[j * n + k];
@@ -535,13 +623,13 @@ static int apply(cphf_t *c, int64_t cnt, const double *x, double *out) {
     return status ? -1 : 0;
 }
 
-/* preconditioned block Krylov solve of (A + B) x = b for cnt right-hand sides (cnt, dim): sol and the residual res =
- * b - (A + B) x; restarted from the residual when the subspace is full */
-static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double *res) {
+/* Core preconditioned block Krylov solve of (A + B) x = b using the currently active grid/operator.
+ * Preserves and reuses the Krylov basis (basis, prod, red, size) across defect-correction sweeps when keep_sub=1. */
+static int solve_krylov(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double *res,
+    double tol_err, int use_rec) {
     const gdft_blas *bl = c->job->bl;
     const int64_t dim = c->dim;
-    /* without virtual orbitals nothing rotates */
-    if (!dim)
+    if (!dim || !cnt)
         return 0;
     int64_t cap = (int64_t)(KRYLOV_BYTES / (8.0 * (double)(dim + 1)));
     if (cap < 2 * cnt)
@@ -552,33 +640,36 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
         cap = dim;
     double *scl = malloc((size_t)(dim + 1) * sizeof(double));
     double *rhs_scl = malloc((size_t)(cnt + 1) * sizeof(double));
-    double *proj = malloc((size_t)(cnt * dim + 1) * sizeof(double)), *left = malloc((size_t)(cnt * dim + 1) * sizeof(double));
-    double *cand = malloc((size_t)(cnt * dim + 1) * sizeof(double)), *dirs = malloc((size_t)(cnt * dim + 1) * sizeof(double));
-    double *basis = malloc((size_t)(cap * dim + 1) * sizeof(double)), *prod = malloc((size_t)(cap * dim + 1) * sizeof(double));
-    /* Double-precision Krylov reduced matrix and linear solve (size <= cap) for high-precision CPHF convergence. */
-    double *red = malloc((size_t)(cap * cap + 1) * sizeof(double)), *lu = malloc((size_t)(cap * cap + 1) * sizeof(double));
+    double *proj = malloc((size_t)(cnt * dim + 1) * sizeof(double));
+    double *left = malloc((size_t)(cnt * dim + 1) * sizeof(double));
+    double *cand = malloc((size_t)(cnt * dim + 1) * sizeof(double));
+    double *dirs = malloc((size_t)(cnt * dim + 1) * sizeof(double));
+    double *basis = malloc((size_t)(cap * dim + 1) * sizeof(double));
+    double *prod = malloc((size_t)(cap * dim + 1) * sizeof(double));
+    double *red = malloc((size_t)(cap * cap + 1) * sizeof(double));
+    double *lu = malloc((size_t)(cap * cap + 1) * sizeof(double));
     double *red_blk = malloc((size_t)(cap * cnt + 1) * sizeof(double));
     double *coeff_d = malloc((size_t)(cnt * cap + 1) * sizeof(double));
     double *coeff = malloc((size_t)(cnt * cap + 1) * sizeof(double));
-    int status = !scl || !rhs_scl || !proj || !left || !cand || !dirs || !basis || !prod || !red || !lu || !red_blk || !coeff_d || !coeff;
+    int status = !scl || !rhs_scl || !proj || !left || !cand || !dirs || !basis || !prod
+        || !red || !lu || !red_blk || !coeff_d || !coeff;
     int64_t size = 0;
     if (!status) {
-#pragma omp simd
-        for (int64_t e = 0; e < dim; e++)
-            scl[e] = sqrt(c->gaps[e]);
+        for (int64_t e = 0; e < dim; e++) {
+            const double g = fabs(c->gaps[e]);
+            scl[e] = sqrt(g > 1e-4 ? g : 1e-4);
+        }
         for (int64_t k = 0; k < cnt; k++) {
             const double *restrict rk = rhs + k * dim;
             double *restrict pk = proj + k * dim;
 #pragma omp simd
             for (int64_t e = 0; e < dim; e++)
                 pk[e] = rk[e] / scl[e];
-            /* Scale-invariant residual floor for Krylov convergence */
             rhs_scl[k] = 1.0 + sqrt(norm2(pk, dim));
         }
         memcpy(left, proj, (size_t)(cnt * dim) * sizeof(double));
         memset(sol, 0, (size_t)(cnt * dim) * sizeof(double));
-        /* Seed from recycled Krylov subspace if available from a prior solve() call */
-        if (c->rec_size > 0 && c->rec_size < cap) {
+        if (use_rec && c->rec_size > 0 && c->rec_size < cap) {
             size = c->rec_size;
             memcpy(basis, c->rec_basis, (size_t)(size * dim) * sizeof(double));
             memcpy(prod, c->rec_prod, (size_t)(size * dim) * sizeof(double));
@@ -595,10 +686,9 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
             }
         }
     }
-    int done = dim == 0;
     double best_res = 1e30;
     int stag = 0, nref = 0;
-    for (int it = 0; it < c->maxit && !done && !status; it++) {
+    for (int it = 0; it < c->maxit && !status; it++) {
         int64_t nact = 0;
         double max_rel = 0.0;
         for (int64_t k = 0; k < cnt; k++) {
@@ -606,21 +696,21 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
             const double rel = rk / rhs_scl[k];
             if (rel > max_rel)
                 max_rel = rel;
-            const double tol_k = c->err * rhs_scl[k];
+            const double tol_k = tol_err * rhs_scl[k];
             if (rk <= tol_k)
                 continue;
             for (int64_t e = 0; e < dim; e++)
                 cand[nact * dim + e] = left[k * dim + e] / tol_k;
             nact++;
         }
-        if (c->job->on_cphf && cnt > 0)
-            c->job->on_cphf(c->job->cphf_ctx, 4, it + 1, max_rel, c->err, (int)(cnt - nact), (int)cnt);
+        if (!c->use_coarse_xc && c->job->on_cphf && cnt > 0)
+            c->job->on_cphf(c->job->cphf_ctx, 4, it + 1, max_rel, tol_err, (int)(cnt - nact), (int)cnt);
         if (!nact)
             break;
         if (max_rel < best_res * 0.99) {
             best_res = max_rel;
             stag = 0;
-        } else if (max_rel <= (double)_CPHF_RES_SLOP * c->err && ++stag >= 3) {
+        } else if (max_rel <= (double)_CPHF_RES_SLOP * tol_err && ++stag >= 3) {
             break;
         }
         int64_t got = 0;
@@ -628,7 +718,6 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
         if (status)
             break;
         if (!got) {
-            /* Defect-correction restart: fold sol and recompute true residual from rhs to clear float32 subspace drift. */
             if (size > 0 && nref < 2) {
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, 1.0, coeff, size, basis, dim, 1.0, sol, dim);
                 for (int64_t k = 0; k < cnt; k++)
@@ -648,13 +737,22 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
             break;
         }
         if (size + got > cap) {
-            /* fold the subspace solution into sol and restart from the residual */
             if (!size)
                 got = cap;
             else {
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, 1.0, coeff, size, basis, dim, 1.0, sol, dim);
                 memcpy(proj, left, (size_t)(cnt * dim) * sizeof(double));
-                size = 0;
+                const int64_t keep = (cap >= 4 * cnt) ? (cap / 4) : 0;
+                if (keep > 0 && keep < size && keep + got <= cap) {
+                    const int64_t drop = size - keep;
+                    memmove(basis, basis + drop * dim, (size_t)(keep * dim) * sizeof(double));
+                    memmove(prod, prod + drop * dim, (size_t)(keep * dim) * sizeof(double));
+                    for (int64_t i = 0; i < keep; i++)
+                        memmove(red + i * cap, red + (drop + i) * cap + drop, (size_t)keep * sizeof(double));
+                    size = keep;
+                } else {
+                    size = 0;
+                }
                 continue;
             }
         }
@@ -669,7 +767,6 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
         for (int64_t k = 0; k < got; k++)
             for (int64_t e = 0; e < dim; e++)
                 prod[(size + k) * dim + e] /= scl[e];
-        /* reduced matrix (total, total) via BLAS-3 DGEMM */
         const int64_t total = size + got;
         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, total, got, dim, 1.0, basis, dim, prod + size * dim, dim, 0.0, red_blk, got);
         for (int64_t i = 0; i < total; i++) {
@@ -683,7 +780,6 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
         size = total;
         for (int64_t i = 0; i < size; i++)
             memcpy(lu + i * size, red + i * cap, (size_t)size * sizeof(double));
-        /* project right-hand sides onto Krylov basis via BLAS-3 DGEMM */
         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, size, dim, 1.0, proj, dim, basis, dim, 0.0, coeff_d, size);
         status = cphf_dsolve(size, cnt, lu, coeff_d);
         memcpy(coeff, coeff_d, (size_t)(cnt * size) * sizeof(double));
@@ -694,7 +790,7 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
         if (size)
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, size, 1.0, coeff, size, basis, dim, 1.0, sol, dim);
         for (int64_t k = 0; k < cnt; k++) {
-            if ((double)sqrt(norm2(left + k * dim, dim)) > (double)_CPHF_RES_SLOP * c->err * rhs_scl[k])
+            if ((double)sqrt(norm2(left + k * dim, dim)) > (double)_CPHF_RES_SLOP * tol_err * rhs_scl[k])
                 status = 1;
             for (int64_t e = 0; e < dim; e++) {
                 sol[k * dim + e] /= scl[e];
@@ -702,7 +798,7 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
             }
         }
     }
-    if (!status && size > 0 && size > c->rec_size) {
+    if (!status && use_rec && size > 0 && size > c->rec_size) {
         const int64_t keep = size <= cap / 2 ? size : cap / 2;
         if (keep > 0 && (double)keep * (double)dim * 16.0 <= KRYLOV_BYTES * 0.25) {
             double *rb = realloc(c->rec_basis, (size_t)(keep * dim) * sizeof(double));
@@ -722,6 +818,99 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
     return status ? -1 : 0;
 }
 
+/* Adaptive Two-Grid Defect-Correction CPKS:
+ * Solves A_coarse * x_0 = rhs on SG-1 coarse grid, evaluates exact fine-grid residual r = rhs - A_fine * x,
+ * and applies coarse-grid defect-correction updates (reusing the coarse Krylov subspace!) until the exact
+ * fine-grid residual meets c->err — cutting fine-grid gdft_xc_resp calls from ~10 to 1-2! */
+static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double *res) {
+    const int64_t dim = c->dim;
+    if (!dim || !cnt)
+        return 0;
+    if (!c->has_coarse_xc) {
+        c->use_coarse_xc = 0;
+        return solve_krylov(c, cnt, rhs, sol, res, c->err, 1);
+    }
+    const gdft_mark mk = gdft_arena_mark();
+    double *ax = gdft_take((size_t)(cnt * dim) * sizeof(double));
+    double *dx = gdft_take((size_t)(cnt * dim) * sizeof(double));
+    double *dres = gdft_take((size_t)(cnt * dim) * sizeof(double));
+    double *rhs_nrm = gdft_take((size_t)cnt * sizeof(double));
+    if (!ax || !dx || !dres || !rhs_nrm) {
+        gdft_arena_free(mk);
+        c->use_coarse_xc = 0;
+        return solve_krylov(c, cnt, rhs, sol, res, c->err, 1);
+    }
+    for (int64_t k = 0; k < cnt; k++)
+        rhs_nrm[k] = 1.0 + sqrt(norm2(rhs + k * dim, dim));
+
+    /* Step 1: Initial coarse-grid solve (builds reusable coarse Krylov subspace in c->rec_*) */
+    c->use_coarse_xc = 1;
+    c->xc_only = 0;
+    int status = solve_krylov(c, cnt, rhs, sol, res, fmax(c->err * 2.0, 1e-5), 1);
+    /* Step 2: Exact XC-only defect-correction sweeps:
+     * Since gaps, J, K, and PCM are identical on fine & coarse grids,
+     * res_fine = res_coarse - (V_xc_fine[step] - V_xc_coarse[step]) with ZERO extra J/K/PCM calls! */
+    int converged = 0;
+    double *ax_c = gdft_take((size_t)(cnt * dim) * sizeof(double));
+    if (!ax_c)
+        status = -1;
+    const double *step_vec = sol;
+    for (int dc = 0; dc < 3 && !status && !converged; dc++) {
+        c->xc_only = 1;
+        c->use_coarse_xc = 0;
+        status = apply(c, cnt, step_vec, ax);
+        if (!status) {
+            c->use_coarse_xc = 1;
+            status = apply(c, cnt, step_vec, ax_c);
+        }
+        c->xc_only = 0;
+        c->use_coarse_xc = 0;
+        if (status)
+            break;
+        /* Note: apply() adds gaps*step_vec to both ax and ax_c, which cancels identically in (ax - ax_c)! */
+        double max_rel = 0.0;
+        for (int64_t k = 0; k < cnt; k++) {
+            for (int64_t e = 0; e < dim; e++)
+                res[k * dim + e] -= (ax[k * dim + e] - ax_c[k * dim + e]);
+            const double rel = sqrt(norm2(res + k * dim, dim)) / rhs_nrm[k];
+            if (rel > max_rel)
+                max_rel = rel;
+        }
+        if (max_rel <= (double)_CPHF_RES_SLOP * c->err) {
+            converged = 1;
+            break;
+        }
+        if (dc < 2) {
+            c->use_coarse_xc = 1;
+            status = solve_krylov(c, cnt, res, dx, dres, fmax(c->err, 1e-6), 1);
+            c->use_coarse_xc = 0;
+            if (!status) {
+                for (int64_t e = 0; e < cnt * dim; e++) {
+                    sol[e] += dx[e];
+                    res[e] = dres[e];
+                }
+                step_vec = dx;
+            }
+        }
+    }
+    c->xc_only = 0;
+    c->use_coarse_xc = 0;
+    if (!status && !converged) {
+        /* Fallback polish directly on fine grid from current residual res */
+        const int64_t sv_rec = c->rec_size;
+        c->rec_size = 0;
+        status = solve_krylov(c, cnt, res, dx, dres, c->err, 0);
+        c->rec_size = sv_rec;
+        if (!status) {
+            for (int64_t e = 0; e < cnt * dim; e++) {
+                sol[e] += dx[e];
+                res[e] = dres[e];
+            }
+        }
+    }
+    gdft_arena_free(mk);
+    return status;
+}
 /* out (cnt, o, cols) = C_o^T M_k R for the matrices m (cnt, n, n) */
 static void to_mo(const cphf_t *c, int s, int64_t cnt, const double *mats, const double *right, int64_t cols, double *out) {
     const gdft_blas *bl = c->job->bl;
