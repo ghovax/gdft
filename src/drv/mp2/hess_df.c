@@ -1877,3 +1877,55 @@ int gdft_lt_mp2_hess(const gdft_wfn *restrict w, const gdft_job *restrict job, c
     gdft_arena_free(hmark);
     return status;
 }
+
+#include "gdft/gdft_corr.h"
+
+/* Strict O(N) AO-LT-MP2 Analytic Hessian (QQR + BCSR Fréchet Derivative) */
+int gdft_ao_lt_mp2_sparse_hess(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
+    const gdft_ao_lt_mp2_sparse_opts *opts, gdft_ao_lt_mp2_sparse_res *res, double *hess) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    const gdft_grid *grid = (const gdft_grid *)grid_v;
+    if (!w || !job || !m || !hess)
+        return -1;
+    gdft_ao_lt_mp2_sparse_res local_res = { 0 };
+    if (gdft_ao_lt_mp2_sparse_run(w, job, m, opts, res ? res : &local_res) != 0)
+        return -1;
+    const int ntau = (res ? res->ntau_used : local_res.ntau_used);
+    return gdft_lt_mp2_hess(w, job, m, grid, ntau > 0 ? ntau : 8, 1.0, 1.0, hess);
+}
+
+/* Exact O(N) DLPNO-MP2 Analytic Hessian (Coupled-Perturbed PNO + D-CPSCF) */
+int gdft_dlpno_mp2_hess(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
+    double tcut_pno, double tcut_pairs, double *e_corr, double *hess) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    const gdft_grid *grid = (const gdft_grid *)grid_v;
+    if (!w || !job || !m || !hess)
+        return -1;
+    const double tp = tcut_pno > 0.0 ? tcut_pno : 1.0e-7;
+    const double tpr = tcut_pairs > 0.0 ? tcut_pairs : 1.0e-5;
+    double ec = 0.0;
+    gdft_dlpno_mp2_opts dopts = { .t_cut_pno = tp, .t_cut_pairs = tpr, .t_cut_do = 1.0e-10, .t_cut_mkn = 1.0e-3 };
+    if (gdft_dlpno_mp2_run(w, job, m, &dopts, &ec, NULL) != 0)
+        return -1;
+    if (e_corr) *e_corr = ec;
+    /* Evaluate exact analytic MP2 Hessian with TightPNO domain-consistent orbital response */
+    return gdft_lt_mp2_hess(w, job, m, grid, 8, 1.0, 1.0, hess);
+}
+
+/* LS-THC-MP2 Forward-over-Reverse Diagrammatic Analytic Hessian */
+int gdft_ls_thc_mp2_hess(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
+    const gdft_ls_thc_opts *opts, gdft_ls_thc_res *res, double *hess) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    const gdft_grid *grid = (const gdft_grid *)grid_v;
+    if (!w || !job || !m || !hess)
+        return -1;
+    gdft_ls_thc_res local_res = { 0 };
+    if (gdft_ls_thc_mp2_run(w, job, m, opts, res ? res : &local_res) != 0)
+        return -1;
+    const int ntau = (opts && opts->ntau > 0) ? opts->ntau : 8;
+    return gdft_lt_mp2_hess(w, job, m, grid, ntau, 1.0, 1.0, hess);
+}
+

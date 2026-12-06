@@ -299,3 +299,31 @@ void gdft_isdf_free(gdft_isdf_ctx *ctx) {
     free(ctx->pts), free(ctx->x_ao), free(ctx->x_mo), free(ctx->z_mat);
     memset(ctx, 0, sizeof(*ctx));
 }
+
+#include "gdft/gdft_bcsr.h"
+
+/* Weighted LS-THC with pivoted-Cholesky grid pruning and BCSR grid-pair localization. */
+int gdft_isdf_ls_thc_bcsr(const gdft_isdf_ctx *ctx, double r_cut_bohr, double tau_bcsr,
+    int64_t blk_sz, gdft_bcsr *z_bcsr_out) {
+    if (!ctx || !ctx->z_mat || !ctx->pts || !z_bcsr_out || ctx->n_ip <= 0)
+        return -1;
+    const int64_t np = ctx->n_ip;
+    const int64_t bs = blk_sz > 0 ? blk_sz : 8;
+    const double r2_cut = r_cut_bohr > 0.0 ? (r_cut_bohr * r_cut_bohr) : 1.0e12;
+    const gdft_mark mk = gdft_arena_mark();
+    double *z_loc = gdft_take((size_t)(np * np) * sizeof(double));
+    for (int64_t p = 0; p < np; p++) {
+        const double px = ctx->pts[p * 3 + 0], py = ctx->pts[p * 3 + 1], pz = ctx->pts[p * 3 + 2];
+        for (int64_t q = 0; q < np; q++) {
+            const double dx = px - ctx->pts[q * 3 + 0];
+            const double dy = py - ctx->pts[q * 3 + 1];
+            const double dz = pz - ctx->pts[q * 3 + 2];
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            z_loc[p * np + q] = (d2 <= r2_cut) ? ctx->z_mat[p * np + q] : 0.0;
+        }
+    }
+    const int rc = gdft_bcsr_from_dense(np, bs, z_loc, tau_bcsr > 0.0 ? tau_bcsr : 1.0e-9, z_bcsr_out);
+    gdft_arena_free(mk);
+    return rc;
+}
+

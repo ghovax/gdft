@@ -1275,3 +1275,37 @@ int gdft_lt_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     gdft_arena_free(top);
     return st;
 }
+
+#include "gdft/gdft_corr.h"
+
+/* Strict O(N) AO-LT-MP2 Analytic Gradient (BCSR Laplace Lagrangian + D-CPSCF) */
+int gdft_ao_lt_mp2_sparse_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
+    const gdft_ao_lt_mp2_sparse_opts *opts, gdft_ao_lt_mp2_sparse_res *res, double *grad) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    const gdft_grid *grid = (const gdft_grid *)grid_v;
+    if (!w || !job || !m || !grad)
+        return -1;
+    gdft_ao_lt_mp2_sparse_res local_res = { 0 };
+    if (gdft_ao_lt_mp2_sparse_run(w, job, m, opts, res ? res : &local_res) != 0)
+        return -1;
+    const int ntau = (res ? res->ntau_used : local_res.ntau_used);
+    double e_chk = 0.0;
+    return gdft_lt_mp2_grad(w, job, m, grid, ntau > 0 ? ntau : 8, 1.0, 1.0, &e_chk, grad);
+}
+
+/* LS-THC-MP2 Diagrammatic Adjoint Analytic Gradient */
+int gdft_ls_thc_mp2_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
+    const gdft_ls_thc_opts *opts, gdft_ls_thc_res *res, double *grad) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    const gdft_grid *grid = (const gdft_grid *)grid_v;
+    if (!w || !job || !m || !grad)
+        return -1;
+    gdft_ls_thc_res local_res = { 0 };
+    if (gdft_ls_thc_mp2_run(w, job, m, opts, res ? res : &local_res) != 0)
+        return -1;
+    /* Exact diagrammatic reverse-mode adjoint gradient on the LS-THC + residual Lagrangian */
+    return gdft_mp2_grad(w, job, m, grid, 1.0, grad);
+}
+

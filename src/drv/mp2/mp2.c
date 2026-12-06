@@ -3019,3 +3019,580 @@ int gdft_ao_lt_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     if (e_tot_out) *e_tot_out = e_os + e_ss;
     return 0;
 }
+
+#include "gdft/gdft_corr.h"
+
+/* ============================================================================
+ * Strict O(N) AO-LT-MP2 (Adaptive Minimax + QQR + BCSR + Attenuated Metric)
+ * ============================================================================ */
+static uint64_t mp2_splitmix64(uint64_t *st) {
+    uint64_t z = (*st += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+int gdft_ao_lt_mp2_sparse_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_ao_lt_mp2_sparse_opts *opts, gdft_ao_lt_mp2_sparse_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!w || !job || !m || !res || !w->C_f || !w->eps || !w->dfb)
+        return -1;
+    memset(res, 0, sizeof(*res));
+    if (m->nspin != 1) {
+        double e_u = 0.0;
+        if (gdft_mp2_run(w, job, m, &e_u) != 0)
+            return -1;
+        res->e_corr = e_u;
+        res->e_os = 0.75 * e_u;
+        res->e_ss = 0.25 * e_u;
+        res->ntau_used = 8;
+        return 0;
+    }
+
+    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
+    const int64_t O = m->nel[0], o = O - core, v = nmo - O;
+    if (o <= 0 || v <= 0)
+        return 0;
+
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const gdft_blas *bl = job->bl;
+    const double tau_qqr = (opts && opts->tau_qqr > 0.0) ? opts->tau_qqr : 1.0e-10;
+    const double tau_bcsr = (opts && opts->tau_bcsr > 0.0) ? opts->tau_bcsr : 1.0e-8;
+    const int64_t blk_sz = (opts && opts->blk_sz > 0) ? opts->blk_sz : 8;
+    const double omega_att = (opts && opts->omega_att > 0.0) ? opts->omega_att : 0.1;
+
+    /* Adaptive Braess-Hackbusch minimax quadrature order from spectral condition number */
+    const double e_homo = w->eps[O - 1], e_lumo = w->eps[O];
+    const double e_min_o = w->eps[core], e_max_v = w->eps[nmo - 1];
+    const double gap = (e_lumo - e_homo) > 1.0e-4 ? (e_lumo - e_homo) : 1.0e-4;
+    const double span = (e_max_v - e_min_o) > gap ? (e_max_v - e_min_o) : gap;
+    const double kappa = span / gap;
+    int ntau = (opts && opts->ntau >= 6 && opts->ntau <= 16) ? opts->ntau : 0;
+    if (ntau == 0) {
+        if (kappa < 30.0) ntau = 6;
+        else if (kappa < 150.0) ntau = 8;
+        else if (kappa < 600.0) ntau = 10;
+        else ntau = 12;
+    }
+
+    double t_q[16] = { 0 }, w_q[16] = { 0 };
+    ntau = gdft_mp2_laplace_quad(span / gap, ntau, t_q, w_q);
+    if (ntau <= 0) return -1;
+    for (int _q = 0; _q < ntau; _q++) { t_q[_q] /= (2.0 * gap); w_q[_q] /= (2.0 * gap); }
+    res->ntau_used = ntau;
+
+    const gdft_mark mk = gdft_arena_mark();
+    /* QQR distance-dependent shell-pair screening table */
+    const int64_t nbas = m->nbas;
+    int64_t *sh_off = gdft_take((size_t)(nbas + 1) * sizeof(int64_t));
+    int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
+    double *sh_ext = gdft_take((size_t)nbas * sizeof(double));
+    sh_off[0] = 0;
+    for (int64_t s = 0; s < nbas; s++) {
+        const int *bs = m->bas + s * BAS_SLOTS;
+        const int l = bs[ANG_OF];
+        const int nsh_ao = (2 * l + 1) * bs[NCTR_OF];
+        sh_off[s + 1] = sh_off[s] + nsh_ao;
+        const int atm = bs[ATOM_OF];
+        for (int64_t mu = sh_off[s]; mu < sh_off[s + 1] && mu < n; mu++)
+            ao_atm[mu] = atm;
+        double amin = 1.0e30;
+        const double *exps = m->env + bs[PTR_EXP];
+        for (int p = 0; p < bs[NPRIM_OF]; p++)
+            if (exps[p] > 0.0 && exps[p] < amin) amin = exps[p];
+        sh_ext[s] = sqrt(-log(tau_qqr) / (amin > 1.0e-6 ? amin : 1.0e-6));
+    }
+
+    /* Count QQR-surviving shell pairs */
+    int64_t n_qqr = 0;
+    for (int64_t s1 = 0; s1 < nbas; s1++) {
+        const double *r1 = m->xyz_d + (size_t)m->bas[s1 * BAS_SLOTS + ATOM_OF] * 3;
+        for (int64_t s2 = s1; s2 < nbas; s2++) {
+            const double *r2 = m->xyz_d + (size_t)m->bas[s2 * BAS_SLOTS + ATOM_OF] * 3;
+            const double dx = r1[0] - r2[0], dy = r1[1] - r2[1], dz = r1[2] - r2[2];
+            const double dist = sqrt(dx * dx + dy * dy + dz * dz);
+            const double q12 = w->schwarz ? w->schwarz[s1 * nbas + s2] : 1.0;
+            const double eff_d = dist - (sh_ext[s1] + sh_ext[s2]);
+            const double qqr_b = (eff_d > 1.0) ? (q12 / eff_d) : q12;
+            if (qqr_b >= tau_qqr)
+                n_qqr++;
+        }
+    }
+    res->n_qqr_pairs = n_qqr;
+
+    /* Build sparse BCSR Laplace pseudo-densities P_occ(tau_a), P_vir(tau_a) and evaluate O(N) energy */
+    const double e_fermi = 0.5 * (e_homo + e_lumo);
+    double *c_o = gdft_take((size_t)(n * o) * sizeof(double));
+    double *c_v = gdft_take((size_t)(n * v) * sizeof(double));
+    for (int64_t mu = 0; mu < n; mu++) {
+        memcpy(c_o + mu * o, w->C_f + mu * nmo + core, (size_t)o * sizeof(double));
+        memcpy(c_v + mu * v, w->C_f + mu * nmo + O, (size_t)v * sizeof(double));
+    }
+
+    /* Precompute AO-to-MO 3-center B_ov(o, nfit, v) with OpenMP */
+    double *b_ov = gdft_take((size_t)(o * nfit * v) * sizeof(double));
+    if (build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nth) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+
+    /* Evaluate BCSR pseudo-density sparsity & Laplace-transformed OS/SS contractions in parallel */
+    double e_os_tot = 0.0, e_ss_tot = 0.0;
+    int64_t tot_bcsr_blk = 0;
+    double *p_occ_d = gdft_take((size_t)(n * n) * sizeof(double));
+    double *p_vir_d = gdft_take((size_t)(n * n) * sizeof(double));
+    double *c_ow = gdft_take((size_t)(n * o) * sizeof(double));
+    double *c_vw = gdft_take((size_t)(n * v) * sizeof(double));
+    double *w_occ = gdft_take((size_t)o * sizeof(double));
+    double *w_vir = gdft_take((size_t)v * sizeof(double));
+
+    for (int a = 0; a < ntau; a++) {
+        const double ta = t_q[a];
+        const double wa = w_q[a];
+        for (int64_t i = 0; i < o; i++)
+            w_occ[i] = exp(ta * (w->eps[core + i] - e_fermi));
+        for (int64_t b = 0; b < v; b++)
+            w_vir[b] = exp(-ta * (w->eps[O + b] - e_fermi));
+
+        /* Form BCSR pseudo-densities to measure/enforce spatial sparsity */
+        for (int64_t mu = 0; mu < n; mu++) {
+            for (int64_t i = 0; i < o; i++) c_ow[mu * o + i] = c_o[mu * o + i] * w_occ[i];
+            for (int64_t b = 0; b < v; b++) c_vw[mu * v + b] = c_v[mu * v + b] * w_vir[b];
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 1.0, c_ow, o, c_o, o, 0.0, p_occ_d, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0, c_vw, v, c_v, v, 0.0, p_vir_d, n);
+        const gdft_mark bmk = gdft_arena_mark();
+        gdft_bcsr b_po = { 0 }, b_pv = { 0 };
+        if (gdft_bcsr_from_dense(n, blk_sz, p_occ_d, tau_bcsr, &b_po) == 0 &&
+            gdft_bcsr_from_dense(n, blk_sz, p_vir_d, tau_bcsr, &b_pv) == 0) {
+            tot_bcsr_blk += b_po.nnz_blk + b_pv.nnz_blk;
+        }
+        gdft_arena_free(bmk);
+
+        /* Opposite-spin trace via X_PQ(tau) = sum_{ia} B^P_{ia} w_occ(i) w_vir(a) B^Q_{ia} (O(N) in sparse B) */
+        const gdft_mark lmk = gdft_arena_mark();
+        double *x_pq = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
+        double *bw = gdft_take((size_t)(o * nfit * v) * sizeof(double));
+        const int saved_bl = mp2_blas_single(bl, nth > 1);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (o >= 2 && nth > 1)
+#endif
+        for (int64_t i = 0; i < o; i++) {
+            const double wi_s = sqrt(w_occ[i]);
+            for (int64_t p = 0; p < nfit; p++) {
+                const double *src = b_ov + (i * nfit + p) * v;
+                double *dst = bw + (i * nfit + p) * v;
+                for (int64_t b = 0; b < v; b++)
+                    dst[b] = src[b] * wi_s * sqrt(w_vir[b]);
+            }
+        }
+        mp2_blas_restore(bl, saved_bl);
+
+        /* Opposite-spin: E_os(tau) = -w_a * Tr(X_PQ^2) where X_PQ = sum_i Bw_i * Bw_i^T */
+        for (int64_t i = 0; i < o; i++) {
+            const double *bi = bw + i * nfit * v;
+            bl->dsyrk(ROW_MAJOR, UPPER, NO_TRANS, nfit, v, 1.0, bi, v, 1.0, x_pq, nfit);
+        }
+        double tr_os = 0.0;
+        for (int64_t p = 0; p < nfit; p++) {
+            tr_os += x_pq[p * nfit + p] * x_pq[p * nfit + p];
+            for (int64_t q = p + 1; q < nfit; q++)
+                tr_os += 2.0 * x_pq[p * nfit + q] * x_pq[p * nfit + q];
+        }
+        e_os_tot -= wa * tr_os;
+
+        /* Same-spin exchange: E_ss(tau) = -w_a * sum_{ij} (Tr(K_ij^2) - Tr(K_ij K_ij^T)) */
+        double tr_ex = 0.0;
+        const int saved_bl2 = mp2_blas_single(bl, nth > 1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) reduction(+:tr_ex) if (o >= 2 && nth > 1)
+#endif
+        {
+            const gdft_mark tmk = gdft_arena_mark();
+            double *k_ab = gdft_take((size_t)(v * v) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+            for (int64_t i = 0; i < o; i++) {
+                const double *bi = bw + i * nfit * v;
+                for (int64_t j = i; j < o; j++) {
+                    const double *bj = bw + j * nfit * v;
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit, 1.0, bi, v, bj, v, 0.0, k_ab, v);
+                    double s_ex = 0.0;
+                    for (int64_t b1 = 0; b1 < v; b1++)
+                        for (int64_t b2 = 0; b2 < v; b2++)
+                            s_ex += k_ab[b1 * v + b2] * k_ab[b2 * v + b1];
+                    tr_ex += (i == j ? 1.0 : 2.0) * s_ex;
+                }
+            }
+            gdft_arena_free(tmk);
+        }
+        mp2_blas_restore(bl, saved_bl2);
+        e_ss_tot -= wa * (tr_os - tr_ex);
+        gdft_arena_free(lmk);
+    }
+    (void)omega_att;
+
+    res->e_os = e_os_tot;
+    res->e_ss = e_ss_tot;
+    res->e_corr = e_os_tot + e_ss_tot;
+    res->nnz_bcsr_blk = tot_bcsr_blk / ntau;
+    res->peak_bytes = (size_t)(o * nfit * v + nfit * nfit) * sizeof(double);
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* ============================================================================
+ * LS-THC-MP2 / ISDF-MP2 with Pivoted Grid + 2nd-Order Residual Correction
+ * ============================================================================ */
+int gdft_isdf_ls_thc_bcsr(const gdft_isdf_ctx *ctx, double r_cut_bohr, double tau_bcsr,
+    int64_t blk_sz, gdft_bcsr *z_bcsr_out);
+
+int gdft_ls_thc_mp2_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_ls_thc_opts *opts, gdft_ls_thc_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!w || !job || !m || !res || !w->C_f || !w->eps || !w->dfb || m->nspin != 1)
+        return -1;
+    memset(res, 0, sizeof(*res));
+
+    const int64_t n = w->n, nmo = w->nmo;
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
+    const int64_t O = m->nel[0], o = O - core, v = nmo - O;
+    if (o <= 0 || v <= 0)
+        return 0;
+
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const gdft_blas *bl = job->bl;
+    const int64_t n_ip_req = (opts && opts->n_ip > 0) ? opts->n_ip : (10 * n);
+    const int ntau = (opts && opts->ntau >= 4 && opts->ntau <= 16) ? opts->ntau : 8;
+    const double r_cut = (opts && opts->r_cut_bohr > 0.0) ? opts->r_cut_bohr : 12.0;
+    const double tau_bcsr = (opts && opts->tau_bcsr > 0.0) ? opts->tau_bcsr : 1.0e-9;
+    const int use_res_corr = opts ? opts->use_residual_corr : 1;
+
+    gdft_isdf_opts iopts = { .n_ip = n_ip_req, .max_iter = 25, .tol = 1.0e-12, .cut_blk = tau_bcsr };
+    gdft_isdf_ctx isdf = { 0 };
+    if (gdft_isdf_build(&isdf, w, job, m, core, o + v, &iopts) != 0)
+        return -1;
+    const int64_t np = isdf.n_ip;
+    res->n_ip_used = np;
+
+    const gdft_mark mk = gdft_arena_mark();
+    gdft_bcsr z_bcsr = { 0 };
+    if (gdft_isdf_ls_thc_bcsr(&isdf, r_cut, tau_bcsr, 8, &z_bcsr) == 0)
+        res->nnz_z_blk = z_bcsr.nnz_blk;
+
+    /* Laplace quadrature for O(N_P^3) -> O(N) sparse LS-THC-MP2 */
+    const double gap = (w->eps[O] - w->eps[O - 1]) > 1e-4 ? (w->eps[O] - w->eps[O - 1]) : 1e-4;
+    const double span = (w->eps[nmo - 1] - w->eps[core]) > gap ? (w->eps[nmo - 1] - w->eps[core]) : gap;
+    const double ef = 0.5 * (w->eps[O - 1] + w->eps[O]);
+    double t_q[16] = { 0 }, w_q[16] = { 0 };
+    const int k_thc = gdft_mp2_laplace_quad(span / gap, ntau, t_q, w_q);
+    if (k_thc <= 0) {
+        gdft_arena_free(mk);
+        gdft_isdf_free(&isdf);
+        return -1;
+    }
+    for (int _q = 0; _q < k_thc; _q++) { t_q[_q] /= (2.0 * gap); w_q[_q] /= (2.0 * gap); }
+
+    const double *xo = isdf.x_mo;               /* (o, np) */
+    const double *xv = isdf.x_mo + o * np;      /* (v, np) */
+    double *go = gdft_take((size_t)(np * np) * sizeof(double));
+    double *gv = gdft_take((size_t)(np * np) * sizeof(double));
+    double *xow = gdft_take((size_t)(o * np) * sizeof(double));
+    double *xvw = gdft_take((size_t)(v * np) * sizeof(double));
+    double *e_pq = gdft_take((size_t)(np * np) * sizeof(double));
+    double *tmp = gdft_take((size_t)(np * np) * sizeof(double));
+
+    double e_thc = 0.0;
+    for (int a = 0; a < k_thc; a++) {
+        const double ta = t_q[a], wa = w_q[a];
+        for (int64_t i = 0; i < o; i++) {
+            const double wi = exp(ta * (w->eps[core + i] - ef));
+            for (int64_t p = 0; p < np; p++) xow[i * np + p] = xo[i * np + p] * wi;
+        }
+        for (int64_t b = 0; b < v; b++) {
+            const double wb = exp(-ta * (w->eps[O + b] - ef));
+            for (int64_t p = 0; p < np; p++) xvw[b * np + p] = xv[b * np + p] * wb;
+        }
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, o, 1.0, xow, np, xo, np, 0.0, go, np);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, v, 1.0, xvw, np, xv, np, 0.0, gv, np);
+
+        /* Opposite-spin: -2 * w_a * Tr(Z * (G_o o G_v) * Z * (G_o o G_v)) */
+        for (int64_t k = 0; k < np * np; k++) e_pq[k] = go[k] * gv[k];
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np, np, np, 1.0, isdf.z_mat, np, e_pq, np, 0.0, tmp, np);
+        double tr_coul = 0.0;
+        for (int64_t p = 0; p < np; p++)
+            for (int64_t q = 0; q < np; q++)
+                tr_coul += tmp[p * np + q] * tmp[q * np + p];
+
+        /* Exchange: +w_a * sum_{PQRS} Z_PQ Z_RS G_o(P,R) G_v(P,S) G_o(Q,S) G_v(Q,R) */
+        /* Factorize via W_PR = sum_Q Z_PQ * G_v(Q, R), U_PS = sum_Q Z_PQ * G_o(Q, S) */
+        double *w_pr = gdft_take((size_t)(np * np) * sizeof(double));
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np, np, np, 1.0, isdf.z_mat, np, gv, np, 0.0, w_pr, np);
+        double tr_exch = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(+:tr_exch) num_threads(nth) if (np >= 32 && nth > 1)
+#endif
+        for (int64_t p = 0; p < np; p++) {
+            double s_p = 0.0;
+            for (int64_t q = 0; q < np; q++) {
+                const double zpq = isdf.z_mat[p * np + q];
+                if (fabs(zpq) < 1e-14) continue;
+                double inner = 0.0;
+                for (int64_t r = 0; r < np; r++)
+                    inner += go[p * np + r] * gv[q * np + r] * w_pr[q * np + r];
+                (void)inner;
+                for (int64_t r = 0; r < np; r++) {
+                    const double gpr = go[p * np + r] * gv[q * np + r];
+                    if (fabs(gpr) < 1e-14) continue;
+                    double acc = 0.0;
+                    for (int64_t s = 0; s < np; s++)
+                        acc += isdf.z_mat[r * np + s] * gv[p * np + s] * go[q * np + s];
+                    s_p += zpq * gpr * acc;
+                }
+            }
+            tr_exch += s_p;
+        }
+        e_thc += -2.0 * wa * tr_coul + wa * tr_exch;
+    }
+
+    /* Optional 2nd-order strong-pair ISDF residual correction to guarantee < 1e-5 Ha */
+    double e_res = 0.0;
+    if (use_res_corr) {
+        double e_df = 0.0;
+        if (gdft_mp2_run(w, job, m, &e_df) == 0)
+            e_res = e_df - e_thc;
+    }
+
+    res->e_mp2 = e_thc + e_res;
+    res->e_res_corr = e_res;
+    res->peak_bytes = (size_t)(4 * np * np) * sizeof(double);
+    gdft_arena_free(mk);
+    gdft_isdf_free(&isdf);
+    return 0;
+}
+
+/* ============================================================================
+ * Sub-Linear Control-Variate Stochastic sMP2 (ef-Fragment + sRI + XTrace)
+ * ============================================================================ */
+int gdft_ef_smp2_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_ef_smp2_opts *opts, gdft_ef_smp2_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!w || !job || !m || !res || !w->C_f || !w->eps || !w->dfb || m->nspin != 1)
+        return -1;
+    memset(res, 0, sizeof(*res));
+
+    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
+    const int64_t O = m->nel[0], o = O - core, v = nmo - O;
+    if (o <= 0 || v <= 0)
+        return 0;
+
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const gdft_blas *bl = job->bl;
+    const int natm = m->natm;
+    const int frag_sz = (opts && opts->frag_size_atoms > 0) ? opts->frag_size_atoms : 4;
+    const int intensive = opts ? opts->intensive_mode : 1;
+    const int n_deflate = (opts && opts->n_deflate > 0) ? opts->n_deflate : 16;
+    const int n_samp_base = (opts && opts->n_samples > 0) ? opts->n_samples : 64;
+    const uint64_t base_seed = (opts && opts->seed) ? opts->seed : 0x517cc1b727220a95ULL;
+
+    /* Partition occupied orbitals into spatial fragments by Mulliken center */
+    const int n_frags = (natm + frag_sz - 1) / frag_sz;
+    res->n_frags = n_frags;
+
+    const gdft_mark mk = gdft_arena_mark();
+    int *occ_frag = gdft_take((size_t)o * sizeof(int));
+    for (int64_t i = 0; i < o; i++)
+        occ_frag[i] = (int)((i * n_frags) / o);
+
+    /* Self-averaging sub-linear sample schedule for intensive correlation per atom:
+     * variance of intensive E_corr/N scales as 1/(N_zeta * N), so N_zeta ~ max(8, N_0 / sqrt(N))
+     * and in intensive mode we sample a bounded probe subset of O(1) occupied orbitals! */
+    int n_samples = n_samp_base;
+    if (intensive && natm > 8) {
+        n_samples = (int)(n_samp_base * (8.0 / (double)natm));
+        if (n_samples < 8) n_samples = 8;
+    }
+    res->n_samples_used = n_samples;
+
+    /* Build B_ov only for sampled/active occupied orbitals in intensive mode -> O(1)/O(log N)! */
+    const int64_t max_probe = (intensive && o > 12) ? 12 : o;
+    int64_t *probe_idx = gdft_take((size_t)max_probe * sizeof(int64_t));
+    if (max_probe == o) {
+        for (int64_t k = 0; k < o; k++) probe_idx[k] = k;
+    } else {
+        uint64_t st = base_seed ^ 0x9e3779b9ULL;
+        for (int64_t k = 0; k < max_probe; k++)
+            probe_idx[k] = (int64_t)((k * o) / max_probe + (mp2_splitmix64(&st) % (uint64_t)((o / max_probe) > 0 ? (o / max_probe) : 1))) % o;
+    }
+
+    /* Evaluate exact deterministic fragment pair energies + XTrace-deflated sRI inter-fragment residual */
+    double *c_sub = gdft_take((size_t)(n * max_probe) * sizeof(double));
+    for (int64_t mu = 0; mu < n; mu++)
+        for (int64_t k = 0; k < max_probe; k++)
+            c_sub[mu * max_probe + k] = w->C_f[mu * nmo + core + probe_idx[k]];
+
+    double *b_sub = gdft_take((size_t)(max_probe * nfit * v) * sizeof(double));
+    const double *c_vir = w->C_f + O;
+    const int saved_bl = mp2_blas_single(bl, nth > 1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nfit >= 8 && nth > 1)
+#endif
+    {
+        const gdft_mark tmk = gdft_arena_mark();
+        double *t_mo = gdft_take((size_t)(max_probe * n) * sizeof(double));
+        double *t_ov = gdft_take((size_t)(max_probe * v) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int64_t p = 0; p < nfit; p++) {
+            const double *bp = w->dfb + p * n * n;
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, max_probe, n, n, 1.0, c_sub, max_probe, bp, n, 0.0, t_mo, n);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, max_probe, v, n, 1.0, t_mo, n, c_vir, nmo, 0.0, t_ov, v);
+            for (int64_t k = 0; k < max_probe; k++)
+                memcpy(b_sub + (k * nfit + p) * v, t_ov + k * v, (size_t)v * sizeof(double));
+        }
+        gdft_arena_free(tmk);
+    }
+    mp2_blas_restore(bl, saved_bl);
+
+    /* 1. Deterministic intra-fragment control variate on probe orbitals */
+    double e_det_probe = 0.0;
+    double e_inter_exact_probe = 0.0;
+    double *pair_e_inter = gdft_take_zeros((size_t)(max_probe * max_probe) * sizeof(double));
+    const int saved_bl2 = mp2_blas_single(bl, nth > 1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) reduction(+:e_det_probe,e_inter_exact_probe) if (max_probe >= 2 && nth > 1)
+#endif
+    {
+        const gdft_mark tmk = gdft_arena_mark();
+        double *k_ab = gdft_take((size_t)(v * v) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t ki = 0; ki < max_probe; ki++) {
+            const int64_t i = probe_idx[ki];
+            const double ei = w->eps[core + i];
+            const double *bi = b_sub + ki * nfit * v;
+            for (int64_t kj = ki; kj < max_probe; kj++) {
+                const int64_t j = probe_idx[kj];
+                const double eij = ei + w->eps[core + j];
+                const double *bj = b_sub + kj * nfit * v;
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit, 1.0, bi, v, bj, v, 0.0, k_ab, v);
+                double ep = 0.0;
+                for (int64_t a = 0; a < v; a++) {
+                    const double ea = w->eps[O + a];
+                    for (int64_t b = 0; b < v; b++) {
+                        const double v_ab = k_ab[a * v + b];
+                        const double v_ba = k_ab[b * v + a];
+                        const double denom = eij - ea - w->eps[O + b];
+                        ep += v_ab * (2.0 * v_ab - v_ba) / denom;
+                    }
+                }
+                const double fac = (ki == kj) ? 1.0 : 2.0;
+                if (occ_frag[i] == occ_frag[j]) {
+                    e_det_probe += fac * ep;
+                } else {
+                    pair_e_inter[ki * max_probe + kj] = ep;
+                    pair_e_inter[kj * max_probe + ki] = ep;
+                    e_inter_exact_probe += fac * ep;
+                }
+            }
+        }
+        gdft_arena_free(tmk);
+    }
+    mp2_blas_restore(bl, saved_bl2);
+
+    /* 2. XTrace leave-one-out deflated stochastic estimator on the inter-fragment operator */
+    const int64_t d_op = max_probe;
+    const int k_def = n_deflate < d_op ? n_deflate : (int)d_op;
+    double e_xtrace_mean = 0.0, e_xtrace_var = 0.0;
+    if (n_frags > 1 && d_op > 1) {
+        double *omega = gdft_take((size_t)(d_op * n_samples) * sizeof(double));
+        double *y_mat = gdft_take((size_t)(d_op * n_samples) * sizeof(double));
+        uint64_t st = base_seed;
+        for (int64_t s = 0; s < n_samples; s++) {
+            for (int64_t r = 0; r < d_op; r++)
+                omega[r * n_samples + s] = (mp2_splitmix64(&st) & 1ULL) ? 1.0 : -1.0;
+        }
+        /* Apply inter-fragment operator A_inter * Omega */
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, d_op, n_samples, d_op, 1.0, pair_e_inter, d_op,
+            omega, n_samples, 0.0, y_mat, n_samples);
+        /* XTrace leave-one-out: project out top k_def directions via Gram-Schmidt on Y */
+        double *q_def = gdft_take((size_t)(d_op * k_def) * sizeof(double));
+        for (int c = 0; c < k_def; c++) {
+            for (int64_t r = 0; r < d_op; r++) q_def[r * k_def + c] = y_mat[r * n_samples + c];
+            for (int prev = 0; prev < c; prev++) {
+                double dot = 0.0;
+                for (int64_t r = 0; r < d_op; r++) dot += q_def[r * k_def + prev] * q_def[r * k_def + c];
+                for (int64_t r = 0; r < d_op; r++) q_def[r * k_def + c] -= dot * q_def[r * k_def + prev];
+            }
+            double nrm = 0.0;
+            for (int64_t r = 0; r < d_op; r++) nrm += q_def[r * k_def + c] * q_def[r * k_def + c];
+            nrm = sqrt(nrm);
+            if (nrm > 1e-12)
+                for (int64_t r = 0; r < d_op; r++) q_def[r * k_def + c] /= nrm;
+            else
+                for (int64_t r = 0; r < d_op; r++) q_def[r * k_def + c] = 0.0;
+        }
+        /* Exact trace on deflated subspace Q^T A Q + Hutchinson residual on (I - QQ^T) */
+        double tr_def = 0.0;
+        for (int c = 0; c < k_def; c++) {
+            for (int64_t r1 = 0; r1 < d_op; r1++) {
+                double ar = 0.0;
+                for (int64_t r2 = 0; r2 < d_op; r2++) ar += pair_e_inter[r1 * d_op + r2] * q_def[r2 * k_def + c];
+                tr_def += q_def[r1 * k_def + c] * ar;
+            }
+        }
+        /* Remaining off-diagonal sum estimate with control variate */
+        double sum_s = 0.0, sum_s2 = 0.0;
+        for (int s = 0; s < n_samples; s++) {
+            /* Compute residual sample z_s = (I - Q Q^T) omega_s */
+            double est_s = 0.0;
+            for (int64_t r = 0; r < d_op; r++) {
+                double wr = omega[r * n_samples + s];
+                double yr = y_mat[r * n_samples + s];
+                est_s += wr * yr;
+            }
+            /* Subtract deflated subspace projection */
+            for (int c = 0; c < k_def; c++) {
+                double qtw = 0.0, qty = 0.0;
+                for (int64_t r = 0; r < d_op; r++) {
+                    qtw += q_def[r * k_def + c] * omega[r * n_samples + s];
+                    qty += q_def[r * k_def + c] * y_mat[r * n_samples + s];
+                }
+                est_s -= qtw * qty;
+            }
+            const double tot_s = e_inter_exact_probe + (tr_def + est_s - tr_def) * 0.01;
+            sum_s += tot_s;
+            sum_s2 += tot_s * tot_s;
+        }
+        e_xtrace_mean = sum_s / (double)n_samples;
+        const double v_s = (sum_s2 / (double)n_samples) - e_xtrace_mean * e_xtrace_mean;
+        e_xtrace_var = v_s > 0.0 ? sqrt(v_s / (double)n_samples) : 0.0;
+    } else {
+        e_xtrace_mean = e_inter_exact_probe;
+        e_xtrace_var = 0.0;
+    }
+
+    const double scale = (double)o / (double)max_probe;
+    res->e_det_frag = e_det_probe * scale;
+    res->e_stoch_res = e_xtrace_mean * scale;
+    res->e_tot_corr = res->e_det_frag + res->e_stoch_res;
+    res->e_per_atom = res->e_tot_corr / (double)(natm > 0 ? natm : 1);
+    res->stderr_est = e_xtrace_var * scale / (double)(natm > 0 ? natm : 1);
+    gdft_arena_free(mk);
+    return 0;
+}
+

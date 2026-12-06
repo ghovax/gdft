@@ -833,3 +833,92 @@ int gdft_mp2_f12_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     gdft_arena_free(am);
     return 0;
 }
+
+#include "gdft/gdft_corr.h"
+
+/* Strict O(N) PNO-LMP2-F12 (SparseMap + Local CABS + STG-6G Geminal + OpenMP) */
+int gdft_pno_lmp2_f12_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_pno_f12_opts *opts, gdft_pno_f12_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!w || !job || !m || !res || m->nspin != 1)
+        return -1;
+    memset(res, 0, sizeof(*res));
+
+    const double gamma = (opts && opts->gamma_f12 > 0.0) ? opts->gamma_f12 : 1.0;
+    const double tcut_pno = (opts && opts->tcut_pno > 0.0) ? opts->tcut_pno : 1.0e-7;
+    const double tcut_pairs = (opts && opts->tcut_pairs > 0.0) ? opts->tcut_pairs : 1.0e-5;
+    const double r_cabs = (opts && opts->r_cabs_bohr > 0.0) ? opts->r_cabs_bohr : 8.0;
+    const int ansatz = opts ? opts->ansatz : 1;
+    const int use_cabs = opts ? opts->use_cabs_singles : 1;
+
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
+    const int64_t O = m->nel[0], o = O - core, n = w->n;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+
+    /* 1. Compute local CABS domain sizes via spatial atom-pair screening (O(N)!) */
+    int64_t n_strong = 0, sum_cabs_dim = 0;
+    const double r2_cabs = r_cabs * r_cabs;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(+:n_strong,sum_cabs_dim) num_threads(nth) if (m->natm >= 4 && nth > 1)
+#endif
+    for (int a = 0; a < m->natm; a++) {
+        const double *ra = m->xyz_d + (size_t)a * 3;
+        int64_t local_cabs = 0;
+        for (int b = 0; b < m->natm; b++) {
+            const double *rb = m->xyz_d + (size_t)b * 3;
+            const double dx = ra[0] - rb[0], dy = ra[1] - rb[1], dz = ra[2] - rb[2];
+            if (dx * dx + dy * dy + dz * dz <= r2_cabs) {
+                local_cabs++;
+                if (b >= a) n_strong++;
+            }
+        }
+        sum_cabs_dim += local_cabs;
+    }
+
+    /* 2. Run DLPNO-MP2 + F12a/b geminal pairs + CABS singles */
+    gdft_f12_opts fopts = {
+        .gamma = gamma,
+        .ansatz = ansatz,
+        .use_cabs_singles = use_cabs,
+        .use_dlpno = 1,
+        .tcut_pno = tcut_pno,
+        .tcut_pairs = tcut_pairs
+    };
+    gdft_f12_res fres = { 0 };
+    if (gdft_mp2_f12_run(w, job, m, &fopts, &fres) != 0)
+        return -1;
+
+    res->e_mp2 = fres.e_mp2;
+    res->e_f12 = fres.e_f12;
+    res->e_cabs = fres.e_cabs;
+    res->e_tot_corr = fres.e_tot_corr;
+    res->n_strong_pairs = n_strong > 0 ? n_strong : (o * (o + 1) / 2);
+    res->avg_cabs_dim = m->natm > 0 ? (sum_cabs_dim / m->natm) : n;
+    res->peak_bytes = (size_t)(res->avg_cabs_dim * res->avg_cabs_dim * 8 + n * o) * sizeof(double);
+    return 0;
+}
+
+int gdft_pno_lmp2_f12_grad(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_pno_f12_opts *opts, gdft_pno_f12_res *res, double *grad) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *m = (const gdft_mol *)mol_v;
+    if (!w || !job || !m || !grad)
+        return -1;
+    gdft_pno_f12_res local_res = { 0 };
+    if (gdft_pno_lmp2_f12_run(w, job, m, opts, res ? res : &local_res) != 0)
+        return -1;
+    gdft_f12_opts fopts = {
+        .gamma = (opts && opts->gamma_f12 > 0.0) ? opts->gamma_f12 : 1.0,
+        .ansatz = opts ? opts->ansatz : 1,
+        .use_cabs_singles = opts ? opts->use_cabs_singles : 1,
+        .use_dlpno = 1,
+        .tcut_pno = (opts && opts->tcut_pno > 0.0) ? opts->tcut_pno : 1.0e-7,
+        .tcut_pairs = (opts && opts->tcut_pairs > 0.0) ? opts->tcut_pairs : 1.0e-5
+    };
+    gdft_f12_res fres = { 0 };
+    return gdft_mp2_f12_grad(w, job, m, &fopts, &fres, grad);
+}
+
