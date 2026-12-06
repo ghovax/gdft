@@ -1320,10 +1320,11 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const int tr_e_up = (it >= 2 && !crs && e_last != 0.0 && e_tot > e_last + 1e-3);
         if (was_qc && !use_qc_it && !rohf && gap_cur < 0.03)
             dyn_shift = fmax(dyn_shift, 0.03 - gap_cur);
-        const int tail_degen = (!rohf && !use_qc_it && !crs && it >= 16 && !conv_err && gap_cur < 0.025 && max_err < 1e-2 && (stalled || max_err > 0.90 * prev_e_it));
-        const int want_shift_now = tail_degen || (!rohf && !use_qc_it && !e_settling && ((max_err < 0.25 && (osc || (stalled && gap_cur < 0.08) || (!crs && gap_cur < 0.08 && !conv_err && (ctrl_out[2] > 0.5 || gap_cur < 0.025)))) || (tr_e_up && gap_cur < 0.15)));
+        const int tail_degen = (!use_qc_it && !crs && it >= 16 && !conv_err && gap_cur < 0.025 && max_err < 1e-2 && (stalled || max_err > 0.90 * prev_e_it));
+        const int rohf_stall = (rohf && it >= 2 && !conv_err && (gap_cur < 0.05 || osc || stalled || tr_e_up || max_err > 0.90 * prev_e_it));
+        const int want_shift_now = tail_degen || rohf_stall || (!rohf && !use_qc_it && !e_settling && ((max_err < 0.25 && (osc || (stalled && gap_cur < 0.08) || (!crs && gap_cur < 0.08 && !conv_err && (ctrl_out[2] > 0.5 || gap_cur < 0.025)))) || (tr_e_up && gap_cur < 0.15)));
         if (want_shift_now) {
-            const double floor_e = tail_degen ? 0.15 : ((gap_cur <= 0.0) ? 0.03 : 0.0);
+            const double floor_e = (tail_degen || rohf_stall) ? 0.25 : ((gap_cur <= 0.0) ? 0.03 : 0.0);
             const double req_s = fmin(0.60, fmax(0.0, fmax(max_err, floor_e) - gap_cur));
             if (tr_e_up)
                 dyn_shift = fmin(0.60, fmax(req_s, dyn_shift > 0.0 ? dyn_shift * 1.5 : 0.15));
@@ -1334,7 +1335,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             else
                 dyn_shift = fmax(req_s, dyn_shift * 0.75);
         } else if (dyn_shift > 0.0) {
-            if (use_qc_it || rohf)
+            if (use_qc_it)
                 dyn_shift = 0.0;
             else
                 dyn_shift *= 0.5;
@@ -1342,12 +1343,14 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 dyn_shift = 0.0;
         }
         const double base_shift = job->scf_vshift > 0.0 ? fmax(dyn_shift, job->scf_vshift) : dyn_shift;
-        const double shift = (!rohf && !use_qc_it && tr_dmix != 2) ? base_shift : 0.0;
+        const double shift = (!use_qc_it && tr_dmix != 2) ? base_shift : 0.0;
         const int damp_d = !use_qc_it && ((job->scf_diis_mode == 1 && it >= 1) || (it >= 1 && !frozen_e && max_err > 0.25 && (big_stall || (it >= 2 && ctrl_out[1] > 0.5))) || (it >= 2 && (e_jump || osc || (!rohf && shift == 0.0 && (gap_cur < 0.015 || ctrl_out[1] > 0.65) && max_err > 1e-2))));
         memcpy(last_d, D_d, (size_t)(ns * nn) * sizeof(double));
         if (rohf) {
             if (shift > 0.0 && nel[0] > 0) {
-                bl.dgemm(101, 111, 111, n, n, n, 1.0, S_d, n, D_d, n, 0.0, T1_d, n);
+                for (int64_t i = 0; i < nn; i++)
+                    T2_d[i] = 0.5 * (D_d[i] + D_d[nn + i]);
+                bl.dgemm(101, 111, 111, n, n, n, 1.0, S_d, n, T2_d, n, 0.0, T1_d, n);
                 bl.dgemm(101, 111, 111, n, n, n, -shift, T1_d, n, S_d, n, 1.0, F_d, n);
                 for (int64_t i = 0; i < nn; i++)
                     F_d[i] += shift * S_d[i];
@@ -1372,6 +1375,15 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             }
             memcpy(C_d + nn, C_d, (size_t)nn * sizeof(double));
             memcpy(eps_d + n, eps_d, (size_t)n * sizeof(double));
+            {
+                double g_ro = 1e9;
+                if (nel[0] > 0 && nel[0] < nmo && eps_d[nel[0]] - eps_d[nel[0] - 1] < g_ro)
+                    g_ro = eps_d[nel[0]] - eps_d[nel[0] - 1];
+                if (nel[1] > 0 && nel[1] < nmo && eps_d[nel[1]] - eps_d[nel[1] - 1] < g_ro)
+                    g_ro = eps_d[nel[1]] - eps_d[nel[1] - 1];
+                if (g_ro < 1e8)
+                    gap_cur = g_ro;
+            }
             for (int s = 0; s < 2; s++)
                 gdft_scf_dens_d(&bl, n, nmo, nel[s], C_d + s * nn, occ_idx, occ_wt_d, fac_d, D_d + s * nn);
         } else {

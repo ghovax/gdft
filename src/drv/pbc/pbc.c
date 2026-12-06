@@ -195,9 +195,9 @@ static int pbc_ibz_build(int n_tv, int nk1, int nk2, int nk3, const double *bvec
     for (int k1 = 0; k1 < nk1; k1++)
         for (int k2 = 0; k2 < nk2; k2++)
             for (int k3 = 0; k3 < nk3; k3++) {
-                fpts[idx][0] = ((double)k1 + 0.5) / (double)nk1 - 0.5;
-                fpts[idx][1] = n_tv >= 2 ? ((double)k2 + 0.5) / (double)nk2 - 0.5 : 0.0;
-                fpts[idx][2] = n_tv >= 3 ? ((double)k3 + 0.5) / (double)nk3 - 0.5 : 0.0;
+                fpts[idx][0] = wrap_half((double)k1 / (double)nk1);
+                fpts[idx][1] = n_tv >= 2 ? wrap_half((double)k2 / (double)nk2) : 0.0;
+                fpts[idx][2] = n_tv >= 3 ? wrap_half((double)k3 / (double)nk3) : 0.0;
                 idx++;
             }
     /* Exact time-reversal folding: k <-> -k (mod 1). For real Hamiltonians, D(-k) = D(k)* exactly,
@@ -534,12 +534,34 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         if (mlim > cap)
             mlim = cap;
     }
+    int mlim_v[3] = { mlim, n_tv >= 2 ? mlim : 0, n_tv >= 3 ? mlim : 0 };
+    if (n_tv >= 2 && job->pbc_cell_range <= 0.0 && job->pbc_ncell_dft <= 0 && job->pbc_ncell_min <= 0 && job->pbc_ncell_max <= 0) {
+        const double rcut = 22.0, vac_cut = 14.0;
+        for (int d = 0; d < n_tv; d++) {
+            const double ld = sqrt(dot3(job->tv + 3 * d, job->tv + 3 * d));
+            if (ld > _PBC_A2_TOL) {
+                int md = (ld >= vac_cut) ? 0 : (int)ceil(rcut / ld);
+                if (md > 5)
+                    md = 5;
+                mlim_v[d] = md;
+            }
+        }
+        while ((2 * mlim_v[0] + 1) * (2 * mlim_v[1] + 1) * (2 * mlim_v[2] + 1) > PBC_MAXR) {
+            int best_d = 0;
+            for (int d = 1; d < n_tv; d++)
+                if (mlim_v[d] > mlim_v[best_d])
+                    best_d = d;
+            if (mlim_v[best_d] <= 0)
+                break;
+            mlim_v[best_d]--;
+        }
+    }
     double rvecs[PBC_MAXR * 3];
     int nr = 1;
     rvecs[0] = rvecs[1] = rvecs[2] = 0.0;
-    for (int n1 = -mlim; n1 <= mlim; n1++)
-        for (int n2 = (n_tv >= 2 ? -mlim : 0); n2 <= (n_tv >= 2 ? mlim : 0); n2++)
-            for (int n3 = (n_tv >= 3 ? -mlim : 0); n3 <= (n_tv >= 3 ? mlim : 0); n3++) {
+    for (int n1 = -mlim_v[0]; n1 <= mlim_v[0]; n1++)
+        for (int n2 = -mlim_v[1]; n2 <= mlim_v[1]; n2++)
+            for (int n3 = -mlim_v[2]; n3 <= mlim_v[2]; n3++) {
                 if (!n1 && !n2 && !n3)
                     continue;
                 if (nr >= PBC_MAXR)
@@ -828,14 +850,49 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
             double *dv = calloc((size_t)(nsup * nsup), sizeof(double));
             double *dw = malloc((size_t)nsup * sizeof(double));
             if (dv && dw) {
-                if (nk_d == 1) {
-                    for (int m1 = 0; m1 < nr; m1++)
-                        for (int64_t i = 0; i < n; i++)
-                            for (int64_t j = 0; j < n; j++)
-                                dv[(m1 * n + i) * nsup + (m1 * n + j)] = D_R[i * n + j];
-                } else {
-                    for (int64_t i = 0; i < nsup * nsup; i++)
-                        dv[i] = 0.5 * (D_sup[i] + D_sup[(i % nsup) * nsup + (i / nsup)]);
+                {
+                    /* Born-von Karman Wigner-Seitz minimum-image mask on D_sup for exact Gamma-supercell / k-mesh parity */
+                    const int nkv[3] = { nk1, nk2, nk3 };
+                    const double inv2pi = 1.0 / (2.0 * M_PI);
+                    int *ao_atm = calloc((size_t)n, sizeof(int));
+                    if (ao_atm) {
+                        const int nbas_uc = msup.nbas / nr;
+                        for (int sh = 0; sh < nbas_uc; sh++) {
+                            const int a = msup.sh_atm[sh];
+                            for (int64_t k = msup.ao_offs[sh]; k < msup.ao_offs[sh + 1]; k++)
+                                if (k < n)
+                                    ao_atm[k] = a;
+                        }
+                        for (int m1 = 0; m1 < nr; m1++)
+                            for (int m2 = 0; m2 < nr; m2++)
+                                for (int64_t i = 0; i < n; i++) {
+                                    const int a1 = ao_atm[i];
+                                    const double x1 = xyz_uc[3 * a1 + 0] + rvecs[3 * m1 + 0];
+                                    const double y1 = xyz_uc[3 * a1 + 1] + rvecs[3 * m1 + 1];
+                                    const double z1 = xyz_uc[3 * a1 + 2] + rvecs[3 * m1 + 2];
+                                    for (int64_t j = 0; j < n; j++) {
+                                        const int a2 = ao_atm[j];
+                                        const double dx = (xyz_uc[3 * a2 + 0] + rvecs[3 * m2 + 0]) - x1;
+                                        const double dy = (xyz_uc[3 * a2 + 1] + rvecs[3 * m2 + 1]) - y1;
+                                        const double dz = (xyz_uc[3 * a2 + 2] + rvecs[3 * m2 + 2]) - z1;
+                                        double w_ws = 1.0;
+                                        for (int d = 0; d < n_tv; d++) {
+                                            const double sd = fabs((dx * bvec[3 * d + 0] + dy * bvec[3 * d + 1] + dz * bvec[3 * d + 2]) * inv2pi) / (double)nkv[d];
+                                            if (sd > 0.5 + 1e-6) {
+                                                w_ws = 0.0;
+                                                break;
+                                            }
+                                            if (sd > 0.5 - 1e-6)
+                                                w_ws *= 0.5;
+                                        }
+                                        if (w_ws > 0.0) {
+                                            const int64_t r1 = m1 * n + i, c1 = m2 * n + j;
+                                            dv[r1 * nsup + c1] = w_ws * 0.5 * (D_sup[r1 * nsup + c1] + D_sup[c1 * nsup + r1]);
+                                        }
+                                    }
+                                }
+                        free(ao_atm);
+                    }
                 }
                 if (!gdft_eigh(bl, nsup, dv, dw)) {
                     int64_t npos = 0;
@@ -862,6 +919,35 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                             }
                             free(occ_c);
                         }
+                    }
+                    int64_t nneg = 0;
+                    for (int64_t k = 0; k < nsup; k++)
+                        if (dw[k] < -_PBC_OCC_CUT)
+                            nneg++;
+                    if (nneg > 0) {
+                        double *neg_c = malloc((size_t)(nsup * nneg) * sizeof(double));
+                        double *k_neg = calloc((size_t)(nsup * nsup), sizeof(double));
+                        if (neg_c && k_neg) {
+                            int64_t col = 0;
+                            for (int64_t k = 0; k < nsup; k++)
+                                if (dw[k] < -_PBC_OCC_CUT) {
+                                    const double sc = sqrt(-0.5 * dw[k]);
+                                    for (int64_t i = 0; i < nsup; i++)
+                                        neg_c[i * nneg + col] = dv[k * nsup + i] * sc;
+                                    col++;
+                                }
+                            if (use_rsdf) {
+                                gdft_df_ex_f(bl, df_sr.nfit, nsup, nneg, dfb_sr, neg_c, 32, nth, k_neg);
+                                gdft_df_ex_f(bl, df_lr.nfit, nsup, nneg, dfb_lr, neg_c, 32, nth, K_lr_sup);
+                                for (int64_t i = 0; i < nsup * nsup; i++)
+                                    JK_sup[nsup * nsup + i] -= (k_neg[i] + K_lr_sup[i]);
+                            } else {
+                                gdft_df_ex_f(bl, df_full.nfit, nsup, nneg, dfb_full, neg_c, 32, nth, k_neg);
+                                for (int64_t i = 0; i < nsup * nsup; i++)
+                                    JK_sup[nsup * nsup + i] -= k_neg[i];
+                            }
+                        }
+                        free(neg_c), free(k_neg);
                     }
                 }
             }

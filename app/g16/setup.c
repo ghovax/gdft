@@ -402,7 +402,7 @@ static libset SETS[] = {
     { "6311ppg2d2p", "6-311ppg2d2p.gbs", NULL }, { "6311ppg3df3pd", "6-311ppg3df3pd.gbs", NULL },
     { "cbsb7", "cbsb7.gbs", NULL },
     { "sv", "sv.gbs", NULL }, { "svp", "svp.gbs", NULL }, { "tzv", "tzv.gbs", NULL }, { "tzvp", "tzvp.gbs", NULL },
-    { "def2sv", "def2sv.gbs", NULL }, { "def2svp", "def2svp.gbs", NULL }, { "def2svpp", "def2svpp.gbs", NULL }, { "def2svpd", "def2svpd.gbs", NULL },
+    { "def2sv", "def2sv.gbs", NULL }, { "def2svp", "def2svp.gbs", "def2.ecp" }, { "def2svpp", "def2svpp.gbs", NULL }, { "def2svpd", "def2svpd.gbs", NULL },
     { "def2tzv", "def2tzv.gbs", NULL }, { "def2tzvp", "def2tzvp.gbs", NULL }, { "def2tzvpd", "def2tzvpd.gbs", NULL },
     { "def2tzvpp", "def2tzvpp.gbs", NULL }, { "def2tzvppd", "def2tzvppd.gbs", NULL },
     { "def2qzv", "def2qzv.gbs", NULL }, { "def2qzvp", "def2qzvp.gbs", NULL }, { "def2qzvpp", "def2qzvpp.gbs", NULL },
