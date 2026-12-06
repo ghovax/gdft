@@ -928,8 +928,11 @@ int gdft_nmr_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
     const int64_t o = m->nel[0], v = nmo - o;
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    enum { NMR_BCSR_BSZ = 16, NMR_BCSR_MIN_BLKS = 16 };
     const char *env_bcsr = getenv("GDFT_NMR_BCSR");
-    const int use_bcsr_nmr = (env_bcsr && env_bcsr[0] == '1') || (n >= 200 && !force_cosx && w->D_f && w->C_f && w->eps);
+    const int force_bcsr_nmr = (env_bcsr && env_bcsr[0] == '1');
+    const int disable_bcsr_nmr = (env_bcsr && env_bcsr[0] == '0');
+    const int use_bcsr_nmr = !disable_bcsr_nmr && (force_bcsr_nmr || (n >= NMR_BCSR_BSZ * NMR_BCSR_MIN_BLKS && !force_cosx && w->D_f && w->C_f && w->eps));
 
     double *env = malloc((size_t)m->env_len * sizeof(double));
     if (!env)
@@ -955,7 +958,7 @@ int gdft_nmr_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     }
 
     /* Pure-DFT BCSR GIAO D-CPSCF dispatch (Beer-Kussmann-Ochsenfeld 2011):
-     * Activated whenever GDFT_NMR_BCSR=1 or n >= 200 for pure DFT. Solves 3 global BCSR
+     * Activated when GDFT_NMR_BCSR=1 or when BCSR FLOP cost beats dense CPHF for pure DFT. Solves 3 global BCSR
      * magnetic-field equations with full GIAO H^(B) = 0.5*L + T^(B) + V^(B) + J^(B)[D] and S^(B).
      * All BCSR objects live in the arena mark bmk (zero heap leaks). */
     if (use_bcsr_nmr && job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0 && ci->ovlp) {
@@ -1002,6 +1005,8 @@ int gdft_nmr_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
 
             gdft_bcsr Fb, Db, Sb, hb_arr[3], sb_arr[3], d1_b[3];
             int ok_b = (gdft_bcsr_from_dense(n, blk_sz, f_ao, 1e-12, &Fb) == 0
+                && Fb.nblk > 0
+                && (force_bcsr_nmr || (6.0 * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk)) * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk))) < 1.0)
                 && gdft_bcsr_from_dense(n, blk_sz, d_occ, 1e-12, &Db) == 0
                 && gdft_bcsr_from_dense(n, blk_sz, s_ao, 1e-12, &Sb) == 0);
             for (int b = 0; b < 3 && ok_b; b++)

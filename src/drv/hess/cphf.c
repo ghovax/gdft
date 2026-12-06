@@ -1056,12 +1056,14 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             }
             free(rhs_u), free(sol_u), free(res_u);
         } else {
+            enum { CPHF_BCSR_BSZ = 16, CPHF_BCSR_MIN_BLKS = 16 };
             const char *env_db = getenv("GDFT_DCPSCF_BCSR");
             const char *env_dc = getenv("GDFT_DCPSCF");
+            const int force_bcsr_h = (env_db && env_db[0] == '1') || (env_dc && env_dc[0] == '1');
+            const int disable_bcsr_h = (env_db && env_db[0] == '0');
             const int use_bcsr_h = (ns == 1 && job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0
-                && w->nmo == w->n && ((env_db && env_db[0] == '1')
-                    || (w->n >= 400 && (!env_db || env_db[0] != '0'))
-                    || (w->n >= 200 && env_dc && env_dc[0] == '1')));
+                && w->nmo == w->n && !disable_bcsr_h
+                && (force_bcsr_h || w->n >= CPHF_BCSR_BSZ * CPHF_BCSR_MIN_BLKS));
             if (use_bcsr_h && cphf_solve_bcsr_mo(&c, w, job, m, nrhs, rhs, sol, res) == 0)
                 status = 0;
             else
@@ -1710,7 +1712,11 @@ static int cphf_solve_bcsr_mo(const cphf_t *c, const gdft_wfn *w, const gdft_job
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0, S_ao, n, c->virt[0], v, 0.0, SCv, v);
     const int64_t blk_sz = (n >= 64) ? 16 : 8;
     gdft_bcsr Fb, Db, Sb;
+    const char *env_dbf = getenv("GDFT_DCPSCF_BCSR");
+    const int force_dbf = (env_dbf && env_dbf[0] == '1');
     int ok = (gdft_bcsr_from_dense(n, blk_sz, F_ao, 1e-12, &Fb) == 0
+        && Fb.nblk > 0
+        && (force_dbf || (6.0 * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk)) * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk))) < 1.0)
         && gdft_bcsr_from_dense(n, blk_sz, P_half, 1e-12, &Db) == 0
         && gdft_bcsr_from_dense(n, blk_sz, S_ao, 1e-12, &Sb) == 0);
     cphf_dcpscf_ctx dctx = { c, w, job, S_ao };
@@ -1764,13 +1770,15 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
         cphf_free(&c);
         return -1;
     }
+    enum { POL_BCSR_BSZ = 16, POL_BCSR_MIN_BLKS = 16 };
     const char *env_dc = getenv("GDFT_DCPSCF");
     const char *env_db = getenv("GDFT_DCPSCF_BCSR");
     const int force_bcsr_dc = (env_db && env_db[0] == '1');
     const int force_dc = (env_dc && env_dc[0] == '1');
-    const int auto_bcsr_dc = (w->n >= 400 && job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0
-        && (!env_db || env_db[0] != '0'));
-    if (ns == 1 && (force_bcsr_dc || auto_bcsr_dc || (w->n > 600 && force_dc)) && w->C && w->eps && w->D) {
+    const int disable_bcsr_dc = (env_db && env_db[0] == '0');
+    const int auto_bcsr_dc = (!disable_bcsr_dc && w->n >= POL_BCSR_BSZ * POL_BCSR_MIN_BLKS
+        && job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0);
+    if (ns == 1 && (force_bcsr_dc || auto_bcsr_dc || force_dc) && w->C && w->eps && w->D) {
         const int64_t n = w->n, nn = n * n, nmo = w->nmo;
         double *S_ao = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, job->nthreads);
         if (S_ao && nmo == n) {
@@ -1790,7 +1798,7 @@ int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, c
             cphf_dcpscf_ctx dctx = { &c, w, job, S_ao };
             int d_ok = 1;
             const int use_bcsr_dc = (job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0)
-                && (force_bcsr_dc || n >= 200);
+                && (force_bcsr_dc || (!disable_bcsr_dc && n >= POL_BCSR_BSZ * POL_BCSR_MIN_BLKS));
             if (use_bcsr_dc) {
                 const int64_t blk_sz = (n >= 64) ? 16 : 8;
                 gdft_bcsr Fb, Db, Sb;
