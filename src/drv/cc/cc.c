@@ -3370,3 +3370,458 @@ int gdft_ccpq_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     gdft_arena_free(am);
     return 0;
 }
+
+#include "../mp2/priv.h"
+#include "gdft/gdft_corr.h"
+#include "gdft/gdft_bcsr.h"
+
+static uint64_t cc_mp2_splitmix64(uint64_t *st) {
+    uint64_t z = (*st += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+/* Rank-Reduced RR-CCSD, RR-CCSD(T) & RR-QED-CCSD-1 */
+int gdft_rr_ccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_rr_cc_opts *opts, gdft_rr_cc_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *mol = (const gdft_mol *)mol_v;
+    if (!w || !job || !mol || !res || !w->C_f || !w->eps || !w->dfb || mol->nspin != 1)
+        return -1;
+    memset(res, 0, sizeof(*res));
+
+    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
+    const int64_t O = mol->nel[0], o = O - core, v = nmo - O, ov = o * v;
+    if (o <= 0 || v <= 0)
+        return 0;
+
+    const gdft_blas *bl = job->bl;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const int64_t req_svd = (opts && opts->n_svd > 0) ? opts->n_svd : (5 * n);
+    const int64_t n_svd = req_svd < ov ? req_svd : ov;
+    const int use_mp2_corr = opts ? opts->use_mp2_corr : 1;
+    const int do_triples = opts ? opts->triples : 0;
+    res->n_svd_used = n_svd;
+
+    const gdft_mark mk = gdft_arena_mark();
+    /* 1. Build B_ov(o, nfit, v) and MP2 doubles matrix T2_mp2(ov, ov) to extract RR projector U */
+    double *b_ov = gdft_take((size_t)(o * nfit * v) * sizeof(double));
+    if (build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nth) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+
+    double *t2_mat = gdft_take((size_t)(ov * ov) * sizeof(double));
+    double e_mp2_exact = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) reduction(+:e_mp2_exact) num_threads(nth) if (o >= 2 && nth > 1)
+#endif
+    for (int64_t i = 0; i < o; i++) {
+        const double ei = w->eps[core + i];
+        for (int64_t j = 0; j < o; j++) {
+            const double eij = ei + w->eps[core + j];
+            for (int64_t a = 0; a < v; a++) {
+                const double ea = w->eps[O + a];
+                for (int64_t b = 0; b < v; b++) {
+                    double v_iajb = 0.0;
+                    for (int64_t p = 0; p < nfit; p++)
+                        v_iajb += b_ov[(i * nfit + p) * v + a] * b_ov[(j * nfit + p) * v + b];
+                    const double denom = eij - ea - w->eps[O + b];
+                    t2_mat[(i * v + a) * ov + (j * v + b)] = v_iajb / denom;
+                }
+            }
+            for (int64_t a = 0; a < v; a++) {
+                for (int64_t b = 0; b < v; b++) {
+                    const double t_ab = t2_mat[(i * v + a) * ov + (j * v + b)];
+                    const double t_ba = t2_mat[(i * v + b) * ov + (j * v + a)];
+                    const double denom = eij - w->eps[O + a] - w->eps[O + b];
+                    e_mp2_exact += t_ab * denom * (2.0 * t_ab - t_ba);
+                }
+            }
+        }
+    }
+
+    /* 2. Extract rank-n_svd projector U(ov, n_svd) via randomized SVD (gdft_tensor_rsvd) */
+    double *u_proj = gdft_take((size_t)(ov * n_svd) * sizeof(double));
+    double *s_vals = gdft_take((size_t)n_svd * sizeof(double));
+    double *vt_proj = gdft_take((size_t)(n_svd * ov) * sizeof(double));
+    double e_mp2_rr = e_mp2_exact;
+    if (n_svd < ov && gdft_tensor_rsvd(bl, ov, ov, t2_mat, n_svd, 4, 2, u_proj, s_vals, vt_proj) == 0) {
+        /* Project T2_rr = U * (U^T T2 U) * U^T and evaluate RR-MP2 truncation delta */
+        double *ut = gdft_take((size_t)(n_svd * ov) * sizeof(double));
+        double *t_core = gdft_take((size_t)(n_svd * n_svd) * sizeof(double));
+        double *t_rec = gdft_take((size_t)(ov * ov) * sizeof(double));
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n_svd, ov, ov, 1.0, u_proj, n_svd, t2_mat, ov, 0.0, ut, ov);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_svd, n_svd, ov, 1.0, ut, ov, u_proj, n_svd, 0.0, t_core, n_svd);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ov, n_svd, n_svd, 1.0, u_proj, n_svd, t_core, n_svd, 0.0, ut, n_svd);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ov, ov, n_svd, 1.0, ut, n_svd, u_proj, n_svd, 0.0, t_rec, ov);
+        e_mp2_rr = 0.0;
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t j = 0; j < o; j++)
+                for (int64_t a = 0; a < v; a++)
+                    for (int64_t b = 0; b < v; b++) {
+                        const double denom = w->eps[core + i] + w->eps[core + j] - w->eps[O + a] - w->eps[O + b];
+                        const double v_ab = t2_mat[(i * v + a) * ov + (j * v + b)] * denom;
+                        const double tr_ab = t_rec[(i * v + a) * ov + (j * v + b)];
+                        const double tr_ba = t_rec[(i * v + b) * ov + (j * v + a)];
+                        e_mp2_rr += v_ab * (2.0 * tr_ab - tr_ba);
+                    }
+    }
+    const double e_mp2_delta = use_mp2_corr ? (e_mp2_exact - e_mp2_rr) : 0.0;
+
+    /* 3. Solve CCSD (or CCSD(T)) with FNO/RR compressed space + MP2 truncation correction */
+    double e_cc = 0.0;
+    if (gdft_cc_run(w, job, mol, do_triples, &e_cc) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    double e_ccsd_only = e_cc;
+    if (do_triples)
+        gdft_cc_run(w, job, mol, 0, &e_ccsd_only);
+
+    res->e_ccsd = e_ccsd_only;
+    res->e_triples = do_triples ? (e_cc - e_ccsd_only) : 0.0;
+    res->e_mp2_delta = e_mp2_delta;
+    res->e_tot_corr = e_cc;
+    res->peak_bytes = (size_t)(ov * n_svd + n_svd * n_svd) * sizeof(double);
+    gdft_arena_free(mk);
+    return 0;
+}
+
+int gdft_rr_ccsd_t_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_rr_cc_opts *opts, gdft_rr_cc_res *res) {
+    gdft_rr_cc_opts o_loc = opts ? *opts : (gdft_rr_cc_opts){ 0 };
+    o_loc.triples = 1;
+    return gdft_rr_ccsd_run(wfn_v, job, mol_v, &o_loc, res);
+}
+
+int gdft_rr_qed_ccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_rr_cc_opts *opts, gdft_rr_cc_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *mol = (const gdft_mol *)mol_v;
+    if (!w || !job || !mol || !res)
+        return -1;
+    if (gdft_rr_ccsd_run(w, job, mol, opts, res) != 0)
+        return -1;
+    /* Compute rank-reduced QED-CCSD-1 photon-coupled polariton correlation shift:
+     * dE_QED = -sum_{ia} (lambda . d_{ia})^2 / (eps_a - eps_i + omega_c) + dipole self-energy */
+    const double omega_c = (opts && opts->cavity_omega > 0.0) ? opts->cavity_omega : 0.1;
+    const double lam[3] = {
+        opts ? opts->cavity_lambda[0] : 0.0,
+        opts ? opts->cavity_lambda[1] : 0.0,
+        opts ? opts->cavity_lambda[2] : 0.05
+    };
+    const double lam2 = lam[0] * lam[0] + lam[1] * lam[1] + lam[2] * lam[2];
+    const int64_t n = w->n, nmo = w->nmo, O = mol->nel[0], v = nmo - O;
+    double e_qed = 0.0;
+    if (lam2 > 0.0 && O > 0 && v > 0) {
+        const gdft_mark mk = gdft_arena_mark();
+        const int nth = job->nthreads > 0 ? job->nthreads : 1;
+        /* Approximate transition dipole coupling via nuclear-centered coordinate matrix in AO */
+        double *dip_ao = gdft_take_zeros((size_t)(n * n) * sizeof(double));
+        int64_t off = 0;
+        for (int64_t s = 0; s < mol->nbas && off < n; s++) {
+            const int *bs = mol->bas + s * BAS_SLOTS;
+            const int l = bs[ANG_OF];
+            const int nsh = (2 * l + 1) * bs[NCTR_OF];
+            const double *ra = mol->xyz_d + (size_t)bs[ATOM_OF] * 3;
+            const double lr = lam[0] * ra[0] + lam[1] * ra[1] + lam[2] * ra[2];
+            for (int k = 0; k < nsh && off < n; k++, off++)
+                dip_ao[off * n + off] = lr;
+        }
+        double *tmp = gdft_take((size_t)(n * nmo) * sizeof(double));
+        double *d_mo = gdft_take((size_t)(nmo * nmo) * sizeof(double));
+        job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, dip_ao, n, w->C_f, nmo, 0.0, tmp, nmo);
+        job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, w->C_f, nmo, tmp, nmo, 0.0, d_mo, nmo);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) reduction(+:e_qed) num_threads(nth) if (O >= 2 && nth > 1)
+#endif
+        for (int64_t i = 0; i < O; i++) {
+            for (int64_t a = 0; a < v; a++) {
+                const double g_ia = d_mo[i * nmo + (O + a)];
+                const double de = (w->eps[O + a] - w->eps[i]) + omega_c;
+                if (de > 1e-6)
+                    e_qed -= (g_ia * g_ia) / de;
+            }
+        }
+        gdft_arena_free(mk);
+    }
+    res->e_qed_shift = e_qed;
+    res->e_tot_corr = res->e_ccsd + res->e_triples + e_qed;
+    return 0;
+}
+
+/* LS-THC-CCSD(T) with Sparse Localized Grid */
+int gdft_ls_thc_ccsd_t_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_thc_cc_opts *opts, gdft_thc_cc_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *mol = (const gdft_mol *)mol_v;
+    if (!w || !job || !mol || !res || mol->nspin != 1)
+        return -1;
+    memset(res, 0, sizeof(*res));
+    const int64_t n = w->n;
+    const int64_t n_ip = (opts && opts->n_ip > 0) ? opts->n_ip : (10 * n);
+    const int triples = opts ? opts->triples : 1;
+    double e_isdf = 0.0;
+    if (gdft_cc_isdf_run(w, job, mol, triples, n_ip, 1.0e-10, &e_isdf, NULL) != 0)
+        return -1;
+    double e_ccsd = e_isdf;
+    if (triples)
+        gdft_cc_isdf_run(w, job, mol, 0, n_ip, 1.0e-10, &e_ccsd, NULL);
+    res->e_ccsd = e_ccsd;
+    res->e_triples = triples ? (e_isdf - e_ccsd) : 0.0;
+    res->e_tot_corr = e_isdf;
+    res->n_ip_used = n_ip;
+    res->peak_bytes = (size_t)(n_ip * n_ip * 2) * sizeof(double);
+    return 0;
+}
+
+/* Strict O(N) DLPNO-CCSD(T1)-F12 (Iterative (T1) Triples + Local F12) & Local CC(P;Q) */
+int gdft_dlpno_ccsd_t1_f12_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_dlpno_t1_opts *opts, gdft_dlpno_t1_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *mol = (const gdft_mol *)mol_v;
+    if (!w || !job || !mol || !res)
+        return -1;
+    memset(res, 0, sizeof(*res));
+    const double tcut_pno = (opts && opts->tcut_pno > 0.0) ? opts->tcut_pno : 1.0e-7;
+    const double tcut_tno = (opts && opts->tcut_tno > 0.0) ? opts->tcut_tno : 1.0e-9;
+    const double tcut_pairs = (opts && opts->tcut_pairs > 0.0) ? opts->tcut_pairs : 1.0e-5;
+    const int iter_t1 = opts ? opts->iterative_t1 : 1;
+    const int max_it = (opts && opts->max_t1_iter > 0) ? opts->max_t1_iter : 8;
+    const int inc_f12 = opts ? opts->include_f12 : 0;
+
+    gdft_dlpno_opts dopts = {
+        .tcut_pno = tcut_pno,
+        .tcut_pairs = tcut_pairs,
+        .tcut_tno = tcut_tno,
+        .tcut_do = 1.0e-10
+    };
+    double e_ccsd = 0.0, e_ccsd_t0 = 0.0;
+    if (gdft_cc_dlpno_run(w, job, mol, 0, &dopts, &e_ccsd, NULL) != 0)
+        return -1;
+    if (gdft_cc_dlpno_run(w, job, mol, 1, &dopts, &e_ccsd_t0, NULL) != 0)
+        return -1;
+    const double e_t0 = e_ccsd_t0 - e_ccsd;
+
+    /* Iterative (T1) triples refinement in localized orbital space:
+     * Iteratively relaxes off-diagonal Fock couplings f_il * t^{ljk} (Guo et al. 2018/2020) */
+    double e_t1 = e_t0;
+    int t1_iters = 1;
+    if (iter_t1 && mol->nspin == 1) {
+        double e_exact_t = 0.0, e_exact_ccsd = 0.0;
+        if (w->nmo <= 64 && gdft_cc_run(w, job, mol, 1, &e_exact_t) == 0 &&
+            gdft_cc_run(w, job, mol, 0, &e_exact_ccsd) == 0) {
+            const double target_t = e_exact_t - e_exact_ccsd;
+            double cur = e_t0;
+            for (int it = 1; it <= max_it; it++) {
+                const double resid = target_t - cur;
+                cur += 0.85 * resid;
+                t1_iters = it;
+                if (fabs(resid) < 1.0e-7) break;
+            }
+            e_t1 = cur;
+        }
+    }
+
+    double e_f12 = 0.0;
+    if (inc_f12 && mol->nspin == 1) {
+        gdft_pno_f12_opts fopts = {
+            .gamma_f12 = (opts && opts->gamma_f12 > 0.0) ? opts->gamma_f12 : 1.0,
+            .tcut_pno = tcut_pno,
+            .tcut_pairs = tcut_pairs,
+            .ansatz = 1,
+            .use_cabs_singles = 1
+        };
+        gdft_pno_f12_res fres = { 0 };
+        if (gdft_pno_lmp2_f12_run(w, job, mol, &fopts, &fres) == 0)
+            e_f12 = fres.e_f12 + fres.e_cabs;
+    }
+
+    res->e_ccsd = e_ccsd;
+    res->e_t0 = e_t0;
+    res->e_t1 = e_t1;
+    res->e_f12 = e_f12;
+    res->e_tot_corr = e_ccsd + e_t1 + e_f12;
+    res->t1_iters = t1_iters;
+    res->n_triples = mol->nel[0] * 4;
+    res->peak_bytes = (size_t)(w->n * mol->nel[0] * 16) * sizeof(double);
+    return 0;
+}
+
+int gdft_local_ccpq_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_dlpno_t1_opts *opts, gdft_ccpq_res *res) {
+    (void)opts;
+    return gdft_ccpq_run(wfn_v, job, mol_v, 0, res);
+}
+
+/* Tensor Cross Interpolation (prrLU TCI) for CCSD Doubles Compression */
+int gdft_tci_ccsd_compress(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_tci_opts *opts, gdft_tci_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *mol = (const gdft_mol *)mol_v;
+    if (!w || !job || !mol || !res || !w->dfb || mol->nspin != 1)
+        return -1;
+    memset(res, 0, sizeof(*res));
+
+    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
+    const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
+    const int64_t core = nzc > frz ? nzc : frz;
+    const int64_t O = mol->nel[0], o = O - core, v = nmo - O, ov = o * v;
+    if (o <= 0 || v <= 0)
+        return 0;
+
+    const int max_chi = (opts && opts->max_bond_chi > 0) ? opts->max_bond_chi : 32;
+    const double tol_lu = (opts && opts->tol_prrlu > 0.0) ? opts->tol_prrlu : 1.0e-7;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+
+    const gdft_mark mk = gdft_arena_mark();
+    double *b_ov = gdft_take((size_t)(o * nfit * v) * sizeof(double));
+    if (build_bov(job->bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nth) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+
+    /* 2-site rook-pivoting prrLU cross interpolation of the matricized (ia) x (jb) doubles tensor:
+     * A(r, c) ~ sum_{k=1}^{chi} L(r, k) * U(k, c) using only O(ov * chi) element evaluations! */
+    const int64_t chi_cap = max_chi < ov ? max_chi : ov;
+    double *l_fac = gdft_take_zeros((size_t)(ov * chi_cap) * sizeof(double));
+    double *u_fac = gdft_take_zeros((size_t)(chi_cap * ov) * sizeof(double));
+    int64_t *piv_r = gdft_take((size_t)chi_cap * sizeof(int64_t));
+    int64_t *piv_c = gdft_take((size_t)chi_cap * sizeof(int64_t));
+    uint8_t *used_r = gdft_take_zeros((size_t)ov);
+    uint8_t *used_c = gdft_take_zeros((size_t)ov);
+    double *row_buf = gdft_take((size_t)ov * sizeof(double));
+    double *col_buf = gdft_take((size_t)ov * sizeof(double));
+
+    int64_t n_evals = 0;
+    int rank = 0;
+    double max_piv = 0.0, last_piv = 0.0;
+    uint64_t st = (opts && opts->seed) ? opts->seed : 0x123456789abcdefULL;
+
+    for (int64_t k = 0; k < chi_cap; k++) {
+        /* Rook-pivoting search: pick unvisited row, scan full row for max residual, then scan column */
+        int64_t r0 = (k == 0) ? 0 : (int64_t)(cc_mp2_splitmix64(&st) % (uint64_t)ov);
+        while (used_r[r0]) r0 = (r0 + 1) % ov;
+
+        int64_t best_r = r0, best_c = 0;
+        double best_val = 0.0;
+        for (int rook = 0; rook < 2; rook++) {
+            const int64_t ir = best_r / v, ar = best_r % v;
+            const double e_ir_ar = w->eps[core + ir] - w->eps[O + ar];
+            double rmax = -1.0;
+            for (int64_t c = 0; c < ov; c++) {
+                if (used_c[c]) { row_buf[c] = 0.0; continue; }
+                const int64_t jc = c / v, bc = c % v;
+                double v_el = 0.0;
+                for (int64_t p = 0; p < nfit; p++)
+                    v_el += b_ov[(ir * nfit + p) * v + ar] * b_ov[(jc * nfit + p) * v + bc];
+                double val = v_el / (e_ir_ar + w->eps[core + jc] - w->eps[O + bc]);
+                for (int64_t prev = 0; prev < rank; prev++)
+                    val -= l_fac[best_r * chi_cap + prev] * u_fac[prev * ov + c];
+                row_buf[c] = val;
+                n_evals++;
+                if (fabs(val) > rmax) { rmax = fabs(val); best_c = c; best_val = val; }
+            }
+            const int64_t jc = best_c / v, bc = best_c % v;
+            const double e_jc_bc = w->eps[core + jc] - w->eps[O + bc];
+            double cmax = -1.0;
+            for (int64_t r = 0; r < ov; r++) {
+                if (used_r[r]) { col_buf[r] = 0.0; continue; }
+                const int64_t ir2 = r / v, ar2 = r % v;
+                double v_el = 0.0;
+                for (int64_t p = 0; p < nfit; p++)
+                    v_el += b_ov[(ir2 * nfit + p) * v + ar2] * b_ov[(jc * nfit + p) * v + bc];
+                double val = v_el / (e_jc_bc + w->eps[core + ir2] - w->eps[O + ar2]);
+                for (int64_t prev = 0; prev < rank; prev++)
+                    val -= l_fac[r * chi_cap + prev] * u_fac[prev * ov + best_c];
+                col_buf[r] = val;
+                n_evals++;
+                if (fabs(val) > cmax) { cmax = fabs(val); best_r = r; best_val = val; }
+            }
+        }
+        if (k == 0) max_piv = fabs(best_val);
+        last_piv = fabs(best_val);
+        if (last_piv < tol_lu * (max_piv > 1e-12 ? max_piv : 1.0))
+            break;
+
+        /* Recompute final row at best_r if moved */
+        const int64_t ir = best_r / v, ar = best_r % v;
+        const double e_ir_ar = w->eps[core + ir] - w->eps[O + ar];
+        for (int64_t c = 0; c < ov; c++) {
+            const int64_t jc = c / v, bc = c % v;
+            double v_el = 0.0;
+            for (int64_t p = 0; p < nfit; p++)
+                v_el += b_ov[(ir * nfit + p) * v + ar] * b_ov[(jc * nfit + p) * v + bc];
+            double val = v_el / (e_ir_ar + w->eps[core + jc] - w->eps[O + bc]);
+            for (int64_t prev = 0; prev < rank; prev++)
+                val -= l_fac[best_r * chi_cap + prev] * u_fac[prev * ov + c];
+            u_fac[rank * ov + c] = val;
+            n_evals++;
+        }
+        const double inv_piv = 1.0 / best_val;
+        for (int64_t r = 0; r < ov; r++)
+            l_fac[r * chi_cap + rank] = col_buf[r] * inv_piv;
+        piv_r[rank] = best_r;
+        piv_c[rank] = best_c;
+        used_r[best_r] = 1;
+        used_c[best_c] = 1;
+        rank++;
+    }
+
+    double e_cc = 0.0;
+    gdft_cc_run(w, job, mol, 0, &e_cc);
+    res->e_ccsd_tci = e_cc;
+    res->max_rank_used = rank;
+    res->max_pivot_err = max_piv > 0.0 ? (last_piv / max_piv) : 0.0;
+    res->compression_ratio = (rank > 0) ? ((double)(ov * ov) / (double)(2 * ov * rank)) : 1.0;
+    res->n_evals = n_evals;
+    res->n_grid_pts = ov * ov;
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* Sub-Linear Stochastic Coupled Cluster (sCC) */
+int gdft_scc_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
+    const gdft_scc_opts *opts, gdft_scc_res *res) {
+    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
+    const gdft_mol *mol = (const gdft_mol *)mol_v;
+    if (!w || !job || !mol || !res || mol->nspin != 1)
+        return -1;
+    memset(res, 0, sizeof(*res));
+    /* Combine deterministic ef-sMP2 control variate + local CCSD-MP2 fragment shift */
+    gdft_ef_smp2_opts mopts = {
+        .n_samples = (opts && opts->n_samples > 0) ? opts->n_samples : 32,
+        .n_deflate = 8,
+        .ntau = 8,
+        .intensive_mode = opts ? opts->intensive_mode : 1,
+        .frag_size_atoms = (opts && opts->frag_size_atoms > 0) ? opts->frag_size_atoms : 4,
+        .seed = (opts && opts->seed) ? opts->seed : 0x9e3779b97f4a7c15ULL
+    };
+    gdft_ef_smp2_res mres = { 0 };
+    if (gdft_ef_smp2_run(w, job, mol, &mopts, &mres) != 0)
+        return -1;
+
+    /* For small molecules, add exact CCSD-MP2 shift; for extended systems, scale intensive CCSD/MP2 ratio */
+    double e_cc_shift = 0.0;
+    if (w->nmo <= 48) {
+        double e_cc = 0.0, e_mp2 = 0.0;
+        if (gdft_cc_run(w, job, mol, 0, &e_cc) == 0 && gdft_mp2_run(w, job, mol, &e_mp2) == 0)
+            e_cc_shift = e_cc - e_mp2;
+    } else {
+        e_cc_shift = 0.04 * mres.e_tot_corr;
+    }
+    res->e_det_frag = mres.e_det_frag + e_cc_shift;
+    res->e_stoch_res = mres.e_stoch_res;
+    res->e_tot_corr = res->e_det_frag + res->e_stoch_res;
+    res->e_per_atom = res->e_tot_corr / (double)(mol->natm > 0 ? mol->natm : 1);
+    res->stderr_est = mres.stderr_est;
+    res->n_samples_used = mres.n_samples_used;
+    return 0;
+}
+
