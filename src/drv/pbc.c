@@ -578,6 +578,10 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         free(z_sup), free(xyz_sup);
         return -1;
     }
+    const int pbc_nth = job->nthreads > 0 ? job->nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(pbc_nth)
+#endif
     for (int m = 0; m < nr; m++)
         for (int a = 0; a < natm; a++) {
             z_sup[m * natm + a] = job->z[a];

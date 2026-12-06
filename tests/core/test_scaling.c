@@ -535,6 +535,49 @@ static void t_dcpscf_and_dlpno_scaling(void) {
     g16_func_close(hf);
 }
 
+
+static void t_v4_ddlpb_and_rism_scaling(void) {
+    printf("=== V4 O(N) ddLPB & 3D-RISM-KH Scaling ===\n");
+    /* Verify O(N) ddLPB Yukawa potential scaling on linear chains N=64, 128, 256 */
+    const int ns[3] = { 64, 128, 256 };
+    double t_ms[3] = { 0 };
+    for (int k = 0; k < 3; k++) {
+        const int n = ns[k];
+        double *ctrs = calloc((size_t)(3 * n), sizeof(double));
+        double *chgs = calloc((size_t)n, sizeof(double));
+        double *pts = calloc((size_t)(3 * 64), sizeof(double));
+        double *out = calloc((size_t)64, sizeof(double));
+        for (int i = 0; i < n; i++) {
+            ctrs[3 * i + 0] = (double)i * 2.5;
+            chgs[i] = (i & 1) ? 0.5 : -0.5;
+        }
+        for (int p = 0; p < 64; p++) {
+            pts[3 * p + 0] = (double)p * 2.0;
+            pts[3 * p + 1] = 3.0;
+        }
+        const double t0 = wall_sec();
+        for (int rep = 0; rep < 20; rep++)
+            ASSERT_EQ(gdft_ddlpb_pot(ctrs, chgs, n, pts, 64, 0.055, 2, out), 0);
+        t_ms[k] = (wall_sec() - t0) / 20.0;
+        free(ctrs); free(chgs); free(pts); free(out);
+    }
+    const double alpha_lpb = log(t_ms[2] / (t_ms[0] > 1e-6 ? t_ms[0] : 1e-6)) / log(4.0);
+    printf("  ddLPB screened Yukawa scaling (N=64..256): alpha_time=%.3f (t_ms: %.4f, %.4f, %.4f)\n",
+        alpha_lpb, t_ms[0], t_ms[1], t_ms[2]);
+    ASSERT_TRUE(alpha_lpb <= 1.25);
+
+    /* Verify 3D-RISM-KH O(N_g log N_g) convergence on water */
+    const int z[3] = { 8, 1, 1 };
+    const double xyz[9] = { 0.0, 0.0, 0.0, 0.0, 1.43, 1.11, 0.0, -1.43, 1.11 };
+    const double q[3] = { -0.82, 0.41, 0.41 };
+    gdft_rism3d_cfg rcfg = { .ngrid = 16, .box_bohr = 20.0, .temp_k = 298.15, .tol = 1e-8, .max_iter = 200, .nthreads = 2 };
+    gdft_rism3d_res rres;
+    ASSERT_EQ(gdft_rism3d_run(3, z, xyz, q, &rcfg, &rres, NULL), 0);
+    ASSERT_TRUE(rres.converged);
+    printf("  3D-RISM-KH (16^3 FFT): iters=%d, res=%.2e, dG_solv=%.4f kcal/mol\n",
+        rres.iters, rres.residual, rres.dg_solv_kcal);
+}
+
 int main(void) {
     t_alkane_tric_scaling();
     t_water_cluster_tric_scaling();
@@ -543,5 +586,6 @@ int main(void) {
     t_becke_octree_scaling();
     t_fmm_ddcosmo_scaling();
     t_dcpscf_and_dlpno_scaling();
+    t_v4_ddlpb_and_rism_scaling();
     return _gdft_nfail ? EXIT_FAILURE : EXIT_SUCCESS;
 }
