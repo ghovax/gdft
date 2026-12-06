@@ -102,7 +102,7 @@ typedef struct {
 int gdft_rttd_run(const gdft_job *job, const gdft_rttd_cfg *cfg, gdft_rttd_res *out);
 void gdft_rttd_res_free(gdft_rttd_res *res);
 
-/* X2C-SO / AMFI, analytic X2C nuclear derivatives, and SOC-TDDFT (src/drv/x2c.c). */
+/* X2C-SO / AMFI, analytic X2C nuclear derivatives, and SOC-TDDFT (src/drv/rel/x2c.c). */
 int gdft_x2c_so_amfi(const gdft_job *job, double *h_sf, double *h_so_xyz);
 int gdft_x2c_grad_1e(const gdft_job *job, const double *dens, double *grad);
 int gdft_x2c_hess_1e(const gdft_job *job, const double *dens, double *hess);

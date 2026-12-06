@@ -1,5 +1,5 @@
 /* Semistochastic / Heat-Bath Configuration Interaction (SHCI) active-space solver with Epstein-Nesbet PT2. */
-#include "priv.h"
+#include "../priv.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"

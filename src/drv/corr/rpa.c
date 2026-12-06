@@ -1,6 +1,6 @@
 /* F03: Space-Time O(N^3) Direct RPA, SOSEX, and Goerling sigma-Functional
  * with Exact Analytic Nuclear Gradients via Z-Vector CPHF. */
-#include "priv.h"
+#include "../priv.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_linalg.h"

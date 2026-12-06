@@ -1,7 +1,7 @@
 /* Periodic Density-Functional Perturbation Theory (DFPT) for Phonon Band Structures at Arbitrary q-Points,
  * Born Effective Charges Z*, High-Frequency Dielectric Tensor eps_inf, and Non-Analytic LO-TO Splitting.
  * Reference: Baroni, de Gironcoli, Dal Corso, Giannozzi, Rev. Mod. Phys. 73, 515 (2001). */
-#include "priv.h"
+#include "../priv.h"
 #include "gdft/gdft_api.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"

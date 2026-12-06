@@ -170,7 +170,7 @@ int gdft_qtt_mpo_apply(const gdft_qtt_mpo *mpo, const gdft_qtt_vec *x, double to
     int64_t max_rank, int nthreads, gdft_qtt_vec *out);
 void gdft_qtt_mpo_free(gdft_qtt_mpo *mpo);
 
-/* F12: Embedded-Fragment Stochastic ef-sDFT / sGW / XTrace (src/drv/stoch.c)*/
+/* F12: Embedded-Fragment Stochastic ef-sDFT / sGW / XTrace (src/drv/scf/stoch.c)*/
 
 typedef int (*gdft_linop_fn)(const void *ctx, const double *restrict x, double *restrict y);
 

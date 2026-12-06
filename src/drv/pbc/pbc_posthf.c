@@ -2,7 +2,7 @@
  * with Analytic G=0 Head/Wing Dielectric Treatment.
  * References: Marsman et al. JCP 130, 184103 (2009); Zhu & Chan JCTC 17, 727 (2021);
  * Ye & Berkelbach JCTC 20, 8948 (2024). */
-#include "priv.h"
+#include "../priv.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"

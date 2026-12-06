@@ -1,6 +1,6 @@
 /* Quantum Chemistry Density Matrix Renormalization Group (QC-DMRG) with two-site Davidson sweeps and SVD truncation. */
-#include "priv.h"
-#include "mp2/priv.h"
+#include "../priv.h"
+#include "../mp2/priv.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"

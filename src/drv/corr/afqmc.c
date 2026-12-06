@@ -1,7 +1,7 @@
 /* F01: Phaseless Auxiliary-Field Quantum Monte Carlo (ph-AFQMC) with Cholesky/DF walkers,
  * force-bias importance sampling, cosine/hybrid phaseless projection, comb population control,
  * and multi-Slater trial wavefunction support. */
-#include "priv.h"
+#include "../priv.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_linalg.h"

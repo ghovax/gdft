@@ -1,10 +1,10 @@
 /* F12: Embedded-Fragment Stochastic ef-sDFT / sGW and Epperly-Tropp-Webber XTrace / XNysTrace.
  * References: Neuhauser, Baer, Rabani (JCP 141, 041102, 2014); Vlcek (PRB 98, 075107, 2018);
  * Epperly, Tropp, Webber (SIMAX 45(1), 1-23, 2024). */
-#include "../../include/gdft/gdft_hmat.h"
-#include "../../include/gdft/gdft_arena.h"
-#include "../../include/gdft/gdft_linalg.h"
-#include "../../include/gdft/gdft_trc.h"
+#include "../../../include/gdft/gdft_hmat.h"
+#include "../../../include/gdft/gdft_arena.h"
+#include "../../../include/gdft/gdft_linalg.h"
+#include "../../../include/gdft/gdft_trc.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

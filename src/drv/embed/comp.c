@@ -3,7 +3,7 @@
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "gdft_pg.h"
-#include "priv.h"
+#include "../priv.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

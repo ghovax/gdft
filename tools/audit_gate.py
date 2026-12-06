@@ -41,7 +41,7 @@ HOT_KERNEL_DIRS = (
 DOUBLE_ALLOWED_PATHS = (
     "src/integrals/metric.c",
     "src/drv/scf/scf.c",
-    "src/drv/pbc.c",
+    "src/drv/pbc/pbc.c",
 )
 
 
@@ -538,8 +538,8 @@ _IR_CORPUS_FILES: tuple[str, ...] = (
     "src/drv/solv/gcdft.c",
     "src/drv/solv/rism3d.c",
     "src/drv/solv/cosmo_rs.c",
-    "src/drv/pbc_dfpt.c",
-    "src/drv/pbc_posthf.c",
+    "src/drv/pbc/pbc_dfpt.c",
+    "src/drv/pbc/pbc_posthf.c",
 )
 
 _IR_CACHE: dict[tuple[str, str], dict[str, str]] = {}
@@ -2360,7 +2360,7 @@ def check_tric_hpc_opt_active(root: Path = ROOT) -> CheckResult:
 
 def check_rsdf_ibz_pbc_active(root: Path = ROOT) -> CheckResult:
     """Verify range-separated periodic DF and IBZ folding are active in pbc.c."""
-    pbc = (root / "src/drv/pbc.c").read_text(encoding="utf-8", errors="replace")
+    pbc = (root / "src/drv/pbc/pbc.c").read_text(encoding="utf-8", errors="replace")
     ok = "erfc" in pbc.lower() and "ibz" in pbc.lower()
     return CheckResult(
         "rsdf_ibz_pbc_active",
@@ -2377,7 +2377,7 @@ def check_no_legacy_vcd_comp_stubs(root: Path = ROOT) -> CheckResult:
     vcd = (root / "src/drv/prop/vcd_roa.c").read_text(
         encoding="utf-8", errors="replace"
     )
-    comp = (root / "src/drv/comp.c").read_text(encoding="utf-8", errors="replace")
+    comp = (root / "src/drv/embed/comp.c").read_text(encoding="utf-8", errors="replace")
     ok = len(vcd.splitlines()) > 50 and len(comp.splitlines()) > 50
     return CheckResult(
         "no_legacy_vcd_comp_stubs",
@@ -2610,16 +2610,16 @@ def check_pbc_analytic_forces(root: Path = ROOT, strict: bool = False) -> CheckR
     """V2 #7: Forbid finite-difference force loops in pbc.c and require f/g shell RSDF."""
     findings: list[str] = []
     code = _strip_c_comments(
-        (root / "src/drv/pbc.c").read_text(encoding="utf-8", errors="replace")
+        (root / "src/drv/pbc/pbc.c").read_text(encoding="utf-8", errors="replace")
     )
     if re.search(r"\(\s*ep\s*-\s*em\s*\)\s*/\s*\(\s*2\.0\s*\*\s*h\s*\)", code):
         findings.append(
-            "src/drv/pbc.c: forbidden finite-difference (ep - em) / (2.0 * h) force loop"
+            "src/drv/pbc/pbc.c: forbidden finite-difference (ep - em) / (2.0 * h) force loop"
         )
     rsdf_body = _extract_c_fn_body(code, "pbc_rsdf_lr_3d_init")
     if rsdf_body and re.search(r"l\s*>\s*2", rsdf_body):
         findings.append(
-            "src/drv/pbc.c: pbc_rsdf_lr_3d_init still rejects f/g shells (l > 2)"
+            "src/drv/pbc/pbc.c: pbc_rsdf_lr_3d_init still rejects f/g shells (l > 2)"
         )
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
@@ -2899,7 +2899,7 @@ def check_boys_no_dense_nocc3(root: Path = ROOT, strict: bool = False) -> CheckR
 def check_pbc_pme_no_ewald_n2(root: Path = ROOT, strict: bool = False) -> CheckResult:
     """V3 #7: Verify pbc.c uses PME O(N log N) above natm >= 32."""
     code = _strip_c_comments(
-        (root / "src/drv/pbc.c").read_text(encoding="utf-8", errors="replace")
+        (root / "src/drv/pbc/pbc.c").read_text(encoding="utf-8", errors="replace")
     )
     pbc_ev = _extract_c_fn_body(code, "pbc_energy_eval")
     has_pme = bool(
@@ -2962,28 +2962,28 @@ def _v4_status(findings: list[str], peer_missing: list[str], strict_v4: bool) ->
 def check_v4_omp_parallel(root: Path = ROOT, strict: bool = False) -> CheckResult:
     """V4 F09/F32: verify all V2/V3/V4 hot kernels contain active #pragma omp parallel loops."""
     t4_files = [
-        "src/drv/cas_dmrg.c",
-        "src/drv/cas_nevpt2.c",
-        "src/drv/f12.c",
+        "src/drv/mc/cas_dmrg.c",
+        "src/drv/mc/cas_nevpt2.c",
+        "src/drv/corr/f12.c",
         "src/drv/td/adc.c",
         "src/drv/td/gw_bse.c",
         "src/drv/solv/gcdft.c",
         "src/drv/solv/rism3d.c",
         "src/drv/solv/cosmo_rs.c",
-        "src/drv/pbc.c",
-        "src/drv/pbc_dfpt.c",
-        "src/drv/pbc_posthf.c",
+        "src/drv/pbc/pbc.c",
+        "src/drv/pbc/pbc_dfpt.c",
+        "src/drv/pbc/pbc_posthf.c",
     ]
     peer_files = [
-        "src/drv/cas_shci.c",
-        "src/drv/embed.c",
-        "src/drv/fmo.c",
+        "src/drv/mc/cas_shci.c",
+        "src/drv/embed/embed.c",
+        "src/drv/embed/fmo.c",
         "src/drv/hess/dcpscf.c",
         "src/drv/local/isdf.c",
         "src/drv/opt/mode_track.c",
         "src/drv/td/hess.c",
         "src/drv/td/rttd.c",
-        "src/drv/x2c.c",
+        "src/drv/rel/x2c.c",
         "src/scf/omm.c",
         "src/scf/pexsi.c",
     ]
@@ -3014,19 +3014,19 @@ def check_v4_omp_parallel(root: Path = ROOT, strict: bool = False) -> CheckResul
 def check_v4_analytic_grads(root: Path = ROOT, strict: bool = False) -> CheckResult:
     """V4 F30/F32: verify analytic nuclear gradients are implemented and wired."""
     t4_reqs = [
-        ("src/drv/cas_dmrg.c", "gdft_dmrg_grad"),
-        ("src/drv/cas_nevpt2.c", "gdft_nevpt2_grad"),
+        ("src/drv/mc/cas_dmrg.c", "gdft_dmrg_grad"),
+        ("src/drv/mc/cas_nevpt2.c", "gdft_nevpt2_grad"),
         ("src/drv/td/adc.c", "gdft_adc_grad"),
-        ("src/drv/f12.c", "gdft_mp2_f12_grad"),
+        ("src/drv/corr/f12.c", "gdft_mp2_f12_grad"),
         ("src/drv/solv/rism3d.c", "grad_out"),
         ("src/drv/solv/gcdft.c", "grad_out"),
     ]
     peer_reqs = [
-        ("src/drv/rpa.c", "grad"),
-        ("src/drv/cas_pdft.c", "grad"),
-        ("src/drv/cdft.c", "grad"),
-        ("src/drv/qed.c", "grad"),
-        ("src/drv/neo.c", "grad"),
+        ("src/drv/corr/rpa.c", "grad"),
+        ("src/drv/mc/cas_pdft.c", "grad"),
+        ("src/drv/scf/cdft.c", "grad"),
+        ("src/drv/corr/qed.c", "grad"),
+        ("src/drv/corr/neo.c", "grad"),
     ]
     findings: list[str] = []
     peer_missing: list[str] = []
@@ -3048,7 +3048,7 @@ def check_v4_analytic_grads(root: Path = ROOT, strict: bool = False) -> CheckRes
 
 def check_v4_afqmc_ccpq_wired(root: Path = ROOT, strict: bool = False) -> CheckResult:
     """V4 F01/F02: verify ph-AFQMC and CC(P;Q)/IP/EA/SF-EOM/GFCCSD wiring."""
-    p = root / "src/drv/afqmc.c"
+    p = root / "src/drv/corr/afqmc.c"
     if not p.exists():
         return CheckResult(
             "afqmc_ccpq_wired", "WARN", "peer Track-1 afqmc.c pending merge", []
@@ -3057,7 +3057,7 @@ def check_v4_afqmc_ccpq_wired(root: Path = ROOT, strict: bool = False) -> CheckR
     findings = (
         []
         if "gdft_afqmc" in txt
-        else ["src/drv/afqmc.c: missing gdft_afqmc entry point"]
+        else ["src/drv/corr/afqmc.c: missing gdft_afqmc entry point"]
     )
     return CheckResult(
         "afqmc_ccpq_wired",
@@ -3071,14 +3071,16 @@ def check_v4_rpa_local_hyb_wired(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
     """V4 F03/F05: verify dRPA/sigma-functionals and local hybrids in cosx.c."""
-    p = root / "src/drv/rpa.c"
+    p = root / "src/drv/corr/rpa.c"
     if not p.exists():
         return CheckResult(
             "rpa_local_hyb_wired", "WARN", "peer Track-1 rpa.c pending merge", []
         )
     txt = p.read_text(encoding="utf-8", errors="ignore")
     findings = (
-        [] if "gdft_rpa" in txt else ["src/drv/rpa.c: missing gdft_rpa entry point"]
+        []
+        if "gdft_rpa" in txt
+        else ["src/drv/corr/rpa.c: missing gdft_rpa entry point"]
     )
     return CheckResult(
         "rpa_local_hyb_wired",
@@ -3092,7 +3094,12 @@ def check_v4_hmat_qtt_feast_wired(
     root: Path = ROOT, strict: bool = False
 ) -> CheckResult:
     """V4 F10/F11/F12/F13: verify H2/QTT/FEAST/stochastic kernels."""
-    reqs = ["src/core/hmat.c", "src/core/qtt.c", "src/scf/feast.c", "src/drv/stoch.c"]
+    reqs = [
+        "src/core/hmat.c",
+        "src/core/qtt.c",
+        "src/scf/feast.c",
+        "src/drv/scf/stoch.c",
+    ]
     missing = [r for r in reqs if not (root / r).exists()]
     if missing:
         return CheckResult(
@@ -3162,7 +3169,7 @@ def check_v4_cvs_vscf_vibronic(root: Path = ROOT, strict: bool = False) -> Check
 
 def check_v4_mash_neo_instanton(root: Path = ROOT, strict: bool = False) -> CheckResult:
     """V4 F21/F22/F23/F24: verify MASH, AIMS, NEO-DFT, RP-Instanton, Sella, WT-MetaD."""
-    reqs = ["src/drv/opt/aims.c", "src/drv/neo.c", "src/drv/opt/instanton.c"]
+    reqs = ["src/drv/opt/aims.c", "src/drv/corr/neo.c", "src/drv/opt/instanton.c"]
     missing = [r for r in reqs if not (root / r).exists()]
     if missing:
         return CheckResult(
@@ -3186,8 +3193,8 @@ def check_v4_gcdft_rism_dfpt(root: Path = ROOT, strict: bool = False) -> CheckRe
         ("src/scf/pcm.c", "gdft_ddlpb_solve"),
         ("src/drv/solv/rism3d.c", "gdft_rism3d_run"),
         ("src/drv/solv/cosmo_rs.c", "gdft_cosmo_rs_run"),
-        ("src/drv/pbc_dfpt.c", "gdft_pbc_dfpt_run"),
-        ("src/drv/pbc_posthf.c", "gdft_pbc_posthf_run"),
+        ("src/drv/pbc/pbc_dfpt.c", "gdft_pbc_dfpt_run"),
+        ("src/drv/pbc/pbc_posthf.c", "gdft_pbc_posthf_run"),
     ]
     findings: list[str] = []
     for rel, sym in reqs:
@@ -3240,8 +3247,8 @@ def check_v4_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckRe
         "src/drv/solv/gcdft.c",
         "src/drv/solv/rism3d.c",
         "src/drv/solv/cosmo_rs.c",
-        "src/drv/pbc_dfpt.c",
-        "src/drv/pbc_posthf.c",
+        "src/drv/pbc/pbc_dfpt.c",
+        "src/drv/pbc/pbc_posthf.c",
     ]
     findings: list[str] = []
     for rel in v4_files:
@@ -3281,9 +3288,9 @@ def check_v4_zero_void_noop(root: Path = ROOT, strict: bool = False) -> CheckRes
         "src/drv/solv/",
         "src/scf/pcm.c",
         "src/drv/pbc",
-        "src/drv/cas_dmrg.c",
-        "src/drv/cas_nevpt2.c",
-        "src/drv/f12.c",
+        "src/drv/mc/cas_dmrg.c",
+        "src/drv/mc/cas_nevpt2.c",
+        "src/drv/corr/f12.c",
         "src/drv/td/adc.c",
         "src/drv/td/gw_bse.c",
         "src/drv/api.c",
@@ -3328,12 +3335,12 @@ def check_v4_thread_optimum_and_guards(
         "src/drv/solv/rism3d.c",
         "src/drv/solv/cosmo_rs.c",
         "src/scf/pcm.c",
-        "src/drv/pbc.c",
-        "src/drv/pbc_dfpt.c",
-        "src/drv/pbc_posthf.c",
-        "src/drv/cas_dmrg.c",
-        "src/drv/cas_nevpt2.c",
-        "src/drv/f12.c",
+        "src/drv/pbc/pbc.c",
+        "src/drv/pbc/pbc_dfpt.c",
+        "src/drv/pbc/pbc_posthf.c",
+        "src/drv/mc/cas_dmrg.c",
+        "src/drv/mc/cas_nevpt2.c",
+        "src/drv/corr/f12.c",
         "src/drv/td/adc.c",
         "src/drv/td/gw_bse.c",
     )
@@ -3405,9 +3412,9 @@ def check_v5_sublin_mat_dyn(root: Path = ROOT, strict: bool = False) -> CheckRes
         ("src/drv/opt/md.c", "gdft_rpc_force_eval"),
         ("src/drv/opt/instanton.c", "gdft_instanton_logdet_banded"),
         ("src/drv/opt/md.c", "gdft_mash_respa_step"),
-        ("src/drv/neo.c", "gdft_neo_epc17_2_local"),
-        ("src/drv/embed.c", "gdft_be_l_dmet_run"),
-        ("src/drv/fmo.c", "gdft_fmo_graph_build"),
+        ("src/drv/corr/neo.c", "gdft_neo_epc17_2_local"),
+        ("src/drv/embed/embed.c", "gdft_be_l_dmet_run"),
+        ("src/drv/embed/fmo.c", "gdft_fmo_graph_build"),
         ("src/drv/api.c", "gdft_revolve_next_action"),
         ("src/drv/api.c", "gdft_ad_implicit_vjp"),
     ]
@@ -3427,10 +3434,10 @@ def check_v5_sublin_mat_dyn(root: Path = ROOT, strict: bool = False) -> CheckRes
 def check_v5_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckResult:
     """V5: verify zero malloc/calloc/realloc inside hot loops in Sub-linear materials/dynamics source files."""
     v5_files = [
-        "src/drv/pbc_dfpt.c",
-        "src/drv/pbc_posthf.c",
-        "src/drv/embed.c",
-        "src/drv/fmo.c",
+        "src/drv/pbc/pbc_dfpt.c",
+        "src/drv/pbc/pbc_posthf.c",
+        "src/drv/embed/embed.c",
+        "src/drv/embed/fmo.c",
         "src/drv/opt/instanton.c",
         "src/analysis/vibronic.c",
     ]
@@ -3471,17 +3478,17 @@ def check_v5_zero_hot_malloc(root: Path = ROOT, strict: bool = False) -> CheckRe
 def check_v5_omp_num_threads(root: Path = ROOT, strict: bool = False) -> CheckResult:
     """V5: verify active #pragma omp parallel with explicit num_threads(...) across Sub-linear materials/dynamics kernels."""
     v5_files = [
-        "src/drv/pbc.c",
-        "src/drv/pbc_dfpt.c",
-        "src/drv/pbc_posthf.c",
+        "src/drv/pbc/pbc.c",
+        "src/drv/pbc/pbc_dfpt.c",
+        "src/drv/pbc/pbc_posthf.c",
         "src/drv/opt/opt.c",
         "src/drv/opt/md.c",
         "src/drv/prop/vscf_vci.c",
         "src/drv/prop/vib_ext.c",
         "src/analysis/vibronic.c",
-        "src/drv/neo.c",
-        "src/drv/embed.c",
-        "src/drv/fmo.c",
+        "src/drv/corr/neo.c",
+        "src/drv/embed/embed.c",
+        "src/drv/embed/fmo.c",
     ]
     findings: list[str] = []
     for rel in v5_files:

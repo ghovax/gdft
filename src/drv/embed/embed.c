@@ -1,5 +1,5 @@
 /* Quantum embedding methods: Huzinaga/Manby-Miller WFT-in-DFT, Schmidt-SVD DMET, and Polarizable QM/MM. */
-#include "priv.h"
+#include "../priv.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_analysis.h"
 #include "gdft_arena.h"

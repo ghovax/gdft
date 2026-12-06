@@ -244,7 +244,7 @@ int gdft_eomcc_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
 int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol,
     double tcut_pno, int nroots, double *exc_out);
 
-/* F12 explicit correlation (src/drv/f12.c). */
+/* F12 explicit correlation (src/drv/corr/f12.c). */
 int gdft_mp2_f12_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_f12_opts *opts, gdft_f12_res *res);
 int gdft_mp2_f12_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,

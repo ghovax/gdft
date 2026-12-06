@@ -1,6 +1,6 @@
 /* F08: Polaritonic Quantum Chemistry: Pauli-Fierz QED-HF / QED-DFT with Exact Analytic
  * Nuclear Gradients and Coupled-Cluster QED-CCSD-1 with Cavity Rabi Splitting. */
-#include "priv.h"
+#include "../priv.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_linalg.h"

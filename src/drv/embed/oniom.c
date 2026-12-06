@@ -1,6 +1,6 @@
 /* Subtractive 2-layer and 3-layer ONIOM (QM/QM, QM/SE, EmbedCharge) for SP, Force, and Opt. */
 #include "gdft_arena.h"
-#include "priv.h"
+#include "../priv.h"
 
 /* Staged ONIOM ScaleCharge factor (gdft_job.oniom_scale): 0/unset keeps the neutral default; the route still rejects the option (interim), direct API users may set it. */
 static const double _ONIOM_SCALE_CHARGE = 1.0;
