@@ -352,7 +352,13 @@ def main():
     if len(sys.argv) < 2:
         sys.exit("usage: python tests/td_pyscf.py <g16 binary> [--no-benzene]")
     binary = str(Path(sys.argv[1]).resolve())
+    common_dir = str(Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
     cache, failed = {}, []
+    exc_rows, pop_rows, chiral_rows, grad_rows = [], [], [], []
     with tempfile.TemporaryDirectory() as tmp:
         for name, method, kind, spin, count in CASES:
             if name == "benzene" and "--no-benzene" in sys.argv:
@@ -371,10 +377,16 @@ def main():
                 and max(worst[2:]) < TOL_STRENGTH
             )
             failed += [] if ok else [route]
-            print(
-                f"{name:8s} {route:38s} eV {worst[0]:.1e} strength {worst[1]:.1e} f {worst[2]:.1e} fv {worst[3]:.1e}"
-                f" {'' if ok else 'FAIL'}",
-                flush=True,
+            exc_rows.append(
+                {
+                    "molecule": name,
+                    "route": route,
+                    "eV": f"{worst[0]:.1e}",
+                    "strength": f"{worst[1]:.1e}",
+                    "f": f"{worst[2]:.1e}",
+                    "fv": f"{worst[3]:.1e}",
+                    "status": "OK" if ok else "FAIL",
+                }
             )
         for name, method in (
             ("water", "hf"),
@@ -386,36 +398,98 @@ def main():
             )
             ok = (worst < TOL_POP[method == "hf"]).all()
             failed += [] if ok else [f"population {name} {method}"]
-            print(
-                f"{name} {method} population: eps {worst[0]:.1e} charge {worst[1]:.1e} moment {worst[2]:.1e}"
-                f" R2 {worst[3]:.1e} terms {worst[4]:.1e} {'' if ok else 'FAIL'}",
-                flush=True,
+            pop_rows.append(
+                {
+                    "molecule": name,
+                    "method": method,
+                    "eps": f"{worst[0]:.1e}",
+                    "charge": f"{worst[1]:.1e}",
+                    "moment": f"{worst[2]:.1e}",
+                    "R2": f"{worst[3]:.1e}",
+                    "terms": f"{worst[4]:.1e}",
+                    "status": "OK" if ok else "FAIL",
+                }
             )
         for method in FUNCTIONALS:
             worst, detail = compare_chiral(binary, Path(tmp), cache, method)
             ok = worst[:2].max() < TOL_MOMENT and worst[4:].max() <= 0
             failed += [] if ok else [f"rotatory {method}"]
-            print(
-                f"peroxide {method:8s} magnetic {worst[0]:.1e} quadrupole {worst[1]:.1e} R(vel) {worst[2]:.1e}"
-                f" R(len) {worst[3]:.1e} {'' if ok else 'FAIL'}",
-                flush=True,
+            chiral_rows.append(
+                {
+                    "molecule": "peroxide",
+                    "method": method,
+                    "magnetic": f"{worst[0]:.1e}",
+                    "quadrupole": f"{worst[1]:.1e}",
+                    "R_vel": f"{worst[2]:.1e}",
+                    "R_len": f"{worst[3]:.1e}",
+                    "status": "OK" if ok else f"FAIL ({detail})",
+                }
             )
-            if not ok:
-                print(detail)
         for method, kind, spin in GRADS:
             label = f"gradient {method} {kind} {spin or 'singlets'}"
             try:
                 worst = compare_grad(binary, Path(tmp), cache, method, kind, spin)
             except NotImplementedError as err:
-                print(f"{label}: no PySCF reference ({err})")
+                grad_rows.append(
+                    {"case": label, "worst": "", "status": f"SKIP ({err})"}
+                )
                 continue
-            failed += [] if worst < TOL_GRAD else [label]
-            print(f"{label}: {worst:.1e}", flush=True)
+            ok = worst < TOL_GRAD
+            failed += [] if ok else [label]
+            grad_rows.append(
+                {
+                    "case": label,
+                    "worst": f"{worst:.1e}",
+                    "status": "OK" if ok else "FAIL",
+                }
+            )
         worst = frozen_window_matches_differences(binary, Path(tmp))
-        failed += [] if worst < TOL_WINDOW else ["frozen window gradient"]
-        print(f"frozen window gradient: {worst:.1e}", flush=True)
+        ok = worst < TOL_WINDOW
+        failed += [] if ok else ["frozen window gradient"]
+        grad_rows.append(
+            {
+                "case": "frozen window gradient",
+                "worst": f"{worst:.1e}",
+                "status": "OK" if ok else "FAIL",
+            }
+        )
+    print(
+        render_table(
+            exc_rows,
+            ["molecule", "route", "eV", "strength", "f", "fv", "status"],
+            title="TD EXCITATIONS",
+        ),
+        flush=True,
+    )
+    print(
+        render_table(
+            pop_rows,
+            ["molecule", "method", "eps", "charge", "moment", "R2", "terms", "status"],
+            title="TD POPULATION",
+        ),
+        flush=True,
+    )
+    print(
+        render_table(
+            chiral_rows,
+            [
+                "molecule",
+                "method",
+                "magnetic",
+                "quadrupole",
+                "R_vel",
+                "R_len",
+                "status",
+            ],
+            title="TD CHIRAL ROTATORY",
+        ),
+        flush=True,
+    )
+    print(
+        render_table(grad_rows, ["case", "worst", "status"], title="TD GRADIENTS"),
+        flush=True,
+    )
     assert not failed, failed
-    print("ok")
 
 
 import pytest as _pytest

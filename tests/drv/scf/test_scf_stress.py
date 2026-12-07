@@ -282,7 +282,15 @@ HEAVY_CASES = [
 
 
 def run_cheap(g16_bin: str) -> int:
+    from pathlib import Path
+
+    common_dir = str(Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
     fails = 0
+    rows = []
     for name, gjf, limit in CHEAP_CASES:
         t0 = time.time()
         r = subprocess.run(
@@ -294,13 +302,32 @@ def run_cheap(g16_bin: str) -> int:
             r.stdout,
         )
         if r.returncode == 0 and m and int(m.group(2)) <= limit:
-            print(
-                f"{name:22s} OK   E={float(m.group(1)):15.8f} it={int(m.group(2)):3d}/{limit:<3d} ({dt:.2f}s)"
+            rows.append(
+                {
+                    "case": name,
+                    "status": "OK",
+                    "energy": f"{float(m.group(1)):.8f}",
+                    "iter": f"{int(m.group(2))}/{limit}",
+                    "time_s": f"{dt:.2f}",
+                }
             )
         else:
             fails += 1
             it = int(m.group(2)) if m else -1
-            print(f"{name:22s} FAIL rc={r.returncode} it={it}/{limit} ({dt:.2f}s)")
+            rows.append(
+                {
+                    "case": name,
+                    "status": f"FAIL (rc={r.returncode})",
+                    "energy": "",
+                    "iter": f"{it}/{limit}",
+                    "time_s": f"{dt:.2f}",
+                }
+            )
+    print(
+        render_table(
+            rows, ["case", "status", "energy", "iter", "time_s"], title="SCF STRESS"
+        )
+    )
     return fails
 
 

@@ -190,7 +190,13 @@ def frequencies(hess, sym, xyz):
 
 def main():
     binary = str(pathlib.Path(sys.argv[1]).resolve())
+    common_dir = str(pathlib.Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
     failed = []
+    rows = []
     for case in sys.argv[2:] or CASES:
         mol, kind = CASES[case][2], CASES[case][4]
         sym, xyz = atoms_of(mol)
@@ -205,25 +211,45 @@ def main():
             ValueError,
             KeyError,
         ) as err:
-            print(
-                f"{case:16s} ERROR {type(err).__name__}: {str(err)[:300]}", flush=True
+            rows.append(
+                {
+                    "case": case,
+                    "kind": "ERROR",
+                    "max_dH": "",
+                    "max_dfreq": "",
+                    "dE": "",
+                    "status": f"{type(err).__name__}: {str(err)[:120]}",
+                }
             )
             failed.append(case)
             continue
         dh = np.abs(mine - ref).max()
         df = np.abs(frequencies(mine, sym, xyz) - frequencies(ref, sym, xyz)).max()
-        extra = ""
+        de_str = ""
         if energy is not None:
             got = float(re.findall(r"SCF Done:.*?=\s*(\S+)", log)[-1])
-            extra = f" dE {got - energy:+.1e}"
+            de_str = f"{got - energy:+.1e}"
         ok = dh <= TOL[kind][0] and df <= TOL[kind][1]
-        print(
-            f"{case:16s} {kind:5s} max|dH| {dh:.2e} max dfreq {df:8.2f}{extra} {'ok' if ok else 'FAIL'}",
-            flush=True,
+        rows.append(
+            {
+                "case": case,
+                "kind": kind,
+                "max_dH": f"{dh:.2e}",
+                "max_dfreq": f"{df:.2f}",
+                "dE": de_str,
+                "status": "ok" if ok else "FAIL",
+            }
         )
         if not ok:
             failed.append(case)
-    print(f"failing: {failed or 'none'}")
+    print(
+        render_table(
+            rows,
+            ["case", "kind", "max_dH", "max_dfreq", "dE", "status"],
+            title=f"FREQ PYSCF (failing: {failed or 'none'})",
+        ),
+        flush=True,
+    )
     return bool(failed)
 
 

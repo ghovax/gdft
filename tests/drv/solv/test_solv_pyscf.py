@@ -226,15 +226,20 @@ def write_inputs(folder):
 
 
 def compare_logs(folder):
+    common_dir = str(Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
     folder = Path(folder)
     worst_n, worst_i, worst_m, nfail = 0.0, 0.0, 0.0, 0
+    rows = []
     for name, solv in CASES:
         atoms, charge = MOLECULES[name]
         _gjf_name, eps = SOLVENTS[solv]
         e_gas = parse_log((folder / f"{name}_{solv}_gas.log").read_text())
         e_pcm = parse_log((folder / f"{name}_{solv}_pcm.log").read_text())
         d_p = pyscf_dE(atoms, charge, eps)
-        tag = f"{name:9s} {solv:12s}"
         if e_gas is None or e_pcm is None or d_p is None:
             reason = []
             if e_gas is None:
@@ -244,9 +249,29 @@ def compare_logs(folder):
             if d_p is None:
                 reason.append("pyscf")
             if (name, solv) in CONDITIONAL:
-                print(f"{tag} EXPECTED-FAIL ({'/'.join(reason)} did not converge)")
+                rows.append(
+                    {
+                        "molecule": name,
+                        "solvent": solv,
+                        "dE_gdft": "",
+                        "dE_pyscf": "",
+                        "ddE": "",
+                        "tol": "",
+                        "status": f"EXPECTED-FAIL ({'/'.join(reason)})",
+                    }
+                )
                 continue
-            print(f"{tag} FAIL (no energy: {'/'.join(reason)})")
+            rows.append(
+                {
+                    "molecule": name,
+                    "solvent": solv,
+                    "dE_gdft": "",
+                    "dE_pyscf": "",
+                    "ddE": "",
+                    "tol": "",
+                    "status": f"FAIL (no energy: {'/'.join(reason)})",
+                }
+            )
             nfail += 1
             continue
         d_g = (e_pcm - e_gas) * KCAL
@@ -269,12 +294,23 @@ def compare_logs(folder):
             worst_i = max(worst_i, dd)
         else:
             worst_n = max(worst_n, dd)
-        print(
-            f"{tag} dE_gdft={d_g:+10.3f} dE_pyscf={d_p:+10.3f} "
-            f"ddE={dd:.3f} tol={tol:.1f} {'OK' if ok else 'FAIL'}"
+        rows.append(
+            {
+                "molecule": name,
+                "solvent": solv,
+                "dE_gdft": f"{d_g:+.3f}",
+                "dE_pyscf": f"{d_p:+.3f}",
+                "ddE": f"{dd:.3f}",
+                "tol": f"{tol:.1f}",
+                "status": "OK" if ok else "FAIL",
+            }
         )
     print(
-        f"worst ddE neutral={worst_n:.3f} ion={worst_i:.3f} multi={worst_m:.3f} fails={nfail}"
+        render_table(
+            rows,
+            ["molecule", "solvent", "dE_gdft", "dE_pyscf", "ddE", "tol", "status"],
+            title=f"SOLV PYSCF (worst ddE neutral={worst_n:.3f} ion={worst_i:.3f} multi={worst_m:.3f} fails={nfail})",
+        )
     )
     sys.exit(1 if nfail else 0)
 

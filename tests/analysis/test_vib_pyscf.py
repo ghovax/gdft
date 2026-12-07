@@ -291,9 +291,15 @@ def write_inputs(folder):
 
 
 def compare_logs(folder):
+    common_dir = str(Path(__file__).resolve().parents[1] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
     folder = Path(folder)
     worst_w, worst_z, nfail = 0.0, 0.0, 0
     store = {}
+    rows = []
     for name, atoms, charge, spin, method, basis, tol_w, tol_z in CASES:
         log = (folder / f"{name}.log").read_text()
         w_g, z_g = parse_freq_log(log)
@@ -315,11 +321,18 @@ def compare_logs(folder):
         nfail += not ok
         worst_w = max(worst_w, dw)
         worst_z = max(worst_z, dz)
-        print(
-            f"{name:9s} {method:6s} n_gdft={len(pos_g):2d} "
-            f"n_pyscf={len(pos_p):2d} dw={dw:.2f}cm-1 "
-            f"z_gdft={z_g:.7f} z_pyscf={z_p:.7f} dz={dz:.2e} "
-            f"{'OK' if ok else 'FAIL'}"
+        rows.append(
+            {
+                "case": name,
+                "method": method,
+                "n_gdft": len(pos_g),
+                "n_pyscf": len(pos_p),
+                "dw_cm1": f"{dw:.2f}",
+                "z_gdft": f"{z_g:.7f}",
+                "z_pyscf": f"{z_p:.7f}",
+                "dz": f"{dz:.2e}",
+                "status": "OK" if ok else "FAIL",
+            }
         )
         store[name] = (pos_g, ok)
     # H-bond dimer (agreement-graded, not in CASES): the geometry is a
@@ -340,25 +353,60 @@ def compare_logs(folder):
     agree_msg = (
         f"OK (saddle-agree {dinfo['nimag_gdft']} imag both)" if agree_ok else "FAIL"
     )
-    print(
-        f"h2o_dimer hf n_gdft={dinfo['n_gdft']:2d} "
-        f"n_pyscf={dinfo['n_pyscf']:2d} dw={dinfo['dw']:.2f}cm-1 "
-        f"z_gdft={dinfo['z_gdft']:.7f} z_pyscf={dinfo['z_pyscf']:.7f} "
-        f"dz={dinfo['dz']:.2e} {agree_msg}"
+    rows.append(
+        {
+            "case": "h2o_dimer",
+            "method": "hf",
+            "n_gdft": dinfo["n_gdft"],
+            "n_pyscf": dinfo["n_pyscf"],
+            "dw_cm1": f"{dinfo['dw']:.2f}",
+            "z_gdft": f"{dinfo['z_gdft']:.7f}",
+            "z_pyscf": f"{dinfo['z_pyscf']:.7f}",
+            "dz": f"{dinfo['dz']:.2e}",
+            "status": agree_msg,
+        }
     )
     if pin_ok is None:
-        print("dimer shift pin deferred (no agreement or no monomer reference)")
+        pin_status = "DEFERRED (no agreement or no monomer reference)"
     elif dinfo.get("premise") != "stretch-window":
         nfail += 1
-        print("dimer shift pin FAIL (window premise)")
+        pin_status = "FAIL (window premise)"
     else:
         nfail += not pin_ok
-        print(
-            f"dimer donor-bound {dinfo['dim_bound']:.1f} vs monomer sym "
-            f"{dinfo['mono_sym']:.1f} cm-1 "
+        pin_status = (
+            f"donor={dinfo['dim_bound']:.1f} vs mono={dinfo['mono_sym']:.1f} cm-1 "
             f"{'OK' if pin_ok else 'FAIL (no redshift)'}"
         )
-    print(f"worst dw={worst_w:.2f}cm-1 worst dz={worst_z:.2e} fails={nfail}")
+    rows.append(
+        {
+            "case": "dimer_pin",
+            "method": "hf",
+            "n_gdft": "",
+            "n_pyscf": "",
+            "dw_cm1": "",
+            "z_gdft": "",
+            "z_pyscf": "",
+            "dz": "",
+            "status": pin_status,
+        }
+    )
+    print(
+        render_table(
+            rows,
+            [
+                "case",
+                "method",
+                "n_gdft",
+                "n_pyscf",
+                "dw_cm1",
+                "z_gdft",
+                "z_pyscf",
+                "dz",
+                "status",
+            ],
+            title=f"VIB PYSCF (worst dw={worst_w:.2f}cm-1 worst dz={worst_z:.2e} fails={nfail})",
+        )
+    )
     sys.exit(1 if nfail else 0)
 
 

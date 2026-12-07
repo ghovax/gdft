@@ -39,16 +39,22 @@ def main():
         os.environ["GAUSS_SCRDIR"] = tmp
         from runflow.results import read_gaussian
 
+        common_dir = str(Path(__file__).resolve().parents[1] / "common")
+        if common_dir not in sys.path:
+            sys.path.insert(0, common_dir)
+        from df_report import render_table
+
+        summary_rows = []
+
         def parsed(name, text, ok=True, complete=None):
             code, log = run_g16_step(binary, folder, name, text)
             assert (code == 0) == ok, (name, code, log.read_text())
             result = read_gaussian(log)
             state = result["status"]["state"]
-            print(
-                name,
-                state,
-                [round(e["energy"], 9) for e in result["jobs"][0]["evaluations"]][-2:],
-            )
+            evals = [round(e["energy"], 9) for e in result["jobs"][0]["evaluations"]][
+                -2:
+            ]
+            summary_rows.append({"case": name, "state": state, "detail": str(evals)})
             assert state == (
                 "complete" if (ok if complete is None else complete) else "failed"
             ), (name, state)
@@ -165,7 +171,13 @@ def main():
                 )
                 < 1e-5
             )
-            print(name, "states", [(s["energy"], s["oscillator"]) for s in states])
+            summary_rows.append(
+                {
+                    "case": f"{name}:states",
+                    "state": "complete",
+                    "detail": str([(s["energy"], s["oscillator"]) for s in states]),
+                }
+            )
         # state labels of trans-diazene (C2h) obey the dipole selection rules, and every moment table is written
         diazene = "N 0 0.0 0.625\nN 0 0.0 -0.625\nH 0 0.96 0.96\nH 0 -0.96 -0.96\n"
         job, log = parsed(
@@ -221,7 +233,13 @@ def main():
             " The electronic state is 2-B1.",
         ):
             assert line in log, line
-        print("uhf spin", entry["properties"]["S2"], entry["properties"]["S2A"])
+        summary_rows.append(
+            {
+                "case": "uhf_spin",
+                "state": "complete",
+                "detail": f"S2={entry['properties']['S2']} S2A={entry['properties']['S2A']}",
+            }
+        )
 
         # Opt Freq runs the frequencies as a second step at the optimized geometry
         code, path = run_g16_step(
@@ -245,7 +263,13 @@ def main():
         assert (first["job_type"], last["job_type"]) == ("FOpt", "Freq"), last
         assert int(last["properties"]["NImag"]) == 0, last
         assert job["hessians"], "force constants"
-        print("freq", waves, thermo["zero_point"], thermo["gibbs"])
+        summary_rows.append(
+            {
+                "case": "freq",
+                "state": "complete",
+                "detail": f"waves={waves} zpe={thermo['zero_point']} gibbs={thermo['gibbs']}",
+            }
+        )
 
         # the continuum reads back with its solvent, and #p carries the atom and nuclear tables
         job, log = parsed(
@@ -345,7 +369,9 @@ def main():
             recs = read_fchk_records(folder / "f.fchk")
             ckpt = read_gaussian_checkpoint(folder / "f.fchk")
             assert len(recs) > 20 and list(ckpt.numbers) == [8, 1, 1]
-    print("ok")
+    print(
+        render_table(summary_rows, ["case", "state", "detail"], title="G16 LOG CHECKS")
+    )
 
 
 import pytest as _pytest

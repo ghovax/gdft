@@ -3695,13 +3695,108 @@ def run_audit(
     return results
 
 
+class _AuditDataFrame:
+    """Lightweight columnar DataFrame fallback when pandas/polars are absent."""
+
+    def __init__(
+        self,
+        rows: list[dict[str, str]],
+        columns: tuple[str, ...],
+    ) -> None:
+        self.columns = columns
+        self._rows = [{c: str(r.get(c, "")) for c in columns} for r in rows]
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return (len(self._rows), len(self.columns))
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+    def to_string(self, index: bool = False) -> str:
+        cols = list(self.columns)
+        str_rows = [[r[c] for c in cols] for r in self._rows]
+        if index:
+            cols = [""] + cols
+            str_rows = [[str(i)] + row for i, row in enumerate(str_rows)]
+        widths = [len(c) for c in cols]
+        for row in str_rows:
+            for j, val in enumerate(row):
+                widths[j] = max(widths[j], len(val))
+        header = "  ".join(c.ljust(widths[j]) for j, c in enumerate(cols)).rstrip()
+        if not str_rows:
+            return f"{header}\n(0 rows)"
+        lines = [header]
+        for row in str_rows:
+            lines.append(
+                "  ".join(val.ljust(widths[j]) for j, val in enumerate(row)).rstrip()
+            )
+        return "\n".join(lines)
+
+    def __str__(self) -> str:
+        return self.to_string(index=False)
+
+
+def _make_dataframe(rows: list[dict[str, str]], columns: tuple[str, ...]) -> object:
+    """Build a pandas, polars, or stdlib DataFrame without breaking --no-sync."""
+    try:
+        import pandas as pd  # type: ignore[import-not-found]
+
+        return pd.DataFrame(rows, columns=list(columns))
+    except ImportError:
+        pass
+    try:
+        import polars as pl  # type: ignore[import-not-found]
+
+        if not rows:
+            return pl.DataFrame({c: [] for c in columns})
+        return pl.DataFrame(rows).select(list(columns))
+    except ImportError:
+        pass
+    return _AuditDataFrame(rows, columns)
+
+
+def _render_dataframe(df: object) -> str:
+    """Render a pandas, polars, or fallback DataFrame cleanly."""
+    mod = type(df).__module__
+    if mod.startswith("pandas"):
+        return str(df.to_string(index=False))
+    if mod.startswith("polars"):
+        try:
+            import polars as pl  # type: ignore[import-not-found]
+
+            with pl.Config(
+                tbl_rows=-1,
+                tbl_cols=-1,
+                fmt_str_lengths=200,
+                tbl_hide_dataframe_shape=True,
+                tbl_hide_column_data_types=True,
+            ):
+                return str(df)
+        except (ImportError, AttributeError, TypeError):
+            return str(df)
+    if hasattr(df, "to_string"):
+        return str(df.to_string(index=False))
+    return str(df)
+
+
+def build_report_dataframe(results: list[CheckResult]) -> object:
+    """Build a structured DataFrame with columns (status, check, detail)."""
+    rows = [{"status": r.status, "check": r.name, "detail": r.summary} for r in results]
+    return _make_dataframe(rows, ("status", "check", "detail"))
+
+
 def format_report(results: list[CheckResult]) -> str:
-    """Render a compact human-readable audit report."""
-    lines = ["=== GDFT AUDIT GATE REPORT ==="]
-    for r in results:
-        lines.append(f"[{r.status:4s}] {r.name:26s} {r.summary}")
-        for f in r.findings[:5]:
-            lines.append(f"       - {f}")
+    """Render a structured DataFrame audit report with summary contract."""
+    df = build_report_dataframe(results)
+    lines = ["=== GDFT AUDIT GATE REPORT ===", _render_dataframe(df)]
+    finding_rows = [
+        {"check": r.name, "finding": f} for r in results for f in r.findings[:5]
+    ]
+    if finding_rows:
+        fdf = _make_dataframe(finding_rows, ("check", "finding"))
+        lines.append("=== FINDINGS ===")
+        lines.append(_render_dataframe(fdf))
     n_fail = sum(1 for r in results if r.status == "FAIL")
     n_warn = sum(1 for r in results if r.status == "WARN")
     n_pass = sum(1 for r in results if r.status == "PASS")

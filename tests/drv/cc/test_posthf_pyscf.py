@@ -470,7 +470,17 @@ def route_for(method):
     return f"{method}/{BASIS} NoSymm SCF=Tight"
 
 
+def _render_posthf_df(rows, columns, title):
+    common_dir = str(Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
+    print(render_table(rows, columns, title=title))
+
+
 def check_hard(binary, folder, stats):
+    rows = []
     for name, method, kind in HARD:
         atoms, charge, spin = MOLECULES[name]
         tag = f"{name}_{method}".replace("(", "").replace(")", "").replace(",", "")
@@ -478,7 +488,16 @@ def check_hard(binary, folder, stats):
         _e_hf, _, conv = parse_scf(log)
         e_g, _ = parse_corr(log)
         if rc != 0 or not conv or e_g is None:
-            print(f"{name:9s} {method:11s} NO-LOG (rc={rc}) FAIL")
+            rows.append(
+                {
+                    "molecule": name,
+                    "method": method,
+                    "E_gdft": "",
+                    "E_pyscf": "",
+                    "dE": "",
+                    "status": f"NO-LOG (rc={rc}) FAIL",
+                }
+            )
             stats["fail"] += 1
             continue
         e_p = pyscf_total(atoms, charge, spin, kind)
@@ -486,12 +505,25 @@ def check_hard(binary, folder, stats):
         ok = de <= TOL_POSTHF
         stats["fail"] += not ok
         stats["worst"] = max(stats["worst"], de)
-        print(
-            f"{name:9s} {method:11s} E_gdft={e_g:16.10f} E_pyscf={e_p:16.10f} dE={de:.2e} {'OK' if ok else 'FAIL'}"
+        rows.append(
+            {
+                "molecule": name,
+                "method": method,
+                "E_gdft": f"{e_g:.10f}",
+                "E_pyscf": f"{e_p:.10f}",
+                "dE": f"{de:.2e}",
+                "status": "OK" if ok else "FAIL",
+            }
         )
+    _render_posthf_df(
+        rows,
+        ["molecule", "method", "E_gdft", "E_pyscf", "dE", "status"],
+        "POST-HF HARD TOTALS",
+    )
 
 
 def check_report(binary, folder, stats):
+    rows = []
     for name, method in REPORT:
         atoms, charge, spin = MOLECULES[name]
         tag = f"{name}_{method}".replace("(", "").replace(")", "").replace(",", "")
@@ -499,11 +531,22 @@ def check_report(binary, folder, stats):
         e_g, c_g = parse_corr(log)
         ok = rc == 0 and e_g is not None and math.isfinite(e_g)
         stats["fail"] += not ok
-        got = f"E={e_g:.10f} Ec={c_g:.6f}" if e_g is not None else "no E_corr line"
-        print(f"{name:9s} {method:11s} {got} {'REPORT-OK' if ok else 'FAIL'}")
+        rows.append(
+            {
+                "molecule": name,
+                "method": method,
+                "E": f"{e_g:.10f}" if e_g is not None else "none",
+                "Ec": f"{c_g:.6f}" if e_g is not None else "none",
+                "status": "REPORT-OK" if ok else "FAIL",
+            }
+        )
+    _render_posthf_df(
+        rows, ["molecule", "method", "E", "Ec", "status"], "POST-HF REPORT LEGS"
+    )
 
 
 def check_eom(binary, folder, stats):
+    rows = []
     for name, nroots in EOM.items():
         atoms, charge, spin = MOLECULES[name]
         rc, log = run_g16(
@@ -515,18 +558,36 @@ def check_eom(binary, folder, stats):
         ok = rc == 0 and k > 0 and all(math.isfinite(g) and g > 0.0 for g in gaps)
         stats["fail"] += not ok
         show = " ".join(f"{g:.4f}/{r:.4f}" for g, r in zip(gaps[:k], refs[:k]))
-        print(
-            f"{name:9s} eomccsd     gaps(eV, gdft/ref): {show} {'REPORT-OK' if ok else 'FAIL'}"
+        rows.append(
+            {
+                "molecule": name,
+                "method": "eomccsd",
+                "gaps_eV": show,
+                "status": "REPORT-OK" if ok else "FAIL",
+            }
         )
+    _render_posthf_df(
+        rows, ["molecule", "method", "gaps_eV", "status"], "EOM GAPS (REPORT-ONLY)"
+    )
 
 
 def check_rohf(binary, folder, stats):
+    rows = []
     for name, (atoms, charge, spin, basis, guess) in ROHF_SYSTEMS.items():
         tag = f"{name}_rohf"
         rc, log = run_g16(binary, folder, tag, f"rohf/{basis}", charge, spin, atoms)
         e_hf, _, conv = parse_scf(log)
         if rc != 0 or not conv or e_hf is None:
-            print(f"{name:9s} rohf      NO-LOG (rc={rc}) FAIL")
+            rows.append(
+                {
+                    "molecule": name,
+                    "method": "rohf",
+                    "E_gdft": "",
+                    "E_pyscf": "",
+                    "dE": "",
+                    "status": f"NO-LOG (rc={rc}) FAIL",
+                }
+            )
             stats["fail"] += 1
             continue
         e_p = pyscf_rohf(atoms, charge, spin, basis, guess)
@@ -534,12 +595,25 @@ def check_rohf(binary, folder, stats):
         ok = de <= TOL_POSTHF
         stats["fail"] += not ok
         stats["worst"] = max(stats["worst"], de)
-        print(
-            f"{name:9s} rohf      E_gdft={e_hf:16.10f} E_pyscf={e_p:16.10f} dE={de:.2e} {'OK' if ok else 'FAIL'}"
+        rows.append(
+            {
+                "molecule": name,
+                "method": "rohf",
+                "E_gdft": f"{e_hf:.10f}",
+                "E_pyscf": f"{e_p:.10f}",
+                "dE": f"{de:.2e}",
+                "status": "OK" if ok else "FAIL",
+            }
         )
+    _render_posthf_df(
+        rows,
+        ["molecule", "method", "E_gdft", "E_pyscf", "dE", "status"],
+        "ROHF REFERENCES",
+    )
 
 
 def check_hunt(binary, folder, stats):
+    rows = []
     for name, atoms, charge, spin, method, expect, timeout, _reason in HUNT:
         rc, log = run_g16(
             binary,
@@ -552,7 +626,16 @@ def check_hunt(binary, folder, stats):
             timeout,
         )
         if log == "TIMEOUT":
-            print(f"{name:15s} {method:11s} HANG past {timeout}s FAIL")
+            rows.append(
+                {
+                    "molecule": name,
+                    "method": method,
+                    "expect": expect,
+                    "outcome": f"HANG>{timeout}s",
+                    "status": "FAIL",
+                    "reason": _reason,
+                }
+            )
             stats["fail"] += 1
             stats["hang"] += 1
             continue
@@ -574,9 +657,21 @@ def check_hunt(binary, folder, stats):
         else:
             ok, why = False, f"rc={rc}"
         stats["fail"] += not ok
-        print(
-            f"{name:15s} {method:11s} {expect} -> {why} {'OK' if ok else 'FAIL'}  # {_reason}"
+        rows.append(
+            {
+                "molecule": name,
+                "method": method,
+                "expect": expect,
+                "outcome": why,
+                "status": "OK" if ok else "FAIL",
+                "reason": _reason,
+            }
         )
+    _render_posthf_df(
+        rows,
+        ["molecule", "method", "expect", "outcome", "status", "reason"],
+        "POST-HF HUNT DECK",
+    )
 
 
 def write_inputs(folder):
@@ -621,6 +716,7 @@ def write_inputs(folder):
 def compare_logs(folder):
     folder = Path(folder)
     stats = {"fail": 0, "worst": 0.0, "hang": 0, "note": 0}
+    rows = []
     for name, method, kind in HARD:
         atoms, charge, spin = MOLECULES[name]
         tag = f"{name}_{method}".replace("(", "").replace(")", "").replace(",", "")
@@ -628,7 +724,16 @@ def compare_logs(folder):
         _e_hf, _, conv = parse_scf(log)
         e_g, _ = parse_corr(log)
         if not conv or e_g is None:
-            print(f"{name:9s} {method:11s} NO-LOG FAIL")
+            rows.append(
+                {
+                    "molecule": name,
+                    "method": method,
+                    "E_gdft": "",
+                    "E_pyscf": "",
+                    "dE": "",
+                    "status": "NO-LOG FAIL",
+                }
+            )
             stats["fail"] += 1
             continue
         e_p = pyscf_total(atoms, charge, spin, kind)
@@ -636,10 +741,21 @@ def compare_logs(folder):
         ok = de <= TOL_POSTHF
         stats["fail"] += not ok
         stats["worst"] = max(stats["worst"], de)
-        print(
-            f"{name:9s} {method:11s} E_gdft={e_g:16.10f} E_pyscf={e_p:16.10f} dE={de:.2e} {'OK' if ok else 'FAIL'}"
+        rows.append(
+            {
+                "molecule": name,
+                "method": method,
+                "E_gdft": f"{e_g:.10f}",
+                "E_pyscf": f"{e_p:.10f}",
+                "dE": f"{de:.2e}",
+                "status": "OK" if ok else "FAIL",
+            }
         )
-    print(f"worst dE={stats['worst']:.2e} fails={stats['fail']}")
+    _render_posthf_df(
+        rows,
+        ["molecule", "method", "E_gdft", "E_pyscf", "dE", "status"],
+        f"POST-HF COMPARE (worst dE={stats['worst']:.2e} fails={stats['fail']})",
+    )
     sys.exit(1 if stats["fail"] else 0)
 
 
@@ -664,18 +780,22 @@ def main():
         folder = keep if keep else Path(tmp)
         if keep:
             keep.mkdir(parents=True, exist_ok=True)
-        print("== hard totals ==")
         check_hard(binary, folder, stats)
-        print("== report legs ==")
         check_report(binary, folder, stats)
-        print("== eom gaps (report-only) ==")
         check_eom(binary, folder, stats)
-        print("== rohf references ==")
         check_rohf(binary, folder, stats)
-        print("== hunt deck ==")
         check_hunt(binary, folder, stats)
-    print(
-        f"worst dE={stats['worst']:.2e} fails={stats['fail']} hangs={stats['hang']} hunt-notes={stats['note']}"
+    _render_posthf_df(
+        [
+            {
+                "worst_dE": f"{stats['worst']:.2e}",
+                "fails": stats["fail"],
+                "hangs": stats["hang"],
+                "hunt_notes": stats["note"],
+            }
+        ],
+        ["worst_dE", "fails", "hangs", "hunt_notes"],
+        "POST-HF SUMMARY",
     )
     sys.exit(1 if stats["fail"] else 0)
 

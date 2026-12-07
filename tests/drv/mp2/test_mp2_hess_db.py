@@ -285,41 +285,53 @@ def main():
             fa, ff = freqs(han, atoms), freqs(hfd, atoms)
             df = np.abs(fa - ff)
             rows.append(
-                (
-                    f"{name}/{basis}",
-                    e_fc,
-                    e_full,
-                    d.max(),
-                    np.sqrt((d**2).mean()),
-                    df.max(),
-                    df.mean(),
-                )
+                {
+                    "case": f"{name}/{basis}",
+                    "max_dH": f"{d.max():.4f}",
+                    "rms": f"{np.sqrt((d**2).mean()):.5f}",
+                    "max_dfreq": f"{df.max():.1f}",
+                    "mean_dfreq": f"{df.mean():.1f}",
+                    "E_fc": f"{e_fc:.8f}",
+                    "E_full": f"{e_full:.8f}",
+                    "status": "OK",
+                }
             )
         except Exception as exc:  # noqa: BLE001
             rows.append(
-                (
-                    f"{name}/{basis}",
-                    float("nan"),
-                    float("nan"),
-                    float("nan"),
-                    float("nan"),
-                    float("nan"),
-                    float("nan"),
-                )
+                {
+                    "case": f"{name}/{basis}",
+                    "max_dH": "nan",
+                    "rms": "nan",
+                    "max_dfreq": "nan",
+                    "mean_dfreq": "nan",
+                    "E_fc": "nan",
+                    "E_full": "nan",
+                    "status": f"FAILED {exc}",
+                }
             )
-            print(f"{name}/{basis}: FAILED {exc}", flush=True)
             continue
-        print(
-            f"{name:12s} {basis:8s} max|dH|={d.max():.4f} rms={np.sqrt((d**2).mean()):.5f} "
-            f"maxdfreq={df.max():6.1f} meandfreq={df.mean():5.1f} Efc={e_fc:.8f} Efull={e_full:.8f}",
-            flush=True,
-        )
-    print("\n=== summary ===", flush=True)
-    for r in rows:
-        print(
-            f"{r[0]:22s} max|dH|={r[3]:.4f} rms={r[4]:.5f} maxdfreq={r[5]:6.1f} meandfreq={r[6]:5.1f}",
-            flush=True,
-        )
+    common_dir = str(pathlib.Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
+    print(
+        render_table(
+            rows,
+            [
+                "case",
+                "max_dH",
+                "rms",
+                "max_dfreq",
+                "mean_dfreq",
+                "E_fc",
+                "E_full",
+                "status",
+            ],
+            title="MP2 HESSIAN DB SUMMARY",
+        ),
+        flush=True,
+    )
     return 0
 
 

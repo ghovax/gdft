@@ -418,12 +418,27 @@ def check(name, probe, emit):
     norms["h_final"] = np.linalg.norm(hess)
     bad = [p for p, v in res.items() if not v <= TOL[p]]
     worst = max(own.values())
+    common_dir = str(pathlib.Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
+    part_rows = [
+        {
+            "part": p,
+            "error": f"{v:.1e}",
+            "tol": f"{TOL[p]:.1e}",
+            "status": "FAIL" if p in bad else "OK",
+        }
+        for p, v in res.items()
+    ]
+    self_chk = " ".join(f"{k}={v:.1e}" for k, v in own.items())
     print(
-        f"== {name}  n={n} core={core} nxu={nxu}  oracle self-check {' '.join(f'{k}={v:.1e}' for k, v in own.items())}  failing: {' '.join(bad) or 'none'}"
-    )
-    print(
-        "   "
-        + "  ".join(f"{p}={v:.1e}{'*' if p in bad else ''}" for p, v in res.items()),
+        render_table(
+            part_rows,
+            ["part", "error", "tol", "status"],
+            title=f"{name} (n={n} core={core} nxu={nxu} self={self_chk} failing={' '.join(bad) or 'none'})",
+        ),
         flush=True,
     )
     if emit is not None:
@@ -458,6 +473,12 @@ def main():
     ap.add_argument("cases", nargs="*")
     args = ap.parse_args()
     probe, rows, table = Probe(args.lib), [] if args.emit else None, {}
+    common_dir = str(pathlib.Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
+    err_rows = []
     for name in args.cases or CASES:
         try:
             table[name] = check(name, probe, rows)
@@ -466,11 +487,28 @@ def main():
             ValueError,
             np.linalg.LinAlgError,
         ) as exc:  # keep the sweep going and report the failure
-            print(f"== {name}  FAILED {type(exc).__name__}: {exc}", flush=True)
-    print("\n=== failing cases per part ===")
+            err_rows.append({"case": name, "error": f"{type(exc).__name__}: {exc}"})
+    if err_rows:
+        print(
+            render_table(err_rows, ["case", "error"], title="MP2 PARTS ERRORS"),
+            flush=True,
+        )
+    part_summary = []
     for part in TOL:
         hit = [f"{n}({r[0][part]:.1e})" for n, r in table.items() if part in r[1]]
-        print(f"{part:9s} {len(hit):2d}/{len(table)}  {' '.join(hit)}")
+        part_summary.append(
+            {
+                "part": part,
+                "failed": f"{len(hit)}/{len(table)}",
+                "cases": " ".join(hit),
+            }
+        )
+    print(
+        render_table(
+            part_summary, ["part", "failed", "cases"], title="FAILING CASES PER PART"
+        ),
+        flush=True,
+    )
     if args.emit:
         write_ref(pathlib.Path(args.emit), rows)
     return int(

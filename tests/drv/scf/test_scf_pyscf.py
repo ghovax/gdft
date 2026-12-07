@@ -351,8 +351,14 @@ def write_inputs(folder):
 
 
 def compare_logs(folder):
+    common_dir = str(Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
     folder = Path(folder)
     worst_e, worst_it, nfail = 0.0, 0, 0
+    rows = []
     for name, func in CASES:
         atoms, charge, spin, basis = MOLECULES[name]
         log = (folder / f"{name}_{func}.log").read_text()
@@ -361,9 +367,19 @@ def compare_logs(folder):
             e_p, it_p = pyscf_energy(
                 atoms, charge, spin, basis, FUNCTIONALS[func], True
             )
-            print(
-                f"{name:9s} {func:6s} g16-unconverged={'YES' if unconv else 'NO'} PySCF-UKS={e_p:.10f} "
-                f"{'OK (known limitation)' if unconv else 'FAIL (now converges: upgrade to UKS energy)'}"
+            rows.append(
+                {
+                    "molecule": name,
+                    "func": func,
+                    "E_gdft": "unconv" if unconv else "conv",
+                    "E_pyscf": f"{e_p:.10f}",
+                    "dE": "",
+                    "it_gdft": "",
+                    "it_pyscf": it_p,
+                    "status": "OK (known limitation)"
+                    if unconv
+                    else "FAIL (now converges: upgrade to UKS energy)",
+                }
             )
             nfail += not unconv
             continue
@@ -377,11 +393,34 @@ def compare_logs(folder):
         nfail += not ok
         worst_e = max(worst_e, de)
         worst_it = max(worst_it, it_g)
-        print(
-            f"{name:9s} {func:6s} E_gdft={e_g:16.10f} E_pyscf={e_p:16.10f} dE={de:.2e} "
-            f"it_gdft={it_g:3d} it_pyscf={it_p:3d}{' (UKS ref)' if u else ''} {'OK' if ok else 'FAIL'}"
+        rows.append(
+            {
+                "molecule": name,
+                "func": func,
+                "E_gdft": f"{e_g:.10f}",
+                "E_pyscf": f"{e_p:.10f}",
+                "dE": f"{de:.2e}",
+                "it_gdft": it_g,
+                "it_pyscf": f"{it_p} (UKS)" if u else str(it_p),
+                "status": "OK" if ok else "FAIL",
+            }
         )
-    print(f"worst dE={worst_e:.2e} worst it={worst_it} fails={nfail}")
+    print(
+        render_table(
+            rows,
+            [
+                "molecule",
+                "func",
+                "E_gdft",
+                "E_pyscf",
+                "dE",
+                "it_gdft",
+                "it_pyscf",
+                "status",
+            ],
+            title=f"SCF PYSCF (worst dE={worst_e:.2e} worst it={worst_it} fails={nfail})",
+        )
+    )
     sys.exit(1 if nfail else 0)
 
 
@@ -401,7 +440,13 @@ def main():
     binary = Path(args[0]) if args else None
     if not binary or not binary.exists():
         sys.exit("usage: python tests/scf_pyscf.py <g16 binary> [--keep dir]")
+    common_dir = str(Path(__file__).resolve().parents[2] / "common")
+    if common_dir not in sys.path:
+        sys.path.insert(0, common_dir)
+    from df_report import render_table
+
     worst_e, worst_it, nfail = 0.0, 0, 0
+    rows = []
     with tempfile.TemporaryDirectory() as tmp:
         folder = keep if keep else Path(tmp)
         if keep:
@@ -415,9 +460,19 @@ def main():
                 e_p, it_p = pyscf_energy(
                     atoms, charge, spin, basis, FUNCTIONALS[func], True
                 )
-                print(
-                    f"{name:9s} {func:6s} g16-unconverged={'YES' if unconv else 'NO'} PySCF-UKS={e_p:.10f} "
-                    f"{'OK (known limitation)' if unconv else 'FAIL (now converges: upgrade to UKS energy)'}"
+                rows.append(
+                    {
+                        "molecule": name,
+                        "func": func,
+                        "E_gdft": "unconv" if unconv else "conv",
+                        "E_pyscf": f"{e_p:.10f}",
+                        "dE": "",
+                        "it_gdft": "",
+                        "it_pyscf": it_p,
+                        "status": "OK (known limitation)"
+                        if unconv
+                        else "FAIL (now converges: upgrade to UKS energy)",
+                    }
                 )
                 nfail += not unconv
                 continue
@@ -431,11 +486,34 @@ def main():
             nfail += not ok
             worst_e = max(worst_e, de)
             worst_it = max(worst_it, it_g)
-            print(
-                f"{name:9s} {func:6s} E_gdft={e_g:16.10f} E_pyscf={e_p:16.10f} dE={de:.2e} "
-                f"it_gdft={it_g:3d} it_pyscf={it_p:3d}{' (UKS ref)' if u else ''} {'OK' if ok else 'FAIL'}"
+            rows.append(
+                {
+                    "molecule": name,
+                    "func": func,
+                    "E_gdft": f"{e_g:.10f}",
+                    "E_pyscf": f"{e_p:.10f}",
+                    "dE": f"{de:.2e}",
+                    "it_gdft": it_g,
+                    "it_pyscf": f"{it_p} (UKS)" if u else str(it_p),
+                    "status": "OK" if ok else "FAIL",
+                }
             )
-    print(f"worst dE={worst_e:.2e} worst it={worst_it} fails={nfail}")
+    print(
+        render_table(
+            rows,
+            [
+                "molecule",
+                "func",
+                "E_gdft",
+                "E_pyscf",
+                "dE",
+                "it_gdft",
+                "it_pyscf",
+                "status",
+            ],
+            title=f"SCF PYSCF (worst dE={worst_e:.2e} worst it={worst_it} fails={nfail})",
+        )
+    )
     sys.exit(1 if nfail else 0)
 
 
