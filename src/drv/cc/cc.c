@@ -2085,12 +2085,14 @@ static inline int dlpno_omp_threads(int nth, size_t per_thr_bytes, size_t mem_ca
 }
 
 static size_t dlpno_mem_budget(int nth) {
-    size_t def_b = (nth >= 16) ? ((size_t)12 * 1024 * 1024 * 1024) : ((size_t)6 * 1024 * 1024 * 1024);
+    size_t def_b = (nth >= 32) ? ((size_t)36 * 1024 * 1024 * 1024)
+                 : (nth >= 16) ? ((size_t)18 * 1024 * 1024 * 1024)
+                               : ((size_t)6 * 1024 * 1024 * 1024);
     const char *env = getenv("GDFT_MEM_MB");
     if (env && env[0]) {
         long mb = strtol(env, NULL, 10);
         if (mb >= 512) {
-            if (mb > 49152) mb = 49152;
+            if (mb > 98304) mb = 98304;
             def_b = (size_t)mb * 1024 * 1024;
         }
     }
@@ -2367,11 +2369,11 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     const double tcut_tno = (opts && opts->tcut_tno >= 0.0) ? opts->tcut_tno : (tcut_pno > 0.0 ? 1e-8 : 0.0);
     const double tcut_do = (opts && opts->tcut_do >= 0.0) ? opts->tcut_do : 5e-3;
     const size_t dlpno_mem_cap = dlpno_mem_budget(job->nthreads > 1 ? job->nthreads : 1);
-    const size_t bvv_mem_cap = (job->nthreads >= 16) ? (dlpno_mem_cap / 4) : ((dlpno_mem_cap * 9) / 16);
-    const size_t bov_mem_cap = (job->nthreads >= 16) ? (dlpno_mem_cap / 12) : (dlpno_mem_cap / 8);
+    const size_t bvv_mem_cap = (job->nthreads >= 16) ? ((dlpno_mem_cap * 3) / 8) : ((dlpno_mem_cap * 9) / 16);
+    const size_t bov_mem_cap = (job->nthreads >= 16) ? (dlpno_mem_cap / 10) : (dlpno_mem_cap / 8);
     const size_t boo_mem_cap = dlpno_mem_cap / 16;
-    const size_t ek_mem_cap = (job->nthreads >= 16) ? (dlpno_mem_cap / 16) : (dlpno_mem_cap / 6);
-    const size_t scr_mem_cap = (job->nthreads >= 16) ? (dlpno_mem_cap / 4) : dlpno_mem_cap;
+    const size_t ek_mem_cap = (job->nthreads >= 16) ? (dlpno_mem_cap / 8) : (dlpno_mem_cap / 6);
+    const size_t scr_mem_cap = (job->nthreads >= 16) ? (dlpno_mem_cap / 2) : dlpno_mem_cap;
     const size_t t1_mem_cap = (job->nthreads >= 16) ? ((dlpno_mem_cap * 3) / 4) : dlpno_mem_cap;
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
     const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
@@ -2857,7 +2859,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 double *occ_p = cc_tbuf_alloc(&tb, (size_t)mc * sizeof(double), 0);
                 if (gdft_eigh(bl, mc, d_ij, occ_p) != 0) continue;
 
-                const double tp_eff = (i == j) ? (tcut_pno * 0.002) : (fabs(ep_full) < 5e-5 ? (2.0 * tcut_pno) : tcut_pno);
+                const double tp_eff = (i == j) ? (tcut_pno * 0.05) : (fabs(ep_full) < 5e-5 ? (2.0 * tcut_pno) : tcut_pno);
                 int64_t np = 0;
                 for (int64_t k = 0; k < mc; k++) if (occ_p[k] >= tp_eff) np++;
                 if (np <= 0) np = 1;
@@ -4557,12 +4559,104 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
             double **p1_ov = (max_off_f >= 1e-7) ? gdft_take_zeros((size_t)ntrip * sizeof(double *)) : NULL;
             const size_t p1_per_trip_cap = (t1_mem_cap / 2) / (size_t)(ntrip > 0 ? ntrip : 1);
 
-            /* Pass 1: Single streamed semicanonical (T0) pass over ALL triplets with bounded reuse cache */
-            const int64_t nt_est = max_pno_all < max_mtot ? max_pno_all : max_mtot;
+            /* Pass 1: Single streamed semicanonical (T0) pass over ALL triplets with bounded reuse cache.
+             * Estimate per-thread scratch from 75th-percentile pair PNO count (not diagonal outlier max_pno_all)
+             * so all available cores participate in dlpno_triples_p1. */
+            int64_t nt_est = max_pno_all < max_mtot ? max_pno_all : max_mtot;
+            if (npair > 4) {
+                int64_t *pno_s = gdft_take((size_t)npair * sizeof(int64_t));
+                if (pno_s) {
+                    int64_t ns_p = 0;
+                    for (int64_t p = 0; p < npair; p++)
+                        if (is_strong[p] && n_pno[p] > 0) pno_s[ns_p++] = n_pno[p];
+                    if (ns_p > 0) {
+                        for (int64_t a = 1; a < ns_p; a++) {
+                            int64_t kv = pno_s[a], b = a - 1;
+                            while (b >= 0 && pno_s[b] > kv) { pno_s[b + 1] = pno_s[b]; b--; }
+                            pno_s[b + 1] = kv;
+                        }
+                        int64_t p75 = pno_s[(ns_p * 3) / 4];
+                        if (p75 < 8) p75 = 8;
+                        if (p75 < nt_est) nt_est = p75;
+                    }
+                }
+            }
             const size_t p1b_est = cc_align64((size_t)(nfit * nt_est * nt_est) * sizeof(double))
                 + cc_align64((size_t)(64 * n * nt_est) * sizeof(double))
                 + 6 * cc_align64((size_t)(nt_est * nt_est * nt_est) * sizeof(double));
             const int nth_t0 = dlpno_omp_threads(nth, p1a_bytes + p1b_est, scr_mem_cap);
+
+            /* Precompute deduplicated local aux-metric Cholesky factors chol_t per unique triplet aux mask. */
+            int64_t *trip_udom = NULL;
+            double **tchol_cache = NULL;
+            int64_t **taidx_cache = NULL;
+            int64_t *tnlt_cache = NULL;
+            int64_t n_tchol = 0;
+            if (use_loc_aux && ntrip > 0) {
+                trip_udom = gdft_take((size_t)ntrip * sizeof(int64_t));
+                int64_t *rep_trip = gdft_take((size_t)ntrip * sizeof(int64_t));
+                uint64_t *mask_hash = gdft_take((size_t)ntrip * sizeof(uint64_t));
+                unsigned char *uniq_masks = gdft_take((size_t)(ntrip * natm) * sizeof(unsigned char));
+                unsigned char *cur_m = gdft_take((size_t)natm * sizeof(unsigned char));
+                if (trip_udom && rep_trip && mask_hash && uniq_masks && cur_m) {
+                    for (int64_t tidx = 0; tidx < ntrip; tidx++) {
+                        const int64_t ti = tr_i[tidx], tj = tr_j[tidx], tk = tr_k[tidx];
+                        uint64_t h = 1469598103934665603ULL;
+                        for (int a = 0; a < natm; a++) {
+                            const unsigned char v_m = (dom_aux[ti * natm + a] || dom_aux[tj * natm + a] || dom_aux[tk * natm + a]) ? 1 : 0;
+                            cur_m[a] = v_m;
+                            h = (h ^ (uint64_t)v_m) * 1099511628211ULL;
+                        }
+                        int64_t found = -1;
+                        for (int64_t u = 0; u < n_tchol; u++) {
+                            if (mask_hash[u] == h && memcmp(uniq_masks + u * natm, cur_m, (size_t)natm) == 0) {
+                                found = u;
+                                break;
+                            }
+                        }
+                        if (found < 0) {
+                            found = n_tchol++;
+                            mask_hash[found] = h;
+                            rep_trip[found] = tidx;
+                            memcpy(uniq_masks + found * natm, cur_m, (size_t)natm);
+                        }
+                        trip_udom[tidx] = found;
+                    }
+                    tchol_cache = calloc((size_t)n_tchol, sizeof(double *));
+                    taidx_cache = calloc((size_t)n_tchol, sizeof(int64_t *));
+                    tnlt_cache = calloc((size_t)n_tchol, sizeof(int64_t));
+                    if (tchol_cache && taidx_cache && tnlt_cache) {
+                        const int sv_tc = bl->get_threads ? bl->get_threads() : 0;
+                        if (bl->set_threads && nth > 1 && n_tchol >= 2) bl->set_threads(1);
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 1) if (nth > 1 && n_tchol >= 2)
+                        for (int64_t u = 0; u < n_tchol; u++) {
+                            const unsigned char *um = uniq_masks + u * natm;
+                            int64_t n_lt = 0;
+                            for (int64_t q = 0; q < naux; q++)
+                                if (um[aux_atm[q]]) n_lt++;
+                            if (n_lt > 0 && n_lt < (naux * 7) / 8) {
+                                int64_t *ai = malloc((size_t)n_lt * sizeof(int64_t));
+                                double *ch = malloc((size_t)(n_lt * n_lt) * sizeof(double));
+                                if (ai && ch) {
+                                    int64_t c = 0;
+                                    for (int64_t q = 0; q < naux; q++)
+                                        if (um[aux_atm[q]]) ai[c++] = q;
+                                    if (dlpno_loc_metric_chol(bl, naux, v2c_aux, ai, n_lt, ch) == 0) {
+                                        taidx_cache[u] = ai;
+                                        tchol_cache[u] = ch;
+                                        tnlt_cache[u] = n_lt;
+                                    } else {
+                                        free(ai); free(ch);
+                                    }
+                                } else {
+                                    free(ai); free(ch);
+                                }
+                            }
+                        }
+                        if (bl->set_threads && sv_tc > 0) bl->set_threads(sv_tc);
+                    }
+                }
+            }
             double e_t0 = 0.0;
             {
                 GDFT_SPAN(sp_tp1, "cc", "dlpno_triples_p1");
@@ -4771,7 +4865,15 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         int use_t_loc = 0;
                         int64_t *aidx_t = NULL;
                         double *chol_t = NULL;
-                        if (use_loc_aux) {
+                        if (use_loc_aux && trip_udom && tchol_cache && taidx_cache && tnlt_cache) {
+                            const int64_t uid = trip_udom[tidx];
+                            if (uid >= 0 && uid < n_tchol && tchol_cache[uid] && taidx_cache[uid] && tnlt_cache[uid] > 0) {
+                                aidx_t = taidx_cache[uid];
+                                chol_t = tchol_cache[uid];
+                                nf_t = tnlt_cache[uid];
+                                use_t_loc = 1;
+                            }
+                        } else if (use_loc_aux) {
                             aidx_t = cc_tbuf_alloc(&tb, (size_t)naux * sizeof(int64_t), 0);
                             int64_t n_lt = 0;
                             for (int64_t q = 0; q < naux; q++) {
@@ -5004,6 +5106,15 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
             }
             gdft_trc_flush();
             e_triples = e_t0;
+            if (tchol_cache || taidx_cache || tnlt_cache) {
+                for (int64_t u = 0; u < n_tchol; u++) {
+                    if (tchol_cache) free(tchol_cache[u]);
+                    if (taidx_cache) free(taidx_cache[u]);
+                }
+                free(tchol_cache);
+                free(taidx_cache);
+                free(tnlt_cache);
+            }
 
             /* Pass 2: Two-tier strong-triplet iterative (T1) with hard memory cap */
             if (max_off_f >= 1e-7) {
