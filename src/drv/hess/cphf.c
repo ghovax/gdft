@@ -229,7 +229,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
         const int64_t nfit = w->dfb ? w->df.mf.nfit : 0;
         const size_t boa_bytes = (size_t)nfit * (size_t)o * (size_t)nmo * sizeof(double);
         const size_t boa_cap = (job->nthreads >= 16 ? (size_t)4u : (size_t)1u) << 30;
-        if (c->hyb != 0.0 && nfit > 0 && o > 0 && boa_bytes <= boa_cap) {
+        if (c->hyb != 0.0 && max_batch > 2 && nfit > 0 && o > 0 && boa_bytes <= boa_cap) {
             c->b_oo[s] = gdft_big_alloc((size_t)nfit * (size_t)o * (size_t)o * sizeof(double));
             c->b_oa[s] = gdft_big_alloc(boa_bytes);
             if (c->b_oo[s] && c->b_oa[s]) {
