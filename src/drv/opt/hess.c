@@ -633,7 +633,7 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
     const gdft_mark amark = gdft_arena_mark();
     /* Genuine O(N) sparse TRIC path: zero dense bmat_pinv, zero O(nq^2) proj/curv/aug, zero gdft_eigh! */
     if (m->ic && !ts && m->natm >= GDFT_TRIC_SPARSE_NATM) {
-        gdft_csr B_csr;
+        gdft_csr B_csr = { 0 };
         if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, x, m->q, &B_csr) == 0
             && gdft_tric_project(&B_csr, x, gx, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, m->g) == 0) {
             /* Compute preconditioned trust-region internal step dq = -diag(H)^{-1} g_q and back-transform via B^T */

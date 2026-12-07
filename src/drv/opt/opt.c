@@ -243,8 +243,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 if (qr.energy > e_best)
                     e_best = qr.energy, t_best = t_cur;
                 double dEdt = 0.0;
-                free(qwarm.dens);
-            for (int i = 0; i < dof; i++)
+                for (int i = 0; i < dof; i++)
                     dEdt += qg[i] * qst_tang[i];
                 if (fabs(dEdt) < 1e-3 * (tnorm > 1.0 ? tnorm : 1.0))
                     break;
@@ -254,6 +253,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                     t_hi = t_cur;
                 t_cur = 0.5 * (t_lo + t_hi);
             }
+            free(qwarm.dens);
             const double omt = 1.0 - t_best;
             double tnorm = 0.0;
             for (int i = 0; i < dof; i++) {
