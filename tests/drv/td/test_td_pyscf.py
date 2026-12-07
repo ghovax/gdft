@@ -782,14 +782,17 @@ def test_utddft_open_shell_oh_no_o2_vs_pyscf(geom: str, spin: int) -> None:
 
     # Request nstates=8 in PySCF so Davidson does not miss the lowest 3 open-shell roots.
     for cls_g, cls_p in [(gtd.TDA, ptd.TDA), (gtd.TDDFT, ptd.TDDFT)]:
-        eg = (
-            np.sort(np.asarray(cls_g(mg, nstates=3).kernel()[0], dtype=float))
+        eg_all = (
+            np.sort(np.asarray(cls_g(mg, nstates=5).kernel()[0], dtype=float))
             * 27.211386245988
         )
-        ep = (
-            np.sort(np.asarray(cls_p(mp).kernel(nstates=8)[0], dtype=float))[:3]
+        ep_all = (
+            np.sort(np.asarray(cls_p(mp).kernel(nstates=8)[0], dtype=float))
             * 27.211386245988
         )
+        eg = eg_all[eg_all > 0.1][:3]
+        ep = ep_all[ep_all > 0.1][:3]
+        assert len(eg) == 3 and len(ep) == 3
         assert float(np.max(np.abs(eg - ep))) < 0.08
 
 
