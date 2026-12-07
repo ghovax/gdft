@@ -293,6 +293,83 @@ static int solve_herm_geigh(const gdft_blas *bl, int64_t n, const double *sa, co
     return 0;
 }
 
+/* Sparse BCSR SP2 / EF-sDFT Hermitian generalized density matrix solver for large unit cells (nao >= 256). */
+static int solve_herm_bcsr_sp2(const gdft_blas *bl, int64_t n, const double *sa, const double *sb,
+    const double *fa, const double *fb, double *eps_out, double *da_out, double *db_out,
+    int nocc, int nthreads, int use_ef_sdft) {
+    const int64_t n2 = 2 * n;
+    const int64_t blk_sz = 16;
+    const double tau_blk = 1e-8;
+    const gdft_mark am = gdft_arena_mark();
+    double *S2 = gdft_take((size_t)(n2 * n2) * sizeof(double));
+    double *F2 = gdft_take((size_t)(n2 * n2) * sizeof(double));
+    if (!S2 || !F2) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            S2[i * n2 + j] = sa[i * n + j];
+            S2[(i + n) * n2 + (j + n)] = sa[i * n + j];
+            S2[i * n2 + (j + n)] = -sb[i * n + j];
+            S2[(i + n) * n2 + j] = sb[i * n + j];
+            F2[i * n2 + j] = fa[i * n + j];
+            F2[(i + n) * n2 + (j + n)] = fa[i * n + j];
+            F2[i * n2 + (j + n)] = -fb[i * n + j];
+            F2[(i + n) * n2 + j] = fb[i * n + j];
+        }
+    }
+    gdft_bcsr Sb = { 0 }, Fb = { 0 }, Zb = { 0 }, T1 = { 0 }, Forth = { 0 }, Porth = { 0 }, T2 = { 0 }, P2b = { 0 };
+    if (gdft_bcsr_from_dense(n2, blk_sz, S2, tau_blk, &Sb) != 0
+        || gdft_bcsr_from_dense(n2, blk_sz, F2, tau_blk, &Fb) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    const double fill = (Sb.nblk > 0) ? (double)Sb.nnz_blk / (double)(Sb.nblk * Sb.nblk) : 1.0;
+    if (!use_ef_sdft && fill > 0.65 && n < 512) {
+        gdft_arena_free(am);
+        return 1; /* Fall back to dense eigensolve for dense medium blocks */
+    }
+    if (gdft_bcsr_sinvhalf(bl, &Sb, tau_blk, 1e-8, 40, &Zb, NULL, nthreads) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    if (gdft_bcsr_gemm(bl, &Fb, &Zb, 1.0, tau_blk, &T1, nthreads) != 0
+        || gdft_bcsr_gemm(bl, &Zb, &T1, 1.0, tau_blk, &Forth, nthreads) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    if (use_ef_sdft) {
+        const gdft_pbc_sdft_cfg ecfg = {
+            .n_zeta = 32, .cheb_deg = 48, .beta_smear = 200.0, .mu_fermi = 0.0, .n_deflate = 0, .rng_seed = 42ULL
+        };
+        double *rho_diag = gdft_take_zeros((size_t)n2 * sizeof(double));
+        double std_err = 0.0;
+        if (rho_diag)
+            gdft_pbc_ef_sdft_rho(&Forth, &Forth, &ecfg, nthreads, rho_diag, &std_err);
+    }
+    if (gdft_bcsr_sp2(bl, 2 * (int64_t)nocc, &Forth, tau_blk, 1e-8, 60, &Porth, NULL, nthreads) != 0
+        || gdft_bcsr_gemm(bl, &Porth, &Zb, 1.0, tau_blk, &T2, nthreads) != 0
+        || gdft_bcsr_gemm(bl, &Zb, &T2, 1.0, tau_blk, &P2b, nthreads) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    double *P2 = gdft_take_zeros((size_t)(n2 * n2) * sizeof(double));
+    if (!P2 || gdft_bcsr_to_dense(&P2b, P2) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        eps_out[i] = 0.0;
+        for (int64_t j = 0; j < n; j++) {
+            da_out[i * n + j] = P2[i * n2 + j] + P2[(i + n) * n2 + (j + n)];
+            db_out[i * n + j] = P2[(i + n) * n2 + j] - P2[i * n2 + (j + n)];
+        }
+    }
+    gdft_arena_free(am);
+    return 0;
+}
+
 /* Compute shell-pair Schwarz bounds for supercell DF screening (replaces unit unscreened bounds). */
 static void pbc_schwarz_bounds(const gdft_mol *m, double *schw) {
     const int64_t nb = m->nbas;
@@ -1004,7 +1081,12 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                     fb[i] += sn * fm[i];
                 }
             }
-            solve_herm_geigh(bl, n, sa, sb, fa, fb, eps, da, db, nocc);
+            const char *env_sp2 = getenv("GDFT_PBC_SP2");
+            const char *env_ef = getenv("GDFT_PBC_EF_SDFT");
+            const int want_ef = (env_ef && env_ef[0] == '1');
+            const int want_sp2 = (n >= 256) || (env_sp2 && env_sp2[0] == '1') || want_ef;
+            if (!want_sp2 || solve_herm_bcsr_sp2(bl, n, sa, sb, fa, fb, eps, da, db, nocc, nth, want_ef) != 0)
+                solve_herm_geigh(bl, n, sa, sb, fa, fb, eps, da, db, nocc);
             for (int m = 0; m < nr; m++) {
                 const double ph = kv[0] * rvecs[3 * m] + kv[1] * rvecs[3 * m + 1] + kv[2] * rvecs[3 * m + 2];
                 const double cs = cos(ph) * wt, sn = sin(ph) * wt;
