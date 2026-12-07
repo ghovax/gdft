@@ -328,8 +328,18 @@ int gdft_isdf_build(gdft_isdf_ctx *ctx, const gdft_wfn *w, const gdft_job *job, 
         m_mat[e] = g_mo[e] * g_mo[e];
 
     /* Compute pseudo-inverse M^+ via eigendecomposition */
+#ifdef _OPENMP
+    const int in_par = omp_in_parallel();
+#else
+    const int in_par = 0;
+#endif
+    const int saved_blas = (!in_par && bl->set_threads && bl->get_threads && nth > 1) ? bl->get_threads() : 0;
+    if (saved_blas > 0 && n_ip >= 256)
+        bl->set_threads(nth);
     double *evals = gdft_take((size_t)n_ip * sizeof(double));
     if (gdft_eigh(bl, n_ip, m_mat, evals) != 0) {
+        if (saved_blas > 0)
+            bl->set_threads(saved_blas);
         gdft_arena_free(mark);
         gdft_isdf_free(ctx);
         return -1;
@@ -349,6 +359,8 @@ int gdft_isdf_build(gdft_isdf_ctx *ctx, const gdft_wfn *w, const gdft_job *job, 
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n_ip, n_ip, n_ip, 1.0, m_mat, n_ip, v_scaled, n_ip, 0.0, m_inv, n_ip);
 
     /* Form RHS eta(n_ip, nfit): eta(k, P) = x_proj(:, k)^T B^P x_proj(:, k) (ZERO bpq[nfit * m^2]!) */
+    if (saved_blas > 0)
+        bl->set_threads(1);
     double *eta = gdft_take((size_t)(n_ip * nfit) * sizeof(double));
 #ifdef _OPENMP
 #pragma omp parallel num_threads(nth) if (nfit >= 8 && nth > 1)
@@ -373,9 +385,13 @@ int gdft_isdf_build(gdft_isdf_ctx *ctx, const gdft_wfn *w, const gdft_job *job, 
     }
 
     /* Least-squares fitting coefficients zeta(n_ip, nfit) = M^+ * eta, then Z = zeta * zeta^T */
+    if (saved_blas > 0 && n_ip >= 256)
+        bl->set_threads(nth);
     double *zeta = gdft_take((size_t)(n_ip * nfit) * sizeof(double));
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_ip, nfit, n_ip, 1.0, m_inv, n_ip, eta, nfit, 0.0, zeta, nfit);
     bl->dsyrk(ROW_MAJOR, UPPER, NO_TRANS, n_ip, nfit, 1.0, zeta, nfit, 0.0, ctx->z_mat, n_ip);
+    if (saved_blas > 0)
+        bl->set_threads(saved_blas);
     for (int64_t k = 0; k < n_ip; k++)
         for (int64_t l = k + 1; l < n_ip; l++)
             ctx->z_mat[l * n_ip + k] = ctx->z_mat[k * n_ip + l];
