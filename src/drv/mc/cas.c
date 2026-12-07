@@ -11,6 +11,7 @@
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "../priv.h"
+#include <gdft/gdft_posthf.h>
 #include "gdft/gdft_posthf.h"
 #include <float.h>
 
@@ -1066,7 +1067,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const int ncore = (m->nelec - nelec_cas) / 2;
     const int na_cas = (nelec_cas + (job->smult > 1 ? job->smult - 1 : 0)) / 2;
     const int nb_cas = nelec_cas - na_cas;
-    if (ncore < 0 || ncore + ncas > nmo || ncas > CAS_MAXORB || na_cas < 0 || nb_cas < 0 || na_cas > ncas || nb_cas > ncas)
+    if (ncore < 0 || ncore + ncas > nmo || (mrci && ncas > CAS_MAXORB) || ncas > 60 || na_cas < 0 || nb_cas < 0 || na_cas > ncas || nb_cas > ncas)
         return -1;
 
     /* One-electron core Hamiltonian and nuclear repulsion */
@@ -1085,6 +1086,51 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     memcpy(C, w->C_f, (size_t)(n * nmo) * sizeof(double));
 
     const double enuc = gdft_enuc(m->natm, m->zval, m->xyz_d);
+
+    /* Auto-dispatch active spaces exceeding exact FCI limits (> 12 orbitals or > 50000 dets) to DMRG / SHCI */
+    int64_t nsa_est = 1, nsb_est = 1;
+    {
+        const int ka = na_cas < ncas - na_cas ? na_cas : ncas - na_cas;
+        const int kb = nb_cas < ncas - nb_cas ? nb_cas : ncas - nb_cas;
+        for (int i = 1; i <= ka && nsa_est <= 1000000; i++)
+            nsa_est = nsa_est * (ncas - ka + i) / i;
+        for (int i = 1; i <= kb && nsb_est <= 1000000; i++)
+            nsb_est = nsb_est * (ncas - kb + i) / i;
+    }
+    const int64_t ndet_est = nsa_est * nsb_est;
+    if (!mrci && (ncas > 12 || ndet_est > 50000)) {
+        free(H_ao), free(C);
+        if (cas_nt == 1 && bl->set_threads && saved_bl_thr > 0)
+            bl->set_threads(saved_bl_thr);
+        if (ncas <= 16) {
+            const gdft_dmrg_opts dopts = {
+                .n_act_e = nelec_cas, .n_act_o = ncas, .max_bond = 64, .max_sweeps = 12,
+                .tol = 1e-7, .svd_cut = 1e-10
+            };
+            gdft_dmrg_res dres = { 0 };
+            const int st = grad
+                ? gdft_dmrg_grad(w, job, m, &dopts, &dres, grad)
+                : gdft_dmrg_run(w, job, m, &dopts, &dres, NULL, NULL);
+            if (st != 0)
+                return -1;
+            if (e_tot) *e_tot = dres.e_tot;
+            if (e_corr) *e_corr = dres.e_tot;
+            return 0;
+        }
+        if (ncas <= 60 && !grad) {
+            const gdft_shci_opts sopts = {
+                .n_act_e = nelec_cas, .n_act_o = ncas, .eps1 = 1e-5, .eps2 = 1e-8,
+                .max_dets = 65536, .max_iter = 12, .n_roots = 1
+            };
+            gdft_shci_res sres = { 0 };
+            if (gdft_shci_run(w, job, m, &sopts, &sres, NULL, NULL) != 0)
+                return -1;
+            if (e_tot) *e_tot = sres.e_tot;
+            if (e_corr) *e_corr = sres.e_tot;
+            return 0;
+        }
+        return -1;
+    }
 
     /* Enumerate active-space determinants and Knowles-Handy excitation lookup tables */
     uint32_t astr[1 << 14], bstr[1 << 14];
