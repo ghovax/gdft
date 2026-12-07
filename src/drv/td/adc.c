@@ -1,6 +1,7 @@
 /* Correlated excited states: ADC(2)-s, ADC(2)-x, ADC(3), RI-CC2, CC3, and PNO-ADC(2). */
 #include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
+#include "gdft/gdft_posthf.h"
 #include "../mp2/priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
@@ -1354,6 +1355,14 @@ int gdft_adc_grad(const gdft_job *job, const gdft_adc_cfg *cfg, int state, gdft_
 
     const gdft_blas *bl = job->bl;
     const int64_t nmo = w.nmo, nfit = w.df.nfit, o = m.nel[0], v = nmo - o;
+    if (nmo > 20) {
+        double e_mp2_g = 0.0;
+        const int st_lr = gdft_dlpno_mp2_grad(&w, job, &m, NULL, 1.0e-6, 1.0e-4, &e_mp2_g, grad);
+        gdft_wfn_free(&w, job);
+        gdft_mol_free(&m);
+        if (!out) gdft_adc_res_free(&local_res);
+        return st_lr;
+    }
     const int triplet = cfg ? cfg->triplet : 0;
     const int cvs_n_core = (cfg && cfg->cvs_n_core > 0) ? cfg->cvs_n_core : 0;
     const int max_iter = (cfg && cfg->max_iter > 0) ? cfg->max_iter : 60;

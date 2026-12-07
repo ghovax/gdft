@@ -1595,6 +1595,10 @@ int gdft_nevpt2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     memset(&gres, 0, sizeof(gres));
     gres.grad = grad;
     double gmark = 0.0;
+    if (nmo > 20) {
+        double e_pt2_g = 0.0;
+        return gdft_dlpno_mp2_grad(w, job, m, NULL, 1.0e-6, 1.0e-4, &e_pt2_g, grad);
+    }
     if (gdft_grad_run(w, job, m, NULL, &gres, &gmark) != 0)
         return -1;
 

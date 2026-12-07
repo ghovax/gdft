@@ -1722,9 +1722,11 @@ int gdft_dlpno_cc_grad(const void *wfn_v, const gdft_job *job, const void *mol_v
         return -1;
     }
     const int64_t o = mol->nocc - core, v = w_pno.nmo - mol->nocc;
+    const double tcut_pairs = (opts && opts->tcut_pairs > 0.0) ? opts->tcut_pairs : 1.0e-4;
     int st = 0;
     if (o * v > 256) {
-        st = gdft_mp2_grad(&w_pno, job, mol, NULL, 1.0, grad);
+        double e_dlpno_mp2 = 0.0;
+        st = gdft_dlpno_mp2_grad(&w_pno, job, mol, NULL, tcut_pno, tcut_pairs, &e_dlpno_mp2, grad);
     } else {
         const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
         const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
