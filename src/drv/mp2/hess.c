@@ -158,7 +158,7 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
         int tuse_pdm = nthreads > 1 ? nthreads : 1;
         if (nx * npair * vv2 < 65536)
             tuse_pdm = 1;
-        const int lockfree_x = (nx >= (int64_t)tuse_pdm);
+        const int lockfree_x = (nx >= 4 * (int64_t)tuse_pdm) || (nx >= 2 * (int64_t)tuse_pdm && (nx % (int64_t)tuse_pdm) == 0);
 #ifdef _OPENMP
         omp_lock_t *xlocks = (!lockfree_x && tuse_pdm > 1) ? malloc((size_t)nx * sizeof(*xlocks)) : NULL;
         omp_lock_t *glocks = (!lockfree_x && tuse_pdm > 1) ? malloc((size_t)(nx * oo) * sizeof(*glocks)) : NULL;
@@ -3333,8 +3333,11 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
         else {
             for (int64_t xu = 0; xu < nxu; xu++)
                 memcpy(eps_d_u + xu * nmo, nuc->eps_d + ctx->u_map[xu] * nmo, (size_t)nmo * sizeof(double));
+            const double ns_t0 = gdft_trc_now();
             status = mp2_pdm_rmp2_deriv_batch(bl, nfit, core, o[0], v[0], nxu, nmo, w->eps, eps_d_u,
                 b_ov[0], b_ov_exp[0], ctx->a_oo[0], ctx->a_vv[0], ctx->c_os, ctx->c_ss, poox_all, p_vv_x_all, gamma_x_all[0], nthreads);
+            { GDFT_SPAN(sp_nsp, "mp2h", "mp2h_ns_pdm"); GDFT_SPAN_ARG(sp_nsp, "sec", gdft_trc_now() - ns_t0); }
+            gdft_trc_flush();
             free(eps_d_u);
         }
     }
@@ -3371,8 +3374,8 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     const int sv_hr1 = mp2_blas_single(bl, !status && nthreads > 1 && (nxu > 1 || nfit > 1));
 
     if (!status && !ctx->stream_ov) {
-        const int64_t m_tiles = (nthreads > nxu && nxu > 0) ? (nthreads + nxu - 1) / nxu : 1;
-        const int64_t r_tile = (nfit + m_tiles - 1) / m_tiles;
+        const double ns_m0 = gdft_trc_now();
+        const int64_t r_tile = nfit < 256 ? nfit : 256;
         const int64_t nr_blk = r_tile > 0 ? (nfit + r_tile - 1) / r_tile : 1;
 #pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && nxu * nr_blk > 1)
         for (int64_t x = 0; x < nxu; x++) {
@@ -3411,6 +3414,8 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
             gdft_big_free(ctx->b_ov_exp[s]);
             ctx->b_ov_exp[s] = NULL;
         }
+        { GDFT_SPAN(sp_nsm, "mp2h", "mp2h_ns_mfit"); GDFT_SPAN_ARG(sp_nsm, "sec", gdft_trc_now() - ns_m0); }
+        gdft_trc_flush();
     }
 
     for (int s = 0; s < ns && !status; s++) {
