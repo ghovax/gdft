@@ -78,8 +78,25 @@ class Gradients:
         return _scanner
 
 
+def _dlpno_mp2_grad_fn() -> Any:
+    lib = require_lib_g16()
+    fn = lib.gdft_exec_dlpno_mp2_grad
+    fn.argtypes = [
+        ctypes.POINTER(ffi.gdft_mol_spec),
+        ctypes.POINTER(ffi.gdft_scf_cfg),
+        ctypes.POINTER(ffi.gdft_mf_res),
+        ctypes.POINTER(ffi.gdft_mp2_cfg),
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(ffi.gdft_grad_res),
+        ctypes.POINTER(ffi.gdft_diag),
+    ]
+    fn.restype = ctypes.c_int
+    return fn
+
+
 class MP2Gradients:
-    """Analytic DF-MP2 nuclear gradient driver backed by C11 gdft_api_mp2_vjp, mirroring pyscf.grad.mp2.Gradients."""
+    """Analytic DF-MP2 / opt-in DLPNO-MP2 nuclear gradient driver mirroring pyscf.grad.mp2.Gradients."""
 
     def __init__(self, mp_obj: Any) -> None:
         self.base = mp_obj
@@ -94,6 +111,40 @@ class MP2Gradients:
         return f"<gdft.grad.MP2Gradients natm={self.mol.natm} gmax={gmax:.3e}>"
 
     def kernel(self) -> np.ndarray:
+        if getattr(self.base, "dlpno", False):
+            from ._bridge import c_str
+
+            self._scf.validate()
+            spec, _k1 = self.mol._to_c_spec()
+            scfg, _k2 = self._scf._to_c_cfg()
+            mcfg = ffi.gdft_mp2_cfg()
+            mcfg.frozen = int(getattr(self.base, "frozen", 0))
+            mcfg.density_fit = 1
+            aux_b = c_str(getattr(self.base, "auxbasis", None))
+            mcfg.aux_basis = aux_b
+            mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
+            out = ffi.gdft_grad_res()
+            diag = ffi.gdft_diag()
+            rc = _dlpno_mp2_grad_fn()(
+                ctypes.byref(spec),
+                ctypes.byref(scfg),
+                mf_ptr,
+                ctypes.byref(mcfg),
+                ctypes.c_double(float(getattr(self.base, "tcut_pno", 0.0))),
+                ctypes.c_double(float(getattr(self.base, "tcut_pairs", 0.0))),
+                ctypes.byref(out),
+                ctypes.byref(diag),
+            )
+            try:
+                check_rc(rc, diag)
+                self.converged = bool(out.converged)
+                self.e_tot = float(out.e_tot)
+                self.de = copy_double_ptr(out.grad, (out.natm, 3))
+            finally:
+                require_lib_gdft().gdft_grad_res_free(ctypes.byref(out))
+            assert self.de is not None
+            return self.de
+
         from .interop import mp2_vjp
 
         if not getattr(self.base, "converged", False) and hasattr(self.base, "kernel"):
@@ -125,6 +176,9 @@ class MP2Gradients:
                 frozen=getattr(self.base, "frozen", 0),
                 density_fit=getattr(self.base, "with_df", True),
                 auxbasis=getattr(self.base, "auxbasis", None),
+                dlpno=getattr(self.base, "dlpno", False),
+                tcut_pno=getattr(self.base, "tcut_pno", 0.0),
+                tcut_pairs=getattr(self.base, "tcut_pairs", 0.0),
             )
             g = MP2Gradients(mp_clone)
             de = g.kernel()

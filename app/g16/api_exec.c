@@ -3,6 +3,9 @@
 #include "gdft/gdft_analysis.h"
 #include "gdft/gdft_api.h"
 #include "gdft/gdft_common.h"
+#include "../../src/drv/priv.h"
+#include "../../src/drv/mp2/priv.h"
+#include "gdft/gdft_posthf.h"
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -708,6 +711,124 @@ int gdft_exec_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_
     out->e_tot = res.energy;
     out->e_corr = res.e_corr;
     out->e_hf = res.energy - res.e_corr;
+    return set_diag(diag, GDFT_OK, "", "");
+}
+
+int gdft_exec_dlpno_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_mp2_cfg *cfg, double tcut_pno, double tcut_pairs, gdft_mp2_res *out, gdft_diag *diag) {
+    if (!out)
+        return set_diag(diag, GDFT_ERR_NULL, "out", "output gdft_mp2_res is NULL");
+    memset(out, 0, sizeof(*out));
+    int rc = gdft_validate_mp2(mol, scf, cfg, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    rc = validate_parent_mf(mol, mf, diag);
+    if (rc != GDFT_OK)
+        return rc;
+
+    exec_ctx ctx;
+    rc = exec_ctx_build(&ctx, mol, scf, 1, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    if (mf && mf->ckpt.dens)
+        ctx.job.guess = &mf->ckpt;
+    if (cfg && cfg->frozen >= 0) {
+        ctx.job.nfrozen = cfg->frozen;
+        ctx.job.nzcore = cfg->frozen;
+    }
+
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_res sres = { 0 };
+    double mark_t = 0.0;
+    double e_corr = 0.0;
+    int jrc = gdft_mol_init(&m, &ctx.job);
+    if (!jrc)
+        jrc = gdft_scf_run(&w, &ctx.job, &m, NULL, NULL, 0, &sres, &mark_t);
+    if (!jrc && !sres.scf_unconv) {
+        gdft_dlpno_mp2_opts opts;
+        memset(&opts, 0, sizeof(opts));
+        opts.t_cut_pno = tcut_pno;
+        opts.t_cut_pairs = tcut_pairs;
+        const gdft_dlpno_mp2_opts *opt_ptr = (tcut_pno > 0.0 || tcut_pairs > 0.0) ? &opts : NULL;
+        jrc = gdft_dlpno_mp2_run(&w, &ctx.job, &m, opt_ptr, &e_corr, NULL);
+    }
+    gdft_wfn_free(&w, &ctx.job);
+    gdft_mol_free(&m);
+    exec_ctx_free(&ctx);
+    if (jrc != 0)
+        return set_diag(diag, GDFT_ERR_RUNTIME, "dlpno_mp2", "DLPNO-MP2 execution failed");
+
+    out->converged = sres.scf_unconv == 0 ? 1 : 0;
+    out->e_hf = sres.energy;
+    out->e_corr = e_corr;
+    out->e_tot = sres.energy + e_corr;
+    return set_diag(diag, GDFT_OK, "", "");
+}
+
+int gdft_exec_dlpno_mp2_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_mp2_cfg *cfg, double tcut_pno, double tcut_pairs, gdft_grad_res *out, gdft_diag *diag) {
+    if (!out)
+        return set_diag(diag, GDFT_ERR_NULL, "out", "output gdft_grad_res is NULL");
+    memset(out, 0, sizeof(*out));
+    int rc = gdft_validate_mp2(mol, scf, cfg, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    rc = validate_parent_mf(mol, mf, diag);
+    if (rc != GDFT_OK)
+        return rc;
+
+    exec_ctx ctx;
+    rc = exec_ctx_build(&ctx, mol, scf, 1, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    if (mf && mf->ckpt.dens)
+        ctx.job.guess = &mf->ckpt;
+    if (cfg && cfg->frozen >= 0) {
+        ctx.job.nfrozen = cfg->frozen;
+        ctx.job.nzcore = cfg->frozen;
+    }
+
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_res sres = { 0 };
+    double mark_t = 0.0;
+    double e_corr = 0.0;
+    double *grad = NULL;
+    int jrc = gdft_mol_init(&m, &ctx.job);
+    if (!jrc)
+        jrc = gdft_scf_run(&w, &ctx.job, &m, NULL, NULL, 0, &sres, &mark_t);
+    if (!jrc && !sres.scf_unconv) {
+        grad = calloc((size_t)(3 * m.natm), sizeof(double));
+        double *g_dlp = calloc((size_t)(3 * m.natm), sizeof(double));
+        if (!grad || !g_dlp) {
+            free(g_dlp);
+            jrc = -1;
+        } else {
+            sres.grad = grad;
+            jrc = gdft_grad_run(&w, &ctx.job, &m, NULL, &sres, &mark_t);
+            if (!jrc)
+                jrc = gdft_dlpno_mp2_grad(&w, &ctx.job, &m, NULL, tcut_pno, tcut_pairs, &e_corr, g_dlp);
+            if (!jrc) {
+                for (int i = 0; i < 3 * m.natm; i++)
+                    grad[i] += g_dlp[i];
+            }
+            free(g_dlp);
+        }
+    }
+    const int natm_out = m.natm;
+    gdft_wfn_free(&w, &ctx.job);
+    gdft_mol_free(&m);
+    exec_ctx_free(&ctx);
+    if (jrc != 0) {
+        free(grad);
+        return set_diag(diag, GDFT_ERR_RUNTIME, "dlpno_mp2_grad", "DLPNO-MP2 gradient execution failed");
+    }
+
+    out->converged = sres.scf_unconv == 0 ? 1 : 0;
+    out->natm = natm_out;
+    out->e_tot = sres.energy + e_corr;
+    out->grad = grad;
     return set_diag(diag, GDFT_OK, "", "");
 }
 

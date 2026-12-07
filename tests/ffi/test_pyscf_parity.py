@@ -236,6 +236,33 @@ def test_cosx_fluent_method() -> None:
     assert os.environ.get("GDFT_COSX") == prev_env
 
 
+def test_dlpno_mp2_fluent_method() -> None:
+    mol = _h2o("6-31g")
+    mf = scf.RHF(mol).run()
+    mp_can = mp.MP2(mf)
+    mp_dlp = mp_can.DLPNO()
+    mp_dlp_off = mp_dlp.DLPNO(False)
+    mp_dlp_factory = mp.DLPNOMP2(mf)
+
+    assert not mp_can.dlpno
+    assert mp_dlp.dlpno
+    assert not mp_dlp_off.dlpno
+    assert mp_dlp_factory.dlpno
+
+    e_can, _ = mp_can.kernel()
+    e_dlp, _ = mp_dlp.kernel()
+    e_fac, _ = mp_dlp_factory.kernel()
+    assert mp_can.converged and mp_dlp.converged and mp_dlp_factory.converged
+    assert abs(e_dlp - e_can) < 1e-3
+    assert abs(e_fac - e_dlp) < 1e-10
+
+    g_can = mp_can.Gradients().kernel()
+    g_dlp = mp_dlp.Gradients().kernel()
+    assert g_can.shape == (mol.natm, 3) and g_dlp.shape == (mol.natm, 3)
+    assert np.all(np.isfinite(g_dlp))
+    assert float(np.max(np.abs(g_dlp - g_can))) < 5e-3
+
+
 def test_pyscf_mole_scf_contrasts() -> None:
     mol = _h2o()
     assert mol.nelectron == 10

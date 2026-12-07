@@ -23,8 +23,25 @@ def _normalize_frozen(frozen: int | list[int] | tuple[int, ...] | np.ndarray | N
     return int(frozen)
 
 
+def _dlpno_mp2_fn() -> Any:
+    lib = require_lib_g16()
+    fn = lib.gdft_exec_dlpno_mp2
+    fn.argtypes = [
+        ctypes.POINTER(ffi.gdft_mol_spec),
+        ctypes.POINTER(ffi.gdft_scf_cfg),
+        ctypes.POINTER(ffi.gdft_mf_res),
+        ctypes.POINTER(ffi.gdft_mp2_cfg),
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(ffi.gdft_mp2_res),
+        ctypes.POINTER(ffi.gdft_diag),
+    ]
+    fn.restype = ctypes.c_int
+    return fn
+
+
 class MP2:
-    """MP2 / DF-MP2 correlation energy solver mirroring pyscf.mp.MP2."""
+    """MP2 / DF-MP2 / opt-in DLPNO-MP2 correlation energy solver mirroring pyscf.mp.MP2."""
 
     def __init__(
         self,
@@ -33,12 +50,18 @@ class MP2:
         *,
         density_fit: bool = True,
         auxbasis: str | None = None,
+        dlpno: bool = False,
+        tcut_pno: float = 0.0,
+        tcut_pairs: float = 0.0,
     ) -> None:
         self._scf = mf
         self.mol = mf.mol
         self.frozen = _normalize_frozen(frozen)
         self.with_df = bool(density_fit)
         self.auxbasis = auxbasis
+        self.dlpno = bool(dlpno)
+        self.tcut_pno = float(tcut_pno)
+        self.tcut_pairs = float(tcut_pairs)
         self.e_hf: float = 0.0
         self.e_corr: float = 0.0
         self.e_tot: float = 0.0
@@ -48,6 +71,24 @@ class MP2:
         self.with_df = True
         self.auxbasis = auxbasis
         return self
+
+    def DLPNO(
+        self,
+        enabled: bool = True,
+        *,
+        tcut_pno: float | None = None,
+        tcut_pairs: float | None = None,
+    ) -> MP2:
+        """Enable or disable opt-in DLPNO-MP2 on a cloned MP2 object (PySCF-style fluent switch)."""
+        return MP2(
+            self._scf,
+            frozen=self.frozen,
+            density_fit=True if enabled else self.with_df,
+            auxbasis=self.auxbasis,
+            dlpno=bool(enabled),
+            tcut_pno=self.tcut_pno if tcut_pno is None else float(tcut_pno),
+            tcut_pairs=self.tcut_pairs if tcut_pairs is None else float(tcut_pairs),
+        )
 
     def kernel(self) -> tuple[float, Any]:
         self._scf.validate()
@@ -61,14 +102,26 @@ class MP2:
         mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
         out = ffi.gdft_mp2_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_mp2(
-            ctypes.byref(spec),
-            ctypes.byref(scfg),
-            mf_ptr,
-            ctypes.byref(mcfg),
-            ctypes.byref(out),
-            ctypes.byref(diag),
-        )
+        if self.dlpno:
+            rc = _dlpno_mp2_fn()(
+                ctypes.byref(spec),
+                ctypes.byref(scfg),
+                mf_ptr,
+                ctypes.byref(mcfg),
+                ctypes.c_double(self.tcut_pno),
+                ctypes.c_double(self.tcut_pairs),
+                ctypes.byref(out),
+                ctypes.byref(diag),
+            )
+        else:
+            rc = require_lib_g16().gdft_exec_mp2(
+                ctypes.byref(spec),
+                ctypes.byref(scfg),
+                mf_ptr,
+                ctypes.byref(mcfg),
+                ctypes.byref(out),
+                ctypes.byref(diag),
+            )
         try:
             check_rc(rc, diag)
             self.converged = bool(out.converged)
@@ -80,7 +133,8 @@ class MP2:
         return self.e_corr, None
 
     def __repr__(self) -> str:
-        return f"<gdft.mp.MP2 frozen={self.frozen} e_corr={self.e_corr:.8f} e_tot={self.e_tot:.8f}>"
+        mode = "DLPNO-MP2" if self.dlpno else "MP2"
+        return f"<gdft.mp.{mode} frozen={self.frozen} e_corr={self.e_corr:.8f} e_tot={self.e_tot:.8f}>"
 
     def run(self) -> MP2:
         self.kernel()
@@ -106,7 +160,15 @@ class MP2:
             m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
             mf_clone = self._scf._clone_cfg()
             mf_clone.mol = m
-            mp_obj = MP2(mf_clone, frozen=self.frozen, density_fit=self.with_df, auxbasis=self.auxbasis)
+            mp_obj = MP2(
+                mf_clone,
+                frozen=self.frozen,
+                density_fit=self.with_df,
+                auxbasis=self.auxbasis,
+                dlpno=self.dlpno,
+                tcut_pno=self.tcut_pno,
+                tcut_pairs=self.tcut_pairs,
+            )
             mp_obj.kernel()
             self.e_hf = mp_obj.e_hf
             self.e_corr = mp_obj.e_corr
@@ -126,15 +188,46 @@ def DFMP2(
     frozen: int | list[int] | tuple[int, ...] | None = 0,
     *,
     auxbasis: str | None = None,
+    dlpno: bool = False,
+    tcut_pno: float = 0.0,
+    tcut_pairs: float = 0.0,
 ) -> MP2:
-    return MP2(mf, frozen=frozen, density_fit=True, auxbasis=auxbasis)
+    return MP2(
+        mf,
+        frozen=frozen,
+        density_fit=True,
+        auxbasis=auxbasis,
+        dlpno=dlpno,
+        tcut_pno=tcut_pno,
+        tcut_pairs=tcut_pairs,
+    )
+
+
+def DLPNOMP2(
+    mf: _SCFBase,
+    frozen: int | list[int] | tuple[int, ...] | None = 0,
+    *,
+    auxbasis: str | None = None,
+    tcut_pno: float = 0.0,
+    tcut_pairs: float = 0.0,
+) -> MP2:
+    """Opt-in DLPNO-MP2 solver mirroring pyscf.mp.DFMP2."""
+    return MP2(
+        mf,
+        frozen=frozen,
+        density_fit=True,
+        auxbasis=auxbasis,
+        dlpno=True,
+        tcut_pno=tcut_pno,
+        tcut_pairs=tcut_pairs,
+    )
 
 
 DFRMP2 = DFMP2
 DFUMP2 = DFMP2
 
-mp2 = SimpleNamespace(MP2=MP2, RMP2=RMP2)
+mp2 = SimpleNamespace(MP2=MP2, RMP2=RMP2, DLPNOMP2=DLPNOMP2)
 ump2 = SimpleNamespace(UMP2=UMP2)
-dfmp2 = SimpleNamespace(DFMP2=DFMP2, DFRMP2=DFRMP2, DFUMP2=DFUMP2)
+dfmp2 = SimpleNamespace(DFMP2=DFMP2, DFRMP2=DFRMP2, DFUMP2=DFUMP2, DLPNOMP2=DLPNOMP2)
 
-__all__ = ["DFMP2", "DFRMP2", "DFUMP2", "MP2", "RMP2", "UMP2", "dfmp2", "mp2", "ump2"]
+__all__ = ["DFMP2", "DFRMP2", "DFUMP2", "DLPNOMP2", "MP2", "RMP2", "UMP2", "dfmp2", "mp2", "ump2"]
