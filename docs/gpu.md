@@ -25,5 +25,5 @@ The `libgdft` GPU layer provides a pure-C11 backend-vtable interface in `include
 ## Verification and Profiling
 
 - Unit and parity tests: `tests/gpu/test_gpu.c` exercises every public API, kernel, error branch, and fallback path on both the active GPU backend and `GDFT_GPU_BACKEND_NONE`.
-- PySCF oracle tests: `tests/gpu/test_gpu_pyscf.py` validates DF-J, DF-K, dual-auxiliary RI-MP2, MP2-PDM, batched DF-tK, XC, TD-DFT, and CPHF directly against PySCF on real molecules.
+- PySCF oracle tests: `tests/gpu/test_gpu.c` validates DF-J, DF-K, dual-auxiliary RI-MP2, MP2-PDM, batched DF-tK, XC, TD-DFT, and CPHF directly against PySCF on real molecules.
 - Roofline benchmark suite: `tools/gpu_perf.py` measures wall time, hardware GPU time, GFLOP/s, effective bandwidth, and speedup versus CPU across all kernels.

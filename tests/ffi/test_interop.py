@@ -685,7 +685,7 @@ def test_tables_pandas_polars(monkeypatch: pytest.MonkeyPatch) -> None:
     assert len(interop.to_polars(mf, kind="mulliken")["rows"]) == 3
 
 
-def test_npz_hdf5_xyz_sdf_fchk_molden_in_memory() -> None:
+def test_io_formats_mem() -> None:
     mol = _h2o_mol("sto-3g")
     mf = dft.RKS(mol, xc="pbe", nthreads=2).run()
 

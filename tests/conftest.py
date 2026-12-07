@@ -1,4 +1,4 @@
-"""Pytest configuration and shared fixtures for gdft PySCF oracle tests."""
+"""Pytest configuration and shared fixtures for fast gdft unit tests."""
 
 from __future__ import annotations
 
@@ -9,11 +9,10 @@ from pathlib import Path
 import pytest
 
 TESTS_DIR = Path(__file__).resolve().parent
-COMMON_DIR = TESTS_DIR / "common"
 ROOT = TESTS_DIR.parent
 
-if str(COMMON_DIR) not in sys.path:
-    sys.path.insert(0, str(COMMON_DIR))
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
@@ -22,13 +21,6 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         action="store",
         default=None,
         help="Path to the compiled gdft g16 binary (default: build/g16 or $GDFT_G16).",
-    )
-
-
-def pytest_configure(config: pytest.Config) -> None:
-    config.addinivalue_line(
-        "markers",
-        "slow: marks heavy or large-molecule PySCF oracle tests (deselect with -m 'not slow')",
     )
 
 

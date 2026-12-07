@@ -1274,7 +1274,7 @@ def check_llvm_coverage(root: Path = ROOT) -> CheckResult:
             str(x) for x in lib_cand if x.exists() and x.suffix in (".dylib", ".so", "")
         ]
         if not objs:
-            objs = [str(cov_dir / "test_mol")]
+            objs = [str(cov_dir / "test_ints")]
         args = [*cov_cmd, "report", objs[0]]
         for o in objs[1:]:
             args.extend(["-object", o])
@@ -1355,7 +1355,7 @@ def check_peak_rss(root: Path = ROOT, build_dir: str = "build") -> CheckResult:
     """Measure peak RSS (MB) on representative fast CTest binaries."""
     findings: list[str] = []
     max_mb = 0.0
-    for name in ("test_ints", "test_xc", "test_drv_scf"):
+    for name in ("test_ints", "test_xc", "test_scf"):
         exe = root / build_dir / name
         if not exe.exists():
             continue

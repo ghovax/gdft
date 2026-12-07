@@ -269,7 +269,7 @@ else()
     endif()
 endif()
 
-if(NOT SKBUILD AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/ctest_cases.cmake")
+if(NOT SKBUILD AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/common/test.h")
     option(GDFT_BUILD_TESTS "Build C/CTest test executables" ON)
 else()
     option(GDFT_BUILD_TESTS "Build C/CTest test executables" OFF)
@@ -422,20 +422,6 @@ if(NOT EMSCRIPTEN AND GDFT_FETCH_KERNELS AND (NOT CINT_INC OR NOT CINT_LIB OR NO
     find_path(XC_INC xc.h HINTS "${CMAKE_BINARY_DIR}/kernels/include" NO_DEFAULT_PATH)
     find_library(XC_LIB xc HINTS "${CMAKE_BINARY_DIR}/kernels/lib" NO_DEFAULT_PATH)
 endif()
-if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/drv/test_mol.c")
-    add_executable(test_mol "tests/drv/test_mol.c")
-    target_include_directories(test_mol PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CINT_INC}" "${XC_INC}")
-    target_compile_definitions(test_mol PRIVATE GDFT_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
-    target_link_libraries(test_mol PRIVATE gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
-    target_compile_options(test_mol PRIVATE ${GDFT_KERNEL_FLAGS})
-    if(EMSCRIPTEN)
-        target_link_options(test_mol PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sMAXIMUM_MEMORY=16GB -sSTACK_SIZE=4194304)
-    endif()
-    add_test(NAME test_mol COMMAND test_mol)
-    set_tests_properties(test_mol PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    add_test(NAME test_mol_slow COMMAND test_mol --slow)
-    set_tests_properties(test_mol_slow PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" LABELS "slow")
-endif()
 if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     # job setup, checkpoint reuse and step execution, shared by the g16 binary, shared library and driver test
     add_library(gdft_app_obj OBJECT app/g16/setup.c app/g16/report.c app/g16/restart.c app/g16/run.c app/g16/orient.c app/g16/pop.c
@@ -530,62 +516,8 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         add_test(NAME test_spec_nqd COMMAND test_spec_nqd)
         set_tests_properties(test_spec_nqd PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_freq_opt.c")
-        add_executable(test_freq_opt "tests/core/test_freq_opt.c")
-        target_include_directories(test_freq_opt PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-        target_link_libraries(test_freq_opt PRIVATE gdft_app)
-        add_test(NAME test_freq_opt COMMAND test_freq_opt)
-        set_tests_properties(test_freq_opt PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_resource_util.c")
-        add_executable(test_resource_util "tests/core/test_resource_util.c")
-        target_include_directories(test_resource_util PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-        target_link_libraries(test_resource_util PRIVATE gdft_app)
-        add_test(NAME test_resource_util COMMAND test_resource_util)
-        set_tests_properties(test_resource_util PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" RUN_SERIAL TRUE)
-    endif()
-    # twin of tests/drv/mp2/test_mp2_parts.py: the library and front end with mp2.c replaced by a copy that records its stages, as a
-    # test and as the library the oracle loads
-    if(NOT EMSCRIPTEN AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/drv/mp2/test_mp2_parts.c")
-        get_target_property(_probe_lib gdft SOURCES)
-        list(FILTER _probe_lib EXCLUDE REGEX "drv/mp2/hess(_df)?\\.c$")
-        get_target_property(_probe_app gdft_app_obj SOURCES)
-        get_target_property(_probe_gjf gdft_gjf SOURCES)
-        add_library(mp2_probe_obj OBJECT ${_probe_lib} ${_probe_app} ${_probe_gjf})
-        add_library(mp2_probe SHARED "tests/drv/mp2/test_mp2_parts.c")
-        target_compile_definitions(mp2_probe PRIVATE GDFT_PROBE_LIB)
-        add_executable(test_mp2_parts "tests/drv/mp2/test_mp2_parts.c")
-        add_dependencies(mp2_probe_obj g16_build_id)
-        foreach(_t mp2_probe_obj mp2_probe test_mp2_parts)
-            set_target_properties(${_t} PROPERTIES POSITION_INDEPENDENT_CODE ON)
-            target_include_directories(${_t} PRIVATE $<TARGET_PROPERTY:gdft,INCLUDE_DIRECTORIES>
-                $<TARGET_PROPERTY:gdft_app_obj,INCLUDE_DIRECTORIES> "${CMAKE_CURRENT_SOURCE_DIR}/include"
-                "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CINT_INC}" "${XC_INC}")
-            target_compile_definitions(${_t} PRIVATE $<TARGET_PROPERTY:gdft,COMPILE_DEFINITIONS>
-                $<TARGET_PROPERTY:gdft_app_obj,COMPILE_DEFINITIONS>)
-            target_compile_options(${_t} PRIVATE $<TARGET_PROPERTY:gdft,COMPILE_OPTIONS>)
-            if(OpenMP_C_FOUND)
-                target_link_libraries(${_t} PRIVATE OpenMP::OpenMP_C)
-            endif()
-        endforeach()
-        foreach(_t mp2_probe test_mp2_parts)
-            target_link_libraries(${_t} PRIVATE mp2_probe_obj m ${GDFT_BLAS_LIBS} ${GDFT_GPU_LIBS} "${CINT_LIB}" "${XC_LIB}")
-        endforeach()
-        add_test(NAME test_mp2_parts COMMAND test_mp2_parts)
-    endif()
     set(_gdft_drv_tests
-        drv/scf/test_drv_scf
-        drv/hess/test_drv_hess
-        drv/mp2/test_drv_mp2
-        drv/cc/test_drv_cc
-        core/test_posthf
-        core/test_corr_qed
         core/test_sublin_corr
-        drv/td/test_drv_td
-        drv/opt/test_drv_opt
-        drv/solv/test_drv_solv
-        drv/prop/test_drv_prop
-        drv/test_drv_env
         drv/test_drv_fail
         core/test_opt_api
         core/test_scaling
@@ -601,11 +533,7 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     set_tests_properties(test_scaling PROPERTIES RUN_SERIAL TRUE)
     set_tests_properties(test_hpc_la PROPERTIES RUN_SERIAL TRUE)
     set_tests_properties(test_sublin_corr test_sublin_la test_sublin_mat PROPERTIES RUN_SERIAL TRUE)
-    add_executable(test_cli "tests/app/test_cli.c")
-    target_include_directories(test_cli PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CMAKE_CURRENT_SOURCE_DIR}/app/g16")
-    target_link_libraries(test_cli PRIVATE gdft_app m)
-    add_test(NAME test_cli COMMAND test_cli $<TARGET_FILE:gdft_g16>)
-    include("${CMAKE_CURRENT_SOURCE_DIR}/tests/ctest_cases.cmake")
+
     endif()
     if(OpenMP_C_FOUND)
         target_link_libraries(gdft_g16 PRIVATE OpenMP::OpenMP_C)

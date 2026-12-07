@@ -28,7 +28,7 @@ def _scf_energy(log):
     return float(m.group(1))
 
 
-def test_iop_custom_b3lyp_vs_pyscf(g16_bin):
+def test_iop_b3lyp(g16_bin):
     """Custom B3LYP built purely via BLYP IOp(3/76,3/77,3/78) matches PySCF B3LYPG to <1e-4 Ha."""
     gjf = f"#P BLYP/def2-SVP IOp(3/76=1000002000,3/77=0720008000,3/78=0810010000) SP\n\nh2o\n\n{H2O_GJF}\n"
     e_gdft = _scf_energy(_run_g16(g16_bin, gjf))
@@ -42,7 +42,7 @@ def test_iop_custom_b3lyp_vs_pyscf(g16_bin):
     )
 
 
-def test_iop_custom_pbe0_vs_pyscf(g16_bin):
+def test_iop_pbe0(g16_bin):
     """Custom PBE0 built purely via PBEPBE IOp(3/76=0750002500) matches PySCF PBE0 to <1e-4 Ha."""
     gjf = f"#P PBEPBE/def2-SVP IOp(3/76=0750002500) SP\n\nh2o\n\n{H2O_GJF}\n"
     e_gdft = _scf_energy(_run_g16(g16_bin, gjf))
@@ -56,7 +56,7 @@ def test_iop_custom_pbe0_vs_pyscf(g16_bin):
     )
 
 
-def test_iop_custom_b2plyp_vs_pyscf(g16_bin):
+def test_iop_b2plyp(g16_bin):
     """Custom B2PLYP via BLYP IOp(3/76,3/78,3/131) matches built-in B2PLYP and PySCF to <2e-4 Ha."""
     gjf_iop = f"#P BLYP/def2-SVP IOp(3/76=0470005300,3/78=0730007300,3/131=2700) SP\n\nh2o\n\n{H2O_GJF}\n"
     gjf_ref = f"#P B2PLYP/def2-SVP SP\n\nh2o\n\n{H2O_GJF}\n"
@@ -90,7 +90,7 @@ def test_iop_custom_b2plyp_vs_pyscf(g16_bin):
     )
 
 
-def test_iop_td_print_cut_controls(g16_bin):
+def test_iop_td_cut(g16_bin):
     """Verify IOp(9/40=4) prints sub-0.1 TD orbital coefficients, IOp(5/14) shifts SCF, IOp(6/7=1) & IOp(99/5=0)."""
     gjf_def = f"#P HF/def2-SVP TD(NStates=3)\n\nh2o\n\n{H2O_GJF}\n"
     gjf_iop = f"#P HF/def2-SVP TD(NStates=3) IOp(5/14=150,6/7=1,9/40=4,9/42=6,99/5=0)\n\nh2o\n\n{H2O_GJF}\n"
@@ -107,7 +107,7 @@ def test_iop_td_print_cut_controls(g16_bin):
     assert "1\\1\\" not in out_iop
 
 
-def test_iop_dispersion_d3bj(g16_bin):
+def test_iop_d3bj(g16_bin):
     """Verify IOp(3/124=4) enables GD3BJ matching EmpiricalDispersion=GD3BJ, and IOp(3/175) scales s8."""
     gjf_kw = f"#P B3LYP/def2-SVP EmpiricalDispersion=GD3BJ SP\n\nh2o\n\n{H2O_GJF}\n"
     gjf_iop = f"#P B3LYP/def2-SVP IOp(3/124=4) SP\n\nh2o\n\n{H2O_GJF}\n"
@@ -121,7 +121,7 @@ def test_iop_dispersion_d3bj(g16_bin):
     )
 
 
-def test_iop_range_separated_sr_lr_hfx(g16_bin):
+def test_iop_rsh_hfx(g16_bin):
     """Verify IOp(3/107,3/119) applies both SR and LR HF weights (hyb_lr = lr - sr) and differs from SR-only."""
     gjf_both = f"#P BLYP/def2-SVP IOp(3/107=0330000000,3/119=0650001900) SP\n\nh2o\n\n{H2O_GJF}\n"
     gjf_sr = f"#P BLYP/def2-SVP IOp(3/107=0330000000,3/119=0000001900) SP\n\nh2o\n\n{H2O_GJF}\n"
@@ -132,7 +132,7 @@ def test_iop_range_separated_sr_lr_hfx(g16_bin):
     )
 
 
-def test_g16_zmatrix_collinear_dummy_signed() -> None:
+def test_zmat_collinear_dummy() -> None:
     """G16 Z-matrix with dummy atom X, collinear CO2, negative dihedral, and Variables matches Cartesian."""
     import gdft
 
@@ -151,7 +151,7 @@ def test_g16_zmatrix_collinear_dummy_signed() -> None:
     assert abs(res_z.e_tot - e_cart) < 1e-7
 
 
-def test_g16_counterpoise_bsse_vs_pyscf() -> None:
+def test_counterpoise_bsse() -> None:
     """G16 Counterpoise=2 on He2 dimer matches PySCF BSSE-corrected interaction energy."""
     import gdft
     from pyscf import scf as pscf
@@ -186,7 +186,7 @@ def test_g16_counterpoise_bsse_vs_pyscf() -> None:
     assert abs(float(m_cp.group(1)) - e_tot_cp_ref) < 2e-4
 
 
-def test_g16_smd_gd3bj_no_silent_drop() -> None:
+def test_smd_gd3bj_gate() -> None:
     """G16 route modifiers SMD and EmpiricalDispersion=GD3BJ must not be silently dropped."""
     import gdft
 

@@ -22,7 +22,7 @@ def test_legacy_shims_purged() -> None:
     assert hasattr(gdft, "g16")
 
 
-def test_g16_parse_run_to_mol() -> None:
+def test_g16_parse_run() -> None:
     gjf = "#P HF/STO-3G SP\n\nh2 test\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n"
     job = g16.parse(gjf)
     assert job.natm == 2
@@ -38,7 +38,7 @@ def test_g16_parse_run_to_mol() -> None:
     assert abs(e_py - (-1.1167593)) < 1e-4
 
 
-def test_g16_rejects_malformed_input() -> None:
+def test_g16_reject_malformed() -> None:
     with pytest.raises(GDFTValidationError):
         g16.parse("")
     with pytest.raises(GDFTValidationError):
@@ -47,7 +47,7 @@ def test_g16_rejects_malformed_input() -> None:
         g16.run("#P HF/STO-3G\n\noverlap\n\n0 1\nH 0 0 0\nH 0 0 0.001\n\n")
 
 
-def test_custom_scan_zero_waste_wfn_reuse() -> None:
+def test_scan_wfn_reuse() -> None:
     """Custom bottom-up PES scan reusing converged wavefunction checkpoints across points."""
     distances_ang = [0.74, 0.76, 0.78, 0.80]
     prev_mf = None
@@ -70,7 +70,7 @@ def test_custom_scan_zero_waste_wfn_reuse() -> None:
     assert np.all(np.isfinite(energies))
 
 
-def test_g16_structured_configure_copy_from_mol() -> None:
+def test_g16_configure_copy() -> None:
     """Parse into a mutable G16Job, edit structured options, clone, validate, and run."""
     gjf = "#P HF/STO-3G SP\n\nh2 structured\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n"
     job = g16.parse(gjf)
@@ -130,7 +130,7 @@ def test_serialization_json_pickle() -> None:
     assert pickle.loads(pickle.dumps(res)).converged is True
 
 
-def test_plain_python_composition_opt_freq_mp2() -> None:
+def test_python_compose_opt_freq() -> None:
     """Standard PySCF-style composition without a custom workflow DSL."""
     mol = gto.M(atom="H 0 0 0; H 0 0 0.85", basis="def2-svp")
     mf = scf.RHF(mol, nthreads=2)
@@ -144,7 +144,7 @@ def test_plain_python_composition_opt_freq_mp2() -> None:
     assert np.isfinite(e_corr) and e_corr < 0.0
 
 
-def test_qcschema_energy_gradient_hessian_json() -> None:
+def test_qcschema_json() -> None:
     """MolSSI QCSchema AtomicInput/AtomicResult roundtrip across energy, gradient, hessian, and MP2."""
     mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
     mol_qc = qcschema.mol_to_qcschema(mol)
@@ -198,7 +198,7 @@ def test_qcschema_energy_gradient_hessian_json() -> None:
     assert res_mp2["properties"]["mp2_correlation_energy"] < 0.0
 
 
-def test_shimazaki_ddh_dielectric_dipro_gmo() -> None:
+def test_shimazaki_ddh_dipro() -> None:
     """Exercise compiled C11 Shimazaki DDH/dielectric, DIPRO coupling, and GMO fragment kernels."""
     # 1. Analytical DDH parameters (Shimazaki)
     p = diel.ddh_params(eps_inf=4.0, kind="dd-svwn")
@@ -253,7 +253,7 @@ def test_no_bespoke_workflow_dsl() -> None:
     assert not hasattr(gdft, "workflow")
 
 
-def test_pgauss_native_parsers_g16_roundtrip() -> None:
+def test_pgauss_roundtrip() -> None:
     """Verify compiled C11 gdft.pgauss parsers and G16Result.parse() end-to-end roundtrip."""
     h2o_gjf = (
         "#p hf/sto-3g sp\n\n"

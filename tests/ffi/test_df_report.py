@@ -45,7 +45,7 @@ def test_df_report_stdlib_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "h2o" in rendered and "ch4" in rendered
 
 
-def test_df_report_pandas_and_polars_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_df_report_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     class _FakePandasDF:
         __module__ = "pandas.core.frame"
 
@@ -84,7 +84,7 @@ def test_df_report_pandas_and_polars_dispatch(monkeypatch: pytest.MonkeyPatch) -
     assert out_pl == "=== PL ===\nPOLARS:1:b,a"
 
 
-def test_audit_gate_dataframe_report_contract() -> None:
+def test_df_report_audit_contract() -> None:
     ag = _load_audit_gate()
     results = [
         ag.CheckResult("ruff_check", "PASS", "0 ruff issues"),

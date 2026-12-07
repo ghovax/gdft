@@ -379,7 +379,7 @@ def _assert_pgauss_roundtrip(res: g16.G16Result) -> dict[str, Any]:
     case_mask=st.integers(min_value=0, max_value=65535),
     use_tight=st.booleans(),
 )
-def test_fuzz_g16_scf_dft_vs_pyscf(
+def test_fuzz_scf_dft(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],
     method: str,
     basis: str,
@@ -446,7 +446,7 @@ def test_fuzz_g16_scf_dft_vs_pyscf(
     ty=st.floats(min_value=-5.0, max_value=5.0, allow_nan=False, allow_infinity=False),
     tz=st.floats(min_value=-5.0, max_value=5.0, allow_nan=False, allow_infinity=False),
 )
-def test_fuzz_rotational_translational_invariance(
+def test_fuzz_rigid_invariance(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],
     method: str,
     basis: str,
@@ -499,7 +499,7 @@ def test_fuzz_rotational_translational_invariance(
     method=st.sampled_from(["HF", "PBE", "B3LYP"]),
     basis=st.sampled_from(["STO-3G", "3-21G"]),
 )
-def test_fuzz_grad_hessian_freq_vs_pyscf(
+def test_fuzz_grad_hess_freq(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],
     method: str,
     basis: str,
@@ -555,7 +555,7 @@ def test_fuzz_grad_hessian_freq_vs_pyscf(
     method=st.sampled_from(["MP2", "CCSD", "CCSD(T)", "TDA", "TD"]),
     basis=st.sampled_from(["STO-3G", "3-21G"]),
 )
-def test_fuzz_posthf_td_vs_pyscf(
+def test_fuzz_posthf_td(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],
     method: str,
     basis: str,
@@ -646,7 +646,7 @@ def test_fuzz_posthf_td_vs_pyscf(
     solvent=st.sampled_from(["Water", "Ethanol"]),
     prefix=st.sampled_from(_ROUTE_PREFIXES),
 )
-def test_fuzz_route_options_solvation_disp_props_opt(
+def test_fuzz_route_options(
     mol_spec: tuple[str, int, int, list[tuple[str, tuple[float, float, float]]]],
     feature: str,
     solvent: str,
@@ -722,7 +722,7 @@ _VALID_H2_GJF = "#P HF/STO-3G SP\n\nh2\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n
 
 @_SETTINGS_ADV
 @given(raw=st.text(min_size=0, max_size=400))
-def test_fuzz_malformed_arbitrary_text_never_crashes(raw: str) -> None:
+def test_fuzz_malformed_text(raw: str) -> None:
     """Arbitrary UTF-8 text fed to g16.parse and all C11 pgauss parsers must never crash or hang."""
     # Avoid NUL bytes in ctypes c_char_p strings (tested separately in C harness)
     clean = raw.replace("\x00", "")
@@ -746,7 +746,7 @@ def test_fuzz_malformed_arbitrary_text_never_crashes(raw: str) -> None:
 
 @_SETTINGS_ADV
 @given(cut=st.integers(min_value=0, max_value=len(_VALID_H2_GJF) - 1))
-def test_fuzz_truncated_gjf_rejected_or_valid(cut: int) -> None:
+def test_fuzz_truncated_gjf(cut: int) -> None:
     """Truncating a valid .gjf at any byte offset must never crash; incomplete specs must fail."""
     truncated = _VALID_H2_GJF[:cut]
     try:
@@ -793,7 +793,7 @@ def test_fuzz_truncated_gjf_rejected_or_valid(cut: int) -> None:
         ),
     )
 )
-def test_fuzz_malformed_link0_route_rejected(bad_case: str) -> None:
+def test_fuzz_malformed_link0(bad_case: str) -> None:
     """Every broken Link 0 directive, conflicting/unknown keyword, or unclosed paren must be rejected."""
     with pytest.raises(GDFTValidationError):
         g16.parse(bad_case)
@@ -828,7 +828,7 @@ def test_fuzz_malformed_link0_route_rejected(bad_case: str) -> None:
         ),
     )
 )
-def test_fuzz_malformed_geometry_spin_rejected(bad_geom: str) -> None:
+def test_fuzz_malformed_geom(bad_geom: str) -> None:
     """Invalid charge/mult parity, overlapping atoms, NaN/Inf coords, and invalid elements must be rejected."""
     if "\n" not in bad_geom:
         gjf = f"#P HF/STO-3G SP\n\nbad\n\n{bad_geom}\nH 0 0 0\nH 0 0 0.74\n\n"
