@@ -101,9 +101,8 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const double *masses, const 
         return 0;
     }
     const gdft_mark mark = gdft_arena_mark();
-    /* Small 3N x 3N harmonic eigensolve exception: keep projector, internal basis, and mass-weighted Hessian in double. */
-    double *proj = gdft_take((size_t)(ncoord * ncoord) * sizeof(double));
-    double *p_evals = gdft_take((size_t)ncoord * sizeof(double));
+    double *qr_w = gdft_take((size_t)(rigid_rank * ncoord + 1) * sizeof(double));
+    double *qr_tau = gdft_take((size_t)(rigid_rank + 1) * sizeof(double));
     double *root = gdft_take((size_t)ncoord * sizeof(double));
     double *wtd = gdft_take((size_t)(ncoord * ncoord) * sizeof(double));
     double *internal = gdft_take((size_t)(nmodes * ncoord) * sizeof(double));
@@ -132,21 +131,54 @@ int gdft_harm(const gdft_blas *blas, int64_t natom, const double *masses, const 
         }
     }
 
-    /* Projector P = I - rigid^T @ rigid; eigenvectors with eigenvalue ~1 span the internal space */
-    for (int64_t i = 0; i < ncoord; i++) {
-        for (int64_t j = 0; j < ncoord; j++) {
-            double dot_r = 0.0;
-            for (int64_t r = 0; r < rigid_rank; r++) {
-                dot_r += (double)rigid[r * ncoord + i] * (double)rigid[r * ncoord + j];
+    /* Build orthonormal basis of orthogonal complement of rigid modes via Householder LQ. */
+    if (rigid_rank > 0)
+        memcpy(qr_w, rigid, (size_t)(rigid_rank * ncoord) * sizeof(double));
+    for (int64_t k = 0; k < rigid_rank; k++) {
+        double *vk = qr_w + k * ncoord;
+        double norm2 = 0.0;
+        for (int64_t c = k; c < ncoord; c++)
+            norm2 += vk[c] * vk[c];
+        const double norm = sqrt(norm2);
+        if (norm > 1.0e-14) {
+            const double alpha = vk[k] >= 0.0 ? -norm : norm;
+            vk[k] -= alpha;
+            double vnorm2 = 0.0;
+            for (int64_t c = k; c < ncoord; c++)
+                vnorm2 += vk[c] * vk[c];
+            const double tau = 2.0 / vnorm2;
+            qr_tau[k] = tau;
+            for (int64_t j = k + 1; j < rigid_rank; j++) {
+                double *wj = qr_w + j * ncoord;
+                double dot = 0.0;
+                for (int64_t c = k; c < ncoord; c++)
+                    dot += wj[c] * vk[c];
+                const double sc = tau * dot;
+                for (int64_t c = k; c < ncoord; c++)
+                    wj[c] -= sc * vk[c];
             }
-            proj[i * ncoord + j] = (i == j ? 1.0 : 0.0) - dot_r;
+        } else {
+            qr_tau[k] = 0.0;
         }
     }
-    if (gdft_eigh(blas, ncoord, proj, p_evals)) {
-        gdft_arena_free(mark);
-        return 1;
+    memset(internal, 0, (size_t)(nmodes * ncoord) * sizeof(double));
+    for (int64_t i = 0; i < nmodes; i++)
+        internal[i * ncoord + (rigid_rank + i)] = 1.0;
+    for (int64_t k = rigid_rank - 1; k >= 0; k--) {
+        const double tau = qr_tau[k];
+        if (tau == 0.0)
+            continue;
+        const double *vk = qr_w + k * ncoord;
+        for (int64_t i = 0; i < nmodes; i++) {
+            double *row = internal + i * ncoord;
+            double dot = 0.0;
+            for (int64_t c = k; c < ncoord; c++)
+                dot += row[c] * vk[c];
+            const double sc = tau * dot;
+            for (int64_t c = k; c < ncoord; c++)
+                row[c] -= sc * vk[c];
+        }
     }
-    memcpy(internal, proj + rigid_rank * ncoord, (size_t)(nmodes * ncoord) * sizeof(double));
 
     /* h_int_d = internal @ weighted @ internal^T */
     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmodes, ncoord, ncoord, 1.0, internal, ncoord, wtd, ncoord, 0.0,
