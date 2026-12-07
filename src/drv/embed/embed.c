@@ -141,19 +141,34 @@ int gdft_embed_wft_dft(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     for (int64_t e = 0; e < nn; e++)
         f_emb[e] = h_core[e] + j_tot[e] - k_tot[e] + p_b[e];
 
-    /* Symmetric orthogonalizer X = S^{-1/2} */
-    double *s_eig = gdft_take((size_t)nn * sizeof(double));
-    double *s_w = gdft_take((size_t)n * sizeof(double));
-    memcpy(s_eig, ovlp, (size_t)nn * sizeof(double));
-    if (gdft_eigh(bl, n, s_eig, s_w) != 0) {
-        gdft_arena_free(mark);
-        return -1;
+    /* Symmetric orthogonalizer X = S^{-1/2} (BCSR Newton-Schulz for n >= 256, dense eigh for small n). */
+    int64_t n_orth = n;
+    double *X = NULL;
+    int emb_z_ok = 0;
+    if (n >= 256) {
+        gdft_bcsr sb = { 0 }, zb = { 0 };
+        X = gdft_take_zeros((size_t)nn * sizeof(double));
+        if (X && gdft_bcsr_from_dense(n, 16, ovlp, 1e-8, &sb) == 0
+            && gdft_bcsr_sinvhalf(bl, &sb, 1e-8, 1e-8, 40, &zb, NULL, nth) == 0
+            && gdft_bcsr_to_dense(&zb, X) == 0)
+            emb_z_ok = 1;
     }
-    int64_t n_orth = 0;
-    for (int64_t k = 0; k < n; k++)
-        if (s_w[k] > 1e-10)
-            n_orth++;
-    double *X = gdft_take((size_t)(n * n_orth) * sizeof(double));
+    double *s_eig = NULL, *s_w = NULL;
+    if (!emb_z_ok) {
+        s_eig = gdft_take((size_t)nn * sizeof(double));
+        s_w = gdft_take((size_t)n * sizeof(double));
+        memcpy(s_eig, ovlp, (size_t)nn * sizeof(double));
+        if (gdft_eigh(bl, n, s_eig, s_w) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        n_orth = 0;
+        for (int64_t k = 0; k < n; k++)
+            if (s_w[k] > 1e-10)
+                n_orth++;
+        X = gdft_take((size_t)(n * n_orth) * sizeof(double));
+    }
+    if (!emb_z_ok) {
     int64_t col = 0;
     for (int64_t k = 0; k < n; k++) {
         if (s_w[k] <= 1e-10)
@@ -162,6 +177,7 @@ int gdft_embed_wft_dft(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         for (int64_t r = 0; r < n; r++)
             X[r * n_orth + col] = s_eig[k * n + r] * inv;
         col++;
+    }
     }
     double *fx = gdft_take((size_t)(n * n_orth) * sizeof(double));
     double *f_orth = gdft_take((size_t)(n_orth * n_orth) * sizeof(double));

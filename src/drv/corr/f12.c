@@ -1,6 +1,7 @@
 /* Explicitly correlated MP2-F12, CCSD(T)-F12a/b, CABS singles, and DLPNO-F12.
  * Ten-no (2004) 6-term Gaussian-fitted Slater geminal SP ansatz; Adler, Knizia, Werner (2007) F12a/b + CABS singles. */
 #include "../priv.h"
+#include "gdft/gdft_bcsr.h"
 #include "../mp2/priv.h"
 #include "../cc/priv.h"
 #include "gdft/gdft_posthf.h"
@@ -798,14 +799,24 @@ int gdft_mp2_f12_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
                 gdft_1e_mat(&jp, &mp, jp.ci->ovlp, sp);
                 double *sv = gdft_take((size_t)(n * n) * sizeof(double));
                 double *se = gdft_take((size_t)n * sizeof(double));
-                memcpy(sv, sp, (size_t)(n * n) * sizeof(double));
-                gdft_eigh(bl, n, sv, se);
                 double *smh = gdft_take_zeros((size_t)(n * n) * sizeof(double));
-                for (int64_t k = 0; k < n; k++) {
-                    const double isk = se[k] > 1e-12 ? (1.0 / sqrt(se[k])) : 0.0;
-                    for (int64_t a = 0; a < n; a++)
-                        for (int64_t b = 0; b < n; b++)
-                            smh[a * n + b] += isk * sv[k * n + a] * sv[k * n + b];
+                int bcsr_ok = 0;
+                if (n >= 256) {
+                    gdft_bcsr sb = { 0 }, zb = { 0 };
+                    if (gdft_bcsr_from_dense(n, 16, sp, 1e-8, &sb) == 0
+                        && gdft_bcsr_sinvhalf(bl, &sb, 1e-8, 1e-8, 40, &zb, NULL, nth) == 0
+                        && gdft_bcsr_to_dense(&zb, smh) == 0)
+                        bcsr_ok = 1;
+                }
+                if (!bcsr_ok) {
+                    memcpy(sv, sp, (size_t)(n * n) * sizeof(double));
+                    gdft_eigh(bl, n, sv, se);
+                    for (int64_t k = 0; k < n; k++) {
+                        const double isk = se[k] > 1e-12 ? (1.0 / sqrt(se[k])) : 0.0;
+                        for (int64_t a = 0; a < n; a++)
+                            for (int64_t b = 0; b < n; b++)
+                                smh[a * n + b] += isk * sv[k * n + a] * sv[k * n + b];
+                    }
                 }
                 double *cp = gdft_take((size_t)(n * nmo) * sizeof(double));
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, smh, n, c_ortho0, nmo, 0.0, cp, nmo);

@@ -1933,8 +1933,101 @@ int gdft_lmo_tddft_run(const void *wfn_v, const gdft_job *job, const void *mol_v
             }
             gdft_arena_free(tmk);
         }
+        const int nr = nroots < dim ? (nroots < 16 ? nroots : 16) : (int)(dim < 16 ? dim : 16);
+        if (dim > 64) {
+            /* Matrix-free Davidson on A = diag(de) + 2 * B_ov_a^T * B_ov_a (zero dim x dim matrix). */
+            const int max_sub = (nr * 4 + 16 < 64) ? (nr * 4 + 16) : 64;
+            double *diag_l = gdft_take((size_t)dim * sizeof(double));
+            double *Vl = gdft_take_zeros((size_t)((int64_t)max_sub * dim) * sizeof(double));
+            double *AVl = gdft_take_zeros((size_t)((int64_t)max_sub * dim) * sizeof(double));
+            double *ptmp = gdft_take((size_t)nfit * sizeof(double));
+            double *rtmp = gdft_take((size_t)dim * sizeof(double));
+            double *hsub = gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
+            double *esub = gdft_take((size_t)max_sub * sizeof(double));
+            int64_t *ord = gdft_take((size_t)dim * sizeof(int64_t));
+            if (diag_l && Vl && AVl && ptmp && rtmp && hsub && esub && ord) {
+                for (int64_t r = 0; r < dim; r++) {
+                    const int64_t i = r / nv_a, a = r % nv_a;
+                    double b2 = 0.0;
+                    for (int64_t P = 0; P < nfit; P++) {
+                        const double bv = b_ov_a[P * dim + r];
+                        b2 += bv * bv;
+                    }
+                    diag_l[r] = (w->eps[O + vir_act[a]] - w->eps[occ_act[i]]) + 2.0 * b2;
+                    ord[r] = r;
+                }
+                const int k0 = (nr + 4 < max_sub) ? (nr + 4) : max_sub;
+                for (int s = 0; s < k0; s++) {
+                    int64_t best = s;
+                    for (int64_t j = s + 1; j < dim; j++)
+                        if (diag_l[ord[j]] < diag_l[ord[best]]) best = j;
+                    int64_t t = ord[s]; ord[s] = ord[best]; ord[best] = t;
+                    Vl[(int64_t)s * dim + ord[s]] = 1.0;
+                }
+                int nsub = k0, ndone = 0;
+                for (int it = 0; it < 30; it++) {
+                    for (int s = ndone; s < nsub; s++) {
+                        const double *vs = Vl + (int64_t)s * dim;
+                        double *avs = AVl + (int64_t)s * dim;
+                        for (int64_t r = 0; r < dim; r++) {
+                            const int64_t i = r / nv_a, a = r % nv_a;
+                            avs[r] = (w->eps[O + vir_act[a]] - w->eps[occ_act[i]]) * vs[r];
+                        }
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, dim, 2.0, b_ov_a, dim, vs, 1, 0.0, ptmp, 1);
+                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, dim, 1, nfit, 1.0, b_ov_a, dim, ptmp, 1, 1.0, avs, 1);
+                    }
+                    ndone = nsub;
+                    for (int r = 0; r < nsub; r++)
+                        for (int c = r; c < nsub; c++) {
+                            double dot = 0.0;
+                            for (int64_t k = 0; k < dim; k++) dot += Vl[(int64_t)r * dim + k] * AVl[(int64_t)c * dim + k];
+                            hsub[r * nsub + c] = hsub[c * nsub + r] = dot;
+                        }
+                    if (gdft_eigh(bl, nsub, hsub, esub) != 0) break;
+                    int conv = 1, n_add = 0;
+                    for (int r = 0; r < nr && nsub + n_add < max_sub; r++) {
+                        double rn2 = 0.0;
+                        for (int64_t k = 0; k < dim; k++) {
+                            double avk = 0.0, vk = 0.0;
+                            for (int j = 0; j < nsub; j++) {
+                                avk += hsub[r * nsub + j] * AVl[(int64_t)j * dim + k];
+                                vk += hsub[r * nsub + j] * Vl[(int64_t)j * dim + k];
+                            }
+                            rtmp[k] = avk - esub[r] * vk;
+                            rn2 += rtmp[k] * rtmp[k];
+                        }
+                        if (sqrt(rn2) < 1e-8) continue;
+                        conv = 0;
+                        double *vn = Vl + (int64_t)(nsub + n_add) * dim;
+                        for (int64_t k = 0; k < dim; k++) {
+                            double d = diag_l[k] - esub[r];
+                            if (fabs(d) < 1e-3) d = (d >= 0.0) ? 1e-3 : -1e-3;
+                            vn[k] = rtmp[k] / d;
+                        }
+                        for (int j = 0; j < nsub + n_add; j++) {
+                            double dot = 0.0;
+                            for (int64_t k = 0; k < dim; k++) dot += Vl[(int64_t)j * dim + k] * vn[k];
+                            for (int64_t k = 0; k < dim; k++) vn[k] -= dot * Vl[(int64_t)j * dim + k];
+                        }
+                        double nrm = 0.0;
+                        for (int64_t k = 0; k < dim; k++) nrm += vn[k] * vn[k];
+                        nrm = sqrt(nrm);
+                        if (nrm > 1e-10) {
+                            for (int64_t k = 0; k < dim; k++) vn[k] /= nrm;
+                            n_add++;
+                        }
+                    }
+                    if (conv || n_add == 0) break;
+                    nsub += n_add;
+                }
+                res->n_roots = nr;
+                for (int r = 0; r < nr; r++) { res->exc_ha[r] = esub[r]; res->osc[r] = 0.0; }
+                res->peak_bytes = (size_t)((int64_t)(2 * max_sub) * dim + nfit * dim) * sizeof(double);
+                gdft_arena_free(mk);
+                return 0;
+            }
+        }
         double *a_mat = gdft_take_zeros((size_t)(dim * dim) * sizeof(double));
-        /* Coulomb: 2 * B_ov^T * B_ov */
         bl->dsyrk(ROW_MAJOR, UPPER, TRANS, dim, nfit, 2.0, b_ov_a, dim, 0.0, a_mat, dim);
         for (int64_t r = 0; r < dim; r++) {
             const int64_t i = r / nv_a, a = r % nv_a;
@@ -1944,7 +2037,6 @@ int gdft_lmo_tddft_run(const void *wfn_v, const gdft_job *job, const void *mol_v
         }
         double *evals = gdft_take((size_t)dim * sizeof(double));
         if (gdft_eigh(bl, dim, a_mat, evals) == 0) {
-            const int nr = nroots < dim ? (nroots < 16 ? nroots : 16) : (int)(dim < 16 ? dim : 16);
             res->n_roots = nr;
             for (int r = 0; r < nr; r++) {
                 res->exc_ha[r] = evals[r];

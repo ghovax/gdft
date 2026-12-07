@@ -298,7 +298,18 @@ static int adc_solve_ricc2(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t
                     const double s = 0.5 * (Aeff[p * ov + q] + Aeff[q * ov + p]);
                     Aeff[p * ov + q] = Aeff[q * ov + p] = s;
                 }
-            status = gdft_eigh(bl, ov, Aeff, ev);
+            if (ov > 64) {
+                const int kr = (r + 4 < (int)ov) ? (r + 4) : (int)ov;
+                double *dav_v = gdft_take((size_t)((int64_t)kr * ov) * sizeof(double));
+                if (dav_v && gdft_dav_sym_lowest(bl, ov, kr, Aeff, ev, dav_v, nth) == 0) {
+                    memcpy(Aeff, dav_v, (size_t)((int64_t)kr * ov) * sizeof(double));
+                    status = 0;
+                } else {
+                    status = gdft_eigh(bl, ov, Aeff, ev);
+                }
+            } else {
+                status = gdft_eigh(bl, ov, Aeff, ev);
+            }
             if (status)
                 break;
             const double w_next = ev[r];
@@ -636,7 +647,18 @@ int gdft_adc_run(const gdft_job *job, const gdft_adc_cfg *cfg, gdft_adc_res *out
                         status = -1;
                     } else {
                         memcpy(Meff, M11, (size_t)(n1 * n1) * sizeof(double));
-                        status = gdft_eigh(job->bl, n1, Meff, evals);
+                        if (n1 > 64) {
+                            const int kr = (nstates * 4 + 8 < (int)n1) ? (nstates * 4 + 8) : (int)n1;
+                            double *dav_v = gdft_take((size_t)((int64_t)kr * n1) * sizeof(double));
+                            if (dav_v && gdft_dav_sym_lowest(job->bl, n1, kr, Meff, evals, dav_v, job->nthreads > 0 ? job->nthreads : 1) == 0) {
+                                memcpy(Meff, dav_v, (size_t)((int64_t)kr * n1) * sizeof(double));
+                                status = 0;
+                            } else {
+                                status = gdft_eigh(job->bl, n1, Meff, evals);
+                            }
+                        } else {
+                            status = gdft_eigh(job->bl, n1, Meff, evals);
+                        }
                         int found = 0;
                         int target_idx[32];
                         int n_cand = 0;
@@ -653,7 +675,18 @@ int gdft_adc_run(const gdft_job *job, const gdft_adc_cfg *cfg, gdft_adc_res *out
                             double w_cur = evals[rk];
                             for (int it = 0; it < max_iter; it++) {
                                 adc_fold_doubles(n1, n2, M12, D2, w_cur, M11, Meff, job->nthreads);
-                                status = gdft_eigh(job->bl, n1, Meff, evals);
+                                if (n1 > 64) {
+                                    const int kr = (rk + 6 < (int)n1) ? (rk + 6) : (int)n1;
+                                    double *dav_v = gdft_take((size_t)((int64_t)kr * n1) * sizeof(double));
+                                    if (dav_v && gdft_dav_sym_lowest(job->bl, n1, kr, Meff, evals, dav_v, job->nthreads > 0 ? job->nthreads : 1) == 0) {
+                                        memcpy(Meff, dav_v, (size_t)((int64_t)kr * n1) * sizeof(double));
+                                        status = 0;
+                                    } else {
+                                        status = gdft_eigh(job->bl, n1, Meff, evals);
+                                    }
+                                } else {
+                                    status = gdft_eigh(job->bl, n1, Meff, evals);
+                                }
                                 if (status)
                                     break;
                                 /* Match the c-th root of the requested spin multiplicity. */
@@ -750,7 +783,18 @@ int gdft_adc_run(const gdft_job *job, const gdft_adc_cfg *cfg, gdft_adc_res *out
                                     Mfull[(n1 + q2) * ntot + (n1 + q1)] += val;
                             }
                         }
-                        status = gdft_eigh(job->bl, ntot, Mfull, evals);
+                        if (ntot > 64) {
+                            const int kr = (nstates * 4 + 8 < (int)ntot) ? (nstates * 4 + 8) : (int)ntot;
+                            double *dav_v = gdft_take((size_t)((int64_t)kr * ntot) * sizeof(double));
+                            if (dav_v && gdft_dav_sym_lowest(job->bl, ntot, kr, Mfull, evals, dav_v, job->nthreads > 0 ? job->nthreads : 1) == 0) {
+                                memcpy(Mfull, dav_v, (size_t)((int64_t)kr * ntot) * sizeof(double));
+                                status = 0;
+                            } else {
+                                status = gdft_eigh(job->bl, ntot, Mfull, evals);
+                            }
+                        } else {
+                            status = gdft_eigh(job->bl, ntot, Mfull, evals);
+                        }
                         int found = 0;
                         for (int64_t k = 0; k < ntot && found < nstates && !status; k++) {
                             const double *vec = Mfull + k * ntot;
@@ -984,7 +1028,13 @@ static int adc2_eval_from_mo_ints(const gdft_blas *bl, int64_t o, int64_t v, int
     double *Meff = gdft_take((size_t)(n1 * n1) * sizeof(double));
     double *evals = gdft_take((size_t)n1 * sizeof(double));
     memcpy(Meff, M11, (size_t)(n1 * n1) * sizeof(double));
-    if (gdft_eigh(bl, n1, Meff, evals) != 0) { gdft_arena_free(mark); return -1; }
+    if (n1 > 64) {
+        const int kr = (16 < (int)n1) ? 16 : (int)n1;
+        double *dav_v = gdft_take((size_t)((int64_t)kr * n1) * sizeof(double));
+        if (dav_v && gdft_dav_sym_lowest(bl, n1, kr, Meff, evals, dav_v, 1) == 0) {
+            memcpy(Meff, dav_v, (size_t)((int64_t)kr * n1) * sizeof(double));
+        } else if (gdft_eigh(bl, n1, Meff, evals) != 0) { gdft_arena_free(mark); return -1; }
+    } else if (gdft_eigh(bl, n1, Meff, evals) != 0) { gdft_arena_free(mark); return -1; }
 
     const int want_mult = triplet ? 3 : 1;
     int found_idx = -1, matched = 0;
@@ -999,7 +1049,13 @@ static int adc2_eval_from_mo_ints(const gdft_blas *bl, int64_t o, int64_t v, int
     double w_cur = evals[found_idx];
     for (int it = 0; it < max_iter; it++) {
         adc_fold_doubles(n1, n2_eff, M12, D2, w_cur, M11, Meff, 1);
-        if (gdft_eigh(bl, n1, Meff, evals) != 0) { gdft_arena_free(mark); return -1; }
+        if (n1 > 64) {
+        const int kr = (16 < (int)n1) ? 16 : (int)n1;
+        double *dav_v = gdft_take((size_t)((int64_t)kr * n1) * sizeof(double));
+        if (dav_v && gdft_dav_sym_lowest(bl, n1, kr, Meff, evals, dav_v, 1) == 0) {
+            memcpy(Meff, dav_v, (size_t)((int64_t)kr * n1) * sizeof(double));
+        } else if (gdft_eigh(bl, n1, Meff, evals) != 0) { gdft_arena_free(mark); return -1; }
+    } else if (gdft_eigh(bl, n1, Meff, evals) != 0) { gdft_arena_free(mark); return -1; }
         int best = -1;
         double best_d = 1e30;
         for (int64_t r = 0; r < n1; r++) {

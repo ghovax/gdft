@@ -2,6 +2,7 @@
  * coupled to O(N) linearized Poisson-Boltzmann (ddLPB) electrolyte screening.
  * Reference: Sundararaman, Goddard, Arias, J. Chem. Phys. 146, 114104 (2017). */
 #include "../priv.h"
+#include "gdft/gdft_bcsr.h"
 #include "../mp2/priv.h"
 #include "gdft/gdft_api.h"
 #include "gdft_arena.h"
@@ -193,18 +194,28 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     }
     for (int64_t i = 0; i < nn; i++) H[i] = T[i] + V[i];
 
-    /* Symmetric orthogonalizer X = S^{-1/2} */
-    double *svec = gdft_take((size_t)nn * sizeof(double));
-    double *seig = gdft_take((size_t)n * sizeof(double));
-    memcpy(svec, S, (size_t)nn * sizeof(double));
-    gdft_eigh(bl, n, svec, seig);
+    /* Symmetric orthogonalizer X = S^{-1/2} (BCSR for n >= 256). */
     double *X = gdft_take_zeros((size_t)nn * sizeof(double));
-    for (int64_t k = 0; k < n; k++) {
-        if (seig[k] < 1.0e-10) continue;
-        const double inv_s = 1.0 / sqrt(seig[k]);
-        for (int64_t a = 0; a < n; a++)
-            for (int64_t b = 0; b < n; b++)
-                X[a * n + b] += inv_s * svec[k * n + a] * svec[k * n + b];
+    int gc_z_ok = 0;
+    if (n >= 256) {
+        gdft_bcsr sb = { 0 }, zb = { 0 };
+        if (gdft_bcsr_from_dense(n, 16, S, 1e-8, &sb) == 0
+            && gdft_bcsr_sinvhalf(bl, &sb, 1e-8, 1e-8, 40, &zb, NULL, nth) == 0
+            && gdft_bcsr_to_dense(&zb, X) == 0)
+            gc_z_ok = 1;
+    }
+    if (!gc_z_ok) {
+        double *svec = gdft_take((size_t)nn * sizeof(double));
+        double *seig = gdft_take((size_t)n * sizeof(double));
+        memcpy(svec, S, (size_t)nn * sizeof(double));
+        gdft_eigh(bl, n, svec, seig);
+        for (int64_t k = 0; k < n; k++) {
+            if (seig[k] < 1.0e-10) continue;
+            const double inv_s = 1.0 / sqrt(seig[k]);
+            for (int64_t a = 0; a < n; a++)
+                for (int64_t b = 0; b < n; b++)
+                    X[a * n + b] += inv_s * svec[k * n + a] * svec[k * n + b];
+        }
     }
 
     double *D = gdft_take((size_t)nn * sizeof(double));

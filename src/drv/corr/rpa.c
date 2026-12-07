@@ -218,13 +218,57 @@ int gdft_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
                 qk[Q * nfit + P] = avg;
             }
 
-        memcpy(uk, qk, (size_t)(nfit * nfit) * sizeof(double));
-        gdft_eigh(bl, nfit, uk, ev);
         double sd = 0.0, ss = 0.0;
-        for (int64_t P = 0; P < nfit; P++) {
-            const double s = ev[P] > 0.0 ? ev[P] : 0.0;
-            sd += log1p(s) - s;
-            ss += rpa_sigma_f(s);
+        if (nfit > 128) {
+            /* Low-rank randomized subspace decomposition of Q_k (rank <= 96) avoiding O(nfit^3) eigh. */
+            const int64_t rk = 96;
+            const gdft_mark lmk = gdft_arena_mark();
+            double *ql = gdft_take((size_t)(nfit * rk) * sizeof(double));
+            double *yl = gdft_take((size_t)(nfit * rk) * sizeof(double));
+            double *tl = gdft_take((size_t)(rk * rk) * sizeof(double));
+            double *el = gdft_take((size_t)rk * sizeof(double));
+            if (ql && yl && tl && el) {
+                uint64_t st = 0x9e3779b97f4a7c15ULL ^ (uint64_t)k;
+                for (int64_t idx = 0; idx < nfit * rk; idx++) {
+                    st ^= st >> 12; st ^= st << 25; st ^= st >> 27;
+                    ql[idx] = (double)((st * 0x2545F4914F6CDD1DULL) >> 11) * (1.0 / 9007199254740992.0) - 0.5;
+                }
+                for (int pass = 0; pass < 2; pass++) {
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, rk, nfit, 1.0, qk, nfit, ql, rk, 0.0, yl, rk);
+                    for (int64_t j = 0; j < rk; j++) {
+                        for (int64_t i = 0; i < j; i++) {
+                            double dot = 0.0;
+                            for (int64_t P = 0; P < nfit; P++) dot += ql[P * rk + i] * yl[P * rk + j];
+                            for (int64_t P = 0; P < nfit; P++) yl[P * rk + j] -= dot * ql[P * rk + i];
+                        }
+                        double nrm = 0.0;
+                        for (int64_t P = 0; P < nfit; P++) nrm += yl[P * rk + j] * yl[P * rk + j];
+                        const double inv = nrm > 1e-26 ? (1.0 / sqrt(nrm)) : 0.0;
+                        for (int64_t P = 0; P < nfit; P++) ql[P * rk + j] = yl[P * rk + j] * inv;
+                    }
+                }
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, rk, nfit, 1.0, qk, nfit, ql, rk, 0.0, yl, rk);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, rk, rk, nfit, 1.0, ql, rk, yl, rk, 0.0, tl, rk);
+                for (int64_t i = 0; i < rk; i++)
+                    for (int64_t j = i + 1; j < rk; j++)
+                        tl[i * rk + j] = tl[j * rk + i] = 0.5 * (tl[i * rk + j] + tl[j * rk + i]);
+                if (gdft_eigh(bl, rk, tl, el) == 0) {
+                    for (int64_t R = 0; R < rk; R++) {
+                        const double s = el[R] > 0.0 ? el[R] : 0.0;
+                        sd += log1p(s) - s;
+                        ss += rpa_sigma_f(s);
+                    }
+                }
+            }
+            gdft_arena_free(lmk);
+        } else {
+            memcpy(uk, qk, (size_t)(nfit * nfit) * sizeof(double));
+            gdft_eigh(bl, nfit, uk, ev);
+            for (int64_t P = 0; P < nfit; P++) {
+                const double s = ev[P] > 0.0 ? ev[P] : 0.0;
+                sd += log1p(s) - s;
+                ss += rpa_sigma_f(s);
+            }
         }
         e_drpa_k[k] = wt[k] * sd / (2.0 * _RPA_PI);
         e_sig_k[k] = wt[k] * ss / (2.0 * _RPA_PI);

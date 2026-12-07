@@ -1,6 +1,7 @@
 /* Constrained DFT (CDFT) with Exact Concave Newton-Raphson Lagrange Multipliers,
  * Exact Analytic Nuclear Gradients, and Non-Orthogonal CI (NOCI / CDFT-CI) Diabatic Couplings. */
 #include "../priv.h"
+#include "gdft/gdft_bcsr.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_linalg.h"
@@ -233,15 +234,25 @@ int gdft_cdft_run(const gdft_job *job, const gdft_cdft_constraint *con,
     free(t_ao); free(v_ao);
     if (m.necp) gdft_ecp_add(&m, bl, nth, h_ao, 1e-12);
 
-    /* Symmetric orthogonalizer X = S^{-1/2} */
-    memcpy(s_eig, s_ao, (size_t)nn * sizeof(double));
-    gdft_eigh(bl, n, s_eig, s_ev);
-    double *tmp_x = gdft_take((size_t)nn * sizeof(double));
-    for (int64_t k = 0; k < n; k++) {
-        const double inv = (s_ev[k] > 1e-12) ? (1.0 / sqrt(s_ev[k])) : 0.0;
-        for (int64_t j = 0; j < n; j++) tmp_x[k * n + j] = s_eig[k * n + j] * inv;
+    /* Symmetric orthogonalizer X = S^{-1/2} (BCSR for n >= 256). */
+    int cdft_z_ok = 0;
+    if (n >= 256) {
+        gdft_bcsr sb = { 0 }, zb = { 0 };
+        if (gdft_bcsr_from_dense(n, 16, s_ao, 1e-8, &sb) == 0
+            && gdft_bcsr_sinvhalf(bl, &sb, 1e-8, 1e-8, 40, &zb, NULL, nth) == 0
+            && gdft_bcsr_to_dense(&zb, x_orth) == 0)
+            cdft_z_ok = 1;
     }
-    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, tmp_x, n, s_eig, n, 0.0, x_orth, n);
+    if (!cdft_z_ok) {
+        memcpy(s_eig, s_ao, (size_t)nn * sizeof(double));
+        gdft_eigh(bl, n, s_eig, s_ev);
+        double *tmp_x = gdft_take((size_t)nn * sizeof(double));
+        for (int64_t k = 0; k < n; k++) {
+            const double inv = (s_ev[k] > 1e-12) ? (1.0 / sqrt(s_ev[k])) : 0.0;
+            for (int64_t j = 0; j < n; j++) tmp_x[k * n + j] = s_eig[k * n + j] * inv;
+        }
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, tmp_x, n, s_eig, n, 0.0, x_orth, n);
+    }
 
     cdft_build_wmat(&m, con, s_ao, frag_ao, wmat);
 

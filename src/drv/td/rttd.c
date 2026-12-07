@@ -422,19 +422,35 @@ int gdft_rttd_run(const gdft_job *job, const gdft_rttd_cfg *cfg, gdft_rttd_res *
             for (int64_t e = 0; e < nn; e++)
                 h_core[e] += tmp[e];
 
-            /* Symmetric orthogonalizer X = S^{-1/2} and X^{-1} = S^{1/2}. */
-            status = gdft_eigh(bl, n, ovlp, eval);
-            if (!status) {
-                for (int64_t r = 0; r < n; r++) {
-                    const double s_m = eval[r] > 1e-12 ? 1.0 / sqrt(eval[r]) : 0.0;
-                    const double s_p = eval[r] > 1e-12 ? sqrt(eval[r]) : 0.0;
-                    for (int64_t j = 0; j < n; j++) {
-                        tmp[r * n + j] = ovlp[r * n + j] * s_m;
-                        fr[r * n + j] = ovlp[r * n + j] * s_p;
-                    }
+            /* Symmetric orthogonalizer X = S^{-1/2} and X^{-1} = S^{1/2} (BCSR for n >= 256). */
+            int rt_z_ok = 0;
+            if (n >= 256) {
+                gdft_bcsr sb = { 0 }, zb = { 0 }, spb = { 0 };
+                if (gdft_bcsr_from_dense(n, 16, ovlp, 1e-8, &sb) == 0
+                    && gdft_bcsr_sinvhalf(bl, &sb, 1e-8, 1e-8, 40, &zb, NULL, job->nthreads > 0 ? job->nthreads : 1) == 0
+                    && gdft_bcsr_gemm(bl, &sb, &zb, 1.0, 1e-8, &spb, job->nthreads > 0 ? job->nthreads : 1) == 0
+                    && gdft_bcsr_to_dense(&zb, x_mat) == 0
+                    && gdft_bcsr_to_dense(&spb, x_inv) == 0) {
+                    rt_z_ok = 1;
+                    status = 0;
                 }
-                bl->dgemm(101, 112, 111, n, n, n, 1.0, ovlp, n, tmp, n, 0.0, x_mat, n);
-                bl->dgemm(101, 112, 111, n, n, n, 1.0, ovlp, n, fr, n, 0.0, x_inv, n);
+            }
+            if (!rt_z_ok) {
+                status = gdft_eigh(bl, n, ovlp, eval);
+                if (!status) {
+                    for (int64_t r = 0; r < n; r++) {
+                        const double s_m = eval[r] > 1e-12 ? 1.0 / sqrt(eval[r]) : 0.0;
+                        const double s_p = eval[r] > 1e-12 ? sqrt(eval[r]) : 0.0;
+                        for (int64_t j = 0; j < n; j++) {
+                            tmp[r * n + j] = ovlp[r * n + j] * s_m;
+                            fr[r * n + j] = ovlp[r * n + j] * s_p;
+                        }
+                    }
+                    bl->dgemm(101, 112, 111, n, n, n, 1.0, ovlp, n, tmp, n, 0.0, x_mat, n);
+                    bl->dgemm(101, 112, 111, n, n, n, 1.0, ovlp, n, fr, n, 0.0, x_inv, n);
+                }
+            }
+            if (!status) {
 
                 /* Ground-state idempotent density in orthogonalized basis: P0' = X^{-1} (D0/2) X^{-1}. */
                 for (int64_t e = 0; e < nn; e++)

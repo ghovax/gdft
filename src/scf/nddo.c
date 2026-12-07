@@ -1,4 +1,5 @@
 #include "../../include/gdft/gdft_trc.h"
+#include "gdft/gdft_bcsr.h"
 #include "gdft/gdft_align.h"
 #include "gdft_arena.h"
 #include "gdft_hint.h"
@@ -2247,6 +2248,26 @@ void scf_init_dens(const model_t *model, double *dens) {
     gdft_arena_free(mark);
 }
 
+static int nddo_sp2_dens(const model_t *model, int64_t norb, const double *fock, double *dens_out) {
+    const double fac = (model->spins == 1) ? 2.0 : 1.0;
+    const gdft_mark mk = gdft_arena_mark();
+    for (int64_t s = 0; s < model->spins; s++) {
+        gdft_bcsr fb = { 0 }, pb = { 0 };
+        if (gdft_bcsr_from_dense(norb, 16, fock + s * norb * norb, 1e-8, &fb) != 0
+            || gdft_bcsr_sp2(model->blas, model->occ[s], &fb, 1e-8, 1e-8, 60, &pb, NULL, 1) != 0
+            || gdft_bcsr_to_dense(&pb, dens_out + s * norb * norb) != 0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        if (fac != 1.0) {
+            double *ds = dens_out + s * norb * norb;
+            for (int64_t k = 0; k < norb * norb; k++) ds[k] *= fac;
+        }
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
 static void diag(const model_t *model, int64_t norb, const double *fock, double *vecs, double *energies) {
     for (int64_t s = 0; s < model->spins; s++) {
         memcpy(vecs + s * norb * norb, fock + s * norb * norb, (size_t)(norb * norb) * sizeof(double));
@@ -2317,8 +2338,10 @@ static void converge(const model_t *model, const geom_t *geom, const double *ini
             diis_xtrap(model->blas, &diis, zeff);
             tgt = zeff;
         }
-        diag(model, norb, tgt, state->vecs, state->orb_e);
-        orb_dens(model, state->vecs, state->dens);
+        if (norb < 256 || nddo_sp2_dens(model, norb, tgt, state->dens) != 0) {
+            diag(model, norb, tgt, state->vecs, state->orb_e);
+            orb_dens(model, state->vecs, state->dens);
+        }
         prev = e;
         prev_err = largest;
     }

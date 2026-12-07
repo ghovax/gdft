@@ -1,6 +1,7 @@
 /* Polaritonic Quantum Chemistry: Pauli-Fierz QED-HF / QED-DFT with Exact Analytic
  * Nuclear Gradients and Coupled-Cluster QED-CCSD-1 with Cavity Rabi Splitting. */
 #include "../priv.h"
+#include "gdft/gdft_bcsr.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_linalg.h"
@@ -80,13 +81,23 @@ static int qed_scf_core(const gdft_job *job, const gdft_mol *m, const gdft_dfit 
     free(t_ao); free(v_ao);
     if (m->necp) gdft_ecp_add(m, bl, nth, h_ao, 1e-12);
 
-    memcpy(s_eig, s_ao, (size_t)nn * sizeof(double));
-    gdft_eigh(bl, n, s_eig, s_ev);
-    for (int64_t k = 0; k < n; k++) {
-        const double inv = (s_ev[k] > 1e-12) ? (1.0 / sqrt(s_ev[k])) : 0.0;
-        for (int64_t j = 0; j < n; j++) tmp[k * n + j] = s_eig[k * n + j] * inv;
+    int qed_z_ok = 0;
+    if (n >= 256) {
+        gdft_bcsr sb = { 0 }, zb = { 0 };
+        if (gdft_bcsr_from_dense(n, 16, s_ao, 1e-8, &sb) == 0
+            && gdft_bcsr_sinvhalf(bl, &sb, 1e-8, 1e-8, 40, &zb, NULL, nth) == 0
+            && gdft_bcsr_to_dense(&zb, x_orth) == 0)
+            qed_z_ok = 1;
     }
-    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, tmp, n, s_eig, n, 0.0, x_orth, n);
+    if (!qed_z_ok) {
+        memcpy(s_eig, s_ao, (size_t)nn * sizeof(double));
+        gdft_eigh(bl, n, s_eig, s_ev);
+        for (int64_t k = 0; k < n; k++) {
+            const double inv = (s_ev[k] > 1e-12) ? (1.0 / sqrt(s_ev[k])) : 0.0;
+            for (int64_t j = 0; j < n; j++) tmp[k * n + j] = s_eig[k * n + j] * inv;
+        }
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, tmp, n, s_eig, n, 0.0, x_orth, n);
+    }
 
     const double e_nuc = gdft_enuc(m->natm, m->zval, m->xyz_d);
     double e_elec = 0.0, e_dse = 0.0;
@@ -441,7 +452,17 @@ int gdft_qed_ccsd_run(const gdft_job *job, int nmodes, const gdft_qed_mode *mode
                             h_pol[(ov + md) * d_pol + (i * v + a)] = cpl;
                         }
                 }
-                gdft_eigh(bl, d_pol, h_pol, ev_pol);
+                if (d_pol > 64) {
+                    const int kr = (16 < (int)d_pol) ? 16 : (int)d_pol;
+                    double *vp = gdft_take((size_t)((int64_t)kr * d_pol) * sizeof(double));
+                    if (vp && gdft_dav_sym_lowest(bl, d_pol, kr, h_pol, ev_pol, vp, nth) == 0) {
+                        memcpy(h_pol, vp, (size_t)((int64_t)kr * d_pol) * sizeof(double));
+                    } else {
+                        gdft_eigh(bl, d_pol, h_pol, ev_pol);
+                    }
+                } else {
+                    gdft_eigh(bl, d_pol, h_pol, ev_pol);
+                }
                 /* Find the two polariton eigenstates with largest photon weight for mode 0 */
                 int p1 = 0, p2 = 1;
                 double w1 = -1.0, w2 = -1.0;
