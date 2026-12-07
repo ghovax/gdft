@@ -8,7 +8,7 @@ enum { XC_CHUNK = 4096,
     TK_BATCH = 32 };
 /* densities below this carry no weight in the quadrature, and their derivatives overflow single precision */
 static const double KERN_CUT = 1e-12;
-static const double _TD_COSX_WORK_MIN = 3.0e7;
+static const double _TD_COSX_WORK_MIN = 2.5e6;
 static const double _TD_RIS_THETA = 0.2;
 static const double _TD_RIS_TOL = 1e-11;
 static const double _TD_RIS_METRIC_TOL = 1e-10;

@@ -1469,10 +1469,15 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
     GDFT_SPAN_FN("drv");
     if (m->nspin == 2)
         return gdft_utd_run(w, job, m, grid, paired, res);
-    const char *ris_env = getenv("GDFT_TD_RIS");
-    if (ris_env && ris_env[0] == '1')
-        return gdft_td_ris_wfn(w, job, m, paired, res);
     const int64_t core = job->nfrozen, o = m->nocc - core, v = w->nmo - m->nocc;
+    const char *ris_env = getenv("GDFT_TD_RIS");
+    const int force_ris = ris_env && ris_env[0] == '1';
+    const int no_ris = ris_env && ris_env[0] == '0';
+    const int auto_ris = !no_ris && !job->ref && !job->td_noneq && job->root == 0
+        && w->schwarz && job->ci && job->ci->eri2c && job->ci->eri3c
+        && (w->n >= 600 || (o > 0 && v > 0 && o * v >= 200000));
+    if (force_ris || auto_ris)
+        return gdft_td_ris_wfn(w, job, m, paired, res);
     td_op op;
     int status = core >= 0 && o > 0 && v > 0 ? td_op_init(&op, w, job, m, grid, TD_OPCAP, core) : -1;
     if (!status)
