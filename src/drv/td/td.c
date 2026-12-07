@@ -26,6 +26,7 @@ static const double TD_GUESS_TIE = 1e-4;
 static const double TD_ORTH = 1e-7;
 static const double TD_SYM_TOL = 1e-5;
 static const double TD_SYM_DEGEN = 1e-4;
+static const double TD_POS_EIG = 1e-3;
 enum { TD_SYM_PTS = 24 };
 
 /* orbital pairs above the cut, X first and Y second, in orbital order */
@@ -1359,8 +1360,18 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                          minus, res_p, res_m)
                    : gdft_dav_tda(bl, size, dim, track, nthreads, basis, img, energy, c_plus, plus, res_p))
             goto done;
+        int64_t skip = 0;
+        if (paired) {
+            while (skip < track && energy[skip] < TD_POS_EIG)
+                skip++;
+            if (skip > track - 1)
+                skip = track - 1;
+        }
+        const int64_t end_s = (skip + ns < track) ? (skip + ns) : track;
         open = 0;
-        for (int64_t s = 0; s < ns; s++) {
+        for (int64_t s = 0; s < skip; s++)
+            pending[s] = 0;
+        for (int64_t s = skip; s < end_s; s++) {
             double worst = gdft_scf_max_f(dim, res_p + s * dim);
             if (paired)
                 worst = fmax(worst, gdft_scf_max_f(dim, res_m + s * dim));
@@ -1368,7 +1379,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
             open += pending[s];
         }
         int probe = 0;
-        for (int64_t s = ns; s < track; s++) {
+        for (int64_t s = end_s; s < track; s++) {
             double worst = gdft_scf_max_f(dim, res_p + s * dim);
             double norm = 0.0;
             const double *restrict rp = res_p + s * dim;
@@ -1380,7 +1391,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                 for (int64_t k = 0; k < dim; k++)
                     norm += rm[k] * rm[k];
             }
-            pending[s] = worst > TD_PROBE && energy[s] - sqrt(norm) < energy[ns - 1];
+            pending[s] = worst > TD_PROBE && energy[s] - sqrt(norm) < energy[end_s - 1];
             probe += pending[s];
         }
         if ((!open && !probe) || size >= dim)
@@ -1430,17 +1441,28 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
             }
         }
     }
+    int64_t skip_out = 0;
+    if (paired) {
+        while (skip_out < track && energy[skip_out] < TD_POS_EIG)
+            skip_out++;
+        if (skip_out > track - 1)
+            skip_out = 0;
+    }
+    int64_t n_avail = track - skip_out;
+    if (n_avail > ns)
+        n_avail = ns;
     res->td_unconv = open;
     res->has_osc = job->ci->r != 0;
-    res->n_ex = (int)(ns < res->state_cap ? ns : res->state_cap);
-    for (int64_t s = 0; s < ns && s < res->state_cap; s++) {
+    res->n_ex = (int)(n_avail < res->state_cap ? n_avail : res->state_cap);
+    for (int64_t s = 0; s < n_avail && s < res->state_cap; s++) {
+        const int64_t idx = skip_out + s;
         gdft_state *st = &res->states[s];
         memset(st, 0, sizeof(*st));
         st->em_angle = 90.0;
         snprintf(st->sym, sizeof(st->sym), "?Sym");
         st->mult = (m->nel[0] - m->nel[1]) + 1;
-        st->ha = energy[s];
-        const double *vp = plus + s * dim;
+        st->ha = energy[idx];
+        const double *vp = plus + idx * dim;
         if (dip_ao && dip_mo) {
             double d2 = 0.0;
             for (int k = 0; k < 3; k++) {
