@@ -3145,10 +3145,12 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     }
     {
         GDFT_SPAN(sp_p2, "cc", "dlpno_pair_ints");
-        int64_t n_bvv_c = 0, n_ek_c = 0;
-        for (int64_t p = 0; p < npair; p++) if (pair_strong[p]) { if (bvv_pno[p]) n_bvv_c++; if (e_ki_ac_p[p]) n_ek_c++; }
+        int64_t n_bvv_c = 0, n_bov_c = 0, n_boo_c = 0, n_ek_c = 0;
+        for (int64_t p = 0; p < npair; p++) if (pair_strong[p]) { if (bvv_pno[p]) n_bvv_c++; if (bov_loc_p[p]) n_bov_c++; if (boo_loc_p[p]) n_boo_c++; if (e_ki_ac_p[p]) n_ek_c++; }
         GDFT_SPAN_ARG(sp_p2, "n_strong", n_strong);
         GDFT_SPAN_ARG(sp_p2, "bvv_cached_frac", n_strong > 0 ? (double)n_bvv_c / (double)n_strong : 0.0);
+        GDFT_SPAN_ARG(sp_p2, "bov_cached_frac", n_strong > 0 ? (double)n_bov_c / (double)n_strong : 0.0);
+        GDFT_SPAN_ARG(sp_p2, "boo_cached_frac", n_strong > 0 ? (double)n_boo_c / (double)n_strong : 0.0);
         GDFT_SPAN_ARG(sp_p2, "ek_cached_frac", n_strong > 0 ? (double)n_ek_c / (double)n_strong : 0.0);
         const int64_t p2_qb = nfit < _DLPNO_QBLK ? nfit : _DLPNO_QBLK;
         const int64_t p2_lb = o < 4 ? o : 4;
@@ -4615,7 +4617,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                     const double emin = eij < eik ? (eij < ejk ? eij : ejk) : (eik < ejk ? eik : ejk);
                     const double emid = eij + eik + ejk - emax - emin;
                     if (emax < 5.0 * tcut_pairs && emin < 2.0 * tcut_pairs) continue;
-                    if (tcut_tno >= 1e-7 && emid < 5.0 * tcut_pairs) continue;
+                    if (emid < 3.0 * tcut_pairs) continue;
                 }
                 ntrip++;
             }
@@ -4643,7 +4645,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             const double emin = eij < eik ? (eij < ejk ? eij : ejk) : (eik < ejk ? eik : ejk);
                             const double emid = eij + eik + ejk - emax - emin;
                             if (emax < 5.0 * tcut_pairs && emin < 2.0 * tcut_pairs) continue;
-                            if (tcut_tno >= 1e-7 && emid < 5.0 * tcut_pairs) continue;
+                            if (emid < 3.0 * tcut_pairs) continue;
                         }
                         tr_i[tidx] = i; tr_j[tidx] = j; tr_k[tidx] = k;
                         int64_t mt = 0;
@@ -4667,10 +4669,10 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
 
             /* Pre-check off-diagonal Fock to enable Pass 1 -> Pass 2a reuse for matching-nt strong triplets */
             double max_off_f = 0.0;
-            const double t1_fcut = (tcut_tno <= 0.0) ? 1e-6 : (tcut_tno >= 1e-7 ? 5e-3 : 2e-3);
-            const double t1_efrac = (tcut_tno >= 1e-7) ? 0.90 : _DLPNO_T1_E_FRAC;
-            const double t1_emin = (tcut_tno >= 1e-7) ? 1e-5 : _DLPNO_T1_E_MIN;
-            const double t1_tno_sc = (tcut_tno >= 1e-7) ? 10.0 : _DLPNO_T1_TNO_SCALE;
+            const double t1_fcut = (tcut_tno <= 0.0) ? 1e-6 : (tcut_tno >= 1e-7 ? 5e-3 : 3e-3);
+            const double t1_efrac = (tcut_tno <= 0.0) ? 1.0 : (tcut_tno >= 1e-7 ? 0.90 : 0.96);
+            const double t1_emin = (tcut_tno <= 0.0) ? 0.0 : (tcut_tno >= 1e-7 ? 1e-5 : 2e-6);
+            const double t1_tno_sc = (tcut_tno <= 0.0) ? 0.0 : (tcut_tno >= 1e-7 ? 10.0 : 5.0);
             uint8_t *has_off_f = gdft_take_zeros((size_t)o);
             for (int64_t i = 0; i < o; i++) {
                 for (int64_t j = 0; j < o; j++) {
@@ -4888,8 +4890,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         if (e_ik > max_ep) max_ep = e_ik;
                         if (e_jk > max_ep) max_ep = e_jk;
                         const double tno_cut = (tcut_tno <= 0.0) ? 0.0
-                            : ((tcut_tno >= 1e-7) ? ((max_ep >= 1e-3 && min_ep >= 1e-4) ? tcut_tno : (10.0 * tcut_tno))
-                                                  : (min_ep < 2e-4 ? (0.5 * tcut_tno) : (0.1 * tcut_tno)));
+                            : ((max_ep >= 1e-3 && min_ep >= 1e-4) ? tcut_tno : (10.0 * tcut_tno));
                         const double tno_cut_t1 = (tcut_tno <= 0.0) ? 0.0 : (t1_tno_sc * tcut_tno);
                         int64_t nt = 0, nt_c = 0;
                         if (tno_cut <= 0.0) {
