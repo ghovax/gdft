@@ -146,19 +146,101 @@ int gdft_validate_mol(const gdft_mol_spec *mol, gdft_diag *diag) {
     }
 
     const double min_d2 = GDFT_ATOM_MIN_DIST_BOHR * GDFT_ATOM_MIN_DIST_BOHR;
-    for (int i = 0; i < mol->natm; i++) {
-        for (int j = i + 1; j < mol->natm; j++) {
-            const double dx = mol->xyz[3 * i + 0] - mol->xyz[3 * j + 0];
-            const double dy = mol->xyz[3 * i + 1] - mol->xyz[3 * j + 1];
-            const double dz = mol->xyz[3 * i + 2] - mol->xyz[3 * j + 2];
-            const double d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < min_d2) {
-                char buf[256];
-                snprintf(buf, sizeof(buf), "atoms %d and %d are too close (%.4f bohr < %.2f bohr)",
-                    i, j, sqrt(d2), GDFT_ATOM_MIN_DIST_BOHR);
-                return set_diag(diag, GDFT_ERR_GEOM_OVERLAP, "xyz", buf);
+    if (mol->natm < 64) {
+        for (int i = 0; i < mol->natm; i++) {
+            for (int j = i + 1; j < mol->natm; j++) {
+                const double dx = mol->xyz[3 * i + 0] - mol->xyz[3 * j + 0];
+                const double dy = mol->xyz[3 * i + 1] - mol->xyz[3 * j + 1];
+                const double dz = mol->xyz[3 * i + 2] - mol->xyz[3 * j + 2];
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < min_d2) {
+                    char buf[256];
+                    snprintf(buf, sizeof(buf), "atoms %d and %d are too close (%.4f bohr < %.2f bohr)",
+                        i, j, sqrt(d2), GDFT_ATOM_MIN_DIST_BOHR);
+                    return set_diag(diag, GDFT_ERR_GEOM_OVERLAP, "xyz", buf);
+                }
             }
         }
+    } else {
+        double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+        for (int i = 0; i < mol->natm; i++) {
+            for (int k = 0; k < 3; k++) {
+                const double v = mol->xyz[3 * i + k];
+                if (v < lo[k]) lo[k] = v;
+                if (v > hi[k]) hi[k] = v;
+            }
+        }
+        int nc[3];
+        double cw[3];
+        for (int k = 0; k < 3; k++) {
+            const double span = hi[k] - lo[k] + 1e-6;
+            double w = GDFT_ATOM_MIN_DIST_BOHR;
+            int n = (int)ceil(span / w);
+            if (n < 1) n = 1;
+            if (n > 64) {
+                n = 64;
+                w = span / 64.0;
+            }
+            nc[k] = n;
+            cw[k] = w;
+        }
+        const gdft_mark vmark = gdft_arena_mark();
+        const int ncell = nc[0] * nc[1] * nc[2];
+        int *head = gdft_take((size_t)ncell * sizeof(int));
+        int *next = gdft_take((size_t)mol->natm * sizeof(int));
+        for (int c = 0; c < ncell; c++) head[c] = -1;
+        for (int i = 0; i < mol->natm; i++) {
+            int ix = (int)floor((mol->xyz[3 * i + 0] - lo[0]) / cw[0]);
+            int iy = (int)floor((mol->xyz[3 * i + 1] - lo[1]) / cw[1]);
+            int iz = (int)floor((mol->xyz[3 * i + 2] - lo[2]) / cw[2]);
+            if (ix < 0) ix = 0;
+            if (ix >= nc[0]) ix = nc[0] - 1;
+            if (iy < 0) iy = 0;
+            if (iy >= nc[1]) iy = nc[1] - 1;
+            if (iz < 0) iz = 0;
+            if (iz >= nc[2]) iz = nc[2] - 1;
+            const int cid = (ix * nc[1] + iy) * nc[2] + iz;
+            next[i] = head[cid];
+            head[cid] = i;
+        }
+        for (int i = 0; i < mol->natm; i++) {
+            int ix = (int)floor((mol->xyz[3 * i + 0] - lo[0]) / cw[0]);
+            int iy = (int)floor((mol->xyz[3 * i + 1] - lo[1]) / cw[1]);
+            int iz = (int)floor((mol->xyz[3 * i + 2] - lo[2]) / cw[2]);
+            if (ix < 0) ix = 0;
+            if (ix >= nc[0]) ix = nc[0] - 1;
+            if (iy < 0) iy = 0;
+            if (iy >= nc[1]) iy = nc[1] - 1;
+            if (iz < 0) iz = 0;
+            if (iz >= nc[2]) iz = nc[2] - 1;
+            for (int dx = -1; dx <= 1; dx++) {
+                const int jx = ix + dx;
+                if (jx < 0 || jx >= nc[0]) continue;
+                for (int dy = -1; dy <= 1; dy++) {
+                    const int jy = iy + dy;
+                    if (jy < 0 || jy >= nc[1]) continue;
+                    for (int dz = -1; dz <= 1; dz++) {
+                        const int jz = iz + dz;
+                        if (jz < 0 || jz >= nc[2]) continue;
+                        for (int j = head[(jx * nc[1] + jy) * nc[2] + jz]; j >= 0; j = next[j]) {
+                            if (j <= i) continue;
+                            const double rx = mol->xyz[3 * i + 0] - mol->xyz[3 * j + 0];
+                            const double ry = mol->xyz[3 * i + 1] - mol->xyz[3 * j + 1];
+                            const double rz = mol->xyz[3 * i + 2] - mol->xyz[3 * j + 2];
+                            const double d2 = rx * rx + ry * ry + rz * rz;
+                            if (d2 < min_d2) {
+                                gdft_arena_free(vmark);
+                                char buf[256];
+                                snprintf(buf, sizeof(buf), "atoms %d and %d are too close (%.4f bohr < %.2f bohr)",
+                                    i, j, sqrt(d2), GDFT_ATOM_MIN_DIST_BOHR);
+                                return set_diag(diag, GDFT_ERR_GEOM_OVERLAP, "xyz", buf);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        gdft_arena_free(vmark);
     }
 
     const int nelec = sum_z - mol->charge;

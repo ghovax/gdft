@@ -694,27 +694,92 @@ int gdft_ddlpb_init(int64_t natm, const double *restrict ctrs, const double *res
             lm_max, c->ylm_1sph + (size_t)g * (size_t)nlm, NULL, NULL);
     }
 
-    /* Build O(N) overlapping sphere neighbor graph via spatial cutoff */
+    /* Build O(N) overlapping sphere neighbor graph via 3D spatial cell list */
+    double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 }, max_rad = 1.0;
+    for (int64_t i = 0; i < natm; i++) {
+        if (c->rad[i] > max_rad) max_rad = c->rad[i];
+        for (int k = 0; k < 3; k++) {
+            const double v = c->ctrs[3 * i + k];
+            if (v < lo[k]) lo[k] = v;
+            if (v > hi[k]) hi[k] = v;
+        }
+    }
+    const double cell_base = 2.0 * max_rad > 1.0 ? 2.0 * max_rad : 1.0;
+    int64_t nc[3];
+    double cw[3];
+    for (int k = 0; k < 3; k++) {
+        const double span = hi[k] - lo[k] + 1e-6;
+        double w = cell_base;
+        int64_t n = (int64_t)ceil(span / w);
+        if (n < 1) n = 1;
+        if (n > 64) {
+            n = 64;
+            w = span / 64.0;
+        }
+        nc[k] = n;
+        cw[k] = w;
+    }
+    const gdft_mark lmark = gdft_arena_mark();
+    const int64_t ncell = nc[0] * nc[1] * nc[2];
+    int64_t *head = (int64_t *)gdft_take((size_t)ncell * sizeof(int64_t));
+    int64_t *next = (int64_t *)gdft_take((size_t)natm * sizeof(int64_t));
+    for (int64_t k = 0; k < ncell; k++) head[k] = -1;
+    for (int64_t i = 0; i < natm; i++) {
+        int64_t ix = (int64_t)floor((c->ctrs[3 * i + 0] - lo[0]) / cw[0]);
+        int64_t iy = (int64_t)floor((c->ctrs[3 * i + 1] - lo[1]) / cw[1]);
+        int64_t iz = (int64_t)floor((c->ctrs[3 * i + 2] - lo[2]) / cw[2]);
+        if (ix < 0) ix = 0;
+        if (ix >= nc[0]) ix = nc[0] - 1;
+        if (iy < 0) iy = 0;
+        if (iy >= nc[1]) iy = nc[1] - 1;
+        if (iz < 0) iz = 0;
+        if (iz >= nc[2]) iz = nc[2] - 1;
+        const int64_t cid = (ix * nc[1] + iy) * nc[2] + iz;
+        next[i] = head[cid];
+        head[cid] = i;
+    }
     int64_t cap = natm * 16 + 16;
     c->nbr_idx = (int64_t *)malloc((size_t)cap * sizeof(int64_t));
     int64_t nnz = 0;
     for (int64_t i = 0; i < natm; i++) {
         c->nbr_off[i] = nnz;
-        for (int64_t j = 0; j < natm; j++) {
-            if (i == j) continue;
-            const double dx = c->ctrs[3 * i + 0] - c->ctrs[3 * j + 0];
-            const double dy = c->ctrs[3 * i + 1] - c->ctrs[3 * j + 1];
-            const double dz = c->ctrs[3 * i + 2] - c->ctrs[3 * j + 2];
-            const double d = sqrt(dx * dx + dy * dy + dz * dz);
-            if (d < c->rad[i] + c->rad[j]) {
-                if (nnz >= cap) {
-                    cap *= 2;
-                    c->nbr_idx = (int64_t *)realloc(c->nbr_idx, (size_t)cap * sizeof(int64_t));
+        int64_t ix = (int64_t)floor((c->ctrs[3 * i + 0] - lo[0]) / cw[0]);
+        int64_t iy = (int64_t)floor((c->ctrs[3 * i + 1] - lo[1]) / cw[1]);
+        int64_t iz = (int64_t)floor((c->ctrs[3 * i + 2] - lo[2]) / cw[2]);
+        if (ix < 0) ix = 0;
+        if (ix >= nc[0]) ix = nc[0] - 1;
+        if (iy < 0) iy = 0;
+        if (iy >= nc[1]) iy = nc[1] - 1;
+        if (iz < 0) iz = 0;
+        if (iz >= nc[2]) iz = nc[2] - 1;
+        for (int64_t dx = -1; dx <= 1; dx++) {
+            const int64_t jx = ix + dx;
+            if (jx < 0 || jx >= nc[0]) continue;
+            for (int64_t dy = -1; dy <= 1; dy++) {
+                const int64_t jy = iy + dy;
+                if (jy < 0 || jy >= nc[1]) continue;
+                for (int64_t dz = -1; dz <= 1; dz++) {
+                    const int64_t jz = iz + dz;
+                    if (jz < 0 || jz >= nc[2]) continue;
+                    for (int64_t j = head[(jx * nc[1] + jy) * nc[2] + jz]; j >= 0; j = next[j]) {
+                        if (i == j) continue;
+                        const double rx = c->ctrs[3 * i + 0] - c->ctrs[3 * j + 0];
+                        const double ry = c->ctrs[3 * i + 1] - c->ctrs[3 * j + 1];
+                        const double rz = c->ctrs[3 * i + 2] - c->ctrs[3 * j + 2];
+                        const double rsum = c->rad[i] + c->rad[j];
+                        if (rx * rx + ry * ry + rz * rz < rsum * rsum) {
+                            if (nnz >= cap) {
+                                cap *= 2;
+                                c->nbr_idx = (int64_t *)realloc(c->nbr_idx, (size_t)cap * sizeof(int64_t));
+                            }
+                            c->nbr_idx[nnz++] = j;
+                        }
+                    }
                 }
-                c->nbr_idx[nnz++] = j;
             }
         }
     }
+    gdft_arena_free(lmark);
     c->nbr_off[natm] = nnz;
     c->nnz = nnz;
     c->L_off = (double *)calloc((size_t)(nnz > 0 ? nnz : 1) * (size_t)nlm * (size_t)nlm, sizeof(double));

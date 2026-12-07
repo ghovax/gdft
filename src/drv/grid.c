@@ -151,18 +151,20 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     }
     free(atom_off);
 
-    double *inv_dist = calloc((size_t)(m->natm * m->natm), sizeof(double));
+    double *inv_dist = (m->natm < 32) ? calloc((size_t)(m->natm * m->natm), sizeof(double)) : NULL;
     double *adjust = calloc((size_t)(m->natm * m->natm), sizeof(double));
     for (int a = 0; a < m->natm; a++) {
         double ra = bs_rad(m->z[a]);
         for (int b = 0; b < m->natm; b++) {
             if (a == b)
                 continue;
-            double dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
-            double dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
-            double dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
-            double d = sqrt(dx * dx + dy * dy + dz * dz);
-            inv_dist[a * m->natm + b] = d > 1e-12 ? 1.0 / d : 0.0;
+            if (inv_dist) {
+                double dx = m->xyz_f[3 * a + 0] - m->xyz_f[3 * b + 0];
+                double dy = m->xyz_f[3 * a + 1] - m->xyz_f[3 * b + 1];
+                double dz = m->xyz_f[3 * a + 2] - m->xyz_f[3 * b + 2];
+                double d = sqrt(dx * dx + dy * dy + dz * dz);
+                inv_dist[a * m->natm + b] = d > 1e-12 ? 1.0 / d : 0.0;
+            }
             double rb = bs_rad(m->z[b]);
             double chi = sqrt(ra / rb);
             double u = (chi - 1.0) / (chi + 1.0);

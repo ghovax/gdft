@@ -17,8 +17,58 @@ static void reflection(const double *normal, double *R) {
     const double n = snorm(normal), v[3] = {normal[0] / n, normal[1] / n, normal[2] / n};
     for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) R[3 * i + j] = (i == j) - 2 * v[i] * v[j];
 }
+typedef struct {
+    double lo[3], cw[3];
+    int nc[3];
+    int *head, *next;
+} pg_cells;
+
+static void pg_cells_build(const double *x, int n, double cell_w, pg_cells *c) {
+    double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+    for (int i = 0; i < n; i++) {
+        for (int k = 0; k < 3; k++) {
+            const double v = x[3 * i + k];
+            if (v < lo[k]) lo[k] = v;
+            if (v > hi[k]) hi[k] = v;
+        }
+    }
+    const double base_w = cell_w > 1e-3 ? cell_w : 1e-3;
+    for (int k = 0; k < 3; k++) {
+        const double span = hi[k] - lo[k] + 1e-6;
+        double w = base_w;
+        int m = (int)ceil(span / w);
+        if (m < 1) m = 1;
+        if (m > 64) {
+            m = 64;
+            w = span / 64.0;
+        }
+        c->lo[k] = lo[k];
+        c->cw[k] = w;
+        c->nc[k] = m;
+    }
+    const int ncell = c->nc[0] * c->nc[1] * c->nc[2];
+    c->head = pg_tmalloc((size_t)ncell * sizeof(int));
+    c->next = pg_tmalloc((size_t)n * sizeof(int));
+    for (int i = 0; i < ncell; i++) c->head[i] = -1;
+    for (int i = 0; i < n; i++) {
+        int ix = (int)floor((x[3 * i + 0] - c->lo[0]) / c->cw[0]);
+        int iy = (int)floor((x[3 * i + 1] - c->lo[1]) / c->cw[1]);
+        int iz = (int)floor((x[3 * i + 2] - c->lo[2]) / c->cw[2]);
+        if (ix < 0) ix = 0;
+        if (ix >= c->nc[0]) ix = c->nc[0] - 1;
+        if (iy < 0) iy = 0;
+        if (iy >= c->nc[1]) iy = c->nc[1] - 1;
+        if (iz < 0) iz = 0;
+        if (iz >= c->nc[2]) iz = c->nc[2] - 1;
+        const int cid = (ix * c->nc[1] + iy) * c->nc[2] + iz;
+        c->next[i] = c->head[cid];
+        c->head[cid] = i;
+    }
+}
+
 /* atom each atom moves to, or 0 when the operation does not map the molecule onto itself */
-static int permutation(const double *M, const int64_t *z, const double *x, int n, double tol, int *target, char *used) {
+static int permutation(const double *M, const int64_t *z, const double *x, int n, double tol,
+    const pg_cells *cells, int *target, char *used) {
     const double tol2 = tol * tol;
     memset(used, 0, (size_t)n);
     for (int i = 0; i < n; i++) {
@@ -26,11 +76,28 @@ static int permutation(const double *M, const int64_t *z, const double *x, int n
         const double m[3] = {sdot(M, r), sdot(M + 3, r), sdot(M + 6, r)};
         double best = INFINITY;
         int at = -1;
-        for (int j = 0; j < n; j++) {
-            if (z[j] != z[i]) continue;
-            const double dx = m[0] - x[3 * j], dy = m[1] - x[3 * j + 1], dz = m[2] - x[3 * j + 2];
-            const double d = dx * dx + dy * dy + dz * dz;
-            if (d < best) { best = d; at = j; }
+        int ix = (int)floor((m[0] - cells->lo[0]) / cells->cw[0]);
+        int iy = (int)floor((m[1] - cells->lo[1]) / cells->cw[1]);
+        int iz = (int)floor((m[2] - cells->lo[2]) / cells->cw[2]);
+        if (ix < -1 || ix > cells->nc[0] || iy < -1 || iy > cells->nc[1] || iz < -1 || iz > cells->nc[2])
+            return 0;
+        for (int dx = -1; dx <= 1; dx++) {
+            const int jx = ix + dx;
+            if (jx < 0 || jx >= cells->nc[0]) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                const int jy = iy + dy;
+                if (jy < 0 || jy >= cells->nc[1]) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    const int jz = iz + dz;
+                    if (jz < 0 || jz >= cells->nc[2]) continue;
+                    for (int j = cells->head[(jx * cells->nc[1] + jy) * cells->nc[2] + jz]; j >= 0; j = cells->next[j]) {
+                        if (z[j] != z[i]) continue;
+                        const double rx = m[0] - x[3 * j], ry = m[1] - x[3 * j + 1], rz = m[2] - x[3 * j + 2];
+                        const double d = rx * rx + ry * ry + rz * rz;
+                        if (d < best) { best = d; at = j; }
+                    }
+                }
+            }
         }
         if (at < 0 || best > tol2 || used[at]) return 0;
         used[at] = 1;
@@ -78,15 +145,36 @@ static vecs directions(const int64_t *z, const double *x, int n, const double *m
         for (int k = 0; k < 3; k++) add3(&out, col[k]);
         return out;
     }
-    vecs mid = {0}, diff = {0};
-    for (int i = 0; i < n; i++)
-        for (int j = i + 1; j < n; j++) {
-            if (z[i] != z[j]) continue;
-            double m[3], d[3];
-            for (int k = 0; k < 3; k++) { m[k] = (x[3 * i + k] + x[3 * j + k]) / 2; d[k] = x[3 * i + k] - x[3 * j + k]; }
-            add3(&mid, m);
-            add3(&diff, d);
+    /* Generate candidate midpoints/diffs from the smallest non-zero radial shell with >= 2 same-element atoms */
+    double *rad = pg_tmalloc((size_t)n * sizeof(double));
+    for (int i = 0; i < n; i++) rad[i] = snorm(x + 3 * i);
+    int *shell = pg_tmalloc((size_t)n * sizeof(int));
+    int nshell = 0, best_cnt = n + 1;
+    for (int i = 0; i < n; i++) {
+        if (rad[i] <= 1e-4) continue;
+        int cnt = 0;
+        for (int j = 0; j < n; j++)
+            if (z[j] == z[i] && fabs(rad[j] - rad[i]) <= 1e-2) cnt++;
+        if (cnt >= 2 && cnt < best_cnt) {
+            best_cnt = cnt;
+            nshell = 0;
+            for (int j = 0; j < n; j++)
+                if (z[j] == z[i] && fabs(rad[j] - rad[i]) <= 1e-2) shell[nshell++] = j;
         }
+    }
+    vecs mid = {0}, diff = {0};
+    if (nshell >= 2) {
+        for (int ii = 0; ii < nshell; ii++) {
+            const int i = shell[ii];
+            for (int jj = ii + 1; jj < nshell; jj++) {
+                const int j = shell[jj];
+                double m[3], d[3];
+                for (int k = 0; k < 3; k++) { m[k] = (x[3 * i + k] + x[3 * j + k]) / 2; d[k] = x[3 * i + k] - x[3 * j + k]; }
+                add3(&mid, m);
+                add3(&diff, d);
+            }
+        }
+    }
     if (s01 != s12) {
         const double *unique = s01 ? col[2] : col[0];
         vecs flat = {0};
@@ -128,7 +216,7 @@ static vecs directions(const int64_t *z, const double *x, int n, const double *m
     return found;
 }
 /* operations closed under multiplication; returns their number or -1 */
-static int closure(double *ops, int n, const int64_t *z, const double *x, int natom, double tol, int *perm, char *used) {
+static int closure(double *ops, int n, const int64_t *z, const double *x, int natom, double tol, const pg_cells *cells, int *perm, char *used) {
     enum { CAP = 120 * 121 + 200 };
     double *all = pg_tmalloc(CAP * 9 * sizeof(double)), *fresh = pg_tmalloc(CAP * 9 * sizeof(double));
     if (n > 120) return -1;
@@ -153,7 +241,7 @@ static int closure(double *ops, int n, const int64_t *z, const double *x, int na
     }
     int m = 0;
     for (int i = 0; i < n; i++)
-        if (permutation(all + 9 * i, z, x, natom, 4 * tol, perm + (size_t)m * natom, used)) memcpy(ops + 9 * m++, all + 9 * i, 9 * sizeof(double));
+        if (permutation(all + 9 * i, z, x, natom, 4 * tol, cells, perm + (size_t)m * natom, used)) memcpy(ops + 9 * m++, all + 9 * i, 9 * sizeof(double));
     return m;
 }
 /* operations made exact for the symmetrized geometry */
@@ -301,6 +389,8 @@ pg_group *pg_point_group(pg_arena *a, const int64_t *numbers, const double *xyz,
     pg_eigh(3, tensor, moments, axes);
     const int linear = moments[0] < 1e-6 * (moments[2] > 1e-9 ? moments[2] : 1e-9);
     double *found = NULL;
+    pg_cells cells;
+    pg_cells_build(x, natom, fmax(4.0 * tolerance, 1e-3), &cells);
     int *perm = pg_tmalloc((size_t)natom * sizeof(int));
     char *used = pg_tmalloc((size_t)natom);
     int nfound = 0, fcap = 0, nseen = 0, scap = 0;
@@ -313,7 +403,7 @@ pg_group *pg_point_group(pg_arena *a, const int64_t *numbers, const double *xyz,
         if (k_ == nseen) {                                                                                \
             if (nseen == scap) { scap = scap * 2 + 256; seen = pg_trealloc(seen, (size_t)scap * 72); }    \
             memcpy(seen + 9 * nseen++, m_, 72);                                                           \
-            if (permutation(m_, numbers, x, natom, tolerance, perm, used)) {                              \
+            if (permutation(m_, numbers, x, natom, tolerance, &cells, perm, used)) {                              \
                 if (nfound == fcap) { fcap = fcap * 2 + 64; found = pg_trealloc(found, (size_t)fcap * 72); } \
                 memcpy(found + 9 * nfound++, m_, 72);                                                     \
             }                                                                                             \
@@ -408,7 +498,7 @@ pg_group *pg_point_group(pg_arena *a, const int64_t *numbers, const double *xyz,
     int *perms = pg_tmalloc(121 * (size_t)natom * sizeof(int));
     if (nfound > 120) goto fail;
     memcpy(ops, found, (size_t)nfound * 72);
-    int order = closure(ops, nfound, numbers, x, natom, tolerance, perms, used);
+    int order = closure(ops, nfound, numbers, x, natom, tolerance, &cells, perms, used);
     if (order < 1) goto fail;
     if (!linear) idealize(ops, order, perms, x, natom);
     double normal[3] = {0};

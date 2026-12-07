@@ -99,6 +99,70 @@ static inline void tor_vecs(const double *pi, const double *pj, const double *pk
     }
 }
 
+typedef struct {
+    double lo[3], cw[3];
+    int64_t nc[3];
+    int64_t *head, *next;
+} chem_cells;
+
+static void chem_cells_build(int64_t natom, const double *xyz, double cell_w, chem_cells *c) {
+    double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
+    for (int64_t i = 0; i < natom; i++) {
+        for (int k = 0; k < 3; k++) {
+            const double v = xyz[i * 3 + k];
+            if (v < lo[k]) lo[k] = v;
+            if (v > hi[k]) hi[k] = v;
+        }
+    }
+    const double base_w = cell_w > 1e-3 ? cell_w : 1e-3;
+    for (int k = 0; k < 3; k++) {
+        const double span = hi[k] - lo[k] + 1e-6;
+        double w = base_w;
+        int64_t n = (int64_t)ceil(span / w);
+        if (n < 1) n = 1;
+        if (n > 64) {
+            n = 64;
+            w = span / 64.0;
+        }
+        c->lo[k] = lo[k];
+        c->cw[k] = w;
+        c->nc[k] = n;
+    }
+    const int64_t ncell = c->nc[0] * c->nc[1] * c->nc[2];
+    c->head = gdft_take((size_t)ncell * sizeof(int64_t));
+    c->next = gdft_take((size_t)natom * sizeof(int64_t));
+    for (int64_t i = 0; i < ncell; i++) c->head[i] = -1;
+    for (int64_t i = 0; i < natom; i++) {
+        int64_t ix = (int64_t)floor((xyz[i * 3 + 0] - c->lo[0]) / c->cw[0]);
+        int64_t iy = (int64_t)floor((xyz[i * 3 + 1] - c->lo[1]) / c->cw[1]);
+        int64_t iz = (int64_t)floor((xyz[i * 3 + 2] - c->lo[2]) / c->cw[2]);
+        if (ix < 0) ix = 0;
+        if (ix >= c->nc[0]) ix = c->nc[0] - 1;
+        if (iy < 0) iy = 0;
+        if (iy >= c->nc[1]) iy = c->nc[1] - 1;
+        if (iz < 0) iz = 0;
+        if (iz >= c->nc[2]) iz = c->nc[2] - 1;
+        const int64_t cid = (ix * c->nc[1] + iy) * c->nc[2] + iz;
+        c->next[i] = c->head[cid];
+        c->head[cid] = i;
+    }
+}
+
+static inline void chem_cell_of(const chem_cells *c, const double *r, int64_t *ix, int64_t *iy, int64_t *iz) {
+    int64_t x = (int64_t)floor((r[0] - c->lo[0]) / c->cw[0]);
+    int64_t y = (int64_t)floor((r[1] - c->lo[1]) / c->cw[1]);
+    int64_t z = (int64_t)floor((r[2] - c->lo[2]) / c->cw[2]);
+    if (x < 0) x = 0;
+    if (x >= c->nc[0]) x = c->nc[0] - 1;
+    if (y < 0) y = 0;
+    if (y >= c->nc[1]) y = c->nc[1] - 1;
+    if (z < 0) z = 0;
+    if (z >= c->nc[2]) z = c->nc[2] - 1;
+    *ix = x;
+    *iy = y;
+    *iz = z;
+}
+
 int gdft_chem_mhess(int64_t natom, const int64_t *nums, const double *xyz, double k_str,
     double bend_cst, double tor_cst, const double *expn,
     const double *ref_dists, double term_tol, double bend_min_sine,
@@ -114,49 +178,140 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const double *xyz, doubl
 
     const gdft_mark mark = gdft_arena_mark();
     int *rows = gdft_take((size_t)natom * sizeof(int));
-    double *damp = gdft_take((size_t)(natom * natom) * sizeof(double));
-    int64_t *deg = gdft_take_zeros((size_t)natom * sizeof(int64_t));
-    int64_t *nbrs = gdft_take((size_t)(natom * natom) * sizeof(int64_t));
-
     for (int64_t i = 0; i < natom; i++) {
         const int64_t z = nums[i];
         rows[i] = z <= 2 ? 0 : (z <= 10 ? 1 : 2);
     }
 
+    double max_r_ref = 0.0, min_alpha = 1e30;
+    for (int k = 0; k < 9; k++) {
+        if (ref_dists[k] > max_r_ref) max_r_ref = ref_dists[k];
+        if (expn[k] > 0.0 && expn[k] < min_alpha) min_alpha = expn[k];
+    }
+    if (min_alpha >= 1e29) min_alpha = 0.1;
+
+    /* Pass 1: find max_damp over pairs with r <= max_r_ref (val <= 1.0 outside max_r_ref) */
     double max_damp = 0.0;
-    for (int64_t i = 0; i < natom; i++) {
-        damp[i * natom + i] = 0.0;
-        const int ri = rows[i];
-        for (int64_t j = i + 1; j < natom; j++) {
-            const double dx = xyz[i * 3 + 0] - xyz[j * 3 + 0];
-            const double dy = xyz[i * 3 + 1] - xyz[j * 3 + 1];
-            const double dz = xyz[i * 3 + 2] - xyz[j * 3 + 2];
-            const double r2 = dx * dx + dy * dy + dz * dz;
-            const int rj = rows[j];
-            const double alpha = expn[ri * 3 + rj];
-            const double r_ref = ref_dists[ri * 3 + rj];
-            const double val = exp(alpha * (r_ref * r_ref - r2));
-            damp[i * natom + j] = val;
-            damp[j * natom + i] = val;
-            if (val > max_damp)
-                max_damp = val;
+    {
+        const gdft_mark m1 = gdft_arena_mark();
+        chem_cells c1;
+        chem_cells_build(natom, xyz, max_r_ref > 1.0 ? max_r_ref : 1.0, &c1);
+        const double mr2 = max_r_ref * max_r_ref;
+        for (int64_t i = 0; i < natom; i++) {
+            const int ri = rows[i];
+            int64_t ix, iy, iz;
+            chem_cell_of(&c1, xyz + i * 3, &ix, &iy, &iz);
+            for (int64_t dx = -1; dx <= 1; dx++) {
+                const int64_t jx = ix + dx;
+                if (jx < 0 || jx >= c1.nc[0]) continue;
+                for (int64_t dy = -1; dy <= 1; dy++) {
+                    const int64_t jy = iy + dy;
+                    if (jy < 0 || jy >= c1.nc[1]) continue;
+                    for (int64_t dz = -1; dz <= 1; dz++) {
+                        const int64_t jz = iz + dz;
+                        if (jz < 0 || jz >= c1.nc[2]) continue;
+                        for (int64_t j = c1.head[(jx * c1.nc[1] + jy) * c1.nc[2] + jz]; j >= 0; j = c1.next[j]) {
+                            if (j <= i) continue;
+                            const double rx = xyz[i * 3 + 0] - xyz[j * 3 + 0];
+                            const double ry = xyz[i * 3 + 1] - xyz[j * 3 + 1];
+                            const double rz = xyz[i * 3 + 2] - xyz[j * 3 + 2];
+                            const double r2 = rx * rx + ry * ry + rz * rz;
+                            if (r2 > mr2) continue;
+                            const int rj = rows[j];
+                            const double r_ref = ref_dists[ri * 3 + rj];
+                            const double val = exp(expn[ri * 3 + rj] * (r_ref * r_ref - r2));
+                            if (val > max_damp) max_damp = val;
+                        }
+                    }
+                }
+            }
         }
+        gdft_arena_free(m1);
     }
 
     const double norm_max = max_damp > 1.0 ? max_damp : 1.0;
     const double nbr_tol = term_tol / norm_max;
+    const double log_term = nbr_tol > 1e-300 ? -log(nbr_tol) : 700.0;
+    const double r_cut2 = max_r_ref * max_r_ref + (log_term > 0.0 ? log_term / min_alpha : 0.0);
+    const double r_cut = sqrt(r_cut2 > 1.0 ? r_cut2 : 1.0);
+
+    /* Pass 2: build O(N) CSR neighbor list (nb_off, nb_idx, nb_damp) via 3D spatial cell list */
+    chem_cells cells;
+    chem_cells_build(natom, xyz, r_cut, &cells);
+    int64_t *nb_off = gdft_take_zeros((size_t)(natom + 1) * sizeof(int64_t));
     for (int64_t i = 0; i < natom; i++) {
-        for (int64_t j = 0; j < natom; j++) {
-            if (damp[i * natom + j] > nbr_tol) {
-                nbrs[i * natom + deg[i]++] = j;
+        const int ri = rows[i];
+        int64_t ix, iy, iz, cnt = 0;
+        chem_cell_of(&cells, xyz + i * 3, &ix, &iy, &iz);
+        for (int64_t dx = -1; dx <= 1; dx++) {
+            const int64_t jx = ix + dx;
+            if (jx < 0 || jx >= cells.nc[0]) continue;
+            for (int64_t dy = -1; dy <= 1; dy++) {
+                const int64_t jy = iy + dy;
+                if (jy < 0 || jy >= cells.nc[1]) continue;
+                for (int64_t dz = -1; dz <= 1; dz++) {
+                    const int64_t jz = iz + dz;
+                    if (jz < 0 || jz >= cells.nc[2]) continue;
+                    for (int64_t j = cells.head[(jx * cells.nc[1] + jy) * cells.nc[2] + jz]; j >= 0; j = cells.next[j]) {
+                        if (j == i) continue;
+                        const double rx = xyz[i * 3 + 0] - xyz[j * 3 + 0];
+                        const double ry = xyz[i * 3 + 1] - xyz[j * 3 + 1];
+                        const double rz = xyz[i * 3 + 2] - xyz[j * 3 + 2];
+                        const double r2 = rx * rx + ry * ry + rz * rz;
+                        if (r2 > r_cut2) continue;
+                        const int rj = rows[j];
+                        const double r_ref = ref_dists[ri * 3 + rj];
+                        const double val = exp(expn[ri * 3 + rj] * (r_ref * r_ref - r2));
+                        if (val > nbr_tol) cnt++;
+                    }
+                }
+            }
+        }
+        nb_off[i + 1] = nb_off[i] + cnt;
+    }
+    const int64_t nnz = nb_off[natom];
+    int64_t *nb_idx = gdft_take((size_t)(nnz > 0 ? nnz : 1) * sizeof(int64_t));
+    double *nb_damp = gdft_take((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
+    for (int64_t i = 0; i < natom; i++) {
+        const int ri = rows[i];
+        int64_t ix, iy, iz, pos = nb_off[i];
+        chem_cell_of(&cells, xyz + i * 3, &ix, &iy, &iz);
+        for (int64_t dx = -1; dx <= 1; dx++) {
+            const int64_t jx = ix + dx;
+            if (jx < 0 || jx >= cells.nc[0]) continue;
+            for (int64_t dy = -1; dy <= 1; dy++) {
+                const int64_t jy = iy + dy;
+                if (jy < 0 || jy >= cells.nc[1]) continue;
+                for (int64_t dz = -1; dz <= 1; dz++) {
+                    const int64_t jz = iz + dz;
+                    if (jz < 0 || jz >= cells.nc[2]) continue;
+                    for (int64_t j = cells.head[(jx * cells.nc[1] + jy) * cells.nc[2] + jz]; j >= 0; j = cells.next[j]) {
+                        if (j == i) continue;
+                        const double rx = xyz[i * 3 + 0] - xyz[j * 3 + 0];
+                        const double ry = xyz[i * 3 + 1] - xyz[j * 3 + 1];
+                        const double rz = xyz[i * 3 + 2] - xyz[j * 3 + 2];
+                        const double r2 = rx * rx + ry * ry + rz * rz;
+                        if (r2 > r_cut2) continue;
+                        const int rj = rows[j];
+                        const double r_ref = ref_dists[ri * 3 + rj];
+                        const double val = exp(expn[ri * 3 + rj] * (r_ref * r_ref - r2));
+                        if (val > nbr_tol) {
+                            nb_idx[pos] = j;
+                            nb_damp[pos] = val;
+                            pos++;
+                        }
+                    }
+                }
             }
         }
     }
 
     /* Stretches */
     for (int64_t i = 0; i < natom; i++) {
-        for (int64_t j = i + 1; j < natom; j++) {
-            const double w = damp[i * natom + j];
+        for (int64_t k = nb_off[i]; k < nb_off[i + 1]; k++) {
+            const int64_t j = nb_idx[k];
+            if (j <= i) continue;
+            const double w = nb_damp[k];
             if (w <= term_tol)
                 continue;
             const double dx = xyz[i * 3 + 0] - xyz[j * 3 + 0];
@@ -172,14 +327,13 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const double *xyz, doubl
 
     /* Bends */
     for (int64_t ctr = 0; ctr < natom; ctr++) {
-        const int64_t d = deg[ctr];
-        const int64_t *cnbrs = nbrs + ctr * natom;
-        for (int64_t ai = 0; ai < d; ai++) {
-            const int64_t h0 = cnbrs[ai];
-            const double w1 = damp[h0 * natom + ctr];
-            for (int64_t bi = ai + 1; bi < d; bi++) {
-                const int64_t last = cnbrs[bi];
-                const double w = w1 * damp[ctr * natom + last];
+        const int64_t c0 = nb_off[ctr], c1 = nb_off[ctr + 1];
+        for (int64_t ai = c0; ai < c1; ai++) {
+            const int64_t h0 = nb_idx[ai];
+            const double w1 = nb_damp[ai];
+            for (int64_t bi = ai + 1; bi < c1; bi++) {
+                const int64_t last = nb_idx[bi];
+                const double w = w1 * nb_damp[bi];
                 if (w <= term_tol)
                     continue;
                 double bvecs[9];
@@ -194,25 +348,23 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const double *xyz, doubl
 
     /* Torsions */
     for (int64_t ctr = 0; ctr < natom; ctr++) {
-        const int64_t dc = deg[ctr];
-        const int64_t *cnbrs = nbrs + ctr * natom;
-        for (int64_t bi = 0; bi < dc; bi++) {
-            const int64_t other = cnbrs[bi];
+        const int64_t c0 = nb_off[ctr], c1 = nb_off[ctr + 1];
+        for (int64_t bi = c0; bi < c1; bi++) {
+            const int64_t other = nb_idx[bi];
             if (other <= ctr)
                 continue;
-            const double w_mid = damp[ctr * natom + other];
-            const int64_t do_ = deg[other];
-            const int64_t *onbrs = nbrs + other * natom;
-            for (int64_t ai = 0; ai < dc; ai++) {
-                const int64_t h0 = cnbrs[ai];
+            const double w_mid = nb_damp[bi];
+            const int64_t o0 = nb_off[other], o1 = nb_off[other + 1];
+            for (int64_t ai = c0; ai < c1; ai++) {
+                const int64_t h0 = nb_idx[ai];
                 if (h0 == other)
                     continue;
-                const double w12 = damp[h0 * natom + ctr] * w_mid;
-                for (int64_t ci = 0; ci < do_; ci++) {
-                    const int64_t last = onbrs[ci];
+                const double w12 = nb_damp[ai] * w_mid;
+                for (int64_t ci = o0; ci < o1; ci++) {
+                    const int64_t last = nb_idx[ci];
                     if (last == ctr || last == h0)
                         continue;
-                    const double w = w12 * damp[other * natom + last];
+                    const double w = w12 * nb_damp[ci];
                     if (w <= term_tol)
                         continue;
                     const double s1 = ang_vecs(xyz + h0 * 3, xyz + ctr * 3, xyz + other * 3, NULL);
@@ -274,42 +426,64 @@ int gdft_gcp_e_grad(int64_t natom, const int64_t *nums, const double *xyz, const
     GDFT_SPAN_N("natom", natom);
     double e = 0.0;
     memset(grad, 0, (size_t)(natom * 3) * sizeof(double));
+    if (natom < 2 || cut <= 0.0) {
+        *e_out = 0.0;
+        return 0;
+    }
+    const gdft_mark mark = gdft_arena_mark();
+    chem_cells cells;
+    chem_cells_build(natom, xyz, cut, &cells);
     for (int64_t i = 0; i < natom; i++) {
         const int64_t zi = nums[i] - 1;
         const double em = (double)incomp[zi];
         if (em == 0.0)
             continue;
         const double ei = (double)eta * (double)slater[zi];
-        for (int64_t j = 0; j < natom; j++) {
-            if (j == i)
-                continue;
-            const double dx = (double)xyz[i * 3 + 0] - (double)xyz[j * 3 + 0];
-            const double dy = (double)xyz[i * 3 + 1] - (double)xyz[j * 3 + 1];
-            const double dz = (double)xyz[i * 3 + 2] - (double)xyz[j * 3 + 2];
-            const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            if (r <= 0.0 || r > (double)cut)
-                continue;
-            const int64_t zj = nums[j] - 1;
-            const double ej = (double)eta * (double)slater[zj];
-            double ov = 0.0, dov = 0.0;
-            slater_ovlp(ei, ej, r, (double)tol, &ov, &dov);
-            if (ov <= 0.0)
-                continue;
-            const double nv = (double)virt_cnts[zj];
-            const double dec = exp(-(double)alpha * pow(r, (double)beta));
-            const double pair_e = (double)sigma * em * dec / sqrt(ov * nv);
-            e += pair_e;
-            const double d_dec = -(double)alpha * (double)beta * pow(r, (double)beta - 1.0);
-            const double rad_d = pair_e * (d_dec - 0.5 * dov / ov) / r;
-            const double fx = (double)(rad_d * dx), fy = (double)(rad_d * dy), fz = (double)(rad_d * dz);
-            grad[i * 3 + 0] += fx;
-            grad[i * 3 + 1] += fy;
-            grad[i * 3 + 2] += fz;
-            grad[j * 3 + 0] -= fx;
-            grad[j * 3 + 1] -= fy;
-            grad[j * 3 + 2] -= fz;
+        int64_t ix, iy, iz;
+        chem_cell_of(&cells, xyz + i * 3, &ix, &iy, &iz);
+        for (int64_t dcx = -1; dcx <= 1; dcx++) {
+            const int64_t jx = ix + dcx;
+            if (jx < 0 || jx >= cells.nc[0]) continue;
+            for (int64_t dcy = -1; dcy <= 1; dcy++) {
+                const int64_t jy = iy + dcy;
+                if (jy < 0 || jy >= cells.nc[1]) continue;
+                for (int64_t dcz = -1; dcz <= 1; dcz++) {
+                    const int64_t jz = iz + dcz;
+                    if (jz < 0 || jz >= cells.nc[2]) continue;
+                    for (int64_t j = cells.head[(jx * cells.nc[1] + jy) * cells.nc[2] + jz]; j >= 0; j = cells.next[j]) {
+                        if (j == i)
+                            continue;
+                        const double dx = (double)xyz[i * 3 + 0] - (double)xyz[j * 3 + 0];
+                        const double dy = (double)xyz[i * 3 + 1] - (double)xyz[j * 3 + 1];
+                        const double dz = (double)xyz[i * 3 + 2] - (double)xyz[j * 3 + 2];
+                        const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                        if (r <= 0.0 || r > (double)cut)
+                            continue;
+                        const int64_t zj = nums[j] - 1;
+                        const double ej = (double)eta * (double)slater[zj];
+                        double ov = 0.0, dov = 0.0;
+                        slater_ovlp(ei, ej, r, (double)tol, &ov, &dov);
+                        if (ov <= 0.0)
+                            continue;
+                        const double nv = (double)virt_cnts[zj];
+                        const double dec = exp(-(double)alpha * pow(r, (double)beta));
+                        const double pair_e = (double)sigma * em * dec / sqrt(ov * nv);
+                        e += pair_e;
+                        const double d_dec = -(double)alpha * (double)beta * pow(r, (double)beta - 1.0);
+                        const double rad_d = pair_e * (d_dec - 0.5 * dov / ov) / r;
+                        const double fx = (double)(rad_d * dx), fy = (double)(rad_d * dy), fz = (double)(rad_d * dz);
+                        grad[i * 3 + 0] += fx;
+                        grad[i * 3 + 1] += fy;
+                        grad[i * 3 + 2] += fz;
+                        grad[j * 3 + 0] -= fx;
+                        grad[j * 3 + 1] -= fy;
+                        grad[j * 3 + 2] -= fz;
+                    }
+                }
+            }
         }
     }
+    gdft_arena_free(mark);
     *e_out = e;
     return 0;
 }
@@ -320,29 +494,53 @@ int gdft_srb_e_grad(int64_t natom, const int64_t *nums, const double *xyz, const
     GDFT_SPAN_N("natom", natom);
     double e = 0.0;
     memset(grad, 0, (size_t)(natom * 3) * sizeof(double));
+    if (natom < 2 || cut <= 0.0) {
+        *e_out = 0.0;
+        return 0;
+    }
+    const gdft_mark mark = gdft_arena_mark();
+    chem_cells cells;
+    chem_cells_build(natom, xyz, cut, &cells);
     for (int64_t i = 0; i < natom; i++) {
-        for (int64_t j = i + 1; j < natom; j++) {
-            const double dx = (double)xyz[i * 3 + 0] - (double)xyz[j * 3 + 0];
-            const double dy = (double)xyz[i * 3 + 1] - (double)xyz[j * 3 + 1];
-            const double dz = (double)xyz[i * 3 + 2] - (double)xyz[j * 3 + 2];
-            const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            if (r <= 0.0 || r > (double)cut)
-                continue;
-            const double sum_r = (double)radii[nums[i] - 1] + (double)radii[nums[j] - 1];
-            const double rate = (double)gamma * pow(sum_r, 0.75);
-            const double zprod = pow((double)nums[i] * (double)nums[j], 1.5);
-            const double pair_e = -(double)scl * zprod * exp(-rate * r);
-            e += pair_e;
-            const double rad_d = -rate * pair_e / r;
-            const double fx = (double)(rad_d * dx), fy = (double)(rad_d * dy), fz = (double)(rad_d * dz);
-            grad[i * 3 + 0] += fx;
-            grad[i * 3 + 1] += fy;
-            grad[i * 3 + 2] += fz;
-            grad[j * 3 + 0] -= fx;
-            grad[j * 3 + 1] -= fy;
-            grad[j * 3 + 2] -= fz;
+        int64_t ix, iy, iz;
+        chem_cell_of(&cells, xyz + i * 3, &ix, &iy, &iz);
+        for (int64_t dcx = -1; dcx <= 1; dcx++) {
+            const int64_t jx = ix + dcx;
+            if (jx < 0 || jx >= cells.nc[0]) continue;
+            for (int64_t dcy = -1; dcy <= 1; dcy++) {
+                const int64_t jy = iy + dcy;
+                if (jy < 0 || jy >= cells.nc[1]) continue;
+                for (int64_t dcz = -1; dcz <= 1; dcz++) {
+                    const int64_t jz = iz + dcz;
+                    if (jz < 0 || jz >= cells.nc[2]) continue;
+                    for (int64_t j = cells.head[(jx * cells.nc[1] + jy) * cells.nc[2] + jz]; j >= 0; j = cells.next[j]) {
+                        if (j <= i)
+                            continue;
+                        const double dx = (double)xyz[i * 3 + 0] - (double)xyz[j * 3 + 0];
+                        const double dy = (double)xyz[i * 3 + 1] - (double)xyz[j * 3 + 1];
+                        const double dz = (double)xyz[i * 3 + 2] - (double)xyz[j * 3 + 2];
+                        const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                        if (r <= 0.0 || r > (double)cut)
+                            continue;
+                        const double sum_r = (double)radii[nums[i] - 1] + (double)radii[nums[j] - 1];
+                        const double rate = (double)gamma * pow(sum_r, 0.75);
+                        const double zprod = pow((double)nums[i] * (double)nums[j], 1.5);
+                        const double pair_e = -(double)scl * zprod * exp(-rate * r);
+                        e += pair_e;
+                        const double rad_d = -rate * pair_e / r;
+                        const double fx = (double)(rad_d * dx), fy = (double)(rad_d * dy), fz = (double)(rad_d * dz);
+                        grad[i * 3 + 0] += fx;
+                        grad[i * 3 + 1] += fy;
+                        grad[i * 3 + 2] += fz;
+                        grad[j * 3 + 0] -= fx;
+                        grad[j * 3 + 1] -= fy;
+                        grad[j * 3 + 2] -= fz;
+                    }
+                }
+            }
         }
     }
+    gdft_arena_free(mark);
     *e_out = e;
     return 0;
 }
