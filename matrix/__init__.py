@@ -1,24 +1,545 @@
-"""Automated Molecule x Calculation matrix runner, tracer, and hotspot reporter for gdft."""
+"""Automated Molecule x Calculation FFI matrix with C tracing and streaming JSONL output."""
 
 from __future__ import annotations
 
-from . import calculations as _calculations  # noqa: F401
-from .molecules import MOLECULES
-from .registry import (
-    CALCULATIONS,
-    CalcSpec,
-    CellResult,
-    MatrixCell,
-    MoleculeSpec,
-    build_matrix,
-    get_calc,
-    get_molecule,
-    register_calc,
-    select_calcs,
-    select_molecules,
-)
-from .report import load_frames
-from .runner import RunnerConfig, run_matrix
+import asyncio
+import json
+import os
+import resource
+import sys
+import time
+import traceback
+from collections import defaultdict
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from fnmatch import fnmatch
+from pathlib import Path
+from typing import Any
+
+import gdft
+
+from .calculations import CALCULATIONS, CalcSpec, register_calc
+from .molecules import MOLECULES, MoleculeSpec
+
+_RESULT_PREFIX = "GDFT_CELL_JSON:"
+
+
+@dataclass(frozen=True)
+class MatrixCell:
+    """One (molecule, calculation) cell in the execution matrix."""
+
+    row_idx: int
+    col_idx: int
+    mol: MoleculeSpec
+    calc: CalcSpec
+
+    @property
+    def cell_id(self) -> str:
+        return f"{self.mol.name}__{self.calc.name}"
+
+
+@dataclass
+class CellResult:
+    """Execution, resource, and C-trace result for a single matrix cell."""
+
+    molecule: str
+    tier: str
+    natm: int
+    basis: str
+    calc: str
+    category: str
+    status: str
+    wall_s: float
+    peak_rss_mb: float = 0.0
+    returncode: int = 0
+    energy_ha: float | None = None
+    metrics: dict[str, Any] = field(default_factory=dict)
+    dropped_events: int = 0
+    spans: list[dict[str, Any]] = field(default_factory=list)
+    trace_file: str | None = None
+    error: str | None = None
+    timestamp: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "molecule": self.molecule,
+            "tier": self.tier,
+            "natm": self.natm,
+            "basis": self.basis,
+            "calc": self.calc,
+            "category": self.category,
+            "status": self.status,
+            "wall_s": self.wall_s,
+            "peak_rss_mb": self.peak_rss_mb,
+            "returncode": self.returncode,
+            "energy_ha": self.energy_ha,
+            "metrics": self.metrics,
+            "dropped_events": self.dropped_events,
+            "spans": self.spans,
+            "trace_file": self.trace_file,
+            "error": self.error,
+            "timestamp": self.timestamp,
+        }
+
+
+@dataclass
+class RunnerConfig:
+    """Configuration for asynchronous matrix execution."""
+
+    out_dir: Path | None = None
+    workers: int = 4
+    timeout_s: float = 180.0
+    threads_per_worker: int = 1
+    basis: str | None = None
+    resume: bool = False
+    quiet: bool = False
+    user_set_timeout: bool = False
+
+
+def get_molecule(
+    name: str, registry: Sequence[MoleculeSpec] | None = None
+) -> MoleculeSpec:
+    pool = MOLECULES if registry is None else registry
+    for m in pool:
+        if m.name == name:
+            return m
+    raise KeyError(f"Unknown molecule: {name!r}")
+
+
+def get_calc(name: str, registry: Sequence[CalcSpec] | None = None) -> CalcSpec:
+    pool = CALCULATIONS if registry is None else registry
+    for c in pool:
+        if c.name == name:
+            return c
+    raise KeyError(f"Unknown calculation: {name!r}")
+
+
+def _match_molecule(m: MoleculeSpec, pat: str) -> bool:
+    if pat.startswith("tier:"):
+        return m.tier == pat[5:]
+    if pat.startswith("tag:"):
+        return pat[4:] in m.tags
+    return fnmatch(m.name, pat)
+
+
+def _match_calc(c: CalcSpec, pat: str) -> bool:
+    if pat.startswith("cat:"):
+        return c.category == pat[4:]
+    if pat.startswith("tag:"):
+        return pat[4:] in c.tags
+    return fnmatch(c.name, pat)
+
+
+def select_molecules(
+    patterns: Sequence[str] | None = None,
+    registry: Sequence[MoleculeSpec] | None = None,
+) -> list[MoleculeSpec]:
+    """Select molecules matching patterns while preserving user-specified order."""
+    pool = list(MOLECULES if registry is None else registry)
+    if not patterns:
+        return pool
+    selected: list[MoleculeSpec] = []
+    seen: set[str] = set()
+    for pat in patterns:
+        for m in pool:
+            if m.name not in seen and _match_molecule(m, pat):
+                seen.add(m.name)
+                selected.append(m)
+    return selected
+
+
+def select_calcs(
+    patterns: Sequence[str] | None = None,
+    registry: Sequence[CalcSpec] | None = None,
+) -> list[CalcSpec]:
+    """Select calculations matching patterns while preserving user-specified order."""
+    pool = list(CALCULATIONS if registry is None else registry)
+    if not patterns:
+        return pool
+    selected: list[CalcSpec] = []
+    seen: set[str] = set()
+    for pat in patterns:
+        for c in pool:
+            if c.name not in seen and _match_calc(c, pat):
+                seen.add(c.name)
+                selected.append(c)
+    return selected
+
+
+def _is_excluded(mol: MoleculeSpec, calc: CalcSpec, exclude: Sequence[str]) -> bool:
+    cid = f"{mol.name}__{calc.name}"
+    colon_id = f"{mol.name}:{calc.name}"
+    for pat in exclude:
+        if ":" in pat and not pat.startswith(("tier:", "cat:", "tag:")):
+            mpat, cpat = pat.split(":", 1)
+            if _match_molecule(mol, mpat) and _match_calc(calc, cpat):
+                return True
+        elif (
+            fnmatch(cid, pat)
+            or fnmatch(colon_id, pat)
+            or _match_molecule(mol, pat)
+            or _match_calc(calc, pat)
+        ):
+            return True
+    return False
+
+
+def build_matrix(
+    molecules: Sequence[MoleculeSpec] | None = None,
+    calcs: Sequence[CalcSpec] | None = None,
+    *,
+    order: str = "row",
+    exclude: Sequence[str] = (),
+    custom_pairs: Sequence[str] = (),
+) -> list[MatrixCell]:
+    """Construct the ordered list of MatrixCell items from molecules x calcs."""
+    mols = list(MOLECULES if molecules is None else molecules)
+    cls = list(CALCULATIONS if calcs is None else calcs)
+    mol_idx = {m.name: i for i, m in enumerate(mols)}
+    calc_idx = {c.name: j for j, c in enumerate(cls)}
+
+    if order == "custom":
+        if not custom_pairs:
+            raise ValueError(
+                "order='custom' requires non-empty custom_pairs ('mol:calc')"
+            )
+        cells: list[MatrixCell] = []
+        seen: set[str] = set()
+        for pair in custom_pairs:
+            if ":" not in pair:
+                raise ValueError(f"Invalid custom pair {pair!r} (expected 'mol:calc')")
+            mname, cname = pair.split(":", 1)
+            m = get_molecule(mname, mols)
+            c = get_calc(cname, cls)
+            if not c.matches(m) or _is_excluded(m, c, exclude):
+                continue
+            cell = MatrixCell(
+                row_idx=mol_idx[m.name], col_idx=calc_idx[c.name], mol=m, calc=c
+            )
+            if cell.cell_id not in seen:
+                seen.add(cell.cell_id)
+                cells.append(cell)
+        return cells
+
+    cells = []
+    if order == "row":
+        for i, m in enumerate(mols):
+            for j, c in enumerate(cls):
+                if c.matches(m) and not _is_excluded(m, c, exclude):
+                    cells.append(MatrixCell(row_idx=i, col_idx=j, mol=m, calc=c))
+    elif order == "col":
+        for j, c in enumerate(cls):
+            for i, m in enumerate(mols):
+                if c.matches(m) and not _is_excluded(m, c, exclude):
+                    cells.append(MatrixCell(row_idx=i, col_idx=j, mol=m, calc=c))
+    elif order == "complexity":
+        for i, m in enumerate(mols):
+            for j, c in enumerate(cls):
+                if c.matches(m) and not _is_excluded(m, c, exclude):
+                    cells.append(MatrixCell(row_idx=i, col_idx=j, mol=m, calc=c))
+        cells.sort(
+            key=lambda cell: (
+                cell.mol.complexity,
+                cell.calc.cost_rank,
+                cell.row_idx,
+                cell.col_idx,
+            )
+        )
+    else:
+        raise ValueError(
+            f"Unsupported matrix order {order!r} (expected row|col|complexity|custom)"
+        )
+    return cells
+
+
+def _peak_rss_mb() -> float:
+    rss = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+    return rss / (1024.0 * 1024.0) if sys.platform == "darwin" else rss / 1024.0
+
+
+def run_cell(
+    mol_name: str,
+    calc_name: str,
+    out_dir: Path | None = None,
+    *,
+    basis_override: str | None = None,
+) -> CellResult:
+    """Execute one matrix cell in-process with C tracing and optional trace JSON dump."""
+    spec = get_molecule(mol_name)
+    calc = get_calc(calc_name)
+    basis = basis_override or spec.basis
+    cell_id = f"{spec.name}__{calc.name}"
+    trace_path = (
+        (out_dir / "traces" / f"{cell_id}.trace.json") if out_dir is not None else None
+    )
+
+    status = "ok"
+    metrics: dict[str, Any] = {}
+    energy_ha: float | None = None
+    error: str | None = None
+    trace_rel: str | None = None
+
+    with gdft.trace.TraceSession(trace_path=trace_path) as ts:
+        try:
+            mol = gdft.M(
+                atom=spec.atoms,
+                basis=basis,
+                charge=spec.charge,
+                spin=spec.spin,
+                unit="Angstrom",
+            )
+            out = calc.fn(mol, spec) or {}
+            if isinstance(out, dict):
+                metrics = dict(out)
+                raw_e = metrics.get("energy_ha")
+                energy_ha = float(raw_e) if raw_e is not None else None
+        except Exception as exc:  # noqa: BLE001
+            status = "error"
+            error = f"{type(exc).__name__}: {exc}\n{traceback.format_exc(limit=6)}"
+
+    if trace_path is not None and out_dir is not None and trace_path.exists():
+        trace_rel = str(trace_path.relative_to(out_dir))
+
+    wall_s = float(ts.wall_s)
+    span_rows = []
+    for sp in ts.spans:
+        row = sp.to_dict()
+        row["pct_of_wall"] = (100.0 * sp.self_s / wall_s) if wall_s > 0.0 else 0.0
+        span_rows.append(row)
+
+    return CellResult(
+        molecule=spec.name,
+        tier=spec.tier,
+        natm=spec.natm,
+        basis=basis,
+        calc=calc.name,
+        category=calc.category,
+        status=status,
+        wall_s=wall_s,
+        peak_rss_mb=_peak_rss_mb(),
+        returncode=0 if status == "ok" else 1,
+        energy_ha=energy_ha,
+        metrics=metrics,
+        dropped_events=int(ts.dropped_count),
+        spans=span_rows,
+        trace_file=trace_rel,
+        error=error,
+        timestamp=datetime.now(UTC).isoformat(),
+    )
+
+
+def _worker_env(threads: int) -> dict[str, str]:
+    env = os.environ.copy()
+    t = str(max(1, int(threads)))
+    env["OMP_NUM_THREADS"] = t
+    env["OPENBLAS_NUM_THREADS"] = t
+    env["VECLIB_MAXIMUM_THREADS"] = t
+    env["MKL_NUM_THREADS"] = t
+    env["OMP_WAIT_POLICY"] = "PASSIVE"
+    return env
+
+
+def _parse_worker_stdout(stdout_bytes: bytes) -> CellResult | None:
+    for raw in reversed(stdout_bytes.decode("utf-8", errors="replace").splitlines()):
+        if raw.startswith(_RESULT_PREFIX):
+            return CellResult(**json.loads(raw[len(_RESULT_PREFIX) :]))
+    return None
+
+
+def load_results(path: Path) -> list[dict[str, Any]]:
+    """Load all cell records from results.jsonl (or a directory containing it)."""
+    p = Path(path)
+    jsonl_path = (p / "results.jsonl") if p.is_dir() else p
+    if not jsonl_path.exists():
+        return []
+    return [
+        json.loads(ln)
+        for ln in jsonl_path.read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+
+
+def hotspots(records: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Aggregate C-trace span self-time hotspots across cell records."""
+    acc_map: dict[tuple[str, str], dict[str, Any]] = defaultdict(
+        lambda: {
+            "total_self_s": 0.0,
+            "total_s": 0.0,
+            "total_calls": 0,
+            "cells": set(),
+            "max_cell_self_s": 0.0,
+            "worst_cell": "",
+        }
+    )
+    for rec in records:
+        cid = f"{rec['molecule']}__{rec['calc']}"
+        for sp in rec.get("spans") or []:
+            self_s = float(sp.get("self_s", 0.0))
+            acc = acc_map[(sp.get("cat", ""), sp.get("name", ""))]
+            acc["total_self_s"] += self_s
+            acc["total_s"] += float(sp.get("total_s", 0.0))
+            acc["total_calls"] += int(sp.get("count", 0))
+            acc["cells"].add(cid)
+            if self_s > acc["max_cell_self_s"]:
+                acc["max_cell_self_s"] = self_s
+                acc["worst_cell"] = cid
+    total_self = sum(v["total_self_s"] for v in acc_map.values())
+    rows: list[dict[str, Any]] = []
+    for (cat, name), acc in sorted(
+        acc_map.items(), key=lambda kv: kv[1]["total_self_s"], reverse=True
+    ):
+        rows.append(
+            {
+                "cat": cat,
+                "name": name,
+                "total_self_s": acc["total_self_s"],
+                "total_s": acc["total_s"],
+                "pct_of_total_self": (100.0 * acc["total_self_s"] / total_self)
+                if total_self > 0.0
+                else 0.0,
+                "total_calls": acc["total_calls"],
+                "n_cells": len(acc["cells"]),
+                "max_cell_self_s": acc["max_cell_self_s"],
+                "worst_cell": acc["worst_cell"],
+            }
+        )
+    return rows
+
+
+async def _run_one_cell(
+    cell: MatrixCell,
+    config: RunnerConfig,
+    sem: asyncio.Semaphore,
+    io_lock: asyncio.Lock,
+    repo_root: Path,
+    existing: dict[str, CellResult],
+) -> CellResult:
+    if config.resume and cell.cell_id in existing:
+        res = existing[cell.cell_id]
+        if not config.quiet:
+            async with io_lock:
+                print(json.dumps(res.to_dict(), default=str), flush=True)
+        return res
+
+    timeout_s = config.timeout_s
+    if not config.user_set_timeout and cell.calc.default_timeout is not None:
+        timeout_s = float(cell.calc.default_timeout)
+
+    cmd = [sys.executable, "-m", "matrix", "--_worker", cell.mol.name, cell.calc.name]
+    if config.out_dir is not None:
+        cmd.extend(["--out", str(config.out_dir)])
+    if config.basis:
+        cmd.extend(["--_basis", config.basis])
+
+    async with sem:
+        t0 = time.monotonic()
+        proc = await asyncio.create_subprocess_exec(
+            *cmd,
+            cwd=str(repo_root),
+            env=_worker_env(config.threads_per_worker),
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        timed_out = False
+        stdout_bytes = b""
+        stderr_bytes = b""
+        try:
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                proc.communicate(), timeout=timeout_s
+            )
+        except TimeoutError:
+            timed_out = True
+            proc.kill()
+            try:
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                    proc.communicate(), timeout=5.0
+                )
+            except TimeoutError:
+                await proc.wait()
+        wall = time.monotonic() - t0
+        rc = proc.returncode if proc.returncode is not None else -9
+
+    if timed_out:
+        res = CellResult(
+            molecule=cell.mol.name,
+            tier=cell.mol.tier,
+            natm=cell.mol.natm,
+            basis=config.basis or cell.mol.basis,
+            calc=cell.calc.name,
+            category=cell.calc.category,
+            status="timeout",
+            wall_s=wall,
+            returncode=rc,
+            error=f"Timed out after {timeout_s:.1f}s",
+            timestamp=datetime.now(UTC).isoformat(),
+        )
+    else:
+        parsed = _parse_worker_stdout(stdout_bytes)
+        if parsed is not None:
+            res = parsed
+        else:
+            err_tail = stderr_bytes.decode("utf-8", errors="replace").strip()[-1200:]
+            res = CellResult(
+                molecule=cell.mol.name,
+                tier=cell.mol.tier,
+                natm=cell.mol.natm,
+                basis=config.basis or cell.mol.basis,
+                calc=cell.calc.name,
+                category=cell.calc.category,
+                status="crash",
+                wall_s=wall,
+                returncode=rc,
+                error=f"Worker exited with rc={rc} without result JSON.\n{err_tail}",
+                timestamp=datetime.now(UTC).isoformat(),
+            )
+
+    line = json.dumps(res.to_dict(), default=str)
+    async with io_lock:
+        if config.out_dir is not None:
+            with (config.out_dir / "results.jsonl").open("a", encoding="utf-8") as fp:
+                fp.write(line + "\n")
+        if not config.quiet:
+            print(line, flush=True)
+    return res
+
+
+async def _run_matrix_async(
+    cells: list[MatrixCell], config: RunnerConfig, repo_root: Path
+) -> list[CellResult]:
+    existing: dict[str, CellResult] = {}
+    if config.out_dir is not None:
+        config.out_dir.mkdir(parents=True, exist_ok=True)
+        (config.out_dir / "traces").mkdir(parents=True, exist_ok=True)
+        jsonl_path = config.out_dir / "results.jsonl"
+        if not config.resume and jsonl_path.exists():
+            jsonl_path.unlink()
+        if config.resume:
+            for rec in load_results(jsonl_path):
+                existing[f"{rec['molecule']}__{rec['calc']}"] = CellResult(**rec)
+
+    sem = asyncio.Semaphore(max(1, int(config.workers)))
+    io_lock = asyncio.Lock()
+    tasks = [
+        asyncio.create_task(
+            _run_one_cell(cell, config, sem, io_lock, repo_root, existing)
+        )
+        for cell in cells
+    ]
+    return list(await asyncio.gather(*tasks))
+
+
+def run_matrix(
+    cells: list[MatrixCell],
+    config: RunnerConfig | None = None,
+    *,
+    repo_root: Path | None = None,
+) -> list[CellResult]:
+    """Run all matrix cells asynchronously in a bounded bucket and stream JSONL output."""
+    cfg = config or RunnerConfig()
+    root = repo_root or Path(__file__).resolve().parent.parent
+    return asyncio.run(_run_matrix_async(cells, cfg, root))
+
 
 __all__ = [
     "CALCULATIONS",
@@ -31,8 +552,10 @@ __all__ = [
     "build_matrix",
     "get_calc",
     "get_molecule",
-    "load_frames",
+    "hotspots",
+    "load_results",
     "register_calc",
+    "run_cell",
     "run_matrix",
     "select_calcs",
     "select_molecules",

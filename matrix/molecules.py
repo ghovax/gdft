@@ -2,9 +2,44 @@
 
 from __future__ import annotations
 
-from .registry import MoleculeSpec
+from dataclasses import dataclass, field
+from typing import Any
 
-# Tiny molecules (2 to 5 atoms) for fast sanity checks.
+_TIER_RANK = {"tiny": 0, "small": 1, "medium": 2, "large": 3}
+
+
+@dataclass(frozen=True)
+class MoleculeSpec:
+    """Specification for a benchmark or verification molecule."""
+
+    name: str
+    atoms: str
+    charge: int = 0
+    spin: int = 0
+    basis: str = "def2-svp"
+    tier: str = "small"
+    tags: frozenset[str] = frozenset()
+    description: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def natm(self) -> int:
+        return sum(1 for ln in self.atoms.strip().splitlines() if ln.strip())
+
+    @property
+    def heavy_atoms(self) -> int:
+        count = 0
+        for ln in self.atoms.strip().splitlines():
+            parts = ln.strip().split()
+            if parts and parts[0].upper() not in {"H", "1"}:
+                count += 1
+        return count
+
+    @property
+    def complexity(self) -> int:
+        tier_base = _TIER_RANK.get(self.tier, 2) * 100
+        return tier_base + self.heavy_atoms * 4 + self.natm
+
 
 MOLECULES: list[MoleculeSpec] = [
     MoleculeSpec(

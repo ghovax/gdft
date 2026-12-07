@@ -2,12 +2,71 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 import gdft
 import numpy as np
 
-from .registry import MoleculeSpec, register_calc
+from .molecules import MoleculeSpec
+
+
+@dataclass(frozen=True)
+class CalcSpec:
+    """Specification for a Python FFI calculation type."""
+
+    name: str
+    category: str
+    fn: Callable[[Any, MoleculeSpec], dict[str, Any]]
+    tags: frozenset[str] = frozenset()
+    applies: Callable[[MoleculeSpec], bool] | None = None
+    default_timeout: float | None = None
+    cost_rank: int = 50
+    description: str = ""
+
+    def matches(self, mol: MoleculeSpec) -> bool:
+        return True if self.applies is None else bool(self.applies(mol))
+
+
+CALCULATIONS: list[CalcSpec] = []
+
+
+def register_calc(
+    name: str,
+    *,
+    category: str,
+    tags: Sequence[str] = (),
+    applies: Callable[[MoleculeSpec], bool] | None = None,
+    default_timeout: float | None = None,
+    cost_rank: int = 50,
+    description: str = "",
+) -> Callable[
+    [Callable[[Any, MoleculeSpec], dict[str, Any]]],
+    Callable[[Any, MoleculeSpec], dict[str, Any]],
+]:
+    """Register a calculation so it propagates automatically to all molecules."""
+    if any(c.name == name for c in CALCULATIONS):
+        raise ValueError(f"Duplicate calculation registration: {name}")
+
+    def _wrap(
+        fn: Callable[[Any, MoleculeSpec], dict[str, Any]],
+    ) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+        CALCULATIONS.append(
+            CalcSpec(
+                name=name,
+                category=category,
+                fn=fn,
+                tags=frozenset(tags),
+                applies=applies,
+                default_timeout=default_timeout,
+                cost_rank=cost_rank,
+                description=description or (fn.__doc__ or "").strip(),
+            )
+        )
+        return fn
+
+    return _wrap
 
 
 def _make_mf(mol: gdft.Mole, xc: str | None = None) -> Any:

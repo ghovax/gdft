@@ -2,22 +2,26 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 from pathlib import Path
 
 import gdft
 
-from matrix.molecules import MOLECULES
-from matrix.registry import (
+from matrix import (
     CALCULATIONS,
+    MOLECULES,
     CalcSpec,
     MoleculeSpec,
+    RunnerConfig,
     build_matrix,
+    hotspots,
+    load_results,
+    run_matrix,
     select_calcs,
     select_molecules,
 )
-from matrix.report import load_frames
-from matrix.runner import RunnerConfig, run_matrix
+from matrix.__main__ import build_parser
 
 
 def test_registry_valid() -> None:
@@ -102,7 +106,31 @@ def test_matrix_order_filter() -> None:
     ]
 
 
-def test_bucket_runner_reports(tmp_path: Path) -> None:
+def test_cli_flags() -> None:
+    public_opts = {
+        opt
+        for action in build_parser()._actions
+        if action.help is not argparse.SUPPRESS
+        for opt in action.option_strings
+    }
+    assert public_opts == {"-h", "--help", "--out", "--workers", "--timeout"}
+
+
+def test_stream_no_out_dir(capsys: object) -> None:
+    cells = build_matrix(
+        select_molecules(["h2"]), select_calcs(["sp_pbe"]), order="row"
+    )
+    results = run_matrix(cells, RunnerConfig(workers=1, timeout_s=30.0, basis="sto-3g"))
+    assert len(results) == 1
+    assert results[0].status == "ok"
+    assert results[0].trace_file is None
+    assert len(results[0].spans) > 0
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]  # type: ignore[attr-defined]
+    assert len(lines) == 1
+    assert json.loads(lines[0])["molecule"] == "h2"
+
+
+def test_bucket_runner_jsonl(tmp_path: Path) -> None:
     mols = select_molecules(["h2", "h2o"])
     calcs = select_calcs(["sp_pbe"])
     cells = build_matrix(mols, calcs, order="row")
@@ -126,10 +154,9 @@ def test_bucket_runner_reports(tmp_path: Path) -> None:
     for cell in cells:
         assert (out_dir / "traces" / f"{cell.cell_id}.trace.json").exists()
 
-    frames = load_frames(out_dir)
-    assert len(frames["summary"]) == 2
-    assert len(frames["hotspots"]) > 0
-    assert len(frames["spans"]) > 0
+    records = load_results(out_dir)
+    assert len(records) == 2
+    assert len(hotspots(records)) > 0
 
 
 def test_worker_timeout(tmp_path: Path) -> None:
@@ -149,10 +176,6 @@ def test_worker_timeout(tmp_path: Path) -> None:
     results = run_matrix(cells, cfg)
     assert len(results) == 1
     assert results[0].status == "timeout"
-    rows = [
-        json.loads(ln)
-        for ln in (out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
-        if ln.strip()
-    ]
+    rows = load_results(out_dir)
     assert len(rows) == 1
     assert rows[0]["status"] == "timeout"
