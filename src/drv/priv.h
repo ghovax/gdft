@@ -56,6 +56,7 @@ typedef struct {
     double *env;
     int *bas;
     int64_t *offs, naux, nfit, nsh;
+    void *store_rc;
 } gdft_dfit;
 
 /* converged wave function and the integral data later stages reuse: C (nspin, n, nmo), eps (nspin, nmo), the total

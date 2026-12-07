@@ -6,8 +6,38 @@
  * SCF, gradient, and correlated legs consume. */
 static const double _DFIT_TOL = 1e-11, _DFIT_METRIC_TOL = 1e-10, _DFIT_GRAD_TOL = 1e-11;
 /* Density-fitting setup and gradient over a caller-supplied auxiliary basis. */
+#include <stdatomic.h>
 #include "gdft_gbs.h"
 #include "priv.h"
+
+typedef struct {
+    _Atomic int refs;
+    double *data;
+} df_store_rc_t;
+
+static df_store_rc_t *df_store_rc_new(double *data) {
+    if (!data) return NULL;
+    df_store_rc_t *rc = malloc(sizeof(*rc));
+    if (!rc) return NULL;
+    atomic_init(&rc->refs, 1);
+    rc->data = data;
+    return rc;
+}
+
+static void df_store_rc_retain(df_store_rc_t *rc) {
+    if (rc) atomic_fetch_add_explicit(&rc->refs, 1, memory_order_relaxed);
+}
+
+static void df_store_rc_release(df_store_rc_t *rc, double *fallback) {
+    if (rc) {
+        if (atomic_fetch_sub_explicit(&rc->refs, 1, memory_order_acq_rel) == 1) {
+            gdft_big_free(rc->data);
+            free(rc);
+        }
+    } else {
+        gdft_big_free(fallback);
+    }
+}
 
 /* Geometry- and basis-keyed in-memory DF cache (2-slot LRU, thread-safe, atexit-cleaned).
  * Reuses factored metric and 3-center tensors across Opt Freq, Link1, Counterpoise, and ONIOM. */
@@ -23,6 +53,7 @@ typedef struct {
     int64_t *offs;
     gdft_metfac mf;
     double *store;
+    df_store_rc_t *store_rc;
     uint64_t stamp;
 } df_cache_slot_t;
 
@@ -44,7 +75,7 @@ static void df_cache_slot_free(df_cache_slot_t *s) {
         return;
     free(s->bas), free(s->env), free(s->offs);
     gdft_metfac_free(&s->mf);
-    free(s->store);
+    df_store_rc_release(s->store_rc, s->store);
     memset(s, 0, sizeof(*s));
 }
 
@@ -86,7 +117,7 @@ static int metfac_clone(const gdft_metfac *src, gdft_metfac *dst) {
 
 
 void gdft_dfit_free(gdft_dfit *d) {
-    gdft_big_free(d->store);
+    df_store_rc_release((df_store_rc_t *)d->store_rc, d->store);
     gdft_metfac_free(&d->mf);
     free(d->env), free(d->bas), free(d->offs);
     memset(d, 0, sizeof(*d));
@@ -169,6 +200,7 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     key_h = fnv1a_bytes(key_h, &metric_tol, sizeof(metric_tol));
     key_h = fnv1a_bytes(key_h, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int));
     key_h = fnv1a_bytes(key_h, env, (size_t)env_len * sizeof(double));
+    df_store_rc_t *store_rc = NULL;
     int cache_hit = 0;
     for (int i = 0; i < _DF_CACHE_SLOTS; i++) {
         df_cache_slot_t *sl = &_df_cache[i];
@@ -177,15 +209,13 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             && sl->tol == tol && sl->metric_tol == metric_tol
             && memcmp(sl->bas, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int)) == 0
             && memcmp(sl->env, env, (size_t)env_len * sizeof(double)) == 0) {
-            store = gdft_big_alloc((size_t)sl->store_len * sizeof(double));
-            if (store && metfac_clone(&sl->mf, &mf) == 0) {
-                memcpy(store, sl->store, (size_t)sl->store_len * sizeof(double));
+            if (sl->store_rc && metfac_clone(&sl->mf, &mf) == 0) {
+                df_store_rc_retain(sl->store_rc);
+                store = sl->store;
+                store_rc = sl->store_rc;
                 kept = sl->kept;
                 sl->stamp = ++_df_cache_tick;
                 cache_hit = 1;
-            } else {
-                gdft_big_free(store);
-                store = NULL;
             }
             break;
         }
@@ -245,22 +275,24 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             }
             df_cache_slot_t *sl = &_df_cache[victim];
             df_cache_slot_free(sl);
+            store_rc = df_store_rc_new(store);
             sl->bas = malloc((size_t)(nsh * BAS_SLOTS) * sizeof(int));
             sl->env = malloc((size_t)env_len * sizeof(double));
             sl->offs = malloc((size_t)(nsh + 1) * sizeof(int64_t));
-            sl->store = malloc((size_t)store_len * sizeof(double));
-            if (sl->bas && sl->env && sl->offs && sl->store && metfac_clone(&mf, &sl->mf) == 0) {
+            if (store_rc && sl->bas && sl->env && sl->offs && metfac_clone(&mf, &sl->mf) == 0) {
                 memcpy(sl->bas, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int));
                 memcpy(sl->env, env, (size_t)env_len * sizeof(double));
                 memcpy(sl->offs, offs, (size_t)(nsh + 1) * sizeof(int64_t));
-                memcpy(sl->store, store, (size_t)store_len * sizeof(double));
+                df_store_rc_retain(store_rc);
+                sl->store = store;
+                sl->store_rc = store_rc;
                 sl->hash = key_h, sl->nsh = nsh, sl->env_len = env_len, sl->naux = naux;
                 sl->kept = kept, sl->store_len = store_len, sl->pack = pack;
                 sl->omega = omega, sl->tol = tol, sl->metric_tol = metric_tol;
                 sl->stamp = ++_df_cache_tick;
                 sl->valid = 1;
             } else {
-                free(sl->bas), free(sl->env), free(sl->offs), free(sl->store);
+                free(sl->bas), free(sl->env), free(sl->offs);
                 gdft_metfac_free(&sl->mf);
                 memset(sl, 0, sizeof(*sl));
             }
@@ -269,7 +301,7 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     for (int g = 0; g < 128; g++)
         if (gen_used[g])
             gdft_autoaux_free(&gen_aux[g]);
-    *ctx = (gdft_dfit) { store, pack, mf, env, bas, offs, naux, kept, nsh };
+    *ctx = (gdft_dfit) { store, pack, mf, env, bas, offs, naux, kept, nsh, store_rc };
     return store;
 }
 
