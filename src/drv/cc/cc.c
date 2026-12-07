@@ -807,10 +807,14 @@ static void cc_slice_bpq(int nth, int64_t nfit, int64_t o, int64_t v, const doub
 
 int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int maxit_cap,
     double tol, double *e_corr, double **out_t1, double **out_t2, double **out_eri) {
-    if (!w->dfb || w->df.pack || mol->nspin != 1)
+    if (mol->nspin != 1)
+        return -1;
+    const gdft_dfit *df_cc = (w->df_ri.store && !w->df_ri.pack && w->df_ri.nfit > 0) ? &w->df_ri : &w->df;
+    const double *dfb_cc = df_cc->store ? df_cc->store : w->dfb;
+    if (!dfb_cc || df_cc->pack || df_cc->nfit <= 0)
         return -1;
     const gdft_blas *bl = job->bl;
-    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t n = w->n, nmo = w->nmo, nfit = df_cc->nfit;
     const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
     const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
     const int64_t core = nzc > frz ? nzc : frz;
@@ -834,7 +838,7 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
         return -1;
     }
 
-    gdft_df_bpq(bl, nfit, n, nmo, core, m, w->dfb, w->C_f, bpq);
+    gdft_df_bpq(bl, nfit, n, nmo, core, m, dfb_cc, w->C_f, bpq);
     cc_slice_bpq(nth, nfit, o, v, bpq, b_oo, b_ov, b_vv);
 
     const int st = cc_df_solve(bl, nth, o, v, nfit, b_oo, b_ov, b_vv, w->eps + core, w->eps + core + o,
@@ -991,10 +995,14 @@ static int cc_semicanon_virt(const gdft_blas *bl, int64_t v, int64_t nk, const d
 
 int gdft_cc_fno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples, double tau_fno,
     double *e_corr, int64_t *v_kept_out) {
-    if (!w || !job || !mol || !e_corr || !w->dfb || w->df.pack || mol->nspin != 1)
+    if (!w || !job || !mol || !e_corr || mol->nspin != 1)
+        return -1;
+    const gdft_dfit *df_cc = (w->df_ri.store && !w->df_ri.pack && w->df_ri.nfit > 0) ? &w->df_ri : &w->df;
+    const double *dfb_cc = df_cc->store ? df_cc->store : w->dfb;
+    if (!dfb_cc || df_cc->pack || df_cc->nfit <= 0)
         return -1;
     const gdft_blas *bl = job->bl;
-    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t n = w->n, nmo = w->nmo, nfit = df_cc->nfit;
     const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
     const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
     const int64_t core = nzc > frz ? nzc : frz;
@@ -1032,7 +1040,7 @@ int gdft_cc_fno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol,
         return -1;
     }
 
-    gdft_df_bpq(bl, nfit, n, nmo, core, m, w->dfb, w->C_f, bpq);
+    gdft_df_bpq(bl, nfit, n, nmo, core, m, dfb_cc, w->C_f, bpq);
     cc_slice_bpq(nth, nfit, o, v, bpq, b_oo, b_ov, b_vv);
 
     const double e_mp2_full = cc_mp2_dvv_from_bov(bl, nth, o, v, nfit, b_ov, eps_o, eps_v, d_vv);
