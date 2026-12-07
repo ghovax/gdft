@@ -332,13 +332,29 @@ void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int6
     const double *store, const double *C, double *bpq) {
     const gdft_mark amark = gdft_arena_mark();
     double *ca = gdft_take((size_t)(n * m) * sizeof(double));
-    double *tmp = gdft_take((size_t)(n * m) * sizeof(double));
     for (int64_t mu = 0; mu < n; mu++)
         for (int64_t p = 0; p < m; p++)
             ca[mu * m + p] = C[mu * nmo + core + p];
-    for (int64_t P = 0; P < nfit; P++) {
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, store + P * n * n, n, ca, m, 0.0, tmp, m);
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, ca, m, tmp, m, 0.0, bpq + P * m * m, m);
+#ifdef _OPENMP
+    const int nth = omp_in_parallel() ? 1 : omp_get_max_threads();
+#else
+    const int nth = 1;
+#endif
+    const int saved = (nth > 1 && nfit >= 4 && bl->set_threads && bl->get_threads) ? bl->get_threads() : 0;
+    if (saved > 0)
+        bl->set_threads(1);
+#pragma omp parallel num_threads(nth) if (nth > 1 && nfit >= 4)
+    {
+        const gdft_mark tmark = gdft_arena_mark();
+        double *tmp = gdft_take((size_t)(n * m) * sizeof(double));
+#pragma omp for schedule(static)
+        for (int64_t P = 0; P < nfit; P++) {
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, store + P * n * n, n, ca, m, 0.0, tmp, m);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, ca, m, tmp, m, 0.0, bpq + P * m * m, m);
+        }
+        gdft_arena_free(tmark);
     }
+    if (saved > 0)
+        bl->set_threads(saved);
     gdft_arena_free(amark);
 }

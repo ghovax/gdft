@@ -862,6 +862,7 @@ static void exg_dfk_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int6
     const int64_t wks[2] = { wk0, wk1 };
     const int64_t ms[2] = { m0, m1 };
     double *df[2];
+    const int saved_blas = blas->get_threads ? blas->get_threads() : 0;
     df[0] = gdft_take((size_t)(naux * m0) * sizeof(double));
     df[1] = gdft_take((size_t)(naux * m1) * sizeof(double));
 
@@ -927,6 +928,8 @@ static void exg_dfk_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int6
         }
     }
 
+    if (blas->set_threads && saved_blas > 0)
+        blas->set_threads(saved_blas);
     gdft_arena_free(mark);
 }
 

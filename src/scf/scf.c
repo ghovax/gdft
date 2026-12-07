@@ -421,6 +421,22 @@ int gdft_scf_diis_d(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t
     return 0;
 }
 
+static int scf_blas_bump(const gdft_blas *blas, int64_t dim) {
+#ifdef _OPENMP
+    const int in_par = omp_in_parallel();
+    const int bthr = omp_get_max_threads();
+#else
+    const int in_par = 0;
+    const int bthr = 1;
+#endif
+    const int saved = (!in_par && blas->set_threads && blas->get_threads && bthr > 1 && dim >= 256)
+        ? blas->get_threads()
+        : 0;
+    if (saved > 0)
+        blas->set_threads(bthr);
+    return saved;
+}
+
 int64_t gdft_scf_orth_f(const gdft_blas *blas, int64_t n, const double *ovlp, double tol, double *out) {
     GDFT_SPAN_FN("scf");
     GDFT_SPAN_N("n", n);
@@ -429,7 +445,11 @@ int64_t gdft_scf_orth_f(const gdft_blas *blas, int64_t n, const double *ovlp, do
     double *w = gdft_take((size_t)n * sizeof(double));
     for (int64_t i = 0; i < n * n; i++)
         a[i] = (double)ovlp[i];
-    if (gdft_eigh(blas, n, a, w) != 0) {
+    const int saved = scf_blas_bump(blas, n);
+    const int info = gdft_eigh(blas, n, a, w);
+    if (saved > 0)
+        blas->set_threads(saved);
+    if (info != 0) {
         gdft_arena_free(mark);
         return -1;
     }
@@ -461,7 +481,11 @@ int64_t gdft_scf_orth_d(const gdft_blas *blas, int64_t n, const double *ovlp, do
     double *a = gdft_take((size_t)(n * n) * sizeof(double));
     double *w = gdft_take((size_t)n * sizeof(double));
     memcpy(a, ovlp, (size_t)(n * n) * sizeof(double));
-    if (gdft_eigh(blas, n, a, w) != 0) {
+    const int saved = scf_blas_bump(blas, n);
+    const int info = gdft_eigh(blas, n, a, w);
+    if (saved > 0)
+        blas->set_threads(saved);
+    if (info != 0) {
         gdft_arena_free(mark);
         return -1;
     }
@@ -494,6 +518,7 @@ int gdft_scf_diag_f(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, 
     const gdft_mark mark = gdft_arena_mark();
     double *tmp = gdft_take((size_t)(n * m) * sizeof(double));
     double *f_orth = gdft_take((size_t)(m * m) * sizeof(double));
+    const int saved = scf_blas_bump(blas, m);
     for (int64_t s = 0; s < nspin; s++) {
         const double *fs = fock + s * n * n;
         double *cs = coeff + s * n * m;
@@ -508,11 +533,15 @@ int gdft_scf_diag_f(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, 
         }
         const int info = gdft_eigh(blas, m, f_orth, es);
         if (info != 0) {
+            if (saved > 0)
+                blas->set_threads(saved);
             gdft_arena_free(mark);
             return info;
         }
         blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, m, m, 1.0, x, m, f_orth, m, 0.0, cs, m);
     }
+    if (saved > 0)
+        blas->set_threads(saved);
     gdft_arena_free(mark);
     return 0;
 }
@@ -1096,6 +1125,11 @@ int gdft_scf_diag_soao_d(const gdft_blas *blas, int64_t n, int64_t nmo, const do
     return 0;
 }
 
+static int ainv_cmp_i64(const void *a, const void *b) {
+    const int64_t va = *(const int64_t *)a, vb = *(const int64_t *)b;
+    return (va > vb) - (va < vb);
+}
+
 /* Benzi-Meyer-Tuma sparse approximate inverse Cholesky (AINV): S^{-1} ~ Z D^{-1} Z^T. */
 int gdft_bcsr_ainv(const gdft_blas *blas, const gdft_bcsr *S, double tau_blk, gdft_bcsr *Z_out, double *D_inv_out,
     int nthreads) {
@@ -1104,45 +1138,261 @@ int gdft_bcsr_ainv(const gdft_blas *blas, const gdft_bcsr *S, double tau_blk, gd
     if (!S || !Z_out || !D_inv_out || S->n <= 0)
         return -1;
     const int64_t n = S->n;
-    const gdft_mark mark = gdft_arena_mark();
-    double *Sd = gdft_take((size_t)(n * n) * sizeof(double));
-    double *Z = gdft_take_zeros((size_t)(n * n) * sizeof(double));
-    double *p = gdft_take((size_t)n * sizeof(double));
-    gdft_bcsr_to_dense(S, Sd);
-    for (int64_t i = 0; i < n; i++)
-        Z[i * n + i] = 1.0;
+    const int64_t nblk = S->nblk;
+    const int64_t blk_sz = S->blk_sz > 0 ? S->blk_sz : 1;
 
-    /* Left-looking A-orthogonalization with drop tolerance tau_blk */
-    for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = i; j < n; j++) {
-            double s = 0.0;
-            for (int64_t k = 0; k <= j; k++)
-                s += Sd[i * n + k] * Z[k * n + j];
-            p[j] = s;
-        }
-        const double di = p[i];
-        if (fabs(di) < 1e-14) {
-            gdft_arena_free(mark);
-            return -1;
-        }
-        D_inv_out[i] = 1.0 / di;
-        for (int64_t j = i + 1; j < n; j++) {
-            const double mult = p[j] * D_inv_out[i];
-            if (fabs(mult) < tau_blk)
-                continue;
-            for (int64_t k = 0; k <= i; k++) {
-                const double zki = Z[k * n + i];
-                if (zki != 0.0) {
-                    double v = Z[k * n + j] - mult * zki;
-                    Z[k * n + j] = fabs(v) >= tau_blk ? v : 0.0;
-                }
+    /* Scratch slot 0: O(n + nblk) index vectors (zero heap malloc, zero caller-arena scratch leak) */
+    int64_t *iwork = (int64_t *)gdft_scr(0, (size_t)(7 * n + 2 * nblk + 4) * sizeof(int64_t));
+    int64_t *s_off = iwork;
+    int64_t *s_cur = s_off + (n + 1);
+    int64_t *r_head = s_cur + n;
+    int64_t *c_head = r_head + n;
+    int64_t *p_list = c_head + n;
+    int64_t *col_map = p_list + n;
+    int64_t *row_to_blk = col_map + n;
+    int64_t *bj_list = row_to_blk + n;
+    int64_t *tmp_row_ptr = bj_list + nblk;
+    memset(s_off, 0, (size_t)(n + 1) * sizeof(int64_t));
+
+    /* Unpack BCSR S into scalar CSR */
+    for (int64_t bi = 0; bi < nblk; bi++) {
+        const int64_t r0 = S->blk_off[bi], rd = S->blk_dim[bi];
+        for (int64_t p = S->row_ptr[bi]; p < S->row_ptr[bi + 1]; p++) {
+            const int64_t bj = S->col_idx[p], cd = S->blk_dim[bj];
+            const double *blk = S->data + S->val_off[p];
+            for (int64_t r = 0; r < rd; r++) {
+                int64_t cnt = 0;
+                const double *row = blk + r * cd;
+                for (int64_t c = 0; c < cd; c++)
+                    if (fabs(row[c]) >= 1e-15 || (r0 + r == S->blk_off[bj] + c))
+                        cnt++;
+                s_off[r0 + r + 1] += cnt;
             }
         }
     }
-    const int rc = gdft_bcsr_from_dense(n, S->blk_sz, Z, tau_blk, Z_out);
-    /* Copy Z_out outside mark? Caller owns arena, so allocate Z_out cleanly after freeing scratch */
-    (void)mark;
-    return rc;
+    for (int64_t i = 0; i < n; i++)
+        s_off[i + 1] += s_off[i];
+    const int64_t s_nnz = s_off[n];
+    int64_t *s_col = (int64_t *)gdft_scr(1, (size_t)(s_nnz > 0 ? s_nnz : 1) * sizeof(int64_t));
+    double *s_val = (double *)gdft_scr(2, (size_t)(s_nnz > 0 ? s_nnz : 1) * sizeof(double));
+    memcpy(s_cur, s_off, (size_t)n * sizeof(int64_t));
+    for (int64_t bi = 0; bi < nblk; bi++) {
+        const int64_t r0 = S->blk_off[bi], rd = S->blk_dim[bi];
+        for (int64_t p = S->row_ptr[bi]; p < S->row_ptr[bi + 1]; p++) {
+            const int64_t bj = S->col_idx[p], c0 = S->blk_off[bj], cd = S->blk_dim[bj];
+            const double *blk = S->data + S->val_off[p];
+            for (int64_t r = 0; r < rd; r++) {
+                const double *row = blk + r * cd;
+                int64_t dst = s_cur[r0 + r];
+                for (int64_t c = 0; c < cd; c++) {
+                    if (fabs(row[c]) >= 1e-15 || (r0 + r == c0 + c)) {
+                        s_col[dst] = c0 + c;
+                        s_val[dst] = row[c];
+                        dst++;
+                    }
+                }
+                s_cur[r0 + r] = dst;
+            }
+        }
+    }
+
+    /* Dual-linked sparse storage for upper-triangular Z in persistent thread-local scratch */
+    int64_t cap_nodes = (n <= 256) ? (n * n + 64) : (s_nnz * 8 + n * 64);
+    if (cap_nodes < n * 4) cap_nodes = n * 4;
+    int64_t *z_iwork = (int64_t *)gdft_scr(3, (size_t)(4 * cap_nodes) * sizeof(int64_t));
+    int64_t *z_row = z_iwork;
+    int64_t *z_col = z_row + cap_nodes;
+    int64_t *z_rnext = z_col + cap_nodes;
+    int64_t *z_cnext = z_rnext + cap_nodes;
+    double *z_val = (double *)gdft_scr(4, (size_t)cap_nodes * sizeof(double));
+    double *dwork = (double *)gdft_scr(5, (size_t)(n + blk_sz * blk_sz) * sizeof(double));
+    double *p_val = dwork;
+    double *blk_buf = dwork + n;
+    uint8_t *bwork = (uint8_t *)gdft_scr(6, (size_t)(n + nblk));
+    uint8_t *p_seen = bwork;
+    uint8_t *bj_seen = bwork + n;
+    memset(p_val, 0, (size_t)n * sizeof(double));
+    memset(bwork, 0, (size_t)(n + nblk));
+
+    for (int64_t i = 0; i < n; i++) {
+        r_head[i] = i;
+        c_head[i] = i;
+        z_row[i] = i;
+        z_col[i] = i;
+        z_val[i] = 1.0;
+        z_rnext[i] = -1;
+        z_cnext[i] = -1;
+        col_map[i] = -1;
+    }
+    int64_t n_nodes = n;
+
+    /* Sparse left-looking A-orthogonalization with drop tolerance tau_blk */
+    for (int64_t i = 0; i < n; i++) {
+        int64_t np = 0;
+        for (int64_t sk = s_off[i]; sk < s_off[i + 1]; sk++) {
+            const int64_t k = s_col[sk];
+            const double sik = s_val[sk];
+            for (int64_t nd = r_head[k]; nd >= 0; nd = z_rnext[nd]) {
+                const int64_t j = z_col[nd];
+                if (j < i)
+                    continue;
+                const double zkj = z_val[nd];
+                if (zkj == 0.0)
+                    continue;
+                if (!p_seen[j]) {
+                    p_seen[j] = 1;
+                    p_list[np++] = j;
+                }
+                p_val[j] += sik * zkj;
+            }
+        }
+        const double di = p_seen[i] ? p_val[i] : 0.0;
+        if (fabs(di) < 1e-14)
+            return -1;
+        const double dinv = 1.0 / di;
+        D_inv_out[i] = dinv;
+
+        for (int64_t t = 0; t < np; t++) {
+            const int64_t j = p_list[t];
+            const double pj = p_val[j];
+            p_val[j] = 0.0;
+            p_seen[j] = 0;
+            if (j <= i)
+                continue;
+            const double mult = pj * dinv;
+            if (fabs(mult) < tau_blk)
+                continue;
+            for (int64_t nd = c_head[j]; nd >= 0; nd = z_cnext[nd])
+                col_map[z_row[nd]] = nd;
+            for (int64_t ndi = c_head[i]; ndi >= 0; ndi = z_cnext[ndi]) {
+                const double zki = z_val[ndi];
+                if (zki == 0.0)
+                    continue;
+                const int64_t k = z_row[ndi];
+                const int64_t ndj = col_map[k];
+                if (ndj >= 0) {
+                    const double v = z_val[ndj] - mult * zki;
+                    z_val[ndj] = fabs(v) >= tau_blk ? v : 0.0;
+                } else {
+                    const double v = -mult * zki;
+                    if (fabs(v) >= tau_blk && n_nodes < cap_nodes) {
+                        const int64_t id = n_nodes++;
+                        z_row[id] = k;
+                        z_col[id] = j;
+                        z_val[id] = v;
+                        z_rnext[id] = r_head[k];
+                        r_head[k] = id;
+                        z_cnext[id] = c_head[j];
+                        c_head[j] = id;
+                        col_map[k] = id;
+                    }
+                }
+            }
+            for (int64_t nd = c_head[j]; nd >= 0; nd = z_cnext[nd])
+                col_map[z_row[nd]] = -1;
+        }
+    }
+
+    for (int64_t b = 0; b < nblk; b++)
+        for (int64_t r = S->blk_off[b]; r < S->blk_off[b + 1]; r++)
+            row_to_blk[r] = b;
+
+    /* Pass 1: count kept BCSR blocks and payload size */
+    int64_t nnz_blk = 0, data_len = 0;
+    for (int64_t bi = 0; bi < nblk; bi++) {
+        tmp_row_ptr[bi] = nnz_blk;
+        const int64_t r0 = S->blk_off[bi], rd = S->blk_dim[bi];
+        int64_t nbj = 0;
+        for (int64_t r = r0; r < r0 + rd; r++) {
+            for (int64_t nd = r_head[r]; nd >= 0; nd = z_rnext[nd]) {
+                if (z_val[nd] == 0.0) continue;
+                const int64_t bj = row_to_blk[z_col[nd]];
+                if (!bj_seen[bj]) {
+                    bj_seen[bj] = 1;
+                    bj_list[nbj++] = bj;
+                }
+            }
+        }
+        for (int64_t u = 0; u < nbj; u++) {
+            const int64_t bj = bj_list[u];
+            const int64_t c0 = S->blk_off[bj], cd = S->blk_dim[bj];
+            double fn2 = 0.0;
+            for (int64_t r = r0; r < r0 + rd; r++) {
+                for (int64_t nd = r_head[r]; nd >= 0; nd = z_rnext[nd]) {
+                    const int64_t c = z_col[nd];
+                    if (c >= c0 && c < c0 + cd && z_val[nd] != 0.0)
+                        fn2 += z_val[nd] * z_val[nd];
+                }
+            }
+            if (sqrt(fn2) >= tau_blk || bi == bj) {
+                data_len += rd * cd;
+                nnz_blk++;
+            }
+            bj_seen[bj] = 0;
+        }
+    }
+    tmp_row_ptr[nblk] = nnz_blk;
+
+    /* Allocate exact Z_out on caller arena (zero arena scratch leak) */
+    Z_out->n = n;
+    Z_out->nblk = nblk;
+    Z_out->blk_sz = blk_sz;
+    Z_out->nnz_blk = nnz_blk;
+    Z_out->blk_off = gdft_take((size_t)(nblk + 1) * sizeof(int64_t));
+    Z_out->blk_dim = gdft_take((size_t)nblk * sizeof(int64_t));
+    Z_out->row_ptr = gdft_take((size_t)(nblk + 1) * sizeof(int64_t));
+    Z_out->col_idx = gdft_take((size_t)(nnz_blk > 0 ? nnz_blk : 1) * sizeof(int64_t));
+    Z_out->val_off = gdft_take((size_t)(nnz_blk + 1) * sizeof(int64_t));
+    Z_out->frob = gdft_take((size_t)(nnz_blk > 0 ? nnz_blk : 1) * sizeof(double));
+    Z_out->data = gdft_take((size_t)(data_len > 0 ? data_len : 1) * sizeof(double));
+    memcpy(Z_out->blk_off, S->blk_off, (size_t)(nblk + 1) * sizeof(int64_t));
+    memcpy(Z_out->blk_dim, S->blk_dim, (size_t)nblk * sizeof(int64_t));
+    memcpy(Z_out->row_ptr, tmp_row_ptr, (size_t)(nblk + 1) * sizeof(int64_t));
+
+    /* Pass 2: fill sorted BCSR blocks directly into Z_out */
+    int64_t bpos = 0, dpos = 0;
+    for (int64_t bi = 0; bi < nblk; bi++) {
+        const int64_t r0 = S->blk_off[bi], rd = S->blk_dim[bi];
+        int64_t nbj = 0;
+        for (int64_t r = r0; r < r0 + rd; r++) {
+            for (int64_t nd = r_head[r]; nd >= 0; nd = z_rnext[nd]) {
+                if (z_val[nd] == 0.0) continue;
+                const int64_t bj = row_to_blk[z_col[nd]];
+                if (!bj_seen[bj]) {
+                    bj_seen[bj] = 1;
+                    bj_list[nbj++] = bj;
+                }
+            }
+        }
+        qsort(bj_list, (size_t)nbj, sizeof(int64_t), ainv_cmp_i64);
+        for (int64_t u = 0; u < nbj; u++) {
+            const int64_t bj = bj_list[u];
+            const int64_t c0 = S->blk_off[bj], cd = S->blk_dim[bj];
+            memset(blk_buf, 0, (size_t)(rd * cd) * sizeof(double));
+            for (int64_t r = r0; r < r0 + rd; r++) {
+                for (int64_t nd = r_head[r]; nd >= 0; nd = z_rnext[nd]) {
+                    const int64_t c = z_col[nd];
+                    if (c >= c0 && c < c0 + cd && z_val[nd] != 0.0)
+                        blk_buf[(r - r0) * cd + (c - c0)] = z_val[nd];
+                }
+            }
+            double fn2 = 0.0;
+            for (int64_t e = 0; e < rd * cd; e++)
+                fn2 += blk_buf[e] * blk_buf[e];
+            const double fn = sqrt(fn2);
+            if (fn >= tau_blk || bi == bj) {
+                Z_out->col_idx[bpos] = bj;
+                Z_out->val_off[bpos] = dpos;
+                Z_out->frob[bpos] = fn;
+                memcpy(Z_out->data + dpos, blk_buf, (size_t)(rd * cd) * sizeof(double));
+                dpos += rd * cd;
+                bpos++;
+            }
+            bj_seen[bj] = 0;
+        }
+    }
+    Z_out->val_off[bpos] = dpos;
+    return 0;
 }
 
 /* Coupled Newton-Schulz iteration in BCSR for S^{-1/2}:
