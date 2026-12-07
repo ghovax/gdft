@@ -89,7 +89,7 @@ static int mp2_pdm_rmp2_deriv_batch(const gdft_blas *bl, int64_t nfit, int64_t c
     const int64_t vv2 = vv * vv, oovv = oo * nfit * vv;
     const int64_t npair = oo * (oo + 1) / 2;
     const size_t tt_all_bytes = (size_t)oo * (size_t)oo * (size_t)vv2 * sizeof(double);
-    const size_t tt_cap_bytes = (size_t)512u * 1024u * 1024u;
+    const size_t tt_cap_bytes = (nthreads > 8 ? (size_t)4u : (size_t)1u) << 30;
     double *tt_all = (tt_all_bytes <= tt_cap_bytes) ? gdft_big_alloc(tt_all_bytes) : NULL;
 
     if (tt_all) {
@@ -2526,7 +2526,7 @@ static int mp2_build_bov_exp_batch(const mp2_hess_ctx *ctx, int64_t x0, int64_t 
         }
         if (opt)
             ci->opt_del(&opt);
-        const int sv_he = mp2_blas_single(bl, nthreads > 1);
+        const int sv_he = mp2_blas_single(bl, nthreads > 1 && xw > 1);
         double *m_x_fit_b = gdft_take((size_t)(xw * nfit * naux + 1) * sizeof(double));
         if (!m_x_fit_b)
             status = -1;
@@ -2933,7 +2933,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                         ctx->a_vv[0] ? (ctx->a_vv[0] + x0 * v[0] * v[0]) : NULL,
                         ctx->c_os, ctx->c_ss,
                         poox_all + x0 * oa_max * oa_max, p_vv_x_all + x0 * v_max * v_max, gx_b[0], nthreads);
-                    mp2_blas_single(bl, nthreads > 1);
+                    mp2_blas_single(bl, nthreads > 1 && xw > 1);
                     free(eps_d_b);
                 }
             }
@@ -3000,7 +3000,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                         continue;
                     const int64_t os = o[s], vs = v[s];
                     const int64_t pt_raw = (nthreads > xw && xw > 0) ? (nthreads + xw - 1) / xw : 1;
-                    const int64_t pt_cnt = pt_raw > 4 ? 4 : pt_raw;
+                    const int64_t pt_cnt = pt_raw > nthreads ? nthreads : pt_raw;
                     double *xo_t = pt_cnt > 1 ? calloc((size_t)(pt_cnt * xw * n * os), sizeof(double)) : NULL;
                     double *xv_t = pt_cnt > 1 ? calloc((size_t)(pt_cnt * xw * n * vs), sizeof(double)) : NULL;
 #pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && xw * pt_cnt > 1)
@@ -3851,7 +3851,7 @@ int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         for (int s = 0; s < m->nspin; s++)
             if (ctx.o[s] > 0 && ctx.v[s] > 0)
                 per_x_ov += (size_t)(ctx.o[s] * ctx.df_ri->mf.naux * ctx.v[s]) * sizeof(double);
-        const size_t ov_cap = (size_t)256u << 20;
+        const size_t ov_cap = (nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
         int64_t ov_blk = (per_x_ov > 0 && per_x_ov < ov_cap) ? (int64_t)(ov_cap / per_x_ov) : (per_x_ov > 0 ? 1 : ctx.nx_u);
         const char *env_blk = getenv("GDFT_MP2_HESS_MAX_BATCH");
         if (env_blk && atoi(env_blk) > 0 && atoi(env_blk) < ov_blk)

@@ -457,11 +457,15 @@ static const char *fit_key_for_basis(const char *basis) {
         return "jkfit";
     if (!strcmp(basis, "ccpvdz"))
         return "ccpvtzjkfit";
-    if (!strcmp(basis, "ccpvtz") || !strcmp(basis, "ccpvqz") || !strcmp(basis, "ccpv5z") || !strcmp(basis, "ccpv6z"))
+    if (!strcmp(basis, "ccpvtz"))
+        return "ccpvtzjkfit";
+    if (!strcmp(basis, "ccpvqz") || !strcmp(basis, "ccpv5z") || !strcmp(basis, "ccpv6z"))
         return "augccpvqzjkfit";
     if (strstr(basis, "ccpvdz"))
         return "augccpvtzjkfit";
-    if (strstr(basis, "ccpvtz") || strstr(basis, "ccpvqz") || strstr(basis, "ccpv5z") || strstr(basis, "ccpv6z"))
+    if (strstr(basis, "ccpvtz"))
+        return "augccpvtzjkfit";
+    if (strstr(basis, "ccpvqz") || strstr(basis, "ccpv5z") || strstr(basis, "ccpv6z"))
         return "augccpvqzjkfit";
     return "jkfit";
 }
@@ -472,11 +476,15 @@ static const char *ri_key_for_basis(const char *basis) {
         return NULL;
     if (!strcmp(basis, "ccpvdz"))
         return "ccpvqzri";
-    if (!strcmp(basis, "ccpvtz") || !strcmp(basis, "ccpvqz") || !strcmp(basis, "ccpv5z") || !strcmp(basis, "ccpv6z"))
+    if (!strcmp(basis, "ccpvtz"))
+        return "ccpvqzri";
+    if (!strcmp(basis, "ccpvqz") || !strcmp(basis, "ccpv5z") || !strcmp(basis, "ccpv6z"))
         return "ccpv5zri";
     if (strstr(basis, "ccpvdz"))
         return "augccpvtzri";
-    if (strstr(basis, "ccpvtz") || strstr(basis, "ccpvqz") || strstr(basis, "ccpv5z") || strstr(basis, "ccpv6z"))
+    if (strstr(basis, "ccpvtz"))
+        return "ccpvqzri";
+    if (strstr(basis, "ccpvqz") || strstr(basis, "ccpv5z") || strstr(basis, "ccpv6z"))
         return "ccpv5zri";
     if (!strncmp(basis, "def2sv", 6))
         return "def2tzvpri";

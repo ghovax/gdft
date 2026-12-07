@@ -629,7 +629,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
         O_sum += O[s];
     const size_t xk_one_bytes = (hyb_f_cap != 0.0) ? (size_t)(2 * naux * n * O_sum) * sizeof(double) : 0;
     const size_t wts_one_bytes = (size_t)(naux * nn) * sizeof(double) + xk_one_bytes;
-    const size_t wts_cap_bytes = (size_t)512u << 20;
+    const size_t wts_cap_bytes = (nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
     int64_t x_blk = (wts_one_bytes > 0 && wts_one_bytes < wts_cap_bytes) ? (int64_t)(wts_cap_bytes / wts_one_bytes) : 1;
     if (x_blk < 1)
         x_blk = 1;
@@ -900,7 +900,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                 }
                 const gdft_mark xkm = gdft_arena_mark();
                 double *mx_b = gdft_take((size_t)(xw * nfit * naux + 1) * sizeof(double));
-                const int sv_3c = mp2_blas_single(bl, nthreads > 1);
+                const int sv_3c = mp2_blas_single(bl, nthreads > 1 && xw > 1);
                 if (mx_b) {
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && xw > 1)
                     for (int64_t xl = 0; xl < xw; xl++) {
@@ -1940,7 +1940,8 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
         else {
             double *first_t_cache = NULL;
             const size_t fcache_bytes = (size_t)(3 * naux * nn) * sizeof(double);
-            if (!dp->pack && fcache_bytes <= ((size_t)512u << 20)) {
+            const size_t fcache_lim = (ctx->nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
+            if (!dp->pack && fcache_bytes <= fcache_lim) {
                 first_t_cache = gdft_big_alloc(fcache_bytes);
                 if (first_t_cache) {
                     const gdft_mark cm = gdft_arena_mark();
