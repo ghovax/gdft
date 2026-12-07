@@ -1474,7 +1474,7 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const double *d0
     double *pt = calloc((size_t)(9 * np), sizeof(double)), *at = calloc((size_t)(9 * natm), sizeof(double));
     int status = !v0 || !q0 || !vd || !qd || !pt || !at;
     if (!status) {
-        /* 1. ground-state cavity field (v0, q0) paired with relaxed difference density (vd, qd) */
+        /* ground-state cavity field (v0, q0) paired with relaxed difference density (vd, qd) */
         for (int64_t p = 0; p < np; p++)
             v0[p] = (double)s->volt[p], q0[p] = (double)s->charges[p];
         elec_volt(s, m, diff, vd);
@@ -1497,7 +1497,7 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const double *d0
                     at[6 * natm + 3 * s->own[p] + x] += pt[3 * p + x] + pt[3 * np + 3 * p + x];
         for (int64_t e = 0; e < 3 * natm && !status; e++)
             grad[e] += (double)(at[e] + at[3 * natm + e] + at[6 * natm + e]);
-        /* 2. singlet transition density (vt, qt) with non-equilibrium eps_inf */
+        /* singlet transition density (vt, qt) with non-equilibrium eps_inf */
         if (!status && !triplet) {
             const double scl = s->scl_inf;
             const double *lu = s->cpcm ? s->lu : s->lu_inf;

@@ -453,7 +453,7 @@ static void t_dcpscf_dlpno_scaling(void) {
     gdft_job job;
     ASSERT_EQ(g16_job_init(&job, &in, hf, 1, ERR, sizeof(ERR)), 0);
 
-    /* 1. D-CPSCF accuracy check on banded gapped system + BCSR commutator O(N) scaling. */
+    /* D-CPSCF accuracy check on banded gapped system + BCSR commutator O(N) scaling. */
     const int ns[4] = { 64, 128, 256, 512 };
     const int64_t bsz = 16;
     double xs[4], mem_b[4], t_ms[4];
@@ -508,7 +508,7 @@ static void t_dcpscf_dlpno_scaling(void) {
     ASSERT_TRUE(alpha_mem <= 1.15);
     ASSERT_TRUE(alpha_time <= 1.25);
 
-    /* 2. Real alkane SparseMap DLPNO-MP2 (C2H6, C4H10, C6H14) verifying linear correlation additivity & zero disk writes! */
+    /* Real alkane SparseMap DLPNO-MP2 (C2H6, C4H10, C6H14) verifying linear correlation additivity & zero disk writes! */
     const int ncs[3] = { 2, 4, 6 };
     double e_mp2[3] = { 0 };
     for (int k = 0; k < 3; k++) {

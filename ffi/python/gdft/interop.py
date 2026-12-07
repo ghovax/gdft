@@ -112,7 +112,7 @@ def _eval_energy_and_grad(
 
 
 # ---------------------------------------------------------------------------
-# 1. ASE (ase.Atoms, ase.calculators)
+# ASE (ase.Atoms, ase.calculators)
 # ---------------------------------------------------------------------------
 
 
@@ -215,7 +215,7 @@ def ase_calculator(xc: str | None = "b3lyp", basis: str = "def2-svp", **kwargs: 
 
 
 # ---------------------------------------------------------------------------
-# 2. PySCF (pyscf.gto.Mole, mf)
+# PySCF (pyscf.gto.Mole, mf)
 # ---------------------------------------------------------------------------
 
 
@@ -299,7 +299,7 @@ def to_pyscf(mol: Mole) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# 3. MolSSI QCSchema / QCElemental / QCEngine
+# MolSSI QCSchema / QCElemental / QCEngine
 # ---------------------------------------------------------------------------
 
 
@@ -439,7 +439,7 @@ class QCEngineHarness:
 
 
 # ---------------------------------------------------------------------------
-# 4. RDKit (rdkit.Chem.Mol)
+# RDKit (rdkit.Chem.Mol)
 # ---------------------------------------------------------------------------
 
 
@@ -509,7 +509,7 @@ def to_rdkit(mol: Mole) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# 5. Pymatgen (pymatgen.core.Molecule / Structure)
+# Pymatgen (pymatgen.core.Molecule / Structure)
 # ---------------------------------------------------------------------------
 
 
@@ -585,7 +585,7 @@ def to_pymatgen(mol: Mole) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# 6. MDTraj / MDAnalysis / OpenMM
+# MDTraj / MDAnalysis / OpenMM
 # ---------------------------------------------------------------------------
 
 
@@ -744,7 +744,7 @@ def from_openmm(
 
 
 # ---------------------------------------------------------------------------
-# 7. cclib (ccData-compatible schema)
+# cclib (ccData-compatible schema)
 # ---------------------------------------------------------------------------
 
 
@@ -831,7 +831,7 @@ def to_cclib(mf_or_g16_res: _SCFBase | g16.G16Result, *, as_dict: bool = False) 
 
 
 # ---------------------------------------------------------------------------
-# 8. SciPy (scipy.optimize.minimize)
+# SciPy (scipy.optimize.minimize)
 # ---------------------------------------------------------------------------
 
 
@@ -867,7 +867,7 @@ def scipy_objective(mf: _SCFBase, unit: str = "Bohr") -> Callable[[np.ndarray], 
 
 
 # ---------------------------------------------------------------------------
-# 9. PyTorch & JAX Differentiable Physics / ML Bridges
+# PyTorch & JAX Differentiable Physics / ML Bridges
 # ---------------------------------------------------------------------------
 
 
@@ -974,7 +974,7 @@ def jax_energy_and_grad(
 
 
 # ---------------------------------------------------------------------------
-# 10. Tabular & Scientific Data Formats (Pandas / Polars / NPZ / HDF5 / XYZ / SDF / FCHK / Molden)
+# Tabular & Scientific Data Formats (Pandas / Polars / NPZ / HDF5 / XYZ / SDF / FCHK / Molden)
 # ---------------------------------------------------------------------------
 
 

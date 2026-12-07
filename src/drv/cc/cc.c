@@ -4590,9 +4590,9 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 }
 
                 /* Exact local doubles residual r2_pno[p] for pair (li, lj) */
-                /* 1. Bare K_ij + 2. Q-tiled PPL */
+                /* Bare K_ij + 2. Q-tiled PPL */
                 for (int64_t e = 0; e < np2; e++) r2[e] = k_pno[p][e] + r2_ppl[e];
-                /* 3. HHL ladder: sum_{k,l} W_oooo(k,i,l,j) tau_{kl}^{ab} */
+                /* HHL ladder: sum_{k,l} W_oooo(k,i,l,j) tau_{kl}^{ab} */
                 {
                     const size_t m_woo = tb.off;
                     const int64_t qb_w = nf < _DLPNO_CC_QBLK ? nf : _DLPNO_CC_QBLK;
@@ -4618,7 +4618,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, no_l, 1.0, t1_l, np, u_ov, np, 1.0, r2, np);
                     tb.off = m_woo;
                 }
-                /* 4. L_vv and L_oo dressings */
+                /* L_vv and L_oo dressings */
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np, np, np, 1.0, lvv_l, np, t2_pno[p], np, 1.0, r2, np);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, np, np, np, 1.0, t2_pno[p], np, lvv_l, np, 1.0, r2, np);
                 for (int64_t k = 0; k < no_l; k++) {
@@ -4629,7 +4629,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         for (int64_t b = 0; b < np; b++)
                             r2[a * np + b] -= lki * tkj[a * np + b] + lkj * tki[b * np + a];
                 }
-                /* 5. Direct T1-dressed VVOV / OOOV terms (using precomputed Q-tiled bv_t1j/bv_t1i) */
+                /* Direct T1-dressed VVOV / OOOV terms (using precomputed Q-tiled bv_t1j/bv_t1i) */
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, nf, 1.0, bov_i_loc_p[p], np, bv_t1j, np, 1.0, r2, np);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, nf, 1.0, bv_t1i, np, bov_j_loc_p[p], np, 1.0, r2, np);
                 {
@@ -5274,7 +5274,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     { gdft_scr_release(); }
 
     gdft_trc_flush();
-    /* 4. Two-tier strong/weak triplet DLPNO-CCSD(T1) (Guo, Riplinger, Becker, Liakos & Neese, JCP 148, 011101) */
+    /* Two-tier strong/weak triplet DLPNO-CCSD(T1) (Guo, Riplinger, Becker, Liakos & Neese, JCP 148, 011101) */
     double e_triples = 0.0;
     if (triples && conv_ok) {
         const gdft_mark tmark = gdft_arena_mark();
@@ -7437,7 +7437,7 @@ int gdft_rr_ccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     res->n_svd_used = n_svd;
 
     const gdft_mark mk = gdft_arena_mark();
-    /* 1. Build B_ov(o, nfit, v) and MP2 doubles matrix T2_mp2(ov, ov) to extract RR projector U */
+    /* Build B_ov(o, nfit, v) and MP2 doubles matrix T2_mp2(ov, ov) to extract RR projector U */
     double *b_ov = gdft_take((size_t)(o * nfit * v) * sizeof(double));
     if (build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nth) != 0) {
         gdft_arena_free(mk);
@@ -7474,7 +7474,7 @@ int gdft_rr_ccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
         }
     }
 
-    /* 2. Extract rank-n_svd projector U(ov, n_svd) via randomized SVD (gdft_tensor_rsvd) */
+    /* Extract rank-n_svd projector U(ov, n_svd) via randomized SVD (gdft_tensor_rsvd) */
     double *u_proj = gdft_take((size_t)(ov * n_svd) * sizeof(double));
     double *s_vals = gdft_take((size_t)n_svd * sizeof(double));
     double *vt_proj = gdft_take((size_t)(n_svd * ov) * sizeof(double));
@@ -7502,7 +7502,7 @@ int gdft_rr_ccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     }
     const double e_mp2_delta = use_mp2_corr ? (e_mp2_exact - e_mp2_rr) : 0.0;
 
-    /* 3. Solve CCSD (or CCSD(T)) with FNO/RR compressed space + MP2 truncation correction */
+    /* Solve CCSD (or CCSD(T)) with FNO/RR compressed space + MP2 truncation correction */
     double e_cc = 0.0;
     if (gdft_cc_run(w, job, mol, do_triples, &e_cc) != 0) {
         gdft_arena_free(mk);

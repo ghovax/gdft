@@ -30,7 +30,7 @@ static void free_job(gjf_job *jin, g16_func *fn) {
     (void)jin;
 }
 
-/* 1. G0W0 (CD & Thiele Pade AC) + BSE verified against PySCF gw.GW on H2O/STO-3G. */
+/* G0W0 (CD & Thiele Pade AC) + BSE verified against PySCF gw.GW on H2O/STO-3G. */
 static void t_g0w0_bse_pyscf(void) {
     static const char H2O[] = "#p hf/sto-3g nosymm\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n\n";
     gjf_job jin = { 0 };
@@ -68,7 +68,7 @@ static void t_g0w0_bse_pyscf(void) {
     free_job(&jin, fn);
 }
 
-/* 2. ADC(2)-s, PNO-ADC(2), ADC(2)-x, ADC(3), RI-CC2, CC3 verified against PySCF adc.ADC. */
+/* ADC(2)-s, PNO-ADC(2), ADC(2)-x, ADC(3), RI-CC2, CC3 verified against PySCF adc.ADC. */
 static void t_adc_cc2_cc3_pyscf(void) {
     static const char H2O[] = "#p hf/sto-3g nosymm\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n\n";
     gjf_job jin = { 0 };
@@ -138,7 +138,7 @@ static void t_adc_cc2_cc3_pyscf(void) {
     free_job(&jin, fn);
 }
 
-/* 3. Magnus-2/ETRS RT-TDDFT + Pade spectrum verified against linear-response gdft_td_run. */
+/* Magnus-2/ETRS RT-TDDFT + Pade spectrum verified against linear-response gdft_td_run. */
 static void t_rttd_magnus_pade(void) {
     static const char H2O[] = "#p hf/sto-3g td=(nstates=3) nosymm\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n\n";
     gjf_job jin = { 0 };
@@ -181,7 +181,7 @@ static void t_rttd_magnus_pade(void) {
     free_job(&jin, fn);
 }
 
-/* 4. Analytic TD-Hessian vs FD and analytic NACV antisymmetry/physicality. */
+/* Analytic TD-Hessian vs FD and analytic NACV antisymmetry/physicality. */
 static void t_td_hess_nacv(void) {
     static const char H2[] = "#p freq td=(nstates=1,root=1) hf/sto-3g\n\nh2\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n";
     gjf_job jin = { 0 };
@@ -216,7 +216,7 @@ static void t_td_hess_nacv(void) {
     free_job(&jin, fn);
 }
 
-/* 5. X2C-SO/AMFI, Cheng-Gauss analytic X2C nuclear gradient vs FD (< 1e-6 Ha/bohr), and SOC-TDDFT. */
+/* X2C-SO/AMFI, Cheng-Gauss analytic X2C nuclear gradient vs FD (< 1e-6 Ha/bohr), and SOC-TDDFT. */
 static void t_x2c_so_derivs_soc_td(void) {
     static const char H2O[] = "#p hf/sto-3g nosymm\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n\n";
     gjf_job jin = { 0 };
@@ -282,7 +282,7 @@ static void t_x2c_so_derivs_soc_td(void) {
     free_job(&jin, fn);
 }
 
-/* 6. Multi-state GVPT2 polyads, analytic gamma_{ijkl} vs FD beta, and Ramsey NMR J-coupling. */
+/* Multi-state GVPT2 polyads, analytic gamma_{ijkl} vs FD beta, and Ramsey NMR J-coupling. */
 static void t_gvpt2_gamma_nmr_j(void) {
     /* 6a. Multi-state GVPT2 polyad (Type-I + Type-II + DD 2-2 resonance) */
     const double wnum[3] = { 1000.0, 1005.0, 2002.0 };
@@ -326,7 +326,7 @@ static void t_gvpt2_gamma_nmr_j(void) {
     free_job(&jin, fn);
 }
 
-/* 7. Octree FMM-ddCOSMO accuracy vs direct & real cLR/ptSS solvated TDDFT. */
+/* Octree FMM-ddCOSMO accuracy vs direct & real cLR/ptSS solvated TDDFT. */
 static void t_fmm_ddcosmo_clr_ptss(void) {
     /* 7a. Octree FMM potential vs direct O(N^2) sum on 64 spheres */
     const int nsph = 64;

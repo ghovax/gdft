@@ -687,7 +687,7 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
 
     double sum_kvir = 0.0, sum_kprim = 0.0, sum_epot = 0.0, sum_tk = 0.0;
     for (int step = 0; !status && step < nsteps; step++) {
-        /* 1. Half-step PILE thermostat in normal-mode space. */
+        /* Half-step PILE thermostat in normal-mode space. */
         for (int i = 0; i < dof; i++) {
             const int a = i / 3;
             const double sig_p = sqrt(mass[a] / beta_p);
@@ -706,12 +706,12 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
             }
         }
 
-        /* 2. Half-step physical forces. */
+        /* Half-step physical forces. */
         for (int j = 0; j < P; j++)
             for (int i = 0; i < dof; i++)
                 p[(size_t)j * (size_t)dof + i] -= 0.5 * dt * g[(size_t)j * (size_t)dof + i];
 
-        /* 3. Exact normal-mode free-ring-polymer propagation for full dt. */
+        /* Exact normal-mode free-ring-polymer propagation for full dt. */
         for (int i = 0; i < dof; i++) {
             const int a = i / 3;
             const double ma = mass[a];
@@ -751,12 +751,12 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
         if (status)
             break;
 
-        /* 5. Second half-step physical forces. */
+        /* Second half-step physical forces. */
         for (int j = 0; j < P; j++)
             for (int i = 0; i < dof; i++)
                 p[(size_t)j * (size_t)dof + i] -= 0.5 * dt * g[(size_t)j * (size_t)dof + i];
 
-        /* 6. Second half-step PILE thermostat. */
+        /* Second half-step PILE thermostat. */
         for (int i = 0; i < dof; i++) {
             const int a = i / 3;
             const double sig_p = sqrt(mass[a] / beta_p);
@@ -1451,7 +1451,7 @@ int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn r
     const int nth = (nthreads > 1) ? nthreads : 1;
     const gdft_mark am = gdft_arena_mark();
 
-    /* 1. Evaluate fast reference potential on all P beads in parallel */
+    /* Evaluate fast reference potential on all P beads in parallel */
     double *e_ref_p = gdft_take_zeros((size_t)P * sizeof(double));
     double *g_ref_p = gdft_take_zeros((size_t)P * (size_t)dof * sizeof(double));
     int err = 0;
@@ -1464,7 +1464,7 @@ int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn r
     }
     if (err) { gdft_arena_free(am); return -1; }
 
-    /* 2. Contract ring-polymer beads q'_j = sum_k T_{j,k} q_k onto P' << P beads */
+    /* Contract ring-polymer beads q'_j = sum_k T_{j,k} q_k onto P' << P beads */
     double *q_c = gdft_take_zeros((size_t)Pp * (size_t)dof * sizeof(double));
     for (int j = 0; j < Pp; j++) {
         for (int k = 0; k < P; k++) {
@@ -1475,7 +1475,7 @@ int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn r
         }
     }
 
-    /* 3. Evaluate exact DFT - ref difference strictly on P' contracted beads (P/P' speedup!) */
+    /* Evaluate exact DFT - ref difference strictly on P' contracted beads (P/P' speedup!) */
     double *de_c = gdft_take_zeros((size_t)Pp * sizeof(double));
     double *dg_c = gdft_take_zeros((size_t)Pp * (size_t)dof * sizeof(double));
 #ifdef _OPENMP
@@ -1498,7 +1498,7 @@ int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn r
     }
     if (err) { gdft_arena_free(am); return -1; }
 
-    /* 4. Project forces back to all P beads: F_k = -g_ref(q_k) - (P/P') sum_j T_{j,k} dg_c(q'_j) */
+    /* Project forces back to all P beads: F_k = -g_ref(q_k) - (P/P') sum_j T_{j,k} dg_c(q'_j) */
     const double ratio = (double)P / (double)Pp;
     double e_tot = 0.0;
     for (int k = 0; k < P; k++) e_tot += e_ref_p[k];

@@ -654,7 +654,7 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
     memset(cx, 0, sizeof(*cx));
     const int64_t n = xcbas->nao, nn = n * n;
     cx->n = n;
-    /* 1. Build overlap-fitting matrix Q = (M + 1e-7 I)^-1 S */
+    /* Build overlap-fitting matrix Q = (M + 1e-7 I)^-1 S */
     const gdft_mark mark = gdft_arena_mark();
     const int par_thr = (bl->set_threads || nthreads <= 1 || gdft_blas_single_thr()) ? nthreads : 1;
     const size_t nn_pad = gdft_rows((size_t)nn);
@@ -818,7 +818,7 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
     }
     cx->qmat = Q;
 
-    /* 2. Pack surviving shell pairs (sh_a <= sh_b) via O(N) spatial-hash cell screening */
+    /* Pack surviving shell pairs (sh_a <= sh_b) via O(N) spatial-hash cell screening */
     const double ptol = pair_tol > 0.0 ? pair_tol : _COSX_PAIR_TOL;
     const gdft_mark spm = gdft_arena_mark();
     int32_t *cand_a = NULL, *cand_b = NULL;

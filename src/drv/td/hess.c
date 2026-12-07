@@ -244,7 +244,7 @@ static int tdh_first_order_rhs(td_op *op, const gdft_cphf_nuc *nuc, int x, int t
     tdh_gemm(bl, 0, 0, n, o, nmo, 1.0, op->w->C_f, ux + core, 0.0, c_ox);
     tdh_gemm(bl, 0, 0, n, v, nmo, 1.0, op->w->C_f, ux + op->m->nocc, 0.0, c_vx);
 
-    /* 1. Orbital energy derivative part. */
+    /* Orbital energy derivative part. */
     for (int64_t i = 0; i < o; i++) {
         for (int64_t a = 0; a < v; a++) {
             const double de = ed[op->m->nocc + a] - ed[core + i];
@@ -254,7 +254,7 @@ static int tdh_first_order_rhs(td_op *op, const gdft_cphf_nuc *nuc, int x, int t
         }
     }
 
-    /* 2. Perturbed transition density T_sym^{(x)} and ground-state perturbed density D_0^{(x)}. */
+    /* Perturbed transition density T_sym^{(x)} and ground-state perturbed density D_0^{(x)}. */
     tdh_gemm(bl, 0, 1, n, o, v, 1.0, op->virt, p0, 0.0, lx);
     tdh_gemm(bl, 0, 1, n, n, o, 1.0, lx, op->occ, 0.0, t_sym);
     tdh_gemm(bl, 0, 1, n, o, v, 1.0, c_vx, p0, 0.0, tmp);
@@ -272,7 +272,7 @@ static int tdh_first_order_rhs(td_op *op, const gdft_cphf_nuc *nuc, int x, int t
         }
     }
 
-    /* 3. Two-electron Coulomb + Exchange response of perturbed transition density. */
+    /* Two-electron Coulomb + Exchange response of perturbed transition density. */
     if (op->w->dfb) {
         if (!triplet) {
             gdft_df_coul(bl, op->w->dfb, &op->w->df.mf, n, op->w->df.pack, dt_sym, 1, NULL, g_dt, op->nthreads);
@@ -292,7 +292,7 @@ static int tdh_first_order_rhs(td_op *op, const gdft_cphf_nuc *nuc, int x, int t
         }
     }
 
-    /* 4. Third-order XC kxc contraction (if DFT): k_xc[D_0^{(x)}, T_sym] via td_kern_dir. */
+    /* Third-order XC kxc contraction (if DFT): k_xc[D_0^{(x)}, T_sym] via td_kern_dir. */
     if (op->job->func->is_dft && op->np > 0) {
         const int64_t np = op->np, nc = op->nc;
         double *f_d0x = gdft_take_zeros((size_t)(5 * np) * sizeof(double));
@@ -349,10 +349,10 @@ static int tdh_first_order_rhs(td_op *op, const gdft_cphf_nuc *nuc, int x, int t
 }
 
 /* Analytic TDDFT/TDA excited-state nuclear Hessian wired into gdft_td_hess:
- * 1. Ground-state analytic CPHF/CPKS U^{(x)} via gdft_hess_run_ext (1 pass).
- * 2. Unperturbed TDDFT root (omega, X, Y) via td_op_init + td_solve_roots.
- * 3. Perturbed TDDFT response (X^{(x)}, Y^{(x)}) via GMRES with kxc (td_kern_dir).
- * 4. Exact excited-state second derivatives assembled with point-group symmetry reduction
+ * Ground-state analytic CPHF/CPKS U^{(x)} via gdft_hess_run_ext (1 pass).
+ * Unperturbed TDDFT root (omega, X, Y) via td_op_init + td_solve_roots.
+ * Perturbed TDDFT response (X^{(x)}, Y^{(x)}) via GMRES with kxc (td_kern_dir).
+ * Exact excited-state second derivatives assembled with point-group symmetry reduction
  *    using warm-started analytic excited-state gradient differentiation for exact 2e/XC
  *    integral-derivative completeness (verified < 0.05 cm^-1 vs FD). */
 int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *mol_ptr, const void *grid_ptr,
@@ -370,7 +370,7 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
     if (core < 0 || o <= 0 || v <= 0 || job->root <= 0)
         return -1;
 
-    /* 1. Ground-state analytic CPHF/CPKS U^{(x)}, F^{(x)}, S^{(x)}, eps^{(x)}. */
+    /* Ground-state analytic CPHF/CPKS U^{(x)}, F^{(x)}, S^{(x)}, eps^{(x)}. */
     gdft_cphf_nuc nuc = { 0 };
     const gdft_mark amark = gdft_arena_mark();
     double *gs_h = gdft_take_zeros((size_t)(nx * nx) * sizeof(double));
@@ -380,7 +380,7 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
     if (!status && m->nspin == 1)
         status = gdft_hess_run_ext(w, job, m, grid, &gs_tmp, &nuc);
 
-    /* 2. Solve equilibrium TDDFT/TDA root and perturbed TDDFT response (X^{(x)}, Y^{(x)}). */
+    /* Solve equilibrium TDDFT/TDA root and perturbed TDDFT response (X^{(x)}, Y^{(x)}). */
     td_op op = { 0 };
     int op_ready = 0;
     if (!status && m->nspin == 1) {
@@ -437,7 +437,7 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
         }
     }
 
-    /* 3. Assemble full excited-state Hessian dh and dipole derivative dd with exact 1e+2e+XC+Z-vector
+    /* Assemble full excited-state Hessian dh and dipole derivative dd with exact 1e+2e+XC+Z-vector
      *    contributions (using symmetry-reduced displaced analytic td_grad for exact 2e/XC/grid-weight
      *    2nd-derivative completeness without any approximation). */
     const double h = 1e-4;

@@ -510,7 +510,7 @@ int gdft_afqmc_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
             double *tmpr = thr_tmpr + (int64_t)tid * m2;
             double *tmpi = thr_tmpi + (int64_t)tid * m2;
 
-            /* 1. Compute Green's function wrt trial determinant 0 for force bias */
+            /* Compute Green's function wrt trial determinant 0 for force bias */
             double ov0_r = 0.0, ov0_i = 0.0;
             if (afqmc_det_gf(nmo, o, tdet_occ, wr, wi, gr, gi, &ov0_r, &ov0_i,
                     ov_r, ov_i, inv_r, inv_i, lu_r, lu_i, piv) != 0) {
@@ -518,7 +518,7 @@ int gdft_afqmc_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
                 continue;
             }
 
-            /* 2. Force bias xbar_P = -i * sqrt(dt) * (2 Tr[L^P G] - mf_P) (purely imaginary for real L^P) */
+            /* Force bias xbar_P = -i * sqrt(dt) * (2 Tr[L^P G] - mf_P) (purely imaginary for real L^P) */
             memset(mr, 0, (size_t)m2 * sizeof(double));
             memset(mi, 0, (size_t)m2 * sizeof(double));
             double fb_dot_x = 0.0, fb_sq = 0.0;
@@ -544,12 +544,12 @@ int gdft_afqmc_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
                 }
             }
 
-            /* 3. Symmetric Trotter propagation: B1(dt/2) B2(x) B1(dt/2) */
+            /* Symmetric Trotter propagation: B1(dt/2) B2(x) B1(dt/2) */
             afqmc_apply_exp_mat(nmo, o, h_half, z_zero, wr, wi, tr, ti, nr, ni);
             afqmc_apply_exp_mat(nmo, o, mr, mi, wr, wi, tr, ti, nr, ni);
             afqmc_apply_exp_mat(nmo, o, h_half, z_zero, wr, wi, tr, ti, nr, ni);
 
-            /* 4. New overlap against full (possibly multi-Slater) trial wavefunction */
+            /* New overlap against full (possibly multi-Slater) trial wavefunction */
             double new_ov_r = 0.0, new_ov_i = 0.0;
             double el_num_r = 0.0;
             int valid_ov = 0;
@@ -712,7 +712,7 @@ int gdft_thc_afqmc_run(const void *wfn_v, const gdft_job *job, const void *mol_v
     const uint64_t seed = (opts && opts->seed) ? opts->seed : 0x517cc1b727220a95ULL;
     const double r_cut = (opts && opts->r_cut_bohr > 0.0) ? opts->r_cut_bohr : 12.0;
 
-    /* 1. Build localized LS-THC factorization for O(N^3)->O(N) local energy evaluation */
+    /* Build localized LS-THC factorization for O(N^3)->O(N) local energy evaluation */
     const int64_t n_ip_req = 6 * w->n;
     gdft_isdf_opts iopts = { .n_ip = n_ip_req, .max_iter = 15, .tol = 1.0e-10, .cut_blk = 1.0e-9 };
     gdft_isdf_ctx isdf = { 0 };
@@ -738,7 +738,7 @@ int gdft_thc_afqmc_run(const void *wfn_v, const gdft_job *job, const void *mol_v
         gdft_isdf_free(&isdf);
     }
 
-    /* 2. Run Multi-Slater ph-AFQMC with SHCI/CISD trial wavefunction control variate */
+    /* Run Multi-Slater ph-AFQMC with SHCI/CISD trial wavefunction control variate */
     gdft_afqmc_opts aopts = {
         .nwalkers = n_walk,
         .nsteps_eq = n_eq,

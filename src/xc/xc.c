@@ -3635,7 +3635,7 @@ double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, 
     const gdft_mark mark = gdft_arena_mark();
     enum { NQ = 12 };
 
-    /* 1. Determine molecular bounding box + zero-padding to eliminate periodic wrap-around */
+    /* Determine molecular bounding box + zero-padding to eliminate periodic wrap-around */
     double xmin = x[0], xmax = x[0], ymin = x[1], ymax = x[1], zmin = x[2], zmax = x[2];
     double qmin = 1e30, qmax = 0.0;
     for (int64_t i = 0; i < n; i++) {
@@ -3659,13 +3659,13 @@ double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, 
     const double hx = Lx / (double)Nx, hy = Ly / (double)Ny, hz = Lz / (double)Nz;
     const double ox = xmin - pad, oy = ymin - pad, oz = zmin - pad;
 
-    /* 2. Logarithmic spline nodes q_alpha for Sabatini rVV10 kernel */
+    /* Logarithmic spline nodes q_alpha for Sabatini rVV10 kernel */
     double qnode[NQ];
     const double lq0 = log(qmin * 0.9), lq1 = log(qmax * 1.1);
     for (int a = 0; a < NQ; a++)
         qnode[a] = exp(lq0 + (lq1 - lq0) * (double)a / (double)(NQ - 1));
 
-    /* 3. Spread weighted densities theta_a(r) = (w*rho) * kappa^{-3/2} * p_a(q0) onto 3D box */
+    /* Spread weighted densities theta_a(r) = (w*rho) * kappa^{-3/2} * p_a(q0) onto 3D box */
     double *th_re = gdft_take_zeros((size_t)(NQ * N3) * sizeof(double));
     double *th_im = gdft_take_zeros((size_t)(NQ * N3) * sizeof(double));
     double *u_re = gdft_take_zeros((size_t)(NQ * N3) * sizeof(double));
@@ -3706,11 +3706,11 @@ double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, 
                 }
     }
 
-    /* 4. Forward 3D FFT of each theta_a(r) -> theta_hat_a(k) */
+    /* Forward 3D FFT of each theta_a(r) -> theta_hat_a(k) */
     for (int a = 0; a < NQ; a++)
         rvv10_fft3d(Nx, Ny, Nz, th_re + (size_t)a * (size_t)N3, th_im + (size_t)a * (size_t)N3, -1, tr, ti);
 
-    /* 5. Build 3D kernel Phi_{ab}(R) on the box and 3D FFT -> Phi_hat_{ab}(k), convolving into u_hat */
+    /* Build 3D kernel Phi_{ab}(R) on the box and 3D FFT -> Phi_hat_{ab}(k), convolving into u_hat */
     double *ker_re = gdft_take((size_t)N3 * sizeof(double));
     double *ker_im = gdft_take((size_t)N3 * sizeof(double));
     for (int a = 0; a < NQ; a++) {
@@ -3747,7 +3747,7 @@ double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, 
         }
     }
 
-    /* 6. Inverse 3D FFT of u_hat_a(k) -> u_a(r) and contract E_nl = 0.5 * sum_a sum_g theta_a(r_g) * u_a(r_g) */
+    /* Inverse 3D FFT of u_hat_a(k) -> u_a(r) and contract E_nl = 0.5 * sum_a sum_g theta_a(r_g) * u_a(r_g) */
     double e_nl = 0.0;
     for (int a = 0; a < NQ; a++) {
         /* Re-transform th back or use Parseval's theorem directly in k-space:

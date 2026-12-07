@@ -446,7 +446,7 @@ int gdft_gamma_analytic(const gdft_job *job, double *alpha, double *beta, double
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0, dip + a * nn, n, virt, v, 0.0, tmp, v);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0, occ, o, tmp, v, 0.0, rhs1 + a * dim, v);
             }
-            /* 1. Solve 1st-order CPHF (3 axes). */
+            /* Solve 1st-order CPHF (3 axes). */
             status = gdft_cphf_zvec_batch(&w, &sj, &m, job->func->is_dft ? &grid : NULL, 3, rhs1, sol1);
             if (!status && alpha) {
                 for (int a = 0; a < 3; a++)
@@ -525,7 +525,7 @@ int gdft_gamma_analytic(const gdft_job *job, double *alpha, double *beta, double
                                     + t_val[b][c][a] + t_val[c][a][b] + t_val[c][b][a]);
                 }
             }
-            /* 2. Build 6 unique 2nd-order CPHF RHS and solve via gdft_cphf_zvec_batch. */
+            /* Build 6 unique 2nd-order CPHF RHS and solve via gdft_cphf_zvec_batch. */
             if (!status) {
                 double *oo_t = gdft_take((size_t)(o * o) * sizeof(double));
                 double *vv_t = gdft_take((size_t)(v * v) * sizeof(double));
@@ -627,7 +627,7 @@ int gdft_gamma_analytic(const gdft_job *job, double *alpha, double *beta, double
                             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, v, 0.5, ub, o, fa_vo, o, 1.0, f2_oo + p * o * o, o);
                             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, v, 0.5, fb_vo, o, ua, o, 1.0, f2_oo + p * o * o, o);
                         }
-                        /* 3. Assemble all 81 components of gamma_{abcd} via 24-permutation Wigner (2n+1) rule. */
+                        /* Assemble all 81 components of gamma_{abcd} via 24-permutation Wigner (2n+1) rule. */
                         double t1[3][3][6], t2[3][6][3];
                         for (int a = 0; a < 3; a++) {
                             const double *ua = u1 + a * v * o;

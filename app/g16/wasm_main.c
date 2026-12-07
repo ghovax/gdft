@@ -451,7 +451,7 @@ int rw_g16_gpu_selftest(void) {
         (double)info.max_buffer_bytes / 1048576.0);
 
     int fail = 0;
-    /* 1. SGEMM aligned 128x128x128 (vec4 fast path) + unaligned 73x67x59 (tiled tail) */
+    /* SGEMM aligned 128x128x128 (vec4 fast path) + unaligned 73x67x59 (tiled tail) */
     const int64_t cases[2][3] = { { 128, 128, 128 }, { 73, 67, 59 } };
     for (int ci = 0; ci < 2; ci++) {
         int64_t m = cases[ci][0], n = cases[ci][1], k = cases[ci][2];
@@ -487,7 +487,7 @@ int rw_g16_gpu_selftest(void) {
         free(a); free(b); free(c); free(ref);
     }
 
-    /* 2. Vector math + reduce_dot */
+    /* Vector math + reduce_dot */
     const int64_t vn = 4096;
     float *vx = (float *)malloc((size_t)vn * sizeof(float));
     float *vy = (float *)malloc((size_t)vn * sizeof(float));
@@ -508,7 +508,7 @@ int rw_g16_gpu_selftest(void) {
     gdft_gpu_free(dev, bx); gdft_gpu_free(dev, by);
     free(vx); free(vy);
 
-    /* 3. Chemistry: DF-J, DF-K, MP2-E2 vs CPU fallback */
+    /* Chemistry: DF-J, DF-K, MP2-E2 vs CPU fallback */
     gdft_gpu_dev *cpu_dev = NULL;
     gdft_gpu_init(GDFT_GPU_BACKEND_NONE, 0, &cpu_dev);
     const int64_t n = 18, naux = 48, nocc = 6, nvirt = 12;
@@ -588,7 +588,7 @@ int rw_g16_gpu_selftest(void) {
     gdft_gpu_free(cpu_dev, c_eo); gdft_gpu_free(cpu_dev, c_ev);
     free(bfull); free(dens); free(cocc); free(bov); free(eo); free(ev);
     free(jg); free(jc); free(kg); free(kc);
-    /* 4. Benzene-scale (n=66, naux=264, nocc=21, nvirt=45) GPU vs WASM-CPU timing & accuracy */
+    /* Benzene-scale (n=66, naux=264, nocc=21, nvirt=45) GPU vs WASM-CPU timing & accuracy */
     {
         const int64_t bn = 66, baux = 264, bocc = 21, bvirt = 45;
         const int64_t sm = 512, sn = 512, sk = 512;

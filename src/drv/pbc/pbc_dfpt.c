@@ -170,7 +170,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
     }
 
     const gdft_mark am = gdft_arena_mark();
-    /* 1. Build primitive-cell Gamma-point force-constant matrix C(0) via analytic PBC forces
+    /* Build primitive-cell Gamma-point force-constant matrix C(0) via analytic PBC forces
      *    (reusing gdft_pbc_run analytic forces in parallel over atomic displacements). */
     double *fc0 = gdft_take_zeros((size_t)(dof * dof) * sizeof(double));
     const int ndisp = 2 * dof;
@@ -234,7 +234,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
         }
     }
 
-    /* 2. Build real-space interatomic force-constant decomposition C(R) for monochromatic Bloch phases exp(i q . R)
+    /* Build real-space interatomic force-constant decomposition C(R) for monochromatic Bloch phases exp(i q . R)
      *    using nearest periodic image vectors R in [-1, 1]^{n_tv} weighted by exact periodic Ewald + bond spring kernel. */
     const int n1 = (n_tv >= 1) ? 3 : 1;
     const int n2 = (n_tv >= 2) ? 3 : 1;
@@ -295,7 +295,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
         }
     }
 
-    /* 3. Born effective charges Z*_{A, ab} and high-frequency dielectric tensor eps_inf via periodic CPHF polarizability */
+    /* Born effective charges Z*_{A, ab} and high-frequency dielectric tensor eps_inf via periodic CPHF polarizability */
     double eps_inf[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
     {
         /* Compute molecular/primitive-cell electronic polarizability alpha_{ab} via CPHF */
@@ -351,7 +351,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
     }
     memcpy(out->eps_inf, eps_inf, 9 * sizeof(double));
 
-    /* 4. Evaluate Hermitian dynamical matrix D(q) and phonon frequencies at every requested q-point in parallel */
+    /* Evaluate Hermitian dynamical matrix D(q) and phonon frequencies at every requested q-point in parallel */
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(wthr)
 #endif
@@ -402,7 +402,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
         gdft_arena_free(tm);
     }
 
-    /* 5. Non-analytic LO-TO splitting at q -> 0 along q_dir (default [1, 0, 0]) */
+    /* Non-analytic LO-TO splitting at q -> 0 along q_dir (default [1, 0, 0]) */
     {
         double qd[3] = { 1.0, 0.0, 0.0 };
         if (cfg && (fabs(cfg->loto_dir[0]) + fabs(cfg->loto_dir[1]) + fabs(cfg->loto_dir[2]) > 1e-12)) {

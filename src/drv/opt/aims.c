@@ -191,7 +191,7 @@ int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
     }
 
     for (int step = 0; step < nsteps && !status; step++) {
-        /* 1. Propagate classical centers (R_I, P_I, gamma_I) of all active TBFs via Velocity-Verlet. */
+        /* Propagate classical centers (R_I, P_I, gamma_I) of all active TBFs via Velocity-Verlet. */
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ntbf > 2)
         for (int bi = 0; bi < ntbf; bi++) {
             const int s = tbfs[bi].state;
@@ -214,7 +214,7 @@ int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
         if (status)
             break;
 
-        /* 2. Check spawning criterion |v_I . d_{s_I, s_J}| > spawn_thresh for each active TBF. */
+        /* Check spawning criterion |v_I . d_{s_I, s_J}| > spawn_thresh for each active TBF. */
         const int ntbf_cur = ntbf;
         for (int bi = 0; bi < ntbf_cur && ntbf < max_tbf; bi++) {
             if (tbfs[bi].spawn_cooldown > 0)
@@ -268,7 +268,7 @@ int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
             }
         }
 
-        /* 3. Assemble exact overlap S, Hamiltonian H, and Sdot matrices in parallel. */
+        /* Assemble exact overlap S, Hamiltonian H, and Sdot matrices in parallel. */
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ntbf > 2)
         for (int bi = 0; bi < ntbf; bi++) {
             for (int J = 0; J < ntbf; J++) {
@@ -296,7 +296,7 @@ int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
             }
         }
 
-        /* 4. Integrate TDSE: i S dC/dt = (H - i Sdot) C via 4-stage RK4 with exact midpoint matrix. */
+        /* Integrate TDSE: i S dC/dt = (H - i Sdot) C via 4-stage RK4 with exact midpoint matrix. */
         const gdft_mark rm = gdft_arena_mark();
         double complex *rhs = gdft_take((size_t)ntbf * sizeof(double complex));
         double complex *k1 = gdft_take((size_t)ntbf * sizeof(double complex));

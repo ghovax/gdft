@@ -185,7 +185,7 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
     const double xi_mad = (job->n_tv >= 3 && l_eff > 1.0) ? (2.837297479 / l_eff) : 0.0;
     const double inv_nk = 1.0 / (double)nk;
 
-    /* 1. Momentum-conserving k-DF-MP2: E_c = (1/Nk^3) sum_{ki,kj,ka} sum_{ijab} (ia|jb)[2(ia|jb)* - (ib|ja)*] / D */
+    /* Momentum-conserving k-DF-MP2: E_c = (1/Nk^3) sum_{ki,kj,ka} sum_{ijab} (ia|jb)[2(ia|jb)* - (ib|ja)*] / D */
     double e_kmp2 = 0.0;
     if (do_mp2 && o > 0 && v > 0) {
         /* When k-ISDF is active, compress B_ov (nfit x o*v) to rank r <= min(nfit, o*v, isdf_ctx.n_ip)
@@ -270,7 +270,7 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
         e_kmp2 /= (double)ntrip;
     }
 
-    /* 2. Periodic k-dRPA correlation energy and static/dynamic dielectric screening Q(q, i*omega) */
+    /* Periodic k-dRPA correlation energy and static/dynamic dielectric screening Q(q, i*omega) */
     double e_krpa = 0.0;
     double *t_gl = gdft_take((size_t)n_omega * sizeof(double));
     double *w_gl = gdft_take((size_t)n_omega * sizeof(double));
@@ -398,7 +398,7 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
         if (sv_bl_kp > 0 && bl->set_threads) bl->set_threads(sv_bl_kp);
     }
 
-    /* 3. Periodic k-G0W0 Quasiparticle Band Gap & k-BSE Exciton with Analytic G=0 Head/Wing Treatment */
+    /* Periodic k-G0W0 Quasiparticle Band Gap & k-BSE Exciton with Analytic G=0 Head/Wing Treatment */
     double qp_homo = w.eps[o - 1], qp_lumo = (v > 0) ? w.eps[o] : 0.0;
     double bse_e1 = (v > 0) ? (w.eps[o] - w.eps[o - 1]) : 0.0;
     if (do_gw && o > 0 && v > 0) {

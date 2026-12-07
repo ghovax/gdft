@@ -370,7 +370,7 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
     const int64_t n = w->n, nn = n * n, nmo = w->nmo, o = m->nocc, v = nmo - o, ov = o * v;
     const int64_t nfit = w->df.nfit;
 
-    /* 1. Exact analytic EXX/HF reference gradient (nuclear repulsion + 1e/overlap + DF 2e) */
+    /* Exact analytic EXX/HF reference gradient (nuclear repulsion + 1e/overlap + DF 2e) */
     memset(grad_out, 0, (size_t)(3 * m->natm) * sizeof(double));
     for (int a = 0; a < m->natm; a++) {
         for (int b = a + 1; b < m->natm; b++) {
@@ -444,7 +444,7 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
         for (int64_t a = 0; a < v; a++)
             d_ia[i * v + a] = w->eps[o + a] - w->eps[i];
 
-    /* 2. Accumulate exact frequency-integrated RPA response densities:
+    /* Accumulate exact frequency-integrated RPA response densities:
      *    dE_c/dQ_k = (w_k / 2pi) * G_k, where G_k = U_k diag(f'(sigma)) U_k^T
      *    Q_k = 4 * B_ov D_k B_ov^T
      *    => dE_c/dB_{P,ia} = (4 / pi) * sum_k w_k D_{ia}(iw_k) [G_k B_ov]_{P,ia}
@@ -604,7 +604,7 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
         gdft_arena_free(rm);
     }
 
-    /* 3. Metric 2-index density m_fit = g_ov * B_ov^T (symmetrized) */
+    /* Metric 2-index density m_fit = g_ov * B_ov^T (symmetrized) */
     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 0.5, g_ov, ov, bov, ov, 0.0, m_fit, nfit);
     for (int64_t P = 0; P < nfit; P++)
         for (int64_t Q = P + 1; Q < nfit; Q++) {
@@ -612,7 +612,7 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
             m_fit[P * nfit + Q] = avg; m_fit[Q * nfit + P] = avg;
         }
 
-    /* 4. Back-transform g_ov[P, i, a] -> wts_fit[P, mu, nu] matching gdft_df_grad_2e_raw convention
+    /* Back-transform g_ov[P, i, a] -> wts_fit[P, mu, nu] matching gdft_df_grad_2e_raw convention
      *    (see posthf_grad.c:244: wts_fit = 2*(ao + ao^T) with g_sym = 0.5*g_ov -> 2*(C_o g_ov C_v^T + sym)). */
     {
         const int sv_bt = (nth_r > 1 && nfit >= 4 && bl->get_threads) ? bl->get_threads() : 0;
@@ -641,7 +641,7 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
         if (sv_bt > 0 && bl->set_threads) bl->set_threads(sv_bt);
     }
 
-    /* 5. Build full MO B_{P, p, q} and orbital-rotation Lagrangian y_pq = 2 * sum_P B_{P, p, r} * g_sym[P, q, r]
+    /* Build full MO B_{P, p, q} and orbital-rotation Lagrangian y_pq = 2 * sum_P B_{P, p, r} * g_sym[P, q, r]
      *    (with g_sym = 0.5*g_ov, factor is 1.0). */
     gdft_df_bpq(bl, nfit, n, nmo, 0, nmo, w->dfb, w->C_f, b_full);
     for (int64_t P = 0; P < nfit; P++) {
@@ -663,7 +663,7 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
         }
     }
 
-    /* 6. Unrelaxed AO density p_ao from p_oo, p_vv and its Fock response v_ao = J[P] - 0.5*K[P] (matching posthf_grad.c) */
+    /* Unrelaxed AO density p_ao from p_oo, p_vv and its Fock response v_ao = J[P] - 0.5*K[P] (matching posthf_grad.c) */
     for (int64_t i = 0; i < o; i++) p_mo[i * nmo + i] = p_oo[i * o + i];
     for (int64_t a = 0; a < v; a++) p_mo[(o + a) * nmo + (o + a)] = p_vv[a * v + a];
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0, w->C_f, nmo, p_mo, nmo, 0.0, t_nm, nmo);
@@ -680,7 +680,7 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, v_ao, n, w->C_f, nmo, 0.0, t_nm, nmo);
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, w->C_f, nmo, t_nm, nmo, 0.0, v_mo, nmo);
 
-    /* 7. Solve CPHF Z-vector equation for relaxed P_ov (matching posthf_grad.c:137,171) */
+    /* Solve CPHF Z-vector equation for relaxed P_ov (matching posthf_grad.c:137,171) */
     for (int64_t i = 0; i < o; i++)
         for (int64_t a = 0; a < v; a++)
             rhs[i * v + a] = -2.0 * (y_pq[(o + a) * nmo + i] - y_pq[i * nmo + (o + a)]) - v_mo[(o + a) * nmo + i];
@@ -730,7 +730,7 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, nmo, 1.0, w->C_f, nmo, w_mo, nmo, 0.0, t_nm, nmo);
     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nmo, 1.0, t_nm, nmo, w->C_f, nmo, 0.0, w_ao, n);
 
-    /* 8. Add separable 2e response (p_ao with w->D_f) into wts_fit and m_fit (matching posthf_grad.c:265-288) */
+    /* Add separable 2e response (p_ao with w->D_f) into wts_fit and m_fit (matching posthf_grad.c:265-288) */
     for (int64_t P = 0; P < nfit; P++) {
         const double *bp = w->dfb + P * nn;
         double tr_p = 0.0, tr_d = 0.0;
@@ -764,7 +764,7 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
             m_fit[P * nfit + Q] = avg; m_fit[Q * nfit + P] = avg;
         }
 
-    /* 9. Contract 1e + overlap + 2e DF nuclear derivatives */
+    /* Contract 1e + overlap + 2e DF nuclear derivatives */
     if (gdft_grad_1e(job, m, p_ao, w_ao, nth, grad_out) != 0) {
         gdft_arena_free(am);
         return -1;
@@ -797,7 +797,7 @@ int gdft_lt_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
     const int64_t n = w->n, nmo = w->nmo, O = m->nel[0], v = nmo - O;
 
-    /* 1. Build PARI/PADF atom-pair sparse graph (O(N) surviving atom pairs within r_pari) */
+    /* Build PARI/PADF atom-pair sparse graph (O(N) surviving atom pairs within r_pari) */
     int64_t nnz_pari = 0;
     const double r2p = r_pari * r_pari;
 #ifdef _OPENMP
@@ -815,7 +815,7 @@ int gdft_lt_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     res->nnz_pari_pairs = nnz_pari;
     res->ntau_used = ntau;
 
-    /* 2. Build sparse BCSR imaginary-time Green's functions G_occ(i*tau), G_vir(-i*tau) */
+    /* Build sparse BCSR imaginary-time Green's functions G_occ(i*tau), G_vir(-i*tau) */
     if (O > 0 && v > 0) {
         const gdft_mark mk = gdft_arena_mark();
         const double ef = 0.5 * (w->eps[O - 1] + w->eps[O]);
@@ -837,7 +837,7 @@ int gdft_lt_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
         gdft_arena_free(mk);
     }
 
-    /* 3. Compute space-time minimax dRPA / SOSEX / sigma-functional correlation energy */
+    /* Compute space-time minimax dRPA / SOSEX / sigma-functional correlation energy */
     const int kind = variant == 2 ? GDFT_RPA_SIGMA : (variant == 1 ? GDFT_RPA_SOSEX : GDFT_RPA_DRPA);
     gdft_rpa_res rres = { 0 };
     if (gdft_rpa_run(w, job, m, kind, ntau, &rres) != 0)

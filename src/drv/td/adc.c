@@ -84,7 +84,7 @@ static int adc_solve_ricc2(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t
     double *e_mp2_out, double *exc_out, double *r1_out) {
     const int64_t m2 = nmo * nmo, ov = o * v;
     const gdft_mark mark = gdft_arena_mark();
-    /* 1. Converge ground-state RI-CC2 t1 (o, v) and t2 (o, o, v, v) amplitudes. */
+    /* Converge ground-state RI-CC2 t1 (o, v) and t2 (o, o, v, v) amplitudes. */
     double *t1 = gdft_take_zeros((size_t)ov * sizeof(double));
     double *t2 = gdft_take_zeros((size_t)(o * o * v * v) * sizeof(double));
     double *b_hat = gdft_take((size_t)(nfit * m2) * sizeof(double));
@@ -183,7 +183,7 @@ static int adc_solve_ricc2(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t
     if (e_mp2_out)
         *e_mp2_out = e_cc2;
 
-    /* 2. Build spatial CC2 singles-singles A11 (ov, ov) and folded doubles A12(w-D2)^{-1}A21. */
+    /* Build spatial CC2 singles-singles A11 (ov, ov) and folded doubles A12(w-D2)^{-1}A21. */
     double *A11 = gdft_take_zeros((size_t)(ov * ov) * sizeof(double));
     double *Aeff = gdft_take_zeros((size_t)(ov * ov) * sizeof(double));
     double *ev = gdft_take((size_t)ov * sizeof(double));

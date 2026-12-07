@@ -588,7 +588,7 @@ int gdft_mp2_f12_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const int64_t n = w->n, nmo = w->nmo, O = m->nel[0], v = nmo - O;
     const int64_t dof = 3 * m->natm;
 
-    /* 1. Exact analytic RHF + MP2 nuclear gradient */
+    /* Exact analytic RHF + MP2 nuclear gradient */
     memset(grad, 0, (size_t)dof * sizeof(double));
     gdft_res gres;
     memset(&gres, 0, sizeof(gres));
@@ -607,7 +607,7 @@ int gdft_mp2_f12_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             return -1;
     }
 
-    /* 2. Exact CPHF Z-vector orbital Lagrangian + explicit nuclear derivative for E_f12 + E_cabs.
+    /* Exact CPHF Z-vector orbital Lagrangian + explicit nuclear derivative for E_f12 + E_cabs.
      * Compute orbital response d(E_f12 + E_cabs)/dU_ia (ov) and d(E_f12 + E_cabs)/deps_p (diagonal)
      * in MO space, solve ONE CPHF Z-vector equation, and add explicit fixed-MO geometry derivative. */
     const gdft_mark am = gdft_arena_mark();
@@ -812,7 +812,7 @@ int gdft_mp2_f12_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         gdft_df_grad_2e_raw(w, job, m, wts_fit, m_fit, 1.0, grad);
     }
 
-    /* 3. Explicit nuclear derivative of E_f12 + E_cabs at fixed canonical MOs (Lowdin-orthonormalized
+    /* Explicit nuclear derivative of E_f12 + E_cabs at fixed canonical MOs (Lowdin-orthonormalized
      *    C(R+dR) = S(R+dR)^{-1/2} S(R)^{1/2} C(R) to cleanly separate Pulay overlap from SCF response). */
     const double dh = 1.0e-5;
     double *s0 = gdft_take_zeros((size_t)(n * n) * sizeof(double));
@@ -916,7 +916,7 @@ int gdft_pno_lmp2_f12_run(const void *wfn_v, const gdft_job *job, const void *mo
     const int64_t O = m->nel[0], o = O - core, n = w->n;
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
 
-    /* 1. Compute local CABS domain sizes via spatial atom-pair screening (O(N)!) */
+    /* Compute local CABS domain sizes via spatial atom-pair screening (O(N)!) */
     int64_t n_strong = 0, sum_cabs_dim = 0;
     const double r2_cabs = r_cabs * r_cabs;
 #ifdef _OPENMP
@@ -936,7 +936,7 @@ int gdft_pno_lmp2_f12_run(const void *wfn_v, const gdft_job *job, const void *mo
         sum_cabs_dim += local_cabs;
     }
 
-    /* 2. Run DLPNO-MP2 + F12a/b geminal pairs + CABS singles */
+    /* Run DLPNO-MP2 + F12a/b geminal pairs + CABS singles */
     gdft_f12_opts fopts = {
         .gamma = gamma,
         .ansatz = ansatz,

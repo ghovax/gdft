@@ -397,17 +397,17 @@ def test_fuzz_scf_dft(
     route = f"{prefix} {meth_tok}/{basis_tok} SP NoSymm{extra}"
     gjf = _format_gjf(route, charge, mult, atoms)
 
-    # 1. C11 g16.parse() roundtrip
+    # C11 g16.parse() roundtrip
     job = g16.parse(gjf)
     assert job.natm == len(atoms)
     assert job.charge == charge
     assert job.mult == mult
 
-    # 2. In-memory g16.run() + pgauss roundtrip
+    # In-memory g16.run() + pgauss roundtrip
     res = g16.run(gjf)
     parsed = _assert_pgauss_roundtrip(res)
 
-    # 3. Differential oracle comparison against PySCF DF
+    # Differential oracle comparison against PySCF DF
     pmf = _pyscf_scf(atoms, charge, mult, method, basis)
     if pmf is not None and pmf.converged:
         tol = 2e-5 if method.upper() in ("HF", "UHF", "ROHF") else 2.5e-4
@@ -507,7 +507,7 @@ def test_fuzz_grad_hess_freq(
     """Fuzz nuclear gradients (Force), analytic Hessians, and harmonic frequencies (Freq) vs PySCF."""
     _name, charge, mult, atoms = mol_spec
 
-    # 1. Force (nuclear gradient = -force) via g16.run vs PySCF
+    # Force (nuclear gradient = -force) via g16.run vs PySCF
     res_f = g16.run(
         _format_gjf(f"#P {method}/{basis} Force NoSymm", charge, mult, atoms)
     )
@@ -524,7 +524,7 @@ def test_fuzz_grad_hess_freq(
         f"Gradient mismatch ({method}/{basis}, {_name}): max_diff={max_gdiff:.3e}"
     )
 
-    # 2. Analytic Hessian (gdft Python API) + Harmonic Frequencies (g16 Freq) vs PySCF for HF/STO-3G
+    # Analytic Hessian (gdft Python API) + Harmonic Frequencies (g16 Freq) vs PySCF for HF/STO-3G
     if method == "HF" and basis == "STO-3G":
         gmol = gto.M(
             atom=_to_pyscf_atom(atoms), basis=basis, charge=charge, spin=mult - 1

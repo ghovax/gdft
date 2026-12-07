@@ -213,7 +213,7 @@ static void t_f10_hmat_scaling(void) {
 
 /* O(log N) QTT vector, Helmholtz MPO, and Coulomb exponential-sum MPO accuracy & scaling. */
 static void t_f11_qtt_log_scaling(void) {
-    /* 1. Accuracy check on d=8 (N=256) against exact dense vectors & operators */
+    /* Accuracy check on d=8 (N=256) against exact dense vectors & operators */
     const int d0 = 8;
     const int64_t N0 = 1LL << d0;
     const double w_e[3] = { 1.0, 0.5, 0.25 };
@@ -278,7 +278,7 @@ static void t_f11_qtt_log_scaling(void) {
     gdft_qtt_mpo_free(&mpo_k);
     free(dense_v);
 
-    /* 2. Empirical O(log N) scaling across d = 10, 12, 14, 16, 18 (N = 1024 .. 262144) */
+    /* Empirical O(log N) scaling across d = 10, 12, 14, 16, 18 (N = 1024 .. 262144) */
     const int ds[5] = { 10, 12, 14, 16, 18 };
     double ns[5], mems[5], times[5];
     for (int s = 0; s < 5; s++) {
@@ -326,7 +326,7 @@ static int diag_matvec(const void *vctx, const double *restrict x, double *restr
 }
 
 static void t_f12_stoch_sublinear(const gdft_blas *bl) {
-    /* 1. XTrace & XNysTrace on 128x128 decaying-spectrum PSD matrix */
+    /* XTrace & XNysTrace on 128x128 decaying-spectrum PSD matrix */
     const int64_t n = 128;
     double *d = calloc((size_t)n, sizeof(double));
     double exact_tr = 0.0;
@@ -347,7 +347,7 @@ static void t_f12_stoch_sublinear(const gdft_blas *bl) {
     CHECK(err_xn < 5e-3);
     free(d);
 
-    /* 2. ef-sDFT & sGW sub-linear O(1) scaling across N = 256, 512, 1024, 2048 */
+    /* ef-sDFT & sGW sub-linear O(1) scaling across N = 256, 512, 1024, 2048 */
     const int64_t sizes[4] = { 512, 1024, 2048, 4096 };
     const int64_t bw = 2;
     const int64_t w = 2 * bw + 1;
@@ -393,7 +393,7 @@ static void t_f12_stoch_sublinear(const gdft_blas *bl) {
 
 /* FEAST interior-window accuracy (< 1e-11 Ha) and O(1) localized window scaling. */
 static void t_f13_feast_interior_o1(const gdft_blas *bl) {
-    /* 1. Dense FEAST vs exact gdft_eigh on 40x40 symmetric problem */
+    /* Dense FEAST vs exact gdft_eigh on 40x40 symmetric problem */
     const int64_t n = 40;
     const gdft_mark mk = gdft_arena_mark();
     double *H = gdft_take_zeros((size_t)(n * n) * sizeof(double));
@@ -430,7 +430,7 @@ static void t_f13_feast_interior_o1(const gdft_blas *bl) {
     CHECK(max_e < 1e-11);
     gdft_arena_free(mk);
 
-    /* 2. Localized interior-window FEAST O(1) scaling across N = 256, 512, 1024, 2048 */
+    /* Localized interior-window FEAST O(1) scaling across N = 256, 512, 1024, 2048 */
     const int64_t sizes[4] = { 512, 1024, 2048, 4096 };
     const int64_t bw = 2;
     const int64_t w = 2 * bw + 1;

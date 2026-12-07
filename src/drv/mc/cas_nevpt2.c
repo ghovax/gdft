@@ -308,7 +308,7 @@ int gdft_nevpt2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_blas *bl = job->bl;
     const gdft_mark mark = gdft_arena_mark();
 
-    /* 1. Build AO core Hamiltonian and full MO 3-index integrals B(nfit, nmo, nmo) */
+    /* Build AO core Hamiltonian and full MO 3-index integrals B(nfit, nmo, nmo) */
     double *h_kin = gdft_take_zeros((size_t)(n * n) * sizeof(double));
     double *h_nuc = gdft_take_zeros((size_t)(n * n) * sizeof(double));
     double *h_ao = gdft_take((size_t)(n * n) * sizeof(double));
@@ -377,7 +377,7 @@ int gdft_nevpt2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     }
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ncas2, ncas2, nfit, 1.0, b_act, ncas2, b_act, ncas2, 0.0, g2_act, ncas2);
 
-    /* 2. Solve exact active-space FCI for target root */
+    /* Solve exact active-space FCI for target root */
     nv_sector sec0;
     if (nv_sector_init(&sec0, ncas, n_a, n_b, h1_act, g2_act) != 0) {
         gdft_arena_free(mark);
@@ -499,7 +499,7 @@ int gdft_nevpt2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     _val; \
 })
 
-    /* 3. Build auxiliary active sectors for (+2), (-2), (+1), (-1) */
+    /* Build auxiliary active sectors for (+2), (-2), (+1), (-1) */
     nv_sector sec_p1a, sec_p1b, sec_m1a, sec_m1b;
     nv_sector sec_p2aa, sec_p2bb, sec_p2ab, sec_m2aa, sec_m2bb, sec_m2ab;
     nv_sector_init(&sec_p1a, ncas, n_a + 1, n_b, h1_act, g2_act);

@@ -387,7 +387,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     if (!want_vcd && !want_roa)
         return 0;
 
-    /* 1. Compute atomic masses and harmonic normal modes via gdft_rigid_modes + gdft_harm. */
+    /* Compute atomic masses and harmonic normal modes via gdft_rigid_modes + gdft_harm. */
     double *masses = malloc((size_t)natm * sizeof(double));
     double *rigid = malloc((size_t)(6 * nx) * sizeof(double));
     if (!masses || !rigid) {
@@ -438,7 +438,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
             mwc[x * nmode + k] = modes[k * nx + x] * inv_s;
     }
 
-    /* 2. Solve magnetic-field GIAO CPHF (reusing nmr.c) and nuclear CPHF (via gdft_hess_run_ext). */
+    /* Solve magnetic-field GIAO CPHF (reusing nmr.c) and nuclear CPHF (via gdft_hess_run_ext). */
     int status = gdft_nmr_cphf(w, job, m, 0, u_mag_vo, s1_oo, NULL);
     gdft_grid grid = { 0 };
     if (!status && job->func->is_dft)
@@ -455,7 +455,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         status = gdft_hess_run_ext(w, job, m, job->func->is_dft ? &grid : NULL, &ftmp, &nuc);
     }
 
-    /* 3. VCD: Atomic Axial Tensor (Stephens 1985) + Rosenfeld equation R_k = P_k . M_k. */
+    /* VCD: Atomic Axial Tensor (Stephens 1985) + Rosenfeld equation R_k = P_k . M_k. */
     if (!status && want_vcd) {
         double *aat = malloc((size_t)(nx * 3) * sizeof(double));
         if (!aat)
@@ -481,7 +481,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         }
     }
 
-    /* 4. ROA: Barron backscattering optical activity invariants from polard, G', and A derivatives. */
+    /* ROA: Barron backscattering optical activity invariants from polard, G', and A derivatives. */
     if (!status && want_roa) {
         memset(spec->roa_cid, 0, sizeof(spec->roa_cid));
         const double *pd = freq->polard ? freq->polard : tmp_polard;

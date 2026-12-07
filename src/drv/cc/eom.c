@@ -1004,11 +1004,11 @@ static int steom_mf_apply(const gdft_blas *bl, const steom_mf_ctx *ctx, int nthr
     const int64_t o = ctx->o, vp = ctx->vp, nfit = ctx->nfit;
     const int64_t dim = o * vp, oo = o * o, vv = vp * vp;
     const gdft_mark mark = gdft_arena_mark();
-    /* 1. One-body dressed Fock action: out = r * fvv_d^T - foo_d^T * r */
+    /* One-body dressed Fock action: out = r * fvv_d^T - foo_d^T * r */
     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, vp, vp, 1.0, r, vp, ctx->fvv_d, vp, 0.0, out, vp);
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, vp, o, -1.0, ctx->foo_d, o, r, vp, 1.0, out, vp);
 
-    /* 2. Two-body Coulomb term: +2 * B_ov^T * (B_ov * r) in O(nfit * o * vp) */
+    /* Two-body Coulomb term: +2 * B_ov^T * (B_ov * r) in O(nfit * o * vp) */
     double *aux_r = gdft_take((size_t)nfit * sizeof(double));
     double *v_kc = gdft_take_zeros((size_t)dim * sizeof(double));
     if (!aux_r || !v_kc) {
@@ -1019,7 +1019,7 @@ static int steom_mf_apply(const gdft_blas *bl, const steom_mf_ctx *ctx, int nthr
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, dim, 1, nfit, 2.0, ctx->b_ov, dim, aux_r, 1, 1.0, out, 1);
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, dim, 1, nfit, 2.0, ctx->b_ov, dim, aux_r, 1, 0.0, v_kc, 1);
 
-    /* 3. Two-body exchange term: -sum_P (B_oo[P] * r) * B_vv[P]^T and exchange part of v_kc */
+    /* Two-body exchange term: -sum_P (B_oo[P] * r) * B_vv[P]^T and exchange part of v_kc */
     const int nt = (nthr > 1 && nfit >= 4) ? nthr : 1;
     const int sv = (nt > 1 && bl->get_threads) ? bl->get_threads() : 0;
     if (nt > 1 && bl->set_threads)
@@ -1070,7 +1070,7 @@ static int steom_mf_apply(const gdft_blas *bl, const steom_mf_ctx *ctx, int nthr
         }
     }
 
-    /* 4. Local-pair T2 similarity-transformation dressing:
+    /* Local-pair T2 similarity-transformation dressing:
      * out[i, a] += 0.5 * sum_{k: pair(i,k)} sum_c (2 T_{ik}^{ac} - T_{ik}^{ca}) * v_kc[k, c] */
     for (int64_t i = 0; i < o; i++) {
         for (int64_t k = 0; k < o; k++) {
@@ -1105,7 +1105,7 @@ int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     const gdft_mark mark = gdft_arena_mark();
     const int64_t m2 = m * m, o2 = o * o, v2 = v * v, nov = o * v;
 
-    /* 1. Build 3-index MO DF tensors B_oo, B_ov, B_vv (O(N_aux * N^2) memory, zero O(N^4) ERI tensors) */
+    /* Build 3-index MO DF tensors B_oo, B_ov, B_vv (O(N_aux * N^2) memory, zero O(N^4) ERI tensors) */
     double *bpq = gdft_take((size_t)(nfit * m2) * sizeof(double));
     double *b_oo = gdft_take((size_t)(nfit * o2) * sizeof(double));
     double *b_ov = gdft_take((size_t)(nfit * nov) * sizeof(double));
@@ -1125,7 +1125,7 @@ int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
             memcpy(b_vv + (P * v + a) * v, bp + (o + a) * m + o, (size_t)v * sizeof(double));
     }
 
-    /* 2. Screen occupied pairs via Cauchy-Schwarz norm of B_ov[:, i, :] and form PNO virtual space */
+    /* Screen occupied pairs via Cauchy-Schwarz norm of B_ov[:, i, :] and form PNO virtual space */
     double *occ_norm = gdft_take_zeros((size_t)o * sizeof(double));
     unsigned char *pair_mask = gdft_take_zeros((size_t)o2 * sizeof(unsigned char));
     double *d_vv = gdft_take_zeros((size_t)v2 * sizeof(double));
@@ -1282,7 +1282,7 @@ int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, vp, vp, v, 1.0, u_pno, vp, tmp_vp, vp, 0.0, b_vv_p + P * vp * vp, vp);
     }
 
-    /* 3. Compute local pair amplitudes T2_loc and dressed 1-body F_oo, F_vv directly in PNO space */
+    /* Compute local pair amplitudes T2_loc and dressed 1-body F_oo, F_vv directly in PNO space */
     const int64_t dim = o * vp, vp2 = vp * vp;
     double *t2_loc = gdft_take_zeros((size_t)(o2 * vp2) * sizeof(double));
     double *foo_d = gdft_take_zeros((size_t)o2 * sizeof(double));
@@ -1347,7 +1347,7 @@ int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         }
     }
 
-    /* 4. Matrix-free Davidson eigensolver in PNO-compressed O(o * vp) singles space */
+    /* Matrix-free Davidson eigensolver in PNO-compressed O(o * vp) singles space */
     const steom_mf_ctx ctx = {
         .o = o, .vp = vp, .nfit = nfit,
         .foo_d = foo_d, .fvv_d = fvv_d,

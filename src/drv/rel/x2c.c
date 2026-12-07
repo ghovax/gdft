@@ -441,7 +441,7 @@ static int x2c_deriv_mat(const gdft_blas *bl, const _x2c_state *st, const double
             dmD[i * n2 + j] = dS[i * n + j];
             dmD[(n + i) * n2 + (n + j)] = inv2c2 * dT[i * n + j];
         }
-    /* 1. Modified Dirac eigenvector response C^{(x)} = C_dirac * U. */
+    /* Modified Dirac eigenvector response C^{(x)} = C_dirac * U. */
     bl->dgemm(101, 112, 111, n2, n2, n2, 1.0, st->C_dirac, n2, dhD, n2, 0.0, t2, n2);
     bl->dgemm(101, 111, 111, n2, n2, n2, 1.0, t2, n2, st->C_dirac, n2, 0.0, dh_mo, n2);
     bl->dgemm(101, 112, 111, n2, n2, n2, 1.0, st->C_dirac, n2, dmD, n2, 0.0, t2, n2);
@@ -457,7 +457,7 @@ static int x2c_deriv_mat(const gdft_blas *bl, const _x2c_state *st, const double
     }
     bl->dgemm(101, 111, 111, n2, n2, n2, 1.0, st->C_dirac, n2, U, n2, 0.0, dC, n2);
 
-    /* 2. Exact dX = (dCS - X * dCL) * CL^{-1}. */
+    /* Exact dX = (dCS - X * dCL) * CL^{-1}. */
     double *dCL = tmp, *dCS = tmp2;
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < n; j++) {
@@ -480,7 +480,7 @@ static int x2c_deriv_mat(const gdft_blas *bl, const _x2c_state *st, const double
                 dX[i * n + j] = dX[j * n + i];
                 dX[j * n + i] = t;
             }
-        /* 3. Exact dS_tilde = dS + (1/(2c^2))(dX^T T X + X^T dT X + X^T T dX). */
+        /* Exact dS_tilde = dS + (1/(2c^2))(dX^T T X + X^T dT X + X^T T dX). */
         bl->dgemm(101, 111, 111, n, n, n, 1.0, T, n, st->X, n, 0.0, tmp, n);
         bl->dgemm(101, 112, 111, n, n, n, inv2c2, dX, n, tmp, n, 0.0, dSt, n);
         bl->dgemm(101, 111, 111, n, n, n, 1.0, dT, n, st->X, n, 0.0, tmp, n);
@@ -490,7 +490,7 @@ static int x2c_deriv_mat(const gdft_blas *bl, const _x2c_state *st, const double
         for (int64_t e = 0; e < nn; e++)
             dSt[e] += dS[e];
 
-        /* 4. Exact dR via Frechet derivatives of S^{1/2} and A^{1/2}. */
+        /* Exact dR via Frechet derivatives of S^{1/2} and A^{1/2}. */
         x2c_frechet_sqrt(bl, n, st->Q_S, st->w_S, dS, dSh);
         bl->dgemm(101, 111, 111, n, n, n, -1.0, st->S_mhalf, n, dSh, n, 0.0, tmp, n);
         bl->dgemm(101, 111, 111, n, n, n, 1.0, tmp, n, st->S_mhalf, n, 0.0, dSmh, n);
@@ -515,7 +515,7 @@ static int x2c_deriv_mat(const gdft_blas *bl, const _x2c_state *st, const double
             bl->dgemm(101, 111, 111, n, n, n, 1.0, st->S_mhalf, n, st->A_half, n, 0.0, tmp, n);
             bl->dgemm(101, 111, 111, n, n, n, 1.0, tmp, n, dSh, n, 1.0, dR, n);
 
-            /* 5. Exact dL and dH_X2C = dR^T L R + R^T dL R + R^T L dR. */
+            /* Exact dL and dH_X2C = dR^T L R + R^T dL R + R^T L dR. */
             for (int64_t e = 0; e < nn; e++)
                 tmp2[e] = inv4c2 * W[e] - T[e];
             bl->dgemm(101, 111, 111, n, n, n, 1.0, tmp2, n, st->X, n, 0.0, tmp, n);
@@ -1253,7 +1253,7 @@ int gdft_dlu_x2c_ham(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
         ao_cnt[a] += cnt;
     }
 
-    /* 1. Solve N_at independent O(1) atomic decoupling blocks U_AA = (U_LL, U_SL) in parallel! */
+    /* Solve N_at independent O(1) atomic decoupling blocks U_AA = (U_LL, U_SL) in parallel! */
     int64_t *blk_off = gdft_take_zeros((size_t)(natm + 1) * sizeof(int64_t));
     for (int a = 0; a < natm; a++) blk_off[a + 1] = blk_off[a] + ao_cnt[a] * ao_cnt[a];
     double *u_ll_all = gdft_take_zeros((size_t)(blk_off[natm] + 1) * sizeof(double));
@@ -1292,7 +1292,7 @@ int gdft_dlu_x2c_ham(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
         gdft_arena_free(tmk);
     }
 
-    /* 2. Exact off-diagonal DLU block transformation:
+    /* Exact off-diagonal DLU block transformation:
      * h_AB = U_LL,A^T V_AB U_LL,B + U_LL,A^T T_AB U_SL,B + U_SL,A^T T_AB U_LL,B + U_SL,A^T (W_AB/(4c^2) - T_AB) U_SL,B */
     memset(h_sf, 0, (size_t)nn * sizeof(double));
     int64_t nnz_pairs = 0;

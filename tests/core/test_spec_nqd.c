@@ -34,7 +34,7 @@ static void free_job(g16_func *fn) {
         g16_func_close(fn);
 }
 
-/* 1. Core-Valence Separation (CVS-TDDFT / CVS-TDA) XAS, XPS, & Kramers-Heisenberg RIXS. */
+/* Core-Valence Separation (CVS-TDDFT / CVS-TDA) XAS, XPS, & Kramers-Heisenberg RIXS. */
 static void t_f17_cvs_xas_xps_rixs(void) {
     static const char H2O[] = "#p hf/sto-3g nosymm\n\nh2o\n\n0 1\nO 0 0 0\nH 0 0.757 0.587\nH 0 -0.757 0.587\n\n";
     gjf_job jin = { 0 };
@@ -104,7 +104,7 @@ static void t_f17_cvs_xas_xps_rixs(void) {
     free_job(fn);
 }
 
-/* 2. Variational Anharmonic VSCF / VMP2 / VCI vs Exact 1D Morse & Coupled 2D Quartic Benchmarks. */
+/* Variational Anharmonic VSCF / VMP2 / VCI vs Exact 1D Morse & Coupled 2D Quartic Benchmarks. */
 typedef struct {
     double de;
     double a;
@@ -164,7 +164,7 @@ static void t_f18_vscf_vmp2_vci(void) {
     gdft_vscf_res_free(&res2);
 }
 
-/* 3. Exact O(N^3) Time-Dependent Correlation-Function Vibronic Spectra (TD-FC / TD-HT). */
+/* Exact O(N^3) Time-Dependent Correlation-Function Vibronic Spectra (TD-FC / TD-HT). */
 static void t_f19_vibronic_td_fc_ht(void) {
     /* 2D displaced harmonic oscillator with exact analytical 0-0 FC factor exp(-(S1+S2)) and sum rule |mu_0|^2. */
     const double wi[2] = { 0.005, 0.008 };
@@ -211,7 +211,7 @@ static void t_f19_vibronic_td_fc_ht(void) {
     gdft_vibronic_res_free(&res_ht);
 }
 
-/* 4. Relativistic EPR g-Tensor, D-Tensor ZFS, & Faraday MCD. */
+/* Relativistic EPR g-Tensor, D-Tensor ZFS, & Faraday MCD. */
 static void t_f20_epr_gtensor_zfs_mcd(void) {
     /* OH radical doublet (0 2): coupled-perturbed g-tensor (RMC + GC + OZ/SOC). */
     static const char OH[] = "#p uhf/sto-3g nosymm\n\noh\n\n0 2\nO 0 0 0\nH 0 0 0.97\n\n";
@@ -261,7 +261,7 @@ static void t_f20_epr_gtensor_zfs_mcd(void) {
     free_job(fn);
 }
 
-/* 5. MASH (Mannouch & Richardson 2023) & AIMS on Tully Model 1 (Single Avoided Crossing). */
+/* MASH (Mannouch & Richardson 2023) & AIMS on Tully Model 1 (Single Avoided Crossing). */
 static int pes_tully1(int dof, int nstates, const double *x_in, double *e, double *grad, double *nacv, void *ctx) {
     (void)dof;
     (void)nstates;
@@ -334,7 +334,7 @@ static void t_f21_mash_aims_tully(void) {
     gdft_aims_res_free(&ares);
 }
 
-/* 6. Nuclear-Electronic Orbital (NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT) + Analytic Grad (< 1e-7 Ha/bohr). */
+/* Nuclear-Electronic Orbital (NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT) + Analytic Grad (< 1e-7 Ha/bohr). */
 static void t_f22_neo_dft_mp2_grad(void) {
     static const char HF_GJF[] = "#p hf/sto-3g nosymm\n\nhf\n\n0 1\nF 0 0 0\nH 0 0 0.92\n\n";
     gjf_job jin = { 0 };
@@ -420,7 +420,7 @@ static void t_f22_neo_dft_mp2_grad(void) {
     free_job(fn);
 }
 
-/* 7. Ring-Polymer Instanton (RP-Instanton) vs Exact 1D Symmetric Eckart Barrier. */
+/* Ring-Polymer Instanton (RP-Instanton) vs Exact 1D Symmetric Eckart Barrier. */
 typedef struct {
     double v0;
     double a;
@@ -469,7 +469,7 @@ static void t_f23_rp_instanton_eckart(void) {
     gdft_inst_res_free(&res);
 }
 
-/* 8. Geodesic Path Interpolation, Sella Saddle-Point Optimizer, & Well-Tempered Metadynamics. */
+/* Geodesic Path Interpolation, Sella Saddle-Point Optimizer, & Well-Tempered Metadynamics. */
 static int pes_2d_saddle(int dof, const double *x, double *e, double *g, void *ctx) {
     (void)dof;
     (void)ctx;

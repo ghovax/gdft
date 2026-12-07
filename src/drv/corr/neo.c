@@ -1002,7 +1002,7 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
             out->grad = calloc((size_t)(3 * natm), sizeof(double));
             if (out->grad) {
                 double *grad = out->grad;
-                /* 1. Classical nuclear-nuclear repulsion gradient. */
+                /* Classical nuclear-nuclear repulsion gradient. */
                 for (int A = 0; A < natm; A++) {
                     if (is_q[A])
                         continue;
@@ -1048,7 +1048,7 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
                 const neo_cint_fn fn_ipr = (neo_cint_fn)(intptr_t)job->ci->iprinv;
                 const neo_cint_fn fn_ipe = (neo_cint_fn)(intptr_t)job->ci->iperi;
 
-                /* 2. Electronic 1e basis-derivative terms: -2 sum_{mu in A, nu} [D^e (ipkin + ipnuc) - W^e ipovlp]. */
+                /* Electronic 1e basis-derivative terms: -2 sum_{mu in A, nu} [D^e (ipkin + ipnuc) - W^e ipovlp]. */
                 double *ip_e = calloc(3 * ne2, sizeof(double));
                 double *ip_k = calloc(3 * ne2, sizeof(double));
                 double *ip_v = calloc(3 * ne2, sizeof(double));
@@ -1091,7 +1091,7 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
                 }
                 free(ip_e), free(ip_k), free(ip_v);
 
-                /* 3. Protonic 1e basis-derivative terms: T^p = T/mp, V_{nc}^p = -V_{ne}. */
+                /* Protonic 1e basis-derivative terms: T^p = T/mp, V_{nc}^p = -V_{ne}. */
                 double *ipp_s = calloc(3 * np2, sizeof(double));
                 double *ipp_k = calloc(3 * np2, sizeof(double));
                 double *ipp_v = calloc(3 * np2, sizeof(double));
@@ -1131,23 +1131,23 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
                 }
                 free(ipp_s), free(ipp_k), free(ipp_v);
 
-                /* 4. Exact 2-electron ERI derivatives: E_ee = 0.5 sum D_mn D_ls (mn|ls) - 0.25 sum D_ml D_ns (mn|ls).
+                /* Exact 2-electron ERI derivatives: E_ee = 0.5 sum D_mn D_ls (mn|ls) - 0.25 sum D_ml D_ns (mn|ls).
                  * By 4-fold permutation symmetry of (0 1 | 2 3), differentiating center 0 gives 4x the single-index term => scale = 2.0! */
                 neo_grad_eri4(fn_ipe, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
                     0, nbas_e, 0, nbas_e, 0, nbas_e, 0, nbas_e, ne, ne, ne, ne, de, de, de, -0.5, 2.0, nth, grad);
 
-                /* 5. Exact 2-proton ERI derivatives: E_pp = 0.5 sum Dp_IJ Dp_KL (IJ|KL) - 0.5 sum Dp_IK Dp_JL (IJ|KL). */
+                /* Exact 2-proton ERI derivatives: E_pp = 0.5 sum Dp_IJ Dp_KL (IJ|KL) - 0.5 sum Dp_IK Dp_JL (IJ|KL). */
                 neo_grad_eri4(fn_ipe, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
                     nbas_e, nbas_tot, nbas_e, nbas_tot, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, np, np, dp, dp, dp, -1.0, 2.0, nth, grad);
 
-                /* 6. Exact electron-proton ERI derivatives: E_ep = -sum D^e_mn D^p_IJ (mn|IJ).
+                /* Exact electron-proton ERI derivatives: E_ep = -sum D^e_mn D^p_IJ (mn|IJ).
                  * Differentiating electronic bra (2x symmetric) and protonic ket (2x symmetric): scale = -2.0 each! */
                 neo_grad_eri4(fn_ipe, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
                     0, nbas_e, 0, nbas_e, nbas_e, nbas_tot, nbas_e, nbas_tot, ne, ne, np, np, de, dp, NULL, 0.0, -2.0, nth, grad);
                 neo_grad_eri4(fn_ipe, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
                     nbas_e, nbas_tot, nbas_e, nbas_tot, 0, nbas_e, 0, nbas_e, np, np, ne, ne, dp, de, NULL, 0.0, -2.0, nth, grad);
 
-                /* 7. Exact epc17-2 grid nuclear derivative (accounting for basis center shifts AND proton-centered grid shift). */
+                /* Exact epc17-2 grid nuclear derivative (accounting for basis center shifts AND proton-centered grid shift). */
                 if (n_epc_pt > 0 && ao_g && po_g && g_pts && g_wts && g_prot) {
                     const gdft_mark gm = gdft_arena_mark();
                     double *av = gdft_take((size_t)ne * sizeof(double));

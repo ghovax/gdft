@@ -677,7 +677,7 @@ int gdft_hmat_matvec(const gdft_hmat *h, const double *restrict x, double *restr
     double *xhat = gdft_take_zeros((size_t)(tot_r > 0 ? tot_r : 1) * sizeof(double));
     double *yhat = gdft_take_zeros((size_t)(tot_r > 0 ? tot_r : 1) * sizeof(double));
 
-    /* 1. Upward pass (post-order): leaves xhat[t] = U_t^T xp[t]; internal xhat[t] = E_l^T xhat[l] + E_r^T xhat[r] */
+    /* Upward pass (post-order): leaves xhat[t] = U_t^T xp[t]; internal xhat[t] = E_l^T xhat[l] + E_r^T xhat[r] */
     for (int32_t po = 0; po < h->n_nodes; po++) {
         const int32_t id = h->post_order[po];
         const h2_node *nd = &h->nodes[id];
@@ -712,7 +712,7 @@ int gdft_hmat_matvec(const gdft_hmat *h, const double *restrict x, double *restr
         }
     }
 
-    /* 2. Far-field coupling pass: yhat[t] += S_{ts} * xhat[s] */
+    /* Far-field coupling pass: yhat[t] += S_{ts} * xhat[s] */
     for (int64_t b = 0; b < h->n_far; b++) {
         const h2_far_blk *blk = &h->far_blks[b];
         const double *xs = xhat + offs[blk->col_node];
@@ -727,7 +727,7 @@ int gdft_hmat_matvec(const gdft_hmat *h, const double *restrict x, double *restr
         }
     }
 
-    /* 3. Downward pass (reverse post-order): propagate yhat from parent to children, then leaves -> yp */
+    /* Downward pass (reverse post-order): propagate yhat from parent to children, then leaves -> yp */
     for (int32_t po = h->n_nodes - 1; po >= 0; po--) {
         const int32_t id = h->post_order[po];
         const h2_node *nd = &h->nodes[id];
@@ -765,7 +765,7 @@ int gdft_hmat_matvec(const gdft_hmat *h, const double *restrict x, double *restr
         }
     }
 
-    /* 4. Near-field dense blocks (OpenMP parallelized across blocks with per-thread reduction when needed) */
+    /* Near-field dense blocks (OpenMP parallelized across blocks with per-thread reduction when needed) */
     if (nth > 1 && h->n_near >= 16) {
         double *yp_thr = gdft_take_zeros((size_t)nth * (size_t)n * sizeof(double));
 #ifdef _OPENMP

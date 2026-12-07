@@ -277,7 +277,7 @@ static void t_lotus(pg_arena *a) {
 }
 
 static void t_accuracy_edge_cases(pg_arena *a) {
-    /* 1. D/d scientific exponents, negative-column concatenation in eigenvalues, and zero-regex opt checks */
+    /* D/d scientific exponents, negative-column concatenation in eigenvalues, and zero-regex opt checks */
     const char *txt =
         " Entering Link 1\n"
         " #p MP2/6-31G(d) Opt\n"
@@ -325,7 +325,7 @@ static void t_accuracy_edge_cases(pg_arena *a) {
     ASSERT_STR(STRAT(chk, "3.criterion"), "rms-displacement");
     ASSERT_NEAR(pg_f(pg_path(chk, "3.threshold")), 0.001200, 1e-9);
 
-    /* 2. Error detection through pg_doc_scan (including Maximum number of corrector steps exceeded) */
+    /* Error detection through pg_doc_scan (including Maximum number of corrector steps exceeded) */
     const char *err_txt =
         " Entering Link 1\n"
         " #p B3LYP/6-31G IRC\n"
@@ -345,7 +345,7 @@ static void t_accuracy_edge_cases(pg_arena *a) {
     }
     ASSERT_TRUE(has_irc_corr && has_formbx);
 
-    /* 3. SIMD pg_rfind boundary cases (len > 128, start, end, repeated, absent) */
+    /* SIMD pg_rfind boundary cases (len > 128, start, end, repeated, absent) */
     char buf[256];
     memset(buf, 'a', sizeof(buf));
     memcpy(buf, "NEEDLE", 6);

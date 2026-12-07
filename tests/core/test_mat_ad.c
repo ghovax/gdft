@@ -270,7 +270,7 @@ static void t_f30_analytic_grads(void) {
     printf("=== Analytic DMRG / SC-NEVPT2 / ADC(2) / MP2-F12 Gradients ===\n");
     const double dh = 1.0e-4;
 
-    /* 1. DMRG(2,2) on H2/sto-3g */
+    /* DMRG(2,2) on H2/sto-3g */
     {
         gdft_job job; gdft_mol m; gdft_wfn w; g16_func *f = NULL;
         ASSERT_EQ(setup_scf_job("# hf/sto-3g nosymm", H2_GEOM, 0, 1, 2, &job, &m, &w, &f, NULL), 0);
@@ -307,7 +307,7 @@ static void t_f30_analytic_grads(void) {
         teardown_scf_job(&job, &m, &w, f);
     }
 
-    /* 2. SC-NEVPT2(2,2) on LiH/sto-3g */
+    /* SC-NEVPT2(2,2) on LiH/sto-3g */
     {
         gdft_job job; gdft_mol m; gdft_wfn w; g16_func *f = NULL;
         ASSERT_EQ(setup_scf_job("# hf/sto-3g nosymm", LIH_GEOM, 0, 1, 2, &job, &m, &w, &f, NULL), 0);
@@ -344,7 +344,7 @@ static void t_f30_analytic_grads(void) {
         teardown_scf_job(&job, &m, &w, f);
     }
 
-    /* 3. ADC(2)-s on H2/6-31g + CVS-ADC(2) on H2O/sto-3g */
+    /* ADC(2)-s on H2/6-31g + CVS-ADC(2) on H2O/sto-3g */
     {
         char buf[1024];
         snprintf(buf, sizeof(buf), "# hf/6-31g nosymm\n\nh2\n\n0 1\n%s\n", H2_GEOM);
@@ -398,7 +398,7 @@ static void t_f30_analytic_grads(void) {
         g16_func_close(f);
     }
 
-    /* 4. MP2-F12 on H2/sto-3g */
+    /* MP2-F12 on H2/sto-3g */
     {
         gdft_job job; gdft_mol m; gdft_wfn w; g16_func *f = NULL;
         double e_hf0 = 0.0;

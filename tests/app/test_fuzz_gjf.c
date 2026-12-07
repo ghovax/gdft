@@ -614,7 +614,7 @@ int main(int argc, char **argv) {
     long npg = n / 2 > 0 ? n / 2 : 500;
     for (long i = 0; i < npg; i++) {
         pg_arena_reset(arena);
-        /* 1. pgauss GJF + route + modredundant + GIC */
+        /* pgauss GJF + route + modredundant + GIC */
         const char *r = ROUTE[rnd() % (sizeof(ROUTE) / sizeof(*ROUTE))];
         const char *m = ZMAT[rnd() % (sizeof(ZMAT) / sizeof(*ZMAT))];
         const char *mr = MODRED_GIC[rnd() % (sizeof(MODRED_GIC) / sizeof(*MODRED_GIC))];
@@ -633,7 +633,7 @@ int main(int argc, char **argv) {
             (void)pg_modredundant_line(arena, mr, strlen(mr), 1);
             (void)pg_gic_line(arena, mr, strlen(mr), 1);
         }
-        /* 2. pgauss log parser */
+        /* pgauss log parser */
         const char *lg = LOG_SEEDS[rnd() % (sizeof(LOG_SEEDS) / sizeof(*LOG_SEEDS))];
         p = snprintf(buf, sizeof(buf), "%s", lg);
         if (p > 2 && p < (int)sizeof(buf)) {
@@ -643,7 +643,7 @@ int main(int argc, char **argv) {
                 buf[rnd() % p] = '\0';
             (void)pg_parse_log(arena, buf, strlen(buf), NULL, NULL);
         }
-        /* 3. pgauss fchk parser */
+        /* pgauss fchk parser */
         const char *fc = FCHK_SEEDS[rnd() % (sizeof(FCHK_SEEDS) / sizeof(*FCHK_SEEDS))];
         p = snprintf(buf, sizeof(buf), "%s", fc);
         if (p > 2 && p < (int)sizeof(buf)) {

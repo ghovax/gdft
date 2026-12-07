@@ -14,7 +14,7 @@
 #include <omp.h>
 #endif
 
-/* 1. Projection-based WFT-in-DFT (Manby-Miller level-shift + Huzinaga projection). */
+/* Projection-based WFT-in-DFT (Manby-Miller level-shift + Huzinaga projection). */
 int gdft_embed_wft_dft(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     const gdft_embed_opts *opts, double *e_tot_out, double *e_corr_out) {
     (void)grid;
@@ -427,7 +427,7 @@ static int dmet_solve_mp2(const gdft_blas *bl, int64_t n_emb, int64_t n_frag, in
     return 0;
 }
 
-/* 2. Density Matrix Embedding Theory (DMET) with Schmidt-SVD bath and global chemical potential optimization. */
+/* Density Matrix Embedding Theory (DMET) with Schmidt-SVD bath and global chemical potential optimization. */
 int gdft_dmet_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_dmet_opts *opts, double *e_tot_out, double *nelec_out) {
     if (!w || !job || !m || !opts || !e_tot_out || opts->n_frag <= 0 || !opts->atom_frag)
@@ -675,7 +675,7 @@ int gdft_dmet_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     return 0;
 }
 
-/* 3. Self-Consistent Polarizable Induced-Dipole QM/MM with Thole damping. */
+/* Self-Consistent Polarizable Induced-Dipole QM/MM with Thole damping. */
 int gdft_qmmm_pol_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_qmmm_site *sites, int n_sites, double *e_pol_out, double *dipoles_out, double *grad_qm_out) {
     if (!w || !job || !m || !sites || n_sites <= 0 || !e_pol_out)
@@ -885,7 +885,7 @@ int gdft_be_ctx_init(gdft_be_ctx *be, int n_ao, int n_frag, const int *ao_frag,
         return -1;
     }
 
-    /* 1. Build disjoint center LOs per fragment in O(N_ao) */
+    /* Build disjoint center LOs per fragment in O(N_ao) */
     const gdft_mark am = gdft_arena_mark();
     int *cnt = gdft_take_zeros((size_t)n_frag * sizeof(int));
     for (int i = 0; i < n_ao; i++) {
@@ -901,7 +901,7 @@ int gdft_be_ctx_init(gdft_be_ctx *be, int n_ao, int n_frag, const int *ao_frag,
         if (f >= 0 && f < n_frag) be->center_lo[be->center_ptr[f] + cnt[f]++] = i;
     }
 
-    /* 2. BCSR-screened O(1) edge + environment LOs per fragment (strictly O(N) total!) */
+    /* BCSR-screened O(1) edge + environment LOs per fragment (strictly O(N) total!) */
     const int cap_e = n_ao * 8 + 16;
     int *edge_tmp = gdft_take((size_t)cap_e * sizeof(int));
     int *env_tmp = gdft_take((size_t)cap_e * sizeof(int));

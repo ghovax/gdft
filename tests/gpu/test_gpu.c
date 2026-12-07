@@ -693,7 +693,7 @@ static void t_gpu_fused_kernels(int backend) {
     ASSERT_TRUE(strcmp(gdft_gpu_aux_role_name(GDFT_GPU_AUX_RIFIT), "rifit") == 0);
     ASSERT_TRUE(strcmp(gdft_gpu_aux_role_name(99), "unknown") == 0);
 
-    /* 1. copy_offset and sgemm_offset */
+    /* copy_offset and sgemm_offset */
     {
         float src[16], dst[16];
         for (int i = 0; i < 16; i++) {
@@ -741,7 +741,7 @@ static void t_gpu_fused_kernels(int backend) {
         gdft_gpu_free(dev, gc);
     }
 
-    /* 2. Batched gdft_gpu_df_tk_f (cnt=1 and cnt=5) verified against CPU reference */
+    /* Batched gdft_gpu_df_tk_f (cnt=1 and cnt=5) verified against CPU reference */
     {
         const int64_t naux = 12, n = 6, k = 3, cnt = 5;
         float *bf = (float *)malloc((size_t)(naux * n * n) * sizeof(float));
@@ -824,7 +824,7 @@ static void t_gpu_fused_kernels(int backend) {
         free(K_ref);
     }
 
-    /* 3. MP2 pair amplitudes + MP2 1-PDM (P_oo, P_vv) and 3-index 2-PDM (Gamma) */
+    /* MP2 pair amplitudes + MP2 1-PDM (P_oo, P_vv) and 3-index 2-PDM (Gamma) */
     {
         const int64_t naux = 10, nocc = 3, nvirt = 4;
         float *bov = (float *)malloc((size_t)(nocc * naux * nvirt) * sizeof(float));
@@ -912,7 +912,7 @@ static void t_gpu_fused_kernels(int backend) {
         free(bov);
     }
 
-    /* 4. Split-K XC-Vxc (np=2048) + odd-np XC-rho/Vxc (np=17) */
+    /* Split-K XC-Vxc (np=2048) + odd-np XC-rho/Vxc (np=17) */
     {
         const int64_t n = 8, np = 2048;
         float *phi = (float *)malloc((size_t)(n * np) * sizeof(float));
@@ -997,7 +997,7 @@ static void t_gpu_fused_kernels(int backend) {
         free(wz);
     }
 
-    /* 5. GPU TD-DFT td_apply (singlet/triplet, TDA/RPA) and GPU CPHF solver */
+    /* GPU TD-DFT td_apply (singlet/triplet, TDA/RPA) and GPU CPHF solver */
     {
         const int64_t naux = 10, n = 6, nocc = 2, nvirt = 4, cnt = 2, dim = nocc * nvirt;
         float bf[10 * 6 * 6], co[6 * 2], cv[6 * 4], eo[2] = { -1.0f, -0.6f }, ev[4] = { 0.4f, 0.9f, 1.3f, 1.9f };
@@ -1076,7 +1076,7 @@ static void t_gpu_fused_kernels(int backend) {
     }
 
 
-    /* 6. Cover sync, wrap_host, copy, sym_pack, and direct vtable mp2_e2_reduce on both AUTO and NONE */
+    /* Cover sync, wrap_host, copy, sym_pack, and direct vtable mp2_e2_reduce on both AUTO and NONE */
     {
         ASSERT_EQ(gdft_gpu_sync(dev), GDFT_GPU_OK);
         float host_a[16], host_b[16], full_m[16], pack_m[10];

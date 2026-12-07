@@ -154,7 +154,7 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
     if (use_cells)
         d4_cells_build(&cl, m->xyz_f, natm, d3_rcut);
 
-    /* 1. Fractional coordination numbers (O(A) cell-list, lock-free OpenMP) */
+    /* Fractional coordination numbers (O(A) cell-list, lock-free OpenMP) */
 #ifdef _OPENMP
 #pragma omp parallel num_threads(nth) if (natm >= 16 && nth > 1)
 #endif
@@ -188,7 +188,7 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
         gdft_arena_free(tm);
     }
 
-    /* 2. Reference state Gaussian weights */
+    /* Reference state Gaussian weights */
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth) if (natm >= 16 && nth > 1)
 #endif
@@ -215,7 +215,7 @@ int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double 
         }
     }
 
-    /* 3. Pairwise dispersion energy and direct + CN-chain derivatives (O(A) cell-list) */
+    /* Pairwise dispersion energy and direct + CN-chain derivatives (O(A) cell-list) */
     const int bj = job->disp == 2;
     const double s6 = (double)(job->disp_s6 > 0.0 ? job->disp_s6 : 1.0);
     const double s8 = (double)(job->disp_s8 != 0.0 ? job->disp_s8 : (bj ? 0.7875 : 0.722));
@@ -659,10 +659,10 @@ int gdft_disp_d3_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
 }
 
 /* Real DFT-D4 (Caldeweyher et al., JCP 150, 154122, 2019):
- * 1. Electronegativity Equilibration (EEQ) linear solve A*q + lambda = -chi_eff(CN), sum(q) = Q_tot
- * 2. Charge-scaled dynamic polarizability alpha_A(i*w; q_A) & 23-point Casimir-Polder C6(q_A, q_B)
- * 3. Spatial Verlet cell-list O(N) 2-body BJ-damped C6/C8 + 3-body Axilrod-Teller-Muto (ATM)
- * 4. Exact analytic gradient (including EEQ adjoint dq/dR) and analytic Hessian. */
+ * Electronegativity Equilibration (EEQ) linear solve A*q + lambda = -chi_eff(CN), sum(q) = Q_tot
+ * Charge-scaled dynamic polarizability alpha_A(i*w; q_A) & 23-point Casimir-Polder C6(q_A, q_B)
+ * Spatial Verlet cell-list O(N) 2-body BJ-damped C6/C8 + 3-body Axilrod-Teller-Muto (ATM)
+ * Exact analytic gradient (including EEQ adjoint dq/dR) and analytic Hessian. */
 typedef struct { double chi, gam, alp, kap, a0, w0, r4r2, zeff; } d4_elem_t;
 
 static d4_elem_t d4_params(int z) {
@@ -875,7 +875,7 @@ int gdft_disp_d4_analytic(int64_t natm_in, const int *restrict z, const double *
     const double k_cn = 7.5;
     const double inv_sqrt_pi = 0.56418958354775628695;
 
-    /* 1. O(N) cell-list Coordination Numbers CN_A */
+    /* O(N) cell-list Coordination Numbers CN_A */
     d4_cell_list_t cl_cn = { 0 };
     if (natm >= 32)
         d4_cells_build(&cl_cn, xyz, natm, rcut_cn);
@@ -896,7 +896,7 @@ int gdft_disp_d4_analytic(int64_t natm_in, const int *restrict z, const double *
         }
     }
 
-    /* 2. O(N) EEQ solve for atomic partial charges q_A */
+    /* O(N) EEQ solve for atomic partial charges q_A */
     double *rhs_q = gdft_take((size_t)natm * sizeof(double));
     double *q_eeq = gdft_take_zeros((size_t)natm * sizeof(double));
     for (int a = 0; a < natm; a++) {
@@ -917,7 +917,7 @@ int gdft_disp_d4_analytic(int64_t natm_in, const int *restrict z, const double *
     }
     double *dE_dq = grad_out ? gdft_take_zeros((size_t)natm * sizeof(double)) : NULL;
 
-    /* 3. O(N) 2-body BJ-damped C6/C8 energy & analytic partial gradient */
+    /* O(N) 2-body BJ-damped C6/C8 energy & analytic partial gradient */
     double e2 = 0.0;
     d4_cell_list_t cl2 = { 0 };
     if (natm >= 32)
@@ -956,7 +956,7 @@ int gdft_disp_d4_analytic(int64_t natm_in, const int *restrict z, const double *
         }
     }
 
-    /* 4. Strict O(N) cell-list 3-body Axilrod-Teller-Muto (ATM) energy & analytic gradient (R_cut = 40 bohr) */
+    /* Strict O(N) cell-list 3-body Axilrod-Teller-Muto (ATM) energy & analytic gradient (R_cut = 40 bohr) */
     double e3 = 0.0;
     if (s9 != 0.0 && natm >= 3) {
         const double rcut3 = 40.0;
@@ -1038,7 +1038,7 @@ int gdft_disp_d4_analytic(int64_t natm_in, const int *restrict z, const double *
         }
     }
 
-    /* 5. Exact Adjoint EEQ Gradient Contribution in O(N): solve A_EEQ * lam = dE_dq (1 solve total!) */
+    /* Exact Adjoint EEQ Gradient Contribution in O(N): solve A_EEQ * lam = dE_dq (1 solve total!) */
     if (grad_out) {
         double *lam = gdft_take_zeros((size_t)natm * sizeof(double));
         if (d4_eeq_solve_system(natm, z, xyz, dE_dq, 0.0, lam, NULL, nth) == 0) {

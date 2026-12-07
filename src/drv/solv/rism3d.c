@@ -297,7 +297,7 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
     double res_norm = 1.0;
 
     for (it = 0; it < max_iter; it++) {
-        /* 1. Kovalenko-Hirata closure: g = exp(d) for d <= 0, 1 + d for d > 0; c = g - 1 - t */
+        /* Kovalenko-Hirata closure: g = exp(d) for d <= 0, 1 + d for d > 0; c = g - 1 - t */
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
@@ -312,7 +312,7 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
             c_r[i] = g - 1.0 - t_r[i];
         }
 
-        /* 2. Forward 3D-FFT of c_alpha(r) */
+        /* Forward 3D-FFT of c_alpha(r) */
         for (int s = 0; s < ns; s++) {
             memcpy(fft_re + (int64_t)s * ntot, c_r + (int64_t)s * ntot, (size_t)ntot * sizeof(double));
             memset(fft_im + (int64_t)s * ntot, 0, (size_t)ntot * sizeof(double));
@@ -334,7 +334,7 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
             hk_im[ntot + idx] = chi01[idx] * (r0 * c0i) + chi11[idx] * (r1 * c1i);
         }
 
-        /* 4. Inverse 3D-FFT -> t_new(r), h(r) = c(r) + t_new(r) */
+        /* Inverse 3D-FFT -> t_new(r), h(r) = c(r) + t_new(r) */
         for (int s = 0; s < ns; s++) {
             rism_fft3d(ng, ng, ng, hk_re + (int64_t)s * ntot, hk_im + (int64_t)s * ntot, -1, nthr);
             memcpy(t_new + (int64_t)s * ntot, hk_re + (int64_t)s * ntot, (size_t)ntot * sizeof(double));
@@ -355,7 +355,7 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
             break;
         }
 
-        /* 5. MDIIS update */
+        /* MDIIS update */
         const int slot = n_hist % m_max;
         memcpy(hist_t + (size_t)slot * nvec, t_r, nvec * sizeof(double));
         memcpy(hist_r + (size_t)slot * nvec, r_cur, nvec * sizeof(double));

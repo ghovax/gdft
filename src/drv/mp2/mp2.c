@@ -2387,7 +2387,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
             c_vir[mu * v + a] = w->C_f[mu * nmo + core + o + a];
     }
 
-    /* 1. Foster-Boys localization of active occupied orbitals */
+    /* Foster-Boys localization of active occupied orbitals */
     double *l_occ = gdft_take((size_t)(n * o) * sizeof(double));
     double *u_occ = gdft_take((size_t)(o * o) * sizeof(double));
     int boys_iters = 0;
@@ -2409,7 +2409,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     double *pop = gdft_take((size_t)(o * natm) * sizeof(double));
     gdft_boys_mulliken_pop(bl, n, o, natm, ao_atm, l_occ, ovlp, pop);
 
-    /* 2. Projected Atomic Orbitals (PAOs): V = C_vir^T S, normalized columns */
+    /* Projected Atomic Orbitals (PAOs): V = C_vir^T S, normalized columns */
     double *v_raw = gdft_take((size_t)(v * n) * sizeof(double));
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, n, n, 1.0, c_vir, v, ovlp, n, 0.0, v_raw, n);
     int64_t *pao_atm = gdft_take((size_t)n * sizeof(int64_t));
@@ -2464,7 +2464,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     double *f_pao = gdft_take((size_t)(npao * npao) * sizeof(double));
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npao, npao, v, 1.0, v_pao, npao, ev_v, npao, 0.0, f_pao, npao);
 
-    /* 3. Build sparse per-LMO atomic and PAO domains via Mulliken + unsigned differential-overlap proxy |S| |L| */
+    /* Build sparse per-LMO atomic and PAO domains via Mulliken + unsigned differential-overlap proxy |S| |L| */
     double *s_abs = gdft_take((size_t)(n * n) * sizeof(double));
     double *l_abs = gdft_take((size_t)(n * o) * sizeof(double));
     double *do_lmo = gdft_take((size_t)(n * o) * sizeof(double));
@@ -2507,7 +2507,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         dom_cnt[i] = cnt;
     }
 
-    /* 4. Precompute single-LMO canonical PAO transition dipoles for fast O(1) distant-pair dipole screening */
+    /* Precompute single-LMO canonical PAO transition dipoles for fast O(1) distant-pair dipole screening */
     int64_t *loc_ncan = gdft_take_zeros((size_t)o * sizeof(int64_t));
     double **loc_eval = gdft_take_zeros((size_t)o * sizeof(double *));
     double **loc_dip = gdft_take_zeros((size_t)o * sizeof(double *));
@@ -2597,7 +2597,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         gdft_arena_free(dmark);
     }
 
-    /* 5. Pair prescreening via exact dipole-dipole dispersion bound for separated non-overlapping pairs */
+    /* Pair prescreening via exact dipole-dipole dispersion bound for separated non-overlapping pairs */
     const int64_t npairs_tot = o * (o + 1) / 2;
     int64_t *strong_i = gdft_take((size_t)npairs_tot * sizeof(int64_t));
     int64_t *strong_j = gdft_take((size_t)npairs_tot * sizeof(int64_t));
@@ -2657,7 +2657,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     }
     /* loc_eval / loc_dip live on top_mark arena */
 
-    /* 6. Build O(N) SparseMap for local 3-center integrals (ZERO dense O(N^3) b_ipao allocation!) */
+    /* Build O(N) SparseMap for local 3-center integrals (ZERO dense O(N^3) b_ipao allocation!) */
     int *pao_atm_i = gdft_take((size_t)npao * sizeof(int));
     for (int64_t p = 0; p < npao; p++)
         pao_atm_i[p] = (int)pao_atm[p];
@@ -2670,7 +2670,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         return -1;
     }
 
-    /* 7. Strong-pair PAO canonicalization, pair density diagonalization, and PNO construction */
+    /* Strong-pair PAO canonicalization, pair density diagonalization, and PNO construction */
     dlpno_pair *pairs = gdft_take_zeros((size_t)n_cand * sizeof(dlpno_pair));
     uint8_t *pair_keep = gdft_take_zeros((size_t)n_cand * sizeof(uint8_t));
     double *pair_weak_e = gdft_take_zeros((size_t)n_cand * sizeof(double));
@@ -2965,7 +2965,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     }
     /* pair_keep / pair_weak_e live on top_mark arena */
 
-    /* 8. Iterative PNO-LMP2 residual solve over strong pairs */
+    /* Iterative PNO-LMP2 residual solve over strong pairs */
     double e_strong = 0.0;
     for (int64_t p = 0; p < n_strong; p++) {
         const dlpno_pair *pr = &pairs[p];
@@ -3696,7 +3696,7 @@ int gdft_ef_smp2_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     }
     mp2_blas_restore(bl, saved_bl);
 
-    /* 1. Deterministic intra-fragment control variate on probe orbitals */
+    /* Deterministic intra-fragment control variate on probe orbitals */
     double e_det_probe = 0.0;
     double e_inter_exact_probe = 0.0;
     double *pair_e_inter = gdft_take_zeros((size_t)(max_probe * max_probe) * sizeof(double));
@@ -3743,7 +3743,7 @@ int gdft_ef_smp2_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     }
     mp2_blas_restore(bl, saved_bl2);
 
-    /* 2. XTrace leave-one-out deflated stochastic estimator on the inter-fragment operator */
+    /* XTrace leave-one-out deflated stochastic estimator on the inter-fragment operator */
     const int64_t d_op = max_probe;
     const int k_def = n_deflate < d_op ? n_deflate : (int)d_op;
     double e_xtrace_mean = 0.0, e_xtrace_var = 0.0;

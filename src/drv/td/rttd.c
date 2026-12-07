@@ -227,7 +227,7 @@ static int rttd_fock_orth(const gdft_wfn *w, const gdft_job *job, const gdft_mol
 static void rttd_pade_spectrum(int nsteps, const double *c, double dt, double kappa, int pade_m,
     int n_freq, const double *freq, int nthreads, double *spec_fft, double *spec_pade) {
     const int nth = nthreads > 0 ? nthreads : 1;
-    /* 1. Direct damped Fourier transform (FFT reference). */
+    /* Direct damped Fourier transform (FFT reference). */
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_freq > 16)
     for (int f = 0; f < n_freq; f++) {
         const double w = freq[f];
@@ -236,7 +236,7 @@ static void rttd_pade_spectrum(int nsteps, const double *c, double dt, double ka
             im += c[k] * sin(w * (double)k * dt);
         spec_fft[f] = (2.0 * w / (3.0 * _RTTD_PI * kappa)) * dt * im;
     }
-    /* 2. Pade [M/M] approximant spanning the full propagation window via stride s = nsteps / (2*M + 1). */
+    /* Pade [M/M] approximant spanning the full propagation window via stride s = nsteps / (2*M + 1). */
     int M = pade_m;
     if (2 * M >= nsteps)
         M = (nsteps - 1) / 2;

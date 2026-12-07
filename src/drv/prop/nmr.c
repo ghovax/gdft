@@ -1609,7 +1609,7 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
             /* For PSO/DSO, orbital angular momentum has g_L = 1 (instead of g_e/2), factor is (2*mu_B / a0^3)^2 / 4. */
             const double c_orb = (mu0_4pi * 2.0 * mu_B / a03) * (mu0_4pi * 2.0 * mu_B / a03) * (hbar * 1e14) / (2.0 * PI * Eh);
 
-            /* 1. Fermi Contact (FC): h_FC(A, i, a) = (4*pi/3) * phi_i(R_A) * phi_a(R_A). */
+            /* Fermi Contact (FC): h_FC(A, i, a) = (4*pi/3) * phi_i(R_A) * phi_a(R_A). */
             for (int A = 0; A < natm; A++) {
                 nmr_eval_ao_at_point(&m, m.xyz_d + 3 * A, ao_v);
                 for (int64_t i = 0; i < o; i++) {
@@ -1647,7 +1647,7 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
                 }
             }
 
-            /* 2. Paramagnetic Spin-Orbit (PSO): h_PSO(A, ax) via ci->prinvxp + singlet imaginary CPHF. */
+            /* Paramagnetic Spin-Orbit (PSO): h_PSO(A, ax) via ci->prinvxp + singlet imaginary CPHF. */
             if (!status && job->ci->prinvxp) {
                 const int64_t shs[2] = { 0, m.nbas };
                 double *env_a = gdft_take((size_t)m.env_len * sizeof(double));
@@ -1686,7 +1686,7 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
                 }
             }
 
-            /* 3. Spin-Dipole (SD): traceless quadrupole tensor via ci->iprinvip + triplet CPHF. */
+            /* Spin-Dipole (SD): traceless quadrupole tensor via ci->iprinvip + triplet CPHF. */
             if (!status && job->ci->iprinvip) {
                 const int64_t shs[2] = { 0, m.nbas };
                 double *env_a = gdft_take((size_t)m.env_len * sizeof(double));
@@ -1740,7 +1740,7 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
                 }
             }
 
-            /* 4. Diamagnetic Spin-Orbit (DSO): expectation value (2/3) * int rho(r) (r_A . r_B)/(r_A^3 r_B^3) dr. */
+            /* Diamagnetic Spin-Orbit (DSO): expectation value (2/3) * int rho(r) (r_A . r_B)/(r_A^3 r_B^3) dr. */
             if (!status) {
                 gdft_grid dgrid = { 0 };
                 const gdft_grid *gp = job->func->is_dft ? &grid : NULL;

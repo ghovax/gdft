@@ -1462,7 +1462,7 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
     const int nth = nthreads > 0 ? nthreads : 1;
     const gdft_mark mark = gdft_arena_mark();
 
-    /* 1. Build O(N) spatial-hash cell list over atoms to get O(1) near-field atoms/AOs/aux per atom */
+    /* Build O(N) spatial-hash cell list over atoms to get O(1) near-field atoms/AOs/aux per atom */
     const int use_sparse = (mj->n_far_pairs > 0 && ao_atm && aux_atm && natm > 0);
     int64_t *near_atm_ptr = NULL, *near_atm_idx = NULL;
     int64_t *atm_ao_ptr = NULL, *atm_ao_idx = NULL;
@@ -1580,7 +1580,7 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
         for (int64_t p_i = 0; p_i < nfit; p_i++) atm_aux_idx[aux_cur[aux_atm[p_i]]++] = p_i;
     }
 
-    /* 2. Contract c_P = sum_{mu,nu} B^P_{mu,nu} D_{mu,nu} (sparse near-field AO pairs when use_sparse) */
+    /* Contract c_P = sum_{mu,nu} B^P_{mu,nu} D_{mu,nu} (sparse near-field AO pairs when use_sparse) */
     double *c_aux = gdft_take_zeros((size_t)nfit * sizeof(double));
     if (!c_aux) {
         gdft_arena_free(mark);
@@ -1624,7 +1624,7 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
         }
     }
 
-    /* 3. Exact O(N) near-field contraction: only near-field (mu, nu) pairs and O(1) near-field aux P */
+    /* Exact O(N) near-field contraction: only near-field (mu, nu) pairs and O(1) near-field aux P */
     memset(J_out, 0, (size_t)nn * sizeof(double));
     if (use_sparse) {
         #pragma omp parallel num_threads(nth) if(nth > 1 && natm >= 8)
@@ -1689,7 +1689,7 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
         }
     }
 
-    /* 4. Far-field solid-harmonic FMM contribution for well-separated atom pairs */
+    /* Far-field solid-harmonic FMM contribution for well-separated atom pairs */
     if (use_sparse && ovlp) {
         double *q_at = gdft_take_zeros((size_t)natm * sizeof(double));
         double *phi_far = gdft_take_zeros((size_t)natm * sizeof(double));

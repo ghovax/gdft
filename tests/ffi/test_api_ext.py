@@ -103,7 +103,7 @@ def test_scf_vjp_fd(xc: str | None) -> None:
             cm[a, c] -= h
             fd_pyscf[a, c] = (_eval_pyscf_loss(cp) - _eval_pyscf_loss(cm)) / (2.0 * h)
 
-    # 1. Exact internal consistency vs gdft central FD (< 1e-6 for HF, < 2e-5 for PBE grid)
+    # Exact internal consistency vs gdft central FD (< 1e-6 for HF, < 2e-5 for PBE grid)
     fd_gdft = np.zeros((3, 3), dtype=np.float64)
 
     def _eval_gdft_loss(c_bohr: np.ndarray) -> float:

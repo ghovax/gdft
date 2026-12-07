@@ -1026,7 +1026,7 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
             }
         /* goooo[i,j,k,l] = 0.5 * sum_{ab} tau[i,j,a,b] * l2[k,l,a,b] */
         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o2, o2, v2, 0.5, tau, v2, l2, v2, 0.0, goooo, o2);
-        /* 1. doooo */
+        /* doooo */
         for (int64_t i = 0; i < o; i++)
             for (int64_t k = 0; k < o; k++)
                 for (int64_t j = 0; j < o; j++)
@@ -1035,7 +1035,7 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
                             - goooo[((i * o + j) * o + l) * o + k];
                         cc_gact_add(nfit, m, b_act, g_act, i, k, j, l, 2.0 * v_ikjl);
                     }
-        /* 2. dooov */
+        /* dooov */
         double *gooov = gdft_take_zeros((size_t)(o2 * ov) * sizeof(double));
         for (int64_t j = 0; j < o; j++)
             for (int64_t k = 0; k < o; k++)
@@ -1060,7 +1060,7 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
                             - gooov[((k * o + j) * o + i) * v + a];
                         cc_gact_add(nfit, m, b_act, g_act, j, i, k, o + a, 2.0 * d_jika);
                     }
-        /* 3. dovvo & doovv */
+        /* dovvo & doovv */
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++)
                 for (int64_t b = 0; b < v; b++)
@@ -1075,7 +1075,7 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
                         cc_gact_add(nfit, m, b_act, g_act, i, o + a, o + b, j, 2.0 * (2.0 * gv + gO));
                         cc_gact_add(nfit, m, b_act, g_act, j, i, o + a, o + b, 2.0 * (-2.0 * gO - gv));
                     }
-        /* 4. dovov */
+        /* dovov */
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = 0; j < o; j++)
                 for (int64_t a = 0; a < v; a++)
@@ -1107,7 +1107,7 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
                             - goovv[((j * o + i) * v + a) * v + b];
                         cc_gact_add(nfit, m, b_act, g_act, i, o + a, j, o + b, 2.0 * d_iajb);
                     }
-        /* 5. dvvvv via direct 3-index BLAS-3 (ZERO v^4!) + 6. dovvv */
+        /* dvvvv via direct 3-index BLAS-3 (ZERO v^4!) + 6. dovvv */
         double *tmp_vv = gdft_take((size_t)v2 * sizeof(double));
         double *g_vv_p = gdft_take((size_t)v2 * sizeof(double));
         double *l2t1_v = gdft_take((size_t)(o * v2) * sizeof(double));
@@ -1634,7 +1634,7 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
     }
 
     /* Assemble 3-index back-transformed 2-PDM g_act(nfit, m, m) directly via BLAS-3 (ZERO gamma_mo[m^4]!) */
-    /* 1. ov-ov block */
+    /* ov-ov block */
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++)
             for (int64_t a = 0; a < v; a++)
@@ -1644,7 +1644,7 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
                     const double g_iajb = l2[((i * o + j) * v + a) * v + b] + 2.0 * cisd_invn * (2.0 * tv - tv_x);
                     cc_gact_add(nfit, m, b_act, g_act, i, o + a, j, o + b, g_iajb);
                 }
-    /* 2. oo-oo block */
+    /* oo-oo block */
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++)
             for (int64_t k = 0; k < o; k++)
@@ -1656,7 +1656,7 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
                                 * (t2[((k * o + l) * v + a) * v + b] + (cisd ? 0.0 : t1[k * v + a] * t1[l * v + b]));
                     cc_gact_add(nfit, m, b_act, g_act, i, k, j, l, val);
                 }
-    /* 3. vv-vv block via direct 3-index BLAS-3: sum_{ij} (L2_ij * B^P_vv * tau_ij^T) -> ZERO v^4 / m^4! */
+    /* vv-vv block via direct 3-index BLAS-3: sum_{ij} (L2_ij * B^P_vv * tau_ij^T) -> ZERO v^4 / m^4! */
     {
         const gdft_mark vm = gdft_arena_mark();
         double *tau_ij = gdft_take((size_t)v2 * sizeof(double));
@@ -1688,7 +1688,7 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
             }
         gdft_arena_free(vm);
     }
-    /* 4. Ring blocks: ov-ov ((kc|jb)) and oo-vv ((kj|ab)) from L2 * T2 */
+    /* Ring blocks: ov-ov ((kc|jb)) and oo-vv ((kj|ab)) from L2 * T2 */
     const int nth_cc = job->nthreads > 0 ? job->nthreads : 1;
     double *g_ovov_r = gdft_take_zeros((size_t)(o * o * v * v) * sizeof(double));
     double *g_oovv_r = gdft_take_zeros((size_t)(o * o * v * v) * sizeof(double));

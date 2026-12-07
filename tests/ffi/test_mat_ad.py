@@ -37,7 +37,7 @@ def test_ad_dft_gradcheck_dlpack():
     r0 = np.array([[0.0, 0.0, 0.0], [0.0, 0.0, 1.48]], dtype=np.float64)
     dh = 1.0e-4
 
-    # 1. SCF VJP + zero-copy DLPack pointer identity
+    # SCF VJP + zero-copy DLPack pointer identity
     e0, g_scf, dl_scf = ad_dft_energy_and_vjp(_build_h2_mf, r0, method="scf")
     assert np.isfinite(e0)
     assert np.from_dlpack(dl_scf).ctypes.data == g_scf.ctypes.data
@@ -50,7 +50,7 @@ def test_ad_dft_gradcheck_dlpack():
     )
     assert abs(g_scf[1, 2] - g_fd_scf) < 1.0e-6
 
-    # 2. DF-MP2 VJP gradcheck (atol=1e-6)
+    # DF-MP2 VJP gradcheck (atol=1e-6)
     e_mp2, g_mp2, dl_mp2 = ad_dft_energy_and_vjp(_build_h2_mf, r0, method="mp2")
     assert np.from_dlpack(dl_mp2).ctypes.data == g_mp2.ctypes.data
 
@@ -64,7 +64,7 @@ def test_ad_dft_gradcheck_dlpack():
     assert abs(g_mp2[1, 2] - g_fd_mp2) < 1.0e-6
     assert abs(e_mp2 - _mp2_tot(r0)) < 1.0e-10
 
-    # 3. TDDFT excited-state VJP gradcheck (atol=1e-6)
+    # TDDFT excited-state VJP gradcheck (atol=1e-6)
     def _td_tot(coords: np.ndarray) -> float:
         mf = _build_h2_mf(coords, basis="6-31g")
         egs = float(mf.kernel())
@@ -79,7 +79,7 @@ def test_ad_dft_gradcheck_dlpack():
     g_fd_td = (_td_tot(rp) - _td_tot(rm)) / (2.0 * dh)
     assert abs(g_td[1, 2] - g_fd_td) < 1.0e-6
 
-    # 4. ddCOSMO VJP + Opt stationarity VJP (H^+ * dL/dR*)
+    # ddCOSMO VJP + Opt stationarity VJP (H^+ * dL/dR*)
     mf_solv = _build_h2_mf(r0, solvent="water")
     g_solv = ddcosmo_vjp(mf_solv, dL_dE=1.0)
     assert abs(g_solv[0, 2] + g_solv[1, 2]) < 1.0e-8

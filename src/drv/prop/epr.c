@@ -204,7 +204,7 @@ static int epr_gtensor_from_wfn(const gdft_wfn *w, const gdft_job *job, const gd
                     pspin[mu * n + nu] += w->C_f[mu * nmo + k] * w->C_f[nu * nmo + k];
     }
 
-    /* 1. Relativistic Mass Correction (RMC): dg_RMC = -(g_e * alpha^2 / (2*S)) * Tr[P^{a-b} T] * I. */
+    /* Relativistic Mass Correction (RMC): dg_RMC = -(g_e * alpha^2 / (2*S)) * Tr[P^{a-b} T] * I. */
     if (job->ci && job->ci->kin) {
         double *t_ao = gdft_vec_ints(job->ci->kin, m, m->env, 1, job->nthreads);
         if (t_ao) {
@@ -217,7 +217,7 @@ static int epr_gtensor_from_wfn(const gdft_wfn *w, const gdft_job *job, const gd
         }
     }
 
-    /* 2. Diamagnetic Gauge Correction (GC): alpha^2 / (2*S) * Tr[P^{a-b} * h_GC]. */
+    /* Diamagnetic Gauge Correction (GC): alpha^2 / (2*S) * Tr[P^{a-b} * h_GC]. */
     if (job->ci && job->ci->nuc) {
         /* Exact 1e nuclear attraction energy density gives isotropic gauge estimate when giao_a11 is absent;
          * if giao_a11 is present, contract all 9 components. */
@@ -246,7 +246,7 @@ static int epr_gtensor_from_wfn(const gdft_wfn *w, const gdft_job *job, const gd
         }
     }
 
-    /* 3. Paramagnetic Orbital-Zeeman / Spin-Orbit Coupling (OZ/SOC) cross-term via AMFI + CPKS. */
+    /* Paramagnetic Orbital-Zeeman / Spin-Orbit Coupling (OZ/SOC) cross-term via AMFI + CPKS. */
     double *h_sf = gdft_take((size_t)nn * sizeof(double));
     double *h_so = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
     double *l_ao = (job->ci && job->ci->rxp) ? gdft_vec_ints(job->ci->rxp, m, m->env, 3, job->nthreads) : NULL;

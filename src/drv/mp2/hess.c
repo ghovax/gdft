@@ -982,7 +982,7 @@ static int mp2_hess_unrel(mp2_hess_ctx *ctx) {
     (void)o;
     (void)v;
     (void)off;
-    /* 1. Unperturbed MP2 relaxed state (same quantities as gdft_mp2_grad). */
+    /* Unperturbed MP2 relaxed state (same quantities as gdft_mp2_grad). */
     double *b_ov[2] = { NULL, NULL }, *gamma[2] = { NULL, NULL };
     double *p_oo[2] = { NULL, NULL }, *p_vv[2] = { NULL, NULL };
     double *y_pi[2] = { NULL, NULL }, *y_pa[2] = { NULL, NULL };
@@ -1080,7 +1080,7 @@ static int mp2_hess_unrel(mp2_hess_ctx *ctx) {
     if (!status)
         status = mp2_weighted_dens(w, job, ns, core, O, o, v, off, p_oo_full, p_vv, y_pi, y_pa, z_sol, v_tot, w_mp2);
 
-    /* 2. Build unperturbed 2e weights wts and metric for RI and JKFIT bases, plus SCF/MP2 Coulomb coeffs. */
+    /* Build unperturbed 2e weights wts and metric for RI and JKFIT bases, plus SCF/MP2 Coulomb coeffs. */
     const int dual_aux = (ctx->df_ri != ctx->df_jk);
     const int64_t naux_jk = ctx->naux_jk;
     double *wts_fit = NULL, *wts = NULL, *metric_d = NULL, *metric_f = NULL;
@@ -1465,7 +1465,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
     }
     double ht_1e = 0.0, ht_vtot = 0.0, ht_baux = 0.0, ht_metc = 0.0, ht_rx = 0.0, ht_metx = 0.0;
     const double ht_t0 = gdft_trc_now();
-    /* 3. Explicit 1e 2nd derivatives + 1e 1st derivatives h_d (nx, nn). */
+    /* Explicit 1e 2nd derivatives + 1e 1st derivatives h_d (nx, nn). */
     if (!status) {
         double *part1 = calloc((size_t)(9 * natm * natm), sizeof(double));
         double *env = malloc((size_t)m->env_len * sizeof(double));
@@ -1574,7 +1574,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
             }
         }
     ht_1e = gdft_trc_now() - ht_t0;
-    /* 4. Explicit 2c & 3c 2nd derivatives + 1st-order B^{Q,(x)}_{ia} and V^{(x)}. */
+    /* Explicit 2c & 3c 2nd derivatives + 1st-order B^{Q,(x)}_{ia} and V^{(x)}. */
     for (int pass = 0; pass < (dual_aux ? 2 : 1) && !status; pass++) {
         const int do_ri = (!dual_aux || pass == 0), do_jk = (!dual_aux || pass == 1);
         const gdft_dfit *d = do_ri ? ctx->df_ri : ctx->df_jk;
@@ -2939,7 +2939,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     double *const *b_ov_exp = ctx->b_ov_exp, *const *x_occ_exp = ctx->x_occ_exp, *const *x_vrt_exp = ctx->x_vrt_exp;
     const double *z_sol = ctx->z_sol, *xc_map = ctx->xc_map;
     int status = 0;
-    /* 5. Loop over x in [0, nx): compute B^{Q,x}_{ia}, gamma_x, p_oo_x, p_vv_x, p_unrel_x, and Z-vector RHS_Z^x. */
+    /* Loop over x in [0, nx): compute B^{Q,x}_{ia}, gamma_x, p_oo_x, p_vv_x, p_unrel_x, and Z-vector RHS_Z^x. */
     double *rhs_z = calloc((size_t)(nxu * dim + 1), sizeof(double));
     double *z_d = calloc((size_t)(nxu * dim + 1), sizeof(double));
     double *p_tot_x_sum = calloc((size_t)(nxu * nn), sizeof(double)), *p_tot_x_s = calloc((size_t)(nxu * ns * nn), sizeof(double));
@@ -3808,7 +3808,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     const double hr_t2 = gdft_trc_now();
     { GDFT_SPAN(sp_hr2, "mp2h", "mp2h_resp_pdm"); GDFT_SPAN_ARG(sp_hr2, "sec", hr_t2 - hr_t1); }
     gdft_trc_flush();
-    /* 6. Batched Z-vector solve for all nx perturbations. */
+    /* Batched Z-vector solve for all nx perturbations. */
     if (!status && dim > 0)
         status = gdft_cphf_zvec_batch(w, job, m, grid, nxu, rhs_z, z_d);
     const double hr_t3 = gdft_trc_now();
@@ -3925,7 +3925,7 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
     (void)y_pi_x_all;
     (void)y_pa_x_all;
     int status = 0;
-    /* 7. Assemble p_tot_x_sum, w_mp2_x, c_mp2_x, c_scf_x, and contract with 1st-order integral derivatives. */
+    /* Assemble p_tot_x_sum, w_mp2_x, c_mp2_x, c_scf_x, and contract with 1st-order integral derivatives. */
     double *vtotx_all = status ? NULL : calloc((size_t)(nxu * ns * nn), sizeof(double));
     status |= !vtotx_all;
     const int sv_hr2 = mp2_blas_single(bl, !status && nthreads > 1 && nxu > 1);

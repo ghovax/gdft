@@ -1486,9 +1486,9 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                     F_sup[(m1 * n + i) * nsup + (m1 * n + j)] = F_R[i * n + j];
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsup, nsup, nsup, 0.5, D_sup, nsup, F_sup, nsup, 0.0, T_sup, nsup);
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nsup, nsup, nsup, 1.0, T_sup, nsup, D_sup, nsup, 0.0, W_sup, nsup);
-        /* 1. Analytic 1-electron (kinetic + nuclear attraction + Pulay -Tr[W dS/dR]) */
+        /* Analytic 1-electron (kinetic + nuclear attraction + Pulay -Tr[W dS/dR]) */
         (void)gdft_grad_1e(job, &msup, D_sup, W_sup, job->nthreads, g_sup);
-        /* 2. Analytic 2-electron DF-J / DF-K */
+        /* Analytic 2-electron DF-J / DF-K */
         const gdft_dfit *df_act = use_rsdf ? &df_sr : &df_full;
         if (df_act->store) {
             const double *occ_p[1] = { occ_sup };
@@ -1497,7 +1497,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
             for (int64_t i = 0; i < (int64_t)msup.nbas * msup.nbas; i++) sch_sup[i] = 1.0;
             (void)gdft_dfit_grad(df_act, job, &msup, sch_sup, D_sup, occ_p, nel_p, 1, g_sup);
         }
-        /* 3. Analytic nuclear-nuclear + 3D PME/Ewald forces on unit-cell atoms */
+        /* Analytic nuclear-nuclear + 3D PME/Ewald forces on unit-cell atoms */
         memset(grad_out, 0, (size_t)dof_uc * sizeof(double));
         for (int a = 0; a < natm; a++)
             for (int c = 0; c < 3; c++)
@@ -1785,7 +1785,7 @@ int gdft_pbc_pme_ewald(int natm, const double *q, const double *xyz, const doubl
     const double inv4a2 = 1.0 / (4.0 * a2);
     const double two_a_sqrtpi = 2.0 * alpha / sqrt(M_PI);
 
-    /* 1. Real-space short-range erfc(alpha * r) / r energy, gradient, and stress */
+    /* Real-space short-range erfc(alpha * r) / r energy, gradient, and stress */
     double e_real = 0.0;
     if (grad_out) memset(grad_out, 0, (size_t)(3 * natm) * sizeof(double));
     if (stress_out) memset(stress_out, 0, 9 * sizeof(double));
@@ -1825,7 +1825,7 @@ int gdft_pbc_pme_ewald(int natm, const double *q, const double *xyz, const doubl
         }
     }
 
-    /* 2. Reciprocal-space 3D PME mesh (N=16 per axis, 3D radix-2 FFT + cardinal B-spline spreading) */
+    /* Reciprocal-space 3D PME mesh (N=16 per axis, 3D radix-2 FFT + cardinal B-spline spreading) */
     const int N = 16, N3 = N * N * N;
     double *q_re = gdft_take_zeros((size_t)N3 * sizeof(double));
     double *q_im = gdft_take_zeros((size_t)N3 * sizeof(double));
@@ -1931,7 +1931,7 @@ int gdft_pbc_pme_ewald(int natm, const double *q, const double *xyz, const doubl
         }
     }
 
-    /* 3. Self-interaction and neutralizing background correction */
+    /* Self-interaction and neutralizing background correction */
     double q2sum = 0.0, qsum = 0.0;
     for (int a = 0; a < natm; a++) {
         q2sum += q[a] * q[a];

@@ -1052,7 +1052,7 @@ int gdft_td_nacv(const gdft_job *job, int state_i, int state_j, int paired, doub
                         bl->dgemm(101, 111, 111, n, o, nmo, 1.0, w.C_f, nmo, ux + core, nmo, 0.0, c_ox, o);
                         bl->dgemm(101, 111, 111, n, v, nmo, 1.0, w.C_f, nmo, ux + m.nocc, nmo, 0.0, c_vx, v);
 
-                        /* 1. Orbital energy derivative part of (X^I)^T A^{(x)} X^J. */
+                        /* Orbital energy derivative part of (X^I)^T A^{(x)} X^J. */
                         double h_ij_x = 0.0;
                         for (int64_t i = 0; i < o; i++)
                             for (int64_t a = 0; a < v; a++) {
@@ -1060,7 +1060,7 @@ int gdft_td_nacv(const gdft_job *job, int state_i, int state_j, int paired, doub
                                 h_ij_x += (xi[i * v + a] * xj[i * v + a] + yi[i * v + a] * yj[i * v + a]) * d_eps;
                             }
 
-                        /* 2. Perturbed transition density response: C^{(x)} terms in (X^I)^T G[T^J]^{(x)}. */
+                        /* Perturbed transition density response: C^{(x)} terms in (X^I)^T G[T^J]^{(x)}. */
                         bl->dgemm(101, 111, 112, n, o, v, 1.0, c_vx, v, xpy_j, v, 0.0, tmp, o);
                         bl->dgemm(101, 111, 112, n, n, o, 1.0, tmp, o, c_o, o, 0.0, dt_j, n);
                         bl->dgemm(101, 111, 112, n, n, o, 1.0, lx_j, o, c_ox, o, 1.0, dt_j, n);
@@ -1089,7 +1089,7 @@ int gdft_td_nacv(const gdft_job *job, int state_i, int state_j, int paired, doub
                                 h_ij_x += 0.5 * xpy_i[e] * t_mo[e];
                         }
 
-                        /* 3. Exact MO-derivative overlap coupling via precomputed M_vv, M_oo, and S^R contraction. */
+                        /* Exact MO-derivative overlap coupling via precomputed M_vv, M_oo, and S^R contraction. */
                         double ov_term = sr_nx[x];
                         if (m_vv && m_oo) {
                             for (int64_t a = 0; a < v; a++)

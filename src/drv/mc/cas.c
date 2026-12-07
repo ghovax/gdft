@@ -749,7 +749,7 @@ static int cas_orb_hvec(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, i
         K[(int64_t)q * nmo + p] = -x[r];
     }
 
-    /* 1. [fcore, K] = fcore * K - K * fcore = fcore * K + (fcore * K)^T (since fcore sym, K skew) */
+    /* [fcore, K] = fcore * K - K * fcore = fcore * K + (fcore * K)^T (since fcore sym, K skew) */
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, nmo, 1.0, fcore, nmo, K, nmo, 0.0, t1, nmo);
     for (int64_t p = 0; p < nmo; p++)
         for (int64_t q = 0; q < nmo; q++)
@@ -764,7 +764,7 @@ static int cas_orb_hvec(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, i
         memset(dfact, 0, (size_t)mm * sizeof(double));
     }
 
-    /* 2. Two-electron response of fcore (core-density response) and fact (active-density response),
+    /* Two-electron response of fcore (core-density response) and fact (active-density response),
      * plus dB^P_{uq} for u in active, q in all MOs, and dB^P_{vw} for v, w in active. */
     for (int64_t P = 0; P < nfit; P++) {
         const double *BP = bpq + P * mm;
@@ -811,7 +811,7 @@ static int cas_orb_hvec(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, i
                 dbc[(int64_t)v * ncas + w] = dbp[(int64_t)v * nmo + ncore + w];
     }
 
-    /* 3. Assemble dfgen */
+    /* Assemble dfgen */
     memset(dfgen, 0, (size_t)mm * sizeof(double));
     for (int i = 0; i < ncore; i++)
         for (int64_t q = 0; q < nmo; q++)
@@ -834,7 +834,7 @@ static int cas_orb_hvec(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, i
             dfgen + (int64_t)ncore * nmo, nmo);
     }
 
-    /* 4. Symmetric Hessian action: H_orb * kappa = -2*(dfgen - dfgen^T) - 0.5*[g_skew, K]
+    /* Symmetric Hessian action: H_orb * kappa = -2*(dfgen - dfgen^T) - 0.5*[g_skew, K]
      * (Wait: for E(C*exp(K)) = E0 - g^T K + 0.5 K^T H K, g_skew[p,q] = 2*(fgen[p,q] - fgen[q,p])). */
     for (int r = 0; r < nrot; r++) {
         const int p = rot_p[r], q = rot_q[r];
@@ -1255,7 +1255,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const int max_macro = mrci ? 1 : (job->cas_maxcyc > 0 ? job->cas_maxcyc : CAS_MAXIT);
     int conv = 0;
     for (int it = 0; it < max_macro; it++) {
-        /* 1. Core Fock operator and core energy */
+        /* Core Fock operator and core energy */
         double e_core = enuc;
         if (ncore > 0) {
             for (int64_t mu = 0; mu < n; mu++)
@@ -1277,7 +1277,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F_ao, n, C, nmo, 0.0, tmp_mo, nmo);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, C, nmo, tmp_mo, nmo, 0.0, fcore, nmo);
 
-        /* 2. Active-space integrals */
+        /* Active-space integrals */
         gdft_df_bpq(bl, nfit, n, nmo, 0, nmo, w->dfb, C, bpq);
         for (int64_t P = 0; P < nfit; P++)
             for (int t = 0; t < ncas; t++)
@@ -1288,7 +1288,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             for (int u = 0; u < ncas; u++)
                 h_cas[t * ncas + u] = fcore[(ncore + t) * nmo + ncore + u];
 
-        /* 3. Solve CASCI via Knowles-Handy string-driven Davidson */
+        /* Solve CASCI via Knowles-Handy string-driven Davidson */
         double e_act = 0.0, e_sa_act = 0.0;
         if (nroot == 1) {
             if (kh_solve_ci_roots(bl, &kh, da, db, 1, h_cas, eri_cas, &e_act, c_ci))
@@ -2037,7 +2037,7 @@ int gdft_cas_sa_grad_nac(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     const int nth = (job->nthreads > 0) ? job->nthreads : 1;
     const gdft_mark mark = gdft_arena_mark();
 
-    /* 1. Build AO core Hamiltonian and run SA-CASSCF orbital optimization */
+    /* Build AO core Hamiltonian and run SA-CASSCF orbital optimization */
     double *H_ao = gdft_take_zeros((size_t)nn * sizeof(double));
     double *h_nuc = gdft_take_zeros((size_t)nn * sizeof(double));
     if (gdft_1e_mat(job, m, job->ci->kin, H_ao) != 0 || gdft_1e_mat(job, m, job->ci->nuc, h_nuc) != 0) {
@@ -2241,7 +2241,7 @@ int gdft_cas_sa_grad_nac(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
             e_states_out[s] = e_core + e_roots[s];
     }
 
-    /* 2. State-specific analytic gradients with CP-MCSCF Z-vector */
+    /* State-specific analytic gradients with CP-MCSCF Z-vector */
     double *z_orb = gdft_take_zeros((size_t)(nrot > 0 ? nrot : 1) * sizeof(double));
     double *rhs = gdft_take_zeros((size_t)(nrot > 0 ? nrot : 1) * sizeof(double));
     double *fgen_t = gdft_take_zeros((size_t)mm * sizeof(double));
@@ -2294,7 +2294,7 @@ int gdft_cas_sa_grad_nac(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
             nrot, rot_p, rot_q, 1, nth, g_outs[st]);
     }
 
-    /* 3. Non-adiabatic derivative coupling vector NAC d_IJ = h_IJ / (E_J - E_I) */
+    /* Non-adiabatic derivative coupling vector NAC d_IJ = h_IJ / (E_J - E_I) */
     if (nac_ij_out && state_i != state_j) {
         cas_compute_trdm(bl, &kh, c_roots + (size_t)state_i * ndet, c_roots + (size_t)state_j * ndet, r1t, r2t);
         memset(fgen_t, 0, (size_t)mm * sizeof(double));

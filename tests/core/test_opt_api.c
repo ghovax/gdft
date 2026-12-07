@@ -371,7 +371,7 @@ static void t_mode_track_hutchpp(void) {
         if (ev[i] > 0.0)
             exact_zpe += 0.5 * sqrt(ev[i]);
 
-    /* 1. Mode-Tracking Davidson using matrix-free central-difference H*v (hv_cb = NULL, NEVER dense hess!). */
+    /* Mode-Tracking Davidson using matrix-free central-difference H*v (hv_cb = NULL, NEVER dense hess!). */
     double guess[9];
     for (int i = 0; i < 9; i++)
         guess[i] = Hmw[8 * 9 + i] / sqrt_m[i / 3];
@@ -389,14 +389,14 @@ static void t_mode_track_hutchpp(void) {
     ASSERT_TRUE(mt_an_res.converged);
     ASSERT_TRUE(fabs(mt_an_res.freq_cm - exact_top_cm) < 0.1 || fabs(mt_an_res.freq_cm - exact_sym_cm) < 0.1);
 
-    /* 2. Hutch++ Lanczos ZPE on H2O matrix-free H*v callback: assert < 1% error! */
+    /* Hutch++ Lanczos ZPE on H2O matrix-free H*v callback: assert < 1% error! */
     mat_hv_ctx_t hctx = { .dof = 9, .H = hess };
     gdft_hutchpp_cfg hcfg = { .n_sketch = 3, .n_probes = 8, .lanczos_steps = 6, .rng_seed = 777, .hv_cb = mat_hv_cb, .hv_ctx = &hctx };
     gdft_hutchpp_res hres;
     ASSERT_EQ(gdft_hutchpp_zpe(&job, NULL, &hcfg, &hres), 0);
     ASSERT_TRUE(fabs(hres.zpe_ha - exact_zpe) / exact_zpe < 0.01);
 
-    /* 3. Hutch++ on a larger 33-DOF (11-atom C3H8) rotationally-invariant Hessian H = B^T K B (27 vib modes, 6 exact zero rigid modes). */
+    /* Hutch++ on a larger 33-DOF (11-atom C3H8) rotationally-invariant Hessian H = B^T K B (27 vib modes, 6 exact zero rigid modes). */
     int z11[16];
     double xyz11[48];
     const int n11 = build_alkane(3, z11, xyz11);

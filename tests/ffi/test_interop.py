@@ -24,7 +24,7 @@ def _h2o_mol(basis: str = "sto-3g") -> gdft.gto.Mole:
 
 
 # ---------------------------------------------------------------------------
-# 1. ASE (real ase.Atoms + GDFTCalculator)
+# ASE (real ase.Atoms + GDFTCalculator)
 # ---------------------------------------------------------------------------
 
 
@@ -83,7 +83,7 @@ def test_ase_roundtrip_calculator() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 2. PySCF (real pyscf.gto.Mole)
+# PySCF (real pyscf.gto.Mole)
 # ---------------------------------------------------------------------------
 
 
@@ -120,7 +120,7 @@ def test_pyscf_roundtrip() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 3. MolSSI QCSchema / QCElemental / QCEngineHarness
+# MolSSI QCSchema / QCElemental / QCEngineHarness
 # ---------------------------------------------------------------------------
 
 
@@ -205,7 +205,7 @@ def test_qcel_qcengine_harness() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4. RDKit (duck-typed protocol + optional import guard)
+# RDKit (duck-typed protocol + optional import guard)
 # ---------------------------------------------------------------------------
 
 
@@ -299,7 +299,7 @@ def test_rdkit_duck_typed_guard() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 5. Pymatgen (duck-typed Molecule & periodic Structure + guard)
+# Pymatgen (duck-typed Molecule & periodic Structure + guard)
 # ---------------------------------------------------------------------------
 
 
@@ -348,7 +348,7 @@ def test_pymatgen_duck_typed_guard() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 6. MDTraj / MDAnalysis / OpenMM (duck-typed protocols)
+# MDTraj / MDAnalysis / OpenMM (duck-typed protocols)
 # ---------------------------------------------------------------------------
 
 
@@ -425,7 +425,7 @@ def test_mdtraj_mdanalysis_openmm() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 7. cclib (ccData-compatible schema)
+# cclib (ccData-compatible schema)
 # ---------------------------------------------------------------------------
 
 
@@ -490,7 +490,7 @@ def test_cclib_scf_g16() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 8. SciPy (scipy.optimize.minimize with warm wavefunction reuse)
+# SciPy (scipy.optimize.minimize with warm wavefunction reuse)
 # ---------------------------------------------------------------------------
 
 
@@ -520,7 +520,7 @@ def test_scipy_minimize_bfgs_lbfgsb() -> None:
 
 
 # ---------------------------------------------------------------------------
-# 9. PyTorch & JAX Differentiable Bridges (guards + mocked end-to-end autograd)
+# PyTorch & JAX Differentiable Bridges (guards + mocked end-to-end autograd)
 # ---------------------------------------------------------------------------
 
 
@@ -632,7 +632,7 @@ def test_torch_jax_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 10. Tabular & Scientific Data Formats (Tables / Pandas / Polars / NPZ / HDF5 / XYZ / SDF / FCHK / Molden)
+# Tabular & Scientific Data Formats (Tables / Pandas / Polars / NPZ / HDF5 / XYZ / SDF / FCHK / Molden)
 # ---------------------------------------------------------------------------
 
 

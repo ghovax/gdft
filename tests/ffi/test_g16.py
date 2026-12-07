@@ -200,12 +200,12 @@ def test_qcschema_json() -> None:
 
 def test_shimazaki_ddh_dipro() -> None:
     """Exercise compiled C11 Shimazaki DDH/dielectric, DIPRO coupling, and GMO fragment kernels."""
-    # 1. Analytical DDH parameters (Shimazaki)
+    # Analytical DDH parameters (Shimazaki)
     p = diel.ddh_params(eps_inf=4.0, kind="dd-svwn")
     assert p.hyb_x == pytest.approx(0.25, abs=1e-12)
     assert json.loads(p.to_json())["kind"] == "dd-svwn"
 
-    # 2. Self-consistent DD-SVWN and static RPA dielectric via gdft.lotus and G16Job
+    # Self-consistent DD-SVWN and static RPA dielectric via gdft.lotus and G16Job
     mol = gto.M(
         atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", basis="sto-3g"
     )
@@ -221,7 +221,7 @@ def test_shimazaki_ddh_dipro() -> None:
     assert "Pop=Boys" in j_boys.to_gjf()
     assert j_boys.run().converged is True
 
-    # 3. DIPRO fragment electronic coupling (2-site model dimer)
+    # DIPRO fragment electronic coupling (2-site model dimer)
     ca = np.array([[1.0]], dtype=np.float64)
     cb = np.array([[1.0]], dtype=np.float64)
     f_ab = np.array([[-0.5, -0.08], [-0.08, -0.5]], dtype=np.float64)
@@ -231,7 +231,7 @@ def test_shimazaki_ddh_dipro() -> None:
     assert cpl.j_eff[0, 0] == pytest.approx((-0.08 + 0.05) / (1.0 - 0.01), abs=1e-12)
     assert json.loads(cpl.to_json())["j_eff"][0][0] == pytest.approx(cpl.j_eff[0, 0])
 
-    # 4. GMO overlap, Lowdin orthonormalization, and intra/inter nuclear repulsion
+    # GMO overlap, Lowdin orthonormalization, and intra/inter nuclear repulsion
     ovlp = mol.intor("int1e_ovlp")
     mf = scf.RHF(mol, nthreads=2).run()
     c_occ = mf.mo_coeff[:, mf.mo_occ > 0]
@@ -263,7 +263,7 @@ def test_pgauss_roundtrip() -> None:
         "H 0.0000 0.7572 -0.4692\n"
         "H 0.0000 -0.7572 -0.4692\n\n"
     )
-    # 1. End-to-end g16.run() into G16Result.parse() and gdft.pgauss.parse_log()
+    # End-to-end g16.run() into G16Result.parse() and gdft.pgauss.parse_log()
     res = g16.run(h2o_gjf)
     assert res.converged is True
     assert res.e_tot is not None
@@ -281,7 +281,7 @@ def test_pgauss_roundtrip() -> None:
         res.e_tot, abs=1e-12
     )
 
-    # 2. Frequency log parsing through G16Result (no regex scraping)
+    # Frequency log parsing through G16Result (no regex scraping)
     freq_gjf = h2o_gjf.replace("#p hf/sto-3g sp", "#p hf/sto-3g freq")
     res_freq = g16.run(freq_gjf)
     assert res_freq.converged is True
@@ -291,7 +291,7 @@ def test_pgauss_roundtrip() -> None:
         res_freq.frequencies.tolist()
     )
 
-    # 3. Route parser
+    # Route parser
     route = gdft.pgauss.parse_route(
         "#p b3lyp/def2-svp opt freq scrf=(smd,solvent=water)"
     )
@@ -299,13 +299,13 @@ def test_pgauss_roundtrip() -> None:
     kw_names = [kw[0].lower() for kw in route["keywords"]]
     assert "opt" in kw_names and "freq" in kw_names
 
-    # 4. GJF parser
+    # GJF parser
     gjf_parsed = gdft.pgauss.parse_gjf(h2o_gjf)
     assert len(gjf_parsed["jobs"]) == 1
     assert gjf_parsed["jobs"][0]["charge"] == 0
     assert gjf_parsed["jobs"][0]["multiplicity"] == 1
 
-    # 5. Formatted checkpoint (.fchk) parser in memory
+    # Formatted checkpoint (.fchk) parser in memory
     fchk_text = (
         "Water HF/STO-3G\n"
         "SP        RHF                                                         STO-3G\n"
@@ -324,7 +324,7 @@ def test_pgauss_roundtrip() -> None:
     assert fchk["Total Energy"] == pytest.approx(-74.963109911, abs=1e-12)
     assert fchk["Atomic numbers"] == [8, 1, 1]
 
-    # 6. Cube parser in memory
+    # Cube parser in memory
     cube_text = (
         "test cube\n"
         "density\n"
