@@ -469,12 +469,19 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
             const int tid = 0;
 #endif
             const gdft_mark tm = gdft_arena_mark();
-            double *qk = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+            const int use_lr = (nfit > 128);
+            const int64_t rk = use_lr ? 96 : nfit;
             double *bd = gdft_take((size_t)(nfit * ov) * sizeof(double));
-            double *ev = gdft_take((size_t)nfit * sizeof(double));
-            double *uk = gdft_take((size_t)(nfit * nfit) * sizeof(double));
-            double *gk = gdft_take((size_t)(nfit * nfit) * sizeof(double));
             double *gb = gdft_take((size_t)(nfit * ov) * sizeof(double));
+            double *qk = use_lr ? NULL : gdft_take((size_t)(nfit * nfit) * sizeof(double));
+            double *uk = use_lr ? NULL : gdft_take((size_t)(nfit * nfit) * sizeof(double));
+            double *gk = use_lr ? NULL : gdft_take((size_t)(nfit * nfit) * sizeof(double));
+            double *ev = gdft_take((size_t)rk * sizeof(double));
+            double *ql = use_lr ? gdft_take((size_t)(nfit * rk) * sizeof(double)) : NULL;
+            double *yl = use_lr ? gdft_take((size_t)(nfit * rk) * sizeof(double)) : NULL;
+            double *tl = use_lr ? gdft_take((size_t)(rk * rk) * sizeof(double)) : NULL;
+            double *btq = use_lr ? gdft_take((size_t)(ov * rk) * sizeof(double)) : NULL;
+            double *ub = use_lr ? gdft_take((size_t)(rk * ov) * sizeof(double)) : NULL;
             double *g_ov_l = par_ok ? (g_ov_all + (int64_t)tid * nfit * ov) : g_ov;
             double *p_oo_d = par_ok ? (p_oo_all + (int64_t)tid * o) : NULL;
             double *p_vv_d = par_ok ? (p_vv_all + (int64_t)tid * v) : NULL;
@@ -482,7 +489,8 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
 #pragma omp for schedule(static)
 #endif
             for (int k = 0; k < nw; k++) {
-                if (!qk || !bd || !ev || !uk || !gk || !gb) continue;
+                if (!bd || !gb || !ev || (!use_lr && (!qk || !uk || !gk))
+                    || (use_lr && (!ql || !yl || !tl || !btq || !ub))) continue;
                 const double wk = om[k], w2 = wk * wk;
                 const double fac_k = wt[k] / (2.0 * _RPA_PI);
                 for (int64_t P = 0; P < nfit; P++) {
@@ -493,23 +501,62 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
                         bdp[ia] = bp[ia] * (4.0 * del / (del * del + w2));
                     }
                 }
-                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, bd, ov, bov, ov, 0.0, qk, nfit);
-                for (int64_t P = 0; P < nfit; P++)
-                    for (int64_t Q = P + 1; Q < nfit; Q++) {
-                        const double avg = 0.5 * (qk[P * nfit + Q] + qk[Q * nfit + P]);
-                        qk[P * nfit + Q] = avg; qk[Q * nfit + P] = avg;
+                if (use_lr) {
+                    uint64_t st = 0x9e3779b97f4a7c15ULL ^ (uint64_t)k;
+                    for (int64_t idx = 0; idx < nfit * rk; idx++) {
+                        st ^= st >> 12; st ^= st << 25; st ^= st >> 27;
+                        ql[idx] = (double)((st * 0x2545F4914F6CDD1DULL) >> 11) * (1.0 / 9007199254740992.0) - 0.5;
                     }
-                memcpy(uk, qk, (size_t)(nfit * nfit) * sizeof(double));
-                gdft_eigh(bl, nfit, uk, ev);
-
-                for (int64_t R = 0; R < nfit; R++) {
-                    const double s = ev[R] > 0.0 ? ev[R] : 0.0;
-                    const double df = (kind == GDFT_RPA_SIGMA) ? rpa_sigma_df(s) : (1.0 / (1.0 + s) - 1.0);
+                    for (int pass = 0; pass < 2; pass++) {
+                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ov, rk, nfit, 1.0, bov, ov, ql, rk, 0.0, btq, rk);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, rk, ov, 1.0, bd, ov, btq, rk, 0.0, yl, rk);
+                        for (int64_t j = 0; j < rk; j++) {
+                            for (int64_t i = 0; i < j; i++) {
+                                double dot = 0.0;
+                                for (int64_t P = 0; P < nfit; P++) dot += ql[P * rk + i] * yl[P * rk + j];
+                                for (int64_t P = 0; P < nfit; P++) yl[P * rk + j] -= dot * ql[P * rk + i];
+                            }
+                            double nrm = 0.0;
+                            for (int64_t P = 0; P < nfit; P++) nrm += yl[P * rk + j] * yl[P * rk + j];
+                            const double inv = nrm > 1e-26 ? (1.0 / sqrt(nrm)) : 0.0;
+                            for (int64_t P = 0; P < nfit; P++) ql[P * rk + j] = yl[P * rk + j] * inv;
+                        }
+                    }
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ov, rk, nfit, 1.0, bov, ov, ql, rk, 0.0, btq, rk);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, rk, ov, 1.0, bd, ov, btq, rk, 0.0, yl, rk);
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, rk, rk, nfit, 1.0, ql, rk, yl, rk, 0.0, tl, rk);
+                    for (int64_t i = 0; i < rk; i++)
+                        for (int64_t j = i + 1; j < rk; j++)
+                            tl[i * rk + j] = tl[j * rk + i] = 0.5 * (tl[i * rk + j] + tl[j * rk + i]);
+                    gdft_eigh(bl, rk, tl, ev);
+                    /* yl = ql * tl^T (nfit x rk), ub = tl * btq^T (rk x ov) scaled by df */
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, rk, rk, 1.0, ql, rk, tl, rk, 0.0, yl, rk);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, rk, ov, rk, 1.0, tl, rk, btq, rk, 0.0, ub, ov);
+                    for (int64_t R = 0; R < rk; R++) {
+                        const double s = ev[R] > 0.0 ? ev[R] : 0.0;
+                        const double df = (kind == GDFT_RPA_SIGMA) ? rpa_sigma_df(s) : (1.0 / (1.0 + s) - 1.0);
+                        for (int64_t ia = 0; ia < ov; ia++) ub[R * ov + ia] *= df;
+                    }
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, ov, rk, 1.0, yl, rk, ub, ov, 0.0, gb, ov);
+                } else {
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, bd, ov, bov, ov, 0.0, qk, nfit);
                     for (int64_t P = 0; P < nfit; P++)
-                        qk[R * nfit + P] = uk[R * nfit + P] * df;
+                        for (int64_t Q = P + 1; Q < nfit; Q++) {
+                            const double avg = 0.5 * (qk[P * nfit + Q] + qk[Q * nfit + P]);
+                            qk[P * nfit + Q] = avg; qk[Q * nfit + P] = avg;
+                        }
+                    memcpy(uk, qk, (size_t)(nfit * nfit) * sizeof(double));
+                    gdft_eigh(bl, nfit, uk, ev);
+
+                    for (int64_t R = 0; R < nfit; R++) {
+                        const double s = ev[R] > 0.0 ? ev[R] : 0.0;
+                        const double df = (kind == GDFT_RPA_SIGMA) ? rpa_sigma_df(s) : (1.0 / (1.0 + s) - 1.0);
+                        for (int64_t P = 0; P < nfit; P++)
+                            qk[R * nfit + P] = uk[R * nfit + P] * df;
+                    }
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, qk, nfit, uk, nfit, 0.0, gk, nfit);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, ov, nfit, 1.0, gk, nfit, bov, ov, 0.0, gb, ov);
                 }
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, qk, nfit, uk, nfit, 0.0, gk, nfit);
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, ov, nfit, 1.0, gk, nfit, bov, ov, 0.0, gb, ov);
 
                 for (int64_t P = 0; P < nfit; P++) {
                     const double *gbp = gb + P * ov;
