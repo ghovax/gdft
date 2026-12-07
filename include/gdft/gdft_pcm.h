@@ -236,6 +236,24 @@ void gdft_switch_deriv(const double *pts, const int64_t *own, const double *ctrs
  * @param[in,out] out Nuclear Hessian accumulated in place, shape `(natom, natom, 3, 3)`.
  */
 void gdft_sw_hess(const double *pts, const int64_t *own, const double *ctrs, const double *wtd, const double *ratios, const double *curv, int64_t npt, int64_t natom, int nthreads, double *out);
+
+int gdft_swig_sw_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
+    const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads, double *sw,
+    int64_t **off_out, int64_t **atm_out, double **rat_out, double **curv_out);
+
+int gdft_iswig_sw_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
+    const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads, double *sw,
+    int64_t **off_out, int64_t **atm_out, double **rat_out, double **curv_out);
+
+void gdft_sw_grad_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *wtd,
+    const int64_t *off, const int64_t *atm, const double *rat, int64_t npt, int64_t natom, double *out);
+
+void gdft_switch_deriv_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *sw,
+    const int64_t *off, const int64_t *atm, const double *rat, int64_t npt, int64_t natom, int nthreads, double *out);
+
+void gdft_sw_hess_sparse(const double *pts, const int64_t *owners, const double *ctrs, const double *wtd,
+    const int64_t *off, const int64_t *atm, const double *rat, const double *curv, int64_t npt, int64_t natom,
+    int nthreads, double *out);
 /**
  * @brief Assemble the IEF-PCM system matrix @f$ K = S - \text{scl} \cdot D A S @f$.
  * @param[in] blas Pointer to the `gdft_blas` dispatch table (`sgemm`).

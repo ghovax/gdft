@@ -167,7 +167,8 @@ struct gdft_solv {
     double smd_a;
     const gdft_blas *bl;
     const gdft_cint *ci;
-    double *pts, *nrms, *expn, *rad, *areas, *sw, *ratios, *curv, *diag_slope, *area_slope;
+    double *pts, *nrms, *expn, *rad, *areas, *sw, *sw_rat, *sw_curv, *diag_slope, *area_slope;
+    int64_t *sw_off, *sw_atm;
     double *ctrs, *chg, *coul, *dl, *lu, *lu_inf;
     int64_t *own, *piv, *piv_inf, *offs, *aux_sh;
     int *atm, *bas;
@@ -200,8 +201,8 @@ void gdft_solv_close(struct gdft_solv *s) {
     free(s->dd_gpts), free(s->dd_gpts_aos), free(s->dd_gwts), free(s->dd_grad_wts);
     free(s->dd_inv_dist), free(s->dd_adj), free(s->dd_fac_pol), free(s->dd_ao);
     free(s->dd_X), free(s->dd_S);
-    free(s->pts), free(s->nrms), free(s->expn), free(s->rad), free(s->areas), free(s->sw), free(s->ratios);
-    free(s->curv), free(s->diag_slope), free(s->area_slope), free(s->ctrs), free(s->chg), free(s->coul), free(s->dl);
+    free(s->pts), free(s->nrms), free(s->expn), free(s->rad), free(s->areas), free(s->sw), free(s->sw_off), free(s->sw_atm);
+    free(s->sw_rat), free(s->sw_curv), free(s->diag_slope), free(s->area_slope), free(s->ctrs), free(s->chg), free(s->coul), free(s->dl);
     free(s->lu), free(s->lu_inf), free(s->own), free(s->piv), free(s->piv_inf), free(s->offs), free(s->atm), free(s->bas), free(s->env), free(s->vnuc);
     free(s->volt), free(s->volt_work), free(s->charges), free(s->ints), free(s->ones);
     free(s->volt_f), free(s->chg_f), free(s->back), free(s->work);
@@ -217,15 +218,15 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
     const int64_t nsrc = (int64_t)natm + s->nextra;
     const int64_t cap = nsrc * LEB_N;
     double *pts = malloc((size_t)(3 * cap) * sizeof(double)), *sw = malloc((size_t)cap * sizeof(double));
-    /* the switching kernel writes only the pairs within a switching shell */
-    double *ratios = calloc((size_t)(cap * nsrc), sizeof(double)), *curv = calloc((size_t)(cap * nsrc), sizeof(double));
     int64_t *own = malloc((size_t)cap * sizeof(int64_t));
     double *radius = malloc((size_t)nsrc * sizeof(double)), *inner = malloc((size_t)nsrc * sizeof(double));
     double *width = malloc((size_t)nsrc * sizeof(double));
     /* extended centers for the switching call only when extra spheres exist; per-point ISWIG exponents */
     double *xctrs = s->nextra ? malloc((size_t)(3 * nsrc) * sizeof(double)) : NULL;
     double *expn_full = s->surface ? malloc((size_t)cap * sizeof(double)) : NULL;
-    int status = !pts || !sw || !ratios || !curv || !own || !radius || !inner || !width
+    int64_t *f_off = NULL, *f_atm = NULL;
+    double *f_rat = NULL, *f_curv = NULL;
+    int status = !pts || !sw || !own || !radius || !inner || !width
         || (s->nextra && !xctrs) || (s->surface && !expn_full);
     const int radii_dflt = !s->radii_model && !(s->radii_scale > 0.0) && !(s->a0 != 0.0);
     int64_t npt = 0;
@@ -290,24 +291,35 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
     const double *c_ctrs = s->nextra ? xctrs : s->ctrs;
     if (!status) {
         if (!s->surface)
-            gdft_swig_sw(pts, own, c_ctrs, inner, width, SWITCH_CUT, full, nsrc, s->nthreads, sw, ratios, curv);
+            status = gdft_swig_sw_sparse(pts, own, c_ctrs, inner, width, SWITCH_CUT, full, nsrc, natm, s->nthreads, sw,
+                &f_off, &f_atm, &f_rat, &f_curv);
         else
-            gdft_iswig_sw(pts, own, c_ctrs, radius, expn_full, SWITCH_CUT, full, nsrc, s->nthreads, sw, ratios, curv);
+            status = gdft_iswig_sw_sparse(pts, own, c_ctrs, radius, expn_full, SWITCH_CUT, full, nsrc, natm, s->nthreads, sw,
+                &f_off, &f_atm, &f_rat, &f_curv);
     }
-    int64_t np = 0;
-    for (int64_t p = 0; p < full && !status; p++)
-        np += LEB_PTS[p % LEB_N][3] * sw[p] > WEIGHT_CUT;
+    int64_t np = 0, nnz_kept = 0;
+    for (int64_t p = 0; p < full && !status; p++) {
+        if (LEB_PTS[p % LEB_N][3] * sw[p] > WEIGHT_CUT) {
+            np++;
+            nnz_kept += f_off[p + 1] - f_off[p];
+        }
+    }
     status |= !np;
     if (!status) {
         s->np = np;
         s->pts = malloc((size_t)(3 * np) * sizeof(double)), s->nrms = malloc((size_t)(3 * np) * sizeof(double));
         s->expn = malloc((size_t)np * sizeof(double)), s->rad = malloc((size_t)np * sizeof(double));
         s->areas = malloc((size_t)np * sizeof(double)), s->sw = malloc((size_t)np * sizeof(double));
-        s->ratios = malloc((size_t)(np * natm) * sizeof(double)), s->curv = malloc((size_t)(np * natm) * sizeof(double));
+        s->sw_off = malloc((size_t)(np + 1) * sizeof(int64_t));
+        s->sw_atm = malloc((size_t)(nnz_kept > 0 ? nnz_kept : 1) * sizeof(int64_t));
+        s->sw_rat = malloc((size_t)(nnz_kept > 0 ? nnz_kept : 1) * sizeof(double));
+        s->sw_curv = malloc((size_t)(nnz_kept > 0 ? nnz_kept : 1) * sizeof(double));
         s->diag_slope = malloc((size_t)np * sizeof(double)), s->area_slope = malloc((size_t)np * sizeof(double));
         s->own = malloc((size_t)np * sizeof(int64_t));
-        status = !s->pts || !s->nrms || !s->expn || !s->rad || !s->areas || !s->sw || !s->ratios || !s->curv || !s->diag_slope || !s->area_slope || !s->own;
+        status = !s->pts || !s->nrms || !s->expn || !s->rad || !s->areas || !s->sw || !s->sw_off || !s->sw_atm
+            || !s->sw_rat || !s->sw_curv || !s->diag_slope || !s->area_slope || !s->own;
     }
+    int64_t cur_nnz = 0;
     for (int64_t p = 0, k = 0; p < full && !status; p++) {
         const double *rule = LEB_PTS[p % LEB_N];
         if (!(rule[3] * sw[p] > WEIGHT_CUT))
@@ -320,18 +332,18 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
         s->expn[k] = ZETA_194 / (r * sqrt(rule[3]));
         s->area_slope[k] = rule[3] * r * r, s->areas[k] = s->area_slope[k] * sw[p];
         s->diag_slope[k] = -s->expn[k] * sqrt(2.0 / (double)M_PI) / (sw[p] * sw[p]);
-        if (!s->nextra) {
-            memcpy(s->ratios + k * natm, ratios + p * natm, (size_t)natm * sizeof(double));
-            memcpy(s->curv + k * natm, curv + p * natm, (size_t)natm * sizeof(double));
-        } else {
-            for (int64_t a = 0; a < natm; a++) {
-                s->ratios[k * natm + a] = ratios[p * nsrc + a];
-                s->curv[k * natm + a] = curv[p * nsrc + a];
-            }
+        s->sw_off[k] = cur_nnz;
+        const int64_t c0 = f_off[p], c1 = f_off[p + 1], cnt = c1 - c0;
+        if (cnt > 0) {
+            memcpy(s->sw_atm + cur_nnz, f_atm + c0, (size_t)cnt * sizeof(int64_t));
+            memcpy(s->sw_rat + cur_nnz, f_rat + c0, (size_t)cnt * sizeof(double));
+            memcpy(s->sw_curv + cur_nnz, f_curv + c0, (size_t)cnt * sizeof(double));
+            cur_nnz += cnt;
         }
         k++;
     }
-    free(pts), free(sw), free(ratios), free(curv), free(own), free(radius), free(inner), free(width);
+    if (!status) s->sw_off[np] = cur_nnz;
+    free(pts), free(sw), free(f_off), free(f_atm), free(f_rat), free(f_curv), free(own), free(radius), free(inner), free(width);
     free(xctrs), free(expn_full);
     return status ? -1 : 0;
 }
@@ -1208,9 +1220,7 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
             return -1;
         }
         gdft_pcm_system(s->bl, np, s->coul, s->dl, s->areas, s->scl_inf / (2.0 * (double)M_PI), sys);
-        int fail = 0;
-        if (s->use_iter) memcpy(s->lu_inf, sys, (size_t)(np * np) * sizeof(double));
-        else fail = gdft_pcm_fac(s->bl, np, sys, s->lu_inf, s->piv_inf);
+        const int fail = gdft_pcm_fac(s->bl, np, sys, s->lu_inf, s->piv_inf);
         free(sys);
         if (fail)
             return -1;
@@ -1366,7 +1376,7 @@ static int operator_grad_pair(const struct gdft_solv *s, double scale, double sc
             wtd[p] = (first[p] * second[p] * s->diag_slope[p] + scale * fac * left[p] * sq[p] * s->area_slope[p]) * s->sw[p];
     }
     if (!status)
-        gdft_sw_grad(s->pts, s->own, s->ctrs, wtd, s->ratios, np, s->natm, atom_rows);
+        gdft_sw_grad_sparse(s->pts, s->own, s->ctrs, wtd, s->sw_off, s->sw_atm, s->sw_rat, np, s->natm, atom_rows);
     free(buf), free(rows);
     return status ? -1 : 0;
 }
@@ -1825,7 +1835,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
     }
 
     /* 2) Switching function first derivative dF/dR (nx, np). */
-    gdft_switch_deriv(s->pts, s->own, s->ctrs, s->sw, s->ratios, np, natm, s->nthreads, dF);
+    gdft_switch_deriv_sparse(s->pts, s->own, s->ctrs, s->sw, s->sw_off, s->sw_atm, s->sw_rat, np, natm, s->nthreads, dF);
 
     if (!status && s->cpcm) {
         /* CPCM: S q = -scl V. */
@@ -1850,7 +1860,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                 }
                 memset(htmp, 0, (size_t)hh_sz * sizeof(double));
                 gdft_coul_hess(s->pts, s->expn, s->own, q_sc, q0, np, natm, s->nthreads, htmp);
-                gdft_sw_hess(s->pts, s->own, s->ctrs, wtd, s->ratios, s->curv, np, natm, s->nthreads, htmp);
+                gdft_sw_hess_sparse(s->pts, s->own, s->ctrs, wtd, s->sw_off, s->sw_atm, s->sw_rat, s->sw_curv, np, natm, s->nthreads, htmp);
                 for (int64_t k = 0; k < hh_sz; k++)
                     hess[k] += (double)htmp[k];
                 /* Diagonal (d2(1/F) = -F''/F^2 + 2*(F')^2/F^3): second term + response q1^(x)^T (v1^(y) + (1/scl)*sq1^(y)). */
@@ -1984,7 +1994,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                         for (int64_t p = 0; p < np; p++)
                             h_first[p] = 0.5 * qL[p];
                         gdft_dl_hess(s->pts, s->nrms, s->expn, s->own, h_first, asq, np, natm, s->nthreads, htmp);
-                        gdft_sw_hess(s->pts, s->own, s->ctrs, wtd, s->ratios, s->curv, np, natm, s->nthreads, htmp);
+                        gdft_sw_hess_sparse(s->pts, s->own, s->ctrs, wtd, s->sw_off, s->sw_atm, s->sw_rat, s->sw_curv, np, natm, s->nthreads, htmp);
                         for (int64_t k = 0; k < hh_sz; k++)
                             hess[k] += (double)htmp[k];
 

@@ -150,8 +150,19 @@ static inline void add_parts(const double *partial, int64_t size, int nthreads, 
 
 /* Point derivatives of a^T S b and a^T D b. */
 
+static int _pcm_coul_frc_fmm(const double *pts, const double *expn, const double *h0, const double *h1,
+    int64_t n, int nthreads, double *out);
+static int _pcm_dl_frc_fmm(const double *pts, const double *nrms, const double *expn, const double *h0,
+    const double *h1, int64_t n, int nthreads, double *out);
+static int _pcm_nuc_vpot_fmm(const double *pts, const double *expn, const double *ctrs, const double *chgs,
+    int64_t npt, int64_t natom, int nthreads, double *out);
+static int _pcm_nuc_frc_fmm(const double *pts, const double *expn, const double *ctrs, const double *chgs,
+    const double *wts, int64_t npt, int64_t natom, double *atom_rows, double *pt_rows);
+
 void gdft_coul_frc(const double *pts, const double *expn, const double *h0, const double *h1,
     int64_t n, int nthreads, double *out) {
+    if (n >= 512 && _pcm_coul_frc_fmm(pts, expn, h0, h1, n, nthreads, out) == 0)
+        return;
     GDFT_SPAN_FN("pcm");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -183,6 +194,8 @@ void gdft_coul_frc(const double *pts, const double *expn, const double *h0, cons
 
 void gdft_dl_frc(const double *pts, const double *nrms, const double *expn, const double *h0,
     const double *h1, int64_t n, int nthreads, double *out) {
+    if (n >= 512 && _pcm_dl_frc_fmm(pts, nrms, expn, h0, h1, n, nthreads, out) == 0)
+        return;
     GDFT_SPAN_FN("pcm");
     GDFT_SPAN_N("n", n);
     const gdft_mark mark = gdft_arena_mark();
@@ -561,6 +574,8 @@ static void nuc_shape(const double *pt, const double *ctr, double expn, double *
 
 void gdft_nuc_vpot(const double *pts, const double *expn, const double *ctrs, const double *chgs,
     int64_t npt, int64_t natom, int nthreads, double *out) {
+    if (natom >= 32 && npt >= 64 && _pcm_nuc_vpot_fmm(pts, expn, ctrs, chgs, npt, natom, nthreads, out) == 0)
+        return;
     GDFT_SPAN_FN("pcm");
     GDFT_SPAN_N("npt", npt);
     GDFT_SPAN_N("natom", natom);
@@ -585,6 +600,8 @@ void gdft_nuc_vpot(const double *pts, const double *expn, const double *ctrs, co
 
 void gdft_nuc_frc(const double *pts, const double *expn, const double *ctrs, const double *chgs,
     const double *wts, int64_t npt, int64_t natom, double *atom_rows, double *pt_rows) {
+    if (natom >= 32 && npt >= 64 && _pcm_nuc_frc_fmm(pts, expn, ctrs, chgs, wts, npt, natom, atom_rows, pt_rows) == 0)
+        return;
     GDFT_SPAN_FN("pcm");
     GDFT_SPAN_N("npt", npt);
     GDFT_SPAN_N("natom", natom);
@@ -3610,4 +3627,798 @@ int gdft_pcm_solve_mf(const double *pts, const double *nrms, const double *expn,
     }
     gdft_arena_free(mark);
     return status;
+}
+
+/* --- Octree FMM kernels for PCM gradients and nuclear potentials --- */
+
+static void _pcm_coul_efield_tree(const _pcm_oct_node *nodes, int root, const int *perm,
+    const double *pts, const double *expn, const double *src, int64_t n, int nthreads,
+    const double *scale_i, int add_to_out, double *out) {
+    const int threads __attribute__((unused)) = fork_thrs(n * 64, nthreads);
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && n >= 64)
+    for (int64_t i = 0; i < n; i++) {
+        const double px = pts[3 * i + 0], py = pts[3 * i + 1], pz = pts[3 * i + 2];
+        const double ei = expn[i], ei2 = ei * ei;
+        const double si = scale_i[i];
+        int stack[128];
+        int top = 0;
+        stack[top++] = root;
+        double fx = 0.0, fy = 0.0, fz = 0.0;
+        while (top > 0) {
+            const int id = stack[--top];
+            const _pcm_oct_node *nd = &nodes[id];
+            const double dx = px - nd->ctr[0], dy = py - nd->ctr[1], dz = pz - nd->ctr[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double r = sqrt(r2);
+            int is_leaf = 1;
+            for (int c = 0; c < 8; c++)
+                if (nd->child[c] >= 0) { is_leaf = 0; break; }
+            const double xi_min = ei * nd->min_expn / sqrt(ei2 + nd->min_expn * nd->min_expn);
+            if (!is_leaf && r > 1e-12 && nd->rad < _PCM_FMM_THETA * r && xi_min * (r - nd->rad) > 6.5) {
+                const double invr = 1.0 / r, invr2 = 1.0 / r2;
+                const double invr3 = invr * invr2, invr5 = invr3 * invr2, invr7 = invr5 * invr2;
+                const double dp = nd->p1[0] * dx + nd->p1[1] * dy + nd->p1[2] * dz;
+                const double qx = nd->q2[0] * dx + nd->q2[1] * dy + nd->q2[2] * dz;
+                const double qy = nd->q2[1] * dx + nd->q2[3] * dy + nd->q2[4] * dz;
+                const double qz = nd->q2[2] * dx + nd->q2[4] * dy + nd->q2[5] * dz;
+                const double qdr = qx * dx + qy * dy + qz * dz;
+                const double c_d = nd->q0 * invr3 + 3.0 * dp * invr5 + 2.5 * qdr * invr7;
+                fx += c_d * dx - nd->p1[0] * invr3 - qx * invr5;
+                fy += c_d * dy - nd->p1[1] * invr3 - qy * invr5;
+                fz += c_d * dz - nd->p1[2] * invr3 - qz * invr5;
+            } else if (is_leaf) {
+                for (int k = 0; k < nd->count; k++) {
+                    const int j = perm[nd->start + k];
+                    if (j == i) continue;
+                    const double sx = px - pts[3 * j + 0];
+                    const double sy = py - pts[3 * j + 1];
+                    const double sz = pz - pts[3 * j + 2];
+                    const double sr = sqrt(sx * sx + sy * sy + sz * sz);
+                    if (sr < 1e-12) continue;
+                    const double ej = expn[j];
+                    const double xi = ei * ej / sqrt(ei2 + ej * ej);
+                    double shape, slp;
+                    smooth_shape(xi, sr, &shape, &slp);
+                    const double invr = 1.0 / sr;
+                    const double scl = src[j] * shape * invr * invr * invr;
+                    fx += scl * sx;
+                    fy += scl * sy;
+                    fz += scl * sz;
+                }
+            } else {
+                for (int c = 0; c < 8; c++)
+                    if (nd->child[c] >= 0 && top < 128)
+                        stack[top++] = nd->child[c];
+            }
+        }
+        if (add_to_out) {
+            out[3 * i + 0] += si * fx;
+            out[3 * i + 1] += si * fy;
+            out[3 * i + 2] += si * fz;
+        } else {
+            out[3 * i + 0] = si * fx;
+            out[3 * i + 1] = si * fy;
+            out[3 * i + 2] = si * fz;
+        }
+    }
+}
+
+static int _pcm_coul_frc_fmm(const double *pts, const double *expn, const double *h0, const double *h1,
+    int64_t n, int nthreads, double *out) {
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_nodes = (int)(4 * n + 64);
+    _pcm_oct_node *nodes = gdft_take((size_t)max_nodes * sizeof(_pcm_oct_node));
+    int *perm = gdft_take((size_t)n * sizeof(int));
+    double *neg_h0 = gdft_take((size_t)n * sizeof(double));
+    double *neg_h1 = gdft_take((size_t)n * sizeof(double));
+    if (!nodes || !perm || !neg_h0 || !neg_h1) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        perm[i] = (int)i;
+        neg_h0[i] = -h0[i];
+        neg_h1[i] = -h1[i];
+    }
+    int n_nodes = 0;
+    const int root = _pcm_oct_build(pts, expn, perm, 0, (int)n, 0, nodes, &n_nodes, max_nodes);
+    if (root < 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    _pcm_oct_update_mono(nodes, n_nodes, pts, perm, h1);
+    _pcm_coul_efield_tree(nodes, root, perm, pts, expn, h1, n, nthreads, neg_h0, 0, out);
+    _pcm_oct_update_mono(nodes, n_nodes, pts, perm, h0);
+    _pcm_coul_efield_tree(nodes, root, perm, pts, expn, h0, n, nthreads, neg_h1, 1, out);
+    gdft_arena_free(mark);
+    return 0;
+}
+
+static int _pcm_dl_frc_fmm(const double *pts, const double *nrms, const double *expn, const double *h0,
+    const double *h1, int64_t n, int nthreads, double *out) {
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_nodes = (int)(4 * n + 64);
+    _pcm_oct_node *nodes = gdft_take((size_t)max_nodes * sizeof(_pcm_oct_node));
+    int *perm = gdft_take((size_t)n * sizeof(int));
+    if (!nodes || !perm) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i++)
+        perm[i] = (int)i;
+    int n_nodes = 0;
+    const int root = _pcm_oct_build(pts, expn, perm, 0, (int)n, 0, nodes, &n_nodes, max_nodes);
+    if (root < 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    _pcm_oct_update_dip(nodes, n_nodes, pts, nrms, perm, h1);
+    _pcm_oct_update_mono(nodes, n_nodes, pts, perm, h0);
+    const int threads __attribute__((unused)) = fork_thrs(n * 64, nthreads);
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && n >= 64)
+    for (int64_t i = 0; i < n; i++) {
+        const double px = pts[3 * i + 0], py = pts[3 * i + 1], pz = pts[3 * i + 2];
+        const double nx = nrms[3 * i + 0], ny = nrms[3 * i + 1], nz = nrms[3 * i + 2];
+        const double ei = expn[i], ei2 = ei * ei;
+        const double a = h0[i], b = h1[i];
+        int stack[128];
+        int top = 0;
+        stack[top++] = root;
+        double tot[3] = { 0.0, 0.0, 0.0 };
+        while (top > 0) {
+            const int id = stack[--top];
+            const _pcm_oct_node *nd = &nodes[id];
+            const double dx = px - nd->ctr[0], dy = py - nd->ctr[1], dz = pz - nd->ctr[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double r = sqrt(r2);
+            int is_leaf = 1;
+            for (int c = 0; c < 8; c++)
+                if (nd->child[c] >= 0) { is_leaf = 0; break; }
+            const double xi_min = ei * nd->min_expn / sqrt(ei2 + nd->min_expn * nd->min_expn);
+            if (!is_leaf && r > 1e-12 && nd->rad < _PCM_FMM_THETA * r && xi_min * (r - nd->rad) > 6.5) {
+                const double invr = 1.0 / r, invr2 = 1.0 / r2;
+                const double invr3 = invr * invr2, invr5 = invr3 * invr2;
+                const double invr7 = invr5 * invr2, invr9 = invr7 * invr2;
+                /* Forward: a * grad_d( (d1.d)/r^3 + (d^T D2 d)/r^5 ) */
+                const double d1d = nd->d1[0] * dx + nd->d1[1] * dy + nd->d1[2] * dz;
+                const double d2x = nd->d2[0] * dx + nd->d2[1] * dy + nd->d2[2] * dz;
+                const double d2y = nd->d2[3] * dx + nd->d2[4] * dy + nd->d2[5] * dz;
+                const double d2z = nd->d2[6] * dx + nd->d2[7] * dy + nd->d2[8] * dz;
+                const double d2tx = nd->d2[0] * dx + nd->d2[3] * dy + nd->d2[6] * dz;
+                const double d2ty = nd->d2[1] * dx + nd->d2[4] * dy + nd->d2[7] * dz;
+                const double d2tz = nd->d2[2] * dx + nd->d2[5] * dy + nd->d2[8] * dz;
+                const double dD2d = dx * d2x + dy * d2y + dz * d2z;
+                tot[0] += a * (nd->d1[0] * invr3 - 3.0 * d1d * dx * invr5 + (d2x + d2tx) * invr5 - 5.0 * dD2d * dx * invr7);
+                tot[1] += a * (nd->d1[1] * invr3 - 3.0 * d1d * dy * invr5 + (d2y + d2ty) * invr5 - 5.0 * dD2d * dy * invr7);
+                tot[2] += a * (nd->d1[2] * invr3 - 3.0 * d1d * dz * invr5 + (d2z + d2tz) * invr5 - 5.0 * dD2d * dz * invr7);
+                /* Backward: b * (Hess_d Phi(h0)) . n_i */
+                const double dn = dx * nx + dy * ny + dz * nz;
+                const double pd = nd->p1[0] * dx + nd->p1[1] * dy + nd->p1[2] * dz;
+                const double pn = nd->p1[0] * nx + nd->p1[1] * ny + nd->p1[2] * nz;
+                const double qdx = nd->q2[0] * dx + nd->q2[1] * dy + nd->q2[2] * dz;
+                const double qdy = nd->q2[1] * dx + nd->q2[3] * dy + nd->q2[4] * dz;
+                const double qdz = nd->q2[2] * dx + nd->q2[4] * dy + nd->q2[5] * dz;
+                const double qnx = nd->q2[0] * nx + nd->q2[1] * ny + nd->q2[2] * nz;
+                const double qny = nd->q2[1] * nx + nd->q2[3] * ny + nd->q2[4] * nz;
+                const double qnz = nd->q2[2] * nx + nd->q2[4] * ny + nd->q2[5] * nz;
+                const double dQd = dx * qdx + dy * qdy + dz * qdz;
+                const double nQd = nx * qdx + ny * qdy + nz * qdz;
+                const double cn = -nd->q0 * invr3 - 3.0 * pd * invr5 - 2.5 * dQd * invr7;
+                const double cd = 3.0 * nd->q0 * dn * invr5 - 3.0 * pn * invr5 + 15.0 * pd * dn * invr7
+                    - 5.0 * nQd * invr7 + 17.5 * dQd * dn * invr9;
+                tot[0] += b * (cn * nx + cd * dx - 3.0 * dn * nd->p1[0] * invr5 + qnx * invr5 - 5.0 * dn * qdx * invr7);
+                tot[1] += b * (cn * ny + cd * dy - 3.0 * dn * nd->p1[1] * invr5 + qny * invr5 - 5.0 * dn * qdy * invr7);
+                tot[2] += b * (cn * nz + cd * dz - 3.0 * dn * nd->p1[2] * invr5 + qnz * invr5 - 5.0 * dn * qdz * invr7);
+            } else if (is_leaf) {
+                for (int k = 0; k < nd->count; k++) {
+                    const int j = perm[nd->start + k];
+                    if (j == i) continue;
+                    const double sx = px - pts[3 * j + 0];
+                    const double sy = py - pts[3 * j + 1];
+                    const double sz = pz - pts[3 * j + 2];
+                    const double sr = sqrt(sx * sx + sy * sy + sz * sz);
+                    if (sr < 1e-12) continue;
+                    const double ej = expn[j];
+                    const double xi = ei * ej / sqrt(ei2 + ej * ej);
+                    double shape, slp;
+                    smooth_shape(xi, sr, &shape, &slp);
+                    const double rinv = 1.0 / sr, cube = rinv * rinv * rinv;
+                    const double phi = shape * cube;
+                    const double radial = (slp - 3.0 * shape * rinv) * cube;
+                    const double *dir = nrms + 3 * j;
+                    const double outgoing = sx * dir[0] + sy * dir[1] + sz * dir[2];
+                    const double incoming = -(sx * nx + sy * ny + sz * nz);
+                    const double forward = a * h1[j], backward = h0[j] * b;
+                    const double along = (forward * outgoing + backward * incoming) * radial * rinv;
+                    tot[0] += (forward * dir[0] - backward * nx) * phi + along * sx;
+                    tot[1] += (forward * dir[1] - backward * ny) * phi + along * sy;
+                    tot[2] += (forward * dir[2] - backward * nz) * phi + along * sz;
+                }
+            } else {
+                for (int c = 0; c < 8; c++)
+                    if (nd->child[c] >= 0 && top < 128)
+                        stack[top++] = nd->child[c];
+            }
+        }
+        out[3 * i + 0] = tot[0];
+        out[3 * i + 1] = tot[1];
+        out[3 * i + 2] = tot[2];
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+static int _pcm_nuc_vpot_fmm(const double *pts, const double *expn, const double *ctrs, const double *chgs,
+    int64_t npt, int64_t natom, int nthreads, double *out) {
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_nodes = (int)(4 * natom + 64);
+    _ddc_oct_node *nodes = gdft_take((size_t)max_nodes * sizeof(_ddc_oct_node));
+    int *perm = gdft_take((size_t)natom * sizeof(int));
+    if (!nodes || !perm) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < natom; i++)
+        perm[i] = (int)i;
+    int n_nodes = 0;
+    const int root = _ddc_oct_build(ctrs, chgs, perm, 0, (int)natom, 0, nodes, &n_nodes, max_nodes);
+    if (root < 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    const int threads __attribute__((unused)) = fork_thrs(npt * 64, nthreads);
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+    for (int64_t p = 0; p < npt; p++) {
+        const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+        const double ep = expn[p];
+        int stack[128];
+        int top = 0;
+        stack[top++] = root;
+        double pot = 0.0;
+        while (top > 0) {
+            const int id = stack[--top];
+            const _ddc_oct_node *nd = &nodes[id];
+            const double dx = px - nd->ctr[0], dy = py - nd->ctr[1], dz = pz - nd->ctr[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double r = sqrt(r2);
+            int is_leaf = 1;
+            for (int c = 0; c < 8; c++)
+                if (nd->child[c] >= 0) { is_leaf = 0; break; }
+            if (!is_leaf && r > 1e-12 && nd->rad < _PCM_FMM_THETA * r && ep * (r - nd->rad) > 6.5) {
+                const double invr = 1.0 / r, invr3 = invr / r2, invr5 = invr3 / r2;
+                const double dp = nd->p1[0] * dx + nd->p1[1] * dy + nd->p1[2] * dz;
+                const double qdr = nd->q2[0] * dx * dx + nd->q2[3] * dy * dy + nd->q2[5] * dz * dz
+                    + 2.0 * (nd->q2[1] * dx * dy + nd->q2[2] * dx * dz + nd->q2[4] * dy * dz);
+                pot += nd->q0 * invr + dp * invr3 + 0.5 * qdr * invr5;
+            } else if (is_leaf) {
+                for (int k = 0; k < nd->count; k++) {
+                    const int atom = perm[nd->start + k];
+                    const double r_pa = sqrt(square_dist(pts + 3 * p, ctrs + 3 * atom));
+                    double val, gaussian;
+                    error_fn(ep * r_pa, &val, &gaussian);
+                    pot += chgs[atom] * val / r_pa;
+                }
+            } else {
+                for (int c = 0; c < 8; c++)
+                    if (nd->child[c] >= 0 && top < 128)
+                        stack[top++] = nd->child[c];
+            }
+        }
+        out[p] = pot;
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+static int _pcm_nuc_frc_fmm(const double *pts, const double *expn, const double *ctrs, const double *chgs,
+    const double *wts, int64_t npt, int64_t natom, double *atom_rows, double *pt_rows) {
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_a_nodes = (int)(4 * natom + 64);
+    const int max_p_nodes = (int)(4 * npt + 64);
+    _ddc_oct_node *a_nodes = gdft_take((size_t)max_a_nodes * sizeof(_ddc_oct_node));
+    int *a_perm = gdft_take((size_t)natom * sizeof(int));
+    _pcm_oct_node *p_nodes = gdft_take((size_t)max_p_nodes * sizeof(_pcm_oct_node));
+    int *p_perm = gdft_take((size_t)npt * sizeof(int));
+    if (!a_nodes || !a_perm || !p_nodes || !p_perm) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < natom; i++) a_perm[i] = (int)i;
+    for (int64_t i = 0; i < npt; i++) p_perm[i] = (int)i;
+    int na_nodes = 0, np_nodes = 0;
+    const int a_root = _ddc_oct_build(ctrs, chgs, a_perm, 0, (int)natom, 0, a_nodes, &na_nodes, max_a_nodes);
+    const int p_root = _pcm_oct_build(pts, expn, p_perm, 0, (int)npt, 0, p_nodes, &np_nodes, max_p_nodes);
+    if (a_root < 0 || p_root < 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    _pcm_oct_update_mono(p_nodes, np_nodes, pts, p_perm, wts);
+
+    /* pt_rows[p] = -wts[p] * sum_atom chgs[atom] * shape / r^3 * (pts[p] - ctrs[atom]) */
+    for (int64_t p = 0; p < npt; p++) {
+        const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+        const double ep = expn[p], wp = wts[p];
+        int stack[128];
+        int top = 0;
+        stack[top++] = a_root;
+        double fx = 0.0, fy = 0.0, fz = 0.0;
+        while (top > 0) {
+            const int id = stack[--top];
+            const _ddc_oct_node *nd = &a_nodes[id];
+            const double dx = px - nd->ctr[0], dy = py - nd->ctr[1], dz = pz - nd->ctr[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double r = sqrt(r2);
+            int is_leaf = 1;
+            for (int c = 0; c < 8; c++)
+                if (nd->child[c] >= 0) { is_leaf = 0; break; }
+            if (!is_leaf && r > 1e-12 && nd->rad < _PCM_FMM_THETA * r && ep * (r - nd->rad) > 6.5) {
+                const double invr = 1.0 / r, invr2 = 1.0 / r2;
+                const double invr3 = invr * invr2, invr5 = invr3 * invr2, invr7 = invr5 * invr2;
+                const double dp = nd->p1[0] * dx + nd->p1[1] * dy + nd->p1[2] * dz;
+                const double qx = nd->q2[0] * dx + nd->q2[1] * dy + nd->q2[2] * dz;
+                const double qy = nd->q2[1] * dx + nd->q2[3] * dy + nd->q2[4] * dz;
+                const double qz = nd->q2[2] * dx + nd->q2[4] * dy + nd->q2[5] * dz;
+                const double qdr = qx * dx + qy * dy + qz * dz;
+                const double c_d = nd->q0 * invr3 + 3.0 * dp * invr5 + 2.5 * qdr * invr7;
+                fx += c_d * dx - nd->p1[0] * invr3 - qx * invr5;
+                fy += c_d * dy - nd->p1[1] * invr3 - qy * invr5;
+                fz += c_d * dz - nd->p1[2] * invr3 - qz * invr5;
+            } else if (is_leaf) {
+                for (int k = 0; k < nd->count; k++) {
+                    const int atom = a_perm[nd->start + k];
+                    double r_pa, shape, slp;
+                    nuc_shape(pts + 3 * p, ctrs + 3 * atom, ep, &r_pa, &shape, &slp);
+                    const double scl = chgs[atom] * shape / (r_pa * r_pa * r_pa);
+                    fx += scl * (px - ctrs[3 * atom + 0]);
+                    fy += scl * (py - ctrs[3 * atom + 1]);
+                    fz += scl * (pz - ctrs[3 * atom + 2]);
+                }
+            } else {
+                for (int c = 0; c < 8; c++)
+                    if (nd->child[c] >= 0 && top < 128)
+                        stack[top++] = nd->child[c];
+            }
+        }
+        pt_rows[3 * p + 0] = -wp * fx;
+        pt_rows[3 * p + 1] = -wp * fy;
+        pt_rows[3 * p + 2] = -wp * fz;
+    }
+
+    /* atom_rows[atom] = -chgs[atom] * sum_p wts[p] * shape / r^3 * (ctrs[atom] - pts[p]) */
+    for (int64_t atom = 0; atom < natom; atom++) {
+        const double ax = ctrs[3 * atom + 0], ay = ctrs[3 * atom + 1], az = ctrs[3 * atom + 2];
+        const double za = chgs[atom];
+        int stack[128];
+        int top = 0;
+        stack[top++] = p_root;
+        double fx = 0.0, fy = 0.0, fz = 0.0;
+        while (top > 0) {
+            const int id = stack[--top];
+            const _pcm_oct_node *nd = &p_nodes[id];
+            const double dx = ax - nd->ctr[0], dy = ay - nd->ctr[1], dz = az - nd->ctr[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double r = sqrt(r2);
+            int is_leaf = 1;
+            for (int c = 0; c < 8; c++)
+                if (nd->child[c] >= 0) { is_leaf = 0; break; }
+            if (!is_leaf && r > 1e-12 && nd->rad < _PCM_FMM_THETA * r && nd->min_expn * (r - nd->rad) > 6.5) {
+                const double invr = 1.0 / r, invr2 = 1.0 / r2;
+                const double invr3 = invr * invr2, invr5 = invr3 * invr2, invr7 = invr5 * invr2;
+                const double dp = nd->p1[0] * dx + nd->p1[1] * dy + nd->p1[2] * dz;
+                const double qx = nd->q2[0] * dx + nd->q2[1] * dy + nd->q2[2] * dz;
+                const double qy = nd->q2[1] * dx + nd->q2[3] * dy + nd->q2[4] * dz;
+                const double qz = nd->q2[2] * dx + nd->q2[4] * dy + nd->q2[5] * dz;
+                const double qdr = qx * dx + qy * dy + qz * dz;
+                const double c_d = nd->q0 * invr3 + 3.0 * dp * invr5 + 2.5 * qdr * invr7;
+                fx += c_d * dx - nd->p1[0] * invr3 - qx * invr5;
+                fy += c_d * dy - nd->p1[1] * invr3 - qy * invr5;
+                fz += c_d * dz - nd->p1[2] * invr3 - qz * invr5;
+            } else if (is_leaf) {
+                for (int k = 0; k < nd->count; k++) {
+                    const int p = p_perm[nd->start + k];
+                    double r_pa, shape, slp;
+                    nuc_shape(pts + 3 * p, ctrs + 3 * atom, expn[p], &r_pa, &shape, &slp);
+                    const double scl = wts[p] * shape / (r_pa * r_pa * r_pa);
+                    fx += scl * (ax - pts[3 * p + 0]);
+                    fy += scl * (ay - pts[3 * p + 1]);
+                    fz += scl * (az - pts[3 * p + 2]);
+                }
+            } else {
+                for (int c = 0; c < 8; c++)
+                    if (nd->child[c] >= 0 && top < 128)
+                        stack[top++] = nd->child[c];
+            }
+        }
+        atom_rows[3 * atom + 0] = -za * fx;
+        atom_rows[3 * atom + 1] = -za * fy;
+        atom_rows[3 * atom + 2] = -za * fz;
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* --- 3D spatial-hash O(N_tess) CSR switching functions and gradients --- */
+
+#define _SW_HASH_SZ 4096
+#define _SW_HASH_MASK (_SW_HASH_SZ - 1)
+
+static inline unsigned _sw_hash(int64_t ix, int64_t iy, int64_t iz) {
+    uint64_t h = (uint64_t)ix * 73856093ULL ^ (uint64_t)iy * 19349663ULL ^ (uint64_t)iz * 83492791ULL;
+    return (unsigned)(h & _SW_HASH_MASK);
+}
+
+static void _sw_grid_build(const double *ctrs, int64_t nsrc, double cell_h,
+    double orig[3], int64_t *head, int64_t *next) {
+    orig[0] = orig[1] = orig[2] = 0.0;
+    if (nsrc > 0) {
+        orig[0] = ctrs[0]; orig[1] = ctrs[1]; orig[2] = ctrs[2];
+        for (int64_t a = 1; a < nsrc; a++) {
+            if (ctrs[3 * a + 0] < orig[0]) orig[0] = ctrs[3 * a + 0];
+            if (ctrs[3 * a + 1] < orig[1]) orig[1] = ctrs[3 * a + 1];
+            if (ctrs[3 * a + 2] < orig[2]) orig[2] = ctrs[3 * a + 2];
+        }
+    }
+    for (int h = 0; h < _SW_HASH_SZ; h++) head[h] = -1;
+    const double inv_h = 1.0 / cell_h;
+    for (int64_t a = 0; a < nsrc; a++) {
+        const int64_t ix = (int64_t)floor((ctrs[3 * a + 0] - orig[0]) * inv_h);
+        const int64_t iy = (int64_t)floor((ctrs[3 * a + 1] - orig[1]) * inv_h);
+        const int64_t iz = (int64_t)floor((ctrs[3 * a + 2] - orig[2]) * inv_h);
+        const unsigned b = _sw_hash(ix, iy, iz);
+        next[a] = head[b];
+        head[b] = a;
+    }
+}
+
+int gdft_swig_sw_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
+    const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads, double *sw,
+    int64_t **off_out, int64_t **atm_out, double **rat_out, double **curv_out) {
+    GDFT_SPAN_FN("pcm");
+    GDFT_SPAN_N("npt", npt);
+    double cell_h = 1.0;
+    for (int64_t a = 0; a < nsrc; a++) {
+        const double r_out = inner_rad[a] + widths[a];
+        if (r_out > cell_h) cell_h = r_out;
+    }
+    cell_h *= 1.001;
+    const double inv_h = 1.0 / cell_h;
+    int64_t head[_SW_HASH_SZ];
+    int64_t *next = malloc((size_t)(nsrc > 0 ? nsrc : 1) * sizeof(int64_t));
+    int64_t *off = calloc((size_t)(npt + 1), sizeof(int64_t));
+    if (!next || !off) {
+        free(next); free(off);
+        return -1;
+    }
+    double orig[3];
+    _sw_grid_build(ctrs, nsrc, cell_h, orig, head, next);
+
+    const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+    for (int64_t p = 0; p < npt; p++) {
+        const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+        const int64_t owner = own[p];
+        const int64_t cx = (int64_t)floor((px - orig[0]) * inv_h);
+        const int64_t cy = (int64_t)floor((py - orig[1]) * inv_h);
+        const int64_t cz = (int64_t)floor((pz - orig[2]) * inv_h);
+        double prod = 1.0;
+        int64_t cnt = 0;
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int64_t atom = head[_sw_hash(cx + dx, cy + dy, cz + dz)]; atom >= 0; atom = next[atom]) {
+                        if (atom == owner) continue;
+                        const double rx = px - ctrs[3 * atom + 0];
+                        const double ry = py - ctrs[3 * atom + 1];
+                        const double rz = pz - ctrs[3 * atom + 2];
+                        const double r = sqrt(rx * rx + ry * ry + rz * rz);
+                        const double inner = inner_rad[atom], width = widths[atom];
+                        if (r >= inner + width) continue;
+                        if (r <= inner) { prod = 0.0; break; }
+                        const double t = (r - inner) / width;
+                        const double f = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
+                        prod *= f;
+                        if (atom < natm_keep && f > cut) cnt++;
+                    }
+                    if (prod == 0.0) break;
+                }
+        sw[p] = prod;
+        off[p + 1] = (prod > 0.0) ? cnt : 0;
+    }
+
+    for (int64_t p = 0; p < npt; p++)
+        off[p + 1] += off[p];
+    const int64_t nnz = off[npt];
+    int64_t *atm = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(int64_t));
+    double *rat = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
+    double *curv = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
+    if (!atm || !rat || !curv) {
+        free(next); free(off); free(atm); free(rat); free(curv);
+        return -1;
+    }
+
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+    for (int64_t p = 0; p < npt; p++) {
+        if (off[p] == off[p + 1]) continue;
+        const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+        const int64_t owner = own[p];
+        const int64_t cx = (int64_t)floor((px - orig[0]) * inv_h);
+        const int64_t cy = (int64_t)floor((py - orig[1]) * inv_h);
+        const int64_t cz = (int64_t)floor((pz - orig[2]) * inv_h);
+        int64_t cur = off[p];
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int64_t atom = head[_sw_hash(cx + dx, cy + dy, cz + dz)]; atom >= 0; atom = next[atom]) {
+                        if (atom == owner || atom >= natm_keep) continue;
+                        const double rx = px - ctrs[3 * atom + 0];
+                        const double ry = py - ctrs[3 * atom + 1];
+                        const double rz = pz - ctrs[3 * atom + 2];
+                        const double r = sqrt(rx * rx + ry * ry + rz * rz);
+                        const double inner = inner_rad[atom], width = widths[atom];
+                        if (r >= inner + width || r <= inner) continue;
+                        const double t = (r - inner) / width;
+                        const double f = t * t * t * (10.0 + t * (-15.0 + 6.0 * t));
+                        if (f <= cut) continue;
+                        const double df = 30.0 * t * t * (t - 1.0) * (t - 1.0) / width;
+                        const double d2f = 60.0 * t * (t - 1.0) * (2.0 * t - 1.0) / (width * width);
+                        const double ratio = df / (f * r);
+                        atm[cur] = atom;
+                        rat[cur] = ratio;
+                        curv[cur] = (d2f / f - (df / f) * (df / f) - ratio) / (r * r);
+                        cur++;
+                    }
+                }
+    }
+    free(next);
+    *off_out = off;
+    *atm_out = atm;
+    *rat_out = rat;
+    *curv_out = curv;
+    return 0;
+}
+
+int gdft_iswig_sw_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
+    const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads, double *sw,
+    int64_t **off_out, int64_t **atm_out, double **rat_out, double **curv_out) {
+    GDFT_SPAN_FN("pcm");
+    GDFT_SPAN_N("npt", npt);
+    double min_ep = 1e30;
+    for (int64_t p = 0; p < npt; p++)
+        if (expn[p] > 0.0 && expn[p] < min_ep) min_ep = expn[p];
+    if (min_ep > 1e20) min_ep = 1.0;
+    double cell_h = 1.0;
+    for (int64_t a = 0; a < nsrc; a++) {
+        const double r_out = rad[a] + 7.0 / min_ep;
+        if (r_out > cell_h) cell_h = r_out;
+    }
+    cell_h *= 1.001;
+    const double inv_h = 1.0 / cell_h;
+    int64_t head[_SW_HASH_SZ];
+    int64_t *next = malloc((size_t)(nsrc > 0 ? nsrc : 1) * sizeof(int64_t));
+    int64_t *off = calloc((size_t)(npt + 1), sizeof(int64_t));
+    if (!next || !off) {
+        free(next); free(off);
+        return -1;
+    }
+    double orig[3];
+    _sw_grid_build(ctrs, nsrc, cell_h, orig, head, next);
+
+    const double inv_spi = 1.0 / sqrt((double)M_PI);
+    const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+    for (int64_t p = 0; p < npt; p++) {
+        const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+        const int64_t owner = own[p];
+        const double zeta = expn[p];
+        const int64_t cx = (int64_t)floor((px - orig[0]) * inv_h);
+        const int64_t cy = (int64_t)floor((py - orig[1]) * inv_h);
+        const int64_t cz = (int64_t)floor((pz - orig[2]) * inv_h);
+        double prod = 1.0;
+        int64_t cnt = 0;
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int64_t atom = head[_sw_hash(cx + dx, cy + dy, cz + dz)]; atom >= 0; atom = next[atom]) {
+                        if (atom == owner) continue;
+                        const double rx = px - ctrs[3 * atom + 0];
+                        const double ry = py - ctrs[3 * atom + 1];
+                        const double rz = pz - ctrs[3 * atom + 2];
+                        const double r = sqrt(rx * rx + ry * ry + rz * rz);
+                        const double ra = rad[atom];
+                        if (r <= 1e-12) { prod = 0.0; break; }
+                        const double xm = zeta * (r - ra);
+                        if (xm >= 6.5) continue;
+                        const double xp = zeta * (r + ra);
+                        const double em = erf(xm), ep_v = erf(xp);
+                        const double gm = exp(-xm * xm), gp = exp(-xp * xp);
+                        const double g = 0.5 * (ep_v - em) - (gp - gm) * inv_spi / (2.0 * zeta * r);
+                        const double f = 1.0 - g;
+                        if (f <= 0.0) { prod = 0.0; break; }
+                        prod *= f;
+                        if (atom < natm_keep && f > cut) cnt++;
+                    }
+                    if (prod == 0.0) break;
+                }
+        sw[p] = prod;
+        off[p + 1] = (prod > 0.0) ? cnt : 0;
+    }
+
+    for (int64_t p = 0; p < npt; p++)
+        off[p + 1] += off[p];
+    const int64_t nnz = off[npt];
+    int64_t *atm = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(int64_t));
+    double *rat = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
+    double *curv = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
+    if (!atm || !rat || !curv) {
+        free(next); free(off); free(atm); free(rat); free(curv);
+        return -1;
+    }
+
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+    for (int64_t p = 0; p < npt; p++) {
+        if (off[p] == off[p + 1]) continue;
+        const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+        const int64_t owner = own[p];
+        const double zeta = expn[p];
+        const int64_t cx = (int64_t)floor((px - orig[0]) * inv_h);
+        const int64_t cy = (int64_t)floor((py - orig[1]) * inv_h);
+        const int64_t cz = (int64_t)floor((pz - orig[2]) * inv_h);
+        int64_t cur = off[p];
+        for (int dx = -1; dx <= 1; dx++)
+            for (int dy = -1; dy <= 1; dy++)
+                for (int dz = -1; dz <= 1; dz++) {
+                    for (int64_t atom = head[_sw_hash(cx + dx, cy + dy, cz + dz)]; atom >= 0; atom = next[atom]) {
+                        if (atom == owner || atom >= natm_keep) continue;
+                        const double rx = px - ctrs[3 * atom + 0];
+                        const double ry = py - ctrs[3 * atom + 1];
+                        const double rz = pz - ctrs[3 * atom + 2];
+                        const double r = sqrt(rx * rx + ry * ry + rz * rz);
+                        const double ra = rad[atom];
+                        if (r <= 1e-12) continue;
+                        const double xm = zeta * (r - ra);
+                        if (xm >= 6.5) continue;
+                        const double xp = zeta * (r + ra);
+                        const double em = erf(xm), ep_v = erf(xp);
+                        const double gm = exp(-xm * xm), gp = exp(-xp * xp);
+                        const double g = 0.5 * (ep_v - em) - (gp - gm) * inv_spi / (2.0 * zeta * r);
+                        const double f = 1.0 - g;
+                        if (f <= cut) continue;
+                        const double dg = (zeta * (gp - gm) * inv_spi)
+                            - ((-2.0 * zeta * xp * gp + 2.0 * zeta * xm * gm) * inv_spi / (2.0 * zeta * r)
+                                - (gp - gm) * inv_spi / (2.0 * zeta * r * r));
+                        const double df = -dg;
+                        const double d2f = (2.0 * zeta * zeta * (xp * gp - xm * gm) * inv_spi)
+                            - ((gp - gm) * inv_spi / (zeta * r * r * r));
+                        const double ratio = df / (f * r);
+                        atm[cur] = atom;
+                        rat[cur] = ratio;
+                        curv[cur] = (d2f / f - (df / f) * (df / f) - ratio) / (r * r);
+                        cur++;
+                    }
+                }
+    }
+    free(next);
+    *off_out = off;
+    *atm_out = atm;
+    *rat_out = rat;
+    *curv_out = curv;
+    return 0;
+}
+
+void gdft_sw_grad_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *wtd,
+    const int64_t *off, const int64_t *atm, const double *rat, int64_t npt, int64_t natom, double *out) {
+    GDFT_SPAN_FN("pcm");
+    GDFT_SPAN_N("npt", npt);
+    memset(out, 0, (size_t)(3 * natom) * sizeof(double));
+    for (int64_t p = 0; p < npt; p++) {
+        const int64_t owner = own[p];
+        const double wp = wtd[p];
+        if (wp == 0.0) continue;
+        for (int64_t idx = off[p]; idx < off[p + 1]; idx++) {
+            const int64_t atom = atm[idx];
+            if (atom == owner) continue;
+            const double scl = wp * rat[idx];
+            if (scl == 0.0) continue;
+            for (int axis = 0; axis < 3; axis++) {
+                const double term = scl * (ctrs[3 * atom + axis] - pts[3 * p + axis]);
+                out[3 * atom + axis] += term;
+                if (owner >= 0)
+                    out[3 * owner + axis] -= term;
+            }
+        }
+    }
+}
+
+void gdft_switch_deriv_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *sw,
+    const int64_t *off, const int64_t *atm, const double *rat, int64_t npt, int64_t natom, int nthreads, double *out) {
+    GDFT_SPAN_FN("pcm");
+    GDFT_SPAN_N("npt", npt);
+    memset(out, 0, (size_t)(3 * natom * npt) * sizeof(double));
+    const int threads __attribute__((unused)) = fork_thrs(npt * 16, nthreads);
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+    for (int64_t p = 0; p < npt; p++) {
+        const int64_t owner = own[p];
+        const double swp = sw[p];
+        for (int64_t idx = off[p]; idx < off[p + 1]; idx++) {
+            const int64_t atom = atm[idx];
+            if (atom == owner) continue;
+            const double scl = swp * rat[idx];
+            if (scl == 0.0) continue;
+            for (int axis = 0; axis < 3; axis++) {
+                const double term = scl * (ctrs[3 * atom + axis] - pts[3 * p + axis]);
+                out[(3 * atom + axis) * npt + p] += term;
+                if (owner >= 0)
+                    out[(3 * owner + axis) * npt + p] -= term;
+            }
+        }
+    }
+}
+
+void gdft_sw_hess_sparse(const double *pts, const int64_t *owners, const double *ctrs, const double *wtd,
+    const int64_t *off, const int64_t *atm, const double *rat, const double *curv, int64_t npt, int64_t natom,
+    int nthreads, double *out) {
+    GDFT_SPAN_FN("pcm");
+    GDFT_SPAN_N("npt", npt);
+    const int64_t nx = 3 * natom, hh = nx * nx;
+    const gdft_mark mark = gdft_arena_mark();
+    const int threads = fork_thrs(npt * 32, nthreads);
+    double *partial = gdft_take((size_t)(threads * hh) * sizeof(double));
+    memset(partial, 0, (size_t)(threads * hh) * sizeof(double));
+#pragma omp parallel num_threads(threads)
+    {
+        GDFT_SPAN_WORK("pcm");
+        double *const local = partial + (int64_t)thr_idx() * hh;
+#pragma omp for schedule(static)
+        for (int64_t p = 0; p < npt; p++) {
+            const int64_t owner = owners[p];
+            const double w = wtd[p];
+            if (w == 0.0) continue;
+            const int64_t s0 = off[p], s1 = off[p + 1];
+            double gsum[3] = { 0.0, 0.0, 0.0 };
+            for (int64_t i1 = s0; i1 < s1; i1++) {
+                const int64_t a1 = atm[i1];
+                if (a1 == owner) continue;
+                const double r1 = rat[i1], c1 = curv[i1];
+                const double d1[3] = {
+                    ctrs[3 * a1 + 0] - pts[3 * p + 0],
+                    ctrs[3 * a1 + 1] - pts[3 * p + 1],
+                    ctrs[3 * a1 + 2] - pts[3 * p + 2]
+                };
+                for (int x = 0; x < 3; x++) gsum[x] += r1 * d1[x];
+                for (int x = 0; x < 3; x++)
+                    for (int y = 0; y < 3; y++) {
+                        const double v = w * (c1 * d1[x] * d1[y] + (x == y ? r1 : 0.0));
+                        local[(3 * a1 + x) * nx + (3 * a1 + y)] += v;
+                        if (owner >= 0) {
+                            local[(3 * owner + x) * nx + (3 * owner + y)] += v;
+                            local[(3 * a1 + x) * nx + (3 * owner + y)] -= v;
+                            local[(3 * owner + x) * nx + (3 * a1 + y)] -= v;
+                        }
+                    }
+                for (int64_t i2 = s0; i2 < s1; i2++) {
+                    const int64_t a2 = atm[i2];
+                    if (a2 == owner) continue;
+                    const double r2 = rat[i2];
+                    const double d2[3] = {
+                        ctrs[3 * a2 + 0] - pts[3 * p + 0],
+                        ctrs[3 * a2 + 1] - pts[3 * p + 1],
+                        ctrs[3 * a2 + 2] - pts[3 * p + 2]
+                    };
+                    for (int x = 0; x < 3; x++)
+                        for (int y = 0; y < 3; y++) {
+                            const double v = w * r1 * r2 * d1[x] * d2[y];
+                            local[(3 * a1 + x) * nx + (3 * a2 + y)] += v;
+                            if (owner >= 0) {
+                                local[(3 * a1 + x) * nx + (3 * owner + y)] -= v;
+                                local[(3 * owner + x) * nx + (3 * a2 + y)] -= v;
+                                local[(3 * owner + x) * nx + (3 * owner + y)] += v;
+                            }
+                        }
+                }
+            }
+            (void)gsum;
+        }
+    }
+    add_parts(partial, hh, threads, out);
+    gdft_arena_free(mark);
 }
