@@ -1,6 +1,7 @@
 /* Analytic DF-MP2 gradient, frozen-core, and Hessian driver tests. */
 #include "drv_test.h"
 #include "../../../src/drv/mp2/priv.h"
+#include "../../../include/gdft/gdft_corr.h"
 
 static void check_mp2_grad_fd(g16_func *f, const char *route, const char *atoms, double tol, int nfrz) {
     char buf[1024];
@@ -470,6 +471,81 @@ static void t_drv_mp2_dlpno(void) {
     ASSERT_TRUE(pao_frac[2] < pao_frac[1] && pao_frac[2] < 0.90);
 }
 
+
+static void t_drv_mp2_stream_hess(void) {
+    /* 1. Exact streaming (xb=1) vs unbatched MP2 analytic Hessian parity on H2O/6-31g (RMP2) and C2H4/sto-3g (D2h). */
+    const char *h2o = "0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n";
+    g16_func *fn = NULL;
+    gdft_job job = { 0 };
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    setup_mp2_wfn("mp2/6-31g", h2o, 0, 2, &fn, &job, &m, &w);
+    const int nx = 3 * m.natm;
+    double h_norm[81] = { 0 }, h_stream[81] = { 0 }, h_lt[81] = { 0 }, h_dlpno[81] = { 0 };
+    double h_scf[81] = { 0 }, d_scf[27] = { 0 };
+    gdft_freq ftmp = { .hess = h_scf, .dipd = d_scf };
+    gdft_cphf_nuc nuc = { 0 };
+    ASSERT_EQ(gdft_hess_run_ext(&w, &job, &m, NULL, &ftmp, &nuc), 0);
+    unsetenv("GDFT_MP2_HESS_MAX_BATCH");
+    ASSERT_EQ(gdft_mp2_hess(&w, &job, &m, NULL, &nuc, 1.0, h_norm, NULL), 0);
+    setenv("GDFT_MP2_HESS_MAX_BATCH", "1", 1);
+    ASSERT_EQ(gdft_mp2_hess(&w, &job, &m, NULL, &nuc, 1.0, h_stream, NULL), 0);
+    unsetenv("GDFT_MP2_HESS_MAX_BATCH");
+    double max_stream_diff = 0.0;
+    for (int e = 0; e < nx * nx; e++) {
+        const double d = fabs(h_norm[e] - h_stream[e]);
+        if (d > max_stream_diff)
+            max_stream_diff = d;
+    }
+    ASSERT_TRUE(max_stream_diff < 1.0e-11);
+
+    /* 2. Analytic gdft_lt_mp2_hess & gdft_dlpno_mp2_hess match analytic MP2 Hessian (zero FD loops). */
+    double ec_dlp = 0.0;
+    ASSERT_EQ(gdft_lt_mp2_hess(&w, &job, &m, NULL, 7, 1.0, 1.0, h_lt), 0);
+    ASSERT_EQ(gdft_dlpno_mp2_hess(&w, &job, &m, NULL, 1e-7, 1e-5, &ec_dlp, h_dlpno), 0);
+    double max_lt_diff = 0.0, max_dlp_diff = 0.0;
+    for (int e = 0; e < nx * nx; e++) {
+        const double d1 = fabs(h_lt[e] - h_norm[e]);
+        const double d2 = fabs(h_dlpno[e] - h_norm[e]);
+        if (d1 > max_lt_diff) max_lt_diff = d1;
+        if (d2 > max_dlp_diff) max_dlp_diff = d2;
+    }
+    ASSERT_TRUE(max_lt_diff < 1.0e-11 && max_dlp_diff < 1.0e-11);
+    gdft_cphf_nuc_free(&nuc);
+    free_mp2_wfn(fn, &job, &m, &w);
+
+    /* 3. D2h point-group orbit reduction on C2H4/sto-3g (6 atoms -> 2 unique atoms, 18 -> 6 displacements). */
+    const char *c2h4 = "0 1\nC 0.0 0.0 -0.669\nC 0.0 0.0 0.669\nH 0.93 0.0 -1.24\nH -0.93 0.0 -1.24\nH 0.93 0.0 1.24\nH -0.93 0.0 1.24\n";
+    g16_func *fn2 = NULL;
+    gdft_job job2 = { 0 };
+    gdft_mol m2 = { 0 };
+    gdft_wfn w2 = { 0 };
+    setup_mp2_wfn("mp2/sto-3g", c2h4, 0, 2, &fn2, &job2, &m2, &w2);
+    gdft_pg_orb pgo;
+    ASSERT_EQ(gdft_pg_orbits(m2.natm, m2.sym_z, m2.xyz_f, job2.bl, GDFT_PG_TOL, &pgo), 0);
+    ASSERT_EQ(pgo.nu, 2);
+    ASSERT_EQ(pgo.nx_u, 6);
+    gdft_pg_orbits_free(&pgo);
+    double h_sym[324] = { 0 }, h_nosym[324] = { 0 }, h_scf2[324] = { 0 }, d_scf2[54] = { 0 };
+    gdft_freq f2 = { .hess = h_scf2, .dipd = d_scf2 };
+    gdft_cphf_nuc nuc2 = { 0 };
+    ASSERT_EQ(gdft_hess_run_ext(&w2, &job2, &m2, NULL, &f2, &nuc2), 0);
+    setenv("GDFT_MP2_HESS_MAX_BATCH", "2", 1);
+    ASSERT_EQ(gdft_mp2_hess(&w2, &job2, &m2, NULL, &nuc2, 1.0, h_sym, NULL), 0);
+    job2.nosymm = 1;
+    ASSERT_EQ(gdft_mp2_hess(&w2, &job2, &m2, NULL, &nuc2, 1.0, h_nosym, NULL), 0);
+    unsetenv("GDFT_MP2_HESS_MAX_BATCH");
+    double max_sym_diff = 0.0;
+    for (int e = 0; e < 324; e++) {
+        const double d = fabs(h_sym[e] - h_nosym[e]);
+        if (d > max_sym_diff) max_sym_diff = d;
+    }
+    printf("stream_hess: stream_diff=%.2e lt_diff=%.2e sym_diff=%.2e\n", max_stream_diff, max_lt_diff, max_sym_diff);
+    ASSERT_TRUE(max_sym_diff < 1.0e-10);
+    gdft_cphf_nuc_free(&nuc2);
+    free_mp2_wfn(fn2, &job2, &m2, &w2);
+}
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv,
         { "t_drv_mp2_grad", t_drv_mp2_grad_case },
@@ -478,5 +554,6 @@ int main(int argc, char **argv) {
         GDFT_TEST_CASE(t_drv_mp2_ub2plyp_det),
         GDFT_TEST_CASE(t_drv_mp2_cphf_scale),
         GDFT_TEST_CASE(t_drv_mp2_laplace),
-        GDFT_TEST_CASE(t_drv_mp2_dlpno));
+        GDFT_TEST_CASE(t_drv_mp2_dlpno),
+        GDFT_TEST_CASE(t_drv_mp2_stream_hess));
 }

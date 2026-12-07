@@ -20,6 +20,64 @@ static inline void mp2_blas_restore(const gdft_blas *bl, int saved) {
     if (bl->set_threads && saved > 0)
         bl->set_threads(saved);
 }
+
+/* Materialize V^(coord) (naux, naux) from compact 2c derivative table v2_raw (3, naux, naux). */
+static inline void mp2_v2d_fill(const double *restrict v2_raw, const int64_t *restrict aux_atm, int64_t naux,
+    int64_t coord, double *restrict vx) {
+    const int64_t A = coord / 3, k = coord % 3;
+    memset(vx, 0, (size_t)(naux * naux) * sizeof(double));
+    const double *restrict dk = v2_raw + k * naux * naux;
+    for (int64_t p = 0; p < naux; p++) {
+        if (aux_atm[p] != A)
+            continue;
+        const double *restrict dp = dk + p * naux;
+        double *restrict vxp = vx + p * naux;
+        for (int64_t q = 0; q < naux; q++) {
+            const double v = -dp[q];
+            vxp[q] += v;
+            vx[q * naux + p] += v;
+        }
+    }
+}
+
+/* Compute out += alpha * V^(coord) * vec in O(naux_A * naux) directly from v2_raw (3, naux, naux). */
+static inline void mp2_v2d_axpy_mv(const double *restrict v2_raw, const int64_t *restrict aux_atm, int64_t naux,
+    int64_t coord, double alpha, const double *restrict vec, double *restrict out) {
+    const int64_t A = coord / 3, k = coord % 3;
+    const double *restrict dk = v2_raw + k * naux * naux;
+    for (int64_t p = 0; p < naux; p++) {
+        if (aux_atm[p] != A)
+            continue;
+        const double *restrict dp = dk + p * naux;
+        const double vp = vec[p];
+        double acc = 0.0;
+        for (int64_t q = 0; q < naux; q++) {
+            const double v = -dp[q];
+            acc += v * vec[q];
+            out[q] += alpha * v * vp;
+        }
+        out[p] += alpha * acc;
+    }
+}
+
+/* Contract sum_{p,q} mx[p,q] * V^(coord)[p,q] in O(naux_A * naux) directly from v2_raw (3, naux, naux). */
+static inline double mp2_v2d_dot(const double *restrict v2_raw, const int64_t *restrict aux_atm, int64_t naux,
+    int64_t coord, const double *restrict mx) {
+    const int64_t A = coord / 3, k = coord % 3;
+    const double *restrict dk = v2_raw + k * naux * naux;
+    double acc = 0.0;
+    for (int64_t p = 0; p < naux; p++) {
+        if (aux_atm[p] != A)
+            continue;
+        const double *restrict dp = dk + p * naux;
+        const double *restrict mp = mx + p * naux;
+        double s = 0.0;
+        for (int64_t q = 0; q < naux; q++)
+            s += (mp[q] + mx[q * naux + p]) * dp[q];
+        acc -= s;
+    }
+    return acc;
+}
 #ifdef _OPENMP
 #include <omp.h>
 
@@ -57,6 +115,9 @@ typedef struct {
     int *u_map, *rep_atm, *atm_orbit, *atm_g, *perm;
     double *r_mat;
     double *h_u;
+    double c_os, c_ss;
+    int64_t ov_blk;
+    int stream_ov;
 
     double *b_ov[2], *gamma[2], *p_oo[2], *p_vv[2], *y_pi[2], *y_pa[2];
     double *p_oo_full[2], *p_unrel[2], *v_unrel[2], *p_tot[2], *v_tot[2];
@@ -75,6 +136,8 @@ typedef struct {
     double *vtot_exp_all, *vxc_exp_d, *fxc_ptot_exp, *a_oo[2], *a_vv[2];
 } mp2_hess_ctx;
 
+int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o_tot,
+    int64_t i0, int64_t ni, int64_t v, const double *store, const double *C, double *b_ov, int nthreads);
 int build_bov(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o, int64_t v,
     const double *store, const double *C, double *b_ov, int nthreads);
 int mp2_fock_resp(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
@@ -83,6 +146,8 @@ int mp2_fock_resp_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     int64_t nx, const double *p_all_xs, const double *xc_map, double *v_out_xs);
 int mp2_metric_to_aux(const gdft_blas *bl, const gdft_metfac *mf, const double *m_fit, double scale,
     double *metric, int nthreads);
+int mp2_pdm_rmp2_scs(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, int64_t vv, const double *eps,
+    const double *b_ov, double c_os, double c_ss, double *p_oo, double *p_vv, double *gamma, int nthreads);
 int mp2_pdm_rmp2(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, int64_t vv, const double *eps,
     const double *b_ov, double *p_oo, double *p_vv, double *gamma, int nthreads);
 int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, const int64_t *o, const int64_t *v,
@@ -102,6 +167,9 @@ void mp2_chol_gauge_atm(const gdft_blas *bl, const gdft_metfac *mf, const double
 void mp2_hess_finalize(int natm, int64_t nx, double wt, double *h_mp2, double *hess);
 int mp2_select_aux_roles(const gdft_wfn *w, const gdft_dfit **df_jk, const gdft_dfit **df_ri);
 int mp2_hess_contract(mp2_hess_ctx *ctx, double wt, double *hess, double *dipd);
+int mp2_hess_contract_gammax_batch(mp2_hess_ctx *restrict ctx, int64_t x0, int64_t xw, double *const *restrict gx_b);
+int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    const gdft_cphf_nuc *nuc, double wt, double c_os, double c_ss, double *hess, double *dipd);
 int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx);
 
 /* Minimax Laplace-Transformed DF-MP2 (O(N^4) opposite-spin and SOS-MP2) */

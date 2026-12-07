@@ -525,6 +525,10 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
             const double avg = 0.5 * (m_fit[p * nfit + q] + m_fit[q * nfit + p]);
             m_fit[p * nfit + q] = avg, m_fit[q * nfit + p] = avg;
         }
+    for (int s = 0; s < 2; s++) {
+        gdft_big_free(b_ov[s]);
+        b_ov[s] = NULL;
+    }
 
     if (!status)
         status = mp2_lagrangian(w, job, ns, core, O, o, v, off, p_oo, p_vv, gamma, y_pi, y_pa, l_ov, p_oo_full, p_unrel);
