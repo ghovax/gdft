@@ -630,7 +630,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
         O_sum += O[s];
     const size_t xk_one_bytes = (hyb_f_cap != 0.0) ? (size_t)(2 * naux * n * O_sum) * sizeof(double) : 0;
     const size_t wts_one_bytes = (size_t)(naux * nn) * sizeof(double) + xk_one_bytes;
-    const size_t wts_cap_bytes = (nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
+    const size_t wts_cap_bytes = (nthreads > 8 ? (size_t)4u : (size_t)1u) << 30;
     int64_t x_blk = (wts_one_bytes > 0 && wts_one_bytes < wts_cap_bytes) ? (int64_t)(wts_cap_bytes / wts_one_bytes) : 1;
     if (x_blk < 1)
         x_blk = 1;
