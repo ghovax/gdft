@@ -60,17 +60,32 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
     double *part = gdft_take_zeros((size_t)(3 * m->natm) * sizeof(double));
 
     /* b_full[P, p, q] for p in [0, nmo), q in [core, core+nact) */
+    const int nth_f = nthreads > 1 ? nthreads : 1;
     {
         const gdft_mark am = gdft_arena_mark();
         double *c_act = gdft_take((size_t)(n * nact) * sizeof(double));
-        double *tmp = gdft_take((size_t)(nmo * n) * sizeof(double));
         for (int64_t mu = 0; mu < n; mu++)
             memcpy(c_act + mu * nact, w->C_f + mu * nmo + core, (size_t)nact * sizeof(double));
-        for (int64_t P = 0; P < nfit; P++) {
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C_f, nmo, w->dfb + P * nn, n, 0.0, tmp, n);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nact, n, 1.0, tmp, n, c_act, nact, 0.0,
-                b_full + P * nmo * nact, nact);
+        const int sv_bf = (nth_f > 1 && nfit >= 4 && bl->get_threads) ? bl->get_threads() : 0;
+        if (nth_f > 1 && nfit >= 4 && bl->set_threads) bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth_f) if (nth_f > 1 && nfit >= 4)
+#endif
+        {
+            const gdft_mark tm = gdft_arena_mark();
+            double *tmp = gdft_take((size_t)(nmo * n) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int64_t P = 0; P < nfit; P++) {
+                if (!tmp) continue;
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C_f, nmo, w->dfb + P * nn, n, 0.0, tmp, n);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nact, n, 1.0, tmp, n, c_act, nact, 0.0,
+                    b_full + P * nmo * nact, nact);
+            }
+            gdft_arena_free(tm);
         }
+        if (sv_bf > 0 && bl->set_threads) bl->set_threads(sv_bf);
         gdft_arena_free(am);
     }
 
@@ -79,9 +94,40 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         for (int64_t Q = P + 1; Q < nfit; Q++)
             m_fit[P * nfit + Q] = m_fit[Q * nfit + P] = 0.5 * (m_fit[P * nfit + Q] + m_fit[Q * nfit + P]);
 
-    for (int64_t P = 0; P < nfit; P++)
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, nact, nact, 2.0, b_full + P * nmo * nact, nact,
-            g_act + P * na2, nact, 1.0, y_pq, nact);
+    {
+        const int use_p = (nth_f > 1 && nfit >= 4);
+        const int nt_y = use_p ? nth_f : 1;
+        const gdft_mark ym = gdft_arena_mark();
+        double *y_all = use_p ? gdft_take_zeros((size_t)((int64_t)nt_y * nmo * nact) * sizeof(double)) : y_pq;
+        const int sv_yp = (use_p && bl->get_threads) ? bl->get_threads() : 0;
+        if (use_p && bl->set_threads) bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nt_y) if (use_p && y_all != NULL)
+#endif
+        {
+#ifdef _OPENMP
+            const int tid = (use_p && y_all != NULL) ? omp_get_thread_num() : 0;
+#else
+            const int tid = 0;
+#endif
+            double *yl = y_all ? (y_all + (int64_t)tid * nmo * nact) : y_pq;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int64_t P = 0; P < nfit; P++) {
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, nact, nact, 2.0, b_full + P * nmo * nact, nact,
+                    g_act + P * na2, nact, 1.0, yl, nact);
+            }
+        }
+        if (sv_yp > 0 && bl->set_threads) bl->set_threads(sv_yp);
+        if (use_p && y_all) {
+            for (int t = 0; t < nt_y; t++) {
+                const double *yl = y_all + (int64_t)t * nmo * nact;
+                for (int64_t e = 0; e < nmo * nact; e++) y_pq[e] += yl[e];
+            }
+        }
+        gdft_arena_free(ym);
+    }
 
     for (int64_t m_idx = 0; m_idx < core; m_idx++) {
         const double em = w->eps[m_idx];
@@ -192,17 +238,33 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         const gdft_mark am3 = gdft_arena_mark();
         double *wts_fit = gdft_take((size_t)(nfit * nn) * sizeof(double));
         double *c_act = gdft_take((size_t)(n * nact) * sizeof(double));
-        double *gn = gdft_take((size_t)(nact * n) * sizeof(double));
-        double *ao = gdft_take((size_t)nn * sizeof(double));
         for (int64_t mu = 0; mu < n; mu++)
             memcpy(c_act + mu * nact, w->C_f + mu * nmo + core, (size_t)nact * sizeof(double));
-        for (int64_t P = 0; P < nfit; P++) {
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nact, n, nact, 1.0, g_act + P * na2, nact, c_act, nact, 0.0, gn, n);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, nact, 1.0, c_act, nact, gn, n, 0.0, ao, n);
-            double *dst = wts_fit + P * nn;
-            for (int64_t a = 0; a < n; a++)
-                for (int64_t b = 0; b < n; b++)
-                    dst[a * n + b] = 2.0 * (ao[a * n + b] + ao[b * n + a]);
+        {
+            const int sv_wf = (nth_f > 1 && nfit >= 4 && bl->get_threads) ? bl->get_threads() : 0;
+            if (nth_f > 1 && nfit >= 4 && bl->set_threads) bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth_f) if (nth_f > 1 && nfit >= 4)
+#endif
+            {
+                const gdft_mark tm = gdft_arena_mark();
+                double *gn = gdft_take((size_t)(nact * n) * sizeof(double));
+                double *ao = gdft_take((size_t)nn * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                for (int64_t P = 0; P < nfit; P++) {
+                    if (!gn || !ao) continue;
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nact, n, nact, 1.0, g_act + P * na2, nact, c_act, nact, 0.0, gn, n);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, nact, 1.0, c_act, nact, gn, n, 0.0, ao, n);
+                    double *dst = wts_fit + P * nn;
+                    for (int64_t a = 0; a < n; a++)
+                        for (int64_t b = 0; b < n; b++)
+                            dst[a * n + b] = 2.0 * (ao[a * n + b] + ao[b * n + a]);
+                }
+                gdft_arena_free(tm);
+            }
+            if (sv_wf > 0 && bl->set_threads) bl->set_threads(sv_wf);
         }
         double *d_in = gdft_take((size_t)(2 * nn) * sizeof(double));
         double *c_out = gdft_take((size_t)(2 * naux) * sizeof(double));
@@ -216,14 +278,31 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
             double *yk = gdft_take((size_t)(nfit * n * O) * sizeof(double));
             for (int64_t mu = 0; mu < n; mu++)
                 memcpy(co_f + mu * O, w->C_f + mu * nmo, (size_t)O * sizeof(double));
-            for (int64_t P = 0; P < nfit; P++) {
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, w->dfb + P * nn, n, co_f, O, 0.0, xk + P * n * O, O);
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, p_tot, n, xk + P * n * O, O, 0.0, yk + P * n * O, O);
-                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, O, 1.0, yk + P * n * O, O, co_f, O, 0.0, ao, n);
-                double *dst = wts_fit + P * nn;
-                for (int64_t a = 0; a < n; a++)
-                    for (int64_t b = 0; b < n; b++)
-                        dst[a * n + b] -= (ao[a * n + b] + ao[b * n + a]);
+            {
+                const int sv_xk = (nth_f > 1 && nfit >= 4 && bl->get_threads) ? bl->get_threads() : 0;
+                if (nth_f > 1 && nfit >= 4 && bl->set_threads) bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth_f) if (nth_f > 1 && nfit >= 4)
+#endif
+                {
+                    const gdft_mark tm = gdft_arena_mark();
+                    double *ao = gdft_take((size_t)nn * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+                    for (int64_t P = 0; P < nfit; P++) {
+                        if (!ao) continue;
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, w->dfb + P * nn, n, co_f, O, 0.0, xk + P * n * O, O);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, p_tot, n, xk + P * n * O, O, 0.0, yk + P * n * O, O);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, O, 1.0, yk + P * n * O, O, co_f, O, 0.0, ao, n);
+                        double *dst = wts_fit + P * nn;
+                        for (int64_t a = 0; a < n; a++)
+                            for (int64_t b = 0; b < n; b++)
+                                dst[a * n + b] -= (ao[a * n + b] + ao[b * n + a]);
+                    }
+                    gdft_arena_free(tm);
+                }
+                if (sv_xk > 0 && bl->set_threads) bl->set_threads(sv_xk);
             }
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, n * O, -0.5, xk, n * O, yk, n * O, 1.0, m_fit, nfit);
         }
