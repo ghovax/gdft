@@ -674,9 +674,9 @@ int gdft_mcpdft_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, 
     if (!e_buf) { gdft_arena_free(am); return -1; }
 
     const int outer_nth = nth < ndisp ? nth : ndisp;
-    const int inner_nth = nth > outer_nth ? (nth / outer_nth) : 1;
+    const int inner_nth = 1;
     const int sv_mc = (outer_nth > 1 && job->bl && job->bl->get_threads) ? job->bl->get_threads() : 0;
-    if (outer_nth > 1 && job->bl && job->bl->set_threads) job->bl->set_threads(inner_nth);
+    if (outer_nth > 1 && job->bl && job->bl->set_threads) job->bl->set_threads(1);
     int err_flag = 0;
 
 #ifdef _OPENMP
@@ -987,9 +987,9 @@ int gdft_xmscaspt2_grad(const void *wfn_v, const gdft_job *job, const void *mol_
     if (!e_buf) { gdft_arena_free(am); return -1; }
 
     const int outer_nth = nth < ndisp ? nth : ndisp;
-    const int inner_nth = nth > outer_nth ? (nth / outer_nth) : 1;
+    const int inner_nth = 1;
     const int sv_xm = (outer_nth > 1 && job->bl && job->bl->get_threads) ? job->bl->get_threads() : 0;
-    if (outer_nth > 1 && job->bl && job->bl->set_threads) job->bl->set_threads(inner_nth);
+    if (outer_nth > 1 && job->bl && job->bl->set_threads) job->bl->set_threads(1);
     int err_flag = 0;
 
 #ifdef _OPENMP
