@@ -163,9 +163,7 @@ def test_ccsd_t_counterpoise_linear_pyscf(
         ),
     ],
 )
-def test_ccsd_t_correlation_recovery_9999_pyscf(
-    name: str, geom: str, basis: str
-) -> None:
+def test_ccsd_t_pyscf(name: str, geom: str, basis: str) -> None:
     """Default DLPNO-CCSD(T1) recovers at least 99.99% of PySCF canonical CCSD(T) correlation energy."""
     g16 = _g16_bin()
     _, e_corr_ref = _pyscf_sp_ccsdt(geom, basis)
@@ -183,7 +181,7 @@ def test_ccsd_t_correlation_recovery_9999_pyscf(
 
 
 @pytest.mark.slow
-def test_c6h6_ccsd_t_correlation_recovery_9999_pyscf() -> None:
+def test_c6h6_ccsd_t_pyscf() -> None:
     """Default DLPNO-CCSD(T1) recovers at least 99.985% of canonical CCSD(T) correlation on benzene/cc-pVDZ."""
     g16 = _g16_bin()
     c6h6 = (
