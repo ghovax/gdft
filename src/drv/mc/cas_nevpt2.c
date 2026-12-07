@@ -1671,8 +1671,14 @@ int gdft_nevpt2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         }
 
     const int64_t v0_nv = (int64_t)(ncore + ncas);
+    const size_t g_bytes_nv = nmo4 * sizeof(double);
+    int wthr_q = wthr;
+    if (g_bytes_nv > 0 && (size_t)wthr_q * g_bytes_nv > (64ULL << 20)) {
+        wthr_q = (int)((64ULL << 20) / g_bytes_nv);
+        if (wthr_q < 1) wthr_q = 1;
+    }
 #ifdef _OPENMP
-#pragma omp parallel num_threads(wthr) if (wthr > 1 && nquad >= 2)
+#pragma omp parallel num_threads(wthr_q) if (wthr_q > 1 && nquad >= 2)
 #endif
     {
         const gdft_mark tm = gdft_arena_mark();

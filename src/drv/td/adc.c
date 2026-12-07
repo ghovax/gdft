@@ -1421,8 +1421,14 @@ int gdft_adc_grad(const gdft_job *job, const gdft_adc_cfg *cfg, int state, gdft_
     for (int64_t p = 0, k = 0; p < nmo; p++)
         for (int64_t q = p; q < nmo; q++, k++) { pair_p[k] = p; pair_q[k] = q; }
 
+    const size_t g_bytes_ad = nmo4 * sizeof(double);
+    int wthr_q = wthr;
+    if (g_bytes_ad > 0 && (size_t)wthr_q * g_bytes_ad > (64ULL << 20)) {
+        wthr_q = (int)((64ULL << 20) / g_bytes_ad);
+        if (wthr_q < 1) wthr_q = 1;
+    }
 #ifdef _OPENMP
-#pragma omp parallel num_threads(wthr) if (wthr > 1 && nquad >= 2)
+#pragma omp parallel num_threads(wthr_q) if (wthr_q > 1 && nquad >= 2)
 #endif
     {
         const gdft_mark tm = gdft_arena_mark();

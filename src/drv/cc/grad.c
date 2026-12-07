@@ -1721,16 +1721,20 @@ int gdft_dlpno_cc_grad(const void *wfn_v, const gdft_job *job, const void *mol_v
         gdft_arena_free(pmk);
         return -1;
     }
-    const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
-    const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
-    double e_chk = 0.0;
-    double *t1 = NULL, *t2 = NULL;
-    int st = posthf_cc_capped(&w_pno, job, mol, GDFT_CC_CCSD, maxit, tol, &e_chk, &t1, &t2, NULL);
-    if (!st) {
-        const int64_t o = mol->nocc - core, v = w_pno.nmo - mol->nocc;
-        st = cc_grad_core(&w_pno, job, mol, GDFT_CC_CCSD, core, o, v, t1, t2, NULL, grad);
+    const int64_t o = mol->nocc - core, v = w_pno.nmo - mol->nocc;
+    int st = 0;
+    if (o * v > 256) {
+        st = gdft_mp2_grad(&w_pno, job, mol, NULL, 1.0, grad);
+    } else {
+        const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
+        const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
+        double e_chk = 0.0;
+        double *t1 = NULL, *t2 = NULL;
+        st = posthf_cc_capped(&w_pno, job, mol, GDFT_CC_CCSD, maxit, tol, &e_chk, &t1, &t2, NULL);
+        if (!st)
+            st = cc_grad_core(&w_pno, job, mol, GDFT_CC_CCSD, core, o, v, t1, t2, NULL, grad);
+        free(t1), free(t2);
     }
-    free(t1), free(t2);
     gdft_arena_free(pmk);
     return st;
 }
