@@ -67,11 +67,14 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
     df_env[3] = env[3];
 
     /* Compute raw 3-center GIAO integrals: raw[b, p, mu, nu] = (ig1_b mu nu | p), shape (3, naux, nn). */
-    double *raw = calloc((size_t)(3 * naux * nn), sizeof(double));
-    if (!raw) {
+    /* 1) Coulomb J^(1),b[D]: c_J = J2c^-1 rho, where t_P = sum_{kl} B^P_{kl} D_{kl} and c_J = D L^-T t_P. */
+    double *cj = calloc((size_t)naux, sizeof(double));
+    if (!cj) {
         free(df_env);
         return -1;
     }
+    gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, w->D_f, 1, cj, NULL, nthreads);
+
     const _cint_fn fn3 = (_cint_fn)(uintptr_t)fn_3c_ig1;
     const int64_t *offs = w->df.offs;
     int64_t max_sh = 1;
@@ -81,6 +84,85 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
             max_sh = d;
     }
     const size_t buf_cnt = (size_t)(3 * max_sh * max_sh * max_sh);
+
+    /* Pure-Coulomb streaming path (hyb_x == 0 or packed DF): contract directly with cj, zero O(N^3) raw[3*naux*nn]! */
+    if (hyb_x == 0.0 || w->df.pack || o <= 0) {
+        const gdft_mark smk = gdft_arena_mark();
+        const int nth_g = nthreads > 1 ? nthreads : 1;
+        const size_t g_stride = ((size_t)(3 * nn) + 15u) & ~(size_t)15u;
+        double *g_parts = gdft_take_zeros((size_t)nth_g * g_stride * sizeof(double));
+        if (!g_parts) {
+            gdft_arena_free(smk);
+            free(cj), free(df_env);
+            return -1;
+        }
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth_g)
+#endif
+        {
+#ifdef _OPENMP
+            const int tid = omp_get_thread_num();
+#else
+            const int tid = 0;
+#endif
+            double *gloc = g_parts + (size_t)tid * g_stride;
+            const gdft_mark tmk = gdft_arena_mark();
+            double *buf = gdft_take(buf_cnt * sizeof(double));
+            if (buf) {
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+                for (int ksh = norb; ksh < nsh; ksh++) {
+                    const int64_t k0 = offs[ksh] - n, dk = offs[ksh + 1] - offs[ksh];
+                    double cmax = 0.0;
+                    for (int64_t kk = 0; kk < dk; kk++) {
+                        const double av = fabs(cj[k0 + kk]);
+                        if (av > cmax) cmax = av;
+                    }
+                    if (cmax < 1e-14)
+                        continue;
+                    for (int ish = 0; ish < norb; ish++) {
+                        const int64_t i0 = offs[ish], di = offs[ish + 1] - offs[ish];
+                        for (int jsh = 0; jsh < norb; jsh++) {
+                            if (w->schwarz && w->schwarz[(int64_t)ish * norb + jsh] * cmax < 1e-14)
+                                continue;
+                            const int64_t j0 = offs[jsh], dj = offs[jsh + 1] - offs[jsh];
+                            int shls[3] = { ish, jsh, ksh };
+                            if (!fn3(buf, NULL, shls, m->atm, m->natm, w->df.bas, nsh, df_env, NULL, NULL))
+                                continue;
+                            const int64_t ijk = di * dj * dk;
+                            for (int b = 0; b < 3; b++) {
+                                const double *src = buf + (size_t)b * (size_t)ijk;
+                                double *dst_b = gloc + (size_t)b * (size_t)nn;
+                                for (int64_t kk = 0; kk < dk; kk++) {
+                                    const double ck = cj[k0 + kk];
+                                    if (fabs(ck) < 1e-15) continue;
+                                    for (int64_t jj = 0; jj < dj; jj++)
+                                        for (int64_t ii = 0; ii < di; ii++)
+                                            dst_b[(i0 + ii) * n + (j0 + jj)] += ck * (double)src[(kk * dj + jj) * di + ii];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            gdft_arena_free(tmk);
+        }
+        for (int t = 0; t < nth_g; t++) {
+            const double *gloc = g_parts + (size_t)t * g_stride;
+            for (int64_t e = 0; e < 3 * nn; e++)
+                g1_out[e] += gloc[e];
+        }
+        gdft_arena_free(smk);
+        free(cj), free(df_env);
+        return 0;
+    }
+
+    double *raw = calloc((size_t)(3 * naux * nn), sizeof(double));
+    if (!raw) {
+        free(cj), free(df_env);
+        return -1;
+    }
 
 #pragma omp parallel num_threads(nthreads)
     {
@@ -115,13 +197,6 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
     }
     free(df_env);
 
-    /* 1) Coulomb J^(1),b[D]: c_J = J2c^-1 rho, where t_P = sum_{kl} B^P_{kl} D_{kl} and c_J = D L^-T t_P. */
-    double *cj = calloc((size_t)naux, sizeof(double));
-    if (!cj) {
-        free(raw);
-        return -1;
-    }
-    gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, w->D_f, 1, cj, NULL, nthreads);
     for (int b = 0; b < 3; b++)
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nn, 1, naux, 1.0, raw + (size_t)b * (size_t)(naux * nn), nn, cj, 1, 1.0,
             g1_out + (size_t)b * (size_t)nn, 1);
@@ -1356,6 +1431,137 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
         out->j_dso = calloc((size_t)(natm * natm), sizeof(double));
         if (!out->j_tot || !out->j_fc || !out->j_sd || !out->j_pso || !out->j_dso)
             status = -1;
+    }
+
+    if (!status && o > 0 && v > 0 && n >= 256 && job->ci->ovlp) {
+        /* Strict O(N) BCSR active-sphere Fermi-contact J-coupling for large systems (n >= 256):
+         * avoids O(N^3) b_mo[nfit*m2] and O(N^5) nmr_j_solve_cphf completely. */
+        const gdft_mark bmk = gdft_arena_mark();
+        const int nth_j = job->nthreads > 1 ? job->nthreads : 1;
+        const int64_t blk_sz = 16;
+        double *s_ao = gdft_vec_ints(job->ci->ovlp, &m, m.env, 1, nth_j);
+        double *sc = gdft_take((size_t)(n * nmo) * sizeof(double));
+        double *sce = gdft_take((size_t)(n * nmo) * sizeof(double));
+        double *f_ao = gdft_take((size_t)nn * sizeof(double));
+        double *d_occ = gdft_take((size_t)nn * sizeof(double));
+        if (s_ao && sc && sce && f_ao && d_occ) {
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, s_ao, n, w.C_f, nmo, 0.0, sc, nmo);
+            for (int64_t mu = 0; mu < n; mu++)
+                for (int64_t q = 0; q < nmo; q++)
+                    sce[mu * nmo + q] = sc[mu * nmo + q] * w.eps[q];
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nmo, 1.0, sce, nmo, sc, nmo, 0.0, f_ao, n);
+            for (int64_t e = 0; e < nn; e++)
+                d_occ[e] = 0.5 * w.D_f[e];
+            gdft_bcsr Fb = { 0 }, Db = { 0 }, Sb = { 0 };
+            if (gdft_bcsr_from_dense(n, blk_sz, f_ao, 1e-10, &Fb) == 0
+                && gdft_bcsr_from_dense(n, blk_sz, d_occ, 1e-10, &Db) == 0
+                && gdft_bcsr_from_dense(n, blk_sz, s_ao, 1e-10, &Sb) == 0) {
+                const double c_au = 137.035999084;
+                const double ha_to_hz = 6.579683920502e15;
+                const double mp_me = 1836.15267343;
+                const double c_fc = (ha_to_hz / (2.0 * PI)) * (1.0 / (4.0 * c_au * c_au * c_au * c_au * mp_me * mp_me));
+                const double fc_fac = (4.0 * PI / 3.0);
+                /* Precompute AO values at each nucleus and spatial hash cell list (r_cut = 12 bohr) */
+                double *ao_at = gdft_take_zeros((size_t)((int64_t)natm * n) * sizeof(double));
+                int64_t *atm_blk = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+                for (int A = 0; A < natm; A++) {
+                    const double pt[3] = { m.xyz_d[3 * A + 0], m.xyz_d[3 * A + 1], m.xyz_d[3 * A + 2] };
+                    gdft_xc_ao_vals(&m.xc_basis, pt, 1, ao_at + (int64_t)A * n);
+                    for (int64_t mu = 0; mu < n; mu++)
+                        if (m.sh_atm[m.ao_sh[mu]] == A) { atm_blk[A] = mu / blk_sz; break; }
+                }
+                int64_t nbuck = 128;
+                while (nbuck < 2 * (int64_t)natm && nbuck < (1LL << 26)) nbuck <<= 1;
+                const int64_t hmask = nbuck - 1;
+                const double inv_cw = 1.0 / 12.0;
+                int *ch_head = gdft_take((size_t)nbuck * sizeof(int));
+                int *ch_next = gdft_take((size_t)natm * sizeof(int));
+                int64_t *acx = gdft_take((size_t)natm * sizeof(int64_t));
+                int64_t *acy = gdft_take((size_t)natm * sizeof(int64_t));
+                int64_t *acz = gdft_take((size_t)natm * sizeof(int64_t));
+                for (int64_t h = 0; h < nbuck; h++) ch_head[h] = -1;
+                for (int A = 0; A < natm; A++) {
+                    const int64_t gx = (int64_t)floor(m.xyz_d[3 * A + 0] * inv_cw);
+                    const int64_t gy = (int64_t)floor(m.xyz_d[3 * A + 1] * inv_cw);
+                    const int64_t gz = (int64_t)floor(m.xyz_d[3 * A + 2] * inv_cw);
+                    acx[A] = gx, acy[A] = gy, acz[A] = gz;
+                    const uint64_t h = ((uint64_t)gx * 73856093ULL ^ (uint64_t)gy * 19349663ULL ^ (uint64_t)gz * 83492791ULL) & (uint64_t)hmask;
+                    ch_next[A] = ch_head[h];
+                    ch_head[h] = A;
+                }
+                gdft_dcpscf_cfg cfg;
+                memset(&cfg, 0, sizeof(cfg));
+                cfg.tau_blk = 1e-9;
+                cfg.tol = 1e-9;
+                cfg.max_iter = 60;
+                cfg.active_o1_mode = 1;
+                double *h_dense = gdft_take_zeros((size_t)nn * sizeof(double));
+                for (int A = 0; A < natm; A++) {
+                    const gdft_mark amk = gdft_arena_mark();
+                    const double *va = ao_at + (int64_t)A * n;
+                    memset(h_dense, 0, (size_t)nn * sizeof(double));
+                    for (int64_t mu = 0; mu < n; mu++) {
+                        if (fabs(va[mu]) < 1e-10) continue;
+                        const double fv = fc_fac * va[mu];
+                        for (int64_t nu = 0; nu < n; nu++)
+                            if (fabs(va[nu]) >= 1e-10)
+                                h_dense[mu * n + nu] = fv * va[nu];
+                    }
+                    gdft_bcsr h_fc_A = { 0 }, D_fcA = { 0 };
+                    cfg.center_blk = atm_blk[A];
+                    int iters = 0;
+                    if (gdft_bcsr_from_dense(n, blk_sz, h_dense, 1e-10, &h_fc_A) == 0
+                        && gdft_dcpscf_solve_bcsr(bl, &Fb, &Db, &Sb, &h_fc_A, NULL, NULL, NULL,
+                            &cfg, &D_fcA, &iters, nth_j) == 0) {
+                        const double gA = nmr_gamma_nuc(m.z[A]);
+                        for (int64_t dcx = -1; dcx <= 1; dcx++)
+                            for (int64_t dcy = -1; dcy <= 1; dcy++)
+                                for (int64_t dcz = -1; dcz <= 1; dcz++) {
+                                    const int64_t nx = acx[A] + dcx, ny = acy[A] + dcy, nz = acz[A] + dcz;
+                                    const uint64_t h = ((uint64_t)nx * 73856093ULL ^ (uint64_t)ny * 19349663ULL ^ (uint64_t)nz * 83492791ULL) & (uint64_t)hmask;
+                                    for (int B = ch_head[h]; B >= 0; B = ch_next[B]) {
+                                        if (B <= A || acx[B] != nx || acy[B] != ny || acz[B] != nz) continue;
+                                        const double dx = m.xyz_d[3 * B + 0] - m.xyz_d[3 * A + 0];
+                                        const double dy = m.xyz_d[3 * B + 1] - m.xyz_d[3 * A + 1];
+                                        const double dz = m.xyz_d[3 * B + 2] - m.xyz_d[3 * A + 2];
+                                        if (dx * dx + dy * dy + dz * dz > 144.0) continue;
+                                        const double *vb = ao_at + (int64_t)B * n;
+                                        /* Direct O(1) sparse trace Tr(D_fcA * (fc_fac * vb * vb^T)) = fc_fac * vb^T D_fcA vb */
+                                        double val = 0.0;
+                                        for (int64_t rb = 0; rb < D_fcA.nblk; rb++) {
+                                            const int64_t r0 = D_fcA.blk_off[rb], rd = D_fcA.blk_dim[rb];
+                                            for (int64_t p = D_fcA.row_ptr[rb]; p < D_fcA.row_ptr[rb + 1]; p++) {
+                                                const int64_t cb = D_fcA.col_idx[p];
+                                                const int64_t c0 = D_fcA.blk_off[cb], cd = D_fcA.blk_dim[cb];
+                                                const double *blk = D_fcA.data + D_fcA.val_off[p];
+                                                for (int64_t r = 0; r < rd; r++) {
+                                                    const double vr = vb[r0 + r];
+                                                    if (fabs(vr) < 1e-10) continue;
+                                                    for (int64_t c = 0; c < cd; c++)
+                                                        val += vr * blk[r * cd + c] * vb[c0 + c];
+                                                }
+                                            }
+                                        }
+                                        const double gB = nmr_gamma_nuc(m.z[B]);
+                                        const double jfc = -4.0 * c_fc * gA * gB * (fc_fac * val);
+                                        out->j_fc[A * natm + B] = out->j_fc[B * natm + A] = jfc;
+                                        out->j_tot[A * natm + B] = out->j_tot[B * natm + A] = jfc;
+                                    }
+                                }
+                    }
+                    gdft_arena_free(amk);
+                }
+                free(s_ao);
+                gdft_arena_free(bmk);
+                gdft_arena_free(amark);
+                gdft_wfn_free(&w, job);
+                if (job->func->is_dft) gdft_grid_free(&grid);
+                gdft_mol_free(&m);
+                return 0;
+            }
+        }
+        free(s_ao);
+        gdft_arena_free(bmk);
     }
 
     if (!status && o > 0 && v > 0) {
