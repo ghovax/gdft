@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ctypes
+from types import SimpleNamespace
 from typing import Any
 
 from . import _ffi as ffi
 from ._bridge import require_lib_g16, require_lib_gdft
 from .errors import check_rc
+from .gto import Mole
 from .scf import _SCFBase
 
 
@@ -77,6 +79,41 @@ class CASSCF:
         self.kernel()
         return self
 
+    def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        return cls(self, *args, **kwargs)
+
+    def nuc_grad_method(self) -> Any:
+        from . import grad
+
+        return grad.Gradients(self._scf)
+
+    Gradients = nuc_grad_method
+
+    def Hessian(self, *, temp_k: float = 298.15, press_atm: float = 1.0) -> Any:
+        from . import hessian
+
+        return hessian.Hessian(self._scf, temp_k=temp_k, press_atm=press_atm)
+
+    def as_scanner(self) -> Any:
+        def _scanner(mol_or_geom: Mole | Any) -> float:
+            m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
+            mf_clone = self._scf._clone_cfg()
+            mf_clone.mol = m
+            cas_obj = type(self)(
+                mf_clone,
+                self.ncas,
+                self.nelecas,
+                max_cycle_macro=self.max_cycle_macro,
+                conv_tol=self.conv_tol,
+            )
+            cas_obj.kernel()
+            self.e_tot = cas_obj.e_tot
+            self.e_cas = cas_obj.e_cas
+            self.converged = cas_obj.converged
+            return cas_obj.e_tot
+
+        return _scanner
+
 
 class MRCI(CASSCF):
     _mrci = True
@@ -85,4 +122,7 @@ class MRCI(CASSCF):
 CASCI = CASSCF
 UCASSCF = CASSCF
 
-__all__ = ["CASCI", "CASSCF", "MRCI", "UCASSCF"]
+casscf = SimpleNamespace(CASSCF=CASSCF)
+casci = SimpleNamespace(CASCI=CASCI)
+
+__all__ = ["CASCI", "CASSCF", "MRCI", "UCASSCF", "casci", "casscf"]

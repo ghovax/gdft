@@ -111,6 +111,19 @@ class Hessian:
         self.kernel()
         return self
 
+    def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        return cls(self, *args, **kwargs)
+
+    def as_scanner(self) -> Any:
+        def _scanner(mol_or_geom: Mole | Any) -> np.ndarray:
+            m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
+            b = self.base._clone_cfg()
+            b.mol = m
+            h = Hessian(b, temp_k=self.temp_k, press_atm=self.press_atm)
+            return h.kernel()
+
+        return _scanner
+
 
 def _harmonic_analysis(
     mol_or_hess: Mole | Hessian,
@@ -447,5 +460,7 @@ uhf = SimpleNamespace(Hessian=Hessian)
 rks = SimpleNamespace(Hessian=Hessian)
 uks = SimpleNamespace(Hessian=Hessian)
 mp2 = SimpleNamespace(Hessian=lambda mp_obj: Hessian(mp_obj._scf if hasattr(mp_obj, "_scf") else mp_obj))
+ccsd = SimpleNamespace(Hessian=lambda cc_obj: Hessian(cc_obj._scf if hasattr(cc_obj, "_scf") else cc_obj))
+tdscf = SimpleNamespace(Hessian=lambda td_obj: Hessian(td_obj._scf if hasattr(td_obj, "_scf") else td_obj))
 
-__all__ = ["RHF", "RKS", "UHF", "UKS", "Hessian", "mp2", "rhf", "rks", "thermo", "uhf", "uks"]
+__all__ = ["RHF", "RKS", "UHF", "UKS", "Hessian", "ccsd", "mp2", "rhf", "rks", "tdscf", "thermo", "uhf", "uks"]

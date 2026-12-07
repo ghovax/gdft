@@ -1,7 +1,7 @@
-"""Periodic boundary condition (PBC) cell and SCF modules mirroring pyscf.pbc (C11 gdft_pbc_run)."""
+"""Periodic boundary condition (PBC) cell, SCF, DFT, and MP2 modules mirroring pyscf.pbc."""
 
 from __future__ import annotations
 
-from . import gto, scf
+from . import dft, gto, mp, scf
 
-__all__ = ["gto", "scf"]
+__all__ = ["dft", "gto", "mp", "scf"]

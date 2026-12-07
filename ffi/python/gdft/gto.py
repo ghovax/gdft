@@ -446,6 +446,18 @@ class Mole:
         self._ensure_built()
         return np.where(self._ghost == 0, self._z, 0).astype(np.int32)
 
+    def atom_charge(self, atm_id: int) -> int:
+        self._ensure_built()
+        return int(self._z[atm_id])
+
+    def atom_coord(self, atm_id: int, unit: str = "Bohr") -> np.ndarray:
+        return self.atom_coords(unit=unit)[atm_id]
+
+    @property
+    def elements(self) -> list[str]:
+        self._ensure_built()
+        return [self.atom_symbol(i) for i in range(self.natm)]
+
     def atom_symbol(self, atm_id: int) -> str:
         self._ensure_built()
         sym = ELEMENTS[int(self._z[atm_id])]

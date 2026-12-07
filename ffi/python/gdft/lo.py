@@ -288,4 +288,120 @@ class ER:
         return self
 
 
-__all__ = ["ER", "PM", "Boys", "PipekMezey", "lowdin", "orth", "orth_ao", "schmidt", "vec_lowdin"]
+class IBO:
+    """Intrinsic Bond Orbital / Pipek-Mezey localization backed by C11 gdft_ibo_localize, mirroring pyscf.lo.IBO."""
+
+    def __init__(
+        self,
+        mol: Mole,
+        mo_coeff: np.ndarray | None = None,
+        *,
+        max_cycle: int = 200,
+        conv_tol: float = 1e-6,
+    ) -> None:
+        if not isinstance(mol, Mole):
+            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+        mol._ensure_built()
+        self.mol = mol
+        self.mo_coeff: np.ndarray | None = np.asarray(mo_coeff, dtype=np.float64) if mo_coeff is not None else None
+        self.max_cycle = int(max_cycle)
+        self.conv_tol = float(conv_tol)
+        self.u: np.ndarray | None = None
+        self.spread: float = 0.0
+        self.iters: int = 0
+        self.converged: bool = False
+
+    def __repr__(self) -> str:
+        norb = self.mo_coeff.shape[1] if self.mo_coeff is not None and self.mo_coeff.ndim == 2 else 0
+        return f"<gdft.lo.IBO norb={norb} converged={self.converged} iters={self.iters}>"
+
+    def kernel(self, mo_coeff: np.ndarray | None = None) -> np.ndarray:
+        """Localize orbitals via C11 gdft_ibo_localize and return localized MO coefficients (nao, norb)."""
+        c_in = np.asarray(mo_coeff if mo_coeff is not None else self.mo_coeff, dtype=np.float64)
+        if c_in.ndim != 2:
+            raise GDFTValidationError(
+                "mo_coeff must be a 2D array of shape (nao, norb)",
+                code=ffi.GDFT_ERR_PARAM,
+                field="mo_coeff",
+            )
+        nao, norb = c_in.shape
+        c_in = np.ascontiguousarray(c_in, dtype=np.float64)
+        ovlp = np.ascontiguousarray(eval_intor(self.mol, "int1e_ovlp"), dtype=np.float64)
+        if ovlp.shape != (nao, nao):
+            raise GDFTValidationError(
+                f"mo_coeff nao={nao} does not match mol.nao={ovlp.shape[0]}",
+                code=ffi.GDFT_ERR_PARAM,
+                field="mo_coeff",
+            )
+        slices = self.mol.aoslice_by_atom()
+        counts = np.asarray(slices[:, 3] - slices[:, 2], dtype=np.int64)
+        ao_atm = np.ascontiguousarray(np.repeat(np.arange(self.mol.natm, dtype=np.int64), counts), dtype=np.int64)
+
+        lmo_out = np.zeros((nao, norb), dtype=np.float64)
+        u_out = np.zeros((norb, norb), dtype=np.float64)
+        spread_out = ctypes.c_double(0.0)
+        iters_out = ctypes.c_int(0)
+        bl = get_blas_ptr(self.mol)
+
+        rc = require_lib_gdft().gdft_ibo_localize(
+            bl,
+            nao,
+            norb,
+            int(self.mol.natm),
+            ao_atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            c_in.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ovlp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            self.max_cycle,
+            self.conv_tol,
+            lmo_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            u_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(spread_out),
+            ctypes.byref(iters_out),
+        )
+        if rc < 0:
+            raise GDFTError(f"gdft_ibo_localize failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+
+        self.mo_coeff = lmo_out
+        self.u = u_out
+        self.spread = float(spread_out.value)
+        self.iters = int(iters_out.value)
+        self.converged = rc == 0
+        return lmo_out
+
+    def run(self, mo_coeff: np.ndarray | None = None) -> IBO:
+        self.kernel(mo_coeff=mo_coeff)
+        return self
+
+
+def _ibo_localize(
+    mol: Mole,
+    orbocc: np.ndarray,
+    *,
+    max_cycle: int = 200,
+    conv_tol: float = 1e-6,
+) -> np.ndarray:
+    """Functional PySCF-style entry point mirroring pyscf.lo.ibo.ibo(mol, orbocc)."""
+    return IBO(mol, orbocc, max_cycle=max_cycle, conv_tol=conv_tol).kernel()
+
+
+ibo = SimpleNamespace(ibo=_ibo_localize, IBO=IBO)
+boys = SimpleNamespace(Boys=Boys)
+pm = SimpleNamespace(PM=PipekMezey, PipekMezey=PipekMezey)
+edmiston = SimpleNamespace(ER=ER)
+
+__all__ = [
+    "ER",
+    "IBO",
+    "PM",
+    "Boys",
+    "PipekMezey",
+    "boys",
+    "edmiston",
+    "ibo",
+    "lowdin",
+    "orth",
+    "orth_ao",
+    "pm",
+    "schmidt",
+    "vec_lowdin",
+]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ctypes
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,7 @@ import numpy as np
 from . import _ffi as ffi
 from ._bridge import copy_double_ptr, copy_int_ptr, require_lib_g16, require_lib_gdft
 from .errors import check_rc
+from .gto import Mole
 from .scf import _SCFBase
 
 
@@ -105,12 +107,48 @@ class _TDBase:
     def transition_dipole(self) -> np.ndarray:
         return self.trans_dip.copy()
 
+    def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        return cls(self, *args, **kwargs)
+
     def nuc_grad_method(self, state: int = 1) -> Any:
         from . import grad
 
         return grad.Gradients(self._scf, root=int(state), root_tda=self._is_tda, td_noneq=self.noneq_solv)
 
     Gradients = nuc_grad_method
+
+    def Hessian(self, state: int = 1, *, temp_k: float = 298.15, press_atm: float = 1.0) -> Any:
+        del state
+        from . import hessian
+
+        return hessian.Hessian(self._scf, temp_k=temp_k, press_atm=press_atm)
+
+    def as_scanner(self) -> Any:
+        def _scanner(mol_or_geom: Mole | Any) -> np.ndarray:
+            m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
+            mf_clone = self._scf._clone_cfg()
+            mf_clone.mol = m
+            td_obj = type(self)(
+                mf_clone,
+                nstates=self.nstates,
+                singlet=self.singlet,
+                triplet=self.triplet,
+                frozen=self.frozen,
+                conv_tol=self.conv_tol,
+                max_cycle=self.max_cycle,
+                noneq_solv=self.noneq_solv,
+            )
+            td_obj.kernel()
+            self.e_gs = td_obj.e_gs
+            self.e = td_obj.e
+            self.e_tot = td_obj.e_tot
+            self.osc = td_obj.osc
+            self.trans_dip = td_obj.trans_dip
+            self.mult = td_obj.mult
+            self.converged = td_obj.converged
+            return td_obj.e_tot
+
+        return _scanner
 
 
 class TDA(_TDBase):
@@ -130,4 +168,9 @@ RPA = TDDFT
 dRPA = TDDFT
 dTDA = TDA
 
-__all__ = ["CIS", "RPA", "TDA", "TDDFT", "TDHF", "dRPA", "dTDA"]
+rhf = SimpleNamespace(TDA=TDA, TDHF=TDHF, CIS=CIS, RPA=RPA)
+uhf = SimpleNamespace(TDA=TDA, TDHF=TDHF, CIS=CIS, RPA=RPA)
+rks = SimpleNamespace(TDA=TDA, TDDFT=TDDFT, dRPA=dRPA, dTDA=dTDA)
+uks = SimpleNamespace(TDA=TDA, TDDFT=TDDFT, dRPA=dRPA, dTDA=dTDA)
+
+__all__ = ["CIS", "RPA", "TDA", "TDDFT", "TDHF", "dRPA", "dTDA", "rhf", "rks", "uhf", "uks"]

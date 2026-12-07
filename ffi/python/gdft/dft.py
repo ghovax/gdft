@@ -283,4 +283,9 @@ def KS(mol: Mole, xc: str = "lda,vwn", **kwargs: Any) -> _KSBase:
     return RKS(mol, xc=xc, **kwargs) if mol.spin == 0 else UKS(mol, xc=xc, **kwargs)
 
 
-__all__ = ["KS", "RKS", "ROKS", "UKS", "Grids", "NumInt", "libxc", "numint"]
+rks = SimpleNamespace(RKS=RKS)
+uks = SimpleNamespace(UKS=UKS)
+roks = SimpleNamespace(ROKS=ROKS)
+grids = SimpleNamespace(Grids=Grids)
+
+__all__ = ["KS", "RKS", "ROKS", "UKS", "Grids", "NumInt", "grids", "libxc", "numint", "rks", "roks", "uks"]

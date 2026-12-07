@@ -5,6 +5,8 @@ from __future__ import annotations
 import copy
 import ctypes
 import json
+import os
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,7 +43,7 @@ class _SCFBase:
         self.grid_level: int = 0
         self.with_df: bool = True
         self.auxbasis: str | None = None
-        self.cosx: bool = False
+        self._cosx: bool | None = None
         self.rel_model: int = ffi.GDFT_REL_NONE
         self.disp_model: int = ffi.GDFT_DISP_NONE
         self.disp_params: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 0.0)
@@ -109,7 +111,7 @@ class _SCFBase:
         cfg.grid_level = int(self.grid_level)
         cfg.density_fit = 1 if self.with_df else 0
         cfg.aux_basis = aux_b
-        cfg.cosx = 1 if self.cosx else 0
+        cfg.cosx = 1 if self._cosx else 0
         cfg.rel = int(self.rel_model)
         cfg.disp = int(self.disp_model)
         cfg.disp_s6, cfg.disp_s8, cfg.disp_a1, cfg.disp_a2 = (float(x) for x in self.disp_params)
@@ -160,6 +162,33 @@ class _SCFBase:
         return out
 
     # PySCF-style fluent modifiers
+    @property
+    def with_cosx(self) -> bool:
+        return bool(self._cosx)
+
+    def COSX(self, enabled: bool = True) -> _SCFBase:
+        """Enable or disable COSX seminumerical exchange on a cloned mean-field object."""
+        out = self._clone_cfg()
+        out._cosx = bool(enabled)
+        return out
+
+    cosx = COSX
+
+    @contextmanager
+    def _cosx_scope(self) -> Any:
+        if self._cosx is None:
+            yield
+            return
+        prev = os.environ.get("GDFT_COSX")
+        os.environ["GDFT_COSX"] = "1" if self._cosx else "0"
+        try:
+            yield
+        finally:
+            if prev is None:
+                os.environ.pop("GDFT_COSX", None)
+            else:
+                os.environ["GDFT_COSX"] = prev
+
     def density_fit(self, auxbasis: str | None = None) -> _SCFBase:
         out = self._clone_cfg()
         out.with_df = True
@@ -288,13 +317,14 @@ class _SCFBase:
         guess_ptr = ctypes.byref(guess._c_res.ckpt) if (guess is not None and guess._c_res is not None) else None
         c_res = ffi.gdft_mf_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_scf(
-            ctypes.byref(spec),
-            ctypes.byref(cfg),
-            guess_ptr,
-            ctypes.byref(c_res),
-            ctypes.byref(diag),
-        )
+        with self._cosx_scope():
+            rc = require_lib_g16().gdft_exec_scf(
+                ctypes.byref(spec),
+                ctypes.byref(cfg),
+                guess_ptr,
+                ctypes.byref(c_res),
+                ctypes.byref(diag),
+            )
         if rc != ffi.GDFT_OK:
             require_lib_gdft().gdft_mf_res_free(ctypes.byref(c_res))
             check_rc(rc, diag)

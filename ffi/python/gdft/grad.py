@@ -63,12 +63,70 @@ class Gradients:
         self.kernel()
         return self
 
+    def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        return cls(self, *args, **kwargs)
+
     def as_scanner(self) -> Any:
         def _scanner(mol_or_geom: Any) -> tuple[float, np.ndarray]:
             m = mol_or_geom if hasattr(mol_or_geom, "_to_c_spec") else self.mol.set_geom_(mol_or_geom, inplace=False)
             b = self.base._clone_cfg()
             b.mol = m
             g = Gradients(b, root=self.root, root_tda=self.root_tda, td_noneq=self.td_noneq)
+            de = g.kernel()
+            return g.e_tot, de
+
+        return _scanner
+
+
+class MP2Gradients:
+    """Analytic DF-MP2 nuclear gradient driver backed by C11 gdft_api_mp2_vjp, mirroring pyscf.grad.mp2.Gradients."""
+
+    def __init__(self, mp_obj: Any) -> None:
+        self.base = mp_obj
+        self._scf = mp_obj._scf if hasattr(mp_obj, "_scf") else mp_obj
+        self.mol = self._scf.mol
+        self.de: np.ndarray | None = None
+        self.e_tot: float = 0.0
+        self.converged: bool = False
+
+    def __repr__(self) -> str:
+        gmax = float(np.max(np.abs(self.de))) if self.de is not None and self.de.size else 0.0
+        return f"<gdft.grad.MP2Gradients natm={self.mol.natm} gmax={gmax:.3e}>"
+
+    def kernel(self) -> np.ndarray:
+        from .interop import mp2_vjp
+
+        if not getattr(self.base, "converged", False) and hasattr(self.base, "kernel"):
+            self.base.kernel()
+        self.e_tot = float(getattr(self.base, "e_tot", 0.0))
+        nth = int(self._scf.nthreads) if getattr(self._scf, "nthreads", 0) > 0 else 1
+        self.de = mp2_vjp(self._scf, dL_dE=1.0, nthreads=nth)
+        self.converged = True
+        return self.de
+
+    grad = kernel
+
+    def run(self) -> MP2Gradients:
+        self.kernel()
+        return self
+
+    def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        return cls(self, *args, **kwargs)
+
+    def as_scanner(self) -> Any:
+        def _scanner(mol_or_geom: Any) -> tuple[float, np.ndarray]:
+            m = mol_or_geom if hasattr(mol_or_geom, "_to_c_spec") else self.mol.set_geom_(mol_or_geom, inplace=False)
+            b = self._scf._clone_cfg()
+            b.mol = m
+            from . import mp
+
+            mp_clone = mp.MP2(
+                b,
+                frozen=getattr(self.base, "frozen", 0),
+                density_fit=getattr(self.base, "with_df", True),
+                auxbasis=getattr(self.base, "auxbasis", None),
+            )
+            g = MP2Gradients(mp_clone)
             de = g.kernel()
             return g.e_tot, de
 
@@ -90,7 +148,9 @@ rhf = SimpleNamespace(Gradients=Gradients)
 uhf = SimpleNamespace(Gradients=Gradients)
 rks = SimpleNamespace(Gradients=Gradients)
 uks = SimpleNamespace(Gradients=Gradients)
-mp2 = SimpleNamespace(Gradients=lambda mp_obj: Gradients(mp_obj._scf if hasattr(mp_obj, "_scf") else mp_obj))
+mp2 = SimpleNamespace(
+    Gradients=lambda mp_obj: mp_obj.nuc_grad_method() if hasattr(mp_obj, "nuc_grad_method") else MP2Gradients(mp_obj)
+)
 ccsd = SimpleNamespace(Gradients=lambda cc_obj: Gradients(cc_obj._scf if hasattr(cc_obj, "_scf") else cc_obj))
 tdscf = SimpleNamespace(Gradients=_td_grad, TDA=_td_grad, TDHF=_td_grad)
 tddft = SimpleNamespace(Gradients=_td_grad, TDA=_td_grad, TDDFT=_td_grad)
@@ -101,6 +161,7 @@ __all__ = [
     "UHF",
     "UKS",
     "Gradients",
+    "MP2Gradients",
     "ccsd",
     "mp2",
     "rhf",
