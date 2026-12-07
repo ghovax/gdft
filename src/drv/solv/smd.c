@@ -259,69 +259,195 @@ static void smd_cot(int zi, int zj, double rij, double *val, double *deriv) {
     }
 }
 
+/* 3D spatial cell list for O(A) SMD covalent neighbor lookup. */
+typedef struct {
+    int nx, ny, nz, ncells;
+    double x0, y0, z0, inv_h;
+    int *head;
+    int *next;
+} smd_cell_list_t;
+
+static int smd_cells_build(smd_cell_list_t *cl, const double *c, int natm, double h) {
+    double xmin = c[0], xmax = c[0], ymin = c[1], ymax = c[1], zmin = c[2], zmax = c[2];
+    for (int a = 1; a < natm; a++) {
+        const double x = c[3 * a], y = c[3 * a + 1], z = c[3 * a + 2];
+        if (x < xmin) xmin = x;
+        if (x > xmax) xmax = x;
+        if (y < ymin) ymin = y;
+        if (y > ymax) ymax = y;
+        if (z < zmin) zmin = z;
+        if (z > zmax) zmax = z;
+    }
+    cl->x0 = xmin - 1e-3;
+    cl->y0 = ymin - 1e-3;
+    cl->z0 = zmin - 1e-3;
+    cl->inv_h = 1.0 / h;
+    cl->nx = (int)((xmax - cl->x0) * cl->inv_h) + 1;
+    cl->ny = (int)((ymax - cl->y0) * cl->inv_h) + 1;
+    cl->nz = (int)((zmax - cl->z0) * cl->inv_h) + 1;
+    if (cl->nx > 64) cl->nx = 64;
+    if (cl->ny > 64) cl->ny = 64;
+    if (cl->nz > 64) cl->nz = 64;
+    cl->ncells = cl->nx * cl->ny * cl->nz;
+    cl->head = malloc((size_t)cl->ncells * sizeof(int));
+    cl->next = malloc((size_t)natm * sizeof(int));
+    if (!cl->head || !cl->next) {
+        free(cl->head), free(cl->next);
+        cl->head = cl->next = NULL;
+        return -1;
+    }
+    for (int k = 0; k < cl->ncells; k++)
+        cl->head[k] = -1;
+    for (int a = 0; a < natm; a++) {
+        int ix = (int)((c[3 * a + 0] - cl->x0) * cl->inv_h);
+        int iy = (int)((c[3 * a + 1] - cl->y0) * cl->inv_h);
+        int iz = (int)((c[3 * a + 2] - cl->z0) * cl->inv_h);
+        if (ix < 0) ix = 0; else if (ix >= cl->nx) ix = cl->nx - 1;
+        if (iy < 0) iy = 0; else if (iy >= cl->ny) iy = cl->ny - 1;
+        if (iz < 0) iz = 0; else if (iz >= cl->nz) iz = cl->nz - 1;
+        const int cid = (ix * cl->ny + iy) * cl->nz + iz;
+        cl->next[a] = cl->head[cid];
+        cl->head[cid] = a;
+    }
+    return 0;
+}
+
 /* Compute atomic surface tensions sts[natm] and optionally dsts[(a * natm + i) * 3 + x] = d(sts[i]) / d(C[a, x]) */
 static void smd_sts(int natm, const int *z, const double *c, const double sigma[151],
     const double hsigma[151], double *sts, double *dsts) {
-    const int nn = natm * natm;
-    double *r = calloc((size_t)nn, sizeof(double));
-    double *u = calloc((size_t)(3 * nn), sizeof(double));
-    double *cot = calloc((size_t)nn, sizeof(double));
-    double *dcot = calloc((size_t)nn, sizeof(double));
-    if (!r || !u || !cot || !dcot) {
-        free(r), free(u), free(cot), free(dcot);
+    if (natm <= 0)
+        return;
+    const double rcut = 3.10; /* exceeds max smd_rkk + 0.30 = 3.05 Angstrom */
+    const double rcut2 = rcut * rcut;
+    smd_cell_list_t cl = { 0 };
+    if (smd_cells_build(&cl, c, natm, 3.20) != 0)
+        return;
+    int *nb_off = calloc((size_t)(natm + 1), sizeof(int));
+    if (!nb_off) {
+        free(cl.head), free(cl.next);
         return;
     }
+    /* Pass 1: count neighbors within rcut per atom (O(A)) */
     for (int i = 0; i < natm; i++) {
-        for (int j = i + 1; j < natm; j++) {
-            const double dx = c[3 * j + 0] - c[3 * i + 0];
-            const double dy = c[3 * j + 1] - c[3 * i + 1];
-            const double dz = c[3 * j + 2] - c[3 * i + 2];
-            const double d = sqrt(dx * dx + dy * dy + dz * dz);
-            r[i * natm + j] = r[j * natm + i] = d;
-            if (d > 1e-12) {
-                u[(i * natm + j) * 3 + 0] = dx / d, u[(j * natm + i) * 3 + 0] = -dx / d;
-                u[(i * natm + j) * 3 + 1] = dy / d, u[(j * natm + i) * 3 + 1] = -dy / d;
-                u[(i * natm + j) * 3 + 2] = dz / d, u[(j * natm + i) * 3 + 2] = -dz / d;
+        int ix0 = (int)((c[3 * i + 0] - cl.x0) * cl.inv_h);
+        int iy0 = (int)((c[3 * i + 1] - cl.y0) * cl.inv_h);
+        int iz0 = (int)((c[3 * i + 2] - cl.z0) * cl.inv_h);
+        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl.nx) ix0 = cl.nx - 1;
+        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl.ny) iy0 = cl.ny - 1;
+        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl.nz) iz0 = cl.nz - 1;
+        int cnt = 0;
+        for (int dx = -1; dx <= 1; dx++) {
+            const int ix = ix0 + dx;
+            if (ix < 0 || ix >= cl.nx) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                const int iy = iy0 + dy;
+                if (iy < 0 || iy >= cl.ny) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    const int iz = iz0 + dz;
+                    if (iz < 0 || iz >= cl.nz) continue;
+                    const int cid = (ix * cl.ny + iy) * cl.nz + iz;
+                    for (int j = cl.head[cid]; j >= 0; j = cl.next[j]) {
+                        if (j == i) continue;
+                        const double rx = c[3 * j + 0] - c[3 * i + 0];
+                        const double ry = c[3 * j + 1] - c[3 * i + 1];
+                        const double rz = c[3 * j + 2] - c[3 * i + 2];
+                        if (rx * rx + ry * ry + rz * rz < rcut2)
+                            cnt++;
+                    }
+                }
             }
-            double cv, dv;
-            smd_cot(z[i], z[j], d, &cv, &dv);
-            cot[i * natm + j] = cot[j * natm + i] = cv;
-            dcot[i * natm + j] = dcot[j * natm + i] = dv;
+        }
+        nb_off[i + 1] = nb_off[i] + cnt;
+    }
+    const int nnz = nb_off[natm];
+    const size_t nalloc = (size_t)(nnz > 0 ? nnz : 1);
+    int *nb_j = malloc(nalloc * sizeof(int));
+    double *nb_d = malloc(nalloc * sizeof(double));
+    double *nb_u = malloc(3 * nalloc * sizeof(double));
+    double *nb_cot = malloc(nalloc * sizeof(double));
+    double *nb_dcot = malloc(nalloc * sizeof(double));
+    if (!nb_j || !nb_d || !nb_u || !nb_cot || !nb_dcot) {
+        free(cl.head), free(cl.next), free(nb_off);
+        free(nb_j), free(nb_d), free(nb_u), free(nb_cot), free(nb_dcot);
+        return;
+    }
+    /* Pass 2: populate CSR neighbor list with distances, unit vectors, cot, dcot */
+    for (int i = 0; i < natm; i++) {
+        int ix0 = (int)((c[3 * i + 0] - cl.x0) * cl.inv_h);
+        int iy0 = (int)((c[3 * i + 1] - cl.y0) * cl.inv_h);
+        int iz0 = (int)((c[3 * i + 2] - cl.z0) * cl.inv_h);
+        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl.nx) ix0 = cl.nx - 1;
+        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl.ny) iy0 = cl.ny - 1;
+        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl.nz) iz0 = cl.nz - 1;
+        int pos = nb_off[i];
+        for (int dx = -1; dx <= 1; dx++) {
+            const int ix = ix0 + dx;
+            if (ix < 0 || ix >= cl.nx) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                const int iy = iy0 + dy;
+                if (iy < 0 || iy >= cl.ny) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    const int iz = iz0 + dz;
+                    if (iz < 0 || iz >= cl.nz) continue;
+                    const int cid = (ix * cl.ny + iy) * cl.nz + iz;
+                    for (int j = cl.head[cid]; j >= 0; j = cl.next[j]) {
+                        if (j == i) continue;
+                        const double rx = c[3 * j + 0] - c[3 * i + 0];
+                        const double ry = c[3 * j + 1] - c[3 * i + 1];
+                        const double rz = c[3 * j + 2] - c[3 * i + 2];
+                        const double d2 = rx * rx + ry * ry + rz * rz;
+                        if (d2 >= rcut2) continue;
+                        const double d = sqrt(d2);
+                        nb_j[pos] = j;
+                        nb_d[pos] = d;
+                        if (d > 1e-12) {
+                            nb_u[3 * pos + 0] = rx / d;
+                            nb_u[3 * pos + 1] = ry / d;
+                            nb_u[3 * pos + 2] = rz / d;
+                        } else {
+                            nb_u[3 * pos + 0] = nb_u[3 * pos + 1] = nb_u[3 * pos + 2] = 0.0;
+                        }
+                        smd_cot(z[i], z[j], d, &nb_cot[pos], &nb_dcot[pos]);
+                        pos++;
+                    }
+                }
+            }
         }
     }
+    free(cl.head), free(cl.next);
+
     for (int i = 0; i < natm; i++) {
         const int zi = z[i];
+        const int p0 = nb_off[i], p1 = nb_off[i + 1];
         sts[i] = (zi >= 1 && zi <= 100) ? sigma[zi] : 0.0;
         if (zi == 1) {
-            for (int j = 0; j < natm; j++) {
-                if (j == i)
-                    continue;
+            for (int p = p0; p < p1; p++) {
+                const int j = nb_j[p];
                 const int zj = z[j];
                 if (zj >= 1 && zj <= 100 && hsigma[zj] != 0.0) {
                     const double w = hsigma[zj];
-                    sts[i] += cot[i * natm + j] * w;
+                    sts[i] += nb_cot[p] * w;
                     if (dsts)
                         for (int x = 0; x < 3; x++) {
-                            const double g = w * dcot[i * natm + j] * u[(i * natm + j) * 3 + x];
+                            const double g = w * nb_dcot[p] * nb_u[3 * p + x];
                             dsts[(i * natm + i) * 3 + x] -= g;
                             dsts[(j * natm + i) * 3 + x] += g;
                         }
                 }
             }
         } else if (zi == 8) {
-            for (int j = 0; j < natm; j++) {
-                if (j == i)
-                    continue;
+            for (int p = p0; p < p1; p++) {
+                const int j = nb_j[p];
                 const int idx = z[j] == 6 ? 103 : z[j] == 7 ? 106
                     : z[j] == 15                            ? 114
                     : z[j] == 8                             ? 104
                                                             : 0;
                 if (idx && sigma[idx] != 0.0) {
                     const double w = sigma[idx];
-                    sts[i] += cot[i * natm + j] * w;
+                    sts[i] += nb_cot[p] * w;
                     if (dsts)
                         for (int x = 0; x < 3; x++) {
-                            const double g = w * dcot[i * natm + j] * u[(i * natm + j) * 3 + x];
+                            const double g = w * nb_dcot[p] * nb_u[3 * p + x];
                             dsts[(i * natm + i) * 3 + x] -= g;
                             dsts[(j * natm + i) * 3 + x] += g;
                         }
@@ -329,54 +455,59 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
             }
         } else if (zi == 7) {
             double rtkks = 0.0;
-            for (int j = 0; j < natm; j++) {
-                if (j == i || z[j] != 6)
+            for (int p = p0; p < p1; p++) {
+                const int j = nb_j[p];
+                if (z[j] != 6 || nb_cot[p] == 0.0)
                     continue;
                 double rtkk3 = 0.0;
-                for (int k = 0; k < natm; k++) {
-                    if (k == i || k == j)
+                for (int q = nb_off[j]; q < nb_off[j + 1]; q++) {
+                    const int k = nb_j[q];
+                    if (k == i)
                         continue;
                     const double rh2 = smd_rkk(smd_type(z[k]), 2);
                     const double cut2 = rh2 + 0.30;
-                    const double djk = r[j * natm + k];
+                    const double djk = nb_d[q];
                     if (rh2 > 0.0 && djk < cut2)
                         rtkk3 += exp(0.30 / (djk - cut2));
                 }
-                rtkks += cot[i * natm + j] * rtkk3 * rtkk3;
+                rtkks += nb_cot[p] * rtkk3 * rtkk3;
             }
             if (rtkks > 0.0 && sigma[105] != 0.0) {
                 sts[i] += pow(rtkks, 1.3) * sigma[105];
                 if (dsts) {
                     const double fac = 1.3 * pow(rtkks, 0.3) * sigma[105];
-                    for (int j = 0; j < natm; j++) {
-                        if (j == i || z[j] != 6)
+                    for (int p = p0; p < p1; p++) {
+                        const int j = nb_j[p];
+                        if (z[j] != 6 || (nb_cot[p] == 0.0 && nb_dcot[p] == 0.0))
                             continue;
                         double scot = 0.0;
-                        for (int k = 0; k < natm; k++) {
-                            if (k == i || k == j)
+                        for (int q = nb_off[j]; q < nb_off[j + 1]; q++) {
+                            const int k = nb_j[q];
+                            if (k == i)
                                 continue;
                             const double rh2 = smd_rkk(smd_type(z[k]), 2);
                             const double cut2 = rh2 + 0.30;
-                            const double djk = r[j * natm + k];
+                            const double djk = nb_d[q];
                             if (rh2 > 0.0 && djk < cut2)
                                 scot += exp(0.30 / (djk - cut2));
                         }
                         for (int x = 0; x < 3; x++) {
-                            const double g = fac * scot * scot * dcot[i * natm + j] * u[(i * natm + j) * 3 + x];
+                            const double g = fac * scot * scot * nb_dcot[p] * nb_u[3 * p + x];
                             dsts[(i * natm + i) * 3 + x] -= g;
                             dsts[(j * natm + i) * 3 + x] += g;
                         }
-                        for (int k = 0; k < natm; k++) {
-                            if (k == i || k == j)
+                        for (int q = nb_off[j]; q < nb_off[j + 1]; q++) {
+                            const int k = nb_j[q];
+                            if (k == i)
                                 continue;
                             const double rh2 = smd_rkk(smd_type(z[k]), 2);
                             const double cut2 = rh2 + 0.30;
-                            const double djk = r[j * natm + k];
+                            const double djk = nb_d[q];
                             if (rh2 > 0.0 && djk < cut2) {
                                 const double cjk = exp(0.30 / (djk - cut2));
                                 const double dcjk = -cjk * 0.30 / ((djk - cut2) * (djk - cut2));
                                 for (int x = 0; x < 3; x++) {
-                                    const double g = fac * 2.0 * scot * cot[i * natm + j] * dcjk * u[(j * natm + k) * 3 + x];
+                                    const double g = fac * 2.0 * scot * nb_cot[p] * dcjk * nb_u[3 * q + x];
                                     dsts[(j * natm + i) * 3 + x] -= g;
                                     dsts[(k * natm + i) * 3 + x] += g;
                                 }
@@ -386,18 +517,19 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
                 }
             }
             if (sigma[116] != 0.0) {
-                for (int j = 0; j < natm; j++) {
-                    if (j == i || z[j] != 6)
+                for (int p = p0; p < p1; p++) {
+                    const int j = nb_j[p];
+                    if (z[j] != 6)
                         continue;
                     const double cut3 = 1.225 + 0.065;
-                    const double d = r[i * natm + j];
+                    const double d = nb_d[p];
                     if (d < cut3) {
                         const double ex = 0.065 / (d - cut3);
                         const double c3 = exp(ex), dc3 = -c3 * ex / (d - cut3);
                         sts[i] += c3 * sigma[116];
                         if (dsts)
                             for (int x = 0; x < 3; x++) {
-                                const double g = sigma[116] * dc3 * u[(i * natm + j) * 3 + x];
+                                const double g = sigma[116] * dc3 * nb_u[3 * p + x];
                                 dsts[(i * natm + i) * 3 + x] -= g;
                                 dsts[(j * natm + i) * 3 + x] += g;
                             }
@@ -406,16 +538,17 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
             }
         } else if (zi == 6) {
             if (sigma[101] != 0.0) {
-                for (int j = 0; j < natm; j++) {
-                    if (j == i || z[j] != 6)
+                for (int p = p0; p < p1; p++) {
+                    const int j = nb_j[p];
+                    if (z[j] != 6)
                         continue;
-                    const double cut1 = 1.84 + 0.30, d = r[i * natm + j];
+                    const double cut1 = 1.84 + 0.30, d = nb_d[p];
                     if (d < cut1) {
                         const double ex = 0.30 / (d - cut1), c1 = exp(ex), dc1 = -c1 * ex / (d - cut1);
                         sts[i] += c1 * sigma[101];
                         if (dsts)
                             for (int x = 0; x < 3; x++) {
-                                const double g = sigma[101] * dc1 * u[(i * natm + j) * 3 + x];
+                                const double g = sigma[101] * dc1 * nb_u[3 * p + x];
                                 dsts[(i * natm + i) * 3 + x] -= g;
                                 dsts[(j * natm + i) * 3 + x] += g;
                             }
@@ -424,22 +557,24 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
             }
             if (sigma[110] != 0.0) {
                 double rtkk = 0.0;
-                for (int j = 0; j < natm; j++)
-                    if (j != i && z[j] == 7)
-                        rtkk += cot[i * natm + j];
+                for (int p = p0; p < p1; p++)
+                    if (z[nb_j[p]] == 7)
+                        rtkk += nb_cot[p];
                 sts[i] += rtkk * rtkk * sigma[110];
                 if (dsts && rtkk > 0.0)
-                    for (int j = 0; j < natm; j++)
-                        if (j != i && z[j] == 7)
+                    for (int p = p0; p < p1; p++)
+                        if (z[nb_j[p]] == 7) {
+                            const int j = nb_j[p];
                             for (int x = 0; x < 3; x++) {
-                                const double g = sigma[110] * 2.0 * rtkk * dcot[i * natm + j] * u[(i * natm + j) * 3 + x];
+                                const double g = sigma[110] * 2.0 * rtkk * nb_dcot[p] * nb_u[3 * p + x];
                                 dsts[(i * natm + i) * 3 + x] -= g;
                                 dsts[(j * natm + i) * 3 + x] += g;
                             }
+                        }
             }
         }
     }
-    free(r), free(u), free(cot), free(dcot);
+    free(nb_off), free(nb_j), free(nb_d), free(nb_u), free(nb_cot), free(nb_dcot);
 }
 
 typedef struct {
