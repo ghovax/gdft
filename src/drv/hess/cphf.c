@@ -1640,11 +1640,19 @@ static int cphf_dcpscf_bcsr_g_cb(const gdft_bcsr *X, gdft_bcsr *GX, void *vctx, 
                     for (int64_t i = 0; i < nn; i++) G_ao[i] -= hyb * K_ao[i];
                 }
             } else if (!w->df.pack) {
-                double *I_ao = gdft_take_zeros((size_t)nn * sizeof(double));
-                if (I_ao) {
-                    for (int64_t i = 0; i < n; i++) I_ao[i * n + i] = 1.0;
-                    gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, D_ao, n, I_ao, 1, 64, K_ao, nth);
-                    for (int64_t i = 0; i < nn; i++) G_ao[i] -= hyb * K_ao[i];
+                const int64_t o = c->no[0];
+                if (o > 0 && c->occ[0] && dc->S_ao) {
+                    double *sc = gdft_take((size_t)(n * o) * sizeof(double));
+                    double *l_ao = gdft_take((size_t)(n * o) * sizeof(double));
+                    if (sc && l_ao) {
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, dc->S_ao, n, c->occ[0], o, 0.0, sc, o);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, D_ao, n, sc, o, 0.0, l_ao, o);
+                        if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, c->occ[0], o, l_ao, 1, 64, K_ao, nth) == 0) {
+                            for (int64_t i = 0; i < n; i++)
+                                for (int64_t j = 0; j < n; j++)
+                                    G_ao[i * n + j] -= hyb * (K_ao[i * n + j] + K_ao[j * n + i]);
+                        }
+                    }
                 }
             }
         }
@@ -1676,14 +1684,20 @@ static int cphf_dcpscf_g_cb(void *vctx, const double *D_ao, double *G_ao) {
     memset(G_ao, 0, (size_t)nn * sizeof(double));
     gdft_df_coul(dc->job->bl, d->store, &d->mf, n, d->pack, D_ao, 1, fit, G_ao, dc->job->nthreads);
     const double hyb = (double)dc->job->func->hyb_x;
-    if (hyb != 0.0 && !d->pack) {
+    if (hyb != 0.0 && !d->pack && dc->c && dc->c->no[0] > 0 && dc->c->occ[0] && dc->S_ao) {
+        const int64_t o = dc->c->no[0];
         double *K_ao = gdft_take_zeros((size_t)nn * sizeof(double));
-        double *I_ao = gdft_take_zeros((size_t)nn * sizeof(double));
-        for (int64_t i = 0; i < n; i++)
-            I_ao[i * n + i] = 1.0;
-        gdft_df_tk(dc->job->bl, d->store, d->mf.nfit, n, D_ao, n, I_ao, 1, 64, K_ao, dc->job->nthreads);
-        for (int64_t i = 0; i < nn; i++)
-            G_ao[i] -= 0.5 * hyb * K_ao[i];
+        double *sc = gdft_take((size_t)(n * o) * sizeof(double));
+        double *l_ao = gdft_take((size_t)(n * o) * sizeof(double));
+        if (K_ao && sc && l_ao) {
+            dc->job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, dc->S_ao, n, dc->c->occ[0], o, 0.0, sc, o);
+            dc->job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, D_ao, n, sc, o, 0.0, l_ao, o);
+            if (gdft_df_tk(dc->job->bl, d->store, d->mf.nfit, n, dc->c->occ[0], o, l_ao, 1, 64, K_ao, dc->job->nthreads) == 0) {
+                for (int64_t i = 0; i < n; i++)
+                    for (int64_t j = 0; j < n; j++)
+                        G_ao[i * n + j] -= 0.5 * hyb * (K_ao[i * n + j] + K_ao[j * n + i]);
+            }
+        }
     }
     gdft_arena_free(mk);
     return 0;
