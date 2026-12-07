@@ -12,6 +12,7 @@ typedef struct {
     int nslot, nused;
     unsigned gen;
     int64_t cap, lost, mem[GDFT_MEM_KINDS];
+    uint64_t flops;
     double epoch;
     int state_lock;
 } gdft_trc_state;

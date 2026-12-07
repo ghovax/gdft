@@ -86,6 +86,14 @@ int trc_flush_locked(void) {
                 return strm.bad = 1, -1;
         __atomic_store_n(&b->n, 0, __ATOMIC_RELEASE);
     }
+    const uint64_t fl = __atomic_exchange_n(&g->flops, 0, __ATOMIC_RELAXED);
+    if (fl > 0) {
+        gdft_trc_ev fev = { 0 };
+        fev.name = "flops", fev.cat = "counter", fev.ts = gdft_trc_now();
+        fev.kind = GDFT_TRC_COUNT, fev.narg = 1, fev.key[0] = "value", fev.val[0] = (double)fl;
+        if (trc_ev(file_sink, strm.fp, &fev))
+            return strm.bad = 1, -1;
+    }
     const long pos = ftell(strm.fp);
     if (pos < 0 || trc_ftr(file_sink, strm.fp, gdft_trc_dropped()) || fflush(strm.fp))
         return strm.bad = 1, -1;

@@ -79,6 +79,7 @@ void trc_free_locked(void) {
     free(g->bufs);
     g->bufs = NULL, g->nslot = 0, g->nused = 0, g->cap = 0, g->epoch = 0.0;
     __atomic_store_n(&g->lost, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g->flops, 0, __ATOMIC_RELAXED);
     memset(g->mem, 0, sizeof(g->mem));
 }
 
@@ -140,6 +141,7 @@ void gdft_trc_reset(void) {
         for (int s = 0; s < g->nslot; s++)
             __atomic_store_n(&g->bufs[s].n, 0, __ATOMIC_RELEASE);
         __atomic_store_n(&g->lost, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g->flops, 0, __ATOMIC_RELAXED);
         memset(g->mem, 0, sizeof(g->mem));
         g->epoch = gdft_trc_now();
     }
@@ -216,6 +218,11 @@ void gdft_trc_span(const char *cat, const char *name, double t0, double t1) {
 }
 
 void gdft_trc_count(const char *name, double val) {
+    if (name && name[0] == 'f' && strcmp(name, "flops") == 0) {
+        if (val > 0.0)
+            __atomic_fetch_add(&gdft_trc_g.flops, (uint64_t)val, __ATOMIC_RELAXED);
+        return;
+    }
     int slot = 0;
     int64_t idx = 0;
     gdft_trc_ev *ev = claim_event(&slot, &idx);
