@@ -1617,7 +1617,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
         if (!status && !d->pack) {
             const size_t ft_bytes = (size_t)(3 * naux * nn) * sizeof(double);
             const size_t ft_lim = (nthreads > 8 ? (size_t)18u : (size_t)1u) << 30;
-            const size_t ft_cap = (!do_ri && ctx->first_t_ri) ? ((nthreads > 8 ? (size_t)6u : (size_t)1u) << 30) : ft_lim;
+            const size_t ft_cap = (!do_ri && ctx->first_t_ri) ? ((nthreads > 8 ? (size_t)10u : (size_t)1u) << 30) : ft_lim;
             if (ft_bytes <= ft_cap)
                 ft_save = gdft_big_alloc(ft_bytes);
         }
