@@ -75,16 +75,71 @@ static double complex gw_thiele_eval(int n, const double complex *z, const doubl
     return a[0] / (1.0 + val);
 }
 
-/* Compute (I + Pi(i*omega))^{-1} - I in the nfit x nfit auxiliary basis, returning M_{pq}(omega) = B_pq^T W_c B_pq. */
+/* Low-rank spectral factorization of Pi(i*omega) = V_r diag(lam_r) V_r^T (r <= 96) via matrix-free subspace iteration. */
+static int gw_pi_lowrank(const gdft_blas *bl, int64_t nfit, int64_t ov, const double *b_ov,
+    const double *b_sc, int64_t r_max, double *v_out, double *lam_out, int64_t *r_out) {
+    const int64_t r = nfit < r_max ? nfit : r_max;
+    const gdft_mark mark = gdft_arena_mark();
+    double *q = gdft_take((size_t)(nfit * r) * sizeof(double));
+    double *y = gdft_take((size_t)(nfit * r) * sizeof(double));
+    double *tmp = gdft_take((size_t)(ov * r) * sizeof(double));
+    double *tmat = gdft_take((size_t)(r * r) * sizeof(double));
+    if (!q || !y || !tmp || !tmat) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    /* Deterministic pseudo-random sketch (xorshift64*) */
+    uint64_t st = 0x9e3779b97f4a7c15ULL;
+    for (int64_t k = 0; k < nfit * r; k++) {
+        st ^= st >> 12; st ^= st << 25; st ^= st >> 27;
+        const double u = (double)((st * 0x2545F4914F6CDD1DULL) >> 11) * (1.0 / 9007199254740992.0);
+        q[k] = u - 0.5;
+    }
+    /* Two matrix-free subspace iterations: Y = Pi * Q = B_sc * (B_ov^T * Q), then modified Gram-Schmidt. */
+    for (int pass = 0; pass < 2; pass++) {
+        bl->dgemm(101, 112, 111, ov, r, nfit, 1.0, b_ov, ov, q, r, 0.0, tmp, r);
+        bl->dgemm(101, 111, 111, nfit, r, ov, 1.0, b_sc, ov, tmp, r, 0.0, y, r);
+        /* Orthonormalize columns of y into q (nfit x r). */
+        for (int64_t j = 0; j < r; j++) {
+            for (int64_t i = 0; i < j; i++) {
+                double dot = 0.0;
+                for (int64_t P = 0; P < nfit; P++) dot += q[P * r + i] * y[P * r + j];
+                for (int64_t P = 0; P < nfit; P++) y[P * r + j] -= dot * q[P * r + i];
+            }
+            double nrm = 0.0;
+            for (int64_t P = 0; P < nfit; P++) nrm += y[P * r + j] * y[P * r + j];
+            nrm = sqrt(nrm);
+            const double inv = nrm > 1e-13 ? (1.0 / nrm) : 0.0;
+            for (int64_t P = 0; P < nfit; P++) q[P * r + j] = y[P * r + j] * inv;
+        }
+    }
+    /* Project T = Q^T Pi Q = (B_ov^T Q)^T * (B_sc^T Q) (r x r) and diagonalize. */
+    bl->dgemm(101, 112, 111, ov, r, nfit, 1.0, b_ov, ov, q, r, 0.0, tmp, r);
+    bl->dgemm(101, 111, 111, nfit, r, ov, 1.0, b_sc, ov, tmp, r, 0.0, y, r);
+    bl->dgemm(101, 112, 111, r, r, nfit, 1.0, q, r, y, r, 0.0, tmat, r);
+    for (int64_t i = 0; i < r; i++)
+        for (int64_t j = i + 1; j < r; j++)
+            tmat[i * r + j] = tmat[j * r + i] = 0.5 * (tmat[i * r + j] + tmat[j * r + i]);
+    if (gdft_eigh(bl, r, tmat, lam_out) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    /* V_out (r x nfit, row k is eigenvector k): V = U^T * Q^T => V^T = Q * U^T (gdft_eigh stores eigenvectors in rows). */
+    bl->dgemm(101, 111, 112, r, nfit, r, 1.0, tmat, r, q, r, 0.0, v_out, nfit);
+    *r_out = r;
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Compute (I + Pi(i*omega))^{-1} - I in the auxiliary basis, returning M_{pq}(omega) = B_pq^T W_c B_pq.
+ * Uses exact dense eigendecomposition for small nfit <= 128 and low-rank Woodbury spectral decomposition for nfit > 128. */
 static int gw_wc_imag(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t v, int64_t nmo,
     const double *b_mo, const double *eps, double omega, double *wc_out, double *m_pq) {
     const int64_t ov = o * v;
     const gdft_mark mark = gdft_arena_mark();
     double *b_ov = gdft_take((size_t)(nfit * ov) * sizeof(double));
     double *b_sc = gdft_take((size_t)(nfit * ov) * sizeof(double));
-    double *pi = gdft_take((size_t)(nfit * nfit) * sizeof(double));
-    double *eval = gdft_take((size_t)nfit * sizeof(double));
-    if (!b_ov || !b_sc || !pi || !eval) {
+    if (!b_ov || !b_sc) {
         gdft_arena_free(mark);
         return -1;
     }
@@ -102,6 +157,41 @@ static int gw_wc_imag(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t v, i
             }
         }
     }
+    if (nfit > 128 && !wc_out) {
+        const int64_t r_max = 96;
+        double *v_lr = gdft_take((size_t)(r_max * nfit) * sizeof(double));
+        double *lam_lr = gdft_take((size_t)r_max * sizeof(double));
+        int64_t r = 0;
+        if (!v_lr || !lam_lr || gw_pi_lowrank(bl, nfit, ov, b_ov, b_sc, r_max, v_lr, lam_lr, &r) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        if (m_pq) {
+            const int64_t m2 = nmo * nmo;
+            double *ub = gdft_take((size_t)(r * m2) * sizeof(double));
+            if (!ub) {
+                gdft_arena_free(mark);
+                return -1;
+            }
+            bl->dgemm(101, 111, 111, r, m2, nfit, 1.0, v_lr, nfit, b_mo, m2, 0.0, ub, m2);
+            memset(m_pq, 0, (size_t)m2 * sizeof(double));
+            for (int64_t k = 0; k < r; k++) {
+                const double lam = lam_lr[k] > 0.0 ? lam_lr[k] : 0.0;
+                const double w_k = 1.0 / (1.0 + lam) - 1.0;
+                const double *row = ub + k * m2;
+                for (int64_t idx = 0; idx < m2; idx++)
+                    m_pq[idx] += w_k * row[idx] * row[idx];
+            }
+        }
+        gdft_arena_free(mark);
+        return 0;
+    }
+    double *pi = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+    double *eval = gdft_take((size_t)nfit * sizeof(double));
+    if (!pi || !eval) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     bl->dgemm(101, 111, 112, nfit, nfit, ov, 1.0, b_sc, ov, b_ov, ov, 0.0, pi, nfit);
     for (int64_t P = 0; P < nfit; P++)
         pi[P * nfit + P] += 1.0;
@@ -109,8 +199,6 @@ static int gw_wc_imag(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t v, i
         gdft_arena_free(mark);
         return -1;
     }
-    /* pi now holds eigenvectors U (row-major: row P, col r is U_{P,r}).
-     * W_c = U diag(1/lambda - 1) U^T; M_{pq} = sum_r (1/lambda_r - 1) (sum_P U_{P,r} B_{pq}^P)^2. */
     if (wc_out) {
         double *u_sc = gdft_take((size_t)(nfit * nfit) * sizeof(double));
         if (!u_sc) {
@@ -146,10 +234,152 @@ static int gw_wc_imag(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t v, i
     return 0;
 }
 
+/* Matrix-free application of static W(0) = (I + Pi(0))^{-1} to X (nfit x ncols) via low-rank Woodbury for nfit > 128. */
+static int gw_w0_apply_lr(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t v, int64_t nmo,
+    const double *b_mo, const double *eps, int64_t ncols, const double *x_in, double *y_out) {
+    const int64_t ov = o * v, r_max = 96;
+    const gdft_mark mark = gdft_arena_mark();
+    double *b_ov = gdft_take((size_t)(nfit * ov) * sizeof(double));
+    double *b_sc = gdft_take((size_t)(nfit * ov) * sizeof(double));
+    double *v_lr = gdft_take((size_t)(r_max * nfit) * sizeof(double));
+    double *lam_lr = gdft_take((size_t)r_max * sizeof(double));
+    if (!b_ov || !b_sc || !v_lr || !lam_lr) { gdft_arena_free(mark); return -1; }
+    for (int64_t P = 0; P < nfit; P++) {
+        const double *bp = b_mo + P * nmo * nmo;
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t a = 0; a < v; a++) {
+                const double val = bp[i * nmo + (o + a)];
+                const double de = eps[o + a] - eps[i];
+                b_ov[P * ov + i * v + a] = val;
+                b_sc[P * ov + i * v + a] = val * (fabs(de) > 1e-12 ? (4.0 / de) : 0.0);
+            }
+    }
+    int64_t r = 0;
+    if (gw_pi_lowrank(bl, nfit, ov, b_ov, b_sc, r_max, v_lr, lam_lr, &r) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    double *proj = gdft_take((size_t)(r * ncols) * sizeof(double));
+    if (!proj) { gdft_arena_free(mark); return -1; }
+    bl->dgemm(101, 111, 111, r, ncols, nfit, 1.0, v_lr, nfit, x_in, ncols, 0.0, proj, ncols);
+    for (int64_t k = 0; k < r; k++) {
+        const double lam = lam_lr[k] > 0.0 ? lam_lr[k] : 0.0;
+        const double w_k = 1.0 / (1.0 + lam) - 1.0;
+        for (int64_t c = 0; c < ncols; c++) proj[k * ncols + c] *= w_k;
+    }
+    memcpy(y_out, x_in, (size_t)(nfit * ncols) * sizeof(double));
+    bl->dgemm(101, 112, 111, nfit, ncols, r, 1.0, v_lr, nfit, proj, ncols, 1.0, y_out, ncols);
+    gdft_arena_free(mark);
+    return 0;
+}
+
 /* Real-axis pole residue contribution Re[B_{pq}^T W_c(omega_r + i*eta) B_{pq}] via complex Gaussian elimination. */
 static double gw_wc_real_diag(int64_t nfit, int64_t o, int64_t v, int64_t nmo,
     const double *b_mo, const double *eps, int64_t p, int64_t q, double omega_r, double eta) {
     const gdft_mark mark = gdft_arena_mark();
+    if (nfit > 128) {
+        /* Matrix-free complex BiCGSTAB solve of (I + Pi(omega_r + i*eta)) x = b_pq. */
+        const int64_t ov = o * v;
+        double complex *x = gdft_take_zeros((size_t)nfit * sizeof(double complex));
+        double complex *r = gdft_take((size_t)nfit * sizeof(double complex));
+        double complex *r0 = gdft_take((size_t)nfit * sizeof(double complex));
+        double complex *pv = gdft_take_zeros((size_t)nfit * sizeof(double complex));
+        double complex *vv = gdft_take_zeros((size_t)nfit * sizeof(double complex));
+        double complex *sv = gdft_take((size_t)nfit * sizeof(double complex));
+        double complex *tv = gdft_take((size_t)nfit * sizeof(double complex));
+        double complex *chi = gdft_take((size_t)ov * sizeof(double complex));
+        double complex *ov_tmp = gdft_take((size_t)ov * sizeof(double complex));
+        double *bpq = gdft_take((size_t)nfit * sizeof(double));
+        if (!x || !r || !r0 || !pv || !vv || !sv || !tv || !chi || !ov_tmp || !bpq) {
+            gdft_arena_free(mark);
+            return 0.0;
+        }
+        const double complex z = omega_r + I * eta;
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t a = 0; a < v; a++) {
+                const double de = eps[o + a] - eps[i];
+                chi[i * v + a] = 2.0 * (1.0 / (de - z) + 1.0 / (de + z));
+            }
+        for (int64_t P = 0; P < nfit; P++) {
+            bpq[P] = b_mo[P * nmo * nmo + p * nmo + q];
+            r[P] = r0[P] = bpq[P];
+        }
+        double complex rho_old = 1.0, alpha = 1.0, omega_b = 1.0;
+        for (int it = 0; it < 40; it++) {
+            double complex rho = 0.0;
+            for (int64_t P = 0; P < nfit; P++) rho += conj(r0[P]) * r[P];
+            if (cabs(rho) < 1e-30) break;
+            const double complex beta = (rho / rho_old) * (alpha / omega_b);
+            for (int64_t P = 0; P < nfit; P++) pv[P] = r[P] + beta * (pv[P] - omega_b * vv[P]);
+            /* vv = (I + Pi) * pv */
+            memset(ov_tmp, 0, (size_t)ov * sizeof(double complex));
+            for (int64_t P = 0; P < nfit; P++) {
+                const double *bp = b_mo + P * nmo * nmo;
+                const double complex vp = pv[P];
+                for (int64_t i = 0; i < o; i++)
+                    for (int64_t a = 0; a < v; a++)
+                        ov_tmp[i * v + a] += bp[i * nmo + (o + a)] * vp;
+            }
+            for (int64_t k = 0; k < ov; k++) ov_tmp[k] *= chi[k];
+            for (int64_t P = 0; P < nfit; P++) {
+                const double *bp = b_mo + P * nmo * nmo;
+                double complex acc = pv[P];
+                for (int64_t i = 0; i < o; i++)
+                    for (int64_t a = 0; a < v; a++)
+                        acc += bp[i * nmo + (o + a)] * ov_tmp[i * v + a];
+                vv[P] = acc;
+            }
+            double complex r0v = 0.0;
+            for (int64_t P = 0; P < nfit; P++) r0v += conj(r0[P]) * vv[P];
+            if (cabs(r0v) < 1e-30) break;
+            alpha = rho / r0v;
+            double snrm = 0.0;
+            for (int64_t P = 0; P < nfit; P++) {
+                sv[P] = r[P] - alpha * vv[P];
+                snrm += creal(sv[P] * conj(sv[P]));
+            }
+            if (sqrt(snrm) < 1e-8) {
+                for (int64_t P = 0; P < nfit; P++) x[P] += alpha * pv[P];
+                break;
+            }
+            /* tv = (I + Pi) * sv */
+            memset(ov_tmp, 0, (size_t)ov * sizeof(double complex));
+            for (int64_t P = 0; P < nfit; P++) {
+                const double *bp = b_mo + P * nmo * nmo;
+                const double complex sp = sv[P];
+                for (int64_t i = 0; i < o; i++)
+                    for (int64_t a = 0; a < v; a++)
+                        ov_tmp[i * v + a] += bp[i * nmo + (o + a)] * sp;
+            }
+            for (int64_t k = 0; k < ov; k++) ov_tmp[k] *= chi[k];
+            for (int64_t P = 0; P < nfit; P++) {
+                const double *bp = b_mo + P * nmo * nmo;
+                double complex acc = sv[P];
+                for (int64_t i = 0; i < o; i++)
+                    for (int64_t a = 0; a < v; a++)
+                        acc += bp[i * nmo + (o + a)] * ov_tmp[i * v + a];
+                tv[P] = acc;
+            }
+            double complex ts = 0.0, tt = 0.0;
+            for (int64_t P = 0; P < nfit; P++) {
+                ts += conj(tv[P]) * sv[P];
+                tt += conj(tv[P]) * tv[P];
+            }
+            omega_b = cabs(tt) > 1e-30 ? (ts / tt) : 0.0;
+            double rnrm = 0.0;
+            for (int64_t P = 0; P < nfit; P++) {
+                x[P] += alpha * pv[P] + omega_b * sv[P];
+                r[P] = sv[P] - omega_b * tv[P];
+                rnrm += creal(r[P] * conj(r[P]));
+            }
+            rho_old = rho;
+            if (sqrt(rnrm) < 1e-8) break;
+        }
+        double complex acc = 0.0;
+        for (int64_t P = 0; P < nfit; P++) acc += bpq[P] * (x[P] - bpq[P]);
+        gdft_arena_free(mark);
+        return creal(acc);
+    }
     double complex *mat = gdft_take((size_t)(nfit * nfit) * sizeof(double complex));
     double complex *rhs = gdft_take((size_t)nfit * sizeof(double complex));
     double *bpq = gdft_take((size_t)nfit * sizeof(double));
@@ -830,20 +1060,20 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
         if (!status && bse_nstates > 0 && o > 0 && v > 0) {
             const int64_t dim = o * v;
             const int nroot = bse_nstates < (int)dim ? bse_nstates : (int)dim;
-            double *wc0 = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+            double *wc0 = (nfit <= 128) ? gdft_take((size_t)(nfit * nfit) * sizeof(double)) : NULL;
             double *b_oo = gdft_take((size_t)(nfit * o * o) * sizeof(double));
             double *b_vv = gdft_take((size_t)(nfit * v * v) * sizeof(double));
             double *b_ov = gdft_take((size_t)(nfit * dim) * sizeof(double));
             double *w_bvv = gdft_take((size_t)(nfit * v * v) * sizeof(double));
             double *w_bov = bse_tda ? NULL : gdft_take((size_t)(nfit * dim) * sizeof(double));
-            if (!wc0 || !b_oo || !b_vv || !b_ov || !w_bvv || (!bse_tda && !w_bov)) {
+            if ((nfit <= 128 && !wc0) || !b_oo || !b_vv || !b_ov || !w_bvv || (!bse_tda && !w_bov)) {
                 status = -1;
-            } else {
+            } else if (nfit <= 128) {
                 status = gw_wc_imag(bl, nfit, o, v, nmo, b_mo, w.eps, 0.0, wc0, NULL);
             }
             if (!status) {
                 for (int64_t P = 0; P < nfit; P++) {
-                    wc0[P * nfit + P] += 1.0; /* W(0) = I + W_c(0) = (I + Pi(0))^{-1} */
+                    if (wc0) wc0[P * nfit + P] += 1.0; /* W(0) = I + W_c(0) = (I + Pi(0))^{-1} */
                     const double *bp = b_mo + P * m2;
                     for (int64_t i = 0; i < o; i++)
                         for (int64_t j = 0; j < o; j++)
@@ -855,9 +1085,15 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
                         for (int64_t a = 0; a < v; a++)
                             b_ov[P * dim + i * v + a] = bp[i * nmo + (o + a)];
                 }
-                bl->dgemm(101, 111, 111, nfit, v * v, nfit, 1.0, wc0, nfit, b_vv, v * v, 0.0, w_bvv, v * v);
-                if (!bse_tda)
-                    bl->dgemm(101, 111, 111, nfit, dim, nfit, 1.0, wc0, nfit, b_ov, dim, 0.0, w_bov, dim);
+                if (wc0) {
+                    bl->dgemm(101, 111, 111, nfit, v * v, nfit, 1.0, wc0, nfit, b_vv, v * v, 0.0, w_bvv, v * v);
+                    if (!bse_tda)
+                        bl->dgemm(101, 111, 111, nfit, dim, nfit, 1.0, wc0, nfit, b_ov, dim, 0.0, w_bov, dim);
+                } else {
+                    status = gw_w0_apply_lr(bl, nfit, o, v, nmo, b_mo, w.eps, v * v, b_vv, w_bvv);
+                    if (!status && !bse_tda)
+                        status = gw_w0_apply_lr(bl, nfit, o, v, nmo, b_mo, w.eps, dim, b_ov, w_bov);
+                }
                 const double c_x = bse_triplet ? 0.0 : 2.0;
                 const int nthr_bse = job->nthreads > 0 ? job->nthreads : 1;
                 out->bse_n = nroot;
