@@ -317,20 +317,31 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
     {
         const gdft_mark am = gdft_arena_mark();
         double *c_act = gdft_take((size_t)(n * m) * sizeof(double));
-        double *tmp = gdft_take((size_t)(m * n) * sizeof(double));
         for (int64_t mu = 0; mu < n; mu++)
             memcpy(c_act + mu * m, w->C_f + mu * nmo + core, (size_t)m * sizeof(double));
-        for (int64_t P = 0; P < nfit; P++) {
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, n, n, 1.0, c_act, m, w->dfb + P * n * n, n, 0.0, tmp, n);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, m, n, 1.0, tmp, n, c_act, m, 0.0, b_act + P * m2, m);
-            const double *bp = b_act + P * m2;
-            for (int64_t i = 0; i < o; i++) {
-                memcpy(b_oo + (P * o + i) * o, bp + i * m, (size_t)o * sizeof(double));
-                memcpy(b_ov + (P * o + i) * v, bp + i * m + o, (size_t)v * sizeof(double));
+        const int nth_cc = job->nthreads > 1 ? job->nthreads : 1;
+        const int sv_cc = (nth_cc > 1 && nfit >= 4 && bl->get_threads) ? bl->get_threads() : 0;
+        if (nth_cc > 1 && nfit >= 4 && bl->set_threads) bl->set_threads(1);
+#pragma omp parallel num_threads(nth_cc) if (nth_cc > 1 && nfit >= 4)
+        {
+            const gdft_mark tm = gdft_arena_mark();
+            double *tmp = gdft_take((size_t)(m * n) * sizeof(double));
+#pragma omp for schedule(static)
+            for (int64_t P = 0; P < nfit; P++) {
+                if (!tmp) continue;
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, n, n, 1.0, c_act, m, w->dfb + P * n * n, n, 0.0, tmp, n);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, m, n, 1.0, tmp, n, c_act, m, 0.0, b_act + P * m2, m);
+                const double *bp = b_act + P * m2;
+                for (int64_t i = 0; i < o; i++) {
+                    memcpy(b_oo + (P * o + i) * o, bp + i * m, (size_t)o * sizeof(double));
+                    memcpy(b_ov + (P * o + i) * v, bp + i * m + o, (size_t)v * sizeof(double));
+                }
+                for (int64_t a = 0; a < v; a++)
+                    memcpy(b_vv + (P * v + a) * v, bp + (o + a) * m + o, (size_t)v * sizeof(double));
             }
-            for (int64_t a = 0; a < v; a++)
-                memcpy(b_vv + (P * v + a) * v, bp + (o + a) * m + o, (size_t)v * sizeof(double));
+            gdft_arena_free(tm);
         }
+        if (sv_cc > 0 && bl->set_threads) bl->set_threads(sv_cc);
         gdft_arena_free(am);
     }
 

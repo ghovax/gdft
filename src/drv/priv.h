@@ -70,6 +70,8 @@ typedef struct {
     struct gdft_solv *solv; /* continuum of the job, null in the gas phase */
     gdft_tbls tbls;
     gdft_dfit df, df_lr, df_ri;
+    gdft_grid *cosx_grid;
+    void *cosx; /* cached gdft_cosx* from SCF, freed in gdft_wfn_free */
 } gdft_wfn;
 
 static inline double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }

@@ -1798,8 +1798,23 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     if (gpu_dev)
         gdft_gpu_shutdown(gpu_dev);
     if (use_cosx) {
-        gdft_cosx_free(&cosx);
-        gdft_grid_free(&cosx_grid);
+        if (!status && w) {
+            gdft_cosx *cx_c = malloc(sizeof(gdft_cosx));
+            gdft_grid *cg_c = malloc(sizeof(gdft_grid));
+            if (cx_c && cg_c) {
+                *cx_c = cosx;
+                *cg_c = cosx_grid;
+                w->cosx = cx_c;
+                w->cosx_grid = cg_c;
+            } else {
+                free(cx_c); free(cg_c);
+                gdft_cosx_free(&cosx);
+                gdft_grid_free(&cosx_grid);
+            }
+        } else {
+            gdft_cosx_free(&cosx);
+            gdft_grid_free(&cosx_grid);
+        }
     }
     gdft_arena_free(inc_mark);
     if (cg.pts)
@@ -1831,6 +1846,16 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 }
 
 void gdft_wfn_free(gdft_wfn *w, const gdft_job *job) {
+    if (w && w->cosx) {
+        gdft_cosx_free((gdft_cosx *)w->cosx);
+        free(w->cosx);
+        w->cosx = NULL;
+    }
+    if (w && w->cosx_grid) {
+        gdft_grid_free(w->cosx_grid);
+        free(w->cosx_grid);
+        w->cosx_grid = NULL;
+    }
     if (w->Ds != w->D)
         free(w->Ds);
     free(w->C);

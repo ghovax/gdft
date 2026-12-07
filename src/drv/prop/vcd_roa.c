@@ -295,6 +295,10 @@ static int roa_compute(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
 
     /* Analytic/semi-analytic Cartesian derivatives of G'_{a,b} / omega_L and A_{a,bc} via CPHF contraction:
      * dG'_{a,b}/dR_x and dA_{a,bc}/dR_x from nuclear orbital rotations U^(R_x), electric U^(E_a), magnetic U^(B_b). */
+    const int nth_roa = job->nthreads > 1 ? job->nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth_roa) if (nth_roa > 1 && nx > 1)
+#endif
     for (int x = 0; x < nx; x++) {
         const double *ux = nuc->u_mo + (int64_t)x * nmo * nmo;
         for (int a = 0; a < 3; a++) {

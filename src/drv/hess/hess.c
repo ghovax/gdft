@@ -840,26 +840,33 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         gdft_fmm_marij_free(&mj);
     }
     if (!status && hyb != 0.0 && getenv("GDFT_COSX_HESS") != NULL && m->natm > 0) {
-        gdft_grid cg = { 0 };
-        gdft_cosx cx_h = { 0 };
-        gdft_grid_cosx_init(&cg, m, nth);
-        if (!gdft_cosx_init(&cx_h, bl, ci, &m->xc_basis, &cg.xc_grid, m->atm, m->natm, m->bas, m->nbas, m->env,
-                m->ao_offs, w->schwarz, NULL, nth, gdft_cosx_pair_tol(job))) {
+        const int reuse_cx = (w->cosx != NULL && w->cosx_grid != NULL);
+        gdft_grid cg_loc = { 0 };
+        gdft_cosx cx_loc = { 0 };
+        const gdft_grid *cg_use = reuse_cx ? w->cosx_grid : &cg_loc;
+        const gdft_cosx *cx_use = reuse_cx ? (const gdft_cosx *)w->cosx : &cx_loc;
+        int cx_ok = reuse_cx;
+        if (!reuse_cx) {
+            gdft_grid_cosx_init(&cg_loc, m, nth);
+            cx_ok = (gdft_cosx_init(&cx_loc, bl, ci, &m->xc_basis, &cg_loc.xc_grid, m->atm, m->natm, m->bas, m->nbas, m->env,
+                m->ao_offs, w->schwarz, NULL, nth, gdft_cosx_pair_tol(job)) == 0);
+        }
+        if (cx_ok) {
             const gdft_mark cxm = gdft_arena_mark();
             int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
             double *h_cx = gdft_take_zeros((size_t)(nx * nx) * sizeof(double));
             for (int64_t mu = 0; mu < n; mu++)
                 ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
-            if (gdft_cosx_hess_skel(&cx_h, bl, ci, &m->xc_basis, &cg.xc_grid, m->atm, m->natm, m->bas, m->nbas,
+            if (gdft_cosx_hess_skel(cx_use, bl, ci, &m->xc_basis, &cg_use->xc_grid, m->atm, m->natm, m->bas, m->nbas,
                     m->env, (int)m->env_len, ao_atm, NULL, NULL, NULL, NULL, NULL, w->Ds_f, ns, hyb, nth, h_cx) == 0) {
                 for (int64_t i = 0; i < nx; i++)
                     for (int64_t j = 0; j < nx; j++)
                         s->hess[at_pair(natm, i / 3, j / 3, (int)(i % 3), (int)(j % 3))] += h_cx[i * nx + j];
             }
             gdft_arena_free(cxm);
-            gdft_cosx_free(&cx_h);
+            if (!reuse_cx) gdft_cosx_free(&cx_loc);
         }
-        gdft_grid_free(&cg);
+        if (!reuse_cx) gdft_grid_free(&cg_loc);
     }
     free(coul), free(gram), free(kgram), free(occ), free(proj), free(df_orb), free(df_aux), free(aux_coul);
     chan_free(&ch[0]), chan_free(&ch[1]);

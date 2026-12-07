@@ -224,6 +224,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             }
             double t_lo = 0.15, t_hi = 0.85, t_best = 0.5, e_best = -1e30;
             double t_cur = 0.5;
+            gdft_warm qwarm = { 0 };
             for (int iter = 0; iter < 4; iter++) {
                 const double omt = 1.0 - t_cur;
                 double tnorm = 0.0;
@@ -237,12 +238,13 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 gdft_job qp = *job;
                 qp.xyz = qpt;
                 gdft_res qr = { .grad = qg };
-                if (gdft_job_run(&qp, GDFT_FORCE, NULL, &qr) != 0 || qr.scf_unconv)
+                if (gdft_job_run(&qp, GDFT_FORCE, &qwarm, &qr) != 0 || qr.scf_unconv)
                     break;
                 if (qr.energy > e_best)
                     e_best = qr.energy, t_best = t_cur;
                 double dEdt = 0.0;
-                for (int i = 0; i < dof; i++)
+                free(qwarm.dens);
+            for (int i = 0; i < dof; i++)
                     dEdt += qg[i] * qst_tang[i];
                 if (fabs(dEdt) < 1e-3 * (tnorm > 1.0 ? tnorm : 1.0))
                     break;
