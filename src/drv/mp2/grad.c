@@ -475,6 +475,9 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
     }
     if ((ns == 1 && (o[0] <= 0 || v[0] <= 0)) || (ns == 2 && (o[0] <= 0 || v[0] <= 0) && (o[1] <= 0 || v[1] <= 0)))
         return 0;
+    const int sv_bl_entry = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads && nthreads > 1)
+        bl->set_threads(nthreads);
     const int64_t dim = off[ns];
 
     double *b_ov[2] = { NULL, NULL }, *gamma[2] = { NULL, NULL };
@@ -621,6 +624,8 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
         free(p_oo_full[s]), free(p_unrel[s]), free(v_unrel[s]), free(p_tot[s]), free(v_tot[s]);
     }
     free(m_fit), free(rhs), free(z_sol), free(l_ov), free(xc_map), free(xc_ground), free(p_tot_sum), free(w_mp2), free(part);
+    if (bl->set_threads && sv_bl_entry > 0)
+        bl->set_threads(sv_bl_entry);
     return status ? -1 : 0;
 }
 
@@ -634,6 +639,9 @@ static int mp2_grad_finish_rhf(const gdft_wfn *w, const gdft_job *job, const gdf
     const int64_t O[2] = { m->nel[0], 0 }, oo[2] = { o, 0 }, vv[2] = { v, 0 };
     const int64_t dim = O[0] * v, off[3] = { 0, dim, dim };
 
+    const int sv_bl_entry = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads && nthreads > 1)
+        bl->set_threads(nthreads);
     const gdft_mark mark = gdft_arena_mark();
     double *p_oo_full[2] = { gdft_take_zeros((size_t)(O[0] * O[0] + 1) * sizeof(double)), NULL };
     double *p_unrel[2] = { gdft_take_zeros((size_t)nn * sizeof(double)), NULL };
@@ -699,6 +707,8 @@ static int mp2_grad_finish_rhf(const gdft_wfn *w, const gdft_job *job, const gdf
 
     free(y_pi[0]), free(y_pa[0]), free(xc_map), free(xc_ground);
     gdft_arena_free(mark);
+    if (bl->set_threads && sv_bl_entry > 0)
+        bl->set_threads(sv_bl_entry);
     return status ? -1 : 0;
 }
 

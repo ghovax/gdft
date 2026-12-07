@@ -2237,29 +2237,56 @@ for (int64_t i = 0; i < os; i++)
                     status = -1;
             }
             if (!status) {
+                const int64_t q_blk = max_ax < 16 ? max_ax : 16;
+                const gdft_mark tkm = gdft_arena_mark();
+                int64_t ntasks = 0;
+                for (int64_t x = 0; x < nxu; x++) {
+                    const int A = ctx->rep_atm[x / 3];
+                    const int64_t np_a = ax_off[A + 1] - ax_off[A];
+                    if (np_a > 0)
+                        ntasks += (np_a + q_blk - 1) / q_blk;
+                }
+                int64_t *tk_x = gdft_take((size_t)(ntasks + 1) * sizeof(int64_t));
+                int64_t *tk_r0 = gdft_take((size_t)(ntasks + 1) * sizeof(int64_t));
+                int64_t ti = 0;
+                for (int64_t x = 0; x < nxu; x++) {
+                    const int A = ctx->rep_atm[x / 3];
+                    const int64_t np_a = ax_off[A + 1] - ax_off[A];
+                    for (int64_t r0 = 0; r0 < np_a; r0 += q_blk) {
+                        tk_x[ti] = x;
+                        tk_r0[ti] = r0;
+                        ti++;
+                    }
+                }
+                const int par_hv = (nthreads > 1 && ntasks > 1);
+#ifdef _OPENMP
+                omp_lock_t *vk_locks = par_hv ? gdft_take((size_t)(nxu * ns) * sizeof(omp_lock_t)) : NULL;
+                if (vk_locks)
+                    for (int64_t lk = 0; lk < nxu * ns; lk++) omp_init_lock(&vk_locks[lk]);
+#endif
                 const int saved_hv = bl->get_threads ? bl->get_threads() : 0;
-                if (bl->set_threads && nthreads > 1 && nxu > 1)
+                if (bl->set_threads && par_hv)
                     bl->set_threads(1);
-#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nxu > 1)
+#pragma omp parallel num_threads(nthreads) if (par_hv)
                 {
-                    const int64_t q_blk = max_ax < 16 ? max_ax : 16;
                     const gdft_mark ham = gdft_arena_mark();
-                    double *w_row = gdft_take((size_t)(max_ax * naux) * sizeof(double));
+                    double *w_row = gdft_take((size_t)(q_blk * naux) * sizeof(double));
                     double *y_blk = gdft_take((size_t)(q_blk * nn) * sizeof(double));
                     double *t1 = gdft_take((size_t)nn * sizeof(double));
-#pragma omp for schedule(static)
-                    for (int64_t x = 0; x < nxu; x++) {
+                    double *acc = gdft_take((size_t)nn * sizeof(double));
+#pragma omp for schedule(dynamic, 1)
+                    for (int64_t tk = 0; tk < ntasks; tk++) {
+                        const int64_t x = tk_x[tk], r0 = tk_r0[tk];
                         const int A = ctx->rep_atm[x / 3];
                         const int64_t p0 = ax_off[A], np_a = ax_off[A + 1] - p0;
-                        if (np_a <= 0)
-                            continue;
-                        const int64_t *pids = ax_idx + p0;
+                        const int64_t rw = np_a - r0 < q_blk ? np_a - r0 : q_blk;
+                        const int64_t *pids = ax_idx + p0 + r0;
                         const int64_t coord = ctx->u_map[x], kx = coord % 3;
                         const double *dk = v2_d + kx * naux * naux;
-                        for (int64_t r = 0; r < np_a; r++) {
-                            const int64_t P = pids[r];
+                        for (int64_t rr = 0; rr < rw; rr++) {
+                            const int64_t P = pids[rr];
                             const double *dp = dk + P * naux;
-                            double *wr = w_row + r * naux;
+                            double *wr = w_row + rr * naux;
                             for (int64_t Q = 0; Q < naux; Q++) {
                                 const double vpq = -dp[Q] + (aux_atm[Q] == A ? -dk[Q * naux + P] : 0.0);
                                 wr[Q] = (aux_atm[Q] == A ? 0.5 : 1.0) * vpq;
@@ -2268,26 +2295,37 @@ for (int64_t i = 0; i < os; i++)
                         for (int ss = 0; ss < ns; ss++) {
                             if (!pb_aux[ss])
                                 continue;
-                            double *dst = vtot_exp_all + (x * ns + ss) * nn;
-                            for (int64_t r0 = 0; r0 < np_a; r0 += q_blk) {
-                                const int64_t rw = np_a - r0 < q_blk ? np_a - r0 : q_blk;
-                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, rw, nn, naux, 1.0, w_row + r0 * naux, naux,
-                                    pb_aux[ss], nn, 0.0, y_blk, nn);
-                                for (int64_t rr = 0; rr < rw; rr++) {
-                                    const int64_t P = pids[r0 + rr];
-                                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, kx_fac, b_aux + P * nn, n,
-                                        y_blk + rr * nn, n, 0.0, t1, n);
-                                    for (int64_t a = 0; a < n; a++)
-                                        for (int64_t b = 0; b < n; b++)
-                                            dst[a * n + b] += t1[a * n + b] + t1[b * n + a];
-                                }
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, rw, nn, naux, 1.0, w_row, naux,
+                                pb_aux[ss], nn, 0.0, y_blk, nn);
+                            memset(acc, 0, (size_t)nn * sizeof(double));
+                            for (int64_t rr = 0; rr < rw; rr++) {
+                                const int64_t P = pids[rr];
+                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, kx_fac, b_aux + P * nn, n,
+                                    y_blk + rr * nn, n, 0.0, t1, n);
+                                for (int64_t a = 0; a < n; a++)
+                                    for (int64_t b = 0; b < n; b++)
+                                        acc[a * n + b] += t1[a * n + b] + t1[b * n + a];
                             }
+                            double *dst = vtot_exp_all + (x * ns + ss) * nn;
+#ifdef _OPENMP
+                            if (vk_locks) omp_set_lock(&vk_locks[x * ns + ss]);
+#endif
+                            for (int64_t e = 0; e < nn; e++)
+                                dst[e] += acc[e];
+#ifdef _OPENMP
+                            if (vk_locks) omp_unset_lock(&vk_locks[x * ns + ss]);
+#endif
                         }
                     }
                     gdft_arena_free(ham);
                 }
-                if (bl->set_threads && saved_hv > 0 && nthreads > 1 && nxu > 1)
+                if (bl->set_threads && saved_hv > 0 && par_hv)
                     bl->set_threads(saved_hv);
+#ifdef _OPENMP
+                if (vk_locks)
+                    for (int64_t lk = 0; lk < nxu * ns; lk++) omp_destroy_lock(&vk_locks[lk]);
+#endif
+                gdft_arena_free(tkm);
             }
             gdft_big_free(b_aux);
             free(ax_off), free(ax_idx);
@@ -3899,6 +3937,9 @@ int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     }
 
     /* Keep BLAS multi-threaded between OpenMP regions; each parallel loop guards BLAS locally. */
+    const int sv_bl_entry = ctx.bl->get_threads ? ctx.bl->get_threads() : 0;
+    if (ctx.bl->set_threads && ctx.nthreads > 1)
+        ctx.bl->set_threads(ctx.nthreads);
     int status = mp2_hess_unrel(&ctx);
     gdft_trc_flush();
     if (!status)
@@ -3923,6 +3964,8 @@ int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     if (!status)
         GDFT_MP2_PROBE("final", &ctx);
     mp2_hess_ctx_free(&ctx);
+    if (ctx.bl->set_threads && sv_bl_entry > 0)
+        ctx.bl->set_threads(sv_bl_entry);
     return status ? -1 : 0;
 }
 

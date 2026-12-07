@@ -963,10 +963,16 @@ static int cphf_solve_bcsr_mo(const cphf_t *c, const gdft_wfn *w, const gdft_job
 int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out,
     gdft_cphf_nuc *nuc_out) {
     GDFT_SPAN_FN("drv");
+    const int sv_bl_entry = (job->bl && job->bl->get_threads) ? job->bl->get_threads() : 0;
+    if (job->bl && job->bl->set_threads && job->nthreads > 1)
+        job->bl->set_threads(job->nthreads);
     gdft_skel sk = { 0 };
     cphf_t c;
-    if (gdft_skel_make(&sk, w, job, m, grid))
+    if (gdft_skel_make(&sk, w, job, m, grid)) {
+        if (job->bl && job->bl->set_threads && sv_bl_entry > 0)
+            job->bl->set_threads(sv_bl_entry);
         return -1;
+    }
     if (job->on_cphf)
         job->on_cphf(job->cphf_ctx, 3, 0, 0.0, 0.0, 0, 3 * m->natm + 3);
     int status = cphf_init(&c, w, job, m, grid, 3 * m->natm + 3);
@@ -1586,6 +1592,8 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     cphf_free(&c);
     gdft_pg_orbits_free(&pgo);
     gdft_skel_free(&sk);
+    if (job->bl && job->bl->set_threads && sv_bl_entry > 0)
+        job->bl->set_threads(sv_bl_entry);
     return status ? -1 : 0;
 }
 
@@ -1931,9 +1939,16 @@ int gdft_cphf_zvec_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     GDFT_SPAN_FN("drv");
     if (nrhs <= 0)
         return 0;
+    const int sv_bl_entry = (job->bl && job->bl->get_threads) ? job->bl->get_threads() : 0;
+    if (job->bl && job->bl->set_threads && job->nthreads > 1)
+        job->bl->set_threads(job->nthreads);
     cphf_t c;
-    if (cphf_init(&c, w, job, m, grid, nrhs))
-        return cphf_free(&c), -1;
+    if (cphf_init(&c, w, job, m, grid, nrhs)) {
+        cphf_free(&c);
+        if (job->bl && job->bl->set_threads && sv_bl_entry > 0)
+            job->bl->set_threads(sv_bl_entry);
+        return -1;
+    }
     if (job->cphf_conv <= 0.0)
         c.err = CPHF_CORR_ERR;
     double *res = malloc((size_t)(nrhs * c.dim + 1) * sizeof(double));
@@ -1942,6 +1957,8 @@ int gdft_cphf_zvec_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         status = solve(&c, nrhs, rhs, sol, res);
     free(res);
     cphf_free(&c);
+    if (job->bl && job->bl->set_threads && sv_bl_entry > 0)
+        job->bl->set_threads(sv_bl_entry);
     return status ? -1 : 0;
 }
 
