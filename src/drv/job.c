@@ -207,7 +207,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         else if (!posthf_done) {
             status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
             if (!status && mp2_analytic && res->grad) {
-                if (work == GDFT_FREQ && !fs->is_dft && !job->ck && job->root <= 0)
+                if (work == GDFT_FREQ && !fs->is_dft && job->root <= 0)
                     defer_mp2_grad = 1;
                 else
                     status = gdft_mp2_grad(&w, job, &m, fs->is_dft ? &grid : NULL,
@@ -247,7 +247,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
                 gs += res->grad[i] * res->grad[i];
             GDFT_COUNTER("g_rms", sqrt(gs / (3 * m.natm)));
         }
-        if (!status && job->ck && res->grad) {
+        if (!status && job->ck && res->grad && !defer_mp2_grad) {
             if (gdft_ck_grad(job->ck, res->grad))
                 res->ck_fail++;
             gdft_ck_write(job, res);
@@ -272,6 +272,11 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
                 res->grad_max = 0.0;
                 for (int i = 0; i < 3 * m.natm; i++)
                     res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
+                if (job->ck) {
+                    if (gdft_ck_grad(job->ck, res->grad))
+                        res->ck_fail++;
+                    gdft_ck_write(job, res);
+                }
             }
             gdft_cphf_nuc_free(&nuc);
         } else {
