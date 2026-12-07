@@ -961,9 +961,10 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     if (w && job && mol && res && !is_sacci && !res->grad && mol->nspin == 1 && w->dfb && !w->df.pack) {
         const int64_t core = (job->nzcore > 0 && job->nzcore < mol->nocc) ? job->nzcore : job->nfrozen;
         const int64_t o = mol->nocc - core, v = w->nmo - mol->nocc;
-        const char *canon = getenv("GDFT_EOM_CANONICAL");
-        const int force_canon = (canon && canon[0] == '1');
-        if (!force_canon && (o * v > 512 || w->nmo > 64)) {
+        const char *steom = getenv("GDFT_EOM_STEOM");
+        const int force_steom = (steom && steom[0] == '1');
+        (void)o; (void)v;
+        if (force_steom) {
             const int nr = (job->nstates > 0 ? job->nstates : 3);
             const int cap = (res->state_cap > 0 && nr > res->state_cap) ? res->state_cap : nr;
             const gdft_mark sm = gdft_arena_mark();
@@ -2080,7 +2081,8 @@ int gdft_eom_ipeasf_run(const void *wfn_v, const gdft_job *job, const void *mol_
     const gdft_mark am = gdft_arena_mark();
     gdft_wfn w_win = *w;
     int64_t core_w = core, o = o_full, v = v_full;
-    if (!(o_full * v_full <= 256 && nmo <= 48) && (o_full > 10 || v_full > 20)) {
+    const char *win_env = getenv("GDFT_EOM_WINDOW");
+    if (win_env && win_env[0] == '1' && (o_full > 10 || v_full > 20)) {
         o = o_full > 10 ? 10 : o_full;
         v = v_full > 20 ? 20 : v_full;
         core_w = mol->nocc - o;
@@ -2568,7 +2570,8 @@ int gdft_gfccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     gdft_wfn w_win = *w;
     int64_t core_w = core, o = o_full, v = v_full;
     int windowed = 0;
-    if (!(o_full * v_full <= 256 && nmo <= 48) && (o_full > 10 || v_full > 20)) {
+    const char *win_env = getenv("GDFT_EOM_WINDOW");
+    if (win_env && win_env[0] == '1' && (o_full > 10 || v_full > 20)) {
         o = o_full > 10 ? 10 : o_full;
         v = v_full > 20 ? 20 : v_full;
         core_w = mol->nocc - o;

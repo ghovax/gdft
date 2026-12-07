@@ -358,6 +358,56 @@ int gdft_cosx_td_grad(const td_op *op, const double *d0, const double *p_diff,
     return status;
 }
 
+typedef int (*td_grad_intg_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
+
+static void td_metric_grad_stream(int64_t fn, int64_t w2, const int64_t *offs, int64_t norb,
+    int64_t nsh, int64_t n, int64_t naux, const double *metric, double *rows,
+    const int *atm, int natm, const int *bas, const double *env, int nthreads) {
+    int64_t max_sh = 1;
+    for (int64_t s = norb; s < nsh; s++) {
+        const int64_t ns = offs[s + 1] - offs[s];
+        if (ns > max_sh) max_sh = ns;
+    }
+    const int nth = nthreads > 1 ? nthreads : 1;
+    const td_grad_intg_fn cfn = (td_grad_intg_fn)fn;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nth > 1 && nsh - norb >= 2)
+#endif
+    {
+        const gdft_mark tm = gdft_arena_mark();
+        double *blk = gdft_take((size_t)(3 * max_sh * max_sh) * sizeof(double));
+        double *work = gdft_take((size_t)(w2 > 0 ? w2 : 1) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t i = norb; i < nsh; i++) {
+            const int64_t ni = offs[i + 1] - offs[i], i0 = offs[i] - n;
+            memset(rows + 3 * i0, 0, (size_t)(3 * ni) * sizeof(double));
+            if (!blk || !work) continue;
+            for (int64_t j = norb; j < nsh; j++) {
+                const int64_t nj = offs[j + 1] - offs[j], j0 = offs[j] - n;
+                double m_max = 0.0;
+                for (int64_t a = 0; a < ni; a++) {
+                    const double *mrow = metric + (i0 + a) * naux + j0;
+                    for (int64_t b = 0; b < nj; b++) {
+                        const double av = fabs(mrow[b]);
+                        if (av > m_max) m_max = av;
+                    }
+                }
+                if (m_max <= 1.0e-15) continue;
+                int shs[2] = { (int)i, (int)j };
+                if (!cfn(blk, NULL, shs, (int *)atm, natm, (int *)bas, (int)nsh, (double *)env, NULL, work))
+                    continue;
+                for (int c = 0; c < 3; c++)
+                    for (int64_t b = 0; b < nj; b++)
+                        for (int64_t a = 0; a < ni; a++)
+                            rows[3 * (i0 + a) + c] += blk[(c * nj + b) * ni + a] * metric[(i0 + a) * naux + (j0 + b)];
+            }
+        }
+        gdft_arena_free(tm);
+    }
+}
+
 static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double *y, int triplet, int paired,
     double *grad) {
     GDFT_SPAN_FN("excited");
@@ -373,8 +423,8 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
     double *dens = gdft_take((size_t)nn * sizeof(double)), *schw = gdft_take((size_t)(norb * norb) * sizeof(double));
     double *orb = gdft_take_zeros((size_t)(3 * norb) * sizeof(double)), *aux = gdft_take_zeros((size_t)(3 * nax) * sizeof(double));
     double *coeff = gdft_take_zeros((size_t)(3 * naux) * sizeof(double)), *owned = NULL;
-    double *deriv = gdft_take_zeros((size_t)(3 * naux * naux) * sizeof(double)), *rows = gdft_take((size_t)(3 * naux) * sizeof(double));
-    int status = !wts || !met || !metric || !dens || !schw || !orb || !aux || !coeff || !deriv || !rows;
+    double *rows = gdft_take((size_t)(3 * naux) * sizeof(double));
+    int status = !wts || !met || !metric || !dens || !schw || !orb || !aux || !coeff || !rows;
     if (!status) {
         for (int64_t e = 0; e < nn; e++)
             dens[e] = op->w->D_f[e];
@@ -405,9 +455,8 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
         gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, d->offs, ao_sh, aux_sh, wts, coeff, dens, n, schw, TD_SCREEN, orb,
             aux, m->atm, m->natm, d->bas, d->nsh, d->env, nthreads);
         ci->opt_del(&opt);
-        gdft_int_mat(ci->iperi2c, 0, w2, deriv, d->offs, aux_sh, aux_sh, 0, 3, naux, naux, m->atm, m->natm, d->bas,
-            d->nsh, d->env, nthreads);
-        gdft_metric_grad(deriv, metric, naux, rows, nthreads);
+        td_metric_grad_stream(ci->iperi2c, w2, d->offs, norb, d->nsh, n, naux, metric, rows,
+            m->atm, m->natm, d->bas, d->env, nthreads);
         for (int64_t s = 0; s < d->nsh; s++) {
             const int a = d->bas[s * BAS_SLOTS + ATOM_OF];
             for (int k = 0; k < 3; k++) {

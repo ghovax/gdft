@@ -161,15 +161,16 @@ int gdft_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     double *tmp_on = gdft_take((size_t)(o * n) * sizeof(double));
     double *d_ia = gdft_take((size_t)ov * sizeof(double));
     /* Per-frequency scratch for parallel quadrature */
-    double *thr_q = gdft_take((size_t)((int64_t)nth * nfit * nfit) * sizeof(double));
+    const int use_lr = (nfit > 128 && kind != GDFT_RPA_SOSEX);
+    double *thr_q = use_lr ? NULL : gdft_take((size_t)((int64_t)nth * nfit * nfit) * sizeof(double));
     double *thr_bd = gdft_take((size_t)((int64_t)nth * nfit * ov) * sizeof(double));
-    double *thr_ev = gdft_take((size_t)((int64_t)nth * nfit) * sizeof(double));
-    double *thr_u = gdft_take((size_t)((int64_t)nth * nfit * nfit) * sizeof(double));
+    double *thr_ev = use_lr ? NULL : gdft_take((size_t)((int64_t)nth * nfit) * sizeof(double));
+    double *thr_u = use_lr ? NULL : gdft_take((size_t)((int64_t)nth * nfit * nfit) * sizeof(double));
     double *e_drpa_k = gdft_take_zeros((size_t)nw * sizeof(double));
     double *e_sig_k = gdft_take_zeros((size_t)nw * sizeof(double));
     double *e_sosex_k = gdft_take_zeros((size_t)nw * sizeof(double));
-    if (!om || !wt || !bov || !c_occ || !c_vir || !tmp_on || !d_ia || !thr_q || !thr_bd
-        || !thr_ev || !thr_u || !e_drpa_k || !e_sig_k || !e_sosex_k) {
+    if (!om || !wt || !bov || !c_occ || !c_vir || !tmp_on || !d_ia || !thr_bd
+        || (!use_lr && (!thr_q || !thr_ev || !thr_u)) || !e_drpa_k || !e_sig_k || !e_sosex_k) {
         gdft_arena_free(am);
         return -1;
     }
@@ -195,10 +196,10 @@ int gdft_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
 #endif
         const double wk = om[k];
         const double w2 = wk * wk;
-        double *qk = thr_q + (int64_t)tid * nfit * nfit;
+        double *qk = use_lr ? NULL : (thr_q + (int64_t)tid * nfit * nfit);
         double *bd = thr_bd + (int64_t)tid * nfit * ov;
-        double *ev = thr_ev + (int64_t)tid * nfit;
-        double *uk = thr_u + (int64_t)tid * nfit * nfit;
+        double *ev = use_lr ? NULL : (thr_ev + (int64_t)tid * nfit);
+        double *uk = use_lr ? NULL : (thr_u + (int64_t)tid * nfit * nfit);
 
         /* Scale B_ov by 4 * D_ia(i*omega_k) = 4 * Delta_ia / (Delta_ia^2 + omega_k^2) */
         for (int64_t P = 0; P < nfit; P++) {
@@ -209,32 +210,25 @@ int gdft_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
                 bdp[ia] = bp[ia] * (4.0 * del / (del * del + w2));
             }
         }
-        /* Q(i*omega_k) = B_ov * (4 D(i*omega_k) B_ov^T) */
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, bd, ov, bov, ov, 0.0, qk, nfit);
-        for (int64_t P = 0; P < nfit; P++)
-            for (int64_t Q = P + 1; Q < nfit; Q++) {
-                const double avg = 0.5 * (qk[P * nfit + Q] + qk[Q * nfit + P]);
-                qk[P * nfit + Q] = avg;
-                qk[Q * nfit + P] = avg;
-            }
-
         double sd = 0.0, ss = 0.0;
-        if (nfit > 128) {
-            /* Low-rank randomized subspace decomposition of Q_k (rank <= 96) avoiding O(nfit^3) eigh. */
+        if (use_lr) {
+            /* Matrix-free randomized subspace decomposition of Q_k = bd * bov^T (rank <= 96). */
             const int64_t rk = 96;
             const gdft_mark lmk = gdft_arena_mark();
             double *ql = gdft_take((size_t)(nfit * rk) * sizeof(double));
             double *yl = gdft_take((size_t)(nfit * rk) * sizeof(double));
+            double *wl = gdft_take((size_t)(ov * rk) * sizeof(double));
             double *tl = gdft_take((size_t)(rk * rk) * sizeof(double));
             double *el = gdft_take((size_t)rk * sizeof(double));
-            if (ql && yl && tl && el) {
+            if (ql && yl && wl && tl && el) {
                 uint64_t st = 0x9e3779b97f4a7c15ULL ^ (uint64_t)k;
                 for (int64_t idx = 0; idx < nfit * rk; idx++) {
                     st ^= st >> 12; st ^= st << 25; st ^= st >> 27;
                     ql[idx] = (double)((st * 0x2545F4914F6CDD1DULL) >> 11) * (1.0 / 9007199254740992.0) - 0.5;
                 }
                 for (int pass = 0; pass < 2; pass++) {
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, rk, nfit, 1.0, qk, nfit, ql, rk, 0.0, yl, rk);
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ov, rk, nfit, 1.0, bov, ov, ql, rk, 0.0, wl, rk);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, rk, ov, 1.0, bd, ov, wl, rk, 0.0, yl, rk);
                     for (int64_t j = 0; j < rk; j++) {
                         for (int64_t i = 0; i < j; i++) {
                             double dot = 0.0;
@@ -247,7 +241,8 @@ int gdft_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
                         for (int64_t P = 0; P < nfit; P++) ql[P * rk + j] = yl[P * rk + j] * inv;
                     }
                 }
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, rk, nfit, 1.0, qk, nfit, ql, rk, 0.0, yl, rk);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ov, rk, nfit, 1.0, bov, ov, ql, rk, 0.0, wl, rk);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, rk, ov, 1.0, bd, ov, wl, rk, 0.0, yl, rk);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, rk, rk, nfit, 1.0, ql, rk, yl, rk, 0.0, tl, rk);
                 for (int64_t i = 0; i < rk; i++)
                     for (int64_t j = i + 1; j < rk; j++)
@@ -262,6 +257,13 @@ int gdft_rpa_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
             }
             gdft_arena_free(lmk);
         } else {
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, bd, ov, bov, ov, 0.0, qk, nfit);
+            for (int64_t P = 0; P < nfit; P++)
+                for (int64_t Q = P + 1; Q < nfit; Q++) {
+                    const double avg = 0.5 * (qk[P * nfit + Q] + qk[Q * nfit + P]);
+                    qk[P * nfit + Q] = avg;
+                    qk[Q * nfit + P] = avg;
+                }
             memcpy(uk, qk, (size_t)(nfit * nfit) * sizeof(double));
             gdft_eigh(bl, nfit, uk, ev);
             for (int64_t P = 0; P < nfit; P++) {

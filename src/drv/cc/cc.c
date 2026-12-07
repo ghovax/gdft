@@ -2480,10 +2480,25 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     {
         GDFT_SPAN(sp_dom, "cc", "dlpno_pao_dom");
         const gdft_mark dm = gdft_arena_mark();
+        double *sh_rad = gdft_take((size_t)nbas * sizeof(double));
+        for (int64_t s = 0; s < nbas; s++) {
+            const int np_s = mol->bas[s * BAS_SLOTS + NPRIM_OF];
+            const double *ex_s = mol->env + mol->bas[s * BAS_SLOTS + PTR_EXP];
+            double amin = 1e30;
+            for (int k = 0; k < np_s; k++) if (ex_s[k] > 0.0 && ex_s[k] < amin) amin = ex_s[k];
+            sh_rad[s] = (amin < 1e29) ? sqrt(27.631021115928547 / amin) : 0.0;
+        }
         double *doi_sh = gdft_take_zeros((size_t)(nbas * nbas) * sizeof(double));
         for (int64_t s1 = 0; s1 < nbas; s1++) {
+            const int a1 = (int)mol->sh_atm[s1];
+            const double *r1 = mol->env + mol->atm[a1 * ATM_SLOTS + PTR_COORD];
             doi_sh[s1 * nbas + s1] = cc_shell_pair_doi(mol, s1, s1);
             for (int64_t s2 = s1 + 1; s2 < nbas; s2++) {
+                const int a2 = (int)mol->sh_atm[s2];
+                const double *r2 = mol->env + mol->atm[a2 * ATM_SLOTS + PTR_COORD];
+                const double dx = r1[0] - r2[0], dy = r1[1] - r2[1], dz = r1[2] - r2[2];
+                const double rcut = sh_rad[s1] + sh_rad[s2];
+                if (dx * dx + dy * dy + dz * dz > rcut * rcut) continue;
                 const double dv = cc_shell_pair_doi(mol, s1, s2);
                 doi_sh[s1 * nbas + s2] = doi_sh[s2 * nbas + s1] = dv;
             }

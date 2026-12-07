@@ -33,6 +33,56 @@ static inline void cc_gact_add(int64_t nfit, int64_t m, const double *b_act, dou
 }
 
 /* Finish DF analytic gradient directly from 3-index g_act(nfit, m, m) and 1-PDM (p_oo, p_vv, p_ov). */
+typedef int (*cc_grad_intg_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
+
+static void cc_metric_grad_stream(int64_t fn, int64_t w2, const int64_t *offs, int64_t norb,
+    int64_t nsh, int64_t n, int64_t naux, const double *metric, double *rows,
+    const int *atm, int natm, const int *bas, const double *env, int nthreads) {
+    int64_t max_sh = 1;
+    for (int64_t s = norb; s < nsh; s++) {
+        const int64_t ns = offs[s + 1] - offs[s];
+        if (ns > max_sh) max_sh = ns;
+    }
+    const int nth = nthreads > 1 ? nthreads : 1;
+    const cc_grad_intg_fn cfn = (cc_grad_intg_fn)fn;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nth > 1 && nsh - norb >= 2)
+#endif
+    {
+        const gdft_mark tm = gdft_arena_mark();
+        double *blk = gdft_take((size_t)(3 * max_sh * max_sh) * sizeof(double));
+        double *work = gdft_take((size_t)(w2 > 0 ? w2 : 1) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t i = norb; i < nsh; i++) {
+            const int64_t ni = offs[i + 1] - offs[i], i0 = offs[i] - n;
+            memset(rows + 3 * i0, 0, (size_t)(3 * ni) * sizeof(double));
+            if (!blk || !work) continue;
+            for (int64_t j = norb; j < nsh; j++) {
+                const int64_t nj = offs[j + 1] - offs[j], j0 = offs[j] - n;
+                double m_max = 0.0;
+                for (int64_t a = 0; a < ni; a++) {
+                    const double *mrow = metric + (i0 + a) * naux + j0;
+                    for (int64_t b = 0; b < nj; b++) {
+                        const double av = fabs(mrow[b]);
+                        if (av > m_max) m_max = av;
+                    }
+                }
+                if (m_max <= 1.0e-15) continue;
+                int shs[2] = { (int)i, (int)j };
+                if (!cfn(blk, NULL, shs, (int *)atm, natm, (int *)bas, (int)nsh, (double *)env, NULL, work))
+                    continue;
+                for (int c = 0; c < 3; c++)
+                    for (int64_t b = 0; b < nj; b++)
+                        for (int64_t a = 0; a < ni; a++)
+                            rows[3 * (i0 + a) + c] += blk[(c * nj + b) * ni + a] * metric[(i0 + a) * naux + (j0 + b)];
+            }
+        }
+        gdft_arena_free(tm);
+    }
+}
+
 static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int64_t core,
     int64_t oo, int64_t vv, const double *p_oo, const double *p_vv, const double *p_ov,
     const double *b_act, const double *g_act, double *grad) {
@@ -327,7 +377,6 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         double *orb = gdft_take_zeros((size_t)(3 * m->nbas) * sizeof(double));
         double *aux = gdft_take_zeros((size_t)(3 * (w->df.nsh - m->nbas)) * sizeof(double));
         double *cz = gdft_take_zeros((size_t)naux * sizeof(double));
-        double *deriv = gdft_take_zeros((size_t)(3 * naux * naux) * sizeof(double));
         double *rows = gdft_take((size_t)(3 * naux) * sizeof(double));
         mp2_metric_to_aux(bl, &w->df.mf, m_fit, 4.0, metric, nthreads);
         for (int64_t e = 0; e < m->nbas * m->nbas; e++)
@@ -344,9 +393,8 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         gdft_3c_grad(job->ci->iperi3c, (int64_t)opt, w1, w->df.offs, ao_sh, aux_sh, wts, cz, w->D_f, n,
             schw, _CC_GRAD_TOL, orb, aux, (int *)m->atm, m->natm, w->df.bas, w->df.nsh, w->df.env, nthreads);
         job->ci->opt_del(&opt);
-        gdft_int_mat(job->ci->iperi2c, 0, w2, deriv, w->df.offs, aux_sh, aux_sh, 0, 3, naux, naux,
-            (int *)m->atm, m->natm, w->df.bas, w->df.nsh, w->df.env, nthreads);
-        gdft_metric_grad(deriv, metric, naux, rows, nthreads);
+        cc_metric_grad_stream(job->ci->iperi2c, w2, w->df.offs, m->nbas, w->df.nsh, n, naux,
+            metric, rows, (int *)m->atm, m->natm, w->df.bas, w->df.env, nthreads);
         for (int64_t s = 0; s < w->df.nsh; s++) {
             const int a = w->df.bas[s * BAS_SLOTS + ATOM_OF];
             for (int k = 0; k < 3; k++) {
@@ -1722,21 +1770,14 @@ int gdft_dlpno_cc_grad(const void *wfn_v, const gdft_job *job, const void *mol_v
         return -1;
     }
     const int64_t o = mol->nocc - core, v = w_pno.nmo - mol->nocc;
-    const double tcut_pairs = (opts && opts->tcut_pairs > 0.0) ? opts->tcut_pairs : 1.0e-4;
-    int st = 0;
-    if (o * v > 256) {
-        double e_dlpno_mp2 = 0.0;
-        st = gdft_dlpno_mp2_grad(&w_pno, job, mol, NULL, tcut_pno, tcut_pairs, &e_dlpno_mp2, grad);
-    } else {
-        const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
-        const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
-        double e_chk = 0.0;
-        double *t1 = NULL, *t2 = NULL;
-        st = posthf_cc_capped(&w_pno, job, mol, GDFT_CC_CCSD, maxit, tol, &e_chk, &t1, &t2, NULL);
-        if (!st)
-            st = cc_grad_core(&w_pno, job, mol, GDFT_CC_CCSD, core, o, v, t1, t2, NULL, grad);
-        free(t1), free(t2);
-    }
+    const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
+    const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
+    double e_chk = 0.0;
+    double *t1 = NULL, *t2 = NULL;
+    int st = posthf_cc_capped(&w_pno, job, mol, GDFT_CC_CCSD, maxit, tol, &e_chk, &t1, &t2, NULL);
+    if (!st)
+        st = cc_grad_core(&w_pno, job, mol, GDFT_CC_CCSD, core, o, v, t1, t2, NULL, grad);
+    free(t1), free(t2);
     gdft_arena_free(pmk);
     return st;
 }
