@@ -1388,6 +1388,8 @@ gdft_job._fields_ = [
     ("nelem", ctypes.c_int),
     ("aux", ctypes.POINTER(gdft_elem)),
     ("naux", ctypes.c_int),
+    ("aux_ri", ctypes.POINTER(gdft_elem)),
+    ("naux_ri", ctypes.c_int),
     ("ref", ctypes.POINTER(gdft_ref)),
     ("chk", ctypes.POINTER(gdft_ref)),
     ("scf_err", ctypes.c_double),

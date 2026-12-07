@@ -201,6 +201,8 @@ typedef struct {
     int nelem;
     const gdft_elem *aux; /* fitting basis */
     int naux;
+    const gdft_elem *aux_ri; /* optional RI-MP2 auxiliary basis (NULL reuses aux) */
+    int naux_ri;
     const gdft_ref *ref; /* J, K and their gradient come from here instead of fitting */
     const gdft_ref *chk; /* compare the fitted two-electron gradient with this one */
     double scf_err; /* largest DIIS error element at convergence; 0 means 2e-4 */

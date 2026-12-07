@@ -49,7 +49,7 @@ typedef struct {
     const gdft_dfit *df_jk;
     const gdft_dfit *df_ri;
     int nthreads, ns, natm;
-    int64_t n, nmo, nn, nfit, naux, nx, core, dim;
+    int64_t n, nmo, nn, nfit, naux, nfit_jk, naux_jk, nx, core, dim;
     int64_t O[2], o[2], v[2], off[3];
     int64_t o_max, v_max, oa_max;
     int64_t nu, nx_u;
@@ -62,11 +62,12 @@ typedef struct {
     double *p_oo_full[2], *p_unrel[2], *v_unrel[2], *p_tot[2], *v_tot[2];
     double *m_fit, *l_ov, *rhs, *z_sol, *p_tot_sum, *w_mp2, *xc_map, *xc_ground;
     double *wts_fit, *wts, *metric_f, *g_aux[2];
+    double *wts_fit_jk, *wts_jk, *metric_f_jk, *metric_d_jk;
     double *metric_d, *c_mp2, *c_scf;
 
     double *h_mp2;
-    double *h_d, *v2_d, *b_ov_exp[2], *x_occ_exp[2], *x_vrt_exp[2];
-    int64_t *aux_atm;
+    double *h_d, *v2_d, *v2_d_jk, *b_ov_exp[2], *x_occ_exp[2], *x_vrt_exp[2];
+    int64_t *aux_atm, *aux_atm_jk;
 
     double *rhs_z, *z_d, *p_tot_x_sum, *p_tot_x_s, *w_mp2_x, *gamma_x_all[2];
     double *m_fit_x_all, *c_mp2_x_all, *c_scf_x_all, *d_scf_x_all;

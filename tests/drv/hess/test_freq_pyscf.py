@@ -779,3 +779,102 @@ def test_dcpscf_bcsr_hessian_parity(monkeypatch: pytest.MonkeyPatch) -> None:
 
     err = float(np.max(np.abs(h_bcsr - h_dense)))
     assert err < 1e-4, f"BCSR D-CPSCF Hessian max diff {err:.6e} >= 1e-4"
+
+
+def test_opt_freq_mp2_ccpvtz_precision(g16_bin: str) -> None:
+    """Dual-aux MP2/cc-pVTZ (aug-cc-pVQZ-JKFIT + cc-pV5Z-RI) with tightened Opt Freq matches exact 4c MP2."""
+    import re
+    import subprocess
+
+    from pyscf import gto
+    from pyscf import mp as pmp
+    from pyscf import scf as pscf
+    from scipy.optimize import minimize
+
+    def _run_opt_freq(geom: str) -> tuple[float, list[float]]:
+        gjf_txt = f"#p opt freq mp2/cc-pvtz\n\nopt freq\n\n0 1\n{geom}\n\n"
+        out = subprocess.run(
+            [g16_bin],
+            input=gjf_txt,
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=True,
+        ).stdout
+        e_val = float(
+            re.findall(r"EUMP2\s*=\s*([-0-9.DdEe+]+)", out)[-1].replace("D", "E")
+        )
+        freqs = [
+            float(x)
+            for m in re.findall(r"Frequencies --\s*(.*)", out)
+            for x in m.split()
+        ]
+        return e_val, freqs
+
+    h2o_geom = "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692"
+    e_h2o, f_h2o = _run_opt_freq(h2o_geom)
+
+    mol = gto.M(
+        atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+        basis="cc-pvtz",
+        unit="Angstrom",
+        verbose=0,
+    )
+    x0 = mol.atom_coords(unit="Bohr").reshape(-1)
+
+    def _eg(x: np.ndarray) -> tuple[float, np.ndarray]:
+        m2 = mol.copy()
+        m2.set_geom_(x.reshape(-1, 3), unit="Bohr")
+        mf = pscf.RHF(m2)
+        mf.conv_tol = 1e-12
+        mf.conv_tol_grad = 1e-10
+        mf.kernel()
+        pt = pmp.MP2(mf).set(frozen=1)
+        pt.kernel()
+        return float(pt.e_tot), np.asarray(pt.nuc_grad_method().kernel()).reshape(-1)
+
+    opt = minimize(
+        _eg, x0, jac=True, method="BFGS", options={"gtol": 1e-7, "maxiter": 40}
+    )
+    mol_eq = mol.copy()
+    mol_eq.set_geom_(opt.x.reshape(-1, 3), unit="Bohr")
+    e_ref_h2o, _ = _eg(opt.x)
+
+    h_step = 1e-4
+    coords0 = mol_eq.atom_coords(unit="Bohr")
+    h_fd = np.zeros((9, 9))
+    for i in range(9):
+        for sgn in (1.0, -1.0):
+            c = coords0.copy()
+            c[i // 3, i % 3] += sgn * h_step
+            _, g = _eg(c.reshape(-1))
+            h_fd[:, i] += sgn * g / (2.0 * h_step)
+    h_fd = 0.5 * (h_fd + h_fd.T)
+    f_ref_h2o = frequencies(h_fd, ["O", "H", "H"], mol_eq.atom_coords(unit="Angstrom"))
+
+    de_h2o = abs(e_h2o - e_ref_h2o)
+    df_h2o = np.abs(np.asarray(f_h2o) - f_ref_h2o)
+    assert de_h2o < 1.0e-5, f"H2O MP2/cc-pVTZ |dE|={de_h2o:.3e} >= 1e-5 Ha"
+    assert float(np.mean(df_h2o)) < 0.05, (
+        f"H2O freq MAE={np.mean(df_h2o):.4f} >= 0.05 cm^-1"
+    )
+    assert float(np.max(df_h2o)) < 0.08, (
+        f"H2O freq max={np.max(df_h2o):.4f} >= 0.08 cm^-1"
+    )
+
+    ph3_geom = (
+        "P 0.0 0.0 0.127\n"
+        "H 0.0 1.195 -0.648\n"
+        "H 1.035 -0.597 -0.648\n"
+        "H -1.035 -0.597 -0.648"
+    )
+    e_ph3, f_ph3 = _run_opt_freq(ph3_geom)
+    assert abs(e_ph3 - (-342.6575766391)) < 2.0e-5, (
+        f"PH3 |dE|={abs(e_ph3 + 342.6575766391):.3e}"
+    )
+    assert abs(f_ph3[1] - f_ph3[2]) < 0.02, (
+        f"PH3 E-mode split={abs(f_ph3[1] - f_ph3[2]):.4f}"
+    )
+    assert abs(f_ph3[4] - f_ph3[5]) < 0.02, (
+        f"PH3 E-mode split={abs(f_ph3[4] - f_ph3[5]):.4f}"
+    )

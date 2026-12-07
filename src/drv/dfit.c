@@ -92,7 +92,7 @@ void gdft_dfit_free(gdft_dfit *d) {
     memset(d, 0, sizeof(*d));
 }
 
-static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega, int force_pack) {
+static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega, int force_pack, const gdft_elem *aux_elems, int aux_nelem) {
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
     const double tol = job->dfit_tol > 0.0 ? job->dfit_tol : _DFIT_TOL;
@@ -103,8 +103,8 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     uint8_t gen_used[128] = { 0 };
     memset(gen_aux, 0, sizeof(gen_aux));
     int64_t nsh = m->nbas, nprim = 0, env_len = PTR_ENV_START;
-    for (int k = 0; k < job->naux; k++)
-        eb[job->aux[k].z] = &job->aux[k];
+    for (int k = 0; k < aux_nelem; k++)
+        eb[aux_elems[k].z] = &aux_elems[k];
     for (int k = 0; k < job->nelem; k++)
         ob[job->elems[k].z] = &job->elems[k];
     for (int a = 0; a < m->natm; a++) {
@@ -273,15 +273,19 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
 }
 
 double *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
-    return dfit_init_impl(ctx, job, m, schwarz, omega, 0);
+    return dfit_init_impl(ctx, job, m, schwarz, omega, 0, job->aux, job->naux);
 }
 
 double *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
-    return dfit_init_impl(ctx, job, m, schwarz, 0.0, 0);
+    return dfit_init_impl(ctx, job, m, schwarz, 0.0, 0, job->aux, job->naux);
+}
+
+double *gdft_dfit_init_aux(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, const gdft_elem *aux, int naux) {
+    return dfit_init_impl(ctx, job, m, schwarz, 0.0, 0, aux, naux);
 }
 
 double *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
-    return dfit_init_impl(ctx, job, m, schwarz, 0.0, 1);
+    return dfit_init_impl(ctx, job, m, schwarz, 0.0, 1, job->aux, job->naux);
 }
 
 /* adds the fitted two-electron gradient of the total density; occ holds L_s with D_s = L_s L_s^T of nset orbital

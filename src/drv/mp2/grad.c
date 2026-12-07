@@ -22,7 +22,9 @@ int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core,
     double *const *gamma, double **y_pi, double **y_pa, double *l_ov, double *const *p_oo_full,
     double *const *p_unrel) {
         const gdft_blas *bl = job->bl;
-    const int64_t n = w->n, nmo = w->nmo, nn = n * n, nfit = w->df.nfit;
+    const gdft_dfit *df_jk = NULL, *df_ri = NULL;
+    mp2_select_aux_roles(w, &df_jk, &df_ri);
+    const int64_t n = w->n, nmo = w->nmo, nn = n * n, nfit = df_ri->nfit;
     const int nthreads = job->nthreads;
     const int saved = bl->get_threads ? bl->get_threads() : 0;
     int status = 0;
@@ -65,7 +67,7 @@ int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core,
                 double *xv_loc = xv_parts + (size_t)gdft_tid() * xv_stride;
 #pragma omp for schedule(static)
                 for (int64_t p = 0; p < nfit; p++) {
-                    const double *bp = w->dfb + p * nn;
+                    const double *bp = df_ri->store + p * nn;
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, os, n, 1.0, bp, n, co, os, 0.0, bko, os);
                     for (int64_t i = 0; i < os; i++)
                         memcpy(gv + i * vs, gamma[s] + (i * nfit + p) * vs, (size_t)vs * sizeof(double));
@@ -191,12 +193,11 @@ int mp2_weighted_dens(const gdft_wfn *w, const gdft_job *job, int ns, int64_t co
 }
 
 /* Two-electron DF gradient of MP2 2-PDM + cross Coulomb + cross HF exchange. */
-static int mp2_grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int ns, int64_t core,
-    const int64_t *O, const int64_t *o, const int64_t *v, double *const *gamma, const double *m_fit,
-    double *const *p_tot, const double *p_tot_sum, double *part) {
+static int mp2_grad_2e_pass(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_dfit *d,
+    int do_ri, int do_jk, int ns, int64_t core, const int64_t *O, const int64_t *o, const int64_t *v,
+    double *const *gamma, const double *m_fit, double *const *p_tot, const double *p_tot_sum, double *part) {
     const gdft_blas *bl = job->bl;
     const gdft_cint *ci = job->ci;
-    const gdft_dfit *d = &w->df;
     const int nthreads = job->nthreads;
     const int64_t n = w->n, nmo = w->nmo, nn = n * n, nfit = d->nfit, naux = d->mf.naux;
     const int64_t norb = m->nbas, nax = d->nsh - norb;
@@ -213,7 +214,7 @@ static int mp2_grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
 
     if (!bad) {
         memset(wts_fit, 0, (size_t)(nfit * nn) * sizeof(double));
-        for (int s = 0; s < ns && !bad; s++) {
+        if (do_ri) for (int s = 0; s < ns && !bad; s++) {
             if (o[s] <= 0 || v[s] <= 0)
                 continue;
             const int64_t os = o[s], vs = v[s], Os = O[s];
@@ -256,7 +257,7 @@ static int mp2_grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
             free(co), free(cv);
         }
         const double hyb = (double)job->func->hyb_x;
-        if (!bad && hyb != 0.0) {
+        if (!bad && do_jk && hyb != 0.0) {
             double *m_x = calloc((size_t)(nfit * nfit), sizeof(double));
             if (!m_x)
                 bad = 1;
@@ -284,7 +285,7 @@ static int mp2_grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
 #pragma omp for schedule(static)
                     for (int64_t p = 0; p < nfit; p++) {
                         double *xp = xk + p * n * Os, *yp = yk + p * n * Os;
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, Os, n, 1.0, w->dfb + p * nn, n, co, Os, 0.0, xp, Os);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, Os, n, 1.0, d->store + p * nn, n, co, Os, 0.0, xp, Os);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, Os, n, 1.0, p_tot[s], n, xp, Os, 0.0, yp, Os);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, Os, 1.0, yp, Os, co, Os, 0.0, ao, n);
                         double *dst = wts_fit + p * nn;
@@ -308,9 +309,10 @@ static int mp2_grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
                 gdft_metfac_rx(bl, &d->mf, nn, wts_fit, nthreads);
             else
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, nn, nfit, 1.0, d->mf.rm12, nfit, wts_fit, nn, 0.0, wts, nn);
-            bad |= mp2_metric_to_aux(bl, &d->mf, m_fit, 4.0, metric, nthreads) != 0;
+            if (do_ri)
+                bad |= mp2_metric_to_aux(bl, &d->mf, m_fit, 4.0, metric, nthreads) != 0;
         }
-        if (!bad) {
+        if (!bad && do_jk) {
             double *dens_in = malloc((size_t)(2 * nn) * sizeof(double));
             double *c_out = malloc((size_t)(2 * naux) * sizeof(double));
             if (!dens_in || !c_out)
@@ -318,7 +320,7 @@ static int mp2_grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
             else {
                 for (int64_t e = 0; e < nn; e++)
                     dens_in[e] = (double)p_tot_sum[e], dens_in[nn + e] = w->D[e];
-                gdft_df_coul(bl, w->dfb, &d->mf, n, d->pack, dens_in, 2, c_out, NULL, nthreads);
+                gdft_df_coul(bl, d->store, &d->mf, n, d->pack, dens_in, 2, c_out, NULL, nthreads);
                 const double *cmp2 = c_out, *cscf = c_out + naux;
 #pragma omp parallel num_threads(nthreads)
                 {
@@ -370,6 +372,19 @@ static int mp2_grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         gdft_big_free(wts);
     free(schw), free(orb), free(aux), free(coeff_zero), free(metric), free(deriv), free(rows);
     return bad ? -1 : 0;
+}
+
+static int mp2_grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int ns, int64_t core,
+    const int64_t *O, const int64_t *o, const int64_t *v, double *const *gamma, const double *m_fit,
+    double *const *p_tot, const double *p_tot_sum, double *part) {
+    const gdft_dfit *df_jk = NULL, *df_ri = NULL;
+    mp2_select_aux_roles(w, &df_jk, &df_ri);
+    if (df_ri == df_jk)
+        return mp2_grad_2e_pass(w, job, m, df_jk, 1, 1, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
+    int st = mp2_grad_2e_pass(w, job, m, df_ri, 1, 0, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
+    if (!st)
+        st = mp2_grad_2e_pass(w, job, m, df_jk, 0, 1, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
+    return st;
 }
 
 /* Double-hybrid XC grid derivative: tr(P_tot * V_xc^x[D_SCF]). */
@@ -443,9 +458,11 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
     GDFT_SPAN_FN("drv");
     if (!w->dfb || w->df.pack || wt == 0.0)
         return w->dfb && !w->df.pack ? 0 : -1;
+    const gdft_dfit *df_jk = NULL, *df_ri = NULL;
+    mp2_select_aux_roles(w, &df_jk, &df_ri);
     const gdft_blas *bl = job->bl;
     const int nthreads = job->nthreads;
-    const int64_t n = w->n, nmo = w->nmo, nn = n * n, nfit = w->df.nfit;
+    const int64_t n = w->n, nmo = w->nmo, nn = n * n, nfit = df_ri->nfit;
     const int ns = m->nspin;
     const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
     const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
@@ -489,7 +506,7 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
                 status = -1;
             else {
                 memset(gamma[s], 0, (size_t)(o[s] * nfit * v[s]) * sizeof(double));
-                build_bov(bl, nfit, n, nmo, core, o[s], v[s], w->dfb, w->C_f + s * n * nmo, b_ov[s], nthreads);
+                build_bov(bl, nfit, n, nmo, core, o[s], v[s], df_ri->store, w->C_f + s * n * nmo, b_ov[s], nthreads);
             }
         }
     }
@@ -1080,9 +1097,11 @@ int gdft_lt_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     GDFT_SPAN_FN("drv");
     if (!w || !job || !m || !grad || !w->dfb || w->df.pack || m->nspin != 1)
         return -1;
+    const gdft_dfit *df_jk = NULL, *df_ri = NULL;
+    mp2_select_aux_roles(w, &df_jk, &df_ri);
     const gdft_blas *bl = job->bl;
     const int nthreads = job->nthreads > 0 ? job->nthreads : 1;
-    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t n = w->n, nmo = w->nmo, nfit = df_ri->nfit;
     const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
     const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
     const int64_t core = nzc > frz ? nzc : frz;
@@ -1121,7 +1140,7 @@ int gdft_lt_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     double *b_w = gdft_take((size_t)(nfit * o * v) * sizeof(double));
     double *x_mat = gdft_take((size_t)(nfit * nfit) * sizeof(double));
     double *xb = gdft_take((size_t)(nfit * v) * sizeof(double));
-    build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nthreads);
+    build_bov(bl, nfit, n, nmo, core, o, v, df_ri->store, w->C_f, b_ov, nthreads);
 
     const double mu = 0.5 * (e_homo + e_lumo);
     double e_os = 0.0, e_ss = 0.0;

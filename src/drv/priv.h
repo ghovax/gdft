@@ -69,7 +69,7 @@ typedef struct {
     void *ref; /* backend state, when the job carries one */
     struct gdft_solv *solv; /* continuum of the job, null in the gas phase */
     gdft_tbls tbls;
-    gdft_dfit df, df_lr;
+    gdft_dfit df, df_lr, df_ri;
 } gdft_wfn;
 
 static inline double dot3(const double *a, const double *b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
@@ -179,6 +179,7 @@ int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const double *dens, i
 int gdft_ecp_hess(const gdft_mol *m, const gdft_blas *bl, const double *dens, int nthreads, double *hess, double *core_derivs);
 int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d);
 double *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
+double *gdft_dfit_init_aux(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, const gdft_elem *aux, int naux);
 double *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
 double *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega);
 int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,

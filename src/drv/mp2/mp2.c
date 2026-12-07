@@ -59,9 +59,12 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     GDFT_SPAN_FN("drv");
     if (!w->dfb || w->df.pack)
         return -1;
+    const gdft_dfit *df_jk = NULL, *df_ri = NULL;
+    mp2_select_aux_roles(w, &df_jk, &df_ri);
+    const double *dfb_ri = df_ri->store;
     const gdft_blas *bl = job->bl;
     const int nthreads = job->nthreads;
-    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t n = w->n, nmo = w->nmo, nfit = df_ri->nfit;
     /* Gen NZCore stages extra frozen core; 0 keeps the nfrozen default bit-identically */
     const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
     const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
@@ -75,7 +78,7 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
         double *b_ov = gdft_big_alloc((size_t)(o * nfit * v) * sizeof(double));
         if (!b_ov)
             return -1;
-        build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nthreads);
+        build_bov(bl, nfit, n, nmo, core, o, v, dfb_ri, w->C_f, b_ov, nthreads);
         const int64_t npairs = o * (o + 1) / 2;
         const int saved = bl->get_threads ? bl->get_threads() : 0;
         if (bl->set_threads)
@@ -183,9 +186,9 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     if ((oa > 0 && va > 0 && !ba) || (ob > 0 && vb > 0 && !bb))
         return gdft_big_free(ba), gdft_big_free(bb), -1;
     if (ba)
-        build_bov(bl, nfit, n, nmo, core, oa, va, w->dfb, w->C_f, ba, nthreads);
+        build_bov(bl, nfit, n, nmo, core, oa, va, dfb_ri, w->C_f, ba, nthreads);
     if (bb)
-        build_bov(bl, nfit, n, nmo, core, ob, vb, w->dfb, w->C_f + n * nmo, bb, nthreads);
+        build_bov(bl, nfit, n, nmo, core, ob, vb, dfb_ri, w->C_f + n * nmo, bb, nthreads);
 
     const int saved = bl->get_threads ? bl->get_threads() : 0;
     if (bl->set_threads)
@@ -974,7 +977,7 @@ int mp2_select_aux_roles(const gdft_wfn *w, const gdft_dfit **df_jk, const gdft_
     if (df_jk)
         *df_jk = &w->df;
     if (df_ri)
-        *df_ri = &w->df;
+        *df_ri = (w->df_ri.store && !w->df_ri.pack) ? &w->df_ri : &w->df;
     return 0;
 }
 
@@ -1041,6 +1044,7 @@ int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         return -1;
     const gdft_dfit *df_jk = NULL, *df_ri = NULL;
     mp2_select_aux_roles(w, &df_jk, &df_ri);
+    const double *dfb_ri = df_ri->store;
     const gdft_blas *bl = job->bl;
     const int nthreads = job->nthreads > 0 ? job->nthreads : 1;
     const int64_t n = w->n, nmo = w->nmo, nfit = df_ri->nfit;
@@ -1061,7 +1065,7 @@ int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         double *b_ov = gdft_big_alloc((size_t)(o * nfit * v) * sizeof(double));
         if (!b_ov)
             return -1;
-        build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nthreads);
+        build_bov(bl, nfit, n, nmo, core, o, v, dfb_ri, w->C_f, b_ov, nthreads);
         if (n >= 150 && o * v >= 4096
             && mp2_gpu_rmp2_e2(nfit, o, v, b_ov, w->eps + core, w->eps + core + o, e_os, e_ss) == 0) {
             gdft_big_free(b_ov);
@@ -1141,9 +1145,9 @@ int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     if ((oa > 0 && va > 0 && !ba) || (ob > 0 && vb > 0 && !bb))
         return gdft_big_free(ba), gdft_big_free(bb), -1;
     if (ba)
-        build_bov(bl, nfit, n, nmo, core, oa, va, w->dfb, w->C_f, ba, nthreads);
+        build_bov(bl, nfit, n, nmo, core, oa, va, dfb_ri, w->C_f, ba, nthreads);
     if (bb)
-        build_bov(bl, nfit, n, nmo, core, ob, vb, w->dfb, w->C_f + n * nmo, bb, nthreads);
+        build_bov(bl, nfit, n, nmo, core, ob, vb, dfb_ri, w->C_f + n * nmo, bb, nthreads);
     double os = 0.0, ss = 0.0;
     const int saved = mp2_blas_single(bl, nthreads > 1);
     if (ba && bb) {
@@ -1239,9 +1243,12 @@ int gdft_lt_dfmp2_energy(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     GDFT_SPAN_FN("drv");
     if (!w || !job || !m || !e_os || !w->dfb || w->df.pack)
         return -1;
+    const gdft_dfit *df_jk = NULL, *df_ri = NULL;
+    mp2_select_aux_roles(w, &df_jk, &df_ri);
+    const double *dfb_ri = df_ri->store;
     const gdft_blas *bl = job->bl;
     const int nthreads = job->nthreads > 0 ? job->nthreads : 1;
-    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t n = w->n, nmo = w->nmo, nfit = df_ri->nfit;
     const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
     const int64_t nzc = job->nzcore > 0 ? job->nzcore : 0;
     const int64_t core = nzc > frz ? nzc : frz;
@@ -1279,7 +1286,7 @@ int gdft_lt_dfmp2_energy(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         double *b_ov = gdft_big_alloc((size_t)(o * nfit * v) * sizeof(double));
         if (!b_ov)
             return -1;
-        build_bov(bl, nfit, n, nmo, core, o, v, w->dfb, w->C_f, b_ov, nthreads);
+        build_bov(bl, nfit, n, nmo, core, o, v, dfb_ri, w->C_f, b_ov, nthreads);
         const gdft_mark mark = gdft_arena_mark();
         double *x_mat = gdft_take((size_t)(nfit * nfit) * sizeof(double));
         const double mu = 0.5 * (e_homo + e_lumo);
@@ -1351,8 +1358,8 @@ int gdft_lt_dfmp2_energy(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     double *bb = gdft_big_alloc((size_t)(ob * nfit * vb) * sizeof(double));
     if (!ba || !bb)
         return gdft_big_free(ba), gdft_big_free(bb), -1;
-    build_bov(bl, nfit, n, nmo, core, oa, va, w->dfb, w->C_f, ba, nthreads);
-    build_bov(bl, nfit, n, nmo, core, ob, vb, w->dfb, w->C_f + n * nmo, bb, nthreads);
+    build_bov(bl, nfit, n, nmo, core, oa, va, dfb_ri, w->C_f, ba, nthreads);
+    build_bov(bl, nfit, n, nmo, core, ob, vb, dfb_ri, w->C_f + n * nmo, bb, nthreads);
     const gdft_mark mark = gdft_arena_mark();
     double *xa = gdft_take((size_t)(nfit * nfit) * sizeof(double));
     double *xb = gdft_take((size_t)(nfit * nfit) * sizeof(double));

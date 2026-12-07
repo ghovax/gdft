@@ -437,7 +437,16 @@ static libset SETS[] = {
     { "ccpvqzjkfit", "cc-pvqz-jkfit.gbs", NULL },
     { "augccpvdzjkfit", "aug-cc-pvdz-jkfit.gbs", NULL },
     { "augccpvtzjkfit", "aug-cc-pvtz-jkfit.gbs", NULL },
-    { "augccpvqzjkfit", "aug-cc-pvqz-jkfit.gbs", NULL }
+    { "augccpvqzjkfit", "aug-cc-pvqz-jkfit.gbs", NULL },
+    { "ccpvdzri", "cc-pvdz-ri.gbs", NULL },
+    { "ccpvtzri", "cc-pvtz-ri.gbs", NULL },
+    { "ccpvqzri", "cc-pvqz-ri.gbs", NULL },
+    { "ccpv5zri", "cc-pv5z-ri.gbs", NULL },
+    { "augccpvdzri", "aug-cc-pvdz-ri.gbs", NULL },
+    { "augccpvtzri", "aug-cc-pvtz-ri.gbs", NULL },
+    { "def2svpri", "def2-svp-ri.gbs", NULL },
+    { "def2tzvpri", "def2-tzvp-ri.gbs", NULL },
+    { "def2qzvpri", "def2-qzvp-ri.gbs", NULL }
 };
 
 /* Select a matched correlation-consistent JKFIT auxiliary basis for Dunning orbital sets
@@ -449,12 +458,31 @@ static const char *fit_key_for_basis(const char *basis) {
     if (!strcmp(basis, "ccpvdz"))
         return "ccpvtzjkfit";
     if (!strcmp(basis, "ccpvtz") || !strcmp(basis, "ccpvqz") || !strcmp(basis, "ccpv5z") || !strcmp(basis, "ccpv6z"))
-        return "ccpvqzjkfit";
+        return "augccpvqzjkfit";
     if (strstr(basis, "ccpvdz"))
         return "augccpvtzjkfit";
     if (strstr(basis, "ccpvtz") || strstr(basis, "ccpvqz") || strstr(basis, "ccpv5z") || strstr(basis, "ccpv6z"))
         return "augccpvqzjkfit";
     return "jkfit";
+}
+
+/* Select a dedicated RI-MP2 auxiliary basis for post-HF correlation; NULL reuses the JKFIT set. */
+static const char *ri_key_for_basis(const char *basis) {
+    if (!basis)
+        return NULL;
+    if (!strcmp(basis, "ccpvdz"))
+        return "ccpvqzri";
+    if (!strcmp(basis, "ccpvtz") || !strcmp(basis, "ccpvqz") || !strcmp(basis, "ccpv5z") || !strcmp(basis, "ccpv6z"))
+        return "ccpv5zri";
+    if (strstr(basis, "ccpvdz"))
+        return "augccpvtzri";
+    if (strstr(basis, "ccpvtz") || strstr(basis, "ccpvqz") || strstr(basis, "ccpv5z") || strstr(basis, "ccpv6z"))
+        return "ccpv5zri";
+    if (!strncmp(basis, "def2sv", 6))
+        return "def2tzvpri";
+    if (!strncmp(basis, "def2tzv", 7) || !strncmp(basis, "def2qzv", 7))
+        return "def2qzvpri";
+    return NULL;
 }
 
 static char *file_text(const char *path) {
@@ -1231,6 +1259,38 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     }
     if (!fit && strcmp(fit_key, "jkfit") != 0)
         fit = load_set("jkfit", err, cap);
+    const libset *fit_ri = NULL;
+    const int need_ri = (in->func == GJF_MP2 || (in->func >= GJF_B2PLYP && in->func <= GJF_W1U) || in->iop_pt2 > 0.0);
+    if (need_ri) {
+        const char *ri_key = ri_key_for_basis(in->basis);
+        if (ri_key) {
+            const libset *cand = load_set(ri_key, err, cap);
+            if (cand) {
+                int ok_ri = 1;
+                for (int a = 0; a < in->natm; a++)
+                    if (!set_elem(cand->elems, cand->nelem, in->z[a])) {
+                        ok_ri = 0;
+                        break;
+                    }
+                if (ok_ri)
+                    fit_ri = cand;
+            }
+            if (!fit_ri && !strcmp(ri_key, "ccpv5zri")) {
+                const libset *fb = load_set("ccpvqzri", err, cap);
+                if (fb) {
+                    int ok_ri = 1;
+                    for (int a = 0; a < in->natm; a++)
+                        if (!set_elem(fb->elems, fb->nelem, in->z[a])) {
+                            ok_ri = 0;
+                            break;
+                        }
+                    if (ok_ri)
+                        fit_ri = fb;
+                }
+            }
+            err[0] = 0;
+        }
+    }
     const gdft_elem *elems = GEN.elems;
     int nelem = 0;
     if (!fit)
@@ -1313,6 +1373,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .nelem = nelem,
         .aux = fit->elems,
         .naux = fit->nelem,
+        .aux_ri = fit_ri ? fit_ri->elems : NULL,
+        .naux_ri = fit_ri ? fit_ri->nelem : 0,
         /* a gradient or second derivative needs a tighter density than an energy */
         .scf_err = in->scf_conv > 0.0                                   ? in->scf_conv
             : (in->func >= GJF_B2PLYP && in->func <= GJF_W1U) || in->iop_pt2 > 0.0 ? SCF_CORR_ERR
@@ -1324,7 +1386,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .scf_fermi = in->scf_fermi,
         .grid_lvl = in->grid_lvl,
         .opt_maxit = in->opt_maxit,
-        .opt_conv = in->opt_conv > 0.0 ? (double)(in->opt_conv / 3e-4) : 1.0,
+        .opt_conv = in->opt_conv > 0.0 ? (double)(in->opt_conv / 3e-4) : (in->freq ? (1.0 / 30.0) : 1.0),
         .opt_maxstep = (double)in->opt_maxstep,
         .opt_ts = in->opt_ts,
         .opt_conical = in->opt_conical,

@@ -554,7 +554,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     }
     const int use_cosx = (allow_cosx && !disable_cosx && !job->ref && has_hyb && (force_cosx || cosx_faster || too_big));
     const int want_marij = (!job->ref && !too_big && m.natm >= 48 && gdft_fmm_marij_should_use(m.natm, m.xyz_f));
-    gdft_dfit dctx = { 0 }, dctx_lr = { 0 };
+    gdft_dfit dctx = { 0 }, dctx_lr = { 0 }, dctx_ri = { 0 };
     double *dfb = !job->ref ? ((use_cosx && !want_marij) ? gdft_dfit_init_pack(&dctx, job, &m, schwarz) : gdft_dfit_init(&dctx, job, &m, schwarz)) : NULL;
     gdft_grid cosx_grid = { 0 };
     gdft_cosx cosx = { 0 };
@@ -601,6 +601,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *dfb_lr = (!job->ref && !use_cosx && fs.hyb_lr != 0.0 && fs.omega > 0.0)
         ? gdft_dfit_init_omega(&dctx_lr, job, &m, schwarz, fs.omega)
         : NULL;
+    const int want_ri = (!job->ref && job->aux_ri && job->naux_ri > 0
+        && (job->post_hf || (job->func && job->func->mp2_wt != 0.0)));
+    if (want_ri && !gdft_dfit_init_aux(&dctx_ri, job, &m, schwarz, job->aux_ri, job->naux_ri))
+        status = -1;
     const gdft_tbls tbls = { m.natm, m.nbas, n, m.atm, m.bas, m.env, m.ao_offs, m.sh_atm };
     void *ref = job->ref ? job->ref->open(&tbls, ci, schwarz, fs.is_dft, nthreads) : NULL;
     if (!dfb && !ref)
@@ -1802,7 +1806,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     free(jk_d);
     free(jk_lr);
     free(df_occ);
-    *w = (gdft_wfn) { n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, dfb, D_d, Ds_f, ref, solv, tbls, dctx, dctx_lr };
+    *w = (gdft_wfn) { n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, dfb, D_d, Ds_f, ref, solv, tbls, dctx, dctx_lr, dctx_ri };
     /* spans the stage laps, which the clock of this function does not enclose */
     GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
     return status;
@@ -1821,6 +1825,7 @@ void gdft_wfn_free(gdft_wfn *w, const gdft_job *job) {
     free(w->C_occ);
     gdft_dfit_free(&w->df);
     gdft_dfit_free(&w->df_lr);
+    gdft_dfit_free(&w->df_ri);
     gdft_solv_close(w->solv);
     if (w->ref)
         job->ref->close(w->ref);
