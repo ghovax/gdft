@@ -177,6 +177,7 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
             const gdft_mark tm = gdft_arena_mark();
             double *t_loc = gdft_take((size_t)vv2 * sizeof(double));
             double *tx_b = gdft_take((size_t)(jblk * vv2) * sizeof(double));
+            double *tx_t = gdft_take((size_t)vv2 * sizeof(double));
             double *ttx_loc = gdft_take((size_t)vv2 * sizeof(double));
             double *gam_i = gdft_take_zeros((size_t)(nfit * vv) * sizeof(double));
             double *gam_j = gdft_take((size_t)(nfit * vv) * sizeof(double));
@@ -189,8 +190,8 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
             const int64_t ntask = lockfree_x ? nx : (nx * oo);
 #pragma omp for schedule(dynamic, 1)
             for (int64_t task = 0; task < ntask; task++) {
-                const int64_t x = lockfree_x ? task : (task / oo);
-                const int64_t i_start = lockfree_x ? 0 : (oo - 1 - (task % oo));
+                const int64_t x = lockfree_x ? task : (task % nx);
+                const int64_t i_start = lockfree_x ? 0 : (oo - 1 - (task / nx));
                 const int64_t i_end = lockfree_x ? oo : (i_start + 1);
                 for (int64_t i = i_start; i < i_end; i++) {
                     if (x != cur_x) {
@@ -231,7 +232,18 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
 
                             /* Perturbed integral (ja|ib)^x for unordered pair j <= i. */
                             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, nfit, 1.0, bjx, vv, bi, vv, 0.0, tx_loc, vv);
-                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, nfit, 1.0, bj, vv, bix, vv, 1.0, tx_loc, vv);
+                            if (j == i) {
+                                for (int64_t a = 0; a < vv; a++) {
+                                    tx_loc[a * vv + a] *= 2.0;
+                                    for (int64_t b = a + 1; b < vv; b++) {
+                                        const double sym = tx_loc[a * vv + b] + tx_loc[b * vv + a];
+                                        tx_loc[a * vv + b] = sym;
+                                        tx_loc[b * vv + a] = sym;
+                                    }
+                                }
+                            } else {
+                                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, nfit, 1.0, bj, vv, bix, vv, 1.0, tx_loc, vv);
+                            }
 
                             /* Recover t_{ji} = (2*tt_{ji} + tt_{ji}^T) / 3 and divide tx_{ji} by denominator. */
                             const double *restrict tt_ji = tt_all + (i * oo + j) * vv2;
@@ -270,9 +282,20 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
                             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, vv, vv, 1.0, bj, vv, ttx_loc, vv, 1.0,
                                 gam_i, vv);
                             if (j < i) {
-                                /* Mirror p_oo_x[:, i] += -4 * sum_{ab} tt_{kj}^{ab} * tx_{ji}^{ab} via BLAS. */
-                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, oo, 1, vv2, -4.0, tt_all + j * vv2, oo * vv2,
-                                    tx_loc, 1, 0.0, poo_col, 1);
+                                /* Mirror p_oo_x[:, i] += -4 * sum_{ab} tt_{kj}^{ab} * tx_{ji}^{ab} = -4 * sum_{ab} tt_{jk}^{ab} * tx_{ji}^{ba}. */
+                                for (int64_t a = 0; a < vv; a += 32) {
+                                    const int64_t amax = (a + 32 < vv) ? (a + 32) : vv;
+                                    for (int64_t b = 0; b < vv; b += 32) {
+                                        const int64_t bmax = (b + 32 < vv) ? (b + 32) : vv;
+                                        for (int64_t aa = a; aa < amax; aa++) {
+                                            const double *src = tx_loc + aa * vv;
+                                            for (int64_t bb = b; bb < bmax; bb++)
+                                                tx_t[bb * vv + aa] = src[bb];
+                                        }
+                                    }
+                                }
+                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, oo, 1, vv2, -4.0, tt_all + j * oo * vv2, vv2,
+                                    tx_t, 1, 0.0, poo_col, 1);
                                 for (int64_t k = 0; k < oo; k++)
                                     poo_loc[k * oo + i] += poo_col[k];
                                 bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, vv, vv, 1.0, bix, vv, tt_ji, vv, 0.0,
