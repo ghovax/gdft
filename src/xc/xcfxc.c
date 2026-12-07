@@ -419,6 +419,18 @@ int gdft_xc_fxc(int kind, double wt, int64_t np, const double *restrict rho, con
 #include "../../include/gdft/gdft_arena.h"
 #include "../../include/gdft/gdft_la.h"
 
+static int64_t fxc_bcsr_find(const gdft_bcsr *M, int64_t bi, int64_t bj) {
+    int64_t lo = M->row_ptr[bi], hi = M->row_ptr[bi + 1] - 1;
+    while (lo <= hi) {
+        const int64_t mid = lo + ((hi - lo) >> 1);
+        const int64_t c = M->col_idx[mid];
+        if (c == bj) return mid;
+        if (c < bj) lo = mid + 1;
+        else hi = mid - 1;
+    }
+    return -1;
+}
+
 int gdft_xc_fxc_bcsr(const gdft_blas *blas, int64_t nao, int64_t blk_sz, int64_t ngrid,
     const double *restrict ao_val, const double *restrict fxc_w, const gdft_bcsr *Dx,
     double tau_blk, gdft_bcsr *Fx_out, int nthreads) {
@@ -427,95 +439,288 @@ int gdft_xc_fxc_bcsr(const gdft_blas *blas, int64_t nao, int64_t blk_sz, int64_t
     (void)blas;
     if (tau_blk <= 0.0) tau_blk = 1e-10;
     const int nth = nthreads > 0 ? nthreads : 1;
+    const int64_t bsz = blk_sz > 0 ? blk_sz : (Dx->blk_sz > 0 ? Dx->blk_sz : 16);
+    const int64_t nb = (nao + bsz - 1) / bsz;
     const int64_t batch_sz = 64;
     const int64_t nbatch = (ngrid + batch_sz - 1) / batch_sz;
-    const gdft_mark mark = gdft_arena_mark();
-    double *Fx_dense = gdft_take_zeros((size_t)nao * (size_t)nao * sizeof(double));
-    double *Fx_thr = (nth > 1 && nbatch >= 4)
-        ? gdft_take_zeros((size_t)nth * (size_t)nao * (size_t)nao * sizeof(double))
-        : NULL;
 
+    memset(Fx_out, 0, sizeof(*Fx_out));
+    Fx_out->n = nao;
+    Fx_out->nblk = nb;
+    Fx_out->blk_sz = bsz;
+    Fx_out->blk_off = gdft_take((size_t)(nb + 1) * sizeof(int64_t));
+    Fx_out->blk_dim = gdft_take((size_t)nb * sizeof(int64_t));
+    Fx_out->row_ptr = gdft_take((size_t)(nb + 1) * sizeof(int64_t));
+    if (!Fx_out->blk_off || !Fx_out->blk_dim || !Fx_out->row_ptr)
+        return -1;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        Fx_out->blk_off[bi] = bi * bsz;
+        Fx_out->blk_dim[bi] = (bi * bsz + bsz < nao) ? bsz : (nao - bi * bsz);
+    }
+    Fx_out->blk_off[nb] = nao;
+
+    /* Pass 1: discover O(1) active AOs & blocks per grid batch and build O(N) BCSR sparsity */
+    int64_t *b_cnt = gdft_take_zeros((size_t)nbatch * sizeof(int64_t));
+    int64_t *b_off = gdft_take((size_t)(nbatch + 1) * sizeof(int64_t));
+    int64_t *deg = gdft_take_zeros((size_t)nb * sizeof(int64_t));
+    if (!b_cnt || !b_off || !deg)
+        return -1;
+    const int par_b = (nth > 1 && nbatch >= 4);
 #ifdef _OPENMP
-#pragma omp parallel num_threads(nth) if (nth > 1 && nbatch >= 4)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (par_b)
+#endif
+    for (int64_t b = 0; b < nbatch; b++) {
+        const int64_t g0 = b * batch_sz;
+        const int64_t g1 = (g0 + batch_sz < ngrid) ? (g0 + batch_sz) : ngrid;
+        int64_t c = 0;
+        for (int64_t mu = 0; mu < nao; mu++) {
+            double pk = 0.0;
+            for (int64_t g = g0; g < g1; g++) {
+                const double v = fabs(ao_val[g * nao + mu]);
+                if (v > pk) pk = v;
+            }
+            if (pk >= tau_blk) c++;
+        }
+        b_cnt[b] = c;
+    }
+    int64_t tot_sig = 0;
+    for (int64_t b = 0; b < nbatch; b++) {
+        b_off[b] = tot_sig;
+        tot_sig += b_cnt[b];
+    }
+    b_off[nbatch] = tot_sig;
+    int64_t *sig_all = gdft_take((size_t)(tot_sig > 0 ? tot_sig : 1) * sizeof(int64_t));
+    if (!sig_all)
+        return -1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (par_b)
+#endif
+    for (int64_t b = 0; b < nbatch; b++) {
+        if (b_cnt[b] == 0) continue;
+        const int64_t g0 = b * batch_sz;
+        const int64_t g1 = (g0 + batch_sz < ngrid) ? (g0 + batch_sz) : ngrid;
+        int64_t *dst = sig_all + b_off[b];
+        int64_t k = 0;
+        for (int64_t mu = 0; mu < nao; mu++) {
+            double pk = 0.0;
+            for (int64_t g = g0; g < g1; g++) {
+                const double v = fabs(ao_val[g * nao + mu]);
+                if (v > pk) pk = v;
+            }
+            if (pk >= tau_blk) dst[k++] = mu;
+        }
+    }
+    int64_t *sblk = gdft_take((size_t)nb * sizeof(int64_t));
+    int64_t *bmark = gdft_take((size_t)nb * sizeof(int64_t));
+    if (!sblk || !bmark)
+        return -1;
+    for (int64_t i = 0; i < nb; i++) bmark[i] = -1;
+    for (int64_t b = 0; b < nbatch; b++) {
+        const int64_t *sig = sig_all + b_off[b], nsig = b_cnt[b];
+        int64_t nsb = 0;
+        for (int64_t i = 0; i < nsig; i++) {
+            const int64_t bi = sig[i] / bsz;
+            if (bmark[bi] != b) { bmark[bi] = b; sblk[nsb++] = bi; }
+        }
+        for (int64_t i = 0; i < nsb; i++) deg[sblk[i]] += nsb;
+    }
+    int64_t *e_ptr = gdft_take((size_t)(nb + 1) * sizeof(int64_t));
+    int64_t *e_cur = gdft_take((size_t)nb * sizeof(int64_t));
+    int64_t tot_e = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        e_ptr[bi] = tot_e;
+        e_cur[bi] = tot_e;
+        tot_e += deg[bi];
+    }
+    e_ptr[nb] = tot_e;
+    int64_t *e_col = gdft_take((size_t)(tot_e > 0 ? tot_e : 1) * sizeof(int64_t));
+    if (!e_ptr || !e_cur || !e_col)
+        return -1;
+    for (int64_t i = 0; i < nb; i++) bmark[i] = -1;
+    for (int64_t b = 0; b < nbatch; b++) {
+        const int64_t *sig = sig_all + b_off[b], nsig = b_cnt[b];
+        int64_t nsb = 0;
+        for (int64_t i = 0; i < nsig; i++) {
+            const int64_t bi = sig[i] / bsz;
+            if (bmark[bi] != b) { bmark[bi] = b; sblk[nsb++] = bi; }
+        }
+        for (int64_t i = 0; i < nsb; i++) {
+            const int64_t bi = sblk[i];
+            for (int64_t j = 0; j < nsb; j++)
+                e_col[e_cur[bi]++] = sblk[j];
+        }
+    }
+    int64_t nnz_blk = 0, total_vals = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        Fx_out->row_ptr[bi] = nnz_blk;
+        int64_t *r = e_col + e_ptr[bi];
+        const int64_t len = e_ptr[bi + 1] - e_ptr[bi];
+        for (int64_t i = 1; i < len; i++) {
+            const int64_t key = r[i];
+            int64_t j = i - 1;
+            while (j >= 0 && r[j] > key) { r[j + 1] = r[j]; j--; }
+            r[j + 1] = key;
+        }
+        int64_t u = 0;
+        for (int64_t i = 0; i < len; i++) {
+            if (u == 0 || r[i] != r[u - 1]) {
+                r[u++] = r[i];
+                total_vals += Fx_out->blk_dim[bi] * Fx_out->blk_dim[r[u - 1]];
+            }
+        }
+        e_cur[bi] = u;
+        nnz_blk += u;
+    }
+    Fx_out->row_ptr[nb] = nnz_blk;
+    Fx_out->nnz_blk = nnz_blk;
+    Fx_out->col_idx = gdft_take((size_t)(nnz_blk > 0 ? nnz_blk : 1) * sizeof(int64_t));
+    Fx_out->val_off = gdft_take((size_t)(nnz_blk + 1) * sizeof(int64_t));
+    Fx_out->frob = gdft_take_zeros((size_t)(nnz_blk > 0 ? nnz_blk : 1) * sizeof(double));
+    Fx_out->data = gdft_take_zeros((size_t)(total_vals > 0 ? total_vals : 1) * sizeof(double));
+    if (!Fx_out->col_idx || !Fx_out->val_off || !Fx_out->frob || !Fx_out->data)
+        return -1;
+    int64_t voff = 0, pidx = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        const int64_t *r = e_col + e_ptr[bi];
+        const int64_t u = e_cur[bi];
+        for (int64_t i = 0; i < u; i++) {
+            Fx_out->col_idx[pidx] = r[i];
+            Fx_out->val_off[pidx] = voff;
+            voff += Fx_out->blk_dim[bi] * Fx_out->blk_dim[r[i]];
+            pidx++;
+        }
+    }
+    Fx_out->val_off[nnz_blk] = voff;
+
+    /* Pass 2: active-block-only contraction directly into sparse BCSR Fx_out */
+    const gdft_mark m_num = gdft_arena_mark();
+#ifdef _OPENMP
+    omp_lock_t *row_locks = par_b ? gdft_take((size_t)nb * sizeof(omp_lock_t)) : NULL;
+    if (par_b && !row_locks) {
+        gdft_arena_free(m_num);
+        return -1;
+    }
+    if (row_locks)
+        for (int64_t bi = 0; bi < nb; bi++) omp_init_lock(&row_locks[bi]);
+#endif
+    const int64_t dx_bsz = Dx->blk_sz > 0 ? Dx->blk_sz : bsz;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (par_b)
 #endif
     {
-#ifdef _OPENMP
-        const int tid = Fx_thr ? omp_get_thread_num() : 0;
-#else
-        const int tid = 0;
-#endif
-        double *Floc = Fx_thr ? (Fx_thr + (size_t)tid * (size_t)nao * (size_t)nao) : Fx_dense;
         const gdft_mark tmark = gdft_arena_mark();
-        int64_t *sig = gdft_take((size_t)nao * sizeof(int64_t));
+        int64_t *ao_pos = gdft_take((size_t)nao * sizeof(int64_t));
+        int64_t *d_sblk = gdft_take((size_t)Dx->nblk * sizeof(int64_t));
+        uint8_t *d_act = gdft_take_zeros((size_t)Dx->nblk * sizeof(uint8_t));
         double *rho_x = gdft_take((size_t)batch_sz * sizeof(double));
-        double *t_ao = gdft_take((size_t)nao * (size_t)batch_sz * sizeof(double));
-
+        int64_t max_sig = 1;
+        for (int64_t b = 0; b < nbatch; b++)
+            if (b_cnt[b] > max_sig) max_sig = b_cnt[b];
+        double *t_sig = gdft_take((size_t)max_sig * (size_t)batch_sz * sizeof(double));
+        if (ao_pos && d_sblk && d_act && rho_x && t_sig) {
+            for (int64_t mu = 0; mu < nao; mu++) ao_pos[mu] = -1;
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic, 1)
 #endif
-        for (int64_t b = 0; b < nbatch; b++) {
-            const int64_t g0 = b * batch_sz;
-            const int64_t g1 = (g0 + batch_sz < ngrid) ? (g0 + batch_sz) : ngrid;
-            const int64_t ng = g1 - g0;
-            int64_t nsig = 0;
-            for (int64_t mu = 0; mu < nao; mu++) {
-                double pk = 0.0;
-                for (int64_t g = g0; g < g1; g++) {
-                    const double v = fabs(ao_val[g * nao + mu]);
-                    if (v > pk) pk = v;
+            for (int64_t b = 0; b < nbatch; b++) {
+                const int64_t nsig = b_cnt[b];
+                if (nsig == 0) continue;
+                const int64_t *sig = sig_all + b_off[b];
+                const int64_t g0 = b * batch_sz;
+                const int64_t g1 = (g0 + batch_sz < ngrid) ? (g0 + batch_sz) : ngrid;
+                const int64_t ng = g1 - g0;
+                int64_t ndb = 0;
+                for (int64_t i = 0; i < nsig; i++) {
+                    const int64_t mu = sig[i];
+                    ao_pos[mu] = i;
+                    const int64_t dbi = mu / dx_bsz;
+                    if (dbi < Dx->nblk && !d_act[dbi]) {
+                        d_act[dbi] = 1;
+                        d_sblk[ndb++] = dbi;
+                    }
                 }
-                if (pk >= tau_blk) sig[nsig++] = mu;
-            }
-            if (nsig == 0) continue;
-
-            /* rho_x(g) = sum_{mu, nu in sig} Dx_{mu, nu} chi_mu(g) chi_nu(g) using BCSR Dx */
-            memset(t_ao, 0, (size_t)nao * (size_t)ng * sizeof(double));
-            for (int64_t bi = 0; bi < Dx->nblk; bi++) {
-                const int64_t r0 = Dx->blk_off[bi], rdim = Dx->blk_dim[bi];
-                for (int64_t p = Dx->row_ptr[bi]; p < Dx->row_ptr[bi + 1]; p++) {
-                    const int64_t bj = Dx->col_idx[p];
-                    const int64_t c0 = Dx->blk_off[bj], cdim = Dx->blk_dim[bj];
-                    const double *Dblk = Dx->data + Dx->val_off[p];
-                    for (int64_t r = 0; r < rdim; r++) {
-                        double *tr = t_ao + (r0 + r) * ng;
-                        for (int64_t c = 0; c < cdim; c++) {
-                            const double dv = Dblk[r * cdim + c];
-                            if (fabs(dv) < tau_blk) continue;
-                            for (int64_t g = 0; g < ng; g++)
-                                tr[g] += dv * ao_val[(g0 + g) * nao + (c0 + c)];
+                memset(t_sig, 0, (size_t)nsig * (size_t)ng * sizeof(double));
+                for (int64_t ib = 0; ib < ndb; ib++) {
+                    const int64_t bi = d_sblk[ib];
+                    const int64_t r0 = Dx->blk_off[bi], rdim = Dx->blk_dim[bi];
+                    for (int64_t pp = Dx->row_ptr[bi]; pp < Dx->row_ptr[bi + 1]; pp++) {
+                        const int64_t bj = Dx->col_idx[pp];
+                        if (!d_act[bj]) continue;
+                        const int64_t c0 = Dx->blk_off[bj], cdim = Dx->blk_dim[bj];
+                        const double *Dblk = Dx->data + Dx->val_off[pp];
+                        for (int64_t r = 0; r < rdim; r++) {
+                            const int64_t lr = ao_pos[r0 + r];
+                            if (lr < 0) continue;
+                            double *tr = t_sig + lr * ng;
+                            for (int64_t c = 0; c < cdim; c++) {
+                                if (ao_pos[c0 + c] < 0) continue;
+                                const double dv = Dblk[r * cdim + c];
+                                if (fabs(dv) < tau_blk) continue;
+                                for (int64_t g = 0; g < ng; g++)
+                                    tr[g] += dv * ao_val[(g0 + g) * nao + (c0 + c)];
+                            }
                         }
                     }
                 }
-            }
-            for (int64_t g = 0; g < ng; g++) {
-                double s = 0.0;
-                for (int64_t i = 0; i < nsig; i++) {
-                    const int64_t mu = sig[i];
-                    s += ao_val[(g0 + g) * nao + mu] * t_ao[mu * ng + g];
-                }
-                rho_x[g] = s * fxc_w[g0 + g];
-            }
-            for (int64_t i = 0; i < nsig; i++) {
-                const int64_t mu = sig[i];
-                for (int64_t j = i; j < nsig; j++) {
-                    const int64_t nu = sig[j];
+                for (int64_t g = 0; g < ng; g++) {
                     double acc = 0.0;
-                    for (int64_t g = 0; g < ng; g++)
-                        acc += rho_x[g] * ao_val[(g0 + g) * nao + mu] * ao_val[(g0 + g) * nao + nu];
-                    Floc[mu * nao + nu] += acc;
-                    if (j != i) Floc[nu * nao + mu] += acc;
+                    for (int64_t i = 0; i < nsig; i++)
+                        acc += ao_val[(g0 + g) * nao + sig[i]] * t_sig[i * ng + g];
+                    rho_x[g] = acc * fxc_w[g0 + g];
                 }
+                for (int64_t i = 0; i < nsig; i++) {
+                    const int64_t mu = sig[i], bi = mu / bsz, lr = mu - bi * bsz;
+                    for (int64_t j = i; j < nsig; j++) {
+                        const int64_t nu = sig[j], bj = nu / bsz, lc = nu - bj * bsz;
+                        double acc = 0.0;
+                        for (int64_t g = 0; g < ng; g++)
+                            acc += rho_x[g] * ao_val[(g0 + g) * nao + mu] * ao_val[(g0 + g) * nao + nu];
+                        if (acc == 0.0) continue;
+                        const int64_t pb1 = fxc_bcsr_find(Fx_out, bi, bj);
+                        if (pb1 >= 0) {
+#ifdef _OPENMP
+                            if (row_locks) omp_set_lock(&row_locks[bi]);
+#endif
+                            Fx_out->data[Fx_out->val_off[pb1] + lr * Fx_out->blk_dim[bj] + lc] += acc;
+#ifdef _OPENMP
+                            if (row_locks) omp_unset_lock(&row_locks[bi]);
+#endif
+                        }
+                        if (j != i) {
+                            const int64_t pb2 = fxc_bcsr_find(Fx_out, bj, bi);
+                            if (pb2 >= 0) {
+#ifdef _OPENMP
+                                if (row_locks) omp_set_lock(&row_locks[bj]);
+#endif
+                                Fx_out->data[Fx_out->val_off[pb2] + lc * Fx_out->blk_dim[bi] + lr] += acc;
+#ifdef _OPENMP
+                                if (row_locks) omp_unset_lock(&row_locks[bj]);
+#endif
+                            }
+                        }
+                    }
+                }
+                for (int64_t i = 0; i < nsig; i++) ao_pos[sig[i]] = -1;
+                for (int64_t ib = 0; ib < ndb; ib++) d_act[d_sblk[ib]] = 0;
             }
         }
         gdft_arena_free(tmark);
     }
-    if (Fx_thr) {
-        for (int t = 0; t < nth; t++) {
-            const double *Fl = Fx_thr + (size_t)t * (size_t)nao * (size_t)nao;
-            for (int64_t q = 0; q < nao * nao; q++) Fx_dense[q] += Fl[q];
+#ifdef _OPENMP
+    if (row_locks)
+        for (int64_t bi = 0; bi < nb; bi++) omp_destroy_lock(&row_locks[bi]);
+#endif
+    gdft_arena_free(m_num);
+
+    for (int64_t bi = 0; bi < nb; bi++) {
+        const int64_t rm = Fx_out->blk_dim[bi];
+        for (int64_t pp = Fx_out->row_ptr[bi]; pp < Fx_out->row_ptr[bi + 1]; pp++) {
+            const int64_t cm = Fx_out->blk_dim[Fx_out->col_idx[pp]];
+            const double *blk = Fx_out->data + Fx_out->val_off[pp];
+            double s2 = 0.0;
+            for (int64_t q = 0; q < rm * cm; q++) s2 += blk[q] * blk[q];
+            Fx_out->frob[pp] = sqrt(s2);
         }
     }
-    const int rc = gdft_bcsr_from_dense(nao, blk_sz > 0 ? blk_sz : Dx->blk_sz, Fx_dense, tau_blk, Fx_out);
-    gdft_arena_free(mark);
-    return rc;
+    return 0;
 }
