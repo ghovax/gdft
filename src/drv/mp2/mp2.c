@@ -741,7 +741,7 @@ int mp2_pdm_rmp2_scs(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo
     const int nth_p = nthreads > 1 ? nthreads : 1;
     const int saved = bl->get_threads ? bl->get_threads() : 0;
     const size_t full_bytes = (size_t)oo * (size_t)oo * (size_t)vv2 * sizeof(double);
-    const size_t full_cap = (nthreads > 8 ? ((size_t)2u << 30) : ((size_t)512u << 20));
+    const size_t full_cap = (nthreads > 8 ? ((size_t)6u << 30) : ((size_t)512u << 20));
     /* Triangular (i >= j) fast path: 2x fewer bi^T @ bj GEMMs and full 48-core saturation across pairs & gamma. */
     if (oo >= 2 && full_bytes <= full_cap && full_cap > 0) {
         double *t_all = gdft_big_alloc(full_bytes);
