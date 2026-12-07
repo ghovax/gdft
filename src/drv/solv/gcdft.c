@@ -666,17 +666,27 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
 
         /* 2e DF Coulomb + fractional-occupation HF exchange gradient */
         int64_t n_act_occ = 0;
-        for (int64_t i = 0; i < n; i++)
-            if (occ[i] > 1.0e-14) {
+        double *c_packed = NULL;
+        if (gc_z_ok) {
+            n_act_occ = gc_pivoted_chol_csc(n, D, c_sc);
+            c_packed = gdft_take((size_t)(n * (n_act_occ > 0 ? n_act_occ : 1)) * sizeof(double));
+            const double sq2 = sqrt(2.0);
+            for (int64_t e = 0; e < n * n_act_occ; e++)
+                c_packed[e] = sq2 * c_sc[e];
+        } else {
+            for (int64_t i = 0; i < n; i++)
+                if (occ[i] > 1.0e-14)
+                    n_act_occ++;
+            c_packed = gdft_take((size_t)(n * (n_act_occ > 0 ? n_act_occ : 1)) * sizeof(double));
+            int64_t k = 0;
+            for (int64_t i = 0; i < n; i++) {
+                if (occ[i] <= 1.0e-14) continue;
                 const double sw = sqrt(2.0 * occ[i]);
                 for (int64_t mu = 0; mu < n; mu++)
-                    c_occ[mu * n + n_act_occ] = sw * C[mu * n + i];
-                n_act_occ++;
+                    c_packed[mu * n_act_occ + k] = sw * C[mu * n + i];
+                k++;
             }
-        double *c_packed = gdft_take((size_t)(n * (n_act_occ > 0 ? n_act_occ : 1)) * sizeof(double));
-        for (int64_t mu = 0; mu < n; mu++)
-            for (int64_t i = 0; i < n_act_occ; i++)
-                c_packed[mu * n_act_occ + i] = c_occ[mu * n + i];
+        }
         const double *occ_ptrs[1] = { c_packed };
         const int64_t no_arr[1] = { n_act_occ };
         double *schw = gdft_take((size_t)(m.nbas * m.nbas) * sizeof(double));
