@@ -204,7 +204,7 @@ def test_c6h6_ccsd_t_pyscf() -> None:
     )
 
 
-def test_dlpno_ccsdt1_conjugated_hcn_dimer_recovery_pyscf() -> None:
+def test_hcn_dimer_ccsdt_pyscf() -> None:
     """Two-tier DLPNO-CCSD(T1) recovers >= 99.99% of canonical CCSD(T) correlation on conjugated HCN dimer/cc-pVDZ."""
     g16 = _g16_bin()
     hcn2 = (

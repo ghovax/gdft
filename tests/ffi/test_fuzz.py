@@ -389,7 +389,7 @@ def test_fuzz_g16_scf_dft_vs_pyscf(
 ) -> None:
     """Fuzz perturbed/rotated molecules across HF/UHF/ROHF/DFT + bases + route casing vs PySCF."""
     _name, charge, mult, atoms = mol_spec
-    # Known bug pinned in test_known_bug_oh_uks_scf_oscillation_normal_term:
+    # Known bug pinned in test_oh_uks_scf_conv:
     assume(not (_name == "OH" and method in _DFT_PYSCF_MAP))
     meth_tok = _mix_case(method, case_mask)
     basis_tok = _mix_case(basis, case_mask >> 3)
@@ -571,7 +571,7 @@ def test_fuzz_posthf_td_vs_pyscf(
     assert pmf.converged
 
     if method in ("MP2", "CCSD", "CCSD(T)"):
-        # Known Bug #4 pinned in test_known_bug_co_ccsd_4mha_discrepancy:
+        # Known Bug #4 pinned in test_co_ccsd_pyscf:
         assume(not (_name == "CO" and method in ("CCSD", "CCSD(T)")))
         res = g16.run(
             _format_gjf(f"#P {method}/{basis} SP NoSymm", charge, mult, atoms)
@@ -843,7 +843,7 @@ def test_fuzz_malformed_geometry_spin_rejected(bad_geom: str) -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_known_bug_g16_ccsd_e_tot_reports_rhf() -> None:
+def test_g16_ccsd_energy_output() -> None:
     gjf = (
         "%NProcShared=2\n#P CCSD/STO-3G SP NoSymm\n\nwater\n\n"
         "0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n"
@@ -855,7 +855,7 @@ def test_known_bug_g16_ccsd_e_tot_reports_rhf() -> None:
     assert res.e_tot is not None and abs(res.e_tot - e_ccsd) < 1e-8
 
 
-def test_known_bug_g16_link0_mem_accepts_garbage() -> None:
+def test_g16_link0_mem_validation() -> None:
     gjf = "%Mem=garbage\n#P HF/STO-3G SP\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n"
     with pytest.raises(GDFTValidationError):
         g16.parse(gjf)
@@ -876,12 +876,12 @@ def test_known_bug_g16_link0_mem_accepts_garbage() -> None:
     ],
     ids=["oh_svwn_sto3g", "oh_cam_b3lyp_631gd"],
 )
-def test_known_bug_oh_uks_scf_oscillation_normal_term(gjf: str) -> None:
+def test_oh_uks_scf_conv(gjf: str) -> None:
     res = g16.run(gjf)
     assert res.parse()["status"]["state"] == "complete"
 
 
-def test_known_bug_co_ccsd_4mha_discrepancy() -> None:
+def test_co_ccsd_pyscf() -> None:
     gjf = (
         "%NProcShared=2\n#P CCSD/STO-3G SP NoSymm\n\nco\n\n"
         "0 1\nC 0.0 0.0 0.0\nO 0.0 0.0 1.128\n\n"

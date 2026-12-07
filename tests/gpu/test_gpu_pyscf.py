@@ -282,7 +282,7 @@ def test_gpu_df_jk_mp2_xc_vs_pyscf(name, atom, basis):
         ),
     ],
 )
-def test_gpu_dbb8623_subsystems_vs_pyscf(name, atom, basis, jk_aux, ri_aux):
+def test_gpu_subsystems_pyscf(name, atom, basis, jk_aux, ri_aux):
     """Verify dual jkfit/rifit MP2, MP2-PDM, batched DF-tK, TD-DFT, and CPHF against PySCF."""
     lib = _load_lib()
     mol = gto.M(atom=atom, basis=basis, unit="Angstrom", verbose=0)
