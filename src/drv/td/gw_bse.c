@@ -267,6 +267,367 @@ void gdft_gw_res_free(gdft_gw_res *res) {
     memset(res, 0, sizeof(*res));
 }
 
+/* Matrix-free BSE operator action: av = A * x and (if bv != NULL) bv = B * x in O(N_aux * O * V * (O + V)) time. */
+static int bse_apply_mf(const gdft_blas *bl, int64_t o, int64_t v, int64_t nfit, double c_x,
+    const double *qp_e, const double *b_oo, const double *b_ov, const double *w_bvv, const double *w_bov,
+    int nthr, const double *x, double *av, double *bv) {
+    const int64_t dim = o * v, oo = o * o, vv = v * v;
+    for (int64_t i = 0; i < o; i++)
+        for (int64_t a = 0; a < v; a++) {
+            const int64_t ia = i * v + a;
+            av[ia] = (qp_e[o + a] - qp_e[i]) * x[ia];
+        }
+    if (bv)
+        memset(bv, 0, (size_t)dim * sizeof(double));
+    const gdft_mark mark = gdft_arena_mark();
+    if (c_x != 0.0) {
+        double *aux = gdft_take((size_t)nfit * sizeof(double));
+        if (!aux) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        bl->dgemm(101, 111, 111, nfit, 1, dim, 1.0, b_ov, dim, x, 1, 0.0, aux, 1);
+        bl->dgemm(101, 112, 111, dim, 1, nfit, c_x, b_ov, dim, aux, 1, 1.0, av, 1);
+        if (bv)
+            bl->dgemm(101, 112, 111, dim, 1, nfit, c_x, b_ov, dim, aux, 1, 1.0, bv, 1);
+    }
+    const int nt = (nthr > 1 && nfit >= 4) ? nthr : 1;
+    const int sv = (nt > 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (nt > 1 && bl->set_threads)
+        bl->set_threads(1);
+    double *av_thr = gdft_take_zeros((size_t)((int64_t)nt * dim) * sizeof(double));
+    double *bv_thr = bv ? gdft_take_zeros((size_t)((int64_t)nt * dim) * sizeof(double)) : NULL;
+    if (!av_thr || (bv && !bv_thr)) {
+        if (nt > 1 && bl->set_threads && sv > 0)
+            bl->set_threads(sv);
+        gdft_arena_free(mark);
+        return -1;
+    }
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nt) if (nt > 1)
+#endif
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        const gdft_mark tm = gdft_arena_mark();
+        double *t_ov = gdft_take((size_t)dim * sizeof(double));
+        double *t_oo = bv ? gdft_take((size_t)oo * sizeof(double)) : NULL;
+        double *av_loc = av_thr + (int64_t)tid * dim;
+        double *bv_loc = bv ? (bv_thr + (int64_t)tid * dim) : NULL;
+        if (t_ov && (!bv || t_oo)) {
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int64_t P = 0; P < nfit; P++) {
+                /* A_dir: - (B_oo[P] * x) * W_bvv[P]^T */
+                bl->dgemm(101, 111, 111, o, v, o, 1.0, b_oo + P * oo, o, x, v, 0.0, t_ov, v);
+                bl->dgemm(101, 111, 112, o, v, v, -1.0, t_ov, v, w_bvv + P * vv, v, 1.0, av_loc, v);
+                if (bv) {
+                    /* B_dir: - (B_ov[P] * x^T) * W_bov[P] */
+                    bl->dgemm(101, 111, 112, o, o, v, 1.0, b_ov + P * dim, v, x, v, 0.0, t_oo, o);
+                    bl->dgemm(101, 111, 111, o, v, o, -1.0, t_oo, o, w_bov + P * dim, v, 1.0, bv_loc, v);
+                }
+            }
+        }
+        gdft_arena_free(tm);
+    }
+    if (nt > 1 && bl->set_threads && sv > 0)
+        bl->set_threads(sv);
+    for (int t = 0; t < nt; t++) {
+        const double *al = av_thr + (int64_t)t * dim;
+        for (int64_t k = 0; k < dim; k++)
+            av[k] += al[k];
+        if (bv) {
+            const double *blc = bv_thr + (int64_t)t * dim;
+            for (int64_t k = 0; k < dim; k++)
+                bv[k] += blc[k];
+        }
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+static int bse_ortho_add(int64_t dim, int *sub, int max_sub, double *U, double *cand) {
+    if (*sub >= max_sub)
+        return 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int j = 0; j < *sub; j++) {
+            const double *uj = U + (int64_t)j * dim;
+            double dot = 0.0;
+            for (int64_t k = 0; k < dim; k++)
+                dot += uj[k] * cand[k];
+            for (int64_t k = 0; k < dim; k++)
+                cand[k] -= dot * uj[k];
+        }
+    }
+    double n2 = 0.0;
+    for (int64_t k = 0; k < dim; k++)
+        n2 += cand[k] * cand[k];
+    const double nrm = sqrt(n2);
+    if (nrm < 1e-10)
+        return 0;
+    const double inv = 1.0 / nrm;
+    double *dst = U + (int64_t)(*sub) * dim;
+    for (int64_t k = 0; k < dim; k++)
+        dst[k] = cand[k] * inv;
+    (*sub)++;
+    return 1;
+}
+
+static int bse_solve_davidson_mf(const gdft_blas *bl, int64_t o, int64_t v, int64_t nfit, double c_x,
+    int bse_tda, int nroot, const double *qp_e, const double *b_oo, const double *b_ov,
+    const double *w_bvv, const double *w_bov, int nthr, double *e_out, double *xpy_out) {
+    const int64_t dim = o * v, oo = o * o, vv = v * v;
+    const int init_sub = (int)(dim < (int64_t)(nroot + 4) ? dim : (int64_t)(nroot + 4));
+    int max_sub = nroot * 12;
+    if (max_sub < 32) max_sub = 32;
+    if (max_sub > 128) max_sub = 128;
+    if ((int64_t)max_sub > dim) max_sub = (int)dim;
+    const gdft_mark mark = gdft_arena_mark();
+    double *diag = gdft_take((size_t)dim * sizeof(double));
+    int64_t *ord = gdft_take((size_t)dim * sizeof(int64_t));
+    double *U = gdft_take((size_t)((int64_t)max_sub * dim) * sizeof(double));
+    double *AU = gdft_take((size_t)((int64_t)max_sub * dim) * sizeof(double));
+    double *BU = bse_tda ? NULL : gdft_take((size_t)((int64_t)max_sub * dim) * sizeof(double));
+    double *As = gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
+    double *Bs = bse_tda ? NULL : gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
+    double *apb = bse_tda ? NULL : gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
+    double *amb = bse_tda ? NULL : gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
+    double *sh = bse_tda ? NULL : gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
+    double *tmps = bse_tda ? NULL : gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
+    double *ev = gdft_take((size_t)max_sub * sizeof(double));
+    double *xs_p = gdft_take((size_t)(max_sub * nroot) * sizeof(double));
+    double *xs_m = bse_tda ? NULL : gdft_take((size_t)(max_sub * nroot) * sizeof(double));
+    double *rp = gdft_take((size_t)dim * sizeof(double));
+    double *rm = bse_tda ? NULL : gdft_take((size_t)dim * sizeof(double));
+    double *pvec = gdft_take((size_t)dim * sizeof(double));
+    double *mvec = bse_tda ? NULL : gdft_take((size_t)dim * sizeof(double));
+    double *cand = gdft_take((size_t)dim * sizeof(double));
+    if (!diag || !ord || !U || !AU || !As || !ev || !xs_p || !rp || !pvec || !cand
+        || (!bse_tda && (!BU || !Bs || !apb || !amb || !sh || !tmps || !xs_m || !rm || !mvec))) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < o; i++) {
+        for (int64_t a = 0; a < v; a++) {
+            const int64_t ia = i * v + a;
+            double d = qp_e[o + a] - qp_e[i];
+            double s_ex = 0.0, s_dir = 0.0;
+            for (int64_t P = 0; P < nfit; P++) {
+                const double bov_p = b_ov[P * dim + ia];
+                s_ex += bov_p * bov_p;
+                s_dir += b_oo[P * oo + i * o + i] * w_bvv[P * vv + a * v + a];
+            }
+            diag[ia] = d + c_x * s_ex - s_dir;
+            ord[ia] = ia;
+        }
+    }
+    /* Partial selection of lowest init_sub diagonal entries */
+    for (int k = 0; k < init_sub; k++) {
+        int64_t best = k;
+        for (int64_t j = k + 1; j < dim; j++)
+            if (diag[ord[j]] < diag[ord[best]])
+                best = j;
+        const int64_t tmp = ord[k]; ord[k] = ord[best]; ord[best] = tmp;
+    }
+    int sub = 0, applied = 0;
+    for (int k = 0; k < init_sub; k++) {
+        double *uk = U + (int64_t)sub * dim;
+        memset(uk, 0, (size_t)dim * sizeof(double));
+        uk[ord[k]] = 1.0;
+        sub++;
+    }
+    int status = 0;
+    for (int iter = 0; iter < 60 && !status; iter++) {
+        for (int j = applied; j < sub; j++) {
+            if (bse_apply_mf(bl, o, v, nfit, c_x, qp_e, b_oo, b_ov, w_bvv, w_bov, nthr,
+                    U + (int64_t)j * dim, AU + (int64_t)j * dim, bse_tda ? NULL : BU + (int64_t)j * dim) != 0) {
+                status = -1;
+                break;
+            }
+        }
+        if (status)
+            break;
+        applied = sub;
+        /* Subspace projections As = U^T AU, Bs = U^T BU */
+        bl->dgemm(101, 111, 112, sub, sub, dim, 1.0, U, dim, AU, dim, 0.0, As, sub);
+        for (int i = 0; i < sub; i++)
+            for (int j = i + 1; j < sub; j++)
+                As[i * sub + j] = As[j * sub + i] = 0.5 * (As[i * sub + j] + As[j * sub + i]);
+        if (bse_tda) {
+            status = gdft_eigh(bl, sub, As, ev);
+            if (status)
+                break;
+            for (int r = 0; r < nroot; r++) {
+                e_out[r] = ev[r];
+                for (int j = 0; j < sub; j++)
+                    xs_p[j * nroot + r] = As[r * sub + j];
+            }
+        } else {
+            bl->dgemm(101, 111, 112, sub, sub, dim, 1.0, U, dim, BU, dim, 0.0, Bs, sub);
+            for (int i = 0; i < sub; i++)
+                for (int j = i + 1; j < sub; j++)
+                    Bs[i * sub + j] = Bs[j * sub + i] = 0.5 * (Bs[i * sub + j] + Bs[j * sub + i]);
+            for (int k = 0; k < sub * sub; k++) {
+                apb[k] = As[k] + Bs[k];
+                amb[k] = As[k] - Bs[k];
+            }
+            status = gdft_eigh(bl, sub, amb, ev);
+            if (status)
+                break;
+            for (int r = 0; r < sub; r++) {
+                const double s = ev[r] > 1e-12 ? sqrt(ev[r]) : 0.0;
+                for (int j = 0; j < sub; j++)
+                    tmps[r * sub + j] = amb[r * sub + j] * s;
+            }
+            bl->dgemm(101, 112, 111, sub, sub, sub, 1.0, amb, sub, tmps, sub, 0.0, sh, sub);
+            /* Also build (A_s - B_s)^{-1/2} in tmps for X-Y */
+            bl->dgemm(101, 111, 111, sub, sub, sub, 1.0, sh, sub, apb, sub, 0.0, tmps, sub);
+            bl->dgemm(101, 111, 111, sub, sub, sub, 1.0, tmps, sub, sh, sub, 0.0, apb, sub);
+            status = gdft_eigh(bl, sub, apb, ev);
+            if (status)
+                break;
+            /* Z_r is row r of apb; xs_p = (A_s - B_s)^{1/2} Z^T / sqrt(w_r). */
+            bl->dgemm(101, 111, 112, sub, nroot, sub, 1.0, sh, sub, apb, sub, 0.0, xs_p, nroot);
+            for (int r = 0; r < nroot; r++) {
+                const double wr = ev[r] > 0.0 ? sqrt(ev[r]) : 0.0;
+                e_out[r] = wr;
+                const double inv_sw = wr > 1e-12 ? 1.0 / sqrt(wr) : 0.0;
+                for (int j = 0; j < sub; j++)
+                    xs_p[j * nroot + r] *= inv_sw;
+            }
+            /* xs_m = (A_s + B_s) * xs_p / w_r */
+            for (int k = 0; k < sub * sub; k++)
+                tmps[k] = As[k] + Bs[k];
+            bl->dgemm(101, 111, 111, sub, nroot, sub, 1.0, tmps, sub, xs_p, nroot, 0.0, xs_m, nroot);
+            for (int r = 0; r < nroot; r++) {
+                const double inv_w = e_out[r] > 1e-12 ? 1.0 / e_out[r] : 0.0;
+                for (int j = 0; j < sub; j++)
+                    xs_m[j * nroot + r] *= inv_w;
+            }
+        }
+
+        double max_res = 0.0;
+        int added = 0;
+        const int prev_sub = sub;
+        for (int r = 0; r < nroot; r++) {
+            const double wr = e_out[r];
+            memset(pvec, 0, (size_t)dim * sizeof(double));
+            memset(rp, 0, (size_t)dim * sizeof(double));
+            if (!bse_tda) {
+                memset(mvec, 0, (size_t)dim * sizeof(double));
+                memset(rm, 0, (size_t)dim * sizeof(double));
+            }
+            for (int j = 0; j < prev_sub; j++) {
+                const double cp = xs_p[j * nroot + r];
+                const double *uj = U + (int64_t)j * dim;
+                const double *auj = AU + (int64_t)j * dim;
+                for (int64_t k = 0; k < dim; k++) {
+                    pvec[k] += cp * uj[k];
+                    rp[k] += cp * auj[k];
+                }
+                if (!bse_tda) {
+                    const double cm = xs_m[j * nroot + r];
+                    const double *buj = BU + (int64_t)j * dim;
+                    for (int64_t k = 0; k < dim; k++) {
+                        mvec[k] += cm * uj[k];
+                        rp[k] += cp * buj[k];
+                        rm[k] += cm * (auj[k] - buj[k]);
+                    }
+                }
+            }
+            double rn2 = 0.0;
+            if (bse_tda) {
+                for (int64_t k = 0; k < dim; k++) {
+                    rp[k] -= wr * pvec[k];
+                    rn2 += rp[k] * rp[k];
+                }
+            } else {
+                for (int64_t k = 0; k < dim; k++) {
+                    rp[k] -= wr * mvec[k];
+                    rm[k] -= wr * pvec[k];
+                    rn2 += rp[k] * rp[k] + rm[k] * rm[k];
+                }
+            }
+            const double rn = sqrt(rn2);
+            if (rn > max_res)
+                max_res = rn;
+            if (rn > 1e-8 && sub < max_sub) {
+                if (bse_tda) {
+                    for (int64_t k = 0; k < dim; k++) {
+                        double denom = diag[k] - wr;
+                        if (fabs(denom) < 0.1) denom = denom >= 0.0 ? 0.1 : -0.1;
+                        cand[k] = rp[k] / denom;
+                    }
+                    added += bse_ortho_add(dim, &sub, max_sub, U, cand);
+                } else {
+                    for (int64_t k = 0; k < dim; k++) {
+                        double d1 = diag[k] - wr;
+                        if (fabs(d1) < 0.1) d1 = d1 >= 0.0 ? 0.1 : -0.1;
+                        cand[k] = 0.5 * (rp[k] + rm[k]) / d1;
+                    }
+                    added += bse_ortho_add(dim, &sub, max_sub, U, cand);
+                    if (sub < max_sub) {
+                        for (int64_t k = 0; k < dim; k++) {
+                            double d2 = diag[k] + wr;
+                            if (fabs(d2) < 0.1) d2 = d2 >= 0.0 ? 0.1 : -0.1;
+                            cand[k] = 0.5 * (rp[k] - rm[k]) / d2;
+                        }
+                        added += bse_ortho_add(dim, &sub, max_sub, U, cand);
+                    }
+                }
+            }
+        }
+        if (max_res <= 1e-8 || added == 0) {
+            /* Write final X + Y vectors to xpy_out (dim, nroot) */
+            for (int r = 0; r < nroot; r++) {
+                for (int64_t k = 0; k < dim; k++) {
+                    double acc = 0.0;
+                    for (int j = 0; j < prev_sub; j++)
+                        acc += xs_p[j * nroot + r] * U[(int64_t)j * dim + k];
+                    xpy_out[k * nroot + r] = acc;
+                }
+            }
+            break;
+        }
+        /* Restart/collapse subspace if approaching cap */
+        if (sub + 2 * nroot > max_sub && (int64_t)max_sub < dim) {
+            const int keep = nroot * (bse_tda ? 1 : 2);
+            double *U_new = gdft_take((size_t)((int64_t)keep * dim) * sizeof(double));
+            if (U_new) {
+                int new_sub = 0;
+                for (int r = 0; r < nroot; r++) {
+                    memset(cand, 0, (size_t)dim * sizeof(double));
+                    for (int j = 0; j < prev_sub; j++) {
+                        const double cp = xs_p[j * nroot + r];
+                        const double *uj = U + (int64_t)j * dim;
+                        for (int64_t k = 0; k < dim; k++)
+                            cand[k] += cp * uj[k];
+                    }
+                    bse_ortho_add(dim, &new_sub, keep, U_new, cand);
+                    if (!bse_tda) {
+                        memset(cand, 0, (size_t)dim * sizeof(double));
+                        for (int j = 0; j < prev_sub; j++) {
+                            const double cm = xs_m[j * nroot + r];
+                            const double *uj = U + (int64_t)j * dim;
+                            for (int64_t k = 0; k < dim; k++)
+                                cand[k] += cm * uj[k];
+                        }
+                        bse_ortho_add(dim, &new_sub, keep, U_new, cand);
+                    }
+                }
+                memcpy(U, U_new, (size_t)((int64_t)new_sub * dim) * sizeof(double));
+                sub = new_sub;
+                applied = 0;
+            }
+        }
+    }
+    gdft_arena_free(mark);
+    return status;
+}
+
 int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *out) {
     if (!job || !out)
         return -1;
@@ -465,19 +826,17 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
                 out->qp_e[p] = eqp;
             }
         }
-        /* Bethe-Salpeter Equation (BSE) with static screened interaction W(0) = I + W_c(0). */
+        /* Matrix-free Davidson Bethe-Salpeter Equation (BSE) with static screened interaction W(0) = I + W_c(0). */
         if (!status && bse_nstates > 0 && o > 0 && v > 0) {
             const int64_t dim = o * v;
             const int nroot = bse_nstates < (int)dim ? bse_nstates : (int)dim;
             double *wc0 = gdft_take((size_t)(nfit * nfit) * sizeof(double));
-            double *A = gdft_take_zeros((size_t)(dim * dim) * sizeof(double));
-            double *B = gdft_take_zeros((size_t)(dim * dim) * sizeof(double));
             double *b_oo = gdft_take((size_t)(nfit * o * o) * sizeof(double));
             double *b_vv = gdft_take((size_t)(nfit * v * v) * sizeof(double));
             double *b_ov = gdft_take((size_t)(nfit * dim) * sizeof(double));
             double *w_bvv = gdft_take((size_t)(nfit * v * v) * sizeof(double));
-            double *w_bov = gdft_take((size_t)(nfit * dim) * sizeof(double));
-            if (!wc0 || !A || !B || !b_oo || !b_vv || !b_ov || !w_bvv || !w_bov) {
+            double *w_bov = bse_tda ? NULL : gdft_take((size_t)(nfit * dim) * sizeof(double));
+            if (!wc0 || !b_oo || !b_vv || !b_ov || !w_bvv || (!bse_tda && !w_bov)) {
                 status = -1;
             } else {
                 status = gw_wc_imag(bl, nfit, o, v, nmo, b_mo, w.eps, 0.0, wc0, NULL);
@@ -497,84 +856,19 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
                             b_ov[P * dim + i * v + a] = bp[i * nmo + (o + a)];
                 }
                 bl->dgemm(101, 111, 111, nfit, v * v, nfit, 1.0, wc0, nfit, b_vv, v * v, 0.0, w_bvv, v * v);
-                bl->dgemm(101, 111, 111, nfit, dim, nfit, 1.0, wc0, nfit, b_ov, dim, 0.0, w_bov, dim);
+                if (!bse_tda)
+                    bl->dgemm(101, 111, 111, nfit, dim, nfit, 1.0, wc0, nfit, b_ov, dim, 0.0, w_bov, dim);
                 const double c_x = bse_triplet ? 0.0 : 2.0;
-                if (c_x != 0.0) {
-                    bl->dgemm(101, 112, 111, dim, dim, nfit, c_x, b_ov, dim, b_ov, dim, 0.0, A, dim);
-                    memcpy(B, A, (size_t)(dim * dim) * sizeof(double));
-                }
                 const int nthr_bse = job->nthreads > 0 ? job->nthreads : 1;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthr_bse)
-#endif
-                for (int64_t ia = 0; ia < dim; ia++) {
-                    const int64_t i = ia / v, a = ia % v;
-                    A[ia * dim + ia] += out->qp_e[o + a] - out->qp_e[i];
-                    for (int64_t j = 0; j < o; j++) {
-                        for (int64_t b = 0; b < v; b++) {
-                            const int64_t jb = j * v + b;
-                            double w_ijab = 0.0, w_ibaj = 0.0;
-                            for (int64_t P = 0; P < nfit; P++) {
-                                w_ijab += b_oo[P * o * o + i * o + j] * w_bvv[P * v * v + a * v + b];
-                                w_ibaj += b_ov[P * dim + i * v + b] * w_bov[P * dim + j * v + a];
-                            }
-                            A[ia * dim + jb] -= w_ijab;
-                            B[ia * dim + jb] -= w_ibaj;
-                        }
-                    }
-                }
                 out->bse_n = nroot;
                 out->bse_e = calloc((size_t)nroot, sizeof(double));
                 out->bse_osc = calloc((size_t)nroot, sizeof(double));
-                double *ev = gdft_take((size_t)dim * sizeof(double));
                 double *xpy = gdft_take((size_t)(dim * nroot) * sizeof(double));
-                if (!out->bse_e || !out->bse_osc || !ev || !xpy) {
+                if (!out->bse_e || !out->bse_osc || !xpy) {
                     status = -1;
-                } else if (bse_tda) {
-                    double *bvecs = gdft_take((size_t)((int64_t)nroot * dim) * sizeof(double));
-                    status = !bvecs ? -1 : gdft_dav_sym_lowest(bl, dim, nroot, A, ev, bvecs, job->nthreads);
-                    for (int r = 0; r < nroot && !status; r++) {
-                        out->bse_e[r] = ev[r];
-                        for (int64_t k = 0; k < dim; k++)
-                            xpy[k * nroot + r] = bvecs[(int64_t)r * dim + k];
-                    }
                 } else {
-                    /* Full Casida BSE: M = (A-B)^{1/2} (A+B) (A-B)^{1/2} Z = w^2 Z. */
-                    double *apb = gdft_take((size_t)(dim * dim) * sizeof(double));
-                    double *amb = gdft_take((size_t)(dim * dim) * sizeof(double));
-                    double *sh = gdft_take((size_t)(dim * dim) * sizeof(double));
-                    double *tmp = gdft_take((size_t)(dim * dim) * sizeof(double));
-                    if (!apb || !amb || !sh || !tmp) {
-                        status = -1;
-                    } else {
-                        for (int64_t k = 0; k < dim * dim; k++) {
-                            apb[k] = A[k] + B[k];
-                            amb[k] = A[k] - B[k];
-                        }
-                        status = gdft_eigh(bl, dim, amb, ev);
-                        if (!status) {
-                            for (int64_t r = 0; r < dim; r++) {
-                                const double s = ev[r] > 1e-12 ? sqrt(ev[r]) : 0.0;
-                                for (int64_t j = 0; j < dim; j++)
-                                    tmp[r * dim + j] = amb[r * dim + j] * s;
-                            }
-                            bl->dgemm(101, 112, 111, dim, dim, dim, 1.0, amb, dim, tmp, dim, 0.0, sh, dim);
-                            bl->dgemm(101, 111, 111, dim, dim, dim, 1.0, sh, dim, apb, dim, 0.0, tmp, dim);
-                            bl->dgemm(101, 111, 111, dim, dim, dim, 1.0, tmp, dim, sh, dim, 0.0, apb, dim);
-                            status = gdft_eigh(bl, dim, apb, ev);
-                        }
-                        if (!status) {
-                            /* Z_r is row r of apb; X + Y = (A-B)^{1/2} Z^T / sqrt(w). */
-                            bl->dgemm(101, 111, 112, dim, nroot, dim, 1.0, sh, dim, apb, dim, 0.0, xpy, nroot);
-                            for (int r = 0; r < nroot; r++) {
-                                const double w_r = ev[r] > 0.0 ? sqrt(ev[r]) : 0.0;
-                                out->bse_e[r] = w_r;
-                                const double inv_sw = w_r > 1e-12 ? 1.0 / sqrt(w_r) : 0.0;
-                                for (int64_t k = 0; k < dim; k++)
-                                    xpy[k * nroot + r] *= inv_sw;
-                            }
-                        }
-                    }
+                    status = bse_solve_davidson_mf(bl, o, v, nfit, c_x, bse_tda, nroot, out->qp_e,
+                        b_oo, b_ov, w_bvv, w_bov, nthr_bse, out->bse_e, xpy);
                 }
                 /* BSE oscillator strengths from dipole integrals if available. */
                 if (!status && !bse_triplet && job->ci->r) {
