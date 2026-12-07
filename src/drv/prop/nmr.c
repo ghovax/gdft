@@ -1456,17 +1456,21 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
             if (gdft_bcsr_from_dense(n, blk_sz, f_ao, 1e-10, &Fb) == 0
                 && gdft_bcsr_from_dense(n, blk_sz, d_occ, 1e-10, &Db) == 0
                 && gdft_bcsr_from_dense(n, blk_sz, s_ao, 1e-10, &Sb) == 0) {
-                const double c_au = 137.035999084;
-                const double ha_to_hz = 6.579683920502e15;
-                const double mp_me = 1836.15267343;
-                const double c_fc = (ha_to_hz / (2.0 * PI)) * (1.0 / (4.0 * c_au * c_au * c_au * c_au * mp_me * mp_me));
-                const double fc_fac = (4.0 * PI / 3.0);
+                const double pi_v = 3.14159265358979323846;
+                const double hbar = 1.054571817e-34;
+                const double a0 = 5.29177210903e-11;
+                const double mu0_4pi = 1e-7;
+                const double mu_B = 9.2740100783e-24;
+                const double Eh = 4.3597447222071e-18;
+                const double ge = 2.00231930436256;
+                const double a03 = a0 * a0 * a0;
+                const double c_fc = (mu0_4pi * ge * mu_B / a03) * (mu0_4pi * ge * mu_B / a03) * (hbar * 1e14) / (2.0 * pi_v * Eh);
+                const double fc_fac = (4.0 * pi_v / 3.0);
                 /* Precompute AO values at each nucleus and spatial hash cell list (r_cut = 12 bohr) */
                 double *ao_at = gdft_take_zeros((size_t)((int64_t)natm * n) * sizeof(double));
                 int64_t *atm_blk = gdft_take_zeros((size_t)natm * sizeof(int64_t));
                 for (int A = 0; A < natm; A++) {
-                    const double pt[3] = { m.xyz_d[3 * A + 0], m.xyz_d[3 * A + 1], m.xyz_d[3 * A + 2] };
-                    gdft_xc_ao_vals(&m.xc_basis, pt, 1, ao_at + (int64_t)A * n);
+                    nmr_eval_ao_at_point(&m, m.xyz_d + 3 * A, ao_at + (int64_t)A * n);
                     for (int64_t mu = 0; mu < n; mu++)
                         if (m.sh_atm[m.ao_sh[mu]] == A) { atm_blk[A] = mu / blk_sz; break; }
                 }
