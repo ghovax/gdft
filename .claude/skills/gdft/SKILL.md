@@ -2,20 +2,41 @@
 name: gdft
 description: >
   Authoritative engineering, verification, HPC, and <cluster> cluster benchmarking handbook for libgdft. Use for
-  every gdft implementation, audit, PySCF oracle validation, C11/OpenMP/SIMD optimization, cross-repo synchronization,
-  and cluster x86_64/AVX2 build or Gaussian 16 comparison.
+  every gdft implementation, PySCF oracle validation, trace-driven matrix optimization, C11/OpenMP/SIMD tuning,
+  cross-repo synchronization, and cluster x86_64/AVX2 build or Gaussian 16 comparison.
 ---
 
 # `gdft` Operative Handbook
 
-Use this skill for all work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, `tools/`, `ffi/`, `docs/`) and for building, testing, and benchmarking on the <cluster> Group Slurm cluster.
+Use this skill for all work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, `matrix/`, `tools/`, `ffi/`, `docs/`) and for building, testing, and benchmarking on the <cluster> Group Slurm cluster.
 
-## Zero-Trust and PySCF Global Oracle
+## Testing Architecture: Fast Unit Tests vs. Traced Matrix
 
-- Treat every implementation, test, and tolerance as suspect until proven directly against PySCF on the same basis, functional, grid, and geometry.
-- Run the fast PySCF oracle suite against the compiled `g16` front end with `uv run pytest tests/ -m "not slow" --g16 build/g16`.
-- Run the heavy anthracene and large-molecule oracle suite (`@pytest.mark.slow`) whenever touching SCF, DFT grids, ERI/DF/COSX, gradients, Hessians, NMR, or excited states.
-- Enforce tight quantitative tolerances against PySCF: `1e-4` to `1e-5 Ha` for total energies and analytic gradients, `< 0.1 ppm` for GIAO NMR chemical shifts, and sub-`0.1 cm^-1` target agreement for harmonic vibrational frequencies.
+The verification workflow is decoupled into two distinct layers:
+
+### Fast Shallow Unit Suite (`tests/`)
+
+- Keep `tests/` strictly for fast, shallow, in-memory unit and FFI contract checks with zero heavy molecular suites.
+- Run C unit tests with `ctest --test-dir build --output-on-failure -j` (completes in roughly 1 to 2 seconds).
+- Run Python unit and FFI contract tests with `uv run pytest tests/ -q` (completes in a few seconds).
+- Never add heavy multi-molecule benchmarks, slow oracle sweeps, or hyper-specific grab-bag test files to `tests/`; place real molecular calculations in `matrix/`.
+- Maintain strict zero-`.chk` hygiene: every unit test runs strictly in memory without writing `.chk` or temporary files to disk or invoking shell `rm`.
+
+### Molecule and Calculation Matrix (`matrix/`)
+
+- `matrix/molecules.py` holds the global `MOLECULES` array covering a wide sample of chemical systems from simple to complex (neutral closed-shell, radicals, triplets, cations, anions, transition-state guesses, row-2 hypervalent, aromatic, organometallic, and clusters).
+- `matrix/calculations.py` holds `CALCULATIONS` codified through the Python FFI (`gdft`), automatically propagated across every molecule in `MOLECULES` (adding a molecule inherits all calculations; adding a calculation propagates to all molecules).
+- Run the matrix asynchronously through the bounded worker bucket with full C-level `gdft.trace` (`gdft_trc_*`) span tracing and a per-calculation timeout of 2 to 3 minutes:
+  - CLI (streams JSONL results directly to stdout by default, with no output folder unless `--out` is passed): `uv run python -m matrix [--workers N] [--timeout 180] [--out <dir>]`
+  - Python API for custom ordering (`row`, `col`, `complexity`, `custom`), filtering, basis overrides, and hotspot aggregation: `matrix.select_molecules`, `matrix.select_calcs`, `matrix.build_matrix`, `matrix.RunnerConfig`, `matrix.run_matrix`, `matrix.load_results`, `matrix.hotspots`.
+- When `--out <dir>` is passed, results stream into `<dir>/results.jsonl` and per-calculation Chrome Trace JSON files are written into `<dir>/traces/<mol>__<calc>.trace.json`.
+
+### Trace-Driven Optimization and Sub-Microhartree Accuracy Goal
+
+- Treat the traced Molecule and Calculation Matrix as the primary engineering feedback loop: gather a broad sample of input configurations and calculation types, run the full matrix under a 2 to 3 minute per-cell timeout, and systematically inspect `results.jsonl`, `matrix.hotspots(...)`, and `traces/*.trace.json`.
+- Identify every failure, crash, timeout, convergence stall, accuracy discrepancy, and C-level bottleneck from the trace matrix, then diagnose and resolve every issue at the root.
+- Drive the wall time of every calculation in the matrix as low as possible, with the explicit target of at most a few seconds per calculation.
+- Preserve strict sub-microhartree accuracy (`< 1e-6 Ha`) against PySCF oracles on the same basis, functional, grid, and geometry across energies, analytic derivatives, and derived properties, including tight error bounds on all failure and edge cases. Never trade accuracy, introduce silent approximations, or relax error tolerances to hit speed targets.
 - Treat PySCF and Gaussian 16 strictly as offline test oracles; never call or link external quantum chemistry codes at runtime.
 
 ## Layer 1 (Theory) Before Layer 2 (Hardware)
@@ -28,7 +49,7 @@ Use this skill for all work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, 
 ## C11 and HPC Standards
 
 - Keep all numerical loops over atoms, shell pairs, grid points, and trial vectors in compiled C11 kernels under `src/`.
-- Use `float32` everywhere for library arrays, kernels, caller-side buffers, and reductions; permit `double` only at the documented exceptions carrying an inline comment naming the exception (`libcint` environment buffer, `libxc` evaluation calls, double-precision metric factorization and 3-index triangular solve in `src/integrals/metric.c`, SCF fixed-point state in `src/drv/scf/scf.c`, and documented double accumulation in analytic Hessian, CPHF, XC nuclear, and Becke derivative kernels).
+- Use double precision (`float64`) everywhere on CPU for library arrays, kernels, caller-side buffers, and reductions; permit `float32` only for the documented exceptions (Metal/MPS GPU backend under `src/gpu/` and embedded heuristic MLP weights in `src/scf/scf_ctrl.c`).
 - Keep kernels pure: pass pointers, shapes, and a thread count, write only into caller-provided memory, return a status code, emit no `stdio` logging, hold no global mutable state, and trace only via `gdft_trc.h`.
 - Enforce zero hot-path `malloc`: allocate scratch buffers through `gdft_scratch.h` and temporaries through `gdft_arena.h`.
 - Apply C compiler optimization guarantees consistently: `restrict` on non-aliasing pointer arguments, `const` on read-only inputs, 64-byte cache-line alignment for hot buffers, and `_Static_assert` for layout invariants.
@@ -36,11 +57,11 @@ Use this skill for all work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, 
 - Inspect LLVM vectorization diagnostics (`-Rpass=loop-vectorize`, `-Rpass-missed=loop-vectorize`, `-Rpass=loop-unroll`) on edited hot loops to confirm SIMD code generation and eliminate missed vectorizations.
 
 ## Sanitizers and Verification
+
 - Verify changed C paths under sanitizers in dedicated ignored build trees:
   - ASan and UBSan: `cmake -B build_asan -DCMAKE_BUILD_TYPE=Debug -DGDFT_ASAN=ON && cmake --build build_asan -j && ctest --test-dir build_asan --output-on-failure`
   - TSan: `cmake -B build_tsan -DCMAKE_BUILD_TYPE=Debug -DGDFT_TSAN=ON && cmake --build build_tsan -j && ctest --test-dir build_tsan --output-on-failure`
-- Run full CTest (`ctest --test-dir build --output-on-failure`) and deterministic per-case tests (`ctest --test-dir build -L per_case --output-on-failure`) before landing.
-- Maintain strict zero-`.chk` hygiene: every test must run strictly in memory without writing `.chk` or temporary files to disk or invoking shell `rm`.
+- Run `ctest --test-dir build --output-on-failure -j` and `uv run pytest tests/ -q` before landing any change.
 
 ## Cross-Repo and Subsystem Sync Rules
 
@@ -50,7 +71,7 @@ Use this skill for all work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, 
 
 ## Cluster Benchmarking and Gaussian 16 Comparison
 
-Use the <cluster> Group Slurm cluster for all real wall-time measurements, high-core scaling studies, and Gaussian 16 baseline comparisons; never use a thermally constrained laptop as a benchmark oracle.
+Use the <cluster> Group Slurm cluster for all real wall-time measurements, high-core scaling studies, full matrix sweeps, and Gaussian 16 baseline comparisons; never use a thermally constrained laptop as a benchmark oracle.
 
 ### Safety and Etiquette
 
@@ -95,8 +116,7 @@ The cluster checkout lives at `<cluster-home>/libraries/gdft`.
      cmake -S \"\$REPO\" -B \"\$REPO/build\" -DCMAKE_BUILD_TYPE=Release
      cmake --build \"\$REPO/build\" -j 48
      cd \"\$WORK\"
-     OMP_WAIT_POLICY=PASSIVE OPENBLAS_NUM_THREADS=4 ctest --test-dir \"\$REPO/build\" --output-on-failure -j 24 -LE \"slow|per_case\"
-     OMP_WAIT_POLICY=PASSIVE ctest --test-dir \"\$REPO/build\" --output-on-failure -j 48 -L per_case
+     OMP_WAIT_POLICY=PASSIVE OPENBLAS_NUM_THREADS=4 ctest --test-dir \"\$REPO/build\" --output-on-failure -j 24
    '"
    ```
 - Always set `OMP_WAIT_POLICY=PASSIVE` and cap `OPENBLAS_NUM_THREADS=4` when running parallel `ctest -j` or multi-process workloads on EPYC 7443 so OpenBLAS and `libgomp` do not spin-wait thrash across CCDs.
