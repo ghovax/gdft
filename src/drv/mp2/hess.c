@@ -3957,6 +3957,11 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
 
 int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     const gdft_cphf_nuc *nuc, double wt, double c_os, double c_ss, double *hess, double *dipd) {
+    return gdft_mp2_hess_impl(w, job, m, grid, nuc, wt, c_os, c_ss, hess, dipd, NULL);
+}
+
+static int gdft_mp2_hess_impl(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    const gdft_cphf_nuc *nuc, double wt, double c_os, double c_ss, double *hess, double *dipd, double *grad) {
     GDFT_SPAN_FN("drv");
     if (!w->dfb || w->df.pack || !nuc || !hess)
         return -1;
@@ -4036,6 +4041,8 @@ int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     if (ctx.bl->set_threads && ctx.nthreads > 1)
         ctx.bl->set_threads(ctx.nthreads);
     int status = mp2_hess_unrel(&ctx);
+    if (!status && grad)
+        status = mp2_hess_grad_from_unrel(&ctx, wt, grad);
     gdft_trc_flush();
     if (!status)
         GDFT_MP2_PROBE("unrel", &ctx);
@@ -4064,9 +4071,80 @@ int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     return status ? -1 : 0;
 }
 
+static int mp2_hess_grad_from_unrel(const mp2_hess_ctx *ctx, double wt, double *grad) {
+    GDFT_SPAN_FN("mp2h");
+    const gdft_wfn *w = ctx->w;
+    const gdft_job *job = ctx->job;
+    const gdft_mol *m = ctx->m;
+    const gdft_cint *ci = job->ci;
+    const int nthreads = ctx->nthreads;
+    const int64_t n = ctx->n, norb = m->nbas, natm = m->natm;
+    double *part = calloc((size_t)(3 * natm), sizeof(double));
+    if (!part) return -1;
+    int status = gdft_grad_1e(job, m, ctx->p_tot_sum, ctx->w_mp2, nthreads, part);
+    const int dual_aux = (ctx->df_jk != ctx->df_ri);
+    const int n_passes = dual_aux ? 2 : 1;
+    for (int pass = 0; pass < n_passes && !status; pass++) {
+        const gdft_dfit *d = (pass == 0) ? ctx->df_ri : ctx->df_jk;
+        const double *wts = (pass == 0) ? ctx->wts : ctx->wts_jk;
+        const double *metric = (pass == 0) ? ctx->metric_d : ctx->metric_d_jk;
+        const int64_t naux = d->naux;
+        double *schw = malloc((size_t)(norb * norb) * sizeof(double));
+        double *orb = malloc((size_t)(3 * norb) * sizeof(double));
+        double *aux = malloc((size_t)(3 * (d->nsh - norb)) * sizeof(double));
+        double *coeff_zero = calloc((size_t)naux, sizeof(double));
+        double *deriv = malloc((size_t)(3 * naux * naux) * sizeof(double));
+        double *rows = malloc((size_t)(3 * naux) * sizeof(double));
+        if (!schw || !orb || !aux || !coeff_zero || !deriv || !rows) {
+            status = -1;
+        } else {
+            for (int64_t e = 0; e < norb * norb; e++)
+                schw[e] = (double)w->schwarz[e];
+            const int64_t ao_sh[2] = { 0, norb }, aux_sh[2] = { norb, d->nsh };
+            void *opt = NULL;
+            ci->opt_iperi3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+            const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+            const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+            gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, d->offs, ao_sh, aux_sh, wts, coeff_zero, ctx->p_tot_sum, n,
+                schw, 1e-11, orb, aux, (int *)m->atm, m->natm, d->bas, d->nsh, d->env, nthreads);
+            ci->opt_del(&opt);
+            gdft_int_mat(ci->iperi2c, 0, w2, deriv, d->offs, aux_sh, aux_sh, 0, 3, naux, naux, (int *)m->atm, m->natm,
+                d->bas, d->nsh, d->env, nthreads);
+            gdft_metric_grad(deriv, metric, naux, rows, nthreads);
+            for (int64_t s = 0; s < d->nsh; s++) {
+                const int a = d->bas[s * BAS_SLOTS + ATOM_OF];
+                for (int k = 0; k < 3; k++) {
+                    if (s < norb) {
+                        part[3 * a + k] -= 2.0 * orb[3 * s + k];
+                        continue;
+                    }
+                    double tot = -(double)aux[3 * (s - norb) + k];
+                    for (int64_t p = d->offs[s] - n; p < d->offs[s + 1] - n; p++)
+                        tot += rows[3 * p + k];
+                    part[3 * a + k] += tot;
+                }
+            }
+        }
+        free(schw), free(orb), free(aux), free(coeff_zero), free(deriv), free(rows);
+    }
+    if (!status)
+        for (int64_t e = 0; e < 3 * natm; e++)
+            grad[e] += wt * part[e];
+    free(part);
+    return status ? -1 : 0;
+}
+
+static int gdft_mp2_hess_impl(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    const gdft_cphf_nuc *nuc, double wt, double c_os, double c_ss, double *hess, double *dipd, double *grad);
+
 int gdft_mp2_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     const gdft_cphf_nuc *nuc, double wt, double *hess, double *dipd) {
-    return gdft_mp2_hess_ext(w, job, m, grid, nuc, wt, 1.0, 1.0, hess, dipd);
+    return gdft_mp2_hess_impl(w, job, m, grid, nuc, wt, 1.0, 1.0, hess, dipd, NULL);
+}
+
+int gdft_mp2_hess_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    const gdft_cphf_nuc *nuc, double wt, double *hess, double *dipd, double *grad) {
+    return gdft_mp2_hess_impl(w, job, m, grid, nuc, wt, 1.0, 1.0, hess, dipd, grad);
 }
 
 /* Raw 2e DF gradient from AO fitting weights wts_fit (nfit, n, n) and metric m_fit (nfit, nfit) with scale_m. */

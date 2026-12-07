@@ -302,6 +302,8 @@ int gdft_cphf_zvec_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     int64_t nrhs, const double *rhs, double *sol);
 int gdft_mp2_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     const gdft_cphf_nuc *nuc, double wt, double *hess, double *dipd);
+int gdft_mp2_hess_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    const gdft_cphf_nuc *nuc, double wt, double *hess, double *dipd, double *grad);
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
     gdft_res *res);
 int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,

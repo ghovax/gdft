@@ -197,6 +197,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         if (!status)
             res->energy = e_post;
     }
+    int defer_mp2_grad = 0;
     if (!status && need_force) {
         const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
         const int mp2_analytic = is_mp2 && w.dfb && !w.df.pack;
@@ -205,9 +206,13 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             status = -1;
         else if (!posthf_done) {
             status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
-            if (!status && mp2_analytic && res->grad)
-                status = gdft_mp2_grad(&w, job, &m, fs->is_dft ? &grid : NULL,
-                    fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0, res->grad);
+            if (!status && mp2_analytic && res->grad) {
+                if (work == GDFT_FREQ && !fs->is_dft && !job->ck && job->root <= 0)
+                    defer_mp2_grad = 1;
+                else
+                    status = gdft_mp2_grad(&w, job, &m, fs->is_dft ? &grid : NULL,
+                        fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0, res->grad);
+            }
         }
         if (!status && res->grad) {
             res->grad_max = 0.0;
@@ -260,8 +265,14 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             gdft_cphf_nuc nuc = { 0 };
             status = gdft_hess_run_ext(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq, &nuc);
             if (!status)
-                status = gdft_mp2_hess(&w, job, &m, fs->is_dft ? &grid : NULL, &nuc,
-                    fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0, res->freq->hess, res->freq->dipd);
+                status = gdft_mp2_hess_grad(&w, job, &m, fs->is_dft ? &grid : NULL, &nuc,
+                    fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0, res->freq->hess, res->freq->dipd,
+                    defer_mp2_grad ? res->grad : NULL);
+            if (!status && defer_mp2_grad && res->grad) {
+                res->grad_max = 0.0;
+                for (int i = 0; i < 3 * m.natm; i++)
+                    res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
+            }
             gdft_cphf_nuc_free(&nuc);
         } else {
             status = gdft_hess_run(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq);
