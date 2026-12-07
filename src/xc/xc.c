@@ -2402,10 +2402,28 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
     int failed = 0;
     const int nth = par_thr > 1 ? par_thr : 1;
     const size_t h_stride = ((size_t)(nx * nx) + 7u) & ~(size_t)7u;
-    const size_t v_stride = ((size_t)(nspin * nx * nn) + 15u) & ~(size_t)15u;
+    const int64_t nv_locks = nspin * nx;
     const gdft_mark wmark = gdft_arena_mark();
     double *h_parts = gdft_take((size_t)nth * h_stride * sizeof(double));
-    double *v_parts = gdft_take((size_t)nth * v_stride * sizeof(double));
+#ifdef _OPENMP
+    omp_lock_t *v_locks = nth > 1 ? gdft_take((size_t)nv_locks * sizeof(omp_lock_t)) : NULL;
+    if (!h_parts || (nth > 1 && !v_locks)) {
+        gdft_arena_free(wmark);
+        if (blas->set_threads && saved > 0 && par_thr > 1)
+            blas->set_threads(saved);
+        return -1;
+    }
+    if (v_locks)
+        for (int64_t lk = 0; lk < nv_locks; lk++)
+            omp_init_lock(&v_locks[lk]);
+#else
+    if (!h_parts) {
+        gdft_arena_free(wmark);
+        if (blas->set_threads && saved > 0 && par_thr > 1)
+            blas->set_threads(saved);
+        return -1;
+    }
+#endif
     int started = 1;
 #pragma omp parallel num_threads(nth)
     {
@@ -2416,9 +2434,7 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
             started = omp_get_num_threads();
 #endif
         double *h_loc = h_parts + (size_t)tid * h_stride;
-        double *v_loc = v_parts + (size_t)tid * v_stride;
         memset(h_loc, 0, h_stride * sizeof(double));
-        memset(v_loc, 0, v_stride * sizeof(double));
         const gdft_mark am = gdft_arena_mark();
         eval_t e;
         if (!eval_scr(&e, basis, order)) {
@@ -2432,8 +2448,13 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
             double *ak = level ? gdft_take((size_t)(3 * n * CHUNK) * sizeof(double)) : NULL;
             double *z = gdft_take((size_t)(n * CHUNK) * sizeof(double));
             double *prod = gdft_take((size_t)(n * n) * sizeof(double));
+            const int scr_ok = dw && de_xc && h_blk && psub && a0 && (!level || ak) && z && prod;
+            if (!scr_ok)
+                __atomic_store_n(&failed, 1, __ATOMIC_RELAXED);
 #pragma omp for schedule(dynamic, 1)
             for (int64_t blk = 0; blk < grid->nblk; blk++) {
+                if (!scr_ok)
+                    continue;
                 int64_t na, np;
                 const double *phi = blk_bas(basis, grid, &e, blk, order, &na, &np);
                 if (!phi || na <= 0 || np <= 0)
@@ -2529,7 +2550,12 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
                                 blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, z, np, phik, np, 1.0, prod, na);
                             }
                         }
-                        double *dst = v_loc + (sp * nx + x) * nn;
+                        const int64_t lk = sp * nx + x;
+                        double *dst = vpot + lk * nn;
+#ifdef _OPENMP
+                        if (v_locks)
+                            omp_set_lock(&v_locks[lk]);
+#endif
                         for (int64_t i = 0; i < na; i++) {
                             const int64_t gi = e.fns[i];
                             for (int64_t j = 0; j < na; j++) {
@@ -2539,6 +2565,10 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
                                 dst[gj * n + gi] += val;
                             }
                         }
+#ifdef _OPENMP
+                        if (v_locks)
+                            omp_unset_lock(&v_locks[lk]);
+#endif
                     }
                 }
                 /* Transform de_xc to exact moving-grid frame at each point p owned by atom C = own[h0 + p]. */
@@ -2564,17 +2594,19 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
         }
         gdft_arena_free(am);
     }
+#ifdef _OPENMP
+    if (v_locks)
+        for (int64_t lk = 0; lk < nv_locks; lk++)
+            omp_destroy_lock(&v_locks[lk]);
+#endif
     if (!failed) {
         for (int t = 0; t < started; t++) {
             const double *h_loc = h_parts + (size_t)t * h_stride;
-            const double *v_loc = v_parts + (size_t)t * v_stride;
             for (int64_t A = 0; A < natom; A++)
                 for (int64_t B = 0; B < natom; B++)
                     for (int a = 0; a < 3; a++)
                         for (int b = 0; b < 3; b++)
                             hess[((A * natom + B) * 3 + a) * 3 + b] += h_loc[(3 * A + a) * nx + (3 * B + b)];
-            for (int64_t e_i = 0; e_i < nspin * nx * nn; e_i++)
-                vpot[e_i] += v_loc[e_i];
         }
     }
     gdft_arena_free(wmark);
