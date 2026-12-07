@@ -467,10 +467,11 @@ static void mp2_hess_wts0_fit(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
             for (int64_t a = 0; a < vs; a++)
                 cv[mu * vs + a] = Cs[mu * nmo + Os + a];
         }
-        const int saved_w0 = bl->get_threads ? bl->get_threads() : 0;
-        if (bl->set_threads)
+        const int par_w0 = (nthreads > 1 && nfit > 1);
+        const int saved_w0 = (par_w0 && bl->get_threads) ? bl->get_threads() : 0;
+        if (par_w0 && bl->set_threads)
             bl->set_threads(1);
-#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && nfit > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (par_w0)
         for (int64_t p = 0; p < nfit; p++) {
             const gdft_mark pam = gdft_arena_mark();
             double *gv = gdft_take((size_t)(os * vs) * sizeof(double));
@@ -486,7 +487,7 @@ static void mp2_hess_wts0_fit(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
                     dst[a * n + b] += 2.0 * (ao[a * n + b] + ao[b * n + a]);
             gdft_arena_free(pam);
         }
-        if (bl->set_threads && saved_w0 > 0)
+        if (par_w0 && bl->set_threads && saved_w0 > 0)
             bl->set_threads(saved_w0);
         gdft_arena_free(am);
     }
@@ -692,7 +693,6 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
             gn0_all[s] = gdft_big_alloc((size_t)(nfit * os * n) * sizeof(double));
             if (gn0_all[s]) {
                 double *cv0 = gdft_take((size_t)(n * vs) * sizeof(double));
-                const int sv_gn = mp2_blas_single(bl, nthreads > 1);
                 double *gn0_t = gdft_big_alloc((size_t)(os * nfit * n) * sizeof(double));
                 if (cv0 && gn0_t) {
                     for (int64_t mu = 0; mu < n; mu++)
@@ -706,7 +706,6 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                             memcpy(dst_p + i * n, gn0_t + (i * nfit + p) * n, (size_t)n * sizeof(double));
                     }
                 }
-                mp2_blas_restore(bl, sv_gn);
                 gdft_big_free(gn0_t);
                 (void)0;
             }

@@ -235,10 +235,11 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
             if (c->b_oo[s] && c->b_oa[s]) {
                 const gdft_blas *bl = job->bl;
                 const int nth = job->nthreads;
-                const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
-                if (nth > 1 && bl->set_threads)
+                const int par_b = (nth > 1 && nfit > 1);
+                const int sv = (par_b && bl->get_threads) ? bl->get_threads() : 0;
+                if (par_b && bl->set_threads)
                     bl->set_threads(1);
-#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 1)
+#pragma omp parallel num_threads(nth) if (par_b)
                 {
                     const gdft_mark pm = gdft_arena_mark();
                     double *half = gdft_take((size_t)(n * o) * sizeof(double));
@@ -253,7 +254,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                     }
                     gdft_arena_free(pm);
                 }
-                if (nth > 1 && bl->set_threads && sv > 0)
+                if (par_b && bl->set_threads && sv > 0)
                     bl->set_threads(sv);
             } else {
                 gdft_big_free(c->b_oo[s]), gdft_big_free(c->b_oa[s]);
@@ -331,10 +332,11 @@ static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, 
         gdft_arena_free(am);
         return -1;
     }
-    const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
-    if (nth > 1 && bl->set_threads)
+    const int par_m = (nth > 1 && nfit > 1);
+    const int sv = (par_m && bl->get_threads) ? bl->get_threads() : 0;
+    if (par_m && bl->set_threads)
         bl->set_threads(1);
-#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 1)
+#pragma omp parallel num_threads(nth) if (par_m)
     {
         #ifdef _OPENMP
         const int tid = omp_get_thread_num();
@@ -363,7 +365,7 @@ static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, 
         }
         gdft_arena_free(tm);
     }
-    if (nth > 1 && bl->set_threads && sv > 0)
+    if (par_m && bl->set_threads && sv > 0)
         bl->set_threads(sv);
 
     /* Reduce v_parts -> v_parts[0] and t2_parts -> t2_parts[0], then project V with C_all and subtract hyb*(T1+T2). */

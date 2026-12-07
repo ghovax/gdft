@@ -1944,7 +1944,7 @@ for (int64_t i = 0; i < os; i++)
                 for (int64_t y = 0; y < nx; y++)
                     h_mp2[x * nx + y] += part3[(((x / 3) * natm + y / 3) * 3 + x % 3) * 3 + y % 3];
             if (do_ri) {
-            const int sv_he = mp2_blas_single(bl, nthreads > 1);
+            const int sv_he = mp2_blas_single(bl, nthreads > 1 && (nxu > 1 || nfit > 1));
             /* Transform b_aux_exp -> b_ov_exp and subtract 0.5 * (V^{-1/2} V^(x) V^{-1/2}) * B */
             double *m_x_fit_all = !ctx->stream_ov ? malloc((size_t)(nxu * nfit * naux + 1) * sizeof(double)) : NULL;
             if (!ctx->stream_ov) {
@@ -2457,7 +2457,7 @@ static int mp2_build_bov_exp_batch(const mp2_hess_ctx *ctx, int64_t x0, int64_t 
                     for (int64_t a = 0; a < vs; a++)
                         cv[mu * vs + a] = Cs[mu * nmo + Os + a];
                 }
-                const int sv = mp2_blas_single(bl, nthreads > 1);
+                const int sv = mp2_blas_single(bl, nthreads > 1 && nb > 1);
 #pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nb > 1)
                 {
                     const gdft_mark tam = gdft_arena_mark();
@@ -2693,7 +2693,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     const int64_t o_max = O[0] > O[1] ? O[0] : O[1], v_max = v[0] > v[1] ? v[0] : v[1], oa_max = o[0] > o[1] ? o[0] : o[1];
     status |= !p_unrel_x_all || !cx_all || !p_oo_full_x_all || !p_vv_x_all || !y_pi_x_all || !y_pa_x_all;
 
-    const int sv_hr = mp2_blas_single(bl, nthreads > 1);
+    const int sv_hr0 = mp2_blas_single(bl, !status && nthreads > 1 && nxu > 1);
     /* Precompute AO density derivative d_scf_x_all for all x */
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
@@ -2723,6 +2723,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
             }
         }
     }
+    mp2_blas_restore(bl, sv_hr0);
 
     double *poox_all = status ? NULL : calloc((size_t)(nxu * ns * oa_max * oa_max + 1), sizeof(double));
     double *vunrx_all = status ? NULL : calloc((size_t)(nxu * ns * nn), sizeof(double));
@@ -2755,8 +2756,8 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                     cxv[mu * vs + a] = Cxs[mu * nmo + Os + a];
             }
         }
-        const int saved = mp2_blas_single(bl, nthreads > 1);
-#pragma omp parallel num_threads(nthreads)
+        const int saved = mp2_blas_single(bl, nthreads > 1 && nfit > 1);
+#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nfit > 1)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *bp_cv = gdft_take((size_t)(n * vs) * sizeof(double));
@@ -2851,10 +2852,12 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                 for (int64_t a = 0; a < vs; a++)
                     cv_s[s][mu * vs + a] = Cs[mu * nmo + Os + a];
             }
+            const int sv_bko = mp2_blas_single(bl, nthreads > 1 && nfit > 1);
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && nfit > 1)
             for (int64_t p = 0; p < nfit; p++)
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, os, n, 1.0, ctx->df_ri->store + p * nn, n,
                     co_s[s], os, 0.0, bko_s[s] + p * n * os, os);
+            mp2_blas_restore(bl, sv_bko);
         }
         for (int64_t x0 = 0; x0 < nxu && !status; x0 += ov_blk) {
             const int64_t xw = nxu - x0 < ov_blk ? nxu - x0 : ov_blk;
@@ -2868,11 +2871,8 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                     else
                         memset(gx_b[s], 0, (size_t)(xw * o[s] * nfit * v[s]) * sizeof(double));
                 }
-            if (!status) {
-                mp2_blas_restore(bl, sv_hr);
+            if (!status)
                 status = mp2_build_bov_exp_batch(ctx, x0, xw, b_ov_b);
-                mp2_blas_single(bl, nthreads > 1);
-            }
             for (int s = 0; s < ns && !status; s++) {
                 if (o[s] <= 0 || v[s] <= 0)
                     continue;
@@ -2890,7 +2890,8 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                             cxv[mu * vs + a] = Cxs[mu * nmo + Os + a];
                     }
                 }
-#pragma omp parallel num_threads(nthreads)
+                const int sv_bov = mp2_blas_single(bl, nthreads > 1 && nfit > 1);
+#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nfit > 1)
                 {
                     const gdft_mark tm = gdft_arena_mark();
                     double *bp_cv = gdft_take((size_t)(n * vs) * sizeof(double));
@@ -2917,6 +2918,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                     }
                     gdft_arena_free(tm);
                 }
+                mp2_blas_restore(bl, sv_bov);
                 gdft_arena_free(am5);
             }
             if (!status && ns == 1 && o[0] > 0 && v[0] > 0) {
@@ -2926,20 +2928,20 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                 else {
                     for (int64_t xl = 0; xl < xw; xl++)
                         memcpy(eps_d_b + xl * nmo, nuc->eps_d + ctx->u_map[x0 + xl] * nmo, (size_t)nmo * sizeof(double));
-                    mp2_blas_restore(bl, sv_hr);
                     status = mp2_pdm_rmp2_deriv_batch(bl, nfit, core, o[0], v[0], xw, nmo, w->eps, eps_d_b,
                         b_ov[0], b_ov_b[0],
                         ctx->a_oo[0] ? (ctx->a_oo[0] + x0 * O[0] * O[0]) : NULL,
                         ctx->a_vv[0] ? (ctx->a_vv[0] + x0 * v[0] * v[0]) : NULL,
                         ctx->c_os, ctx->c_ss,
                         poox_all + x0 * oa_max * oa_max, p_vv_x_all + x0 * v_max * v_max, gx_b[0], nthreads);
-                    mp2_blas_single(bl, nthreads > 1 && xw > 1);
                     free(eps_d_b);
                 }
             }
             if (!status && ns == 2) {
                 int par_err = 0;
-#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && xw > 1)
+                const int ump2_par = (nthreads > 1 && xw > 1);
+                const int sv_u = mp2_blas_single(bl, ump2_par);
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (ump2_par)
                 for (int64_t xl = 0; xl < xw; xl++) {
                     const int64_t x = x0 + xl;
                     const double *b_ov_x[2] = {
@@ -2958,14 +2960,16 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                     const double *a_vv_x[2] = { ctx->a_vv[0] ? ctx->a_vv[0] + x * v[0] * v[0] : NULL,
                         ctx->a_vv[1] ? ctx->a_vv[1] + x * v[1] * v[1] : NULL };
                     if (mp2_pdm_ump2_deriv(bl, n, nfit, core, o, v, w->eps, eps_x, (const double *const *)b_ov,
-                            b_ov_x, poox, pvvx, gx, a_oo_x, a_vv_x, 1) != 0)
+                            b_ov_x, poox, pvvx, gx, a_oo_x, a_vv_x, ump2_par ? 1 : nthreads) != 0)
                         par_err = 1;
                 }
+                mp2_blas_restore(bl, sv_u);
                 if (par_err)
                     status = -1;
             }
             if (!status) {
                 const int64_t mf_tile = 128, mf_nblk = (nfit + mf_tile - 1) / mf_tile;
+                const int sv_mf = mp2_blas_single(bl, nthreads > 1 && xw * mf_nblk > 1);
 #pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && xw * mf_nblk > 1)
                 for (int64_t xl = 0; xl < xw; xl++) {
                     for (int64_t br = 0; br < mf_nblk; br++) {
@@ -2987,6 +2991,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                         }
                     }
                 }
+                mp2_blas_restore(bl, sv_mf);
                 for (int64_t xl = 0; xl < xw; xl++) {
                     double *mfx = m_fit_x_all + (x0 + xl) * nfit * nfit;
                 for (int64_t p = 0; p < nfit; p++)
@@ -3003,6 +3008,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                     const int64_t pt_cnt = pt_raw > nthreads ? nthreads : pt_raw;
                     double *xo_t = pt_cnt > 1 ? calloc((size_t)(pt_cnt * xw * n * os), sizeof(double)) : NULL;
                     double *xv_t = pt_cnt > 1 ? calloc((size_t)(pt_cnt * xw * n * vs), sizeof(double)) : NULL;
+                    const int sv_pt = mp2_blas_single(bl, nthreads > 1 && xw * pt_cnt > 1);
 #pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && xw * pt_cnt > 1)
                     for (int64_t xl = 0; xl < xw; xl++) {
                         for (int64_t pt = 0; pt < pt_cnt; pt++) {
@@ -3027,6 +3033,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                             gdft_arena_free(tm);
                         }
                     }
+                    mp2_blas_restore(bl, sv_pt);
                     if (xo_t && xv_t) {
                         for (int64_t xl = 0; xl < xw; xl++) {
                             double *xo_d = xo_gx_pre[s] + (x0 + xl) * n * os;
@@ -3043,9 +3050,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                     }
                     free(xo_t), free(xv_t);
                 }
-                mp2_blas_restore(bl, sv_hr);
                 status = mp2_hess_contract_gammax_batch(ctx, x0, xw, gx_b);
-                mp2_blas_single(bl, nthreads > 1);
             }
             for (int s = 0; s < 2; s++)
                 gdft_big_free(b_ov_b[s]), gdft_big_free(gx_b[s]);
@@ -3068,6 +3073,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
 
     if (!status && !ctx->stream_ov && ns == 2) {
         int par_err = 0;
+        const int sv_u2 = mp2_blas_single(bl, nthreads > 1 && nxu > 1);
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && nxu > 1)
         for (int64_t x = 0; x < nxu; x++) {
             const double *b_ov_x[2] = {
@@ -3090,9 +3096,11 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
                     nxu > 1 ? 1 : nthreads))
                 __atomic_store_n(&par_err, 1, __ATOMIC_RELAXED);
         }
+        mp2_blas_restore(bl, sv_u2);
         if (par_err)
             status = -1;
     }
+    const int sv_hr1 = mp2_blas_single(bl, !status && nthreads > 1 && (nxu > 1 || nfit > 1));
 
     if (!status && !ctx->stream_ov) {
         const int64_t m_tiles = (nthreads > nxu && nxu > 0) ? (nthreads + nxu - 1) / nxu : 1;
@@ -3375,12 +3383,11 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     }
     for (int s = 0; s < 2; s++)
         free(xo_gx_pre[s]), free(xv_gx_pre[s]);
+    mp2_blas_restore(bl, sv_hr1);
     /* p_unrel_x_all already holds the derivative of P_unrel and the orbital part of that of the response density */
-    if (!status) {
-        mp2_blas_restore(bl, sv_hr);
+    if (!status)
         status = mp2_fock_resp_batch(w, job, m, grid, nxu, p_unrel_x_all, xc_map, vunrx_all);
-        mp2_blas_single(bl, nthreads > 1);
-    }
+    const int sv_hr_v = mp2_blas_single(bl, !status && nthreads > 1 && nxu > 1);
 
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
@@ -3438,7 +3445,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     }
     free(poox_all), free(vunrx_all), free(lx_all);
 
-    mp2_blas_restore(bl, sv_hr);
+    mp2_blas_restore(bl, sv_hr_v);
     /* 6. Batched Z-vector solve for all nx perturbations. */
     if (!status && dim > 0)
         status = gdft_cphf_zvec_batch(w, job, m, grid, nxu, rhs_z, z_d);
@@ -3552,7 +3559,7 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
     /* 7. Assemble p_tot_x_sum, w_mp2_x, c_mp2_x, c_scf_x, and contract with 1st-order integral derivatives. */
     double *vtotx_all = status ? NULL : calloc((size_t)(nxu * ns * nn), sizeof(double));
     status |= !vtotx_all;
-    const int sv_hr2 = mp2_blas_single(bl, nthreads > 1);
+    const int sv_hr2 = mp2_blas_single(bl, !status && nthreads > 1 && nxu > 1);
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
         if (status)
@@ -3586,11 +3593,10 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
                 psum[e] += ptotx[e];
         }
     }
-    if (!status) {
-        mp2_blas_restore(bl, sv_hr2);
+    mp2_blas_restore(bl, sv_hr2);
+    if (!status)
         status = mp2_fock_resp_batch(w, job, m, grid, nxu, p_tot_x_s, xc_map, vtotx_all);
-        mp2_blas_single(bl, nthreads > 1);
-    }
+    const int sv_hr3 = mp2_blas_single(bl, !status && nthreads > 1 && nxu > 1);
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (!status && nthreads > 1 && nxu > 1)
     for (int64_t x = 0; x < nxu; x++) {
         if (status)
@@ -3727,7 +3733,7 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
         }
         gdft_arena_free(xam);
     }
-    mp2_blas_restore(bl, sv_hr2);
+    mp2_blas_restore(bl, sv_hr3);
     free(vtotx_all);
     /* Contract 1e and overlap response terms. */
     if (!status) {

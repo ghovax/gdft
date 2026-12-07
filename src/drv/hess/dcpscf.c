@@ -104,9 +104,6 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
     nth = omp_get_max_threads();
     if (nth < 1) nth = 1;
 #endif
-    const int saved_blas_thr = (blas && blas->get_threads) ? blas->get_threads() : 1;
-    if (blas && blas->set_threads && nth > 1)
-        blas->set_threads(1);
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(nth) if (n >= 64 && nth > 1)
 #endif
@@ -197,8 +194,6 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
     blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, n, 1.0, T1, n, X_orth, n, 0.0, Dx_ao, n);
     for (size_t q = 0; q < nn; q++)
         Dx_ao[q] += D_oo[q];
-    if (blas && blas->set_threads && nth > 1)
-        blas->set_threads(saved_blas_thr);
     if (iters_out)
         *iters_out = it;
     gdft_arena_free(mark);
