@@ -77,13 +77,17 @@ int mp2_lagrangian(const gdft_wfn *w, const gdft_job *job, int ns, int64_t core,
                 }
                 gdft_arena_free(tmark);
             }
-            for (int t = 0; t < nth; t++) {
-                const double *xo_loc = xo_parts + (size_t)t * xo_stride;
-                const double *xv_loc = xv_parts + (size_t)t * xv_stride;
-                for (int64_t e = 0; e < n * os; e++)
-                    x_occ[e] += xo_loc[e];
-                for (int64_t e = 0; e < n * vs; e++)
-                    x_vrt[e] += xv_loc[e];
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && n * os >= 4096)
+            for (int64_t e = 0; e < n * os; e++) {
+                double acc = 0.0;
+                for (int t = 0; t < nth; t++) acc += xo_parts[(size_t)t * xo_stride + e];
+                x_occ[e] += acc;
+            }
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && n * vs >= 4096)
+            for (int64_t e = 0; e < n * vs; e++) {
+                double acc = 0.0;
+                for (int t = 0; t < nth; t++) acc += xv_parts[(size_t)t * xv_stride + e];
+                x_vrt[e] += acc;
             }
             gdft_arena_free(pmark);
             if (bl->set_threads)
@@ -246,9 +250,14 @@ static int mp2_grad_2e_pass(const gdft_wfn *w, const gdft_job *job, const gdft_m
                     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, os, n, vs, 1.0, gv, vs, cv, vs, 0.0, gn, n);
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, os, 1.0, co, os, gn, n, 0.0, ao, n);
                     double *dst = wts_fit + p * nn;
-                    for (int64_t a = 0; a < n; a++)
-                        for (int64_t b = 0; b < n; b++)
-                            dst[a * n + b] += 2.0 * (ao[a * n + b] + ao[b * n + a]);
+                    for (int64_t a = 0; a < n; a++) {
+                        dst[a * n + a] += 4.0 * ao[a * n + a];
+                        for (int64_t b = a + 1; b < n; b++) {
+                            const double v2 = 2.0 * (ao[a * n + b] + ao[b * n + a]);
+                            dst[a * n + b] += v2;
+                            dst[b * n + a] += v2;
+                        }
+                    }
                 }
                 gdft_arena_free(tmark);
             }
@@ -278,20 +287,31 @@ static int mp2_grad_2e_pass(const gdft_wfn *w, const gdft_job *job, const gdft_m
                     memcpy(co + mu * Os, Cs + mu * nmo, (size_t)Os * sizeof(double));
                 if (bl->set_threads)
                     bl->set_threads(1);
+                const int64_t pb_k = 8;
 #pragma omp parallel num_threads(nthreads)
                 {
                     const gdft_mark tmark = gdft_arena_mark();
                     double *ao = gdft_take((size_t)nn * sizeof(double));
 #pragma omp for schedule(static)
-                    for (int64_t p = 0; p < nfit; p++) {
-                        double *xp = xk + p * n * Os, *yp = yk + p * n * Os;
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, Os, n, 1.0, d->store + p * nn, n, co, Os, 0.0, xp, Os);
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, Os, n, 1.0, p_tot[s], n, xp, Os, 0.0, yp, Os);
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, Os, 1.0, yp, Os, co, Os, 0.0, ao, n);
-                        double *dst = wts_fit + p * nn;
-                        for (int64_t a = 0; a < n; a++)
-                            for (int64_t b = 0; b < n; b++)
-                                dst[a * n + b] -= hyb * (ao[a * n + b] + ao[b * n + a]);
+                    for (int64_t p0 = 0; p0 < nfit; p0 += pb_k) {
+                        const int64_t pn = (nfit - p0) < pb_k ? (nfit - p0) : pb_k;
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * n, Os, n, 1.0, d->store + p0 * nn, n, co, Os,
+                            0.0, xk + p0 * n * Os, Os);
+                        for (int64_t k = 0; k < pn; k++) {
+                            const int64_t p = p0 + k;
+                            double *xp = xk + p * n * Os, *yp = yk + p * n * Os;
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, Os, n, 1.0, p_tot[s], n, xp, Os, 0.0, yp, Os);
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, Os, 1.0, yp, Os, co, Os, 0.0, ao, n);
+                            double *dst = wts_fit + p * nn;
+                            for (int64_t a = 0; a < n; a++) {
+                                dst[a * n + a] -= 2.0 * hyb * ao[a * n + a];
+                                for (int64_t b = a + 1; b < n; b++) {
+                                    const double vh = hyb * (ao[a * n + b] + ao[b * n + a]);
+                                    dst[a * n + b] -= vh;
+                                    dst[b * n + a] -= vh;
+                                }
+                            }
+                        }
                     }
                     gdft_arena_free(tmark);
                 }
@@ -514,10 +534,12 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
         }
     }
 
-    if (!status)
+    if (!status) {
+        GDFT_SPAN(sp_pdm, "mp2g", "mp2_pdm");
         status = ns == 1
             ? mp2_pdm_rmp2(bl, nfit, core, o[0], v[0], w->eps, b_ov[0], p_oo[0], p_vv[0], gamma[0], nthreads)
             : mp2_pdm_ump2(bl, n, nfit, core, o, v, w->eps, (const double *const *)b_ov, p_oo, p_vv, gamma, nthreads);
+    }
 
     for (int s = 0; s < ns && !status; s++)
         for (int64_t i = 0; i < o[s]; i++)
@@ -533,8 +555,10 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
         b_ov[s] = NULL;
     }
 
-    if (!status)
+    if (!status) {
+        GDFT_SPAN(sp_lag, "mp2g", "mp2_lagr");
         status = mp2_lagrangian(w, job, ns, core, O, o, v, off, p_oo, p_vv, gamma, y_pi, y_pa, l_ov, p_oo_full, p_unrel);
+    }
     if (!status && job->func->is_dft && grid)
         status = mp2_xc_setup(w, job, m, grid, ns, &xc_map, &xc_ground);
     if (!status)
@@ -610,8 +634,10 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
         status = mp2_weighted_dens(w, job, ns, core, O, o, v, off, p_oo_full, p_vv, y_pi, y_pa, z_sol, v_tot, w_mp2);
     if (!status)
         status = gdft_grad_1e(job, m, p_tot_sum, w_mp2, nthreads, part);
-    if (!status)
+    if (!status) {
+        GDFT_SPAN(sp_2e, "mp2g", "mp2_grad_2e");
         status = mp2_grad_2e(w, job, m, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
+    }
     if (!status && job->func->is_dft && grid)
         status = mp2_grad_xc(w, job, m, grid, ns, p_tot, xc_map, xc_ground, part);
     if (!status)
