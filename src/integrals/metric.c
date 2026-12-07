@@ -509,7 +509,29 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
     if (mf->low) {
         if (raw_trsm(blas, mf, pairs, raw, 1, nthreads))
             return 1;
-        gdft_unpack_df(raw, mf->nfit, n, facs, nthreads);
+        if (raw == facs) {
+            /* In-place wave-backwards parallel unpack: dst(p) = [p*nn, (p+1)*nn) is strictly above
+             * src(0..p1-1) whenever p0*nn >= p1*pairs, so each wave [p0, p1) unpacks in parallel with zero overlap. */
+            const int64_t nn = n * n, nfit = mf->nfit;
+            int64_t p1 = nfit;
+            while (p1 > 2 && n >= 3) {
+                int64_t p0 = (p1 * pairs + nn - 1) / nn;
+                if (p0 < 2) p0 = 2;
+                if (p0 >= p1) break;
+                gdft_unpack_df(raw + p0 * pairs, p1 - p0, n, facs + p0 * nn, nthreads);
+                p1 = p0;
+            }
+            if (p1 > 0) {
+                const gdft_mark umk = gdft_arena_mark();
+                double *head = gdft_take((size_t)(p1 * pairs) * sizeof(double));
+                if (!head) { gdft_arena_free(umk); return 1; }
+                memcpy(head, raw, (size_t)(p1 * pairs) * sizeof(double));
+                gdft_unpack_df(head, p1, n, facs, nthreads);
+                gdft_arena_free(umk);
+            }
+        } else {
+            gdft_unpack_df(raw, mf->nfit, n, facs, nthreads);
+        }
         return 0;
     }
     double *narrow = (double *)raw;

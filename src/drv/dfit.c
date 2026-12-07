@@ -228,7 +228,8 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         }
         /* Cache moderate-sized DF tensors (<= 256 MiB) for instant reuse across Opt Freq / Link1 / Counterpoise */
         const int64_t store_len = pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n);
-        if (store && kept > 0 && (size_t)store_len * sizeof(double) <= (256u << 20)) {
+        const size_t df_cache_lim = (job->nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
+        if (store && kept > 0 && (size_t)store_len * sizeof(double) <= df_cache_lim) {
                     if (!_df_cache_atexit_set) {
                 atexit(df_cache_clear);
                 _df_cache_atexit_set = 1;

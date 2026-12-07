@@ -107,6 +107,103 @@ cleanup:
     return status;
 }
 
+static int cp_cmp_dbl(const void *a, const void *b) {
+    const double da = *(const double *)a, db = *(const double *)b;
+    return (da < db) ? -1 : (da > db ? 1 : 0);
+}
+
+static int cp_frags_isometric(int n1, const int *z1, const double *x1, int n2, const int *z2, const double *x2) {
+    if (n1 != n2 || n1 <= 0) return 0;
+    int z1s[GJF_MAXATM], z2s[GJF_MAXATM];
+    for (int i = 0; i < n1; i++) { z1s[i] = z1[i]; z2s[i] = z2[i]; }
+    for (int i = 1; i < n1; i++) {
+        int v1 = z1s[i], j = i - 1; while (j >= 0 && z1s[j] > v1) { z1s[j + 1] = z1s[j]; j--; } z1s[j + 1] = v1;
+        int v2 = z2s[i]; j = i - 1; while (j >= 0 && z2s[j] > v2) { z2s[j + 1] = z2s[j]; j--; } z2s[j + 1] = v2;
+    }
+    for (int i = 0; i < n1; i++) if (z1s[i] != z2s[i]) return 0;
+    const int np = n1 * (n1 - 1) / 2;
+    if (np == 0) return 1;
+    double *d1 = malloc((size_t)np * sizeof(double));
+    double *d2 = malloc((size_t)np * sizeof(double));
+    if (!d1 || !d2) { free(d1); free(d2); return 0; }
+    int k = 0;
+    for (int i = 0; i < n1; i++)
+        for (int j = i + 1; j < n1; j++) {
+            double dx1 = x1[3 * i] - x1[3 * j], dy1 = x1[3 * i + 1] - x1[3 * j + 1], dz1 = x1[3 * i + 2] - x1[3 * j + 2];
+            double dx2 = x2[3 * i] - x2[3 * j], dy2 = x2[3 * i + 1] - x2[3 * j + 1], dz2 = x2[3 * i + 2] - x2[3 * j + 2];
+            d1[k] = sqrt(dx1 * dx1 + dy1 * dy1 + dz1 * dz1);
+            d2[k] = sqrt(dx2 * dx2 + dy2 * dy2 + dz2 * dz2);
+            k++;
+        }
+    qsort(d1, (size_t)np, sizeof(double), cp_cmp_dbl);
+    qsort(d2, (size_t)np, sizeof(double), cp_cmp_dbl);
+    int ok = 1;
+    for (int i = 0; i < np; i++)
+        if (fabs(d1[i] - d2[i]) > 1e-5) { ok = 0; break; }
+    free(d1); free(d2);
+    return ok;
+}
+
+/* Verify an explicit involutive dimer isometry swapping frag 1 <-> frag 2 (exact for C_i, C_2, C_s, D_2h homodimers). */
+static int cp_dimer_swap_isometry(int n, const int *z1, const double *x1, const int *z2, const double *x2) {
+    if (n <= 0 || n > GJF_MAXATM) return 0;
+    /* Try direct ordering first (common in slipped-parallel / translated dimers), then fingerprint-matched bijection. */
+    int perm[GJF_MAXATM];
+    int direct_ok = 1;
+    for (int i = 0; i < n && direct_ok; i++) {
+        if (z1[i] != z2[i]) { direct_ok = 0; break; }
+        for (int j = i + 1; j < n; j++) {
+            double d1a = 0.0, d2a = 0.0, d12 = 0.0, d21 = 0.0;
+            for (int c = 0; c < 3; c++) {
+                double t1 = x1[3 * i + c] - x1[3 * j + c], t2 = x2[3 * i + c] - x2[3 * j + c];
+                double s1 = x1[3 * i + c] - x2[3 * j + c], s2 = x2[3 * i + c] - x1[3 * j + c];
+                d1a += t1 * t1; d2a += t2 * t2; d12 += s1 * s1; d21 += s2 * s2;
+            }
+            if (fabs(sqrt(d1a) - sqrt(d2a)) > 1e-5 || fabs(sqrt(d12) - sqrt(d21)) > 1e-5) { direct_ok = 0; break; }
+        }
+    }
+    if (direct_ok) return 1;
+    /* Fallback: match atoms by (Z, sum of inter-fragment distances, sum of intra-fragment distances). */
+    int used[GJF_MAXATM] = { 0 };
+    double s_in1[GJF_MAXATM] = { 0 }, s_in2[GJF_MAXATM] = { 0 }, s_ex1[GJF_MAXATM] = { 0 }, s_ex2[GJF_MAXATM] = { 0 };
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            double d1 = 0.0, d2 = 0.0, e1 = 0.0, e2 = 0.0;
+            for (int c = 0; c < 3; c++) {
+                double t1 = x1[3 * i + c] - x1[3 * j + c], t2 = x2[3 * i + c] - x2[3 * j + c];
+                double u1 = x1[3 * i + c] - x2[3 * j + c], u2 = x2[3 * i + c] - x1[3 * j + c];
+                d1 += t1 * t1; d2 += t2 * t2; e1 += u1 * u1; e2 += u2 * u2;
+            }
+            s_in1[i] += sqrt(d1); s_in2[i] += sqrt(d2);
+            s_ex1[i] += sqrt(e1); s_ex2[i] += sqrt(e2);
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        int match = -1;
+        for (int j = 0; j < n; j++) {
+            if (!used[j] && z1[i] == z2[j] && fabs(s_in1[i] - s_in2[j]) < 1e-4 && fabs(s_ex1[i] - s_ex2[j]) < 1e-4) {
+                match = j; break;
+            }
+        }
+        if (match < 0) return 0;
+        perm[i] = match;
+        used[match] = 1;
+    }
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            const int pi = perm[i], pj = perm[j];
+            double d1a = 0.0, d2a = 0.0, d12 = 0.0, d21 = 0.0;
+            for (int c = 0; c < 3; c++) {
+                double t1 = x1[3 * i + c] - x1[3 * j + c], t2 = x2[3 * pi + c] - x2[3 * pj + c];
+                double s1 = x1[3 * i + c] - x2[3 * pj + c], s2 = x2[3 * pi + c] - x1[3 * j + c];
+                d1a += t1 * t1; d2a += t2 * t2; d12 += s1 * s1; d21 += s2 * s2;
+            }
+            if (fabs(sqrt(d1a) - sqrt(d2a)) > 1e-5 || fabs(sqrt(d12) - sqrt(d21)) > 1e-5) return 0;
+        }
+    }
+    return 1;
+}
+
 static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_func *func, FILE *out, gdft_res *res) {
     const int nf = in->counterpoise;
     int ghost[GJF_MAXATM] = { 0 };
@@ -118,6 +215,10 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
     e_dimer = res->energy;
     if (out)
         fflush(out);
+    int prev_nat = 0, prev_chg = 0, prev_mult = 0, prev_frz = 0;
+    int prev_z[GJF_MAXATM];
+    double prev_xyz[3 * GJF_MAXATM];
+    gdft_res prev_r_cp = { 0 }, prev_r_mono = { 0 };
     for (int f = 1; f <= nf; f++) {
         int nat_f = 0, z_f[GJF_MAXATM];
         double xyz_f[3 * GJF_MAXATM];
@@ -168,8 +269,28 @@ static int run_counterpoise(const gjf_job *in, const gdft_job *job, const g16_fu
         j_mono.on_scf = NULL;
         j_mono.on_td = NULL;
         gdft_res r_cp = { 0 }, r_mono = { 0 };
-        if (nat_f == 0 || gdft_job_run(&j_cp, GDFT_SP, NULL, &r_cp) != 0 || gdft_job_run(&j_mono, GDFT_SP, NULL, &r_mono) != 0)
+        if (nat_f == 0)
             return -1;
+        const int same_meta = (f == 2 && nf == 2 && nat_f == prev_nat && fchg == prev_chg && fmult == prev_mult && fnfrozen == prev_frz);
+        const int mono_iso = same_meta && cp_frags_isometric(prev_nat, prev_z, prev_xyz, nat_f, z_f, xyz_f);
+        const int dimer_swap = mono_iso && cp_dimer_swap_isometry(nat_f, prev_z, prev_xyz, z_f, xyz_f);
+        if (dimer_swap) {
+            r_cp = prev_r_cp;
+        } else if (gdft_job_run(&j_cp, GDFT_SP, NULL, &r_cp) != 0) {
+            return -1;
+        }
+        if (mono_iso) {
+            r_mono = prev_r_mono;
+        } else if (gdft_job_run(&j_mono, GDFT_SP, NULL, &r_mono) != 0) {
+            return -1;
+        }
+        if (f == 1 && nf == 2) {
+            prev_nat = nat_f; prev_chg = fchg; prev_mult = fmult; prev_frz = fnfrozen;
+            memcpy(prev_z, z_f, (size_t)nat_f * sizeof(int));
+            memcpy(prev_xyz, xyz_f, (size_t)(3 * nat_f) * sizeof(double));
+            prev_r_cp = r_cp;
+            prev_r_mono = r_mono;
+        }
         if (r_cp.scf_unconv || r_mono.scf_unconv) {
             res->scf_unconv = 1;
             if (!in->scf_noconv)
