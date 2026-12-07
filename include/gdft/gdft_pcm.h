@@ -84,6 +84,10 @@ int gdft_pcm_fac(const void *blas, int64_t n, const double *mat, double *facs, i
  */
 int gdft_pcm_solve(const void *blas, int64_t n, int64_t count, const double *facs, const int64_t *pivots, double *right, int64_t trans);
 int gdft_pcm_solve_iter(const void *blas, int64_t n, int64_t count, const double *mat, double *right, double tol, int maxit, int64_t trans);
+void gdft_pcm_s_matvec(const double *pts, const double *expn, const double *sw, int64_t n, int nthreads, const double *x, double *y);
+void gdft_pcm_d_matvec(const double *pts, const double *nrms, const double *expn, const double *rad, int64_t n, int64_t trans, int nthreads, const double *x, double *y);
+void gdft_pcm_apply_mf(const double *pts, const double *nrms, const double *expn, const double *rad, const double *areas, int64_t n, int64_t count, double scl, int64_t trans, int nthreads, double *vals);
+int gdft_pcm_solve_mf(const double *pts, const double *nrms, const double *expn, const double *sw, const double *rad, const double *areas, int64_t n, int64_t count, int cpcm, double scl, int64_t trans, double tol, int maxit, int nthreads, double *rhs);
 /**
  * @brief Evaluate the Gaussian-smeared nuclear electrostatic potential at PCM cavity points.
  *

@@ -3048,3 +3048,566 @@ int gdft_fmm_ddlpb_solve(gdft_ddlpb_ctx *ctx, const double *restrict q_src,
     gdft_arena_free(mark);
     return 0;
 }
+
+
+/* Octree FMM matrix-free PCM single-layer S and double-layer D/D^T operators and GMRES(30) solver. */
+#define _PCM_OCT_LEAF 32
+#define _PCM_OCT_DEPTH 18
+#define _PCM_FMM_THETA 0.06
+#define _PCM_GMRES_M 30
+
+typedef struct {
+    double ctr[3];
+    double rad;
+    double min_expn;
+    int child[8];
+    int start;
+    int count;
+    double q0;
+    double p1[3];
+    double q2[6];
+    double d1[3];
+    double d2[9];
+} _pcm_oct_node;
+
+static int _pcm_oct_build(const double *pts, const double *expn, int *perm, int start, int count,
+    int depth, _pcm_oct_node *nodes, int *n_nodes, int max_nodes) {
+    if (*n_nodes >= max_nodes)
+        return -1;
+    const int id = (*n_nodes)++;
+    _pcm_oct_node *nd = &nodes[id];
+    memset(nd, 0, sizeof(*nd));
+    for (int c = 0; c < 8; c++)
+        nd->child[c] = -1;
+    nd->start = start;
+    nd->count = count;
+    double bmin[3] = { 1e30, 1e30, 1e30 }, bmax[3] = { -1e30, -1e30, -1e30 };
+    double emin = 1e30;
+    for (int k = 0; k < count; k++) {
+        const int idx = perm[start + k];
+        const double *p = pts + 3 * idx;
+        for (int a = 0; a < 3; a++) {
+            if (p[a] < bmin[a]) bmin[a] = p[a];
+            if (p[a] > bmax[a]) bmax[a] = p[a];
+        }
+        if (expn[idx] < emin)
+            emin = expn[idx];
+    }
+    nd->min_expn = emin;
+    for (int a = 0; a < 3; a++)
+        nd->ctr[a] = 0.5 * (bmin[a] + bmax[a]);
+    double r2max = 0.0;
+    for (int k = 0; k < count; k++) {
+        const int idx = perm[start + k];
+        const double dx = pts[3 * idx + 0] - nd->ctr[0];
+        const double dy = pts[3 * idx + 1] - nd->ctr[1];
+        const double dz = pts[3 * idx + 2] - nd->ctr[2];
+        const double r2 = dx * dx + dy * dy + dz * dz;
+        if (r2 > r2max)
+            r2max = r2;
+    }
+    nd->rad = sqrt(r2max);
+    if (count <= _PCM_OCT_LEAF || depth >= _PCM_OCT_DEPTH || nd->rad < 1e-12)
+        return id;
+
+    const gdft_mark mark = gdft_arena_mark();
+    int *tmp = gdft_take((size_t)count * sizeof(int));
+    if (!tmp) {
+        gdft_arena_free(mark);
+        return id;
+    }
+    int cnt[8] = { 0 }, off[8] = { 0 }, cur[8] = { 0 };
+    for (int k = 0; k < count; k++) {
+        const int idx = perm[start + k];
+        const int oct = (pts[3 * idx + 0] >= nd->ctr[0] ? 1 : 0)
+            | (pts[3 * idx + 1] >= nd->ctr[1] ? 2 : 0)
+            | (pts[3 * idx + 2] >= nd->ctr[2] ? 4 : 0);
+        cnt[oct]++;
+    }
+    int pos = 0;
+    for (int c = 0; c < 8; c++) {
+        off[c] = pos;
+        cur[c] = pos;
+        pos += cnt[c];
+    }
+    for (int k = 0; k < count; k++) {
+        const int idx = perm[start + k];
+        const int oct = (pts[3 * idx + 0] >= nd->ctr[0] ? 1 : 0)
+            | (pts[3 * idx + 1] >= nd->ctr[1] ? 2 : 0)
+            | (pts[3 * idx + 2] >= nd->ctr[2] ? 4 : 0);
+        tmp[cur[oct]++] = idx;
+    }
+    memcpy(perm + start, tmp, (size_t)count * sizeof(int));
+    gdft_arena_free(mark);
+
+    for (int c = 0; c < 8; c++) {
+        if (cnt[c] > 0)
+            nodes[id].child[c] = _pcm_oct_build(pts, expn, perm, start + off[c], cnt[c],
+                depth + 1, nodes, n_nodes, max_nodes);
+    }
+    return id;
+}
+
+static void _pcm_oct_update_mono(_pcm_oct_node *nodes, int n_nodes, const double *pts,
+    const int *perm, const double *x) {
+    for (int id = 0; id < n_nodes; id++) {
+        _pcm_oct_node *nd = &nodes[id];
+        double q0 = 0.0, p1[3] = { 0.0, 0.0, 0.0 }, q2[6] = { 0.0 };
+        for (int k = 0; k < nd->count; k++) {
+            const int idx = perm[nd->start + k];
+            const double q = x[idx];
+            const double dx = pts[3 * idx + 0] - nd->ctr[0];
+            const double dy = pts[3 * idx + 1] - nd->ctr[1];
+            const double dz = pts[3 * idx + 2] - nd->ctr[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            q0 += q;
+            p1[0] += q * dx;
+            p1[1] += q * dy;
+            p1[2] += q * dz;
+            q2[0] += q * (3.0 * dx * dx - r2);
+            q2[1] += q * (3.0 * dx * dy);
+            q2[2] += q * (3.0 * dx * dz);
+            q2[3] += q * (3.0 * dy * dy - r2);
+            q2[4] += q * (3.0 * dy * dz);
+            q2[5] += q * (3.0 * dz * dz - r2);
+        }
+        nd->q0 = q0;
+        nd->p1[0] = p1[0]; nd->p1[1] = p1[1]; nd->p1[2] = p1[2];
+        for (int m = 0; m < 6; m++)
+            nd->q2[m] = q2[m];
+    }
+}
+
+static void _pcm_oct_update_dip(_pcm_oct_node *nodes, int n_nodes, const double *pts,
+    const double *nrms, const int *perm, const double *x) {
+    for (int id = 0; id < n_nodes; id++) {
+        _pcm_oct_node *nd = &nodes[id];
+        double d1[3] = { 0.0, 0.0, 0.0 }, d2[9] = { 0.0 };
+        for (int k = 0; k < nd->count; k++) {
+            const int idx = perm[nd->start + k];
+            const double q = x[idx];
+            const double px = q * nrms[3 * idx + 0];
+            const double py = q * nrms[3 * idx + 1];
+            const double pz = q * nrms[3 * idx + 2];
+            const double sx = pts[3 * idx + 0] - nd->ctr[0];
+            const double sy = pts[3 * idx + 1] - nd->ctr[1];
+            const double sz = pts[3 * idx + 2] - nd->ctr[2];
+            const double ps = px * sx + py * sy + pz * sz;
+            d1[0] += px; d1[1] += py; d1[2] += pz;
+            d2[0] += 3.0 * px * sx - ps; d2[1] += 3.0 * px * sy; d2[2] += 3.0 * px * sz;
+            d2[3] += 3.0 * py * sx;      d2[4] += 3.0 * py * sy - ps; d2[5] += 3.0 * py * sz;
+            d2[6] += 3.0 * pz * sx;      d2[7] += 3.0 * pz * sy;      d2[8] += 3.0 * pz * sz - ps;
+        }
+        for (int a = 0; a < 3; a++)
+            nd->d1[a] = d1[a];
+        for (int a = 0; a < 9; a++)
+            nd->d2[a] = d2[a];
+    }
+}
+
+static void _pcm_s_matvec_tree(const _pcm_oct_node *nodes, int root, const int *perm,
+    const double *pts, const double *expn, const double *sw, int64_t n, int nthreads,
+    const double *x, double *y) {
+    const double diag = sqrt(2.0 / (double)M_PI);
+    const int threads __attribute__((unused)) = fork_thrs(n * 64, nthreads);
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && n >= 64)
+    for (int64_t i = 0; i < n; i++) {
+        const double px = pts[3 * i + 0], py = pts[3 * i + 1], pz = pts[3 * i + 2];
+        const double ei = expn[i], ei2 = ei * ei;
+        int stack[128];
+        int top = 0;
+        stack[top++] = root;
+        double acc = ei * diag / sw[i] * x[i];
+        while (top > 0) {
+            const int id = stack[--top];
+            const _pcm_oct_node *nd = &nodes[id];
+            const double dx = px - nd->ctr[0], dy = py - nd->ctr[1], dz = pz - nd->ctr[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double r = sqrt(r2);
+            int is_leaf = 1;
+            for (int c = 0; c < 8; c++)
+                if (nd->child[c] >= 0) { is_leaf = 0; break; }
+            const double xi_min = ei * nd->min_expn / sqrt(ei2 + nd->min_expn * nd->min_expn);
+            if (!is_leaf && r > 1e-12 && nd->rad < _PCM_FMM_THETA * r && xi_min * (r - nd->rad) > 6.5) {
+                const double invr = 1.0 / r, invr3 = invr / r2, invr5 = invr3 / r2;
+                const double dp = nd->p1[0] * dx + nd->p1[1] * dy + nd->p1[2] * dz;
+                const double qdr = nd->q2[0] * dx * dx + nd->q2[3] * dy * dy + nd->q2[5] * dz * dz
+                    + 2.0 * (nd->q2[1] * dx * dy + nd->q2[2] * dx * dz + nd->q2[4] * dy * dz);
+                acc += nd->q0 * invr + dp * invr3 + 0.5 * qdr * invr5;
+            } else if (is_leaf) {
+                for (int k = 0; k < nd->count; k++) {
+                    const int j = perm[nd->start + k];
+                    if (j == i)
+                        continue;
+                    const double sx = px - pts[3 * j + 0], sy = py - pts[3 * j + 1], sz = pz - pts[3 * j + 2];
+                    const double sr = sqrt(sx * sx + sy * sy + sz * sz);
+                    const double ej = expn[j];
+                    const double xi = ei * ej / sqrt(ei2 + ej * ej);
+                    double val, g;
+                    error_fn(xi * sr, &val, &g);
+                    acc += (val / sr) * x[j];
+                }
+            } else {
+                for (int c = 0; c < 8; c++)
+                    if (nd->child[c] >= 0 && top < 128)
+                        stack[top++] = nd->child[c];
+            }
+        }
+        y[i] = acc;
+    }
+}
+
+static void _pcm_d_matvec_tree(const _pcm_oct_node *nodes, int root, const int *perm,
+    const double *pts, const double *nrms, const double *expn, const double *rad, int64_t n,
+    int64_t trans, int nthreads, const double *x, double *y) {
+    const double diag = sqrt(2.0 / (double)M_PI);
+    const int threads __attribute__((unused)) = fork_thrs(n * 64, nthreads);
+#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && n >= 64)
+    for (int64_t i = 0; i < n; i++) {
+        const double px = pts[3 * i + 0], py = pts[3 * i + 1], pz = pts[3 * i + 2];
+        const double nx = nrms[3 * i + 0], ny = nrms[3 * i + 1], nz = nrms[3 * i + 2];
+        const double ei = expn[i], ei2 = ei * ei;
+        int stack[128];
+        int top = 0;
+        stack[top++] = root;
+        double acc = (-ei * diag / (2.0 * rad[i])) * x[i];
+        while (top > 0) {
+            const int id = stack[--top];
+            const _pcm_oct_node *nd = &nodes[id];
+            const double dx = px - nd->ctr[0], dy = py - nd->ctr[1], dz = pz - nd->ctr[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double r = sqrt(r2);
+            int is_leaf = 1;
+            for (int c = 0; c < 8; c++)
+                if (nd->child[c] >= 0) { is_leaf = 0; break; }
+            const double xi_min = ei * nd->min_expn / sqrt(ei2 + nd->min_expn * nd->min_expn);
+            if (!is_leaf && r > 1e-12 && nd->rad < _PCM_FMM_THETA * r && xi_min * (r - nd->rad) > 6.5) {
+                const double invr = 1.0 / r, invr3 = invr / r2, invr5 = invr3 / r2;
+                if (!trans) {
+                    const double dp = nd->d1[0] * dx + nd->d1[1] * dy + nd->d1[2] * dz;
+                    const double qd = dx * (nd->d2[0] * dx + nd->d2[1] * dy + nd->d2[2] * dz)
+                        + dy * (nd->d2[3] * dx + nd->d2[4] * dy + nd->d2[5] * dz)
+                        + dz * (nd->d2[6] * dx + nd->d2[7] * dy + nd->d2[8] * dz);
+                    acc += dp * invr3 + qd * invr5;
+                } else {
+                    const double invr7 = invr5 / r2;
+                    const double dp = nd->p1[0] * dx + nd->p1[1] * dy + nd->p1[2] * dz;
+                    const double qx = nd->q2[0] * dx + nd->q2[1] * dy + nd->q2[2] * dz;
+                    const double qy = nd->q2[1] * dx + nd->q2[3] * dy + nd->q2[4] * dz;
+                    const double qz = nd->q2[2] * dx + nd->q2[4] * dy + nd->q2[5] * dz;
+                    const double qdr = qx * dx + qy * dy + qz * dz;
+                    const double gx = -nd->q0 * dx * invr3 + nd->p1[0] * invr3 - 3.0 * dp * dx * invr5
+                        + qx * invr5 - 2.5 * qdr * dx * invr7;
+                    const double gy = -nd->q0 * dy * invr3 + nd->p1[1] * invr3 - 3.0 * dp * dy * invr5
+                        + qy * invr5 - 2.5 * qdr * dy * invr7;
+                    const double gz = -nd->q0 * dz * invr3 + nd->p1[2] * invr3 - 3.0 * dp * dz * invr5
+                        + qz * invr5 - 2.5 * qdr * dz * invr7;
+                    acc += nx * gx + ny * gy + nz * gz;
+                }
+            } else if (is_leaf) {
+                for (int k = 0; k < nd->count; k++) {
+                    const int j = perm[nd->start + k];
+                    if (j == i)
+                        continue;
+                    const double sx = px - pts[3 * j + 0], sy = py - pts[3 * j + 1], sz = pz - pts[3 * j + 2];
+                    const double sr = sqrt(sx * sx + sy * sy + sz * sz);
+                    const double inv = 1.0 / sr;
+                    const double ej = expn[j];
+                    const double xi = ei * ej / sqrt(ei2 + ej * ej);
+                    double val, g;
+                    error_fn(xi * sr, &val, &g);
+                    const double shape = val - (2.0 / sqrt((double)M_PI)) * xi * sr * g;
+                    const double proj = trans
+                        ? -(sx * nx + sy * ny + sz * nz)
+                        : (sx * nrms[3 * j + 0] + sy * nrms[3 * j + 1] + sz * nrms[3 * j + 2]);
+                    acc += (proj * shape * inv * inv * inv) * x[j];
+                }
+            } else {
+                for (int c = 0; c < 8; c++)
+                    if (nd->child[c] >= 0 && top < 128)
+                        stack[top++] = nd->child[c];
+            }
+        }
+        y[i] = acc;
+    }
+}
+
+void gdft_pcm_s_matvec(const double *pts, const double *expn, const double *sw, int64_t n,
+    int nthreads, const double *x, double *y) {
+    GDFT_SPAN_FN("pcm");
+    if (!pts || !expn || !sw || !x || !y || n <= 0)
+        return;
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_nodes = (int)(4 * n + 64);
+    _pcm_oct_node *nodes = gdft_take((size_t)max_nodes * sizeof(_pcm_oct_node));
+    int *perm = gdft_take((size_t)n * sizeof(int));
+    if (!nodes || !perm) {
+        gdft_arena_free(mark);
+        return;
+    }
+    for (int64_t i = 0; i < n; i++)
+        perm[i] = (int)i;
+    int n_nodes = 0;
+    const int root = _pcm_oct_build(pts, expn, perm, 0, (int)n, 0, nodes, &n_nodes, max_nodes);
+    if (root >= 0) {
+        _pcm_oct_update_mono(nodes, n_nodes, pts, perm, x);
+        _pcm_s_matvec_tree(nodes, root, perm, pts, expn, sw, n, nthreads, x, y);
+    }
+    gdft_arena_free(mark);
+}
+
+void gdft_pcm_d_matvec(const double *pts, const double *nrms, const double *expn, const double *rad,
+    int64_t n, int64_t trans, int nthreads, const double *x, double *y) {
+    GDFT_SPAN_FN("pcm");
+    if (!pts || !nrms || !expn || !rad || !x || !y || n <= 0)
+        return;
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_nodes = (int)(4 * n + 64);
+    _pcm_oct_node *nodes = gdft_take((size_t)max_nodes * sizeof(_pcm_oct_node));
+    int *perm = gdft_take((size_t)n * sizeof(int));
+    if (!nodes || !perm) {
+        gdft_arena_free(mark);
+        return;
+    }
+    for (int64_t i = 0; i < n; i++)
+        perm[i] = (int)i;
+    int n_nodes = 0;
+    const int root = _pcm_oct_build(pts, expn, perm, 0, (int)n, 0, nodes, &n_nodes, max_nodes);
+    if (root >= 0) {
+        if (trans)
+            _pcm_oct_update_mono(nodes, n_nodes, pts, perm, x);
+        else
+            _pcm_oct_update_dip(nodes, n_nodes, pts, nrms, perm, x);
+        _pcm_d_matvec_tree(nodes, root, perm, pts, nrms, expn, rad, n, trans, nthreads, x, y);
+    }
+    gdft_arena_free(mark);
+}
+
+void gdft_pcm_apply_mf(const double *pts, const double *nrms, const double *expn, const double *rad,
+    const double *areas, int64_t n, int64_t count, double scl, int64_t trans, int nthreads, double *vals) {
+    GDFT_SPAN_FN("pcm");
+    if (!pts || !nrms || !expn || !rad || !areas || !vals || n <= 0 || count <= 0)
+        return;
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_nodes = (int)(4 * n + 64);
+    _pcm_oct_node *nodes = gdft_take((size_t)max_nodes * sizeof(_pcm_oct_node));
+    int *perm = gdft_take((size_t)n * sizeof(int));
+    double *wtd = gdft_take((size_t)n * sizeof(double));
+    double *prod = gdft_take((size_t)n * sizeof(double));
+    if (!nodes || !perm || !wtd || !prod) {
+        gdft_arena_free(mark);
+        return;
+    }
+    for (int64_t i = 0; i < n; i++)
+        perm[i] = (int)i;
+    int n_nodes = 0;
+    const int root = _pcm_oct_build(pts, expn, perm, 0, (int)n, 0, nodes, &n_nodes, max_nodes);
+    const double denom = 2.0 * (double)M_PI;
+    for (int64_t row = 0; row < count && root >= 0; row++) {
+        double *v = vals + row * n;
+        for (int64_t i = 0; i < n; i++)
+            wtd[i] = trans ? v[i] : areas[i] * v[i];
+        if (trans)
+            _pcm_oct_update_mono(nodes, n_nodes, pts, perm, wtd);
+        else
+            _pcm_oct_update_dip(nodes, n_nodes, pts, nrms, perm, wtd);
+        _pcm_d_matvec_tree(nodes, root, perm, pts, nrms, expn, rad, n, trans, nthreads, wtd, prod);
+        for (int64_t i = 0; i < n; i++) {
+            const double scaled = trans ? areas[i] * prod[i] : prod[i];
+            v[i] = -scl * (v[i] - scaled / denom);
+        }
+    }
+    gdft_arena_free(mark);
+}
+
+static void _pcm_k_matvec_tree(_pcm_oct_node *nodes, int n_nodes, int root, const int *perm,
+    const double *pts, const double *nrms, const double *expn, const double *sw, const double *rad,
+    const double *areas, int64_t n, int cpcm, double scl, int64_t trans, int nthreads,
+    const double *x, double *y, double *tmp1, double *tmp2) {
+    _pcm_oct_update_mono(nodes, n_nodes, pts, perm, x);
+    _pcm_s_matvec_tree(nodes, root, perm, pts, expn, sw, n, nthreads, x, y);
+    if (cpcm)
+        return;
+    const double fac = scl / (2.0 * (double)M_PI);
+    if (!trans) {
+        /* K x = S x - fac * D (A * (S x)) */
+        for (int64_t i = 0; i < n; i++)
+            tmp1[i] = areas[i] * y[i];
+        _pcm_oct_update_dip(nodes, n_nodes, pts, nrms, perm, tmp1);
+        _pcm_d_matvec_tree(nodes, root, perm, pts, nrms, expn, rad, n, 0, nthreads, tmp1, tmp2);
+        for (int64_t i = 0; i < n; i++)
+            y[i] -= fac * tmp2[i];
+    } else {
+        /* K^T x = S x - fac * S (A * (D^T x)) */
+        _pcm_d_matvec_tree(nodes, root, perm, pts, nrms, expn, rad, n, 1, nthreads, x, tmp1);
+        for (int64_t i = 0; i < n; i++)
+            tmp1[i] *= areas[i];
+        _pcm_oct_update_mono(nodes, n_nodes, pts, perm, tmp1);
+        _pcm_s_matvec_tree(nodes, root, perm, pts, expn, sw, n, nthreads, tmp1, tmp2);
+        for (int64_t i = 0; i < n; i++)
+            y[i] -= fac * tmp2[i];
+    }
+}
+
+int gdft_pcm_solve_mf(const double *pts, const double *nrms, const double *expn, const double *sw,
+    const double *rad, const double *areas, int64_t n, int64_t count, int cpcm, double scl,
+    int64_t trans, double tol, int maxit, int nthreads, double *rhs) {
+    GDFT_SPAN_FN("pcm");
+    GDFT_SPAN_N("n", n);
+    if (!pts || !expn || !sw || !rhs || n <= 0 || count <= 0)
+        return -1;
+    if (!cpcm && (!nrms || !rad || !areas))
+        return -1;
+    const double eps = tol > 0.0 ? tol : 1e-10;
+    const int cap = maxit > 0 ? maxit : 200;
+    const int m = _PCM_GMRES_M;
+    const gdft_mark mark = gdft_arena_mark();
+    const int max_nodes = (int)(4 * n + 64);
+    _pcm_oct_node *nodes = gdft_take((size_t)max_nodes * sizeof(_pcm_oct_node));
+    int *perm = gdft_take((size_t)n * sizeof(int));
+    double *invd = gdft_take((size_t)n * sizeof(double));
+    double *x = gdft_take((size_t)n * sizeof(double));
+    double *w = gdft_take((size_t)n * sizeof(double));
+    double *z = gdft_take((size_t)n * sizeof(double));
+    double *tmp1 = gdft_take((size_t)n * sizeof(double));
+    double *tmp2 = gdft_take((size_t)n * sizeof(double));
+    double *V = gdft_take((size_t)((m + 1) * n) * sizeof(double));
+    double *H = gdft_take((size_t)((m + 1) * m) * sizeof(double));
+    double *cs = gdft_take((size_t)m * sizeof(double));
+    double *sn = gdft_take((size_t)m * sizeof(double));
+    double *g = gdft_take((size_t)(m + 1) * sizeof(double));
+    double *y = gdft_take((size_t)m * sizeof(double));
+    if (!nodes || !perm || !invd || !x || !w || !z || !tmp1 || !tmp2 || !V || !H || !cs || !sn || !g || !y) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i++)
+        perm[i] = (int)i;
+    int n_nodes = 0;
+    const int root = _pcm_oct_build(pts, expn, perm, 0, (int)n, 0, nodes, &n_nodes, max_nodes);
+    if (root < 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    const double diag_c = sqrt(2.0 / (double)M_PI);
+    const double fac = scl / (2.0 * (double)M_PI);
+    for (int64_t i = 0; i < n; i++) {
+        const double sii = expn[i] * diag_c / sw[i];
+        double kii = sii;
+        if (!cpcm) {
+            const double dii = -expn[i] * diag_c / (2.0 * rad[i]);
+            kii = sii * (1.0 - fac * areas[i] * dii);
+        }
+        invd[i] = fabs(kii) > 1e-14 ? (1.0 / kii) : 1.0;
+    }
+
+    int status = 0;
+    for (int64_t c = 0; c < count && !status; c++) {
+        double *b = rhs + c * n;
+        double bn2 = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            bn2 += b[i] * b[i];
+            x[i] = b[i] * invd[i];
+        }
+        const double bnorm = sqrt(bn2);
+        if (bnorm <= 1e-15) {
+            memset(b, 0, (size_t)n * sizeof(double));
+            continue;
+        }
+        int total_it = 0, conv = 0;
+        while (total_it < cap && !conv) {
+            _pcm_k_matvec_tree(nodes, n_nodes, root, perm, pts, nrms, expn, sw, rad, areas,
+                n, cpcm, scl, trans, nthreads, x, w, tmp1, tmp2);
+            double rn2 = 0.0;
+            for (int64_t i = 0; i < n; i++) {
+                const double ri = b[i] - w[i];
+                V[i] = ri;
+                rn2 += ri * ri;
+            }
+            const double beta = sqrt(rn2);
+            if (beta <= eps * bnorm) {
+                conv = 1;
+                break;
+            }
+            const double inv_beta = 1.0 / beta;
+            for (int64_t i = 0; i < n; i++)
+                V[i] *= inv_beta;
+            memset(g, 0, (size_t)(m + 1) * sizeof(double));
+            memset(H, 0, (size_t)((m + 1) * m) * sizeof(double));
+            g[0] = beta;
+            int j_end = 0;
+            for (int j = 0; j < m && total_it < cap; j++, total_it++) {
+                const double *vj = V + (int64_t)j * n;
+                for (int64_t i = 0; i < n; i++)
+                    z[i] = invd[i] * vj[i];
+                _pcm_k_matvec_tree(nodes, n_nodes, root, perm, pts, nrms, expn, sw, rad, areas,
+                    n, cpcm, scl, trans, nthreads, z, w, tmp1, tmp2);
+                /* Two-pass Modified Gram-Schmidt */
+                for (int pass = 0; pass < 2; pass++) {
+                    for (int i = 0; i <= j; i++) {
+                        const double *vi = V + (int64_t)i * n;
+                        double dot = 0.0;
+                        for (int64_t k = 0; k < n; k++)
+                            dot += vi[k] * w[k];
+                        H[i * m + j] += dot;
+                        for (int64_t k = 0; k < n; k++)
+                            w[k] -= dot * vi[k];
+                    }
+                }
+                double wn2 = 0.0;
+                for (int64_t k = 0; k < n; k++)
+                    wn2 += w[k] * w[k];
+                const double wn = sqrt(wn2);
+                H[(j + 1) * m + j] = wn;
+                if (wn > 1e-15) {
+                    const double inv_wn = 1.0 / wn;
+                    double *vnext = V + (int64_t)(j + 1) * n;
+                    for (int64_t k = 0; k < n; k++)
+                        vnext[k] = w[k] * inv_wn;
+                }
+                for (int i = 0; i < j; i++) {
+                    const double t1 = cs[i] * H[i * m + j] + sn[i] * H[(i + 1) * m + j];
+                    const double t2 = -sn[i] * H[i * m + j] + cs[i] * H[(i + 1) * m + j];
+                    H[i * m + j] = t1;
+                    H[(i + 1) * m + j] = t2;
+                }
+                const double hjj = H[j * m + j], hj1 = H[(j + 1) * m + j];
+                const double denom = hypot(hjj, hj1);
+                if (denom > 1e-30) {
+                    cs[j] = hjj / denom;
+                    sn[j] = hj1 / denom;
+                } else {
+                    cs[j] = 1.0;
+                    sn[j] = 0.0;
+                }
+                H[j * m + j] = cs[j] * hjj + sn[j] * hj1;
+                H[(j + 1) * m + j] = 0.0;
+                const double gj = g[j];
+                g[j] = cs[j] * gj;
+                g[j + 1] = -sn[j] * gj;
+                j_end = j + 1;
+                if (fabs(g[j + 1]) <= eps * bnorm) {
+                    conv = 1;
+                    break;
+                }
+            }
+            for (int i = j_end - 1; i >= 0; i--) {
+                double sum = g[i];
+                for (int j = i + 1; j < j_end; j++)
+                    sum -= H[i * m + j] * y[j];
+                y[i] = fabs(H[i * m + i]) > 1e-30 ? (sum / H[i * m + i]) : 0.0;
+            }
+            for (int j = 0; j < j_end; j++) {
+                const double yj = y[j];
+                const double *vj = V + (int64_t)j * n;
+                for (int64_t k = 0; k < n; k++)
+                    x[k] += yj * invd[k] * vj[k];
+            }
+        }
+        memcpy(b, x, (size_t)n * sizeof(double));
+        if (!conv)
+            status = -1;
+    }
+    gdft_arena_free(mark);
+    return status;
+}
