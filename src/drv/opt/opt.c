@@ -8,10 +8,13 @@
 
 static void mdl_free(mdl_t *m) {
     gdft_tric_free(&m->tric);
-    free(m->ic), free(m->hess), free(m->q), free(m->q_prev), free(m->g), free(m->g_prev), free(m->pg);
+    free(m->ic), free(m->hess), free(m->h_diag), free(m->lbfgs_s), free(m->lbfgs_y), free(m->lbfgs_rho);
+    free(m->q), free(m->q_prev), free(m->g), free(m->g_prev), free(m->pg);
     free(m->crd), free(m->dq), free(m->eig), free(m->diis_q), free(m->diis_g), free(m->diis_e), free(m->ts_mode);
-    m->ic = NULL, m->hess = m->q = m->q_prev = m->g = m->g_prev = m->pg = NULL;
+    m->ic = NULL, m->hess = m->h_diag = m->lbfgs_s = m->lbfgs_y = m->lbfgs_rho = NULL;
+    m->q = m->q_prev = m->g = m->g_prev = m->pg = NULL;
     m->crd = NULL, m->dq = m->eig = m->diis_q = m->diis_g = m->diis_e = m->ts_mode = NULL;
+    m->sparse_tric = 0, m->lbfgs_n = 0, m->lbfgs_head = 0;
     m->diis_n = 0, m->n_bfgs = 0, m->has_ts_mode = 0;
 }
 
@@ -51,18 +54,17 @@ static void mdl_init(mdl_t *m, const gdft_job *job, const double *x, int interna
     GDFT_SPAN_FN("drv");
     mdl_free(m);
     const int natm = m->natm, dof = m->dof;
-    const gdft_mark amark = gdft_arena_mark();
-    double *proj = gdft_take((size_t)(dof * dof) * sizeof(double));
-    const int nvib = opt_rigid_proj(natm, x, proj);
-    gdft_arena_free(amark);
     m->nq = internals && !job->opt_cart && natm > 1 ? gdft_ic_init_tric(natm, job->z, x, &m->ic, &m->tric) : 0;
-    if (m->nq) {
-        const gdft_mark bmark = gdft_arena_mark();
+    const int use_sparse = (m->nq > 0 && !job->opt_ts && natm >= GDFT_TRIC_SPARSE_NATM);
+    if (m->nq && !use_sparse) {
+        const gdft_mark amark = gdft_arena_mark();
+        double *proj = gdft_take((size_t)(dof * dof) * sizeof(double));
+        const int nvib = opt_rigid_proj(natm, x, proj);
         double *q = gdft_take((size_t)m->nq * sizeof(double)), *b = gdft_take((size_t)m->nq * (size_t)dof * sizeof(double));
         double *gi = gdft_take((size_t)(dof * dof) * sizeof(double));
         if (bmat_pinv(m, x, q, b, gi) < nvib)
             m->nq = 0;
-        gdft_arena_free(bmark);
+        gdft_arena_free(amark);
     }
     if (!m->nq) {
         free(m->ic);
@@ -70,11 +72,26 @@ static void mdl_init(mdl_t *m, const gdft_job *job, const double *x, int interna
         m->nq = dof;
     }
     const size_t nq = (size_t)m->nq;
-    m->hess = calloc(nq * nq, sizeof(double));
+    m->sparse_tric = (m->ic != NULL && use_sparse);
+    if (m->sparse_tric) {
+        m->hess = NULL;
+        m->h_diag = calloc(nq, sizeof(double));
+        m->lbfgs_s = calloc((size_t)OPT_LBFGS_M * nq, sizeof(double));
+        m->lbfgs_y = calloc((size_t)OPT_LBFGS_M * nq, sizeof(double));
+        m->lbfgs_rho = calloc((size_t)OPT_LBFGS_M, sizeof(double));
+        if (m->h_diag) {
+            for (int i = 0; i < m->nq; i++)
+                m->h_diag[i] = gdft_ic_fc(&m->ic[i]);
+        }
+    } else {
+        m->hess = calloc(nq * nq, sizeof(double));
+        if (m->hess) {
+            for (int i = 0; i < m->nq; i++)
+                m->hess[i * nq + i] = m->ic ? gdft_ic_fc(&m->ic[i]) : 1.0;
+        }
+    }
     m->q = calloc(nq, sizeof(double)), m->q_prev = calloc(nq, sizeof(double));
     m->g = calloc(nq, sizeof(double)), m->g_prev = calloc(nq, sizeof(double)), m->pg = calloc(nq, sizeof(double));
-    for (int i = 0; i < m->nq; i++)
-        m->hess[i * nq + i] = m->ic ? gdft_ic_fc(&m->ic[i]) : 1.0;
     mdl_record(m);
 }
 
@@ -105,14 +122,15 @@ static int mdl_store(const mdl_t *m, const double *at, gdft_ckopt *o) {
     gdft_ckopt_free(o);
     const size_t nq = (size_t)m->nq;
     o->nq = m->nq, o->internals = m->ic != NULL, o->icsize = (int)sizeof(gdft_ic);
-    o->hess = malloc(nq * nq * sizeof(double));
+    o->hess = m->hess ? malloc(nq * nq * sizeof(double)) : NULL;
     o->q_prev = malloc(nq * sizeof(double)), o->g_prev = malloc(nq * sizeof(double));
     o->at = malloc((size_t)m->dof * sizeof(double));
     if (m->ic)
         o->ic = malloc(nq * sizeof(gdft_ic));
-    if (!o->hess || !o->q_prev || !o->g_prev || !o->at || (m->ic && !o->ic))
+    if ((m->hess && !o->hess) || !o->q_prev || !o->g_prev || !o->at || (m->ic && !o->ic))
         return gdft_ckopt_free(o), -1;
-    memcpy(o->hess, m->hess, nq * nq * sizeof(double));
+    if (m->hess)
+        memcpy(o->hess, m->hess, nq * nq * sizeof(double));
     memcpy(o->q_prev, m->q_prev, nq * sizeof(double));
     memcpy(o->g_prev, m->g_prev, nq * sizeof(double));
     memcpy(o->at, at, (size_t)m->dof * sizeof(double));

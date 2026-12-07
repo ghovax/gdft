@@ -13,14 +13,18 @@
 #include "ic.h"
 
 enum { BXF_ITERS = 30,
-    OPT_DIIS_MAX = 6 };
+    OPT_DIIS_MAX = 6,
+    OPT_LBFGS_M = 12 };
 
 typedef struct {
     const gdft_blas *bl;
     int natm, dof, nq, hess_upd; /* nq counts the coordinates of the model: internals/TRIC, or 3 natm Cartesians */
     gdft_ic *ic; /* null in Cartesian mode */
     gdft_tric tric; /* fragment definitions and reference frame for TRIC */
-    double *hess; /* (nq, nq) */
+    double *hess; /* (nq, nq), NULL in sparse TRIC L-BFGS mode */
+    double *h_diag; /* (nq,) diagonal preconditioner in sparse TRIC mode */
+    double *lbfgs_s, *lbfgs_y, *lbfgs_rho; /* O(OPT_LBFGS_M * nq) L-BFGS history */
+    int sparse_tric, lbfgs_n, lbfgs_head;
     double *q, *q_prev, *g, *g_prev, *pg;
     /* what the last step was taken from, kept for the caller */
     gdft_coord *crd;

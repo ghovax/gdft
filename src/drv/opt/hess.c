@@ -631,20 +631,93 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
     GDFT_SPAN_FN("drv");
     const int dof = m->dof, nq = m->nq, na = nq + 1;
     const gdft_mark amark = gdft_arena_mark();
-    /* Genuine O(N) sparse TRIC path: zero dense bmat_pinv, zero O(nq^2) proj/curv/aug, zero gdft_eigh! */
+    /* Genuine O(N) sparse TRIC L-BFGS path: zero dense bmat_pinv, zero O(nq^2) hess/proj/curv/aug, zero gdft_eigh. */
     if (m->ic && !ts && m->natm >= GDFT_TRIC_SPARSE_NATM) {
         gdft_csr B_csr = { 0 };
         if (gdft_ic_bmat_tric_csr(m->ic, &m->tric, nq, m->natm, x, m->q, &B_csr) == 0
             && gdft_tric_project(&B_csr, x, gx, GDFT_TRIC_PCG_TOL, GDFT_TRIC_PCG_MAXIT, m->g) == 0) {
-            /* Compute preconditioned trust-region internal step dq = -diag(H)^{-1} g_q and back-transform via B^T */
+            /* Update O(m * nq) L-BFGS two-loop history when a previous step is available */
+            if (update && w_upd > 0.0 && m->lbfgs_s && m->lbfgs_y && m->lbfgs_rho) {
+                double *sk = gdft_take((size_t)nq * sizeof(double));
+                double *yk = gdft_take((size_t)nq * sizeof(double));
+                q_diff(m, m->q, m->q_prev, sk);
+                double ys = 0.0;
+                for (int i = 0; i < nq; i++) {
+                    yk[i] = m->g[i] - m->g_prev[i];
+                    ys += sk[i] * yk[i];
+                }
+                if (ys > 1e-12) {
+                    const int slot = m->lbfgs_head % OPT_LBFGS_M;
+                    memcpy(m->lbfgs_s + (size_t)slot * (size_t)nq, sk, (size_t)nq * sizeof(double));
+                    memcpy(m->lbfgs_y + (size_t)slot * (size_t)nq, yk, (size_t)nq * sizeof(double));
+                    m->lbfgs_rho[slot] = 1.0 / ys;
+                    m->lbfgs_head++;
+                    if (m->lbfgs_n < OPT_LBFGS_M)
+                        m->lbfgs_n++;
+                    m->n_bfgs++;
+                }
+            }
+            /* Compute preconditioned L-BFGS step dq = -H_k^{-1} g_q in O(m * nq) */
             double *dq = gdft_take((size_t)nq * sizeof(double));
             double *dx = gdft_take_zeros((size_t)dof * sizeof(double));
-            double norm2 = 0.0;
-            for (int i = 0; i < nq; i++) {
-                const double hdiag = (m->hess && m->hess[i * nq + i] > 0.05) ? m->hess[i * nq + i] : 0.25;
-                dq[i] = -m->g[i] / hdiag;
-                norm2 += dq[i] * dq[i];
+            memcpy(dq, m->g, (size_t)nq * sizeof(double));
+            double alpha_lb[OPT_LBFGS_M];
+            const int n_hist = (m->lbfgs_s && m->lbfgs_y && m->lbfgs_rho) ? m->lbfgs_n : 0;
+            for (int k = 0; k < n_hist; k++) {
+                const int slot = (m->lbfgs_head - 1 - k + OPT_LBFGS_M) % OPT_LBFGS_M;
+                const double *sk = m->lbfgs_s + (size_t)slot * (size_t)nq;
+                const double *yk = m->lbfgs_y + (size_t)slot * (size_t)nq;
+                double dot = 0.0;
+                for (int i = 0; i < nq; i++)
+                    dot += sk[i] * dq[i];
+                alpha_lb[k] = m->lbfgs_rho[slot] * dot;
+                for (int i = 0; i < nq; i++)
+                    dq[i] -= alpha_lb[k] * yk[i];
             }
+            double gamma = 1.0;
+            if (n_hist > 0) {
+                const int last = (m->lbfgs_head - 1 + OPT_LBFGS_M) % OPT_LBFGS_M;
+                const double *yk = m->lbfgs_y + (size_t)last * (size_t)nq;
+                double yy = 0.0;
+                for (int i = 0; i < nq; i++)
+                    yy += yk[i] * yk[i];
+                if (yy > 1e-12 && m->lbfgs_rho[last] > 0.0) {
+                    gamma = (1.0 / m->lbfgs_rho[last]) / yy;
+                    if (gamma < 0.05) gamma = 0.05;
+                    if (gamma > 20.0) gamma = 20.0;
+                }
+            }
+            for (int i = 0; i < nq; i++) {
+                const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
+                const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
+                dq[i] = (n_hist > 0 ? gamma : 1.0) * dq[i] / hdiag;
+            }
+            for (int k = n_hist - 1; k >= 0; k--) {
+                const int slot = (m->lbfgs_head - 1 - k + OPT_LBFGS_M) % OPT_LBFGS_M;
+                const double *sk = m->lbfgs_s + (size_t)slot * (size_t)nq;
+                const double *yk = m->lbfgs_y + (size_t)slot * (size_t)nq;
+                double dot = 0.0;
+                for (int i = 0; i < nq; i++)
+                    dot += yk[i] * dq[i];
+                const double beta = m->lbfgs_rho[slot] * dot;
+                for (int i = 0; i < nq; i++)
+                    dq[i] += sk[i] * (alpha_lb[k] - beta);
+            }
+            double gdot = 0.0, norm2 = 0.0;
+            for (int i = 0; i < nq; i++) {
+                dq[i] = -dq[i];
+                gdot += m->g[i] * dq[i];
+            }
+            /* Safeguard descent direction */
+            if (gdot >= 0.0) {
+                for (int i = 0; i < nq; i++) {
+                    const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
+                    const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
+                    dq[i] = -m->g[i] / hdiag;
+                }
+            }
+            for (int i = 0; i < nq; i++)
+                norm2 += dq[i] * dq[i];
             const double snrm = sqrt(norm2);
             if (clamped) *clamped = (snrm > trust);
             const double sc = (snrm > trust && snrm > 1e-15) ? (trust / snrm) : 1.0;
@@ -663,10 +736,13 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
             for (int j = 0; j < dof; j++) next[j] = x[j] + xsc * dx[j];
             double de = 0.0;
             for (int i = 0; i < nq; i++) {
-                const double hdiag = (m->hess && m->hess[i * nq + i] > 0.05) ? m->hess[i * nq + i] : 0.25;
+                const double hd0 = m->h_diag ? m->h_diag[i] : (m->hess ? m->hess[i * nq + i] : 0.25);
+                const double hdiag = hd0 > 0.05 ? hd0 : 0.25;
                 const double dqi = xsc * dq[i];
                 de += m->g[i] * dqi + 0.5 * hdiag * dqi * dqi;
             }
+            memcpy(m->q_prev, m->q, (size_t)nq * sizeof(double));
+            memcpy(m->g_prev, m->g, (size_t)nq * sizeof(double));
             gdft_csr_free(&B_csr);
             gdft_arena_free(amark);
             return de;
