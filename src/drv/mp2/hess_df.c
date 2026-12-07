@@ -2017,15 +2017,7 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
                         }
                         ci->opt_del(&opt_f);
                     } else {
-                        if (owns_ft) {
-                gdft_big_free(first_t_cache);
-            } else {
-                if (ctx->first_t_jk == first_t_cache)
-                    ctx->first_t_jk = NULL;
-                if (ctx->first_t_ri == first_t_cache)
-                    ctx->first_t_ri = NULL;
-                gdft_big_free(first_t_cache);
-            }
+                        gdft_big_free(first_t_cache);
                         first_t_cache = NULL;
                     }
                     gdft_arena_free(cm);
@@ -2038,7 +2030,15 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
                 mp2_hess_wts0_fit(ctx, dp, v2_p, aa_p, do_ri, do_jk, wts_0_fit, wts_0_aux);
                 status = mp2_hess_df_3c_resp(ctx, dp, v2_p, aa_p, m_fit_x_buf, do_ri, do_jk, first_t_cache, c_out, wts_0_fit, wts_0_aux, wts_x_fit, wts_x_aux);
             }
-            gdft_big_free(first_t_cache);
+            if (owns_ft) {
+                gdft_big_free(first_t_cache);
+            } else {
+                if (ctx->first_t_jk == first_t_cache)
+                    ctx->first_t_jk = NULL;
+                if (ctx->first_t_ri == first_t_cache)
+                    ctx->first_t_ri = NULL;
+                gdft_big_free(first_t_cache);
+            }
             if (!status) {
                 gdft_trc_flush();
                 status = mp2_hess_df_2c_resp(ctx, dp, v2_p, aa_p, m_fit_x_buf, do_ri, do_jk, do_fin, c_out, wt, hess, dipd);
