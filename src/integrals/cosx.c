@@ -818,25 +818,121 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
     }
     cx->qmat = Q;
 
-    /* 2. Pack surviving shell pairs (sh_a <= sh_b) with Schwarz above the Acc2E cutoff */
+    /* 2. Pack surviving shell pairs (sh_a <= sh_b) via O(N) spatial-hash cell screening */
     const double ptol = pair_tol > 0.0 ? pair_tol : _COSX_PAIR_TOL;
+    const gdft_mark spm = gdft_arena_mark();
+    int32_t *cand_a = NULL, *cand_b = NULL;
     int64_t cap = 0;
-    for (int a = 0; a < nbas; a++)
-        for (int b = a; b < nbas; b++)
-            if (schwarz[a * nbas + b] > ptol)
-                cap++;
+    if (nbas >= 128) {
+        const double log_cut = -log(ptol > 1e-16 ? ptol : 1e-16) + 4.0;
+        double *sh_r = gdft_take((size_t)nbas * sizeof(double));
+        int64_t *cx_s = gdft_take((size_t)nbas * sizeof(int64_t));
+        int64_t *cy_s = gdft_take((size_t)nbas * sizeof(int64_t));
+        int64_t *cz_s = gdft_take((size_t)nbas * sizeof(int64_t));
+        int32_t *s_next = gdft_take((size_t)nbas * sizeof(int32_t));
+        int32_t *diff_sh = gdft_take((size_t)nbas * sizeof(int32_t));
+        int64_t ndiff = 0;
+        const double r_cap = 16.0;
+        for (int a = 0; a < nbas; a++) {
+            const int *ba = bas + a * BAS_SLOTS;
+            const int npa = ba[NPRIM_OF];
+            const double *ea = env + ba[PTR_EXP];
+            double amin = ea[0];
+            for (int k = 1; k < npa; k++) if (ea[k] < amin) amin = ea[k];
+            const double ra = (amin > 1e-8) ? sqrt(log_cut / amin) : 32.0;
+            sh_r[a] = ra;
+            if (ra > r_cap) diff_sh[ndiff++] = a;
+        }
+        const double h = 2.0 * r_cap;
+        const double inv_h = 1.0 / h;
+        uint64_t nbits = 8;
+        while (((uint64_t)1ULL << nbits) < (uint64_t)(4 * nbas)) nbits++;
+        const uint64_t nbuck = (uint64_t)1ULL << nbits;
+        const uint64_t mask = nbuck - 1ULL;
+        int32_t *s_head = gdft_take((size_t)nbuck * sizeof(int32_t));
+        if (sh_r && cx_s && cy_s && cz_s && s_next && diff_sh && s_head) {
+            for (uint64_t bk = 0; bk < nbuck; bk++) s_head[bk] = -1;
+            for (int a = 0; a < nbas; a++) {
+                const double *A = env + atm[bas[a * BAS_SLOTS + ATOM_OF] * ATM_SLOTS + PTR_COORD];
+                cx_s[a] = (int64_t)floor(A[0] * inv_h);
+                cy_s[a] = (int64_t)floor(A[1] * inv_h);
+                cz_s[a] = (int64_t)floor(A[2] * inv_h);
+                if (sh_r[a] <= r_cap) {
+                    const uint64_t hv = ((uint64_t)cx_s[a] * 73856093ULL ^ (uint64_t)cy_s[a] * 19349663ULL ^ (uint64_t)cz_s[a] * 83492791ULL) & mask;
+                    s_next[a] = s_head[hv];
+                    s_head[hv] = a;
+                }
+            }
+            for (int pass = 0; pass < 2; pass++) {
+                int64_t pos = 0;
+                if (pass == 1) {
+                    cand_a = gdft_take((size_t)(cap ? cap : 1) * sizeof(int32_t));
+                    cand_b = gdft_take((size_t)(cap ? cap : 1) * sizeof(int32_t));
+                    if (!cand_a || !cand_b) break;
+                }
+                for (int a = 0; a < nbas; a++) {
+                    if (sh_r[a] > r_cap) {
+                        for (int b = a; b < nbas; b++) {
+                            if (schwarz[a * nbas + b] > ptol) {
+                                if (pass == 1) { cand_a[pos] = a; cand_b[pos] = b; }
+                                pos++;
+                            }
+                        }
+                    } else {
+                        for (int64_t dx = -1; dx <= 1; dx++)
+                            for (int64_t dy = -1; dy <= 1; dy++)
+                                for (int64_t dz = -1; dz <= 1; dz++) {
+                                    const uint64_t hv = ((uint64_t)(cx_s[a] + dx) * 73856093ULL ^ (uint64_t)(cy_s[a] + dy) * 19349663ULL ^ (uint64_t)(cz_s[a] + dz) * 83492791ULL) & mask;
+                                    for (int32_t b = s_head[hv]; b >= 0; b = s_next[b]) {
+                                        if (b < a || cx_s[b] != cx_s[a] + dx || cy_s[b] != cy_s[a] + dy || cz_s[b] != cz_s[a] + dz)
+                                            continue;
+                                        if (schwarz[a * nbas + b] > ptol) {
+                                            if (pass == 1) { cand_a[pos] = a; cand_b[pos] = b; }
+                                            pos++;
+                                        }
+                                    }
+                                }
+                        for (int64_t di = 0; di < ndiff; di++) {
+                            const int32_t b = diff_sh[di];
+                            if (b >= a && schwarz[a * nbas + b] > ptol) {
+                                if (pass == 1) { cand_a[pos] = a; cand_b[pos] = b; }
+                                pos++;
+                            }
+                        }
+                    }
+                }
+                if (pass == 0) cap = pos;
+            }
+        }
+    }
+    if (!cand_a || !cand_b) {
+        cap = 0;
+        for (int a = 0; a < nbas; a++)
+            for (int b = a; b < nbas; b++)
+                if (schwarz[a * nbas + b] > ptol)
+                    cap++;
+        cand_a = gdft_take((size_t)(cap ? cap : 1) * sizeof(int32_t));
+        cand_b = gdft_take((size_t)(cap ? cap : 1) * sizeof(int32_t));
+        int64_t pos = 0;
+        for (int a = 0; a < nbas; a++)
+            for (int b = a; b < nbas; b++)
+                if (schwarz[a * nbas + b] > ptol) {
+                    cand_a[pos] = a; cand_b[pos] = b; pos++;
+                }
+    }
     cosx_pair_t *pairs = cosx_zalloc64((size_t)(cap ? cap : 1) * sizeof(cosx_pair_t));
-    if (!pairs)
+    if (!pairs) {
+        gdft_arena_free(spm);
         return 1;
+    }
     int64_t npair = 0;
-    for (int a = 0; a < nbas; a++) {
+    for (int64_t pi = 0; pi < cap; pi++) {
+        const int a = cand_a[pi], b = cand_b[pi];
         const int *ba = bas + a * BAS_SLOTS;
         const int la = ba[ANG_OF], npa = ba[NPRIM_OF], nca = (la + 1) * (la + 2) / 2, nsa = 2 * la + 1;
         const double *A = env + atm[ba[ATOM_OF] * ATM_SLOTS + PTR_COORD];
         const double *ea = env + ba[PTR_EXP], *ca = env + ba[PTR_COEFF];
-        for (int b = a; b < nbas; b++) {
-            if (schwarz[a * nbas + b] <= ptol)
-                continue;
+        {
             const int *bb = bas + b * BAS_SLOTS;
             const int lb = bb[ANG_OF], npb = bb[NPRIM_OF], ncb = (lb + 1) * (lb + 2) / 2, nsb = 2 * lb + 1;
             const double *B = env + atm[bb[ATOM_OF] * ATM_SLOTS + PTR_COORD];
@@ -864,6 +960,7 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
                 free(pbuf);
                 free(mp);
                 free(pairs);
+                gdft_arena_free(spm);
                 return 1;
             }
             int cnt = 0;
@@ -977,6 +1074,7 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
             }
         }
     }
+    gdft_arena_free(spm);
     cx->npair = npair;
     cx->pairs = pairs;
     (void)ci;

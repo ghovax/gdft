@@ -155,8 +155,13 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
 
     lap_stage(res->stage_ms, GDFT_ST_GRAD1, mark);
     if (dfb) {
+        const char *env_cxg = getenv("GDFT_COSX_GRAD");
+        const int use_cosx_grad = (fs.hyb_x != 0.0
+            && ((env_cxg && env_cxg[0] != '0') || (!env_cxg && w->cosx != NULL && w->cosx_grid != NULL))
+            && (w->cosx_grid != NULL || grid.npt > 0));
         double *two = calloc((size_t)(3 * m.natm), sizeof(double));
-        status |= gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, occ_ptrs, nel, ns, two);
+        status |= gdft_dfit_grad(&w->df, job, &m, schwarz, D_d, use_cosx_grad ? NULL : occ_ptrs, nel,
+            use_cosx_grad ? 0 : ns, two);
         if (!status && m.natm >= 200 && gdft_fmm_marij_should_use(m.natm, m.xyz_f)) {
             gdft_marij mj = { 0 };
             if (!gdft_fmm_marij_init(&mj, m.natm, m.xyz_f, NULL, 8) && mj.n_far_pairs > 0) {
@@ -172,25 +177,31 @@ int gdft_grad_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, co
             }
             gdft_fmm_marij_free(&mj);
         }
-        if (!status && fs.hyb_x != 0.0 && getenv("GDFT_COSX_GRAD") != NULL && grid.npt > 0) {
+        if (!status && use_cosx_grad) {
+            const int reuse_cx = (w->cosx != NULL && w->cosx_grid != NULL);
             gdft_cosx cx_g = { 0 };
-            if (!gdft_cosx_init(&cx_g, &bl, ci, &m.xc_basis, &grid.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
-                    m.ao_offs, schwarz, NULL, nthreads, gdft_cosx_pair_tol(job))) {
+            const gdft_grid *cg_u = reuse_cx ? w->cosx_grid : &grid;
+            const gdft_cosx *cx_u = reuse_cx ? (const gdft_cosx *)w->cosx : &cx_g;
+            const int cx_ok = reuse_cx
+                ? 1
+                : (gdft_cosx_init(&cx_g, &bl, ci, &m.xc_basis, &cg_u->xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
+                       m.ao_offs, schwarz, NULL, nthreads, gdft_cosx_pair_tol(job)) == 0);
+            if (cx_ok) {
                 const gdft_mark cxm = gdft_arena_mark();
                 int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
                 double *g_cx = gdft_take_zeros((size_t)(3 * m.natm) * sizeof(double));
                 for (int64_t mu = 0; mu < n; mu++)
                     ao_atm[mu] = m.sh_atm[m.ao_sh[mu]];
-                const int64_t *own_g = grid.blks + grid.nblk + 1;
-                const double *rad_w = grid.wts + grid.npt;
-                const double *inv_d = grid.wts + 2 * grid.npt;
+                const int64_t *own_g = cg_u->blks + cg_u->nblk + 1;
+                const double *rad_w = cg_u->wts + cg_u->npt;
+                const double *inv_d = cg_u->wts + 2 * cg_u->npt;
                 const double *adj_g = inv_d + (int64_t)m.natm * (int64_t)m.natm;
-                if (!gdft_cosx_grad(&cx_g, &bl, ci, &m.xc_basis, &grid.xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
+                if (!gdft_cosx_grad(cx_u, &bl, ci, &m.xc_basis, &cg_u->xc_grid, m.atm, m.natm, m.bas, m.nbas, m.env,
                         (int)m.env_len, ao_atm, own_g, rad_w, inv_d, adj_g, NULL, w->Ds_f, ns, fs.hyb_x, nthreads, g_cx))
                     for (int i = 0; i < 3 * m.natm; i++)
                         two[i] += g_cx[i];
                 gdft_arena_free(cxm);
-                gdft_cosx_free(&cx_g);
+                if (!reuse_cx) gdft_cosx_free(&cx_g);
             }
         }
 
