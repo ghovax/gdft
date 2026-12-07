@@ -229,7 +229,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
         const int64_t nfit = w->dfb ? w->df.mf.nfit : 0;
         const size_t boa_bytes = (size_t)nfit * (size_t)o * (size_t)nmo * sizeof(double);
         const size_t boa_cap = (job->nthreads >= 16 ? (size_t)4u : (size_t)1u) << 30;
-        if (max_batch > 2 && c->hyb != 0.0 && nfit > 0 && o > 0 && boa_bytes <= boa_cap) {
+        if (c->hyb != 0.0 && nfit > 0 && o > 0 && boa_bytes <= boa_cap) {
             c->b_oo[s] = gdft_big_alloc((size_t)nfit * (size_t)o * (size_t)o * sizeof(double));
             c->b_oa[s] = gdft_big_alloc(boa_bytes);
             if (c->b_oo[s] && c->b_oa[s]) {
@@ -239,18 +239,25 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                 const int sv = (par_b && bl->get_threads) ? bl->get_threads() : 0;
                 if (par_b && bl->set_threads)
                     bl->set_threads(1);
+                const int64_t qb = 8;
 #pragma omp parallel num_threads(nth) if (par_b)
                 {
                     const gdft_mark pm = gdft_arena_mark();
-                    double *half = gdft_take((size_t)(n * o) * sizeof(double));
+                    double *half = gdft_take((size_t)(qb * n * o) * sizeof(double));
 #pragma omp for schedule(static)
-                    for (int64_t q = 0; q < nfit; q++) {
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, w->dfb + q * nn, n, c->occ[s], o,
+                    for (int64_t q0 = 0; q0 < nfit; q0 += qb) {
+                        const int64_t qn = (nfit - q0) < qb ? (nfit - q0) : qb;
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, qn * n, o, n, 1.0, w->dfb + q0 * nn, n, c->occ[s], o,
                             0.0, half, o);
-                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, c->occ[s], o, half, o, 0.0,
-                            c->b_oo[s] + q * o * o, o);
-                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, nmo, n, 1.0, half, o, c->all[s], nmo, 0.0,
-                            c->b_oa[s] + q * o * nmo, nmo);
+                        for (int64_t k = 0; k < qn; k++) {
+                            const int64_t q = q0 + k;
+                            double *boa_q = c->b_oa[s] + q * o * nmo;
+                            double *boo_q = c->b_oo[s] + q * o * o;
+                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, nmo, n, 1.0, half + k * n * o, o, c->all[s], nmo,
+                                0.0, boa_q, nmo);
+                            for (int64_t i = 0; i < o; i++)
+                                memcpy(boo_q + i * o, boa_q + i * nmo, (size_t)o * sizeof(double));
+                        }
                     }
                     gdft_arena_free(pm);
                 }
