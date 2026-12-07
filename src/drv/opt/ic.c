@@ -68,6 +68,103 @@ void gdft_tric_free(gdft_tric *tr) {
     memset(tr, 0, sizeof(*tr));
 }
 
+/* O(N) spatial-hash covalent bond finder: populates union-find parent[] and optional sparse edge list (ea, eb). */
+typedef struct {
+    int *a, *b;
+    char *w;
+    int n, cap;
+} edge_list_t;
+
+static int edge_push(edge_list_t *el, int a, int b, char w) {
+    if (el->n == el->cap) {
+        const int cap = el->cap ? 2 * el->cap : 64;
+        int *na = realloc(el->a, (size_t)cap * sizeof(int));
+        int *nb = realloc(el->b, (size_t)cap * sizeof(int));
+        char *nw = realloc(el->w, (size_t)cap * sizeof(char));
+        if (!na || !nb || !nw) {
+            el->a = na ? na : el->a;
+            el->b = nb ? nb : el->b;
+            el->w = nw ? nw : el->w;
+            return 1;
+        }
+        el->a = na, el->b = nb, el->w = nw, el->cap = cap;
+    }
+    el->a[el->n] = a, el->b[el->n] = b, el->w[el->n] = w;
+    el->n++;
+    return 0;
+}
+
+static int ic_find_cov_bonds(int natm, const int *z, const double *x, int *parent, edge_list_t *el) {
+    if (natm < 64) {
+        for (int a = 0; a < natm; a++)
+            for (int b = 0; b < a; b++) {
+                double d[3];
+                sub3(x + 3 * a, x + 3 * b, d);
+                if (sqrt(dot3(d, d)) <= BOND_SCL * (cov_rad(z[a]) + cov_rad(z[b]))) {
+                    parent[find_root(parent, a)] = find_root(parent, b);
+                    if (el && edge_push(el, b, a, 1))
+                        return 1;
+                }
+            }
+        return 0;
+    }
+    double max_rc = 0.0;
+    for (int a = 0; a < natm; a++) {
+        const double rc = cov_rad(z[a]);
+        if (rc > max_rc)
+            max_rc = rc;
+    }
+    const double cw = 2.0 * BOND_SCL * max_rc + 0.1;
+    const double inv_cw = 1.0 / cw;
+    int64_t nbuck = 128;
+    while (nbuck < 2 * (int64_t)natm && nbuck < (1LL << 26))
+        nbuck <<= 1;
+    const int64_t mask = nbuck - 1;
+    int *head = malloc((size_t)nbuck * sizeof(int));
+    int *next = malloc((size_t)natm * sizeof(int));
+    int64_t *cx = malloc((size_t)natm * sizeof(int64_t));
+    int64_t *cy = malloc((size_t)natm * sizeof(int64_t));
+    int64_t *cz = malloc((size_t)natm * sizeof(int64_t));
+    if (!head || !next || !cx || !cy || !cz) {
+        free(head), free(next), free(cx), free(cy), free(cz);
+        return 1;
+    }
+    for (int64_t h = 0; h < nbuck; h++)
+        head[h] = -1;
+    for (int a = 0; a < natm; a++) {
+        const int64_t gx = (int64_t)floor(x[3 * a + 0] * inv_cw);
+        const int64_t gy = (int64_t)floor(x[3 * a + 1] * inv_cw);
+        const int64_t gz = (int64_t)floor(x[3 * a + 2] * inv_cw);
+        cx[a] = gx, cy[a] = gy, cz[a] = gz;
+        const uint64_t h = ((uint64_t)gx * 73856093ULL ^ (uint64_t)gy * 19349663ULL ^ (uint64_t)gz * 83492791ULL) & (uint64_t)mask;
+        next[a] = head[h];
+        head[h] = a;
+    }
+    int bad = 0;
+    for (int a = 0; !bad && a < natm; a++) {
+        const double ra = cov_rad(z[a]);
+        for (int64_t dcx = -1; !bad && dcx <= 1; dcx++)
+            for (int64_t dcy = -1; !bad && dcy <= 1; dcy++)
+                for (int64_t dcz = -1; !bad && dcz <= 1; dcz++) {
+                    const int64_t nx = cx[a] + dcx, ny = cy[a] + dcy, nz = cz[a] + dcz;
+                    const uint64_t h = ((uint64_t)nx * 73856093ULL ^ (uint64_t)ny * 19349663ULL ^ (uint64_t)nz * 83492791ULL) & (uint64_t)mask;
+                    for (int b = head[h]; !bad && b >= 0; b = next[b]) {
+                        if (b >= a || cx[b] != nx || cy[b] != ny || cz[b] != nz)
+                            continue;
+                        double d[3];
+                        sub3(x + 3 * a, x + 3 * b, d);
+                        if (sqrt(dot3(d, d)) <= BOND_SCL * (ra + cov_rad(z[b]))) {
+                            parent[find_root(parent, a)] = find_root(parent, b);
+                            if (el && edge_push(el, b, a, 1))
+                                bad = 1;
+                        }
+                    }
+                }
+    }
+    free(head), free(next), free(cx), free(cy), free(cz);
+    return bad;
+}
+
 int gdft_tric_init_ref(gdft_tric *tr, int natm, const int *z, const double *x) {
     gdft_tric_free(tr);
     if (!tr || natm <= 0)
@@ -80,13 +177,10 @@ int gdft_tric_init_ref(gdft_tric *tr, int natm, const int *z, const double *x) {
     }
     for (int a = 0; a < natm; a++)
         parent[a] = a, root_id[a] = -1;
-    for (int a = 0; a < natm; a++)
-        for (int b = 0; b < a; b++) {
-            double d[3];
-            sub3(x + 3 * a, x + 3 * b, d);
-            if (sqrt(dot3(d, d)) <= BOND_SCL * (cov_rad(z[a]) + cov_rad(z[b])))
-                parent[find_root(parent, a)] = find_root(parent, b);
-        }
+    if (ic_find_cov_bonds(natm, z, x, parent, NULL)) {
+        free(parent), free(root_id);
+        return -1;
+    }
     int nfrag = 0;
     for (int a = 0; a < natm; a++) {
         const int r = find_root(parent, a);
@@ -151,22 +245,15 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
     *out = NULL;
     if (tr)
         gdft_tric_free(tr);
-    /* adj: 0 unbonded, 1 covalent, 2 joins fragments (only when tr is null) */
-    char *adj = calloc((size_t)natm * (size_t)natm, 1);
-    int *parent = malloc((size_t)natm * sizeof(int)), *nbr = malloc((size_t)natm * sizeof(int));
+    /* Sparse CSR adjacency built in O(N) time and memory (zero dense adj[natm*natm]). */
+    int *parent = malloc((size_t)natm * sizeof(int));
     iclist_t l = { NULL, 0, 0 };
-    int bad = !adj || !parent || !nbr;
+    edge_list_t el = { NULL, NULL, NULL, 0, 0 };
+    int bad = !parent;
     for (int a = 0; !bad && a < natm; a++)
         parent[a] = a;
-    for (int a = 0; !bad && a < natm; a++)
-        for (int b = 0; b < a; b++) {
-            double d[3];
-            sub3(x + 3 * a, x + 3 * b, d);
-            if (sqrt(dot3(d, d)) > BOND_SCL * (cov_rad(z[a]) + cov_rad(z[b])))
-                continue;
-            adj[a * natm + b] = adj[b * natm + a] = 1;
-            parent[find_root(parent, a)] = find_root(parent, b);
-        }
+    if (!bad)
+        bad |= ic_find_cov_bonds(natm, z, x, parent, &el);
     int nfrag = 0;
     if (!bad) {
         for (int a = 0; a < natm; a++)
@@ -177,7 +264,7 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
     if (use_tric) {
         if (gdft_tric_init_ref(tr, natm, z, x) < 0)
             bad = 1;
-    } else {
+    } else if (!bad && nfrag > 1) {
         while (!bad) {
             double best = 1e30;
             int fa = -1, fb = -1;
@@ -190,30 +277,52 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
                 }
             if (fa < 0)
                 break;
-            for (int a = 0; a < natm; a++)
-                for (int b = 0; b < natm; b++) {
+            for (int a = 0; !bad && a < natm; a++)
+                for (int b = 0; !bad && b < natm; b++) {
                     double d[3];
                     sub3(x + 3 * a, x + 3 * b, d);
-                    if (find_root(parent, a) == fa && find_root(parent, b) == fb && dot3(d, d) <= JOIN_SCL * JOIN_SCL * best)
-                        adj[a * natm + b] = adj[b * natm + a] = 2;
+                    if (find_root(parent, a) == fa && find_root(parent, b) == fb && dot3(d, d) <= JOIN_SCL * JOIN_SCL * best) {
+                        const int lo = a < b ? a : b, hi = a < b ? b : a;
+                        bad |= edge_push(&el, lo, hi, 2);
+                    }
                 }
             parent[fa] = fb;
         }
     }
-    for (int a = 0; !bad && a < natm; a++)
-        for (int b = a + 1; b < natm; b++)
-            if (adj[a * natm + b])
-                bad |= push(&l, GDFT_IC_BOND, a, b, 0, 0, adj[a * natm + b] == 2, NULL);
-    for (int v = 0; !bad && v < natm; v++) {
-        int cnt = 0;
+    /* Build symmetric CSR adjacency (adj_off, adj_nbr, adj_w) from edge list in O(N + E) */
+    int *adj_off = !bad ? calloc((size_t)(natm + 1), sizeof(int)) : NULL;
+    int *adj_nbr = !bad ? malloc((size_t)(el.n > 0 ? 2 * el.n : 1) * sizeof(int)) : NULL;
+    char *adj_w = !bad ? malloc((size_t)(el.n > 0 ? 2 * el.n : 1) * sizeof(char)) : NULL;
+    int *adj_cur = !bad ? calloc((size_t)natm, sizeof(int)) : NULL;
+    if (!bad && (!adj_off || !adj_nbr || !adj_w || !adj_cur))
+        bad = 1;
+    if (!bad) {
+        for (int e = 0; e < el.n; e++) {
+            adj_off[el.a[e] + 1]++;
+            adj_off[el.b[e] + 1]++;
+        }
         for (int a = 0; a < natm; a++)
-            if (adj[v * natm + a])
-                nbr[cnt++] = a;
+            adj_off[a + 1] += adj_off[a];
+        for (int e = 0; e < el.n; e++) {
+            const int a = el.a[e], b = el.b[e];
+            const char w = el.w[e];
+            const int pa = adj_off[a] + adj_cur[a]++;
+            const int pb = adj_off[b] + adj_cur[b]++;
+            adj_nbr[pa] = b, adj_w[pa] = w;
+            adj_nbr[pb] = a, adj_w[pb] = w;
+        }
+    }
+    /* Bonds: O(E) */
+    for (int e = 0; !bad && e < el.n; e++)
+        bad |= push(&l, GDFT_IC_BOND, el.a[e], el.b[e], 0, 0, el.w[e] == 2, NULL);
+    /* Angles & linear bends: O(N * deg^2) = O(N) */
+    for (int v = 0; !bad && v < natm; v++) {
+        const int p0 = adj_off[v], p1 = adj_off[v + 1], cnt = p1 - p0;
         double sum = 0.0;
-        for (int p = 0; p < cnt; p++)
-            for (int q = p + 1; q < cnt; q++) {
-                const int a = nbr[p], c = nbr[q];
-                const int weak = adj[v * natm + a] == 2 || adj[v * natm + c] == 2;
+        for (int p = p0; p < p1; p++)
+            for (int q = p + 1; q < p1; q++) {
+                const int a = adj_nbr[p], c = adj_nbr[q];
+                const int weak = (adj_w[p] == 2 || adj_w[q] == 2);
                 const double cs = ang_cos(x, a, v, c);
                 sum += acos(cs);
                 if (cs > LIN_COS) {
@@ -234,30 +343,32 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
                 bad |= push(&l, GDFT_IC_LIN, a, v, c, 0, weak, e2);
             }
         /* a planar three-fold center has no torsion of its own for the out-of-plane motion */
-        if (cnt == 3 && sum > PLAN_SUM && fabs(ang_cos(x, nbr[0], nbr[1], nbr[2])) < 0.99)
-            bad |= push(&l, GDFT_IC_TORS, v, nbr[0], nbr[1], nbr[2], 0, NULL);
+        if (cnt == 3 && sum > PLAN_SUM && fabs(ang_cos(x, adj_nbr[p0], adj_nbr[p0 + 1], adj_nbr[p0 + 2])) < 0.99)
+            bad |= push(&l, GDFT_IC_TORS, v, adj_nbr[p0], adj_nbr[p0 + 1], adj_nbr[p0 + 2], 0, NULL);
     }
-    for (int b = 0; !bad && b < natm; b++)
-        for (int c = b + 1; c < natm; c++) {
-            if (!adj[b * natm + c])
+    /* Torsions: O(E * deg^2) = O(N) */
+    for (int e = 0; !bad && e < el.n; e++) {
+        const int b = el.a[e], c = el.b[e];
+        const char w_bc = el.w[e];
+        for (int pa = adj_off[b]; pa < adj_off[b + 1]; pa++) {
+            const int a = adj_nbr[pa];
+            if (a == c)
                 continue;
-            for (int a = 0; a < natm; a++) {
-                if (a == c || !adj[a * natm + b])
+            const double c1 = ang_cos(x, a, b, c);
+            if (sqrt(1.0 - c1 * c1) < SIN_MIN)
+                continue;
+            for (int pd = adj_off[c]; pd < adj_off[c + 1]; pd++) {
+                const int d = adj_nbr[pd];
+                if (d == b || d == a)
                     continue;
-                const double c1 = ang_cos(x, a, b, c);
-                if (sqrt(1.0 - c1 * c1) < SIN_MIN)
+                const double c2 = ang_cos(x, b, c, d);
+                if (sqrt(1.0 - c2 * c2) < SIN_MIN)
                     continue;
-                for (int d = 0; d < natm; d++) {
-                    if (d == b || d == a || !adj[d * natm + c])
-                        continue;
-                    const double c2 = ang_cos(x, b, c, d);
-                    if (sqrt(1.0 - c2 * c2) < SIN_MIN)
-                        continue;
-                    const int weak = adj[a * natm + b] == 2 || adj[b * natm + c] == 2 || adj[d * natm + c] == 2;
-                    bad |= push(&l, GDFT_IC_TORS, a, b, c, d, weak, NULL);
-                }
+                const int weak = (adj_w[pa] == 2 || w_bc == 2 || adj_w[pd] == 2);
+                bad |= push(&l, GDFT_IC_TORS, a, b, c, d, weak, NULL);
             }
         }
+    }
     if (use_tric && !bad) {
         for (int f = 0; f < tr->nfrag; f++) {
             for (int c = 0; c < 3; c++)
@@ -268,7 +379,8 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
             }
         }
     }
-    free(adj), free(parent), free(nbr);
+    free(adj_off), free(adj_nbr), free(adj_w), free(adj_cur);
+    free(el.a), free(el.b), free(el.w), free(parent);
     if (bad) {
         free(l.ic);
         if (tr)
@@ -471,6 +583,46 @@ double gdft_ic_fc(const gdft_ic *c) {
     if (c->kind == GDFT_IC_TORS)
         return c->weak ? 0.006 : 0.05;
     return c->weak ? 0.020 : 0.2;
+}
+
+/* Fischer-Almlof (1992) element-and-distance diagonal model Hessian in atomic units. */
+double gdft_ic_fc_geom(const gdft_ic *c, const int *z, const double *x) {
+    if (!c || !z || !x || c->weak || c->kind == OPT_IC_TRANS || c->kind == OPT_IC_ROT)
+        return gdft_ic_fc(c);
+    if (c->kind == GDFT_IC_BOND) {
+        const int a = c->at[0], b = c->at[1];
+        double d[3];
+        sub3(x + 3 * a, x + 3 * b, d);
+        const double r = sqrt(dot3(d, d));
+        const double rc = cov_rad(z[a]) + cov_rad(z[b]);
+        double k = 0.3601 * exp(-1.944 * (r - rc));
+        if (k < 0.05) k = 0.05;
+        if (k > 1.2) k = 1.2;
+        return k;
+    }
+    if (c->kind == GDFT_IC_TORS) {
+        const int b = c->at[1], d = c->at[2];
+        double dv[3];
+        sub3(x + 3 * b, x + 3 * d, dv);
+        const double r = sqrt(dot3(dv, dv));
+        const double rc = cov_rad(z[b]) + cov_rad(z[d]);
+        double k = 0.0015 + 0.035 * exp(-2.85 * (r - rc));
+        if (k < 0.008) k = 0.008;
+        if (k > 0.15) k = 0.15;
+        return k;
+    }
+    /* GDFT_IC_ANGLE or GDFT_IC_LIN */
+    const int a = c->at[0], v = c->at[1], b = c->at[2];
+    double d1[3], d2[3];
+    sub3(x + 3 * a, x + 3 * v, d1);
+    sub3(x + 3 * b, x + 3 * v, d2);
+    const double r1 = sqrt(dot3(d1, d1)), r2 = sqrt(dot3(d2, d2));
+    const double rc1 = cov_rad(z[a]) + cov_rad(z[v]);
+    const double rc2 = cov_rad(z[b]) + cov_rad(z[v]);
+    double k = 0.089 + 0.11 / pow(rc1 * rc2, 0.42) * exp(-0.44 * (r1 + r2 - rc1 - rc2));
+    if (k < 0.04) k = 0.04;
+    if (k > 0.5) k = 0.5;
+    return k;
 }
 
 /* Sparse CSR Wilson B-matrix for TRIC / redundant internals in O(N) memory and time. */

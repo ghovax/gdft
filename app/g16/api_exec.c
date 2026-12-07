@@ -825,9 +825,16 @@ int gdft_exec_dlpno_mp2_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, 
         return set_diag(diag, GDFT_ERR_RUNTIME, "dlpno_mp2_grad", "DLPNO-MP2 gradient execution failed");
     }
 
+    double gmax = 0.0;
+    if (grad) {
+        for (int i = 0; i < 3 * natm_out; i++)
+            if (fabs(grad[i]) > gmax)
+                gmax = fabs(grad[i]);
+    }
     out->converged = sres.scf_unconv == 0 ? 1 : 0;
     out->natm = natm_out;
     out->e_tot = sres.energy + e_corr;
+    out->grad_max = gmax;
     out->grad = grad;
     return set_diag(diag, GDFT_OK, "", "");
 }

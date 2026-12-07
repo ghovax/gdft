@@ -39,5 +39,6 @@ void gdft_ic_dq(const gdft_ic *ic, int nq, const double *qa, const double *qb, d
 /* Non-zero when an angle turned linear, a linear bend opened, or a TRIC fragment rotated > ~60 deg. */
 int gdft_ic_stale_tric(const gdft_ic *ic, const gdft_tric *tr, int nq, const double *x);
 int gdft_ic_stale(const gdft_ic *ic, int nq, const double *x);
-/* Diagonal model force constants. */
+/* Diagonal model force constants (element-and-distance Fischer-Almlof when z, x are provided). */
 double gdft_ic_fc(const gdft_ic *c);
+double gdft_ic_fc_geom(const gdft_ic *c, const int *z, const double *x);

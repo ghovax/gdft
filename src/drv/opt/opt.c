@@ -81,13 +81,13 @@ static void mdl_init(mdl_t *m, const gdft_job *job, const double *x, int interna
         m->lbfgs_rho = calloc((size_t)OPT_LBFGS_M, sizeof(double));
         if (m->h_diag) {
             for (int i = 0; i < m->nq; i++)
-                m->h_diag[i] = gdft_ic_fc(&m->ic[i]);
+                m->h_diag[i] = gdft_ic_fc_geom(&m->ic[i], job->z, x);
         }
     } else {
         m->hess = calloc(nq * nq, sizeof(double));
         if (m->hess) {
             for (int i = 0; i < m->nq; i++)
-                m->hess[i * nq + i] = m->ic ? gdft_ic_fc(&m->ic[i]) : 1.0;
+                m->hess[i * nq + i] = m->ic ? gdft_ic_fc_geom(&m->ic[i], job->z, x) : 1.0;
         }
     }
     m->q = calloc(nq, sizeof(double)), m->q_prev = calloc(nq, sizeof(double));

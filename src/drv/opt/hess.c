@@ -886,12 +886,13 @@ double mdl_step(mdl_t *m, const double *x, const double *gx, double e_cur, int u
     for (int i = 0; i < nq; i++)
         pg_max = fabs(pg[i]) > pg_max ? fabs(pg[i]) : pg_max;
     /* Hybrid GEDIIS (Li-Frisch 2006) / GDIIS (Farkas-Schlegel) acceleration for minima.
-     * Single-fragment molecules activate in the quadratic basin (pg_max < gdiis_gmax) to preserve exact checkpoint
-     * restart parity; multi-fragment TRIC complexes activate GEDIIS early on flat non-covalent PESs. */
-    const int allow_diis = (m->tric.nfrag > 1) ? 1 : (pg_max < gdiis_gmax);
+     * Single-fragment molecules activate downhill GEDIIS once pg_max < 6 * gdiis_gmax (60 * oc * FMAX)
+     * and GDIIS in the quadratic basin (pg_max < gdiis_gmax); multi-fragment TRIC activates early. */
+    const double gediis_lim = 6.0 * gdiis_gmax;
+    const int allow_diis = (m->tric.nfrag > 1) ? 1 : (pg_max < gediis_lim);
     if (!ts && allow_diis && m->diis_n >= (m->tric.nfrag > 1 ? 2 : 3)) {
         int diis_ok = -1;
-        if (m->tric.nfrag > 1 && m->diis_e)
+        if (m->diis_e)
             diis_ok = gediis_step(m, e_cur, pg, curv, hs);
         if (diis_ok != 0 && pg_max < gdiis_gmax && m->diis_n >= 3)
             diis_ok = gdiis_step(m, pg, curv, hs);
