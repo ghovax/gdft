@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import ctypes
+import os
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -29,6 +31,7 @@ class _TDBase:
         conv_tol: float = 0.0,
         max_cycle: int = 0,
         noneq_solv: bool = True,
+        ris: bool = False,
     ) -> None:
         self._scf = mf
         self.mol = mf.mol
@@ -39,6 +42,7 @@ class _TDBase:
         self.conv_tol = float(conv_tol)
         self.max_cycle = int(max_cycle)
         self.noneq_solv = bool(noneq_solv)
+        self.with_ris = bool(ris)
 
         self.e: np.ndarray = np.empty(0, dtype=np.float64)
         self.e_tot: np.ndarray = np.empty(0, dtype=np.float64)
@@ -47,6 +51,37 @@ class _TDBase:
         self.trans_dip: np.ndarray = np.empty((0, 3), dtype=np.float64)
         self.mult: np.ndarray = np.empty(0, dtype=np.int32)
         self.converged: bool = False
+
+    def RIS(self, enabled: bool = True) -> _TDBase:
+        """Enable or disable explicit TDDFT-ris semi-empirical RI screening on a cloned TD solver."""
+        return type(self)(
+            self._scf,
+            nstates=self.nstates,
+            singlet=self.singlet,
+            triplet=self.triplet,
+            frozen=self.frozen,
+            conv_tol=self.conv_tol,
+            max_cycle=self.max_cycle,
+            noneq_solv=self.noneq_solv,
+            ris=bool(enabled),
+        )
+
+    ris = RIS
+
+    @contextmanager
+    def _ris_scope(self) -> Any:
+        if not self.with_ris:
+            yield
+            return
+        prev = os.environ.get("GDFT_TDDFT_RIS")
+        os.environ["GDFT_TDDFT_RIS"] = "1"
+        try:
+            yield
+        finally:
+            if prev is None:
+                os.environ.pop("GDFT_TDDFT_RIS", None)
+            else:
+                os.environ["GDFT_TDDFT_RIS"] = prev
 
     def kernel(self, nstates: int | None = None) -> tuple[np.ndarray, None]:
         if nstates is not None:
@@ -71,14 +106,15 @@ class _TDBase:
         mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
         out = ffi.gdft_td_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_td(
-            ctypes.byref(spec),
-            ctypes.byref(scfg),
-            mf_ptr,
-            ctypes.byref(tcfg),
-            ctypes.byref(out),
-            ctypes.byref(diag),
-        )
+        with self._ris_scope():
+            rc = require_lib_g16().gdft_exec_td(
+                ctypes.byref(spec),
+                ctypes.byref(scfg),
+                mf_ptr,
+                ctypes.byref(tcfg),
+                ctypes.byref(out),
+                ctypes.byref(diag),
+            )
         try:
             check_rc(rc, diag)
             self.converged = bool(out.converged)

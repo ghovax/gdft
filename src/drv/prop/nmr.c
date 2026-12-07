@@ -1418,9 +1418,10 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
             status = -1;
     }
 
-    if (!status && o > 0 && v > 0 && n >= 256 && job->ci->ovlp) {
-        /* Strict O(N) BCSR active-sphere Fermi-contact J-coupling for large systems (n >= 256):
-         * avoids O(N^3) b_mo[nfit*m2] and O(N^5) nmr_j_solve_cphf completely. */
+    const char *env_jbcsr = getenv("GDFT_NMR_J_BCSR");
+    const int use_j_bcsr = (env_jbcsr && env_jbcsr[0] == '1');
+    if (!status && o > 0 && v > 0 && use_j_bcsr && job->ci->ovlp) {
+        /* Explicit opt-in O(N) BCSR active-sphere Fermi-contact J-coupling (GDFT_NMR_J_BCSR=1). */
         const gdft_mark bmk = gdft_arena_mark();
         const int nth_j = job->nthreads > 1 ? job->nthreads : 1;
         const int64_t blk_sz = 16;

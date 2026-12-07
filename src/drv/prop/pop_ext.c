@@ -115,7 +115,7 @@ static const double _POP_MK_SCALE = 1.4;
 
 static int _pop_hirshfeld_cm5(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec, int do_cm5) {
     const int natm = m->natm, ns = m->nspin;
-    if (natm <= 0 || natm > 512 || !w->Ds_f)
+    if (natm <= 0 || !w->Ds_f)
         return -1;
     gdft_grid grid = { 0 };
     gdft_grid_cinit(&grid, m, 0, job->nthreads);

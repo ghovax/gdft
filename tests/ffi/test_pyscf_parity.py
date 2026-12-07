@@ -263,6 +263,34 @@ def test_dlpno_mp2_fluent_method() -> None:
     assert float(np.max(np.abs(g_dlp - g_can))) < 5e-3
 
 
+def test_explicit_method_switches() -> None:
+    mol = _h2o()
+    mf = scf.RHF(mol).run()
+
+    mycc = cc.CCSD(mf)
+    mycc_dlp = mycc.DLPNO(preset="tight")
+    mycc_norm = mycc.DLPNO(preset="normal", steom=True)
+    mycc_fac = cc.DLPNOCCSD(mf, preset="verytight")
+    assert not mycc.with_dlpno
+    assert mycc_dlp.with_dlpno and mycc_dlp.pno_preset == "tight"
+    assert mycc_norm.with_dlpno and mycc_norm.pno_preset == "normal" and mycc_norm.steom
+    assert mycc_fac.with_dlpno and mycc_fac.pno_preset == "verytight"
+
+    x2c_h = x2c.X2C(mol)
+    x2c_dlu = x2c_h.DLU()
+    mf_dlu = x2c.dlu_sfx2c1e(mf)
+    assert not x2c_h.with_dlu and x2c_dlu.with_dlu and mf_dlu.with_dlu
+
+    td = tdscf.TDA(mf, nstates=2)
+    td_ris = td.RIS()
+    assert not td.with_ris and td_ris.with_ris and not td_ris.RIS(False).with_ris
+
+    cas = mcscf.CASSCF(mf, 2, 2)
+    cas_dmrg = cas.DMRG()
+    cas_shci = cas.SHCI()
+    assert cas.fcisolver == "fci" and cas_dmrg.fcisolver == "dmrg" and cas_shci.fcisolver == "shci"
+
+
 def test_pyscf_mole_scf_contrasts() -> None:
     mol = _h2o()
     assert mol.nelectron == 10

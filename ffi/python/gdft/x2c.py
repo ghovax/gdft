@@ -81,37 +81,52 @@ def get_hcore(
 
 
 class X2C:
-    """Spin-free X2C1e Hamiltonian helper mirroring pyscf.x2c.x2c.X2C."""
+    """Spin-free X2C1e Hamiltonian helper mirroring pyscf.x2c.x2c.X2C, with explicit DLU-X2C opt-in."""
 
-    def __init__(self, mol: Mole, *, light_speed: float = LIGHT_SPEED_AU) -> None:
+    def __init__(self, mol: Mole, *, light_speed: float = LIGHT_SPEED_AU, dlu: bool = False) -> None:
         if not isinstance(mol, Mole):
             raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
         mol._ensure_built()
         self.mol = mol
         self.light_speed = float(light_speed)
+        self.with_dlu = bool(dlu)
+
+    def DLU(self, enabled: bool = True) -> X2C:
+        """Enable or disable explicit Diagonal Local Approximation to the Unitary decoupling (DLU-X2C)."""
+        return X2C(self.mol, light_speed=self.light_speed, dlu=bool(enabled))
+
+    dlu = DLU
 
     def __repr__(self) -> str:
-        return f"<gdft.x2c.X2C natm={self.mol.natm} basis='{self.mol.basis}'>"
+        mode = "DLU-X2C" if self.with_dlu else "X2C"
+        return f"<gdft.x2c.{mode} natm={self.mol.natm} basis='{self.mol.basis}'>"
 
     def get_hcore(self, mol: Mole | None = None) -> np.ndarray:
         return get_hcore(mol or self.mol, method="x2c", light_speed=self.light_speed)
 
     def to_dict(self) -> dict[str, Any]:
-        return {"class": "X2C", "mol": self.mol.to_dict(), "light_speed": self.light_speed}
+        return {"class": "X2C", "mol": self.mol.to_dict(), "light_speed": self.light_speed, "dlu": self.with_dlu}
 
     def to_json(self) -> str:
         return json.dumps(self.to_dict())
 
 
-def sfx2c1e(mf: Any) -> Any:
-    """Enable spin-free one-electron X2C scalar relativity on a mean-field object."""
+def sfx2c1e(mf: Any, *, dlu: bool = False) -> Any:
+    """Enable spin-free one-electron X2C scalar relativity on a mean-field object (dlu=True selects DLU-X2C)."""
     if hasattr(mf, "x2c"):
-        return mf.x2c()
+        out = mf.x2c()
+        out.with_dlu = bool(dlu)
+        return out
     raise GDFTValidationError(
         f"object of type {type(mf).__name__} does not support sfx2c1e",
         code=ffi.GDFT_ERR_PARAM,
         field="mf",
     )
+
+
+def dlu_sfx2c1e(mf: Any) -> Any:
+    """Enable explicit Diagonal Local Approximation spin-free X2C1e (DLU-X2C) on a mean-field object."""
+    return sfx2c1e(mf, dlu=True)
 
 
 sfx2c = sfx2c1e
@@ -135,10 +150,11 @@ class _X2CNamespace:
     SpinFreeX2CHelper = X2C
     get_hcore = staticmethod(get_hcore)
     sfx2c1e = staticmethod(sfx2c1e)
+    dlu_sfx2c1e = staticmethod(dlu_sfx2c1e)
     sfx2c = staticmethod(sfx2c)
     dkh2 = staticmethod(dkh2)
 
 
 x2c = _X2CNamespace()
 
-__all__ = ["LIGHT_SPEED_AU", "X2C", "dkh2", "get_hcore", "sfx2c", "sfx2c1e", "x2c"]
+__all__ = ["LIGHT_SPEED_AU", "X2C", "dkh2", "dlu_sfx2c1e", "get_hcore", "sfx2c", "sfx2c1e", "x2c"]

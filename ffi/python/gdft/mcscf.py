@@ -3,14 +3,29 @@
 from __future__ import annotations
 
 import ctypes
+import os
+from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
 from . import _ffi as ffi
 from ._bridge import require_lib_g16, require_lib_gdft
-from .errors import check_rc
+from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
+
+_CAS_SOLVERS = ("fci", "dmrg", "shci")
+
+
+def _normalize_fcisolver(solver: str) -> str:
+    val = str(solver).strip().lower()
+    if val not in _CAS_SOLVERS:
+        raise GDFTValidationError(
+            f"unsupported fcisolver '{solver}' (expected one of {_CAS_SOLVERS})",
+            code=ffi.GDFT_ERR_PARAM,
+            field="fcisolver",
+        )
+    return val
 
 
 class CASSCF:
@@ -26,6 +41,7 @@ class CASSCF:
         *,
         max_cycle_macro: int = 0,
         conv_tol: float = 0.0,
+        fcisolver: str = "fci",
     ) -> None:
         self._scf = mf
         self.mol = mf.mol
@@ -36,10 +52,48 @@ class CASSCF:
             self.nelecas = int(nelecas)
         self.max_cycle_macro = int(max_cycle_macro)
         self.conv_tol = float(conv_tol)
+        self.fcisolver = _normalize_fcisolver(fcisolver)
         self.e_hf: float = 0.0
         self.e_cas: float = 0.0
         self.e_tot: float = 0.0
         self.converged: bool = False
+
+    def DMRG(self) -> CASSCF:
+        """Select explicit DMRG active-space solver on a cloned CASSCF object."""
+        return type(self)(
+            self._scf,
+            self.ncas,
+            self.nelecas,
+            max_cycle_macro=self.max_cycle_macro,
+            conv_tol=self.conv_tol,
+            fcisolver="dmrg",
+        )
+
+    def SHCI(self) -> CASSCF:
+        """Select explicit SHCI active-space solver on a cloned CASSCF object."""
+        return type(self)(
+            self._scf,
+            self.ncas,
+            self.nelecas,
+            max_cycle_macro=self.max_cycle_macro,
+            conv_tol=self.conv_tol,
+            fcisolver="shci",
+        )
+
+    @contextmanager
+    def _solver_scope(self) -> Any:
+        if self.fcisolver == "fci":
+            yield
+            return
+        prev = os.environ.get("GDFT_CAS_SOLVER")
+        os.environ["GDFT_CAS_SOLVER"] = self.fcisolver
+        try:
+            yield
+        finally:
+            if prev is None:
+                os.environ.pop("GDFT_CAS_SOLVER", None)
+            else:
+                os.environ["GDFT_CAS_SOLVER"] = prev
 
     def kernel(self) -> tuple[float, float, Any, Any, Any]:
         self._scf.validate()
@@ -54,14 +108,15 @@ class CASSCF:
         mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
         out = ffi.gdft_cas_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_cas(
-            ctypes.byref(spec),
-            ctypes.byref(scfg),
-            mf_ptr,
-            ctypes.byref(ccfg),
-            ctypes.byref(out),
-            ctypes.byref(diag),
-        )
+        with self._solver_scope():
+            rc = require_lib_g16().gdft_exec_cas(
+                ctypes.byref(spec),
+                ctypes.byref(scfg),
+                mf_ptr,
+                ctypes.byref(ccfg),
+                ctypes.byref(out),
+                ctypes.byref(diag),
+            )
         try:
             check_rc(rc, diag)
             self.converged = bool(out.converged)
@@ -105,6 +160,7 @@ class CASSCF:
                 self.nelecas,
                 max_cycle_macro=self.max_cycle_macro,
                 conv_tol=self.conv_tol,
+                fcisolver=self.fcisolver,
             )
             cas_obj.kernel()
             self.e_tot = cas_obj.e_tot
