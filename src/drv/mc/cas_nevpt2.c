@@ -1658,8 +1658,7 @@ int gdft_nevpt2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         const double val = (p == q) ? deriv : 0.5 * deriv;
         d_eff[p * nmo + q] = val;
         d_eff[q * nmo + p] = val;
-        if (sv_bl_nv > 0 && job->bl->set_threads) job->bl->set_threads(sv_bl_nv);
-    gdft_arena_free(tm);
+        gdft_arena_free(tm);
     }
 
     const int64_t nquad = npair * (npair + 1) / 2;
@@ -1671,41 +1670,52 @@ int gdft_nevpt2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             pair_q[k] = q;
         }
 
+    const int64_t v0_nv = (int64_t)(ncore + ncas);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(wthr)
+#pragma omp parallel num_threads(wthr) if (wthr > 1 && nquad >= 2)
 #endif
-    for (int64_t qidx = 0; qidx < nquad; qidx++) {
-        int64_t i1 = 0, i2 = 0, acc = 0;
-        for (i1 = 0; i1 < npair; i1++) {
-            const int64_t row_len = npair - i1;
-            if (qidx < acc + row_len) { i2 = i1 + (qidx - acc); break; }
-            acc += row_len;
-        }
-        const int64_t p = pair_p[i1], q = pair_q[i1], r = pair_p[i2], s = pair_q[i2];
+    {
         const gdft_mark tm = gdft_arena_mark();
         double *g_loc = gdft_take(nmo4 * sizeof(double));
-        memcpy(g_loc, g2_mo, nmo4 * sizeof(double));
-        const int64_t perms[8][4] = {
-            {p,q,r,s},{q,p,r,s},{p,q,s,r},{q,p,s,r},
-            {r,s,p,q},{s,r,p,q},{r,s,q,p},{s,r,q,p}
-        };
-        size_t uids[8];
-        int n_u = 0;
-        for (int k = 0; k < 8; k++) {
-            const size_t off = (((size_t)perms[k][0] * (size_t)nmo + (size_t)perms[k][1]) * (size_t)nmo + (size_t)perms[k][2]) * (size_t)nmo + (size_t)perms[k][3];
-            int dup = 0;
-            for (int j = 0; j < n_u; j++) if (uids[j] == off) { dup = 1; break; }
-            if (!dup) uids[n_u++] = off;
+        if (g_loc) memcpy(g_loc, g2_mo, nmo4 * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t qidx = 0; qidx < nquad; qidx++) {
+            if (!g_loc) continue;
+            int64_t i1 = 0, i2 = 0, acc = 0;
+            for (i1 = 0; i1 < npair; i1++) {
+                const int64_t row_len = npair - i1;
+                if (qidx < acc + row_len) { i2 = i1 + (qidx - acc); break; }
+                acc += row_len;
+            }
+            const int64_t p = pair_p[i1], q = pair_q[i1], r = pair_p[i2], s = pair_q[i2];
+            const int n_vir = (p >= v0_nv) + (q >= v0_nv) + (r >= v0_nv) + (s >= v0_nv);
+            if (n_vir >= 3) continue;
+            const int64_t perms[8][4] = {
+                {p,q,r,s},{q,p,r,s},{p,q,s,r},{q,p,s,r},
+                {r,s,p,q},{s,r,p,q},{r,s,q,p},{s,r,q,p}
+            };
+            size_t uids[8];
+            int n_u = 0;
+            for (int k = 0; k < 8; k++) {
+                const size_t off = (((size_t)perms[k][0] * (size_t)nmo + (size_t)perms[k][1]) * (size_t)nmo + (size_t)perms[k][2]) * (size_t)nmo + (size_t)perms[k][3];
+                int dup = 0;
+                for (int j = 0; j < n_u; j++) if (uids[j] == off) { dup = 1; break; }
+                if (!dup) uids[n_u++] = off;
+            }
+            double ep = 0.0, em = 0.0;
+            for (int j = 0; j < n_u; j++) g_loc[uids[j]] = g2_mo[uids[j]] + dh;
+            nv_eval_from_mo_ints(bl, 1, nmo, ncore, ncas, n_a, n_b, root, e_nuc, h_mo, g_loc, &ep);
+            for (int j = 0; j < n_u; j++) g_loc[uids[j]] = g2_mo[uids[j]] - dh;
+            nv_eval_from_mo_ints(bl, 1, nmo, ncore, ncas, n_a, n_b, root, e_nuc, h_mo, g_loc, &em);
+            for (int j = 0; j < n_u; j++) g_loc[uids[j]] = g2_mo[uids[j]];
+            const double val = 2.0 * ((ep - em) / (2.0 * dh)) / (double)n_u;
+            for (int j = 0; j < n_u; j++) g_eff[uids[j]] = val;
         }
-        double ep = 0.0, em = 0.0;
-        for (int j = 0; j < n_u; j++) g_loc[uids[j]] = g2_mo[uids[j]] + dh;
-        nv_eval_from_mo_ints(bl, 1, nmo, ncore, ncas, n_a, n_b, root, e_nuc, h_mo, g_loc, &ep);
-        for (int j = 0; j < n_u; j++) g_loc[uids[j]] = g2_mo[uids[j]] - dh;
-        nv_eval_from_mo_ints(bl, 1, nmo, ncore, ncas, n_a, n_b, root, e_nuc, h_mo, g_loc, &em);
-        const double val = 2.0 * ((ep - em) / (2.0 * dh)) / (double)n_u;
-        for (int j = 0; j < n_u; j++) g_eff[uids[j]] = val;
         gdft_arena_free(tm);
     }
+    if (sv_bl_nv > 0 && job->bl->set_threads) job->bl->set_threads(sv_bl_nv);
 
     /* Convert full effective 1-/2-PDM to correlation difference 1-PDM and non-separable 2-PDM for posthf_grad_from_rdm */
     double *d_diff = gdft_take_zeros(nmo2 * sizeof(double));

@@ -4581,10 +4581,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                     }
                 }
             }
-            const size_t p1b_est = cc_align64((size_t)(nfit * nt_est * nt_est) * sizeof(double))
-                + cc_align64((size_t)(64 * n * nt_est) * sizeof(double))
-                + 6 * cc_align64((size_t)(nt_est * nt_est * nt_est) * sizeof(double));
-            const int nth_t0 = dlpno_omp_threads(nth, p1a_bytes + p1b_est, scr_mem_cap);
+            int64_t n_loc_est = nfit;
 
             /* Precompute deduplicated local aux-metric Cholesky factors chol_t per unique triplet aux mask. */
             int64_t *trip_udom = NULL;
@@ -4654,9 +4651,17 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             }
                         }
                         if (bl->set_threads && sv_tc > 0) bl->set_threads(sv_tc);
+                        int64_t max_loc = 0;
+                        for (int64_t u = 0; u < n_tchol; u++)
+                            if (tnlt_cache[u] > max_loc) max_loc = tnlt_cache[u];
+                        if (max_loc > 0 && max_loc < n_loc_est) n_loc_est = max_loc;
                     }
                 }
             }
+            const size_t p1b_est = cc_align64((size_t)(n_loc_est * nt_est * nt_est) * sizeof(double))
+                + cc_align64((size_t)(64 * n * nt_est) * sizeof(double))
+                + 6 * cc_align64((size_t)(nt_est * nt_est * nt_est) * sizeof(double));
+            const int nth_t0 = dlpno_omp_threads(nth, p1a_bytes + p1b_est, scr_mem_cap);
             double e_t0 = 0.0;
             {
                 GDFT_SPAN(sp_tp1, "cc", "dlpno_triples_p1");
@@ -5195,7 +5200,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
 
                         if (alloc_ok) {
                             /* Pass 2a: Populate compact TNOs, T0, and compact E_(T0) ONLY for strong triplets */
-                            const size_t p1b_s_est = cc_align64((size_t)(nfit * max_nt_s * max_nt_s) * sizeof(double))
+                            const size_t p1b_s_est = cc_align64((size_t)(n_loc_est * max_nt_s * max_nt_s) * sizeof(double))
                                 + cc_align64((size_t)(64 * n * max_nt_s) * sizeof(double))
                                 + 5 * cc_align64((size_t)(max_nt_s * max_nt_s * max_nt_s) * sizeof(double));
                             const int nth_t2a = dlpno_omp_threads(nth, p1a_bytes + p1b_s_est, scr_mem_cap);

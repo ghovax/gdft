@@ -1916,6 +1916,8 @@ int gdft_lmo_tddft_run(const void *wfn_v, const gdft_job *job, const void *mol_v
         /* Build B_ov_act(nfit, dim) using active-AO rows only -> O(1) per auxiliary shell! */
         double *b_ov_a = gdft_take((size_t)(nfit * dim) * sizeof(double));
         const gdft_blas *bl = job->bl;
+        const int sv_lmo = (nfit >= 8 && nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
+        if (nfit >= 8 && nth > 1 && bl->set_threads) bl->set_threads(1);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(nth) if (nfit >= 8 && nth > 1)
 #endif
@@ -1926,6 +1928,7 @@ int gdft_lmo_tddft_run(const void *wfn_v, const gdft_job *job, const void *mol_v
 #pragma omp for schedule(static)
 #endif
             for (int64_t p = 0; p < nfit; p++) {
+                if (!tmp) continue;
                 const double *bp = w->dfb + p * n * n;
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_a, n, n, 1.0, c_o_act, no_a, bp, n, 0.0, tmp, n);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, no_a, nv_a, n, 1.0, tmp, n, c_v_act, nv_a,
@@ -1933,6 +1936,7 @@ int gdft_lmo_tddft_run(const void *wfn_v, const gdft_job *job, const void *mol_v
             }
             gdft_arena_free(tmk);
         }
+        if (sv_lmo > 0 && bl->set_threads) bl->set_threads(sv_lmo);
         const int nr = nroots < dim ? (nroots < 16 ? nroots : 16) : (int)(dim < 16 ? dim : 16);
         if (dim > 64) {
             /* Matrix-free Davidson on A = diag(de) + 2 * B_ov_a^T * B_ov_a (zero dim x dim matrix). */
