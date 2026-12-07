@@ -4,6 +4,7 @@
 /* SMD continuum solvation radii and Cavity-Dispersion-Solvent-Structure (CDS) energy and analytical SASA gradient
  * (Marenich, Cramer, and Truhlar, J. Phys. Chem. B 2009, 113, 6378-6396). */
 #include "../priv.h"
+#include "gdft_arena.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -312,9 +313,22 @@ static int smd_cells_build(smd_cell_list_t *cl, const double *c, int natm, doubl
     return 0;
 }
 
-/* Compute atomic surface tensions sts[natm] and optionally dsts[(a * natm + i) * 3 + x] = d(sts[i]) / d(C[a, x]) */
+static inline void smd_sts_add_g(int natm, int i, int a_minus, int a_plus, int x, double g,
+    double wi, double *grad, double *dsts) {
+    if (grad) {
+        grad[3 * a_minus + x] -= wi * g;
+        grad[3 * a_plus + x] += wi * g;
+    }
+    if (dsts) {
+        dsts[(a_minus * natm + i) * 3 + x] -= g;
+        dsts[(a_plus * natm + i) * 3 + x] += g;
+    }
+}
+
+/* Compute atomic surface tensions sts[natm], optionally accumulating area[i]*grad_scale*d(sts[i])/dC directly
+ * into grad[3*natm] (O(natm) memory) and/or populating dsts[(a*natm+i)*3+x] when requested for Hessians. */
 static void smd_sts(int natm, const int *z, const double *c, const double sigma[151],
-    const double hsigma[151], double *sts, double *dsts) {
+    const double hsigma[151], double *sts, const double *area, double grad_scale, double *grad, double *dsts) {
     if (natm <= 0)
         return;
     const double rcut = 3.10; /* exceeds max smd_rkk + 0.30 = 3.05 Angstrom */
@@ -416,9 +430,11 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
     }
     free(cl.head), free(cl.next);
 
+    const int want_g = (grad && area) || (dsts != NULL);
     for (int i = 0; i < natm; i++) {
         const int zi = z[i];
         const int p0 = nb_off[i], p1 = nb_off[i + 1];
+        const double wi = (grad && area) ? (area[i] * grad_scale) : 0.0;
         sts[i] = (zi >= 1 && zi <= 100) ? sigma[zi] : 0.0;
         if (zi == 1) {
             for (int p = p0; p < p1; p++) {
@@ -427,11 +443,10 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
                 if (zj >= 1 && zj <= 100 && hsigma[zj] != 0.0) {
                     const double w = hsigma[zj];
                     sts[i] += nb_cot[p] * w;
-                    if (dsts)
+                    if (want_g)
                         for (int x = 0; x < 3; x++) {
                             const double g = w * nb_dcot[p] * nb_u[3 * p + x];
-                            dsts[(i * natm + i) * 3 + x] -= g;
-                            dsts[(j * natm + i) * 3 + x] += g;
+                            smd_sts_add_g(natm, i, i, j, x, g, wi, grad, dsts);
                         }
                 }
             }
@@ -445,11 +460,10 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
                 if (idx && sigma[idx] != 0.0) {
                     const double w = sigma[idx];
                     sts[i] += nb_cot[p] * w;
-                    if (dsts)
+                    if (want_g)
                         for (int x = 0; x < 3; x++) {
                             const double g = w * nb_dcot[p] * nb_u[3 * p + x];
-                            dsts[(i * natm + i) * 3 + x] -= g;
-                            dsts[(j * natm + i) * 3 + x] += g;
+                            smd_sts_add_g(natm, i, i, j, x, g, wi, grad, dsts);
                         }
                 }
             }
@@ -474,7 +488,7 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
             }
             if (rtkks > 0.0 && sigma[105] != 0.0) {
                 sts[i] += pow(rtkks, 1.3) * sigma[105];
-                if (dsts) {
+                if (want_g) {
                     const double fac = 1.3 * pow(rtkks, 0.3) * sigma[105];
                     for (int p = p0; p < p1; p++) {
                         const int j = nb_j[p];
@@ -493,8 +507,7 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
                         }
                         for (int x = 0; x < 3; x++) {
                             const double g = fac * scot * scot * nb_dcot[p] * nb_u[3 * p + x];
-                            dsts[(i * natm + i) * 3 + x] -= g;
-                            dsts[(j * natm + i) * 3 + x] += g;
+                            smd_sts_add_g(natm, i, i, j, x, g, wi, grad, dsts);
                         }
                         for (int q = nb_off[j]; q < nb_off[j + 1]; q++) {
                             const int k = nb_j[q];
@@ -508,8 +521,7 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
                                 const double dcjk = -cjk * 0.30 / ((djk - cut2) * (djk - cut2));
                                 for (int x = 0; x < 3; x++) {
                                     const double g = fac * 2.0 * scot * nb_cot[p] * dcjk * nb_u[3 * q + x];
-                                    dsts[(j * natm + i) * 3 + x] -= g;
-                                    dsts[(k * natm + i) * 3 + x] += g;
+                                    smd_sts_add_g(natm, i, j, k, x, g, wi, grad, dsts);
                                 }
                             }
                         }
@@ -527,11 +539,10 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
                         const double ex = 0.065 / (d - cut3);
                         const double c3 = exp(ex), dc3 = -c3 * ex / (d - cut3);
                         sts[i] += c3 * sigma[116];
-                        if (dsts)
+                        if (want_g)
                             for (int x = 0; x < 3; x++) {
                                 const double g = sigma[116] * dc3 * nb_u[3 * p + x];
-                                dsts[(i * natm + i) * 3 + x] -= g;
-                                dsts[(j * natm + i) * 3 + x] += g;
+                                smd_sts_add_g(natm, i, i, j, x, g, wi, grad, dsts);
                             }
                     }
                 }
@@ -546,11 +557,10 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
                     if (d < cut1) {
                         const double ex = 0.30 / (d - cut1), c1 = exp(ex), dc1 = -c1 * ex / (d - cut1);
                         sts[i] += c1 * sigma[101];
-                        if (dsts)
+                        if (want_g)
                             for (int x = 0; x < 3; x++) {
                                 const double g = sigma[101] * dc1 * nb_u[3 * p + x];
-                                dsts[(i * natm + i) * 3 + x] -= g;
-                                dsts[(j * natm + i) * 3 + x] += g;
+                                smd_sts_add_g(natm, i, i, j, x, g, wi, grad, dsts);
                             }
                     }
                 }
@@ -561,14 +571,13 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
                     if (z[nb_j[p]] == 7)
                         rtkk += nb_cot[p];
                 sts[i] += rtkk * rtkk * sigma[110];
-                if (dsts && rtkk > 0.0)
+                if (want_g && rtkk > 0.0)
                     for (int p = p0; p < p1; p++)
                         if (z[nb_j[p]] == 7) {
                             const int j = nb_j[p];
                             for (int x = 0; x < 3; x++) {
                                 const double g = sigma[110] * 2.0 * rtkk * nb_dcot[p] * nb_u[3 * p + x];
-                                dsts[(i * natm + i) * 3 + x] -= g;
-                                dsts[(j * natm + i) * 3 + x] += g;
+                                smd_sts_add_g(natm, i, i, j, x, g, wi, grad, dsts);
                             }
                         }
             }
@@ -600,38 +609,117 @@ static int clip_segs(seg_t *segs, int nseg, double a, double b) {
     return nout;
 }
 
-/* Analytical SASA (Angstrom^2) and its nuclear derivatives datar[(a * natm + i) * 3 + x] via Gauss-Bonnet */
-static void sasa_sph(int i, int natm, const double *c, const double *rad, double *area_i, double *datar) {
+/* Analytical SASA (Angstrom^2) and its nuclear derivatives via Gauss-Bonnet.
+ * Uses O(1) spatial cell-list lookup when cl != NULL and arena scratch (zero heap malloc). */
+static void sasa_sph(int i, int natm, const double *c, const double *rad, const smd_cell_list_t *cl,
+    double *area_i, double wt_i, double *grad_loc, double *datar) {
     const double ri = rad[i];
     if (ri <= 0.0) {
         *area_i = 0.0;
         return;
     }
-    int *ov = malloc((size_t)natm * sizeof(int));
-    if (!ov)
-        return;
+    int ix0 = 0, iy0 = 0, iz0 = 0;
+    if (cl) {
+        ix0 = (int)((c[3 * i + 0] - cl->x0) * cl->inv_h);
+        iy0 = (int)((c[3 * i + 1] - cl->y0) * cl->inv_h);
+        iz0 = (int)((c[3 * i + 2] - cl->z0) * cl->inv_h);
+        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl->nx) ix0 = cl->nx - 1;
+        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl->ny) iy0 = cl->ny - 1;
+        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl->nz) iz0 = cl->nz - 1;
+    }
     int nov = 0;
-    for (int j = 0; j < natm; j++) {
-        if (j == i)
-            continue;
-        const double dx = c[3 * j + 0] - c[3 * i + 0];
-        const double dy = c[3 * j + 1] - c[3 * i + 1];
-        const double dz = c[3 * j + 2] - c[3 * i + 2];
-        const double d = sqrt(dx * dx + dy * dy + dz * dz);
-        const double rj = rad[j];
-        if (d + ri <= rj + 1e-10) {
-            *area_i = 0.0;
-            free(ov);
-            return;
+    if (cl) {
+        for (int dx = -1; dx <= 1; dx++) {
+            const int ix = ix0 + dx;
+            if (ix < 0 || ix >= cl->nx) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                const int iy = iy0 + dy;
+                if (iy < 0 || iy >= cl->ny) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    const int iz = iz0 + dz;
+                    if (iz < 0 || iz >= cl->nz) continue;
+                    const int cid = (ix * cl->ny + iy) * cl->nz + iz;
+                    for (int j = cl->head[cid]; j >= 0; j = cl->next[j]) {
+                        if (j == i) continue;
+                        const double rx = c[3 * j + 0] - c[3 * i + 0];
+                        const double ry = c[3 * j + 1] - c[3 * i + 1];
+                        const double rz = c[3 * j + 2] - c[3 * i + 2];
+                        const double d = sqrt(rx * rx + ry * ry + rz * rz);
+                        const double rj = rad[j];
+                        if (d + ri <= rj + 1e-10) {
+                            *area_i = 0.0;
+                            return;
+                        }
+                        if (d < ri + rj - 1e-10 && d > fabs(ri - rj) + 1e-10)
+                            nov++;
+                    }
+                }
+            }
         }
-        if (d < ri + rj - 1e-10 && d > fabs(ri - rj) + 1e-10)
-            ov[nov++] = j;
+    } else {
+        for (int j = 0; j < natm; j++) {
+            if (j == i) continue;
+            const double rx = c[3 * j + 0] - c[3 * i + 0];
+            const double ry = c[3 * j + 1] - c[3 * i + 1];
+            const double rz = c[3 * j + 2] - c[3 * i + 2];
+            const double d = sqrt(rx * rx + ry * ry + rz * rz);
+            const double rj = rad[j];
+            if (d + ri <= rj + 1e-10) {
+                *area_i = 0.0;
+                return;
+            }
+            if (d < ri + rj - 1e-10 && d > fabs(ri - rj) + 1e-10)
+                nov++;
+        }
     }
     if (nov == 0) {
         *area_i = 4.0 * M_PI * ri * ri;
-        free(ov);
         return;
     }
+    const gdft_mark sm = gdft_arena_mark();
+    int *ov = gdft_take((size_t)nov * sizeof(int));
+    if (!ov) {
+        gdft_arena_free(sm);
+        return;
+    }
+    int pos = 0;
+    if (cl) {
+        for (int dx = -1; dx <= 1; dx++) {
+            const int ix = ix0 + dx;
+            if (ix < 0 || ix >= cl->nx) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                const int iy = iy0 + dy;
+                if (iy < 0 || iy >= cl->ny) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    const int iz = iz0 + dz;
+                    if (iz < 0 || iz >= cl->nz) continue;
+                    const int cid = (ix * cl->ny + iy) * cl->nz + iz;
+                    for (int j = cl->head[cid]; j >= 0; j = cl->next[j]) {
+                        if (j == i) continue;
+                        const double rx = c[3 * j + 0] - c[3 * i + 0];
+                        const double ry = c[3 * j + 1] - c[3 * i + 1];
+                        const double rz = c[3 * j + 2] - c[3 * i + 2];
+                        const double d = sqrt(rx * rx + ry * ry + rz * rz);
+                        const double rj = rad[j];
+                        if (d < ri + rj - 1e-10 && d > fabs(ri - rj) + 1e-10 && pos < nov)
+                            ov[pos++] = j;
+                    }
+                }
+            }
+        }
+    } else {
+        for (int j = 0; j < natm; j++) {
+            if (j == i) continue;
+            const double rx = c[3 * j + 0] - c[3 * i + 0];
+            const double ry = c[3 * j + 1] - c[3 * i + 1];
+            const double rz = c[3 * j + 2] - c[3 * i + 2];
+            const double d = sqrt(rx * rx + ry * ry + rz * rz);
+            const double rj = rad[j];
+            if (d < ri + rj - 1e-10 && d > fabs(ri - rj) + 1e-10 && pos < nov)
+                ov[pos++] = j;
+        }
+    }
+    nov = pos;
     if (nov == 1) {
         const int j = ov[0];
         const double rj = rad[j];
@@ -641,26 +729,32 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, double
         const double d = sqrt(dx * dx + dy * dy + dz * dz);
         const double cj = (d * d + ri * ri - rj * rj) / (2.0 * ri * d);
         *area_i = 2.0 * M_PI * ri * ri * (1.0 + cj);
-        if (datar) {
+        if (grad_loc || datar) {
             const double fac = 2.0 * M_PI * ri * ri * (d * d - ri * ri + rj * rj) / (2.0 * ri * d * d * d);
             const double dr[3] = { fac * dx, fac * dy, fac * dz };
             for (int x = 0; x < 3; x++) {
-                datar[(j * natm + i) * 3 + x] += dr[x];
-                datar[(i * natm + i) * 3 + x] -= dr[x];
+                if (grad_loc) {
+                    grad_loc[3 * j + x] += wt_i * dr[x];
+                    grad_loc[3 * i + x] -= wt_i * dr[x];
+                }
+                if (datar) {
+                    datar[(j * natm + i) * 3 + x] += dr[x];
+                    datar[(i * natm + i) * 3 + x] -= dr[x];
+                }
             }
         }
-        free(ov);
+        gdft_arena_free(sm);
         return;
     }
-    double *u = malloc((size_t)(3 * nov) * sizeof(double));
-    double *e1 = malloc((size_t)(3 * nov) * sizeof(double));
-    double *e2 = malloc((size_t)(3 * nov) * sizeof(double));
-    double *darr = malloc((size_t)nov * sizeof(double));
-    double *carr = malloc((size_t)nov * sizeof(double));
-    double *sarr = malloc((size_t)nov * sizeof(double));
-    arc_t *arcs = calloc((size_t)(8 * nov), sizeof(arc_t));
+    double *u = gdft_take((size_t)(3 * nov) * sizeof(double));
+    double *e1 = gdft_take((size_t)(3 * nov) * sizeof(double));
+    double *e2 = gdft_take((size_t)(3 * nov) * sizeof(double));
+    double *darr = gdft_take((size_t)nov * sizeof(double));
+    double *carr = gdft_take((size_t)nov * sizeof(double));
+    double *sarr = gdft_take((size_t)nov * sizeof(double));
+    arc_t *arcs = gdft_take_zeros((size_t)(8 * nov) * sizeof(arc_t));
     if (!u || !e1 || !e2 || !darr || !carr || !sarr || !arcs) {
-        free(ov), free(u), free(e1), free(e2), free(darr), free(carr), free(sarr), free(arcs);
+        gdft_arena_free(sm);
         return;
     }
     for (int m = 0; m < nov; m++) {
@@ -736,14 +830,20 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, double
             const double p0 = segs[s].a, p1 = segs[s].b, dp = p1 - p0;
             if (dp < 1e-7)
                 continue;
-            if (datar) {
+            if (grad_loc || datar) {
                 const double cu = ri * ri * (d * d - ri * ri + rj * rj) / (2.0 * ri * d * d) * dp;
                 const double ce1 = -ri * ri * sj / d * (sin(p1) - sin(p0));
                 const double ce2 = ri * ri * sj / d * (cos(p1) - cos(p0));
                 for (int x = 0; x < 3; x++) {
                     const double g = cu * u[3 * m + x] + ce1 * e1[3 * m + x] + ce2 * e2[3 * m + x];
-                    datar[(j * natm + i) * 3 + x] += g;
-                    datar[(i * natm + i) * 3 + x] -= g;
+                    if (grad_loc) {
+                        grad_loc[3 * j + x] += wt_i * g;
+                        grad_loc[3 * i + x] -= wt_i * g;
+                    }
+                    if (datar) {
+                        datar[(j * natm + i) * 3 + x] += g;
+                        datar[(i * natm + i) * 3 + x] -= g;
+                    }
                 }
             }
             if (dp >= 2.0 * M_PI - 1e-10) {
@@ -813,54 +913,80 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, double
             omega = 0.0;
     }
     *area_i = ri * ri * omega;
-    free(ov), free(u), free(e1), free(e2), free(darr), free(carr), free(sarr), free(arcs);
+    gdft_arena_free(sm);
 }
 
 int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double *grad) {
     const int natm = m->natm;
     const double toangs = 1.0 / BOHR_ANG;
-    double *c = malloc((size_t)(3 * natm) * sizeof(double));
-    double *rad = malloc((size_t)natm * sizeof(double));
-    double *area = malloc((size_t)natm * sizeof(double));
-    double *sts = malloc((size_t)natm * sizeof(double));
-    double *dsts = grad ? calloc((size_t)(3 * natm * natm), sizeof(double)) : NULL;
-    double *datar = grad ? calloc((size_t)(3 * natm * natm), sizeof(double)) : NULL;
-    if (!c || !rad || !area || !sts || (grad && (!dsts || !datar))) {
-        free(c), free(rad), free(area), free(sts), free(dsts), free(datar);
+    const gdft_mark am = gdft_arena_mark();
+    double *c = gdft_take((size_t)(3 * natm) * sizeof(double));
+    double *rad = gdft_take((size_t)natm * sizeof(double));
+    double *area = gdft_take_zeros((size_t)natm * sizeof(double));
+    double *sts = gdft_take_zeros((size_t)natm * sizeof(double));
+    if (!c || !rad || !area || !sts) {
+        gdft_arena_free(am);
         return -1;
     }
+    double max_rad = 0.0;
     for (int a = 0; a < natm; a++) {
         for (int x = 0; x < 3; x++)
             c[3 * a + x] = job->xyz[3 * a + x] * toangs;
         const int z = m->z[a];
         rad[a] = (z >= 1 && z <= 102 ? BONDI[z - 1] : 2.00) + gdft_smd_probe_radius(job->solv_rsolv);
+        if (rad[a] > max_rad)
+            max_rad = rad[a];
     }
+    smd_cell_list_t sasa_cl = { 0 };
+    const int have_cl = (natm >= 8 && smd_cells_build(&sasa_cl, c, natm, 2.0 * max_rad + 0.05) == 0);
     double sigma[151], hsigma[151], cssigm = 0.0;
     smd_tbl(job, sigma, hsigma, &cssigm);
-    smd_sts(natm, m->z, c, sigma, hsigma, sts, dsts);
+    smd_sts(natm, m->z, c, sigma, hsigma, sts, NULL, 0.0, NULL, NULL);
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    const int use_par = (natm >= 8 && nth > 1);
+    const int pthr = use_par ? nth : 1;
+    const double scale = 0.001 / TO_KCAL * toangs;
+    const size_t g_stride = ((size_t)(3 * natm) + 15u) & ~(size_t)15u;
+    double *g_parts = grad ? gdft_take_zeros((size_t)pthr * g_stride * sizeof(double)) : NULL;
+    if (grad && !g_parts) {
+        if (have_cl) free(sasa_cl.head), free(sasa_cl.next);
+        gdft_arena_free(am);
+        return -1;
+    }
     double e_kcal = 0.0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) reduction(+ : e_kcal) num_threads(nth) if (natm >= 8 && nth > 1)
+#pragma omp parallel reduction(+ : e_kcal) num_threads(pthr) if (use_par)
 #endif
-    for (int i = 0; i < natm; i++) {
-        area[i] = 0.0;
-        sasa_sph(i, natm, c, rad, &area[i], datar);
-        e_kcal += area[i] * (sts[i] + cssigm) * 0.001;
+    {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        double *gloc = g_parts ? (g_parts + (size_t)tid * g_stride) : NULL;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int i = 0; i < natm; i++) {
+            area[i] = 0.0;
+            const double wt_i = (sts[i] + cssigm) * scale;
+            sasa_sph(i, natm, c, rad, have_cl ? &sasa_cl : NULL, &area[i], wt_i, gloc, NULL);
+            e_kcal += area[i] * (sts[i] + cssigm) * 0.001;
+        }
     }
+    if (have_cl)
+        free(sasa_cl.head), free(sasa_cl.next);
     if (energy)
         *energy = e_kcal / TO_KCAL;
     if (grad) {
-        const double scale = 0.001 / TO_KCAL * toangs;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (natm >= 16 && nth > 1)
-#endif
-        for (int a = 0; a < natm; a++)
-            for (int j = 0; j < natm; j++)
-                for (int x = 0; x < 3; x++)
-                    grad[3 * a + x] += ((sts[j] + cssigm) * datar[(a * natm + j) * 3 + x] + dsts[(a * natm + j) * 3 + x] * area[j]) * scale;
+        for (int t = 0; t < pthr; t++) {
+            const double *gloc = g_parts + (size_t)t * g_stride;
+            for (int k = 0; k < 3 * natm; k++)
+                grad[k] += gloc[k];
+        }
+        smd_sts(natm, m->z, c, sigma, hsigma, sts, area, scale, grad, NULL);
     }
-    free(c), free(rad), free(area), free(sts), free(dsts), free(datar);
+    gdft_arena_free(am);
     return 0;
 }
 
@@ -1152,9 +1278,9 @@ static void sasa_sph_hess(int i, int natm, double *c, const double *rad, double 
                 memset(gp, 0, (size_t)(3 * nnbr * nnbr) * sizeof(double));
                 memset(gm, 0, (size_t)(3 * nnbr * nnbr) * sizeof(double));
                 lc[3 * p + ka] = x0 + h;
-                sasa_sph(0, nnbr, lc, lrad, &ap, gp);
+                sasa_sph(0, nnbr, lc, lrad, NULL, &ap, 0.0, NULL, gp);
                 lc[3 * p + ka] = x0 - h;
-                sasa_sph(0, nnbr, lc, lrad, &am, gm);
+                sasa_sph(0, nnbr, lc, lrad, NULL, &am, 0.0, NULL, gm);
                 lc[3 * p + ka] = x0;
                 for (int q = 0; q < nnbr; q++) {
                     const int gb = nbr[q];
@@ -1195,10 +1321,10 @@ int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
     }
     double sigma[151], hsigma[151], cssigm = 0.0;
     smd_tbl(job, sigma, hsigma, &cssigm);
-    smd_sts(natm, m->z, c, sigma, hsigma, sts, dsts);
+    smd_sts(natm, m->z, c, sigma, hsigma, sts, NULL, 0.0, NULL, dsts);
     for (int i = 0; i < natm; i++) {
         area[i] = 0.0;
-        sasa_sph(i, natm, c, rad, &area[i], datar);
+        sasa_sph(i, natm, c, rad, NULL, &area[i], 0.0, NULL, datar);
     }
     /* 1) sum_i area[i] * d2(sts[i]) */
     smd_sts_hess(natm, m->z, c, sigma, hsigma, area, H_ang);
