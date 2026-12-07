@@ -5341,7 +5341,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
             double *k_all = NULL;
             if (ntrip >= 16 && v > 0 && v <= n) {
                 const size_t k_all_bytes = (size_t)o * (size_t)vtri * (size_t)v * sizeof(double);
-                const size_t k_all_cap = (scr_mem_cap / 2 < ((size_t)8u << 30)) ? (scr_mem_cap / 2) : ((size_t)8u << 30);
+                const size_t k_all_cap = (dlpno_mem_cap / 2 < ((size_t)8u << 30)) ? (dlpno_mem_cap / 2) : ((size_t)8u << 30);
                 if (k_all_bytes > 0 && k_all_bytes <= k_all_cap) {
                     GDFT_SPAN(sp_kall, "cc", "dlpno_triples_kall");
                     double *bvv_pack = malloc((size_t)(nfit * vtri) * sizeof(double));
@@ -5413,11 +5413,20 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 GDFT_SPAN_ARG(sp_tp1, "use_loc_aux", use_loc_aux);
                 const int saved_bl_t = bl->get_threads ? bl->get_threads() : 0;
                 if (bl->set_threads && nth_t0 > 1 && ntrip >= 2) bl->set_threads(1);
-                const size_t bvv_one_est = (size_t)nfit * (size_t)(nt_est * (nt_est + 1) / 2) * sizeof(double);
-                const size_t bvv_wave_cap = (nth >= 16 ? (size_t)1u : (size_t)0u) << 30;
-                int64_t tp1_wb = (bvv_one_est > 0 && bvv_wave_cap > 0) ? (int64_t)(bvv_wave_cap / bvv_one_est) : 32;
-                if (tp1_wb < 16) tp1_wb = 16;
-                if (tp1_wb > 64) tp1_wb = 64;
+                int64_t tp1_wb = 32;
+                if (k_all) {
+                    const size_t ek_one_est = 3 * (size_t)(nt_est * nt_est * nt_est) * sizeof(double);
+                    const size_t ek_wave_cap = (size_t)512u << 20;
+                    tp1_wb = ek_one_est > 0 ? (int64_t)(ek_wave_cap / ek_one_est) : 128;
+                    if (tp1_wb < 32) tp1_wb = 32;
+                    if (tp1_wb > 128) tp1_wb = 128;
+                } else {
+                    const size_t bvv_one_est = (size_t)nfit * (size_t)(nt_est * (nt_est + 1) / 2) * sizeof(double);
+                    const size_t bvv_wave_cap = (nth >= 16 ? (size_t)1u : (size_t)0u) << 30;
+                    tp1_wb = (bvv_one_est > 0 && bvv_wave_cap > 0) ? (int64_t)(bvv_wave_cap / bvv_one_est) : 32;
+                    if (tp1_wb < 16) tp1_wb = 16;
+                    if (tp1_wb > 64) tp1_wb = 64;
+                }
                 double tp1_t_tno = 0.0, tp1_t_bvv = 0.0, tp1_t_kern = 0.0;
                 int64_t tp1_sum_nt = 0, tp1_n_loc = 0;
                 int tp1_logged = 0;
@@ -5430,6 +5439,9 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                     int64_t *nt_w = gdft_take_zeros((size_t)wn * sizeof(int64_t));
                     uint8_t *uloc_w = gdft_take_zeros((size_t)wn);
                     double **bvv_w = gdft_take_zeros((size_t)wn * sizeof(double *));
+                    double **eki_w = gdft_take_zeros((size_t)wn * sizeof(double *));
+                    double **ekj_w = gdft_take_zeros((size_t)wn * sizeof(double *));
+                    double **ekk_w = gdft_take_zeros((size_t)wn * sizeof(double *));
                     /* Wave Stage 1: build TNO bases dt_w[m] and ept_w[m] in parallel */
 #pragma omp parallel num_threads(nth_t0) reduction(+ : tp1_t_tno) if (nth_t0 > 1 && wn >= 2)
                 {
@@ -5574,8 +5586,155 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         tp1_t_tno += gdft_trc_now() - t_tr0;
                     }
                 }
-                    /* Wave Stage 2: inverted-q B_vv^t build (skipped when global k_all MO-virtual cache is active) */
-                    if (!k_all) {
+                    /* Wave Stage 2: wave-batched K_all projection (reads each k_all[m] once per chunk across all cores!) */
+                    if (k_all) {
+                        double **u_w = gdft_take_zeros((size_t)wn * sizeof(double *));
+                        int64_t max_nt_w = 1, n_kw = 0;
+                        for (int64_t wi = 0; wi < wn; wi++) {
+                            if (dt_w[wi] && nt_w[wi] > 0 && !uloc_w[wi]) {
+                                const int64_t nti = nt_w[wi], nt3i = nti * nti * nti;
+                                const int64_t tidx = ts0 + wi;
+                                const int64_t ii = tr_i[tidx], jj = tr_j[tidx], kk = tr_k[tidx];
+                                u_w[wi] = malloc((size_t)(v * nti) * sizeof(double));
+                                eki_w[wi] = malloc((size_t)nt3i * sizeof(double));
+                                if (jj != ii) ekj_w[wi] = malloc((size_t)nt3i * sizeof(double));
+                                if (kk != jj) ekk_w[wi] = malloc((size_t)nt3i * sizeof(double));
+                                if (!u_w[wi] || !eki_w[wi] || (jj != ii && !ekj_w[wi]) || (kk != jj && !ekk_w[wi])) {
+                                    free(u_w[wi]); u_w[wi] = NULL;
+                                    free(eki_w[wi]); eki_w[wi] = NULL;
+                                    free(ekj_w[wi]); ekj_w[wi] = NULL;
+                                    free(ekk_w[wi]); ekk_w[wi] = NULL;
+                                } else {
+                                    n_kw++;
+                                    if (nti > max_nt_w) max_nt_w = nti;
+                                }
+                            }
+                        }
+                        if (n_kw > 0) {
+#pragma omp parallel for num_threads(nth_t0) schedule(static) reduction(+ : tp1_t_bvv) if (nth_t0 > 1 && wn >= 2)
+                            for (int64_t wi = 0; wi < wn; wi++) {
+                                if (!u_w[wi]) continue;
+                                const double t0_u = gdft_trc_now();
+                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, nt_w[wi], n, 1.0, v_raw, n, dt_w[wi], nt_w[wi], 0.0, u_w[wi], nt_w[wi]);
+                                tp1_t_bvv += gdft_trc_now() - t0_u;
+                            }
+                            const int64_t col_cap = max_nt_w > 512 ? max_nt_w : 512;
+                            double *u_bat = malloc((size_t)(v * col_cap) * sizeof(double));
+                            double *m1_bat = malloc((size_t)(col_cap * vtri) * sizeof(double));
+                            int64_t *ent_wi = gdft_take((size_t)(3 * wn) * sizeof(int64_t));
+                            int64_t *ent_slot = gdft_take((size_t)(3 * wn) * sizeof(int64_t));
+                            int64_t *ent_off = gdft_take((size_t)(3 * wn) * sizeof(int64_t));
+                            const int64_t max_tasks = 3 * wn * ((max_nt_w + 7) / 8 + 1);
+                            int64_t *tk_ei = gdft_take((size_t)max_tasks * sizeof(int64_t));
+                            int64_t *tk_c0 = gdft_take((size_t)max_tasks * sizeof(int64_t));
+                            if (u_bat && m1_bat && ent_wi && ent_slot && ent_off && tk_ei && tk_c0) {
+                                const int64_t n_sl = nth_t0 > 1 ? (int64_t)(nth_t0 * 2) : 1;
+                                const size_t s2_bytes = cc_align64((size_t)(8 * v * v) * sizeof(double))
+                                    + cc_align64((size_t)(8 * v * max_nt_w) * sizeof(double))
+                                    + cc_align64((size_t)(max_nt_w * max_nt_w) * sizeof(double));
+                                for (int64_t m_o = 0; m_o < o; m_o++) {
+                                    int64_t n_ent = 0;
+                                    for (int64_t wi = 0; wi < wn; wi++) {
+                                        if (!u_w[wi]) continue;
+                                        const int64_t tidx = ts0 + wi;
+                                        const int64_t ii = tr_i[tidx], jj = tr_j[tidx], kk = tr_k[tidx];
+                                        if (ii == m_o) { ent_wi[n_ent] = wi; ent_slot[n_ent++] = 0; }
+                                        if (jj == m_o && jj != ii) { ent_wi[n_ent] = wi; ent_slot[n_ent++] = 1; }
+                                        if (kk == m_o && kk != jj) { ent_wi[n_ent] = wi; ent_slot[n_ent++] = 2; }
+                                    }
+                                    if (n_ent == 0) continue;
+                                    const double *k_m = k_all + m_o * v * vtri;
+                                    for (int64_t e0 = 0; e0 < n_ent; ) {
+                                        int64_t bw = 0, e1 = e0;
+                                        while (e1 < n_ent && (bw == 0 || bw + nt_w[ent_wi[e1]] <= col_cap)) {
+                                            ent_off[e1] = bw;
+                                            bw += nt_w[ent_wi[e1]];
+                                            e1++;
+                                        }
+                                        for (int64_t ei = e0; ei < e1; ei++) {
+                                            const int64_t wi = ent_wi[ei], nti = nt_w[wi], off = ent_off[ei];
+                                            const double *uw = u_w[wi];
+                                            for (int64_t r = 0; r < v; r++)
+                                                memcpy(u_bat + r * bw + off, uw + r * nti, (size_t)nti * sizeof(double));
+                                        }
+#pragma omp parallel for num_threads(nth_t0) schedule(static) reduction(+ : tp1_t_bvv) if (nth_t0 > 1 && vtri >= 64)
+                                        for (int64_t sl = 0; sl < n_sl; sl++) {
+                                            const int64_t c0 = (sl * vtri) / n_sl;
+                                            const int64_t c1 = ((sl + 1) * vtri) / n_sl;
+                                            if (c1 <= c0) continue;
+                                            const double t0_s1 = gdft_trc_now();
+                                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, bw, c1 - c0, v, 1.0,
+                                                u_bat, bw, k_m + c0, vtri, 0.0, m1_bat + c0, vtri);
+                                            tp1_t_bvv += gdft_trc_now() - t0_s1;
+                                        }
+                                        int64_t n_tk = 0;
+                                        for (int64_t ei = e0; ei < e1; ei++) {
+                                            const int64_t nti = nt_w[ent_wi[ei]];
+                                            for (int64_t c0 = 0; c0 < nti; c0 += 8) {
+                                                tk_ei[n_tk] = ei;
+                                                tk_c0[n_tk++] = c0;
+                                            }
+                                        }
+#pragma omp parallel num_threads(nth_t0) reduction(+ : tp1_t_bvv) if (nth_t0 > 1 && n_tk >= 2)
+                                        {
+                                            uint8_t *s2m = gdft_scr(0, s2_bytes);
+#pragma omp for schedule(dynamic, 1)
+                                            for (int64_t tk = 0; tk < n_tk; tk++) {
+                                                if (!s2m) continue;
+                                                const double t0_s2 = gdft_trc_now();
+                                                cc_tbuf s2tb = { s2m, 0, s2_bytes };
+                                                double *s_blk = cc_tbuf_alloc(&s2tb, (size_t)(8 * v * v) * sizeof(double), 0);
+                                                double *t_blk = cc_tbuf_alloc(&s2tb, (size_t)(8 * v * max_nt_w) * sizeof(double), 0);
+                                                double *e_mat = cc_tbuf_alloc(&s2tb, (size_t)(max_nt_w * max_nt_w) * sizeof(double), 0);
+                                                const int64_t ei = tk_ei[tk], c0 = tk_c0[tk];
+                                                const int64_t wi = ent_wi[ei], slot = ent_slot[ei], nti = nt_w[wi], nt2i = nti * nti;
+                                                const int64_t cn = (nti - c0) < 8 ? (nti - c0) : 8;
+                                                const double *uw = u_w[wi];
+                                                double *ek_dst = (slot == 0) ? eki_w[wi] : (slot == 1 ? ekj_w[wi] : ekk_w[wi]);
+                                                for (int64_t cc = 0; cc < cn; cc++) {
+                                                    const double *src = m1_bat + (ent_off[ei] + c0 + cc) * vtri;
+                                                    double *sm = s_blk + cc * v * v;
+                                                    for (int64_t r = 0; r < v; r++) {
+                                                        memcpy(sm + r * v + r, src, (size_t)(v - r) * sizeof(double));
+                                                        src += (v - r);
+                                                    }
+                                                    for (int64_t r0 = 0; r0 < v; r0 += 32) {
+                                                        const int64_t rmax = (r0 + 32 < v) ? (r0 + 32) : v;
+                                                        for (int64_t s0 = r0; s0 < v; s0 += 32) {
+                                                            const int64_t smax = (s0 + 32 < v) ? (s0 + 32) : v;
+                                                            for (int64_t r = r0; r < rmax; r++) {
+                                                                const double *sr = sm + r * v;
+                                                                const int64_t sb = (s0 > r + 1) ? s0 : (r + 1);
+                                                                for (int64_t s = sb; s < smax; s++)
+                                                                    sm[s * v + r] = sr[s];
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cn * v, nti, v, 1.0, s_blk, v, uw, nti, 0.0, t_blk, nti);
+                                                for (int64_t cc = 0; cc < cn; cc++) {
+                                                    const int64_t c = c0 + cc;
+                                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nti, nti, v, 1.0, uw, nti, t_blk + cc * v * nti, nti, 0.0, e_mat, nti);
+                                                    for (int64_t ab = 0; ab < nt2i; ab++)
+                                                        ek_dst[ab * nti + c] = e_mat[ab];
+                                                }
+                                                tp1_t_bvv += gdft_trc_now() - t0_s2;
+                                            }
+                                        }
+                                        e0 = e1;
+                                    }
+                                }
+                            } else {
+                                for (int64_t wi = 0; wi < wn; wi++) {
+                                    free(eki_w[wi]); eki_w[wi] = NULL;
+                                    free(ekj_w[wi]); ekj_w[wi] = NULL;
+                                    free(ekk_w[wi]); ekk_w[wi] = NULL;
+                                }
+                            }
+                            free(u_bat); free(m1_bat);
+                        }
+                        for (int64_t wi = 0; wi < wn; wi++) free(u_w[wi]);
+                    } else {
                         int64_t gl_idx[64];
                         int64_t n_gl = 0, gl_cols = 0, max_nt_w = 1;
                         for (int64_t wi = 0; wi < wn; wi++) {
@@ -5834,6 +5993,10 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             else bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, nf_t, 1.0, bvv_t, nt2, bov_j, nt, 0.0, ek_j, nt);
                             if (k == j) memcpy(ek_k, ek_j, (size_t)nt3 * sizeof(double));
                             else bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt2, nt, nf_t, 1.0, bvv_t, nt2, bov_k, nt, 0.0, ek_k, nt);
+                        } else if (eki_w[wi]) {
+                            ek_i = eki_w[wi];
+                            ek_j = (j == i) ? ek_i : ekj_w[wi];
+                            ek_k = (k == j) ? ek_j : ekk_w[wi];
                         } else if (k_all) {
                             double *u_t = cc_tbuf_alloc(&tb, (size_t)(v * nt) * sizeof(double), 0);
                             double *m1_buf = cc_tbuf_alloc(&tb, (size_t)(vtri * nt) * sizeof(double), 0);
@@ -6039,7 +6202,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                     }
                 }
                     for (int64_t wi = 0; wi < wn; wi++) {
-                        free(bvv_w[wi]); free(dt_w[wi]); free(ept_w[wi]);
+                        free(bvv_w[wi]); free(eki_w[wi]); free(ekj_w[wi]); free(ekk_w[wi]); free(dt_w[wi]); free(ept_w[wi]);
                     }
                     gdft_arena_free(wm);
                     if (!tp1_logged && (ts1 >= 256 || ts1 == ntrip)) {
