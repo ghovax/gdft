@@ -81,6 +81,22 @@ static int field_dipole(const gdft_job *job, int axis, double f, double *mu) {
 int gdft_field_fd_run(const gdft_job *job, double field, double *alpha) {
     if (!job || !alpha)
         return -1;
+    /* Route directly to analytic CPHF / BCSR D-CPSCF when supported (HF/DFT, no explicit FD step). */
+    if (field <= 0.0 && job->post_hf == 0 && job->ci && job->ci->r && job->bl && job->func) {
+        gdft_job aj = *job;
+        aj.ck = NULL;
+        aj.ck_path = NULL;
+        aj.on_scf = NULL;
+        aj.on_td = NULL;
+        gdft_freq freq = { 0 };
+        gdft_res res = { 0 };
+        res.freq = &freq;
+        if (gdft_job_run(&aj, GDFT_POLAR, NULL, &res) == 0 && !res.scf_unconv) {
+            for (int i = 0; i < 9; i++)
+                alpha[i] = freq.polar[i];
+            return 0;
+        }
+    }
     const double f = field_step(job, field);
     if (f < _FIELD_FD_MIN)
         return -1;

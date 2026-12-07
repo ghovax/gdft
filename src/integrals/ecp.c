@@ -327,7 +327,6 @@ void gdft_ecp_hprep(const gdft_blas *blas, const double *bra_i0, const double *b
     (void)nthreads;
     const gdft_mark mark = gdft_arena_mark();
     double *ctr_hess = gdft_take_zeros((size_t)(natom * natom) * 9 * sizeof(double));
-    double *cbeg0 = gdft_take_zeros((size_t)(natom * 3 * n * n) * sizeof(double));
     for (int64_t i = 0; i < n; i++) {
         if (ao_atm[i] == ctr_atom)
             continue;
@@ -363,34 +362,26 @@ void gdft_ecp_hprep(const gdft_blas *blas, const double *bra_i0, const double *b
         }
     for (int64_t atom = 0; atom < natom * natom * 9; atom++)
         hess[atom] += ctr_hess[atom];
-    /* First derivatives: the bra rows of every off-center atom, made symmetric, then the center by invariance. */
-    for (int64_t i = 0; i < n; i++)
-        if (ao_atm[i] != ctr_atom)
-            for (int64_t axis = 0; axis < 3; axis++)
-                for (int64_t j = 0; j < n; j++)
-                    cbeg0[((ao_atm[i] * 3 + axis) * n + i) * n + j] = -bra_i0[axis * n * n + i * n + j];
-    for (int64_t atom = 0; atom < natom; atom++) {
-        if (atom == ctr_atom)
-            continue;
-        for (int64_t axis = 0; axis < 3; axis++)
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = i; j < n; j++) {
-                    double *blk = cbeg0 + (atom * 3 + axis) * n * n;
-                    const double val = blk[i * n + j] + blk[j * n + i];
-                    blk[i * n + j] = val;
-                    blk[j * n + i] = val;
+    /* First derivatives: stream symmetrized bra rows directly into derivs (off-center and center by invariance). */
+    if (derivs) {
+        for (int64_t i = 0; i < n; i++) {
+            const int64_t ia = ao_atm[i];
+            if (ia == ctr_atom)
+                continue;
+            for (int64_t axis = 0; axis < 3; axis++) {
+                double *dst_a = derivs + (ia * 3 + axis) * n * n;
+                double *dst_c = derivs + (ctr_atom * 3 + axis) * n * n;
+                const double *src = bra_i0 + (axis * n + i) * n;
+                for (int64_t j = 0; j < n; j++) {
+                    const double val = -src[j];
+                    dst_a[i * n + j] += val;
+                    dst_a[j * n + i] += val;
+                    dst_c[i * n + j] -= val;
+                    dst_c[j * n + i] -= val;
                 }
-    }
-    for (int64_t axis = 0; axis < 3; axis++)
-        for (int64_t i = 0; i < n; i++)
-            for (int64_t j = 0; j < n; j++) {
-                double tot = 0.0;
-                for (int64_t atom = 0; atom < natom; atom++)
-                    tot += cbeg0[((atom * 3 + axis) * n + i) * n + j];
-                cbeg0[((ctr_atom * 3 + axis) * n + i) * n + j] = -tot;
             }
-    for (int64_t idx = 0; idx < natom * 3 * n * n; idx++)
-        derivs[idx] += cbeg0[idx];
+        }
+    }
     gdft_arena_free(mark);
 }
 

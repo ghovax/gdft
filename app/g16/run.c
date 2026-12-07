@@ -254,10 +254,12 @@ static int run_driver(const gjf_job *in, const gdft_job *job, const g16_func *fu
         return st;
     }
     if (in->work == GJF_POLAR && !in->freq && in->polar_step > 0.0) {
+        if (job->post_hf == 0)
+            return gdft_job_run(job, GDFT_POLAR, NULL, res);
         const int st = gdft_job_run(job, GDFT_SP, NULL, res);
         if (st || !res->freq || (res->scf_unconv && !in->scf_noconv))
             return st;
-        return gdft_field_fd_run(job, 0.0, res->freq->polar);
+        return gdft_field_fd_run(job, in->polar_step, res->freq->polar);
     }
     if (in->func >= GJF_DD_SVWN && in->func <= GJF_DDFT_VWN && in->work == GJF_SP && !in->freq) {
         const gdft_ddh_opt dopt = {
