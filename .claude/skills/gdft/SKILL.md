@@ -36,6 +36,14 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, `mat
 - Hot numerical loops live in compiled C11 under `src/`; CPU arrays and kernels are `float64` (only `src/gpu/` and `src/scf/scf_ctrl.c` MLP weights use `float32`).
 - No hot-path `malloc` (use `gdft_scratch.h` and `gdft_arena.h`); kernels are pure (no `stdio`, no global mutable state, traced only via `gdft_trc.h`).
 
+## Performance Diagnostics
+
+When chasing hotspots surfaced by the trace matrix, useful diagnostics to inspect include:
+
+- Compiler vectorization and LLVM IR: pass `-Rpass=loop-vectorize`, `-Rpass-missed=loop-vectorize`, `-Rpass=loop-unroll`, or `-S -emit-llvm` on hot kernels to verify SIMD vector width, FMA contraction, and absence of missed vectorizations or scalar libm calls inside inner loops.
+- Resource and memory management: check `peak_rss_mb` in `results.jsonl`, trace dropped-event counts, scratch/arena reuse (`gdft_scratch.h`, `gdft_arena.h`), and cache/NUMA locality on large allocations.
+- Threading and BLAS utilization: verify multi-core scaling and check for OpenMP/BLAS oversubscription (`OMP_WAIT_POLICY=PASSIVE`, `OPENBLAS_NUM_THREADS`, `gdft_blas_single_thr()` inside parallel regions, and load balance across threads).
+
 ## Cluster Benchmarking and Gaussian 16 Comparison
 
 Use the <cluster> Group Slurm cluster for real wall-time measurements, high-core scaling, full matrix sweeps, and Gaussian 16 comparisons rather than a thermally constrained laptop.
