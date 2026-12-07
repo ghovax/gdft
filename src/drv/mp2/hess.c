@@ -178,8 +178,8 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
                     if (avv[e] != 0.0) { avv_nz[x] = 1; break; }
             }
         }
-        /* Choose x-batch width xb so per-thread buffers stay within 4 GiB total and expose >= 3*tuse_pdm tasks. */
-        const size_t per_x_thr = (5 * (size_t)vv2 + 2 * (size_t)(nfit * vv) + (size_t)(oo * oo)) * sizeof(double);
+        /* Choose x-batch width xb so per-thread buffers stay L3-friendly and expose >= 2*tuse_pdm tasks. */
+        const size_t per_x_thr = (3 * (size_t)vv2 + (size_t)(nfit * vv) + (size_t)(oo * oo)) * sizeof(double);
         const size_t xb_mem_cap = (size_t)4u << 30;
         int64_t xb = 6;
         if (xb > nx) xb = nx;
@@ -203,12 +203,12 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
         {
             const gdft_mark tm = gdft_arena_mark();
             double *t_loc = gdft_take((size_t)vv2 * sizeof(double));
+            double *inv_den = gdft_take((size_t)vv2 * sizeof(double));
             double *tx_xb = gdft_take((size_t)(xb * vv2) * sizeof(double));
             double *tx_t_xb = gdft_take((size_t)(xb * vv2) * sizeof(double));
-            double *ttx_cat = gdft_take((size_t)(xb * vv2) * sizeof(double));
-            double *ttx_t_cat = gdft_take((size_t)(xb * vv2) * sizeof(double));
-            double *gam_i_xb = gdft_take((size_t)(nfit * xb * vv) * sizeof(double));
-            double *gam_j_xb = gdft_take((size_t)(nfit * xb * vv) * sizeof(double));
+            double *ttx_xb = gdft_take((size_t)(xb * vv2) * sizeof(double));
+            double *gam_i_xb = gdft_take((size_t)(xb * nfit * vv) * sizeof(double));
+            double *gam_j = gdft_take((size_t)(nfit * vv) * sizeof(double));
             double *pvv_xb = gdft_take((size_t)(xb * vv2) * sizeof(double));
             double *poo_xb = gdft_take((size_t)(xb * oo * oo) * sizeof(double));
             double *poo_mat = gdft_take((size_t)(oo * xb) * sizeof(double));
@@ -218,9 +218,8 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
                 const int64_t xb_idx = task % nxb;
                 const int64_t x0 = xb_idx * xb;
                 const int64_t xw = (nx - x0) < xb ? (nx - x0) : xb;
-                const int64_t xw_v = xw * vv;
                 const double *bi = b_ov + i * nfit * vv;
-                memset(gam_i_xb, 0, (size_t)(nfit * xw_v) * sizeof(double));
+                memset(gam_i_xb, 0, (size_t)(xw * nfit * vv) * sizeof(double));
                 memset(pvv_xb, 0, (size_t)(xw * vv2) * sizeof(double));
                 memset(poo_xb, 0, (size_t)(xw * oo * oo) * sizeof(double));
                 for (int64_t j = 0; j <= i; j++) {
@@ -252,16 +251,20 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
                     const double t1 = gdft_trc_now();
                     pdm_t_kx += t1 - t0;
 
-                    /* Recover unperturbed t_loc once for all xw perturbations in this (i, j) pair. */
+                    /* Precompute t_loc and 1/den once for all xw perturbations in this (i, j) pair. */
                     for (int64_t a0 = 0; a0 < vv; a0 += 32) {
                         const int64_t amax = (a0 + 32 < vv) ? (a0 + 32) : vv;
                         for (int64_t b0 = 0; b0 < vv; b0 += 32) {
                             const int64_t bmax = (b0 + 32 < vv) ? (b0 + 32) : vv;
                             for (int64_t a = a0; a < amax; a++) {
+                                const double eija = eij - (double)eps[core + oo + a];
                                 double *restrict tja = t_loc + a * vv;
+                                double *restrict idja = inv_den + a * vv;
                                 const double *restrict ttja = tt_ji + a * vv;
-                                for (int64_t b = b0; b < bmax; b++)
+                                for (int64_t b = b0; b < bmax; b++) {
                                     tja[b] = (2.0 * ttja[b] + tt_ji[b * vv + a]) * third;
+                                    idja[b] = 1.0 / (eija - (double)eps[core + oo + b]);
+                                }
                             }
                         }
                     }
@@ -271,14 +274,14 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
                         const double eijx = eps_d[core + i] + eps_d[core + j];
                         double *tx_loc = tx_xb + xl * vv2;
                         for (int64_t a = 0; a < vv; a++) {
-                            const double eija = eij - (double)eps[core + oo + a];
                             const double eijax = eijx - eps_d[core + oo + a];
                             const double *restrict tja = t_loc + a * vv;
+                            const double *restrict idja = inv_den + a * vv;
                             double *restrict txja = tx_loc + a * vv;
+#pragma omp simd
                             for (int64_t b = 0; b < vv; b++) {
-                                const double den = eija - (double)eps[core + oo + b];
                                 const double denx = eijax - eps_d[core + oo + b];
-                                txja[b] = (txja[b] - tja[b] * denx) / den;
+                                txja[b] = (txja[b] - tja[b] * denx) * idja[b];
                             }
                         }
                         if ((aoo_nz && aoo_nz[x]) || (avv_nz && avv_nz[x])) {
@@ -288,21 +291,18 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
                                 avv, t_loc, tx_loc, tt_all, c_d, c_x);
                         }
                         double *tx_t = tx_t_xb + xl * vv2;
+                        double *ttx_loc = ttx_xb + xl * vv2;
                         for (int64_t a0 = 0; a0 < vv; a0 += 32) {
                             const int64_t amax = (a0 + 32 < vv) ? (a0 + 32) : vv;
                             for (int64_t b0 = 0; b0 < vv; b0 += 32) {
                                 const int64_t bmax = (b0 + 32 < vv) ? (b0 + 32) : vv;
                                 for (int64_t a = a0; a < amax; a++) {
                                     const double *restrict tx_a = tx_loc + a * vv;
-                                    double *restrict tc_a = ttx_cat + a * xw_v + xl * vv;
+                                    double *restrict ttx_a = ttx_loc + a * vv;
                                     for (int64_t b = b0; b < bmax; b++) {
                                         const double vab = tx_a[b], vba = tx_loc[b * vv + a];
-                                        const double ttx_v = c_d * vab - c_x * vba;
-                                        tc_a[b] = ttx_v;
-                                        if (j < i) {
-                                            tx_t[b * vv + a] = vab;
-                                            ttx_t_cat[b * xw_v + xl * vv + a] = ttx_v;
-                                        }
+                                        ttx_a[b] = c_d * vab - c_x * vba;
+                                        if (j < i) tx_t[b * vv + a] = vab;
                                     }
                                 }
                             }
@@ -321,35 +321,29 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
                     const double t3 = gdft_trc_now();
                     pdm_t_pvv += t3 - t2;
 
-                    /* Batched gamma_x[x0..x0+xw-1, i]: single BLAS-3 bj @ ttx_cat + per-x bjx @ tt_ji. */
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, xw_v, vv, 1.0, bj, vv, ttx_cat, xw_v, 1.0, gam_i_xb, xw_v);
+                    /* Contiguous L3-resident gamma_x accumulation (ldC = vv, zero strided scatter!). */
                     for (int64_t xl = 0; xl < xw; xl++) {
-                        const double *bjx = b_ov_x_all + (x0 + xl) * oovv + j * nfit * vv;
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, vv, vv, 1.0, bjx, vv, tt_ji, vv, 1.0,
-                            gam_i_xb + xl * vv, xw_v);
+                        const int64_t x = x0 + xl;
+                        const double *bjx = b_ov_x_all + x * oovv + j * nfit * vv;
+                        const double *ttx_loc = ttx_xb + xl * vv2;
+                        double *gi = gam_i_xb + xl * nfit * vv;
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, vv, vv, 1.0, bjx, vv, tt_ji, vv, 1.0, gi, vv);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, vv, vv, 1.0, bj, vv, ttx_loc, vv, 1.0, gi, vv);
                     }
                     if (j < i) {
-                        /* Batched gamma_x[x0..x0+xw-1, j]: single BLAS-3 bi @ ttx_t_cat + per-x bix @ tt_ji^T. */
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, xw_v, vv, 1.0, bi, vv, ttx_t_cat, xw_v, 0.0,
-                            gam_j_xb, xw_v);
-                        for (int64_t xl = 0; xl < xw; xl++) {
-                            const double *bix = b_ov_x_all + (x0 + xl) * oovv + i * nfit * vv;
-                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, vv, vv, 1.0, bix, vv, tt_ji, vv, 1.0,
-                                gam_j_xb + xl * vv, xw_v);
-                        }
                         for (int64_t xl = 0; xl < xw; xl++) {
                             const int64_t x = x0 + xl;
+                            const double *bix = b_ov_x_all + x * oovv + i * nfit * vv;
+                            const double *ttx_loc = ttx_xb + xl * vv2;
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, vv, vv, 1.0, bix, vv, tt_ji, vv, 0.0, gam_j, vv);
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, vv, vv, 1.0, bi, vv, ttx_loc, vv, 1.0, gam_j, vv);
 #ifdef _OPENMP
                             if (glocks)
                                 omp_set_lock(&glocks[x * oo + j]);
 #endif
-                            double *dst_gj = gamma_x_all + x * oovv + j * nfit * vv;
-                            for (int64_t q = 0; q < nfit; q++) {
-                                double *dq = dst_gj + q * vv;
-                                const double *sq = gam_j_xb + q * xw_v + xl * vv;
-                                for (int64_t b = 0; b < vv; b++)
-                                    dq[b] += sq[b];
-                            }
+                            double *restrict dst_gj = gamma_x_all + x * oovv + j * nfit * vv;
+                            for (int64_t e = 0; e < nfit * vv; e++)
+                                dst_gj[e] += gam_j[e];
 #ifdef _OPENMP
                             if (glocks)
                                 omp_unset_lock(&glocks[x * oo + j]);
@@ -384,13 +378,10 @@ static int mp2_pdm_rmp2_deriv_batch_pre(const gdft_blas *bl, int64_t nfit, int64
                     if (glocks)
                         omp_set_lock(&glocks[x * oo + i]);
 #endif
-                    double *dst_gi = gamma_x_all + x * oovv + i * nfit * vv;
-                    for (int64_t q = 0; q < nfit; q++) {
-                        double *dq = dst_gi + q * vv;
-                        const double *sq = gam_i_xb + q * xw_v + xl * vv;
-                        for (int64_t b = 0; b < vv; b++)
-                            dq[b] += sq[b];
-                    }
+                    double *restrict dst_gi = gamma_x_all + x * oovv + i * nfit * vv;
+                    const double *restrict src_gi = gam_i_xb + xl * nfit * vv;
+                    for (int64_t e = 0; e < nfit * vv; e++)
+                        dst_gi[e] += src_gi[e];
 #ifdef _OPENMP
                     if (glocks)
                         omp_unset_lock(&glocks[x * oo + i]);
