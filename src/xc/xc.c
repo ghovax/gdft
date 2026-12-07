@@ -2401,6 +2401,9 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
         blas->set_threads(1);
     int failed = 0;
     const int nth = par_thr > 1 ? par_thr : 1;
+    int64_t max_na = 1;
+    for (int64_t blk = 0; blk < grid->nblk; blk++)
+        if (grid->act[blk] > max_na) max_na = grid->act[blk];
     const size_t h_stride = ((size_t)(nx * nx) + 7u) & ~(size_t)7u;
     const int64_t nv_locks = nspin * nx;
     const gdft_mark wmark = gdft_arena_mark();
@@ -2443,11 +2446,11 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
             double *dw = gdft_take((size_t)(nx * CHUNK) * sizeof(double));
             double *de_xc = gdft_take((size_t)(nx * CHUNK) * sizeof(double));
             double *h_blk = gdft_take((size_t)(nx * nx) * sizeof(double));
-            double *psub = gdft_take((size_t)(n * n) * sizeof(double));
-            double *a0 = gdft_take((size_t)(n * CHUNK) * sizeof(double));
-            double *ak = level ? gdft_take((size_t)(3 * n * CHUNK) * sizeof(double)) : NULL;
-            double *z = gdft_take((size_t)(n * CHUNK) * sizeof(double));
-            double *prod = gdft_take((size_t)(n * n) * sizeof(double));
+            double *psub = gdft_take((size_t)(max_na * max_na) * sizeof(double));
+            double *a0 = gdft_take((size_t)(max_na * CHUNK) * sizeof(double));
+            double *ak = level ? gdft_take((size_t)(3 * max_na * CHUNK) * sizeof(double)) : NULL;
+            double *z = gdft_take((size_t)(max_na * CHUNK) * sizeof(double));
+            double *prod = gdft_take((size_t)(max_na * max_na) * sizeof(double));
             const int scr_ok = dw && de_xc && h_blk && psub && a0 && (!level || ak) && z && prod;
             if (!scr_ok)
                 __atomic_store_n(&failed, 1, __ATOMIC_RELAXED);
