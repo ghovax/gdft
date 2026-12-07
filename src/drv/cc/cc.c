@@ -5995,9 +5995,15 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         const int64_t v = w->nmo - mol->nel[0];
         if (mol->nspin == 2 || (mol->nspin == 1 && (v > 28 || (o > 4 && v > 16)))) {
             const int small_uhf = (mol->nspin == 2 && (mol->nel[0] + mol->nel[1] - 2 * core) <= 18 && (2 * w->nmo - mol->nel[0] - mol->nel[1]) <= 64);
-            const gdft_dlpno_opts vtight = small_uhf
-                ? (gdft_dlpno_opts) { .tcut_pno = 0.0, .tcut_pairs = 0.0, .tcut_tno = 0.0, .tcut_do = 0.0 }
-                : (gdft_dlpno_opts) { .tcut_pno = 1e-8, .tcut_pairs = 1e-5, .tcut_tno = 1e-8, .tcut_do = 5e-3 };
+            const char *pno_env = getenv("GDFT_PNO_PRESET");
+            gdft_dlpno_opts vtight = { .tcut_pno = 1e-7, .tcut_pairs = 1e-5, .tcut_tno = 1e-7, .tcut_do = 5e-3 };
+            if (small_uhf) {
+                vtight = (gdft_dlpno_opts) { .tcut_pno = 0.0, .tcut_pairs = 0.0, .tcut_tno = 0.0, .tcut_do = 0.0 };
+            } else if (pno_env && strcmp(pno_env, "verytight") == 0) {
+                vtight = (gdft_dlpno_opts) { .tcut_pno = 1e-8, .tcut_pairs = 1e-5, .tcut_tno = 1e-8, .tcut_do = 5e-3 };
+            } else if (pno_env && strcmp(pno_env, "normal") == 0) {
+                vtight = (gdft_dlpno_opts) { .tcut_pno = 3.33e-7, .tcut_pairs = 1e-4, .tcut_tno = 1e-6, .tcut_do = 1e-2 };
+            }
             return gdft_cc_dlpno_run(w, job, mol, kind == 1, &vtight, e_corr, NULL);
         }
     }
