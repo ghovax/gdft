@@ -436,8 +436,8 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     const int do_exch = (hyb > 0.0 && w.dfb && !w.df.pack);
     if (do_exch) {
         int64_t n_act = 0;
-        if (w.ns == 1 && w.C_f && w.nocc > 0 && w.nocc <= nmo) {
-            n_act = w.nocc;
+        if (m.nspin == 1 && w.C_f && m.nocc > 0 && m.nocc <= nmo) {
+            n_act = m.nocc;
             for (int64_t a = 0; a < n; a++)
                 for (int64_t k = 0; k < n_act; k++)
                     c_sc[a * n_act + k] = w.C_f[a * nmo + k];
