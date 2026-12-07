@@ -1,5 +1,6 @@
+#include "gdft_bcsr.h"
 #include "gdft_linalg.h"
-/* Natural Atomic Orbitals (NAO), Natural Bond Orbitals (NBO), and E(2) perturbation analysis in float32. */
+/* Natural Atomic Orbitals (NAO), Natural Bond Orbitals (NBO), and E(2) perturbation analysis in float64. */
 #include "../priv.h"
 #include "gdft_arena.h"
 
@@ -38,21 +39,44 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
         for (int64_t i = 0; i < nn; i++)
             s_ao[i] = (double)sd[i], s_vec[i] = (double)sd[i];
     }
-    if (gdft_eigh(bl, n, s_vec, s_val)) {
-        gdft_arena_free(amark);
-        return -1;
+    int bcsr_ok = 0;
+    if (n >= 256) {
+        const gdft_mark bmark = gdft_arena_mark();
+        gdft_bcsr bS, bX, bShalf, bXSX, bI, bDiff;
+        int it_s = 0;
+        if (gdft_bcsr_from_dense(n, 16, s_ao, 1e-10, &bS) == 0
+            && gdft_bcsr_sinvhalf(bl, &bS, 1e-10, 1e-10, 40, &bX, &it_s, job->nthreads) == 0
+            && gdft_bcsr_gemm(bl, &bS, &bX, 1.0, 1e-10, &bShalf, job->nthreads) == 0
+            && gdft_bcsr_gemm(bl, &bX, &bShalf, 1.0, 1e-10, &bXSX, job->nthreads) == 0
+            && gdft_bcsr_eye(n, 16, 1.0, &bI) == 0
+            && gdft_bcsr_axpy(1.0, &bXSX, -1.0, &bI, 0.0, &bDiff) == 0
+            && gdft_bcsr_frob(&bDiff) / sqrt((double)n) < 1e-6
+            && gdft_bcsr_to_dense(&bShalf, s_half) == 0
+            && gdft_bcsr_to_dense(&bX, s_minv) == 0) {
+            bcsr_ok = 1;
+        }
+        gdft_arena_free(bmark);
     }
-    memset(s_half, 0, (size_t)nn * sizeof(double));
-    memset(s_minv, 0, (size_t)nn * sizeof(double));
-    for (int64_t k = 0; k < n; k++) {
-        const double sh = s_val[k] > _NBO_S_CUT ? sqrt(s_val[k]) : 0.0;
-        const double si = s_val[k] > _NBO_S_CUT ? 1.0 / sh : 0.0;
-        for (int64_t i = 0; i < n; i++)
-            for (int64_t j = 0; j < n; j++) {
-                const double vv = s_vec[k * n + i] * s_vec[k * n + j];
-                s_half[i * n + j] += sh * vv;
-                s_minv[i * n + j] += si * vv;
+    if (!bcsr_ok) {
+        if (gdft_eigh(bl, n, s_vec, s_val)) {
+            gdft_arena_free(amark);
+            return -1;
+        }
+        double *v_sh = gdft_take((size_t)nn * sizeof(double));
+        double *v_si = gdft_take((size_t)nn * sizeof(double));
+        for (int64_t k = 0; k < n; k++) {
+            const double sh = s_val[k] > _NBO_S_CUT ? sqrt(s_val[k]) : 0.0;
+            const double si = s_val[k] > _NBO_S_CUT ? 1.0 / sh : 0.0;
+            const double *vk = s_vec + k * n;
+            double *r_sh = v_sh + k * n;
+            double *r_si = v_si + k * n;
+            for (int64_t i = 0; i < n; i++) {
+                r_sh[i] = sh * vk[i];
+                r_si[i] = si * vk[i];
             }
+        }
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, s_vec, n, v_sh, n, 0.0, s_half, n);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, s_vec, n, v_si, n, 0.0, s_minv, n);
     }
     /* P_NAO = S^{1/2} D S^{1/2} */
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, w->D_f, n, s_half, n, 0.0, tmp, n);

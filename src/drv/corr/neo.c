@@ -1,3 +1,4 @@
+#include "gdft_linalg.h"
 /* Nuclear-Electronic Orbital (NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT)
  * with exact libcint electron-proton integrals and exact analytic nuclear gradients (< 1e-7 Ha/bohr). */
 #include "gdft/gdft_spec_nqd.h"
@@ -35,73 +36,28 @@ static double neo_gto_norm(int l, double alpha) {
     return sqrt(num * f1 / (f2 * sqrt(_NEO_PI)));
 }
 
-/* Dense real symmetric Jacobi eigensolver (ascending eigenvalues, eigenvector columns). */
-static int neo_sym_eig(int n, const double *a_in, double *evals, double *evecs) {
+/* Symmetric eigendecomposition via LAPACK dsyevd (gdft_eigh), returning eigenvectors as columns. */
+static int neo_eigh_cols(const gdft_blas *bl, int n, const double *a_in, double *evals, double *evecs) {
+    if (!bl || n <= 0)
+        return -1;
     const size_t nn = (size_t)n * (size_t)n;
     const gdft_mark am = gdft_arena_mark();
-    double *a = gdft_take(nn * sizeof(double));
-    if (!a) {
+    double *tmp = gdft_take(nn * sizeof(double));
+    if (!tmp) {
         gdft_arena_free(am);
         return -1;
     }
-    memcpy(a, a_in, nn * sizeof(double));
-    memset(evecs, 0, nn * sizeof(double));
     for (int i = 0; i < n; i++)
-        evecs[i * n + i] = 1.0;
-    for (int sw = 0; sw < 120; sw++) {
-        double off = 0.0;
-        for (int p = 0; p < n; p++)
-            for (int q = p + 1; q < n; q++)
-                off += a[p * n + q] * a[p * n + q];
-        if (off < 1e-28)
-            break;
-        for (int p = 0; p < n - 1; p++) {
-            for (int q = p + 1; q < n; q++) {
-                const double apq = a[p * n + q];
-                if (fabs(apq) < 1e-16)
-                    continue;
-                const double app = a[p * n + p], aqq = a[q * n + q];
-                const double tau = (aqq - app) / (2.0 * apq);
-                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
-                const double c = 1.0 / sqrt(1.0 + t * t), s = t * c;
-                a[p * n + p] = app - t * apq;
-                a[q * n + q] = aqq + t * apq;
-                a[p * n + q] = a[q * n + p] = 0.0;
-                for (int r = 0; r < n; r++) {
-                    if (r == p || r == q)
-                        continue;
-                    const double arp = a[r * n + p], arq = a[r * n + q];
-                    a[r * n + p] = a[p * n + r] = c * arp - s * arq;
-                    a[r * n + q] = a[q * n + r] = s * arp + c * arq;
-                }
-                for (int r = 0; r < n; r++) {
-                    const double vp = evecs[r * n + p], vq = evecs[r * n + q];
-                    evecs[r * n + p] = c * vp - s * vq;
-                    evecs[r * n + q] = s * vp + c * vq;
-                }
-            }
-        }
-    }
-    for (int i = 0; i < n; i++)
-        evals[i] = a[i * n + i];
-    for (int i = 0; i < n - 1; i++) {
-        int best = i;
-        for (int j = i + 1; j < n; j++)
-            if (evals[j] < evals[best])
-                best = j;
-        if (best != i) {
-            const double te = evals[i];
-            evals[i] = evals[best];
-            evals[best] = te;
-            for (int r = 0; r < n; r++) {
-                const double tv = evecs[r * n + i];
-                evecs[r * n + i] = evecs[r * n + best];
-                evecs[r * n + best] = tv;
-            }
-        }
+        for (int j = 0; j < n; j++)
+            tmp[i * n + j] = 0.5 * (a_in[i * n + j] + a_in[j * n + i]);
+    const int rc = gdft_eigh(bl, n, tmp, evals);
+    if (!rc) {
+        for (int k = 0; k < n; k++)
+            for (int r = 0; r < n; r++)
+                evecs[r * n + k] = tmp[k * n + r];
     }
     gdft_arena_free(am);
-    return 0;
+    return rc;
 }
 
 /* Solve generalized symmetric eigenproblem F C = S C eps using canonical orthogonalizer X = S^{-1/2}. */
@@ -123,7 +79,7 @@ static int neo_gen_eig(const gdft_blas *bl, int n, const double *f_mat, const do
             const double sym = 0.5 * (fp[i * n + j] + fp[j * n + i]);
             fp[i * n + j] = fp[j * n + i] = sym;
         }
-    const int rc = neo_sym_eig(n, fp, eps, cp);
+    const int rc = neo_eigh_cols(bl, n, fp, eps, cp);
     if (!rc)
         bl->dgemm(101, 111, 111, n, n, n, 1.0, x_orth, n, cp, n, 0.0, c_out, n);
     gdft_arena_free(am);
@@ -131,12 +87,12 @@ static int neo_gen_eig(const gdft_blas *bl, int n, const double *f_mat, const do
 }
 
 /* Build S^{-1/2} orthogonalizer matrix (n x n). */
-static int neo_build_orth(int n, const double *s_mat, double *x_out) {
+static int neo_build_orth(const gdft_blas *bl, int n, const double *s_mat, double *x_out) {
     const size_t nn = (size_t)n * (size_t)n;
     const gdft_mark am = gdft_arena_mark();
     double *ev = gdft_take((size_t)n * sizeof(double));
     double *u = gdft_take(nn * sizeof(double));
-    if (!ev || !u || neo_sym_eig(n, s_mat, ev, u) != 0) {
+    if (!ev || !u || neo_eigh_cols(bl, n, s_mat, ev, u) != 0) {
         gdft_arena_free(am);
         return -1;
     }
@@ -583,7 +539,7 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
         neo_fill_eri4(fn_eri, atm_cl, natm, bas_tot, nbas_tot, env_tot, ao_off,
             nbas_e, nbas_tot, nbas_e, nbas_tot, nbas_e, nbas_tot, nbas_e, nbas_tot, np, np, np, np, nth, eri_pp);
 
-        status = neo_build_orth(ne, se, xe) || neo_build_orth(np, sp, xp);
+        status = neo_build_orth(job->bl, ne, se, xe) || neo_build_orth(job->bl, np, sp, xp);
     }
 
     /* Optional fixed Cartesian Gauss-Legendre/trapezoidal quadrature grid around quantum protons for epc17-2. */
@@ -1030,7 +986,7 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
                                 amat[c * dim + r] = val;
                             }
                     }
-                if (neo_sym_eig(dim, amat, ev, vec) == 0) {
+                if (neo_eigh_cols(job->bl, dim, amat, ev, vec) == 0) {
                     const int nst = (cfg->tddft_nstates > 0 && cfg->tddft_nstates < dim) ? cfg->tddft_nstates : (dim < 6 ? dim : 6);
                     out->tddft_n = nst;
                     out->tddft_e = calloc((size_t)nst, sizeof(double));

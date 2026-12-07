@@ -178,7 +178,31 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
     for (int a = 0; a < natm; a++)
         rism_solute_lj(z[a], &sig_a[a], &eps_a[a]);
 
-    /* Build 3D solute-solvent potential u_alpha(r) in parallel */
+    /* 3D spatial cell list over solute atoms for O(G) radial LJ potential evaluation. */
+    const double r_cut_lj = 24.0;
+    const double r_cut_lj2 = r_cut_lj * r_cut_lj;
+    const double inv_cw = 1.0 / r_cut_lj;
+    int nbuck = 16;
+    while (nbuck < 4 * natm)
+        nbuck <<= 1;
+    const int bmask = nbuck - 1;
+    int *cl_head = gdft_take((size_t)nbuck * sizeof(int));
+    int *cl_next = gdft_take((size_t)natm * sizeof(int));
+    int64_t *acx = gdft_take((size_t)natm * sizeof(int64_t));
+    int64_t *acy = gdft_take((size_t)natm * sizeof(int64_t));
+    int64_t *acz = gdft_take((size_t)natm * sizeof(int64_t));
+    for (int b = 0; b < nbuck; b++)
+        cl_head[b] = -1;
+    for (int a = 0; a < natm; a++) {
+        acx[a] = (int64_t)floor(xyz[3 * a + 0] * inv_cw);
+        acy[a] = (int64_t)floor(xyz[3 * a + 1] * inv_cw);
+        acz[a] = (int64_t)floor(xyz[3 * a + 2] * inv_cw);
+        const uint64_t h = ((uint64_t)acx[a] * 73856093ULL ^ (uint64_t)acy[a] * 19349663ULL ^ (uint64_t)acz[a] * 83492791ULL) & (uint64_t)bmask;
+        cl_next[a] = cl_head[h];
+        cl_head[h] = a;
+    }
+
+    /* Build 3D solute-solvent potential u_alpha(r) in parallel using cell-list LJ screening. */
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
@@ -189,24 +213,53 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
         const double rx = ctr[0] + ((double)ix - 0.5 * (double)ng) * dr;
         const double ry = ctr[1] + ((double)iy - 0.5 * (double)ng) * dr;
         const double rz = ctr[2] + ((double)iz - 0.5 * (double)ng) * dr;
-        for (int s = 0; s < ns; s++) {
-            double u = 0.0;
+        const int64_t gx = (int64_t)floor(rx * inv_cw);
+        const int64_t gy = (int64_t)floor(ry * inv_cw);
+        const int64_t gz = (int64_t)floor(rz * inv_cw);
+        double u_site[2] = { 0.0, 0.0 };
+        for (int64_t dx_c = -1; dx_c <= 1; dx_c++) {
+            const int64_t nx = gx + dx_c;
+            for (int64_t dy_c = -1; dy_c <= 1; dy_c++) {
+                const int64_t ny = gy + dy_c;
+                for (int64_t dz_c = -1; dz_c <= 1; dz_c++) {
+                    const int64_t nz = gz + dz_c;
+                    const uint64_t h = ((uint64_t)nx * 73856093ULL ^ (uint64_t)ny * 19349663ULL ^ (uint64_t)nz * 83492791ULL) & (uint64_t)bmask;
+                    for (int a = cl_head[h]; a >= 0; a = cl_next[a]) {
+                        if (acx[a] != nx || acy[a] != ny || acz[a] != nz)
+                            continue;
+                        const double dx = rx - xyz[3 * a + 0];
+                        const double dy = ry - xyz[3 * a + 1];
+                        const double dz = rz - xyz[3 * a + 2];
+                        const double r2 = dx * dx + dy * dy + dz * dz;
+                        if (r2 > r_cut_lj2)
+                            continue;
+                        for (int s = 0; s < ns; s++) {
+                            const double sig = 0.5 * (sig_a[a] + sig_s[s]);
+                            const double eps = sqrt(eps_a[a] * eps_s[s]);
+                            const double sr2 = (sig * sig) / (r2 + 0.25 * sig * sig);
+                            const double sr6 = sr2 * sr2 * sr2;
+                            u_site[s] += 4.0 * eps * (sr6 * sr6 - sr6);
+                        }
+                    }
+                }
+            }
+        }
+        if (charges) {
             for (int a = 0; a < natm; a++) {
+                const double qa = charges[a];
+                if (fabs(qa) < 1e-16)
+                    continue;
                 const double dx = rx - xyz[3 * a + 0];
                 const double dy = ry - xyz[3 * a + 1];
                 const double dz = rz - xyz[3 * a + 2];
-                const double r2 = dx * dx + dy * dy + dz * dz;
-                const double r = sqrt(r2 + r_soft * r_soft);
-                const double sig = 0.5 * (sig_a[a] + sig_s[s]);
-                const double eps = sqrt(eps_a[a] * eps_s[s]);
-                const double sr2 = (sig * sig) / (r2 + 0.25 * sig * sig);
-                const double sr6 = sr2 * sr2 * sr2;
-                u += 4.0 * eps * (sr6 * sr6 - sr6);
-                if (charges)
-                    u += charges[a] * q_s[s] * erf(1.2 * r) / r;
+                const double r = sqrt(dx * dx + dy * dy + dz * dz + r_soft * r_soft);
+                const double phi_a = qa * erf(1.2 * r) / r;
+                for (int s = 0; s < ns; s++)
+                    u_site[s] += phi_a * q_s[s];
             }
-            u_pot[(int64_t)s * ntot + idx] = u;
         }
+        for (int s = 0; s < ns; s++)
+            u_pot[(int64_t)s * ntot + idx] = u_site[s];
     }
 
     /* Precompute bulk solvent susceptibility chi_{alpha,gamma}(k) = omega_{ag}(k) + rho_a * h_bulk(k) */

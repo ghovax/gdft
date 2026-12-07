@@ -822,39 +822,38 @@ int gdft_gpr_predict(const gdft_gpr *gp, const double *q, double *e_pred, double
             }
         }
         if (h_pred) {
-            /* Analytical 2nd derivative of E_pred(q) w.r.t. q via exact Hessian of k(q, q_j) + central-diff of g_pred
-             * for the 3rd-order term, ensuring exact symmetry. */
-            for (int a = 0; a < d; a++)
-                for (int b = 0; b < d; b++)
-                    h_pred[a * d + b] -= d2k[a * d + b] * ae;
-        }
-    }
-    if (h_pred) {
-        /* Exact finite-difference of the cheap analytical GP gradient g_pred (microseconds) to include the
-         * exact 3rd-derivative contribution from gradient observations ag. */
-        double *qp = malloc((size_t)d * sizeof(double));
-        double *gp_p = malloc((size_t)d * sizeof(double));
-        double *gp_m = malloc((size_t)d * sizeof(double));
-        if (qp && gp_p && gp_m) {
-            const double h = 1.0e-5;
-            memcpy(qp, q, (size_t)d * sizeof(double));
-            memset(h_pred, 0, (size_t)d * (size_t)d * sizeof(double));
-            for (int c = 0; c < d; c++) {
-                qp[c] = q[c] + h;
-                gdft_gpr_predict(gp, qp, NULL, gp_p, NULL, NULL);
-                qp[c] = q[c] - h;
-                gdft_gpr_predict(gp, qp, NULL, gp_m, NULL, NULL);
-                qp[c] = q[c];
-                for (int r = 0; r < d; r++)
-                    h_pred[r * d + c] = (gp_p[r] - gp_m[r]) / (2.0 * h);
+            /* Exact analytic Matern-5/2 Hessian:
+             *   H_ab = sum_j [ (d2k/dq_a dq_b) a_e - sum_c (d3k/dq_a dq_b dq_c) a_{g,c} ]
+             * where k''(s) = (25 sf2 / (3 l^4)) exp(-u), k3(s) = -(25 sqrt(5) sf2 / (3 l^5 r)) exp(-u). */
+            const double s5 = 2.2360679774997896964;
+            const double inv_l = 1.0 / gp->length_scale;
+            const double inv_l2 = inv_l * inv_l;
+            double r2 = 0.0, gamma = 0.0;
+            for (int a = 0; a < d; a++) {
+                const double da = q[a] - qj[a];
+                r2 += da * da;
+                gamma += da * ag[a];
             }
-            for (int r = 0; r < d; r++)
-                for (int c = r + 1; c < d; c++) {
-                    const double avg = 0.5 * (h_pred[r * d + c] + h_pred[c * d + r]);
-                    h_pred[r * d + c] = h_pred[c * d + r] = avg;
+            const double r = sqrt(r2);
+            const double eu = exp(-s5 * r * inv_l);
+            const double kpp = (25.0 / 3.0) * sf2 * inv_l2 * inv_l2 * eu;
+            const double kppp = (r > 1e-12) ? (-(25.0 * s5 / 3.0) * sf2 * inv_l2 * inv_l2 * inv_l * eu / r) : 0.0;
+            const double kpp_gam = kpp * gamma;
+            const double kppp_gam = kppp * gamma;
+            for (int a = 0; a < d; a++) {
+                const double da = q[a] - qj[a];
+                const double aga = ag[a];
+                double *hrow = h_pred + (size_t)a * (size_t)d;
+                const double *d2row = d2k + (size_t)a * (size_t)d;
+                for (int b = 0; b < d; b++) {
+                    const double db = q[b] - qj[b];
+                    double val = -d2row[b] * ae - kpp * (aga * db + ag[b] * da) - kppp_gam * da * db;
+                    if (a == b)
+                        val -= kpp_gam;
+                    hrow[b] += val;
                 }
+            }
         }
-        free(qp), free(gp_p), free(gp_m);
     }
 
     if (e_pred)
@@ -1206,54 +1205,150 @@ int gdft_opt_mlip_run(const gdft_job *job, const gdft_mlip_opt_cfg *cfg, double 
 
 /* Sella Saddle-Point Optimizer (Hermes, Sargsyan, Najm, Zador, JCTC 18, 6974, 2022).
  * Iterative partial-Hessian Davidson lowest-eigenmode tracking + Bofill update + RS-P-RFO trust step. */
-static int sella_sym_eig(int n, const double *a_in, double *evals, double *evecs) {
+/* Symmetric eigensolver: LAPACK dsyevd (gdft_eigh) when bl != NULL, else Householder tridiagonalization + implicit QL. */
+static int sella_eigh_cols(const gdft_blas *bl, int n, const double *a_in, double *evals, double *evecs) {
     const size_t nn = (size_t)n * (size_t)n;
     const gdft_mark am = gdft_arena_mark();
-    double *a = gdft_take(nn * sizeof(double));
-    if (!a) {
+    if (bl && bl->dsyevd) {
+        double *tmp = gdft_take(nn * sizeof(double));
+        if (!tmp) {
+            gdft_arena_free(am);
+            return -1;
+        }
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++)
+                tmp[i * n + j] = 0.5 * (a_in[i * n + j] + a_in[j * n + i]);
+        const int rc = gdft_eigh(bl, n, tmp, evals);
+        if (!rc) {
+            for (int k = 0; k < n; k++)
+                for (int r = 0; r < n; r++)
+                    evecs[r * n + k] = tmp[k * n + r];
+        }
+        gdft_arena_free(am);
+        return rc;
+    }
+    double *e = gdft_take_zeros((size_t)n * sizeof(double));
+    if (!e) {
         gdft_arena_free(am);
         return -1;
     }
-    memcpy(a, a_in, nn * sizeof(double));
-    memset(evecs, 0, nn * sizeof(double));
     for (int i = 0; i < n; i++)
-        evecs[i * n + i] = 1.0;
-    for (int sw = 0; sw < 100; sw++) {
-        double off = 0.0;
-        for (int p = 0; p < n; p++)
-            for (int q = p + 1; q < n; q++)
-                off += a[p * n + q] * a[p * n + q];
-        if (off < 1e-26)
-            break;
-        for (int p = 0; p < n - 1; p++) {
-            for (int q = p + 1; q < n; q++) {
-                const double apq = a[p * n + q];
-                if (fabs(apq) < 1e-16)
-                    continue;
-                const double app = a[p * n + p], aqq = a[q * n + q];
-                const double tau = (aqq - app) / (2.0 * apq);
-                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
-                const double c = 1.0 / sqrt(1.0 + t * t), s = t * c;
-                a[p * n + p] = app - t * apq;
-                a[q * n + q] = aqq + t * apq;
-                a[p * n + q] = a[q * n + p] = 0.0;
-                for (int r = 0; r < n; r++) {
-                    if (r == p || r == q)
-                        continue;
-                    const double arp = a[r * n + p], arq = a[r * n + q];
-                    a[r * n + p] = a[p * n + r] = c * arp - s * arq;
-                    a[r * n + q] = a[q * n + r] = s * arp + c * arq;
+        for (int j = 0; j < n; j++)
+            evecs[i * n + j] = 0.5 * (a_in[i * n + j] + a_in[j * n + i]);
+    /* Householder reduction to tridiagonal form (tred2). */
+    for (int i = n - 1; i > 0; i--) {
+        const int l = i - 1;
+        double h = 0.0, scale = 0.0;
+        if (l > 0) {
+            for (int k = 0; k <= l; k++)
+                scale += fabs(evecs[i * n + k]);
+            if (scale == 0.0) {
+                e[i] = evecs[i * n + l];
+            } else {
+                for (int k = 0; k <= l; k++) {
+                    evecs[i * n + k] /= scale;
+                    h += evecs[i * n + k] * evecs[i * n + k];
                 }
-                for (int r = 0; r < n; r++) {
-                    const double vp = evecs[r * n + p], vq = evecs[r * n + q];
-                    evecs[r * n + p] = c * vp - s * vq;
-                    evecs[r * n + q] = s * vp + c * vq;
+                double f = evecs[i * n + l];
+                double g = (f >= 0.0) ? -sqrt(h) : sqrt(h);
+                e[i] = scale * g;
+                h -= f * g;
+                evecs[i * n + l] = f - g;
+                f = 0.0;
+                for (int j = 0; j <= l; j++) {
+                    evecs[j * n + i] = evecs[i * n + j] / h;
+                    g = 0.0;
+                    for (int k = 0; k <= j; k++)
+                        g += evecs[j * n + k] * evecs[i * n + k];
+                    for (int k = j + 1; k <= l; k++)
+                        g += evecs[k * n + j] * evecs[i * n + k];
+                    e[j] = g / h;
+                    f += e[j] * evecs[i * n + j];
+                }
+                const double hh = f / (h + h);
+                for (int j = 0; j <= l; j++) {
+                    f = evecs[i * n + j];
+                    e[j] = g = e[j] - hh * f;
+                    for (int k = 0; k <= j; k++)
+                        evecs[j * n + k] -= (f * e[k] + g * evecs[i * n + k]);
                 }
             }
+        } else {
+            e[i] = evecs[i * n + l];
+        }
+        evals[i] = h;
+    }
+    evals[0] = 0.0;
+    e[0] = 0.0;
+    for (int i = 0; i < n; i++) {
+        if (evals[i] != 0.0) {
+            for (int j = 0; j < i; j++) {
+                double g = 0.0;
+                for (int k = 0; k < i; k++)
+                    g += evecs[i * n + k] * evecs[k * n + j];
+                for (int k = 0; k < i; k++)
+                    evecs[k * n + j] -= g * evecs[k * n + i];
+            }
+        }
+        evals[i] = evecs[i * n + i];
+        evecs[i * n + i] = 1.0;
+        for (int j = 0; j < i; j++)
+            evecs[j * n + i] = evecs[i * n + j] = 0.0;
+    }
+    /* Implicit QL with Wilkinson shift (tql2). */
+    for (int i = 1; i < n; i++)
+        e[i - 1] = e[i];
+    e[n - 1] = 0.0;
+    for (int l = 0; l < n; l++) {
+        int iter = 0;
+        for (;;) {
+            int m = l;
+            for (; m < n - 1; m++) {
+                const double dd = fabs(evals[m]) + fabs(evals[m + 1]);
+                if (fabs(e[m]) + dd == dd)
+                    break;
+            }
+            if (m == l)
+                break;
+            if (++iter > 60) {
+                gdft_arena_free(am);
+                return -1;
+            }
+            double g = (evals[l + 1] - evals[l]) / (2.0 * e[l]);
+            double r = hypot(g, 1.0);
+            g = evals[m] - evals[l] + e[l] / (g + (g >= 0.0 ? fabs(r) : -fabs(r)));
+            double s = 1.0, c = 1.0, p = 0.0;
+            for (int i = m - 1; i >= l; i--) {
+                const double f = s * e[i];
+                const double b = c * e[i];
+                r = hypot(f, g);
+                e[i + 1] = r;
+                if (r == 0.0) {
+                    evals[i + 1] -= p;
+                    e[m] = 0.0;
+                    break;
+                }
+                s = f / r;
+                c = g / r;
+                g = evals[i + 1] - p;
+                r = (evals[i] - g) * s + 2.0 * c * b;
+                p = s * r;
+                evals[i + 1] = g + p;
+                g = c * r - b;
+                for (int k = 0; k < n; k++) {
+                    const double fv = evecs[k * n + (i + 1)];
+                    evecs[k * n + (i + 1)] = s * evecs[k * n + i] + c * fv;
+                    evecs[k * n + i] = c * evecs[k * n + i] - s * fv;
+                }
+            }
+            if (r == 0.0 && l < m)
+                continue;
+            evals[l] -= p;
+            e[l] = g;
+            e[m] = 0.0;
         }
     }
-    for (int i = 0; i < n; i++)
-        evals[i] = a[i * n + i];
+    /* Sort ascending. */
     for (int i = 0; i < n - 1; i++) {
         int best = i;
         for (int j = i + 1; j < n; j++)
@@ -1310,7 +1405,7 @@ static void sella_bofill_update(int d, double *B, const double *dx, const double
     gdft_arena_free(am);
 }
 
-int gdft_opt_sella_pes(const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
+static int sella_pes_impl(const gdft_blas *bl, const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
     double *x_inout, gdft_sella_res *out) {
     if (!cfg || !pes_fn || !x_inout || !out || cfg->dof <= 0)
         return -1;
@@ -1386,7 +1481,7 @@ int gdft_opt_sella_pes(const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
         }
         grms = sqrt(g2 / (double)d);
 
-        sella_sym_eig(d, B, ev, U);
+        sella_eigh_cols(bl, d, B, ev, U);
         if (gmax < tol_max && grms < tol_rms && ev[0] < 0.0) {
             converged = 1;
             break;
@@ -1407,7 +1502,7 @@ int gdft_opt_sella_pes(const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
                 dg[i] = (gp[i] - gm[i]) / (2.0 * fd_h);
             }
             sella_bofill_update(d, B, dx, dg, nth);
-            sella_sym_eig(d, B, ev, U);
+            sella_eigh_cols(bl, d, B, ev, U);
         }
 
         /* Restricted-Step P-RFO (RS-P-RFO): maximize along mode 0, minimize along modes 1..d-1 within trust_r. */
@@ -1490,7 +1585,7 @@ int gdft_opt_sella_pes(const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
         }
     }
 
-    sella_sym_eig(d, B, ev, U);
+    sella_eigh_cols(bl, d, B, ev, U);
     out->converged = converged;
     out->iters = iters;
     out->n_evals = n_evals;
@@ -1536,7 +1631,12 @@ int gdft_opt_sella_run(const gdft_job *job, const gdft_sella_cfg *cfg_opt, doubl
     if (cfg.nthreads <= 0)
         cfg.nthreads = job->nthreads;
     sella_job_ctx ctx = { .job = job };
-    return gdft_opt_sella_pes(&cfg, sella_job_pes, &ctx, xyz_inout, out);
+    return sella_pes_impl(job->bl, &cfg, sella_job_pes, &ctx, xyz_inout, out);
+}
+
+int gdft_opt_sella_pes(const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
+    double *x_inout, gdft_sella_res *out) {
+    return sella_pes_impl(NULL, cfg, pes_fn, pes_ctx, x_inout, out);
 }
 
 

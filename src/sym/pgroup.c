@@ -224,10 +224,12 @@ int gdft_pg_rotc(int natm, const int *z, const double *xyz, const gdft_blas *bl,
 
 /* the molecule centered on its charge, and the operations found so far */
 typedef struct {
-    int natm, nops;
+    int natm, nops, nbuck;
     const int *z;
-    double tol, *xyz; /* (natm, 3) */
+    double tol, inv_cw, *xyz; /* (natm, 3) */
     int64_t *nums, *perm;
+    int *head, *next;
+    int64_t *cx, *cy, *cz;
     double op[PG_MAXOP][9];
 } mol_t;
 
@@ -287,8 +289,63 @@ static int has_op(const mol_t *m, const double *rot) {
     return 0;
 }
 
+static inline uint64_t pg_cell_hash(int64_t ix, int64_t iy, int64_t iz, int mask) {
+    return ((uint64_t)ix * 73856093ULL ^ (uint64_t)iy * 19349663ULL ^ (uint64_t)iz * 83492791ULL) & (uint64_t)mask;
+}
+
 static int maps(const mol_t *m, const double *rot) {
-    return gdft_chem_mop(m->natm, m->xyz, m->nums, rot, m->tol, m->perm, NULL) == 1;
+    const int n = m->natm;
+    const double tol2 = m->tol * m->tol;
+    const double inv_cw = m->inv_cw;
+    const int mask = m->nbuck - 1;
+    const gdft_mark mark = gdft_arena_mark();
+    uint8_t *used = gdft_take_zeros((size_t)n);
+    if (!used) {
+        gdft_arena_free(mark);
+        return 0;
+    }
+    for (int i = 0; i < n; i++) {
+        const double x = m->xyz[3 * i + 0], y = m->xyz[3 * i + 1], z = m->xyz[3 * i + 2];
+        const double mx = rot[0] * x + rot[1] * y + rot[2] * z;
+        const double my = rot[3] * x + rot[4] * y + rot[5] * z;
+        const double mz = rot[6] * x + rot[7] * y + rot[8] * z;
+        const int64_t zi = m->nums[i];
+        const int64_t gx = (int64_t)floor(mx * inv_cw);
+        const int64_t gy = (int64_t)floor(my * inv_cw);
+        const int64_t gz = (int64_t)floor(mz * inv_cw);
+        int best = -1;
+        double best_d2 = 1e300;
+        for (int64_t dx = -1; dx <= 1; dx++) {
+            const int64_t nx = gx + dx;
+            for (int64_t dy = -1; dy <= 1; dy++) {
+                const int64_t ny = gy + dy;
+                for (int64_t dz = -1; dz <= 1; dz++) {
+                    const int64_t nz = gz + dz;
+                    const uint64_t h = pg_cell_hash(nx, ny, nz, mask);
+                    for (int j = m->head[h]; j >= 0; j = m->next[j]) {
+                        if (m->nums[j] != zi || m->cx[j] != nx || m->cy[j] != ny || m->cz[j] != nz)
+                            continue;
+                        const double rx = m->xyz[3 * j + 0] - mx;
+                        const double ry = m->xyz[3 * j + 1] - my;
+                        const double rz = m->xyz[3 * j + 2] - mz;
+                        const double d2 = rx * rx + ry * ry + rz * rz;
+                        if (d2 < best_d2) {
+                            best_d2 = d2;
+                            best = j;
+                        }
+                    }
+                }
+            }
+        }
+        if (best < 0 || best_d2 > tol2 || used[best]) {
+            gdft_arena_free(mark);
+            return 0;
+        }
+        used[best] = 1;
+        m->perm[i] = best;
+    }
+    gdft_arena_free(mark);
+    return 1;
 }
 
 static void keep_op(mol_t *m, const double *rot) {
@@ -930,6 +987,34 @@ int gdft_pg_find(int natm, const int *z, const double *xyz, const gdft_blas *bl,
                 own[3 * a + k] = xyz[3 * a + k] - pg->ctr[k];
             if (dot3(own + 3 * a, own + 3 * a) > dot3(far, far))
                 memcpy(far, own + 3 * a, sizeof(far));
+        }
+        int nbuck = 16;
+        while (nbuck < 4 * natm)
+            nbuck <<= 1;
+        const double cw = fmax(2.0 * tol, 1e-3);
+        m->nbuck = nbuck;
+        m->inv_cw = 1.0 / cw;
+        m->head = gdft_take((size_t)nbuck * sizeof(int));
+        m->next = gdft_take((size_t)natm * sizeof(int));
+        m->cx = gdft_take((size_t)natm * sizeof(int64_t));
+        m->cy = gdft_take((size_t)natm * sizeof(int64_t));
+        m->cz = gdft_take((size_t)natm * sizeof(int64_t));
+        if (!m->head || !m->next || !m->cx || !m->cy || !m->cz) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (int b = 0; b < nbuck; b++)
+            m->head[b] = -1;
+        for (int a = 0; a < natm; a++) {
+            const int64_t ix = (int64_t)floor(own[3 * a + 0] * m->inv_cw);
+            const int64_t iy = (int64_t)floor(own[3 * a + 1] * m->inv_cw);
+            const int64_t iz = (int64_t)floor(own[3 * a + 2] * m->inv_cw);
+            m->cx[a] = ix;
+            m->cy[a] = iy;
+            m->cz[a] = iz;
+            const uint64_t h = pg_cell_hash(ix, iy, iz, nbuck - 1);
+            m->next[a] = m->head[h];
+            m->head[h] = a;
         }
         pg->linear = natm > 1 && unit3(far);
         for (int a = 0; a < natm && pg->linear; a++) {

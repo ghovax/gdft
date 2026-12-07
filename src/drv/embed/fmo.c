@@ -248,18 +248,117 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
         e_cor_tot += e1_cor[I];
     }
 
-    const int npairs = (nf * (nf - 1)) / 2;
-    int *pair_i = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
-    int *pair_j = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+    /* Spatial cell-list neighbor enumeration for FMO2/FMO3: O(N_frag) screened dimers and trimers. */
+    double *fctr = gdft_take_zeros((size_t)(3 * nf) * sizeof(double));
+    double *frad = gdft_take_zeros((size_t)nf * sizeof(double));
+    int *fcnt = gdft_take_zeros((size_t)nf * sizeof(int));
+    for (int a = 0; a < m->natm; a++) {
+        const int f = opts->atom_frag[a];
+        if (f >= 0 && f < nf) {
+            fctr[3 * f + 0] += m->xyz_d[3 * a + 0];
+            fctr[3 * f + 1] += m->xyz_d[3 * a + 1];
+            fctr[3 * f + 2] += m->xyz_d[3 * a + 2];
+            fcnt[f]++;
+        }
+    }
+    for (int f = 0; f < nf; f++) {
+        if (fcnt[f] > 0) {
+            fctr[3 * f + 0] /= (double)fcnt[f];
+            fctr[3 * f + 1] /= (double)fcnt[f];
+            fctr[3 * f + 2] /= (double)fcnt[f];
+        }
+    }
+    double max_frad = 0.0;
+    for (int a = 0; a < m->natm; a++) {
+        const int f = opts->atom_frag[a];
+        if (f >= 0 && f < nf) {
+            const double dx = m->xyz_d[3 * a + 0] - fctr[3 * f + 0];
+            const double dy = m->xyz_d[3 * a + 1] - fctr[3 * f + 1];
+            const double dz = m->xyz_d[3 * a + 2] - fctr[3 * f + 2];
+            const double r = sqrt(dx * dx + dy * dy + dz * dz);
+            if (r > frad[f])
+                frad[f] = r;
+            if (r > max_frad)
+                max_frad = r;
+        }
+    }
+    const double rc2 = (opts->r_cut_dimer > 0.0) ? opts->r_cut_dimer : (nf > 12 ? 15.0 : 0.0);
+    const double rc3 = (opts->r_cut_trimer > 0.0) ? opts->r_cut_trimer : (rc2 > 0.0 ? rc2 : (nf > 10 ? 10.0 : 0.0));
+
+    int *pair_i = NULL, *pair_j = NULL;
+    int npairs = 0;
+    if (rc2 > 0.0 && nf > 16) {
+        const double cw = rc2 + 2.0 * max_frad + 1e-3;
+        const double inv_cw = 1.0 / cw;
+        int nbuck = 16;
+        while (nbuck < 4 * nf)
+            nbuck <<= 1;
+        const int bmask = nbuck - 1;
+        int *head = gdft_take((size_t)nbuck * sizeof(int));
+        int *next = gdft_take((size_t)nf * sizeof(int));
+        int64_t *cx = gdft_take((size_t)nf * sizeof(int64_t));
+        int64_t *cy = gdft_take((size_t)nf * sizeof(int64_t));
+        int64_t *cz = gdft_take((size_t)nf * sizeof(int64_t));
+        for (int b = 0; b < nbuck; b++)
+            head[b] = -1;
+        for (int f = 0; f < nf; f++) {
+            cx[f] = (int64_t)floor(fctr[3 * f + 0] * inv_cw);
+            cy[f] = (int64_t)floor(fctr[3 * f + 1] * inv_cw);
+            cz[f] = (int64_t)floor(fctr[3 * f + 2] * inv_cw);
+            const uint64_t h = ((uint64_t)cx[f] * 73856093ULL ^ (uint64_t)cy[f] * 19349663ULL ^ (uint64_t)cz[f] * 83492791ULL) & (uint64_t)bmask;
+            next[f] = head[h];
+            head[h] = f;
+        }
+        for (int pass_p = 0; pass_p < 2; pass_p++) {
+            int cnt = 0;
+            for (int I = 0; I < nf; I++) {
+                for (int64_t dx = -1; dx <= 1; dx++) {
+                    const int64_t nx = cx[I] + dx;
+                    for (int64_t dy = -1; dy <= 1; dy++) {
+                        const int64_t ny = cy[I] + dy;
+                        for (int64_t dz = -1; dz <= 1; dz++) {
+                            const int64_t nz = cz[I] + dz;
+                            const uint64_t h = ((uint64_t)nx * 73856093ULL ^ (uint64_t)ny * 19349663ULL ^ (uint64_t)nz * 83492791ULL) & (uint64_t)bmask;
+                            for (int J = head[h]; J >= 0; J = next[J]) {
+                                if (J <= I || cx[J] != nx || cy[J] != ny || cz[J] != nz)
+                                    continue;
+                                const double ddx = fctr[3 * I + 0] - fctr[3 * J + 0];
+                                const double ddy = fctr[3 * I + 1] - fctr[3 * J + 1];
+                                const double ddz = fctr[3 * I + 2] - fctr[3 * J + 2];
+                                if (sqrt(ddx * ddx + ddy * ddy + ddz * ddz) - frad[I] - frad[J] > rc2)
+                                    continue;
+                                if (pass_p == 1) {
+                                    pair_i[cnt] = I;
+                                    pair_j[cnt] = J;
+                                }
+                                cnt++;
+                            }
+                        }
+                    }
+                }
+            }
+            if (pass_p == 0) {
+                npairs = cnt;
+                pair_i = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+                pair_j = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+            }
+        }
+    } else {
+        npairs = (nf * (nf - 1)) / 2;
+        pair_i = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+        pair_j = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(int));
+        int cnt = 0;
+        for (int I = 0; I < nf; I++)
+            for (int J = I + 1; J < nf; J++) {
+                pair_i[cnt] = I;
+                pair_j[cnt] = J;
+                cnt++;
+            }
+    }
+
     double *d2_scf = gdft_take_zeros((size_t)(npairs > 0 ? npairs : 1) * sizeof(double));
     double *d2_cor = gdft_take_zeros((size_t)(npairs > 0 ? npairs : 1) * sizeof(double));
-    int pidx = 0;
-    for (int I = 0; I < nf; I++)
-        for (int J = I + 1; J < nf; J++) {
-            pair_i[pidx] = I;
-            pair_j[pidx] = J;
-            pidx++;
-        }
+    uint8_t *dim_active = gdft_take_zeros((size_t)(nf * nf));
     int err_dim = 0;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_dim) if (npairs > 1 && nth > 1)
@@ -268,7 +367,7 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
         if (err_dim) continue;
         const int I = pair_i[p], J = pair_j[p];
         const double dist = fmo_min_frag_dist(m, opts->atom_frag, I, J);
-        if (opts->r_cut_dimer > 0.0 && dist > opts->r_cut_dimer) {
+        if (rc2 > 0.0 && dist > rc2) {
             const double e_es_ij = fmo_pair_es(m, opts->atom_frag, emb_q, I, J);
             e2_scf[I * nf + J] = e1_scf[I] + e1_scf[J] - e_es_ij;
             e2_cor[I * nf + J] = e1_cor[I] + e1_cor[J];
@@ -290,6 +389,7 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
         e2_cor[I * nf + J] = ec;
         d2_scf[p] = es - e1_scf[I] - e1_scf[J];
         d2_cor[p] = ec - e1_cor[I] - e1_cor[J];
+        dim_active[I * nf + J] = 1;
         gdft_arena_free(tmark);
     }
     if (err_dim) {
@@ -301,23 +401,57 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
         e_cor_tot += d2_cor[p];
     }
 
-    /* Step 3: Electrostatically embedded trimers (I < J < K) for EE-MBE(3) in parallel */
+    /* Step 3: Electrostatically embedded trimers (I < J < K) enumerated from active neighbor adjacency (O(N_frag)). */
     if (order >= 3 && nf >= 3) {
-        const int ntris = (nf * (nf - 1) * (nf - 2)) / 6;
-        int *tri_i = gdft_take((size_t)ntris * sizeof(int));
-        int *tri_j = gdft_take((size_t)ntris * sizeof(int));
-        int *tri_k = gdft_take((size_t)ntris * sizeof(int));
-        double *d3_scf_arr = gdft_take_zeros((size_t)ntris * sizeof(double));
-        double *d3_cor_arr = gdft_take_zeros((size_t)ntris * sizeof(double));
-        int tidx = 0;
+        int *adj_off = gdft_take_zeros((size_t)(nf + 1) * sizeof(int));
         for (int I = 0; I < nf; I++)
             for (int J = I + 1; J < nf; J++)
-                for (int K = J + 1; K < nf; K++) {
-                    tri_i[tidx] = I;
-                    tri_j[tidx] = J;
-                    tri_k[tidx] = K;
-                    tidx++;
+                if (rc3 <= 0.0 || dim_active[I * nf + J])
+                    adj_off[I + 1]++;
+        for (int I = 0; I < nf; I++)
+            adj_off[I + 1] += adj_off[I];
+        int *adj_nb = gdft_take((size_t)(adj_off[nf] > 0 ? adj_off[nf] : 1) * sizeof(int));
+        int *cur_off = gdft_take((size_t)nf * sizeof(int));
+        memcpy(cur_off, adj_off, (size_t)nf * sizeof(int));
+        for (int I = 0; I < nf; I++)
+            for (int J = I + 1; J < nf; J++)
+                if (rc3 <= 0.0 || dim_active[I * nf + J])
+                    adj_nb[cur_off[I]++] = J;
+
+        int *tri_i = NULL, *tri_j = NULL, *tri_k = NULL;
+        int ntris = 0;
+        for (int pass_t = 0; pass_t < 2; pass_t++) {
+            int cnt = 0;
+            for (int I = 0; I < nf; I++) {
+                for (int a = adj_off[I]; a < adj_off[I + 1]; a++) {
+                    const int J = adj_nb[a];
+                    for (int b = a + 1; b < adj_off[I + 1]; b++) {
+                        const int K = adj_nb[b];
+                        if (rc3 > 0.0) {
+                            const double d1 = fmo_min_frag_dist(m, opts->atom_frag, I, J);
+                            const double d2 = fmo_min_frag_dist(m, opts->atom_frag, I, K);
+                            const double d3 = fmo_min_frag_dist(m, opts->atom_frag, J, K);
+                            if (d1 > rc3 && d2 > rc3 && d3 > rc3)
+                                continue;
+                        }
+                        if (pass_t == 1) {
+                            tri_i[cnt] = I;
+                            tri_j[cnt] = J;
+                            tri_k[cnt] = K;
+                        }
+                        cnt++;
+                    }
                 }
+            }
+            if (pass_t == 0) {
+                ntris = cnt;
+                tri_i = gdft_take((size_t)(ntris > 0 ? ntris : 1) * sizeof(int));
+                tri_j = gdft_take((size_t)(ntris > 0 ? ntris : 1) * sizeof(int));
+                tri_k = gdft_take((size_t)(ntris > 0 ? ntris : 1) * sizeof(int));
+            }
+        }
+        double *d3_scf_arr = gdft_take_zeros((size_t)(ntris > 0 ? ntris : 1) * sizeof(double));
+        double *d3_cor_arr = gdft_take_zeros((size_t)(ntris > 0 ? ntris : 1) * sizeof(double));
         int err_tri = 0;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(| : err_tri) if (ntris > 1 && nth > 1)
@@ -325,13 +459,6 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
         for (int t = 0; t < ntris; t++) {
             if (err_tri) continue;
             const int I = tri_i[t], J = tri_j[t], K = tri_k[t];
-            if (opts->r_cut_trimer > 0.0) {
-                const double d1 = fmo_min_frag_dist(m, opts->atom_frag, I, J);
-                const double d2 = fmo_min_frag_dist(m, opts->atom_frag, I, K);
-                const double d3 = fmo_min_frag_dist(m, opts->atom_frag, J, K);
-                if (d1 > opts->r_cut_trimer && d2 > opts->r_cut_trimer && d3 > opts->r_cut_trimer)
-                    continue;
-            }
             const gdft_mark tmark = gdft_arena_mark();
             int *in_loc = gdft_take_zeros((size_t)nf * sizeof(int));
             in_loc[I] = 1;

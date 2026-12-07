@@ -300,10 +300,15 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
 
     const gdft_mark mark = gdft_arena_mark();
     const int64_t nplane = (int64_t)ng[1] * ng[2];
-    int64_t *all_sh = gdft_take((size_t)m->nbas * sizeof(int64_t));
-    double *pts = gdft_take((size_t)(3 * nplane) * sizeof(double));
-    double *ao = gdft_take((size_t)((int64_t)n * nplane) * sizeof(double));
-    double *tmp = gdft_take((size_t)((int64_t)n * nplane) * sizeof(double));
+    const int tile_sz = 8;
+    const int64_t max_tile = (int64_t)tile_sz * (int64_t)tile_sz;
+    double *sh_rad2 = gdft_take((size_t)m->nbas * sizeof(double));
+    int64_t *act_sh = gdft_take((size_t)m->nbas * sizeof(int64_t));
+    int64_t *act_ao = gdft_take((size_t)n * sizeof(int64_t));
+    double *pts_t = gdft_take((size_t)(3 * max_tile) * sizeof(double));
+    double *ao = gdft_take((size_t)((int64_t)n * max_tile) * sizeof(double));
+    double *tmp = gdft_take((size_t)((int64_t)n * max_tile) * sizeof(double));
+    double *d_sub = gdft_take((size_t)((int64_t)n * n) * sizeof(double));
     double *vals = gdft_take((size_t)nplane * sizeof(double));
     double *df_buf = NULL;
     const double *D_use = w->D_f;
@@ -315,89 +320,136 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
             D_use = df_buf;
         }
     }
-    if (!all_sh || !pts || !ao || !tmp || !vals) {
+    if (!sh_rad2 || !act_sh || !act_ao || !pts_t || !ao || !tmp || !d_sub || !vals) {
         gdft_arena_free(mark);
         return -1;
     }
-    for (int sh = 0; sh < m->nbas; sh++)
-        all_sh[sh] = sh;
+    /* Precompute per-shell radial extent for spatial bounding-box tile screening (O(G * N^2) -> O(G)). */
+    for (int sh = 0; sh < m->nbas; sh++) {
+        double amin = 1e30;
+        const int64_t p0 = m->xc_basis.prim0[sh], np = m->xc_basis.nprim[sh];
+        for (int64_t k = 0; k < np; k++) {
+            const double a = m->xc_basis.expn[p0 + k];
+            if (a > 0.0 && a < amin)
+                amin = a;
+        }
+        if (amin > 1e20)
+            amin = 1.0;
+        const double rcut = sqrt(28.0 / (amin > 1e-6 ? amin : 1e-6)) + 1.5 * (double)m->xc_basis.lmom[sh];
+        sh_rad2[sh] = rcut * rcut;
+    }
     const int homo = m->nel[0] > 0 ? m->nel[0] - 1 : 0;
 
     for (int ix = 0; ix < ng[0]; ix++) {
         const double x = org[0] + (double)ix * step[0];
-        for (int iy = 0; iy < ng[1]; iy++) {
-            const double y = org[1] + (double)iy * step[1];
-            for (int iz = 0; iz < ng[2]; iz++) {
-                const int64_t p = (int64_t)iy * ng[2] + iz;
-                pts[p] = x;
-                pts[nplane + p] = y;
-                pts[2 * nplane + p] = org[2] + (double)iz * step[2];
-            }
-        }
-        if (kind == 3) {
-            /* Electrostatic potential: nuclear + smooth promolecular/Mulliken electronic potential */
-            for (int64_t p = 0; p < nplane; p++) {
-                const double gx = pts[p], gy = pts[nplane + p], gz = pts[2 * nplane + p];
-                double v = 0.0;
-                for (int a = 0; a < m->natm; a++) {
-                    const double dx = gx - m->xyz_f[3 * a + 0];
-                    const double dy = gy - m->xyz_f[3 * a + 1];
-                    const double dz = gz - m->xyz_f[3 * a + 2];
-                    const double r = sqrt(dx * dx + dy * dy + dz * dz);
-                    v += (double)m->zval[a] / (r > 0.25 ? r : 0.25);
-                }
-                vals[p] = v;
-            }
-            if (gdft_xc_bas_eval(&m->xc_basis, pts, nplane, 64, 0, all_sh, m->nbas, n, job->nthreads, ao) == 0 && D_use) {
-                for (int64_t p = 0; p < nplane; p++) {
-                    double rho = 0.0;
-                    for (int mu = 0; mu < n; mu++) {
-                        const double pm = ao[(int64_t)mu * nplane + p];
-                        double s = 0.0;
-                        for (int nu = 0; nu < n; nu++)
-                            s += D_use[mu * n + nu] * ao[(int64_t)nu * nplane + p];
-                        rho += pm * s;
+        memset(vals, 0, (size_t)nplane * sizeof(double));
+        for (int iy0 = 0; iy0 < ng[1]; iy0 += tile_sz) {
+            const int iy1 = (iy0 + tile_sz < ng[1]) ? (iy0 + tile_sz) : ng[1];
+            const double by0 = org[1] + (double)iy0 * step[1];
+            const double by1 = org[1] + (double)(iy1 - 1) * step[1];
+            for (int iz0 = 0; iz0 < ng[2]; iz0 += tile_sz) {
+                const int iz1 = (iz0 + tile_sz < ng[2]) ? (iz0 + tile_sz) : ng[2];
+                const double bz0 = org[2] + (double)iz0 * step[2];
+                const double bz1 = org[2] + (double)(iz1 - 1) * step[2];
+                const int64_t ntile = (int64_t)(iy1 - iy0) * (int64_t)(iz1 - iz0);
+
+                int64_t tp = 0;
+                for (int iy = iy0; iy < iy1; iy++) {
+                    const double y = org[1] + (double)iy * step[1];
+                    for (int iz = iz0; iz < iz1; iz++) {
+                        pts_t[tp] = x;
+                        pts_t[ntile + tp] = y;
+                        pts_t[2 * ntile + tp] = org[2] + (double)iz * step[2];
+                        tp++;
                     }
-                    vals[p] -= rho;
                 }
-            }
-        } else if (gdft_xc_bas_eval(&m->xc_basis, pts, nplane, 64, 0, all_sh, m->nbas, n, job->nthreads, ao) == 0) {
-            if (kind == 2 && w->C) {
-                for (int64_t p = 0; p < nplane; p++) {
-                    double psi = 0.0;
-                    for (int mu = 0; mu < n; mu++)
-                        psi += (double)w->C[(size_t)mu * (size_t)nmo + (size_t)homo] * ao[(int64_t)mu * nplane + p];
-                    vals[p] = psi;
+
+                /* Screen shells against tile axis-aligned bounding box. */
+                int64_t nact_sh = 0, nact = 0;
+                for (int sh = 0; sh < m->nbas; sh++) {
+                    const double cx = m->xc_basis.ctrs[3 * sh + 0];
+                    const double cy = m->xc_basis.ctrs[3 * sh + 1];
+                    const double cz = m->xc_basis.ctrs[3 * sh + 2];
+                    const double dx = cx - x;
+                    const double dy = (cy < by0) ? (by0 - cy) : (cy > by1 ? cy - by1 : 0.0);
+                    const double dz = (cz < bz0) ? (bz0 - cz) : (cz > bz1 ? cz - bz1 : 0.0);
+                    if (dx * dx + dy * dy + dz * dz <= sh_rad2[sh]) {
+                        act_sh[nact_sh++] = sh;
+                        const int64_t f0 = m->xc_basis.fn0[sh], nf = m->xc_basis.nfn[sh];
+                        for (int64_t f = 0; f < nf; f++)
+                            act_ao[nact++] = f0 + f;
+                    }
                 }
-            } else if (D_use) {
-                /* Density: rho(p) = sum_mu ao(mu, p) * (D * ao)(mu, p) */
-                if (job->bl && job->bl->dgemm) {
-                    job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nplane, n, 1.0, D_use, n, ao, nplane, 0.0, tmp, nplane);
-                    memset(vals, 0, (size_t)nplane * sizeof(double));
-                    for (int mu = 0; mu < n; mu++) {
-                        const double *am = ao + (int64_t)mu * nplane;
-                        const double *tm = tmp + (int64_t)mu * nplane;
-                        for (int64_t p = 0; p < nplane; p++)
-                            vals[p] += am[p] * tm[p];
+
+                double tile_vals[64];
+                if (kind == 3) {
+                    for (int64_t p = 0; p < ntile; p++) {
+                        const double gx = pts_t[p], gy = pts_t[ntile + p], gz = pts_t[2 * ntile + p];
+                        double v = 0.0;
+                        for (int a = 0; a < m->natm; a++) {
+                            const double dx = gx - m->xyz_f[3 * a + 0];
+                            const double dy = gy - m->xyz_f[3 * a + 1];
+                            const double dz = gz - m->xyz_f[3 * a + 2];
+                            const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                            v += (double)m->zval[a] / (r > 0.25 ? r : 0.25);
+                        }
+                        tile_vals[p] = v;
                     }
                 } else {
-                    for (int64_t p = 0; p < nplane; p++) {
-                        double rho = 0.0;
-                        for (int mu = 0; mu < n; mu++) {
-                            const double pm = ao[(int64_t)mu * nplane + p];
-                            double s = 0.0;
-                            for (int nu = 0; nu < n; nu++)
-                                s += D_use[mu * n + nu] * ao[(int64_t)nu * nplane + p];
-                            rho += pm * s;
+                    for (int64_t p = 0; p < ntile; p++)
+                        tile_vals[p] = 0.0;
+                }
+
+                if (nact > 0 && gdft_xc_bas_eval(&m->xc_basis, pts_t, ntile, 64, 0, act_sh, nact_sh, nact, job->nthreads, ao) == 0) {
+                    if (kind == 2 && w->C) {
+                        for (int64_t p = 0; p < ntile; p++) {
+                            double psi = 0.0;
+                            for (int64_t mu = 0; mu < nact; mu++)
+                                psi += (double)w->C[(size_t)act_ao[mu] * (size_t)nmo + (size_t)homo] * ao[mu * ntile + p];
+                            tile_vals[p] = psi;
                         }
-                        vals[p] = rho;
+                    } else if (D_use) {
+                        for (int64_t i = 0; i < nact; i++) {
+                            const double *drow = D_use + act_ao[i] * n;
+                            double *srow = d_sub + i * nact;
+                            for (int64_t j = 0; j < nact; j++)
+                                srow[j] = drow[act_ao[j]];
+                        }
+                        if (job->bl && job->bl->dgemm) {
+                            job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nact, ntile, nact, 1.0, d_sub, nact, ao, ntile, 0.0, tmp, ntile);
+                            for (int64_t mu = 0; mu < nact; mu++) {
+                                const double *am = ao + mu * ntile;
+                                const double *tm = tmp + mu * ntile;
+                                if (kind == 3) {
+                                    for (int64_t p = 0; p < ntile; p++)
+                                        tile_vals[p] -= am[p] * tm[p];
+                                } else {
+                                    for (int64_t p = 0; p < ntile; p++)
+                                        tile_vals[p] += am[p] * tm[p];
+                                }
+                            }
+                        } else {
+                            for (int64_t p = 0; p < ntile; p++) {
+                                double rho = 0.0;
+                                for (int64_t mu = 0; mu < nact; mu++) {
+                                    const double pm = ao[mu * ntile + p];
+                                    const double *drow = d_sub + mu * nact;
+                                    double acc = 0.0;
+                                    for (int64_t nu = 0; nu < nact; nu++)
+                                        acc += drow[nu] * ao[nu * ntile + p];
+                                    rho += pm * acc;
+                                }
+                                tile_vals[p] = (kind == 3) ? (tile_vals[p] - rho) : rho;
+                            }
+                        }
                     }
                 }
-            } else {
-                memset(vals, 0, (size_t)nplane * sizeof(double));
+
+                tp = 0;
+                for (int iy = iy0; iy < iy1; iy++)
+                    for (int iz = iz0; iz < iz1; iz++)
+                        vals[(int64_t)iy * ng[2] + iz] = tile_vals[tp++];
             }
-        } else {
-            memset(vals, 0, (size_t)nplane * sizeof(double));
         }
         for (int iy = 0; iy < ng[1]; iy++) {
             int col = 0;
