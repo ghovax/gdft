@@ -76,15 +76,6 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     const int64_t core = nzc > frz ? nzc : frz;
     const int ns = m->nspin;
 
-    const char *env_can = getenv("GDFT_MP2_CANONICAL");
-    const int force_can = (env_can && env_can[0] == '1');
-    const int64_t o_max = (ns == 1) ? (m->nel[0] - core)
-                                    : ((m->nel[0] > m->nel[1] ? m->nel[0] : m->nel[1]) - core);
-    if (!force_can && (o_max >= 64 || n >= 512) && job->ci && job->ci->r && job->ci->ovlp) {
-        if (gdft_dlpno_mp2_run(w, job, m, NULL, e_corr, NULL) == 0)
-            return 0;
-    }
-
     if (ns == 1) {
         const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
         if (o <= 0 || v <= 0)

@@ -475,20 +475,6 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
     }
     if ((ns == 1 && (o[0] <= 0 || v[0] <= 0)) || (ns == 2 && (o[0] <= 0 || v[0] <= 0) && (o[1] <= 0 || v[1] <= 0)))
         return 0;
-    const char *env_can = getenv("GDFT_MP2_CANONICAL");
-    const int force_can = (env_can && env_can[0] == '1');
-    const int64_t o_max = (ns == 1) ? o[0] : (o[0] > o[1] ? o[0] : o[1]);
-    if (!force_can && ns == 1 && (o_max >= 64 || n >= 512) && job->ci && job->ci->r && job->ci->ovlp) {
-        const gdft_mark dm = gdft_arena_mark();
-        double *g_dlp = gdft_take_zeros((size_t)(3 * m->natm) * sizeof(double));
-        if (g_dlp && gdft_dlpno_mp2_grad(w, job, m, grid, 0.0, 0.0, NULL, g_dlp) == 0) {
-            for (int i = 0; i < 3 * m->natm; i++)
-                grad[i] += wt * g_dlp[i];
-            gdft_arena_free(dm);
-            return 0;
-        }
-        gdft_arena_free(dm);
-    }
     const int64_t dim = off[ns];
 
     double *b_ov[2] = { NULL, NULL }, *gamma[2] = { NULL, NULL };
