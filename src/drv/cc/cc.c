@@ -2377,7 +2377,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     const size_t t1_mem_raw = (job->nthreads >= 16) ? ((dlpno_mem_cap * 3) / 4) : dlpno_mem_cap;
     const size_t t1_mem_cap = (t1_mem_raw > ((size_t)4 * 1024 * 1024 * 1024))
         ? ((size_t)4 * 1024 * 1024 * 1024) : t1_mem_raw;
-    const int large_cc = (o >= 18 || n >= 220);
+    const int large_cc = (o >= 18 || n >= 160);
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
     const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
     const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
@@ -5883,7 +5883,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         const int64_t v = w->nmo - mol->nel[0];
         if (mol->nspin == 2 || (mol->nspin == 1 && (v > 28 || (o > 4 && v > 16)))) {
             const int small_uhf = (mol->nspin == 2 && (mol->nel[0] + mol->nel[1] - 2 * core) <= 18 && (2 * w->nmo - mol->nel[0] - mol->nel[1]) <= 64);
-            const int large_mol = (mol->nspin == 1 && (o >= 18 || w->n >= 220));
+            const int large_mol = (mol->nspin == 1 && (o >= 18 || w->n >= 160));
             const gdft_dlpno_opts vtight = small_uhf
                 ? (gdft_dlpno_opts) { .tcut_pno = 0.0, .tcut_pairs = 0.0, .tcut_tno = 0.0, .tcut_do = 0.0 }
                 : (large_mol
