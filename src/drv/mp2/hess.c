@@ -2975,6 +2975,8 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     }
 
     const double hr_t1 = gdft_trc_now();
+    { GDFT_SPAN(sp_hr1, "mp2h", "mp2h_resp_mobov"); GDFT_SPAN_ARG(sp_hr1, "sec", hr_t1 - hr_t0); }
+    gdft_trc_flush();
     /* 5b. Batched MP2 1-PDM & 3-index 2-PDM response. */
     for (int s = 0; s < ns && !status; s++) {
         if (o[s] <= 0 || v[s] <= 0)
@@ -3633,6 +3635,8 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
 
     mp2_blas_restore(bl, sv_hr_v);
     const double hr_t2 = gdft_trc_now();
+    { GDFT_SPAN(sp_hr2, "mp2h", "mp2h_resp_pdm"); GDFT_SPAN_ARG(sp_hr2, "sec", hr_t2 - hr_t1); }
+    gdft_trc_flush();
     /* 6. Batched Z-vector solve for all nx perturbations. */
     if (!status && dim > 0)
         status = gdft_cphf_zvec_batch(w, job, m, grid, nxu, rhs_z, z_d);
@@ -4089,6 +4093,7 @@ static int gdft_mp2_hess_impl(const gdft_wfn *w, const gdft_job *job, const gdft
         GDFT_MP2_PROBE("unrel", &ctx);
     if (!status)
         status = mp2_hess_explicit(&ctx);
+    gdft_trc_flush();
     gdft_trc_flush();
     if (!status)
         GDFT_MP2_PROBE("explicit", &ctx);
