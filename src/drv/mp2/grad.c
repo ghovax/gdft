@@ -586,8 +586,23 @@ int gdft_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
         for (int64_t e = 0; e < nn; e++)
             p_tot_sum[e] += p_tot[s][e];
     }
-    if (!status)
-        status = mp2_fock_resp(w, job, m, grid, (const double *const *)p_tot, xc_map, v_tot);
+    if (!status) {
+        const gdft_mark rm = gdft_arena_mark();
+        double *p_rel[2] = { NULL, NULL };
+        for (int s = 0; s < ns; s++) {
+            p_rel[s] = gdft_take((size_t)nn * sizeof(double));
+            if (!p_rel[s]) { status = -1; break; }
+            for (int64_t e = 0; e < nn; e++)
+                p_rel[s][e] = p_tot[s][e] - p_unrel[s][e];
+        }
+        if (!status)
+            status = mp2_fock_resp(w, job, m, grid, (const double *const *)p_rel, xc_map, v_tot);
+        if (!status)
+            for (int s = 0; s < ns; s++)
+                for (int64_t e = 0; e < nn; e++)
+                    v_tot[s][e] += v_unrel[s][e];
+        gdft_arena_free(rm);
+    }
     if (!status)
         status = mp2_weighted_dens(w, job, ns, core, O, o, v, off, p_oo_full, p_vv, y_pi, y_pa, z_sol, v_tot, w_mp2);
     if (!status)
