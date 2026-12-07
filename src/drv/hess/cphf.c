@@ -1636,7 +1636,7 @@ static int cphf_dcpscf_bcsr_g_cb(const gdft_bcsr *X, gdft_bcsr *GX, void *vctx, 
             if (w->cosx != NULL && w->cosx_grid != NULL) {
                 if (gdft_cosx_ex((const gdft_cosx *)w->cosx, bl, dc->job->ci, &w->cosx_grid->xc_grid,
                         c->m->atm, c->m->natm, c->m->bas, c->m->nbas, c->m->env, (int)c->m->env_len,
-                        D_ao, 1, nth, K_ao) == 0) {
+                        D_ao, nth, K_ao) == 0) {
                     for (int64_t i = 0; i < nn; i++) G_ao[i] -= hyb * K_ao[i];
                 }
             } else if (!w->df.pack) {

@@ -107,9 +107,10 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
 #ifdef _OPENMP
 #pragma omp parallel for num_threads(nth) if (n >= 64 && nth > 1)
 #endif
-    for (int64_t i = 0; i < n; i++)
+    for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < n; j++)
             Q_o[i * n + j] = (i == j ? 1.0 : 0.0) - P_o[i * n + j];
+    }
 
     /* Build effective perturbation H_eff = Hx_ao + (overlap Pulay terms if Sx_ao != NULL) */
     double *Heff_ao = gdft_take(nn * sizeof(double));
