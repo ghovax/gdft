@@ -1215,8 +1215,6 @@ static int nmr_j_solve_cphf(const gdft_blas *bl, int64_t nfit, int64_t o, int64_
         return -1;
     }
     const int nth = nthreads > 1 ? nthreads : 1;
-    const int sv_bl_nmr = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
-    if (nth > 1 && bl->set_threads) bl->set_threads(1);
 #pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && nfit >= 4)
     for (int64_t P = 0; P < nfit; P++) {
         const double *bp = b_mo + P * m2;
@@ -1228,7 +1226,10 @@ static int nmr_j_solve_cphf(const gdft_blas *bl, int64_t nfit, int64_t o, int64_
                 b_ov[P * dim + i * v + a] = bp[i * nmo + (o + a)];
     }
 
-#pragma omp parallel num_threads(nth) if (nth > 1 && nrhs > 1)
+    const int par_rhs = (nth > 1 && nrhs > 1);
+    const int sv_bl_nmr = (par_rhs && bl->get_threads) ? bl->get_threads() : 0;
+    if (par_rhs && bl->set_threads) bl->set_threads(1);
+#pragma omp parallel num_threads(nth) if (par_rhs)
     {
         const gdft_mark tmk = gdft_arena_mark();
         double *r = gdft_take((size_t)dim * sizeof(double));
@@ -1435,16 +1436,17 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
             }
             status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 1, natm, h_fc, u_fc, job->nthreads);
             if (!status) {
-                for (int A = 0; A < natm; A++) {
-                    const double gA = nmr_gamma_nuc(m.z[A]);
-                    for (int B = A + 1; B < natm; B++) {
-                        const double gB = nmr_gamma_nuc(m.z[B]);
-                        double dot = 0.0;
-                        for (int64_t k = 0; k < dim; k++)
-                            dot += h_fc[(int64_t)A * dim + k] * u_fc[(int64_t)B * dim + k];
-                        /* Factor 4 from 2 spins * 2 in perturbation energy; positive for H2. */
-                        const double jfc = -4.0 * c_fc * gA * gB * dot;
-                        out->j_fc[A * natm + B] = out->j_fc[B * natm + A] = jfc;
+                double *jmat = gdft_take_zeros((size_t)((int64_t)natm * natm) * sizeof(double));
+                if (jmat) {
+                    bl->dgemm(101, 111, 112, natm, natm, dim, 1.0, h_fc, dim, u_fc, dim, 0.0, jmat, natm);
+                    for (int A = 0; A < natm; A++) {
+                        const double gA = nmr_gamma_nuc(m.z[A]);
+                        for (int B = A + 1; B < natm; B++) {
+                            const double gB = nmr_gamma_nuc(m.z[B]);
+                            /* Factor 4 from 2 spins * 2 in perturbation energy; positive for H2. */
+                            const double jfc = -4.0 * c_fc * gA * gB * jmat[(int64_t)A * natm + B];
+                            out->j_fc[A * natm + B] = out->j_fc[B * natm + A] = jfc;
+                        }
                     }
                 }
             }
@@ -1472,16 +1474,16 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
                     }
                     status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 0, 3 * natm, h_pso, u_pso, job->nthreads);
                     if (!status) {
-                        for (int A = 0; A < natm; A++) {
-                            const double gA = nmr_gamma_nuc(m.z[A]);
-                            for (int B = A + 1; B < natm; B++) {
-                                const double gB = nmr_gamma_nuc(m.z[B]);
-                                double dot = 0.0;
-                                for (int ax = 0; ax < 3; ax++)
-                                    for (int64_t k = 0; k < dim; k++)
-                                        dot += h_pso[(int64_t)(3 * A + ax) * dim + k] * u_pso[(int64_t)(3 * B + ax) * dim + k];
-                                const double jpso = (4.0 / 3.0) * c_orb * gA * gB * dot;
-                                out->j_pso[A * natm + B] = out->j_pso[B * natm + A] = jpso;
+                        double *jmat = gdft_take_zeros((size_t)((int64_t)natm * natm) * sizeof(double));
+                        if (jmat) {
+                            bl->dgemm(101, 111, 112, natm, natm, 3 * dim, 1.0, h_pso, 3 * dim, u_pso, 3 * dim, 0.0, jmat, natm);
+                            for (int A = 0; A < natm; A++) {
+                                const double gA = nmr_gamma_nuc(m.z[A]);
+                                for (int B = A + 1; B < natm; B++) {
+                                    const double gB = nmr_gamma_nuc(m.z[B]);
+                                    const double jpso = (4.0 / 3.0) * c_orb * gA * gB * jmat[(int64_t)A * natm + B];
+                                    out->j_pso[A * natm + B] = out->j_pso[B * natm + A] = jpso;
+                                }
                             }
                         }
                     }
@@ -1526,16 +1528,16 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
                     }
                     status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 1, 5 * natm, h_sd, u_sd, job->nthreads);
                     if (!status) {
-                        for (int A = 0; A < natm; A++) {
-                            const double gA = nmr_gamma_nuc(m.z[A]);
-                            for (int B = A + 1; B < natm; B++) {
-                                const double gB = nmr_gamma_nuc(m.z[B]);
-                                double dot = 0.0;
-                                for (int c = 0; c < 5; c++)
-                                    for (int64_t k = 0; k < dim; k++)
-                                        dot += h_sd[(int64_t)(5 * A + c) * dim + k] * u_sd[(int64_t)(5 * B + c) * dim + k];
-                                const double jsd = (4.0 / 3.0) * c_fc * gA * gB * dot;
-                                out->j_sd[A * natm + B] = out->j_sd[B * natm + A] = jsd;
+                        double *jmat = gdft_take_zeros((size_t)((int64_t)natm * natm) * sizeof(double));
+                        if (jmat) {
+                            bl->dgemm(101, 111, 112, natm, natm, 5 * dim, 1.0, h_sd, 5 * dim, u_sd, 5 * dim, 0.0, jmat, natm);
+                            for (int A = 0; A < natm; A++) {
+                                const double gA = nmr_gamma_nuc(m.z[A]);
+                                for (int B = A + 1; B < natm; B++) {
+                                    const double gB = nmr_gamma_nuc(m.z[B]);
+                                    const double jsd = (4.0 / 3.0) * c_fc * gA * gB * jmat[(int64_t)A * natm + B];
+                                    out->j_sd[A * natm + B] = out->j_sd[B * natm + A] = jsd;
+                                }
                             }
                         }
                     }
@@ -1553,26 +1555,53 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
                 const int64_t np = gp->npt;
                 double *fields = gdft_take_zeros((size_t)(5 * np) * sizeof(double));
                 if (fields && gdft_xc_dens(&m.xc_basis, &gp->xc_grid, bl, 1, 0, w.D_f, job->nthreads, fields) == 0) {
-                    for (int A = 0; A < natm; A++) {
-                        const double gA = nmr_gamma_nuc(m.z[A]);
-                        const double ax = m.xyz_d[3 * A + 0], ay = m.xyz_d[3 * A + 1], az = m.xyz_d[3 * A + 2];
-                        for (int B = A + 1; B < natm; B++) {
-                            const double gB = nmr_gamma_nuc(m.z[B]);
-                            const double bx = m.xyz_d[3 * B + 0], by = m.xyz_d[3 * B + 1], bz = m.xyz_d[3 * B + 2];
-                            double acc = 0.0;
-                            for (int64_t p = 0; p < np; p++) {
-                                const double rx = gp->pts[3 * p + 0], ry = gp->pts[3 * p + 1], rz = gp->pts[3 * p + 2];
-                                const double dax = rx - ax, day = ry - ay, daz = rz - az;
-                                const double dbx = rx - bx, dby = ry - by, dbz = rz - bz;
-                                const double ra2 = dax * dax + day * day + daz * daz;
-                                const double rb2 = dbx * dbx + dby * dby + dbz * dbz;
-                                if (ra2 < 1e-10 || rb2 < 1e-10)
-                                    continue;
-                                const double ra3 = ra2 * sqrt(ra2), rb3 = rb2 * sqrt(rb2);
-                                acc += gp->wts[p] * fields[p] * (dax * dbx + day * dby + daz * dbz) / (ra3 * rb3);
+                    const int64_t blk = 2048;
+                    const int nth_d = job->nthreads > 1 ? job->nthreads : 1;
+                    double *e_blk = gdft_take((size_t)((int64_t)natm * 3 * blk) * sizeof(double));
+                    double *g_ab = gdft_take_zeros((size_t)((int64_t)natm * natm) * sizeof(double));
+                    if (e_blk && g_ab) {
+                        for (int64_t p0 = 0; p0 < np; p0 += blk) {
+                            const int64_t bs = (p0 + blk <= np) ? blk : (np - p0);
+                            const int64_t cols = 3 * bs;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth_d) if (nth_d > 1 && natm >= 4)
+#endif
+                            for (int A = 0; A < natm; A++) {
+                                const double ax = m.xyz_d[3 * A + 0], ay = m.xyz_d[3 * A + 1], az = m.xyz_d[3 * A + 2];
+                                double *row = e_blk + (int64_t)A * cols;
+                                for (int64_t j = 0; j < bs; j++) {
+                                    const int64_t p = p0 + j;
+                                    const double wr = gp->wts[p] * fields[p];
+                                    if (wr <= 0.0) {
+                                        row[3 * j + 0] = row[3 * j + 1] = row[3 * j + 2] = 0.0;
+                                        continue;
+                                    }
+                                    const double dax = gp->pts[3 * p + 0] - ax;
+                                    const double day = gp->pts[3 * p + 1] - ay;
+                                    const double daz = gp->pts[3 * p + 2] - az;
+                                    const double ra2 = dax * dax + day * day + daz * daz;
+                                    if (ra2 < 1e-10) {
+                                        row[3 * j + 0] = row[3 * j + 1] = row[3 * j + 2] = 0.0;
+                                        continue;
+                                    }
+                                    const double fac = sqrt(wr) / (ra2 * sqrt(ra2));
+                                    row[3 * j + 0] = fac * dax;
+                                    row[3 * j + 1] = fac * day;
+                                    row[3 * j + 2] = fac * daz;
+                                }
                             }
-                            const double jdso = (2.0 / 3.0) * c_orb * gA * gB * acc;
-                            out->j_dso[A * natm + B] = out->j_dso[B * natm + A] = jdso;
+                            if (bl->dsyrk)
+                                bl->dsyrk(101, 121, 111, natm, cols, 1.0, e_blk, cols, 1.0, g_ab, natm);
+                            else
+                                bl->dgemm(101, 111, 112, natm, natm, cols, 1.0, e_blk, cols, e_blk, cols, 1.0, g_ab, natm);
+                        }
+                        for (int A = 0; A < natm; A++) {
+                            const double gA = nmr_gamma_nuc(m.z[A]);
+                            for (int B = A + 1; B < natm; B++) {
+                                const double gB = nmr_gamma_nuc(m.z[B]);
+                                const double jdso = (2.0 / 3.0) * c_orb * gA * gB * g_ab[(int64_t)A * natm + B];
+                                out->j_dso[A * natm + B] = out->j_dso[B * natm + A] = jdso;
+                            }
                         }
                     }
                 }
