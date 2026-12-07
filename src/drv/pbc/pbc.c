@@ -293,49 +293,69 @@ static int solve_herm_geigh(const gdft_blas *bl, int64_t n, const double *sa, co
     return 0;
 }
 
-/* Sparse BCSR SP2 / EF-sDFT Hermitian generalized density matrix solver for large unit cells (nao >= 256). */
-static int solve_herm_bcsr_sp2(const gdft_blas *bl, int64_t n, const double *sa, const double *sb,
-    const double *fa, const double *fb, double *eps_out, double *da_out, double *db_out,
-    int nocc, int nthreads, int use_ef_sdft) {
+/* Precompute BCSR Z_k = S_k^{-1/2} once per k-point before the PBC SCF loop (caller owns arena mark). */
+static int build_herm_bcsr_z(const gdft_blas *bl, int64_t n, const double *sa, const double *sb,
+    int nthreads, int use_ef_sdft, gdft_bcsr *z_out) {
     const int64_t n2 = 2 * n;
     const int64_t blk_sz = 16;
     const double tau_blk = 1e-8;
-    const gdft_mark am = gdft_arena_mark();
+    const gdft_mark tmp_m = gdft_arena_mark();
     double *S2 = gdft_take((size_t)(n2 * n2) * sizeof(double));
-    double *F2 = gdft_take((size_t)(n2 * n2) * sizeof(double));
-    if (!S2 || !F2) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    for (int64_t i = 0; i < n; i++) {
+    if (!S2) { gdft_arena_free(tmp_m); return -1; }
+    for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < n; j++) {
             S2[i * n2 + j] = sa[i * n + j];
             S2[(i + n) * n2 + (j + n)] = sa[i * n + j];
             S2[i * n2 + (j + n)] = -sb[i * n + j];
             S2[(i + n) * n2 + j] = sb[i * n + j];
+        }
+    gdft_bcsr Sb = { 0 };
+    if (gdft_bcsr_from_dense(n2, blk_sz, S2, tau_blk, &Sb) != 0) {
+        gdft_arena_free(tmp_m);
+        return -1;
+    }
+    const double fill = (Sb.nblk > 0) ? (double)Sb.nnz_blk / (double)(Sb.nblk * Sb.nblk) : 1.0;
+    if (!use_ef_sdft && fill > 0.65 && n < 512) {
+        gdft_arena_free(tmp_m);
+        return 1;
+    }
+    /* Allocate Z_out on the outer arena mark (do not free tmp_m before returning Z_out). */
+    if (gdft_bcsr_sinvhalf(bl, &Sb, tau_blk, 1e-8, 40, z_out, NULL, nthreads) != 0) {
+        gdft_arena_free(tmp_m);
+        return -1;
+    }
+    return 0;
+}
+
+/* Sparse BCSR SP2 / EF-sDFT Hermitian generalized density matrix solver using cached Z_k = S_k^{-1/2}. */
+static int solve_herm_bcsr_sp2(const gdft_blas *bl, int64_t n, const gdft_bcsr *z_pre,
+    const double *fa, const double *fb, double *eps_out, double *da_out, double *db_out,
+    int nocc, int nthreads, int use_ef_sdft) {
+    if (!z_pre) return -1;
+    const int64_t n2 = 2 * n;
+    const int64_t blk_sz = 16;
+    const double tau_blk = 1e-8;
+    const gdft_mark am = gdft_arena_mark();
+    double *F2 = gdft_take((size_t)(n2 * n2) * sizeof(double));
+    if (!F2) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < n; j++) {
             F2[i * n2 + j] = fa[i * n + j];
             F2[(i + n) * n2 + (j + n)] = fa[i * n + j];
             F2[i * n2 + (j + n)] = -fb[i * n + j];
             F2[(i + n) * n2 + j] = fb[i * n + j];
         }
     }
-    gdft_bcsr Sb = { 0 }, Fb = { 0 }, Zb = { 0 }, T1 = { 0 }, Forth = { 0 }, Porth = { 0 }, T2 = { 0 }, P2b = { 0 };
-    if (gdft_bcsr_from_dense(n2, blk_sz, S2, tau_blk, &Sb) != 0
-        || gdft_bcsr_from_dense(n2, blk_sz, F2, tau_blk, &Fb) != 0) {
+    gdft_bcsr Fb = { 0 }, T1 = { 0 }, Forth = { 0 }, Porth = { 0 }, T2 = { 0 }, P2b = { 0 };
+    if (gdft_bcsr_from_dense(n2, blk_sz, F2, tau_blk, &Fb) != 0) {
         gdft_arena_free(am);
         return -1;
     }
-    const double fill = (Sb.nblk > 0) ? (double)Sb.nnz_blk / (double)(Sb.nblk * Sb.nblk) : 1.0;
-    if (!use_ef_sdft && fill > 0.65 && n < 512) {
-        gdft_arena_free(am);
-        return 1; /* Fall back to dense eigensolve for dense medium blocks */
-    }
-    if (gdft_bcsr_sinvhalf(bl, &Sb, tau_blk, 1e-8, 40, &Zb, NULL, nthreads) != 0) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    if (gdft_bcsr_gemm(bl, &Fb, &Zb, 1.0, tau_blk, &T1, nthreads) != 0
-        || gdft_bcsr_gemm(bl, &Zb, &T1, 1.0, tau_blk, &Forth, nthreads) != 0) {
+    if (gdft_bcsr_gemm(bl, &Fb, z_pre, 1.0, tau_blk, &T1, nthreads) != 0
+        || gdft_bcsr_gemm(bl, z_pre, &T1, 1.0, tau_blk, &Forth, nthreads) != 0) {
         gdft_arena_free(am);
         return -1;
     }
@@ -349,8 +369,8 @@ static int solve_herm_bcsr_sp2(const gdft_blas *bl, int64_t n, const double *sa,
             gdft_pbc_ef_sdft_rho(&Forth, &Forth, &ecfg, nthreads, rho_diag, &std_err);
     }
     if (gdft_bcsr_sp2(bl, 2 * (int64_t)nocc, &Forth, tau_blk, 1e-8, 60, &Porth, NULL, nthreads) != 0
-        || gdft_bcsr_gemm(bl, &Porth, &Zb, 1.0, tau_blk, &T2, nthreads) != 0
-        || gdft_bcsr_gemm(bl, &Zb, &T2, 1.0, tau_blk, &P2b, nthreads) != 0) {
+        || gdft_bcsr_gemm(bl, &Porth, z_pre, 1.0, tau_blk, &T2, nthreads) != 0
+        || gdft_bcsr_gemm(bl, z_pre, &T2, 1.0, tau_blk, &P2b, nthreads) != 0) {
         gdft_arena_free(am);
         return -1;
     }
@@ -1059,6 +1079,31 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     double *xi_ace = use_ace ? calloc((size_t)(nsup * nsup), sizeof(double)) : NULL;
     int64_t ace_npos = 0;
     int ace_valid = 0, ace_skip = 0;
+    const char *env_sp2_cfg = getenv("GDFT_PBC_SP2");
+    const char *env_ef_cfg = getenv("GDFT_PBC_EF_SDFT");
+    const int want_ef = (env_ef_cfg && env_ef_cfg[0] == '1');
+    const int want_sp2 = (n >= 256) || (env_sp2_cfg && env_sp2_cfg[0] == '1') || want_ef;
+    const gdft_mark z_cache_mark = gdft_arena_mark();
+    gdft_bcsr *z_k_cache = want_sp2 ? calloc((size_t)ibz.n_ibz, sizeof(gdft_bcsr)) : NULL;
+    int *z_k_valid = want_sp2 ? calloc((size_t)ibz.n_ibz, sizeof(int)) : NULL;
+    if (want_sp2 && z_k_cache && z_k_valid) {
+        for (int ik = 0; ik < ibz.n_ibz; ik++) {
+            const double *kv = ibz.kvec[ik];
+            memset(sa, 0, (size_t)nn * sizeof(double));
+            memset(sb, 0, (size_t)nn * sizeof(double));
+            for (int m = 0; m < nr; m++) {
+                const double ph = kv[0] * rvecs[3 * m] + kv[1] * rvecs[3 * m + 1] + kv[2] * rvecs[3 * m + 2];
+                const double cs = cos(ph), sn = sin(ph);
+                const double *sm = S_R + (size_t)m * (size_t)nn;
+                for (int64_t i = 0; i < nn; i++) {
+                    sa[i] += cs * sm[i];
+                    sb[i] += sn * sm[i];
+                }
+            }
+            if (build_herm_bcsr_z(bl, n, sa, sb, nth, want_ef, &z_k_cache[ik]) == 0)
+                z_k_valid[ik] = 1;
+        }
+    }
     for (it = 1; it <= PBC_MAXIT; it++) {
         memcpy(D_prev_R, D_R, (size_t)nrnn * sizeof(double));
         memset(D_R, 0, (size_t)nrnn * sizeof(double));
@@ -1081,11 +1126,8 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                     fb[i] += sn * fm[i];
                 }
             }
-            const char *env_sp2 = getenv("GDFT_PBC_SP2");
-            const char *env_ef = getenv("GDFT_PBC_EF_SDFT");
-            const int want_ef = (env_ef && env_ef[0] == '1');
-            const int want_sp2 = (n >= 256) || (env_sp2 && env_sp2[0] == '1') || want_ef;
-            if (!want_sp2 || solve_herm_bcsr_sp2(bl, n, sa, sb, fa, fb, eps, da, db, nocc, nth, want_ef) != 0)
+            if (!want_sp2 || !z_k_valid || !z_k_valid[ik]
+                || solve_herm_bcsr_sp2(bl, n, &z_k_cache[ik], fa, fb, eps, da, db, nocc, nth, want_ef) != 0)
                 solve_herm_geigh(bl, n, sa, sb, fa, fb, eps, da, db, nocc);
             for (int m = 0; m < nr; m++) {
                 const double ph = kv[0] * rvecs[3 * m] + kv[1] * rvecs[3 * m + 1] + kv[2] * rvecs[3 * m + 2];
@@ -1169,8 +1211,38 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                         free(ao_atm);
                     }
                 }
-                if (!gdft_eigh(bl, nsup, dv, dw)) {
-                    int64_t npos = 0;
+                int fac_ok = 0;
+                int64_t npos = 0;
+                if (nsup > 128) {
+                    /* Pivoted Cholesky factorization of 0.5 * dv = L L^T in O(nsup * npos^2), avoiding O(nsup^3) eigh. */
+                    double *diag_c = malloc((size_t)nsup * sizeof(double));
+                    if (diag_c) {
+                        for (int64_t i = 0; i < nsup; i++) diag_c[i] = 0.5 * dv[i * nsup + i];
+                        const int64_t max_r = nsup;
+                        for (int64_t k = 0; k < max_r; k++) {
+                            int64_t piv = -1;
+                            double dmax = 0.5 * _PBC_OCC_CUT;
+                            for (int64_t i = 0; i < nsup; i++)
+                                if (diag_c[i] > dmax) { dmax = diag_c[i]; piv = i; }
+                            if (piv < 0) break;
+                            const double inv_s = 1.0 / sqrt(dmax);
+                            for (int64_t i = 0; i < nsup; i++) {
+                                double val = 0.5 * dv[i * nsup + piv];
+                                for (int64_t r = 0; r < npos; r++)
+                                    val -= occ_sup[i * nsup + r] * occ_sup[piv * nsup + r];
+                                const double lk = val * inv_s;
+                                occ_sup[i * nsup + npos] = lk;
+                                diag_c[i] -= lk * lk;
+                            }
+                            diag_c[piv] = 0.0;
+                            npos++;
+                        }
+                        free(diag_c);
+                        fac_ok = (npos > 0);
+                    }
+                }
+                if (!fac_ok && !gdft_eigh(bl, nsup, dv, dw)) {
+                    npos = 0;
                     for (int64_t k = 0; k < nsup; k++)
                         if (dw[k] > _PBC_OCC_CUT) {
                             const double sc = sqrt(0.5 * dw[k]);
@@ -1178,6 +1250,9 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                                 occ_sup[i * nsup + npos] = dv[k * nsup + i] * sc;
                             npos++;
                         }
+                    fac_ok = 1;
+                }
+                if (fac_ok) {
                     if (npos > 0) {
                         double *occ_c = malloc((size_t)(nsup * npos) * sizeof(double));
                         if (occ_c) {
@@ -1489,6 +1564,9 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         free(f_hist[h]), free(e_hist[h]);
     free(sa), free(sb), free(fa), free(fb), free(da), free(db), free(eps);
     free(gvecs), free(vg_lr);
+    free(z_k_cache);
+    free(z_k_valid);
+    gdft_arena_free(z_cache_mark);
     free(xi_ace);
     if (use_rsdf)
         gdft_dfit_free(&df_sr), gdft_dfit_free(&df_lr);

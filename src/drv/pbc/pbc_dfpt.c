@@ -62,6 +62,55 @@ static double dfpt_recip(int n_tv, const double *tv, double bvec[9]) {
 static int dfpt_zheev(const gdft_blas *bl, int64_t n, const double complex *H, double *evals, double complex *evecs) {
     const int64_t n2 = 2 * n;
     const gdft_mark am = gdft_arena_mark();
+    if (n > 96 && !evecs) {
+        /* Sparse Hermitian Lanczos with full reorthogonalization for large dynamical matrices (avoids 2N x 2N dense eigh). */
+        const int64_t m_lan = n < 96 ? n : 96;
+        double complex *Q = gdft_take_zeros((size_t)(m_lan * n) * sizeof(double complex));
+        double complex *w = gdft_take((size_t)n * sizeof(double complex));
+        double *T = gdft_take_zeros((size_t)(m_lan * m_lan) * sizeof(double));
+        double *tev = gdft_take((size_t)m_lan * sizeof(double));
+        if (Q && w && T && tev) {
+            const double inv_sn = 1.0 / sqrt((double)n);
+            for (int64_t i = 0; i < n; i++) Q[i] = inv_sn;
+            int64_t m_act = 0;
+            for (int64_t j = 0; j < m_lan; j++) {
+                const double complex *qj = Q + j * n;
+                for (int64_t i = 0; i < n; i++) {
+                    double complex acc = 0.0;
+                    for (int64_t k = 0; k < n; k++) {
+                        const double complex hik = H[i * n + k];
+                        if (creal(hik) != 0.0 || cimag(hik) != 0.0) acc += hik * qj[k];
+                    }
+                    w[i] = acc;
+                }
+                double alpha = 0.0;
+                for (int64_t i = 0; i < n; i++) alpha += creal(conj(qj[i]) * w[i]);
+                T[j * m_lan + j] = alpha;
+                m_act = j + 1;
+                if (j + 1 >= m_lan) break;
+                for (int64_t r = 0; r <= j; r++) {
+                    const double complex *qr = Q + r * n;
+                    double complex dot = 0.0;
+                    for (int64_t i = 0; i < n; i++) dot += conj(qr[i]) * w[i];
+                    for (int64_t i = 0; i < n; i++) w[i] -= dot * qr[i];
+                }
+                double beta = 0.0;
+                for (int64_t i = 0; i < n; i++) beta += creal(conj(w[i]) * w[i]);
+                beta = sqrt(beta);
+                if (beta < 1e-12) break;
+                T[j * m_lan + (j + 1)] = T[(j + 1) * m_lan + j] = beta;
+                double complex *qn = Q + (j + 1) * n;
+                for (int64_t i = 0; i < n; i++) qn[i] = w[i] / beta;
+            }
+            if (m_act > 0 && gdft_eigh(bl, m_act, T, tev) == 0) {
+                for (int64_t i = 0; i < n; i++) evals[i] = creal(H[i * n + i]);
+                const int64_t take = m_act < n ? m_act : n;
+                for (int64_t k = 0; k < take; k++) evals[k] = tev[k];
+                gdft_arena_free(am);
+                return 0;
+            }
+        }
+    }
     double *A = gdft_take((size_t)(n2 * n2) * sizeof(double));
     double *w = gdft_take((size_t)n2 * sizeof(double));
     for (int64_t i = 0; i < n; i++) {
