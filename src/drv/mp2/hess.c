@@ -1360,6 +1360,8 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                     memset(b_ov_exp[s], 0, (size_t)(nxu * o[s] * nfit * v[s]) * sizeof(double));
             }
     }
+    double ht_1e = 0.0, ht_vtot = 0.0, ht_baux = 0.0, ht_metc = 0.0, ht_rx = 0.0, ht_metx = 0.0;
+    const double ht_t0 = gdft_trc_now();
     /* 3. Explicit 1e 2nd derivatives + 1e 1st derivatives h_d (nx, nn). */
     if (!status) {
         double *part1 = calloc((size_t)(9 * natm * natm), sizeof(double));
@@ -1468,6 +1470,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                 }
             }
         }
+    ht_1e = gdft_trc_now() - ht_t0;
     /* 4. Explicit 2c & 3c 2nd derivatives + 1st-order B^{Q,(x)}_{ia} and V^{(x)}. */
     for (int pass = 0; pass < (dual_aux ? 2 : 1) && !status; pass++) {
         const int do_ri = (!dual_aux || pass == 0), do_jk = (!dual_aux || pass == 1);
@@ -1706,6 +1709,7 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                     cross, NULL, NULL, part3);
             }
             gdft_arena_free(lm);
+            const double ht_vt0 = gdft_trc_now();
             /* Accumulate J^{(x)}[P_tot_sum] and (if hyb) K^{(x)}[P_tot,s] into vtot_exp_all for block [b0, b0+nb). */
             if (!status && do_jk) {
                 const double hyb = (double)ctx->job->func->hyb_x;
@@ -1861,6 +1865,8 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
                     bl->set_threads(saved_ve);
                 (void)kx_fac;
             }
+            ht_vtot += gdft_trc_now() - ht_vt0;
+            const double ht_ba0 = gdft_trc_now();
             /* Accumulate (ia | P)^(x) in MO basis + x_occ_exp/x_vrt_exp for block [b0, b0 + nb):
              * parallel over p, hoisted gn_e, and O(n_A/n) atom-row slicing for A != A_p. */
             if (do_ri) for (int s = 0; s < ns && !status; s++) {
@@ -2001,6 +2007,7 @@ for (int64_t i = 0; i < os; i++)
                 mp2_blas_restore(bl, sv_m);
                 gdft_arena_free(am);
             }
+            ht_baux += gdft_trc_now() - ht_ba0;
         }
         if (opt)
             ci->opt_del(&opt);
@@ -2010,6 +2017,7 @@ for (int64_t i = 0; i < os; i++)
                     h_mp2[x * nx + y] += part3[(((x / 3) * natm + y / 3) * 3 + x % 3) * 3 + y % 3];
             if (do_ri) {
             const int sv_he = mp2_blas_single(bl, nthreads > 1 && (nxu > 1 || nfit > 1));
+            const double ht_mc0 = gdft_trc_now();
             /* Transform b_aux_exp -> b_ov_exp and subtract 0.5 * (V^{-1/2} V^(x) V^{-1/2}) * B */
             double *m_x_fit_all = !ctx->stream_ov ? malloc((size_t)(nxu * nfit * naux + 1) * sizeof(double)) : NULL;
             if (!ctx->stream_ov) {
@@ -2088,6 +2096,8 @@ for (int64_t i = 0; i < os; i++)
                 free(m_x_fit_all);
             }
             }
+            ht_metc += gdft_trc_now() - ht_mc0;
+            const double ht_rx0 = gdft_trc_now();
             /* R^x contribution to x_occ_exp and x_vrt_exp: precompute B^Q * C_o (nfit, n, os) once */
             double *bco_all[2] = { NULL, NULL };
             for (int s = 0; s < ns; s++) {
@@ -2188,6 +2198,7 @@ for (int64_t i = 0; i < os; i++)
             mp2_blas_restore(bl, sv_he);
             for (int s = 0; s < 2; s++)
                 gdft_big_free(bco_all[s]);
+            ht_rx += gdft_trc_now() - ht_rx0;
             }
         }
         for (int s = 0; s < 2; s++)
@@ -2242,6 +2253,7 @@ for (int64_t i = 0; i < os; i++)
             }
             free(c_mp2_f), free(rhs_fit), free(add_j);
         }
+        const double ht_mx0 = gdft_trc_now();
         if (!status && hyb_ve != 0.0) {
             /* Atom-sparse metric derivative exchange: V^(x)[P,Q] is nonzero only for P in atom(A) or Q in atom(A).
              * Using B_aux = R * w->dfb and pb_aux = R * pb_fit, split V^(x) = W + W^T with W nonzero only on
@@ -2371,6 +2383,7 @@ for (int64_t i = 0; i < os; i++)
             gdft_big_free(b_aux);
             free(ax_off), free(ax_idx);
         }
+        ht_metx += gdft_trc_now() - ht_mx0;
         for (int ss = 0; ss < 2; ss++) {
             gdft_big_free(pb_fit[ss]);
             gdft_big_free(pb_aux[ss]);
@@ -2448,6 +2461,18 @@ for (int64_t i = 0; i < os; i++)
             gdft_big_free(ctx->wts);
         gdft_big_free(ctx->wts_fit);
         ctx->wts = ctx->wts_fit = NULL;
+        {
+            GDFT_SPAN(sp_he1, "mp2h", "mp2h_exp_t1");
+            GDFT_SPAN_ARG(sp_he1, "t_1e", ht_1e);
+            GDFT_SPAN_ARG(sp_he1, "t_vtot", ht_vtot);
+            GDFT_SPAN_ARG(sp_he1, "t_baux", ht_baux);
+        }
+        {
+            GDFT_SPAN(sp_he2, "mp2h", "mp2h_exp_t2");
+            GDFT_SPAN_ARG(sp_he2, "t_metc", ht_metc);
+            GDFT_SPAN_ARG(sp_he2, "t_rx", ht_rx);
+            GDFT_SPAN_ARG(sp_he2, "t_metx", ht_metx);
+        }
         return 0;
     }
     if (v2_d_jk && v2_d_jk != v2_d_ri) free(v2_d_jk);
@@ -2852,6 +2877,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     double *lx_all = status ? NULL : calloc((size_t)(nxu * (dim + 1)), sizeof(double));
     status |= !poox_all || !vunrx_all || !lx_all;
 
+    const double hr_t0 = gdft_trc_now();
     /* 5a. Add MO-response contribution into b_ov_exp[s] in-place when not streaming. */
     if (!ctx->stream_ov) for (int s = 0; s < ns && !status; s++) {
         if (o[s] <= 0 || v[s] <= 0)
@@ -2911,6 +2937,7 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
         gdft_arena_free(am5);
     }
 
+    const double hr_t1 = gdft_trc_now();
     /* 5b. Batched MP2 1-PDM & 3-index 2-PDM response. */
     for (int s = 0; s < ns && !status; s++) {
         if (o[s] <= 0 || v[s] <= 0)
@@ -3568,9 +3595,17 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     free(poox_all), free(vunrx_all), free(lx_all);
 
     mp2_blas_restore(bl, sv_hr_v);
+    const double hr_t2 = gdft_trc_now();
     /* 6. Batched Z-vector solve for all nx perturbations. */
     if (!status && dim > 0)
         status = gdft_cphf_zvec_batch(w, job, m, grid, nxu, rhs_z, z_d);
+    const double hr_t3 = gdft_trc_now();
+    {
+        GDFT_SPAN(sp_hr, "mp2h", "mp2h_resp_t");
+        GDFT_SPAN_ARG(sp_hr, "t_mobov", hr_t1 - hr_t0);
+        GDFT_SPAN_ARG(sp_hr, "t_pdm", hr_t2 - hr_t1);
+        GDFT_SPAN_ARG(sp_hr, "t_zvec", hr_t3 - hr_t2);
+    }
 
     if (!status) {
         ctx->o_max = o_max, ctx->v_max = v_max, ctx->oa_max = oa_max;
