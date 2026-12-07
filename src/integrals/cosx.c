@@ -1623,6 +1623,218 @@ int gdft_cosx_grad(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci
     double *e_grid = gdft_take_zeros((size_t)(npt_tot > 0 ? npt_tot : 1) * sizeof(double));
 
     const int nth = nthreads > 0 ? nthreads : 1;
+    double *g_thr = gdft_take_zeros((size_t)nth * (size_t)(3 * natm) * sizeof(double));
+    const int64_t rinv_w = ci->rinv ? gdft_query_work(ci->rinv, 2, (int *)atm, natm, (int *)bas, nbas, (double *)env) : 0;
+    const int64_t iprinv_w = ci->iprinv ? gdft_query_work(ci->iprinv, 2, (int *)atm, natm, (int *)bas, nbas, (double *)env) : 0;
+    const int64_t w_sz = (rinv_w > iprinv_w ? rinv_w : iprinv_w) + 64;
+
+    #pragma omp parallel num_threads(nth) if(nth > 1 && grid->nblk > 1)
+    {
+        const int tid = thr_idx();
+        double *gloc = g_thr + (size_t)tid * (size_t)(3 * natm);
+        const gdft_mark tmark = gdft_arena_mark();
+        double *phi = gdft_take((size_t)n * sizeof(double));
+        double *dphi = gdft_take((size_t)(3 * n) * sizeof(double));
+        double *A_mat = gdft_take((size_t)nn * sizeof(double));
+        double *dA_mat = gdft_take((size_t)(3 * nn) * sizeof(double));
+        double *cenv = gdft_take((size_t)env_len * sizeof(double));
+        double *buf = gdft_take((size_t)(3 * 256) * sizeof(double));
+        double *work = gdft_take((size_t)w_sz * sizeof(double));
+        double *v_D = gdft_take((size_t)n * sizeof(double));
+        double *v_Dt = gdft_take((size_t)n * sizeof(double));
+        double *Av_D = gdft_take((size_t)n * sizeof(double));
+        double *Av_Dt = gdft_take((size_t)n * sizeof(double));
+        memcpy(cenv, env, (size_t)env_len * sizeof(double));
+
+        #pragma omp for schedule(dynamic, 1)
+        for (int64_t blk = 0; blk < grid->nblk; blk++) {
+            const int64_t p0 = grid->blks[blk], p1 = grid->blks[blk + 1];
+            for (int64_t g = p0; g < p1; g++) {
+                const double wg = grid->wts[g];
+                if (fabs(wg) < 1e-18)
+                    continue;
+                const double gx = grid->pts[3 * g + 0];
+                const double gy = grid->pts[3 * g + 1];
+                const double gz = grid->pts[3 * g + 2];
+                const int64_t ga = grid_own ? grid_own[g] : 0;
+
+                cosx_eval_ao_d1(xcbas, gx, gy, gz, phi, dphi);
+
+                cenv[PTR_RINV + 0] = gx;
+                cenv[PTR_RINV + 1] = gy;
+                cenv[PTR_RINV + 2] = gz;
+                memset(A_mat, 0, (size_t)nn * sizeof(double));
+                memset(dA_mat, 0, (size_t)(3 * nn) * sizeof(double));
+                for (int sh_i = 0; sh_i < nbas; sh_i++) {
+                    const int64_t i0 = xcbas->fn0[sh_i], ni = xcbas->nfn[sh_i];
+                    for (int sh_j = 0; sh_j < nbas; sh_j++) {
+                        const int64_t j0 = xcbas->fn0[sh_j], nj = xcbas->nfn[sh_j];
+                        int shls[2] = { sh_i, sh_j };
+                        if (ci->rinv) {
+                            ((cosx_cint1e_fn)(uintptr_t)ci->rinv)(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, cenv, NULL, work);
+                            for (int64_t ii = 0; ii < ni; ii++)
+                                for (int64_t jj = 0; jj < nj; jj++)
+                                    A_mat[(i0 + ii) * n + (j0 + jj)] = buf[jj * ni + ii];
+                        }
+                        if (ci->iprinv) {
+                            ((cosx_cint1e_fn)(uintptr_t)ci->iprinv)(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, cenv, NULL, work);
+                            for (int ax = 0; ax < 3; ax++)
+                                for (int64_t ii = 0; ii < ni; ii++)
+                                    for (int64_t jj = 0; jj < nj; jj++)
+                                        dA_mat[(size_t)ax * (size_t)nn + (i0 + ii) * n + (j0 + jj)] =
+                                            buf[(size_t)ax * (size_t)(ni * nj) + jj * ni + ii];
+                        }
+                    }
+                }
+
+                double eg_val = 0.0;
+                for (int s = 0; s < nspin; s++) {
+                    const double *Ds = D_til + (size_t)s * (size_t)nn;
+                    const double *Dt = D_til + (size_t)s * (size_t)nn;
+                    for (int64_t i = 0; i < n; i++) {
+                        double sdt = 0.0;
+                        const double *dti = Dt + i * n;
+                        for (int64_t j = 0; j < n; j++)
+                            sdt += dti[j] * phi[j];
+                        v_D[i] = sdt;
+                        v_Dt[i] = sdt;
+                    }
+                    for (int64_t i = 0; i < n; i++) {
+                        double s1 = 0.0, s2 = 0.0;
+                        const double *ai = A_mat + i * n;
+                        for (int64_t j = 0; j < n; j++) {
+                            s1 += ai[j] * v_D[j];
+                            s2 += ai[j] * v_Dt[j];
+                        }
+                        Av_D[i] = s1;
+                        Av_Dt[i] = s2;
+                    }
+                    double eg_s = 0.0;
+                    for (int64_t i = 0; i < n; i++)
+                        eg_s += v_Dt[i] * Av_D[i];
+                    eg_val += eg_s;
+
+                    /* dX/dR_A (basis function + grid point translation) */
+                    for (int64_t mu = 0; mu < n; mu++) {
+                        const int64_t am = ao_atm[mu];
+                        double w_mu = 0.0;
+                        const double *dt_mu = Dt + mu * n;
+                        const double *d_mu = Ds + mu * n;
+                        for (int64_t la = 0; la < n; la++)
+                            w_mu += dt_mu[la] * Av_D[la] + d_mu[la] * Av_Dt[la];
+                        const double c_mu = pre * wg * w_mu;
+                        for (int ax = 0; ax < 3; ax++) {
+                            const double dp = dphi[(size_t)ax * (size_t)n + mu];
+                            gloc[3 * am + ax] -= c_mu * dp;
+                            if (grid_own)
+                                gloc[3 * ga + ax] += c_mu * dp;
+                        }
+                    }
+
+                    /* dG/dR_A via int1e_iprinv */
+                    for (int64_t la = 0; la < n; la++) {
+                        const int64_t al = ao_atm[la];
+                        const double vl = v_Dt[la];
+                        for (int64_t si = 0; si < n; si++) {
+                            const int64_t as = ao_atm[si];
+                            const double vls = pre * wg * (vl * v_D[si] + v_D[la] * v_Dt[si]) * 0.5;
+                            for (int ax = 0; ax < 3; ax++) {
+                                const double d_bra = -dA_mat[(size_t)ax * (size_t)nn + la * n + si];
+                                const double d_ket = -dA_mat[(size_t)ax * (size_t)nn + si * n + la];
+                                gloc[3 * al + ax] += vls * d_bra;
+                                gloc[3 * as + ax] += vls * d_ket;
+                                if (grid_own)
+                                    gloc[3 * ga + ax] -= vls * (d_bra + d_ket);
+                            }
+                        }
+                    }
+                }
+                e_grid[g] = pre * eg_val;
+            }
+        }
+        gdft_arena_free(tmark);
+    }
+
+    for (int t = 0; t < nth; t++)
+        for (int i = 0; i < 3 * natm; i++)
+            grad_out[i] += g_thr[(size_t)t * (size_t)(3 * natm) + i];
+
+    /* dW/dR_A (exact SSF/Becke quadrature weight derivative) */
+    if (natm > 1 && grid_own && rad_wts && inv_dist && adj && npt_tot > 0) {
+        double *g_wt = gdft_take_zeros((size_t)(3 * natm) * sizeof(double));
+        double *xyz_a = gdft_take((size_t)(3 * natm) * sizeof(double));
+        for (int a = 0; a < natm; a++) {
+            const int ptr = atm[a * 6 + 1];
+            xyz_a[3 * a + 0] = env[ptr + 0];
+            xyz_a[3 * a + 1] = env[ptr + 1];
+            xyz_a[3 * a + 2] = env[ptr + 2];
+        }
+        gdft_becke_grad(grid->pts, grid_own, rad_wts, npt_tot, xyz_a, natm, inv_dist, adj, 3, e_grid, g_wt, nth);
+        for (int i = 0; i < 3 * natm; i++)
+            grad_out[i] += g_wt[i];
+    }
+    (void)S_d;
+    gdft_arena_free(mark);
+    return 0;
+}
+
+/* Analytic second-derivative RIJCOSX Hessian skeleton at fixed density:
+ *   d2E_X / (dP dQ) = pre * sum_g [ (d2w_g) e_g + (dw_g dQ e_g + dQ w_g dP e_g) + w_g (d2 e_g) ],
+ * with exact order-2 AO derivatives (gdft_xc_bas_eval), exact 1st/2nd-deriv rinv integrals
+ * (int1e_iprinv, int1e_ipiprinv, int1e_iprinvip), and exact Becke weight 1st/2nd derivatives. */
+int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcbas *xcbas,
+    const gdft_xcgrid *grid, const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *restrict env, int env_len,
+    const int64_t *restrict ao_atm, const int64_t *restrict grid_own, const double *restrict rad_wts, const double *restrict inv_dist, const double *restrict adj,
+    const double *restrict S_d, const double *restrict D_s, int nspin, double hyb_x, int nthreads, double *restrict hess_out) {
+    GDFT_SPAN_FN("hess");
+    if (!cx || !bl || !ci || !xcbas || !grid || !atm || !bas || !env || !ao_atm || !D_s || !hess_out || natm <= 0)
+        return -1;
+    if (cx->n <= 0 || fabs(hyb_x) < 1e-16)
+        return 0;
+    const int64_t n = cx->n, nn = n * n;
+    const int dof = 3 * natm;
+    const size_t dd = (size_t)dof * (size_t)dof;
+    const size_t dd_pad = gdft_rows(dd);
+    const double sfac = (nspin == 1) ? 0.5 : 1.0;
+    const double pre = -0.5 * hyb_x * sfac;
+    const gdft_mark mark = gdft_arena_mark();
+
+    double *D_til = gdft_take((size_t)(nspin * nn) * sizeof(double));
+    int64_t *all_sh = gdft_take((size_t)nbas * sizeof(int64_t));
+    double *xyz_a = gdft_take((size_t)dof * sizeof(double));
+    if (!D_til || !all_sh || !xyz_a) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int s = 0; s < nspin; s++) {
+        const double *Ds = D_s + (size_t)s * (size_t)nn;
+        double *Dt = D_til + (size_t)s * (size_t)nn;
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, Ds, n, cx->qmat, n, 0.0, Dt, n);
+    }
+    int64_t max_sh_nfn = 1;
+    for (int sh = 0; sh < nbas; sh++) {
+        all_sh[sh] = sh;
+        if (xcbas->nfn[sh] > max_sh_nfn)
+            max_sh_nfn = xcbas->nfn[sh];
+    }
+    for (int a = 0; a < natm; a++) {
+        const int ptr = atm[a * 6 + 1];
+        xyz_a[3 * a + 0] = env[ptr + 0];
+        xyz_a[3 * a + 1] = env[ptr + 1];
+        xyz_a[3 * a + 2] = env[ptr + 2];
+    }
+
+    int64_t npt_tot = 0, max_np = 1;
+    for (int64_t blk = 0; blk < grid->nblk; blk++) {
+        const int64_t p0 = grid->blks[blk], p1 = grid->blks[blk + 1];
+        if (p1 > npt_tot)
+            npt_tot = p1;
+        if (p1 - p0 > max_np)
+            max_np = p1 - p0;
+    }
+    double *e_grid = gdft_take_zeros((size_t)(npt_tot > 0 ? npt_tot : 1) * sizeof(double));
+
+    const int nth = nthreads > 0 ? nthreads : 1;
     double *h_thr = gdft_take_zeros((size_t)nth * dd_pad * sizeof(double));
     if (!e_grid || !h_thr) {
         gdft_arena_free(mark);
