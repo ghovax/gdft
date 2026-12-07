@@ -1623,6 +1623,148 @@ static int dlu_contract_1e_tvw(const gdft_job *job, const double *xyz_in, int64_
     return 0;
 }
 
+static int dlu_contract_1e_w(const gdft_job *job, const double *xyz_in, int64_t n,
+    const double *d_ss, double *e_out) {
+    gdft_job dj = *job;
+    dj.xyz = xyz_in;
+    gdft_mol dm = { 0 };
+    if (gdft_mol_init(&dm, &dj))
+        return -1;
+    int64_t max_sh = 1;
+    for (int s = 0; s < dm.nbas; s++) {
+        const int64_t ns = dm.ao_offs[s + 1] - dm.ao_offs[s];
+        if (ns > max_sh) max_sh = ns;
+    }
+    const int64_t ww = gdft_query_work(job->ci->pnucp, 2, dm.atm, dm.natm, dm.bas, dm.nbas, dm.env);
+    const x2c_intg_fn fw = (x2c_intg_fn)job->ci->pnucp;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    double etot = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) reduction(+ : etot) if (nth > 1 && dm.nbas >= 4)
+#endif
+    {
+        const gdft_mark tm = gdft_arena_mark();
+        double *blk = gdft_take((size_t)(max_sh * max_sh) * sizeof(double));
+        double *work = gdft_take((size_t)(ww > 0 ? ww : 1) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int i = 0; i < dm.nbas; i++) {
+            if (!blk || !work) continue;
+            const int64_t i0 = dm.ao_offs[i], ni = dm.ao_offs[i + 1] - i0;
+            for (int j = 0; j < dm.nbas; j++) {
+                const int64_t j0 = dm.ao_offs[j], nj = dm.ao_offs[j + 1] - j0;
+                double dmax = 0.0;
+                for (int64_t a = 0; a < ni; a++)
+                    for (int64_t b = 0; b < nj; b++) {
+                        const double v = fabs(d_ss[(i0 + a) * n + (j0 + b)]);
+                        if (v > dmax) dmax = v;
+                    }
+                if (dmax <= 1.0e-14) continue;
+                int shs[2] = { i, j };
+                if (fw(blk, NULL, shs, dm.atm, dm.natm, dm.bas, dm.nbas, dm.env, NULL, work)) {
+                    for (int64_t b = 0; b < nj; b++)
+                        for (int64_t a = 0; a < ni; a++)
+                            etot += d_ss[(i0 + a) * n + (j0 + b)] * blk[b * ni + a];
+                }
+            }
+        }
+        gdft_arena_free(tm);
+    }
+    gdft_mol_free(&dm);
+    *e_out = etot;
+    return 0;
+}
+
+static void dlu_grad_tv_analytic(const gdft_job *job, const gdft_mol *m,
+    const double *d_ll, const double *d_ls, double *grad) {
+    const int natm = m->natm, nx = 3 * natm;
+    const int64_t n = m->nao;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    memset(grad, 0, (size_t)nx * sizeof(double));
+    int64_t max_sh = 1;
+    for (int s = 0; s < m->nbas; s++) {
+        const int64_t ns = m->ao_offs[s + 1] - m->ao_offs[s];
+        if (ns > max_sh) max_sh = ns;
+    }
+    const int64_t wk = gdft_query_work(job->ci->ipkin, 2, m->atm, natm, m->bas, m->nbas, m->env);
+    const int64_t wn = gdft_query_work(job->ci->ipnuc, 2, m->atm, natm, m->bas, m->nbas, m->env);
+    const int64_t wmax = wk > wn ? wk : wn;
+    const x2c_intg_fn fk = (x2c_intg_fn)job->ci->ipkin;
+    const x2c_intg_fn fn = (x2c_intg_fn)job->ci->ipnuc;
+    const gdft_mark gm = gdft_arena_mark();
+    double *parts = gdft_take_zeros((size_t)((int64_t)nth * nx) * sizeof(double));
+    const int par_ok = (nth > 1 && m->nbas >= 4 && parts != NULL);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_ok ? nth : 1) if (par_ok)
+#endif
+    {
+#ifdef _OPENMP
+        const int tid = par_ok ? omp_get_thread_num() : 0;
+#else
+        const int tid = 0;
+#endif
+        double *loc = parts ? (parts + (int64_t)tid * nx) : grad;
+        const gdft_mark tm = gdft_arena_mark();
+        double *blk = gdft_take((size_t)(3 * max_sh * max_sh) * sizeof(double));
+        double *work = gdft_take((size_t)(wmax > 0 ? wmax : 1) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int i = 0; i < m->nbas; i++) {
+            if (!blk || !work) continue;
+            const int atom_i = (int)m->sh_atm[i];
+            const int64_t i0 = m->ao_offs[i], ni = m->ao_offs[i + 1] - i0;
+            for (int j = 0; j < m->nbas; j++) {
+                const int64_t j0 = m->ao_offs[j], nj = m->ao_offs[j + 1] - j0;
+                double dmax_v = 0.0, dmax_t = 0.0;
+                for (int64_t a = 0; a < ni; a++)
+                    for (int64_t b = 0; b < nj; b++) {
+                        const int64_t idx = (i0 + a) * n + (j0 + b);
+                        const double vv = fabs(d_ll[idx]), vt = fabs(d_ls[idx]);
+                        if (vv > dmax_v) dmax_v = vv;
+                        if (vt > dmax_t) dmax_t = vt;
+                    }
+                int shs[2] = { i, j };
+                if (dmax_v > 1.0e-14 && fn(blk, NULL, shs, m->atm, natm, m->bas, m->nbas, m->env, NULL, work)) {
+                    for (int c = 0; c < 3; c++) {
+                        double acc = 0.0;
+                        for (int64_t b = 0; b < nj; b++)
+                            for (int64_t a = 0; a < ni; a++)
+                                acc += d_ll[(i0 + a) * n + (j0 + b)] * blk[(c * nj + b) * ni + a];
+                        loc[3 * atom_i + c] -= 2.0 * acc;
+                    }
+                }
+                if (dmax_t > 1.0e-14 && fk(blk, NULL, shs, m->atm, natm, m->bas, m->nbas, m->env, NULL, work)) {
+                    for (int c = 0; c < 3; c++) {
+                        double acc = 0.0;
+                        for (int64_t b = 0; b < nj; b++)
+                            for (int64_t a = 0; a < ni; a++)
+                                acc += d_ls[(i0 + a) * n + (j0 + b)] * blk[(c * nj + b) * ni + a];
+                        loc[3 * atom_i + c] -= 2.0 * acc;
+                    }
+                }
+            }
+        }
+        gdft_arena_free(tm);
+    }
+    if (parts) {
+        const int nt_r = par_ok ? nth : 1;
+        for (int t = 0; t < nt_r; t++)
+            for (int e = 0; e < nx; e++)
+                grad[e] += parts[(int64_t)t * nx + e];
+    }
+    double *nuc_p = gdft_take_zeros((size_t)nx * sizeof(double));
+    if (nuc_p) {
+        const int64_t shs[2] = { 0, m->nbas };
+        const int64_t wr = gdft_query_work(job->ci->iprinv, 2, m->atm, natm, m->bas, m->nbas, m->env);
+        gdft_nuc_grad(job->ci->iprinv, 0, wr, nuc_p, m->ao_offs, d_ll, shs, n, m->env_len,
+            m->atm, natm, m->bas, m->nbas, m->env, nth);
+        for (int e = 0; e < nx; e++) grad[e] += nuc_p[e];
+    }
+    gdft_arena_free(gm);
+}
+
 int gdft_dlu_x2c_grad_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     const double *dens, double *grad) {
     if (!job || !dens || !grad || !job->ci || !job->ci->pnucp)
@@ -1640,6 +1782,9 @@ int gdft_dlu_x2c_grad_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     if (!status)
         status = dlu_build_transformed_dens(job, &m, opts, dens, d_ll, d_ls, d_ss);
     if (!status) {
+        /* Analytic O(N) 1e gradient for Tr(d_ll * dV + d_ls * dT) via ipkin + ipnuc + iprinv */
+        dlu_grad_tv_analytic(job, &m, d_ll, d_ls, grad);
+        /* Density-screened small-component pnucp derivative Tr(d_ss * dW) */
         double *xyz = gdft_take((size_t)nx * sizeof(double));
         if (!xyz) {
             status = -1;
@@ -1650,13 +1795,13 @@ int gdft_dlu_x2c_grad_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
                 const double x0 = xyz[x];
                 double ep = 0.0, em = 0.0;
                 xyz[x] = x0 + h;
-                status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &ep);
+                status = dlu_contract_1e_w(job, xyz, n, d_ss, &ep);
                 xyz[x] = x0 - h;
                 if (!status)
-                    status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &em);
+                    status = dlu_contract_1e_w(job, xyz, n, d_ss, &em);
                 xyz[x] = x0;
                 if (!status)
-                    grad[x] = inv * (ep - em);
+                    grad[x] += inv * (ep - em);
             }
         }
     }
