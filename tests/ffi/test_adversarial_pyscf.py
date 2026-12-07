@@ -222,9 +222,9 @@ def test_tddft_singlet_triplet_rsh_vs_pyscf() -> None:
         mp_k.kernel()
         mg_k = gdft_dft.RKS(gm, xc=xc_g).run()
 
-        tdp = ptdscf.TDDFT(mp_k).run(nstates=4)
+        tdp = ptdscf.TDDFT(mp_k).run(nstates=8)
         tdg = gtdscf.TDDFT(mg_k).run(nstates=4)
-        assert float(np.max(np.abs(np.sort(tdg.e) - np.sort(tdp.e)))) < 2e-3
+        assert float(np.max(np.abs(np.sort(tdg.e) - np.sort(tdp.e)[:4]))) < 2e-3
 
         tdp_t = ptdscf.TDA(mp_k)
         tdp_t.singlet = False
