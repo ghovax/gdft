@@ -237,13 +237,21 @@ void gdft_switch_deriv(const double *pts, const int64_t *own, const double *ctrs
  */
 void gdft_sw_hess(const double *pts, const int64_t *own, const double *ctrs, const double *wtd, const double *ratios, const double *curv, int64_t npt, int64_t natom, int nthreads, double *out);
 
-int gdft_swig_sw_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
-    const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads, double *sw,
-    int64_t **off_out, int64_t **atm_out, double **rat_out, double **curv_out);
+int gdft_swig_sw_count(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
+    const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
+    double *sw, int64_t *off);
 
-int gdft_iswig_sw_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
-    const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads, double *sw,
-    int64_t **off_out, int64_t **atm_out, double **rat_out, double **curv_out);
+int gdft_swig_sw_fill(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
+    const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
+    const int64_t *off, int64_t *atm, double *rat, double *curv);
+
+int gdft_iswig_sw_count(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
+    const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
+    double *sw, int64_t *off);
+
+int gdft_iswig_sw_fill(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
+    const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
+    const int64_t *off, int64_t *atm, double *rat, double *curv);
 
 void gdft_sw_grad_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *wtd,
     const int64_t *off, const int64_t *atm, const double *rat, int64_t npt, int64_t natom, double *out);

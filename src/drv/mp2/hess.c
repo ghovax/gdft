@@ -3851,7 +3851,7 @@ int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         for (int s = 0; s < m->nspin; s++)
             if (ctx.o[s] > 0 && ctx.v[s] > 0)
                 per_x_ov += (size_t)(ctx.o[s] * ctx.df_ri->mf.naux * ctx.v[s]) * sizeof(double);
-        const size_t ov_cap = (nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
+        const size_t ov_cap = (ctx.nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
         int64_t ov_blk = (per_x_ov > 0 && per_x_ov < ov_cap) ? (int64_t)(ov_cap / per_x_ov) : (per_x_ov > 0 ? 1 : ctx.nx_u);
         const char *env_blk = getenv("GDFT_MP2_HESS_MAX_BATCH");
         if (env_blk && atoi(env_blk) > 0 && atoi(env_blk) < ov_blk)

@@ -2066,12 +2066,13 @@ int gdft_eom_ipeasf_run(const void *wfn_v, const gdft_job *job, const void *mol_
         /* Large-system IP/EA-EOM: linear-scaling screened local MP2(2) amplitudes feeding matrix-free Davidson. */
         t1 = calloc((size_t)(o * v), sizeof(double));
         t2 = calloc((size_t)(o * o * v * v), sizeof(double));
-        if (!t1 || !t2 || !w->dfb || w->nfit <= 0) {
+        if (!t1 || !t2 || !w->dfb || w->df.nfit <= 0) {
             free(t1); free(t2);
             gdft_arena_free(am);
             return -1;
         }
-        const int64_t nfit_loc = w->nfit, n_ao = mol->nbas, nn = n_ao * n_ao;
+        const gdft_blas *bl_l = job->bl;
+        const int64_t nfit_loc = w->df.nfit, n_ao = mol->nao, nn = n_ao * n_ao;
         double *co_l = gdft_take((size_t)(n_ao * o) * sizeof(double));
         double *cv_l = gdft_take((size_t)(n_ao * v) * sizeof(double));
         double *tmp_l = gdft_take((size_t)(o * n_ao) * sizeof(double));
@@ -2086,12 +2087,12 @@ int gdft_eom_ipeasf_run(const void *wfn_v, const gdft_job *job, const void *mol_
             return -1;
         }
         for (int64_t mu = 0; mu < n_ao; mu++) {
-            memcpy(co_l + mu * o, w->c + mu * nmo + core, (size_t)o * sizeof(double));
-            memcpy(cv_l + mu * v, w->c + mu * nmo + mol->nocc, (size_t)v * sizeof(double));
+            memcpy(co_l + mu * o, w->C_f + mu * nmo + core, (size_t)o * sizeof(double));
+            memcpy(cv_l + mu * v, w->C_f + mu * nmo + mol->nocc, (size_t)v * sizeof(double));
         }
         for (int64_t P = 0; P < nfit_loc; P++) {
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n_ao, n_ao, 1.0, co_l, o, w->dfb + P * nn, n_ao, 0.0, tmp_l, n_ao);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n_ao, 1.0, tmp_l, n_ao, cv_l, v, 0.0, bov_l + P * o * v, v);
+            bl_l->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n_ao, n_ao, 1.0, co_l, o, w->dfb + P * nn, n_ao, 0.0, tmp_l, n_ao);
+            bl_l->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n_ao, 1.0, tmp_l, n_ao, cv_l, v, 0.0, bov_l + P * o * v, v);
         }
         for (int64_t i = 0; i < o; i++) {
             double s2 = 0.0;
@@ -2108,7 +2109,7 @@ int gdft_eom_ipeasf_run(const void *wfn_v, const gdft_job *job, const void *mol_
                 if (onrm[i] * onrm[j] < 1e-6) continue;
                 for (int64_t P = 0; P < nfit_loc; P++)
                     memcpy(bj_l + P * v, bov_l + (P * o + j) * v, (size_t)v * sizeof(double));
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit_loc, 1.0, bi_l, v, bj_l, v, 0.0, kij_l, v);
+                bl_l->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit_loc, 1.0, bi_l, v, bj_l, v, 0.0, kij_l, v);
                 double *tij = t2 + (i * o + j) * v * v;
                 for (int64_t a = 0; a < v; a++)
                     for (int64_t b = 0; b < v; b++) {
@@ -2371,12 +2372,13 @@ int gdft_gfccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
         /* Large-system IP/EA-EOM: linear-scaling screened local MP2(2) amplitudes feeding matrix-free Davidson. */
         t1 = calloc((size_t)(o * v), sizeof(double));
         t2 = calloc((size_t)(o * o * v * v), sizeof(double));
-        if (!t1 || !t2 || !w->dfb || w->nfit <= 0) {
+        if (!t1 || !t2 || !w->dfb || w->df.nfit <= 0) {
             free(t1); free(t2);
             gdft_arena_free(am);
             return -1;
         }
-        const int64_t nfit_loc = w->nfit, n_ao = mol->nbas, nn = n_ao * n_ao;
+        const gdft_blas *bl_l = job->bl;
+        const int64_t nfit_loc = w->df.nfit, n_ao = mol->nao, nn = n_ao * n_ao;
         double *co_l = gdft_take((size_t)(n_ao * o) * sizeof(double));
         double *cv_l = gdft_take((size_t)(n_ao * v) * sizeof(double));
         double *tmp_l = gdft_take((size_t)(o * n_ao) * sizeof(double));
@@ -2391,12 +2393,12 @@ int gdft_gfccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
             return -1;
         }
         for (int64_t mu = 0; mu < n_ao; mu++) {
-            memcpy(co_l + mu * o, w->c + mu * nmo + core, (size_t)o * sizeof(double));
-            memcpy(cv_l + mu * v, w->c + mu * nmo + mol->nocc, (size_t)v * sizeof(double));
+            memcpy(co_l + mu * o, w->C_f + mu * nmo + core, (size_t)o * sizeof(double));
+            memcpy(cv_l + mu * v, w->C_f + mu * nmo + mol->nocc, (size_t)v * sizeof(double));
         }
         for (int64_t P = 0; P < nfit_loc; P++) {
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n_ao, n_ao, 1.0, co_l, o, w->dfb + P * nn, n_ao, 0.0, tmp_l, n_ao);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n_ao, 1.0, tmp_l, n_ao, cv_l, v, 0.0, bov_l + P * o * v, v);
+            bl_l->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n_ao, n_ao, 1.0, co_l, o, w->dfb + P * nn, n_ao, 0.0, tmp_l, n_ao);
+            bl_l->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n_ao, 1.0, tmp_l, n_ao, cv_l, v, 0.0, bov_l + P * o * v, v);
         }
         for (int64_t i = 0; i < o; i++) {
             double s2 = 0.0;
@@ -2413,7 +2415,7 @@ int gdft_gfccsd_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
                 if (onrm[i] * onrm[j] < 1e-6) continue;
                 for (int64_t P = 0; P < nfit_loc; P++)
                     memcpy(bj_l + P * v, bov_l + (P * o + j) * v, (size_t)v * sizeof(double));
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit_loc, 1.0, bi_l, v, bj_l, v, 0.0, kij_l, v);
+                bl_l->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit_loc, 1.0, bi_l, v, bj_l, v, 0.0, kij_l, v);
                 double *tij = t2 + (i * o + j) * v * v;
                 for (int64_t a = 0; a < v; a++)
                     for (int64_t b = 0; b < v; b++) {

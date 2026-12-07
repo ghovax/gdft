@@ -2,6 +2,7 @@
  * (dX/dR, dR/dR via Dirac eigenvector response and Frechet Sylvester equations), and SOC-TDDFT. */
 #include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
+#include "gdft/gdft_corr.h"
 #include "gdft/gdft_corr_qed.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -548,7 +549,7 @@ int gdft_x2c_grad_1e(const gdft_job *job, const double *dens, double *grad) {
     if (!job || !dens || !grad || !job->ci || !job->ci->pnucp)
         return -1;
     if (job->natm >= 8) {
-        const gdft_dlu_x2c_opts dlu_opts = { .c_au = _X2C_C, .use_sns = 0, .use_amfi = 0 };
+        const gdft_dlu_x2c_opts dlu_opts = { .light_speed = _X2C_C, .tau_bcsr = 1e-10 };
         if (gdft_dlu_x2c_grad_1e(job, &dlu_opts, dens, grad) == 0)
             return 0;
     }
@@ -614,7 +615,7 @@ int gdft_x2c_hess_1e(const gdft_job *job, const double *dens, double *hess) {
     if (!job || !dens || !hess)
         return -1;
     if (job->natm >= 8) {
-        const gdft_dlu_x2c_opts dlu_opts = { .c_au = _X2C_C, .use_sns = 0, .use_amfi = 0 };
+        const gdft_dlu_x2c_opts dlu_opts = { .light_speed = _X2C_C, .tau_bcsr = 1e-10 };
         if (gdft_dlu_x2c_hess_1e(job, &dlu_opts, dens, hess) == 0)
             return 0;
     }
@@ -1041,7 +1042,6 @@ int gdft_mmf_x2c_run(const gdft_job *job, int include_gaunt, int include_breit,
     return 0;
 }
 
-#include "gdft/gdft_corr.h"
 #include "gdft/gdft_x2c.h"
 
 /* Solve exact atomic-block 2*n_A x 2*n_A modified Dirac equation for DLU decoupling U_AA = (U_LL, U_SL) */

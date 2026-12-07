@@ -4568,7 +4568,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 if (pno_s) {
                     int64_t ns_p = 0;
                     for (int64_t p = 0; p < npair; p++)
-                        if (is_strong[p] && n_pno[p] > 0) pno_s[ns_p++] = n_pno[p];
+                        if (n_pno[p] > 0) pno_s[ns_p++] = n_pno[p];
                     if (ns_p > 0) {
                         for (int64_t a = 1; a < ns_p; a++) {
                             int64_t kv = pno_s[a], b = a - 1;

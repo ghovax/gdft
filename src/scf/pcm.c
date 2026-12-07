@@ -4070,9 +4070,9 @@ static void _sw_grid_build(const double *ctrs, int64_t nsrc, double cell_h,
     }
 }
 
-int gdft_swig_sw_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
-    const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads, double *sw,
-    int64_t **off_out, int64_t **atm_out, double **rat_out, double **curv_out) {
+int gdft_swig_sw_count(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
+    const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
+    double *sw, int64_t *off) {
     GDFT_SPAN_FN("pcm");
     GDFT_SPAN_N("npt", npt);
     double cell_h = 1.0;
@@ -4082,16 +4082,13 @@ int gdft_swig_sw_sparse(const double *pts, const int64_t *own, const double *ctr
     }
     cell_h *= 1.001;
     const double inv_h = 1.0 / cell_h;
+    const gdft_mark mark = gdft_arena_mark();
     int64_t head[_SW_HASH_SZ];
-    int64_t *next = malloc((size_t)(nsrc > 0 ? nsrc : 1) * sizeof(int64_t));
-    int64_t *off = calloc((size_t)(npt + 1), sizeof(int64_t));
-    if (!next || !off) {
-        free(next); free(off);
-        return -1;
-    }
+    int64_t *next = gdft_take((size_t)(nsrc > 0 ? nsrc : 1) * sizeof(int64_t));
+    if (!next) { gdft_arena_free(mark); return -1; }
     double orig[3];
     _sw_grid_build(ctrs, nsrc, cell_h, orig, head, next);
-
+    off[0] = 0;
     const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
 #pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
     for (int64_t p = 0; p < npt; p++) {
@@ -4124,18 +4121,30 @@ int gdft_swig_sw_sparse(const double *pts, const int64_t *own, const double *ctr
         sw[p] = prod;
         off[p + 1] = (prod > 0.0) ? cnt : 0;
     }
+    for (int64_t p = 0; p < npt; p++) off[p + 1] += off[p];
+    gdft_arena_free(mark);
+    return 0;
+}
 
-    for (int64_t p = 0; p < npt; p++)
-        off[p + 1] += off[p];
-    const int64_t nnz = off[npt];
-    int64_t *atm = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(int64_t));
-    double *rat = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
-    double *curv = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
-    if (!atm || !rat || !curv) {
-        free(next); free(off); free(atm); free(rat); free(curv);
-        return -1;
+int gdft_swig_sw_fill(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
+    const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
+    const int64_t *off, int64_t *atm, double *rat, double *curv) {
+    GDFT_SPAN_FN("pcm");
+    GDFT_SPAN_N("npt", npt);
+    double cell_h = 1.0;
+    for (int64_t a = 0; a < nsrc; a++) {
+        const double r_out = inner_rad[a] + widths[a];
+        if (r_out > cell_h) cell_h = r_out;
     }
-
+    cell_h *= 1.001;
+    const double inv_h = 1.0 / cell_h;
+    const gdft_mark mark = gdft_arena_mark();
+    int64_t head[_SW_HASH_SZ];
+    int64_t *next = gdft_take((size_t)(nsrc > 0 ? nsrc : 1) * sizeof(int64_t));
+    if (!next) { gdft_arena_free(mark); return -1; }
+    double orig[3];
+    _sw_grid_build(ctrs, nsrc, cell_h, orig, head, next);
+    const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
 #pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
     for (int64_t p = 0; p < npt; p++) {
         if (off[p] == off[p + 1]) continue;
@@ -4169,17 +4178,13 @@ int gdft_swig_sw_sparse(const double *pts, const int64_t *own, const double *ctr
                     }
                 }
     }
-    free(next);
-    *off_out = off;
-    *atm_out = atm;
-    *rat_out = rat;
-    *curv_out = curv;
+    gdft_arena_free(mark);
     return 0;
 }
 
-int gdft_iswig_sw_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
-    const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads, double *sw,
-    int64_t **off_out, int64_t **atm_out, double **rat_out, double **curv_out) {
+int gdft_iswig_sw_count(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
+    const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
+    double *sw, int64_t *off) {
     GDFT_SPAN_FN("pcm");
     GDFT_SPAN_N("npt", npt);
     double min_ep = 1e30;
@@ -4193,16 +4198,13 @@ int gdft_iswig_sw_sparse(const double *pts, const int64_t *own, const double *ct
     }
     cell_h *= 1.001;
     const double inv_h = 1.0 / cell_h;
+    const gdft_mark mark = gdft_arena_mark();
     int64_t head[_SW_HASH_SZ];
-    int64_t *next = malloc((size_t)(nsrc > 0 ? nsrc : 1) * sizeof(int64_t));
-    int64_t *off = calloc((size_t)(npt + 1), sizeof(int64_t));
-    if (!next || !off) {
-        free(next); free(off);
-        return -1;
-    }
+    int64_t *next = gdft_take((size_t)(nsrc > 0 ? nsrc : 1) * sizeof(int64_t));
+    if (!next) { gdft_arena_free(mark); return -1; }
     double orig[3];
     _sw_grid_build(ctrs, nsrc, cell_h, orig, head, next);
-
+    off[0] = 0;
     const double inv_spi = 1.0 / sqrt((double)M_PI);
     const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
 #pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
@@ -4242,18 +4244,35 @@ int gdft_iswig_sw_sparse(const double *pts, const int64_t *own, const double *ct
         sw[p] = prod;
         off[p + 1] = (prod > 0.0) ? cnt : 0;
     }
+    for (int64_t p = 0; p < npt; p++) off[p + 1] += off[p];
+    gdft_arena_free(mark);
+    return 0;
+}
 
+int gdft_iswig_sw_fill(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
+    const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
+    const int64_t *off, int64_t *atm, double *rat, double *curv) {
+    GDFT_SPAN_FN("pcm");
+    GDFT_SPAN_N("npt", npt);
+    double min_ep = 1e30;
     for (int64_t p = 0; p < npt; p++)
-        off[p + 1] += off[p];
-    const int64_t nnz = off[npt];
-    int64_t *atm = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(int64_t));
-    double *rat = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
-    double *curv = malloc((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
-    if (!atm || !rat || !curv) {
-        free(next); free(off); free(atm); free(rat); free(curv);
-        return -1;
+        if (expn[p] > 0.0 && expn[p] < min_ep) min_ep = expn[p];
+    if (min_ep > 1e20) min_ep = 1.0;
+    double cell_h = 1.0;
+    for (int64_t a = 0; a < nsrc; a++) {
+        const double r_out = rad[a] + 7.0 / min_ep;
+        if (r_out > cell_h) cell_h = r_out;
     }
-
+    cell_h *= 1.001;
+    const double inv_h = 1.0 / cell_h;
+    const gdft_mark mark = gdft_arena_mark();
+    int64_t head[_SW_HASH_SZ];
+    int64_t *next = gdft_take((size_t)(nsrc > 0 ? nsrc : 1) * sizeof(int64_t));
+    if (!next) { gdft_arena_free(mark); return -1; }
+    double orig[3];
+    _sw_grid_build(ctrs, nsrc, cell_h, orig, head, next);
+    const double inv_spi = 1.0 / sqrt((double)M_PI);
+    const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
 #pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
     for (int64_t p = 0; p < npt; p++) {
         if (off[p] == off[p + 1]) continue;
@@ -4297,11 +4316,7 @@ int gdft_iswig_sw_sparse(const double *pts, const int64_t *own, const double *ct
                     }
                 }
     }
-    free(next);
-    *off_out = off;
-    *atm_out = atm;
-    *rat_out = rat;
-    *curv_out = curv;
+    gdft_arena_free(mark);
     return 0;
 }
 

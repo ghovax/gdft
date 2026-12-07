@@ -290,12 +290,27 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
     const int64_t full = npt;
     const double *c_ctrs = s->nextra ? xctrs : s->ctrs;
     if (!status) {
-        if (!s->surface)
-            status = gdft_swig_sw_sparse(pts, own, c_ctrs, inner, width, SWITCH_CUT, full, nsrc, natm, s->nthreads, sw,
-                &f_off, &f_atm, &f_rat, &f_curv);
-        else
-            status = gdft_iswig_sw_sparse(pts, own, c_ctrs, radius, expn_full, SWITCH_CUT, full, nsrc, natm, s->nthreads, sw,
-                &f_off, &f_atm, &f_rat, &f_curv);
+        f_off = calloc((size_t)(full + 1), sizeof(int64_t));
+        status = !f_off;
+        if (!status) {
+            if (!s->surface)
+                status = gdft_swig_sw_count(pts, own, c_ctrs, inner, width, SWITCH_CUT, full, nsrc, natm, s->nthreads, sw, f_off);
+            else
+                status = gdft_iswig_sw_count(pts, own, c_ctrs, radius, expn_full, SWITCH_CUT, full, nsrc, natm, s->nthreads, sw, f_off);
+        }
+        if (!status) {
+            const int64_t f_nnz = f_off[full];
+            f_atm = malloc((size_t)(f_nnz > 0 ? f_nnz : 1) * sizeof(int64_t));
+            f_rat = malloc((size_t)(f_nnz > 0 ? f_nnz : 1) * sizeof(double));
+            f_curv = malloc((size_t)(f_nnz > 0 ? f_nnz : 1) * sizeof(double));
+            status = !f_atm || !f_rat || !f_curv;
+        }
+        if (!status) {
+            if (!s->surface)
+                status = gdft_swig_sw_fill(pts, own, c_ctrs, inner, width, SWITCH_CUT, full, nsrc, natm, s->nthreads, f_off, f_atm, f_rat, f_curv);
+            else
+                status = gdft_iswig_sw_fill(pts, own, c_ctrs, radius, expn_full, SWITCH_CUT, full, nsrc, natm, s->nthreads, f_off, f_atm, f_rat, f_curv);
+        }
     }
     int64_t np = 0, nnz_kept = 0;
     for (int64_t p = 0; p < full && !status; p++) {

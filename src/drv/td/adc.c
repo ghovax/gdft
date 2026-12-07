@@ -301,7 +301,7 @@ static int adc_solve_ricc2(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t
             if (ov > 64) {
                 const int kr = (r + 4 < (int)ov) ? (r + 4) : (int)ov;
                 double *dav_v = gdft_take((size_t)((int64_t)kr * ov) * sizeof(double));
-                if (dav_v && gdft_dav_sym_lowest(bl, ov, kr, Aeff, ev, dav_v, nth) == 0) {
+                if (dav_v && gdft_dav_sym_lowest(bl, ov, kr, Aeff, ev, dav_v, 1) == 0) {
                     memcpy(Aeff, dav_v, (size_t)((int64_t)kr * ov) * sizeof(double));
                     status = 0;
                 } else {

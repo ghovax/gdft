@@ -1,6 +1,7 @@
 /* Multiconfiguration Pair-Density Functional Theory (MC-PDFT: tPBE / ftPBE)
  * and Extended Multi-State CASPT2 (XMS-CASPT2) with Analytic Nuclear Gradients. */
 #include "../priv.h"
+#include "gdft/gdft_posthf.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_linalg.h"
@@ -441,7 +442,7 @@ int gdft_mcpdft_run(const void *wfn_v, const gdft_job *job, const void *mol_v, c
     if (nact_orb > 12) {
         /* Auto-dispatch large active spaces (ncas > 12) to DMRG-SCF for energy and active RDMs. */
         const gdft_dmrg_opts dopts = {
-            .n_act_e = opts->n_act_e, .n_act_o = nact_orb, .max_m = 64, .max_sweeps = 8, .tol = 1e-6
+            .n_act_e = nact_el, .n_act_o = nact_orb, .max_bond = 64, .max_sweeps = 8, .tol = 1e-6, .svd_cut = 1e-10
         };
         gdft_dmrg_res dres = { 0 };
         if (gdft_dmrg_run(w, job, m, &dopts, &dres, d1_act, d2_act) != 0) {

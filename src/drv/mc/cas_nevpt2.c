@@ -1,5 +1,6 @@
 /* Strongly Contracted N-Electron Valence State Perturbation Theory (SC-NEVPT2) with exact Dyall Hamiltonian. */
 #include "../priv.h"
+#include "gdft/gdft_corr.h"
 #include "../mp2/priv.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_arena.h"
@@ -280,18 +281,16 @@ int gdft_nevpt2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     if (opts->n_act_o > 12) {
         /* Auto-dispatch large active spaces (ncas > 12) to linear-scaling DLPNO-NEVPT2. */
         const gdft_dlpno_mrpt2_opts dopts = {
-            .n_act_e = opts->n_act_e, .n_act_o = opts->n_act_o, .nroots = opts->root + 1,
-            .tcut_pno = 1e-6, .tcut_pair = 1e-5, .tau_bcsr = 1e-8
+            .n_act_e = opts->n_act_e, .n_act_o = opts->n_act_o, .n_states = opts->root + 1,
+            .tcut_pno_mr = 1e-7, .tcut_pairs = 1e-5, .imag_shift = 0.0
         };
         gdft_dlpno_mrpt2_res dres = { 0 };
         if (gdft_dlpno_nevpt2_run(w, job, m, &dopts, &dres) != 0)
             return -1;
         memset(res, 0, sizeof(*res));
         res->e_cas = dres.e_cas;
-        res->e_sc = dres.e_mrpt2;
-        res->e_pc = dres.e_mrpt2;
-        res->e_tot_sc = dres.e_tot;
-        res->e_tot_pc = dres.e_tot;
+        res->e_pt2 = dres.e_pt2;
+        res->e_tot = dres.e_tot;
         return 0;
     }
     const int ncas = opts->n_act_o;
@@ -1751,7 +1750,6 @@ int gdft_nevpt2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     return st;
 }
 
-#include "gdft/gdft_corr.h"
 
 /* Strict O(N) DLPNO-SC-NEVPT2 (SparseMap Internal/Active PAO Domains) */
 int gdft_dlpno_nevpt2_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
