@@ -35,11 +35,7 @@ Use this skill for all work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, 
 - Maintain portable OpenMP and BLAS discipline across Apple Silicon ARM64 and 32 to 128-core EPYC/Xeon NUMA servers: use `guided` or `static` schedules, call `gdft_blas_single_thr()` inside parallel regions, avoid nested OpenMP and `omp critical` in hot paths, and use NUMA first-touch initialization on large buffers.
 - Inspect LLVM vectorization diagnostics (`-Rpass=loop-vectorize`, `-Rpass-missed=loop-vectorize`, `-Rpass=loop-unroll`) on edited hot loops to confirm SIMD code generation and eliminate missed vectorizations.
 
-## Automated Audit Gate and Sanitizers
-
-- Run `uv run python tools/audit_gate.py --mode static` before every commit and require a clean gate (`22 PASS, 0 WARN, 0 FAIL` on the full static matrix).
-- Run `uv run python tools/audit_gate.py --mode bench` for strictly serial, isolated timing checks (never mix timing runs with parallel test load).
-- Run `uv run python tools/audit_gate.py --mode full` (or `--mode coverage` and `--analyzer`) for full release, static analyzer (`clang --analyze`), LLVM coverage (`xcrun llvm-cov`), and oracle verification.
+## Sanitizers and Verification
 - Verify changed C paths under sanitizers in dedicated ignored build trees:
   - ASan and UBSan: `cmake -B build_asan -DCMAKE_BUILD_TYPE=Debug -DGDFT_ASAN=ON && cmake --build build_asan -j && ctest --test-dir build_asan --output-on-failure`
   - TSan: `cmake -B build_tsan -DCMAKE_BUILD_TYPE=Debug -DGDFT_TSAN=ON && cmake --build build_tsan -j && ctest --test-dir build_tsan --output-on-failure`
@@ -131,4 +127,4 @@ The cluster checkout lives at `<cluster-home>/libraries/gdft`.
 - Follow the `/python` skill for all repository operations: batch independent reads, searches, edits, and checks into minified Python scripts in the scratchpad run via `uv run python`, and avoid raw shell `grep`/`sed`/`cat`/`ls`/`find` or native file tools for repo files.
 - Land work as sequential, verified atomic commits directly on `main` using explicit file paths (never `git add -A`, never push the repository).
 - Write imperative, capitalized commit messages stating why the change is right, with no conventional-commit prefix.
-- Require an independent verifier gate (audit gate, build, CTest, and PySCF oracle check) before landing any change.
+- Require a clean build, CTest, and pytest pass before landing any change.

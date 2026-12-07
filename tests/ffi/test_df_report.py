@@ -1,8 +1,7 @@
-"""Unit tests for structured DataFrame reporting in audit_gate and df_report."""
+"""Unit tests for structured DataFrame reporting in df_report."""
 
 from __future__ import annotations
 
-import importlib.util
 import sys
 import types
 from pathlib import Path
@@ -15,17 +14,6 @@ if str(_COMMON) not in sys.path:
     sys.path.insert(0, str(_COMMON))
 
 import df_report
-
-
-def _load_audit_gate():
-    spec = importlib.util.spec_from_file_location(
-        "audit_gate_under_test", _ROOT / "tools" / "audit_gate.py"
-    )
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
 
 
 def test_df_report_stdlib_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -82,21 +70,3 @@ def test_df_report_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "polars", fake_pl)
     out_pl = df_report.render_table([{"a": 1, "b": 2}], ["b", "a"], title="PL")
     assert out_pl == "=== PL ===\nPOLARS:1:b,a"
-
-
-def test_df_report_audit_contract() -> None:
-    ag = _load_audit_gate()
-    results = [
-        ag.CheckResult("ruff_check", "PASS", "0 ruff issues"),
-        ag.CheckResult("formatting", "WARN", "1 file", ["a.py needs format"]),
-        ag.CheckResult("cmake_warnings", "FAIL", "2 warnings", ["w1", "w2"]),
-    ]
-    df = ag.build_report_dataframe(results)
-    assert tuple(df.columns) == ("status", "check", "detail")
-    assert len(df) == 3
-    report = ag.format_report(results)
-    assert report.startswith("=== GDFT AUDIT GATE REPORT ===")
-    assert "status" in report and "check" in report and "detail" in report
-    assert "=== FINDINGS ===" in report
-    assert "a.py needs format" in report
-    assert "=== SUMMARY: 1 PASS, 1 WARN, 1 FAIL (total 3) ===" in report

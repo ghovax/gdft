@@ -32,7 +32,6 @@ Run the fast C/driver suite and the Python FFI/PySCF compatibility suite (both e
 ```bash
 ctest --test-dir build --output-on-failure -LE slow -j 4
 uv run pytest tests/ffi/ -v
-uv run python tools/audit_gate.py --mode static
 ```
 
 ## Working with Checkpoints (`g16` CLI)

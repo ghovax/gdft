@@ -66,7 +66,6 @@ cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build -LE slow -j 6 --output-on-failure
 uv run pytest tests/ffi/ -v
-uv run python tools/audit_gate.py --mode static
 ```
 
 ## Documentation
