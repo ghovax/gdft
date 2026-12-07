@@ -5353,8 +5353,9 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             }
                         }
 #pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && o >= 2)
-                        for (int64_t i = 0; i < o; i++)
+                        for (int64_t i = 0; i < o; i++) {
                             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, v, n, 1.0, b_oa_all + i * nfit * n, n, c_vir, v, 0.0, bov_vir + i * nfit * v, v);
+                        }
                         const int64_t nblk_v = (vtri >= 256) ? 4 : 1;
                         const int64_t rb_v = (vtri + nblk_v - 1) / nblk_v;
 #pragma omp parallel for num_threads(nth) schedule(dynamic, 1) if (nth > 1 && o * nblk_v >= 2)
