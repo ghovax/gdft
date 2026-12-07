@@ -519,9 +519,7 @@ int gdft_df_mresp(const gdft_blas *restrict blas, int64_t naux, int64_t k, int64
 
 /* metric (3, naux, naux), half (3, naux, n, o), pairs (3, naux, o, o), fitpair (nfit, o, o), occupied (n, o),
  * gram (3 natom, 3 natom) overwritten with sum_ij f^x_ij . f^y_ij, f^x = R^T u^x. The auxiliary-space response u^x is
- * assembled in double and solved once in double against the metric factor, an exception to the float32 rule: u^x is a
- * difference of large terms that the inverse of the ill-conditioned metric amplifies, and float32 products of R left
- * the exchange Hessian of anthracene wrong by 2e-2 and different from run to run. */
+ * assembled and solved against the equilibrated metric factor to avoid cancellation under ill-conditioned metrics. */
 int gdft_df_gram(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int64_t n, int64_t o, int64_t natom,
     int64_t blk, int nthreads, const gdft_metfac *restrict mf, const double *metric, const double *half,
     const double *pairs, const double *fitpair, const double *occ,

@@ -15,40 +15,8 @@ from ..scf import _SCFBase
 from .gto import Cell
 
 
-class _PbcPostHFCfg(ctypes.Structure):
-    _fields_ = [
-        ("nk", ctypes.c_int * 3),
-        ("n_omega", ctypes.c_int),
-        ("do_mp2", ctypes.c_int),
-        ("do_rpa", ctypes.c_int),
-        ("do_gw", ctypes.c_int),
-    ]
-
-
-class _PbcPostHFRes(ctypes.Structure):
-    _fields_ = [
-        ("nk", ctypes.c_int),
-        ("e_hf", ctypes.c_double),
-        ("e_kmp2", ctypes.c_double),
-        ("e_krpa", ctypes.c_double),
-        ("qp_homo", ctypes.c_double),
-        ("qp_lumo", ctypes.c_double),
-        ("gw_gap", ctypes.c_double),
-        ("bse_e1", ctypes.c_double),
-        ("eps_head", ctypes.c_double),
-    ]
-
-
 def _get_pbc_posthf_fn() -> Any:
-    lib = require_lib_gdft()
-    fn = lib.gdft_pbc_posthf_run
-    fn.argtypes = [
-        ctypes.POINTER(ffi.gdft_job),
-        ctypes.POINTER(_PbcPostHFCfg),
-        ctypes.POINTER(_PbcPostHFRes),
-    ]
-    fn.restype = ctypes.c_int
-    return fn
+    return require_lib_gdft().gdft_pbc_posthf_run
 
 
 def _infer_nk_tuple(
@@ -153,13 +121,13 @@ class MP2:
         job, _in_job, fn_handle = _init_pbc_c_job(self.cell, nthreads=self._scf.nthreads)
         lib16 = require_lib_g16()
         try:
-            cfg = _PbcPostHFCfg()
+            cfg = ffi.gdft_pbc_posthf_cfg()
             cfg.nk[0], cfg.nk[1], cfg.nk[2] = self.nk_mesh
             cfg.n_omega = self.n_omega
             cfg.do_mp2 = 1
             cfg.do_rpa = 0
             cfg.do_gw = 0
-            res = _PbcPostHFRes()
+            res = ffi.gdft_pbc_posthf_res()
             rc = _get_pbc_posthf_fn()(ctypes.byref(job), ctypes.byref(cfg), ctypes.byref(res))
             if rc != 0:
                 raise GDFTError(f"gdft_pbc_posthf_run failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)

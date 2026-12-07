@@ -1233,8 +1233,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         return -1;
     }
     memcpy(C_best, C, (size_t)(n * nmo) * sizeof(double));
-    /* SA scratch for nroot > 1 only: k root energies, k CI vectors, and one RDM pair (nroot == 1 allocates
-     * nothing, keeping the legacy path bit-identical down to allocation). */
+    /* State-averaged scratch for nroot > 1: k root energies, k CI vectors, and one RDM pair. */
     double *e_roots = NULL, *c_roots = NULL, *r1t = NULL, *r2t = NULL;
     if (nroot > 1) {
         e_roots = malloc((size_t)nroot * sizeof(double));

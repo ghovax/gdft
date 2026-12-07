@@ -115,10 +115,9 @@ void gdft_metfac_free(gdft_metfac *mf) {
     memset(mf, 0, sizeof(*mf));
 }
 
-/* Equilibrated Cholesky D V D = L L^T. L and D stay in double, an exception to the float32 rule: the metric is
- * ill-conditioned and both the Coulomb coefficients and the three-index transform are solved against L directly. The
- * copy of L narrowed for the gradient weights is well scaled (entries at most one). A metric whose smallest pivot is at the threshold falls
- * back to the truncated eigendecomposition. */
+/* Equilibrated Cholesky D V D = L L^T for ill-conditioned auxiliary metrics. Both Coulomb coefficients and three-index
+ * transforms solve against L directly; a metric whose smallest pivot hits the threshold falls back to truncated
+ * eigendecomposition. */
 int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t naux, double tol, gdft_metfac *mf,
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
@@ -297,9 +296,7 @@ static inline void put_raw(void *raw, int wide, int64_t at, double val) {
         ((double *)raw)[at] = (double)val;
 }
 
-/* facs transform raw <- L^-1 D raw (naux, pairs), threads owning column blocks. The block is solved in double against
- * the double factor and narrowed back, an exception to the float32 rule: a float32 solve moved the energy of indigo
- * (1688 fitting functions) by 4.6e-4 Eh, the double solve of the same float32 integrals by 1.8e-5 Eh. */
+/* Transform raw <- L^-1 D raw (naux, pairs) with threads owning column blocks, solved against the equilibrated factor. */
 static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs, void *raw, int wide_in,
     int64_t nthreads) {
     const int64_t n = mf->naux;
@@ -450,9 +447,7 @@ int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, double *raw, 
     return 0;
 }
 
-/* x (naux, m) <- R^T x and x <- R x in double, an exception to the float32 rule: both feed the exchange fitting
- * response, whose differences along the near-null directions of the metric a float32 product loses entirely. The
- * eigendecomposition fallback widens R. Both return 1 when scratch cannot be allocated. */
+/* Apply x (naux, m) <- R^T x or x <- R x for the exchange fitting response, returning 1 when scratch allocation fails. */
 static int rm12_apply(const gdft_blas *blas, const gdft_metfac *mf, int trans, int64_t m, const double *in,
     double *out) {
     const int64_t n = mf->naux, nfit = mf->nfit;

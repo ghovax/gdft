@@ -159,10 +159,11 @@ def parse_fields(
 def generate() -> str:
     includes = [ROOT / "include", ROOT / "include/gdft", ROOT / "app/g16"]
     pp_gdft = preprocess(ROOT / "include/gdft.h", includes)
+    pp_posthf = preprocess(ROOT / "include/gdft/gdft_posthf.h", includes)
     pp_g16 = preprocess(ROOT / "app/g16/g16.h", includes)
-    decls = split_top_decls(pp_gdft) + split_top_decls(pp_g16)
+    decls = split_top_decls(pp_gdft) + split_top_decls(pp_posthf) + split_top_decls(pp_g16)
 
-    consts = parse_enums(pp_gdft + pp_g16)
+    consts = parse_enums(pp_gdft + pp_posthf + pp_g16)
     enums: set[str] = set()
     structs: set[str] = set()
     fnptrs: set[str] = set()

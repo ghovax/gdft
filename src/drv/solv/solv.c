@@ -1141,8 +1141,7 @@ static int respond(const struct gdft_solv *s, const double *volt, double *charge
     return respond_with(s, s->scl, s->lu, s->piv, volt, charges);
 }
 
-/* The surface potential, charges and Fock contribution belong to the SCF fixed point and accumulate in double, the
- * exception of that state to the float32 rule. */
+/* Evaluate the PCM/SMD surface potential, apparent surface charges, solvation energy, and Fock contribution. */
 int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, double *fock, double *energy) {
     GDFT_SPAN_FN("drv");
     if (s->is_dd)
