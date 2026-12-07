@@ -292,11 +292,11 @@ int gdft_cdft_run(const gdft_job *job, const gdft_cdft_constraint *con,
 
     /* Initialize MOs and density from unconstrained SCF */
     for (int s = 0; s < ns; s++) {
-        const double *wC = w0.C_f + (int64_t)s * n * m.nmo;
+        const double *wC = w0.C_f + (int64_t)s * n * w0.nmo;
         double *c_dst = c_mo + (int64_t)s * nn;
         memset(c_dst, 0, (size_t)nn * sizeof(double));
         for (int64_t mu = 0; mu < n; mu++)
-            memcpy(c_dst + mu * n, wC + mu * m.nmo, (size_t)m.nmo * sizeof(double));
+            memcpy(c_dst + mu * n, wC + mu * w0.nmo, (size_t)w0.nmo * sizeof(double));
     }
     if (ns == 1) {
         memcpy(d_sp, w0.D_f, (size_t)nn * sizeof(double));
