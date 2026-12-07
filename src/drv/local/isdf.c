@@ -224,12 +224,16 @@ static void isdf_cvt_cluster(int64_t npt, const double *pts, const double *wgt,
 
 int gdft_isdf_build(gdft_isdf_ctx *ctx, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     int64_t core, int64_t n_act_mo, const gdft_isdf_opts *opts) {
-    if (!ctx || !w || !job || !m || !w->dfb || w->df.pack || n_act_mo <= 0)
+    if (!ctx || !w || !job || !m || n_act_mo <= 0)
+        return -1;
+    const gdft_dfit *df_isdf = (w->df_ri.store && !w->df_ri.pack && w->df_ri.nfit > 0) ? &w->df_ri : &w->df;
+    const double *dfb_isdf = df_isdf->store ? df_isdf->store : w->dfb;
+    if (!dfb_isdf || df_isdf->pack || df_isdf->nfit <= 0)
         return -1;
     memset(ctx, 0, sizeof(*ctx));
     const gdft_blas *bl = job->bl;
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
-    const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
+    const int64_t n = w->n, nmo = w->nmo, nfit = df_isdf->nfit;
 
     gdft_grid grid;
     gdft_grid_init_lvl(&grid, m, 2, 0, nth);
@@ -372,7 +376,7 @@ int gdft_isdf_build(gdft_isdf_ctx *ctx, const gdft_wfn *w, const gdft_job *job, 
 #pragma omp for schedule(static)
 #endif
         for (int64_t p = 0; p < nfit; p++) {
-            const double *bp = w->dfb + p * n * n;
+            const double *bp = dfb_isdf + p * n * n;
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n_ip, n, 1.0, bp, n, x_proj, n_ip, 0.0, bx, n_ip);
             for (int64_t k = 0; k < n_ip; k++) {
                 double s = 0.0;
