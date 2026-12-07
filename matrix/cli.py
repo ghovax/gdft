@@ -10,7 +10,7 @@ from pathlib import Path
 from . import calculations as _calculations  # noqa: F401
 from .molecules import MOLECULES
 from .registry import CALCULATIONS, build_matrix, select_calcs, select_molecules
-from .report import generate_reports
+from .report import load_frames
 from .runner import RunnerConfig, run_matrix
 
 
@@ -122,10 +122,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.report_only is not None:
-        frames = generate_reports(args.report_only)
-        print(
-            f"Regenerated reports in {args.report_only} ({len(frames['summary'])} cells)."
-        )
+        frames = load_frames(args.report_only)
+        print(f"Loaded {len(frames['summary'])} cells from {args.report_only}")
+        print("\nStatus Matrix:\n" + frames["matrix_status"].to_markdown())
+        print("\nTop 15 Hotspots:\n" + frames["hotspots"].to_markdown(max_rows=15))
         return 0
 
     mols = select_molecules(_split_csv(args.molecules))

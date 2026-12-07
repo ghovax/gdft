@@ -17,7 +17,7 @@ from .registry import (
     select_calcs,
     select_molecules,
 )
-from .report import generate_reports
+from .report import load_frames
 from .runner import RunnerConfig, run_matrix
 
 __all__ = [
@@ -29,9 +29,9 @@ __all__ = [
     "MoleculeSpec",
     "RunnerConfig",
     "build_matrix",
-    "generate_reports",
     "get_calc",
     "get_molecule",
+    "load_frames",
     "register_calc",
     "run_matrix",
     "select_calcs",

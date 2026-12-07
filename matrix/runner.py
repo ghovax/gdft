@@ -1,20 +1,19 @@
-"""Asynchronous bounded worker-pool ('bucket') matrix runner with per-cell timeouts."""
+"""Asynchronous bounded worker-pool ('bucket') matrix runner streaming to results.jsonl."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import os
-import subprocess
 import sys
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from .registry import CellResult, MatrixCell
-from .report import generate_reports
+
+_RESULT_PREFIX = "GDFT_CELL_JSON:"
 
 
 @dataclass
@@ -31,27 +30,6 @@ class RunnerConfig:
     user_set_timeout: bool = False
 
 
-def _git_head(cwd: Path) -> str:
-    try:
-        r = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            cwd=cwd,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        return r.stdout.strip() if r.returncode == 0 else "unknown"
-    except (OSError, subprocess.SubprocessError):
-        return "unknown"
-
-
-def _atomic_write_json(path: Path, payload: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    os.replace(tmp, path)
-
-
 def _worker_env(threads: int) -> dict[str, str]:
     env = os.environ.copy()
     t = str(max(1, int(threads)))
@@ -63,6 +41,27 @@ def _worker_env(threads: int) -> dict[str, str]:
     return env
 
 
+def _parse_worker_stdout(stdout_bytes: bytes) -> CellResult | None:
+    for raw in reversed(stdout_bytes.decode("utf-8", errors="replace").splitlines()):
+        if raw.startswith(_RESULT_PREFIX):
+            data = json.loads(raw[len(_RESULT_PREFIX) :])
+            return CellResult(**data)
+    return None
+
+
+def _load_existing_jsonl(jsonl_path: Path) -> dict[str, CellResult]:
+    existing: dict[str, CellResult] = {}
+    if not jsonl_path.exists():
+        return existing
+    for raw in jsonl_path.read_text(encoding="utf-8").splitlines():
+        if not raw.strip():
+            continue
+        data = json.loads(raw)
+        cid = f"{data['molecule']}__{data['calc']}"
+        existing[cid] = CellResult(**data)
+    return existing
+
+
 async def _run_one_cell(
     cell: MatrixCell,
     config: RunnerConfig,
@@ -71,11 +70,10 @@ async def _run_one_cell(
     progress: dict[str, int],
     total: int,
     repo_root: Path,
+    existing: dict[str, CellResult],
 ) -> CellResult:
-    result_path = config.out_dir / "results" / f"{cell.cell_id}.json"
-    if config.resume and result_path.exists():
-        data = json.loads(result_path.read_text(encoding="utf-8"))
-        res = CellResult(**data)
+    if config.resume and cell.cell_id in existing:
+        res = existing[cell.cell_id]
         async with jsonl_lock:
             progress["done"] += 1
             if not config.quiet:
@@ -113,16 +111,17 @@ async def _run_one_cell(
             stderr=asyncio.subprocess.PIPE,
         )
         timed_out = False
+        stdout_bytes = b""
         stderr_bytes = b""
         try:
-            _, stderr_bytes = await asyncio.wait_for(
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
                 proc.communicate(), timeout=timeout_s
             )
         except TimeoutError:
             timed_out = True
             proc.kill()
             try:
-                _, stderr_bytes = await asyncio.wait_for(
+                stdout_bytes, stderr_bytes = await asyncio.wait_for(
                     proc.communicate(), timeout=5.0
                 )
             except TimeoutError:
@@ -144,30 +143,29 @@ async def _run_one_cell(
             error=f"Timed out after {timeout_s:.1f}s",
             timestamp=datetime.now(UTC).isoformat(),
         )
-        _atomic_write_json(result_path, res.to_dict())
-    elif result_path.exists():
-        res = CellResult(**json.loads(result_path.read_text(encoding="utf-8")))
     else:
-        err_tail = stderr_bytes.decode("utf-8", errors="replace").strip()[-1200:]
-        res = CellResult(
-            molecule=cell.mol.name,
-            tier=cell.mol.tier,
-            natm=cell.mol.natm,
-            basis=config.basis or cell.mol.basis,
-            calc=cell.calc.name,
-            category=cell.calc.category,
-            status="crash",
-            wall_s=wall,
-            returncode=rc,
-            error=f"Worker exited with rc={rc} without result JSON.\n{err_tail}",
-            timestamp=datetime.now(UTC).isoformat(),
-        )
-        _atomic_write_json(result_path, res.to_dict())
+        parsed = _parse_worker_stdout(stdout_bytes)
+        if parsed is not None:
+            res = parsed
+        else:
+            err_tail = stderr_bytes.decode("utf-8", errors="replace").strip()[-1200:]
+            res = CellResult(
+                molecule=cell.mol.name,
+                tier=cell.mol.tier,
+                natm=cell.mol.natm,
+                basis=config.basis or cell.mol.basis,
+                calc=cell.calc.name,
+                category=cell.calc.category,
+                status="crash",
+                wall_s=wall,
+                returncode=rc,
+                error=f"Worker exited with rc={rc} without result JSON.\n{err_tail}",
+                timestamp=datetime.now(UTC).isoformat(),
+            )
 
-    summary_line = {k: v for k, v in res.to_dict().items() if k != "spans"}
     async with jsonl_lock:
         with (config.out_dir / "results.jsonl").open("a", encoding="utf-8") as fp:
-            fp.write(json.dumps(summary_line, default=str) + "\n")
+            fp.write(json.dumps(res.to_dict(), default=str) + "\n")
         progress["done"] += 1
         if not config.quiet:
             top = res.spans[0]["name"] if res.spans else "-"
@@ -182,31 +180,11 @@ async def _run_matrix_async(
     cells: list[MatrixCell], config: RunnerConfig, repo_root: Path
 ) -> list[CellResult]:
     config.out_dir.mkdir(parents=True, exist_ok=True)
-    (config.out_dir / "results").mkdir(parents=True, exist_ok=True)
     (config.out_dir / "traces").mkdir(parents=True, exist_ok=True)
-    if not config.resume and (config.out_dir / "results.jsonl").exists():
-        (config.out_dir / "results.jsonl").unlink()
-
-    manifest = {
-        "git_head": _git_head(repo_root),
-        "started_at": datetime.now(UTC).isoformat(),
-        "workers": config.workers,
-        "threads_per_worker": config.threads_per_worker,
-        "timeout_s": config.timeout_s,
-        "basis_override": config.basis,
-        "total_cells": len(cells),
-        "cells": [
-            {
-                "cell_id": c.cell_id,
-                "molecule": c.mol.name,
-                "calc": c.calc.name,
-                "row_idx": c.row_idx,
-                "col_idx": c.col_idx,
-            }
-            for c in cells
-        ],
-    }
-    _atomic_write_json(config.out_dir / "manifest.json", manifest)
+    jsonl_path = config.out_dir / "results.jsonl"
+    if not config.resume and jsonl_path.exists():
+        jsonl_path.unlink()
+    existing = _load_existing_jsonl(jsonl_path) if config.resume else {}
 
     sem = asyncio.Semaphore(max(1, int(config.workers)))
     jsonl_lock = asyncio.Lock()
@@ -214,7 +192,7 @@ async def _run_matrix_async(
     tasks = [
         asyncio.create_task(
             _run_one_cell(
-                cell, config, sem, jsonl_lock, progress, len(cells), repo_root
+                cell, config, sem, jsonl_lock, progress, len(cells), repo_root, existing
             )
         )
         for cell in cells
@@ -229,8 +207,6 @@ def run_matrix(
     *,
     repo_root: Path | None = None,
 ) -> list[CellResult]:
-    """Run all matrix cells asynchronously in a bounded bucket and generate reports."""
+    """Run all matrix cells asynchronously in a bounded bucket and stream to results.jsonl."""
     root = repo_root or Path(__file__).resolve().parent.parent
-    results = asyncio.run(_run_matrix_async(cells, config, root))
-    generate_reports(config.out_dir)
-    return results
+    return asyncio.run(_run_matrix_async(cells, config, root))

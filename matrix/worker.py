@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import resource
 import sys
 import traceback
@@ -17,19 +16,14 @@ from . import calculations as _calculations  # noqa: F401
 from .molecules import MOLECULES  # noqa: F401
 from .registry import CellResult, get_calc, get_molecule
 
+_RESULT_PREFIX = "GDFT_CELL_JSON:"
+
 
 def _peak_rss_mb() -> float:
     rss = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
     if sys.platform == "darwin":
         return rss / (1024.0 * 1024.0)
     return rss / 1024.0
-
-
-def _atomic_write_json(path: Path, payload: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(json.dumps(payload, indent=2, default=str), encoding="utf-8")
-    os.replace(tmp, path)
 
 
 def run_cell_in_process(
@@ -39,13 +33,12 @@ def run_cell_in_process(
     *,
     basis_override: str | None = None,
 ) -> CellResult:
-    """Execute one matrix cell in-process with TraceSession and write result + trace JSON."""
+    """Execute one matrix cell in-process with TraceSession and write its trace JSON."""
     spec = get_molecule(mol_name)
     calc = get_calc(calc_name)
     basis = basis_override or spec.basis
     cell_id = f"{spec.name}__{calc.name}"
     trace_path = out_dir / "traces" / f"{cell_id}.trace.json"
-    result_path = out_dir / "results" / f"{cell_id}.json"
 
     status = "ok"
     metrics: dict = {}
@@ -82,7 +75,7 @@ def run_cell_in_process(
         row["pct_of_wall"] = pct
         span_rows.append(row)
 
-    res = CellResult(
+    return CellResult(
         molecule=spec.name,
         tier=spec.tier,
         natm=spec.natm,
@@ -101,8 +94,6 @@ def run_cell_in_process(
         error=error,
         timestamp=datetime.now(UTC).isoformat(),
     )
-    _atomic_write_json(result_path, res.to_dict())
-    return res
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -113,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--basis", default=None)
     args = parser.parse_args(argv)
     res = run_cell_in_process(args.mol, args.calc, args.out, basis_override=args.basis)
+    print(f"{_RESULT_PREFIX}{json.dumps(res.to_dict(), default=str)}", flush=True)
     return 0 if res.status == "ok" else 1
 
 

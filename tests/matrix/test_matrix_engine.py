@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import csv
 import json
 from pathlib import Path
 
@@ -17,6 +16,7 @@ from matrix.registry import (
     select_calcs,
     select_molecules,
 )
+from matrix.report import load_frames
 from matrix.runner import RunnerConfig, run_matrix
 
 
@@ -122,35 +122,17 @@ def test_bucket_runner_reports(tmp_path: Path) -> None:
     assert all(r.status == "ok" for r in results)
     assert all(len(r.spans) > 0 for r in results)
 
-    for fname in (
-        "manifest.json",
-        "results.jsonl",
-        "summary.csv",
-        "summary.json",
-        "matrix_wall.csv",
-        "matrix_status.csv",
-        "spans.csv",
-        "hotspots.csv",
-        "report.md",
-    ):
-        assert (out_dir / fname).exists(), f"missing {fname}"
-
-    with (out_dir / "summary.csv").open(encoding="utf-8") as fp:
-        rows = list(csv.DictReader(fp))
-    assert len(rows) == 2
-    assert all(r["status"] == "ok" for r in rows)
-
-    with (out_dir / "hotspots.csv").open(encoding="utf-8") as fp:
-        hotspots = list(csv.DictReader(fp))
-    assert len(hotspots) > 0
-
+    assert sorted(p.name for p in out_dir.iterdir()) == ["results.jsonl", "traces"]
     for cell in cells:
         assert (out_dir / "traces" / f"{cell.cell_id}.trace.json").exists()
-        assert (out_dir / "results" / f"{cell.cell_id}.json").exists()
+
+    frames = load_frames(out_dir)
+    assert len(frames["summary"]) == 2
+    assert len(frames["hotspots"]) > 0
+    assert len(frames["spans"]) > 0
 
 
 def test_worker_timeout(tmp_path: Path) -> None:
-    # Use a real registered calc with an impossibly short timeout to verify hard kill.
     mols = select_molecules(["h2"])
     calcs = select_calcs(["ccsd_t"])
     cells = build_matrix(mols, calcs, order="row")
@@ -167,7 +149,10 @@ def test_worker_timeout(tmp_path: Path) -> None:
     results = run_matrix(cells, cfg)
     assert len(results) == 1
     assert results[0].status == "timeout"
-    rec = json.loads(
-        (out_dir / "results" / f"{cells[0].cell_id}.json").read_text(encoding="utf-8")
-    )
-    assert rec["status"] == "timeout"
+    rows = [
+        json.loads(ln)
+        for ln in (out_dir / "results.jsonl").read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
+    assert len(rows) == 1
+    assert rows[0]["status"] == "timeout"

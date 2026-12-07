@@ -1,8 +1,7 @@
-"""Automated DataFrame and Markdown hotspot reporting for matrix runs."""
+"""On-demand DataFrame and Markdown hotspot loader from results.jsonl."""
 
 from __future__ import annotations
 
-import csv
 import json
 from collections import defaultdict
 from collections.abc import Mapping, Sequence
@@ -11,7 +10,7 @@ from typing import Any
 
 
 class MatrixFrame:
-    """Lightweight columnar DataFrame with CSV, JSON, Markdown, and pandas interop."""
+    """Lightweight columnar DataFrame with Markdown and pandas interop."""
 
     def __init__(
         self,
@@ -44,15 +43,6 @@ class MatrixFrame:
 
         return pd.DataFrame(self._rows, columns=list(self.columns))
 
-    def to_csv(self, path: Path) -> Path:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("w", encoding="utf-8", newline="") as fp:
-            writer = csv.DictWriter(fp, fieldnames=list(self.columns))
-            writer.writeheader()
-            for r in self._rows:
-                writer.writerow({c: _fmt_csv(r.get(c, "")) for c in self.columns})
-        return path
-
     def to_markdown(self, max_rows: int | None = None) -> str:
         if not self.columns:
             return "_(empty table)_"
@@ -66,14 +56,6 @@ class MatrixFrame:
         return "\n".join([hdr, sep, *body])
 
 
-def _fmt_csv(val: Any) -> Any:
-    if val is None:
-        return ""
-    if isinstance(val, float):
-        return f"{val:.6f}"
-    return val
-
-
 def _fmt_md(val: Any) -> str:
     if val is None or val == "":
         return "-"
@@ -82,29 +64,20 @@ def _fmt_md(val: Any) -> str:
     return str(val).replace("|", "\\|").replace("\n", " ")
 
 
-def _load_results(out_dir: Path) -> list[dict[str, Any]]:
-    res_dir = out_dir / "results"
-    manifest_p = out_dir / "manifest.json"
-    ordered_ids: list[str] = []
-    if manifest_p.exists():
-        manifest = json.loads(manifest_p.read_text(encoding="utf-8"))
-        ordered_ids = [c["cell_id"] for c in manifest.get("cells", [])]
+def _resolve_jsonl(path: Path) -> Path:
+    p = Path(path)
+    return (p / "results.jsonl") if p.is_dir() else p
 
-    by_id: dict[str, dict[str, Any]] = {}
-    if res_dir.exists():
-        for p in sorted(res_dir.glob("*.json")):
-            by_id[p.stem] = json.loads(p.read_text(encoding="utf-8"))
 
-    ordered: list[dict[str, Any]] = []
-    seen: set[str] = set()
-    for cid in ordered_ids:
-        if cid in by_id:
-            ordered.append(by_id[cid])
-            seen.add(cid)
-    for cid in sorted(by_id):
-        if cid not in seen:
-            ordered.append(by_id[cid])
-    return ordered
+def _load_records(path: Path) -> list[dict[str, Any]]:
+    jsonl_path = _resolve_jsonl(path)
+    if not jsonl_path.exists():
+        return []
+    records: list[dict[str, Any]] = []
+    for raw in jsonl_path.read_text(encoding="utf-8").splitlines():
+        if raw.strip():
+            records.append(json.loads(raw))
+    return records
 
 
 def _build_pivots(rows: list[dict[str, Any]]) -> tuple[MatrixFrame, MatrixFrame]:
@@ -138,10 +111,9 @@ def _build_pivots(rows: list[dict[str, Any]]) -> tuple[MatrixFrame, MatrixFrame]
     return MatrixFrame(wall_rows, columns=cols), MatrixFrame(stat_rows, columns=cols)
 
 
-def generate_reports(out_dir: Path) -> dict[str, MatrixFrame]:
-    """Generate DataFrame CSV/JSON tables and Markdown hotspot report in ``out_dir``."""
-    out_dir = Path(out_dir)
-    records = _load_results(out_dir)
+def load_frames(path: Path) -> dict[str, MatrixFrame]:
+    """Load summary, pivot, span, and hotspot DataFrames in memory from results.jsonl."""
+    records = _load_records(path)
 
     summary_rows: list[dict[str, Any]] = []
     span_rows: list[dict[str, Any]] = []
@@ -280,59 +252,6 @@ def generate_reports(out_dir: Path) -> dict[str, MatrixFrame]:
             "worst_cell",
         ],
     )
-
-    summary_df.to_csv(out_dir / "summary.csv")
-    (out_dir / "summary.json").write_text(
-        json.dumps(summary_rows, indent=2), encoding="utf-8"
-    )
-    wall_df.to_csv(out_dir / "matrix_wall.csv")
-    status_df.to_csv(out_dir / "matrix_status.csv")
-    spans_df.to_csv(out_dir / "spans.csv")
-    hotspots_df.to_csv(out_dir / "hotspots.csv")
-
-    counts: dict[str, int] = defaultdict(int)
-    for r in summary_rows:
-        counts[r["status"]] += 1
-    total_wall = sum(r["wall_s"] for r in summary_rows)
-    slowest = MatrixFrame(
-        sorted(summary_rows, key=lambda r: r["wall_s"], reverse=True)[:15],
-        columns=["molecule", "calc", "status", "wall_s", "top_span", "top_span_self_s"],
-    )
-    failures = MatrixFrame(
-        [r for r in summary_rows if r["status"] != "ok"],
-        columns=["molecule", "calc", "status", "wall_s", "error"],
-    )
-
-    md_parts = [
-        "# GDFT Molecule x Calculation Matrix Report",
-        "",
-        f"- Total cells: {len(summary_rows)}",
-        f"- Status counts: {dict(sorted(counts.items()))}",
-        f"- Sum of cell wall times: {total_wall:.2f}s",
-        "",
-        "## Status Matrix",
-        "",
-        status_df.to_markdown(),
-        "",
-        "## Wall Time Matrix (seconds)",
-        "",
-        wall_df.to_markdown(),
-        "",
-        "## Top 25 C-Trace Hotspots (by self time)",
-        "",
-        hotspots_df.to_markdown(max_rows=25),
-        "",
-        "## Slowest Cells",
-        "",
-        slowest.to_markdown(),
-        "",
-        "## Non-OK Cells",
-        "",
-        failures.to_markdown() if len(failures) else "_None_",
-        "",
-    ]
-    (out_dir / "report.md").write_text("\n".join(md_parts), encoding="utf-8")
-
     return {
         "summary": summary_df,
         "matrix_wall": wall_df,
