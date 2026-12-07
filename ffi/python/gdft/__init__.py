@@ -30,6 +30,7 @@ from . import (
     symm,
     tdscf,
     tools,
+    trace,
     x2c,
 )
 from .errors import GDFTConvergenceError, GDFTError, GDFTValidationError
@@ -92,5 +93,6 @@ __all__ = [
     "tddft_vjp",
     "tdscf",
     "tools",
+    "trace",
     "x2c",
 ]

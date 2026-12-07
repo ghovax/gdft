@@ -1,0 +1,173 @@
+"""Unit tests for the automated Molecule x Calculation matrix engine."""
+
+from __future__ import annotations
+
+import csv
+import json
+from pathlib import Path
+
+import gdft
+
+from matrix.molecules import MOLECULES
+from matrix.registry import (
+    CALCULATIONS,
+    CalcSpec,
+    MoleculeSpec,
+    build_matrix,
+    select_calcs,
+    select_molecules,
+)
+from matrix.runner import RunnerConfig, run_matrix
+
+
+def test_registry_valid() -> None:
+    assert len(MOLECULES) >= 15
+    assert len(CALCULATIONS) >= 20
+    assert len({m.name for m in MOLECULES}) == len(MOLECULES)
+    assert len({c.name for c in CALCULATIONS}) == len(CALCULATIONS)
+
+    for spec in MOLECULES:
+        mol = gdft.M(
+            atom=spec.atoms,
+            basis="sto-3g",
+            charge=spec.charge,
+            spin=spec.spin,
+            unit="Angstrom",
+        )
+        assert mol.natm == spec.natm
+        assert mol.natm >= 2
+
+
+def test_auto_propagate() -> None:
+    extra_mol = MoleculeSpec(name="li_h", atoms="Li 0 0 0\nH 0 0 1.6", tier="tiny")
+    extra_calc = CalcSpec(
+        name="custom_mock", category="mock", fn=lambda m, s: {"energy_ha": -1.0}
+    )
+
+    mols = [*MOLECULES, extra_mol]
+    calcs = [*CALCULATIONS, extra_calc]
+    cells = build_matrix(mols, calcs, order="row")
+
+    li_h_calcs = {c.calc.name for c in cells if c.mol.name == "li_h"}
+    assert "sp_pbe" in li_h_calcs
+    assert "custom_mock" in li_h_calcs
+
+    mock_mols = {c.mol.name for c in cells if c.calc.name == "custom_mock"}
+    assert mock_mols == {m.name for m in mols}
+
+
+def test_matrix_order_filter() -> None:
+    mols = select_molecules(["h2", "h2o", "c6h6"])
+    calcs = select_calcs(["sp_hf", "sp_pbe", "epr_b3lyp"])
+
+    row_cells = build_matrix(mols, calcs, order="row")
+    assert [(c.mol.name, c.calc.name) for c in row_cells] == [
+        ("h2", "sp_hf"),
+        ("h2", "sp_pbe"),
+        ("h2o", "sp_hf"),
+        ("h2o", "sp_pbe"),
+        ("c6h6", "sp_hf"),
+        ("c6h6", "sp_pbe"),
+    ]
+
+    col_cells = build_matrix(mols, calcs, order="col")
+    assert [(c.mol.name, c.calc.name) for c in col_cells] == [
+        ("h2", "sp_hf"),
+        ("h2o", "sp_hf"),
+        ("c6h6", "sp_hf"),
+        ("h2", "sp_pbe"),
+        ("h2o", "sp_pbe"),
+        ("c6h6", "sp_pbe"),
+    ]
+
+    comp_cells = build_matrix(
+        select_molecules(["c6h6", "h2"]),
+        select_calcs(["sp_pbe", "sp_hf"]),
+        order="complexity",
+    )
+    assert [c.mol.name for c in comp_cells[:2]] == ["h2", "h2"]
+
+    custom_cells = build_matrix(
+        mols, calcs, order="custom", custom_pairs=["c6h6:sp_pbe", "h2:sp_hf"]
+    )
+    assert [(c.mol.name, c.calc.name) for c in custom_cells] == [
+        ("c6h6", "sp_pbe"),
+        ("h2", "sp_hf"),
+    ]
+
+    excluded = build_matrix(mols, calcs, order="row", exclude=["h2o:*", "*:sp_hf"])
+    assert [(c.mol.name, c.calc.name) for c in excluded] == [
+        ("h2", "sp_pbe"),
+        ("c6h6", "sp_pbe"),
+    ]
+
+
+def test_bucket_runner_reports(tmp_path: Path) -> None:
+    mols = select_molecules(["h2", "h2o"])
+    calcs = select_calcs(["sp_pbe"])
+    cells = build_matrix(mols, calcs, order="row")
+
+    out_dir = tmp_path / "run1"
+    cfg = RunnerConfig(
+        out_dir=out_dir,
+        workers=2,
+        timeout_s=30.0,
+        threads_per_worker=1,
+        basis="sto-3g",
+        quiet=True,
+    )
+    results = run_matrix(cells, cfg)
+
+    assert len(results) == 2
+    assert all(r.status == "ok" for r in results)
+    assert all(len(r.spans) > 0 for r in results)
+
+    for fname in (
+        "manifest.json",
+        "results.jsonl",
+        "summary.csv",
+        "summary.json",
+        "matrix_wall.csv",
+        "matrix_status.csv",
+        "spans.csv",
+        "hotspots.csv",
+        "report.md",
+    ):
+        assert (out_dir / fname).exists(), f"missing {fname}"
+
+    with (out_dir / "summary.csv").open(encoding="utf-8") as fp:
+        rows = list(csv.DictReader(fp))
+    assert len(rows) == 2
+    assert all(r["status"] == "ok" for r in rows)
+
+    with (out_dir / "hotspots.csv").open(encoding="utf-8") as fp:
+        hotspots = list(csv.DictReader(fp))
+    assert len(hotspots) > 0
+
+    for cell in cells:
+        assert (out_dir / "traces" / f"{cell.cell_id}.trace.json").exists()
+        assert (out_dir / "results" / f"{cell.cell_id}.json").exists()
+
+
+def test_worker_timeout(tmp_path: Path) -> None:
+    # Use a real registered calc with an impossibly short timeout to verify hard kill.
+    mols = select_molecules(["h2"])
+    calcs = select_calcs(["ccsd_t"])
+    cells = build_matrix(mols, calcs, order="row")
+    out_dir = tmp_path / "timeout_run"
+    cfg = RunnerConfig(
+        out_dir=out_dir,
+        workers=1,
+        timeout_s=0.001,
+        threads_per_worker=1,
+        basis="sto-3g",
+        quiet=True,
+        user_set_timeout=True,
+    )
+    results = run_matrix(cells, cfg)
+    assert len(results) == 1
+    assert results[0].status == "timeout"
+    rec = json.loads(
+        (out_dir / "results" / f"{cells[0].cell_id}.json").read_text(encoding="utf-8")
+    )
+    assert rec["status"] == "timeout"
