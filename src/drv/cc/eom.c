@@ -954,7 +954,33 @@ int gdft_eomcc_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     return eom_st;
 }
 
+int gdft_dlpno_steom_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol,
+    double tcut_pno, int nroots, double *exc_out);
+
 int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
+    if (w && job && mol && res && !is_sacci && !res->grad && mol->nspin == 1 && w->dfb && !w->df.pack) {
+        const int64_t core = (job->nzcore > 0 && job->nzcore < mol->nocc) ? job->nzcore : job->nfrozen;
+        const int64_t o = mol->nocc - core, v = w->nmo - mol->nocc;
+        const char *canon = getenv("GDFT_EOM_CANONICAL");
+        const int force_canon = (canon && canon[0] == '1');
+        if (!force_canon && (o * v > 512 || w->nmo > 64)) {
+            const int nr = (job->nstates > 0 ? job->nstates : 3);
+            const int cap = (res->state_cap > 0 && nr > res->state_cap) ? res->state_cap : nr;
+            const gdft_mark sm = gdft_arena_mark();
+            double *exc = gdft_take_zeros((size_t)(cap > 0 ? cap : 1) * sizeof(double));
+            if (exc && gdft_dlpno_steom_run(w, job, mol, 1.0e-6, cap, exc) == 0) {
+                res->n_ex = cap;
+                if (res->states) {
+                    for (int r = 0; r < cap; r++) {
+                        res->states[r].ha = exc[r];
+                    }
+                }
+                gdft_arena_free(sm);
+                return 0;
+            }
+            gdft_arena_free(sm);
+        }
+    }
     return gdft_eomcc_df_run(w, job, mol, is_sacci, res);
 }
 
