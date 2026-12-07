@@ -1549,6 +1549,80 @@ static int dlu_build_transformed_dens(const gdft_job *job, const gdft_mol *m, co
 
 /* Zero-Sylvester O(N) DLU-X2C 1e Gradient (Franzke, Middendorf & Weigend, JCP 148, 104110, 2018):
  * Atomic blocks U_A are built ONCE in O(A*n_A^3); 1e integral derivatives contract directly with D_LL, D_LS, D_SS. */
+typedef int (*x2c_intg_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
+
+static int dlu_contract_1e_tvw(const gdft_job *job, const double *xyz_in, int64_t n,
+    const double *d_ll, const double *d_ls, const double *d_ss, double *e_out) {
+    gdft_job dj = *job;
+    dj.xyz = xyz_in;
+    gdft_mol dm = { 0 };
+    if (gdft_mol_init(&dm, &dj))
+        return -1;
+    int64_t max_sh = 1;
+    for (int s = 0; s < dm.nbas; s++) {
+        const int64_t ns = dm.ao_offs[s + 1] - dm.ao_offs[s];
+        if (ns > max_sh) max_sh = ns;
+    }
+    const int64_t wk = gdft_query_work(job->ci->kin, 2, dm.atm, dm.natm, dm.bas, dm.nbas, dm.env);
+    const int64_t wn = gdft_query_work(job->ci->nuc, 2, dm.atm, dm.natm, dm.bas, dm.nbas, dm.env);
+    const int64_t ww = gdft_query_work(job->ci->pnucp, 2, dm.atm, dm.natm, dm.bas, dm.nbas, dm.env);
+    int64_t wmax = wk > wn ? wk : wn;
+    if (ww > wmax) wmax = ww;
+    const x2c_intg_fn fk = (x2c_intg_fn)job->ci->kin;
+    const x2c_intg_fn fn = (x2c_intg_fn)job->ci->nuc;
+    const x2c_intg_fn fw = (x2c_intg_fn)job->ci->pnucp;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    double etot = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) reduction(+ : etot) if (nth > 1 && dm.nbas >= 4)
+#endif
+    {
+        const gdft_mark tm = gdft_arena_mark();
+        double *blk = gdft_take((size_t)(max_sh * max_sh) * sizeof(double));
+        double *work = gdft_take((size_t)(wmax > 0 ? wmax : 1) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int i = 0; i < dm.nbas; i++) {
+            if (!blk || !work) continue;
+            const int64_t i0 = dm.ao_offs[i], ni = dm.ao_offs[i + 1] - i0;
+            for (int j = 0; j < dm.nbas; j++) {
+                const int64_t j0 = dm.ao_offs[j], nj = dm.ao_offs[j + 1] - j0;
+                double dmax = 0.0;
+                for (int64_t a = 0; a < ni; a++)
+                    for (int64_t b = 0; b < nj; b++) {
+                        const int64_t idx = (i0 + a) * n + (j0 + b);
+                        const double v1 = fabs(d_ll[idx]), v2 = fabs(d_ls[idx]), v3 = fabs(d_ss[idx]);
+                        if (v1 > dmax) dmax = v1;
+                        if (v2 > dmax) dmax = v2;
+                        if (v3 > dmax) dmax = v3;
+                    }
+                if (dmax <= 1.0e-14) continue;
+                int shs[2] = { i, j };
+                if (fn(blk, NULL, shs, dm.atm, dm.natm, dm.bas, dm.nbas, dm.env, NULL, work)) {
+                    for (int64_t b = 0; b < nj; b++)
+                        for (int64_t a = 0; a < ni; a++)
+                            etot += d_ll[(i0 + a) * n + (j0 + b)] * blk[b * ni + a];
+                }
+                if (fk(blk, NULL, shs, dm.atm, dm.natm, dm.bas, dm.nbas, dm.env, NULL, work)) {
+                    for (int64_t b = 0; b < nj; b++)
+                        for (int64_t a = 0; a < ni; a++)
+                            etot += d_ls[(i0 + a) * n + (j0 + b)] * blk[b * ni + a];
+                }
+                if (fw(blk, NULL, shs, dm.atm, dm.natm, dm.bas, dm.nbas, dm.env, NULL, work)) {
+                    for (int64_t b = 0; b < nj; b++)
+                        for (int64_t a = 0; a < ni; a++)
+                            etot += d_ss[(i0 + a) * n + (j0 + b)] * blk[b * ni + a];
+                }
+            }
+        }
+        gdft_arena_free(tm);
+    }
+    gdft_mol_free(&dm);
+    *e_out = etot;
+    return 0;
+}
+
 int gdft_dlu_x2c_grad_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     const double *dens, double *grad) {
     if (!job || !dens || !grad || !job->ci || !job->ci->pnucp)
@@ -1566,41 +1640,25 @@ int gdft_dlu_x2c_grad_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     if (!status)
         status = dlu_build_transformed_dens(job, &m, opts, dens, d_ll, d_ls, d_ss);
     if (!status) {
-        const int nth_g = job->nthreads > 1 ? job->nthreads : 1;
-        const int wthr_g = nth_g < nx ? nth_g : nx;
-        const double h = 1e-5, inv = 0.5 / h;
-        int err_g = 0;
-#ifdef _OPENMP
-#pragma omp parallel num_threads(wthr_g) reduction(| : err_g) if (wthr_g > 1)
-#endif
-        {
-            const gdft_mark tmk = gdft_arena_mark();
-            double *Sp = gdft_take((size_t)nn * sizeof(double)), *Tp = gdft_take((size_t)nn * sizeof(double));
-            double *Vp = gdft_take((size_t)nn * sizeof(double)), *Wp = gdft_take((size_t)nn * sizeof(double));
-            double *Sm = gdft_take((size_t)nn * sizeof(double)), *Tm = gdft_take((size_t)nn * sizeof(double));
-            double *Vm = gdft_take((size_t)nn * sizeof(double)), *Wm = gdft_take((size_t)nn * sizeof(double));
-            double *xyz = gdft_take((size_t)nx * sizeof(double));
-            if (xyz) memcpy(xyz, m.xyz_d, (size_t)nx * sizeof(double));
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-            for (int x = 0; x < nx; x++) {
-                if (err_g || !Sp || !Tp || !Vp || !Wp || !Sm || !Tm || !Vm || !Wm || !xyz) { err_g = 1; continue; }
+        double *xyz = gdft_take((size_t)nx * sizeof(double));
+        if (!xyz) {
+            status = -1;
+        } else {
+            memcpy(xyz, m.xyz_d, (size_t)nx * sizeof(double));
+            const double h = 1e-5, inv = 0.5 / h;
+            for (int x = 0; x < nx && !status; x++) {
                 const double x0 = xyz[x];
+                double ep = 0.0, em = 0.0;
                 xyz[x] = x0 + h;
-                int st = x2c_eval_stvw(job, xyz, n, Sp, Tp, Vp, Wp);
+                status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &ep);
                 xyz[x] = x0 - h;
-                if (!st) st = x2c_eval_stvw(job, xyz, n, Sm, Tm, Vm, Wm);
+                if (!status)
+                    status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &em);
                 xyz[x] = x0;
-                if (st) { err_g = 1; continue; }
-                double g = 0.0;
-                for (int64_t e = 0; e < nn; e++)
-                    g += inv * (d_ll[e] * (Vp[e] - Vm[e]) + d_ls[e] * (Tp[e] - Tm[e]) + d_ss[e] * (Wp[e] - Wm[e]));
-                grad[x] = g;
+                if (!status)
+                    grad[x] = inv * (ep - em);
             }
-            gdft_arena_free(tmk);
         }
-        if (err_g) status = -1;
     }
     gdft_arena_free(mk);
     gdft_mol_free(&m);
@@ -1622,62 +1680,42 @@ int gdft_dlu_x2c_hess_1e(const gdft_job *job, const gdft_dlu_x2c_opts *opts,
     double *d_ll = gdft_take((size_t)nn * sizeof(double));
     double *d_ls = gdft_take((size_t)nn * sizeof(double));
     double *d_ss = gdft_take((size_t)nn * sizeof(double));
-    double *S0 = gdft_take((size_t)nn * sizeof(double)), *T0 = gdft_take((size_t)nn * sizeof(double));
-    double *V0 = gdft_take((size_t)nn * sizeof(double)), *W0 = gdft_take((size_t)nn * sizeof(double));
     double *xyz = gdft_take((size_t)nx * sizeof(double));
-    int status = (!d_ll || !d_ls || !d_ss || !S0 || !T0 || !V0 || !W0 || !xyz) ? -1 : 0;
+    int status = (!d_ll || !d_ls || !d_ss || !xyz) ? -1 : 0;
     if (!status)
         status = dlu_build_transformed_dens(job, &m, opts, dens, d_ll, d_ls, d_ss);
     if (!status) {
         memcpy(xyz, m.xyz_d, (size_t)nx * sizeof(double));
         const double h = 1e-4, inv_h2 = 1.0 / (h * h), inv_4h2 = 0.25 / (h * h);
-        status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
         double e0 = 0.0;
-        if (!status) {
-            for (int64_t e = 0; e < nn; e++)
-                e0 += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
-        }
-        /* Helper lambda-style energy evaluation at displaced xyz using fixed D_LL, D_LS, D_SS */
-        double *ep_1d = gdft_take((size_t)nx * sizeof(double));
-        double *em_1d = gdft_take((size_t)nx * sizeof(double));
+        status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &e0);
         for (int x = 0; x < nx && !status; x++) {
             const double x0 = xyz[x];
-            xyz[x] = x0 + h;
-            status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
             double ep = 0.0, em = 0.0;
-            if (!status)
-                for (int64_t e = 0; e < nn; e++)
-                    ep += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+            xyz[x] = x0 + h;
+            status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &ep);
             xyz[x] = x0 - h;
-            if (!status)
-                status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
-            if (!status)
-                for (int64_t e = 0; e < nn; e++)
-                    em += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+            if (!status) status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &em);
             xyz[x] = x0;
-            ep_1d[x] = ep;
-            em_1d[x] = em;
-            hess[x * nx + x] = (ep - 2.0 * e0 + em) * inv_h2;
+            if (!status) hess[x * nx + x] = (ep - 2.0 * e0 + em) * inv_h2;
         }
         for (int x = 0; x < nx && !status; x++) {
             for (int y = x + 1; y < nx && !status; y++) {
                 const double x0 = xyz[x], y0 = xyz[y];
                 double epp = 0.0, epm = 0.0, emp = 0.0, emm = 0.0;
                 xyz[x] = x0 + h; xyz[y] = y0 + h;
-                if (!status) status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
-                if (!status) for (int64_t e = 0; e < nn; e++) epp += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+                if (!status) status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &epp);
                 xyz[x] = x0 + h; xyz[y] = y0 - h;
-                if (!status) status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
-                if (!status) for (int64_t e = 0; e < nn; e++) epm += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+                if (!status) status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &epm);
                 xyz[x] = x0 - h; xyz[y] = y0 + h;
-                if (!status) status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
-                if (!status) for (int64_t e = 0; e < nn; e++) emp += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+                if (!status) status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &emp);
                 xyz[x] = x0 - h; xyz[y] = y0 - h;
-                if (!status) status = x2c_eval_stvw(job, xyz, n, S0, T0, V0, W0);
-                if (!status) for (int64_t e = 0; e < nn; e++) emm += d_ll[e] * V0[e] + d_ls[e] * T0[e] + d_ss[e] * W0[e];
+                if (!status) status = dlu_contract_1e_tvw(job, xyz, n, d_ll, d_ls, d_ss, &emm);
                 xyz[x] = x0; xyz[y] = y0;
-                const double hij = (epp - epm - emp + emm) * inv_4h2;
-                hess[x * nx + y] = hess[y * nx + x] = hij;
+                if (!status) {
+                    const double hij = (epp - epm - emp + emm) * inv_4h2;
+                    hess[x * nx + y] = hess[y * nx + x] = hij;
+                }
             }
         }
     }
