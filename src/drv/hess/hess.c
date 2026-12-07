@@ -727,7 +727,10 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                 ch[t].orb_part, s->fock + ch[t].spin * nx * nn);
         if (status)
             break;
-        three_weights(&f, bl, w->D_f, ch, used, lambda, b0, nb, nth, wts);
+        const char *env_cxh = getenv("GDFT_COSX_HESS");
+        const int use_cosx_hess = (hyb != 0.0 && m->natm > 0
+            && ((env_cxh && env_cxh[0] != '0') || (!env_cxh && w->cosx != NULL && w->cosx_grid != NULL)));
+        three_weights(&f, bl, w->D_f, ch, used, use_cosx_hess ? 0.0 : lambda, b0, nb, nth, wts);
         const gdft_mark kwm = gdft_arena_mark();
         double *keep_w = gdft_take((size_t)((int64_t)m->nbas * m->nbas + d->nsh) * sizeof(double));
         const double *kuse = keep;
@@ -813,14 +816,20 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         const chan_t *x = &ch[c++];
         status = df_chd_stream(bl, naux, n, x->o, natm, nth, f.metric, x->fitted, x->orb_part, s->fn_atm,
             f.aux_atm, -kfac * hyb, s->fock + t * nx * nn);
-        if (!status)
+        const char *env_cxh_k = getenv("GDFT_COSX_HESS");
+        const int skip_df_kgram = (hyb != 0.0 && m->natm > 0
+            && ((env_cxh_k && env_cxh_k[0] != '0') || (!env_cxh_k && w->cosx != NULL && w->cosx_grid != NULL)));
+        if (!status && !skip_df_kgram) {
             status = gdft_df_gram(bl, naux, f.nfit, n, x->o, natm, PAIR_BLK, nth, &w->df.mf, f.dmetric, x->half, x->pairs,
                 x->fitpair, x->occ, f.aux_atm, s->fn_atm, kgram);
-        if (status)
+            if (status)
+                break;
+            for (int64_t i = 0; i < nx; i++)
+                for (int64_t j = 0; j < nx; j++)
+                    s->hess[at_pair(natm, i / 3, j / 3, (int)(i % 3), (int)(j % 3))] += 2.0 * lambda * (double)kgram[i * nx + j];
+        } else if (status) {
             break;
-        for (int64_t i = 0; i < nx; i++)
-            for (int64_t j = 0; j < nx; j++)
-                s->hess[at_pair(natm, i / 3, j / 3, (int)(i % 3), (int)(j % 3))] += 2.0 * lambda * (double)kgram[i * nx + j];
+        }
     }
     if (!status && m->natm >= 200 && gdft_fmm_marij_should_use(m->natm, m->xyz_f)) {
         gdft_marij mj = { 0 };
@@ -839,7 +848,10 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         }
         gdft_fmm_marij_free(&mj);
     }
-    if (!status && hyb != 0.0 && getenv("GDFT_COSX_HESS") != NULL && m->natm > 0) {
+    const char *env_cxh2 = getenv("GDFT_COSX_HESS");
+    const int do_cosx_hess = (hyb != 0.0 && m->natm > 0
+        && ((env_cxh2 && env_cxh2[0] != '0') || (!env_cxh2 && w->cosx != NULL && w->cosx_grid != NULL)));
+    if (!status && do_cosx_hess) {
         const int reuse_cx = (w->cosx != NULL && w->cosx_grid != NULL);
         gdft_grid cg_loc = { 0 };
         gdft_cosx cx_loc = { 0 };

@@ -1443,6 +1443,14 @@ int gdft_fmm_sh_hess(int64_t natm, int64_t lmax, const double *xyz, const double
  * When far-field pairs exist, splits DF-J into exact near-field 3-center contractions plus
  * far-field multipole expansion (reusing mj->far_bnds/far_srcs), genuinely skipping far-field
  * dense DF-J contractions instead of discarding FMM output. */
+static inline uint64_t fmm_cell_hash(int64_t cx, int64_t cy, int64_t cz, uint64_t mask) {
+    uint64_t h = (uint64_t)cx * 73856093ULL ^ (uint64_t)cy * 19349663ULL ^ (uint64_t)cz * 83492791ULL;
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
+    return h & mask;
+}
+
 int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n, int64_t nfit,
     const double *dfb, const int64_t *ao_atm, const int64_t *aux_atm, const double *ovlp,
     const double *D, int nthreads, double *J_out) {
@@ -1450,65 +1458,271 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
     if (!mj || !dfb || !D || !J_out || n <= 0 || nfit <= 0)
         return -1;
     const int64_t nn = n * n;
+    const int64_t natm = mj->natm;
+    const int nth = nthreads > 0 ? nthreads : 1;
     const gdft_mark mark = gdft_arena_mark();
 
-    /* Build fast atom-pair far-field lookup bitmap (natm x natm) */
-    const int64_t natm = mj->natm;
-    unsigned char *is_far = gdft_take_zeros((size_t)(natm * natm));
-    for (int64_t a = 0; a < natm; a++)
-        for (int64_t idx = mj->far_bnds[a]; idx < mj->far_bnds[a + 1]; idx++)
-            is_far[a * natm + mj->far_srcs[idx]] = 1;
+    /* 1. Build O(N) spatial-hash cell list over atoms to get O(1) near-field atoms/AOs/aux per atom */
+    const int use_sparse = (mj->n_far_pairs > 0 && ao_atm && aux_atm && natm > 0);
+    int64_t *near_atm_ptr = NULL, *near_atm_idx = NULL;
+    int64_t *atm_ao_ptr = NULL, *atm_ao_idx = NULL;
+    int64_t *atm_aux_ptr = NULL, *atm_aux_idx = NULL;
+    if (use_sparse) {
+        double max_ext = 4.0;
+        for (int64_t a = 0; a < natm; a++)
+            if (mj->extents && mj->extents[a] > max_ext) max_ext = mj->extents[a];
+        const double h = 4.0 * max_ext;
+        const double inv_h = 1.0 / h;
+        uint64_t nbits = 8;
+        while (((uint64_t)1ULL << nbits) < (uint64_t)(4 * natm)) nbits++;
+        const uint64_t nbuck = (uint64_t)1ULL << nbits;
+        const uint64_t mask = nbuck - 1ULL;
+        int64_t *head = gdft_take((size_t)nbuck * sizeof(int64_t));
+        int64_t *next = gdft_take((size_t)natm * sizeof(int64_t));
+        int64_t *cx_a = gdft_take((size_t)natm * sizeof(int64_t));
+        int64_t *cy_a = gdft_take((size_t)natm * sizeof(int64_t));
+        int64_t *cz_a = gdft_take((size_t)natm * sizeof(int64_t));
+        near_atm_ptr = gdft_take((size_t)(natm + 1) * sizeof(int64_t));
+        atm_ao_ptr = gdft_take_zeros((size_t)(natm + 1) * sizeof(int64_t));
+        atm_ao_idx = gdft_take((size_t)n * sizeof(int64_t));
+        atm_aux_ptr = gdft_take_zeros((size_t)(natm + 1) * sizeof(int64_t));
+        atm_aux_idx = gdft_take((size_t)nfit * sizeof(int64_t));
+        if (!head || !next || !cx_a || !cy_a || !cz_a || !near_atm_ptr
+            || !atm_ao_ptr || !atm_ao_idx || !atm_aux_ptr || !atm_aux_idx) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (uint64_t b = 0; b < nbuck; b++) head[b] = -1;
+        for (int64_t a = 0; a < natm; a++) {
+            const int64_t cx = (int64_t)floor(mj->atom_xyz[3 * a + 0] * inv_h);
+            const int64_t cy = (int64_t)floor(mj->atom_xyz[3 * a + 1] * inv_h);
+            const int64_t cz = (int64_t)floor(mj->atom_xyz[3 * a + 2] * inv_h);
+            cx_a[a] = cx; cy_a[a] = cy; cz_a[a] = cz;
+            const uint64_t b = fmm_cell_hash(cx, cy, cz, mask);
+            next[a] = head[b];
+            head[b] = a;
+        }
+        int64_t *near_cnt = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+        if (!near_cnt) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (int64_t a = 0; a < natm; a++) {
+            const double xa = mj->atom_xyz[3 * a + 0], ya = mj->atom_xyz[3 * a + 1], za = mj->atom_xyz[3 * a + 2];
+            const double ea = mj->extents ? mj->extents[a] : 4.0;
+            int64_t cnt = 0;
+            for (int64_t dx = -1; dx <= 1; dx++)
+                for (int64_t dy = -1; dy <= 1; dy++)
+                    for (int64_t dz = -1; dz <= 1; dz++) {
+                        const uint64_t bk = fmm_cell_hash(cx_a[a] + dx, cy_a[a] + dy, cz_a[a] + dz, mask);
+                        for (int64_t b = head[bk]; b >= 0; b = next[b]) {
+                            if (cx_a[b] != cx_a[a] + dx || cy_a[b] != cy_a[a] + dy || cz_a[b] != cz_a[a] + dz)
+                                continue;
+                            if (a == b) { cnt++; continue; }
+                            const double rx = xa - mj->atom_xyz[3 * b + 0];
+                            const double ry = ya - mj->atom_xyz[3 * b + 1];
+                            const double rz = za - mj->atom_xyz[3 * b + 2];
+                            const double cut = 2.0 * (ea + (mj->extents ? mj->extents[b] : 4.0));
+                            if (rx * rx + ry * ry + rz * rz < cut * cut) cnt++;
+                        }
+                    }
+            near_cnt[a] = cnt;
+        }
+        int64_t tot_near = 0;
+        for (int64_t a = 0; a < natm; a++) {
+            near_atm_ptr[a] = tot_near;
+            tot_near += near_cnt[a];
+        }
+        near_atm_ptr[natm] = tot_near;
+        near_atm_idx = gdft_take((size_t)(tot_near > 0 ? tot_near : 1) * sizeof(int64_t));
+        if (!near_atm_idx) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (int64_t a = 0; a < natm; a++) {
+            const double xa = mj->atom_xyz[3 * a + 0], ya = mj->atom_xyz[3 * a + 1], za = mj->atom_xyz[3 * a + 2];
+            const double ea = mj->extents ? mj->extents[a] : 4.0;
+            int64_t pos = near_atm_ptr[a];
+            for (int64_t dx = -1; dx <= 1; dx++)
+                for (int64_t dy = -1; dy <= 1; dy++)
+                    for (int64_t dz = -1; dz <= 1; dz++) {
+                        const uint64_t bk = fmm_cell_hash(cx_a[a] + dx, cy_a[a] + dy, cz_a[a] + dz, mask);
+                        for (int64_t b = head[bk]; b >= 0; b = next[b]) {
+                            if (cx_a[b] != cx_a[a] + dx || cy_a[b] != cy_a[a] + dy || cz_a[b] != cz_a[a] + dz)
+                                continue;
+                            if (a == b) { near_atm_idx[pos++] = b; continue; }
+                            const double rx = xa - mj->atom_xyz[3 * b + 0];
+                            const double ry = ya - mj->atom_xyz[3 * b + 1];
+                            const double rz = za - mj->atom_xyz[3 * b + 2];
+                            const double cut = 2.0 * (ea + (mj->extents ? mj->extents[b] : 4.0));
+                            if (rx * rx + ry * ry + rz * rz < cut * cut) near_atm_idx[pos++] = b;
+                        }
+                    }
+        }
+        int64_t *ao_cur = gdft_take((size_t)natm * sizeof(int64_t));
+        int64_t *aux_cur = gdft_take((size_t)natm * sizeof(int64_t));
+        if (!ao_cur || !aux_cur) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (int64_t mu = 0; mu < n; mu++) atm_ao_ptr[ao_atm[mu] + 1]++;
+        for (int64_t a = 0; a < natm; a++) {
+            atm_ao_ptr[a + 1] += atm_ao_ptr[a];
+            ao_cur[a] = atm_ao_ptr[a];
+        }
+        for (int64_t mu = 0; mu < n; mu++) atm_ao_idx[ao_cur[ao_atm[mu]]++] = mu;
 
-    /* 1. Contract c_P = sum_{mu,nu} B^P_{mu,nu} D_{mu,nu} (fitting coefficients) */
-    double *c_aux = gdft_take((size_t)nfit * sizeof(double));
-    const int nth = nthreads > 0 ? nthreads : 1;
-    #pragma omp parallel for schedule(static) num_threads(nth) if(nth > 1 && nfit >= 16)
-    for (int64_t p = 0; p < nfit; p++) {
-        const double *bp = dfb + p * nn;
-        double s = 0.0;
-        for (int64_t k = 0; k < nn; k++)
-            s += bp[k] * D[k];
-        c_aux[p] = s;
+        for (int64_t p_i = 0; p_i < nfit; p_i++) atm_aux_ptr[aux_atm[p_i] + 1]++;
+        for (int64_t a = 0; a < natm; a++) {
+            atm_aux_ptr[a + 1] += atm_aux_ptr[a];
+            aux_cur[a] = atm_aux_ptr[a];
+        }
+        for (int64_t p_i = 0; p_i < nfit; p_i++) atm_aux_idx[aux_cur[aux_atm[p_i]]++] = p_i;
     }
 
-    /* 2. Exact near-field contraction: skip (mu,nu,P) whenever both mu and nu are well-separated from P */
-    memset(J_out, 0, (size_t)nn * sizeof(double));
-    #pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if(nth > 1 && n >= 16)
-    for (int64_t mu = 0; mu < n; mu++) {
-        const int64_t am = ao_atm ? ao_atm[mu] : 0;
-        for (int64_t nu = mu; nu < n; nu++) {
-            const int64_t an = ao_atm ? ao_atm[nu] : 0;
-            double val = 0.0;
-            const int64_t off = mu * n + nu;
-            for (int64_t p = 0; p < nfit; p++) {
-                const int64_t ap = aux_atm ? aux_atm[p] : 0;
-                if (mj->n_far_pairs > 0 && ao_atm && aux_atm && is_far[am * natm + ap] && is_far[an * natm + ap])
-                    continue;
-                val += dfb[p * nn + off] * c_aux[p];
+    /* 2. Contract c_P = sum_{mu,nu} B^P_{mu,nu} D_{mu,nu} (sparse near-field AO pairs when use_sparse) */
+    double *c_aux = gdft_take_zeros((size_t)nfit * sizeof(double));
+    if (!c_aux) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    if (use_sparse) {
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1 && natm >= 8)
+        for (int64_t ap = 0; ap < natm; ap++) {
+            const int64_t p0 = atm_aux_ptr[ap], p1 = atm_aux_ptr[ap + 1];
+            if (p1 <= p0) continue;
+            for (int64_t ip = p0; ip < p1; ip++) {
+                const int64_t p_i = atm_aux_idx[ip];
+                const double *bp = dfb + p_i * nn;
+                double acc = 0.0;
+                for (int64_t ia = near_atm_ptr[ap]; ia < near_atm_ptr[ap + 1]; ia++) {
+                    const int64_t am = near_atm_idx[ia];
+                    for (int64_t imu = atm_ao_ptr[am]; imu < atm_ao_ptr[am + 1]; imu++) {
+                        const int64_t mu = atm_ao_idx[imu];
+                        const double *bpr = bp + mu * n;
+                        const double *dr = D + mu * n;
+                        for (int64_t ib = near_atm_ptr[am]; ib < near_atm_ptr[am + 1]; ib++) {
+                            const int64_t an = near_atm_idx[ib];
+                            for (int64_t inu = atm_ao_ptr[an]; inu < atm_ao_ptr[an + 1]; inu++) {
+                                const int64_t nu = atm_ao_idx[inu];
+                                acc += bpr[nu] * dr[nu];
+                            }
+                        }
+                    }
+                }
+                c_aux[p_i] = acc;
             }
-            J_out[mu * n + nu] = val;
-            J_out[nu * n + mu] = val;
+        }
+    } else {
+        #pragma omp parallel for schedule(static) num_threads(nth) if(nth > 1 && nfit >= 16)
+        for (int64_t p_i = 0; p_i < nfit; p_i++) {
+            const double *bp = dfb + p_i * nn;
+            double acc = 0.0;
+            for (int64_t k = 0; k < nn; k++)
+                acc += bp[k] * D[k];
+            c_aux[p_i] = acc;
         }
     }
 
-    /* 3. Far-field solid-harmonic FMM contribution for well-separated atom pairs */
-    if (mj->n_far_pairs > 0 && ao_atm && ovlp) {
-        double *q_at = gdft_take_zeros((size_t)natm * sizeof(double));
-        for (int64_t mu = 0; mu < n; mu++) {
-            const int64_t am = ao_atm[mu];
-            double qm = 0.0;
-            for (int64_t nu = 0; nu < n; nu++)
-                qm += D[mu * n + nu] * ovlp[mu * n + nu];
-            q_at[am] += qm;
+    /* 3. Exact O(N) near-field contraction: only near-field (mu, nu) pairs and O(1) near-field aux P */
+    memset(J_out, 0, (size_t)nn * sizeof(double));
+    if (use_sparse) {
+        #pragma omp parallel num_threads(nth) if(nth > 1 && natm >= 8)
+        {
+            const gdft_mark tm = gdft_arena_mark();
+            int64_t *seen_a = gdft_take((size_t)natm * sizeof(int64_t));
+            int64_t *u_atm = gdft_take((size_t)natm * sizeof(int64_t));
+            if (seen_a && u_atm) {
+                for (int64_t a = 0; a < natm; a++) seen_a[a] = -1;
+                int64_t stamp = 0;
+                #pragma omp for schedule(dynamic, 1)
+                for (int64_t am = 0; am < natm; am++) {
+                    for (int64_t ib = near_atm_ptr[am]; ib < near_atm_ptr[am + 1]; ib++) {
+                        const int64_t an = near_atm_idx[ib];
+                        if (an < am) continue;
+                        stamp++;
+                        int64_t nu_a = 0;
+                        for (int64_t k = near_atm_ptr[am]; k < near_atm_ptr[am + 1]; k++) {
+                            const int64_t ap = near_atm_idx[k];
+                            if (seen_a[ap] != stamp) { seen_a[ap] = stamp; u_atm[nu_a++] = ap; }
+                        }
+                        if (an != am) {
+                            for (int64_t k = near_atm_ptr[an]; k < near_atm_ptr[an + 1]; k++) {
+                                const int64_t ap = near_atm_idx[k];
+                                if (seen_a[ap] != stamp) { seen_a[ap] = stamp; u_atm[nu_a++] = ap; }
+                            }
+                        }
+                        for (int64_t imu = atm_ao_ptr[am]; imu < atm_ao_ptr[am + 1]; imu++) {
+                            const int64_t mu = atm_ao_idx[imu];
+                            for (int64_t inu = atm_ao_ptr[an]; inu < atm_ao_ptr[an + 1]; inu++) {
+                                const int64_t nu = atm_ao_idx[inu];
+                                if (am == an && nu < mu) continue;
+                                const int64_t off = mu * n + nu;
+                                double val = 0.0;
+                                for (int64_t k = 0; k < nu_a; k++) {
+                                    const int64_t ap = u_atm[k];
+                                    for (int64_t ip = atm_aux_ptr[ap]; ip < atm_aux_ptr[ap + 1]; ip++) {
+                                        const int64_t p_i = atm_aux_idx[ip];
+                                        val += dfb[p_i * nn + off] * c_aux[p_i];
+                                    }
+                                }
+                                J_out[mu * n + nu] = val;
+                                J_out[nu * n + mu] = val;
+                            }
+                        }
+                    }
+                }
+            }
+            gdft_arena_free(tm);
         }
-        double *phi_far = gdft_take_zeros((size_t)natm * sizeof(double));
-        gdft_fmm_sh_coul(natm, mj->lmax, mj->atom_xyz, q_at, NULL, mj->far_bnds, mj->far_srcs, nth, phi_far, NULL, NULL);
+    } else {
+        #pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if(nth > 1 && n >= 16)
         for (int64_t mu = 0; mu < n; mu++) {
-            const int64_t am = ao_atm[mu];
-            for (int64_t nu = 0; nu < n; nu++) {
-                const int64_t an = ao_atm[nu];
-                if (am == an || !is_far[am * natm + an])
-                    J_out[mu * n + nu] += 0.5 * (phi_far[am] + phi_far[an]) * ovlp[mu * n + nu];
+            for (int64_t nu = mu; nu < n; nu++) {
+                double val = 0.0;
+                const int64_t off = mu * n + nu;
+                for (int64_t p_i = 0; p_i < nfit; p_i++)
+                    val += dfb[p_i * nn + off] * c_aux[p_i];
+                J_out[mu * n + nu] = val;
+                J_out[nu * n + mu] = val;
+            }
+        }
+    }
+
+    /* 4. Far-field solid-harmonic FMM contribution for well-separated atom pairs */
+    if (use_sparse && ovlp) {
+        double *q_at = gdft_take_zeros((size_t)natm * sizeof(double));
+        double *phi_far = gdft_take_zeros((size_t)natm * sizeof(double));
+        if (!q_at || !phi_far) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (int64_t am = 0; am < natm; am++) {
+            double qa = 0.0;
+            for (int64_t imu = atm_ao_ptr[am]; imu < atm_ao_ptr[am + 1]; imu++) {
+                const int64_t mu = atm_ao_idx[imu];
+                for (int64_t ib = near_atm_ptr[am]; ib < near_atm_ptr[am + 1]; ib++) {
+                    const int64_t an = near_atm_idx[ib];
+                    for (int64_t inu = atm_ao_ptr[an]; inu < atm_ao_ptr[an + 1]; inu++) {
+                        const int64_t nu = atm_ao_idx[inu];
+                        qa += D[mu * n + nu] * ovlp[mu * n + nu];
+                    }
+                }
+            }
+            q_at[am] = qa;
+        }
+        gdft_fmm_sh_coul(natm, mj->lmax, mj->atom_xyz, q_at, NULL, mj->far_bnds, mj->far_srcs, nth, phi_far, NULL, NULL);
+        for (int64_t am = 0; am < natm; am++) {
+            for (int64_t imu = atm_ao_ptr[am]; imu < atm_ao_ptr[am + 1]; imu++) {
+                const int64_t mu = atm_ao_idx[imu];
+                for (int64_t ib = near_atm_ptr[am]; ib < near_atm_ptr[am + 1]; ib++) {
+                    const int64_t an = near_atm_idx[ib];
+                    const double pf = 0.5 * (phi_far[am] + phi_far[an]);
+                    for (int64_t inu = atm_ao_ptr[an]; inu < atm_ao_ptr[an + 1]; inu++) {
+                        const int64_t nu = atm_ao_idx[inu];
+                        J_out[mu * n + nu] += pf * ovlp[mu * n + nu];
+                    }
+                }
             }
         }
     }
