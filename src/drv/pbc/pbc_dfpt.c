@@ -173,40 +173,43 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
     /* 1. Build primitive-cell Gamma-point force-constant matrix C(0) via analytic PBC forces
      *    (reusing gdft_pbc_run analytic forces in parallel over atomic displacements). */
     double *fc0 = gdft_take_zeros((size_t)(dof * dof) * sizeof(double));
-    const int wthr = (job->bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
+    const int ndisp = 2 * dof;
+    double *disp_g = gdft_take_zeros((size_t)((int64_t)ndisp * dof) * sizeof(double));
+    const int wthr_raw = (job->bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
+    const int wthr = (wthr_raw < ndisp) ? wthr_raw : ndisp;
+    const int inner_thr = (nth > ndisp) ? (nth / ndisp) : 1;
     const int sv_bl_df = (wthr > 1 && job->bl->get_threads) ? job->bl->get_threads() : 0;
     if (wthr > 1 && job->bl->set_threads) job->bl->set_threads(1);
     int pfail = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(wthr) reduction(| : pfail)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(wthr) if (wthr > 1) reduction(| : pfail)
 #endif
-    for (int col = 0; col < dof; col++) {
+    for (int idx = 0; idx < ndisp; idx++) {
+        const int col = idx >> 1;
+        const double sgn = (idx & 1) ? -1.0 : 1.0;
         const gdft_mark tm = gdft_arena_mark();
         double *xyz_p = gdft_take((size_t)dof * sizeof(double));
-        double *gp = gdft_take_zeros((size_t)dof * sizeof(double));
-        double *gm = gdft_take_zeros((size_t)dof * sizeof(double));
         memcpy(xyz_p, job->xyz, (size_t)dof * sizeof(double));
-        xyz_p[col] += dh;
+        xyz_p[col] += sgn * dh;
         gdft_job jp = *job;
         jp.xyz = xyz_p;
-        jp.nthreads = 1;
+        jp.nthreads = inner_thr;
         gdft_res rp;
         memset(&rp, 0, sizeof(rp));
-        rp.grad = gp;
+        rp.grad = disp_g + (int64_t)idx * dof;
         if (gdft_pbc_run(&jp, GDFT_FORCE, &rp) != 0) pfail = 1;
-
-        memcpy(xyz_p, job->xyz, (size_t)dof * sizeof(double));
-        xyz_p[col] -= dh;
-        gdft_res rm;
-        memset(&rm, 0, sizeof(rm));
-        rm.grad = gm;
-        if (gdft_pbc_run(&jp, GDFT_FORCE, &rm) != 0) pfail = 1;
-
-        for (int row = 0; row < dof; row++)
-            fc0[row * dof + col] = (gp[row] - gm[row]) / (2.0 * dh);
         gdft_arena_free(tm);
     }
     if (sv_bl_df > 0 && job->bl->set_threads) job->bl->set_threads(sv_bl_df);
+    if (!pfail) {
+        const double inv_2dh = 1.0 / (2.0 * dh);
+        for (int col = 0; col < dof; col++) {
+            const double *gp = disp_g + (int64_t)(2 * col) * dof;
+            const double *gm = disp_g + (int64_t)(2 * col + 1) * dof;
+            for (int row = 0; row < dof; row++)
+                fc0[row * dof + col] = (gp[row] - gm[row]) * inv_2dh;
+        }
+    }
     if (pfail) {
         gdft_arena_free(am);
         gdft_pbc_dfpt_res_free(out);

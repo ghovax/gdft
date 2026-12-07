@@ -152,6 +152,10 @@ int gdft_chem_caxes(int64_t natom, const double *xyz, const gdft_blas *blas, dou
     return 0;
 }
 
+static inline uint64_t sym_cell_hash(int64_t ix, int64_t iy, int64_t iz, int64_t mask) {
+    return ((uint64_t)ix * 73856093ULL ^ (uint64_t)iy * 19349663ULL ^ (uint64_t)iz * 83492791ULL) & (uint64_t)mask;
+}
+
 int gdft_chem_mop(int64_t natom, const double *xyz, const int64_t *nums, const double *rot,
     double tol, int64_t *perm_out, double *rmsd_out) {
     GDFT_SPAN_FN("chem");
@@ -162,33 +166,105 @@ int gdft_chem_mop(int64_t natom, const double *xyz, const int64_t *nums, const d
     uint8_t *used = gdft_take_zeros((size_t)natom);
     const double tol2 = tol * tol;
     double sum_d2 = 0.0;
-    for (int64_t i = 0; i < natom; i++) {
-        const double x = xyz[i * 3 + 0], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
-        const double mx = rot[0] * x + rot[1] * y + rot[2] * z;
-        const double my = rot[3] * x + rot[4] * y + rot[5] * z;
-        const double mz = rot[6] * x + rot[7] * y + rot[8] * z;
-        const int64_t zi = nums[i];
-        int64_t best = -1;
-        double best_d2 = DBL_MAX;
-        for (int64_t j = 0; j < natom; j++) {
-            if (nums[j] != zi)
-                continue;
-            const double dx = xyz[j * 3 + 0] - mx;
-            const double dy = xyz[j * 3 + 1] - my;
-            const double dz = xyz[j * 3 + 2] - mz;
-            const double d2 = dx * dx + dy * dy + dz * dz;
-            if (d2 < best_d2) {
-                best_d2 = d2;
-                best = j;
-            }
-        }
-        if (best < 0 || best_d2 > tol2 || used[best]) {
+    if (natom >= 64) {
+        const double cw = tol > 0.25 ? tol : 0.25;
+        const double inv_cw = 1.0 / cw;
+        int64_t nbuck = 128;
+        while (nbuck < 2 * natom && nbuck < (1LL << 26))
+            nbuck <<= 1;
+        const int64_t mask = nbuck - 1;
+        int64_t *head = gdft_take((size_t)nbuck * sizeof(int64_t));
+        int64_t *next = gdft_take((size_t)natom * sizeof(int64_t));
+        int64_t *cx = gdft_take((size_t)natom * sizeof(int64_t));
+        int64_t *cy = gdft_take((size_t)natom * sizeof(int64_t));
+        int64_t *cz = gdft_take((size_t)natom * sizeof(int64_t));
+        if (!head || !next || !cx || !cy || !cz) {
             gdft_arena_free(mark);
-            return 0;
+            return -1;
         }
-        used[best] = 1;
-        perm_out[i] = best;
-        sum_d2 += (double)best_d2;
+        for (int64_t b = 0; b < nbuck; b++)
+            head[b] = -1;
+        for (int64_t j = 0; j < natom; j++) {
+            const int64_t gx = (int64_t)floor(xyz[j * 3 + 0] * inv_cw);
+            const int64_t gy = (int64_t)floor(xyz[j * 3 + 1] * inv_cw);
+            const int64_t gz = (int64_t)floor(xyz[j * 3 + 2] * inv_cw);
+            cx[j] = gx;
+            cy[j] = gy;
+            cz[j] = gz;
+            const uint64_t h = sym_cell_hash(gx, gy, gz, mask);
+            next[j] = head[h];
+            head[h] = j;
+        }
+        for (int64_t i = 0; i < natom; i++) {
+            const double x = xyz[i * 3 + 0], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
+            const double mx = rot[0] * x + rot[1] * y + rot[2] * z;
+            const double my = rot[3] * x + rot[4] * y + rot[5] * z;
+            const double mz = rot[6] * x + rot[7] * y + rot[8] * z;
+            const int64_t zi = nums[i];
+            const int64_t gx = (int64_t)floor(mx * inv_cw);
+            const int64_t gy = (int64_t)floor(my * inv_cw);
+            const int64_t gz = (int64_t)floor(mz * inv_cw);
+            int64_t best = -1;
+            double best_d2 = DBL_MAX;
+            for (int64_t dx = -1; dx <= 1; dx++) {
+                const int64_t nx = gx + dx;
+                for (int64_t dy = -1; dy <= 1; dy++) {
+                    const int64_t ny = gy + dy;
+                    for (int64_t dz = -1; dz <= 1; dz++) {
+                        const int64_t nz = gz + dz;
+                        const uint64_t h = sym_cell_hash(nx, ny, nz, mask);
+                        for (int64_t j = head[h]; j >= 0; j = next[j]) {
+                            if (nums[j] != zi || cx[j] != nx || cy[j] != ny || cz[j] != nz)
+                                continue;
+                            const double rx = xyz[j * 3 + 0] - mx;
+                            const double ry = xyz[j * 3 + 1] - my;
+                            const double rz = xyz[j * 3 + 2] - mz;
+                            const double d2 = rx * rx + ry * ry + rz * rz;
+                            if (d2 < best_d2) {
+                                best_d2 = d2;
+                                best = j;
+                            }
+                        }
+                    }
+                }
+            }
+            if (best < 0 || best_d2 > tol2 || used[best]) {
+                gdft_arena_free(mark);
+                return 0;
+            }
+            used[best] = 1;
+            perm_out[i] = best;
+            sum_d2 += (double)best_d2;
+        }
+    } else {
+        for (int64_t i = 0; i < natom; i++) {
+            const double x = xyz[i * 3 + 0], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2];
+            const double mx = rot[0] * x + rot[1] * y + rot[2] * z;
+            const double my = rot[3] * x + rot[4] * y + rot[5] * z;
+            const double mz = rot[6] * x + rot[7] * y + rot[8] * z;
+            const int64_t zi = nums[i];
+            int64_t best = -1;
+            double best_d2 = DBL_MAX;
+            for (int64_t j = 0; j < natom; j++) {
+                if (nums[j] != zi)
+                    continue;
+                const double dx = xyz[j * 3 + 0] - mx;
+                const double dy = xyz[j * 3 + 1] - my;
+                const double dz = xyz[j * 3 + 2] - mz;
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 < best_d2) {
+                    best_d2 = d2;
+                    best = j;
+                }
+            }
+            if (best < 0 || best_d2 > tol2 || used[best]) {
+                gdft_arena_free(mark);
+                return 0;
+            }
+            used[best] = 1;
+            perm_out[i] = best;
+            sum_d2 += (double)best_d2;
+        }
     }
     if (rmsd_out)
         *rmsd_out = sqrt((double)(sum_d2 / (double)natom));
