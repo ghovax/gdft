@@ -485,7 +485,7 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
                 status = -1;
             double mark_t = 0.0;
             if (!status)
-                status = gdft_scf_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, &warm, 0, &dr, &mark_t);
+                status = gdft_scf_run(&dw, &dj, &dm, job->func->is_dft ? &dg : NULL, &warm, 1, &dr, &mark_t);
             if (!status && dr.scf_unconv)
                 status = -1;
             if (!status)

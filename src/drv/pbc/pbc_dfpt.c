@@ -173,7 +173,9 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
     /* 1. Build primitive-cell Gamma-point force-constant matrix C(0) via analytic PBC forces
      *    (reusing gdft_pbc_run analytic forces in parallel over atomic displacements). */
     double *fc0 = gdft_take_zeros((size_t)(dof * dof) * sizeof(double));
-    const int wthr = gdft_blas_single_thr() ? nth : 1;
+    const int wthr = (job->bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
+    const int sv_bl_df = (wthr > 1 && job->bl->get_threads) ? job->bl->get_threads() : 0;
+    if (wthr > 1 && job->bl->set_threads) job->bl->set_threads(1);
     int pfail = 0;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(wthr) reduction(| : pfail)
@@ -204,6 +206,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
             fc0[row * dof + col] = (gp[row] - gm[row]) / (2.0 * dh);
         gdft_arena_free(tm);
     }
+    if (sv_bl_df > 0 && job->bl->set_threads) job->bl->set_threads(sv_bl_df);
     if (pfail) {
         gdft_arena_free(am);
         gdft_pbc_dfpt_res_free(out);

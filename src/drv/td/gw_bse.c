@@ -982,7 +982,9 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
                 wt_g[k] = 2.0 * _GW_OMEGA0 * w_gl[k] / ((1.0 - t_gl[k]) * (1.0 - t_gl[k]));
             }
             int wfail = 0;
-            const int wthr = gdft_blas_single_thr() ? nthr : 1;
+            const int wthr = (bl->set_threads || nthr <= 1 || gdft_blas_single_thr()) ? nthr : 1;
+            const int sv_bl_gw = (wthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
+            if (wthr > 1 && bl->set_threads) bl->set_threads(1);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(wthr) reduction(| : wfail)
 #endif
@@ -990,6 +992,7 @@ int gdft_g0w0_bse_run(const gdft_job *job, const gdft_gw_cfg *cfg, gdft_gw_res *
                 if (gw_wc_imag(bl, nfit, o, v, nmo, b_mo, w.eps, omega_g[k], NULL, m_all + (int64_t)k * m2) != 0)
                     wfail = 1;
             }
+            if (sv_bl_gw > 0 && bl->set_threads) bl->set_threads(sv_bl_gw);
             if (wfail)
                 status = -1;
         }

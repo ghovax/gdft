@@ -1630,7 +1630,9 @@ int gdft_nevpt2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     double *g_eff = gdft_take_zeros(nmo4 * sizeof(double));
     const double dh = 1.0e-6;
     const int64_t npair = nmo * (nmo + 1) / 2;
-    const int wthr = gdft_blas_single_thr() ? nthr : 1;
+    const int wthr = (job->bl->set_threads || nthr <= 1 || gdft_blas_single_thr()) ? nthr : 1;
+    const int sv_bl_nv = (wthr > 1 && job->bl->get_threads) ? job->bl->get_threads() : 0;
+    if (wthr > 1 && job->bl->set_threads) job->bl->set_threads(1);
 
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(wthr)
@@ -1656,7 +1658,8 @@ int gdft_nevpt2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         const double val = (p == q) ? deriv : 0.5 * deriv;
         d_eff[p * nmo + q] = val;
         d_eff[q * nmo + p] = val;
-        gdft_arena_free(tm);
+        if (sv_bl_nv > 0 && job->bl->set_threads) job->bl->set_threads(sv_bl_nv);
+    gdft_arena_free(tm);
     }
 
     const int64_t nquad = npair * (npair + 1) / 2;

@@ -1359,7 +1359,9 @@ int gdft_adc_grad(const gdft_job *job, const gdft_adc_cfg *cfg, int state, gdft_
     const int max_iter = (cfg && cfg->max_iter > 0) ? cfg->max_iter : 60;
     const double tol = 1.0e-11;
     const int nthr = job->nthreads > 0 ? job->nthreads : 1;
-    const int wthr = gdft_blas_single_thr() ? nthr : 1;
+    const int wthr = (job->bl->set_threads || nthr <= 1 || gdft_blas_single_thr()) ? nthr : 1;
+    const int sv_bl_ad = (wthr > 1 && job->bl->get_threads) ? job->bl->get_threads() : 0;
+    if (wthr > 1 && job->bl->set_threads) job->bl->set_threads(1);
 
     const gdft_mark am = gdft_arena_mark();
     double *b_mo = gdft_take((size_t)(nfit * nmo * nmo) * sizeof(double));
@@ -1443,6 +1445,7 @@ int gdft_adc_grad(const gdft_job *job, const gdft_adc_cfg *cfg, int state, gdft_
     }
 
     int st = exact_rdm_grad(&w, job, &m, 0, o, v, p_oo, p_vv, NULL, gamma_mo, grad);
+    if (sv_bl_ad > 0 && job->bl->set_threads) job->bl->set_threads(sv_bl_ad);
     gdft_arena_free(am);
     gdft_wfn_free(&w, job);
     gdft_mol_free(&m);

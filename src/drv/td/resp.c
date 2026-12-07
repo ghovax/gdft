@@ -508,8 +508,8 @@ int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, const g
     const int want_cosx = !env_nocosx && !job->ref && w->dfb && !w->df.pack && op->hyb != 0.0 && op->hyb_lr == 0.0
         && w->schwarz && job->ci && job->ci->ovlp && (env_cosx || dfk_work >= _TD_COSX_WORK_MIN);
     const size_t bov_bytes = (size_t)nfit * (size_t)o * (size_t)v * sizeof(double);
-    const size_t bov_cap = want_cosx ? (size_t)1024u * 1024u * 1024u : (size_t)512u * 1024u * 1024u;
-    if (want_cosx && nfit > 0 && o > 0 && v > 0 && bov_bytes <= bov_cap) {
+    const size_t bov_cap = (op->nthreads >= 16 ? (size_t)4u : (size_t)1u) << 30;
+    if (want_cosx && nfit > 0 && o > 0 && v > 0) {
         double *ovlp_d = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, op->nthreads);
         if (ovlp_d) {
             gdft_grid_cosx_init(&op->cosx_grid, m, op->nthreads);

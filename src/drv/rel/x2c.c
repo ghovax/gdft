@@ -788,7 +788,7 @@ int gdft_mmf_x2c_run(const gdft_job *job, int include_gaunt, int include_breit,
     const double inv2c2 = 0.5 / (c * c);
     const double inv4c2 = 0.25 / (c * c);
     const int saved_bl_x2c = bl->get_threads ? bl->get_threads() : 1;
-    if (bl->set_threads) bl->set_threads(1);
+    (void)saved_bl_x2c;
 
     const gdft_mark am = gdft_arena_mark();
     double *S = gdft_take((size_t)nn * sizeof(double));

@@ -288,7 +288,9 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
     double eps_head_0 = 1.0;
 
     if ((do_rpa || do_gw) && o > 0 && v > 0) {
-        const int wthr = gdft_blas_single_thr() ? nth : 1;
+        const int wthr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
+        const int sv_bl_kp = (wthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
+        if (wthr > 1 && bl->set_threads) bl->set_threads(1);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(wthr) reduction(+ : e_krpa)
 #endif
@@ -393,6 +395,7 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
             }
             gdft_arena_free(tm);
         }
+        if (sv_bl_kp > 0 && bl->set_threads) bl->set_threads(sv_bl_kp);
     }
 
     /* 3. Periodic k-G0W0 Quasiparticle Band Gap & k-BSE Exciton with Analytic G=0 Head/Wing Treatment */

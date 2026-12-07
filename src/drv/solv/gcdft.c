@@ -245,7 +245,9 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
         if (hyb > 0.0 && w.dfb && !w.df.pack) {
             /* Exact K[D] = sum_P B_P * D * B_P (works for fractional occupations!) */
             const int64_t nfit = w.df.nfit;
-            const int kthr = gdft_blas_single_thr() ? nth : 1;
+            const int kthr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
+            const int sv_bl_gc = (kthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
+            if (kthr > 1 && bl->set_threads) bl->set_threads(1);
             const size_t k_stride = ((size_t)nn + 15u) & ~(size_t)15u;
             double *k_parts = gdft_take_zeros((size_t)kthr * k_stride * sizeof(double));
             double *k_acc = gdft_take_zeros((size_t)nn * sizeof(double));
@@ -274,6 +276,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
                 }
                 gdft_arena_free(tm);
             }
+            if (sv_bl_gc > 0 && bl->set_threads) bl->set_threads(sv_bl_gc);
             for (int t = 0; t < kthr; t++) {
                 const double *kloc = k_parts + (size_t)t * k_stride;
                 for (int64_t e = 0; e < nn; e++)

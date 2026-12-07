@@ -82,7 +82,8 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
             return *e_corr = 0.0, 0;
         const size_t one_o_bytes = (size_t)(nfit * v) * sizeof(double);
         const char *env_mb = getenv("GDFT_MP2_OV_CAP_MB");
-        const size_t ov_cap = (env_mb && atoi(env_mb) > 0) ? ((size_t)atoi(env_mb) << 20) : ((size_t)64u << 20);
+        const size_t def_ov_cap = (nthreads >= 16 ? (size_t)1024u : (size_t)512u) << 20;
+        const size_t ov_cap = (env_mb && atoi(env_mb) > 0) ? ((size_t)atoi(env_mb) << 20) : def_ov_cap;
         int64_t ob = (one_o_bytes > 0 && one_o_bytes < ov_cap) ? (int64_t)(ov_cap / one_o_bytes) : 1;
         if (ob < 1)
             ob = 1;

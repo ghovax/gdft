@@ -1205,106 +1205,107 @@ static int nmr_eval_ao_at_point(const gdft_mol *m, const double r[3], double *ao
  * using exact DF 3-center integrals B_mo (nfit, nmo, nmo) via conjugate gradient in gdft_arena. */
 static int nmr_j_solve_cphf(const gdft_blas *bl, int64_t nfit, int64_t o, int64_t v, int64_t nmo,
     const double *b_mo, const double *eps, double hyb_x, int is_triplet,
-    int64_t nrhs, const double *rhs, double *sol) {
+    int64_t nrhs, const double *rhs, double *sol, int nthreads) {
     const int64_t dim = o * v, m2 = nmo * nmo;
     const gdft_mark mark = gdft_arena_mark();
-    double *r = gdft_take((size_t)dim * sizeof(double));
-    double *z = gdft_take((size_t)dim * sizeof(double));
-    double *p = gdft_take((size_t)dim * sizeof(double));
-    double *ap = gdft_take((size_t)dim * sizeof(double));
     double *b_oo = gdft_take((size_t)(nfit * o * o) * sizeof(double));
-    double *b_vv = gdft_take((size_t)(nfit * v * v) * sizeof(double));
     double *b_ov = gdft_take((size_t)(nfit * dim) * sizeof(double));
-    double *t_ov = gdft_take((size_t)dim * sizeof(double));
-    if (!r || !z || !p || !ap || !b_oo || !b_vv || !b_ov || !t_ov) {
+    if (!b_oo || !b_ov) {
         gdft_arena_free(mark);
         return -1;
     }
+    const int nth = nthreads > 1 ? nthreads : 1;
+    const int sv_bl_nmr = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (nth > 1 && bl->set_threads) bl->set_threads(1);
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && nfit >= 4)
     for (int64_t P = 0; P < nfit; P++) {
         const double *bp = b_mo + P * m2;
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = 0; j < o; j++)
                 b_oo[P * o * o + i * o + j] = bp[i * nmo + j];
-        for (int64_t a = 0; a < v; a++)
-            for (int64_t b = 0; b < v; b++)
-                b_vv[P * v * v + a * v + b] = bp[(o + a) * nmo + (o + b)];
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++)
                 b_ov[P * dim + i * v + a] = bp[i * nmo + (o + a)];
     }
 
-    for (int64_t k = 0; k < nrhs; k++) {
-        const double *rk = rhs + k * dim;
-        double *xk = sol + k * dim;
-        memset(xk, 0, (size_t)dim * sizeof(double));
-        double r2_0 = 0.0;
-        for (int64_t e = 0; e < dim; e++) {
-            r[e] = rk[e];
-            r2_0 += r[e] * r[e];
-        }
-        if (r2_0 < 1e-28)
-            continue;
-        double rz = 0.0;
-        for (int64_t i = 0; i < o; i++)
-            for (int64_t a = 0; a < v; a++) {
-                const int64_t ia = i * v + a;
-                const double de = eps[o + a] - eps[i];
-                z[ia] = r[ia] / (de > 1e-6 ? de : 1e-6);
-                p[ia] = z[ia];
-                rz += r[ia] * z[ia];
-            }
-        for (int it = 0; it < 60; it++) {
-            /* Action:
-             * Triplet (FC/SD):  (A+B)_T p_{ia} = (e_a - e_i) p_{ia} - hyb_x * sum_{jb} [(ij|ab) + (ib|ja)] p_{jb}
-             * Singlet im (PSO): (A-B)   p_{ia} = (e_a - e_i) p_{ia} - hyb_x * sum_{jb} [(ij|ab) - (ib|ja)] p_{jb}. */
-            for (int64_t i = 0; i < o; i++)
-                for (int64_t a = 0; a < v; a++)
-                    ap[i * v + a] = (eps[o + a] - eps[i]) * p[i * v + a];
-            if (hyb_x != 0.0) {
-                const double s_b = is_triplet ? -hyb_x : hyb_x;
-                for (int64_t P = 0; P < nfit; P++) {
-                    const double *boo = b_oo + P * o * o;
-                    const double *bvv = b_vv + P * v * v;
-                    const double *bov = b_ov + P * dim;
-                    /* -hyb_x * sum_{jb} B^P_{ij} B^P_{ab} p_{jb} = -hyb_x * B_oo * p * B_vv^T */
-                    bl->dgemm(101, 111, 111, o, v, o, 1.0, boo, o, p, v, 0.0, t_ov, v);
-                    bl->dgemm(101, 111, 112, o, v, v, -hyb_x, t_ov, v, bvv, v, 1.0, ap, v);
-                    /* s_b * sum_{jb} B^P_{ib} B^P_{ja} p_{jb} = s_b * (B_ov * p^T) * B_ov */
-                    double *t_oo = gdft_take((size_t)(o * o) * sizeof(double));
-                    if (t_oo) {
-                        bl->dgemm(101, 111, 112, o, o, v, 1.0, bov, v, p, v, 0.0, t_oo, o);
-                        bl->dgemm(101, 111, 111, o, v, o, s_b, t_oo, o, bov, v, 1.0, ap, v);
-                    }
-                }
-            }
-            double pap = 0.0;
-            for (int64_t e = 0; e < dim; e++)
-                pap += p[e] * ap[e];
-            if (fabs(pap) < 1e-28)
-                break;
-            const double alpha = rz / pap;
-            double r2 = 0.0;
+#pragma omp parallel num_threads(nth) if (nth > 1 && nrhs > 1)
+    {
+        const gdft_mark tmk = gdft_arena_mark();
+        double *r = gdft_take((size_t)dim * sizeof(double));
+        double *z = gdft_take((size_t)dim * sizeof(double));
+        double *p = gdft_take((size_t)dim * sizeof(double));
+        double *ap = gdft_take((size_t)dim * sizeof(double));
+        double *t_ov = gdft_take((size_t)dim * sizeof(double));
+        double *t_oo = gdft_take((size_t)(o * o) * sizeof(double));
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t k = 0; k < nrhs; k++) {
+            if (!r || !z || !p || !ap || !t_ov || !t_oo) continue;
+            const double *rk = rhs + k * dim;
+            double *xk = sol + k * dim;
+            memset(xk, 0, (size_t)dim * sizeof(double));
+            double r2_0 = 0.0;
             for (int64_t e = 0; e < dim; e++) {
-                xk[e] += alpha * p[e];
-                r[e] -= alpha * ap[e];
-                r2 += r[e] * r[e];
+                r[e] = rk[e];
+                r2_0 += r[e] * r[e];
             }
-            if (r2 < 1e-18 * r2_0)
-                break;
-            double rz_new = 0.0;
+            if (r2_0 < 1e-28)
+                continue;
+            double rz = 0.0;
             for (int64_t i = 0; i < o; i++)
                 for (int64_t a = 0; a < v; a++) {
                     const int64_t ia = i * v + a;
                     const double de = eps[o + a] - eps[i];
                     z[ia] = r[ia] / (de > 1e-6 ? de : 1e-6);
-                    rz_new += r[ia] * z[ia];
+                    p[ia] = z[ia];
+                    rz += r[ia] * z[ia];
                 }
-            const double beta = rz_new / rz;
-            for (int64_t e = 0; e < dim; e++)
-                p[e] = z[e] + beta * p[e];
-            rz = rz_new;
+            for (int it = 0; it < 60; it++) {
+                for (int64_t i = 0; i < o; i++)
+                    for (int64_t a = 0; a < v; a++)
+                        ap[i * v + a] = (eps[o + a] - eps[i]) * p[i * v + a];
+                if (hyb_x != 0.0) {
+                    const double s_b = is_triplet ? -hyb_x : hyb_x;
+                    for (int64_t P = 0; P < nfit; P++) {
+                        const double *boo = b_oo + P * o * o;
+                        const double *bvv_strided = b_mo + P * m2 + o * nmo + o;
+                        const double *bov = b_ov + P * dim;
+                        bl->dgemm(101, 111, 111, o, v, o, 1.0, boo, o, p, v, 0.0, t_ov, v);
+                        bl->dgemm(101, 111, 112, o, v, v, -hyb_x, t_ov, v, bvv_strided, nmo, 1.0, ap, v);
+                        bl->dgemm(101, 111, 112, o, o, v, 1.0, bov, v, p, v, 0.0, t_oo, o);
+                        bl->dgemm(101, 111, 111, o, v, o, s_b, t_oo, o, bov, v, 1.0, ap, v);
+                    }
+                }
+                double pap = 0.0;
+                for (int64_t e = 0; e < dim; e++)
+                    pap += p[e] * ap[e];
+                if (fabs(pap) < 1e-28)
+                    break;
+                const double alpha = rz / pap;
+                double r2 = 0.0;
+                for (int64_t e = 0; e < dim; e++) {
+                    xk[e] += alpha * p[e];
+                    r[e] -= alpha * ap[e];
+                    r2 += r[e] * r[e];
+                }
+                if (r2 < 1e-18 * r2_0)
+                    break;
+                double rz_new = 0.0;
+                for (int64_t i = 0; i < o; i++)
+                    for (int64_t a = 0; a < v; a++) {
+                        const int64_t ia = i * v + a;
+                        const double de = eps[o + a] - eps[i];
+                        z[ia] = r[ia] / (de > 1e-6 ? de : 1e-6);
+                        rz_new += r[ia] * z[ia];
+                    }
+                const double beta = rz_new / rz;
+                for (int64_t e = 0; e < dim; e++)
+                    p[e] = z[e] + beta * p[e];
+                rz = rz_new;
+            }
         }
+        gdft_arena_free(tmk);
     }
+    if (sv_bl_nmr > 0 && bl->set_threads) bl->set_threads(sv_bl_nmr);
     gdft_arena_free(mark);
     return 0;
 }
@@ -1432,7 +1433,7 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
                     for (int64_t a = 0; a < v; a++)
                         ha[i * v + a] = fc_fac * ao_o[i] * ao_vi[a];
             }
-            status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 1, natm, h_fc, u_fc);
+            status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 1, natm, h_fc, u_fc, job->nthreads);
             if (!status) {
                 for (int A = 0; A < natm; A++) {
                     const double gA = nmr_gamma_nuc(m.z[A]);
@@ -1469,7 +1470,7 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
                             bl->dgemm(101, 112, 111, o, v, n, 1.0, occ, o, tmp, v, 0.0, h_pso + (int64_t)(3 * A + ax) * dim, v);
                         }
                     }
-                    status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 0, 3 * natm, h_pso, u_pso);
+                    status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 0, 3 * natm, h_pso, u_pso, job->nthreads);
                     if (!status) {
                         for (int A = 0; A < natm; A++) {
                             const double gA = nmr_gamma_nuc(m.z[A]);
@@ -1523,7 +1524,7 @@ int gdft_nmr_j_run(const gdft_job *job, gdft_nmr_j_res *out) {
                             }
                         }
                     }
-                    status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 1, 5 * natm, h_sd, u_sd);
+                    status = nmr_j_solve_cphf(bl, nfit, o, v, nmo, b_mo, w.eps, job->func->hyb_x, 1, 5 * natm, h_sd, u_sd, job->nthreads);
                     if (!status) {
                         for (int A = 0; A < natm; A++) {
                             const double gA = nmr_gamma_nuc(m.z[A]);
