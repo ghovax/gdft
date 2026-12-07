@@ -275,8 +275,25 @@ static void nv_apply_E(const nv_sector *sec, const double *c_src, double *c_dst,
 
 int gdft_nevpt2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_nevpt2_opts *opts, gdft_nevpt2_res *res) {
-    if (!w || !job || !m || !opts || !res || opts->n_act_o <= 0 || opts->n_act_o > 12)
+    if (!w || !job || !m || !opts || !res || opts->n_act_o <= 0)
         return -1;
+    if (opts->n_act_o > 12) {
+        /* Auto-dispatch large active spaces (ncas > 12) to linear-scaling DLPNO-NEVPT2. */
+        const gdft_dlpno_mrpt2_opts dopts = {
+            .n_act_e = opts->n_act_e, .n_act_o = opts->n_act_o, .nroots = opts->root + 1,
+            .tcut_pno = 1e-6, .tcut_pair = 1e-5, .tau_bcsr = 1e-8
+        };
+        gdft_dlpno_mrpt2_res dres = { 0 };
+        if (gdft_dlpno_nevpt2_run(w, job, m, &dopts, &dres) != 0)
+            return -1;
+        memset(res, 0, sizeof(*res));
+        res->e_cas = dres.e_cas;
+        res->e_sc = dres.e_mrpt2;
+        res->e_pc = dres.e_mrpt2;
+        res->e_tot_sc = dres.e_tot;
+        res->e_tot_pc = dres.e_tot;
+        return 0;
+    }
     const int ncas = opts->n_act_o;
     const int nele = opts->n_act_e;
     const int mult = ((job->smult > 0 ? job->smult : 1) > 0) ? (job->smult > 0 ? job->smult : 1) : 1;
@@ -367,16 +384,27 @@ int gdft_nevpt2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         gdft_arena_free(mark);
         return -1;
     }
-    double *h0_copy = gdft_take((size_t)((int64_t)sec0.ndet * sec0.ndet) * sizeof(double));
-    double *w0 = gdft_take((size_t)sec0.ndet * sizeof(double));
-    memcpy(h0_copy, sec0.hmat, (size_t)((int64_t)sec0.ndet * sec0.ndet) * sizeof(double));
-    if (gdft_eigh(bl, sec0.ndet, h0_copy, w0) != 0) {
-        gdft_arena_free(mark);
-        return -1;
-    }
     const int root = (opts->root >= 0 && opts->root < sec0.ndet) ? opts->root : 0;
-    const double e0_act = w0[root];
-    const double *c0 = h0_copy + (size_t)root * (size_t)sec0.ndet;
+    const int nth_nv = job->nthreads > 0 ? job->nthreads : 1;
+    double *w0 = gdft_take((size_t)sec0.ndet * sizeof(double));
+    double *c0_buf = gdft_take((size_t)((int64_t)(root + 1) * sec0.ndet) * sizeof(double));
+    double e0_act = 0.0;
+    const double *c0 = NULL;
+    if (sec0.ndet > 64 && w0 && c0_buf
+        && gdft_dav_sym_lowest(bl, sec0.ndet, root + 1, sec0.hmat, w0, c0_buf, nth_nv) == 0) {
+        e0_act = w0[root];
+        c0 = c0_buf + (size_t)root * (size_t)sec0.ndet;
+    } else {
+        double *h0_copy = gdft_take((size_t)((int64_t)sec0.ndet * sec0.ndet) * sizeof(double));
+        if (!h0_copy || !w0) { gdft_arena_free(mark); return -1; }
+        memcpy(h0_copy, sec0.hmat, (size_t)((int64_t)sec0.ndet * sec0.ndet) * sizeof(double));
+        if (gdft_eigh(bl, sec0.ndet, h0_copy, w0) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        e0_act = w0[root];
+        c0 = h0_copy + (size_t)root * (size_t)sec0.ndet;
+    }
     res->e_cas = e_core + e0_act;
 
     /* Compute 1-RDM in active space for generalized Fock matrix */

@@ -1,4 +1,5 @@
 #include "gdft/gdft_bcsr.h"
+#include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_la.h"
 #include "gdft/gdft_sym.h"
 #include "gdft/gdft_gpu.h"
@@ -301,7 +302,14 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         free(cenv), free(cd);
     }
     if (job->rel > 0 && ci->pnucp) {
-        status |= rel_ham_uncontr(&m, ci, &bl, job->rel, S_d, T_d, V_d, H_d, nthreads);
+        if (job->rel == 1 && (m.natm >= 8 || m.nao >= 128)) {
+            const gdft_dlu_x2c_opts dlu_opts = { .c_au = 137.035999084, .use_sns = 0, .use_amfi = 0 };
+            gdft_dlu_x2c_res dlu_res = { 0 };
+            if (gdft_dlu_x2c_ham(job, &dlu_opts, H_d, NULL, &dlu_res) != 0)
+                status |= rel_ham_uncontr(&m, ci, &bl, job->rel, S_d, T_d, V_d, H_d, nthreads);
+        } else {
+            status |= rel_ham_uncontr(&m, ci, &bl, job->rel, S_d, T_d, V_d, H_d, nthreads);
+        }
     } else {
         for (int64_t i = 0; i < nn; i++)
             H_d[i] = T_d[i] + V_d[i];

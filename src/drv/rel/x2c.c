@@ -547,6 +547,11 @@ static int x2c_deriv_mat(const gdft_blas *bl, const _x2c_state *st, const double
 int gdft_x2c_grad_1e(const gdft_job *job, const double *dens, double *grad) {
     if (!job || !dens || !grad || !job->ci || !job->ci->pnucp)
         return -1;
+    if (job->natm >= 8) {
+        const gdft_dlu_x2c_opts dlu_opts = { .c_au = _X2C_C, .use_sns = 0, .use_amfi = 0 };
+        if (gdft_dlu_x2c_grad_1e(job, &dlu_opts, dens, grad) == 0)
+            return 0;
+    }
     gdft_mol m = { 0 };
     if (gdft_mol_init(&m, job))
         return -1;
@@ -608,6 +613,11 @@ int gdft_x2c_grad_1e(const gdft_job *job, const double *dens, double *grad) {
 int gdft_x2c_hess_1e(const gdft_job *job, const double *dens, double *hess) {
     if (!job || !dens || !hess)
         return -1;
+    if (job->natm >= 8) {
+        const gdft_dlu_x2c_opts dlu_opts = { .c_au = _X2C_C, .use_sns = 0, .use_amfi = 0 };
+        if (gdft_dlu_x2c_hess_1e(job, &dlu_opts, dens, hess) == 0)
+            return 0;
+    }
     const int nx = 3 * job->natm;
     const gdft_mark mark = gdft_arena_mark();
     double *xyz = gdft_take((size_t)nx * sizeof(double));

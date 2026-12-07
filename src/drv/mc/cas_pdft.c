@@ -430,39 +430,63 @@ int gdft_mcpdft_run(const void *wfn_v, const gdft_job *job, const void *mol_v, c
         return -1;
     }
 
-    int nsa = cas_gen_str(nact_orb, (int)na_el, NULL, 0);
-    int nsb = cas_gen_str(nact_orb, (int)nb_el, NULL, 0);
-    int ndet = nsa * nsb;
-    uint32_t *sa = gdft_take((size_t)nsa * sizeof(uint32_t));
-    uint32_t *sb = gdft_take((size_t)nsb * sizeof(uint32_t));
-    double *hci = gdft_take_zeros((size_t)((int64_t)ndet * ndet) * sizeof(double));
-    double *eci = gdft_take((size_t)ndet * sizeof(double));
     double *d1_act = gdft_take_zeros((size_t)na2 * sizeof(double));
     double *d2_act = gdft_take_zeros((size_t)(na2 * na2) * sizeof(double));
-    if (!sa || !sb || !hci || !eci || !d1_act || !d2_act) {
+    if (!d1_act || !d2_act) {
         gdft_arena_free(am);
         if (grid == &local_grid) gdft_grid_free(&local_grid);
         return -1;
     }
-    cas_gen_str(nact_orb, (int)na_el, sa, nsa);
-    cas_gen_str(nact_orb, (int)nb_el, sb, nsb);
-
+    double e_casscf = 0.0;
+    if (nact_orb > 12) {
+        /* Auto-dispatch large active spaces (ncas > 12) to DMRG-SCF for energy and active RDMs. */
+        const gdft_dmrg_opts dopts = {
+            .n_act_e = opts->n_act_e, .n_act_o = nact_orb, .max_m = 64, .max_sweeps = 8, .tol = 1e-6
+        };
+        gdft_dmrg_res dres = { 0 };
+        if (gdft_dmrg_run(w, job, m, &dopts, &dres, d1_act, d2_act) != 0) {
+            gdft_arena_free(am);
+            if (grid == &local_grid) gdft_grid_free(&local_grid);
+            return -1;
+        }
+        e_casscf = dres.e_tot;
+    } else {
+        int nsa = cas_gen_str(nact_orb, (int)na_el, NULL, 0);
+        int nsb = cas_gen_str(nact_orb, (int)nb_el, NULL, 0);
+        int ndet = nsa * nsb;
+        uint32_t *sa = gdft_take((size_t)nsa * sizeof(uint32_t));
+        uint32_t *sb = gdft_take((size_t)nsb * sizeof(uint32_t));
+        double *hci = gdft_take_zeros((size_t)((int64_t)ndet * ndet) * sizeof(double));
+        double *eci = gdft_take((size_t)ndet * sizeof(double));
+        double *c0_dav = (ndet > 64) ? gdft_take((size_t)ndet * sizeof(double)) : NULL;
+        if (!sa || !sb || !hci || !eci) {
+            gdft_arena_free(am);
+            if (grid == &local_grid) gdft_grid_free(&local_grid);
+            return -1;
+        }
+        cas_gen_str(nact_orb, (int)na_el, sa, nsa);
+        cas_gen_str(nact_orb, (int)nb_el, sb, nsb);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(nth)
 #endif
-    for (int I = 0; I < ndet; I++) {
-        const uint32_t ia = sa[I / nsb], ib = sb[I % nsb];
-        for (int J = I; J < ndet; J++) {
-            const uint32_t ja = sa[J / nsb], jb = sb[J % nsb];
-            const double val = cas_h_elem(ia, ib, ja, jb, nact_orb, h_act, g_act);
-            hci[(int64_t)I * ndet + J] = val;
-            hci[(int64_t)J * ndet + I] = val;
+        for (int I = 0; I < ndet; I++) {
+            const uint32_t ia = sa[I / nsb], ib = sb[I % nsb];
+            for (int J = I; J < ndet; J++) {
+                const uint32_t ja = sa[J / nsb], jb = sb[J % nsb];
+                const double val = cas_h_elem(ia, ib, ja, jb, nact_orb, h_act, g_act);
+                hci[(int64_t)I * ndet + J] = val;
+                hci[(int64_t)J * ndet + I] = val;
+            }
         }
+        const double *c0_use = hci;
+        if (ndet > 64 && c0_dav && gdft_dav_sym_lowest(bl, ndet, 1, hci, eci, c0_dav, nth) == 0) {
+            c0_use = c0_dav;
+        } else {
+            gdft_eigh(bl, ndet, hci, eci);
+        }
+        e_casscf = e_core + eci[0];
+        cas_build_rdms(nact_orb, nsa, nsb, sa, sb, c0_use, nth, d1_act, d2_act);
     }
-    gdft_eigh(bl, ndet, hci, eci);
-    const double e_casscf = e_core + eci[0];
-    /* Row 0 of hci is the ground-state CI eigenvector */
-    cas_build_rdms(nact_orb, nsa, nsb, sa, sb, hci, nth, d1_act, d2_act);
 
     /* Full 1-RDM in AO basis D_tot = D_core + C_act D1_act C_act^T */
     double *d_ao = gdft_take_zeros((size_t)nn * sizeof(double));
@@ -737,7 +761,12 @@ int gdft_xmscaspt2_run(const void *wfn_v, const gdft_job *job, const void *mol_v
             hci[(int64_t)J * ndet + I] = val;
         }
     }
-    gdft_eigh(bl, ndet, hci, eci);
+    double *c_dav = (ndet > 64) ? gdft_take((size_t)((int64_t)nstates * ndet) * sizeof(double)) : NULL;
+    if (ndet > 64 && c_dav && gdft_dav_sym_lowest(bl, ndet, nstates, hci, eci, c_dav, nth) == 0) {
+        memcpy(hci, c_dav, (size_t)((int64_t)nstates * ndet) * sizeof(double));
+    } else {
+        gdft_eigh(bl, ndet, hci, eci);
+    }
 
     res->nstates = nstates;
     for (int s = 0; s < nstates; s++) res->e_casscf[s] = e_core + eci[s];
