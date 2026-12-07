@@ -618,53 +618,100 @@ int gdft_mp2_f12_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     double *rhs = gdft_take_zeros((size_t)(O * v + 1) * sizeof(double));
     double *z_sol = gdft_take_zeros((size_t)(O * v + 1) * sizeof(double));
     double *d_eps = gdft_take_zeros((size_t)nmo * sizeof(double));
-    double *c_pert = gdft_take((size_t)(n * nmo) * sizeof(double));
-    double *eps_pert = gdft_take((size_t)nmo * sizeof(double));
     const double dk = 1.0e-6;
-
-    gdft_wfn wp = *w;
-    wp.C = c_pert;
-    wp.C_f = c_pert;
-    wp.eps = eps_pert;
+    const double tcut_p = opts ? opts->tcut_pairs : 0.0;
+    gdft_job j_ser = *job;
+    j_ser.nthreads = 1;
+    const int64_t n_orb_p = nmo - core;
+    const int64_t n_ov = O * v;
+    const int sv_f12 = (nth > 1 && (n_orb_p >= 2 || n_ov >= 2) && bl->get_threads) ? bl->get_threads() : 0;
+    if (nth > 1 && (n_orb_p >= 2 || n_ov >= 2) && bl->set_threads) bl->set_threads(1);
 
     /* d(E_f12 + E_cabs) / d(eps_p) */
-    memcpy(c_pert, w->C, (size_t)(n * nmo) * sizeof(double));
-    for (int64_t p = core; p < nmo; p++) {
-        double ep_c = 0.0, em_c = 0.0, ep_f = 0.0, em_f = 0.0;
-        memcpy(eps_pert, w->eps, (size_t)nmo * sizeof(double));
-        eps_pert[p] = w->eps[p] + dk;
-        if (use_cabs) f12_cabs_singles(&wp, job, m, core, &ep_c);
-        f12_geminal_pairs(&wp, job, m, core, gamma, use_dlpno, opts ? opts->tcut_pairs : 0.0, &ep_f, NULL);
-        eps_pert[p] = w->eps[p] - dk;
-        if (use_cabs) f12_cabs_singles(&wp, job, m, core, &em_c);
-        f12_geminal_pairs(&wp, job, m, core, gamma, use_dlpno, opts ? opts->tcut_pairs : 0.0, &em_f, NULL);
-        d_eps[p] = ((ep_c + ep_f) - (em_c + em_f)) / (2.0 * dk);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nth > 1 && n_orb_p >= 2)
+#endif
+    {
+        const gdft_mark tm = gdft_arena_mark();
+        double *c_loc = gdft_take((size_t)(n * nmo) * sizeof(double));
+        double *e_loc = gdft_take((size_t)nmo * sizeof(double));
+        if (c_loc && e_loc) {
+            memcpy(c_loc, w->C, (size_t)(n * nmo) * sizeof(double));
+            memcpy(e_loc, w->eps, (size_t)nmo * sizeof(double));
+            gdft_wfn wp = *w;
+            wp.C = c_loc;
+            wp.C_f = c_loc;
+            wp.eps = e_loc;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+            for (int64_t p = core; p < nmo; p++) {
+                double ep_c = 0.0, em_c = 0.0, ep_f = 0.0, em_f = 0.0;
+                e_loc[p] = w->eps[p] + dk;
+                if (use_cabs) f12_cabs_singles(&wp, &j_ser, m, core, &ep_c);
+                f12_geminal_pairs(&wp, &j_ser, m, core, gamma, use_dlpno, tcut_p, &ep_f, NULL);
+                e_loc[p] = w->eps[p] - dk;
+                if (use_cabs) f12_cabs_singles(&wp, &j_ser, m, core, &em_c);
+                f12_geminal_pairs(&wp, &j_ser, m, core, gamma, use_dlpno, tcut_p, &em_f, NULL);
+                e_loc[p] = w->eps[p];
+                d_eps[p] = ((ep_c + ep_f) - (em_c + em_f)) / (2.0 * dk);
+            }
+        }
+        gdft_arena_free(tm);
     }
 
     /* d(E_f12 + E_cabs) / d(kappa_ia) for CPHF Z-vector */
-    memcpy(eps_pert, w->eps, (size_t)nmo * sizeof(double));
-    for (int64_t i = 0; i < O; i++) {
-        for (int64_t a = 0; a < v; a++) {
-            double ep_c = 0.0, em_c = 0.0, ep_f = 0.0, em_f = 0.0;
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth) if (nth > 1 && n_ov >= 2)
+#endif
+    {
+        const gdft_mark tm = gdft_arena_mark();
+        double *c_loc = gdft_take((size_t)(n * nmo) * sizeof(double));
+        double *e_loc = gdft_take((size_t)nmo * sizeof(double));
+        if (c_loc && e_loc) {
+            memcpy(c_loc, w->C, (size_t)(n * nmo) * sizeof(double));
+            memcpy(e_loc, w->eps, (size_t)nmo * sizeof(double));
+            gdft_wfn wp = *w;
+            wp.C = c_loc;
+            wp.C_f = c_loc;
+            wp.eps = e_loc;
             const double c_ang = cos(dk), s_ang = sin(dk);
-            memcpy(c_pert, w->C, (size_t)(n * nmo) * sizeof(double));
-            for (int64_t mu = 0; mu < n; mu++) {
-                const double ci = w->C[mu * nmo + i], ca = w->C[mu * nmo + O + a];
-                c_pert[mu * nmo + i] = c_ang * ci + s_ang * ca;
-                c_pert[mu * nmo + O + a] = -s_ang * ci + c_ang * ca;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+            for (int64_t ia = 0; ia < n_ov; ia++) {
+                const int64_t i = ia / v, a = ia % v;
+                if (use_dlpno) {
+                    double ovl = 0.0;
+                    for (int64_t mu = 0; mu < n; mu++)
+                        ovl += fabs(w->C[mu * nmo + i] * w->C[mu * nmo + O + a]);
+                    if (ovl < 1.0e-6) continue;
+                }
+                double ep_c = 0.0, em_c = 0.0, ep_f = 0.0, em_f = 0.0;
+                for (int64_t mu = 0; mu < n; mu++) {
+                    const double ci = w->C[mu * nmo + i], ca = w->C[mu * nmo + O + a];
+                    c_loc[mu * nmo + i] = c_ang * ci + s_ang * ca;
+                    c_loc[mu * nmo + O + a] = -s_ang * ci + c_ang * ca;
+                }
+                if (use_cabs) f12_cabs_singles(&wp, &j_ser, m, core, &ep_c);
+                f12_geminal_pairs(&wp, &j_ser, m, core, gamma, use_dlpno, tcut_p, &ep_f, NULL);
+                for (int64_t mu = 0; mu < n; mu++) {
+                    const double ci = w->C[mu * nmo + i], ca = w->C[mu * nmo + O + a];
+                    c_loc[mu * nmo + i] = c_ang * ci - s_ang * ca;
+                    c_loc[mu * nmo + O + a] = s_ang * ci + c_ang * ca;
+                }
+                if (use_cabs) f12_cabs_singles(&wp, &j_ser, m, core, &em_c);
+                f12_geminal_pairs(&wp, &j_ser, m, core, gamma, use_dlpno, tcut_p, &em_f, NULL);
+                for (int64_t mu = 0; mu < n; mu++) {
+                    c_loc[mu * nmo + i] = w->C[mu * nmo + i];
+                    c_loc[mu * nmo + O + a] = w->C[mu * nmo + O + a];
+                }
+                rhs[ia] = -0.5 * (((ep_c + ep_f) - (em_c + em_f)) / (2.0 * dk));
             }
-            if (use_cabs) f12_cabs_singles(&wp, job, m, core, &ep_c);
-            f12_geminal_pairs(&wp, job, m, core, gamma, use_dlpno, opts ? opts->tcut_pairs : 0.0, &ep_f, NULL);
-            for (int64_t mu = 0; mu < n; mu++) {
-                const double ci = w->C[mu * nmo + i], ca = w->C[mu * nmo + O + a];
-                c_pert[mu * nmo + i] = c_ang * ci - s_ang * ca;
-                c_pert[mu * nmo + O + a] = s_ang * ci + c_ang * ca;
-            }
-            if (use_cabs) f12_cabs_singles(&wp, job, m, core, &em_c);
-            f12_geminal_pairs(&wp, job, m, core, gamma, use_dlpno, opts ? opts->tcut_pairs : 0.0, &em_f, NULL);
-            rhs[i * v + a] = -0.5 * (((ep_c + ep_f) - (em_c + em_f)) / (2.0 * dk));
         }
+        gdft_arena_free(tm);
     }
+    if (sv_f12 > 0 && bl->set_threads) bl->set_threads(sv_f12);
 
     /* Fold diagonal d_eps into p_unrel and CPHF Z-vector RHS */
     double *p_unrel = gdft_take_zeros((size_t)(n * n) * sizeof(double));

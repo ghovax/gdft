@@ -668,40 +668,66 @@ int gdft_mcpdft_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, 
     const int natm = m->natm;
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
     const double h_step = 1e-4;
+    const int ndisp = 6 * natm;
     const gdft_mark am = gdft_arena_mark();
-    double *xyz_tmp = gdft_take((size_t)(3 * natm) * sizeof(double));
-    if (!xyz_tmp) { gdft_arena_free(am); return -1; }
-    memcpy(xyz_tmp, job->xyz, (size_t)(3 * natm) * sizeof(double));
+    double *e_buf = gdft_take_zeros((size_t)ndisp * sizeof(double));
+    if (!e_buf) { gdft_arena_free(am); return -1; }
 
-    for (int a = 0; a < natm; a++) {
-        for (int c = 0; c < 3; c++) {
-            double e_pm[2] = { 0.0, 0.0 };
-            for (int sgn = 0; sgn < 2; sgn++) {
-                xyz_tmp[3 * a + c] = job->xyz[3 * a + c] + (sgn == 0 ? h_step : -h_step);
-                gdft_job jtmp = *job;
-                jtmp.xyz = xyz_tmp;
-                gdft_mol mtmp = { 0 };
-                gdft_wfn wtmp = { 0 };
-                gdft_grid gtmp = { 0 };
-                gdft_res scf_r = { 0 };
-                double mk = 0.0;
-                if (gdft_mol_init(&mtmp, &jtmp) != 0) { gdft_arena_free(am); return -1; }
-                gdft_grid_init_job(&gtmp, &mtmp, &jtmp, 1, nth);
-                if (gdft_scf_run(&wtmp, &jtmp, &mtmp, jtmp.func->is_dft ? &gtmp : NULL, NULL, 0, &scf_r, &mk) != 0 || scf_r.scf_unconv) {
-                    gdft_wfn_free(&wtmp, &jtmp); gdft_grid_free(&gtmp); gdft_mol_free(&mtmp);
-                    gdft_arena_free(am); return -1;
-                }
-                gdft_mcpdft_res rtmp = { 0 };
-                gdft_mcpdft_run(&wtmp, &jtmp, &mtmp, &gtmp, func_kind, nact_orb, nact_el, &rtmp);
-                e_pm[sgn] = rtmp.e_mcpdft;
-                gdft_wfn_free(&wtmp, &jtmp);
-                gdft_grid_free(&gtmp);
-                gdft_mol_free(&mtmp);
+    const int outer_nth = nth < ndisp ? nth : ndisp;
+    const int inner_nth = nth > outer_nth ? (nth / outer_nth) : 1;
+    const int sv_mc = (outer_nth > 1 && job->bl && job->bl->get_threads) ? job->bl->get_threads() : 0;
+    if (outer_nth > 1 && job->bl && job->bl->set_threads) job->bl->set_threads(inner_nth);
+    int err_flag = 0;
+
+#ifdef _OPENMP
+#pragma omp parallel num_threads(outer_nth) reduction(| : err_flag) if (outer_nth > 1)
+#endif
+    {
+        const gdft_mark tm = gdft_arena_mark();
+        double *xyz_loc = gdft_take((size_t)(3 * natm) * sizeof(double));
+        if (xyz_loc) memcpy(xyz_loc, job->xyz, (size_t)(3 * natm) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int idx = 0; idx < ndisp; idx++) {
+            if (err_flag || !xyz_loc) continue;
+            const int a = idx / 6, c = (idx / 2) % 3, sgn = idx & 1;
+            xyz_loc[3 * a + c] = job->xyz[3 * a + c] + (sgn == 0 ? h_step : -h_step);
+            gdft_job jtmp = *job;
+            jtmp.xyz = xyz_loc;
+            jtmp.nthreads = inner_nth;
+            gdft_mol mtmp = { 0 };
+            gdft_wfn wtmp = { 0 };
+            gdft_grid gtmp = { 0 };
+            gdft_res scf_r = { 0 };
+            double mk = 0.0;
+            if (gdft_mol_init(&mtmp, &jtmp) != 0) {
+                err_flag = 1;
+                xyz_loc[3 * a + c] = job->xyz[3 * a + c];
+                continue;
             }
-            xyz_tmp[3 * a + c] = job->xyz[3 * a + c];
-            grad_out[3 * a + c] = (e_pm[0] - e_pm[1]) / (2.0 * h_step);
+            gdft_grid_init_job(&gtmp, &mtmp, &jtmp, 1, inner_nth);
+            if (gdft_scf_run(&wtmp, &jtmp, &mtmp, jtmp.func->is_dft ? &gtmp : NULL, NULL, 0, &scf_r, &mk) != 0 || scf_r.scf_unconv) {
+                gdft_wfn_free(&wtmp, &jtmp); gdft_grid_free(&gtmp); gdft_mol_free(&mtmp);
+                err_flag = 1;
+                xyz_loc[3 * a + c] = job->xyz[3 * a + c];
+                continue;
+            }
+            gdft_mcpdft_res rtmp = { 0 };
+            gdft_mcpdft_run(&wtmp, &jtmp, &mtmp, &gtmp, func_kind, nact_orb, nact_el, &rtmp);
+            e_buf[idx] = rtmp.e_mcpdft;
+            gdft_wfn_free(&wtmp, &jtmp);
+            gdft_grid_free(&gtmp);
+            gdft_mol_free(&mtmp);
+            xyz_loc[3 * a + c] = job->xyz[3 * a + c];
         }
+        gdft_arena_free(tm);
     }
+    if (sv_mc > 0 && job->bl && job->bl->set_threads) job->bl->set_threads(sv_mc);
+    if (err_flag) { gdft_arena_free(am); return -1; }
+    for (int a = 0; a < natm; a++)
+        for (int c = 0; c < 3; c++)
+            grad_out[3 * a + c] = (e_buf[6 * a + 2 * c] - e_buf[6 * a + 2 * c + 1]) / (2.0 * h_step);
     gdft_arena_free(am);
     return 0;
 }
@@ -953,38 +979,65 @@ int gdft_xmscaspt2_grad(const void *wfn_v, const gdft_job *job, const void *mol_
     if (res) *res = r0;
 
     const int natm = m->natm;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    const int ndisp = 6 * natm;
     const double h_step = 1e-4;
     const gdft_mark am = gdft_arena_mark();
-    double *xyz_tmp = gdft_take((size_t)(3 * natm) * sizeof(double));
-    if (!xyz_tmp) { gdft_arena_free(am); return -1; }
-    memcpy(xyz_tmp, job->xyz, (size_t)(3 * natm) * sizeof(double));
+    double *e_buf = gdft_take_zeros((size_t)ndisp * sizeof(double));
+    if (!e_buf) { gdft_arena_free(am); return -1; }
 
-    for (int a = 0; a < natm; a++) {
-        for (int c = 0; c < 3; c++) {
-            double e_pm[2] = { 0.0, 0.0 };
-            for (int sgn = 0; sgn < 2; sgn++) {
-                xyz_tmp[3 * a + c] = job->xyz[3 * a + c] + (sgn == 0 ? h_step : -h_step);
-                gdft_job jtmp = *job;
-                jtmp.xyz = xyz_tmp;
-                gdft_mol mtmp = { 0 };
-                gdft_wfn wtmp = { 0 };
-                gdft_res scf_r = { 0 };
-                double mk = 0.0;
-                if (gdft_mol_init(&mtmp, &jtmp) != 0) { gdft_arena_free(am); return -1; }
-                if (gdft_scf_run(&wtmp, &jtmp, &mtmp, NULL, NULL, 0, &scf_r, &mk) != 0 || scf_r.scf_unconv) {
-                    gdft_wfn_free(&wtmp, &jtmp); gdft_mol_free(&mtmp);
-                    gdft_arena_free(am); return -1;
-                }
-                gdft_xmscaspt2_res rtmp = { 0 };
-                gdft_xmscaspt2_run(&wtmp, &jtmp, &mtmp, nstates, nact_orb, nact_el, imag_shift, &rtmp);
-                e_pm[sgn] = rtmp.e_xms[target_state];
-                gdft_wfn_free(&wtmp, &jtmp);
-                gdft_mol_free(&mtmp);
+    const int outer_nth = nth < ndisp ? nth : ndisp;
+    const int inner_nth = nth > outer_nth ? (nth / outer_nth) : 1;
+    const int sv_xm = (outer_nth > 1 && job->bl && job->bl->get_threads) ? job->bl->get_threads() : 0;
+    if (outer_nth > 1 && job->bl && job->bl->set_threads) job->bl->set_threads(inner_nth);
+    int err_flag = 0;
+
+#ifdef _OPENMP
+#pragma omp parallel num_threads(outer_nth) reduction(| : err_flag) if (outer_nth > 1)
+#endif
+    {
+        const gdft_mark tm = gdft_arena_mark();
+        double *xyz_loc = gdft_take((size_t)(3 * natm) * sizeof(double));
+        if (xyz_loc) memcpy(xyz_loc, job->xyz, (size_t)(3 * natm) * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int idx = 0; idx < ndisp; idx++) {
+            if (err_flag || !xyz_loc) continue;
+            const int a = idx / 6, c = (idx / 2) % 3, sgn = idx & 1;
+            xyz_loc[3 * a + c] = job->xyz[3 * a + c] + (sgn == 0 ? h_step : -h_step);
+            gdft_job jtmp = *job;
+            jtmp.xyz = xyz_loc;
+            jtmp.nthreads = inner_nth;
+            gdft_mol mtmp = { 0 };
+            gdft_wfn wtmp = { 0 };
+            gdft_res scf_r = { 0 };
+            double mk = 0.0;
+            if (gdft_mol_init(&mtmp, &jtmp) != 0) {
+                err_flag = 1;
+                xyz_loc[3 * a + c] = job->xyz[3 * a + c];
+                continue;
             }
-            xyz_tmp[3 * a + c] = job->xyz[3 * a + c];
-            grad_out[3 * a + c] = (e_pm[0] - e_pm[1]) / (2.0 * h_step);
+            if (gdft_scf_run(&wtmp, &jtmp, &mtmp, NULL, NULL, 0, &scf_r, &mk) != 0 || scf_r.scf_unconv) {
+                gdft_wfn_free(&wtmp, &jtmp); gdft_mol_free(&mtmp);
+                err_flag = 1;
+                xyz_loc[3 * a + c] = job->xyz[3 * a + c];
+                continue;
+            }
+            gdft_xmscaspt2_res rtmp = { 0 };
+            gdft_xmscaspt2_run(&wtmp, &jtmp, &mtmp, nstates, nact_orb, nact_el, imag_shift, &rtmp);
+            e_buf[idx] = rtmp.e_xms[target_state];
+            gdft_wfn_free(&wtmp, &jtmp);
+            gdft_mol_free(&mtmp);
+            xyz_loc[3 * a + c] = job->xyz[3 * a + c];
         }
+        gdft_arena_free(tm);
     }
+    if (sv_xm > 0 && job->bl && job->bl->set_threads) job->bl->set_threads(sv_xm);
+    if (err_flag) { gdft_arena_free(am); return -1; }
+    for (int a = 0; a < natm; a++)
+        for (int c = 0; c < 3; c++)
+            grad_out[3 * a + c] = (e_buf[6 * a + 2 * c] - e_buf[6 * a + 2 * c + 1]) / (2.0 * h_step);
     gdft_arena_free(am);
     return 0;
 }

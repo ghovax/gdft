@@ -428,17 +428,10 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
     double *w_ao = gdft_take_zeros((size_t)nn * sizeof(double));
     double *t_nm = gdft_take((size_t)(n * nmo) * sizeof(double));
     double *t_nn = gdft_take((size_t)nn * sizeof(double));
-    double *qk = gdft_take((size_t)(nfit * nfit) * sizeof(double));
-    double *bd = gdft_take((size_t)(nfit * ov) * sizeof(double));
-    double *ev = gdft_take((size_t)nfit * sizeof(double));
-    double *uk = gdft_take((size_t)(nfit * nfit) * sizeof(double));
-    double *gk = gdft_take((size_t)(nfit * nfit) * sizeof(double));
-    double *gb = gdft_take((size_t)(nfit * ov) * sizeof(double));
 
     if (!om || !wt || !bov || !c_occ || !c_vir || !tmp_on || !d_ia || !g_ov || !m_fit
         || !p_oo || !p_vv || !wts_fit || !b_full || !y_pq || !rhs || !z_sol || !p_mo
-        || !p_ao || !v_ao || !v_mo || !w_mo || !w_ao || !t_nm || !t_nn || !qk || !bd
-        || !ev || !uk || !gk || !gb) {
+        || !p_ao || !v_ao || !v_mo || !w_mo || !w_ao || !t_nm || !t_nn) {
         gdft_arena_free(am);
         return -1;
     }
@@ -455,65 +448,111 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
      *    => dE_c/dB_{P,ia} = (4 / pi) * sum_k w_k D_{ia}(iw_k) [G_k B_ov]_{P,ia}
      *    Let g_ov[P,ia] = 0.5 * dE_c/dB_{P,ia} so E_2e_deriv = 2 * sum g_ov * dB_ov.
      *    dE_c/dDelta_{ia} = (2 / pi) * sum_k w_k (dD_{ia}/dDelta_{ia}) * [B_ov^T G_k B_ov]_{ia,ia} */
-    for (int k = 0; k < nw; k++) {
-        const double wk = om[k], w2 = wk * wk;
-        const double fac_k = wt[k] / (2.0 * _RPA_PI);
-        for (int64_t P = 0; P < nfit; P++) {
-            const double *bp = bov + P * ov;
-            double *bdp = bd + P * ov;
-            for (int64_t ia = 0; ia < ov; ia++) {
-                const double del = d_ia[ia];
-                bdp[ia] = bp[ia] * (4.0 * del / (del * del + w2));
+    const int nth_r = job->nthreads > 1 ? job->nthreads : 1;
+    const int wthr_r = (nth_r > 1 && nw >= 2) ? (nth_r < nw ? nth_r : nw) : 1;
+    {
+        const gdft_mark rm = gdft_arena_mark();
+        const int use_p = (wthr_r > 1);
+        double *g_ov_all = use_p ? gdft_take_zeros((size_t)((int64_t)wthr_r * nfit * ov) * sizeof(double)) : g_ov;
+        double *p_oo_all = use_p ? gdft_take_zeros((size_t)((int64_t)wthr_r * o) * sizeof(double)) : NULL;
+        double *p_vv_all = use_p ? gdft_take_zeros((size_t)((int64_t)wthr_r * v) * sizeof(double)) : NULL;
+        const int par_ok = (use_p && g_ov_all && p_oo_all && p_vv_all);
+        const int sv_rpa = (par_ok && bl->get_threads) ? bl->get_threads() : 0;
+        if (par_ok && bl->set_threads) bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_ok ? wthr_r : 1) if (par_ok)
+#endif
+        {
+#ifdef _OPENMP
+            const int tid = par_ok ? omp_get_thread_num() : 0;
+#else
+            const int tid = 0;
+#endif
+            const gdft_mark tm = gdft_arena_mark();
+            double *qk = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+            double *bd = gdft_take((size_t)(nfit * ov) * sizeof(double));
+            double *ev = gdft_take((size_t)nfit * sizeof(double));
+            double *uk = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+            double *gk = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+            double *gb = gdft_take((size_t)(nfit * ov) * sizeof(double));
+            double *g_ov_l = par_ok ? (g_ov_all + (int64_t)tid * nfit * ov) : g_ov;
+            double *p_oo_d = par_ok ? (p_oo_all + (int64_t)tid * o) : NULL;
+            double *p_vv_d = par_ok ? (p_vv_all + (int64_t)tid * v) : NULL;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int k = 0; k < nw; k++) {
+                if (!qk || !bd || !ev || !uk || !gk || !gb) continue;
+                const double wk = om[k], w2 = wk * wk;
+                const double fac_k = wt[k] / (2.0 * _RPA_PI);
+                for (int64_t P = 0; P < nfit; P++) {
+                    const double *bp = bov + P * ov;
+                    double *bdp = bd + P * ov;
+                    for (int64_t ia = 0; ia < ov; ia++) {
+                        const double del = d_ia[ia];
+                        bdp[ia] = bp[ia] * (4.0 * del / (del * del + w2));
+                    }
+                }
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, bd, ov, bov, ov, 0.0, qk, nfit);
+                for (int64_t P = 0; P < nfit; P++)
+                    for (int64_t Q = P + 1; Q < nfit; Q++) {
+                        const double avg = 0.5 * (qk[P * nfit + Q] + qk[Q * nfit + P]);
+                        qk[P * nfit + Q] = avg; qk[Q * nfit + P] = avg;
+                    }
+                memcpy(uk, qk, (size_t)(nfit * nfit) * sizeof(double));
+                gdft_eigh(bl, nfit, uk, ev);
+
+                for (int64_t R = 0; R < nfit; R++) {
+                    const double s = ev[R] > 0.0 ? ev[R] : 0.0;
+                    const double df = (kind == GDFT_RPA_SIGMA) ? rpa_sigma_df(s) : (1.0 / (1.0 + s) - 1.0);
+                    for (int64_t P = 0; P < nfit; P++)
+                        qk[R * nfit + P] = uk[R * nfit + P] * df;
+                }
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, qk, nfit, uk, nfit, 0.0, gk, nfit);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, ov, nfit, 1.0, gk, nfit, bov, ov, 0.0, gb, ov);
+
+                for (int64_t P = 0; P < nfit; P++) {
+                    const double *gbp = gb + P * ov;
+                    double *gop = g_ov_l + P * ov;
+                    for (int64_t ia = 0; ia < ov; ia++) {
+                        const double del = d_ia[ia];
+                        const double dval = del / (del * del + w2);
+                        gop[ia] += fac_k * 4.0 * dval * gbp[ia];
+                    }
+                }
+                for (int64_t i = 0; i < o; i++) {
+                    for (int64_t a = 0; a < v; a++) {
+                        const int64_t ia = i * v + a;
+                        const double del = d_ia[ia];
+                        const double den = del * del + w2;
+                        const double dd = (w2 - del * del) / (den * den);
+                        double bgb = 0.0;
+                        for (int64_t P = 0; P < nfit; P++) bgb += bov[P * ov + ia] * gb[P * ov + ia];
+                        const double ded = fac_k * 4.0 * dd * bgb;
+                        if (par_ok) {
+                            p_vv_d[a] += ded;
+                            p_oo_d[i] -= ded;
+                        } else {
+                            p_vv[a * v + a] += ded;
+                            p_oo[i * o + i] -= ded;
+                        }
+                    }
+                }
+            }
+            gdft_arena_free(tm);
+        }
+        if (sv_rpa > 0 && bl->set_threads) bl->set_threads(sv_rpa);
+        if (par_ok) {
+            for (int t = 0; t < wthr_r; t++) {
+                const double *gl = g_ov_all + (int64_t)t * nfit * ov;
+                for (int64_t e = 0; e < nfit * ov; e++) g_ov[e] += gl[e];
+                const double *pl = p_oo_all + (int64_t)t * o;
+                for (int64_t i = 0; i < o; i++) p_oo[i * o + i] += pl[i];
+                const double *vl = p_vv_all + (int64_t)t * v;
+                for (int64_t a = 0; a < v; a++) p_vv[a * v + a] += vl[a];
             }
         }
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, bd, ov, bov, ov, 0.0, qk, nfit);
-        for (int64_t P = 0; P < nfit; P++)
-            for (int64_t Q = P + 1; Q < nfit; Q++) {
-                const double avg = 0.5 * (qk[P * nfit + Q] + qk[Q * nfit + P]);
-                qk[P * nfit + Q] = avg; qk[Q * nfit + P] = avg;
-            }
-        memcpy(uk, qk, (size_t)(nfit * nfit) * sizeof(double));
-        gdft_eigh(bl, nfit, uk, ev);
-
-        /* uk stores eigenvectors as rows: G_k = U_row^T diag(f'(ev)) U_row */
-        for (int64_t R = 0; R < nfit; R++) {
-            const double s = ev[R] > 0.0 ? ev[R] : 0.0;
-            const double df = (kind == GDFT_RPA_SIGMA) ? rpa_sigma_df(s) : (1.0 / (1.0 + s) - 1.0);
-            for (int64_t P = 0; P < nfit; P++)
-                qk[R * nfit + P] = uk[R * nfit + P] * df;
-        }
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, qk, nfit, uk, nfit, 0.0, gk, nfit);
-
-        /* gb = G_k * B_ov */
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, ov, nfit, 1.0, gk, nfit, bov, ov, 0.0, gb, ov);
-
-        /* Accumulate g_ov[P, ia] += fac_k * 4 * D_ia(iw_k) * gb[P, ia]
-         * Note: dE_c/dB_{P,ia} = 2 * fac_k * 4 * D_ia * gb[P,ia], so g_ov = 0.5 * dE_c/dB */
-        for (int64_t P = 0; P < nfit; P++) {
-            const double *gbp = gb + P * ov;
-            double *gop = g_ov + P * ov;
-            for (int64_t ia = 0; ia < ov; ia++) {
-                const double del = d_ia[ia];
-                const double dval = del / (del * del + w2);
-                gop[ia] += fac_k * 4.0 * dval * gbp[ia];
-            }
-        }
-
-        /* Unrelaxed orbital-energy derivative: dD/dDelta = (w^2 - Delta^2) / (Delta^2 + w^2)^2
-         * P_vv[a,a] += dE_c/deps_a, P_oo[i,i] += dE_c/deps_i = -dE_c/dDelta_{ia} */
-        for (int64_t i = 0; i < o; i++) {
-            for (int64_t a = 0; a < v; a++) {
-                const int64_t ia = i * v + a;
-                const double del = d_ia[ia];
-                const double den = del * del + w2;
-                const double dd = (w2 - del * del) / (den * den);
-                double bgb = 0.0;
-                for (int64_t P = 0; P < nfit; P++) bgb += bov[P * ov + ia] * gb[P * ov + ia];
-                const double ded = fac_k * 4.0 * dd * bgb;
-                p_vv[a * v + a] += ded;
-                p_oo[i * o + i] -= ded;
-            }
-        }
+        gdft_arena_free(rm);
     }
 
     /* 3. Metric 2-index density m_fit = g_ov * B_ov^T (symmetrized) */
@@ -526,13 +565,31 @@ int gdft_rpa_grad(const void *wfn_v, const gdft_job *job, const void *mol_v, con
 
     /* 4. Back-transform g_ov[P, i, a] -> wts_fit[P, mu, nu] matching gdft_df_grad_2e_raw convention
      *    (see posthf_grad.c:244: wts_fit = 2*(ao + ao^T) with g_sym = 0.5*g_ov -> 2*(C_o g_ov C_v^T + sym)). */
-    for (int64_t P = 0; P < nfit; P++) {
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, o, 1.0, c_occ, o, g_ov + P * ov, v, 0.0, t_nm, v);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0, t_nm, v, c_vir, v, 0.0, t_nn, n);
-        double *wp = wts_fit + P * nn;
-        for (int64_t mu = 0; mu < n; mu++)
-            for (int64_t nu = 0; nu < n; nu++)
-                wp[mu * n + nu] = (t_nn[mu * n + nu] + t_nn[nu * n + mu]);
+    {
+        const int sv_bt = (nth_r > 1 && nfit >= 4 && bl->get_threads) ? bl->get_threads() : 0;
+        if (nth_r > 1 && nfit >= 4 && bl->set_threads) bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(nth_r) if (nth_r > 1 && nfit >= 4)
+#endif
+        {
+            const gdft_mark tm = gdft_arena_mark();
+            double *tnm_l = gdft_take((size_t)(n * v) * sizeof(double));
+            double *tnn_l = gdft_take((size_t)nn * sizeof(double));
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int64_t P = 0; P < nfit; P++) {
+                if (!tnm_l || !tnn_l) continue;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, o, 1.0, c_occ, o, g_ov + P * ov, v, 0.0, tnm_l, v);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, v, 1.0, tnm_l, v, c_vir, v, 0.0, tnn_l, n);
+                double *wp = wts_fit + P * nn;
+                for (int64_t mu = 0; mu < n; mu++)
+                    for (int64_t nu = 0; nu < n; nu++)
+                        wp[mu * n + nu] = (tnn_l[mu * n + nu] + tnn_l[nu * n + mu]);
+            }
+            gdft_arena_free(tm);
+        }
+        if (sv_bt > 0 && bl->set_threads) bl->set_threads(sv_bt);
     }
 
     /* 5. Build full MO B_{P, p, q} and orbital-rotation Lagrangian y_pq = 2 * sum_P B_{P, p, r} * g_sym[P, q, r]
