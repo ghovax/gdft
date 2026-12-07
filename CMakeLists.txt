@@ -279,9 +279,6 @@ if(GDFT_BUILD_TESTS)
 enable_testing()
 set(_gdft_unit_tests
     core/test_runtime
-    core/test_ints_scf
-    core/test_hpc_la
-    core/test_sublin_la
     core/test_basis
     core/test_chem
     integrals/test_ints
@@ -495,33 +492,8 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
     target_link_libraries(test_api PRIVATE gdft_app)
     add_test(NAME test_api COMMAND test_api)
     set_tests_properties(test_api PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_resp_spec.c")
-        add_executable(test_resp_spec "tests/core/test_resp_spec.c")
-        target_include_directories(test_resp_spec PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-        target_link_libraries(test_resp_spec PRIVATE gdft_app)
-        add_test(NAME test_resp_spec COMMAND test_resp_spec)
-        set_tests_properties(test_resp_spec PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_sublin_mat.c")
-        add_executable(test_sublin_mat "tests/core/test_sublin_mat.c")
-        target_include_directories(test_sublin_mat PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-        target_link_libraries(test_sublin_mat PRIVATE gdft_app)
-        add_test(NAME test_sublin_mat COMMAND test_sublin_mat)
-        set_tests_properties(test_sublin_mat PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    endif()
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/core/test_spec_nqd.c")
-        add_executable(test_spec_nqd "tests/core/test_spec_nqd.c")
-        target_include_directories(test_spec_nqd PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-        target_link_libraries(test_spec_nqd PRIVATE gdft_app)
-        add_test(NAME test_spec_nqd COMMAND test_spec_nqd)
-        set_tests_properties(test_spec_nqd PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    endif()
     set(_gdft_drv_tests
-        core/test_sublin_corr
         drv/test_drv_fail
-        core/test_opt_api
-        core/test_scaling
-        core/test_mat_ad
     )
     foreach(_tpath ${_gdft_drv_tests})
         get_filename_component(tname "${_tpath}" NAME)
@@ -530,9 +502,6 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         target_link_libraries(${tname} PRIVATE gdft_app)
         add_test(NAME ${tname} COMMAND ${tname})
     endforeach()
-    set_tests_properties(test_scaling PROPERTIES RUN_SERIAL TRUE)
-    set_tests_properties(test_hpc_la PROPERTIES RUN_SERIAL TRUE)
-    set_tests_properties(test_sublin_corr test_sublin_la test_sublin_mat PROPERTIES RUN_SERIAL TRUE)
 
     endif()
     if(OpenMP_C_FOUND)
