@@ -3697,6 +3697,17 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     const size_t el_cache_bytes = el_cache_elems * sizeof(double);
     const size_t el_cache_cap = (scr_mem_cap / 2 < ((size_t)2u << 30)) ? (scr_mem_cap / 2) : ((size_t)2u << 30);
     double *el_cache_buf = (el_cache_elems > 0 && el_cache_bytes <= el_cache_cap) ? malloc(el_cache_bytes) : NULL;
+    size_t *slab_cache_off = gdft_take_zeros((size_t)npair * sizeof(size_t));
+    size_t slab_cache_elems = 0;
+    for (int64_t p = 0; p < npair; p++) {
+        if (!pair_strong[p]) continue;
+        slab_cache_off[p] = slab_cache_elems;
+        const int64_t np = n_pno[p], np2 = np * np, no_l = no_loc_p[p];
+        slab_cache_elems += (size_t)((no_l * (no_l + 1)) / 2) * (size_t)np2;
+    }
+    const size_t slab_cache_bytes = slab_cache_elems * sizeof(double);
+    const size_t slab_cache_cap = (dlpno_mem_cap / 2 < ((size_t)4u << 30)) ? (dlpno_mem_cap / 2) : ((size_t)4u << 30);
+    double *slab_cache_buf = (slab_cache_elems > 0 && slab_cache_bytes <= slab_cache_cap) ? malloc(slab_cache_bytes) : NULL;
     for (int iter = 0; iter < maxit; iter++) {
         gdft_trc_flush();
     GDFT_SPAN(sp_it, "cc", "dlpno_ccsd_iter");
@@ -4729,7 +4740,62 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             k_act1[k] = ka1;
                             if (ka0 || ka1 || l_is_nz[k]) u_list[n_union++] = k;
                         }
-                        if (n_union > 0) {
+                        if (slab_cache_buf) {
+                            double *sp_base = slab_cache_buf + slab_cache_off[p];
+                            if (iter == 0) {
+                                const int64_t kb_d = no_l < 8 ? no_l : 8;
+                                double *bov_kb = cc_tbuf_alloc(&tb, (size_t)(nf * kb_d * np) * sizeof(double), 0);
+                                double *slab_kb = cc_tbuf_alloc(&tb, (size_t)(kb_d * np * nov) * sizeof(double), 0);
+                                for (int64_t k0 = 0; k0 < no_l; k0 += kb_d) {
+                                    const int64_t kn = (no_l - k0) < kb_d ? (no_l - k0) : kb_d;
+                                    const int64_t knp = kn * np;
+                                    const int64_t l_cols = (no_l - k0) * np;
+                                    for (int64_t P = 0; P < nf; P++)
+                                        memcpy(bov_kb + P * knp, bov + P * nov + k0 * np, (size_t)knp * sizeof(double));
+                                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, knp, l_cols, nf, 1.0, bov_kb, knp, bov + k0 * np, nov, 0.0, slab_kb, l_cols);
+                                    for (int64_t ki = 0; ki < kn; ki++) {
+                                        const int64_t k = k0 + ki;
+                                        const int64_t k_tri = k * no_l - (k * (k - 1)) / 2;
+                                        for (int64_t l = k; l < no_l; l++) {
+                                            const double *src = slab_kb + ki * np * l_cols + (l - k0) * np;
+                                            double *dst = sp_base + (k_tri + (l - k)) * np2;
+                                            for (int64_t r = 0; r < np; r++)
+                                                memcpy(dst + r * np, src + r * l_cols, (size_t)np * sizeof(double));
+                                        }
+                                    }
+                                }
+                            }
+                            for (int64_t uk = 0; uk < n_union; uk++) {
+                                const int64_t k = u_list[uk];
+                                const int ka0 = (int)k_act0[k], ka1 = (n_side > 1) ? (int)k_act1[k] : 0;
+                                const int knz = (int)l_is_nz[k];
+                                const int64_t k_tri = k * no_l - (k * (k - 1)) / 2;
+                                for (int64_t ul = uk; ul < n_union; ul++) {
+                                    const int64_t l = u_list[ul];
+                                    const double *skl = sp_base + (k_tri + (l - k)) * np2;
+                                    if (l_is_nz[l]) {
+                                        if (ka0) {
+                                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, np, -0.5, skl, np, m_tbd_arr[0] + l * np2, np, 1.0, w1_arr[0] + k * np2, np);
+                                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, np, -1.0, skl, np, m_t3_arr[0] + l * np2, np, 1.0, w2_arr[0] + k * np2, np);
+                                        }
+                                        if (ka1) {
+                                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, np, -0.5, skl, np, m_tbd_arr[1] + l * np2, np, 1.0, w1_arr[1] + k * np2, np);
+                                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, np, -1.0, skl, np, m_t3_arr[1] + l * np2, np, 1.0, w2_arr[1] + k * np2, np);
+                                        }
+                                    }
+                                    if (ul > uk && knz) {
+                                        if (k_act0[l]) {
+                                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np, np, np, -0.5, skl, np, m_tbd_arr[0] + k * np2, np, 1.0, w1_arr[0] + l * np2, np);
+                                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np, np, np, -1.0, skl, np, m_t3_arr[0] + k * np2, np, 1.0, w2_arr[0] + l * np2, np);
+                                        }
+                                        if (n_side > 1 && k_act1[l]) {
+                                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np, np, np, -0.5, skl, np, m_tbd_arr[1] + k * np2, np, 1.0, w1_arr[1] + l * np2, np);
+                                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np, np, np, -1.0, skl, np, m_t3_arr[1] + k * np2, np, 1.0, w2_arr[1] + l * np2, np);
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (n_union > 0) {
                             const int64_t kb_d = n_union < 8 ? n_union : 8;
                             double *bov_kb = cc_tbuf_alloc(&tb, (size_t)(nf * kb_d * np) * sizeof(double), 0);
                             double *bov_ul = cc_tbuf_alloc(&tb, (size_t)(nf * n_union * np) * sizeof(double), 0);
@@ -5084,6 +5150,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     }
 
     /* Free all CCSD-only pair tensors before Triples so CCSD and (T1) memory never overlap */
+    free(slab_cache_buf); slab_cache_buf = NULL;
     free(el_cache_buf); el_cache_buf = NULL;
     free(j_ki_ao); j_ki_ao = NULL;
     for (int64_t p = 0; p < npair; p++) {
