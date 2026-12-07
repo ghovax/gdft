@@ -1064,8 +1064,9 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             const char *env_dc = getenv("GDFT_DCPSCF");
             const int force_bcsr_h = (env_db && env_db[0] == '1') || (env_dc && env_dc[0] == '1');
             const int disable_bcsr_h = (env_db && env_db[0] == '0');
-            const int use_bcsr_h = (ns == 1 && job->func && job->func->hyb_x == 0.0 && job->func->hyb_lr == 0.0
+            const int use_bcsr_h = (ns == 1 && job->func && job->func->hyb_lr == 0.0
                 && w->nmo == w->n && !disable_bcsr_h
+                && (!w->df.pack || (w->cosx != NULL && w->cosx_grid != NULL))
                 && (force_bcsr_h || w->n >= CPHF_BCSR_BSZ * CPHF_BCSR_MIN_BLKS));
             if (use_bcsr_h && cphf_solve_bcsr_mo(&c, w, job, m, nrhs, rhs, sol, res) == 0)
                 status = 0;
@@ -1629,13 +1630,23 @@ static int cphf_dcpscf_bcsr_g_cb(const gdft_bcsr *X, gdft_bcsr *GX, void *vctx, 
         }
     }
     const double hyb = (double)dc->job->func->hyb_x;
-    if (!c->xc_only && hyb != 0.0 && !w->df.pack) {
+    if (!c->xc_only && hyb != 0.0) {
         double *K_ao = gdft_take_zeros((size_t)nn * sizeof(double));
-        double *I_ao = gdft_take_zeros((size_t)nn * sizeof(double));
-        if (K_ao && I_ao) {
-            for (int64_t i = 0; i < n; i++) I_ao[i * n + i] = 1.0;
-            gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, D_ao, n, I_ao, 1, 64, K_ao, nth);
-            for (int64_t i = 0; i < nn; i++) G_ao[i] -= hyb * K_ao[i];
+        if (K_ao) {
+            if (w->cosx != NULL && w->cosx_grid != NULL) {
+                if (gdft_cosx_ex((const gdft_cosx *)w->cosx, bl, dc->job->ci, &w->cosx_grid->xc_grid,
+                        c->m->atm, c->m->natm, c->m->bas, c->m->nbas, c->m->env, (int)c->m->env_len,
+                        D_ao, 1, nth, K_ao) == 0) {
+                    for (int64_t i = 0; i < nn; i++) G_ao[i] -= hyb * K_ao[i];
+                }
+            } else if (!w->df.pack) {
+                double *I_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+                if (I_ao) {
+                    for (int64_t i = 0; i < n; i++) I_ao[i * n + i] = 1.0;
+                    gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, D_ao, n, I_ao, 1, 64, K_ao, nth);
+                    for (int64_t i = 0; i < nn; i++) G_ao[i] -= hyb * K_ao[i];
+                }
+            }
         }
     }
     if (dc->job->func->is_dft) {

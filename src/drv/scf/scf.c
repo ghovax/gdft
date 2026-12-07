@@ -1534,23 +1534,24 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     }
                     gdft_arena_free(qmark);
                 } else {
-                    if (have_Zb_cache && gap_cur > 0.05 && !rohf && !used_fermi && it > 2 && max_err > 1e-4) {
+                    if (have_Zb_cache && gap_cur > 0.05 && !rohf && !used_fermi && it > 2) {
                         const gdft_mark bmk = gdft_arena_mark();
                         const int64_t bsz = SCF_BCSR_BSZ;
+                        const double tau_sp2 = (max_err <= 1e-4) ? 1e-10 : 1e-8;
                         gdft_bcsr Fb, Pb;
                         int sp2_ok = 0;
                         const double dense_eigh_flops = (10.0 / 3.0) * (double)n * (double)n * (double)n;
-                        if (!gdft_bcsr_from_dense(n, bsz, F_d + s * nn, 1e-8, &Fb)
+                        if (!gdft_bcsr_from_dense(n, bsz, F_d + s * nn, tau_sp2, &Fb)
                             && Fb.nblk > 0
                             && (80.0 * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk)) * ((double)Fb.nnz_blk / (double)(Fb.nblk * Fb.nblk)) * (double)n * (double)n * (double)n) < dense_eigh_flops) {
                             gdft_bcsr FZ, ZFZ, ZP, Pao;
-                            if (!gdft_bcsr_gemm(&bl, &Fb, &Zb_cache, 1.0, 1e-8, &FZ, nthreads)
-                                && !gdft_bcsr_gemm(&bl, &Zb_cache, &FZ, 1.0, 1e-8, &ZFZ, nthreads)
+                            if (!gdft_bcsr_gemm(&bl, &Fb, &Zb_cache, 1.0, tau_sp2, &FZ, nthreads)
+                                && !gdft_bcsr_gemm(&bl, &Zb_cache, &FZ, 1.0, tau_sp2, &ZFZ, nthreads)
                                 && (gap_cur < 0.15
-                                    ? !gdft_bcsr_trs4(&bl, nel[s], &ZFZ, 1e-8, 1e-10, 50, &Pb, NULL, nthreads)
-                                    : !gdft_bcsr_sp2(&bl, nel[s], &ZFZ, 1e-8, 1e-10, 60, &Pb, NULL, nthreads))
-                                && !gdft_bcsr_gemm(&bl, &Zb_cache, &Pb, 1.0, 1e-8, &ZP, nthreads)
-                                && !gdft_bcsr_gemm(&bl, &ZP, &Zb_cache, 1.0, 1e-8, &Pao, nthreads)) {
+                                    ? !gdft_bcsr_trs4(&bl, nel[s], &ZFZ, tau_sp2, 1e-11, 60, &Pb, NULL, nthreads)
+                                    : !gdft_bcsr_sp2(&bl, nel[s], &ZFZ, tau_sp2, 1e-11, 70, &Pb, NULL, nthreads))
+                                && !gdft_bcsr_gemm(&bl, &Zb_cache, &Pb, 1.0, tau_sp2, &ZP, nthreads)
+                                && !gdft_bcsr_gemm(&bl, &ZP, &Zb_cache, 1.0, tau_sp2, &Pao, nthreads)) {
                                 gdft_bcsr_to_dense(&Pao, D_d + s * nn);
                                 if (ns == 1)
                                     for (int64_t k = 0; k < nn; k++)
