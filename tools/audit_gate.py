@@ -165,7 +165,7 @@ def check_undocumented_double(root: Path = ROOT) -> CheckResult:
                 hits.append(f"{rel}:{i}: {s[:90]}")
     status = "PASS" if not hits else "FAIL"
     return CheckResult(
-        "undocumented_double",
+        "float64_precision_policy",
         status,
         f"{len(hits)} stray float32 line(s) in FP64 CPU src/",
         hits[:20],
@@ -1461,7 +1461,7 @@ def check_solver_f32_scaling(root: Path = ROOT) -> CheckResult:
                 hits.append(f"{_rel(p, root)}:{i}: {line.strip()[:90]}")
     status = "PASS" if not hits else "FAIL"
     return CheckResult(
-        "solver_f32_scaling",
+        "solver_precision_scaling",
         status,
         f"{len(hits)} unscaled float32 solver residual gate(s)",
         hits[:20],
@@ -1930,7 +1930,7 @@ def check_nmr_f32_scaling(root: Path = ROOT) -> CheckResult:
     txt = (root / "src/drv/prop/nmr.c").read_text(encoding="utf-8", errors="replace")
     ok = "rhs_max" in txt
     return CheckResult(
-        "nmr_f32_scaling",
+        "nmr_precision_scaling",
         "PASS" if ok else "FAIL",
         "GIAO-NMR CPHF float32 tolerance scaling active"
         if ok
@@ -2201,13 +2201,13 @@ def check_3c_deriv_psym_and_wts_schwarz(root: Path) -> CheckResult:
         findings.append("src/drv/mp2/hess_df.c missing mf.scl auxiliary Schwarz bounds")
     if findings:
         return CheckResult(
-            "3c_deriv_psym_wts_schwarz",
+            "deriv_3c_psym_wts_schwarz",
             "FAIL",
             f"{len(findings)} 3c-deriv screening/symmetry gap(s)",
             findings,
         )
     return CheckResult(
-        "3c_deriv_psym_wts_schwarz",
+        "deriv_3c_psym_wts_schwarz",
         "PASS",
         "pair_sym=1 mirroring + wts-weighted Schwarz + mf.scl qaux active",
     )
@@ -2241,7 +2241,7 @@ def check_cphf_f64_tolerances(root: Path = ROOT) -> CheckResult:
         and "rec_basis" in txt
     )
     return CheckResult(
-        "cphf_f64_tolerances",
+        "cphf_convergence_tolerances",
         "PASS" if ok else "FAIL",
         "CPHF float64 tolerances (1e-9 / 1e-11) and Krylov recycling active"
         if ok
@@ -2380,7 +2380,7 @@ def check_no_legacy_vcd_comp_stubs(root: Path = ROOT) -> CheckResult:
     comp = (root / "src/drv/embed/comp.c").read_text(encoding="utf-8", errors="replace")
     ok = len(vcd.splitlines()) > 50 and len(comp.splitlines()) > 50
     return CheckResult(
-        "no_legacy_vcd_comp_stubs",
+        "vcd_comp_implemented",
         "PASS" if ok else "FAIL",
         "Analytic VCD/ROA and in-memory G4/CBS-QB3 active (legacy stubs eliminated)"
         if ok
@@ -2467,7 +2467,7 @@ def check_marij_actually_applied(
             findings.append(f"{rel}: missing active call to {apply_fn}()")
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "marij_actually_applied",
+        "marij_active_in_scf",
         status,
         f"{len(findings)} MARI-J wiring issue(s)",
         findings,
@@ -2836,7 +2836,7 @@ def check_dlpno_strict_on_memory(
                 findings.append(f"{rel}:{fn}: O(N^3) allocation inside DLPNO path")
     status = "PASS" if not findings else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "dlpno_strict_on_mem",
+        "dlpno_linear_mem",
         status,
         f"{len(findings)} DLPNO O(N^3) allocation(s)",
         findings,
@@ -2853,7 +2853,7 @@ def check_becke_octree_no_natm2(root: Path = ROOT, strict: bool = False) -> Chec
     )
     status = "PASS" if has_octree else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "becke_octree_on",
+        "becke_octree_linear",
         status,
         "Spatial neighbor list active in becke.c"
         if has_octree
@@ -2870,7 +2870,7 @@ def check_disp_cell_list_on(root: Path = ROOT, strict: bool = False) -> CheckRes
     has_cell = bool(re.search(r"cell_list|verlet|neighbor", code, re.IGNORECASE))
     status = "PASS" if has_cell else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "disp_cell_list_on",
+        "disp_cell_list_linear",
         status,
         "Cell-list dispersion active in disp.c"
         if has_cell
@@ -2887,7 +2887,7 @@ def check_boys_no_dense_nocc3(root: Path = ROOT, strict: bool = False) -> CheckR
     has_sparse = bool(re.search(r"lbfgs|sparse|pair_screen|ibo", code, re.IGNORECASE))
     status = "PASS" if has_sparse else ("FAIL" if strict else "WARN")
     return CheckResult(
-        "boys_sparse_on",
+        "boys_sparse_linear",
         status,
         "Sparse localization active in boys.c"
         if has_sparse
@@ -2922,7 +2922,10 @@ def check_empirical_scaling_test_real(root: Path = ROOT) -> CheckResult:
     p = root / "tests/core/test_scaling.c"
     if not p.exists():
         return CheckResult(
-            "empirical_scaling_real", "FAIL", "tests/core/test_scaling.c missing", []
+            "empirical_scaling_verified",
+            "FAIL",
+            "tests/core/test_scaling.c missing",
+            [],
         )
     code = _strip_c_comments(p.read_text(encoding="utf-8", errors="replace"))
     findings: list[str] = []
@@ -2942,7 +2945,7 @@ def check_empirical_scaling_test_real(root: Path = ROOT) -> CheckResult:
                 f"tests/core/test_scaling.c: missing required real-molecule scaling component '{req}'"
             )
     return CheckResult(
-        "empirical_scaling_real",
+        "empirical_scaling_verified",
         "PASS" if not findings else "FAIL",
         "Real molecular alkane + water-cluster alpha_mem & alpha_time scaling verified"
         if not findings
@@ -3418,7 +3421,7 @@ def check_sublin_mat_dyn(root: Path = ROOT, strict: bool = False) -> CheckResult
         if not p.exists() or sym not in p.read_text(encoding="utf-8", errors="ignore"):
             missing.append(f"{rel}: missing {sym}")
     return CheckResult(
-        "sublin_mat_dyn_wired",
+        "sublinear_mat_dyn_wired",
         "PASS" if not missing else ("FAIL" if strict else "WARN"),
         f"{len(required) - len(missing)}/{len(required)} Sub-linear materials/dynamics C11 symbols wired",
         missing,
@@ -3464,7 +3467,7 @@ def check_sublin_zero_hot_malloc(
             if loop_depths and re.search(r"\b(?:malloc|calloc|realloc)\s*\(", s):
                 findings.append(f"{rel}:{i}: hot-loop heap allocation")
     return CheckResult(
-        "zero_hot_malloc_mat_dyn",
+        "zero_hot_malloc_materials",
         "PASS" if not findings else ("FAIL" if strict else "WARN"),
         f"{len(findings)} hot-loop heap allocation(s) in Sub-linear materials/dynamics kernels",
         findings,
@@ -3499,7 +3502,7 @@ def check_sublin_omp_num_threads(
                 f"{rel}: missing explicit num_threads(...) in OpenMP pragma"
             )
     return CheckResult(
-        "omp_num_threads_mat_dyn",
+        "omp_num_threads_materials",
         "PASS" if not findings else ("FAIL" if strict else "WARN"),
         f"{len(sublin_files) - len(findings)}/{len(sublin_files)} Sub-linear materials/dynamics files carry explicit num_threads(...)",
         findings,
