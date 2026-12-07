@@ -3992,6 +3992,10 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
     return status;
 }
 
+static int mp2_hess_grad_from_unrel(const mp2_hess_ctx *ctx, double wt, double *grad);
+static int gdft_mp2_hess_impl(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
+    const gdft_cphf_nuc *nuc, double wt, double c_os, double c_ss, double *hess, double *dipd, double *grad);
+
 int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     const gdft_cphf_nuc *nuc, double wt, double c_os, double c_ss, double *hess, double *dipd) {
     return gdft_mp2_hess_impl(w, job, m, grid, nuc, wt, c_os, c_ss, hess, dipd, NULL);
@@ -4170,9 +4174,6 @@ static int mp2_hess_grad_from_unrel(const mp2_hess_ctx *ctx, double wt, double *
     free(part);
     return status ? -1 : 0;
 }
-
-static int gdft_mp2_hess_impl(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    const gdft_cphf_nuc *nuc, double wt, double c_os, double c_ss, double *hess, double *dipd, double *grad);
 
 int gdft_mp2_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     const gdft_cphf_nuc *nuc, double wt, double *hess, double *dipd) {
