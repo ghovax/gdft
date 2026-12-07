@@ -3708,6 +3708,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     const size_t slab_cache_bytes = slab_cache_elems * sizeof(double);
     const size_t slab_cache_cap = (dlpno_mem_cap / 2 < ((size_t)4u << 30)) ? (dlpno_mem_cap / 2) : ((size_t)4u << 30);
     double *slab_cache_buf = (slab_cache_elems > 0 && slab_cache_bytes <= slab_cache_cap) ? malloc(slab_cache_bytes) : NULL;
+    uint8_t *slab_built = slab_cache_buf ? gdft_take_zeros((size_t)npair) : NULL;
     for (int iter = 0; iter < maxit; iter++) {
         gdft_trc_flush();
     GDFT_SPAN(sp_it, "cc", "dlpno_ccsd_iter");
@@ -4742,7 +4743,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                         }
                         if (slab_cache_buf) {
                             double *sp_base = slab_cache_buf + slab_cache_off[p];
-                            if (iter == 0) {
+                            if (!slab_built[p]) {
                                 const int64_t kb_d = no_l < 8 ? no_l : 8;
                                 double *bov_kb = cc_tbuf_alloc(&tb, (size_t)(nf * kb_d * np) * sizeof(double), 0);
                                 double *slab_kb = cc_tbuf_alloc(&tb, (size_t)(kb_d * np * nov) * sizeof(double), 0);
@@ -4764,6 +4765,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                                         }
                                     }
                                 }
+                                slab_built[p] = 1;
                             }
                             for (int64_t uk = 0; uk < n_union; uk++) {
                                 const int64_t k = u_list[uk];
@@ -5483,10 +5485,10 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 int64_t tp1_wb = 32;
                 if (k_all) {
                     const size_t ek_one_est = 3 * (size_t)(nt_est * nt_est * nt_est) * sizeof(double);
-                    const size_t ek_wave_cap = (size_t)512u << 20;
-                    tp1_wb = ek_one_est > 0 ? (int64_t)(ek_wave_cap / ek_one_est) : 128;
+                    const size_t ek_wave_cap = (dlpno_mem_cap / 4 < ((size_t)2u << 30)) ? (dlpno_mem_cap / 4) : ((size_t)2u << 30);
+                    tp1_wb = ek_one_est > 0 ? (int64_t)(ek_wave_cap / ek_one_est) : 512;
                     if (tp1_wb < 32) tp1_wb = 32;
-                    if (tp1_wb > 128) tp1_wb = 128;
+                    if (tp1_wb > 512) tp1_wb = 512;
                 } else {
                     const size_t bvv_one_est = (size_t)nfit * (size_t)(nt_est * (nt_est + 1) / 2) * sizeof(double);
                     const size_t bvv_wave_cap = (nth >= 16 ? (size_t)1u : (size_t)0u) << 30;
@@ -5685,7 +5687,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, nt_w[wi], n, 1.0, v_raw, n, dt_w[wi], nt_w[wi], 0.0, u_w[wi], nt_w[wi]);
                                 tp1_t_bvv += gdft_trc_now() - t0_u;
                             }
-                            const int64_t col_cap = max_nt_w > 512 ? max_nt_w : 512;
+                            const int64_t col_cap = max_nt_w > 1024 ? max_nt_w : 1024;
                             double *u_bat = malloc((size_t)(v * col_cap) * sizeof(double));
                             double *m1_bat = malloc((size_t)(col_cap * vtri) * sizeof(double));
                             int64_t *ent_wi = gdft_take((size_t)(3 * wn) * sizeof(int64_t));
