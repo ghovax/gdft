@@ -14,8 +14,9 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, `mat
 - Expand and run a broad sample of molecules (`matrix/molecules.py`) and Python FFI calculations (`matrix/calculations.py`) under full C-level `gdft.trace` (`gdft_trc_*`) tracing with a 2 to 3 minute per-calculation timeout.
 - Work through the resulting trace matrix (`results.jsonl`, `matrix.hotspots(...)`, and `traces/*.trace.json`) to surface every failure, crash, timeout, accuracy discrepancy, and performance bottleneck, then analyze and resolve every issue at the root.
 - Drive the wall time of every calculation in the matrix as low as possible, targeting at most a few seconds per calculation.
-- Preserve strict sub-microhartree accuracy (`< 1e-6 Ha`) against PySCF oracles on the same basis, functional, grid, and geometry, including tight error bounds on energies, derivatives, properties, and error cases. Never relax accuracy to gain speed.
+- Preserve strict sub-micro accuracy (`< 1e-6` in the corresponding atomic or physical units) against PySCF oracles on the same basis, functional, grid, and geometry across every computed quantity, not only total and correlation energies (`< 1e-6 Ha`), but also excitation energies, nuclear gradients, Hessians, harmonic vibrational frequencies, NMR shieldings, polarizabilities, magnetizabilities, EPR tensors, dipoles, and all other derived properties and error bounds. Never relax accuracy to gain speed.
 - Use PySCF and Gaussian 16 strictly as offline oracles; never call or link external quantum chemistry codes at runtime.
+- Zero legacy or backward compatibility requirement: there is no requirement to preserve legacy APIs, old data layouts, compatibility shims, fallback paths, or historical implementation choices. You have full freedom to delete, replace, or rewrite any algorithm, solver, internal interface, or data structure from scratch whenever a cleaner or faster design exists, provided it stays accurate against the PySCF oracle.
 
 ## Testing and Matrix Commands
 
