@@ -738,13 +738,103 @@ int mp2_pdm_rmp2_scs(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo
     const double *b_ov, double c_os, double c_ss, double *p_oo, double *p_vv, double *gamma, int nthreads) {
     const double c_d = c_os + c_ss, c_x = c_ss;
     const int64_t vv2 = vv * vv;
+    const int nth_p = nthreads > 1 ? nthreads : 1;
+    const int saved = bl->get_threads ? bl->get_threads() : 0;
+    const size_t full_bytes = (size_t)oo * (size_t)oo * (size_t)vv2 * sizeof(double);
+    const size_t full_cap = (nthreads > 8 ? ((size_t)2u << 30) : ((size_t)512u << 20));
+    /* Triangular (i >= j) fast path: 2x fewer bi^T @ bj GEMMs and full 48-core saturation across pairs & gamma. */
+    if (oo >= 2 && full_bytes <= full_cap && full_cap > 0) {
+        double *t_all = gdft_big_alloc(full_bytes);
+        double *tt_all = t_all ? gdft_big_alloc(full_bytes) : NULL;
+        if (t_all && tt_all) {
+            const int64_t npair = oo * (oo + 1) / 2;
+            const size_t pv_stride = ((size_t)vv2 + 15u) & ~(size_t)15u;
+            const gdft_mark pmark = gdft_arena_mark();
+            int64_t *pi_arr = gdft_take((size_t)npair * sizeof(int64_t));
+            int64_t *pj_arr = gdft_take((size_t)npair * sizeof(int64_t));
+            double *pv_parts = gdft_take_zeros((size_t)nth_p * pv_stride * sizeof(double));
+            double *ev_shared = gdft_take((size_t)vv * sizeof(double));
+            for (int64_t a = 0; a < vv; a++) ev_shared[a] = (double)eps[core + oo + a];
+            for (int64_t i = 0, pidx = 0; i < oo; i++)
+                for (int64_t j = 0; j <= i; j++, pidx++)
+                    pi_arr[pidx] = i, pj_arr[pidx] = j;
+            if (bl->set_threads) bl->set_threads(1);
+#pragma omp parallel num_threads(nth_p) if (nth_p > 1)
+            {
+                double *pv_loc = pv_parts + (size_t)gdft_tid() * pv_stride;
+#pragma omp for schedule(dynamic, 1)
+                for (int64_t pidx = 0; pidx < npair; pidx++) {
+                    const int64_t i = pi_arr[pidx], j = pj_arr[pidx];
+                    const double *bi = b_ov + i * nfit * vv, *bj = b_ov + j * nfit * vv;
+                    /* Store in (j, i, vv2) layout so p_oo[i, k] = -2 * sum_j TT(j, i) @ T(j, k)^T is contiguous! */
+                    double *tji = t_all + (j * oo + i) * vv2;
+                    double *ttji = tt_all + (j * oo + i) * vv2;
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, vv, vv, nfit, 1.0, bi, vv, bj, vv, 0.0, tji, vv);
+                    const double eij = (double)eps[core + i] + (double)eps[core + j];
+                    for (int64_t a = 0; a < vv; a++) {
+                        const double eija = eij - ev_shared[a];
+                        double *restrict tar = tji + a * vv;
+#pragma omp simd
+                        for (int64_t b = 0; b < vv; b++)
+                            tar[b] /= (eija - ev_shared[b]);
+                    }
+                    for (int64_t a = 0; a < vv; a++) {
+                        const double *restrict tar = tji + a * vv;
+                        double *restrict ttr = ttji + a * vv;
+                        for (int64_t b = 0; b < vv; b++)
+                            ttr[b] = c_d * tar[b] - c_x * tji[b * vv + a];
+                    }
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, vv, vv, vv, 2.0, ttji, vv, tji, vv, 1.0, pv_loc, vv);
+                    if (i > j) {
+                        double *tij = t_all + (i * oo + j) * vv2;
+                        double *ttij = tt_all + (i * oo + j) * vv2;
+                        for (int64_t a = 0; a < vv; a++)
+                            for (int64_t b = 0; b < vv; b++) {
+                                tij[b * vv + a] = tji[a * vv + b];
+                                ttij[b * vv + a] = ttji[a * vv + b];
+                            }
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, vv, vv, vv, 2.0, ttij, vv, tij, vv, 1.0, pv_loc, vv);
+                    }
+                }
+            }
+            /* Lock-free parallel gamma accumulation over (i, q-block) -> 48/48 cores! */
+            const int64_t qb_g = 128;
+            const int64_t nqb = (nfit + qb_g - 1) / qb_g;
+#pragma omp parallel for collapse(2) num_threads(nth_p) schedule(static) if (nth_p > 1)
+            for (int64_t i = 0; i < oo; i++) {
+                for (int64_t qb = 0; qb < nqb; qb++) {
+                    const int64_t q0 = qb * qb_g;
+                    const int64_t qn = (nfit - q0) < qb_g ? (nfit - q0) : qb_g;
+                    double *gi = gamma + (i * nfit + q0) * vv;
+                    for (int64_t j = 0; j < oo; j++) {
+                        const double *bj = b_ov + (j * nfit + q0) * vv;
+                        const double *ttji = tt_all + (j * oo + i) * vv2;
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, qn, vv, vv, 1.0, bj, vv, ttji, vv, 1.0, gi, vv);
+                    }
+                }
+            }
+            /* Parallel p_vv reduction */
+#pragma omp parallel for num_threads(nth_p) schedule(static) if (nth_p > 1 && vv2 >= 4096)
+            for (int64_t e = 0; e < vv2; e++) {
+                double acc = 0.0;
+                for (int t = 0; t < nth_p; t++) acc += pv_parts[(size_t)t * pv_stride + e];
+                p_vv[e] += acc;
+            }
+            if (bl->set_threads) bl->set_threads(saved > 0 ? saved : nthreads);
+            for (int64_t j = 0; j < oo; j++)
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, oo, oo, vv2, -2.0, tt_all + j * oo * vv2, vv2,
+                    t_all + j * oo * vv2, vv2, 1.0, p_oo, oo);
+            gdft_arena_free(pmark);
+            gdft_big_free(t_all), gdft_big_free(tt_all);
+            return 0;
+        }
+        gdft_big_free(t_all), gdft_big_free(tt_all);
+    }
     double *t_buf = gdft_big_alloc((size_t)(oo * vv2) * sizeof(double));
     double *tt_buf = gdft_big_alloc((size_t)(oo * vv2) * sizeof(double));
     if (!t_buf || !tt_buf)
         return gdft_big_free(t_buf), gdft_big_free(tt_buf), -1;
-    const int saved = bl->get_threads ? bl->get_threads() : 0;
     /* Reuse pv_parts across all j (eliminates oo redundant zeroings & reductions) and use dynamic scheduling. */
-    const int nth_p = nthreads > 1 ? nthreads : 1;
     const size_t pv_stride = ((size_t)vv2 + 15u) & ~(size_t)15u;
     const gdft_mark pmark = gdft_arena_mark();
     double *pv_parts = gdft_take_zeros((size_t)nth_p * pv_stride * sizeof(double));
