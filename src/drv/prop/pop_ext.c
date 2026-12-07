@@ -1,4 +1,7 @@
 /* Extended population analysis: ChelpG, MK (ESP), stockholder Hirshfeld, CM5, and AIM (quarantined). */
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "../priv.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
@@ -138,53 +141,198 @@ static int _pop_hirshfeld_cm5(const gdft_wfn *w, const gdft_job *job, const gdft
     const double *pts = grid.xc_grid.pts;
     const double *wts = grid.xc_grid.wts;
     const double *xyz = m->xyz_f;
-    for (int64_t g = 0; g < np; g++) {
-        const double wg = wts[g];
-        const double rg = ns == 1 ? fields[g] : (fields[g] + fields[5 * np + g]);
-        if (rg <= 0.0 || wg <= 0.0)
-            continue;
-        const double gx = pts[3 * g + 0], gy = pts[3 * g + 1], gz = pts[3 * g + 2];
-        double psum = 0.0;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    /* O(N) spatial hash cell list (cw = 16 bohr) for promolecular Hirshfeld density. */
+    const int use_hash = (natm >= 32);
+    int64_t nbuck = 128;
+    if (use_hash) {
+        while (nbuck < 2 * (int64_t)natm && nbuck < (1LL << 26))
+            nbuck <<= 1;
+    }
+    const int64_t hmask = nbuck - 1;
+    const double inv_cw = 1.0 / 16.0;
+    int *ch_head = use_hash ? gdft_take((size_t)nbuck * sizeof(int)) : NULL;
+    int *ch_next = use_hash ? gdft_take((size_t)natm * sizeof(int)) : NULL;
+    int64_t *acx = use_hash ? gdft_take((size_t)natm * sizeof(int64_t)) : NULL;
+    int64_t *acy = use_hash ? gdft_take((size_t)natm * sizeof(int64_t)) : NULL;
+    int64_t *acz = use_hash ? gdft_take((size_t)natm * sizeof(int64_t)) : NULL;
+    if (use_hash) {
+        if (!ch_head || !ch_next || !acx || !acy || !acz) {
+            gdft_arena_free(mark);
+            gdft_grid_free(&grid);
+            return -1;
+        }
+        for (int64_t h = 0; h < nbuck; h++)
+            ch_head[h] = -1;
         for (int a = 0; a < natm; a++) {
-            const double dx = gx - xyz[3 * a + 0];
-            const double dy = gy - xyz[3 * a + 1];
-            const double dz = gz - xyz[3 * a + 2];
-            const double ra = _promol_atom_rho(m->z[a], m->zval[a], sqrt(dx * dx + dy * dy + dz * dz));
-            rho_a[a] = ra;
-            psum += ra;
+            const int64_t gx = (int64_t)floor(xyz[3 * a + 0] * inv_cw);
+            const int64_t gy = (int64_t)floor(xyz[3 * a + 1] * inv_cw);
+            const int64_t gz = (int64_t)floor(xyz[3 * a + 2] * inv_cw);
+            acx[a] = gx, acy[a] = gy, acz[a] = gz;
+            const uint64_t h = ((uint64_t)gx * 73856093ULL ^ (uint64_t)gy * 19349663ULL ^ (uint64_t)gz * 83492791ULL) & (uint64_t)hmask;
+            ch_next[a] = ch_head[h];
+            ch_head[h] = a;
         }
-        if (psum > _HIRSH_PROMOL_CUT) {
-            const double fac = wg * rg / psum;
-            for (int a = 0; a < natm; a++)
-                pop[a] += fac * rho_a[a];
+    }
+    const int use_par = (nth > 1 && np >= 256);
+    const int pthr = use_par ? nth : 1;
+    const size_t p_stride = ((size_t)natm + 15u) & ~(size_t)15u;
+    double *pop_parts = gdft_take_zeros((size_t)pthr * p_stride * sizeof(double));
+    if (!pop_parts) {
+        gdft_arena_free(mark);
+        gdft_grid_free(&grid);
+        return -1;
+    }
+#ifdef _OPENMP
+#pragma omp parallel num_threads(pthr) if (use_par)
+#endif
+    {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        double *ploc = pop_parts + (size_t)tid * p_stride;
+        const gdft_mark tmk = gdft_arena_mark();
+        double *rloc = gdft_take((size_t)natm * sizeof(double));
+        int *iloc = use_hash ? gdft_take((size_t)natm * sizeof(int)) : NULL;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int64_t g = 0; g < np; g++) {
+            const double wg = wts[g];
+            const double rg = ns == 1 ? fields[g] : (fields[g] + fields[5 * np + g]);
+            if (rg <= 0.0 || wg <= 0.0 || !rloc || (use_hash && !iloc))
+                continue;
+            const double gx = pts[3 * g + 0], gy = pts[3 * g + 1], gz = pts[3 * g + 2];
+            double psum = 0.0;
+            if (use_hash) {
+                const int64_t cgx = (int64_t)floor(gx * inv_cw);
+                const int64_t cgy = (int64_t)floor(gy * inv_cw);
+                const int64_t cgz = (int64_t)floor(gz * inv_cw);
+                int nact = 0;
+                for (int64_t dcx = -1; dcx <= 1; dcx++)
+                    for (int64_t dcy = -1; dcy <= 1; dcy++)
+                        for (int64_t dcz = -1; dcz <= 1; dcz++) {
+                            const int64_t nx = cgx + dcx, ny = cgy + dcy, nz = cgz + dcz;
+                            const uint64_t h = ((uint64_t)nx * 73856093ULL ^ (uint64_t)ny * 19349663ULL ^ (uint64_t)nz * 83492791ULL) & (uint64_t)hmask;
+                            for (int a = ch_head[h]; a >= 0; a = ch_next[a]) {
+                                if (acx[a] != nx || acy[a] != ny || acz[a] != nz)
+                                    continue;
+                                const double dx = gx - xyz[3 * a + 0];
+                                const double dy = gy - xyz[3 * a + 1];
+                                const double dz = gz - xyz[3 * a + 2];
+                                const double d2 = dx * dx + dy * dy + dz * dz;
+                                if (d2 > 256.0)
+                                    continue;
+                                const double ra = _promol_atom_rho(m->z[a], m->zval[a], sqrt(d2));
+                                if (ra > 0.0) {
+                                    iloc[nact] = a;
+                                    rloc[nact] = ra;
+                                    nact++;
+                                    psum += ra;
+                                }
+                            }
+                        }
+                if (psum > _HIRSH_PROMOL_CUT) {
+                    const double fac = wg * rg / psum;
+                    for (int k = 0; k < nact; k++)
+                        ploc[iloc[k]] += fac * rloc[k];
+                }
+            } else {
+                for (int a = 0; a < natm; a++) {
+                    const double dx = gx - xyz[3 * a + 0];
+                    const double dy = gy - xyz[3 * a + 1];
+                    const double dz = gz - xyz[3 * a + 2];
+                    const double ra = _promol_atom_rho(m->z[a], m->zval[a], sqrt(dx * dx + dy * dy + dz * dz));
+                    rloc[a] = ra;
+                    psum += ra;
+                }
+                if (psum > _HIRSH_PROMOL_CUT) {
+                    const double fac = wg * rg / psum;
+                    for (int a = 0; a < natm; a++)
+                        ploc[a] += fac * rloc[a];
+                }
+            }
         }
+        gdft_arena_free(tmk);
+    }
+    for (int t = 0; t < pthr; t++) {
+        const double *ploc = pop_parts + (size_t)t * p_stride;
+        for (int a = 0; a < natm; a++)
+            pop[a] += ploc[a];
     }
     double ntot = 0.0;
     for (int a = 0; a < natm; a++)
         ntot += pop[a];
     const double scale = ntot > 1e-6 ? ((double)m->nelec / ntot) : 1.0;
-    double qh[512];
+    double *qh = gdft_take((size_t)natm * sizeof(double));
+    if (!qh) {
+        gdft_arena_free(mark);
+        gdft_grid_free(&grid);
+        return -1;
+    }
     for (int a = 0; a < natm; a++)
         qh[a] = (double)m->zval[a] - pop[a] * scale;
     if (do_cm5) {
-        for (int a = 0; a < natm; a++) {
-            double shift = 0.0;
-            const int za = m->z[a];
-            const double rca = (za >= 1 && za <= 102) ? _CM5_RCOV[za - 1] : 1.50;
-            for (int b = 0; b < natm; b++) {
-                if (b == a)
-                    continue;
-                const int zb = m->z[b];
-                const double rcb = (zb >= 1 && zb <= 102) ? _CM5_RCOV[zb - 1] : 1.50;
-                const double dx = xyz[3 * a + 0] - xyz[3 * b + 0];
-                const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
-                const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
-                const double rab_ang = sqrt(dx * dx + dy * dy + dz * dz) * _CM5_BOHR_TO_ANG;
-                const double bo = exp(-_CM5_ALPHA * (rab_ang - rca - rcb));
-                shift += _cm5_tkk(za, zb) * bo;
+        /* O(N) spatial-hash CM5 bond-order shift (exp(-2.474*(r-rc)) < 1e-12 beyond 10 bohr). */
+        if (use_hash) {
+            const double inv_cm5 = 1.0 / 10.0;
+            for (int64_t h = 0; h < nbuck; h++)
+                ch_head[h] = -1;
+            for (int a = 0; a < natm; a++) {
+                const int64_t gx = (int64_t)floor(xyz[3 * a + 0] * inv_cm5);
+                const int64_t gy = (int64_t)floor(xyz[3 * a + 1] * inv_cm5);
+                const int64_t gz = (int64_t)floor(xyz[3 * a + 2] * inv_cm5);
+                acx[a] = gx, acy[a] = gy, acz[a] = gz;
+                const uint64_t h = ((uint64_t)gx * 73856093ULL ^ (uint64_t)gy * 19349663ULL ^ (uint64_t)gz * 83492791ULL) & (uint64_t)hmask;
+                ch_next[a] = ch_head[h];
+                ch_head[h] = a;
             }
-            /* API field spec->pop_chg is double */
-            spec->pop_chg[a] = (double)(qh[a] + shift);
+            for (int a = 0; a < natm; a++) {
+                double shift = 0.0;
+                const int za = m->z[a];
+                const double rca = (za >= 1 && za <= 102) ? _CM5_RCOV[za - 1] : 1.50;
+                for (int64_t dcx = -1; dcx <= 1; dcx++)
+                    for (int64_t dcy = -1; dcy <= 1; dcy++)
+                        for (int64_t dcz = -1; dcz <= 1; dcz++) {
+                            const int64_t nx = acx[a] + dcx, ny = acy[a] + dcy, nz = acz[a] + dcz;
+                            const uint64_t h = ((uint64_t)nx * 73856093ULL ^ (uint64_t)ny * 19349663ULL ^ (uint64_t)nz * 83492791ULL) & (uint64_t)hmask;
+                            for (int b = ch_head[h]; b >= 0; b = ch_next[b]) {
+                                if (b == a || acx[b] != nx || acy[b] != ny || acz[b] != nz)
+                                    continue;
+                                const int zb = m->z[b];
+                                const double rcb = (zb >= 1 && zb <= 102) ? _CM5_RCOV[zb - 1] : 1.50;
+                                const double dx = xyz[3 * a + 0] - xyz[3 * b + 0];
+                                const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+                                const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+                                const double rab_ang = sqrt(dx * dx + dy * dy + dz * dz) * _CM5_BOHR_TO_ANG;
+                                const double bo = exp(-_CM5_ALPHA * (rab_ang - rca - rcb));
+                                shift += _cm5_tkk(za, zb) * bo;
+                            }
+                        }
+                spec->pop_chg[a] = (double)(qh[a] + shift);
+            }
+        } else {
+            for (int a = 0; a < natm; a++) {
+                double shift = 0.0;
+                const int za = m->z[a];
+                const double rca = (za >= 1 && za <= 102) ? _CM5_RCOV[za - 1] : 1.50;
+                for (int b = 0; b < natm; b++) {
+                    if (b == a)
+                        continue;
+                    const int zb = m->z[b];
+                    const double rcb = (zb >= 1 && zb <= 102) ? _CM5_RCOV[zb - 1] : 1.50;
+                    const double dx = xyz[3 * a + 0] - xyz[3 * b + 0];
+                    const double dy = xyz[3 * a + 1] - xyz[3 * b + 1];
+                    const double dz = xyz[3 * a + 2] - xyz[3 * b + 2];
+                    const double rab_ang = sqrt(dx * dx + dy * dy + dz * dz) * _CM5_BOHR_TO_ANG;
+                    const double bo = exp(-_CM5_ALPHA * (rab_ang - rca - rcb));
+                    shift += _cm5_tkk(za, zb) * bo;
+                }
+                /* API field spec->pop_chg is double */
+                spec->pop_chg[a] = (double)(qh[a] + shift);
+            }
         }
     } else {
         for (int a = 0; a < natm; a++)

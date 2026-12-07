@@ -1033,234 +1033,385 @@ static void smd_pair_hess_add(double *H, int natm, int i, int j, double d, const
         }
 }
 
-/* Accumulate sum_i area[i] * d2(sts[i]) / (dC_Aa dC_Bb) into H[((A * natm + B) * 3 + a) * 3 + b] (in Angstrom units). */
+static int smd_act_add(int *act, int *nact, int cap, int a) {
+    for (int k = 0; k < *nact; k++)
+        if (act[k] == a)
+            return k;
+    if (*nact >= cap)
+        return -1;
+    const int idx = (*nact)++;
+    act[idx] = a;
+    return idx;
+}
+
+/* Accumulate sum_i area[i] * d2(sts[i]) / (dC_Aa dC_Bb) into H[((A * natm + B) * 3 + a) * 3 + b] (in Angstrom units).
+ * Uses O(N) spatial cell-list CSR neighbor table (rcut = 3.10 A) and O(1) active-atom outer products. */
 static void smd_sts_hess(int natm, const int *z, const double *c, const double sigma[151],
     const double hsigma[151], const double *area, double *H) {
-    const int nn = natm * natm, nx = 3 * natm;
-    double *r = calloc((size_t)nn, sizeof(double));
-    double *u = calloc((size_t)(3 * nn), sizeof(double));
-    double *cot = calloc((size_t)nn, sizeof(double));
-    double *dcot = calloc((size_t)nn, sizeof(double));
-    double *d2cot = calloc((size_t)nn, sizeof(double));
-    double *g_tmp = calloc((size_t)nx, sizeof(double));
-    double *g_s = calloc((size_t)nx, sizeof(double));
-    if (!r || !u || !cot || !dcot || !d2cot || !g_tmp || !g_s) {
-        free(r), free(u), free(cot), free(dcot), free(d2cot), free(g_tmp), free(g_s);
+    if (natm <= 0)
+        return;
+    const double rcut = 3.10;
+    const double rcut2 = rcut * rcut;
+    smd_cell_list_t cl = { 0 };
+    if (smd_cells_build(&cl, c, natm, 3.20) != 0)
+        return;
+    const gdft_mark hm = gdft_arena_mark();
+    int *nb_off = gdft_take_zeros((size_t)(natm + 1) * sizeof(int));
+    if (!nb_off) {
+        free(cl.head), free(cl.next);
+        gdft_arena_free(hm);
         return;
     }
-    for (int i = 0; i < natm; i++)
-        for (int j = i + 1; j < natm; j++) {
-            const double dx = c[3 * j + 0] - c[3 * i + 0];
-            const double dy = c[3 * j + 1] - c[3 * i + 1];
-            const double dz = c[3 * j + 2] - c[3 * i + 2];
-            const double d = sqrt(dx * dx + dy * dy + dz * dz);
-            r[i * natm + j] = r[j * natm + i] = d;
-            if (d > 1e-12) {
-                u[(i * natm + j) * 3 + 0] = dx / d, u[(j * natm + i) * 3 + 0] = -dx / d;
-                u[(i * natm + j) * 3 + 1] = dy / d, u[(j * natm + i) * 3 + 1] = -dy / d;
-                u[(i * natm + j) * 3 + 2] = dz / d, u[(j * natm + i) * 3 + 2] = -dz / d;
+    for (int i = 0; i < natm; i++) {
+        int ix0 = (int)((c[3 * i + 0] - cl.x0) * cl.inv_h);
+        int iy0 = (int)((c[3 * i + 1] - cl.y0) * cl.inv_h);
+        int iz0 = (int)((c[3 * i + 2] - cl.z0) * cl.inv_h);
+        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl.nx) ix0 = cl.nx - 1;
+        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl.ny) iy0 = cl.ny - 1;
+        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl.nz) iz0 = cl.nz - 1;
+        int cnt = 0;
+        for (int dx = -1; dx <= 1; dx++) {
+            const int ix = ix0 + dx;
+            if (ix < 0 || ix >= cl.nx) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                const int iy = iy0 + dy;
+                if (iy < 0 || iy >= cl.ny) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    const int iz = iz0 + dz;
+                    if (iz < 0 || iz >= cl.nz) continue;
+                    const int cid = (ix * cl.ny + iy) * cl.nz + iz;
+                    for (int j = cl.head[cid]; j >= 0; j = cl.next[j]) {
+                        if (j == i) continue;
+                        const double rx = c[3 * j + 0] - c[3 * i + 0];
+                        const double ry = c[3 * j + 1] - c[3 * i + 1];
+                        const double rz = c[3 * j + 2] - c[3 * i + 2];
+                        if (rx * rx + ry * ry + rz * rz < rcut2)
+                            cnt++;
+                    }
+                }
             }
-            double cv, dv, d2v;
-            smd_cot_d2(z[i], z[j], d, &cv, &dv, &d2v);
-            cot[i * natm + j] = cot[j * natm + i] = cv;
-            dcot[i * natm + j] = dcot[j * natm + i] = dv;
-            d2cot[i * natm + j] = d2cot[j * natm + i] = d2v;
         }
+        nb_off[i + 1] = nb_off[i] + cnt;
+    }
+    const int nnz = nb_off[natm];
+    const size_t nalloc = (size_t)(nnz > 0 ? nnz : 1);
+    int *nb_j = gdft_take(nalloc * sizeof(int));
+    double *nb_d = gdft_take(nalloc * sizeof(double));
+    double *nb_u = gdft_take(3 * nalloc * sizeof(double));
+    double *nb_cot = gdft_take(nalloc * sizeof(double));
+    double *nb_dcot = gdft_take(nalloc * sizeof(double));
+    double *nb_d2cot = gdft_take(nalloc * sizeof(double));
+    if (!nb_j || !nb_d || !nb_u || !nb_cot || !nb_dcot || !nb_d2cot) {
+        free(cl.head), free(cl.next);
+        gdft_arena_free(hm);
+        return;
+    }
+    for (int i = 0; i < natm; i++) {
+        int ix0 = (int)((c[3 * i + 0] - cl.x0) * cl.inv_h);
+        int iy0 = (int)((c[3 * i + 1] - cl.y0) * cl.inv_h);
+        int iz0 = (int)((c[3 * i + 2] - cl.z0) * cl.inv_h);
+        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl.nx) ix0 = cl.nx - 1;
+        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl.ny) iy0 = cl.ny - 1;
+        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl.nz) iz0 = cl.nz - 1;
+        int pos = nb_off[i];
+        for (int dx = -1; dx <= 1; dx++) {
+            const int ix = ix0 + dx;
+            if (ix < 0 || ix >= cl.nx) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                const int iy = iy0 + dy;
+                if (iy < 0 || iy >= cl.ny) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    const int iz = iz0 + dz;
+                    if (iz < 0 || iz >= cl.nz) continue;
+                    const int cid = (ix * cl.ny + iy) * cl.nz + iz;
+                    for (int j = cl.head[cid]; j >= 0; j = cl.next[j]) {
+                        if (j == i) continue;
+                        const double rx = c[3 * j + 0] - c[3 * i + 0];
+                        const double ry = c[3 * j + 1] - c[3 * i + 1];
+                        const double rz = c[3 * j + 2] - c[3 * i + 2];
+                        const double d2 = rx * rx + ry * ry + rz * rz;
+                        if (d2 >= rcut2) continue;
+                        const double d = sqrt(d2);
+                        nb_j[pos] = j;
+                        nb_d[pos] = d;
+                        if (d > 1e-12) {
+                            nb_u[3 * pos + 0] = rx / d;
+                            nb_u[3 * pos + 1] = ry / d;
+                            nb_u[3 * pos + 2] = rz / d;
+                        } else {
+                            nb_u[3 * pos + 0] = nb_u[3 * pos + 1] = nb_u[3 * pos + 2] = 0.0;
+                        }
+                        smd_cot_d2(z[i], z[j], d, &nb_cot[pos], &nb_dcot[pos], &nb_d2cot[pos]);
+                        pos++;
+                    }
+                }
+            }
+        }
+    }
+    free(cl.head), free(cl.next);
+
+    enum { ACT_CAP = 256 };
+    int act_t[ACT_CAP], act_s[ACT_CAP];
+    double g_t[3 * ACT_CAP], g_s[3 * ACT_CAP];
 
     for (int i = 0; i < natm; i++) {
         const double ai = area[i];
         if (ai == 0.0)
             continue;
         const int zi = z[i];
+        const int p0 = nb_off[i], p1 = nb_off[i + 1];
         if (zi == 1) {
-            for (int j = 0; j < natm; j++) {
-                if (j == i)
-                    continue;
+            for (int p = p0; p < p1; p++) {
+                const int j = nb_j[p];
                 const int zj = z[j];
                 if (zj >= 1 && zj <= 100 && hsigma[zj] != 0.0)
-                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3,
-                        dcot[i * natm + j], d2cot[i * natm + j], ai * hsigma[zj]);
+                    smd_pair_hess_add(H, natm, i, j, nb_d[p], nb_u + 3 * p, nb_dcot[p], nb_d2cot[p], ai * hsigma[zj]);
             }
         } else if (zi == 8) {
-            for (int j = 0; j < natm; j++) {
-                if (j == i)
-                    continue;
+            for (int p = p0; p < p1; p++) {
+                const int j = nb_j[p];
                 const int idx = z[j] == 6 ? 103 : z[j] == 7 ? 106
                     : z[j] == 15                            ? 114
                     : z[j] == 8                             ? 104
                                                             : 0;
                 if (idx && sigma[idx] != 0.0)
-                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3,
-                        dcot[i * natm + j], d2cot[i * natm + j], ai * sigma[idx]);
+                    smd_pair_hess_add(H, natm, i, j, nb_d[p], nb_u + 3 * p, nb_dcot[p], nb_d2cot[p], ai * sigma[idx]);
             }
         } else if (zi == 7) {
             double rtkks = 0.0;
-            for (int j = 0; j < natm; j++) {
-                if (j == i || z[j] != 6)
+            for (int p = p0; p < p1; p++) {
+                const int j = nb_j[p];
+                if (z[j] != 6)
                     continue;
                 double rtkk3 = 0.0;
-                for (int k = 0; k < natm; k++) {
-                    if (k == i || k == j)
+                for (int q = nb_off[j]; q < nb_off[j + 1]; q++) {
+                    const int k = nb_j[q];
+                    if (k == i)
                         continue;
                     const double rh2 = smd_rkk(smd_type(z[k]), 2);
                     if (rh2 > 0.0) {
                         double cv, dv, d2v;
-                        smd_exp_d2(r[j * natm + k], 0.30, rh2 + 0.30, &cv, &dv, &d2v);
+                        smd_exp_d2(nb_d[q], 0.30, rh2 + 0.30, &cv, &dv, &d2v);
                         rtkk3 += cv;
                     }
                 }
-                rtkks += cot[i * natm + j] * rtkk3 * rtkk3;
+                rtkks += nb_cot[p] * rtkk3 * rtkk3;
             }
             if (rtkks > 0.0 && sigma[105] != 0.0) {
                 const double w1 = ai * sigma[105] * 1.3 * pow(rtkks, 0.3);
                 const double w2 = ai * sigma[105] * 1.3 * 0.3 * pow(rtkks, -0.7);
-                memset(g_tmp, 0, (size_t)nx * sizeof(double));
-                for (int j = 0; j < natm; j++) {
-                    if (j == i || z[j] != 6)
+                int nact_t = 0;
+                memset(g_t, 0, sizeof(g_t));
+                for (int p = p0; p < p1; p++) {
+                    const int j = nb_j[p];
+                    if (z[j] != 6)
                         continue;
                     double scot = 0.0;
-                    memset(g_s, 0, (size_t)nx * sizeof(double));
-                    for (int k = 0; k < natm; k++) {
-                        if (k == i || k == j)
+                    int nact_s = 0;
+                    memset(g_s, 0, sizeof(g_s));
+                    const int is_i = smd_act_add(act_s, &nact_s, ACT_CAP, i);
+                    const int is_j = smd_act_add(act_s, &nact_s, ACT_CAP, j);
+                    for (int q = nb_off[j]; q < nb_off[j + 1]; q++) {
+                        const int k = nb_j[q];
+                        if (k == i)
                             continue;
                         const double rh2 = smd_rkk(smd_type(z[k]), 2);
                         if (rh2 <= 0.0)
                             continue;
                         double cv, dv, d2v;
-                        smd_exp_d2(r[j * natm + k], 0.30, rh2 + 0.30, &cv, &dv, &d2v);
+                        smd_exp_d2(nb_d[q], 0.30, rh2 + 0.30, &cv, &dv, &d2v);
                         scot += cv;
-                        for (int x = 0; x < 3; x++) {
-                            const double g = dv * u[(j * natm + k) * 3 + x];
-                            g_s[3 * j + x] -= g;
-                            g_s[3 * k + x] += g;
+                        const int is_k = smd_act_add(act_s, &nact_s, ACT_CAP, k);
+                        if (is_j >= 0 && is_k >= 0) {
+                            for (int x = 0; x < 3; x++) {
+                                const double g = dv * nb_u[3 * q + x];
+                                g_s[3 * is_j + x] -= g;
+                                g_s[3 * is_k + x] += g;
+                            }
                         }
                     }
-                    const double cij = cot[i * natm + j];
-                    const double dcij = dcot[i * natm + j];
-                    const double d2cij = d2cot[i * natm + j];
-                    /* grad(rtkks) += scot^2 * grad(cij) + 2*cij*scot * grad(scot) */
+                    const double cij = nb_cot[p], dcij = nb_dcot[p], d2cij = nb_d2cot[p];
                     double g_cij[6] = { 0 };
+                    const int it_i = smd_act_add(act_t, &nact_t, ACT_CAP, i);
+                    const int it_j = smd_act_add(act_t, &nact_t, ACT_CAP, j);
                     for (int x = 0; x < 3; x++) {
-                        const double g = dcij * u[(i * natm + j) * 3 + x];
+                        const double g = dcij * nb_u[3 * p + x];
                         g_cij[x] = -g;
                         g_cij[3 + x] = g;
-                        g_tmp[3 * i + x] += scot * scot * (-g);
-                        g_tmp[3 * j + x] += scot * scot * g;
+                        if (it_i >= 0) g_t[3 * it_i + x] += scot * scot * (-g);
+                        if (it_j >= 0) g_t[3 * it_j + x] += scot * scot * g;
                     }
-                    for (int q = 0; q < nx; q++)
-                        g_tmp[q] += 2.0 * cij * scot * g_s[q];
-                    /* w1 * hess(cij * scot^2) = w1 * [ scot^2 * H(cij) + 2*cij*scot * H(scot)
-                     *   + 2*cij * g_s g_s^T + 2*scot * (g_cij g_s^T + g_s g_cij^T) ] */
-                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3,
-                        dcij, d2cij, w1 * scot * scot);
-                    for (int k = 0; k < natm; k++) {
-                        if (k == i || k == j)
+                    for (int m = 0; m < nact_s; m++) {
+                        const int it_m = smd_act_add(act_t, &nact_t, ACT_CAP, act_s[m]);
+                        if (it_m >= 0)
+                            for (int x = 0; x < 3; x++)
+                                g_t[3 * it_m + x] += 2.0 * cij * scot * g_s[3 * m + x];
+                    }
+                    smd_pair_hess_add(H, natm, i, j, nb_d[p], nb_u + 3 * p, dcij, d2cij, w1 * scot * scot);
+                    for (int q = nb_off[j]; q < nb_off[j + 1]; q++) {
+                        const int k = nb_j[q];
+                        if (k == i)
                             continue;
                         const double rh2 = smd_rkk(smd_type(z[k]), 2);
                         if (rh2 <= 0.0)
                             continue;
                         double cv, dv, d2v;
-                        smd_exp_d2(r[j * natm + k], 0.30, rh2 + 0.30, &cv, &dv, &d2v);
-                        smd_pair_hess_add(H, natm, j, k, r[j * natm + k], u + (j * natm + k) * 3,
-                            dv, d2v, w1 * 2.0 * cij * scot);
+                        smd_exp_d2(nb_d[q], 0.30, rh2 + 0.30, &cv, &dv, &d2v);
+                        smd_pair_hess_add(H, natm, j, k, nb_d[q], nb_u + 3 * q, dv, d2v, w1 * 2.0 * cij * scot);
                     }
-                    for (int a = 0; a < natm; a++)
-                        for (int b = 0; b < natm; b++)
-                            for (int ka = 0; ka < 3; ka++)
+                    for (int ma = 0; ma < nact_s; ma++) {
+                        const int a = act_s[ma];
+                        for (int mb = 0; mb < nact_s; mb++) {
+                            const int b = act_s[mb];
+                            for (int ka = 0; ka < 3; ka++) {
+                                const double gsa = g_s[3 * ma + ka];
+                                const double gca = (ma == is_i ? g_cij[ka] : ma == is_j ? g_cij[3 + ka] : 0.0);
                                 for (int kb = 0; kb < 3; kb++) {
-                                    const double gsa = g_s[3 * a + ka], gsb = g_s[3 * b + kb];
-                                    const double gca = (a == i ? g_cij[ka] : a == j ? g_cij[3 + ka]
-                                                                                    : 0.0);
-                                    const double gcb = (b == i ? g_cij[kb] : b == j ? g_cij[3 + kb]
-                                                                                    : 0.0);
+                                    const double gsb = g_s[3 * mb + kb];
+                                    const double gcb = (mb == is_i ? g_cij[kb] : mb == is_j ? g_cij[3 + kb] : 0.0);
                                     H[((a * natm + b) * 3 + ka) * 3 + kb] += w1 * (2.0 * cij * gsa * gsb + 2.0 * scot * (gca * gsb + gsa * gcb));
                                 }
+                            }
+                        }
+                    }
                 }
-                for (int a = 0; a < natm; a++)
-                    for (int b = 0; b < natm; b++)
+                for (int ma = 0; ma < nact_t; ma++) {
+                    const int a = act_t[ma];
+                    for (int mb = 0; mb < nact_t; mb++) {
+                        const int b = act_t[mb];
                         for (int ka = 0; ka < 3; ka++)
                             for (int kb = 0; kb < 3; kb++)
-                                H[((a * natm + b) * 3 + ka) * 3 + kb] += w2 * g_tmp[3 * a + ka] * g_tmp[3 * b + kb];
+                                H[((a * natm + b) * 3 + ka) * 3 + kb] += w2 * g_t[3 * ma + ka] * g_t[3 * mb + kb];
+                    }
+                }
             }
             if (sigma[116] != 0.0) {
-                for (int j = 0; j < natm; j++) {
-                    if (j == i || z[j] != 6)
+                for (int p = p0; p < p1; p++) {
+                    const int j = nb_j[p];
+                    if (z[j] != 6)
                         continue;
                     double cv, dv, d2v;
-                    smd_exp_d2(r[i * natm + j], 0.065, 1.225 + 0.065, &cv, &dv, &d2v);
-                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3, dv, d2v, ai * sigma[116]);
+                    smd_exp_d2(nb_d[p], 0.065, 1.225 + 0.065, &cv, &dv, &d2v);
+                    smd_pair_hess_add(H, natm, i, j, nb_d[p], nb_u + 3 * p, dv, d2v, ai * sigma[116]);
                 }
             }
         } else if (zi == 6) {
             if (sigma[101] != 0.0) {
-                for (int j = 0; j < natm; j++) {
-                    if (j == i || z[j] != 6)
+                for (int p = p0; p < p1; p++) {
+                    const int j = nb_j[p];
+                    if (z[j] != 6)
                         continue;
                     double cv, dv, d2v;
-                    smd_exp_d2(r[i * natm + j], 0.30, 1.84 + 0.30, &cv, &dv, &d2v);
-                    smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3, dv, d2v, ai * sigma[101]);
+                    smd_exp_d2(nb_d[p], 0.30, 1.84 + 0.30, &cv, &dv, &d2v);
+                    smd_pair_hess_add(H, natm, i, j, nb_d[p], nb_u + 3 * p, dv, d2v, ai * sigma[101]);
                 }
             }
             if (sigma[110] != 0.0) {
                 double rtkk = 0.0;
-                memset(g_tmp, 0, (size_t)nx * sizeof(double));
-                for (int j = 0; j < natm; j++)
-                    if (j != i && z[j] == 7) {
-                        rtkk += cot[i * natm + j];
-                        for (int x = 0; x < 3; x++) {
-                            const double g = dcot[i * natm + j] * u[(i * natm + j) * 3 + x];
-                            g_tmp[3 * i + x] -= g;
-                            g_tmp[3 * j + x] += g;
+                int nact_t = 0;
+                memset(g_t, 0, sizeof(g_t));
+                const int it_i = smd_act_add(act_t, &nact_t, ACT_CAP, i);
+                for (int p = p0; p < p1; p++) {
+                    const int j = nb_j[p];
+                    if (z[j] == 7) {
+                        rtkk += nb_cot[p];
+                        const int it_j = smd_act_add(act_t, &nact_t, ACT_CAP, j);
+                        if (it_i >= 0 && it_j >= 0) {
+                            for (int x = 0; x < 3; x++) {
+                                const double g = nb_dcot[p] * nb_u[3 * p + x];
+                                g_t[3 * it_i + x] -= g;
+                                g_t[3 * it_j + x] += g;
+                            }
                         }
                     }
+                }
                 if (rtkk > 0.0) {
                     const double w = ai * sigma[110];
-                    for (int j = 0; j < natm; j++)
-                        if (j != i && z[j] == 7)
-                            smd_pair_hess_add(H, natm, i, j, r[i * natm + j], u + (i * natm + j) * 3,
-                                dcot[i * natm + j], d2cot[i * natm + j], 2.0 * w * rtkk);
-                    for (int a = 0; a < natm; a++)
-                        for (int b = 0; b < natm; b++)
+                    for (int p = p0; p < p1; p++)
+                        if (z[nb_j[p]] == 7)
+                            smd_pair_hess_add(H, natm, i, nb_j[p], nb_d[p], nb_u + 3 * p,
+                                nb_dcot[p], nb_d2cot[p], 2.0 * w * rtkk);
+                    for (int ma = 0; ma < nact_t; ma++) {
+                        const int a = act_t[ma];
+                        for (int mb = 0; mb < nact_t; mb++) {
+                            const int b = act_t[mb];
                             for (int ka = 0; ka < 3; ka++)
                                 for (int kb = 0; kb < 3; kb++)
-                                    H[((a * natm + b) * 3 + ka) * 3 + kb] += 2.0 * w * g_tmp[3 * a + ka] * g_tmp[3 * b + kb];
+                                    H[((a * natm + b) * 3 + ka) * 3 + kb] += 2.0 * w * g_t[3 * ma + ka] * g_t[3 * mb + kb];
+                        }
+                    }
                 }
             }
         }
     }
-    free(r), free(u), free(cot), free(dcot), free(d2cot), free(g_tmp), free(g_s);
+    gdft_arena_free(hm);
 }
 
 /* Second derivative of SASA of sphere i weighted by wt_i, accumulated into H[((A*natm+B)*3+a)*3+b] (Angstrom units).
  * Differentiates the exact Gauss-Bonnet analytic gradient datar over only the O(1) overlapping neighbors of sphere i. */
-static void sasa_sph_hess(int i, int natm, double *c, const double *rad, double wt_i, double *H) {
+static void sasa_sph_hess(int i, int natm, double *c, const double *rad, const smd_cell_list_t *cl,
+    double wt_i, double *H) {
     const double ri = rad[i];
     if (ri <= 0.0 || wt_i == 0.0)
         return;
-    int *nbr = malloc((size_t)natm * sizeof(int));
-    if (!nbr)
+    const gdft_mark sh = gdft_arena_mark();
+    int *nbr = gdft_take((size_t)natm * sizeof(int));
+    if (!nbr) {
+        gdft_arena_free(sh);
         return;
+    }
     int nnbr = 0;
     nbr[nnbr++] = i;
-    for (int j = 0; j < natm; j++) {
-        if (j == i)
-            continue;
-        const double dx = c[3 * j + 0] - c[3 * i + 0];
-        const double dy = c[3 * j + 1] - c[3 * i + 1];
-        const double dz = c[3 * j + 2] - c[3 * i + 2];
-        const double d = sqrt(dx * dx + dy * dy + dz * dz);
-        if (d < ri + rad[j] + 1e-4 && d > fabs(ri - rad[j]) - 1e-4)
-            nbr[nnbr++] = j;
+    if (cl) {
+        int ix0 = (int)((c[3 * i + 0] - cl->x0) * cl->inv_h);
+        int iy0 = (int)((c[3 * i + 1] - cl->y0) * cl->inv_h);
+        int iz0 = (int)((c[3 * i + 2] - cl->z0) * cl->inv_h);
+        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl->nx) ix0 = cl->nx - 1;
+        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl->ny) iy0 = cl->ny - 1;
+        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl->nz) iz0 = cl->nz - 1;
+        for (int dx = -1; dx <= 1; dx++) {
+            const int ix = ix0 + dx;
+            if (ix < 0 || ix >= cl->nx) continue;
+            for (int dy = -1; dy <= 1; dy++) {
+                const int iy = iy0 + dy;
+                if (iy < 0 || iy >= cl->ny) continue;
+                for (int dz = -1; dz <= 1; dz++) {
+                    const int iz = iz0 + dz;
+                    if (iz < 0 || iz >= cl->nz) continue;
+                    const int cid = (ix * cl->ny + iy) * cl->nz + iz;
+                    for (int j = cl->head[cid]; j >= 0; j = cl->next[j]) {
+                        if (j == i) continue;
+                        const double rx = c[3 * j + 0] - c[3 * i + 0];
+                        const double ry = c[3 * j + 1] - c[3 * i + 1];
+                        const double rz = c[3 * j + 2] - c[3 * i + 2];
+                        const double d = sqrt(rx * rx + ry * ry + rz * rz);
+                        if (d < ri + rad[j] + 1e-4 && d > fabs(ri - rad[j]) - 1e-4)
+                            nbr[nnbr++] = j;
+                    }
+                }
+            }
+        }
+    } else {
+        for (int j = 0; j < natm; j++) {
+            if (j == i)
+                continue;
+            const double dx = c[3 * j + 0] - c[3 * i + 0];
+            const double dy = c[3 * j + 1] - c[3 * i + 1];
+            const double dz = c[3 * j + 2] - c[3 * i + 2];
+            const double d = sqrt(dx * dx + dy * dy + dz * dz);
+            if (d < ri + rad[j] + 1e-4 && d > fabs(ri - rad[j]) - 1e-4)
+                nbr[nnbr++] = j;
+        }
     }
     if (nnbr <= 1) {
-        free(nbr);
+        gdft_arena_free(sh);
         return;
     }
     /* Local sub-problem of size nnbr: O(1) per sphere! */
-    double *lc = malloc((size_t)(3 * nnbr) * sizeof(double));
-    double *lrad = malloc((size_t)nnbr * sizeof(double));
-    double *gp = malloc((size_t)(3 * nnbr * nnbr) * sizeof(double));
-    double *gm = malloc((size_t)(3 * nnbr * nnbr) * sizeof(double));
+    double *lc = gdft_take((size_t)(3 * nnbr) * sizeof(double));
+    double *lrad = gdft_take((size_t)nnbr * sizeof(double));
+    double *gp = gdft_take((size_t)(3 * nnbr * nnbr) * sizeof(double));
+    double *gm = gdft_take((size_t)(3 * nnbr * nnbr) * sizeof(double));
     if (lc && lrad && gp && gm) {
         for (int p = 0; p < nnbr; p++) {
             const int g = nbr[p];
@@ -1293,7 +1444,7 @@ static void sasa_sph_hess(int i, int natm, double *c, const double *rad, double 
             }
         }
     }
-    free(lc), free(lrad), free(gp), free(gm), free(nbr);
+    gdft_arena_free(sh);
 }
 
 /* Analytic SMD non-electrostatic (CDS) Hessian accumulated into hess[((a * natm + b) * 3 + k) * 3 + l] (Ha/bohr^2). */
@@ -1313,24 +1464,31 @@ int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
         free(c), free(rad), free(area), free(sts), free(dsts), free(datar), free(H_ang);
         return -1;
     }
+    double max_rad = 0.0;
     for (int a = 0; a < natm; a++) {
         for (int x = 0; x < 3; x++)
             c[3 * a + x] = job->xyz[3 * a + x] * toangs;
         const int z = m->z[a];
         rad[a] = (z >= 1 && z <= 102 ? BONDI[z - 1] : 2.00) + gdft_smd_probe_radius(job->solv_rsolv);
+        if (rad[a] > max_rad)
+            max_rad = rad[a];
     }
+    smd_cell_list_t sasa_cl = { 0 };
+    const int have_cl = (natm >= 8 && smd_cells_build(&sasa_cl, c, natm, 2.0 * max_rad + 0.05) == 0);
     double sigma[151], hsigma[151], cssigm = 0.0;
     smd_tbl(job, sigma, hsigma, &cssigm);
     smd_sts(natm, m->z, c, sigma, hsigma, sts, NULL, 0.0, NULL, dsts);
     for (int i = 0; i < natm; i++) {
         area[i] = 0.0;
-        sasa_sph(i, natm, c, rad, NULL, &area[i], 0.0, NULL, datar);
+        sasa_sph(i, natm, c, rad, have_cl ? &sasa_cl : NULL, &area[i], 0.0, NULL, datar);
     }
     /* 1) sum_i area[i] * d2(sts[i]) */
     smd_sts_hess(natm, m->z, c, sigma, hsigma, area, H_ang);
     /* 2) sum_i (sts[i] + cssigm) * d2(area[i]) */
     for (int i = 0; i < natm; i++)
-        sasa_sph_hess(i, natm, c, rad, sts[i] + cssigm, H_ang);
+        sasa_sph_hess(i, natm, c, rad, have_cl ? &sasa_cl : NULL, sts[i] + cssigm, H_ang);
+    if (have_cl)
+        free(sasa_cl.head), free(sasa_cl.next);
     /* 3) Cross terms: sum_i [ d(sts[i])/dC_Aa * d(area[i])/dC_Bb + (Aa <-> Bb) ] */
     const int nth_h = job->nthreads > 1 ? job->nthreads : 1;
 #ifdef _OPENMP

@@ -412,24 +412,23 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
         const int64_t targets[2] = { o - 1, o };
         double qp_vals[2] = { w.eps[o - 1], w.eps[o] };
         const double ef = 0.5 * (w.eps[o - 1] + w.eps[o]);
+        double *bp_mat = gdft_take((size_t)(nfit * nmo) * sizeof(double));
+        double *wp_mat = gdft_take((size_t)(nfit * nmo) * sizeof(double));
         for (int ti = 0; ti < 2; ti++) {
             const int64_t p = targets[ti];
+            for (int64_t P = 0; P < nfit; P++)
+                memcpy(bp_mat + P * nmo, b_mo + P * m2 + p * nmo, (size_t)nmo * sizeof(double));
             double sig_c = 0.0, dsig_c = 0.0;
             const double dz = 1.0e-4;
             for (int iw = 0; iw < n_omega; iw++) {
                 const double om = omega_g[iw], wt = wt_g[iw];
                 const double *wc = wc_all + (int64_t)iw * nfit * nfit;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nmo, nfit, 1.0, wc, nfit, bp_mat, nmo, 0.0, wp_mat, nmo);
                 double acc0 = 0.0, accp = 0.0, accm = 0.0;
                 for (int64_t q = 0; q < nmo; q++) {
-                    /* M_{pq}(i*om) = b_{pq}^T * W_c(i*om) * b_{pq} */
                     double mpq = 0.0;
-                    for (int64_t P = 0; P < nfit; P++) {
-                        const double bp = b_mo[P * m2 + p * nmo + q];
-                        double wp = 0.0;
-                        for (int64_t Q = 0; Q < nfit; Q++)
-                            wp += wc[P * nfit + Q] * b_mo[Q * m2 + p * nmo + q];
-                        mpq += bp * wp;
-                    }
+                    for (int64_t P = 0; P < nfit; P++)
+                        mpq += bp_mat[P * nmo + q] * wp_mat[P * nmo + q];
                     const double de0 = (w.eps[p] - ef) - (w.eps[q] - ef);
                     const double dep = de0 + dz, dem = de0 - dz;
                     acc0 += mpq * de0 / (de0 * de0 + om * om);
