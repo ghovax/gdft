@@ -294,62 +294,50 @@ static int roa_compute(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     }
 
     /* Analytic/semi-analytic Cartesian derivatives of G'_{a,b} / omega_L and A_{a,bc} via CPHF contraction:
-     * dG'_{a,b}/dR_x and dA_{a,bc}/dR_x from nuclear orbital rotations U^(R_x), electric U^(E_a), magnetic U^(B_b). */
-    const int nth_roa = job->nthreads > 1 ? job->nthreads : 1;
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth_roa) if (nth_roa > 1 && nx > 1)
-#endif
-    for (int x = 0; x < nx; x++) {
-        const double *ux = nuc->u_mo + (int64_t)x * nmo * nmo;
-        for (int a = 0; a < 3; a++) {
-            const double *uea = u_e + a * ov;
-            for (int b = 0; b < 3; b++) {
-                const double *umb = u_mag_vo + b * v * o;
-                double dgp = 0.0;
-                /* Nuclear modulation of G'_{a,b} through occupied-occupied and virtual-virtual orbital response. */
-                for (int64_t i = 0; i < o; i++) {
-                    for (int64_t c = 0; c < v; c++) {
-                        const double gap = w->eps[o + c] - w->eps[i];
-                        if (gap <= _ROA_GAP_CUT)
-                            continue;
-                        const double inv_g = 1.0 / gap;
-                        double du_e = 0.0, du_m = 0.0;
-                        for (int64_t j = 0; j < o; j++) {
-                            const double u_ji = ux[j * nmo + i];
-                            du_e += u_ji * uea[j * v + c];
-                            du_m += u_ji * umb[c * o + j];
-                        }
-                        for (int64_t d = 0; d < v; d++) {
-                            const double u_dc = ux[(o + d) * nmo + (o + c)];
-                            du_e += u_dc * uea[i * v + d];
-                            du_m += u_dc * umb[d * o + i];
-                        }
-                        dgp += -2.0 * inv_g * (du_e * umb[c * o + i] + uea[i * v + c] * du_m);
-                    }
+     * precompute effective MO response tensors W_gp[9][nmo*nmo] and M_a[27][nmo*nmo] once in O(N^3) via BLAS,
+     * then contract against U^(R_x) (nx x nmo^2) with two batched dgemms. */
+    const int64_t m2 = nmo * nmo;
+    double *a_e = gdft_take((size_t)ov * sizeof(double));
+    double *a_m = gdft_take((size_t)ov * sizeof(double));
+    double *w_gp = gdft_take_zeros((size_t)(9 * m2) * sizeof(double));
+    double *m_all = q_mo ? gdft_take_zeros((size_t)(27 * m2) * sizeof(double)) : NULL;
+    if (!a_e || !a_m || !w_gp || (q_mo && !m_all)) {
+        gdft_arena_free(amark);
+        free(r_ao), free(rr_ao);
+        return -1;
+    }
+    for (int a = 0; a < 3; a++) {
+        const double *uea = u_e + a * ov;
+        for (int b = 0; b < 3; b++) {
+            const double *umb = u_mag_vo + b * v * o;
+            for (int64_t i = 0; i < o; i++) {
+                for (int64_t c = 0; c < v; c++) {
+                    const double gap = w->eps[o + c] - w->eps[i];
+                    const double fac = (gap > _ROA_GAP_CUT) ? (-2.0 / gap) : 0.0;
+                    a_e[i * v + c] = fac * umb[c * o + i];
+                    a_m[i * v + c] = fac * uea[i * v + c];
                 }
-                gp_x[x * 9 + 3 * a + b] = _ROA_LASER_AU * dgp / _ROA_C_AU;
             }
-            if (q_mo) {
-                for (int b = 0; b < 3; b++) {
-                    for (int c = 0; c < 3; c++) {
-                        const double *qbc = q_mo + (3 * b + c) * nmo * nmo;
-                        double da = 0.0;
-                        for (int64_t i = 0; i < o; i++) {
-                            for (int64_t d = 0; d < v; d++) {
-                                const double ued = uea[i * v + d];
-                                double dq_id = 0.0;
-                                for (int64_t p = 0; p < nmo; p++)
-                                    dq_id += ux[p * nmo + i] * qbc[p * nmo + (o + d)]
-                                        + ux[p * nmo + (o + d)] * qbc[i * nmo + p];
-                                da += 2.0 * ued * dq_id;
-                            }
-                        }
-                        a_x[x * 27 + a * 9 + 3 * b + c] = da;
-                    }
+            double *wgp = w_gp + (int64_t)(3 * a + b) * m2;
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, o, v, 1.0, uea, v, a_e, v, 0.0, wgp, nmo);
+            bl->dgemm(ROW_MAJOR, TRANS, TRANS, o, o, v, 1.0, umb, o, a_m, v, 1.0, wgp, nmo);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, o, 1.0, uea, v, a_e, v, 0.0, wgp + o * nmo + o, nmo);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, v, o, 1.0, umb, o, a_m, v, 1.0, wgp + o * nmo + o, nmo);
+        }
+        if (q_mo) {
+            for (int b = 0; b < 3; b++) {
+                for (int c = 0; c < 3; c++) {
+                    const double *qbc = q_mo + (3 * b + c) * m2;
+                    double *mabc = m_all + (int64_t)(a * 9 + 3 * b + c) * m2;
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, o, v, 2.0, qbc + o, nmo, uea, v, 0.0, mabc, nmo);
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, v, o, 2.0, qbc, nmo, uea, v, 0.0, mabc + o, nmo);
                 }
             }
         }
     }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 9, m2, _ROA_LASER_AU / _ROA_C_AU, nuc->u_mo, m2, w_gp, m2, 0.0, gp_x, 9);
+    if (q_mo)
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 27, m2, 1.0, nuc->u_mo, m2, m_all, m2, 0.0, a_x, 27);
 
     /* Project Cartesian derivatives onto normal modes and evaluate Barron backscattering ROA invariants. */
     for (int k = 0; k < nmode && k < 1536; k++) {
