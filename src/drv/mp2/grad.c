@@ -306,7 +306,7 @@ static int mp2_grad_2e_pass(const gdft_wfn *w, const gdft_job *job, const gdft_m
         }
         if (!bad) {
             if (d->mf.low)
-                gdft_metfac_rx(bl, &d->mf, nn, wts_fit, nthreads);
+                mp2_metfac_rx_sym(bl, &d->mf, n, wts_fit, nthreads);
             else
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, nn, nfit, 1.0, d->mf.rm12, nfit, wts_fit, nn, 0.0, wts, nn);
             if (do_ri)

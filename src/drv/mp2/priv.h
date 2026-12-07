@@ -84,6 +84,46 @@ static inline double mp2_v2d_dot(const double *restrict v2_raw, const int64_t *r
 #endif
 
 #define _MP2_GRAD_TOL 1e-11
+/* Symmetric-packed gdft_metfac_rx for symmetric (naux, n, n) AO weight tensors (2x fewer columns). */
+static inline void mp2_metfac_rx_sym(const gdft_blas *bl, const gdft_metfac *mf, int64_t n, double *wts, int nthreads) {
+    const int64_t naux = mf->naux, nn = n * n, npair = n * (n + 1) / 2;
+    if (!mf->low || n < 32) {
+        gdft_metfac_rx(bl, mf, nn, wts, nthreads);
+        return;
+    }
+    double *tri = gdft_big_alloc((size_t)(naux * npair) * sizeof(double));
+    if (!tri) {
+        gdft_metfac_rx(bl, mf, nn, wts, nthreads);
+        return;
+    }
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && naux > 1)
+    for (int64_t q = 0; q < naux; q++) {
+        const double *restrict src = wts + q * nn;
+        double *restrict dst = tri + q * npair;
+        int64_t idx = 0;
+        for (int64_t mu = 0; mu < n; mu++) {
+            memcpy(dst + idx, src + mu * n + mu, (size_t)(n - mu) * sizeof(double));
+            idx += n - mu;
+        }
+    }
+    gdft_metfac_rx(bl, mf, npair, tri, nthreads);
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && naux > 1)
+    for (int64_t q = 0; q < naux; q++) {
+        const double *restrict src = tri + q * npair;
+        double *restrict dst = wts + q * nn;
+        int64_t idx = 0;
+        for (int64_t mu = 0; mu < n; mu++) {
+            dst[mu * n + mu] = src[idx++];
+            for (int64_t nu = mu + 1; nu < n; nu++) {
+                const double v = src[idx++];
+                dst[mu * n + nu] = v;
+                dst[nu * n + mu] = v;
+            }
+        }
+    }
+    gdft_big_free(tri);
+}
+
 
 /* stage hook of the Hessian for tests/test_mp2_parts.c, which includes this file; the library defines none */
 #ifndef GDFT_MP2_PROBE
@@ -134,6 +174,7 @@ typedef struct {
     double *m_fit_x_all, *c_mp2_x_all, *c_scf_x_all, *d_scf_x_all;
     double *p_unrel_x_all, *cx_all, *p_oo_full_x_all, *p_vv_x_all, *y_pi_x_all, *y_pa_x_all;
     double *vtot_exp_all, *vxc_exp_d, *fxc_ptot_exp, *a_oo[2], *a_vv[2];
+    double *first_t_ri, *first_t_jk;
 } mp2_hess_ctx;
 
 int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o_tot,
