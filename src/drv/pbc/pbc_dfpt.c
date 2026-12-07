@@ -177,7 +177,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
     double *disp_g = gdft_take_zeros((size_t)((int64_t)ndisp * dof) * sizeof(double));
     const int wthr_raw = (job->bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
     const int wthr = (wthr_raw < ndisp) ? wthr_raw : ndisp;
-    const int inner_thr = (nth > ndisp) ? (nth / ndisp) : 1;
+    const int inner_thr = (wthr == 1) ? nth : 1;
     const int sv_bl_df = (wthr > 1 && job->bl->get_threads) ? job->bl->get_threads() : 0;
     if (wthr > 1 && job->bl->set_threads) job->bl->set_threads(1);
     int pfail = 0;

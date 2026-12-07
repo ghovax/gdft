@@ -345,72 +345,160 @@ int gdft_boys_localize_sparse(const gdft_blas *blas, int64_t nao, int64_t norb, 
             prev_l += d * d;
         }
 
-    /* Active overlapping pair list (rebuilt when orbital centers move significantly) */
-    int64_t *pair_i = gdft_take((size_t)(norb * norb / 2 + 1) * sizeof(int64_t));
-    int64_t *pair_j = gdft_take((size_t)(norb * norb / 2 + 1) * sizeof(int64_t));
+    /* O(N) spatial hash cell list over orbital centers for norb >= 64 (zero O(N^2) pair_i/pair_j alloc). */
+    const int use_hash = (norb >= 64);
+    int64_t nbuck = 128;
+    if (use_hash) {
+        while (nbuck < 2 * norb && nbuck < (1LL << 26))
+            nbuck <<= 1;
+    }
+    const int64_t mask = nbuck - 1;
+    const double inv_cw = 1.0 / 8.0; /* 8 bohr cell width; 27 neighbor cells cover <= 16 bohr */
+    int64_t *head = use_hash ? gdft_take((size_t)nbuck * sizeof(int64_t)) : NULL;
+    int64_t *next = use_hash ? gdft_take((size_t)norb * sizeof(int64_t)) : NULL;
+    int64_t *cx = use_hash ? gdft_take((size_t)norb * sizeof(int64_t)) : NULL;
+    int64_t *cy = use_hash ? gdft_take((size_t)norb * sizeof(int64_t)) : NULL;
+    int64_t *cz = use_hash ? gdft_take((size_t)norb * sizeof(int64_t)) : NULL;
+    if (use_hash && (!head || !next || !cx || !cy || !cz)) {
+        gdft_arena_free(mark);
+        return -1;
+    }
 
     for (it = 0; it < lim && !converged; it++) {
-        /* Screen non-overlapping orbital pairs by off-diagonal dipole coupling |<i|r|j>|^2 */
-        int64_t npair = 0;
-        for (int64_t i = 0; i < norb; i++) {
-            for (int64_t j = i + 1; j < norb; j++) {
-                double d2 = 0.0;
-                for (int ax = 0; ax < 3; ax++) {
-                    const double dij = dmo[ax][i * norb + j];
-                    d2 += dij * dij;
-                }
-                if (d2 >= ptol * ptol) {
-                    pair_i[npair] = i;
-                    pair_j[npair] = j;
-                    npair++;
-                }
-            }
-        }
         double max_s = 0.0;
-        for (int64_t p = 0; p < npair; p++) {
-            const int64_t i = pair_i[p], j = pair_j[p];
-            double a_ij = 0.0, b_ij = 0.0;
-            for (int ax = 0; ax < 3; ax++) {
-                const double *dm = dmo[ax];
-                const double dii = dm[i * norb + i];
-                const double djj = dm[j * norb + j];
-                const double dij = dm[i * norb + j];
-                const double diff = dii - djj;
-                a_ij += dij * dij - 0.25 * diff * diff;
-                b_ij += dij * diff;
+        if (use_hash) {
+            for (int64_t b = 0; b < nbuck; b++)
+                head[b] = -1;
+            for (int64_t i = 0; i < norb; i++) {
+                const int64_t gx = (int64_t)floor(dmo[0][i * norb + i] * inv_cw);
+                const int64_t gy = (int64_t)floor(dmo[1][i * norb + i] * inv_cw);
+                const int64_t gz = (int64_t)floor(dmo[2][i * norb + i] * inv_cw);
+                cx[i] = gx;
+                cy[i] = gy;
+                cz[i] = gz;
+                const uint64_t h = ((uint64_t)gx * 73856093ULL ^ (uint64_t)gy * 19349663ULL ^ (uint64_t)gz * 83492791ULL) & (uint64_t)mask;
+                next[i] = head[h];
+                head[h] = i;
             }
-            if (fabs(b_ij) < 1.0e-14 && a_ij <= 0.0)
-                continue;
-            const double theta = 0.25 * atan2(b_ij, -a_ij);
-            const double s = sin(theta), c = cos(theta);
-            if (fabs(s) > max_s)
-                max_s = fabs(s);
-            if (fabs(s) < skip_s)
-                continue;
-            /* Exact full off-diagonal update of dmo[ax][k, i/j] for all k */
-            for (int ax = 0; ax < 3; ax++) {
-                double *dm = dmo[ax];
-                const double dii = dm[i * norb + i], djj = dm[j * norb + j], dij = dm[i * norb + j];
-                const double c2 = c * c, s2 = s * s, cs2 = 2.0 * c * s;
-                for (int64_t k = 0; k < norb; k++) {
-                    if (k == i || k == j)
-                        continue;
-                    const double dki = dm[k * norb + i];
-                    const double dkj = dm[k * norb + j];
-                    const double ni = c * dki + s * dkj;
-                    const double nj = -s * dki + c * dkj;
-                    dm[k * norb + i] = dm[i * norb + k] = ni;
-                    dm[k * norb + j] = dm[j * norb + k] = nj;
+            for (int64_t i = 0; i < norb; i++) {
+                const int64_t gx = cx[i], gy = cy[i], gz = cz[i];
+                for (int64_t dx = -1; dx <= 1; dx++) {
+                    const int64_t nx = gx + dx;
+                    for (int64_t dy = -1; dy <= 1; dy++) {
+                        const int64_t ny = gy + dy;
+                        for (int64_t dz = -1; dz <= 1; dz++) {
+                            const int64_t nz = gz + dz;
+                            const uint64_t h = ((uint64_t)nx * 73856093ULL ^ (uint64_t)ny * 19349663ULL ^ (uint64_t)nz * 83492791ULL) & (uint64_t)mask;
+                            for (int64_t j = head[h]; j >= 0; j = next[j]) {
+                                if (j <= i || cx[j] != nx || cy[j] != ny || cz[j] != nz)
+                                    continue;
+                                double d2 = 0.0;
+                                for (int ax = 0; ax < 3; ax++) {
+                                    const double dij = dmo[ax][i * norb + j];
+                                    d2 += dij * dij;
+                                }
+                                if (d2 < ptol * ptol)
+                                    continue;
+                                double a_ij = 0.0, b_ij = 0.0;
+                                for (int ax = 0; ax < 3; ax++) {
+                                    const double *dm = dmo[ax];
+                                    const double dii = dm[i * norb + i];
+                                    const double djj = dm[j * norb + j];
+                                    const double dij = dm[i * norb + j];
+                                    const double diff = dii - djj;
+                                    a_ij += dij * dij - 0.25 * diff * diff;
+                                    b_ij += dij * diff;
+                                }
+                                if (fabs(b_ij) < 1.0e-14 && a_ij <= 0.0)
+                                    continue;
+                                const double theta = 0.25 * atan2(b_ij, -a_ij);
+                                const double s = sin(theta), c = cos(theta);
+                                if (fabs(s) > max_s)
+                                    max_s = fabs(s);
+                                if (fabs(s) < skip_s)
+                                    continue;
+                                for (int ax = 0; ax < 3; ax++) {
+                                    double *dm = dmo[ax];
+                                    const double dii = dm[i * norb + i], djj = dm[j * norb + j], dij = dm[i * norb + j];
+                                    const double c2 = c * c, s2 = s * s, cs2 = 2.0 * c * s;
+                                    for (int64_t k = 0; k < norb; k++) {
+                                        if (k == i || k == j)
+                                            continue;
+                                        const double dki = dm[k * norb + i];
+                                        const double dkj = dm[k * norb + j];
+                                        const double ni = c * dki + s * dkj;
+                                        const double nj = -s * dki + c * dkj;
+                                        dm[k * norb + i] = dm[i * norb + k] = ni;
+                                        dm[k * norb + j] = dm[j * norb + k] = nj;
+                                    }
+                                    dm[i * norb + i] = c2 * dii + s2 * djj + cs2 * dij;
+                                    dm[j * norb + j] = s2 * dii + c2 * djj - cs2 * dij;
+                                    dm[i * norb + j] = dm[j * norb + i] = (c2 - s2) * dij + c * s * (djj - dii);
+                                }
+                                for (int64_t k = 0; k < norb; k++) {
+                                    const double uki = u[k * norb + i];
+                                    const double ukj = u[k * norb + j];
+                                    u[k * norb + i] = c * uki + s * ukj;
+                                    u[k * norb + j] = -s * uki + c * ukj;
+                                }
+                            }
+                        }
+                    }
                 }
-                dm[i * norb + i] = c2 * dii + s2 * djj + cs2 * dij;
-                dm[j * norb + j] = s2 * dii + c2 * djj - cs2 * dij;
-                dm[i * norb + j] = dm[j * norb + i] = (c2 - s2) * dij + c * s * (djj - dii);
             }
-            for (int64_t k = 0; k < norb; k++) {
-                const double uki = u[k * norb + i];
-                const double ukj = u[k * norb + j];
-                u[k * norb + i] = c * uki + s * ukj;
-                u[k * norb + j] = -s * uki + c * ukj;
+        } else {
+            for (int64_t i = 0; i < norb; i++) {
+                for (int64_t j = i + 1; j < norb; j++) {
+                    double d2 = 0.0;
+                    for (int ax = 0; ax < 3; ax++) {
+                        const double dij = dmo[ax][i * norb + j];
+                        d2 += dij * dij;
+                    }
+                    if (d2 < ptol * ptol)
+                        continue;
+                    double a_ij = 0.0, b_ij = 0.0;
+                    for (int ax = 0; ax < 3; ax++) {
+                        const double *dm = dmo[ax];
+                        const double dii = dm[i * norb + i];
+                        const double djj = dm[j * norb + j];
+                        const double dij = dm[i * norb + j];
+                        const double diff = dii - djj;
+                        a_ij += dij * dij - 0.25 * diff * diff;
+                        b_ij += dij * diff;
+                    }
+                    if (fabs(b_ij) < 1.0e-14 && a_ij <= 0.0)
+                        continue;
+                    const double theta = 0.25 * atan2(b_ij, -a_ij);
+                    const double s = sin(theta), c = cos(theta);
+                    if (fabs(s) > max_s)
+                        max_s = fabs(s);
+                    if (fabs(s) < skip_s)
+                        continue;
+                    for (int ax = 0; ax < 3; ax++) {
+                        double *dm = dmo[ax];
+                        const double dii = dm[i * norb + i], djj = dm[j * norb + j], dij = dm[i * norb + j];
+                        const double c2 = c * c, s2 = s * s, cs2 = 2.0 * c * s;
+                        for (int64_t k = 0; k < norb; k++) {
+                            if (k == i || k == j)
+                                continue;
+                            const double dki = dm[k * norb + i];
+                            const double dkj = dm[k * norb + j];
+                            const double ni = c * dki + s * dkj;
+                            const double nj = -s * dki + c * dkj;
+                            dm[k * norb + i] = dm[i * norb + k] = ni;
+                            dm[k * norb + j] = dm[j * norb + k] = nj;
+                        }
+                        dm[i * norb + i] = c2 * dii + s2 * djj + cs2 * dij;
+                        dm[j * norb + j] = s2 * dii + c2 * djj - cs2 * dij;
+                        dm[i * norb + j] = dm[j * norb + i] = (c2 - s2) * dij + c * s * (djj - dii);
+                    }
+                    for (int64_t k = 0; k < norb; k++) {
+                        const double uki = u[k * norb + i];
+                        const double ukj = u[k * norb + j];
+                        u[k * norb + i] = c * uki + s * ukj;
+                        u[k * norb + j] = -s * uki + c * ukj;
+                    }
+                }
             }
         }
         double cur_l = 0.0;
