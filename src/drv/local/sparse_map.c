@@ -711,6 +711,38 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
 
     /* Single O(N) parallel pass over aux shells to populate local g_lmo[i] */
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    if (full_domain && !w->df.mf.rm12) {
+        const int64_t naux = sm->naux;
+        const int64_t aux0 = w->df.offs[nbas];
+        sm->v2c = calloc((size_t)(naux * naux), sizeof(double));
+        if (!sm->v2c) {
+            gdft_arena_free(mark);
+            gdft_smap_free(sm, job);
+            return -1;
+        }
+#pragma omp parallel num_threads(nth) if (nth > 1 && naux_sh >= 4)
+        {
+            double *b2 = gdft_scr(0, (size_t)(max_sh_fn * max_sh_fn) * sizeof(double));
+            double *w2 = sm->w2 > 0 ? gdft_scr(1, (size_t)sm->w2 * sizeof(double)) : NULL;
+#pragma omp for schedule(dynamic, 2)
+            for (int64_t a = 0; a < naux_sh; a++) {
+                const int64_t sa = nbas + a;
+                const int64_t oa = w->df.offs[sa] - aux0, da = w->df.offs[sa + 1] - w->df.offs[sa];
+                for (int64_t b = a; b < naux_sh; b++) {
+                    const int64_t sb = nbas + b;
+                    const int64_t ob = w->df.offs[sb] - aux0, db = w->df.offs[sb + 1] - w->df.offs[sb];
+                    int shs[2] = { (int)sa, (int)sb };
+                    smap_intg(job->ci->eri2c, b2, shs, m, &w->df, NULL, w2);
+                    for (int64_t kb = 0; kb < db; kb++)
+                        for (int64_t ka = 0; ka < da; ka++) {
+                            const double val = b2[kb * da + ka];
+                            sm->v2c[(oa + ka) * naux + (ob + kb)] = val;
+                            sm->v2c[(ob + kb) * naux + (oa + ka)] = val;
+                        }
+                }
+            }
+        }
+    }
 #pragma omp parallel num_threads(nth) if (nth > 1 && naux_sh >= 4)
     {
         double *b3 = gdft_scr(0, (size_t)(max_sh_fn * max_sh_fn * max_sh_fn) * sizeof(double));

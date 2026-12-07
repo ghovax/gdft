@@ -124,6 +124,22 @@ static void add3(vecs *s, const double *v) {
     if (s->n == s->cap) { s->cap = s->cap * 2 + 64; s->v = pg_trealloc(s->v, (size_t)s->cap * 3 * sizeof(double)); }
     memcpy(s->v + 3 * s->n++, v, 3 * sizeof(double));
 }
+typedef struct {
+    int64_t z;
+    double r;
+    int idx;
+} pg_shell_key;
+
+static int pg_cmp_shell_key(const void *a, const void *b) {
+    const pg_shell_key *ka = (const pg_shell_key *)a;
+    const pg_shell_key *kb = (const pg_shell_key *)b;
+    if (ka->z != kb->z)
+        return (ka->z > kb->z) - (ka->z < kb->z);
+    if (ka->r != kb->r)
+        return (ka->r > kb->r) - (ka->r < kb->r);
+    return (ka->idx > kb->idx) - (ka->idx < kb->idx);
+}
+
 /* directions that may carry a rotation axis or mirror normal, from the shape of the inertia tensor */
 static vecs directions(const int64_t *z, const double *x, int n, const double *moments, const double *axes, int linear) {
     vecs out = {0};
@@ -146,28 +162,39 @@ static vecs directions(const int64_t *z, const double *x, int n, const double *m
         return out;
     }
     /* Generate candidate midpoints/diffs from the smallest non-zero radial shell with >= 2 same-element atoms */
-    double *rad = pg_tmalloc((size_t)n * sizeof(double));
-    for (int i = 0; i < n; i++) rad[i] = snorm(x + 3 * i);
-    int *shell = pg_tmalloc((size_t)n * sizeof(int));
-    int nshell = 0, best_cnt = n + 1;
+    pg_shell_key *keys = pg_tmalloc((size_t)n * sizeof(pg_shell_key));
+    int nkey = 0;
     for (int i = 0; i < n; i++) {
-        if (rad[i] <= 1e-4) continue;
-        int cnt = 0;
-        for (int j = 0; j < n; j++)
-            if (z[j] == z[i] && fabs(rad[j] - rad[i]) <= 1e-2) cnt++;
+        const double r = snorm(x + 3 * i);
+        if (r > 1e-4) {
+            keys[nkey].z = z[i];
+            keys[nkey].r = r;
+            keys[nkey].idx = i;
+            nkey++;
+        }
+    }
+    if (nkey > 1)
+        qsort(keys, (size_t)nkey, sizeof(pg_shell_key), pg_cmp_shell_key);
+    int best_start = 0, nshell = 0, best_cnt = n + 1;
+    int pos = 0;
+    while (pos < nkey) {
+        int end = pos + 1;
+        while (end < nkey && keys[end].z == keys[pos].z && keys[end].r - keys[pos].r <= 1e-2)
+            end++;
+        const int cnt = end - pos;
         if (cnt >= 2 && cnt < best_cnt) {
             best_cnt = cnt;
-            nshell = 0;
-            for (int j = 0; j < n; j++)
-                if (z[j] == z[i] && fabs(rad[j] - rad[i]) <= 1e-2) shell[nshell++] = j;
+            best_start = pos;
+            nshell = cnt;
         }
+        pos = end;
     }
     vecs mid = {0}, diff = {0};
     if (nshell >= 2) {
         for (int ii = 0; ii < nshell; ii++) {
-            const int i = shell[ii];
+            const int i = keys[best_start + ii].idx;
             for (int jj = ii + 1; jj < nshell; jj++) {
-                const int j = shell[jj];
+                const int j = keys[best_start + jj].idx;
                 double m[3], d[3];
                 for (int k = 0; k < 3; k++) { m[k] = (x[3 * i + k] + x[3 * j + k]) / 2; d[k] = x[3 * i + k] - x[3 * j + k]; }
                 add3(&mid, m);
