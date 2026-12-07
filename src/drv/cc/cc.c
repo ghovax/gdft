@@ -2783,7 +2783,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
             : 0;
         const size_t p1_bytes =
             4 * cc_align64((size_t)(nfit * npao) * sizeof(double)) /* bi_raw, bj_raw, bi_loc, bj_loc */
-            + 5 * cc_align64((size_t)(npao * npao) * sizeof(double)) /* kij, tij, ttij, d_ij, u_pno */
+            + 6 * cc_align64((size_t)(npao * npao) * sizeof(double)) /* kij, tij, ttij, d_ij, u_raw, fp_m */
             + 2 * cc_align64((size_t)npao * sizeof(double)) /* occ_p, ep */
             + p1_loc_extra;
         const int nth_p1 = dlpno_omp_threads(nth, p1_bytes, scr_mem_cap);
@@ -2873,6 +2873,7 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                 /* Semicanonicalize PNOs using diagonal Fock ec */
                 double *fp_m = cc_tbuf_alloc(&tb, (size_t)(np * np) * sizeof(double), 0);
                 double *ep = cc_tbuf_alloc(&tb, (size_t)np * sizeof(double), 0);
+                if (!fp_m || !ep) continue;
                 for (int64_t a = 0; a < np; a++)
                     for (int64_t b = a; b < np; b++) {
                         double s = 0.0;
