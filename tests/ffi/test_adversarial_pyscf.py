@@ -257,7 +257,8 @@ def test_close_contact_diffuse_he4_posthf_vs_pyscf() -> None:
         float(np.max(np.abs(mf_g.Hessian().kernel() - mf_p.Hessian().kernel()))) < 1e-4
     )
 
-    assert abs(gmp.MP2(mf_g).run().e_tot - pmp.MP2(mf_p).run().e_tot) < 1e-5
+    mp_p = pmp.MP2(mf_p).density_fit(auxbasis="cc-pvqz-ri").run()
+    assert abs(gmp.MP2(mf_g).run().e_tot - mp_p.e_tot) < 1e-5
     cc_p = pcc.CCSD(mf_p).run()
     cc_g = gcc.CCSD(mf_g).run()
     # Default VeryTightPNO DLPNO-CCSD(T1) activates for v=88 > 28 (>99.85% recovery on 0.65 A crushed He4)
