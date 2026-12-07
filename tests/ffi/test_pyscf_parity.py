@@ -28,6 +28,7 @@ from gdft import (
     scf,
     solvent,
     tdscf,
+    x2c,
 )
 
 _H2O_ATOM = "O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587"
@@ -288,7 +289,9 @@ def test_explicit_method_switches() -> None:
     cas = mcscf.CASSCF(mf, 2, 2)
     cas_dmrg = cas.DMRG()
     cas_shci = cas.SHCI()
-    assert cas.fcisolver == "fci" and cas_dmrg.fcisolver == "dmrg" and cas_shci.fcisolver == "shci"
+    assert cas.fcisolver == "fci"
+    assert cas_dmrg.fcisolver == "dmrg"
+    assert cas_shci.fcisolver == "shci"
 
 
 def test_pyscf_mole_scf_contrasts() -> None:
