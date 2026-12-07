@@ -2293,27 +2293,33 @@ static void dlpno_build_bvv_loc(const gdft_blas *bl, int64_t n, int64_t n_loc, i
 }
 
 /* Build auxiliary slice B_vv(qn, nv, nv) for [q0, q0 + qn) from AO dfb and dt(n, nv) using active-AO sparsity. */
-/* Project precomputed global virtual (rs|mu) tensor k_m(vtri, v) into TNO space ek_out(nt^2, nt). */
+/* Project precomputed global virtual (u; r<=s) tensor k_m(v, vtri) into TNO space ek_out(nt^2, nt). */
 static void dlpno_ek_from_k(const gdft_blas *bl, int64_t v, int64_t vtri, int64_t nt,
     const double *restrict k_m, const double *restrict u_t,
     double *restrict m1_buf, double *restrict s_blk, double *restrict t_blk,
     double *restrict e_mat, double *restrict ek_out) {
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, vtri, nt, v, 1.0, k_m, v, u_t, nt, 0.0, m1_buf, nt);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nt, vtri, v, 1.0, u_t, nt, k_m, vtri, 0.0, m1_buf, vtri);
     const int64_t nt2 = nt * nt;
     const int64_t cb = 8;
     for (int64_t c0 = 0; c0 < nt; c0 += cb) {
         const int64_t cn = (nt - c0) < cb ? (nt - c0) : cb;
         for (int64_t cc = 0; cc < cn; cc++) {
-            const int64_t c = c0 + cc;
+            const double *src = m1_buf + (c0 + cc) * vtri;
             double *sm = s_blk + cc * v * v;
-            int64_t rs = 0;
             for (int64_t r = 0; r < v; r++) {
-                sm[r * v + r] = m1_buf[rs * nt + c];
-                rs++;
-                for (int64_t s = r + 1; s < v; s++, rs++) {
-                    const double val = m1_buf[rs * nt + c];
-                    sm[r * v + s] = val;
-                    sm[s * v + r] = val;
+                memcpy(sm + r * v + r, src, (size_t)(v - r) * sizeof(double));
+                src += (v - r);
+            }
+            for (int64_t r0 = 0; r0 < v; r0 += 32) {
+                const int64_t rmax = (r0 + 32 < v) ? (r0 + 32) : v;
+                for (int64_t s0 = r0; s0 < v; s0 += 32) {
+                    const int64_t smax = (s0 + 32 < v) ? (s0 + 32) : v;
+                    for (int64_t r = r0; r < rmax; r++) {
+                        const double *sr = sm + r * v;
+                        const int64_t sb = (s0 > r + 1) ? s0 : (r + 1);
+                        for (int64_t s = sb; s < smax; s++)
+                            sm[s * v + r] = sr[s];
+                    }
                 }
             }
         }
@@ -5373,9 +5379,9 @@ int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
                             const int64_t r0 = b * rb_v;
                             if (r0 >= vtri) continue;
                             const int64_t rn = (vtri - r0) < rb_v ? (vtri - r0) : rb_v;
-                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, rn, v, nfit, 1.0,
-                                bvv_pack + r0, vtri, bov_vir + i * nfit * v, v, 0.0,
-                                k_all + (i * vtri + r0) * v, v);
+                            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, rn, nfit, 1.0,
+                                bov_vir + i * nfit * v, v, bvv_pack + r0, vtri, 0.0,
+                                k_all + i * v * vtri + r0, vtri);
                         }
                         if (bl->set_threads && sv_ka > 0) bl->set_threads(sv_ka);
 #pragma omp parallel num_threads(nth) if (nth > 1)
