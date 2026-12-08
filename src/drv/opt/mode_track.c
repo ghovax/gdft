@@ -469,7 +469,7 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
 
     int status = 0, n_hv = 0, r = 0;
 
-    /* Step 1: Sketch Y = A * S with s Rademacher vectors and QR-orthonormalize into Q (rank r <= s). */
+    /* Sketch Y = A * S with s Rademacher vectors and QR-orthonormalize into Q (rank r <= s). */
     for (int k = 0; !status && k < s; k++) {
         for (int i = 0; i < dof; i++)
             v[i] = mt_rademacher(&rng);
@@ -503,7 +503,7 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
     if (!Vlan || !Tmat || !Tev)
         status = -1;
 
-    /* Step 2: Unbiased top-subspace trace Tr(Q^T A^{1/2} Q) = sum_{j=0}^{r-1} q_j^T A^{1/2} q_j via Lanczos on A. */
+    /* Unbiased top-subspace trace Tr(Q^T A^{1/2} Q) = sum_{j=0}^{r-1} q_j^T A^{1/2} q_j via Lanczos on A. */
     double tr_sub = 0.0;
     for (int j = 0; !status && j < r; j++) {
         memcpy(Vlan, Q + (size_t)j * (size_t)dof, (size_t)dof * sizeof(double));
@@ -556,7 +556,7 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
         }
     }
 
-    /* Step 3: Unbiased deflated SLQ for Tr((I - Q Q^T) A^{1/2} (I - Q Q^T)) via Lanczos on full A. */
+    /* Unbiased deflated SLQ for Tr((I - Q Q^T) A^{1/2} (I - Q Q^T)) via Lanczos on full A. */
     double tr_rem = 0.0;
     const int rem_dim = n_int - r;
     if (!status && rem_dim > 0 && g > 0) {

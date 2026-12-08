@@ -1,5 +1,4 @@
 #include "../../include/gdft/gdft_trc.h"
-#include "gdft/gdft_bcsr.h"
 #include "gdft/gdft_align.h"
 #include "gdft_arena.h"
 #include "gdft_hint.h"
@@ -536,8 +535,6 @@ void gdft_pm7_run(const model_t *model, const double *xyz, const double *restart
     else
         scf_init_dens(model, init);
     scf_run(model, &geom, init, model->scf->stab_tries, &state);
-    if (state.conv && norb >= 256 && model->scf->stab_tries == 0 && (coeffs || mo_eps))
-        diag(model, norb, state.fock, state.vecs, state.orb_e);
     summary[0] = state.energy;
     summary[1] = state.elec;
     summary[2] = geom.core_rep;
@@ -2504,27 +2501,6 @@ void scf_init_dens(const model_t *model, double *dens) {
     gdft_arena_free(mark);
 }
 
-static int nddo_sp2_dens(const model_t *model, int64_t norb, const double *fock, double *dens_out, int nthreads) {
-    const double fac = (model->spins == 1) ? 2.0 : 1.0;
-    const int nth = nthreads > 0 ? nthreads : 1;
-    const gdft_mark mk = gdft_arena_mark();
-    for (int64_t s = 0; s < model->spins; s++) {
-        gdft_bcsr fb = { 0 }, pb = { 0 };
-        if (gdft_bcsr_from_dense(norb, 16, fock + s * norb * norb, 1e-8, &fb) != 0
-            || gdft_bcsr_sp2(model->blas, model->occ[s], &fb, 1e-8, 1e-8, 60, &pb, NULL, nth) != 0
-            || gdft_bcsr_to_dense(&pb, dens_out + s * norb * norb) != 0) {
-            gdft_arena_free(mk);
-            return -1;
-        }
-        if (fac != 1.0) {
-            double *ds = dens_out + s * norb * norb;
-            for (int64_t k = 0; k < norb * norb; k++) ds[k] *= fac;
-        }
-    }
-    gdft_arena_free(mk);
-    return 0;
-}
-
 static void diag(const model_t *model, int64_t norb, const double *fock, double *vecs, double *energies) {
     for (int64_t s = 0; s < model->spins; s++) {
         memcpy(vecs + s * norb * norb, fock + s * norb * norb, (size_t)(norb * norb) * sizeof(double));
@@ -2556,20 +2532,8 @@ static void converge(const model_t *model, const geom_t *geom, const double *ini
         for (int64_t s = 0; s < model->spins; s++) {
             const double *dens = state->dens + s * square, *fock = state->fock + s * square;
             elec_sum += dot_prod(dens, geom->mat, square) + dot_prod(dens, fock, square);
-            /* the Pulay commutator FP - PF of symmetric F and P (BCSR for norb >= 256) */
-            int used_bcsr = 0;
-            if (norb >= 256) {
-                const gdft_mark cm = gdft_arena_mark();
-                gdft_bcsr fb = { 0 }, pb = { 0 }, fpb = { 0 };
-                if (gdft_bcsr_from_dense(norb, 16, fock, 1e-8, &fb) == 0
-                    && gdft_bcsr_from_dense(norb, 16, dens, 1e-8, &pb) == 0
-                    && gdft_bcsr_gemm(model->blas, &fb, &pb, 1.0, 1e-8, &fpb, nth) == 0
-                    && gdft_bcsr_to_dense(&fpb, prod) == 0)
-                    used_bcsr = 1;
-                gdft_arena_free(cm);
-            }
-            if (!used_bcsr)
-                mul(model->blas, 0, 0, norb, norb, norb, fock, dens, prod);
+            /* the Pulay commutator FP - PF of symmetric F and P */
+            mul(model->blas, 0, 0, norb, norb, norb, fock, dens, prod);
             for (int64_t i = 0; i < norb; i++)
                 for (int64_t j = 0; j < norb; j++) {
                     const double value = prod[i * norb + j] - prod[j * norb + i];
@@ -2584,7 +2548,7 @@ static void converge(const model_t *model, const geom_t *geom, const double *ini
         const double gtol = iter >= 40 ? fmax(cfg->err_tol, 3e-4) : cfg->err_tol;
         if (iter > 0 && largest < 0.08 && fabs(e - prev) <= etol && largest < gtol) {
             state->conv = 1;
-            if (need_vecs || norb < 256)
+            if (need_vecs)
                 diag(model, norb, state->fock, state->vecs, state->orb_e);
             break;
         }
@@ -2609,10 +2573,8 @@ static void converge(const model_t *model, const geom_t *geom, const double *ini
             diis_xtrap(model->blas, &diis, zeff);
             tgt = zeff;
         }
-        if (norb < 256 || nddo_sp2_dens(model, norb, tgt, state->dens, nth) != 0) {
-            diag(model, norb, tgt, state->vecs, state->orb_e);
-            orb_dens(model, state->vecs, state->dens);
-        }
+        diag(model, norb, tgt, state->vecs, state->orb_e);
+        orb_dens(model, state->vecs, state->dens);
         prev = e;
         prev_err = largest;
     }

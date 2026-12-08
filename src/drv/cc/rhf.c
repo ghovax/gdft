@@ -630,8 +630,9 @@ int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfi
     const double *b_oo, const double *b_ov, const double *b_vv,
     const double *ex_oooo, const double *ex_ooov, const double *ex_ovov,
     const double *ex_oovv, const double *ex_vvov, const double *ex_vvvv,
-    const double *eps_o, const double *eps_v, int kind, int maxit, double tol,
+    const double *eps_o, const double *eps_v, int kind, int maxit, int diis_max, double tol,
     double *e_corr, double **out_t1, double **out_t2) {
+    const int n_diis = (diis_max > 0 && diis_max <= CC_DIIS_CAP) ? diis_max : (diis_max > CC_DIIS_CAP ? CC_DIIS_CAP : CC_DIIS);
     GDFT_SPAN_FN("cc");
     const int use_exact = (ex_oooo != NULL);
     const int triples = (kind == 1 || kind == 3 || kind == 7);
@@ -693,9 +694,9 @@ int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfi
     double *tmp_x = gdft_take((size_t)namp * sizeof(double));
     double *tau_p = gdft_take((size_t)(op * vp) * sizeof(double));
     double *tau_m = (om > 0 && vm > 0) ? gdft_take((size_t)(om * vm) * sizeof(double)) : NULL;
-    double *d_x[CC_DIIS], *d_e[CC_DIIS];
+    double *d_x[CC_DIIS_CAP], *d_e[CC_DIIS_CAP];
     int diis_ok = 1;
-    for (int i = 0; i < CC_DIIS; i++) {
+    for (int i = 0; i < n_diis; i++) {
         d_x[i] = gdft_take((size_t)namp * sizeof(double));
         d_e[i] = gdft_take((size_t)namp * sizeof(double));
         if (!d_x[i] || !d_e[i]) diis_ok = 0;
@@ -782,13 +783,13 @@ int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfi
             if (rmax > 5.0 * prev_r && it > 2) diis_cnt = 0;
             prev_r = rmax;
             int slot;
-            if (diis_cnt < CC_DIIS) {
+            if (diis_cnt < n_diis) {
                 slot = diis_cnt++;
             } else {
                 double *tx = d_x[0], *te = d_e[0];
-                for (int k = 0; k < CC_DIIS - 1; k++) { d_x[k] = d_x[k + 1]; d_e[k] = d_e[k + 1]; }
-                d_x[CC_DIIS - 1] = tx; d_e[CC_DIIS - 1] = te;
-                slot = CC_DIIS - 1;
+                for (int k = 0; k < n_diis - 1; k++) { d_x[k] = d_x[k + 1]; d_e[k] = d_e[k + 1]; }
+                d_x[n_diis - 1] = tx; d_e[n_diis - 1] = te;
+                slot = n_diis - 1;
             }
             memcpy(d_x[slot], t1, (size_t)ov * sizeof(double));
             memcpy(d_x[slot] + ov, t2, (size_t)o2v2 * sizeof(double));

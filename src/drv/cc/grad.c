@@ -695,8 +695,9 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
     {
         const gdft_mark lmark = gdft_arena_mark();
         const int64_t ntot = ov + o2v2;
-        double *d_x[CC_DIIS], *d_e[CC_DIIS];
-        for (int s = 0; s < CC_DIIS; s++) {
+        const int n_diis = (job->cc_diis_max > 0 && job->cc_diis_max <= CC_DIIS_CAP) ? job->cc_diis_max : (job->cc_diis_max > CC_DIIS_CAP ? CC_DIIS_CAP : CC_DIIS);
+    double *d_x[CC_DIIS_CAP], *d_e[CC_DIIS_CAP];
+        for (int s = 0; s < n_diis; s++) {
             d_x[s] = gdft_take((size_t)ntot * sizeof(double));
             d_e[s] = gdft_take((size_t)ntot * sizeof(double));
         }
@@ -885,11 +886,11 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
                         }
             if (rmax < tol)
                 break;
-            const int slot = diis_cnt < CC_DIIS ? diis_cnt++ : CC_DIIS - 1;
-            if (diis_cnt == CC_DIIS && d_x[0] != d_x[CC_DIIS - 1]) {
+            const int slot = diis_cnt < n_diis ? diis_cnt++ : n_diis - 1;
+            if (diis_cnt == n_diis && d_x[0] != d_x[n_diis - 1]) {
                 double *tx = d_x[0], *te = d_e[0];
-                for (int s = 0; s < CC_DIIS - 1; s++) d_x[s] = d_x[s + 1], d_e[s] = d_e[s + 1];
-                d_x[CC_DIIS - 1] = tx, d_e[CC_DIIS - 1] = te;
+                for (int s = 0; s < n_diis - 1; s++) d_x[s] = d_x[s + 1], d_e[s] = d_e[s + 1];
+                d_x[n_diis - 1] = tx, d_e[n_diis - 1] = te;
             }
             memcpy(d_x[slot], l1, (size_t)ov * sizeof(double));
             memcpy(d_x[slot] + ov, l2, (size_t)o2v2 * sizeof(double));
@@ -1451,8 +1452,9 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
     if (maxit > 0 && o > 0 && v > 0) {
         const gdft_mark lmark = gdft_arena_mark();
         const int64_t ntot = ov + o2v2;
-        double *d_x[CC_DIIS], *d_e[CC_DIIS];
-        for (int s = 0; s < CC_DIIS; s++) {
+        const int n_diis = (job->cc_diis_max > 0 && job->cc_diis_max <= CC_DIIS_CAP) ? job->cc_diis_max : (job->cc_diis_max > CC_DIIS_CAP ? CC_DIIS_CAP : CC_DIIS);
+    double *d_x[CC_DIIS_CAP], *d_e[CC_DIIS_CAP];
+        for (int s = 0; s < n_diis; s++) {
             d_x[s] = gdft_take((size_t)ntot * sizeof(double));
             d_e[s] = gdft_take((size_t)ntot * sizeof(double));
         }
@@ -1566,11 +1568,11 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
                 }
             if (rmax < tol)
                 break;
-            const int slot = diis_cnt < CC_DIIS ? diis_cnt++ : CC_DIIS - 1;
-            if (diis_cnt == CC_DIIS && d_x[0] != d_x[CC_DIIS - 1]) {
+            const int slot = diis_cnt < n_diis ? diis_cnt++ : n_diis - 1;
+            if (diis_cnt == n_diis && d_x[0] != d_x[n_diis - 1]) {
                 double *tx = d_x[0], *te = d_e[0];
-                for (int s = 0; s < CC_DIIS - 1; s++) d_x[s] = d_x[s + 1], d_e[s] = d_e[s + 1];
-                d_x[CC_DIIS - 1] = tx, d_e[CC_DIIS - 1] = te;
+                for (int s = 0; s < n_diis - 1; s++) d_x[s] = d_x[s + 1], d_e[s] = d_e[s + 1];
+                d_x[n_diis - 1] = tx, d_e[n_diis - 1] = te;
             }
             memcpy(d_x[slot], l1, (size_t)ov * sizeof(double));
             memcpy(d_x[slot] + ov, l2, (size_t)o2v2 * sizeof(double));

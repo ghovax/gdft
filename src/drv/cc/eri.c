@@ -25,7 +25,7 @@ int cc_eri_build_packed(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     const int nbas = m->nbas, natm = m->natm;
     const int64_t n = w->n, np_ao = n * (n + 1) / 2;
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
-    const double tol = 1e-12;
+    const double tol = job->cc_schwarz_tol > 0.0 ? job->cc_schwarz_tol : 1e-12;
 
     const gdft_mark am = gdft_arena_mark();
     void *opt = NULL;
@@ -164,7 +164,7 @@ int cc_eri_ao2mo_sym(const gdft_blas *bl, int64_t n, int64_t m, const double *er
     const int saved = bl->get_threads ? bl->get_threads() : 0;
     if (bl->set_threads) bl->set_threads(1);
 
-    /* Stage 1: eri_pk[pq, rs_ao] -> half[pq, rs_mo] */
+    /* Transform right pair index from AO to MO: eri_pk[pq_ao, rs_ao] to half[pq_ao, rs_mo] */
     const int64_t nt1 = (np_ao + TILE - 1) / TILE;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
@@ -200,7 +200,7 @@ int cc_eri_ao2mo_sym(const gdft_blas *bl, int64_t n, int64_t m, const double *er
         gdft_arena_free(tm);
     }
 
-    /* Stage 2: half[pq_ao, rs_mo] -> mo_pk[pq_mo, rs_mo] */
+    /* Transform left pair index from AO to MO: half[pq_ao, rs_mo] to mo_pk[pq_mo, rs_mo] */
     const int64_t nt2 = (mp + TILE - 1) / TILE;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {

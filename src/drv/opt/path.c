@@ -359,7 +359,7 @@ int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz
     active[0] = 0;
     active[n_img - 1] = 0;
 
-    /* Phase 1: Double-ended growth from left (nL) and right (nR) frontiers. */
+    /* Double-ended string growth from left (nL) and right (nR) frontiers. */
     int nL = 1, nR = 1; /* number of nodes including endpoints on each side */
     int iters = 0;
     while (!status && (nL + nR) < n_img && iters < max_it / 2) {
@@ -432,7 +432,7 @@ int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz
         }
     }
 
-    /* Phase 2: Reparameterize grown string uniformly by arc length & refine with Climbing-Image L-BFGS! */
+    /* Reparameterize grown string uniformly by arc length and refine with Climbing-Image L-BFGS. */
     int converged = 0, ts_idx = 1;
     double max_frc = 1.0e30;
     if (!status) {

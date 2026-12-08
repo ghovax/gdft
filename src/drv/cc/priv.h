@@ -19,7 +19,7 @@
 #define CC_VEC_REDUCE
 #endif
 
-enum { CC_MAXIT = 150, CC_DIIS = 8 };
+enum { CC_MAXIT = 150, CC_DIIS = 8, CC_DIIS_CAP = 32 };
 #define CC_TOL 1e-7
 
 typedef struct {
@@ -50,7 +50,7 @@ int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfi
     const double *b_oo, const double *b_ov, const double *b_vv,
     const double *ex_oooo, const double *ex_ooov, const double *ex_ovov,
     const double *ex_oovv, const double *ex_vvov, const double *ex_vvvv,
-    const double *eps_o, const double *eps_v, int kind, int maxit, double tol,
+    const double *eps_o, const double *eps_v, int kind, int maxit, int diis_max, double tol,
     double *e_corr, double **out_t1, double **out_t2);
 int cc_uhf_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples,
     int maxit, double tol, double *e_corr);

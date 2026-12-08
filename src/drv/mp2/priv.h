@@ -208,8 +208,6 @@ void mp2_hess_finalize(int natm, int64_t nx, double wt, double *h_mp2, double *h
 int mp2_select_aux_roles(const gdft_wfn *w, const gdft_dfit **df_jk, const gdft_dfit **df_ri);
 int mp2_hess_contract(mp2_hess_ctx *ctx, double wt, double *hess, double *dipd);
 int mp2_hess_contract_gammax_batch(mp2_hess_ctx *restrict ctx, int64_t x0, int64_t xw, double *const *restrict gx_b);
-int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    const gdft_cphf_nuc *nuc, double wt, double c_os, double c_ss, double *hess, double *dipd);
 int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx);
 
 /* Minimax Laplace-Transformed DF-MP2 (O(N^4) opposite-spin and SOS-MP2) */

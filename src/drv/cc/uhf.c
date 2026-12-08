@@ -430,7 +430,8 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t no, int64_t nv,
     const double *g_oooo, const double *g_ooov, const double *g_ovov,
     const double *g_oovv, const double *g_vovv, const double *g_ejab,
     const double *g_vvvv, const double *eps_o, const double *eps_v,
-    int triples, int maxit, double tol, double *e_corr) {
+    int triples, int maxit, int diis_max, double tol, double *e_corr) {
+    const int n_diis = (diis_max > 0 && diis_max <= CC_DIIS_CAP) ? diis_max : (diis_max > CC_DIIS_CAP ? CC_DIIS_CAP : CC_DIIS);
     GDFT_SPAN_FN("cc");
     const int64_t no2 = no * no, nv2 = nv * nv, nov = no * nv, n2 = no2 * nv2;
     const int64_t om = no * (no - 1) / 2, vm = nv * (nv - 1) / 2, namp = nov + n2;
@@ -467,9 +468,9 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t no, int64_t nv,
     double *tmp_x = gdft_take((size_t)namp * sizeof(double));
     double *tau_m = (om > 0 && vm > 0) ? gdft_take((size_t)(om * vm) * sizeof(double)) : NULL;
     double *r2_m = (om > 0 && vm > 0) ? gdft_take((size_t)(om * vm) * sizeof(double)) : NULL;
-    double *d_x[CC_DIIS], *d_e[CC_DIIS];
+    double *d_x[CC_DIIS_CAP], *d_e[CC_DIIS_CAP];
     int diis_ok = 1;
-    for (int i = 0; i < CC_DIIS; i++) {
+    for (int i = 0; i < n_diis; i++) {
         d_x[i] = gdft_take((size_t)namp * sizeof(double));
         d_e[i] = gdft_take((size_t)namp * sizeof(double));
         if (!d_x[i] || !d_e[i]) diis_ok = 0;
@@ -533,13 +534,13 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t no, int64_t nv,
         if (rmax > 5.0 * prev_r && iter > 2) diis_cnt = 0;
         prev_r = rmax;
         int slot;
-        if (diis_cnt < CC_DIIS) {
+        if (diis_cnt < n_diis) {
             slot = diis_cnt++;
         } else {
             double *tx = d_x[0], *te = d_e[0];
-            for (int k = 0; k < CC_DIIS - 1; k++) { d_x[k] = d_x[k + 1]; d_e[k] = d_e[k + 1]; }
-            d_x[CC_DIIS - 1] = tx; d_e[CC_DIIS - 1] = te;
-            slot = CC_DIIS - 1;
+            for (int k = 0; k < n_diis - 1; k++) { d_x[k] = d_x[k + 1]; d_e[k] = d_e[k + 1]; }
+            d_x[n_diis - 1] = tx; d_e[n_diis - 1] = te;
+            slot = n_diis - 1;
         }
         memcpy(d_x[slot], t1, (size_t)nov * sizeof(double));
         memcpy(d_x[slot] + nov, t2, (size_t)n2 * sizeof(double));
@@ -575,7 +576,7 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t no, int64_t nv,
 static int cc_uhf_assemble_and_solve(const gdft_blas *bl, int nth,
     int64_t oa, int64_t ob, int64_t va, int64_t vb,
     const double *mo_aa, const double *mo_bb, const double *mo_ab,
-    const double *eps_o, const double *eps_v, int triples, int maxit, double tol, double *e_corr) {
+    const double *eps_o, const double *eps_v, int triples, int maxit, int diis_max, double tol, double *e_corr) {
     const int64_t no = oa + ob, nv = va + vb;
     const int64_t no2 = no * no, nv2 = nv * nv, nov = no * nv;
     const int64_t ma = oa + va, mb = ob + vb;
@@ -656,7 +657,7 @@ static int cc_uhf_assemble_and_solve(const gdft_blas *bl, int nth,
     #undef ASYM
 
     const int st = uhf_solve(bl, nth, no, nv, g_oooo, g_ooov, g_ovov, g_oovv, g_vovv, g_ejab,
-        g_vvvv, eps_o, eps_v, triples, maxit, tol, e_corr);
+        g_vvvv, eps_o, eps_v, triples, maxit, diis_max, tol, e_corr);
     gdft_big_free(g_vvvv);
     gdft_arena_free(am);
     return st;
@@ -720,7 +721,7 @@ int cc_uhf_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, i
     for (int64_t a = 0; a < vb; a++) eps_v[va + a] = eb[core + ob + a];
 
     const int st = cc_uhf_assemble_and_solve(bl, nth, oa, ob, va, vb, mo_aa, mo_bb, mo_ab,
-        eps_o, eps_v, triples, maxit, tol, e_corr);
+        eps_o, eps_v, triples, maxit, job->cc_diis_max > 0 ? job->cc_diis_max : CC_DIIS, tol, e_corr);
     gdft_big_free(mo_aa); gdft_big_free(mo_bb); gdft_big_free(mo_ab);
     gdft_arena_free(am);
     return st;
@@ -774,7 +775,7 @@ int cc_uhf_exact_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
 
     if (st == 0)
         st = cc_uhf_assemble_and_solve(bl, nth, oa, ob, va, vb, mo_aa, mo_bb, mo_ab,
-            eps_o, eps_v, triples, maxit, tol, e_corr);
+            eps_o, eps_v, triples, maxit, job->cc_diis_max > 0 ? job->cc_diis_max : CC_DIIS, tol, e_corr);
     gdft_big_free(mo_aa); gdft_big_free(mo_bb); gdft_big_free(mo_ab);
     gdft_arena_free(am);
     return st;

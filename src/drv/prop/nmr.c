@@ -510,7 +510,7 @@ static int nmr_solve_bpcg(const gdft_wfn *w, const gdft_job *job, const gdft_mol
         }
         gamma[b] = g0;
     }
-    const double nmr_tol = _NMR_CPHF_TOL * (1.0 + rhs_max);
+    const double nmr_tol = (job->nmr_tol > 0.0 ? job->nmr_tol : _NMR_CPHF_TOL) * (1.0 + rhs_max);
     for (int it = 0; it < _NMR_CPHF_MAXIT; it++) {
         double rmax = 0.0;
         for (int64_t k = 0; k < 3 * vo; k++) {

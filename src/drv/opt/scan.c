@@ -192,7 +192,9 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
                 hinv[i * dof + i] = 0.5;
             double e_true = 0.0, e_best = 1e300;
             int reset_h = 1;
-            for (int it = 0; it < 30; it++) {
+            const int scan_maxit = job->scan_maxit > 0 ? job->scan_maxit : 32;
+            const double scan_gtol = job->scan_gtol > 0.0 ? job->scan_gtol : 5e-4;
+            for (int it = 0; it < scan_maxit; it++) {
                 /* Enforce exact constraint manifold before every energy/gradient evaluation */
                 for (int proj_it = 0; proj_it < 4; proj_it++)
                     for (int m = 0; m < nm; m++)
@@ -262,7 +264,7 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
                 for (int i = 0; i < dof; i++)
                     if (fabs(g[i]) > gmax)
                         gmax = fabs(g[i]);
-                if (gmax < 5e-4)
+                if (gmax < scan_gtol)
                     break;
                 gdft_bfgs_step(dof, reset_h, x, xp, g, gp, hinv, 0.15);
                 reset_h = 0;

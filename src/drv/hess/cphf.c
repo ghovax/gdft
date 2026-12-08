@@ -75,7 +75,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
     memset(c, 0, sizeof(*c));
     c->w = w, c->job = job, c->m = m, c->grid = grid, c->ns = m->nspin, c->n = w->n, c->nmo = w->nmo;
     c->maxit = job->cphf_maxit > 0 ? job->cphf_maxit : CPHF_MAXIT;
-    c->err = job->cphf_conv > 0.0 ? job->cphf_conv : CPHF_ERR;
+    c->err = job->cphf_conv > 0.0 ? job->cphf_conv : (job->cphf_tol > 0.0 ? job->cphf_tol : CPHF_ERR);
     c->batch = max_batch > 0 && max_batch < CPHF_BATCH ? max_batch : CPHF_BATCH;
     c->hyb = (double)job->func->hyb_x;
     c->hyb_lr = (double)job->func->hyb_lr;

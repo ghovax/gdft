@@ -117,7 +117,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     double *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
     double *c_plus = coeff, *c_minus = coeff + cap * gcap;
     const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : TD_MAXIT;
-    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (TD_RESID);
+    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (op->job->td_tol > 0.0 ? op->job->td_tol : TD_RESID);
     for (int it = 0; it < maxit; it++) {
         const int64_t nnew = size - fresh;
         if (nnew > 0 && td_apply(op, nnew, basis + fresh * dim, triplet, paired, img + fresh * dim, paired ? imgm + fresh * dim : NULL))
@@ -505,7 +505,7 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
     const int64_t full_dim = op->o * op->v;
     const int64_t ns = want < full_dim ? want : full_dim;
     const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : TD_MAXIT;
-    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (TD_RESID);
+    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (op->job->td_tol > 0.0 ? op->job->td_tol : TD_RESID);
 
     out->energy = malloc((size_t)ns * sizeof(double));
     out->plus = malloc((size_t)(ns * full_dim) * sizeof(double));
@@ -1341,7 +1341,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     double *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
     double *c_plus = coeff, *c_minus = coeff + cap * gcap;
     const int maxit = job->td_maxit > 0 ? job->td_maxit : TD_MAXIT;
-    const double resid_tol = job->td_conv > 0.0 ? job->td_conv : TD_RESID;
+    const double resid_tol = job->td_conv > 0.0 ? job->td_conv : (job->td_tol > 0.0 ? job->td_tol : TD_RESID);
     int open = 0;
     for (int it = 0; it < maxit; it++) {
         const int64_t nnew = size - fresh;

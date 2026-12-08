@@ -1460,7 +1460,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
 
     double e_cas = 0.0, e_best = 1e30, e_obj = 0.0, e_obj_best = 1e30;
     double h_trust = 0.4, de_pred = 0.0;
-    const int max_macro = mrci ? 1 : (job->cas_maxcyc > 0 ? job->cas_maxcyc : CAS_MAXIT);
+    const int max_macro = mrci ? 1 : (job->cas_maxcyc > 0 ? job->cas_maxcyc : (job->cas_maxit > 0 ? job->cas_maxit : CAS_MAXIT));
     const double gtol = job->cas_conv > 0.0 ? job->cas_conv : _CAS_GTOL;
     int conv = 0;
 

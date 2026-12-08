@@ -525,164 +525,84 @@ static void mp2_hess_wts0_fit(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
     }
 }
 
-static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit *d, const double *v2_d,
-    const int64_t *aux_atm, double *m_fit_x_buf, int do_ri, int do_jk, const double *first_t_cache, const double *c_out,
-    const double *wts_0_fit, const double *wts_0_aux, double *wts_x_fit, double *wts_x_aux) {
-    const gdft_mark fn_mark = gdft_arena_mark();
-    int status = 0;
+typedef struct {
+    const mp2_hess_ctx *ctx;
+    const gdft_dfit *d;
+    const double *v2_d, *first_t_cache, *c_out, *wts_0_fit, *wts_0_aux;
+    const int64_t *aux_atm, *cut, *atm_ao_off, *atm_ao_idx;
+    double *m_fit_x_buf, *wts_x_fit, *wts_x_aux, *wts_x_all, *first, *keep, *h_resp;
+    const double *qaux_keep;
+    void *opt;
+    int do_ri, do_jk;
+    int64_t ncut, max_na, npair;
+    double hyb_f, tol3c;
+    double *gn0_all[2], *xk0_pre[2], *yk0_pre[2], *xk_exp[2];
+    double *vm_d, *v_inv_3c, *wts_0_tri, *wts_x_tri;
+    double *gn_x_t_buf, *xkx_buf, *ykx_buf;
+    int64_t *atm_p0, *atm_p1;
+    uint8_t *atm_contig;
+} mp2_df3c_st;
+
+#define MP2_DF3C_UNPACK(st) \
+    const mp2_hess_ctx *ctx = (st)->ctx; \
+    const gdft_dfit *d = (st)->d; \
+    const gdft_wfn *w = ctx->w; \
+    const gdft_job *job = ctx->job; \
+    const gdft_mol *m = ctx->m; \
+    const gdft_cphf_nuc *nuc = ctx->nuc; \
+    const gdft_blas *bl = ctx->bl; \
+    const gdft_cint *ci = ctx->ci; \
+    const int nthreads = ctx->nthreads, ns = ctx->ns, natm = ctx->natm; \
+    const int64_t n = ctx->n, nmo = ctx->nmo, nn = ctx->nn, nfit = d->nfit, naux = d->mf.naux; \
+    const int64_t nx = ctx->nx, nxu = ctx->nx_u, core = ctx->core, dim = ctx->dim; \
+    const int64_t *O = ctx->O, *o = ctx->o, *v = ctx->v, *off = ctx->off; \
+    double *const *gamma = ctx->gamma, *const *gamma_x_all = ctx->gamma_x_all; \
+    double *const *p_tot = ctx->p_tot; \
+    const double *c_mp2 = ctx->c_mp2, *c_scf = ctx->c_scf, *p_tot_sum = ctx->p_tot_sum; \
+    const double *cx_all = ctx->cx_all, *d_scf_x_all = ctx->d_scf_x_all; \
+    double *p_tot_x_sum = ctx->p_tot_x_sum, *p_tot_x_s = ctx->p_tot_x_s; \
+    const double *v2_d = (st)->v2_d, *first_t_cache = (st)->first_t_cache, *c_out = (st)->c_out; \
+    const double *wts_0_fit = (st)->wts_0_fit, *wts_0_aux = (st)->wts_0_aux; \
+    const int64_t *aux_atm = (st)->aux_atm, *cut = (st)->cut; \
+    const int64_t *atm_ao_off = (st)->atm_ao_off, *atm_ao_idx = (st)->atm_ao_idx; \
+    double *m_fit_x_buf = (st)->m_fit_x_buf, *wts_x_fit = (st)->wts_x_fit, *wts_x_aux = (st)->wts_x_aux; \
+    double *wts_x_all = (st)->wts_x_all, *first = (st)->first, *keep = (st)->keep, *h_resp = (st)->h_resp; \
+    const double *qaux_keep = (st)->qaux_keep; \
+    void *opt = (st)->opt; \
+    const int do_ri = (st)->do_ri, do_jk = (st)->do_jk; \
+    const int64_t ncut = (st)->ncut, max_na = (st)->max_na, npair = (st)->npair; \
+    const double hyb_f = (st)->hyb_f, tol3c = (st)->tol3c; \
+    double **gn0_all = (st)->gn0_all, **xk0_pre = (st)->xk0_pre, **yk0_pre = (st)->yk0_pre, **xk_exp = (st)->xk_exp; \
+    double *vm_d = (st)->vm_d, *v_inv_3c = (st)->v_inv_3c; \
+    double *wts_0_tri = (st)->wts_0_tri, *wts_x_tri = (st)->wts_x_tri; \
+    double *gn_x_t_buf = (st)->gn_x_t_buf, *xkx_buf = (st)->xkx_buf, *ykx_buf = (st)->ykx_buf; \
+    int64_t *atm_p0 = (st)->atm_p0, *atm_p1 = (st)->atm_p1; \
+    uint8_t *atm_contig = (st)->atm_contig; \
+    (void)w; (void)job; (void)m; (void)nuc; (void)bl; (void)ci; (void)nthreads; (void)ns; (void)natm; \
+    (void)n; (void)nmo; (void)nn; (void)nfit; (void)naux; (void)nx; (void)nxu; (void)core; (void)dim; \
+    (void)O; (void)o; (void)v; (void)off; (void)gamma; (void)gamma_x_all; (void)p_tot; \
+    (void)c_mp2; (void)c_scf; (void)p_tot_sum; (void)cx_all; (void)d_scf_x_all; \
+    (void)p_tot_x_sum; (void)p_tot_x_s; (void)v2_d; (void)first_t_cache; (void)c_out; \
+    (void)wts_0_fit; (void)wts_0_aux; (void)aux_atm; (void)cut; (void)atm_ao_off; (void)atm_ao_idx; \
+    (void)m_fit_x_buf; (void)wts_x_fit; (void)wts_x_aux; (void)wts_x_all; (void)first; (void)keep; (void)h_resp; \
+    (void)qaux_keep; (void)opt; (void)do_ri; (void)do_jk; (void)ncut; (void)max_na; (void)npair; \
+    (void)hyb_f; (void)tol3c; (void)gn0_all; (void)xk0_pre; (void)yk0_pre; (void)xk_exp; \
+    (void)vm_d; (void)v_inv_3c; (void)wts_0_tri; (void)wts_x_tri; \
+    (void)gn_x_t_buf; (void)xkx_buf; (void)ykx_buf; (void)atm_p0; (void)atm_p1; (void)atm_contig
+
+static void mp2_hess_df_3c_precomp(mp2_df3c_st *st) {
+    const mp2_hess_ctx *ctx = st->ctx;
+    const gdft_dfit *d = st->d;
     const gdft_wfn *w = ctx->w;
-    const gdft_job *job = ctx->job;
-    const gdft_mol *m = ctx->m;
-    const gdft_grid *grid = ctx->grid;
-    const gdft_cphf_nuc *nuc = ctx->nuc;
     const gdft_blas *bl = ctx->bl;
-    const gdft_cint *ci = ctx->ci;
     const int nthreads = ctx->nthreads, ns = ctx->ns, natm = ctx->natm;
-    const int64_t n = ctx->n, nmo = ctx->nmo, nn = ctx->nn, nfit = d->nfit, naux = d->mf.naux;
-    const int64_t nx = ctx->nx, nxu = ctx->nx_u, core = ctx->core, dim = ctx->dim;
-    double *h_resp = ctx->h_u ? ctx->h_u : ctx->h_mp2;
-    const int64_t *O = ctx->O, *o = ctx->o, *v = ctx->v, *off = ctx->off;
-    double *const *gamma = ctx->gamma, *const *gamma_x_all = ctx->gamma_x_all;
-    double *const *p_oo_full = ctx->p_oo_full, *const *p_vv = ctx->p_vv;
-    double *const *y_pi = ctx->y_pi, *const *y_pa = ctx->y_pa;
-    double *const *p_tot = ctx->p_tot, *const *v_tot = ctx->v_tot;
-    const double *m_fit = ctx->m_fit, *z_sol = ctx->z_sol, *p_tot_sum = ctx->p_tot_sum, *xc_map = ctx->xc_map;
-    const double *c_mp2 = ctx->c_mp2, *c_scf = ctx->c_scf;
-    double *h_mp2 = ctx->h_mp2;
-    const double *h_d = ctx->h_d;
-    const int64_t o_max = ctx->o_max, v_max = ctx->v_max, oa_max = ctx->oa_max;
-    const double *z_d = ctx->z_d, *cx_all = ctx->cx_all;
-    double *p_tot_x_sum = ctx->p_tot_x_sum, *p_tot_x_s = ctx->p_tot_x_s, *w_mp2_x = ctx->w_mp2_x;
-    double *m_fit_x_all = ctx->m_fit_x_all;
-    const double *d_scf_x_all = ctx->d_scf_x_all, *p_unrel_x_all = ctx->p_unrel_x_all;
-    const double *p_oo_full_x_all = ctx->p_oo_full_x_all, *p_vv_x_all = ctx->p_vv_x_all;
-    const double *y_pi_x_all = ctx->y_pi_x_all, *y_pa_x_all = ctx->y_pa_x_all;
-    (void)grid;
-    (void)nuc;
-    (void)bl;
-    (void)ci;
-    (void)d;
-    (void)nthreads;
-    (void)ns;
-    (void)natm;
-    (void)n;
-    (void)nmo;
-    (void)nn;
-    (void)nfit;
-    (void)naux;
-    (void)nx;
-    (void)core;
-    (void)dim;
-    (void)O;
-    (void)o;
-    (void)v;
-    (void)off;
-    (void)gamma;
-    (void)gamma_x_all;
-    (void)p_oo_full;
-    (void)p_vv;
-    (void)y_pi;
-    (void)y_pa;
-    (void)p_tot;
-    (void)v_tot;
-    (void)m_fit;
-    (void)z_sol;
-    (void)p_tot_sum;
-    (void)xc_map;
-    (void)c_mp2;
-    (void)c_scf;
-    (void)h_mp2;
-    (void)h_d;
-    (void)v2_d;
-    (void)aux_atm;
-    (void)o_max;
-    (void)v_max;
-    (void)oa_max;
-    (void)z_d;
-    (void)cx_all;
-    (void)p_tot_x_sum;
-    (void)p_tot_x_s;
-    (void)w_mp2_x;
-    (void)m_fit_x_all;
-    (void)d_scf_x_all;
-    (void)p_unrel_x_all;
-    (void)p_oo_full_x_all;
-    (void)p_vv_x_all;
-    (void)y_pi_x_all;
-    (void)y_pa_x_all;
-    /* Precompute (mu nu | P)^(y) in AO basis per fitting block and contract with wts_x */
-    const int64_t ibytes = (int64_t)(nthreads > 8 ? 512 : 64) << 20;
-    const int64_t limit = ibytes / (3 * nn * (int64_t)sizeof(double));
-    const int64_t blk_lim = limit > 0 ? limit : 1;
-    int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0, widest = 0;
-    cut[0] = m->nbas;
-    for (int64_t sh = m->nbas + 1; sh <= d->nsh; sh++)
-        if (sh == d->nsh || d->offs[sh + 1] - d->offs[cut[ncut]] > blk_lim)
-            cut[++ncut] = sh;
-    for (int64_t b = 0; b < ncut; b++) {
-        const int64_t nb = d->offs[cut[b + 1]] - d->offs[cut[b]];
-        if (nb > widest)
-            widest = nb;
-    }
-    const double hyb_f_cap = do_jk ? (double)job->func->hyb_x : 0.0;
-    int64_t O_sum = 0;
-    for (int s = 0; s < ns; s++)
-        O_sum += O[s];
-    const size_t xk_one_bytes = (hyb_f_cap != 0.0) ? (size_t)(2 * naux * n * O_sum) * sizeof(double) : 0;
-    const size_t wts_one_bytes = (size_t)(naux * nn) * sizeof(double) + xk_one_bytes;
-    const size_t wts_cap_bytes = (nthreads > 8 ? (size_t)4u : (size_t)1u) << 30;
-    int64_t x_blk = (wts_one_bytes > 0 && wts_one_bytes < wts_cap_bytes) ? (int64_t)(wts_cap_bytes / wts_one_bytes) : 1;
-    if (x_blk < 1)
-        x_blk = 1;
-    if (x_blk > nxu)
-        x_blk = nxu;
-    double *first = gdft_take((size_t)(3 * nn * widest) * sizeof(double));
-    double *keep = gdft_take((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(double));
-    double *wts_x_all = (x_blk == 1) ? wts_x_aux : gdft_take((size_t)(x_blk * naux * nn) * sizeof(double));
-    int64_t *atm_ao_off = gdft_take_zeros(((size_t)(natm + 1)) * (sizeof(int64_t)));
-    int64_t *atm_ao_idx = gdft_take((size_t)(n + 1) * sizeof(int64_t));
-    int64_t max_na = 1;
-    void *opt = NULL;
-    if (!first || !keep || !wts_x_all || !atm_ao_off || !atm_ao_idx)
-        status = -1;
-    else {
-        const int64_t n2s = (int64_t)m->nbas * m->nbas;
-        for (int64_t e = 0; e < n2s; e++)
-            keep[e] = w->schwarz ? (double)w->schwarz[e] : 1.0;
-        for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
-            double qk = 1.0;
-            if (d->mf.scl) {
-                qk = 0.0;
-                const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
-                for (int64_t p = p0; p < p1; p++) {
-                    const double vp = d->mf.scl[p] > 0.0 ? (double)(1.0 / d->mf.scl[p]) : 1.0;
-                    if (vp > qk)
-                        qk = vp;
-                }
-            }
-            keep[n2s + (sh - m->nbas)] = qk;
-        }
-        for (int64_t mu = 0; mu < n; mu++)
-            atm_ao_off[nuc->fn_atm[mu] + 1]++;
-        for (int A = 0; A < natm; A++) {
-            if (atm_ao_off[A + 1] > max_na)
-                max_na = atm_ao_off[A + 1];
-            atm_ao_off[A + 1] += atm_ao_off[A];
-        }
-        int64_t *cur_pos = gdft_take_zeros(((size_t)natm) * (sizeof(int64_t)));
-        if (cur_pos) {
-            for (int64_t mu = 0; mu < n; mu++) {
-                const int A = (int)nuc->fn_atm[mu];
-                atm_ao_idx[atm_ao_off[A] + cur_pos[A]++] = mu;
-            }
-            (void)0;
-        } else
-            status = -1;
-        const double tol3c = w->schwarz ? 1e-11 : 0.0;
-        const double *qaux_keep = keep + n2s;
-        ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
-        /* Stream B^(x) * C_o per perturbation batch [x0, x0 + xw) inside the x0 loop when hyb != 0. */
-        const double hyb_f = do_jk ? (double)job->func->hyb_x : 0.0;
+    const int64_t n = ctx->n, nmo = ctx->nmo, nn = ctx->nn, nfit = d->nfit, naux = d->mf.naux, core = ctx->core;
+    const int64_t *O = ctx->O, *o = ctx->o, *v = ctx->v;
+    double *const *gamma = ctx->gamma, *const *p_tot = ctx->p_tot;
+    const double *wts_0_fit = st->wts_0_fit;
+    const int64_t *aux_atm = st->aux_atm;
+    const int do_ri = st->do_ri;
+    const double hyb_f = st->hyb_f;
         /* Precompute gn0[s] (nfit, os, n) = gamma0[s] * C_v^T once before the x loop */
         double *gn0_all[2] = { NULL, NULL };
         if (do_ri) for (int s = 0; s < ns; s++) {
@@ -805,9 +725,17 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
         double *gn_x_t_buf = (do_ri && max_os > 0) ? gdft_big_alloc((size_t)(max_os * nfit * n) * sizeof(double)) : NULL;
         double *xkx_buf = (hyb_f != 0.0 && max_Os > 0) ? gdft_big_alloc((size_t)(nfit * n * max_Os) * sizeof(double)) : NULL;
         double *ykx_buf = (hyb_f != 0.0 && max_Os > 0) ? gdft_big_alloc((size_t)(nfit * n * max_Os) * sizeof(double)) : NULL;
-        for (int64_t x0 = 0; x0 < nxu; x0 += x_blk) {
-            const int64_t xw = nxu - x0 < x_blk ? nxu - x0 : x_blk;
-            double *xk_exp[2] = { NULL, NULL };
+    st->npair = npair; st->vm_d = vm_d; st->v_inv_3c = v_inv_3c;
+    st->atm_p0 = atm_p0; st->atm_p1 = atm_p1; st->atm_contig = atm_contig;
+    st->wts_0_tri = wts_0_tri; st->wts_x_tri = wts_x_tri;
+    st->gn_x_t_buf = gn_x_t_buf; st->xkx_buf = xkx_buf; st->ykx_buf = ykx_buf;
+    for (int s = 0; s < 2; s++) {
+        st->gn0_all[s] = gn0_all[s]; st->xk0_pre[s] = xk0_pre[s]; st->yk0_pre[s] = yk0_pre[s];
+    }
+}
+
+static void mp2_hess_df_3c_batch_xk(mp2_df3c_st *st, int64_t x0, int64_t xw) {
+    MP2_DF3C_UNPACK(st);
             if (hyb_f != 0.0) {
                 double *xk_aux[2] = { NULL, NULL };
                 for (int s = 0; s < ns; s++)
@@ -1017,6 +945,10 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                     if (xk_aux[s] && xk_aux[s] != xk_exp[s])
                         gdft_big_free(xk_aux[s]);
             }
+}
+
+static void mp2_hess_df_3c_batch_wtsx(mp2_df3c_st *st, int64_t x0, int64_t xw) {
+    MP2_DF3C_UNPACK(st);
             for (int64_t xl = 0; xl < xw; xl++) {
                 const int64_t x = x0 + xl;
 #pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && nfit > 1)
@@ -1308,6 +1240,10 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
             }
             if (x0 == 0 && xw == nxu)
                 GDFT_MP2_PROBE_AT("dwts", 0, 'f', wts_x_all, nxu * naux * nn);
+}
+
+static void mp2_hess_df_3c_contract(mp2_df3c_st *st, int64_t x0, int64_t xw) {
+    MP2_DF3C_UNPACK(st);
             /* Block over fitting shells to contract wts_x_all[0..xw) directly with (mu nu | P)^(y)
              * via translational invariance (O(1) per (mu, nu, p) — eliminates d3_ao and natm factor!). */
             for (int64_t b = 0; b < (first_t_cache ? 1 : ncut); b++) {
@@ -1372,19 +1308,194 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                 }
                 gdft_arena_free(hm);
             }
+}
+
+#undef MP2_DF3C_UNPACK
+
+static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit *d, const double *v2_d,
+    const int64_t *aux_atm, double *m_fit_x_buf, int do_ri, int do_jk, const double *first_t_cache, const double *c_out,
+    const double *wts_0_fit, const double *wts_0_aux, double *wts_x_fit, double *wts_x_aux) {
+    const gdft_mark fn_mark = gdft_arena_mark();
+    int status = 0;
+    const gdft_wfn *w = ctx->w;
+    const gdft_job *job = ctx->job;
+    const gdft_mol *m = ctx->m;
+    const gdft_grid *grid = ctx->grid;
+    const gdft_cphf_nuc *nuc = ctx->nuc;
+    const gdft_blas *bl = ctx->bl;
+    const gdft_cint *ci = ctx->ci;
+    const int nthreads = ctx->nthreads, ns = ctx->ns, natm = ctx->natm;
+    const int64_t n = ctx->n, nmo = ctx->nmo, nn = ctx->nn, nfit = d->nfit, naux = d->mf.naux;
+    const int64_t nx = ctx->nx, nxu = ctx->nx_u, core = ctx->core, dim = ctx->dim;
+    double *h_resp = ctx->h_u ? ctx->h_u : ctx->h_mp2;
+    const int64_t *O = ctx->O, *o = ctx->o, *v = ctx->v, *off = ctx->off;
+    double *const *gamma = ctx->gamma, *const *gamma_x_all = ctx->gamma_x_all;
+    double *const *p_oo_full = ctx->p_oo_full, *const *p_vv = ctx->p_vv;
+    double *const *y_pi = ctx->y_pi, *const *y_pa = ctx->y_pa;
+    double *const *p_tot = ctx->p_tot, *const *v_tot = ctx->v_tot;
+    const double *m_fit = ctx->m_fit, *z_sol = ctx->z_sol, *p_tot_sum = ctx->p_tot_sum, *xc_map = ctx->xc_map;
+    const double *c_mp2 = ctx->c_mp2, *c_scf = ctx->c_scf;
+    double *h_mp2 = ctx->h_mp2;
+    const double *h_d = ctx->h_d;
+    const int64_t o_max = ctx->o_max, v_max = ctx->v_max, oa_max = ctx->oa_max;
+    const double *z_d = ctx->z_d, *cx_all = ctx->cx_all;
+    double *p_tot_x_sum = ctx->p_tot_x_sum, *p_tot_x_s = ctx->p_tot_x_s, *w_mp2_x = ctx->w_mp2_x;
+    double *m_fit_x_all = ctx->m_fit_x_all;
+    const double *d_scf_x_all = ctx->d_scf_x_all, *p_unrel_x_all = ctx->p_unrel_x_all;
+    const double *p_oo_full_x_all = ctx->p_oo_full_x_all, *p_vv_x_all = ctx->p_vv_x_all;
+    const double *y_pi_x_all = ctx->y_pi_x_all, *y_pa_x_all = ctx->y_pa_x_all;
+    (void)grid;
+    (void)nuc;
+    (void)bl;
+    (void)ci;
+    (void)d;
+    (void)nthreads;
+    (void)ns;
+    (void)natm;
+    (void)n;
+    (void)nmo;
+    (void)nn;
+    (void)nfit;
+    (void)naux;
+    (void)nx;
+    (void)core;
+    (void)dim;
+    (void)O;
+    (void)o;
+    (void)v;
+    (void)off;
+    (void)gamma;
+    (void)gamma_x_all;
+    (void)p_oo_full;
+    (void)p_vv;
+    (void)y_pi;
+    (void)y_pa;
+    (void)p_tot;
+    (void)v_tot;
+    (void)m_fit;
+    (void)z_sol;
+    (void)p_tot_sum;
+    (void)xc_map;
+    (void)c_mp2;
+    (void)c_scf;
+    (void)h_mp2;
+    (void)h_d;
+    (void)v2_d;
+    (void)aux_atm;
+    (void)o_max;
+    (void)v_max;
+    (void)oa_max;
+    (void)z_d;
+    (void)cx_all;
+    (void)p_tot_x_sum;
+    (void)p_tot_x_s;
+    (void)w_mp2_x;
+    (void)m_fit_x_all;
+    (void)d_scf_x_all;
+    (void)p_unrel_x_all;
+    (void)p_oo_full_x_all;
+    (void)p_vv_x_all;
+    (void)y_pi_x_all;
+    (void)y_pa_x_all;
+    /* Precompute (mu nu | P)^(y) in AO basis per fitting block and contract with wts_x */
+    const int64_t ibytes = (int64_t)(nthreads > 8 ? 512 : 64) << 20;
+    const int64_t limit = ibytes / (3 * nn * (int64_t)sizeof(double));
+    const int64_t blk_lim = limit > 0 ? limit : 1;
+    int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0, widest = 0;
+    cut[0] = m->nbas;
+    for (int64_t sh = m->nbas + 1; sh <= d->nsh; sh++)
+        if (sh == d->nsh || d->offs[sh + 1] - d->offs[cut[ncut]] > blk_lim)
+            cut[++ncut] = sh;
+    for (int64_t b = 0; b < ncut; b++) {
+        const int64_t nb = d->offs[cut[b + 1]] - d->offs[cut[b]];
+        if (nb > widest)
+            widest = nb;
+    }
+    const double hyb_f_cap = do_jk ? (double)job->func->hyb_x : 0.0;
+    int64_t O_sum = 0;
+    for (int s = 0; s < ns; s++)
+        O_sum += O[s];
+    const size_t xk_one_bytes = (hyb_f_cap != 0.0) ? (size_t)(2 * naux * n * O_sum) * sizeof(double) : 0;
+    const size_t wts_one_bytes = (size_t)(naux * nn) * sizeof(double) + xk_one_bytes;
+    const size_t wts_cap_bytes = (nthreads > 8 ? (size_t)4u : (size_t)1u) << 30;
+    int64_t x_blk = (wts_one_bytes > 0 && wts_one_bytes < wts_cap_bytes) ? (int64_t)(wts_cap_bytes / wts_one_bytes) : 1;
+    if (x_blk < 1)
+        x_blk = 1;
+    if (x_blk > nxu)
+        x_blk = nxu;
+    double *first = gdft_take((size_t)(3 * nn * widest) * sizeof(double));
+    double *keep = gdft_take((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(double));
+    double *wts_x_all = (x_blk == 1) ? wts_x_aux : gdft_take((size_t)(x_blk * naux * nn) * sizeof(double));
+    int64_t *atm_ao_off = gdft_take_zeros(((size_t)(natm + 1)) * (sizeof(int64_t)));
+    int64_t *atm_ao_idx = gdft_take((size_t)(n + 1) * sizeof(int64_t));
+    int64_t max_na = 1;
+    void *opt = NULL;
+    if (!first || !keep || !wts_x_all || !atm_ao_off || !atm_ao_idx)
+        status = -1;
+    else {
+        const int64_t n2s = (int64_t)m->nbas * m->nbas;
+        for (int64_t e = 0; e < n2s; e++)
+            keep[e] = w->schwarz ? (double)w->schwarz[e] : 1.0;
+        for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
+            double qk = 1.0;
+            if (d->mf.scl) {
+                qk = 0.0;
+                const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
+                for (int64_t p = p0; p < p1; p++) {
+                    const double vp = d->mf.scl[p] > 0.0 ? (double)(1.0 / d->mf.scl[p]) : 1.0;
+                    if (vp > qk)
+                        qk = vp;
+                }
+            }
+            keep[n2s + (sh - m->nbas)] = qk;
+        }
+        for (int64_t mu = 0; mu < n; mu++)
+            atm_ao_off[nuc->fn_atm[mu] + 1]++;
+        for (int A = 0; A < natm; A++) {
+            if (atm_ao_off[A + 1] > max_na)
+                max_na = atm_ao_off[A + 1];
+            atm_ao_off[A + 1] += atm_ao_off[A];
+        }
+        int64_t *cur_pos = gdft_take_zeros(((size_t)natm) * (sizeof(int64_t)));
+        if (cur_pos) {
+            for (int64_t mu = 0; mu < n; mu++) {
+                const int A = (int)nuc->fn_atm[mu];
+                atm_ao_idx[atm_ao_off[A] + cur_pos[A]++] = mu;
+            }
+            (void)0;
+        } else
+            status = -1;
+        const double tol3c = w->schwarz ? 1e-11 : 0.0;
+        const double *qaux_keep = keep + n2s;
+        ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
+        /* Stream B^(x) * C_o per perturbation batch [x0, x0 + xw) inside the x0 loop when hyb != 0. */
+        const double hyb_f = do_jk ? (double)job->func->hyb_x : 0.0;
+        mp2_df3c_st st = {
+            .ctx = ctx, .d = d, .v2_d = v2_d, .first_t_cache = first_t_cache, .c_out = c_out,
+            .wts_0_fit = wts_0_fit, .wts_0_aux = wts_0_aux, .aux_atm = aux_atm, .cut = cut,
+            .atm_ao_off = atm_ao_off, .atm_ao_idx = atm_ao_idx, .m_fit_x_buf = m_fit_x_buf,
+            .wts_x_fit = wts_x_fit, .wts_x_aux = wts_x_aux, .wts_x_all = wts_x_all,
+            .first = first, .keep = keep, .h_resp = h_resp, .qaux_keep = qaux_keep,
+            .opt = opt, .do_ri = do_ri, .do_jk = do_jk, .ncut = ncut, .max_na = max_na,
+            .hyb_f = hyb_f, .tol3c = tol3c
+        };
+        mp2_hess_df_3c_precomp(&st);
+        for (int64_t x0 = 0; x0 < nxu; x0 += x_blk) {
+            const int64_t xw = nxu - x0 < x_blk ? nxu - x0 : x_blk;
+            st.xk_exp[0] = st.xk_exp[1] = NULL;
+            mp2_hess_df_3c_batch_xk(&st, x0, xw);
+            mp2_hess_df_3c_batch_wtsx(&st, x0, xw);
+            mp2_hess_df_3c_contract(&st, x0, xw);
             for (int s = 0; s < 2; s++)
-                gdft_big_free(xk_exp[s]);
+                gdft_big_free(st.xk_exp[s]);
         }
         for (int s = 0; s < 2; s++)
-            gdft_big_free(xk0_pre[s]), gdft_big_free(yk0_pre[s]), gdft_big_free(gn0_all[s]);
-        gdft_big_free(gn_x_t_buf), gdft_big_free(xkx_buf), gdft_big_free(ykx_buf);
-        gdft_big_free(wts_0_tri), gdft_big_free(wts_x_tri);
-        (void)0;
+            gdft_big_free(st.xk0_pre[s]), gdft_big_free(st.yk0_pre[s]), gdft_big_free(st.gn0_all[s]);
+        gdft_big_free(st.gn_x_t_buf), gdft_big_free(st.xkx_buf), gdft_big_free(st.ykx_buf);
+        gdft_big_free(st.wts_0_tri), gdft_big_free(st.wts_x_tri);
     }
     if (opt)
         ci->opt_del(&opt);
-    (void)0;
-    (void)0;
     gdft_arena_free(fn_mark);
     return status;
 }
