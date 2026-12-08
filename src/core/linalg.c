@@ -4,7 +4,8 @@
 #include <string.h>
 
 enum { _LA_QL_MAXIT = 60 };
-static const double _LA_ZHEEV_ORTH_MIN = 0.25;
+static const double _LA_ZHEEV_ORTH_MIN = 1.0e-12;
+static const double _LA_ZHEEV_DEG_TOL = 1.0e-12;
 static const double _LA_DIIS_DIAG_MIN = 1.0e-30;
 static const double _LA_DIIS_PIV_MIN = 1.0e-14;
 
@@ -230,52 +231,135 @@ int gdft_zheev(const gdft_blas *blas, int64_t n, const double *h_re, const doubl
         gdft_arena_free(mk);
         return 0;
     }
-    double *zr = gdft_take((size_t)n * sizeof(double));
-    double *zi = gdft_take((size_t)n * sizeof(double));
-    if (!zr || !zi) {
-        gdft_arena_free(mk);
-        return -1;
-    }
+    double scale = fabs(w2[0]);
+    const double scale_hi = fabs(w2[n2 - 1]);
+    if (scale_hi > scale)
+        scale = scale_hi;
+    if (scale < 1.0)
+        scale = 1.0;
+    const double deg_tol = _LA_ZHEEV_DEG_TOL * scale;
     int64_t n_acc = 0;
-    for (int64_t k = 0; k < n2 && n_acc < n; k++) {
-        if (is_col) {
-            for (int64_t p = 0; p < n; p++) {
-                zr[p] = m[p * n2 + k];
-                zi[p] = m[(n + p) * n2 + k];
-            }
-        } else {
-            for (int64_t p = 0; p < n; p++) {
-                zr[p] = m[k * n2 + p];
-                zi[p] = m[k * n2 + n + p];
-            }
+    for (int64_t blk_start = 0; blk_start < n2 && n_acc < n; ) {
+        int64_t blk_end = blk_start + 2;
+        while (blk_end + 2 <= n2 && (w2[blk_end] - w2[blk_start]) <= deg_tol)
+            blk_end += 2;
+        const int64_t m_blk = blk_end - blk_start;
+        const int64_t d_blk = m_blk / 2;
+        const gdft_mark bmk = gdft_arena_mark();
+        double *c_re = gdft_take((size_t)(m_blk * n) * sizeof(double));
+        double *c_im = gdft_take((size_t)(m_blk * n) * sizeof(double));
+        double *nrm2 = gdft_take((size_t)m_blk * sizeof(double));
+        unsigned char *used = gdft_take_zeros((size_t)m_blk * sizeof(unsigned char));
+        if (!c_re || !c_im || !nrm2 || !used) {
+            gdft_arena_free(mk);
+            return -1;
         }
-        for (int pass = 0; pass < 2; pass++) {
+        for (int64_t b = 0; b < m_blk; b++) {
+            const int64_t k = blk_start + b;
+            double *xr = c_re + b * n;
+            double *xi = c_im + b * n;
+            if (is_col) {
+                for (int64_t p = 0; p < n; p++) {
+                    xr[p] = m[p * n2 + k];
+                    xi[p] = m[(n + p) * n2 + k];
+                }
+            } else {
+                for (int64_t p = 0; p < n; p++) {
+                    xr[p] = m[k * n2 + p];
+                    xi[p] = m[k * n2 + n + p];
+                }
+            }
             for (int64_t j = 0; j < n_acc; j++) {
                 double dr = 0.0, di = 0.0;
                 for (int64_t p = 0; p < n; p++) {
-                    const double cr = v_re[p * n + j], ci = v_im[p * n + j];
-                    dr += cr * zr[p] + ci * zi[p];
-                    di += cr * zi[p] - ci * zr[p];
+                    const double vr = v_re[p * n + j], vi = v_im[p * n + j];
+                    dr += vr * xr[p] + vi * xi[p];
+                    di += vr * xi[p] - vi * xr[p];
                 }
                 for (int64_t p = 0; p < n; p++) {
-                    const double cr = v_re[p * n + j], ci = v_im[p * n + j];
-                    zr[p] -= dr * cr - di * ci;
-                    zi[p] -= dr * ci + di * cr;
+                    const double vr = v_re[p * n + j], vi = v_im[p * n + j];
+                    xr[p] -= dr * vr - di * vi;
+                    xi[p] -= dr * vi + di * vr;
+                }
+            }
+            double nr = 0.0;
+            for (int64_t p = 0; p < n; p++)
+                nr += xr[p] * xr[p] + xi[p] * xi[p];
+            nrm2[b] = nr;
+        }
+        for (int64_t step = 0; step < d_blk && n_acc < n; step++) {
+            int64_t best = -1;
+            double best_nr = -1.0;
+            for (int64_t b = 0; b < m_blk; b++) {
+                if (!used[b] && nrm2[b] > best_nr) {
+                    best_nr = nrm2[b];
+                    best = b;
+                }
+            }
+            if (best < 0 || best_nr <= _LA_ZHEEV_ORTH_MIN) {
+                gdft_arena_free(mk);
+                return -1;
+            }
+            used[best] = 1;
+            double *xr = c_re + best * n;
+            double *xi = c_im + best * n;
+            for (int pass = 0; pass < 2; pass++) {
+                for (int64_t j = 0; j < n_acc; j++) {
+                    double dr = 0.0, di = 0.0;
+                    for (int64_t p = 0; p < n; p++) {
+                        const double vr = v_re[p * n + j], vi = v_im[p * n + j];
+                        dr += vr * xr[p] + vi * xi[p];
+                        di += vr * xi[p] - vi * xr[p];
+                    }
+                    for (int64_t p = 0; p < n; p++) {
+                        const double vr = v_re[p * n + j], vi = v_im[p * n + j];
+                        xr[p] -= dr * vr - di * vi;
+                        xi[p] -= dr * vi + di * vr;
+                    }
+                }
+            }
+            double nr = 0.0;
+            for (int64_t p = 0; p < n; p++)
+                nr += xr[p] * xr[p] + xi[p] * xi[p];
+            if (nr <= _LA_ZHEEV_ORTH_MIN) {
+                gdft_arena_free(mk);
+                return -1;
+            }
+            const double inv = 1.0 / sqrt(nr);
+            const int64_t acc = n_acc;
+            w[acc] = 0.5 * (w2[blk_start + 2 * step] + w2[blk_start + 2 * step + 1]);
+            for (int64_t p = 0; p < n; p++) {
+                v_re[p * n + acc] = xr[p] * inv;
+                v_im[p * n + acc] = xi[p] * inv;
+            }
+            n_acc++;
+            if (step + 1 < d_blk) {
+                for (int64_t b = 0; b < m_blk; b++) {
+                    if (used[b])
+                        continue;
+                    double *yr = c_re + b * n;
+                    double *yi = c_im + b * n;
+                    double dr = 0.0, di = 0.0;
+                    for (int64_t p = 0; p < n; p++) {
+                        const double vr = v_re[p * n + acc], vi = v_im[p * n + acc];
+                        dr += vr * yr[p] + vi * yi[p];
+                        di += vr * yi[p] - vi * yr[p];
+                    }
+                    double b_nr = 0.0;
+                    for (int64_t p = 0; p < n; p++) {
+                        const double vr = v_re[p * n + acc], vi = v_im[p * n + acc];
+                        const double ur = yr[p] - (dr * vr - di * vi);
+                        const double ui = yi[p] - (dr * vi + di * vr);
+                        yr[p] = ur;
+                        yi[p] = ui;
+                        b_nr += ur * ur + ui * ui;
+                    }
+                    nrm2[b] = b_nr;
                 }
             }
         }
-        double nrm2 = 0.0;
-        for (int64_t p = 0; p < n; p++)
-            nrm2 += zr[p] * zr[p] + zi[p] * zi[p];
-        if (nrm2 > _LA_ZHEEV_ORTH_MIN) {
-            const double inv = 1.0 / sqrt(nrm2);
-            w[n_acc] = w2[k];
-            for (int64_t p = 0; p < n; p++) {
-                v_re[p * n + n_acc] = zr[p] * inv;
-                v_im[p * n + n_acc] = zi[p] * inv;
-            }
-            n_acc++;
-        }
+        gdft_arena_free(bmk);
+        blk_start = blk_end;
     }
     gdft_arena_free(mk);
     return (n_acc == n) ? 0 : -1;

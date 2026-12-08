@@ -1,5 +1,6 @@
 #include "gdft.h"
 #include "gdft_arena.h"
+#include "gdft_linalg.h"
 #include "test.h"
 #include <pthread.h>
 #include <stdint.h>
@@ -92,6 +93,96 @@ static void test_big(void) {
     gdft_big_free(again), gdft_big_free(h1), gdft_big_free(small), gdft_big_free(NULL);
 }
 
+
+static void test_zheev_degen(int64_t n) {
+    const size_t nn = (size_t)n * (size_t)n;
+    double *u0_re = calloc((size_t)n, sizeof(double));
+    double *u0_im = calloc((size_t)n, sizeof(double));
+    double *u1_re = calloc((size_t)n, sizeof(double));
+    double *u1_im = calloc((size_t)n, sizeof(double));
+    double *h_re = calloc(nn, sizeof(double));
+    double *h_im = calloc(nn, sizeof(double));
+    double *v_re = calloc(nn, sizeof(double));
+    double *v_im = calloc(nn, sizeof(double));
+    double *w = calloc((size_t)n, sizeof(double));
+    ASSERT_TRUE(u0_re && u0_im && u1_re && u1_im && h_re && h_im && v_re && v_im && w);
+    /* Build two orthonormal complex columns u0, u1 of a unitary U, then H = 1*u0*u0^H + 2*u1*u1^H. */
+    double n0 = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        u0_re[i] = sin(0.37 * (double)(i + 1) + 0.11);
+        u0_im[i] = cos(0.53 * (double)(i + 1) - 0.29);
+        n0 += u0_re[i] * u0_re[i] + u0_im[i] * u0_im[i];
+    }
+    const double inv0 = 1.0 / sqrt(n0);
+    for (int64_t i = 0; i < n; i++) {
+        u0_re[i] *= inv0;
+        u0_im[i] *= inv0;
+    }
+    double dr = 0.0, di = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        u1_re[i] = cos(0.71 * (double)(i + 1) + 0.43);
+        u1_im[i] = sin(0.89 * (double)(i + 1) - 0.17);
+        dr += u0_re[i] * u1_re[i] + u0_im[i] * u1_im[i];
+        di += u0_re[i] * u1_im[i] - u0_im[i] * u1_re[i];
+    }
+    double n1 = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        u1_re[i] -= dr * u0_re[i] - di * u0_im[i];
+        u1_im[i] -= dr * u0_im[i] + di * u0_re[i];
+        n1 += u1_re[i] * u1_re[i] + u1_im[i] * u1_im[i];
+    }
+    const double inv1 = 1.0 / sqrt(n1);
+    for (int64_t i = 0; i < n; i++) {
+        u1_re[i] *= inv1;
+        u1_im[i] *= inv1;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            const double p0_re = u0_re[i] * u0_re[j] + u0_im[i] * u0_im[j];
+            const double p0_im = u0_im[i] * u0_re[j] - u0_re[i] * u0_im[j];
+            const double p1_re = u1_re[i] * u1_re[j] + u1_im[i] * u1_im[j];
+            const double p1_im = u1_im[i] * u1_re[j] - u1_re[i] * u1_im[j];
+            h_re[i * n + j] = 1.0 * p0_re + 2.0 * p1_re;
+            h_im[i * n + j] = 1.0 * p0_im + 2.0 * p1_im;
+        }
+    }
+    const int rc = gdft_zheev(NULL, n, h_re, h_im, w, v_re, v_im);
+    ASSERT_EQ(rc, 0);
+    for (int64_t k = 0; k < n - 2; k++)
+        ASSERT_NEAR(w[k], 0.0, 1e-12);
+    ASSERT_NEAR(w[n - 2], 1.0, 1e-12);
+    ASSERT_NEAR(w[n - 1], 2.0, 1e-12);
+    double max_orth = 0.0, res_sq = 0.0;
+    for (int64_t j = 0; j < n; j++) {
+        for (int64_t k = 0; k < n; k++) {
+            double or_re = 0.0, or_im = 0.0;
+            for (int64_t p = 0; p < n; p++) {
+                or_re += v_re[p * n + j] * v_re[p * n + k] + v_im[p * n + j] * v_im[p * n + k];
+                or_im += v_re[p * n + j] * v_im[p * n + k] - v_im[p * n + j] * v_re[p * n + k];
+            }
+            const double target = (j == k) ? 1.0 : 0.0;
+            const double err = hypot(or_re - target, or_im);
+            if (err > max_orth)
+                max_orth = err;
+        }
+        for (int64_t i = 0; i < n; i++) {
+            double hv_re = 0.0, hv_im = 0.0;
+            for (int64_t p = 0; p < n; p++) {
+                hv_re += h_re[i * n + p] * v_re[p * n + j] - h_im[i * n + p] * v_im[p * n + j];
+                hv_im += h_re[i * n + p] * v_im[p * n + j] + h_im[i * n + p] * v_re[p * n + j];
+            }
+            const double dr_e = hv_re - w[j] * v_re[i * n + j];
+            const double di_e = hv_im - w[j] * v_im[i * n + j];
+            res_sq += dr_e * dr_e + di_e * di_e;
+        }
+    }
+    const double res_frob = sqrt(res_sq);
+    ASSERT_TRUE(max_orth < 1e-12);
+    ASSERT_TRUE(res_frob < 1e-12);
+    free(u0_re), free(u0_im), free(u1_re), free(u1_im);
+    free(h_re), free(h_im), free(v_re), free(v_im), free(w);
+}
+
 static void *t_arena_thr(void *arg) {
     (void)arg;
     const gdft_mark m = gdft_arena_mark();
@@ -128,6 +219,8 @@ int main(void) {
     test_ssyrk(1, 3);
     test_ssyrk(150, 70);
     test_big();
+    test_zheev_degen(32);
+    test_zheev_degen(64);
     {
         pthread_t th;
         ASSERT_EQ(pthread_create(&th, NULL, t_arena_thr, NULL), 0);

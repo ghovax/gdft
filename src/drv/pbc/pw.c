@@ -90,14 +90,7 @@ void gdft_pw_res_free(gdft_pw_res *res) {
     memset(res, 0, sizeof(*res));
 }
 
-/* Self-Contained 1D & 3D Complex float64 FFT (Radix-2 Cooley-Tukey + Bluestein) */
-
-
-
-
-
-
-/* Lattice Geometry, Reciprocal Grid, and Self-Contained Hermitian Eigensolver */
+/* Lattice Geometry and Reciprocal Grid */
 
 static double pw_recip_lattice(const double a[9], double b[9]) {
     const double *a0 = a + 0, *a1 = a + 3, *a2 = a + 6;

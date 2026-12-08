@@ -11,6 +11,7 @@
 #define GDFT_MULTIPOLES_H
 
 enum { LANES = 8 };
+static const double _FMM_PI = 3.14159265358979323846;
 
 /* Flattened shells (see ShellArrays). xform is (momenta, maximum_cartesian, maximum_spherical) and powers is
  * (momenta, maximum_cartesian, 3). */
@@ -39,7 +40,7 @@ void gdft_axis_tbls(const double *ict0, const double *ict1, const double *expnd,
     double ex0, double ex1, int64_t pw0, int64_t pw1,
     int64_t order, double *tbls) {
     const double inv_tot = 1.0 / (ex0 + ex1), red = ex0 * ex1 * inv_tot;
-    const double half = 0.5 * inv_tot, sqrt_pi_inv = sqrt(M_PI * inv_tot);
+    const double half = 0.5 * inv_tot, sqrt_pi_inv = sqrt(_FMM_PI * inv_tot);
     const int64_t right_size = pw1 + 1, mom_size = (pw0 + 1) * right_size;
     for (int axis = 0; axis < 3; axis++) {
         const double prod = (ex0 * ict0[axis] + ex1 * ict1[axis]) * inv_tot;

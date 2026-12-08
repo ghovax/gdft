@@ -109,32 +109,34 @@ int gdft_x2c_spinor_1e(int64_t cgto_fn, int64_t intor_fn, const int *atm, int na
         const gdft_mark lm = gdft_arena_mark();
         double *buf = (double *)gdft_take(buf_len * sizeof(double));
         double *cache = (double *)gdft_take((size_t)cache_len * sizeof(double));
-        if (!buf || !cache) {
+        const int ok = (buf != NULL && cache != NULL);
+        if (!ok) {
 #ifdef _OPENMP
 #pragma omp atomic write
 #endif
             oom = 1;
-        } else {
+        }
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic, 4)
 #endif
-            for (int64_t ij = 0; ij < npairs; ij++) {
-                const int i = (int)(ij / nbas);
-                const int j = (int)(ij % nbas);
-                const int di = sh_dim[i], dj = sh_dim[j];
-                const int oi = sh_off[i], oj = sh_off[j];
-                int shls[2] = { i, j };
-                if (fn_intor(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache)) {
-                    for (int c = 0; c < comp; c++) {
-                        const size_t c_dst = (size_t)c * (size_t)n2c * (size_t)n2c;
-                        const size_t c_src = (size_t)c * (size_t)dj * (size_t)di;
-                        for (int p = 0; p < di; p++) {
-                            const size_t row = c_dst + (size_t)(oi + p) * (size_t)n2c + (size_t)oj;
-                            for (int q = 0; q < dj; q++) {
-                                const size_t idx = c_src + (size_t)q * (size_t)di + (size_t)p;
-                                out_re[row + (size_t)q] = buf[2 * idx];
-                                out_im[row + (size_t)q] = buf[2 * idx + 1];
-                            }
+        for (int64_t ij = 0; ij < npairs; ij++) {
+            if (!ok)
+                continue;
+            const int i = (int)(ij / nbas);
+            const int j = (int)(ij % nbas);
+            const int di = sh_dim[i], dj = sh_dim[j];
+            const int oi = sh_off[i], oj = sh_off[j];
+            int shls[2] = { i, j };
+            if (fn_intor(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache)) {
+                for (int c = 0; c < comp; c++) {
+                    const size_t c_dst = (size_t)c * (size_t)n2c * (size_t)n2c;
+                    const size_t c_src = (size_t)c * (size_t)dj * (size_t)di;
+                    for (int p = 0; p < di; p++) {
+                        const size_t row = c_dst + (size_t)(oi + p) * (size_t)n2c + (size_t)oj;
+                        for (int q = 0; q < dj; q++) {
+                            const size_t idx = c_src + (size_t)q * (size_t)di + (size_t)p;
+                            out_re[row + (size_t)q] = buf[2 * idx];
+                            out_im[row + (size_t)q] = buf[2 * idx + 1];
                         }
                     }
                 }
