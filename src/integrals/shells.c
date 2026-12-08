@@ -1097,6 +1097,11 @@ static int cmp_pair3c(const void *a, const void *b) {
     return (qb > qa) - (qb < qa);
 }
 
+static int cmp_pair3c_off(const void *a, const void *b) {
+    const int64_t oa = ((const pair3c_t *)a)->row_off, ob = ((const pair3c_t *)b)->row_off;
+    return (oa > ob) - (oa < ob);
+}
+
 /* Evaluate three-center integrals (i j | k) into packed lower-triangular double storage out(naux, stride).
  * Active orbital shell pairs are pre-filtered by max(qaux) and sorted by descending Schwarz bound for
  * immediate early exit; auxiliary shells are sorted by descending nk * nprim * qaux for balanced dynamic
@@ -1123,10 +1128,13 @@ static void pack_3c(int64_t fn, int64_t opt, int64_t wsize, double *out,
     qsort(aux_ord, (size_t)naxsh, sizeof(braket_t), cmp_braket);
     pair3c_t *ord = gdft_take((size_t)npairs * sizeof(pair3c_t));
     int64_t nact = 0;
+    double max_qp = 0.0;
     for (int64_t p = 0; p < npairs; p++) {
         const double qp = qpair[p];
         if (qp * max_qk < tol)
             continue;
+        if (qp > max_qp)
+            max_qp = qp;
         int64_t i = sh0[p], j = sh1[p];
         if (offs[i] < offs[j]) {
             const int64_t tmp = i;
@@ -1139,7 +1147,7 @@ static void pack_3c(int64_t fn, int64_t opt, int64_t wsize, double *out,
             (int32_t)(offs[i + 1] - i0), (int32_t)(offs[j + 1] - j0)
         };
     }
-    qsort(ord, (size_t)nact, sizeof(pair3c_t), cmp_pair3c);
+    qsort(ord, (size_t)nact, sizeof(pair3c_t), cmp_pair3c_off);
     const int64_t nth = nthreads > 1 ? nthreads : 1;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
@@ -1152,12 +1160,12 @@ static void pack_3c(int64_t fn, int64_t opt, int64_t wsize, double *out,
             const double qk = qaux[k - ax0];
             /* Owner thread zeroes its auxiliary rows for parallel NUMA first-touch and exact skipped zeros. */
             memset(out + (size_t)(k0 * stride), 0, (size_t)(nk * stride) * sizeof(double));
-            if (nact == 0 || ord[0].q * qk < tol)
+            if (nact == 0 || max_qp * qk < tol)
                 continue;
             double *restrict kbase = out + (size_t)(k0 * stride);
             for (int64_t r = 0; r < nact; r++) {
                 if (ord[r].q * qk < tol)
-                    break;
+                    continue;
                 const int64_t i = ord[r].i, j = ord[r].j;
                 const int64_t i0 = ord[r].i0, ni = ord[r].ni, nj = ord[r].nj;
                 const int64_t roff = ord[r].row_off;
