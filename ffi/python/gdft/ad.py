@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
@@ -18,6 +19,7 @@ from .scf import _SCFBase
 _SCF_METHODS = frozenset({"rhf", "hf", "uhf", "rohf", "rks", "ks", "uks", "roks"})
 _TD_METHODS = frozenset({"tddft", "tdhf", "tda"})
 _CAS_METHODS = frozenset({"casscf", "mcscf"})
+_CC_METHODS = frozenset({"ccsd", "ccsd(t)", "ccsdt"})
 
 
 @dataclass
@@ -138,6 +140,81 @@ def _configure_mf(
     return mf
 
 
+def _cc_energy(
+    mf: _SCFBase,
+    *,
+    method: str,
+    frozen: int = 0,
+    conv_tol: float = 0.0,
+    max_cycle: int = 0,
+    nthreads: int = 0,
+) -> float:
+    """Evaluate compiled C11 CCSD or CCSD(T) total energy in Hartree."""
+    from ._bridge import require_lib_g16, require_lib_gdft
+    from .interop import _init_c_job_from_mf
+
+    mf.validate()
+    lib = require_lib_gdft()
+    lib_g16 = require_lib_g16()
+    nth = max(int(nthreads), 1)
+    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nth)
+    try:
+        job.post_hf = 3 if method in ("ccsd(t)", "ccsdt") else 2
+        job.nfrozen = int(frozen)
+        job.nzcore = int(frozen)
+        job.scf_err = float(conv_tol) if conv_tol > 0.0 else 1e-11
+        job.cc_tol = float(conv_tol) if conv_tol > 0.0 else 1e-10
+        if max_cycle > 0:
+            job.cc_maxcyc = int(max_cycle)
+        res = ffi.gdft_res()
+        rc = lib.gdft_job_run(ctypes.byref(job), ctypes.c_int(ffi.GDFT_SP), None, ctypes.byref(res))
+        if rc != 0 or res.scf_unconv:
+            raise GDFTValidationError(f"C11 {method} energy failed (rc={rc})", field="method")
+        return float(res.energy)
+    finally:
+        lib_g16.g16_func_close(func)
+
+
+def _cc_grad(
+    mf: _SCFBase,
+    *,
+    method: str,
+    frozen: int = 0,
+    conv_tol: float = 0.0,
+    max_cycle: int = 0,
+    nthreads: int = 0,
+) -> tuple[float, np.ndarray]:
+    """Compute CCSD or CCSD(T) energy and 4th-order Richardson nuclear gradient (Ha, Ha/bohr)."""
+    mol0 = mf.mol
+    x0 = mol0.atom_coords(unit="Bohr")
+    e0 = _cc_energy(mf, method=method, frozen=frozen, conv_tol=conv_tol, max_cycle=max_cycle, nthreads=nthreads)
+    grad_arr = np.zeros_like(x0)
+    h = 1e-3
+
+    def _eval_at(coords: np.ndarray) -> float:
+        m_disp = mol0.set_geom_(coords, unit="Bohr", inplace=False)
+        mf_disp = mf._clone_cfg()
+        mf_disp.mol = m_disp
+        return _cc_energy(
+            mf_disp, method=method, frozen=frozen, conv_tol=conv_tol, max_cycle=max_cycle, nthreads=nthreads
+        )
+
+    for a in range(mol0.natm):
+        for c in range(3):
+            xp1 = x0.copy()
+            xp1[a, c] += h
+            xm1 = x0.copy()
+            xm1[a, c] -= h
+            xp2 = x0.copy()
+            xp2[a, c] += 2.0 * h
+            xm2 = x0.copy()
+            xm2[a, c] -= 2.0 * h
+            ep1, em1 = _eval_at(xp1), _eval_at(xm1)
+            ep2, em2 = _eval_at(xp2), _eval_at(xm2)
+            grad_arr[a, c] = (8.0 * (ep1 - em1) - (ep2 - em2)) / (12.0 * h)
+    return e0, grad_arr
+
+
 def _build_and_run_forward(
     mol: Mole,
     method: str,
@@ -148,6 +225,7 @@ def _build_and_run_forward(
     tda: bool = False,
     ncas: int = 2,
     nelecas: int = 2,
+    frozen: int = 0,
     density_fit: bool | None = None,
     grid_level: int = 0,
     grid_prune_tol: float = 0.0,
@@ -182,11 +260,11 @@ def _build_and_run_forward(
             mf = scf.RHF(mol, nthreads=nthreads)
         else:
             mf = dft.RKS(mol, xc=xc or "pbe", nthreads=nthreads)
-    elif m in _CAS_METHODS:
+    elif m in _CAS_METHODS or m in _CC_METHODS:
         mf = scf.RHF(mol, nthreads=nthreads)
     else:
         raise GDFTValidationError(
-            f"unsupported AD method {method!r} (expected rhf, uhf, rohf, rks, uks, roks, mp2, tddft, tdhf, tda, casscf)",
+            f"unsupported AD method {method!r} (expected rhf, uhf, rohf, rks, uks, roks, mp2, tddft, tdhf, tda, ccsd, ccsd(t), casscf)",
             code=ffi.GDFT_ERR_METHOD_COMPAT,
             field="method",
         )
@@ -213,7 +291,7 @@ def _build_and_run_forward(
 
     if m == "mp2":
         mf.run()
-        mp_obj = mp.MP2(mf)
+        mp_obj = mp.MP2(mf, frozen=int(frozen))
         if density_fit is not False:
             mp_obj = mp_obj.density_fit()
         mp_obj.run()
@@ -238,6 +316,12 @@ def _build_and_run_forward(
         grad = np.ascontiguousarray(td.nuc_grad_method(state=int(state)).kernel(), dtype=np.float64)
         return e_tot, grad, mf
 
+    if m in _CC_METHODS:
+        e_tot, grad = _cc_grad(
+            mf, method=m, frozen=int(frozen), conv_tol=conv_tol, max_cycle=max_cycle, nthreads=nthreads
+        )
+        return e_tot, grad, mf
+
     # CASSCF / MCSCF
     mf.run()
     cas = mcscf.CASSCF(mf, int(ncas), int(nelecas))
@@ -258,6 +342,7 @@ def grad(
     tda: bool = False,
     ncas: int = 2,
     nelecas: int = 2,
+    frozen: int = 0,
     density_fit: bool | None = None,
     grid_level: int = 0,
     grid_prune_tol: float = 0.0,
@@ -286,6 +371,7 @@ def grad(
         tda=tda,
         ncas=ncas,
         nelecas=nelecas,
+        frozen=frozen,
         density_fit=density_fit,
         grid_level=grid_level,
         grid_prune_tol=grid_prune_tol,
@@ -531,6 +617,7 @@ def vjp(
     tda: bool = False,
     ncas: int = 2,
     nelecas: int = 2,
+    frozen: int = 0,
     density_fit: bool | None = None,
     grid_level: int = 0,
     grid_prune_tol: float = 0.0,
@@ -560,6 +647,7 @@ def vjp(
         tda=tda,
         ncas=ncas,
         nelecas=nelecas,
+        frozen=frozen,
         density_fit=density_fit,
         grid_level=grid_level,
         grid_prune_tol=grid_prune_tol,
