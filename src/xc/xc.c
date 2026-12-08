@@ -111,6 +111,12 @@ INTERNAL void b3lyp(const const_t *k, int64_t np, double wt, const double *rho, 
     double *restrict exc, double *restrict vr, double *restrict vs);
 INTERNAL void b3lyp_spin(const const_t *k, int64_t np, double wt, const double *rho, const double *sigma,
     double *restrict exc, double *restrict vr, double *restrict vs);
+INTERNAL void r2scan_xc_unpol(const const_t *k, int64_t np, double wx, double wc,
+    const double *rho, const double *sigma, const double *tau,
+    double *restrict exc, double *restrict vr, double *restrict vs, double *restrict vt);
+INTERNAL void r2scan_xc_spin(const const_t *k, int64_t np, double wx, double wc,
+    const double *rho, const double *sigma, const double *tau,
+    double *restrict exc, double *restrict vr, double *restrict vs, double *restrict vt);
 INTERNAL void blk_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, int level, int64_t np,
     const vals_t *v, deriv_t *d);
 
@@ -296,6 +302,66 @@ static int64_t occ_rows_screen(const int64_t *restrict fns, int64_t na, int64_t 
     return nact;
 }
 
+/* Early-exit active column screening: returns -1 as soon as active count exceeds cap, else compacts active columns. */
+static int64_t occ_rows_screen_cap(const int64_t *restrict fns, int64_t na, int64_t no,
+    const double *restrict occ, double tol, int64_t cap, double *restrict out, double *restrict cmax, int64_t *restrict cols) {
+    if (cap <= 0)
+        return -1;
+    memset(cmax, 0, (size_t)no * sizeof(double));
+    for (int64_t r = 0; r < na; r++) {
+        const double *restrict s = occ + fns[r] * no;
+        SIMD for (int64_t k = 0; k < no; k++) {
+            const double a = fabs(s[k]);
+            if (a > cmax[k])
+                cmax[k] = a;
+        }
+        if ((r & 15) == 15 && r + 1 < na) {
+            int64_t cnt = 0;
+            for (int64_t k = 0; k < no; k++)
+                cnt += (cmax[k] > tol);
+            if (cnt > cap)
+                return -1;
+        }
+    }
+    int64_t nact = 0;
+    for (int64_t k = 0; k < no; k++)
+        if (cmax[k] > tol)
+            cols[nact++] = k;
+    if (nact == 0)
+        return 0;
+    if (nact > cap)
+        return -1;
+    if (nact == no) {
+        for (int64_t r = 0; r < na; r++)
+            memcpy(out + r * no, occ + fns[r] * no, (size_t)no * sizeof(double));
+        return no;
+    }
+    int64_t *restrict rinfo = cols + no;
+    int64_t nrun = 0;
+    for (int64_t j = 0; j < nact;) {
+        int64_t s0 = cols[j], e0 = s0 + 1;
+        j++;
+        while (j < nact && cols[j] == e0) {
+            e0++;
+            j++;
+        }
+        rinfo[2 * nrun] = s0;
+        rinfo[2 * nrun + 1] = e0 - s0;
+        nrun++;
+    }
+    for (int64_t r = 0; r < na; r++) {
+        const double *s = occ + fns[r] * no;
+        double *dst = out + r * nact;
+        int64_t pos = 0;
+        for (int64_t m = 0; m < nrun; m++) {
+            const int64_t len = rinfo[2 * m + 1];
+            memcpy(dst + pos, s + rinfo[2 * m], (size_t)len * sizeof(double));
+            pos += len;
+        }
+    }
+    return nact;
+}
+
 /* Pivoted Cholesky localization of occupied factor C (n, no): produces L (n, r) with L L^T = C C^T. */
 static int64_t localize_occ_chol(const gdft_blas *restrict blas, int64_t n, int64_t no,
     const double *restrict C, double *restrict L_out) {
@@ -409,20 +475,28 @@ static void scatter_lower(const int64_t *restrict fns, int64_t na, int64_t n, co
     }
 }
 
-/* Fused symmetrize-and-scatter of lower triangle: tgt[fns[i], fns[j]] += blk[i, j] + blk[j, i]. */
-static void vpot_sym_scatter(const int64_t *restrict fns, int64_t na, int64_t n, const double *restrict blk, double *restrict tgt) {
-    int64_t r0[na], rlen[na];
-    const int64_t nr = fn_runs(fns, na, r0, rlen);
-    for (int64_t i = 0; i < na; i++) {
-        double *restrict row = tgt + fns[i] * n;
-        const double *restrict ri = blk + i * na;
-        for (int64_t r = 0; r < nr && r0[r] <= i; r++) {
-            const int64_t j0 = r0[r];
-            const int64_t len = (j0 + rlen[r] <= i + 1) ? rlen[r] : (i + 1 - j0);
-            double *restrict dst = row + fns[j0];
-            const double *restrict s = ri + j0;
-            for (int64_t k = 0; k < len; k++)
-                dst[k] += s[k] + blk[(j0 + k) * na + i];
+/* Cache-blocked in-place lower-triangle symmetrization: blk[i, j] += blk[j, i] for i >= j. */
+static void sym_lower_add(double *restrict blk, int64_t na) {
+    enum { TB = 8 };
+    for (int64_t bi = 0; bi < na; bi += TB) {
+        const int64_t imax = bi + TB < na ? bi + TB : na;
+        for (int64_t bj = 0; bj < bi; bj += TB) {
+            double tr[TB][TB] __attribute__((aligned(64)));
+            for (int64_t tj = 0; tj < TB; tj++) {
+                const double *restrict src = blk + (bj + tj) * na + bi;
+                for (int64_t ti = 0; ti < imax - bi; ti++)
+                    tr[ti][tj] = src[ti];
+            }
+            for (int64_t ti = 0; ti < imax - bi; ti++) {
+                double *restrict dst = blk + (bi + ti) * na + bj;
+                const double *restrict t = tr[ti];
+                SIMD for (int64_t tj = 0; tj < TB; tj++) dst[tj] += t[tj];
+            }
+        }
+        for (int64_t i = bi; i < imax; i++) {
+            double *restrict ri = blk + i * na;
+            for (int64_t j = bi; j <= i; j++)
+                ri[j] += blk[j * na + i];
         }
     }
 }
@@ -454,13 +528,22 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
         memset(v->tau, 0, sizeof(double) * (size_t)np);
     if (occ && no > 0) {
         const double *cmat = na == n ? occ : s->csub;
-        if (na != n) {
+        if (level == GGA) {
+            if (na == n) {
+                if (2 * no >= na)
+                    goto dense_path;
+            } else {
+                no = occ_rows_screen_cap(e->fns, na, no, occ, _XC_OCC_CUT, (na - 1) / 2, s->csub, s->cmax, s->cols);
+                if (no == 0)
+                    return;
+                if (no < 0)
+                    goto dense_path;
+            }
+        } else if (na != n) {
             no = occ_rows_screen(e->fns, na, no, occ, _XC_OCC_CUT, s->csub, s->cmax, s->cols);
             if (no == 0)
                 return;
         }
-        if (level == GGA && 2 * no >= na)
-            goto dense_path;
         if (level == LDA) {
             blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, s->psi, np);
             int64_t i = 0;
@@ -622,31 +705,73 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
     }
     const int64_t no0 = nocc[0], no1 = nocc[1], no_tot = no0 + no1;
     if (level == GGA) {
-        int has[2] = { 0, 0 };
+        const int64_t cap = (na - 1) / 2;
+        int64_t no_eff[2];
         for (int64_t sp = 0; sp < 2; sp++) {
             memset(v[sp].rho, 0, sizeof(double) * (size_t)np);
             for (int a = 0; a < 3; a++)
                 memset(v[sp].grad[a], 0, sizeof(double) * (size_t)np);
-            int64_t no = nocc[sp];
-            const double *cmat = na == n ? occ[sp] : s->csub;
-            if (na != n) {
-                no = occ_rows_screen(e->fns, na, no, occ[sp], _XC_OCC_CUT, s->csub, s->cmax, s->cols);
-                if (no == 0)
-                    continue;
+            if (na == n) {
+                no_eff[sp] = 2 * nocc[sp] < na ? nocc[sp] : -1;
+            } else {
+                no_eff[sp] = occ_rows_screen_cap(e->fns, na, nocc[sp], occ[sp], _XC_OCC_CUT, cap,
+                    sp == 0 ? s->csub : s->psi, s->cmax, s->cols);
             }
+        }
+        if (no_eff[0] < 0 && no_eff[1] < 0) {
+            /* Stacked spin-pair D @ phi in one BLAS-3 call so phi is packed once. */
+            const double *dmat = dens;
+            if (na != n) {
+                xc_gather(dens, n, e->fns, na, s->dsub);
+                xc_gather(dens + n2, n, e->fns, na, s->dsub + na * na);
+                dmat = s->dsub;
+            }
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 2 * na, np, na, 1.0, dmat, na, phi, np, 0.0, s->x, np);
+            const double *restrict x0_base = s->x, *restrict x1_base = s->x + na * np;
+            const int64_t cs = na * np;
+            const double *restrict gx_base = phi + cs, *restrict gy_base = gx_base + cs, *restrict gz_base = gy_base + cs;
+            double *restrict r0 = v[0].rho, *restrict r1 = v[1].rho;
+            double *restrict g0x = v[0].grad[0], *restrict g0y = v[0].grad[1], *restrict g0z = v[0].grad[2];
+            double *restrict g1x = v[1].grad[0], *restrict g1y = v[1].grad[1], *restrict g1z = v[1].grad[2];
+            for (int64_t r = 0; r < na; r++) {
+                const double *restrict p0 = phi + r * np;
+                const double *restrict gx = gx_base + r * np, *restrict gy = gy_base + r * np, *restrict gz = gz_base + r * np;
+                const double *restrict a0 = x0_base + r * np, *restrict b0 = x1_base + r * np;
+                SIMD for (int64_t p = 0; p < np; p++) {
+                    const double vp = p0[p], x = 2.0 * gx[p], y = 2.0 * gy[p], z = 2.0 * gz[p];
+                    const double av = a0[p], bv = b0[p];
+                    r0[p] += vp * av;
+                    r1[p] += vp * bv;
+                    g0x[p] += av * x;
+                    g0y[p] += av * y;
+                    g0z[p] += av * z;
+                    g1x[p] += bv * x;
+                    g1y[p] += bv * y;
+                    g1z[p] += bv * z;
+                }
+            }
+            return;
+        }
+        int has[2] = { 0, 0 };
+        for (int64_t sp = 0; sp < 2; sp++) {
+            const int64_t no = no_eff[sp];
+            if (no == 0)
+                continue;
             has[sp] = 1;
             double *xsp = sp == 0 ? s->x : x1_buf;
-            if (2 * no < na) {
-                blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, s->psi, np);
-                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 1.0, cmat, no, s->psi, np, 0.0, xsp, np);
+            if (no > 0) {
+                const double *cmat = na == n ? occ[sp] : (sp == 0 ? s->csub : s->psi);
+                double *psi_buf = sp == 0 ? s->psi : s->csub;
+                blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, psi_buf, np);
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 1.0, cmat, no, psi_buf, np, 0.0, xsp, np);
                 int64_t i = 0;
                 for (; i + 4 <= no; i += 4) {
-                    const double *restrict p0 = s->psi + i * np, *restrict p1 = p0 + np, *restrict p2 = p1 + np, *restrict p3 = p2 + np;
+                    const double *restrict p0 = psi_buf + i * np, *restrict p1 = p0 + np, *restrict p2 = p1 + np, *restrict p3 = p2 + np;
                     SIMD for (int64_t p = 0; p < np; p++)
                         v[sp].rho[p] += p0[p] * p0[p] + p1[p] * p1[p] + p2[p] * p2[p] + p3[p] * p3[p];
                 }
                 for (; i < no; i++) {
-                    const double *restrict psi = s->psi + i * np;
+                    const double *restrict psi = psi_buf + i * np;
                     SIMD for (int64_t p = 0; p < np; p++) v[sp].rho[p] += psi[p] * psi[p];
                 }
             } else {
@@ -787,12 +912,13 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
 }
 
 int dens_scr(dens_t *s, int64_t n) {
-    s->dsub = fscr(8, n * n);
-    s->csub = fscr(9, n * n + 4 * n);
-    s->x = fscr(10, n * CHUNK);
+    const int64_t ccap = n * CHUNK > n * n ? n * CHUNK : n * n;
+    s->dsub = fscr(8, 2 * n * n);
+    s->csub = fscr(9, ccap + 4 * n);
+    s->x = fscr(10, 2 * n * CHUNK);
     s->psi = fscr(11, 4 * n * CHUNK);
-    s->cmax = s->csub ? s->csub + n * n : NULL;
-    s->cols = s->csub ? (int64_t *)(s->csub + n * n + n) : NULL;
+    s->cmax = s->csub ? s->csub + ccap : NULL;
+    s->cols = s->csub ? (int64_t *)(s->csub + ccap + n) : NULL;
     return s->dsub && s->csub && s->x && s->psi;
 }
 
@@ -1026,6 +1152,17 @@ typedef void (*custom_fn)(int64_t, int64_t, const double *, const double *, cons
     double *, double *);
 
 /* Sum the functional components on np <= CHUNK points; point-major (np, nspin or nsigma) arrays as libxc uses. */
+typedef struct { int number; } xc_libxc_info_t;
+typedef struct { const xc_libxc_info_t *info; } xc_libxc_func_t;
+enum { _XC_ID_R2SCAN_X = 497, _XC_ID_R2SCAN_C = 498 };
+
+static inline int libxc_id(const void *handle) {
+    if (!handle)
+        return 0;
+    const xc_libxc_func_t *f = (const xc_libxc_func_t *)handle;
+    return f->info ? f->info->number : 0;
+}
+
 static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, int64_t np,
     const double *rho, const double *sigma, const double *tau, double *restrict exc,
     double *restrict vr, double *restrict vs, double *restrict vt) {
@@ -1082,6 +1219,18 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
                 pbe_xc_unpol(k, np, wx, wc, rho, sigma, exc, vr, vs);
             else
                 pbe_xc_spin(k, np, wx, wc, rho, sigma, exc, vr, vs);
+            return;
+        }
+    }
+    if (xc->cnt == 2 && xc->kind[0] == GDFT_XC_MGGA && xc->kind[1] == GDFT_XC_MGGA) {
+        const int id0 = libxc_id(xc->handle[0]), id1 = libxc_id(xc->handle[1]);
+        if ((id0 == _XC_ID_R2SCAN_X && id1 == _XC_ID_R2SCAN_C) || (id0 == _XC_ID_R2SCAN_C && id1 == _XC_ID_R2SCAN_X)) {
+            const double wx = id0 == _XC_ID_R2SCAN_X ? xc->wt[0] : xc->wt[1];
+            const double wc = id0 == _XC_ID_R2SCAN_C ? xc->wt[0] : xc->wt[1];
+            if (nspin == 1)
+                r2scan_xc_unpol(k, np, wx, wc, rho, sigma, tau, exc, vr, vs, vt);
+            else
+                r2scan_xc_spin(k, np, wx, wc, rho, sigma, tau, exc, vr, vs, vt);
             return;
         }
     }
@@ -1567,7 +1716,7 @@ typedef struct {
 static void grad_mol_blk(const gdft_blas *restrict blas, const eval_t *restrict e, const dens_t *restrict s,
     const double *phi, int64_t na, int64_t np, int level, const wtd_t *restrict w,
     const int64_t *restrict fn_atm, const int64_t *restrict own_blk,
-    double *z, double *t, double *h, double *u, double *grad) {
+    double *z, double *t, double *h, int have_h, double *u, double *grad) {
     for (int64_t i = 0; i < na; i++) {
         double *restrict zr = z + i * np;
         const double *restrict v = phi + i * np;
@@ -1583,16 +1732,27 @@ static void grad_mol_blk(const gdft_blas *restrict blas, const eval_t *restrict 
     }
     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->dsub, na, z, np, 0.0, t, np);
     if (level) {
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->dsub, na, phi, np, 0.0, h, np);
+        if (!have_h)
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->dsub, na, phi, np, 0.0, h, np);
         if (level == MGGA)
             for (int b = 0; b < 3; b++)
                 blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, s->dsub, na, phi + (b + 1) * na * np, np, 0.0,
                     u + b * na * np, np);
     }
+    const int64_t O0 = np > 0 ? own_blk[0] : -1;
+    int uniform_own = 1;
+    for (int64_t p = 1; p < np; p++) {
+        if (own_blk[p] != O0) {
+            uniform_own = 0;
+            break;
+        }
+    }
     /* Exact Johnson-Gill-Pople (1993) owner-atom grid-point motion: for each point p owned by O = own_blk[p]
      * and AO i on atom A = fn_atm[e->fns[i]], if A != O accumulate -2*val on A and +2*val on O (A == O cancels). */
     for (int64_t i = 0; i < na; i++) {
         const int64_t A = fn_atm[e->fns[i]];
+        if (uniform_own && A == O0)
+            continue;
         const double *restrict ti = t + i * np;
         const double *restrict gx = phi + (1 * na + i) * np;
         const double *restrict gy = phi + (2 * na + i) * np;
@@ -1607,6 +1767,39 @@ static void grad_mol_blk(const gdft_blas *restrict blas, const eval_t *restrict 
                     SIMD for (int64_t p = 0; p < np; p++) wtd[b][p] += 0.5 * w->vt[p] * ur[p];
                 }
             }
+        }
+        if (uniform_own) {
+            double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+            if (level) {
+                const double *restrict hxx = phi + (GRAD_PAIR[0][0] * na + i) * np;
+                const double *restrict hxy = phi + (GRAD_PAIR[0][1] * na + i) * np;
+                const double *restrict hxz = phi + (GRAD_PAIR[0][2] * na + i) * np;
+                const double *restrict hyy = phi + (GRAD_PAIR[1][1] * na + i) * np;
+                const double *restrict hyz = phi + (GRAD_PAIR[1][2] * na + i) * np;
+                const double *restrict hzz = phi + (GRAD_PAIR[2][2] * na + i) * np;
+#pragma omp simd reduction(+ : s0, s1, s2)
+                for (int64_t p = 0; p < np; p++) {
+                    const double tp = ti[p], wx = wtd[0][p], wy = wtd[1][p], wz = wtd[2][p];
+                    s0 += 2.0 * (gx[p] * tp + hxx[p] * wx + hxy[p] * wy + hxz[p] * wz);
+                    s1 += 2.0 * (gy[p] * tp + hxy[p] * wx + hyy[p] * wy + hyz[p] * wz);
+                    s2 += 2.0 * (gz[p] * tp + hxz[p] * wx + hyz[p] * wy + hzz[p] * wz);
+                }
+            } else {
+#pragma omp simd reduction(+ : s0, s1, s2)
+                for (int64_t p = 0; p < np; p++) {
+                    const double tp = 2.0 * ti[p];
+                    s0 += gx[p] * tp;
+                    s1 += gy[p] * tp;
+                    s2 += gz[p] * tp;
+                }
+            }
+            grad[3 * A + 0] -= s0;
+            grad[3 * A + 1] -= s1;
+            grad[3 * A + 2] -= s2;
+            grad[3 * O0 + 0] += s0;
+            grad[3 * O0 + 1] += s1;
+            grad[3 * O0 + 2] += s2;
+            continue;
         }
         double fv0[CHUNK] __attribute__((aligned(64)));
         double fv1[CHUNK] __attribute__((aligned(64)));
@@ -1691,7 +1884,7 @@ static void grad_mol_wrk(void *ctx, int thr) {
                     }
                 }
                 xc_gather(job->dens + m * n2, n, e.fns, na, s.dsub);
-                grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, h, u, mine);
+                grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, h, 0, u, mine);
             }
         } else {
             vals_t v[2];
@@ -1704,7 +1897,7 @@ static void grad_mol_wrk(void *ctx, int thr) {
                 wtd_t wtd;
                 blk_wts(job->nmat, m, level, np, w, &d, v, &wtd);
                 xc_gather(job->dens + m * n2, n, e.fns, na, s.dsub);
-                grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, h, u, mine);
+                grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, (job->nmat == 1 && level == GGA) ? s.x : h, (job->nmat == 1 && level == GGA), u, mine);
             }
         }
     }
@@ -1795,7 +1988,25 @@ static void eval_kept(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict 
     int64_t np, nshell = 0;
     blk_pts(g, blk, xyz, &np);
     const int64_t kept = g->act[blk];
-    const int64_t geom = scr_blk(b, xyz, np, e->geom, e->shs, &nshell);
+    int64_t geom = scr_blk(b, xyz, np, e->geom, e->shs, &nshell);
+    if (geom > kept) {
+        /* Drop shells with zero AOs in e->fns before evaluating higher-order derivatives. */
+        int64_t ns_f = 0, ng_f = 0, fi = 0;
+        for (int64_t k = 0; k < nshell && fi < kept; k++) {
+            const int64_t s = e->shs[k], f0 = b->fn0[s], nf = b->nfn[s], f1 = f0 + nf;
+            while (fi < kept && e->fns[fi] < f0)
+                fi++;
+            if (fi < kept && e->fns[fi] < f1) {
+                e->shs[ns_f++] = s;
+                for (int64_t f = 0; f < nf; f++)
+                    e->geom[ng_f++] = f0 + f;
+                while (fi < kept && e->fns[fi] < f1)
+                    fi++;
+            }
+        }
+        nshell = ns_f;
+        geom = ng_f;
+    }
     double *tgt = geom == kept ? out : e->phi;
     eval_blk(b, xyz, np, order, tgt, geom * np, np, e->shs, nshell, e->mono);
     if (geom == kept)
@@ -1927,17 +2138,15 @@ int gdft_xc_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, i
 typedef struct {
     const gdft_xcbas *b;
     const gdft_xcgrid *g;
-    int64_t *act, *tmp_fns;
+    int64_t *act, *tmp_fns, *offs;
+    double *cache;
     double cut;
     int64_t next;
     int failed;
-    double **tbuf;
-    int64_t *tcap, *tlen;
-    int *blk_thr;
-    int64_t *blk_toff;
 } sel_cache_job_t;
 
 static void sel_cache_wrk(void *ctx, int thr) {
+    (void)thr;
     sel_cache_job_t *job = ctx;
     const gdft_xcbas *b = job->b;
     const gdft_xcgrid *g = job->g;
@@ -1948,9 +2157,11 @@ static void sel_cache_wrk(void *ctx, int thr) {
         job->failed = 1;
         return;
     }
-    double *buf = job->tbuf[thr];
-    int64_t cap = job->tcap[thr], len = 0;
     FOR_EACH(blk, job->next, g->nblk) {
+        if (job->offs[blk] < 0) {
+            job->act[blk] = 0;
+            continue;
+        }
         double xyz[3 * CHUNK] __attribute__((aligned(64)));
         int64_t np, nshell = 0, kept = 0;
         blk_pts(g, blk, xyz, &np);
@@ -1970,32 +2181,11 @@ static void sel_cache_wrk(void *ctx, int thr) {
                 list[kept++] = e.geom[i];
         }
         job->act[blk] = kept;
-        if (kept > 0) {
-            const int64_t need = (int64_t)ncomp * kept * np;
-            if (len + need > cap) {
-                int64_t ncap = cap ? cap * 2 : (need > 65536 ? need * 2 : 65536);
-                while (ncap < len + need)
-                    ncap *= 2;
-                double *nb = realloc(buf, (size_t)ncap * sizeof(double));
-                if (!nb) {
-                    job->failed = 1;
-                    break;
-                }
-                buf = nb;
-                cap = ncap;
-            }
-            pack_idx_to(buf + len, e.phi, ncomp, e.geom, na, list, kept, np);
-            job->blk_thr[blk] = thr;
-            job->blk_toff[blk] = len;
-            len += need;
-        } else {
-            job->blk_thr[blk] = -1;
-            job->blk_toff[blk] = 0;
-        }
+        if (kept > 0)
+            pack_idx_to(job->cache + job->offs[blk], e.phi, ncomp, e.geom, na, list, kept, np);
+        else
+            job->offs[blk] = -1;
     }
-    job->tbuf[thr] = buf;
-    job->tcap[thr] = cap;
-    job->tlen[thr] = len;
 }
 
 int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, int nthreads, double cut,
@@ -2004,58 +2194,50 @@ int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restri
     GDFT_SPAN_FN("xc");
     const int nth = nthreads > 0 ? nthreads : 1;
     const int64_t nblk = g->nblk;
+    const int ncomp = (int)comp_cnt(g->cache_ord > 0 ? 1 : 0);
     const gdft_mark amark = gdft_arena_mark();
-    double **tbuf = gdft_take_zeros((size_t)nth * sizeof(double *));
-    int64_t *tcap = gdft_take_zeros((size_t)nth * sizeof(int64_t));
-    int64_t *tlen = gdft_take_zeros((size_t)nth * sizeof(int64_t));
-    int *blk_thr = gdft_take((size_t)(nblk > 0 ? nblk : 1) * sizeof(int));
-    int64_t *blk_toff = gdft_take((size_t)(nblk > 0 ? nblk : 1) * sizeof(int64_t));
-    if (!tbuf || !tcap || !tlen || !blk_thr || !blk_toff) {
+    int64_t *geom_act = gdft_take((size_t)(nblk > 0 ? nblk : 1) * sizeof(int64_t));
+    if (!geom_act) {
         gdft_arena_free(amark);
         return 1;
     }
-    const int64_t init_na = b->nao < 160 ? b->nao : 160;
-    const int64_t init_cap = ((nblk / nth) + 2) * init_na * (g->cache_ord ? 4 : 1) * CHUNK;
-    for (int t = 0; t < nth && nblk > 0; t++) {
-        tbuf[t] = malloc((size_t)init_cap * sizeof(double));
-        if (tbuf[t]) tcap[t] = init_cap;
+    grid_job_t sjob = { .b = b, .g = g, .act = geom_act };
+    parallel_run(nth, scr_wrk, &sjob);
+    if (sjob.failed) {
+        gdft_arena_free(amark);
+        return 1;
     }
-    sel_cache_job_t job = { .b = b, .g = g, .act = act, .tmp_fns = tmp_fns, .cut = cut,
-        .tbuf = tbuf, .tcap = tcap, .tlen = tlen, .blk_thr = blk_thr, .blk_toff = blk_toff };
+    int64_t cache_elems = 0;
+    for (int64_t blk = 0; blk < nblk; blk++) {
+        const int64_t ga = geom_act[blk], np = g->blks[blk + 1] - g->blks[blk];
+        offs[blk] = ga ? cache_elems : -1;
+        cache_elems += (int64_t)ncomp * ga * np;
+    }
+    gdft_arena_free(amark);
+    double *cache = malloc((size_t)(cache_elems > 0 ? cache_elems : 1) * sizeof(double));
+    if (!cache)
+        return 1;
+    sel_cache_job_t job = { .b = b, .g = g, .act = act, .tmp_fns = tmp_fns, .offs = offs, .cache = cache, .cut = cut };
     parallel_run(nth, sel_cache_wrk, &job);
     if (job.failed) {
-        for (int t = 0; t < nth; t++) free(tbuf[t]);
-        gdft_arena_free(amark);
+        free(cache);
         return 1;
     }
-    const int ncomp = (int)comp_cnt(g->cache_ord > 0 ? 1 : 0);
-    int64_t tot_fns = 0, cache_elems = 0;
+    int64_t tot_fns = 0;
     for (int64_t blk = 0; blk < nblk; blk++) {
-        const int64_t kept = act[blk], np = g->blks[blk + 1] - g->blks[blk];
         starts[blk] = tot_fns;
-        tot_fns += kept;
-        offs[blk] = kept ? cache_elems : -1;
-        cache_elems += (int64_t)ncomp * kept * np;
+        tot_fns += act[blk];
     }
     int64_t *fns = malloc((size_t)(tot_fns > 0 ? tot_fns : 1) * sizeof(int64_t));
-    double *cache = malloc((size_t)(cache_elems > 0 ? cache_elems : 1) * sizeof(double));
-    if (!fns || !cache) {
-        free(fns);
+    if (!fns) {
         free(cache);
-        for (int t = 0; t < nth; t++) free(tbuf[t]);
-        gdft_arena_free(amark);
         return 1;
     }
-#pragma omp parallel for schedule(guided) num_threads(nth)
     for (int64_t blk = 0; blk < nblk; blk++) {
-        const int64_t kept = act[blk], np = g->blks[blk + 1] - g->blks[blk];
-        if (!kept) continue;
-        memcpy(fns + starts[blk], tmp_fns + blk * b->nao, (size_t)kept * sizeof(int64_t));
-        const int64_t need = (int64_t)ncomp * kept * np;
-        memcpy(cache + offs[blk], tbuf[blk_thr[blk]] + blk_toff[blk], (size_t)need * sizeof(double));
+        const int64_t kept = act[blk];
+        if (kept)
+            memcpy(fns + starts[blk], tmp_fns + blk * b->nao, (size_t)kept * sizeof(int64_t));
     }
-    for (int t = 0; t < nth; t++) free(tbuf[t]);
-    gdft_arena_free(amark);
     *fns_out = fns;
     *cache_out = cache;
     return 0;
@@ -2368,6 +2550,7 @@ static inline xc_vm vd_gt(xc_vd a, xc_vd b) { return _mm256_cmp_pd(a, b, _CMP_GT
 static inline xc_vm vd_lt(xc_vd a, xc_vd b) { return _mm256_cmp_pd(a, b, _CMP_LT_OQ); }
 static inline xc_vm vd_and(xc_vm a, xc_vm b) { return _mm256_and_pd(a, b); }
 static inline xc_vd vd_sel(xc_vm m, xc_vd a, xc_vd b) { return _mm256_blendv_pd(b, a, m); }
+static inline int vd_any(xc_vm m) { return _mm256_movemask_pd(m) != 0; }
 
 static inline xc_vd vd_exp(xc_vd x) {
     x = vd_min(vd_max(x, vd_set1(-708.0)), vd_set1(709.0));
@@ -2463,6 +2646,7 @@ static inline xc_vm vd_gt(xc_vd a, xc_vd b) { return vcgtq_f64(a, b); }
 static inline xc_vm vd_lt(xc_vd a, xc_vd b) { return vcltq_f64(a, b); }
 static inline xc_vm vd_and(xc_vm a, xc_vm b) { return vandq_u64(a, b); }
 static inline xc_vd vd_sel(xc_vm m, xc_vd a, xc_vd b) { return vbslq_f64(m, a, b); }
+static inline int vd_any(xc_vm m) { return (vgetq_lane_u64(m, 0) | vgetq_lane_u64(m, 1)) != 0; }
 
 static inline xc_vd vd_exp(xc_vd x) {
     x = vd_min(vd_max(x, vd_set1(-708.0)), vd_set1(709.0));
@@ -2554,6 +2738,7 @@ static inline xc_vm vd_gt(xc_vd a, xc_vd b) { return a > b; }
 static inline xc_vm vd_lt(xc_vd a, xc_vd b) { return a < b; }
 static inline xc_vm vd_and(xc_vm a, xc_vm b) { return a && b; }
 static inline xc_vd vd_sel(xc_vm m, xc_vd a, xc_vd b) { return m ? a : b; }
+static inline int vd_any(xc_vm m) { return m != 0; }
 static inline xc_vd vd_exp(xc_vd x) { return gdft_exp_d(x); }
 static inline xc_vd vd_log(xc_vd x) { return gdft_log_d(x); }
 static inline xc_vd vd_cbrt(xc_vd x) { return gdft_cbrt_d(x); }
@@ -2724,9 +2909,8 @@ void pbe_xc_spin(const const_t *k, int64_t np, double wx, double wc, const doubl
         const xc_vd plus = vd_add(z1, z), minus = vd_sub(z1, z);
         const xc_vd cp = vd_cbrt(plus), cm = vd_cbrt(minus);
         const xc_vd a2 = vd_add(a, a), b2 = vd_add(b, b);
-        const xc_vm ona = vd_ge(a, vd_set1(FLOOR)), onb = vd_ge(b, vd_set1(FLOOR));
-        const xc_vd ca = vd_cbrt(vd_sel(ona, a2, z1));
-        const xc_vd cb = vd_cbrt(vd_sel(onb, b2, z1));
+        const xc_vd ca = vd_mul(c, cp);
+        const xc_vd cb = vd_mul(c, cm);
         xc_vd exa, vra_x, vsa_x, exb, vrb_x, vsb_x;
         vd_pbe_x_lane(k, a2, vd_mul(vd_set1(4.0), saa), ca, &exa, &vra_x, &vsa_x);
         vd_pbe_x_lane(k, b2, vd_mul(vd_set1(4.0), sbb), cb, &exb, &vrb_x, &vsb_x);
@@ -3039,6 +3223,591 @@ typedef struct {
 enum { MAP_DIM = 10 };
 
 /* out[mu, p] = sum_{k < nk} w[k][p] phi[k][mu][p] */
+/* Vectorized float64 r2SCAN (Furness et al. 2020), matching libxc 497+498. */
+
+static inline void vd_pw92_branch2(xc_vd r, xc_vd h, double amp, double alpha, double c1, double c2, double c3,
+    double c4, xc_vd *energy, xc_vd *deriv, xc_vd *deriv2) {
+    const xc_vd va = vd_set1(amp), val = vd_set1(alpha), z1 = vd_set1(1.0);
+    const xc_vd vc1 = vd_set1(c1), vc2 = vd_set1(c2), vc3 = vd_set1(c3), vc4 = vd_set1(c4);
+    const xc_vd q = vd_mul(vd_set1(2.0 * amp),
+        vd_fma(r, vd_fma(h, vd_fma(vc4, h, vc3), vc2), vd_mul(vc1, h)));
+    const xc_vd inv_h = vd_div(z1, h);
+    const xc_vd dq = vd_mul(va,
+        vd_fma(vd_set1(4.0 * c4), r, vd_fma(vd_set1(3.0 * c3), h, vd_fma(vc1, inv_h, vd_set1(2.0 * c2)))));
+    const xc_vd d2q = vd_mul(va,
+        vd_fma(vd_set1(-0.5 * c1), vd_div(inv_h, r), vd_fma(vd_set1(1.5 * c3), inv_h, vd_set1(4.0 * c4))));
+    const xc_vd lin = vd_fma(val, r, z1);
+    const xc_vd l = vd_log1p(vd_div(z1, q));
+    const xc_vd qq1 = vd_mul(q, vd_add(q, z1));
+    const xc_vd inv_qq1 = vd_div(z1, qq1);
+    const xc_vd m2a = vd_set1(-2.0 * amp);
+    *energy = vd_mul(m2a, vd_mul(lin, l));
+    *deriv = vd_mul(m2a, vd_sub(vd_mul(val, l), vd_mul(vd_mul(lin, dq), inv_qq1)));
+    const xc_vd t1 = vd_mul(vd_mul(vd_set1(-2.0), val), vd_mul(dq, inv_qq1));
+    const xc_vd num2 = vd_sub(vd_mul(d2q, qq1), vd_mul(vd_mul(dq, dq), vd_fma(vd_set1(2.0), q, z1)));
+    *deriv2 = vd_mul(m2a, vd_sub(t1, vd_mul(lin, vd_mul(num2, vd_mul(inv_qq1, inv_qq1)))));
+}
+
+static inline void vd_r2scan_interp(xc_vd a, const double c[8], double c1, double c2, double d,
+    xc_vd *f_out, xc_vd *df_out) {
+    const xc_vd z0 = vd_set1(0.0), z1 = vd_set1(1.0);
+    const xc_vm m_neg = vd_lt(a, z0);
+    const xc_vm m_hi = vd_gt(a, vd_set1(2.5));
+    xc_vd fp = vd_set1(c[7]), dfp = z0;
+    for (int i = 6; i >= 0; i--) {
+        dfp = vd_fma(dfp, a, fp);
+        fp = vd_fma(fp, a, vd_set1(c[i]));
+    }
+    if (!vd_any(m_neg) && !vd_any(m_hi)) {
+        *f_out = fp;
+        *df_out = dfp;
+        return;
+    }
+    if (vd_any(m_hi)) {
+        const xc_vd om_hi = vd_sel(m_hi, vd_sub(z1, a), vd_set1(-1.5));
+        const xc_vd inv_omh = vd_div(z1, om_hi);
+        const xc_vd f_hi = vd_mul(vd_set1(-d), vd_exp(vd_mul(vd_set1(c2), inv_omh)));
+        const xc_vd df_hi = vd_mul(vd_mul(vd_set1(c2), vd_mul(inv_omh, inv_omh)), f_hi);
+        fp = vd_sel(m_hi, f_hi, fp);
+        dfp = vd_sel(m_hi, df_hi, dfp);
+    }
+    if (vd_any(m_neg)) {
+        const xc_vd om_neg = vd_sel(m_neg, vd_sub(z1, a), z1);
+        const xc_vd a_neg = vd_sel(m_neg, a, z0);
+        const xc_vd inv_omn = vd_div(z1, om_neg);
+        const xc_vd e_neg = vd_exp(vd_mul(vd_set1(-c1), vd_mul(a_neg, inv_omn)));
+        const xc_vd df_neg = vd_mul(vd_mul(vd_set1(-c1), vd_mul(inv_omn, inv_omn)), e_neg);
+        fp = vd_sel(m_neg, e_neg, fp);
+        dfp = vd_sel(m_neg, df_neg, dfp);
+    }
+    *f_out = fp;
+    *df_out = dfp;
+}
+
+static const double _R2SCAN_CX[8] = {
+    1.0, -0.667, -0.4445555, -0.663086601049, 1.451297044490, -0.887998041597, 0.234528941479, -0.023185843322
+};
+static const double _R2SCAN_CC[8] = {
+    1.0, -0.64, -0.4352, -1.535685604549, 3.061560252175, -1.915710236206, 0.516884468372, -0.051848879792
+};
+#define _R2SCAN_ETA 0.001
+#define _R2SCAN_DP2_4 (0.361 * 0.361 * 0.361 * 0.361)
+#define _R2SCAN_K1 0.065
+#define _R2SCAN_HX0 1.174
+#define _R2SCAN_A1 4.9479
+#define _R2SCAN_MU (10.0 / 81.0)
+#define _R2SCAN_C_ETA (20.0 / 27.0 + _R2SCAN_ETA * (5.0 / 3.0))
+#define _R2SCAN_DF2_X (-0.935300087552)
+#define _R2SCAN_DF2_C (-0.711402334289)
+#define _R2SCAN_C2X (0.174 * _R2SCAN_DF2_X)
+
+static inline void vd_r2scan_x_lane(const const_t *k, xc_vd dens, xc_vd sig, xc_vd tau, xc_vd n13,
+    xc_vd *ex, xc_vd *vrx, xc_vd *vsx, xc_vd *vtx) {
+    const xc_vd z0 = vd_set1(0.0), z1 = vd_set1(1.0);
+    const xc_vm on = vd_ge(dens, vd_set1(FLOOR));
+    const xc_vd d = vd_sel(on, dens, z1);
+    const xc_vd c = vd_sel(on, n13, z1);
+    const xc_vd inv_d = vd_div(z1, d);
+    const xc_vd kf = vd_mul(vd_set1(k->fermi), c);
+    const xc_vd kf2 = vd_mul(kf, kf);
+    const xc_vd ex_u = vd_mul(vd_set1(k->lda_ex), c);
+    const xc_vd p_den = vd_mul(vd_set1(4.0), vd_mul(kf2, vd_mul(d, d)));
+    const xc_vd inv_pden = vd_div(z1, p_den);
+    const xc_vd s_pos = vd_max(sig, z0);
+    const xc_vd p = vd_mul(s_pos, inv_pden);
+    const xc_vd dp_dn = vd_mul(vd_set1(-8.0 / 3.0), vd_mul(p, inv_d));
+    const xc_vd tau_w = vd_mul(s_pos, vd_mul(vd_set1(0.125), inv_d));
+    const xc_vd tau_u = vd_mul(vd_set1(0.3), vd_mul(kf2, d));
+    const xc_vd dtw_dn = vd_sub(z0, vd_mul(tau_w, inv_d));
+    const xc_vd dtw_ds = vd_mul(vd_set1(0.125), inv_d);
+    const xc_vd dtu_dn = vd_mul(vd_set1(5.0 / 3.0), vd_mul(tau_u, inv_d));
+    const xc_vd denom = vd_fma(vd_set1(_R2SCAN_ETA), tau_w, tau_u);
+    const xc_vd inv_den = vd_div(z1, denom);
+    const xc_vd alpha = vd_mul(vd_sub(tau, tau_w), inv_den);
+    const xc_vd dal_ds = vd_mul(vd_sub(z0, vd_mul(dtw_ds, vd_fma(vd_set1(_R2SCAN_ETA), alpha, z1))), inv_den);
+    const xc_vd dal_dn = vd_mul(vd_sub(vd_sub(z0, dtw_dn),
+        vd_mul(alpha, vd_fma(vd_set1(_R2SCAN_ETA), dtw_dn, dtu_dn))), inv_den);
+
+    const xc_vd p2_dp = vd_mul(vd_mul(p, p), vd_set1(1.0 / _R2SCAN_DP2_4));
+    const xc_vd ep = vd_exp(vd_sub(z0, vd_min(p2_dp, vd_set1(700.0))));
+    const xc_vd cec2 = vd_mul(vd_set1(_R2SCAN_C_ETA * _R2SCAN_C2X), ep);
+    const xc_vd x = vd_mul(vd_add(cec2, vd_set1(_R2SCAN_MU)), p);
+    const xc_vd dx_dp = vd_fma(cec2, vd_sub(z1, vd_add(p2_dp, p2_dp)), vd_set1(_R2SCAN_MU));
+    const xc_vd inv_1xk = vd_div(z1, vd_fma(x, vd_set1(1.0 / _R2SCAN_K1), z1));
+    const xc_vd hx1 = vd_sub(vd_set1(1.0 + _R2SCAN_K1), vd_mul(vd_set1(_R2SCAN_K1), inv_1xk));
+    const xc_vd dhx1_dp = vd_mul(vd_mul(inv_1xk, inv_1xk), dx_dp);
+
+    const xc_vm p_gt = vd_gt(p, vd_set1(1.0e-30));
+    const xc_vd p_safe = vd_sel(p_gt, p, z1);
+    const xc_vd p14 = vd_sqrt(vd_sqrt(p_safe));
+    const xc_vd arg_g = vd_div(vd_set1(_R2SCAN_A1), p14);
+    const xc_vd eg = vd_sel(p_gt, vd_exp(vd_sub(z0, vd_min(arg_g, vd_set1(700.0)))), z0);
+    const xc_vd gx = vd_sub(z1, eg);
+    const xc_vd dgx_dp = vd_sel(p_gt, vd_div(vd_mul(vd_set1(-0.25 * _R2SCAN_A1), eg), vd_mul(p_safe, p14)), z0);
+
+    xc_vd fx, dfx;
+    vd_r2scan_interp(alpha, _R2SCAN_CX, 0.667, 0.8, 1.24, &fx, &dfx);
+    const xc_vd diff_h = vd_sub(vd_set1(_R2SCAN_HX0), hx1);
+    const xc_vd h = vd_fma(fx, diff_h, hx1);
+    const xc_vd Fx = vd_mul(h, gx);
+    const xc_vd dFx_dp = vd_fma(vd_mul(vd_sub(z1, fx), dhx1_dp), gx, vd_mul(h, dgx_dp));
+    const xc_vd dFx_da = vd_mul(vd_mul(dfx, diff_h), gx);
+
+    const xc_vd e = vd_mul(ex_u, Fx);
+    const xc_vd d_exu = vd_mul(d, ex_u);
+    *ex = vd_sel(on, e, z0);
+    *vrx = vd_sel(on, vd_fma(vd_set1(_XC_FOUR_THIRDS), e,
+        vd_mul(d_exu, vd_fma(dFx_dp, dp_dn, vd_mul(dFx_da, dal_dn)))), z0);
+    *vsx = vd_sel(on, vd_mul(d_exu, vd_fma(dFx_dp, inv_pden, vd_mul(dFx_da, dal_ds))), z0);
+    *vtx = vd_sel(on, vd_mul(d_exu, vd_mul(dFx_da, inv_den)), z0);
+}
+
+void r2scan_xc_unpol(const const_t *k, int64_t np, double wx, double wc,
+    const double *rho, const double *sigma, const double *tau, double *restrict exc,
+    double *restrict vr, double *restrict vs, double *restrict vt) {
+    const xc_vd vwx = vd_set1(wx), vwc = vd_set1(wc), z0 = vd_set1(0.0), z1 = vd_set1(1.0);
+    const xc_vd vgam = vd_set1(k->gamma);
+    const xc_vd t2_c = vd_set1(1.5073033983379012); /* (3 pi^2 / 16)^(2/3) */
+    const xc_vd chi_inf = vd_set1(0.12802585262625815);
+    const xc_vd b1c = vd_set1(0.0285764), b2c = vd_set1(0.0889), b3c = vd_set1(0.125541);
+    const xc_vd inv_b1c = vd_set1(1.0 / 0.0285764);
+    const xc_vd inv_gam = vd_set1(1.0 / k->gamma);
+    const xc_vd c_dy_base = vd_set1(-_R2SCAN_DF2_C / (27.0 * k->gamma));
+
+    int64_t p = 0;
+    for (; p + XC_VLEN <= np; p += XC_VLEN) {
+        const xc_vd r_in = vd_loadu(rho + p);
+        const xc_vd s_in = vd_loadu(sigma + p);
+        const xc_vd t_in = vd_loadu(tau + p);
+        const xc_vm on = vd_ge(r_in, vd_set1(FLOOR));
+        const xc_vd d = vd_sel(on, r_in, z1);
+        const xc_vd inv_d = vd_div(z1, d);
+        const xc_vd n13 = vd_cbrt(d);
+
+        xc_vd ex = z0, vrx = z0, vsx = z0, vtx = z0;
+        if (wx != 0.0)
+            vd_r2scan_x_lane(k, r_in, s_in, t_in, n13, &ex, &vrx, &vsx, &vtx);
+
+        xc_vd ec = z0, vrc = z0, vsc = z0, vtc = z0;
+        if (wc != 0.0) {
+            const xc_vd rs = vd_div(vd_set1(k->wigner), n13);
+            const xc_vd hrs = vd_sqrt(rs);
+            const xc_vd drs_dn = vd_mul(vd_set1(-KERNEL_THIRD), vd_mul(rs, inv_d));
+            const xc_vd kf = vd_mul(vd_set1(k->fermi), n13);
+            const xc_vd kf2 = vd_mul(kf, kf);
+            const xc_vd p_den = vd_mul(vd_set1(4.0), vd_mul(kf2, vd_mul(d, d)));
+            const xc_vd inv_pden = vd_div(z1, p_den);
+            const xc_vd s_pos = vd_max(s_in, z0);
+            const xc_vd pv = vd_mul(s_pos, inv_pden);
+            const xc_vd dp_dn = vd_mul(vd_set1(-8.0 / 3.0), vd_mul(pv, inv_d));
+            const xc_vd tau_w = vd_mul(s_pos, vd_mul(vd_set1(0.125), inv_d));
+            const xc_vd tau_u = vd_mul(vd_set1(0.3), vd_mul(kf2, d));
+            const xc_vd dtw_dn = vd_sub(z0, vd_mul(tau_w, inv_d));
+            const xc_vd dtw_ds = vd_mul(vd_set1(0.125), inv_d);
+            const xc_vd dtu_dn = vd_mul(vd_set1(5.0 / 3.0), vd_mul(tau_u, inv_d));
+            const xc_vd denom = vd_fma(vd_set1(_R2SCAN_ETA), tau_w, tau_u);
+            const xc_vd inv_den = vd_div(z1, denom);
+            const xc_vd alpha = vd_mul(vd_sub(t_in, tau_w), inv_den);
+            const xc_vd dal_ds = vd_mul(vd_sub(z0, vd_mul(dtw_ds, vd_fma(vd_set1(_R2SCAN_ETA), alpha, z1))), inv_den);
+            const xc_vd dal_dn = vd_mul(vd_sub(vd_sub(z0, dtw_dn),
+                vd_mul(alpha, vd_fma(vd_set1(_R2SCAN_ETA), dtw_dn, dtu_dn))), inv_den);
+
+            /* ec0 (unpolarized: gc = 1) */
+            const xc_vd d_l0 = vd_fma(b3c, rs, vd_fma(b2c, hrs, z1));
+            const xc_vd inv_dl0 = vd_div(z1, d_l0);
+            const xc_vd inv_hrs = vd_div(z1, hrs);
+            const xc_vd dd_l0 = vd_fma(vd_set1(0.5 * 0.0889), inv_hrs, b3c);
+            const xc_vd d2d_l0 = vd_mul(vd_set1(-0.25 * 0.0889), vd_div(inv_hrs, rs));
+            const xc_vd ec_lda0 = vd_mul(vd_sub(z0, b1c), inv_dl0);
+            const xc_vd inv_dl0_2 = vd_mul(inv_dl0, inv_dl0);
+            const xc_vd dec_lda0_drs = vd_mul(b1c, vd_mul(dd_l0, inv_dl0_2));
+            const xc_vd d2ec_lda0_drs2 = vd_mul(b1c, vd_mul(
+                vd_sub(vd_mul(d2d_l0, d_l0), vd_mul(vd_set1(2.0), vd_mul(dd_l0, dd_l0))),
+                vd_mul(inv_dl0_2, inv_dl0)));
+            const xc_vd w0 = vd_expm1(vd_mul(vd_sub(z0, ec_lda0), inv_b1c));
+            const xc_vd dw0_drs = vd_mul(vd_sub(z0, vd_add(w0, z1)), vd_mul(dec_lda0_drs, inv_b1c));
+            const xc_vd ginf_arg = vd_fma(vd_set1(4.0 * 0.12802585262625815), pv, z1);
+            const xc_vd ginf = vd_div(z1, vd_sqrt(vd_sqrt(ginf_arg)));
+            const xc_vd dginf_dp = vd_div(vd_mul(vd_sub(z0, chi_inf), ginf), ginf_arg);
+            const xc_vd om_ginf = vd_sub(z1, ginf);
+            const xc_vd h0_arg = vd_mul(w0, om_ginf);
+            const xc_vd inv_1h0 = vd_div(z1, vd_add(z1, h0_arg));
+            const xc_vd h0 = vd_mul(b1c, vd_log1p(h0_arg));
+            const xc_vd dh0_drs = vd_mul(b1c, vd_mul(vd_mul(om_ginf, dw0_drs), inv_1h0));
+            const xc_vd dh0_dp = vd_mul(vd_sub(z0, b1c), vd_mul(vd_mul(w0, dginf_dp), inv_1h0));
+            const xc_vd ec0 = vd_add(ec_lda0, h0);
+            const xc_vd dec0_drs = vd_add(dec_lda0_drs, dh0_drs);
+            const xc_vd dec0_dp = dh0_dp;
+
+            /* ec1 (unpolarized: phi = 1, ds = 1, z = 0) */
+            xc_vd ec_l1, dec_l1, d2ec_l1;
+            vd_pw92_branch2(rs, hrs, PW92_PARA, &ec_l1, &dec_l1, &d2ec_l1);
+            const xc_vd beta_num = vd_fma(vd_set1(0.1), rs, z1);
+            const xc_vd beta_den = vd_fma(vd_set1(0.1778), rs, z1);
+            const xc_vd inv_bden = vd_div(z1, beta_den);
+            const xc_vd beta = vd_mul(vd_set1(BETA_C), vd_mul(beta_num, inv_bden));
+            const xc_vd dbeta_drs = vd_mul(vd_set1(BETA_C),
+                vd_mul(vd_sub(vd_mul(vd_set1(0.1), beta_den), vd_mul(vd_set1(0.1778), beta_num)),
+                    vd_mul(inv_bden, inv_bden)));
+            const xc_vd w1 = vd_expm1(vd_mul(vd_sub(z0, ec_l1), inv_gam));
+            const xc_vd inv_w1 = vd_div(z1, w1);
+            const xc_vd dw1_drs = vd_mul(vd_sub(z0, vd_add(w1, z1)), vd_mul(dec_l1, inv_gam));
+            const xc_vd A = vd_mul(beta, vd_mul(inv_gam, inv_w1));
+            const xc_vd dA_drs = vd_mul(vd_sub(vd_mul(dbeta_drs, w1), vd_mul(beta, dw1_drs)),
+                vd_mul(inv_gam, vd_mul(inv_w1, inv_w1)));
+            const xc_vd inv_rs = vd_div(z1, rs);
+            const xc_vd dt2_dp = vd_mul(t2_c, inv_rs);
+            const xc_vd t2 = vd_mul(dt2_dp, pv);
+            const xc_vd dt2_drs = vd_sub(z0, vd_mul(t2, inv_rs));
+            const xc_vd y = vd_mul(A, t2);
+            const xc_vd dy_dp = vd_mul(A, dt2_dp);
+            const xc_vd dy_drs = vd_fma(dA_drs, t2, vd_mul(A, dt2_drs));
+
+            const xc_vd p2_dp = vd_mul(vd_mul(pv, pv), vd_set1(1.0 / _R2SCAN_DP2_4));
+            const xc_vd ep = vd_exp(vd_sub(z0, vd_min(p2_dp, vd_set1(700.0))));
+            const xc_vd pep = vd_mul(pv, ep);
+            const xc_vd dpep_dp = vd_mul(ep, vd_sub(z1, vd_add(p2_dp, p2_dp)));
+            const xc_vd diff_e = vd_sub(ec_l1, ec_lda0);
+            const xc_vd ddiff_drs = vd_sub(dec_l1, dec_lda0_drs);
+            const xc_vd d2diff_drs2 = vd_sub(d2ec_l1, d2ec_lda0_drs2);
+            const xc_vd num = vd_sub(vd_mul(vd_set1(20.0), vd_mul(rs, ddiff_drs)), vd_mul(vd_set1(45.0 * _R2SCAN_ETA), diff_e));
+            const xc_vd dnum_drs = vd_fma(vd_set1(20.0), vd_mul(rs, d2diff_drs2),
+                vd_mul(vd_set1(20.0 - 45.0 * _R2SCAN_ETA), ddiff_drs));
+            const xc_vd c_dy = vd_mul(c_dy_base, inv_w1);
+            const xc_vd dy_c = vd_mul(c_dy, vd_mul(num, pep));
+            const xc_vd ddyc_dp = vd_mul(c_dy, vd_mul(num, dpep_dp));
+            const xc_vd ddyc_drs = vd_mul(vd_mul(c_dy, pep), vd_sub(dnum_drs, vd_mul(num, vd_mul(dw1_drs, inv_w1))));
+
+            const xc_vd ym = vd_sub(y, dy_c);
+            const xc_vd dym_dp = vd_sub(dy_dp, ddyc_dp);
+            const xc_vd dym_drs = vd_sub(dy_drs, ddyc_drs);
+            const xc_vd gy_arg = vd_max(vd_fma(vd_set1(4.0), ym, z1), vd_set1(1.0e-30));
+            const xc_vd gy = vd_div(z1, vd_sqrt(vd_sqrt(gy_arg)));
+            const xc_vd dgy_dym = vd_div(vd_sub(z0, gy), gy_arg);
+            const xc_vd om_gy = vd_sub(z1, gy);
+            const xc_vd h1_arg = vd_mul(w1, om_gy);
+            const xc_vd inv_1h1 = vd_div(z1, vd_add(z1, h1_arg));
+            const xc_vd h1 = vd_mul(vgam, vd_log1p(h1_arg));
+            const xc_vd dh1_dp = vd_mul(vgam, vd_mul(inv_1h1, vd_mul(vd_sub(z0, w1), vd_mul(dgy_dym, dym_dp))));
+            const xc_vd dh1_drs = vd_mul(vgam, vd_mul(inv_1h1,
+                vd_sub(vd_mul(dw1_drs, om_gy), vd_mul(w1, vd_mul(dgy_dym, dym_drs)))));
+            const xc_vd ec1 = vd_add(ec_l1, h1);
+            const xc_vd dec1_drs = vd_add(dec_l1, dh1_drs);
+
+            xc_vd fc, dfc;
+            vd_r2scan_interp(alpha, _R2SCAN_CC, 0.64, 1.5, 0.7, &fc, &dfc);
+            const xc_vd ec_diff = vd_sub(ec0, ec1);
+            const xc_vd ec_v = vd_fma(fc, ec_diff, ec1);
+            const xc_vd dec_dp = vd_fma(fc, vd_sub(dec0_dp, dh1_dp), dh1_dp);
+            const xc_vd dec_drs = vd_fma(fc, vd_sub(dec0_drs, dec1_drs), dec1_drs);
+            const xc_vd dec_da = vd_mul(dfc, ec_diff);
+            const xc_vd dec_dn = vd_fma(dec_drs, drs_dn, vd_fma(dec_dp, dp_dn, vd_mul(dec_da, dal_dn)));
+            ec = vd_sel(on, ec_v, z0);
+            vrc = vd_sel(on, vd_fma(d, dec_dn, ec_v), z0);
+            vsc = vd_sel(on, vd_mul(d, vd_fma(dec_dp, inv_pden, vd_mul(dec_da, dal_ds))), z0);
+            vtc = vd_sel(on, vd_mul(d, vd_mul(dec_da, inv_den)), z0);
+        }
+        vd_storeu(exc + p, vd_fma(vwx, ex, vd_mul(vwc, ec)));
+        vd_storeu(vr + p, vd_fma(vwx, vrx, vd_mul(vwc, vrc)));
+        vd_storeu(vs + p, vd_fma(vwx, vsx, vd_mul(vwc, vsc)));
+        vd_storeu(vt + p, vd_fma(vwx, vtx, vd_mul(vwc, vtc)));
+    }
+    if (p < np) {
+        double rb[XC_VLEN] = { 0 }, sb[XC_VLEN] = { 0 }, tb[XC_VLEN] = { 0 };
+        double eb[XC_VLEN], vrb[XC_VLEN], vsb[XC_VLEN], vtb[XC_VLEN];
+        const int64_t rem = np - p;
+        for (int64_t i = 0; i < rem; i++) {
+            rb[i] = rho[p + i];
+            sb[i] = sigma[p + i];
+            tb[i] = tau[p + i];
+        }
+        r2scan_xc_unpol(k, XC_VLEN, wx, wc, rb, sb, tb, eb, vrb, vsb, vtb);
+        for (int64_t i = 0; i < rem; i++) {
+            exc[p + i] = eb[i];
+            vr[p + i] = vrb[i];
+            vs[p + i] = vsb[i];
+            vt[p + i] = vtb[i];
+        }
+    }
+}
+
+void r2scan_xc_spin(const const_t *k, int64_t np, double wx, double wc,
+    const double *rho, const double *sigma, const double *tau, double *restrict exc,
+    double *restrict vr, double *restrict vs, double *restrict vt) {
+    const xc_vd vwx = vd_set1(wx), vwc = vd_set1(wc), z0 = vd_set1(0.0), z1 = vd_set1(1.0), z2 = vd_set1(2.0);
+    const xc_vd vgam = vd_set1(k->gamma);
+    const xc_vd zmax = vd_set1(0.999999999999), zmin = vd_set1(-0.999999999999);
+    const xc_vd inv_t43 = vd_set1(1.0 / k->two_four_thirds), inv_curv = vd_set1(1.0 / k->curv);
+    const xc_vd t2_c = vd_set1(1.5073033983379012);
+    const xc_vd chi_inf = vd_set1(0.12802585262625815);
+    const xc_vd b1c = vd_set1(0.0285764), b2c = vd_set1(0.0889), b3c = vd_set1(0.125541);
+    const xc_vd inv_b1c = vd_set1(1.0 / 0.0285764);
+    const xc_vd inv_gam = vd_set1(1.0 / k->gamma);
+    const xc_vd c_dy_base = vd_set1(-_R2SCAN_DF2_C / (27.0 * k->gamma));
+
+    int64_t p = 0;
+    for (; p + XC_VLEN <= np; p += XC_VLEN) {
+        double ra_a[XC_VLEN], rb_a[XC_VLEN], saa_a[XC_VLEN], sab_a[XC_VLEN], sbb_a[XC_VLEN], ta_a[XC_VLEN], tb_a[XC_VLEN];
+        for (int l = 0; l < XC_VLEN; l++) {
+            ra_a[l] = rho[2 * (p + l)];
+            rb_a[l] = rho[2 * (p + l) + 1];
+            saa_a[l] = sigma[3 * (p + l)];
+            sab_a[l] = sigma[3 * (p + l) + 1];
+            sbb_a[l] = sigma[3 * (p + l) + 2];
+            ta_a[l] = tau[2 * (p + l)];
+            tb_a[l] = tau[2 * (p + l) + 1];
+        }
+        const xc_vd a = vd_loadu(ra_a), b = vd_loadu(rb_a), sum = vd_add(a, b);
+        const xc_vd saa = vd_loadu(saa_a), sab = vd_loadu(sab_a), sbb = vd_loadu(sbb_a);
+        const xc_vd ta = vd_loadu(ta_a), tb = vd_loadu(tb_a);
+        const xc_vm on = vd_ge(sum, vd_set1(FLOOR));
+        const xc_vd tot = vd_sel(on, sum, z1);
+        const xc_vd inv_tot = vd_div(z1, tot);
+        const xc_vd z = vd_min(vd_max(vd_mul(vd_sub(a, b), inv_tot), zmin), zmax);
+        const xc_vd n13 = vd_cbrt(tot);
+        const xc_vd plus = vd_add(z1, z), minus = vd_sub(z1, z);
+        const xc_vd cp = vd_cbrt(plus), cm = vd_cbrt(minus);
+
+        xc_vd ex_tot = z0, vra_x = z0, vrb_x = z0, vsaa_x = z0, vsbb_x = z0, vta_x = z0, vtb_x = z0;
+        if (wx != 0.0) {
+            xc_vd exa, vsa_x, exb, vsb_x;
+            vd_r2scan_x_lane(k, vd_add(a, a), vd_mul(vd_set1(4.0), saa), vd_add(ta, ta), vd_mul(n13, cp),
+                &exa, &vra_x, &vsa_x, &vta_x);
+            vd_r2scan_x_lane(k, vd_add(b, b), vd_mul(vd_set1(4.0), sbb), vd_add(tb, tb), vd_mul(n13, cm),
+                &exb, &vrb_x, &vsb_x, &vtb_x);
+            ex_tot = vd_sel(on, vd_mul(vd_fma(a, exa, vd_mul(b, exb)), inv_tot), z0);
+            vsaa_x = vd_mul(z2, vsa_x);
+            vsbb_x = vd_mul(z2, vsb_x);
+        }
+
+        xc_vd ec = z0, vra_c = z0, vrb_c = z0, vs_c = z0, vt_c = z0;
+        if (wc != 0.0) {
+            const xc_vd cp2 = vd_mul(cp, cp), cm2 = vd_mul(cm, cm);
+            const xc_vd phi = vd_mul(vd_set1(0.5), vd_add(cp2, cm2));
+            const xc_vd dphi_dz = vd_mul(vd_set1(KERNEL_THIRD), vd_sub(vd_div(z1, cp), vd_div(z1, cm)));
+            const xc_vd ds = vd_mul(vd_set1(0.5), vd_fma(plus, cp2, vd_mul(minus, cm2)));
+            const xc_vd dds_dz = vd_mul(vd_set1(5.0 / 6.0), vd_sub(cp2, cm2));
+            const xc_vd dx = vd_mul(vd_set1(0.5), vd_fma(plus, cp, vd_mul(minus, cm)));
+            const xc_vd ddx_dz = vd_mul(vd_set1(2.0 / 3.0), vd_sub(cp, cm));
+
+            const xc_vd rs = vd_div(vd_set1(k->wigner), n13);
+            const xc_vd hrs = vd_sqrt(rs);
+            const xc_vd drs_dn = vd_mul(vd_set1(-KERNEL_THIRD), vd_mul(rs, inv_tot));
+            const xc_vd kf = vd_mul(vd_set1(k->fermi), n13);
+            const xc_vd kf2 = vd_mul(kf, kf);
+            const xc_vd p_den = vd_mul(vd_set1(4.0), vd_mul(kf2, vd_mul(tot, tot)));
+            const xc_vd inv_pden = vd_div(z1, p_den);
+            const xc_vd sig_tot = vd_max(vd_add(vd_add(saa, sbb), vd_add(sab, sab)), z0);
+            const xc_vd pv = vd_mul(sig_tot, inv_pden);
+            const xc_vd dp_dn = vd_mul(vd_set1(-8.0 / 3.0), vd_mul(pv, inv_tot));
+            const xc_vd tau_w = vd_mul(sig_tot, vd_mul(vd_set1(0.125), inv_tot));
+            const xc_vd tau_u = vd_mul(vd_set1(0.3), vd_mul(kf2, tot));
+            const xc_vd dtw_dn = vd_sub(z0, vd_mul(tau_w, inv_tot));
+            const xc_vd dtw_ds = vd_mul(vd_set1(0.125), inv_tot);
+            const xc_vd dtu_dn = vd_mul(vd_set1(5.0 / 3.0), vd_mul(tau_u, inv_tot));
+            const xc_vd denom = vd_fma(vd_set1(_R2SCAN_ETA), tau_w, vd_mul(tau_u, ds));
+            const xc_vd inv_den = vd_div(z1, denom);
+            const xc_vd alpha = vd_mul(vd_sub(vd_add(ta, tb), tau_w), inv_den);
+            const xc_vd dal_ds = vd_mul(vd_sub(z0, vd_mul(dtw_ds, vd_fma(vd_set1(_R2SCAN_ETA), alpha, z1))), inv_den);
+            const xc_vd dal_dn = vd_mul(vd_sub(vd_sub(z0, dtw_dn),
+                vd_mul(alpha, vd_fma(vd_set1(_R2SCAN_ETA), dtw_dn, vd_mul(dtu_dn, ds)))), inv_den);
+            const xc_vd dal_dz = vd_mul(vd_sub(z0, vd_mul(alpha, vd_mul(tau_u, dds_dz))), inv_den);
+
+            /* ec0 */
+            const xc_vd d_l0 = vd_fma(b3c, rs, vd_fma(b2c, hrs, z1));
+            const xc_vd inv_dl0 = vd_div(z1, d_l0);
+            const xc_vd inv_hrs = vd_div(z1, hrs);
+            const xc_vd dd_l0 = vd_fma(vd_set1(0.5 * 0.0889), inv_hrs, b3c);
+            const xc_vd d2d_l0 = vd_mul(vd_set1(-0.25 * 0.0889), vd_div(inv_hrs, rs));
+            const xc_vd ec_lda0 = vd_mul(vd_sub(z0, b1c), inv_dl0);
+            const xc_vd inv_dl0_2 = vd_mul(inv_dl0, inv_dl0);
+            const xc_vd dec_lda0_drs = vd_mul(b1c, vd_mul(dd_l0, inv_dl0_2));
+            const xc_vd d2ec_lda0_drs2 = vd_mul(b1c, vd_mul(
+                vd_sub(vd_mul(d2d_l0, d_l0), vd_mul(vd_set1(2.0), vd_mul(dd_l0, dd_l0))),
+                vd_mul(inv_dl0_2, inv_dl0)));
+            const xc_vd z2v = vd_mul(z, z), z3 = vd_mul(z2v, z), z4 = vd_mul(z2v, z2v);
+            const xc_vd z8 = vd_mul(z4, z4), z11 = vd_mul(z8, z3), z12 = vd_mul(z8, z4);
+            const xc_vd om_z12 = vd_sub(z1, z12);
+            const xc_vd g_c1 = vd_sub(z1, vd_mul(vd_set1(2.363), vd_sub(dx, z1)));
+            const xc_vd gc = vd_mul(g_c1, om_z12);
+            const xc_vd dgc_dz = vd_sub(vd_mul(vd_mul(vd_set1(-2.363), ddx_dz), om_z12),
+                vd_mul(vd_set1(12.0), vd_mul(g_c1, z11)));
+            const xc_vd w0 = vd_expm1(vd_mul(vd_sub(z0, ec_lda0), inv_b1c));
+            const xc_vd dw0_drs = vd_mul(vd_sub(z0, vd_add(w0, z1)), vd_mul(dec_lda0_drs, inv_b1c));
+            const xc_vd ginf_arg = vd_fma(vd_set1(4.0 * 0.12802585262625815), pv, z1);
+            const xc_vd ginf = vd_div(z1, vd_sqrt(vd_sqrt(ginf_arg)));
+            const xc_vd dginf_dp = vd_div(vd_mul(vd_sub(z0, chi_inf), ginf), ginf_arg);
+            const xc_vd om_ginf = vd_sub(z1, ginf);
+            const xc_vd h0_arg = vd_mul(w0, om_ginf);
+            const xc_vd inv_1h0 = vd_div(z1, vd_add(z1, h0_arg));
+            const xc_vd h0 = vd_mul(b1c, vd_log1p(h0_arg));
+            const xc_vd dh0_drs = vd_mul(b1c, vd_mul(vd_mul(om_ginf, dw0_drs), inv_1h0));
+            const xc_vd dh0_dp = vd_mul(vd_sub(z0, b1c), vd_mul(vd_mul(w0, dginf_dp), inv_1h0));
+            const xc_vd ec0_sum = vd_add(ec_lda0, h0);
+            const xc_vd ec0 = vd_mul(ec0_sum, gc);
+            const xc_vd dec0_drs = vd_mul(vd_add(dec_lda0_drs, dh0_drs), gc);
+            const xc_vd dec0_dp = vd_mul(dh0_dp, gc);
+            const xc_vd dec0_dz = vd_mul(ec0_sum, dgc_dz);
+
+            /* ec1 (spin-polarized PW92 + r2SCAN) */
+            xc_vd e0, d0, d20, e1, d1, d21, sa, dsa, d2sa;
+            vd_pw92_branch2(rs, hrs, PW92_PARA, &e0, &d0, &d20);
+            vd_pw92_branch2(rs, hrs, PW92_FERRO, &e1, &d1, &d21);
+            vd_pw92_branch2(rs, hrs, PW92_STIFF, &sa, &dsa, &d2sa);
+            const xc_vd stiff = vd_sub(z0, sa), dstiff = vd_sub(z0, dsa), d2stiff = vd_sub(z0, d2sa);
+            const xc_vd fz = vd_mul(vd_sub(vd_fma(plus, cp, vd_mul(minus, cm)), z2), inv_t43);
+            const xc_vd dfz = vd_mul(vd_mul(vd_set1(_XC_FOUR_THIRDS), vd_sub(cp, cm)), inv_t43);
+            const xc_vd omz4 = vd_sub(z1, z4);
+            const xc_vd w_st = vd_mul(vd_mul(fz, omz4), inv_curv);
+            const xc_vd dw_st = vd_mul(vd_sub(vd_mul(dfz, omz4), vd_mul(vd_set1(4.0), vd_mul(fz, z3))), inv_curv);
+            const xc_vd w_fe = vd_mul(fz, z4);
+            const xc_vd dw_fe = vd_fma(vd_set1(4.0), vd_mul(fz, z3), vd_mul(dfz, z4));
+            const xc_vd e10 = vd_sub(e1, e0), d10 = vd_sub(d1, d0), d210 = vd_sub(d21, d20);
+            const xc_vd ec_l1 = vd_fma(e10, w_fe, vd_fma(stiff, w_st, e0));
+            const xc_vd dec_l1_drs = vd_fma(d10, w_fe, vd_fma(dstiff, w_st, d0));
+            const xc_vd d2ec_l1_drs2 = vd_fma(d210, w_fe, vd_fma(d2stiff, w_st, d20));
+            const xc_vd dec_l1_dz = vd_fma(e10, dw_fe, vd_mul(stiff, dw_st));
+            const xc_vd d2ec_l1_drsdz = vd_fma(d10, dw_fe, vd_mul(dstiff, dw_st));
+
+            const xc_vd beta_num = vd_fma(vd_set1(0.1), rs, z1);
+            const xc_vd beta_den = vd_fma(vd_set1(0.1778), rs, z1);
+            const xc_vd inv_bden = vd_div(z1, beta_den);
+            const xc_vd beta = vd_mul(vd_set1(BETA_C), vd_mul(beta_num, inv_bden));
+            const xc_vd dbeta_drs = vd_mul(vd_set1(BETA_C),
+                vd_mul(vd_sub(vd_mul(vd_set1(0.1), beta_den), vd_mul(vd_set1(0.1778), beta_num)),
+                    vd_mul(inv_bden, inv_bden)));
+            const xc_vd phi2 = vd_mul(phi, phi), phi3 = vd_mul(phi2, phi);
+            const xc_vd dphi3_dz = vd_mul(vd_set1(3.0), vd_mul(phi2, dphi_dz));
+            const xc_vd inv_phi = vd_div(z1, phi), inv_phi3 = vd_mul(vd_mul(inv_phi, inv_phi), inv_phi);
+            const xc_vd inv_gp3 = vd_mul(inv_gam, inv_phi3);
+            const xc_vd w1 = vd_expm1(vd_mul(vd_sub(z0, ec_l1), inv_gp3));
+            const xc_vd inv_w1 = vd_div(z1, w1);
+            const xc_vd mw1p1 = vd_sub(z0, vd_add(w1, z1));
+            const xc_vd dw1_drs = vd_mul(mw1p1, vd_mul(dec_l1_drs, inv_gp3));
+            const xc_vd dw1_dz = vd_mul(mw1p1, vd_mul(vd_sub(vd_mul(dec_l1_dz, phi3), vd_mul(ec_l1, dphi3_dz)),
+                vd_mul(inv_gp3, inv_phi3)));
+            const xc_vd A = vd_mul(beta, vd_mul(inv_gam, inv_w1));
+            const xc_vd inv_gw12 = vd_mul(inv_gam, vd_mul(inv_w1, inv_w1));
+            const xc_vd dA_drs = vd_mul(vd_sub(vd_mul(dbeta_drs, w1), vd_mul(beta, dw1_drs)), inv_gw12);
+            const xc_vd dA_dz = vd_mul(vd_sub(z0, vd_mul(beta, dw1_dz)), inv_gw12);
+            const xc_vd inv_rs = vd_div(z1, rs);
+            const xc_vd dt2_dp = vd_mul(t2_c, vd_mul(vd_mul(inv_phi, inv_phi), inv_rs));
+            const xc_vd t2 = vd_mul(dt2_dp, pv);
+            const xc_vd dt2_drs = vd_sub(z0, vd_mul(t2, inv_rs));
+            const xc_vd dt2_dz = vd_mul(vd_set1(-2.0), vd_mul(t2, vd_mul(dphi_dz, inv_phi)));
+            const xc_vd y = vd_mul(A, t2);
+            const xc_vd dy_dp = vd_mul(A, dt2_dp);
+            const xc_vd dy_drs = vd_fma(dA_drs, t2, vd_mul(A, dt2_drs));
+            const xc_vd dy_dz = vd_fma(dA_dz, t2, vd_mul(A, dt2_dz));
+
+            const xc_vd p2_dp = vd_mul(vd_mul(pv, pv), vd_set1(1.0 / _R2SCAN_DP2_4));
+            const xc_vd ep = vd_exp(vd_sub(z0, vd_min(p2_dp, vd_set1(700.0))));
+            const xc_vd pep = vd_mul(pv, ep);
+            const xc_vd dpep_dp = vd_mul(ep, vd_sub(z1, vd_add(p2_dp, p2_dp)));
+            const xc_vd diff_e = vd_sub(ec_l1, vd_mul(ec_lda0, gc));
+            const xc_vd ddiff_drs = vd_sub(dec_l1_drs, vd_mul(dec_lda0_drs, gc));
+            const xc_vd d2diff_drs2 = vd_sub(d2ec_l1_drs2, vd_mul(d2ec_lda0_drs2, gc));
+            const xc_vd ddiff_dz = vd_sub(dec_l1_dz, vd_mul(ec_lda0, dgc_dz));
+            const xc_vd d2diff_drsdz = vd_sub(d2ec_l1_drsdz, vd_mul(dec_lda0_drs, dgc_dz));
+            const xc_vd num = vd_sub(vd_mul(vd_set1(20.0), vd_mul(rs, ddiff_drs)), vd_mul(vd_set1(45.0 * _R2SCAN_ETA), diff_e));
+            const xc_vd dnum_drs = vd_fma(vd_set1(20.0), vd_mul(rs, d2diff_drs2),
+                vd_mul(vd_set1(20.0 - 45.0 * _R2SCAN_ETA), ddiff_drs));
+            const xc_vd dnum_dz = vd_sub(vd_mul(vd_set1(20.0), vd_mul(rs, d2diff_drsdz)),
+                vd_mul(vd_set1(45.0 * _R2SCAN_ETA), ddiff_dz));
+            const xc_vd inv_ds = vd_div(z1, ds);
+            const xc_vd c_dy = vd_mul(c_dy_base, vd_mul(inv_ds, vd_mul(inv_phi3, inv_w1)));
+            const xc_vd dy_c = vd_mul(c_dy, vd_mul(num, pep));
+            const xc_vd ddyc_dp = vd_mul(c_dy, vd_mul(num, dpep_dp));
+            const xc_vd c_dypep = vd_mul(c_dy, pep);
+            const xc_vd ddyc_drs = vd_mul(c_dypep, vd_sub(dnum_drs, vd_mul(num, vd_mul(dw1_drs, inv_w1))));
+            const xc_vd ddyc_dz = vd_mul(c_dypep, vd_sub(dnum_dz, vd_mul(num,
+                vd_add(vd_add(vd_mul(dds_dz, inv_ds), vd_mul(dphi3_dz, inv_phi3)), vd_mul(dw1_dz, inv_w1)))));
+
+            const xc_vd ym = vd_sub(y, dy_c);
+            const xc_vd dym_dp = vd_sub(dy_dp, ddyc_dp);
+            const xc_vd dym_drs = vd_sub(dy_drs, ddyc_drs);
+            const xc_vd dym_dz = vd_sub(dy_dz, ddyc_dz);
+            const xc_vd gy_arg = vd_max(vd_fma(vd_set1(4.0), ym, z1), vd_set1(1.0e-30));
+            const xc_vd gy = vd_div(z1, vd_sqrt(vd_sqrt(gy_arg)));
+            const xc_vd dgy_dym = vd_div(vd_sub(z0, gy), gy_arg);
+            const xc_vd om_gy = vd_sub(z1, gy);
+            const xc_vd h1_arg = vd_mul(w1, om_gy);
+            const xc_vd inv_1h1 = vd_div(z1, vd_add(z1, h1_arg));
+            const xc_vd ln1h1 = vd_log1p(h1_arg);
+            const xc_vd gp3 = vd_mul(vgam, phi3);
+            const xc_vd gp3_inv = vd_mul(gp3, inv_1h1);
+            const xc_vd h1 = vd_mul(gp3, ln1h1);
+            const xc_vd dh1_dp = vd_mul(gp3_inv, vd_mul(vd_sub(z0, w1), vd_mul(dgy_dym, dym_dp)));
+            const xc_vd dh1_drs = vd_mul(gp3_inv, vd_sub(vd_mul(dw1_drs, om_gy), vd_mul(w1, vd_mul(dgy_dym, dym_drs))));
+            const xc_vd dh1_dz = vd_fma(vd_mul(vgam, dphi3_dz), ln1h1,
+                vd_mul(gp3_inv, vd_sub(vd_mul(dw1_dz, om_gy), vd_mul(w1, vd_mul(dgy_dym, dym_dz)))));
+            const xc_vd ec1 = vd_add(ec_l1, h1);
+            const xc_vd dec1_drs = vd_add(dec_l1_drs, dh1_drs);
+            const xc_vd dec1_dz = vd_add(dec_l1_dz, dh1_dz);
+
+            xc_vd fc, dfc;
+            vd_r2scan_interp(alpha, _R2SCAN_CC, 0.64, 1.5, 0.7, &fc, &dfc);
+            const xc_vd ec_diff = vd_sub(ec0, ec1);
+            const xc_vd ec_v = vd_fma(fc, ec_diff, ec1);
+            const xc_vd dec_dp = vd_fma(fc, vd_sub(dec0_dp, dh1_dp), dh1_dp);
+            const xc_vd dec_drs = vd_fma(fc, vd_sub(dec0_drs, dec1_drs), dec1_drs);
+            const xc_vd dec_dz = vd_fma(fc, vd_sub(dec0_dz, dec1_dz), dec1_dz);
+            const xc_vd dec_da = vd_mul(dfc, ec_diff);
+
+            const xc_vd dec_dn = vd_fma(dec_drs, drs_dn, vd_fma(dec_dp, dp_dn, vd_mul(dec_da, dal_dn)));
+            const xc_vd dec_dz_t = vd_fma(dec_da, dal_dz, dec_dz);
+            const xc_vd vr_base = vd_fma(tot, dec_dn, ec_v);
+            ec = vd_sel(on, ec_v, z0);
+            vra_c = vd_sel(on, vd_fma(minus, dec_dz_t, vr_base), z0);
+            vrb_c = vd_sel(on, vd_sub(vr_base, vd_mul(plus, dec_dz_t)), z0);
+            vs_c = vd_sel(on, vd_mul(tot, vd_fma(dec_dp, inv_pden, vd_mul(dec_da, dal_ds))), z0);
+            vt_c = vd_sel(on, vd_mul(tot, vd_mul(dec_da, inv_den)), z0);
+        }
+
+        const xc_vd e_tot = vd_fma(vwx, ex_tot, vd_mul(vwc, ec));
+        const xc_vd vra_t = vd_fma(vwx, vra_x, vd_mul(vwc, vra_c));
+        const xc_vd vrb_t = vd_fma(vwx, vrb_x, vd_mul(vwc, vrb_c));
+        const xc_vd vsaa_t = vd_fma(vwx, vsaa_x, vd_mul(vwc, vs_c));
+        const xc_vd vsab_t = vd_mul(z2, vd_mul(vwc, vs_c));
+        const xc_vd vsbb_t = vd_fma(vwx, vsbb_x, vd_mul(vwc, vs_c));
+        const xc_vd vta_t = vd_fma(vwx, vta_x, vd_mul(vwc, vt_c));
+        const xc_vd vtb_t = vd_fma(vwx, vtb_x, vd_mul(vwc, vt_c));
+
+        double eo[XC_VLEN], vra_o[XC_VLEN], vrb_o[XC_VLEN], vsaa_o[XC_VLEN], vsab_o[XC_VLEN], vsbb_o[XC_VLEN], vta_o[XC_VLEN], vtb_o[XC_VLEN];
+        vd_storeu(eo, e_tot);
+        vd_storeu(vra_o, vra_t);
+        vd_storeu(vrb_o, vrb_t);
+        vd_storeu(vsaa_o, vsaa_t);
+        vd_storeu(vsab_o, vsab_t);
+        vd_storeu(vsbb_o, vsbb_t);
+        vd_storeu(vta_o, vta_t);
+        vd_storeu(vtb_o, vtb_t);
+        for (int l = 0; l < XC_VLEN; l++) {
+            exc[p + l] = eo[l];
+            vr[2 * (p + l)] = vra_o[l];
+            vr[2 * (p + l) + 1] = vrb_o[l];
+            vs[3 * (p + l)] = vsaa_o[l];
+            vs[3 * (p + l) + 1] = vsab_o[l];
+            vs[3 * (p + l) + 2] = vsbb_o[l];
+            vt[2 * (p + l)] = vta_o[l];
+            vt[2 * (p + l) + 1] = vtb_o[l];
+        }
+    }
+    if (p < np) {
+        double rb[2 * XC_VLEN] = { 0 }, sb[3 * XC_VLEN] = { 0 }, tb[2 * XC_VLEN] = { 0 };
+        double eb[XC_VLEN], vrb[2 * XC_VLEN], vsb[3 * XC_VLEN], vtb[2 * XC_VLEN];
+        const int64_t rem = np - p;
+        memcpy(rb, rho + 2 * p, (size_t)(2 * rem) * sizeof(double));
+        memcpy(sb, sigma + 3 * p, (size_t)(3 * rem) * sizeof(double));
+        memcpy(tb, tau + 2 * p, (size_t)(2 * rem) * sizeof(double));
+        r2scan_xc_spin(k, XC_VLEN, wx, wc, rb, sb, tb, eb, vrb, vsb, vtb);
+        memcpy(exc + p, eb, (size_t)rem * sizeof(double));
+        memcpy(vr + 2 * p, vrb, (size_t)(2 * rem) * sizeof(double));
+        memcpy(vs + 3 * p, vsb, (size_t)(3 * rem) * sizeof(double));
+        memcpy(vt + 2 * p, vtb, (size_t)(2 * rem) * sizeof(double));
+    }
+}
+
 static void wtd_sum(int nk, int64_t na, int64_t np, const double *const *w, const double *const *phi, double *restrict out) {
     for (int64_t i = 0; i < na; i++) {
         double *restrict r = out + i * np;
@@ -3655,23 +4424,18 @@ static void vpot_accum(const gdft_blas *restrict blas, const eval_t *restrict e,
     int64_t n, int64_t na, int64_t np, int level, int sym_lower, const wtd_t *restrict w, double *z, double *vsub, double *tgt) {
     if (sym_lower) {
         blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, phi, np, z, np, 0.0, vsub, na);
+        sym_lower_add(vsub, na);
         if (level != MGGA) {
             if (na == n) {
                 for (int64_t i = 0; i < n; i++) {
                     double *restrict dst = tgt + i * n;
-                    const double *restrict ri = vsub + i * n;
-                    for (int64_t j = 0; j <= i; j++)
-                        dst[j] += ri[j] + vsub[j * n + i];
+                    const double *restrict src = vsub + i * n;
+                    SIMD for (int64_t j = 0; j <= i; j++) dst[j] += src[j];
                 }
             } else {
-                vpot_sym_scatter(e->fns, na, n, vsub, tgt);
+                scatter_lower(e->fns, na, n, vsub, tgt);
             }
             return;
-        }
-        for (int64_t i = 0; i < na; i++) {
-            double *restrict ri = vsub + i * na;
-            for (int64_t j = 0; j <= i; j++)
-                ri[j] += vsub[j * na + i];
         }
         if (level == MGGA) {
             double scl[CHUNK] __attribute__((aligned(64)));
@@ -3767,7 +4531,7 @@ static void vpot_wrk(void *ctx, int thr) {
     const int sym_lower = job->blas->dsyrk != NULL;
     const int64_t zcap = (level == MGGA ? 3 : 1) * nspin;
     double *z = fscr(0, zcap * n * CHUNK);
-    double *vsub = fscr(1, n2);
+    double *vsub = fscr(1, nspin * n2);
     if (!eval_scr(&e, job->basis, order) || !dens_scr(&s, n) || !z || !vsub) {
         job->failed = 1;
         return;
@@ -3817,10 +4581,30 @@ static void vpot_wrk(void *ctx, int thr) {
             wtd_t wtd[2];
             blk_wts(2, 0, level, np, w, &d, v, &wtd[0]);
             blk_wts(2, 1, level, np, w, &d, v, &wtd[1]);
-            double *z1 = z + (level == MGGA ? 3 : 1) * n * CHUNK;
-            vpot_z_pair(phi, na, np, level, &wtd[0], &wtd[1], z, z1);
-            vpot_accum(job->blas, &e, phi, n, na, np, level, sym_lower, &wtd[0], z, vsub, mine);
-            vpot_accum(job->blas, &e, phi, n, na, np, level, sym_lower, &wtd[1], z1, vsub, mine + n2);
+            if (level != MGGA && sym_lower) {
+                double *z1 = z + na * np;
+                vpot_z_pair(phi, na, np, level, &wtd[0], &wtd[1], z, z1);
+                job->blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, 2 * na, na, np, 1.0, z, np, phi, np, 0.0, vsub, na);
+                for (int64_t sp = 0; sp < 2; sp++) {
+                    double *vb = vsub + sp * na * na;
+                    double *tgt = mine + sp * n2;
+                    sym_lower_add(vb, na);
+                    if (na == n) {
+                        for (int64_t i = 0; i < n; i++) {
+                            double *restrict dst = tgt + i * n;
+                            const double *restrict src = vb + i * n;
+                            SIMD for (int64_t j = 0; j <= i; j++) dst[j] += src[j];
+                        }
+                    } else {
+                        scatter_lower(e.fns, na, n, vb, tgt);
+                    }
+                }
+            } else {
+                double *z1 = z + (level == MGGA ? 3 : 1) * n * CHUNK;
+                vpot_z_pair(phi, na, np, level, &wtd[0], &wtd[1], z, z1);
+                vpot_accum(job->blas, &e, phi, n, na, np, level, sym_lower, &wtd[0], z, vsub, mine);
+                vpot_accum(job->blas, &e, phi, n, na, np, level, sym_lower, &wtd[1], z1, vsub, mine + n2);
+            }
         }
     }
     job->sums[GDFT_PAD_DBL * thr] = pair_total(&energy);
