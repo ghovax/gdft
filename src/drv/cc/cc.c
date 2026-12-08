@@ -14,16 +14,41 @@ void cc_diis(int cnt, int64_t n, double *const *restrict xs, double *const *rest
     double a[(CC_DIIS_CAP + 1) * (CC_DIIS_CAP + 1)], b[CC_DIIS_CAP + 1];
     memset(a, 0, sizeof(a));
     memset(b, 0, sizeof(b));
-    for (int i = 0; i < cnt; i++) {
-        for (int j = i; j < cnt; j++) {
-            double s = 0.0;
-            const double *restrict ei = es[i], *restrict ej = es[j];
+    {
+        const int64_t blk = 4096;
+        const int64_t nblk = (n + blk - 1) / blk;
+#pragma omp parallel if (nblk > 1)
+        {
+            double loc[(CC_DIIS_CAP + 1) * (CC_DIIS_CAP + 1)];
+            memset(loc, 0, sizeof(loc));
+#pragma omp for schedule(static)
+            for (int64_t b0 = 0; b0 < nblk; b0++) {
+                const int64_t k0 = b0 * blk;
+                const int64_t len = (n - k0 < blk) ? (n - k0) : blk;
+                for (int i = 0; i < cnt; i++) {
+                    const double *restrict ei = es[i] + k0;
+                    for (int j = i; j < cnt; j++) {
+                        const double *restrict ej = es[j] + k0;
+                        double s = 0.0;
 #pragma omp simd reduction(+ : s)
-            for (int64_t k = 0; k < n; k++)
-                s += ei[k] * ej[k];
-            a[i * d + j] = a[j * d + i] = s;
+                        for (int64_t k = 0; k < len; k++)
+                            s += ei[k] * ej[k];
+                        loc[i * d + j] += s;
+                    }
+                }
+            }
+#pragma omp critical
+            {
+                for (int i = 0; i < cnt; i++)
+                    for (int j = i; j < cnt; j++)
+                        a[i * d + j] += loc[i * d + j];
+            }
         }
-        a[i * d + cnt] = a[cnt * d + i] = -1.0;
+        for (int i = 0; i < cnt; i++) {
+            for (int j = i + 1; j < cnt; j++)
+                a[j * d + i] = a[i * d + j];
+            a[i * d + cnt] = a[cnt * d + i] = -1.0;
+        }
     }
     b[cnt] = -1.0;
     for (int i = 0; i < cnt; i++)
@@ -65,13 +90,27 @@ void cc_diis(int cnt, int64_t n, double *const *restrict xs, double *const *rest
             return;
         }
     }
-    memset(out, 0, (size_t)n * sizeof(double));
-    for (int i = 0; i < cnt; i++) {
-        const double ci = c[i];
-        const double *restrict xi = xs[i];
+    {
+        const int64_t blk = 4096;
+        const int64_t nblk = (n + blk - 1) / blk;
+#pragma omp parallel for schedule(static) if (nblk > 1)
+        for (int64_t b0 = 0; b0 < nblk; b0++) {
+            const int64_t k0 = b0 * blk;
+            const int64_t len = (n - k0 < blk) ? (n - k0) : blk;
+            double *restrict op = out + k0;
+            const double c0 = c[0];
+            const double *restrict x0 = xs[0] + k0;
 #pragma omp simd
-        for (int64_t k = 0; k < n; k++)
-            out[k] += ci * xi[k];
+            for (int64_t k = 0; k < len; k++)
+                op[k] = c0 * x0[k];
+            for (int i = 1; i < cnt; i++) {
+                const double ci = c[i];
+                const double *restrict xi = xs[i] + k0;
+#pragma omp simd
+                for (int64_t k = 0; k < len; k++)
+                    op[k] += ci * xi[k];
+            }
+        }
     }
 }
 

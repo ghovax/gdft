@@ -23,11 +23,7 @@ static void cc_dgemm_mt(const gdft_blas *bl, int nth, int ta, int tb, int64_t m,
         bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
         return;
     }
-#ifdef __APPLE__
-    const int nt_cap = nth > 2 ? 2 : nth;
-#else
     const int nt_cap = nth;
-#endif
     if (m >= n && m >= nt_cap * 32) {
 #pragma omp parallel num_threads(nt_cap)
         {

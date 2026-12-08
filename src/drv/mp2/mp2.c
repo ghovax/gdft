@@ -24,8 +24,7 @@ int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, i
     const gdft_mark amark = gdft_arena_mark();
     double *co = gdft_take((size_t)(n * ni) * sizeof(double));
     double *cv = gdft_take((size_t)(n * v) * sizeof(double));
-    double *tmp_all = gdft_take((size_t)(nfit * n * ni) * sizeof(double));
-    if (!co || !cv || !tmp_all) {
+    if (!co || !cv) {
         gdft_arena_free(amark);
         return -1;
     }
@@ -35,25 +34,26 @@ int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, i
         for (int64_t a = 0; a < v; a++)
             cv[mu * v + a] = C[mu * nmo + core + o_tot + a];
     }
-    /* One multithreaded DGEMM contracts all nfit auxiliary slices with occupied MOs */
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, ni, n, 1.0, store, n, co, ni, 0.0, tmp_all, ni);
-    const int saved = bl->get_threads ? bl->get_threads() : 0;
-    if (bl->set_threads)
+    const int pthr = nthreads > 1 ? nthreads : 1;
+    const int saved = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (pthr > 1 && bl->set_threads)
         bl->set_threads(1);
-#pragma omp parallel num_threads(nthreads)
+    const int64_t nn = n * n;
+#pragma omp parallel num_threads(pthr) if (pthr > 1)
     {
         const gdft_mark tmark = gdft_arena_mark();
+        double *tp = gdft_take((size_t)(n * ni) * sizeof(double));
         double *bv = gdft_take((size_t)(ni * v) * sizeof(double));
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < nfit; p++) {
-            const double *tp = tmp_all + p * n * ni;
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ni, n, 1.0, store + p * nn, n, co, ni, 0.0, tp, ni);
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ni, v, n, 1.0, tp, ni, cv, v, 0.0, bv, v);
             for (int64_t i = 0; i < ni; i++)
                 memcpy(b_ov + (i * nfit + p) * v, bv + i * v, (size_t)v * sizeof(double));
         }
         gdft_arena_free(tmark);
     }
-    if (bl->set_threads && saved > 0)
+    if (pthr > 1 && bl->set_threads && saved > 0)
         bl->set_threads(saved);
     gdft_arena_free(amark);
     return 0;
