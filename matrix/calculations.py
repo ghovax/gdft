@@ -3266,3 +3266,41 @@ def calc_cpcm_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "energy_ha": float(mf.e_tot),
         "converged": bool(mf.converged),
     }
+
+
+@register_calc(
+    "tda_pbe0",
+    category="td",
+    applies=lambda m: "pbc" not in m.tags,
+    cost_rank=34,
+)
+def calc_tda_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """TDA-PBE0 singlet vertical excitation energies."""
+    mf = _make_mf(mol, "pbe0").run()
+    td = gdft.tdscf.TDA(mf, nstates=3).run()
+    e_ha = td.e
+    e_ev = e_ha * _HA_TO_EV if e_ha is not None else None
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(td.converged),
+        "nstates": len(e_ev) if e_ev is not None else 0,
+        "exc_ev_0": float(e_ev[0]) if e_ev is not None and len(e_ev) > 0 else None,
+    }
+
+
+@register_calc(
+    "grad_cam_b3lyp",
+    category="grad",
+    applies=lambda m: m.natm >= 2 and "pbc" not in m.tags,
+    cost_rank=28,
+)
+def calc_grad_cam_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Range-separated hybrid CAM-B3LYP analytic nuclear gradient."""
+    mf = _make_mf(mol, "cam-b3lyp").run()
+    g = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "grad_rms": float(np.sqrt(np.mean(g * g))),
+        "grad_max": float(np.max(np.abs(g))),
+    }
