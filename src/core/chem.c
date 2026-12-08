@@ -178,15 +178,23 @@ int gdft_chem_mhess(int64_t natom, const int64_t *nums, const double *xyz, doubl
 
     const gdft_mark mark = gdft_arena_mark();
     int *rows = gdft_take((size_t)natom * sizeof(int));
+    int row_present[3] = { 0, 0, 0 };
     for (int64_t i = 0; i < natom; i++) {
         const int64_t z = nums[i];
-        rows[i] = z <= 2 ? 0 : (z <= 10 ? 1 : 2);
+        const int r = z <= 2 ? 0 : (z <= 10 ? 1 : 2);
+        rows[i] = r;
+        row_present[r] = 1;
     }
 
     double max_r_ref = 0.0, min_alpha = 1e30;
-    for (int k = 0; k < 9; k++) {
-        if (ref_dists[k] > max_r_ref) max_r_ref = ref_dists[k];
-        if (expn[k] > 0.0 && expn[k] < min_alpha) min_alpha = expn[k];
+    for (int ri = 0; ri < 3; ri++) {
+        if (!row_present[ri]) continue;
+        for (int rj = 0; rj < 3; rj++) {
+            if (!row_present[rj]) continue;
+            const int k = ri * 3 + rj;
+            if (ref_dists[k] > max_r_ref) max_r_ref = ref_dists[k];
+            if (expn[k] > 0.0 && expn[k] < min_alpha) min_alpha = expn[k];
+        }
     }
     if (min_alpha >= 1e29) min_alpha = 0.1;
 

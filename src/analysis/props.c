@@ -3,7 +3,6 @@
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
-#include "gdft_bcsr.h"
 #include "gdft_linalg.h"
 #include <math.h>
 #include <stdint.h>
@@ -61,75 +60,37 @@ int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64
         return 0;
     const gdft_mark mark = gdft_arena_mark();
     double *atom_pop = gdft_take_zeros((size_t)natom * sizeof(double));
-    int bcsr_ok = 0;
-    if (nao >= 256) {
-        const gdft_mark bmark = gdft_arena_mark();
-        gdft_bcsr bS, bX, bShalf, bXSX, bI, bDiff, bD, bSD, bP;
-        int it_s = 0;
-        if (gdft_bcsr_from_dense(nao, 16, ovlp, 1e-10, &bS) == 0
-            && gdft_bcsr_sinvhalf(blas, &bS, 1e-10, 1e-10, 40, &bX, &it_s, 1) == 0
-            && gdft_bcsr_gemm(blas, &bS, &bX, 1.0, 1e-10, &bShalf, 1) == 0
-            && gdft_bcsr_gemm(blas, &bX, &bShalf, 1.0, 1e-10, &bXSX, 1) == 0
-            && gdft_bcsr_eye(nao, 16, 1.0, &bI) == 0
-            && gdft_bcsr_axpy(1.0, &bXSX, -1.0, &bI, 0.0, &bDiff) == 0
-            && gdft_bcsr_frob(&bDiff) / sqrt((double)nao) < 1e-6
-            && gdft_bcsr_from_dense(nao, 16, dens, 1e-10, &bD) == 0
-            && gdft_bcsr_gemm(blas, &bShalf, &bD, 1.0, 1e-10, &bSD, 1) == 0
-            && gdft_bcsr_gemm(blas, &bSD, &bShalf, 1.0, 1e-10, &bP, 1) == 0) {
-            for (int64_t bi = 0; bi < bP.nblk; bi++) {
-                const int64_t r0 = bP.blk_off[bi], dim = bP.blk_dim[bi];
-                for (int64_t idx = bP.row_ptr[bi]; idx < bP.row_ptr[bi + 1]; idx++) {
-                    if (bP.col_idx[idx] == bi) {
-                        const double *blk = bP.data + bP.val_off[idx];
-                        for (int64_t k = 0; k < dim; k++) {
-                            const int64_t atom = ao_atm[r0 + k];
-                            if (atom >= 0 && atom < natom)
-                                atom_pop[atom] += blk[k * dim + k];
-                        }
-                        break;
-                    }
-                }
-            }
-            bcsr_ok = 1;
-        }
-        gdft_arena_free(bmark);
+    const size_t nn = (size_t)(nao * nao);
+    double *s_d = gdft_take(nn * sizeof(double));
+    double *evals_d = gdft_take((size_t)nao * sizeof(double));
+    double *v_scl = gdft_take(nn * sizeof(double));
+    double *s_half = gdft_take(nn * sizeof(double));
+    double *sd = gdft_take(nn * sizeof(double));
+
+    memcpy(s_d, ovlp, nn * sizeof(double));
+    if (gdft_eigh(blas, nao, s_d, evals_d)) {
+        gdft_arena_free(mark);
+        return 1;
     }
-    if (!bcsr_ok) {
-        const size_t nn = (size_t)(nao * nao);
-        double *s_d = gdft_take(nn * sizeof(double));
-        double *evals_d = gdft_take((size_t)nao * sizeof(double));
-        double *v = gdft_take(nn * sizeof(double));
-        double *v_scl = gdft_take(nn * sizeof(double));
-        double *s_half = gdft_take(nn * sizeof(double));
-        double *sd = gdft_take(nn * sizeof(double));
+    for (int64_t k = 0; k < nao; k++) {
+        const double root = sqrt(evals_d[k] > 0.0 ? evals_d[k] : 0.0);
+        const double *row = s_d + k * nao;
+        double *dst = v_scl + k * nao;
+        for (int64_t i = 0; i < nao; i++)
+            dst[i] = row[i] * root;
+    }
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nao, nao, nao, 1.0, v_scl, nao, s_d, nao, 0.0, s_half, nao);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nao, nao, 1.0, s_half, nao, dens, nao, 0.0, sd, nao);
 
-        for (size_t idx = 0; idx < nn; idx++)
-            s_d[idx] = (double)ovlp[idx];
-        if (gdft_eigh(blas, nao, s_d, evals_d)) {
-            gdft_arena_free(mark);
-            return 1;
-        }
-        for (int64_t k = 0; k < nao; k++) {
-            const double root = sqrt(evals_d[k] > 0.0 ? evals_d[k] : 0.0);
-            for (int64_t i = 0; i < nao; i++) {
-                const double vec = s_d[k * nao + i];
-                v[i * nao + k] = vec;
-                v_scl[i * nao + k] = vec * root;
-            }
-        }
-        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nao, nao, nao, 1.0, v_scl, nao, v, nao, 0.0, s_half, nao);
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nao, nao, 1.0, s_half, nao, dens, nao, 0.0, sd, nao);
-
-        for (int64_t i = 0; i < nao; i++) {
-            double pop = 0.0;
-            const double *sd_row = sd + i * nao;
-            const double *sh_row = s_half + i * nao;
-            for (int64_t j = 0; j < nao; j++)
-                pop += sd_row[j] * sh_row[j];
-            const int64_t atom = ao_atm[i];
-            if (atom >= 0 && atom < natom)
-                atom_pop[atom] += pop;
-        }
+    for (int64_t i = 0; i < nao; i++) {
+        double pop = 0.0;
+        const double *sd_row = sd + i * nao;
+        const double *sh_row = s_half + i * nao;
+        for (int64_t j = 0; j < nao; j++)
+            pop += sd_row[j] * sh_row[j];
+        const int64_t atom = ao_atm[i];
+        if (atom >= 0 && atom < natom)
+            atom_pop[atom] += pop;
     }
     for (int64_t a = 0; a < natom; a++) {
         q_out[a] = zeff[a] - (double)atom_pop[a];
