@@ -101,25 +101,31 @@ typedef struct {
     int unpruned;
 } qgrid_t;
 
-/* radial nodes by period: the core of a heavier atom needs more of them */
+/* Radial shell count by periodic-table row. */
 static inline int rad_count(const qgrid_t *q, int z) {
-    if (z == 1)
+    if (z <= 2)
         return q->rad_h;
-    return q->rad_x + (z > 18 ? q->rad_x * 4 / 5 : z > 10 ? q->rad_x / 2
-                                                          : 0);
+    if (z <= 10)
+        return q->rad_x;
+    if (z <= 18)
+        return q->rad_x + 37;
+    if (z <= 36)
+        return q->rad_x + 60;
+    return q->rad_x + 70;
 }
 
-/* Dasgupta-Herbert SG-2/SG-3 style radial-zone pruning: 6-pt deep core/far tail,
- * 26-pt inner/outer shell, 110-pt intermediate transition shell, full rule in valence. */
+/* Bragg-Slater radial-zone angular pruning across all elements: keeps full angular
+ * order in bonding/valence shells while pruning spherical core and exponential tail. */
 static inline int prune_nang(int z, double r, double ra, int full_nang) {
-    if (z > 18)
-        return full_nang;
-    if (r < 0.08 * ra || r > 14.0 * ra)
+    const double o1 = z <= 2 ? 5.0 : 4.5;
+    if (r > 13.0 * ra || (z <= 18 && r < 0.08 * ra))
         return 6 < full_nang ? 6 : full_nang;
-    if (r < 0.20 * ra || r > 10.0 * ra)
+    if (r > 9.5 * ra || (z <= 18 && r < 0.18 * ra))
         return 26 < full_nang ? 26 : full_nang;
-    if (full_nang > 110 && (r < 0.35 * ra || r > 7.5 * ra))
+    if (full_nang > 110 && (r > 6.5 * ra || (z <= 18 && r < 0.32 * ra)))
         return 110;
+    if (full_nang > 194 && r > o1 * ra)
+        return 194;
     return full_nang;
 }
 
@@ -183,7 +189,7 @@ static void mkgrid_cfg(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int ca
                 const double dr = step * sin(ang) * p06 / ln2 * (-0.6 / (1.0 + node) * logt + 1.0 / (1.0 - node));
                 const double wr = r * r * dr;
                 const int nang = q->unpruned ? q->nang : prune_nang(m->z[a], r, ra, q->nang);
-                const double (*rule)[4] = (nang == 6 || nang == 26) ? LEB_PTS : (nang == 110 ? LEBC : q->ang);
+                const double (*rule)[4] = (nang == 6 || nang == 26 || nang == 194) ? LEB_PTS : (nang == 110 ? LEBC : q->ang);
                 for (int il = 0; il < nang; il++) {
                     const double aw = (nang == 6) ? LEB6_W
                                                   : (nang == 26 ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
@@ -692,12 +698,12 @@ void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord,
         return;
     }
     if (lvl == 3) {
-        const qgrid_t uf = { 99, 99, 302, LEB302, 0 };
+        const qgrid_t uf = { 60, 75, 302, LEB302, 0 };
         mkgrid(g, m, &uf, cache_ord, nthreads);
         return;
     }
     if (lvl >= 4) {
-        const qgrid_t sf = { 75, 99, 302, LEB302, 0 };
+        const qgrid_t sf = { 75, 99, 302, LEB302, lvl >= 6 };
         mkgrid(g, m, &sf, cache_ord, nthreads);
         return;
     }
@@ -713,13 +719,13 @@ void gdft_grid_init_with_job(gdft_grid *g, const gdft_mol *m, const gdft_job *jo
         const qgrid_t c = { 35, 35, LEBC_N, LEBC, 0 };
         mkgrid_cfg(g, m, &c, cache_ord, wt_cut, ao_cut, bcut, nthreads);
     } else if (lvl == 3) {
-        const qgrid_t uf = { 99, 99, 302, LEB302, 0 };
+        const qgrid_t uf = { 60, 75, 302, LEB302, 0 };
         mkgrid_cfg(g, m, &uf, cache_ord, wt_cut, ao_cut, bcut, nthreads);
     } else if (lvl >= 4 || (job && job->func && job->func->level == 2)) {
-        const qgrid_t sf = { 75, 99, 302, LEB302, 0 };
+        const qgrid_t sf = { 75, 99, 302, LEB302, lvl >= 6 };
         mkgrid_cfg(g, m, &sf, cache_ord, wt_cut, ao_cut, bcut, nthreads);
     } else {
-        const qgrid_t fine = { 75, 75, 302, LEB302, 0 };
+        const qgrid_t fine = { 60, 75, 302, LEB302, 0 };
         mkgrid_cfg(g, m, &fine, cache_ord, wt_cut, ao_cut, bcut, nthreads);
     }
 }
