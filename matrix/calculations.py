@@ -395,16 +395,6 @@ def calc_sp_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
 
 
-@register_calc("sp_pbe_d3bj", category="scf", cost_rank=13)
-def calc_sp_pbe_d3bj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    mf = _make_mf(mol, "pbe").dispersion("d3bj").run()
-    return {
-        "energy_ha": float(mf.e_tot),
-        "e_disp_ha": float(mf.e_disp),
-        "converged": bool(mf.converged),
-    }
-
-
 @register_calc(
     "sp_b3lyp", category="scf", cost_rank=14, pyscf_fn=_pyscf_sp_oracle("b3lyp")
 )
@@ -526,24 +516,6 @@ def calc_grad_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 
 @register_calc(
-    "grad_pbe0",
-    category="grad",
-    applies=lambda m: m.natm >= 2,
-    cost_rank=24,
-    pyscf_fn=_pyscf_grad_oracle("pbe0"),
-)
-def calc_grad_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    mf = _make_mf(mol, "pbe0").run()
-    g = mf.Gradients().kernel()
-    return {
-        "energy_ha": float(mf.e_tot),
-        "converged": bool(mf.converged),
-        "grad_rms": float(np.sqrt(np.mean(g * g))),
-        "grad_max": float(np.max(np.abs(g))),
-    }
-
-
-@register_calc(
     "grad_r2scan",
     category="grad",
     applies=lambda m: m.natm >= 2,
@@ -576,35 +548,9 @@ def calc_grad_b3lyp_d3bj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 
 # Geometry optimization, transition-state search, relaxed scans, and IRC following.
-@register_calc("opt_pbe", category="opt", applies=lambda m: m.natm >= 2, cost_rank=45)
-def calc_opt_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    mf = _make_mf(mol, "pbe")
-    opt = gdft.geomopt.Optimizer(mf, max_steps=40).run()
-    return {
-        "energy_ha": float(opt.e_tot),
-        "converged": bool(opt.converged),
-        "nsteps": int(opt.nsteps),
-        "grad_max": float(opt.grad_max),
-    }
-
-
 @register_calc("opt_b3lyp", category="opt", applies=lambda m: m.natm >= 2, cost_rank=48)
 def calc_opt_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp")
-    opt = gdft.geomopt.Optimizer(mf, max_steps=40).run()
-    return {
-        "energy_ha": float(opt.e_tot),
-        "converged": bool(opt.converged),
-        "nsteps": int(opt.nsteps),
-        "grad_max": float(opt.grad_max),
-    }
-
-
-@register_calc(
-    "opt_b3lyp_d3bj", category="opt", applies=lambda m: m.natm >= 2, cost_rank=49
-)
-def calc_opt_b3lyp_d3bj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    mf = _make_mf(mol, "b3lyp").dispersion("d3bj")
     opt = gdft.geomopt.Optimizer(mf, max_steps=40).run()
     return {
         "energy_ha": float(opt.e_tot),
@@ -739,22 +685,6 @@ def calc_freq_r2scan(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     return _freq_metrics(h)
 
 
-@register_calc(
-    "opt_freq_b3lyp", category="opt", applies=lambda m: m.natm >= 2, cost_rank=60
-)
-def calc_opt_freq_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    mf = _make_mf(mol, "b3lyp")
-    opt = gdft.geomopt.Optimizer(mf, max_steps=40).run()
-    mol_eq = opt.mol_eq if opt.mol_eq is not None else mol
-    mf_eq = _make_mf(mol_eq, "b3lyp").run()
-    h = mf_eq.Hessian()
-    h.kernel()
-    out = _freq_metrics(h)
-    out["converged"] = bool(opt.converged and h.converged)
-    out["nsteps"] = int(opt.nsteps)
-    return out
-
-
 # Linear-response excited states via TDA, TDDFT (singlets and triplets), and TD gradients.
 @register_calc(
     "tda_b3lyp",
@@ -856,7 +786,7 @@ def calc_tddft_cam_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "tda_grad_b3lyp",
     category="td",
-    applies=lambda m: m.natm >= 2,
+    applies=lambda m: m.natm >= 2 and m.spin == 0,
     cost_rank=44,
     pyscf_fn=_pyscf_td_grad_oracle("b3lyp", tda=True),
 )
@@ -873,7 +803,7 @@ def calc_tda_grad_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "td_grad_b3lyp",
     category="td",
-    applies=lambda m: m.natm >= 2,
+    applies=lambda m: m.natm >= 2 and m.spin == 0,
     cost_rank=46,
     pyscf_fn=_pyscf_td_grad_oracle("b3lyp", tda=False),
 )
@@ -1067,19 +997,6 @@ def calc_pcm_freq_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 # Molecular response, magnetic, electric, and stability properties.
 @register_calc(
-    "dipole_hf", category="prop", cost_rank=11, pyscf_fn=_pyscf_dipole_oracle(None)
-)
-def calc_dipole_hf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    mf = _make_mf(mol, None).run()
-    dip = mf.dip_moment(unit="Debye")
-    return {
-        "energy_ha": float(mf.e_tot),
-        "converged": bool(mf.converged),
-        "dip_debye": float(np.linalg.norm(dip)),
-    }
-
-
-@register_calc(
     "dipole_b3lyp",
     category="prop",
     cost_rank=15,
@@ -1092,16 +1009,6 @@ def calc_dipole_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "energy_ha": float(mf.e_tot),
         "converged": bool(mf.converged),
         "dip_debye": float(np.linalg.norm(dip)),
-    }
-
-
-@register_calc("nmr_hf", category="prop", applies=lambda m: m.spin == 0, cost_rank=36)
-def calc_nmr_hf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    mf = _make_mf(mol, None).run()
-    iso = gdft.prop.NMR(mf).kernel()
-    return {
-        "energy_ha": float(mf.e_tot),
-        "nmr_iso_mean": float(np.mean(iso)) if len(iso) else None,
     }
 
 
@@ -1194,14 +1101,6 @@ def calc_stab_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 # Relativistic and semiempirical methods.
 @register_calc(
-    "x2c_pbe", category="rel", cost_rank=20, pyscf_fn=_pyscf_x2c_oracle("pbe")
-)
-def calc_x2c_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    mf = gdft.x2c.sfx2c1e(_make_mf(mol, "pbe")).run()
-    return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
-
-
-@register_calc(
     "x2c_b3lyp", category="rel", cost_rank=22, pyscf_fn=_pyscf_x2c_oracle("b3lyp")
 )
 def calc_x2c_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
@@ -1224,3 +1123,127 @@ def calc_dkh2_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 def calc_pm7_sp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     pm = gdft.semiempirical.PM7(mol).run()
     return {"energy_ha": float(pm.e_tot), "converged": bool(pm.converged)}
+
+
+def _split_frags(mol: Any, spec: MoleculeSpec) -> tuple[str, str, str, str]:
+    """Return (fragA, fragB, fragA_with_ghostB, fragB_with_ghostA) atom strings."""
+    n1, n2 = spec.extra["frags"]
+    raw = [line.strip() for line in spec.atoms.strip().splitlines() if line.strip()]
+    assert len(raw) == n1 + n2, f"Fragment sizes ({n1}, {n2}) != natm ({len(raw)})"
+    a_lines, b_lines = raw[:n1], raw[n1:]
+    a_ghost = [f"X-{line}" for line in a_lines]
+    b_ghost = [f"X-{line}" for line in b_lines]
+    return (
+        "\n".join(a_lines),
+        "\n".join(b_lines),
+        "\n".join(a_lines + b_ghost),
+        "\n".join(a_ghost + b_lines),
+    )
+
+
+def _cp_gdft(mol: gdft.Mole, spec: MoleculeSpec, method: str) -> dict[str, Any]:
+    """Run Boys-Bernardi counterpoise BSSE correction for a two-fragment dimer."""
+    a_str, b_str, ag_str, bg_str = _split_frags(mol, spec)
+    kw: dict[str, Any] = {"basis": mol.basis, "verbose": 0}
+    if mol.ecp:
+        kw["ecp"] = mol.ecp
+
+    def _eval(m_obj: gdft.Mole) -> float:
+        if method == "hf":
+            return float(_make_mf(m_obj, None).run().e_tot)
+        if method == "mp2":
+            mf = _make_mf(m_obj, None).run()
+            return float(gdft.mp.MP2(mf).run().e_tot)
+        return float(_make_mf(m_obj, method).run().e_tot)
+
+    e_ab = _eval(mol)
+    e_a_g = _eval(gdft.M(atom=ag_str, **kw))
+    e_b_g = _eval(gdft.M(atom=bg_str, **kw))
+    e_a = _eval(gdft.M(atom=a_str, **kw))
+    e_b = _eval(gdft.M(atom=b_str, **kw))
+    e_int_cp = e_ab - e_a_g - e_b_g
+    bsse = (e_a - e_a_g) + (e_b - e_b_g)
+    return {
+        "energy_ha": e_ab,
+        "e_int_cp_ha": float(e_int_cp),
+        "bsse_ha": float(bsse),
+    }
+
+
+def _pyscf_cp_oracle(
+    method: str,
+) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        from pyscf import gto, mp
+
+        a_str, b_str, ag_str, bg_str = _split_frags(m, spec)
+        kw: dict[str, Any] = {"basis": m.basis, "verbose": 0}
+        if spec.extra.get("ecp"):
+            kw["ecp"] = spec.extra["ecp"]
+
+        def _eval(pm: Any) -> float:
+            if method == "hf":
+                return float(_pyscf_mf(pm, spec, None, df=True).run().e_tot)
+            if method == "mp2":
+                mf = _pyscf_mf(pm, spec, None, df=True).run()
+                return float(mp.MP2(mf).run().e_tot)
+            return float(_pyscf_mf(pm, spec, method, df=True).run().e_tot)
+
+        e_ab = _eval(m)
+        e_a_g = _eval(gto.M(atom=ag_str, **kw))
+        e_b_g = _eval(gto.M(atom=bg_str, **kw))
+        e_a = _eval(gto.M(atom=a_str, **kw))
+        e_b = _eval(gto.M(atom=b_str, **kw))
+        return {
+            "energy_ha": e_ab,
+            "e_int_cp_ha": float(e_ab - e_a_g - e_b_g),
+            "bsse_ha": float((e_a - e_a_g) + (e_b - e_b_g)),
+        }
+
+    return _oracle
+
+
+@register_calc(
+    "cp_hf",
+    category="nc",
+    applies=lambda m: "frags" in m.extra and m.spin == 0,
+    cost_rank=24,
+    pyscf_fn=_pyscf_cp_oracle("hf"),
+)
+def calc_cp_hf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _cp_gdft(mol, spec, "hf")
+
+
+@register_calc(
+    "cp_b3lyp",
+    category="nc",
+    applies=lambda m: "frags" in m.extra and m.spin == 0,
+    cost_rank=28,
+    pyscf_fn=_pyscf_cp_oracle("b3lyp"),
+)
+def calc_cp_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _cp_gdft(mol, spec, "b3lyp")
+
+
+@register_calc(
+    "cp_mp2",
+    category="nc",
+    applies=lambda m: "frags" in m.extra and m.spin == 0,
+    cost_rank=52,
+    pyscf_fn=_pyscf_cp_oracle("mp2"),
+)
+def calc_cp_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _cp_gdft(mol, spec, "mp2")
+
+
+@register_calc(
+    "freq_mp2",
+    category="hess",
+    applies=lambda m: m.natm >= 2 and m.spin == 0,
+    cost_rank=64,
+)
+def calc_freq_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    mf = _make_mf(mol, None).run()
+    mp = gdft.mp.MP2(mf).run()
+    h = mp.Hessian().run()
+    return _freq_metrics(h)
