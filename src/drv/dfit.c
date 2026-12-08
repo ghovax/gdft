@@ -195,7 +195,8 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     }
 
     if (!cache_hit) {
-        const size_t df_cache_budget = (size_t)1536u << 20;
+        const size_t df_cache_budget = (size_t)512u << 20;
+        const size_t df_cache_max_entry = (size_t)384u << 20;
         const int64_t est_len = pack ? (naux * (n * (n + 1) / 2)) : (naux * n * n);
         const size_t est_bytes = (size_t)est_len * sizeof(double);
         size_t pre_used = 0;
@@ -222,7 +223,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         /* Cache DF tensors within a bounded total-memory LRU budget for reuse across Counterpoise / Opt Freq / Link1. */
         const int64_t store_len = pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n);
         const size_t store_bytes = (size_t)store_len * sizeof(double);
-        if (store && kept > 0 && store_bytes <= df_cache_budget) {
+        if (store && kept > 0 && store_bytes <= df_cache_max_entry) {
             if (!_df_cache_atexit_set) {
                 atexit(df_cache_clear);
                 _df_cache_atexit_set = 1;

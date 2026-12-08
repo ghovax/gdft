@@ -9,11 +9,13 @@
 #pragma once
 #include "gdft_trc.h"
 #include <stddef.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
 /** @brief Maximum number of chunks in a per-thread arena. */
-enum { GDFT_NCHUNK = 64 };
+enum { GDFT_NCHUNK = 64,
+    GDFT_ARENA_KEEP_MAX = 16 << 20 };
 
 /** @brief Per-thread arena chunk table and bump-allocation cursor. */
 typedef struct {
@@ -21,6 +23,7 @@ typedef struct {
     size_t sizes[GDFT_NCHUNK]; /**< Byte capacities of each allocated chunk. */
     size_t used; /**< Bytes currently consumed in the active chunk. */
     int cur; /**< Index of the active chunk in chunks[]. */
+    uint64_t big_mask; /**< Bitmask of chunks exceeding GDFT_ARENA_KEEP_MAX. */
 } gdft_arena_state;
 
 /** @brief Saved position in the per-thread arena for scoped bulk release. */
@@ -38,6 +41,11 @@ __attribute__((weak, visibility("hidden"))) _Thread_local gdft_arena_state gdft_
  */
 static inline gdft_mark gdft_arena_mark(void) { return (gdft_mark) { gdft_arena.used, gdft_arena.cur }; }
 
+/** @brief Allocate/release large arena slabs directly via OS pages; defined once in runtime.c. */
+void *gdft_arena_alloc_big(size_t size);
+void gdft_arena_free_big(void *ptr, size_t size);
+void gdft_arena_trim(gdft_mark mark);
+
 /**
  * @brief Restore the thread-local arena to a previously captured mark.
  * @param mark Mark previously returned by gdft_arena_mark().
@@ -45,6 +53,8 @@ static inline gdft_mark gdft_arena_mark(void) { return (gdft_mark) { gdft_arena.
 static inline void gdft_arena_free(gdft_mark mark) {
     gdft_arena.used = mark.used;
     gdft_arena.cur = mark.chunk;
+    if (gdft_arena.big_mask)
+        gdft_arena_trim(mark);
 }
 
 /** @brief Arms the calling thread's arena destructor; defined once in runtime.c. */
@@ -54,12 +64,18 @@ void gdft_arena_arm(void);
 static inline void gdft_arena_release(void) {
     gdft_arena_state *arena = &gdft_arena;
     for (int i = 0; i < GDFT_NCHUNK; i++) {
-        free(arena->chunks[i]);
+        if (arena->chunks[i]) {
+            if (arena->big_mask & ((uint64_t)1 << i))
+                gdft_arena_free_big(arena->chunks[i], arena->sizes[i]);
+            else
+                free(arena->chunks[i]);
+        }
         arena->chunks[i] = NULL;
         arena->sizes[i] = 0;
     }
     arena->used = 0;
     arena->cur = 0;
+    arena->big_mask = 0;
 }
 
 /**
@@ -76,9 +92,22 @@ static inline void *gdft_take(size_t bytes) {
         if (arena->used == 0) { /* an empty chunk is simply replaced by a large enough one */
             void *chunk = NULL;
             const size_t flr = (size_t)1 << 20, size = bytes > flr ? bytes : flr;
-            free(arena->chunks[arena->cur]);
-            if (posix_memalign(&chunk, 64, size))
-                abort();
+            if (arena->chunks[arena->cur]) {
+                if (arena->big_mask & ((uint64_t)1 << arena->cur))
+                    gdft_arena_free_big(arena->chunks[arena->cur], arena->sizes[arena->cur]);
+                else
+                    free(arena->chunks[arena->cur]);
+            }
+            if (size > (size_t)GDFT_ARENA_KEEP_MAX) {
+                chunk = gdft_arena_alloc_big(size);
+                if (!chunk)
+                    abort();
+                arena->big_mask |= (uint64_t)1 << arena->cur;
+            } else {
+                if (posix_memalign(&chunk, 64, size))
+                    abort();
+                arena->big_mask &= ~((uint64_t)1 << arena->cur);
+            }
             arena->chunks[arena->cur] = chunk;
             arena->sizes[arena->cur] = size;
             GDFT_MEM(GDFT_MEM_ARENA, size);

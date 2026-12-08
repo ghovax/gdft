@@ -8,8 +8,13 @@
 #include "../../include/gdft/gdft_trc.h"
 #include <fcntl.h>
 #include <sched.h>
-#include <sys/mman.h>
 #include <unistd.h>
+#endif
+#if defined(__APPLE__) || defined(__linux__)
+#include <sys/mman.h>
+#ifndef MAP_ANONYMOUS
+#define MAP_ANONYMOUS MAP_ANON
+#endif
 #endif
 #include <stddef.h>
 #include <stdint.h>
@@ -43,9 +48,54 @@ static struct {
 } gdft_arena_sync = { .once = PTHREAD_ONCE_INIT };
 static _Thread_local int gdft_arena_armed;
 
+static void gdft_big_release(void);
+
+void *gdft_arena_alloc_big(size_t size) {
+#if defined(__APPLE__) || defined(__linux__)
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+#else
+    void *p = NULL;
+    return posix_memalign(&p, 64, size) == 0 ? p : NULL;
+#endif
+}
+
+void gdft_arena_free_big(void *ptr, size_t size) {
+    if (!ptr)
+        return;
+#if defined(__APPLE__) || defined(__linux__)
+    munmap(ptr, size);
+#else
+    (void)size;
+    free(ptr);
+#endif
+}
+
+void gdft_arena_trim(gdft_mark mark) {
+    gdft_arena_state *arena = &gdft_arena;
+    const int first = mark.used == 0 ? mark.chunk : mark.chunk + 1;
+    uint64_t m = first < GDFT_NCHUNK ? (arena->big_mask & (~(uint64_t)0 << first)) : 0;
+    while (m) {
+#if defined(__GNUC__) || defined(__clang__)
+        const int i = __builtin_ctzll(m);
+        m &= m - 1;
+#else
+        int i = 0;
+        while (!(m & ((uint64_t)1 << i)))
+            i++;
+        m &= ~((uint64_t)1 << i);
+#endif
+        gdft_arena_free_big(arena->chunks[i], arena->sizes[i]);
+        arena->chunks[i] = NULL;
+        arena->sizes[i] = 0;
+        arena->big_mask &= ~((uint64_t)1 << i);
+    }
+}
+
 static inline void gdft_arena_done(void *p) {
     (void)p;
     gdft_arena_release();
+    gdft_big_release();
     gdft_arena_armed = 0;
     pthread_setspecific(gdft_arena_sync.key, NULL);
 }
@@ -531,9 +581,11 @@ void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha, const f
     }
 }
 
-/* Freed big buffers are kept per calling thread, as gdft_scr keeps scratch, so repeated jobs and optimization steps
- * reuse mapped pages instead of faulting them in again. */
+/* Small/medium big-alloc buffers are cached per thread up to _BIG_CACHE_MAX / _BIG_IDLE_BUDGET so repeated
+ * medium allocations stay zero-malloc, while large phase slabs are returned immediately to the OS. */
 enum { NSLOT = 8 };
+static const size_t _BIG_CACHE_MAX = (size_t)16 << 20;
+static const size_t _BIG_IDLE_BUDGET = (size_t)32 << 20;
 
 typedef struct {
     void *mem;
@@ -543,10 +595,73 @@ typedef struct {
 
 static _Thread_local slot_t slots[NSLOT];
 
+#if defined(__APPLE__) || defined(__linux__)
+enum { _BIG_MMAP_CAP = 512 };
+typedef struct {
+    void *ptr;
+    size_t len;
+} big_mmap_t;
+static pthread_mutex_t _big_mmap_mu = PTHREAD_MUTEX_INITIALIZER;
+static big_mmap_t _big_mmaps[_BIG_MMAP_CAP];
+static int _big_mmap_cnt = 0;
+#endif
+
+static void gdft_big_release(void) {
+    for (int s = 0; s < NSLOT; s++) {
+        if (!slots[s].busy && slots[s].mem) {
+            free(slots[s].mem);
+            slots[s] = (slot_t) { 0 };
+        }
+    }
+}
+
 void *gdft_big_alloc(size_t bytes) {
     GDFT_MEM(GDFT_MEM_BIG, bytes);
     const size_t page = (size_t)1 << 21, align = bytes >= page ? page : 64;
     const size_t size = ((bytes ? bytes : 1) + align - 1) & ~(align - 1);
+    if (size > _BIG_CACHE_MAX) {
+#if defined(__APPLE__) || defined(__linux__)
+        const size_t map_len = size + align;
+        void *base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (base == MAP_FAILED) {
+            gdft_big_release();
+            base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        }
+        if (base != MAP_FAILED) {
+            const uintptr_t addr = ((uintptr_t)base + align - 1) & ~(uintptr_t)(align - 1);
+            void *ptr = (void *)addr;
+            const size_t lead = (size_t)((char *)ptr - (char *)base);
+            const size_t tail = map_len - lead - size;
+            if (lead)
+                munmap(base, lead);
+            if (tail)
+                munmap((char *)ptr + size, tail);
+#ifdef __linux__
+            if (size >= page)
+                madvise(ptr, size, MADV_HUGEPAGE);
+#endif
+            pthread_mutex_lock(&_big_mmap_mu);
+            if (_big_mmap_cnt < _BIG_MMAP_CAP) {
+                _big_mmaps[_big_mmap_cnt++] = (big_mmap_t) { ptr, size };
+                pthread_mutex_unlock(&_big_mmap_mu);
+                return ptr;
+            }
+            pthread_mutex_unlock(&_big_mmap_mu);
+            munmap(ptr, size);
+        }
+#endif
+        void *mem = NULL;
+        if (posix_memalign(&mem, align, size)) {
+            gdft_big_release();
+            if (posix_memalign(&mem, align, size))
+                return NULL;
+        }
+#ifdef __linux__
+        if (size >= page)
+            madvise(mem, size, MADV_HUGEPAGE);
+#endif
+        return mem;
+    }
     slot_t *best = NULL, *spare = NULL;
     for (int s = 0; s < NSLOT; s++) {
         slot_t *slot = &slots[s];
@@ -563,12 +678,7 @@ void *gdft_big_alloc(size_t bytes) {
     }
     void *mem = NULL;
     if (posix_memalign(&mem, align, size)) {
-        for (int s = 0; s < NSLOT; s++) {
-            if (!slots[s].busy && slots[s].mem) {
-                free(slots[s].mem);
-                slots[s] = (slot_t) { 0 };
-            }
-        }
+        gdft_big_release();
         spare = &slots[0];
         for (int s = 0; s < NSLOT; s++)
             if (!slots[s].busy) {
@@ -587,6 +697,7 @@ void *gdft_big_alloc(size_t bytes) {
     if (spare) {
         free(spare->mem);
         *spare = (slot_t) { mem, size, 1 };
+        gdft_arena_arm();
     }
     return mem;
 }
@@ -597,8 +708,29 @@ void gdft_big_free(void *mem) {
     for (int s = 0; s < NSLOT; s++)
         if (slots[s].mem == mem) {
             slots[s].busy = 0;
+            size_t idle = 0;
+            for (int k = 0; k < NSLOT; k++)
+                if (!slots[k].busy && slots[k].mem)
+                    idle += slots[k].size;
+            if (idle > _BIG_IDLE_BUDGET) {
+                free(slots[s].mem);
+                slots[s] = (slot_t) { 0 };
+            }
             return;
         }
+#if defined(__APPLE__) || defined(__linux__)
+    pthread_mutex_lock(&_big_mmap_mu);
+    for (int i = 0; i < _big_mmap_cnt; i++) {
+        if (_big_mmaps[i].ptr == mem) {
+            const size_t len = _big_mmaps[i].len;
+            _big_mmaps[i] = _big_mmaps[--_big_mmap_cnt];
+            pthread_mutex_unlock(&_big_mmap_mu);
+            munmap(mem, len);
+            return;
+        }
+    }
+    pthread_mutex_unlock(&_big_mmap_mu);
+#endif
     free(mem);
 }
 

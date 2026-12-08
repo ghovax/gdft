@@ -142,9 +142,11 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     job = &capped;
     const gdft_func *fs = job->func;
     gdft_grid grid = { 0 };
+    int grid_live = 0;
     if (fs->is_dft) {
         lap_stage(res->stage_ms, GDFT_ST_SETUP, &mark);
         gdft_grid_init_job(&grid, &m, job, (fs->level > 0 || work == GDFT_FORCE || work == GDFT_FREQ) ? 1 : 0, job->nthreads);
+        grid_live = 1;
         lap_stage(res->stage_ms, GDFT_ST_GRID, &mark);
     } else {
         lap_stage(res->stage_ms, GDFT_ST_SETUP, &mark);
@@ -193,6 +195,11 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             status = -1;
     }
     if (!status && !res->scf_unconv && (job->post_hf > 0 || fs->mp2_wt != 0.0)) {
+        if (grid_live && work == GDFT_SP && !job->prop_flags) {
+            gdft_grid_free(&grid);
+            memset(&grid, 0, sizeof(grid));
+            grid_live = 0;
+        }
         const double e_hf = res->energy;
         double e_corr = 0.0, e_post = e_hf;
         const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
@@ -389,7 +396,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     }
     gdft_trc_flush();
     gdft_wfn_free(&w, job);
-    if (fs->is_dft)
+    if (grid_live)
         gdft_grid_free(&grid);
     gdft_mol_free(&m);
     if (job->bl && job->bl->set_threads && saved_bl_thr > 0)
