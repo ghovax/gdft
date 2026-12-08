@@ -14,7 +14,7 @@ typedef struct {
 } morton_t;
 
 static const double _GRID_WT_CUT = 1e-12;
-static const double _GRID_AO_CUT = 1e-10;
+static const double _GRID_AO_CUT = 1e-8;
 
 /* 30-bit 3D Hilbert curve index (Skilling, 10 bits per axis) for compact spatial grid blocks. */
 static inline uint32_t hilbert3d(uint32_t x, uint32_t y, uint32_t z) {
@@ -371,16 +371,18 @@ gdft_tid();
     }
     memcpy(g->wts + 2 * nkeep, inv_dist, (size_t)nn_atm * sizeof(double));
     memcpy(g->wts + 2 * nkeep + nn_atm, adjust, (size_t)nn_atm * sizeof(double));
+    gdft_arena_free(amark);
 
     g->act = calloc((size_t)g->nblk, sizeof(int64_t));
     g->starts = calloc((size_t)g->nblk, sizeof(int64_t));
     g->offs = malloc((size_t)g->nblk * sizeof(int64_t));
     for (int64_t b = 0; b < g->nblk; b++)
         g->starts[b] = b * m->nao;
+    const gdft_mark fmark = gdft_arena_mark();
     int64_t *tmp_fns = gdft_take((size_t)(g->nblk * m->nao) * sizeof(int64_t));
     g->xc_grid = (gdft_xcgrid) { g->nblk, g->blks, g->pts, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, cache_ord };
     gdft_xc_select_cache(&m->xc_basis, &g->xc_grid, nth, ao_cut, tmp_fns, g->act, g->starts, g->offs, &g->fns, &g->cache);
-    gdft_arena_free(amark);
+    gdft_arena_free(fmark);
     g->xc_grid.fns = g->fns;
     g->xc_grid.cache = g->cache;
 }
