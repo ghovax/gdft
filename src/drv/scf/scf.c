@@ -568,9 +568,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
     const double dtol = job->scf_err > 0.0 ? job->scf_err : 1e-7;
     double e_prev = 0.0, e_tot = 0.0, rmsd = 0.0, e_tol = 0.0, gap_cur = 1.0, dyn_shift = 0.0;
-    int it = 0, done = 0, used_damp = 0, used_fermi = 0, stab_escaped = 0, stab_saved = 0;
-    double stab_e = 1e30;
-    double *stab_C = NULL, *stab_D = NULL, *stab_F = NULL, *stab_eps = NULL;
+    int it = 0, done = 0, used_damp = 0, used_fermi = 0;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
 
     for (it = 0; !status && it < scf_lim; it++) {
@@ -754,7 +752,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
         /* 6. Convergence check: intrinsic energy-change and orbital-gradient (commutator) criteria. */
         const double e_scale = fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0;
-        e_tol = (dtol < 1e-6 ? 1e-10 : 1e-6) * e_scale;
+        e_tol = 1e-3 * dtol * e_scale;
         if (it >= (carried ? 1 : 2) && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
             /* Refresh C_d/eps_d with unshifted diagonalization of converged F[D]. */
             if (!rohf) {
@@ -764,101 +762,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                             C_d + s * nn, eps_d + s * n);
                     else
                         gdft_scf_diag_d(&bl, 1, n, nmo, F_d + s * nn, X_d, C_d + s * nn, eps_d + s * n);
-                }
-            }
-            /* Pure-UHF frontier orbital-Hessian stability check to escape symmetry-locked atomic saddles. */
-            if (!rohf && !fs.is_dft && ns == 2 && cold && !stab_escaped && dfb
-                && fs.hyb_x > 0.0 && it + 1 < scf_lim) {
-                const gdft_mark smark = gdft_arena_mark();
-                double *pii = gdft_take((size_t)nn * sizeof(double));
-                double *jii = gdft_take((size_t)nn * sizeof(double));
-                double *kii = gdft_take((size_t)nn * sizeof(double));
-                double *ci_f = gdft_take((size_t)n * sizeof(double));
-                double *cv = gdft_take((size_t)(n * 6) * sizeof(double));
-                double *jv = gdft_take((size_t)(n * 6) * sizeof(double));
-                double *kv = gdft_take((size_t)(n * 6) * sizeof(double));
-                int best_s = -1;
-                int64_t best_i = -1, best_a = -1;
-                double best_h = -0.10;
-                if (pii && jii && kii && ci_f && cv && jv && kv) {
-                    for (int spn = 0; spn < 2; spn++) {
-                        const int64_t no = nel[spn];
-                        const int64_t i0 = no > 4 ? no - 4 : 0;
-                        const int64_t a1 = no + 6 < nmo ? no + 6 : nmo;
-                        const int64_t nv_win = a1 - no;
-                        if (nv_win <= 0)
-                            continue;
-                        const double *Cs = C_d + spn * nn;
-                        const double *es = eps_d + spn * n;
-                        for (int64_t r = 0; r < n; r++)
-                            for (int64_t v = 0; v < nv_win; v++)
-                                cv[r * nv_win + v] = Cs[r * nmo + no + v];
-                        for (int64_t oi = i0; oi < no; oi++) {
-                            int any_cand = 0;
-                            for (int64_t va = no; va < a1; va++)
-                                if (es[va] - es[oi] < 1.5)
-                                    any_cand = 1;
-                            if (!any_cand)
-                                continue;
-                            for (int64_t r = 0; r < n; r++)
-                                ci_f[r] = Cs[r * nmo + oi];
-                            bl.dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, 1, 1.0, ci_f, 1, ci_f, 1, 0.0, pii, n);
-                            gdft_df_coul(&bl, dfb, &dctx.mf, n, dctx.pack, pii, 1, NULL, jii, nthreads);
-                            gdft_df_ex_f(&bl, nfit, n, 1, dfb, ci_f, 32, nthreads, kii);
-                            bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nv_win, n, 1.0, jii, n, cv, nv_win, 0.0, jv, nv_win);
-                            bl.dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nv_win, n, 1.0, kii, n, cv, nv_win, 0.0, kv, nv_win);
-                            for (int64_t v = 0; v < nv_win; v++) {
-                                const int64_t va = no + v;
-                                const double de = es[va] - es[oi];
-                                if (de >= 1.5)
-                                    continue;
-                                double jia = 0.0, kia = 0.0;
-                                for (int64_t r = 0; r < n; r++) {
-                                    const double cr = cv[r * nv_win + v];
-                                    jia += cr * jv[r * nv_win + v];
-                                    kia += cr * kv[r * nv_win + v];
-                                }
-                                const double hdiag = de - fs.hyb_x * jia + fs.hyb_x * kia;
-                                if (hdiag < best_h) {
-                                    best_h = hdiag;
-                                    best_s = spn;
-                                    best_i = oi;
-                                    best_a = va;
-                                }
-                            }
-                        }
-                    }
-                }
-                gdft_arena_free(smark);
-                if (best_s >= 0) {
-                    stab_escaped = 1;
-                    stab_C = gdft_take((size_t)(ns * nn) * sizeof(double));
-                    stab_D = gdft_take((size_t)(ns * nn) * sizeof(double));
-                    stab_F = gdft_take((size_t)(ns_fock * nn) * sizeof(double));
-                    stab_eps = gdft_take((size_t)(ns * n) * sizeof(double));
-                    if (stab_C && stab_D && stab_F && stab_eps) {
-                        memcpy(stab_C, C_d, (size_t)(ns * nn) * sizeof(double));
-                        memcpy(stab_D, D_d, (size_t)(ns * nn) * sizeof(double));
-                        memcpy(stab_F, F_d, (size_t)(ns_fock * nn) * sizeof(double));
-                        memcpy(stab_eps, eps_d, (size_t)(ns * n) * sizeof(double));
-                        stab_e = e_tot;
-                        stab_saved = 1;
-                    }
-                    double *Cs = C_d + best_s * nn;
-                    const double ct = cos(0.7853981633974483), st = sin(0.7853981633974483);
-                    for (int64_t r = 0; r < n; r++) {
-                        const double ci_v = Cs[r * nmo + best_i], ca_v = Cs[r * nmo + best_a];
-                        Cs[r * nmo + best_i] = ct * ci_v + st * ca_v;
-                        Cs[r * nmo + best_a] = -st * ci_v + ct * ca_v;
-                    }
-                    gdft_scf_dens_d(&bl, n, nmo, nel[best_s], Cs, occ_idx, occ_wt_d, fac_d, D_d + best_s * nn);
-                    scf_diis_reset(&diis);
-                    e_prev = 0.0;
-                    dyn_shift = 0.0;
-                    used_damp = 0;
-                    lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
-                    GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
-                    continue;
                 }
             }
             lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
@@ -915,23 +818,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                     F_d[i] += shift * S_d[i];
             }
             gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
-            if (it == 0 && cold && nel[0] > nel[1] && nel[1] > 0 && fabs(eps_d[nel[0] - 1] - eps_d[nel[1] - 1]) < 1e-4) {
-                const gdft_mark rmark = gdft_arena_mark();
-                double *z_ao = gdft_take((size_t)n * sizeof(double));
-                if (z_ao) {
-                    for (int sh = 0; sh < m.nbas; sh++) {
-                        const int atm_id = m.sh_atm[sh];
-                        const double za = m.env[m.atm[atm_id * 6 + 1] + 2];
-                        for (int64_t mu = m.ao_offs[sh]; mu < m.ao_offs[sh + 1]; mu++)
-                            z_ao[mu] = za;
-                    }
-                    for (int64_t i = 0; i < n; i++)
-                        for (int64_t j = 0; j < n; j++)
-                            F_d[i * n + j] += 1e-4 * 0.5 * (z_ao[i] + z_ao[j]) * S_d[i * n + j];
-                    gdft_scf_diag_d(&bl, 1, n, nmo, F_d, X_d, C_d, eps_d);
-                }
-                gdft_arena_free(rmark);
-            }
             memcpy(C_d + nn, C_d, (size_t)nn * sizeof(double));
             memcpy(eps_d + n, eps_d, (size_t)n * sizeof(double));
             double g_ro = 1e9;
@@ -1059,14 +945,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         gdft_trc_flush();
     }
 
-    if (stab_saved && (!done || e_tot >= stab_e - 1e-6)) {
-        memcpy(C_d, stab_C, (size_t)(ns * nn) * sizeof(double));
-        memcpy(D_d, stab_D, (size_t)(ns * nn) * sizeof(double));
-        memcpy(F_d, stab_F, (size_t)(ns_fock * nn) * sizeof(double));
-        memcpy(eps_d, stab_eps, (size_t)(ns * n) * sizeof(double));
-        e_tot = stab_e;
-        done = 1;
-    }
     if (ns == 2) {
 #pragma omp simd
         for (int64_t i = 0; i < nn; i++)
