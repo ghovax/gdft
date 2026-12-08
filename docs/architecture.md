@@ -20,9 +20,9 @@
 | `integrals/ecp.c` | Effective core potential radial/angular integrals, gradients, and Hessians |
 | `integrals/x2c.c` | Scalar X2C relativistic decoupling transform |
 | `integrals/becke.c` | Compact-support Stratmann-Scuseria-Frisch (SSF) atomic grid partitioning weights and derivatives |
-| `xc/xc.c` | Fused NEON/AVX2 molecular grid quadrature, factored GGA `blk_dens`, custom XC callback hook, Slater/PW92/PBE/VV10 kernels, XC nuclear Hessian, and TD-DFT response contractions |
+| `xc/xc.c` | Dual-ISA float64 SIMD (ARM64 NEON and x86_64 AVX2/FMA3) molecular grid quadrature, pivoted-Cholesky occupied-orbital localization (`gdft_xc_vpot_cut`), fused PBE and spin-polarized B3LYP kernels, custom XC callback hook, Slater/PW92/VV10 kernels, XC nuclear Hessian, and TD-DFT response contractions |
 | `xc/xcfxc.c` | Spin-resolved first and second derivatives of built-in Slater, PBE, and B3LYP kernels, vectorized over grid points |
-| `scf/scf.c` | Orthogonalization, diagonalization, density build, orbital gradient, `occ-RI-K`, ROKS, and level shifting |
+| `scf/scf.c` | Orthogonalization, diagonalization, density build, orbital gradient, complete-pivoting Cholesky-localized DF-K, `occ-RI-K`, ROKS, and level shifting |
 | `scf/krylov.c` | Unified matrix-free Krylov engine (`gdft_krylov_davidson`, `gdft_krylov_bpcg`, `gdft_krylov_lin` declared in `include/gdft/gdft_la.h`) |
 | `scf/excited.c` | Block-Davidson TDA/TDDFT solver, batched MO exchange, and excited-state gradients |
 | `scf/pcm.c` | PCM cavity switching, single/double-layer operators, linear solve, nuclear forces, and Hessians |
@@ -31,7 +31,7 @@
 | `analysis/{props,vib,resp,stab}.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, and stability |
 | `analysis/{diel,boys,coupling,gmo}.c` | Shimazaki static RPA dielectric function and DDH parameterization, Foster-Boys localization, DIPRO fragment electronic coupling, and GMO fragment kernels |
 | `drv/` | Vertically integrated molecular drivers (`gdft_drv.h`, centralized `gdft_job_init` in `drv/job.c`): basis setup, grid, DF cache (`dfit.c`), gradients (`grad.c`), and subsystem trees (`scf/`, `opt/`, `hess/`, `td/`, `mp2/`, `cc/`, `mc/`, `corr/`, `solv/`, `prop/`, `pbc/`, `rel/`, `embed/`, `disp/`, `semi/`); `libcint` and `libxc` arrive as function pointers |
-| `gpu/` | Unified GPU backend vtable (`gdft_gpu_ops` and `GPU_BACKENDS[]` in `gpu.c`) supporting Metal, CUDA, HIP, WebGPU, and CPU with batched Ozaki FP64 DGEMM |
+| `gpu/` | Unified GPU backend vtable (`gdft_gpu_ops` and `GPU_BACKENDS[]` in `gpu.c`) supporting Metal, CUDA, HIP, WebGPU, and CPU with adaptive K-blocked Ozaki FP64 (`gdft_gpu_ozaki_dgemm`, `gdft_gpu_dsyrk_ozaki`) and opt-in device registry (`gdft_gpu_default_dev`, `gdft_gpu_set_default_dev`) |
 | `trc/` | Opt-in span and counter tracer with Perfetto Chrome trace-event JSON export |
 | `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint I/O |
 | `pgauss/` | Native arena-backed C11 parsers (`core/`, `chem/`, `ckpt/`, `inp/`, `log/`, `sym/`) for Gaussian logs, formatted checkpoints, cubes, `.npz` archives, `.gjf` inputs, route lines, GIC formulas, Molfiles/SDFs, and symmetry |
@@ -51,11 +51,11 @@
 
 ## Core Vertically Integrated Algorithms
 
-- **SCF convergence (`src/drv/scf/diis.c`, `src/drv/scf/scf.c`):** Combines Barzilai-Borwein Spectral Projected Gradient Augmented DIIS (SPG-ADIIS) on the probability simplex with symmetrically equilibrated Pulay CDIIS, incremental Fock updates, and occupied-orbital RI-K (`occ-RI-K` in `src/scf/scf.c`).
-- **Vectorized XC and custom ML-XC (`src/xc/xc.c`, `src/integrals/becke.c`, `src/drv/grid.c`):** Evaluates densities and potentials with fused ARM64 NEON and x86_64 AVX2/FMA kernels, factored GGA `blk_dens` contractions, compact-support SSF weights (`a = 0.64`), SG-2 radial pruning, Komornicki-Fitzgerald translational invariance in XC Hessians, and a C callback hook powering Python `gdft.define_xc_` custom ML-XC functionals inside SCF and analytic gradients.
+- **SCF convergence (`src/drv/scf/diis.c`, `src/drv/scf/scf.c`, `src/scf/scf.c`):** Combines Barzilai-Borwein Spectral Projected Gradient Augmented DIIS (SPG-ADIIS) on the probability simplex with symmetrically equilibrated Pulay CDIIS, incremental Fock updates, complete-pivoting Cholesky density localization (`D = L L^T`) for DF-K, and occupied-orbital RI-K (`occ-RI-K`).
+- **Vectorized XC and custom ML-XC (`src/xc/xc.c`, `src/integrals/becke.c`, `src/drv/grid.c`):** Evaluates densities and potentials with dual-ISA float64 SIMD (ARM64 NEON 2-wide and x86_64 AVX2/FMA3 4-wide) fused PBE and branchless spin-polarized B3LYP evaluators, pivoted-Cholesky occupied-orbital localization in `gdft_xc_vpot_cut` with active-column run-length compaction, `CHUNK=128` Morton grid blocks, compact-support SSF weights (`a = 0.64`), SG-2 radial pruning, Komornicki-Fitzgerald translational invariance in XC Hessians, and a C callback hook powering Python `gdft.define_xc_` and `gdft.ad.xc_param_grad`.
 - **Schwarz-screened integrals and L1-tiled DF (`src/integrals/shells.c`, `src/integrals/contract.c`, `src/integrals/metric.c`, `src/drv/dfit.c`):** Combines Schwarz-screened DF and 4-center shell loops with L1-tiled `gdft_df_coul`, AutoAux basis generation, two-step pivoted Cholesky metric factorization, and a thread-local geometry-keyed 2-slot LRU DF cache.
 - **Unified matrix-free Krylov engine (`src/scf/krylov.c`, `include/gdft/gdft_la.h`):** `gdft_krylov_davidson`, `gdft_krylov_bpcg`, and `gdft_krylov_lin` (with subspace recycling and BLAS-3 projections) unify iterative linear and eigenvalue solves across SCF stability (`src/drv/scf/stab.c`), GIAO-NMR (`src/drv/prop/nmr.c`), CPHF (`src/drv/hess/cphf.c`), and TD-DFT (`src/drv/td/`).
-- **Pure BLAS-3 correlation and multireference (`src/drv/mp2/`, `src/drv/cc/`, `src/drv/mc/`):** Direct BLAS-3 DF-MP2 energies, analytic gradients, and analytic Hessians; direct DF-CCSD(T) and EOM-CCSD without dense `m^4` or `v^4` allocations; and Knowles-Handy string CI with BLAS-3 DF-CASSCF.
+- **Pure BLAS-3 correlation and multireference (`src/drv/mp2/`, `src/drv/cc/`, `src/drv/mc/`):** Direct BLAS-3 DF-MP2 energies, analytic gradients, and analytic Hessians (`gdft_exec_mp2_hess`, exposed in Python as `MP2.Hessian()`); direct DF-CCSD(T) and EOM-CCSD with cached symmetric/antisymmetric (`+` and `-`) DF-VVVV integrals, two-DGEMM `W_mbej` factorization, and opt-in GPU Ozaki dispatch via `gdft_gpu_default_dev()`; and Knowles-Handy string CI with BLAS-3 DF-CASSCF.
 - **Arena-backed downstream drivers (`src/drv/{opt,solv,prop,pbc,embed}/`):** Redundant and multi-fragment `TRIC`, `GEDIIS`, `P-RFO`, `QST2`/`QST3`, `HPC` IRC, and `XL-BOMD`; spherical-harmonic `ddCOSMO`/`ddPCM` and `IEFPCM`/`CPCM`/`SMD`; GIAO `NMR`, `VCD`/`ROA`, `EPR`, Wigner `2n+1` hyperpolarizabilities, and `GVPT2`; `RSDF`/`IBZ` periodic GTOs; and in-memory `G4`/`CBS-QB3` composite thermochemistry.
 
 ## Verification

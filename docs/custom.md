@@ -130,6 +130,38 @@ H  0.000000 -0.757200 -0.469200
 - **Wavefunction and volumetric cube exports:** `Output=WFN`, `Output=WFX`, `Output=MOLDEN`, and `Cube=(Density|Orbitals|Potential)` write real wavefunction and Gaussian cube files (provide the output filename on the trailing line after the geometry).
 - **Atomic charge schemes:** `Pop=(Hirshfeld,CM5,ChelpG,MK,NBO)` computes stockholder Hirshfeld, CM5, grid-fitted ESP (CHELPG and Merz-Kollman), and NBO/NPA charges.
 
+## Automatic Differentiation and Differentiable ML-XC (`gdft.ad`)
+
+`gdft.ad` (`ffi/python/gdft/ad.py`) provides first-class reverse-mode automatic differentiation, implicit CPHF adjoint responses, and parameterized ML-XC gradients backed directly by compiled C11 `libgdft` kernels.
+
+- **`energy_and_grad` and `value_and_vjp`:** Evaluate total energies (Ha) and analytic nuclear gradients or reverse-mode vector-Jacobian products across `rhf`, `uhf`, `rks`, `uks`, `mp2`, `td`, and `casscf`, including custom Python or ML-XC functionals registered via `custom_xc` (equivalent to `gdft.define_xc_`).
+- **`cphf_response(mf, dL_dD, *, dL_dE=0.0, wrt="coords", ...)`:** Solves the exact implicit SCF adjoint CPHF equations for arbitrary density-dependent losses `dL/dD`, supporting differentiation with respect to nuclear coordinates (`wrt="coords"`), core Hamiltonian matrices (`wrt="hcore"`), or external electric fields (`wrt="efield"`).
+- **`xc_param_grad(mf, eval_xc, params, *, xctype="LDA", d_eval_xc=None, hyb_param_index=None, ...)`:** Computes exact Hellmann-Feynman parameter gradients `dE_tot/d(params)` for parameterized or neural XC functionals in a single grid pass on a converged density, with optional exact-exchange mixing differentiation via `hyb_param_index`.
+- **Lazy `torch_energy` and `jax_energy` primitives:** Wrap `energy_and_grad` as a `torch.autograd.Function` or `jax.custom_vjp` callable with lazy framework imports so `torch` and `jax` are never required at `import gdft` time.
+
+```python
+import numpy as np
+import gdft
+from gdft import ad
+
+mol = gdft.M(atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", basis="def2-svp")
+coords = mol.atom_coords(unit="Bohr")
+
+# Analytic energy, gradient, and reverse-mode VJP
+e_tot, grad = ad.energy_and_grad(mol, coords, method="rks", xc="pbe")
+e_val, vjp_fn = ad.value_and_vjp(mol, coords, method="rks", xc="pbe")
+d_coords = vjp_fn(1.0)
+
+# Exact implicit CPHF adjoint response for a density-dependent observable
+mf = mol.RKS(xc="pbe").density_fit().run()
+dL_dD = np.eye(mf.mo_coeff.shape[0])
+dL_defield = ad.cphf_response(mf, dL_dD, wrt="efield")
+
+# Lazy PyTorch and JAX custom-VJP primitives
+torch_fn = ad.torch_energy(mol, method="rks", xc="b3lyp")
+jax_fn = ad.jax_energy(mol, method="rks", xc="b3lyp")
+```
+
 ## Runtime Controls, Tracing, and Python FFI
 
 - **Environment variables:**
@@ -137,5 +169,5 @@ H  0.000000 -0.757200 -0.469200
   - `GDFT_NTHREADS`, `OMP_NUM_THREADS`, `SLURM_CPUS_PER_TASK`: control OpenMP thread count (if unset, `g16` uses available hardware concurrency).
   - `GAUSS_SCRDIR` or `TMPDIR`: directory for temporary unnamed scratch checkpoints (unlinked automatically on exit).
 - **Perfetto span tracing:** pass `--trace=out.json` to `g16` (or call `gdft_trc_start` / `gdft_trc_file` from C) to export per-stage and per-thread Chrome trace-event JSON loadable directly in Perfetto.
-- **Python API, QCSchema, and ASE:** `ffi/python/gdft/` provides the PySCF-compatible Python API, `gdft.diel`, `gdft.qcschema`, `gdft.g16`, and `gdft.ase.GDFTCalculator`.
+- **Python API, AD, QCSchema, and ASE:** `ffi/python/gdft/` provides the PySCF-compatible Python API, `gdft.ad`, `gdft.diel`, `gdft.qcschema`, `gdft.g16`, and `gdft.ase.GDFTCalculator`.
 - **SCF acceleration and custom ML-XC:** `src/drv/scf/diis.c` combines Barzilai-Borwein SPG-ADIIS on the probability simplex with symmetrically equilibrated Pulay CDIIS, damping, and level-shifting to converge difficult open-shell and transition-metal systems; in Python, `gdft.define_xc_` attaches custom Python or ML-XC functionals directly inside C11 SCF and analytic gradient loops.

@@ -14,7 +14,7 @@
 | MDTraj / MDAnalysis / OpenMM | `from_mdtraj`, `from_mdanalysis`, `from_openmm` | Converts MDTraj nanometers and OpenMM `Quantity` units to Angstrom automatically; preserves MDTraj unit cell vectors and MDAnalysis total charge. |
 | cclib | `to_cclib` | Produces `cclib.parser.data.ccData` when `cclib` is installed or a JSON-serializable `ccData`-compatible dict from converged SCF objects or `G16Result` (energies in eV, MO coefficients transposed to `(nmo, nbasis)`). |
 | SciPy | `scipy_objective` | Returns an energy-and-gradient callable compatible with `scipy.optimize.minimize(..., jac=True)` with warm wavefunction reuse (`guess=prev_mf`). |
-| PyTorch, JAX, and DLPack / Array API | `torch_energy_and_forces`, `jax_energy_and_grad`, `as_dlpack`, `GDFTDLPackTensor`, `scf_vjp`, `mp2_vjp`, `tddft_vjp`, `opt_vjp`, `ddcosmo_vjp`, `ad_dft_energy_and_vjp`, `ad_implicit_vjp`, `define_xc_` | Zero-copy DLPack and Array-API tensor views, custom Python/ML-XC callbacks executed inside C11 SCF and gradients (`define_xc_`), and exact `vjp` / `cphf_response` automatic differentiation hooks for PyTorch and JAX. |
+| PyTorch, JAX, and DLPack / Array API | `gdft.ad` (`energy_and_grad`, `value_and_vjp`, `cphf_response`, `xc_param_grad`, `torch_energy`, `jax_energy`), `torch_energy_and_forces`, `jax_energy_and_grad`, `as_dlpack`, `GDFTDLPackTensor`, `scf_vjp`, `mp2_vjp`, `tddft_vjp`, `opt_vjp`, `ddcosmo_vjp`, `ad_dft_energy_and_vjp`, `ad_implicit_vjp`, `define_xc_` | First-class reverse-mode AD, CPHF implicit adjoints (`coords`, `hcore`, `efield`), single-pass Hellmann-Feynman ML-XC parameter gradients, lazy-imported PyTorch and JAX custom-VJP primitives, zero-copy DLPack/Array-API views, and custom ML-XC callbacks (`define_xc_`). |
 | Tables, Binary, and Chemistry Formats | `to_table`, `to_pandas`, `to_polars`, `to_npz_bytes`, `from_npz_bytes`, `to_hdf5_bytes`, `from_hdf5_bytes`, `from_xyz`, `to_xyz`, `from_sdf`, `from_fchk`, `to_fchk`, `to_molden` | Strictly in-memory serialization (`io.BytesIO` for NPZ and HDF5); SDF and FCHK parsing run through compiled C11 `gdft.pgauss`. |
 
 ## Quick Examples
@@ -71,19 +71,24 @@ obj = interop.scipy_objective(mf, unit="Bohr")
 opt = minimize(obj, mol.atom_coords(unit="Bohr").reshape(-1), method="L-BFGS-B", jac=True)
 ```
 
-### PyTorch and JAX Differentiable Gradients
+### PyTorch, JAX, and First-Class Automatic Differentiation (`gdft.ad`)
 
 ```python
-from gdft import interop
+from gdft import ad
 
-# PyTorch autograd Function backed by C11 analytic nuclear gradients
-EnergyFn = interop.torch_energy_and_forces(mol, xc="b3lyp", unit="Bohr")
-energy = EnergyFn.apply(coords_tensor)
+# Pure NumPy energy, analytic gradient, reverse-mode VJP, and CPHF adjoints
+e_tot, grad = ad.energy_and_grad(mol, coords_bohr, method="rks", xc="b3lyp", unit="Bohr")
+e_val, vjp_fn = ad.value_and_vjp(mol, coords_bohr, method="rks", xc="b3lyp", unit="Bohr")
+grad_coords = vjp_fn(1.0)
+
+# Lazy PyTorch autograd primitive backed by C11 analytic nuclear gradients
+torch_fn = ad.torch_energy(mol, method="rks", xc="b3lyp", unit="Bohr")
+energy = torch_fn(coords_tensor)
 energy.backward()
 
-# JAX custom_vjp backed by C11 analytic nuclear gradients
-energy_fn = interop.jax_energy_and_grad(mol, xc="b3lyp", unit="Bohr")
-val, grad = jax.value_and_grad(energy_fn)(coords_array)
+# Lazy JAX custom_vjp primitive backed by C11 analytic nuclear gradients
+jax_fn = ad.jax_energy(mol, method="rks", xc="b3lyp", unit="Bohr")
+val, grad = jax.value_and_grad(jax_fn)(coords_array)
 ```
 
 ### Tabular, cclib, and In-Memory Binary/Chemistry Formats
