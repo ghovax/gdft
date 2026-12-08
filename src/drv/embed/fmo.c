@@ -212,7 +212,7 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
     if (nth > 1 && nf > 1)
         thr_job.nthreads = 1;
 
-    /* Step 1: Gas-phase monomer SCF + 2 self-consistent EE-monomer passes for converged embedding charges */
+    /* Gas-phase monomer SCF + 2 self-consistent EE-monomer passes for converged embedding charges */
     for (int pass = 0; pass < 3; pass++) {
         double *q_next = gdft_take_zeros((size_t)m->natm * sizeof(double));
         int err_flag = 0;
@@ -239,7 +239,7 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
             memcpy(emb_q, q_next, (size_t)m->natm * sizeof(double));
     }
 
-    /* Step 2: Electrostatically embedded dimers (I < J) in parallel */
+    /* Electrostatically embedded dimers (I < J) in parallel. */
     double e_scf_tot = 0.0, e_cor_tot = 0.0;
     for (int I = 0; I < nf; I++) {
         e_scf_tot += e1_scf[I];
@@ -395,7 +395,7 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
         e_cor_tot += d2_cor[p];
     }
 
-    /* Step 3: Electrostatically embedded trimers (I < J < K) via O(N_frag) CSR pair adjacency (zero nf*nf). */
+    /* Electrostatically embedded trimers (I < J < K) via O(N_frag) CSR pair adjacency (zero nf*nf). */
     if (order >= 3 && nf >= 3) {
         int *adj_off = gdft_take_zeros((size_t)(nf + 1) * sizeof(int));
         for (int p = 0; p < npairs; p++)

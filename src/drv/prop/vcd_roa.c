@@ -44,9 +44,12 @@ static int vcd_build_aat(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     const int natm = m->natm, nx = 3 * natm;
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
 
-    double *env = malloc((size_t)m->env_len * sizeof(double));
-    if (!env)
+    const gdft_mark emk = gdft_arena_mark();
+    double *env = gdft_take((size_t)m->env_len * sizeof(double));
+    if (!env) {
+        gdft_arena_free(emk);
         return -1;
+    }
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
     env[1] = env[2] = env[3] = 0.0;
 
@@ -54,7 +57,7 @@ static int vcd_build_aat(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     double *r_ao = gdft_vec_ints(ci->r, m, env, 3, nth);
     double *ovlp = gdft_vec_ints(ci->ovlp, m, env, 1, nth);
     double *irp = ci->irp ? gdft_vec_ints(ci->irp, m, env, 9, nth) : NULL;
-    free(env);
+    gdft_arena_free(emk);
     if (!ipovlp || !r_ao || !ovlp) {
         free(ipovlp), free(r_ao), free(ovlp), free(irp);
         return -1;
@@ -216,15 +219,18 @@ static int roa_compute(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     if (o <= 0 || v <= 0)
         return 0;
 
-    double *env = malloc((size_t)m->env_len * sizeof(double));
-    if (!env)
+    const gdft_mark emk = gdft_arena_mark();
+    double *env = gdft_take((size_t)m->env_len * sizeof(double));
+    if (!env) {
+        gdft_arena_free(emk);
         return -1;
+    }
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
     env[1] = env[2] = env[3] = 0.0;
 
     double *r_ao = gdft_vec_ints(ci->r, m, env, 3, nth);
     double *rr_ao = ci->rr ? gdft_vec_ints(ci->rr, m, env, 9, nth) : NULL;
-    free(env);
+    gdft_arena_free(emk);
     if (!r_ao) {
         free(rr_ao);
         return -1;
@@ -388,10 +394,11 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         return 0;
 
     /* Compute atomic masses and harmonic normal modes via gdft_rigid_modes + gdft_harm. */
-    double *masses = malloc((size_t)natm * sizeof(double));
-    double *rigid = malloc((size_t)(6 * nx) * sizeof(double));
+    const gdft_mark vmk = gdft_arena_mark();
+    double *masses = gdft_take((size_t)natm * sizeof(double));
+    double *rigid = gdft_take((size_t)(6 * nx) * sizeof(double));
     if (!masses || !rigid) {
-        free(masses), free(rigid);
+        gdft_arena_free(vmk);
         return -1;
     }
     for (int a = 0; a < natm; a++) {
@@ -400,28 +407,28 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     }
     int64_t rrank = 0;
     if (gdft_rigid_modes(job->bl, natm, masses, m->xyz_d, _VCD_RIGID_TOL, rigid, &rrank) != 0) {
-        free(masses), free(rigid);
+        gdft_arena_free(vmk);
         return -1;
     }
     const int nmode = nx - (int)rrank;
     if (nmode <= 0) {
-        free(masses), free(rigid);
+        gdft_arena_free(vmk);
         return 0;
     }
 
-    double *wnums = malloc((size_t)nmode * sizeof(double));
-    double *modes = malloc((size_t)(nmode * nx) * sizeof(double));
-    double *mwc = malloc((size_t)(nx * nmode) * sizeof(double));
-    double *u_mag_vo = malloc((size_t)(3 * (v * o + 1)) * sizeof(double));
-    double *s1_oo = malloc((size_t)(3 * (o * o + 1)) * sizeof(double));
+    double *wnums = gdft_take((size_t)nmode * sizeof(double));
+    double *modes = gdft_take((size_t)(nmode * nx) * sizeof(double));
+    double *mwc = gdft_take((size_t)(nx * nmode) * sizeof(double));
+    double *u_mag_vo = gdft_take((size_t)(3 * (v * o + 1)) * sizeof(double));
+    double *s1_oo = gdft_take((size_t)(3 * (o * o + 1)) * sizeof(double));
     if (!wnums || !modes || !mwc || !u_mag_vo || !s1_oo) {
-        free(masses), free(rigid), free(wnums), free(modes), free(mwc), free(u_mag_vo), free(s1_oo);
+        gdft_arena_free(vmk);
         return -1;
     }
     double zpe = 0.0;
     if (gdft_harm(job->bl, natm, masses, freq->hess, rigid, rrank, freq->dipd, _VCD_WNUM_FAC, _VCD_WNUM_E,
             _VCD_IR_FAC, wnums, modes, &zpe, NULL) != 0) {
-        free(masses), free(rigid), free(wnums), free(modes), free(mwc), free(u_mag_vo), free(s1_oo);
+        gdft_arena_free(vmk);
         return -1;
     }
 
@@ -445,9 +452,9 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         gdft_grid_init_job(&grid, m, job, 1, nth);
 
     gdft_cphf_nuc nuc = { 0 };
-    double *tmp_hess = malloc((size_t)(nx * nx) * sizeof(double));
-    double *tmp_dipd = malloc((size_t)(nx * 3) * sizeof(double));
-    double *tmp_polard = want_roa ? malloc((size_t)(nx * 9) * sizeof(double)) : NULL;
+    double *tmp_hess = gdft_take((size_t)(nx * nx) * sizeof(double));
+    double *tmp_dipd = gdft_take((size_t)(nx * 3) * sizeof(double));
+    double *tmp_polard = want_roa ? gdft_take((size_t)(nx * 9) * sizeof(double)) : NULL;
     if (!tmp_hess || !tmp_dipd || (want_roa && !tmp_polard))
         status = -1;
     if (!status) {
@@ -457,7 +464,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
 
     /* VCD: Atomic Axial Tensor (Stephens 1985) + Rosenfeld equation R_k = P_k . M_k. */
     if (!status && want_vcd) {
-        double *aat = malloc((size_t)(nx * 3) * sizeof(double));
+        double *aat = gdft_take((size_t)(nx * 3) * sizeof(double));
         if (!aat)
             status = -1;
         else {
@@ -477,8 +484,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
                     spec->vcd_r[k] = rk_au * _VCD_AU_TO_CGS44;
                 }
             }
-            free(aat);
-        }
+            }
     }
 
     /* ROA: Barron backscattering optical activity invariants from polard, G', and A derivatives. */
@@ -491,7 +497,6 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     gdft_cphf_nuc_free(&nuc);
     if (job->func->is_dft)
         gdft_grid_free(&grid);
-    free(tmp_hess), free(tmp_dipd), free(tmp_polard);
-    free(masses), free(rigid), free(wnums), free(modes), free(mwc), free(u_mag_vo), free(s1_oo);
+    gdft_arena_free(vmk);
     return status;
 }

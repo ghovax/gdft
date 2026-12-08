@@ -2,6 +2,7 @@
 #include "../../include/gdft/gdft_pg.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "priv.h"
+#include "gdft_arena.h"
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_api.h"
 
@@ -183,7 +184,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
                 status = -1;
             } else {
                 const int ns = (job->nstates > 0 && job->nstates <= res->state_cap) ? job->nstates : res->state_cap;
-                double *evals = calloc((size_t)ns, sizeof(double));
+                const gdft_mark emk = gdft_arena_mark();
+        double *evals = gdft_take_zeros((size_t)ns * sizeof(double));
                 if (!evals) {
                     status = -1;
                 } else {
@@ -197,7 +199,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
                         }
                         res->n_ex = ns;
                     }
-                    free(evals);
+                    gdft_arena_free(emk);
                 }
             }
             e_post = res->energy;

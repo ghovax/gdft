@@ -64,15 +64,20 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res
     const int natm = job->natm;
     if (natm <= 0)
         return -1;
-    int idx[512];
-    if (natm > 512)
+    const gdft_mark amark = gdft_arena_mark();
+    int *idx = gdft_take((size_t)natm * sizeof(int));
+    if (!idx) {
+        gdft_arena_free(amark);
         return -1;
+    }
     int64_t norb = 0, wid = 1;
     double tot_chg = 0.0;
     for (int a = 0; a < natm; a++) {
         idx[a] = find_z(job->z[a]);
-        if (idx[a] < 0)
+        if (idx[a] < 0) {
+            gdft_arena_free(amark);
             return -1;
+        }
         const nddo_elem_t *el = &NDDO_ELEMS[idx[a]];
         if (el->cnt > wid)
             wid = el->cnt;
@@ -81,13 +86,13 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res
     }
     const int nelec = (int)llround(tot_chg) - job->charge;
     const int unpaired = (job->smult > 1 ? job->smult : 1) - 1;
-    if (nelec < 0 || unpaired < 0 || unpaired > nelec || (nelec - unpaired) % 2)
+    if (nelec < 0 || unpaired < 0 || unpaired > nelec || (nelec - unpaired) % 2) {
+        gdft_arena_free(amark);
         return -1;
+    }
     const int spins = (job->unres || unpaired > 0) ? 2 : 1;
     const int64_t na = (nelec + unpaired) / 2, nb = nelec - na;
     const int64_t occ[2] = { spins == 1 ? na : na, spins == 1 ? 0 : nb };
-
-    const gdft_mark amark = gdft_arena_mark();
     const int64_t w2 = wid * wid, oc_blk = w2 * w2;
     int64_t *nums = gdft_take((size_t)natm * sizeof(int64_t)), *offs = gdft_take((size_t)(natm + 1) * sizeof(int64_t));
     int64_t *cnts = gdft_take((size_t)natm * sizeof(int64_t)), *prin = gdft_take((size_t)(natm * 3) * sizeof(int64_t));

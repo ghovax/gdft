@@ -41,14 +41,15 @@ static int eval_layer(const gdft_job *base, const gdft_oniom_spec *sp, int lay, 
     pt.on_td = NULL;
     pt.prop_flags = 0;
 
+    const gdft_mark pm = gdft_arena_mark();
     gdft_prop prop = { 0 };
     if (want_prop) {
         prop.cap = 64 * n_at + 16;
-        prop.eps = calloc((size_t)prop.cap, sizeof(double));
-        prop.irr = calloc((size_t)prop.cap, sizeof(int));
-        prop.cond = calloc((size_t)(n_at * n_at), sizeof(double));
+        prop.eps = gdft_take_zeros((size_t)prop.cap * sizeof(double));
+        prop.irr = gdft_take_zeros((size_t)prop.cap * sizeof(int));
+        prop.cond = gdft_take_zeros((size_t)(n_at * n_at) * sizeof(double));
         if (!prop.eps || !prop.irr || !prop.cond) {
-            free(prop.eps), free(prop.irr), free(prop.cond);
+            gdft_arena_free(pm);
             return -1;
         }
     }
@@ -66,8 +67,7 @@ static int eval_layer(const gdft_job *base, const gdft_oniom_spec *sp, int lay, 
             }
         }
     }
-    if (want_prop)
-        free(prop.eps), free(prop.irr), free(prop.cond);
+    gdft_arena_free(pm);
     return (st != 0 || r.scf_unconv) ? -1 : 0;
 }
 
@@ -97,15 +97,16 @@ static void proj_grad(const gdft_oniom_spec *sp, int real_n, int max_lay, const 
 static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const double *xyz, int want_grad,
     oniom_cache_t *cache, double *e_out, double *g_out, int *iters_out) {
     const int n = job->natm, dof = 3 * n;
-    int *mz = malloc((size_t)n * sizeof(int));
-    double *mxyz = malloc((size_t)dof * sizeof(double));
-    double *g_real = calloc((size_t)dof, sizeof(double));
-    double *g_mod = calloc((size_t)dof, sizeof(double));
-    double *q_real = sp->embed ? calloc((size_t)n, sizeof(double)) : NULL;
-    double *cxyz = sp->embed ? calloc((size_t)dof, sizeof(double)) : NULL;
-    double *cq = sp->embed ? calloc((size_t)n, sizeof(double)) : NULL;
+    const gdft_mark omk = gdft_arena_mark();
+    int *mz = gdft_take((size_t)n * sizeof(int));
+    double *mxyz = gdft_take((size_t)dof * sizeof(double));
+    double *g_real = gdft_take_zeros((size_t)dof * sizeof(double));
+    double *g_mod = gdft_take_zeros((size_t)dof * sizeof(double));
+    double *q_real = sp->embed ? gdft_take_zeros((size_t)n * sizeof(double)) : NULL;
+    double *cxyz = sp->embed ? gdft_take_zeros((size_t)dof * sizeof(double)) : NULL;
+    double *cq = sp->embed ? gdft_take_zeros((size_t)n * sizeof(double)) : NULL;
     if (!mz || !mxyz || !g_real || !g_mod || (sp->embed && (!q_real || !cxyz || !cq))) {
-        free(mz), free(mxyz), free(g_real), free(g_mod), free(q_real), free(cxyz), free(cq);
+        gdft_arena_free(omk);
         return -1;
     }
 
@@ -113,7 +114,7 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
     double e_real_low = 0.0;
     if (eval_layer(job, sp, low_lay, n, job->z, xyz, 0, NULL, NULL, want_grad, sp->embed, cache ? &cache->slot[0] : NULL, &e_real_low, g_real,
             q_real, iters_out)) {
-        free(mz), free(mxyz), free(g_real), free(g_mod), free(q_real), free(cxyz), free(cq);
+        gdft_arena_free(omk);
         return -1;
     }
     if (want_grad && g_out)
@@ -155,14 +156,14 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
 
     double e_m0_high = 0.0, e_m0_next = 0.0;
     if (eval_layer(job, sp, 0, nm0, mz, mxyz, nchg, cxyz, cq, want_grad, 0, cache ? &cache->slot[1] : NULL, &e_m0_high, g_mod, NULL, iters_out)) {
-        free(mz), free(mxyz), free(g_real), free(g_mod), free(q_real), free(cxyz), free(cq);
+        gdft_arena_free(omk);
         return -1;
     }
     if (want_grad && g_out)
         proj_grad(sp, n, 0, g_mod, 1.0, g_out);
 
     if (eval_layer(job, sp, 1, nm0, mz, mxyz, 0, NULL, NULL, want_grad, 0, cache ? &cache->slot[2] : NULL, &e_m0_next, g_mod, NULL, iters_out)) {
-        free(mz), free(mxyz), free(g_real), free(g_mod), free(q_real), free(cxyz), free(cq);
+        gdft_arena_free(omk);
         return -1;
     }
     if (want_grad && g_out)
@@ -192,13 +193,13 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
         }
         double e_m1_med = 0.0, e_m1_low = 0.0;
         if (eval_layer(job, sp, 1, nm1, mz, mxyz, 0, NULL, NULL, want_grad, 0, cache ? &cache->slot[3] : NULL, &e_m1_med, g_mod, NULL, iters_out)) {
-            free(mz), free(mxyz), free(g_real), free(g_mod), free(q_real), free(cxyz), free(cq);
+            gdft_arena_free(omk);
             return -1;
         }
         if (want_grad && g_out)
             proj_grad(sp, n, 1, g_mod, 1.0, g_out);
         if (eval_layer(job, sp, 2, nm1, mz, mxyz, 0, NULL, NULL, want_grad, 0, cache ? &cache->slot[4] : NULL, &e_m1_low, g_mod, NULL, iters_out)) {
-            free(mz), free(mxyz), free(g_real), free(g_mod), free(q_real), free(cxyz), free(cq);
+            gdft_arena_free(omk);
             return -1;
         }
         if (want_grad && g_out)
@@ -207,7 +208,7 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
     }
 
     *e_out = e_tot;
-    free(mz), free(mxyz), free(g_real), free(g_mod), free(q_real), free(cxyz), free(cq);
+    gdft_arena_free(omk);
     return 0;
 }
 

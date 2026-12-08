@@ -2,6 +2,7 @@
  * subgroup. Non-abelian groups, whose labels need their full character tables, give "?Sym". */
 #include "../../include/gdft/gdft_pg.h"
 #include "priv.h"
+#include "gdft_arena.h"
 #include <stdio.h>
 
 enum { SYM_PTS = 24 };
@@ -28,8 +29,9 @@ static int sample(const gdft_mol *m, const gdft_blas *bl, int nthreads, samp_t *
     const gdft_pg *pg = &s->pg;
     const int64_t n = m->nao, base = (int64_t)m->natm * SYM_PTS, np = base * s->nirr, nsh = m->xc_basis.nshell;
     s->base = base, s->np = np;
-    double *pts = malloc((size_t)(3 * np) * sizeof(double));
-    int64_t *shells = malloc((size_t)nsh * sizeof(int64_t));
+    const gdft_mark pmk = gdft_arena_mark();
+    double *pts = gdft_take((size_t)(3 * np) * sizeof(double));
+    int64_t *shells = gdft_take((size_t)nsh * sizeof(int64_t));
     s->phi = malloc((size_t)(n * np) * sizeof(double));
     int status = !pts || !shells || !s->phi;
     if (!status) {
@@ -57,7 +59,7 @@ static int sample(const gdft_mol *m, const gdft_blas *bl, int nthreads, samp_t *
             shells[k] = k;
         status = gdft_xc_bas_eval(&m->xc_basis, pts, np, np, 0, shells, nsh, n, nthreads, s->phi);
     }
-    free(pts), free(shells);
+    gdft_arena_free(pmk);
     return status ? -1 : 0;
 }
 
@@ -89,7 +91,8 @@ int gdft_sym_orbs(const gdft_mol *m, const gdft_blas *bl, const double *c, int64
     GDFT_SPAN_FN("drv");
     samp_t s;
     int status = sample(m, bl, nthreads, &s);
-    double *val = !status && s.nirr ? calloc((size_t)(nmo * s.np), sizeof(double)) : NULL;
+    const gdft_mark vmk = gdft_arena_mark();
+    double *val = !status && s.nirr ? gdft_take_zeros((size_t)(nmo * s.np) * sizeof(double)) : NULL;
     if (!status && s.nirr && !val)
         status = -1;
     if (val) {
@@ -110,7 +113,8 @@ int gdft_sym_orbs(const gdft_mol *m, const gdft_blas *bl, const double *c, int64
         for (int64_t i = 0; i < cnt; i++)
             prop->irr[i] = irrep_of(&s, val + i * s.np);
     }
-    free(val), free(s.phi);
+    gdft_arena_free(vmk);
+    free(s.phi);
     return status;
 }
 
@@ -122,11 +126,12 @@ int gdft_sym_lbls(const gdft_mol *m, const gdft_blas *bl, const double *occ, con
     int status = sample(m, bl, nthreads, &s);
     for (int64_t k = 0; k < cnt && !status; k++)
         snprintf(labels[k], 8, "?Sym");
+    const gdft_mark rmk = gdft_arena_mark();
     double *po = NULL, *half = NULL, *rho = NULL;
     if (!status && s.nirr) {
-        po = malloc((size_t)((o + v) * s.np) * sizeof(double));
-        half = malloc((size_t)(o * s.np) * sizeof(double));
-        rho = calloc((size_t)s.np, sizeof(double));
+        po = gdft_take((size_t)((o + v) * s.np) * sizeof(double));
+        half = gdft_take((size_t)(o * s.np) * sizeof(double));
+        rho = gdft_take_zeros((size_t)s.np * sizeof(double));
         if (!po || !half || !rho)
             status = -1;
     }
@@ -147,6 +152,7 @@ int gdft_sym_lbls(const gdft_mol *m, const gdft_blas *bl, const double *occ, con
                 snprintf(labels[k], 8, "%s", s.names[r]);
         }
     }
-    free(po), free(half), free(rho), free(s.phi);
+    gdft_arena_free(rmk);
+    free(s.phi);
     return status;
 }

@@ -1,6 +1,7 @@
 /* One-electron properties of a wave function: orbital energies and irreps, Mulliken charge and spin populations, the
  * energy components and the Cartesian moments about the origin of the coordinates. */
 #include "../priv.h"
+#include "gdft_arena.h"
 
 double *gdft_vec_ints(int64_t fn, const gdft_mol *m, double *env, int comp, int nthreads) {
     const int64_t n = m->nao, len = (int64_t)comp * n * n;
@@ -62,9 +63,12 @@ static const char *const MOMS[GDFT_NMOM] = {
 static int moms(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_prop *p) {
     const int64_t fns[4] = { job->ci->r, job->ci->rr, job->ci->rrr, job->ci->rrrr };
     const int64_t nn = (int64_t)m->nao * m->nao;
-    double *env = malloc((size_t)m->env_len * sizeof(double)); /* libcint env */
-    if (!env)
+    const gdft_mark pmk = gdft_arena_mark();
+    double *env = gdft_take((size_t)m->env_len * sizeof(double));
+    if (!env) {
+        gdft_arena_free(pmk);
         return -1;
+    }
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
     /* libcint reads the common origin at env[1..3] */
     env[1] = env[2] = env[3] = 0.0;
@@ -97,7 +101,7 @@ static int moms(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_
         }
         free(ints);
     }
-    free(env);
+    gdft_arena_free(pmk);
     return status;
 }
 
@@ -139,13 +143,16 @@ static void condense(const gdft_mol *m, const double *dens, const double *ovlp, 
 /* orbital energies and irreps of both spins, and the spin populations */
 static int spin_props(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const double *ovlp, gdft_prop *p) {
     const int64_t n = m->nao, nn = n * n, nmo = w->nmo;
-    double *diff = malloc((size_t)nn * sizeof(double));
-    if (!p->eps_b || !p->irr_b || !p->spin || !diff)
-        return free(diff), -1;
+    const gdft_mark dmk = gdft_arena_mark();
+    double *diff = gdft_take((size_t)nn * sizeof(double));
+    if (!p->eps_b || !p->irr_b || !p->spin || !diff) {
+        gdft_arena_free(dmk);
+        return -1;
+    }
     for (int64_t i = 0; i < nn; i++)
         diff[i] = w->Ds_f[i] - w->Ds_f[nn + i];
     condense(m, diff, ovlp, p->spin);
-    free(diff);
+    gdft_arena_free(dmk);
     for (int i = 0; i < p->nmo; i++)
         p->eps_b[i] = (double)w->eps[n + i], p->irr_b[i] = -1;
     if (job->nosymm)
@@ -166,7 +173,8 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
     double *ovlp = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, job->nthreads);
     double *kin = gdft_vec_ints(job->ci->kin, m, m->env, 1, job->nthreads);
     double *nuc = gdft_vec_ints(job->ci->nuc, m, m->env, 1, job->nthreads);
-    double *occ_kin = malloc((size_t)(n * m->nocc + 1) * sizeof(double));
+    const gdft_mark rmk = gdft_arena_mark();
+    double *occ_kin = gdft_take((size_t)(n * m->nocc + 1) * sizeof(double));
     int status = ovlp && kin && nuc && occ_kin ? 0 : -1;
     if (!status) {
         p->ke = trace_of(w->D_f, kin, nn), p->en = trace_of(w->D_f, nuc, nn);
@@ -199,7 +207,7 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
     }
     if (!status && job->pop_mo && p->mopop) {
         /* fractional per-MO Mulliken atom weights, spin sets stacked; Pop=Orbitals stays loud until A wires it */
-        double *sct = malloc((size_t)n * (size_t)p->nmo * sizeof(double));
+        double *sct = gdft_take((size_t)n * (size_t)p->nmo * sizeof(double));
         if (!sct)
             status = -1;
         else {
@@ -210,9 +218,9 @@ int gdft_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdf
                 gdft_mo_weights(c, sct, n, p->nmo, m->ao_sh, m->sh_atm, natm,
                     p->mopop + (int64_t)s * p->nmo * natm);
             }
-            free(sct);
         }
     }
-    free(ovlp), free(kin), free(nuc), free(occ_kin);
+    free(ovlp), free(kin), free(nuc);
+    gdft_arena_free(rmk);
     return status;
 }

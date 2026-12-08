@@ -1,5 +1,6 @@
 /* Spin expectation of an unrestricted determinant. */
 #include "priv.h"
+#include "gdft_arena.h"
 #include <stdlib.h>
 
 int gdft_spin_sqr(const gdft_blas *bl, const double *ovlp, int64_t n, int64_t nmo, const double *ca, const double *cb,
@@ -8,8 +9,9 @@ int gdft_spin_sqr(const gdft_blas *bl, const double *ovlp, int64_t n, int64_t nm
     *s2 = *s2a = low;
     if (!nb)
         return 0;
-    double *half = malloc((size_t)(n * nb) * sizeof(double));
-    double *mix = malloc((size_t)(na * nb) * sizeof(double));
+    const gdft_mark smk = gdft_arena_mark();
+    double *half = gdft_take((size_t)(n * nb) * sizeof(double));
+    double *mix = gdft_take((size_t)(na * nb) * sizeof(double));
     int status = !half || !mix ? -1 : 0;
     if (!status) {
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nb, n, 1.0, ovlp, n, cb, nmo, 0.0, half, nb);
@@ -29,6 +31,6 @@ int gdft_spin_sqr(const gdft_blas *bl, const double *ovlp, int64_t n, int64_t nm
         const double den = w0 * c0 + w2 * c2;
         *s2a = den > 0.0 ? (w0 * c0 * low + w2 * c2 * s2_hi) / den : low;
     }
-    free(half), free(mix);
+    gdft_arena_free(smk);
     return status;
 }

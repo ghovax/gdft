@@ -174,14 +174,17 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
     const gdft_func f_b3lyp = { .is_dft = 1, .hyb_x = 0.20, .level = 1, .xc = { .cnt = 1, .kind = b3_kind, .wt = b3_wt } };
     const gdft_func f_hf = { .is_dft = 0, .hyb_x = 1.0 };
 
-    double *xyz_opt = malloc((size_t)dof * sizeof(double));
-    if (!xyz_opt)
+    const gdft_mark cmk = gdft_arena_mark();
+    double *xyz_opt = gdft_take((size_t)dof * sizeof(double));
+    if (!xyz_opt) {
+        gdft_arena_free(cmk);
         return -1;
+    }
     memcpy(xyz_opt, job->xyz, (size_t)dof * sizeof(double));
 
     int total_iters = 0, opt_steps = 0;
 
-    /* Stage 1: B3LYP geometry optimization (in memory, zero disk .chk I/O). */
+    /* B3LYP geometry optimization in memory. */
     static const char *const G4_OPT_BAS[] = { "6-31G(2df,p)", "6-31G*", "6-31G(d)", "def2-SVP" };
     static const char *const CBS_OPT_BAS[] = { "6-311G(2d,d,p)", "6-311G**", "6-311G(d,p)", "6-31G*" };
     const char *opt_bas = (kind == 2)
@@ -201,20 +204,20 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
         j_opt.on_td = NULL;
         gdft_res r_opt = { 0 };
         if (gdft_opt_run(&j_opt, xyz_opt, NULL, NULL, &r_opt) != 0 || !r_opt.converged) {
-            free(xyz_opt);
+            gdft_arena_free(cmk);
             return -1;
         }
         total_iters += r_opt.iters;
         opt_steps = r_opt.steps;
     }
 
-    /* Stage 2: Analytic B3LYP Hessian and scaled harmonic ZPE at the converged geometry. */
+    /* Analytic B3LYP Hessian and scaled harmonic ZPE at the converged geometry. */
     double zpe_raw = 0.0;
     if (natm > 1) {
-        double *h_cart = calloc((size_t)(dof * dof), sizeof(double));
-        double *dipd = calloc((size_t)(3 * dof), sizeof(double));
+        double *h_cart = gdft_take_zeros((size_t)(dof * dof) * sizeof(double));
+        double *dipd = gdft_take_zeros((size_t)(3 * dof) * sizeof(double));
         if (!h_cart || !dipd) {
-            free(h_cart), free(dipd), free(xyz_opt);
+            gdft_arena_free(cmk);
             return -1;
         }
         gdft_job j_fq = *job;
@@ -228,7 +231,7 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
         gdft_freq fq = { .hess = h_cart, .dipd = dipd };
         gdft_res r_fq = { .freq = &fq };
         if (gdft_job_run(&j_fq, GDFT_FREQ, NULL, &r_fq) != 0 || r_fq.scf_unconv) {
-            free(h_cart), free(dipd), free(xyz_opt);
+            gdft_arena_free(cmk);
             return -1;
         }
         total_iters += r_fq.iters;
@@ -237,7 +240,7 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
             memcpy(user_freq->hess, h_cart, (size_t)(dof * dof) * sizeof(double));
         if (user_freq && user_freq->dipd)
             memcpy(user_freq->dipd, dipd, (size_t)(3 * dof) * sizeof(double));
-        free(h_cart), free(dipd);
+        
     }
 
     /* Count valence alpha and beta electrons for HLC / empirical corrections. */
@@ -344,7 +347,7 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
         e_comp = e_mp2_lrg + de_cbs + de_cc + de_emp + de_int + _CBS_ZPE_SCL * zpe_raw;
     }
 
-    free(xyz_opt);
+    gdft_arena_free(cmk);
     if (st != 0 || !isfinite(e_comp))
         return -1;
     res->energy = e_comp;

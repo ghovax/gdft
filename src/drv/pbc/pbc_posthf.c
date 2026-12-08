@@ -157,12 +157,9 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
     gdft_pbc_isdf isdf_ctx;
     memset(&isdf_ctx, 0, sizeof(isdf_ctx));
     int has_isdf = 0;
-    {
-        const char *env_isdf = getenv("GDFT_PBC_ISDF");
-        if (job->n_tv == 3 && (n >= 64 || nk >= 27 || (env_isdf && env_isdf[0] == '1'))) {
-            if (gdft_pbc_isdf_build(bl, m.natm, n, m.xyz_d, job->tv, nk1, nk2, nk3, n * 4, 1e-6, nth, &isdf_ctx) == 0)
-                has_isdf = 1;
-        }
+    if (job->n_tv == 3) {
+        if (gdft_pbc_isdf_build(bl, m.natm, n, m.xyz_d, job->tv, nk1, nk2, nk3, n * 4, 1e-6, nth, &isdf_ctx) == 0)
+            has_isdf = 1;
     }
     /* Construct Gamma-point MO 3-center DF tensor B_mo(nfit, nmo, nmo) and k-dependent Bloch phases */
     double *b_mo = gdft_take((size_t)(nfit * m2) * sizeof(double));

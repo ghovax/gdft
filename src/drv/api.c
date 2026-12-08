@@ -146,22 +146,7 @@ int gdft_validate_mol(const gdft_mol_spec *mol, gdft_diag *diag) {
     }
 
     const double min_d2 = GDFT_ATOM_MIN_DIST_BOHR * GDFT_ATOM_MIN_DIST_BOHR;
-    if (mol->natm < 64) {
-        for (int i = 0; i < mol->natm; i++) {
-            for (int j = i + 1; j < mol->natm; j++) {
-                const double dx = mol->xyz[3 * i + 0] - mol->xyz[3 * j + 0];
-                const double dy = mol->xyz[3 * i + 1] - mol->xyz[3 * j + 1];
-                const double dz = mol->xyz[3 * i + 2] - mol->xyz[3 * j + 2];
-                const double d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 < min_d2) {
-                    char buf[256];
-                    snprintf(buf, sizeof(buf), "atoms %d and %d are too close (%.4f bohr < %.2f bohr)",
-                        i, j, sqrt(d2), GDFT_ATOM_MIN_DIST_BOHR);
-                    return set_diag(diag, GDFT_ERR_GEOM_OVERLAP, "xyz", buf);
-                }
-            }
-        }
-    } else {
+    {
         double lo[3] = { 1e30, 1e30, 1e30 }, hi[3] = { -1e30, -1e30, -1e30 };
         for (int i = 0; i < mol->natm; i++) {
             for (int k = 0; k < 3; k++) {
@@ -1037,9 +1022,8 @@ int gdft_api_batch_run(const gdft_job *jobs, int n_jobs, int task, int total_thr
     if (!jobs || !results || n_jobs <= 0)
         return GDFT_ERR_NULL;
     const int tot = total_threads > 0 ? total_threads : 1;
-    /* Partition total_threads into W disjoint worker teams sitting in the high-efficiency regime. */
-    const int t_opt = (jobs[0].natm < 12) ? 1 : (jobs[0].natm < 35 ? 2 : 4);
-    int W = tot / t_opt;
+    /* Partition total_threads across up to n_jobs concurrent workers. */
+    int W = tot < n_jobs ? tot : n_jobs;
     if (W < 1)
         W = 1;
     if (W > n_jobs)
