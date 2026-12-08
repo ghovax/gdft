@@ -1768,9 +1768,9 @@ void gdft_cosx_free(gdft_cosx *cx) {
 #define COSX_INLINE static inline
 #endif
 
-int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci, const gdft_xcgrid *restrict grid,
+int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci, const gdft_xcgrid *restrict grid,
     const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *env, int env_len,
-    const double *D_f, double omega, int nthreads, double *ex) {
+    const double *D_f, double omega, double screen_tol, int nthreads, double *ex) {
     GDFT_SPAN_FN("scf");
     const int64_t n = cx->n, nn = n * n;
     const cosx_pair_t *pairs = (const cosx_pair_t *)cx->pairs;
@@ -1810,7 +1810,13 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
         if (av > d_max)
             d_max = av;
     }
-    const double eff_tol = fmax(1e-13, _COSX_SCREEN_TOL * fmin(1.0, d_max));
+    const double eff_tol = screen_tol > 0.0
+        ? screen_tol
+        : fmax(1e-13, _COSX_SCREEN_TOL * fmin(1.0, d_max));
+    double max_pair_bound = 0.0;
+    for (int64_t ip = 0; ip < npair; ip++)
+        if (pairs[ip].bound > max_pair_bound)
+            max_pair_bound = pairs[ip].bound;
     if (use_blas && bl->set_threads && par_thr > 1)
         bl->set_threads(1);
 #pragma omp parallel num_threads(nth_f)
@@ -1905,6 +1911,7 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
                     cy_n[g] = pts[3 * g + 1];
                     cz_n[g] = pts[3 * g + 2];
                 }
+                double blk_sh_max = 0.0;
                 for (int sh = 0; sh < nbas; sh++) {
                     double sm = 0.0;
                     for (int64_t mu = sh_ao[sh]; mu < sh_ao[sh + 1]; mu++) {
@@ -1916,10 +1923,19 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
                         if (s2 > sm)
                             sm = s2;
                     }
-                    sh_max[sh] = f_norm * sqrt(sm);
+                    const double sv = f_norm * sqrt(sm);
+                    sh_max[sh] = sv;
+                    if (sv > blk_sh_max)
+                        blk_sh_max = sv;
+                }
+                if (blk_sh_max * max_pair_bound < eff_tol) {
+                    if (p0 == 0)
+                        memset(K_sub, 0, (size_t)(na * n) * sizeof(double));
+                    continue;
                 }
                 cosx_mp_cache_t mp_cache;
                 mp_cache.valid = 0;
+                int any_pair = 0;
                 for (int64_t ip = 0; ip < npair; ip++) {
                     const cosx_pair_t *pr = &pairs[ip];
                     const int nsa = pr->nsa, nsb = pr->nsb, nij = nsa * nsb;
@@ -1938,6 +1954,7 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
                     const int same = (pr->sh_a == pr->sh_b);
 
                     if (pr->la <= 2 && pr->lb <= 2 && pr->nprim > 0) {
+                        any_pair = 1;
                         if (omega == 0.0 && bdist >= pr->r_far
                             && (pr->mp_exact || (bdist > 0.0 && xab * pr->m3max / (bdist * bdist * bdist * bdist) < 0.1 * eff_tol))) {
                             eval_rinv_mp_acc(&mp_cache, pr, np, cx_n, cy_n, cz_n, X, Y);
@@ -1982,6 +1999,7 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
                             }
                             if (xg * pr->bound < eff_tol)
                                 continue;
+                            any_pair = 1;
                             if (omega > 0.0 && pr->la <= 4 && pr->lb <= 4 && pr->nprim > 0) {
                                 eval_rinv_os_hi_pt(pr, (double)pts[3 * g + 0], (double)pts[3 * g + 1], (double)pts[3 * g + 2], omega, cbuf);
                             } else {
@@ -2007,6 +2025,11 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
                             }
                         }
                     }
+                }
+                if (!any_pair) {
+                    if (p0 == 0)
+                        memset(K_sub, 0, (size_t)(na * n) * sizeof(double));
+                    continue;
                 }
                 if (use_blas)
                     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, n, np, 1.0, F_blk + p0, np_tot, Y, np, p0 == 0 ? 0.0 : 1.0, K_sub, n);
@@ -2052,10 +2075,16 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
     return 0;
 }
 
+int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci, const gdft_xcgrid *restrict grid,
+    const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *env, int env_len,
+    const double *D_f, double omega, int nthreads, double *ex) {
+    return gdft_cosx_ex_tol(cx, bl, ci, grid, atm, natm, bas, nbas, env, env_len, D_f, omega, 0.0, nthreads, ex);
+}
+
 int gdft_cosx_ex(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_cint *ci, const gdft_xcgrid *restrict grid,
     const int *restrict atm, int natm, const int *restrict bas, int nbas, const double *env, int env_len,
     const double *D_f, int nthreads, double *ex) {
-    return gdft_cosx_ex_omega(cx, bl, ci, grid, atm, natm, bas, nbas, env, env_len, D_f, 0.0, nthreads, ex);
+    return gdft_cosx_ex_tol(cx, bl, ci, grid, atm, natm, bas, nbas, env, env_len, D_f, 0.0, 0.0, nthreads, ex);
 }
 
 /* Multi-RHS batched seminumerical COSX exchange for response densities P_batch[cnt, n, n]
