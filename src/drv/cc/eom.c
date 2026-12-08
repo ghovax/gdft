@@ -3,6 +3,7 @@
 #include "../../../include/gdft/gdft_parallel.h"
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_posthf.h"
+#include "gdft/gdft_x2c.h"
 #include "gdft_boys.h"
 #include "gdft_linalg.h"
 
@@ -689,10 +690,73 @@ static void eom_sigma_df(const gdft_blas *bl, int nth, int64_t o, int64_t v, int
 }
 
 /* Genuine 3-index DF-EOM-CCSD (ZERO eri[m^4], ZERO wvv[v^4], ZERO dwvv[v^4], ZERO solver mallocs!). */
-int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
-    GDFT_SPAN_FN("cc");
+/* Core-Valence Separation (CVS) projector: zero pure-valence singles (i >= cvs_ncore)
+ * and pure-valence doubles (i >= cvs_ncore && j >= cvs_ncore). */
+static void eom_cvs_project(int64_t o, int64_t v, int cvs_ncore, double *r1, double *r2) {
+    if (cvs_ncore <= 0 || cvs_ncore >= o)
+        return;
+    memset(r1 + (int64_t)cvs_ncore * v, 0, (size_t)((o - cvs_ncore) * v) * sizeof(double));
+    const int64_t v2 = v * v;
+    for (int64_t i = cvs_ncore; i < o; i++)
+        for (int64_t j = cvs_ncore; j < o; j++)
+            memset(r2 + (i * o + j) * v2, 0, (size_t)v2 * sizeof(double));
+}
+
+/* Compute oscillator strengths from converged EOM-CCSD right singles eigenvectors using AO dipole integrals. */
+static void eom_compute_osc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol,
+    int64_t core, int64_t o, int64_t v, int take, int n_cur, int64_t namp,
+    const int *ord, const double *vr, const double *B, const double *out_e, double *osc_out) {
+    if (!osc_out)
+        return;
+    for (int s = 0; s < take; s++)
+        osc_out[s] = 0.0;
+    if (!job->ci || !job->ci->r)
+        return;
+    const int64_t n = w->n, nmo = w->nmo, nov = o * v;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    double *dip_ao = gdft_vec_ints(job->ci->r, mol, mol->env, 3, nth);
+    if (!dip_ao)
+        return;
+    const gdft_mark mk = gdft_arena_mark();
+    double *co = gdft_take((size_t)(n * o) * sizeof(double));
+    double *cv = gdft_take((size_t)(n * v) * sizeof(double));
+    double *tmp = gdft_take((size_t)(n * v) * sizeof(double));
+    double *dip_ov = gdft_take((size_t)(3 * nov) * sizeof(double));
+    if (co && cv && tmp && dip_ov) {
+        for (int64_t mu = 0; mu < n; mu++) {
+            for (int64_t i = 0; i < o; i++)
+                co[mu * o + i] = w->C_f[mu * nmo + core + i];
+            for (int64_t a = 0; a < v; a++)
+                cv[mu * v + a] = w->C_f[mu * nmo + core + o + a];
+        }
+        for (int c = 0; c < 3; c++) {
+            job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0,
+                dip_ao + (int64_t)c * n * n, n, cv, v, 0.0, tmp, v);
+            job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0,
+                co, o, tmp, v, 0.0, dip_ov + (int64_t)c * nov, v);
+        }
+        for (int s = 0; s < take; s++) {
+            const int r = ord[s];
+            double d[3] = { 0.0, 0.0, 0.0 };
+            for (int64_t ia = 0; ia < nov; ia++) {
+                double r1_ia = 0.0;
+                for (int j = 0; j < n_cur; j++)
+                    r1_ia += vr[j * n_cur + r] * B[(size_t)j * (size_t)namp + (size_t)ia];
+                for (int c = 0; c < 3; c++)
+                    d[c] += r1_ia * dip_ov[(int64_t)c * nov + ia];
+            }
+            osc_out[s] = (4.0 / 3.0) * (out_e[s] > 0.0 ? out_e[s] : 0.0) * (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+        }
+    }
+    gdft_arena_free(mk);
+    free(dip_ao);
+}
+
+static int eomcc_rhf_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol,
+    int is_sacci, int cvs_ncore, int nstates_req, double *exc_out, double *osc_out, gdft_res *res) {
+    GDFT_SPAN_STAGE(sp_eom, "cc", "eomcc");
     (void)is_sacci;
-    if (!w || !job || !mol || !res || !w->dfb || w->df.pack)
+    if (!w || !job || !mol || !w->dfb || w->df.pack)
         return -1;
     double ec = 0.0;
     const int maxit = job->eom_maxcyc > 0 ? job->eom_maxcyc : CC_MAXIT;
@@ -701,9 +765,11 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     /* Pass NULL for eri: ZERO eri[m^4]! */
     if (posthf_cc_capped(w, job, mol, 0, maxit, tol, &ec, &t1, &t2, NULL) != 0)
         return -1;
-    res->e_corr = ec;
-    res->energy += ec;
-    const int64_t core = (job->nzcore > 0 && job->nzcore < mol->nocc) ? job->nzcore : job->nfrozen;
+    if (res) {
+        res->e_corr = ec;
+        res->energy += ec;
+    }
+    const int64_t core = cvs_ncore > 0 ? 0 : ((job->nzcore > 0 && job->nzcore < mol->nocc) ? job->nzcore : job->nfrozen);
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
     const int64_t o = mol->nocc - core, v = nmo - mol->nocc, m = o + v;
     const int64_t m2 = m * m, o2 = o * o, v2 = v * v, nov = o * v, namp = nov + o2 * v2;
@@ -711,7 +777,9 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         free(t1), free(t2);
         return 0;
     }
-    const int nst = job->nstates > 0 ? (job->nstates < (int)nov ? job->nstates : (int)nov) : (3 < (int)nov ? 3 : (int)nov);
+    const int64_t n_sing = (cvs_ncore > 0 && cvs_ncore < o) ? (int64_t)cvs_ncore * v : nov;
+    const int req = nstates_req > 0 ? nstates_req : (job->nstates > 0 ? job->nstates : 3);
+    const int nst = req < (int)n_sing ? req : (int)n_sing;
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
     const gdft_blas *bl = job->bl;
 
@@ -913,6 +981,20 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
 #undef E_OOVV
 #undef E_VVVO
 
+    if (cvs_ncore > 0 && cvs_ncore < o) {
+        const int64_t ncvs = (int64_t)cvs_ncore * v;
+        double *cis_c = gdft_take((size_t)(ncvs * ncvs) * sizeof(double));
+        double *cis_ce = gdft_take((size_t)ncvs * sizeof(double));
+        if (cis_c && cis_ce) {
+            for (int64_t p = 0; p < ncvs; p++)
+                for (int64_t q = 0; q < ncvs; q++)
+                    cis_c[p * ncvs + q] = cis_h[p * nov + q];
+            gdft_eigh(job->bl, ncvs, cis_c, cis_ce);
+            for (int s = 0; s < k0 && s < (int)ncvs; s++)
+                for (int64_t ia = 0; ia < ncvs; ia++)
+                    B[(size_t)s * (size_t)namp + (size_t)ia] = cis_c[s * ncvs + ia];
+        }
+    } else {
     double *cis_v = gdft_take((size_t)((int64_t)k0 * nov) * sizeof(double));
     if (cis_v && gdft_dav_sym_lowest(job->bl, nov, k0, cis_h, cis_e, cis_v, nth) == 0) {
         for (int s = 0; s < k0; s++)
@@ -939,6 +1021,8 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         }
     }
 
+    }
+
     int n_cur = k0, n_done = 0;
     double out_e[EOM_MSUB] = { 0 };
     for (int dav = 0; dav < EOM_MAXDAV; dav++) {
@@ -948,6 +1032,8 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
             eom_sigma_df(bl, nth, o, v, nfit, w->eps, core, b_ov, b_vv, e_oooo, e_ooov, e_ovov, e_oovv_c, e_vvvo,
                 e_oovv_cd, e_ovov_j, e_ovov_k, t1, t2, tau, foo, fvv, fov, loo, lvv, woo, wvoov, wvovo,
                 bj, bj + nov, sj, sj + nov, dtau, dfoo, dfvv, dfov, dloo, dlvv, dwoo, dwvoov, dwvovo);
+            if (cvs_ncore > 0)
+                eom_cvs_project(o, v, cvs_ncore, sj, sj + nov);
         }
         n_done = n_cur;
         double hsub[EOM_MSUB * EOM_MSUB], wr[EOM_MSUB], wi[EOM_MSUB], vr[EOM_MSUB * EOM_MSUB];
@@ -998,6 +1084,8 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                         if (fabs(den) < 0.05) den = den >= 0.0 ? 0.05 : -0.05;
                         bn[k] = res_v[k] / den;
                     }
+                    if (cvs_ncore > 0)
+                        eom_cvs_project(o, v, cvs_ncore, bn, bn + nov);
                     for (int pass = 0; pass < 2; pass++) {
                         for (int j = 0; j < n_cur + n_add; j++) {
                             double d = 0.0;
@@ -1016,8 +1104,12 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
                 }
             }
         }
-        if (conv)
+        if (conv) {
+            eom_compute_osc(w, job, mol, core, o, v, take, n_cur, namp, ord, vr, B, out_e, osc_out);
             break;
+        }
+        if (dav == EOM_MAXDAV - 1)
+            eom_compute_osc(w, job, mol, core, o, v, take, n_cur, namp, ord, vr, B, out_e, osc_out);
         if (n_add == 0) {
             if (n_cur >= max_sub && take > 0) {
                 int kept = 0;
@@ -1056,7 +1148,11 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         n_cur += n_add;
     }
 
-    if (res->states && res->state_cap > 0) {
+    if (exc_out) {
+        for (int s = 0; s < nst; s++)
+            exc_out[s] = out_e[s] > 0.0 ? out_e[s] : 0.0;
+    }
+    if (res && res->states && res->state_cap > 0) {
         const int write_n = nst < res->state_cap ? nst : res->state_cap;
         for (int s = 0; s < write_n; s++) {
             memset(&res->states[s], 0, sizeof(gdft_state));
@@ -1068,10 +1164,39 @@ int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         if (job->root > 0 && job->root <= write_n)
             res->energy_root = res->energy + res->states[job->root - 1].ha;
     }
-    int eom_st = res->grad ? -1 : 0;
+    int eom_st = (res && res->grad) ? -1 : 0;
     gdft_arena_free(emark);
     free(t1), free(t2);
     return eom_st;
+}
+
+int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
+    return eomcc_rhf_core(w, job, mol, is_sacci, 0, 0, NULL, NULL, res);
+}
+
+int gdft_cvs_eomcc_run(const gdft_job *job, int cvs_ncore, int nstates, double *exc_ha, double *osc_out) {
+    GDFT_SPAN_STAGE(sp_cvs_top, "cc", "cvs_eomcc_drv");
+    if (!job || cvs_ncore <= 0 || nstates <= 0 || !exc_ha || !job->func || !job->bl || !job->ci)
+        return -1;
+    gdft_job jloc = *job;
+    jloc.nfrozen = 0;
+    jloc.nzcore = 0;
+    jloc.nstates = nstates;
+    jloc.post_hf = 12; /* ensure DF-B matrix is retained for EOM-CCSD */
+    gdft_mol m = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_res scf_res = { 0 };
+    double mark = now_sec();
+    int st = gdft_mol_init(&m, &jloc);
+    if (!st)
+        st = gdft_scf_run(&w, &jloc, &m, NULL, NULL, 0, &scf_res, &mark);
+    if (!st && !scf_res.scf_unconv)
+        st = eomcc_rhf_core(&w, &jloc, &m, 0, cvs_ncore, nstates, exc_ha, osc_out, NULL);
+    else
+        st = -2;
+    gdft_wfn_free(&w, &jloc);
+    gdft_mol_free(&m);
+    return st;
 }
 
 
