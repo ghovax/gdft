@@ -521,6 +521,7 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t no, int64_t nv,
 
     double *t1 = gdft_take((size_t)nov * sizeof(double));
     double *t2 = gdft_take((size_t)n2 * sizeof(double));
+    const gdft_mark itm = gdft_arena_mark();
     double *r1 = gdft_take((size_t)nov * sizeof(double));
     double *r2 = gdft_take((size_t)n2 * sizeof(double));
     double *tau = gdft_take((size_t)n2 * sizeof(double));
@@ -632,11 +633,14 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t no, int64_t nv,
         if (rmax < tol) break;
     }
 
+    gdft_big_free(c.vm_pk);
+    c.vm_pk = NULL;
+    gdft_arena_free(itm);
+
     if (triples && no >= 3 && nv >= 3)
         e_cc += uhf_triples_t(&c, t1, t2, eps_o, eps_v);
 
     *e_corr = e_cc;
-    gdft_big_free(c.vm_pk);
     gdft_arena_free(am);
     return 0;
 }

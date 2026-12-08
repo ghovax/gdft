@@ -1341,12 +1341,11 @@ def _eval_1e_env(tbl: Any, ci_field: str, env: np.ndarray, *, comp: int = 1, her
     return out[0] if comp == 1 else out
 
 
-def _eval_eri_env(tbl: Any, env: np.ndarray) -> np.ndarray:
-    """Evaluate full 4-center ERI tensor via compiled libcint cint2e for an arbitrary env array."""
+def _make_cint2e_fn(tbl: Any) -> Any:
+    """Create a ctypes callable for libcint cint2e from a CINT table."""
     import ctypes
 
-    fn_ptr = int(tbl.ci.eri)
-    cint2e = ctypes.CFUNCTYPE(
+    return ctypes.CFUNCTYPE(
         ctypes.c_int,
         ctypes.POINTER(ctypes.c_double),
         ctypes.POINTER(ctypes.c_int),
@@ -1358,8 +1357,14 @@ def _eval_eri_env(tbl: Any, env: np.ndarray) -> np.ndarray:
         ctypes.POINTER(ctypes.c_double),
         ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_double),
-    )(fn_ptr)
+    )(int(tbl.ci.eri))
 
+
+def _eval_eri_env(tbl: Any, env: np.ndarray) -> np.ndarray:
+    """Evaluate full 4-center ERI tensor via compiled libcint cint2e using 8-fold symmetry."""
+    import ctypes
+
+    cint2e = _make_cint2e_fn(tbl)
     atm = np.ascontiguousarray(tbl.atm, dtype=np.int32)
     bas = np.ascontiguousarray(tbl.bas, dtype=np.int32)
     env_c = np.ascontiguousarray(env, dtype=np.float64)
@@ -1369,45 +1374,49 @@ def _eval_eri_env(tbl: Any, env: np.ndarray) -> np.ndarray:
     offs = tbl.ao_offs
     nbas = int(tbl.nbas)
     nao = int(tbl.nao)
+    natm = int(tbl.natm)
     eri = np.zeros((nao, nao, nao, nao), dtype=np.float64)
     shls = (ctypes.c_int * 4)()
+    max_sh = max((int(offs[s + 1]) - int(offs[s]) for s in range(nbas)), default=1)
+    buf = np.empty(max_sh**4, dtype=np.float64)
+    buf_p = buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
 
-    for i in range(nbas):
-        i0, i1 = int(offs[i]), int(offs[i + 1])
+    pairs = [
+        (i, j, int(offs[i]), int(offs[i + 1]), int(offs[j]), int(offs[j + 1]))
+        for i in range(nbas)
+        for j in range(i, nbas)
+    ]
+    npairs = len(pairs)
+    for ij_idx in range(npairs):
+        i, j, i0, i1, j0, j1 = pairs[ij_idx]
         ni = i1 - i0
-        for j in range(i, nbas):
-            j0, j1 = int(offs[j]), int(offs[j + 1])
-            nj = j1 - j0
-            for k in range(nbas):
-                k0, k1 = int(offs[k]), int(offs[k + 1])
-                nk = k1 - k0
-                for l in range(k, nbas):
-                    l0, l1 = int(offs[l]), int(offs[l + 1])
-                    nl = l1 - l0
-                    shls[0], shls[1], shls[2], shls[3] = i, j, k, l
-                    buf = np.empty(ni * nj * nk * nl, dtype=np.float64)
-                    rc = cint2e(
-                        buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-                        None,
-                        shls,
-                        atm_p,
-                        int(tbl.natm),
-                        bas_p,
-                        nbas,
-                        env_p,
-                        None,
-                        None,
-                    )
-                    if rc == 0:
-                        continue
-                    blk = buf.reshape((nl, nk, nj, ni)).transpose(3, 2, 1, 0)
-                    eri[i0:i1, j0:j1, k0:k1, l0:l1] = blk
-                    if i != j:
-                        eri[j0:j1, i0:i1, k0:k1, l0:l1] = blk.transpose(1, 0, 2, 3)
-                    if k != l:
-                        eri[i0:i1, j0:j1, l0:l1, k0:k1] = blk.transpose(0, 1, 3, 2)
-                    if i != j and k != l:
-                        eri[j0:j1, i0:i1, l0:l1, k0:k1] = blk.transpose(1, 0, 3, 2)
+        nj = j1 - j0
+        shls[0], shls[1] = i, j
+        for kl_idx in range(ij_idx, npairs):
+            k, l, k0, k1, l0, l1 = pairs[kl_idx]
+            nk = k1 - k0
+            nl = l1 - l0
+            shls[2], shls[3] = k, l
+            rc = cint2e(buf_p, None, shls, atm_p, natm, bas_p, nbas, env_p, None, None)
+            if rc == 0:
+                continue
+            blk = buf[: ni * nj * nk * nl].reshape((nl, nk, nj, ni)).transpose(3, 2, 1, 0)
+            eri[i0:i1, j0:j1, k0:k1, l0:l1] = blk
+            if i != j:
+                eri[j0:j1, i0:i1, k0:k1, l0:l1] = blk.transpose(1, 0, 2, 3)
+            if k != l:
+                eri[i0:i1, j0:j1, l0:l1, k0:k1] = blk.transpose(0, 1, 3, 2)
+            if i != j and k != l:
+                eri[j0:j1, i0:i1, l0:l1, k0:k1] = blk.transpose(1, 0, 3, 2)
+            if ij_idx != kl_idx:
+                blk_t = blk.transpose(2, 3, 0, 1)
+                eri[k0:k1, l0:l1, i0:i1, j0:j1] = blk_t
+                if k != l:
+                    eri[l0:l1, k0:k1, i0:i1, j0:j1] = blk_t.transpose(1, 0, 2, 3)
+                if i != j:
+                    eri[k0:k1, l0:l1, j0:j1, i0:i1] = blk_t.transpose(0, 1, 3, 2)
+                if i != j and k != l:
+                    eri[l0:l1, k0:k1, j0:j1, i0:i1] = blk_t.transpose(1, 0, 3, 2)
     return eri
 
 
@@ -1545,23 +1554,77 @@ def basis_grad(
 
     p_1e = float(dL_dE) * dm + z_ao
 
+    import ctypes
+
     exp_indices: list[int] = []
     coeff_indices: list[int] = []
     seen_exp: set[int] = set()
     seen_coeff: set[int] = set()
-    for s in range(int(tbl.nbas)):
+    idx_shells: dict[int, set[int]] = {}
+    nbas = int(tbl.nbas)
+    natm = int(tbl.natm)
+    for s in range(nbas):
         npr = int(tbl.bas[s * 8 + 2])
         nct = int(tbl.bas[s * 8 + 3])
         p_exp = int(tbl.bas[s * 8 + 5])
         p_cof = int(tbl.bas[s * 8 + 6])
         for k in range(npr):
-            if p_exp + k not in seen_exp:
-                seen_exp.add(p_exp + k)
-                exp_indices.append(p_exp + k)
+            idx = p_exp + k
+            idx_shells.setdefault(idx, set()).add(s)
+            if idx not in seen_exp:
+                seen_exp.add(idx)
+                exp_indices.append(idx)
         for k in range(npr * nct):
-            if p_cof + k not in seen_coeff:
-                seen_coeff.add(p_cof + k)
-                coeff_indices.append(p_cof + k)
+            idx = p_cof + k
+            idx_shells.setdefault(idx, set()).add(s)
+            if idx not in seen_coeff:
+                seen_coeff.add(idx)
+                coeff_indices.append(idx)
+
+    # Precompute 8-fold symmetric 2-RDM weight tensor for direct touched-quartet contraction
+    q_mat = 0.5 * float(dL_dE) * dm + z_ao
+    q_sym = 0.5 * (q_mat + q_mat.T)
+    dm_sym = 0.5 * (dm + dm.T)
+    w2_sym = 0.5 * (np.einsum("ij,kl->ijkl", q_sym, dm_sym) + np.einsum("kl,ij->ijkl", q_sym, dm_sym)) - 0.125 * (
+        np.einsum("ik,jl->ijkl", q_sym, dm_sym)
+        + np.einsum("il,jk->ijkl", q_sym, dm_sym)
+        + np.einsum("jk,il->ijkl", q_sym, dm_sym)
+        + np.einsum("jl,ik->ijkl", q_sym, dm_sym)
+    )
+
+    offs = tbl.ao_offs
+    pairs = [
+        (i, j, int(offs[i]), int(offs[i + 1]), int(offs[j]), int(offs[j + 1]))
+        for i in range(nbas)
+        for j in range(i, nbas)
+    ]
+    npairs = len(pairs)
+    shell_quartets: list[list[tuple[int, int, int, int, int, np.ndarray]]] = [[] for _ in range(nbas)]
+    for ij_idx in range(npairs):
+        i, j, i0, i1, j0, j1 = pairs[ij_idx]
+        m_ij = 1.0 if i == j else 2.0
+        ni = i1 - i0
+        nj = j1 - j0
+        for kl_idx in range(ij_idx, npairs):
+            k, l, k0, k1, l0, l1 = pairs[kl_idx]
+            mult = m_ij * (1.0 if k == l else 2.0) * (1.0 if ij_idx == kl_idx else 2.0)
+            w_blk = np.ascontiguousarray(
+                mult * w2_sym[i0:i1, j0:j1, k0:k1, l0:l1].transpose(3, 2, 1, 0).ravel(),
+                dtype=np.float64,
+            )
+            if not np.any(w_blk):
+                continue
+            item = (i, j, k, l, ni * nj * (k1 - k0) * (l1 - l0), w_blk)
+            for s in {i, j, k, l}:
+                shell_quartets[s].append(item)
+
+    atm = np.ascontiguousarray(tbl.atm, dtype=np.int32)
+    bas = np.ascontiguousarray(tbl.bas, dtype=np.int32)
+    atm_p = atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+    bas_p = bas.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+    cint2e = _make_cint2e_fn(tbl)
+    max_sh = max((int(offs[s + 1]) - int(offs[s]) for s in range(nbas)), default=1)
+    max_qsz = max_sh**4
 
     def _deriv_env_idx(idx: int) -> float:
         h = float(fd_eps) * max(1.0, abs(float(env0[idx])))
@@ -1569,24 +1632,56 @@ def basis_grad(
         em = env0.copy()
         ep[idx] += h
         em[idx] -= h
-        ds = (_eval_1e_env(tbl, "ovlp", ep, comp=1, hermi=1) - _eval_1e_env(tbl, "ovlp", em, comp=1, hermi=1)) / (
-            2.0 * h
-        )
+        inv_2h = 1.0 / (2.0 * h)
+        ds = (_eval_1e_env(tbl, "ovlp", ep, comp=1, hermi=1) - _eval_1e_env(tbl, "ovlp", em, comp=1, hermi=1)) * inv_2h
         hp = _eval_1e_env(tbl, "kin", ep, comp=1, hermi=1) + _eval_1e_env(tbl, "nuc", ep, comp=1, hermi=1)
         hm = _eval_1e_env(tbl, "kin", em, comp=1, hermi=1) + _eval_1e_env(tbl, "nuc", em, comp=1, hermi=1)
-        dh = (hp - hm) / (2.0 * h)
-        deri = (_eval_eri_env(tbl, ep) - _eval_eri_env(tbl, em)) / (2.0 * h)
-        dvj = np.einsum("ijkl,kl->ij", deri, dm, optimize=True)
-        dvk = np.einsum("ijkl,jl->ik", deri, dm, optimize=True)
-        dg = dvj - 0.5 * dvk
-        val = float(np.sum(p_1e * dh) + np.sum(w_eff * ds) + np.sum((0.5 * float(dL_dE) * dm + z_ao) * dg))
+        dh = (hp - hm) * inv_2h
+
+        touched = idx_shells[idx]
+        if len(touched) == 1:
+            qlist = shell_quartets[next(iter(touched))]
+        else:
+            seen_q: set[tuple[int, int, int, int]] = set()
+            qlist = []
+            for s in touched:
+                for q in shell_quartets[s]:
+                    key = (q[0], q[1], q[2], q[3])
+                    if key not in seen_q:
+                        seen_q.add(key)
+                        qlist.append(q)
+
+        ep_p = ep.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        em_p = em.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        buf_p = np.empty(max_qsz, dtype=np.float64)
+        buf_m = np.empty(max_qsz, dtype=np.float64)
+        bp_ptr = buf_p.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        bm_ptr = buf_m.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        shls = (ctypes.c_int * 4)()
+        val_2e = 0.0
+        for i, j, k, l, sz, w_blk in qlist:
+            shls[0], shls[1], shls[2], shls[3] = i, j, k, l
+            rcp = cint2e(bp_ptr, None, shls, atm_p, natm, bas_p, nbas, ep_p, None, None)
+            rcm = cint2e(bm_ptr, None, shls, atm_p, natm, bas_p, nbas, em_p, None, None)
+            if rcp == 0 and rcm == 0:
+                continue
+            if rcp == 0:
+                val_2e -= float(np.dot(buf_m[:sz], w_blk))
+            elif rcm == 0:
+                val_2e += float(np.dot(buf_p[:sz], w_blk))
+            else:
+                val_2e += float(np.dot(buf_p[:sz] - buf_m[:sz], w_blk))
+        val = float(np.sum(p_1e * dh) + np.sum(w_eff * ds) + val_2e * inv_2h)
         if g_dip is not None:
-            dr = (_eval_1e_env(tbl, "r", ep, comp=3, hermi=0) - _eval_1e_env(tbl, "r", em, comp=3, hermi=0)) / (2.0 * h)
+            dr = (_eval_1e_env(tbl, "r", ep, comp=3, hermi=0) - _eval_1e_env(tbl, "r", em, comp=3, hermi=0)) * inv_2h
             val -= float(np.einsum("x,xij,ji->", g_dip, dr, dm))
         return val
 
-    g_exp = np.array([_deriv_env_idx(i) for i in exp_indices], dtype=np.float64)
-    g_coeff = np.array([_deriv_env_idx(i) for i in coeff_indices], dtype=np.float64)
+    all_idx = exp_indices + coeff_indices
+    all_vals = [_deriv_env_idx(i) for i in all_idx]
+    n_exp = len(exp_indices)
+    g_exp = np.array(all_vals[:n_exp], dtype=np.float64)
+    g_coeff = np.array(all_vals[n_exp:], dtype=np.float64)
     return {
         "e_tot": e_tot,
         "dip": dip,
