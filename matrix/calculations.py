@@ -3228,3 +3228,41 @@ def calc_rijcosx_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "converged": bool(mf.converged),
         "nao": int(mol.nao),
     }
+
+
+@register_calc(
+    "grad_pbe0_d3bj",
+    category="grad",
+    applies=lambda m: "pbc" not in m.tags,
+    cost_rank=36,
+)
+def calc_grad_pbe0_d3bj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Hybrid PBE0 analytic nuclear gradient with Grimme D3BJ dispersion."""
+    mf = _make_mf(mol, "pbe0").D3(bj=True).run()
+    g = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "grad_rms": float(np.sqrt(np.mean(g * g))),
+        "grad_max": float(np.max(np.abs(g))),
+    }
+
+
+@register_calc(
+    "cpcm_pbe0",
+    category="solv",
+    tags=("solv",),
+    applies=lambda m: (
+        m.natm >= 2
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and "heavy" not in m.tags
+    ),
+    cost_rank=39,
+)
+def calc_cpcm_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """CPCM continuum-solvated hybrid PBE0 single point in water."""
+    mf = _make_mf(mol, "pbe0").PCM(method="CPCM", eps=78.3553).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+    }
