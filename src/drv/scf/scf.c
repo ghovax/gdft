@@ -5,6 +5,18 @@
 #include "gdft_x2c.h"
 #include "priv.h"
 
+static const double _SCF_GRID_SWITCH_GRAD = 5e-3;
+static const double _SCF_GRID_SWITCH_DE = 1e-3;
+
+static int scf_has_custom_xc(const gdft_xcfun *xc) {
+    if (!xc || !xc->kind)
+        return 0;
+    for (int64_t i = 0; i < xc->cnt; i++)
+        if (xc->kind[i] == GDFT_XC_CUSTOM)
+            return 1;
+    return 0;
+}
+
 /* Guest-Saunders effective Fock matrix in MO basis, transformed back to AO F_a, with Lowdin commutator error. */
 static double rohf_fock_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t na, int64_t nb, double *Fa,
     const double *Fb, const double *C, const double *S, const double *X, double *T1, double *T2,
@@ -902,6 +914,17 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const double dtol = job->scf_err > 0.0 ? job->scf_err : 1e-7;
     double e_prev = 0.0, e_tot = 0.0, rmsd = 0.0, e_tol = 0.0, err_prev = 1e30, gap_cur = 1.0, dyn_shift = 0.0;
     int it = 0, done = 0, used_damp = 0, used_fermi = 0;
+    const int allow_two_grid = fs.is_dft && gp && !carried && job->grid_lvl != 1 && job->grid_lvl < 6
+        && !(job->grid_prune_tol > 0.0 && job->grid_prune_tol < 1e-13) && !scf_has_custom_xc(&fs.xc);
+    gdft_grid cgrid = { 0 };
+    int use_coarse = 0, fine_iters = 0;
+    if (!status && allow_two_grid) {
+        gdft_grid_init_lvl(&cgrid, &m, 1, (int)grid.xc_grid.cache_ord, nthreads);
+        if (cgrid.xc_grid.nblk > 0 && cgrid.xc_grid.nblk < grid.xc_grid.nblk)
+            use_coarse = 1;
+        else
+            gdft_grid_free(&cgrid);
+    }
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
 
     for (it = 0; !status && it < scf_lim; it++) {
@@ -916,7 +939,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         lap_stage(res->stage_ms, GDFT_ST_JK, mark);
 
         double exc_val = 0.0;
-        status |= scf_build_vxc(&m, &grid, &fs, &bl, &soao, it, ns, n, nmo, nel, occ, job->xc_dens_cut, used_fermi, used_damp,
+        status |= scf_build_vxc(&m, use_coarse ? &cgrid : &grid, &fs, &bl, &soao, it, ns, n, nmo, nel, occ, job->xc_dens_cut, used_fermi, used_damp,
             nthreads, C_d, D_d, C_occ, vxc_d, &exc_val);
         lap_stage(res->stage_ms, GDFT_ST_XC, mark);
 
@@ -954,7 +977,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         e_tol = base_etol * e_scale;
         const int grid_floor = fs.is_dft && max_err >= 0.5 * err_prev && fabs(e_tot - e_prev) < 0.1 * e_tol
             && rmsd < 5.0 * dtol && max_err < 10.0 * dtol;
-        if (it >= (carried ? 1 : 2) && fabs(e_tot - e_prev) < e_tol && (max_err < dtol || grid_floor)) {
+        if (!use_coarse)
+            fine_iters++;
+        const int can_conv = !use_coarse && (allow_two_grid ? fine_iters >= 2 : it >= (carried ? 1 : 2));
+        if (can_conv && fabs(e_tot - e_prev) < e_tol && (max_err < dtol || grid_floor)) {
             if (!rohf) {
                 for (int s = 0; s < ns; s++) {
                     if (soao.nirr > 1 && (ns == 1 || soao_mat_is_sym(&soao, F_d + s * nn)))
@@ -1035,10 +1061,20 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             if (!first.nirr)
                 guess[0] = -1;
         }
+        if (use_coarse && ((it >= 2 && max_err < _SCF_GRID_SWITCH_GRAD && fabs(e_tot - e_last) < _SCF_GRID_SWITCH_DE)
+                || it >= scf_lim - 8)) {
+            use_coarse = 0;
+            gdft_grid_free(&cgrid);
+            scf_diis_reset(&diis);
+            e_prev = 0.0;
+            err_prev = 1e30;
+        }
         lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
         GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);
         gdft_trc_flush();
     }
+    if (use_coarse)
+        gdft_grid_free(&cgrid);
 
     if (ns == 2) {
 #pragma omp simd

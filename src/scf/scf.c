@@ -120,14 +120,45 @@ static void df_ex_b_times_l(const gdft_blas *blas, int64_t nb, int64_t n, int64_
     }
 }
 
-/* Repack flat (nb, n, o) into g (n, nb * o) so one fat dsyrk(n, nb * o) replaces nb skinny dsyrk calls. */
-static void df_ex_repack_syrk(const double *flat, int64_t nb, int64_t n, int64_t o, int64_t ldf, int64_t col_off, double *g) {
+/* Repack flat (nb, n, ldf) cols [col_off, col_off+o) into g (n, nb * o) with sequential writes. */
+static void df_ex_repack_syrk(const double *restrict flat, int64_t nb, int64_t n, int64_t o,
+    int64_t ldf, int64_t col_off, double *restrict g) {
     const int64_t nbo = nb * o;
-    for (int64_t p = 0; p < nb; p++) {
-        const double *fp = flat + p * n * ldf + col_off;
-        for (int64_t i = 0; i < n; i++)
-            memcpy(g + i * nbo + p * o, fp + i * ldf, (size_t)o * sizeof(double));
+    const int64_t stride_p = n * ldf;
+    for (int64_t i = 0; i < n; i++) {
+        double *restrict gi = g + i * nbo;
+        const double *restrict fi = flat + i * ldf + col_off;
+        for (int64_t p = 0; p < nb; p++)
+            memcpy(gi + p * o, fi + p * stride_p, (size_t)o * sizeof(double));
     }
+}
+
+/* Fused two-spin repack: streams flat (nb, n, o0 + o1) once into g0 (n, nb * o0) and g1 (n, nb * o1). */
+static void df_ex_repack_pair(const double *restrict flat, int64_t nb, int64_t n, int64_t o0, int64_t o1,
+    double *restrict g0, double *restrict g1) {
+    const int64_t oab = o0 + o1;
+    const int64_t nbo0 = nb * o0;
+    const int64_t nbo1 = nb * o1;
+    const int64_t stride_p = n * oab;
+    for (int64_t i = 0; i < n; i++) {
+        double *restrict gi0 = g0 + i * nbo0;
+        double *restrict gi1 = g1 + i * nbo1;
+        const double *restrict fi = flat + i * oab;
+        for (int64_t p = 0; p < nb; p++) {
+            const double *restrict src = fi + p * stride_p;
+            memcpy(gi0 + p * o0, src, (size_t)o0 * sizeof(double));
+            memcpy(gi1 + p * o1, src + o0, (size_t)o1 * sizeof(double));
+        }
+    }
+}
+
+/* Choose auxiliary slab size balancing L2/L3 cache residency and OpenMP load balance. */
+static int64_t df_ex_chunk(int64_t naux, int64_t n, int64_t o, int64_t chunk, int nth) {
+    int64_t eff = chunk > 0 ? chunk : 32;
+    while (eff > 8 && ((size_t)n * (size_t)eff * (size_t)o * sizeof(double) > (512u << 10)
+            || (nth > 1 && (naux + eff - 1) / eff < 2 * nth)))
+        eff >>= 1;
+    return eff;
 }
 
 /* factors (naux, n, n), c (n, o), exchange (n, n) overwritten. */
@@ -151,9 +182,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
             blas->set_threads(saved);
         return 1;
     }
-    int64_t eff_chunk = chunk > 0 ? chunk : 32;
-    while (eff_chunk > 8 && ((size_t)n * (size_t)eff_chunk * (size_t)o * sizeof(double) > (512u << 10) || (nth_f > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nth_f)))
-        eff_chunk >>= 1;
+    const int64_t eff_chunk = df_ex_chunk(naux, n, o, chunk, nth_f);
     const gdft_mark fmark = gdft_arena_mark();
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
     df_ex_lplan lplan;
@@ -187,8 +216,12 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
                 continue;
             const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
             df_ex_b_times_l(blas, nb, n, o, facs + start * n * n, c, &lplan, flat, bsub);
-            df_ex_repack_syrk(flat, nb, n, o, o, 0, gbuf);
-            blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o, 1.0, gbuf, nb * o, has_work ? 1.0 : 0.0, part, n);
+            const double *syrk_a = flat;
+            if (nb > 1) {
+                df_ex_repack_syrk(flat, nb, n, o, o, 0, gbuf);
+                syrk_a = gbuf;
+            }
+            blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o, 1.0, syrk_a, nb * o, has_work ? 1.0 : 0.0, part, n);
             has_work = 1;
         }
         gdft_arena_free(tmark);
@@ -223,9 +256,17 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
                 }
             }
 #pragma omp for schedule(static) nowait
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j < i; j++)
-                    ex[j * n + i] = ex[i * n + j];
+            for (int64_t i0 = 0; i0 < n; i0 += 32) {
+                const int64_t i1 = i0 + 32 < n ? i0 + 32 : n;
+                for (int64_t j0 = 0; j0 <= i0; j0 += 32) {
+                    const int64_t j1 = j0 + 32 < n ? j0 + 32 : n;
+                    for (int64_t i = i0; i < i1; i++) {
+                        const int64_t jlim = j1 < i ? j1 : i;
+                        for (int64_t j = j0; j < jlim; j++)
+                            ex[j * n + i] = ex[i * n + j];
+                    }
+                }
+            }
         }
     }
     for (int t = 0; t < nact; t++)
@@ -236,7 +277,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
     return failed;
 }
 
-/* Fused two-spin DF exchange: streams facs once for both spin channels. */
+/* Fused two-spin DF exchange: streams facs once for both spins and uses fat contiguous dsyrk per spin. */
 int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1, const double *facs,
     const double *c0, const double *c1, int64_t chunk, int nthreads, double *ex0, double *ex1) {
     if (n <= 0 || naux <= 0 || (o0 <= 0 && o1 <= 0)) {
@@ -283,9 +324,7 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
             blas->set_threads(saved);
         return 1;
     }
-    int64_t eff_chunk = chunk > 0 ? chunk : 32;
-    while (eff_chunk > 8 && ((size_t)n * (size_t)eff_chunk * (size_t)oab * sizeof(double) > (512u << 10) || (nth_f > 1 && (naux + eff_chunk - 1) / eff_chunk < 2 * nth_f)))
-        eff_chunk >>= 1;
+    const int64_t eff_chunk = df_ex_chunk(naux, n, oab, chunk, nth_f);
     int nact = 1;
 #pragma omp parallel num_threads(nth_f)
     {
@@ -299,25 +338,26 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
         double *part0 = gdft_scr(0, (size_t)(n * n) * sizeof(double));
         double *part1 = gdft_scr(1, (size_t)(n * n) * sizeof(double));
         double *flat = gdft_scr(2, (size_t)(n * eff_chunk * oab) * sizeof(double));
+        double *gbuf = gdft_take((size_t)(n * eff_chunk * oab) * sizeof(double));
         double *bsub = lplan.use_sparse ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
         double *mine0 = parts + (size_t)(2 * gdft_tid()) * tri;
         double *mine1 = mine0 + tri;
         memset(mine0, 0, 2 * tri * sizeof(double));
-        loc_fail = !part0 || !part1 || !flat || (lplan.use_sparse && !bsub);
+        loc_fail = !part0 || !part1 || !flat || !gbuf || (lplan.use_sparse && !bsub);
         int has_work = 0;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
             if (loc_fail)
                 continue;
             const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
+            const double beta = has_work ? 1.0 : 0.0;
             df_ex_b_times_l(blas, nb, n, oab, facs + start * n * n, cab, &lplan, flat, bsub);
-            for (int64_t p = 0; p < nb; p++) {
-                const double *fp = flat + p * n * oab;
-                const double beta = has_work ? 1.0 : 0.0;
-                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, o0, 1.0, fp, oab, beta, part0, n);
-                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, o1, 1.0, fp + o0, oab, beta, part1, n);
-                has_work = 1;
-            }
+            double *g0 = gbuf;
+            double *g1 = gbuf + n * nb * o0;
+            df_ex_repack_pair(flat, nb, n, o0, o1, g0, g1);
+            blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o0, 1.0, g0, nb * o0, beta, part0, n);
+            blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o1, 1.0, g1, nb * o1, beta, part1, n);
+            has_work = 1;
         }
         gdft_arena_free(tmark);
         if (has_work && !loc_fail) {
@@ -359,11 +399,19 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
                 }
             }
 #pragma omp for schedule(static) nowait
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j < i; j++) {
-                    ex0[j * n + i] = ex0[i * n + j];
-                    ex1[j * n + i] = ex1[i * n + j];
+            for (int64_t i0 = 0; i0 < n; i0 += 32) {
+                const int64_t i1 = i0 + 32 < n ? i0 + 32 : n;
+                for (int64_t j0 = 0; j0 <= i0; j0 += 32) {
+                    const int64_t j1 = j0 + 32 < n ? j0 + 32 : n;
+                    for (int64_t i = i0; i < i1; i++) {
+                        const int64_t jlim = j1 < i ? j1 : i;
+                        for (int64_t j = j0; j < jlim; j++) {
+                            ex0[j * n + i] = ex0[i * n + j];
+                            ex1[j * n + i] = ex1[i * n + j];
+                        }
+                    }
                 }
+            }
         }
     }
     for (int t = 0; t < nact; t++)
