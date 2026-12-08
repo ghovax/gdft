@@ -155,9 +155,12 @@ static void df_ex_repack_pair(const double *restrict flat, int64_t nb, int64_t n
 /* Choose auxiliary slab size balancing L2/L3 cache residency and OpenMP load balance. */
 static int64_t df_ex_chunk(int64_t naux, int64_t n, int64_t o, int64_t chunk, int nth) {
     int64_t eff = chunk > 0 ? chunk : 32;
-    while (eff > 8 && ((size_t)n * (size_t)eff * (size_t)o * sizeof(double) > (512u << 10)
-            || (nth > 1 && (naux + eff - 1) / eff < 2 * nth)))
+    while (eff > 1 && ((size_t)n * (size_t)eff * (size_t)o * sizeof(double) > (256u << 10)
+            || (nth > 1 && (naux + eff - 1) / eff < 4 * nth))) {
+        if (eff == 2 && o < 48)
+            break;
         eff >>= 1;
+    }
     return eff;
 }
 
@@ -204,11 +207,11 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
         const gdft_mark tmark = gdft_arena_mark();
         double *part = gdft_scr(1, (size_t)(n * n) * sizeof(double));
         double *flat = gdft_scr(2, (size_t)(n * eff_chunk * o) * sizeof(double));
-        double *gbuf = gdft_take((size_t)(n * eff_chunk * o) * sizeof(double));
+        double *gbuf = eff_chunk > 1 ? gdft_take((size_t)(n * eff_chunk * o) * sizeof(double)) : NULL;
         double *bsub = lplan.use_sparse ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
         double *mine = parts + (size_t)gdft_tid() * tri;
         memset(mine, 0, tri * sizeof(double));
-        loc_fail = !part || !flat || !gbuf || (lplan.use_sparse && !bsub);
+        loc_fail = !part || !flat || (eff_chunk > 1 && !gbuf) || (lplan.use_sparse && !bsub);
         int has_work = 0;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
@@ -338,12 +341,12 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
         double *part0 = gdft_scr(0, (size_t)(n * n) * sizeof(double));
         double *part1 = gdft_scr(1, (size_t)(n * n) * sizeof(double));
         double *flat = gdft_scr(2, (size_t)(n * eff_chunk * oab) * sizeof(double));
-        double *gbuf = gdft_take((size_t)(n * eff_chunk * oab) * sizeof(double));
+        double *gbuf = eff_chunk > 1 ? gdft_take((size_t)(n * eff_chunk * oab) * sizeof(double)) : NULL;
         double *bsub = lplan.use_sparse ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
         double *mine0 = parts + (size_t)(2 * gdft_tid()) * tri;
         double *mine1 = mine0 + tri;
         memset(mine0, 0, 2 * tri * sizeof(double));
-        loc_fail = !part0 || !part1 || !flat || !gbuf || (lplan.use_sparse && !bsub);
+        loc_fail = !part0 || !part1 || !flat || (eff_chunk > 1 && !gbuf) || (lplan.use_sparse && !bsub);
         int has_work = 0;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
@@ -352,11 +355,16 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
             const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
             const double beta = has_work ? 1.0 : 0.0;
             df_ex_b_times_l(blas, nb, n, oab, facs + start * n * n, cab, &lplan, flat, bsub);
-            double *g0 = gbuf;
-            double *g1 = gbuf + n * nb * o0;
-            df_ex_repack_pair(flat, nb, n, o0, o1, g0, g1);
-            blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o0, 1.0, g0, nb * o0, beta, part0, n);
-            blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o1, 1.0, g1, nb * o1, beta, part1, n);
+            if (nb == 1) {
+                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, o0, 1.0, flat, oab, beta, part0, n);
+                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, o1, 1.0, flat + o0, oab, beta, part1, n);
+            } else {
+                double *g0 = gbuf;
+                double *g1 = gbuf + n * nb * o0;
+                df_ex_repack_pair(flat, nb, n, o0, o1, g0, g1);
+                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o0, 1.0, g0, nb * o0, beta, part0, n);
+                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o1, 1.0, g1, nb * o1, beta, part1, n);
+            }
             has_work = 1;
         }
         gdft_arena_free(tmark);

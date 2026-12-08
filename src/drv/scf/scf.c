@@ -919,7 +919,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     gdft_grid cgrid = { 0 };
     int use_coarse = 0, fine_iters = 0;
     if (!status && allow_two_grid) {
-        gdft_grid_init_lvl(&cgrid, &m, 1, (int)grid.xc_grid.cache_ord, nthreads);
+        gdft_grid_init_lvl(&cgrid, &m, 1, 0, nthreads);
         if (cgrid.xc_grid.nblk > 0 && cgrid.xc_grid.nblk < grid.xc_grid.nblk)
             use_coarse = 1;
         else
@@ -1002,6 +1002,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         err_prev = max_err;
         if (!(it == 0 && cold))
             scf_diis_push(&diis, F_d, err_d, D_d, e_tot);
+        if (allow_two_grid && !use_coarse && fine_iters == 4)
+            scf_diis_trim(&diis, 4);
         GDFT_COUNTER("scf_dim", (double)diis.cnt);
 
         const int e_up = (it >= 2 && e_last != 0.0 && e_tot > e_last + 1e-2);
@@ -1065,7 +1067,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 || it >= scf_lim - 8)) {
             use_coarse = 0;
             gdft_grid_free(&cgrid);
-            scf_diis_reset(&diis);
             e_prev = 0.0;
             err_prev = 1e30;
         }
