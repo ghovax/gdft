@@ -18,6 +18,7 @@ from matrix import (
     default_threads,
     default_workers,
     git_tag,
+    host_id,
     hotspots,
     load_pyscf_refs,
     load_results,
@@ -201,8 +202,10 @@ def test_git_tag_format() -> None:
 
 
 def test_pyscf_ref_baked_in(tmp_path: Path) -> None:
+    assert host_id()
     refs = load_pyscf_refs()
     assert "h2__sto-3g__sp_pbe" in refs
+    assert "h2__sto-3g__sp_pbe" in load_pyscf_refs(host="epyc-7443")
     cells = build_matrix(
         select_molecules(["h2"]), select_calcs(["sp_pbe"]), order="row"
     )
