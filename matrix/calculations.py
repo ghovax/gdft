@@ -3196,3 +3196,35 @@ def calc_trexio_roundtrip(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "molden_mo_err": float(np.max(np.abs(mo_orig - mo_md))),
         "unit_rt_err": abs(e_rt - e_ha),
     }
+
+
+@register_calc(
+    "sp_pbe0_d3bj",
+    category="dft",
+    applies=lambda m: "pbc" not in m.tags,
+    cost_rank=19,
+)
+def calc_sp_pbe0_d3bj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Hybrid PBE0 single point with Grimme D3BJ dispersion."""
+    mf = _make_mf(mol, "pbe0").D3(bj=True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+    }
+
+
+@register_calc(
+    "rijcosx_pbe0",
+    category="multiscale",
+    tags=("multiscale",),
+    applies=lambda m: "pbc" not in m.tags,
+    cost_rank=29,
+)
+def calc_rijcosx_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """RIJCOSX chain-of-spheres hybrid PBE0 single-point energy."""
+    mf = _make_mf(mol, "pbe0").density_fit().COSX(True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol.nao),
+    }

@@ -1487,4 +1487,63 @@ O  -1.555000 -2.693339  0.000000
         description="Ruthenium pentacarbonyl 4d trigonal-bipyramidal organometallic complex",
         extra={"ecp": "def2-svp"},
     ),
+    MoleculeSpec(
+        name="b20_cluster",
+        tier="medium",
+        atoms="""
+B   2.620000  0.000000  0.800000
+B   2.119625  1.539997  0.800000
+B   0.809625  2.491768  0.800000
+B  -0.809625  2.491768  0.800000
+B  -2.119625  1.539997  0.800000
+B  -2.620000  0.000000  0.800000
+B  -2.119625 -1.539997  0.800000
+B  -0.809625 -2.491768  0.800000
+B   0.809625 -2.491768  0.800000
+B   2.119625 -1.539997  0.800000
+B   2.491768  0.809625 -0.800000
+B   1.539997  2.119625 -0.800000
+B   0.000000  2.620000 -0.800000
+B  -1.539997  2.119625 -0.800000
+B  -2.491768  0.809625 -0.800000
+B  -2.491768 -0.809625 -0.800000
+B  -1.539997 -2.119625 -0.800000
+B  -0.000000 -2.620000 -0.800000
+B   1.539997 -2.119625 -0.800000
+B   2.491768 -0.809625 -0.800000
+""",
+        tags=frozenset(("boron", "closed_shell", "cluster", "inorganic", "multiscale")),
+        description="Double-ring D10d B20 all-boron cluster with multicenter delocalized bonding",
+    ),
+    MoleculeSpec(
+        name="sio2_ring",
+        tier="small",
+        atoms="""
+Si   1.480000  0.000000  0.000000
+Si  -0.740000  1.281718  0.000000
+Si  -0.740000 -1.281718  0.000000
+O    0.740000  1.281718  0.000000
+O   -1.480000  0.000000  0.000000
+O    0.740000 -1.281718  0.000000
+O    2.990000  0.000000  0.000000
+O   -1.495000  2.589416  0.000000
+O   -1.495000 -2.589416  0.000000
+""",
+        tags=frozenset(("closed_shell", "inorganic", "oxide", "polar", "silicate")),
+        description="Cyclic trisilicate Si3O6 ring with bridging and terminal Si-O bonds",
+    ),
+    MoleculeSpec(
+        name="sn_cl4_ecp",
+        tier="tiny",
+        atoms="""
+Sn  0.000000  0.000000  0.000000
+Cl  1.316359  1.316359  1.316359
+Cl  1.316359 -1.316359 -1.316359
+Cl -1.316359  1.316359 -1.316359
+Cl -1.316359 -1.316359  1.316359
+""",
+        tags=frozenset(("closed_shell", "ecp", "heavy", "inorganic", "rel")),
+        description="Tetrahedral tin(IV) chloride SnCl4 5th-period main-group ECP benchmark",
+        extra={"ecp": "def2-svp"},
+    ),
 )
