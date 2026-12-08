@@ -184,7 +184,34 @@ def _cc_grad(
     max_cycle: int = 0,
     nthreads: int = 0,
 ) -> tuple[float, np.ndarray]:
-    """Compute CCSD or CCSD(T) energy and 4th-order Richardson nuclear gradient (Ha, Ha/bohr)."""
+    """Compute CCSD analytic nuclear gradient or CCSD(T) Richardson gradient (Ha, Ha/bohr)."""
+    if method not in ("ccsd(t)", "ccsdt"):
+        from ._bridge import require_lib_g16, require_lib_gdft
+        from .interop import _init_c_job_from_mf
+
+        mf.validate()
+        lib = require_lib_gdft()
+        lib_g16 = require_lib_g16()
+        nth = max(int(nthreads), 1)
+        job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nth)
+        try:
+            job.post_hf = 2
+            job.nfrozen = int(frozen)
+            job.nzcore = int(frozen)
+            job.scf_err = float(conv_tol) if conv_tol > 0.0 else 1e-11
+            job.cc_tol = float(conv_tol) if conv_tol > 0.0 else 1e-10
+            if max_cycle > 0:
+                job.cc_maxcyc = int(max_cycle)
+            grad_arr = np.zeros((mf.mol.natm, 3), dtype=np.float64)
+            res = ffi.gdft_res()
+            res.grad = grad_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            rc = lib.gdft_job_run(ctypes.byref(job), ctypes.c_int(ffi.GDFT_FORCE), None, ctypes.byref(res))
+            if rc != 0 or res.scf_unconv:
+                raise GDFTValidationError(f"C11 {method} analytic gradient failed (rc={rc})", field="method")
+            return float(res.energy), grad_arr
+        finally:
+            lib_g16.g16_func_close(func)
+
     mol0 = mf.mol
     x0 = mol0.atom_coords(unit="Bohr")
     e0 = _cc_energy(mf, method=method, frozen=frozen, conv_tol=conv_tol, max_cycle=max_cycle, nthreads=nthreads)
