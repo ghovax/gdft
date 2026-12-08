@@ -43,19 +43,22 @@ qc_res = qcschema.compute(
 
 ## Highlights
 
-- **Double-precision (`float64`) C11 core:** All CPU kernels execute in double precision with zero hot-path heap allocations (`gdft_arena.h`, `gdft_scratch.h`), OpenMP multithreading, AVX2 and ARM64 NEON 3-center integral SIMD, and optional Metal/WebGPU acceleration.
-- **SCF, DFT, and Symmetry:** `RHF`/`UHF`/`ROHF`/`RKS`/`UKS`/`ROKS`, `occ-RI-K`, incremental Fock builds, `MARI-J` FMM far-field Coulomb, `RIJCOSX` seminumerical exchange, Abelian `SOAO` symmetry blocking, `SAP` guess, `TRAH` second-order SCF, `SSF` compact-support weights with `SG-2` pruning, Komornicki-Fitzgerald translational invariance in XC Hessians, scalar `X2C`/`DKH2`, `ECP`, and `D3`/`D4` dispersion.
-- **Post-HF and Excited States:** `DF-MP2` energy, analytic gradients, and analytic Hessians, minimax `LT-DF-MP2`, `DLPNO-MP2`, direct `DF-CCSD(T)`, `FNO-CCSD(T)`, `ISDF`/`THC-CCSD(T)`, `DLPNO-CCSD(T0)`, `EOM-CCSD`, Knowles-Handy string CI + Augmented Hessian `CASSCF`, `TDA`/`TDDFT`, `TDDFT-ris`, and symmetry-blocked Davidson.
-- **Solvation, Spectroscopy, and Geometry:** Linear-scaling spherical-harmonic `ddCOSMO`/`ddPCM` alongside `IEFPCM`/`CPCM`/`SMD`, `GIAO-NMR`, analytic `VCD`/`ROA`, Wigner `2n+1` analytic hyperpolarizabilities, symmetry-reduced dual-level `GVPT2`, `TRIC`/`GEDIIS`/`P-RFO`/`QST2`/`QST3`, Hratchian-Schlegel `HPC` IRC, Niklasson `XL-BOMD`, `RSDF`/`IBZ` periodic systems, in-memory `G4`/`CBS-QB3` composite thermochemistry, and Shimazaki DDH/dielectric, Foster-Boys, DIPRO coupling, and GMO fragment kernels.
-- **Strict Validation and Serialization:** Upfront C validation rejects malformed geometries, spin-parity errors, and incompatible options before execution; Python objects (`Mole`, mean-field results, `G16Job`, `G16Result`, `diel` results) support `.to_dict()`, `.to_json()`, and `pickle`.
+- **Unified CPU-first C11 `float64` core:** All CPU kernels execute in double precision with arena-backed scratch memory (`gdft_arena.h`, `gdft_scratch.h`), zero hot-path heap allocations, cache-line-padded parallelism (`gdft_parallel.h`, 128-byte `GDFT_CACHELINE`, `gdft_tid()`), and an Apple Accelerate `BLASSetThreading` single-threaded default to prevent BLAS/OpenMP oversubscription.
+- **SCF, XC, and Integrals:** `RHF`/`UHF`/`ROHF`/`RKS`/`UKS`/`ROKS` with SPG-ADIIS and equilibrated Pulay CDIIS (`src/drv/scf/diis.c`), `occ-RI-K`, incremental Fock builds, Schwarz-screened DF and 4-center integrals with L1-tiled `gdft_df_coul` (`src/integrals/contract.c`), fused NEON/AVX2 XC quadrature with factored GGA `blk_dens` (`src/xc/xc.c`), `SSF` compact-support weights with `SG-2` pruning, `MARI-J` FMM far-field Coulomb, `RIJCOSX` seminumerical exchange, Abelian `SOAO` symmetry blocking, `SAP` guess, scalar `X2C`/`DKH2`, `ECP`, and `D3`/`D4` dispersion.
+- **Unified Krylov, Post-HF, and Excited States:** Shared matrix-free Krylov engine (`gdft_krylov_davidson`, `gdft_krylov_bpcg`, `gdft_krylov_lin`) across stability, GIAO-NMR, CPHF, and TD-DFT; pure BLAS-3 `DF-MP2` energy, analytic gradients, and analytic Hessians; direct BLAS-3 `DF-CCSD(T)` and `EOM-CCSD`; Knowles-Handy string CI and BLAS-3 DF-CASSCF; and `TDA`/`TDDFT` with analytic excited-state gradients and Hessians.
+- **Solvation, Spectroscopy, Geometry, and PBC:** Arena-backed `grad`, `hess`, `td`, `opt`, `solv`, `mc`, `prop`, and `pbc` drivers covering `ddCOSMO`/`ddPCM`/`IEFPCM`/`CPCM`/`SMD`, `GIAO-NMR`, analytic `VCD`/`ROA`, Wigner `2n+1` hyperpolarizabilities, `GVPT2`, `TRIC`/`GEDIIS`/`P-RFO`/`QST2`/`QST3`, `HPC` IRC, `XL-BOMD`, `RSDF`/`IBZ` periodic GTOs, `G4`/`CBS-QB3` composite thermochemistry, and Shimazaki DDH/dielectric, Foster-Boys, DIPRO coupling, and GMO fragment kernels.
+- **Strict Numerical Provenance and Composable Python FFI:** Centralized solver defaults in `gdft_job_init` exposed via `gdft.defaults()`, custom Python and ML-XC callbacks inside C11 SCF and gradients via `gdft.define_xc_`, zero-copy tensor/grid/DLPack/Array-API views (`GDFTDLPackTensor`, `as_dlpack`), `vjp` and `cphf_response` automatic differentiation hooks, `GDFTCalculator` for ASE, and `.to_dict()`, `.to_json()`, and `pickle` serialization.
+- **Unified GPU Backend Vtable:** `gdft_gpu_ops` and `GPU_BACKENDS[]` in `src/gpu/gpu.c` dispatch Metal, CUDA, HIP, WebGPU, and CPU backends through one C11 ABI with batched Ozaki FP64 DGEMM.
 
 ## Repository Layout
 
 - [CMakeLists.txt](CMakeLists.txt): CMake build for `libgdft`, `libgdft_g16`, `g16`, `pgauss`, `formchk`, and `ctest` targets.
 - [include/gdft.h](include/gdft.h), [include/gdft/](include/gdft/), [include/pgauss.h](include/pgauss.h), and [include/pgauss/](include/pgauss/): Public umbrella headers, orthogonal C API (`gdft_api.h`), integrated Gaussian parser API (`pgauss.h`), and per-module kernel headers.
 - [src/](src/): Compiled C11 core (`core/`, `integrals/`, `scf/`, `xc/`, `sym/`, `geom/`, `analysis/`, `drv/`, `ckpt/`, `pgauss/`, `trc/`, `gpu/`).
-- [ffi/python/gdft/](ffi/python/gdft/): PySCF-compatible Python package (`gto`, `scf`, `dft`, `grad`, `hessian`, `mp`, `cc`, `tdscf`, `mcscf`, `geomopt`, `prop`, `lo`, `diel`, `solvent`, `semiempirical`, `g16`, `pgauss`, `qcschema`, `ase`, `tools`) backed by auto-generated `_ffi.py`.
-- [app/g16/](app/g16/), [app/pgauss/](app/pgauss/), and [app/formchk/](app/formchk/): Standalone Gaussian 16 compatible front end (`build/g16`), validated in-memory C API (`libgdft_g16`), integrated Gaussian file parser CLI (`build/pgauss`), and formatted checkpoint converter (`build/formchk`).
+- [ffi/python/gdft/](ffi/python/gdft/): PySCF-compatible Python package (`gto`, `scf`, `dft`, `grad`, `hessian`, `mp`, `cc`, `tdscf`, `mcscf`, `geomopt`, `prop`, `lo`, `diel`, `solvent`, `semiempirical`, `interop`, `ml`, `g16`, `pgauss`, `qcschema`, `ase`, `tools`) backed by auto-generated `_ffi.py`.
+- [matrix/](matrix/): 56-molecule, 61-calculation adversarial trace and PySCF oracle verification matrix (`uv run python -m matrix --out <dir>`).
+- [app/g16/](app/g16/), [app/pgauss/](app/pgauss/), and [app/formchk/](app/formchk/): Standalone Gaussian 16 compatible front end (`build/g16`), validated in-memory C API (`libgdft_g16`), integrated Gaussian file parser CLI (`build/pgauss_cli`), and formatted checkpoint converter (`build/formchk`).
+- [basis/](basis/): Shipped Gaussian basis sets, auxiliary fitting sets, and ECP definitions (`.gbs`, `.ecp`).
 - [tests/](tests/): Strictly in-memory C (`ctest`) and Python/PySCF oracle suites (`tests/ffi/`, `tests/drv/`).
 - [docs/](docs/): Sphinx User Guides (`docs/guides/`) and Technical Reference (`api.md`, `g16.md`, `custom.md`, `building.md`, `architecture.md`, `performance.md`, `gpu.md`).
 
@@ -64,8 +67,9 @@ qc_res = qcschema.compute(
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
-ctest --test-dir build -LE slow -j 6 --output-on-failure
-uv run pytest tests/ffi/ -v
+ctest --test-dir build --output-on-failure -j
+uv run pytest tests/ -q
+uv run python -m matrix --out /tmp/gdft-matrix
 ```
 
 ## Documentation

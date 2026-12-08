@@ -30,8 +30,14 @@ Build outputs:
 Run the fast C/driver suite and the Python FFI/PySCF compatibility suite (both execute strictly in memory with zero temporary files written to disk):
 
 ```bash
-ctest --test-dir build --output-on-failure -LE slow -j 4
-uv run pytest tests/ffi/ -v
+ctest --test-dir build --output-on-failure -j
+uv run pytest tests/ -q
+```
+
+To run the full 56-molecule, 61-calculation adversarial trace and PySCF oracle matrix:
+
+```bash
+uv run python -m matrix --out /tmp/gdft-matrix
 ```
 
 ## Working with Checkpoints (`g16` CLI)

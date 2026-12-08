@@ -1,37 +1,36 @@
 # Performance
 
-## Compiler flags
+## Compiler Flags
 
-- The kernels build with `-O3`, the native architecture flag, `-fno-math-errno`, `-fno-trapping-math`, `-fno-signed-zeros` and `-fassociative-math`.
-- `-ffast-math` is not used: its finite-math part deletes the `isfinite` guards of the metric factorization and the zero guard of the basis kernel, and its reciprocal part breaks the tight rounding the optimizer needs.
-- `src/integrals/metric.c`, `src/drv/opt/opt.c`, `src/drv/opt/ic.c`, and `src/drv/opt/hess.c` also keep the written order of operations.
-- `libgdft` builds with link-time optimization (`GDFT_LTO`), `-fno-semantic-interposition` and, on Linux, `-Wl,-Bsymbolic-functions`.
-- Hidden visibility is not used, because the public functions carry no export annotation.
+- Kernels build with `-O3`, the native architecture flag, `-fno-math-errno`, `-fno-trapping-math`, `-fno-signed-zeros`, and `-fassociative-math`.
+- `-ffast-math` is not used: its finite-math part deletes the `isfinite` guards of metric factorization and the zero guard of basis evaluation, and its reciprocal approximation breaks optimizer rounding.
+- `src/integrals/metric.c`, `src/drv/opt/opt.c`, `src/drv/opt/ic.c`, and `src/drv/opt/hess.c` preserve the written order of floating-point operations.
+- `libgdft` builds with link-time optimization (`GDFT_LTO`), `-fno-semantic-interposition`, and, on Linux, `-Wl,-Bsymbolic-functions`.
+- Hidden symbol visibility is not used, because public functions carry no export annotation.
 
-## Threads
+## Threading, Cache Locality, and BLAS Dispatch
 
-- On a dual-socket node, bind the team to one socket: `OMP_PROC_BIND=close OMP_PLACES=cores`.
-- Both variables must be set before the process starts, because the OpenMP runtime reads them when it loads.
-- `gdft_job_run` caps the team at 4 threads below 48 orbitals and at 8 below 96, and restores the caller's setting. `GDFT_PGO` defaults to `auto` in `CMakeLists.txt`.
+- **Shared parallelism layer (`include/gdft/gdft_parallel.h`):** Exposes `gdft_tid()` for thread-local slot indexing, `GDFT_CACHELINE` (128 bytes) and `gdft_pad_dbl`/`gdft_pad_i32` to prevent false sharing on Apple Silicon and x86_64 cache lines, `FOR_EACH` dynamic atomic work-stealing, `FOR_EACH_STRIPED` deterministic loops, and `gdft_blas_single_thr()`.
+- **Apple Accelerate single-threaded default (`src/core/runtime.c`):** Dynamically resolves `BLASSetThreading` in a library constructor and defaults Accelerate to single-threaded mode so BLAS calls inside OpenMP regions never oversubscribe CPU cores.
+- **Linux OpenBLAS and NUMA binding:** On dual-socket compute nodes, bind OpenMP threads to sockets with `OMP_PROC_BIND=close OMP_PLACES=cores` and `OMP_WAIT_POLICY=PASSIVE` alongside `OPENBLAS_NUM_THREADS=1` (set before process launch so the OpenMP runtime reads them at startup).
+- **Zero hot-path allocations:** Hot kernels and drivers allocate all scratch buffers from `gdft_arena.h` and `gdft_scratch.h`, using parallel first-touch initialization on large DF and XC scratch tensors to reduce minor page faults and cross-socket traffic.
 
-## Profile-guided build
+## Profile-Guided Build
 
-- Configure with `-DGDFT_PGO=generate` and build.
-- Train on one thread (`OMP_NUM_THREADS=1`, `test_mol --threads 1`) with the cases `benzene_force_b3lyp`, `benzene_td_rpa_b3lyp` and `benzene_sp_pbe0`; with many threads the shared profile counters contend and the run appears to hang.
-- With clang, merge the raw profiles first: `llvm-profdata merge -o build/pgo/default.profdata build/pgo/*.profraw`.
-- Reconfigure the same build directory with `-DGDFT_PGO=use` and build again.
+- Configure with `-DGDFT_PGO=generate` and build (`GDFT_PGO` defaults to `auto` in `CMakeLists.txt`).
+- Train on one thread (`OMP_NUM_THREADS=1`) against representative CTest or matrix workloads so shared profile counters do not contend.
+- With Clang, merge raw profiles first: `llvm-profdata merge -o build/pgo/default.profdata build/pgo/*.profraw`.
+- Reconfigure the same build directory with `-DGDFT_PGO=use` and rebuild.
 
-## Linux OpenBLAS and NUMA Locality
+## Hot-Path Algorithmic Design
 
-- `app/g16/main.c` caps OpenBLAS to 1 thread by default on Linux (`openblas_set_num_threads(1)`) so BLAS worker pthreads never oversubscribe active OpenMP teams; large out-of-region LAPACK and BLAS-3 calls (`dpotrf`, `dsyevd`, `dgemm`) temporarily scale BLAS threads and restore them on return.
-- Large density-fitting and XC scratch tensors use parallel NUMA first-touch initialization (`gdft_unpack_df` in `src/integrals/contract.c`, per-thread zeroing in `src/scf/scf.c` and `src/xc/xc.c`) and L2/L3-resident block sizes (`TRSM_NB=64` in `src/integrals/metric.c`, `INT_BYTES=16 MB` in `src/drv/hess/hess.c`) to reduce cross-socket traffic and minor page faults on dual-socket EPYC nodes.
+- **Fused SIMD XC and factored GGA (`src/xc/xc.c`, `src/integrals/becke.c`, `src/drv/grid.c`):** Fused ARM64 NEON and x86_64 AVX2/FMA grid loops paired with factored GGA `blk_dens` contractions, compact-support SSF weights (`a = 0.64`), and SG-2 radial pruning minimize memory bandwidth and grid point counts.
+- **L1-tiled DF Coulomb and Schwarz screening (`src/integrals/contract.c`, `src/integrals/shells.c`):** `gdft_df_coul` tiles Coulomb contractions for L1 residency while Schwarz bounds and QQR shell extents screen 3-center and 4-center shell blocks without size-threshold solver forks.
+- **SCF Exchange and Acceleration (`src/scf/scf.c`, `src/drv/scf/scf.c`, `src/drv/scf/diis.c`):** `gdft_df_occ_rik_d` evaluates occupied-block exchange in `O(N_aux N N_occ^2)` during SCF cycles, incremental `Delta D` builds avoid redundant full contractions, and SPG-ADIIS blended with equilibrated Pulay CDIIS stabilizes convergence without ad-hoc iteration guards.
+- **Unified Matrix-Free Krylov Engine (`src/scf/krylov.c`):** `gdft_krylov_davidson`, `gdft_krylov_bpcg`, and `gdft_krylov_lin` execute BLAS-3 subspace projections and cross-solve subspace recycling across stability, GIAO-NMR, CPHF, and TD-DFT.
+- **Pure BLAS-3 Post-HF and Multireference (`src/drv/mp2/`, `src/drv/cc/`, `src/drv/mc/`):** Direct DF-MP2 and DF-CCSD(T) stream 3-index MO factors through OpenMP BLAS-3 `dgemm` without dense `m^4` or `v^4` tensors, and DF-CASSCF runs Knowles-Handy string CI with BLAS-3 orbital transformations.
+- **Cross-Stage Reuse and GPU Offload (`src/drv/dfit.c`, `src/gpu/`):** Thread-local geometry-keyed DF caching avoids repeated integral rebuilds across chained stages, while `gdft_gpu_ops` and `GPU_BACKENDS[]` offload dense BLAS-3, XC, DF-J/K, MP2, and response contractions with batched Ozaki FP64 DGEMM on Metal, CUDA, HIP, and WebGPU.
 
-## Recent Algorithmic Optimizations
+## Profiling and Trace-Driven Diagnostics
 
-- **SCF Exchange (`occ-RI-K` and Incremental Fock)**: Eliminates the `O(N_aux N^2 N_occ)` `dsyrk` bottleneck on large-basis hybrid SCF iterations via `gdft_df_occ_rik_d` and avoids redundant full Coulomb/COSX contractions via incremental `Delta D` updates in `src/drv/scf/scf.c`.
-- **DFT Quadrature (`SSF` and `SG-2`)**: Compact-support SSF weights (`a = 0.64`) zero out distant atom pairs identically in `O(1)` neighbor evaluations for both energies and analytic 1st/2nd weight derivatives, while SG-2 50-point radial-zone pruning reduces grid point counts.
-- **CPHF/CPKS Response**: BLAS-3 `dgemm` Krylov projections and cross-solve subspace recycling reduce linear-algebra overhead while tightening residuals to `1e-9` (SCF) and `1e-11` (correlated Hessians).
-- **Direct DF-CCSD(T)**: Removing dense `m^4` and `v^4` allocations cuts peak CCSD(T) memory from `O(N^4)` to `O(N_aux N^2 + N_occ N_virt^3)`, lifts the active orbital cap from 128 to 512, and accelerates `(T)` triples via OpenMP BLAS-3 `dgemm`.
-- **Cross-Stage Reuse and Solvers**: Thread-local geometry-keyed DF caching eliminates redundant integral rebuilds across chained stages; `XL-BOMD` reduces SCF iterations per MD step; linear-scaling spherical-harmonic `ddCOSMO`/`ddPCM` and Jacobi-BiCGSTAB PCM (`gdft_pcm_solve_iter`) eliminate dense `O(N_tess^3)` LU bottlenecks on large cavities.
-- **Symmetry, FMM, SIMD, and GPU Residency**: Abelian `SOAO` block-diagonalization and symmetry-reduced XC wedges accelerate symmetric SCF, CPHF, and TDDFT; `MARI-J` wires `fmm.c` for far-field Coulomb; ARM64 NEON 3c2e kernels (`src/integrals/cint3c.c`), NUMA first-touch (`gdft_numa_zero` in `src/core/runtime.c`), `SP2` purification, and GPU-resident SCF/CPHF refinement (`src/gpu/chem.c`) minimize memory traffic.
-- **Reduced-Scaling Post-HF, Excited States, and Geometry**: `LT-DF-MP2`, `DLPNO-MP2`, `FNO-CCSD(T)`, `ISDF`/`THC-CCSD(T)`, `DLPNO-CCSD(T0)`, Knowles-Handy string CI + Augmented Hessian `CASSCF`, `TDDFT-ris`, `TRIC`/`GEDIIS`/`P-RFO`/`HPC` IRC, and `RSDF`/`IBZ` periodic DF reduce asymptotic scaling and step counts across every workflow family.
+- Record full C-level spans across all threads with `gdft.trace` (`gdft_trc_start`, `gdft_trc_file`) or `g16 --trace=out.json`, inspect hotspots via `matrix.hotspots(...)`, and run cluster timings on compute nodes via Slurm rather than thermally constrained laptops.

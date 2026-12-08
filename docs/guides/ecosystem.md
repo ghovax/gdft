@@ -14,7 +14,7 @@
 | MDTraj / MDAnalysis / OpenMM | `from_mdtraj`, `from_mdanalysis`, `from_openmm` | Converts MDTraj nanometers and OpenMM `Quantity` units to Angstrom automatically; preserves MDTraj unit cell vectors and MDAnalysis total charge. |
 | cclib | `to_cclib` | Produces `cclib.parser.data.ccData` when `cclib` is installed or a JSON-serializable `ccData`-compatible dict from converged SCF objects or `G16Result` (energies in eV, MO coefficients transposed to `(nmo, nbasis)`). |
 | SciPy | `scipy_objective` | Returns an energy-and-gradient callable compatible with `scipy.optimize.minimize(..., jac=True)` with warm wavefunction reuse (`guess=prev_mf`). |
-| PyTorch and JAX | `torch_energy_and_forces`, `jax_energy_and_grad` | Differentiable `torch.autograd.Function` and `jax.custom_vjp` (with `jax.pure_callback`) wrappers backpropagating exact compiled C11 analytic nuclear gradients. |
+| PyTorch, JAX, and DLPack / Array API | `torch_energy_and_forces`, `jax_energy_and_grad`, `as_dlpack`, `GDFTDLPackTensor`, `scf_vjp`, `mp2_vjp`, `tddft_vjp`, `opt_vjp`, `ddcosmo_vjp`, `ad_dft_energy_and_vjp`, `ad_implicit_vjp`, `define_xc_` | Zero-copy DLPack and Array-API tensor views, custom Python/ML-XC callbacks executed inside C11 SCF and gradients (`define_xc_`), and exact `vjp` / `cphf_response` automatic differentiation hooks for PyTorch and JAX. |
 | Tables, Binary, and Chemistry Formats | `to_table`, `to_pandas`, `to_polars`, `to_npz_bytes`, `from_npz_bytes`, `to_hdf5_bytes`, `from_hdf5_bytes`, `from_xyz`, `to_xyz`, `from_sdf`, `from_fchk`, `to_fchk`, `to_molden` | Strictly in-memory serialization (`io.BytesIO` for NPZ and HDF5); SDF and FCHK parsing run through compiled C11 `gdft.pgauss`. |
 
 ## Quick Examples

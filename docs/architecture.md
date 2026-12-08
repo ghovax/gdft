@@ -6,57 +6,60 @@
 
 | Module | Scope |
 | --- | --- |
-| `core/runtime.c` | Thread-local arena (`gdft_arena_mark`/`gdft_take`/`gdft_arena_free`), scratch allocator (`gdft_scr`), grouped reductions |
+| `core/runtime.c` | Thread-local arena (`gdft_arena_mark`/`gdft_take`/`gdft_arena_free`), scratch allocator (`gdft_scr`), grouped reductions, and Apple Accelerate `BLASSetThreading` single-threaded default |
 | `core/basis.c` | GTO basis plan construction, grid screening, and contracted basis evaluation |
-| `core/chem.c` | D3/D4/three-body dispersion, gCP, Lindh model Hessian, point-group symmetry operations |
-| `sym/{pgroup,sym_map}.c` | Point group, standard orientation, framework group, irreps, symmetry adapted function counts, rotational constants |
-| `integrals/shells.c` | `libcint` shell-loop drivers (1e, 2e, 3c, Schwarz-screened 3c derivatives, nuclear/charge potentials) |
-| `integrals/contract.c` | Coulomb/exchange contractions, packed triangle unpacking, metric inverse factors |
-| `integrals/metric.c` | Equilibrated double-precision Cholesky metric factorization and triangular solves |
+| `core/chem.c` | D3/D4/three-body dispersion, gCP, Lindh model Hessian, and point-group symmetry operations |
+| `core/gbs.c` | Reader of Gaussian general basis input (`basis/`) and Stoychev-Auer-Neese `AutoAux` generation |
+| `sym/{pgroup,sym_map}.c` | Point group, standard orientation, framework group, irreps, symmetry-adapted function counts, and rotational constants |
+| `integrals/shells.c` | `libcint` shell-loop drivers (1e, 2e, 3c, Schwarz-screened 3c derivatives, QQR shell extents, nuclear/charge potentials) |
+| `integrals/contract.c` | L1-tiled `gdft_df_coul`, Schwarz-screened DF and 4-center Coulomb/exchange contractions, packed triangle unpacking, and metric inverse factors |
+| `integrals/metric.c` | Equilibrated double-precision Cholesky metric factorization, two-step pivoted Cholesky, and triangular solves |
 | `integrals/dfhess.c` | Density-fitted analytic second derivatives (2- and 3-center channels, metric response) |
-| `integrals/fmm.c` | Fast multipole octree traversal, interaction lists, harmonic translations, multipole fields |
+| `integrals/cosx.c` | Seminumerical `RIJCOSX` exchange and batched response exchange (`gdft_cosx_tk_batch`) |
+| `integrals/fmm.c` | Fast multipole octree traversal, interaction lists, harmonic translations, and `MARI-J` far-field Coulomb |
 | `integrals/ecp.c` | Effective core potential radial/angular integrals, gradients, and Hessians |
 | `integrals/x2c.c` | Scalar X2C relativistic decoupling transform |
-| `integrals/becke.c` | Becke atomic grid partitioning weights |
-| `xc/xc.c` | Molecular grid quadrature, Slater/PW92/PBE/VV10 kernels, XC nuclear Hessian, TD-DFT response contractions |
-| `xc/xcfxc.c` | Spin-resolved first and second derivatives of the built-in Slater, PBE and B3LYP kernels, vectorized over points |
-| `scf/{scf,scf_ctrl,krylov}.c` | Orthogonalization, diagonalization, density build, orbital gradient, Pulay DIIS, ROKS, level shifting |
-| `scf/pcm.c` | PCM cavity switching, single/double-layer operators, linear solve, nuclear forces and Hessians |
-| `scf/nddo.c` | NDDO/PM7 semiempirical integrals, multipoles, Fock assembly, DIIS, SCF, gradients, stability |
-| `analysis/{props,vib,resp,stab}.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, stability |
-| `core/gbs.c` | Reader of Gaussian general basis input; the shipped sets live in `basis/` |
-| `trc/` | Opt-in span and counter tracer with Perfetto JSON export |
-| `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint |
-| `pgauss/` | Native arena-backed C11 parsers (`core/`, `chem/`, `ckpt/`, `inp/`, `log/`, `sym/`, `data/pgauss/`) for Gaussian logs, formatted checkpoints, cubes, `.npz` archives, `.gjf` inputs, route lines, GIC formulas, Molfiles/SDFs, and orbital/point-group symmetry |
-| `scf/excited.c` | Block-Davidson TDA/RPA solver, batched MO exchange, and excited-state gradients |
-| `geom/geom.c` | Block-Krylov CPKS solver, derivative/Hessian projections, internal coordinates, BFGS/IRC/GSM/NEB steps |
-| `analysis/{diel,boys,coupling,gmo}.c` | Shimazaki RPA dielectric function and DDH parameterization, Foster-Boys localization, DIPRO fragment electronic coupling, and GMO fragment kernels |
-| `drv/` | Molecular drivers (`gdft_drv.h`): basis setup, grid, effective core potential quadrature (`ecpq.c`), SAD guess, SCF, density fitting, gradients, TDA/RPA and excited gradients, subsystem trees (`scf/`, `opt/`, `hess/`, `td/`, `mp2/`, `cc/`, `solv/`, `prop/`, `disp/`), redundant-internal-coordinate optimizer (`opt/ic.c`, `opt/opt.c`), checkpoint state; libcint and libxc arrive as function pointers |
+| `integrals/becke.c` | Compact-support Stratmann-Scuseria-Frisch (SSF) atomic grid partitioning weights and derivatives |
+| `xc/xc.c` | Fused NEON/AVX2 molecular grid quadrature, factored GGA `blk_dens`, custom XC callback hook, Slater/PW92/PBE/VV10 kernels, XC nuclear Hessian, and TD-DFT response contractions |
+| `xc/xcfxc.c` | Spin-resolved first and second derivatives of built-in Slater, PBE, and B3LYP kernels, vectorized over grid points |
+| `scf/scf.c` | Orthogonalization, diagonalization, density build, orbital gradient, `occ-RI-K`, ROKS, and level shifting |
+| `scf/krylov.c` | Unified matrix-free Krylov engine (`gdft_krylov_davidson`, `gdft_krylov_bpcg`, `gdft_krylov_lin` declared in `include/gdft/gdft_la.h`) |
+| `scf/excited.c` | Block-Davidson TDA/TDDFT solver, batched MO exchange, and excited-state gradients |
+| `scf/pcm.c` | PCM cavity switching, single/double-layer operators, linear solve, nuclear forces, and Hessians |
+| `scf/nddo.c` | NDDO/PM7 semiempirical integrals, multipoles, Fock assembly, DIIS, SCF, gradients, and stability |
+| `geom/geom.c` | Krylov derivative/Hessian projections, internal coordinates, and BFGS/IRC/GSM/NEB optimization steps |
+| `analysis/{props,vib,resp,stab}.c` | Moments, Mulliken/Lowdin/stockholder/CHELPG charges, NMR shielding, polarizability, vibrations, thermochemistry, and stability |
+| `analysis/{diel,boys,coupling,gmo}.c` | Shimazaki static RPA dielectric function and DDH parameterization, Foster-Boys localization, DIPRO fragment electronic coupling, and GMO fragment kernels |
+| `drv/` | Vertically integrated molecular drivers (`gdft_drv.h`, centralized `gdft_job_init` in `drv/job.c`): basis setup, grid, DF cache (`dfit.c`), gradients (`grad.c`), and subsystem trees (`scf/`, `opt/`, `hess/`, `td/`, `mp2/`, `cc/`, `mc/`, `corr/`, `solv/`, `prop/`, `pbc/`, `rel/`, `embed/`, `disp/`, `semi/`); `libcint` and `libxc` arrive as function pointers |
+| `gpu/` | Unified GPU backend vtable (`gdft_gpu_ops` and `GPU_BACKENDS[]` in `gpu.c`) supporting Metal, CUDA, HIP, WebGPU, and CPU with batched Ozaki FP64 DGEMM |
+| `trc/` | Opt-in span and counter tracer with Perfetto Chrome trace-event JSON export |
+| `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint I/O |
+| `pgauss/` | Native arena-backed C11 parsers (`core/`, `chem/`, `ckpt/`, `inp/`, `log/`, `sym/`) for Gaussian logs, formatted checkpoints, cubes, `.npz` archives, `.gjf` inputs, route lines, GIC formulas, Molfiles/SDFs, and symmetry |
 
-## Numerics and Memory Model
+## Numerics, Provenance, and Memory Model
 
-- **Double precision (`float64`) everywhere on CPU**: Density, Fock, XC grid, response, post-HF, solvation, and geometry arrays use `double` (`float64`) across CPU kernels. Intentional `float32` exceptions are confined to the Apple Metal / WebGPU FP32 GPU backend (`src/gpu/`) and the heuristic SCF controller MLP weights (`src/scf/scf_ctrl.c`).
-- **Atomic units**: All coordinates, energies, gradients, and Hessians are in Bohr and Hartree.
-- **LAPACK layout**: `gdft_linalg.h` wraps row-major symmetric eigendecomposition (`ssyevd`/`dsyevd`) using the lower triangle and returning eigenvectors as rows.
-- **Zero hot-path `malloc`**: All kernel temporaries come from `gdft_arena.h` or caller-owned buffers (`gdft_scr`), keeping kernels pure, thread-safe, and free of global mutable state.
+- **Double precision (`float64`) everywhere on CPU:** Density, Fock, XC grid, response, post-HF, solvation, and geometry arrays use `double` (`float64`) across all CPU kernels. Intentional `float32` usage is confined to GPU hardware buffers in `src/gpu/`.
+- **Strict numerical provenance and centralized defaults:** All algorithmic constants (max iterations, convergence tolerances, screening cutoffs, DIIS depth, damping, level shifts, and grid pruning thresholds) live on public job structs (`include/gdft_drv.h`) initialized in one place (`gdft_job_init` in `src/drv/job.c`) and mirrored by `gdft.defaults()` in Python. Solvers use zero hidden local defaults and zero molecule-size threshold forks.
+- **Atomic units:** All internal coordinates, energies, gradients, and Hessians use Bohr and Hartree, converting only at input, output, or external-model boundaries.
+- **LAPACK layout:** `gdft_linalg.h` wraps row-major symmetric eigendecomposition (`dsyevd`) using the lower triangle and returning eigenvectors as rows.
+- **Zero hot-path `malloc`:** All kernel and driver temporaries come from `gdft_arena.h` or caller-owned buffers (`gdft_scratch.h`), keeping kernels pure, thread-safe, and free of global mutable state.
 
-## Performance and Validation
+## Parallelism Architecture
 
-- **Batched & screened kernels**: MO exchange (`scf/excited.c`), Krylov/Davidson subspaces (`scf/krylov.c`, `scf/excited.c`), and DF-Hessian channels (`integrals/dfhess.c`) batch contractions for cache locality; Schwarz bounds screen 3-center derivative blocks.
-- **Parallel validation & benchmarking**:
-  - Run all CTest executables in parallel: `ctest --test-dir build --output-on-failure -j`
-  - Run the 155-case molecular suite: `./build/test_mol` (`--threads N`, `--trace-dir dir` on compute nodes).
+- **Thread primitives (`include/gdft/gdft_parallel.h`):** Provides `gdft_tid()` for thread indexing, `FOR_EACH` dynamic atomic work-stealing and `FOR_EACH_STRIPED` deterministic static loops, `GDFT_CACHELINE` (128-byte) padding macros (`gdft_pad_dbl`, `gdft_pad_i32`) to eliminate false sharing across Apple Silicon and x86_64 cache lines, and `gdft_blas_single_thr()`.
+- **BLAS/OpenMP oversubscription guard:** On macOS, a library constructor in `src/core/runtime.c` resolves `BLASSetThreading` dynamically and defaults Apple Accelerate to single-threaded execution so BLAS calls inside OpenMP regions never contend with active worker teams.
 
-## Algorithmic Breakthroughs
+## Core Vertically Integrated Algorithms
 
-- **Occupied-orbital RI-K (`occ-RI-K`)**: `gdft_df_occ_rik_d` in `src/scf/scf.c` evaluates exact occupied-occupied and occupied-virtual exchange blocks in `O(N_aux N N_occ^2)` during intermediate SCF cycles and refreshes exact full-AO exchange once at convergence so virtual orbital energies remain exact.
-- **AutoAux and Two-Step Pivoted Cholesky**: `gdft_autoaux_build` in `src/core/gbs.c` generates Stoychev-Auer-Neese even-tempered auxiliary bases automatically when curated auxiliary elements are absent, and `gdft_cd_twostep` plus `gdft_df_res_diag` in `src/integrals/metric.c` provide error-controlled pivoted Cholesky factorization and DF residual diagonal auditing.
-- **SSF Compact-Support Weights and SG-2 Radial Pruning**: `src/integrals/becke.c` uses the C^2-smooth Stratmann-Scuseria-Frisch polynomial (`a = 0.64`) uniformly across weights, first derivatives, and second derivatives; `src/drv/grid.c` adds an intermediate 50-point Lebedev transition zone.
-- **Float64 CPHF with BLAS-3 Projection and Krylov Recycling**: `src/drv/hess/cphf.c` enforces float64 residual tolerances (`1e-9` for SCF Hessians and `1e-11` for correlated Hessians), evaluates reduced-matrix and RHS projections via BLAS-3 `dgemm`, and recycles converged Krylov subspaces across sequential solves.
-- **Direct DF-CCSD(T) with OpenMP BLAS-3 Triples**: `src/drv/cc/cc.c` eliminates dense `m^4` ERI and `v^4` ladder tensors during CCSD/CCSD(T) iterations, contracting the particle-particle ladder directly from 3-index MO factors and parallelizing `(T)` via OpenMP BLAS-3 `dgemm`.
-- **Incremental Fock Builds and QQR Shell Extents**: `src/drv/scf/scf.c` builds Coulomb and COSX exchange incrementally from `Delta D` with periodic and norm-drop full refreshes; `src/integrals/shells.c` provides `gdft_shell_extents` and `gdft_qqr_bound`.
-- **Thread-Local Geometry-Keyed DF Cache**: `src/drv/dfit.c` caches factored metrics and 3-center tensors in a thread-local 2-slot LRU cache keyed by exact geometry, basis, and tolerance hashes, with `atexit` cleanup for zero leaks.
-- **Dynamics, Solvation, and Seminumerical Response**: `src/drv/opt/md.c` implements Niklasson `XL-BOMD` dissipative Verlet density propagation (`K = 5`), `src/scf/pcm.c` and `src/drv/solv/solv.c` provide linear-scaling spherical-harmonic `ddCOSMO`/`ddPCM` with smooth `C^2` analytic gradients/Hessians alongside Jacobi-BiCGSTAB PCM (`gdft_pcm_solve_iter`), and `src/integrals/cosx.c` provides batched response exchange (`gdft_cosx_tk_batch`) wired into CPHF, stability, TDDFT, and GIAO-NMR.
-- **Abelian `SOAO` Symmetry Blocking and `MARI-J` FMM**: `src/sym/pgroup.c`, `src/scf/scf.c`, `src/drv/hess/cphf.c`, and `src/xc/xc.c` exploit Abelian `SOAO` block-diagonalization and symmetry-reduced XC wedges; `src/integrals/fmm.c` is wired as `MARI-J` far-field Coulomb in SCF, gradients, and Hessians; `src/xc/xc.c` enforces Komornicki-Fitzgerald exact translational invariance in XC Hessians.
-- **Second-Order SCF, Post-HF Local/Reduced Scaling, and Excited States**: `src/drv/scf/{guess,qc}.c` add `SAP` initial guesses and `TRAH` second-order SCF; `src/drv/mp2/mp2.c` adds minimax `LT-DF-MP2` and PAO/PNO `DLPNO-MP2`; `src/drv/cc/cc.c` adds `FNO-CCSD(T)`, `ISDF`/`THC-CCSD(T)`, and `DLPNO-CCSD(T0)`; `src/drv/mc/cas.c` uses Knowles-Handy string CI and 2nd-order Augmented Hessian CASSCF; `src/drv/td/` adds `TDDFT-ris` and symmetry-blocked Davidson.
-- **Spectroscopy, Optimization, Periodic, and Composite Workflows**: `src/drv/prop/{vcd_roa,field_fd,vib_ext}.c` implement analytic GIAO `VCD`/`ROA`, Wigner `2n+1` analytic hyperpolarizabilities, and symmetry-reduced dual-level `GVPT2`; `src/drv/opt/` and `src/geom/geom.c` implement multi-fragment `TRIC`, `GEDIIS`, `P-RFO` with Bofill TS updates, `QST2`/`QST3`, and Hratchian-Schlegel `HPC` IRC; `src/drv/pbc/pbc.c` implements `RSDF` and `IBZ` k-point folding; `src/drv/embed/comp.c` implements in-memory `G4` and `CBS-QB3` composite thermochemistry.
+- **SCF convergence (`src/drv/scf/diis.c`, `src/drv/scf/scf.c`):** Combines Barzilai-Borwein Spectral Projected Gradient Augmented DIIS (SPG-ADIIS) on the probability simplex with symmetrically equilibrated Pulay CDIIS, incremental Fock updates, and occupied-orbital RI-K (`occ-RI-K` in `src/scf/scf.c`).
+- **Vectorized XC and custom ML-XC (`src/xc/xc.c`, `src/integrals/becke.c`, `src/drv/grid.c`):** Evaluates densities and potentials with fused ARM64 NEON and x86_64 AVX2/FMA kernels, factored GGA `blk_dens` contractions, compact-support SSF weights (`a = 0.64`), SG-2 radial pruning, Komornicki-Fitzgerald translational invariance in XC Hessians, and a C callback hook powering Python `gdft.define_xc_` custom ML-XC functionals inside SCF and analytic gradients.
+- **Schwarz-screened integrals and L1-tiled DF (`src/integrals/shells.c`, `src/integrals/contract.c`, `src/integrals/metric.c`, `src/drv/dfit.c`):** Combines Schwarz-screened DF and 4-center shell loops with L1-tiled `gdft_df_coul`, AutoAux basis generation, two-step pivoted Cholesky metric factorization, and a thread-local geometry-keyed 2-slot LRU DF cache.
+- **Unified matrix-free Krylov engine (`src/scf/krylov.c`, `include/gdft/gdft_la.h`):** `gdft_krylov_davidson`, `gdft_krylov_bpcg`, and `gdft_krylov_lin` (with subspace recycling and BLAS-3 projections) unify iterative linear and eigenvalue solves across SCF stability (`src/drv/scf/stab.c`), GIAO-NMR (`src/drv/prop/nmr.c`), CPHF (`src/drv/hess/cphf.c`), and TD-DFT (`src/drv/td/`).
+- **Pure BLAS-3 correlation and multireference (`src/drv/mp2/`, `src/drv/cc/`, `src/drv/mc/`):** Direct BLAS-3 DF-MP2 energies, analytic gradients, and analytic Hessians; direct DF-CCSD(T) and EOM-CCSD without dense `m^4` or `v^4` allocations; and Knowles-Handy string CI with BLAS-3 DF-CASSCF.
+- **Arena-backed downstream drivers (`src/drv/{opt,solv,prop,pbc,embed}/`):** Redundant and multi-fragment `TRIC`, `GEDIIS`, `P-RFO`, `QST2`/`QST3`, `HPC` IRC, and `XL-BOMD`; spherical-harmonic `ddCOSMO`/`ddPCM` and `IEFPCM`/`CPCM`/`SMD`; GIAO `NMR`, `VCD`/`ROA`, `EPR`, Wigner `2n+1` hyperpolarizabilities, and `GVPT2`; `RSDF`/`IBZ` periodic GTOs; and in-memory `G4`/`CBS-QB3` composite thermochemistry.
+
+## Verification
+
+- Fast in-memory C tests: `ctest --test-dir build --output-on-failure -j`
+- Fast in-memory Python FFI contract tests: `uv run pytest tests/ -q`
+- Full 56-molecule, 61-calculation adversarial trace and PySCF oracle matrix: `uv run python -m matrix --out <dir>`
