@@ -815,13 +815,8 @@ static void pbc_eval_grad(const gdft_job *job, const gdft_mol *msup, const gdft_
     gdft_arena_free(gmk);
 }
 
-static int pbc_energy_eval_ext(const gdft_job *job, const double *xyz_uc, double scf_tol,
-    double *e_out, double *e_nuc_out, double *vol_out, double *nuc_stress_out,
-    const double *f_init, double *f_final, int64_t *nrnn_out, int *iters_out, double *grad_out) {
-    GDFT_SPAN_STAGE(sp_pbc, "pbc", "scf");
-    const int natm = job->natm, n_tv = job->n_tv;
-    if (natm <= 0 || n_tv < 1 || n_tv > 3)
-        return -1;
+static int pbc_mlim_compute(const gdft_job *job, int mlim_v[3]) {
+    const int n_tv = job->n_tv;
     int mlim = n_tv == 1 ? _PBC_MLIM_1D : _PBC_MLIM_LAT;
     if (job->pbc_cell_range > 0.0 && (int)job->pbc_cell_range > mlim)
         mlim = (int)job->pbc_cell_range;
@@ -837,7 +832,7 @@ static int pbc_energy_eval_ext(const gdft_job *job, const double *xyz_uc, double
         if (mlim > cap)
             mlim = cap;
     }
-    int mlim_v[3] = { mlim, n_tv >= 2 ? mlim : 0, n_tv >= 3 ? mlim : 0 };
+    mlim_v[0] = mlim; mlim_v[1] = n_tv >= 2 ? mlim : 0; mlim_v[2] = n_tv >= 3 ? mlim : 0;
     if (n_tv >= 2 && job->pbc_cell_range <= 0.0 && job->pbc_ncell_dft <= 0 && job->pbc_ncell_min <= 0 && job->pbc_ncell_max <= 0) {
         const double rcut = 22.0, vac_cut = 14.0;
         for (int d = 0; d < n_tv; d++) {
@@ -859,6 +854,177 @@ static int pbc_energy_eval_ext(const gdft_job *job, const double *xyz_uc, double
             mlim_v[best_d]--;
         }
     }
+    return mlim;
+}
+
+static double pbc_nuc_energy_stress(int natm, const int *z, const double *xyz_uc, int nr,
+    const double *rvecs, double vol, double *nuc_stress_out) {
+    double enuc = 0.0;
+    if (nuc_stress_out)
+        memset(nuc_stress_out, 0, 9 * sizeof(double));
+    for (int a = 0; a < natm; a++)
+        for (int m = 0; m < nr; m++)
+            for (int b = 0; b < natm; b++) {
+                if (m == 0 && a == b)
+                    continue;
+                const double dx = xyz_uc[3 * a + 0] - (xyz_uc[3 * b + 0] + rvecs[3 * m + 0]);
+                const double dy = xyz_uc[3 * a + 1] - (xyz_uc[3 * b + 1] + rvecs[3 * m + 1]);
+                const double dz = xyz_uc[3 * a + 2] - (xyz_uc[3 * b + 2] + rvecs[3 * m + 2]);
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double r = sqrt(r2);
+                const double zz = 0.5 * (double)(z[a] * z[b]);
+                enuc += zz / r;
+                if (nuc_stress_out && vol > _PBC_A2_TOL) {
+                    const double fac = -zz / (r2 * r * vol);
+                    const double dr[3] = { dx, dy, dz };
+                    for (int al = 0; al < 3; al++)
+                        for (int be = 0; be < 3; be++)
+                            nuc_stress_out[3 * al + be] += fac * dr[al] * dr[be];
+                }
+            }
+
+    return enuc;
+}
+
+typedef struct {
+    const gdft_job *job;
+    const gdft_blas *bl;
+    const gdft_mol *msup;
+    const gdft_xcgrid *uc_grid;
+    const gdft_func *fs;
+    const pbc_ibz_t *ibz;
+    const gdft_dfit *df_sr, *df_lr, *df_full;
+    const double *dfb_sr, *dfb_lr, *dfb_full;
+    const double *xyz_uc, *rvecs, *bvec, *gvecs, *vg_lr, *S_R, *H_R;
+    const int *rdiff;
+    int nr, n_tv, natm, nocc, nk1, nk2, nk3, ng_lr, use_rsdf, nth;
+    int64_t n, nn, nsup, nrnn;
+    double hyb, vol, omega_rs, enuc, scf_tol;
+} pbc_scf_ctx_t;
+
+static int pbc_scf_loop(const pbc_scf_ctx_t *c, double *F_R, double *D_R, double *D_prev_R,
+    double *D_sup, double *JK_sup, double *J_lr_sup, double *occ_sup, double *vxc_sup_f, double *vxc_R,
+    double *f_hist[PBC_DIIS_MAX], double *e_hist[PBC_DIIS_MAX], double *e_tot_out) {
+    const gdft_job *job = c->job;
+    const gdft_blas *bl = c->bl;
+    const gdft_mol *msup_p = c->msup;
+    const gdft_xcgrid *uc_grid_p = c->uc_grid;
+    const gdft_func *fs_p = c->fs;
+    const pbc_ibz_t *ibz_p = c->ibz;
+    const int nr = c->nr, n_tv = c->n_tv, natm = c->natm, nocc = c->nocc;
+    const int nk1 = c->nk1, nk2 = c->nk2, nk3 = c->nk3, ng_lr = c->ng_lr, use_rsdf = c->use_rsdf, nth = c->nth;
+    const int64_t n = c->n, nn = c->nn, nsup = c->nsup, nrnn = c->nrnn;
+    const double hyb = c->hyb, vol = c->vol, omega_rs = c->omega_rs, enuc = c->enuc, scf_tol = c->scf_tol;
+    const double *xyz_uc = c->xyz_uc, *rvecs = c->rvecs, *bvec = c->bvec;
+    const double *gvecs = c->gvecs, *vg_lr = c->vg_lr, *S_R = c->S_R, *H_R = c->H_R;
+    const double *dfb_sr = c->dfb_sr, *dfb_lr = c->dfb_lr, *dfb_full = c->dfb_full;
+    const int *rdiff = c->rdiff;
+    (void)occ_sup;
+    int diis_n = 0;
+    double e_prev = 0.0, e_tot = 0.0;
+    int it = 0;
+
+    for (it = 1; it <= PBC_MAXIT; it++) {
+        memcpy(D_prev_R, D_R, (size_t)nrnn * sizeof(double));
+        pbc_eval_k_density(bl, ibz_p, nr, n, nocc, rvecs, S_R, F_R, D_R);
+
+        memset(D_sup, 0, (size_t)(nsup * nsup) * sizeof(double));
+        for (int m1 = 0; m1 < nr; m1++)
+            for (int m2 = 0; m2 < nr; m2++) {
+                const int best = rdiff[m1 * nr + m2];
+                if (best >= 0)
+                    for (int64_t i = 0; i < n; i++)
+                        for (int64_t j = 0; j < n; j++)
+                            D_sup[(m1 * n + i) * nsup + (m2 * n + j)] = D_R[best * nn + i * n + j];
+            }
+
+        if (use_rsdf) {
+            gdft_df_coul(bl, dfb_sr, &c->df_sr->mf, nsup, c->df_sr->pack, D_sup, 1, NULL, JK_sup, nth);
+            gdft_df_coul(bl, dfb_lr, &c->df_lr->mf, nsup, c->df_lr->pack, D_sup, 1, NULL, J_lr_sup, nth);
+            for (int64_t i = 0; i < nsup * nsup; i++)
+                JK_sup[i] += J_lr_sup[i];
+        } else {
+            gdft_df_coul(bl, dfb_full, &c->df_full->mf, nsup, c->df_full->pack, D_sup, 1, NULL, JK_sup, nth);
+        }
+
+        memset(JK_sup + nsup * nsup, 0, (size_t)(nsup * nsup) * sizeof(double));
+        if (hyb != 0.0 && (use_rsdf || !c->df_full->pack))
+            pbc_eval_exchange(bl, msup_p, nr, n, n_tv, nk1, nk2, nk3, xyz_uc, rvecs, bvec, D_sup,
+                use_rsdf, c->df_sr, dfb_sr, c->df_lr, dfb_lr, c->df_full, dfb_full, nth, JK_sup + nsup * nsup);
+
+        double exc_val = 0.0;
+        if (fs_p->is_dft) {
+            memset(vxc_sup_f, 0, (size_t)(nsup * nsup) * sizeof(double));
+            double tot_xc[2] = { 0.0, 0.0 };
+            gdft_xc_vpot(&msup_p->xc_basis, uc_grid_p, &fs_p->xc, bl, 1, fs_p->level, D_sup, NULL, NULL, nth, vxc_sup_f, tot_xc);
+            exc_val = tot_xc[0];
+            memset(vxc_R, 0, (size_t)nrnn * sizeof(double));
+            for (int m1 = 0; m1 < nr; m1++)
+                for (int m2 = 0; m2 < nr; m2++) {
+                    const int best = rdiff[m1 * nr + m2];
+                    if (best >= 0)
+                        for (int64_t i = 0; i < n; i++)
+                            for (int64_t j = 0; j < n; j++)
+                                vxc_R[best * nn + i * n + j] += vxc_sup_f[(m1 * n + i) * nsup + (m2 * n + j)];
+                }
+        }
+
+        double e1 = 0.0, e2 = 0.0;
+        for (int m = 0; m < nr; m++)
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = 0; j < n; j++) {
+                    const double d_ij = D_R[m * nn + i * n + j];
+                    const double j_ij = JK_sup[i * nsup + (m * n + j)];
+                    const double k_ij = hyb * JK_sup[nsup * nsup + i * nsup + (m * n + j)];
+                    const double g_ij = j_ij - k_ij;
+                    const double v_ij = fs_p->is_dft ? vxc_R[m * nn + i * n + j] : 0.0;
+                    const double fnew = H_R[m * nn + i * n + j] + g_ij + v_ij;
+                    F_R[m * nn + i * n + j] = (it >= 2 && it <= 3) ? (0.5 * F_R[m * nn + i * n + j] + 0.5 * fnew) : fnew;
+                    e1 += d_ij * H_R[m * nn + i * n + j];
+                    e2 += 0.5 * d_ij * g_ij;
+                }
+
+        double e_lr = 0.0;
+        if (n_tv == 3 && natm > 1)
+            e_lr = pbc_eval_lr_tail(job, msup_p, nr, n, xyz_uc, rvecs, bvec, vol, omega_rs,
+                gvecs, vg_lr, ng_lr, D_R, S_R);
+
+        e_tot = e1 + e2 + exc_val + enuc + e_lr;
+        if (it > 1 && fabs(e_tot - e_prev) < scf_tol)
+            break;
+        e_prev = e_tot;
+
+        if (it > 1 && f_hist[0] && e_hist[0]) {
+            const int slot = diis_n < PBC_DIIS_MAX ? diis_n : (PBC_DIIS_MAX - 1);
+            if (diis_n == PBC_DIIS_MAX) {
+                double *tf = f_hist[0], *te = e_hist[0];
+                for (int h = 0; h < PBC_DIIS_MAX - 1; h++)
+                    f_hist[h] = f_hist[h + 1], e_hist[h] = e_hist[h + 1];
+                f_hist[PBC_DIIS_MAX - 1] = tf, e_hist[PBC_DIIS_MAX - 1] = te;
+            } else {
+                diis_n++;
+            }
+            memcpy(f_hist[slot], F_R, (size_t)nrnn * sizeof(double));
+            for (int64_t k = 0; k < nrnn; k++)
+                e_hist[slot][k] = D_R[k] - D_prev_R[k];
+            if (diis_n >= 2)
+                pbc_diis_extrap(diis_n, nrnn, f_hist, e_hist, F_R);
+        }
+    }
+    *e_tot_out = e_tot;
+    return it;
+}
+
+static int pbc_scf_eval(const gdft_job *job, const double *xyz_uc, double scf_tol,
+    double *e_out, double *e_nuc_out, double *vol_out, double *nuc_stress_out,
+    int64_t f_init_len, const double *f_init, double *f_final, int64_t f_final_cap, int64_t *nrnn_out,
+    int *iters_out, double *grad_out) {
+    GDFT_SPAN_STAGE(sp_pbc, "pbc", "scf");
+    const int natm = job->natm, n_tv = job->n_tv;
+    if (natm <= 0 || n_tv < 1 || n_tv > 3)
+        return -1;
+    int mlim_v[3] = { 0, 0, 0 };
+    const int mlim = pbc_mlim_compute(job, mlim_v);
     double rvecs[PBC_MAXR * 3];
     int nr = 1;
     rvecs[0] = rvecs[1] = rvecs[2] = 0.0;
@@ -1014,30 +1180,7 @@ static int pbc_energy_eval_ext(const gdft_job *job, const double *xyz_uc, double
     if (n_tv == 3)
         pbc_rsdf_lr_3d_init(&msup, nr, n, job->tv, bvec, vol, omega_rs, &gvecs, &vg_lr, &ng_lr);
 
-    double enuc = 0.0;
-    if (nuc_stress_out)
-        memset(nuc_stress_out, 0, 9 * sizeof(double));
-    for (int a = 0; a < natm; a++)
-        for (int m = 0; m < nr; m++)
-            for (int b = 0; b < natm; b++) {
-                if (m == 0 && a == b)
-                    continue;
-                const double dx = xyz_uc[3 * a + 0] - (xyz_uc[3 * b + 0] + rvecs[3 * m + 0]);
-                const double dy = xyz_uc[3 * a + 1] - (xyz_uc[3 * b + 1] + rvecs[3 * m + 1]);
-                const double dz = xyz_uc[3 * a + 2] - (xyz_uc[3 * b + 2] + rvecs[3 * m + 2]);
-                const double r2 = dx * dx + dy * dy + dz * dz;
-                const double r = sqrt(r2);
-                const double zz = 0.5 * (double)(job->z[a] * job->z[b]);
-                enuc += zz / r;
-                if (nuc_stress_out && vol > _PBC_A2_TOL) {
-                    const double fac = -zz / (r2 * r * vol);
-                    const double dr[3] = { dx, dy, dz };
-                    for (int al = 0; al < 3; al++)
-                        for (int be = 0; be < 3; be++)
-                            nuc_stress_out[3 * al + be] += fac * dr[al] * dr[be];
-                }
-            }
-
+    const double enuc = pbc_nuc_energy_stress(natm, job->z, xyz_uc, nr, rvecs, vol, nuc_stress_out);
     double *schw = gdft_take((size_t)(msup.nbas * msup.nbas) * sizeof(double));
     if (schw)
         pbc_schwarz_bounds(&msup, schw);
@@ -1075,102 +1218,20 @@ static int pbc_energy_eval_ext(const gdft_job *job, const double *xyz_uc, double
         f_hist[h] = gdft_take((size_t)nrnn * sizeof(double));
         e_hist[h] = gdft_take((size_t)nrnn * sizeof(double));
     }
-    int diis_n = 0;
-    if (f_init)
+    if (f_init && f_init_len == nrnn)
         memcpy(F_R, f_init, (size_t)nrnn * sizeof(double));
     else
         memcpy(F_R, H_R, (size_t)nrnn * sizeof(double));
     const double hyb = (double)fs.hyb_x;
-    double e_prev = 0.0, e_tot = 0.0;
-    int it = 0;
-
-    for (it = 1; it <= PBC_MAXIT; it++) {
-        memcpy(D_prev_R, D_R, (size_t)nrnn * sizeof(double));
-        pbc_eval_k_density(bl, &ibz, nr, n, nocc, rvecs, S_R, F_R, D_R);
-
-        memset(D_sup, 0, (size_t)(nsup * nsup) * sizeof(double));
-        for (int m1 = 0; m1 < nr; m1++)
-            for (int m2 = 0; m2 < nr; m2++) {
-                const int best = rdiff[m1 * nr + m2];
-                if (best >= 0)
-                    for (int64_t i = 0; i < n; i++)
-                        for (int64_t j = 0; j < n; j++)
-                            D_sup[(m1 * n + i) * nsup + (m2 * n + j)] = D_R[best * nn + i * n + j];
-            }
-
-        if (use_rsdf) {
-            gdft_df_coul(bl, dfb_sr, &df_sr.mf, nsup, df_sr.pack, D_sup, 1, NULL, JK_sup, nth);
-            gdft_df_coul(bl, dfb_lr, &df_lr.mf, nsup, df_lr.pack, D_sup, 1, NULL, J_lr_sup, nth);
-            for (int64_t i = 0; i < nsup * nsup; i++)
-                JK_sup[i] += J_lr_sup[i];
-        } else {
-            gdft_df_coul(bl, dfb_full, &df_full.mf, nsup, df_full.pack, D_sup, 1, NULL, JK_sup, nth);
-        }
-
-        memset(JK_sup + nsup * nsup, 0, (size_t)(nsup * nsup) * sizeof(double));
-        if (hyb != 0.0 && (use_rsdf || !df_full.pack))
-            pbc_eval_exchange(bl, &msup, nr, n, n_tv, nk1, nk2, nk3, xyz_uc, rvecs, bvec, D_sup,
-                use_rsdf, &df_sr, dfb_sr, &df_lr, dfb_lr, &df_full, dfb_full, nth, JK_sup + nsup * nsup);
-
-        double exc_val = 0.0;
-        if (fs.is_dft) {
-            memset(vxc_sup_f, 0, (size_t)(nsup * nsup) * sizeof(double));
-            double tot_xc[2] = { 0.0, 0.0 };
-            gdft_xc_vpot(&msup.xc_basis, &uc_grid.xc_grid, &fs.xc, bl, 1, fs.level, D_sup, NULL, NULL, nth, vxc_sup_f, tot_xc);
-            exc_val = tot_xc[0];
-            memset(vxc_R, 0, (size_t)nrnn * sizeof(double));
-            for (int m1 = 0; m1 < nr; m1++)
-                for (int m2 = 0; m2 < nr; m2++) {
-                    const int best = rdiff[m1 * nr + m2];
-                    if (best >= 0)
-                        for (int64_t i = 0; i < n; i++)
-                            for (int64_t j = 0; j < n; j++)
-                                vxc_R[best * nn + i * n + j] += vxc_sup_f[(m1 * n + i) * nsup + (m2 * n + j)];
-                }
-        }
-
-        double e1 = 0.0, e2 = 0.0;
-        for (int m = 0; m < nr; m++)
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j < n; j++) {
-                    const double d_ij = D_R[m * nn + i * n + j];
-                    const double j_ij = JK_sup[i * nsup + (m * n + j)];
-                    const double k_ij = hyb * JK_sup[nsup * nsup + i * nsup + (m * n + j)];
-                    const double g_ij = j_ij - k_ij;
-                    const double v_ij = fs.is_dft ? vxc_R[m * nn + i * n + j] : 0.0;
-                    const double fnew = H_R[m * nn + i * n + j] + g_ij + v_ij;
-                    F_R[m * nn + i * n + j] = (it >= 2 && it <= 3) ? (0.5 * F_R[m * nn + i * n + j] + 0.5 * fnew) : fnew;
-                    e1 += d_ij * H_R[m * nn + i * n + j];
-                    e2 += 0.5 * d_ij * g_ij;
-                }
-
-        double e_lr = 0.0;
-        if (n_tv == 3 && natm > 1)
-            e_lr = pbc_eval_lr_tail(job, &msup, nr, n, xyz_uc, rvecs, bvec, vol, omega_rs,
-                gvecs, vg_lr, ng_lr, D_R, S_R);
-
-        e_tot = e1 + e2 + exc_val + enuc + e_lr;
-        if (it > 1 && fabs(e_tot - e_prev) < scf_tol)
-            break;
-        e_prev = e_tot;
-
-        if (it > 1 && f_hist[0] && e_hist[0]) {
-            const int slot = diis_n < PBC_DIIS_MAX ? diis_n : (PBC_DIIS_MAX - 1);
-            if (diis_n == PBC_DIIS_MAX) {
-                double *tf = f_hist[0], *te = e_hist[0];
-                for (int h = 0; h < PBC_DIIS_MAX - 1; h++)
-                    f_hist[h] = f_hist[h + 1], e_hist[h] = e_hist[h + 1];
-                f_hist[PBC_DIIS_MAX - 1] = tf, e_hist[PBC_DIIS_MAX - 1] = te;
-            } else {
-                diis_n++;
-            }
-            memcpy(f_hist[slot], F_R, (size_t)nrnn * sizeof(double));
-            for (int64_t k = 0; k < nrnn; k++)
-                e_hist[slot][k] = D_R[k] - D_prev_R[k];
-            if (diis_n >= 2)
-                pbc_diis_extrap(diis_n, nrnn, f_hist, e_hist, F_R);
-        }
-    }
+    const pbc_scf_ctx_t sctx = {
+        job, bl, &msup, &uc_grid.xc_grid, &fs, &ibz, &df_sr, &df_lr, &df_full,
+        dfb_sr, dfb_lr, dfb_full, xyz_uc, rvecs, bvec, gvecs, vg_lr, S_R, H_R, rdiff,
+        nr, n_tv, natm, nocc, nk1, nk2, nk3, ng_lr, use_rsdf, nth,
+        n, nn, nsup, nrnn, hyb, vol, omega_rs, enuc, scf_tol
+    };
+    double e_tot = 0.0;
+    const int it = pbc_scf_loop(&sctx, F_R, D_R, D_prev_R, D_sup, JK_sup, J_lr_sup, occ_sup,
+        vxc_sup_f, vxc_R, f_hist, e_hist, &e_tot);
 
     *e_out = e_tot;
     if (e_nuc_out)
@@ -1179,7 +1240,7 @@ static int pbc_energy_eval_ext(const gdft_job *job, const double *xyz_uc, double
         *vol_out = vol;
     if (nrnn_out)
         *nrnn_out = nrnn;
-    if (f_final)
+    if (f_final && f_final_cap >= nrnn)
         memcpy(f_final, F_R, (size_t)nrnn * sizeof(double));
     *iters_out += it;
     if (grad_out)
@@ -1194,18 +1255,13 @@ static int pbc_energy_eval_ext(const gdft_job *job, const double *xyz_uc, double
     return 0;
 }
 
-static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_out, int *iters_out,
-    double *grad_out) {
-    return pbc_energy_eval_ext(job, xyz_uc, PBC_TOL, e_out, NULL, NULL, NULL, NULL, NULL, NULL, iters_out, grad_out);
-}
-
 int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res) {
     if (!job || job->n_tv < 1)
         return -1;
     int iters = 0;
     double e0 = 0.0;
     double *grad_ptr = (work == GDFT_FORCE && res->grad) ? res->grad : NULL;
-    if (pbc_energy_eval(job, job->xyz, &e0, &iters, grad_ptr))
+    if (pbc_scf_eval(job, job->xyz, PBC_TOL, &e0, NULL, NULL, NULL, 0, NULL, NULL, 0, NULL, &iters, grad_ptr))
         return -1;
     res->energy = e0;
     res->iters = iters;
@@ -1288,22 +1344,35 @@ int gdft_pbc_stress(const gdft_job *job, gdft_pbc_stress_res *out) {
         return -1;
     memset(out, 0, sizeof(*out));
 
-    int iters = 0;
-    double e0 = 0.0, enuc0 = 0.0, vol0 = 0.0;
-    int64_t nrnn = 0;
-    if (pbc_energy_eval_ext(job, job->xyz, _PBC_STRESS_TOL, &e0, &enuc0, &vol0, out->stress_nuc,
-            NULL, NULL, &nrnn, &iters, NULL) != 0)
-        return -1;
-    if (vol0 <= _PBC_A2_TOL)
-        return -1;
-
     const gdft_mark smk = gdft_arena_mark();
+    int mlim_v[3] = { 0, 0, 0 };
+    pbc_mlim_compute(job, mlim_v);
+    const int64_t nr_est = (int64_t)(2 * mlim_v[0] + 1) * (2 * mlim_v[1] + 1) * (2 * mlim_v[2] + 1);
+    const int64_t max_ao = (int64_t)(16 * job->natm);
+    int64_t f_cap = nr_est * max_ao * max_ao;
+    if (f_cap > (4 * 1024 * 1024))
+        f_cap = 4 * 1024 * 1024;
+    double *f0 = gdft_take((size_t)f_cap * sizeof(double));
     double *xyz_p = gdft_take((size_t)(3 * job->natm) * sizeof(double));
     double *xyz_m = gdft_take((size_t)(3 * job->natm) * sizeof(double));
-    if (!xyz_p || !xyz_m) {
+    if (!f0 || !xyz_p || !xyz_m) {
         gdft_arena_free(smk);
         return -2;
     }
+
+    int iters = 0;
+    double e0 = 0.0, enuc0 = 0.0, vol0 = 0.0;
+    int64_t nrnn = 0;
+    if (pbc_scf_eval(job, job->xyz, _PBC_STRESS_TOL, &e0, &enuc0, &vol0, out->stress_nuc,
+            0, NULL, f0, f_cap, &nrnn, &iters, NULL) != 0) {
+        gdft_arena_free(smk);
+        return -1;
+    }
+    if (vol0 <= _PBC_A2_TOL) {
+        gdft_arena_free(smk);
+        return -1;
+    }
+    const double *f_warm = (nrnn > 0 && nrnn <= f_cap) ? f0 : NULL;
 
     static const int pairs[6][2] = { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 1, 2 }, { 0, 2 }, { 0, 1 } };
     const double h = _PBC_STRAIN_STEP;
@@ -1322,8 +1391,8 @@ int gdft_pbc_stress(const gdft_job *job, gdft_pbc_stress_res *out) {
         jp.xyz = xyz_p;
         jm.xyz = xyz_m;
         double ep = 0.0, enp = 0.0, em = 0.0, enm = 0.0;
-        if (pbc_energy_eval_ext(&jp, xyz_p, _PBC_STRESS_TOL, &ep, &enp, NULL, NULL, NULL, NULL, NULL, &iters, NULL) != 0
-            || pbc_energy_eval_ext(&jm, xyz_m, _PBC_STRESS_TOL, &em, &enm, NULL, NULL, NULL, NULL, NULL, &iters, NULL) != 0) {
+        if (pbc_scf_eval(&jp, xyz_p, _PBC_STRESS_TOL, &ep, &enp, NULL, NULL, nrnn, f_warm, NULL, 0, NULL, &iters, NULL) != 0
+            || pbc_scf_eval(&jm, xyz_m, _PBC_STRESS_TOL, &em, &enm, NULL, NULL, nrnn, f_warm, NULL, 0, NULL, &iters, NULL) != 0) {
             gdft_arena_free(smk);
             return -1;
         }

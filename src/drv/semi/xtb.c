@@ -134,95 +134,10 @@ typedef struct {
     double q0;
 } _xtb_shell;
 
-/* Fallback dense matrix multiply C = alpha * op(A) * op(B) + beta * C (row-major). */
-static void xtb_dgemm(const gdft_blas *bl, int ta, int tb, int64_t m, int64_t n, int64_t k,
+/* Row-major dense matrix multiply C = alpha * op(A) * op(B) + beta * C via BLAS. */
+static inline void xtb_dgemm(const gdft_blas *bl, int ta, int tb, int64_t m, int64_t n, int64_t k,
     double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
-    if (bl && bl->dgemm) {
-        bl->dgemm(ROW_MAJOR, ta ? TRANS : NO_TRANS, tb ? TRANS : NO_TRANS, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
-        return;
-    }
-    for (int64_t i = 0; i < m; i++) {
-        for (int64_t j = 0; j < n; j++) {
-            double s = 0.0;
-            for (int64_t p = 0; p < k; p++) {
-                const double av = ta ? a[p * lda + i] : a[i * lda + p];
-                const double bv = tb ? b[j * ldb + p] : b[p * ldb + j];
-                s += av * bv;
-            }
-            c[i * ldc + j] = (beta == 0.0 ? 0.0 : beta * c[i * ldc + j]) + alpha * s;
-        }
-    }
-}
-
-/* Fallback symmetric cyclic Jacobi eigensolver (row-wise eigenvectors, ascending eigenvalues). */
-static int xtb_eigh(const gdft_blas *bl, int64_t n, double *a, double *w) {
-    if (bl && bl->dsyevd)
-        return gdft_eigh(bl, n, a, w);
-    const gdft_mark mk = gdft_arena_mark();
-    double *v = gdft_take_zeros((size_t)(n * n) * sizeof(double));
-    if (!v) {
-        gdft_arena_free(mk);
-        return -1;
-    }
-    for (int64_t i = 0; i < n; i++)
-        v[i * n + i] = 1.0;
-    for (int sweep = 0; sweep < 60; sweep++) {
-        double off = 0.0;
-        for (int64_t p = 0; p < n; p++)
-            for (int64_t q = p + 1; q < n; q++)
-                off += a[p * n + q] * a[p * n + q];
-        if (off < 1e-28)
-            break;
-        for (int64_t p = 0; p < n; p++) {
-            for (int64_t q = p + 1; q < n; q++) {
-                const double apq = a[p * n + q];
-                if (fabs(apq) < 1e-16)
-                    continue;
-                const double tau = (a[q * n + q] - a[p * n + p]) / (2.0 * apq);
-                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
-                const double c = 1.0 / sqrt(1.0 + t * t);
-                const double s = t * c;
-                const double app = a[p * n + p], aqq = a[q * n + q];
-                a[p * n + p] = app - t * apq;
-                a[q * n + q] = aqq + t * apq;
-                a[p * n + q] = a[q * n + p] = 0.0;
-                for (int64_t k = 0; k < n; k++) {
-                    if (k == p || k == q)
-                        continue;
-                    const double akp = a[k * n + p], akq = a[k * n + q];
-                    a[k * n + p] = a[p * n + k] = c * akp - s * akq;
-                    a[k * n + q] = a[q * n + k] = s * akp + c * akq;
-                }
-                for (int64_t k = 0; k < n; k++) {
-                    const double vpk = v[p * n + k], vqk = v[q * n + k];
-                    v[p * n + k] = c * vpk - s * vqk;
-                    v[q * n + k] = s * vpk + c * vqk;
-                }
-            }
-        }
-    }
-    for (int64_t i = 0; i < n; i++)
-        w[i] = a[i * n + i];
-    /* Sort ascending */
-    for (int64_t i = 0; i < n; i++) {
-        int64_t best = i;
-        for (int64_t j = i + 1; j < n; j++)
-            if (w[j] < w[best])
-                best = j;
-        if (best != i) {
-            const double tw = w[i];
-            w[i] = w[best];
-            w[best] = tw;
-            for (int64_t k = 0; k < n; k++) {
-                const double tv = v[i * n + k];
-                v[i * n + k] = v[best * n + k];
-                v[best * n + k] = tv;
-            }
-        }
-    }
-    memcpy(a, v, (size_t)(n * n) * sizeof(double));
-    gdft_arena_free(mk);
-    return 0;
+    bl->dgemm(ROW_MAJOR, ta ? TRANS : NO_TRANS, tb ? TRANS : NO_TRANS, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
 /* Fallback small linear solver A*x = b (row-major n x n, destroys A, overwrites b). */
@@ -507,78 +422,15 @@ static void xtb_diis_mix(int nh, int m, double *const *x_hist, double *const *r_
     }
 }
 
-int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
-    const gdft_xtb_cfg *cfg, gdft_xtb_res *res, double *charges, double *grad) {
-    GDFT_SPAN_STAGE(sp_xtb, "xtb", "gfn2");
-    if (natm <= 0 || !z || !xyz || !res)
-        return -1;
-    memset(res, 0, sizeof(*res));
-    const int charge = cfg ? cfg->charge : 0;
-    const int spin = cfg ? cfg->spin : 0;
-    const int max_iter = (cfg && cfg->max_iter > 0) ? cfg->max_iter : _XTB_DEF_MAXIT;
-    const double etol = (cfg && cfg->etol > 0.0) ? cfg->etol : _XTB_DEF_ETOL;
-    const double qtol = (cfg && cfg->qtol > 0.0) ? cfg->qtol : _XTB_DEF_QTOL;
-    const double temp_k = (cfg && cfg->temp_k > 0.0) ? cfg->temp_k : 0.0;
+typedef struct {
+    int natm, nsh, nao, nelec, n_alpha, n_beta, charge, spin, unrestricted, max_iter;
+    double etol, qtol, temp_k;
+    const int *z, *ao_sh;
+    const double *xyz;
+    const _xtb_shell *sh;
+} _xtb_ctx;
 
-    const gdft_mark mk = gdft_arena_mark();
-    _xtb_shell *sh = gdft_take((size_t)(natm * _XTB_MAXSH_ATOM) * sizeof(_xtb_shell));
-    if (!sh) {
-        gdft_arena_free(mk);
-        return -2;
-    }
-    int nsh = 0, nao = 0, nelec_neutral = 0;
-    if (xtb_build_shells(natm, z, sh, &nsh, &nao, &nelec_neutral) != 0) {
-        gdft_arena_free(mk);
-        return -1;
-    }
-    const int nelec = nelec_neutral - charge;
-    if (nelec < 0 || nelec > 2 * nao || ((nelec + spin) & 1) != 0) {
-        gdft_arena_free(mk);
-        return -1;
-    }
-    const int n_alpha = (nelec + spin) / 2;
-    const int n_beta = (nelec - spin) / 2;
-    if (n_alpha < 0 || n_beta < 0 || n_alpha > nao || n_beta > nao) {
-        gdft_arena_free(mk);
-        return -1;
-    }
-    const int unrestricted = (spin != 0);
-    res->nao = nao;
-
-    const int64_t n = (int64_t)nao;
-    const int64_t nn = n * n;
-    double *cn = gdft_take_zeros((size_t)natm * sizeof(double));
-    double *S = gdft_take_zeros((size_t)nn * sizeof(double));
-    double *H0 = gdft_take_zeros((size_t)nn * sizeof(double));
-    double *X = gdft_take_zeros((size_t)nn * sizeof(double));
-    double *F = gdft_take_zeros((size_t)nn * sizeof(double));
-    double *T1 = gdft_take((size_t)nn * sizeof(double));
-    double *T2 = gdft_take((size_t)nn * sizeof(double));
-    double *C = gdft_take((size_t)nn * sizeof(double));
-    double *P = gdft_take_zeros((size_t)nn * sizeof(double));
-    double *Ps = unrestricted ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
-    double *W = gdft_take_zeros((size_t)nn * sizeof(double));
-    double *eps = gdft_take((size_t)n * sizeof(double));
-    double *occ = gdft_take((size_t)n * sizeof(double));
-    double *gamma = gdft_take_zeros((size_t)(nsh * nsh) * sizeof(double));
-    double *q_sh = gdft_take_zeros((size_t)nsh * sizeof(double));
-    double *q_sh_new = gdft_take_zeros((size_t)nsh * sizeof(double));
-    double *m_sh = unrestricted ? gdft_take_zeros((size_t)nsh * sizeof(double)) : NULL;
-    double *m_sh_new = unrestricted ? gdft_take_zeros((size_t)nsh * sizeof(double)) : NULL;
-    double *v_sh = gdft_take_zeros((size_t)nsh * sizeof(double));
-    double *vs_sh = unrestricted ? gdft_take_zeros((size_t)nsh * sizeof(double)) : NULL;
-    double *q_at = gdft_take_zeros((size_t)natm * sizeof(double));
-    int *ao_sh = gdft_take((size_t)nao * sizeof(int));
-    if (!cn || !S || !H0 || !X || !F || !T1 || !T2 || !C || !P || !W || !eps || !occ
-        || !gamma || !q_sh || !q_sh_new || !v_sh || !q_at || !ao_sh
-        || (unrestricted && (!Ps || !m_sh || !m_sh_new || !vs_sh))) {
-        gdft_arena_free(mk);
-        return -2;
-    }
-    for (int s = 0; s < nsh; s++)
-        for (int k = 0; k < sh[s].nao; k++)
-            ao_sh[sh[s].ao0 + k] = s;
-
+static void xtb_cn(int natm, const int *z, const double *xyz, double *cn) {
     /* 1. Coordination numbers CN_A */
     for (int a = 0; a < natm; a++) {
         const double ra = _XTB_TBL[z[a]].rcov;
@@ -594,6 +446,12 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
         }
     }
 
+}
+
+static void xtb_h0(int natm, const int *z, const double *xyz, int nsh, const _xtb_shell *sh, int nao,
+    const double *cn, double *S, double *H0) {
+    (void)natm;
+    const int64_t n = (int64_t)nao;
     /* 2. Overlap matrix S and extended Huckel Hamiltonian H0 */
     for (int i = 0; i < nao; i++)
         S[i * n + i] = 1.0;
@@ -642,20 +500,9 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
         }
     }
 
-    /* 3. Symmetric Lowdin orthogonalizer X = S^{-1/2} */
-    memcpy(T1, S, (size_t)nn * sizeof(double));
-    if (xtb_eigh(bl, n, T1, eps) != 0) {
-        gdft_arena_free(mk);
-        return -3;
-    }
-    for (int64_t k = 0; k < n; k++) {
-        const double inv_sq = (eps[k] > _XTB_S_TOL) ? (1.0 / sqrt(eps[k])) : 0.0;
-        for (int64_t i = 0; i < n; i++)
-            T2[k * n + i] = T1[k * n + i] * inv_sq;
-    }
-    /* X = U^T * diag(s^-1/2) * U where rows of T1 are eigenvectors */
-    xtb_dgemm(bl, 1, 0, n, n, n, 1.0, T1, n, T2, n, 0.0, X, n);
+}
 
+static void xtb_gamma(int nsh, const _xtb_shell *sh, const double *xyz, double *gamma) {
     /* 4. Shell-resolved Coulomb kernel gamma_{ab} */
     for (int sa = 0; sa < nsh; sa++) {
         const int a = sh[sa].atom;
@@ -675,6 +522,46 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
         }
     }
 
+}
+
+static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const double *S, const double *H0,
+    const double *gamma, double *P, double *Ps, double *W, double *q_sh, double *m_sh,
+    double *v_sh, double *vs_sh, double *q_at, double *charges, gdft_xtb_res *res,
+    double *e_el_out, double *e_h0_out, double *e_scc_out, int *it_out, int *conv_out) {
+    const int natm = c->natm, nsh = c->nsh, nao = c->nao, nelec = c->nelec;
+    const int n_alpha = c->n_alpha, n_beta = c->n_beta, charge = c->charge, spin = c->spin;
+    const int unrestricted = c->unrestricted, max_iter = c->max_iter;
+    const double etol = c->etol, qtol = c->qtol, temp_k = c->temp_k;
+    const int *z = c->z, *ao_sh = c->ao_sh;
+    const double *xyz = c->xyz;
+    const _xtb_shell *sh = c->sh;
+    const int64_t n = (int64_t)nao, nn = n * n;
+    const int grad = (W != NULL);
+
+    double *X = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *F = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *T1 = gdft_take((size_t)nn * sizeof(double));
+    double *T2 = gdft_take((size_t)nn * sizeof(double));
+    double *C = gdft_take((size_t)nn * sizeof(double));
+    double *eps = gdft_take((size_t)n * sizeof(double));
+    double *occ = gdft_take((size_t)n * sizeof(double));
+    double *q_sh_new = gdft_take_zeros((size_t)nsh * sizeof(double));
+    double *m_sh_new = unrestricted ? gdft_take_zeros((size_t)nsh * sizeof(double)) : NULL;
+    if (!X || !F || !T1 || !T2 || !C || !eps || !occ || !q_sh_new || (unrestricted && !m_sh_new))
+        return -2;
+    /* 3. Symmetric Lowdin orthogonalizer X = S^{-1/2} */
+    memcpy(T1, S, (size_t)nn * sizeof(double));
+    if (gdft_eigh(bl, n, T1, eps) != 0) {
+        return -3;
+    }
+    for (int64_t k = 0; k < n; k++) {
+        const double inv_sq = (eps[k] > _XTB_S_TOL) ? (1.0 / sqrt(eps[k])) : 0.0;
+        for (int64_t i = 0; i < n; i++)
+            T2[k * n + i] = T1[k * n + i] * inv_sq;
+    }
+    /* X = U^T * diag(s^-1/2) * U where rows of T1 are eigenvectors */
+    xtb_dgemm(bl, 1, 0, n, n, n, 1.0, T1, n, T2, n, 0.0, X, n);
+
     /* 5. Initial guess: uniform charge distribution */
     for (int s = 0; s < nsh; s++)
         q_sh[s] = (double)charge / (double)nsh;
@@ -690,14 +577,12 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
         x_hist[h] = gdft_take((size_t)nmix * sizeof(double));
         r_hist[h] = gdft_take((size_t)nmix * sizeof(double));
         if (!x_hist[h] || !r_hist[h]) {
-            gdft_arena_free(mk);
             return -2;
         }
     }
     double *x_cur = gdft_take((size_t)nmix * sizeof(double));
     double *x_nxt = gdft_take((size_t)nmix * sizeof(double));
     if (!x_cur || !x_nxt) {
-        gdft_arena_free(mk);
         return -2;
     }
 
@@ -748,8 +633,7 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
             /* F_orth = X * F * X */
             xtb_dgemm(bl, 0, 0, n, n, n, 1.0, X, n, F, n, 0.0, T1, n);
             xtb_dgemm(bl, 0, 0, n, n, n, 1.0, T1, n, X, n, 0.0, T2, n);
-            if (xtb_eigh(bl, n, T2, eps) != 0) {
-                gdft_arena_free(mk);
+            if (gdft_eigh(bl, n, T2, eps) != 0) {
                 return -3;
             }
             const int nel_sp = unrestricted ? (sp == 0 ? n_alpha : n_beta) : nelec;
@@ -922,8 +806,7 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
             }
             xtb_dgemm(bl, 0, 0, n, n, n, 1.0, X, n, F, n, 0.0, T1, n);
             xtb_dgemm(bl, 0, 0, n, n, n, 1.0, T1, n, X, n, 0.0, T2, n);
-            if (xtb_eigh(bl, n, T2, eps) != 0) {
-                gdft_arena_free(mk);
+            if (gdft_eigh(bl, n, T2, eps) != 0) {
                 return -3;
             }
             const int nel_sp = unrestricted ? (sp == 0 ? n_alpha : n_beta) : nelec;
@@ -960,12 +843,20 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
         res->dipole[2] += q_at[a] * xyz[3 * a + 2];
     }
 
+    *e_el_out = e_el;
+    *e_h0_out = e_h0;
+    *e_scc_out = e_scc;
+    *it_out = it;
+    *conv_out = conv;
+    return 0;
+}
+
+static int xtb_rep_disp(int natm, const int *z, const double *xyz, const double *cn,
+    double *e_rep_out, double *e_disp_out, double *de_dcn, double *grad) {
     /* 7. Pairwise nuclear repulsion E_rep and D4-style CN-dependent dispersion E_disp */
     double *c6_sqrt = gdft_take((size_t)natm * sizeof(double));
     double *dc6_dcn = gdft_take((size_t)natm * sizeof(double));
-    double *de_dcn = grad ? gdft_take_zeros((size_t)natm * sizeof(double)) : NULL;
-    if (!c6_sqrt || !dc6_dcn || (grad && !de_dcn)) {
-        gdft_arena_free(mk);
+    if (!c6_sqrt || !dc6_dcn) {
         return -2;
     }
     for (int a = 0; a < natm; a++) {
@@ -1042,6 +933,16 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
         }
     }
 
+    *e_rep_out = e_rep;
+    *e_disp_out = e_disp;
+    return 0;
+}
+
+static void xtb_grad(int natm, const int *z, const double *xyz, int nsh, const _xtb_shell *sh, int nao,
+    int unrestricted, const double *cn, const double *gamma, const double *P, const double *Ps,
+    const double *W, const double *q_sh, const double *v_sh, const double *vs_sh,
+    double *de_dcn, double *grad) {
+    const int64_t n = (int64_t)nao;
     /* 8. Exact analytic electronic gradient (H0 + Pulay + SCC + CN chain rule) */
     if (grad) {
         /* Diagonal H0 CN derivative */
@@ -1153,6 +1054,91 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
             }
         }
     }
+
+}
+
+int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
+    const gdft_xtb_cfg *cfg, gdft_xtb_res *res, double *charges, double *grad) {
+    GDFT_SPAN_STAGE(sp_xtb, "xtb", "gfn2");
+    if (!bl || !bl->dgemm || !bl->dsyevd || natm <= 0 || !z || !xyz || !res)
+        return -1;
+    memset(res, 0, sizeof(*res));
+    const int charge = cfg ? cfg->charge : 0;
+    const int spin = cfg ? cfg->spin : 0;
+    const int max_iter = (cfg && cfg->max_iter > 0) ? cfg->max_iter : _XTB_DEF_MAXIT;
+    const double etol = (cfg && cfg->etol > 0.0) ? cfg->etol : _XTB_DEF_ETOL;
+    const double qtol = (cfg && cfg->qtol > 0.0) ? cfg->qtol : _XTB_DEF_QTOL;
+    const double temp_k = (cfg && cfg->temp_k > 0.0) ? cfg->temp_k : 0.0;
+
+    const gdft_mark mk = gdft_arena_mark();
+    _xtb_shell *sh = gdft_take((size_t)(natm * _XTB_MAXSH_ATOM) * sizeof(_xtb_shell));
+    if (!sh) {
+        gdft_arena_free(mk);
+        return -2;
+    }
+    int nsh = 0, nao = 0, nelec_neutral = 0;
+    if (xtb_build_shells(natm, z, sh, &nsh, &nao, &nelec_neutral) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    const int nelec = nelec_neutral - charge;
+    const int n_alpha = (nelec + spin) / 2;
+    const int n_beta = (nelec - spin) / 2;
+    if (nelec < 0 || nelec > 2 * nao || ((nelec + spin) & 1) != 0
+        || n_alpha < 0 || n_beta < 0 || n_alpha > nao || n_beta > nao) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    const int unrestricted = (spin != 0);
+    res->nao = nao;
+
+    const int64_t n = (int64_t)nao, nn = n * n;
+    double *cn = gdft_take_zeros((size_t)natm * sizeof(double));
+    double *S = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *H0 = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *P = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *Ps = unrestricted ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
+    double *W = grad ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
+    double *gamma = gdft_take_zeros((size_t)(nsh * nsh) * sizeof(double));
+    double *q_sh = gdft_take_zeros((size_t)nsh * sizeof(double));
+    double *m_sh = unrestricted ? gdft_take_zeros((size_t)nsh * sizeof(double)) : NULL;
+    double *v_sh = gdft_take_zeros((size_t)nsh * sizeof(double));
+    double *vs_sh = unrestricted ? gdft_take_zeros((size_t)nsh * sizeof(double)) : NULL;
+    double *q_at = gdft_take_zeros((size_t)natm * sizeof(double));
+    double *de_dcn = grad ? gdft_take_zeros((size_t)natm * sizeof(double)) : NULL;
+    int *ao_sh = gdft_take((size_t)nao * sizeof(int));
+    if (!cn || !S || !H0 || !P || !gamma || !q_sh || !v_sh || !q_at || !ao_sh
+        || (grad && (!W || !de_dcn)) || (unrestricted && (!Ps || !m_sh || !vs_sh))) {
+        gdft_arena_free(mk);
+        return -2;
+    }
+    for (int s = 0; s < nsh; s++)
+        for (int k = 0; k < sh[s].nao; k++)
+            ao_sh[sh[s].ao0 + k] = s;
+
+    xtb_cn(natm, z, xyz, cn);
+    xtb_h0(natm, z, xyz, nsh, sh, nao, cn, S, H0);
+    xtb_gamma(nsh, sh, xyz, gamma);
+
+    const _xtb_ctx ctx = {
+        natm, nsh, nao, nelec, n_alpha, n_beta, charge, spin, unrestricted, max_iter,
+        etol, qtol, temp_k, z, ao_sh, xyz, sh
+    };
+    double e_el = 0.0, e_h0 = 0.0, e_scc = 0.0, e_rep = 0.0, e_disp = 0.0;
+    int it = 0, conv = 0;
+    int rc = xtb_scc(bl, &ctx, S, H0, gamma, P, Ps, W, q_sh, m_sh, v_sh, vs_sh, q_at, charges, res,
+        &e_el, &e_h0, &e_scc, &it, &conv);
+    if (rc != 0) {
+        gdft_arena_free(mk);
+        return rc;
+    }
+    rc = xtb_rep_disp(natm, z, xyz, cn, &e_rep, &e_disp, de_dcn, grad);
+    if (rc != 0) {
+        gdft_arena_free(mk);
+        return rc;
+    }
+    if (grad)
+        xtb_grad(natm, z, xyz, nsh, sh, nao, unrestricted, cn, gamma, P, Ps, W, q_sh, v_sh, vs_sh, de_dcn, grad);
 
     res->e_h0 = e_h0;
     res->e_scc = e_scc;

@@ -222,10 +222,7 @@ def _get_xtb_fn() -> Any:
 def _get_xtb_blas() -> Any:
     global _XTB_BLAS_PTR
     if _XTB_BLAS_PTR is None:
-        try:
-            _XTB_BLAS_PTR = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
-        except (GDFTError, OSError, RuntimeError):
-            _XTB_BLAS_PTR = None
+        _XTB_BLAS_PTR = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
     return _XTB_BLAS_PTR
 
 
@@ -336,18 +333,22 @@ class GFN2XTB:
         return self._run_c(need_grad=False)
 
     def run(self) -> GFN2XTB:
+        """Run GFN2-xTB SCC and return ``self``."""
         self.kernel()
         return self
 
     def energy_tot(self) -> float:
+        """Return the last computed total GFN2-xTB energy in Hartree."""
         return self.e_tot
 
     def mulliken_charges(self) -> np.ndarray:
+        """Return atomic Mulliken partial charges in elementary charges."""
         if self.charges is None:
             raise GDFTValidationError("GFN2XTB has not been run yet", code=ffi.GDFT_ERR_STATE, field="xtb")
         return self.charges.copy()
 
     def dip_moment(self, unit: str = "Debye") -> np.ndarray:
+        """Return the molecular dipole moment in ``"Debye"`` or atomic units."""
         if self._dip_au is None:
             raise GDFTValidationError("GFN2XTB has not been run yet", code=ffi.GDFT_ERR_STATE, field="xtb")
         u = unit.strip().lower()
@@ -358,11 +359,13 @@ class GFN2XTB:
         raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
 
     def nuc_grad_method(self) -> _GFN2XTBGradients:
+        """Return an analytic nuclear gradient driver for this GFN2-xTB object."""
         return _GFN2XTBGradients(self)
 
     Gradients = nuc_grad_method
 
     def as_ase_calculator(self) -> GFN2XTBCalculator:
+        """Wrap this GFN2-xTB configuration as an ASE ``Calculator``."""
         return GFN2XTBCalculator(
             charge=int(self.mol.charge),
             spin=int(self.mol.spin),
@@ -429,6 +432,7 @@ class GFN2XTBCalculator(_ASECalculator):
         properties: list[str] | None = None,
         system_changes: Any = _ase_all_changes,
     ) -> None:
+        """Evaluate GFN2-xTB energy (eV), forces (eV/Ang), dipole (e*Ang), and charges for ASE ``atoms``."""
         super().calculate(atoms, properties or ["energy"], system_changes)
         props = set(properties or ["energy"])
         syms = atoms.get_chemical_symbols()

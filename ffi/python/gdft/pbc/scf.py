@@ -110,7 +110,10 @@ def relax_cell(
     max_strain: float = 0.08,
     nthreads: int = 1,
 ) -> tuple[Cell, list[dict[str, Any]]]:
-    """Relax periodic cell lattice vectors using C11 Cauchy stress tensor with Barzilai-Borwein/backtracking steps."""
+    """Relax periodic cell lattice vectors to zero stress via C11 Cauchy stress and Barzilai-Borwein backtracking.
+
+    Returns ``(relaxed_cell, history)`` where each history entry records step, energy, volume, pressure, and max stress.
+    """
     cell._ensure_built()
     atoms_sym = [cell.atom_symbol(i) for i in range(cell.natm)]
     a_cur = np.asarray(cell.lattice_vectors(), dtype=np.float64).copy()

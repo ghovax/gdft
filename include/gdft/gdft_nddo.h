@@ -179,7 +179,7 @@ typedef struct {
  * acceleration, pairwise nuclear repulsion, and D4-style coordination-dependent dispersion.
  * All hot-path scratch buffers are allocated from the per-thread arena.
  *
- * @param[in]  bl      Optional BLAS/LAPACK dispatch table (NULL uses internal dense fallback).
+ * @param[in]  bl      BLAS/LAPACK dispatch table (must provide dgemm and dsyevd).
  * @param[in]  natm    Number of atoms.
  * @param[in]  z       Atomic numbers, length @p natm (supported: 1..36).
  * @param[in]  xyz     Nuclear coordinates in bohr, shape `(natm, 3)` row-major.
