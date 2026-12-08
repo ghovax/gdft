@@ -314,6 +314,7 @@ def run_cell(
                 basis=basis,
                 charge=spec.charge,
                 spin=spec.spin,
+                ecp=spec.extra.get("ecp"),
                 unit="Angstrom",
             )
             out = calc.fn(mol, spec) or {}
@@ -402,79 +403,29 @@ def load_pyscf_refs(
 
 def _eval_pyscf_cell(
     spec: MoleculeSpec, basis: str, cname: str
-) -> dict[str, float] | None:
-    """Run one calculation in PySCF and return reference scalar + wall_s, or None if unmapped."""
-    from pyscf import cc, dft, gto, mp, scf, tdscf
+) -> dict[str, Any] | None:
+    """Run one calculation in PySCF via its registered oracle and return metrics + wall_s."""
+    calc = get_calc(cname)
+    if calc.pyscf_fn is None:
+        return None
+    from pyscf import gto
 
     m = gto.M(
         atom=spec.atoms,
         basis=basis,
         charge=spec.charge,
         spin=spec.spin,
+        ecp=spec.extra.get("ecp"),
         unit="Angstrom",
         verbose=0,
     )
     t0 = time.perf_counter()
-    if cname == "sp_hf":
-        mf = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).density_fit().run()
-        e = float(mf.e_tot)
-    elif cname in ("sp_pbe", "sp_b3lyp", "sp_wb97xd", "sp_r2scan"):
-        xc = cname[3:]
-        mf = (
-            (dft.RKS(m, xc=xc) if spec.spin == 0 else dft.UKS(m, xc=xc))
-            .density_fit()
-            .run()
-        )
-        e = float(mf.e_tot)
-    elif cname in ("grad_pbe", "grad_b3lyp"):
-        xc = cname[5:]
-        mf = (
-            (dft.RKS(m, xc=xc) if spec.spin == 0 else dft.UKS(m, xc=xc))
-            .density_fit()
-            .run()
-        )
-        mf.nuc_grad_method().kernel()
-        e = float(mf.e_tot)
-    elif cname == "mp2":
-        mf = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).run()
-        e = float(mp.MP2(mf).run().e_tot)
-    elif cname == "ccsd":
-        mf = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).run()
-        e = float(cc.CCSD(mf).run().e_tot)
-    elif cname == "ccsd_t":
-        mf = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).run()
-        mycc = cc.CCSD(mf).run()
-        e = float(mycc.e_tot + mycc.ccsd_t())
-    elif cname in ("tda_b3lyp", "tddft_b3lyp"):
-        mf = (
-            (dft.RKS(m, xc="b3lyp") if spec.spin == 0 else dft.UKS(m, xc="b3lyp"))
-            .density_fit()
-            .run()
-        )
-        td = tdscf.TDA(mf) if cname == "tda_b3lyp" else tdscf.TDDFT(mf)
-        td.nstates = 3
-        td.kernel()
-        e = float(mf.e_tot)
-    elif cname in ("freq_pbe", "freq_b3lyp"):
-        xc = cname[5:]
-        mf = (
-            (dft.RKS(m, xc=xc) if spec.spin == 0 else dft.UKS(m, xc=xc))
-            .density_fit()
-            .run()
-        )
-        mf.Hessian().kernel()
-        e = float(mf.e_tot)
-    elif cname == "ddcosmo_b3lyp":
-        mf = (
-            (dft.RKS(m, xc="b3lyp") if spec.spin == 0 else dft.UKS(m, xc="b3lyp"))
-            .density_fit()
-            .ddCOSMO()
-            .run()
-        )
-        e = float(mf.e_tot)
-    else:
+    out = calc.pyscf_fn(m, spec)
+    if out is None:
         return None
-    return {"energy_ha": e, "wall_s": round(time.perf_counter() - t0, 6)}
+    rec: dict[str, Any] = {"wall_s": round(time.perf_counter() - t0, 6)}
+    rec.update(out)
+    return rec
 
 
 def record_pyscf_refs(

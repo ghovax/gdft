@@ -23,6 +23,7 @@ from matrix import (
     load_pyscf_refs,
     load_results,
     record_pyscf_refs,
+    run_cell,
     run_matrix,
     select_calcs,
     select_molecules,
@@ -253,3 +254,102 @@ def test_record_pyscf_refs(tmp_path: Path) -> None:
     )
     assert "h2__sto-3g__sp_pbe" in refs2
     assert "h2__sto-3g__sp_b3lyp" in refs2
+
+
+def test_expanded_chemical_coverage() -> None:
+    tags_present = {tag for m in MOLECULES for tag in m.tags}
+    for req in (
+        "closed_shell",
+        "open_shell",
+        "radical",
+        "triplet",
+        "cation",
+        "anion",
+        "hbond",
+        "pi_stack",
+        "nc",
+        "strained",
+        "ring",
+        "row2",
+        "row3",
+        "heavy",
+        "ecp",
+        "tm",
+    ):
+        assert req in tags_present, f"missing molecule tag: {req}"
+    ecp_mols = [m for m in MOLECULES if "ecp" in m.tags]
+    assert len(ecp_mols) >= 4
+    assert all(m.extra.get("ecp") for m in ecp_mols)
+    tiers = {m.tier for m in MOLECULES}
+    assert {"tiny", "small", "medium", "large"} <= tiers
+
+
+def test_expanded_calculations_and_oracles() -> None:
+    names = {c.name for c in CALCULATIONS}
+    for req in (
+        "sp_hf",
+        "sp_rohf",
+        "sp_lda",
+        "sp_pbe",
+        "sp_r2scan",
+        "sp_b3lyp",
+        "sp_pbe0",
+        "sp_cam_b3lyp",
+        "sp_wb97xd",
+        "sp_pbe_d3bj",
+        "sp_b3lyp_d3bj",
+        "pcm_b3lyp",
+        "cpcm_b3lyp",
+        "smd_b3lyp",
+        "ddcosmo_b3lyp",
+        "x2c_pbe",
+        "x2c_b3lyp",
+        "dkh2_pbe",
+        "grad_hf",
+        "grad_pbe",
+        "grad_b3lyp",
+        "grad_pbe0",
+        "grad_r2scan",
+        "grad_mp2",
+        "pcm_grad_b3lyp",
+        "freq_hf",
+        "freq_pbe",
+        "freq_b3lyp",
+        "freq_r2scan",
+        "opt_pbe",
+        "opt_b3lyp",
+        "opt_ase_pbe",
+        "tda_b3lyp",
+        "tda_triplet_b3lyp",
+        "tddft_b3lyp",
+        "tddft_triplet_b3lyp",
+        "tddft_cam_b3lyp",
+        "tda_grad_b3lyp",
+        "td_grad_b3lyp",
+        "mp2",
+        "ccsd",
+        "ccsd_t",
+        "eom_ccsd",
+        "casscf",
+        "dipole_hf",
+        "dipole_b3lyp",
+        "polar_hf",
+        "polar_b3lyp",
+        "nmr_hf",
+        "nmr_b3lyp",
+        "epr_b3lyp",
+        "stab_hf",
+        "stab_b3lyp",
+    ):
+        assert req in names, f"missing calculation: {req}"
+    oracles = [c for c in CALCULATIONS if c.pyscf_fn is not None]
+    assert len(oracles) >= 35
+
+
+def test_in_memory_new_cell_and_oracle() -> None:
+    res = run_cell("h2", "sp_pbe0", basis_override="sto-3g")
+    assert res.status == "ok"
+    assert res.energy_ha is not None
+    res_dip = run_cell("h2o", "dipole_hf", basis_override="sto-3g")
+    assert res_dip.status == "ok"
+    assert res_dip.metrics.get("dip_debye", 0.0) > 1.0

@@ -674,4 +674,601 @@ MOLECULES: list[MoleculeSpec] = [
         tags=frozenset({"biomolecule", "row2", "closed_shell"}),
         description="Glycyl-limonene phosphodiester",
     ),
+    # Additional closed-shell organics across small, medium, and large tiers.
+    MoleculeSpec(
+        name="c2h2",
+        atoms=(
+            "C  0.0000  0.0000 -0.6015\n"
+            "C  0.0000  0.0000  0.6015\n"
+            "H  0.0000  0.0000 -1.6645\n"
+            "H  0.0000  0.0000  1.6645"
+        ),
+        tier="tiny",
+        tags=frozenset({"alkyne", "linear", "closed_shell"}),
+        description="Acetylene",
+    ),
+    MoleculeSpec(
+        name="c2h5oh",
+        atoms=(
+            "C -1.1680 -0.2280  0.0000\n"
+            "C  0.2270  0.3710  0.0000\n"
+            "O  1.1580 -0.7170  0.0000\n"
+            "H -1.8940  0.5870  0.0000\n"
+            "H -1.3260 -0.8400  0.8900\n"
+            "H -1.3260 -0.8400 -0.8900\n"
+            "H  0.3910  1.0050  0.8800\n"
+            "H  0.3910  1.0050 -0.8800\n"
+            "H  2.0540 -0.3540  0.0000"
+        ),
+        tier="small",
+        tags=frozenset({"alcohol", "polar", "closed_shell"}),
+        description="Ethanol",
+    ),
+    MoleculeSpec(
+        name="ch3cooh",
+        atoms=(
+            "C -1.3850 -0.1060  0.0000\n"
+            "C  0.0890  0.1460  0.0000\n"
+            "O  0.6160  1.2360  0.0000\n"
+            "O  0.8050 -1.0030  0.0000\n"
+            "H -1.6130 -1.1720  0.0000\n"
+            "H -1.8290  0.3730  0.8750\n"
+            "H -1.8290  0.3730 -0.8750\n"
+            "H  1.7450 -0.7740  0.0000"
+        ),
+        tier="small",
+        tags=frozenset({"carbonyl", "acid", "polar", "closed_shell"}),
+        description="Acetic acid",
+    ),
+    MoleculeSpec(
+        name="pyridine",
+        atoms=(
+            "N  0.0000  0.0000  1.3750\n"
+            "C  0.0000  1.1420  0.6780\n"
+            "C  0.0000  1.1960 -0.7130\n"
+            "C  0.0000  0.0000 -1.4250\n"
+            "C  0.0000 -1.1960 -0.7130\n"
+            "C  0.0000 -1.1420  0.6780\n"
+            "H  0.0000  2.0560  1.2680\n"
+            "H  0.0000  2.1560 -1.2190\n"
+            "H  0.0000  0.0000 -2.5110\n"
+            "H  0.0000 -2.1560 -1.2190\n"
+            "H  0.0000 -2.0560  1.2680"
+        ),
+        tier="small",
+        tags=frozenset({"aromatic", "heterocycle", "closed_shell"}),
+        description="Pyridine",
+    ),
+    MoleculeSpec(
+        name="caffeine",
+        atoms=(
+            "N -1.3200  0.4780  0.0000\n"
+            "C -0.0560  1.0500  0.0000\n"
+            "C  1.0280  0.1750  0.0000\n"
+            "N  0.8620 -1.1940  0.0000\n"
+            "C -0.4020 -1.7880  0.0000\n"
+            "N -1.4720 -0.9080  0.0000\n"
+            "C  2.3590  0.5060  0.0000\n"
+            "N  2.9660 -0.6640  0.0000\n"
+            "C  2.0600 -1.6820  0.0000\n"
+            "O  0.0560  2.2750  0.0000\n"
+            "O -0.5780 -2.9960  0.0000\n"
+            "C -2.5360  1.2980  0.0000\n"
+            "C -2.8380 -1.4480  0.0000\n"
+            "C  4.4160 -0.8220  0.0000\n"
+            "H  2.8500  1.4700  0.0000\n"
+            "H -2.2660  2.3520  0.0000\n"
+            "H -3.1280  1.0640  0.8900\n"
+            "H -3.1280  1.0640 -0.8900\n"
+            "H -2.7900 -2.5380  0.0000\n"
+            "H -3.3720 -1.0960  0.8900\n"
+            "H -3.3720 -1.0960 -0.8900\n"
+            "H  4.6480 -1.8900  0.0000\n"
+            "H  4.8420 -0.3540  0.8900\n"
+            "H  4.8420 -0.3540 -0.8900"
+        ),
+        tier="medium",
+        tags=frozenset({"aromatic", "heterocycle", "organic", "drug", "closed_shell"}),
+        description="Caffeine",
+    ),
+    MoleculeSpec(
+        name="ibuprofen",
+        atoms=(
+            "C -1.3900 -0.1000  0.0000\n"
+            "C -0.6950  1.1050  0.0000\n"
+            "C  0.6950  1.1050  0.0000\n"
+            "C  1.3900 -0.1000  0.0000\n"
+            "C  0.6950 -1.3050  0.0000\n"
+            "C -0.6950 -1.3050  0.0000\n"
+            "C  2.9100 -0.1000  0.0000\n"
+            "C  3.4800  0.6500  1.2100\n"
+            "C  3.4800  0.5500 -1.2600\n"
+            "O  3.1000  1.6600 -1.5800\n"
+            "O  4.4500 -0.1600 -1.8800\n"
+            "C -2.9100 -0.1000  0.0000\n"
+            "C -3.5400 -0.8200  1.2000\n"
+            "C -5.0600 -0.8200  1.1200\n"
+            "C -3.0200 -2.2600  1.3000\n"
+            "H -1.2400  2.0450  0.0000\n"
+            "H  1.2400  2.0450  0.0000\n"
+            "H  1.2400 -2.2450  0.0000\n"
+            "H -1.2400 -2.2450  0.0000\n"
+            "H  3.2700 -1.1350  0.0000\n"
+            "H  3.1200  1.6800  1.2100\n"
+            "H  4.5700  0.6500  1.2100\n"
+            "H  3.1200  0.1500  2.1100\n"
+            "H  4.7500  0.3400 -2.6600\n"
+            "H -3.2700  0.9350  0.0000\n"
+            "H -3.2700 -0.5800 -0.9150\n"
+            "H -3.2400 -0.2600  2.0950\n"
+            "H -5.4800 -1.3300  1.9900\n"
+            "H -5.4200 -1.3300  0.2200\n"
+            "H -5.4200  0.2100  1.1200\n"
+            "H -3.4400 -2.7700  2.1700\n"
+            "H -1.9300 -2.2600  1.3800\n"
+            "H -3.3200 -2.8100  0.4050"
+        ),
+        tier="large",
+        tags=frozenset({"aromatic", "organic", "drug", "closed_shell"}),
+        description="Ibuprofen",
+    ),
+    # Charged ions (cations, anions, dianion).
+    MoleculeSpec(
+        name="h3o_cat",
+        atoms=(
+            "O  0.0000  0.0000  0.0700\n"
+            "H  0.0000  0.9350 -0.2200\n"
+            "H  0.8097 -0.4675 -0.2200\n"
+            "H -0.8097 -0.4675 -0.2200"
+        ),
+        charge=1,
+        tier="tiny",
+        tags=frozenset({"ion", "cation", "polar", "closed_shell"}),
+        description="Hydronium cation",
+    ),
+    MoleculeSpec(
+        name="cn_an",
+        atoms="C 0.0000 0.0000 -0.5850\nN 0.0000 0.0000 0.5850",
+        charge=-1,
+        tier="tiny",
+        tags=frozenset({"ion", "anion", "diatomic", "linear", "closed_shell"}),
+        description="Cyanide anion",
+    ),
+    MoleculeSpec(
+        name="so4_di_an",
+        atoms=(
+            "S  0.0000  0.0000  0.0000\n"
+            "O  0.8600  0.8600  0.8600\n"
+            "O -0.8600 -0.8600  0.8600\n"
+            "O -0.8600  0.8600 -0.8600\n"
+            "O  0.8600 -0.8600 -0.8600"
+        ),
+        charge=-2,
+        tier="tiny",
+        tags=frozenset({"ion", "anion", "tetrahedral", "row2", "closed_shell"}),
+        description="Sulfate dianion",
+    ),
+    MoleculeSpec(
+        name="ch3coo_an",
+        atoms=(
+            "C -1.3500  0.0000  0.0000\n"
+            "C  0.1900  0.0000  0.0000\n"
+            "O  0.7700  1.1200  0.0000\n"
+            "O  0.7700 -1.1200  0.0000\n"
+            "H -1.7200  1.0280  0.0000\n"
+            "H -1.7200 -0.5140  0.8900\n"
+            "H -1.7200 -0.5140 -0.8900"
+        ),
+        charge=-1,
+        tier="small",
+        tags=frozenset({"ion", "anion", "carbonyl", "closed_shell"}),
+        description="Acetate anion",
+    ),
+    MoleculeSpec(
+        name="ch3nh3_cat",
+        atoms=(
+            "C -0.7550  0.0000  0.0000\n"
+            "N  0.7450  0.0000  0.0000\n"
+            "H -1.1200  1.0250  0.0000\n"
+            "H -1.1200 -0.5125  0.8877\n"
+            "H -1.1200 -0.5125 -0.8877\n"
+            "H  1.1100 -0.9600  0.0000\n"
+            "H  1.1100  0.4800  0.8314\n"
+            "H  1.1100  0.4800 -0.8314"
+        ),
+        charge=1,
+        tier="small",
+        tags=frozenset({"ion", "cation", "polar", "closed_shell"}),
+        description="Methylammonium cation",
+    ),
+    MoleculeSpec(
+        name="c6h5o_an",
+        atoms=(
+            "O  0.0000  0.0000  2.6800\n"
+            "C  0.0000  0.0000  1.4000\n"
+            "C  0.0000  1.2200  0.6600\n"
+            "C  0.0000  1.2050 -0.7300\n"
+            "C  0.0000  0.0000 -1.4400\n"
+            "C  0.0000 -1.2050 -0.7300\n"
+            "C  0.0000 -1.2200  0.6600\n"
+            "H  0.0000  2.1550  1.2150\n"
+            "H  0.0000  2.1550 -1.2650\n"
+            "H  0.0000  0.0000 -2.5300\n"
+            "H  0.0000 -2.1550 -1.2650\n"
+            "H  0.0000 -2.1550  1.2150"
+        ),
+        charge=-1,
+        tier="small",
+        tags=frozenset({"ion", "anion", "aromatic", "closed_shell"}),
+        description="Phenoxide anion",
+    ),
+    # Open-shell doublets, triplets, and radical ions.
+    MoleculeSpec(
+        name="no_rad",
+        atoms="N 0.0000 0.0000 -0.5754\nO 0.0000 0.0000 0.5754",
+        spin=1,
+        tier="tiny",
+        tags=frozenset({"open_shell", "radical", "diatomic"}),
+        description="Nitric oxide doublet radical",
+    ),
+    MoleculeSpec(
+        name="no2_rad",
+        atoms=(
+            "N  0.0000  0.0000  0.3200\n"
+            "O  0.0000  1.0980 -0.1400\n"
+            "O  0.0000 -1.0980 -0.1400"
+        ),
+        spin=1,
+        tier="tiny",
+        tags=frozenset({"open_shell", "radical", "bent"}),
+        description="Nitrogen dioxide doublet radical",
+    ),
+    MoleculeSpec(
+        name="ch2_trip",
+        atoms=(
+            "C  0.0000  0.0000  0.1050\n"
+            "H  0.0000  0.9920 -0.3150\n"
+            "H  0.0000 -0.9920 -0.3150"
+        ),
+        spin=2,
+        tier="tiny",
+        tags=frozenset({"open_shell", "triplet", "carbene"}),
+        description="Triplet methylene carbene",
+    ),
+    MoleculeSpec(
+        name="o2_an_rad",
+        atoms="O 0.0000 0.0000 -0.6750\nO 0.0000 0.0000 0.6750",
+        charge=-1,
+        spin=1,
+        tier="tiny",
+        tags=frozenset({"open_shell", "radical", "ion", "anion", "diatomic"}),
+        description="Superoxide radical anion",
+    ),
+    MoleculeSpec(
+        name="c2h5_rad",
+        atoms=(
+            "C -0.7450  0.0000  0.0000\n"
+            "C  0.7450  0.0000  0.0000\n"
+            "H -1.1400  1.0200  0.0000\n"
+            "H -1.1400 -0.5100  0.8830\n"
+            "H -1.1400 -0.5100 -0.8830\n"
+            "H  1.2900  0.9350  0.0000\n"
+            "H  1.2900 -0.9350  0.0000"
+        ),
+        spin=1,
+        tier="small",
+        tags=frozenset({"open_shell", "radical", "alkane"}),
+        description="Ethyl doublet radical",
+    ),
+    MoleculeSpec(
+        name="allyl_rad",
+        atoms=(
+            "C  0.0000  0.0000  0.4100\n"
+            "C  0.0000  1.2250 -0.2200\n"
+            "C  0.0000 -1.2250 -0.2200\n"
+            "H  0.0000  0.0000  1.4950\n"
+            "H  0.0000  2.1450  0.3550\n"
+            "H  0.0000  1.2950 -1.3050\n"
+            "H  0.0000 -2.1450  0.3550\n"
+            "H  0.0000 -1.2950 -1.3050"
+        ),
+        spin=1,
+        tier="small",
+        tags=frozenset({"open_shell", "radical", "conjugated"}),
+        description="Allyl conjugated doublet radical",
+    ),
+    # Non-covalent, hydrogen-bonded, dispersion, and pi-stacked complexes.
+    MoleculeSpec(
+        name="nh3_h2o",
+        atoms=(
+            "N -1.5600  0.0000  0.0000\n"
+            "H -1.9400  0.9400  0.0000\n"
+            "H -1.9400 -0.4700  0.8140\n"
+            "H -1.9400 -0.4700 -0.8140\n"
+            "O  1.4200  0.0000  0.0000\n"
+            "H  0.4500  0.0000  0.0000\n"
+            "H  1.7400  0.9100  0.0000"
+        ),
+        tier="small",
+        tags=frozenset({"hbond", "dimer", "nc", "closed_shell"}),
+        description="Ammonia-water hydrogen-bonded complex",
+    ),
+    MoleculeSpec(
+        name="formic_dimer",
+        atoms=(
+            "C -1.9000  0.0000  0.0000\n"
+            "O -1.2900  1.0600  0.0000\n"
+            "O -1.2900 -1.1800  0.0000\n"
+            "H -2.9900  0.0000  0.0000\n"
+            "H -0.2900 -1.1000  0.0000\n"
+            "C  1.9000  0.0000  0.0000\n"
+            "O  1.2900 -1.0600  0.0000\n"
+            "O  1.2900  1.1800  0.0000\n"
+            "H  2.9900  0.0000  0.0000\n"
+            "H  0.2900  1.1000  0.0000"
+        ),
+        tier="small",
+        tags=frozenset({"hbond", "dimer", "nc", "closed_shell"}),
+        description="Doubly hydrogen-bonded formic acid dimer",
+    ),
+    MoleculeSpec(
+        name="ch4_dimer",
+        atoms=(
+            "C -1.8200  0.0000  0.0000\n"
+            "H -1.1909  0.6291  0.6291\n"
+            "H -2.4491 -0.6291  0.6291\n"
+            "H -2.4491  0.6291 -0.6291\n"
+            "H -1.1909 -0.6291 -0.6291\n"
+            "C  1.8200  0.0000  0.0000\n"
+            "H  2.4491  0.6291  0.6291\n"
+            "H  1.1909 -0.6291  0.6291\n"
+            "H  1.1909  0.6291 -0.6291\n"
+            "H  2.4491 -0.6291 -0.6291"
+        ),
+        tier="small",
+        tags=frozenset({"dimer", "nc", "dispersion", "closed_shell"}),
+        description="Dispersion-bound methane dimer",
+    ),
+    MoleculeSpec(
+        name="c2h4_dimer",
+        atoms=(
+            "C  0.0000 -0.6695 -1.8500\n"
+            "C  0.0000  0.6695 -1.8500\n"
+            "H  0.9289 -1.2321 -1.8500\n"
+            "H -0.9289 -1.2321 -1.8500\n"
+            "H  0.9289  1.2321 -1.8500\n"
+            "H -0.9289  1.2321 -1.8500\n"
+            "C  0.0000 -0.6695  1.8500\n"
+            "C  0.0000  0.6695  1.8500\n"
+            "H  0.9289 -1.2321  1.8500\n"
+            "H -0.9289 -1.2321  1.8500\n"
+            "H  0.9289  1.2321  1.8500\n"
+            "H -0.9289  1.2321  1.8500"
+        ),
+        tier="small",
+        tags=frozenset({"dimer", "nc", "pi_stack", "closed_shell"}),
+        description="Parallel pi-stacked ethylene dimer",
+    ),
+    # Strained rings and cages.
+    MoleculeSpec(
+        name="cyclopropane",
+        atoms=(
+            "C  0.0000  0.8718  0.0000\n"
+            "C  0.7550 -0.4359  0.0000\n"
+            "C -0.7550 -0.4359  0.0000\n"
+            "H  0.0000  1.4500  0.9100\n"
+            "H  0.0000  1.4500 -0.9100\n"
+            "H  1.2557 -0.7250  0.9100\n"
+            "H  1.2557 -0.7250 -0.9100\n"
+            "H -1.2557 -0.7250  0.9100\n"
+            "H -1.2557 -0.7250 -0.9100"
+        ),
+        tier="small",
+        tags=frozenset({"strained", "ring", "alkane", "closed_shell"}),
+        description="Cyclopropane strained three-membered ring",
+    ),
+    MoleculeSpec(
+        name="oxirane",
+        atoms=(
+            "O  0.0000  0.0000  0.7900\n"
+            "C  0.0000  0.7350 -0.4400\n"
+            "C  0.0000 -0.7350 -0.4400\n"
+            "H  0.9200  1.2700 -0.6600\n"
+            "H -0.9200  1.2700 -0.6600\n"
+            "H  0.9200 -1.2700 -0.6600\n"
+            "H -0.9200 -1.2700 -0.6600"
+        ),
+        tier="small",
+        tags=frozenset({"strained", "ring", "heterocycle", "closed_shell"}),
+        description="Oxirane (ethylene oxide) strained epoxide ring",
+    ),
+    MoleculeSpec(
+        name="cyclobutane",
+        atoms=(
+            "C  0.7750  0.7750  0.0800\n"
+            "C -0.7750  0.7750 -0.0800\n"
+            "C -0.7750 -0.7750  0.0800\n"
+            "C  0.7750 -0.7750 -0.0800\n"
+            "H  1.3300  1.3300 -0.6800\n"
+            "H  1.1500  1.1500  1.0350\n"
+            "H -1.3300  1.3300  0.6800\n"
+            "H -1.1500  1.1500 -1.0350\n"
+            "H -1.3300 -1.3300 -0.6800\n"
+            "H -1.1500 -1.1500  1.0350\n"
+            "H  1.3300 -1.3300  0.6800\n"
+            "H  1.1500 -1.1500 -1.0350"
+        ),
+        tier="small",
+        tags=frozenset({"strained", "ring", "alkane", "closed_shell"}),
+        description="Puckered cyclobutane ring",
+    ),
+    MoleculeSpec(
+        name="cubane",
+        atoms=(
+            "C  0.7850  0.7850  0.7850\n"
+            "C  0.7850  0.7850 -0.7850\n"
+            "C  0.7850 -0.7850  0.7850\n"
+            "C  0.7850 -0.7850 -0.7850\n"
+            "C -0.7850  0.7850  0.7850\n"
+            "C -0.7850  0.7850 -0.7850\n"
+            "C -0.7850 -0.7850  0.7850\n"
+            "C -0.7850 -0.7850 -0.7850\n"
+            "H  1.4140  1.4140  1.4140\n"
+            "H  1.4140  1.4140 -1.4140\n"
+            "H  1.4140 -1.4140  1.4140\n"
+            "H  1.4140 -1.4140 -1.4140\n"
+            "H -1.4140  1.4140  1.4140\n"
+            "H -1.4140  1.4140 -1.4140\n"
+            "H -1.4140 -1.4140  1.4140\n"
+            "H -1.4140 -1.4140 -1.4140"
+        ),
+        tier="medium",
+        tags=frozenset({"strained", "ring", "cage", "closed_shell"}),
+        description="Cubane strained polyhedral hydrocarbon",
+    ),
+    # Second/third-row main-group, heavy-element ECP, and transition-metal complexes.
+    MoleculeSpec(
+        name="h2s",
+        atoms=(
+            "S  0.0000  0.0000  0.1030\n"
+            "H  0.0000  0.9616 -0.8240\n"
+            "H  0.0000 -0.9616 -0.8240"
+        ),
+        tier="tiny",
+        tags=frozenset({"polar", "row2", "closed_shell"}),
+        description="Hydrogen sulfide",
+    ),
+    MoleculeSpec(
+        name="ph3",
+        atoms=(
+            "P  0.0000  0.0000  0.1250\n"
+            "H  0.0000  1.1880 -0.6400\n"
+            "H  1.0288 -0.5940 -0.6400\n"
+            "H -1.0288 -0.5940 -0.6400"
+        ),
+        tier="tiny",
+        tags=frozenset({"polar", "row2", "closed_shell"}),
+        description="Phosphine",
+    ),
+    MoleculeSpec(
+        name="h2se",
+        atoms=(
+            "Se 0.0000  0.0000  0.0600\n"
+            "H  0.0000  1.0450 -0.9700\n"
+            "H  0.0000 -1.0450 -0.9700"
+        ),
+        tier="tiny",
+        tags=frozenset({"polar", "row3", "heavy", "closed_shell"}),
+        description="Hydrogen selenide",
+    ),
+    MoleculeSpec(
+        name="hi_ecp",
+        atoms="I 0.0000 0.0000 0.0000\nH 0.0000 0.0000 1.6090",
+        basis="def2-svp",
+        tier="tiny",
+        tags=frozenset({"diatomic", "polar", "heavy", "ecp", "closed_shell"}),
+        description="Hydrogen iodide with def2-SVP effective core potential",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="i2_ecp",
+        atoms="I 0.0000 0.0000 -1.3330\nI 0.0000 0.0000 1.3330",
+        basis="def2-svp",
+        tier="tiny",
+        tags=frozenset({"diatomic", "heavy", "ecp", "closed_shell"}),
+        description="Molecular iodine with def2-SVP effective core potential",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="pd_h2_ecp",
+        atoms=(
+            "Pd 0.0000  0.0000  0.0000\n"
+            "H  0.0000  0.4200  1.6600\n"
+            "H  0.0000 -0.4200  1.6600"
+        ),
+        basis="def2-svp",
+        tier="tiny",
+        tags=frozenset({"tm", "heavy", "ecp", "closed_shell"}),
+        description="Palladium dihydrogen 4d complex with def2-SVP ECP",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="pd_cl2_nh3_2_ecp",
+        atoms=(
+            "Pd  0.0000  0.0000  0.0000\n"
+            "Cl  1.6400  1.6400  0.0000\n"
+            "Cl -1.6400  1.6400  0.0000\n"
+            "N   1.4500 -1.4500  0.0000\n"
+            "N  -1.4500 -1.4500  0.0000\n"
+            "H   2.3600 -1.0000  0.0000\n"
+            "H   1.3600 -2.0200  0.8300\n"
+            "H   1.3600 -2.0200 -0.8300\n"
+            "H  -2.3600 -1.0000  0.0000\n"
+            "H  -1.3600 -2.0200  0.8300\n"
+            "H  -1.3600 -2.0200 -0.8300"
+        ),
+        basis="def2-svp",
+        tier="small",
+        tags=frozenset({"tm", "heavy", "ecp", "closed_shell"}),
+        description="cis-Pd(NH3)2Cl2 square-planar 4d complex with def2-SVP ECP",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="fe_co5",
+        atoms=(
+            "Fe  0.0000  0.0000  0.0000\n"
+            "C   0.0000  0.0000  1.8100\n"
+            "O   0.0000  0.0000  2.9500\n"
+            "C   0.0000  0.0000 -1.8100\n"
+            "O   0.0000  0.0000 -2.9500\n"
+            "C   1.8200  0.0000  0.0000\n"
+            "O   2.9600  0.0000  0.0000\n"
+            "C  -0.9100  1.5762  0.0000\n"
+            "O  -1.4800  2.5634  0.0000\n"
+            "C  -0.9100 -1.5762  0.0000\n"
+            "O  -1.4800 -2.5634  0.0000"
+        ),
+        tier="small",
+        tags=frozenset({"tm", "organometallic", "closed_shell"}),
+        description="Iron pentacarbonyl Fe(CO)5",
+    ),
+    MoleculeSpec(
+        name="cr_co6",
+        atoms=(
+            "Cr  0.0000  0.0000  0.0000\n"
+            "C   1.9150  0.0000  0.0000\n"
+            "O   3.0550  0.0000  0.0000\n"
+            "C  -1.9150  0.0000  0.0000\n"
+            "O  -3.0550  0.0000  0.0000\n"
+            "C   0.0000  1.9150  0.0000\n"
+            "O   0.0000  3.0550  0.0000\n"
+            "C   0.0000 -1.9150  0.0000\n"
+            "O   0.0000 -3.0550  0.0000\n"
+            "C   0.0000  0.0000  1.9150\n"
+            "O   0.0000  0.0000  3.0550\n"
+            "C   0.0000  0.0000 -1.9150\n"
+            "O   0.0000  0.0000 -3.0550"
+        ),
+        tier="medium",
+        tags=frozenset({"tm", "organometallic", "closed_shell"}),
+        description="Chromium hexacarbonyl Cr(CO)6",
+    ),
+    MoleculeSpec(
+        name="cu_nh3_2_cat",
+        atoms=(
+            "Cu  0.0000  0.0000  0.0000\n"
+            "N   0.0000  0.0000  1.9200\n"
+            "N   0.0000  0.0000 -1.9200\n"
+            "H   0.9500  0.0000  2.2900\n"
+            "H  -0.4750  0.8227  2.2900\n"
+            "H  -0.4750 -0.8227  2.2900\n"
+            "H   0.9500  0.0000 -2.2900\n"
+            "H  -0.4750  0.8227 -2.2900\n"
+            "H  -0.4750 -0.8227 -2.2900"
+        ),
+        charge=1,
+        tier="small",
+        tags=frozenset({"tm", "ion", "cation", "closed_shell"}),
+        description="Diamminecopper(I) linear transition-metal cation",
+    ),
 ]
