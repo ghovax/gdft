@@ -6,6 +6,7 @@
 #include <omp.h>
 #endif
 #include "gdft_arena.h"
+#include "gdft_parallel.h"
 #include "gdft_blas.h"
 #include "gdft/gdft_la.h"
 
@@ -110,7 +111,6 @@ static void *met_zalloc64(size_t bytes) {
 
 void gdft_metfac_free(gdft_metfac *mf) {
     GDFT_SPAN_FN("ints");
-    if (mf->h2_ulv) gdft_h2_ulv_free((gdft_h2_ulv *)mf->h2_ulv);
     if (mf->lowf != mf->low) free(mf->lowf); free(mf->low), free(mf->scl), free(mf->rm12);
     memset(mf, 0, sizeof(*mf));
 }
@@ -165,81 +165,6 @@ int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t na
     return mf->nfit;
 }
 
-typedef struct {
-    const double *metric;
-    const double *scl;
-    int64_t naux;
-} met_h2_ctx_t;
-
-static double met_h2_kernel(int64_t i, int64_t j, const void *vctx) {
-    const met_h2_ctx_t *c = (const met_h2_ctx_t *)vctx;
-    return c->scl[i] * c->metric[i * c->naux + j] * c->scl[j];
-}
-
-int64_t gdft_metfac_init_h2(const double *metric, const double *aux_coords3, int64_t naux, double tol,
-    gdft_metfac *mf, int64_t nthreads) {
-    GDFT_SPAN_FN("ints");
-    GDFT_SPAN_N("naux", naux);
-    *mf = (gdft_metfac) { .naux = naux };
-    if (naux <= 0 || !aux_coords3 || !finmet(metric, naux))
-        return 0;
-    double *scl = met_alloc64((size_t)naux * sizeof(double));
-    if (!scl)
-        return 0;
-    for (int64_t i = 0; i < naux; i++)
-        scl[i] = 1.0 / sqrt(metric[i * naux + i]);
-    met_h2_ctx_t ctx = { metric, scl, naux };
-    gdft_h2_ulv *H = NULL;
-    const int nth = nthreads > 0 ? (int)nthreads : 1;
-    const int64_t leaf_sz = (naux >= 128) ? 32 : 16;
-    if (gdft_h2_ulv_build(naux, aux_coords3, met_h2_kernel, &ctx, leaf_sz, 0.8, 1e-10, &H, nth) != 0
-        || gdft_h2_ulv_factor(H, tol > 0.0 ? tol : 1e-12, nth) != 0) {
-        if (H)
-            gdft_h2_ulv_free(H);
-        free(scl);
-        return 0;
-    }
-    mf->scl = scl;
-    mf->h2_ulv = H;
-    mf->nfit = naux;
-    return naux;
-}
-
-static int met_h2_apply_invsqrt_cols(const gdft_metfac *mf, int64_t m, const double *in, double *out,
-    int pre_scale, int post_scale, int64_t nthreads) {
-    const int64_t n = mf->naux;
-    const gdft_mark mk = gdft_arena_mark();
-    double *x = gdft_take((size_t)n * sizeof(double));
-    double *y = gdft_take((size_t)n * sizeof(double));
-    if (!x || !y) {
-        gdft_arena_free(mk);
-        return 1;
-    }
-    const int nth = nthreads > 0 ? (int)nthreads : 1;
-    for (int64_t c = 0; c < m; c++) {
-        if (pre_scale) {
-            for (int64_t p = 0; p < n; p++)
-                x[p] = mf->scl[p] * in[p * m + c];
-        } else {
-            for (int64_t p = 0; p < n; p++)
-                x[p] = in[p * m + c];
-        }
-        if (gdft_h2_ulv_apply_invsqrt((const gdft_h2_ulv *)mf->h2_ulv, 1, x, y, 1e-10, nth) != 0) {
-            gdft_arena_free(mk);
-            return 1;
-        }
-        if (post_scale) {
-            for (int64_t p = 0; p < n; p++)
-                out[p * m + c] = mf->scl[p] * y[p];
-        } else {
-            for (int64_t p = 0; p < n; p++)
-                out[p * m + c] = y[p];
-        }
-    }
-    gdft_arena_free(mk);
-    return 0;
-}
-
 static void rowscl(const gdft_metfac *mf, double *x, int64_t cnt) {
     for (int64_t m = 0; m < cnt; m++)
         for (int64_t p = 0; p < mf->naux; p++)
@@ -251,55 +176,43 @@ void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, 
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
     rowscl(mf, x, cnt);
-    if (mf->h2_ulv) {
-        const gdft_mark mk = gdft_arena_mark();
-        double *y = gdft_take((size_t)(cnt * n) * sizeof(double));
-        if (y && gdft_h2_ulv_apply_inv((const gdft_h2_ulv *)mf->h2_ulv, cnt, x, y, 1) == 0) {
-            memcpy(x, y, (size_t)(cnt * n) * sizeof(double));
-            rowscl(mf, x, cnt);
-        }
-        gdft_arena_free(mk);
-        return;
-    }
     blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, TRANS, NON_UNIT, cnt, n, 1.0, mf->low, n, x, n);
     blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, n, 1.0, mf->low, n, x, n);
     rowscl(mf, x, cnt);
 }
 
-/* x (cnt, naux) <- R x of projections onto the orthonormal factors, R = D L^-T, Cholesky factors only. Float32 holds
- * here, unlike in gdft_metfac_solve: the result feeds gradient weights, not the SCF fixed point. */
+/* x (cnt, naux) <- R x of projections onto the orthonormal factors, R = D L^-T, Cholesky factors only. */
 void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt) {
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
-    if (mf->h2_ulv) {
-        const gdft_mark mk = gdft_arena_mark();
-        double *y = gdft_take((size_t)(cnt * n) * sizeof(double));
-        if (y && gdft_h2_ulv_apply_invsqrt((const gdft_h2_ulv *)mf->h2_ulv, cnt, x, y, 1e-10, 1) == 0) {
-            memcpy(x, y, (size_t)(cnt * n) * sizeof(double));
-            rowscl(mf, x, cnt);
-        }
-        gdft_arena_free(mk);
-        return;
-    }
     blas->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, cnt, n, 1.0, mf->lowf, n, x, n);
     for (int64_t m = 0; m < cnt; m++)
         for (int64_t p = 0; p < n; p++)
-            x[m * n + p] *= (double)mf->scl[p];
+            x[m * n + p] *= mf->scl[p];
 }
 
-enum { TRSM_NB = 64 }; /* right-hand sides of one threaded triangular solve (L2-resident, 8x lower RSS) */
+enum { TRSM_NB = 256 }; /* right-hand sides of one threaded triangular solve */
 
-static inline void put_raw(void *raw, int wide, int64_t at, double val) {
-    if (wide)
-        ((double *)raw)[at] = val;
-    else
-        ((double *)raw)[at] = (double)val;
-}
-
-/* Transform raw <- L^-1 D raw (naux, pairs) with threads owning column blocks, solved against the equilibrated factor. */
-static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs, void *raw, int wide_in,
-    int64_t nthreads) {
+/* Transform raw <- L^-1 D raw (naux, pairs) in place against the equilibrated Cholesky factor.
+ * On multithreaded BLAS without set_threads (Accelerate), scale rows in parallel and run one
+ * direct BLAS-3 dtrsm in place to avoid OpenMP/GCD oversubscription and strip copies. */
+static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs, double *raw, int64_t nthreads) {
     const int64_t n = mf->naux;
+    if (n <= 0 || pairs <= 0)
+        return 0;
+    const double *restrict scl = mf->scl;
+    if (!blas->set_threads && !gdft_blas_single_thr()) {
+#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1 && n * pairs >= 8192)
+        for (int64_t p = 0; p < n; p++) {
+            const double sp = scl[p];
+            double *restrict rp = raw + p * pairs;
+            GDFT_SIMD_GCC(omp simd)
+            for (int64_t e = 0; e < pairs; e++)
+                rp[e] *= sp;
+        }
+        blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, pairs, 1.0, mf->low, n, raw, pairs);
+        return 0;
+    }
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
@@ -313,22 +226,20 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
         GDFT_SPAN_WORK("ints");
         double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
         loc_fail = !blk;
-#pragma omp for schedule(static)
+#pragma omp for schedule(guided)
         for (int64_t h0 = 0; h0 < pairs; h0 += TRSM_NB) {
             if (loc_fail)
                 continue;
             const int64_t wid = pairs - h0 < TRSM_NB ? pairs - h0 : TRSM_NB;
-            /* Skip AO pairs screened to zero by gdft_3c_pack: L^-1 * 0 = 0 identically. */
-            const double *restrict scl = mf->scl;
             unsigned char col_nz[TRSM_NB];
             memset(col_nz, 0, (size_t)wid);
             for (int64_t p = 0; p < n; p++) {
-                const int64_t at = p * pairs + h0;
                 const double sp = scl[p];
+                const double *restrict rp = raw + p * pairs + h0;
                 double *restrict bp = blk + p * wid;
                 GDFT_SIMD_GCC(omp simd)
                 for (int64_t e = 0; e < wid; e++) {
-                    const double v = wide_in ? ((const double *)raw)[at + e] : (double)((const double *)raw)[at + e];
+                    const double v = rp[e];
                     col_nz[e] |= (unsigned char)(v != 0.0);
                     bp[e] = sp * v;
                 }
@@ -341,11 +252,8 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 continue;
             if (n_nz == wid) {
                 blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, blk, wid);
-                for (int64_t p = 0; p < n; p++) {
-                    const double *restrict bp = blk + p * wid;
-                    for (int64_t e = 0; e < wid; e++)
-                        put_raw(raw, wide_in, p * pairs + h0 + e, bp[e]);
-                }
+                for (int64_t p = 0; p < n; p++)
+                    memcpy(raw + p * pairs + h0, blk + p * wid, (size_t)wid * sizeof(double));
             } else {
                 for (int64_t p = 0; p < n; p++) {
                     const double *src = blk + p * wid;
@@ -356,8 +264,9 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, n_nz, 1.0, mf->low, n, blk, n_nz);
                 for (int64_t p = 0; p < n; p++) {
                     const double *bp = blk + p * n_nz;
+                    double *rp = raw + p * pairs + h0;
                     for (int k = 0; k < n_nz; k++)
-                        put_raw(raw, wide_in, p * pairs + h0 + nz_idx[k], bp[k]);
+                        rp[nz_idx[k]] = bp[k];
                 }
             }
         }
@@ -375,12 +284,20 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
 void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
-    if (mf->h2_ulv) {
-        (void)met_h2_apply_invsqrt_cols(mf, m, x, x, 0, 1, nthreads);
-        return;
-    }
     if (!mf->low || m <= 0 || n <= 0)
         return;
+    if (!blas->set_threads && !gdft_blas_single_thr()) {
+        blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, m, 1.0, mf->low, n, x, m);
+#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1 && n * m >= 8192)
+        for (int64_t p = 0; p < n; p++) {
+            const double sp = mf->scl[p];
+            double *restrict xp = x + p * m;
+            GDFT_SIMD_GCC(omp simd)
+            for (int64_t e = 0; e < m; e++)
+                xp[e] *= sp;
+        }
+        return;
+    }
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
@@ -469,17 +386,11 @@ int gdft_metfac_facs(const gdft_blas *blas, const gdft_metfac *mf, double *raw, 
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
-    if (mf->h2_ulv) {
-        if (met_h2_apply_invsqrt_cols(mf, n * (n + 1) / 2, raw, raw, 1, 0, nthreads))
-            return 1;
-        gdft_unpack_ff(raw, mf->nfit, n, facs, nthreads);
-        return 0;
-    }
     if (!mf->low) {
         gdft_df_facs(blas, raw, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
         return 0;
     }
-    if (raw_trsm(blas, mf, n * (n + 1) / 2, raw, 0, nthreads))
+    if (raw_trsm(blas, mf, n * (n + 1) / 2, raw, nthreads))
         return 1;
     gdft_unpack_ff(raw, mf->nfit, n, facs, nthreads);
     return 0;
@@ -506,11 +417,9 @@ static int rm12_apply(const gdft_blas *blas, const gdft_metfac *mf, int trans, i
 int gdft_metfac_rtx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out,
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
-    if (mf->h2_ulv)
-        return met_h2_apply_invsqrt_cols(mf, m, x, out, 1, 0, nthreads);
     if (!mf->low)
         return rm12_apply(blas, mf, 1, m, x, out);
-    if (raw_trsm(blas, mf, m, x, 1, nthreads))
+    if (raw_trsm(blas, mf, m, x, nthreads))
         return 1;
     memcpy(out, x, (size_t)(mf->naux * m) * sizeof(double));
     return 0;
@@ -519,8 +428,6 @@ int gdft_metfac_rtx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, d
 int gdft_metfac_rx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, double *x, double *out) {
     GDFT_SPAN_FN("ints");
     const int64_t n = mf->naux;
-    if (mf->h2_ulv)
-        return met_h2_apply_invsqrt_cols(mf, m, x, out, 0, 1, 1);
     if (!mf->low)
         return rm12_apply(blas, mf, 0, m, x, out);
     blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, m, 1.0, mf->low, n, x, m);
@@ -538,14 +445,8 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     const int64_t pairs = n * (n + 1) / 2;
-    if (mf->h2_ulv) {
-        if (met_h2_apply_invsqrt_cols(mf, pairs, raw, raw, 1, 0, nthreads))
-            return 1;
-        gdft_unpack_df(raw, mf->nfit, n, facs, nthreads);
-        return 0;
-    }
     if (mf->low) {
-        if (raw_trsm(blas, mf, pairs, raw, 1, nthreads))
+        if (raw_trsm(blas, mf, pairs, raw, nthreads))
             return 1;
         if (raw == facs) {
             /* In-place wave-backwards parallel unpack: dst(p) = [p*nn, (p+1)*nn) is strictly above
@@ -572,14 +473,7 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
         }
         return 0;
     }
-    double *narrow = (double *)raw;
-    for (int64_t e = 0; e < mf->naux * pairs; e++) {
-        double val;
-        memcpy(&val, (const char *)raw + (size_t)e * sizeof(double), sizeof(val));
-        const double low = (double)val;
-        memcpy((char *)narrow + (size_t)e * sizeof(double), &low, sizeof(low));
-    }
-    gdft_df_facs(blas, narrow, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
+    gdft_df_facs(blas, raw, mf->rm12, mf->naux, mf->nfit, n, facs, nthreads);
     return 0;
 }
 
@@ -657,113 +551,4 @@ double gdft_df_res_diag(const double *facs, int64_t nfit, int64_t n, const doubl
             max_res = ar;
     }
     return max_res;
-}
-
-/* Attenuated short-range Coulomb metric M_PQ(omega) = (P|erfc(omega*r12)/r12|Q) factorization. */
-int gdft_metfac_atten_init(const void *blas, int64_t nfit, double omega, const double *metric_sr,
-    double tol, gdft_metfac *out) {
-    GDFT_SPAN_FN("metric");
-    (void)omega;
-    if (!blas || !metric_sr || !out || nfit <= 0)
-        return -1;
-    const gdft_blas *bl = (const gdft_blas *)blas;
-    const double eps = tol > 0.0 ? tol : 1e-10;
-    return (int)gdft_metfac_init(bl, metric_sr, nfit, eps, out, 1) < 0 ? -1 : 0;
-}
-
-/* Residual-driven 2-step Cholesky enrichment: identifies AO pairs where exact diagonal ERI minus
- * DF approximation exceeds tol, ready for gdft_cd_twostep auxiliary enrichment. */
-int gdft_cd_enrich(const void *blas, int64_t n, int64_t nfit, const double *dfb, const double *diag_eri,
-    double tol, int64_t *n_enriched_out, int64_t *piv_out) {
-    GDFT_SPAN_FN("metric");
-    (void)blas;
-    if (!dfb || !diag_eri || !n_enriched_out || n <= 0 || nfit <= 0)
-        return -1;
-    const double eps = tol > 0.0 ? tol : 1e-6;
-    const int64_t nn = n * n;
-    const gdft_mark mark = gdft_arena_mark();
-    double *res = gdft_take((size_t)nn * sizeof(double));
-    gdft_df_res_diag(dfb, nfit, n, diag_eri, res, 1);
-    int64_t cnt = 0;
-    for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = i; j < n; j++) {
-            if (res[i * n + j] > eps) {
-                if (piv_out)
-                    piv_out[cnt] = i * n + j;
-                cnt++;
-            }
-        }
-    }
-    *n_enriched_out = cnt;
-    gdft_arena_free(mark);
-    return 0;
-}
-
-/* 2-step pivoted Cholesky residual enrichment driving DF/MR integral error below tol (< 1e-6 Ha). */
-#include "../../include/gdft/gdft_hmat.h"
-
-int gdft_cd_twostep_enrich(const gdft_blas *blas, int64_t n, int64_t nfit, const double *restrict dfb,
-    const double *restrict eri_mat, double tol, int64_t max_add,
-    double *restrict extra_b_out, int64_t *n_added_out, int nthreads) {
-    GDFT_SPAN_FN("metric");
-    (void)blas;
-    if (!dfb || !eri_mat || !extra_b_out || !n_added_out || n <= 0 || nfit <= 0 || max_add <= 0)
-        return -1;
-    const double eps = tol > 0.0 ? tol : 1e-7;
-    const int64_t nn = n * n;
-    const int nth = nthreads > 1 ? nthreads : 1;
-    const gdft_mark mark = gdft_arena_mark();
-    double *diag = gdft_take((size_t)nn * sizeof(double));
-    uint8_t *used = gdft_take_zeros((size_t)nn * sizeof(uint8_t));
-
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nn >= 256 && nth > 1)
-#endif
-    for (int64_t idx = 0; idx < nn; idx++) {
-        double fit = 0.0;
-        for (int64_t p = 0; p < nfit; p++) {
-            const double v = dfb[p * nn + idx];
-            fit += v * v;
-        }
-        double d = eri_mat[idx * nn + idx] - fit;
-        diag[idx] = d > 0.0 ? d : 0.0;
-    }
-
-    int64_t k = 0;
-    while (k < max_add) {
-        int64_t best = -1;
-        double dmax = eps;
-        for (int64_t idx = 0; idx < nn; idx++) {
-            if (!used[idx] && diag[idx] > dmax) {
-                dmax = diag[idx];
-                best = idx;
-            }
-        }
-        if (best < 0)
-            break;
-        used[best] = 1;
-        const double inv_s = 1.0 / sqrt(dmax);
-        double *restrict lk = extra_b_out + k * nn;
-        const double *restrict erow = eri_mat + best * nn;
-
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nn >= 256 && nth > 1)
-#endif
-        for (int64_t j = 0; j < nn; j++) {
-            double val = erow[j];
-            for (int64_t p = 0; p < nfit; p++)
-                val -= dfb[p * nn + best] * dfb[p * nn + j];
-            for (int64_t q = 0; q < k; q++)
-                val -= extra_b_out[q * nn + best] * extra_b_out[q * nn + j];
-            val *= inv_s;
-            lk[j] = val;
-            double dj = diag[j] - val * val;
-            diag[j] = dj > 0.0 ? dj : 0.0;
-        }
-        diag[best] = 0.0;
-        k++;
-    }
-    *n_added_out = k;
-    gdft_arena_free(mark);
-    return 0;
 }

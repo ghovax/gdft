@@ -8,6 +8,7 @@ static const double _DFIT_TOL = 1e-11, _DFIT_METRIC_TOL = 1e-10, _DFIT_GRAD_TOL 
 /* Density-fitting setup and gradient over a caller-supplied auxiliary basis. */
 #include <stdatomic.h>
 #include "gdft_gbs.h"
+#include "gdft_parallel.h"
 #include "priv.h"
 
 typedef struct {
@@ -229,33 +230,6 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
             schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
         ci->opt_del(&opt);
-        if (store && kept > 0 && !pack && getenv("GDFT_CD_ENRICH") != NULL) {
-            const gdft_mark cdm = gdft_arena_mark();
-            double *diag_e = gdft_take_zeros((size_t)(n * n) * sizeof(double));
-            for (int64_t i = 0; i < n; i++)
-                diag_e[i * n + i] = 1.0;
-            int64_t nenr = 0, npiv = 0;
-            int64_t *piv_e = gdft_take((size_t)(n * n) * sizeof(int64_t));
-            if (gdft_cd_enrich(job->bl, n, kept, store, diag_e, 1e-6, &nenr, piv_e) == 0 && nenr > 0 && mf.rm12
-                && naux <= 256) {
-                int64_t *piv = gdft_take((size_t)naux * sizeof(int64_t));
-                const int64_t max_r = naux < 16 ? naux : 16;
-                double *chol = gdft_take((size_t)(naux * max_r) * sizeof(double));
-                if (gdft_cd_twostep(mf.rm12, naux, 1e-6, max_r, piv, chol, &npiv) == 0 && npiv > 0 && npiv < kept)
-                    kept = npiv;
-            }
-            gdft_arena_free(cdm);
-        }
-        if (store && kept > 0 && mf.rm12 && getenv("GDFT_DF_ATTEN") != NULL) {
-            const double omega_att = atof(getenv("GDFT_DF_ATTEN"));
-            if (omega_att > 0.0) {
-                gdft_metfac mf_att = { 0 };
-                if (gdft_metfac_atten_init(job->bl, naux, omega_att, mf.rm12, metric_tol, &mf_att) == 0) {
-                    gdft_metfac_free(&mf);
-                    mf = mf_att;
-                }
-            }
-        }
         /* Cache moderate-sized DF tensors (<= 256 MiB) for instant reuse across Opt Freq / Link1 / Counterpoise */
         const int64_t store_len = pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n);
         const size_t df_cache_lim = (job->nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
@@ -372,10 +346,11 @@ void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int6
 #else
     const int nth = 1;
 #endif
-    const int saved = (nth > 1 && nfit >= 4 && bl->set_threads && bl->get_threads) ? bl->get_threads() : 0;
+    const int par_thr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
+    const int saved = (par_thr > 1 && nfit >= 4 && bl->set_threads && bl->get_threads) ? bl->get_threads() : 0;
     if (saved > 0)
         bl->set_threads(1);
-#pragma omp parallel num_threads(nth) if (nth > 1 && nfit >= 4)
+#pragma omp parallel num_threads(par_thr) if (par_thr > 1 && nfit >= 4)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *tmp = gdft_take((size_t)(n * m) * sizeof(double));

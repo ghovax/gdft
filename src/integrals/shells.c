@@ -1,15 +1,9 @@
 #include "shells.h"
-#include "cint3c.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
 #include "gdft_hint.h"
 #include <math.h>
-
-static inline int is_sph_3c(const int *bas, const int64_t *offs, int64_t s) {
-    const int l = bas[s * 8 + 1], nc = bas[s * 8 + 3];
-    return l <= 1 || (offs[s + 1] - offs[s]) == (int64_t)nc * (2 * l + 1);
-}
 #include "../../include/gdft/gdft_trc.h"
 
 /* Helpers of the point-grid and Gaussian-charge potential drivers (int1e_grids family). The libcint grid blocks
@@ -975,57 +969,14 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, double *out,
                     continue;
                 const int64_t i0 = offs[i] - origin, ni = offs[i + 1] - offs[i];
                 const int64_t j0 = offs[j] - origin, nj = offs[j + 1] - offs[j];
-                const int li_d = bas[i * 8 + 1], lj_d = bas[j * 8 + 1];
-                const int pair_ok = (comp == 1 || comp == 3 || comp == 9) && env[8] == 0.0 && li_d <= 2 && lj_d <= 2 && bas[i * 8 + 3] == 1 && bas[j * 8 + 3] == 1 && is_sph_3c(bas, offs, i) && is_sph_3c(bas, offs, j);
-                gdft_3c_prim_t pbuf[64];
-                gdft_3c_pair_t pair;
-                if (pair_ok && bas[i * 8 + 2] * bas[j * 8 + 2] <= 64) {
-                    gdft_3c_pair_init(&pair, (int)i, (int)j, atm, bas, env, pbuf);
-                } else {
-                    pair.li = -1;
-                }
+                (void)ipmode;
                 const int64_t ax1 = aux_sh[1];
-                int64_t k = ax0;
-                if (pair.li >= 0 && tol == 0.0 && comp != 9) {
-                    for (; k + 4 <= ax1; k += 4) {
-                        if (bas[k * 8 + 1] != 0 || bas[(k + 1) * 8 + 1] != 0 || bas[(k + 2) * 8 + 1] != 0 || bas[(k + 3) * 8 + 1] != 0 || bas[k * 8 + 2] != 1 || bas[(k + 1) * 8 + 2] != 1 || bas[(k + 2) * 8 + 2] != 1 || bas[(k + 3) * 8 + 2] != 1 || bas[k * 8 + 3] != 1 || bas[(k + 1) * 8 + 3] != 1 || bas[(k + 2) * 8 + 3] != 1 || bas[(k + 3) * 8 + 3] != 1)
-                            break;
-                        const int sk4[4] = { (int)k, (int)(k + 1), (int)(k + 2), (int)(k + 3) };
-                        const int64_t k0 = offs[k] - axao;
-                        const int64_t ssz = comp * ni * nj;
-                        gdft_int3c2e_pcm4(blk, blk + ssz, blk + 2 * ssz, blk + 3 * ssz, &pair, sk4, comp == 3, atm, bas,
-                            env);
-                        for (int l = 0; l < 4; l++) {
-                            const double *restrict cblk = blk + l * ssz;
-                            for (int64_t c = 0; c < comp; c++) {
-                                double *restrict c_out = out + ((c * n + i0) * n + j0) * naux + (k0 + l);
-                                const double *restrict cb = cblk + c * nj * ni;
-                                for (int64_t a = 0; a < ni; a++)
-                                    for (int64_t b = 0; b < nj; b++)
-                                        c_out[(a * n + b) * naux] = (double)cb[b * ni + a];
-                            }
-                        }
-                    }
-                }
-                for (; k < ax1; k++) {
-                    if ((double)qij * (double)qaux[k - ax0] < tol)
+                for (int64_t k = ax0; k < ax1; k++) {
+                    if (tol > 0.0 && qaux[k - ax0] * qij < tol)
                         continue;
                     const int64_t k0 = offs[k] - axao, nk = offs[k + 1] - offs[k];
                     int shs[3] = { (int)i, (int)j, (int)k };
-                    const int lk_d = bas[k * 8 + 1];
-                    int nz_int = 0;
-                    if (pair.li >= 0 && lk_d <= 4 && bas[k * 8 + 3] == 1 && is_sph_3c(bas, offs, k)) {
-                        if (comp == 1)
-                            nz_int = gdft_int3c2e_pair_sph(blk, &pair, (int)k, atm, bas, env);
-                        else if (comp == 3)
-                            nz_int = gdft_int3c2e_pair_ip1_sph(blk, &pair, (int)k, atm, bas, env);
-                        else if (ipmode == 1 && pair.li + pair.lj + lk_d <= 6)
-                            nz_int = gdft_int3c2e_pair_ip2_sph(blk, &pair, (int)k, atm, bas, env);
-                        else
-                            nz_int = INTG(fn, blk, shs, env, opt, work);
-                    } else {
-                        nz_int = INTG(fn, blk, shs, env, opt, work);
-                    }
+                    const int nz_int = INTG(fn, blk, shs, env, opt, work);
                     if (!nz_int)
                         continue;
                     const int64_t nji = nj * ni;
@@ -1113,8 +1064,7 @@ static inline __attribute__((always_inline)) void pack_3c(int wide, int64_t fn, 
             const int64_t k0 = offs[k] - origin, nk = offs[k + 1] - offs[k];
             const double qk = qaux[k - ax0];
             /* the owner of these rows clears them, so skipped triples are zero without a pass over the whole tensor */
-            const size_t width = wide ? sizeof(double) : sizeof(double);
-            memset((char *)out + (size_t)(k0 * stride) * width, 0, (size_t)(nk * stride) * width);
+            memset((double *)out + (size_t)(k0 * stride), 0, (size_t)(nk * stride) * sizeof(double));
             for (int64_t r = 0; r < npairs; r++) {
                 const int64_t pair = ord[r].i;
                 if ((double)ord[r].q * qk < tol)
@@ -1286,10 +1236,11 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
 #pragma omp for schedule(guided)
         for (int64_t k = 0; k < naxsh; k++) {
             const double qk = qaux[k];
-            const int64_t k0 = offs[ax0 + k] - axao;
-            const int64_t nk = offs[ax0 + k + 1] - offs[ax0 + k];
+            const int64_t sk = ax0 + k;
+            const int64_t k0 = offs[sk] - axao;
+            const int64_t nk = offs[sk + 1] - offs[sk];
             double aux_acc[3] = { 0.0, 0.0, 0.0 };
-            int shs[3] = { 0, 0, (int)(ax0 + k) };
+            int shs[3] = { 0, 0, (int)sk };
             for (int64_t r = 0; r < nact; r++) {
                 if ((double)ord[r].q * qk < tol)
                     break;
@@ -1299,7 +1250,6 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
                 const int64_t size = ni * nj * nk;
                 shs[0] = (int)(h0 + i), shs[1] = (int)(h0 + j);
                 if (wts) {
-                    /* Pre-gather from the cache-hot wts slice and screen this specific (i, j, k) before libcint. */
                     double max_loc = 0.0;
                     for (int64_t c = 0; c < nk; c++)
                         for (int64_t b = 0; b < nj; b++) {
@@ -1413,194 +1363,4 @@ void gdft_shell_extents(const int *atm, int64_t natm, const int *bas, int64_t nb
             }
         }
     }
-}
-
-/* LinK (Ochsenfeld-White-Head-Gordon 1998) shell-pair screened exchange matrix build:
- * Screens quartets by Q_{mu,la} * Q_{nu,si} * max(|D_{la,si}|) >= tol and partitions output
- * rows mu lock-free across OpenMP threads. */
-int gdft_link_k(int64_t n, int64_t nsh, const int64_t *sh_off, const double *schwarz,
-    const double *eri_4c, const double *D, double tol, int nthreads, double *K_out, int64_t *n_eval_out) {
-    GDFT_SPAN_FN("shells");
-    if (!sh_off || !schwarz || !eri_4c || !D || !K_out || n <= 0 || nsh <= 0)
-        return -1;
-    const double eps = tol > 0.0 ? tol : 1e-10;
-    const gdft_mark mark = gdft_arena_mark();
-    /* Precompute shell-block max |D[la_sh, si_sh]| */
-    double *dsh_max = gdft_take_zeros((size_t)(nsh * nsh) * sizeof(double));
-    for (int64_t sl = 0; sl < nsh; sl++) {
-        for (int64_t ss = 0; ss < nsh; ss++) {
-            double mx = 0.0;
-            for (int64_t la = sh_off[sl]; la < sh_off[sl + 1]; la++)
-                for (int64_t si = sh_off[ss]; si < sh_off[ss + 1]; si++) {
-                    const double v = fabs(D[la * n + si]);
-                    if (v > mx)
-                        mx = v;
-                }
-            dsh_max[sl * nsh + ss] = mx;
-        }
-    }
-    /* Per-shell row max_si (dsh_max[sl, ss] * Q[sn, ss]) for O(1) outer screening */
-    double *d_row_max = gdft_take_zeros((size_t)nsh * sizeof(double));
-    for (int64_t sl = 0; sl < nsh; sl++) {
-        double mx = 0.0;
-        for (int64_t ss = 0; ss < nsh; ss++)
-            if (dsh_max[sl * nsh + ss] > mx)
-                mx = dsh_max[sl * nsh + ss];
-        d_row_max[sl] = mx;
-    }
-
-    memset(K_out, 0, (size_t)(n * n) * sizeof(double));
-    const int nth = nthreads > 0 ? nthreads : 1;
-    int64_t eval_cnt = 0;
-    const int64_t n2 = n * n, n3 = n2 * n;
-
-    #pragma omp parallel for schedule(dynamic, 1) reduction(+:eval_cnt) num_threads(nth) if(nth > 1 && nsh >= 8)
-    for (int64_t sm = 0; sm < nsh; sm++) {
-        for (int64_t sn = sm; sn < nsh; sn++) {
-            for (int64_t sl = 0; sl < nsh; sl++) {
-                const double q_ml = schwarz[sm * nsh + sl];
-                if (q_ml * d_row_max[sl] < eps)
-                    continue;
-                for (int64_t ss = 0; ss < nsh; ss++) {
-                    const double d_ls = dsh_max[sl * nsh + ss];
-                    const double q_ns = schwarz[sn * nsh + ss];
-                    if (q_ml * q_ns * d_ls < eps)
-                        continue;
-                    eval_cnt++;
-                    for (int64_t mu = sh_off[sm]; mu < sh_off[sm + 1]; mu++) {
-                        for (int64_t nu = (sn == sm ? mu : sh_off[sn]); nu < sh_off[sn + 1]; nu++) {
-                            double acc = 0.0;
-                            for (int64_t la = sh_off[sl]; la < sh_off[sl + 1]; la++) {
-                                const double *e_base = eri_4c + mu * n3 + la * n2 + nu * n;
-                                const double *d_base = D + la * n;
-                                for (int64_t si = sh_off[ss]; si < sh_off[ss + 1]; si++)
-                                    acc += e_base[si] * d_base[si];
-                            }
-                            K_out[mu * n + nu] += acc;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    for (int64_t i = 0; i < n; i++)
-        for (int64_t j = i + 1; j < n; j++)
-            K_out[j * n + i] = K_out[i * n + j];
-    if (n_eval_out)
-        *n_eval_out = eval_cnt;
-    gdft_arena_free(mark);
-    return 0;
-}
-
-/* Spatial-Octree Adaptive Schwarz + QQR + MBIE + LinK Zero-O(N^2)-Pair-Loop Engine */
-#include "../../include/gdft/gdft_la.h"
-
-static inline double qqr_mbie_dist(const double a[3], const double b[3]) {
-    const double dx = a[0] - b[0], dy = a[1] - b[1], dz = a[2] - b[2];
-    return sqrt(dx * dx + dy * dy + dz * dz);
-}
-
-/* O(N_sh) spatial cell-list shell-pair builder with Maurer-Ochsenfeld QQR extents and MBIE moments. */
-double gdft_mbie_bound(const gdft_qqr_pair *p1, const gdft_qqr_pair *p2) {
-    if (!p1 || !p2) return 0.0;
-    const double R = qqr_mbie_dist(p1->ctr, p2->ctr);
-    const double ext_sum = p1->ext_ij + p2->ext_ij;
-    if (R <= 1.5 * ext_sum)
-        return p1->q_schwarz * p2->q_schwarz;
-    const double qqr = (p1->q_schwarz * p2->q_schwarz) / (R - ext_sum);
-    double mbie = 0.0;
-    double inv_r = 1.0 / R;
-    for (int l1 = 0; l1 < 4; l1++) {
-        double inv_rl = inv_r;
-        for (int l2 = 0; l2 < 4; l2++) {
-            mbie += p1->mbie_mom[l1] * p2->mbie_mom[l2] * inv_rl;
-            inv_rl /= R;
-        }
-        inv_r /= R;
-    }
-    return mbie < qqr ? mbie : qqr;
-}
-
-/* Strict O(N) LinK exchange assembly into BCSR using pre-screened QQR/MBIE pair lists. */
-int gdft_link_k_bcsr(const gdft_blas *blas, int64_t nsh, const int64_t *restrict sh_off,
-    const gdft_qqr_pair *pairs, int64_t npairs, const gdft_bcsr *D, double tau_eri,
-    double (*eri_cb)(int32_t i, int32_t j, int32_t k, int32_t l, const void *ctx), const void *eri_ctx,
-    gdft_bcsr *K_out, int nthreads) {
-    if (!sh_off || !pairs || !D || !eri_cb || !K_out || nsh <= 0 || npairs <= 0)
-        return -1;
-    (void)blas;
-    if (tau_eri <= 0.0) tau_eri = 1e-11;
-    const int64_t nao = D->n;
-    const int nth = nthreads > 0 ? nthreads : 1;
-    const gdft_mark mark = gdft_arena_mark();
-
-    /* Build CSR adjacency of significant pairs per shell i and max |D| per shell pair */
-    int64_t *deg = gdft_take_zeros((size_t)(nsh + 1) * sizeof(int64_t));
-    for (int64_t p = 0; p < npairs; p++) {
-        deg[pairs[p].sh_i + 1]++;
-        if (pairs[p].sh_j != pairs[p].sh_i) deg[pairs[p].sh_j + 1]++;
-    }
-    for (int64_t i = 0; i < nsh; i++) deg[i + 1] += deg[i];
-    int64_t *adj_pair = gdft_take((size_t)deg[nsh] * sizeof(int64_t));
-    int64_t *cur = gdft_take((size_t)nsh * sizeof(int64_t));
-    memcpy(cur, deg, (size_t)nsh * sizeof(int64_t));
-    for (int64_t p = 0; p < npairs; p++) {
-        adj_pair[cur[pairs[p].sh_i]++] = p;
-        if (pairs[p].sh_j != pairs[p].sh_i)
-            adj_pair[cur[pairs[p].sh_j]++] = p;
-    }
-
-    double *D_dense = gdft_take_zeros((size_t)nao * (size_t)nao * sizeof(double));
-    gdft_bcsr_to_dense(D, D_dense);
-    double *K_dense = gdft_take_zeros((size_t)nao * (size_t)nao * sizeof(double));
-
-    /* O(N) LinK loop: for each bra pair (mu, nu), only iterate over ket pairs (lam, sig)
-     * connected via nonzero BCSR blocks of D(nu, sig) and passing QQR+MBIE screening! */
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (nth > 1 && nsh >= 8)
-#endif
-    for (int64_t sh_mu = 0; sh_mu < nsh; sh_mu++) {
-        for (int64_t a1 = deg[sh_mu]; a1 < deg[sh_mu + 1]; a1++) {
-            const gdft_qqr_pair *p1 = &pairs[adj_pair[a1]];
-            const int32_t sh_nu = (p1->sh_i == (int32_t)sh_mu) ? p1->sh_j : p1->sh_i;
-            const int64_t b_nu = sh_off[sh_nu] / D->blk_sz;
-            if (b_nu >= D->nblk) continue;
-            for (int64_t dp = D->row_ptr[b_nu]; dp < D->row_ptr[b_nu + 1]; dp++) {
-                const int64_t b_sig = D->col_idx[dp];
-                const double d_frob = D->frob[dp];
-                if (p1->q_schwarz * d_frob < tau_eri) continue;
-                const int64_t sig_ao0 = D->blk_off[b_sig];
-                const int64_t sig_ao1 = D->blk_off[b_sig + 1];
-                for (int64_t sh_sig = 0; sh_sig < nsh; sh_sig++) {
-                    if (sh_off[sh_sig + 1] <= sig_ao0 || sh_off[sh_sig] >= sig_ao1) continue;
-                    for (int64_t a2 = deg[sh_sig]; a2 < deg[sh_sig + 1]; a2++) {
-                        const gdft_qqr_pair *p2 = &pairs[adj_pair[a2]];
-                        const double bound = gdft_mbie_bound(p1, p2);
-                        if (bound * d_frob < tau_eri) continue;
-                        const int32_t sh_lam = (p2->sh_i == (int32_t)sh_sig) ? p2->sh_j : p2->sh_i;
-                        for (int64_t mu = sh_off[sh_mu]; mu < sh_off[sh_mu + 1]; mu++) {
-                            for (int64_t lam = sh_off[sh_lam]; lam < sh_off[sh_lam + 1]; lam++) {
-                                double acc = 0.0;
-                                for (int64_t nu = sh_off[sh_nu]; nu < sh_off[sh_nu + 1]; nu++) {
-                                    for (int64_t sig = sh_off[sh_sig]; sig < sh_off[sh_sig + 1]; sig++) {
-                                        const double dval = D_dense[nu * nao + sig];
-                                        if (fabs(dval) * bound < tau_eri) continue;
-                                        acc += eri_cb((int32_t)mu, (int32_t)nu, (int32_t)lam, (int32_t)sig, eri_ctx) * dval;
-                                    }
-                                }
-                                K_dense[mu * nao + lam] += acc;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    for (int64_t i = 0; i < nao; i++)
-        for (int64_t j = i + 1; j < nao; j++)
-            K_dense[i * nao + j] = K_dense[j * nao + i] = 0.5 * (K_dense[i * nao + j] + K_dense[j * nao + i]);
-    const int rc = gdft_bcsr_from_dense(nao, D->blk_sz, K_dense, tau_eri, K_out);
-    gdft_arena_free(mark);
-    return rc;
 }
