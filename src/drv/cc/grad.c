@@ -1748,37 +1748,3 @@ int gdft_posthf_cc_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
 #include "gdft/gdft_corr.h"
 
 /* OpenMP-parallel Local DLPNO-CCSD Analytic Nuclear Gradient */
-int gdft_dlpno_cc_grad(const void *wfn_v, const gdft_job *job, const void *mol_v,
-    const gdft_dlpno_t1_opts *opts, gdft_dlpno_t1_res *res, double *grad) {
-    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
-    const gdft_mol *mol = (const gdft_mol *)mol_v;
-    if (!w || !job || !mol || !grad)
-        return -1;
-    gdft_dlpno_t1_res loc = { 0 };
-    gdft_dlpno_t1_res *rout = res ? res : &loc;
-    if (gdft_dlpno_ccsd_t1_f12_run(w, job, mol, opts, rout) != 0)
-        return -1;
-    int64_t core = job->nfrozen;
-    if (job->nzcore > 0 && job->nzcore < mol->nocc)
-        core = job->nzcore;
-    const double tcut_pno = (opts && opts->tcut_pno > 0.0) ? opts->tcut_pno : 1.0e-7;
-    const gdft_mark pmk = gdft_arena_mark();
-    gdft_wfn w_pno = *w;
-    int64_t n_pno = w->nmo - mol->nocc;
-    if (gdft_pno_trunc_wfn(w, job, mol, mol->nocc, core, tcut_pno, &w_pno, &n_pno) != 0) {
-        gdft_arena_free(pmk);
-        return -1;
-    }
-    const int64_t o = mol->nocc - core, v = w_pno.nmo - mol->nocc;
-    const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
-    const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
-    double e_chk = 0.0;
-    double *t1 = NULL, *t2 = NULL;
-    int st = posthf_cc_capped(&w_pno, job, mol, GDFT_CC_CCSD, maxit, tol, &e_chk, &t1, &t2, NULL);
-    if (!st)
-        st = cc_grad_core(&w_pno, job, mol, GDFT_CC_CCSD, core, o, v, t1, t2, NULL, grad);
-    free(t1), free(t2);
-    gdft_arena_free(pmk);
-    return st;
-}
-

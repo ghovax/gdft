@@ -1,15 +1,14 @@
-#pragma once
-/* Closed-shell spatial CCSD and CCSD(T) from DF 3-index MO integrals in float32.
- * Iteration cap and residual tolerance: job->cc_maxcyc overrides CC_MAXIT and job->cc_tol overrides CC_TOL below
- * (non-positive keeps each default); the fixed-count MP3/MP4SDQ legs (kinds 5-7) stop after their non-iterative
- * update count instead. An iterative kind that leaves the loop above the resolved tolerance returns -1 so the
- * driver fails loudly like Gaussian instead of reporting an unconverged correlation energy. EOM-CCSD and SAC-CI
- * reuse this ground-state solve through their own job->eom_maxcyc/job->eom_conv caps (0 keeps the same defaults);
- * Brueckner (BD) orbitals have no engine and stay rejected upstream. */
+#ifndef GDFT_DRV_CC_PRIV_H
+#define GDFT_DRV_CC_PRIV_H
+
 #include "../priv.h"
-#include "gdft/gdft_arena.h"
-#include "gdft/gdft_linalg.h"
-#include <stdio.h>
+#include "../mp2/priv.h"
+#include "../../../include/gdft/gdft_arena.h"
+#include "../../../include/gdft/gdft_corr.h"
+#include "../../../include/gdft/gdft_corr_qed.h"
+#include "../../../include/gdft/gdft_linalg.h"
+#include "../../../include/gdft/gdft_posthf.h"
+#include "../../../include/gdft/gdft_scratch.h"
 
 #ifndef __has_feature
 #define __has_feature(x) 0
@@ -20,15 +19,8 @@
 #define CC_VEC_REDUCE
 #endif
 
-enum { CC_MAXIT = 150,
-    CC_DIIS = 8 };
+enum { CC_MAXIT = 150, CC_DIIS = 8 };
 #define CC_TOL 1e-7
-
-void cc_diis(int cnt, int64_t n, double *const *restrict xs, double *const *restrict es, double *restrict x_out);
-int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int maxit_cap,
-    double tol, double *e_corr, double **out_t1, double **out_t2, double **out_eri);
-int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int64_t core,
-    int64_t o, int64_t v, const double *t1, const double *t2, const double *eri, double *grad);
 
 typedef struct {
     double tcut_pno;
@@ -48,9 +40,27 @@ typedef struct {
     double e_t0;
 } gdft_dlpno_stats;
 
-int gdft_cc_fno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples, double tau_fno,
-    double *e_corr, int64_t *v_kept_out);
-int gdft_cc_isdf_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples, int64_t thc_rank,
-    double qrcp_tol, double *e_corr, int64_t *n_thc_out);
+void cc_diis(int cnt, int64_t n, double *const *restrict xs, double *const *restrict es, double *restrict out);
+int cc_eri_build_packed(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *eri_pk);
+int cc_eri_ao2mo_sym(const gdft_blas *bl, int64_t n, int64_t m, const double *eri_pk, const double *cmo,
+    double *mo_pk, int nth);
+int cc_eri_ao2mo_cross(const gdft_blas *bl, int64_t n, int64_t ma, int64_t mb, const double *eri_pk,
+    const double *ca, const double *cb, double *mo_ab, int nth);
+int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfit,
+    const double *b_oo, const double *b_ov, const double *b_vv,
+    const double *ex_oooo, const double *ex_ooov, const double *ex_ovov,
+    const double *ex_oovv, const double *ex_vvov, const double *ex_vvvv,
+    const double *eps_o, const double *eps_v, int kind, int maxit, double tol,
+    double *e_corr, double **out_t1, double **out_t2);
+int cc_uhf_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples,
+    int maxit, double tol, double *e_corr);
+int cc_uhf_exact_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples,
+    int maxit, double tol, double *e_corr);
+int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int maxit_cap,
+    double tol, double *e_corr, double **out_t1, double **out_t2, double **out_eri);
+int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int64_t core,
+    int64_t o, int64_t v, const double *t1, const double *t2, const double *eri, double *grad);
 int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples,
-    const gdft_dlpno_opts *opts, double *e_corr, gdft_dlpno_stats *stats_out);
+    const gdft_dlpno_opts *opts, double *e_corr, gdft_dlpno_stats *stats);
+
+#endif

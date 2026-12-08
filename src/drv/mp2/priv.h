@@ -214,10 +214,6 @@ int gdft_mp2_hess_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
 int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx);
 
 /* Minimax Laplace-Transformed DF-MP2 (O(N^4) opposite-spin and SOS-MP2) */
-int gdft_mp2_laplace_quad(double r_ratio, int ntau, double *t_out, double *w_out);
-int gdft_mp2_os_ss_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_os, double *e_ss);
-int gdft_lt_dfmp2_energy(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int ntau, double *e_os);
-int gdft_sos_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double c_os, int ntau, double *e_sos);
 
 /* Local Pair Natural Orbital MP2 (DLPNO-MP2) options, diagnostics, and driver */
 typedef struct {
