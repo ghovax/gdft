@@ -319,7 +319,7 @@ gdft_tid();
     g->pts = malloc((size_t)(3 * nkeep) * sizeof(double));
     /* wts layout: [0..nkeep) total weights, [nkeep..2*nkeep) rad_wts, [2*nkeep..+nn_atm) inv_dist, [+nn_atm..+2*nn_atm) adjust */
     g->wts = malloc((size_t)(2 * nkeep + 2 * nn_atm) * sizeof(double));
-    const int64_t CHUNK = 256;
+    const int64_t CHUNK = 128;
     g->nblk = (nkeep + CHUNK - 1) / CHUNK;
     /* blks layout: [0..nblk] block offsets, [nblk+1..nblk+1+nkeep) owner atom index per point */
     g->blks = malloc((size_t)(g->nblk + 1 + nkeep) * sizeof(int64_t));

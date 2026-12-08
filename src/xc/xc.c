@@ -101,6 +101,8 @@ INTERNAL void pbe_c(const const_t *k, int64_t nspin, int64_t np, double wt, cons
     const double *sigma, double *restrict exc, double *restrict vr, double *restrict vs);
 INTERNAL void b3lyp(const const_t *k, int64_t np, double wt, const double *rho, const double *sigma,
     double *restrict exc, double *restrict vr, double *restrict vs);
+INTERNAL void b3lyp_spin(const const_t *k, int64_t np, double wt, const double *rho, const double *sigma,
+    double *restrict exc, double *restrict vr, double *restrict vs);
 INTERNAL void blk_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, int level, int64_t np,
     const vals_t *v, deriv_t *d);
 
@@ -273,27 +275,19 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
                 SIMD for (int64_t p = 0; p < np; p++) v->rho[p] += psi[p] * psi[p];
             }
             const int64_t cs = na * np;
-            i = 0;
-            for (; i + 2 <= na; i += 2) {
-                const double *restrict x0 = s->x + i * np, *restrict x1 = x0 + np;
-                const double *restrict gx0 = phi + cs + i * np, *restrict gx1 = gx0 + np;
-                const double *restrict gy0 = gx0 + cs, *restrict gy1 = gx1 + cs;
-                const double *restrict gz0 = gy0 + cs, *restrict gz1 = gy1 + cs;
-                SIMD for (int64_t p = 0; p < np; p++) {
-                    const double t0 = 2.0 * x0[p], t1 = 2.0 * x1[p];
-                    v->grad[0][p] += gx0[p] * t0 + gx1[p] * t1;
-                    v->grad[1][p] += gy0[p] * t0 + gy1[p] * t1;
-                    v->grad[2][p] += gz0[p] * t0 + gz1[p] * t1;
+            for (int a = 0; a < 3; a++) {
+                const double *restrict ga = phi + (int64_t)(a + 1) * cs;
+                double *restrict dst = v->grad[a];
+                int64_t r = 0;
+                for (; r + 4 <= na; r += 4) {
+                    const double *restrict x0 = s->x + r * np, *restrict x1 = x0 + np, *restrict x2 = x1 + np, *restrict x3 = x2 + np;
+                    const double *restrict g0 = ga + r * np, *restrict g1 = g0 + np, *restrict g2 = g1 + np, *restrict g3 = g2 + np;
+                    SIMD for (int64_t p = 0; p < np; p++)
+                        dst[p] += 2.0 * (x0[p] * g0[p] + x1[p] * g1[p] + x2[p] * g2[p] + x3[p] * g3[p]);
                 }
-            }
-            for (; i < na; i++) {
-                const double *restrict xr = s->x + i * np;
-                const double *restrict gx = phi + cs + i * np, *restrict gy = gx + cs, *restrict gz = gy + cs;
-                SIMD for (int64_t p = 0; p < np; p++) {
-                    const double two_xrp = 2.0 * xr[p];
-                    v->grad[0][p] += gx[p] * two_xrp;
-                    v->grad[1][p] += gy[p] * two_xrp;
-                    v->grad[2][p] += gz[p] * two_xrp;
+                for (; r < na; r++) {
+                    const double *restrict xr = s->x + r * np, *restrict gr = ga + r * np;
+                    SIMD for (int64_t p = 0; p < np; p++) dst[p] += 2.0 * xr[p] * gr[p];
                 }
             }
         } else {
@@ -399,6 +393,126 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
             SIMD for (int64_t p = 0; p < np; p++) v->tau[p] += 0.5 * g[p] * xr[p];
         }
     }
+}
+
+/* Fused two-spin density evaluation reading basis gradients once for both spin channels. */
+static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *restrict s,
+    const double *phi, int64_t n, int64_t na, int64_t np, int level, const double *dens,
+    const double *const *occ, const int64_t *nocc, double *restrict x1_buf, vals_t *restrict v) {
+    const int64_t n2 = n * n;
+    if (!occ || !occ[0] || !occ[1] || nocc[0] <= 0 || nocc[1] <= 0) {
+        for (int64_t sp = 0; sp < 2; sp++)
+            blk_dens(blas, e, s, phi, n, na, np, level, dens + sp * n2,
+                occ ? occ[sp] : NULL, occ ? nocc[sp] : 0, &v[sp]);
+        return;
+    }
+    const int64_t no0 = nocc[0], no1 = nocc[1], no_tot = no0 + no1;
+    if (level == GGA) {
+        for (int64_t sp = 0; sp < 2; sp++) {
+            memset(v[sp].rho, 0, sizeof(double) * (size_t)np);
+            for (int a = 0; a < 3; a++)
+                memset(v[sp].grad[a], 0, sizeof(double) * (size_t)np);
+            const int64_t no = nocc[sp];
+            const double *cmat = na == n ? occ[sp] : s->csub;
+            if (na != n)
+                occ_rows(e->fns, na, no, occ[sp], s->csub);
+            double *xsp = sp == 0 ? s->x : x1_buf;
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, s->psi, np);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 1.0, cmat, no, s->psi, np, 0.0, xsp, np);
+            int64_t i = 0;
+            for (; i + 4 <= no; i += 4) {
+                const double *restrict p0 = s->psi + i * np, *restrict p1 = p0 + np, *restrict p2 = p1 + np, *restrict p3 = p2 + np;
+                SIMD for (int64_t p = 0; p < np; p++)
+                    v[sp].rho[p] += p0[p] * p0[p] + p1[p] * p1[p] + p2[p] * p2[p] + p3[p] * p3[p];
+            }
+            for (; i < no; i++) {
+                const double *restrict psi = s->psi + i * np;
+                SIMD for (int64_t p = 0; p < np; p++) v[sp].rho[p] += psi[p] * psi[p];
+            }
+        }
+        const int64_t cs = na * np;
+        for (int a = 0; a < 3; a++) {
+            const double *restrict ga = phi + (int64_t)(a + 1) * cs;
+            double *restrict d0 = v[0].grad[a], *restrict d1 = v[1].grad[a];
+            int64_t r = 0;
+            for (; r + 2 <= na; r += 2) {
+                const double *restrict g0 = ga + r * np, *restrict g1 = g0 + np;
+                const double *restrict a0 = s->x + r * np, *restrict a1 = a0 + np;
+                const double *restrict b0 = x1_buf + r * np, *restrict b1 = b0 + np;
+                SIMD for (int64_t p = 0; p < np; p++) {
+                    const double gv0 = 2.0 * g0[p], gv1 = 2.0 * g1[p];
+                    d0[p] += a0[p] * gv0 + a1[p] * gv1;
+                    d1[p] += b0[p] * gv0 + b1[p] * gv1;
+                }
+            }
+            for (; r < na; r++) {
+                const double *restrict gr = ga + r * np, *restrict ar = s->x + r * np, *restrict br = x1_buf + r * np;
+                SIMD for (int64_t p = 0; p < np; p++) {
+                    const double gv = 2.0 * gr[p];
+                    d0[p] += ar[p] * gv;
+                    d1[p] += br[p] * gv;
+                }
+            }
+        }
+        return;
+    }
+    if (level == MGGA && no_tot <= n) {
+        for (int64_t sp = 0; sp < 2; sp++) {
+            memset(v[sp].rho, 0, sizeof(double) * (size_t)np);
+            for (int a = 0; a < 3; a++)
+                memset(v[sp].grad[a], 0, sizeof(double) * (size_t)np);
+            memset(v[sp].tau, 0, sizeof(double) * (size_t)np);
+        }
+        for (int64_t r = 0; r < na; r++) {
+            const int64_t fi = na == n ? r : e->fns[r];
+            double *restrict dst = s->csub + r * no_tot;
+            const double *restrict s0 = occ[0] + fi * no0;
+            const double *restrict s1 = occ[1] + fi * no1;
+            SIMD for (int64_t k = 0; k < no0; k++) dst[k] = s0[k];
+            SIMD for (int64_t k = 0; k < no1; k++) dst[no0 + k] = s1[k];
+        }
+        for (int c = 0; c < 4; c++)
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_tot, np, na, 1.0, s->csub, no_tot,
+                phi + (int64_t)c * na * np, np, 0.0, s->psi + (int64_t)c * no_tot * np, np);
+        const int64_t s1 = no_tot * np;
+        for (int64_t sp = 0; sp < 2; sp++) {
+            const int64_t off = sp == 0 ? 0 : no0;
+            const int64_t no = nocc[sp];
+            int64_t i = 0;
+            for (; i + 2 <= no; i += 2) {
+                const double *restrict p0 = s->psi + (off + i) * np, *restrict p1 = p0 + np;
+                const double *restrict gx0 = p0 + s1, *restrict gx1 = p1 + s1;
+                const double *restrict gy0 = gx0 + s1, *restrict gy1 = gx1 + s1;
+                const double *restrict gz0 = gy0 + s1, *restrict gz1 = gy1 + s1;
+                SIMD for (int64_t p = 0; p < np; p++) {
+                    const double a0 = p0[p], a1 = p1[p], t0 = 2.0 * a0, t1 = 2.0 * a1;
+                    const double x0 = gx0[p], y0 = gy0[p], z0 = gz0[p];
+                    const double x1 = gx1[p], y1 = gy1[p], z1 = gz1[p];
+                    v[sp].rho[p] += a0 * a0 + a1 * a1;
+                    v[sp].grad[0][p] += t0 * x0 + t1 * x1;
+                    v[sp].grad[1][p] += t0 * y0 + t1 * y1;
+                    v[sp].grad[2][p] += t0 * z0 + t1 * z1;
+                    v[sp].tau[p] += 0.5 * (x0 * x0 + y0 * y0 + z0 * z0 + x1 * x1 + y1 * y1 + z1 * z1);
+                }
+            }
+            for (; i < no; i++) {
+                const double *restrict psi = s->psi + (off + i) * np;
+                const double *restrict gx = psi + s1, *restrict gy = gx + s1, *restrict gz = gy + s1;
+                SIMD for (int64_t p = 0; p < np; p++) {
+                    const double vp = psi[p], vp2 = 2.0 * vp;
+                    const double dx = gx[p], dy = gy[p], dz = gz[p];
+                    v[sp].rho[p] += vp * vp;
+                    v[sp].grad[0][p] += vp2 * dx;
+                    v[sp].grad[1][p] += vp2 * dy;
+                    v[sp].grad[2][p] += vp2 * dz;
+                    v[sp].tau[p] += 0.5 * (dx * dx + dy * dy + dz * dz);
+                }
+            }
+        }
+        return;
+    }
+    for (int64_t sp = 0; sp < 2; sp++)
+        blk_dens(blas, e, s, phi, n, na, np, level, dens + sp * n2, occ[sp], nocc[sp], &v[sp]);
 }
 
 int dens_scr(dens_t *s, int64_t n) {
@@ -646,6 +760,17 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
     if (xc->cnt == 1) {
         const int64_t kind = xc->kind[0];
         const double w = xc->wt[0];
+        if (kind == GDFT_XC_B3LYP && (nspin == 1 || xc->handle[0] != NULL || !xc->fn[0])) {
+            memset(exc, 0, sizeof(double) * (size_t)np);
+            memset(vr, 0, sizeof(double) * (size_t)(np * nspin));
+            memset(vs, 0, sizeof(double) * (size_t)(np * nsigma));
+            memset(vt, 0, sizeof(double) * (size_t)(np * nspin));
+            if (nspin == 1)
+                b3lyp(k, np, w, rho, sigma, exc, vr, vs);
+            else
+                b3lyp_spin(k, np, w, rho, sigma, exc, vr, vs);
+            return;
+        }
         if (kind == GDFT_XC_LDA || kind == GDFT_XC_GGA || kind == GDFT_XC_MGGA
             || (kind == GDFT_XC_B3LYP && nspin == 2)) {
             if (kind == GDFT_XC_LDA) {
@@ -703,7 +828,10 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
                 b3lyp(k, np, w, rho, sigma, exc, vr, vs);
                 continue;
             }
-            /* spin-resolved input goes to the libxc entry carried by the same component */
+            if (xc->handle[c] != NULL || !xc->fn[c]) {
+                b3lyp_spin(k, np, w, rho, sigma, exc, vr, vs);
+                continue;
+            }
             /* fall through */
         case GDFT_XC_LDA:
             if (xc->kind[c] == GDFT_XC_LDA) {
@@ -1996,6 +2124,146 @@ void b3lyp(const const_t *k, int64_t np, double wt, const double *rho, const dou
     }
 }
 
+/* VWN RPA auxiliary correlation energy and dy derivative (libxc XC_LDA_C_VWN_RPA). */
+__attribute__((always_inline)) static inline void vwn_rpa_branch(double y, double a, double b, double c, double x0,
+    double q2, double q, double mx, double *e, double *de_dy) {
+    const double ty = 2.0 * y + b, qy = y * y + b * y + c;
+    const double at = gdft_atan_d(q / ty);
+    const double yx = y - x0, bx = b + 2.0 * x0;
+    *e = a * (gdft_log_d((y * y) / qy) + (2.0 * b / q) * at
+        - mx * (gdft_log_d((yx * yx) / qy) + (2.0 * bx / q) * at));
+    const double pl = 4.0 / (ty * ty + q2);
+    *de_dy = a * ((b * y + 2.0 * c) / (y * qy) - b * pl
+        - mx * ((bx * y + 2.0 * c + b * x0) / (yx * qy) - bx * pl));
+}
+
+/* Spin-polarized B3LYP (libxc 402): 0.08 Slater + 0.72 Becke 88 + 0.19 VWN (RPA) + 0.81 LYP. */
+void b3lyp_spin(const const_t *k, int64_t np, double wt, const double *rho, const double *sigma,
+    double *restrict exc, double *restrict vr, double *restrict vs) {
+    const double lda = k->lda_ex, wigner = k->wigner;
+    const double cbrt2 = gdft_cbrt_d(2.0);
+    const double fz_den = 1.0 / (2.0 * (cbrt2 - 1.0));
+    const double c_kin = 8.0 * cbrt2 * cbrt2 * LYP_CF;
+    const double q2_p = VWN_QQ, q_p = sqrt(q2_p);
+    const double mx_p = VWN_B * VWN_X0 / (VWN_X0 * VWN_X0 + VWN_B * VWN_X0 + VWN_C);
+    const double vwn_af = 0.01554535, vwn_bf = 20.1231, vwn_cf = 101.578, vwn_x0f = -0.743294;
+    const double q2_f = 4.0 * vwn_cf - vwn_bf * vwn_bf, q_f = sqrt(q2_f);
+    const double mx_f = vwn_bf * vwn_x0f / (vwn_x0f * vwn_x0f + vwn_bf * vwn_x0f + vwn_cf);
+
+    SIMD for (int64_t p = 0; p < np; p++) {
+        const double ra0 = rho[2 * p] > 0.0 ? rho[2 * p] : 0.0;
+        const double rb0 = rho[2 * p + 1] > 0.0 ? rho[2 * p + 1] : 0.0;
+        const double r0 = ra0 + rb0;
+        const int live = r0 >= 1e-15;
+        const double w = live ? wt : 0.0;
+        const double r = live ? r0 : 1.0;
+        const double ra = live ? ra0 : 0.5;
+        const double rb = live ? rb0 : 0.5;
+        const double saa = sigma[3 * p] > 0.0 ? sigma[3 * p] : 0.0;
+        const double sab = sigma[3 * p + 1];
+        const double sbb = sigma[3 * p + 2] > 0.0 ? sigma[3 * p + 2] : 0.0;
+
+        const int la = ra > 1e-15, lb = rb > 1e-15;
+        const double ras = la ? ra : 1.0, rbs = lb ? rb : 1.0;
+        const double ca = gdft_cbrt_d(ras), c4a = ras * ca;
+        const double cb = gdft_cbrt_d(rbs), c4b = rbs * cb;
+        const double esa = la ? lda * cbrt2 * ca : 0.0;
+        const double esb = lb ? lda * cbrt2 * cb : 0.0;
+        const double vx_sa = _XC_FOUR_THIRDS * esa, vx_sb = _XC_FOUR_THIRDS * esb;
+
+        const double xsa = sqrt(saa) / c4a, xa = xsa < B88_CAP ? xsa : B88_CAP;
+        const double xa2 = xa * xa, rta = sqrt(1.0 + xa2), asha = gdft_log_d(xa + rta);
+        const double dena = 1.0 + 6.0 * B88_BETA * xa * asha;
+        const double ga = B88_LDA + B88_BETA * xa2 / dena;
+        const double gpa = B88_BETA * xa * (2.0 + 6.0 * B88_BETA * xa * (asha - xa / rta)) / (dena * dena);
+        const double eba = la ? -ga * ca : 0.0;
+        const double vx_ba = la ? (xa * gpa - ga) * _XC_FOUR_THIRDS * ca : 0.0;
+        const double vs_ba = la ? (xa > 0.0 ? -0.5 * gpa / (xa * c4a) : -B88_BETA / c4a) : 0.0;
+
+        const double xsb = sqrt(sbb) / c4b, xb = xsb < B88_CAP ? xsb : B88_CAP;
+        const double xb2 = xb * xb, rtb = sqrt(1.0 + xb2), ashb = gdft_log_d(xb + rtb);
+        const double denb = 1.0 + 6.0 * B88_BETA * xb * ashb;
+        const double gb = B88_LDA + B88_BETA * xb2 / denb;
+        const double gpb = B88_BETA * xb * (2.0 + 6.0 * B88_BETA * xb * (ashb - xb / rtb)) / (denb * denb);
+        const double ebb = lb ? -gb * cb : 0.0;
+        const double vx_bb = lb ? (xb * gpb - gb) * _XC_FOUR_THIRDS * cb : 0.0;
+        const double vs_bb = lb ? (xb > 0.0 ? -0.5 * gpb / (xb * c4b) : -B88_BETA / c4b) : 0.0;
+
+        const double inv_r = 1.0 / r;
+        const double ex_s = (ra * esa + rb * esb) * inv_r;
+        const double ex_b = (ra * eba + rb * ebb) * inv_r;
+
+        const double c_tot = gdft_cbrt_d(r);
+        const double y = sqrt(wigner / c_tot);
+        double ep, dep, ef, def;
+        vwn_rpa_branch(y, VWN_A, VWN_B, VWN_C, VWN_X0, q2_p, q_p, mx_p, &ep, &dep);
+        vwn_rpa_branch(y, vwn_af, vwn_bf, vwn_cf, vwn_x0f, q2_f, q_f, mx_f, &ef, &def);
+        const double z = (ra - rb) * inv_r;
+        const double zp1 = 1.0 + z, zm1 = 1.0 - z;
+        const double zp1_13 = zp1 > 0.0 ? gdft_cbrt_d(zp1) : 0.0;
+        const double zm1_13 = zm1 > 0.0 ? gdft_cbrt_d(zm1) : 0.0;
+        const double fz = (zp1 * zp1_13 + zm1 * zm1_13 - 2.0) * fz_den;
+        const double dfz = _XC_FOUR_THIRDS * (zp1_13 - zm1_13) * fz_den;
+        const double ev = ep + (ef - ep) * fz;
+        const double dev_dy = dep + (def - dep) * fz;
+        const double dev_dz = (ef - ep) * dfz;
+        const double vv_base = ev - y * dev_dy * (1.0 / 6.0);
+        const double vv_a = vv_base + dev_dz * (1.0 - z);
+        const double vv_b = vv_base - dev_dz * (1.0 + z);
+
+        const double rm13 = 1.0 / c_tot;
+        const double q0 = 1.0 / (1.0 + LYP_D * rm13);
+        const double dq0_dr = KERNEL_THIRD * LYP_D * rm13 * inv_r * q0 * q0;
+        const double f0 = -4.0 * LYP_A * q0 * inv_r;
+        const double df0_dr = -4.0 * LYP_A * (dq0_dr * inv_r - q0 * inv_r * inv_r);
+        const int ok = LYP_C * rm13 < 87.0;
+        const double rm13s = ok ? rm13 : 1.0;
+        const double exp_c = ok ? gdft_exp_d(-LYP_C * rm13s) : 0.0;
+        const double inv_rs = ok ? inv_r : 1.0;
+        const double q0s = ok ? q0 : 1.0;
+        const double rm113 = inv_rs * inv_rs * inv_rs * rm13s * rm13s;
+        const double omega = exp_c * q0s * rm113;
+        const double delta = LYP_C * rm13s + LYP_D * rm13s * q0s;
+        const double domega_dr = omega * inv_rs * (KERNEL_THIRD * delta - 11.0 / 3.0);
+        const double ddelta_dr = -KERNEL_THIRD * inv_rs * (delta - LYP_D * LYP_D * rm13s * rm13s * q0s * q0s);
+        const double pre = -LYP_A * LYP_B;
+        const double ra13 = la ? ca : 0.0, rb13 = lb ? cb : 0.0;
+        const double ra2 = ra * ra, rb2 = rb * rb;
+        const double ra83 = ra2 * ra13 * ra13, rb83 = rb2 * rb13 * rb13;
+        const double ra53 = ra * ra13 * ra13, rb53 = rb * rb13 * rb13;
+        const double kin = c_kin * (ra83 + rb83);
+        const double inv_r2 = inv_rs * inv_rs;
+        const double c_aa = (1.0 / 9.0) * ra * rb * (1.0 - 3.0 * delta - (delta - 11.0) * ra * inv_rs) - rb2;
+        const double c_bb = (1.0 / 9.0) * ra * rb * (1.0 - 3.0 * delta - (delta - 11.0) * rb * inv_rs) - ra2;
+        const double c_ab = (1.0 / 9.0) * ra * rb * (47.0 - 7.0 * delta) - (4.0 / 3.0) * r * r;
+        const double bval = ra * rb * kin + c_aa * saa + c_ab * sab + c_bb * sbb;
+        const double el = f0 * ra * rb * inv_r + pre * omega * bval * inv_rs;
+        const double sl_aa = pre * omega * c_aa;
+        const double sl_ab = pre * omega * c_ab;
+        const double sl_bb = pre * omega * c_bb;
+        const double db_dra_kin = rb * kin + ra * rb * c_kin * (8.0 / 3.0) * ra53;
+        const double db_drb_kin = ra * kin + ra * rb * c_kin * (8.0 / 3.0) * rb53;
+        const double db_dd = (1.0 / 9.0) * ra * rb * ((-3.0 - ra * inv_rs) * saa - 7.0 * sab + (-3.0 - rb * inv_rs) * sbb);
+        const double dcaa_dra = (1.0 / 9.0) * rb * (1.0 - 3.0 * delta - (delta - 11.0) * (2.0 * ra * r - ra2) * inv_r2);
+        const double dcbb_dra = (1.0 / 9.0) * rb * (1.0 - 3.0 * delta - (delta - 11.0) * rb2 * inv_r2) - 2.0 * ra;
+        const double dcab_dra = (1.0 / 9.0) * rb * (47.0 - 7.0 * delta) - (8.0 / 3.0) * r;
+        const double dcbb_drb = (1.0 / 9.0) * ra * (1.0 - 3.0 * delta - (delta - 11.0) * (2.0 * rb * r - rb2) * inv_r2);
+        const double dcaa_drb = (1.0 / 9.0) * ra * (1.0 - 3.0 * delta - (delta - 11.0) * ra2 * inv_r2) - 2.0 * rb;
+        const double dcab_drb = (1.0 / 9.0) * ra * (47.0 - 7.0 * delta) - (8.0 / 3.0) * r;
+        const double db_dra = db_dra_kin + dcaa_dra * saa + dcab_dra * sab + dcbb_dra * sbb + db_dd * ddelta_dr;
+        const double db_drb = db_drb_kin + dcaa_drb * saa + dcab_drb * sab + dcbb_drb * sbb + db_dd * ddelta_dr;
+        const double vl_a = f0 * rb + df0_dr * ra * rb + pre * (domega_dr * bval + omega * db_dra);
+        const double vl_b = f0 * ra + df0_dr * ra * rb + pre * (domega_dr * bval + omega * db_drb);
+
+        exc[p] += w * (0.08 * ex_s + 0.72 * ex_b + 0.19 * ev + 0.81 * el);
+        vr[2 * p] += w * (0.08 * vx_sa + 0.72 * vx_ba + 0.19 * vv_a + 0.81 * vl_a);
+        vr[2 * p + 1] += w * (0.08 * vx_sb + 0.72 * vx_bb + 0.19 * vv_b + 0.81 * vl_b);
+        vs[3 * p] += w * (0.72 * vs_ba + 0.81 * sl_aa);
+        vs[3 * p + 1] += w * (0.81 * sl_ab);
+        vs[3 * p + 2] += w * (0.72 * vs_bb + 0.81 * sl_bb);
+    }
+}
+
 /* Second nuclear derivatives of the XC energy and nuclear derivatives of the XC potential on a fixed grid.
  *
  * With d phi_mu / d R_Aa = -[mu in A] d_a phi_mu, one pass over the blocks forms: the same-function term from second
@@ -2547,59 +2815,14 @@ void run_pass(pass_t *job, int nthreads, wrk_fn wrk) {
 
 /* XC potential matrices: from a functional at given densities, or from pointwise fields. */
 
-static void mgga_syrk_pack(const gdft_blas *restrict blas, const double *restrict phi, int64_t na, int64_t np,
-    int64_t ns, const int64_t *restrict idx, const double *restrict sq, double sign, double *restrict z, double *restrict out) {
-    const int64_t cs = na * np;
-    const int64_t ktot = 3 * ns;
-    if (ns == np) {
-        for (int64_t i = 0; i < na; i++) {
-            double *restrict d0 = z + i * ktot, *restrict d1 = d0 + np, *restrict d2 = d1 + np;
-            const double *restrict gx = phi + cs + i * np, *restrict gy = gx + cs, *restrict gz = gy + cs;
-            SIMD for (int64_t p = 0; p < np; p++) {
-                const double s = sq[p];
-                d0[p] = s * gx[p];
-                d1[p] = s * gy[p];
-                d2[p] = s * gz[p];
-            }
-        }
-    } else {
-        for (int64_t i = 0; i < na; i++) {
-            double *restrict d0 = z + i * ktot, *restrict d1 = d0 + ns, *restrict d2 = d1 + ns;
-            const double *restrict gx = phi + cs + i * np, *restrict gy = gx + cs, *restrict gz = gy + cs;
-            for (int64_t k = 0; k < ns; k++) {
-                const int64_t p = idx[k];
-                const double s = sq[k];
-                d0[k] = s * gx[p];
-                d1[k] = s * gy[p];
-                d2[k] = s * gz[p];
-            }
-        }
-    }
-    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, ktot, sign, z, ktot, 1.0, out, na);
-}
-
-/* Add one block to target (n, n). When sym_lower != 0, accumulates full symmetric potential into lower triangle via
- * dsyr2k (+ sign-split dsyrk for MGGA); otherwise accumulates M whose potential is M + M^T. */
-static void vpot_blk(const gdft_blas *restrict blas, const eval_t *restrict e, const double *phi, int64_t n, int64_t na, int64_t np,
-    int level, int sym_lower, const wtd_t *restrict w, double *z, double *vsub, double *tgt) {
+/* Build weighted basis contraction z = (v0/2) phi + vg . grad(phi) for one spin channel. */
+static void vpot_z_build(const double *phi, int64_t na, int64_t np, int level, const wtd_t *restrict w, double *restrict z) {
     double hv0[CHUNK] __attribute__((aligned(64)));
     SIMD for (int64_t p = 0; p < np; p++) hv0[p] = 0.5 * w->v0[p];
     if (level) {
         const double *restrict wx = w->vg[0], *restrict wy = w->vg[1], *restrict wz = w->vg[2];
         const int64_t cs = na * np;
-        int64_t i = 0;
-        for (; i + 2 <= na; i += 2) {
-            double *restrict z0 = z + i * np, *restrict z1 = z0 + np;
-            const double *restrict v0 = phi + i * np, *restrict v1 = v0 + np;
-            const double *restrict gx0 = v0 + cs, *restrict gy0 = gx0 + cs, *restrict gz0 = gy0 + cs;
-            const double *restrict gx1 = v1 + cs, *restrict gy1 = gx1 + cs, *restrict gz1 = gy1 + cs;
-            SIMD for (int64_t p = 0; p < np; p++) {
-                const double h = hv0[p], x = wx[p], y = wy[p], zz = wz[p];
-                z0[p] = h * v0[p] + x * gx0[p] + y * gy0[p] + zz * gz0[p];
-                z1[p] = h * v1[p] + x * gx1[p] + y * gy1[p] + zz * gz1[p];
-            }
-        }
-        for (; i < na; i++) {
+        for (int64_t i = 0; i < na; i++) {
             double *restrict zr = z + i * np;
             const double *restrict v = phi + i * np;
             const double *restrict gx = v + cs, *restrict gy = gx + cs, *restrict gz = gy + cs;
@@ -2613,38 +2836,127 @@ static void vpot_blk(const gdft_blas *restrict blas, const eval_t *restrict e, c
             SIMD for (int64_t p = 0; p < np; p++) zr[p] = hv0[p] * v[p];
         }
     }
-    double *out = na == n ? tgt : vsub;
-    const double beta0 = na == n ? 1.0 : 0.0;
+}
+
+/* Build weighted basis contractions z0 and z1 in one pass over phi[0..3] for two spin channels. */
+static void vpot_z_pair(const double *phi, int64_t na, int64_t np, int level,
+    const wtd_t *restrict w0, const wtd_t *restrict w1, double *restrict z0, double *restrict z1) {
+    double h0[CHUNK] __attribute__((aligned(64))), h1[CHUNK] __attribute__((aligned(64)));
+    SIMD for (int64_t p = 0; p < np; p++) {
+        h0[p] = 0.5 * w0->v0[p];
+        h1[p] = 0.5 * w1->v0[p];
+    }
+    if (level) {
+        const double *restrict x0 = w0->vg[0], *restrict y0 = w0->vg[1], *restrict g0 = w0->vg[2];
+        const double *restrict x1 = w1->vg[0], *restrict y1 = w1->vg[1], *restrict g1 = w1->vg[2];
+        const int64_t cs = na * np;
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict o0 = z0 + i * np, *restrict o1 = z1 + i * np;
+            const double *restrict v = phi + i * np;
+            const double *restrict gx = v + cs, *restrict gy = gx + cs, *restrict gz = gy + cs;
+            SIMD for (int64_t p = 0; p < np; p++) {
+                const double vp = v[p], gxp = gx[p], gyp = gy[p], gzp = gz[p];
+                o0[p] = h0[p] * vp + x0[p] * gxp + y0[p] * gyp + g0[p] * gzp;
+                o1[p] = h1[p] * vp + x1[p] * gxp + y1[p] * gyp + g1[p] * gzp;
+            }
+        }
+    } else {
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict o0 = z0 + i * np, *restrict o1 = z1 + i * np;
+            const double *restrict v = phi + i * np;
+            SIMD for (int64_t p = 0; p < np; p++) {
+                const double vp = v[p];
+                o0[p] = h0[p] * vp;
+                o1[p] = h1[p] * vp;
+            }
+        }
+    }
+}
+
+/* Contiguous SIMD-scaled dsyrk for MGGA when all kinetic weights share a sign. */
+static void mgga_syrk_contig(const gdft_blas *restrict blas, const double *restrict phi, int64_t na, int64_t np,
+    const double *restrict scl, double alpha, double *restrict z, double *restrict out) {
+    for (int b = 1; b <= 3; b++) {
+        const double *restrict deriv = phi + (int64_t)b * na * np;
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict zr = z + i * np;
+            const double *restrict g = deriv + i * np;
+            SIMD for (int64_t p = 0; p < np; p++) zr[p] = scl[p] * g[p];
+        }
+        blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, np, alpha, z, np, 1.0, out, na);
+    }
+}
+
+/* Sign-filtered dsyrk for MGGA when kinetic weights change sign within a block. */
+static void mgga_syrk_masked(const gdft_blas *restrict blas, const double *restrict phi, int64_t na, int64_t np,
+    int64_t nsub, const int64_t *restrict idx, const double *restrict scl, double alpha, double *restrict z, double *restrict out) {
+    for (int b = 1; b <= 3; b++) {
+        const double *restrict deriv = phi + (int64_t)b * na * np;
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict zr = z + i * nsub;
+            const double *restrict g = deriv + i * np;
+            for (int64_t k = 0; k < nsub; k++)
+                zr[k] = scl[k] * g[idx[k]];
+        }
+        blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, nsub, alpha, z, nsub, 1.0, out, na);
+    }
+}
+
+/* Accumulate symmetric lower-triangle phi @ z^T + z @ phi^T (+ 0.5 * sum_b phi_b @ (vt * phi_b)^T for MGGA) into tgt. */
+static void vpot_accum(const gdft_blas *restrict blas, const eval_t *restrict e, const double *phi,
+    int64_t n, int64_t na, int64_t np, int level, int sym_lower, const wtd_t *restrict w, double *z, double *vsub, double *tgt) {
     if (sym_lower) {
-        blas->dsyr2k(ROW_MAJOR, LOWER, NO_TRANS, na, np, 1.0, phi, np, z, np, beta0, out, na);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, phi, np, z, np, 0.0, vsub, na);
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict ri = vsub + i * na;
+            for (int64_t j = 0; j <= i; j++)
+                ri[j] += vsub[j * na + i];
+        }
         if (level == MGGA) {
-            int64_t pos_idx[CHUNK], neg_idx[CHUNK];
-            double pos_s[CHUNK] __attribute__((aligned(64))), neg_s[CHUNK] __attribute__((aligned(64)));
+            double scl[CHUNK] __attribute__((aligned(64)));
             int64_t npos = 0, nneg = 0;
             for (int64_t p = 0; p < np; p++) {
                 const double vt = 0.5 * w->vt[p];
-                if (vt > 0.0) {
-                    pos_idx[npos] = p;
-                    pos_s[npos++] = sqrt(vt);
-                } else if (vt < 0.0) {
-                    neg_idx[nneg] = p;
-                    neg_s[nneg++] = sqrt(-vt);
-                }
+                if (vt > 0.0) npos++;
+                else if (vt < 0.0) nneg++;
             }
-            if (npos > 0)
-                mgga_syrk_pack(blas, phi, na, np, npos, pos_idx, pos_s, 1.0, z, out);
-            if (nneg > 0)
-                mgga_syrk_pack(blas, phi, na, np, nneg, neg_idx, neg_s, -1.0, z, out);
+            if (nneg == 0 && npos > 0) {
+                SIMD for (int64_t p = 0; p < np; p++) scl[p] = sqrt(w->vt[p] > 0.0 ? 0.5 * w->vt[p] : 0.0);
+                mgga_syrk_contig(blas, phi, na, np, scl, 1.0, z, vsub);
+            } else if (npos == 0 && nneg > 0) {
+                SIMD for (int64_t p = 0; p < np; p++) scl[p] = sqrt(w->vt[p] < 0.0 ? -0.5 * w->vt[p] : 0.0);
+                mgga_syrk_contig(blas, phi, na, np, scl, -1.0, z, vsub);
+            } else if (npos > 0 || nneg > 0) {
+                int64_t pos_idx[CHUNK], neg_idx[CHUNK];
+                double pos_s[CHUNK] __attribute__((aligned(64))), neg_s[CHUNK] __attribute__((aligned(64)));
+                int64_t np_c = 0, nn_c = 0;
+                for (int64_t p = 0; p < np; p++) {
+                    const double vt = 0.5 * w->vt[p];
+                    if (vt > 0.0) { pos_idx[np_c] = p; pos_s[np_c++] = sqrt(vt); }
+                    else if (vt < 0.0) { neg_idx[nn_c] = p; neg_s[nn_c++] = sqrt(-vt); }
+                }
+                if (np_c > 0) mgga_syrk_masked(blas, phi, na, np, np_c, pos_idx, pos_s, 1.0, z, vsub);
+                if (nn_c > 0) mgga_syrk_masked(blas, phi, na, np, nn_c, neg_idx, neg_s, -1.0, z, vsub);
+            }
         }
-        if (na != n)
+        if (na == n) {
+            for (int64_t i = 0; i < n; i++) {
+                double *restrict dst = tgt + i * n;
+                const double *restrict src = vsub + i * n;
+                SIMD for (int64_t j = 0; j <= i; j++) dst[j] += src[j];
+            }
+        } else {
             scatter_lower(e->fns, na, n, vsub, tgt);
+        }
     } else {
+        double *out = na == n ? tgt : vsub;
+        const double beta0 = na == n ? 1.0 : 0.0;
         blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, phi, np, z, np, beta0, out, na);
         if (level == MGGA) {
             double qvt[CHUNK] __attribute__((aligned(64)));
             SIMD for (int64_t p = 0; p < np; p++) qvt[p] = 0.25 * w->vt[p];
             for (int b = 1; b <= 3; b++) {
-                const double *deriv = phi + b * na * np;
+                const double *deriv = phi + (int64_t)b * na * np;
                 for (int64_t i = 0; i < na; i++) {
                     double *restrict zr = z + i * np;
                     const double *restrict g = deriv + i * np;
@@ -2691,8 +3003,8 @@ static void vpot_wrk(void *ctx, int thr) {
     pair_sum energy = { .count = 0 }, electrons = { .count = 0 };
     eval_t e;
     dens_t s;
-    const int sym_lower = (job->blas->dsyr2k != NULL && job->blas->dsyrk != NULL);
-    double *z = fscr(0, (sym_lower && level == MGGA ? 3 : 1) * n * CHUNK);
+    const int sym_lower = job->blas->dsyrk != NULL;
+    double *z = fscr(0, nspin * n * CHUNK);
     double *vsub = fscr(1, n2);
     if (!eval_scr(&e, job->basis, order) || !dens_scr(&s, n) || !z || !vsub) {
         job->failed = 1;
@@ -2705,9 +3017,12 @@ static void vpot_wrk(void *ctx, int thr) {
             continue;
         const double *w = grid->wts + grid->blks[blk];
         vals_t v[2];
-        for (int64_t spin = 0; spin < nspin; spin++)
-            blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
-                job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, &v[spin]);
+        if (nspin == 1)
+            blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens,
+                job->occ ? job->occ[0] : NULL, job->occ ? job->nocc[0] : 0, &v[0]);
+        else
+            blk_dens_pair(job->blas, &e, &s, phi, n, na, np, level, job->dens,
+                job->occ, job->nocc, z, v);
         double max = 0.0;
         const double *restrict r0 = v[0].rho;
         const double *restrict r1 = nspin == 2 ? v[1].rho : NULL;
@@ -2728,10 +3043,19 @@ static void vpot_wrk(void *ctx, int thr) {
             blk_n += w[p] * t;
         }
         pair_add(&energy, blk_e), pair_add(&electrons, blk_n);
-        for (int64_t spin = 0; spin < nspin; spin++) {
+        if (nspin == 1) {
             wtd_t wtd;
-            blk_wts(nspin, spin, level, np, w, &d, v, &wtd);
-            vpot_blk(job->blas, &e, phi, n, na, np, level, sym_lower, &wtd, z, vsub, mine + spin * n2);
+            blk_wts(1, 0, level, np, w, &d, v, &wtd);
+            vpot_z_build(phi, na, np, level, &wtd, z);
+            vpot_accum(job->blas, &e, phi, n, na, np, level, sym_lower, &wtd, z, vsub, mine);
+        } else {
+            wtd_t wtd[2];
+            blk_wts(2, 0, level, np, w, &d, v, &wtd[0]);
+            blk_wts(2, 1, level, np, w, &d, v, &wtd[1]);
+            double *z1 = z + n * CHUNK;
+            vpot_z_pair(phi, na, np, level, &wtd[0], &wtd[1], z, z1);
+            vpot_accum(job->blas, &e, phi, n, na, np, level, sym_lower, &wtd[0], z, vsub, mine);
+            vpot_accum(job->blas, &e, phi, n, na, np, level, sym_lower, &wtd[1], z1, vsub, mine + n2);
         }
     }
     job->sums[GDFT_PAD_DBL * thr] = pair_total(&energy);
@@ -3023,7 +3347,7 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
     if (!job.failed)
         run_pass(&job, nthreads, vpot_wrk);
     if (!job.failed) {
-        vpot_reduce_sym(vpot, parts, nspin, n, stride, blas->dsyr2k != NULL && blas->dsyrk != NULL, nthreads);
+        vpot_reduce_sym(vpot, parts, nspin, n, stride, blas->dsyrk != NULL, nthreads);
         tot[0] = tot[1] = 0.0;
         for (int t = 0; t < nthreads; t++) {
             tot[0] += sums[GDFT_PAD_DBL * t];
@@ -3062,7 +3386,8 @@ static void integ_wrk(void *ctx, int thr) {
         for (int64_t m = 0; m < job->nmat; m++) {
             wtd_t wtd;
             field_wts(job->fields + m * 5 * npt, npt, h0, level, np, grid->wts + h0, &wtd);
-            vpot_blk(job->blas, &e, phi, n, na, np, level, 0, &wtd, z, vsub, mine + m * n2);
+            vpot_z_build(phi, na, np, level, &wtd, z);
+            vpot_accum(job->blas, &e, phi, n, na, np, level, 0, &wtd, z, vsub, mine + m * n2);
         }
     }
 }
