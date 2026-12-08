@@ -19,7 +19,7 @@
 #include <string.h>
 #if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
-#elif defined(__aarch64__) || defined(__ARM_NEON)
+#elif defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #endif
 #ifdef _OPENMP
@@ -38,12 +38,29 @@
 #define MAX_POWER 24 /* highest momentum + derivative order + 1 */
 #define CHUNK 256 /* upper bound on points per block */
 #define SIMD _Pragma("omp simd")
+#define _XC_ALIGN __attribute__((aligned(GDFT_CACHE_LINE)))
 
 static const double _XC_DENS_CUT = 1.0e-12;
 static const double _XC_OCC_CUT = 1.0e-7;
 static const double _XC_EXP_CUT = -87.0;
 static const double _XC_VPOT_ROW_CUT = 1.0e-11;
+static const double _XC_RHO_SKIP = 1.0e-14;
+static const double _XC_CHOL_DIAG_NEG = -1.0e-12;
+static const double _XC_CHOL_TOL = 1.0e-14;
+static const double _XC_CHOL_NEG_TOL = -1.0e-11;
+static const double _XC_DIST_INF = 1.0e300;
+static const double _XC_FAR_R2 = 1.0e6;
 static const size_t _XC_CACHE_BUDGET = (size_t)256 * 1024 * 1024;
+enum {
+    _XC_PAIR_OCC_NUM = 2,
+    _XC_PAIR_OCC_DEN = 5,
+    _XC_RUN_CAP = 512,
+    _XC_MASK_CAP = 64,
+    _XC_RADIAL_STK = 4,
+    _XC_THR_CAP = 256,
+    _TB = 8,
+    _EXP_CACHE = 16
+};
 
 enum { LDA = 0,
     GGA = 1,
@@ -79,10 +96,10 @@ typedef struct {
 
 typedef struct {
     double rho[CHUNK], grad[3][CHUNK], tau[CHUNK];
-} vals_t __attribute__((aligned(64)));
+} vals_t _XC_ALIGN;
 
 INTERNAL void xc_gather(const double *d, int64_t n, const int64_t *fns, int64_t na, double *out);
-INTERNAL void blk_dens(const gdft_blas *blas, const eval_t *e, dens_t *s, const double *phi, int64_t n, int64_t na,
+INTERNAL int blk_dens(const gdft_blas *blas, const eval_t *e, dens_t *s, const double *phi, int64_t n, int64_t na,
     int64_t np, int level, const double *d, const double *occ, int64_t no, const uint64_t *occ_mask, int64_t occ_nw,
     vals_t *v);
 INTERNAL int dens_scr(dens_t *s, int64_t n);
@@ -128,7 +145,7 @@ INTERNAL void blk_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, i
 /* Weighted potential of one block: v0 = w dF/drho, vg = w dF/dgrad, vt = w dF/dtau. */
 typedef struct {
     double v0[CHUNK], vg[3][CHUNK], vt[CHUNK];
-} wtd_t __attribute__((aligned(64)));
+} wtd_t _XC_ALIGN;
 
 INTERNAL void blk_wts(int64_t nspin, int64_t spin, int level, int64_t np, const double *w, const deriv_t *d,
     const vals_t *v, wtd_t *out);
@@ -584,15 +601,15 @@ static int64_t localize_dens_chol(int64_t n, const double *restrict D, int64_t m
     double tr = 0.0;
     for (int64_t i = 0; i < n; i++) {
         const double d = D[i * n + i];
-        if (d < -1.0e-12) {
+        if (d < _XC_CHOL_DIAG_NEG) {
             gdft_arena_free(mk);
             return 0;
         }
         diag[i] = d > 0.0 ? d : 0.0;
         tr += diag[i];
     }
-    const double tol = 1.0e-14 * (tr > 1.0 ? tr : 1.0);
-    const double neg_tol = -1.0e-11 * (tr > 1.0 ? tr : 1.0);
+    const double tol = _XC_CHOL_TOL * (tr > 1.0 ? tr : 1.0);
+    const double neg_tol = _XC_CHOL_NEG_TOL * (tr > 1.0 ? tr : 1.0);
     int64_t r = 0;
     while (1) {
         int64_t piv = 0;
@@ -668,7 +685,18 @@ static int64_t fn_runs(const int64_t *restrict fns, int64_t na, int64_t *restric
 }
 
 static void scatter_square(const int64_t *restrict fns, int64_t na, int64_t n, const double *blk, double *tgt) {
-    int64_t r0[na], rlen[na];
+    int64_t r0_stk[_XC_RUN_CAP], rlen_stk[_XC_RUN_CAP];
+    int64_t *rbuf = na <= _XC_RUN_CAP ? NULL : (int64_t *)iscr(13, 2 * na);
+    if (na > _XC_RUN_CAP && !rbuf) {
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict row = tgt + fns[i] * n;
+            const double *restrict src = blk + i * na;
+            for (int64_t j = 0; j < na; j++) row[fns[j]] += src[j];
+        }
+        return;
+    }
+    int64_t *r0 = rbuf ? rbuf : r0_stk;
+    int64_t *rlen = rbuf ? rbuf + na : rlen_stk;
     const int64_t nr = fn_runs(fns, na, r0, rlen);
     for (int64_t i = 0; i < na; i++) {
         double *restrict row = tgt + fns[i] * n;
@@ -683,7 +711,18 @@ static void scatter_square(const int64_t *restrict fns, int64_t na, int64_t n, c
 }
 
 static void scatter_lower(const int64_t *restrict fns, int64_t na, int64_t n, const double *blk, double *tgt) {
-    int64_t r0[na], rlen[na];
+    int64_t r0_stk[_XC_RUN_CAP], rlen_stk[_XC_RUN_CAP];
+    int64_t *rbuf = na <= _XC_RUN_CAP ? NULL : (int64_t *)iscr(13, 2 * na);
+    if (na > _XC_RUN_CAP && !rbuf) {
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict row = tgt + fns[i] * n;
+            const double *restrict src = blk + i * na;
+            for (int64_t j = 0; j <= i; j++) row[fns[j]] += src[j];
+        }
+        return;
+    }
+    int64_t *r0 = rbuf ? rbuf : r0_stk;
+    int64_t *rlen = rbuf ? rbuf + na : rlen_stk;
     const int64_t nr = fn_runs(fns, na, r0, rlen);
     for (int64_t i = 0; i < na; i++) {
         double *restrict row = tgt + fns[i] * n;
@@ -700,12 +739,11 @@ static void scatter_lower(const int64_t *restrict fns, int64_t na, int64_t n, co
 
 /* Cache-blocked in-place lower-triangle symmetrization: blk[i, j] += blk[j, i] for i >= j. */
 static void sym_lower_add(double *restrict blk, int64_t na) {
-    enum { TB = 8 };
-    for (int64_t bi = 0; bi < na; bi += TB) {
-        const int64_t imax = bi + TB < na ? bi + TB : na;
-        for (int64_t bj = 0; bj < bi; bj += TB) {
-            double tr[TB][TB] __attribute__((aligned(64)));
-            for (int64_t tj = 0; tj < TB; tj++) {
+    for (int64_t bi = 0; bi < na; bi += _TB) {
+        const int64_t imax = bi + _TB < na ? bi + _TB : na;
+        for (int64_t bj = 0; bj < bi; bj += _TB) {
+            double tr[_TB][_TB] _XC_ALIGN;
+            for (int64_t tj = 0; tj < _TB; tj++) {
                 const double *restrict src = blk + (bj + tj) * na + bi;
                 for (int64_t ti = 0; ti < imax - bi; ti++)
                     tr[ti][tj] = src[ti];
@@ -713,7 +751,7 @@ static void sym_lower_add(double *restrict blk, int64_t na) {
             for (int64_t ti = 0; ti < imax - bi; ti++) {
                 double *restrict dst = blk + (bi + ti) * na + bj;
                 const double *restrict t = tr[ti];
-                SIMD for (int64_t tj = 0; tj < TB; tj++) dst[tj] += t[tj];
+                SIMD for (int64_t tj = 0; tj < _TB; tj++) dst[tj] += t[tj];
             }
         }
         for (int64_t i = bi; i < imax; i++) {
@@ -732,7 +770,7 @@ static inline void sym_tile4x4_add(const double *restrict lo0, const double *res
     const double *restrict up0, const double *restrict up1,
     const double *restrict up2, const double *restrict up3,
     double *restrict d0, double *restrict d1, double *restrict d2, double *restrict d3) {
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
     const float64x2_t u0a = vld1q_f64(up0), u0b = vld1q_f64(up0 + 2);
     const float64x2_t u1a = vld1q_f64(up1), u1b = vld1q_f64(up1 + 2);
     const float64x2_t u2a = vld1q_f64(up2), u2b = vld1q_f64(up2 + 2);
@@ -749,7 +787,7 @@ static inline void sym_tile4x4_add(const double *restrict lo0, const double *res
     vst1q_f64(d2 + 2, vaddq_f64(vld1q_f64(d2 + 2), vaddq_f64(vld1q_f64(lo2 + 2), t2b)));
     vst1q_f64(d3, vaddq_f64(vld1q_f64(d3), vaddq_f64(vld1q_f64(lo3), t3a)));
     vst1q_f64(d3 + 2, vaddq_f64(vld1q_f64(d3 + 2), vaddq_f64(vld1q_f64(lo3 + 2), t3b)));
-#elif defined(__AVX2__)
+#elif defined(__AVX2__) && defined(__FMA__)
     const __m256d u0 = _mm256_loadu_pd(up0), u1 = _mm256_loadu_pd(up1);
     const __m256d u2 = _mm256_loadu_pd(up2), u3 = _mm256_loadu_pd(up3);
     const __m256d a0 = _mm256_unpacklo_pd(u0, u1), a1 = _mm256_unpackhi_pd(u0, u1);
@@ -771,13 +809,12 @@ static inline void sym_tile4x4_add(const double *restrict lo0, const double *res
 }
 
 static void scatter_sym_lower_full(int64_t n, const double *restrict blk, double *restrict tgt) {
-    enum { TB = 8 };
-    for (int64_t bi = 0; bi < n; bi += TB) {
-        const int64_t imax = bi + TB < n ? bi + TB : n;
-        if (imax - bi == TB) {
-            for (int64_t bj = 0; bj < bi; bj += TB) {
-                for (int64_t si = 0; si < TB; si += 4) {
-                    for (int64_t sj = 0; sj < TB; sj += 4) {
+    for (int64_t bi = 0; bi < n; bi += _TB) {
+        const int64_t imax = bi + _TB < n ? bi + _TB : n;
+        if (imax - bi == _TB) {
+            for (int64_t bj = 0; bj < bi; bj += _TB) {
+                for (int64_t si = 0; si < _TB; si += 4) {
+                    for (int64_t sj = 0; sj < _TB; sj += 4) {
                         const int64_t ri = bi + si, rj = bj + sj;
                         sym_tile4x4_add(
                             blk + ri * n + rj, blk + (ri + 1) * n + rj, blk + (ri + 2) * n + rj, blk + (ri + 3) * n + rj,
@@ -787,9 +824,9 @@ static void scatter_sym_lower_full(int64_t n, const double *restrict blk, double
                 }
             }
         } else {
-            for (int64_t bj = 0; bj < bi; bj += TB) {
-                double tr[TB][TB] __attribute__((aligned(64)));
-                for (int64_t tj = 0; tj < TB; tj++) {
+            for (int64_t bj = 0; bj < bi; bj += _TB) {
+                double tr[_TB][_TB] _XC_ALIGN;
+                for (int64_t tj = 0; tj < _TB; tj++) {
                     const double *restrict src = blk + (bj + tj) * n + bi;
                     for (int64_t ti = 0; ti < imax - bi; ti++)
                         tr[ti][tj] = src[ti];
@@ -798,7 +835,7 @@ static void scatter_sym_lower_full(int64_t n, const double *restrict blk, double
                     double *restrict dst = tgt + (bi + ti) * n + bj;
                     const double *restrict lo = blk + (bi + ti) * n + bj;
                     const double *restrict t = tr[ti];
-                    SIMD for (int64_t tj = 0; tj < TB; tj++) dst[tj] += lo[tj] + t[tj];
+                    SIMD for (int64_t tj = 0; tj < _TB; tj++) dst[tj] += lo[tj] + t[tj];
                 }
             }
         }
@@ -814,14 +851,13 @@ static void scatter_sym_lower_full(int64_t n, const double *restrict blk, double
 /* Fused cache-blocked lower-triangle symmetrization and scatter into n x n target. */
 static void scatter_sym_lower(const int64_t *restrict fns, int64_t na, int64_t n, const double *restrict blk,
     double *restrict tgt) {
-    enum { TB = 8 };
-    for (int64_t bi = 0; bi < na; bi += TB) {
-        const int64_t imax = bi + TB < na ? bi + TB : na;
-        const int full_i = (imax - bi == TB);
-        for (int64_t bj = 0; bj < bi; bj += TB) {
+    for (int64_t bi = 0; bi < na; bi += _TB) {
+        const int64_t imax = bi + _TB < na ? bi + _TB : na;
+        const int full_i = (imax - bi == _TB);
+        for (int64_t bj = 0; bj < bi; bj += _TB) {
             const int64_t fj0 = fns[bj];
-            if (full_i && fns[bj + TB - 1] == fj0 + TB - 1) {
-                for (int64_t si = 0; si < TB; si += 4) {
+            if (full_i && fns[bj + _TB - 1] == fj0 + _TB - 1) {
+                for (int64_t si = 0; si < _TB; si += 4) {
                     const int64_t ri = bi + si;
                     double *d0 = tgt + fns[ri] * n + fj0;
                     double *d1 = tgt + fns[ri + 1] * n + fj0;
@@ -837,25 +873,25 @@ static void scatter_sym_lower(const int64_t *restrict fns, int64_t na, int64_t n
                         d0 + 4, d1 + 4, d2 + 4, d3 + 4);
                 }
             } else {
-                double tr[TB][TB] __attribute__((aligned(64)));
-                for (int64_t tj = 0; tj < TB; tj++) {
+                double tr[_TB][_TB] _XC_ALIGN;
+                for (int64_t tj = 0; tj < _TB; tj++) {
                     const double *restrict src = blk + (bj + tj) * na + bi;
                     for (int64_t ti = 0; ti < imax - bi; ti++)
                         tr[ti][tj] = src[ti];
                 }
-                if (fns[bj + TB - 1] == fj0 + TB - 1) {
+                if (fns[bj + _TB - 1] == fj0 + _TB - 1) {
                     for (int64_t ti = 0; ti < imax - bi; ti++) {
                         double *restrict dst = tgt + fns[bi + ti] * n + fj0;
                         const double *restrict lo = blk + (bi + ti) * na + bj;
                         const double *restrict t = tr[ti];
-                        SIMD for (int64_t tj = 0; tj < TB; tj++) dst[tj] += lo[tj] + t[tj];
+                        SIMD for (int64_t tj = 0; tj < _TB; tj++) dst[tj] += lo[tj] + t[tj];
                     }
                 } else {
                     for (int64_t ti = 0; ti < imax - bi; ti++) {
                         double *restrict row = tgt + fns[bi + ti] * n;
                         const double *restrict lo = blk + (bi + ti) * na + bj;
                         const double *restrict t = tr[ti];
-                        for (int64_t tj = 0; tj < TB; tj++)
+                        for (int64_t tj = 0; tj < _TB; tj++)
                             row[fns[bj + tj]] += lo[tj] + t[tj];
                     }
                 }
@@ -871,7 +907,18 @@ static void scatter_sym_lower(const int64_t *restrict fns, int64_t na, int64_t n
 }
 
 void xc_gather(const double *d, int64_t n, const int64_t *restrict fns, int64_t na, double *out) {
-    int64_t r0[na], rlen[na];
+    int64_t r0_stk[_XC_RUN_CAP], rlen_stk[_XC_RUN_CAP];
+    int64_t *rbuf = na <= _XC_RUN_CAP ? NULL : (int64_t *)iscr(13, 2 * na);
+    if (na > _XC_RUN_CAP && !rbuf) {
+        for (int64_t i = 0; i < na; i++) {
+            const double *restrict row = d + fns[i] * n;
+            double *restrict dst = out + i * na;
+            for (int64_t j = 0; j < na; j++) dst[j] = row[fns[j]];
+        }
+        return;
+    }
+    int64_t *r0 = rbuf ? rbuf : r0_stk;
+    int64_t *rlen = rbuf ? rbuf + na : rlen_stk;
     const int64_t nr = fn_runs(fns, na, r0, rlen);
     for (int64_t i = 0; i < na; i++) {
         const double *restrict row = d + fns[i] * n;
@@ -887,7 +934,22 @@ void xc_gather(const double *d, int64_t n, const int64_t *restrict fns, int64_t 
 
 static void xc_gather_pair(const double *d0, const double *d1, int64_t n, const int64_t *restrict fns, int64_t na,
     double *out0, double *out1) {
-    int64_t r0[na], rlen[na];
+    int64_t r0_stk[_XC_RUN_CAP], rlen_stk[_XC_RUN_CAP];
+    int64_t *rbuf = na <= _XC_RUN_CAP ? NULL : (int64_t *)iscr(13, 2 * na);
+    if (na > _XC_RUN_CAP && !rbuf) {
+        for (int64_t i = 0; i < na; i++) {
+            const int64_t fi = fns[i] * n;
+            const double *restrict row0 = d0 + fi, *restrict row1 = d1 + fi;
+            double *restrict dst0 = out0 + i * na, *restrict dst1 = out1 + i * na;
+            for (int64_t j = 0; j < na; j++) {
+                dst0[j] = row0[fns[j]];
+                dst1[j] = row1[fns[j]];
+            }
+        }
+        return;
+    }
+    int64_t *r0 = rbuf ? rbuf : r0_stk;
+    int64_t *rlen = rbuf ? rbuf + na : rlen_stk;
     const int64_t nr = fn_runs(fns, na, r0, rlen);
     for (int64_t i = 0; i < na; i++) {
         const int64_t fi = fns[i] * n;
@@ -910,7 +972,7 @@ static void xc_rho_sq_accum(int64_t no, int64_t np, const double *restrict psi, 
     for (; i + 4 <= no; i += 4) {
         const double *restrict p0 = psi + i * np, *restrict p1 = p0 + np, *restrict p2 = p1 + np, *restrict p3 = p2 + np;
         int64_t p = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
         for (; p + 4 <= np; p += 4) {
             float64x2_t r0 = vld1q_f64(rho + p), r1 = vld1q_f64(rho + p + 2);
             float64x2_t a0 = vld1q_f64(p0 + p), a1 = vld1q_f64(p0 + p + 2);
@@ -954,7 +1016,7 @@ static void xc_gga_grad_accum(int64_t na, int64_t np, const double *restrict x, 
         const double *restrict gy0 = gyb + r * np, *restrict gy1 = gy0 + np, *restrict gy2 = gy1 + np, *restrict gy3 = gy2 + np;
         const double *restrict gz0 = gzb + r * np, *restrict gz1 = gz0 + np, *restrict gz2 = gz1 + np, *restrict gz3 = gz2 + np;
         int64_t p = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
         for (; p + 2 <= np; p += 2) {
             const float64x2_t a0 = vld1q_f64(x0 + p), a1 = vld1q_f64(x1 + p);
             const float64x2_t a2 = vld1q_f64(x2 + p), a3 = vld1q_f64(x3 + p);
@@ -1027,7 +1089,7 @@ static void xc_gga_pair_grad_accum(int64_t na, int64_t np, const double *restric
         const double *restrict gy0 = gyb + r * np, *restrict gy1 = gy0 + np;
         const double *restrict gz0 = gzb + r * np, *restrict gz1 = gz0 + np;
         int64_t p = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
         for (; p + 2 <= np; p += 2) {
             const float64x2_t xa0 = vld1q_f64(a0 + p), xa1 = vld1q_f64(a1 + p);
             const float64x2_t xb0 = vld1q_f64(b0 + p), xb1 = vld1q_f64(b1 + p);
@@ -1088,7 +1150,7 @@ static void xc_gga_rho_grad_accum(int64_t na, int64_t np, const double *restrict
         const double *restrict gy0 = gyb + r * np, *restrict gy1 = gy0 + np, *restrict gy2 = gy1 + np, *restrict gy3 = gy2 + np;
         const double *restrict gz0 = gzb + r * np, *restrict gz1 = gz0 + np, *restrict gz2 = gz1 + np, *restrict gz3 = gz2 + np;
         int64_t p = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
         for (; p + 2 <= np; p += 2) {
             const float64x2_t a0 = vld1q_f64(x0 + p), a1 = vld1q_f64(x1 + p);
             const float64x2_t a2 = vld1q_f64(x2 + p), a3 = vld1q_f64(x3 + p);
@@ -1169,7 +1231,7 @@ static void xc_gga_rho_grad_accum(int64_t na, int64_t np, const double *restrict
     }
 }
 
-static void xc_gga_pair_rho_grad_accum(int64_t na, int64_t np, const double *restrict x0_base,
+static void xc_gga_pair_accum(int64_t na, int64_t np, const double *restrict x0_base,
     const double *restrict x1_base, const double *restrict phi, const double *restrict gxb,
     const double *restrict gyb, const double *restrict gzb, double *restrict r0, double *restrict r1,
     double *restrict g0x, double *restrict g0y, double *restrict g0z, double *restrict g1x, double *restrict g1y,
@@ -1183,7 +1245,7 @@ static void xc_gga_pair_rho_grad_accum(int64_t na, int64_t np, const double *res
         const double *restrict gy0 = gyb + r * np, *restrict gy1 = gy0 + np;
         const double *restrict gz0 = gzb + r * np, *restrict gz1 = gz0 + np;
         int64_t p = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
         for (; p + 2 <= np; p += 2) {
             const float64x2_t xa0 = vld1q_f64(a0 + p), xa1 = vld1q_f64(a1 + p);
             const float64x2_t xb0 = vld1q_f64(b0 + p), xb1 = vld1q_f64(b1 + p);
@@ -1248,7 +1310,7 @@ static void xc_gga_pair_rho_grad_accum(int64_t na, int64_t np, const double *res
     }
 }
 
-void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *restrict s,
+int blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *restrict s,
     const double *phi, int64_t n, int64_t na, int64_t np, int level, const double *d, const double *occ, int64_t no,
     const uint64_t *restrict occ_mask, int64_t occ_nw, vals_t *restrict v) {
     const int ncomp = level ? 4 : 1;
@@ -1265,10 +1327,13 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
                 if (2 * no >= na)
                     goto dense_path;
             } else if (occ_mask && occ_nw > 0) {
-                uint64_t umask[occ_nw];
+                uint64_t umask_stk[_XC_MASK_CAP];
+                uint64_t *umask = occ_nw <= _XC_MASK_CAP ? umask_stk : (uint64_t *)iscr(13, occ_nw);
+                if (!umask)
+                    goto dense_path;
                 const int64_t nact = occ_mask_union(e->fns, na, occ_mask, occ_nw, umask);
                 if (nact == 0)
-                    return;
+                    return 0;
                 if (nact > (na - 1) / 2)
                     goto dense_path;
                 occ_pack_masked(e->fns, na, no, occ, umask, occ_nw, nact, s->cols, s->csub, nact);
@@ -1276,37 +1341,41 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
             } else {
                 no = occ_rows_screen_cap(e->fns, na, no, occ, _XC_OCC_CUT, (na - 1) / 2, s->csub, s->cmax, s->cols);
                 if (no == 0)
-                    return;
+                    return 0;
                 if (no < 0)
                     goto dense_path;
             }
         } else if (na != n) {
             if (occ_mask && occ_nw > 0) {
-                uint64_t umask[occ_nw];
+                uint64_t umask_stk[_XC_MASK_CAP];
+                uint64_t *umask = occ_nw <= _XC_MASK_CAP ? umask_stk : (uint64_t *)iscr(13, occ_nw);
+                if (!umask)
+                    goto dense_path;
                 const int64_t nact = occ_mask_union(e->fns, na, occ_mask, occ_nw, umask);
                 if (nact == 0)
-                    return;
+                    return 0;
                 occ_pack_masked(e->fns, na, no, occ, umask, occ_nw, nact, s->cols, s->csub, nact);
                 no = nact;
             } else {
                 no = occ_rows_screen(e->fns, na, no, occ, _XC_OCC_CUT, s->csub, s->cmax, s->cols);
                 if (no == 0)
-                    return;
+                    return 0;
             }
         }
         if (level == LDA) {
             blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, s->psi, np);
             xc_rho_sq_accum(no, np, s->psi, v->rho);
+            return 0;
         } else if (level == GGA) {
-            /* Factored GGA density: psi = C^T @ phi; skip X = 2 C @ psi and grad when rho is below floor. */
+            /* Factored GGA density: psi = C^T @ phi; skip X = C @ psi and grad when rho is below floor. */
             blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, s->psi, np);
             xc_rho_sq_accum(no, np, s->psi, v->rho);
             double rmax = 0.0;
 #pragma omp simd reduction(max : rmax)
             for (int64_t p = 0; p < np; p++)
                 rmax = fmax(rmax, v->rho[p]);
-            if (rmax < 1.0e-14)
-                return;
+            if (rmax < _XC_RHO_SKIP)
+                return 0;
             blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 1.0, cmat, no, s->psi, np, 0.0, s->x, np);
             const int64_t cs = na * np;
             xc_gga_grad_accum(na, np, s->x, phi + cs, phi + 2 * cs, phi + 3 * cs, v->grad[0], v->grad[1], v->grad[2]);
@@ -1315,6 +1384,7 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
                 v->grad[1][p] *= 2.0;
                 v->grad[2][p] *= 2.0;
             }
+            return 1;
         } else {
             for (int c = 0; c < ncomp; c++)
                 blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi + c * na * np, np, 0.0,
@@ -1351,7 +1421,7 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
                 }
             }
         }
-        return;
+        return 0;
     }
 dense_path:;
     const double *dmat = na == n ? d : s->dsub;
@@ -1377,7 +1447,7 @@ dense_path:;
         }
     }
     if (level != MGGA)
-        return;
+        return 1;
     for (int b = 1; b <= 3; b++) {
         const double *deriv = phi + b * na * np;
         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, na, 1.0, dmat, na, deriv, np, 0.0, s->x, np);
@@ -1394,6 +1464,7 @@ dense_path:;
             SIMD for (int64_t p = 0; p < np; p++) v->tau[p] += 0.5 * g[p] * xr[p];
         }
     }
+    return 0;
 }
 
 /* Fused two-spin density evaluation reading basis gradients once for both spin channels. */
@@ -1410,16 +1481,21 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
         return;
     }
     if (level == GGA) {
-        const int64_t cap = (na * 2) / 5;
+        const int64_t cap = (na * _XC_PAIR_OCC_NUM) / _XC_PAIR_OCC_DEN;
         int64_t no_eff[2] = { -1, -1 };
         int direct_packed = 0;
         const int use_mask = have_occ && na != n && occ_mask && occ_nw && occ_mask[0] && occ_mask[1]
             && occ_nw[0] > 0 && occ_nw[1] > 0;
         if (use_mask) {
             const int64_t nw0 = occ_nw[0], nw1 = occ_nw[1];
-            uint64_t um0[nw0], um1[nw1];
-            const int64_t c0 = occ_mask_union(e->fns, na, occ_mask[0], nw0, um0);
-            const int64_t c1 = occ_mask_union(e->fns, na, occ_mask[1], nw1, um1);
+            uint64_t um0_stk[_XC_MASK_CAP], um1_stk[_XC_MASK_CAP];
+            uint64_t *umbuf = (nw0 <= _XC_MASK_CAP && nw1 <= _XC_MASK_CAP) ? NULL : (uint64_t *)iscr(13, nw0 + nw1);
+            uint64_t *um0 = umbuf ? umbuf : um0_stk;
+            uint64_t *um1 = umbuf ? umbuf + nw0 : um1_stk;
+            const int64_t c0 = ((nw0 <= _XC_MASK_CAP && nw1 <= _XC_MASK_CAP) || umbuf)
+                ? occ_mask_union(e->fns, na, occ_mask[0], nw0, um0) : cap + 1;
+            const int64_t c1 = ((nw0 <= _XC_MASK_CAP && nw1 <= _XC_MASK_CAP) || umbuf)
+                ? occ_mask_union(e->fns, na, occ_mask[1], nw1, um1) : cap + 1;
             no_eff[0] = c0 <= cap ? c0 : -1;
             no_eff[1] = c1 <= cap ? c1 : -1;
             if (no_eff[0] >= 0 || no_eff[1] >= 0) {
@@ -1468,7 +1544,7 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
                 memset(v[0].grad[a], 0, sizeof(double) * (size_t)np);
                 memset(v[1].grad[a], 0, sizeof(double) * (size_t)np);
             }
-            xc_gga_pair_rho_grad_accum(na, np, s->x, s->x + cs, phi, phi + cs, phi + 2 * cs, phi + 3 * cs,
+            xc_gga_pair_accum(na, np, s->x, s->x + cs, phi, phi + cs, phi + 2 * cs, phi + 3 * cs,
                 v[0].rho, v[1].rho, v[0].grad[0], v[0].grad[1], v[0].grad[2],
                 v[1].grad[0], v[1].grad[1], v[1].grad[2]);
             return;
@@ -1494,13 +1570,17 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
 #pragma omp simd reduction(max : rmax)
             for (int64_t p = 0; p < np; p++)
                 rmax = fmax(rmax, r0p[p] + r1p[p]);
-            if (rmax < 1.0e-14)
+            if (rmax < _XC_RHO_SKIP)
                 return;
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, m0, 2.0, cb, mt, psi0, np, 0.0, s->x, np);
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, m1, 2.0, cb + m0, mt, psi1, np, 0.0, x1_buf, np);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, m0, 1.0, cb, mt, psi0, np, 0.0, s->x, np);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, m1, 1.0, cb + m0, mt, psi1, np, 0.0, x1_buf, np);
             const int64_t cs = na * np;
             xc_gga_pair_grad_accum(na, np, s->x, x1_buf, phi + cs, phi + 2 * cs, phi + 3 * cs,
                 v[0].grad[0], v[0].grad[1], v[0].grad[2], v[1].grad[0], v[1].grad[1], v[1].grad[2]);
+            SIMD for (int64_t p = 0; p < np; p++) {
+                v[0].grad[0][p] *= 2.0; v[0].grad[1][p] *= 2.0; v[0].grad[2][p] *= 2.0;
+                v[1].grad[0][p] *= 2.0; v[1].grad[1][p] *= 2.0; v[1].grad[2][p] *= 2.0;
+            }
             return;
         } else {
             for (int64_t sp = 0; sp < 2; sp++) {
@@ -1514,16 +1594,7 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
                     double *psi_buf = s->psi;
                     blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, psi_buf, np);
                     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 1.0, cmat, no, psi_buf, np, 0.0, xsp, np);
-                    int64_t i = 0;
-                    for (; i + 4 <= no; i += 4) {
-                        const double *restrict p0 = psi_buf + i * np, *restrict p1 = p0 + np, *restrict p2 = p1 + np, *restrict p3 = p2 + np;
-                        SIMD for (int64_t p = 0; p < np; p++)
-                            v[sp].rho[p] += p0[p] * p0[p] + p1[p] * p1[p] + p2[p] * p2[p] + p3[p] * p3[p];
-                    }
-                    for (; i < no; i++) {
-                        const double *restrict psi = psi_buf + i * np;
-                        SIMD for (int64_t p = 0; p < np; p++) v[sp].rho[p] += psi[p] * psi[p];
-                    }
+                    xc_rho_sq_accum(no, np, psi_buf, v[sp].rho);
                 } else {
                     const double *dmat = dens + sp * n2;
                     if (na != n) {
@@ -1541,56 +1612,20 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
         const int64_t cs = na * np;
         const double *restrict gxb = phi + cs, *restrict gyb = gxb + cs, *restrict gzb = gyb + cs;
         if (has[0] && has[1]) {
-            double *restrict g0x = v[0].grad[0], *restrict g0y = v[0].grad[1], *restrict g0z = v[0].grad[2];
-            double *restrict g1x = v[1].grad[0], *restrict g1y = v[1].grad[1], *restrict g1z = v[1].grad[2];
-            int64_t r = 0;
-            for (; r + 2 <= na; r += 2) {
-                const double *restrict a0 = s->x + r * np, *restrict a1 = a0 + np;
-                const double *restrict b0 = x1_buf + r * np, *restrict b1 = b0 + np;
-                const double *restrict gx0 = gxb + r * np, *restrict gx1 = gx0 + np;
-                const double *restrict gy0 = gyb + r * np, *restrict gy1 = gy0 + np;
-                const double *restrict gz0 = gzb + r * np, *restrict gz1 = gz0 + np;
-                SIMD for (int64_t p = 0; p < np; p++) {
-                    const double xa0 = a0[p], xa1 = a1[p], xb0 = b0[p], xb1 = b1[p];
-                    const double gxp0 = gx0[p], gxp1 = gx1[p];
-                    const double gyp0 = gy0[p], gyp1 = gy1[p];
-                    const double gzp0 = gz0[p], gzp1 = gz1[p];
-                    g0x[p] += gxp0 * xa0 + gxp1 * xa1;
-                    g0y[p] += gyp0 * xa0 + gyp1 * xa1;
-                    g0z[p] += gzp0 * xa0 + gzp1 * xa1;
-                    g1x[p] += gxp0 * xb0 + gxp1 * xb1;
-                    g1y[p] += gyp0 * xb0 + gyp1 * xb1;
-                    g1z[p] += gzp0 * xb0 + gzp1 * xb1;
-                }
-            }
-            for (; r < na; r++) {
-                const double *restrict a0 = s->x + r * np, *restrict b0 = x1_buf + r * np;
-                const double *restrict gx0 = gxb + r * np, *restrict gy0 = gyb + r * np, *restrict gz0 = gzb + r * np;
-                SIMD for (int64_t p = 0; p < np; p++) {
-                    const double xa0 = a0[p], xb0 = b0[p];
-                    g0x[p] += gx0[p] * xa0; g0y[p] += gy0[p] * xa0; g0z[p] += gz0[p] * xa0;
-                    g1x[p] += gx0[p] * xb0; g1y[p] += gy0[p] * xb0; g1z[p] += gz0[p] * xb0;
-                }
-            }
+            xc_gga_pair_grad_accum(na, np, s->x, x1_buf, gxb, gyb, gzb,
+                v[0].grad[0], v[0].grad[1], v[0].grad[2], v[1].grad[0], v[1].grad[1], v[1].grad[2]);
             SIMD for (int64_t p = 0; p < np; p++) {
-                g0x[p] *= 2.0; g0y[p] *= 2.0; g0z[p] *= 2.0;
-                g1x[p] *= 2.0; g1y[p] *= 2.0; g1z[p] *= 2.0;
+                v[0].grad[0][p] *= 2.0; v[0].grad[1][p] *= 2.0; v[0].grad[2][p] *= 2.0;
+                v[1].grad[0][p] *= 2.0; v[1].grad[1][p] *= 2.0; v[1].grad[2][p] *= 2.0;
             }
         } else {
             for (int64_t sp = 0; sp < 2; sp++) {
                 if (!has[sp])
                     continue;
                 const double *xsp = sp == 0 ? s->x : x1_buf;
-                double *restrict gx_out = v[sp].grad[0], *restrict gy_out = v[sp].grad[1], *restrict gz_out = v[sp].grad[2];
-                for (int64_t r = 0; r < na; r++) {
-                    const double *restrict xr = xsp + r * np;
-                    const double *restrict gx = gxb + r * np, *restrict gy = gyb + r * np, *restrict gz = gzb + r * np;
-                    SIMD for (int64_t p = 0; p < np; p++) {
-                        const double a0 = 2.0 * xr[p];
-                        gx_out[p] += a0 * gx[p];
-                        gy_out[p] += a0 * gy[p];
-                        gz_out[p] += a0 * gz[p];
-                    }
+                xc_gga_grad_accum(na, np, xsp, gxb, gyb, gzb, v[sp].grad[0], v[sp].grad[1], v[sp].grad[2]);
+                SIMD for (int64_t p = 0; p < np; p++) {
+                    v[sp].grad[0][p] *= 2.0; v[sp].grad[1][p] *= 2.0; v[sp].grad[2][p] *= 2.0;
                 }
             }
         }
@@ -1762,7 +1797,7 @@ static void eval_wrk(void *ctx, int thr) {
     }
     const int64_t nbatch = (job->npt + job->wid - 1) / job->wid;
     FOR_EACH(batch, job->next, nbatch) {
-        double xyz[3 * CHUNK] __attribute__((aligned(64)));
+        double xyz[3 * CHUNK] _XC_ALIGN;
         int64_t h0, np;
         direct_pts(job, batch, xyz, &h0, &np);
         eval_blk(b, xyz, np, job->ord, job->out + h0, job->nact * job->npt, job->npt, job->shs,
@@ -1806,7 +1841,7 @@ static void proj_wrk_gen(direct_job_t *job, int thr, int h1) {
     const int has_axis = job->axis_tgts != NULL;
     const int64_t nbatch = (npt + job->wid - 1) / job->wid;
     FOR_EACH_STRIPED(batch, nbatch, thr, job->thrs) {
-        double xyz[3 * CHUNK] __attribute__((aligned(64)));
+        double xyz[3 * CHUNK] _XC_ALIGN;
         int64_t h0, np;
         direct_pts(job, batch, xyz, &h0, &np);
         int64_t base = 0;
@@ -2383,7 +2418,7 @@ static void grad_blk(const gdft_blas *restrict blas, const eval_t *restrict e, c
     for (int64_t i = 0; i < na; i++) {
         double *out = rows + 3 * e->fns[i];
         const double *restrict hr = h + i * np;
-        double wtd[3][CHUNK] __attribute__((aligned(64)));
+        double wtd[3][CHUNK] _XC_ALIGN;
         for (int b = 0; b < 3; b++) {
             SIMD for (int64_t p = 0; p < np; p++) wtd[b][p] = w->vg[b][p] * hr[p];
             if (level == MGGA) {
@@ -2520,7 +2555,7 @@ static void grad_mol_blk(const gdft_blas *restrict blas, const eval_t *restrict 
         const double *restrict gx = phi + (1 * na + i) * np;
         const double *restrict gy = phi + (2 * na + i) * np;
         const double *restrict gz = phi + (3 * na + i) * np;
-        double wtd[3][CHUNK] __attribute__((aligned(64)));
+        double wtd[3][CHUNK] _XC_ALIGN;
         if (level) {
             const double *restrict hr = h + i * np;
             for (int b = 0; b < 3; b++) {
@@ -2564,9 +2599,9 @@ static void grad_mol_blk(const gdft_blas *restrict blas, const eval_t *restrict 
             grad[3 * O0 + 2] += s2;
             continue;
         }
-        double fv0[CHUNK] __attribute__((aligned(64)));
-        double fv1[CHUNK] __attribute__((aligned(64)));
-        double fv2[CHUNK] __attribute__((aligned(64)));
+        double fv0[CHUNK] _XC_ALIGN;
+        double fv1[CHUNK] _XC_ALIGN;
+        double fv2[CHUNK] _XC_ALIGN;
         if (level) {
             const double *restrict hxx = phi + (GRAD_PAIR[0][0] * na + i) * np;
             const double *restrict hxy = phi + (GRAD_PAIR[0][1] * na + i) * np;
@@ -2652,15 +2687,17 @@ static void grad_mol_wrk(void *ctx, int thr) {
         } else {
             vals_t v[2];
             deriv_t d;
+            int have_x = 0;
             for (int64_t spin = 0; spin < job->nmat; spin++)
-                blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
+                have_x = blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
                     job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, NULL, 0, &v[spin]);
             blk_xcfun(job->xc, &job->k, job->nmat, level, np, v, &d);
             for (int64_t m = 0; m < job->nmat; m++) {
                 wtd_t wtd;
                 blk_wts(job->nmat, m, level, np, w, &d, v, &wtd);
                 xc_gather(job->dens + m * n2, n, e.fns, na, s.dsub);
-                grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, (job->nmat == 1 && level == GGA) ? s.x : h, (job->nmat == 1 && level == GGA), u, mine);
+                const int use_x = (job->nmat == 1 && level == GGA && have_x);
+                grad_mol_blk(job->blas, &e, &s, phi, na, np, level, &wtd, gm->fn_atm, gm->own + h0, z, t, use_x ? s.x : h, use_x, u, mine);
             }
         }
     }
@@ -2723,7 +2760,23 @@ static void pack_idx(double *phi, int ncomp, const int64_t *restrict eval, int64
     int64_t np) {
     if (from == to)
         return;
-    int64_t rj[to], ri[to], rl[to];
+    int64_t rj_stk[_XC_RUN_CAP], ri_stk[_XC_RUN_CAP], rl_stk[_XC_RUN_CAP];
+    int64_t *rbuf = to <= _XC_RUN_CAP ? NULL : (int64_t *)iscr(13, 3 * to);
+    if (to > _XC_RUN_CAP && !rbuf) {
+        for (int c = 0; c < ncomp; c++) {
+            double *dst = phi + c * to * np;
+            const double *src = phi + c * from * np;
+            for (int64_t j = 0, i = 0; j < to; j++, i++) {
+                while (eval[i] != kept[j])
+                    i++;
+                memmove(dst + j * np, src + i * np, (size_t)np * sizeof(double));
+            }
+        }
+        return;
+    }
+    int64_t *rj = rbuf ? rbuf : rj_stk;
+    int64_t *ri = rbuf ? rbuf + to : ri_stk;
+    int64_t *rl = rbuf ? rbuf + 2 * to : rl_stk;
     int64_t nr = 0;
     for (int64_t j = 0, i = 0; j < to;) {
         while (eval[i] != kept[j])
@@ -2765,7 +2818,7 @@ static void pack_idx_to(double *restrict dst, const double *restrict src, int nc
 
 /* Evaluate one block into out (ncomp, kept, np), going through the wider geometric list when it differs. */
 static void eval_kept(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, eval_t *restrict e, int64_t blk, int order, double *out) {
-    double xyz[3 * CHUNK] __attribute__((aligned(64)));
+    double xyz[3 * CHUNK] _XC_ALIGN;
     int64_t np, nshell = 0, geom = 0, fi = 0;
     blk_pts(g, blk, xyz, &np);
     const int64_t kept = g->act[blk];
@@ -2862,7 +2915,7 @@ static void select_wrk(void *ctx, int thr) {
         return;
     }
     FOR_EACH(blk, job->next, g->nblk) {
-        double xyz[3 * CHUNK] __attribute__((aligned(64)));
+        double xyz[3 * CHUNK] _XC_ALIGN;
         int64_t np, nshell = 0, kept = 0;
         blk_pts(g, blk, xyz, &np);
         const int64_t na = scr_blk(b, xyz, np, e.geom, e.shs, &nshell);
@@ -2950,7 +3003,7 @@ static void sel_cache_wrk(void *ctx, int thr) {
             job->offs[blk] = -1;
             continue;
         }
-        double xyz[3 * CHUNK] __attribute__((aligned(64)));
+        double xyz[3 * CHUNK] _XC_ALIGN;
         int64_t np, nshell = 0, kept = 0;
         blk_pts(g, blk, xyz, &np);
         const int64_t na = scr_blk(b, xyz, np, e.geom, e.shs, &nshell);
@@ -3464,7 +3517,7 @@ static inline xc_vd vd_cbrt(xc_vd x) {
     rf = vd_sel(r2, vd_set1(1.5874010519681994), rf);
     return vd_mul(vd_mul(y, rf), _mm256_castsi256_pd(nexp));
 }
-#elif defined(__aarch64__) || defined(__ARM_NEON)
+#elif defined(__aarch64__) && defined(__ARM_NEON)
 #define XC_VLEN 2
 typedef float64x2_t xc_vd;
 typedef uint64x2_t xc_vm;
@@ -4913,7 +4966,7 @@ static void spin_terms_vxc(const nuc_job_t *restrict job, const eval_t *restrict
     const int64_t n = job->pass.basis->nao, natom = job->natom, area = na * np, count = 3 * natom;
     const int64_t npt = job->pass.grid->blks[job->pass.grid->nblk];
     const int64_t *fns = e->fns, *atoms = job->atoms;
-    double wv[CHUNK] __attribute__((aligned(64))), wg[3][CHUNK] __attribute__((aligned(64)));
+    double wv[CHUNK] _XC_ALIGN, wg[3][CHUNK] _XC_ALIGN;
     memset(wg, 0, sizeof(wg));
     SIMD for (int64_t p = 0; p < np; p++) wv[p] = wts[p] * h0[p];
     for (int a = 0; gga && a < 3; a++)
@@ -4937,7 +4990,7 @@ static void spin_terms_vxc(const nuc_job_t *restrict job, const eval_t *restrict
         if (gga)
             blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, curv, np, phi, np, 1.0, s->prod, na);
         if (mgga) {
-            double wt_t[CHUNK] __attribute__((aligned(64)));
+            double wt_t[CHUNK] _XC_ALIGN;
             SIMD for (int64_t p = 0; p < np; p++) wt_t[p] = 0.5 * wts[p] * h0[4 * npt + p];
             for (int k = 0; k < 3; k++) {
                 const double *d2 = phi + (4 + NUC_PAIR[a][k]) * area;
@@ -5024,7 +5077,7 @@ static void spin_terms_vxc(const nuc_job_t *restrict job, const eval_t *restrict
                 blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, s->curv + a * area, np,
                     phi + (b + 1) * area, np, 1.0, s->prod, na);
             if (mgga) {
-                double wt_t[CHUNK] __attribute__((aligned(64)));
+                double wt_t[CHUNK] _XC_ALIGN;
                 SIMD for (int64_t p = 0; p < np; p++) wt_t[p] = 0.5 * wts[p] * h0[4 * npt + p];
                 for (int k = 0; k < 3; k++) {
                     const double *da = phi + (4 + NUC_PAIR[a][k]) * area;
@@ -5108,7 +5161,7 @@ static void spin_terms(const nuc_job_t *restrict job, const eval_t *restrict e, 
                 if (owners[k] == C) { found = 1; break; }
             if (!found) owners[nown++] = C;
         }
-        double wts_c[CHUNK] __attribute__((aligned(64)));
+        double wts_c[CHUNK] _XC_ALIGN;
         for (int oi = 0; oi < nown; oi++) {
             const int64_t C = owners[oi];
             for (int64_t p = 0; p < np; p++)
@@ -5204,7 +5257,7 @@ static void respond(const nuc_job_t *restrict job, const eval_t *restrict e, nuc
     for (int64_t spin = 0; spin < nspin; spin++)
         for (int64_t x = 0; x < count; x++) {
             const double *vpot = s->vpot + (spin * count + x) * stride;
-            double half[CHUNK] __attribute__((aligned(64)));
+            double half[CHUNK] _XC_ALIGN;
             int nonzero = 0;
             for (int k = 0; k < nc; k++)
                 for (int64_t p = 0; p < np; p++)
@@ -5416,7 +5469,7 @@ void run_pass(pass_t *job, int nthreads, wrk_fn wrk) {
 /* Build weighted basis contraction z = (v0/2) phi + vg . grad(phi) for one spin channel. */
 static void vpot_z_scan(const double *phi, int64_t na, int64_t np, int level, const wtd_t *restrict w,
     double *restrict z, double *restrict pmax, double *restrict zmax) {
-    double hv0[CHUNK] __attribute__((aligned(64)));
+    double hv0[CHUNK] _XC_ALIGN;
     SIMD for (int64_t p = 0; p < np; p++) hv0[p] = 0.5 * w->v0[p];
     if (level) {
         const double *restrict wx = w->vg[0], *restrict wy = w->vg[1], *restrict wz = w->vg[2];
@@ -5459,15 +5512,6 @@ static void vpot_z_scan(const double *phi, int64_t na, int64_t np, int level, co
             _mm256_storeu_pd(tz, vzm);
             pm = fmax(fmax(tp[0], tp[1]), fmax(tp[2], tp[3]));
             zm = fmax(fmax(tz[0], tz[1]), fmax(tz[2], tz[3]));
-#else
-            SIMD for (; p < np; p++) {
-                const double vp = v[p];
-                const double zv = hv0[p] * vp + wx[p] * gx[p] + wy[p] * gy[p] + wz[p] * gz[p];
-                zr[p] = zv;
-                const double ap = fabs(vp), az = fabs(zv);
-                if (ap > pm) pm = ap;
-                if (az > zm) zm = az;
-            }
 #endif
             for (; p < np; p++) {
                 const double vp = v[p];
@@ -5501,7 +5545,7 @@ static void vpot_z_scan(const double *phi, int64_t na, int64_t np, int level, co
 static void vpot_z_pair_scan(const double *phi, int64_t na, int64_t np, int level,
     const wtd_t *restrict w0, const wtd_t *restrict w1, double *restrict z0, double *restrict z1,
     double *restrict pmax, double *restrict zmax) {
-    double h0[CHUNK] __attribute__((aligned(64))), h1[CHUNK] __attribute__((aligned(64)));
+    double h0[CHUNK] _XC_ALIGN, h1[CHUNK] _XC_ALIGN;
     SIMD for (int64_t p = 0; p < np; p++) {
         h0[p] = 0.5 * w0->v0[p];
         h1[p] = 0.5 * w1->v0[p];
@@ -5548,17 +5592,6 @@ static void vpot_z_pair_scan(const double *phi, int64_t na, int64_t np, int leve
             _mm256_storeu_pd(tz, vzm);
             pm = fmax(fmax(tp[0], tp[1]), fmax(tp[2], tp[3]));
             zm = fmax(fmax(tz[0], tz[1]), fmax(tz[2], tz[3]));
-#else
-            SIMD for (; p < np; p++) {
-                const double vp = v[p], gxp = gx[p], gyp = gy[p], gzp = gz[p];
-                const double a0 = h0[p] * vp + x0[p] * gxp + y0[p] * gyp + g0[p] * gzp;
-                const double a1 = h1[p] * vp + x1[p] * gxp + y1[p] * gyp + g1[p] * gzp;
-                o0[p] = a0;
-                o1[p] = a1;
-                const double ap = fabs(vp), az = fmax(fabs(a0), fabs(a1));
-                if (ap > pm) pm = ap;
-                if (az > zm) zm = az;
-            }
 #endif
             for (; p < np; p++) {
                 const double vp = v[p], gxp = gx[p], gyp = gy[p], gzp = gz[p];
@@ -5592,7 +5625,7 @@ static void vpot_z_pair_scan(const double *phi, int64_t na, int64_t np, int leve
     }
 }
 
-static inline void blk_wts_vpot_1(int level, int64_t np, const double *restrict w, const deriv_t *restrict d,
+static inline void blk_wts_vpot(int level, int64_t np, const double *restrict w, const deriv_t *restrict d,
     const vals_t *restrict v, double *restrict hv0, wtd_t *restrict out) {
     const double *restrict vr = d->vr;
     if (level) {
@@ -5611,7 +5644,7 @@ static inline void blk_wts_vpot_1(int level, int64_t np, const double *restrict 
     }
 }
 
-static inline void blk_wts_vpot_2(int level, int64_t np, const double *restrict w, const deriv_t *restrict d,
+static inline void blk_wts_vpot_pair(int level, int64_t np, const double *restrict w, const deriv_t *restrict d,
     const vals_t *restrict v, double *restrict h0, double *restrict h1, wtd_t *restrict w0, wtd_t *restrict w1) {
     const double *restrict vr = d->vr;
     if (level) {
@@ -5705,7 +5738,7 @@ static void vpot_z_build_hv(const double *phi, int64_t na, int64_t np, int level
 }
 
 static void vpot_z_build(const double *phi, int64_t na, int64_t np, int level, const wtd_t *restrict w, double *restrict z) {
-    double hv0[CHUNK] __attribute__((aligned(64)));
+    double hv0[CHUNK] _XC_ALIGN;
     SIMD for (int64_t p = 0; p < np; p++) hv0[p] = 0.5 * w->v0[p];
     vpot_z_build_hv(phi, na, np, level, hv0, w, z);
 }
@@ -5784,7 +5817,7 @@ static void vpot_z_pair_hv(const double *phi, int64_t na, int64_t np, int level,
 
 static void vpot_z_pair(const double *phi, int64_t na, int64_t np, int level,
     const wtd_t *restrict w0, const wtd_t *restrict w1, double *restrict z0, double *restrict z1) {
-    double h0[CHUNK] __attribute__((aligned(64))), h1[CHUNK] __attribute__((aligned(64)));
+    double h0[CHUNK] _XC_ALIGN, h1[CHUNK] _XC_ALIGN;
     SIMD for (int64_t p = 0; p < np; p++) {
         h0[p] = 0.5 * w0->v0[p];
         h1[p] = 0.5 * w1->v0[p];
@@ -5847,7 +5880,7 @@ static void vpot_accum(const gdft_blas *restrict blas, const eval_t *restrict e,
             return;
         }
         if (level == MGGA) {
-            double scl[CHUNK] __attribute__((aligned(64)));
+            double scl[CHUNK] _XC_ALIGN;
             int64_t npos = 0, nneg = 0;
             for (int64_t p = 0; p < np; p++) {
                 const double vt = 0.5 * w->vt[p];
@@ -5862,7 +5895,7 @@ static void vpot_accum(const gdft_blas *restrict blas, const eval_t *restrict e,
                 mgga_syrk_contig(blas, phi, na, np, scl, -1.0, z, vsub);
             } else if (npos > 0 || nneg > 0) {
                 int64_t pos_idx[CHUNK], neg_idx[CHUNK];
-                double pos_s[CHUNK] __attribute__((aligned(64))), neg_s[CHUNK] __attribute__((aligned(64)));
+                double pos_s[CHUNK] _XC_ALIGN, neg_s[CHUNK] _XC_ALIGN;
                 int64_t np_c = 0, nn_c = 0;
                 for (int64_t p = 0; p < np; p++) {
                     const double vt = 0.5 * w->vt[p];
@@ -5887,7 +5920,7 @@ static void vpot_accum(const gdft_blas *restrict blas, const eval_t *restrict e,
         const double beta0 = na == n ? 1.0 : 0.0;
         blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, phi, np, z, np, beta0, out, na);
         if (level == MGGA) {
-            double qvt[CHUNK] __attribute__((aligned(64)));
+            double qvt[CHUNK] _XC_ALIGN;
             SIMD for (int64_t p = 0; p < np; p++) qvt[p] = 0.25 * w->vt[p];
             for (int b = 1; b <= 3; b++) {
                 const double *deriv = phi + (int64_t)b * na * np;
@@ -5989,8 +6022,8 @@ static void vpot_wrk(void *ctx, int thr) {
                 const int64_t *fns_use = e.fns;
                 int64_t n_use = na;
                 if (max > _XC_VPOT_CORE_CUT) {
-                    double hv0[CHUNK] __attribute__((aligned(64)));
-                    blk_wts_vpot_1(level, np, w, &d, v, hv0, &wtd);
+                    double hv0[CHUNK] _XC_ALIGN;
+                    blk_wts_vpot(level, np, w, &d, v, hv0, &wtd);
                     vpot_z_build_hv(phi, na, np, level, hv0, &wtd, z);
                 } else {
                     blk_wts(1, 0, level, np, w, &d, v, &wtd);
@@ -6043,8 +6076,8 @@ static void vpot_wrk(void *ctx, int thr) {
                 const int64_t *fns_use = e.fns;
                 int64_t n_use = na;
                 if (max > _XC_VPOT_CORE_CUT) {
-                    double h0[CHUNK] __attribute__((aligned(64))), h1[CHUNK] __attribute__((aligned(64)));
-                    blk_wts_vpot_2(level, np, w, &d, v, h0, h1, &wtd[0], &wtd[1]);
+                    double h0[CHUNK] _XC_ALIGN, h1[CHUNK] _XC_ALIGN;
+                    blk_wts_vpot_pair(level, np, w, &d, v, h0, h1, &wtd[0], &wtd[1]);
                     vpot_z_pair_hv(phi, na, np, level, h0, h1, &wtd[0], &wtd[1], z, z1);
                 } else {
                     blk_wts(2, 0, level, np, w, &d, v, &wtd[0]);
@@ -6387,15 +6420,19 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
     const int64_t n = basis->nao, n2 = n * n;
     const int64_t stride = gdft_pad_dbl(nspin * n2);
     double *parts = fscr(2, nthreads * stride);
-    double sums[GDFT_PAD_DBL * nthreads];
-    memset(sums, 0, sizeof(sums));
+    double sums_stk[GDFT_PAD_DBL * _XC_THR_CAP];
+    const int64_t nsum = (int64_t)GDFT_PAD_DBL * nthreads;
+    double *sums = nthreads <= _XC_THR_CAP ? sums_stk : (double *)fscr(15, nsum);
+    if (!sums)
+        return 1;
+    memset(sums, 0, (size_t)nsum * sizeof(double));
     const gdft_mark lmark = gdft_arena_mark();
     const double *loc_ptrs[2] = { NULL, NULL };
     int64_t loc_nocc[2] = { 0, 0 };
     const double *const *use_occ = occ_ptrs;
     const int64_t *use_nocc = nocc;
     if (parts && n > 0) {
-        const int64_t max_dr = (n * 2) / 5;
+        const int64_t max_dr = (n * _XC_PAIR_OCC_NUM) / _XC_PAIR_OCC_DEN;
         int64_t tot_loc = 0;
         for (int64_t sp = 0; sp < nspin; sp++) {
             if (occ_ptrs && nocc && occ_ptrs[sp] && nocc[sp] > 0 && nocc[sp] <= n)
@@ -7180,7 +7217,7 @@ static void eval_l0_g1(int64_t np, double c0, double s0, double s1, const double
     double *restrict o0, double *restrict ox, double *restrict oy, double *restrict oz) {
     const double k0 = c0 * s0, k1 = c0 * s1;
     int64_t p = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
     const float64x2_t vk0 = vdupq_n_f64(k0), vk1 = vdupq_n_f64(k1);
     for (; p + 2 <= np; p += 2) {
         const float64x2_t v0 = vmulq_f64(vk0, vld1q_f64(r0 + p));
@@ -7218,7 +7255,7 @@ static void eval_l1_g1(int64_t np, double c0, double s0, double s1, const double
     double *restrict y0 = x0 + cs, *restrict y1 = x1 + cs, *restrict y2 = x2 + cs;
     double *restrict z0 = y0 + cs, *restrict z1 = y1 + cs, *restrict z2 = y2 + cs;
     int64_t p = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
     const float64x2_t vk0 = vdupq_n_f64(k0), vk1 = vdupq_n_f64(k1);
     for (; p + 2 <= np; p += 2) {
         const float64x2_t x = vld1q_f64(rx + p), y = vld1q_f64(ry + p), z = vld1q_f64(rz + p);
@@ -7281,7 +7318,7 @@ static void eval_l2_g1(int64_t np, double c_xy, double c_z2, double s0, double s
     double *restrict dy0 = dx0 + cs, *restrict dy1 = dx1 + cs, *restrict dy2 = dx2 + cs, *restrict dy3 = dx3 + cs, *restrict dy4 = dx4 + cs;
     double *restrict dz0 = dy0 + cs, *restrict dz1 = dy1 + cs, *restrict dz2 = dy2 + cs, *restrict dz3 = dy3 + cs, *restrict dz4 = dy4 + cs;
     int64_t p = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
     const float64x2_t vs0 = vdupq_n_f64(s0), vs1 = vdupq_n_f64(s1);
     const float64x2_t vc_xy = vdupq_n_f64(c_xy), vc_z2 = vdupq_n_f64(c_z2);
     const float64x2_t vc_z2h = vdupq_n_f64(c_z2h), vc_x2 = vdupq_n_f64(c_x2);
@@ -7390,7 +7427,7 @@ static void eval_l3_g1(int64_t np, double c0, double c1, double c2, double c3, d
     double *restrict z0 = y0 + cs, *restrict z1 = y1 + cs, *restrict z2 = y2 + cs, *restrict z3 = y3 + cs;
     double *restrict z4 = y4 + cs, *restrict z5 = y5 + cs, *restrict z6 = y6 + cs;
     int64_t p = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
     const float64x2_t vs0 = vdupq_n_f64(s0), vs1 = vdupq_n_f64(s1);
     const float64x2_t vc0 = vdupq_n_f64(c0), vc1 = vdupq_n_f64(c1), vc1h = vdupq_n_f64(c1h);
     const float64x2_t vc2 = vdupq_n_f64(c2), vc3 = vdupq_n_f64(c3);
@@ -7540,11 +7577,24 @@ static void eval_l3_g1(int64_t np, double c0, double c1, double c2, double c3, d
     }
 }
 
+static inline const double *eval_exp_cached(int64_t np, double alpha, const double *restrict r2,
+    double exp_a[_EXP_CACHE], double exp_v[_EXP_CACHE][CHUNK], int *restrict nexp, double *restrict e_loc) {
+    for (int j = 0; j < *nexp; j++) {
+        if (exp_a[j] == alpha)
+            return exp_v[j];
+    }
+    double *dst_e = *nexp < _EXP_CACHE ? exp_v[*nexp] : e_loc;
+    vexp_neg_r2(np, alpha, r2, dst_e);
+    if (*nexp < _EXP_CACHE)
+        exp_a[(*nexp)++] = alpha;
+    return dst_e;
+}
+
 void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, double *restrict phi, int64_t cs,
     int64_t fs, const int64_t *shs, int64_t nact_sh, double *restrict monos) {
-    double rel[3][CHUNK] __attribute__((aligned(64)));
-    double r2[CHUNK] __attribute__((aligned(64)));
-    double powers[3][MAX_POWER][CHUNK] __attribute__((aligned(64)));
+    double rel[3][CHUNK] _XC_ALIGN;
+    double r2[CHUNK] _XC_ALIGN;
+    double powers[3][MAX_POWER][CHUNK] _XC_ALIGN;
     int64_t col = 0;
     for (int64_t grp = 0; grp < nact_sh;) {
         int64_t atom = b->atoms[shs[grp]], end = grp + 1, highest = b->lmom[shs[grp]];
@@ -7555,11 +7605,11 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
         }
         const double cx = b->ctrs[3 * shs[grp]], cy = b->ctrs[3 * shs[grp] + 1], cz = b->ctrs[3 * shs[grp] + 2];
         const double *restrict xp = xyz, *restrict yp = xyz + CHUNK, *restrict zp = xyz + 2 * CHUNK;
-        double near = 1.0e300, far = 0.0;
+        double near = _XC_DIST_INF, far = 0.0;
         int64_t p0_r = 0;
-#if defined(__aarch64__) || defined(__ARM_NEON)
+#if defined(__aarch64__) && defined(__ARM_NEON)
         const float64x2_t vcx = vdupq_n_f64(cx), vcy = vdupq_n_f64(cy), vcz = vdupq_n_f64(cz);
-        float64x2_t vnear = vdupq_n_f64(1.0e300), vfar = vdupq_n_f64(0.0);
+        float64x2_t vnear = vdupq_n_f64(_XC_DIST_INF), vfar = vdupq_n_f64(0.0);
         for (; p0_r + 2 <= np; p0_r += 2) {
             const float64x2_t dx = vsubq_f64(vld1q_f64(xp + p0_r), vcx);
             const float64x2_t dy = vsubq_f64(vld1q_f64(yp + p0_r), vcy);
@@ -7576,7 +7626,7 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
         far = fmax(vgetq_lane_f64(vfar, 0), vgetq_lane_f64(vfar, 1));
 #elif defined(__AVX2__) && defined(__FMA__)
         const __m256d vcx = _mm256_set1_pd(cx), vcy = _mm256_set1_pd(cy), vcz = _mm256_set1_pd(cz);
-        __m256d vnear = _mm256_set1_pd(1.0e300), vfar = _mm256_setzero_pd();
+        __m256d vnear = _mm256_set1_pd(_XC_DIST_INF), vfar = _mm256_setzero_pd();
         for (; p0_r + 4 <= np; p0_r += 4) {
             const __m256d dx = _mm256_sub_pd(_mm256_loadu_pd(xp + p0_r), vcx);
             const __m256d dy = _mm256_sub_pd(_mm256_loadu_pd(yp + p0_r), vcy);
@@ -7609,11 +7659,11 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
             near = 0.0;
         /* Past 1000 bohr every radial factor is zero; zeroing the offsets there keeps each monomial finite, so the
          * term loops below need no zero-times-infinity guard. */
-        if (far > 1.0e6) {
+        if (far > _XC_FAR_R2) {
             for (int a = 0; a < 3; a++)
-                SIMD for (int64_t p = 0; p < np; p++) rel[a][p] = r2[p] > 1.0e6 ? 0.0 : rel[a][p];
+                SIMD for (int64_t p = 0; p < np; p++) rel[a][p] = r2[p] > _XC_FAR_R2 ? 0.0 : rel[a][p];
         }
-        const int need_mono = (order > 1) || (highest > 3) || (highest == 2 && b->cartd);
+        const int need_mono = (order > 1) || (highest > 3) || (highest >= 2 && b->cartd);
         if (need_mono) {
             const int64_t top = highest + order;
             for (int a = 0; a < 3; a++) {
@@ -7631,9 +7681,8 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
             }
         }
         const double *restrict rx = rel[0], *restrict ry = rel[1], *restrict rz = rel[2];
-        enum { EXP_CACHE = 16 };
-        double exp_a[EXP_CACHE];
-        double exp_v[EXP_CACHE][CHUNK] __attribute__((aligned(64)));
+        double exp_a[_EXP_CACHE];
+        double exp_v[_EXP_CACHE][CHUNK] _XC_ALIGN;
         int nexp = 0;
         for (int64_t k = grp; k < end; k++) {
             const int64_t s = shs[k], l = b->lmom[s], cart = l == 2 && b->cartd;
@@ -7650,21 +7699,8 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
                     col += nsph;
                     continue;
                 }
-                double e_loc[CHUNK] __attribute__((aligned(64)));
-                const double *restrict e = NULL;
-                for (int j = 0; j < nexp; j++) {
-                    if (exp_a[j] == alpha) {
-                        e = exp_v[j];
-                        break;
-                    }
-                }
-                if (!e) {
-                    double *dst_e = nexp < EXP_CACHE ? exp_v[nexp] : e_loc;
-                    vexp_neg_r2(np, alpha, r2, dst_e);
-                    if (nexp < EXP_CACHE)
-                        exp_a[nexp++] = alpha;
-                    e = dst_e;
-                }
+                double e_loc[CHUNK] _XC_ALIGN;
+                const double *restrict e = eval_exp_cached(np, alpha, r2, exp_a, exp_v, &nexp, e_loc);
                 const double f0 = b->coeffs[b->c0[s]], f1 = f0 * (-2.0 * alpha);
                 if (l == 0) {
                     const double c0 = b->term_c[b->term0[row0]];
@@ -7692,27 +7728,23 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
                 continue;
             }
             const int64_t nord = (int64_t)(order + 1);
-            double radial[ncon * nord * CHUNK] __attribute__((aligned(64)));
+            const int64_t rad_n = ncon * nord;
+            double radial_stk[_XC_RADIAL_STK * CHUNK] _XC_ALIGN;
+            double *radial = rad_n <= _XC_RADIAL_STK ? radial_stk : (double *)fscr(14, rad_n * CHUNK);
+            if (!radial) {
+                for (int64_t comp = 0; comp < comp_cnt(order); comp++)
+                    for (int64_t f = 0; f < ncon * nsph; f++)
+                        memset(phi + comp * cs + (col + f) * fs, 0, (size_t)np * sizeof(double));
+                col += ncon * nsph;
+                continue;
+            }
             int has_prim = 0;
             for (int64_t i = 0; i < nprim; i++) {
                 const double alpha = b->expn[b->prim0[s] + i];
                 if (alpha * near > b->exp_cut)
                     continue;
-                double e_loc[CHUNK] __attribute__((aligned(64)));
-                const double *restrict e = NULL;
-                for (int j = 0; j < nexp; j++) {
-                    if (exp_a[j] == alpha) {
-                        e = exp_v[j];
-                        break;
-                    }
-                }
-                if (!e) {
-                    double *dst_e = nexp < EXP_CACHE ? exp_v[nexp] : e_loc;
-                    vexp_neg_r2(np, alpha, r2, dst_e);
-                    if (nexp < EXP_CACHE)
-                        exp_a[nexp++] = alpha;
-                    e = dst_e;
-                }
+                double e_loc[CHUNK] _XC_ALIGN;
+                const double *restrict e = eval_exp_cached(np, alpha, r2, exp_a, exp_v, &nexp, e_loc);
                 if (order == 1) {
                     const double m2a = -2.0 * alpha;
                     if (!has_prim) {
@@ -7953,8 +7985,12 @@ double gdft_xc_vv10(const double *restrict x, const double *restrict dens, const
     int nthreads) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("n", n);
-    double sums[GDFT_PAD_DBL * nthreads];
-    memset(sums, 0, sizeof(sums));
+    double sums_stk[GDFT_PAD_DBL * _XC_THR_CAP];
+    const int64_t nsum = (int64_t)GDFT_PAD_DBL * nthreads;
+    double *sums = nthreads <= _XC_THR_CAP ? sums_stk : (double *)fscr(15, nsum);
+    if (!sums)
+        return 0.0;
+    memset(sums, 0, (size_t)nsum * sizeof(double));
     pair_job_t job = { x, dens, omega, kappa, n, sums, 0, nthreads };
     parallel_run(nthreads, pair_wrk, &job);
     double tot = 0.0;

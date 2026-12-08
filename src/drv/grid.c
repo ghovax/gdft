@@ -15,8 +15,44 @@ typedef struct {
 
 static const double _GRID_WT_CUT = 1e-12;
 static const double _GRID_AO_CUT = 1e-8;
-static const double LEB50[50][4];
-static const double LEB74[74][4];
+static const double _GRID_BECKE_CUT = 1e-14;
+static const double _GRID_COSX_WT_CUT = 1e-10;
+static const double _GRID_COSX_AO_CUT = 1e-7;
+static const double _GRID_COSX_BECKE_CUT = 1e-12;
+enum {
+    _GRID_RAD_COSX_R3 = 12,
+    _GRID_RAD_COSX_R4 = 20,
+    _GRID_RAD_COSX_R5 = 25,
+    _GRID_RAD_STD_R3 = 37,
+    _GRID_RAD_STD_R4 = 60,
+    _GRID_RAD_STD_R5 = 70
+};
+static const double _GRID_PRUNE_FAR_6 = 13.0;
+static const double _GRID_PRUNE_CORE_6 = 0.08;
+static const double _GRID_PRUNE_FAR_26 = 9.5;
+static const double _GRID_PRUNE_CORE_26 = 0.18;
+static const double _GRID_PRUNE_FAR_110 = 6.5;
+static const double _GRID_PRUNE_CORE_110 = 0.32;
+static const double _GRID_PRUNE_FAR_194_H = 5.0;
+static const double _GRID_PRUNE_FAR_194_X = 4.5;
+static const double _GRID_COSX_SCF_FAR_6 = 8.5;
+static const double _GRID_COSX_SCF_CORE_6 = 0.22;
+static const double _GRID_COSX_SCF_FAR_26 = 5.5;
+static const double _GRID_COSX_SCF_CORE_26 = 0.45;
+static const double _GRID_COSX_SCF_FAR_50 = 3.5;
+static const double _GRID_COSX_SCF_CORE_50 = 0.80;
+static const double _GRID_COSX_FIN_FAR_6 = 11.5;
+static const double _GRID_COSX_FIN_CORE_6 = 0.08;
+static const double _GRID_COSX_FIN_FAR_26 = 8.5;
+static const double _GRID_COSX_FIN_CORE_26 = 0.16;
+static const double _GRID_COSX_FIN_FAR_50 = 6.5;
+static const double _GRID_COSX_FIN_CORE_50 = 0.26;
+static const double _GRID_COSX_FIN_FAR_110 = 5.0;
+static const double _GRID_COSX_FIN_CORE_110 = 0.38;
+static const double _GRID_COSX_FIN_FAR_194 = 3.8;
+static const double _GRID_COSX_FIN_CORE_194 = 0.55;
+static const double _LEB50[50][4];
+static const double _LEB74[74][4];
 
 /* 30-bit 3D Hilbert curve index (Skilling, 10 bits per axis) for compact spatial grid blocks. */
 static inline uint32_t hilbert3d(uint32_t x, uint32_t y, uint32_t z) {
@@ -132,31 +168,31 @@ static inline int rad_count(const qgrid_t *q, int z) {
         if (z <= 10)
             return q->rad_x;
         if (z <= 18)
-            return q->rad_x + 12;
+            return q->rad_x + _GRID_RAD_COSX_R3;
         if (z <= 36)
-            return q->rad_x + 20;
-        return q->rad_x + 25;
+            return q->rad_x + _GRID_RAD_COSX_R4;
+        return q->rad_x + _GRID_RAD_COSX_R5;
     }
     if (z <= 2)
         return q->rad_h;
     if (z <= 10)
         return q->rad_x;
     if (z <= 18)
-        return q->rad_x + 37;
+        return q->rad_x + _GRID_RAD_STD_R3;
     if (z <= 36)
-        return q->rad_x + 60;
-    return q->rad_x + 70;
+        return q->rad_x + _GRID_RAD_STD_R4;
+    return q->rad_x + _GRID_RAD_STD_R5;
 }
 
 /* Bragg-Slater radial-zone angular pruning across all elements: keeps full angular
  * order in bonding/valence shells while pruning spherical core and exponential tail. */
 static inline int prune_nang(int z, double r, double ra, int full_nang) {
-    const double o1 = z <= 2 ? 5.0 : 4.5;
-    if (r > 13.0 * ra || (z <= 18 && r < 0.08 * ra))
+    const double o1 = z <= 2 ? _GRID_PRUNE_FAR_194_H : _GRID_PRUNE_FAR_194_X;
+    if (r > _GRID_PRUNE_FAR_6 * ra || (z <= 18 && r < _GRID_PRUNE_CORE_6 * ra))
         return 6 < full_nang ? 6 : full_nang;
-    if (r > 9.5 * ra || (z <= 18 && r < 0.18 * ra))
+    if (r > _GRID_PRUNE_FAR_26 * ra || (z <= 18 && r < _GRID_PRUNE_CORE_26 * ra))
         return 26 < full_nang ? 26 : full_nang;
-    if (full_nang > 110 && (r > 6.5 * ra || (z <= 18 && r < 0.32 * ra)))
+    if (full_nang > 110 && (r > _GRID_PRUNE_FAR_110 * ra || (z <= 18 && r < _GRID_PRUNE_CORE_110 * ra)))
         return 110;
     if (full_nang > 194 && r > o1 * ra)
         return 194;
@@ -166,23 +202,23 @@ static inline int prune_nang(int z, double r, double ra, int full_nang) {
 /* Bragg-Slater radial-zone angular pruning tailored for seminumerical COSX exchange. */
 static inline int prune_cosx_nang(int mode, int z, double r, double ra, int full_nang) {
     if (mode == 2) {
-        if (r > 8.5 * ra || (z <= 18 && r < 0.22 * ra))
+        if (r > _GRID_COSX_SCF_FAR_6 * ra || (z <= 18 && r < _GRID_COSX_SCF_CORE_6 * ra))
             return 6 < full_nang ? 6 : full_nang;
-        if (r > 5.5 * ra || (z <= 18 && r < 0.45 * ra))
+        if (r > _GRID_COSX_SCF_FAR_26 * ra || (z <= 18 && r < _GRID_COSX_SCF_CORE_26 * ra))
             return 26 < full_nang ? 26 : full_nang;
-        if (full_nang > 50 && (r > 3.5 * ra || (z <= 18 && r < 0.80 * ra)))
+        if (full_nang > 50 && (r > _GRID_COSX_SCF_FAR_50 * ra || (z <= 18 && r < _GRID_COSX_SCF_CORE_50 * ra)))
             return 50;
         return full_nang;
     }
-    if (r > 11.5 * ra || (z <= 18 && r < 0.08 * ra))
+    if (r > _GRID_COSX_FIN_FAR_6 * ra || (z <= 18 && r < _GRID_COSX_FIN_CORE_6 * ra))
         return 6 < full_nang ? 6 : full_nang;
-    if (r > 8.5 * ra || (z <= 18 && r < 0.16 * ra))
+    if (r > _GRID_COSX_FIN_FAR_26 * ra || (z <= 18 && r < _GRID_COSX_FIN_CORE_26 * ra))
         return 26 < full_nang ? 26 : full_nang;
-    if (full_nang > 50 && (r > 6.5 * ra || (z <= 18 && r < 0.26 * ra)))
+    if (full_nang > 50 && (r > _GRID_COSX_FIN_FAR_50 * ra || (z <= 18 && r < _GRID_COSX_FIN_CORE_50 * ra)))
         return 50;
-    if (full_nang > 110 && (r > 5.0 * ra || (z <= 18 && r < 0.38 * ra)))
+    if (full_nang > 110 && (r > _GRID_COSX_FIN_FAR_110 * ra || (z <= 18 && r < _GRID_COSX_FIN_CORE_110 * ra)))
         return 110;
-    if (full_nang > 194 && (r > 3.8 * ra || (z <= 18 && r < 0.55 * ra)))
+    if (full_nang > 194 && (r > _GRID_COSX_FIN_FAR_194 * ra || (z <= 18 && r < _GRID_COSX_FIN_CORE_194 * ra)))
         return 194;
     return full_nang;
 }
@@ -256,7 +292,7 @@ static void mkgrid_cfg(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int ca
                 const double wr = r * r * dr;
                 const int nang = shell_nang(q, m->z[a], r, ra);
                 const double (*rule)[4] = (nang == 6 || nang == 26 || nang == 194) ? LEB_PTS
-                    : (nang == 50 ? LEB50 : (nang == 74 ? LEB74 : (nang == 110 ? LEBC : q->ang)));
+                    : (nang == 50 ? _LEB50 : (nang == 74 ? _LEB74 : (nang == 110 ? LEBC : q->ang)));
                 for (int il = 0; il < nang; il++) {
                     const double aw = (nang == 6) ? LEB6_W
                                                   : (nang == 26 ? (il < 6 ? LEB26_W[0] : (il < 18 ? LEB26_W[1] : LEB26_W[2]))
@@ -427,8 +463,13 @@ gdft_tid();
     const gdft_mark fmark = gdft_arena_mark();
     int64_t *tmp_fns = gdft_take((size_t)(g->nblk * m->nao) * sizeof(int64_t));
     g->xc_grid = (gdft_xcgrid) { g->nblk, g->blks, g->pts, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, cache_ord };
-    gdft_xc_select_cache(&m->xc_basis, &g->xc_grid, nth, ao_cut, tmp_fns, g->act, g->starts, g->offs, &g->fns, &g->cache);
+    const int sc_err = gdft_xc_select_cache(&m->xc_basis, &g->xc_grid, nth, ao_cut, tmp_fns, g->act, g->starts, g->offs, &g->fns, &g->cache);
     gdft_arena_free(fmark);
+    if (sc_err) {
+        gdft_grid_free(g);
+        memset(g, 0, sizeof(*g));
+        return;
+    }
     g->xc_grid.fns = g->fns;
     g->xc_grid.cache = g->cache;
 }
@@ -436,7 +477,7 @@ gdft_tid();
 static const double LEB302[302][4];
 
 static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
-    mkgrid_cfg(g, m, q, cache_ord, _GRID_WT_CUT, _GRID_AO_CUT, 1e-14, nthreads);
+    mkgrid_cfg(g, m, q, cache_ord, _GRID_WT_CUT, _GRID_AO_CUT, _GRID_BECKE_CUT, nthreads);
 }
 
 void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads) {
@@ -449,7 +490,7 @@ void gdft_grid_cinit(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthread
     mkgrid(g, m, &coarse, cache_ord, nthreads);
 }
 
-static const double LEB50[50][4] = {
+static const double _LEB50[50][4] = {
     { 1, 0, 0, 0.15957296018233871 },
     { -1, 0, 0, 0.15957296018233871 },
     { 0, 1, 0, 0.15957296018233871 },
@@ -502,7 +543,7 @@ static const double LEB50[50][4] = {
     { -0.90453403373329089, -0.30151134457776357, -0.30151134457776357, 0.25350561089731127 },
 };
 
-static const double LEB74[74][4] = {
+static const double _LEB74[74][4] = {
     { 1, 0, 0, 0.0064473923305995431 },
     { -1, 0, 0, 0.0064473923305995431 },
     { 0, 1, 0, 0.0064473923305995431 },
@@ -886,14 +927,14 @@ static const double LEB302[302][4] = {
 
 void gdft_grid_cosx_init(gdft_grid *g, const gdft_mol *m, int nthreads) {
     /* Pruned COSX SCF grid (Helmrich & Neese, JCP 155, 104109, 2021): 20/24 radial, Bragg-Slater pruned 50-pt Lebedev. */
-    const qgrid_t cosx = { 20, 24, 50, LEB50, 2 };
-    mkgrid_cfg(g, m, &cosx, 0, 1e-10, 1e-7, 1e-12, nthreads);
+    const qgrid_t cosx = { 20, 24, 50, _LEB50, 2 };
+    mkgrid_cfg(g, m, &cosx, 0, _GRID_COSX_WT_CUT, _GRID_COSX_AO_CUT, _GRID_COSX_BECKE_CUT, nthreads);
 }
 
 void gdft_grid_cosx_final_init(gdft_grid *g, const gdft_mol *m, int nthreads) {
     /* Compact pruned COSX final-energy grid: 35/45 radial, Bragg-Slater pruned 302-pt valence Lebedev. */
     const qgrid_t cosx_f = { 35, 45, 302, LEB302, 3 };
-    mkgrid_cfg(g, m, &cosx_f, 0, _GRID_WT_CUT, _GRID_AO_CUT, 1e-14, nthreads);
+    mkgrid_cfg(g, m, &cosx_f, 0, _GRID_WT_CUT, _GRID_AO_CUT, _GRID_BECKE_CUT, nthreads);
 }
 
 void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord, int nthreads) {
@@ -918,7 +959,7 @@ void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord,
 void gdft_grid_init_cfg(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads) {
     const double wt_cut = (job && job->grid_prune_tol > 0.0) ? job->grid_prune_tol : _GRID_WT_CUT;
     const double ao_cut = (job && job->xc_ao_cut > 0.0) ? job->xc_ao_cut : _GRID_AO_CUT;
-    const double bcut = (job && job->becke_cut > 0.0) ? job->becke_cut : 1e-14;
+    const double bcut = (job && job->becke_cut > 0.0) ? job->becke_cut : _GRID_BECKE_CUT;
     const int lvl = job ? job->grid_lvl : 0;
     if (lvl == 1) {
         const qgrid_t c = { 35, 35, LEBC_N, LEBC, 0 };
