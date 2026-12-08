@@ -39,5 +39,6 @@ typedef struct {
 /* Value of one B/A/D/L primitive at xyz (natm atoms); gradient into g when not null. */
 double gdft_gic_prim(int kind, const int *atm, const double *xyz, int natm, double *g);
 
+/* Evaluate a generalized internal coordinate expression `x` at geometry `xyz` (bohr), optionally writing its Cartesian gradient `g`. */
 double gdft_mex_eval(const gdft_mexop *x, int nx, const double *xyz, int natm,
     const void *mods, int nmods, int self, double *g);

@@ -155,12 +155,14 @@ __attribute__((always_inline)) static inline uint64_t gdft_to_bits_d(double x) {
     return bits;
 }
 
+/* Reinterpret a 64-bit IEEE-754 bit pattern `bits` as a `double`. */
 __attribute__((always_inline)) static inline double gdft_from_bits_d(uint64_t bits) {
     double x;
     memcpy(&x, &bits, sizeof(x));
     return x;
 }
 
+/* Compute fast vectorized-friendly double-precision exponential exp(`x`). */
 __attribute__((always_inline)) static inline double gdft_exp_d(double x) {
     const int under = x < -708.0;
     const double xc = x > 709.0 ? 709.0 : (under ? -708.0 : x);
@@ -185,6 +187,7 @@ __attribute__((always_inline)) static inline double gdft_exp_d(double x) {
     return under ? 0.0 : res;
 }
 
+/* Compute fast vectorized-friendly double-precision natural logarithm ln(`x`). */
 __attribute__((always_inline)) static inline double gdft_log_d(double x) {
     const int subnormal = x < 2.2250738585072014e-308;
     x = subnormal ? x * 1.8014398509481984e16 : x; /* 2^54 */
@@ -208,6 +211,7 @@ __attribute__((always_inline)) static inline double gdft_log_d(double x) {
     return subnormal ? val - 37.429947750237047 : val; /* 54 * ln(2) */
 }
 
+/* Compute double-precision ln(1 + `x`) with full accuracy near zero. */
 __attribute__((always_inline)) static inline double gdft_log1p_d(double x) {
     const int ok = x > -0.29 && x < 0.41;
     const double f = ok ? x / (2.0 + x) : 0.0, s = f * f;
@@ -225,6 +229,7 @@ __attribute__((always_inline)) static inline double gdft_log1p_d(double x) {
     return ok ? ser : lg;
 }
 
+/* Compute double-precision arctangent atan(`x`) in radians. */
 __attribute__((always_inline)) static inline double gdft_atan_d(double x) {
     const int far = x > 2.4142135623730950488, mid = x > 0.4142135623730950488;
     const double base = far ? 1.57079632679489661923 : (mid ? 0.78539816339744830962 : 0.0);
@@ -250,6 +255,7 @@ __attribute__((always_inline)) static inline double gdft_atan_d(double x) {
     return base + __builtin_fma(p * z, t, t);
 }
 
+/* Compute double-precision real cube root cbrt(`val`). */
 __attribute__((always_inline)) static inline double gdft_cbrt_d(double val) {
     const int subnormal = val < 2.2250738585072014e-308;
     val = subnormal ? val * 1.8014398509481984e16 : val; /* 2^54, cbrt = 2^18 */
@@ -282,6 +288,7 @@ __attribute__((always_inline)) static inline double gdft_cbrt_d(double val) {
 #include <arm_neon.h>
 #endif
 
+/* Compute element-wise double-precision exp(`x[i]`) into `out[i]` for `n` elements. */
 static inline void gdft_vexp_d(int64_t n, const double *restrict x, double *restrict out) {
     int64_t i = 0;
 #if defined(__AVX512F__)
@@ -351,6 +358,7 @@ static inline void gdft_vexp_d(int64_t n, const double *restrict x, double *rest
         out[i] = exp(x[i]);
 }
 
+/* Compute element-wise zeroth-order Boys function F_0(`T[i]`) into `out[i]` for `n` elements. */
 static inline void gdft_vboys0_d(int64_t n, const double *restrict T, double *restrict out) {
     int64_t i = 0;
 #if defined(__ARM_NEON) && defined(__aarch64__)

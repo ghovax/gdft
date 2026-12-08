@@ -71,10 +71,12 @@ void gdft_ckopt_free(gdft_ckopt *opt);
 int gdft_ckpt_save(const gdft_ckpt *ck, const char *path);
 /* ck must be zeroed or previously loaded; it is left empty on failure. */
 int gdft_ckpt_load(gdft_ckpt *ck, const char *path);
+/* Return a human-readable error message string for a checkpoint status `code`. */
 const char *gdft_ckpt_strerror(int code);
 /* Gaussian formatted checkpoint; needs the wave function and shells. */
 /* radial normalization of one primitive of angular momentum l, the factor stored coefficients carry */
 double gdft_prim_norm(int l, double expn);
+/* Serialize checkpoint `ck` to a Gaussian formatted checkpoint (`.fchk`) file at `path`; returns 0 on success. */
 int gdft_fchk_save(const gdft_ckpt *ck, const char *path);
 
 #ifdef __cplusplus

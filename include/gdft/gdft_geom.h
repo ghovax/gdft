@@ -170,12 +170,19 @@ typedef struct {
     double *val;
 } gdft_csr;
 
+/* Release index and value arrays owned by sparse CSR matrix `A`. */
 void gdft_csr_free(gdft_csr *A);
+/* Compute sparse matrix-vector product y = A * x for CSR matrix `A`. */
 void gdft_csr_matvec(const gdft_csr *A, const double *x, double *y);
+/* Compute transposed sparse matrix-vector product x = A^T * y for CSR matrix `A`. */
 void gdft_csr_rmatvec(const gdft_csr *A, const double *y, double *x);
+/* Assemble the Wilson B-matrix for `n_int` internal coordinates (`specs`) in sparse CSR format `B_csr`; returns 0 on success. */
 int gdft_geom_bmat_csr(int64_t n_atoms, const double *xyz, int64_t n_int, const int32_t *specs, gdft_csr *B_csr);
+/* Solve the sparse TRIC linear step B * dx = delta_int iteratively to tolerance `tol`; returns 0 on success. */
 int gdft_tric_solve_step(const gdft_csr *B, const double *xyz, const double *delta_int, double tol, int max_iter, double *dx);
+/* Project Cartesian gradient `g_cart` onto internal coordinates `g_int` using sparse Wilson matrix `B`; returns 0 on success. */
 int gdft_tric_project(const gdft_csr *B, const double *xyz, const double *g_cart, double tol, int max_iter, double *g_int);
+/* Back-transform an internal-coordinate step `delta_int` onto Cartesian coordinates `xyz` (bohr) via iterative TRIC; returns 0 on success. */
 int gdft_tric_backtransform(int64_t n_atoms, double *xyz, int64_t n_int, const int32_t *specs, const double *delta_int, int max_iter, double tol);
 
 /**

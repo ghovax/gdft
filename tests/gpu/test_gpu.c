@@ -1442,7 +1442,7 @@ static void t_gpu_graph_refined_ws(int backend) {
     gdft_gpu_free(dev, gc);
     gdft_gpu_free(dev, gd);
 
-    /* 2. Ozaki FP64-exact dgemm_refined */
+    /* Ozaki FP64-exact dgemm_ozaki */
     const int64_t m = 24;
     double ad[576], bd[576], cd[576];
     for (int64_t i = 0; i < m * m; i++) {
@@ -1450,7 +1450,7 @@ static void t_gpu_graph_refined_ws(int backend) {
         bd[i] = 0.1 * cos((double)(i + 1) * 0.53);
     }
     int calls = 0;
-    ASSERT_EQ(gdft_gpu_dgemm_refined(dev, NULL, m, m, m, ad, bd, cd, 1e-12, 2, &calls), 0);
+    ASSERT_EQ(gdft_gpu_dgemm_ozaki(dev, NULL, m, m, m, ad, bd, cd, 1e-12, 2, &calls), 0);
     ASSERT_EQ(calls, 21);
     double max_err = 0.0, max_ref = 0.0;
     for (int64_t i = 0; i < m; i++) {

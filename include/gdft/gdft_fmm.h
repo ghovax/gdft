@@ -442,11 +442,17 @@ typedef struct gdft_marij {
     double *atom_xyz;     /* (natm, 3) atomic coordinates */
 } gdft_marij;
 
+/* Return 1 if the multipole-accelerated RI-J (MARIJ) far-field partition is applicable for `natm` atoms at `xyz`, else 0. */
 int gdft_fmm_marij_should_use(int64_t natm, const double *xyz);
+/* Initialize a MARIJ far-field partition plan `mj` for `natm` atoms with coordinates `xyz`, shell `extents` (bohr), and order `lmax`; returns 0 on success. */
 int gdft_fmm_marij_init(gdft_marij *mj, int64_t natm, const double *xyz, const double *extents, int64_t lmax);
+/* Release all buffers owned by a MARIJ far-field plan `mj`. */
 void gdft_fmm_marij_free(gdft_marij *mj);
+/* Evaluate far-field Coulomb local expansions `atom_locs` and far-field energy `e_far` (Ha) from atomic multipoles `atom_moms`; returns 0 on success. */
 int gdft_fmm_marij_coul(const gdft_marij *mj, const double *atom_moms, int nthreads, double *atom_locs, double *e_far);
+/* Evaluate far-field MARIJ nuclear gradient `grad_far` (Ha/bohr) from atomic multipoles `atom_moms`; returns 0 on success. */
 int gdft_fmm_marij_grad(const gdft_marij *mj, const double *atom_moms, int nthreads, double *grad_far);
+/* Evaluate far-field MARIJ nuclear Hessian `hess_far` (Ha/bohr^2) from atomic multipoles `atom_moms`; returns 0 on success. */
 int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthreads, double *hess_far);
 
 
@@ -454,8 +460,10 @@ int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthre
 int gdft_fmm_sh_coul(int64_t natm, int64_t lmax, const double *xyz, const double *q_monopole,
     const double *dipoles, const int64_t *far_bnds, const int64_t *far_srcs, int nthreads,
     double *phi_out, double *efield_out, double *e_far_out);
+/* Compute far-field solid-harmonic electrostatic nuclear gradient `grad_out` (Ha/bohr) from monopoles and dipoles; returns 0 on success. */
 int gdft_fmm_sh_grad(int64_t natm, int64_t lmax, const double *xyz, const double *q_monopole,
     const double *dipoles, const int64_t *far_bnds, const int64_t *far_srcs, int nthreads, double *grad_out);
+/* Compute far-field solid-harmonic electrostatic nuclear Hessian `hess_out` (Ha/bohr^2) from atomic monopoles; returns 0 on success. */
 int gdft_fmm_sh_hess(int64_t natm, int64_t lmax, const double *xyz, const double *q_monopole,
     const int64_t *far_bnds, const int64_t *far_srcs, int nthreads, double *hess_out);
 
@@ -463,8 +471,10 @@ int gdft_fmm_sh_hess(int64_t natm, int64_t lmax, const double *xyz, const double
 int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n, int64_t nfit,
     const double *dfb, const int64_t *ao_atm, const int64_t *aux_atm, const double *ovlp,
     const double *D, int nthreads, double *J_out);
+/* Accumulate far-field MARIJ nuclear gradient into `grad_out` (Ha/bohr) from AO overlap `ovlp` and density matrix `D`; returns 0 on success. */
 int gdft_fmm_marij_grad_apply(const gdft_marij *mj, int64_t n, const int64_t *ao_atm,
     const double *ovlp, const double *D, int nthreads, double *grad_out);
+/* Accumulate far-field MARIJ nuclear Hessian into `hess_out` (Ha/bohr^2) from AO overlap `ovlp` and density matrix `D`; returns 0 on success. */
 int gdft_fmm_marij_hess_apply(const gdft_marij *mj, int64_t n, const int64_t *ao_atm,
     const double *ovlp, const double *D, int nthreads, double *hess_out);
 

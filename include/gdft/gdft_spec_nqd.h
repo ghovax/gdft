@@ -46,7 +46,9 @@ typedef struct {
     double rixs_tensor[9]; /* 3x3 elastic/resonant Kramers-Heisenberg scattering tensor at w_in */
 } gdft_cvs_res;
 
+/* Run core-valence-separated (CVS) TD-DFT for X-ray absorption spectra configured by `cfg`, writing `out`; returns 0 on success. */
 int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_res *out);
+/* Release all result arrays owned by CVS-TD-DFT result `res`. */
 void gdft_cvs_res_free(gdft_cvs_res *res);
 
 /* Variational Anharmonic VSCF / VMP2 / VCI (nMR Gauss-Hermite DVR). */
@@ -82,8 +84,11 @@ typedef struct {
     double *vci_cm; /* (n_states) VCI transitions relative to ground state in cm^-1 */
 } gdft_vscf_res;
 
+/* Run vibrational SCF and VCI anharmonic spectroscopy using PES callback `pes_fn`, writing `out`; returns 0 on success. */
 int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *pes_ctx, gdft_vscf_res *out);
+/* Run VSCF/VCI anharmonic spectroscopy from precomputed cubic (`phi3`) and quartic (`phi4`) force fields into `out`; returns 0 on success. */
 int gdft_vscf_vci_qff(const gdft_vscf_cfg *cfg, const double *phi3, const double *phi4, gdft_vscf_res *out);
+/* Release all result arrays owned by VSCF/VCI result `res`. */
 void gdft_vscf_res_free(gdft_vscf_res *res);
 
 /* Exact O(N^3) Time-Dependent Vibronic Spectra (TD-FC / TD-HT). */
@@ -123,7 +128,9 @@ typedef struct {
     double *intensity; /* (n_pts) vibronic lineshape intensity */
 } gdft_vibronic_res;
 
+/* Compute time-dependent Franck-Condon/Herzberg-Teller vibronic spectra configured by `cfg`, writing `out`; returns 0 on success. */
 int gdft_vibronic_td_run(const gdft_vibronic_cfg *cfg, gdft_vibronic_res *out);
+/* Release spectrum arrays owned by vibronic result `res`. */
 void gdft_vibronic_res_free(gdft_vibronic_res *res);
 
 /* Relativistic EPR g-Tensor, D-Tensor ZFS, & Faraday MCD. */
@@ -156,9 +163,13 @@ typedef struct {
     double *C_term; /* (nstates) Faraday C-terms in a.u. */
 } gdft_mcd_res;
 
+/* Compute the relativistic EPR electronic g-tensor for `job`, writing `out`; returns 0 on success. */
 int gdft_epr_gtensor_run(const gdft_job *job, gdft_epr_gtensor_res *out);
+/* Compute the EPR zero-field splitting D-tensor (Pederson-Khanna or coupled-perturbed Neese) into `out`; returns 0 on success. */
 int gdft_epr_zfs_run(const gdft_job *job, int use_cp_neese, gdft_epr_zfs_res *out);
+/* Compute magnetic circular dichroism (MCD) Faraday A/B/C terms for `nstates` excited states into `out`; returns 0 on success. */
 int gdft_mcd_run(const gdft_job *job, int nstates, int paired, gdft_mcd_res *out);
+/* Release state arrays owned by MCD result `res`. */
 void gdft_mcd_res_free(gdft_mcd_res *res);
 
 /* MASH (Mapping Approach to Surface Hopping) & AIMS. */
@@ -191,9 +202,12 @@ typedef struct {
     double *refl_prob; /* (nstates) reflection probability (x_final <= 0) per state */
 } gdft_mash_res;
 
+/* Run mapping approach to surface hopping (MASH) nonadiabatic dynamics using callback `pes_fn`, writing `out`; returns 0 on success. */
 int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx, gdft_mash_res *out);
+/* Run on-the-fly MASH nonadiabatic dynamics on `job` for `nsteps` steps of size `dt` (a.u.) from velocity `v0`, writing `out`; returns 0 on success. */
 int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nsteps, double dt,
     const double *v0, gdft_mash_res *out);
+/* Release trajectory arrays owned by MASH result `res`. */
 void gdft_mash_res_free(gdft_mash_res *res);
 
 typedef struct {
@@ -222,7 +236,9 @@ typedef struct {
     double *pop_final; /* (nstates) exact AIMS state populations */
 } gdft_aims_res;
 
+/* Run ab initio multiple spawning (AIMS) wavepacket dynamics using callback `pes_fn`, writing `out`; returns 0 on success. */
 int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx, gdft_aims_res *out);
+/* Release trajectory and amplitude arrays owned by AIMS result `res`. */
 void gdft_aims_res_free(gdft_aims_res *res);
 
 /* Nuclear-Electronic Orbital (NEO-DFT / NEO-TDDFT / NEO-MP2 + Grad). */
@@ -263,7 +279,9 @@ typedef struct {
     double *tddft_e; /* (tddft_n) coupled NEO-TDDFT excitation energies in Ha */
 } gdft_neo_res;
 
+/* Run nuclear-electronic orbital (NEO-DFT/NEO-HF) calculation configured by `cfg`, writing `out`; returns 0 on success. */
 int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out);
+/* Release nuclear orbital and energy arrays owned by NEO result `res`. */
 void gdft_neo_res_free(gdft_neo_res *res);
 
 /* Ring-Polymer Instanton (RP-Instanton) Tunneling Rates & Splittings. */
@@ -299,7 +317,9 @@ typedef struct {
     double *beads; /* (n_beads * dof) converged instanton bead geometries */
 } gdft_inst_res;
 
+/* Optimize a ring-polymer instanton tunneling pathway and rate using callback `pes_fn`, writing `out`; returns 0 on success. */
 int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *pes_ctx, gdft_inst_res *out);
+/* Release instanton bead and rate arrays owned by `res`. */
 void gdft_inst_res_free(gdft_inst_res *res);
 
 /* Geodesic Path Interpolation, Sella TS Optimizer, & WT-MetaD. */
@@ -330,8 +350,10 @@ typedef struct {
     double sec_eig; /* second-lowest Hessian eigenvalue (positive) */
 } gdft_sella_res;
 
+/* Locate a first-order saddle point on analytical callback `pes_fn` via Sella trust-region optimization, updating `x_inout`; returns 0 on success. */
 int gdft_opt_sella_pes(const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
     double *x_inout, gdft_sella_res *out);
+/* Locate a transition state for `job` via Sella optimization, updating Cartesian geometry `xyz_inout` (bohr); returns 0 on success. */
 int gdft_opt_sella_run(const gdft_job *job, const gdft_sella_cfg *cfg_opt, double *xyz_inout, gdft_sella_res *out);
 
 typedef void (*gdft_cv_fn)(int dof, int n_cv, const double *x, double *s_out, double *ds_dx_out, void *ctx);
@@ -364,9 +386,12 @@ typedef struct {
     double e_bias_final; /* final bias potential at final CV */
 } gdft_wtmetad_res;
 
+/* Run well-tempered metadynamics with PES callback `pes_fn` and collective variable `cv_fn`, writing `out`; returns 0 on success. */
 int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
     gdft_cv_fn cv_fn, void *cv_ctx, gdft_wtmetad_res *out);
+/* Evaluate the reconstructed well-tempered metadynamics free-energy surface (Ha) at collective variable `s`. */
 double gdft_wtmetad_eval_fes(const gdft_wtmetad_cfg *cfg, const gdft_wtmetad_res *res, const double *s);
+/* Release Gaussian hill and trajectory arrays owned by metadynamics result `res`. */
 void gdft_wtmetad_res_free(gdft_wtmetad_res *res);
 
 #ifdef __cplusplus

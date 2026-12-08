@@ -170,6 +170,9 @@ int gdft_exec_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     const gdft_grad_cfg *cfg, gdft_grad_res *out, gdft_diag *diag);
 int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
     const gdft_hess_cfg *cfg, gdft_hess_res *out, gdft_diag *diag);
+/* Execute an analytical DF-MP2 nuclear Hessian and harmonic frequency calculation into `out`, writing diagnostics to `diag`; returns 0 on success. */
+int gdft_exec_mp2_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_mp2_cfg *mcfg, const gdft_hess_cfg *hcfg, gdft_hess_res *out, gdft_diag *diag);
 int gdft_exec_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_mp2_cfg *cfg,
     gdft_mp2_res *out, gdft_diag *diag);
 int gdft_exec_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_cc_cfg *cfg,

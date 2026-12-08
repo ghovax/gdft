@@ -40,6 +40,7 @@ static inline void gdft_scr_release(void) {
     }
 }
 
+/* Thread-local destructor releasing all scratch slots owned by a terminating thread. */
 static inline void gdft_scr_done(void *p) {
     (void)p;
     gdft_scr_release();
@@ -47,8 +48,10 @@ static inline void gdft_scr_done(void *p) {
     pthread_setspecific(gdft_scr_key, NULL);
 }
 
+/* Initialize the POSIX thread-specific key for thread-local scratch pools once per process. */
 static inline void gdft_scr_key_init(void) { pthread_key_create(&gdft_scr_key, gdft_scr_done); }
 
+/* Return a 64-byte aligned thread-local scratch buffer for `slot` of at least `bytes`, growing on demand. */
 static inline void *gdft_scr(int slot, size_t bytes) {
     /* A slot is a fixed index chosen per call site, never a loop or a formula: one past the array silently wrote over
      * the neighbouring thread-local and corrupted the next buffers of that thread. */

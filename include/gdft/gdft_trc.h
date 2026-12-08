@@ -48,6 +48,7 @@ int gdft_trc_start(int nslot, int64_t cap);
 void gdft_trc_stop(void); /* recorded events stay readable */
 void gdft_trc_reset(void); /* clears recorded events, drop count, and memory counters; keeps buffers */
 void gdft_trc_free(void);
+/* Return current monotonic wall-clock timestamp in microseconds since trace initialization. */
 double gdft_trc_now(void);
 int64_t gdft_trc_dropped(void); /* events lost to full buffers or more threads than slots */
 /* Recorded events, thread by thread in recording order; returns the first non-zero value of the visitor. */
@@ -61,11 +62,14 @@ int gdft_trc_json(gdft_trc_sink fn, void *ctx);
 int gdft_trc_file(const char *path);
 /* Stream Chrome Trace Event Format JSON incrementally to path; every gdft_trc_flush leaves a valid JSON file. */
 int gdft_trc_stream(const char *path);
+/* Flush all buffered trace events to the active trace output stream; returns 0 on success. */
 int gdft_trc_flush(void);
 
 /* span over an interval the caller timed with gdft_trc_now's clock */
 void gdft_trc_span(const char *cat, const char *name, double t0, double t1);
+/* Record a counter trace sample with label `name` and scalar value `val`. */
 void gdft_trc_count(const char *name, double val);
+/* Record a memory allocation or high-water trace event for allocator `kind` and size `bytes`. */
 void gdft_trc_mem(int kind, size_t bytes);
 
 extern int gdft_trc_flag; /* recording; read through gdft_trc_on */
@@ -74,6 +78,7 @@ extern _Thread_local const char *gdft_trc_cat, *gdft_trc_name;
 /* the lasting "<name>/work" string of a worker span */
 const char *gdft_trc_work(const char *name);
 
+/* Return non-zero if trace recording is currently enabled. */
 static inline int gdft_trc_on(void) {
     return __builtin_expect(__atomic_load_n(&gdft_trc_flag, __ATOMIC_RELAXED), 0);
 }
@@ -90,6 +95,7 @@ typedef struct {
 /* Opens a tracing span; pairs with the matching pop when the scope closes. */
 void gdft_scope_push(const gdft_scope *s);
 
+/* Open a timed trace scope with category `cat` and event `name`, capturing its start timestamp. */
 static inline gdft_scope gdft_scope_open(const char *cat, const char *name) {
     gdft_scope s;
     s.name = 0, s.narg = 0;
@@ -101,11 +107,13 @@ static inline gdft_scope gdft_scope_open(const char *cat, const char *name) {
     return s;
 }
 
+/* Attach a named numeric metadata pair (`key`, `val`) to an open trace scope `s`. */
 static inline void gdft_scope_arg(gdft_scope *s, const char *key, double val) {
     if (__builtin_expect(s->name != 0, 0) && s->narg < GDFT_TRC_NARG)
         s->key[s->narg] = key, s->val[s->narg++] = val;
 }
 
+/* Close trace scope `s` and emit its duration event when tracing is active. */
 static inline void gdft_scope_close(gdft_scope *s) {
     if (__builtin_expect(s->name != 0, 0)) {
         gdft_trc_cat = s->up_cat, gdft_trc_name = s->up_name;

@@ -23,6 +23,7 @@ void gdft_grp_sum(double *out, int64_t grps, const int64_t *own, const double *r
 
 /* NUMA first-touch parallel buffer initialization matching static OpenMP consumer schedules. */
 void gdft_numa_zero(double *buf, int64_t n, int nthreads);
+/* Parallel-fill `n` doubles in `buf` with `val` across `nthreads` threads for NUMA first-touch placement. */
 void gdft_numa_fill(double *buf, int64_t n, double val, int nthreads);
 
 

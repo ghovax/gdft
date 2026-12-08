@@ -327,7 +327,7 @@ typedef struct {
     double vpt2_k22min; /* VPT2 Darling-Dennison threshold in cm-1 (|wi-wj|, route K22Min); flagged pairs
                          * veto variational promotion of overlapping Fermi pairs (vib_ext.c gdft_vpt2_finalize) */
     int vpt2_reddim_n; /* VPT2 RedDim active-mode count; 0 (or NULL indices) means the full set, and the
-                        * finite-difference assembly plus finalize treat exactly the historical path (vib_ext.c) */
+                        * finite-difference assembly plus finalize treat exactly the default path (vib_ext.c) */
     const int *vpt2_reddim_idx; /* optional 0-based RedDim active mode indices, length vpt2_reddim_n; frozen
                                  * modes keep harmonic fundamentals and harmonic ZPE weight (vib_ext.c) */
     double eps; /* static permittivity of a polarizable continuum around the molecule; 0 means none */
@@ -617,7 +617,7 @@ int gdft_field_fd_run(const gdft_job *job, double field, double *alpha);
 int gdft_vpt2_run(const gdft_job *job, const double *hess, const double *modes, const double *wnum, int nmode,
     const double *masses, double *anharm_wnum, double *anharm_zpe);
 /* Deperturbed (GVPT2/HDCPT2-style) VPT2 fundamentals and ZPE from cubic and diagonal quartic force data.
- * With all vpt2_k*min thresholds unset the chi assembly is flop-identical to the historical zeroing path; a
+ * With all vpt2_k*min thresholds unset the chi assembly is flop-identical to the default zeroing path; a
  * set vpt2_k11min flags type-I Fermi pairs (drop + variational 2x2 with W = phi/4) and interpolates the
  * remaining near-singular terms as T*D^2/(D^2+W^2) with sigma from the coupling; staged k12/k13/k13mini/k22
  * detectors veto variational promotion on overlapping resonances (k11mini/k13mini are coupling floors). Only
@@ -709,6 +709,7 @@ typedef struct {
     double eps_atm[512];
 } gdft_ddh_res;
 
+/* Run a dielectric-dependent hybrid (DDH) self-consistent calculation with options `opt`, writing `dres` and `res`; returns 0 on success. */
 int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dres, gdft_res *res);
 
 #ifdef __cplusplus

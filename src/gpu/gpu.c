@@ -602,7 +602,7 @@ static void ozaki_split_matrix(const double *restrict src, size_t nelem, int ns,
     }
 }
 
-int gdft_gpu_dgemm_refined(gdft_gpu_dev *dev, const gdft_blas *blas, int64_t m, int64_t n, int64_t k,
+int gdft_gpu_dgemm_ozaki(gdft_gpu_dev *dev, const gdft_blas *blas, int64_t m, int64_t n, int64_t k,
     const double *restrict A, const double *restrict B, double *restrict C,
     double tol, int max_ref_iters, int *iters_out) {
     if (!A || !B || !C || m <= 0 || n <= 0 || k <= 0)

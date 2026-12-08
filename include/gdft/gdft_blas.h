@@ -64,8 +64,10 @@ typedef struct {
 /** @brief Factor the metric (naux, naux); returns nfit, 0 on failure. Release with gdft_metfac_free(). */
 int64_t gdft_metfac_init(const gdft_blas *blas, const double *metric, int64_t naux, double tol, gdft_metfac *mf,
     int64_t nthreads);
+/* Factorize the auxiliary metric matrix using hierarchical H2 compression with tolerance `tol`; returns 0 on success. */
 int64_t gdft_metfac_init_h2(const double *metric, const double *aux_coords3, int64_t naux, double tol,
     gdft_metfac *mf, int64_t nthreads);
+/* Release all buffers owned by an auxiliary metric factorization `mf`. */
 void gdft_metfac_free(gdft_metfac *mf);
 /** @brief x (cnt, naux) <- x V^-1 (Cholesky factors only). */
 void gdft_metfac_solve(const gdft_blas *blas, const gdft_metfac *mf, double *x, int64_t cnt);

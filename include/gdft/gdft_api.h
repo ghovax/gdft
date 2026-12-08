@@ -47,6 +47,7 @@ typedef struct {
     char msg[256];
 } gdft_diag;
 
+/* Return a human-readable error description string for status code `code`. */
 const char *gdft_err_str(int code);
 
 /* Molecular specification mirroring pyscf.gto.Mole (coordinates in bohr, spin = 2S = nalpha - nbeta). */
@@ -449,41 +450,70 @@ typedef struct {
 
 /* Default config initializers. */
 void gdft_scf_cfg_default(gdft_scf_cfg *cfg);
+/* Populate geometry optimization configuration `cfg` with standard default tolerances and step limits. */
 void gdft_opt_cfg_default(gdft_opt_cfg *cfg);
+/* Populate intrinsic reaction coordinate configuration `cfg` with standard default step parameters. */
 void gdft_irc_cfg_default(gdft_irc_cfg *cfg);
+/* Populate TD-DFT excited-state configuration `cfg` with standard default root and solver settings. */
 void gdft_td_cfg_default(gdft_td_cfg *cfg);
+/* Populate Hessian and thermochemistry configuration `cfg` with standard defaults. */
 void gdft_hess_cfg_default(gdft_hess_cfg *cfg);
 
 /* Strict upfront validators (return GDFT_OK == 0 or a non-zero gdft_err_code and populate diag). */
 int gdft_validate_mol(const gdft_mol_spec *mol, gdft_diag *diag);
+/* Validate molecular specification `mol` and SCF configuration `cfg`, writing any diagnostic to `diag`; returns 0 if valid. */
 int gdft_validate_scf(const gdft_mol_spec *mol, const gdft_scf_cfg *cfg, gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and gradient configuration `cfg`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_grad_cfg *cfg, gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and Hessian configuration `cfg`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_hess_cfg *cfg, gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and MP2 configuration `cfg`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mp2_cfg *cfg, gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and coupled-cluster configuration `cfg`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_cc_cfg *cfg, gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and TD-DFT configuration `cfg`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_td(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_td_cfg *cfg, gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and CASSCF configuration `cfg`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_cas(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_cas_cfg *cfg, gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and geometry optimization configuration `cfg`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_opt(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_opt_cfg *cfg, gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and IRC configuration `cfg` given `has_ts_or_hess`; returns 0 if valid. */
 int gdft_validate_irc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_irc_cfg *cfg, int has_ts_or_hess,
     gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and potential-energy scan configuration `cfg`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_scan(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_scan_cfg *cfg, gdft_diag *diag);
+/* Validate `mol`, SCF configuration `scf`, and property configuration `cfg`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_prop(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_prop_cfg *cfg, gdft_diag *diag);
+/* Validate a low-level `gdft_job` for calculation kind `work`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_job(const gdft_job *job, gdft_work work, gdft_diag *diag);
+/* Validate a multi-step workflow plan `plan`, writing diagnostics to `diag`; returns 0 if valid. */
 int gdft_validate_workflow(const gdft_wf_plan *plan, gdft_diag *diag);
 
 /* Resource cleanup helpers for orthogonal result structs. */
 void gdft_mf_res_free(gdft_mf_res *res);
+/* Release heap buffers owned by nuclear gradient result `res`. */
 void gdft_grad_res_free(gdft_grad_res *res);
+/* Release heap buffers owned by Hessian and vibrational frequency result `res`. */
 void gdft_hess_res_free(gdft_hess_res *res);
+/* Release heap buffers owned by MP2 result `res`. */
 void gdft_mp2_res_free(gdft_mp2_res *res);
+/* Release heap buffers owned by coupled-cluster result `res`. */
 void gdft_cc_res_free(gdft_cc_res *res);
+/* Release heap buffers owned by TD-DFT excited-state result `res`. */
 void gdft_td_res_free(gdft_td_res *res);
+/* Release heap buffers owned by CASSCF result `res`. */
 void gdft_cas_res_free(gdft_cas_res *res);
+/* Release heap buffers owned by geometry optimization result `res`. */
 void gdft_opt_res_free(gdft_opt_res *res);
+/* Release heap buffers owned by IRC trajectory result `res`. */
 void gdft_irc_res_free(gdft_irc_res *res);
+/* Release heap buffers owned by potential-energy scan result `res`. */
 void gdft_scan_res_free(gdft_scan_res *res);
+/* Release heap buffers owned by wavefunction stability result `res`. */
 void gdft_stab_res_free(gdft_stab_res *res);
+/* Release heap buffers owned by molecular property result `res`. */
 void gdft_prop_res_free(gdft_prop_res *res);
+/* Release heap buffers owned by multi-step workflow result `res`. */
 void gdft_wf_res_free(gdft_wf_res *res);
 
 
@@ -513,8 +543,10 @@ typedef struct {
     double max_force;
 } gdft_path_res;
 
+/* Run a climbing-image nudged elastic band (NEB) minimum-energy path search between `xyz_react` and `xyz_prod` (bohr); returns 0 on success. */
 int gdft_neb_run(const gdft_job *job, const double *xyz_react, const double *xyz_prod,
     const gdft_path_cfg *cfg, double *path_xyz, double *path_e, gdft_path_res *out);
+/* Run a growing string method (GSM) reaction-path search between `xyz_react` and `xyz_prod` (bohr); returns 0 on success. */
 int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz_prod,
     const gdft_path_cfg *cfg, double *path_xyz, double *path_e, gdft_path_res *out);
 
@@ -546,6 +578,7 @@ typedef struct {
     double *pops; /* optional caller buffer (nstates,) final electronic populations |c_I|^2 */
 } gdft_fssh_res;
 
+/* Run fewest-switches surface hopping (FSSH) nonadiabatic molecular dynamics from `xyz_init` and `vel_init` (a.u.); returns 0 on success. */
 int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, const double *vel_init,
     const gdft_fssh_cfg *cfg, double *xyz_out, double *vel_out, gdft_fssh_res *out);
 
@@ -569,6 +602,7 @@ typedef struct {
     double avg_temp_k;    /* bead kinetic temperature (K) */
 } gdft_rpmd_res;
 
+/* Run ring-polymer molecular dynamics (RPMD) for `job`, writing final centroid geometry `cent_xyz_out` (bohr) and `out`; returns 0 on success. */
 int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xyz_out, gdft_rpmd_res *out);
 
 
@@ -596,6 +630,7 @@ typedef struct {
     double res_norm;
 } gdft_mode_track_res;
 
+/* Track target vibrational normal mode(s) from Cartesian guess `guess_cart` via iterative Davidson mode tracking; returns 0 on success. */
 int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const double *guess_cart,
     const gdft_mode_track_cfg *cfg, double *mode_out, gdft_mode_track_res *out);
 
@@ -617,6 +652,7 @@ typedef struct {
     double zpe_rem_ha; /* deflated stochastic Lanczos quadrature remainder in Hartree */
 } gdft_hutchpp_res;
 
+/* Estimate harmonic zero-point vibrational energy (Ha) via stochastic Hutch++ Hessian trace estimation; returns 0 on success. */
 int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hutchpp_cfg *cfg,
     gdft_hutchpp_res *out);
 
@@ -638,10 +674,15 @@ typedef struct {
     double *alpha;  /* (m_tot,) K^{-1} y */
 } gdft_gpr;
 
+/* Initialize a Gaussian process regression surrogate `gp` of dimension `dim` with capacity `max_obs` and kernel hyperparameters; returns 0 on success. */
 int gdft_gpr_init(gdft_gpr *gp, int dim, int max_obs, double length_scale, double sigma_f);
+/* Release observation buffers and Cholesky factors owned by GPR surrogate `gp`. */
 void gdft_gpr_free(gdft_gpr *gp);
+/* Append an energy `e` (Ha) and gradient `g` observation at coordinate vector `q` to GPR surrogate `gp`; returns 0 on success. */
 int gdft_gpr_add(gdft_gpr *gp, const double *q, double e, const double *g);
+/* Factorize the GPR covariance matrix for all accumulated observations in `gp`; returns 0 on success. */
 int gdft_gpr_fit(gdft_gpr *gp);
+/* Predict energy `e_pred`, gradient `g_pred`, Hessian `h_pred`, and variance `var_pred` at `q` from fitted GPR `gp`; returns 0 on success. */
 int gdft_gpr_predict(const gdft_gpr *gp, const double *q, double *e_pred, double *g_pred,
     double *h_pred, double *var_pred);
 
@@ -656,6 +697,7 @@ typedef struct {
     void *pes_ctx;
 } gdft_opt_gpr_cfg;
 
+/* Run GPR-accelerated geometry optimization for `job`, writing optimized coordinates `xyz_out` (bohr) and `res`; returns 0 on success. */
 int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *xyz_out, gdft_res *res);
 
 /* Bearpark-Robb-Schlegel (1994) Minimum Energy Conical Intersection (MECI) Optimizer */
@@ -680,6 +722,7 @@ typedef struct {
     double gmax;
 } gdft_meci_res;
 
+/* Optimize a minimum-energy conical intersection (MECI) starting from `xyz_init` (bohr), writing `xyz_out` and `out`; returns 0 on success. */
 int gdft_opt_meci_run(int natm, const double *xyz_init, const gdft_meci_cfg *cfg, double *xyz_out,
     gdft_meci_res *out);
 
@@ -695,6 +738,7 @@ typedef struct {
     void *abinitio_ctx;
 } gdft_mlip_opt_cfg;
 
+/* Run MLIP-preconditioned delta-learning geometry optimization for `job`, writing `xyz_out` (bohr) and `res`; returns 0 on success. */
 int gdft_opt_mlip_run(const gdft_job *job, const gdft_mlip_opt_cfg *cfg, double *xyz_out, gdft_res *res);
 
 
@@ -759,7 +803,9 @@ typedef struct {
     double capacitance; /* differential susceptibility dN_e / dmu_e in a.u. */
 } gdft_gcdft_res;
 
+/* Run grand-canonical DFT at constant electrode potential configured by `cfg`, writing `out` and optional `grad_out`; returns 0 on success. */
 int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_res *out, double *grad_out);
+/* Evaluate the screened Debye-Huckel electrostatic potential `out` (Ha/e) with screening parameter `kappa` (1/bohr) at `npt` points; returns 0 on success. */
 int gdft_ddlpb_pot(const double *ctrs, const double *chgs, int64_t natm,
     const double *pts, int64_t npt, double kappa, int nthreads, double *out);
 
@@ -782,6 +828,7 @@ typedef struct {
     double dg_solv_kcal;
 } gdft_rism3d_res;
 
+/* Solve 3D-RISM integral-equation solvation for `natm` solute sites, writing `out` and optional `grad_out` (Ha/bohr); returns 0 on success. */
 int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *charges,
     const gdft_rism3d_cfg *cfg, gdft_rism3d_res *out, double *grad_out);
 
@@ -801,6 +848,7 @@ typedef struct {
     double *sigma_profile; /* optional caller buffer */
 } gdft_cosmo_rs_res;
 
+/* Compute COSMO-RS sigma-profile and solvation chemical potential for `natm` solute sites into `out`; returns 0 on success. */
 int gdft_cosmo_rs_run(int natm, const int *z, const double *xyz, const double *charges,
     const gdft_cosmo_rs_cfg *cfg, gdft_cosmo_rs_res *out);
 
@@ -822,15 +870,20 @@ typedef struct {
     double *loto_freqs_cm; /* (3*natm) Gamma-point frequencies with LO-TO splitting */
 } gdft_pbc_dfpt_res;
 
+/* Compute periodic density-functional perturbation theory (DFPT) dynamical matrices and phonons at `nq` fractional q-points into `out`; returns 0 on success. */
 int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double *qpts_frac, int nq,
     const gdft_pbc_dfpt_cfg *cfg, gdft_pbc_dfpt_res *out);
+/* Release phonon frequency and dynamical matrix buffers owned by periodic DFPT result `res`. */
 void gdft_pbc_dfpt_res_free(gdft_pbc_dfpt_res *res);
 
 
 /* Full Implicit-Differentiation AD-DFT through SCF, ddCOSMO, DF-MP2, TDDFT, and Relaxed Opt. */
 int gdft_api_mp2_vjp(const gdft_job *job, double dL_dE, double *dL_dR);
+/* Compute reverse-mode vector-Jacobian product `dL_dR` (Ha/bohr) of ground and excited TD-DFT energies with respect to nuclear coordinates; returns 0 on success. */
 int gdft_api_tddft_vjp(const gdft_job *job, int root, int triplet, double dL_dE_gs, double dL_dE_ex, double *dL_dR);
+/* Compute implicit-differentiation vector-Jacobian product `v_out` through a converged geometry optimum from `dL_dR_star`; returns 0 on success. */
 int gdft_api_opt_vjp(const gdft_job *job, const double *dL_dR_star, double *v_out);
+/* Compute reverse-mode vector-Jacobian product `dL_dR` (Ha/bohr) of ddCOSMO solvation energy with respect to nuclear coordinates; returns 0 on success. */
 int gdft_api_ddcosmo_vjp(const gdft_job *job, double dL_dE, const double *dL_dD, double *dL_dR);
 
 #ifdef __cplusplus

@@ -24,7 +24,9 @@ extern "C" {
  * @return 0 on success, or `1` if scratch allocation fails.
  */
 int gdft_df_ex_f(const void *blas, int64_t naux, int64_t n, int64_t o, const double *facs, const double *c, int64_t chunk, int nthreads, double *ex);
+/* Evaluate two-spin DF exchange matrices `ex0` and `ex1` from Cholesky factors `facs` and occupied orbitals `c0`, `c1`; returns 0 on success. */
 int gdft_df_ex_pair(const void *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1, const double *facs, const double *c0, const double *c1, int64_t chunk, int nthreads, double *ex0, double *ex1);
+/* Evaluate occupied-space RI-K exchange matrix `ex` from DF factors `facs`, orbitals `c`, and overlap `ovlp`; returns 0 on success. */
 int gdft_df_occ_rik_d(const void *blas, int64_t naux, int64_t n, int64_t o, const double *facs, const double *c, const double *ovlp, double occ_scale, int64_t chunk, int nthreads, double *ex);
 /**
  * @brief Apply an upper-triangular transpose @f$ R^\top @f$ in place to a double-precision matrix @f$ X @f$.
@@ -53,6 +55,7 @@ int gdft_tri_tmul(const void *blas, int64_t n, int64_t m, const double *r, int n
  * @return 0 on success, or non-zero LAPACK error code if the Pulay linear system is singular.
  */
 int gdft_scf_diis_d(const void *blas, int64_t cnt, int64_t vec_len, int64_t err_len, const double *const *vecs, const double *const *errors, double *out);
+/* Compute DIIS extrapolated vector `out` from `cnt` history vectors and errors with coefficient cap `cmax`; returns 0 on success. */
 int gdft_scf_diis_cmax_d(const void *blas, int64_t cnt, int64_t vec_len, int64_t err_len, const double *const *vecs, const double *const *errors, double cmax, double *out);
 /**
  * @brief Construct the canonical orthogonalization matrix @f$ X = U s^{-1/2} @f$ in double precision.
@@ -281,13 +284,16 @@ void gdft_scf_grad_d(const void *blas, int64_t nspin, int64_t n, int64_t m, cons
 int64_t gdft_scf_orth_soao_d(const gdft_blas *blas, int64_t n, const double *S, double tol,
     int nirr, const int64_t *blk_off, const int64_t *blk_n, const double *U_so,
     double *X_out, int64_t *mo_off, int64_t *mo_n, double *edge);
+/* Diagonalize symmetric Fock matrix `F` block-by-block in symmetry-adapted basis `X_so` into `C_out` and `eps_out` (Ha); returns 0 on success. */
 int gdft_scf_diag_soao_d(const gdft_blas *blas, int64_t n, int64_t nmo, const double *F,
     const double *X_so, int nirr, const int64_t *mo_off, const int64_t *mo_n,
     double *C_out, double *eps_out);
 
+/* Compute orthonormal density matrix `P_orth` for `nocc` orbitals via dense SP2 purification of `F_orth`; returns 0 on success. */
 int gdft_scf_purify_sp2_d(const gdft_blas *blas, int64_t n, int64_t nocc, const double *F_orth,
     double *P_orth, int max_iter, double tol, int *out_iters);
 
+/* Assemble density matrix `dens` from MO coefficients `c`, occupied indices `occ_idx`, and weights `occ_wts` using scratch `fac`. */
 void gdft_scf_dens_d(const void *blas, int64_t n, int64_t m, int64_t occ_cnt, const double *c, const int64_t *occ_idx, const double *occ_wts, double *fac, double *dens);
 
 /**

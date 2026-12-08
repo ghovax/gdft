@@ -52,6 +52,7 @@ typedef struct {
 
 /* build atom orbits and Cartesian rotation matrices for the Abelian subgroup; falls back to C1 on mismatch */
 int gdft_pg_orbits(int natm, const int *z, const double *xyz, const gdft_blas *bl, double tol, gdft_pg_orb *orb);
+/* Release atom-orbit index buffers owned by point-group orbit structure `orb`. */
 void gdft_pg_orbits_free(gdft_pg_orb *orb);
 
 
@@ -73,10 +74,13 @@ typedef struct gdft_soao {
     int natm, nu;
 } gdft_soao;
 
+/* Build the symmetry-adapted orthogonal AO transformation `so` from geometry, basis, and overlap `S_d`; returns 0 on success. */
 int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const int *bas,
     const int64_t *ao_offs, int64_t nao, int cart, const double *S_d, const gdft_blas *bl,
     double tol, gdft_soao *so);
+/* Release transformation matrices and irrep metadata owned by `so`. */
 void gdft_pg_soao_free(gdft_soao *so);
+/* Symmetrize an AO matrix `in` under the point-group operators in `so`, writing the result to `out`. */
 void gdft_pg_sym_mat(const gdft_soao *so, const double *in, double *out);
 
 
@@ -97,11 +101,16 @@ typedef struct {
     int64_t vv_cnt[8];      /* Number of (a, b) pairs with Gamma_a ^ Gamma_b == G */
 } gdft_dpd_table;
 
+/* Initialize a direct-product decomposition table `dpd` for `nirr` irreps and `nmo` orbitals (`nocc` occupied); returns 0 on success. */
 int gdft_dpd_init(gdft_dpd_table *dpd, int nirr, int64_t nmo, int64_t nocc, const int *mo_irrep);
+/* Release index tables owned by direct-product decomposition descriptor `dpd`. */
 void gdft_dpd_free(gdft_dpd_table *dpd);
+/* Populate per-orbital irrep labels `mo_irrep_out` from SOAO block offsets `mo_off` and counts `mo_n`; returns 0 on success. */
 int gdft_dpd_irrep_from_soao(int nirr, const int64_t *mo_off, const int64_t *mo_n, int64_t nmo, int *mo_irrep_out);
+/* Extract symmetry block `target_g` of 3-index DF tensor `B_full` into `B_blk_out` with dimensions `nrows_out` and `ncols_out`; returns 0 on success. */
 int gdft_dpd_block_3c(const gdft_dpd_table *dpd, int64_t naux, const int *aux_irrep, const double *B_full,
     int target_g, double *B_blk_out, int64_t *nrows_out, int64_t *ncols_out);
+/* Contract symmetry-blocked occupied-virtual tensors `A_ov` and `B_ov` into `C_out` using `dpd` and `blas`; returns 0 on success. */
 int gdft_dpd_contract_ov(const gdft_dpd_table *dpd, const void *blas, const double *A_ov, const double *B_ov,
     double *C_out);
 

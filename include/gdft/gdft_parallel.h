@@ -30,6 +30,7 @@ typedef void (*wrk_fn)(void *ctx, int thread);
 
 #ifndef GDFT_TID_DEFINED
 #define GDFT_TID_DEFINED
+/* Return the calling worker thread index (0..nthreads-1), or 0 outside a parallel region. */
 static inline int gdft_tid(void) {
 #ifdef _OPENMP
     return omp_get_thread_num();
@@ -39,13 +40,17 @@ static inline int gdft_tid(void) {
 }
 #endif
 
+/* Round element count `n` up to a 64-byte cache-line multiple of `double` elements. */
 static inline int64_t gdft_pad_dbl(int64_t n) { return (n + (GDFT_PAD_DBL - 1)) & ~(int64_t)(GDFT_PAD_DBL - 1); }
+/* Round element count `n` up to a 64-byte cache-line multiple of `int32_t` elements. */
 static inline int64_t gdft_pad_i32(int64_t n) { return (n + (GDFT_PAD_I32 - 1)) & ~(int64_t)(GDFT_PAD_I32 - 1); }
 
 #ifdef __APPLE__
+/* Restrict Apple Accelerate BLAS to single-threaded execution inside parallel regions; returns previous thread mode. */
 int gdft_apple_blas_single_thr(void);
 #endif
 
+/* Restrict the active CPU BLAS backend to single-threaded execution inside a parallel region; returns previous thread count. */
 static inline int gdft_blas_single_thr(void) {
 #ifdef __EMSCRIPTEN__
     /* runtime.c BLAS checks !omp_in_parallel() and is automatically single-threaded inside OpenMP regions. */
@@ -99,6 +104,7 @@ static inline int gdft_blas_single_thr(void) {
  * @param worker   Worker function to invoke per thread.
  * @param context  Opaque context pointer forwarded to @p worker.
  */
+/* Dispatch `wrk(tid, nthreads, ctx)` across `nthreads` worker threads using the active threading backend. */
 static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
     if (nthreads < 1)
         nthreads = 1;
@@ -117,6 +123,7 @@ static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
         wrk(ctx, thr);
 }
 #elif defined(__wasm__) && !defined(__EMSCRIPTEN_PTHREADS__)
+/* Dispatch `wrk(tid, nthreads, ctx)` across `nthreads` worker threads using the active threading backend. */
 static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
     const int req = nthreads > 1 ? nthreads : 1;
     const char *cat = gdft_trc_cat ? gdft_trc_cat : "runtime";
@@ -194,6 +201,7 @@ static void *gdft_serve(void *arg) {
  * @param worker   Worker function to invoke per thread.
  * @param context  Opaque context pointer forwarded to @p worker.
  */
+/* Dispatch `wrk(tid, nthreads, ctx)` across `nthreads` worker threads using the active threading backend. */
 static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
     gdft_pool_state *pool = &gdft_pool;
     if (pool->owner && pool->owner != getpid()) { /* a forked child has none of the threads */

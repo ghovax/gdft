@@ -135,7 +135,9 @@ int gdft_xc_kernel(const void *handle, int gga, int64_t np, const double *rho, c
  * @return 0 on success, or `1` if scratch allocation fails.
  */
 int gdft_xc_kxc_dir(const void *handle, int gga, int64_t np, const double *rho, const double *sigma, const double *drho, const double *dsig, const void *kxc_fn, double *d_rr, double *d_rs, double *d_ss);
+/* Evaluate directional third-order XC derivatives `d_rr`, `d_rs`, `d_ss` on `np` points by central finite differences of `fxc_fn`; returns 0 on success. */
 int gdft_xc_kxc_dir_fd(const void *handle, int gga, int64_t np, const double *rho, const double *sigma, const double *drho, const double *dsig, const void *fxc_fn, double *d_rr, double *d_rs, double *d_ss);
+/* Evaluate meta-GGA XC first and second functional derivatives on `np` grid points from `rho`, `sigma`, `tau`; returns 0 on success. */
 int gdft_xc_mgga_kernel(const void *handle, int64_t np, const double *rho, const double *sigma, const double *tau, const void *vxc_fn, const void *fxc_fn, double *vpot, double *grad_deriv, double *vtau, double *d2rho, double *drho_dsig, double *d2rhotau, double *d2sig, double *d2sigtau, double *d2tau2);
 /**
  * @brief Compute the XC nuclear gradient contribution by integrating on the molecular grid.
@@ -153,6 +155,7 @@ int gdft_xc_mgga_kernel(const void *handle, int64_t np, const double *rho, const
  * @return 0 on success, or non-zero if a worker failed.
  */
 int gdft_xc_grad(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, const double *dens, const double *const *occ, const int64_t *nocc, int nthreads, double *rows);
+/* Compute analytical molecular XC nuclear gradient `grad` (Ha/bohr) for `natom` atoms across `nthreads` threads; returns 0 on success. */
 int gdft_xc_grad_mol(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, int64_t natom, const int64_t *fn_atm, const int64_t *own, const double *dens, const double *fields, const double *const *occ, const int64_t *nocc, int nthreads, double *grad);
 /**
  * @brief Compute the XC nuclear gradient contribution for a given set of grid-integrated scalar/vector fields.
@@ -222,7 +225,9 @@ int64_t gdft_xc_nsz(int64_t n, int64_t natom, int64_t nspin);
  * @return 0 on success, or non-zero if a worker or allocation failed.
  */
 int gdft_xc_nuc(const void *basis, const void *grid, const void *blas, int64_t nspin, int gga, int64_t natom, const int64_t *atoms, const double *dens, const double *h0, const double *map, int nthreads, double *hess, double *vpot);
+/* Accumulate nuclear-coordinate derivative contributions to XC Hessian `hess` and response potential `vpot`; returns 0 on success. */
 int gdft_xc_nuc_mov(const void *basis, const void *grid, const void *blas, int64_t nspin, int gga, int64_t natom, const int64_t *atoms, const int64_t *own, const double *dens, const double *h0, const double *map, int nthreads, double *hess, double *vpot);
+/* Accumulate Becke quadrature-weight second-derivative contributions to XC Hessian `hess` and `vpot`; returns 0 on success. */
 int gdft_xc_wt_hess(const void *basis, const void *grid, const void *blas, int64_t nspin, int level, int64_t natom, const int64_t *atoms, const double *atom_xyz, const int64_t *own, const double *rad_wts, const double *inv_dist, const double *adj, const double *dens, const double *pot, int nthreads, double *hess, double *vpot);
 /**
  * @brief Integrate the AO exchange-correlation potential matrix @f$ V^{\text{XC}} @f$ and total XC energy.
@@ -247,6 +252,7 @@ int gdft_xc_vpot_sym(const void *basis, const void *grid, const void *xc, const 
     int nirr, const int *atm_orbit, const int *rep_atm, const int *orb_mult,
     const int64_t *ao_perm, const signed char *ao_sign, int nthreads, double *vpot, double *tot);
 
+/* Evaluate the AO exchange-correlation potential matrix `vpot` and total XC energy `tot` (Ha) on the quadrature grid; returns 0 on success. */
 int gdft_xc_vpot(const void *basis, const void *grid, const void *xc, const void *blas, int64_t nspin, int level, const double *dens, const double *const *occ, const int64_t *nocc, int nthreads, double *vpot, double *tot);
 /**
  * @brief Integrate arbitrary grid-evaluated scalar/gradient fields into symmetric AO matrices.
@@ -279,6 +285,7 @@ int gdft_xc_integrate(const void *basis, const void *grid, const void *blas, int
  * @return 0 on success, or non-zero if a worker failed.
  */
 int gdft_xc_resp(const void *basis, const void *grid, const void *blas, int gga, int64_t nchan, const double *const *occ, const int64_t *no, int64_t count, const double *const *left, const double *kernel, int nthreads, int64_t batch, double *const *out);
+/* Contract `count` perturbed AO density matrices `sym` with the XC response kernel into `out` across `nthreads` threads; returns 0 on success. */
 int gdft_xc_resp_ao(const void *basis, const void *grid, const void *blas, int gga, int nspin, int64_t count, const double *sym, const double *kernel, int nthreads, int64_t batch, double *out);
 /**
  * @brief Add the spin-resolved first and second derivatives of one built-in functional.

@@ -79,6 +79,7 @@ static inline int gdft_1e_mat(const gdft_job *job, const gdft_mol *m, int64_t fn
     return 0;
 }
 
+/* Transform 3-center DF integrals into MO subspaces `c1` (m1 columns) and `c2` (m2 columns), writing `out`; returns 0 on success. */
 static inline int gdft_df_3idx(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const double *c1, int64_t m1, const double *c2, int64_t m2, double *out) {
     if (!w || !job || !m || !w->dfb || !c1 || !c2 || !out)
@@ -113,9 +114,11 @@ typedef struct {
     int64_t w2, w3;
 } gdft_smap;
 
+/* Initialize sparse domain-based local correlation maps `sm` from LMOs and PAOs with cutoffs `t_cut_do` and `t_cut_mkn`; returns 0 on success. */
 int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const double *lmo_ao, const double *pao_ao, const int *pao_atm, const double *ovlp,
     int64_t o, int64_t npao, double t_cut_do, double t_cut_mkn);
+/* Release all domain index maps and pair buffers owned by `sm`. */
 void gdft_smap_free(gdft_smap *sm, const gdft_job *job);
 
 /* Build local 3-center integrals B^P_{i, a_loc} and B^P_{j, a_loc} strictly on pair domain (i, j).
@@ -151,6 +154,7 @@ static inline void gdft_posthf_d2f(const double *src, void *dst, size_t n) {
     float *out = (float *)dst;
     for (size_t i = 0; i < n; i++) out[i] = (float)src[i];
 }
+/* Copy `n` double-precision elements from untyped pointer `src` into `dst`. */
 static inline void gdft_posthf_f2d(const void *src, double *dst, size_t n) {
     const float *in = (const float *)src;
     for (size_t i = 0; i < n; i++) dst[i] = (double)in[i];
@@ -161,11 +165,14 @@ static inline void gdft_posthf_f2d(const void *src, double *dst, size_t n) {
 /* Multireference solvers: SHCI, SC-NEVPT2, SA-CASSCF grad/NAC, QC-DMRG + analytic grads. */
 int gdft_shci_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_shci_opts *opts, gdft_shci_res *res, double *rdm1_out, double *rdm2_out);
+/* Run a DMRG active-space calculation on wavefunction `w` with `opts`, writing `res` and optional 1-RDM/2-RDM; returns 0 on success. */
 int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_dmrg_opts *opts, gdft_dmrg_res *res, double *rdm1_out, double *rdm2_out);
+/* Compute the analytical nuclear gradient `grad` (Ha/bohr) for a DMRG active-space state; returns 0 on success. */
 int gdft_dmrg_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_dmrg_opts *opts, gdft_dmrg_res *res, double *grad);
 
+/* Run a Fragment Molecular Orbital (FMO) calculation with `opts`, writing total and correlation energies (Ha); returns 0 on success. */
 int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *opts,
     double *e_tot_out, double *e_corr_out);
 #endif
@@ -191,6 +198,7 @@ typedef struct {
     double eps_head;
 } gdft_pbc_posthf_res;
 
+/* Run a periodic post-Hartree-Fock correlation calculation (MP2/CC) configured by `cfg`, writing `out`; returns 0 on success. */
 int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdft_pbc_posthf_res *out);
 
 #ifdef __cplusplus

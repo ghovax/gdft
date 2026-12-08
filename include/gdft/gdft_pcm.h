@@ -83,10 +83,15 @@ int gdft_pcm_fac(const void *blas, int64_t n, const double *mat, double *facs, i
  * @return 0 on success, or non-zero LAPACK error code.
  */
 int gdft_pcm_solve(const void *blas, int64_t n, int64_t count, const double *facs, const int64_t *pivots, double *right, int64_t trans);
+/* Solve the dense PCM linear system for `count` right-hand sides iteratively to tolerance `tol`; returns 0 on success. */
 int gdft_pcm_solve_iter(const void *blas, int64_t n, int64_t count, const double *mat, double *right, double tol, int maxit, int64_t trans);
+/* Apply the PCM single-layer cavity operator S to vector `x`, writing `y` across `nthreads` threads. */
 void gdft_pcm_s_matvec(const double *pts, const double *expn, const double *sw, int64_t n, int nthreads, const double *x, double *y);
+/* Apply the PCM double-layer cavity operator D (or D^T when `trans` is non-zero) to `x`, writing `y`. */
 void gdft_pcm_d_matvec(const double *pts, const double *nrms, const double *expn, const double *rad, int64_t n, int64_t trans, int nthreads, const double *x, double *y);
+/* Apply the matrix-free PCM operator to `count` column vectors in-place in `vals` with scaling `scl`. */
 void gdft_pcm_apply_mf(const double *pts, const double *nrms, const double *expn, const double *rad, const double *areas, int64_t n, int64_t count, double scl, int64_t trans, int nthreads, double *vals);
+/* Solve the matrix-free CPCM or IEFPCM cavity linear system for `count` right-hand sides `rhs` to tolerance `tol`; returns 0 on success. */
 int gdft_pcm_solve_mf(const double *pts, const double *nrms, const double *expn, const double *sw, const double *rad, const double *areas, int64_t n, int64_t count, int cpcm, double scl, int64_t trans, double tol, int maxit, int nthreads, double *rhs);
 /**
  * @brief Evaluate the Gaussian-smeared nuclear electrostatic potential at PCM cavity points.
@@ -237,28 +242,35 @@ void gdft_switch_deriv(const double *pts, const int64_t *own, const double *ctrs
  */
 void gdft_sw_hess(const double *pts, const int64_t *own, const double *ctrs, const double *wtd, const double *ratios, const double *curv, int64_t npt, int64_t natom, int nthreads, double *out);
 
+/* Evaluate SWIG cavity switching weights `sw` and count nonzero atom-point neighbor offsets `off`; returns 0 on success. */
 int gdft_swig_sw_count(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
     const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
     double *sw, int64_t *off);
 
+/* Populate sparse SWIG switching derivative tables `atm`, `rat`, and `curv` using neighbor offsets `off`; returns 0 on success. */
 int gdft_swig_sw_fill(const double *pts, const int64_t *own, const double *ctrs, const double *inner_rad,
     const double *widths, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
     const int64_t *off, int64_t *atm, double *rat, double *curv);
 
+/* Evaluate ISWIG cavity switching weights `sw` and count nonzero atom-point neighbor offsets `off`; returns 0 on success. */
 int gdft_iswig_sw_count(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
     const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
     double *sw, int64_t *off);
 
+/* Populate sparse ISWIG switching derivative tables `atm`, `rat`, and `curv` using neighbor offsets `off`; returns 0 on success. */
 int gdft_iswig_sw_fill(const double *pts, const int64_t *own, const double *ctrs, const double *rad,
     const double *expn, double cut, int64_t npt, int64_t nsrc, int64_t natm_keep, int nthreads,
     const int64_t *off, int64_t *atm, double *rat, double *curv);
 
+/* Accumulate sparse cavity switching nuclear gradient contributions into `out` (Ha/bohr) for `natom` atoms. */
 void gdft_sw_grad_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *wtd,
     const int64_t *off, const int64_t *atm, const double *rat, int64_t npt, int64_t natom, double *out);
 
+/* Evaluate sparse derivatives of cavity switching weights `sw` with respect to nuclear coordinates into `out`. */
 void gdft_switch_deriv_sparse(const double *pts, const int64_t *own, const double *ctrs, const double *sw,
     const int64_t *off, const int64_t *atm, const double *rat, int64_t npt, int64_t natom, int nthreads, double *out);
 
+/* Accumulate sparse cavity switching nuclear Hessian contributions into `out` (Ha/bohr^2) for `natom` atoms. */
 void gdft_sw_hess_sparse(const double *pts, const int64_t *owners, const double *ctrs, const double *wtd,
     const int64_t *off, const int64_t *atm, const double *rat, const double *curv, int64_t npt, int64_t natom,
     int nthreads, double *out);
