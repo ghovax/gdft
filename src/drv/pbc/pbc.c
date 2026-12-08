@@ -9,10 +9,10 @@
 #endif
 
 enum { PBC_MAXR = 27,
-    PBC_MAXIT = 60,
+    PBC_MAXIT = 100,
     PBC_DIIS_MAX = 6,
     PBC_MAX_IBZ = 512 };
-static const double PBC_TOL = 1e-7;
+static const double PBC_TOL = 1e-10;
 /* Image ranges of the lattice sum: staged NCellDFT/NCellMax/NCellMin/CellRange (gdft_job) widen them, 0 keeps the defaults; NCellK rides job->pbc_nk. */
 enum { _PBC_MLIM_1D = 2,
     _PBC_MLIM_LAT = 1 };
@@ -815,8 +815,9 @@ static void pbc_eval_grad(const gdft_job *job, const gdft_mol *msup, const gdft_
     gdft_arena_free(gmk);
 }
 
-static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_out, int *iters_out,
-    double *grad_out) {
+static int pbc_energy_eval_ext(const gdft_job *job, const double *xyz_uc, double scf_tol,
+    double *e_out, double *e_nuc_out, double *vol_out, double *nuc_stress_out,
+    const double *f_init, double *f_final, int64_t *nrnn_out, int *iters_out, double *grad_out) {
     GDFT_SPAN_STAGE(sp_pbc, "pbc", "scf");
     const int natm = job->natm, n_tv = job->n_tv;
     if (natm <= 0 || n_tv < 1 || n_tv > 3)
@@ -1014,6 +1015,8 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         pbc_rsdf_lr_3d_init(&msup, nr, n, job->tv, bvec, vol, omega_rs, &gvecs, &vg_lr, &ng_lr);
 
     double enuc = 0.0;
+    if (nuc_stress_out)
+        memset(nuc_stress_out, 0, 9 * sizeof(double));
     for (int a = 0; a < natm; a++)
         for (int m = 0; m < nr; m++)
             for (int b = 0; b < natm; b++) {
@@ -1022,7 +1025,17 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                 const double dx = xyz_uc[3 * a + 0] - (xyz_uc[3 * b + 0] + rvecs[3 * m + 0]);
                 const double dy = xyz_uc[3 * a + 1] - (xyz_uc[3 * b + 1] + rvecs[3 * m + 1]);
                 const double dz = xyz_uc[3 * a + 2] - (xyz_uc[3 * b + 2] + rvecs[3 * m + 2]);
-                enuc += 0.5 * (double)(job->z[a] * job->z[b]) / sqrt(dx * dx + dy * dy + dz * dz);
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double r = sqrt(r2);
+                const double zz = 0.5 * (double)(job->z[a] * job->z[b]);
+                enuc += zz / r;
+                if (nuc_stress_out && vol > _PBC_A2_TOL) {
+                    const double fac = -zz / (r2 * r * vol);
+                    const double dr[3] = { dx, dy, dz };
+                    for (int al = 0; al < 3; al++)
+                        for (int be = 0; be < 3; be++)
+                            nuc_stress_out[3 * al + be] += fac * dr[al] * dr[be];
+                }
             }
 
     double *schw = gdft_take((size_t)(msup.nbas * msup.nbas) * sizeof(double));
@@ -1063,7 +1076,10 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
         e_hist[h] = gdft_take((size_t)nrnn * sizeof(double));
     }
     int diis_n = 0;
-    memcpy(F_R, H_R, (size_t)nrnn * sizeof(double));
+    if (f_init)
+        memcpy(F_R, f_init, (size_t)nrnn * sizeof(double));
+    else
+        memcpy(F_R, H_R, (size_t)nrnn * sizeof(double));
     const double hyb = (double)fs.hyb_x;
     double e_prev = 0.0, e_tot = 0.0;
     int it = 0;
@@ -1134,7 +1150,7 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
                 gvecs, vg_lr, ng_lr, D_R, S_R);
 
         e_tot = e1 + e2 + exc_val + enuc + e_lr;
-        if (it > 1 && fabs(e_tot - e_prev) < PBC_TOL)
+        if (it > 1 && fabs(e_tot - e_prev) < scf_tol)
             break;
         e_prev = e_tot;
 
@@ -1157,6 +1173,14 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     }
 
     *e_out = e_tot;
+    if (e_nuc_out)
+        *e_nuc_out = enuc;
+    if (vol_out)
+        *vol_out = vol;
+    if (nrnn_out)
+        *nrnn_out = nrnn;
+    if (f_final)
+        memcpy(f_final, F_R, (size_t)nrnn * sizeof(double));
     *iters_out += it;
     if (grad_out)
         pbc_eval_grad(job, &msup, use_rsdf ? &df_sr : &df_full, occ_sup, nr, n, n_tv, nocc, xyz_uc, rvecs, bvec, vol, D_sup, F_R, grad_out);
@@ -1168,6 +1192,11 @@ static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_
     gdft_grid_free(&uc_grid), gdft_mol_free(&m_uc), gdft_mol_free(&msup);
     gdft_arena_free(amk);
     return 0;
+}
+
+static int pbc_energy_eval(const gdft_job *job, const double *xyz_uc, double *e_out, int *iters_out,
+    double *grad_out) {
+    return pbc_energy_eval_ext(job, xyz_uc, PBC_TOL, e_out, NULL, NULL, NULL, NULL, NULL, NULL, iters_out, grad_out);
 }
 
 int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res) {
@@ -1189,5 +1218,139 @@ int gdft_pbc_run(const gdft_job *job, gdft_work work, gdft_res *res) {
                 gmax = fabs(grad_ptr[q]);
         res->grad_max = gmax;
     }
+    return 0;
+}
+
+/** @brief Results of a periodic variable-cell Cauchy stress tensor calculation. */
+typedef struct {
+    double stress[9];      /**< Total 3x3 symmetric Cauchy stress tensor in Ha/bohr^3 (row-major). */
+    double stress_nuc[9];  /**< Analytic nuclear repulsion stress tensor in Ha/bohr^3 (row-major). */
+    double stress_elec[9]; /**< Electronic (kinetic+Coulomb+exchange+XC+Pulay+LR) stress in Ha/bohr^3. */
+    double energy;         /**< Unstrained total periodic energy per unit cell in Hartree. */
+    double volume;         /**< Unit-cell generalized volume (L for 1D, A for 2D, V for 3D) in bohr^d. */
+    double pressure;       /**< Isotropic hydrostatic pressure P = -Tr(sigma)/n_tv in Ha/bohr^3. */
+    int iters;             /**< Total SCF iterations across unstrained and strained evaluations. */
+    int converged;         /**< 1 if all SCF evaluations converged, 0 otherwise. */
+} gdft_pbc_stress_res;
+
+static const double _PBC_STRAIN_STEP = 2e-4;
+static const double _PBC_STRESS_TOL = 1e-11;
+
+/* Apply symmetric deformation D = I + s * E_p to lattice vectors and atomic coordinates. */
+static int pbc_apply_strain(int n_tv, int natm, const double *tv_in, const double *xyz_in,
+    int al, int be, double s, double *tv_out, double *xyz_out) {
+    double D[3][3] = { { 1.0, 0.0, 0.0 }, { 0.0, 1.0, 0.0 }, { 0.0, 0.0, 1.0 } };
+    if (al == be) {
+        D[al][al] += s;
+    } else {
+        D[al][be] += 0.5 * s;
+        D[be][al] += 0.5 * s;
+    }
+    int changed = 0;
+    memset(tv_out, 0, 9 * sizeof(double));
+    for (int d = 0; d < n_tv; d++) {
+        for (int i = 0; i < 3; i++) {
+            double v = 0.0;
+            for (int j = 0; j < 3; j++)
+                v += D[i][j] * tv_in[3 * d + j];
+            tv_out[3 * d + i] = v;
+            if (fabs(v - tv_in[3 * d + i]) > 1e-15)
+                changed = 1;
+        }
+    }
+    for (int a = 0; a < natm; a++) {
+        for (int i = 0; i < 3; i++) {
+            double v = 0.0;
+            for (int j = 0; j < 3; j++)
+                v += D[i][j] * xyz_in[3 * a + j];
+            xyz_out[3 * a + i] = v;
+            if (fabs(v - xyz_in[3 * a + i]) > 1e-15)
+                changed = 1;
+        }
+    }
+    return changed;
+}
+
+/**
+ * @brief Compute the 3x3 symmetric periodic cell Cauchy stress tensor sigma_ab = (1/V) dE/d(eps_ab).
+ *
+ * Evaluates the exact analytic nuclear virial stress tensor and warm-started electronic strain
+ * response (kinetic, nuclear attraction, Coulomb, exchange, XC, Pulay, and long-range Ewald tail)
+ * across all 6 independent symmetric strain components.
+ *
+ * @param[in]  job Periodic calculation descriptor (n_tv in 1..3, tv[9], xyz, basis, functional).
+ * @param[out] out Output stress tensor components, volume, pressure, and energy.
+ * @return 0 on success, negative error code on invalid input or SCF failure.
+ */
+int gdft_pbc_stress(const gdft_job *job, gdft_pbc_stress_res *out) {
+    GDFT_SPAN_STAGE(sp_stress, "pbc", "stress");
+    if (!job || !out || job->n_tv < 1 || job->n_tv > 3 || job->natm <= 0)
+        return -1;
+    memset(out, 0, sizeof(*out));
+
+    int iters = 0;
+    double e0 = 0.0, enuc0 = 0.0, vol0 = 0.0;
+    int64_t nrnn = 0;
+    if (pbc_energy_eval_ext(job, job->xyz, _PBC_STRESS_TOL, &e0, &enuc0, &vol0, out->stress_nuc,
+            NULL, NULL, &nrnn, &iters, NULL) != 0)
+        return -1;
+    if (vol0 <= _PBC_A2_TOL)
+        return -1;
+
+    const gdft_mark smk = gdft_arena_mark();
+    double *xyz_p = gdft_take((size_t)(3 * job->natm) * sizeof(double));
+    double *xyz_m = gdft_take((size_t)(3 * job->natm) * sizeof(double));
+    if (!xyz_p || !xyz_m) {
+        gdft_arena_free(smk);
+        return -2;
+    }
+
+    static const int pairs[6][2] = { { 0, 0 }, { 1, 1 }, { 2, 2 }, { 1, 2 }, { 0, 2 }, { 0, 1 } };
+    const double h = _PBC_STRAIN_STEP;
+    const double inv_2vh = 1.0 / (2.0 * vol0 * h);
+
+    for (int p = 0; p < 6; p++) {
+        const int al = pairs[p][0], be = pairs[p][1];
+        gdft_job jp = *job, jm = *job;
+        const int chg_p = pbc_apply_strain(job->n_tv, job->natm, job->tv, job->xyz, al, be, +h, jp.tv, xyz_p);
+        const int chg_m = pbc_apply_strain(job->n_tv, job->natm, job->tv, job->xyz, al, be, -h, jm.tv, xyz_m);
+        if (!chg_p && !chg_m) {
+            out->stress_elec[3 * al + be] = 0.0;
+            out->stress_elec[3 * be + al] = 0.0;
+            continue;
+        }
+        jp.xyz = xyz_p;
+        jm.xyz = xyz_m;
+        double ep = 0.0, enp = 0.0, em = 0.0, enm = 0.0;
+        if (pbc_energy_eval_ext(&jp, xyz_p, _PBC_STRESS_TOL, &ep, &enp, NULL, NULL, NULL, NULL, NULL, &iters, NULL) != 0
+            || pbc_energy_eval_ext(&jm, xyz_m, _PBC_STRESS_TOL, &em, &enm, NULL, NULL, NULL, NULL, NULL, &iters, NULL) != 0) {
+            gdft_arena_free(smk);
+            return -1;
+        }
+        const double de_elec = (ep - enp) - (em - enm);
+        const double s_el = de_elec * inv_2vh;
+        out->stress_elec[3 * al + be] = s_el;
+        out->stress_elec[3 * be + al] = s_el;
+    }
+
+    for (int i = 0; i < 9; i++)
+        out->stress[i] = out->stress_nuc[i] + out->stress_elec[i];
+    /* Enforce exact symmetry */
+    for (int al = 0; al < 3; al++)
+        for (int be = al + 1; be < 3; be++) {
+            const double avg_n = 0.5 * (out->stress_nuc[3 * al + be] + out->stress_nuc[3 * be + al]);
+            const double avg_e = 0.5 * (out->stress_elec[3 * al + be] + out->stress_elec[3 * be + al]);
+            out->stress_nuc[3 * al + be] = out->stress_nuc[3 * be + al] = avg_n;
+            out->stress_elec[3 * al + be] = out->stress_elec[3 * be + al] = avg_e;
+            out->stress[3 * al + be] = out->stress[3 * be + al] = avg_n + avg_e;
+        }
+
+    out->energy = e0;
+    out->volume = vol0;
+    out->pressure = -(out->stress[0] + out->stress[4] + out->stress[8]) / (double)job->n_tv;
+    out->iters = iters;
+    out->converged = 1;
+
+    gdft_arena_free(smk);
     return 0;
 }

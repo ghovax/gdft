@@ -146,6 +146,52 @@ void gdft_pm7_1c(const void *model, double *mat);
  */
 void gdft_loc_frame(const double *disp, double dist, int64_t width, const double *forms, double *out);
 
+
+/** @brief Configuration parameters for a GFN2-xTB single-point or gradient calculation. */
+typedef struct {
+    int charge;      /**< Total molecular charge in elementary charges. */
+    int spin;        /**< Number of unpaired electrons (n_alpha - n_beta). */
+    int max_iter;    /**< Maximum SCC iterations (0 uses default 120). */
+    int nthreads;    /**< Number of OpenMP worker threads (0 uses 1). */
+    double etol;     /**< SCC energy convergence threshold in Hartree (0 uses 1e-11). */
+    double qtol;     /**< SCC shell-charge RMS convergence threshold (0 uses 1e-10). */
+    double temp_k;   /**< Electronic Fermi smearing temperature in Kelvin (0 disables smearing). */
+} gdft_xtb_cfg;
+
+/** @brief Results of a GFN2-xTB single-point or gradient calculation. */
+typedef struct {
+    double e_tot;     /**< Total GFN2-xTB energy in Hartree. */
+    double e_h0;      /**< Extended Huckel zero-order energy in Hartree. */
+    double e_scc;     /**< Self-consistent electrostatic energy (2nd + 3rd order) in Hartree. */
+    double e_rep;     /**< Pairwise nuclear repulsion energy in Hartree. */
+    double e_disp;    /**< Coordination-dependent D4-style dispersion energy in Hartree. */
+    double dipole[3]; /**< Molecular electric dipole moment in atomic units (e*bohr). */
+    int iters;        /**< Number of SCC iterations performed. */
+    int converged;    /**< 1 if SCC converged within tolerances, 0 otherwise. */
+    int nao;          /**< Total number of valence atomic orbitals. */
+} gdft_xtb_res;
+
+/**
+ * @brief Evaluate GFN2-xTB energy, Mulliken charges, dipole, and optional analytic nuclear gradient.
+ *
+ * Uses a minimal valence STO-nG Gaussian basis, coordination-number-dependent extended Huckel
+ * Hamiltonian, shell-resolved 2nd-order and atomic 3rd-order SCC electrostatics with DIIS/Broyden
+ * acceleration, pairwise nuclear repulsion, and D4-style coordination-dependent dispersion.
+ * All hot-path scratch buffers are allocated from the per-thread arena.
+ *
+ * @param[in]  bl      Optional BLAS/LAPACK dispatch table (NULL uses internal dense fallback).
+ * @param[in]  natm    Number of atoms.
+ * @param[in]  z       Atomic numbers, length @p natm (supported: 1..36).
+ * @param[in]  xyz     Nuclear coordinates in bohr, shape `(natm, 3)` row-major.
+ * @param[in]  cfg     Optional calculation configuration (NULL uses defaults).
+ * @param[out] res     Output energy components, dipole, and convergence metadata.
+ * @param[out] charges Optional output Mulliken atomic partial charges, length @p natm (may be NULL).
+ * @param[out] grad    Optional output analytic nuclear gradient in Hartree/bohr, shape `(natm, 3)` (may be NULL).
+ * @return 0 on success, negative error code on invalid input or non-convergence.
+ */
+int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
+    const gdft_xtb_cfg *cfg, gdft_xtb_res *res, double *charges, double *grad);
+
 #ifdef __cplusplus
 }
 #endif

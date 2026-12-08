@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import ctypes
 import re
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import DEBYE_PER_AU
+from ._bridge import ANG_PER_BOHR, DEBYE_PER_AU, HARTREE_TO_EV, require_lib_gdft
+from ._intor import get_blas_ptr
 from .errors import GDFTError, GDFTValidationError
 from .g16 import eval_mem
 from .gto import Mole
@@ -167,4 +169,293 @@ class MNDO(_UnsupportedNDDO):
     _method_name = "MNDO"
 
 
-__all__ = ["AM1", "MNDO", "PM6", "PM7"]
+class _XtbCfg(ctypes.Structure):
+    _fields_ = [
+        ("charge", ctypes.c_int),
+        ("spin", ctypes.c_int),
+        ("max_iter", ctypes.c_int),
+        ("nthreads", ctypes.c_int),
+        ("etol", ctypes.c_double),
+        ("qtol", ctypes.c_double),
+        ("temp_k", ctypes.c_double),
+    ]
+
+
+class _XtbRes(ctypes.Structure):
+    _fields_ = [
+        ("e_tot", ctypes.c_double),
+        ("e_h0", ctypes.c_double),
+        ("e_scc", ctypes.c_double),
+        ("e_rep", ctypes.c_double),
+        ("e_disp", ctypes.c_double),
+        ("dipole", ctypes.c_double * 3),
+        ("iters", ctypes.c_int),
+        ("converged", ctypes.c_int),
+        ("nao", ctypes.c_int),
+    ]
+
+
+_XTB_FN: Any = None
+_XTB_BLAS_PTR: Any = None
+
+
+def _get_xtb_fn() -> Any:
+    global _XTB_FN
+    if _XTB_FN is None:
+        lib = require_lib_gdft()
+        fn = lib.gdft_xtb_run
+        fn.restype = ctypes.c_int
+        fn.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(_XtbCfg),
+            ctypes.POINTER(_XtbRes),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        _XTB_FN = fn
+    return _XTB_FN
+
+
+def _get_xtb_blas() -> Any:
+    global _XTB_BLAS_PTR
+    if _XTB_BLAS_PTR is None:
+        try:
+            _XTB_BLAS_PTR = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
+        except (GDFTError, OSError, RuntimeError):
+            _XTB_BLAS_PTR = None
+    return _XTB_BLAS_PTR
+
+
+class _GFN2XTBGradients:
+    """Analytic nuclear gradient for GFN2-xTB backed by C11 gdft_xtb_run."""
+
+    def __init__(self, mf: GFN2XTB) -> None:
+        self.base = mf
+        self.mol = mf.mol
+        self.de: np.ndarray | None = None
+
+    def kernel(self) -> np.ndarray:
+        self.base._run_c(need_grad=True)
+        assert self.base._grad is not None
+        self.de = self.base._grad.copy()
+        return self.de
+
+    def run(self) -> _GFN2XTBGradients:
+        self.kernel()
+        return self
+
+
+class GFN2XTB:
+    """Native C11 float64 GFN2-xTB single-point and analytic gradient driver."""
+
+    _method_name = "GFN2-xTB"
+
+    def __init__(
+        self,
+        mol: Mole,
+        *,
+        max_iter: int = 120,
+        etol: float = 1e-11,
+        qtol: float = 1e-10,
+        temp_k: float = 0.0,
+        nthreads: int = 1,
+    ) -> None:
+        if not isinstance(mol, Mole):
+            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+        mol._ensure_built()
+        self.mol = mol
+        self.max_iter = int(max_iter)
+        self.etol = float(etol)
+        self.qtol = float(qtol)
+        self.temp_k = float(temp_k)
+        self.nthreads = int(nthreads)
+        self.converged: bool = False
+        self.e_tot: float = 0.0
+        self.e_h0: float = 0.0
+        self.e_scc: float = 0.0
+        self.e_rep: float = 0.0
+        self.e_disp: float = 0.0
+        self.iters: int = 0
+        self.nao: int = 0
+        self.charges: np.ndarray | None = None
+        self._dip_au: np.ndarray | None = None
+        self._grad: np.ndarray | None = None
+
+    def __repr__(self) -> str:
+        return f"<gdft.semiempirical.GFN2XTB natm={self.mol.natm} converged={self.converged} e_tot={self.e_tot:.8f}>"
+
+    def _run_c(self, *, need_grad: bool = False) -> float:
+        fn = _get_xtb_fn()
+        bl = _get_xtb_blas()
+        natm = int(self.mol.natm)
+        z = np.ascontiguousarray(self.mol.atom_charges(), dtype=np.int32)
+        xyz = np.ascontiguousarray(self.mol.atom_coords(unit="Bohr"), dtype=np.float64)
+        cfg = _XtbCfg(
+            charge=int(self.mol.charge),
+            spin=int(self.mol.spin),
+            max_iter=self.max_iter,
+            nthreads=self.nthreads,
+            etol=self.etol,
+            qtol=self.qtol,
+            temp_k=self.temp_k,
+        )
+        res = _XtbRes()
+        q = np.zeros(natm, dtype=np.float64)
+        g = np.zeros((natm, 3), dtype=np.float64) if need_grad else None
+        rc = fn(
+            bl,
+            natm,
+            z.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(cfg),
+            ctypes.byref(res),
+            q.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            g.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if g is not None else None,
+        )
+        if rc != 0:
+            raise GDFTError(f"gdft_xtb_run failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+        self.e_tot = float(res.e_tot)
+        self.e_h0 = float(res.e_h0)
+        self.e_scc = float(res.e_scc)
+        self.e_rep = float(res.e_rep)
+        self.e_disp = float(res.e_disp)
+        self.iters = int(res.iters)
+        self.nao = int(res.nao)
+        self.converged = bool(res.converged)
+        self.charges = q
+        self._dip_au = np.array([res.dipole[0], res.dipole[1], res.dipole[2]], dtype=np.float64)
+        if g is not None:
+            self._grad = g
+        return self.e_tot
+
+    def kernel(self) -> float:
+        """Run C11 GFN2-xTB SCC strictly in memory and return total energy in Hartree."""
+        return self._run_c(need_grad=False)
+
+    def run(self) -> GFN2XTB:
+        self.kernel()
+        return self
+
+    def energy_tot(self) -> float:
+        return self.e_tot
+
+    def mulliken_charges(self) -> np.ndarray:
+        if self.charges is None:
+            raise GDFTValidationError("GFN2XTB has not been run yet", code=ffi.GDFT_ERR_STATE, field="xtb")
+        return self.charges.copy()
+
+    def dip_moment(self, unit: str = "Debye") -> np.ndarray:
+        if self._dip_au is None:
+            raise GDFTValidationError("GFN2XTB has not been run yet", code=ffi.GDFT_ERR_STATE, field="xtb")
+        u = unit.strip().lower()
+        if u in ("debye", "d"):
+            return self._dip_au * DEBYE_PER_AU
+        if u in ("au", "a.u."):
+            return self._dip_au.copy()
+        raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+
+    def nuc_grad_method(self) -> _GFN2XTBGradients:
+        return _GFN2XTBGradients(self)
+
+    Gradients = nuc_grad_method
+
+    def as_ase_calculator(self) -> GFN2XTBCalculator:
+        return GFN2XTBCalculator(
+            charge=int(self.mol.charge),
+            spin=int(self.mol.spin),
+            max_iter=self.max_iter,
+            etol=self.etol,
+            qtol=self.qtol,
+            temp_k=self.temp_k,
+            nthreads=self.nthreads,
+        )
+
+
+XTB = GFN2XTB
+
+
+try:
+    from ase.calculators.calculator import Calculator as _ASECalculator
+    from ase.calculators.calculator import all_changes as _ase_all_changes
+except ImportError:  # pragma: no cover
+
+    class _ASECalculator:  # type: ignore[no-redef]
+        implemented_properties: ClassVar[list[str]] = []
+
+        def __init__(self, **kwargs: Any) -> None:
+            self.results: dict[str, Any] = {}
+            self.parameters: dict[str, Any] = kwargs
+
+        def calculate(self, atoms: Any = None, properties: list[str] | None = None, system_changes: Any = None) -> None:
+            self.atoms = atoms
+
+    _ase_all_changes = ["positions", "numbers", "cell", "pbc", "initial_charges", "initial_magmoms"]
+
+
+class GFN2XTBCalculator(_ASECalculator):
+    """ASE Calculator for native C11 GFN2-xTB (energy in eV, forces in eV/Angstrom)."""
+
+    implemented_properties: ClassVar[list[str]] = ["energy", "forces", "dipole", "charges"]
+
+    def __init__(
+        self,
+        *,
+        charge: int = 0,
+        spin: int = 0,
+        max_iter: int = 120,
+        etol: float = 1e-11,
+        qtol: float = 1e-10,
+        temp_k: float = 0.0,
+        nthreads: int = 1,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            charge=charge,
+            spin=spin,
+            max_iter=max_iter,
+            etol=etol,
+            qtol=qtol,
+            temp_k=temp_k,
+            nthreads=nthreads,
+            **kwargs,
+        )
+
+    def calculate(
+        self,
+        atoms: Any = None,
+        properties: list[str] | None = None,
+        system_changes: Any = _ase_all_changes,
+    ) -> None:
+        super().calculate(atoms, properties or ["energy"], system_changes)
+        props = set(properties or ["energy"])
+        syms = atoms.get_chemical_symbols()
+        pos = atoms.get_positions()
+        p = self.parameters
+        mol = Mole(
+            atom=[(s, tuple(r)) for s, r in zip(syms, pos, strict=True)],
+            basis="sto-3g",
+            charge=int(p["charge"]),
+            spin=int(p["spin"]),
+            unit="Angstrom",
+        ).build()
+        xtb = GFN2XTB(
+            mol,
+            max_iter=int(p["max_iter"]),
+            etol=float(p["etol"]),
+            qtol=float(p["qtol"]),
+            temp_k=float(p["temp_k"]),
+            nthreads=int(p["nthreads"]),
+        )
+        need_forces = "forces" in props
+        xtb._run_c(need_grad=need_forces)
+        self.results["energy"] = float(xtb.e_tot) * HARTREE_TO_EV
+        self.results["charges"] = xtb.mulliken_charges()
+        self.results["dipole"] = xtb.dip_moment(unit="AU") * ANG_PER_BOHR
+        if need_forces and xtb._grad is not None:
+            self.results["forces"] = -xtb._grad * (HARTREE_TO_EV / ANG_PER_BOHR)
+
+
+__all__ = ["AM1", "GFN2XTB", "MNDO", "PM6", "PM7", "XTB", "GFN2XTBCalculator"]
