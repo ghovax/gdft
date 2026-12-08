@@ -71,7 +71,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
         memset(mine, 0, tri * sizeof(double));
         loc_fail = !half || !part || !flat;
         int has_work = 0;
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
             if (loc_fail)
                 continue;
@@ -188,7 +188,7 @@ int gdft_df_occ_rik_d(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o,
             memset(mine, 0, no_sz * sizeof(double));
             loc_fail = !flat || !boo;
             int has_work = 0;
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, 1)
             for (int64_t start = 0; start < naux; start += eff_chunk) {
                 if (loc_fail)
                     continue;
@@ -282,7 +282,7 @@ int gdft_tri_tmul(const gdft_blas *blas, int64_t n, int64_t m, const double *r, 
 /* Consolidated C kernels for SCF DIIS, solver linear algebra, and seminumerical COSX exchange. */
 
 /* Pulay step cap & oscillation window; mirrored in src/drv/scf.c. */
-static const double _SCF_DIIS_CMAX = 4.0;
+static const double _SCF_DIIS_CMAX = 10.0;
 
 /* SOSC-to-EDIIS acceptance gate: two non-improving diversions latch veto on. */
 int gdft_sosc_accept(int sosc, int last_sosc, double e_tot, double base, int fails) {
@@ -693,7 +693,7 @@ int gdft_scf_diag_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, 
 #else
     const int in_par = 0;
 #endif
-    const int saved = (!in_par && blas->set_threads && blas->get_threads && bthr > 1 && m >= 256) ? blas->get_threads() : 0;
+    const int saved = (!in_par && blas->set_threads && blas->get_threads && bthr > 1) ? blas->get_threads() : 0;
     if (saved > 0)
         blas->set_threads(bthr);
     for (int64_t s = 0; s < nspin; s++) {
@@ -742,7 +742,7 @@ void gdft_scf_grad_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m,
 #else
     const int in_par = 0;
 #endif
-    const int saved = (!in_par && blas->set_threads && blas->get_threads && bthr > 1 && n >= 256) ? blas->get_threads() : 0;
+    const int saved = (!in_par && blas->set_threads && blas->get_threads && bthr > 1) ? blas->get_threads() : 0;
     if (saved > 0)
         blas->set_threads(bthr);
     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, ovlp, n, x, m, 0.0, sx, m);
