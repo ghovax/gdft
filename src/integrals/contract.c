@@ -722,15 +722,15 @@ int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit,
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("nfit", nfit);
     const int64_t nn = n * n, wid = cnt * nn;
-    double *parts = gdft_scr(0, (size_t)(nthreads * wid) * sizeof(double));
+    const int par_thr = (blas->set_threads || nthreads <= 1 || gdft_blas_single_thr()) ? (int)nthreads : 1;
+    const int nth_f = par_thr > 1 ? par_thr : 1;
+    double *parts = nth_f > 1 ? gdft_scr(0, (size_t)(nth_f * wid) * sizeof(double)) : out;
     if (!parts)
         return 1;
-    const int par_thr = (blas->set_threads || nthreads <= 1 || gdft_blas_single_thr()) ? (int)nthreads : 1;
-    const int saved = (par_thr > 1 && blas->get_threads) ? blas->get_threads() : 0;
-    if (par_thr > 1 && blas->set_threads)
+    const int saved = (nth_f > 1 && blas->get_threads) ? blas->get_threads() : 0;
+    if (nth_f > 1 && blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-    const int nth_f = par_thr > 1 ? par_thr : 1;
     const int64_t cb = cnt > 8 ? 8 : cnt;
     const gdft_mark fmark = gdft_arena_mark();
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
@@ -785,20 +785,20 @@ int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit,
     for (int t = 0; t < nth_f; t++)
         failed |= fail_pad[t * 16];
     gdft_arena_free(fmark);
-    if (!failed) {
+    if (!failed && nth_f > 1) {
 #pragma omp parallel num_threads(nthreads)
         {
             GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
             for (int64_t e = 0; e < wid; e++) {
                 double tot = 0.0;
-                for (int64_t th = 0; th < nthreads; th++)
+                for (int64_t th = 0; th < nth_f; th++)
                     tot += parts[th * wid + e];
                 out[e] = tot;
             }
         }
     }
-    if (blas->set_threads)
+    if (nth_f > 1 && blas->set_threads && saved > 0)
         blas->set_threads(saved);
     return failed;
 }
