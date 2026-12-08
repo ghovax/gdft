@@ -432,6 +432,7 @@ static libset SETS[] = {
     { "mtsmall", "mtsmall.gbs", NULL },
     { "dgdzvp", "dgdzvp.gbs", NULL }, { "dgdzvp2", "dgdzvp2.gbs", NULL }, { "dgtzvp", "dgtzvp.gbs", NULL },
     { "jkfit", "def2-universal-jkfit.gbs", NULL },
+    { "jfit", "def2-universal-jfit.gbs", NULL },
     { "ccpvdzjkfit", "cc-pvdz-jkfit.gbs", NULL },
     { "ccpvtzjkfit", "cc-pvtz-jkfit.gbs", NULL },
     { "ccpvqzjkfit", "cc-pvqz-jkfit.gbs", NULL },
@@ -1232,6 +1233,32 @@ static void d3_params(gjf_func f, int disp, double *s6, double *s8, double *a1, 
     }
 }
 
+int g16_aux_load(const char *name, const gdft_elem **elems, int *nelem, char *err, size_t cap) {
+    if (!name || !name[0] || !elems || !nelem)
+        return -1;
+    char norm[64];
+    size_t n = 0;
+    for (const char *p = name; *p && n + 1 < sizeof(norm); p++) {
+        char ch = *p;
+        if (ch >= 'A' && ch <= 'Z')
+            ch = (char)(ch - 'A' + 'a');
+        if ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))
+            norm[n++] = ch;
+    }
+    norm[n] = '\0';
+    const char *key = norm;
+    if (!strcmp(norm, "def2universaljfit") || !strcmp(norm, "def2j") || !strcmp(norm, "weigend"))
+        key = "jfit";
+    else if (!strcmp(norm, "def2universaljkfit") || !strcmp(norm, "def2jk"))
+        key = "jkfit";
+    const libset *s = load_set(key, err, cap);
+    if (!s)
+        return -1;
+    *elems = s->elems;
+    *nelem = s->nelem;
+    return 0;
+}
+
 int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
     static gdft_blas bl;
     static gdft_cint ci;
@@ -1255,20 +1282,34 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     }
     if (in->exc && f->func.is_dft && !f->func.fxc.cnt)
         return snprintf(err, cap, "excited states are not supported for meta-GGA functionals"), -1;
-    const char *fit_key = fit_key_for_basis(in->basis);
-    const libset *fit = load_set(fit_key, err, cap), *orb = NULL;
-    if (fit && strcmp(fit_key, "jkfit") != 0) {
+    const int need_ri = (in->func == GJF_MP2 || (in->func >= GJF_B2PLYP && in->func <= GJF_W1U) || in->iop_pt2 > 0.0);
+    int open_tm = 0;
+    if (in->unres) {
         for (int a = 0; a < in->natm; a++) {
-            if (!set_elem(fit->elems, fit->nelem, in->z[a])) {
-                fit = load_set("jkfit", err, cap);
+            const int z = in->z[a];
+            if ((z >= 21 && z <= 29) || (z >= 39 && z <= 47) || (z >= 57 && z <= 79)) {
+                open_tm = 1;
                 break;
             }
         }
     }
-    if (!fit && strcmp(fit_key, "jkfit") != 0)
-        fit = load_set("jkfit", err, cap);
+    const int coul_only = (f->func.hyb_x == 0.0 && f->func.hyb_lr == 0.0 && f->func.mp2_wt == 0.0 && !need_ri && !open_tm);
+    const char *fallback_fit = coul_only ? "jfit" : "jkfit";
+    const char *fit_key = fit_key_for_basis(in->basis);
+    if (coul_only && !strcmp(fit_key, "jkfit"))
+        fit_key = "jfit";
+    const libset *fit = load_set(fit_key, err, cap), *orb = NULL;
+    if (fit && strcmp(fit_key, fallback_fit) != 0) {
+        for (int a = 0; a < in->natm; a++) {
+            if (!set_elem(fit->elems, fit->nelem, in->z[a])) {
+                fit = load_set(fallback_fit, err, cap);
+                break;
+            }
+        }
+    }
+    if (!fit && strcmp(fit_key, fallback_fit) != 0)
+        fit = load_set(fallback_fit, err, cap);
     const libset *fit_ri = NULL;
-    const int need_ri = (in->func == GJF_MP2 || (in->func >= GJF_B2PLYP && in->func <= GJF_W1U) || in->iop_pt2 > 0.0);
     if (need_ri) {
         const char *ri_key = ri_key_for_basis(in->basis);
         if (ri_key) {

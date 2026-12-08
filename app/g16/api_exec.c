@@ -162,6 +162,8 @@ typedef struct {
     gdft_job job;
 } exec_ctx;
 
+int g16_aux_load(const char *name, const gdft_elem **elems, int *nelem, char *err, size_t cap);
+
 static void exec_ctx_free(exec_ctx *c) {
     if (!c)
         return;
@@ -352,6 +354,13 @@ static int exec_ctx_build(exec_ctx *c, const gdft_mol_spec *mol, const gdft_scf_
     if (scf->density_fit == 0) {
         c->job.aux = NULL;
         c->job.naux = 0;
+    } else if (scf->aux_basis && scf->aux_basis[0]) {
+        const gdft_elem *ae = NULL;
+        int an = 0;
+        if (g16_aux_load(scf->aux_basis, &ae, &an, ebuf, sizeof(ebuf)) == 0) {
+            c->job.aux = ae;
+            c->job.naux = an;
+        }
     }
     c->job.post_hf = post_hf;
 
