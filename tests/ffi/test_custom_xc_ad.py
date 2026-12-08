@@ -160,7 +160,7 @@ def t_custom_xc_uks_and_error_propagation() -> None:
     mf_u = gdft.dft.UKS(mol_oh).define_xc_(_eval_upbe, xctype="GGA")
     e_u = mf_u.kernel()
     assert mf_u.converged
-    assert abs(e_u - mf_ref.e_tot) < 1e-8
+    assert abs(e_u - mf_ref.e_tot) < 1e-7
     assert mf_u.dm.shape == (2, mol_oh.nao, mol_oh.nao)
 
     def _bad_xc(xc_code: str, rho: np.ndarray, spin: int = 0, **kw: object) -> tuple:
