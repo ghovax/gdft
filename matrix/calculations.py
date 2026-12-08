@@ -2757,6 +2757,7 @@ def calc_qmmm_pol(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     applies=lambda m: (
         m.spin == 0
         and 2 <= m.natm <= 12
+        and "dimer" in m.tags
         and "pbc" not in m.tags
         and "ecp" not in m.tags
     ),
