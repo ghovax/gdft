@@ -69,29 +69,29 @@ static double scf_grad_d(const gdft_blas *bl, int64_t n, int64_t nmo, int64_t no
     const double *F, const double *D, const double *C, const double *X, const double *SX,
     double *T1, double *T2, double *M, double *L, double *A, double *B, double *err) {
     GDFT_SPAN_FN("drv");
+    (void)L;
     if (use_occ && nocc > 0 && 4 * nocc < 3 * n) {
-        const double wt = sqrt(occ);
-        for (int64_t r = 0; r < n; r++)
-            for (int64_t k = 0; k < nocc; k++)
-                L[r * nocc + k] = wt * C[r * nmo + k];
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nocc, n, 1.0, F, n, L, nocc, 0.0, T1, nocc);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nocc, n, 1.0, F, n, C, nmo, 0.0, T1, nocc);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nocc, n, 1.0, X, nmo, T1, nocc, 0.0, B, nocc);
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nocc, n, 1.0, SX, nmo, L, nocc, 0.0, A, nocc);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, nmo, nocc, 1.0, B, nocc, A, nocc, 0.0, M, nmo);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nocc, n, 1.0, SX, nmo, C, nmo, 0.0, A, nocc);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmo, nmo, nocc, occ, B, nocc, A, nocc, 0.0, M, nmo);
     } else {
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, F, n, X, nmo, 0.0, T1, nmo);
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, D, n, SX, nmo, 0.0, T2, nmo);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, T1, nmo, T2, nmo, 0.0, M, nmo);
     }
     double max_err = 0.0;
-    for (int64_t p = 0; p < nmo; p++)
-        for (int64_t q = 0; q < nmo; q++) {
+    for (int64_t p = 0; p < nmo; p++) {
+        err[p * nmo + p] = 0.0;
+        for (int64_t q = 0; q < p; q++) {
             const double v = M[p * nmo + q] - M[q * nmo + p];
             err[p * nmo + q] = v;
+            err[q * nmo + p] = -v;
             const double av = fabs(v);
             if (av > max_err)
                 max_err = av;
         }
+    }
     return max_err;
 }
 
@@ -500,10 +500,12 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     /* SCF fixed-point state stays in double (documented float32 exception); D_f/C_f stay float32. */
     double *diis_f[SCF_DIIS_MAX], *diis_e[SCF_DIIS_MAX], diis_etot[SCF_DIIS_MAX] = { 0 };
     double *diis_dh[SCF_DIIS_MAX];
+    const size_t diis_f_sz = (size_t)(ns * nn), diis_e_sz = (size_t)(ns * nmo * nmo);
+    double *diis_slab = malloc((size_t)SCF_DIIS_MAX * (2 * diis_f_sz + diis_e_sz) * sizeof(double));
     for (int i = 0; i < SCF_DIIS_MAX; i++) {
-        diis_f[i] = malloc((size_t)(ns * nn) * sizeof(double));
-        diis_e[i] = malloc((size_t)(ns * nmo * nmo) * sizeof(double));
-        diis_dh[i] = malloc((size_t)(ns * nn) * sizeof(double));
+        diis_f[i] = diis_slab + (size_t)i * diis_f_sz;
+        diis_dh[i] = diis_slab + (size_t)SCF_DIIS_MAX * diis_f_sz + (size_t)i * diis_f_sz;
+        diis_e[i] = diis_slab + 2 * (size_t)SCF_DIIS_MAX * diis_f_sz + (size_t)i * diis_e_sz;
     }
     double *err_d = calloc((size_t)(ns * nmo * nmo), sizeof(double));
     int diis_cnt = 0, crs_diis = 0, used_fermi = 0, smear_done = 0, used_damp = 0, was_qc = 0;
@@ -977,11 +979,11 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const double e_base = dtol < 1e-6 ? 1e-10 : 1e-6;
         e_tol = ((fs.is_dft && max_err < 0.25 * dtol) ? 3.0 * e_base : e_base) * e_scale;
         const double rmsd_cut = dtol < 1e-6 ? 1e-9 : 1e-5;
-        if (!crs && it >= 10 && fabs(e_tot - e_prev) < 2e-9 * e_scale && max_err < 2e-5)
+        if (!crs && it >= 7 && fabs(e_tot - e_prev) < 2e-9 * e_scale && max_err < 2e-5 && rmsd < 2e-5)
             flat_tail++;
         else
             flat_tail = 0;
-        const int degen_tail_conv = (fs.is_dft && ns == 2 && flat_tail >= 6);
+        const int degen_tail_conv = (fs.is_dft && ns == 2 && flat_tail >= 3);
         const int conv_err = max_err < dtol || degen_tail_conv || (it >= 10 && fabs(e_tot - e_prev) < 0.1 * e_tol && rmsd < rmsd_cut && max_err < 2.0 * dtol);
         if (it >= (carried ? 1 : 2) && !crs && (fabs(e_tot - e_prev) < e_tol || degen_tail_conv) && conv_err) {
             /* Refresh exact full-AO exchange once at convergence so virtual orbital energies are exact. */
@@ -1776,11 +1778,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
     scf_lbfgs_free(&lbfgs[0]);
     scf_lbfgs_free(&lbfgs[1]);
-    for (int i = 0; i < SCF_DIIS_MAX; i++) {
-        free(diis_f[i]);
-        free(diis_e[i]);
-        free(diis_dh[i]);
-    }
+    free(diis_slab);
     free(err_d), free(last_d), free(C_prev), free(C_best), free(D_best), free(F_best);
     free(SX_d);
     free(T1_d);

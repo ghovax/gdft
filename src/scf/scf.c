@@ -554,13 +554,25 @@ void gdft_scf_dens_f(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cn
         memset(dens, 0, (size_t)(n * n) * sizeof(double));
         return;
     }
-    for (int64_t i = 0; i < n; i++) {
-        const double *ci = c + i * m;
-        double *fi = fac + i * occ_cnt;
-        for (int64_t k = 0; k < occ_cnt; k++)
-            fi[k] = ci[occ_idx[k]] * occ_wts[k];
+    const double w0 = occ_wts[0];
+    int contig_const = 1;
+    for (int64_t k = 0; k < occ_cnt; k++) {
+        if (occ_idx[k] != k || occ_wts[k] != w0) {
+            contig_const = 0;
+            break;
+        }
     }
-    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, 1.0, fac, occ_cnt, 0.0, dens, n);
+    if (contig_const) {
+        blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, w0 * w0, c, m, 0.0, dens, n);
+    } else {
+        for (int64_t i = 0; i < n; i++) {
+            const double *ci = c + i * m;
+            double *fi = fac + i * occ_cnt;
+            for (int64_t k = 0; k < occ_cnt; k++)
+                fi[k] = ci[occ_idx[k]] * occ_wts[k];
+        }
+        blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, 1.0, fac, occ_cnt, 0.0, dens, n);
+    }
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < i; j++)
             dens[j * n + i] = dens[i * n + j];
@@ -905,13 +917,25 @@ void gdft_scf_dens_d(const gdft_blas *blas, int64_t n, int64_t m, int64_t occ_cn
         memset(dens, 0, (size_t)(n * n) * sizeof(double));
         return;
     }
-    for (int64_t i = 0; i < n; i++) {
-        const double *ci = c + i * m;
-        double *fi = fac + i * occ_cnt;
-        for (int64_t k = 0; k < occ_cnt; k++)
-            fi[k] = ci[occ_idx[k]] * occ_wts[k];
+    const double w0 = occ_wts[0];
+    int contig_const = 1;
+    for (int64_t k = 0; k < occ_cnt; k++) {
+        if (occ_idx[k] != k || occ_wts[k] != w0) {
+            contig_const = 0;
+            break;
+        }
     }
-    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, 1.0, fac, occ_cnt, 0.0, dens, n);
+    if (contig_const) {
+        blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, w0 * w0, c, m, 0.0, dens, n);
+    } else {
+        for (int64_t i = 0; i < n; i++) {
+            const double *ci = c + i * m;
+            double *fi = fac + i * occ_cnt;
+            for (int64_t k = 0; k < occ_cnt; k++)
+                fi[k] = ci[occ_idx[k]] * occ_wts[k];
+        }
+        blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, occ_cnt, 1.0, fac, occ_cnt, 0.0, dens, n);
+    }
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < i; j++)
             dens[j * n + i] = dens[i * n + j];

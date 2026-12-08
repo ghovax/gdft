@@ -85,7 +85,11 @@ int scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, double *const
             }
         }
         /* Condition-gated Tikhonov ridge regularization when Pulay matrix is ill-conditioned or weights blow up. */
-        if (!ok || (allow_cap && cmax > _SCF_DIIS_CMAX)) {
+        const int tight_cap = allow_cap || gram[cnt - 1][cnt - 1] < 1e-6;
+        const double clim = tight_cap ? 2.5 : _SCF_DIIS_CMAX;
+        if (ok && cmax > clim && m > 2)
+            continue;
+        if (!ok || (tight_cap && cmax > clim)) {
             const double ridges[2] = { 1e-6, 1e-4 };
             for (int ri = 0; ri < 2; ri++) {
                 double ar[SCF_DIIS_MAX + 1][SCF_DIIS_MAX + 1], rhsr[SCF_DIIS_MAX + 1];
@@ -143,19 +147,32 @@ int scf_diis_d(int cnt, int64_t nf, int64_t ne, double *const *fs, double *const
                             cmax = av;
                     }
                     ok = 1;
-                    if (!allow_cap || cmax <= _SCF_DIIS_CMAX)
+                    if (!tight_cap || cmax <= clim)
                         break;
                 }
             }
         }
         if (!ok)
             continue;
-        const double cap_w = (allow_cap && cmax > _SCF_DIIS_CMAX) ? 1.0 - _SCF_DIIS_CMAX / cmax : 0.0;
-        for (int64_t e = 0; e < nf; e++) {
-            double tot = 0.0;
-            for (int i = 0; i < m; i++)
-                tot += c[i] * fs[start + i][e];
-            F_out[e] = cap_w > 0.0 ? tot + cap_w * (fs[cnt - 1][e] - tot) : tot;
+        const double cap_w = (tight_cap && cmax > clim) ? 1.0 - clim / cmax : 0.0;
+        const double *restrict f0 = fs[start];
+        const double c0 = c[0];
+#pragma omp simd
+        for (int64_t e = 0; e < nf; e++)
+            F_out[e] = c0 * f0[e];
+        for (int i = 1; i < m; i++) {
+            const double ci = c[i];
+            const double *restrict fi = fs[start + i];
+#pragma omp simd
+            for (int64_t e = 0; e < nf; e++)
+                F_out[e] += ci * fi[e];
+        }
+        if (cap_w > 0.0) {
+            const double *restrict fl = fs[cnt - 1];
+            const double omw = 1.0 - cap_w;
+#pragma omp simd
+            for (int64_t e = 0; e < nf; e++)
+                F_out[e] = omw * F_out[e] + cap_w * fl[e];
         }
         return cap_w > 0.0;
     }
