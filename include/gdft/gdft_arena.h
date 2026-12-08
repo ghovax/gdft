@@ -12,6 +12,26 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#ifdef _WIN32
+#include <malloc.h>
+#endif
+
+static inline void *gdft_aligned_alloc(size_t align, size_t size) {
+#ifdef _WIN32
+    return _aligned_malloc(size, align);
+#else
+    void *p = NULL;
+    return posix_memalign(&p, align, size) == 0 ? p : NULL;
+#endif
+}
+
+static inline void gdft_aligned_free(void *ptr) {
+#ifdef _WIN32
+    _aligned_free(ptr);
+#else
+    free(ptr);
+#endif
+}
 
 /** @brief Maximum number of chunks in a per-thread arena. */
 enum { GDFT_NCHUNK = 64,
@@ -68,7 +88,7 @@ static inline void gdft_arena_release(void) {
             if (arena->big_mask & ((uint64_t)1 << i))
                 gdft_arena_free_big(arena->chunks[i], arena->sizes[i]);
             else
-                free(arena->chunks[i]);
+                gdft_aligned_free(arena->chunks[i]);
         }
         arena->chunks[i] = NULL;
         arena->sizes[i] = 0;
@@ -96,7 +116,7 @@ static inline void *gdft_take(size_t bytes) {
                 if (arena->big_mask & ((uint64_t)1 << arena->cur))
                     gdft_arena_free_big(arena->chunks[arena->cur], arena->sizes[arena->cur]);
                 else
-                    free(arena->chunks[arena->cur]);
+                    gdft_aligned_free(arena->chunks[arena->cur]);
             }
             if (size > (size_t)GDFT_ARENA_KEEP_MAX) {
                 chunk = gdft_arena_alloc_big(size);
@@ -104,7 +124,8 @@ static inline void *gdft_take(size_t bytes) {
                     abort();
                 arena->big_mask |= (uint64_t)1 << arena->cur;
             } else {
-                if (posix_memalign(&chunk, 64, size))
+                chunk = gdft_aligned_alloc(64, size);
+                if (!chunk)
                     abort();
                 arena->big_mask &= ~((uint64_t)1 << arena->cur);
             }

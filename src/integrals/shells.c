@@ -1103,9 +1103,9 @@ static int cmp_pair3c_off(const void *a, const void *b) {
 }
 
 /* Evaluate three-center integrals (i j | k) into packed lower-triangular double storage out(naux, stride).
- * Active orbital shell pairs are pre-filtered by max(qaux) and sorted by descending Schwarz bound for
- * immediate early exit; auxiliary shells are sorted by descending nk * nprim * qaux for balanced dynamic
- * scheduling across 8-48 cores. */
+ * Active orbital shell pairs are pre-filtered by max(qaux) and sorted by ascending output offset
+ * (cmp_pair3c_off) for sequential cache-friendly writes, skipping sub-threshold pairs with continue;
+ * auxiliary shells are sorted by descending nk * nprim * qaux for balanced dynamic scheduling across 8-48 cores. */
 static void pack_3c(int64_t fn, int64_t opt, int64_t wsize, double *out,
     const int64_t *offs, const int64_t *sh0, const int64_t *sh1,
     int64_t npairs, const int64_t *aux_sh, int64_t stride, const double *qpair,

@@ -8,7 +8,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) && defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
@@ -137,7 +137,7 @@ static inline void dot4_simd(const double *restrict b0, const double *restrict b
     double *restrict o0, double *restrict o1, double *restrict o2, double *restrict o3) {
     double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
     int64_t k = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) && defined(__aarch64__)
     float64x2_t a0 = vdupq_n_f64(0.0), a1 = vdupq_n_f64(0.0);
     float64x2_t a2 = vdupq_n_f64(0.0), a3 = vdupq_n_f64(0.0);
     float64x2_t c0 = vdupq_n_f64(0.0), c1 = vdupq_n_f64(0.0);
@@ -199,7 +199,7 @@ static inline void dot4_simd(const double *restrict b0, const double *restrict b
 static inline double dot1_simd(const double *restrict bp, const double *restrict dv, int64_t len) {
     double s = 0.0;
     int64_t k = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) && defined(__aarch64__)
     float64x2_t a0 = vdupq_n_f64(0.0), a1 = vdupq_n_f64(0.0);
     for (; k + 4 <= len; k += 4) {
         a0 = vfmaq_f64(a0, vld1q_f64(bp + k), vld1q_f64(dv + k));
@@ -228,7 +228,7 @@ static inline void axpy4_simd(double *restrict dst, int64_t len,
     double g0, const double *restrict b0, double g1, const double *restrict b1,
     double g2, const double *restrict b2, double g3, const double *restrict b3) {
     int64_t j = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) && defined(__aarch64__)
     const float64x2_t v0 = vdupq_n_f64(g0), v1 = vdupq_n_f64(g1);
     const float64x2_t v2 = vdupq_n_f64(g2), v3 = vdupq_n_f64(g3);
     for (; j + 4 <= len; j += 4) {
@@ -266,7 +266,7 @@ static inline void axpy4_simd(double *restrict dst, int64_t len,
 
 static inline void axpy1_simd(double *restrict dst, int64_t len, double g, const double *restrict bp) {
     int64_t j = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) && defined(__aarch64__)
     const float64x2_t vg = vdupq_n_f64(g);
     for (; j + 4 <= len; j += 4) {
         vst1q_f64(dst + j, vfmaq_f64(vld1q_f64(dst + j), vg, vld1q_f64(bp + j)));

@@ -357,17 +357,19 @@ static int exec_ctx_build(exec_ctx *c, const gdft_mol_spec *mol, const gdft_scf_
     } else if (scf->aux_basis && scf->aux_basis[0]) {
         const gdft_elem *ae = NULL;
         int an = 0;
-        if (g16_aux_load(scf->aux_basis, &ae, &an, ebuf, sizeof(ebuf)) == 0) {
-            c->job.aux = ae;
-            c->job.naux = an;
+        if (g16_aux_load(scf->aux_basis, &ae, &an, ebuf, sizeof(ebuf)) != 0) {
+            exec_ctx_free(c);
+            return set_diag(diag, GDFT_ERR_BASIS, "aux_basis", ebuf[0] ? ebuf : "failed to load auxiliary basis");
         }
+        c->job.aux = ae;
+        c->job.naux = an;
     }
     c->job.post_hf = post_hf;
 
     return set_diag(diag, GDFT_OK, "", "");
 }
 
-static int fill_mf_from_ckpt(gdft_mf_res *out, const gdft_mol_spec *mol, const gdft_res *res,
+static int fill_mf_ckpt(gdft_mf_res *out, const gdft_mol_spec *mol, const gdft_res *res,
     const gdft_prop *prop, gdft_ckpt *ck, gdft_diag *diag) {
     const int natm = mol->natm;
     const int nao = ck->nao;
@@ -542,7 +544,7 @@ int gdft_exec_scf(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_
         return set_diag(diag, GDFT_ERR_RUNTIME, "scf", "SCF execution failed");
     }
 
-    rc = fill_mf_from_ckpt(out, mol, &res, res.prop, &ck, diag);
+    rc = fill_mf_ckpt(out, mol, &res, res.prop, &ck, diag);
     gdft_ckpt_free(&ck);
     free(prop.eps), free(prop.irr), free(prop.cond), free(prop.eps_b), free(prop.irr_b), free(prop.spin);
     exec_ctx_free(&ctx);
@@ -1185,12 +1187,12 @@ static void on_irc_pt(void *vctx, const gdft_irc_pt *pt) {
         memcpy(b->xyz_pts + (size_t)k * (size_t)(3 * b->natm), pt->xyz, (size_t)(3 * b->natm) * sizeof(double));
 }
 
-int gdft_exec_irc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_irc_cfg *cfg, int has_ts_or_hess,
+int gdft_exec_irc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_irc_cfg *cfg, int has_ts_hess,
     gdft_irc_res *out, gdft_diag *diag) {
     if (!out)
         return set_diag(diag, GDFT_ERR_NULL, "out", "output gdft_irc_res is NULL");
     memset(out, 0, sizeof(*out));
-    int rc = gdft_validate_irc(mol, scf, cfg, has_ts_or_hess, diag);
+    int rc = gdft_validate_irc(mol, scf, cfg, has_ts_hess, diag);
     if (rc != GDFT_OK)
         return rc;
 
@@ -1316,7 +1318,7 @@ int gdft_exec_stab(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     }
     out->unstable = res.stab_unstable;
     out->lowest_eig = res.stab_eig;
-    rc = fill_mf_from_ckpt(&out->mf, mol, &res, NULL, &ck, diag);
+    rc = fill_mf_ckpt(&out->mf, mol, &res, NULL, &ck, diag);
     gdft_ckpt_free(&ck);
     exec_ctx_free(&ctx);
     return rc;

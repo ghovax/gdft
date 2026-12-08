@@ -453,7 +453,7 @@ static libset SETS[] = {
 /* Select a matched correlation-consistent JKFIT auxiliary basis for Dunning orbital sets
  * (one cardinal step up for cc-pVDZ/TZ so both SCF and MP2 DF errors stay sub-mHa), falling
  * back to def2-universal-jkfit for def2/Pople/ECP sets or elements outside the set's coverage. */
-static const char *fit_key_for_basis(const char *basis) {
+static const char *fit_key_basis(const char *basis) {
     if (!basis)
         return "jkfit";
     if (!strcmp(basis, "ccpvdz"))
@@ -472,7 +472,7 @@ static const char *fit_key_for_basis(const char *basis) {
 }
 
 /* Select a dedicated RI-MP2 auxiliary basis for post-HF correlation; NULL reuses the JKFIT set. */
-static const char *ri_key_for_basis(const char *basis) {
+static const char *ri_key_basis(const char *basis) {
     if (!basis)
         return NULL;
     if (!strcmp(basis, "ccpvdz"))
@@ -1283,35 +1283,21 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     if (in->exc && f->func.is_dft && !f->func.fxc.cnt)
         return snprintf(err, cap, "excited states are not supported for meta-GGA functionals"), -1;
     const int need_ri = (in->func == GJF_MP2 || (in->func >= GJF_B2PLYP && in->func <= GJF_W1U) || in->iop_pt2 > 0.0);
-    int open_tm = 0;
-    if (in->unres) {
-        for (int a = 0; a < in->natm; a++) {
-            const int z = in->z[a];
-            if ((z >= 21 && z <= 29) || (z >= 39 && z <= 47) || (z >= 57 && z <= 79)) {
-                open_tm = 1;
-                break;
-            }
-        }
-    }
-    const int coul_only = (f->func.hyb_x == 0.0 && f->func.hyb_lr == 0.0 && f->func.mp2_wt == 0.0 && !need_ri && !open_tm);
-    const char *fallback_fit = coul_only ? "jfit" : "jkfit";
-    const char *fit_key = fit_key_for_basis(in->basis);
-    if (coul_only && !strcmp(fit_key, "jkfit"))
-        fit_key = "jfit";
+    const char *fit_key = fit_key_basis(in->basis);
     const libset *fit = load_set(fit_key, err, cap), *orb = NULL;
-    if (fit && strcmp(fit_key, fallback_fit) != 0) {
+    if (fit && strcmp(fit_key, "jkfit") != 0) {
         for (int a = 0; a < in->natm; a++) {
             if (!set_elem(fit->elems, fit->nelem, in->z[a])) {
-                fit = load_set(fallback_fit, err, cap);
+                fit = load_set("jkfit", err, cap);
                 break;
             }
         }
     }
-    if (!fit && strcmp(fit_key, fallback_fit) != 0)
-        fit = load_set(fallback_fit, err, cap);
+    if (!fit && strcmp(fit_key, "jkfit") != 0)
+        fit = load_set("jkfit", err, cap);
     const libset *fit_ri = NULL;
     if (need_ri) {
-        const char *ri_key = ri_key_for_basis(in->basis);
+        const char *ri_key = ri_key_basis(in->basis);
         if (ri_key) {
             const libset *cand = load_set(ri_key, err, cap);
             if (cand) {

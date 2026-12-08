@@ -10,7 +10,7 @@
 #include <sched.h>
 #include <unistd.h>
 #endif
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__unix__) || defined(__APPLE__)
 #include <sys/mman.h>
 #ifndef MAP_ANONYMOUS
 #define MAP_ANONYMOUS MAP_ANON
@@ -51,23 +51,22 @@ static _Thread_local int gdft_arena_armed;
 static void gdft_big_release(void);
 
 void *gdft_arena_alloc_big(size_t size) {
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__unix__) || defined(__APPLE__)
     void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     return p == MAP_FAILED ? NULL : p;
 #else
-    void *p = NULL;
-    return posix_memalign(&p, 64, size) == 0 ? p : NULL;
+    return gdft_aligned_alloc(64, size);
 #endif
 }
 
 void gdft_arena_free_big(void *ptr, size_t size) {
     if (!ptr)
         return;
-#if defined(__APPLE__) || defined(__linux__)
+#if defined(__unix__) || defined(__APPLE__)
     munmap(ptr, size);
 #else
     (void)size;
-    free(ptr);
+    gdft_aligned_free(ptr);
 #endif
 }
 
@@ -595,21 +594,78 @@ typedef struct {
 
 static _Thread_local slot_t slots[NSLOT];
 
-#if defined(__APPLE__) || defined(__linux__)
-enum { _BIG_MMAP_CAP = 512 };
+enum {
+    _BIG_PAGE = 1 << 21,
+    _BIG_ALIGN = 64
+};
+
 typedef struct {
-    void *ptr;
+    void *base;
     size_t len;
-} big_mmap_t;
-static pthread_mutex_t _big_mmap_mu = PTHREAD_MUTEX_INITIALIZER;
-static big_mmap_t _big_mmaps[_BIG_MMAP_CAP];
-static int _big_mmap_cnt = 0;
+    int is_mmap;
+} big_hdr_t;
+
+static void *big_raw_alloc(size_t align, size_t size, int allow_mmap) {
+    const size_t hdr_sz = (size_t)_BIG_ALIGN;
+#if defined(__unix__) || defined(__APPLE__)
+    if (allow_mmap) {
+        const size_t map_len = size + align + hdr_sz;
+        void *base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (base == MAP_FAILED) {
+            gdft_big_release();
+            base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        }
+        if (base != MAP_FAILED) {
+            const uintptr_t addr = ((uintptr_t)base + hdr_sz + align - 1) & ~(uintptr_t)(align - 1);
+            void *ptr = (void *)addr;
+            big_hdr_t *hdr = (big_hdr_t *)((char *)ptr - hdr_sz);
+            *hdr = (big_hdr_t) { base, map_len, 1 };
+#ifdef __linux__
+            if (size >= (size_t)_BIG_PAGE)
+                madvise(ptr, size, MADV_HUGEPAGE);
 #endif
+            return ptr;
+        }
+    }
+#else
+    (void)allow_mmap;
+#endif
+    const size_t total = size + align + hdr_sz;
+    void *base = gdft_aligned_alloc(hdr_sz, total);
+    if (!base) {
+        gdft_big_release();
+        base = gdft_aligned_alloc(hdr_sz, total);
+        if (!base)
+            return NULL;
+    }
+    const uintptr_t addr = ((uintptr_t)base + hdr_sz + align - 1) & ~(uintptr_t)(align - 1);
+    void *ptr = (void *)addr;
+    big_hdr_t *hdr = (big_hdr_t *)((char *)ptr - hdr_sz);
+    *hdr = (big_hdr_t) { base, total, 0 };
+#ifdef __linux__
+    if (size >= (size_t)_BIG_PAGE)
+        madvise(ptr, size, MADV_HUGEPAGE);
+#endif
+    return ptr;
+}
+
+static void big_raw_free(void *ptr) {
+    if (!ptr)
+        return;
+    const big_hdr_t hdr = *(const big_hdr_t *)((const char *)ptr - _BIG_ALIGN);
+#if defined(__unix__) || defined(__APPLE__)
+    if (hdr.is_mmap) {
+        munmap(hdr.base, hdr.len);
+        return;
+    }
+#endif
+    gdft_aligned_free(hdr.base);
+}
 
 static void gdft_big_release(void) {
     for (int s = 0; s < NSLOT; s++) {
         if (!slots[s].busy && slots[s].mem) {
-            free(slots[s].mem);
+            big_raw_free(slots[s].mem);
             slots[s] = (slot_t) { 0 };
         }
     }
@@ -617,51 +673,10 @@ static void gdft_big_release(void) {
 
 void *gdft_big_alloc(size_t bytes) {
     GDFT_MEM(GDFT_MEM_BIG, bytes);
-    const size_t page = (size_t)1 << 21, align = bytes >= page ? page : 64;
+    const size_t page = (size_t)_BIG_PAGE, align = bytes >= page ? page : (size_t)_BIG_ALIGN;
     const size_t size = ((bytes ? bytes : 1) + align - 1) & ~(align - 1);
-    if (size > _BIG_CACHE_MAX) {
-#if defined(__APPLE__) || defined(__linux__)
-        const size_t map_len = size + align;
-        void *base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (base == MAP_FAILED) {
-            gdft_big_release();
-            base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        }
-        if (base != MAP_FAILED) {
-            const uintptr_t addr = ((uintptr_t)base + align - 1) & ~(uintptr_t)(align - 1);
-            void *ptr = (void *)addr;
-            const size_t lead = (size_t)((char *)ptr - (char *)base);
-            const size_t tail = map_len - lead - size;
-            if (lead)
-                munmap(base, lead);
-            if (tail)
-                munmap((char *)ptr + size, tail);
-#ifdef __linux__
-            if (size >= page)
-                madvise(ptr, size, MADV_HUGEPAGE);
-#endif
-            pthread_mutex_lock(&_big_mmap_mu);
-            if (_big_mmap_cnt < _BIG_MMAP_CAP) {
-                _big_mmaps[_big_mmap_cnt++] = (big_mmap_t) { ptr, size };
-                pthread_mutex_unlock(&_big_mmap_mu);
-                return ptr;
-            }
-            pthread_mutex_unlock(&_big_mmap_mu);
-            munmap(ptr, size);
-        }
-#endif
-        void *mem = NULL;
-        if (posix_memalign(&mem, align, size)) {
-            gdft_big_release();
-            if (posix_memalign(&mem, align, size))
-                return NULL;
-        }
-#ifdef __linux__
-        if (size >= page)
-            madvise(mem, size, MADV_HUGEPAGE);
-#endif
-        return mem;
-    }
+    if (size > _BIG_CACHE_MAX)
+        return big_raw_alloc(align, size, 1);
     slot_t *best = NULL, *spare = NULL;
     for (int s = 0; s < NSLOT; s++) {
         slot_t *slot = &slots[s];
@@ -676,26 +691,19 @@ void *gdft_big_alloc(size_t bytes) {
         best->busy = 1;
         return best->mem;
     }
-    void *mem = NULL;
-    if (posix_memalign(&mem, align, size)) {
-        gdft_big_release();
-        spare = &slots[0];
+    void *mem = big_raw_alloc(align, size, 0);
+    if (!mem)
+        return NULL;
+    if (spare && spare->busy) {
+        spare = NULL;
         for (int s = 0; s < NSLOT; s++)
             if (!slots[s].busy) {
                 spare = &slots[s];
                 break;
             }
-        if (spare->busy)
-            spare = NULL;
-        if (posix_memalign(&mem, align, size))
-            return NULL;
     }
-#ifdef __linux__
-    if (size >= page)
-        madvise(mem, size, MADV_HUGEPAGE);
-#endif
     if (spare) {
-        free(spare->mem);
+        big_raw_free(spare->mem);
         *spare = (slot_t) { mem, size, 1 };
         gdft_arena_arm();
     }
@@ -713,25 +721,12 @@ void gdft_big_free(void *mem) {
                 if (!slots[k].busy && slots[k].mem)
                     idle += slots[k].size;
             if (idle > _BIG_IDLE_BUDGET) {
-                free(slots[s].mem);
+                big_raw_free(slots[s].mem);
                 slots[s] = (slot_t) { 0 };
             }
             return;
         }
-#if defined(__APPLE__) || defined(__linux__)
-    pthread_mutex_lock(&_big_mmap_mu);
-    for (int i = 0; i < _big_mmap_cnt; i++) {
-        if (_big_mmaps[i].ptr == mem) {
-            const size_t len = _big_mmaps[i].len;
-            _big_mmaps[i] = _big_mmaps[--_big_mmap_cnt];
-            pthread_mutex_unlock(&_big_mmap_mu);
-            munmap(mem, len);
-            return;
-        }
-    }
-    pthread_mutex_unlock(&_big_mmap_mu);
-#endif
-    free(mem);
+    big_raw_free(mem);
 }
 
 #if defined(__linux__) && defined(_OPENMP)

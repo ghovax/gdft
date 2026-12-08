@@ -30,7 +30,13 @@
 enum { PTR_RINV = 4,
     PTR_RANGE_OMEGA = 8,
     COSX_BLK_NP = 64,
-    COSX_OS_VLEN = 16 };
+    COSX_OS_VLEN = 16,
+    _COSX_MAX_NP = 256 };
+static const double _COSX_BOYS_SMALL = 1e-6;
+static const double _COSX_BOYS_ASYMP = 40.0;
+static const double _COSX_HALF_SQRT_PI = 0.8862269254527580;
+static const double _COSX_D_TINY = 1e-18;
+static const double _COSX_EFF_TOL_MIN = 1e-13;
 static inline int thr_idx(void) {
 #ifdef _OPENMP
     return omp_get_thread_num();
@@ -86,32 +92,26 @@ static inline void cosx_inv_sqrt_blk(int64_t n, const double *restrict r2, doubl
         vst1q_f64(out + g, y);
     }
 #elif defined(__AVX2__) && defined(__FMA__)
-    const __m256d half = _mm256_set1_pd(0.5);
-    const __m256d three_half = _mm256_set1_pd(1.5);
+    const __m256d one = _mm256_set1_pd(1.0);
     for (; g + 4 <= n; g += 4) {
         const __m256d x = _mm256_loadu_pd(r2 + g);
-        __m256d y = _mm256_cvtps_pd(_mm_rsqrt_ps(_mm256_cvtpd_ps(x)));
-        const __m256d hx = _mm256_mul_pd(half, x);
-        y = _mm256_mul_pd(y, _mm256_fnmadd_pd(hx, _mm256_mul_pd(y, y), three_half));
-        y = _mm256_mul_pd(y, _mm256_fnmadd_pd(hx, _mm256_mul_pd(y, y), three_half));
-        y = _mm256_mul_pd(y, _mm256_fnmadd_pd(hx, _mm256_mul_pd(y, y), three_half));
-        _mm256_storeu_pd(out + g, y);
+        _mm256_storeu_pd(out + g, _mm256_div_pd(one, _mm256_sqrt_pd(x)));
     }
 #endif
     for (; g < n; g++)
         out[g] = 1.0 / sqrt(r2[g]);
 }
 
-static inline void boys_f32(int mmax, double T, double *restrict F) {
-    if (T < 1e-6) {
+static inline void boys_f64_eval(int mmax, double T, double *restrict F) {
+    if (T < _COSX_BOYS_SMALL) {
         const double t2 = 0.5 * T * T;
         for (int m = 0; m <= mmax; m++)
             F[m] = _INV_2M1[m] - T * _INV_2M1[m + 1] + t2 * _INV_2M1[m + 2];
         return;
     }
-    if (T >= 40.0) {
+    if (T >= _COSX_BOYS_ASYMP) {
         const double inv2t = 0.5 / T;
-        F[0] = 0.8862269254527580 / sqrt(T);
+        F[0] = _COSX_HALF_SQRT_PI / sqrt(T);
         for (int m = 0; m < mmax; m++)
             F[m + 1] = (double)(2 * m + 1) * inv2t * F[m];
         return;
@@ -447,7 +447,7 @@ static void eval_rinv_os_hi_pt(const cosx_pair_t *restrict pr, double Cx, double
         const double q = w2 / (p + w2);
         const double T = p * q * (pcx * pcx + pcy * pcy + pcz * pcz);
         double F[9];
-        boys_f32(mmax, T, F);
+        boys_f64_eval(mmax, T, F);
         double qp = fac * sqrt(q);
         for (int m = 0; m <= mmax; m++) {
             V[m][0] = qp * F[m];
@@ -579,7 +579,7 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
                 const double bdx = bx - px, bdy = by - py, bdz = bz - pz;
                 const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
                 if (dmin > 0.0 && p * dmin * dmin >= t_asym) {
-                    const double f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+                    const double f0c = fac * _COSX_HALF_SQRT_PI * sqrt(pm->inv_p);
                     if (same_atm) {
                         asym_s0 += f0c;
                         continue;
@@ -606,14 +606,14 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
                     Tv[k] = tv;
                     if (tv > tmax) tmax = tv;
                 }
-                if (tmax < 40.0) {
+                if (tmax < _COSX_BOYS_ASYMP) {
                     boys_blk_lt40(0, vl, Tv, qpow, Fv);
                     for (int k = 0; k < vl; k++)
                         acc[k0 + k] += Fv[0][k];
                 } else {
                     for (int k = 0; k < vl; k++) {
                         double f0;
-                        boys_f32(0, Tv[k], &f0);
+                        boys_f64_eval(0, Tv[k], &f0);
                         acc[k0 + k] += fsq * f0;
                     }
                 }
@@ -649,7 +649,7 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
                 const double bdx = bx - px, bdy = by - py, bdz = bz - pz;
                 const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
                 if (dmin > 0.0 && p * dmin * dmin >= t_asym) {
-                    const double f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+                    const double f0c = fac * _COSX_HALF_SQRT_PI * sqrt(pm->inv_p);
                     const double inv2p = 0.5 * pm->inv_p;
                     if (same_atm) {
                         as0 += f0c;
@@ -692,16 +692,16 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
                     cosx_inv_sqrt_blk(vl, Tv, irv);
 #pragma omp simd
                     for (int k = 0; k < vl; k++) {
-                        const double f0 = (fac * 0.8862269254527580) * irv[k];
+                        const double f0 = (fac * _COSX_HALF_SQRT_PI) * irv[k];
                         Fv[0][k] = f0;
                         Fv[1][k] = f0 * 0.5 * (irv[k] * irv[k]);
                     }
-                } else if (tmax < 40.0) {
+                } else if (tmax < _COSX_BOYS_ASYMP) {
                     boys_blk_lt40(1, vl, Tv, qpow, Fv);
                 } else {
                     for (int k = 0; k < vl; k++) {
                         double F[2];
-                        boys_f32(1, Tv[k], F);
+                        boys_f64_eval(1, Tv[k], F);
                         Fv[0][k] = f0s * F[0];
                         Fv[1][k] = f1s * F[1];
                     }
@@ -773,7 +773,7 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
                 const double bdx = bx - px, bdy = by - py, bdz = bz - pz;
                 const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
                 if (dmin > 0.0 && p * dmin * dmin >= t_asym) {
-                    const double f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+                    const double f0c = fac * _COSX_HALF_SQRT_PI * sqrt(pm->inv_p);
                     if (same_atm) {
                         as0 += f0c;
                         as1 += f0c * inv2p;
@@ -825,16 +825,16 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
 #pragma omp simd
                     for (int k = 0; k < vl; k++) {
                         const double inv2t = 0.5 * (irv[k] * irv[k]);
-                        const double f0 = (fac * 0.8862269254527580) * irv[k];
+                        const double f0 = (fac * _COSX_HALF_SQRT_PI) * irv[k];
                         const double f1 = f0 * inv2t;
                         Fv[0][k] = f0; Fv[1][k] = f1; Fv[2][k] = 3.0 * f1 * inv2t;
                     }
-                } else if (tmax < 40.0) {
+                } else if (tmax < _COSX_BOYS_ASYMP) {
                     boys_blk_lt40(2, vl, Tv, qpow, Fv);
                 } else {
                     for (int k = 0; k < vl; k++) {
                         double F[3];
-                        boys_f32(2, Tv[k], F);
+                        boys_f64_eval(2, Tv[k], F);
                         Fv[0][k] = qpow[0] * F[0];
                         Fv[1][k] = qpow[1] * F[1];
                         Fv[2][k] = qpow[2] * F[2];
@@ -933,7 +933,7 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
                 const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
                 if (dmin > 0.0 && p * dmin * dmin >= t_asym) {
                     is_asym = 1;
-                    f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+                    f0c = fac * _COSX_HALF_SQRT_PI * sqrt(pm->inv_p);
                 }
             }
             const double q = w2 > 0.0 ? w2 / (p + w2) : 1.0;
@@ -977,16 +977,16 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
 #pragma omp simd
                         for (int k = 0; k < vl; k++) {
                             const double inv2t = 0.5 * (irv[k] * irv[k]);
-                            const double f0 = (fac * 0.8862269254527580) * irv[k];
+                            const double f0 = (fac * _COSX_HALF_SQRT_PI) * irv[k];
                             const double f1 = f0 * inv2t, f2 = 3.0 * f1 * inv2t;
                             Fv[0][k] = f0; Fv[1][k] = f1; Fv[2][k] = f2; Fv[3][k] = 5.0 * f2 * inv2t;
                         }
-                    } else if (tmax < 40.0) {
+                    } else if (tmax < _COSX_BOYS_ASYMP) {
                         boys_blk_lt40(3, vl, Tv, qpow, Fv);
                     } else {
                         for (int k = 0; k < vl; k++) {
                             double F[4];
-                            boys_f32(3, Tv[k], F);
+                            boys_f64_eval(3, Tv[k], F);
                             Fv[0][k] = f0s * F[0]; Fv[1][k] = f1s * F[1];
                             Fv[2][k] = f2s * F[2]; Fv[3][k] = f3s * F[3];
                         }
@@ -1102,7 +1102,7 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
                 const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
                 if (dmin > 0.0 && p * dmin * dmin >= t_asym) {
                     is_asym = 1;
-                    f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+                    f0c = fac * _COSX_HALF_SQRT_PI * sqrt(pm->inv_p);
                 }
             }
             const double q = w2 > 0.0 ? w2 / (p + w2) : 1.0;
@@ -1146,16 +1146,16 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
 #pragma omp simd
                         for (int k = 0; k < vl; k++) {
                             const double inv2t = 0.5 * (irv[k] * irv[k]);
-                            const double f0 = (fac * 0.8862269254527580) * irv[k];
+                            const double f0 = (fac * _COSX_HALF_SQRT_PI) * irv[k];
                             const double f1 = f0 * inv2t, f2 = 3.0 * f1 * inv2t, f3 = 5.0 * f2 * inv2t;
                             Fv[0][k] = f0; Fv[1][k] = f1; Fv[2][k] = f2; Fv[3][k] = f3; Fv[4][k] = 7.0 * f3 * inv2t;
                         }
-                    } else if (tmax < 40.0) {
+                    } else if (tmax < _COSX_BOYS_ASYMP) {
                         boys_blk_lt40(4, vl, Tv, qpow, Fv);
                     } else {
                         for (int k = 0; k < vl; k++) {
                             double F[5];
-                            boys_f32(4, Tv[k], F);
+                            boys_f64_eval(4, Tv[k], F);
                             Fv[0][k] = f0s * F[0]; Fv[1][k] = f1s * F[1]; Fv[2][k] = f2s * F[2];
                             Fv[3][k] = f3s * F[3]; Fv[4][k] = f4s * F[4];
                         }
@@ -1310,7 +1310,7 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
             const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
             if (dmin > 0.0 && p * dmin * dmin >= t_asym) {
                 is_asym = 1;
-                f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+                f0c = fac * _COSX_HALF_SQRT_PI * sqrt(pm->inv_p);
             }
         }
         for (int k0 = 0; k0 < ng; k0 += COSX_OS_VLEN) {
@@ -1338,14 +1338,14 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
                     Tv[k] = tv;
                     if (tv > tmax) tmax = tv;
                 }
-                if (tmax < 40.0) {
+                if (tmax < _COSX_BOYS_ASYMP) {
                     boys_blk_lt40(mmax, vl, Tv, qpow, Fv);
                     for (int m = 0; m <= mmax; m++)
                         memcpy(V[m][0], Fv[m], (size_t)vl * sizeof(double));
                 } else {
                     for (int k = 0; k < vl; k++) {
                         double F[5];
-                        boys_f32(mmax, Tv[k], F);
+                        boys_f64_eval(mmax, Tv[k], F);
                         for (int m = 0; m <= mmax; m++)
                             V[m][0][k] = qpow[m] * F[m];
                     }
@@ -1862,7 +1862,7 @@ static inline void cosx_os_acc_ab(int64_t np, const double *restrict aij,
     }
 }
 
-static inline void cosx_os_acc_1(int64_t np, const double *restrict aij,
+static inline void cosx_os_acc_single(int64_t np, const double *restrict aij,
     const double *restrict x, double *restrict y) {
     int64_t k = 0;
 #if defined(__ARM_NEON) && defined(__aarch64__)
@@ -2077,21 +2077,6 @@ static void *cosx_zalloc64(size_t bytes) {
 }
 
 /* Pure-C11 thread-safe micro-kernels so OpenMP parallel COSX blocks never serialize when BLAS lacks set_threads. */
-static void cosx_dsyrk_l(int64_t na, int64_t np, const double *restrict F, double *restrict loc) {
-    for (int64_t i = 0; i < na; i++) {
-        const double *restrict fi = F + i * np;
-        double *restrict li = loc + i * na;
-        for (int64_t j = 0; j <= i; j++) {
-            const double *restrict fj = F + j * np;
-            double s = 0.0;
-#pragma omp simd reduction(+ : s)
-            for (int64_t p = 0; p < np; p++)
-                s += fi[p] * fj[p];
-            li[j] = s;
-        }
-    }
-}
-
 static void cosx_dgemm_tn(int64_t n, int64_t np, int64_t na, const double *restrict D_sub,
     const double *restrict F, int64_t ldf, double *restrict X) {
     memset(X, 0, (size_t)(n * np) * sizeof(double));
@@ -2107,7 +2092,7 @@ static void cosx_dgemm_tn(int64_t n, int64_t np, int64_t na, const double *restr
         const double *restrict f3 = F + (k + 3) * ldf;
         for (int64_t mu = 0; mu < n; mu++) {
             const double a0 = d0[mu], a1 = d1[mu], a2 = d2[mu], a3 = d3[mu];
-            if (fabs(a0) + fabs(a1) + fabs(a2) + fabs(a3) < 1e-18)
+            if (fabs(a0) + fabs(a1) + fabs(a2) + fabs(a3) < _COSX_D_TINY)
                 continue;
             double *restrict xm = X + mu * np;
 #pragma omp simd
@@ -2120,7 +2105,7 @@ static void cosx_dgemm_tn(int64_t n, int64_t np, int64_t na, const double *restr
         const double *restrict fk = F + k * ldf;
         for (int64_t mu = 0; mu < n; mu++) {
             const double d = dk[mu];
-            if (fabs(d) < 1e-18)
+            if (fabs(d) < _COSX_D_TINY)
                 continue;
             double *restrict xm = X + mu * np;
 #pragma omp simd
@@ -2278,7 +2263,7 @@ static int cosx_build_qmat(int64_t n, const gdft_blas *restrict bl, const gdft_x
     {
         const int thr = thr_idx();
         double *mine = M_parts + (size_t)thr * nn_pad;
-        double *F = gdft_scr(0, (size_t)(max_na * 256) * sizeof(double));
+        double *F = gdft_scr(0, (size_t)(max_na * _COSX_MAX_NP) * sizeof(double));
         double *loc = gdft_scr(1, (size_t)(max_na * max_na) * sizeof(double));
 #pragma omp for schedule(dynamic, 1)
         for (int64_t blk = 0; blk < grid->nblk; blk++) {
@@ -2295,10 +2280,7 @@ static int cosx_build_qmat(int64_t n, const gdft_blas *restrict bl, const gdft_x
                 for (int64_t p = 0; p < np; p++)
                     fm[p] = sqrt(grid->wts[h0 + p]) * pm[p];
             }
-            if (use_blas)
-                bl->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, np, 1.0, F, np, 0.0, loc, na);
-            else
-                cosx_dsyrk_l(na, np, F, loc);
+            bl->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, np, 1.0, F, np, 0.0, loc, na);
             for (int64_t i = 0; i < na; i++) {
                 const int64_t gi = fns[i];
                 for (int64_t j = 0; j <= i; j++) {
@@ -2780,7 +2762,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
     }
     const double eff_tol = screen_tol > 0.0
         ? screen_tol
-        : fmax(1e-13, _COSX_SCREEN_TOL * fmin(1.0, d_max));
+        : fmax(_COSX_EFF_TOL_MIN, _COSX_SCREEN_TOL * fmin(1.0, d_max));
     double max_pair_bound = 0.0;
     for (int64_t ip = 0; ip < npair; ip++)
         if (pairs[ip].bound > max_pair_bound)
@@ -2794,7 +2776,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
         const gdft_mark tmark = gdft_arena_mark();
         const int thr = thr_idx();
         double *K_mine = K_parts + (size_t)thr * nn_pad;
-        double *F_blk = gdft_scr(0, (size_t)(256 * max_na) * sizeof(double));
+        double *F_blk = gdft_scr(0, (size_t)(_COSX_MAX_NP * max_na) * sizeof(double));
         double *D_sub = gdft_scr(1, (size_t)(2 * max_na * n) * sizeof(double));
         double *XY = gdft_scr(2, (size_t)(2 * COSX_BLK_NP * n) * sizeof(double));
         double *sh_max = gdft_take((size_t)(nbas > 0 ? nbas : 1) * sizeof(double));
@@ -2802,7 +2784,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
             ? gdft_query_work(ci->rinv, 2, (int *)atm, natm, (int *)bas, nbas, (double *)env)
             : 0;
         double *cenv = cx->has_high_l ? gdft_take((size_t)env_len * sizeof(double)) : NULL;
-        double *cbuf = cx->has_high_l ? gdft_take(256 * sizeof(double)) : NULL;
+        double *cbuf = cx->has_high_l ? gdft_take(_COSX_MAX_NP * sizeof(double)) : NULL;
         double *ccache = (cx->has_high_l && rinv_w > 0) ? gdft_take((size_t)rinv_w * sizeof(double)) : NULL;
         if (!F_blk || !D_sub || !XY || !sh_max || (cx->has_high_l && (!cenv || !cbuf || (rinv_w > 0 && !ccache))))
             loc_fail = 1;
@@ -2822,8 +2804,8 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
             const int64_t h0 = grid->blks[blk];
             const double *phi = grid->cache + grid->offs[blk];
             const int64_t *fns = grid->fns + grid->starts[blk];
-            double sw_loc[256];
-            if (np_tot <= 256) {
+            double sw_loc[_COSX_MAX_NP];
+            if (np_tot <= _COSX_MAX_NP) {
 #pragma omp simd
                 for (int64_t p = 0; p < np_tot; p++)
                     sw_loc[p] = sqrt(grid->wts[h0 + p]);
@@ -2988,12 +2970,12 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
                             for (int i = 0; i < nsa; i++) {
                                 double *restrict yi_dst = Y + (a0 + i) * np;
                                 if (nsb == 1) {
-                                    cosx_os_acc_1(np, sph[i], X + b0 * np, yi_dst);
+                                    cosx_os_acc_single(np, sph[i], X + b0 * np, yi_dst);
                                 } else {
                                     double yi_loc[COSX_BLK_NP];
                                     memcpy(yi_loc, yi_dst, (size_t)np * sizeof(double));
                                     for (int j = 0; j < nsb; j++)
-                                        cosx_os_acc_1(np, sph[i * nsb + j], X + (b0 + j) * np, yi_loc);
+                                        cosx_os_acc_single(np, sph[i * nsb + j], X + (b0 + j) * np, yi_loc);
                                     memcpy(yi_dst, yi_loc, (size_t)np * sizeof(double));
                                 }
                             }
@@ -3001,7 +2983,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
                             for (int i = 0; i < nsa; i++) {
                                 const double *restrict xi = X + (a0 + i) * np;
                                 for (int j = 0; j < nsb; j++)
-                                    cosx_os_acc_1(np, sph[i * nsb + j], xi, Y + (b0 + j) * np);
+                                    cosx_os_acc_single(np, sph[i * nsb + j], xi, Y + (b0 + j) * np);
                             }
                         }
                     } else if (ci && ci->rinv) {
@@ -3284,7 +3266,7 @@ static void cosx_eval_ao_d1(const gdft_xcbas *xb, double x, double y, double z, 
             rad += e;
             drad += -2.0 * alpha * e;
         }
-        if (fabs(rad) < 1e-18 && fabs(drad) < 1e-18)
+        if (fabs(rad) < _COSX_D_TINY && fabs(drad) < _COSX_D_TINY)
             continue;
         const int64_t ao0 = xb->fn0[sh];
         const int l = (int)xb->lmom[sh];
@@ -3401,7 +3383,7 @@ int gdft_cosx_grad(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci
             const int64_t p0 = grid->blks[blk], p1 = grid->blks[blk + 1];
             for (int64_t g = p0; g < p1; g++) {
                 const double wg = grid->wts[g];
-                if (fabs(wg) < 1e-18)
+                if (fabs(wg) < _COSX_D_TINY)
                     continue;
                 const double gx = grid->pts[3 * g + 0];
                 const double gy = grid->pts[3 * g + 1];
@@ -3661,7 +3643,7 @@ int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cin
             for (int64_t lp = 0; lp < np; lp++) {
                 const int64_t g = p0 + lp;
                 const double wg = grid->wts[g];
-                if (fabs(wg) < 1e-18)
+                if (fabs(wg) < _COSX_D_TINY)
                     continue;
                 const int64_t ga = grid_own ? grid_own[g] : 0;
                 const double c2 = 2.0 * pre * wg;

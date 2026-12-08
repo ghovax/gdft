@@ -17,7 +17,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) && defined(__aarch64__)
 #include <arm_neon.h>
 #elif defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
@@ -230,7 +230,7 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 double *restrict bp = blk + p * wid;
                 unsigned char row_nz = 0;
                 int64_t e = 0;
-#if defined(__ARM_NEON) || defined(__aarch64__)
+#if defined(__ARM_NEON) && defined(__aarch64__)
                 const float64x2_t vsp = vdupq_n_f64(sp);
                 const float64x2_t vz = vdupq_n_f64(0.0);
                 uint64x2_t any_nz = vdupq_n_u64(0);
@@ -409,16 +409,16 @@ int gdft_metfac_rx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, do
  * in place. */
 /* Unpack packed lower-triangle src(pairs) into full symmetric matrix full(n, n). */
 static void unpack_sym_slice(const double *restrict src, double *restrict full, int64_t n) {
-    enum { UNP_TILE = 32 };
+    enum { _UNP_TILE = 32 };
     int64_t off = 0;
     for (int64_t i = 0; i < n; i++) {
         memcpy(full + i * n, src + off, (size_t)(i + 1) * sizeof(double));
         off += i + 1;
     }
-    for (int64_t i0 = 0; i0 < n; i0 += UNP_TILE) {
-        const int64_t i1 = i0 + UNP_TILE < n ? i0 + UNP_TILE : n;
-        for (int64_t j0 = 0; j0 <= i0; j0 += UNP_TILE) {
-            const int64_t j1 = j0 + UNP_TILE < n ? j0 + UNP_TILE : n;
+    for (int64_t i0 = 0; i0 < n; i0 += _UNP_TILE) {
+        const int64_t i1 = i0 + _UNP_TILE < n ? i0 + _UNP_TILE : n;
+        for (int64_t j0 = 0; j0 <= i0; j0 += _UNP_TILE) {
+            const int64_t j1 = j0 + _UNP_TILE < n ? j0 + _UNP_TILE : n;
             for (int64_t i = i0; i < i1; i++) {
                 const int64_t jlim = j1 < i ? j1 : i;
                 const double *restrict row = full + i * n;

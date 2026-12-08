@@ -633,9 +633,10 @@ static int solv_vpot(const struct gdft_solv *s, const gdft_mol *m, const double 
     const int64_t np = s->np, rows = s->rows;
     if (rows == 0 || np == 0)
         return 0;
+    enum { _SOLV_PAR_WORK_MIN = 262144 };
     double *dpack = s->d_pack;
     solv_pack_dens(s, dens, dpack);
-    const int nth = (s->nthreads > 1 && (!s->ints || rows * np >= 262144)) ? s->nthreads : 1;
+    const int nth = (s->nthreads > 1 && (!s->ints || rows * np >= _SOLV_PAR_WORK_MIN)) ? s->nthreads : 1;
     const size_t vp_stride = ((size_t)np + 7u) & ~(size_t)7u;
     const gdft_mark vm = gdft_arena_mark();
     double *vp_parts = gdft_take_zeros((size_t)nth * vp_stride * sizeof(double));
@@ -730,8 +731,9 @@ static int solv_fock_mat(const struct gdft_solv *s, const gdft_mol *m, const dou
                 mat_out[e] *= beta;
         return 0;
     }
+    enum { _SOLV_PAR_WORK_MIN = 262144 };
     double *fpack = s->f_pack;
-    const int nth = (s->nthreads > 1 && (!s->ints || rows * np >= 262144)) ? s->nthreads : 1;
+    const int nth = (s->nthreads > 1 && (!s->ints || rows * np >= _SOLV_PAR_WORK_MIN)) ? s->nthreads : 1;
     if (s->ints) {
         const double *restrict ints = s->ints;
 #pragma omp parallel for num_threads(nth) schedule(static)

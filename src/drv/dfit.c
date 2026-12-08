@@ -17,7 +17,7 @@ typedef struct {
     gdft_metfac mf;
 } df_store_rc_t;
 
-static df_store_rc_t *df_store_rc_new(double *data, const gdft_metfac *mf) {
+static df_store_rc_t *df_store_rc_init(double *data, const gdft_metfac *mf) {
     if (!data) return NULL;
     df_store_rc_t *rc = malloc(sizeof(*rc));
     if (!rc) return NULL;
@@ -45,9 +45,13 @@ static void df_store_rc_release(df_store_rc_t *rc, double *fallback, gdft_metfac
     }
 }
 
-/* Geometry- and basis-keyed in-memory DF cache (2-slot LRU, thread-safe, atexit-cleaned).
+/* Geometry- and basis-keyed in-memory DF cache (8-slot LRU, thread-safe, atexit-cleaned).
  * Reuses factored metric and 3-center tensors across Opt Freq, Link1, Counterpoise, and ONIOM. */
-enum { _DF_CACHE_SLOTS = 8 };
+enum {
+    _DF_CACHE_SLOTS = 8,
+    _DF_CACHE_BUDGET = 512u << 20,
+    _DF_CACHE_MAX_ENTRY = 384u << 20
+};
 typedef struct {
     int valid;
     uint64_t hash;
@@ -195,8 +199,8 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     }
 
     if (!cache_hit) {
-        const size_t df_cache_budget = (size_t)512u << 20;
-        const size_t df_cache_max_entry = (size_t)384u << 20;
+        const size_t df_cache_budget = (size_t)_DF_CACHE_BUDGET;
+        const size_t df_cache_max_entry = (size_t)_DF_CACHE_MAX_ENTRY;
         const int64_t est_len = pack ? (naux * (n * (n + 1) / 2)) : (naux * n * n);
         const size_t est_bytes = (size_t)est_len * sizeof(double);
         size_t pre_used = 0;
@@ -254,7 +258,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             }
             df_cache_slot_t *sl = &_df_cache[victim];
             df_cache_slot_free(sl);
-            store_rc = !mf.h2_ulv ? df_store_rc_new(store, &mf) : NULL;
+            store_rc = !mf.h2_ulv ? df_store_rc_init(store, &mf) : NULL;
             sl->bas = malloc((size_t)(nsh * BAS_SLOTS) * sizeof(int));
             sl->env = malloc((size_t)env_len * sizeof(double));
             sl->offs = malloc((size_t)(nsh + 1) * sizeof(int64_t));
