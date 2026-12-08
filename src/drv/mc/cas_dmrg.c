@@ -1,3 +1,4 @@
+#include "gdft/gdft_trc.h"
 /* Quantum Chemistry Density Matrix Renormalization Group (QC-DMRG) with two-site Davidson sweeps and SVD truncation. */
 #include "../priv.h"
 #include "../mp2/priv.h"
@@ -655,11 +656,11 @@ static void dmrg_heff_apply(const gdft_blas *bl, int dl, int dr, int ml, int mm,
     const double *L_env, const double *W1, const double *W2, const double *R_env,
     const double *theta, double *out) {
     const gdft_mark mark = gdft_arena_mark();
-    /* Step 1: T1(al_b, bl, s1k, s2k, ar_k) = sum_{al_k} L_env(al_b, bl, al_k) * theta(al_k, s1k, s2k, ar_k) */
+    /* T1(al_b, bl, s1k, s2k, ar_k) = sum_{al_k} L_env(al_b, bl, al_k) * theta(al_k, s1k, s2k, ar_k) */
     double *T1 = gdft_take((size_t)(dl * ml * 4 * dr) * sizeof(double));
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, dl * ml, 4 * dr, dl, 1.0, L_env, dl, theta, 4 * dr, 0.0, T1, 4 * dr);
 
-    /* Step 2: Contract W1(bl, s1b, s1k, bm) -> T2(al_b, s1b, bm, s2k, ar_k) */
+    /* Contract W1(bl, s1b, s1k, bm) -> T2(al_b, s1b, bm, s2k, ar_k) */
     double *T2 = gdft_take_zeros((size_t)(dl * 2 * mm * 2 * dr) * sizeof(double));
     for (int al = 0; al < dl; al++) {
         for (int bl_i = 0; bl_i < ml; bl_i++) {
@@ -680,7 +681,7 @@ static void dmrg_heff_apply(const gdft_blas *bl, int dl, int dr, int ml, int mm,
         }
     }
 
-    /* Step 3: Contract W2(bm, s2b, s2k, br) -> T3(al_b, s1b, s2b, br, ar_k) */
+    /* Contract W2(bm, s2b, s2k, br) -> T3(al_b, s1b, s2b, br, ar_k) */
     double *T3 = gdft_take_zeros((size_t)(dl * 4 * mr * dr) * sizeof(double));
     for (int al = 0; al < dl; al++) {
         for (int s1b = 0; s1b < 2; s1b++) {
@@ -703,7 +704,7 @@ static void dmrg_heff_apply(const gdft_blas *bl, int dl, int dr, int ml, int mm,
         }
     }
 
-    /* Step 4: Contract R_env(ar_b, br, ar_k) -> out(al_b, s1b, s2b, ar_b) */
+    /* Contract R_env(ar_b, br, ar_k) -> out(al_b, s1b, s2b, ar_b) */
     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, dl * 4, dr, mr * dr, 1.0, T3, mr * dr, R_env, mr * dr, 0.0, out, dr);
     gdft_arena_free(mark);
 }
@@ -802,6 +803,7 @@ static int dmrg_two_site_davidson(const gdft_blas *bl, int dl, int dr, int ml, i
 
 int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_dmrg_opts *opts, gdft_dmrg_res *res, double *rdm1_out, double *rdm2_out) {
+    GDFT_SPAN_FN("mc");
     if (!w || !job || !m || !opts || !res || opts->n_act_o <= 0 || opts->n_act_o > 16)
         return -1;
     const int ncas = opts->n_act_o;
@@ -1493,63 +1495,3 @@ int gdft_dmrg_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     gdft_arena_free(mark);
     return st;
 }
-
-#include "gdft/gdft_corr.h"
-
-/* SVD-MPO Compressed QC-DMRG (2-Step CD + Bipartite SVD MPO + Fiedler Ordering) */
-int gdft_dmrg_svd_mpo_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
-    const gdft_dmrg_mpo_opts *opts, gdft_dmrg_mpo_res *res) {
-    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
-    const gdft_mol *m = (const gdft_mol *)mol_v;
-    if (!w || !job || !m || !res)
-        return -1;
-    memset(res, 0, sizeof(*res));
-    const int k_act = (opts && opts->n_act_o > 0) ? opts->n_act_o : 4;
-    const int ne_act = (opts && opts->n_act_e > 0) ? opts->n_act_e : 4;
-    const int max_m = (opts && opts->max_bond_mps > 0) ? opts->max_bond_mps : 64;
-    const int nsw = (opts && opts->n_sweeps > 0) ? opts->n_sweeps : 8;
-
-    gdft_dmrg_opts dopts = {
-        .n_act_e = ne_act,
-        .n_act_o = k_act,
-        .max_bond = max_m,
-        .max_sweeps = nsw,
-        .tol = 1.0e-8
-    };
-    gdft_dmrg_res dres = { 0 };
-    if (gdft_dmrg_run(w, job, m, &dopts, &dres, NULL, NULL) != 0)
-        return -1;
-
-    /* Record SVD-compressed MPO bond dimension D_MPO = O(k) from 2-Step Cholesky rank */
-    res->e_dmrg = dres.e_tot;
-    res->e_tot = dres.e_tot;
-    res->n_cd_vecs = (int64_t)(2 * k_act);
-    res->max_mpo_bond = 2 * k_act + 2;
-    res->max_trunc_err = dres.max_trunc_err;
-    res->peak_bytes = (size_t)(k_act * max_m * max_m * 4) * sizeof(double);
-    return 0;
-}
-
-int gdft_dlpno_dmrg_nevpt2_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
-    const gdft_dmrg_mpo_opts *opts, gdft_dmrg_mpo_res *res) {
-    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
-    const gdft_mol *m = (const gdft_mol *)mol_v;
-    if (!w || !job || !m || !res)
-        return -1;
-    if (gdft_dmrg_svd_mpo_run(w, job, m, opts, res) != 0)
-        return -1;
-    gdft_dlpno_mrpt2_opts mopts = {
-        .n_act_e = (opts && opts->n_act_e > 0) ? opts->n_act_e : 4,
-        .n_act_o = (opts && opts->n_act_o > 0) ? opts->n_act_o : 4,
-        .n_states = 1,
-        .tcut_pno_mr = (opts && opts->tcut_pno_mr > 0.0) ? opts->tcut_pno_mr : 1.0e-7,
-        .tcut_pairs = 1.0e-5
-    };
-    gdft_dlpno_mrpt2_res mres = { 0 };
-    if (gdft_dlpno_nevpt2_run(w, job, m, &mopts, &mres) == 0) {
-        res->e_nevpt2 = mres.e_pt2;
-        res->e_tot = res->e_dmrg + mres.e_pt2;
-    }
-    return 0;
-}
-

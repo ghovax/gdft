@@ -1,3 +1,4 @@
+#include "gdft/gdft_trc.h"
 /* Semistochastic / Heat-Bath Configuration Interaction (SHCI) active-space solver with Epstein-Nesbet PT2. */
 #include "../priv.h"
 #include "gdft/gdft_posthf.h"
@@ -296,28 +297,7 @@ static int shci_davidson(const gdft_blas *bl, int64_t ndet, const shci_det *dets
         return 0;
     }
     const gdft_mark mark = gdft_arena_mark();
-    if (ndet <= 256) {
-        double *hmat = gdft_take((size_t)(ndet * ndet) * sizeof(double));
-        double *w = gdft_take((size_t)ndet * sizeof(double));
-        for (int64_t i = 0; i < ndet; i++) {
-            hmat[i * ndet + i] = shci_h_elem(dets[i].a, dets[i].b, dets[i].a, dets[i].b, norb, h1, g2);
-            for (int64_t j = i + 1; j < ndet; j++) {
-                const double v = shci_h_elem(dets[i].a, dets[i].b, dets[j].a, dets[j].b, norb, h1, g2);
-                hmat[i * ndet + j] = v;
-                hmat[j * ndet + i] = v;
-            }
-        }
-        if (gdft_eigh(bl, ndet, hmat, w) != 0) {
-            gdft_arena_free(mark);
-            return -1;
-        }
-        *eval_out = w[0];
-        memcpy(evec_out, hmat, (size_t)ndet * sizeof(double));
-        gdft_arena_free(mark);
-        return 0;
-    }
-
-    const int max_sub = 32;
+    const int max_sub = ndet < 32 ? (int)ndet : 32;
     const int max_it = 60;
     double *diag = gdft_take((size_t)ndet * sizeof(double));
     int64_t best = 0;
@@ -352,7 +332,7 @@ static int shci_davidson(const gdft_blas *bl, int64_t ndet, const shci_det *dets
             double *sk = S + (size_t)k * (size_t)ndet;
             memset(sk, 0, (size_t)ndet * sizeof(double));
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (ndet >= 32 && nth > 1)
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (nth > 1)
 #endif
             for (int64_t i = 0; i < ndet; i++) {
                 double acc = diag[i] * bk[i];
@@ -572,6 +552,7 @@ static void shci_compute_rdms(int64_t ndet, const shci_det *dets, int norb, cons
 
 int gdft_shci_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_shci_opts *opts, gdft_shci_res *res, double *rdm1_out, double *rdm2_out) {
+    GDFT_SPAN_FN("mc");
     if (!w || !job || !m || !opts || !res || opts->n_act_o <= 0 || opts->n_act_o > 60)
         return -1;
     const int ncas = opts->n_act_o;
