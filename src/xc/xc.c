@@ -715,7 +715,7 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
                 no_eff[sp] = 2 * nocc[sp] < na ? nocc[sp] : -1;
             } else {
                 no_eff[sp] = occ_rows_screen_cap(e->fns, na, nocc[sp], occ[sp], _XC_OCC_CUT, cap,
-                    sp == 0 ? s->csub : s->psi, s->cmax, s->cols);
+                    sp == 0 ? s->csub : s->dsub + n2, s->cmax, s->cols);
             }
         }
         if (no_eff[0] < 0 && no_eff[1] < 0) {
@@ -760,8 +760,8 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
             has[sp] = 1;
             double *xsp = sp == 0 ? s->x : x1_buf;
             if (no > 0) {
-                const double *cmat = na == n ? occ[sp] : (sp == 0 ? s->csub : s->psi);
-                double *psi_buf = sp == 0 ? s->psi : s->csub;
+                const double *cmat = na == n ? occ[sp] : (sp == 0 ? s->csub : s->dsub + n2);
+                double *psi_buf = s->psi;
                 blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, psi_buf, np);
                 blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 1.0, cmat, no, psi_buf, np, 0.0, xsp, np);
                 int64_t i = 0;
