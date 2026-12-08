@@ -107,7 +107,8 @@ class PM7:
                 [float(m_d.group(1)), float(m_d.group(2)), float(m_d.group(3))], dtype=np.float64
             )
         else:
-            m_arc = re.search(r"Dipole=([+-]?\d[^,\\]*),([+-]?\d[^,\\]*),([+-]?\d[^\\]*)", log)
+            unwrapped = log.replace("\n ", "")
+            m_arc = re.search(r"Dipole=([+-]?\d[^,\\\s]*),([+-]?\d[^,\\\s]*),([+-]?\d[^,\\\s]*)", unwrapped)
             if m_arc:
                 self._dip_debye = (
                     np.array([float(m_arc.group(1)), float(m_arc.group(2)), float(m_arc.group(3))], dtype=np.float64)

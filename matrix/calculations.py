@@ -371,21 +371,12 @@ def calc_x2c_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
 
 
-@register_calc("pm7_sp", category="semi", cost_rank=5)
+@register_calc(
+    "pm7_sp", category="semi", applies=lambda m: "tm" not in m.tags, cost_rank=5
+)
 def calc_pm7_sp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     pm = gdft.semiempirical.PM7(mol).run()
     return {"energy_ha": float(pm.e_tot), "converged": bool(pm.converged)}
-
-
-def _to_gjf(mol: gdft.Mole, route: str, title: str) -> str:
-    coords = mol.atom_coords(unit="Angstrom")
-    lines = [route, "", title, "", f"{mol.charge} {mol.spin + 1}"]
-    for i in range(mol.natm):
-        sym = mol.atom_pure_symbol(i)
-        x, y, z = coords[i]
-        lines.append(f"{sym} {x:.8f} {y:.8f} {z:.8f}")
-    lines.append("")
-    return "\n".join(lines)
 
 
 @register_calc("sp_b3lyp_d3bj", category="scf", cost_rank=15)
@@ -488,61 +479,3 @@ def calc_pcm_freq_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "nimag": int(h.nimag),
         "zpe_ha": float(h.zpe),
     }
-
-
-@register_calc("g16_sp_b3lyp", category="g16", cost_rank=18)
-def calc_g16_sp_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    res = gdft.g16.run(_to_gjf(mol, f"# B3LYP/{mol.basis}", spec.name))
-    return {"energy_ha": res.e_tot, "converged": bool(res.converged)}
-
-
-@register_calc(
-    "g16_opt_b3lyp", category="g16", applies=lambda m: m.natm >= 2, cost_rank=50
-)
-def calc_g16_opt_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    res = gdft.g16.run(_to_gjf(mol, f"# B3LYP/{mol.basis} Opt", spec.name))
-    return {"energy_ha": res.e_tot, "converged": bool(res.converged)}
-
-
-@register_calc(
-    "g16_freq_b3lyp", category="g16", applies=lambda m: m.natm >= 2, cost_rank=54
-)
-def calc_g16_freq_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    res = gdft.g16.run(_to_gjf(mol, f"# B3LYP/{mol.basis} Freq", spec.name))
-    return {
-        "energy_ha": res.e_tot,
-        "converged": bool(res.converged),
-        "nmodes": len(res.frequencies),
-    }
-
-
-@register_calc(
-    "g16_opt_freq_b3lyp", category="g16", applies=lambda m: m.natm >= 2, cost_rank=62
-)
-def calc_g16_opt_freq_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    res = gdft.g16.run(_to_gjf(mol, f"# B3LYP/{mol.basis} Opt Freq", spec.name))
-    return {
-        "energy_ha": res.e_tot,
-        "converged": bool(res.converged),
-        "nmodes": len(res.frequencies),
-    }
-
-
-@register_calc(
-    "g16_ts_b3lyp", category="g16", applies=lambda m: m.natm >= 3, cost_rank=58
-)
-def calc_g16_ts_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    res = gdft.g16.run(
-        _to_gjf(mol, f"# B3LYP/{mol.basis} Opt=(TS,CalcFC,NoEigenTest)", spec.name)
-    )
-    return {"energy_ha": res.e_tot, "converged": bool(res.converged)}
-
-
-@register_calc(
-    "g16_irc_b3lyp", category="g16", applies=lambda m: m.natm >= 3, cost_rank=66
-)
-def calc_g16_irc_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    res = gdft.g16.run(
-        _to_gjf(mol, f"# B3LYP/{mol.basis} IRC=(CalcFC,MaxPoints=6)", spec.name)
-    )
-    return {"energy_ha": res.e_tot, "converged": bool(res.converged)}

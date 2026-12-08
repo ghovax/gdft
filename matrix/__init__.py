@@ -58,6 +58,10 @@ class CellResult:
     metrics: dict[str, Any] = field(default_factory=dict)
     dropped_events: int = 0
     spans: list[dict[str, Any]] = field(default_factory=list)
+    ref_energy_ha: float | None = None
+    err_ha: float | None = None
+    ref_wall_s: float | None = None
+    speedup: float | None = None
     trace_file: str | None = None
     error: str | None = None
     timestamp: str = ""
@@ -78,6 +82,10 @@ class CellResult:
             "metrics": self.metrics,
             "dropped_events": self.dropped_events,
             "spans": self.spans,
+            "ref_energy_ha": self.ref_energy_ha,
+            "err_ha": self.err_ha,
+            "ref_wall_s": self.ref_wall_s,
+            "speedup": self.speedup,
             "trace_file": self.trace_file,
             "error": self.error,
             "timestamp": self.timestamp,
@@ -303,6 +311,16 @@ def run_cell(
         trace_rel = str(trace_path.relative_to(out_dir))
 
     wall_s = float(ts.wall_s)
+    refs = load_pyscf_refs()
+    ref = refs.get(f"{spec.name}__{basis}__{calc.name}", {})
+    ref_e = float(ref["energy_ha"]) if ref.get("energy_ha") is not None else None
+    ref_w = float(ref["wall_s"]) if ref.get("wall_s") is not None else None
+    err_ha = (
+        abs(energy_ha - ref_e)
+        if (energy_ha is not None and ref_e is not None)
+        else None
+    )
+    speedup = (ref_w / wall_s) if (ref_w is not None and wall_s > 0.0) else None
     span_rows = []
     for sp in ts.spans:
         row = sp.to_dict()
@@ -324,10 +342,25 @@ def run_cell(
         metrics=metrics,
         dropped_events=int(ts.dropped_count),
         spans=span_rows,
+        ref_energy_ha=ref_e,
+        err_ha=err_ha,
+        ref_wall_s=ref_w,
+        speedup=speedup,
         trace_file=trace_rel,
         error=error,
         timestamp=datetime.now(UTC).isoformat(),
     )
+
+
+_PYSCF_REFS_PATH = Path(__file__).resolve().parent / "pyscf_refs.json"
+
+
+def load_pyscf_refs(path: Path | None = None) -> dict[str, dict[str, float]]:
+    """Load cached PySCF reference energies and wall times keyed by '<mol>__<basis>__<calc>'."""
+    p = path or _PYSCF_REFS_PATH
+    if not p.exists():
+        return {}
+    return json.loads(p.read_text(encoding="utf-8"))
 
 
 def git_tag(repo_root: Path | None = None) -> str:
@@ -575,6 +608,7 @@ __all__ = [
     "get_molecule",
     "git_tag",
     "hotspots",
+    "load_pyscf_refs",
     "load_results",
     "register_calc",
     "run_cell",

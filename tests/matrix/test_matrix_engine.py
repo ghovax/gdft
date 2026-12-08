@@ -17,6 +17,7 @@ from matrix import (
     build_matrix,
     git_tag,
     hotspots,
+    load_pyscf_refs,
     load_results,
     run_matrix,
     select_calcs,
@@ -194,3 +195,27 @@ def test_git_tag_format() -> None:
     tag = git_tag()
     assert len(tag) >= 7
     assert tag != "unknown"
+
+
+def test_pyscf_ref_baked_in(tmp_path: Path) -> None:
+    refs = load_pyscf_refs()
+    assert "h2__sto-3g__sp_pbe" in refs
+    cells = build_matrix(
+        select_molecules(["h2"]), select_calcs(["sp_pbe"]), order="row"
+    )
+    results = run_matrix(
+        cells,
+        RunnerConfig(
+            out_dir=tmp_path / "ref_run",
+            workers=1,
+            timeout_s=30.0,
+            basis="sto-3g",
+            quiet=True,
+        ),
+    )
+    r = results[0]
+    assert r.status == "ok"
+    assert r.ref_energy_ha is not None
+    assert r.ref_wall_s is not None and r.ref_wall_s > 0.0
+    assert r.err_ha is not None and r.err_ha < 1e-4
+    assert r.speedup is not None and r.speedup > 0.0
