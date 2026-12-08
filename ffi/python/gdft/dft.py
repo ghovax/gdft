@@ -580,7 +580,9 @@ def _run_custom_xc_job(
         job.grid_lvl = int(mf.grid_level)
     if mf.level_shift != 0.0:
         job.scf_lshift = float(mf.level_shift)
-    if not mf.density_fit:
+    if mf.grid_prune_tol > 0.0:
+        job.grid_prune_tol = float(mf.grid_prune_tol)
+    if not mf.with_df:
         job.aux = None
         job.naux = 0
 

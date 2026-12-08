@@ -6,6 +6,7 @@ import ctypes as _ctypes
 
 from . import _ffi as ffi
 from . import (
+    ad,
     ase,
     cc,
     df,
@@ -95,6 +96,7 @@ __all__ = [
     "GDFTValidationError",
     "M",
     "Mole",
+    "ad",
     "ad_dft_energy_and_vjp",
     "ad_implicit_vjp",
     "as_dlpack",
