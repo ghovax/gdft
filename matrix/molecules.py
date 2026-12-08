@@ -1109,4 +1109,165 @@ H -7.970000 0.000000 0.000000
 """,
         tags=frozenset(("closed_shell", "cluster", "mof", "tm")),
     ),
+    MoleculeSpec(
+        name="cr2",
+        tier="tiny",
+        atoms="""
+Cr  0.000000  0.000000 -0.840000
+Cr  0.000000  0.000000  0.840000
+""",
+        tags=frozenset(("closed_shell", "diatomic", "multireference", "tm")),
+        description="Chromium dimer at 1.68 A (sextuple-bond multireference and SCF stressor)",
+    ),
+    MoleculeSpec(
+        name="ch4_cat",
+        tier="tiny",
+        atoms="""
+C   0.000000  0.000000  0.000000
+H   0.000000  0.968000  0.506000
+H   0.000000 -0.968000  0.506000
+H   0.590000  0.000000 -1.022000
+H  -0.590000  0.000000 -1.022000
+""",
+        charge=1,
+        spin=1,
+        tags=frozenset(("cation", "ion", "jahn_teller", "open_shell", "radical")),
+        description="Jahn-Teller C2v distorted methane radical cation doublet",
+    ),
+    MoleculeSpec(
+        name="h2o_stretched",
+        tier="tiny",
+        atoms="""
+O   0.000000  0.000000  0.000000
+H   0.000000  1.423200 -1.102000
+H   0.000000 -1.423200 -1.102000
+""",
+        tags=frozenset(("closed_shell", "multireference", "polar", "static_corr")),
+        description="Symmetrically stretched water (O-H 1.80 A, static correlation and UHF symmetry-breaking stressor)",
+    ),
+    MoleculeSpec(
+        name="vo_h2o5_2p",
+        tier="medium",
+        atoms="""
+V   0.000000  0.000000  0.000000
+O   0.000000  0.000000  1.580000
+O   2.020000  0.000000 -0.150000
+H   2.600000  0.770000 -0.150000
+H   2.600000 -0.770000 -0.150000
+O  -2.020000  0.000000 -0.150000
+H  -2.600000  0.770000 -0.150000
+H  -2.600000 -0.770000 -0.150000
+O   0.000000  2.020000 -0.150000
+H   0.770000  2.600000 -0.150000
+H  -0.770000  2.600000 -0.150000
+O   0.000000 -2.020000 -0.150000
+H   0.770000 -2.600000 -0.150000
+H  -0.770000 -2.600000 -0.150000
+O   0.000000  0.000000 -2.200000
+H   0.770000  0.000000 -2.780000
+H  -0.770000  0.000000 -2.780000
+""",
+        charge=2,
+        spin=1,
+        tags=frozenset(
+            ("cation", "coordination", "ion", "open_shell", "oxo", "radical", "tm")
+        ),
+        description="Vanadyl pentaaquo [VO(H2O)5]2+ d1 doublet oxo-coordination complex",
+    ),
+    MoleculeSpec(
+        name="n2o4",
+        tier="tiny",
+        atoms="""
+N  0.000000  0.000000 -0.890000
+N  0.000000  0.000000  0.890000
+O  0.000000  1.095401 -1.354970
+O  0.000000 -1.095401 -1.354970
+O  0.000000  1.095401  1.354970
+O  0.000000 -1.095401  1.354970
+""",
+        tags=frozenset(("closed_shell", "multireference", "oxide", "weak_bond")),
+        description="Dinitrogen tetroxide D2h planar dimer (long weak N-N bond stressor)",
+    ),
+    MoleculeSpec(
+        name="p4",
+        tier="tiny",
+        atoms="""
+P  0.781353  0.781353  0.781353
+P  0.781353 -0.781353 -0.781353
+P -0.781353  0.781353 -0.781353
+P -0.781353 -0.781353  0.781353
+""",
+        tags=frozenset(
+            ("cage", "closed_shell", "inorganic", "row2", "strained", "tetrahedral")
+        ),
+        description="White phosphorus strained tetrahedral P4 cluster",
+    ),
+    MoleculeSpec(
+        name="s8",
+        tier="small",
+        atoms="""
+S  2.045000  0.000000  0.495000
+S  1.446033  1.446033 -0.495000
+S  0.000000  2.045000  0.495000
+S -1.446033  1.446033 -0.495000
+S -2.045000  0.000000  0.495000
+S -1.446033 -1.446033 -0.495000
+S -0.000000 -2.045000  0.495000
+S  1.446033 -1.446033 -0.495000
+""",
+        tags=frozenset(("closed_shell", "inorganic", "ring", "row2")),
+        description="Cyclooctasulfur D4d crown ring",
+    ),
+    MoleculeSpec(
+        name="b12h12_2m",
+        tier="medium",
+        atoms="""
+B  0.000000 -0.890000 -1.440050
+B -0.890000 -1.440050  0.000000
+B -1.440050  0.000000 -0.890000
+B  0.000000 -0.890000  1.440050
+B -0.890000  1.440050  0.000000
+B  1.440050  0.000000 -0.890000
+B  0.000000  0.890000 -1.440050
+B  0.890000 -1.440050  0.000000
+B -1.440050  0.000000  0.890000
+B  0.000000  0.890000  1.440050
+B  0.890000  1.440050  0.000000
+B  1.440050  0.000000  0.890000
+H  0.000000 -1.520877 -2.460831
+H -1.520877 -2.460831  0.000000
+H -2.460831  0.000000 -1.520877
+H  0.000000 -1.520877  2.460831
+H -1.520877  2.460831  0.000000
+H  2.460831  0.000000 -1.520877
+H  0.000000  1.520877 -2.460831
+H  1.520877 -2.460831  0.000000
+H -2.460831  0.000000  1.520877
+H  0.000000  1.520877  2.460831
+H  1.520877  2.460831  0.000000
+H  2.460831  0.000000  1.520877
+""",
+        charge=-2,
+        tags=frozenset(
+            ("anion", "cage", "closed_shell", "electron_deficient", "inorganic", "ion")
+        ),
+        description="Icosahedral closo-dodecaborate [B12H12]2- di-anion",
+    ),
+    MoleculeSpec(
+        name="ni_co4",
+        tier="small",
+        atoms="""
+Ni  0.000000  0.000000  0.000000
+C  1.061170  1.061170  1.061170
+O  1.719926  1.719926  1.719926
+C  1.061170 -1.061170 -1.061170
+O  1.719926 -1.719926 -1.719926
+C -1.061170  1.061170 -1.061170
+O -1.719926  1.719926 -1.719926
+C -1.061170 -1.061170  1.061170
+O -1.719926 -1.719926  1.719926
+""",
+        tags=frozenset(("closed_shell", "organometallic", "tetrahedral", "tm")),
+        description="Nickel tetracarbonyl d10 tetrahedral transition-metal carbonyl",
+    ),
 )

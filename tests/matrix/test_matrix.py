@@ -373,3 +373,47 @@ def test_cycle2_pyscf_oracles_registered() -> None:
     ):
         assert name in by_name
         assert by_name[name].pyscf_fn is not None, f"missing pyscf_fn for {name}"
+
+
+def test_niche_stress_matrix() -> None:
+    mol_names = {m.name for m in MOLECULES}
+    for name in (
+        "cr2",
+        "ch4_cat",
+        "h2o_stretched",
+        "vo_h2o5_2p",
+        "n2o4",
+        "p4",
+        "s8",
+        "b12h12_2m",
+        "ni_co4",
+        "nh3_bh3",
+    ):
+        assert name in mol_names, f"missing niche molecule: {name}"
+
+    by_name = {c.name: c for c in CALCULATIONS}
+    for name in (
+        "sp_b3lyp_diffuse",
+        "opt_freq_b3lyp",
+        "sp_m062x",
+        "grad_wb97xd",
+        "tddft_pbe0",
+        "freq_cam_b3lyp",
+        "freq_mp2",
+    ):
+        assert name in by_name, f"missing stress calculation: {name}"
+        assert by_name[name].pyscf_fn is not None, f"missing pyscf_fn for {name}"
+
+    oh_spec = select_molecules(["oh_rad"])[0]
+    assert by_name["freq_mp2"].matches(oh_spec)
+
+    res_diff = run_cell("h2", "sp_b3lyp_diffuse")
+    assert res_diff.status == "ok"
+    assert res_diff.energy_ha is not None
+    assert res_diff.metrics.get("nao", 0) > 10
+
+    res_of = run_cell("h2", "opt_freq_b3lyp", basis_override="sto-3g")
+    assert res_of.status == "ok"
+    assert res_of.metrics.get("opt_converged") is True
+    assert res_of.metrics.get("zpe_ha", 0.0) > 0.0
+    assert res_of.metrics.get("freq_max_cm", 0.0) > 3000.0
