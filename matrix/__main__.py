@@ -7,7 +7,7 @@ import json
 import os
 from pathlib import Path
 
-from . import _RESULT_PREFIX, RunnerConfig, build_matrix, run_cell, run_matrix
+from . import _RESULT_PREFIX, RunnerConfig, build_matrix, git_tag, run_cell, run_matrix
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -50,8 +50,13 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if res.status == "ok" else 1
 
     user_set_timeout = args.timeout is not None
+    out_dir = (
+        args.out.with_name(f"gdft-matrix-{git_tag()}")
+        if args.out.name == "gdft-matrix"
+        else args.out
+    )
     cfg = RunnerConfig(
-        out_dir=args.out,
+        out_dir=out_dir,
         workers=args.workers,
         timeout_s=float(args.timeout) if user_set_timeout else 180.0,
         user_set_timeout=user_set_timeout,

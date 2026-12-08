@@ -15,6 +15,7 @@ from matrix import (
     MoleculeSpec,
     RunnerConfig,
     build_matrix,
+    git_tag,
     hotspots,
     load_results,
     run_matrix,
@@ -187,3 +188,9 @@ def test_worker_timeout(tmp_path: Path) -> None:
     rows = load_results(out_dir)
     assert len(rows) == 1
     assert rows[0]["status"] == "timeout"
+
+
+def test_git_tag_format() -> None:
+    tag = git_tag()
+    assert len(tag) >= 7
+    assert tag != "unknown"

@@ -6,6 +6,7 @@ import asyncio
 import json
 import os
 import resource
+import subprocess
 import sys
 import time
 import traceback
@@ -329,6 +330,23 @@ def run_cell(
     )
 
 
+def git_tag(repo_root: Path | None = None) -> str:
+    """Return short git commit hash with '-dirty' suffix if tracked files have uncommitted edits."""
+    root = repo_root or Path(__file__).resolve().parent.parent
+    r = subprocess.run(
+        ["git", "rev-parse", "--short", "HEAD"],
+        cwd=root,
+        capture_output=True,
+        check=False,
+        text=True,
+    )
+    sha = r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else "unknown"
+    d = subprocess.run(
+        ["git", "diff", "--quiet", "HEAD"], cwd=root, capture_output=True, check=False
+    )
+    return f"{sha}-dirty" if d.returncode == 1 else sha
+
+
 def _worker_env(threads: int) -> dict[str, str]:
     env = os.environ.copy()
     t = str(max(1, int(threads)))
@@ -555,6 +573,7 @@ __all__ = [
     "build_matrix",
     "get_calc",
     "get_molecule",
+    "git_tag",
     "hotspots",
     "load_results",
     "register_calc",
