@@ -2,7 +2,9 @@
 #include "../../../include/gdft/gdft_pg.h"
 #include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
+#include "../../../include/gdft/gdft_corr.h"
 #include "../../../include/gdft/gdft_spec_nqd.h"
+#include "../../../include/gdft/gdft_trc.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include <math.h>
@@ -698,37 +700,578 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const
     return 0;
 }
 
+enum {
+    _VIB_MAX_STATES = 262144,
+    _VIB_DEF_QUANTA = 16
+};
+
+static const double _VIB_AU_TO_S_INV = 4.134137333518211e+16; /* E_h / hbar in s^-1 */
+static const double _VIB_TWO_PI = 6.28318530717958647692;
+static const double _VIB_PI = 3.14159265358979323846;
+static const double _VIB_SQRT2PI = 2.50662827463100050242;
+static const double _VIB_DEF_BROADEN = 1e-3;
+static const double _VIB_DEF_CUTOFF = 1e-14;
+
+void gdft_vib_spec_cfg_init(gdft_vib_spec_cfg *cfg) {
+    if (!cfg)
+        return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->max_quanta = _VIB_DEF_QUANTA;
+    cfg->max_exc = 0;
+    cfg->emission = 0;
+    cfg->lineshape = GDFT_VIB_GAUSS;
+    cfg->broaden = _VIB_DEF_BROADEN;
+    cfg->fc_cutoff = _VIB_DEF_CUTOFF;
+}
+
+void gdft_vib_spec_res_free(gdft_vib_spec_res *res) {
+    if (!res)
+        return;
+    free(res->stick_e);
+    free(res->stick_fc);
+    free(res->stick_int);
+    free(res->spec);
+    memset(res, 0, sizeof(*res));
+}
+
+int gdft_vib_duschinsky(int natm, int nmode, const double *masses_amu, const double *xyz_init,
+    const double *xyz_final, const double *modes_init, const double *modes_final,
+    double *j_dusch, double *k_shift) {
+    if (natm <= 0 || nmode <= 0 || !masses_amu || !xyz_init || !xyz_final
+        || !modes_init || !modes_final || !j_dusch || !k_shift)
+        return -1;
+    GDFT_SPAN_STAGE(sp, "prop", "vib_duschinsky");
+    const int nx = 3 * natm;
+    const gdft_mark mk = gdft_arena_mark();
+    double *dx = gdft_take((size_t)nx * sizeof(double));
+    if (!dx) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int a = 0; a < nx; a++) {
+        if (masses_amu[a / 3] <= 0.0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        dx[a] = (xyz_init[a] - xyz_final[a]) * sqrt(masses_amu[a / 3] * _AMU_TO_ME);
+    }
+    for (int k = 0; k < nmode; k++) {
+        const double *lf = modes_final + (size_t)k * nx;
+        double ks = 0.0;
+        for (int a = 0; a < nx; a++)
+            ks += lf[a] * dx[a];
+        k_shift[k] = ks;
+        for (int l = 0; l < nmode; l++) {
+            const double *li = modes_init + (size_t)l * nx;
+            double jkl = 0.0;
+            for (int a = 0; a < nx; a++)
+                jkl += lf[a] * li[a];
+            j_dusch[(size_t)k * nmode + l] = jkl;
+        }
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* Cholesky factorization X = L L^T, returning log(det(X)) and X^{-1} in x_inv. */
+static int vib_spd_inv(int n, const double *X, double *x_inv, double *log_det_out) {
+    const gdft_mark mk = gdft_arena_mark();
+    double *L = gdft_take_zeros((size_t)n * n * sizeof(double));
+    double *Linv = gdft_take_zeros((size_t)n * n * sizeof(double));
+    if (!L || !Linv) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    double log_det = 0.0;
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j <= i; j++) {
+            double s = X[(size_t)i * n + j];
+            for (int k = 0; k < j; k++)
+                s -= L[(size_t)i * n + k] * L[(size_t)j * n + k];
+            if (i == j) {
+                if (s <= 0.0 || !isfinite(s)) {
+                    gdft_arena_free(mk);
+                    return -1;
+                }
+                L[(size_t)i * n + i] = sqrt(s);
+                log_det += 2.0 * log(L[(size_t)i * n + i]);
+            } else {
+                L[(size_t)i * n + j] = s / L[(size_t)j * n + j];
+            }
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        Linv[(size_t)i * n + i] = 1.0 / L[(size_t)i * n + i];
+        for (int j = i + 1; j < n; j++) {
+            double s = 0.0;
+            for (int k = i; k < j; k++)
+                s -= L[(size_t)j * n + k] * Linv[(size_t)k * n + i];
+            Linv[(size_t)j * n + i] = s / L[(size_t)j * n + j];
+        }
+    }
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j <= i; j++) {
+            double s = 0.0;
+            for (int k = i; k < n; k++)
+                s += Linv[(size_t)k * n + i] * Linv[(size_t)k * n + j];
+            x_inv[(size_t)i * n + j] = s;
+            x_inv[(size_t)j * n + i] = s;
+        }
+    }
+    *log_det_out = log_det;
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* Sharp-Rosenstock / Ruhoff recursion matrices C_f, d_f, and exact 0-0 overlap <0_f|0_i>. */
+static int vib_sharp_rosenstock(int nmode, const double *w_init, const double *w_final,
+    const double *j_dusch, const double *k_shift, double *c_f, double *d_f, double *ov_00) {
+    const gdft_mark mk = gdft_arena_mark();
+    double *X = gdft_take((size_t)nmode * nmode * sizeof(double));
+    double *x_inv = gdft_take((size_t)nmode * nmode * sizeof(double));
+    double *y = gdft_take((size_t)nmode * sizeof(double));
+    if (!X || !x_inv || !y) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    double log_w = 0.0;
+    for (int k = 0; k < nmode; k++) {
+        if (w_init[k] <= 0.0 || w_final[k] <= 0.0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        log_w += log(w_init[k]) + log(w_final[k]);
+        for (int l = 0; l <= k; l++) {
+            double s = (k == l) ? w_final[k] : 0.0;
+            for (int m = 0; m < nmode; m++)
+                s += j_dusch[(size_t)k * nmode + m] * w_init[m] * j_dusch[(size_t)l * nmode + m];
+            X[(size_t)k * nmode + l] = s;
+            X[(size_t)l * nmode + k] = s;
+        }
+    }
+    double log_det_x = 0.0;
+    if (vib_spd_inv(nmode, X, x_inv, &log_det_x) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    double exp_arg = 0.0;
+    for (int k = 0; k < nmode; k++) {
+        double yk = 0.0;
+        for (int l = 0; l < nmode; l++)
+            yk += x_inv[(size_t)k * nmode + l] * w_final[l] * k_shift[l];
+        y[k] = yk;
+        exp_arg -= 0.5 * k_shift[k] * w_final[k] * (k_shift[k] - yk);
+        d_f[k] = sqrt(2.0 * w_final[k]) * (k_shift[k] - yk);
+        for (int l = 0; l < nmode; l++)
+            c_f[(size_t)k * nmode + l] = 2.0 * sqrt(w_final[k] * w_final[l]) * x_inv[(size_t)k * nmode + l]
+                - (k == l ? 1.0 : 0.0);
+    }
+    const double log_p0 = 0.5 * (double)nmode * log(2.0) + 0.25 * log_w - 0.5 * log_det_x;
+    *ov_00 = exp(log_p0 + exp_arg);
+    gdft_arena_free(mk);
+    return 0;
+}
+
+typedef struct {
+    int nmode;
+    int nstates;
+    int cap;
+    int hcap;
+    uint8_t *occ; /* nstates * nmode */
+    double *ov; /* nstates: <v_f | 0_i> */
+    double *evib; /* nstates: sum_k v_k w_final[k] */
+    int *htab; /* open-addressing hash table storing state index + 1 (0 = empty) */
+} vib_table;
+
+static inline uint64_t vib_hash_occ(const uint8_t *v, int nmode) {
+    uint64_t h = 14695981039346656037ULL;
+    for (int k = 0; k < nmode; k++) {
+        h ^= (uint64_t)v[k];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+static int vib_table_find(const vib_table *t, const uint8_t *v) {
+    const int mask = t->hcap - 1;
+    int slot = (int)(vib_hash_occ(v, t->nmode) & (uint64_t)mask);
+    while (t->htab[slot] != 0) {
+        const int idx = t->htab[slot] - 1;
+        if (memcmp(t->occ + (size_t)idx * t->nmode, v, (size_t)t->nmode) == 0)
+            return idx;
+        slot = (slot + 1) & mask;
+    }
+    return -1;
+}
+
+static int vib_table_insert(vib_table *t, const uint8_t *v, double ov, double evib) {
+    if (t->nstates >= t->cap)
+        return -1;
+    const int idx = t->nstates++;
+    memcpy(t->occ + (size_t)idx * t->nmode, v, (size_t)t->nmode);
+    t->ov[idx] = ov;
+    t->evib[idx] = evib;
+    const int mask = t->hcap - 1;
+    int slot = (int)(vib_hash_occ(v, t->nmode) & (uint64_t)mask);
+    while (t->htab[slot] != 0)
+        slot = (slot + 1) & mask;
+    t->htab[slot] = idx + 1;
+    return idx;
+}
+
+/* Enumerate all states with total quanta q_target (mode >= start_mode, excited modes <= max_exc)
+ * and compute exact Sharp-Rosenstock overlap <v_f | 0_i> from already-tabulated lower-quanta states. */
+static int vib_enum_level(vib_table *t, const double *w_final, const double *c_f, const double *d_f,
+    int max_exc, int q_rem, int start_mode, int n_exc, uint8_t *cur, uint8_t *scratch) {
+    if (q_rem == 0) {
+        int lead = -1;
+        double ev = 0.0;
+        for (int k = 0; k < t->nmode; k++) {
+            if (cur[k] > 0) {
+                if (lead < 0)
+                    lead = k;
+                ev += (double)cur[k] * w_final[k];
+            }
+        }
+        if (lead < 0)
+            return 0;
+        memcpy(scratch, cur, (size_t)t->nmode);
+        scratch[lead]--;
+        const int prev_idx = vib_table_find(t, scratch);
+        if (prev_idx < 0)
+            return -1;
+        double val = d_f[lead] * t->ov[prev_idx];
+        for (int l = 0; l < t->nmode; l++) {
+            if (scratch[l] == 0)
+                continue;
+            const double c_kl = c_f[(size_t)lead * t->nmode + l];
+            if (c_kl == 0.0)
+                continue;
+            const int vl = scratch[l];
+            scratch[l]--;
+            const int pp_idx = vib_table_find(t, scratch);
+            scratch[l]++;
+            if (pp_idx >= 0)
+                val += c_kl * sqrt((double)vl) * t->ov[pp_idx];
+        }
+        val /= sqrt((double)cur[lead]);
+        return (vib_table_insert(t, cur, val, ev) >= 0) ? 0 : -1;
+    }
+    if (max_exc > 0 && n_exc >= max_exc)
+        return 0;
+    for (int m = start_mode; m < t->nmode; m++) {
+        for (int q = 1; q <= q_rem; q++) {
+            cur[m] = (uint8_t)q;
+            if (vib_enum_level(t, w_final, c_f, d_f, max_exc, q_rem - q, m + 1, n_exc + 1, cur, scratch) != 0)
+                return -1;
+        }
+        cur[m] = 0;
+    }
+    return 0;
+}
+
+static int vib_count_states(int nmode, int max_q, int max_exc) {
+    int total = 1;
+    int q_lim = max_q;
+    /* Upper bound via dynamic programming over (mode, quanta, exc). */
+    const int e_lim = (max_exc > 0 && max_exc < nmode) ? max_exc : nmode;
+    const gdft_mark mk = gdft_arena_mark();
+    int64_t *dp = gdft_take_zeros((size_t)(q_lim + 1) * (e_lim + 1) * sizeof(int64_t));
+    int64_t *ndp = gdft_take_zeros((size_t)(q_lim + 1) * (e_lim + 1) * sizeof(int64_t));
+    if (!dp || !ndp) {
+        gdft_arena_free(mk);
+        return _VIB_MAX_STATES;
+    }
+    dp[0] = 1;
+    for (int m = 0; m < nmode; m++) {
+        memcpy(ndp, dp, (size_t)(q_lim + 1) * (e_lim + 1) * sizeof(int64_t));
+        for (int q = 0; q <= q_lim; q++) {
+            for (int e = 0; e < e_lim; e++) {
+                const int64_t ways = dp[q * (e_lim + 1) + e];
+                if (ways == 0)
+                    continue;
+                for (int add = 1; q + add <= q_lim; add++) {
+                    int64_t *dst = &ndp[(q + add) * (e_lim + 1) + (e + 1)];
+                    *dst += ways;
+                    if (*dst > _VIB_MAX_STATES)
+                        *dst = _VIB_MAX_STATES;
+                }
+            }
+        }
+        memcpy(dp, ndp, (size_t)(q_lim + 1) * (e_lim + 1) * sizeof(int64_t));
+    }
+    int64_t sum = 0;
+    for (int q = 0; q <= q_lim; q++)
+        for (int e = 0; e <= e_lim; e++)
+            sum += dp[q * (e_lim + 1) + e];
+    gdft_arena_free(mk);
+    total = (sum > _VIB_MAX_STATES) ? _VIB_MAX_STATES : (int)sum;
+    return total;
+}
+
+static int vib_build_table(const gdft_vib_spec_cfg *cfg, int extra_q, vib_table *t, double *fc_00_out) {
+    const int nmode = cfg->nmode;
+    const int q_build = cfg->max_quanta + extra_q;
+    const int max_exc = cfg->max_exc;
+    const int est = vib_count_states(nmode, q_build, max_exc > 0 ? max_exc + extra_q : 0);
+    int hcap = 64;
+    while (hcap < 2 * est)
+        hcap <<= 1;
+    t->nmode = nmode;
+    t->nstates = 0;
+    t->cap = est;
+    t->hcap = hcap;
+    t->occ = gdft_take((size_t)est * nmode * sizeof(uint8_t));
+    t->ov = gdft_take((size_t)est * sizeof(double));
+    t->evib = gdft_take((size_t)est * sizeof(double));
+    t->htab = gdft_take_zeros((size_t)hcap * sizeof(int));
+    double *c_f = gdft_take((size_t)nmode * nmode * sizeof(double));
+    double *d_f = gdft_take((size_t)nmode * sizeof(double));
+    uint8_t *cur = gdft_take_zeros((size_t)nmode * sizeof(uint8_t));
+    uint8_t *scr = gdft_take_zeros((size_t)nmode * sizeof(uint8_t));
+    if (!t->occ || !t->ov || !t->evib || !t->htab || !c_f || !d_f || !cur || !scr)
+        return -1;
+    double ov_00 = 0.0;
+    if (vib_sharp_rosenstock(nmode, cfg->w_init, cfg->w_final, cfg->j_dusch, cfg->k_shift, c_f, d_f, &ov_00) != 0)
+        return -1;
+    *fc_00_out = ov_00 * ov_00;
+    if (vib_table_insert(t, cur, ov_00, 0.0) < 0)
+        return -1;
+    for (int q = 1; q <= q_build; q++) {
+        const int exc_lim = (max_exc > 0) ? (q <= cfg->max_quanta ? max_exc : max_exc + extra_q) : 0;
+        if (vib_enum_level(t, cfg->w_final, c_f, d_f, exc_lim, q, 0, 0, cur, scr) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static inline double vib_lineshape(double de, double broaden, int kind) {
+    if (kind == GDFT_VIB_LORENTZ)
+        return (broaden / _VIB_PI) / (de * de + broaden * broaden);
+    const double z = de / broaden;
+    return exp(-0.5 * z * z) / (_VIB_SQRT2PI * broaden);
+}
+
+int gdft_vib_spec_run(const gdft_vib_spec_cfg *cfg, gdft_vib_spec_res *out) {
+    if (!cfg || !out || cfg->nmode <= 0 || cfg->max_quanta < 0 || cfg->max_quanta > 200
+        || !cfg->w_init || !cfg->w_final || !cfg->j_dusch || !cfg->k_shift)
+        return -1;
+    if (cfg->ngrid > 0 && (!cfg->omega_grid || cfg->broaden <= 0.0))
+        return -1;
+    GDFT_SPAN_STAGE(sp, "prop", "vib_spec");
+    memset(out, 0, sizeof(*out));
+    const gdft_mark mk = gdft_arena_mark();
+    const int need_ht = (cfg->mu_deriv != NULL) ? 1 : 0;
+    vib_table tbl = { 0 };
+    double fc_00 = 0.0;
+    if (vib_build_table(cfg, need_ht, &tbl, &fc_00) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    const double mu0_def[3] = { 1.0, 0.0, 0.0 };
+    const double *mu0 = cfg->mu_0 ? cfg->mu_0 : mu0_def;
+    const int nmode = cfg->nmode;
+    uint8_t *scr = gdft_take((size_t)nmode * sizeof(uint8_t));
+    double *se = gdft_take((size_t)tbl.nstates * sizeof(double));
+    double *sfc = gdft_take((size_t)tbl.nstates * sizeof(double));
+    double *sint = gdft_take((size_t)tbl.nstates * sizeof(double));
+    if (!scr || !se || !sfc || !sint) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    int n_keep = 0;
+    double fc_sum = 0.0;
+    for (int s = 0; s < tbl.nstates; s++) {
+        const uint8_t *v = tbl.occ + (size_t)s * nmode;
+        int qtot = 0;
+        for (int k = 0; k < nmode; k++)
+            qtot += v[k];
+        if (qtot > cfg->max_quanta)
+            continue;
+        const double ov = tbl.ov[s];
+        const double fc = ov * ov;
+        fc_sum += fc;
+        double mvec[3] = { mu0[0] * ov, mu0[1] * ov, mu0[2] * ov };
+        if (need_ht) {
+            memcpy(scr, v, (size_t)nmode);
+            for (int k = 0; k < nmode; k++) {
+                double q_ov = 0.0;
+                if (scr[k] > 0) {
+                    scr[k]--;
+                    const int im = vib_table_find(&tbl, scr);
+                    scr[k]++;
+                    if (im >= 0)
+                        q_ov += sqrt((double)scr[k]) * tbl.ov[im];
+                }
+                scr[k]++;
+                const int ip = vib_table_find(&tbl, scr);
+                scr[k]--;
+                if (ip >= 0)
+                    q_ov += sqrt((double)(scr[k] + 1)) * tbl.ov[ip];
+                const double fac = q_ov / sqrt(2.0 * cfg->w_final[k]);
+                const double *dm = cfg->mu_deriv + (size_t)k * 3;
+                mvec[0] += dm[0] * fac;
+                mvec[1] += dm[1] * fac;
+                mvec[2] += dm[2] * fac;
+            }
+        }
+        const double inten = mvec[0] * mvec[0] + mvec[1] * mvec[1] + mvec[2] * mvec[2];
+        if (fc >= cfg->fc_cutoff || inten >= cfg->fc_cutoff) {
+            se[n_keep] = cfg->emission ? (cfg->de_00 - tbl.evib[s]) : (cfg->de_00 + tbl.evib[s]);
+            sfc[n_keep] = fc;
+            sint[n_keep] = inten;
+            n_keep++;
+        }
+    }
+    out->nstates = n_keep;
+    out->ngrid = cfg->ngrid;
+    out->fc_00 = fc_00;
+    out->fc_sum = fc_sum;
+    if (n_keep > 0) {
+        out->stick_e = malloc((size_t)n_keep * sizeof(double));
+        out->stick_fc = malloc((size_t)n_keep * sizeof(double));
+        out->stick_int = malloc((size_t)n_keep * sizeof(double));
+        if (!out->stick_e || !out->stick_fc || !out->stick_int) {
+            gdft_vib_spec_res_free(out);
+            gdft_arena_free(mk);
+            return -1;
+        }
+        memcpy(out->stick_e, se, (size_t)n_keep * sizeof(double));
+        memcpy(out->stick_fc, sfc, (size_t)n_keep * sizeof(double));
+        memcpy(out->stick_int, sint, (size_t)n_keep * sizeof(double));
+    }
+    if (cfg->ngrid > 0) {
+        out->spec = calloc((size_t)cfg->ngrid, sizeof(double));
+        if (!out->spec) {
+            gdft_vib_spec_res_free(out);
+            gdft_arena_free(mk);
+            return -1;
+        }
+        for (int g = 0; g < cfg->ngrid; g++) {
+            const double wg = cfg->omega_grid[g];
+            double acc = 0.0;
+            for (int s = 0; s < n_keep; s++)
+                acc += sint[s] * vib_lineshape(wg - se[s], cfg->broaden, cfg->lineshape);
+            out->spec[g] = acc;
+        }
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
+int gdft_vib_isc_rate(const gdft_vib_spec_cfg *cfg, double h_so_ha, double *rate_s_inv) {
+    if (!cfg || !rate_s_inv || cfg->nmode <= 0 || cfg->broaden <= 0.0
+        || !cfg->w_init || !cfg->w_final || !cfg->j_dusch || !cfg->k_shift)
+        return -1;
+    GDFT_SPAN_STAGE(sp, "prop", "vib_isc");
+    const gdft_mark mk = gdft_arena_mark();
+    vib_table tbl = { 0 };
+    double fc_00 = 0.0;
+    if (vib_build_table(cfg, 0, &tbl, &fc_00) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    double dos = 0.0;
+    for (int s = 0; s < tbl.nstates; s++) {
+        const double fc = tbl.ov[s] * tbl.ov[s];
+        dos += fc * vib_lineshape(cfg->de_00 - tbl.evib[s], cfg->broaden, cfg->lineshape);
+    }
+    *rate_s_inv = _VIB_AU_TO_S_INV * _VIB_TWO_PI * (h_so_ha * h_so_ha) * dos;
+    gdft_arena_free(mk);
+    return 0;
+}
+
+int gdft_vib_ic_rate(const gdft_vib_spec_cfg *cfg, const double *nac_mode, double *rate_s_inv) {
+    if (!cfg || !nac_mode || !rate_s_inv || cfg->nmode <= 0 || cfg->broaden <= 0.0
+        || !cfg->w_init || !cfg->w_final || !cfg->j_dusch || !cfg->k_shift)
+        return -1;
+    GDFT_SPAN_STAGE(sp, "prop", "vib_ic");
+    const gdft_mark mk = gdft_arena_mark();
+    vib_table tbl = { 0 };
+    double fc_00 = 0.0;
+    if (vib_build_table(cfg, 1, &tbl, &fc_00) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    const int nmode = cfg->nmode;
+    uint8_t *scr = gdft_take((size_t)nmode * sizeof(uint8_t));
+    if (!scr) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    double sum = 0.0;
+    for (int s = 0; s < tbl.nstates; s++) {
+        const uint8_t *v = tbl.occ + (size_t)s * nmode;
+        int qtot = 0;
+        for (int k = 0; k < nmode; k++)
+            qtot += v[k];
+        if (qtot > cfg->max_quanta)
+            continue;
+        memcpy(scr, v, (size_t)nmode);
+        double v_ic = 0.0;
+        for (int k = 0; k < nmode; k++) {
+            if (nac_mode[k] == 0.0)
+                continue;
+            double d_ov = 0.0;
+            scr[k]++;
+            const int ip = vib_table_find(&tbl, scr);
+            scr[k]--;
+            if (ip >= 0)
+                d_ov += sqrt((double)(scr[k] + 1)) * tbl.ov[ip];
+            if (scr[k] > 0) {
+                scr[k]--;
+                const int im = vib_table_find(&tbl, scr);
+                scr[k]++;
+                if (im >= 0)
+                    d_ov -= sqrt((double)scr[k]) * tbl.ov[im];
+            }
+            v_ic -= nac_mode[k] * sqrt(0.5 * cfg->w_final[k]) * d_ov;
+        }
+        sum += (v_ic * v_ic) * vib_lineshape(cfg->de_00 - tbl.evib[s], cfg->broaden, cfg->lineshape);
+    }
+    *rate_s_inv = _VIB_AU_TO_S_INV * _VIB_TWO_PI * sum;
+    gdft_arena_free(mk);
+    return 0;
+}
+
 /* Franck-Condon / Herzberg-Teller Duschinsky vibronic spectrum from GS & ES modes. */
 int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const double *masses, const double *xyz_gs,
     const double *xyz_ex, const double *modes_gs, const double *modes_ex, const double *wnum_ex,
     double de_00, int mode_kind, double *hr_fac, double *band_wnum, double *band_int) {
-    if (!bl || !masses || !xyz_gs || !xyz_ex || !modes_gs || !modes_ex || !wnum_ex || !hr_fac || !band_wnum || !band_int || nmode <= 0)
+    if (!bl || !masses || !xyz_gs || !xyz_ex || !modes_gs || !modes_ex || !wnum_ex
+        || !hr_fac || !band_wnum || !band_int || nmode <= 0)
         return -1;
-    const int nx = 3 * natm;
     const gdft_mark mark = gdft_arena_mark();
-    double *jmat = gdft_take((size_t)(nmode * nmode) * sizeof(double));
-    double *dx = gdft_take((size_t)nx * sizeof(double));
+    double *jmat = gdft_take((size_t)nmode * nmode * sizeof(double));
     double *kvec = gdft_take((size_t)nmode * sizeof(double));
-    if (!jmat || !dx || !kvec) {
+    double *w_au = gdft_take((size_t)nmode * sizeof(double));
+    double *c_f = gdft_take((size_t)nmode * nmode * sizeof(double));
+    double *d_f = gdft_take((size_t)nmode * sizeof(double));
+    if (!jmat || !kvec || !w_au || !c_f || !d_f) {
         gdft_arena_free(mark);
         return -1;
     }
-    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nmode, nmode, nx, 1.0, modes_ex, nx, modes_gs, nx, 0.0, jmat, nmode);
-    for (int a = 0; a < nx; a++)
-        dx[a] = (xyz_gs[a] - xyz_ex[a]) * sqrt(masses[a / 3] * (double)_AMU_TO_ME);
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmode, 1, nx, 1.0, modes_ex, nx, dx, 1, 0.0, kvec, 1);
-    double sum_s = 0.0;
-    for (int i = 0; i < nmode; i++) {
-        const double wi = fabs((double)wnum_ex[i]) / _AU_TO_CM;
-        const double s = 0.5 * wi * (double)kvec[i] * (double)kvec[i];
-        hr_fac[i] = s;
-        sum_s += s;
+    if (gdft_vib_duschinsky(natm, nmode, masses, xyz_gs, xyz_ex, modes_gs, modes_ex, jmat, kvec) != 0) {
+        gdft_arena_free(mark);
+        return -1;
     }
-    const double fc_00 = exp(-sum_s);
-    const double ht_scale = (mode_kind >= 2) ? 0.05 : 0.0;
     for (int i = 0; i < nmode; i++) {
-        band_wnum[i] = de_00 * _AU_TO_CM + (double)wnum_ex[i];
-        band_int[i] = (mode_kind == 3 ? ht_scale : fc_00 * hr_fac[i] + ht_scale);
+        const double wi = fmax(fabs(wnum_ex[i]) / _AU_TO_CM, 1e-6);
+        w_au[i] = wi;
+        hr_fac[i] = 0.5 * wi * kvec[i] * kvec[i];
+    }
+    double ov_00 = 0.0;
+    if (vib_sharp_rosenstock(nmode, w_au, w_au, jmat, kvec, c_f, d_f, &ov_00) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    const double fc_00 = ov_00 * ov_00;
+    for (int i = 0; i < nmode; i++) {
+        const double ov_1 = d_f[i] * ov_00;
+        const double fc_1 = ov_1 * ov_1;
+        const double ht_1 = (mode_kind >= 2) ? (fc_00 / (2.0 * w_au[i])) : 0.0;
+        band_wnum[i] = de_00 * _AU_TO_CM + wnum_ex[i];
+        band_int[i] = (mode_kind == 3) ? ht_1 : (fc_1 + ht_1);
     }
     gdft_arena_free(mark);
     return 0;

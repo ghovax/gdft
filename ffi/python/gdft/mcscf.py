@@ -8,6 +8,8 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
+import numpy as np
+
 from . import _ffi as ffi
 from ._bridge import require_lib_g16, require_lib_gdft
 from .errors import GDFTValidationError, check_rc
@@ -181,4 +183,168 @@ UCASSCF = CASSCF
 casscf = SimpleNamespace(CASSCF=CASSCF)
 casci = SimpleNamespace(CASCI=CASCI)
 
-__all__ = ["CASCI", "CASSCF", "MRCI", "UCASSCF", "casci", "casscf"]
+
+class _XmsCaspt2Cfg(ctypes.Structure):
+    _fields_ = [
+        ("nmo", ctypes.c_int),
+        ("ncore", ctypes.c_int),
+        ("ncas", ctypes.c_int),
+        ("nelecas", ctypes.c_int),
+        ("spin", ctypes.c_int),
+        ("nstates", ctypes.c_int),
+        ("nfit", ctypes.c_int),
+        ("nthreads", ctypes.c_int),
+        ("e_nuc", ctypes.c_double),
+        ("shift_real", ctypes.c_double),
+        ("shift_imag", ctypes.c_double),
+        ("ci_tol", ctypes.c_double),
+        ("h1_mo", ctypes.POINTER(ctypes.c_double)),
+        ("b_mo", ctypes.POINTER(ctypes.c_double)),
+        ("ref_rot", ctypes.POINTER(ctypes.c_double)),
+    ]
+
+
+class _XmsCaspt2Res(ctypes.Structure):
+    _fields_ = [
+        ("nstates", ctypes.c_int),
+        ("ndet", ctypes.c_int),
+        ("e_cas", ctypes.POINTER(ctypes.c_double)),
+        ("e_pt2", ctypes.POINTER(ctypes.c_double)),
+        ("e_tot", ctypes.POINTER(ctypes.c_double)),
+        ("h_eff", ctypes.POINTER(ctypes.c_double)),
+        ("xms_rot", ctypes.POINTER(ctypes.c_double)),
+        ("f_sa", ctypes.POINTER(ctypes.c_double)),
+    ]
+
+
+def _bind_xms_caspt2(lib: Any) -> Any:
+    if not getattr(lib, "_gdft_xms_bound", False):
+        lib.gdft_xms_caspt2_cfg_init.argtypes = [ctypes.POINTER(_XmsCaspt2Cfg)]
+        lib.gdft_xms_caspt2_cfg_init.restype = None
+        lib.gdft_xms_caspt2_run.argtypes = [ctypes.POINTER(_XmsCaspt2Cfg), ctypes.POINTER(_XmsCaspt2Res)]
+        lib.gdft_xms_caspt2_run.restype = ctypes.c_int
+        lib.gdft_xms_caspt2_res_free.argtypes = [ctypes.POINTER(_XmsCaspt2Res)]
+        lib.gdft_xms_caspt2_res_free.restype = None
+        lib._gdft_xms_bound = True
+    return lib
+
+
+class XMSCASPT2:
+    """Extended multi-state CASPT2 (XMS-CASPT2) driver backed by native C11 kernels."""
+
+    def __init__(
+        self,
+        mf: Any,
+        ncas: int,
+        nelecas: int | tuple[int, int],
+        *,
+        nstates: int = 1,
+        shift_real: float = 0.0,
+        shift_imag: float = 0.0,
+        ci_tol: float = 1e-12,
+        nthreads: int = 0,
+    ) -> None:
+        self._scf = mf
+        self.mol = mf.mol
+        self.ncas = int(ncas)
+        if isinstance(nelecas, tuple):
+            self.nelecas = int(nelecas[0]) + int(nelecas[1])
+            self.spin = int(nelecas[0]) - int(nelecas[1])
+        else:
+            self.nelecas = int(nelecas)
+            self.spin = int(getattr(self.mol, "spin", 0))
+        self.nstates = int(nstates)
+        self.shift_real = float(shift_real)
+        self.shift_imag = float(shift_imag)
+        self.ci_tol = float(ci_tol)
+        self.nthreads = int(nthreads)
+        self.e_cas: np.ndarray = np.empty(0, dtype=np.float64)
+        self.e_pt2: np.ndarray = np.empty(0, dtype=np.float64)
+        self.e_tot: np.ndarray = np.empty(0, dtype=np.float64)
+        self.h_eff: np.ndarray = np.empty((0, 0), dtype=np.float64)
+        self.xms_rot: np.ndarray = np.empty((0, 0), dtype=np.float64)
+        self.f_sa: np.ndarray = np.empty((0, 0), dtype=np.float64)
+        self.converged = False
+
+    def kernel(
+        self,
+        *,
+        h1_mo: np.ndarray | None = None,
+        b_mo: np.ndarray | None = None,
+        e_nuc: float | None = None,
+        ncore: int | None = None,
+        ref_rot: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Run XMS-CASPT2 and return total state energies in Hartree."""
+        if h1_mo is None or b_mo is None:
+            if getattr(self._scf, "mo_coeff", None) is None:
+                self._scf.kernel()
+            c_mo = np.ascontiguousarray(self._scf.mo_coeff, dtype=np.float64)
+            nao, nmo = c_mo.shape
+            h1_ao = np.ascontiguousarray(self._scf.get_hcore(), dtype=np.float64)
+            h1_mo = np.ascontiguousarray(c_mo.T @ h1_ao @ c_mo, dtype=np.float64)
+            eri_ao = np.ascontiguousarray(self.mol.intor("int2e"), dtype=np.float64).reshape(nao * nao, nao * nao)
+            w_eig, v_eig = np.linalg.eigh(eri_ao)
+            keep = w_eig > 1e-14
+            b_ao = (v_eig[:, keep] * np.sqrt(w_eig[keep])).T.reshape(-1, nao, nao)
+            b_mo = np.ascontiguousarray(np.einsum("Puv,up,vq->Ppq", b_ao, c_mo, c_mo, optimize=True), dtype=np.float64)
+            if e_nuc is None:
+                e_nuc = float(self._scf.energy_nuc())
+        else:
+            h1_mo = np.ascontiguousarray(h1_mo, dtype=np.float64)
+            b_mo = np.ascontiguousarray(b_mo, dtype=np.float64)
+            nmo = int(h1_mo.shape[0])
+            if e_nuc is None:
+                e_nuc = float(self._scf.energy_nuc()) if self._scf is not None else 0.0
+
+        nfit = int(b_mo.shape[0])
+        if ncore is None:
+            nelec = int(self.mol.nelectron) if self.mol is not None else self.nelecas
+            ncore = (nelec - self.nelecas) // 2
+
+        lib = _bind_xms_caspt2(require_lib_gdft())
+        cfg = _XmsCaspt2Cfg()
+        lib.gdft_xms_caspt2_cfg_init(ctypes.byref(cfg))
+        cfg.nmo = nmo
+        cfg.ncore = int(ncore)
+        cfg.ncas = self.ncas
+        cfg.nelecas = self.nelecas
+        cfg.spin = self.spin
+        cfg.nstates = self.nstates
+        cfg.nfit = nfit
+        cfg.nthreads = self.nthreads
+        cfg.e_nuc = float(e_nuc)
+        cfg.shift_real = self.shift_real
+        cfg.shift_imag = self.shift_imag
+        cfg.ci_tol = self.ci_tol
+        cfg.h1_mo = h1_mo.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        cfg.b_mo = b_mo.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        rot_arr = None
+        if ref_rot is not None:
+            rot_arr = np.ascontiguousarray(ref_rot, dtype=np.float64)
+            cfg.ref_rot = rot_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+
+        res = _XmsCaspt2Res()
+        rc = lib.gdft_xms_caspt2_run(ctypes.byref(cfg), ctypes.byref(res))
+        try:
+            if rc != 0:
+                raise RuntimeError(f"gdft_xms_caspt2_run failed with rc={rc}")
+            ns = int(res.nstates)
+            self.e_cas = np.ctypeslib.as_array(res.e_cas, shape=(ns,)).copy()
+            self.e_pt2 = np.ctypeslib.as_array(res.e_pt2, shape=(ns,)).copy()
+            self.e_tot = np.ctypeslib.as_array(res.e_tot, shape=(ns,)).copy()
+            self.h_eff = np.ctypeslib.as_array(res.h_eff, shape=(ns, ns)).copy()
+            self.xms_rot = np.ctypeslib.as_array(res.xms_rot, shape=(ns, ns)).copy()
+            self.f_sa = np.ctypeslib.as_array(res.f_sa, shape=(nmo, nmo)).copy()
+            self.converged = True
+        finally:
+            lib.gdft_xms_caspt2_res_free(ctypes.byref(res))
+        return self.e_tot
+
+    def run(self, **kwargs: Any) -> XMSCASPT2:
+        """Execute kernel and return self."""
+        self.kernel(**kwargs)
+        return self
+
+
+__all__ = ["CASCI", "CASSCF", "MRCI", "UCASSCF", "XMSCASPT2", "casci", "casscf"]
