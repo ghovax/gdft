@@ -1,5 +1,6 @@
 /* Wavefunction stability analysis (Davidson on the orbital Hessian) and Stable=Opt re-optimization. */
 #include "../priv.h"
+#include "../../../include/gdft/gdft_la.h"
 #include "../td/td.h"
 #include "gdft_arena.h"
 
@@ -309,50 +310,47 @@ static int stab_hvp(stab_t *s, const double *x, double *hx) {
     return 0;
 }
 
+static int stab_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    stab_t *s = vctx;
+    for (int64_t k = 0; k < nvec; k++) {
+        if (stab_hvp(s, x + k * s->dim, ax + k * s->dim))
+            return -1;
+    }
+    return 0;
+}
+
 static int run_dav(stab_t *s, double *out_eig, double *out_vec) {
     const int64_t dim = s->dim;
     if (dim <= 0)
         return *out_eig = 0.0, 0;
-    const int64_t maxk = dim < STAB_MAXDAV ? dim : STAB_MAXDAV;
-    double *diag = malloc((size_t)dim * sizeof(double));
-    double *basis = malloc((size_t)(maxk * dim) * sizeof(double));
-    double *prods = malloc((size_t)(maxk * dim) * sizeof(double));
-    double *cand = malloc((size_t)dim * sizeof(double));
-    if (!diag || !basis || !prods || !cand)
-        return free(diag), free(basis), free(prods), free(cand), -1;
-
-    int64_t off = 0, best = 0;
-    double min_d = 1e30;
+    const gdft_mark am = gdft_arena_mark();
+    double *diag = gdft_take((size_t)dim * sizeof(double));
+    int64_t off = 0;
     const int nloop = s->triplet ? 1 : s->ns;
     for (int sp = 0; sp < nloop; sp++) {
         const int64_t o = s->no[sp], v = s->nv[sp];
         const double *es = s->w->eps + (s->triplet ? 0 : sp * s->n);
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
-                double d = (double)(es[o + a] - es[i]);
-                if (d < STAB_FLR)
-                    d = STAB_FLR;
-                diag[off] = d;
-                if (d < min_d)
-                    min_d = d, best = off;
-                off++;
+                double d = es[o + a] - es[i];
+                diag[off++] = d < STAB_FLR ? STAB_FLR : d;
             }
     }
-    memset(basis, 0, (size_t)dim * sizeof(double));
-    basis[best] = 1.0;
-    int status = 0, conv = 0;
-    double curv = 0.0, cnorm = 0.0;
-    for (int64_t k = 1; k <= maxk && !status; k++) {
-        status = stab_hvp(s, basis + (k - 1) * dim, prods + (k - 1) * dim);
-        if (!status)
-            status = gdft_dav_step(s->job->bl, k, dim, basis, prods, diag, STAB_FLR, STAB_TOL, &curv, out_vec, cand,
-                &cnorm, &conv);
-        if (conv || k == maxk || cnorm <= STAB_TOL)
-            break;
-        memcpy(basis + k * dim, cand, (size_t)dim * sizeof(double));
-    }
-    *out_eig = curv;
-    free(diag), free(basis), free(prods), free(cand);
+    const gdft_dav_cfg cfg = {
+        .nroots = 1,
+        .ntrack = 1,
+        .maxsub = dim < STAB_MAXDAV ? dim : STAB_MAXDAV,
+        .maxit = STAB_MAXDAV,
+        .tol = STAB_TOL,
+        .precond_flr = STAB_FLR,
+        .orth_tol = 1e-12,
+        .probe_tol = 0.0,
+        .use_max_norm = 0,
+        .nthreads = s->job->nthreads,
+    };
+    const int status = gdft_krylov_davidson(s->job->bl, dim, stab_matvec, s, diag, NULL, 0, &cfg,
+        out_eig, out_vec, NULL, NULL);
+    gdft_arena_free(am);
     return status;
 }
 

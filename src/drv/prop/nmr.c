@@ -3,6 +3,7 @@
 #include "../../../include/gdft/gdft_resp.h"
 #include "../priv.h"
 #include "gdft_analysis.h"
+#include "../../../include/gdft/gdft_la.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "gdft_scratch.h"
@@ -433,6 +434,52 @@ static int nmr_build_rhs(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
 }
 
 /* Preconditioned conjugate-gradient magnetic CPHF solver using unified BLAS-3 DF exchange. */
+typedef struct {
+    const gdft_wfn *w;
+    const gdft_blas *bl;
+    const double *occ, *virt;
+    int64_t n, o, v, vo, nn;
+    double hyb_x, hyb_lr;
+    int nth;
+    double *tmp, *right, *ex_d, *ex_lr, *k_ao, *k_mo;
+} nmr_cphf_ctx;
+
+static int nmr_cphf_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    nmr_cphf_ctx *ctx = vctx;
+    const gdft_wfn *w = ctx->w;
+    const gdft_blas *bl = ctx->bl;
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v, vo = ctx->vo, nn = ctx->nn;
+    for (int64_t b = 0; b < nvec; b++)
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, v, 1.0, ctx->virt, v, x + b * vo, o, 0.0,
+            ctx->right + b * n * o, o);
+    memset(ctx->ex_d, 0, (size_t)(nvec * nn) * sizeof(double));
+    if (ctx->hyb_x != 0.0 && w->dfb && !w->df.pack)
+        gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, ctx->occ, o, ctx->right, nvec, _NMR_TK_BLK, ctx->ex_d, ctx->nth);
+    if (ctx->ex_lr) {
+        memset(ctx->ex_lr, 0, (size_t)(nvec * nn) * sizeof(double));
+        gdft_df_tk(bl, w->df_lr.store, w->df_lr.mf.nfit, n, ctx->occ, o, ctx->right, nvec, _NMR_TK_BLK, ctx->ex_lr, ctx->nth);
+    }
+    for (int64_t b = 0; b < nvec; b++) {
+        for (int64_t i = 0; i < n; i++)
+            for (int64_t j = 0; j < n; j++) {
+                const double mij = ctx->hyb_x * ctx->ex_d[b * nn + i * n + j]
+                    + (ctx->ex_lr ? ctx->hyb_lr * ctx->ex_lr[b * nn + i * n + j] : 0.0);
+                const double mji = ctx->hyb_x * ctx->ex_d[b * nn + j * n + i]
+                    + (ctx->ex_lr ? ctx->hyb_lr * ctx->ex_lr[b * nn + j * n + i] : 0.0);
+                ctx->k_ao[b * nn + i * n + j] = 2.0 * (mji - mij);
+            }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, ctx->k_ao + b * nn, n, ctx->occ, o, 0.0, ctx->tmp, o);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, o, n, 1.0, ctx->virt, v, ctx->tmp, o, 0.0, ctx->k_mo + b * vo, o);
+        for (int64_t a = 0; a < v; a++)
+            for (int64_t i = 0; i < o; i++) {
+                const double g = w->eps[o + a] - w->eps[i];
+                const int64_t idx = b * vo + a * o + i;
+                ax[idx] = g * x[idx] - 0.5 * ctx->k_mo[idx];
+            }
+    }
+    return 0;
+}
+
 static int nmr_solve_bpcg(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const double *occ,
     const double *virt, const double *s1_oo, double *rhs, int nth, double *u_vo) {
     const gdft_blas *bl = job->bl;
@@ -462,10 +509,8 @@ static int nmr_solve_bpcg(const gdft_wfn *w, const gdft_job *job, const gdft_mol
     double *k_ao = gdft_take((size_t)(3 * nn) * sizeof(double));
     double *k_mo = gdft_take((size_t)(3 * vo) * sizeof(double));
     double *precond = gdft_take((size_t)vo * sizeof(double));
-    double *resid = gdft_take((size_t)(3 * vo) * sizeof(double));
-    double *dirn = gdft_take((size_t)(3 * vo) * sizeof(double));
-    double *mdir = gdft_take((size_t)(3 * vo) * sizeof(double));
-    if (!tmp || !right || !ex_d || !k_ao || !k_mo || !precond || !resid || !dirn || !mdir) {
+    double *neg_rhs = gdft_take((size_t)(3 * vo) * sizeof(double));
+    if (!tmp || !right || !ex_d || !k_ao || !k_mo || !precond || !neg_rhs) {
         gdft_arena_free(cmark);
         return -1;
     }
@@ -495,63 +540,26 @@ static int nmr_solve_bpcg(const gdft_wfn *w, const gdft_job *job, const gdft_mol
             const double g = w->eps[o + a] - w->eps[i];
             precond[a * o + i] = g > _NMR_GAP_CUT ? 1.0 / g : 0.0;
         }
-    memset(u_vo, 0, (size_t)(3 * vo) * sizeof(double));
-    double gamma[3] = { 0.0, 0.0, 0.0 }, rhs_max = 0.0;
-    for (int b = 0; b < 3; b++) {
-        double g0 = 0.0;
-        for (int64_t k = 0; k < vo; k++) {
-            const double r0 = -rhs[b * vo + k];
-            const double ar = fabs(r0);
-            if (ar > rhs_max)
-                rhs_max = ar;
-            resid[b * vo + k] = r0;
-            dirn[b * vo + k] = r0 * precond[k];
-            g0 += r0 * dirn[b * vo + k];
-        }
-        gamma[b] = g0;
-    }
-    const double nmr_tol = (job->nmr_tol > 0.0 ? job->nmr_tol : _NMR_CPHF_TOL) * (1.0 + rhs_max);
-    for (int it = 0; it < _NMR_CPHF_MAXIT; it++) {
-        double rmax = 0.0;
-        for (int64_t k = 0; k < 3 * vo; k++) {
-            const double ar = fabs(resid[k]);
-            if (ar > rmax)
-                rmax = ar;
-        }
-        if (rmax <= nmr_tol)
-            break;
-        for (int b = 0; b < 3; b++)
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, v, 1.0, virt, v, dirn + b * vo, o, 0.0,
-                right + b * n * o, o);
-        memset(ex_d, 0, (size_t)(3 * nn) * sizeof(double));
-        if (hyb_x != 0.0 && w->dfb && !w->df.pack)
-            gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, occ, o, right, 3, _NMR_TK_BLK, ex_d, nth);
-        if (ex_lr) {
-            memset(ex_lr, 0, (size_t)(3 * nn) * sizeof(double));
-            gdft_df_tk(bl, w->df_lr.store, w->df_lr.mf.nfit, n, occ, o, right, 3, _NMR_TK_BLK, ex_lr, nth);
-        }
-        for (int b = 0; b < 3; b++) {
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j < n; j++) {
-                    const double mij = hyb_x * ex_d[b * nn + i * n + j]
-                        + (ex_lr ? hyb_lr * ex_lr[b * nn + i * n + j] : 0.0);
-                    const double mji = hyb_x * ex_d[b * nn + j * n + i]
-                        + (ex_lr ? hyb_lr * ex_lr[b * nn + j * n + i] : 0.0);
-                    k_ao[b * nn + i * n + j] = 2.0 * (mji - mij);
-                }
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, k_ao + b * nn, n, occ, o, 0.0, tmp, o);
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, o, n, 1.0, virt, v, tmp, o, 0.0, k_mo + b * vo, o);
-            for (int64_t a = 0; a < v; a++)
-                for (int64_t i = 0; i < o; i++) {
-                    const double g = w->eps[o + a] - w->eps[i];
-                    const int64_t idx = b * vo + a * o + i;
-                    mdir[idx] = g * dirn[idx] - 0.5 * k_mo[idx];
-                }
-        }
-        gdft_bpcg_step(vo, precond, mdir, 1e-30, u_vo, resid, dirn, gamma);
-    }
+    for (int64_t k = 0; k < 3 * vo; k++)
+        neg_rhs[k] = -rhs[k];
+
+    nmr_cphf_ctx mctx = {
+        .w = w, .bl = bl, .occ = occ, .virt = virt,
+        .n = n, .o = o, .v = v, .vo = vo, .nn = nn,
+        .hyb_x = hyb_x, .hyb_lr = hyb_lr, .nth = nth,
+        .tmp = tmp, .right = right, .ex_d = ex_d, .ex_lr = ex_lr, .k_ao = k_ao, .k_mo = k_mo,
+    };
+    const gdft_bpcg_cfg cfg = {
+        .maxit = _NMR_CPHF_MAXIT,
+        .tol = job->nmr_tol > 0.0 ? job->nmr_tol : _NMR_CPHF_TOL,
+        .denom_flr = 1e-30,
+        .use_max_norm = 1,
+        .rel_tol = 1,
+        .nthreads = nth,
+    };
+    const int status = gdft_krylov_bpcg(bl, vo, 3, nmr_cphf_matvec, &mctx, precond, neg_rhs, &cfg, u_vo, NULL);
     gdft_arena_free(cmark);
-    return 0;
+    return status;
 }
 
 /* Coupled magnetic-field GIAO CPHF solver: computes U^(1),b_{vo} (3, v, o), S^(1),b_{oo} (3, o, o),

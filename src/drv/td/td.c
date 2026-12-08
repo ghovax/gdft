@@ -1,6 +1,7 @@
 /* Block Davidson for singlet and triplet TDA and TD roots of a closed-shell wave function, their transition moments,
  * oscillator strengths and leading orbital pairs. */
 #include "gdft_arena.h"
+#include "../../../include/gdft/gdft_la.h"
 #include "../../../include/gdft/gdft_pg.h"
 #include "td.h"
 #include "../../../include/gdft/gdft_resp.h"
@@ -77,6 +78,49 @@ static void rotate_rows(const gdft_blas *bl, const double *q, int64_t k, int64_t
     memcpy(rows, work, (size_t)(k * dim) * sizeof(double));
 }
 
+typedef struct {
+    td_op *op;
+    int triplet;
+    int64_t ns;
+    int64_t dim;
+    double tol;
+} td_tda_ctx;
+
+static int td_tda_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    td_tda_ctx *ctx = vctx;
+    return td_apply(ctx->op, nvec, x, ctx->triplet, 0, ax, NULL);
+}
+
+static void td_tda_iter_cb(void *vctx, int iter, int64_t sub_dim, int64_t nnew, int64_t cap,
+    const double *evals, const double *deltas, int done) {
+    td_tda_ctx *ctx = vctx;
+    double max_res = 0.0;
+    for (int64_t s = 0; s < ctx->ns; s++)
+        if (deltas[s] > max_res)
+            max_res = deltas[s];
+    if (ctx->ns > 0)
+        GDFT_COUNTER("td_e1", evals[0] * 27.211386245988);
+    GDFT_COUNTER("td_sub", (double)sub_dim);
+    GDFT_COUNTER("td_res", max_res);
+    gdft_trc_flush();
+    if (ctx->op->job->on_td) {
+        const gdft_td_iter info = {
+            .mult = ctx->triplet ? 3 : 1,
+            .iter = iter,
+            .dim = sub_dim,
+            .nnew = nnew,
+            .cap = cap,
+            .npair = ctx->dim,
+            .nroot = (int)ctx->ns,
+            .ha = evals,
+            .delta = deltas,
+            .tol = ctx->tol,
+            .done = done,
+        };
+        ctx->op->job->on_td(ctx->op->job->td_ctx, &info);
+    }
+}
+
 static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *out) {
     GDFT_SPAN_FN("excited");
     GDFT_SPAN_N("nstates", want);
@@ -118,6 +162,31 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     double *c_plus = coeff, *c_minus = coeff + cap * gcap;
     const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : TD_MAXIT;
     const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (op->job->td_tol > 0.0 ? op->job->td_tol : TD_RESID);
+    if (!paired) {
+        td_tda_ctx tctx = { .op = op, .triplet = triplet, .ns = ns, .dim = dim, .tol = TD_RESID };
+        const gdft_dav_cfg cfg = {
+            .nroots = ns,
+            .ntrack = track,
+            .maxsub = cap,
+            .maxit = maxit,
+            .tol = resid_tol,
+            .precond_flr = 0.1,
+            .orth_tol = TD_ORTH,
+            .probe_tol = TD_PROBE,
+            .use_max_norm = 1,
+            .nthreads = nthreads,
+            .on_iter = td_tda_iter_cb,
+            .on_iter_ctx = &tctx,
+        };
+        int nconv = 0;
+        status = gdft_krylov_davidson(bl, dim, td_tda_matvec, &tctx, op->gaps, basis, size, &cfg,
+            out->energy, out->plus, NULL, &nconv);
+        if (!status) {
+            out->cnt = ns;
+            out->unconv = (int)ns - nconv;
+        }
+        goto done;
+    }
     for (int it = 0; it < maxit; it++) {
         const int64_t nnew = size - fresh;
         if (nnew > 0 && td_apply(op, nnew, basis + fresh * dim, triplet, paired, img + fresh * dim, paired ? imgm + fresh * dim : NULL))
@@ -1285,6 +1354,10 @@ static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, int paire
     return st ? -1 : 0;
 }
 
+static int utd_tda_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    return utd_apply((const utd_op *)vctx, nvec, x, 0, ax, NULL);
+}
+
 static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
     gdft_res *res) {
     GDFT_SPAN_FN("excited");
@@ -1343,6 +1416,26 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     const int maxit = job->td_maxit > 0 ? job->td_maxit : TD_MAXIT;
     const double resid_tol = job->td_conv > 0.0 ? job->td_conv : (job->td_tol > 0.0 ? job->td_tol : TD_RESID);
     int open = 0;
+    if (!paired) {
+        const gdft_dav_cfg cfg = {
+            .nroots = ns,
+            .ntrack = track,
+            .maxsub = cap,
+            .maxit = maxit,
+            .tol = resid_tol,
+            .precond_flr = 0.1,
+            .orth_tol = TD_ORTH,
+            .probe_tol = TD_PROBE,
+            .use_max_norm = 1,
+            .nthreads = nthreads,
+        };
+        int nconv = 0;
+        if (gdft_krylov_davidson(bl, dim, utd_tda_matvec, &u, u.gaps, basis, size, &cfg,
+                energy, plus, NULL, &nconv))
+            goto done;
+        open = (int)ns - nconv;
+        track = ns;
+    } else
     for (int it = 0; it < maxit; it++) {
         const int64_t nnew = size - fresh;
         if (nnew > 0 && utd_apply(&u, nnew, basis + fresh * dim, paired, img + fresh * dim, paired ? imgm + fresh * dim : NULL))
