@@ -530,7 +530,7 @@ typedef enum {
  * @param[in] job Job descriptor carrying geometry, basis, `gdft_cint` (`prinvxp`), and thread count.
  * @param[in] dm_ao Optional total SCF AO density matrix `P`, shape `(n, n)`, used by `GDFT_SOC_SOMF`.
  * @param[in] mode Spin-orbit operator mode (`GDFT_SOC_BP1E`, `GDFT_SOC_ZEFF`, or `GDFT_SOC_SOMF`).
- * @param[in] fn_p1vxp1 Optional `libcint` function address for `int2e_p1vxp1_sph` / `int2e_p1vxp1_cart` (0 falls back to Boettger screening).
+ * @param[in] fn_p1vxp1 Optional `libcint` function address for `int2e_p1vxp1_sph` / `int2e_p1vxp1_cart` (required non-zero for `GDFT_SOC_SOMF`; ignored for 1-electron modes).
  * @param[out] h_so_xyz Output real antisymmetric AO spin-orbit matrices, shape `(3, n, n)`.
  * @return 0 on success, or non-zero on error.
  */

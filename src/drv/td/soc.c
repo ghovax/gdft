@@ -2,6 +2,7 @@
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_blas.h"
 #include "gdft/gdft_excited.h"
+#include "gdft/gdft_trc.h"
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -23,7 +24,7 @@ static void _soc_ao2mo(const gdft_blas *bl, int64_t n, int64_t m1, int64_t m2,
  *   m_s =  0: V_z                          = (0   + i vz)
  *   m_s = +1: -(1/sqrt(2)) * (V_x - i V_y) = (-vy - i vx) / sqrt(2)
  */
-static inline void _soc_cart_to_sph(double vx, double vy, double vz, double *re3, double *im3, double *rms_cm) {
+static inline void _soc_cart_sph(double vx, double vy, double vz, double *re3, double *im3, double *rms_cm) {
     re3[0] = -_SOC_INV_SQRT2 * vy;
     im3[0] = _SOC_INV_SQRT2 * vx;
     re3[1] = 0.0;
@@ -39,6 +40,7 @@ int gdft_soc_st(const void *blas, int64_t n, int64_t nocc, int64_t nvirt,
     const double *x_sing, const double *y_sing,
     const double *x_trip, const double *y_trip,
     double *soc_re, double *soc_im, double *soc_rms_cm) {
+    GDFT_SPAN_STAGE(sp, "excited", "soc_st");
     if (!blas || !c_occ || !c_virt || !h_so_xyz || !x_trip || !soc_re || !soc_im || !soc_rms_cm)
         return -1;
     if (n <= 0 || nocc <= 0 || nvirt <= 0 || n_trip <= 0 || n_sing < 0)
@@ -91,7 +93,7 @@ int gdft_soc_st(const void *blas, int64_t n, int64_t nocc, int64_t nvirt,
                 vc[c] = _SOC_INV_SQRT2 * dot;
             }
             const int64_t idx = j;
-            _soc_cart_to_sph(vc[0], vc[1], vc[2], soc_re + 3 * idx, soc_im + 3 * idx, soc_rms_cm + idx);
+            _soc_cart_sph(vc[0], vc[1], vc[2], soc_re + 3 * idx, soc_im + 3 * idx, soc_rms_cm + idx);
         }
         row_off = 1;
     }
@@ -125,7 +127,7 @@ int gdft_soc_st(const void *blas, int64_t n, int64_t nocc, int64_t nvirt,
                 vc[c] = 0.5 * dot;
             }
             const int64_t idx = (row_off + i) * n_trip + j;
-            _soc_cart_to_sph(vc[0], vc[1], vc[2], soc_re + 3 * idx, soc_im + 3 * idx, soc_rms_cm + idx);
+            _soc_cart_sph(vc[0], vc[1], vc[2], soc_re + 3 * idx, soc_im + 3 * idx, soc_rms_cm + idx);
         }
     }
 

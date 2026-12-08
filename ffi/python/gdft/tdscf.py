@@ -384,6 +384,7 @@ class ADC2:
         self.mult: np.ndarray = np.empty(0, dtype=np.int32)
 
     def kernel(self, nroots: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Compute DF-ADC(2) excitation energies (Hartree) and normalized singles amplitudes."""
         from ._intor import _init_c_job, build_df_factors
 
         if nroots is not None:
@@ -470,13 +471,16 @@ class ADC2:
         return self.e, self.xy
 
     def run(self, *args: Any, **kwargs: Any) -> ADC2:
+        """Run the DF-ADC(2) solver and return self."""
         self.kernel(*args, **kwargs)
         return self
 
     def oscillator_strength(self) -> np.ndarray:
+        """Return 1st-order dimensionless oscillator strengths for converged roots."""
         return self.osc.copy()
 
     def transition_dipole(self) -> np.ndarray:
+        """Return 1st-order transition dipole moments in atomic units, shape `(nstates, 3)`."""
         return self.trans_dip.copy()
 
 

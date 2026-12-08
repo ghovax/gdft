@@ -1,6 +1,7 @@
 /* Relativistic EPR Fermi-contact A_iso, Coupled-Perturbed g-Tensor (RMC + GC + OZ/SOC),
  * Pederson-Khanna / Neese D-Tensor Zero-Field Splitting (SOC + SS), and Faraday A/B/C-Term MCD. */
 #include "../../../include/gdft/gdft_resp.h"
+#include "gdft/gdft_trc.h"
 #include "../../../include/gdft/gdft_spec_nqd.h"
 #include "../priv.h"
 #include "gdft_arena.h"
@@ -705,7 +706,10 @@ typedef int (*_soc_cint4_fn)(double *buf, const int *dims, const int *shls,
     const double *env, const void *opt, double *cache);
 
 int gdft_soc_ao_ints(const gdft_job *job, const double *dm_ao, gdft_soc_mode mode, int64_t fn_p1vxp1, double *h_so_xyz) {
+    GDFT_SPAN_STAGE(sp, "prop", "soc_ao");
     if (!job || !job->ci || !job->ci->prinvxp || !h_so_xyz)
+        return -1;
+    if (mode == GDFT_SOC_SOMF && (!dm_ao || fn_p1vxp1 == 0))
         return -1;
     gdft_mol m = { 0 };
     if (gdft_mol_init(&m, job) != 0)
@@ -740,25 +744,8 @@ int gdft_soc_ao_ints(const gdft_job *job, const double *dm_ao, gdft_soc_mode mod
             m.atm, m.natm, m.bas, m.nbas, env_a, nth);
         const double zA = (mode == GDFT_SOC_ZEFF) ? _soc_zeff(m.zval[A]) : (double)m.zval[A];
         const double fac = -pre * zA;
-        if (mode == GDFT_SOC_SOMF && (!dm_ao || fn_p1vxp1 == 0)) {
-            /* Boettger/Hess 1-center atomic screening fallback when 2e integrals or density are omitted. */
-            const double q_scr = (m.zval[A] > 2) ? (1.0 - 2.0 / (double)m.zval[A]) : 1.0;
-            for (int c = 0; c < 3; c++) {
-                double *hc = h_so_xyz + c * nn;
-                const double *wc = w_a + c * nn;
-                for (int64_t mu = 0; mu < n; mu++) {
-                    const int amu = (int)m.sh_atm[m.ao_sh[mu]];
-                    for (int64_t nu = 0; nu < n; nu++) {
-                        const int anu = (int)m.sh_atm[m.ao_sh[nu]];
-                        const double sc = (amu == A && anu == A) ? q_scr : 1.0;
-                        hc[mu * n + nu] += fac * sc * wc[mu * n + nu];
-                    }
-                }
-            }
-        } else {
-            for (int64_t e = 0; e < 3 * nn; e++)
-                h_so_xyz[e] += fac * w_a[e];
-        }
+        for (int64_t e = 0; e < 3 * nn; e++)
+            h_so_xyz[e] += fac * w_a[e];
     }
 
     /* 2-electron 1-center atomic mean-field SOMF-1X screening via int2e_p1vxp1. */
