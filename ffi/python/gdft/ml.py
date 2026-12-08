@@ -15,7 +15,7 @@ _HA_TO_EV = 27.211386245988
 _HA_BOHR_TO_MEV_ANG = (_HA_TO_EV * 1000.0) / _BOHR_TO_ANG
 
 
-def _pair_features_and_jac(coords: np.ndarray, r_centers: np.ndarray, width: float) -> tuple[np.ndarray, np.ndarray]:
+def _pair_features_jac(coords: np.ndarray, r_centers: np.ndarray, width: float) -> tuple[np.ndarray, np.ndarray]:
     """Rotationally/translationally invariant radial pair-basis features phi(R) and exact dphi/dR."""
     natm = coords.shape[0]
     n_rbf = r_centers.shape[0]
@@ -96,7 +96,7 @@ class DeltaMLCommittee:
         rows_list: list[np.ndarray] = []
         y_list: list[float] = []
         for c, e, g in zip(self._xs, self._es, self._fs, strict=True):
-            phi, dphi = _pair_features_and_jac(c, self.r_centers, self.width)
+            phi, dphi = _pair_features_jac(c, self.r_centers, self.width)
             rows_list.append(phi)
             y_list.append(e)
             dof = c.size
@@ -125,7 +125,7 @@ class DeltaMLCommittee:
         if not self._weights:
             g0 = np.zeros_like(coords, dtype=np.float64)
             return 0.0, g0, float("inf"), as_dlpack(g0)
-        phi, dphi = _pair_features_and_jac(coords, self.r_centers, self.width)
+        phi, dphi = _pair_features_jac(coords, self.r_centers, self.width)
         es = np.array([float(phi @ w) for w in self._weights], dtype=np.float64)
         gs = np.array([np.tensordot(w, dphi, axes=(0, 0)) for w in self._weights], dtype=np.float64)
         e_mean = float(np.mean(es))
@@ -229,9 +229,484 @@ class GapGatedDeltaMLDriver:
         return False, float(unc)
 
 
+_MLXC_CB_TYPE = None
+
+
+def _get_mlxc_cb_type() -> Any:
+    import ctypes
+
+    global _MLXC_CB_TYPE
+    if _MLXC_CB_TYPE is None:
+        dp = ctypes.POINTER(ctypes.c_double)
+        _MLXC_CB_TYPE = ctypes.CFUNCTYPE(
+            None,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            dp,
+            dp,
+            dp,
+            dp,
+            dp,
+            dp,
+            dp,
+            dp,
+            dp,
+            ctypes.c_void_p,
+        )
+    return _MLXC_CB_TYPE
+
+
+def _bind_xc_mlxc() -> tuple[Any, Any]:
+    import ctypes
+
+    from ._bridge import require_lib_gdft
+
+    lib = require_lib_gdft()
+    ip = ctypes.POINTER(ctypes.c_int)
+    i64p = ctypes.POINTER(ctypes.c_int64)
+    dp = ctypes.POINTER(ctypes.c_double)
+    vp = ctypes.c_void_p
+
+    fn_ex = lib.gdft_xc_ex_hf
+    fn_ex.argtypes = [
+        vp,
+        ctypes.c_int64,
+        ip,
+        ctypes.c_int,
+        ip,
+        ctypes.c_int,
+        dp,
+        ctypes.c_int64,
+        i64p,
+        ctypes.c_int64,
+        dp,
+        dp,
+        dp,
+        dp,
+        dp,
+        ctypes.c_int64,
+        ctypes.c_int,
+        dp,
+        dp,
+    ]
+    fn_ex.restype = ctypes.c_int
+
+    fn_ml = lib.gdft_xc_mlxc_eval
+    fn_ml.argtypes = [
+        vp,
+        ctypes.c_int64,
+        ip,
+        ctypes.c_int,
+        ip,
+        ctypes.c_int,
+        dp,
+        ctypes.c_int64,
+        i64p,
+        ctypes.c_int64,
+        ctypes.c_int,
+        dp,
+        dp,
+        dp,
+        dp,
+        ctypes.c_int64,
+        ctypes.c_int64,
+        _get_mlxc_cb_type(),
+        vp,
+        ctypes.c_int,
+        dp,
+        dp,
+        dp,
+    ]
+    fn_ml.restype = ctypes.c_int
+    return fn_ex, fn_ml
+
+
+def _cint_rinv_ctx(mol: Any) -> tuple[Any, int, Any]:
+    import ctypes
+
+    from ._intor import _build_cint_tables, _init_c_job, get_blas_ptr
+
+    tbl = _build_cint_tables(mol)
+    job, _inp, _func, keep = _init_c_job(mol)
+    rinv_fn = int(job.ci.contents.rinv)
+    blas_ptr = get_blas_ptr(mol)
+    return tbl, rinv_fn, (job, _inp, _func, keep, blas_ptr, ctypes.cast(blas_ptr, ctypes.c_void_p))
+
+
+def eval_ex_hf(
+    mf: Any,
+    coords: np.ndarray | None = None,
+    weights: np.ndarray | None = None,
+    *,
+    dm: np.ndarray | None = None,
+    vex_hf: np.ndarray | None = None,
+    nthreads: int = 1,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
+    """Evaluate exact-exchange energy density e_x^HF(r) on grid points via C11 gdft_xc_ex_hf.
+
+    When ``vex_hf`` is provided alongside ``weights``, also returns the local-hybrid exact-exchange
+    AO potential matrix ``vpot`` such that ``d(int w vex_hf e_x^HF)/dD = vpot``.
+    """
+    import ctypes
+
+    mol = mf.mol
+    if coords is None:
+        coords, grid_wts = mol.build_grid(level=int(getattr(mf, "grid_level", 3) or 3))
+        if weights is None:
+            weights = grid_wts
+    pts = np.ascontiguousarray(coords, dtype=np.float64).reshape(-1, 3)
+    npt = int(pts.shape[0])
+    dm_arr = np.asarray(mf.dm if dm is None else dm, dtype=np.float64)
+    if dm_arr.ndim == 2:
+        nspin = 1
+        dm_c = np.ascontiguousarray(dm_arr[None, :, :], dtype=np.float64)
+    elif dm_arr.ndim == 3 and dm_arr.shape[0] == 2:
+        nspin = 2
+        dm_c = np.ascontiguousarray(dm_arr, dtype=np.float64)
+    else:
+        raise ValueError(f"unsupported density matrix shape {dm_arr.shape}")
+
+    ao = np.ascontiguousarray(mol.ao_values(pts, deriv=0), dtype=np.float64)
+    tbl, rinv_fn, ctx = _cint_rinv_ctx(mol)
+    blas_vp = ctx[-1]
+    fn_ex, _ = _bind_xc_mlxc()
+
+    atm = np.ascontiguousarray(tbl.atm, dtype=np.int32)
+    bas = np.ascontiguousarray(tbl.bas, dtype=np.int32)
+    env = np.ascontiguousarray(tbl.env, dtype=np.float64)
+    ao_offs = np.ascontiguousarray(tbl.ao_offs, dtype=np.int64)
+    nao = int(ao_offs[-1])
+
+    ex_out = np.zeros((nspin, npt), dtype=np.float64)
+    dp = ctypes.POINTER(ctypes.c_double)
+    ip = ctypes.POINTER(ctypes.c_int)
+    i64p = ctypes.POINTER(ctypes.c_int64)
+
+    wts_c = None
+    vex_c = None
+    vpot_out = None
+    if vex_hf is not None:
+        if weights is None:
+            raise ValueError("weights must be provided when vex_hf is specified")
+        wts_c = np.ascontiguousarray(weights, dtype=np.float64).reshape(npt)
+        vex_arr = np.asarray(vex_hf, dtype=np.float64)
+        vex_c = np.ascontiguousarray(vex_arr.reshape(nspin, npt), dtype=np.float64)
+        vpot_out = np.zeros((nspin, nao, nao), dtype=np.float64)
+
+    rc = fn_ex(
+        blas_vp,
+        ctypes.c_int64(rinv_fn),
+        atm.ctypes.data_as(ip),
+        ctypes.c_int(int(tbl.natm)),
+        bas.ctypes.data_as(ip),
+        ctypes.c_int(int(tbl.nbas)),
+        env.ctypes.data_as(dp),
+        ctypes.c_int64(int(env.size)),
+        ao_offs.ctypes.data_as(i64p),
+        ctypes.c_int64(nspin),
+        dm_c.ctypes.data_as(dp),
+        ao.ctypes.data_as(dp),
+        pts.ctypes.data_as(dp),
+        wts_c.ctypes.data_as(dp) if wts_c is not None else None,
+        vex_c.ctypes.data_as(dp) if vex_c is not None else None,
+        ctypes.c_int64(npt),
+        ctypes.c_int(max(1, int(nthreads))),
+        ex_out.ctypes.data_as(dp),
+        vpot_out.ctypes.data_as(dp) if vpot_out is not None else None,
+    )
+    if rc != 0:
+        raise RuntimeError(f"gdft_xc_ex_hf failed (rc={rc})")
+
+    ex_res = ex_out[0] if nspin == 1 else ex_out
+    if vpot_out is not None:
+        return ex_res, (vpot_out[0] if nspin == 1 else vpot_out)
+    return ex_res
+
+
+def mlxc_eval(
+    mf: Any,
+    model: Callable[[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[Any, ...]],
+    coords: np.ndarray | None = None,
+    weights: np.ndarray | None = None,
+    *,
+    dm: np.ndarray | None = None,
+    xctype: str = "MGGA",
+    use_ex_hf: bool = True,
+    batch_size: int = 1024,
+    nthreads: int = 1,
+) -> tuple[float, np.ndarray, np.ndarray | None]:
+    """Evaluate a batched local-hybrid ML-XC model via C11 gdft_xc_mlxc_eval.
+
+    ``model(rho, sigma, tau, ex_hf)`` receives contiguous float64 chunks of size ``<= batch_size``
+    and returns ``(exc, vrho, vsigma, vtau, vex_hf)`` (entries unused for the chosen ``xctype``
+    may be ``None``). Returns ``(e_xc, v_xc, ex_hf)``.
+    """
+    import ctypes
+
+    key = xctype.strip().upper()
+    lvl_map = {"LDA": 0, "GGA": 1, "MGGA": 2}
+    if key not in lvl_map:
+        raise ValueError(f"unsupported xctype '{xctype}'")
+    level = lvl_map[key]
+
+    mol = mf.mol
+    if coords is None or weights is None:
+        g_coords, g_wts = mol.build_grid(level=int(getattr(mf, "grid_level", 3) or 3))
+        if coords is None:
+            coords = g_coords
+        if weights is None:
+            weights = g_wts
+    pts = np.ascontiguousarray(coords, dtype=np.float64).reshape(-1, 3)
+    wts_c = np.ascontiguousarray(weights, dtype=np.float64).reshape(-1)
+    npt = int(pts.shape[0])
+
+    dm_arr = np.asarray(mf.dm if dm is None else dm, dtype=np.float64)
+    if dm_arr.ndim == 2:
+        nspin = 1
+        dm_c = np.ascontiguousarray(dm_arr[None, :, :], dtype=np.float64)
+    elif dm_arr.ndim == 3 and dm_arr.shape[0] == 2:
+        nspin = 2
+        dm_c = np.ascontiguousarray(dm_arr, dtype=np.float64)
+    else:
+        raise ValueError(f"unsupported density matrix shape {dm_arr.shape}")
+
+    deriv = 1 if level >= 1 else 0
+    ao_raw = np.asarray(mol.ao_values(pts, deriv=deriv), dtype=np.float64)
+    if deriv == 0:
+        ao_c = np.ascontiguousarray(ao_raw[None, :, :], dtype=np.float64)
+    else:
+        ao_c = np.ascontiguousarray(ao_raw, dtype=np.float64)
+
+    tbl, rinv_fn, ctx = _cint_rinv_ctx(mol)
+    blas_vp = ctx[-1]
+    _, fn_ml = _bind_xc_mlxc()
+
+    atm = np.ascontiguousarray(tbl.atm, dtype=np.int32)
+    bas = np.ascontiguousarray(tbl.bas, dtype=np.int32)
+    env = np.ascontiguousarray(tbl.env, dtype=np.float64)
+    ao_offs = np.ascontiguousarray(tbl.ao_offs, dtype=np.int64)
+    nao = int(ao_offs[-1])
+
+    err_box: list[BaseException | None] = [None]
+
+    def _as_np(val: Any) -> np.ndarray | None:
+        if val is None:
+            return None
+        if hasattr(val, "detach"):
+            val = val.detach().cpu().numpy()
+        return np.asarray(val, dtype=np.float64)
+
+    def _cb(
+        np_b: int,
+        ns_b: int,
+        rho_p: Any,
+        sig_p: Any,
+        tau_p: Any,
+        ex_p: Any,
+        exc_p: Any,
+        vr_p: Any,
+        vs_p: Any,
+        vt_p: Any,
+        vex_p: Any,
+        _ctx: Any,
+    ) -> None:
+        if err_box[0] is not None:
+            return
+        try:
+            n_b = int(np_b)
+            s_b = int(ns_b)
+            nsig_b = 1 if s_b == 1 else 3
+            rho_v = np.ctypeslib.as_array(rho_p, shape=(s_b, n_b))
+            sig_v = np.ctypeslib.as_array(sig_p, shape=(nsig_b, n_b))
+            tau_v = np.ctypeslib.as_array(tau_p, shape=(s_b, n_b))
+            ex_v = np.ctypeslib.as_array(ex_p, shape=(s_b, n_b))
+            if s_b == 1:
+                out = model(rho_v[0], sig_v[0], tau_v[0], ex_v[0])
+            else:
+                out = model(rho_v, sig_v, tau_v, ex_v)
+            exc_a = _as_np(out[0])
+            vr_a = _as_np(out[1]) if len(out) > 1 else None
+            vs_a = _as_np(out[2]) if len(out) > 2 else None
+            vt_a = _as_np(out[3]) if len(out) > 3 else None
+            vex_a = _as_np(out[4]) if len(out) > 4 else None
+
+            if exc_a is not None:
+                np.ctypeslib.as_array(exc_p, shape=(n_b,))[:] = exc_a.reshape(n_b)
+            if vr_a is not None:
+                np.ctypeslib.as_array(vr_p, shape=(s_b, n_b))[:] = vr_a.reshape(s_b, n_b)
+            if vs_a is not None:
+                np.ctypeslib.as_array(vs_p, shape=(nsig_b, n_b))[:] = vs_a.reshape(nsig_b, n_b)
+            if vt_a is not None:
+                np.ctypeslib.as_array(vt_p, shape=(s_b, n_b))[:] = vt_a.reshape(s_b, n_b)
+            if vex_a is not None:
+                np.ctypeslib.as_array(vex_p, shape=(s_b, n_b))[:] = vex_a.reshape(s_b, n_b)
+        except Exception as exc:  # noqa: BLE001  # pragma: no cover
+            err_box[0] = exc
+
+    c_cb = _get_mlxc_cb_type()(_cb)
+    exc_tot = ctypes.c_double(0.0)
+    vxc_out = np.zeros((nspin, nao, nao), dtype=np.float64)
+    ex_out = np.zeros((nspin, npt), dtype=np.float64) if use_ex_hf else None
+
+    dp = ctypes.POINTER(ctypes.c_double)
+    ip = ctypes.POINTER(ctypes.c_int)
+    i64p = ctypes.POINTER(ctypes.c_int64)
+
+    rc = fn_ml(
+        blas_vp,
+        ctypes.c_int64(rinv_fn if use_ex_hf else 0),
+        atm.ctypes.data_as(ip),
+        ctypes.c_int(int(tbl.natm)),
+        bas.ctypes.data_as(ip),
+        ctypes.c_int(int(tbl.nbas)),
+        env.ctypes.data_as(dp),
+        ctypes.c_int64(int(env.size)),
+        ao_offs.ctypes.data_as(i64p),
+        ctypes.c_int64(nspin),
+        ctypes.c_int(level),
+        dm_c.ctypes.data_as(dp),
+        ao_c.ctypes.data_as(dp),
+        pts.ctypes.data_as(dp),
+        wts_c.ctypes.data_as(dp),
+        ctypes.c_int64(npt),
+        ctypes.c_int64(max(1, int(batch_size))),
+        c_cb,
+        None,
+        ctypes.c_int(max(1, int(nthreads))),
+        ctypes.byref(exc_tot),
+        vxc_out.ctypes.data_as(dp),
+        ex_out.ctypes.data_as(dp) if ex_out is not None else None,
+    )
+    if err_box[0] is not None:
+        raise err_box[0]
+    if rc != 0:
+        raise RuntimeError(f"gdft_xc_mlxc_eval failed (rc={rc})")
+
+    v_res = vxc_out[0] if nspin == 1 else vxc_out
+    ex_res = None if ex_out is None else (ex_out[0] if nspin == 1 else ex_out)
+    return float(exc_tot.value), v_res, ex_res
+
+
+class LocalHybridMLXC:
+    """Self-consistent local-hybrid ML-XC solver backed by C11 gdft_xc_mlxc_eval."""
+
+    def __init__(
+        self,
+        mol: Any,
+        model: Callable[[np.ndarray, np.ndarray, np.ndarray, np.ndarray], tuple[Any, ...]],
+        *,
+        xctype: str = "MGGA",
+        use_ex_hf: bool = True,
+        hyb: float = 0.0,
+        grid_level: int = 3,
+        batch_size: int = 1024,
+        conv_tol: float = 1e-9,
+        max_cycle: int = 64,
+        nthreads: int = 1,
+    ) -> None:
+        self.mol = mol
+        self.model = model
+        self.xctype = xctype
+        self.use_ex_hf = bool(use_ex_hf)
+        self.hyb = float(hyb)
+        self.grid_level = int(grid_level)
+        self.batch_size = int(batch_size)
+        self.conv_tol = float(conv_tol)
+        self.max_cycle = int(max_cycle)
+        self.nthreads = int(nthreads)
+        self.converged = False
+        self.e_tot = 0.0
+        self.e_xc = 0.0
+        self.dm: np.ndarray | None = None
+        self.mo_coeff: np.ndarray | None = None
+        self.mo_energy: np.ndarray | None = None
+
+    def run(self) -> float:
+        """Run restricted local-hybrid ML-XC SCF with Pulay DIIS and return total energy."""
+        from scipy.linalg import eigh
+
+        from . import scf as _scf
+
+        mf0 = _scf.RHF(self.mol)
+        mf0.with_df = False
+        mf0.conv_tol = 1e-8
+        mf0.run()
+        s_mat = np.asarray(self.mol.get_ovlp(), dtype=np.float64)
+        h_core = np.asarray(self.mol.get_hcore(), dtype=np.float64)
+        e_nuc = float(self.mol.energy_nuc())
+        coords, weights = self.mol.build_grid(level=self.grid_level)
+        na, nb = self.mol.nelec
+        if na != nb:
+            raise ValueError("LocalHybridMLXC.run currently expects closed-shell molecules")
+        nocc = int(na)
+        dm = np.asarray(mf0.dm, dtype=np.float64).copy()
+
+        fock_hist: list[np.ndarray] = []
+        err_hist: list[np.ndarray] = []
+        diis_max = 8
+        e_prev = 0.0
+        self.converged = False
+        for it in range(self.max_cycle):
+            vj, vk = mf0.get_jk(dm=dm)
+            e_xc, v_xc, _ex = mlxc_eval(
+                mf0,
+                self.model,
+                coords,
+                weights,
+                dm=dm,
+                xctype=self.xctype,
+                use_ex_hf=self.use_ex_hf,
+                batch_size=self.batch_size,
+                nthreads=self.nthreads,
+            )
+            fock = h_core + vj - 0.5 * self.hyb * vk + v_xc
+            e_tot = float(np.sum(dm * h_core) + 0.5 * np.sum(dm * (vj - 0.5 * self.hyb * vk)) + e_xc + e_nuc)
+            err = fock @ dm @ s_mat - s_mat @ dm @ fock
+            err_norm = float(np.max(np.abs(err)))
+            if it > 0 and abs(e_tot - e_prev) < self.conv_tol and err_norm < max(10.0 * self.conv_tol, 1e-11):
+                self.converged = True
+                self.e_tot = e_tot
+                self.e_xc = e_xc
+                self.dm = dm
+                break
+            e_prev = e_tot
+            fock_hist.append(fock.copy())
+            err_hist.append(err.reshape(-1).copy())
+            if len(fock_hist) > diis_max:
+                fock_hist.pop(0)
+                err_hist.pop(0)
+            m = len(fock_hist)
+            if m >= 2:
+                bmat = np.empty((m + 1, m + 1), dtype=np.float64)
+                bmat[:m, :m] = [[float(np.dot(err_hist[i], err_hist[j])) for j in range(m)] for i in range(m)]
+                bmat[m, :m] = -1.0
+                bmat[:m, m] = -1.0
+                bmat[m, m] = 0.0
+                rhs = np.zeros(m + 1, dtype=np.float64)
+                rhs[m] = -1.0
+                try:
+                    w = np.linalg.solve(bmat, rhs)[:m]
+                    fock_eff = sum(w[i] * fock_hist[i] for i in range(m))
+                except np.linalg.LinAlgError:
+                    fock_eff = fock
+            else:
+                fock_eff = fock
+            eps, coeff = eigh(fock_eff, s_mat)
+            self.mo_energy = eps
+            self.mo_coeff = coeff
+            dm = 2.0 * (coeff[:, :nocc] @ coeff[:, :nocc].T)
+        else:
+            self.e_tot = e_prev
+            self.dm = dm
+        return self.e_tot
+
+
 __all__ = [
     "ActiveLearningDriver",
     "ActiveLearningStats",
     "DeltaMLCommittee",
     "GapGatedDeltaMLDriver",
+    "LocalHybridMLXC",
+    "eval_ex_hf",
+    "mlxc_eval",
 ]

@@ -165,7 +165,7 @@ def t_xc_param_grad_fd() -> None:
         r = np.maximum(np.asarray(rho, dtype=np.float64), 1e-30)
         return float(params[0]) * _SLATER_CX * np.power(r, 1.0 / 3.0)
 
-    def _eval_eps_and_deps(
+    def _eval_eps_deps(
         rho: np.ndarray, params: np.ndarray
     ) -> tuple[np.ndarray, np.ndarray]:
         r = np.maximum(np.asarray(rho, dtype=np.float64), 1e-30)
@@ -179,7 +179,7 @@ def t_xc_param_grad_fd() -> None:
         mf0, _eval_eps_only, p0, xctype="LDA", hyb_param_index=1
     )
     g_an_mode = ad.xc_param_grad(
-        mf0, _eval_eps_and_deps, p0, xctype="LDA", hyb_param_index=1
+        mf0, _eval_eps_deps, p0, xctype="LDA", hyb_param_index=1
     )
 
     assert np.max(np.abs(g_an_mode - grad_fd)) < 1e-7
@@ -187,9 +187,9 @@ def t_xc_param_grad_fd() -> None:
     assert np.max(np.abs(g_an_mode - g_fd_mode)) < 1e-8
 
 
-def t_vjp_hcore_and_coords() -> None:
+def t_vjp_hcore_coords() -> None:
     """vjp and cphf_response match FD for nuclear coords and H_core perturbations to < 1e-7."""
-    # 1. Nuclear coordinate implicit density response d(Tr(G * D)) / dR on H2 RHF
+    # Nuclear coordinate implicit density response d(Tr(G * D)) / dR on H2 RHF
     h2 = gdft.M(atom=_H2_ATOM, basis="sto-3g")
     x_h2 = h2.atom_coords(unit="Bohr")
     g_mat_h2 = np.array([[0.3, -0.15], [-0.15, 0.7]], dtype=np.float64)
@@ -206,7 +206,7 @@ def t_vjp_hcore_and_coords() -> None:
     g_coord_fd = _central_fd(_tr_dm, x_h2)
     assert np.max(np.abs(g_coord_vjp - g_coord_fd)) < 1e-7
 
-    # 2. H_core / efield implicit SCF response on H2O RHF (both exact 4c and DF)
+    # H_core / efield implicit SCF response on H2O RHF (both exact 4c and DF)
     h2o = gdft.M(atom=_H2O_ATOM, basis="sto-3g")
     x_h2o = h2o.atom_coords(unit="Bohr")
     rng = np.random.default_rng(7)
@@ -250,7 +250,7 @@ def t_vjp_hcore_and_coords() -> None:
             assert abs(float(np.sum(dL_dH_d * r_int[axis])) - dD_fd) < 1e-7
             assert abs(dL_def[axis] - (dE_fd + dD_fd)) < 1e-7
 
-    # 3. Open-shell UHF H_core implicit response on NH2
+    # Open-shell UHF H_core implicit response on NH2
     nh2 = gdft.M(atom=_NH2_ATOM, basis="sto-3g", spin=1)
     x_nh2 = nh2.atom_coords(unit="Bohr")
     b_mat = rng.standard_normal((nh2.nao, nh2.nao))
@@ -274,7 +274,7 @@ def t_vjp_hcore_and_coords() -> None:
     assert abs(float(np.sum(dL_dH_u * r_nh2[2])) - dD_u_fd) < 1e-7
 
 
-def t_torch_and_jax_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
+def t_torch_jax_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
     """torch_energy and jax_energy fail cleanly when absent and register exact VJPs."""
     h2 = gdft.M(atom=_H2_ATOM, basis="sto-3g")
     x_h2 = h2.atom_coords(unit="Bohr")
@@ -416,5 +416,5 @@ def t_torch_and_jax_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
 # Pytest aliases
 test_grad_fd_methods = t_grad_fd_methods
 test_xc_param_grad_fd = t_xc_param_grad_fd
-test_vjp_hcore_and_coords = t_vjp_hcore_and_coords
-test_torch_and_jax_primitives = t_torch_and_jax_primitives
+test_vjp_hcore_coords = t_vjp_hcore_coords
+test_torch_jax_primitives = t_torch_jax_primitives

@@ -399,6 +399,58 @@ void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha,
 double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, const double *restrict omega,
     const double *restrict kappa, int64_t n, int nthreads);
 
+/**
+ * @brief Batched ML-XC callback signature receiving density descriptors and local exact-exchange energy density.
+ *
+ * Evaluates XC energy density per particle @p exc and potentials @p vr, @p vs, @p vt, @p vex_hf
+ * on a contiguous chunk of @p np grid points.
+ */
+typedef void (*gdft_mlxc_cb)(int64_t np, int64_t nspin, const double *rho, const double *sigma,
+    const double *tau, const double *ex_hf, double *exc, double *vr, double *vs, double *vt,
+    double *vex_hf, void *ctx);
+
+/**
+ * @brief Evaluate exact-exchange energy density e_x^HF(r) on grid points and optionally accumulate local-hybrid V_ex.
+ *
+ * Uses exact 1-electron rinv integrals per grid point with zero hot-path malloc.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (may be NULL).
+ * @param[in] rinv_fn Function pointer (cast to int64_t) to `cint1e_rinv_sph` or `cint1e_rinv_cart`.
+ * @param[in] atm libcint atom table.
+ * @param[in] natm Number of atoms.
+ * @param[in] bas libcint shell table.
+ * @param[in] nbas Number of shells.
+ * @param[in] env libcint environment buffer.
+ * @param[in] env_len Length of @p env in doubles.
+ * @param[in] ao_offs Shell AO offsets, length `nbas + 1` with `nao = ao_offs[nbas]`.
+ * @param[in] nspin Number of spin channels (1 for RKS/RHF, 2 for UKS/UHF).
+ * @param[in] dens AO density matrices, shape `(nspin, nao, nao)` row-major.
+ * @param[in] ao AO values on grid, shape `(npt, nao)` row-major.
+ * @param[in] pts Grid coordinates in bohr, shape `(npt, 3)` row-major.
+ * @param[in] wts Optional quadrature weights, length `npt` (required when @p vpot is non-NULL).
+ * @param[in] vex_hf Optional local-hybrid potential weights d(rho*exc)/d(ex_hf), shape `(nspin, npt)`.
+ * @param[in] npt Number of grid points.
+ * @param[in] nthreads Number of worker threads.
+ * @param[out] ex_hf Exact-exchange energy density e_x^HF(r), shape `(nspin, npt)` row-major.
+ * @param[in,out] vpot Optional local-hybrid exact-exchange potential matrix, shape `(nspin, nao, nao)` row-major.
+ * @return 0 on success, or non-zero on invalid input or scratch allocation failure.
+ */
+int gdft_xc_ex_hf(const void *blas, int64_t rinv_fn, const int *atm, int natm, const int *bas, int nbas,
+    const double *env, int64_t env_len, const int64_t *ao_offs, int64_t nspin, const double *dens,
+    const double *ao, const double *pts, const double *wts, const double *vex_hf, int64_t npt,
+    int nthreads, double *ex_hf, double *vpot);
+
+/**
+ * @brief Batched local-hybrid ML-XC evaluator streaming (rho, sigma, tau, ex_hf) chunks to a callback.
+ *
+ * Accumulates total XC energy and full AO XC potential matrix (including local-hybrid exact exchange)
+ * in a single pass with zero hot-path heap allocations.
+ */
+int gdft_xc_mlxc_eval(const void *blas, int64_t rinv_fn, const int *atm, int natm, const int *bas, int nbas,
+    const double *env, int64_t env_len, const int64_t *ao_offs, int64_t nspin, int level,
+    const double *dens, const double *ao, const double *pts, const double *wts, int64_t npt,
+    int64_t batch_size, gdft_mlxc_cb cb, void *ctx, int nthreads,
+    double *exc_tot, double *vxc, double *ex_hf_out);
+
 #ifdef __cplusplus
 }
 #endif

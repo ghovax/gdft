@@ -6192,3 +6192,462 @@ int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, 
     return gdft_xc_vpot_sym_cut(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, _XC_DENS_CUT,
         nirr, atm_orbit, rep_atm, orb_mult, ao_perm, ao_sign, nthreads, vpot, tot);
 }
+
+typedef int (*_xc_cint1e_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
+typedef void (*_xc_mlxc_cb)(int64_t, int64_t, const double *, const double *, const double *, const double *,
+    double *, double *, double *, double *, double *, void *);
+
+enum { _XC_PTR_RINV = 4 };
+static const double _XC_EXHF_SCR_CUT = 1.0e-18;
+
+static void _xc_dgemm_nn(const gdft_blas *bl, int64_t m, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc, int nthreads) {
+    if (bl && bl->dgemm) {
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+        return;
+    }
+    (void)nthreads;
+    for (int64_t i = 0; i < m; i++) {
+        double *ci = c + i * ldc;
+        const double *ai = a + i * lda;
+        if (beta == 0.0) {
+            memset(ci, 0, (size_t)n * sizeof(double));
+        } else if (beta != 1.0) {
+            for (int64_t j = 0; j < n; j++) ci[j] *= beta;
+        }
+        for (int64_t p = 0; p < k; p++) {
+            const double ap = alpha * ai[p];
+            if (ap == 0.0) continue;
+            const double *bp = b + p * ldb;
+            SIMD for (int64_t j = 0; j < n; j++) ci[j] += ap * bp[j];
+        }
+    }
+}
+
+static void _xc_dgemm_tn(const gdft_blas *bl, int64_t m, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
+    if (bl && bl->dgemm) {
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+        return;
+    }
+    for (int64_t i = 0; i < m; i++) {
+        double *ci = c + i * ldc;
+        if (beta == 0.0) {
+            memset(ci, 0, (size_t)n * sizeof(double));
+        } else if (beta != 1.0) {
+            for (int64_t j = 0; j < n; j++) ci[j] *= beta;
+        }
+    }
+    for (int64_t p = 0; p < k; p++) {
+        const double *ap = a + p * lda;
+        const double *bp = b + p * ldb;
+        for (int64_t i = 0; i < m; i++) {
+            const double ai = alpha * ap[i];
+            if (ai == 0.0) continue;
+            double *ci = c + i * ldc;
+            SIMD for (int64_t j = 0; j < n; j++) ci[j] += ai * bp[j];
+        }
+    }
+}
+
+static int _xc_ex_hf_core(const gdft_blas *bl, _xc_cint1e_fn rinv, const int *atm, int natm,
+    const int *bas, int nbas, const double *env, int64_t env_len, const int64_t *ao_offs,
+    int64_t nspin, const double *dens, const double *ao, const double *pts, int64_t npt,
+    int nthreads, double *ex_hf, double *av_out) {
+    const int64_t nao = ao_offs[nbas], nn = nao * nao;
+    int64_t max_sh = 0;
+    for (int s = 0; s < nbas; s++) {
+        const int64_t ns = ao_offs[s + 1] - ao_offs[s];
+        if (ns > max_sh) max_sh = ns;
+    }
+    if (max_sh <= 0) return -1;
+    const int64_t max_blk = max_sh * max_sh;
+    int64_t cache_sz = 0;
+    {
+        double *qenv = gdft_take((size_t)env_len * sizeof(double));
+        if (!qenv) return -1;
+        memcpy(qenv, env, (size_t)env_len * sizeof(double));
+        for (int s = 0; s < nbas; s++) {
+            int shls[2] = { s, s };
+            const int64_t sz = (int64_t)rinv(NULL, NULL, shls, (int *)atm, natm, (int *)bas, nbas, qenv, NULL, NULL);
+            if (sz > cache_sz) cache_sz = sz;
+        }
+        if (cache_sz < 64) cache_sz = 64;
+    }
+    int nt = nthreads > 0 ? nthreads : 1;
+    if ((int64_t)nt > npt) nt = (int)npt;
+    if (nt < 1) nt = 1;
+
+    double *vbuf = gdft_take((size_t)(nspin * npt * nao) * sizeof(double));
+    double *env_all = gdft_take((size_t)((int64_t)nt * env_len) * sizeof(double));
+    double *cbuf_all = gdft_take((size_t)((int64_t)nt * max_blk) * sizeof(double));
+    double *ccache_all = gdft_take((size_t)((int64_t)nt * cache_sz) * sizeof(double));
+    double *smax_all = gdft_take((size_t)((int64_t)nt * (int64_t)nbas) * sizeof(double));
+    if (!vbuf || !env_all || !cbuf_all || !ccache_all || !smax_all) return -1;
+
+    const double p_scale = (nspin == 1) ? 0.5 : 1.0;
+    for (int64_t s = 0; s < nspin; s++) {
+        _xc_dgemm_nn(bl, npt, nao, nao, p_scale, ao, nao, dens + s * nn, nao, 0.0,
+            vbuf + s * npt * nao, nao, nt);
+    }
+    for (int t = 0; t < nt; t++) {
+        memcpy(env_all + (int64_t)t * env_len, env, (size_t)env_len * sizeof(double));
+    }
+
+    const double ex_fac = (nspin == 1) ? -1.0 : -0.5;
+    const int need_av = (av_out != NULL);
+
+#pragma omp parallel num_threads(nt)
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        double *cenv = env_all + (int64_t)tid * env_len;
+        double *cbuf = cbuf_all + (int64_t)tid * max_blk;
+        double *ccache = ccache_all + (int64_t)tid * cache_sz;
+        double *smax = smax_all + (int64_t)tid * (int64_t)nbas;
+
+#pragma omp for schedule(dynamic, 16)
+        for (int64_t g = 0; g < npt; g++) {
+            const double *v0 = vbuf + g * nao;
+            const double *v1 = (nspin == 2) ? (vbuf + (npt + g) * nao) : NULL;
+            double *av0 = need_av ? (av_out + g * nao) : NULL;
+            double *av1 = (need_av && nspin == 2) ? (av_out + (npt + g) * nao) : NULL;
+            if (need_av) {
+                memset(av0, 0, (size_t)nao * sizeof(double));
+                if (av1) memset(av1, 0, (size_t)nao * sizeof(double));
+            }
+            for (int si = 0; si < nbas; si++) {
+                const int64_t i0 = ao_offs[si], i1 = ao_offs[si + 1];
+                double m = 0.0;
+                for (int64_t k = i0; k < i1; k++) {
+                    const double a0 = fabs(v0[k]);
+                    if (a0 > m) m = a0;
+                    if (v1) {
+                        const double a1 = fabs(v1[k]);
+                        if (a1 > m) m = a1;
+                    }
+                }
+                smax[si] = m;
+            }
+            cenv[_XC_PTR_RINV + 0] = pts[3 * g + 0];
+            cenv[_XC_PTR_RINV + 1] = pts[3 * g + 1];
+            cenv[_XC_PTR_RINV + 2] = pts[3 * g + 2];
+
+            double acc0 = 0.0, acc1 = 0.0;
+            for (int si = 0; si < nbas; si++) {
+                const int64_t i0 = ao_offs[si], ni = ao_offs[si + 1] - i0;
+                const double mi = smax[si];
+                for (int sj = si; sj < nbas; sj++) {
+                    const double mj = smax[sj];
+                    if (!need_av) {
+                        if (mi * mj < _XC_EXHF_SCR_CUT) continue;
+                    } else {
+                        if (mi < _XC_EXHF_SCR_CUT && mj < _XC_EXHF_SCR_CUT) continue;
+                    }
+                    const int64_t j0 = ao_offs[sj], nj = ao_offs[sj + 1] - j0;
+                    int shls[2] = { si, sj };
+                    if (!rinv(cbuf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, cenv, NULL, ccache))
+                        continue;
+                    const double sym = (si == sj) ? 1.0 : 2.0;
+                    double blk0 = 0.0, blk1 = 0.0;
+                    for (int64_t jj = 0; jj < nj; jj++) {
+                        const double *col = cbuf + jj * ni;
+                        const double vj0 = v0[j0 + jj];
+                        double s0 = 0.0;
+                        for (int64_t ii = 0; ii < ni; ii++) {
+                            const double aij = col[ii];
+                            s0 += v0[i0 + ii] * aij;
+                            if (need_av) av0[i0 + ii] += aij * vj0;
+                        }
+                        blk0 += s0 * vj0;
+                        if (need_av && si != sj) av0[j0 + jj] += s0;
+                    }
+                    acc0 += sym * blk0;
+                    if (v1) {
+                        for (int64_t jj = 0; jj < nj; jj++) {
+                            const double *col = cbuf + jj * ni;
+                            const double vj1 = v1[j0 + jj];
+                            double s1 = 0.0;
+                            for (int64_t ii = 0; ii < ni; ii++) {
+                                const double aij = col[ii];
+                                s1 += v1[i0 + ii] * aij;
+                                if (need_av) av1[i0 + ii] += aij * vj1;
+                            }
+                            blk1 += s1 * vj1;
+                            if (need_av && si != sj) av1[j0 + jj] += s1;
+                        }
+                        acc1 += sym * blk1;
+                    }
+                }
+            }
+            ex_hf[g] = ex_fac * acc0;
+            if (nspin == 2) ex_hf[npt + g] = ex_fac * acc1;
+        }
+    }
+    return 0;
+}
+
+static void _xc_ex_hf_accum_vpot(const gdft_blas *bl, int64_t nspin, int64_t nao, int64_t npt,
+    const double *ao, const double *wts, const double *vex_hf, double *av_buf, double *tmp_mat, double *vpot) {
+    const int64_t nn = nao * nao;
+    for (int64_t s = 0; s < nspin; s++) {
+        double *avs = av_buf + s * npt * nao;
+        const double *vs = vex_hf + s * npt;
+        int any_nz = 0;
+        for (int64_t g = 0; g < npt; g++) {
+            const double wv = wts[g] * vs[g];
+            if (wv != 0.0) any_nz = 1;
+            double *row = avs + g * nao;
+            SIMD for (int64_t mu = 0; mu < nao; mu++) row[mu] *= wv;
+        }
+        if (!any_nz) continue;
+        _xc_dgemm_tn(bl, nao, nao, npt, 1.0, ao, nao, avs, nao, 0.0, tmp_mat, nao);
+        double *vp = vpot + s * nn;
+        for (int64_t i = 0; i < nao; i++) {
+            for (int64_t j = 0; j < nao; j++) {
+                vp[i * nao + j] -= 0.5 * (tmp_mat[i * nao + j] + tmp_mat[j * nao + i]);
+            }
+        }
+    }
+}
+
+int gdft_xc_ex_hf(const void *blas, int64_t rinv_fn, const int *atm, int natm, const int *bas, int nbas,
+    const double *env, int64_t env_len, const int64_t *ao_offs, int64_t nspin, const double *dens,
+    const double *ao, const double *pts, const double *wts, const double *vex_hf, int64_t npt,
+    int nthreads, double *ex_hf, double *vpot) {
+    GDFT_SPAN_STAGE(sp, "xc", "ex_hf");
+    if (!rinv_fn || !atm || !bas || !env || !ao_offs || !dens || !ao || !pts || !ex_hf) return -1;
+    if (nspin != 1 && nspin != 2) return -1;
+    if (nbas <= 0 || env_len <= _XC_PTR_RINV + 2 || npt < 0) return -1;
+    if (npt == 0) return 0;
+
+    const int64_t nao = ao_offs[nbas], nn = nao * nao;
+    const gdft_blas *bl = (const gdft_blas *)blas;
+    const int do_vpot = (vpot != NULL && vex_hf != NULL && wts != NULL);
+    const gdft_mark mark = gdft_arena_mark();
+    double *av_buf = do_vpot ? gdft_take((size_t)(nspin * npt * nao) * sizeof(double)) : NULL;
+    double *tmp_mat = do_vpot ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+    if (do_vpot && (!av_buf || !tmp_mat)) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+
+    const int rc = _xc_ex_hf_core(bl, (_xc_cint1e_fn)(intptr_t)rinv_fn, atm, natm, bas, nbas, env, env_len,
+        ao_offs, nspin, dens, ao, pts, npt, nthreads, ex_hf, av_buf);
+    if (!rc && do_vpot) {
+        _xc_ex_hf_accum_vpot(bl, nspin, nao, npt, ao, wts, vex_hf, av_buf, tmp_mat, vpot);
+    }
+    gdft_arena_free(mark);
+    return rc;
+}
+
+int gdft_xc_mlxc_eval(const void *blas, int64_t rinv_fn, const int *atm, int natm, const int *bas, int nbas,
+    const double *env, int64_t env_len, const int64_t *ao_offs, int64_t nspin, int level,
+    const double *dens, const double *ao, const double *pts, const double *wts, int64_t npt,
+    int64_t batch_size, _xc_mlxc_cb cb, void *ctx, int nthreads,
+    double *exc_tot, double *vxc, double *ex_hf_out) {
+    GDFT_SPAN_STAGE(sp, "xc", "mlxc_eval");
+    if (!ao_offs || !dens || !ao || !pts || !wts || !cb || !exc_tot) return -1;
+    if (nspin != 1 && nspin != 2) return -1;
+    if (level < 0 || level > 2 || npt < 0) return -1;
+    if (rinv_fn && (!atm || !bas || !env || nbas <= 0 || env_len <= _XC_PTR_RINV + 2)) return -1;
+
+    const int64_t nao = ao_offs[nbas], nn = nao * nao;
+    *exc_tot = 0.0;
+    if (vxc) memset(vxc, 0, (size_t)(nspin * nn) * sizeof(double));
+    if (npt == 0) return 0;
+
+    const gdft_blas *bl = (const gdft_blas *)blas;
+    const int64_t nsigma = (nspin == 1) ? 1 : 3;
+    const int64_t bs = (batch_size > 0) ? (batch_size < npt ? batch_size : npt) : (npt < 1024 ? npt : 1024);
+    const int64_t stride_comp = npt * nao;
+
+    const gdft_mark mark = gdft_arena_mark();
+    double *rho_b = gdft_take((size_t)(nspin * bs) * sizeof(double));
+    double *sig_b = gdft_take((size_t)(nsigma * bs) * sizeof(double));
+    double *tau_b = gdft_take((size_t)(nspin * bs) * sizeof(double));
+    double *exhf_b = gdft_take((size_t)(nspin * bs) * sizeof(double));
+    double *exc_b = gdft_take((size_t)bs * sizeof(double));
+    double *vr_b = gdft_take((size_t)(nspin * bs) * sizeof(double));
+    double *vs_b = gdft_take((size_t)(nsigma * bs) * sizeof(double));
+    double *vt_b = gdft_take((size_t)(nspin * bs) * sizeof(double));
+    double *vex_b = gdft_take((size_t)(nspin * bs) * sizeof(double));
+    double *grad_b = (level >= 1) ? gdft_take((size_t)(nspin * 3 * bs) * sizeof(double)) : NULL;
+    double *v0_b = gdft_take((size_t)(nspin * bs * nao) * sizeof(double));
+    double *wao_b = vxc ? gdft_take((size_t)(bs * nao) * sizeof(double)) : NULL;
+    double *tmp_mat = vxc ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+    double *av_b = (rinv_fn && vxc) ? gdft_take((size_t)(nspin * bs * nao) * sizeof(double)) : NULL;
+    if (!rho_b || !sig_b || !tau_b || !exhf_b || !exc_b || !vr_b || !vs_b || !vt_b || !vex_b || !v0_b
+        || (level >= 1 && !grad_b) || (vxc && (!wao_b || !tmp_mat)) || (rinv_fn && vxc && !av_b)) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+
+    int rc = 0;
+    double e_acc = 0.0;
+    for (int64_t p0 = 0; p0 < npt && !rc; p0 += bs) {
+        const int64_t np = (npt - p0 < bs) ? (npt - p0) : bs;
+        const double *ao0 = ao + p0 * nao;
+        const double *ao1 = (level >= 1) ? (ao + stride_comp + p0 * nao) : NULL;
+        const double *ao2 = (level >= 1) ? (ao + 2 * stride_comp + p0 * nao) : NULL;
+        const double *ao3 = (level >= 1) ? (ao + 3 * stride_comp + p0 * nao) : NULL;
+        const double *w_p = wts + p0;
+
+        memset(sig_b, 0, (size_t)(nsigma * np) * sizeof(double));
+        memset(tau_b, 0, (size_t)(nspin * np) * sizeof(double));
+        memset(exhf_b, 0, (size_t)(nspin * np) * sizeof(double));
+
+        for (int64_t s = 0; s < nspin; s++) {
+            double *v0s = v0_b + s * np * nao;
+            _xc_dgemm_nn(bl, np, nao, nao, 1.0, ao0, nao, dens + s * nn, nao, 0.0, v0s, nao, nthreads);
+            double *rhos = rho_b + s * np;
+            for (int64_t g = 0; g < np; g++) {
+                const double *a0g = ao0 + g * nao, *v0g = v0s + g * nao;
+                double r = 0.0;
+                SIMD for (int64_t mu = 0; mu < nao; mu++) r += v0g[mu] * a0g[mu];
+                rhos[g] = r;
+            }
+            if (level >= 1) {
+                double *gx = grad_b + (s * 3 + 0) * np;
+                double *gy = grad_b + (s * 3 + 1) * np;
+                double *gz = grad_b + (s * 3 + 2) * np;
+                for (int64_t g = 0; g < np; g++) {
+                    const double *v0g = v0s + g * nao;
+                    const double *a1g = ao1 + g * nao, *a2g = ao2 + g * nao, *a3g = ao3 + g * nao;
+                    double dx = 0.0, dy = 0.0, dz = 0.0;
+                    SIMD for (int64_t mu = 0; mu < nao; mu++) {
+                        const double vm = v0g[mu];
+                        dx += vm * a1g[mu];
+                        dy += vm * a2g[mu];
+                        dz += vm * a3g[mu];
+                    }
+                    gx[g] = 2.0 * dx;
+                    gy[g] = 2.0 * dy;
+                    gz[g] = 2.0 * dz;
+                }
+            }
+            if (level >= 2) {
+                double *taus = tau_b + s * np;
+                const double *ao_d[3] = { ao1, ao2, ao3 };
+                for (int c = 0; c < 3; c++) {
+                    _xc_dgemm_nn(bl, np, nao, nao, 1.0, ao_d[c], nao, dens + s * nn, nao, 0.0,
+                        wao_b ? wao_b : v0s, nao, nthreads);
+                    const double *vd = wao_b ? wao_b : v0s;
+                    for (int64_t g = 0; g < np; g++) {
+                        const double *adg = ao_d[c] + g * nao, *vdg = vd + g * nao;
+                        double t = 0.0;
+                        SIMD for (int64_t mu = 0; mu < nao; mu++) t += vdg[mu] * adg[mu];
+                        taus[g] += 0.5 * t;
+                    }
+                }
+            }
+        }
+        if (level >= 1) {
+            if (nspin == 1) {
+                const double *gx = grad_b, *gy = grad_b + np, *gz = grad_b + 2 * np;
+                SIMD for (int64_t g = 0; g < np; g++) sig_b[g] = gx[g] * gx[g] + gy[g] * gy[g] + gz[g] * gz[g];
+            } else {
+                const double *gax = grad_b, *gay = grad_b + np, *gaz = grad_b + 2 * np;
+                const double *gbx = grad_b + 3 * np, *gby = grad_b + 4 * np, *gbz = grad_b + 5 * np;
+                double *saa = sig_b, *sab = sig_b + np, *sbb = sig_b + 2 * np;
+                SIMD for (int64_t g = 0; g < np; g++) {
+                    saa[g] = gax[g] * gax[g] + gay[g] * gay[g] + gaz[g] * gaz[g];
+                    sab[g] = gax[g] * gbx[g] + gay[g] * gby[g] + gaz[g] * gbz[g];
+                    sbb[g] = gbx[g] * gbx[g] + gby[g] * gby[g] + gbz[g] * gbz[g];
+                }
+            }
+        }
+
+        if (rinv_fn) {
+            const gdft_mark emark = gdft_arena_mark();
+            rc = _xc_ex_hf_core(bl, (_xc_cint1e_fn)(intptr_t)rinv_fn, atm, natm, bas, nbas, env, env_len,
+                ao_offs, nspin, dens, ao0, pts + 3 * p0, np, nthreads, exhf_b, av_b);
+            gdft_arena_free(emark);
+            if (rc) break;
+            if (ex_hf_out) {
+                for (int64_t s = 0; s < nspin; s++) {
+                    memcpy(ex_hf_out + s * npt + p0, exhf_b + s * np, (size_t)np * sizeof(double));
+                }
+            }
+        }
+
+        memset(exc_b, 0, (size_t)np * sizeof(double));
+        memset(vr_b, 0, (size_t)(nspin * np) * sizeof(double));
+        memset(vs_b, 0, (size_t)(nsigma * np) * sizeof(double));
+        memset(vt_b, 0, (size_t)(nspin * np) * sizeof(double));
+        memset(vex_b, 0, (size_t)(nspin * np) * sizeof(double));
+
+        cb(np, nspin, rho_b, sig_b, tau_b, exhf_b, exc_b, vr_b, vs_b, vt_b, vex_b, ctx);
+
+        for (int64_t g = 0; g < np; g++) {
+            const double rtot = (nspin == 1) ? rho_b[g] : (rho_b[g] + rho_b[np + g]);
+            e_acc += w_p[g] * rtot * exc_b[g];
+        }
+
+        if (vxc) {
+            for (int64_t s = 0; s < nspin; s++) {
+                double *vs_mat = vxc + s * nn;
+                const double *vrs = vr_b + s * np;
+                for (int64_t g = 0; g < np; g++) {
+                    const double fac = w_p[g] * vrs[g];
+                    const double *a0g = ao0 + g * nao;
+                    double *wg = wao_b + g * nao;
+                    SIMD for (int64_t mu = 0; mu < nao; mu++) wg[mu] = fac * a0g[mu];
+                }
+                _xc_dgemm_tn(bl, nao, nao, np, 1.0, ao0, nao, wao_b, nao, 1.0, vs_mat, nao);
+
+                if (level >= 1) {
+                    const double *gsx = grad_b + (s * 3 + 0) * np;
+                    const double *gsy = grad_b + (s * 3 + 1) * np;
+                    const double *gsz = grad_b + (s * 3 + 2) * np;
+                    const double *gox = (nspin == 2) ? grad_b + ((1 - s) * 3 + 0) * np : NULL;
+                    const double *goy = (nspin == 2) ? grad_b + ((1 - s) * 3 + 1) * np : NULL;
+                    const double *goz = (nspin == 2) ? grad_b + ((1 - s) * 3 + 2) * np : NULL;
+                    const double *vss = (nspin == 1) ? vs_b : (s == 0 ? vs_b : vs_b + 2 * np);
+                    const double *vsab = (nspin == 2) ? (vs_b + np) : NULL;
+                    for (int64_t g = 0; g < np; g++) {
+                        const double w = w_p[g];
+                        const double c_ss = 2.0 * w * vss[g];
+                        const double c_ab = vsab ? (w * vsab[g]) : 0.0;
+                        const double fx = c_ss * gsx[g] + (gox ? c_ab * gox[g] : 0.0);
+                        const double fy = c_ss * gsy[g] + (goy ? c_ab * goy[g] : 0.0);
+                        const double fz = c_ss * gsz[g] + (goz ? c_ab * goz[g] : 0.0);
+                        const double *a1g = ao1 + g * nao, *a2g = ao2 + g * nao, *a3g = ao3 + g * nao;
+                        double *wg = wao_b + g * nao;
+                        SIMD for (int64_t mu = 0; mu < nao; mu++) wg[mu] = fx * a1g[mu] + fy * a2g[mu] + fz * a3g[mu];
+                    }
+                    _xc_dgemm_tn(bl, nao, nao, np, 1.0, ao0, nao, wao_b, nao, 0.0, tmp_mat, nao);
+                    for (int64_t i = 0; i < nao; i++) {
+                        for (int64_t j = 0; j < nao; j++) {
+                            vs_mat[i * nao + j] += tmp_mat[i * nao + j] + tmp_mat[j * nao + i];
+                        }
+                    }
+                }
+
+                if (level >= 2) {
+                    const double *vts = vt_b + s * np;
+                    const double *ao_d[3] = { ao1, ao2, ao3 };
+                    for (int c = 0; c < 3; c++) {
+                        for (int64_t g = 0; g < np; g++) {
+                            const double fac = 0.5 * w_p[g] * vts[g];
+                            const double *adg = ao_d[c] + g * nao;
+                            double *wg = wao_b + g * nao;
+                            SIMD for (int64_t mu = 0; mu < nao; mu++) wg[mu] = fac * adg[mu];
+                        }
+                        _xc_dgemm_tn(bl, nao, nao, np, 1.0, ao_d[c], nao, wao_b, nao, 1.0, vs_mat, nao);
+                    }
+                }
+            }
+
+            if (rinv_fn) {
+                _xc_ex_hf_accum_vpot(bl, nspin, nao, np, ao0, w_p, vex_b, av_b, tmp_mat, vxc);
+            }
+        }
+    }
+
+    *exc_tot = e_acc;
+    gdft_arena_free(mark);
+    return rc;
+}
