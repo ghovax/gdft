@@ -21,6 +21,7 @@ from matrix import (
     hotspots,
     load_pyscf_refs,
     load_results,
+    record_pyscf_refs,
     run_matrix,
     select_calcs,
     select_molecules,
@@ -229,3 +230,23 @@ def test_default_threading() -> None:
     assert w >= 1 and t >= 1
     cfg = RunnerConfig(out_dir=Path("/tmp/unused"))
     assert cfg.threads_per_worker >= 1
+
+
+def test_record_pyscf_refs(tmp_path: Path) -> None:
+    ref_file = tmp_path / "pyscf_refs.json"
+    cells = build_matrix(
+        select_molecules(["h2"]), select_calcs(["sp_pbe"]), order="row"
+    )
+    refs = record_pyscf_refs(
+        cells, basis="sto-3g", threads=1, out_path=ref_file, merge=False
+    )
+    assert "h2__sto-3g__sp_pbe" in refs
+    assert refs["h2__sto-3g__sp_pbe"]["wall_s"] > 0.0
+    ext = build_matrix(
+        select_molecules(["h2"]), select_calcs(["sp_b3lyp"]), order="row"
+    )
+    refs2 = record_pyscf_refs(
+        ext, basis="sto-3g", threads=1, out_path=ref_file, merge=True
+    )
+    assert "h2__sto-3g__sp_pbe" in refs2
+    assert "h2__sto-3g__sp_b3lyp" in refs2

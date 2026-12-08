@@ -379,6 +379,115 @@ def load_pyscf_refs(path: Path | None = None) -> dict[str, dict[str, float]]:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
+def _eval_pyscf_cell(
+    spec: MoleculeSpec, basis: str, cname: str
+) -> dict[str, float] | None:
+    """Run one calculation in PySCF and return reference scalar + wall_s, or None if unmapped."""
+    from pyscf import cc, dft, gto, mp, scf, tdscf
+
+    m = gto.M(
+        atom=spec.atoms,
+        basis=basis,
+        charge=spec.charge,
+        spin=spec.spin,
+        unit="Angstrom",
+        verbose=0,
+    )
+    t0 = time.perf_counter()
+    if cname == "sp_hf":
+        mf = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).density_fit().run()
+        e = float(mf.e_tot)
+    elif cname in ("sp_pbe", "sp_b3lyp", "sp_wb97xd", "sp_r2scan"):
+        xc = cname[3:]
+        mf = (
+            (dft.RKS(m, xc=xc) if spec.spin == 0 else dft.UKS(m, xc=xc))
+            .density_fit()
+            .run()
+        )
+        e = float(mf.e_tot)
+    elif cname in ("grad_pbe", "grad_b3lyp"):
+        xc = cname[5:]
+        mf = (
+            (dft.RKS(m, xc=xc) if spec.spin == 0 else dft.UKS(m, xc=xc))
+            .density_fit()
+            .run()
+        )
+        mf.nuc_grad_method().kernel()
+        e = float(mf.e_tot)
+    elif cname == "mp2":
+        mf = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).run()
+        e = float(mp.MP2(mf).run().e_tot)
+    elif cname == "ccsd":
+        mf = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).run()
+        e = float(cc.CCSD(mf).run().e_tot)
+    elif cname == "ccsd_t":
+        mf = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).run()
+        mycc = cc.CCSD(mf).run()
+        e = float(mycc.e_tot + mycc.ccsd_t())
+    elif cname in ("tda_b3lyp", "tddft_b3lyp"):
+        mf = (
+            (dft.RKS(m, xc="b3lyp") if spec.spin == 0 else dft.UKS(m, xc="b3lyp"))
+            .density_fit()
+            .run()
+        )
+        td = tdscf.TDA(mf) if cname == "tda_b3lyp" else tdscf.TDDFT(mf)
+        td.nstates = 3
+        td.kernel()
+        e = float(mf.e_tot)
+    elif cname in ("freq_pbe", "freq_b3lyp"):
+        xc = cname[5:]
+        mf = (
+            (dft.RKS(m, xc=xc) if spec.spin == 0 else dft.UKS(m, xc=xc))
+            .density_fit()
+            .run()
+        )
+        mf.Hessian().kernel()
+        e = float(mf.e_tot)
+    elif cname == "ddcosmo_b3lyp":
+        mf = (
+            (dft.RKS(m, xc="b3lyp") if spec.spin == 0 else dft.UKS(m, xc="b3lyp"))
+            .density_fit()
+            .ddCOSMO()
+            .run()
+        )
+        e = float(mf.e_tot)
+    else:
+        return None
+    return {"energy_ha": e, "wall_s": round(time.perf_counter() - t0, 6)}
+
+
+def record_pyscf_refs(
+    cells: Sequence[MatrixCell] | None = None,
+    *,
+    basis: str | None = None,
+    threads: int = 0,
+    out_path: Path | None = None,
+    merge: bool = True,
+) -> dict[str, dict[str, float]]:
+    """Regenerate or extend matrix/pyscf_refs.json on demand from MatrixCell entries."""
+    from pyscf import lib as pyscf_lib
+
+    nthreads = int(threads) if threads > 0 else default_threads(default_workers())
+    pyscf_lib.num_threads(nthreads)
+
+    target_path = out_path or _PYSCF_REFS_PATH
+    refs: dict[str, dict[str, float]] = load_pyscf_refs(target_path) if merge else {}
+    target_cells = list(cells) if cells is not None else build_matrix()
+
+    for cell in target_cells:
+        b = basis or cell.mol.basis
+        key = f"{cell.mol.name}__{b}__{cell.calc.name}"
+        rec = _eval_pyscf_cell(cell.mol, b, cell.calc.name)
+        if rec is not None:
+            refs[key] = rec
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = target_path.with_suffix(target_path.suffix + ".tmp")
+    tmp.write_text(json.dumps(refs, indent=2) + "\n", encoding="utf-8")
+    os.replace(tmp, target_path)
+    return refs
+
+
 def git_tag(repo_root: Path | None = None) -> str:
     """Return short git commit hash with '-dirty' suffix if tracked files have uncommitted edits."""
     root = repo_root or Path(__file__).resolve().parent.parent
@@ -628,6 +737,7 @@ __all__ = [
     "hotspots",
     "load_pyscf_refs",
     "load_results",
+    "record_pyscf_refs",
     "register_calc",
     "run_cell",
     "run_matrix",
