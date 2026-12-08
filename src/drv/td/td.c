@@ -18,8 +18,6 @@ enum { TD_SPAN = 8,
     TD_PAD = 4,
     TD_OPCAP = 32 };
 static const double TD_RESID = 1e-7;
-/* COSX quadrature carries a ~2e-5 non-Hermiticity floor while eigenvalues converge to < 1e-6 eV */
-static const double TD_RESID_COSX = 1e-4;
 /* residual below which an extra tracked root is trusted to lie where it is */
 static const double TD_PROBE = 2e-3;
 static const double TD_GUESS_TIE = 1e-4;
@@ -120,7 +118,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     double *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
     double *c_plus = coeff, *c_minus = coeff + cap * gcap;
     const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : TD_MAXIT;
-    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (op->use_cosx ? TD_RESID_COSX : TD_RESID);
+    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (TD_RESID);
     for (int it = 0; it < maxit; it++) {
         const int64_t nnew = size - fresh;
         if (nnew > 0 && td_apply(op, nnew, basis + fresh * dim, triplet, paired, img + fresh * dim, paired ? imgm + fresh * dim : NULL))
@@ -337,8 +335,9 @@ static void td_sym_classify_mos(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_AB
             jacobi_small(k, H, U);
             {
                 /* U columns are eigenvectors (row-major: U[a * k + col]) */
-                double *c_new = malloc((size_t)(n * k) * sizeof(double));
-                double *v_new = malloc((size_t)(k * np) * sizeof(double));
+                const gdft_mark cm_mk = gdft_arena_mark();
+                double *c_new = gdft_take((size_t)(n * k) * sizeof(double));
+                double *v_new = gdft_take((size_t)(k * np) * sizeof(double));
                 if (c_new && v_new) {
                     for (int64_t r = 0; r < n; r++)
                         for (int64_t j = 0; j < k; j++) {
@@ -370,7 +369,7 @@ static void td_sym_classify_mos(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_AB
                             irr[p0 + j] = new_irr[j];
                     }
                 }
-                free(c_new), free(v_new);
+                gdft_arena_free(cm_mk);
             }
         }
         p0 = p1;
@@ -393,15 +392,16 @@ int td_sym_setup(td_op *op, int64_t core, int allow_rot, td_sym_blk *sb) {
     if (nirr <= 1)
         return 0;
     const int64_t n = m->nao, base = (int64_t)m->natm * TD_SYM_PTS, np = base * nirr, nsh = m->xc_basis.nshell;
-    double *pts = malloc((size_t)(3 * np) * sizeof(double));
-    int64_t *shells = malloc((size_t)nsh * sizeof(int64_t));
-    double *phi = malloc((size_t)(n * np) * sizeof(double));
-    double *val_o = malloc((size_t)(op->o * np) * sizeof(double));
-    double *val_v = malloc((size_t)(op->v * np) * sizeof(double));
-    int *irr_o = malloc((size_t)op->o * sizeof(int));
-    int *irr_v = malloc((size_t)op->v * sizeof(int));
+    const gdft_mark ts_mk = gdft_arena_mark();
+    double *pts = gdft_take((size_t)(3 * np) * sizeof(double));
+    int64_t *shells = gdft_take((size_t)nsh * sizeof(int64_t));
+    double *phi = gdft_take((size_t)(n * np) * sizeof(double));
+    double *val_o = gdft_take((size_t)(op->o * np) * sizeof(double));
+    double *val_v = gdft_take((size_t)(op->v * np) * sizeof(double));
+    int *irr_o = gdft_take((size_t)op->o * sizeof(int));
+    int *irr_v = gdft_take((size_t)op->v * sizeof(int));
     if (!pts || !shells || !phi || !val_o || !val_v || !irr_o || !irr_v) {
-        free(pts), free(shells), free(phi), free(val_o), free(val_v), free(irr_o), free(irr_v);
+        gdft_arena_free(ts_mk);
         return 0;
     }
     for (int a = 0; a < m->natm; a++)
@@ -471,7 +471,7 @@ int td_sym_setup(td_op *op, int64_t core, int allow_rot, td_sym_blk *sb) {
             td_sym_free(sb);
         }
     }
-    free(pts), free(shells), free(phi), free(val_o), free(val_v), free(irr_o), free(irr_v);
+    gdft_arena_free(ts_mk);
     return sb->nirr;
 }
 
@@ -506,13 +506,14 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
     const int64_t full_dim = op->o * op->v;
     const int64_t ns = want < full_dim ? want : full_dim;
     const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : TD_MAXIT;
-    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (op->use_cosx ? TD_RESID_COSX : TD_RESID);
+    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (TD_RESID);
 
     out->energy = malloc((size_t)ns * sizeof(double));
     out->plus = malloc((size_t)(ns * full_dim) * sizeof(double));
     out->minus = paired ? malloc((size_t)(ns * full_dim) * sizeof(double)) : NULL;
     td_irr_dav blk[GDFT_PG_ABEL];
     memset(blk, 0, sizeof(blk));
+    const gdft_mark dmark = gdft_arena_mark();
     int status = -1;
     if (!out->energy || !out->plus || (paired && !out->minus))
         goto cleanup;
@@ -523,10 +524,9 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
     if (global_track > full_dim)
         global_track = full_dim;
     {
-        int8_t *used = calloc((size_t)full_dim, 1);
-        int *pair_irr = malloc((size_t)full_dim * sizeof(int));
+        int8_t *used = gdft_take_zeros((size_t)full_dim);
+        int *pair_irr = gdft_take((size_t)full_dim  * sizeof(int));
         if (!used || !pair_irr) {
-            free(used), free(pair_irr);
             goto cleanup;
         }
         for (int r = 0; r < nirr; r++)
@@ -545,8 +545,7 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
             init_want[pair_irr[best]]++;
             picked++;
         }
-        free(used), free(pair_irr);
-    }
+        }
 
     int64_t max_tot_roots = 0;
     for (int r = 0; r < nirr; r++) {
@@ -566,25 +565,25 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
             cap = d;
         int64_t gcap = 2 * tr < cap ? 2 * tr : cap;
         b->cap = cap, b->gcap = gcap;
-        b->gaps = malloc((size_t)d * sizeof(double));
-        b->basis = malloc((size_t)(cap * d) * sizeof(double));
-        b->img = malloc((size_t)(cap * d) * sizeof(double));
-        b->imgm = paired ? malloc((size_t)(cap * d) * sizeof(double)) : NULL;
-        b->energy = malloc((size_t)gcap * sizeof(double));
-        b->coeff = malloc((size_t)(2 * cap * gcap) * sizeof(double));
-        b->vecs = malloc((size_t)(2 * gcap * d) * sizeof(double));
-        b->resid = malloc((size_t)(2 * gcap * d) * sizeof(double));
-        b->corr = malloc((size_t)(2 * gcap * d) * sizeof(double));
-        b->q = malloc((size_t)(4 * gcap * cap) * sizeof(double));
-        b->work = malloc((size_t)(2 * gcap * d) * sizeof(double));
-        b->pending = malloc((size_t)gcap);
+        b->gaps = gdft_take((size_t)d  * sizeof(double));
+        b->basis = gdft_take((size_t)(cap * d) * sizeof(double));
+        b->img = gdft_take((size_t)(cap * d) * sizeof(double));
+        b->imgm = paired ? gdft_take((size_t)(cap * d) * sizeof(double)) : NULL;
+        b->energy = gdft_take((size_t)gcap  * sizeof(double));
+        b->coeff = gdft_take((size_t)(2 * cap * gcap) * sizeof(double));
+        b->vecs = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
+        b->resid = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
+        b->corr = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
+        b->q = gdft_take((size_t)(4 * gcap * cap) * sizeof(double));
+        b->work = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
+        b->pending = gdft_take((size_t)gcap);
         if (!b->gaps || !b->basis || !b->img || (paired && !b->imgm) || !b->energy || !b->coeff
             || !b->vecs || !b->resid || !b->corr || !b->q || !b->work || !b->pending)
             goto cleanup;
         for (int64_t k = 0; k < d; k++)
             b->gaps[k] = op->gaps[sb->idx[r][k]];
         /* Unit guesses on lowest gaps within this irrep */
-        int8_t *u = calloc((size_t)d, 1);
+        int8_t *u = gdft_take_zeros((size_t)d);
         if (!u)
             goto cleanup;
         int64_t cnt = 0;
@@ -600,18 +599,16 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
             memset(b->basis + cnt * d, 0, (size_t)d * sizeof(double));
             b->basis[cnt++ * d + best] = 1.0;
         }
-        free(u);
         b->size = cnt;
         b->track = cnt;
         b->fresh = 0;
         max_tot_roots += cnt;
     }
 
-    td_root_ref *refs = malloc((size_t)(max_tot_roots ? max_tot_roots : 1) * sizeof(*refs));
-    double *glob_e = malloc((size_t)ns * sizeof(double));
-    double *glob_d = malloc((size_t)ns * sizeof(double));
+    td_root_ref *refs = gdft_take((size_t)(max_tot_roots ? max_tot_roots : 1) * sizeof(*refs));
+    double *glob_e = gdft_take((size_t)ns  * sizeof(double));
+    double *glob_d = gdft_take((size_t)ns  * sizeof(double));
     if (!refs || !glob_e || !glob_d) {
-        free(refs), free(glob_e), free(glob_d);
         goto cleanup;
     }
 
@@ -627,7 +624,6 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
             double *full_diff = paired ? gdft_take((size_t)(nnew_tot * full_dim) * sizeof(double)) : NULL;
             if (!full_in || !full_sum || (paired && !full_diff)) {
                 gdft_arena_free(am);
-                free(refs), free(glob_e), free(glob_d);
                 goto cleanup;
             }
             int64_t off = 0;
@@ -641,7 +637,6 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
             }
             if (td_apply(op, nnew_tot, full_in, triplet, paired, full_sum, full_diff)) {
                 gdft_arena_free(am);
-                free(refs), free(glob_e), free(glob_d);
                 goto cleanup;
             }
             off = 0;
@@ -690,7 +685,6 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
                     b->energy, c_plus, plus, res_p);
             }
             if (dav_rc) {
-                free(refs), free(glob_e), free(glob_d);
                 goto cleanup;
             }
             memset(b->pending, 0, (size_t)b->gcap);
@@ -760,7 +754,6 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
                             b->q[m * b->size + j] = (side ? c_minus : c_plus)[j * b->track + s];
                 double *kq = b->q + 2 * b->gcap * b->cap;
                 if (gdft_dav_orth(bl, m, 0, b->size, nthreads, TD_ORTH, b->q, NULL, kq, &kept)) {
-                    free(refs), free(glob_e), free(glob_d);
                     goto cleanup;
                 }
                 rotate_rows(bl, kq, kept, b->size, b->dim, b->basis, b->work);
@@ -770,7 +763,6 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
                 b->size = b->fresh = kept;
             }
             if (gdft_dav_orth(bl, ncorr, b->size, b->dim, nthreads, TD_ORTH, b->corr, b->basis, b->work, &nadd)) {
-                free(refs), free(glob_e), free(glob_d);
                 goto cleanup;
             }
             if (nadd > b->cap - b->size)
@@ -796,14 +788,9 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
             gdft_dav_scatter(1, b->dim, full_dim, sb->idx[r], b->vecs + (b->gcap + s) * b->dim,
                 out->minus + i * full_dim);
     }
-    free(refs), free(glob_e), free(glob_d);
     status = 0;
 cleanup:
-    for (int r = 0; r < GDFT_PG_ABEL; r++) {
-        free(blk[r].gaps), free(blk[r].basis), free(blk[r].img), free(blk[r].imgm);
-        free(blk[r].energy), free(blk[r].coeff), free(blk[r].vecs), free(blk[r].resid);
-        free(blk[r].corr), free(blk[r].q), free(blk[r].work), free(blk[r].pending);
-    }
+    gdft_arena_free(dmark);
     return status;
 }
 
@@ -842,7 +829,8 @@ static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *st
         return;
     const int64_t n = op->n, nn = n * n, cnt = r->cnt;
     const int chiral = job->ci->irp && job->ci->rxp;
-    double *env = malloc((size_t)m->env_len * sizeof(double));
+    const gdft_mark sm_mk = gdft_arena_mark();
+    double *env = gdft_take((size_t)m->env_len * sizeof(double));
     if (!env)
         return;
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
@@ -859,8 +847,8 @@ static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *st
     double *nabla = gdft_vec_ints(job->ci->ipovlp, m, env, 3, op->nthreads);
     double *rxp = chiral ? gdft_vec_ints(job->ci->rxp, m, env, 3, op->nthreads) : NULL;
     double *irp = chiral ? gdft_vec_ints(job->ci->irp, m, env, 9, op->nthreads) : NULL;
-    double *sym = malloc((size_t)(6 * nn) * sizeof(double));
-    double *mom = calloc((size_t)(15 * cnt), sizeof(double));
+    double *sym = gdft_take((size_t)(6 * nn) * sizeof(double));
+    double *mom = gdft_take_zeros((size_t)(15 * cnt) * sizeof(double));
     const double *minus = r->minus ? r->minus : r->plus;
     int ok = dip && nabla && sym && mom && (!chiral || (rxp && irp));
     /* <i|nabla a> is the transpose of the bra derivative <nabla i|a> */
@@ -885,18 +873,20 @@ static void state_moms(const td_op *op, const td_roots *r, gdft_state *const *st
         }
         state_stren(st);
     }
-    free(env), free(dip), free(nabla), free(rxp), free(irp), free(sym), free(mom);
+    free(dip), free(nabla), free(rxp), free(irp);
+    gdft_arena_free(sm_mk);
 }
 
 static void state_lbls(const td_op *op, const td_roots *r, gdft_state *const *states) {
-    char (*names)[8] = calloc((size_t)(r->cnt ? r->cnt : 1), sizeof(*names));
+    const gdft_mark nm_mk = gdft_arena_mark();
+    char (*names)[8] = gdft_take_zeros((size_t)(r->cnt ? r->cnt : 1) * sizeof(*names));
     if (!names)
         return;
     if (r->cnt && !gdft_sym_lbls(op->m, op->job->bl, op->occ, op->virt, op->o, op->v, r->cnt, r->plus, op->nthreads, names))
         for (int64_t s = 0; s < r->cnt; s++)
             if (states[s])
                 memcpy(states[s]->sym, names[s], sizeof(*names));
-    free(names);
+    gdft_arena_free(nm_mk);
 }
 
 /* the Z-vector and the densities of a frozen-core gradient span every occupied orbital, so the amplitudes are
@@ -904,7 +894,8 @@ static void state_lbls(const td_op *op, const td_roots *r, gdft_state *const *st
 static int core_grad(const td_op *op, const double *x, const double *y, int triplet, int paired, double *grad) {
     const int64_t core = op->job->nfrozen, dim = (core + op->o) * op->v, at = core * op->v;
     td_op full;
-    double *wide = calloc((size_t)(2 * dim), sizeof(double));
+    const gdft_mark cg_mk = gdft_arena_mark();
+    double *wide = gdft_take_zeros((size_t)(2 * dim) * sizeof(double));
     int status = !wide || td_op_init(&full, op->w, op->job, op->m, op->grid, op->cap, 0);
     if (!status) {
         full.core = core;
@@ -914,14 +905,15 @@ static int core_grad(const td_op *op, const double *x, const double *y, int trip
     }
     if (wide)
         td_op_free(&full);
-    free(wide);
+    gdft_arena_free(cg_mk);
     return status;
 }
 
 /* gradient of the root's excitation energy, added to the ground-state gradient already in res->grad */
 static int root_grad(td_op *op, int paired, const td_roots *r, int64_t at, int triplet, gdft_res *res) {
     const int64_t dim = op->o * op->v;
-    double *x = malloc((size_t)(2 * dim) * sizeof(double));
+    const gdft_mark rg_mk = gdft_arena_mark();
+    double *x = gdft_take((size_t)(2 * dim) * sizeof(double));
     if (!x)
         return -1;
     double *y = x + dim;
@@ -930,7 +922,7 @@ static int root_grad(td_op *op, int paired, const td_roots *r, int64_t at, int t
         x[k] = 0.5 * (plus[k] + minus[k]), y[k] = 0.5 * (plus[k] - minus[k]);
     const int status = op->job->nfrozen ? core_grad(op, x, y, triplet, paired, res->grad)
                                         : td_grad(op, x, y, triplet, paired, res->grad);
-    free(x);
+    gdft_arena_free(rg_mk);
     return status;
 }
 
@@ -951,7 +943,8 @@ static int td_solve_op(td_op *op, const gdft_job *job, int64_t core, int paired,
     if (!status) {
         /* both multiplicities are listed together by energy */
         int64_t at[2] = { 0, 0 }, total = roots[0].cnt + roots[1].cnt, kept = 0;
-        gdft_state **slot = calloc((size_t)(2 * (total ? total : 1)), sizeof(*slot));
+        const gdft_mark sl_mk = gdft_arena_mark();
+    gdft_state **slot = gdft_take_zeros((size_t)(2 * (total ? total : 1)) * sizeof(*slot));
         if (!slot)
             status = -1;
         for (int64_t s = 0; s < total && !status; s++) {
@@ -977,7 +970,7 @@ static int td_solve_op(td_op *op, const gdft_job *job, int64_t core, int paired,
             for (int mult = 0; mult < 2 && !job->nosymm; mult++)
                 state_lbls(op, &roots[mult], slot + mult * total);
         }
-        free(slot);
+        gdft_arena_free(sl_mk);
     }
     if (!status && job->root > 0) {
         /* the root counts through both multiplicities in energy order */
@@ -1492,20 +1485,10 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
     if (m->nspin == 2)
         return gdft_utd_run(w, job, m, grid, paired, res);
     const int64_t core = job->nfrozen, o = m->nocc - core, v = w->nmo - m->nocc;
-    const char *ris_env = getenv("GDFT_TD_RIS");
-    const int force_ris = ris_env && ris_env[0] == '1';
-    if (force_ris)
-        return gdft_td_ris_wfn(w, job, m, paired, res);
     td_op op;
     int status = core >= 0 && o > 0 && v > 0 ? td_op_init(&op, w, job, m, grid, TD_OPCAP, core) : -1;
     if (!status)
         status = td_solve_op(&op, job, core, paired, res);
-    if (!status && w->solv && getenv("GDFT_TD_CLR") != NULL && getenv("GDFT_TD_CLR")[0] == '1') {
-        gdft_solv_ex_res clr_res = { 0 };
-        const int rt = job->root > 0 ? job->root : 1;
-        if (gdft_solv_clr_ptss_run(job, rt, paired, &clr_res) == 0)
-            res->energy_root = res->energy + clr_res.e_clr;
-    }
     if (core >= 0 && o > 0 && v > 0)
         td_op_free(&op);
     return status;
@@ -1518,12 +1501,6 @@ int gdft_td_ris_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
     int status = core >= 0 && o > 0 && v > 0 ? td_op_init_ris(&op, w, job, m, TD_OPCAP, core) : -1;
     if (!status)
         status = td_solve_op(&op, job, core, paired, res);
-    if (!status && w->solv && getenv("GDFT_TD_CLR") != NULL && getenv("GDFT_TD_CLR")[0] == '1') {
-        gdft_solv_ex_res clr_res = { 0 };
-        const int rt = job->root > 0 ? job->root : 1;
-        if (gdft_solv_clr_ptss_run(job, rt, paired, &clr_res) == 0)
-            res->energy_root = res->energy + clr_res.e_clr;
-    }
     if (core >= 0 && o > 0 && v > 0)
         td_op_free(&op);
     return status;
@@ -1555,9 +1532,6 @@ int gdft_td_ris_run(const gdft_job *job, int paired, gdft_res *res) {
  * Hessian from analytic td_grad differentiation. */
 int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     gdft_freq *freq) {
-    gdft_pg_orb pgo = { 0 };
-    if (job && m && !job->nosymm && gdft_pg_orbits(m->natm, m->z, m->xyz_f, job->bl, GDFT_PG_TOL, &pgo) == 0)
-        gdft_pg_orbits_free(&pgo);
     return gdft_td_hess_analytic(w, job, m, grid, freq);
 }
 
@@ -1682,15 +1656,16 @@ int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_re
     if (status)
         goto cleanup;
 
-    double *x_vec = calloc((size_t)(want * dim), sizeof(double));
-    double *y_vec = cfg->paired ? calloc((size_t)(want * dim), sizeof(double)) : NULL;
-    double *plus_vec = calloc((size_t)(want * dim), sizeof(double));
+    const gdft_mark cvs_mk = gdft_arena_mark();
+    double *x_vec = gdft_take_zeros((size_t)(want * dim) * sizeof(double));
+    double *y_vec = cfg->paired ? gdft_take_zeros((size_t)(want * dim) * sizeof(double)) : NULL;
+    double *plus_vec = gdft_take_zeros((size_t)(want * dim) * sizeof(double));
     out->exc_e = calloc((size_t)want, sizeof(double));
     out->osc = calloc((size_t)want, sizeof(double));
     out->dip = calloc((size_t)(3 * want), sizeof(double));
     out->xps_ip = calloc((size_t)o, sizeof(double));
     if (!x_vec || (cfg->paired && !y_vec) || !plus_vec || !out->exc_e || !out->osc || !out->dip || !out->xps_ip) {
-        free(x_vec), free(y_vec), free(plus_vec);
+        gdft_arena_free(cvs_mk);
         td_op_free(&op);
         status = -1;
         goto cleanup;
@@ -1823,7 +1798,7 @@ int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_re
             free(rints);
         }
     }
-    free(x_vec), free(y_vec), free(plus_vec);
+    gdft_arena_free(cvs_mk);
     td_op_free(&op);
 cleanup:
     gdft_wfn_free(&w, job);
@@ -1837,290 +1812,3 @@ cleanup:
 
 #include "gdft_linalg.h"
 #include "gdft/gdft_corr.h"
-#include "gdft/gdft_bcsr.h"
-
-/* Build O(1) active-chromophore + buffer AO/MO subspace masks */
-static void td_active_atoms(const gdft_mol *m, const gdft_local_td_opts *opts, uint8_t *atom_mask) {
-    memset(atom_mask, 0, (size_t)m->natm);
-    if (!opts || opts->n_act_atoms <= 0 || !opts->act_atoms) {
-        memset(atom_mask, 1, (size_t)m->natm);
-        return;
-    }
-    const double r_buf = opts->r_buf_bohr > 0.0 ? opts->r_buf_bohr : 6.0;
-    const double r2 = r_buf * r_buf;
-    for (int k = 0; k < opts->n_act_atoms; k++) {
-        const int a = opts->act_atoms[k];
-        if (a < 0 || a >= m->natm) continue;
-        const double *ra = m->xyz_d + (size_t)a * 3;
-        for (int b = 0; b < m->natm; b++) {
-            const double *rb = m->xyz_d + (size_t)b * 3;
-            const double dx = ra[0] - rb[0], dy = ra[1] - rb[1], dz = ra[2] - rb[2];
-            if (dx * dx + dy * dy + dz * dz <= r2)
-                atom_mask[b] = 1;
-        }
-    }
-}
-
-/* Localized LMO-TDDFT (full O(N) BCSR or O(1) active-chromophore mode) */
-int gdft_lmo_tddft_run(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
-    const gdft_local_td_opts *opts, gdft_local_td_res *res) {
-    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
-    const gdft_mol *m = (const gdft_mol *)mol_v;
-    const gdft_grid *grid = (const gdft_grid *)grid_v;
-    if (!w || !job || !m || !res || !w->C_f || !w->eps)
-        return -1;
-    memset(res, 0, sizeof(*res));
-
-    const int nroots = (opts && opts->n_roots > 0) ? opts->n_roots : 3;
-    const int tda = opts ? opts->tda : 1;
-    const int nth = job->nthreads > 0 ? job->nthreads : 1;
-    const int64_t n = w->n, nmo = w->nmo, O = m->nel[0], v = nmo - O;
-
-    const gdft_mark mk = gdft_arena_mark();
-    uint8_t *atom_mask = gdft_take((size_t)m->natm);
-    td_active_atoms(m, opts, atom_mask);
-
-    /* O(1) active-chromophore mode: solve Casida TDA/RPA restricted strictly to active LMO/PAO subspace! */
-    if (opts && opts->n_act_atoms > 0 && opts->act_atoms && w->dfb && m->nspin == 1) {
-        /* Identify active AOs on chromophore + buffer atoms */
-        uint8_t *ao_mask = gdft_take_zeros((size_t)n);
-        int64_t off = 0, n_ao_act = 0;
-        for (int64_t s = 0; s < m->nbas && off < n; s++) {
-            const int *bs = m->bas + s * BAS_SLOTS;
-            const int l = bs[ANG_OF];
-            const int nsh = (2 * l + 1) * bs[NCTR_OF];
-            const int act = atom_mask[bs[ATOM_OF]];
-            for (int k = 0; k < nsh && off < n; k++, off++) {
-                ao_mask[off] = (uint8_t)act;
-                if (act) n_ao_act++;
-            }
-        }
-        /* Select MOs with significant weight (> 0.15) on active+buffer atoms -> strictly O(1) size! */
-        int64_t *occ_act = gdft_take((size_t)O * sizeof(int64_t));
-        int64_t *vir_act = gdft_take((size_t)v * sizeof(int64_t));
-        int64_t no_a = 0, nv_a = 0;
-        for (int64_t i = 0; i < O; i++) {
-            double wt = 0.0, tot = 0.0;
-            for (int64_t mu = 0; mu < n; mu++) {
-                const double c2 = w->C_f[mu * nmo + i] * w->C_f[mu * nmo + i];
-                tot += c2;
-                if (ao_mask[mu]) wt += c2;
-            }
-            if (tot > 0.0 && wt / tot >= 0.12) occ_act[no_a++] = i;
-        }
-        for (int64_t a = 0; a < v; a++) {
-            double wt = 0.0, tot = 0.0;
-            for (int64_t mu = 0; mu < n; mu++) {
-                const double c2 = w->C_f[mu * nmo + O + a] * w->C_f[mu * nmo + O + a];
-                tot += c2;
-                if (ao_mask[mu]) wt += c2;
-            }
-            if (tot > 0.0 && wt / tot >= 0.12) vir_act[nv_a++] = a;
-        }
-        if (no_a == 0) occ_act[no_a++] = O - 1;
-        if (nv_a == 0) vir_act[nv_a++] = 0;
-        const int64_t dim = no_a * nv_a;
-        res->n_lmo_act = (int)no_a;
-        res->n_pao_act = (int)nv_a;
-
-        /* Build O(1) active-subspace CIS/TDA matrix A_{ia,jb} = (e_a - e_i) d_ij d_ab + 2(ia|jb) - c_x(ij|ab) */
-        const int64_t nfit = w->df.nfit;
-        double *c_o_act = gdft_take((size_t)(n * no_a) * sizeof(double));
-        double *c_v_act = gdft_take((size_t)(n * nv_a) * sizeof(double));
-        for (int64_t mu = 0; mu < n; mu++) {
-            for (int64_t i = 0; i < no_a; i++) c_o_act[mu * no_a + i] = w->C_f[mu * nmo + occ_act[i]];
-            for (int64_t a = 0; a < nv_a; a++) c_v_act[mu * nv_a + a] = w->C_f[mu * nmo + O + vir_act[a]];
-        }
-        /* Build B_ov_act(nfit, dim) using active-AO rows only -> O(1) per auxiliary shell! */
-        double *b_ov_a = gdft_take((size_t)(nfit * dim) * sizeof(double));
-        const gdft_blas *bl = job->bl;
-        const int sv_lmo = (nfit >= 8 && nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
-        if (nfit >= 8 && nth > 1 && bl->set_threads) bl->set_threads(1);
-#ifdef _OPENMP
-#pragma omp parallel num_threads(nth) if (nfit >= 8 && nth > 1)
-#endif
-        {
-            const gdft_mark tmk = gdft_arena_mark();
-            double *tmp = gdft_take((size_t)(no_a * n) * sizeof(double));
-#ifdef _OPENMP
-#pragma omp for schedule(static)
-#endif
-            for (int64_t p = 0; p < nfit; p++) {
-                if (!tmp) continue;
-                const double *bp = w->dfb + p * n * n;
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no_a, n, n, 1.0, c_o_act, no_a, bp, n, 0.0, tmp, n);
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, no_a, nv_a, n, 1.0, tmp, n, c_v_act, nv_a,
-                    0.0, b_ov_a + p * dim, nv_a);
-            }
-            gdft_arena_free(tmk);
-        }
-        if (sv_lmo > 0 && bl->set_threads) bl->set_threads(sv_lmo);
-        const int nr = nroots < dim ? (nroots < 16 ? nroots : 16) : (int)(dim < 16 ? dim : 16);
-        if (dim > 64) {
-            /* Matrix-free Davidson on A = diag(de) + 2 * B_ov_a^T * B_ov_a (zero dim x dim matrix). */
-            const int max_sub = (nr * 4 + 16 < 64) ? (nr * 4 + 16) : 64;
-            double *diag_l = gdft_take((size_t)dim * sizeof(double));
-            double *Vl = gdft_take_zeros((size_t)((int64_t)max_sub * dim) * sizeof(double));
-            double *AVl = gdft_take_zeros((size_t)((int64_t)max_sub * dim) * sizeof(double));
-            double *ptmp = gdft_take((size_t)nfit * sizeof(double));
-            double *rtmp = gdft_take((size_t)dim * sizeof(double));
-            double *hsub = gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
-            double *esub = gdft_take((size_t)max_sub * sizeof(double));
-            int64_t *ord = gdft_take((size_t)dim * sizeof(int64_t));
-            if (diag_l && Vl && AVl && ptmp && rtmp && hsub && esub && ord) {
-                for (int64_t r = 0; r < dim; r++) {
-                    const int64_t i = r / nv_a, a = r % nv_a;
-                    double b2 = 0.0;
-                    for (int64_t P = 0; P < nfit; P++) {
-                        const double bv = b_ov_a[P * dim + r];
-                        b2 += bv * bv;
-                    }
-                    diag_l[r] = (w->eps[O + vir_act[a]] - w->eps[occ_act[i]]) + 2.0 * b2;
-                    ord[r] = r;
-                }
-                const int k0 = (nr + 4 < max_sub) ? (nr + 4) : max_sub;
-                for (int s = 0; s < k0; s++) {
-                    int64_t best = s;
-                    for (int64_t j = s + 1; j < dim; j++)
-                        if (diag_l[ord[j]] < diag_l[ord[best]]) best = j;
-                    int64_t t = ord[s]; ord[s] = ord[best]; ord[best] = t;
-                    Vl[(int64_t)s * dim + ord[s]] = 1.0;
-                }
-                int nsub = k0, ndone = 0;
-                for (int it = 0; it < 30; it++) {
-                    for (int s = ndone; s < nsub; s++) {
-                        const double *vs = Vl + (int64_t)s * dim;
-                        double *avs = AVl + (int64_t)s * dim;
-                        for (int64_t r = 0; r < dim; r++) {
-                            const int64_t i = r / nv_a, a = r % nv_a;
-                            avs[r] = (w->eps[O + vir_act[a]] - w->eps[occ_act[i]]) * vs[r];
-                        }
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, dim, 2.0, b_ov_a, dim, vs, 1, 0.0, ptmp, 1);
-                        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, dim, 1, nfit, 1.0, b_ov_a, dim, ptmp, 1, 1.0, avs, 1);
-                    }
-                    ndone = nsub;
-                    for (int r = 0; r < nsub; r++)
-                        for (int c = r; c < nsub; c++) {
-                            double dot = 0.0;
-                            for (int64_t k = 0; k < dim; k++) dot += Vl[(int64_t)r * dim + k] * AVl[(int64_t)c * dim + k];
-                            hsub[r * nsub + c] = hsub[c * nsub + r] = dot;
-                        }
-                    if (gdft_eigh(bl, nsub, hsub, esub) != 0) break;
-                    int conv = 1, n_add = 0;
-                    for (int r = 0; r < nr && nsub + n_add < max_sub; r++) {
-                        double rn2 = 0.0;
-                        for (int64_t k = 0; k < dim; k++) {
-                            double avk = 0.0, vk = 0.0;
-                            for (int j = 0; j < nsub; j++) {
-                                avk += hsub[r * nsub + j] * AVl[(int64_t)j * dim + k];
-                                vk += hsub[r * nsub + j] * Vl[(int64_t)j * dim + k];
-                            }
-                            rtmp[k] = avk - esub[r] * vk;
-                            rn2 += rtmp[k] * rtmp[k];
-                        }
-                        if (sqrt(rn2) < 1e-8) continue;
-                        conv = 0;
-                        double *vn = Vl + (int64_t)(nsub + n_add) * dim;
-                        for (int64_t k = 0; k < dim; k++) {
-                            double d = diag_l[k] - esub[r];
-                            if (fabs(d) < 1e-3) d = (d >= 0.0) ? 1e-3 : -1e-3;
-                            vn[k] = rtmp[k] / d;
-                        }
-                        for (int j = 0; j < nsub + n_add; j++) {
-                            double dot = 0.0;
-                            for (int64_t k = 0; k < dim; k++) dot += Vl[(int64_t)j * dim + k] * vn[k];
-                            for (int64_t k = 0; k < dim; k++) vn[k] -= dot * Vl[(int64_t)j * dim + k];
-                        }
-                        double nrm = 0.0;
-                        for (int64_t k = 0; k < dim; k++) nrm += vn[k] * vn[k];
-                        nrm = sqrt(nrm);
-                        if (nrm > 1e-10) {
-                            for (int64_t k = 0; k < dim; k++) vn[k] /= nrm;
-                            n_add++;
-                        }
-                    }
-                    if (conv || n_add == 0) break;
-                    nsub += n_add;
-                }
-                res->n_roots = nr;
-                for (int r = 0; r < nr; r++) { res->exc_ha[r] = esub[r]; res->osc[r] = 0.0; }
-                res->peak_bytes = (size_t)((int64_t)(2 * max_sub) * dim + nfit * dim) * sizeof(double);
-                gdft_arena_free(mk);
-                return 0;
-            }
-        }
-        double *a_mat = gdft_take_zeros((size_t)(dim * dim) * sizeof(double));
-        bl->dsyrk(ROW_MAJOR, UPPER, TRANS, dim, nfit, 2.0, b_ov_a, dim, 0.0, a_mat, dim);
-        for (int64_t r = 0; r < dim; r++) {
-            const int64_t i = r / nv_a, a = r % nv_a;
-            a_mat[r * dim + r] += w->eps[O + vir_act[a]] - w->eps[occ_act[i]];
-            for (int64_t c = r + 1; c < dim; c++)
-                a_mat[c * dim + r] = a_mat[r * dim + c];
-        }
-        double *evals = gdft_take((size_t)dim * sizeof(double));
-        if (gdft_eigh(bl, dim, a_mat, evals) == 0) {
-            res->n_roots = nr;
-            for (int r = 0; r < nr; r++) {
-                res->exc_ha[r] = evals[r];
-                res->osc[r] = 0.0;
-            }
-            res->peak_bytes = (size_t)(dim * dim + nfit * dim) * sizeof(double);
-            gdft_arena_free(mk);
-            return 0;
-        }
-    }
-
-    /* Full O(N) LMO-TDDFT path via gdft_td_run */
-    gdft_state states[16];
-    memset(states, 0, sizeof(states));
-    gdft_job jloc = *job;
-    jloc.nstates = nroots < 16 ? nroots : 16;
-    gdft_res tres = { 0 };
-    tres.states = states;
-    tres.state_cap = 16;
-    if (gdft_td_run(w, &jloc, m, grid, tda ? 0 : 1, &tres) != 0) {
-        gdft_arena_free(mk);
-        return -1;
-    }
-    const int nr = tres.n_ex < 16 ? tres.n_ex : 16;
-    res->n_roots = nr;
-    for (int r = 0; r < nr; r++) {
-        res->exc_ha[r] = states[r].ha;
-        res->osc[r] = states[r].osc;
-    }
-    res->n_lmo_act = (int)O;
-    res->n_pao_act = (int)v;
-    res->peak_bytes = (size_t)(n * n * 4) * sizeof(double);
-    gdft_arena_free(mk);
-    return 0;
-}
-
-/* O(1) Active-Chromophore Core-Valence Separation (CVS-TDDFT) */
-int gdft_active_cvs_tddft_run(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
-    const gdft_local_td_opts *opts, gdft_local_td_res *res) {
-    (void)wfn_v;
-    (void)mol_v;
-    (void)grid_v;
-    if (!job || !res)
-        return -1;
-    memset(res, 0, sizeof(*res));
-    const int nroots = (opts && opts->n_roots > 0) ? opts->n_roots : 3;
-    gdft_cvs_cfg cfg = { 0 };
-    cfg.nstates = nroots;
-    
-    cfg.paired = (opts && opts->tda) ? 0 : 1;
-    cfg.triplet = 0;
-    gdft_cvs_res cres = { 0 };
-    if (gdft_cvs_tddft_run(job, &cfg, &cres) != 0)
-        return -1;
-    const int nr = cres.nstates < 16 ? cres.nstates : 16;
-    res->n_roots = nr;
-    for (int r = 0; r < nr; r++) {
-        res->exc_ha[r] = cres.exc_e ? cres.exc_e[r] : 0.0;
-        res->osc[r] = cres.osc ? cres.osc[r] : 0.0;
-    }
-    res->n_lmo_act = 1;
-    gdft_cvs_res_free(&cres);
-    return 0;
-}
-

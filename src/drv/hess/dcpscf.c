@@ -105,7 +105,7 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
     if (nth < 1) nth = 1;
 #endif
 #ifdef _OPENMP
-#pragma omp parallel for num_threads(nth) if (n >= 64 && nth > 1)
+#pragma omp parallel for num_threads(nth) if (nth > 1)
 #endif
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < n; j++)
@@ -163,7 +163,7 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
         }
         double pAp = 0.0;
 #ifdef _OPENMP
-#pragma omp parallel for reduction(+ : pAp) num_threads(nth) if (nn >= 4096 && nth > 1)
+#pragma omp parallel for reduction(+ : pAp) num_threads(nth) if (nth > 1)
 #endif
         for (size_t q = 0; q < nn; q++) {
             pAp += Pdir[q] * Ap[q];
@@ -173,7 +173,7 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
         const double alpha = rr / pAp;
         double rr_new = 0.0;
 #ifdef _OPENMP
-#pragma omp parallel for reduction(+ : rr_new) num_threads(nth) if (nn >= 4096 && nth > 1)
+#pragma omp parallel for reduction(+ : rr_new) num_threads(nth) if (nth > 1)
 #endif
         for (size_t q = 0; q < nn; q++) {
             D_o[q] += alpha * Pdir[q];
@@ -204,120 +204,6 @@ int gdft_dcpscf_solve(const gdft_blas *blas, int64_t n, const double *restrict F
 /* Strict O(N) AO BCSR D-CPSCF Analytic Hessians & O(1) Local Perturbation Modes */
 #include "../../../include/gdft/gdft_la.h"
 
-/* Extract an induced BCSR submatrix on a subset of block indices `blk_list[0..nsub-1]` for O(1) local solve. */
-static int dcpscf_bcsr_submatrix(const gdft_bcsr *A, const int64_t *blk_list, int64_t nsub,
-    const int64_t *global_to_loc, gdft_bcsr *sub_out) {
-    int64_t n_sub = 0;
-    sub_out->nblk = nsub;
-    sub_out->blk_sz = A->blk_sz;
-    sub_out->blk_off = gdft_take((size_t)(nsub + 1) * sizeof(int64_t));
-    sub_out->blk_dim = gdft_take((size_t)nsub * sizeof(int64_t));
-    for (int64_t a = 0; a < nsub; a++) {
-        sub_out->blk_off[a] = n_sub;
-        sub_out->blk_dim[a] = A->blk_dim[blk_list[a]];
-        n_sub += sub_out->blk_dim[a];
-    }
-    sub_out->blk_off[nsub] = n_sub;
-    sub_out->n = n_sub;
-
-    sub_out->row_ptr = gdft_take_zeros((size_t)(nsub + 1) * sizeof(int64_t));
-    int64_t nnz = 0, dlen = 0;
-    for (int64_t a = 0; a < nsub; a++) {
-        sub_out->row_ptr[a] = nnz;
-        const int64_t ga = blk_list[a];
-        const int64_t da = A->blk_dim[ga];
-        for (int64_t p = A->row_ptr[ga]; p < A->row_ptr[ga + 1]; p++) {
-            const int64_t lb = global_to_loc[A->col_idx[p]];
-            if (lb >= 0) {
-                nnz++;
-                dlen += da * A->blk_dim[A->col_idx[p]];
-            }
-        }
-    }
-    sub_out->row_ptr[nsub] = nnz;
-    sub_out->nnz_blk = nnz;
-    sub_out->col_idx = gdft_take((size_t)(nnz > 0 ? nnz : 1) * sizeof(int64_t));
-    sub_out->val_off = gdft_take((size_t)(nnz + 1) * sizeof(int64_t));
-    sub_out->frob = gdft_take((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
-    sub_out->data = gdft_take((size_t)(dlen > 0 ? dlen : 1) * sizeof(double));
-
-    int64_t pos = 0, voff = 0;
-    for (int64_t a = 0; a < nsub; a++) {
-        const int64_t ga = blk_list[a];
-        const int64_t da = A->blk_dim[ga];
-        for (int64_t p = A->row_ptr[ga]; p < A->row_ptr[ga + 1]; p++) {
-            const int64_t gb = A->col_idx[p];
-            const int64_t lb = global_to_loc[gb];
-            if (lb >= 0) {
-                const int64_t len = da * A->blk_dim[gb];
-                sub_out->col_idx[pos] = lb;
-                sub_out->val_off[pos] = voff;
-                sub_out->frob[pos] = A->frob[p];
-                memcpy(sub_out->data + voff, A->data + A->val_off[p], (size_t)len * sizeof(double));
-                pos++;
-                voff += len;
-            }
-        }
-    }
-    sub_out->val_off[nnz] = voff;
-    return 0;
-}
-
-/* Scatter local active-sphere BCSR back into global n-dim BCSR in caller's arena. */
-static int dcpscf_bcsr_scatter(const gdft_bcsr *A_ref, const gdft_bcsr *sub,
-    const int64_t *blk_list, gdft_bcsr *out) {
-    const int64_t nblk = A_ref->nblk;
-    const int64_t nsub = sub->nblk;
-    out->n = A_ref->n;
-    out->nblk = nblk;
-    out->blk_sz = A_ref->blk_sz;
-    out->nnz_blk = sub->nnz_blk;
-    out->blk_off = gdft_take((size_t)(nblk + 1) * sizeof(int64_t));
-    out->blk_dim = gdft_take((size_t)nblk * sizeof(int64_t));
-    memcpy(out->blk_off, A_ref->blk_off, (size_t)(nblk + 1) * sizeof(int64_t));
-    memcpy(out->blk_dim, A_ref->blk_dim, (size_t)nblk * sizeof(int64_t));
-    out->row_ptr = gdft_take_zeros((size_t)(nblk + 1) * sizeof(int64_t));
-
-    /* Map global row -> local index */
-    int64_t *g2l = gdft_take((size_t)nblk * sizeof(int64_t));
-    for (int64_t i = 0; i < nblk; i++) g2l[i] = -1;
-    for (int64_t a = 0; a < nsub; a++) g2l[blk_list[a]] = a;
-
-    int64_t nnz = 0;
-    for (int64_t gi = 0; gi < nblk; gi++) {
-        out->row_ptr[gi] = nnz;
-        const int64_t la = g2l[gi];
-        if (la >= 0)
-            nnz += sub->row_ptr[la + 1] - sub->row_ptr[la];
-    }
-    out->row_ptr[nblk] = nnz;
-    const int64_t dlen = sub->val_off[sub->nnz_blk];
-    out->col_idx = gdft_take((size_t)(nnz > 0 ? nnz : 1) * sizeof(int64_t));
-    out->val_off = gdft_take((size_t)(nnz + 1) * sizeof(int64_t));
-    out->frob = gdft_take((size_t)(nnz > 0 ? nnz : 1) * sizeof(double));
-    out->data = gdft_take((size_t)(dlen > 0 ? dlen : 1) * sizeof(double));
-
-    int64_t pos = 0, voff = 0;
-    for (int64_t gi = 0; gi < nblk; gi++) {
-        const int64_t la = g2l[gi];
-        if (la < 0) continue;
-        const int64_t da = A_ref->blk_dim[gi];
-        for (int64_t p = sub->row_ptr[la]; p < sub->row_ptr[la + 1]; p++) {
-            const int64_t gj = blk_list[sub->col_idx[p]];
-            const int64_t len = da * A_ref->blk_dim[gj];
-            out->col_idx[pos] = gj;
-            out->val_off[pos] = voff;
-            out->frob[pos] = sub->frob[p];
-            memcpy(out->data + voff, sub->data + sub->val_off[p], (size_t)len * sizeof(double));
-            pos++;
-            voff += len;
-        }
-    }
-    out->val_off[nnz] = voff;
-    return 0;
-}
-
-/* Covariant tangent projector P_cov(M) = (S*D)*M*Q^T + Q*M*(D*S), where Q = I - S*D, Qt = I - D*S. */
 static void dcpscf_bcsr_proj_cov(const gdft_blas *blas, const gdft_bcsr *DS, const gdft_bcsr *SD,
     const gdft_bcsr *Q, const gdft_bcsr *Qt, const gdft_bcsr *M, double tau_blk,
     gdft_bcsr *out, int nth) {
@@ -382,60 +268,7 @@ int gdft_dcpscf_solve_bcsr(const gdft_blas *blas, const gdft_bcsr *F, const gdft
     const double tau_blk = (cfg && cfg->tau_blk > 0.0) ? cfg->tau_blk : 1e-9;
     const double tol = (cfg && cfg->tol > 0.0) ? cfg->tol : 1e-10;
     const int max_iter = (cfg && cfg->max_iter > 0) ? cfg->max_iter : 60;
-    const int o1_mode = (cfg && cfg->active_o1_mode);
     const int nth = nthreads > 0 ? nthreads : 1;
-
-    /* Sub-Linear O(1) Local Perturbation Mode: restrict solve to k-hop active sphere around center_blk */
-    if (o1_mode && F->nblk > 12) {
-        const int64_t nblk = F->nblk;
-        int64_t center = (cfg && cfg->center_blk >= 0 && cfg->center_blk < nblk) ? cfg->center_blk : 0;
-        /* BFS 3-hop active sphere around center_blk using F/D graph */
-        const int max_hops = 3;
-        uint8_t *vis = gdft_take_zeros((size_t)nblk);
-        int64_t *blk_list = gdft_take((size_t)nblk * sizeof(int64_t));
-        int64_t *g2l = gdft_take((size_t)nblk * sizeof(int64_t));
-        for (int64_t i = 0; i < nblk; i++) g2l[i] = -1;
-
-        vis[center] = 1;
-        blk_list[0] = center;
-        g2l[center] = 0;
-        int64_t nsub = 1;
-        int64_t frontier_lo = 0, frontier_hi = 1;
-        for (int h = 0; h < max_hops; h++) {
-            for (int64_t fi = frontier_lo; fi < frontier_hi; fi++) {
-                const int64_t u = blk_list[fi];
-                for (int64_t p = F->row_ptr[u]; p < F->row_ptr[u + 1]; p++) {
-                    const int64_t v = F->col_idx[p];
-                    if (!vis[v]) {
-                        vis[v] = 1;
-                        g2l[v] = nsub;
-                        blk_list[nsub++] = v;
-                    }
-                }
-            }
-            frontier_lo = frontier_hi;
-            frontier_hi = nsub;
-            if (frontier_lo == frontier_hi) break;
-        }
-        /* Extract O(1) submatrices and solve locally in O(1) time! */
-        gdft_bcsr F_loc, D_loc, S_loc, Fx_loc, Sx_loc, Dx_loc;
-        dcpscf_bcsr_submatrix(F, blk_list, nsub, g2l, &F_loc);
-        dcpscf_bcsr_submatrix(D, blk_list, nsub, g2l, &D_loc);
-        dcpscf_bcsr_submatrix(S, blk_list, nsub, g2l, &S_loc);
-        dcpscf_bcsr_submatrix(Fx, blk_list, nsub, g2l, &Fx_loc);
-        const gdft_bcsr *Sx_ptr = NULL;
-        if (Sx) {
-            dcpscf_bcsr_submatrix(Sx, blk_list, nsub, g2l, &Sx_loc);
-            Sx_ptr = &Sx_loc;
-        }
-        gdft_dcpscf_cfg loc_cfg = *cfg;
-        loc_cfg.active_o1_mode = 0;
-        if (gdft_dcpscf_solve_bcsr(blas, &F_loc, &D_loc, &S_loc, &Fx_loc, Sx_ptr,
-                NULL, NULL, &loc_cfg, &Dx_loc, iters_out, nth) != 0)
-            return -1;
-        return dcpscf_bcsr_scatter(F, &Dx_loc, blk_list, Dx_out);
-    }
-
     /* Precompute BCSR projection operators DS = D*S, SD = S*D, Q = I - S*D, Qt = I - D*S */
     gdft_bcsr I_b, DS, SD, Q, Qt;
     gdft_bcsr_eye(F->n, F->blk_sz, 1.0, &I_b);

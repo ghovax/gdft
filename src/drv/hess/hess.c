@@ -58,29 +58,29 @@ static void nuc_repulsion(const gdft_mol *m, double *hess) {
         }
 }
 
-/* Direct libcint double-precision 1e integral matrix (avoids float32 truncation on large nuclear 2nd derivatives). */
+/* Direct libcint 1e integral matrix for nuclear second derivatives. */
 static double *vec_ints_d(int64_t fn, const gdft_mol *m, double *env, int comp, int nthreads) {
-    const int64_t n = m->nao, len = (int64_t)comp * n * n;
-    const int64_t shs[2] = { 0, m->nbas };
-    const int64_t wsize = gdft_query_work(fn, 2, m->atm, m->natm, m->bas, m->nbas, env);
-    double *wide = calloc((size_t)len, sizeof(double));
-    if (wide)
-        gdft_int_mat(fn, 0, wsize, wide, m->ao_offs, shs, shs, 0, comp, n, n, m->atm, m->natm, m->bas, m->nbas, env,
-            nthreads);
+    const int64_t n = m->nao, shs[2] = { 0, m->nbas }, len = (int64_t)comp * n * n;
+    const int64_t work = gdft_query_work(fn, 2, m->atm, m->natm, m->bas, m->nbas, env);
+    double *wide = gdft_take_zeros((size_t)len * sizeof(double));
+    gdft_int_mat(fn, 0, work, wide, m->ao_offs, shs, shs, 0, comp, n, n, m->atm, m->natm, m->bas, m->nbas, env,
+        nthreads);
     return wide;
 }
 
 /* one-electron and overlap terms; core receives h^x (nx, n, n) */
 static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *core) {
+    GDFT_SPAN_FN("drv");
+    const gdft_mark amark = gdft_arena_mark();
     const gdft_cint *ci = job->ci;
     const int64_t n = s->n, nn = n * n;
     const int natm = m->natm, nth = job->nthreads;
     const int ns = m->nspin;
-    /* Double-precision energy-weighted density and 1e 2nd-derivative contractions avoid O(1e3) nuclear cancellation. */
-    double *ew = calloc((size_t)nn, sizeof(double)), *occ = malloc((size_t)(n * m->nocc + 1) * sizeof(double));
-    double *wocc = malloc((size_t)(n * m->nocc + 1) * sizeof(double));
-    double *part = calloc((size_t)(9 * natm * natm), sizeof(double));
-    double *env = malloc((size_t)m->env_len * sizeof(double));
+    double *ew = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *occ = gdft_take((size_t)(n * m->nocc + 1) * sizeof(double));
+    double *wocc = gdft_take((size_t)(n * m->nocc + 1) * sizeof(double));
+    double *part = gdft_take_zeros((size_t)(9 * natm * natm) * sizeof(double));
+    double *env = gdft_take((size_t)m->env_len * sizeof(double));
     int status = !ew || !occ || !wocc || !part || !env;
     for (int t = 0; t < ns && !status; t++) {
         const double occn = ns == 1 ? 2.0 : 1.0;
@@ -125,7 +125,7 @@ static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
             add_rows(n, s->fn_atm, A, dp, s->ovlp + 3 * A * nn);
         }
     }
-    free(kk), free(vv), free(pp), free(dk), free(dv), free(dp);
+    free(dk), free(dv), free(dp);
     /* the nuclear attraction of every nucleus: operator derivatives */
     for (int A = 0; A < natm && !status; A++) {
         for (int a = 0; a < 3; a++)
@@ -151,7 +151,7 @@ static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                     part[at_pair(natm, A, s->fn_atm[i], c % 3, c / 3)] += val;
                 }
         }
-        free(first), free(bra), free(ket);
+        free(first);
     }
     /* translational invariance fixes the blocks of one atom */
     for (int A = 0; A < natm && !status; A++)
@@ -167,7 +167,7 @@ static int one_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         status = gdft_ecp_hess(m, job->bl, w->D_f, nth, part, core);
     for (int e = 0; !status && e < 9 * natm * natm; e++)
         s->hess[e] += part[e];
-    free(ew), free(occ), free(wocc), free(part), free(env);
+    gdft_arena_free(amark);
     return status ? -1 : 0;
 }
 
@@ -179,9 +179,6 @@ typedef struct {
     double *half, *pairs, *orb_part; /* derivative accumulators (atm_part streamed into fock) */
 } chan_t;
 
-static void chan_free(chan_t *c) {
-    free(c->occ), free(c->fitted), free(c->coeff), free(c->fitpair), free(c->half), free(c->pairs), free(c->orb_part);
-}
 
 static int64_t hess_run_end(const int64_t *atoms, int64_t begin, int64_t cnt) {
     int64_t end = begin + 1;
@@ -388,14 +385,13 @@ static int df_chd_stream(const gdft_blas *restrict blas, int64_t naux, int64_t n
 typedef struct {
     int64_t n, nax, nfit, natm, nax_sh;
     double *facs, *root, *coul, *metric; /* (nfit, n, n), (naux, nfit), (naux,), (3, naux, naux) */
-    double *coul_d; /* (naux,) in double to avoid float32 truncation in 2c metric Hessian */
+    double *coul_d; /* (naux,) Coulomb fitting coefficients for 2c metric Hessian */
     double *dmetric; /* (3, naux, naux), unrounded for the exchange fitting response */
     int64_t *aux_atm;
 } fit_t;
 
-static void fit_free(fit_t *f) { free(f->facs), free(f->root), free(f->coul), free(f->coul_d), free(f->metric), free(f->dmetric), free(f->aux_atm); }
 
-/* Double-precision 2-center metric second-derivative Hessian contraction (avoids near-null float32 amplification). */
+/* Two-center metric second-derivative Hessian contraction. */
 static void mhess_d(int64_t naux, int natm, const int64_t *aux_atm, const double *same, const double *mixed,
     const double *wts, double *hess) {
     for (int64_t p = 0; p < naux; p++) {
@@ -426,24 +422,23 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nn = n * n, naux = d->naux, nfit = d->mf.nfit;
     *f = (fit_t) { .n = n, .nax = naux, .nfit = nfit, .natm = m->natm, .nax_sh = d->nsh - m->nbas };
-    f->facs = malloc((size_t)(nfit * nn) * sizeof(double));
-    f->root = calloc((size_t)(naux * naux), sizeof(double));
-    f->coul = malloc((size_t)naux * sizeof(double));
-    f->metric = malloc((size_t)(3 * naux * naux) * sizeof(double));
-    f->aux_atm = malloc((size_t)naux * sizeof(int64_t));
-    double *unit = calloc((size_t)(naux * naux), sizeof(double));
-    double *fitc = malloc((size_t)naux * sizeof(double));
-    double *wide = calloc((size_t)(3 * naux * naux), sizeof(double));
-    int status = !f->facs || !f->root || !f->coul || !f->metric || !f->aux_atm || !unit || !fitc || !wide;
-    if (!status && d->pack) {
+    f->facs = gdft_take((size_t)(nfit * nn) * sizeof(double));
+    f->root = gdft_take_zeros((size_t)(naux * naux) * sizeof(double));
+    f->coul = gdft_take((size_t)naux * sizeof(double));
+    f->metric = gdft_take((size_t)(3 * naux * naux) * sizeof(double));
+    f->aux_atm = gdft_take((size_t)naux * sizeof(int64_t));
+    double *fitc = gdft_take((size_t)naux * sizeof(double));
+    double *wide = gdft_take_zeros((size_t)(3 * naux * naux) * sizeof(double));
+    const gdft_mark fmk = gdft_arena_mark();
+    double *unit = gdft_take_zeros((size_t)(naux * naux) * sizeof(double));
+    int status = 0;
+    if (d->pack) {
+        const gdft_mark rmk = gdft_arena_mark();
         const int64_t len = naux * (n * (n + 1) / 2);
-        double *raw = malloc((size_t)len * sizeof(double));
-        status = !raw;
-        if (!status)
-            memcpy(raw, d->store, (size_t)len * sizeof(double));
-        if (!status)
-            status = gdft_metfac_facs(bl, &d->mf, raw, n, f->facs, job->nthreads);
-        free(raw);
+        double *raw = gdft_take((size_t)len * sizeof(double));
+        memcpy(raw, d->store, (size_t)len * sizeof(double));
+        status = gdft_metfac_facs(bl, &d->mf, raw, n, f->facs, job->nthreads);
+        gdft_arena_free(rmk);
     } else if (!status) {
         memcpy(f->facs, d->store, (size_t)(nfit * nn) * sizeof(double));
     }
@@ -458,9 +453,6 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
         } else {
             memcpy(f->root, d->mf.rm12, (size_t)(naux * nfit) * sizeof(double));
         }
-        /* The Coulomb coefficients come from the metric solve of the SCF, in double by that exception to the float32
-         * rule: a float32 product left errors along the near-null directions of the metric, which the derivative
-         * response amplified to 25 cm-1 in benzene. */
         if (with_coul) {
             gdft_df_coul(bl, d->store, &d->mf, n, d->pack, w->D, 1, fitc, NULL, job->nthreads);
 
@@ -482,22 +474,24 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
     }
     f->coul_d = fitc;
     f->dmetric = wide;
-    free(unit);
+    gdft_arena_free(fmk);
     return status ? -1 : 0;
 }
 
 static int chan_make(chan_t *c, const fit_t *f, const gdft_blas *bl, const double *occ, int64_t o, int spin) {
     const int64_t n = f->n, nn = n * n, naux = f->nax, nfit = f->nfit;
     *c = (chan_t) { .o = o, .spin = spin };
-    c->occ = malloc((size_t)(n * o) * sizeof(double));
-    c->fitted = malloc((size_t)(naux * n * o) * sizeof(double));
-    c->coeff = malloc((size_t)(naux * o * o) * sizeof(double));
-    c->half = calloc((size_t)(3 * naux * n * o), sizeof(double));
-    c->pairs = calloc((size_t)(3 * naux * o * o), sizeof(double));
-    c->orb_part = calloc((size_t)(3 * nn), sizeof(double));
-    double *half = malloc((size_t)(nfit * n * o) * sizeof(double)), *pair = malloc((size_t)(nfit * o * o) * sizeof(double));
+    c->occ = gdft_take((size_t)(n * o) * sizeof(double));
+    c->fitted = gdft_take((size_t)(naux * n * o) * sizeof(double));
+    c->coeff = gdft_take((size_t)(naux * o * o) * sizeof(double));
+    c->half = gdft_take_zeros((size_t)(3 * naux * n * o) * sizeof(double));
+    c->pairs = gdft_take_zeros((size_t)(3 * naux * o * o) * sizeof(double));
+    c->orb_part = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+    double *pair = gdft_take((size_t)(nfit * o * o) * sizeof(double));
     c->fitpair = pair;
-    const int status = !c->occ || !c->fitted || !c->coeff || !c->half || !c->pairs || !c->orb_part || !half || !pair;
+    const gdft_mark cmk = gdft_arena_mark();
+    double *half = gdft_take((size_t)(nfit * n * o) * sizeof(double));
+    const int status = 0;
     if (!status) {
         memcpy(c->occ, occ, (size_t)(n * o) * sizeof(double));
         for (int64_t q = 0; q < nfit; q++) {
@@ -511,7 +505,7 @@ static int chan_make(chan_t *c, const fit_t *f, const gdft_blas *bl, const doubl
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, o * o, nfit, 1.0, f->root, nfit, pair, o * o, 0.0, c->coeff,
             o * o);
     }
-    free(half);
+    gdft_arena_free(cmk);
     return status ? -1 : 0;
 }
 
@@ -645,6 +639,8 @@ static void three_weights(const fit_t *f, const gdft_blas *bl, const double *den
 
 /* Coulomb and exchange second derivatives and the derivatives J^x - kfac K^x added to fock */
 static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m) {
+    GDFT_SPAN_FN("drv");
+    const gdft_mark amark = gdft_arena_mark();
     const gdft_blas *bl = job->bl;
     const gdft_cint *ci = job->ci;
     const gdft_dfit *d = &w->df;
@@ -655,7 +651,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     fit_t f;
     chan_t ch[2] = { { 0 }, { 0 } };
     int status = fit_make(&f, w, d, job, m, 1);
-    double *occ = malloc((size_t)(n * m->nocc + 1) * sizeof(double));
+    double *occ = gdft_take((size_t)(n * m->nocc + 1) * sizeof(double));
     status |= !occ;
     int used = 0;
     for (int t = 0; t < nch && !status; t++) {
@@ -672,7 +668,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     /* fitting blocks of whole shells */
     const int64_t ibytes = (int64_t)(nth > 8 ? 512 : 64) << 20;
     int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(double)), widest = 0;
-    int64_t *cut = malloc((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
+    int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
     status |= !cut;
     if (!status) {
         cut[0] = m->nbas;
@@ -685,15 +681,15 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                 widest = nb;
         }
     }
-    double *first = status ? NULL : malloc((size_t)(3 * nn * widest) * sizeof(double));
-    double *same = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(double));
-    double *cross = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(double));
-    double *wts = status ? NULL : malloc((size_t)(nn * widest + 1) * sizeof(double));
-    double *work = malloc((size_t)(2 * nn) * sizeof(double));
-    double *keep = malloc((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(double));
-    double *proj = calloc((size_t)(3 * nn), sizeof(double)), *df_orb = calloc((size_t)(3 * n * naux + 1), sizeof(double));
-    double *df_aux = calloc((size_t)(3 * naux + 1), sizeof(double)), *aux_coul = calloc((size_t)(nx * nn), sizeof(double));
-    int64_t *range = malloc((size_t)(3 * (naux + 1)) * sizeof(int64_t));
+    double *first = status ? NULL : gdft_take((size_t)(3 * nn * widest) * sizeof(double));
+    double *same = status ? NULL : gdft_take((size_t)(9 * nn * widest) * sizeof(double));
+    double *cross = status ? NULL : gdft_take((size_t)(9 * nn * widest) * sizeof(double));
+    double *wts = status ? NULL : gdft_take((size_t)(nn * widest + 1) * sizeof(double));
+    double *work = gdft_take((size_t)(2 * nn) * sizeof(double));
+    double *keep = gdft_take((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(double));
+    double *proj = gdft_take_zeros((size_t)(3 * nn) * sizeof(double)), *df_orb = gdft_take_zeros((size_t)(3 * n * naux + 1) * sizeof(double));
+    double *df_aux = gdft_take_zeros((size_t)(3 * naux + 1) * sizeof(double)), *aux_coul = gdft_take_zeros((size_t)(nx * nn) * sizeof(double));
+    int64_t *range = gdft_take((size_t)(3 * (naux + 1)) * sizeof(int64_t));
     status |= !first || !same || !cross || !wts || !work || !keep || !proj || !df_orb || !df_aux || !aux_coul || !range;
     void *opt = NULL;
     if (!status) {
@@ -715,9 +711,6 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         }
         ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
     }
-    const char *env_cxh = getenv("GDFT_COSX_HESS");
-    const int use_cosx_hess = (hyb != 0.0 && m->natm > 0
-        && ((env_cxh && env_cxh[0] != '0') || (!env_cxh && w->cosx != NULL && w->cosx_grid != NULL)));
     for (int64_t b = 0; b < ncut && !status; b++) {
         const int64_t b0 = d->offs[cut[b]] - n, nb = d->offs[cut[b + 1]] - d->offs[cut[b]];
         const int64_t *own = f.aux_atm + b0;
@@ -730,7 +723,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                 ch[t].orb_part, s->fock + ch[t].spin * nx * nn);
         if (status)
             break;
-        three_weights(&f, bl, w->D_f, ch, used, use_cosx_hess ? 0.0 : lambda, b0, nb, nth, wts);
+        three_weights(&f, bl, w->D_f, ch, used, lambda, b0, nb, nth, wts);
         const gdft_mark kwm = gdft_arena_mark();
         double *keep_w = gdft_take((size_t)((int64_t)m->nbas * m->nbas + d->nsh) * sizeof(double));
         const double *kuse = keep;
@@ -764,12 +757,12 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     }
     if (opt)
         ci->opt_del(&opt);
-    free(first), free(same), free(cross), free(wts), free(work), free(keep), free(range), free(cut);
+    
     /* metric second derivatives in double precision, weighted by c c^T + 2 lambda sum_ij c^ij c^ij T */
     if (!status) {
-        double *dd = calloc((size_t)(18 * naux * naux), sizeof(double));
-        double *mw_d = calloc((size_t)(naux * naux), sizeof(double));
-        double *mw = used ? malloc((size_t)(naux * naux) * sizeof(double)) : NULL;
+        double *dd = gdft_take_zeros((size_t)(18 * naux * naux) * sizeof(double));
+        double *mw_d = gdft_take_zeros((size_t)(naux * naux) * sizeof(double));
+        double *mw = used ? gdft_take((size_t)(naux * naux) * sizeof(double)) : NULL;
         status = !dd || !mw_d || (used && !mw);
         const int64_t fns[2] = { ci->eri2c_ipip, ci->eri2c_ipvip }, shs[2] = { m->nbas, d->nsh };
         for (int t = 0; t < 2 && !status; t++)
@@ -783,7 +776,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                 for (int64_t q = 0; q < naux; q++)
                     row[q] = cp * f.coul_d[q];
             }
-            if (!use_cosx_hess) {
+            {
                 for (int t = 0; t < used; t++) {
                     const int64_t oo = ch[t].o * ch[t].o;
                     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, naux, naux, oo, 2.0 * lambda, ch[t].coeff, oo, ch[t].coeff, oo,
@@ -794,10 +787,10 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
             }
             mhess_d(naux, natm, f.aux_atm, dd, dd + 9 * (size_t)naux * (size_t)naux, mw_d, s->hess);
         }
-        free(dd), free(mw_d), free(mw);
+        
     }
-    double *coul = status ? NULL : malloc((size_t)(nx * nn) * sizeof(double));
-    double *gram = status ? NULL : malloc((size_t)(9 * natm * natm) * sizeof(double));
+    double *coul = status ? NULL : gdft_take((size_t)(nx * nn) * sizeof(double));
+    double *gram = status ? NULL : gdft_take((size_t)(9 * natm * natm) * sizeof(double));
     status |= !coul || !gram;
     if (!status)
         status = gdft_df_jd(bl, naux, f.nfit, n, natm, nth, f.root, f.facs, f.metric, f.coul, df_orb, df_aux, proj,
@@ -810,7 +803,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
                 s->fock[t * nx * nn + e] += coul[e];
     }
     /* exchange: streamed derivative matrices and the Gram matrix of the fitting responses */
-    double *kgram = status || !used ? NULL : malloc((size_t)(nx * nx) * sizeof(double));
+    double *kgram = status || !used ? NULL : gdft_take((size_t)(nx * nx) * sizeof(double));
     status |= used && !kgram;
     for (int t = 0, c = 0; t < nch && !status; t++) {
         if (!m->nel[t])
@@ -818,7 +811,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
         const chan_t *x = &ch[c++];
         status = df_chd_stream(bl, naux, n, x->o, natm, nth, f.metric, x->fitted, x->orb_part, s->fn_atm,
             f.aux_atm, -kfac * hyb, s->fock + t * nx * nn);
-        if (!status && !use_cosx_hess) {
+        if (!status) {
             status = gdft_df_gram(bl, naux, f.nfit, n, x->o, natm, PAIR_BLK, nth, &w->df.mf, f.dmetric, x->half, x->pairs,
                 x->fitpair, x->occ, f.aux_atm, s->fn_atm, kgram);
             if (status)
@@ -830,68 +823,21 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
             break;
         }
     }
-    if (!status && m->natm >= 200 && gdft_fmm_marij_should_use(m->natm, m->xyz_f)) {
-        gdft_marij mj = { 0 };
-        if (!gdft_fmm_marij_init(&mj, m->natm, m->xyz_f, NULL, 8) && mj.n_far_pairs > 0) {
-            const gdft_mark mjm = gdft_arena_mark();
-            int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
-            double *h_far = gdft_take_zeros((size_t)(nx * nx) * sizeof(double));
-            for (int64_t mu = 0; mu < n; mu++)
-                ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
-            if (gdft_fmm_marij_hess_apply(&mj, n, ao_atm, NULL, w->D, nth, h_far) == 0) {
-                for (int64_t i = 0; i < nx; i++)
-                    for (int64_t j = 0; j < nx; j++)
-                        s->hess[at_pair(natm, i / 3, j / 3, (int)(i % 3), (int)(j % 3))] += h_far[i * nx + j];
-            }
-            gdft_arena_free(mjm);
-        }
-        gdft_fmm_marij_free(&mj);
-    }
-    if (!status && use_cosx_hess) {
-        const int reuse_cx = (w->cosx != NULL && w->cosx_grid != NULL);
-        gdft_grid cg_loc = { 0 };
-        gdft_cosx cx_loc = { 0 };
-        const gdft_grid *cg_use = reuse_cx ? w->cosx_grid : &cg_loc;
-        const gdft_cosx *cx_use = reuse_cx ? (const gdft_cosx *)w->cosx : &cx_loc;
-        int cx_ok = reuse_cx;
-        if (!reuse_cx) {
-            gdft_grid_cosx_init(&cg_loc, m, nth);
-            cx_ok = (gdft_cosx_init(&cx_loc, bl, ci, &m->xc_basis, &cg_loc.xc_grid, m->atm, m->natm, m->bas, m->nbas, m->env,
-                m->ao_offs, w->schwarz, NULL, nth, gdft_cosx_pair_tol(job)) == 0);
-        }
-        if (cx_ok) {
-            const gdft_mark cxm = gdft_arena_mark();
-            int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
-            double *h_cx = gdft_take_zeros((size_t)(nx * nx) * sizeof(double));
-            for (int64_t mu = 0; mu < n; mu++)
-                ao_atm[mu] = m->sh_atm[m->ao_sh[mu]];
-            if (gdft_cosx_hess_skel(cx_use, bl, ci, &m->xc_basis, &cg_use->xc_grid, m->atm, m->natm, m->bas, m->nbas,
-                    m->env, (int)m->env_len, ao_atm, NULL, NULL, NULL, NULL, NULL, w->Ds_f, ns, hyb, nth, h_cx) == 0) {
-                for (int64_t i = 0; i < nx; i++)
-                    for (int64_t j = 0; j < nx; j++)
-                        s->hess[at_pair(natm, i / 3, j / 3, (int)(i % 3), (int)(j % 3))] += h_cx[i * nx + j];
-            }
-            gdft_arena_free(cxm);
-            if (!reuse_cx) gdft_cosx_free(&cx_loc);
-        }
-        if (!reuse_cx) gdft_grid_free(&cg_loc);
-    }
-    free(coul), free(gram), free(kgram), free(occ), free(proj), free(df_orb), free(df_aux), free(aux_coul);
-    chan_free(&ch[0]), chan_free(&ch[1]);
-    fit_free(&f);
+    gdft_arena_free(amark);
     return status ? -1 : 0;
 }
 
 /* Exchange-only DF skeleton Hessian and Fock derivatives for range-separated long-range exchange (d->env has omega). */
-/* Trim near-null eigendecomposition columns (1/lambda > 1e6) of a rank-deficient LR metric so float32
- * second-derivative contractions stay well-conditioned (energies agree to <1e-7 Ha). */
+/* Trim near-null eigendecomposition columns of a rank-deficient LR metric for well-conditioned 2nd derivatives. */
 static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, double hyb, const gdft_job *job, const gdft_mol *m) {
+    GDFT_SPAN_FN("drv");
+    const gdft_mark amark = gdft_arena_mark();
     static const double _LR_INV_EIG_MAX = 1.0e15;
     gdft_dfit d_trim = *d_in;
     double *trim_rm12 = NULL, *trim_store = NULL;
     if (!d_in->mf.low && d_in->mf.rm12 && !d_in->pack) {
         const int64_t naux = d_in->naux, nfit = d_in->mf.nfit, nn = s->n * s->n;
-        int64_t *keep_col = malloc((size_t)(nfit + 1) * sizeof(int64_t));
+        int64_t *keep_col = gdft_take((size_t)(nfit + 1) * sizeof(int64_t));
         int64_t nkeep = 0;
         if (keep_col) {
             for (int64_t k = 0; k < nfit; k++) {
@@ -904,8 +850,8 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
                     keep_col[nkeep++] = k;
             }
             if (nkeep < nfit && nkeep > 0) {
-                trim_rm12 = malloc((size_t)(naux * nkeep) * sizeof(double));
-                trim_store = malloc((size_t)(nkeep * nn) * sizeof(double));
+                trim_rm12 = gdft_take((size_t)(naux * nkeep) * sizeof(double));
+                trim_store = gdft_take((size_t)(nkeep * nn) * sizeof(double));
                 if (trim_rm12 && trim_store) {
                     for (int64_t p = 0; p < naux; p++)
                         for (int64_t j = 0; j < nkeep; j++)
@@ -917,11 +863,11 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
                     d_trim.nfit = nkeep;
                     d_trim.store = trim_store;
                 } else {
-                    free(trim_rm12), free(trim_store);
+                    
                     trim_rm12 = trim_store = NULL;
                 }
             }
-            free(keep_col);
+            
         }
     }
     const gdft_dfit *d = &d_trim;
@@ -933,7 +879,7 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
     fit_t f;
     chan_t ch[2] = { { 0 }, { 0 } };
     int status = fit_make(&f, w, d, job, m, 0);
-    double *occ = malloc((size_t)(n * m->nocc + 1) * sizeof(double));
+    double *occ = gdft_take((size_t)(n * m->nocc + 1) * sizeof(double));
     status |= !occ;
     int used = 0;
     for (int t = 0; t < ns && !status; t++) {
@@ -949,7 +895,7 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
     const int64_t naux = status ? 0 : f.nax;
     const int64_t ibytes = (int64_t)(nth > 8 ? 512 : 64) << 20;
     int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(double)), widest = 0;
-    int64_t *cut = malloc((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
+    int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
     status |= !cut;
     if (!status) {
         cut[0] = m->nbas;
@@ -962,12 +908,12 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
                 widest = nb;
         }
     }
-    double *first = status ? NULL : malloc((size_t)(3 * nn * widest) * sizeof(double));
-    double *same = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(double));
-    double *cross = status ? NULL : malloc((size_t)(9 * nn * widest) * sizeof(double));
-    double *wts = status ? NULL : malloc((size_t)(nn * widest + 1) * sizeof(double));
-    double *keep = malloc((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(double));
-    int64_t *range = malloc((size_t)(3 * (naux + 1)) * sizeof(int64_t));
+    double *first = status ? NULL : gdft_take((size_t)(3 * nn * widest) * sizeof(double));
+    double *same = status ? NULL : gdft_take((size_t)(9 * nn * widest) * sizeof(double));
+    double *cross = status ? NULL : gdft_take((size_t)(9 * nn * widest) * sizeof(double));
+    double *wts = status ? NULL : gdft_take((size_t)(nn * widest + 1) * sizeof(double));
+    double *keep = gdft_take((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(double));
+    int64_t *range = gdft_take((size_t)(3 * (naux + 1)) * sizeof(int64_t));
     status |= !first || !same || !cross || !wts || !keep || !range;
     void *opt = NULL;
     if (!status) {
@@ -1033,12 +979,12 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
     }
     if (opt)
         ci->opt_del(&opt);
-    free(first), free(same), free(cross), free(wts), free(keep), free(range), free(cut);
+    
     /* LR exchange 2c metric second derivatives in double precision to avoid near-null cancellation. */
     if (!status && used) {
-        double *dd = calloc((size_t)(18 * naux * naux), sizeof(double));
-        double *mw_d = calloc((size_t)(naux * naux), sizeof(double));
-        double *mw = malloc((size_t)(naux * naux) * sizeof(double));
+        double *dd = gdft_take_zeros((size_t)(18 * naux * naux) * sizeof(double));
+        double *mw_d = gdft_take_zeros((size_t)(naux * naux) * sizeof(double));
+        double *mw = gdft_take((size_t)(naux * naux) * sizeof(double));
         status = !dd || !mw_d || !mw;
         const int64_t fns[2] = { ci->eri2c_ipip, ci->eri2c_ipvip }, shs[2] = { m->nbas, d->nsh };
         for (int t = 0; t < 2 && !status; t++)
@@ -1055,9 +1001,9 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
             }
             mhess_d(naux, natm, f.aux_atm, dd, dd + 9 * (size_t)naux * (size_t)naux, mw_d, s->hess);
         }
-        free(dd), free(mw_d), free(mw);
+        
     }
-    double *kgram = status || !used ? NULL : malloc((size_t)(nx * nx) * sizeof(double));
+    double *kgram = status || !used ? NULL : gdft_take((size_t)(nx * nx) * sizeof(double));
     status |= used && !kgram;
     for (int t = 0, c = 0; t < ns && !status; t++) {
         if (!m->nel[t])
@@ -1074,9 +1020,8 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
             for (int64_t j = 0; j < nx; j++)
                 s->hess[at_pair(natm, i / 3, j / 3, (int)(i % 3), (int)(j % 3))] += 2.0 * lambda * (double)kgram[i * nx + j];
     }
-    free(kgram), free(occ), free(trim_rm12), free(trim_store);
-    chan_free(&ch[0]), chan_free(&ch[1]);
-    fit_free(&f);
+    
+    gdft_arena_free(amark);
     return status ? -1 : 0;
 }
 
@@ -1085,10 +1030,13 @@ int td_xc_ground(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, cons
     double *grad, td_kern *k) {
     const int64_t np = grid->xc_grid.blks[grid->xc_grid.nblk];
     const int ns = m->nspin, level = job->func->level;
-    double *fields = malloc((size_t)(ns * 5 * np) * sizeof(double));
-    double *tau = level == 2 ? malloc((size_t)(2 * np) * sizeof(double)) : NULL;
-    if (!fields || (level == 2 && !tau) || gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, w->Ds_f, job->nthreads, fields))
-        return free(fields), free(tau), -1;
+    const gdft_mark amark = gdft_arena_mark();
+    double *fields = gdft_take((size_t)(ns * 5 * np) * sizeof(double));
+    double *tau = level == 2 ? gdft_take((size_t)(2 * np) * sizeof(double)) : NULL;
+    if (gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, w->Ds_f, job->nthreads, fields)) {
+        gdft_arena_free(amark);
+        return -1;
+    }
     for (int s = 0; s < 2; s++) {
         const double *src = fields + (ns == 2 ? s : 0) * 5 * np;
         const double part = ns == 2 ? 1.0 : 0.5;
@@ -1103,18 +1051,20 @@ int td_xc_ground(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, cons
                 grad[(s * 3 + x) * np + p] = level ? part * src[(1 + x) * np + p] : 0.0;
     }
     int st = td_kern_make_mgga(&job->func->fxc, np, rho, grad, tau, job->nthreads, k);
-    free(fields), free(tau);
+    gdft_arena_free(amark);
     return st;
 }
 
 static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid) {
+    GDFT_SPAN_FN("drv");
+    const gdft_mark amark = gdft_arena_mark();
     const int64_t np = grid->xc_grid.blks[grid->xc_grid.nblk], n = s->n, nx = s->nx;
     const int ns = m->nspin, natm = m->natm, level = job->func->level, nc = level == 2 ? 5 : (level ? 4 : 1);
-    double *rho = malloc((size_t)(8 * np) * sizeof(double)), *grad = rho ? rho + 2 * np : NULL;
-    double *pot = malloc((size_t)(ns * nc * np) * sizeof(double));
-    double *map = malloc((size_t)(ns * nc * ns * nc * np) * sizeof(double));
-    double *hess = malloc((size_t)(9 * natm * natm) * sizeof(double));
-    double *vx = malloc((size_t)(ns * nx * n * n) * sizeof(double));
+    double *rho = gdft_take((size_t)(8 * np) * sizeof(double)), *grad = rho + 2 * np;
+    double *pot = gdft_take((size_t)(ns * nc * np) * sizeof(double));
+    double *map = gdft_take((size_t)(ns * nc * ns * nc * np) * sizeof(double));
+    double *hess = gdft_take((size_t)(9 * natm * natm) * sizeof(double));
+    double *vx = gdft_take((size_t)(ns * nx * n * n) * sizeof(double));
     td_kern k = { 0 };
     int status = !rho || !pot || !map || !hess || !vx || td_xc_ground(w, job, m, grid, rho, grad, &k);
     if (!status)
@@ -1145,14 +1095,15 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
             const int64_t *own = grid->blks + grid->nblk + 1;
             const double *rad_wts = grid->wts + np, *inv_dist = grid->wts + 2 * np, *adj = inv_dist + nn_atm;
             const int nsig = ns == 1 ? 1 : 3;
-            double *fld = malloc((size_t)(ns * 5 * np) * sizeof(double));
-            double *erho = malloc((size_t)(ns * np) * sizeof(double));
-            double *esig = calloc((size_t)(nsig * np), sizeof(double));
-            double *etau = calloc((size_t)(ns * np), sizeof(double));
-            double *exc = calloc((size_t)np, sizeof(double));
-            double *vr = calloc((size_t)(ns * np), sizeof(double));
-            double *vs = calloc((size_t)(nsig * np), sizeof(double));
-            double *vt = calloc((size_t)(ns * np), sizeof(double));
+            const gdft_mark bmk = gdft_arena_mark();
+            double *fld = gdft_take((size_t)(ns * 5 * np) * sizeof(double));
+            double *erho = gdft_take((size_t)(ns * np) * sizeof(double));
+            double *esig = gdft_take_zeros((size_t)(nsig * np) * sizeof(double));
+            double *etau = gdft_take_zeros((size_t)(ns * np) * sizeof(double));
+            double *exc = gdft_take_zeros((size_t)np * sizeof(double));
+            double *vr = gdft_take_zeros((size_t)(ns * np) * sizeof(double));
+            double *vs = gdft_take_zeros((size_t)(nsig * np) * sizeof(double));
+            double *vt = gdft_take_zeros((size_t)(ns * np) * sizeof(double));
             status = !fld || !erho || !esig || !etau || !exc || !vr || !vs || !vt
                 || gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, ns == 1 ? w->D_f : w->Ds_f, job->nthreads, fld);
             if (!status) {
@@ -1192,7 +1143,7 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
                     m->xyz_f, own, rad_wts, inv_dist, adj, ns == 1 ? w->D_f : w->Ds_f, pot, job->nthreads,
                     hess, vx);
             }
-            free(fld), free(erho), free(esig), free(etau), free(exc), free(vr), free(vs), free(vt);
+            gdft_arena_free(bmk);
         }
 
         if (!status) {
@@ -1230,7 +1181,7 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
         }
     }
     td_kern_free(&k);
-    free(rho), free(pot), free(map), free(hess), free(vx);
+    gdft_arena_free(amark);
     return status ? -1 : 0;
 }
 
@@ -1243,8 +1194,9 @@ int gdft_skel_make(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
     s->fock = calloc((size_t)(ns * nx * nn), sizeof(double));
     s->ovlp = calloc((size_t)(nx * nn), sizeof(double));
     s->fn_atm = malloc((size_t)n * sizeof(int64_t));
-    double *core = calloc((size_t)(nx * nn), sizeof(double));
-    int status = !s->hess || !s->fock || !s->ovlp || !s->fn_atm || !core;
+    const gdft_mark cmk = gdft_arena_mark();
+    double *core = gdft_take_zeros((size_t)(nx * nn) * sizeof(double));
+    int status = !s->hess || !s->fock || !s->ovlp || !s->fn_atm;
     const int skel_phases = 1 + (job->func->is_dft ? 1 : 0) + (w->solv ? 1 : 0);
     int skel_done = 0;
     if (!status) {
@@ -1260,7 +1212,7 @@ int gdft_skel_make(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
     }
     for (int t = 0; t < ns && !status; t++)
         memcpy(s->fock + t * nx * nn, core, (size_t)(nx * nn) * sizeof(double));
-    free(core);
+    gdft_arena_free(cmk);
     if (!status)
         status = two_elec(s, w, job, m);
     if (!status && job->func->hyb_lr != 0.0 && w->df_lr.store)

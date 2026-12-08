@@ -8,7 +8,6 @@ enum { XC_CHUNK = 4096,
     TK_BATCH = 32 };
 /* densities below this carry no weight in the quadrature, and their derivatives overflow single precision */
 static const double KERN_CUT = 1e-12;
-static const double _TD_COSX_WORK_MIN = 2.5e6;
 static const double _TD_RIS_THETA = 0.2;
 static const double _TD_RIS_TOL = 1e-11;
 static const double _TD_RIS_METRIC_TOL = 1e-10;
@@ -105,7 +104,7 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const double *rho, const 
     int status = !dens;
     double *sigma = status ? NULL : dens + 2 * np;
     if (!status) {
-#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && np >= 4096)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1)
         for (int64_t e = 0; e < 2 * np; e++)
             dens[e] = rho[e] > 0.0 ? rho[e] : 0.0;
         static const int SPIN[3][2] = { { 0, 0 }, { 0, 1 }, { 1, 1 } };
@@ -117,7 +116,7 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const double *rho, const 
             const double *restrict b1 = grad + (SPIN[pair][1] * 3 + 1) * np;
             const double *restrict a2 = grad + (SPIN[pair][0] * 3 + 2) * np;
             const double *restrict b2 = grad + (SPIN[pair][1] * 3 + 2) * np;
-#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && np >= 4096)
+#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1)
             for (int64_t p = 0; p < np; p++)
                 out[p] = a0[p] * b0[p] + a1[p] * b1[p] + a2[p] * b2[p];
         }
@@ -267,7 +266,7 @@ int td_kern_map(const td_kern *k, const double *ground, int64_t np, int64_t nc, 
         }
     }
     gdft_xc_rvec(k->h0, k->rr, k->rs, k->ss, ground, nin, dim, np, sign, rho, grad, nthreads, vpot, vec);
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && np >= 4096)
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1)
     for (int64_t u = 0; u < dim; u++)
         for (int64_t j = 0; j < dim; j++) {
             const int64_t uc = u % nc, jc = j % nc, s = u / nc, t = j / nc;
@@ -363,10 +362,6 @@ static int kernel_setup(td_op *op) {
 
 void td_op_free(td_op *op) {
     td_sym_free(&op->sym_blk);
-    if (op->use_cosx) {
-        gdft_cosx_free(&op->cosx);
-        gdft_grid_free(&op->cosx_grid);
-    }
     td_kern_free(&op->kern);
     free(op->ground), free(op->rho), free(op->tau), free(op->map[0]), free(op->map[1]);
     free(op->occ), free(op->virt), free(op->gaps), free(op->left), free(op->right), free(op->sym), free(op->coul);
@@ -501,32 +496,11 @@ int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, const g
     if (occ_hi == m->nocc)
         td_sym_setup(op, occ_lo, job->root == 0, &op->sym_blk);
     const int64_t nfit = w->dfb ? w->df.mf.nfit : 0;
-    const char *cosx_env = getenv("GDFT_TD_COSX");
-    const int env_cosx = cosx_env && cosx_env[0] == '1';
-    const int env_nocosx = cosx_env && cosx_env[0] == '0';
-    const double dfk_work = (double)n * (double)n * (double)(o > 0 ? o : 1);
-    const int want_cosx = !env_nocosx && !job->ref && w->dfb && !w->df.pack && op->hyb != 0.0 && op->hyb_lr == 0.0
-        && w->schwarz && job->ci && job->ci->ovlp && (env_cosx || dfk_work >= _TD_COSX_WORK_MIN);
     const size_t bov_bytes = (size_t)nfit * (size_t)o * (size_t)v * sizeof(double);
-    const size_t bov_cap = (op->nthreads >= 16 ? (size_t)4u : (size_t)1u) << 30;
-    if (want_cosx && nfit > 0 && o > 0 && v > 0) {
-        double *ovlp_d = gdft_vec_ints(job->ci->ovlp, m, m->env, 1, op->nthreads);
-        if (ovlp_d) {
-            gdft_grid_cosx_init(&op->cosx_grid, m, op->nthreads);
-            if (gdft_cosx_init(&op->cosx, job->bl, job->ci, &m->xc_basis, &op->cosx_grid.xc_grid,
-                    m->atm, m->natm, m->bas, m->nbas, m->env, m->ao_offs, w->schwarz, ovlp_d,
-                    op->nthreads, gdft_cosx_pair_tol(job)) == 0) {
-                op->use_cosx = 1;
-            } else {
-                gdft_grid_free(&op->cosx_grid);
-            }
-            free(ovlp_d);
-        }
-    }
-    if (op->hyb != 0.0 && nfit > 0 && o > 0 && v > 0 && !w->df.pack && bov_bytes <= bov_cap) {
-        op->b_oo = op->use_cosx ? NULL : gdft_big_alloc((size_t)nfit * (size_t)o * (size_t)o * sizeof(double));
+    if (op->hyb != 0.0 && nfit > 0 && o > 0 && v > 0 && !w->df.pack) {
+        op->b_oo = gdft_big_alloc((size_t)nfit * (size_t)o * (size_t)o * sizeof(double));
         op->b_ov = gdft_big_alloc(bov_bytes);
-        if ((op->use_cosx || op->b_oo) && op->b_ov) {
+        if (op->b_oo && op->b_ov) {
             const gdft_blas *bl = job->bl;
             const int nth = op->nthreads;
             const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
@@ -539,8 +513,7 @@ int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, const g
 #pragma omp for schedule(static)
                 for (int64_t q = 0; q < nfit; q++) {
                     bl->dgemm(101, 111, 111, n, o, n, 1.0, w->dfb + q * nn, n, op->occ, o, 0.0, half, o);
-                    if (op->b_oo)
-                        bl->dgemm(101, 112, 111, o, o, n, 1.0, op->occ, o, half, o, 0.0, op->b_oo + q * o * o, o);
+                    bl->dgemm(101, 112, 111, o, o, n, 1.0, op->occ, o, half, o, 0.0, op->b_oo + q * o * o, o);
                     bl->dgemm(101, 112, 111, o, v, n, 1.0, half, o, op->virt, v, 0.0, op->b_ov + q * o * v, v);
                 }
                 gdft_arena_free(pm);
@@ -550,11 +523,6 @@ int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, const g
         } else {
             gdft_big_free(op->b_oo), gdft_big_free(op->b_ov);
             op->b_oo = NULL, op->b_ov = NULL;
-            if (op->use_cosx) {
-                gdft_cosx_free(&op->cosx);
-                gdft_grid_free(&op->cosx_grid);
-                op->use_cosx = 0;
-            }
         }
     }
     return job->func->is_dft ? kernel_setup(op) : 0;
@@ -612,7 +580,7 @@ static int td_ex_mo(const td_op *op, int64_t len, const double *x, int paired, d
     }
     if (nth > 1 && bl->set_threads && sv > 0)
         bl->set_threads(sv);
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && lon >= 4096)
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
     for (int64_t e = 0; e < lon; e++) {
         double acc = v_parts[e];
         for (int t_i = 1; t_i < nth; t_i++)
@@ -621,7 +589,7 @@ static int td_ex_mo(const td_op *op, int64_t len, const double *x, int paired, d
     }
     bl->dgemm(101, 111, 111, lo, v, n, op->hyb, v_parts, n, op->virt, v, 1.0, dir, v);
     if (paired) {
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && lod >= 4096)
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
         for (int64_t e = 0; e < lod; e++) {
             double acc = t2_parts[e];
             for (int t_i = 1; t_i < nth; t_i++)
@@ -634,53 +602,6 @@ static int td_ex_mo(const td_op *op, int64_t len, const double *x, int paired, d
 }
 
 /* Transposed MO-basis exchange tr = hyb * C_o^T K[P]^T C_v in O(nfit * len * o^2 * v) using op->b_ov. */
-static int td_ex_tr_mo(const td_op *op, int64_t len, const double *x, double *tr) {
-    const gdft_blas *bl = op->job->bl;
-    const int64_t o = op->o, v = op->v, dim = o * v;
-    const int64_t nfit = op->w->df.mf.nfit, lo = len * o, lod = len * dim;
-    const int nth = op->nthreads > 1 ? op->nthreads : 1;
-    const gdft_mark am = gdft_arena_mark();
-    double *t2_parts = gdft_take_zeros((size_t)nth * (size_t)lod * sizeof(double));
-    if (!t2_parts) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
-    if (nth > 1 && bl->set_threads)
-        bl->set_threads(1);
-#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 1)
-    {
-#ifdef _OPENMP
-        const int tid = omp_get_thread_num();
-#else
-        const int tid = 0;
-#endif
-        const gdft_mark tm = gdft_arena_mark();
-        double *m_blk = gdft_take((size_t)(o * lo) * sizeof(double));
-        double *t2_loc = t2_parts + (size_t)tid * (size_t)lod;
-#pragma omp for schedule(static)
-        for (int64_t q = 0; q < nfit; q++) {
-            const double *bov_q = op->b_ov + q * o * v;
-            bl->dgemm(101, 111, 112, o, lo, v, 1.0, bov_q, v, x, v, 0.0, m_blk, lo);
-            for (int64_t c = 0; c < len; c++)
-                bl->dgemm(101, 111, 111, o, v, o, 1.0, m_blk + c * o, lo, bov_q, v, 1.0, t2_loc + c * dim, v);
-        }
-        gdft_arena_free(tm);
-    }
-    if (nth > 1 && bl->set_threads && sv > 0)
-        bl->set_threads(sv);
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && lod >= 4096)
-    for (int64_t e = 0; e < lod; e++) {
-        double acc = t2_parts[e];
-        for (int t_i = 1; t_i < nth; t_i++)
-            acc += t2_parts[(size_t)t_i * (size_t)lod + e];
-        tr[e] = op->hyb * acc;
-    }
-    gdft_arena_free(am);
-    return 0;
-}
-
-/* out (o, v) = C_o^T M C_v, or with the transpose of M, for a double AO matrix */
 static void ao_to_mo(const td_op *op, const double *mat, int trans, double *out) {
     const gdft_blas *bl = op->job->bl;
     const int64_t n = op->n, o = op->o, v = op->v;
@@ -725,15 +646,8 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
         return -1;
     if (with_k) {
         const int has_lr = op->hyb_lr != 0.0 && w->df_lr.store != NULL;
-        const int use_cosx_k = op->use_cosx && op->hyb != 0.0;
-        const int use_mo_k = !use_cosx_k && op->hyb != 0.0 && op->b_oo != NULL && op->b_ov != NULL;
-        if (use_cosx_k) {
-            if (gdft_cosx_tk_batch(&op->cosx, bl, op->job->ci, &op->cosx_grid.xc_grid, op->m->atm, op->m->natm,
-                    op->m->bas, op->m->nbas, op->m->env, op->m->env_len, op->sym, cnt, 1, op->nthreads, op->ex))
-                return -1;
-            for (int64_t e = 0; e < cnt * nn; e++)
-                op->ex[e] *= op->hyb;
-        } else if (op->hyb != 0.0 && !use_mo_k) {
+        const int use_mo_k = op->hyb != 0.0 && op->b_oo != NULL && op->b_ov != NULL;
+        if (op->hyb != 0.0 && !use_mo_k) {
             if (gdft_df_tk(bl, w->dfb, w->df.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, op->ex, op->nthreads))
                 return -1;
             for (int64_t e = 0; e < cnt * nn; e++)
@@ -780,7 +694,7 @@ int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired
                 for (int64_t i = 0; i < o; i++)
                     rc[r * o + i] = lc[i * n + r];
         }
-        if (with_j || (with_k && op->use_cosx) || !op->w->dfb) {
+        if (with_j || !op->w->dfb) {
             const int par_c = op->nthreads > 1 && len > 1;
             const int sv_c = (par_c && bl->get_threads) ? bl->get_threads() : 0;
             if (par_c && bl->set_threads)
@@ -822,16 +736,13 @@ int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired
                 op->coul[e] += 0.5 * xcao[e];
             gdft_arena_free(tmark);
         }
-        const int use_cosx_k = with_k && op->use_cosx && op->hyb != 0.0;
-        const int use_mo_k = with_k && !use_cosx_k && op->w->dfb && op->hyb != 0.0 && op->b_oo != NULL && op->b_ov != NULL;
+        const int use_mo_k = with_k && op->w->dfb && op->hyb != 0.0 && op->b_oo != NULL && op->b_ov != NULL;
         const int has_lr_k = with_k && op->w->dfb && op->hyb_lr != 0.0 && op->w->df_lr.store != NULL;
-        const int has_ao_k = with_k && !use_cosx_k && (!use_mo_k || has_lr_k);
+        const int has_ao_k = with_k && (!use_mo_k || has_lr_k);
         for (int64_t c = 0; c < len; c++) {
             if (with_j)
                 ao_to_mo(op, op->coul + c * nn, 0, coul + c * dim);
-            if (use_cosx_k) {
-                ao_to_mo(op, op->ex + c * nn, 0, dir + c * dim);
-            } else if (has_ao_k) {
+            if (has_ao_k) {
                 ao_to_mo(op, op->ex + c * nn, 0, dir + c * dim);
                 if (paired)
                     ao_to_mo(op, op->ex + c * nn, 1, tr + c * dim);
@@ -841,18 +752,7 @@ int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired
                     memset(tr + c * dim, 0, (size_t)dim * sizeof(double));
             }
         }
-        if (use_cosx_k) {
-            if (paired && !diff) {
-                memcpy(tr, dir, (size_t)(len * dim) * sizeof(double));
-            } else {
-                if (td_ex_tr_mo(op, len, x, tr))
-                    return -1;
-                const int64_t tot = len * dim;
-#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && tot >= 4096)
-                for (int64_t e = 0; e < tot; e++)
-                    dir[e] = 2.0 * dir[e] - tr[e];
-            }
-        } else if (use_mo_k && td_ex_mo(op, len, x, paired, dir, tr))
+        if (use_mo_k && td_ex_mo(op, len, x, paired, dir, tr))
             return -1;
         const double cx = with_k ? 1.0 : 0.0, *j = with_j ? coul : NULL, *k = with_k ? dir : NULL, *kt = with_k ? tr : NULL;
         const double *f = (with_xc && !ao_xc) ? xc : NULL;

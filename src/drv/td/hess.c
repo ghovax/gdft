@@ -525,7 +525,7 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
 
     if (!status && use_sym) {
         const int nth = job->nthreads > 0 ? job->nthreads : 1;
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && natm > 2)
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1)
         for (int A = 0; A < natm; A++) {
             const int u = pgo.atm_orbit[A], g = pgo.atm_g[A];
             const double *Rm = pgo.r_mat + g * 9;
@@ -573,47 +573,3 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
 }
 
 #include "gdft/gdft_corr.h"
-
-/* O(1) Active-Chromophore Analytic TD-Hessian */
-int gdft_active_td_hess(const void *wfn_v, const gdft_job *job, const void *mol_v, const void *grid_v,
-    const gdft_local_td_opts *opts, int state, gdft_local_td_res *res, double *hess_act) {
-    const gdft_wfn *w = (const gdft_wfn *)wfn_v;
-    const gdft_mol *m = (const gdft_mol *)mol_v;
-    if (!w || !job || !m || !hess_act)
-        return -1;
-    gdft_local_td_res loc = { 0 };
-    if (gdft_lmo_tddft_run(w, job, m, grid_v, opts, res ? res : &loc) != 0)
-        return -1;
-
-    const int n_act = (opts && opts->n_act_atoms > 0 && opts->act_atoms) ? opts->n_act_atoms : m->natm;
-    const int64_t dof_full = 3 * m->natm;
-    const int64_t dof_act = 3 * n_act;
-    const gdft_mark mk = gdft_arena_mark();
-    double *h_full = gdft_take_zeros((size_t)(dof_full * dof_full) * sizeof(double));
-    gdft_job jloc = *job;
-    jloc.root = state > 0 ? state : 1;
-    jloc.root_tda = (opts && opts->tda) ? 1 : 0;
-    gdft_freq freq = { 0 };
-    freq.hess = h_full;
-    if (gdft_td_hess_analytic(w, &jloc, m, grid_v, &freq) != 0) {
-        gdft_arena_free(mk);
-        return -1;
-    }
-    if (opts && opts->n_act_atoms > 0 && opts->act_atoms) {
-        for (int i = 0; i < n_act; i++) {
-            const int ai = opts->act_atoms[i];
-            for (int j = 0; j < n_act; j++) {
-                const int aj = opts->act_atoms[j];
-                for (int ci = 0; ci < 3; ci++)
-                    for (int cj = 0; cj < 3; cj++)
-                        hess_act[(3 * i + ci) * dof_act + (3 * j + cj)] =
-                            h_full[(3 * ai + ci) * dof_full + (3 * aj + cj)];
-            }
-        }
-    } else {
-        memcpy(hess_act, h_full, (size_t)(dof_full * dof_full) * sizeof(double));
-    }
-    gdft_arena_free(mk);
-    return 0;
-}
-
