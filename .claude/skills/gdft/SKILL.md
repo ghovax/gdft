@@ -45,6 +45,14 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, `mat
 - **No meta-comments or legacy-history comments:** Write only timeless comments that state what the math or code currently does. Never include numbered phases, stages, steps, waves, ticket or batch codes (such as `Stage 3`, `Phase 2`, `Step 1.2`, `B017`, `B1`, `B2`), or changelog prose describing what used to be there or what was replaced or removed.
 - **Swarm audit and commit discipline:** All agents follow the `/python` protocol (`uv run python` minified scripts) for repository operations. Pair every subsystem rewrite with independent testing (`verifier`: Release build, CTest, pytest, ASan/UBSan, PySCF accuracy and timings) and independent code auditing (`code-auditor`: zero fallbacks, zero band-aids, modularity, zero trampolines, centralized API tunability, and roofline headroom). Match repository commit style: imperative, capitalized subject line without `feat:` or `fix:` prefixes, and concise `- ` body bullets stating what changed, why, and measured numbers.
 
+## Unifying Architectural Pillars (Long-Horizon Roadmap)
+
+- **Strict numerical provenance:** Make basis conventions (spherical 5D/7F vs Cartesian 6D/7F), integration grids, screening cutoffs, and solver tolerances explicit, immutable configuration objects initialized in one place (`gdft_job_init` and Python FFI) so there are no silent cross-code traps.
+- **Unify around density fitting (RI) and matrix-free operator interfaces:** Build molecular GTOs, periodic solids (PBC), excited states (TD-DFT, response, GW), and future GPU backends on shared three-index DF (RI) primitives and clean matrix-free operator actions (`matvec`).
+- **First-class differentiability:** Expose clean forward and reverse derivative rules for core integral and XC primitives alongside implicit differentiation hooks through iterative solvers (SCF, Davidson, CPHF) rather than hand-deriving every new method from scratch.
+- **Composable backend-agnostic and ML-physics interfaces:** Keep the Python FFI composable with external array and ML ecosystems (Python Array API, PyTorch, JAX, custom ML-XC functionals inside SCF, MLIPs, and ASE calculators) through zero-overhead tensor, density, and grid plugin hooks.
+- **Interoperate rather than reimplement everything:** Own the ultra-fast core electronic structure engine (integrals, XC, SCF, DF, TD-DFT, response, correlation, PBC, AD primitives) and plug cleanly into specialized dynamics, sampling, and multiscale ecosystems instead of building a giant monolith.
+
 ## Core Constraints
 
 - Hot numerical loops live in compiled C11 under `src/`; CPU arrays and kernels are `float64` (only `src/gpu/` and `src/scf/scf_ctrl.c` MLP weights use `float32`).
