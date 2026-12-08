@@ -720,7 +720,7 @@ kernel void gdft_sym_dot_rows(
 }
 
 /* Bit-exact IEEE-754 FP64 helpers using 64-bit unsigned integer arithmetic (unaffected by fast-math). */
-static inline ulong gdft_f64_from_long_exp(long val, int e_shift) {
+static inline ulong gdft_f64_pack_long_exp(long val, int e_shift) {
     if (val == 0L) return 0ul;
     ulong sign = (val < 0L) ? 0x8000000000000000ul : 0ul;
     ulong mag = (val < 0L) ? ulong(-val) : ulong(val);
@@ -1001,7 +1001,7 @@ kernel void gdft_ozaki_accum_p_f64(
         for (int q = int(cnt) - 1; q >= 0; q--) {
             long v = long(c_p[row_base + ulong(q) * ulong(n)]);
             if (v != 0L) {
-                ulong term = gdft_f64_from_long_exp(v, e_base - q * int(bits));
+                ulong term = gdft_f64_pack_long_exp(v, e_base - q * int(bits));
                 acc = gdft_f64_add(acc, term);
             }
         }
@@ -1048,7 +1048,7 @@ kernel void gdft_ozaki_accum_sym_p_f64(
             long v = long(c_p[row_i + ulong(qr) * ulong(n)]);
             if (qr > 0) v += long(c_p[row_j + ulong(qr) * ulong(n)]);
             if (v != 0L) {
-                ulong term = gdft_f64_from_long_exp(v, e_base - qr * int(bits));
+                ulong term = gdft_f64_pack_long_exp(v, e_base - qr * int(bits));
                 acc = gdft_f64_add(acc, term);
             }
         }
@@ -1108,8 +1108,8 @@ kernel void gdft_ozaki_accum_kblk_f64(
             long d5 = long(c_all[r0 + 5ul * un]) + long(c_all[r1 + 4ul * un]) + long(c_all[r2 + 3ul * un]) + long(c_all[r3 + 2ul * un]) + long(c_all[r4 + un]) + long(c_all[r5]);
             long hi_sum = (d0 << (2u * bits)) + (d1 << bits) + d2;
             long lo_sum = (d3 << (2u * bits)) + (d4 << bits) + d5;
-            ulong t_lo = gdft_f64_from_long_exp(lo_sum, e_base - int(5u * bits));
-            ulong t_hi = gdft_f64_from_long_exp(hi_sum, e_base - int(2u * bits));
+            ulong t_lo = gdft_f64_pack_long_exp(lo_sum, e_base - int(5u * bits));
+            ulong t_hi = gdft_f64_pack_long_exp(hi_sum, e_base - int(2u * bits));
             acc = gdft_f64_add(t_lo, t_hi);
         } else if (ns == 5u) {
             ulong r0 = (ui * 5ul) * un + uj;
@@ -1124,8 +1124,8 @@ kernel void gdft_ozaki_accum_kblk_f64(
             long d4 = long(c_all[r0 + 4ul * un]) + long(c_all[r1 + 3ul * un]) + long(c_all[r2 + 2ul * un]) + long(c_all[r3 + un]) + long(c_all[r4]);
             long hi_sum = (d0 << (2u * bits)) + (d1 << bits) + d2;
             long lo_sum = (d3 << bits) + d4;
-            ulong t_lo = gdft_f64_from_long_exp(lo_sum, e_base - int(4u * bits));
-            ulong t_hi = gdft_f64_from_long_exp(hi_sum, e_base - int(2u * bits));
+            ulong t_lo = gdft_f64_pack_long_exp(lo_sum, e_base - int(4u * bits));
+            ulong t_hi = gdft_f64_pack_long_exp(hi_sum, e_base - int(2u * bits));
             acc = gdft_f64_add(t_lo, t_hi);
         } else {
             long diag[7];
@@ -1141,7 +1141,7 @@ kernel void gdft_ozaki_accum_kblk_f64(
             }
             for (int d = int(ns) - 1; d >= 0; d--) {
                 if (diag[d] != 0L) {
-                    acc = gdft_f64_add(acc, gdft_f64_from_long_exp(diag[d], e_base - d * int(bits)));
+                    acc = gdft_f64_add(acc, gdft_f64_pack_long_exp(diag[d], e_base - d * int(bits)));
                 }
             }
         }
@@ -1197,8 +1197,8 @@ kernel void gdft_ozaki_accum_sym_kblk_f64(
             long d5 = long(c_all[i0 + 5ul * un]) + long(c_all[j0 + 5ul * un]) + long(c_all[i1 + 3ul * un]) + long(c_all[j1 + 3ul * un]) + long(c_all[i2 + un]) + long(c_all[j2 + un]);
             long hi_sum = (d0 << (2u * bits)) + (d1 << bits) + d2;
             long lo_sum = (d3 << (2u * bits)) + (d4 << bits) + d5;
-            ulong t_lo = gdft_f64_from_long_exp(lo_sum, e_base - int(5u * bits));
-            ulong t_hi = gdft_f64_from_long_exp(hi_sum, e_base - int(2u * bits));
+            ulong t_lo = gdft_f64_pack_long_exp(lo_sum, e_base - int(5u * bits));
+            ulong t_hi = gdft_f64_pack_long_exp(hi_sum, e_base - int(2u * bits));
             acc = gdft_f64_add(t_lo, t_hi);
         } else {
             long diag[7];
@@ -1217,7 +1217,7 @@ kernel void gdft_ozaki_accum_sym_kblk_f64(
             }
             for (int d = int(ns) - 1; d >= 0; d--) {
                 if (diag[d] != 0L) {
-                    acc = gdft_f64_add(acc, gdft_f64_from_long_exp(diag[d], e_base - d * int(bits)));
+                    acc = gdft_f64_add(acc, gdft_f64_pack_long_exp(diag[d], e_base - d * int(bits)));
                 }
             }
         }

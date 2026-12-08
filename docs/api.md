@@ -145,7 +145,11 @@ gdft_wf_res_free(&out);
 
 ## Upfront Validation and Error Codes (`src/drv/api.c`)
 
-Every public validator (`gdft_validate_mol`, `gdft_validate_scf`, `gdft_validate_grad`, `gdft_validate_hess`, `gdft_validate_mp2`, `gdft_validate_cc`, `gdft_validate_td`, `gdft_validate_cas`, `gdft_validate_opt`, `gdft_validate_irc`, `gdft_validate_scan`, `gdft_validate_prop`, `gdft_validate_job`, and `gdft_validate_workflow`) runs deterministically before allocation or solver execution and populates `gdft_diag` with an exact `gdft_err_code`, field name, and message.
+Every public validator runs deterministically before allocation or solver execution and populates `gdft_diag` with an exact `gdft_err_code`, field name, and message:
+
+- Core and SCF validators: `gdft_validate_mol`, `gdft_validate_scf`, `gdft_validate_grad`, `gdft_validate_hess`, `gdft_validate_prop`, and `gdft_validate_job`.
+- Correlated and excited-state validators: `gdft_validate_mp2`, `gdft_validate_cc`, `gdft_validate_td`, and `gdft_validate_cas`.
+- Potential-energy surface and workflow validators: `gdft_validate_opt`, `gdft_validate_irc`, `gdft_validate_scan`, and `gdft_validate_workflow`.
 
 - Geometry checks: rejects empty atom lists (`GDFT_ERR_GEOM_EMPTY`), invalid atomic numbers outside 1 to 118 (`GDFT_ERR_ATOM_Z`), non-finite coordinates (`GDFT_ERR_GEOM_NONFINITE`), and overlapping atoms closer than `GDFT_ATOM_MIN_DIST_BOHR` (`GDFT_ERR_GEOM_OVERLAP`).
 - Electronic structure checks: rejects non-positive electron counts, `spin > nelec`, and incompatible electron-spin parity (`GDFT_ERR_CHARGE_SPIN`), unknown basis sets (`GDFT_ERR_BASIS`), unknown XC functionals (`GDFT_ERR_FUNC`), and unknown solvents or dielectric constants at or below 1.0 (`GDFT_ERR_SOLVENT`).

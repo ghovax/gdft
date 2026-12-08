@@ -675,14 +675,18 @@ static inline double mp2_ump2_ab_pair_e(int64_t va, int64_t vb, const double *re
     return pair_e;
 }
 
+static const size_t _MP2_OCC_TILE_CAP = (size_t)14 << 20;
+static const int64_t _MP2_OCC_TILE_MAX = 4;
+static const size_t _MP2_SINGLE_PASS_CAP = (size_t)384 << 20;
+static const size_t _MP2_DUAL_PASS_CAP = (size_t)128 << 20;
+
 static int64_t mp2_occ_tile(int64_t v1, int64_t v2, int64_t ob_lim, int nth) {
-    const size_t k_cap = (size_t)14 << 20;
     const size_t pair_bytes = (size_t)(v1 * v2) * sizeof(double);
     int64_t nb = 1;
-    if (pair_bytes > 0 && pair_bytes < k_cap) {
-        nb = (int64_t)sqrt((double)(k_cap / pair_bytes));
-        if (nb > 4)
-            nb = 4;
+    if (pair_bytes > 0 && pair_bytes < _MP2_OCC_TILE_CAP) {
+        nb = (int64_t)sqrt((double)(_MP2_OCC_TILE_CAP / pair_bytes));
+        if (nb > _MP2_OCC_TILE_MAX)
+            nb = _MP2_OCC_TILE_MAX;
         if (nb < 1)
             nb = 1;
     }
@@ -722,8 +726,8 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
         if (o <= 0 || v <= 0)
             return *e_corr = 0.0, 0;
         const size_t one_o_bytes = (size_t)(nfit * v) * sizeof(double);
-        const size_t single_cap = (size_t)384 << 20;
-        const size_t dual_cap = (size_t)128 << 20;
+        const size_t single_cap = _MP2_SINGLE_PASS_CAP;
+        const size_t dual_cap = _MP2_DUAL_PASS_CAP;
         int64_t ob;
         if (one_o_bytes > 0 && (size_t)o * one_o_bytes <= single_cap) {
             ob = o;
@@ -1791,25 +1795,6 @@ typedef struct {
     double *t_new; /* (npno, npno) next-iteration amplitudes */
     double e_pno_corr;
 } dlpno_pair;
-
-/* Compute PNO overlap S_ov (na, nb) = d_a^T * S_pao[dom_a, dom_b] * d_b using arena scratch. */
-static void dlpno_pno_ovlp(const gdft_blas *bl, int64_t npao, const double *s_pao, const dlpno_pair *pa,
-    const dlpno_pair *pb, double *s_ov) {
-    const int64_t ma = pa->m_ij, mb = pb->m_ij;
-    const int64_t na = pa->npno, nb = pb->npno;
-    const gdft_mark mark = gdft_arena_mark();
-    double *s_sub = gdft_take((size_t)(ma * mb) * sizeof(double));
-    double *tmp = gdft_take((size_t)(ma * nb) * sizeof(double));
-    for (int64_t r = 0; r < ma; r++) {
-        const double *srow = s_pao + pa->dom_ij[r] * npao;
-        double *dst = s_sub + r * mb;
-        for (int64_t c = 0; c < mb; c++)
-            dst[c] = srow[pb->dom_ij[c]];
-    }
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ma, nb, mb, 1.0, s_sub, mb, pb->d_ij, nb, 0.0, tmp, nb);
-    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, na, nb, ma, 1.0, pa->d_ij, na, tmp, nb, 0.0, s_ov, nb);
-    gdft_arena_free(mark);
-}
 
 /* Open-shell UHF SparseMap DLPNO-MP2 (Saitow et al. 2017): alpha-alpha, beta-beta, and alpha-beta PNO pairs. */
 static int dlpno_mp2_uhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,

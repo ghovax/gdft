@@ -14,8 +14,7 @@ from ._bridge import require_lib_gdft
 from ._intor import eval_intor, get_blas_ptr
 from .errors import GDFTValidationError
 from .gto import Mole
-
-LIGHT_SPEED_AU = 137.035999084
+from .units import SPEED_LIGHT_AU as LIGHT_SPEED_AU
 
 
 def _bind_rel_fn(name: str) -> Any:
@@ -275,7 +274,7 @@ def dcb_scf_cint(
     *,
     with_gaunt: bool = False,
     with_breit: bool = False,
-    light_speed: float = 137.03599967994,
+    light_speed: float = LIGHT_SPEED_AU,
     conv_tol: float = 1e-10,
     max_cycle: int = 80,
     lin_dep_tol: float = 1e-10,
@@ -292,7 +291,7 @@ def dcb_scf_cint(
         e_nuc: Nuclear repulsion energy in Hartree.
         with_gaunt: Include the magnetic Gaunt two-electron interaction.
         with_breit: Include the full Breit (Gaunt + gauge) two-electron interaction.
-        light_speed: Speed of light in atomic units (default 137.03599967994).
+        light_speed: Speed of light in atomic units (default `LIGHT_SPEED_AU`).
         conv_tol: SCF energy convergence threshold in Hartree.
         max_cycle: Maximum DIIS SCF iterations.
         lin_dep_tol: Metric eigenvalue cutoff for orthogonalization.
@@ -394,7 +393,7 @@ def dcb_scf(
     *,
     with_gaunt: bool = False,
     with_breit: bool = False,
-    light_speed: float = 137.03599967994,
+    light_speed: float = LIGHT_SPEED_AU,
     conv_tol: float = 1e-10,
     max_cycle: int = 80,
     lin_dep_tol: float = 1e-10,
@@ -406,7 +405,7 @@ def dcb_scf(
         mol: Built `gdft.gto.Mole` instance.
         with_gaunt: Include the magnetic Gaunt two-electron interaction.
         with_breit: Include the full Breit (Gaunt + gauge) two-electron interaction.
-        light_speed: Speed of light in atomic units (default 137.03599967994).
+        light_speed: Speed of light in atomic units (default `LIGHT_SPEED_AU`).
         conv_tol: SCF energy convergence threshold in Hartree.
         max_cycle: Maximum DIIS SCF iterations.
         lin_dep_tol: Metric eigenvalue cutoff for orthogonalization.
@@ -448,7 +447,7 @@ class DHF:
         *,
         with_gaunt: bool = False,
         with_breit: bool = False,
-        light_speed: float = 137.03599967994,
+        light_speed: float = LIGHT_SPEED_AU,
         nthreads: int = 0,
     ) -> None:
         """Initialize a 4-component Dirac-Hartree-Fock driver on `mol`."""
@@ -801,7 +800,7 @@ def _eval_spinor_1e(mol: Mole, sym: str, comp: int = 1, rinv_origin: np.ndarray 
 def x2c_spinor_decouple(
     mol: Mole,
     *,
-    light_speed: float = 137.03599967994,
+    light_speed: float = LIGHT_SPEED_AU,
     tol: float = 1e-12,
 ) -> dict[str, np.ndarray]:
     """Compute 2-component spinor X2C decoupling matrix `X`, renormalization `R`, and 2c `hcore`.
@@ -870,7 +869,7 @@ def x2c_spinor_pce_transform(
     *,
     x_mat: np.ndarray | None = None,
     r_mat: np.ndarray | None = None,
-    light_speed: float = 137.03599967994,
+    light_speed: float = LIGHT_SPEED_AU,
     tol: float = 1e-12,
 ) -> np.ndarray:
     """Apply the exact 2-component spinor X2C picture-change transformation `R^dagger (O_LL + O_LS X + X^dagger O_SL + X^dagger O_SS X) R`.

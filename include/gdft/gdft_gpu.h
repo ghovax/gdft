@@ -194,6 +194,11 @@ typedef struct gdft_gpu_ops {
     int (*dgemm_strided_batched)(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha,
         void *a, int64_t lda, int64_t stride_a, void *b, int64_t ldb, int64_t stride_b, double beta, void *c,
         int64_t ldc, int64_t stride_c, int64_t batch_count, char *err, size_t err_cap);
+    int (*ozaki_dgemm)(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha,
+        const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc,
+        int ns_override, int *out_calls);
+    int (*ozaki_dsyrk)(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+        const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls);
 } gdft_gpu_ops;
 
 /* Lifecycle, discovery, and telemetry */

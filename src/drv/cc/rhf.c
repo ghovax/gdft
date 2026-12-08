@@ -25,11 +25,11 @@ typedef struct {
     double *m_r1, *vp_ex, *vm_ex;
 } rhf_ctx;
 
-#define OOOO(c, i, j, k, l) (c)->e_oooo[((i) * (c)->o + (j)) * (c)->o2 + (k) * (c)->o + (l)]
-#define OOOV(c, i, j, k, a) (c)->e_ooov[((i) * (c)->o + (j)) * (c)->ov + (k) * (c)->v + (a)]
-#define OVOV(c, i, a, j, b) (c)->e_ovov[((i) * (c)->v + (a)) * (c)->ov + (j) * (c)->v + (b)]
-#define OOVV_C(c, i, j, a, b) (c)->e_oovv_c[((i) * (c)->o + (j)) * (c)->v2 + (a) * (c)->v + (b)]
-#define VVOV(c, a, b, k, d) (c)->e_vvov[((a) * (c)->v + (b)) * (c)->ov + (k) * (c)->v + (d)]
+#define _OOOO(c, i, j, k, l) (c)->e_oooo[((i) * (c)->o + (j)) * (c)->o2 + (k) * (c)->o + (l)]
+#define _OOOV(c, i, j, k, a) (c)->e_ooov[((i) * (c)->o + (j)) * (c)->ov + (k) * (c)->v + (a)]
+#define _OVOV(c, i, a, j, b) (c)->e_ovov[((i) * (c)->v + (a)) * (c)->ov + (j) * (c)->v + (b)]
+#define _OOVV_C(c, i, j, a, b) (c)->e_oovv_c[((i) * (c)->o + (j)) * (c)->v2 + (a) * (c)->v + (b)]
+#define _VVOV(c, a, b, k, d) (c)->e_vvov[((a) * (c)->v + (b)) * (c)->ov + (k) * (c)->v + (d)]
 
 static void cc_dgemm_mt(const gdft_blas *bl, int nth, int ta, int tb, int64_t m, int64_t n, int64_t k,
     double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
@@ -215,10 +215,10 @@ static void rhf_build_ints(rhf_ctx *c, const double *b_oo, const double *b_ov, c
             for (int64_t j = 0; j < o; j++)
                 for (int64_t b = 0; b < v; b++) {
                     const int64_t jb = j * v + b;
-                    const double g1 = OVOV(c, i, a, j, b), g2 = OVOV(c, i, b, j, a);
+                    const double g1 = _OVOV(c, i, a, j, b), g2 = _OVOV(c, i, b, j, a);
                     if (c->l_ovov) c->l_ovov[ia * ov + jb] = 2.0 * g1 - g2;
                     c->e_ovov_k[ia * ov + jb] = g2;
-                    if (c->m_r1) c->m_r1[ia * ov + jb] = 2.0 * g1 - OOVV_C(c, i, j, a, b);
+                    if (c->m_r1) c->m_r1[ia * ov + jb] = 2.0 * g1 - _OOVV_C(c, i, j, a, b);
                 }
         }
 #pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
@@ -227,16 +227,16 @@ static void rhf_build_ints(rhf_ctx *c, const double *b_oo, const double *b_ov, c
             const int64_t kl = k * o + l;
             for (int64_t ci = 0; ci < v; ci++)
                 for (int64_t d = 0; d < v; d++) {
-                    const double g1 = OVOV(c, k, ci, l, d), g2 = OVOV(c, k, d, l, ci);
+                    const double g1 = _OVOV(c, k, ci, l, d), g2 = _OVOV(c, k, d, l, ci);
                     if (c->e_oovv_cd) c->e_oovv_cd[kl * v2 + ci * v + d] = g1;
                     c->l_oovv_cd[kl * v2 + ci * v + d] = 2.0 * g1 - g2;
                 }
             for (int64_t i = 0; i < o; i++)
                 for (int64_t ci = 0; ci < v; ci++) {
-                    c->l_ooov[(k * o + i) * ov + l * v + ci] = 2.0 * OOOV(c, k, i, l, ci) - OOOV(c, l, i, k, ci);
-                    c->e_ooov_mi[i * o2 * v + (k * o + l) * v + ci] = OOOV(c, k, i, l, ci);
-                    c->e_ooov_lc[(l * o + k) * ov + i * v + ci] = OOOV(c, l, i, k, ci);
-                    c->e_ooov_ki[(l * o + k) * ov + i * v + ci] = OOOV(c, k, i, l, ci);
+                    c->l_ooov[(k * o + i) * ov + l * v + ci] = 2.0 * _OOOV(c, k, i, l, ci) - _OOOV(c, l, i, k, ci);
+                    c->e_ooov_mi[i * o2 * v + (k * o + l) * v + ci] = _OOOV(c, k, i, l, ci);
+                    c->e_ooov_lc[(l * o + k) * ov + i * v + ci] = _OOOV(c, l, i, k, ci);
+                    c->e_ooov_ki[(l * o + k) * ov + i * v + ci] = _OOOV(c, k, i, l, ci);
                 }
         }
     if (!c->cisd) {
@@ -395,7 +395,7 @@ static void rhf_build_intermediates(const rhf_ctx *c, const double *t1, const do
             double *wkl = woo + (k * o + l) * o2;
             for (int64_t i = 0; i < o; i++)
                 for (int64_t j = 0; j < o; j++) {
-                    double val = OOOO(c, k, i, l, j);
+                    double val = _OOOO(c, k, i, l, j);
                     if (!cisd)
                         val += tmp_o4[((k * o + i) * o + l) * o + j] + tmp_o4[((l * o + j) * o + k) * o + i];
                     wkl[i * o + j] = val;
@@ -518,8 +518,8 @@ static void rhf_build_intermediates(const rhf_ctx *c, const double *t1, const do
                 const int64_t ia = i * v + a;
                 for (int64_t k = 0; k < o; k++)
                     for (int64_t ci = 0; ci < v; ci++) {
-                        const double v1 = OVOV(c, k, ci, i, a);
-                        const double v2 = OOVV_C(c, k, i, a, ci);
+                        const double v1 = _OVOV(c, k, ci, i, a);
+                        const double v2 = _OOVV_C(c, k, i, a, ci);
                         w1[ia * ov + k * v + ci] = v1 - 0.5 * v2;
                         w2[ia * ov + k * v + ci] = v2;
                     }
@@ -608,8 +608,10 @@ static void rhf_build_r1(const rhf_ctx *c, const double *t1, const double *t2, c
     }
 }
 
-#define CC_GPU_NATIVE_MIN_FLOPS 16777216LL
-#define CC_GPU_METAL_MIN_FLOPS 25000000000LL
+static const int64_t _CC_GPU_NATIVE_MIN_FLOPS = 16777216LL;
+static const int64_t _CC_GPU_METAL_MIN_FLOPS = 25000000000LL;
+static const int64_t _CC_GPU_NATIVE_MIN_DIM = 128;
+static const int64_t _CC_GPU_METAL_MIN_DIM = 1024;
 
 static void cc_ladder_dgemm(const rhf_ctx *c, int ta, int tb, int64_t m, int64_t n, int64_t k,
     double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *dst,
@@ -620,9 +622,11 @@ static void cc_ladder_dgemm(const rhf_ctx *c, int ta, int tb, int64_t m, int64_t
             const int64_t work = m * n * k;
             const int use_gpu =
                 ((gi.backend == GDFT_GPU_BACKEND_CUDA || gi.backend == GDFT_GPU_BACKEND_HIP) &&
-                    m >= 128 && n >= 128 && k >= 128 && work >= CC_GPU_NATIVE_MIN_FLOPS) ||
+                    m >= _CC_GPU_NATIVE_MIN_DIM && n >= _CC_GPU_NATIVE_MIN_DIM && k >= _CC_GPU_NATIVE_MIN_DIM &&
+                    work >= _CC_GPU_NATIVE_MIN_FLOPS) ||
                 (gi.backend == GDFT_GPU_BACKEND_METAL &&
-                    m >= 1024 && n >= 1024 && k >= 1024 && work >= CC_GPU_METAL_MIN_FLOPS);
+                    m >= _CC_GPU_METAL_MIN_DIM && n >= _CC_GPU_METAL_MIN_DIM && k >= _CC_GPU_METAL_MIN_DIM &&
+                    work >= _CC_GPU_METAL_MIN_FLOPS);
             if (use_gpu && gdft_gpu_ozaki_dgemm(c->gpu, ta == TRANS, tb == TRANS, m, n, k, alpha, a, lda, b, ldb, beta,
                                dst, ldc, NULL) == GDFT_GPU_OK)
                 return;
@@ -1130,7 +1134,7 @@ static double rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
                     for (int64_t i = 0; i < o; i++)
                         for (int64_t m1 = 0; m1 < o; m1++) {
                             tab[i * o + m1] = t2[((i * o + m1) * v + a) * v + b];
-                            gab[i * o + m1] = OVOV(c, i, a, m1, b);
+                            gab[i * o + m1] = _OVOV(c, i, a, m1, b);
                         }
                 }
                 double *oa = ooov_v + a * o3;
@@ -1138,7 +1142,7 @@ static double rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
                 for (int64_t m1 = 0; m1 < o; m1++)
                     for (int64_t j = 0; j < o; j++)
                         for (int64_t k = 0; k < o; k++) {
-                            const double val = OOOV(c, m1, j, k, a);
+                            const double val = _OOOV(c, m1, j, k, a);
                             oa[(m1 * o + j) * o + k] = val;
                             ot[(j * o + k) * o + m1] = val;
                         }
@@ -1160,8 +1164,10 @@ static double rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
             gdft_arena_free(sm);
         }
 
-        int64_t nc_blk = 4;
-        if (o3 > 0 && nc_blk * o3 > 65536) nc_blk = 65536 / o3;
+        static const int64_t _CC_TRIPLES_NC_BLK = 4;
+        static const int64_t _CC_TRIPLES_O3_CAP = 65536;
+        int64_t nc_blk = _CC_TRIPLES_NC_BLK;
+        if (o3 > 0 && nc_blk * o3 > _CC_TRIPLES_O3_CAP) nc_blk = _CC_TRIPLES_O3_CAP / o3;
         if (nc_blk < 1) nc_blk = 1;
         if (nc_blk > v) nc_blk = v;
 
@@ -1220,7 +1226,7 @@ static double rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
                     const int64_t nco = nc * o;
                     const int64_t nc_o2 = nc * o2;
 
-                    /* Contiguous ov-block pack for NO_TRANS, NO_TRANS transposed VVOV dgemm */
+                    /* Contiguous ov-block pack for NO_TRANS, NO_TRANS transposed _VVOV dgemm */
                     memcpy(v13_t, vvov_ackd + (b * v + c0) * ov, (size_t)(nc * ov) * sizeof(double));
                     if (!eq_ab)
                         memcpy(v24_t, vvov_ackd + (a * v + c0) * ov, (size_t)(nc * ov) * sizeof(double));
@@ -1231,7 +1237,7 @@ static double rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
                             memcpy(v24_t + (nc + ci) * ov, vvov_ackd + (c_orb * v + a) * ov, (size_t)ov * sizeof(double));
                     }
 
-                    /* Contiguous-per-ci VVOV contractions (NO_TRANS, NO_TRANS for peak AMX/AVX2) */
+                    /* Contiguous-per-ci _VVOV contractions (NO_TRANS, NO_TRANS for peak AMX/AVX2) */
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 2 * nco, o2, v, 1.0,
                         v13_t, v, t2a_t, o2, 0.0, m13_t, o2);
                     if (!eq_ab) {
@@ -1241,7 +1247,7 @@ static double rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nc_o2, n_vab, v, 1.0,
                         t2_v + c0 * o2 * v, v, vab, n_vab, 0.0, m56, n_vab);
 
-                    /* Hoisted OOOV contractions for oo_b, oo_a, and o_ab (all contiguous per ci) */
+                    /* Hoisted _OOOV contractions for oo_b, oo_a, and o_ab (all contiguous per ci) */
                     for (int64_t ci = 0; ci < nc; ci++) {
                         memcpy(t2_stack + ci * o2, t2_oo + (a * v + c0 + ci) * o2, (size_t)o2 * sizeof(double));
                         memcpy(t2_stack + (nc + ci) * o2, t2_oo + ((c0 + ci) * v + a) * o2, (size_t)o2 * sizeof(double));
@@ -1448,7 +1454,7 @@ int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfi
             for (int64_t a = 0; a < v; a++) {
                 const double eija = eij - eps_v[a];
                 for (int64_t b = 0; b < v; b++)
-                    tij[a * v + b] = OVOV(&c, i, a, j, b) / (eija - eps_v[b]);
+                    tij[a * v + b] = _OVOV(&c, i, a, j, b) / (eija - eps_v[b]);
             }
         }
 
@@ -1584,11 +1590,11 @@ int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfi
     return 0;
 }
 
-#undef OOOO
-#undef OOOV
-#undef OVOV
-#undef OOVV_C
-#undef VVOV
+#undef _OOOO
+#undef _OOOV
+#undef _OVOV
+#undef _OOVV_C
+#undef _VVOV
 
 typedef struct {
     int64_t npno;

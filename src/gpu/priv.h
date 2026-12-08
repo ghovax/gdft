@@ -51,11 +51,6 @@ const gdft_gpu_ops *gdft_gpu_none_ops(void);
 #ifdef GDFT_GPU_METAL
 const gdft_gpu_ops *gdft_gpu_metal_ops(void);
 int gdft_gpu_metal_available(void);
-int gdft_gpu_metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
-    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc,
-    int ns_override, int *out_calls);
-int gdft_gpu_metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
-    const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls);
 #endif
 #ifdef GDFT_GPU_CUDA
 const gdft_gpu_ops *gdft_gpu_cuda_ops(void);

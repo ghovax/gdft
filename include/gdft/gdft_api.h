@@ -908,6 +908,14 @@ int gdft_api_tddft_vjp(const gdft_job *job, int root, int triplet, double dL_dE_
 int gdft_api_opt_vjp(const gdft_job *job, const double *dL_dR_star, double *v_out);
 /* Compute reverse-mode vector-Jacobian product `dL_dR` (Ha/bohr) of ddCOSMO solvation energy with respect to nuclear coordinates; returns 0 on success. */
 int gdft_api_ddcosmo_vjp(const gdft_job *job, double dL_dE, const double *dL_dD, double *dL_dR);
+/* Evaluate full 4-center ERI tensor `eri` (nao^4, row-major) via 8-fold symmetry using libcint `cint2e_fn`; returns 0 on success. */
+int gdft_ad_eri_full(int64_t cint2e_fn, const int *atm, int natm, const int *bas, int nbas,
+    const double *env, const int64_t *ao_offs, int64_t nao, int nthreads, double *eri);
+/* Contract central finite-difference 2-electron ERI derivatives with symmetric 2-RDM factors `q_sym` and `dm_sym` for `n_idx` basis `env_indices` into `out_2e`; returns 0 on success. */
+int gdft_ad_basis_eri_fd(int64_t cint2e_fn, const int *atm, int natm, const int *bas, int nbas,
+    const double *env, int env_len, const int64_t *ao_offs, int64_t nao, const double *q_sym,
+    const double *dm_sym, const int64_t *env_indices, int n_idx, double fd_eps, int nthreads,
+    double *out_2e);
 
 #ifdef __cplusplus
 }

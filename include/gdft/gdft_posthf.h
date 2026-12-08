@@ -243,7 +243,7 @@ static inline void gdft_posthf_d2f(const double *src, void *dst, size_t n) {
     float *out = (float *)dst;
     for (size_t i = 0; i < n; i++) out[i] = (float)src[i];
 }
-/* Copy `n` double-precision elements from untyped pointer `src` into `dst`. */
+/* Widen `n` single-precision (`float`) elements from untyped pointer `src` into double-precision `dst`. */
 static inline void gdft_posthf_f2d(const void *src, double *dst, size_t n) {
     const float *in = (const float *)src;
     for (size_t i = 0; i < n; i++) dst[i] = (double)in[i];

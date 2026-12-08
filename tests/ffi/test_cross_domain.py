@@ -40,8 +40,10 @@ from pyscf import gto as pyscf_gto
 
 _C_DBL_P = ctypes.POINTER(ctypes.c_double)
 _C_INT_P = ctypes.POINTER(ctypes.c_int)
-_FS_AU = 41.341373335182114
-_C_LIGHT = 137.03599967994
+from gdft.units import AMU_ME, AU_FS, SPEED_LIGHT_AU
+
+_FS_AU = 1.0 / AU_FS
+_C_LIGHT = SPEED_LIGHT_AU
 _H2O_ATOM = "O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587"
 _H2_ATOM = "H 0 0 0; H 0 0 0.74"
 _LIH_ATOM = "Li 0 0 0; H 0 0 1.6"
@@ -908,7 +910,7 @@ def t_soc_nacv_fssh_chain() -> None:
                     nac_p[(i * nst + j) * dof + k] = d[i, j] if k == 0 else 0.0
         return 0
 
-    mass_amu = np.array([2000.0 / 1822.888486209], dtype=np.float64)
+    mass_amu = np.array([2000.0 / AMU_ME], dtype=np.float64)
     xyz0 = np.array([-5.0, 0.0, 0.0], dtype=np.float64)
     vel_hi = np.array([15.0 / 2000.0, 0.0, 0.0], dtype=np.float64)
     pops = np.zeros(2, dtype=np.float64)

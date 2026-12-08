@@ -81,7 +81,7 @@ qc_res = qcschema.compute(
     {
         "driver": "gradient",
         "model": {"method": "b3lyp", "basis": "def2-svp"},
-        "molecule": qcschema.mol_to_qcschema(mol),
+        "molecule": qcschema.qcschema_mol(mol),
     }
 )
 ```

@@ -646,9 +646,9 @@ int gdft_gpu_graph_is_native(const gdft_gpu_graph *graph) {
 
 /* Ozaki-scheme FP64-exact matrix multiplication and symmetric rank-k update via
  * adaptive-bit FP32 GPU GEMM with row/column exponent scaling and float64 accumulation. */
-#define OZAKI_K_BLK 256
-#define OZAKI_MANT_BITS 54
-#define OZAKI_EXP_SAFE 480
+#define _OZAKI_K_BLK 256
+#define _OZAKI_MANT_BITS 54
+#define _OZAKI_EXP_SAFE 480
 
 static inline double ozaki_slice_bits(double x, double scale_up, double scale_dn) {
     return rint(x * scale_up) * scale_dn;
@@ -669,7 +669,7 @@ static int ozaki_slice_bits_k(int64_t kb) {
 static int ozaki_num_slices(int b, int ns_override) {
     if (ns_override > 0)
         return ns_override;
-    return (OZAKI_MANT_BITS + b - 1) / b;
+    return (_OZAKI_MANT_BITS + b - 1) / b;
 }
 
 /* Split logical (rows x kb) matrix into `ns` contiguous (rows x kb) FP32 slices with per-row
@@ -687,7 +687,7 @@ static int ozaki_split_rows(const double *restrict src, int64_t rows, int64_t kb
     int all_normal = 1;
 #pragma omp parallel for schedule(static) reduction(&:all_normal) if (rows * kb >= 16384)
     for (int64_t i = 0; i < rows; i++) {
-        double rem[OZAKI_K_BLK];
+        double rem[_OZAKI_K_BLK];
         double maxv = 0.0;
         if (row_major) {
             const double *row = src + i * ld;
@@ -715,7 +715,7 @@ static int ozaki_split_rows(const double *restrict src, int64_t rows, int64_t kb
                 rem[l] *= inv;
         }
         exps[i] = e;
-        if (e <= -OZAKI_EXP_SAFE || e >= OZAKI_EXP_SAFE) {
+        if (e <= -_OZAKI_EXP_SAFE || e >= _OZAKI_EXP_SAFE) {
             all_normal = 0;
             scales[i] = 0.0;
         } else {
@@ -748,11 +748,9 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
     if (lda < min_lda || ldb < min_ldb || ldc < n)
         return GDFT_GPU_INVALID;
 
-#ifdef GDFT_GPU_METAL
-    if (dev->info.backend == GDFT_GPU_BACKEND_METAL && dev->info.unified_memory)
-        return gdft_gpu_metal_ozaki_dgemm(dev, trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc,
+    if (dev->ops && dev->ops->ozaki_dgemm && dev->info.unified_memory)
+        return dev->ops->ozaki_dgemm(dev, trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc,
             ns_override, out_calls);
-#endif
     /* Native FP64 hardware path (CUDA cuBLAS / ROCm rocBLAS) via persistent workspace slots. */
     if ((dev->info.backend == GDFT_GPU_BACKEND_CUDA || dev->info.backend == GDFT_GPU_BACKEND_HIP) &&
         dev->ops && dev->ops->dgemm) {
@@ -813,7 +811,7 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
         return rc;
     }
 
-    const int64_t kb_max = k < OZAKI_K_BLK ? k : OZAKI_K_BLK;
+    const int64_t kb_max = k < _OZAKI_K_BLK ? k : _OZAKI_K_BLK;
     const int b_max = ozaki_slice_bits_k(kb_max);
     const int ns_max = ozaki_num_slices(b_max, ns_override);
     const int np_max = ns_max * (ns_max + 1) / 2;
@@ -846,8 +844,8 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
     }
 
     int total_pairs = 0;
-    for (int64_t k0 = 0; k0 < k && rc == GDFT_GPU_OK; k0 += OZAKI_K_BLK) {
-        const int64_t kb = (k - k0 < OZAKI_K_BLK) ? (k - k0) : OZAKI_K_BLK;
+    for (int64_t k0 = 0; k0 < k && rc == GDFT_GPU_OK; k0 += _OZAKI_K_BLK) {
+        const int64_t kb = (k - k0 < _OZAKI_K_BLK) ? (k - k0) : _OZAKI_K_BLK;
         const int bits = ozaki_slice_bits_k(kb);
         const int ns = ozaki_num_slices(bits, ns_override);
         const int n_pairs = ns * (ns + 1) / 2;
@@ -985,10 +983,8 @@ int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n
     if (lda < min_lda || ldc < n)
         return GDFT_GPU_INVALID;
 
-#ifdef GDFT_GPU_METAL
-    if (dev->info.backend == GDFT_GPU_BACKEND_METAL && dev->info.unified_memory)
-        return gdft_gpu_metal_ozaki_dsyrk(dev, uplo_lower, trans, n, k, alpha, a, lda, beta, c, ldc, out_calls);
-#endif
+    if (dev->ops && dev->ops->ozaki_dsyrk && dev->info.unified_memory)
+        return dev->ops->ozaki_dsyrk(dev, uplo_lower, trans, n, k, alpha, a, lda, beta, c, ldc, out_calls);
     /* Native FP64 hardware path (CUDA cuBLAS / ROCm rocBLAS) via persistent workspace slots. */
     if ((dev->info.backend == GDFT_GPU_BACKEND_CUDA || dev->info.backend == GDFT_GPU_BACKEND_HIP) &&
         dev->ops && dev->ops->dsyrk) {
@@ -1039,7 +1035,7 @@ int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n
         return rc;
     }
 
-    const int64_t kb_max = k < OZAKI_K_BLK ? k : OZAKI_K_BLK;
+    const int64_t kb_max = k < _OZAKI_K_BLK ? k : _OZAKI_K_BLK;
     const int b_max = ozaki_slice_bits_k(kb_max);
     const int ns_max = ozaki_num_slices(b_max, 0);
     const int n_half_max = (ns_max + 1) / 2;
@@ -1069,8 +1065,8 @@ int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n
     }
 
     int total_pairs = 0;
-    for (int64_t k0 = 0; k0 < k && rc == GDFT_GPU_OK; k0 += OZAKI_K_BLK) {
-        const int64_t kb = (k - k0 < OZAKI_K_BLK) ? (k - k0) : OZAKI_K_BLK;
+    for (int64_t k0 = 0; k0 < k && rc == GDFT_GPU_OK; k0 += _OZAKI_K_BLK) {
+        const int64_t kb = (k - k0 < _OZAKI_K_BLK) ? (k - k0) : _OZAKI_K_BLK;
         const int bits = ozaki_slice_bits_k(kb);
         const int ns = ozaki_num_slices(bits, 0);
         const int n_half = (ns + 1) / 2;

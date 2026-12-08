@@ -15,6 +15,7 @@ extern "C" {
  * the correlated derivatives carry their off-diagonal perturbed Fock elements instead */
 #define GDFT_ROT_GAP 1e-3
 
+/** @brief Compacted atomic-orbital shell table for DFT grid quadrature. */
 typedef struct {
     const double *ctrs; /* (nshell, 3) */
     const int64_t *atoms; /* (nshell,) */
@@ -108,10 +109,7 @@ typedef struct {
     void (*opt_del)(void **opt);
 } gdft_cint;
 
-/* second derivatives: component c adds wt[c] times its derivatives. Kinds GDFT_XC_SLATER, GDFT_XC_PBE_X,
- * GDFT_XC_PBE_C and GDFT_XC_B3LYP are built in and take no further entries; GDFT_XC_LDA and GDFT_XC_GGA go through a
- * spin-polarized libxc object with its xc_lda_vxc and xc_lda_fxc, or their gga forms. kxc (xc_lda_kxc or xc_gga_kxc)
- * is needed only by double-hybrid analytic Hessians and may be NULL otherwise */
+/** @brief Second/third-derivative XC kernel table (`fxc`/`kxc`) for linear and quadratic response. */
 typedef struct {
     int cnt;
     const double *wt;
@@ -254,7 +252,7 @@ typedef struct {
      * (oniom_scale, nzcore) reject at the route until their owners wire the reads. Values below name the
      * exact engine constant and read site. */
     int cc_maxcyc; /* CC/QCI/CI MaxCyc; 0 keeps CC_MAXIT=80 (src/drv/cc.c:13, read at cc.c:483) */
-    double cc_tol; /* CC/QCI/CI Convergence residual; 0.0 keeps CC_TOL=1e-6 float (cc.c:15, read at cc.c:484) */
+    double cc_tol; /* CC/QCI/CI Convergence residual; 0.0 keeps CC_TOL=1e-6 (cc.c:15, read at cc.c:484) */
     int eom_maxcyc; /* EOM-CCSD MaxCyc; 0 keeps the reused CC_MAXIT=80, not the CC-job cap (cc.c:490-491) */
     double eom_conv; /* EOM-CCSD Convergence/CCConvergence residual; 0.0 keeps CC_TOL=1e-6 (cc.c:492) */
     int nzcore; /* Gen NZCore frozen-core orbital count for the dynamic-correlation legs; 0 keeps the
@@ -269,13 +267,13 @@ typedef struct {
                     * run the legacy solve verbatim). k > 1 averages the lowest-k RDMs with equal weights
                     * (cas.c:320) and reports root k; NRoot stays rejected loud at the route until A wires it */
     int cphf_maxit; /* CPHF MaxCyc/MaxInv cap; 0 keeps CPHF_MAXIT=60 (cphf.c:14, read at cphf.c:47) */
-    double cphf_conv; /* CPHF Convergence residual; 0.0 keeps CPHF_ERR=1e-4 float (cphf.c:17, read at cphf.c:48) */
+    double cphf_conv; /* CPHF Convergence residual; 0.0 keeps CPHF_ERR=1e-4 (cphf.c:17, read at cphf.c:48) */
     double dfit_tol; /* DensityFit Convergence screening; 0.0 keeps _DFIT_TOL=1e-8 (dfit.c:7, read at dfit.c:21) */
     double dfit_metric_tol; /* DensityFit InvToler cutoff; 0.0 keeps _DFIT_METRIC_TOL=1e-8 (dfit.c:7, read at dfit.c:22) */
     double int_acc2e; /* Integral Acc2E 2e screening cutoff; 0.0 keeps _COSX_PAIR_TOL=1e-7 (cosx.c:444, read at
                        * scf.c:763 through gdft_cosx_pair_tol); DF-path screening stays under dfit_tol above. Staged values
                        * re-gate shell-pair packing in gdft_cosx_init (cosx.c:543-559) */
-    double int_ecpacc; /* ECP ECPAcc radial-shell screen; 0.0 keeps ECP_SCREEN=1e-12f (ecpq.c:12, read at
+    double int_ecpacc; /* ECP ECPAcc radial-shell screen; 0.0 keeps ECP_SCREEN=1e-12 (ecpq.c:12, read at
                         * scf.c:565 and guess.c:69 into gdft_ecp_add at ecpq.c:100, consumed at ecpq.c:65); the force path
                         * keeps the default screen (ecpq.c:137) until its own leg lands */
     double int_basistransform; /* BasisTransform orthonormalization LINDEP cutoff; 0.0 keeps 1e-7 (read at
@@ -289,7 +287,7 @@ typedef struct {
     double md_rtemp; /* NVT reservoir temperature in K; 0 keeps md_temp (md.c sampling thermostat target) */
     int solv_radii_model; /* SCRF Radii model (GDFT_SOLV_RADII_*); 0 keeps the engine default, SMD Coulomb radius
                            * under SMD else UFF (solv.c:59-64, stored at solv.c:260) */
-    double solv_radii_scale; /* SCRF Alpha/OFac scale; 0 keeps RADII_SCALE=1.1 float (solv.c:12, stored at solv.c:260) */
+    double solv_radii_scale; /* SCRF Alpha/OFac scale; 0 keeps RADII_SCALE=1.1 (solv.c:12, stored at solv.c:260) */
     int solv_maxextit; /* SCRF MaxExtIt/MxIter cap; 0 keeps _solv_dflt_maxit=50 (solv.c:72), read in the SCF
                         * external-iteration trace (scf.c:878-879); staged values steer the stop through extit_done */
     double solv_qconv, solv_pdens; /* SCRF QConv/PDens; 0 keeps 1e-8 each (solv.c:73), read beside maxextit
@@ -622,13 +620,7 @@ int gdft_field_fd_run(const gdft_job *job, double field, double *alpha);
  * modes. */
 int gdft_vpt2_run(const gdft_job *job, const double *hess, const double *modes, const double *wnum, int nmode,
     const double *masses, double *anharm_wnum, double *anharm_zpe);
-/* Deperturbed (GVPT2/HDCPT2-style) VPT2 fundamentals and ZPE from cubic and diagonal quartic force data.
- * With all vpt2_k*min thresholds unset the chi assembly is flop-identical to the default zeroing path; a
- * set vpt2_k11min flags type-I Fermi pairs (drop + variational 2x2 with W = phi/4) and interpolates the
- * remaining near-singular terms as T*D^2/(D^2+W^2) with sigma from the coupling; staged k12/k13/k13mini/k22
- * detectors veto variational promotion on overlapping resonances (k11mini/k13mini are coupling floors). Only
- * the vpt2_reddim active set (or every mode when unset) is displaced, assembled and promoted; frozen modes
- * keep harmonic fundamentals and harmonic ZPE weight. Returns 0 on success, -1 on a bad RedDim subset. */
+/** @brief Compute deperturbed (GVPT2/HDCPT2-style) VPT2 anharmonic fundamentals and ZPE from cubic and diagonal quartic force constants; returns 0 on success, -1 on an invalid RedDim subset. */
 int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const double *f3, const double *f4,
     double *anharm_wnum, double *anharm_zpe);
 /* Franck-Condon/Herzberg-Teller vibronic spectrum from ground- and excited-state geometries, modes and the

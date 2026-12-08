@@ -40,7 +40,7 @@ res = qcschema.compute(
     {
         "driver": "energy",
         "model": {"method": "b3lyp", "basis": "def2-svp"},
-        "molecule": qcschema.mol_to_qcschema(mol_opt),
+        "molecule": qcschema.qcschema_mol(mol_opt),
     }
 )
 ```

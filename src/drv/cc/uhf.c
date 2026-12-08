@@ -667,45 +667,45 @@ static int cc_uhf_assemble_solve(const gdft_blas *bl, int nth,
         return -1;
     }
 
-    #define CHEM(sp, p, sq, q, sr, r, ss, s) ( \
+    #define _CHEM(sp, p, sq, q, sr, r, ss, s) ( \
         ((sp) != (sq) || (sr) != (ss)) ? 0.0 : \
         ((sp) == 0 && (sr) == 0) ? mo_aa[tri_idx(p, q) * mpa + tri_idx(r, s)] : \
         ((sp) == 1 && (sr) == 1) ? mo_bb[tri_idx(p, q) * mpb + tri_idx(r, s)] : \
         ((sp) == 0) ? mo_ab[tri_idx(p, q) * mpb + tri_idx(r, s)] : \
                       mo_ab[tri_idx(r, s) * mpb + tri_idx(p, q)] )
-    #define O_SP(x) ((x) >= oa)
-    #define O_IDX(x) ((x) < oa ? (x) : (x) - oa)
-    #define V_SP(x) ((x) >= va)
-    #define V_IDX(x) ((x) < va ? oa + (x) : ob + ((x) - va))
-    #define ASYM(sp, p, sq, q, sr, r, ss, s) (CHEM(sp, p, sr, r, sq, q, ss, s) - CHEM(sp, p, ss, s, sq, q, sr, r))
+    #define _O_SP(x) ((x) >= oa)
+    #define _O_IDX(x) ((x) < oa ? (x) : (x) - oa)
+    #define _V_SP(x) ((x) >= va)
+    #define _V_IDX(x) ((x) < va ? oa + (x) : ob + ((x) - va))
+    #define _ASYM(sp, p, sq, q, sr, r, ss, s) (_CHEM(sp, p, sr, r, sq, q, ss, s) - _CHEM(sp, p, ss, s, sq, q, sr, r))
 
 #pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
     for (int64_t i = 0; i < no; i++)
         for (int64_t j = 0; j < no; j++) {
-            const int si = O_SP(i), sj = O_SP(j);
-            const int64_t pi = O_IDX(i), pj = O_IDX(j);
+            const int si = _O_SP(i), sj = _O_SP(j);
+            const int64_t pi = _O_IDX(i), pj = _O_IDX(j);
             for (int64_t k = 0; k < no; k++)
                 for (int64_t l = 0; l < no; l++)
-                    g_oooo[(i * no + j) * no2 + k * no + l] = ASYM(si, pi, sj, pj, O_SP(k), O_IDX(k), O_SP(l), O_IDX(l));
+                    g_oooo[(i * no + j) * no2 + k * no + l] = _ASYM(si, pi, sj, pj, _O_SP(k), _O_IDX(k), _O_SP(l), _O_IDX(l));
             for (int64_t k = 0; k < no; k++)
                 for (int64_t a = 0; a < nv; a++)
-                    g_ooov[(i * no + j) * nov + k * nv + a] = ASYM(si, pi, sj, pj, O_SP(k), O_IDX(k), V_SP(a), V_IDX(a));
+                    g_ooov[(i * no + j) * nov + k * nv + a] = _ASYM(si, pi, sj, pj, _O_SP(k), _O_IDX(k), _V_SP(a), _V_IDX(a));
             for (int64_t a = 0; a < nv; a++)
                 for (int64_t b = 0; b < nv; b++)
-                    g_oovv[(i * no + j) * nv2 + a * nv + b] = ASYM(si, pi, sj, pj, V_SP(a), V_IDX(a), V_SP(b), V_IDX(b));
+                    g_oovv[(i * no + j) * nv2 + a * nv + b] = _ASYM(si, pi, sj, pj, _V_SP(a), _V_IDX(a), _V_SP(b), _V_IDX(b));
         }
 
 #pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
     for (int64_t i = 0; i < no; i++)
         for (int64_t a = 0; a < nv; a++) {
-            const int si = O_SP(i), sa = V_SP(a);
-            const int64_t pi = O_IDX(i), pa = V_IDX(a);
+            const int si = _O_SP(i), sa = _V_SP(a);
+            const int64_t pi = _O_IDX(i), pa = _V_IDX(a);
             for (int64_t j = 0; j < no; j++)
                 for (int64_t b = 0; b < nv; b++)
-                    g_ovov[(i * nv + a) * nov + j * nv + b] = ASYM(si, pi, sa, pa, O_SP(j), O_IDX(j), V_SP(b), V_IDX(b));
+                    g_ovov[(i * nv + a) * nov + j * nv + b] = _ASYM(si, pi, sa, pa, _O_SP(j), _O_IDX(j), _V_SP(b), _V_IDX(b));
             for (int64_t b = 0; b < nv; b++)
                 for (int64_t ci = 0; ci < nv; ci++) {
-                    const double val = ASYM(si, pi, sa, pa, V_SP(b), V_IDX(b), V_SP(ci), V_IDX(ci));
+                    const double val = _ASYM(si, pi, sa, pa, _V_SP(b), _V_IDX(b), _V_SP(ci), _V_IDX(ci));
                     g_vovv[(i * nv + a) * nv2 + b * nv + ci] = val;
                     g_ejab[(a * no + i) * nv2 + b * nv + ci] = -val;
                 }
@@ -714,19 +714,19 @@ static int cc_uhf_assemble_solve(const gdft_blas *bl, int nth,
 #pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
     for (int64_t a = 0; a < nv; a++)
         for (int64_t b = 0; b < nv; b++) {
-            const int sa = V_SP(a), sb = V_SP(b);
-            const int64_t pa = V_IDX(a), pb = V_IDX(b);
+            const int sa = _V_SP(a), sb = _V_SP(b);
+            const int64_t pa = _V_IDX(a), pb = _V_IDX(b);
             for (int64_t ci = 0; ci < nv; ci++)
                 for (int64_t d = 0; d < nv; d++)
-                    g_vvvv[(a * nv + b) * nv2 + ci * nv + d] = ASYM(sa, pa, sb, pb, V_SP(ci), V_IDX(ci), V_SP(d), V_IDX(d));
+                    g_vvvv[(a * nv + b) * nv2 + ci * nv + d] = _ASYM(sa, pa, sb, pb, _V_SP(ci), _V_IDX(ci), _V_SP(d), _V_IDX(d));
         }
 
-    #undef CHEM
-    #undef O_SP
-    #undef O_IDX
-    #undef V_SP
-    #undef V_IDX
-    #undef ASYM
+    #undef _CHEM
+    #undef _O_SP
+    #undef _O_IDX
+    #undef _V_SP
+    #undef _V_IDX
+    #undef _ASYM
 
     const int st = uhf_solve(bl, nth, no, nv, g_oooo, g_ooov, g_ovov, g_oovv, g_vovv, g_ejab,
         g_vvvv, eps_o, eps_v, triples, maxit, diis_max, tol, e_corr);

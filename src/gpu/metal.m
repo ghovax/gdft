@@ -3,6 +3,7 @@
 #import <Metal/Metal.h>
 #import <MetalPerformanceShaders/MetalPerformanceShaders.h>
 #include "gdft_metal_src.h"
+#include "gdft/gdft_trc.h"
 #include "priv.h"
 #include <stdlib.h>
 #include <string.h>
@@ -1255,6 +1256,12 @@ static void metal_graph_destroy(void *ctx, void *handle) {
     free(mg);
 }
 
+static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc,
+    int ns_override, int *out_calls);
+static int metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls);
+
 static const gdft_gpu_ops METAL_OPS = {
     .backend_id = GDFT_GPU_BACKEND_METAL,
     .init = metal_init,
@@ -1302,37 +1309,60 @@ static const gdft_gpu_ops METAL_OPS = {
     .dgemm = NULL,
     .dsyrk = NULL,
     .dgemm_strided_batched = NULL,
+    .ozaki_dgemm = metal_ozaki_dgemm,
+    .ozaki_dsyrk = metal_ozaki_dsyrk,
 };
 
+enum _metal_ozaki_slot {
+    _METAL_OZAKI_SLOT_A_SL = 0,
+    _METAL_OZAKI_SLOT_B_SL = 1,
+    _METAL_OZAKI_SLOT_C_SL = 2,
+    _METAL_OZAKI_SLOT_A_F64 = 3,
+    _METAL_OZAKI_SLOT_B_F64 = 4,
+    _METAL_OZAKI_SLOT_C_F64 = 5,
+    _METAL_OZAKI_SLOT_EA = 6,
+    _METAL_OZAKI_SLOT_EB = 7,
+};
+
+static const int _METAL_OZAKI_NS_MAX = 7;
+static const int _METAL_OZAKI_BITS = 9;
+static const int _METAL_OZAKI_NS_DEFAULT = 6;
+static const int64_t _METAL_OZAKI_KB_MAX = 256;
+static const size_t _METAL_OZAKI_KBLK_ACC_CAP = (size_t)384 * 1024 * 1024;
+static const NSUInteger _METAL_OZAKI_ACC_TG = 256u;
+static const NSUInteger _METAL_OZAKI_SPLIT_TG_HI = 256u;
+static const NSUInteger _METAL_OZAKI_SPLIT_TG_MID = 128u;
+static const NSUInteger _METAL_OZAKI_SPLIT_TG_LO = 64u;
 
 static void metal_ozaki_pick_params(int64_t k, int ns_override, int *out_bits, int *out_ns, int64_t *out_kb_max) {
     if (ns_override > 0) {
-        int ns = ns_override > 7 ? 7 : ns_override;
-        *out_bits = 9;
+        int ns = ns_override > _METAL_OZAKI_NS_MAX ? _METAL_OZAKI_NS_MAX : ns_override;
+        *out_bits = _METAL_OZAKI_BITS;
         *out_ns = ns;
-        *out_kb_max = 256;
+        *out_kb_max = _METAL_OZAKI_KB_MAX;
         return;
     }
     (void)k;
-    *out_bits = 9;
-    *out_ns = 6;
-    *out_kb_max = 256;
+    *out_bits = _METAL_OZAKI_BITS;
+    *out_ns = _METAL_OZAKI_NS_DEFAULT;
+    *out_kb_max = _METAL_OZAKI_KB_MAX;
 }
 
-static inline uint64_t metal_f64_to_u64(double x) {
+static inline uint64_t metal_f64_bits(double x) {
     uint64_t u;
     memcpy(&u, &x, sizeof(u));
     return u;
 }
 
-int gdft_gpu_metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
     double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc,
     int ns_override, int *out_calls) {
+    GDFT_SPAN_STAGE(sp, "gpu", "metal_ozaki_dgemm");
     if (!dev || !dev->ctx || !a || !b || !c || m <= 0 || n <= 0 || k <= 0)
         return GDFT_GPU_INVALID;
     metal_ctx *mc = (metal_ctx *)dev->ctx;
-    int bits = 8, ns = 6;
-    int64_t kb_max = 1024;
+    int bits = _METAL_OZAKI_BITS, ns = _METAL_OZAKI_NS_DEFAULT;
+    int64_t kb_max = _METAL_OZAKI_KB_MAX;
     metal_ozaki_pick_params(k, ns_override, &bits, &ns, &kb_max);
     const int64_t kb_alloc = k < kb_max ? k : kb_max;
 
@@ -1342,7 +1372,7 @@ int gdft_gpu_metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int6
     const size_t bytesB_sl = (size_t)ns * (size_t)n * (size_t)kb_alloc * sizeof(float);
     const int n_pairs_kblk = ns * (ns + 1) / 2;
     const size_t bytesC_all = (size_t)n_pairs_kblk * (size_t)m * (size_t)n * sizeof(float);
-    const int use_kblk_acc = (bytesC_all <= (size_t)384 * 1024 * 1024);
+    const int use_kblk_acc = (bytesC_all <= _METAL_OZAKI_KBLK_ACC_CAP);
     const size_t bytesC_sl = use_kblk_acc ? bytesC_all : ((size_t)ns * (size_t)m * (size_t)n * sizeof(float));
     const size_t bytesA_f64 = (size_t)a_rows * (size_t)a_cols * sizeof(double);
     const size_t bytesB_f64 = (size_t)b_rows * (size_t)b_cols * sizeof(double);
@@ -1352,14 +1382,14 @@ int gdft_gpu_metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int6
 
     gdft_gpu_buf *gA_sl = NULL, *gB_sl = NULL, *gC_sl = NULL;
     gdft_gpu_buf *gA_f64 = NULL, *gB_f64 = NULL, *gC_f64 = NULL, *gEa = NULL, *gEb = NULL;
-    int rc = gdft_gpu_ensure_ws(dev, 0, bytesA_sl, &gA_sl);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 1, bytesB_sl, &gB_sl);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 2, bytesC_sl, &gC_sl);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 3, bytesA_f64, &gA_f64);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 4, bytesB_f64, &gB_f64);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 5, bytesC_f64, &gC_f64);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 6, bytesEa, &gEa);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 7, bytesEb, &gEb);
+    int rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_SL, bytesA_sl, &gA_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_B_SL, bytesB_sl, &gB_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_SL, bytesC_sl, &gC_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_F64, bytesA_f64, &gA_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_B_F64, bytesB_f64, &gB_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_F64, bytesC_f64, &gC_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_EA, bytesEa, &gEa);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_EB, bytesEb, &gEb);
     if (rc != GDFT_GPU_OK)
         return rc;
 
@@ -1392,8 +1422,8 @@ int gdft_gpu_metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int6
         }
     }
 
-    const uint64_t alpha_u64 = metal_f64_to_u64(alpha);
-    const uint64_t beta_u64 = metal_f64_to_u64(beta);
+    const uint64_t alpha_u64 = metal_f64_bits(alpha);
+    const uint64_t beta_u64 = metal_f64_bits(beta);
     int total_pairs = 0;
 
     @autoreleasepool {
@@ -1416,15 +1446,17 @@ int gdft_gpu_metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int6
         const uint32_t rm_a = trans_a ? 0u : 1u;
         const uint32_t rm_b = trans_b ? 1u : 0u;
         const NSUInteger total_mn = (NSUInteger)((uint64_t)m * (uint64_t)n);
-        const NSUInteger acc_tg = mc->p_ozaki_accum_p_f64.maxTotalThreadsPerThreadgroup < 256u
-            ? mc->p_ozaki_accum_p_f64.maxTotalThreadsPerThreadgroup : 256u;
+        const NSUInteger acc_tg = mc->p_ozaki_accum_p_f64.maxTotalThreadsPerThreadgroup < _METAL_OZAKI_ACC_TG
+            ? mc->p_ozaki_accum_p_f64.maxTotalThreadsPerThreadgroup : _METAL_OZAKI_ACC_TG;
 
         for (int64_t k0 = 0; k0 < k; k0 += kb_max) {
             const int64_t kb = (k - k0 < kb_max) ? (k - k0) : kb_max;
             const uint32_t u_kb = (uint32_t)kb;
             const uint64_t off_a64 = trans_a ? (uint64_t)k0 * (uint64_t)a_cols : (uint64_t)k0;
             const uint64_t off_b64 = trans_b ? (uint64_t)k0 : (uint64_t)k0 * (uint64_t)b_cols;
-            const NSUInteger split_tg = kb >= 256 ? 256u : (kb >= 128 ? 128u : 64u);
+            const NSUInteger split_tg = kb >= (int64_t)_METAL_OZAKI_SPLIT_TG_HI
+                ? _METAL_OZAKI_SPLIT_TG_HI
+                : (kb >= (int64_t)_METAL_OZAKI_SPLIT_TG_MID ? _METAL_OZAKI_SPLIT_TG_MID : _METAL_OZAKI_SPLIT_TG_LO);
 
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
             [enc setComputePipelineState:mc->p_ozaki_split_f64];
@@ -1564,13 +1596,14 @@ int gdft_gpu_metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int6
     return GDFT_GPU_OK;
 }
 
-int gdft_gpu_metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+static int metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
     const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls) {
+    GDFT_SPAN_STAGE(sp, "gpu", "metal_ozaki_dsyrk");
     if (!dev || !dev->ctx || !a || !c || n <= 0 || k <= 0)
         return GDFT_GPU_INVALID;
     metal_ctx *mc = (metal_ctx *)dev->ctx;
-    int bits = 8, ns = 6;
-    int64_t kb_max = 1024;
+    int bits = _METAL_OZAKI_BITS, ns = _METAL_OZAKI_NS_DEFAULT;
+    int64_t kb_max = _METAL_OZAKI_KB_MAX;
     metal_ozaki_pick_params(k, 0, &bits, &ns, &kb_max);
     const int64_t kb_alloc = k < kb_max ? k : kb_max;
 
@@ -1579,18 +1612,18 @@ int gdft_gpu_metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int
     int n_pairs_sym = 0;
     for (int p = 0; 2 * p < ns; p++) n_pairs_sym += (ns - 2 * p);
     const size_t bytesC_all = (size_t)n_pairs_sym * (size_t)n * (size_t)n * sizeof(float);
-    const int use_kblk_acc = (bytesC_all <= (size_t)384 * 1024 * 1024);
+    const int use_kblk_acc = (bytesC_all <= _METAL_OZAKI_KBLK_ACC_CAP);
     const size_t bytesC_sl = use_kblk_acc ? bytesC_all : ((size_t)ns * (size_t)n * (size_t)n * sizeof(float));
     const size_t bytesA_f64 = (size_t)a_rows * (size_t)a_cols * sizeof(double);
     const size_t bytesC_f64 = (size_t)n * (size_t)n * sizeof(double);
     const size_t bytesEa = (size_t)n * sizeof(int);
 
     gdft_gpu_buf *gA_sl = NULL, *gC_sl = NULL, *gA_f64 = NULL, *gC_f64 = NULL, *gEa = NULL;
-    int rc = gdft_gpu_ensure_ws(dev, 0, bytesA_sl, &gA_sl);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 2, bytesC_sl, &gC_sl);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 3, bytesA_f64, &gA_f64);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 5, bytesC_f64, &gC_f64);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 6, bytesEa, &gEa);
+    int rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_SL, bytesA_sl, &gA_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_SL, bytesC_sl, &gC_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_F64, bytesA_f64, &gA_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_F64, bytesC_f64, &gC_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_EA, bytesEa, &gEa);
     if (rc != GDFT_GPU_OK)
         return rc;
 
@@ -1615,8 +1648,8 @@ int gdft_gpu_metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int
         }
     }
 
-    const uint64_t alpha_u64 = metal_f64_to_u64(alpha);
-    const uint64_t beta_u64 = metal_f64_to_u64(beta);
+    const uint64_t alpha_u64 = metal_f64_bits(alpha);
+    const uint64_t beta_u64 = metal_f64_bits(beta);
     int total_pairs = 0;
 
     @autoreleasepool {
@@ -1634,14 +1667,16 @@ int gdft_gpu_metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int
         const uint32_t rm_a = trans ? 0u : 1u;
         const uint32_t u_lo = uplo_lower ? 1u : 0u;
         const NSUInteger total_nn = (NSUInteger)((uint64_t)n * (uint64_t)n);
-        const NSUInteger acc_tg = mc->p_ozaki_accum_sym_p_f64.maxTotalThreadsPerThreadgroup < 256u
-            ? mc->p_ozaki_accum_sym_p_f64.maxTotalThreadsPerThreadgroup : 256u;
+        const NSUInteger acc_tg = mc->p_ozaki_accum_sym_p_f64.maxTotalThreadsPerThreadgroup < _METAL_OZAKI_ACC_TG
+            ? mc->p_ozaki_accum_sym_p_f64.maxTotalThreadsPerThreadgroup : _METAL_OZAKI_ACC_TG;
 
         for (int64_t k0 = 0; k0 < k; k0 += kb_max) {
             const int64_t kb = (k - k0 < kb_max) ? (k - k0) : kb_max;
             const uint32_t u_kb = (uint32_t)kb;
             const uint64_t off_a64 = trans ? (uint64_t)k0 * (uint64_t)a_cols : (uint64_t)k0;
-            const NSUInteger split_tg = kb >= 256 ? 256u : (kb >= 128 ? 128u : 64u);
+            const NSUInteger split_tg = kb >= (int64_t)_METAL_OZAKI_SPLIT_TG_HI
+                ? _METAL_OZAKI_SPLIT_TG_HI
+                : (kb >= (int64_t)_METAL_OZAKI_SPLIT_TG_MID ? _METAL_OZAKI_SPLIT_TG_MID : _METAL_OZAKI_SPLIT_TG_LO);
 
             id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
             [enc setComputePipelineState:mc->p_ozaki_split_f64];
