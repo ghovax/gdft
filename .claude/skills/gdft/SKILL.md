@@ -12,7 +12,7 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, `mat
 ## Goal and Oracle
 
 - Expand and run a broad sample of molecules (`matrix/molecules.py`) and Python FFI calculations (`matrix/calculations.py`) under full C-level `gdft.trace` (`gdft_trc_*`) tracing with a 2 to 3 minute per-calculation timeout.
-- Work through the resulting trace matrix (`results.jsonl`, `matrix.hotspots(...)`, and `traces/*.trace.json`) to surface every failure, crash, timeout, accuracy discrepancy, and performance bottleneck, then analyze and resolve every issue at the root.
+- Work through the resulting trace matrix (`results.jsonl`, `matrix.hotspots(...)`, and `traces/*.json`) to surface every failure, crash, timeout, accuracy discrepancy, and performance bottleneck, then analyze and resolve every issue at the root.
 - Drive the wall time of every calculation in the matrix as low as possible, targeting at most a few seconds per calculation.
 - Preserve strict sub-micro accuracy (`< 1e-6` in the corresponding atomic or physical units) against PySCF oracles on the same basis, functional, grid, and geometry across every computed quantity, not only total and correlation energies (`< 1e-6 Ha`), but also excitation energies, nuclear gradients, Hessians, harmonic vibrational frequencies, NMR shieldings, polarizabilities, magnetizabilities, EPR tensors, dipoles, and all other derived properties and error bounds. Never relax accuracy to gain speed.
 - Use PySCF and Gaussian 16 strictly as offline oracles; never call or link external quantum chemistry codes at runtime.
@@ -23,7 +23,7 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, `mat
 - Fast C unit tests: `ctest --test-dir build --output-on-failure -j` (completes in roughly 1 to 2 seconds).
 - Fast Python unit and FFI contract tests: `uv run pytest tests/ -q` (completes in a few seconds).
 - Keep `tests/` shallow and strictly in-memory (no `.chk` or temporary files, no heavy molecular suites).
-- Run the Molecule and Calculation Matrix via CLI (`--out <dir>` is required; streams JSONL to stdout and `<dir>/results.jsonl`, and saves each individual Chrome trace to `<dir>/traces/<mol>__<calc>.trace.json`):
+- Run the Molecule and Calculation Matrix via CLI (`--out <dir>` is required; streams JSONL to stdout and `<dir>/results.jsonl`, and saves each individual Chrome trace to `<dir>/traces/<mol>__<calc>.json`):
   - `uv run python -m matrix --out <dir> [--workers N] [--timeout 180]`
 - Use the Python API (`matrix.select_molecules`, `matrix.select_calcs`, `matrix.build_matrix`, `matrix.RunnerConfig`, `matrix.run_matrix`, `matrix.load_results`, `matrix.hotspots`) for custom ordering (`row`, `col`, `complexity`, `custom`), filtering, basis overrides, and hotspot analysis.
 - Adding a molecule to `MOLECULES` automatically inherits all `CALCULATIONS`; adding a calculation via `@register_calc` automatically propagates to all `MOLECULES`.
@@ -73,7 +73,7 @@ SSH keys are configured with passphrases in macOS Keychain (`ssh -o BatchMode=ye
 
 ### Running the Matrix on Compute Nodes (`<cluster-scratch>`)
 
-- Use `<cluster-scratch>` as the shared cluster scratch/output directory so both `<login-node>` and compute nodes (`r01`..`r09`) can inspect `results.jsonl`, individual `traces/*.trace.json`, and the Slurm log live without touching `$HOME`.
+- Use `<cluster-scratch>` as the shared cluster scratch/output directory so both `<login-node>` and compute nodes (`r01`..`r09`) can inspect `results.jsonl`, individual `traces/*.json`, and the Slurm log live without touching `$HOME`.
 - Before launching a new cluster matrix run, clean up previous entries in `<cluster-scratch>` owned by `$USER`:
   `find <cluster-scratch> -maxdepth 1 -mindepth 1 -user "$USER" -exec rm -rf {} +`
 - Always pass `--no-project --with numpy` and `PYTHONPATH="$REPO:$REPO/ffi/python"` to `uv run` on compute nodes so `uv` uses the already-built `Release` shared libraries in `$REPO/build` and avoids triggering a `ninja` rebuild against NFS clock skew:

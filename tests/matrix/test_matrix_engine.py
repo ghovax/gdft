@@ -129,8 +129,8 @@ def test_stream_saves_traces(tmp_path: Path, capsys: object) -> None:
     )
     assert len(results) == 1
     assert results[0].status == "ok"
-    assert results[0].trace_file == "traces/h2__sp_pbe.trace.json"
-    assert (out_dir / "traces" / "h2__sp_pbe.trace.json").exists()
+    assert results[0].trace_file == "traces/h2__sp_pbe.json"
+    assert (out_dir / "traces" / "h2__sp_pbe.json").exists()
     assert (out_dir / "results.jsonl").exists()
     assert len(results[0].spans) > 0
     lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]  # type: ignore[attr-defined]
@@ -160,7 +160,7 @@ def test_bucket_runner_jsonl(tmp_path: Path) -> None:
 
     assert sorted(p.name for p in out_dir.iterdir()) == ["results.jsonl", "traces"]
     for cell in cells:
-        assert (out_dir / "traces" / f"{cell.cell_id}.trace.json").exists()
+        assert (out_dir / "traces" / f"{cell.cell_id}.json").exists()
 
     records = load_results(out_dir)
     assert len(records) == 2

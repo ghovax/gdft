@@ -271,7 +271,7 @@ def run_cell(
     basis = basis_override or spec.basis
     cell_id = f"{spec.name}__{calc.name}"
     trace_path = (
-        (out_dir / "traces" / f"{cell_id}.trace.json") if out_dir is not None else None
+        (out_dir / "traces" / f"{cell_id}.json") if out_dir is not None else None
     )
 
     status = "ok"
