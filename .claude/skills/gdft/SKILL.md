@@ -24,7 +24,7 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `app/`, `tests/`, `mat
 - Fast Python unit and FFI contract tests: `uv run pytest tests/ -q` (completes in a few seconds).
 - Keep `tests/` shallow and strictly in-memory (no `.chk` or temporary files, no heavy molecular suites).
 - Run the Molecule and Calculation Matrix via CLI (`--out <dir>` is required; streams JSONL to stdout and `<dir>/results.jsonl`, and saves each individual Chrome trace to `<dir>/traces/<mol>__<calc>.json`):
-  - `uv run python -m matrix --out <dir> [--workers N] [--timeout 180]`
+  - `uv run python -m matrix --out <dir> [--workers N] [--timeout 180]` (if `<dir>` ends with `gdft-matrix`, the CLI automatically appends `-<commit>[-dirty]`)
 - Use the Python API (`matrix.select_molecules`, `matrix.select_calcs`, `matrix.build_matrix`, `matrix.RunnerConfig`, `matrix.run_matrix`, `matrix.load_results`, `matrix.hotspots`) for custom ordering (`row`, `col`, `complexity`, `custom`), filtering, basis overrides, and hotspot analysis.
 - Adding a molecule to `MOLECULES` automatically inherits all `CALCULATIONS`; adding a calculation via `@register_calc` automatically propagates to all `MOLECULES`.
 - Regenerate `ffi/python/gdft/_ffi.py` with `uv run python ffi/python/gdft/_gen.py` whenever public C headers in `include/` or `app/g16/g16.h` change.
