@@ -273,7 +273,8 @@ H  4.6020 -1.2460  0.0000
 H  4.6020  1.2460  0.0000
 H  2.4680  2.4910  0.0000
 """,
-        tags=frozenset(("aromatic", "closed_shell", "pah")),
+        tags=frozenset(("aromatic", "closed_shell", "g16_20261201", "pah")),
+        description="Anthracene linear acene PAH (G16 20261201)",
     ),
     MoleculeSpec(
         name="anthracene_cat",
@@ -324,7 +325,10 @@ H     1.213003   -2.160017    0.000000
 H     1.184670    2.175992    0.000000
 H    -1.340254    2.068838    0.000000
 """,
-        tags=frozenset(("aromatic", "closed_shell", "heterocycle", "row2")),
+        tags=frozenset(
+            ("aromatic", "closed_shell", "g16_20261201", "heterocycle", "row2")
+        ),
+        description="Phosphorine heterocycle (G16 20261201)",
     ),
     MoleculeSpec(
         name="azulene",
@@ -349,7 +353,10 @@ H    -2.191496    2.228442    0.000000
 H    -2.679462   -0.351542    0.000000
 H    -2.084183   -2.635276    0.000000
 """,
-        tags=frozenset(("aromatic", "closed_shell", "non_alternant", "organic")),
+        tags=frozenset(
+            ("aromatic", "closed_shell", "g16_20261201", "non_alternant", "organic")
+        ),
+        description="Azulene non-alternant aromatic (G16 20261201)",
     ),
     MoleculeSpec(
         name="phosphorine_dimer",
@@ -383,13 +390,15 @@ H    -0.524657    2.268726    4.299287
                 "aromatic",
                 "closed_shell",
                 "dimer",
+                "g16_20261201",
                 "heterocycle",
                 "nc",
                 "pi_stack",
                 "row2",
             )
         ),
-        extra={"frags": (11, 11)},
+        description="T-shaped phosphorine dimer (5.2 A, G16 20261201)",
+        extra={"frags": (11, 11), "g16_name": "phosphorine-tshaped-52"},
     ),
     MoleculeSpec(
         name="c6h6_dimer",
@@ -420,8 +429,11 @@ H     0.000000   -4.199404    3.385825
 H     2.142755   -2.962284    3.385825
 H     2.142755   -0.488044    3.385825
 """,
-        tags=frozenset(("aromatic", "closed_shell", "dimer", "nc", "pi_stack")),
-        extra={"frags": (12, 12)},
+        tags=frozenset(
+            ("aromatic", "closed_shell", "dimer", "g16_20261201", "nc", "pi_stack")
+        ),
+        description="Slipped-parallel benzene dimer (3.8 A, G16 20261201)",
+        extra={"frags": (12, 12), "g16_name": "benzene-slippedparalell-38"},
     ),
     MoleculeSpec(
         name="mno4_an",

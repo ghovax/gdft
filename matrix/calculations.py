@@ -1619,12 +1619,29 @@ def _split_frags(mol: Any, spec: MoleculeSpec) -> tuple[str, str, str, str]:
     )
 
 
-def _cp_gdft(mol: gdft.Mole, spec: MoleculeSpec, method: str) -> dict[str, Any]:
+def _cp_gdft(
+    mol: gdft.Mole,
+    spec: MoleculeSpec,
+    method: str,
+    *,
+    basis: str | None = None,
+) -> dict[str, Any]:
     """Run Boys-Bernardi counterpoise BSSE correction for a two-fragment dimer."""
+    bas = mol.basis if basis is None else basis
     a_str, b_str, ag_str, bg_str = _split_frags(mol, spec)
-    kw: dict[str, Any] = {"basis": mol.basis, "verbose": 0}
+    kw: dict[str, Any] = {"basis": bas, "unit": "Angstrom", "verbose": 0}
     if mol.ecp:
         kw["ecp"] = mol.ecp
+    m_ab = (
+        mol
+        if basis is None
+        else gdft.M(
+            atom=spec.atoms,
+            charge=spec.charge,
+            spin=spec.spin,
+            **kw,
+        )
+    )
 
     def _eval(m_obj: gdft.Mole) -> float:
         if method == "hf":
@@ -1632,9 +1649,12 @@ def _cp_gdft(mol: gdft.Mole, spec: MoleculeSpec, method: str) -> dict[str, Any]:
         if method == "mp2":
             mf = _make_mf(m_obj, None).run()
             return float(gdft.mp.MP2(mf).run().e_tot)
+        if method == "ccsdt":
+            mf = _make_mf(m_obj, None).run()
+            return float(gdft.cc.CCSDT(mf).run().e_tot)
         return float(_make_mf(m_obj, method).run().e_tot)
 
-    e_ab = _eval(mol)
+    e_ab = _eval(m_ab)
     e_a_g = _eval(gdft.M(atom=ag_str, **kw))
     e_b_g = _eval(gdft.M(atom=bg_str, **kw))
     e_a = _eval(gdft.M(atom=a_str, **kw))
@@ -1643,21 +1663,36 @@ def _cp_gdft(mol: gdft.Mole, spec: MoleculeSpec, method: str) -> dict[str, Any]:
     bsse = (e_a - e_a_g) + (e_b - e_b_g)
     return {
         "energy_ha": e_ab,
+        "e_cp_ha": float(e_ab + bsse),
         "e_int_cp_ha": float(e_int_cp),
         "bsse_ha": float(bsse),
+        "nao": int(m_ab.nao),
     }
 
 
 def _pyscf_cp_oracle(
     method: str,
+    *,
+    basis: str | None = None,
 ) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
     def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
-        from pyscf import gto, mp
+        from pyscf import cc, gto, mp
 
+        bas = m.basis if basis is None else basis
         a_str, b_str, ag_str, bg_str = _split_frags(m, spec)
-        kw: dict[str, Any] = {"basis": m.basis, "verbose": 0}
+        kw: dict[str, Any] = {"basis": bas, "unit": "Angstrom", "verbose": 0}
         if spec.extra.get("ecp"):
             kw["ecp"] = spec.extra["ecp"]
+        m_ab = (
+            m
+            if basis is None
+            else gto.M(
+                atom=spec.atoms,
+                charge=spec.charge,
+                spin=spec.spin,
+                **kw,
+            )
+        )
 
         def _eval(pm: Any) -> float:
             if method == "hf":
@@ -1665,17 +1700,23 @@ def _pyscf_cp_oracle(
             if method == "mp2":
                 mf = _pyscf_mf(pm, spec, None, df=True).run()
                 return float(mp.MP2(mf).run().e_tot)
+            if method == "ccsdt":
+                mf = _pyscf_mf(pm, spec, None, df=False).run()
+                mycc = cc.CCSD(mf).run()
+                return float(mycc.e_tot + mycc.ccsd_t())
             return float(_pyscf_mf(pm, spec, method, df=True).run().e_tot)
 
-        e_ab = _eval(m)
+        e_ab = _eval(m_ab)
         e_a_g = _eval(gto.M(atom=ag_str, **kw))
         e_b_g = _eval(gto.M(atom=bg_str, **kw))
         e_a = _eval(gto.M(atom=a_str, **kw))
         e_b = _eval(gto.M(atom=b_str, **kw))
+        bsse = (e_a - e_a_g) + (e_b - e_b_g)
         return {
             "energy_ha": e_ab,
+            "e_cp_ha": float(e_ab + bsse),
             "e_int_cp_ha": float(e_ab - e_a_g - e_b_g),
-            "bsse_ha": float((e_a - e_a_g) + (e_b - e_b_g)),
+            "bsse_ha": float(bsse),
         }
 
     return _oracle
@@ -1726,3 +1767,219 @@ def calc_freq_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mp = gdft.mp.MP2(mf).run()
     h = mp.Hessian().run()
     return _freq_metrics(h)
+
+
+def _opt_freq_mp2(
+    mol: gdft.Mole,
+    spec: MoleculeSpec,
+    *,
+    basis: str | None = None,
+    max_steps: int = 30,
+) -> dict[str, Any]:
+    """Run ASE BFGS MP2 geometry optimization followed by analytic MP2 frequencies."""
+    from ase import Atoms
+    from ase.calculators.calculator import Calculator, all_changes
+    from ase.optimize import BFGS
+    from ase.units import Bohr, Hartree
+
+    bas = mol.basis if basis is None else basis
+    ecp = spec.extra.get("ecp")
+
+    class _MP2Calc(Calculator):
+        implemented_properties: ClassVar[list[str]] = ["energy", "forces"]
+
+        def calculate(
+            self,
+            atoms: Any = None,
+            properties: list[str] | None = None,
+            system_changes: Any = all_changes,
+        ) -> None:
+            super().calculate(atoms, properties or ["energy"], system_changes)
+            astr = "\n".join(
+                f"{sym} {pos[0]:.10f} {pos[1]:.10f} {pos[2]:.10f}"
+                for sym, pos in zip(
+                    atoms.get_chemical_symbols(), atoms.get_positions(), strict=True
+                )
+            )
+            mc = gdft.M(
+                atom=astr,
+                basis=bas,
+                charge=spec.charge,
+                spin=spec.spin,
+                ecp=ecp,
+                unit="Angstrom",
+                verbose=0,
+            )
+            mf = _make_mf(mc, None).run()
+            mp = gdft.mp.MP2(mf).run()
+            g = mp.nuc_grad_method().kernel()
+            self.results["energy"] = float(mp.e_tot) * Hartree
+            self.results["forces"] = -np.asarray(g, dtype=np.float64) * (Hartree / Bohr)
+
+    symbols = []
+    positions = []
+    for ln in spec.atoms.strip().splitlines():
+        parts = ln.strip().split()
+        if parts:
+            symbols.append(parts[0])
+            positions.append([float(parts[1]), float(parts[2]), float(parts[3])])
+    atoms = Atoms(symbols=symbols, positions=positions)
+    atoms.calc = _MP2Calc()
+    dyn = BFGS(atoms, logfile=None, trajectory=None)
+    opt_conv = bool(dyn.run(fmax=5e-2, steps=max_steps))
+    forces = atoms.get_forces()
+    fmax_ev_ang = float(np.max(np.linalg.norm(forces, axis=1)))
+    eq_str = "\n".join(
+        f"{sym} {pos[0]:.10f} {pos[1]:.10f} {pos[2]:.10f}"
+        for sym, pos in zip(
+            atoms.get_chemical_symbols(), atoms.get_positions(), strict=True
+        )
+    )
+    mol_eq = gdft.M(
+        atom=eq_str,
+        basis=bas,
+        charge=spec.charge,
+        spin=spec.spin,
+        ecp=ecp,
+        unit="Angstrom",
+        verbose=0,
+    )
+    mf_eq = _make_mf(mol_eq, None).run()
+    mp_eq = gdft.mp.MP2(mf_eq).run()
+    h = mp_eq.Hessian().run()
+    out = _freq_metrics(h)
+    out.update(
+        {
+            "opt_converged": opt_conv,
+            "nsteps": int(dyn.nsteps),
+            "fmax_ev_ang": fmax_ev_ang,
+            "nao": int(mol_eq.nao),
+        }
+    )
+    return out
+
+
+@register_calc(
+    "cp_ccsdt",
+    category="nc",
+    applies=lambda m: "frags" in m.extra and m.spin == 0,
+    cost_rank=82,
+    pyscf_fn=_pyscf_cp_oracle("ccsdt"),
+)
+def calc_cp_ccsdt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _cp_gdft(mol, spec, "ccsdt")
+
+
+@register_calc(
+    "opt_freq_mp2",
+    category="opt",
+    applies=lambda m: m.natm >= 2 and m.spin == 0 and "ecp" not in m.tags,
+    cost_rank=72,
+)
+def calc_opt_freq_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _opt_freq_mp2(mol, spec)
+
+
+# Production G16 20261201 basis-specific benchmarks (gated via tag:prod / tag:g16_20261201).
+@register_calc(
+    "cp_hf_aug_tz",
+    category="nc",
+    tags=("prod", "g16_20261201"),
+    applies=lambda m: "frags" in m.extra and m.spin == 0 and "g16_20261201" in m.tags,
+    default_timeout=600.0,
+    cost_rank=68,
+    pyscf_fn=_pyscf_cp_oracle("hf", basis="aug-cc-pvtz"),
+)
+def calc_cp_hf_aug_tz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _cp_gdft(mol, spec, "hf", basis="aug-cc-pvtz")
+
+
+@register_calc(
+    "cp_b3lyp_aug_tz",
+    category="nc",
+    tags=("prod", "g16_20261201"),
+    applies=lambda m: "frags" in m.extra and m.spin == 0 and "g16_20261201" in m.tags,
+    default_timeout=900.0,
+    cost_rank=74,
+    pyscf_fn=_pyscf_cp_oracle("b3lyp", basis="aug-cc-pvtz"),
+)
+def calc_cp_b3lyp_aug_tz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _cp_gdft(mol, spec, "b3lyp", basis="aug-cc-pvtz")
+
+
+@register_calc(
+    "cp_mp2_aug_dz",
+    category="nc",
+    tags=("prod", "g16_20261201"),
+    applies=lambda m: "frags" in m.extra and m.spin == 0 and "g16_20261201" in m.tags,
+    default_timeout=600.0,
+    cost_rank=76,
+    pyscf_fn=_pyscf_cp_oracle("mp2", basis="aug-cc-pvdz"),
+)
+def calc_cp_mp2_aug_dz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _cp_gdft(mol, spec, "mp2", basis="aug-cc-pvdz")
+
+
+@register_calc(
+    "cp_ccsdt_aug_dz",
+    category="nc",
+    tags=("prod", "g16_20261201"),
+    applies=lambda m: "frags" in m.extra and m.spin == 0 and "g16_20261201" in m.tags,
+    default_timeout=3600.0,
+    cost_rank=95,
+    pyscf_fn=_pyscf_cp_oracle("ccsdt", basis="aug-cc-pvdz"),
+)
+def calc_cp_ccsdt_aug_dz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _cp_gdft(mol, spec, "ccsdt", basis="aug-cc-pvdz")
+
+
+@register_calc(
+    "grad_mp2_tz",
+    category="posthf",
+    tags=("prod", "g16_20261201"),
+    applies=lambda m: (
+        m.natm >= 2
+        and m.spin == 0
+        and "g16_20261201" in m.tags
+        and "frags" not in m.extra
+    ),
+    default_timeout=600.0,
+    cost_rank=66,
+)
+def calc_grad_mp2_tz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    mol_tz = gdft.M(
+        atom=spec.atoms,
+        basis="cc-pvtz",
+        charge=spec.charge,
+        spin=spec.spin,
+        ecp=spec.extra.get("ecp"),
+        unit="Angstrom",
+        verbose=0,
+    )
+    mf = _make_mf(mol_tz, None).run()
+    mp = gdft.mp.MP2(mf).run()
+    g = mp.nuc_grad_method().kernel()
+    return {
+        "energy_ha": float(mp.e_tot),
+        "e_corr_ha": float(mp.e_corr),
+        "grad_rms": float(np.sqrt(np.mean(g * g))),
+        "grad_max": float(np.max(np.abs(g))),
+        "nao": int(mol_tz.nao),
+    }
+
+
+@register_calc(
+    "opt_freq_mp2_tz",
+    category="opt",
+    tags=("prod", "g16_20261201"),
+    applies=lambda m: (
+        m.natm >= 2
+        and m.spin == 0
+        and "g16_20261201" in m.tags
+        and "frags" not in m.extra
+    ),
+    default_timeout=3600.0,
+    cost_rank=90,
+)
+def calc_opt_freq_mp2_tz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    return _opt_freq_mp2(mol, spec, basis="cc-pvtz")
