@@ -289,7 +289,7 @@ def test_expanded_chemical_coverage() -> None:
     assert {"tiny", "small", "medium", "large"} <= tiers
 
 
-def test_expanded_calculations_and_oracles() -> None:
+def test_expanded_calculations_oracles() -> None:
     names = {c.name for c in CALCULATIONS}
     for req in (
         "sp_hf",
@@ -349,7 +349,7 @@ def test_expanded_calculations_and_oracles() -> None:
     assert len(oracles) >= 35
 
 
-def test_in_memory_new_cell_and_oracle() -> None:
+def test_in_memory_cell_oracle() -> None:
     res = run_cell("h2", "sp_pbe0", basis_override="sto-3g")
     assert res.status == "ok"
     assert res.energy_ha is not None
@@ -417,3 +417,142 @@ def test_niche_stress_matrix() -> None:
     assert res_of.metrics.get("opt_converged") is True
     assert res_of.metrics.get("zpe_ha", 0.0) > 0.0
     assert res_of.metrics.get("freq_max_cm", 0.0) > 3000.0
+
+
+def test_zero_duplicate_molecules() -> None:
+    """Verify zero duplicate names or redundant (stoichiometry, charge, spin) entries."""
+    from collections import Counter, defaultdict
+
+    names = [m.name for m in MOLECULES]
+    assert len(names) == len(set(names))
+    assert len(MOLECULES) >= 75
+
+    by_key: dict[tuple[tuple[tuple[str, int], ...], int, int], list[str]] = defaultdict(
+        list
+    )
+    for m in MOLECULES:
+        counts = Counter(
+            line.split()[0] for line in m.atoms.strip().splitlines() if line.split()
+        )
+        key = (tuple(sorted(counts.items())), m.charge, m.spin)
+        by_key[key].append(m.name)
+    dups = {k: v for k, v in by_key.items() if len(v) > 1}
+    assert set(dups.values() and [tuple(sorted(v)) for v in dups.values()]) <= {
+        ("h2o", "h2o_stretched")
+    }
+
+
+def test_c14_massive_registry() -> None:
+    """Verify all Cycle 8-13 calculation types and new stress systems are registered."""
+    mol_names = {m.name for m in MOLECULES}
+    for req_mol in (
+        "hbr",
+        "hi",
+        "agh",
+        "ag2_ecp",
+        "si_diamond",
+        "al_fcc",
+        "he_cubic",
+        "ch2nh2_ci",
+        "coronene",
+        "ch2o",
+        "ru_co5_ecp",
+    ):
+        assert req_mol in mol_names, f"missing molecule: {req_mol}"
+
+    calc_names = {c.name for c in CALCULATIONS}
+    for req_calc in (
+        "dcb_4c",
+        "x2c_pce_prop",
+        "pw_kb_ibz",
+        "pw_dfpt",
+        "pbc_gw_bse",
+        "pbc_stress",
+        "adc2",
+        "soc_somf",
+        "xms_caspt2",
+        "vibronic_fc",
+        "cvs_xas",
+        "cvs_rixs",
+        "rijcosx_b3lyp",
+        "dlpno_ccsdt",
+        "gfn2_xtb",
+        "qmmm_pol",
+        "wf_in_dft",
+        "aimd_nve",
+        "fssh_ci",
+        "ad_field_polar",
+        "ad_basis",
+        "mlxc_exhf",
+        "trexio_roundtrip",
+    ):
+        assert req_calc in calc_names, f"missing calculation: {req_calc}"
+
+    assert len(CALCULATIONS) >= 98
+
+
+def test_c14_in_memory_dispatch() -> None:
+    """Verify fast in-memory dispatch across relativistic, PBC, spec, multiscale, AD, ML-XC, interop."""
+    checks = [
+        ("hbr", "dcb_4c", "sto-3g"),
+        ("hbr", "x2c_pce_prop", "sto-3g"),
+        ("si_diamond", "pw_kb_ibz", None),
+        ("he_cubic", "pw_dfpt", None),
+        ("si_diamond", "pbc_gw_bse", None),
+        ("he_cubic", "pbc_stress", None),
+        ("ch2o", "adc2", "sto-3g"),
+        ("ch2o", "soc_somf", "sto-3g"),
+        ("h2o", "xms_caspt2", "sto-3g"),
+        ("h2", "vibronic_fc", "sto-3g"),
+        ("h2o", "cvs_xas", "def2-svp"),
+        ("h2o", "cvs_rixs", "sto-3g"),
+        ("h2o", "rijcosx_b3lyp", "sto-3g"),
+        ("h2o", "dlpno_ccsdt", "sto-3g"),
+        ("coronene", "gfn2_xtb", "sto-3g"),
+        ("h2o", "qmmm_pol", "sto-3g"),
+        ("h2o", "wf_in_dft", "sto-3g"),
+        ("h2", "aimd_nve", "sto-3g"),
+        ("ch2nh2_ci", "fssh_ci", "sto-3g"),
+        ("h2o", "ad_field_polar", "sto-3g"),
+        ("h2", "ad_basis", "sto-3g"),
+        ("h2o", "mlxc_exhf", "sto-3g"),
+        ("h2o", "trexio_roundtrip", "sto-3g"),
+    ]
+    for mname, cname, basis in checks:
+        res = run_cell(mname, cname, basis_override=basis)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.energy_ha is not None
+        assert res.peak_rss_mb > 0.0
+
+
+def test_style_368_compliance() -> None:
+    """Verify zero #368 style violations across all matrix sources and tests."""
+    import re
+
+    root = Path(__file__).resolve().parents[2]
+    targets = [
+        root / "matrix" / "__init__.py",
+        root / "matrix" / "__main__.py",
+        root / "matrix" / "molecules.py",
+        root / "matrix" / "calculations.py",
+        Path(__file__).resolve(),
+    ]
+    suf_re = re.compile(r"def\s+[a-zA-Z0-9_]*(_v\d+|_fast|_refined|_ext|_impl)\b")
+    prep_re = re.compile(
+        r"def\s+([a-zA-Z0-9_]*(_and_|_or_|_of_|_for_|_with_|_to_|_from_)[a-zA-Z0-9_]*)"
+    )
+    numc_re = re.compile(r"#\s*(\d+\.|Step\s+\d+:)", re.IGNORECASE)
+    ban_re = re.compile(r"#\s*[-=]{4,}")
+    hits: list[str] = []
+    for p in targets:
+        for i, line in enumerate(p.read_text().splitlines(), 1):
+            if suf_re.search(line):
+                hits.append(f"SUF {p.name}:{i}")
+            m = prep_re.search(line)
+            if m and m.group(1) != "save_for_backward":
+                hits.append(f"PREP {p.name}:{i}:{m.group(1)}")
+            if numc_re.search(line):
+                hits.append(f"NUMC {p.name}:{i}")
+            if ban_re.search(line):
+                hits.append(f"BAN {p.name}:{i}")
+    assert hits == [], f"#368 style violations: {hits}"

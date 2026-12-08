@@ -1282,4 +1282,209 @@ O -1.719926 -1.719926  1.719926
         tags=frozenset(("closed_shell", "organometallic", "tetrahedral", "tm")),
         description="Nickel tetracarbonyl d10 tetrahedral transition-metal carbonyl",
     ),
+    MoleculeSpec(
+        name="hbr",
+        tier="tiny",
+        atoms="""
+H   0.000000  0.000000  0.000000
+Br  0.000000  0.000000  1.414000
+""",
+        tags=frozenset(("closed_shell", "diatomic", "heavy", "polar", "rel")),
+        description="Hydrogen bromide all-electron 4p heavy relativistic diatomic (Z=35)",
+    ),
+    MoleculeSpec(
+        name="hi",
+        tier="tiny",
+        atoms="""
+H   0.000000  0.000000  0.000000
+I   0.000000  0.000000  1.609000
+""",
+        tags=frozenset(("closed_shell", "diatomic", "ecp", "heavy", "polar", "rel")),
+        description="Hydrogen iodide 5p heavy relativistic diatomic (Z=53)",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="agh",
+        tier="tiny",
+        atoms="""
+Ag  0.000000  0.000000  0.000000
+H   0.000000  0.000000  1.618000
+""",
+        tags=frozenset(("closed_shell", "diatomic", "ecp", "heavy", "rel", "tm")),
+        description="Silver hydride 4d coinage-metal relativistic diatomic (Z=47)",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="ag2_ecp",
+        tier="tiny",
+        atoms="""
+Ag  0.000000  0.000000 -1.265000
+Ag  0.000000  0.000000  1.265000
+""",
+        tags=frozenset(("closed_shell", "diatomic", "ecp", "heavy", "rel", "tm")),
+        description="Silver dimer 4d relativistic coinage-metal dimer (Z=47)",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="si_diamond",
+        tier="tiny",
+        atoms="""
+Si  0.000000  0.000000  0.000000
+Si  1.357500  1.357500  1.357500
+""",
+        basis="sto-3g",
+        tags=frozenset(("closed_shell", "pbc", "semiconductor", "solid")),
+        description="Bulk diamond silicon 2-atom FCC primitive cell (a = 10.26 bohr)",
+        extra={
+            "pbc": True,
+            "element": "Si",
+            "a_bohr": [
+                [0.0, 5.13, 5.13],
+                [5.13, 0.0, 5.13],
+                [5.13, 5.13, 0.0],
+            ],
+            "atoms_bohr": [
+                ("Si", (0.0, 0.0, 0.0)),
+                ("Si", (2.565, 2.565, 2.565)),
+            ],
+            "mass_amu": [28.0855, 28.0855],
+        },
+    ),
+    MoleculeSpec(
+        name="al_fcc",
+        tier="tiny",
+        atoms="""
+Al  0.000000  0.000000  0.000000
+""",
+        spin=1,
+        basis="sto-3g",
+        tags=frozenset(("metal", "open_shell", "pbc", "solid")),
+        description="Metallic FCC aluminum 1-atom primitive cell (a = 7.65 bohr)",
+        extra={
+            "pbc": True,
+            "element": "Al",
+            "a_bohr": [
+                [0.0, 3.825, 3.825],
+                [3.825, 0.0, 3.825],
+                [3.825, 3.825, 0.0],
+            ],
+            "atoms_bohr": [("Al", (0.0, 0.0, 0.0))],
+            "mass_amu": [26.9815],
+        },
+    ),
+    MoleculeSpec(
+        name="he_cubic",
+        tier="tiny",
+        atoms="""
+He  0.000000  0.000000  0.000000
+""",
+        basis="sto-3g",
+        tags=frozenset(("closed_shell", "noble_gas", "pbc", "solid")),
+        description="Simple-cubic solid helium 1-atom primitive cell (a = 4.0 bohr)",
+        extra={
+            "pbc": True,
+            "gto_pbc": True,
+            "element": "He",
+            "a_bohr": [
+                [4.0, 0.0, 0.0],
+                [0.0, 4.0, 0.0],
+                [0.0, 0.0, 4.0],
+            ],
+            "atoms_bohr": [("He", (0.0, 0.0, 0.0))],
+            "mass_amu": [4.0026],
+        },
+    ),
+    MoleculeSpec(
+        name="ch2nh2_ci",
+        tier="small",
+        atoms="""
+C   0.000000  0.000000 -0.680000
+N   0.000000  0.000000  0.680000
+H   0.935000  0.000000 -1.230000
+H  -0.935000  0.000000 -1.230000
+H   0.088000  0.880000  1.190000
+H  -0.088000 -0.880000  1.190000
+""",
+        charge=1,
+        tags=frozenset(
+            ("cation", "ci", "closed_shell", "dyn", "ion", "organic", "spec")
+        ),
+        description="Twisted methaniminium cation CH2NH2+ near S1/S0 conical intersection",
+    ),
+    MoleculeSpec(
+        name="coronene",
+        tier="large",
+        atoms="""
+C    1.42000    0.00000  0.00000
+C    0.71000    1.22976  0.00000
+C   -0.71000    1.22976  0.00000
+C   -1.42000    0.00000  0.00000
+C   -0.71000   -1.22976  0.00000
+C    0.71000   -1.22976  0.00000
+C    2.84000    0.00000  0.00000
+C    1.42000    2.45951  0.00000
+C   -1.42000    2.45951  0.00000
+C   -2.84000    0.00000  0.00000
+C   -1.42000   -2.45951  0.00000
+C    1.42000   -2.45951  0.00000
+C    3.48686   -1.20743  0.00000
+C    3.48686    1.20743  0.00000
+C    2.78910    2.41599  0.00000
+C    0.69776    3.62343  0.00000
+C   -0.69776    3.62343  0.00000
+C   -2.78910    2.41599  0.00000
+C   -3.48686    1.20743  0.00000
+C   -3.48686   -1.20743  0.00000
+C   -2.78910   -2.41599  0.00000
+C   -0.69776   -3.62343  0.00000
+C    0.69776   -3.62343  0.00000
+C    2.78910   -2.41599  0.00000
+H    4.51686   -1.56410  0.00000
+H    4.51686    1.56410  0.00000
+H    3.61298    3.12966  0.00000
+H    0.90388    4.69376  0.00000
+H   -0.90388    4.69376  0.00000
+H   -3.61298    3.12966  0.00000
+H   -4.51686    1.56410  0.00000
+H   -4.51686   -1.56410  0.00000
+H   -3.61298   -3.12966  0.00000
+H   -0.90388   -4.69376  0.00000
+H    0.90388   -4.69376  0.00000
+H    3.61298   -3.12966  0.00000
+""",
+        tags=frozenset(("aromatic", "closed_shell", "large", "multiscale", "pah")),
+        description="Coronene C24H12 planar PAH for RIJCOSX/DLPNO/GFN2-xTB scaling",
+    ),
+    MoleculeSpec(
+        name="ch2o",
+        tier="tiny",
+        atoms="""
+C   0.000000  0.000000 -0.528000
+O   0.000000  0.000000  0.677000
+H   0.000000  0.939000 -1.115000
+H   0.000000 -0.939000 -1.115000
+""",
+        tags=frozenset(("closed_shell", "organic", "polar", "spec")),
+        description="Formaldehyde CH2O benchmark for El-Sayed SOC, ADC(2), and vibronics",
+    ),
+    MoleculeSpec(
+        name="ru_co5_ecp",
+        tier="small",
+        atoms="""
+Ru  0.000000  0.000000  0.000000
+C   0.000000  0.000000  1.950000
+O   0.000000  0.000000  3.090000
+C   0.000000  0.000000 -1.950000
+O   0.000000  0.000000 -3.090000
+C   1.970000  0.000000  0.000000
+O   3.110000  0.000000  0.000000
+C  -0.985000  1.706070  0.000000
+O  -1.555000  2.693339  0.000000
+C  -0.985000 -1.706070  0.000000
+O  -1.555000 -2.693339  0.000000
+""",
+        tags=frozenset(("closed_shell", "ecp", "heavy", "organometallic", "rel", "tm")),
+        description="Ruthenium pentacarbonyl 4d trigonal-bipyramidal organometallic complex",
+        extra={"ecp": "def2-svp"},
+    ),
 )
