@@ -1,4 +1,4 @@
-/* Unified RHF/UHF/ROHF and RKS/UKS SCF driver: SAD guess, DF/COSX Fock, incremental CDIIS+EDIIS. */
+/* Unified RHF/UHF/ROHF and RKS/UKS SCF driver: SAD guess, DF Fock, incremental DF-J, and ADIIS+CDIIS. */
 #include "gdft/gdft_sym.h"
 #include "../../../include/gdft/gdft_pg.h"
 #include "gdft_linalg.h"
@@ -283,7 +283,7 @@ typedef struct {
     double base_norm;
 } scf_inc_j_t;
 
-/* Stage 1: Build 1-electron overlap S, core Hamiltonian H (with charges, X2C/DKH2, efield, ECP), and E_nuc. */
+/* Build 1-electron overlap S, core Hamiltonian H (with charges, X2C/DKH2, efield, ECP), and E_nuc. */
 static int scf_build_hcore(const gdft_mol *m, const gdft_job *job, const gdft_blas *bl,
     double *S_d, double *H_d, double *enuc_out) {
     const gdft_cint *ci = job->ci;
@@ -379,7 +379,7 @@ static int scf_build_hcore(const gdft_mol *m, const gdft_job *job, const gdft_bl
     return status;
 }
 
-/* Stage 2: Initial AO density guess (warm McWeeny carry, checkpoint guess, or uniform SAD). */
+/* Build initial AO density guess (warm McWeeny carry, checkpoint guess, or atomic SAD). */
 static int scf_init_guess(const gdft_mol *m, const gdft_job *job, const gdft_blas *bl,
     const gdft_warm *warm, const double *S_d, double *D_d, double *scratch_3nn) {
     const int64_t n = m->nao, nn = n * n;
@@ -420,7 +420,7 @@ static int scf_init_guess(const gdft_mol *m, const gdft_job *job, const gdft_bla
     return 0;
 }
 
-/* Stage 3: Incremental DF-J + exact full-AO DF-K / LR-K (or external reference callback). */
+/* Build incremental DF-J and exact full-AO DF-K / LR-K (or external reference callback). */
 static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_func *fs,
     const gdft_dfit *dctx, const gdft_dfit *dctx_lr, const double *dfb, const double *dfb_lr,
     void *ref, int it, int ns, int64_t n, int64_t nmo, const int64_t nel[2], double occ,
@@ -497,7 +497,7 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_fun
     return status;
 }
 
-/* Stage 4: Zero-copy DFT exchange-correlation Vxc evaluation. */
+/* Evaluate DFT exchange-correlation potential Vxc and energy Exc. */
 static int scf_build_vxc(const gdft_mol *m, const gdft_grid *grid, const gdft_func *fs,
     const gdft_blas *bl, const gdft_soao *soao, int it, int ns, int64_t n, int64_t nmo,
     const int64_t nel[2], double occ, int used_fermi, int used_damp, int nthreads,
@@ -522,7 +522,10 @@ static int scf_build_vxc(const gdft_mol *m, const gdft_grid *grid, const gdft_fu
     const double *occ_ptrs[2] = { C_occ, C_occ + n * m->nocc };
     double tot[2] = { 0.0, 0.0 };
     int rc;
-    if (soao->nirr > 1 && soao->atm_orbit && soao->rep_atm && soao->orb_mult) {
+    int sym_vxc = (soao->nirr > 1 && soao->atm_orbit && soao->rep_atm && soao->orb_mult);
+    for (int s = 0; sym_vxc && ns == 2 && s < ns; s++)
+        sym_vxc = soao_mat_is_sym(soao, D_d + s * nn);
+    if (sym_vxc) {
         rc = gdft_xc_vpot_sym(&m->xc_basis, &grid->xc_grid, &fs->xc, bl, ns, fs->level, D_d,
             by_occ ? occ_ptrs : NULL, nel, soao->nirr, soao->atm_orbit, soao->rep_atm, soao->orb_mult,
             soao->ao_perm, soao->ao_sign, nthreads, vxc_d, tot);
@@ -534,7 +537,7 @@ static int scf_build_vxc(const gdft_mol *m, const gdft_grid *grid, const gdft_fu
     return rc;
 }
 
-/* Stage 5: Assemble AO Fock matrices, total energy, and Lowdin/MO Pulay orbital gradient. */
+/* Assemble AO Fock matrices, total energy, and Lowdin/MO Pulay orbital gradient. */
 static double scf_assemble_fock(const gdft_blas *bl, const gdft_func *fs, int it, int ns, int rohf,
     int64_t n, int64_t nmo, const int64_t nel[2], double occ, int used_fermi, int used_damp,
     double exc_val, double enuc, double e_solv, const double *H_d, const double *S_d,
@@ -585,7 +588,7 @@ static double scf_assemble_fock(const gdft_blas *bl, const gdft_func *fs, int it
     return max_err;
 }
 
-/* Stage 6: Apply level shift, diagonalize Fock, build density, and handle iter-0 alter/mix. */
+/* Apply level shift, diagonalize Fock, build density, and apply initial orbital alter/mix. */
 static void scf_step_density(const gdft_blas *bl, const gdft_job *job, const gdft_soao *soao,
     int it, int ns, int rohf, int64_t n, int64_t nmo, int64_t nocc_max, const int64_t nel[2],
     double occ, double shift, const double *S_d, const double *X_d, double *F_d, double *C_d,
@@ -834,7 +837,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const int max_it = job->scf_maxit > 0 ? job->scf_maxit : GDFT_SCF_MAXIT;
     const int scf_lim = (solv && job->solv_maxextit > 0 && job->solv_maxextit < max_it) ? job->solv_maxextit : max_it;
     const double dtol = job->scf_err > 0.0 ? job->scf_err : 1e-7;
-    double e_prev = 0.0, e_tot = 0.0, rmsd = 0.0, e_tol = 0.0, gap_cur = 1.0, dyn_shift = 0.0;
+    double e_prev = 0.0, e_tot = 0.0, rmsd = 0.0, e_tol = 0.0, err_prev = 1e30, gap_cur = 1.0, dyn_shift = 0.0;
     int it = 0, done = 0, used_damp = 0, used_fermi = 0;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
 
@@ -885,7 +888,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
         const double e_scale = fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0;
         e_tol = 1e-3 * dtol * e_scale;
-        if (it >= (carried ? 1 : 2) && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
+        const int grid_floor = fs.is_dft && max_err >= 0.5 * err_prev && fabs(e_tot - e_prev) < 0.1 * e_tol
+            && rmsd < 5.0 * dtol && max_err < 10.0 * dtol;
+        if (it >= (carried ? 1 : 2) && fabs(e_tot - e_prev) < e_tol && (max_err < dtol || grid_floor)) {
             if (!rohf) {
                 for (int s = 0; s < ns; s++) {
                     if (soao.nirr > 1 && (ns == 1 || soao_mat_is_sym(&soao, F_d + s * nn)))
@@ -904,29 +909,25 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
         const double e_last = e_prev;
         e_prev = e_tot;
+        err_prev = max_err;
         if (!(it == 0 && cold))
             scf_diis_push(&diis, F_d, err_d, D_d, e_tot);
         GDFT_COUNTER("scf_dim", (double)diis.cnt);
 
-        const int e_up = (it >= 2 && e_last != 0.0 && e_tot > e_last + 5e-2);
+        const int e_up = (it >= 2 && e_last != 0.0 && e_tot > e_last + 1e-2);
         if (job->scf_diis_mode != 1 && diis.cnt >= 2) {
-            if (job->scf_diis_mode != 2 && (max_err > 0.5 || e_up)) {
-                scf_diis_ediis(&diis, F_d);
-                GDFT_COUNTER("scf_dmix", 1.0);
-            } else {
-                if (scf_diis_pulay(&diis, F_d) != 0)
-                    scf_diis_ediis(&diis, F_d);
-                GDFT_COUNTER("scf_dmix", 0.0);
-            }
+            const int used_adiis = scf_diis_extrap(&diis, job->scf_diis_mode, max_err, e_up, F_d);
+            GDFT_COUNTER("scf_dmix", (double)used_adiis);
         }
 
-        if (it >= 1 && gap_cur < 0.02 && max_err > 1e-3) {
+        if (it >= 1 && gap_cur < 0.02 && max_err > 1e-2) {
             const double target_sh = gap_cur < 0.0 ? 0.5 : 0.25;
             if (target_sh > dyn_shift)
                 dyn_shift = target_sh;
         } else if (dyn_shift > 0.0) {
-            dyn_shift *= 0.5;
-            if (dyn_shift < 1e-2 || max_err < 5e-4)
+            const double sh_floor = gap_cur < 0.0 ? fmax(0.02, -gap_cur + 0.01) : 0.0;
+            dyn_shift = fmax(sh_floor, 0.5 * dyn_shift);
+            if (dyn_shift < 1e-2)
                 dyn_shift = 0.0;
         }
         const double shift = job->scf_vshift > 0.0
@@ -937,7 +938,9 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         scf_step_density(&bl, job, &soao, it, ns, rohf, n, nmo, m.nocc, nel, occ, shift, S_d, X_d,
             F_d, C_d, eps_d, D_d, T1_d, T2_d, occ_idx, occ_wt_d, fac_d, &diis, &gap_cur, &used_fermi);
 
-        if (job->scf_diis_mode == 1 && it >= 1 && !job->guess_mix && !job->n_alter) {
+        if ((job->scf_diis_mode == 1 && it >= 1 && !job->guess_mix && !job->n_alter)
+            || (it == 1 && cold && job->scf_diis_mode != 2 && !job->guess_mix && !job->n_alter
+                && (max_err > 0.5 || (e_last != 0.0 && e_tot > e_last)))) {
 #pragma omp simd
             for (int64_t i = 0; i < ns * nn; i++)
                 D_d[i] = 0.5 * D_d[i] + 0.5 * last_d[i];
