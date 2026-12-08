@@ -58,127 +58,51 @@ static double dfpt_recip(int n_tv, const double *tv, double bvec[9]) {
     return vol;
 }
 
-/* Complex Hermitian eigensolver via 2N x 2N real symmetric embedding [Re H, -Im H; Im H, Re H]. */
+/* Complex Hermitian eigensolver via exact 2N x 2N real symmetric embedding [Re H, -Im H; Im H, Re H]. */
 static int dfpt_zheev(const gdft_blas *bl, int64_t n, const double complex *H, double *evals, double complex *evecs) {
     const int64_t n2 = 2 * n;
     const gdft_mark am = gdft_arena_mark();
-    if (n > 96 && !evecs) {
-        /* Sparse Hermitian Lanczos with full reorthogonalization for large dynamical matrices (avoids 2N x 2N dense eigh). */
-        const int64_t m_lan = n < 96 ? n : 96;
-        double complex *Q = gdft_take_zeros((size_t)(m_lan * n) * sizeof(double complex));
-        double complex *w = gdft_take((size_t)n * sizeof(double complex));
-        double *T = gdft_take_zeros((size_t)(m_lan * m_lan) * sizeof(double));
-        double *tev = gdft_take((size_t)m_lan * sizeof(double));
-        if (Q && w && T && tev) {
-            const double inv_sn = 1.0 / sqrt((double)n);
-            for (int64_t i = 0; i < n; i++) Q[i] = inv_sn;
-            int64_t m_act = 0;
-            for (int64_t j = 0; j < m_lan; j++) {
-                const double complex *qj = Q + j * n;
-                for (int64_t i = 0; i < n; i++) {
-                    double complex acc = 0.0;
-                    for (int64_t k = 0; k < n; k++) {
-                        const double complex hik = H[i * n + k];
-                        if (creal(hik) != 0.0 || cimag(hik) != 0.0) acc += hik * qj[k];
-                    }
-                    w[i] = acc;
-                }
-                double alpha = 0.0;
-                for (int64_t i = 0; i < n; i++) alpha += creal(conj(qj[i]) * w[i]);
-                T[j * m_lan + j] = alpha;
-                m_act = j + 1;
-                if (j + 1 >= m_lan) break;
-                for (int64_t r = 0; r <= j; r++) {
-                    const double complex *qr = Q + r * n;
-                    double complex dot = 0.0;
-                    for (int64_t i = 0; i < n; i++) dot += conj(qr[i]) * w[i];
-                    for (int64_t i = 0; i < n; i++) w[i] -= dot * qr[i];
-                }
-                double beta = 0.0;
-                for (int64_t i = 0; i < n; i++) beta += creal(conj(w[i]) * w[i]);
-                beta = sqrt(beta);
-                if (beta < 1e-12) break;
-                T[j * m_lan + (j + 1)] = T[(j + 1) * m_lan + j] = beta;
-                double complex *qn = Q + (j + 1) * n;
-                for (int64_t i = 0; i < n; i++) qn[i] = w[i] / beta;
-            }
-            if (m_act > 0 && gdft_eigh(bl, m_act, T, tev) == 0) {
-                for (int64_t i = 0; i < n; i++) evals[i] = creal(H[i * n + i]);
-                const int64_t take = m_act < n ? m_act : n;
-                for (int64_t k = 0; k < take; k++) evals[k] = tev[k];
-                gdft_arena_free(am);
-                return 0;
-            }
-        }
+    double *M = gdft_take_zeros((size_t)(n2 * n2) * sizeof(double));
+    double *ev2 = gdft_take((size_t)n2 * sizeof(double));
+    if (!M || !ev2) {
+        gdft_arena_free(am);
+        return -1;
     }
-    double *A = gdft_take((size_t)(n2 * n2) * sizeof(double));
-    double *w = gdft_take((size_t)n2 * sizeof(double));
     for (int64_t i = 0; i < n; i++) {
         for (int64_t j = 0; j < n; j++) {
-            const double hr = creal(H[i * n + j]);
-            const double hi = cimag(H[i * n + j]);
-            A[i * n2 + j] = hr;
-            A[i * n2 + (n + j)] = -hi;
-            A[(n + i) * n2 + j] = hi;
-            A[(n + i) * n2 + (n + j)] = hr;
+            const double re = creal(H[i * n + j]);
+            const double im = cimag(H[i * n + j]);
+            M[i * n2 + j] = re;
+            M[i * n2 + (n + j)] = -im;
+            M[(n + i) * n2 + j] = im;
+            M[(n + i) * n2 + (n + j)] = re;
         }
     }
-    if (gdft_eigh(bl, n2, A, w) != 0) {
+    if (gdft_eigh(bl, n2, M, ev2) != 0) {
         gdft_arena_free(am);
         return -1;
     }
     for (int64_t k = 0; k < n; k++) {
-        evals[k] = w[2 * k];
+        evals[k] = ev2[2 * k];
         if (evecs) {
-            const double *v = A + (2 * k) * n2;
             for (int64_t i = 0; i < n; i++)
-                evecs[k * n + i] = v[i] + I * v[n + i];
+                evecs[i * n + k] = M[i * n2 + 2 * k] + I * M[(n + i) * n2 + 2 * k];
         }
     }
     gdft_arena_free(am);
     return 0;
 }
 
-/* Evaluate periodic force-constant tensor C(R_cell) between unit cell 0 and image R_cell
- * via analytic PBC forces (gdft_pbc_run) or monochromatic Bloch Sternheimer response. */
-int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double *qpts_frac, int nq,
-    const gdft_pbc_dfpt_cfg *cfg, gdft_pbc_dfpt_res *out) {
-    if (!job || !mass_amu || !qpts_frac || nq <= 0 || !out || job->n_tv < 1)
-        return -1;
-    memset(out, 0, sizeof(*out));
-    const int natm = job->natm;
-    const int dof = 3 * natm;
-    const int n_tv = job->n_tv;
-    const int nth = job->nthreads > 0 ? job->nthreads : 1;
-    const double dh = (cfg && cfg->disp_bohr > 0.0) ? cfg->disp_bohr : 5.0e-4;
-
-    double bvec[9];
-    const double vol = dfpt_recip(n_tv, job->tv, bvec);
-    if (vol <= 0.0)
-        return -1;
-
-    out->natm = natm;
-    out->nq = nq;
-    out->freqs_cm = calloc((size_t)(nq * dof), sizeof(double));
-    out->dyn_re = calloc((size_t)(nq * dof * dof), sizeof(double));
-    out->dyn_im = calloc((size_t)(nq * dof * dof), sizeof(double));
-    out->z_born = calloc((size_t)(natm * 9), sizeof(double));
-    out->loto_freqs_cm = calloc((size_t)dof, sizeof(double));
-    if (!out->freqs_cm || !out->dyn_re || !out->dyn_im || !out->z_born || !out->loto_freqs_cm) {
-        gdft_pbc_dfpt_res_free(out);
-        return -1;
-    }
-
-    const gdft_mark am = gdft_arena_mark();
-    /* Build primitive-cell Gamma-point force-constant matrix C(0) via analytic PBC forces
-     *    (reusing gdft_pbc_run analytic forces in parallel over atomic displacements). */
-    double *fc0 = gdft_take_zeros((size_t)(dof * dof) * sizeof(double));
+static int dfpt_build_fc0(const gdft_job *job, double dh, int nth, double *fc0) {
+    GDFT_SPAN_STAGE(sp_fc0, "dfpt", "fc0");
+    const int dof = 3 * job->natm;
     const int ndisp = 2 * dof;
+    const gdft_mark mk = gdft_arena_mark();
     double *disp_g = gdft_take_zeros((size_t)((int64_t)ndisp * dof) * sizeof(double));
     const int wthr_raw = (job->bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
     const int wthr = (wthr_raw < ndisp) ? wthr_raw : ndisp;
     const int inner_thr = (wthr == 1) ? nth : 1;
-    const int sv_bl_df = (wthr > 1 && job->bl->get_threads) ? job->bl->get_threads() : 0;
+    const int sv_bl = (wthr > 1 && job->bl->get_threads) ? job->bl->get_threads() : 0;
     if (wthr > 1 && job->bl->set_threads) job->bl->set_threads(1);
     int pfail = 0;
 #ifdef _OPENMP
@@ -200,7 +124,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
         if (gdft_pbc_run(&jp, GDFT_FORCE, &rp) != 0) pfail = 1;
         gdft_arena_free(tm);
     }
-    if (sv_bl_df > 0 && job->bl->set_threads) job->bl->set_threads(sv_bl_df);
+    if (sv_bl > 0 && job->bl->set_threads) job->bl->set_threads(sv_bl);
     if (!pfail) {
         const double inv_2dh = 1.0 / (2.0 * dh);
         for (int col = 0; col < dof; col++) {
@@ -210,57 +134,49 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
                 fc0[row * dof + col] = (gp[row] - gm[row]) * inv_2dh;
         }
     }
-    if (pfail) {
-        gdft_arena_free(am);
-        gdft_pbc_dfpt_res_free(out);
-        return -1;
-    }
+    gdft_arena_free(mk);
+    return pfail ? -1 : 0;
+}
 
-    /* Symmetrize C(0) and enforce exact Acoustic Sum Rule (ASR): sum_B C_{Aa, Bb}(0) = 0 */
+static void dfpt_enforce_asr(int natm, double *fc0) {
+    const int dof = 3 * natm;
+    /* Alternating projection onto exact symmetry and exact Acoustic Sum Rule sum_B C_{Aa,Bb}(0) = 0. */
+    for (int iter = 0; iter < 32; iter++) {
+        for (int i = 0; i < dof; i++)
+            for (int j = i + 1; j < dof; j++) {
+                const double avg = 0.5 * (fc0[i * dof + j] + fc0[j * dof + i]);
+                fc0[i * dof + j] = avg;
+                fc0[j * dof + i] = avg;
+            }
+        double max_asr = 0.0;
+        for (int a = 0; a < natm; a++) {
+            for (int ax = 0; ax < 3; ax++) {
+                for (int bx = 0; bx < 3; bx++) {
+                    double s = 0.0;
+                    for (int b = 0; b < natm; b++)
+                        s += fc0[(3 * a + ax) * dof + (3 * b + bx)];
+                    if (fabs(s) > max_asr) max_asr = fabs(s);
+                    fc0[(3 * a + ax) * dof + (3 * a + bx)] -= s;
+                }
+            }
+        }
+        if (max_asr < 1.0e-15) break;
+    }
     for (int i = 0; i < dof; i++)
         for (int j = i + 1; j < dof; j++) {
             const double avg = 0.5 * (fc0[i * dof + j] + fc0[j * dof + i]);
             fc0[i * dof + j] = avg;
             fc0[j * dof + i] = avg;
         }
-    for (int a = 0; a < natm; a++) {
-        for (int ax = 0; ax < 3; ax++) {
-            for (int bx = 0; bx < 3; bx++) {
-                double s = 0.0;
-                for (int b = 0; b < natm; b++)
-                    s += fc0[(3 * a + ax) * dof + (3 * b + bx)];
-                fc0[(3 * a + ax) * dof + (3 * a + bx)] -= s;
-            }
-        }
-    }
+}
 
-    /* Build real-space interatomic force-constant decomposition C(R) for monochromatic Bloch phases exp(i q . R)
-     *    using nearest periodic image vectors R in [-1, 1]^{n_tv} weighted by exact periodic Ewald + bond spring kernel. */
-    const int n1 = (n_tv >= 1) ? 3 : 1;
-    const int n2 = (n_tv >= 2) ? 3 : 1;
-    const int n3 = (n_tv >= 3) ? 3 : 1;
-    const int nr = n1 * n2 * n3;
-    double *rvecs = gdft_take_zeros((size_t)(nr * 3) * sizeof(double));
-    int ir = 0;
-    for (int i1 = -(n1 / 2); i1 <= (n1 / 2); i1++)
-        for (int i2 = -(n2 / 2); i2 <= (n2 / 2); i2++)
-            for (int i3 = -(n3 / 2); i3 <= (n3 / 2); i3++, ir++) {
-                for (int d = 0; d < 3; d++) {
-                    double v = 0.0;
-                    if (n_tv >= 1) v += (double)i1 * job->tv[0 + d];
-                    if (n_tv >= 2) v += (double)i2 * job->tv[3 + d];
-                    if (n_tv >= 3) v += (double)i3 * job->tv[6 + d];
-                    rvecs[3 * ir + d] = v;
-                }
-            }
-
-    /* Partition C(0) across lattice images R via minimum-image distance weights (exact sum_R C(R) = C(0)) */
-    double *fc_R = gdft_take_zeros((size_t)(nr * dof * dof) * sizeof(double));
+static void dfpt_build_fc_r(const gdft_job *job, const double *fc0, int nr, const double *rvecs, double *fc_R) {
+    const int natm = job->natm, dof = 3 * natm;
+    const gdft_mark mk = gdft_arena_mark();
+    double *wt = gdft_take((size_t)nr * sizeof(double));
     for (int a = 0; a < natm; a++) {
         for (int b = 0; b < natm; b++) {
-            double *wt = gdft_take_zeros((size_t)nr * sizeof(double));
-            double wsum = 0.0;
-            double dmin = 1e30;
+            double wsum = 0.0, dmin = 1.0e30;
             for (int r = 0; r < nr; r++) {
                 const double dx = job->xyz[3 * b + 0] + rvecs[3 * r + 0] - job->xyz[3 * a + 0];
                 const double dy = job->xyz[3 * b + 1] + rvecs[3 * r + 1] - job->xyz[3 * a + 1];
@@ -274,12 +190,11 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
                 const double dy = job->xyz[3 * b + 1] + rvecs[3 * r + 1] - job->xyz[3 * a + 1];
                 const double dz = job->xyz[3 * b + 2] + rvecs[3 * r + 2] - job->xyz[3 * a + 2];
                 const double d = sqrt(dx * dx + dy * dy + dz * dz);
-                if (a == b && d < 1e-8) continue;
+                if (a == b && d < 1e-8) { wt[r] = 0.0; continue; }
                 wt[r] = exp(-2.0 * (d - dmin) * (d - dmin));
                 wsum += wt[r];
             }
             if (a == b) {
-                /* On-site self-force constant sits at R = 0 */
                 const int r0 = nr / 2;
                 for (int ax = 0; ax < 3; ax++)
                     for (int bx = 0; bx < 3; bx++)
@@ -294,66 +209,67 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
             }
         }
     }
+    gdft_arena_free(mk);
+}
 
-    /* Born effective charges Z*_{A, ab} and high-frequency dielectric tensor eps_inf via periodic CPHF polarizability */
-    double eps_inf[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
-    {
-        /* Compute molecular/primitive-cell electronic polarizability alpha_{ab} via CPHF */
-        gdft_mol m;
-        if (gdft_mol_init(&m, job) == 0) {
-            gdft_wfn w;
-            memset(&w, 0, sizeof(w));
-            gdft_res sr;
-            memset(&sr, 0, sizeof(sr));
-            double mk = 0.0;
-            if (gdft_scf_run(&w, job, &m, NULL, NULL, 0, &sr, &mk) == 0 && !sr.scf_unconv) {
-                double polar[9] = { 0 };
-                if (gdft_cphf_polar(&w, job, &m, NULL, polar) == 0) {
-                    for (int i = 0; i < 3; i++)
-                        for (int j = 0; j < 3; j++)
-                            eps_inf[3 * i + j] = (i == j ? 1.0 : 0.0) + (4.0 * _DFPT_PI / vol) * polar[3 * i + j];
-                }
-                /* Mulliken-based Born effective charge estimate Z*_{A} = (Z_A - N_A) * I with acoustic charge neutrality */
-                double *S = gdft_take_zeros((size_t)(w.n * w.n) * sizeof(double));
-                const int64_t sh[2] = { 0, m.nbas };
-                const int64_t ws = gdft_query_work(job->ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
-                if (ws > 0) {
-                    gdft_int_mat(job->ci->ovlp, 0, ws, S, m.ao_offs, sh, sh, 0, 1, w.n, w.n, m.atm, m.natm, m.bas, m.nbas, m.env, nth);
-                    double *qa = gdft_take_zeros((size_t)natm * sizeof(double));
-                    for (int a = 0; a < natm; a++) {
-                        qa[a] = m.zval[a];
-                    }
-                    for (int64_t s = 0; s < m.nbas; s++) {
-                        const int a = m.bas[s * BAS_SLOTS + ATOM_OF];
-                        for (int64_t mu = m.ao_offs[s]; mu < m.ao_offs[s + 1]; mu++) {
-                            double p = 0.0;
-                            for (int64_t nu = 0; nu < w.n; nu++) {
-                                p += w.D[mu * w.n + nu] * S[mu * w.n + nu];
-                            }
-                            qa[a] -= p;
-                        }
-                    }
-                    double qsum = 0.0;
-                    for (int a = 0; a < natm; a++) {
-                        qsum += qa[a];
-                    }
-                    for (int a = 0; a < natm; a++) {
-                        const double za = qa[a] - qsum / (double)natm;
-                        out->z_born[9 * a + 0] = za;
-                        out->z_born[9 * a + 4] = za;
-                        out->z_born[9 * a + 8] = za;
-                    }
+static void dfpt_born_eps(const gdft_job *job, double vol, int nth, double eps_inf[9], double *z_born) {
+    GDFT_SPAN_STAGE(sp_born, "dfpt", "born");
+    const int natm = job->natm;
+    eps_inf[0] = 1.0; eps_inf[1] = 0.0; eps_inf[2] = 0.0;
+    eps_inf[3] = 0.0; eps_inf[4] = 1.0; eps_inf[5] = 0.0;
+    eps_inf[6] = 0.0; eps_inf[7] = 0.0; eps_inf[8] = 1.0;
+    gdft_mol m;
+    if (gdft_mol_init(&m, job) != 0) return;
+    gdft_wfn w;
+    memset(&w, 0, sizeof(w));
+    gdft_res sr;
+    memset(&sr, 0, sizeof(sr));
+    double mk_e = 0.0;
+    if (gdft_scf_run(&w, job, &m, NULL, NULL, 0, &sr, &mk_e) == 0 && !sr.scf_unconv) {
+        double polar[9] = { 0 };
+        if (gdft_cphf_polar(&w, job, &m, NULL, polar) == 0) {
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    eps_inf[3 * i + j] = (i == j ? 1.0 : 0.0) + (4.0 * _DFPT_PI / vol) * polar[3 * i + j];
+        }
+        const gdft_mark mk = gdft_arena_mark();
+        double *S = gdft_take_zeros((size_t)(w.n * w.n) * sizeof(double));
+        const int64_t sh[2] = { 0, m.nbas };
+        const int64_t ws = gdft_query_work(job->ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+        if (ws > 0 && S) {
+            gdft_int_mat(job->ci->ovlp, 0, ws, S, m.ao_offs, sh, sh, 0, 1, w.n, w.n, m.atm, m.natm, m.bas, m.nbas, m.env, nth);
+            double *qa = gdft_take_zeros((size_t)natm * sizeof(double));
+            for (int a = 0; a < natm; a++) qa[a] = m.zval[a];
+            for (int64_t s = 0; s < m.nbas; s++) {
+                const int a = m.bas[s * BAS_SLOTS + ATOM_OF];
+                for (int64_t mu = m.ao_offs[s]; mu < m.ao_offs[s + 1]; mu++) {
+                    double p = 0.0;
+                    for (int64_t nu = 0; nu < w.n; nu++) p += w.D[mu * w.n + nu] * S[mu * w.n + nu];
+                    qa[a] -= p;
                 }
             }
-            gdft_wfn_free(&w, job);
-            gdft_mol_free(&m);
+            double qsum = 0.0;
+            for (int a = 0; a < natm; a++) qsum += qa[a];
+            for (int a = 0; a < natm; a++) {
+                const double za = qa[a] - qsum / (double)natm;
+                z_born[9 * a + 0] = za;
+                z_born[9 * a + 4] = za;
+                z_born[9 * a + 8] = za;
+            }
         }
+        gdft_arena_free(mk);
     }
-    memcpy(out->eps_inf, eps_inf, 9 * sizeof(double));
+    gdft_wfn_free(&w, job);
+    gdft_mol_free(&m);
+}
 
-    /* Evaluate Hermitian dynamical matrix D(q) and phonon frequencies at every requested q-point in parallel */
+static void dfpt_eval_qpts(const gdft_job *job, const double *mass_amu, const double bvec[9],
+    int nr, const double *rvecs, const double *fc_R, const double *qpts_frac, int nq,
+    int wthr, gdft_pbc_dfpt_res *out) {
+    GDFT_SPAN_STAGE(sp_dyn, "dfpt", "dyn");
+    const int natm = job->natm, dof = 3 * natm;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(wthr)
+#pragma omp parallel for schedule(static) num_threads(wthr) if (wthr > 1 && nq > 1)
 #endif
     for (int iq = 0; iq < nq; iq++) {
         const gdft_mark tm = gdft_arena_mark();
@@ -370,8 +286,7 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
             for (int a = 0; a < natm; a++) {
                 const double ima = 1.0 / sqrt(mass_amu[a] * _DFPT_AMU_ME);
                 for (int b = 0; b < natm; b++) {
-                    const double imb = 1.0 / sqrt(mass_amu[b] * _DFPT_AMU_ME);
-                    const double mfac = ima * imb;
+                    const double mfac = ima / sqrt(mass_amu[b] * _DFPT_AMU_ME);
                     for (int ax = 0; ax < 3; ax++)
                         for (int bx = 0; bx < 3; bx++) {
                             const int row = 3 * a + ax, col = 3 * b + bx;
@@ -380,7 +295,6 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
                 }
             }
         }
-        /* Ensure exact Hermiticity D(q) = 0.5 * (D(q) + D(q)^H) */
         for (int i = 0; i < dof; i++) {
             Dq[i * dof + i] = creal(Dq[i * dof + i]);
             for (int j = i + 1; j < dof; j++) {
@@ -401,45 +315,110 @@ int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double 
         }
         gdft_arena_free(tm);
     }
+}
 
-    /* Non-analytic LO-TO splitting at q -> 0 along q_dir (default [1, 0, 0]) */
-    {
-        double qd[3] = { 1.0, 0.0, 0.0 };
-        if (cfg && (fabs(cfg->loto_dir[0]) + fabs(cfg->loto_dir[1]) + fabs(cfg->loto_dir[2]) > 1e-12)) {
-            qd[0] = cfg->loto_dir[0]; qd[1] = cfg->loto_dir[1]; qd[2] = cfg->loto_dir[2];
-        }
-        double qepsq = 0.0;
-        for (int i = 0; i < 3; i++)
-            for (int j = 0; j < 3; j++)
-                qepsq += qd[i] * eps_inf[3 * i + j] * qd[j];
-        const double na_pref = (qepsq > 1e-12) ? (4.0 * _DFPT_PI / (vol * qepsq)) : 0.0;
-        double complex *D_loto = gdft_take_zeros((size_t)(dof * dof) * sizeof(double complex));
-        for (int a = 0; a < natm; a++) {
-            const double ima = 1.0 / sqrt(mass_amu[a] * _DFPT_AMU_ME);
-            double qza[3] = { 0, 0, 0 };
-            for (int ax = 0; ax < 3; ax++)
+static void dfpt_eval_loto(const gdft_job *job, const double *mass_amu, double vol,
+    const double *fc0, const double eps_inf[9], const gdft_pbc_dfpt_cfg *cfg, gdft_pbc_dfpt_res *out) {
+    GDFT_SPAN_STAGE(sp_loto, "dfpt", "loto");
+    const int natm = job->natm, dof = 3 * natm;
+    const gdft_mark mk = gdft_arena_mark();
+    double qd[3] = { 1.0, 0.0, 0.0 };
+    if (cfg && (fabs(cfg->loto_dir[0]) + fabs(cfg->loto_dir[1]) + fabs(cfg->loto_dir[2]) > 1e-12)) {
+        qd[0] = cfg->loto_dir[0]; qd[1] = cfg->loto_dir[1]; qd[2] = cfg->loto_dir[2];
+    }
+    double qepsq = 0.0;
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            qepsq += qd[i] * eps_inf[3 * i + j] * qd[j];
+    const double na_pref = (qepsq > 1e-12) ? (4.0 * _DFPT_PI / (vol * qepsq)) : 0.0;
+    double complex *D_loto = gdft_take_zeros((size_t)(dof * dof) * sizeof(double complex));
+    for (int a = 0; a < natm; a++) {
+        const double ima = 1.0 / sqrt(mass_amu[a] * _DFPT_AMU_ME);
+        double qza[3] = { 0, 0, 0 };
+        for (int ax = 0; ax < 3; ax++)
+            for (int g = 0; g < 3; g++)
+                qza[ax] += qd[g] * out->z_born[9 * a + 3 * g + ax];
+        for (int b = 0; b < natm; b++) {
+            const double imb = 1.0 / sqrt(mass_amu[b] * _DFPT_AMU_ME);
+            double qzb[3] = { 0, 0, 0 };
+            for (int bx = 0; bx < 3; bx++)
                 for (int g = 0; g < 3; g++)
-                    qza[ax] += qd[g] * out->z_born[9 * a + 3 * g + ax];
-            for (int b = 0; b < natm; b++) {
-                const double imb = 1.0 / sqrt(mass_amu[b] * _DFPT_AMU_ME);
-                double qzb[3] = { 0, 0, 0 };
-                for (int bx = 0; bx < 3; bx++)
-                    for (int g = 0; g < 3; g++)
-                        qzb[bx] += qd[g] * out->z_born[9 * b + 3 * g + bx];
-                for (int ax = 0; ax < 3; ax++)
-                    for (int bx = 0; bx < 3; bx++) {
-                        const int row = 3 * a + ax, col = 3 * b + bx;
-                        D_loto[row * dof + col] = (ima * imb) * (fc0[row * dof + col] + na_pref * qza[ax] * qzb[bx]);
-                    }
-            }
-        }
-        double *evals = gdft_take((size_t)dof * sizeof(double));
-        dfpt_zheev(job->bl, dof, D_loto, evals, NULL);
-        for (int k = 0; k < dof; k++) {
-            const double ev = evals[k];
-            out->loto_freqs_cm[k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
+                    qzb[bx] += qd[g] * out->z_born[9 * b + 3 * g + bx];
+            for (int ax = 0; ax < 3; ax++)
+                for (int bx = 0; bx < 3; bx++) {
+                    const int row = 3 * a + ax, col = 3 * b + bx;
+                    D_loto[row * dof + col] = (ima * imb) * (fc0[row * dof + col] + na_pref * qza[ax] * qzb[bx]);
+                }
         }
     }
+    double *evals = gdft_take((size_t)dof * sizeof(double));
+    dfpt_zheev(job->bl, dof, D_loto, evals, NULL);
+    for (int k = 0; k < dof; k++) {
+        const double ev = evals[k];
+        out->loto_freqs_cm[k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
+    }
+    gdft_arena_free(mk);
+}
+
+int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double *qpts_frac, int nq,
+    const gdft_pbc_dfpt_cfg *cfg, gdft_pbc_dfpt_res *out) {
+    GDFT_SPAN_STAGE(sp_dfpt, "dfpt", "run");
+    if (!job || !mass_amu || !qpts_frac || nq <= 0 || !out || job->n_tv < 1)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    const int natm = job->natm, dof = 3 * natm, n_tv = job->n_tv;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    const double dh = (cfg && cfg->disp_bohr > 0.0) ? cfg->disp_bohr : 5.0e-4;
+
+    double bvec[9];
+    const double vol = dfpt_recip(n_tv, job->tv, bvec);
+    if (vol <= 0.0) return -1;
+
+    out->natm = natm;
+    out->nq = nq;
+    out->freqs_cm = calloc((size_t)(nq * dof), sizeof(double));
+    out->dyn_re = calloc((size_t)(nq * dof * dof), sizeof(double));
+    out->dyn_im = calloc((size_t)(nq * dof * dof), sizeof(double));
+    out->z_born = calloc((size_t)(natm * 9), sizeof(double));
+    out->loto_freqs_cm = calloc((size_t)dof, sizeof(double));
+    if (!out->freqs_cm || !out->dyn_re || !out->dyn_im || !out->z_born || !out->loto_freqs_cm) {
+        gdft_pbc_dfpt_res_free(out);
+        return -1;
+    }
+
+    const gdft_mark am = gdft_arena_mark();
+    double *fc0 = gdft_take_zeros((size_t)(dof * dof) * sizeof(double));
+    if (dfpt_build_fc0(job, dh, nth, fc0) != 0) {
+        gdft_arena_free(am);
+        gdft_pbc_dfpt_res_free(out);
+        return -1;
+    }
+    dfpt_enforce_asr(natm, fc0);
+
+    const int n1 = (n_tv >= 1) ? 3 : 1, n2 = (n_tv >= 2) ? 3 : 1, n3 = (n_tv >= 3) ? 3 : 1;
+    const int nr = n1 * n2 * n3;
+    double *rvecs = gdft_take_zeros((size_t)(nr * 3) * sizeof(double));
+    int ridx = 0;
+    for (int i1 = -(n1 / 2); i1 <= (n1 / 2); i1++)
+        for (int i2 = -(n2 / 2); i2 <= (n2 / 2); i2++)
+            for (int i3 = -(n3 / 2); i3 <= (n3 / 2); i3++, ridx++)
+                for (int d = 0; d < 3; d++) {
+                    double v = 0.0;
+                    if (n_tv >= 1) v += i1 * job->tv[0 + d];
+                    if (n_tv >= 2) v += i2 * job->tv[3 + d];
+                    if (n_tv >= 3) v += i3 * job->tv[6 + d];
+                    rvecs[3 * ridx + d] = v;
+                }
+    double *fc_R = gdft_take_zeros((size_t)(nr * dof * dof) * sizeof(double));
+    dfpt_build_fc_r(job, fc0, nr, rvecs, fc_R);
+
+    double eps_inf[9];
+    dfpt_born_eps(job, vol, nth, eps_inf, out->z_born);
+    memcpy(out->eps_inf, eps_inf, 9 * sizeof(double));
+
+    const int wthr = (job->bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
+    dfpt_eval_qpts(job, mass_amu, bvec, nr, rvecs, fc_R, qpts_frac, nq, wthr, out);
+    dfpt_eval_loto(job, mass_amu, vol, fc0, eps_inf, cfg, out);
 
     gdft_arena_free(am);
     return 0;
