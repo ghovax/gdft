@@ -198,13 +198,97 @@ static double kp_eval_mp2(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_
     return e_kmp2 / (double)ntrip;
 }
 
+/* Build occ-virt MO dipole integrals <i|r_alpha|a> (shape 3 x o*v) in arena memory. */
+static int kp_build_dip_ov(const gdft_job *job, const gdft_mol *m, const gdft_wfn *w,
+    int64_t o, int64_t v, int nth, double *dip_ov) {
+    GDFT_SPAN_STAGE(sp_dip, "posthf", "dip");
+    if (!job->ci || !job->ci->r || o <= 0 || v <= 0) return 0;
+    const int64_t n = w->n, nmo = w->nmo, ov = o * v;
+    const int64_t sh[2] = { 0, m->nbas };
+    const int64_t ws = gdft_query_work(job->ci->r, 2, m->atm, m->natm, m->bas, m->nbas, m->env);
+    if (ws <= 0) return 0;
+    const gdft_mark mk = gdft_arena_mark();
+    double *dip_ao = gdft_take_zeros((size_t)(3 * n * n) * sizeof(double));
+    double *half = gdft_take((size_t)(n * v) * sizeof(double));
+    if (!dip_ao || !half) { gdft_arena_free(mk); return 0; }
+    gdft_int_mat(job->ci->r, 0, ws, dip_ao, m->ao_offs, sh, sh, 0, 3, n, n,
+        m->atm, m->natm, m->bas, m->nbas, m->env, nth);
+    const gdft_blas *bl = job->bl;
+    for (int d = 0; d < 3; d++) {
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, v, n, 1.0,
+            dip_ao + (int64_t)d * n * n, n, w->C + o, nmo, 0.0, half, v);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, n, 1.0,
+            w->C, nmo, half, v, 0.0, dip_ov + (int64_t)d * ov, v);
+    }
+    gdft_arena_free(mk);
+    return 1;
+}
+
+/* Analytic q -> 0 head, wing, and Schur-complement inverse eps^{-1}_{00} = (eps_{00} - w^T B^{-1} w)^{-1}. */
+static void kp_schur_head_wing(const gdft_blas *bl, int64_t nfit, int64_t ov, double vol,
+    const double *chi_sum, const double *b_sc, const double *dip_ov,
+    const double *evecs, const double *evals,
+    double *eps_00_out, double *eps_inv_00_out, double *wing_corr_out) {
+    const gdft_mark mk = gdft_arena_mark();
+    const double pref = 4.0 * _KP_PI / vol;
+    const double spref = sqrt(pref);
+    double eps00[3] = { 1.0, 1.0, 1.0 };
+    for (int d = 0; d < 3; d++) {
+        const double *dp = dip_ov + (int64_t)d * ov;
+        double acc = 0.0;
+        for (int64_t ia = 0; ia < ov; ia++) acc += chi_sum[ia] * dp[ia] * dp[ia];
+        eps00[d] = 1.0 + pref * acc;
+    }
+    double *W_wing = gdft_take((size_t)(nfit * 3) * sizeof(double));
+    double *U_wing = gdft_take((size_t)(nfit * 3) * sizeof(double));
+    double einv[3] = { 1.0 / eps00[0], 1.0 / eps00[1], 1.0 / eps00[2] };
+    if (W_wing && U_wing) {
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, 3, ov, spref, b_sc, ov, dip_ov, ov, 0.0, W_wing, 3);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 3, nfit, 1.0, evecs, nfit, W_wing, 3, 0.0, U_wing, 3);
+        for (int d = 0; d < 3; d++) {
+            double wbw = 0.0;
+            for (int64_t m_i = 0; m_i < nfit; m_i++) {
+                const double lam = evals[m_i] > -0.999999 ? evals[m_i] : -0.999999;
+                const double u = U_wing[m_i * 3 + d];
+                wbw += (u * u) / (1.0 + lam);
+            }
+            double schur = eps00[d] - wbw;
+            if (schur < 1.0) schur = 1.0;
+            einv[d] = 1.0 / schur;
+        }
+        if (wing_corr_out) {
+            double *Z_wing = gdft_take((size_t)(nfit * 3) * sizeof(double));
+            if (Z_wing) {
+                const double sc[3] = { sqrt(einv[0] / 3.0), sqrt(einv[1] / 3.0), sqrt(einv[2] / 3.0) };
+                for (int64_t m_i = 0; m_i < nfit; m_i++) {
+                    const double inv_l = 1.0 / (1.0 + (evals[m_i] > -0.999999 ? evals[m_i] : -0.999999));
+                    for (int d = 0; d < 3; d++) U_wing[m_i * 3 + d] *= sc[d] * inv_l;
+                }
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, 3, nfit, 1.0, evecs, nfit, U_wing, 3, 0.0, Z_wing, 3);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, 3, 1.0, Z_wing, 3, Z_wing, 3, 1.0, wing_corr_out, nfit);
+            }
+        }
+    }
+    *eps_00_out = (eps00[0] + eps00[1] + eps00[2]) / 3.0;
+    *eps_inv_00_out = (einv[0] + einv[1] + einv[2]) / 3.0;
+    gdft_arena_free(mk);
+}
+
 static double kp_eval_rpa(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_t o, int64_t v,
     int nk, int n_omega, const double *omega_g, const double *wt_g,
-    const double *b_mo, const double *eps_k, int nth, double *wc_all) {
+    const double *b_mo, const double *eps_k, double vol, const double *dip_ov, int has_dip,
+    int nth, double *wc_all) {
     GDFT_SPAN_STAGE(sp_rpa, "posthf", "rpa");
     const int64_t m2 = nmo * nmo, ov = o * v;
     const double inv_nk = 1.0 / (double)nk;
     double e_krpa = 0.0;
+    const gdft_mark omk = gdft_arena_mark();
+    double *b_ov = gdft_take((size_t)(nfit * ov) * sizeof(double));
+    for (int64_t P = 0; P < nfit; P++) {
+        const double *bP = b_mo + P * m2;
+        for (int64_t i = 0; i < o; i++)
+            memcpy(b_ov + P * ov + i * v, bP + i * nmo + o, (size_t)v * sizeof(double));
+    }
     const int wthr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
     const int sv_bl = (wthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
     if (wthr > 1 && bl->set_threads) bl->set_threads(1);
@@ -213,25 +297,24 @@ static double kp_eval_rpa(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_
 #endif
     for (int iw = 0; iw < n_omega; iw++) {
         const gdft_mark tm = gdft_arena_mark();
-        const double om = omega_g[iw], wt = wt_g[iw];
-        double *Q = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
-        double *b_ov = gdft_take((size_t)(nfit * ov) * sizeof(double));
-        double *b_sc = gdft_take((size_t)(nfit * ov) * sizeof(double));
+        const double om = omega_g[iw], wt = wt_g[iw], om2 = om * om;
+        double *chi_sum = gdft_take_zeros((size_t)ov * sizeof(double));
         for (int ik = 0; ik < nk; ik++) {
             const double *ek = eps_k + (size_t)ik * nmo;
-            for (int64_t P = 0; P < nfit; P++) {
-                const double *bP = b_mo + P * m2;
-                for (int64_t i = 0; i < o; i++)
-                    for (int64_t a = 0; a < v; a++) {
-                        const double val = bP[i * nmo + (o + a)];
-                        const double de = ek[o + a] - ek[i];
-                        const double chi = 4.0 * de / (de * de + om * om) * inv_nk;
-                        b_ov[P * ov + i * v + a] = val;
-                        b_sc[P * ov + i * v + a] = chi * val;
-                    }
-            }
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, b_sc, ov, b_ov, ov, 1.0, Q, nfit);
+            for (int64_t i = 0; i < o; i++)
+                for (int64_t a = 0; a < v; a++) {
+                    const double de = ek[o + a] - ek[i];
+                    chi_sum[i * v + a] += (4.0 * de / (de * de + om2)) * inv_nk;
+                }
         }
+        double *Q = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
+        double *b_sc = gdft_take((size_t)(nfit * ov) * sizeof(double));
+        for (int64_t P = 0; P < nfit; P++) {
+            const double *bo = b_ov + P * ov;
+            double *bs = b_sc + P * ov;
+            for (int64_t ia = 0; ia < ov; ia++) bs[ia] = chi_sum[ia] * bo[ia];
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, b_sc, ov, b_ov, ov, 0.0, Q, nfit);
         for (int64_t P = 0; P < nfit; P++)
             for (int64_t R = P + 1; R < nfit; R++) {
                 const double avg = 0.5 * (Q[P * nfit + R] + Q[R * nfit + P]);
@@ -244,26 +327,82 @@ static double kp_eval_rpa(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_
                 const double lam = ev[m_i] > -0.999999 ? ev[m_i] : -0.999999;
                 tr_rpa += log(1.0 + lam) - lam;
             }
-            e_krpa += (wt / (2.0 * _KP_PI)) * tr_rpa;
             double *scaled = gdft_take((size_t)(nfit * nfit) * sizeof(double));
             for (int64_t m_i = 0; m_i < nfit; m_i++) {
                 const double lam = ev[m_i] > -0.999999 ? ev[m_i] : -0.999999;
                 const double f = 1.0 / (1.0 + lam) - 1.0;
                 for (int64_t P = 0; P < nfit; P++) scaled[m_i * nfit + P] = f * Q[m_i * nfit + P];
             }
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, Q, nfit, scaled, nfit, 0.0,
-                wc_all + (int64_t)iw * nfit * nfit, nfit);
+            double *wc_iw = wc_all + (int64_t)iw * nfit * nfit;
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, Q, nfit, scaled, nfit, 0.0, wc_iw, nfit);
+            if (has_dip) {
+                double e00 = 1.0, einv = 1.0;
+                kp_schur_head_wing(bl, nfit, ov, vol, chi_sum, b_sc, dip_ov, Q, ev, &e00, &einv, wc_iw);
+                const double sm = (einv > 1.0e-12) ? (1.0 / einv) : 1.0;
+                tr_rpa += log(sm) - (e00 - 1.0);
+            }
+            e_krpa += (wt / (2.0 * _KP_PI)) * tr_rpa;
         }
         gdft_arena_free(tm);
     }
     if (sv_bl > 0 && bl->set_threads) bl->set_threads(sv_bl);
+    gdft_arena_free(omk);
     return e_krpa;
+}
+
+/* Build static screened interaction W0 (with wing local-field correction) and Schur head inverse. */
+static void kp_eval_static_screen(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_t o, int64_t v,
+    int nk, const double *b_mo, const double *eps_k, double vol, const double *dip_ov, int has_dip,
+    double *b_ov_out, double *W0_out, double *eps_00_out, double *eps_inv_00_out) {
+    const int64_t m2 = nmo * nmo, dim = o * v;
+    const double inv_nk = 1.0 / (double)nk;
+    const gdft_mark mk = gdft_arena_mark();
+    double *chi_sum = gdft_take_zeros((size_t)dim * sizeof(double));
+    for (int ik = 0; ik < nk; ik++) {
+        const double *ek = eps_k + (size_t)ik * nmo;
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t a = 0; a < v; a++)
+                chi_sum[i * v + a] += (4.0 / (ek[o + a] - ek[i])) * inv_nk;
+    }
+    double *b_sc = gdft_take((size_t)(nfit * dim) * sizeof(double));
+    for (int64_t P = 0; P < nfit; P++) {
+        const double *bP = b_mo + P * m2;
+        double *bo = b_ov_out + P * dim;
+        double *bs = b_sc + P * dim;
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t a = 0; a < v; a++) {
+                const double val = bP[i * nmo + (o + a)];
+                bo[i * v + a] = val;
+                bs[i * v + a] = chi_sum[i * v + a] * val;
+            }
+    }
+    double *Q0 = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, dim, 1.0, b_sc, dim, b_ov_out, dim, 0.0, Q0, nfit);
+    for (int64_t P = 0; P < nfit; P++)
+        for (int64_t R = P + 1; R < nfit; R++) {
+            const double avg = 0.5 * (Q0[P * nfit + R] + Q0[R * nfit + P]);
+            Q0[P * nfit + R] = avg; Q0[R * nfit + P] = avg;
+        }
+    double *ev0 = gdft_take((size_t)nfit * sizeof(double));
+    *eps_00_out = 1.0;
+    *eps_inv_00_out = 1.0;
+    if (gdft_eigh(bl, nfit, Q0, ev0) == 0) {
+        double *sc0 = gdft_take((size_t)(nfit * nfit) * sizeof(double));
+        for (int64_t m_i = 0; m_i < nfit; m_i++) {
+            const double inv = 1.0 / (1.0 + (ev0[m_i] > -0.99 ? ev0[m_i] : -0.99));
+            for (int64_t P = 0; P < nfit; P++) sc0[m_i * nfit + P] = inv * Q0[m_i * nfit + P];
+        }
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, Q0, nfit, sc0, nfit, 0.0, W0_out, nfit);
+        if (has_dip)
+            kp_schur_head_wing(bl, nfit, dim, vol, chi_sum, b_sc, dip_ov, Q0, ev0, eps_00_out, eps_inv_00_out, W0_out);
+    }
+    gdft_arena_free(mk);
 }
 
 static void kp_eval_gw(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_t o,
     int nk, int n_omega, const double *omega_g, const double *wt_g,
     const double *b_mo, const double *eps_k, const double *wc_all,
-    double xi_mad, double eps_head_0, double *qp_homo_out, double *qp_lumo_out) {
+    double v_head, double eps_inv_00, double *qp_homo_out, double *qp_lumo_out) {
     GDFT_SPAN_STAGE(sp_gw, "posthf", "gw");
     const int64_t m2 = nmo * nmo;
     const gdft_mark mk = gdft_arena_mark();
@@ -298,7 +437,7 @@ static void kp_eval_gw(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_t o
                 sig_c -= (wt / _KP_PI) * acc0;
                 dsig_c -= (wt / _KP_PI) * dacc;
             }
-            const double g0_corr = (p < o) ? (-xi_mad * (1.0 - 1.0 / eps_head_0)) : 0.0;
+            const double g0_corr = (p < o) ? (-v_head * (1.0 - eps_inv_00)) : 0.0;
             const double z_fac = (dsig_c < 0.0) ? (1.0 / (1.0 - dsig_c)) : 1.0;
             qp_avg += inv_nk * (ek[p] + z_fac * (sig_c + g0_corr));
         }
@@ -310,49 +449,18 @@ static void kp_eval_gw(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_t o
 }
 
 static double kp_eval_bse(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_t o, int64_t v,
-    int nk, const double *b_mo, const double *eps_k, double qp_homo, double qp_lumo) {
+    int nk, const double *b_mo, const double *b_ov, const double *W0, const double *eps_k,
+    double qp_homo, double qp_lumo, double v_head, double eps_inv_00) {
     GDFT_SPAN_STAGE(sp_bse, "posthf", "bse");
     const int64_t m2 = nmo * nmo, dim = o * v;
     const double inv_nk = 1.0 / (double)nk;
     const gdft_mark mk = gdft_arena_mark();
-    double *Q0 = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
-    double *b_ov = gdft_take((size_t)(nfit * dim) * sizeof(double));
-    double *b_sc = gdft_take((size_t)(nfit * dim) * sizeof(double));
     double *eps_avg = gdft_take_zeros((size_t)nmo * sizeof(double));
     for (int ik = 0; ik < nk; ik++)
         for (int64_t p = 0; p < nmo; p++)
             eps_avg[p] += inv_nk * eps_k[(size_t)ik * nmo + p];
-    /* Static RPA polarizability Q0 consistent with omega -> 0 limit of kp_eval_rpa */
-    for (int ik = 0; ik < nk; ik++) {
-        const double *ek = eps_k + (size_t)ik * nmo;
-        for (int64_t P = 0; P < nfit; P++) {
-            const double *bP = b_mo + P * m2;
-            for (int64_t i = 0; i < o; i++)
-                for (int64_t a = 0; a < v; a++) {
-                    const double val = bP[i * nmo + (o + a)];
-                    const double de = ek[o + a] - ek[i];
-                    b_ov[P * dim + i * v + a] = val;
-                    b_sc[P * dim + i * v + a] = (4.0 / de) * inv_nk * val;
-                }
-        }
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, dim, 1.0, b_sc, dim, b_ov, dim, 1.0, Q0, nfit);
-    }
-    for (int64_t P = 0; P < nfit; P++)
-        for (int64_t R = P + 1; R < nfit; R++) {
-            const double avg = 0.5 * (Q0[P * nfit + R] + Q0[R * nfit + P]);
-            Q0[P * nfit + R] = avg; Q0[R * nfit + P] = avg;
-        }
-    double *W0 = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
-    double *ev0 = gdft_take((size_t)nfit * sizeof(double));
-    if (gdft_eigh(bl, nfit, Q0, ev0) == 0) {
-        double *sc0 = gdft_take((size_t)(nfit * nfit) * sizeof(double));
-        for (int64_t m_i = 0; m_i < nfit; m_i++) {
-            const double inv = 1.0 / (1.0 + (ev0[m_i] > -0.99 ? ev0[m_i] : -0.99));
-            for (int64_t P = 0; P < nfit; P++) sc0[m_i * nfit + P] = inv * Q0[m_i * nfit + P];
-        }
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, Q0, nfit, sc0, nfit, 0.0, W0, nfit);
-    }
     const double qp_shift = (qp_lumo - qp_homo) - (eps_avg[o] - eps_avg[o - 1]);
+    const double head_eh = v_head * eps_inv_00;
     double *b_oo = gdft_take((size_t)(nfit * o * o) * sizeof(double));
     double *b_vv = gdft_take((size_t)(nfit * v * v) * sizeof(double));
     double *w_bvv = gdft_take((size_t)(nfit * v * v) * sizeof(double));
@@ -380,7 +488,7 @@ static double kp_eval_bse(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_
         double best_d = 1e30;
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
-                double d = (eps_avg[o + a] - eps_avg[i]) + qp_shift;
+                double d = (eps_avg[o + a] - eps_avg[i]) + qp_shift - head_eh;
                 for (int64_t P = 0; P < nfit; P++) {
                     const double bov = b_ov[P * dim + i * v + a];
                     d += 2.0 * bov * bov - b_oo[P * o * o + i * o + i] * w_bvv[P * v * v + a * v + a];
@@ -396,7 +504,7 @@ static double kp_eval_bse(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_
                 double *avs = AVb + (int64_t)s * dim;
                 for (int64_t i = 0; i < o; i++)
                     for (int64_t a = 0; a < v; a++)
-                        avs[i * v + a] = ((eps_avg[o + a] - eps_avg[i]) + qp_shift) * vs[i * v + a];
+                        avs[i * v + a] = ((eps_avg[o + a] - eps_avg[i]) + qp_shift - head_eh) * vs[i * v + a];
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, dim, 2.0, b_ov, dim, vs, 1, 0.0, p_tmp, 1);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, dim, 1, nfit, 1.0, b_ov, dim, p_tmp, 1, 1.0, avs, 1);
                 for (int64_t P = 0; P < nfit; P++) {
@@ -506,10 +614,13 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
     double *eps_k = gdft_take((size_t)(nk * nmo) * sizeof(double));
     kp_build_eps_k(job, &w, o, nk1, nk2, nk3, eps_k);
 
-    const double l_eff = cbrt(vol * (double)nk);
-    const double xi_mad = (job->n_tv >= 3 && l_eff > 1.0) ? (2.837297479 / l_eff) : 0.0;
+    const double q_ws = cbrt(6.0 * _KP_PI * _KP_PI / (vol * (double)nk));
+    const double v_head = (q_ws * q_ws) / (2.0 * _KP_PI * _KP_PI);
     const double e_kmp2 = (do_mp2 && o > 0 && v > 0)
         ? kp_eval_mp2(bl, nfit, nmo, o, v, nk1, nk2, nk3, b_mo, eps_k, has_isdf, &isdf_ctx, nth) : 0.0;
+
+    double *dip_ov = (o > 0 && v > 0) ? gdft_take_zeros((size_t)(3 * o * v) * sizeof(double)) : NULL;
+    const int has_dip = (dip_ov && (do_rpa || do_gw)) ? kp_build_dip_ov(job, &m, &w, o, v, nth, dip_ov) : 0;
 
     double *t_gl = gdft_take((size_t)n_omega * sizeof(double));
     double *w_gl = gdft_take((size_t)n_omega * sizeof(double));
@@ -523,19 +634,20 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
     }
     double *wc_all = gdft_take_zeros((size_t)((int64_t)n_omega * nfit * nfit) * sizeof(double));
     const double e_krpa = ((do_rpa || do_gw) && o > 0 && v > 0)
-        ? kp_eval_rpa(bl, nfit, nmo, o, v, nk, n_omega, omega_g, wt_g, b_mo, eps_k, nth, wc_all) : 0.0;
+        ? kp_eval_rpa(bl, nfit, nmo, o, v, nk, n_omega, omega_g, wt_g, b_mo, eps_k, vol, dip_ov, has_dip, nth, wc_all) : 0.0;
 
     double eps_head_0 = 1.0;
     double qp_homo = w.eps[o - 1], qp_lumo = (v > 0) ? w.eps[o] : 0.0;
     double bse_e1 = (v > 0) ? (w.eps[o] - w.eps[o - 1]) : 0.0;
     if (do_gw && o > 0 && v > 0) {
-        double polar[9] = { 0 };
-        if (gdft_cphf_polar(&w, job, &m, NULL, polar) == 0) {
-            const double alpha_iso = (polar[0] + polar[4] + polar[8]) / 3.0;
-            eps_head_0 = 1.0 + (4.0 * _KP_PI / vol) * alpha_iso;
-        }
-        kp_eval_gw(bl, nfit, nmo, o, nk, n_omega, omega_g, wt_g, b_mo, eps_k, wc_all, xi_mad, eps_head_0, &qp_homo, &qp_lumo);
-        bse_e1 = kp_eval_bse(bl, nfit, nmo, o, v, nk, b_mo, eps_k, qp_homo, qp_lumo);
+        double *b_ov0 = gdft_take((size_t)(nfit * o * v) * sizeof(double));
+        double *W0 = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
+        double eps_00 = 1.0, eps_inv_00 = 1.0;
+        kp_eval_static_screen(bl, nfit, nmo, o, v, nk, b_mo, eps_k, vol, dip_ov, has_dip,
+            b_ov0, W0, &eps_00, &eps_inv_00);
+        eps_head_0 = (eps_inv_00 > 1.0e-12) ? (1.0 / eps_inv_00) : 1.0;
+        kp_eval_gw(bl, nfit, nmo, o, nk, n_omega, omega_g, wt_g, b_mo, eps_k, wc_all, v_head, eps_inv_00, &qp_homo, &qp_lumo);
+        bse_e1 = kp_eval_bse(bl, nfit, nmo, o, v, nk, b_mo, b_ov0, W0, eps_k, qp_homo, qp_lumo, v_head, eps_inv_00);
     }
 
     out->nk = nk;

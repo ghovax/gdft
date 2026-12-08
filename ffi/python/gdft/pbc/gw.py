@@ -43,6 +43,9 @@ class KGW:
         self.gw_gap: float = 0.0
         self.bse_e1: float = 0.0
         self.eps_head: float = 1.0
+        self.eps_macro: float = 1.0
+        self.eps_inv_00: float = 1.0
+        self.exciton_binding: float = 0.0
         self.converged: bool = False
 
     def kernel(self) -> tuple[float, float]:
@@ -72,6 +75,9 @@ class KGW:
             self.gw_gap = float(res.gw_gap)
             self.bse_e1 = float(res.bse_e1)
             self.eps_head = float(res.eps_head)
+            self.eps_macro = self.eps_head
+            self.eps_inv_00 = 1.0 / self.eps_macro if self.eps_macro > 0.0 else 1.0
+            self.exciton_binding = self.gw_gap - self.bse_e1
             self.converged = True
         finally:
             lib16.g16_func_close(fn_handle)

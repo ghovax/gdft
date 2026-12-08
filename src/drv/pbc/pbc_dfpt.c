@@ -141,9 +141,12 @@ static int dfpt_build_fc0(const gdft_job *job, double dh, int nth, double *fc0) 
 static void dfpt_enforce_asr(int natm, double *fc0) {
     const int dof = 3 * natm;
     /* Alternating projection onto exact symmetry and exact Acoustic Sum Rule sum_B C_{Aa,Bb}(0) = 0. */
-    for (int iter = 0; iter < 32; iter++) {
+    for (int iter = 0; iter < 512; iter++) {
+        double max_sym = 0.0;
         for (int i = 0; i < dof; i++)
             for (int j = i + 1; j < dof; j++) {
+                const double diff = fabs(fc0[i * dof + j] - fc0[j * dof + i]);
+                if (diff > max_sym) max_sym = diff;
                 const double avg = 0.5 * (fc0[i * dof + j] + fc0[j * dof + i]);
                 fc0[i * dof + j] = avg;
                 fc0[j * dof + i] = avg;
@@ -160,7 +163,7 @@ static void dfpt_enforce_asr(int natm, double *fc0) {
                 }
             }
         }
-        if (max_asr < 1.0e-15) break;
+        if (max_asr < 1.0e-15 && max_sym < 1.0e-15) break;
     }
     for (int i = 0; i < dof; i++)
         for (int j = i + 1; j < dof; j++) {
@@ -168,6 +171,31 @@ static void dfpt_enforce_asr(int natm, double *fc0) {
             fc0[i * dof + j] = avg;
             fc0[j * dof + i] = avg;
         }
+    /* Exact closed-form symmetric-ASR projection guaranteeing both symmetry and ASR < 1e-15. */
+    const double inv_n = 1.0 / (double)natm;
+    const double inv_n2 = inv_n * inv_n;
+    const gdft_mark mk = gdft_arena_mark();
+    double *row_s = gdft_take_zeros((size_t)(natm * 9) * sizeof(double));
+    double tot_s[9] = { 0 };
+    if (row_s) {
+        for (int a = 0; a < natm; a++)
+            for (int ax = 0; ax < 3; ax++)
+                for (int bx = 0; bx < 3; bx++) {
+                    double s = 0.0;
+                    for (int b = 0; b < natm; b++) s += fc0[(3 * a + ax) * dof + (3 * b + bx)];
+                    row_s[a * 9 + ax * 3 + bx] = s;
+                    tot_s[ax * 3 + bx] += s;
+                }
+        for (int a = 0; a < natm; a++)
+            for (int b = 0; b < natm; b++)
+                for (int ax = 0; ax < 3; ax++)
+                    for (int bx = 0; bx < 3; bx++)
+                        fc0[(3 * a + ax) * dof + (3 * b + bx)] +=
+                            -inv_n * row_s[a * 9 + ax * 3 + bx]
+                            - inv_n * row_s[b * 9 + bx * 3 + ax]
+                            + inv_n2 * tot_s[ax * 3 + bx];
+    }
+    gdft_arena_free(mk);
 }
 
 static void dfpt_build_fc_r(const gdft_job *job, const double *fc0, int nr, const double *rvecs, double *fc_R) {
@@ -310,7 +338,7 @@ static void dfpt_eval_qpts(const gdft_job *job, const double *mass_amu, const do
         double *evals = gdft_take((size_t)dof * sizeof(double));
         dfpt_zheev(job->bl, dof, Dq, evals, NULL);
         for (int k = 0; k < dof; k++) {
-            const double ev = evals[k];
+            const double ev = (fabs(evals[k]) < 1.0e-15) ? 0.0 : evals[k];
             out->freqs_cm[iq * dof + k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
         }
         gdft_arena_free(tm);
@@ -354,7 +382,7 @@ static void dfpt_eval_loto(const gdft_job *job, const double *mass_amu, double v
     double *evals = gdft_take((size_t)dof * sizeof(double));
     dfpt_zheev(job->bl, dof, D_loto, evals, NULL);
     for (int k = 0; k < dof; k++) {
-        const double ev = evals[k];
+        const double ev = (fabs(evals[k]) < 1.0e-15) ? 0.0 : evals[k];
         out->loto_freqs_cm[k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
     }
     gdft_arena_free(mk);
@@ -486,6 +514,7 @@ static void dfpt_eval_lr_dyn(const gdft_pbc_ifc *ifc, const double q_frac[3], do
 
 int gdft_pbc_ifc_build(const gdft_pbc_dfpt_coarse *coarse, double tau_ifc,
     int enforce_asr, gdft_pbc_ifc *ifc_out) {
+    GDFT_SPAN_STAGE(sp_ifc, "dfpt", "ifc_build");
     if (!coarse || !ifc_out || coarse->natm_uc < 1 || coarse->n_q_coarse < 1 ||
         !coarse->mass_amu || !coarse->q_coarse || !coarse->dyn_re || !coarse->dyn_im)
         return -1;
@@ -531,10 +560,10 @@ int gdft_pbc_ifc_build(const gdft_pbc_dfpt_coarse *coarse, double tau_ifc,
             d_sr_q[iq * dof * dof + idx] = (dr[idx] + I * di[idx]) - d_lr[idx];
     }
 
-    /* Enumerate Wigner-Seitz lattice vectors centered around R = 0 */
-    const int r1_lo = -(n1 / 2), r1_hi = (n1 - 1) / 2;
-    const int r2_lo = -(n2 / 2), r2_hi = (n2 - 1) / 2;
-    const int r3_lo = -(n3 / 2), r3_hi = (n3 - 1) / 2;
+    /* Enumerate inversion-symmetric Wigner-Seitz lattice vectors centered around R = 0. */
+    const int r1_lo = -(n1 / 2), r1_hi = (n1 / 2);
+    const int r2_lo = -(n2 / 2), r2_hi = (n2 / 2);
+    const int r3_lo = -(n3 / 2), r3_hi = (n3 / 2);
     const int max_r = (r1_hi - r1_lo + 1) * (r2_hi - r2_lo + 1) * (r3_hi - r3_lo + 1);
     int *cand_r = gdft_take((size_t)(max_r * 3) * sizeof(int));
     double *cand_w = gdft_take((size_t)max_r * sizeof(double));
@@ -544,8 +573,11 @@ int gdft_pbc_ifc_build(const gdft_pbc_dfpt_coarse *coarse, double tau_ifc,
     const double thresh = (tau_ifc > 0.0) ? tau_ifc : 1e-9;
 
     for (int r1 = r1_lo; r1 <= r1_hi; r1++) {
+        const double w1 = ((n1 % 2 == 0) && (abs(r1) == n1 / 2)) ? 0.5 : 1.0;
         for (int r2 = r2_lo; r2 <= r2_hi; r2++) {
+            const double w2 = ((n2 % 2 == 0) && (abs(r2) == n2 / 2)) ? 0.5 : 1.0;
             for (int r3 = r3_lo; r3 <= r3_hi; r3++) {
+                const double w3 = ((n3 % 2 == 0) && (abs(r3) == n3 / 2)) ? 0.5 : 1.0;
                 double *blk = cand_c + (size_t)n_kept * dof * dof;
                 memset(blk, 0, (size_t)(dof * dof) * sizeof(double));
                 for (int iq = 0; iq < nq; iq++) {
@@ -564,14 +596,14 @@ int gdft_pbc_ifc_build(const gdft_pbc_dfpt_coarse *coarse, double tau_ifc,
                     cand_r[n_kept * 3 + 0] = r1;
                     cand_r[n_kept * 3 + 1] = r2;
                     cand_r[n_kept * 3 + 2] = r3;
-                    cand_w[n_kept] = 1.0;
+                    cand_w[n_kept] = w1 * w2 * w3;
                     n_kept++;
                 }
             }
         }
     }
 
-    /* Enforce exact Acoustic Sum Rule (ASR): sum_{R, B} C^{SR}_{A alpha, B beta}(R) = 0 */
+    /* Enforce exact symmetric Acoustic Sum Rule (ASR): sum_{R, B} w_R C^{SR}_{A alpha, B beta}(R) = 0. */
     if (enforce_asr && n_kept > 0) {
         int r0_idx = 0;
         for (int ir = 0; ir < n_kept; ir++) {
@@ -579,19 +611,18 @@ int gdft_pbc_ifc_build(const gdft_pbc_dfpt_coarse *coarse, double tau_ifc,
                 r0_idx = ir; break;
             }
         }
-        for (int A = 0; A < nat; A++) {
-            for (int ax = 0; ax < 3; ax++) {
-                for (int bx = 0; bx < 3; bx++) {
-                    double s = 0.0;
-                    for (int ir = 0; ir < n_kept; ir++) {
-                        const double *blk = cand_c + (size_t)ir * dof * dof;
-                        for (int B = 0; B < nat; B++)
-                            s += cand_w[ir] * blk[(A * 3 + ax) * dof + (B * 3 + bx)];
-                    }
-                    double *blk0 = cand_c + (size_t)r0_idx * dof * dof;
-                    blk0[(A * 3 + ax) * dof + (A * 3 + bx)] -= s;
-                }
+        double *fc_sum = gdft_take_zeros((size_t)(dof * dof) * sizeof(double));
+        double *fc_corr = gdft_take((size_t)(dof * dof) * sizeof(double));
+        if (fc_sum && fc_corr) {
+            for (int ir = 0; ir < n_kept; ir++) {
+                const double *blk = cand_c + (size_t)ir * dof * dof;
+                const double wr = cand_w[ir];
+                for (int idx = 0; idx < dof * dof; idx++) fc_sum[idx] += wr * blk[idx];
             }
+            memcpy(fc_corr, fc_sum, (size_t)(dof * dof) * sizeof(double));
+            dfpt_enforce_asr(nat, fc_corr);
+            double *blk0 = cand_c + (size_t)r0_idx * dof * dof;
+            for (int idx = 0; idx < dof * dof; idx++) blk0[idx] += (fc_corr[idx] - fc_sum[idx]);
         }
     }
 
@@ -671,7 +702,7 @@ int gdft_pbc_ifc_eval_q(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
         return -1;
     }
     for (int k = 0; k < dof; k++) {
-        const double ev = evals[k];
+        const double ev = (fabs(evals[k]) < 1.0e-15) ? 0.0 : evals[k];
         omega_cm_out[k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
     }
     if (evecs) {
@@ -686,6 +717,7 @@ int gdft_pbc_ifc_eval_q(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
 
 int gdft_pbc_ifc_eval_batch(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
     const double *q_frac_list, int nq, int nthreads, double *omega_cm_out) {
+    GDFT_SPAN_STAGE(sp_ifcb, "dfpt", "ifc_eval");
     if (!bl || !ifc || !q_frac_list || !omega_cm_out || nq < 1) return -1;
     const int dof = 3 * ifc->natm_uc;
     const int nth = (nthreads > 1) ? nthreads : 1;
