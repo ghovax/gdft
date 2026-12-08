@@ -71,6 +71,22 @@ SSH keys are configured with passphrases in macOS Keychain (`ssh -o BatchMode=ye
 
 - Always compile (`-march=native`) and benchmark on a compute node via `sbatch` (never `srun`, never on `<login-node>`), since `<login-node>` is AVX-512 Xeon while compute nodes are AVX2-only EPYC Zen 3.
 
+### Running the Matrix on Compute Nodes (`<cluster-scratch>`)
+
+- Use `<cluster-scratch>` as the shared cluster scratch/output directory so both `<login-node>` and compute nodes (`r01`..`r09`) can inspect `results.jsonl`, individual `traces/*.trace.json`, and the Slurm log live without touching `$HOME`.
+- Before launching a new cluster matrix run, clean up previous entries in `<cluster-scratch>` owned by `$USER`:
+  `find <cluster-scratch> -maxdepth 1 -mindepth 1 -user "$USER" -exec rm -rf {} +`
+- Always pass `--no-project --with numpy` and `PYTHONPATH="$REPO:$REPO/ffi/python"` to `uv run` on compute nodes so `uv` uses the already-built `Release` shared libraries in `$REPO/build` and avoids triggering a `ninja` rebuild against NFS clock skew:
+  ```sh
+  ssh -o BatchMode=yes <user>@<cluster-host> "sbatch --wait -p r01 -n 1 -c 48 --mem=64G -t 15 -o <cluster-scratch>/gdft-matrix-%j.out --wrap='
+    set -eu
+    REPO=<cluster-home>/libraries/gdft
+    export PYTHONPATH="\$REPO:\$REPO/ffi/python"
+    cd "\$REPO"
+    \$HOME/.local/bin/uv run --no-project --with numpy python -m matrix --out <cluster-scratch>/gdft-matrix --workers 24 --timeout 180
+  '"
+  ```
+
 ### Building and Testing on Compute Nodes
 
 The cluster checkout lives at `<cluster-home>/libraries/gdft`.
