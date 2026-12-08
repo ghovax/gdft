@@ -1301,8 +1301,7 @@ def calc_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     pyscf_fn=_pyscf_grad_mp2_oracle,
 )
 def calc_grad_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
-    mf = _make_mf(mol, None).run()
-    mp = gdft.mp.MP2(mf).run()
+    mp = gdft.mp.MP2(_make_mf(mol, None)).run()
     g = mp.nuc_grad_method().kernel()
     return {
         "energy_ha": float(mp.e_tot),
@@ -1647,10 +1646,10 @@ def _cp_gdft(
         if method == "hf":
             return float(_make_mf(m_obj, None).run().e_tot)
         if method == "mp2":
-            mf = _make_mf(m_obj, None).run()
+            mf = _make_mf(m_obj, None)
             return float(gdft.mp.MP2(mf).run().e_tot)
         if method == "ccsdt":
-            mf = _make_mf(m_obj, None).run()
+            mf = _make_mf(m_obj, None)
             return float(gdft.cc.CCSDT(mf).run().e_tot)
         return float(_make_mf(m_obj, method).run().e_tot)
 
@@ -1956,8 +1955,7 @@ def calc_grad_mp2_tz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         unit="Angstrom",
         verbose=0,
     )
-    mf = _make_mf(mol_tz, None).run()
-    mp = gdft.mp.MP2(mf).run()
+    mp = gdft.mp.MP2(_make_mf(mol_tz, None)).run()
     g = mp.nuc_grad_method().kernel()
     return {
         "energy_ha": float(mp.e_tot),

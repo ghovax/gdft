@@ -24,6 +24,15 @@ from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 
 
+def _resolve_nthreads(nthreads: int = 0) -> int:
+    if int(nthreads) > 0:
+        return int(nthreads)
+    raw = os.environ.get("OMP_NUM_THREADS", "").strip()
+    if raw.isdigit() and int(raw) > 0:
+        return int(raw)
+    return 0
+
+
 class _SCFBase:
     """Shared mean-field interface for RHF/UHF/ROHF/RKS/UKS/ROKS (zero God class)."""
 
@@ -162,7 +171,7 @@ class _SCFBase:
             cfg.efield[i] = float(self.efield[i])
         cfg.guess_mix = 1 if self.guess_mix else 0
         cfg.nosymm = 1 if self.nosymm else 0
-        cfg.nthreads = int(self.nthreads)
+        cfg.nthreads = _resolve_nthreads(self.nthreads)
         cfg.device = int(self.device)
         cfg.grid_prune_tol = float(self.grid_prune_tol)
         cfg.xc_ao_cut = float(self.xc_ao_cut)

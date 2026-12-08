@@ -1279,6 +1279,13 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
     const double *wts, int64_t nao, const double *schwarz, double tol,
     double *parts, int64_t wid_pad, double *aux_rows, int64_t max, TABLES, int64_t nthreads) {
     const int64_t nn = nao * nao, npairs = norb * (norb + 1) / 2;
+    double max_schw = 0.0;
+    for (int64_t i = 0; i < norb; i++)
+        for (int64_t j = 0; j <= i; j++) {
+            const double s = schwarz[i * norb + j];
+            if (s > max_schw)
+                max_schw = s;
+        }
     const gdft_mark gmk = gdft_arena_mark();
     braket_t *aux_ord = gdft_take((size_t)naxsh * sizeof(braket_t));
     for (int64_t k = 0; k < naxsh; k++)
@@ -1322,7 +1329,16 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
                     }
                 }
             }
+            double k_peak = 0.0;
+            for (int64_t p = 0; p < npairs; p++)
+                if (wmax[p] > k_peak)
+                    k_peak = wmax[p];
             double aux_acc[3] = { 0.0, 0.0, 0.0 };
+            if (k_peak * max_schw < tol) {
+                for (int axis = 0; axis < 3; axis++)
+                    aux_rows[3 * k + axis] = 0.0;
+                continue;
+            }
             for (int64_t i = 0; i < norb; i++) {
                 const int64_t i0 = offs[h0 + i], ni = offs[h0 + i + 1] - i0;
                 const double *restrict wrow = wmax + i * (i + 1) / 2;
@@ -1366,13 +1382,18 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
                         }
                         int shs_ij[3] = { (int)(h0 + i), (int)(h0 + j), (int)sk };
                         if (INTG(fn, blk, shs_ij, env, opt, work)) {
+                            const double *use_ij = loc_ij;
                             if (gathered) {
-                                for (int64_t c = 0; c < nk; c++) {
-                                    const double *restrict src_c = loc_ji + c * nij;
-                                    double *restrict dst_c = loc_ij + c * nij;
-                                    for (int64_t a = 0; a < ni; a++)
-                                        for (int64_t b = 0; b < nj; b++)
-                                            dst_c[b * ni + a] = src_c[a * nj + b];
+                                if (ni == 1 || nj == 1) {
+                                    use_ij = loc_ji;
+                                } else {
+                                    for (int64_t c = 0; c < nk; c++) {
+                                        const double *restrict src_c = loc_ji + c * nij;
+                                        double *restrict dst_c = loc_ij + c * nij;
+                                        for (int64_t a = 0; a < ni; a++)
+                                            for (int64_t b = 0; b < nj; b++)
+                                                dst_c[b * ni + a] = src_c[a * nj + b];
+                                    }
                                 }
                             } else {
                                 for (int64_t c = 0; c < nk; c++) {
@@ -1386,7 +1407,7 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
                                     }
                                 }
                             }
-                            grad_3c_dot(blk, loc_ij, size, mine + 3 * i, aux_acc);
+                            grad_3c_dot(blk, use_ij, size, mine + 3 * i, aux_acc);
                         }
                     }
                 }

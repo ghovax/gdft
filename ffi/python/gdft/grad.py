@@ -154,11 +154,12 @@ class MP2Gradients:
             return self.de
 
         from .interop import mp2_vjp
+        from .scf import _resolve_nthreads
 
         if not getattr(self.base, "converged", False) and hasattr(self.base, "kernel"):
             self.base.kernel()
         self.e_tot = float(getattr(self.base, "e_tot", 0.0))
-        nth = int(self._scf.nthreads) if getattr(self._scf, "nthreads", 0) > 0 else 1
+        nth = _resolve_nthreads(getattr(self._scf, "nthreads", 0)) or 4
         self.de = mp2_vjp(self._scf, dL_dE=1.0, nthreads=nth)
         self.converged = True
         return self.de

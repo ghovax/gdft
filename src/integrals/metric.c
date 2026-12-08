@@ -186,6 +186,18 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
     if (n <= 0 || pairs <= 0)
         return 0;
     const double *restrict scl = mf->scl;
+    if (!blas->set_threads && !gdft_blas_single_thr()) {
+#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1)
+        for (int64_t p = 0; p < n; p++) {
+            const double sp = scl[p];
+            double *restrict rp = raw + p * pairs;
+            GDFT_SIMD_GCC(omp simd)
+            for (int64_t e = 0; e < pairs; e++)
+                rp[e] *= sp;
+        }
+        blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, pairs, 1.0, mf->low, n, raw, pairs);
+        return 0;
+    }
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);

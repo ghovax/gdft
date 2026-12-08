@@ -42,7 +42,7 @@ static void df_store_rc_release(df_store_rc_t *rc, double *fallback) {
 
 /* Geometry- and basis-keyed in-memory DF cache (2-slot LRU, thread-safe, atexit-cleaned).
  * Reuses factored metric and 3-center tensors across Opt Freq, Link1, Counterpoise, and ONIOM. */
-enum { _DF_CACHE_SLOTS = 2 };
+enum { _DF_CACHE_SLOTS = 8 };
 typedef struct {
     int valid;
     uint64_t hash;
@@ -223,6 +223,23 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     }
 
     if (!cache_hit) {
+        const size_t df_cache_budget = (size_t)4u << 30;
+        const int64_t est_len = pack ? (naux * (n * (n + 1) / 2)) : (naux * n * n);
+        const size_t est_bytes = (size_t)est_len * sizeof(double);
+        size_t pre_used = 0;
+        for (int i = 0; i < _DF_CACHE_SLOTS; i++)
+            if (_df_cache[i].valid)
+                pre_used += (size_t)_df_cache[i].store_len * sizeof(double);
+        while (pre_used > 0 && pre_used + est_bytes > df_cache_budget) {
+            int oldest = -1;
+            for (int i = 0; i < _DF_CACHE_SLOTS; i++)
+                if (_df_cache[i].valid && (oldest < 0 || _df_cache[i].stamp < _df_cache[oldest].stamp))
+                    oldest = i;
+            if (oldest < 0)
+                break;
+            pre_used -= (size_t)_df_cache[oldest].store_len * sizeof(double);
+            df_cache_slot_free(&_df_cache[oldest]);
+        }
         void *opt = NULL;
         ci->opt_eri3c(&opt, (int *)m->atm, m->natm, bas, nsh, env);
         const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, nsh, env);
@@ -230,13 +247,28 @@ static double *dfit_init_impl(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
             schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
         ci->opt_del(&opt);
-        /* Cache moderate-sized DF tensors (<= 256 MiB) for instant reuse across Opt Freq / Link1 / Counterpoise */
+        /* Cache DF tensors within a bounded total-memory LRU budget for reuse across Counterpoise / Opt Freq / Link1. */
         const int64_t store_len = pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n);
-        const size_t df_cache_lim = (job->nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
-        if (store && kept > 0 && (size_t)store_len * sizeof(double) <= df_cache_lim) {
-                    if (!_df_cache_atexit_set) {
+        const size_t store_bytes = (size_t)store_len * sizeof(double);
+        if (store && kept > 0 && store_bytes <= df_cache_budget) {
+            if (!_df_cache_atexit_set) {
                 atexit(df_cache_clear);
                 _df_cache_atexit_set = 1;
+            }
+            size_t used_bytes = 0;
+            for (int i = 0; i < _DF_CACHE_SLOTS; i++)
+                if (_df_cache[i].valid)
+                    used_bytes += (size_t)_df_cache[i].store_len * sizeof(double);
+            while (used_bytes + store_bytes > df_cache_budget) {
+                int oldest = -1;
+                for (int i = 0; i < _DF_CACHE_SLOTS; i++) {
+                    if (_df_cache[i].valid && (oldest < 0 || _df_cache[i].stamp < _df_cache[oldest].stamp))
+                        oldest = i;
+                }
+                if (oldest < 0)
+                    break;
+                used_bytes -= (size_t)_df_cache[oldest].store_len * sizeof(double);
+                df_cache_slot_free(&_df_cache[oldest]);
             }
             int victim = 0;
             for (int i = 0; i < _DF_CACHE_SLOTS; i++) {
