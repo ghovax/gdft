@@ -5,13 +5,14 @@ from __future__ import annotations
 import gdft
 import numpy as np
 import pytest
+from gdft.units import HARTREE_EV
 from gdft.x2c import DHF, cvs_eom_ccsd, dcb_scf, epr_gtensor, epr_hyperfine, epr_zfs
 
 pyscf = pytest.importorskip("pyscf")
 from pyscf import gto as pyscf_gto
 from pyscf import scf as pyscf_scf
 
-HA_TO_EV = 27.211386245988
+HA_TO_EV = HARTREE_EV
 
 
 def _rot_matrix(theta: float = 0.73, phi: float = 1.19) -> np.ndarray:

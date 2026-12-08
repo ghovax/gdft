@@ -8,13 +8,14 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
+from . import units as _units
 from .errors import GDFTError
 
-BOHR_PER_ANG = 1.8897261246257702
-ANG_PER_BOHR = 1.0 / BOHR_PER_ANG
-HARTREE_TO_EV = 27.211386245988
-DEBYE_PER_AU = 2.541746473
-CM_PER_HARTREE = 219474.6313632
+BOHR_PER_ANG = _units.BOHR_PER_ANG
+ANG_PER_BOHR = _units.BOHR
+HARTREE_TO_EV = _units.HARTREE_EV
+DEBYE_PER_AU = _units.AU_DEBYE
+CM_PER_HARTREE = _units.HARTREE_CM
 
 ELEMENTS: tuple[str, ...] = (
     "",
@@ -182,18 +183,21 @@ STANDARD_MASSES: tuple[float, ...] = (
 
 
 def require_lib_gdft() -> Any:
+    """Return the loaded ``libgdft`` ctypes library handle, raising ``GDFTError`` if unavailable."""
     if ffi.LIB_GDFT is None:
         raise GDFTError("libgdft shared library not found in build/")
     return ffi.LIB_GDFT
 
 
 def require_lib_g16() -> Any:
+    """Return the loaded ``libgdft_g16`` ctypes library handle, raising ``GDFTError`` if unavailable."""
     if ffi.LIB_G16 is None:
         raise GDFTError("libgdft_g16 shared library not found in build/")
     return ffi.LIB_G16
 
 
 def copy_double_ptr(ptr: Any, shape: tuple[int, ...]) -> np.ndarray | None:
+    """Copy a C ``double *`` buffer of ``shape`` into a new ``float64`` NumPy array, or ``None`` if null."""
     if not ptr:
         return None
     size = 1
@@ -206,6 +210,7 @@ def copy_double_ptr(ptr: Any, shape: tuple[int, ...]) -> np.ndarray | None:
 
 
 def copy_int_ptr(ptr: Any, shape: tuple[int, ...]) -> np.ndarray | None:
+    """Copy a C ``int *`` buffer of ``shape`` into a new ``int32`` NumPy array, or ``None`` if null."""
     if not ptr:
         return None
     size = 1
@@ -218,18 +223,21 @@ def copy_int_ptr(ptr: Any, shape: tuple[int, ...]) -> np.ndarray | None:
 
 
 def c_str(val: str | None) -> bytes | None:
+    """Encode an optional Python string as UTF-8 ``bytes`` for C FFI calls, or return ``None``."""
     if val is None:
         return None
     return val.encode("utf-8")
 
 
 def ptr_double(arr: np.ndarray | None) -> Any:
+    """Return a ``ctypes.POINTER(c_double)`` view of a contiguous ``float64`` array, or ``None``."""
     if arr is None:
         return None
     return arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
 
 
 def ptr_int(arr: np.ndarray | None) -> Any:
+    """Return a ``ctypes.POINTER(c_int)`` view of a contiguous ``int32`` array, or ``None``."""
     if arr is None:
         return None
     return arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))

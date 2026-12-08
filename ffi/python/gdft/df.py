@@ -81,6 +81,7 @@ class DF:
         raise GDFTValidationError("dm must have 2 or 3 dimensions", code=ffi.GDFT_ERR_PARAM, field="dm")
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize density-fitting configuration and auxiliary dimension to a plain dictionary."""
         return {
             "class": "DF",
             "mol": self.mol.to_dict(),
@@ -89,6 +90,7 @@ class DF:
         }
 
     def to_json(self) -> str:
+        """Serialize this ``DF`` instance to a JSON string."""
         return json.dumps(self.to_dict())
 
 

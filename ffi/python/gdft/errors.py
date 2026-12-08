@@ -57,6 +57,7 @@ _ERR_NAMES = {
 
 
 def err_name(code: int) -> str:
+    """Return the symbolic ``GDFT_ERR_*`` constant name for integer status ``code``."""
     return _ERR_NAMES.get(int(code), f"GDFT_ERR_{int(code)}")
 
 

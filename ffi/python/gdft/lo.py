@@ -90,6 +90,7 @@ class Boys:
         return lmo_out
 
     def run(self, mo_coeff: np.ndarray | None = None) -> Boys:
+        """Execute ``kernel(mo_coeff)`` and return ``self`` for method chaining."""
         self.kernel(mo_coeff=mo_coeff)
         return self
 
@@ -174,6 +175,7 @@ class PipekMezey:
         return f"<gdft.lo.PipekMezey norb={norb} converged={self.converged} iters={self.iters}>"
 
     def kernel(self, mo_coeff: np.ndarray | None = None) -> np.ndarray:
+        """Localize ``mo_coeff`` by Pipek-Mezey population maximization and return localized MO coefficients."""
         c_in = np.asarray(mo_coeff if mo_coeff is not None else self.mo_coeff, dtype=np.float64)
         if c_in.ndim != 2:
             raise GDFTValidationError("mo_coeff must be 2D (nao, norb)", code=ffi.GDFT_ERR_PARAM, field="mo_coeff")
@@ -223,6 +225,7 @@ class PipekMezey:
         return self.mo_coeff
 
     def run(self, mo_coeff: np.ndarray | None = None) -> PipekMezey:
+        """Execute ``kernel(mo_coeff)`` and return ``self`` for method chaining."""
         self.kernel(mo_coeff=mo_coeff)
         return self
 
@@ -257,6 +260,7 @@ class ER:
         return f"<gdft.lo.ER norb={norb} converged={self.converged} iters={self.iters}>"
 
     def kernel(self, mo_coeff: np.ndarray | None = None) -> np.ndarray:
+        """Localize ``mo_coeff`` by Edmiston-Ruedenberg self-repulsion maximization and return localized MOs."""
         c_in = np.asarray(mo_coeff if mo_coeff is not None else self.mo_coeff, dtype=np.float64)
         if c_in.ndim != 2:
             raise GDFTValidationError("mo_coeff must be 2D (nao, norb)", code=ffi.GDFT_ERR_PARAM, field="mo_coeff")
@@ -284,6 +288,7 @@ class ER:
         return self.mo_coeff
 
     def run(self, mo_coeff: np.ndarray | None = None) -> ER:
+        """Execute ``kernel(mo_coeff)`` and return ``self`` for method chaining."""
         self.kernel(mo_coeff=mo_coeff)
         return self
 
@@ -369,6 +374,7 @@ class IBO:
         return lmo_out
 
     def run(self, mo_coeff: np.ndarray | None = None) -> IBO:
+        """Execute ``kernel(mo_coeff)`` and return ``self`` for method chaining."""
         self.kernel(mo_coeff=mo_coeff)
         return self
 

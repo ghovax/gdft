@@ -98,6 +98,7 @@ class CASSCF:
                 os.environ["GDFT_CAS_SOLVER"] = prev
 
     def kernel(self) -> tuple[float, float, Any, Any, Any]:
+        """Run C11 CASSCF/CASCI and return ``(e_tot, e_cas, ci, mo_coeff, mo_energy)`` in Hartree."""
         self._scf.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self._scf._c_cfg()
@@ -133,13 +134,16 @@ class CASSCF:
         return f"<gdft.mcscf.{type(self).__name__} ncas={self.ncas} nelecas={self.nelecas} e_tot={self.e_tot:.8f}>"
 
     def run(self) -> CASSCF:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Instantiate and return ``cls(self, *args, **kwargs)`` following the PySCF convention."""
         return cls(self, *args, **kwargs)
 
     def nuc_grad_method(self) -> Any:
+        """Return a nuclear gradient driver bound to the underlying reference SCF object."""
         from . import grad
 
         return grad.Gradients(self._scf)
@@ -147,11 +151,14 @@ class CASSCF:
     Gradients = nuc_grad_method
 
     def Hessian(self, *, temp_k: float = 298.15, press_atm: float = 1.0) -> Any:
+        """Return an analytic Hessian driver bound to the underlying reference SCF object."""
         from . import hessian
 
         return hessian.Hessian(self._scf, temp_k=temp_k, press_atm=press_atm)
 
     def as_scanner(self) -> Any:
+        """Return a callable scanner mapping a ``Mole`` or coordinates to the total energy in Hartree."""
+
         def _scanner(mol_or_geom: Mole | Any) -> float:
             m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
             mf_clone = self._scf._clone_cfg()
@@ -174,6 +181,8 @@ class CASSCF:
 
 
 class MRCI(CASSCF):
+    """Multireference configuration interaction (MRCI) driver backed by C11 MCSCF kernels."""
+
     _mrci = True
 
 
@@ -243,6 +252,7 @@ class XMSCASPT2:
         shift_imag: float = 0.0,
         ci_tol: float = 1e-12,
         nthreads: int = 0,
+        auxbasis: str | None = None,
     ) -> None:
         self._scf = mf
         self.mol = mf.mol
@@ -258,6 +268,7 @@ class XMSCASPT2:
         self.shift_imag = float(shift_imag)
         self.ci_tol = float(ci_tol)
         self.nthreads = int(nthreads)
+        self.auxbasis = auxbasis
         self.e_cas: np.ndarray = np.empty(0, dtype=np.float64)
         self.e_pt2: np.ndarray = np.empty(0, dtype=np.float64)
         self.e_tot: np.ndarray = np.empty(0, dtype=np.float64)
@@ -280,14 +291,14 @@ class XMSCASPT2:
             if getattr(self._scf, "mo_coeff", None) is None:
                 self._scf.kernel()
             c_mo = np.ascontiguousarray(self._scf.mo_coeff, dtype=np.float64)
-            nao, nmo = c_mo.shape
+            _nao, nmo = c_mo.shape
             h1_ao = np.ascontiguousarray(self._scf.get_hcore(), dtype=np.float64)
             h1_mo = np.ascontiguousarray(c_mo.T @ h1_ao @ c_mo, dtype=np.float64)
-            eri_ao = np.ascontiguousarray(self.mol.intor("int2e"), dtype=np.float64).reshape(nao * nao, nao * nao)
-            w_eig, v_eig = np.linalg.eigh(eri_ao)
-            keep = w_eig > 1e-14
-            b_ao = (v_eig[:, keep] * np.sqrt(w_eig[keep])).T.reshape(-1, nao, nao)
-            b_mo = np.ascontiguousarray(np.einsum("Puv,up,vq->Ppq", b_ao, c_mo, c_mo, optimize=True), dtype=np.float64)
+            from ._intor import build_df_factors
+
+            aux = self.auxbasis if self.auxbasis is not None else getattr(self._scf, "auxbasis", None)
+            b_ao = np.ascontiguousarray(build_df_factors(self.mol, auxbasis=aux), dtype=np.float64)
+            b_mo = np.ascontiguousarray(np.matmul(np.matmul(c_mo.T, b_ao), c_mo), dtype=np.float64)
             if e_nuc is None:
                 e_nuc = float(self._scf.energy_nuc())
         else:

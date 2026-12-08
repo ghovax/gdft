@@ -8,12 +8,14 @@ import math
 import gdft
 import numpy as np
 import pytest
+from gdft._ffi import gdft_adc2_cfg as _Adc2Cfg
 from gdft._intor import _init_c_job
-from gdft.tdscf import _C_DBL_P, ADC2, _Adc2Cfg, _bind_adc_soc, soc_ao_ints, soc_matrix
+from gdft.tdscf import _C_DBL_P, ADC2, _bind_adc_soc, soc_ao_ints, soc_matrix
+from gdft.units import HARTREE_CM as HA2CM
+from gdft.units import HARTREE_EV as HA2EV
+from gdft.units import SPEED_LIGHT_AU
 
-HA2EV = 27.211386245988
-HA2CM = 219474.63136320
-ALPHA = 1.0 / 137.035999084
+ALPHA = 1.0 / SPEED_LIGHT_AU
 
 H2O_XYZ = [
     ("O", (0.0, 0.0, 0.0)),

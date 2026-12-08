@@ -253,6 +253,7 @@ class Mole:
 
     @property
     def natm(self) -> int:
+        """Return the total number of atoms (including ghost centers) in the molecule."""
         self._ensure_built()
         return len(self._z)
 
@@ -492,6 +493,7 @@ class Mole:
 
     @property
     def nelectron(self) -> int:
+        """Return the total number of electrons (sum of real nuclear charges minus ``charge``)."""
         self._ensure_built()
         real_z_arr = self._z[self._ghost == 0]
         real_z = int(np.sum(real_z_arr))
@@ -506,12 +508,14 @@ class Mole:
 
     @property
     def nelec(self) -> tuple[int, int]:
+        """Return ``(n_alpha, n_beta)`` electron counts derived from ``nelectron`` and ``spin``."""
         ne = self.nelectron
         na = (ne + self.spin) // 2
         nb = (ne - self.spin) // 2
         return (na, nb)
 
     def atom_coords(self, unit: str = "Bohr") -> np.ndarray:
+        """Return nuclear coordinates of shape ``(natm, 3)`` in ``unit`` (``"Bohr"`` default or ``"Angstrom"``)."""
         self._ensure_built()
         u = unit.strip().lower()
         if u in ("b", "bohr", "au", "a.u."):
@@ -521,31 +525,38 @@ class Mole:
         raise GDFTValidationError(f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
 
     def atom_charges(self) -> np.ndarray:
+        """Return effective nuclear charges ``(natm,)`` as ``int32`` (0 for ghost centers)."""
         self._ensure_built()
         return np.where(self._ghost == 0, self._z, 0).astype(np.int32)
 
     def atom_charge(self, atm_id: int) -> int:
+        """Return the nuclear charge (atomic number) of atom ``atm_id``."""
         self._ensure_built()
         return int(self._z[atm_id])
 
     def atom_coord(self, atm_id: int, unit: str = "Bohr") -> np.ndarray:
+        """Return the 3D coordinate vector of atom ``atm_id`` in ``unit`` (``"Bohr"`` default)."""
         return self.atom_coords(unit=unit)[atm_id]
 
     @property
     def elements(self) -> list[str]:
+        """Return the list of element symbol strings for all atoms in order."""
         self._ensure_built()
         return [self.atom_symbol(i) for i in range(self.natm)]
 
     def atom_symbol(self, atm_id: int) -> str:
+        """Return the element symbol of atom ``atm_id``, prefixed with ``Ghost-`` for ghost centers."""
         self._ensure_built()
         sym = ELEMENTS[int(self._z[atm_id])]
         return f"Ghost-{sym}" if self._ghost[atm_id] else sym
 
     def atom_pure_symbol(self, atm_id: int) -> str:
+        """Return the plain element symbol of atom ``atm_id`` without ghost prefixes."""
         self._ensure_built()
         return ELEMENTS[int(self._z[atm_id])]
 
     def atom_mass_list(self) -> np.ndarray:
+        """Return standard atomic masses in amu as a ``float64`` array of shape ``(natm,)``."""
         self._ensure_built()
         masses = []
         for zi in self._z:
@@ -554,6 +565,7 @@ class Mole:
         return np.array(masses, dtype=np.float64)
 
     def energy_nuc(self) -> float:
+        """Return the classical nuclear-nuclear repulsion energy in Hartree."""
         self._ensure_built()
         xyz = self._xyz_bohr
         q = self.atom_charges().astype(np.float64)
@@ -568,6 +580,7 @@ class Mole:
         return enuc
 
     def set_geom_(self, atoms_or_coords: Any, unit: str | None = None, inplace: bool = True) -> Mole:
+        """Update nuclear geometry from ``atoms_or_coords`` in ``unit`` (in place if ``inplace=True``) and rebuild."""
         target = self if inplace else self.copy()
         u = unit if unit is not None else target.unit
         if isinstance(atoms_or_coords, np.ndarray) or (
@@ -594,66 +607,81 @@ class Mole:
         return target.build()
 
     def copy(self) -> Mole:
+        """Return a deep copy of this ``Mole`` instance."""
         return copy.deepcopy(self)
 
     # PySCF-style convenience method constructors on Mole
     def RHF(self, **kwargs: Any) -> Any:
+        """Create and return an ``RHF`` solver bound to this molecule."""
         from . import scf
 
         return scf.RHF(self, **kwargs)
 
     def UHF(self, **kwargs: Any) -> Any:
+        """Create and return a ``UHF`` solver bound to this molecule."""
         from . import scf
 
         return scf.UHF(self, **kwargs)
 
     def ROHF(self, **kwargs: Any) -> Any:
+        """Create and return an ``ROHF`` solver bound to this molecule."""
         from . import scf
 
         return scf.ROHF(self, **kwargs)
 
     def RKS(self, xc: str = "lda,vwn", **kwargs: Any) -> Any:
+        """Create and return an ``RKS`` solver for functional ``xc`` bound to this molecule."""
         from . import dft
 
         return dft.RKS(self, xc=xc, **kwargs)
 
     def UKS(self, xc: str = "lda,vwn", **kwargs: Any) -> Any:
+        """Create and return a ``UKS`` solver for functional ``xc`` bound to this molecule."""
         from . import dft
 
         return dft.UKS(self, xc=xc, **kwargs)
 
     def ROKS(self, xc: str = "lda,vwn", **kwargs: Any) -> Any:
+        """Create and return an ``ROKS`` solver for functional ``xc`` bound to this molecule."""
         from . import dft
 
         return dft.ROKS(self, xc=xc, **kwargs)
 
     def MP2(self, frozen: int = 0) -> Any:
+        """Run reference HF and return an ``MP2`` solver with ``frozen`` core orbitals."""
         return self.RHF().run().MP2(frozen=frozen) if self.spin == 0 else self.UHF().run().MP2(frozen=frozen)
 
     def CCSD(self, frozen: int = 0) -> Any:
+        """Run reference HF and return a ``CCSD`` solver with ``frozen`` core orbitals."""
         return self.RHF().run().CCSD(frozen=frozen) if self.spin == 0 else self.UHF().run().CCSD(frozen=frozen)
 
     def TDDFT(self, xc: str = "b3lyp", nstates: int = 3, **kwargs: Any) -> Any:
+        """Create a KS reference for ``xc`` and return a ``TDDFT`` excited-state solver for ``nstates`` roots."""
         mf = self.RKS(xc=xc, **kwargs) if self.spin == 0 else self.UKS(xc=xc, **kwargs)
         return mf.TDDFT(nstates=nstates)
 
     def TDA(self, xc: str = "b3lyp", nstates: int = 3, **kwargs: Any) -> Any:
+        """Create a KS reference for ``xc`` and return a ``TDA`` excited-state solver for ``nstates`` roots."""
         mf = self.RKS(xc=xc, **kwargs) if self.spin == 0 else self.UKS(xc=xc, **kwargs)
         return mf.TDA(nstates=nstates)
 
     def CASSCF(self, ncas: int, nelecas: int | tuple[int, int], **kwargs: Any) -> Any:
+        """Create an HF reference and return a ``CASSCF(ncas, nelecas)`` solver."""
         mf = self.RHF(**kwargs) if self.spin == 0 else self.UHF(**kwargs)
         return mf.CASSCF(ncas, nelecas)
 
     def Gradients(self, **kwargs: Any) -> Any:
+        """Create an HF reference and return its analytic nuclear ``Gradients`` driver."""
         mf = self.RHF(**kwargs) if self.spin == 0 else self.UHF(**kwargs)
         return mf.Gradients()
 
     def Hessian(self, **kwargs: Any) -> Any:
+        """Create an HF reference and return its analytic nuclear ``Hessian`` driver."""
         mf = self.RHF(**kwargs) if self.spin == 0 else self.UHF(**kwargs)
         return mf.Hessian()
 
     def Opt(self, **kwargs: Any) -> Any:
+        """Create an HF reference and return a geometry ``Optimizer`` driver."""
         mf = self.RHF() if self.spin == 0 else self.UHF()
         return mf.Optimizer(**kwargs)
 

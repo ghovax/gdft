@@ -102,12 +102,15 @@ class X2C:
         return f"<gdft.x2c.{mode} natm={self.mol.natm} basis='{self.mol.basis}'>"
 
     def get_hcore(self, mol: Mole | None = None) -> np.ndarray:
+        """Compute and return the spin-free one-electron X2C core Hamiltonian in Hartree."""
         return get_hcore(mol or self.mol, method="x2c", light_speed=self.light_speed)
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize X2C configuration (molecule, ``light_speed``, ``dlu``) to a plain dictionary."""
         return {"class": "X2C", "mol": self.mol.to_dict(), "light_speed": self.light_speed, "dlu": self.with_dlu}
 
     def to_json(self) -> str:
+        """Serialize this ``X2C`` instance to a JSON string."""
         return json.dumps(self.to_dict())
 
 
@@ -158,86 +161,7 @@ class _X2CNamespace:
 x2c = _X2CNamespace()
 
 
-class _DCBCint(ctypes.Structure):
-    """C11 gdft_dcb_cint table of libcint spinor integral addresses."""
-
-    _fields_ = [
-        ("cgto_spinor", ctypes.c_int64),
-        ("ovlp_spinor", ctypes.c_int64),
-        ("nuc_spinor", ctypes.c_int64),
-        ("spsp_spinor", ctypes.c_int64),
-        ("spnucsp_spinor", ctypes.c_int64),
-        ("eri_llll", ctypes.c_int64),
-        ("eri_ssll", ctypes.c_int64),
-        ("eri_ssss", ctypes.c_int64),
-        ("eri_gaunt_lsls", ctypes.c_int64),
-        ("eri_gaunt_lssl", ctypes.c_int64),
-        ("eri_breit_lsls", ctypes.c_int64),
-        ("eri_breit_lssl", ctypes.c_int64),
-    ]
-
-
-class _DCBCfg(ctypes.Structure):
-    """C11 gdft_dcb_cfg solver configuration."""
-
-    _fields_ = [
-        ("natm", ctypes.c_int),
-        ("nbas", ctypes.c_int),
-        ("nelec", ctypes.c_int),
-        ("mode", ctypes.c_int),
-        ("max_iter", ctypes.c_int),
-        ("nthreads", ctypes.c_int),
-        ("light_speed", ctypes.c_double),
-        ("e_nuc", ctypes.c_double),
-        ("conv_tol", ctypes.c_double),
-        ("lin_dep_tol", ctypes.c_double),
-    ]
-
-
-class _DCBRes(ctypes.Structure):
-    """C11 gdft_dcb_res converged energies and metadata."""
-
-    _fields_ = [
-        ("e_tot", ctypes.c_double),
-        ("e_elec", ctypes.c_double),
-        ("e_1e", ctypes.c_double),
-        ("e_2e", ctypes.c_double),
-        ("n2c", ctypes.c_int),
-        ("n4c", ctypes.c_int),
-        ("niter", ctypes.c_int),
-        ("converged", ctypes.c_int),
-    ]
-
-
-class _EPRGTensorRes(ctypes.Structure):
-    """C11 gdft_epr_gtensor_res relativistic g-tensor output."""
-
-    _fields_ = [
-        ("g_tot", ctypes.c_double * 9),
-        ("g_rmc", ctypes.c_double * 9),
-        ("g_gc", ctypes.c_double * 9),
-        ("g_ozsoc", ctypes.c_double * 9),
-        ("g_princ", ctypes.c_double * 3),
-        ("dg_ppm", ctypes.c_double * 3),
-        ("dg_iso_ppm", ctypes.c_double),
-    ]
-
-
-class _EPRZFSRes(ctypes.Structure):
-    """C11 gdft_epr_zfs_res zero-field splitting D-tensor output."""
-
-    _fields_ = [
-        ("d_tot", ctypes.c_double * 9),
-        ("d_soc", ctypes.c_double * 9),
-        ("d_ss", ctypes.c_double * 9),
-        ("d_princ", ctypes.c_double * 3),
-        ("D_cm", ctypes.c_double),
-        ("E_cm", ctypes.c_double),
-        ("e_over_d", ctypes.c_double),
-    ]
-
-
-def _load_cint_spinor_table() -> _DCBCint:
+def _load_cint_spinor_table() -> ffi.gdft_dcb_cint:
     """Resolve libcint spinor integral addresses from the loaded libcint shared library."""
     from ._bridge import require_lib_g16
 
@@ -249,7 +173,7 @@ def _load_cint_spinor_table() -> _DCBCint:
             return 0
         return int(ctypes.cast(fn, ctypes.c_void_p).value or 0)
 
-    return _DCBCint(
+    return ffi.gdft_dcb_cint(
         cgto_spinor=_addr("CINTcgto_spinor"),
         ovlp_spinor=_addr("int1e_ovlp_spinor"),
         nuc_spinor=_addr("int1e_nuc_spinor"),
@@ -313,12 +237,12 @@ def dcb_scf_cint(
     fn.restype = ctypes.c_int
     fn.argtypes = [
         ctypes.c_void_p,
-        ctypes.POINTER(_DCBCint),
+        ctypes.POINTER(ffi.gdft_dcb_cint),
         ctypes.POINTER(ctypes.c_int),
         ctypes.POINTER(ctypes.c_int),
         ctypes.POINTER(ctypes.c_double),
-        ctypes.POINTER(_DCBCfg),
-        ctypes.POINTER(_DCBRes),
+        ctypes.POINTER(ffi.gdft_dcb_cfg),
+        ctypes.POINTER(ffi.gdft_dcb_res),
         ctypes.POINTER(ctypes.c_double),
         ctypes.POINTER(ctypes.c_double),
         ctypes.POINTER(ctypes.c_double),
@@ -346,7 +270,7 @@ def dcb_scf_cint(
     mo_energy = np.zeros(n4c, dtype=np.float64)
     dm_re = np.zeros((n4c, n4c), dtype=np.float64)
     dm_im = np.zeros((n4c, n4c), dtype=np.float64)
-    cfg = _DCBCfg(
+    cfg = ffi.gdft_dcb_cfg(
         natm=natm,
         nbas=nbas,
         nelec=int(nelec),
@@ -358,7 +282,7 @@ def dcb_scf_cint(
         conv_tol=float(conv_tol),
         lin_dep_tol=float(lin_dep_tol),
     )
-    res = _DCBRes()
+    res = ffi.gdft_dcb_res()
     rc = fn(
         blas_ptr,
         ctypes.byref(ci),
@@ -496,8 +420,8 @@ def epr_gtensor(mol: Mole) -> dict[str, Any]:
         lib = require_lib_gdft()
         fn = lib.gdft_epr_gtensor_run
         fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(ffi.gdft_job), ctypes.POINTER(_EPRGTensorRes)]
-        res = _EPRGTensorRes()
+        fn.argtypes = [ctypes.POINTER(ffi.gdft_job), ctypes.POINTER(ffi.gdft_epr_gtensor_res)]
+        res = ffi.gdft_epr_gtensor_res()
         rc = fn(ctypes.byref(job), ctypes.byref(res))
         if rc != 0:
             raise GDFTValidationError(f"gdft_epr_gtensor_run failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME, field="epr")
@@ -524,8 +448,8 @@ def epr_zfs(mol: Mole, *, use_cp_neese: bool = False) -> dict[str, Any]:
         lib = require_lib_gdft()
         fn = lib.gdft_epr_zfs_run
         fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(ffi.gdft_job), ctypes.c_int, ctypes.POINTER(_EPRZFSRes)]
-        res = _EPRZFSRes()
+        fn.argtypes = [ctypes.POINTER(ffi.gdft_job), ctypes.c_int, ctypes.POINTER(ffi.gdft_epr_zfs_res)]
+        res = ffi.gdft_epr_zfs_res()
         rc = fn(ctypes.byref(job), int(bool(use_cp_neese)), ctypes.byref(res))
         if rc != 0:
             raise GDFTValidationError(f"gdft_epr_zfs_run failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME, field="zfs")
@@ -781,10 +705,47 @@ def _eval_spinor_1e(mol: Mole, sym: str, comp: int = 1, rinv_origin: np.ndarray 
     for d in dims:
         offs.append(offs[-1] + d)
     n2c = offs[-1]
+    libgdft = require_lib_gdft()
+    c_spinor = getattr(libgdft, "gdft_x2c_spinor_1e", None)
+    if c_spinor is not None:
+        c_spinor.restype = ctypes.c_int
+        c_spinor.argtypes = [
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        out_re = np.zeros((comp, n2c, n2c), dtype=np.float64)
+        out_im = np.zeros((comp, n2c, n2c), dtype=np.float64)
+        cgto_addr = int(ctypes.cast(cgto_fn, ctypes.c_void_p).value or 0)
+        int_addr = int(ctypes.cast(int_fn, ctypes.c_void_p).value or 0)
+        rc = c_spinor(
+            cgto_addr,
+            int_addr,
+            atm_p,
+            natm,
+            bas_p,
+            nbas,
+            env_p,
+            int(comp),
+            0,
+            out_re.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            out_im.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+        if rc == 0:
+            out_c = out_re + 1j * out_im
+            return out_c[0] if comp == 1 else out_c
+    out = np.zeros((comp, n2c, n2c), dtype=np.complex128)
     maxd = max(dims) if dims else 1
     buf = np.zeros(2 * comp * maxd * maxd, dtype=np.float64)
     buf_p = buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    out = np.zeros((comp, n2c, n2c), dtype=np.complex128)
     shls = (ctypes.c_int * 2)()
     for i in range(nbas):
         di, oi = dims[i], offs[i]

@@ -141,13 +141,17 @@ class MP2:
         return self.e_corr, None
 
     def run(self) -> MP2:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Instantiate and return ``cls(self, *args, **kwargs)`` following the PySCF convention."""
         return cls(self, *args, **kwargs)
 
     def as_scanner(self) -> Any:
+        """Return a callable scanner mapping a ``Cell`` or coordinates to total periodic MP2 energy in Hartree."""
+
         def _scanner(cell_or_geom: Cell | Any) -> float:
             c = cell_or_geom if isinstance(cell_or_geom, Cell) else self.cell.set_geom_(cell_or_geom, inplace=False)
             mf_clone = self._scf._clone_cfg()

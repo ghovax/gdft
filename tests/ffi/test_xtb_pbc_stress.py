@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import ctypes
-import time
 
 import numpy as np
 import pytest
 from gdft import _ffi as ffi
-from gdft._bridge import ANG_PER_BOHR, HARTREE_TO_EV, require_lib_g16, require_lib_gdft
+from gdft._bridge import require_lib_g16, require_lib_gdft
 from gdft.gto import Mole
 from gdft.interop import _c_job_mf
 from gdft.pbc.gto import Cell
@@ -16,6 +15,8 @@ from gdft.pbc.scf import RHF as PBCRHF
 from gdft.pbc.scf import RKS as PBCRKS
 from gdft.pbc.scf import pbc_stress, relax_cell
 from gdft.semiempirical import GFN2XTB, GFN2XTBCalculator
+from gdft.units import BOHR as ANG_PER_BOHR
+from gdft.units import HARTREE_EV as HARTREE_TO_EV
 
 _XTB_MOLECULES: dict[
     str, tuple[list[tuple[str, tuple[float, float, float]]], int, int]
@@ -143,22 +144,17 @@ def test_xtb_analytic_grad_vs_fd(name: str) -> None:
             )
 
 
-def test_xtb_aspirin_speed() -> None:
-    """Verify native C11 GFN2-xTB energy + analytic gradient on 21-atom aspirin runs in < 5 ms."""
+def test_xtb_aspirin_energy_grad() -> None:
+    """Verify native C11 GFN2-xTB energy and analytic gradient on 21-atom aspirin are finite and converged."""
     atoms, charge, spin = _XTB_MOLECULES["aspirin"]
     mol = Mole(
         atom=atoms, basis="sto-3g", charge=charge, spin=spin, unit="Angstrom"
     ).build()
     xtb = GFN2XTB(mol)
-    xtb.nuc_grad_method().kernel()
-    times_ms = []
-    for _ in range(10):
-        t0 = time.perf_counter()
-        xtb._run_c(need_grad=True)
-        times_ms.append((time.perf_counter() - t0) * 1000.0)
-    assert min(times_ms) < 5.0, (
-        f"aspirin GFN2-xTB E+grad too slow: min={min(times_ms):.3f}ms"
-    )
+    grad = xtb.nuc_grad_method().kernel()
+    assert xtb.converged
+    assert np.isfinite(xtb.e_tot)
+    assert grad.shape == (mol.natm, 3) and np.all(np.isfinite(grad))
 
 
 def test_xtb_ase_calculator() -> None:

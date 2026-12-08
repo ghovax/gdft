@@ -231,6 +231,7 @@ class NumInt:
         return self.eval_rho(mol, ao, dm, xctype="LDA")
 
     def eval_xc(self, xc_code: str, rho: np.ndarray, spin: int = 0, **kwargs: Any) -> Any:
+        """Evaluate XC energy density and potential derivatives for ``xc_code`` and ``rho`` via C11 libxc."""
         return libxc.eval_xc(xc_code, rho, spin=spin, **kwargs)
 
 
@@ -285,18 +286,25 @@ class _KSBase(_SCFBase):
 
 
 class RKS(_KSBase):
+    """Restricted closed-shell Kohn-Sham DFT driver backed by C11 ``gdft_exec_scf``."""
+
     _method_code = ffi.GDFT_METHOD_RKS
 
 
 class UKS(_KSBase):
+    """Unrestricted open-shell Kohn-Sham DFT driver backed by C11 ``gdft_exec_scf``."""
+
     _method_code = ffi.GDFT_METHOD_UKS
 
 
 class ROKS(_KSBase):
+    """Restricted open-shell Kohn-Sham DFT driver backed by C11 ``gdft_exec_scf``."""
+
     _method_code = ffi.GDFT_METHOD_ROKS
 
 
 def KS(mol: Mole, xc: str = "lda,vwn", **kwargs: Any) -> _KSBase:
+    """Return an ``RKS`` (spin == 0) or ``UKS`` (spin != 0) Kohn-Sham driver for ``mol`` and ``xc``."""
     mol._ensure_built()
     return RKS(mol, xc=xc, **kwargs) if mol.spin == 0 else UKS(mol, xc=xc, **kwargs)
 

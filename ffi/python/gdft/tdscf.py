@@ -188,14 +188,20 @@ class _TDBase:
 
 
 class TDA(_TDBase):
+    """Tamm-Dancoff approximation (TDA) excited-state driver backed by C11 ``gdft_exec_td``."""
+
     _is_tda = True
 
 
 class TDHF(_TDBase):
+    """Full time-dependent Hartree-Fock (TDHF/RPA) excited-state driver backed by C11 ``gdft_exec_td``."""
+
     _is_tda = False
 
 
 class TDDFT(_TDBase):
+    """Full time-dependent DFT (TDDFT) excited-state driver backed by C11 ``gdft_exec_td``."""
+
     _is_tda = False
 
 
@@ -209,22 +215,12 @@ uhf = SimpleNamespace(TDA=TDA, TDHF=TDHF, CIS=CIS, RPA=RPA)
 rks = SimpleNamespace(TDA=TDA, TDDFT=TDDFT, dRPA=dRPA, dTDA=dTDA)
 uks = SimpleNamespace(TDA=TDA, TDDFT=TDDFT, dRPA=dRPA, dTDA=dTDA)
 
-__all__ = ["CIS", "RPA", "TDA", "TDDFT", "TDHF", "dRPA", "dTDA", "rhf", "rks", "uhf", "uks"]
-
 
 _C_DBL_P = ctypes.POINTER(ctypes.c_double)
 _C_INT_P = ctypes.POINTER(ctypes.c_int)
 
 
-class _Adc2Cfg(ctypes.Structure):
-    _fields_ = [
-        ("nstates", ctypes.c_int),
-        ("triplet", ctypes.c_int),
-        ("frozen", ctypes.c_int),
-        ("max_cycle", ctypes.c_int),
-        ("max_macro", ctypes.c_int),
-        ("conv_tol", ctypes.c_double),
-    ]
+_Adc2Cfg = ffi.gdft_adc2_cfg
 
 
 _SOC_MODES = {"bp1e": 0, "zeff": 1, "somf": 2}
@@ -306,42 +302,9 @@ def _bind_adc_soc() -> Any:
 
 
 def _lookup_p1vxp1(cart: bool) -> int:
-    if cart in _CINT_P1VXP1_CACHE:
-        return _CINT_P1VXP1_CACHE[cart]
-    sym = "int2e_p1vxp1_cart" if cart else "int2e_p1vxp1_sph"
-    addr = 0
-    for loader in (require_lib_g16, require_lib_gdft):
-        try:
-            lib = loader()
-            if hasattr(lib, sym):
-                addr = int(ctypes.cast(getattr(lib, sym), ctypes.c_void_p).value or 0)
-                if addr:
-                    break
-        except (AttributeError, OSError):
-            continue
-    if not addr:
-        import os
-        import pathlib
-        import sys
+    from ._intor import lookup_cint_symbol
 
-        ext = ".dylib" if sys.platform == "darwin" else ".so"
-        cands = [
-            pathlib.Path.home() / ".cache/gdft/kernels/lib" / f"libcint{ext}",
-            pathlib.Path(os.environ.get("GDFT_LIB_DIR", "")) / f"libcint{ext}",
-            pathlib.Path(__file__).resolve().parent / "_libs" / f"libcint{ext}",
-        ]
-        for p in cands:
-            if p.is_file():
-                try:
-                    cl = ctypes.CDLL(str(p))
-                    if hasattr(cl, sym):
-                        addr = int(ctypes.cast(getattr(cl, sym), ctypes.c_void_p).value or 0)
-                        if addr:
-                            break
-                except OSError:
-                    pass
-    _CINT_P1VXP1_CACHE[cart] = addr
-    return addr
+    return lookup_cint_symbol("int2e_p1vxp1_cart" if cart else "int2e_p1vxp1_sph")
 
 
 class ADC2:
@@ -435,13 +398,16 @@ class ADC2:
         tdip = np.zeros((ns, 3), dtype=np.float64)
         r2n = np.zeros(ns, dtype=np.float64)
         conv = ctypes.c_int(0)
+        from .scf import _resolve_nthreads
+
+        nth = max(_resolve_nthreads(getattr(self._scf, "nthreads", 0)), 1)
         rc = lib.gdft_adc2_df(
             ctypes.cast(job.bl, ctypes.c_void_p),
             naux,
             nao,
             nocc,
             nvirt,
-            int(job.nthreads) if job.nthreads > 0 else 1,
+            nth,
             facs.ctypes.data_as(_C_DBL_P),
             c_occ.ctypes.data_as(_C_DBL_P),
             c_virt.ctypes.data_as(_C_DBL_P),
@@ -515,13 +481,16 @@ def td_xy(
     tda: bool = True,
     frozen: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray]:
-    """Solve closed-shell TDA or RPA/TDDFT roots in C11 and return (energies_ha, X, Y)."""
+    """Solve closed-shell TDA or RPA/TDDFT roots in C11 and return (energies_ha, X, Y, mo_coeff)."""
     from ._intor import _init_c_job
 
     if not mf.converged or mf.mo_coeff is None:
         mf.kernel()
     mol = mf.mol
+    from .scf import _resolve_nthreads
+
     job, _kj, _kb, _ka = _init_c_job(mol)
+    job.nthreads = max(_resolve_nthreads(getattr(mf, "nthreads", 0)), 1)
     nocc = mol.nelectron // 2
     nmo = int(mf.mo_coeff.shape[1]) if mf.mo_coeff is not None else int(mol.nao)
     o_act = nocc - int(frozen)
@@ -615,7 +584,10 @@ def soc_matrix(
     soc_im = np.zeros((n_rows, n_trip, 3), dtype=np.float64)
     soc_rms = np.zeros((n_rows, n_trip), dtype=np.float64)
 
+    from .scf import _resolve_nthreads
+
     job, _kj, _kb, _ka = _init_c_job(mf.mol)
+    nth = max(_resolve_nthreads(getattr(mf, "nthreads", 0)), 1)
     lib = _bind_adc_soc()
     rc = lib.gdft_soc_st(
         ctypes.cast(job.bl, ctypes.c_void_p),
@@ -625,7 +597,7 @@ def soc_matrix(
         n_sing,
         n_trip,
         1 if include_s0 else 0,
-        int(job.nthreads) if job.nthreads > 0 else 1,
+        nth,
         c_occ.ctypes.data_as(_C_DBL_P),
         c_virt.ctypes.data_as(_C_DBL_P),
         h_so.ctypes.data_as(_C_DBL_P),
@@ -644,3 +616,24 @@ def soc_matrix(
 
 ADC = ADC2
 SOC = soc_matrix
+
+
+__all__ = [
+    "ADC",
+    "ADC2",
+    "CIS",
+    "RPA",
+    "SOC",
+    "TDA",
+    "TDDFT",
+    "TDHF",
+    "dRPA",
+    "dTDA",
+    "rhf",
+    "rks",
+    "soc_ao_ints",
+    "soc_matrix",
+    "td_xy",
+    "uhf",
+    "uks",
+]

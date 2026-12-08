@@ -12,6 +12,7 @@ from gdft import _ffi as ffi
 from gdft._bridge import c_str, require_lib_g16, require_lib_gdft
 from gdft._intor import _init_c_job
 from gdft.tdscf import td_xy
+from gdft.units import AMU_ME, BOHR
 from pyscf import gto
 
 _FS_AU = 41.341373335
@@ -240,7 +241,7 @@ def test_bomd_nve_conservation() -> None:
     drift_h2 = float(np.max(np.abs(e_tot_h2 - e_tot_h2[0])))
     assert drift_h2 < 1e-5, f"H2 NVE drift {drift_h2:.3e} >= 1e-5 Ha"
     # COM must remain stationary
-    com0 = np.array([0.0, 0.0, 0.73 / 0.529177210903 * 0.5])
+    com0 = np.array([0.0, 0.0, 0.73 / BOHR * 0.5])
     assert np.max(np.abs(np.mean(xyz_h2, axis=0) - com0)) < 1e-10
 
     # H2O NVE over 30 steps at dt = 10 au
@@ -279,7 +280,7 @@ def test_bomd_nvt_csvr_langevin() -> None:
         assert float(np.mean(temps)) > 50.0
         assert float(np.mean(temps)) < 1200.0
         # Zero COM drift preserved
-        com0 = np.array([0.0, 0.0, 0.74 / 0.529177210903 * 0.5])
+        com0 = np.array([0.0, 0.0, 0.74 / BOHR * 0.5])
         assert np.max(np.abs(np.mean(xyz_out, axis=0) - com0)) < 1e-10
 
 
@@ -456,7 +457,7 @@ def test_fssh_rk4_norm_hops() -> None:
                     nac_p[(i * nst + j) * dof + k] = d[i, j] if k == 0 else 0.0
         return 0
 
-    mass_amu = np.array([2000.0 / 1822.888486209], dtype=np.float64)  # 2000 a.u.
+    mass_amu = np.array([2000.0 / AMU_ME], dtype=np.float64)  # 2000 a.u.
     xyz0 = np.array([-5.0, 0.0, 0.0], dtype=np.float64)
 
     # Pure RK4 norm conservation (edc_c = -1.0 disables decoherence) with -75 Ha energy offset

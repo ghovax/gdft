@@ -32,6 +32,7 @@ class Properties:
         return f"<gdft.prop.{type(self).__name__} natm={self.mol.natm} flags={self.flags}>"
 
     def kernel(self) -> Any:
+        """Run the C11 molecular properties kernel and populate dipole, quadrupole, charges, and shielding."""
         self.mf.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self.mf._c_cfg()
@@ -67,8 +68,10 @@ class Properties:
         }
 
     def run(self) -> Properties:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Instantiate and return ``cls(self, *args, **kwargs)`` following the PySCF convention."""
         return cls(self, *args, **kwargs)

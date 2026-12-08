@@ -9,9 +9,9 @@ from typing import Any
 import numpy as np
 
 from .interop import GDFTDLPackTensor, as_dlpack, batch_run
+from .units import BOHR as _BOHR_TO_ANG
+from .units import HARTREE_EV as _HA_TO_EV
 
-_BOHR_TO_ANG = 0.529177210903
-_HA_TO_EV = 27.211386245988
 _HA_BOHR_TO_MEV_ANG = (_HA_TO_EV * 1000.0) / _BOHR_TO_ANG
 
 
@@ -19,25 +19,31 @@ def _pair_features_jac(coords: np.ndarray, r_centers: np.ndarray, width: float) 
     """Rotationally/translationally invariant radial pair-basis features phi(R) and exact dphi/dR."""
     natm = coords.shape[0]
     n_rbf = r_centers.shape[0]
-    pairs = [(i, j) for i in range(natm) for j in range(i + 1, natm)]
-    n_feat = len(pairs) * n_rbf + 1
+    i_idx, j_idx = np.triu_indices(natm, k=1)
+    n_pairs = int(i_idx.shape[0])
+    n_feat = n_pairs * n_rbf + 1
     phi = np.zeros(n_feat, dtype=np.float64)
     dphi = np.zeros((n_feat, natm, 3), dtype=np.float64)
     phi[-1] = 1.0
+    if n_pairs == 0:
+        return phi, dphi
     inv_w2 = 1.0 / (width * width)
-    for idx, (i, j) in enumerate(pairs):
-        vec = coords[i] - coords[j]
-        r = float(np.linalg.norm(vec))
-        if r < 1.0e-12:
-            continue
-        u = vec / r
-        diff = r - r_centers
-        vals = np.exp(-0.5 * inv_w2 * diff * diff)
-        dvals = -inv_w2 * diff * vals
-        s0 = idx * n_rbf
-        phi[s0 : s0 + n_rbf] = vals
-        dphi[s0 : s0 + n_rbf, i, :] += dvals[:, None] * u[None, :]
-        dphi[s0 : s0 + n_rbf, j, :] -= dvals[:, None] * u[None, :]
+    vec = coords[i_idx] - coords[j_idx]
+    r = np.linalg.norm(vec, axis=1)
+    valid = r >= 1.0e-12
+    if not np.any(valid):
+        return phi, dphi
+    u = np.zeros_like(vec)
+    u[valid] = vec[valid] / r[valid, None]
+    diff = r[:, None] - r_centers[None, :]
+    vals = np.where(valid[:, None], np.exp(-0.5 * inv_w2 * diff * diff), 0.0)
+    dvals = -inv_w2 * diff * vals
+    phi[: n_pairs * n_rbf] = vals.reshape(-1)
+    grad = dvals[:, :, None] * u[:, None, :]
+    dphi_view = dphi[: n_pairs * n_rbf].reshape(n_pairs, n_rbf, natm, 3)
+    pair_rows = np.arange(n_pairs)
+    dphi_view[pair_rows, :, i_idx, :] += grad
+    dphi_view[pair_rows, :, j_idx, :] -= grad
     return phi, dphi
 
 
@@ -55,6 +61,7 @@ class ActiveLearningStats:
 
     @property
     def surrogate_hit_rate(self) -> float:
+        """Return the fraction of active-learning steps served by the ML surrogate without QM fallback."""
         return (self.n_surrogate_hits / self.n_steps) if self.n_steps > 0 else 0.0
 
 
@@ -622,7 +629,7 @@ class LocalHybridMLXC:
         self.mo_energy: np.ndarray | None = None
 
     def run(self) -> float:
-        """Run restricted local-hybrid ML-XC SCF with Pulay DIIS and return total energy."""
+        """Run restricted local-hybrid ML-XC SCF delegating J/K and grid/EX_HF evaluation to C11 kernels."""
         from scipy.linalg import eigh
 
         from . import scf as _scf
@@ -678,7 +685,8 @@ class LocalHybridMLXC:
             m = len(fock_hist)
             if m >= 2:
                 bmat = np.empty((m + 1, m + 1), dtype=np.float64)
-                bmat[:m, :m] = [[float(np.dot(err_hist[i], err_hist[j])) for j in range(m)] for i in range(m)]
+                err_mat = np.asarray(err_hist, dtype=np.float64)
+                bmat[:m, :m] = err_mat @ err_mat.T
                 bmat[m, :m] = -1.0
                 bmat[:m, m] = -1.0
                 bmat[m, m] = 0.0

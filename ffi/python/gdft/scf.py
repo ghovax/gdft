@@ -1004,14 +1004,20 @@ class _SCFBase:
 
 
 class RHF(_SCFBase):
+    """Restricted closed-shell Hartree-Fock driver backed by C11 ``gdft_exec_scf``."""
+
     _method_code = ffi.GDFT_METHOD_RHF
 
 
 class UHF(_SCFBase):
+    """Unrestricted open-shell Hartree-Fock driver backed by C11 ``gdft_exec_scf``."""
+
     _method_code = ffi.GDFT_METHOD_UHF
 
 
 class ROHF(_SCFBase):
+    """Restricted open-shell Hartree-Fock driver backed by C11 ``gdft_exec_scf``."""
+
     _method_code = ffi.GDFT_METHOD_ROHF
 
 

@@ -540,3 +540,45 @@ def build_df_factors(
 
 
 __all__ = ["build_df_factors", "eval_intor", "eval_intor_by_shell", "get_blas_ptr", "mol_nao"]
+
+
+_CINT_SYM_CACHE: dict[str, int] = {}
+
+
+def lookup_cint_symbol(sym: str) -> int:
+    """Resolve a libcint symbol address through libgdft_g16, libgdft, or bundled libcint."""
+    if sym in _CINT_SYM_CACHE:
+        return _CINT_SYM_CACHE[sym]
+    addr = 0
+    for loader in (require_lib_g16, require_lib_gdft):
+        try:
+            lib = loader()
+            if hasattr(lib, sym):
+                addr = int(ctypes.cast(getattr(lib, sym), ctypes.c_void_p).value or 0)
+                if addr:
+                    break
+        except (AttributeError, OSError):
+            continue
+    if not addr:
+        import os
+        import pathlib
+        import sys
+
+        ext = ".dylib" if sys.platform == "darwin" else ".so"
+        cands = [
+            pathlib.Path.home() / ".cache/gdft/kernels/lib" / f"libcint{ext}",
+            pathlib.Path(os.environ.get("GDFT_LIB_DIR", "")) / f"libcint{ext}",
+            pathlib.Path(__file__).resolve().parent / "_libs" / f"libcint{ext}",
+        ]
+        for cand in cands:
+            if cand.is_file():
+                try:
+                    cl = ctypes.CDLL(str(cand))
+                    if hasattr(cl, sym):
+                        addr = int(ctypes.cast(getattr(cl, sym), ctypes.c_void_p).value or 0)
+                        if addr:
+                            break
+                except OSError:
+                    pass
+    _CINT_SYM_CACHE[sym] = addr
+    return addr

@@ -28,6 +28,7 @@ class Gradients:
         self.converged: bool = False
 
     def kernel(self) -> np.ndarray:
+        """Compute and return the analytic nuclear gradient ``(natm, 3)`` in Hartree/Bohr."""
         self.base.validate()
         if getattr(self.base, "_custom_xc", None) is not None and self.root == 0:
             from .dft import _run_custom_xc_grad
@@ -68,13 +69,17 @@ class Gradients:
         return f"<gdft.grad.Gradients natm={self.mol.natm} converged={self.converged}>"
 
     def run(self) -> Gradients:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Instantiate and return ``cls(self, *args, **kwargs)`` following the PySCF convention."""
         return cls(self, *args, **kwargs)
 
     def as_scanner(self) -> Any:
+        """Return a callable scanner mapping a ``Mole`` or coordinates to ``(e_tot_ha, grad_ha_bohr)``."""
+
         def _scanner(mol_or_geom: Any) -> tuple[float, np.ndarray]:
             m = mol_or_geom if hasattr(mol_or_geom, "_c_spec") else self.mol.set_geom_(mol_or_geom, inplace=False)
             b = self.base._clone_cfg()
@@ -119,6 +124,7 @@ class MP2Gradients:
         return f"<gdft.grad.MP2Gradients natm={self.mol.natm} gmax={gmax:.3e}>"
 
     def kernel(self) -> np.ndarray:
+        """Compute and return the analytic MP2 nuclear gradient ``(natm, 3)`` in Hartree/Bohr."""
         if getattr(self.base, "dlpno", False):
             from ._bridge import c_str
 
@@ -159,7 +165,7 @@ class MP2Gradients:
         if not getattr(self.base, "converged", False) and hasattr(self.base, "kernel"):
             self.base.kernel()
         self.e_tot = float(getattr(self.base, "e_tot", 0.0))
-        nth = _resolve_nthreads(getattr(self._scf, "nthreads", 0)) or 4
+        nth = max(_resolve_nthreads(getattr(self._scf, "nthreads", 0)), 1)
         self.de = mp2_vjp(self._scf, dL_dE=1.0, nthreads=nth)
         self.converged = True
         return self.de
@@ -167,13 +173,17 @@ class MP2Gradients:
     grad = kernel
 
     def run(self) -> MP2Gradients:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Instantiate and return ``cls(self, *args, **kwargs)`` following the PySCF convention."""
         return cls(self, *args, **kwargs)
 
     def as_scanner(self) -> Any:
+        """Return a callable scanner mapping a ``Mole`` or coordinates to ``(e_tot_ha, grad_ha_bohr)``."""
+
         def _scanner(mol_or_geom: Any) -> tuple[float, np.ndarray]:
             m = mol_or_geom if hasattr(mol_or_geom, "_c_spec") else self.mol.set_geom_(mol_or_geom, inplace=False)
             b = self._scf._clone_cfg()

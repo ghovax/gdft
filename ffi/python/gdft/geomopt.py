@@ -60,6 +60,7 @@ class Optimizer:
         self.mol_eq: Mole | None = None
 
     def kernel(self, guess: _SCFBase | None = None) -> Mole:
+        """Run geometry or transition-state optimization and return the converged ``Mole``."""
         self.mf.validate()
         if self.use_gpr or self.mlip_fn is not None:
             from .interop import _c_job_mf
@@ -181,6 +182,7 @@ class Optimizer:
         return f"<gdft.geomopt.Optimizer ts={self.ts} converged={self.converged} nsteps={self.nsteps}>"
 
     def run(self) -> Optimizer:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
@@ -216,6 +218,7 @@ class IRC:
         self.converged: bool = False
 
     def kernel(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Trace the intrinsic reaction coordinate path and return ``(energies_ha, coords_bohr, arc_lengths)``."""
         self.mf.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self.mf._c_cfg()
@@ -269,6 +272,7 @@ class Scan:
         self.xyz_pts: np.ndarray = np.empty((0, 0, 3), dtype=np.float64)
 
     def kernel(self) -> tuple[np.ndarray, np.ndarray]:
+        """Run the relaxed or rigid potential-energy surface scan and return ``(energies_ha, coords_bohr)``."""
         self.mf.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self.mf._c_cfg()

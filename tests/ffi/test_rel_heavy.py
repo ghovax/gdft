@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 import scipy.linalg as la
 from gdft._intor import eval_intor
+from gdft.units import HARTREE_EV, SPEED_LIGHT_AU
 from gdft.x2c import (
     _eval_spinor_1e,
     dcb_scf,
@@ -19,8 +20,8 @@ from gdft.x2c import (
 )
 from pyscf import gto, scf
 
-HA_TO_EV = 27.211386245988
-C_LIGHT = 137.03599967994
+HA_TO_EV = HARTREE_EV
+C_LIGHT = SPEED_LIGHT_AU
 
 
 def test_dcb_hbr_so() -> None:
@@ -95,12 +96,15 @@ def test_dcb_h2se_hi_agh() -> None:
         pmf.max_cycle = 80
         pmf.kernel()
 
+        from pyscf.data import nist as _pyscf_nist
+
         res = dcb_scf_cint(
             pm._atm,
             pm._bas,
             pm._env,
             pm.nelectron,
             pm.energy_nuc(),
+            light_speed=float(_pyscf_nist.LIGHT_SPEED),
             conv_tol=1e-10,
             max_cycle=80,
         )
@@ -211,7 +215,7 @@ def test_x2c_scalar_pce_hfc() -> None:
     nuc = eval_intor(gm, "int1e_nuc")
     pnucp = eval_intor(gm, "int1e_pnucp")
     n = ovlp.shape[0]
-    c = 137.035999084
+    c = SPEED_LIGHT_AU
 
     # Reference spin-free modified Dirac eigenstates.
     hd = np.zeros((2 * n, 2 * n), dtype=np.float64)

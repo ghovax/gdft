@@ -265,11 +265,13 @@ class KRKS(_PBCStressMixin, _MolRKS):
 
 
 def HF(cell: Cell, *args: Any, **kwargs: Any) -> RHF | UHF:
+    """Return a Gamma-point periodic ``RHF`` (spin == 0) or ``UHF`` (spin != 0) solver for ``cell``."""
     cell._ensure_built()
     return RHF(cell, *args, **kwargs) if cell.spin == 0 else UHF(cell, *args, **kwargs)
 
 
 def KHF(cell: Cell, *args: Any, **kwargs: Any) -> KRHF | KUHF:
+    """Return a k-point periodic ``KRHF`` (spin == 0) or ``KUHF`` (spin != 0) solver for ``cell``."""
     cell._ensure_built()
     return KRHF(cell, *args, **kwargs) if cell.spin == 0 else KUHF(cell, *args, **kwargs)
 

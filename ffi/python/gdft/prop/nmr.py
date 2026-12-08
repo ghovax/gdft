@@ -18,6 +18,7 @@ class NMR(Properties):
         super().__init__(mf, flags=ffi.GDFT_PROP_NMR, nmr_tol=conv_tol)
 
     def kernel(self) -> np.ndarray:
+        """Compute and return GIAO isotropic NMR nuclear magnetic shielding constants in ppm."""
         super().kernel()
         assert self.nmr_iso is not None
         return self.nmr_iso

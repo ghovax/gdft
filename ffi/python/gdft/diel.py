@@ -53,6 +53,7 @@ class DDHParams:
     f_scr: float
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize dielectric-dependent hybrid parameters to a plain dictionary."""
         return {
             "kind": self.kind,
             "eps_inf": self.eps_inf,
@@ -72,6 +73,7 @@ class DDHParams:
         }
 
     def to_json(self) -> str:
+        """Serialize dielectric-dependent hybrid parameters to a JSON string."""
         return json.dumps(self.to_dict())
 
 
@@ -86,6 +88,7 @@ class DielectricResult:
     log: str
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize dielectric screening results and total energy to a plain dictionary."""
         return {
             "e_tot": self.e_tot,
             "eps_rpa": self.eps_rpa,
@@ -95,6 +98,7 @@ class DielectricResult:
         }
 
     def to_json(self) -> str:
+        """Serialize dielectric screening results to a JSON string."""
         return json.dumps(self.to_dict())
 
 
@@ -108,6 +112,7 @@ class CouplingResult:
     h_eff: np.ndarray
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize projected Hamiltonian and MO overlap coupling matrices to a plain dictionary."""
         return {
             "h_proj": self.h_proj.tolist(),
             "s_mo": self.s_mo.tolist(),
@@ -116,6 +121,7 @@ class CouplingResult:
         }
 
     def to_json(self) -> str:
+        """Serialize diabatic coupling results to a JSON string."""
         return json.dumps(self.to_dict())
 
 

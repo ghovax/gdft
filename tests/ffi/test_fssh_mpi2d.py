@@ -12,6 +12,7 @@ import pytest
 from gdft import _ffi as ffi
 from gdft import gto, mp, scf
 from gdft._bridge import c_str, require_lib_g16
+from gdft.units import AMU_ME, BOHR
 
 _C_DBL_P = ctypes.POINTER(ctypes.c_double)
 _C_INT_P = ctypes.POINTER(ctypes.c_int)
@@ -315,7 +316,7 @@ def test_fssh_conical_intersection_2d_edc() -> None:
                     nac_p[(i * nst + j) * 3 + k] = nac[i, j, k]
         return 0
 
-    mass_amu = np.array([2000.0 / 1822.888486209], dtype=np.float64)
+    mass_amu = np.array([2000.0 / AMU_ME], dtype=np.float64)
     xyz0 = np.array([-3.0, 0.15, 0.0], dtype=np.float64)
     vel0 = np.array([18.0 / 2000.0, 0.0, 0.0], dtype=np.float64)
 
@@ -395,7 +396,7 @@ def test_fssh_ab_initio_lih_tddft_avoided_crossing() -> None:
         )
         assert rc == 0
         mol = gto.M(
-            atom=f"Li 0 0 {z_li * 0.529177210903}; H 0 0 {z_h * 0.529177210903}",
+            atom=f"Li 0 0 {z_li * BOHR}; H 0 0 {z_h * BOHR}",
             basis="sto-3g",
             verbose=0,
         )

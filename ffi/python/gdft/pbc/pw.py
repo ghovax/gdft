@@ -349,19 +349,14 @@ def _parse_atoms(atoms: Any) -> tuple[np.ndarray, np.ndarray]:
     """Convert atom list [(sym_or_Z, (x, y, z)), ...] into contiguous (z, xyz) arrays in Bohr."""
     if not atoms:
         return np.zeros(0, dtype=np.int32), np.zeros((0, 3), dtype=np.float64)
-    zs: list[int] = []
-    coords: list[list[float]] = []
-    for entry in atoms:
-        sym, pos = entry
-        if isinstance(sym, (int, np.integer)):
-            zs.append(int(sym))
-        else:
-            key = str(sym).strip().capitalize()
-            if key not in _SYM_Z:
-                raise GDFTValidationError(f"unsupported element '{sym}'", code=ffi.GDFT_ERR_PARAM, field="atoms")
-            zs.append(_SYM_Z[key])
-        coords.append([float(pos[0]), float(pos[1]), float(pos[2])])
-    return np.ascontiguousarray(zs, dtype=np.int32), np.ascontiguousarray(coords, dtype=np.float64)
+    from ..gto import _parse_atoms as _gto_parse_atoms
+
+    norm = [(str(s) if not isinstance(s, (int, np.integer)) else int(s), pos) for s, pos in atoms]
+    try:
+        zs, xyz, _ = _gto_parse_atoms(norm, "Bohr")
+    except GDFTValidationError as exc:
+        raise GDFTValidationError(str(exc), code=ffi.GDFT_ERR_PARAM, field="atoms") from exc
+    return np.ascontiguousarray(zs, dtype=np.int32), np.ascontiguousarray(xyz, dtype=np.float64)
 
 
 def ibz_reduce(

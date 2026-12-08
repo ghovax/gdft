@@ -12,9 +12,10 @@ from gdft.pbc.dfpt import DFPT, bz_path_3d
 from gdft.pbc.gto import Cell
 from gdft.pbc.gw import KGW
 from gdft.pbc.mp import _init_pbc_c_job
+from gdft.units import AMU_ME, HARTREE_CM
 
-_AMU_ME = 1822.888486209
-_HA_CM = 219474.6313632
+_AMU_ME = AMU_ME
+_HA_CM = HARTREE_CM
 
 
 def _pbc_force(cell: Cell, xyz_bohr: np.ndarray, nthreads: int = 2) -> np.ndarray:

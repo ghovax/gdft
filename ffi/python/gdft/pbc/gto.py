@@ -68,6 +68,7 @@ class Cell(Mole):
         self._n_tv = 0
 
     def build(self, **kwargs: Any) -> Cell:
+        """Validate and build the periodic ``Cell`` with lattice vectors ``a`` and periodicity ``dimension``."""
         if "a" in kwargs:
             self.a = kwargs.pop("a")
         if "dimension" in kwargs:
@@ -126,6 +127,7 @@ class Cell(Mole):
         return spec, keep
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize the periodic ``Cell`` including lattice vectors and periodicity dimension to a dictionary."""
         d = super().to_dict()
         d["a"] = self.lattice_vectors().tolist()
         d["dimension"] = int(self._n_tv)

@@ -143,6 +143,7 @@ class CCSD:
             require_lib_gdft().gdft_cc_res_free(ctypes.byref(out))
 
     def kernel(self) -> tuple[float, Any, Any]:
+        """Run the C11 coupled-cluster or CI calculation and return ``(e_corr, t1, t2)`` in Hartree."""
         self.e_hf, self.e_corr, self.e_tot, self.converged, self.exc_ha = self._exec_kind(self._cc_kind)
         return self.e_corr, None, None
 
@@ -150,13 +151,16 @@ class CCSD:
         return f"<gdft.cc.{type(self).__name__} frozen={self.frozen} converged={self.converged} e_tot={self.e_tot:.8f}>"
 
     def run(self) -> CCSD:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Instantiate and return ``cls(self, *args, **kwargs)`` following the PySCF convention."""
         return cls(self, *args, **kwargs)
 
     def nuc_grad_method(self) -> Any:
+        """Return a nuclear gradient driver bound to the underlying reference SCF object."""
         from . import grad
 
         return grad.Gradients(self._scf)
@@ -164,11 +168,14 @@ class CCSD:
     Gradients = nuc_grad_method
 
     def Hessian(self, *, temp_k: float = 298.15, press_atm: float = 1.0) -> Any:
+        """Return an analytic Hessian driver bound to the underlying reference SCF object."""
         from . import hessian
 
         return hessian.Hessian(self._scf, temp_k=temp_k, press_atm=press_atm)
 
     def as_scanner(self) -> Any:
+        """Return a callable geometry scanner mapping a ``Mole`` or coordinates to total energy in Hartree."""
+
         def _scanner(mol_or_geom: Mole | Any) -> float:
             m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
             mf_clone = self._scf._clone_cfg()
@@ -222,30 +229,44 @@ class CCSD:
 
 
 class CCSDT(CCSD):
+    """Full coupled-cluster singles, doubles, and triples (CCSDT) driver backed by C11 kernels."""
+
     _cc_kind = ffi.GDFT_CC_CCSDT
 
 
 class CISD(CCSD):
+    """Configuration interaction singles and doubles (CISD) driver backed by C11 kernels."""
+
     _cc_kind = ffi.GDFT_CC_CISD
 
 
 class QCISD(CCSD):
+    """Quadratic configuration interaction singles and doubles (QCISD) driver backed by C11 kernels."""
+
     _cc_kind = ffi.GDFT_CC_QCISD
 
 
 class QCISDT(CCSD):
+    """Quadratic CI singles, doubles, and triples (QCISDT) driver backed by C11 kernels."""
+
     _cc_kind = ffi.GDFT_CC_QCISDT
 
 
 class MP3(CCSD):
+    """Third-order Moller-Plesset perturbation theory (MP3) driver backed by C11 kernels."""
+
     _cc_kind = ffi.GDFT_CC_MP3
 
 
 class MP4(CCSD):
+    """Fourth-order Moller-Plesset perturbation theory (MP4) driver backed by C11 kernels."""
+
     _cc_kind = ffi.GDFT_CC_MP4
 
 
 class MP4SDQ(CCSD):
+    """Fourth-order Moller-Plesset SDQ perturbation theory (MP4SDQ) driver backed by C11 kernels."""
+
     _cc_kind = ffi.GDFT_CC_MP4SDQ
 
 

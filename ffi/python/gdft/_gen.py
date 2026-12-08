@@ -38,6 +38,7 @@ PRIM_MAP = {
 
 
 def preprocess(header: P.Path, includes: list[P.Path]) -> str:
+    """Run the C preprocessor on ``header`` with ``includes`` and return expanded source text."""
     cmd = ["cc", "-E", "-P", "-D__attribute__(x)="]
     for inc in includes:
         cmd.extend(["-I", str(inc)])
@@ -47,6 +48,7 @@ def preprocess(header: P.Path, includes: list[P.Path]) -> str:
 
 
 def split_top_decls(src: str) -> list[str]:
+    """Split a C struct or file body into top-level declarations respecting brace nesting."""
     out, cur, depth = [], [], 0
     for ch in src:
         cur.append(ch)
@@ -63,12 +65,14 @@ def split_top_decls(src: str) -> list[str]:
 
 
 def clean_type(t: str) -> str:
+    """Strip C type qualifiers (``const``, ``volatile``, ``restrict``) and normalize whitespace."""
     t = re.sub(r"\b(const|volatile|restrict|__restrict__)\b", "", t)
     t = re.sub(r"\s+", " ", t).strip()
     return t
 
 
 def ctype_for(t: str, enums: set[str], structs: set[str], fnptrs: set[str]) -> str:
+    """Map a C type string ``t`` to its corresponding ``ctypes`` expression string."""
     t = clean_type(t)
     if t in ("void *", "const void *"):
         return "ctypes.c_void_p"
@@ -95,6 +99,7 @@ def ctype_for(t: str, enums: set[str], structs: set[str], fnptrs: set[str]) -> s
 
 
 def parse_enums(src: str) -> dict[str, int]:
+    """Extract all C ``enum`` constant names and integer values from preprocessed source ``src``."""
     consts: dict[str, int] = {}
     for body in re.findall(r"\benum(?:\s+\w+)?\s*\{([^}]*)\}", src, re.DOTALL):
         val = 0
@@ -120,6 +125,7 @@ def parse_enums(src: str) -> dict[str, int]:
 def parse_fields(
     body: str, consts: dict[str, int], enums: set[str], structs: set[str], fnptrs: set[str]
 ) -> list[tuple[str, str]]:
+    """Parse C struct body declarations into a list of ``(field_name, ctype_expr)`` tuples."""
     fields: list[tuple[str, str]] = []
     for stmt in split_top_decls(body):
         stmt = stmt.strip().rstrip(";").strip()
@@ -158,6 +164,7 @@ def parse_fields(
 
 
 def generate() -> str:
+    """Generate the complete ``ffi/python/gdft/_ffi.py`` bindings source from C headers."""
     includes = [ROOT / "include", ROOT / "include/gdft", ROOT / "app/g16"]
     pp_gdft = preprocess(ROOT / "include/gdft.h", includes)
     pp_posthf = preprocess(ROOT / "include/gdft/gdft_posthf.h", includes)
@@ -323,6 +330,7 @@ def generate() -> str:
 
 
 def main() -> None:
+    """CLI entry point that regenerates ``ffi/python/gdft/_ffi.py`` in place."""
     out = ROOT / "ffi/python/gdft/_ffi.py"
     out.write_text(generate())
     print(f"Generated {out}")

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
-from ._bridge import ANG_PER_BOHR, DEBYE_PER_AU, HARTREE_TO_EV
 from .dft import RKS, UKS
 from .gto import Mole
 from .scf import RHF, UHF, _SCFBase
+from .units import AU_DEBYE as DEBYE_PER_AU
+from .units import BOHR as ANG_PER_BOHR
+from .units import HARTREE_EV as HARTREE_TO_EV
 
 try:
     from ase.calculators.calculator import Calculator, all_changes
@@ -88,6 +90,7 @@ class GDFTCalculator(Calculator):
     def calculate(
         self, atoms: Any = None, properties: list[str] | None = None, system_changes: Any = all_changes
     ) -> None:
+        """Evaluate energy (eV), forces (eV/Angstrom), dipole (e*Angstrom), and charges for ASE ``atoms``."""
         super().calculate(atoms, properties or ["energy"], system_changes)
         props = set(properties or ["energy"])
         mf = self._build_mf(atoms)
@@ -105,3 +108,72 @@ class GDFTCalculator(Calculator):
 __all__ = ["DEBYE_PER_AU", "GDFTCalculator"]
 
 GdftCalculator = GDFTCalculator
+
+
+class GFN2XTBCalculator(Calculator):
+    """ASE Calculator backed by native C11 GFN2-xTB (energy in eV, forces in eV/Angstrom, dipole in e*Angstrom)."""
+
+    implemented_properties: ClassVar[list[str]] = ["energy", "forces", "dipole", "charges"]
+
+    def __init__(
+        self,
+        *,
+        charge: int = 0,
+        spin: int = 0,
+        max_iter: int = 120,
+        etol: float = 1e-11,
+        qtol: float = 1e-10,
+        temp_k: float = 0.0,
+        nthreads: int = 1,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(
+            charge=charge,
+            spin=spin,
+            max_iter=max_iter,
+            etol=etol,
+            qtol=qtol,
+            temp_k=temp_k,
+            nthreads=nthreads,
+            **kwargs,
+        )
+
+    def calculate(
+        self,
+        atoms: Any = None,
+        properties: list[str] | None = None,
+        system_changes: Any = all_changes,
+    ) -> None:
+        """Evaluate GFN2-xTB energy (eV), forces (eV/Ang), dipole (e*Ang), and charges for ASE ``atoms``."""
+        from .semiempirical import GFN2XTB
+
+        super().calculate(atoms, properties or ["energy"], system_changes)
+        props = set(properties or ["energy"])
+        syms = atoms.get_chemical_symbols()
+        pos = atoms.get_positions()
+        p = self.parameters
+        mol = Mole(
+            atom=[(s, tuple(r)) for s, r in zip(syms, pos, strict=True)],
+            basis="sto-3g",
+            charge=int(p["charge"]),
+            spin=int(p["spin"]),
+            unit="Angstrom",
+        ).build()
+        xtb = GFN2XTB(
+            mol,
+            max_iter=int(p["max_iter"]),
+            etol=float(p["etol"]),
+            qtol=float(p["qtol"]),
+            temp_k=float(p["temp_k"]),
+            nthreads=int(p["nthreads"]),
+        )
+        need_forces = "forces" in props
+        xtb._run_c(need_grad=need_forces)
+        self.results["energy"] = float(xtb.e_tot) * HARTREE_TO_EV
+        self.results["charges"] = xtb.mulliken_charges()
+        self.results["dipole"] = xtb.dip_moment(unit="AU") * ANG_PER_BOHR
+        if need_forces and xtb._grad is not None:
+            self.results["forces"] = -xtb._grad * (HARTREE_TO_EV / ANG_PER_BOHR)
+
+
+__all__ = ["GDFTCalculator", "GFN2XTBCalculator"]

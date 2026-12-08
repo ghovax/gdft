@@ -4,16 +4,17 @@ from __future__ import annotations
 
 import ctypes
 import re
-from typing import Any, ClassVar
+from typing import Any
 
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import ANG_PER_BOHR, DEBYE_PER_AU, HARTREE_TO_EV, require_lib_gdft
+from ._bridge import require_lib_gdft
 from ._intor import get_blas_ptr
 from .errors import GDFTError, GDFTValidationError
 from .g16 import eval_mem
 from .gto import Mole
+from .units import AU_DEBYE as DEBYE_PER_AU
 
 _RE_SCF = re.compile(r"SCF Done:\s+E\([^)]+\)\s*=\s*([+-]?\d+\.\d+(?:[Ee][+-]?\d+)?)")
 _RE_DIP = re.compile(r"X=\s*([+-]?\d+\.\d+)\s+Y=\s*([+-]?\d+\.\d+)\s+Z=\s*([+-]?\d+\.\d+)\s+Tot=")
@@ -121,13 +122,16 @@ class PM7:
         return self.e_tot
 
     def run(self) -> PM7:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
     def energy_tot(self) -> float:
+        """Return the converged PM7 total electronic energy in Hartree."""
         return self.e_tot
 
     def dip_moment(self, unit: str = "Debye") -> np.ndarray:
+        """Return the PM7 molecular dipole moment vector in ``unit`` (``"Debye"`` default or ``"AU"``)."""
         if self._dip_debye is None:
             raise GDFTValidationError("PM7 has not been run yet", code=ffi.GDFT_ERR_STATE, field="pm7")
         u = unit.strip().lower()
@@ -138,6 +142,7 @@ class PM7:
         raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
 
     def nuc_grad_method(self) -> _PM7Gradients:
+        """Return an analytic nuclear gradient driver for this PM7 calculation."""
         return _PM7Gradients(self)
 
     Gradients = nuc_grad_method
@@ -158,41 +163,25 @@ class _UnsupportedNDDO:
 
 
 class PM6(_UnsupportedNDDO):
+    """PM6 semiempirical placeholder raising ``GDFTValidationError`` until native parameters are added."""
+
     _method_name = "PM6"
 
 
 class AM1(_UnsupportedNDDO):
+    """AM1 semiempirical placeholder raising ``GDFTValidationError`` until native parameters are added."""
+
     _method_name = "AM1"
 
 
 class MNDO(_UnsupportedNDDO):
+    """MNDO semiempirical placeholder raising ``GDFTValidationError`` until native parameters are added."""
+
     _method_name = "MNDO"
 
 
-class _XtbCfg(ctypes.Structure):
-    _fields_ = [
-        ("charge", ctypes.c_int),
-        ("spin", ctypes.c_int),
-        ("max_iter", ctypes.c_int),
-        ("nthreads", ctypes.c_int),
-        ("etol", ctypes.c_double),
-        ("qtol", ctypes.c_double),
-        ("temp_k", ctypes.c_double),
-    ]
-
-
-class _XtbRes(ctypes.Structure):
-    _fields_ = [
-        ("e_tot", ctypes.c_double),
-        ("e_h0", ctypes.c_double),
-        ("e_scc", ctypes.c_double),
-        ("e_rep", ctypes.c_double),
-        ("e_disp", ctypes.c_double),
-        ("dipole", ctypes.c_double * 3),
-        ("iters", ctypes.c_int),
-        ("converged", ctypes.c_int),
-        ("nao", ctypes.c_int),
-    ]
+_XtbCfg = ffi.gdft_xtb_cfg
+_XtbRes = ffi.gdft_xtb_res
 
 
 _XTB_FN: Any = None
@@ -380,86 +369,6 @@ class GFN2XTB:
 XTB = GFN2XTB
 
 
-try:
-    from ase.calculators.calculator import Calculator as _ASECalculator
-    from ase.calculators.calculator import all_changes as _ase_all_changes
-except ImportError:  # pragma: no cover
-
-    class _ASECalculator:  # type: ignore[no-redef]
-        implemented_properties: ClassVar[list[str]] = []
-
-        def __init__(self, **kwargs: Any) -> None:
-            self.results: dict[str, Any] = {}
-            self.parameters: dict[str, Any] = kwargs
-
-        def calculate(self, atoms: Any = None, properties: list[str] | None = None, system_changes: Any = None) -> None:
-            self.atoms = atoms
-
-    _ase_all_changes = ["positions", "numbers", "cell", "pbc", "initial_charges", "initial_magmoms"]
-
-
-class GFN2XTBCalculator(_ASECalculator):
-    """ASE Calculator for native C11 GFN2-xTB (energy in eV, forces in eV/Angstrom)."""
-
-    implemented_properties: ClassVar[list[str]] = ["energy", "forces", "dipole", "charges"]
-
-    def __init__(
-        self,
-        *,
-        charge: int = 0,
-        spin: int = 0,
-        max_iter: int = 120,
-        etol: float = 1e-11,
-        qtol: float = 1e-10,
-        temp_k: float = 0.0,
-        nthreads: int = 1,
-        **kwargs: Any,
-    ) -> None:
-        super().__init__(
-            charge=charge,
-            spin=spin,
-            max_iter=max_iter,
-            etol=etol,
-            qtol=qtol,
-            temp_k=temp_k,
-            nthreads=nthreads,
-            **kwargs,
-        )
-
-    def calculate(
-        self,
-        atoms: Any = None,
-        properties: list[str] | None = None,
-        system_changes: Any = _ase_all_changes,
-    ) -> None:
-        """Evaluate GFN2-xTB energy (eV), forces (eV/Ang), dipole (e*Ang), and charges for ASE ``atoms``."""
-        super().calculate(atoms, properties or ["energy"], system_changes)
-        props = set(properties or ["energy"])
-        syms = atoms.get_chemical_symbols()
-        pos = atoms.get_positions()
-        p = self.parameters
-        mol = Mole(
-            atom=[(s, tuple(r)) for s, r in zip(syms, pos, strict=True)],
-            basis="sto-3g",
-            charge=int(p["charge"]),
-            spin=int(p["spin"]),
-            unit="Angstrom",
-        ).build()
-        xtb = GFN2XTB(
-            mol,
-            max_iter=int(p["max_iter"]),
-            etol=float(p["etol"]),
-            qtol=float(p["qtol"]),
-            temp_k=float(p["temp_k"]),
-            nthreads=int(p["nthreads"]),
-        )
-        need_forces = "forces" in props
-        xtb._run_c(need_grad=need_forces)
-        self.results["energy"] = float(xtb.e_tot) * HARTREE_TO_EV
-        self.results["charges"] = xtb.mulliken_charges()
-        self.results["dipole"] = xtb.dip_moment(unit="AU") * ANG_PER_BOHR
-        if need_forces and xtb._grad is not None:
-            self.results["forces"] = -xtb._grad * (HARTREE_TO_EV / ANG_PER_BOHR)
-
+from .ase import GFN2XTBCalculator
 
 __all__ = ["AM1", "GFN2XTB", "MNDO", "PM6", "PM7", "XTB", "GFN2XTBCalculator"]

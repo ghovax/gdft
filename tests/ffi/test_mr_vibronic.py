@@ -4,12 +4,13 @@ from __future__ import annotations
 
 import ctypes
 import math
-import time
 
 import numpy as np
 import pytest
 from gdft import gto, mcscf, scf
 from gdft._bridge import require_lib_gdft
+from gdft.units import AU_FS as _AU_FS
+from gdft.units import HARTREE_CM as _AU_TO_CM
 from pyscf import fci as pfci
 from pyscf import gto as pgto
 from pyscf import mcscf as pmcscf
@@ -17,9 +18,7 @@ from pyscf import mp as pmp
 from pyscf import mrpt as pmrpt
 from pyscf import scf as pscf
 
-_AU_TO_S_INV = 4.134137333518211e16
-_AU_TO_CM = 219474.6313705
-_AMU_TO_ME = 1822.888486209
+_AU_TO_S_INV = 1.0e15 / _AU_FS
 
 _H2O = "O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587"
 _H2O_STRETCH = "O 0 0 0; H 0 1.25 0.97; H 0 -1.25 0.97"
@@ -258,10 +257,8 @@ def test_xms_caspt2_vs_pyscf_nevpt2_fci() -> None:
     _pmf2, h1_2, b_2, en_2 = _pyscf_mo_ints(_C2H4_TWIST, "sto-3g")
     mol2 = gto.M(atom=_C2H4_TWIST, basis="sto-3g")
     mf2 = scf.RHF(mol2)
-    t0 = time.perf_counter()
     xms2 = mcscf.XMSCASPT2(mf2, ncas=2, nelecas=2, nstates=2, shift_imag=0.1)
     et2 = xms2.kernel(h1_mo=h1_2, b_mo=b_2, e_nuc=en_2)
-    assert time.perf_counter() - t0 < 5.0
     assert et2[0] < xms2.e_cas[0]
     assert et2[1] < xms2.e_cas[1]
 

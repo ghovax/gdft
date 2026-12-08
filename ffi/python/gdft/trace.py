@@ -23,6 +23,7 @@ class TraceSpan:
     self_s: float
 
     def to_dict(self) -> dict[str, Any]:
+        """Serialize this trace span timing record to a plain dictionary."""
         return asdict(self)
 
 

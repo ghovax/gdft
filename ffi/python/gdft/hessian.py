@@ -10,7 +10,6 @@ import numpy as np
 
 from . import _ffi as ffi
 from ._bridge import (
-    CM_PER_HARTREE,
     copy_double_ptr,
     require_lib_g16,
     require_lib_gdft,
@@ -19,12 +18,14 @@ from ._intor import get_blas_ptr
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
+from .units import AMU_ME as _AMU_TO_AU
+from .units import AU_KELVIN as _AU_KELVIN
+from .units import BOHR as _BOHR_ANG
+from .units import HARTREE_CM as CM_PER_HARTREE
+from .units import HARTREE_J as _HARTREE_TO_J
 
-# CODATA physical constants matching PySCF / libgdft (atomic units)
-_AMU_TO_AU = 1822.888486209
-_KB_AU = 3.1668115634556076e-6  # Hartree / K
-_HARTREE_TO_J = 4.3597447222071e-18
-_BOHR_TO_M = 5.29177210903e-11
+_KB_AU = 1.0 / _AU_KELVIN
+_BOHR_TO_M = _BOHR_ANG * 1e-10
 _AMU_TO_KG = 1.66053906660e-27
 _PLANCK_SI = 6.62607015e-34
 _KB_SI = 1.380649e-23
@@ -74,6 +75,7 @@ class Hessian:
         return f"<gdft.hessian.Hessian natm={self.mol.natm} nmode={nmode} converged={self.converged}>"
 
     def kernel(self) -> np.ndarray:
+        """Compute and return the analytic nuclear Hessian ``(natm, natm, 3, 3)`` in Hartree/Bohr^2."""
         self.base.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self.base._c_cfg()
@@ -120,13 +122,17 @@ class Hessian:
         return self.de
 
     def run(self) -> Hessian:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Instantiate and return ``cls(self, *args, **kwargs)`` following the PySCF convention."""
         return cls(self, *args, **kwargs)
 
     def as_scanner(self) -> Any:
+        """Return a callable scanner mapping a ``Mole`` or coordinates to the nuclear Hessian in Hartree/Bohr^2."""
+
         def _scanner(mol_or_geom: Mole | Any) -> np.ndarray:
             m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
             b = self.base._clone_cfg()

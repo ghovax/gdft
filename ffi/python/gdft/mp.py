@@ -84,6 +84,7 @@ class MP2:
         self.converged: bool = False
 
     def density_fit(self, auxbasis: str | None = None) -> MP2:
+        """Enable RI/density-fitting MP2 with optional ``auxbasis`` and return ``self``."""
         self.with_df = True
         self.auxbasis = auxbasis
         return self
@@ -107,6 +108,7 @@ class MP2:
         )
 
     def kernel(self) -> tuple[float, Any]:
+        """Run C11 MP2/DF-MP2/DLPNO-MP2 and return ``(e_corr, t2)`` in Hartree."""
         self._scf.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self._scf._c_cfg()
@@ -153,13 +155,16 @@ class MP2:
         return f"<gdft.mp.{mode} frozen={self.frozen} e_corr={self.e_corr:.8f} e_tot={self.e_tot:.8f}>"
 
     def run(self) -> MP2:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel()
         return self
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Instantiate and return ``cls(self, *args, **kwargs)`` following the PySCF convention."""
         return cls(self, *args, **kwargs)
 
     def nuc_grad_method(self) -> Any:
+        """Return an analytic ``MP2Gradients`` nuclear gradient driver bound to this MP2 object."""
         from . import grad
 
         return grad.MP2Gradients(self)
@@ -184,6 +189,8 @@ class MP2:
         )
 
     def as_scanner(self) -> Any:
+        """Return a callable scanner mapping a ``Mole`` or coordinates to total MP2 energy in Hartree."""
+
         def _scanner(mol_or_geom: Mole | Any) -> float:
             m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
             mf_clone = self._scf._clone_cfg()
@@ -220,6 +227,7 @@ def DFMP2(
     tcut_pno: float = 0.0,
     tcut_pairs: float = 0.0,
 ) -> MP2:
+    """Return a density-fitted ``MP2`` solver configured with ``frozen``, ``auxbasis``, and optional DLPNO settings."""
     return MP2(
         mf,
         frozen=frozen,

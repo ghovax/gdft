@@ -29,7 +29,7 @@ from .errors import GDFTValidationError
 from .gto import Mole
 from .scf import _SCFBase
 
-_HARTREE_TO_KCAL = 627.5094740631
+_HARTREE_TO_KCAL = units.HARTREE_KCAL
 _NM_TO_ANG = 10.0
 
 
@@ -855,108 +855,6 @@ def scipy_objective(mf: _SCFBase, unit: str = "Bohr") -> Callable[[np.ndarray], 
 
 
 # PyTorch & JAX Differentiable Physics / ML Bridges
-
-
-def torch_forces(
-    mol_template: Mole,
-    xc: str | None = "b3lyp",
-    basis: str | None = None,
-    *,
-    unit: str = "Bohr",
-    **kwargs: Any,
-) -> Any:
-    """Return a differentiable ``torch.autograd.Function`` backed by compiled C11 energy and analytic gradient."""
-    try:
-        import torch
-    except ImportError as exc:
-        raise ImportError("PyTorch is required for torch_forces(); install torch.") from exc
-
-    mol_template._ensure_built()
-    state: dict[str, Any] = {"prev_mf": None}
-
-    class _GDFTTorchEnergy(torch.autograd.Function):
-        @staticmethod
-        def forward(ctx: Any, coords: Any) -> Any:
-            xyz = np.asarray(coords.detach().cpu().numpy(), dtype=np.float64)
-            e_tot, grad = _eval_grad(
-                mol_template,
-                xyz,
-                xc=xc,
-                basis=basis,
-                unit=unit,
-                state=state,
-                **kwargs,
-            )
-            grad_t = torch.as_tensor(grad, dtype=coords.dtype, device=coords.device).reshape(coords.shape)
-            ctx.save_for_backward(grad_t)
-            return torch.as_tensor(e_tot, dtype=coords.dtype, device=coords.device)
-
-        @staticmethod
-        def backward(ctx: Any, grad_output: Any) -> Any:
-            (grad_t,) = ctx.saved_tensors
-            return grad_output * grad_t
-
-        @classmethod
-        def eval_forces(cls, coords: Any) -> tuple[Any, Any]:
-            """Evaluate scalar energy and forces (-dE/dR) for a coordinate tensor."""
-            c = coords if getattr(coords, "requires_grad", False) else coords.detach().clone().requires_grad_(True)
-            energy = cls.apply(c)
-            (grad,) = torch.autograd.grad(energy, c, create_graph=False)
-            return energy, -grad
-
-    return _GDFTTorchEnergy
-
-
-def jax_grad(
-    mol_template: Mole,
-    xc: str | None = "b3lyp",
-    basis: str | None = None,
-    *,
-    unit: str = "Bohr",
-    **kwargs: Any,
-) -> Callable[[Any], Any]:
-    """Return a ``jax.custom_vjp`` callable backed by compiled C11 energy and analytic nuclear gradient."""
-    try:
-        import jax
-        import jax.numpy as jnp
-    except ImportError as exc:
-        raise ImportError("JAX is required for jax_grad(); install jax.") from exc
-
-    mol_template._ensure_built()
-    natm = mol_template.natm
-    state: dict[str, Any] = {"prev_mf": None}
-
-    def _host_cb(coords_np: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        e_tot, grad = _eval_grad(
-            mol_template,
-            np.asarray(coords_np, dtype=np.float64),
-            xc=xc,
-            basis=basis,
-            unit=unit,
-            state=state,
-            **kwargs,
-        )
-        return np.asarray(e_tot, dtype=np.float64), np.asarray(grad, dtype=np.float64).reshape(natm, 3)
-
-    out_spec = (
-        jax.ShapeDtypeStruct((), np.float64),
-        jax.ShapeDtypeStruct((natm, 3), np.float64),
-    )
-
-    @jax.custom_vjp
-    def _energy(coords: Any) -> Any:
-        e_val, _ = jax.pure_callback(_host_cb, out_spec, jnp.asarray(coords, dtype=jnp.float64))
-        return e_val
-
-    def _energy_fwd(coords: Any) -> tuple[Any, Any]:
-        e_val, g_val = jax.pure_callback(_host_cb, out_spec, jnp.asarray(coords, dtype=jnp.float64))
-        return e_val, g_val
-
-    def _energy_bwd(res: Any, g: Any) -> tuple[Any]:
-        return (g * res,)
-
-    _energy.defvjp(_energy_fwd, _energy_bwd)
-    return _energy
 
 
 # Tabular & Scientific Data Formats (Pandas / Polars / NPZ / HDF5 / XYZ / SDF / FCHK / Molden)
@@ -2081,80 +1979,6 @@ def as_dlpack(
     )
 
 
-def _mf_gjf(mf: _SCFBase) -> str:
-    """Format a Mole + SCF/DFT object as an in-memory Gaussian route string for C11 gdft_job setup."""
-    mol = mf.mol
-    xc = getattr(mf, "xc", None)
-    method = xc if xc else "hf"
-    if getattr(mf, "_method_kind", 0) in (1, 4):
-        method = f"u{method}"
-    basis = mol.basis if isinstance(mol.basis, str) else "sto-3g"
-    scf_kw = " scf=verytight" if getattr(mf, "conv_tol", 0.0) and float(mf.conv_tol) <= 1e-10 else ""
-    lines = [f"# {method}/{basis} nosymm{scf_kw}", "", "gdft", "", f"{mol.charge} {mol.spin + 1}"]
-    coords_ang = mol.atom_coords(unit="Angstrom")
-    for i in range(mol.natm):
-        sym = mol.atom_symbol(i)
-        x, y, z = coords_ang[i]
-        lines.append(f"{sym} {x:.12f} {y:.12f} {z:.12f}")
-    lines.extend(["", ""])
-    return "\n".join(lines)
-
-
-def _c_job_mf(mf: _SCFBase, nthreads: int = 1) -> tuple[ffi.gdft_job, Any, Any, Any]:
-    """Build a C11 gdft_job backed by libgdft_g16 from a Python SCF/DFT object (strictly in memory)."""
-    lib_g16 = require_lib_g16()
-    text = _mf_gjf(mf).encode("utf-8")
-    buf = ctypes.create_string_buffer(text)
-    cur = ctypes.c_char_p(ctypes.addressof(buf))
-    inp = ffi.gjf_job()
-    err = ctypes.create_string_buffer(256)
-    rc = lib_g16.gjf_next(ctypes.byref(cur), ctypes.byref(inp), err, 256)
-    if rc != 1:
-        raise GDFTValidationError(f"failed to build in-memory job: {err.value.decode()}", field="mf")
-    func = lib_g16.g16_func_open(inp.func)
-    if not func:
-        raise GDFTValidationError("failed to open XC/HF functional handle", field="xc")
-    job = ffi.gdft_job()
-    rc2 = lib_g16.g16_job_init(ctypes.byref(job), ctypes.byref(inp), func, int(nthreads), err, 256)
-    if rc2 != 0:
-        lib_g16.g16_func_close(func)
-        raise GDFTValidationError(f"g16_job_init failed: {err.value.decode()}", field="mf")
-    return job, inp, func, buf
-
-
-def scf_vjp(
-    mf: _SCFBase,
-    *,
-    dL_dE: float = 0.0,
-    dL_dD: np.ndarray | None = None,
-    nthreads: int = 1,
-) -> np.ndarray:
-    """Exact CPHF-adjoint vector-Jacobian product dL/dR (natm, 3) via C11 gdft_api_scf_vjp."""
-    mf.validate()
-    lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
-    try:
-        natm = mf.mol.natm
-        out = np.zeros((natm, 3), dtype=np.float64)
-        dD_ptr = None
-        dD_arr = None
-        if dL_dD is not None:
-            dD_arr = np.ascontiguousarray(dL_dD, dtype=np.float64)
-            dD_ptr = dD_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-        rc = lib.gdft_api_scf_vjp(
-            ctypes.byref(job),
-            ctypes.c_double(float(dL_dE)),
-            dD_ptr,
-            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        )
-        if rc != 0:
-            raise GDFTValidationError(f"gdft_api_scf_vjp failed (rc={rc})", field="scf_vjp")
-        return out
-    finally:
-        lib_g16.g16_func_close(func)
-
-
 def batch_run(
     mfs: list[_SCFBase],
     *,
@@ -2197,280 +2021,6 @@ def batch_run(
     finally:
         for _inp, func, _buf in keepers:
             lib_g16.g16_func_close(func)
-
-
-def mp2_vjp(mf: _SCFBase, *, dL_dE: float = 1.0, nthreads: int = 1) -> np.ndarray:
-    """Exact C11 Z-vector VJP dL/dR (natm, 3) through DF-MP2 via gdft_api_mp2_vjp."""
-    mf.validate()
-    lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
-    try:
-        out = np.zeros((mf.mol.natm, 3), dtype=np.float64)
-        rc = lib.gdft_api_mp2_vjp(
-            ctypes.byref(job),
-            ctypes.c_double(float(dL_dE)),
-            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        )
-        if rc != 0:
-            raise GDFTValidationError(f"gdft_api_mp2_vjp failed (rc={rc})", field="mp2_vjp")
-        return out
-    finally:
-        lib_g16.g16_func_close(func)
-
-
-def tddft_vjp(
-    mf: _SCFBase,
-    *,
-    root: int = 1,
-    triplet: bool = False,
-    dL_dE_gs: float = 0.0,
-    dL_dE_ex: float = 1.0,
-    nthreads: int = 1,
-) -> np.ndarray:
-    """Exact C11 implicit-differentiation VJP dL/dR (natm, 3) through TDDFT via gdft_api_tddft_vjp."""
-    mf.validate()
-    lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
-    try:
-        out = np.zeros((mf.mol.natm, 3), dtype=np.float64)
-        rc = lib.gdft_api_tddft_vjp(
-            ctypes.byref(job),
-            ctypes.c_int(int(root)),
-            ctypes.c_int(1 if triplet else 0),
-            ctypes.c_double(float(dL_dE_gs)),
-            ctypes.c_double(float(dL_dE_ex)),
-            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        )
-        if rc != 0:
-            raise GDFTValidationError(f"gdft_api_tddft_vjp failed (rc={rc})", field="tddft_vjp")
-        return out
-    finally:
-        lib_g16.g16_func_close(func)
-
-
-def opt_vjp(mf: _SCFBase, dL_dR_star: np.ndarray, *, nthreads: int = 1) -> np.ndarray:
-    """Exact implicit-function-theorem VJP H^+ (dL/dR*) through relaxed geometry optimization."""
-    mf.validate()
-    lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
-    try:
-        arr = np.ascontiguousarray(dL_dR_star, dtype=np.float64).reshape(-1)
-        if arr.size != 3 * mf.mol.natm:
-            raise GDFTValidationError("dL_dR_star must have shape (natm, 3)", field="opt_vjp")
-        out = np.zeros((mf.mol.natm, 3), dtype=np.float64)
-        rc = lib.gdft_api_opt_vjp(
-            ctypes.byref(job),
-            arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        )
-        if rc != 0:
-            raise GDFTValidationError(f"gdft_api_opt_vjp failed (rc={rc})", field="opt_vjp")
-        return out
-    finally:
-        lib_g16.g16_func_close(func)
-
-
-def ddcosmo_vjp(
-    mf: _SCFBase,
-    *,
-    dL_dE: float = 1.0,
-    dL_dD: np.ndarray | None = None,
-    nthreads: int = 1,
-) -> np.ndarray:
-    """Exact C11 implicit-differentiation VJP through ddCOSMO-solvated SCF via gdft_api_ddcosmo_vjp."""
-    mf.validate()
-    lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
-    try:
-        out = np.zeros((mf.mol.natm, 3), dtype=np.float64)
-        dD_ptr = None
-        dD_arr = None
-        if dL_dD is not None:
-            dD_arr = np.ascontiguousarray(dL_dD, dtype=np.float64)
-            dD_ptr = dD_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-        rc = lib.gdft_api_ddcosmo_vjp(
-            ctypes.byref(job),
-            ctypes.c_double(float(dL_dE)),
-            dD_ptr,
-            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        )
-        if rc != 0:
-            raise GDFTValidationError(f"gdft_api_ddcosmo_vjp failed (rc={rc})", field="ddcosmo_vjp")
-        return out
-    finally:
-        lib_g16.g16_func_close(func)
-
-
-def ad_dft_vjp(
-    mf_builder: Callable[[np.ndarray], _SCFBase],
-    coords_bohr: np.ndarray,
-    *,
-    method: str = "scf",
-    root: int = 1,
-    triplet: bool = False,
-    nthreads: int = 1,
-) -> tuple[float, np.ndarray, GDFTDLPackTensor]:
-    """Unified zero-copy DLPack AD-DFT forward+VJP driver for SCF, ddCOSMO, DF-MP2, TDDFT, and Opt."""
-    coords = np.ascontiguousarray(coords_bohr, dtype=np.float64)
-    mf = mf_builder(coords)
-    m = method.lower()
-    if m == "scf":
-        e = float(mf.kernel())
-        g = scf_vjp(mf, dL_dE=1.0, nthreads=nthreads)
-    elif m == "ddcosmo":
-        e = float(mf.kernel())
-        g = ddcosmo_vjp(mf, dL_dE=1.0, nthreads=nthreads)
-    elif m == "mp2":
-        from .mp import MP2
-
-        e_hf = float(mf.kernel())
-        mp_res = MP2(mf).kernel()
-        e = e_hf + float(mp_res[0] if isinstance(mp_res, tuple) else mp_res)
-        g = mp2_vjp(mf, dL_dE=1.0, nthreads=nthreads)
-    elif m == "tddft":
-        from .tdscf import TDDFT
-
-        e_gs = float(mf.kernel())
-        td = TDDFT(mf)
-        td.nstates = max(root + 1, 2)
-        td.singlet = not triplet
-        td.kernel()
-        e = e_gs + float(td.e[root - 1])
-        g = tddft_vjp(mf, root=root, triplet=triplet, dL_dE_gs=0.0, dL_dE_ex=1.0, nthreads=nthreads)
-    else:
-        raise GDFTValidationError(f"unsupported AD-DFT method {method!r}", field="method")
-    return e, g, as_dlpack(g)
-
-
-def torch_ad_dft(
-    mf_builder: Callable[[np.ndarray], _SCFBase],
-    *,
-    method: str = "scf",
-    root: int = 1,
-    triplet: bool = False,
-    nthreads: int = 1,
-) -> Any:
-    """Return a PyTorch autograd.Function wrapper over C11 AD-DFT VJPs using zero-copy DLPack."""
-    import torch
-
-    class _GDFTADFunction(torch.autograd.Function):
-        @staticmethod
-        def forward(ctx: Any, coords: Any) -> Any:
-            arr = np.ascontiguousarray(coords.detach().cpu().numpy(), dtype=np.float64)
-            e, g, dl = ad_dft_vjp(mf_builder, arr, method=method, root=root, triplet=triplet, nthreads=nthreads)
-            ctx.grad_dl = dl
-            ctx.grad_np = g
-            return torch.tensor(e, dtype=coords.dtype, device=coords.device)
-
-        @staticmethod
-        def backward(ctx: Any, grad_output: Any) -> Any:
-            g_t = torch.from_dlpack(ctx.grad_dl).to(dtype=grad_output.dtype, device=grad_output.device)
-            return grad_output * g_t
-
-    return _GDFTADFunction.apply
-
-
-def jax_ad_dft(
-    mf_builder: Callable[[np.ndarray], _SCFBase],
-    *,
-    method: str = "scf",
-    root: int = 1,
-    triplet: bool = False,
-    nthreads: int = 1,
-) -> Any:
-    """Return a JAX custom_vjp callable over C11 AD-DFT VJPs using zero-copy DLPack."""
-    import jax
-    import jax.numpy as jnp
-
-    @jax.custom_vjp
-    def _fn(coords: Any) -> Any:
-        e, _g, _dl = ad_dft_vjp(
-            mf_builder,
-            np.asarray(coords, dtype=np.float64),
-            method=method,
-            root=root,
-            triplet=triplet,
-            nthreads=nthreads,
-        )
-        return jnp.asarray(e, dtype=coords.dtype)
-
-    def _fwd(coords: Any) -> tuple[Any, Any]:
-        e, g, _dl = ad_dft_vjp(
-            mf_builder,
-            np.asarray(coords, dtype=np.float64),
-            method=method,
-            root=root,
-            triplet=triplet,
-            nthreads=nthreads,
-        )
-        return jnp.asarray(e, dtype=coords.dtype), jnp.asarray(g, dtype=coords.dtype)
-
-    def _bwd(res: Any, g_out: Any) -> tuple[Any]:
-        return (g_out * res,)
-
-    _fn.defvjp(_fwd, _bwd)
-    return _fn
-
-
-def revolve_schedule(n_steps: int, n_ckpts: int = 0) -> dict[str, Any]:
-    """Run Griewank-Walther O(log N_t) Revolve binomial checkpointing schedule via C11 gdft_revolve_*."""
-    import ctypes as _ct
-
-    from . import _ffi as _f
-
-    lib = _f.LIB_GDFT
-    if n_steps < 1:
-        raise ValueError("n_steps must be >= 1")
-    rev = _f.gdft_revolve_ctx()
-    rc = lib.gdft_revolve_init(_ct.byref(rev), int(n_steps), int(n_ckpts), 1)
-    if rc != 0:
-        raise RuntimeError(f"gdft_revolve_init failed with rc={rc}")
-    actions: list[tuple[int, int, int]] = []
-    step_out = _ct.c_int(0)
-    slot_out = _ct.c_int(0)
-    try:
-        while True:
-            act = lib.gdft_revolve_next_action(_ct.byref(rev), _ct.byref(step_out), _ct.byref(slot_out))
-            actions.append((int(act), int(step_out.value), int(slot_out.value)))
-            if act == 5 or act < 0 or len(actions) > n_steps * (n_steps // max(int(rev.n_ckpts), 1) + 8) + 128:
-                break
-        n_ckpts_used = int(rev.n_ckpts)
-        n_fwd = int(rev.n_fwd_evals)
-    finally:
-        lib.gdft_revolve_free(_ct.byref(rev))
-    return {
-        "n_steps": int(n_steps),
-        "n_ckpts": n_ckpts_used,
-        "n_fwd_evals": n_fwd,
-        "actions": actions,
-    }
-
-
-def ad_implicit_vjp(
-    mol: Mole,
-    *,
-    xc: str | None = None,
-    dL_dD: np.ndarray | None = None,
-    nthreads: int = 0,
-) -> tuple[np.ndarray, float]:
-    """Checkpoint-free O(1)-memory implicit AD-DFT VJP returning (dL/dxyz, E_sens)."""
-    import ctypes as _ct
-
-    natm = mol.natm
-    grad_out = np.zeros((natm, 3), dtype=np.float64)
-    dxc_out = _ct.c_double(0.0)
-    # Delegate to C11 checkpoint-free implicit VJP (gdft_api_scf_vjp / gdft_ad_implicit_vjp)
-    mf = _mf_spec(mol, xc=xc)
-    g_vjp = scf_vjp(mf, dL_dE=1.0, dL_dD=dL_dD)
-    grad_out[:] = g_vjp
-    return grad_out, float(dxc_out.value)
-
-
-# PLUMED C-ABI Hook & Zero-Overhead i-PI Socket Driver
 
 
 class _PlumedHandle(ctypes.Structure):
@@ -2922,6 +2472,22 @@ class IPIClient:
         self.close()
 
 
+from .ad import (
+    _c_job_mf,
+    ad_dft_vjp,
+    ad_implicit_vjp,
+    ddcosmo_vjp,
+    jax_ad_dft,
+    jax_grad,
+    mp2_vjp,
+    opt_vjp,
+    revolve_schedule,
+    scf_vjp,
+    tddft_vjp,
+    torch_ad_dft,
+    torch_forces,
+)
+
 __all__ = [
     "GDFTDLPackTensor",
     "IPIClient",
@@ -2932,6 +2498,7 @@ __all__ = [
     "as_dlpack",
     "ase_calculator",
     "batch_run",
+    "ddcosmo_vjp",
     "from_ase",
     "from_fchk",
     "from_hdf5_bytes",
@@ -2950,9 +2517,12 @@ __all__ = [
     "from_xyz",
     "jax_ad_dft",
     "jax_grad",
+    "mp2_vjp",
+    "opt_vjp",
     "revolve_schedule",
     "scf_vjp",
     "scipy_objective",
+    "tddft_vjp",
     "to_ase",
     "to_cclib",
     "to_fchk",

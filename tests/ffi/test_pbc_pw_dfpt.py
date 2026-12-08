@@ -13,6 +13,7 @@ from gdft.pbc.gto import Cell
 from gdft.pbc.gw import KGW
 from gdft.pbc.mp import _init_pbc_c_job
 from gdft.pbc.pw import PWDFT
+from gdft.units import AMU_ME, HARTREE_CM
 
 
 @pytest.mark.parametrize("nfft", [(0, 0, 0), (12, 12, 12)])
@@ -275,8 +276,8 @@ def test_dfpt_phonons_h2_chain() -> None:
                         fc_fd[3 * a + ax, bx] + fc_fd[3 * a + ax, 3 + bx]
                     )
     fc_fd = 0.5 * (fc_fd + fc_fd.T)
-    amu_me = 1822.888486209
-    ha_cm = 219474.6313632
+    amu_me = AMU_ME
+    ha_cm = HARTREE_CM
     inv_sm = np.repeat(1.0 / np.sqrt(masses * amu_me), 3)
     d_fd = fc_fd * np.outer(inv_sm, inv_sm)
     ev = np.linalg.eigvalsh(d_fd)
