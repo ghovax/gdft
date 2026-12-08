@@ -518,7 +518,7 @@ void gdft_metric_grad(const double *deriv, const double *wts, int64_t naux, doub
 
 /* Operator-derivative nuclear-attraction gradient. */
 
-/* output (atoms, 3): -2 Z_A <d mu| 1/|r - R_A| |nu> D_mu_nu, all single precision; the libcint block stays double
+/* output (atoms, 3): -2 Z_A <d mu| 1/|r - R_A| |nu> D_mu_nu, all double precision; the libcint block stays double
  * because that is libcint's ABI; the per-thread row accumulators stay double so the reduction keeps its digits. */
 void gdft_nuc_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs,
     const double *dens, const int64_t *ao_sh, int64_t n, int64_t npar, TABLES,
@@ -1030,8 +1030,8 @@ void gdft_3c_mirror(double *out, int64_t comp, int64_t n, int64_t naux, int64_t 
     }
 }
 
-/* output[auxiliary][row (row + 1) / 2 + column] for the lower triangle of the orbital pair. Every entry is a float32
- * because the fitting factors are stored in single precision; the library block stays double because libcint writes it.
+/* output[auxiliary][row (row + 1) / 2 + column] for the lower triangle of the orbital pair. Every entry is a float64
+ * because the fitting factors are stored in double precision; the library block stays double because libcint writes it.
  * The Schwarz product pair_bounds[pair] * auxiliary_bounds[k - aux_first] bounds every integral of a shell triple, so a
  * triple below threshold keeps its zeroed entries instead of being evaluated. Auxiliary shells are the outer loop: a
  * thread writes the few contiguous rows of one shell, which stay in its cache. */
@@ -1122,7 +1122,7 @@ void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out,
 
 /* Derivative three-center integrals contracted with fitted weights. */
 
-/* Largest |density| over every shell block of the orbital range, single precision like the density itself. */
+/* Largest |density| over every shell block of the orbital range, double precision. */
 static void dens_pair_max(const double *dens, const int64_t *offs, int64_t nshell, int64_t n, double *out,
     int64_t nthreads) {
 #pragma omp parallel num_threads(nthreads)

@@ -620,9 +620,6 @@ static const double _COSX_PAIR_TOL = 1e-12;
 /* Relative overlap-eigenvalue cutoff and orthonormal grid-overlap spectral floor for symmetric COSX overlap fitting. */
 static const double _COSX_OVLP_REL_TOL = 1e-12;
 static const double _COSX_MORTH_FLOOR = 0.1;
-static const int64_t _COSX_BCSR_N = 256;
-static const int64_t _COSX_BCSR_BLK = 16;
-static const double _COSX_BCSR_TAU = 1e-10;
 /* Shell-pair and multipole screening threshold inside the COSX grid contraction. */
 static const double _COSX_SCREEN_TOL = 1e-8;
 
@@ -715,101 +712,64 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < i; j++)
             M[j * n + i] = M[i * n + j];
-    /* Symmetric two-sided overlap fitting:
-     *   X = S^{-1/2},  Y = S^{+1/2},  M_tilde = X^T M X,  W = Y max(Sigma, floor)^{-1/2} X^T.
-     * For large well-conditioned sparse systems (n >= _COSX_BCSR_N) with Gershgorin min(M_tilde) > floor,
-     * compute X = S^{-1/2} and M_tilde^{-1/2} in O(N) via BCSR Newton-Schulz; otherwise use canonical eigendecomposition. */
+        /* Symmetric overlap fitting: Q = S^{1/2} (S^{-1/2} M S^{-1/2})^{-1/2} S^{-1/2} via canonical eigendecomposition. */
     int rc_eig = 0;
-    int bcsr_ok = 0;
-    if (n >= _COSX_BCSR_N) {
-        const gdft_mark bmark = gdft_arena_mark();
-        gdft_bcsr bS, bX, bY, bXSX, bI, bDiff;
-        int it_s = 0;
-        if (gdft_bcsr_from_dense(n, _COSX_BCSR_BLK, S_d, _COSX_BCSR_TAU, &bS) == 0
-            && gdft_bcsr_sinvhalf(bl, &bS, _COSX_BCSR_TAU, 1e-10, 40, &bX, &it_s, nthreads) == 0
-            && gdft_bcsr_gemm(bl, &bS, &bX, 1.0, _COSX_BCSR_TAU, &bY, nthreads) == 0
-            && gdft_bcsr_gemm(bl, &bX, &bY, 1.0, _COSX_BCSR_TAU, &bXSX, nthreads) == 0
-            && gdft_bcsr_eye(n, _COSX_BCSR_BLK, 1.0, &bI) == 0
-            && gdft_bcsr_axpy(1.0, &bXSX, -1.0, &bI, 0.0, &bDiff) == 0
-            && gdft_bcsr_frob(&bDiff) / sqrt((double)n) < 1e-6) {
-            gdft_bcsr bM, bMX, bMo;
-            if (gdft_bcsr_from_dense(n, _COSX_BCSR_BLK, M, _COSX_BCSR_TAU, &bM) == 0
-                && gdft_bcsr_gemm(bl, &bM, &bX, 1.0, _COSX_BCSR_TAU, &bMX, nthreads) == 0
-                && gdft_bcsr_gemm(bl, &bX, &bMX, 1.0, _COSX_BCSR_TAU, &bMo, nthreads) == 0) {
-                double emin_m = 0.0, emax_m = 0.0;
-                gdft_bcsr_gershgorin(&bMo, &emin_m, &emax_m);
-                if (emin_m > _COSX_MORTH_FLOOR) {
-                    gdft_bcsr bMinv12, bMoM, bChk, bDiff2, bW1, bW;
-                    int it_m = 0;
-                    if (gdft_bcsr_sinvhalf(bl, &bMo, _COSX_BCSR_TAU, 1e-10, 40, &bMinv12, &it_m, nthreads) == 0
-                        && gdft_bcsr_gemm(bl, &bMo, &bMinv12, 1.0, _COSX_BCSR_TAU, &bMoM, nthreads) == 0
-                        && gdft_bcsr_gemm(bl, &bMinv12, &bMoM, 1.0, _COSX_BCSR_TAU, &bChk, nthreads) == 0
-                        && gdft_bcsr_axpy(1.0, &bChk, -1.0, &bI, 0.0, &bDiff2) == 0
-                        && gdft_bcsr_frob(&bDiff2) / sqrt((double)n) < 1e-6
-                        && gdft_bcsr_gemm(bl, &bY, &bMinv12, 1.0, _COSX_BCSR_TAU, &bW1, nthreads) == 0
-                        && gdft_bcsr_gemm(bl, &bW1, &bX, 1.0, _COSX_BCSR_TAU, &bW, nthreads) == 0
-                        && gdft_bcsr_to_dense(&bW, Q) == 0) {
-                        bcsr_ok = 1;
-                    }
-                }
-            }
-        }
-        gdft_arena_free(bmark);
+    {
+
+    double *U_s = gdft_take((size_t)nn * sizeof(double));
+    double *lam_s = gdft_take((size_t)n * sizeof(double));
+    double *X_s = gdft_take((size_t)nn * sizeof(double));
+    double *Y_s = gdft_take((size_t)nn * sizeof(double));
+    double *T_s = gdft_take((size_t)nn * sizeof(double));
+    double *M_o = gdft_take((size_t)nn * sizeof(double));
+    double *sig_m = gdft_take((size_t)n * sizeof(double));
+    if (!U_s || !lam_s || !X_s || !Y_s || !T_s || !M_o || !sig_m) {
+        free(Q);
+        gdft_arena_free(mark);
+        return 1;
     }
-    if (!bcsr_ok) {
-        double *U_s = gdft_take((size_t)nn * sizeof(double));
-        double *lam_s = gdft_take((size_t)n * sizeof(double));
-        double *X_s = gdft_take((size_t)nn * sizeof(double));
-        double *Y_s = gdft_take((size_t)nn * sizeof(double));
-        double *T_s = gdft_take((size_t)nn * sizeof(double));
-        double *M_o = gdft_take((size_t)nn * sizeof(double));
-        double *sig_m = gdft_take((size_t)n * sizeof(double));
-        if (!U_s || !lam_s || !X_s || !Y_s || !T_s || !M_o || !sig_m) {
-            free(Q);
-            gdft_arena_free(mark);
-            return 1;
-        }
-        memcpy(U_s, S_d, (size_t)nn * sizeof(double));
-        rc_eig = gdft_eigh(bl, n, U_s, lam_s);
-        int64_t nkeep = 0;
-        if (!rc_eig) {
-            const double lmax = lam_s[n - 1] > 0.0 ? lam_s[n - 1] : 1.0;
-            const double lcut = _COSX_OVLP_REL_TOL * lmax;
-            int64_t k0 = 0;
-            while (k0 < n && lam_s[k0] <= lcut)
-                k0++;
-            nkeep = n - k0;
-            if (nkeep <= 0)
-                rc_eig = 1;
-            else {
-                for (int64_t c = 0; c < nkeep; c++) {
-                    const double ev = lam_s[k0 + c];
-                    const double s_ev = sqrt(ev), inv_s = 1.0 / s_ev;
-                    const double *ucol = U_s + (k0 + c) * n;
-                    for (int64_t r = 0; r < n; r++) {
-                        X_s[r * nkeep + c] = ucol[r] * inv_s;
-                        Y_s[r * nkeep + c] = ucol[r] * s_ev;
-                    }
-                }
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nkeep, n, 1.0, M, n, X_s, nkeep, 0.0, T_s, nkeep);
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nkeep, nkeep, n, 1.0, X_s, nkeep, T_s, nkeep, 0.0, M_o, nkeep);
-                rc_eig = gdft_eigh(bl, nkeep, M_o, sig_m);
-            }
-        }
-        if (!rc_eig) {
-            double *V_scl = M;
+    memcpy(U_s, S_d, (size_t)nn * sizeof(double));
+    rc_eig = gdft_eigh(bl, n, U_s, lam_s);
+    int64_t nkeep = 0;
+    if (!rc_eig) {
+        const double lmax = lam_s[n - 1] > 0.0 ? lam_s[n - 1] : 1.0;
+        const double lcut = _COSX_OVLP_REL_TOL * lmax;
+        int64_t k0 = 0;
+        while (k0 < n && lam_s[k0] <= lcut)
+            k0++;
+        nkeep = n - k0;
+        if (nkeep <= 0)
+            rc_eig = 1;
+        else {
             for (int64_t c = 0; c < nkeep; c++) {
-                const double se = sig_m[c] > _COSX_MORTH_FLOOR ? sig_m[c] : _COSX_MORTH_FLOOR;
-                const double isq = 1.0 / sqrt(se);
-                const double *restrict vrow = M_o + c * nkeep;
-                double *restrict drow = V_scl + c * nkeep;
-                for (int64_t r = 0; r < nkeep; r++)
-                    drow[r] = vrow[r] * isq;
+                const double ev = lam_s[k0 + c];
+                const double s_ev = sqrt(ev), inv_s = 1.0 / s_ev;
+                const double *ucol = U_s + (k0 + c) * n;
+                for (int64_t r = 0; r < n; r++) {
+                    X_s[r * nkeep + c] = ucol[r] * inv_s;
+                    Y_s[r * nkeep + c] = ucol[r] * s_ev;
+                }
             }
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nkeep, nkeep, nkeep, 1.0, M_o, nkeep, V_scl, nkeep, 0.0, U_s, nkeep);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nkeep, nkeep, 1.0, Y_s, nkeep, U_s, nkeep, 0.0, T_s, nkeep);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nkeep, 1.0, T_s, nkeep, X_s, nkeep, 0.0, Q, n);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nkeep, n, 1.0, M, n, X_s, nkeep, 0.0, T_s, nkeep);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nkeep, nkeep, n, 1.0, X_s, nkeep, T_s, nkeep, 0.0, M_o, nkeep);
+            rc_eig = gdft_eigh(bl, nkeep, M_o, sig_m);
         }
+    }
+    if (!rc_eig) {
+        double *V_scl = M;
+        for (int64_t c = 0; c < nkeep; c++) {
+            const double se = sig_m[c] > _COSX_MORTH_FLOOR ? sig_m[c] : _COSX_MORTH_FLOOR;
+            const double isq = 1.0 / sqrt(se);
+            const double *restrict vrow = M_o + c * nkeep;
+            double *restrict drow = V_scl + c * nkeep;
+            for (int64_t r = 0; r < nkeep; r++)
+                drow[r] = vrow[r] * isq;
+        }
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nkeep, nkeep, nkeep, 1.0, M_o, nkeep, V_scl, nkeep, 0.0, U_s, nkeep);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nkeep, nkeep, 1.0, Y_s, nkeep, U_s, nkeep, 0.0, T_s, nkeep);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nkeep, 1.0, T_s, nkeep, X_s, nkeep, 0.0, Q, n);
+    }
+
     }
     gdft_arena_free(mark);
     if (rc_eig) {
@@ -2269,11 +2229,3 @@ int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cin
     gdft_arena_free(mark);
     return 0;
 }
-
-
-/* Local Hybrid Functionals (LH20t / wLH22t) inside seminumerical COSX.
- * Computes exact iso-orbital indicator t(r) = tau_W(r) / tau(r) = |grad rho|^2 / (8 rho tau),
- * position-dependent local mixing function a(r), and pig1 gauge calibration energy E_cal,
- * then evaluates exact seminumerical K_LH via weighted grid projection in gdft_cosx_ex / gdft_cosx_grad. */
-static const double _LH_RHO_MIN = 1e-16;
-static const double _LH_TAU_MIN = 1e-18;

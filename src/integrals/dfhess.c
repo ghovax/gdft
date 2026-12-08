@@ -10,7 +10,7 @@
 #include <string.h>
 
 /* Block contractions and derivative assembly for density-fitted Hessian Coulomb and exchange channels.
- * All hot contractions run in single precision through BLAS using gdft_arena/gdft_scratch without per-call malloc. */
+ * All hot contractions run in double precision through BLAS using gdft_arena/gdft_scratch without per-call malloc. */
 
 static int64_t run_end(const int64_t *atoms, int64_t begin, int64_t cnt) {
     int64_t end = begin + 1;
@@ -465,7 +465,7 @@ int gdft_df_jd(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int64
  * kernel never forms it per atom over all auxiliary functions: with W_a = D_a c - Y_a and M_a = R^T D_a^T precomputed,
  *     F_x = R^T[:,A] W_a[A,:] + M_a[:,A] c[A,:] - (orbital response of the rows of A)
  * costs two products over the functions of A only. Atoms run in parallel with one-threaded BLAS and write disjoint
- * rows; the rank-k update that closes each occupied block uses the BLAS pool. All single precision. */
+ * rows; the rank-k update that closes each occupied block uses the BLAS pool. All double precision. */
 
 /* End of the run of equal atoms that starts at `begin`. */
 /* run_end from channel.c */
@@ -654,7 +654,7 @@ int gdft_df_gram(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int
 /* Nine-component second-derivative three-center contractions of one auxiliary block into the fitted Hessian.
  *
  * A block supplies four derivative integral tensors with layout (9, mu, nu, P) and the weight matrix W[mu, nu, P],
- * all single precision, and the routine adds, with component c = 3a + b of every (3, 3) atom block,
+ * all double precision, and the routine adds, with component c = 3a + b of every (3, 3) atom block,
  *     2 sum A[c,mu,nu,P] W[mu,nu,P]   into the (mu atom, nu atom) block  (diagonal and pair tensors),
  *     2 sum C[c,mu,nu,P] W[mu,nu,P]   into the (mu atom, P atom) block and its transpose,
  *       sum D[c,mu,nu,P] W[mu,nu,P]   into the (P atom, P atom) block.

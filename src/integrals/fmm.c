@@ -1119,7 +1119,7 @@ int gdft_fmm_marij_grad(const gdft_marij *mj, const double *atom_moms, int nthre
         return 0;
     const int64_t tmax_g = (2 * mj->lmax + 2) * (2 * mj->lmax + 3) * (2 * mj->lmax + 4) / 6;
     const int nth = nthreads > 0 ? nthreads : 1;
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1 && natm > 8)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         const int64_t lo = mj->far_bnds[a], hi = mj->far_bnds[a + 1];
         if (lo >= hi)
@@ -1176,7 +1176,7 @@ int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthre
     if (mj->n_far_pairs <= 0)
         return 0;
     const int nth = nthreads > 0 ? nthreads : 1;
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1 && natm > 8)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         const int64_t lo = mj->far_bnds[a], hi = mj->far_bnds[a + 1];
         if (lo >= hi)
@@ -1311,7 +1311,7 @@ int gdft_fmm_sh_coul(int64_t natm, int64_t lmax, const double *xyz, const double
     if (efield_out)
         memset(efield_out, 0, (size_t)(3 * natm) * sizeof(double));
     const int nth = nthreads > 0 ? nthreads : 1;
-    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1 && natm > 8)
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         double Ilm[13 * 13];
         double phi = 0.0, ex = 0.0, ey = 0.0, ez = 0.0;
@@ -1368,7 +1368,7 @@ int gdft_fmm_sh_grad(int64_t natm, int64_t lmax, const double *xyz, const double
     const int64_t L = lmax > 12 ? 12 : (lmax < 2 ? 2 : lmax);
     memset(grad_out, 0, (size_t)(3 * natm) * sizeof(double));
     const int nth = nthreads > 0 ? nthreads : 1;
-    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1 && natm > 8)
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         double Ilm[13 * 13];
         double gx = 0.0, gy = 0.0, gz = 0.0;
@@ -1410,7 +1410,7 @@ int gdft_fmm_sh_hess(int64_t natm, int64_t lmax, const double *xyz, const double
     const int64_t dof = 3 * natm;
     memset(hess_out, 0, (size_t)(dof * dof) * sizeof(double));
     const int nth = nthreads > 0 ? nthreads : 1;
-    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1 && natm > 8)
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         const double qa = q_monopole[a];
         double diag[9] = { 0 };
@@ -1676,7 +1676,7 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
             gdft_arena_free(tm);
         }
     } else {
-        #pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if(nth > 1 && n >= 16)
+        #pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (nth > 1)
         for (int64_t mu = 0; mu < n; mu++) {
             for (int64_t nu = mu; nu < n; nu++) {
                 double val = 0.0;
