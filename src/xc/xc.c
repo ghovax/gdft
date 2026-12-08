@@ -1231,9 +1231,14 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
                 rmax = fmax(rmax, v->rho[p]);
             if (rmax < 1.0e-14)
                 return;
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 2.0, cmat, no, s->psi, np, 0.0, s->x, np);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 1.0, cmat, no, s->psi, np, 0.0, s->x, np);
             const int64_t cs = na * np;
             xc_gga_grad_accum(na, np, s->x, phi + cs, phi + 2 * cs, phi + 3 * cs, v->grad[0], v->grad[1], v->grad[2]);
+            SIMD for (int64_t p = 0; p < np; p++) {
+                v->grad[0][p] *= 2.0;
+                v->grad[1][p] *= 2.0;
+                v->grad[2][p] *= 2.0;
+            }
         } else {
             for (int c = 0; c < ncomp; c++)
                 blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi + c * na * np, np, 0.0,

@@ -418,3 +418,53 @@ test_grad_fd_methods = t_grad_fd_methods
 test_xc_param_grad_fd = t_xc_param_grad_fd
 test_vjp_hcore_coords = t_vjp_hcore_coords
 test_torch_jax_primitives = t_torch_jax_primitives
+
+
+def test_dft_nuclear_grad_fd() -> None:
+    """Verify analytic PBE and B3LYP nuclear gradients match central finite differences."""
+    import gdft
+    import numpy as np
+
+    coords = np.array([[0.0, 0.0, 0.0], [0.757, 0.586, 0.0], [-0.757, 0.586, 0.0]])
+    syms = ["O", "H", "H"]
+    h = 1.0e-4
+    for xc in ("pbe", "b3lyp"):
+        mol = gdft.gto.M(atom=[(s, c) for s, c in zip(syms, coords)], basis="def2-svp")
+        mf = gdft.dft.RKS(mol, xc=xc).run()
+        g_ana = mf.nuc_grad_method().kernel()
+        c_bohr = coords * 1.8897259886
+        g_fd = np.zeros_like(g_ana)
+        for ia in range(len(syms)):
+            for ax in range(3):
+                cp = c_bohr.copy()
+                cm = c_bohr.copy()
+                cp[ia, ax] += h
+                cm[ia, ax] -= h
+                ep = (
+                    gdft.dft.RKS(
+                        gdft.gto.M(
+                            atom=[(s, c) for s, c in zip(syms, cp)],
+                            basis="def2-svp",
+                            unit="B",
+                        ),
+                        xc=xc,
+                    )
+                    .run()
+                    .e_tot
+                )
+                em = (
+                    gdft.dft.RKS(
+                        gdft.gto.M(
+                            atom=[(s, c) for s, c in zip(syms, cm)],
+                            basis="def2-svp",
+                            unit="B",
+                        ),
+                        xc=xc,
+                    )
+                    .run()
+                    .e_tot
+                )
+                g_fd[ia, ax] = (ep - em) / (2.0 * h)
+        assert float(np.max(np.abs(g_ana - g_fd))) < 5.0e-5, (
+            f"{xc} grad mismatch: {np.max(np.abs(g_ana - g_fd))}"
+        )
