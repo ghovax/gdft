@@ -356,6 +356,14 @@ static void build_df_chol_occ(int64_t n, const double *D, int64_t max_rank, doub
 
 
 /* Eigendecompose orthonormal density difference dP = (SX)^T dD (SX) into AO factors Cp, Cn. */
+static int dfk_inc_profitable(int64_t nfit_tot, int64_t nmo, int64_t tot_occ, int ns, int nthreads) {
+    if (nmo < 256 || tot_occ < 64 || nfit_tot <= 0)
+        return 0;
+    const int64_t nth = nthreads > 1 ? nthreads : 1;
+    /* Require full DF-K (3*nfit*n^2*o/nth) to beat eigh(nmo) + 2*dgemm + convergence refresh. */
+    return (double)nfit_tot * (double)tot_occ > 240.0 * (double)nmo * (double)ns * (double)nth;
+}
+
 static int build_df_eig_delta(const gdft_blas *bl, int64_t n, int64_t nmo, const double *X_d,
     const double *SX_d, const double *dD, double tol, int64_t max_rank,
     double *cp, int64_t *op_out, double *cn, int64_t *on_out) {
@@ -703,8 +711,11 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
         const int dfk_inc_max = 6;
         const double dfk_dtol = job->scf_err > 0.0 ? job->scf_err : 1e-7;
         const int has_lr = (jk_lr && dfb_lr);
-        int do_inc_dfk = (it > 0 && n >= 64 && dfk_dtol >= 1e-8 && inc_k && inc_k->D && inc_k->K
-            && inc_k->dD && inc_k->dK && (!has_lr || inc_k->K_lr));
+        const int64_t nfit_k = dctx->nfit + (has_lr ? dctx_lr->nfit : 0);
+        const int64_t occ_k = (df_no[0] > 0 ? df_no[0] : nel[0]) + (ns == 2 ? (df_no[1] > 0 ? df_no[1] : nel[1]) : 0);
+        int do_inc_dfk = (it > 0 && dfk_dtol >= 1e-8 && inc_k && inc_k->D && inc_k->K
+            && inc_k->dD && inc_k->dK && (!has_lr || inc_k->K_lr)
+            && dfk_inc_profitable(nfit_k, nmo, occ_k, ns, nthreads));
         double ddk[2] = { 0.0, 0.0 };
         if (do_inc_dfk) {
             for (int s = 0; s < ns; s++) {
@@ -741,10 +752,10 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
                 const int64_t rno = df_no[s] > 0 ? df_no[s] : (nel[s] > 0 ? nel[s] : 1);
                 const int64_t mrank = (int64_t)(0.75 * (double)rno);
                 tot_ref += rno;
-                if (ddk[s] > 5e-2) {
+                if (ddk[s] > 1e-2) {
                     ok = 0;
                 } else if (ddk[s] > 1e-14) {
-                    const double s_tol = fmin(1e-7, dfk_dtol);
+                    const double s_tol = fmin(1e-9, 1e-2 * dfk_dtol);
                     if (build_df_eig_delta(bl, n, nmo, X_d, SX_d, inc_k->dD + s * nn, s_tol, mrank,
                             cp + s * nn, &op[s], cn + s * nn, &on[s]) != 0)
                         ok = 0;
@@ -1190,10 +1201,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     double *dfb_lr = (!status && !job->ref && !cosx && fs.hyb_lr != 0.0 && fs.omega > 0.0)
         ? gdft_dfit_init_omega(&dctx_lr, job, &m, schwarz, fs.omega)
         : NULL;
-    if (!status && !job->ref && job->aux_ri && job->naux_ri > 0
-        && (job->post_hf || (job->func && job->func->mp2_wt != 0.0))
-        && !gdft_dfit_init_aux(&dctx_ri, job, &m, schwarz, job->aux_ri, job->naux_ri))
-        status = -1;
+    const int need_df_ri = (!job->ref && job->aux_ri && job->naux_ri > 0
+        && (job->post_hf || (job->func && job->func->mp2_wt != 0.0)));
     const gdft_tbls tbls = { m.natm, m.nbas, n, m.atm, m.bas, m.env, m.ao_offs, m.sh_atm };
     void *ref = (!status && job->ref) ? job->ref->open(&tbls, ci, schwarz, fs.is_dft, nthreads) : NULL;
     if (!status && !dfb && !ref)
@@ -1227,7 +1236,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         .dD = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL,
         .dJ = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL,
     };
-    const int use_inc_k = (cosx != NULL) || (dfb != NULL && has_hyb);
+    const int64_t nfit_k_init = dctx.nfit + (dfb_lr ? dctx_lr.nfit : 0);
+    const int64_t occ_k_init = nel[0] + (ns == 2 ? nel[1] : 0);
+    const int use_inc_k = (cosx != NULL) || (dfb != NULL && has_hyb
+        && dfk_inc_profitable(nfit_k_init, nmo, occ_k_init, ns, nthreads));
     scf_inc_k_t inc_k = {
         .D = use_inc_k ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL,
         .K = use_inc_k ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL,
@@ -1467,11 +1479,26 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     }
 
     gdft_pg_soao_free(&soao);
+    gdft_arena_free(scf_mark);
+    if (!status && done && need_df_ri) {
+        const int sp_only_ri = !res->grad && !res->freq && !res->prop && !res->states
+            && !res->nac_vec && !res->chg_grad && !job->prop_flags && !job->nstates
+            && (job->post_hf == 1 || job->post_hf == 2 || job->post_hf == 3
+                || (job->post_hf == 0 && fs.mp2_wt != 0.0));
+        if (sp_only_ri && dctx.store) {
+            gdft_dfit_free(&dctx);
+            memset(&dctx, 0, sizeof(dctx));
+            dfb = NULL;
+        }
+        if (!gdft_dfit_init_aux(&dctx_ri, job, &m, schwarz, job->aux_ri, job->naux_ri))
+            status = -1;
+        else if (!dfb)
+            dfb = dctx_ri.store;
+    }
     *w = (gdft_wfn) { n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, dfb, D_d, Ds_f, ref, solv, tbls,
         dctx, dctx_lr, dctx_ri };
     w->cosx_grid = cosx_grid;
     w->cosx = cosx;
-    gdft_arena_free(scf_mark);
     GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
     return status;
 }
