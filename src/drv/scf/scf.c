@@ -5,6 +5,10 @@
 #include "gdft_x2c.h"
 #include "priv.h"
 
+extern void gdft_grid_cosx_final_init(gdft_grid *g, const gdft_mol *m, int nthreads);
+extern int gdft_cosx_regrid(gdft_cosx *cx, const gdft_blas *bl, const gdft_xcgrid *grid,
+    const double *S_d, int nthreads);
+
 static const double _SCF_GRID_SWITCH_GRAD = 5e-3;
 static const double _SCF_GRID_SWITCH_DE = 1e-3;
 
@@ -1111,27 +1115,13 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const int can_conv = !use_coarse && (allow_two_grid ? fine_iters >= 2 : it >= (carried ? 1 : 2));
         if (can_conv && fabs(e_tot - e_prev) < e_tol && (max_err < dtol || grid_floor)) {
             if (cosx && cosx_grid && !cosx_final) {
-                const double cosx_tol = job->int_acc2e > 0.0 ? job->int_acc2e
-                    : (job->cosx_screen_tol > 0.0 ? job->cosx_screen_tol : gdft_cosx_pair_tol(job));
-                gdft_grid *fg = calloc(1, sizeof(gdft_grid));
-                gdft_cosx *fc = calloc(1, sizeof(gdft_cosx));
-                if (!fg || !fc) {
-                    free(fg); free(fc);
+                gdft_grid_free(cosx_grid);
+                memset(cosx_grid, 0, sizeof(*cosx_grid));
+                gdft_grid_cosx_final_init(cosx_grid, &m, nthreads);
+                if (gdft_cosx_regrid(cosx, &bl, &cosx_grid->xc_grid, S_d, nthreads) != 0) {
                     status = -1;
                     break;
                 }
-                gdft_grid_init(fg, &m, 0, nthreads);
-                if (gdft_cosx_init(fc, &bl, ci, &m.xc_basis, &fg->xc_grid,
-                        m.atm, m.natm, m.bas, m.nbas, m.env, m.ao_offs, schwarz, S_d, nthreads,
-                        cosx_tol) != 0) {
-                    gdft_cosx_free(fc); gdft_grid_free(fg);
-                    free(fc); free(fg);
-                    status = -1;
-                    break;
-                }
-                gdft_cosx_free(cosx); gdft_grid_free(cosx_grid);
-                free(cosx); free(cosx_grid);
-                cosx = fc; cosx_grid = fg;
                 cosx_final = 1;
                 inc_k.valid[0] = inc_k.valid[1] = 0;
                 status |= scf_build_jk(&bl, job, &m, &fs, &dctx, &dctx_lr, dfb, dfb_lr, cosx_grid, cosx, ref,
