@@ -137,6 +137,7 @@ void gdft_aims_res_free(gdft_aims_res *res) {
 }
 
 int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx, gdft_aims_res *out) {
+    GDFT_SPAN_STAGE(_sp_aims, "md", "aims");
     const gdft_mark _am = gdft_arena_mark();
     if (!cfg || !pes_fn || !out || cfg->dof <= 0 || cfg->nstates < 2
         || !cfg->mass || !cfg->alpha || !cfg->x0 || !cfg->p0 || cfg->dt <= 0.0)

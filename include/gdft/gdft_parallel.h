@@ -258,3 +258,113 @@ static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
         wrk(ctx, thr);
 }
 #endif
+
+#ifdef GDFT_USE_MPI
+#include <mpi.h>
+#endif
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * @brief Distributed communicator handle for MPI or deterministic in-process rank simulation.
+ *
+ * When compiled with @c GDFT_USE_MPI, wraps an @c MPI_Comm. Otherwise (or inside
+ * gdft_comm_sim_run()), wraps either a serial single-rank handle or an in-process
+ * multi-rank pthread team that performs strictly rank-ordered reductions.
+ */
+typedef struct gdft_comm {
+    int rank;   /**< Zero-based rank index within this communicator. */
+    int size;   /**< Total number of participating ranks (>= 1). */
+    int is_mpi; /**< Non-zero when backed by a real MPI communicator. */
+    void *impl; /**< Opaque backend pointer (MPI_Comm* or simulator team state). */
+} gdft_comm_t;
+
+/** @brief Callback executed concurrently on every simulated rank by gdft_comm_sim_run(). */
+typedef int (*gdft_comm_task_fn)(const gdft_comm_t *comm, void *ctx);
+
+/** @brief Return the default world communicator (MPI_COMM_WORLD under GDFT_USE_MPI, else 1-rank serial). */
+gdft_comm_t gdft_comm_world(void);
+
+/** @brief Return the zero-based rank index of @p comm (0 if NULL). */
+int gdft_comm_rank(const gdft_comm_t *comm);
+
+/** @brief Return the total rank count of @p comm (1 if NULL). */
+int gdft_comm_size(const gdft_comm_t *comm);
+
+/** @brief Synchronize all ranks in @p comm; returns 0 on success. */
+int gdft_comm_barrier(const gdft_comm_t *comm);
+
+/**
+ * @brief Deterministic element-wise double-precision sum across all ranks in @p comm.
+ *
+ * Supports distinct @p sendbuf / @p recvbuf as well as in-place (@p sendbuf == @p recvbuf).
+ * Simulated ranks accumulate in strict rank order (0..size-1) for bit-reproducible sums.
+ *
+ * @param comm    Communicator handle (NULL acts as 1-rank serial copy).
+ * @param sendbuf Input buffer of @p count doubles on this rank.
+ * @param recvbuf Output buffer of @p count doubles receiving the global sum on all ranks.
+ * @param count   Number of double elements.
+ * @return 0 on success, -1 on invalid arguments or collective error.
+ */
+int gdft_comm_allreduce_sum(const gdft_comm_t *comm, const double *sendbuf, double *recvbuf, int64_t count);
+
+/**
+ * @brief Broadcast @p count doubles from @p root to every rank in @p comm.
+ * @param comm  Communicator handle (NULL acts as 1-rank no-op).
+ * @param buf   Buffer of @p count doubles (input on @p root, output on all other ranks).
+ * @param count Number of double elements.
+ * @param root  Source rank index in [0, size).
+ * @return 0 on success, -1 on invalid arguments or collective error.
+ */
+int gdft_comm_bcast(const gdft_comm_t *comm, double *buf, int64_t count, int root);
+
+/**
+ * @brief Partition a contiguous index range [0, @p total) evenly across ranks in @p comm.
+ *
+ * First (total % size) ranks receive ceil(total / size) items; remaining ranks receive
+ * floor(total / size) items, guaranteeing a disjoint exact cover of [0, total).
+ *
+ * @param comm      Communicator handle (NULL gives [0, total)).
+ * @param total     Total number of work items (>= 0).
+ * @param start_out Receives inclusive start index for this rank.
+ * @param end_out   Receives exclusive end index for this rank.
+ */
+void gdft_comm_partition_range(const gdft_comm_t *comm, int64_t total, int64_t *start_out, int64_t *end_out);
+
+/**
+ * @brief Execute @p fn concurrently across @p n_ranks deterministic in-process simulated ranks.
+ *
+ * Each simulated rank receives a distinct @c gdft_comm_t with rank in [0, n_ranks) sharing
+ * a pthread sense-reversing barrier and rank-ordered collective staging buffer.
+ *
+ * @param n_ranks Number of simulated ranks (1..GDFT_MAXPOOL).
+ * @param fn      Rank entry callback.
+ * @param ctx     Caller-provided shared context pointer.
+ * @return 0 if all ranks return 0, non-zero otherwise.
+ */
+int gdft_comm_sim_run(int n_ranks, gdft_comm_task_fn fn, void *ctx);
+
+/**
+ * @brief Execute a distributed XC-grid, DF-K, or MP2 sharded contraction across @p n_ranks simulated ranks.
+ *
+ * Mode 0: XC-grid weighted Fock contraction V_{mu,nu} = sum_g w_g phi_{g,mu} phi_{g,nu}.
+ * Mode 1: DF-K exchange contraction K_{mu,nu} = sum_P sum_k B_{P,mu,k} B_{P,nu,k}.
+ * Mode 2: MP2 correlation energy E_mp2 = sum_{i,j,a,b} (ia|jb)(2(ia|jb)-(ib|ja)) / (e_i + e_j - e_a - e_b).
+ *
+ * @param n_ranks Number of simulated ranks (>= 1).
+ * @param mode    Kernel mode (0 = XC grid, 1 = DF-K, 2 = MP2).
+ * @param dim_a   Primary work dimension (ngrid for mode 0, naux for mode 1, nocc for mode 2).
+ * @param dim_b   Secondary dimension (nao for mode 0/1, nvir for mode 2).
+ * @param in_a    First input tensor on rank 0 (broadcast to all ranks).
+ * @param in_b    Second input tensor on rank 0 (weights for mode 0, orbital energies for mode 2, NULL for mode 1).
+ * @param out_buf Output buffer (dim_b*dim_b for mode 0/1, 1 double for mode 2).
+ * @return 0 on success, -1 on invalid arguments.
+ */
+int gdft_comm_sharded_kernel(int n_ranks, int mode, int64_t dim_a, int64_t dim_b,
+    const double *in_a, const double *in_b, double *out_buf);
+
+#ifdef __cplusplus
+}
+#endif

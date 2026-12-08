@@ -81,6 +81,80 @@ static double kinetic_energy(int natm, const double *mass, const double *v) {
     return ek;
 }
 
+static void remove_com_drift(int natm, const double *mass, double *v) {
+    if (natm <= 1)
+        return;
+    double m_tot = 0.0, vcm[3] = { 0.0, 0.0, 0.0 };
+    for (int a = 0; a < natm; a++) {
+        m_tot += mass[a];
+        vcm[0] += mass[a] * v[3 * a + 0];
+        vcm[1] += mass[a] * v[3 * a + 1];
+        vcm[2] += mass[a] * v[3 * a + 2];
+    }
+    if (m_tot <= 0.0)
+        return;
+    vcm[0] /= m_tot, vcm[1] /= m_tot, vcm[2] /= m_tot;
+    for (int a = 0; a < natm; a++)
+        for (int c = 0; c < 3; c++)
+            v[3 * a + c] -= vcm[c];
+}
+
+/* Bussi-Donadio-Parrinello Canonical Sampling through Velocity Rescaling (JCP 126, 014101, 2007). */
+static void bussi_csvr_thermostat(int natm, const double *mass, double dt, double tau, double t_tgt,
+    double *v, uint64_t *rng) {
+    const int dof = 3 * natm;
+    const int nf = natm > 1 ? dof - 3 : dof;
+    if (nf <= 0 || t_tgt <= 0.0 || tau <= 0.0)
+        return;
+    double ek = kinetic_energy(natm, mass, v);
+    const double k_bar = 0.5 * (double)nf * KB_HA * t_tgt;
+    if (ek <= 1e-18) {
+        for (int a = 0; a < natm; a++) {
+            const double sig = sqrt(KB_HA * t_tgt / mass[a]);
+            for (int c = 0; c < 3; c++)
+                v[3 * a + c] = sig * lcg_norm(rng);
+        }
+        remove_com_drift(natm, mass, v);
+        ek = kinetic_energy(natm, mass, v);
+        if (ek > 1e-18) {
+            const double sc = sqrt(k_bar / ek);
+            for (int i = 0; i < dof; i++)
+                v[i] *= sc;
+        }
+        return;
+    }
+    const double c = exp(-dt / tau);
+    const double r1 = lcg_norm(rng);
+    double r2_sum = 0.0;
+    for (int i = 1; i < nf; i++) {
+        const double rn = lcg_norm(rng);
+        r2_sum += rn * rn;
+    }
+    const double c1 = 1.0 - c;
+    const double k_per_dof = k_bar / (double)nf;
+    const double ek_new = c * ek + c1 * k_per_dof * (r1 * r1 + r2_sum)
+        + 2.0 * sqrt(c * c1 * ek * k_per_dof) * r1;
+    const double alpha = sqrt((ek_new > 0.0 ? ek_new : 1e-18) / ek);
+    for (int i = 0; i < dof; i++)
+        v[i] *= alpha;
+    remove_com_drift(natm, mass, v);
+}
+
+/* Ornstein-Uhlenbeck velocity step for BAOAB Langevin NVT thermostat. */
+static void langevin_ou_step(int natm, const double *mass, double dt, double gamma, double t_tgt,
+    double *v, uint64_t *rng) {
+    if (t_tgt <= 0.0 || gamma <= 0.0)
+        return;
+    const double c1 = exp(-gamma * dt);
+    const double c2 = sqrt(1.0 - c1 * c1);
+    for (int a = 0; a < natm; a++) {
+        const double sig = c2 * sqrt(KB_HA * t_tgt / mass[a]);
+        for (int c = 0; c < 3; c++)
+            v[3 * a + c] = c1 * v[3 * a + c] + sig * lcg_norm(rng);
+    }
+    remove_com_drift(natm, mass, v);
+}
+
 /* McWeeny purification P <- 3 P^2 - 2 P^3 in float64 using gdft_arena */
 static void mcweeny_purify(const gdft_blas *bl, int64_t n, double *p) {
     const gdft_mark amark = gdft_arena_mark();
@@ -98,6 +172,7 @@ static void mcweeny_purify(const gdft_blas *bl, int64_t n, double *p) {
 
 int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
     const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res) {
+    GDFT_SPAN_STAGE(_sp_md, "md", "bomd");
     const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0)
         { gdft_arena_free(_am); return -1; }
@@ -119,7 +194,18 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         const double m_amu = gdft_pg_mass(job->z[a]);
         mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * AMU_ME;
     }
-    init_vel(natm, mass, temp_k > 0.0 ? temp_k : 300.0, job->md_dke, vel_in, v, 0);
+    init_vel(natm, mass, temp_k > 0.0 ? temp_k : 300.0, job->md_dke, vel_in, v, job->md_seed);
+    if (!vel_in && natm > 1) {
+        remove_com_drift(natm, mass, v);
+        const double ek0 = kinetic_energy(natm, mass, v);
+        const double ek_tgt = job->md_dke > 0.0 ? job->md_dke : 0.5 * (double)(dof - 3) * KB_HA * t_tgt;
+        if (ek0 > 1e-18 && ek_tgt > 0.0) {
+            const double sc = sqrt(ek_tgt / ek0);
+            for (int i = 0; i < dof; i++)
+                v[i] *= sc;
+        }
+    }
+    uint64_t thermo_rng = job->md_seed ? (job->md_seed ^ 0x9e3779b97f4a7c15ULL) : 0x9e3779b97f4a7c15ULL;
 
     gdft_warm warm = { NULL, 0 };
     int status = 0, iters = 0;
@@ -187,12 +273,27 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         trace(ctx, &mp);
     }
 
+    const double thermo_tau = 10.0 * dt;
+    const double langevin_gamma = 1.0 / thermo_tau;
+    const int nf_t = (!vel_in && natm > 1) ? (dof - 3) : dof;
     for (int step = 1; !status && step <= nsteps; step++) {
-        for (int a = 0; a < natm; a++)
-            for (int c = 0; c < 3; c++) {
-                v[3 * a + c] -= 0.5 * (g[3 * a + c] / mass[a]) * dt;
-                x[3 * a + c] += v[3 * a + c] * dt;
-            }
+        if (nvt == 2) {
+            for (int a = 0; a < natm; a++)
+                for (int c = 0; c < 3; c++) {
+                    v[3 * a + c] -= 0.5 * (g[3 * a + c] / mass[a]) * dt;
+                    x[3 * a + c] += 0.5 * v[3 * a + c] * dt;
+                }
+            langevin_ou_step(natm, mass, dt, langevin_gamma, t_tgt, v, &thermo_rng);
+            for (int a = 0; a < natm; a++)
+                for (int c = 0; c < 3; c++)
+                    x[3 * a + c] += 0.5 * v[3 * a + c] * dt;
+        } else {
+            for (int a = 0; a < natm; a++)
+                for (int c = 0; c < 3; c++) {
+                    v[3 * a + c] -= 0.5 * (g[3 * a + c] / mass[a]) * dt;
+                    x[3 * a + c] += v[3 * a + c] * dt;
+                }
+        }
         if (p_mat) {
             const int64_t nn = n_ao * n_ao;
             memcpy(p_old, p_mat, (size_t)nn * sizeof(double));
@@ -235,16 +336,10 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
             for (int c = 0; c < 3; c++)
                 v[3 * a + c] -= 0.5 * (g[3 * a + c] / mass[a]) * dt;
 
+        if (nvt == 1)
+            bussi_csvr_thermostat(natm, mass, dt, thermo_tau, t_tgt, v, &thermo_rng);
         ek = kinetic_energy(natm, mass, v);
-        double tk = 2.0 * ek / ((double)dof * KB_HA);
-        if (nvt && tk > 1e-6) {
-            /* Berendsen thermostat (tau = 10 * dt) */
-            const double lam = sqrt(1.0 + 0.1 * (t_tgt / tk - 1.0));
-            for (int i = 0; i < dof; i++)
-                v[i] *= lam;
-            ek = kinetic_energy(natm, mass, v);
-            tk = 2.0 * ek / ((double)dof * KB_HA);
-        }
+        const double tk = 2.0 * ek / ((double)nf_t * KB_HA);
         if (trace) {
             const gdft_md_pt mp = { .step = step, .time_fs = (double)step * dt_fs, .e_pot = ep, .e_kin = ek, .e_tot = ep + ek + efict, .temp_k = tk, .e_fict = efict };
             trace(ctx, &mp);
@@ -259,8 +354,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     res->iters = iters;
     res->steps = nsteps;
     res->converged = (status == 0);
-    for (int k = 0; k < XL_K; k++)
-        free(warm.dens);
+    free(warm.dens);
     { gdft_arena_free(_am); return status; }
 }
 
@@ -355,16 +449,16 @@ static void fssh_dc_dt(int nst, const double *e, const double *vd, const double 
 
 int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, const double *vel_init,
     const gdft_fssh_cfg *cfg, double *xyz_out, double *vel_out, gdft_fssh_res *out) {
+    GDFT_SPAN_STAGE(_sp_fssh, "md", "fssh");
     const gdft_mark _am = gdft_arena_mark();
     if (natm <= 0 || !mass_amu || !xyz_init || !vel_init || !cfg || !cfg->eval || cfg->nstates < 2)
         { gdft_arena_free(_am); return -1; }
     const int dof = 3 * natm;
     const int nst = cfg->nstates;
     const int nsteps = cfg->nsteps > 0 ? cfg->nsteps : 10;
-    const int nsub = cfg->elec_substeps > 0 ? cfg->elec_substeps : 20;
+    const int nsub_base = cfg->elec_substeps > 0 ? cfg->elec_substeps : 40;
     const double dt = (cfg->dt_fs > 0.0 ? cfg->dt_fs : 0.25) * FS_AU;
-    const double dt_sub = dt / (double)nsub;
-    const double edc_c = cfg->edc_c > 0.0 ? cfg->edc_c : 0.1;
+    const double edc_c = cfg->edc_c < 0.0 ? 0.0 : (cfg->edc_c > 0.0 ? cfg->edc_c : 0.1);
     int state = (cfg->init_state >= 0 && cfg->init_state < nst) ? cfg->init_state : 0;
     uint64_t rng = cfg->rng_seed ? cfg->rng_seed : 0x517cc1b727220a95ULL;
 
@@ -418,34 +512,59 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
                 v[3 * a + c] -= 0.5 * dt * ga[3 * a + c] * inv_m;
         }
 
-        /* Compute non-adiabatic scalar couplings vd_{IJ} = v . d_{IJ}. */
+        /* Compute anti-symmetrized non-adiabatic scalar couplings vd_{IJ} = v . d_{IJ}. */
+        double max_h = 0.0;
         for (int i = 0; i < nst; i++) {
-            for (int j = 0; j < nst; j++) {
-                double s = 0.0;
+            vd[i * nst + i] = 0.0;
+            for (int j = i + 1; j < nst; j++) {
+                double sij = 0.0, sji = 0.0;
                 const double *dij = nacv + (size_t)(i * nst + j) * (size_t)dof;
+                const double *dji = nacv + (size_t)(j * nst + i) * (size_t)dof;
                 for (int k = 0; k < dof; k++)
-                    s += v[k] * dij[k];
-                vd[i * nst + j] = s;
+                    sij += v[k] * dij[k], sji += v[k] * dji[k];
+                const double v_anti = 0.5 * (sij - sji);
+                vd[i * nst + j] = v_anti;
+                vd[j * nst + i] = -v_anti;
+                if (fabs(v_anti) > max_h)
+                    max_h = fabs(v_anti);
             }
         }
+        /* Shift diagonal energies by mean energy (exact gauge transform) to keep RK4 norm error < 1e-13. */
+        double e_mean = 0.0;
+        for (int i = 0; i < nst; i++)
+            e_mean += e[i];
+        e_mean /= (double)nst;
+        const gdft_mark em = gdft_arena_mark();
+        double *e_rel = gdft_take((size_t)nst * sizeof(double));
+        for (int i = 0; i < nst; i++) {
+            e_rel[i] = e[i] - e_mean;
+            if (fabs(e_rel[i]) > max_h)
+                max_h = fabs(e_rel[i]);
+        }
+        int nsub = nsub_base;
+        const int nsub_need = (int)ceil(dt * (max_h > 0.0 ? max_h : 1e-6) / 0.015);
+        if (nsub_need > nsub)
+            nsub = nsub_need < 20000 ? nsub_need : 20000;
+        const double dt_sub = dt / (double)nsub;
 
         /* Propagate electronic amplitudes via nsub RK4 substeps. */
         for (int sub = 0; sub < nsub; sub++) {
-            fssh_dc_dt(nst, e, vd, cr, ci, k1r, k1i);
+            fssh_dc_dt(nst, e_rel, vd, cr, ci, k1r, k1i);
             for (int i = 0; i < nst; i++)
                 tr[i] = cr[i] + 0.5 * dt_sub * k1r[i], ti[i] = ci[i] + 0.5 * dt_sub * k1i[i];
-            fssh_dc_dt(nst, e, vd, tr, ti, k2r, k2i);
+            fssh_dc_dt(nst, e_rel, vd, tr, ti, k2r, k2i);
             for (int i = 0; i < nst; i++)
                 tr[i] = cr[i] + 0.5 * dt_sub * k2r[i], ti[i] = ci[i] + 0.5 * dt_sub * k2i[i];
-            fssh_dc_dt(nst, e, vd, tr, ti, k3r, k3i);
+            fssh_dc_dt(nst, e_rel, vd, tr, ti, k3r, k3i);
             for (int i = 0; i < nst; i++)
                 tr[i] = cr[i] + dt_sub * k3r[i], ti[i] = ci[i] + dt_sub * k3i[i];
-            fssh_dc_dt(nst, e, vd, tr, ti, k4r, k4i);
+            fssh_dc_dt(nst, e_rel, vd, tr, ti, k4r, k4i);
             for (int i = 0; i < nst; i++) {
                 cr[i] += (dt_sub / 6.0) * (k1r[i] + 2.0 * k2r[i] + 2.0 * k3r[i] + k4r[i]);
                 ci[i] += (dt_sub / 6.0) * (k1i[i] + 2.0 * k2i[i] + 2.0 * k3i[i] + k4i[i]);
             }
         }
+        gdft_arena_free(em);
 
         /* Tully fewest-switches hopping probability g_{k -> j}. */
         const double pop_k = cr[state] * cr[state] + ci[state] * ci[state];
@@ -511,7 +630,7 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
 
         /* Granucci-Persico Energy-Based Decoherence (EDC). */
         const double ekin = kinetic_energy(natm, mass, v);
-        if (ekin > 1.0e-12) {
+        if (edc_c > 0.0 && ekin > 1.0e-12) {
             double sum_other = 0.0;
             for (int j = 0; j < nst; j++) {
                 if (j == state)
