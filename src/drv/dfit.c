@@ -14,14 +14,16 @@ static const double _DFIT_TOL = 1e-11, _DFIT_METRIC_TOL = 1e-10, _DFIT_GRAD_TOL 
 typedef struct {
     _Atomic int refs;
     double *data;
+    gdft_metfac mf;
 } df_store_rc_t;
 
-static df_store_rc_t *df_store_rc_new(double *data) {
+static df_store_rc_t *df_store_rc_new(double *data, const gdft_metfac *mf) {
     if (!data) return NULL;
     df_store_rc_t *rc = malloc(sizeof(*rc));
     if (!rc) return NULL;
     atomic_init(&rc->refs, 1);
     rc->data = data;
+    rc->mf = *mf;
     return rc;
 }
 
@@ -29,14 +31,17 @@ static void df_store_rc_retain(df_store_rc_t *rc) {
     if (rc) atomic_fetch_add_explicit(&rc->refs, 1, memory_order_relaxed);
 }
 
-static void df_store_rc_release(df_store_rc_t *rc, double *fallback) {
+static void df_store_rc_release(df_store_rc_t *rc, double *fallback, gdft_metfac *mf_fallback) {
     if (rc) {
         if (atomic_fetch_sub_explicit(&rc->refs, 1, memory_order_acq_rel) == 1) {
             gdft_big_free(rc->data);
+            gdft_metfac_free(&rc->mf);
             free(rc);
         }
     } else {
         gdft_big_free(fallback);
+        if (mf_fallback)
+            gdft_metfac_free(mf_fallback);
     }
 }
 
@@ -75,8 +80,7 @@ static void df_cache_slot_free(df_cache_slot_t *s) {
     if (!s->valid)
         return;
     free(s->bas), free(s->env), free(s->offs);
-    gdft_metfac_free(&s->mf);
-    df_store_rc_release(s->store_rc, s->store);
+    df_store_rc_release(s->store_rc, s->store, &s->mf);
     memset(s, 0, sizeof(*s));
 }
 
@@ -85,41 +89,8 @@ static void df_cache_clear(void) {
         df_cache_slot_free(&_df_cache[i]);
 }
 
-static int metfac_clone(const gdft_metfac *src, gdft_metfac *dst) {
-    if (src->h2_ulv) return -1;
-    memset(dst, 0, sizeof(*dst));
-    dst->naux = src->naux;
-    dst->nfit = src->nfit;
-    const size_t n = (size_t)src->naux;
-    if (src->low) {
-        dst->low = malloc(n * n * sizeof(double));
-        dst->scl = malloc(n * sizeof(double));
-        dst->lowf = src->lowf ? malloc(n * n * sizeof(double)) : NULL;
-        if (!dst->low || !dst->scl || (src->lowf && !dst->lowf)) {
-            gdft_metfac_free(dst);
-            return -1;
-        }
-        memcpy(dst->low, src->low, n * n * sizeof(double));
-        memcpy(dst->scl, src->scl, n * sizeof(double));
-        if (src->lowf)
-            memcpy(dst->lowf, src->lowf, n * n * sizeof(double));
-    }
-    if (src->rm12) {
-        const size_t sz = n * (size_t)src->nfit;
-        dst->rm12 = malloc(sz * sizeof(double));
-        if (!dst->rm12) {
-            gdft_metfac_free(dst);
-            return -1;
-        }
-        memcpy(dst->rm12, src->rm12, sz * sizeof(double));
-    }
-    return 0;
-}
-
-
 void gdft_dfit_free(gdft_dfit *d) {
-    df_store_rc_release((df_store_rc_t *)d->store_rc, d->store);
-    gdft_metfac_free(&d->mf);
+    df_store_rc_release((df_store_rc_t *)d->store_rc, d->store, &d->mf);
     free(d->env), free(d->bas), free(d->offs);
     memset(d, 0, sizeof(*d));
 }
@@ -210,8 +181,9 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             && sl->tol == tol && sl->metric_tol == metric_tol
             && memcmp(sl->bas, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int)) == 0
             && memcmp(sl->env, env, (size_t)env_len * sizeof(double)) == 0) {
-            if (sl->store_rc && metfac_clone(&sl->mf, &mf) == 0) {
+            if (sl->store_rc && !sl->mf.h2_ulv) {
                 df_store_rc_retain(sl->store_rc);
+                mf = sl->store_rc->mf;
                 store = sl->store;
                 store_rc = sl->store_rc;
                 kept = sl->kept;
@@ -223,7 +195,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     }
 
     if (!cache_hit) {
-        const size_t df_cache_budget = (size_t)4u << 30;
+        const size_t df_cache_budget = (size_t)1536u << 20;
         const int64_t est_len = pack ? (naux * (n * (n + 1) / 2)) : (naux * n * n);
         const size_t est_bytes = (size_t)est_len * sizeof(double);
         size_t pre_used = 0;
@@ -281,15 +253,16 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             }
             df_cache_slot_t *sl = &_df_cache[victim];
             df_cache_slot_free(sl);
-            store_rc = df_store_rc_new(store);
+            store_rc = !mf.h2_ulv ? df_store_rc_new(store, &mf) : NULL;
             sl->bas = malloc((size_t)(nsh * BAS_SLOTS) * sizeof(int));
             sl->env = malloc((size_t)env_len * sizeof(double));
             sl->offs = malloc((size_t)(nsh + 1) * sizeof(int64_t));
-            if (store_rc && sl->bas && sl->env && sl->offs && metfac_clone(&mf, &sl->mf) == 0) {
+            if (store_rc && sl->bas && sl->env && sl->offs) {
                 memcpy(sl->bas, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int));
                 memcpy(sl->env, env, (size_t)env_len * sizeof(double));
                 memcpy(sl->offs, offs, (size_t)(nsh + 1) * sizeof(int64_t));
                 df_store_rc_retain(store_rc);
+                sl->mf = mf;
                 sl->store = store;
                 sl->store_rc = store_rc;
                 sl->hash = key_h, sl->nsh = nsh, sl->env_len = env_len, sl->naux = naux;

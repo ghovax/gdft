@@ -8,6 +8,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
@@ -127,11 +132,167 @@ static void apply_imet(const gdft_blas *restrict blas, const double *r, int64_t 
 /* Single-density unpacked Coulomb projection and symmetric lower-triangle J accumulation.
  * Processes 2 fitting vectors per strip so both slices stay L2-resident across projection and
  * accumulation on both ARM64 and Zen 3 while halving d2 and local-triangle traffic. */
+static inline void dot4_simd(const double *restrict b0, const double *restrict b1,
+    const double *restrict b2, const double *restrict b3, const double *restrict dv, int64_t len,
+    double *restrict o0, double *restrict o1, double *restrict o2, double *restrict o3) {
+    double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
+    int64_t k = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    float64x2_t a0 = vdupq_n_f64(0.0), a1 = vdupq_n_f64(0.0);
+    float64x2_t a2 = vdupq_n_f64(0.0), a3 = vdupq_n_f64(0.0);
+    float64x2_t c0 = vdupq_n_f64(0.0), c1 = vdupq_n_f64(0.0);
+    float64x2_t c2 = vdupq_n_f64(0.0), c3 = vdupq_n_f64(0.0);
+    for (; k + 4 <= len; k += 4) {
+        const float64x2_t d0 = vld1q_f64(dv + k);
+        const float64x2_t d1 = vld1q_f64(dv + k + 2);
+        a0 = vfmaq_f64(a0, vld1q_f64(b0 + k), d0);
+        c0 = vfmaq_f64(c0, vld1q_f64(b0 + k + 2), d1);
+        a1 = vfmaq_f64(a1, vld1q_f64(b1 + k), d0);
+        c1 = vfmaq_f64(c1, vld1q_f64(b1 + k + 2), d1);
+        a2 = vfmaq_f64(a2, vld1q_f64(b2 + k), d0);
+        c2 = vfmaq_f64(c2, vld1q_f64(b2 + k + 2), d1);
+        a3 = vfmaq_f64(a3, vld1q_f64(b3 + k), d0);
+        c3 = vfmaq_f64(c3, vld1q_f64(b3 + k + 2), d1);
+    }
+    a0 = vaddq_f64(a0, c0);
+    a1 = vaddq_f64(a1, c1);
+    a2 = vaddq_f64(a2, c2);
+    a3 = vaddq_f64(a3, c3);
+    s0 = vaddvq_f64(a0);
+    s1 = vaddvq_f64(a1);
+    s2 = vaddvq_f64(a2);
+    s3 = vaddvq_f64(a3);
+#elif defined(__AVX2__) && defined(__FMA__)
+    __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd();
+    __m256d a2 = _mm256_setzero_pd(), a3 = _mm256_setzero_pd();
+    for (; k + 4 <= len; k += 4) {
+        const __m256d d0 = _mm256_loadu_pd(dv + k);
+        a0 = _mm256_fmadd_pd(_mm256_loadu_pd(b0 + k), d0, a0);
+        a1 = _mm256_fmadd_pd(_mm256_loadu_pd(b1 + k), d0, a1);
+        a2 = _mm256_fmadd_pd(_mm256_loadu_pd(b2 + k), d0, a2);
+        a3 = _mm256_fmadd_pd(_mm256_loadu_pd(b3 + k), d0, a3);
+    }
+    double t[4];
+    _mm256_storeu_pd(t, a0); s0 = (t[0] + t[1]) + (t[2] + t[3]);
+    _mm256_storeu_pd(t, a1); s1 = (t[0] + t[1]) + (t[2] + t[3]);
+    _mm256_storeu_pd(t, a2); s2 = (t[0] + t[1]) + (t[2] + t[3]);
+    _mm256_storeu_pd(t, a3); s3 = (t[0] + t[1]) + (t[2] + t[3]);
+#else
+    for (; k < len; k++) {
+        const double d = dv[k];
+        s0 += b0[k] * d;
+        s1 += b1[k] * d;
+        s2 += b2[k] * d;
+        s3 += b3[k] * d;
+    }
+#endif
+    for (; k < len; k++) {
+        const double d = dv[k];
+        s0 += b0[k] * d;
+        s1 += b1[k] * d;
+        s2 += b2[k] * d;
+        s3 += b3[k] * d;
+    }
+    *o0 += s0; *o1 += s1; *o2 += s2; *o3 += s3;
+}
+
+static inline double dot1_simd(const double *restrict bp, const double *restrict dv, int64_t len) {
+    double s = 0.0;
+    int64_t k = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    float64x2_t a0 = vdupq_n_f64(0.0), a1 = vdupq_n_f64(0.0);
+    for (; k + 4 <= len; k += 4) {
+        a0 = vfmaq_f64(a0, vld1q_f64(bp + k), vld1q_f64(dv + k));
+        a1 = vfmaq_f64(a1, vld1q_f64(bp + k + 2), vld1q_f64(dv + k + 2));
+    }
+    s = vaddvq_f64(vaddq_f64(a0, a1));
+#elif defined(__AVX2__) && defined(__FMA__)
+    __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd();
+    for (; k + 8 <= len; k += 8) {
+        a0 = _mm256_fmadd_pd(_mm256_loadu_pd(bp + k), _mm256_loadu_pd(dv + k), a0);
+        a1 = _mm256_fmadd_pd(_mm256_loadu_pd(bp + k + 4), _mm256_loadu_pd(dv + k + 4), a1);
+    }
+    double t[4];
+    _mm256_storeu_pd(t, _mm256_add_pd(a0, a1));
+    s = (t[0] + t[1]) + (t[2] + t[3]);
+#else
+    for (; k < len; k++)
+        s += bp[k] * dv[k];
+#endif
+    for (; k < len; k++)
+        s += bp[k] * dv[k];
+    return s;
+}
+
+static inline void axpy4_simd(double *restrict dst, int64_t len,
+    double g0, const double *restrict b0, double g1, const double *restrict b1,
+    double g2, const double *restrict b2, double g3, const double *restrict b3) {
+    int64_t j = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    const float64x2_t v0 = vdupq_n_f64(g0), v1 = vdupq_n_f64(g1);
+    const float64x2_t v2 = vdupq_n_f64(g2), v3 = vdupq_n_f64(g3);
+    for (; j + 4 <= len; j += 4) {
+        float64x2_t p0 = vmulq_f64(v0, vld1q_f64(b0 + j));
+        float64x2_t q0 = vmulq_f64(v0, vld1q_f64(b0 + j + 2));
+        float64x2_t p2 = vmulq_f64(v2, vld1q_f64(b2 + j));
+        float64x2_t q2 = vmulq_f64(v2, vld1q_f64(b2 + j + 2));
+        p0 = vfmaq_f64(p0, v1, vld1q_f64(b1 + j));
+        q0 = vfmaq_f64(q0, v1, vld1q_f64(b1 + j + 2));
+        p2 = vfmaq_f64(p2, v3, vld1q_f64(b3 + j));
+        q2 = vfmaq_f64(q2, v3, vld1q_f64(b3 + j + 2));
+        vst1q_f64(dst + j, vaddq_f64(vld1q_f64(dst + j), vaddq_f64(p0, p2)));
+        vst1q_f64(dst + j + 2, vaddq_f64(vld1q_f64(dst + j + 2), vaddq_f64(q0, q2)));
+    }
+    for (; j + 2 <= len; j += 2) {
+        float64x2_t p0 = vfmaq_f64(vmulq_f64(v0, vld1q_f64(b0 + j)), v1, vld1q_f64(b1 + j));
+        float64x2_t p2 = vfmaq_f64(vmulq_f64(v2, vld1q_f64(b2 + j)), v3, vld1q_f64(b3 + j));
+        vst1q_f64(dst + j, vaddq_f64(vld1q_f64(dst + j), vaddq_f64(p0, p2)));
+    }
+#elif defined(__AVX2__) && defined(__FMA__)
+    const __m256d v0 = _mm256_set1_pd(g0), v1 = _mm256_set1_pd(g1);
+    const __m256d v2 = _mm256_set1_pd(g2), v3 = _mm256_set1_pd(g3);
+    for (; j + 4 <= len; j += 4) {
+        __m256d p0 = _mm256_fmadd_pd(v1, _mm256_loadu_pd(b1 + j), _mm256_mul_pd(v0, _mm256_loadu_pd(b0 + j)));
+        __m256d p2 = _mm256_fmadd_pd(v3, _mm256_loadu_pd(b3 + j), _mm256_mul_pd(v2, _mm256_loadu_pd(b2 + j)));
+        _mm256_storeu_pd(dst + j, _mm256_add_pd(_mm256_loadu_pd(dst + j), _mm256_add_pd(p0, p2)));
+    }
+#else
+    for (; j < len; j++)
+        dst[j] += (g0 * b0[j] + g1 * b1[j]) + (g2 * b2[j] + g3 * b3[j]);
+#endif
+    for (; j < len; j++)
+        dst[j] += (g0 * b0[j] + g1 * b1[j]) + (g2 * b2[j] + g3 * b3[j]);
+}
+
+static inline void axpy1_simd(double *restrict dst, int64_t len, double g, const double *restrict bp) {
+    int64_t j = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+    const float64x2_t vg = vdupq_n_f64(g);
+    for (; j + 4 <= len; j += 4) {
+        vst1q_f64(dst + j, vfmaq_f64(vld1q_f64(dst + j), vg, vld1q_f64(bp + j)));
+        vst1q_f64(dst + j + 2, vfmaq_f64(vld1q_f64(dst + j + 2), vg, vld1q_f64(bp + j + 2)));
+    }
+    for (; j + 2 <= len; j += 2)
+        vst1q_f64(dst + j, vfmaq_f64(vld1q_f64(dst + j), vg, vld1q_f64(bp + j)));
+#elif defined(__AVX2__) && defined(__FMA__)
+    const __m256d vg = _mm256_set1_pd(g);
+    for (; j + 4 <= len; j += 4)
+        _mm256_storeu_pd(dst + j, _mm256_fmadd_pd(vg, _mm256_loadu_pd(bp + j), _mm256_loadu_pd(dst + j)));
+#else
+    for (; j < len; j++)
+        dst[j] += g * bp[j];
+#endif
+    for (; j < len; j++)
+        dst[j] += g * bp[j];
+}
+
+static const double _DF_PROJ_SKIP_TOL = 1e-14;
+
 static void df_coul_full_one(const double *restrict stor, int64_t nfit, int64_t n,
     const double *restrict dens, double *restrict proj, double *restrict coul, int64_t nthreads) {
     const int64_t nn = n * n, pairs = n * (n + 1) / 2, tri_pad = gdft_pad_dbl(pairs);
     const int64_t nth = nthreads > 1 ? nthreads : 1;
-    const int64_t nblk2 = nfit / 2;
+    const int64_t nblk4 = nfit / 4;
     const gdft_mark jmk = gdft_arena_mark();
     double *d2 = gdft_take((size_t)pairs * sizeof(double));
     double *parts = coul ? gdft_take((size_t)(nth * tri_pad) * sizeof(double)) : NULL;
@@ -142,7 +303,6 @@ static void df_coul_full_one(const double *restrict stor, int64_t nfit, int64_t 
         for (int64_t i = 0; i < n; i++) {
             const double *restrict dr = dens + i * n;
             double *restrict d2r = d2 + (size_t)(i * (i + 1) / 2);
-            GDFT_SIMD_GCC(omp simd)
             for (int64_t j = 0; j < i; j++)
                 d2r[j] = 2.0 * dr[j];
             d2r[i] = dr[i];
@@ -152,61 +312,45 @@ static void df_coul_full_one(const double *restrict stor, int64_t nfit, int64_t 
         if (loc)
             memset(loc, 0, (size_t)pairs * sizeof(double));
 #pragma omp for schedule(static)
-        for (int64_t b = 0; b < nblk2; b++) {
-            const int64_t p = b * 2;
+        for (int64_t b = 0; b < nblk4; b++) {
+            const int64_t p = b * 4;
             const double *restrict b0 = stor + p * nn;
             const double *restrict b1 = b0 + nn;
-            double g0 = 0.0, g1 = 0.0;
+            const double *restrict b2 = b1 + nn;
+            const double *restrict b3 = b2 + nn;
+            double g0 = 0.0, g1 = 0.0, g2 = 0.0, g3 = 0.0;
             size_t tri = 0;
             for (int64_t i = 0; i < n; i++) {
                 const int64_t ro = i * n;
-                const double *restrict r0 = b0 + ro, *restrict r1 = b1 + ro;
-                const double *restrict d2r = d2 + tri;
-                double s0 = 0.0, s1 = 0.0;
-                GDFT_SIMD_GCC(omp simd reduction(+ : s0, s1))
-                for (int64_t j = 0; j <= i; j++) {
-                    const double dv = d2r[j];
-                    s0 += r0[j] * dv;
-                    s1 += r1[j] * dv;
-                }
-                g0 += s0; g1 += s1;
+                dot4_simd(b0 + ro, b1 + ro, b2 + ro, b3 + ro, d2 + tri, i + 1, &g0, &g1, &g2, &g3);
                 tri += (size_t)(i + 1);
             }
-            proj[p] = g0; proj[p + 1] = g1;
-            if (loc && (g0 != 0.0 || g1 != 0.0)) {
+            proj[p] = g0; proj[p + 1] = g1; proj[p + 2] = g2; proj[p + 3] = g3;
+            if (loc && (fabs(g0) > _DF_PROJ_SKIP_TOL || fabs(g1) > _DF_PROJ_SKIP_TOL
+                        || fabs(g2) > _DF_PROJ_SKIP_TOL || fabs(g3) > _DF_PROJ_SKIP_TOL)) {
                 size_t ltri = 0;
                 for (int64_t i = 0; i < n; i++) {
                     const int64_t ro = i * n;
-                    const double *restrict r0 = b0 + ro, *restrict r1 = b1 + ro;
-                    double *restrict lr = loc + ltri;
-                    GDFT_SIMD_GCC(omp simd)
-                    for (int64_t j = 0; j <= i; j++)
-                        lr[j] += g0 * r0[j] + g1 * r1[j];
+                    axpy4_simd(loc + ltri, i + 1, g0, b0 + ro, g1, b1 + ro, g2, b2 + ro, g3, b3 + ro);
                     ltri += (size_t)(i + 1);
                 }
             }
         }
 #pragma omp for schedule(static)
-        for (int64_t p = nblk2 * 2; p < nfit; p++) {
+        for (int64_t p = nblk4 * 4; p < nfit; p++) {
             const double *restrict bp = stor + p * nn;
             double g = 0.0;
+            size_t tri = 0;
             for (int64_t i = 0; i < n; i++) {
-                const double *restrict br = bp + i * n;
-                const double *restrict d2r = d2 + (size_t)(i * (i + 1) / 2);
-                double row = 0.0;
-                GDFT_SIMD_GCC(omp simd reduction(+ : row))
-                for (int64_t j = 0; j <= i; j++)
-                    row += br[j] * d2r[j];
-                g += row;
+                g += dot1_simd(bp + i * n, d2 + tri, i + 1);
+                tri += (size_t)(i + 1);
             }
             proj[p] = g;
-            if (loc && g != 0.0) {
+            if (loc && fabs(g) > _DF_PROJ_SKIP_TOL) {
+                size_t ltri = 0;
                 for (int64_t i = 0; i < n; i++) {
-                    const double *restrict br = bp + i * n;
-                    double *restrict lr = loc + (size_t)(i * (i + 1) / 2);
-                    GDFT_SIMD_GCC(omp simd)
-                    for (int64_t j = 0; j <= i; j++)
-                        lr[j] += g * br[j];
+                    axpy1_simd(loc + ltri, i + 1, g, bp + i * n);
+                    ltri += (size_t)(i + 1);
                 }
             }
         }
@@ -215,16 +359,9 @@ static void df_coul_full_one(const double *restrict stor, int64_t nfit, int64_t 
             for (int64_t i = 0; i < n; i++) {
                 const size_t base = (size_t)(i * (i + 1) / 2);
                 double *restrict cr = coul + i * n;
-                const double *restrict p0 = parts + base;
-                GDFT_SIMD_GCC(omp simd)
-                for (int64_t j = 0; j <= i; j++)
-                    cr[j] = p0[j];
-                for (int64_t t = 1; t < nth; t++) {
-                    const double *restrict pt = parts + t * tri_pad + base;
-                    GDFT_SIMD_GCC(omp simd)
-                    for (int64_t j = 0; j <= i; j++)
-                        cr[j] += pt[j];
-                }
+                memcpy(cr, parts + base, (size_t)(i + 1) * sizeof(double));
+                for (int64_t t = 1; t < nth; t++)
+                    axpy1_simd(cr, i + 1, 1.0, parts + t * tri_pad + base);
             }
             enum { MIRROR_TILE = 32 };
             const int64_t ntb = (n + MIRROR_TILE - 1) / MIRROR_TILE;
@@ -273,32 +410,20 @@ static void df_coul_pack_proj(const double *restrict stor, int64_t naux, int64_t
             const double *restrict b2 = b1 + pairs;
             const double *restrict b3 = b2 + pairs;
             double g0 = 0.0, g1 = 0.0, g2 = 0.0, g3 = 0.0;
-            GDFT_SIMD_GCC(omp simd reduction(+ : g0, g1, g2, g3))
-            for (int64_t k = 0; k < pairs; k++) {
-                const double dv = compact[k];
-                g0 += b0[k] * dv;
-                g1 += b1[k] * dv;
-                g2 += b2[k] * dv;
-                g3 += b3[k] * dv;
-            }
+            dot4_simd(b0, b1, b2, b3, compact, pairs, &g0, &g1, &g2, &g3);
             proj[p] = g0; proj[p + 1] = g1; proj[p + 2] = g2; proj[p + 3] = g3;
         }
 #pragma omp for schedule(static) nowait
         for (int64_t p = nblk4 * 4; p < naux; p++) {
             const double *restrict bp = stor + p * pairs;
-            double g = 0.0;
-            GDFT_SIMD_GCC(omp simd reduction(+ : g))
-            for (int64_t k = 0; k < pairs; k++)
-                g += bp[k] * compact[k];
-            proj[p] = g;
+            proj[p] = dot1_simd(bp, compact, pairs);
         }
     }
 }
 
 /* Single-density packed J accumulation directly into symmetric coul(n, n).
- * Streams stor(naux, pairs) sequentially in 4-row strips per thread with L2-friendly
- * 16384-double (128 KiB) k-blocking, eliminating strided TLB misses and fusing the
- * thread reduction with symmetric unpack in a single parallel region. */
+ * Filters negligible symmetry-zero auxiliary coefficients and streams stor(naux, pairs)
+ * sequentially per thread in 4-row SIMD strips with L2-friendly k-blocking. */
 static void df_coul_pack_acc(const double *restrict stor, int64_t naux, int64_t n,
     const double *restrict proj, double *restrict coul, int64_t nthreads) {
     enum { K_BLK = 16384, P_BLK = 64, MIRROR_TILE = 32 };
@@ -311,7 +436,7 @@ static void df_coul_pack_acc(const double *restrict stor, int64_t naux, int64_t 
     double *parts = gdft_take((size_t)(nth * tri_pad) * sizeof(double));
     int64_t nnz = 0;
     for (int64_t p = 0; p < naux; p++)
-        if (proj[p] != 0.0) {
+        if (fabs(proj[p]) > _DF_PROJ_SKIP_TOL) {
             nz_p[nnz] = p;
             nz_g[nnz] = proj[p];
             nnz++;
@@ -331,22 +456,14 @@ static void df_coul_pack_acc(const double *restrict stor, int64_t naux, int64_t 
                 double *restrict lr = loc + k0;
                 int64_t r = rb;
                 for (; r + 4 <= re; r += 4) {
-                    const double g0 = nz_g[r], g1 = nz_g[r + 1], g2 = nz_g[r + 2], g3 = nz_g[r + 3];
-                    const double *restrict b0 = stor + nz_p[r] * pairs + k0;
-                    const double *restrict b1 = stor + nz_p[r + 1] * pairs + k0;
-                    const double *restrict b2 = stor + nz_p[r + 2] * pairs + k0;
-                    const double *restrict b3 = stor + nz_p[r + 3] * pairs + k0;
-                    GDFT_SIMD_GCC(omp simd)
-                    for (int64_t j = 0; j < len; j++)
-                        lr[j] += g0 * b0[j] + g1 * b1[j] + g2 * b2[j] + g3 * b3[j];
+                    axpy4_simd(lr, len,
+                        nz_g[r], stor + nz_p[r] * pairs + k0,
+                        nz_g[r + 1], stor + nz_p[r + 1] * pairs + k0,
+                        nz_g[r + 2], stor + nz_p[r + 2] * pairs + k0,
+                        nz_g[r + 3], stor + nz_p[r + 3] * pairs + k0);
                 }
-                for (; r < re; r++) {
-                    const double g = nz_g[r];
-                    const double *restrict bp = stor + nz_p[r] * pairs + k0;
-                    GDFT_SIMD_GCC(omp simd)
-                    for (int64_t j = 0; j < len; j++)
-                        lr[j] += g * bp[j];
-                }
+                for (; r < re; r++)
+                    axpy1_simd(lr, len, nz_g[r], stor + nz_p[r] * pairs + k0);
             }
         }
 #pragma omp barrier
@@ -354,16 +471,9 @@ static void df_coul_pack_acc(const double *restrict stor, int64_t naux, int64_t 
         for (int64_t i = 0; i < n; i++) {
             const size_t base = (size_t)(i * (i + 1) / 2);
             double *restrict cr = coul + i * n;
-            const double *restrict p0 = parts + base;
-            GDFT_SIMD_GCC(omp simd)
-            for (int64_t j = 0; j <= i; j++)
-                cr[j] = p0[j];
-            for (int64_t t = 1; t < nth; t++) {
-                const double *restrict pt = parts + t * tri_pad + base;
-                GDFT_SIMD_GCC(omp simd)
-                for (int64_t j = 0; j <= i; j++)
-                    cr[j] += pt[j];
-            }
+            memcpy(cr, parts + base, (size_t)(i + 1) * sizeof(double));
+            for (int64_t t = 1; t < nth; t++)
+                axpy1_simd(cr, i + 1, 1.0, parts + t * tri_pad + base);
         }
         const int64_t ntb = (n + MIRROR_TILE - 1) / MIRROR_TILE;
 #pragma omp for schedule(guided) nowait

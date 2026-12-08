@@ -17,6 +17,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_NEON) || defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -176,7 +181,7 @@ void gdft_metfac_coeff(const gdft_blas *blas, const gdft_metfac *mf, double *x, 
             x[m * n + p] *= mf->scl[p];
 }
 
-enum { TRSM_NB = 256 }; /* right-hand sides of one threaded triangular solve */
+enum { TRSM_NB = 256 }; /* L2-resident right-hand sides per threaded triangular solve */
 
 /* Transform raw <- L^-1 D raw (naux, pairs) in place against the equilibrated Cholesky factor.
  * On multithreaded BLAS without set_threads (Accelerate), scale rows in parallel and run one
@@ -224,8 +229,37 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 const double *restrict rp = raw + p * pairs + h0;
                 double *restrict bp = blk + p * wid;
                 unsigned char row_nz = 0;
-                GDFT_SIMD_GCC(omp simd reduction(| : row_nz))
-                for (int64_t e = 0; e < wid; e++) {
+                int64_t e = 0;
+#if defined(__ARM_NEON) || defined(__aarch64__)
+                const float64x2_t vsp = vdupq_n_f64(sp);
+                const float64x2_t vz = vdupq_n_f64(0.0);
+                uint64x2_t any_nz = vdupq_n_u64(0);
+                for (; e + 2 <= wid; e += 2) {
+                    const float64x2_t vv = vld1q_f64(rp + e);
+                    vst1q_f64(bp + e, vmulq_f64(vsp, vv));
+                    const uint64x2_t neq = veorq_u64(vceqq_f64(vv, vz), vdupq_n_u64(~(uint64_t)0));
+                    any_nz = vorrq_u64(any_nz, neq);
+                    if (vgetq_lane_u64(neq, 0)) col_nz[e] = 1;
+                    if (vgetq_lane_u64(neq, 1)) col_nz[e + 1] = 1;
+                }
+                row_nz = (unsigned char)((vgetq_lane_u64(any_nz, 0) | vgetq_lane_u64(any_nz, 1)) != 0);
+#elif defined(__AVX2__) && defined(__FMA__)
+                const __m256d vsp = _mm256_set1_pd(sp);
+                const __m256d vz = _mm256_setzero_pd();
+                int rmask = 0;
+                for (; e + 4 <= wid; e += 4) {
+                    const __m256d vv = _mm256_loadu_pd(rp + e);
+                    _mm256_storeu_pd(bp + e, _mm256_mul_pd(vsp, vv));
+                    const int m = _mm256_movemask_pd(_mm256_cmp_pd(vv, vz, _CMP_NEQ_UQ));
+                    rmask |= m;
+                    if (m & 1) col_nz[e] = 1;
+                    if (m & 2) col_nz[e + 1] = 1;
+                    if (m & 4) col_nz[e + 2] = 1;
+                    if (m & 8) col_nz[e + 3] = 1;
+                }
+                row_nz = (unsigned char)(rmask != 0);
+#endif
+                for (; e < wid; e++) {
                     const double v = rp[e];
                     const unsigned char nz = (unsigned char)(v != 0.0);
                     col_nz[e] |= nz;
@@ -375,18 +409,21 @@ int gdft_metfac_rx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, do
  * in place. */
 /* Unpack packed lower-triangle src(pairs) into full symmetric matrix full(n, n). */
 static void unpack_sym_slice(const double *restrict src, double *restrict full, int64_t n) {
-    enum { UNPACK_TILE = 32 };
-    for (int64_t row = 0; row < n; row++)
-        memcpy(full + row * n, src + row * (row + 1) / 2, (size_t)(row + 1) * sizeof(double));
-    for (int64_t rs = 0; rs < n; rs += UNPACK_TILE) {
-        const int64_t r1 = rs + UNPACK_TILE < n ? rs + UNPACK_TILE : n;
-        for (int64_t cs = rs; cs < n; cs += UNPACK_TILE) {
-            const int64_t c1 = cs + UNPACK_TILE < n ? cs + UNPACK_TILE : n;
-            for (int64_t row = rs; row < r1; row++) {
-                double *restrict dst = full + row * n;
-                const int64_t c0 = cs > row + 1 ? cs : row + 1;
-                for (int64_t col = c0; col < c1; col++)
-                    dst[col] = full[col * n + row];
+    enum { UNP_TILE = 32 };
+    int64_t off = 0;
+    for (int64_t i = 0; i < n; i++) {
+        memcpy(full + i * n, src + off, (size_t)(i + 1) * sizeof(double));
+        off += i + 1;
+    }
+    for (int64_t i0 = 0; i0 < n; i0 += UNP_TILE) {
+        const int64_t i1 = i0 + UNP_TILE < n ? i0 + UNP_TILE : n;
+        for (int64_t j0 = 0; j0 <= i0; j0 += UNP_TILE) {
+            const int64_t j1 = j0 + UNP_TILE < n ? j0 + UNP_TILE : n;
+            for (int64_t i = i0; i < i1; i++) {
+                const int64_t jlim = j1 < i ? j1 : i;
+                const double *restrict row = full + i * n;
+                for (int64_t j = j0; j < jlim; j++)
+                    full[j * n + i] = row[j];
             }
         }
     }
