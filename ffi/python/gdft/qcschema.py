@@ -123,7 +123,4 @@ def compute(atomic_input: dict[str, Any] | str) -> dict[str, Any]:
     }
 
 
-mol_to_qcschema = qcschema_mol
-mol_from_qcschema = qcschema_load_mol
-
 __all__ = ["compute", "qcschema_load_mol", "qcschema_mol"]

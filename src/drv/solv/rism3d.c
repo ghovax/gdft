@@ -319,7 +319,7 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
             rism_fft3d(ng, ng, ng, fft_re + (int64_t)s * ntot, fft_im + (int64_t)s * ntot, +1, nthr);
         }
 
-        /* 3. 3D-OZ convolution in k-space: h_gamma(k) = sum_alpha c_alpha(k) * chi_{alpha,gamma}(k) */
+        /* 3D-OZ convolution in k-space: h_gamma(k) = sum_alpha c_alpha(k) * chi_{alpha,gamma}(k) */
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthr)
 #endif

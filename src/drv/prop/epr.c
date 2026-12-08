@@ -176,7 +176,7 @@ static void epr_solve_mag_cpks(const gdft_wfn *w, const gdft_job *job, int64_t n
 }
 
 /* Core EPR g-tensor calculation from a converged wavefunction. */
-static int epr_gtensor_from_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+static int epr_gtensor_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     gdft_epr_gtensor_res *out) {
     memset(out, 0, sizeof(*out));
     for (int i = 0; i < 3; i++)
@@ -321,7 +321,7 @@ int gdft_epr_gtensor_run(const gdft_job *job, gdft_epr_gtensor_res *out) {
     if (!status)
         status = gdft_scf_run(&w, job, &m, job->func->is_dft ? &grid : NULL, NULL, 1, &scf_res, &mark);
     if (!status && !scf_res.scf_unconv)
-        status = epr_gtensor_from_wfn(&w, job, &m, out);
+        status = epr_gtensor_wfn(&w, job, &m, out);
     else
         status = -1;
     gdft_wfn_free(&w, job);

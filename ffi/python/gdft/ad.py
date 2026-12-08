@@ -151,13 +151,13 @@ def _cc_energy(
 ) -> float:
     """Evaluate compiled C11 CCSD or CCSD(T) total energy in Hartree."""
     from ._bridge import require_lib_g16, require_lib_gdft
-    from .interop import _init_c_job_from_mf
+    from .interop import _c_job_mf
 
     mf.validate()
     lib = require_lib_gdft()
     lib_g16 = require_lib_g16()
     nth = max(int(nthreads), 1)
-    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nth)
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nth)
     try:
         job.post_hf = 3 if method in ("ccsd(t)", "ccsdt") else 2
         job.nfrozen = int(frozen)
@@ -187,13 +187,13 @@ def _cc_grad(
     """Compute CCSD analytic nuclear gradient or CCSD(T) Richardson gradient (Ha, Ha/bohr)."""
     if method not in ("ccsd(t)", "ccsdt"):
         from ._bridge import require_lib_g16, require_lib_gdft
-        from .interop import _init_c_job_from_mf
+        from .interop import _c_job_mf
 
         mf.validate()
         lib = require_lib_gdft()
         lib_g16 = require_lib_g16()
         nth = max(int(nthreads), 1)
-        job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nth)
+        job, _inp, func, _buf = _c_job_mf(mf, nthreads=nth)
         try:
             job.post_hf = 2
             job.nfrozen = int(frozen)
@@ -533,14 +533,14 @@ def _build_ks_fxc_op(mf: _SCFBase) -> tuple[Callable[[np.ndarray], np.ndarray], 
         import ctypes
 
         from ._bridge import require_lib_g16, require_lib_gdft
-        from .interop import _init_c_job_from_mf
+        from .interop import _c_job_mf
 
         saved_xc = mf.xc
         xc_norm = str(mf.xc).strip().lower()
         if xc_norm in ("lda,vwn", "lda", "svwn", "slater,vwn"):
             mf.xc = "svwn"
         try:
-            job, _inp, c_func, _keep = _init_c_job_from_mf(mf, nthreads=1)
+            job, _inp, c_func, _keep = _c_job_mf(mf, nthreads=1)
         finally:
             mf.xc = saved_xc
         fn_desc = job.func.contents
@@ -1082,7 +1082,7 @@ def torch_energy(
 
     Imports ``torch`` lazily on call so ``gdft.ad`` carries zero hard PyTorch dependency. The
     returned callable ``fn(coords)`` accepts a ``(natm, 3)`` tensor, returns a scalar energy
-    tensor in Hartree, and exposes ``fn.autograd_fn`` and ``fn.energy_and_forces(coords)``.
+    tensor in Hartree, and exposes ``fn.autograd_fn`` and ``fn.eval_forces(coords)``.
     """
     try:
         import torch
@@ -1113,7 +1113,7 @@ def torch_energy(
         return energy, -grad
 
     _apply.autograd_fn = _GDFTTorchEnergy  # type: ignore[attr-defined]
-    _apply.energy_and_forces = _energy_forces  # type: ignore[attr-defined]
+    _apply.eval_forces = _energy_forces  # type: ignore[attr-defined]
     return _apply
 
 

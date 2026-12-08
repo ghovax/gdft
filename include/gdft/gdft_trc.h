@@ -23,6 +23,7 @@ enum { GDFT_MEM_ARENA,
     GDFT_MEM_BIG,
     GDFT_MEM_KINDS };
 
+/** @brief Single trace event record stored in the ring-buffer span tracer. */
 typedef struct {
     const char *name, *cat;
     double ts, dur; /* seconds on CLOCK_MONOTONIC */
@@ -83,6 +84,7 @@ static inline int gdft_trc_on(void) {
     return __builtin_expect(__atomic_load_n(&gdft_trc_flag, __ATOMIC_RELAXED), 0);
 }
 
+/** @brief Active trace-span scope pushed onto the per-thread span stack. */
 typedef struct {
     const char *name, *cat; /* name is null while tracing is off */
     double t0;

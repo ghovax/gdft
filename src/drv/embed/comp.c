@@ -68,7 +68,7 @@ static const char *comp_pick_basis(const gdft_job *job, const char *const *prefs
 }
 
 /* Compute harmonic zero-point energy (Hartree) from Cartesian Hessian (dof, dof) via mass-weighted projection. */
-static double comp_zpe_from_hess(const gdft_job *job, const double *xyz, const double *h_cart) {
+static double comp_zpe_hess(const gdft_job *job, const double *xyz, const double *h_cart) {
     const int natm = job->natm, dof = 3 * natm;
     if (natm <= 1)
         return 0.0;
@@ -235,7 +235,7 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
             return -1;
         }
         total_iters += r_fq.iters;
-        zpe_raw = comp_zpe_from_hess(job, xyz_opt, h_cart);
+        zpe_raw = comp_zpe_hess(job, xyz_opt, h_cart);
         if (user_freq && user_freq->hess)
             memcpy(user_freq->hess, h_cart, (size_t)(dof * dof) * sizeof(double));
         if (user_freq && user_freq->dipd)

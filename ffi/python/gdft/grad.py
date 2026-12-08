@@ -37,8 +37,8 @@ class Gradients:
             self.converged = conv
             self.de = de
             return self.de
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self.base._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self.base._c_cfg()
         gcfg = ffi.gdft_grad_cfg()
         gcfg.root = self.root
         gcfg.root_tda = 1 if self.root_tda else 0
@@ -76,7 +76,7 @@ class Gradients:
 
     def as_scanner(self) -> Any:
         def _scanner(mol_or_geom: Any) -> tuple[float, np.ndarray]:
-            m = mol_or_geom if hasattr(mol_or_geom, "_to_c_spec") else self.mol.set_geom_(mol_or_geom, inplace=False)
+            m = mol_or_geom if hasattr(mol_or_geom, "_c_spec") else self.mol.set_geom_(mol_or_geom, inplace=False)
             b = self.base._clone_cfg()
             b.mol = m
             g = Gradients(b, root=self.root, root_tda=self.root_tda, td_noneq=self.td_noneq)
@@ -123,8 +123,8 @@ class MP2Gradients:
             from ._bridge import c_str
 
             self._scf.validate()
-            spec, _k1 = self.mol._to_c_spec()
-            scfg, _k2 = self._scf._to_c_cfg()
+            spec, _k1 = self.mol._c_spec()
+            scfg, _k2 = self._scf._c_cfg()
             mcfg = ffi.gdft_mp2_cfg()
             mcfg.frozen = int(getattr(self.base, "frozen", 0))
             mcfg.density_fit = 1
@@ -175,7 +175,7 @@ class MP2Gradients:
 
     def as_scanner(self) -> Any:
         def _scanner(mol_or_geom: Any) -> tuple[float, np.ndarray]:
-            m = mol_or_geom if hasattr(mol_or_geom, "_to_c_spec") else self.mol.set_geom_(mol_or_geom, inplace=False)
+            m = mol_or_geom if hasattr(mol_or_geom, "_c_spec") else self.mol.set_geom_(mol_or_geom, inplace=False)
             b = self._scf._clone_cfg()
             b.mol = m
             from . import mp

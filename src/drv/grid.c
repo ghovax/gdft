@@ -731,7 +731,7 @@ void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord,
     gdft_grid_init(g, m, cache_ord, nthreads);
 }
 
-void gdft_grid_init_with_job(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads) {
+void gdft_grid_init_cfg(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads) {
     const double wt_cut = (job && job->grid_prune_tol > 0.0) ? job->grid_prune_tol : _GRID_WT_CUT;
     const double ao_cut = (job && job->xc_ao_cut > 0.0) ? job->xc_ao_cut : _GRID_AO_CUT;
     const double bcut = (job && job->becke_cut > 0.0) ? job->becke_cut : 1e-14;

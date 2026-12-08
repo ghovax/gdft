@@ -378,7 +378,7 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         double *aux = gdft_take_zeros((size_t)(3 * (w->df.nsh - m->nbas)) * sizeof(double));
         double *cz = gdft_take_zeros((size_t)naux * sizeof(double));
         double *rows = gdft_take((size_t)(3 * naux) * sizeof(double));
-        mp2_metric_to_aux(bl, &w->df.mf, m_fit, 4.0, metric, nthreads);
+        mp2_metric_aux(bl, &w->df.mf, m_fit, 4.0, metric, nthreads);
         for (int64_t e = 0; e < m->nbas * m->nbas; e++)
             schw[e] = w->schwarz[e];
         for (int64_t P = 0; P < naux; P++)

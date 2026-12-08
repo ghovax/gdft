@@ -43,7 +43,7 @@ from .errors import GDFTConvergenceError, GDFTError, GDFTValidationError
 from .gto import M, Mole
 from .interop import (
     GDFTDLPackTensor,
-    ad_dft_energy_and_vjp,
+    ad_dft_vjp,
     ad_implicit_vjp,
     as_dlpack,
     batch_run,
@@ -98,7 +98,7 @@ __all__ = [
     "M",
     "Mole",
     "ad",
-    "ad_dft_energy_and_vjp",
+    "ad_dft_vjp",
     "ad_implicit_vjp",
     "as_dlpack",
     "ase",

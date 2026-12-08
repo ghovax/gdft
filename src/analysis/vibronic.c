@@ -432,11 +432,9 @@ int gdft_vibronic_td_run(const gdft_vibronic_cfg *cfg, gdft_vibronic_res *out) {
 }
 
 
-/* ============================================================================
- * Local-Chromophore FFT Vibronic TD-FC/HT: Fast Toeplitz/FFT Vibronic (TD-FC/HT) & Sub-Linear Local-Mode Projection
+/* Local-Chromophore FFT Vibronic TD-FC/HT: Fast Toeplitz/FFT Vibronic (TD-FC/HT) & Sub-Linear Local-Mode Projection
  * References: Baiardi, Bloino, Barone JCTC 9, 4097 (2013);
- * de Souza, Neese, Izsak JCP 148, 034104 (2018).
- * ============================================================================ */
+ * de Souza, Neese, Izsak JCP 148, 034104 (2018). */
 #include "gdft/gdft_mat.h"
 
 static void vib_td_fft1d(int n, double complex *a) {

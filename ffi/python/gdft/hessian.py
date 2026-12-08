@@ -75,8 +75,8 @@ class Hessian:
 
     def kernel(self) -> np.ndarray:
         self.base.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self.base._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self.base._c_cfg()
         hcfg = ffi.gdft_hess_cfg()
         hcfg.temp_k = self.temp_k
         hcfg.press_atm = self.press_atm

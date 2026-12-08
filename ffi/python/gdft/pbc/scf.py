@@ -11,7 +11,7 @@ from .. import _ffi as ffi
 from .._bridge import require_lib_g16, require_lib_gdft
 from ..dft import RKS as _MolRKS
 from ..errors import GDFTError, GDFTValidationError
-from ..interop import _init_c_job_from_mf
+from ..interop import _c_job_mf
 from ..scf import RHF as _MolRHF
 from ..scf import UHF as _MolUHF
 from .gto import Cell
@@ -69,7 +69,7 @@ def pbc_stress(mf: Any, *, nthreads: int | None = None) -> dict[str, Any]:
         nth = 1
     fn = _get_pbc_stress_fn()
     lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nth)
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nth)
     try:
         a_bohr = np.asarray(cell.lattice_vectors(), dtype=np.float64)
         job.n_tv = int(a_bohr.shape[0])

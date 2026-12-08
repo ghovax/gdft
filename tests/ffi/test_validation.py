@@ -131,6 +131,6 @@ def test_reject_invalid_posthf_workflows() -> None:
             {
                 "driver": "bogus",
                 "model": {"method": "hf", "basis": "sto-3g"},
-                "molecule": qcschema.mol_to_qcschema(mol),
+                "molecule": qcschema.qcschema_mol(mol),
             }
         )

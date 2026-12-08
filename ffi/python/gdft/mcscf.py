@@ -99,8 +99,8 @@ class CASSCF:
 
     def kernel(self) -> tuple[float, float, Any, Any, Any]:
         self._scf.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self._scf._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self._scf._c_cfg()
         ccfg = ffi.gdft_cas_cfg()
         ccfg.nelecas = int(self.nelecas)
         ccfg.ncas = int(self.ncas)

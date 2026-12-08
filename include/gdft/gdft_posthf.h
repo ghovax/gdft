@@ -7,6 +7,7 @@
 extern "C" {
 #endif
 
+/** @brief Screening and domain-construction options for local sparse maps. */
 typedef struct {
     double tcut_do;
     double tcut_mkn;
@@ -18,6 +19,7 @@ typedef struct {
 
 
 
+/** @brief Configuration for semistochastic heat-bath configuration interaction (SHCI). */
 typedef struct {
     int n_act_e;
     int n_act_o;
@@ -36,6 +38,7 @@ typedef struct {
     int64_t n_pt2_dets;
 } gdft_shci_res;
 
+/** @brief Configuration for density-matrix renormalization group (DMRG) active-space sweeps. */
 typedef struct {
     int n_act_e;
     int n_act_o;
@@ -57,6 +60,7 @@ typedef struct {
 
 
 
+/** @brief Configuration for fragment molecular orbital (FMO) and many-body expansion runs. */
 typedef struct {
     int n_frag;
     const int *atom_frag; /* length natm: fragment index [0..n_frag-1] */
@@ -97,6 +101,7 @@ static inline int gdft_df_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
     return 0;
 }
 
+/** @brief Compressed sparse-map index for local correlation orbital and pair domains. */
 typedef struct {
     int64_t n, o, npao, nbas, naux_sh, naux;
     int natm;

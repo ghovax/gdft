@@ -1521,10 +1521,8 @@ void gdft_geom_kabsch(int64_t n_atoms, const double *x_ref, const double *x_mov,
 }
 
 
-/* ============================================================================
- * Active-Region O(1) TRIC Optimization: O(1) Active-Region / Frozen-Environment TRIC + delta_geom Opt
- * References: Wang & Song JCP 144, 214108 (2016); Almlof et al. JCC 3, 385 (1982).
- * ============================================================================ */
+/* Active-Region O(1) TRIC Optimization: O(1) Active-Region / Frozen-Environment TRIC + delta_geom Opt
+ * References: Wang & Song JCP 144, 214108 (2016); Almlof et al. JCC 3, 385 (1982). */
 #include "../../include/gdft/gdft_mat.h"
 
 int gdft_active_opt_init(gdft_active_opt_ctx *ctx, int natm_tot, const double *xyz_init,

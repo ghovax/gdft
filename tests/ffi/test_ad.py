@@ -359,13 +359,13 @@ def t_torch_jax_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
 
         fn_t = ad.torch_energy(h2, method="rhf", conv_tol=1e-12)
         c_t = _FakeTensor(x_h2)
-        e_t, f_t = fn_t.energy_and_forces(c_t)
+        e_t, f_t = fn_t.eval_forces(c_t)
         np.testing.assert_allclose(e_t.numpy(), e_ref, atol=1e-11)
         np.testing.assert_allclose(f_t.numpy(), -g_ref, atol=1e-10)
     else:
         fn_t = ad.torch_energy(h2, method="rhf", conv_tol=1e-12)
         c_t = torch.tensor(x_h2, dtype=torch.float64, requires_grad=True)
-        e_t, f_t = fn_t.energy_and_forces(c_t)
+        e_t, f_t = fn_t.eval_forces(c_t)
         np.testing.assert_allclose(float(e_t.detach().item()), e_ref, atol=1e-11)
         np.testing.assert_allclose(f_t.detach().numpy(), -g_ref, atol=1e-10)
 

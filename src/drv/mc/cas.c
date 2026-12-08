@@ -1136,7 +1136,7 @@ static void cas_run_mrci(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
                                 for (int64_t s = 0; s < oo; s++)
                                     r2f[((p * nmo + q) * nmo + r) * nmo + s] -=
                                         4.0 * (p == q && r == s ? 1.0 : 0.0) - 2.0 * (p == s && q == r ? 1.0 : 0.0);
-                    gdft_posthf_grad_from_rdm(w, job, m, 0, oo, vv, poo, pvv, pov, r2f, grad);
+                    gdft_posthf_grad_rdm(w, job, m, 0, oo, vv, poo, pvv, pov, r2f, grad);
                 }
             }
         }

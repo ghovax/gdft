@@ -241,11 +241,11 @@ static int _adc2_eff_matvec(void *vctx, int64_t nvec, const double *x, double *a
     if (nvec > c->max_nvec)
         return -1;
 
-    /* 1. 0th + 1st order (CIS) part into ax. */
+    /* 0th + 1st order (CIS) part into ax. */
     if (_adc2_cis_matvec(c, nvec, x, ax) != 0)
         return -1;
 
-    /* 2. 2nd-order self-energies: s_oo * Y + Y * s_vv^T. */
+    /* 2nd-order self-energies: s_oo * Y + Y * s_vv^T. */
     for (int64_t iv = 0; iv < nvec; iv++) {
         const double *yv = x + iv * dim;
         double *ov = ax + iv * dim;
@@ -253,7 +253,7 @@ static int _adc2_eff_matvec(void *vctx, int64_t nvec, const double *x, double *a
         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, v, v, 1.0, yv, v, c->s_vv, v, 1.0, ov, v);
     }
 
-    /* 3. Prepare jY (singlet) and S1(k, c) = sum_{P,j,b} B_ov(P, k, b) Y(j, b) B_ov(P, j, c). */
+    /* Prepare jY (singlet) and S1(k, c) = sum_{P,j,b} B_ov(P, k, b) Y(j, b) B_ov(P, j, c). */
     if (!c->triplet) {
         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nvec, naux, dim, 1.0, x, dim, c->b_ov, dim, 0.0, c->cp_buf, naux);
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nvec, dim, naux, 1.0, c->cp_buf, naux, c->b_ov, dim, 0.0, c->jy_buf, dim);
@@ -292,7 +292,7 @@ static int _adc2_eff_matvec(void *vctx, int64_t nvec, const double *x, double *a
             c->s1_buf[k] += loc[k];
     }
 
-    /* 4. 2nd-order particle-hole M2_ph: compute K_ik(a,c) ONCE per (i<=k) pair for all nvec vectors! */
+    /* 2nd-order particle-hole M2_ph: compute K_ik(a,c) ONCE per (i<=k) pair for all nvec vectors! */
     memset(c->ov_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
     /* Reuse z_t as thread-local xkc_thr (size par_thr * nvec * dim <= par_thr * dim * naux if nvec <= naux). */
     double *xkc_thr = (nvec <= naux) ? c->z_t : NULL;
@@ -471,7 +471,7 @@ static int _adc2_eff_matvec(void *vctx, int64_t nvec, const double *x, double *a
             ax[k] += loc[k];
     }
 
-    /* 5. Doubles-folded term: -M_12 (D_2 - omega)^-1 M_21 Y, one vector at a time with full BLAS-3. */
+    /* Doubles-folded term: -M_12 (D_2 - omega)^-1 M_21 Y, one vector at a time with full BLAS-3. */
     for (int64_t iv = 0; iv < nvec; iv++) {
         const double *yv = x + iv * dim;
         double *ov = ax + iv * dim;

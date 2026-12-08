@@ -431,7 +431,7 @@ typedef struct {
 } _xtb_ctx;
 
 static void xtb_cn(int natm, const int *z, const double *xyz, double *cn) {
-    /* 1. Coordination numbers CN_A */
+    /* Coordination numbers CN_A */
     for (int a = 0; a < natm; a++) {
         const double ra = _XTB_TBL[z[a]].rcov;
         for (int b = a + 1; b < natm; b++) {
@@ -452,7 +452,7 @@ static void xtb_h0(int natm, const int *z, const double *xyz, int nsh, const _xt
     const double *cn, double *S, double *H0) {
     (void)natm;
     const int64_t n = (int64_t)nao;
-    /* 2. Overlap matrix S and extended Huckel Hamiltonian H0 */
+    /* Overlap matrix S and extended Huckel Hamiltonian H0 */
     for (int i = 0; i < nao; i++)
         S[i * n + i] = 1.0;
     for (int sa = 0; sa < nsh; sa++) {
@@ -503,7 +503,7 @@ static void xtb_h0(int natm, const int *z, const double *xyz, int nsh, const _xt
 }
 
 static void xtb_gamma(int nsh, const _xtb_shell *sh, const double *xyz, double *gamma) {
-    /* 4. Shell-resolved Coulomb kernel gamma_{ab} */
+    /* Shell-resolved Coulomb kernel gamma_{ab} */
     for (int sa = 0; sa < nsh; sa++) {
         const int a = sh[sa].atom;
         for (int sb = sa; sb < nsh; sb++) {
@@ -549,7 +549,7 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const double *S, cons
     double *m_sh_new = unrestricted ? gdft_take_zeros((size_t)nsh * sizeof(double)) : NULL;
     if (!X || !F || !T1 || !T2 || !C || !eps || !occ || !q_sh_new || (unrestricted && !m_sh_new))
         return -2;
-    /* 3. Symmetric Lowdin orthogonalizer X = S^{-1/2} */
+    /* Symmetric Lowdin orthogonalizer X = S^{-1/2} */
     memcpy(T1, S, (size_t)nn * sizeof(double));
     if (gdft_eigh(bl, n, T1, eps) != 0) {
         return -3;
@@ -562,7 +562,7 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const double *S, cons
     /* X = U^T * diag(s^-1/2) * U where rows of T1 are eigenvectors */
     xtb_dgemm(bl, 1, 0, n, n, n, 1.0, T1, n, T2, n, 0.0, X, n);
 
-    /* 5. Initial guess: uniform charge distribution */
+    /* Initial guess: uniform charge distribution */
     for (int s = 0; s < nsh; s++)
         q_sh[s] = (double)charge / (double)nsh;
     if (unrestricted) {
@@ -586,7 +586,7 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const double *S, cons
         return -2;
     }
 
-    /* 6. Self-Consistent Charge (SCC) loop with Anderson/DIIS acceleration */
+    /* Self-Consistent Charge (SCC) loop with Anderson/DIIS acceleration */
     int diis_n = 0, it = 0, conv = 0;
     double e_el = 0.0, e_el_prev = 0.0, e_h0 = 0.0, e_scc = 0.0;
     double beta_mix = 0.4;
@@ -853,7 +853,7 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const double *S, cons
 
 static int xtb_rep_disp(int natm, const int *z, const double *xyz, const double *cn,
     double *e_rep_out, double *e_disp_out, double *de_dcn, double *grad) {
-    /* 7. Pairwise nuclear repulsion E_rep and D4-style CN-dependent dispersion E_disp */
+    /* Pairwise nuclear repulsion E_rep and D4-style CN-dependent dispersion E_disp */
     double *c6_sqrt = gdft_take((size_t)natm * sizeof(double));
     double *dc6_dcn = gdft_take((size_t)natm * sizeof(double));
     if (!c6_sqrt || !dc6_dcn) {
@@ -943,7 +943,7 @@ static void xtb_grad(int natm, const int *z, const double *xyz, int nsh, const _
     const double *W, const double *q_sh, const double *v_sh, const double *vs_sh,
     double *de_dcn, double *grad) {
     const int64_t n = (int64_t)nao;
-    /* 8. Exact analytic electronic gradient (H0 + Pulay + SCC + CN chain rule) */
+    /* Exact analytic electronic gradient (H0 + Pulay + SCC + CN chain rule) */
     if (grad) {
         /* Diagonal H0 CN derivative */
         for (int sa = 0; sa < nsh; sa++) {

@@ -7,7 +7,7 @@
 #include <math.h>
 #include <string.h>
 
-static void _strip_and_norm(const gdft_blas *blas, int64_t n, int64_t m, const double *restrict c_in,
+static void _strip_norm(const gdft_blas *blas, int64_t n, int64_t m, const double *restrict c_in,
     const double *restrict s_mon, const int8_t *restrict cap_mask, double *restrict c_out) {
     memcpy(c_out, c_in, (size_t)(n * m) * sizeof(double));
     if (!cap_mask)
@@ -57,8 +57,8 @@ int gdft_coupling_dipro(const gdft_blas *blas, int64_t na, int64_t ma, const dou
 
     double *ca_w = gdft_take((size_t)(na * ma) * sizeof(double));
     double *cb_w = gdft_take((size_t)(nb * mb) * sizeof(double));
-    _strip_and_norm(blas, na, ma, ca, sa, cap_mask_a, ca_w);
-    _strip_and_norm(blas, nb, mb, cb, sb, cap_mask_b, cb_w);
+    _strip_norm(blas, na, ma, ca, sa, cap_mask_a, ca_w);
+    _strip_norm(blas, nb, mb, cb, sb, cap_mask_b, cb_w);
 
     /* Build compact block-diagonal C_blk of shape (nab x mtot) skipping cap rows directly */
     double *c_blk = gdft_take_zeros((size_t)(nab * mtot) * sizeof(double));

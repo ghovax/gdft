@@ -1116,7 +1116,7 @@ int mp2_fock_resp_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
 }
 
 /* Transform M_fit (nfit, nfit) -> scale * R M_fit R^T (naux, naux) into metric (double). */
-int mp2_metric_to_aux(const gdft_blas *bl, const gdft_metfac *mf, const double *m_fit, double scale,
+int mp2_metric_aux(const gdft_blas *bl, const gdft_metfac *mf, const double *m_fit, double scale,
     double *metric, int nthreads) {
     const int64_t naux = mf->naux, nfit = mf->nfit;
     const gdft_mark mmark = gdft_arena_mark();

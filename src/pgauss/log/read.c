@@ -194,7 +194,7 @@ static pg_val *parse_log(pg_arena *a, const char *text, size_t n, const char *nu
         pg_val *coverage = pg_obj(a);
         pg_val *sections = pg_get(jobs[i], "sections");
         if (!sections) { sections = pg_arr(a); pg_set(a, jobs[i], "sections", sections); }
-        pg_log_coverage_and_sections(&block, jobs[i], i + 1, coverage, sections);
+        pg_log_coverage_sections(&block, jobs[i], i + 1, coverage, sections);
         pg_set(a, jobs[i], "coverage", coverage);
         pg_release(pg_tmp(), inner);
     }

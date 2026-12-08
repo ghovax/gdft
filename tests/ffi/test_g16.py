@@ -147,7 +147,7 @@ def test_python_compose_opt_freq() -> None:
 def test_qcschema_json() -> None:
     """MolSSI QCSchema AtomicInput/AtomicResult roundtrip across energy, gradient, hessian, and MP2."""
     mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
-    mol_qc = qcschema.mol_to_qcschema(mol)
+    mol_qc = qcschema.qcschema_mol(mol)
     assert mol_qc["schema_name"] == "qcschema_molecule"
     assert mol_qc["symbols"] == ["H", "H"]
 

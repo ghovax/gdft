@@ -87,8 +87,8 @@ class _TDBase:
         if nstates is not None:
             self.nstates = int(nstates)
         self._scf.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self._scf._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self._scf._c_cfg()
         tcfg = ffi.gdft_td_cfg()
         tcfg.tda = 1 if self._is_tda else 0
         tcfg.nstates = int(self.nstates)

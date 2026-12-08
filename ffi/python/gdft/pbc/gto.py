@@ -125,8 +125,6 @@ class Cell(Mole):
             spec.tv[i] = float(flat[i])
         return spec, keep
 
-    _to_c_spec = _c_spec
-
     def to_dict(self) -> dict[str, Any]:
         d = super().to_dict()
         d["a"] = self.lattice_vectors().tolist()

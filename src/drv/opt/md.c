@@ -1489,12 +1489,10 @@ int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
 }
 
 
-/* ============================================================================
- * Ring-Polymer Contraction (RPC) & Banded O(P) Instanton: Ab Initio Ring-Polymer Contraction (RPC) for RPMD
+/* Ring-Polymer Contraction (RPC) & Banded O(P) Instanton: Ab Initio Ring-Polymer Contraction (RPC) for RPMD
  * RESPA + XL-BOMD + Gap-Gated Delta-ML: RESPA + XL-BOMD + Gap-Gated Delta-ML for MASH / AIMS
  * References: Markland & Manolopoulos JCP 129, 024105 (2008); Marsalek & Markland JCP 144, 054112 (2016);
- * Tuckerman et al. JCP 97, 1990 (1992); Niklasson PRL 100, 123004 (2008); Mannouch & Richardson JCP 158, 104111 (2023).
- * ============================================================================ */
+ * Tuckerman et al. JCP 97, 1990 (1992); Niklasson PRL 100, 123004 (2008); Mannouch & Richardson JCP 158, 104111 (2023). */
 #include "../../../include/gdft/gdft_mat.h"
 
 static const double _RPC_PI = 3.14159265358979323846;

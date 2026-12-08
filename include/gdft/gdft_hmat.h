@@ -9,6 +9,7 @@
 extern "C" {
 #endif
 
+/** @brief Opaque handle for a captured GPU command graph. */
 typedef struct gdft_gpu_graph gdft_gpu_graph;
 
 typedef enum {
@@ -17,6 +18,7 @@ typedef enum {
     GDFT_GPU_GRAPH_OP_SCALE = 2
 } gdft_gpu_graph_op_kind;
 
+/** @brief Descriptor for a single node inside a GPU command graph. */
 typedef struct {
     gdft_gpu_graph_op_kind kind;
     int transa;

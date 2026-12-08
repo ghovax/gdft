@@ -82,9 +82,7 @@ void gdft_pw_res_free(gdft_pw_res *res) {
     memset(res, 0, sizeof(*res));
 }
 
-/* ============================================================================
- * Self-Contained 1D & 3D Complex float64 FFT (Radix-2 Cooley-Tukey + Bluestein)
- * ============================================================================ */
+/* Self-Contained 1D & 3D Complex float64 FFT (Radix-2 Cooley-Tukey + Bluestein) */
 
 static int pw_next_pow2(int n) {
     int p = 1;
@@ -196,9 +194,7 @@ static void pw_fft3d(int nx, int ny, int nz, double complex *data, int dir, doub
     }
 }
 
-/* ============================================================================
- * Lattice Geometry, Reciprocal Grid, and Self-Contained Hermitian Eigensolver
- * ============================================================================ */
+/* Lattice Geometry, Reciprocal Grid, and Self-Contained Hermitian Eigensolver */
 
 static double pw_recip_lattice(const double a[9], double b[9]) {
     const double *a0 = a + 0, *a1 = a + 3, *a2 = a + 6;
@@ -288,9 +284,7 @@ static int pw_zheev_jacobi(int n, double complex *A, double *w, double complex *
     return 0;
 }
 
-/* ============================================================================
- * Exact LDA (Slater + PW92) and PBE GGA Exchange-Correlation Kernels
- * ============================================================================ */
+/* Exact LDA (Slater + PW92) and PBE GGA Exchange-Correlation Kernels */
 
 static void pw_lda_pw92_pt(double rho, double *eps_xc, double *v_xc) {
     if (rho < 1.0e-14) {
@@ -382,9 +376,7 @@ static void pw_pbe_pt(double rho, double sigma, double *eps_xc, double *v_rho, d
     *v_sig = vx_sig + vc_sig;
 }
 
-/* ============================================================================
- * Analytic Local GTH Form Factor and 3D Ewald Energy / Force / Stress
- * ============================================================================ */
+/* Analytic Local GTH Form Factor and 3D Ewald Energy / Force / Stress */
 
 static double pw_vloc_g(const pw_gth_t *g, double vol, double g2, double *dv_dg2_vol) {
     const double rl = g->rl, rl2 = rl * rl, rl3 = rl2 * rl;
@@ -407,9 +399,7 @@ static double pw_vloc_g(const pw_gth_t *g, double vol, double g2, double *dv_dg2
     return v_vol / vol;
 }
 
-/* ============================================================================
- * UPF Local Potential, Spherical Bessels, Solid Harmonics & Nonlocal KB
- * ============================================================================ */
+/* UPF Local Potential, Spherical Bessels, Solid Harmonics & Nonlocal KB */
 
 static const double _PW_UPF_RC = 1.0;
 
@@ -598,9 +588,7 @@ static double complex pw_neg_i_pow(int l) {
     return I;
 }
 
-/* ============================================================================
- * Crystal Space-Group Symmetry Detection & IBZ k-Point Reduction
- * ============================================================================ */
+/* Crystal Space-Group Symmetry Detection & IBZ k-Point Reduction */
 
 typedef struct {
     int nsym;
@@ -700,15 +688,17 @@ static void pw_detect_symmetry(const double a[9], const double b[9], int natm, c
     const int npg = pw_find_lattice_pg(a, pg);
 
     /* Convert atomic Cartesian coordinates to fractional coordinates x = (b / 2pi) * r */
-    double xfrac[256][3];
-    const int n_chk = (natm <= 256) ? natm : 0;
+    const gdft_mark mk = gdft_arena_mark();
+    const int n_chk = (natm > 0) ? natm : 0;
+    double *xfrac = (n_chk > 0) ? (double *)gdft_take((size_t)n_chk * 3u * sizeof(double)) : NULL;
+    int *map_tmp = (n_chk > 0) ? (int *)gdft_take((size_t)n_chk * sizeof(int)) : NULL;
     for (int i = 0; i < n_chk; i++) {
         for (int d = 0; d < 3; d++) {
             double f = (b[3 * d + 0] * xyz[3 * i + 0] + b[3 * d + 1] * xyz[3 * i + 1]
                       + b[3 * d + 2] * xyz[3 * i + 2]) / _PW_2PI;
             f -= floor(f);
             if (f >= 1.0 - 1.0e-12) f = 0.0;
-            xfrac[i][d] = f;
+            xfrac[3 * i + d] = f;
         }
     }
 
@@ -731,9 +721,9 @@ static void pw_detect_symmetry(const double a[9], const double b[9], int natm, c
             double t[3] = { 0.0, 0.0, 0.0 };
             if (natm > 0) {
                 for (int d = 0; d < 3; d++) {
-                    const double sx = S[3 * d + 0] * xfrac[0][0] + S[3 * d + 1] * xfrac[0][1]
-                                    + S[3 * d + 2] * xfrac[0][2];
-                    double td = xfrac[j0][d] - sx;
+                    const double sx = S[3 * d + 0] * xfrac[0] + S[3 * d + 1] * xfrac[1]
+                                    + S[3 * d + 2] * xfrac[2];
+                    double td = xfrac[3 * j0 + d] - sx;
                     td -= floor(td);
                     if (td >= 1.0 - 1.0e-9 || td < 1.0e-9) td = 0.0;
                     t[d] = td;
@@ -747,21 +737,20 @@ static void pw_detect_symmetry(const double a[9], const double b[9], int natm, c
                 }
                 if (!ok_t) continue;
             }
-            int map_tmp[256];
             int all_ok = 1;
             for (int i = 0; i < n_chk; i++) {
                 double xp[3];
                 for (int d = 0; d < 3; d++) {
-                    xp[d] = S[3 * d + 0] * xfrac[i][0] + S[3 * d + 1] * xfrac[i][1]
-                          + S[3 * d + 2] * xfrac[i][2] + t[d];
+                    xp[d] = S[3 * d + 0] * xfrac[3 * i + 0] + S[3 * d + 1] * xfrac[3 * i + 1]
+                          + S[3 * d + 2] * xfrac[3 * i + 2] + t[d];
                 }
                 int match = -1;
                 for (int j = 0; j < n_chk; j++) {
                     if (z && z[j] != z[i]) continue;
                     if (upf && upf[j] != upf[i]) continue;
-                    const double d0 = pw_wrap_diff(xp[0], xfrac[j][0]);
-                    const double d1 = pw_wrap_diff(xp[1], xfrac[j][1]);
-                    const double d2 = pw_wrap_diff(xp[2], xfrac[j][2]);
+                    const double d0 = pw_wrap_diff(xp[0], xfrac[3 * j + 0]);
+                    const double d1 = pw_wrap_diff(xp[1], xfrac[3 * j + 1]);
+                    const double d2 = pw_wrap_diff(xp[2], xfrac[3 * j + 2]);
                     if (d0 * d0 + d1 * d1 + d2 * d2 < 1.0e-10) { match = j; break; }
                 }
                 if (match < 0) { all_ok = 0; break; }
@@ -797,6 +786,7 @@ static void pw_detect_symmetry(const double a[9], const double b[9], int natm, c
         if (atom_map_buf) for (int i = 0; i < natm; i++) atom_map_buf[i] = i;
         sym->nsym = 1;
     }
+    gdft_arena_free(mk);
 }
 
 int gdft_pw_ibz_reduce(const double lattice[9], int natm, const int *z, const double *xyz,
@@ -930,9 +920,7 @@ static void pw_symmetrize_force_stress(int natm, const pw_sym_t *sym, double *fo
     }
 }
 
-/* ============================================================================
- * Bloechl Linear Tetrahedron BZ Integration (DOS, IDOS & Occupations)
- * ============================================================================ */
+/* Bloechl Linear Tetrahedron BZ Integration (DOS, IDOS & Occupations) */
 
 static const int _PW_TET_CORNERS[6][4] = {
     { 0, 1, 3, 7 }, { 0, 1, 5, 7 }, { 0, 2, 3, 7 },
@@ -1245,9 +1233,7 @@ static double pw_ewald_3d(int natm, const double *zv, const double *xyz, const d
     return e_real + e_recip + e_self + e_bg;
 }
 
-/* ============================================================================
- * Metallic Smearing Occupations & Chemical Potential Solver
- * ============================================================================ */
+/* Metallic Smearing Occupations & Chemical Potential Solver */
 
 static void pw_smear_occ(int kind, double x, double *f, double *s_ent) {
     /* Returns single-spin occupation f(x) in [0, 1] and dimensionless entropy weight s(x) so E_ent = -sigma * sum w_k g_s s(x). */
@@ -1314,9 +1300,7 @@ static double pw_solve_fermi(int nk, int nb, const double *kwgt, const double *e
     return mu;
 }
 
-/* ============================================================================
- * Matrix-Free Plane-Wave Hamiltonian Application and Block Davidson Solver
- * ============================================================================ */
+/* Matrix-Free Plane-Wave Hamiltonian Application and Block Davidson Solver */
 
 typedef struct {
     int nx, ny, nz;
@@ -1499,9 +1483,7 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
     return 0;
 }
 
-/* ============================================================================
- * Pulay / DIIS Mixing with Kerker Preconditioning in Reciprocal Space
- * ============================================================================ */
+/* Pulay / DIIS Mixing with Kerker Preconditioning in Reciprocal Space */
 
 static int pw_solve_linear(int n, double *A, double *b) {
     for (int i = 0; i < n; i++) {
@@ -1589,9 +1571,7 @@ static void pw_kerker_pulay_mix(int ng, int hist_len, double beta, double q0, co
     gdft_arena_free(mk);
 }
 
-/* ============================================================================
- * Effective Potential (Local + Hartree + LDA/PBE XC) and Stress Evaluation
- * ============================================================================ */
+/* Effective Potential (Local + Hartree + LDA/PBE XC) and Stress Evaluation */
 
 static void pw_eval_pot_xc(int nx, int ny, int nz, double vol, int xc_kind,
     const double *gvec_grid, const double *g2_grid, const int *nyq_mask,
@@ -1697,9 +1677,7 @@ static void pw_eval_pot_xc(int nx, int ny, int nz, double vol, int xc_kind,
     *e_xc_out = e_xc;
 }
 
-/* ============================================================================
- * Plane-Wave Basis & K-Point Mesh Setup
- * ============================================================================ */
+/* Plane-Wave Basis & K-Point Mesh Setup */
 
 static void pw_build_ggrid(int nx, int ny, int nz, const double b[9],
     double *gvec, double *g2, int *nyq_mask) {
@@ -1781,9 +1759,7 @@ static int pw_build_kbasis(int nx, int ny, int nz, const double *gvec, const dou
     return 0;
 }
 
-/* ============================================================================
- * Analytic Hellmann-Feynman Forces & Local Pseudopotential Stress
- * ============================================================================ */
+/* Analytic Hellmann-Feynman Forces & Local Pseudopotential Stress */
 
 static void pw_build_kbeta(pw_kbasis_t *kb, const pw_nl_spec_t *nl, double vol) {
     kb->nchan = nl ? nl->nchan : 0;
@@ -2039,9 +2015,7 @@ static void pw_eval_loc_force_stress(int natm, int ng, double vol, const double 
     }
 }
 
-/* ============================================================================
- * Public Plane-Wave DFT Driver Helpers
- * ============================================================================ */
+/* Public Plane-Wave DFT Driver Helpers */
 
 static void pw_setup_kpts(const gdft_pw_cfg *cfg, const double b[9], int nk, double *kcart, double *kwgt) {
     if (cfg->nk_explicit > 0 && cfg->kpts_frac) {

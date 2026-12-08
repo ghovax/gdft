@@ -349,7 +349,7 @@ static int tdh_first_order_rhs(td_op *op, const gdft_cphf_nuc *nuc, int x, int t
 }
 
 /* Analytic TDDFT/TDA excited-state nuclear Hessian wired into gdft_td_hess:
- * Ground-state analytic CPHF/CPKS U^{(x)} via gdft_hess_run_ext (1 pass).
+ * Ground-state analytic CPHF/CPKS U^{(x)} via gdft_hess_run_nuc (1 pass).
  * Unperturbed TDDFT root (omega, X, Y) via td_op_init + td_solve_roots.
  * Perturbed TDDFT response (X^{(x)}, Y^{(x)}) via GMRES with kxc (td_kern_dir).
  * Exact excited-state second derivatives assembled with point-group symmetry reduction
@@ -378,7 +378,7 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
     gdft_freq gs_tmp = { .hess = gs_h, .dipd = gs_d };
     int status = (!gs_h || !gs_d) ? -1 : 0;
     if (!status && m->nspin == 1)
-        status = gdft_hess_run_ext(w, job, m, grid, &gs_tmp, &nuc);
+        status = gdft_hess_run_nuc(w, job, m, grid, &gs_tmp, &nuc);
 
     /* Solve equilibrium TDDFT/TDA root and perturbed TDDFT response (X^{(x)}, Y^{(x)}). */
     td_op op = { 0 };

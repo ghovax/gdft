@@ -1180,7 +1180,7 @@ int gdft_td_nacv(const gdft_job *job, int state_i, int state_j, int paired, doub
     if (!status)
         status = td_solve_roots(&op, want, 0, paired, energy, x_all, y_all);
     if (!status)
-        status = gdft_hess_run_ext(&w, &dj, &m, dj.func->is_dft ? &grid : NULL, &gs_freq, &nuc);
+        status = gdft_hess_run_nuc(&w, &dj, &m, dj.func->is_dft ? &grid : NULL, &gs_freq, &nuc);
     if (!status)
         status = td_ao_ipovlp(&dj, &m, ip3);
 

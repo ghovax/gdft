@@ -14,7 +14,7 @@
 extern "C" {
 #endif
 
-/* ---- Periodic ISDF/THC: Periodic Symmetry-Adapted ISDF / THC for k-EXX, k-MP2, k-RPA, k-GW ---- */
+/* Periodic ISDF/THC: Periodic Symmetry-Adapted ISDF / THC for k-EXX, k-MP2, k-RPA, k-GW */
 typedef struct {
     int64_t n_ip;        /* N_mu = c_ip * n_ao */
     int64_t n_ao;        /* primitive cell AO/band count */
@@ -51,7 +51,7 @@ int gdft_pbc_isdf_kmp2(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const dou
 int gdft_pbc_isdf_kgw(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const double *eps_k,
     int64_t nocc, int n_tau, int nthreads, double *qp_eps_out);
 
-/* ---- Wannier DFPT/IFC: Wannier-Interpolated DFPT (EPW-Style MLWF) & Sparse Real-Space IFC ---- */
+/* Wannier DFPT/IFC: Wannier-Interpolated DFPT (EPW-Style MLWF) & Sparse Real-Space IFC */
 typedef struct {
     int natm_uc;
     int nq1, nq2, nq3;        /* coarse q-mesh dimensions */
@@ -97,7 +97,7 @@ int gdft_pbc_ifc_eval_batch(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
 
 
 
-/* ---- SKI/FITC RFO-GPR: SKI / KISS-GP & FITC Inducing-Point Linear-Scaling RFO-GPR ---- */
+/* SKI/FITC RFO-GPR: SKI / KISS-GP & FITC Inducing-Point Linear-Scaling RFO-GPR */
 typedef struct {
     int dim;                  /* coordinate dimension N_dim */
     int n_obs;                /* number of observed steps N_steps */
@@ -132,7 +132,7 @@ int gdft_gpr_sparse_fit(const gdft_blas *bl, gdft_gpr_sparse *gp, int nthreads);
 int gdft_gpr_sparse_predict(const gdft_blas *bl, const gdft_gpr_sparse *gp,
     const double *q, double *e_out, double *g_out, double *h_out);
 
-/* ---- Active-Region TRIC: O(1) Active-Region / Frozen-Environment TRIC + delta_geom Opt ---- */
+/* Active-Region TRIC: O(1) Active-Region / Frozen-Environment TRIC + delta_geom Opt */
 typedef struct {
     int natm_tot;
     int n_act, n_buf;         /* active and buffer atom counts = O(1) */
@@ -160,7 +160,7 @@ int gdft_active_opt_update_dirty(gdft_active_opt_ctx *ctx, const double *xyz_new
 int gdft_tric_active_step(const gdft_active_opt_ctx *ctx, const double *xyz,
     const double *grad_act, const double *h_act, double trust_r, double *dxyz_act);
 
-/* ---- Geodesic Sella: Hierarchical Multi-Level Preconditioned Sella & Geodesic GSM/CI-NEB ---- */
+/* Geodesic Sella: Hierarchical Multi-Level Preconditioned Sella & Geodesic GSM/CI-NEB */
 typedef struct {
     int dim_ic;               /* redundant internal / active coordinate dimension */
     int max_ritz;             /* Davidson subspace cap (default 8) */
@@ -188,7 +188,7 @@ int gdft_path_geodesic_init(int natm, int n_img, const double *xyz_r,
 int gdft_sella_step(const gdft_blas *bl, gdft_sella_ctx *ctx, const double *q,
     const double *g_q, double *dq_out, int *need_hv_probe);
 
-/* ---- M08 & Sparse nMR: Sparse nMR Screening + TT-VCI / vDMRG & MCTDH ---- */
+/* M08 & Sparse nMR: Sparse nMR Screening + TT-VCI / vDMRG & MCTDH */
 typedef struct {
     int n_modes;
     int n_gh;                 /* Gauss-Hermite grid points per mode (default 9) */
@@ -231,7 +231,7 @@ int gdft_tt_vci_solve(const gdft_blas *bl, const gdft_nmr_pes *pes,
 int gdft_mctdh_tdvp_step(const gdft_blas *bl, const gdft_nmr_pes *pes, gdft_tt_vib *state,
     double dt_au, int nthreads, double *e_exp_out, double *norm_out);
 
-/* ---- FFT Vibronic: Fast Toeplitz/FFT Vibronic (TD-FC/HT) & Local-Mode Chromophore Projection ---- */
+/* FFT Vibronic: Fast Toeplitz/FFT Vibronic (TD-FC/HT) & Local-Mode Chromophore Projection */
 typedef struct {
     int n_modes_tot;
     int n_loc;                /* compressed chromophore modes O(1) */
@@ -262,7 +262,7 @@ void gdft_vibronic_free(gdft_vibronic_ctx *ctx);
 int gdft_vibronic_td_fcht(const gdft_blas *bl, const gdft_vibronic_ctx *ctx,
     int nthreads, double *omega_cm_out, double *spec_out);
 
-/* ---- RPC & Banded Instanton: Ab Initio Ring-Polymer Contraction (RPC) & Banded O(P) RP-Instanton ---- */
+/* RPC & Banded Instanton: Ab Initio Ring-Polymer Contraction (RPC) & Banded O(P) RP-Instanton */
 typedef struct {
     int natm;
     int n_beads;              /* full ring-polymer beads P (32-128) */
@@ -287,7 +287,7 @@ int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn r
 int gdft_instanton_logdet_banded(const gdft_blas *bl, int n_beads, int dim_bead,
     const double *hess_beads, double spring_k, double *logdet_out, int *n_neg_out);
 
-/* ---- Gap-Gated RESPA-MASH: RESPA + XL-BOMD + Delta-ML for MASH / AIMS / WT-MetaD ---- */
+/* Gap-Gated RESPA-MASH: RESPA + XL-BOMD + Delta-ML for MASH / AIMS / WT-MetaD */
 typedef struct {
     int dof;
     int n_states;             /* electronic states for multi-state MASH */
@@ -314,7 +314,7 @@ void gdft_mash_respa_free(gdft_mash_respa_ctx *ctx);
 int gdft_mash_respa_step(gdft_na_pes_fn qm_fn, void *qm_ctx, gdft_na_pes_fn ref_fn, void *ref_ctx,
     gdft_mash_respa_ctx *ctx, double *xyz, double *vel, double *e_tot_out);
 
-/* ---- Local-Proton NEO: Local-Proton O(1) Multicomponent NEO-DFT / NEO-MP2 ---- */
+/* Local-Proton NEO: Local-Proton O(1) Multicomponent NEO-DFT / NEO-MP2 */
 typedef struct {
     int n_qprot;              /* number of quantum protons */
     int n_grid_tot;           /* total molecular SSF grid points */
@@ -341,7 +341,7 @@ int gdft_neo_mp2_local(const gdft_neo_local_ctx *ctx, int n_occ_loc, int n_vir_l
     int n_p_vir, const double *eps_e_occ, const double *eps_e_vir, double eps_p_occ,
     const double *eps_p_vir, const double *eri_ep_loc, int nthreads, double *e_neo_mp2_out);
 
-/* ---- Bootstrap Embedding: Bootstrap Embedding (BE) & Overlap-Matched Linear-Scaling L-DMET ---- */
+/* Bootstrap Embedding: Bootstrap Embedding (BE) & Overlap-Matched Linear-Scaling L-DMET */
 typedef struct {
     int n_frag;
     int n_ao;
@@ -365,7 +365,7 @@ int gdft_be_l_dmet_run(const gdft_blas *bl, const gdft_bcsr *H_oao, const gdft_b
     const double *eri_diag, gdft_be_ctx *be, int solver_kind, int nthreads,
     double *e_be_out, double *be_mismatch_out);
 
-/* ---- Cell-List FMM-FMO: Multilevel FMM-FMO & Screened Linear-Scaling EE-MBE(2/3) + Analytic Grad ---- */
+/* Cell-List FMM-FMO: Multilevel FMM-FMO & Screened Linear-Scaling EE-MBE(2/3) + Analytic Grad */
 typedef struct {
     int n_frag;
     int n_dimers, n_trimers;  /* strictly O(n_frag) via 3D cell list */
@@ -385,7 +385,7 @@ int gdft_fmo_fmm_run(const gdft_job *job, int n_frag, const int *atom_frag, int 
     double r_cut_dimer, double r_cut_trimer, int corr_method, int want_grad,
     double *e_tot_out, double *e_corr_out, double *grad_out);
 
-/* ---- Implicit AD-DFT & Revolve: Checkpoint-Free Implicit-Differentiation AD-DFT & Revolve Checkpointing ---- */
+/* Implicit AD-DFT & Revolve: Checkpoint-Free Implicit-Differentiation AD-DFT & Revolve Checkpointing */
 typedef enum {
     GDFT_REV_ADVANCE = 0,
     GDFT_REV_TAKE_CKPT = 1,
@@ -395,6 +395,7 @@ typedef enum {
     GDFT_REV_TERMINATE = 5
 } gdft_revolve_action;
 
+/** @brief Checkpointing schedule context for Revolve binomial reverse-mode AD. */
 typedef struct {
     int n_steps;              /* total trajectory steps N_t */
     int n_ckpts;              /* O(log N_t) Revolve checkpoint slots */

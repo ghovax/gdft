@@ -62,11 +62,11 @@ class Optimizer:
     def kernel(self, guess: _SCFBase | None = None) -> Mole:
         self.mf.validate()
         if self.use_gpr or self.mlip_fn is not None:
-            from .interop import _init_c_job_from_mf
+            from .interop import _c_job_mf
 
             lib = require_lib_gdft()
             lib_g16 = require_lib_g16()
-            job, _inp, func, _buf = _init_c_job_from_mf(self.mf, nthreads=max(1, int(self.mf.nthreads or 1)))
+            job, _inp, func, _buf = _c_job_mf(self.mf, nthreads=max(1, int(self.mf.nthreads or 1)))
             try:
                 natm = self.mol.natm
                 xyz_out = np.zeros((natm, 3), dtype=np.float64)
@@ -130,8 +130,8 @@ class Optimizer:
                 return self.mol_eq
             finally:
                 lib_g16.g16_func_close(func)
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self.mf._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self.mf._c_cfg()
         ocfg = ffi.gdft_opt_cfg()
         require_lib_gdft().gdft_opt_cfg_default(ctypes.byref(ocfg))
         ocfg.ts = 1 if self.ts else 0
@@ -217,8 +217,8 @@ class IRC:
 
     def kernel(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         self.mf.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self.mf._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self.mf._c_cfg()
         icfg = ffi.gdft_irc_cfg()
         icfg.dir = self.direction
         icfg.max_points = self.max_points
@@ -270,8 +270,8 @@ class Scan:
 
     def kernel(self) -> tuple[np.ndarray, np.ndarray]:
         self.mf.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self.mf._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self.mf._c_cfg()
         sc = ffi.gdft_scan_cfg()
         sc.relaxed = 1 if self.relaxed else 0
         mods_arr = (ffi.gdft_mod * len(self.mods))(*self.mods) if self.mods else None

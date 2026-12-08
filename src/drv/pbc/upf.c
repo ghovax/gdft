@@ -8,7 +8,7 @@
 
 static const double _UPF_RY_TO_HA = 0.5;
 
-static int upf_sym_to_z(const char *sym) {
+static int upf_sym_z(const char *sym) {
     static const char *const tbl[] = {
         "",   "H",  "He", "Li", "Be", "B",  "C",  "N",  "O",  "F",  "Ne",
         "Na", "Mg", "Al", "Si", "P",  "S",  "Cl", "Ar", "K",  "Ca", "Sc",
@@ -218,14 +218,14 @@ static int upf_parse_v2_nonlocal(const char *nl_s, const char *nl_e, gdft_upf_t 
     return 0;
 }
 
-static int upf_parse_v2(const char *buf, const char *end, gdft_upf_t *out) {
+static int upf_parse_xml(const char *buf, const char *end, gdft_upf_t *out) {
     const char *as = NULL, *ae = NULL, *bs = NULL, *be = NULL;
     if (!upf_find_tag(buf, end, "PP_HEADER", &as, &ae, &bs, &be, NULL)) return -1;
     char val[64];
     if (upf_parse_attr(as, ae, "element", val, sizeof(val))) {
         strncpy(out->symbol, val, sizeof(out->symbol) - 1);
         out->symbol[sizeof(out->symbol) - 1] = '\0';
-        out->z = upf_sym_to_z(out->symbol);
+        out->z = upf_sym_z(out->symbol);
     }
     if (upf_parse_attr(as, ae, "z_valence", val, sizeof(val))) out->z_valence = strtod(val, NULL);
     if (upf_parse_attr(as, ae, "l_max", val, sizeof(val))) out->l_max = atoi(val);
@@ -335,7 +335,7 @@ static int upf_parse_paw_xml(const char *buf, const char *end, gdft_upf_t *out) 
     if (upf_parse_attr(as, ae, "symbol", val, sizeof(val))) {
         strncpy(out->symbol, val, sizeof(out->symbol) - 1);
         out->symbol[sizeof(out->symbol) - 1] = '\0';
-        out->z = upf_sym_to_z(out->symbol);
+        out->z = upf_sym_z(out->symbol);
     }
     if (upf_parse_attr(as, ae, "Z", val, sizeof(val)) && out->z == 0) out->z = atoi(val);
     if (upf_parse_attr(as, ae, "valence", val, sizeof(val))) out->z_valence = strtod(val, NULL);
@@ -417,7 +417,7 @@ int gdft_upf_parse_buf(const char *buf, size_t len, gdft_upf_t *out) {
     if (upf_find_substr(buf, end, "<paw_setup") != NULL) {
         rc = upf_parse_paw_xml(buf, end, out);
     } else if (upf_find_substr(buf, end, "<UPF") != NULL || upf_find_substr(buf, end, "<PP_HEADER") != NULL) {
-        rc = upf_parse_v2(buf, end, out);
+        rc = upf_parse_xml(buf, end, out);
     }
     if (rc != 0) gdft_upf_free(out);
     return rc;

@@ -445,7 +445,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
             mwc[x * nmode + k] = modes[k * nx + x] * inv_s;
     }
 
-    /* Solve magnetic-field GIAO CPHF (reusing nmr.c) and nuclear CPHF (via gdft_hess_run_ext). */
+    /* Solve magnetic-field GIAO CPHF (reusing nmr.c) and nuclear CPHF (via gdft_hess_run_nuc). */
     int status = gdft_nmr_cphf(w, job, m, 0, u_mag_vo, s1_oo, NULL);
     gdft_grid grid = { 0 };
     if (!status && job->func->is_dft)
@@ -459,7 +459,7 @@ int gdft_vcd_roa_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
         status = -1;
     if (!status) {
         gdft_freq ftmp = { .hess = tmp_hess, .dipd = tmp_dipd, .polard = tmp_polard };
-        status = gdft_hess_run_ext(w, job, m, job->func->is_dft ? &grid : NULL, &ftmp, &nuc);
+        status = gdft_hess_run_nuc(w, job, m, job->func->is_dft ? &grid : NULL, &ftmp, &nuc);
     }
 
     /* VCD: Atomic Axial Tensor (Stephens 1985) + Rosenfeld equation R_k = P_k . M_k. */

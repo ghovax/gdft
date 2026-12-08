@@ -43,6 +43,7 @@ typedef struct {
     int64_t cache_ord;
 } gdft_xcgrid;
 
+/** @brief Exchange-correlation functional specification and exact-exchange mixing metadata. */
 typedef struct {
     int64_t cnt;
     const int64_t *kind; /* XC_* */
@@ -64,6 +65,7 @@ typedef struct {
     const double *expn, *coeff;
 } gdft_ecp;
 
+/** @brief Per-element basis, ECP, and atomic metadata table entry. */
 typedef struct {
     int z;
     const char *basis;
@@ -117,6 +119,7 @@ typedef struct {
     void *const *handle, *const *vxc, *const *fxc, *const *kxc;
 } gdft_xcfxc;
 
+/** @brief Resolved functional table entry combining libxc IDs, dispersion, and hybrid weights. */
 typedef struct {
     int is_dft;
     int level; /* 0 = LDA, 1 = GGA */
@@ -477,6 +480,7 @@ enum {
     GDFT_PROP_DIEL = 1024,
     GDFT_PROP_BOYS = 2048
 };
+/** @brief Molecular geometry, charge, multiplicity, basis, and environment specification. */
 typedef struct {
     double nmr_iso[512]; /* GIAO isotropic shielding (ppm) per atom */
     double nmr_aniso[512]; /* shielding anisotropy (ppm) per atom */
@@ -509,6 +513,7 @@ typedef struct {
     double polar[9];
 } gdft_freq;
 
+/** @brief Top-level output container for single-point, gradient, Hessian, and property runs. */
 typedef struct {
     double energy, e_corr;
     double s2, s2a; /* <S**2> of an unrestricted determinant, and with the first contaminant annihilated */
@@ -549,6 +554,7 @@ enum { GDFT_IC_BOND,
     GDFT_IC_TORS,
     GDFT_IC_CART };
 
+/** @brief Internal coordinate record (bond, angle, or dihedral) used by geometry drivers. */
 typedef struct {
     int kind;
     int at[4]; /* atoms; GDFT_IC_CART holds the atom and the axis */

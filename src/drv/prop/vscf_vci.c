@@ -669,11 +669,9 @@ int gdft_vscf_vci_qff(const gdft_vscf_cfg *cfg, const double *phi3, const double
 }
 
 
-/* ============================================================================
- * Tensor-Train TT-VCI/vDMRG & MCTDH: Tensor-Train TT-VCI / Vibrational DMRG (vDMRG) & MCTDH TDVP
+/* Tensor-Train TT-VCI/vDMRG & MCTDH: Tensor-Train TT-VCI / Vibrational DMRG (vDMRG) & MCTDH TDVP
  * References: Rakhuba & Oseledets JCP 145, 124101 (2016);
- * Baiardi et al. JCTC 13, 3764 (2017); Glaser, Baiardi, Reiher JCTC 19, 9329 (2023).
- * ============================================================================ */
+ * Baiardi et al. JCTC 13, 3764 (2017); Glaser, Baiardi, Reiher JCTC 19, 9329 (2023). */
 #include "../../../include/gdft/gdft_mat.h"
 #include "gdft_linalg.h"
 

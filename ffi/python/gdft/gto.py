@@ -246,8 +246,6 @@ class Mole:
 
         return spec, keep
 
-    _to_c_spec = _c_spec
-
     def __repr__(self) -> str:
         if not self._built:
             return f"<gdft.gto.Mole unbuilt basis={self.basis!r} charge={self.charge} spin={self.spin}>"

@@ -718,7 +718,7 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t no, int64_t nv,
     return 0;
 }
 
-static int cc_uhf_assemble_and_solve(const gdft_blas *bl, int nth,
+static int cc_uhf_assemble_solve(const gdft_blas *bl, int nth,
     int64_t oa, int64_t ob, int64_t va, int64_t vb,
     const double *mo_aa, const double *mo_bb, const double *mo_ab,
     const double *eps_o, const double *eps_v, int triples, int maxit, int diis_max, double tol, double *e_corr) {
@@ -865,7 +865,7 @@ int cc_uhf_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, i
     for (int64_t a = 0; a < va; a++) eps_v[a] = ea[core + oa + a];
     for (int64_t a = 0; a < vb; a++) eps_v[va + a] = eb[core + ob + a];
 
-    const int st = cc_uhf_assemble_and_solve(bl, nth, oa, ob, va, vb, mo_aa, mo_bb, mo_ab,
+    const int st = cc_uhf_assemble_solve(bl, nth, oa, ob, va, vb, mo_aa, mo_bb, mo_ab,
         eps_o, eps_v, triples, maxit, job->cc_diis_max > 0 ? job->cc_diis_max : CC_DIIS, tol, e_corr);
     gdft_big_free(mo_aa); gdft_big_free(mo_bb); gdft_big_free(mo_ab);
     gdft_arena_free(am);
@@ -919,7 +919,7 @@ int cc_uhf_exact_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
     for (int64_t a = 0; a < vb; a++) eps_v[va + a] = eb[core + ob + a];
 
     if (st == 0)
-        st = cc_uhf_assemble_and_solve(bl, nth, oa, ob, va, vb, mo_aa, mo_bb, mo_ab,
+        st = cc_uhf_assemble_solve(bl, nth, oa, ob, va, vb, mo_aa, mo_bb, mo_ab,
             eps_o, eps_v, triples, maxit, job->cc_diis_max > 0 ? job->cc_diis_max : CC_DIIS, tol, e_corr);
     gdft_big_free(mo_aa); gdft_big_free(mo_bb); gdft_big_free(mo_ab);
     gdft_arena_free(am);

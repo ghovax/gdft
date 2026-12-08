@@ -603,10 +603,8 @@ int gdft_path_geodesic(int natm, const int *zval, const double *xyz_a, const dou
 }
 
 
-/* ============================================================================
- * Geodesic Path & Preconditioned Sella TS: Geodesic Path Initialization Wrapper for GSM / CI-NEB
- * Reference: Zhu, Thompson, Martinez JCP 150, 164103 (2019).
- * ============================================================================ */
+/* Geodesic Path & Preconditioned Sella TS: Geodesic Path Initialization Wrapper for GSM / CI-NEB
+ * Reference: Zhu, Thompson, Martinez JCP 150, 164103 (2019). */
 #include "../../../include/gdft/gdft_mat.h"
 
 int gdft_path_geodesic_init(int natm, int n_img, const double *xyz_r,

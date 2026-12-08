@@ -31,9 +31,12 @@ typedef enum {
     GDFT_GPU_AUX_RIFIT = 1
 } gdft_gpu_aux_role;
 
+/** @brief Opaque handle for an initialized GPU accelerator device. */
 typedef struct gdft_gpu_dev gdft_gpu_dev;
+/** @brief Opaque handle for a device-resident memory buffer. */
 typedef struct gdft_gpu_buf gdft_gpu_buf;
 
+/** @brief Hardware capabilities and memory limits reported by a GPU backend. */
 typedef struct {
     int backend;
     int device_index;
@@ -50,6 +53,7 @@ typedef struct {
     char name[128];
 } gdft_gpu_info;
 
+/** @brief Cumulative execution counters and timings collected by a GPU backend. */
 typedef struct {
     uint64_t h2d_bytes;
     uint64_t d2h_bytes;
@@ -79,6 +83,7 @@ typedef enum {
     GDFT_GPU_OP_COUNT = 14
 } gdft_gpu_op_kind;
 
+/** @brief Per-operation profiling record for GPU kernel dispatch. */
 typedef struct {
     uint64_t calls;
     uint64_t flops;
@@ -90,6 +95,7 @@ typedef struct {
     float ai_flop_per_byte;
 } gdft_gpu_op_prof;
 
+/** @brief Angular-momentum shell-pair bin descriptor for batched GPU ERI evaluation. */
 typedef struct {
     int la;
     int lb;
@@ -97,6 +103,7 @@ typedef struct {
     int64_t count;
 } gdft_gpu_shell_bin;
 
+/** @brief Collection of shell-pair bins for GPU integral screening and dispatch. */
 typedef struct {
     int nshells;
     int max_l;
@@ -107,6 +114,7 @@ typedef struct {
     int32_t *pair_j;
 } gdft_gpu_shell_bins;
 
+/** @brief Backend function-pointer table implementing the unified GPU accelerator interface. */
 typedef struct gdft_gpu_ops {
     int backend_id;
     int (*init)(int device_index, void **out_ctx, gdft_gpu_info *out_info, char *err, size_t err_cap);

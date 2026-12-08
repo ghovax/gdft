@@ -283,8 +283,6 @@ class _KSBase(_SCFBase):
             self.grid_level = int(self.grids.level)
         return super()._c_cfg()
 
-    _to_c_cfg = _c_cfg
-
 
 class RKS(_KSBase):
     _method_code = ffi.GDFT_METHOD_RKS

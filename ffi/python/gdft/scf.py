@@ -188,8 +188,6 @@ class _SCFBase:
         cfg.becke_cut = float(self.becke_cut)
         return cfg, keep
 
-    _to_c_cfg = _c_cfg
-
     def validate(self) -> None:
         """Run strict upfront C validation on mol + SCF configuration."""
         spec, _k1 = self.mol._c_spec()

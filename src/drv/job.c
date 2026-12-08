@@ -333,7 +333,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
             status = -1;
         } else if (mp2_hess) {
             gdft_cphf_nuc nuc = { 0 };
-            status = gdft_hess_run_ext(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq, &nuc);
+            status = gdft_hess_run_nuc(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq, &nuc);
             if (!status)
                 status = gdft_mp2_hess_grad(&w, job, &m, fs->is_dft ? &grid : NULL, &nuc,
                     fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0, res->freq->hess, res->freq->dipd,

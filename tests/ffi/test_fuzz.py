@@ -193,7 +193,7 @@ def _format_gjf(
     return "\n".join(lines) + "\n"
 
 
-def _to_pyscf_atom(
+def _pyscf_atom(
     atoms: list[tuple[str, tuple[float, float, float]]],
 ) -> list[tuple[str, tuple[float, float, float]]]:
     return [(sym, (float(x), float(y), float(z))) for sym, (x, y, z) in atoms]
@@ -324,7 +324,7 @@ def _pyscf_scf(
 ) -> Any:
     """Run matching PySCF DF-SCF/DFT oracle and return converged mf object."""
     pmol = pgto.M(
-        atom=_to_pyscf_atom(atoms),
+        atom=_pyscf_atom(atoms),
         basis=basis,
         charge=charge,
         spin=mult - 1,
@@ -365,11 +365,7 @@ def _assert_pgauss_roundtrip(res: g16.G16Result) -> dict[str, Any]:
     return parsed
 
 
-# ---------------------------------------------------------------------------
 # Axis A — Valid-Input Differential Fuzzing (g16 + gdft vs PySCF Oracle)
-# ---------------------------------------------------------------------------
-
-
 @_SETTINGS_DIFF
 @given(
     mol_spec=st_perturbed_mol(_ALL_MOLS, allow_transform=True),
@@ -526,9 +522,7 @@ def test_fuzz_grad_hess_freq(
 
     # Analytic Hessian (gdft Python API) + Harmonic Frequencies (g16 Freq) vs PySCF for HF/STO-3G
     if method == "HF" and basis == "STO-3G":
-        gmol = gto.M(
-            atom=_to_pyscf_atom(atoms), basis=basis, charge=charge, spin=mult - 1
-        )
+        gmol = gto.M(atom=_pyscf_atom(atoms), basis=basis, charge=charge, spin=mult - 1)
         gmf = scf.RHF(gmol, nthreads=2).density_fit().run()
         h_g = np.asarray(gmf.Hessian().kernel(), dtype=np.float64)
         h_p = np.asarray(pmf.Hessian().kernel(), dtype=np.float64)
@@ -563,7 +557,7 @@ def test_fuzz_posthf_td(
     """Fuzz MP2, CCSD, CCSD(T), TDA, and TD excited states via g16 vs PySCF DF oracle."""
     _name, charge, mult, atoms = mol_spec
     pmol = pgto.M(
-        atom=_to_pyscf_atom(atoms), basis=basis, charge=charge, spin=mult - 1, verbose=0
+        atom=_pyscf_atom(atoms), basis=basis, charge=charge, spin=mult - 1, verbose=0
     )
     pmf = pscf.RHF(pmol).density_fit(auxbasis="def2-universal-jkfit")
     pmf.conv_tol = 1e-10
@@ -667,7 +661,7 @@ def test_fuzz_route_options(
     elif feature == "scrf_ddcosmo":
         # ddCOSMO is exposed on the composable gdft Python API (not a g16 SCRF route keyword)
         gmol = gto.M(
-            atom=_to_pyscf_atom(atoms), basis="sto-3g", charge=charge, spin=mult - 1
+            atom=_pyscf_atom(atoms), basis="sto-3g", charge=charge, spin=mult - 1
         )
         e_gas = float(scf.RHF(gmol, nthreads=2).kernel())
         e_dd = float(
@@ -713,10 +707,7 @@ def test_fuzz_route_options(
         assert res.e_tot <= r_init.e_tot + 1e-5
 
 
-# ---------------------------------------------------------------------------
 # Axis B — Adversarial / Malformed .gjf & Route Fuzzing (Crash/Validation)
-# ---------------------------------------------------------------------------
-
 _VALID_H2_GJF = "#P HF/STO-3G SP\n\nh2\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n"
 
 
@@ -838,11 +829,7 @@ def test_fuzz_malformed_geom(bad_geom: str) -> None:
         g16.parse(gjf)
 
 
-# ---------------------------------------------------------------------------
 # Explicit Regression Pins for Bugs Discovered by Differential/Adversarial Fuzzing
-# ---------------------------------------------------------------------------
-
-
 def test_g16_ccsd_energy_output() -> None:
     gjf = (
         "%NProcShared=2\n#P CCSD/STO-3G SP NoSymm\n\nwater\n\n"

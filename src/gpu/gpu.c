@@ -654,7 +654,7 @@ static inline double ozaki_slice_bits(double x, double scale_up, double scale_dn
     return rint(x * scale_up) * scale_dn;
 }
 
-static int ozaki_slice_bits_for_k(int64_t kb) {
+static int ozaki_slice_bits_k(int64_t kb) {
     int lgk = 0;
     while ((1LL << lgk) < kb)
         lgk++;
@@ -809,7 +809,7 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
     }
 
     const int64_t kb_max = k < OZAKI_K_BLK ? k : OZAKI_K_BLK;
-    const int b_max = ozaki_slice_bits_for_k(kb_max);
+    const int b_max = ozaki_slice_bits_k(kb_max);
     const int ns_max = ozaki_num_slices(b_max, ns_override);
     const int np_max = ns_max * (ns_max + 1) / 2;
     const size_t bytesA_max = (size_t)ns_max * (size_t)m * (size_t)kb_max * sizeof(float);
@@ -843,7 +843,7 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
     int total_pairs = 0;
     for (int64_t k0 = 0; k0 < k && rc == GDFT_GPU_OK; k0 += OZAKI_K_BLK) {
         const int64_t kb = (k - k0 < OZAKI_K_BLK) ? (k - k0) : OZAKI_K_BLK;
-        const int bits = ozaki_slice_bits_for_k(kb);
+        const int bits = ozaki_slice_bits_k(kb);
         const int ns = ozaki_num_slices(bits, ns_override);
         const int n_pairs = ns * (ns + 1) / 2;
         const size_t nA = (size_t)m * (size_t)kb;
@@ -1031,7 +1031,7 @@ int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n
     }
 
     const int64_t kb_max = k < OZAKI_K_BLK ? k : OZAKI_K_BLK;
-    const int b_max = ozaki_slice_bits_for_k(kb_max);
+    const int b_max = ozaki_slice_bits_k(kb_max);
     const int ns_max = ozaki_num_slices(b_max, 0);
     const int n_half_max = (ns_max + 1) / 2;
     int np_sym_max = 0;
@@ -1062,7 +1062,7 @@ int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n
     int total_pairs = 0;
     for (int64_t k0 = 0; k0 < k && rc == GDFT_GPU_OK; k0 += OZAKI_K_BLK) {
         const int64_t kb = (k - k0 < OZAKI_K_BLK) ? (k - k0) : OZAKI_K_BLK;
-        const int bits = ozaki_slice_bits_for_k(kb);
+        const int bits = ozaki_slice_bits_k(kb);
         const int ns = ozaki_num_slices(bits, 0);
         const int n_half = (ns + 1) / 2;
         int np_sym = 0;

@@ -174,7 +174,7 @@ pg_val *pg_log_coverage(J *j, pg_val *job, int index, int category) {
     ADD(o, "printed", BOOLV(printed));
     return o;
 }
-void pg_log_coverage_and_sections(J *j, pg_val *job, int index, pg_val *coverage, pg_val *sections) {
+void pg_log_coverage_sections(J *j, pg_val *job, int index, pg_val *coverage, pg_val *sections) {
     int nsec = 0, ncov = 0;
     while (pg_tbl_sections[nsec]) nsec++;
     while (pg_tbl_coverage[ncov].category) ncov++;

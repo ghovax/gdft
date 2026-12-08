@@ -668,11 +668,9 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
     return 0;
 }
 
-/* ============================================================================
- * Periodic ISDF/THC: Periodic Symmetry-Adapted ISDF / THC for k-EXX, k-MP2, and k-GW
+/* Periodic ISDF/THC: Periodic Symmetry-Adapted ISDF / THC for k-EXX, k-MP2, and k-GW
  * References: Hu, Lin, Yang JCTC 13, 5420 (2017); Wu et al. JCTC 18, 206 (2022);
- * Yeh & Morales JCTC 19, 6197 (2023) & JCTC 20, 3184 (2024).
- * ============================================================================ */
+ * Yeh & Morales JCTC 19, 6197 (2023) & JCTC 20, 3184 (2024). */
 #include "gdft/gdft_mat.h"
 
 static const double _ISDF_PI = 3.14159265358979323846;

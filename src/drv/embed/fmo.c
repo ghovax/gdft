@@ -500,10 +500,8 @@ int gdft_fmo_run(const gdft_job *job, const gdft_mol *m, const gdft_fmo_opts *op
 }
 
 
-/* ============================================================================
- * Cell-List FMM-FMO & Linear-Scaling EE-MBE(2/3): Multilevel FMM-FMO & Screened Cell-List O(N_f) EE-MBE(2/3) + Analytic Grad
- * References: Fedorov et al. JPCA 111, 2722 (2007); Lao & Herbert JCP 142, 074101 (2015).
- * ============================================================================ */
+/* Cell-List FMM-FMO & Linear-Scaling EE-MBE(2/3): Multilevel FMM-FMO & Screened Cell-List O(N_f) EE-MBE(2/3) + Analytic Grad
+ * References: Fedorov et al. JPCA 111, 2722 (2007); Lao & Herbert JCP 142, 074101 (2015). */
 #include "gdft/gdft_mat.h"
 
 int gdft_fmo_graph_build(int n_frag, const double *frag_centroids, double r_cut_dimer,

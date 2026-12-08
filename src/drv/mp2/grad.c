@@ -349,7 +349,7 @@ static int mp2_grad_2e_pass(const gdft_wfn *w, const gdft_job *job, const gdft_m
                 free(co), gdft_big_free(xk), gdft_big_free(yk_blk);
             }
             if (!bad)
-                bad |= mp2_metric_to_aux(bl, &d->mf, m_x, -2.0 * (double)hyb, metric, nthreads) != 0;
+                bad |= mp2_metric_aux(bl, &d->mf, m_x, -2.0 * (double)hyb, metric, nthreads) != 0;
             free(m_x);
         }
         if (!bad) {
@@ -358,7 +358,7 @@ static int mp2_grad_2e_pass(const gdft_wfn *w, const gdft_job *job, const gdft_m
             else
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, nn, nfit, 1.0, d->mf.rm12, nfit, wts_fit, nn, 0.0, wts, nn);
             if (do_ri)
-                bad |= mp2_metric_to_aux(bl, &d->mf, m_fit, 4.0, metric, nthreads) != 0;
+                bad |= mp2_metric_aux(bl, &d->mf, m_fit, 4.0, metric, nthreads) != 0;
         }
         if (!bad && do_jk) {
             double *dens_in = malloc((size_t)(2 * nn) * sizeof(double));

@@ -159,7 +159,7 @@ static int mt_an_dcpscf_g(void *vctx, const double *D_ao, double *G_ao) {
     return 0;
 }
 
-/* Analytic directional H*v callback backed by CPHF / D-CPSCF (gdft_hess_run_ext + gdft_dcpscf_solve). */
+/* Analytic directional H*v callback backed by CPHF / D-CPSCF (gdft_hess_run_nuc + gdft_dcpscf_solve). */
 static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
     const gdft_mark _am = gdft_arena_mark();
     mt_an_ctx_t *ctx = (mt_an_ctx_t *)vctx;
@@ -199,7 +199,7 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
             memset(&freq, 0, sizeof(freq));
             freq.hess = ctx->hess;
             freq.dipd = dipd;
-            rc = gdft_hess_run_ext(&w, &pt, &m, is_dft ? &grid : NULL, &freq, NULL);
+            rc = gdft_hess_run_nuc(&w, &pt, &m, is_dft ? &grid : NULL, &freq, NULL);
         }
         gdft_wfn_free(&w, &pt);
         if (is_dft)

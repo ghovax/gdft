@@ -1255,11 +1255,9 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
     return status ? -1 : 0;
 }
 
-/* ============================================================================
- * Local-Proton O(1) Multicomponent NEO: Local-Proton O(1) Multicomponent NEO-DFT (epc17-2) & NEO-MP2
+/* Local-Proton O(1) Multicomponent NEO: Local-Proton O(1) Multicomponent NEO-DFT (epc17-2) & NEO-MP2
  * References: Brorsen, Yang, Hammes-Schiffer JPCL 8, 3488 (2017);
- * Pavosevic, Culpitt, Hammes-Schiffer Chem. Rev. 120, 4222 (2020).
- * ============================================================================ */
+ * Pavosevic, Culpitt, Hammes-Schiffer Chem. Rev. 120, 4222 (2020). */
 #include "gdft/gdft_mat.h"
 
 int gdft_neo_local_init(gdft_neo_local_ctx *ctx, int natm, const double *xyz,

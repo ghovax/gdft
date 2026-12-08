@@ -100,7 +100,7 @@ void local_pair(const atoms_t *atoms, const prep_t *prepared, const pair_set_t *
     int64_t partner, const double *disp, pair_t *pair, pair_t *slp);
 void rot_idx(double *data, int outer, int n, int inner, const double xform[WIDTH][WIDTH],
     int trans);
-void pair_to_mol(pair_t *pair);
+void pair_mol_map(pair_t *pair);
 void pair_offs(const atoms_t *atoms, int64_t *offs);
 void nddo_gather(const double *mat, int64_t norb, int64_t row, int64_t col, int rows, int cols,
     double *out);
@@ -1466,7 +1466,7 @@ static void int_wrk(void *ctx, int thr) {
             for (int axis = 0; axis < 3; axis++)
                 disp[axis] = task->xyz[3 * prt + axis] - task->xyz[3 * source + axis];
             local_pair(atoms, task->prepared, task->cfg, source, prt, disp, &pair, NULL);
-            pair_to_mol(&pair);
+            pair_mol_map(&pair);
             const int ns = pair.ns, np = pair.np;
             const int64_t h0 = atoms->offs[source], h1 = atoms->offs[prt];
             memcpy(task->rep + task->offs[pair_idx(natom, source, prt)], pair.tensor,
@@ -2096,7 +2096,7 @@ void rot_idx(double *data, int outer, int n, int inner, const double xform[WIDTH
     }
 }
 
-void pair_to_mol(pair_t *pair) {
+void pair_mol_map(pair_t *pair) {
     const int ns = pair->ns, np = pair->np;
     if (pair->wid == 1)
         return;

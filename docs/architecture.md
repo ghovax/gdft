@@ -58,6 +58,13 @@
 - **Pure BLAS-3 correlation and multireference (`src/drv/mp2/`, `src/drv/cc/`, `src/drv/mc/`):** Direct BLAS-3 DF-MP2 energies, analytic gradients, and analytic Hessians (`gdft_exec_mp2_hess`, exposed in Python as `MP2.Hessian()`); direct DF-CCSD(T) and EOM-CCSD with cached symmetric/antisymmetric (`+` and `-`) DF-VVVV integrals, two-DGEMM `W_mbej` factorization, and opt-in GPU Ozaki dispatch via `gdft_gpu_default_dev()`; and Knowles-Handy string CI with BLAS-3 DF-CASSCF.
 - **Arena-backed downstream drivers (`src/drv/{opt,solv,prop,pbc,embed}/`):** Redundant and multi-fragment `TRIC`, `GEDIIS`, `P-RFO`, `QST2`/`QST3`, `HPC` IRC, and `XL-BOMD`; spherical-harmonic `ddCOSMO`/`ddPCM` and `IEFPCM`/`CPCM`/`SMD`; GIAO `NMR`, `VCD`/`ROA`, `EPR`, Wigner `2n+1` hyperpolarizabilities, and `GVPT2`; `RSDF`/`IBZ` periodic GTOs; and in-memory `G4`/`CBS-QB3` composite thermochemistry.
 
+## Cycles 8 to 13 Subsystems
+
+- Correlated excited states and spectroscopy: DF-ADC(2) (`src/drv/td/adc.c`), SOMF spin-orbit coupling (`src/drv/rel/soc.c`), XMS-CASPT2 (`src/drv/mc/caspt2.c`), CVS-EOM-CCSD XAS and RIXS (`src/drv/cc/eom.c`), and Sharp-Rosenstock/FFT vibronic spectra (`src/analysis/vibronic.c`).
+- Linear-scaling and semi-empirical engines: GFN2-xTB (`src/drv/semi/xtb.c`), RIJCOSX chain-of-spheres exchange (`src/scf/rijcosx.c`), local-domain DLPNO-MP2 and DLPNO-CCSD(T) (`src/drv/mp2/dlpno.c`, `src/drv/cc/dlpno.c`), and unified GPU FP64 dispatch across CUDA, ROCm, and Metal Ozaki emulation (`include/gdft/gdft_gpu.h`, `src/gpu/`).
+- Multiscale and periodic solids: polarizable Thole QM/MM and Huzinaga WF-in-DFT embedding (`src/drv/embed/embed.c`), plane-wave DFT with FFT, UPF, Kleinman-Bylander projectors, and arena-backed IBZ symmetry for arbitrary supercells (`src/drv/pbc/pw.c`, `src/drv/pbc/upf.c`), 3D DFPT (`src/drv/pbc/pbc_dfpt.c`), and G=0 wing-corrected periodic GW and BSE (`src/drv/pbc/pbc_posthf.c`).
+- Dynamics, MPI, relativistic methods, differentiable ML-XC, and interop: BO-AIMD, TD-NACV, and conical-intersection-safe FSSH (`src/drv/opt/md.c`), 2D block-cyclic MPI (`src/core/parallel.c`), 4c-DCB Fock builds and PCE-free X2C property transforms (`src/drv/rel/`), `e_x^HF` ML-XC hooks and reverse-mode AD (`ffi/python/gdft/ad.py`), and `gdft.units` with TREXIO, Molden, i-PI, and PLUMED interop (`ffi/python/gdft/units.py`, `ffi/python/gdft/interop.py`).
+
 ## Verification
 
 - Fast in-memory C tests: `ctest --test-dir build --output-on-failure -j`

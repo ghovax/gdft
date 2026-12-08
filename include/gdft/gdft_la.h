@@ -16,6 +16,7 @@ extern "C" {
 #define GDFT_MRA_MAX_TERMS 256
 typedef int (*gdft_dcpscf_bcsr_g_fn)(const gdft_bcsr *X, gdft_bcsr *GX, void *ctx, int nthreads);
 
+/** @brief Plan and precomputed tables for nonuniform fast Fourier transforms. */
 typedef struct {
     int64_t nx, ny, nz;
     int w;
@@ -37,6 +38,7 @@ int gdft_finufft_3d_t1(const gdft_finufft_plan *plan, int64_t npt, const double 
 int gdft_finufft_3d_t2(const gdft_finufft_plan *plan, int64_t npt, const double *restrict xyz,
     const double _Complex *restrict fk, double _Complex *restrict c_out, int nthreads);
 
+/** @brief Separable sum-of-exponentials representation of a radial Coulomb kernel. */
 typedef struct {
     int kind;
     int nterms;
@@ -66,6 +68,7 @@ int gdft_dcpscf_solve_bcsr(const gdft_blas *blas, const gdft_bcsr *F, const gdft
     gdft_dcpscf_bcsr_g_fn g_fn, void *g_ctx, const gdft_dcpscf_cfg *cfg,
     gdft_bcsr *Dx_out, int *iters_out, int nthreads);
 
+/** @brief Opaque context for domain-decomposition linearized Poisson-Boltzmann solvation. */
 typedef struct gdft_ddlpb_ctx gdft_ddlpb_ctx;
 
 /* Mark `n_dirty` moved atoms with updated centers `new_ctrs` (bohr) for incremental ddLPB cavity updates; returns 0 on success. */

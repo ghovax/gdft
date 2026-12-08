@@ -3,7 +3,7 @@
 #include <fcntl.h>
 #include <stdlib.h>
 #include <math.h>
-static double f32_to_f64(uint32_t w) {
+static double f32_f64(uint32_t w) {
     const int sign = (int)(w >> 31), exp = (int)((w >> 23) & 0xffu);
     const uint32_t frac = w & 0x7fffffu;
     if (exp == 0xff) return frac ? NAN : (sign ? -INFINITY : INFINITY);
@@ -77,7 +77,7 @@ static int parse_npy(pg_arena *a, const unsigned char *d, size_t n, pg_npy *out)
         const unsigned char *s = x + src * (size_t)size;
         const uint64_t u = le(s, size);
         if (kind == 'f' && size == 8) { double t; memcpy(&t, &u, 8); v[i] = t; }
-        else if (kind == 'f' && size == 4) v[i] = f32_to_f64((uint32_t)u);
+        else if (kind == 'f' && size == 4) v[i] = f32_f64((uint32_t)u);
         else if (kind == 'i') {
             const int shift = 64 - 8 * size;
             v[i] = (double)((int64_t)(u << shift) >> shift);

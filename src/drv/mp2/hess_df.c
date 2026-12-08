@@ -1597,7 +1597,7 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
         if (do_ri && m_fit_0) {
             for (int64_t e = 0; e < nfit * nfit; e++)
                 m_fit_0[e] = 4.0 * m_fit[e];
-            mp2_metric_to_aux(bl, &d->mf, m_fit, 4.0, m_aux_0, nthreads);
+            mp2_metric_aux(bl, &d->mf, m_fit, 4.0, m_aux_0, nthreads);
         }
         if (do_jk && (double)job->func->hyb_x != 0.0) {
             const double hyb0 = (double)job->func->hyb_x;
@@ -1627,7 +1627,7 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                 }
                 for (int64_t e = 0; m_fit_0 && e < nfit * nfit; e++)
                     m_fit_0[e] -= 2.0 * hyb0 * mx0[e];
-                mp2_metric_to_aux(bl, &d->mf, mx0, -2.0 * (double)hyb0, m_aux_0, nthreads);
+                mp2_metric_aux(bl, &d->mf, mx0, -2.0 * (double)hyb0, m_aux_0, nthreads);
                 (void)0;
             }
         }
@@ -1682,7 +1682,7 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                 if (!mx || !vx || !vm || (v_inv_shared && !mv))
                     continue;
                 memset(mx, 0, (size_t)(naux * naux) * sizeof(double));
-                mp2_metric_to_aux(bl, &d->mf, m_fit_x_buf + x * nfit * nfit, 4.0, mx, 1);
+                mp2_metric_aux(bl, &d->mf, m_fit_x_buf + x * nfit * nfit, 4.0, mx, 1);
                 const int64_t coord = ctx->u_map[x], Ax = coord / 3;
                 mp2_v2d_fill(v2_d, aux_atm, naux, coord, vx);
                 const double *vxf = vx;
@@ -1697,7 +1697,7 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                         mp2_chol_gauge(bl, &d->mf, vxf, vm, gx);
                     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, gx, nfit, m_fit_0, nfit, 0.0, dm, nfit);
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, nfit, nfit, 1.0, m_fit_0, nfit, gx, nfit, 1.0, dm, nfit);
-                    mp2_metric_to_aux(bl, &d->mf, dm, 1.0, mx, 1);
+                    mp2_metric_aux(bl, &d->mf, dm, 1.0, mx, 1);
                     gdft_arena_free(gm);
                 } else {
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, naux, naux, 1.0, m_aux_0, naux, vx, naux, 0.0,

@@ -108,8 +108,8 @@ class MP2:
 
     def kernel(self) -> tuple[float, Any]:
         self._scf.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self._scf._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self._scf._c_cfg()
         mcfg = ffi.gdft_mp2_cfg()
         mcfg.frozen = int(self.frozen)
         mcfg.density_fit = 1 if self.with_df else 0
@@ -303,8 +303,8 @@ class MP2Hessian:
     def kernel(self) -> np.ndarray:
         """Evaluate the analytic DF-MP2 nuclear Hessian (natm, natm, 3, 3) in Hartree/bohr^2 and harmonic frequencies."""
         self._scf.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self._scf._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self._scf._c_cfg()
         mcfg = ffi.gdft_mp2_cfg()
         mcfg.frozen = int(self.base.frozen)
         mcfg.density_fit = 1 if self.base.with_df else 0

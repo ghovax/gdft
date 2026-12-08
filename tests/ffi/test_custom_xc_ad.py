@@ -108,7 +108,7 @@ def _eval_pbe_pure_python(
     return exc, (vr, vs, None, None), None, None
 
 
-def t_custom_xc_pbe_rks_and_grad() -> None:
+def t_custom_xc_pbe_rks_grad() -> None:
     """Pure-Python PBE callback inside C11 RKS SCF & gradients matches built-in PBE to < 1e-8 Ha."""
     mol = gdft.M(atom=_H2O_ATOM, basis="def2-svp")
     mf_ref = gdft.dft.RKS(mol, xc="pbe").run()
@@ -125,7 +125,7 @@ def t_custom_xc_pbe_rks_and_grad() -> None:
     assert mf_cust.dm.shape == (mol.nao, mol.nao)
 
 
-def t_custom_xc_lda_and_raw_sigma() -> None:
+def t_custom_xc_lda_raw_sigma() -> None:
     """Pure-Python LDA and zero-copy raw_sigma callback run cleanly inside C11 SCF."""
     mol = gdft.M(atom=_H2O_ATOM, basis="sto-3g")
     mf_pyscf_sig = gdft.define_xc_(
@@ -146,7 +146,7 @@ def t_custom_xc_lda_and_raw_sigma() -> None:
     assert abs(e1 - e2) < 1e-12
 
 
-def t_custom_xc_uks_and_error_propagation() -> None:
+def t_custom_xc_uks_err_prop() -> None:
     """Custom XC works for open-shell UKS and propagates Python callback errors cleanly."""
     from pyscf import dft as pdft
 
@@ -174,7 +174,7 @@ def t_custom_xc_uks_and_error_propagation() -> None:
         mf_bad.kernel()
 
 
-def t_zero_copy_views_dlpack_and_ad_hooks() -> None:
+def t_zero_copy_views_dlpack_ad() -> None:
     """Zero-copy tensor/grid views, DLPack/Array-API exports, VJP/CPHF, and ASE hooks work seamlessly."""
     mol = gdft.M(atom=_H2O_ATOM, basis="sto-3g")
     mf = gdft.dft.RKS(mol, xc="pbe").run()
@@ -226,7 +226,7 @@ def t_zero_copy_views_dlpack_and_ad_hooks() -> None:
 
 
 # Pytest aliases
-test_custom_xc_pbe_rks_and_grad = t_custom_xc_pbe_rks_and_grad
-test_custom_xc_lda_and_raw_sigma = t_custom_xc_lda_and_raw_sigma
-test_custom_xc_uks_and_error_propagation = t_custom_xc_uks_and_error_propagation
-test_zero_copy_views_dlpack_and_ad_hooks = t_zero_copy_views_dlpack_and_ad_hooks
+test_custom_xc_pbe_rks_grad = t_custom_xc_pbe_rks_grad
+test_custom_xc_lda_raw_sigma = t_custom_xc_lda_raw_sigma
+test_custom_xc_uks_err_prop = t_custom_xc_uks_err_prop
+test_zero_copy_views_dlpack_ad = t_zero_copy_views_dlpack_ad

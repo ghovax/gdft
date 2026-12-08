@@ -463,11 +463,9 @@ void gdft_pbc_dfpt_res_free(gdft_pbc_dfpt_res *res) {
 }
 
 
-/* ============================================================================
- * Wannier-Interpolated DFPT/IFC: Wannier-Interpolated DFPT (EPW-Style) & Sparse Real-Space IFC
+/* Wannier-Interpolated DFPT/IFC: Wannier-Interpolated DFPT (EPW-Style) & Sparse Real-Space IFC
  * References: Giustino, Cohen, Louie PRB 76, 165108 (2007);
- * Ponce et al. CPC 209, 116 (2016); Lee et al. npj Comput. Mater. 9, 156 (2023).
- * ============================================================================ */
+ * Ponce et al. CPC 209, 116 (2016); Lee et al. npj Comput. Mater. 9, 156 (2023). */
 #include "gdft/gdft_mat.h"
 
 static void dfpt_eval_lr_dyn(const gdft_pbc_ifc *ifc, const double q_frac[3], double complex *D_lr) {

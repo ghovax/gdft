@@ -1167,7 +1167,7 @@ static int mp2_hess_unrel(mp2_hess_ctx *ctx) {
                 gdft_big_free(xk), gdft_big_free(yk);
             }
             if (!status)
-                status |= mp2_metric_to_aux(bl, &dp->mf, m_x, -2.0 * (double)hyb, md_p, nthreads) != 0;
+                status |= mp2_metric_aux(bl, &dp->mf, m_x, -2.0 * (double)hyb, md_p, nthreads) != 0;
             
         }
         if (!status) {
@@ -1176,7 +1176,7 @@ static int mp2_hess_unrel(mp2_hess_ctx *ctx) {
             else
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na_p, nn, nf_p, 1.0, dp->mf.rm12, nf_p, wf_p, nn, 0.0, w_p, nn);
             if (do_ri)
-                status |= mp2_metric_to_aux(bl, &dp->mf, m_fit, 4.0, md_p, nthreads) != 0;
+                status |= mp2_metric_aux(bl, &dp->mf, m_fit, 4.0, md_p, nthreads) != 0;
         }
         if (!status && do_jk) {
             double *dens_in = gdft_take((size_t)(2 * nn) * sizeof(double));
@@ -4375,7 +4375,7 @@ int mp2_hess_ptotx_wmp2x(mp2_hess_ctx *ctx) {
     return status;
 }
 
-static int mp2_hess_grad_from_unrel(const mp2_hess_ctx *ctx, double wt, double *grad);
+static int mp2_hess_grad_unrel(const mp2_hess_ctx *ctx, double wt, double *grad);
 int gdft_mp2_hess_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     const gdft_cphf_nuc *nuc, double wt, double *hess, double *dipd, double *grad) {
     GDFT_SPAN_FN("drv");
@@ -4459,7 +4459,7 @@ int gdft_mp2_hess_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         ctx.bl->set_threads(ctx.nthreads);
     int status = mp2_hess_unrel(&ctx);
     if (!status && grad)
-        status = mp2_hess_grad_from_unrel(&ctx, wt, grad);
+        status = mp2_hess_grad_unrel(&ctx, wt, grad);
     gdft_trc_flush();
     if (!status)
         GDFT_MP2_PROBE("unrel", &ctx);
@@ -4490,7 +4490,7 @@ int gdft_mp2_hess_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     return status ? -1 : 0;
 }
 
-static int mp2_hess_grad_from_unrel(const mp2_hess_ctx *ctx, double wt, double *grad) {
+static int mp2_hess_grad_unrel(const mp2_hess_ctx *ctx, double wt, double *grad) {
     const gdft_mark gmk = gdft_arena_mark();
     GDFT_SPAN_FN("mp2h");
     const gdft_wfn *w = ctx->w;

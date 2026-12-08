@@ -80,7 +80,7 @@ int gdft_df_grad_2e_raw(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                 memcpy(wts, wts_fit, (size_t)(naux * nn) * sizeof(double));
             gdft_metfac_rx(bl, &d->mf, nn, wts, nthreads);
         }
-        mp2_metric_to_aux(bl, &d->mf, m_fit, scale_m, metric, nthreads);
+        mp2_metric_aux(bl, &d->mf, m_fit, scale_m, metric, nthreads);
         for (int64_t e = 0; e < norb * norb; e++)
             schw[e] = (double)w->schwarz[e];
         void *opt = NULL;
@@ -119,7 +119,7 @@ int gdft_df_grad_2e_raw(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
 
 /* General DF post-HF analytic gradient from restricted MO active-space 1-PDM (p_oo, p_vv, optional p_ov)
  * and 4-index 2-PDM gamma_mo (nact^4) normalized so E_2e_corr = 0.5 * sum_{pqrs} gamma_mo[p,q,r,s] (pq|rs). */
-int gdft_posthf_grad_from_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int64_t core, int64_t oo,
+int gdft_posthf_grad_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int64_t core, int64_t oo,
     int64_t vv, const double *p_oo, const double *p_vv, const double *p_ov, const double *gamma_mo, double *grad) {
     GDFT_SPAN_FN("corr");
     if (!w->dfb || w->df.pack)
@@ -352,7 +352,7 @@ int gdft_posthf_grad_from_rdm(const gdft_wfn *w, const gdft_job *job, const gdft
                 if (!metric || !schw || !orb || !aux || !cz || !rows)
                     status = -1;
                 else {
-                    mp2_metric_to_aux(bl, &w->df.mf, m_fit, 4.0, metric, nthreads);
+                    mp2_metric_aux(bl, &w->df.mf, m_fit, 4.0, metric, nthreads);
                     for (int64_t e = 0; e < m->nbas * m->nbas; e++)
                         schw[e] = (double)w->schwarz[e];
                     for (int64_t P = 0; P < naux; P++)

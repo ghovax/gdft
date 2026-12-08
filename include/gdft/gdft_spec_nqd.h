@@ -328,6 +328,7 @@ int gdft_path_geodesic(int natm, const int *zval, const double *xyz_a, const dou
 
 typedef int (*gdft_opt_pes_fn)(int dof, const double *x, double *e, double *grad, void *ctx);
 
+/** @brief Configuration for Sella geodesic saddle-point optimization. */
 typedef struct {
     int dof;
     int max_iter; /* max Sella optimization steps (default 100) */
@@ -358,6 +359,7 @@ int gdft_opt_sella_run(const gdft_job *job, const gdft_sella_cfg *cfg_opt, doubl
 
 typedef void (*gdft_cv_fn)(int dof, int n_cv, const double *x, double *s_out, double *ds_dx_out, void *ctx);
 
+/** @brief Configuration for well-tempered metadynamics bias accumulation. */
 typedef struct {
     int dof;
     int n_cv; /* number of collective variables (1..4) */

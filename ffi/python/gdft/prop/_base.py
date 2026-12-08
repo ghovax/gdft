@@ -33,8 +33,8 @@ class Properties:
 
     def kernel(self) -> Any:
         self.mf.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self.mf._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self.mf._c_cfg()
         pcfg = ffi.gdft_prop_cfg()
         pcfg.flags = self.flags
         pcfg.nmr_tol = float(self.nmr_tol)

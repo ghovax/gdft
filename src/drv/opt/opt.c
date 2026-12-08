@@ -1413,7 +1413,7 @@ static void sella_bofill_update(int d, double *B, const double *dx, const double
     gdft_arena_free(am);
 }
 
-static int sella_pes_impl(const gdft_blas *bl, const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
+static int sella_pes_core(const gdft_blas *bl, const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
     double *x_inout, gdft_sella_res *out) {
     const gdft_mark _am = gdft_arena_mark();
     if (!cfg || !pes_fn || !x_inout || !out || cfg->dof <= 0)
@@ -1637,21 +1637,19 @@ int gdft_opt_sella_run(const gdft_job *job, const gdft_sella_cfg *cfg_opt, doubl
     if (cfg.nthreads <= 0)
         cfg.nthreads = job->nthreads;
     sella_job_ctx ctx = { .job = job };
-    return sella_pes_impl(job->bl, &cfg, sella_job_pes, &ctx, xyz_inout, out);
+    return sella_pes_core(job->bl, &cfg, sella_job_pes, &ctx, xyz_inout, out);
 }
 
 int gdft_opt_sella_pes(const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
     double *x_inout, gdft_sella_res *out) {
-    return sella_pes_impl(NULL, cfg, pes_fn, pes_ctx, x_inout, out);
+    return sella_pes_core(NULL, cfg, pes_fn, pes_ctx, x_inout, out);
 }
 
 
-/* ============================================================================
- * SKI/FITC Linear-Scaling RFO-GPR: SKI / KISS-GP & FITC Inducing-Point Linear-Scaling RFO-GPR
+/* SKI/FITC Linear-Scaling RFO-GPR: SKI / KISS-GP & FITC Inducing-Point Linear-Scaling RFO-GPR
  * Geodesic Path & Preconditioned Sella TS: Hierarchical Multi-Level Preconditioned Sella Geodesic Step
  * References: Wilson & Nickisch ICML 37, 1775 (2015); Snelson & Ghahramani NeurIPS 18 (2006);
- * Denzel & Kastner JCP 148, 094114 (2018); Hermes et al. JCTC 15, 6536 (2019) & JCTC 18, 6974 (2022).
- * ============================================================================ */
+ * Denzel & Kastner JCP 148, 094114 (2018); Hermes et al. JCTC 15, 6536 (2019) & JCTC 18, 6974 (2022). */
 #include "../../../include/gdft/gdft_mat.h"
 
 static const double _GPR_SQRT5 = 2.2360679774997896964;

@@ -602,7 +602,7 @@ static int td_ex_mo(const td_op *op, int64_t len, const double *x, int paired, d
 }
 
 /* Transposed MO-basis exchange tr = hyb * C_o^T K[P]^T C_v in O(nfit * len * o^2 * v) using op->b_ov. */
-static void ao_to_mo(const td_op *op, const double *mat, int trans, double *out) {
+static void ao_mo_xform(const td_op *op, const double *mat, int trans, double *out) {
     const gdft_blas *bl = op->job->bl;
     const int64_t n = op->n, o = op->o, v = op->v;
     double *wide = op->tmp, *half = op->tmp + n * n;
@@ -741,11 +741,11 @@ int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired
         const int has_ao_k = with_k && (!use_mo_k || has_lr_k);
         for (int64_t c = 0; c < len; c++) {
             if (with_j)
-                ao_to_mo(op, op->coul + c * nn, 0, coul + c * dim);
+                ao_mo_xform(op, op->coul + c * nn, 0, coul + c * dim);
             if (has_ao_k) {
-                ao_to_mo(op, op->ex + c * nn, 0, dir + c * dim);
+                ao_mo_xform(op, op->ex + c * nn, 0, dir + c * dim);
                 if (paired)
-                    ao_to_mo(op, op->ex + c * nn, 1, tr + c * dim);
+                    ao_mo_xform(op, op->ex + c * nn, 1, tr + c * dim);
             } else if (use_mo_k) {
                 memset(dir + c * dim, 0, (size_t)dim * sizeof(double));
                 if (paired)

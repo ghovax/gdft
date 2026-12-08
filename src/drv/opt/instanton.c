@@ -438,10 +438,8 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
 }
 
 
-/* ============================================================================
- * Ring-Polymer Contraction (RPC) & Banded O(P) Instanton: Banded Cyclic Block-Tridiagonal O(P) RP-Instanton Fluctuation Determinant
- * Reference: Richardson JCP 144, 114106 (2016); Int. Rev. Phys. Chem. 37, 171 (2018).
- * ============================================================================ */
+/* Ring-Polymer Contraction (RPC) & Banded O(P) Instanton: Banded Cyclic Block-Tridiagonal O(P) RP-Instanton Fluctuation Determinant
+ * Reference: Richardson JCP 144, 114106 (2016); Int. Rev. Phys. Chem. 37, 171 (2018). */
 #include "../../../include/gdft/gdft_mat.h"
 #include "gdft_linalg.h"
 

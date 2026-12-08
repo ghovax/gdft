@@ -184,7 +184,7 @@ int mp2_fock_resp(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
     const double *const *p_ao, const double *xc_map, double *const *v_out);
 int mp2_fock_resp_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     int64_t nx, const double *p_all_xs, const double *xc_map, double *v_out_xs);
-int mp2_metric_to_aux(const gdft_blas *bl, const gdft_metfac *mf, const double *m_fit, double scale,
+int mp2_metric_aux(const gdft_blas *bl, const gdft_metfac *mf, const double *m_fit, double scale,
     double *metric, int nthreads);
 int mp2_pdm_rmp2_scs(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, int64_t vv, const double *eps,
     const double *b_ov, double c_os, double c_ss, double *p_oo, double *p_vv, double *gamma, int nthreads);

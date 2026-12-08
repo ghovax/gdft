@@ -107,8 +107,8 @@ class CCSD:
 
     def _exec_kind(self, kind: int, nstates: int = 0) -> tuple[float, float, float, bool, np.ndarray | None]:
         self._scf.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        scfg, _k2 = self._scf._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        scfg, _k2 = self._scf._c_cfg()
         ccfg = ffi.gdft_cc_cfg()
         ccfg.kind = int(kind)
         ccfg.frozen = int(self.frozen)

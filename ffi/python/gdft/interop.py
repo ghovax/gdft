@@ -904,8 +904,6 @@ def torch_forces(
             (grad,) = torch.autograd.grad(energy, c, create_graph=False)
             return energy, -grad
 
-        energy_and_forces = eval_forces
-
     return _GDFTTorchEnergy
 
 
@@ -2923,9 +2921,6 @@ class IPIClient:
     def __exit__(self, *_exc: object) -> None:
         self.close()
 
-
-_init_c_job_from_mf = _c_job_mf
-ad_dft_energy_and_vjp = ad_dft_vjp
 
 __all__ = [
     "GDFTDLPackTensor",

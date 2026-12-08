@@ -216,6 +216,7 @@ typedef struct {
     const char *aux_basis;
 } gdft_mp2_cfg;
 
+/** @brief Results of an MP2 or spin-component-scaled MP2 calculation. */
 typedef struct {
     int converged;
     double e_hf;
@@ -237,6 +238,7 @@ typedef enum {
     GDFT_CC_EOM_EA = 10
 } gdft_cc_kind;
 
+/** @brief Configuration for coupled-cluster (CCSD, CCSD(T), EOM-CCSD) calculations. */
 typedef struct {
     int kind; /* gdft_cc_kind */
     int frozen; /* frozen core spatial orbitals; >= 0 */
@@ -292,6 +294,7 @@ typedef struct {
     double e_tot;
 } gdft_cas_res;
 
+/** @brief Configuration for geometry optimization, TS search, and IRC drivers. */
 typedef struct {
     int ts; /* 0 = minimum, 1 = transition state saddle point */
     int conical; /* 1 = conical intersection seam */
@@ -308,6 +311,7 @@ typedef struct {
     int nmods;
 } gdft_opt_cfg;
 
+/** @brief Output trajectory summary and final geometry of an optimization run. */
 typedef struct {
     int natm;
     int converged;
@@ -360,6 +364,7 @@ typedef struct {
     gdft_mf_res mf;
 } gdft_stab_res;
 
+/** @brief Configuration for molecular response and spectroscopic property calculations. */
 typedef struct {
     int flags; /* bitmask of GDFT_PROP_* */
     double nmr_tol; /* 0 uses gdft_job_init default (1e-9) */
@@ -392,6 +397,7 @@ typedef enum {
     GDFT_STEP_PROP = 12
 } gdft_wf_step_kind;
 
+/** @brief Single stage descriptor inside a composable multi-step workflow plan. */
 typedef struct {
     const char *id; /* unique non-empty step identifier */
     int kind; /* gdft_wf_step_kind */
@@ -412,6 +418,7 @@ typedef struct {
     const gdft_prop_cfg *prop;
 } gdft_wf_step;
 
+/** @brief Ordered multi-step workflow plan executed by the C11 workflow runner. */
 typedef struct {
     const gdft_mol_spec *mol;
     const gdft_scf_cfg *default_scf;
@@ -440,6 +447,7 @@ typedef struct {
     gdft_prop_res prop;
 } gdft_wf_step_out;
 
+/** @brief Aggregated results returned by a multi-step workflow execution. */
 typedef struct {
     int nsteps;
     int completed;
@@ -522,6 +530,7 @@ void gdft_wf_res_free(gdft_wf_res *res);
 
 typedef int (*gdft_pes_cb)(int natm, const int *z, const double *xyz, double *e_out, double *grad_out, void *ctx);
 
+/** @brief Configuration for reaction-path methods (CI-NEB, GSM, geodesic interpolation). */
 typedef struct {
     int n_images;      /* total images including reactant and product (>= 3) */
     int max_iter;      /* maximum L-BFGS / GSM optimization steps (default 60) */
@@ -535,6 +544,7 @@ typedef struct {
     void *pes_ctx;
 } gdft_path_cfg;
 
+/** @brief Converged path energies, coordinates, and saddle-point summary. */
 typedef struct {
     int converged;
     int iters;
@@ -556,6 +566,7 @@ int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz
 typedef int (*gdft_fssh_cb)(int natm, const double *xyz, int nstates, double *energies, double *grads,
     double *nacv, void *ctx);
 
+/** @brief Configuration for fewest-switches surface hopping (FSSH) nonadiabatic dynamics. */
 typedef struct {
     int nstates;       /* number of electronic states (>= 2) */
     int init_state;    /* initial active state 0..nstates-1 */
@@ -568,6 +579,7 @@ typedef struct {
     void *eval_ctx;
 } gdft_fssh_cfg;
 
+/** @brief Trajectory energies, active states, and population summary from FSSH dynamics. */
 typedef struct {
     int final_state;
     int n_hops;
@@ -582,6 +594,7 @@ typedef struct {
 int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, const double *vel_init,
     const gdft_fssh_cfg *cfg, double *xyz_out, double *vel_out, gdft_fssh_res *out);
 
+/** @brief Configuration for ring-polymer molecular dynamics (RPMD) and path-integral runs. */
 typedef struct {
     int nbeads;        /* number of Trotter ring-polymer beads P (>= 1, default 8) */
     int nsteps;        /* number of MD steps */
@@ -594,6 +607,7 @@ typedef struct {
     void *pes_ctx;
 } gdft_rpmd_cfg;
 
+/** @brief Bead energies, estimators, and trajectory summary from an RPMD run. */
 typedef struct {
     int steps;
     double avg_ekin_vir;  /* centroid virial quantum kinetic energy estimator (Ha) */
@@ -621,6 +635,7 @@ typedef struct {
     void *hv_ctx;
 } gdft_mode_track_cfg;
 
+/** @brief Output frequencies and displacement vectors from mode-tracking refinement. */
 typedef struct {
     int converged;
     int iters;
@@ -634,6 +649,7 @@ typedef struct {
 int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const double *guess_cart,
     const gdft_mode_track_cfg *cfg, double *mode_out, gdft_mode_track_res *out);
 
+/** @brief Configuration for Hutch++ stochastic trace estimation. */
 typedef struct {
     int n_sketch;      /* top subspace sketch vectors s (default 12) */
     int n_probes;      /* deflated Hutchinson probe vectors g (default 12) */
@@ -644,6 +660,7 @@ typedef struct {
     void *hv_ctx;
 } gdft_hutchpp_cfg;
 
+/** @brief Trace estimate and variance returned by Hutch++. */
 typedef struct {
     int n_hv;          /* total directional H*v evaluations */
     int rank_q;        /* orthonormal sketch subspace rank */
@@ -686,6 +703,7 @@ int gdft_gpr_fit(gdft_gpr *gp);
 int gdft_gpr_predict(const gdft_gpr *gp, const double *q, double *e_pred, double *g_pred,
     double *h_pred, double *var_pred);
 
+/** @brief Configuration for Gaussian-process-accelerated RFO geometry optimization. */
 typedef struct {
     int max_steps;     /* max ab initio / PES evaluations (default 50) */
     int ts;            /* 1 = P-RFO transition-state search on Kriging surface, 0 = minimum */
@@ -713,6 +731,7 @@ typedef struct {
     void *eval_ctx;
 } gdft_meci_cfg;
 
+/** @brief Converged geometry, energies, and branching-space data for an MECI search. */
 typedef struct {
     int converged;
     int steps;
@@ -752,6 +771,7 @@ enum {
     GDFT_DL_ROCM = 10
 };
 
+/** @brief Zero-copy DLPack tensor descriptor bridging C11 buffers and Python arrays. */
 typedef struct {
     void *data;
     int device_type;
@@ -809,6 +829,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
 int gdft_ddlpb_pot(const double *ctrs, const double *chgs, int64_t natm,
     const double *pts, int64_t npt, double kappa, int nthreads, double *out);
 
+/** @brief Configuration for 3D-RISM integral-equation solvation calculations. */
 typedef struct {
     int ngrid;          /* 3D-FFT cubic grid dimension (power of 2, default 32) */
     double box_bohr;    /* cubic box length in bohr (default 24.0) */
@@ -820,6 +841,7 @@ typedef struct {
     double origin[3];
 } gdft_rism3d_cfg;
 
+/** @brief Solvation free energy and converged grid distributions from 3D-RISM. */
 typedef struct {
     int converged;
     int iters;
@@ -832,6 +854,7 @@ typedef struct {
 int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *charges,
     const gdft_rism3d_cfg *cfg, gdft_rism3d_res *out, double *grad_out);
 
+/** @brief Configuration for COSMO-RS sigma-profile and chemical-potential evaluation. */
 typedef struct {
     double temp_k;      /* temperature in K (default 298.15) */
     int solvent_id;     /* 0 = water, 1 = 1-octanol, 2 = hexane */

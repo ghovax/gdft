@@ -288,7 +288,7 @@ static int64_t dav_seed_diag(int64_t dim, const double *diag, int64_t ntrack, do
     return cnt;
 }
 
-static int dav_project_and_diag(const gdft_blas *blas, int64_t size, int64_t fresh, int64_t cap,
+static int dav_project_diag(const gdft_blas *blas, int64_t size, int64_t fresh, int64_t cap,
     int64_t dim, const double *basis, const double *prods, double *hmat, double *hblk,
     double *hwork, double *ritz_vals) {
     const int64_t nnew = size - fresh;
@@ -444,7 +444,7 @@ int gdft_krylov_davidson(const gdft_blas *blas, int64_t dim, gdft_matvec_fn matv
             if (status)
                 break;
         }
-        status = dav_project_and_diag(blas, size, fresh, cap, dim, basis, prods, hmat, hblk, hwork, ritz_vals);
+        status = dav_project_diag(blas, size, fresh, cap, dim, basis, prods, hmat, hblk, hwork, ritz_vals);
         fresh = size;
         if (status)
             break;

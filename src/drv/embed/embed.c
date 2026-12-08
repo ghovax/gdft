@@ -16,11 +16,9 @@
 #endif
 
 /* Projection-based WFT-in-DFT (Manby-Miller level-shift + Huzinaga projection). */
-/* ============================================================================
- * Bootstrap Embedding (BE) & Linear-Scaling L-DMET: Bootstrap Embedding (BE) & Overlap-Matched Linear-Scaling L-DMET
+/* Bootstrap Embedding (BE) & Linear-Scaling L-DMET: Bootstrap Embedding (BE) & Overlap-Matched Linear-Scaling L-DMET
  * References: Welborn, Tsuchimochi, Van Voorhis JCP 145, 074102 (2016);
- * Ye et al. JCTC 15, 4497 (2019); Nusspickel & Booth PRX 12, 011046 (2022).
- * ============================================================================ */
+ * Ye et al. JCTC 15, 4497 (2019); Nusspickel & Booth PRX 12, 011046 (2022). */
 #include "gdft/gdft_mat.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -321,9 +319,7 @@ int gdft_be_l_dmet_run(const gdft_blas *bl, const gdft_bcsr *H_oao, const gdft_b
     return 0;
 }
 
-/* ============================================================================
- * Shared Closed-Shell Integral, Fock, and SCF Helpers for Embedding Drivers
- * ============================================================================ */
+/* Shared Closed-Shell Integral, Fock, and SCF Helpers for Embedding Drivers */
 
 static int embed_build_hcore(const gdft_job *job, const gdft_mol *m, double *S, double *H, double *enuc_out) {
     const int64_t n = m->nao, nn = n * n;
@@ -468,9 +464,7 @@ static double embed_fock_commutator(const gdft_blas *bl, int64_t n, int64_t nmo,
     return mx;
 }
 
-/* ============================================================================
- * Polarizable QM/MM: Self-Consistent Thole-Damped Induced Dipoles + Gradients
- * ============================================================================ */
+/* Polarizable QM/MM: Self-Consistent Thole-Damped Induced Dipoles + Gradients */
 
 void gdft_qmmm_pol_cfg_default(gdft_qmmm_pol_cfg *cfg) {
     if (!cfg) return;
@@ -663,7 +657,7 @@ static int pol_grad_add(const gdft_job *job, const gdft_mol *m, int n_mm,
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
     if (!ci->ipiprinv || !ci->iprinvip) return -1;
 
-    /* 1. Permanent QM-MM nuclear, QM-MM electronic, and MM-MM Coulomb gradients */
+    /* Permanent QM-MM nuclear, QM-MM electronic, and MM-MM Coulomb gradients */
     for (int i = 0; i < n_mm; i++) {
         const double qi = mm_q[i];
         if (qi == 0.0) continue;
@@ -740,7 +734,7 @@ static int pol_grad_add(const gdft_job *job, const gdft_mol *m, int n_mm,
     }
     (void)ef_ao;
 
-    /* 2. Nuclear-QM <-> induced-dipole gradient */
+    /* Nuclear-QM <-> induced-dipole gradient */
     for (int i = 0; i < n_mm; i++) {
         const double *mui = mu + 3 * i;
         if (mui[0] == 0.0 && mui[1] == 0.0 && mui[2] == 0.0) continue;
@@ -768,7 +762,7 @@ static int pol_grad_add(const gdft_job *job, const gdft_mol *m, int n_mm,
         }
     }
 
-    /* 3. Electronic-QM <-> induced-dipole gradient via int1e_ipiprinv + int1e_iprinvip */
+    /* Electronic-QM <-> induced-dipole gradient via int1e_ipiprinv + int1e_iprinvip */
     const gdft_mark am = gdft_arena_mark();
     const int64_t shs[2] = { 0, m->nbas };
     int64_t *ao_atm = gdft_take((size_t)n * sizeof(int64_t));
@@ -822,7 +816,7 @@ static int pol_grad_add(const gdft_job *job, const gdft_mol *m, int n_mm,
     }
     gdft_arena_free(am);
 
-    /* 4. MM permanent-charge <-> induced-dipole and Thole dipole <-> dipole gradients */
+    /* MM permanent-charge <-> induced-dipole and Thole dipole <-> dipole gradients */
     if (grad_mm) {
         for (int i = 0; i < n_mm; i++) {
             for (int j = i + 1; j < n_mm; j++) {
@@ -1140,9 +1134,7 @@ int gdft_qmmm_pol_run(const gdft_job *job, int n_mm, const double *mm_xyz, const
     return st ? -1 : 0;
 }
 
-/* ============================================================================
- * Projection-Based WF-in-DFT & DFT-in-DFT Embedding (Manby-Miller / Huzinaga)
- * ============================================================================ */
+/* Projection-Based WF-in-DFT & DFT-in-DFT Embedding (Manby-Miller / Huzinaga) */
 
 void gdft_proj_embed_cfg_default(gdft_proj_embed_cfg *cfg) {
     if (!cfg) return;
@@ -1511,7 +1503,7 @@ int gdft_proj_embed_run(const gdft_job *job, const int *atom_subsys, const gdft_
     gdft_grid grid = { 0 };
     if (fs_low->is_dft) gdft_grid_init_job(&grid, &m, &jsup, 0, nth);
 
-    /* 1. Supersystem low-level SCF */
+    /* Supersystem low-level SCF */
     gdft_wfn w_sup = { 0 };
     gdft_res r_sup = { 0 };
     double tmark = now_sec();
@@ -1557,7 +1549,7 @@ int gdft_proj_embed_run(const gdft_job *job, const int *atom_subsys, const gdft_
     const int64_t nmo_orth = (!st) ? gdft_scf_orth_d(bl, n, S, 1e-7, X, edge) : 0;
     if (nmo_orth < nocc) st = -1;
 
-    /* 2. Localize occupied MOs and partition into A and B */
+    /* Localize occupied MOs and partition into A and B */
     if (!st) {
         for (int64_t mu = 0; mu < n; mu++)
             for (int64_t i = 0; i < nocc; i++)
@@ -1568,7 +1560,7 @@ int gdft_proj_embed_run(const gdft_job *job, const int *atom_subsys, const gdft_
     }
     if (!st) st = proj_partition_occ(bl, &m, S, atom_subsys, C_loc, nocc, nocc_a, C_a0, C_b);
 
-    /* 3. Build D_A^0, D_B, P_B = 0.5 D_B, SPbS = S P_B S, and v_emb = G_low[D_tot] - G_low[D_A^0] */
+    /* Build D_A^0, D_B, P_B = 0.5 D_B, SPbS = S P_B S, and v_emb = G_low[D_tot] - G_low[D_A^0] */
     double e2_tot = 0.0, e2_a0 = 0.0, e_low_tot = 0.0, e_low_a0 = 0.0;
     if (!st) {
         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nocc_a, 2.0, C_a0, nocc_a, C_a0, nocc_a, 0.0, D_a0, n);
@@ -1597,7 +1589,7 @@ int gdft_proj_embed_run(const gdft_job *job, const int *atom_subsys, const gdft_
         e_low_a0 = tr_ha0 + e2_a0 + enuc;
     }
 
-    /* 4. Embedded subsystem A SCF at high level (ensure unpacked DF when HF/post-HF exchange is needed) */
+    /* Embedded subsystem A SCF at high level (ensure unpacked DF when HF/post-HF exchange is needed) */
     gdft_func hf_fn = { 0 };
     hf_fn.is_dft = 0;
     hf_fn.hyb_x = 1.0;
@@ -1623,7 +1615,7 @@ int gdft_proj_embed_run(const gdft_job *job, const int *atom_subsys, const gdft_
             C_a0, D_a, C_full, eps_full, &e_sub_high, &tr_proj, &sub_it, &sub_conv);
     }
 
-    /* 5. Exact orthogonality diagnostic Tr(D_A S D_B S) and embedded energy */
+    /* Exact orthogonality diagnostic Tr(D_A S D_B S) and embedded energy */
     double orth_err = 0.0, tr_dv = 0.0, e_corr = 0.0;
     if (!st) {
         for (int64_t i = 0; i < nn; i++) {

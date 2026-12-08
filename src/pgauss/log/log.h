@@ -185,4 +185,4 @@ long pg_natoms_last(J *j);
 pg_val *pg_log_status(pg_arena *a, const char *path, pg_val *const *jobs, int njobs, const pg_logopt *opt);
 void pg_log_sections(const J *j, pg_val *sections, int job);
 pg_val *pg_log_coverage(J *j, pg_val *job, int index, int category);
-void pg_log_coverage_and_sections(J *j, pg_val *job, int index, pg_val *coverage, pg_val *sections);
+void pg_log_coverage_sections(J *j, pg_val *job, int index, pg_val *coverage, pg_val *sections);

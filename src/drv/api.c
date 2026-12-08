@@ -985,7 +985,7 @@ int gdft_api_scf_vjp(const gdft_job *job, double dL_dE, const double *dL_dD, dou
             freq.dipd = dipd_buf;
             gdft_cphf_nuc nuc;
             memset(&nuc, 0, sizeof(nuc));
-            if (gdft_hess_run_ext(&w, &pt, &m, is_dft ? &grid : NULL, &freq, &nuc) != 0 || !nuc.u_mo) {
+            if (gdft_hess_run_nuc(&w, &pt, &m, is_dft ? &grid : NULL, &freq, &nuc) != 0 || !nuc.u_mo) {
                 status = GDFT_ERR_RUNTIME;
             } else {
                 const double w_occ = (ns == 1) ? 2.0 : 1.0;
@@ -1172,7 +1172,7 @@ int gdft_api_opt_vjp(const gdft_job *job, const double *dL_dR_star, double *v_ou
     memset(&freq, 0, sizeof(freq));
     freq.hess = hess;
     freq.dipd = dipd;
-    int st = gdft_hess_run_ext(&w, &pt, &m, is_dft ? &grid : NULL, &freq, NULL);
+    int st = gdft_hess_run_nuc(&w, &pt, &m, is_dft ? &grid : NULL, &freq, NULL);
     if (st == 0) {
         /* Symmetrize H and compute pseudoinverse application v_out = H^+ * dL_dR_star */
         for (int i = 0; i < dof; i++)
@@ -1210,11 +1210,9 @@ int gdft_api_ddcosmo_vjp(const gdft_job *job, double dL_dE, const double *dL_dD,
 }
 
 
-/* ============================================================================
- * Checkpoint-Free Implicit AD-DFT & Revolve Checkpointing: Checkpoint-Free Implicit-Differentiation AD-DFT & Revolve Checkpointing
+/* Checkpoint-Free Implicit AD-DFT & Revolve Checkpointing: Checkpoint-Free Implicit-Differentiation AD-DFT & Revolve Checkpointing
  * References: Kasim & Vinko PRL 127, 126403 (2021); Zhang & Chan JCP 157, 204801 (2022);
- * Blondel et al. NeurIPS 35, 5230 (2022); Griewank & Walther ACM TOMS 26, 19 (2000).
- * ============================================================================ */
+ * Blondel et al. NeurIPS 35, 5230 (2022); Griewank & Walther ACM TOMS 26, 19 (2000). */
 #include "gdft/gdft_mat.h"
 
 int gdft_revolve_init(gdft_revolve_ctx *rev, int n_steps, int n_ckpts, int64_t state_doubles) {

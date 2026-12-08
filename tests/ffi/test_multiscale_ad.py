@@ -470,7 +470,7 @@ def t_ad_torch_jax_correlated(monkeypatch: pytest.MonkeyPatch) -> None:
     ]:
         e_ref, g_ref = ad.grad(lih, x0, method=method, **kw)
         fn_t = ad.torch_energy(lih, method=method, **kw)
-        e_t, f_t = fn_t.energy_and_forces(_FakeTensor(x0))
+        e_t, f_t = fn_t.eval_forces(_FakeTensor(x0))
         np.testing.assert_allclose(e_t.numpy(), e_ref, atol=1e-10)
         np.testing.assert_allclose(f_t.numpy(), -g_ref, atol=1e-9)
 

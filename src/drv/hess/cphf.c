@@ -377,7 +377,7 @@ static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, 
 }
 
 /* potential of the density changes of the rotations rot[s] (cnt, o, nmo): out[s] (cnt, o, nmo) = C_o^T V C */
-static int potential_ext(cphf_t *c, int64_t cnt, const double *const *rot, double *const *out, double *ao_out) {
+static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double *const *out, double *ao_out) {
     const gdft_blas *bl = c->job->bl;
     const gdft_wfn *w = c->w;
     const int64_t n = c->n, nmo = c->nmo, nn = n * n;
@@ -520,7 +520,7 @@ static int potential_ext(cphf_t *c, int64_t cnt, const double *const *rot, doubl
 }
 
 static int potential(cphf_t *c, int64_t cnt, const double *const *rot, double *const *out) {
-    return potential_ext(c, cnt, rot, out, NULL);
+    return potential_ao(c, cnt, rot, out, NULL);
 }
 
 /* Double-precision squared norm for accurate CPHF Krylov residual convergence checks. */
@@ -751,12 +751,12 @@ void gdft_cphf_nuc_free(gdft_cphf_nuc *nuc) {
 }
 
 int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out) {
-    return gdft_hess_run_ext(w, job, m, grid, out, NULL);
+    return gdft_hess_run_nuc(w, job, m, grid, out, NULL);
 }
 
 typedef struct cphf_dcpscf_ctx_s cphf_dcpscf_ctx;
 static int cphf_dcpscf_bcsr_g_cb(const gdft_bcsr *X, gdft_bcsr *GX, void *vctx, int nthreads);
-static int hess_build_nuc_and_raman(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+static int hess_build_nuc_raman(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_skel *sk, const gdft_pg_orb *pgo, int use_sym, int64_t nxu, const double *sol, const double *dip, const double *irp,
     double *const *rots, double *const *pot, gdft_freq *out, gdft_cphf_nuc *nuc_out) {
     GDFT_SPAN_FN("drv");
@@ -800,7 +800,7 @@ static int hess_build_nuc_and_raman(cphf_t *c, const gdft_wfn *w, const gdft_job
                             memcpy(rots_u[s] + xu * o * nmo, rots[s] + pgo->u_map[xu] * o * nmo, (size_t)(o * nmo) * sizeof(double));
                 }
                 if (!status)
-                    status = potential_ext(c, nxu, (const double *const *)rots_u, pot_u, fd_u);
+                    status = potential_ao(c, nxu, (const double *const *)rots_u, pot_u, fd_u);
                 for (int s = 0; s < ns && !status; s++)
                     for (int64_t xu = 0; xu < nxu; xu++) {
                         const int64_t x = pgo->u_map[xu];
@@ -811,7 +811,7 @@ static int hess_build_nuc_and_raman(cphf_t *c, const gdft_wfn *w, const gdft_job
                             dst[e] = src[e] + skf[e];
                     }
             } else {
-                status = potential_ext(c, nx, (const double *const *)rots, pot, nuc->fock_d);
+                status = potential_ao(c, nx, (const double *const *)rots, pot, nuc->fock_d);
                 for (int64_t e = 0; !status && e < ns * nx * nn; e++)
                     nuc->fock_d[e] += sk->fock[e];
             }
@@ -903,7 +903,7 @@ static int hess_build_nuc_and_raman(cphf_t *c, const gdft_wfn *w, const gdft_job
                 }
             }
             if (!status)
-                status = potential_ext(c, 3, (const double *const *)f_rot, f_pot, f_ao);
+                status = potential_ao(c, 3, (const double *const *)f_rot, f_pot, f_ao);
             for (int s = 0; s < ns && !status; s++) {
                 const int64_t o = c->no[s], v = c->nv[s];
                 const double *Cs = c->all[s];
@@ -1024,7 +1024,7 @@ static int hess_build_nuc_and_raman(cphf_t *c, const gdft_wfn *w, const gdft_job
 }
 
 
-int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out,
+int gdft_hess_run_nuc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out,
     gdft_cphf_nuc *nuc_out) {
     GDFT_SPAN_FN("drv");
     const int sv_bl_entry = (job->bl && job->bl->get_threads) ? job->bl->get_threads() : 0;
@@ -1376,7 +1376,7 @@ int gdft_hess_run_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     }
     if (!status && (nuc_out || out->polard)) {
         double *rots_in[2] = { part[0].rot, part[1].rot };
-        status = hess_build_nuc_and_raman(&c, w, job, m, &sk, &pgo, use_sym, nxu, sol, dip, irp, rots_in, pot, out, nuc_out);
+        status = hess_build_nuc_raman(&c, w, job, m, &sk, &pgo, use_sym, nxu, sol, dip, irp, rots_in, pot, out, nuc_out);
     }
     free(dip), free(irp);
     gdft_arena_free(hmark);
