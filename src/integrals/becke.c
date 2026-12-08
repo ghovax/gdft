@@ -7,16 +7,7 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-#ifndef GDFT_TID_DEFINED
-#define GDFT_TID_DEFINED
-static inline int gdft_tid(void) {
-#ifdef _OPENMP
-    return omp_get_thread_num();
-#else
-    return 0;
-#endif
-}
-#endif
+#include "gdft_parallel.h"
 
 enum { WIDTH = 64 }; /* points per batch */
 
@@ -139,7 +130,12 @@ static int64_t becke_cells_query(const becke_cell_list *cl, const double *atoms,
 }
 
 static void becke_eval_cells(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
-    const double *inv_dist, const double *adj, double *out, int64_t nthreads) {
+    const double *inv_dist, const double *adj, double becke_cut, double *out, int64_t nthreads) {
+    if (natom <= 1) {
+        for (int64_t p = 0; p < npt; p++)
+            out[p] = 1.0;
+        return;
+    }
     const gdft_mark gmark = gdft_arena_mark();
     becke_cell_list cl;
     becke_cells_build(&cl, atoms, natom, 10.0);
@@ -208,7 +204,8 @@ static void becke_eval_cells(const double *pts, const int64_t *own, int64_t npt,
                 if (cand[i] == oa)
                     c_own = c_loc[i];
             }
-            out[p] = sum > 1e-30 ? (c_own / sum) : 0.0;
+            const double wp = sum > 1e-30 ? (c_own / sum) : 0.0;
+            out[p] = wp >= becke_cut ? wp : 0.0;
         }
         gdft_arena_free(tmark);
     }
@@ -216,121 +213,20 @@ static void becke_eval_cells(const double *pts, const int64_t *own, int64_t npt,
 }
 
 /* Becke partition weight of every point (3 point components, atoms (natom, 3)). */
-void gdft_becke(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
-    const double *inv_dist, const double *adj, int64_t niter, double *out,
+void gdft_becke_cut(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
+    const double *inv_dist, const double *adj, int64_t niter, double becke_cut, double *out,
     int64_t nthreads) {
+    (void)niter;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("npt", npt);
     GDFT_SPAN_N("natom", natom);
-    if (natom >= 32 || !inv_dist) {
-        becke_eval_cells(pts, own, npt, atoms, natom, inv_dist, adj, out, nthreads);
-        return;
-    }
-#pragma omp parallel num_threads(nthreads)
-    {
-        GDFT_SPAN_WORK("ints");
-        double *dist = fscr(0, natom * WIDTH);
-        double *cell = fscr(1, natom * WIDTH);
-        double *top = fscr(2, natom); /* largest cell product of each atom over the batch */
-        const gdft_mark am_b = gdft_arena_mark();
-        int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
-        uint8_t *is_act = gdft_take((size_t)natom * sizeof(uint8_t));
-#pragma omp for schedule(guided)
-        for (int64_t bat = 0; bat < (npt + WIDTH - 1) / WIDTH; bat++) {
-            const int64_t start = bat * WIDTH, np = npt - start < WIDTH ? npt - start : WIDTH;
-            double px[WIDTH], py[WIDTH], pz[WIDTH];
-            const int64_t own0 = own[start];
-            int same_own = 1;
-            for (int64_t p = 1; p < np; p++)
-                if (own[start + p] != own0) {
-                    same_own = 0;
-                    break;
-                }
-            for (int64_t p = 0; p < WIDTH; p++) {
-                const int64_t q = start + (p < np ? p : 0);
-                px[p] = pts[3 * q], py[p] = pts[3 * q + 1], pz[p] = pts[3 * q + 2];
-            }
-            for (int64_t a = 0; a < natom; a++) {
-                double *restrict r = dist + a * WIDTH, *restrict c = cell + a * WIDTH;
-                const double ax = atoms[3 * a], ay = atoms[3 * a + 1], az = atoms[3 * a + 2];
-#pragma omp simd
-                for (int p = 0; p < WIDTH; p++) {
-                    const double dx = px[p] - ax, dy = py[p] - ay, dz = pz[p] - az;
-                    r[p] = sqrt(dx * dx + dy * dy + dz * dz);
-                    c[p] = 1.0;
-                }
-                top[a] = 1.0;
-            }
-            /* Pair the nearest atom against all others first so distant atoms collapse immediately. */
-            int64_t seed = 0;
-            double best_r = dist[0];
-            for (int64_t a = 1; a < natom; a++)
-                if (dist[a * WIDTH] < best_r) {
-                    best_r = dist[a * WIDTH];
-                    seed = a;
-                }
-            for (int64_t b = 0; b < natom; b++) {
-                if (b == seed)
-                    continue;
-                const double inv = inv_dist[seed * natom + b], adjust = adj[seed * natom + b];
-                const double *restrict ra = dist + seed * WIDTH, *restrict rb = dist + b * WIDTH;
-                double *restrict ca = cell + seed * WIDTH, *restrict cb = cell + b * WIDTH;
-                if (niter == 3)
-                    bpair(ra, rb, ca, cb, inv, adjust, 3, &top[seed], &top[b]);
-                else
-                    bpair(ra, rb, ca, cb, inv, adjust, niter, &top[seed], &top[b]);
-            }
-            /* Compact active atoms after seed pass: only O(1) neighbors survive */
-            int64_t nact = 0;
-            const double cut_base = same_own ? 1e-10 : 0.0;
-            for (int64_t a = 0; a < natom; a++) {
-                const int keep = (a != seed) && ((same_own && a == own0) || top[a] > cut_base);
-                is_act[a] = (uint8_t)keep;
-                if (keep)
-                    act[nact++] = a;
-            }
-            for (int64_t ia = 0; ia < nact; ia++) {
-                const int64_t a = act[ia];
-                const double cut_a = (same_own && a != own0) ? 1e-10 : 0.0;
-                if (top[a] <= cut_a)
-                    continue;
-                for (int64_t ib = 0; ib < ia; ib++) {
-                    const int64_t b = act[ib];
-                    const double cut = (same_own && a != own0 && b != own0) ? 1e-10 : 0.0;
-                    if (top[a] <= cut && top[b] <= cut)
-                        continue;
-                    const double inv = inv_dist[a * natom + b], adjust = adj[a * natom + b];
-                    const double *restrict ra = dist + a * WIDTH, *restrict rb = dist + b * WIDTH;
-                    double *restrict ca = cell + a * WIDTH, *restrict cb = cell + b * WIDTH;
-                    if (niter == 3)
-                        bpair(ra, rb, ca, cb, inv, adjust, 3, &top[a], &top[b]);
-                    else
-                        bpair(ra, rb, ca, cb, inv, adjust, niter, &top[a], &top[b]);
-                }
-                for (int64_t b = 0; b < natom; b++) {
-                    if (b == seed || is_act[b])
-                        continue;
-                    const double cut = (same_own && a != own0 && b != own0) ? 1e-10 : 0.0;
-                    if (top[a] <= cut)
-                        break;
-                    const double inv = inv_dist[a * natom + b], adjust = adj[a * natom + b];
-                    const double *restrict ra = dist + a * WIDTH, *restrict rb = dist + b * WIDTH;
-                    double *restrict ca = cell + a * WIDTH, *restrict cb = cell + b * WIDTH;
-                    if (niter == 3)
-                        bpair(ra, rb, ca, cb, inv, adjust, 3, &top[a], &top[b]);
-                    else
-                        bpair(ra, rb, ca, cb, inv, adjust, niter, &top[a], &top[b]);
-                }
-            }
-            for (int64_t p = 0; p < np; p++) {
-                double tot = cell[seed * WIDTH + p];
-                for (int64_t ia = 0; ia < nact; ia++)
-                    tot += cell[act[ia] * WIDTH + p];
-                out[start + p] = tot > 0.0 ? cell[own[start + p] * WIDTH + p] / tot : 0.0;
-            }
-        }
-        gdft_arena_free(am_b);
-    }
+    becke_eval_cells(pts, own, npt, atoms, natom, inv_dist, adj, becke_cut, out, nthreads);
+}
+
+void gdft_becke(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
+    const double *inv_dist, const double *adj, int64_t niter, double *out,
+    int64_t nthreads) {
+    gdft_becke_cut(pts, own, npt, atoms, natom, inv_dist, adj, niter, 0.0, out, nthreads);
 }
 
 /* Stratmann-Scuseria-Frisch C^2 compact-support step polynomial and exact 1st/2nd derivatives. */
@@ -579,16 +475,14 @@ void gdft_becke_grad(const double *pts, const int64_t *own, const double *rad_wt
     const size_t g_stride = ((size_t)nx + 7u) & ~(size_t)7u;
     const gdft_mark gmark = gdft_arena_mark();
     double *g_parts = gdft_take_zeros((size_t)nth * g_stride * sizeof(double));
-    const int use_cells = (natom >= 32 || !inv_dist);
     becke_cell_list cl;
-    if (use_cells)
-        becke_cells_build(&cl, atoms, natom, 10.0);
+    becke_cells_build(&cl, atoms, natom, 10.0);
 #pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         const gdft_mark am = gdft_arena_mark();
         double *g_loc = g_parts + (size_t)gdft_tid() * g_stride;
-        if (use_cells) {
+        {
             int64_t *cand = gdft_take((size_t)natom * sizeof(int64_t));
             uint8_t *seen = gdft_take_zeros((size_t)natom);
 #pragma omp for schedule(dynamic, 64) nowait
@@ -680,47 +574,6 @@ void gdft_becke_grad(const double *pts, const int64_t *own, const double *rad_wt
                 g_loc[3 * O + 1] -= s1;
                 g_loc[3 * O + 2] -= s2;
                 gdft_arena_free(pm);
-            }
-        } else {
-            double *r = gdft_take((size_t)natom * sizeof(double));
-            double *u = gdft_take((size_t)nx * sizeof(double));
-            double *P = gdft_take((size_t)natom * sizeof(double));
-            int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
-            uint8_t *is_act = gdft_take((size_t)natom * sizeof(uint8_t));
-            int64_t *pos = gdft_take((size_t)natom * sizeof(int64_t));
-            int64_t *act_g = gdft_take((size_t)natom * sizeof(int64_t));
-            double *G = gdft_take((size_t)(2 * nx) * sizeof(double));
-            double *gmean = gdft_take((size_t)nx * sizeof(double));
-            double *dw_c = gdft_take((size_t)nx * sizeof(double));
-            for (int64_t a = 0; a < natom; a++)
-                pos[a] = -1;
-#pragma omp for schedule(dynamic, 64) nowait
-            for (int64_t p = 0; p < npt; p++) {
-                const double val = vals[p];
-                if (val == 0.0)
-                    continue;
-                const int64_t nact_g = becke_pt_d1_compact(pts + 3 * p, own[p], rad_wts[p], atoms, natom, inv_dist, adj,
-                    niter, r, u, P, act, is_act, pos, act_g, G, gmean, dw_c);
-                const double vd = (double)val;
-                const int64_t O = own[p];
-                double s0 = 0.0, s1 = 0.0, s2 = 0.0;
-                for (int64_t ui = 0; ui < nact_g; ui++) {
-                    const int64_t A = act_g[ui];
-                    if (A == O)
-                        continue;
-                    const double d0 = (double)dw_c[3 * ui + 0] * vd;
-                    const double d1 = (double)dw_c[3 * ui + 1] * vd;
-                    const double d2 = (double)dw_c[3 * ui + 2] * vd;
-                    g_loc[3 * A + 0] += d0;
-                    g_loc[3 * A + 1] += d1;
-                    g_loc[3 * A + 2] += d2;
-                    s0 += d0;
-                    s1 += d1;
-                    s2 += d2;
-                }
-                g_loc[3 * O + 0] -= s0;
-                g_loc[3 * O + 1] -= s1;
-                g_loc[3 * O + 2] -= s2;
             }
         }
         gdft_arena_free(am);
@@ -976,16 +829,14 @@ void gdft_becke_hess(const double *pts, const int64_t *own, const double *rad_wt
     const size_t h_stride = ((size_t)(nx * nx) + 7u) & ~(size_t)7u;
     const gdft_mark hmark = gdft_arena_mark();
     double *h_parts = gdft_take_zeros((size_t)nth * h_stride * sizeof(double));
-    const int use_cells = (natom >= 32 || !inv_dist);
     becke_cell_list cl;
-    if (use_cells)
-        becke_cells_build(&cl, atoms, natom, 10.0);
+    becke_cells_build(&cl, atoms, natom, 10.0);
 #pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         const gdft_mark am = gdft_arena_mark();
         double *h_loc = h_parts + (size_t)gdft_tid() * h_stride;
-        if (use_cells) {
+        {
             int64_t *cand = gdft_take((size_t)natom * sizeof(int64_t));
             uint8_t *seen = gdft_take_zeros((size_t)natom);
 #pragma omp for schedule(dynamic, 64) nowait
@@ -1068,23 +919,6 @@ void gdft_becke_hess(const double *pts, const int64_t *own, const double *rad_wt
                 }
                 gdft_arena_free(pm);
             }
-        } else {
-            double *r = gdft_take((size_t)natom * sizeof(double));
-            double *u = gdft_take((size_t)nx * sizeof(double));
-            double *P = gdft_take((size_t)natom * sizeof(double));
-            int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
-            uint8_t *is_act = gdft_take((size_t)natom * sizeof(uint8_t));
-            int64_t *pos = gdft_take((size_t)natom * sizeof(int64_t));
-            int64_t *act_g = gdft_take((size_t)natom * sizeof(int64_t));
-            double *G_all = gdft_take((size_t)(2 * nx) * sizeof(double));
-            double *gmean = gdft_take((size_t)nx * sizeof(double));
-            double *H_acc = gdft_take((size_t)(nx * nx) * sizeof(double));
-            for (int64_t a = 0; a < natom; a++)
-                pos[a] = -1;
-#pragma omp for schedule(dynamic, 64) nowait
-            for (int64_t p = 0; p < npt; p++)
-                becke_pt_d2(pts + 3 * p, own[p], rad_wts[p], vals[p], atoms, natom, inv_dist, adj, niter,
-                    r, u, P, act, is_act, pos, act_g, G_all, gmean, H_acc, h_loc);
         }
         gdft_arena_free(am);
     }
@@ -1102,10 +936,7 @@ void gdft_becke_hess(const double *pts, const int64_t *own, const double *rad_wt
 /* O(N) cell-list SSF Becke partition weights (bit-identical to all-atom gdft_becke). */
 void gdft_becke_octree(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
     const double *inv_dist, const double *adj, int64_t niter, double *out, int64_t nthreads) {
+    (void)niter;
     GDFT_SPAN_FN("ints");
-    if (natom < 16 && inv_dist) {
-        gdft_becke(pts, own, npt, atoms, natom, inv_dist, adj, niter, out, nthreads);
-        return;
-    }
-    becke_eval_cells(pts, own, npt, atoms, natom, inv_dist, adj, out, nthreads);
+    becke_eval_cells(pts, own, npt, atoms, natom, inv_dist, adj, 0.0, out, nthreads);
 }

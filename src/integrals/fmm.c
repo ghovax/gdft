@@ -48,13 +48,13 @@ void gdft_axis_tbls(const double *ict0, const double *ict1, const double *expnd,
         const double ctr_off = prod - expnd[axis];
         double *restrict tbl = tbls + axis * (order + 1) * mom_size;
 #define T(m, i, j) tbl[(m) * mom_size + (i) * right_size + (j)]
-        /* Stage 1: m = 0, i = 0 */
+        /* Base recurrence: m = 0, i = 0 */
         T(0, 0, 0) = pref;
         if (pw1 >= 1)
             T(0, 0, 1) = right_off * pref;
         for (int64_t j = 2; j <= pw1; j++)
             T(0, 0, j) = right_off * T(0, 0, j - 1) + half * (double)(j - 1) * T(0, 0, j - 2);
-        /* Stage 2: m = 0, i = 1..pw0 */
+        /* Left angular momentum recurrence: m = 0, i = 1..pw0 */
         if (pw0 >= 1) {
             T(0, 1, 0) = left_off * T(0, 0, 0);
             for (int64_t j = 1; j <= pw1; j++)
@@ -66,7 +66,7 @@ void gdft_axis_tbls(const double *ict0, const double *ict1, const double *expnd,
             for (int64_t j = 1; j <= pw1; j++)
                 T(0, i, j) = left_off * T(0, i - 1, j) + hi * T(0, i - 2, j) + half * (double)j * T(0, i - 1, j - 1);
         }
-        /* Stage 3: m = 1..order */
+        /* Multipole order recurrence: m = 1..order */
         for (int64_t m = 1; m <= order; m++) {
             const double hm = half * (double)m;
             T(m, 0, 0) = ctr_off * T(m - 1, 0, 0) + (m > 1 ? half * (double)(m - 1) * T(m - 2, 0, 0) : 0.0);
@@ -1587,7 +1587,7 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
         return -1;
     }
     if (use_sparse) {
-        #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1 && natm >= 8)
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1)
         for (int64_t ap = 0; ap < natm; ap++) {
             const int64_t p0 = atm_aux_ptr[ap], p1 = atm_aux_ptr[ap + 1];
             if (p1 <= p0) continue;
@@ -1614,7 +1614,7 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
             }
         }
     } else {
-        #pragma omp parallel for schedule(static) num_threads(nth) if(nth > 1 && nfit >= 16)
+        #pragma omp parallel for schedule(static) num_threads(nth) if(nth > 1)
         for (int64_t p_i = 0; p_i < nfit; p_i++) {
             const double *bp = dfb + p_i * nn;
             double acc = 0.0;
@@ -1627,7 +1627,7 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
     /* Exact O(N) near-field contraction: only near-field (mu, nu) pairs and O(1) near-field aux P */
     memset(J_out, 0, (size_t)nn * sizeof(double));
     if (use_sparse) {
-        #pragma omp parallel num_threads(nth) if(nth > 1 && natm >= 8)
+        #pragma omp parallel num_threads(nth) if(nth > 1)
         {
             const gdft_mark tm = gdft_arena_mark();
             int64_t *seen_a = gdft_take((size_t)natm * sizeof(int64_t));

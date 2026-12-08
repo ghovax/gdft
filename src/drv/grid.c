@@ -2,6 +2,7 @@
 #include "../../include/gdft/gdft_arena.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "priv.h"
+#include "../../include/gdft/gdft_parallel.h"
 #include "tbls.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -41,11 +42,7 @@ static morton_t *rsort(morton_t *items, morton_t *spare, int64_t cnt, int nthrea
 #pragma omp parallel num_threads(nth)
     {
         const int tid =
-#ifdef _OPENMP
-            omp_get_thread_num();
-#else
-            0;
-#endif
+gdft_tid();
         const int64_t c0 = (cnt * tid) / nth;
         const int64_t c1 = (cnt * (tid + 1)) / nth;
         int64_t *my = hist + (size_t)tid * BINS;
@@ -130,7 +127,11 @@ int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restri
     int64_t *restrict tmp_fns, int64_t *restrict act, int64_t *restrict starts, int64_t *restrict offs,
     int64_t **fns_out, double **cache_out);
 
-static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
+void gdft_becke_cut(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
+    const double *inv_dist, const double *adj, int64_t niter, double becke_cut, double *out, int64_t nthreads);
+
+static void mkgrid_cfg(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord,
+    double wt_cut, double ao_cut, double becke_cut, int nthreads) {
     GDFT_SPAN_FN("drv");
     memset(g, 0, sizeof(*g));
     const int nth = nthreads > 0 ? nthreads : 1;
@@ -223,7 +224,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         }
     }
     double *becke_w = gdft_take((size_t)np_raw * sizeof(double));
-    gdft_becke(raw_pts, raw_own, np_raw, m->xyz_f, m->natm, inv_dist, adjust, 3, becke_w, nth);
+    gdft_becke_cut(raw_pts, raw_own, np_raw, m->xyz_f, m->natm, inv_dist, adjust, 3, becke_cut, becke_w, nth);
 
     /* Parallel two-pass compaction + bounding box reduction */
     int64_t *tcnt = gdft_take_zeros((size_t)(nth + 1) * sizeof(int64_t));
@@ -232,11 +233,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
 #pragma omp parallel num_threads(nth)
     {
         const int tid =
-#ifdef _OPENMP
-            omp_get_thread_num();
-#else
-            0;
-#endif
+gdft_tid();
         const int64_t i0 = (np_raw * tid) / nth;
         const int64_t i1 = (np_raw * (tid + 1)) / nth;
         int64_t k = 0;
@@ -244,7 +241,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         double hi0 = -1e30, hi1 = -1e30, hi2 = -1e30;
         for (int64_t i = i0; i < i1; i++) {
             const double w = raw_wts[i] * becke_w[i];
-            if (w > _GRID_WT_CUT) {
+            if (w > wt_cut) {
                 k++;
                 const double x = raw_pts[3 * i + 0];
                 const double y = raw_pts[3 * i + 1];
@@ -288,17 +285,13 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
     {
         GDFT_SPAN_WORK("drv");
         const int tid =
-#ifdef _OPENMP
-            omp_get_thread_num();
-#else
-            0;
-#endif
+gdft_tid();
         const int64_t i0 = (np_raw * tid) / nth;
         const int64_t i1 = (np_raw * (tid + 1)) / nth;
         int64_t dst = tcnt[tid];
         for (int64_t i = i0; i < i1; i++) {
             const double w = raw_wts[i] * becke_w[i];
-            if (w > _GRID_WT_CUT) {
+            if (w > wt_cut) {
                 const double x = raw_pts[3 * i + 0];
                 const double y = raw_pts[3 * i + 1];
                 const double z = raw_pts[3 * i + 2];
@@ -359,13 +352,17 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         g->starts[b] = b * m->nao;
     int64_t *tmp_fns = gdft_take((size_t)(g->nblk * m->nao) * sizeof(int64_t));
     g->xc_grid = (gdft_xcgrid) { g->nblk, g->blks, g->pts, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, cache_ord };
-    gdft_xc_select_cache(&m->xc_basis, &g->xc_grid, nth, _GRID_AO_CUT, tmp_fns, g->act, g->starts, g->offs, &g->fns, &g->cache);
+    gdft_xc_select_cache(&m->xc_basis, &g->xc_grid, nth, ao_cut, tmp_fns, g->act, g->starts, g->offs, &g->fns, &g->cache);
     gdft_arena_free(amark);
     g->xc_grid.fns = g->fns;
     g->xc_grid.cache = g->cache;
 }
 
 static const double LEB302[302][4];
+
+static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
+    mkgrid_cfg(g, m, q, cache_ord, _GRID_WT_CUT, _GRID_AO_CUT, 1e-14, nthreads);
+}
 
 void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads) {
     const qgrid_t fine = { 50, 75, 302, LEB302, 0 };
@@ -705,4 +702,24 @@ void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord,
         return;
     }
     gdft_grid_init(g, m, cache_ord, nthreads);
+}
+
+void gdft_grid_init_with_job(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads) {
+    const double wt_cut = (job && job->grid_prune_tol > 0.0) ? job->grid_prune_tol : _GRID_WT_CUT;
+    const double ao_cut = (job && job->xc_ao_cut > 0.0) ? job->xc_ao_cut : _GRID_AO_CUT;
+    const double bcut = (job && job->becke_cut > 0.0) ? job->becke_cut : 1e-14;
+    const int lvl = job ? job->grid_lvl : 0;
+    if (lvl == 1) {
+        const qgrid_t c = { 35, 35, LEBC_N, LEBC, 0 };
+        mkgrid_cfg(g, m, &c, cache_ord, wt_cut, ao_cut, bcut, nthreads);
+    } else if (lvl == 3) {
+        const qgrid_t uf = { 99, 99, 302, LEB302, 0 };
+        mkgrid_cfg(g, m, &uf, cache_ord, wt_cut, ao_cut, bcut, nthreads);
+    } else if (lvl >= 4 || (job && job->func && job->func->level == 2)) {
+        const qgrid_t sf = { 75, 99, 302, LEB302, 0 };
+        mkgrid_cfg(g, m, &sf, cache_ord, wt_cut, ao_cut, bcut, nthreads);
+    } else {
+        const qgrid_t fine = { 75, 75, 302, LEB302, 0 };
+        mkgrid_cfg(g, m, &fine, cache_ord, wt_cut, ao_cut, bcut, nthreads);
+    }
 }

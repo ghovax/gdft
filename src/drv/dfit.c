@@ -307,8 +307,9 @@ int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, c
     ci->opt_iperi3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const double gtol = job->dfit_grad_tol > 0.0 ? job->dfit_grad_tol : _DFIT_GRAD_TOL;
     const int bad = gdft_df_grad(job->bl, ci->iperi3c, (int64_t)opt, w3, ci->iperi2c, w2, d->store,
-        &d->mf, d->pack, d->offs, m->nbas, schwarz, dens, occ, no, nset, hyb_x, _DFIT_GRAD_TOL, (int *)m->atm,
+        &d->mf, d->pack, d->offs, m->nbas, schwarz, dens, occ, no, nset, hyb_x, gtol, (int *)m->atm,
         m->natm, d->bas, d->nsh, d->env, grad, nthreads);
     ci->opt_del(&opt);
     return bad;
@@ -326,8 +327,9 @@ int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m
     ci->opt_iperi3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const double gtol = job->dfit_grad_tol > 0.0 ? job->dfit_grad_tol : _DFIT_GRAD_TOL;
     const int bad = gdft_df_grad(job->bl, ci->iperi3c, (int64_t)opt, w3, ci->iperi2c, w2, d->store,
-        &d->mf, d->pack, d->offs, m->nbas, schwarz, zero_d, occ, no, nset, hyb_x, _DFIT_GRAD_TOL,
+        &d->mf, d->pack, d->offs, m->nbas, schwarz, zero_d, occ, no, nset, hyb_x, gtol,
         (int *)m->atm, m->natm, d->bas, d->nsh, d->env, grad, nthreads);
     ci->opt_del(&opt);
     free(zero_d);

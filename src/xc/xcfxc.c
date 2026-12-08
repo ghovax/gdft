@@ -328,6 +328,7 @@ typedef struct {
     const double *rho, *sigma;
     double *v0, *h0, *rr, *rs, *ss;
     int64_t stride;
+    double dens_cut;
 } fxc_t;
 
 PT store(double *out, double val, int keep) { *out += keep && isfinite(val) ? val : 0.0; }
@@ -359,7 +360,7 @@ PT store(double *out, double val, int keep) { *out += keep && isfinite(val) ? va
         double *restrict ss = io->ss;                                                                           \
         POINT_SIMD for (int64_t p = first; p < last; p++) {                                                    \
             const double da = da_in[p], db = db_in[p];                                                          \
-            const int keep = da + db >= DENS_CUT;                                                              \
+            const int keep = da + db >= io->dens_cut;                                                              \
             const double rho[2] = { keep && da > SPIN_FLR ? da : (keep ? SPIN_FLR : 1.0),                      \
                 keep && db > SPIN_FLR ? db : (keep ? SPIN_FLR : 1.0) };                                       \
             const double sigma[3] = { keep ? aa_in[p] : 0.0, keep ? ab_in[p] : 0.0, keep ? bb_in[p] : 0.0 }; \
@@ -388,8 +389,8 @@ static void b3lyp_run(const fxc_t *io, double wt, int64_t first, int64_t last) {
     FXC_LOOP(vwnrpa_pt(&o, 0.19 * wt, rho); lyp_pt(&o, 0.81 * wt, rho, sigma))
 }
 
-int gdft_xc_fxc(int kind, double wt, int64_t np, const double *restrict rho, const double *restrict sigma, int64_t stride, double *restrict v0,
-    double *restrict h0, double *restrict rr, double *restrict rs, double *restrict ss, int nthreads) {
+int gdft_xc_fxc_cut(int kind, double wt, int64_t np, const double *restrict rho, const double *restrict sigma, int64_t stride, double *restrict v0,
+    double *restrict h0, double *restrict rr, double *restrict rs, double *restrict ss, double dens_cut, int nthreads) {
     void (*run)(const fxc_t *, double, int64_t, int64_t) = kind == GDFT_XC_SLATER ? slater_run
         : kind == GDFT_XC_PBE_X                                                  ? pbex_run
         : kind == GDFT_XC_PBE_C                                                  ? pbec_run
@@ -398,7 +399,7 @@ int gdft_xc_fxc(int kind, double wt, int64_t np, const double *restrict rho, con
     if (!run)
         return -1;
     GDFT_SPAN_FN("xc");
-    const fxc_t io = { rho, sigma, v0, h0, rr, rs, ss, stride };
+    const fxc_t io = { rho, sigma, v0, h0, rr, rs, ss, stride, dens_cut > 0.0 ? dens_cut : DENS_CUT };
     const int64_t nchunk = (np + FXC_CHUNK - 1) / FXC_CHUNK;
     int tuse = nthreads > 1 ? nthreads : 1;
     if (nchunk < 2)
@@ -413,4 +414,9 @@ int gdft_xc_fxc(int kind, double wt, int64_t np, const double *restrict rho, con
             run(&io, wt, first, first + FXC_CHUNK < np ? first + FXC_CHUNK : np);
     }
     return 0;
+}
+
+int gdft_xc_fxc(int kind, double wt, int64_t np, const double *restrict rho, const double *restrict sigma, int64_t stride, double *restrict v0,
+    double *restrict h0, double *restrict rr, double *restrict rs, double *restrict ss, int nthreads) {
+    return gdft_xc_fxc_cut(kind, wt, np, rho, sigma, stride, v0, h0, rr, rs, ss, DENS_CUT, nthreads);
 }

@@ -55,7 +55,7 @@ int main(void) {
         S_f[i] = (double)S[i];
         F_f[i] = (double)F[i];
     }
-    ASSERT_EQ(gdft_scf_orth_f(&bl, 3, S_f, 1e-6, X_f), 3);
+    ASSERT_EQ(gdft_scf_orth_d(&bl, 3, S_f, 1e-6, X_f, NULL), 3);
     ASSERT_EQ(gdft_scf_diag_f(&bl, 1, 3, 3, F_f, X_f, C_f, E_f), 0);
     const double wt_f[1] = { sqrt(2.0) };
     gdft_scf_dens_f(&bl, 3, 3, 1, C_f, occ_idx, wt_f, fac_f, D_f);
@@ -101,7 +101,7 @@ int main(void) {
     double fe0[3] = { 1.0, 0.0, 0.0 }, fe1[3] = { -1.0, 0.0, 0.0 };
     const double *fvs[2] = { fv0, fv1 }, *fes[2] = { fe0, fe1 };
     double fvout[3] = { 0 };
-    ASSERT_EQ(gdft_scf_diis_f(&bl, 2, 3, 3, fvs, fes, fvout), 0);
+    ASSERT_EQ(gdft_scf_diis_cmax_d(&bl, 2, 3, 3, fvs, fes, 10.0, fvout), 0);
     ASSERT_NEAR(fvout[0], 1.5, 1e-5);
 
     /* DIIS with collinear errors takes the small-eigenvalue cutoff path and stays finite */

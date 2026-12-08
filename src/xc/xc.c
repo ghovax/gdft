@@ -23,16 +23,6 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-#ifndef GDFT_TID_DEFINED
-#define GDFT_TID_DEFINED
-static inline int gdft_tid(void) {
-#ifdef _OPENMP
-    return omp_get_thread_num();
-#else
-    return 0;
-#endif
-}
-#endif
 
 /* Types, limits, and small helpers shared by every unit of the library.
  *
@@ -143,6 +133,7 @@ typedef struct {
     double *out, *parts;
     double *sums; /* (nthreads, GDFT_PAD_DBL) */
     int64_t stride;
+    double dens_cut;
     int thrs;
     _Alignas(GDFT_CACHELINE) int64_t next;
     _Alignas(GDFT_CACHELINE) int failed;
@@ -229,6 +220,11 @@ static inline void occ_rows(const int64_t *fns, int64_t na, int64_t no, const do
 static void scatter_square(const int64_t *restrict fns, int64_t na, int64_t n, const double *blk, double *tgt) {
     for (int64_t i = 0; i < na; i++)
         add_cols(fns, na, blk + i * na, tgt + fns[i] * n);
+}
+
+static void scatter_lower(const int64_t *restrict fns, int64_t na, int64_t n, const double *blk, double *tgt) {
+    for (int64_t i = 0; i < na; i++)
+        add_cols(fns, i + 1, blk + i * na, tgt + fns[i] * n);
 }
 
 void xc_gather(const double *d, int64_t n, const int64_t *restrict fns, int64_t na, double *out) {
@@ -2551,15 +2547,59 @@ void run_pass(pass_t *job, int nthreads, wrk_fn wrk) {
 
 /* XC potential matrices: from a functional at given densities, or from pointwise fields. */
 
-/* Add M of one block to target (n, n); the potential is M + M^T. z, vsub: (na, np) and (na, na) scratch. */
+static void mgga_syrk_pack(const gdft_blas *restrict blas, const double *restrict phi, int64_t na, int64_t np,
+    int64_t ns, const int64_t *restrict idx, const double *restrict sq, double sign, double *restrict z, double *restrict out) {
+    const int64_t cs = na * np;
+    const int64_t ktot = 3 * ns;
+    if (ns == np) {
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict d0 = z + i * ktot, *restrict d1 = d0 + np, *restrict d2 = d1 + np;
+            const double *restrict gx = phi + cs + i * np, *restrict gy = gx + cs, *restrict gz = gy + cs;
+            SIMD for (int64_t p = 0; p < np; p++) {
+                const double s = sq[p];
+                d0[p] = s * gx[p];
+                d1[p] = s * gy[p];
+                d2[p] = s * gz[p];
+            }
+        }
+    } else {
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict d0 = z + i * ktot, *restrict d1 = d0 + ns, *restrict d2 = d1 + ns;
+            const double *restrict gx = phi + cs + i * np, *restrict gy = gx + cs, *restrict gz = gy + cs;
+            for (int64_t k = 0; k < ns; k++) {
+                const int64_t p = idx[k];
+                const double s = sq[k];
+                d0[k] = s * gx[p];
+                d1[k] = s * gy[p];
+                d2[k] = s * gz[p];
+            }
+        }
+    }
+    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, ktot, sign, z, ktot, 1.0, out, na);
+}
+
+/* Add one block to target (n, n). When sym_lower != 0, accumulates full symmetric potential into lower triangle via
+ * dsyr2k (+ sign-split dsyrk for MGGA); otherwise accumulates M whose potential is M + M^T. */
 static void vpot_blk(const gdft_blas *restrict blas, const eval_t *restrict e, const double *phi, int64_t n, int64_t na, int64_t np,
-    int level, const wtd_t *restrict w, double *z, double *vsub, double *tgt) {
+    int level, int sym_lower, const wtd_t *restrict w, double *z, double *vsub, double *tgt) {
     double hv0[CHUNK] __attribute__((aligned(64)));
     SIMD for (int64_t p = 0; p < np; p++) hv0[p] = 0.5 * w->v0[p];
     if (level) {
         const double *restrict wx = w->vg[0], *restrict wy = w->vg[1], *restrict wz = w->vg[2];
         const int64_t cs = na * np;
-        for (int64_t i = 0; i < na; i++) {
+        int64_t i = 0;
+        for (; i + 2 <= na; i += 2) {
+            double *restrict z0 = z + i * np, *restrict z1 = z0 + np;
+            const double *restrict v0 = phi + i * np, *restrict v1 = v0 + np;
+            const double *restrict gx0 = v0 + cs, *restrict gy0 = gx0 + cs, *restrict gz0 = gy0 + cs;
+            const double *restrict gx1 = v1 + cs, *restrict gy1 = gx1 + cs, *restrict gz1 = gy1 + cs;
+            SIMD for (int64_t p = 0; p < np; p++) {
+                const double h = hv0[p], x = wx[p], y = wy[p], zz = wz[p];
+                z0[p] = h * v0[p] + x * gx0[p] + y * gy0[p] + zz * gz0[p];
+                z1[p] = h * v1[p] + x * gx1[p] + y * gy1[p] + zz * gz1[p];
+            }
+        }
+        for (; i < na; i++) {
             double *restrict zr = z + i * np;
             const double *restrict v = phi + i * np;
             const double *restrict gx = v + cs, *restrict gy = gx + cs, *restrict gz = gy + cs;
@@ -2575,22 +2615,47 @@ static void vpot_blk(const gdft_blas *restrict blas, const eval_t *restrict e, c
     }
     double *out = na == n ? tgt : vsub;
     const double beta0 = na == n ? 1.0 : 0.0;
-    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, phi, np, z, np, beta0, out, na);
-    if (level == MGGA) {
-        double qvt[CHUNK] __attribute__((aligned(64)));
-        SIMD for (int64_t p = 0; p < np; p++) qvt[p] = 0.25 * w->vt[p];
-        for (int b = 1; b <= 3; b++) {
-            const double *deriv = phi + b * na * np;
-            for (int64_t i = 0; i < na; i++) {
-                double *restrict zr = z + i * np;
-                const double *restrict g = deriv + i * np;
-                SIMD for (int64_t p = 0; p < np; p++) zr[p] = qvt[p] * g[p];
+    if (sym_lower) {
+        blas->dsyr2k(ROW_MAJOR, LOWER, NO_TRANS, na, np, 1.0, phi, np, z, np, beta0, out, na);
+        if (level == MGGA) {
+            int64_t pos_idx[CHUNK], neg_idx[CHUNK];
+            double pos_s[CHUNK] __attribute__((aligned(64))), neg_s[CHUNK] __attribute__((aligned(64)));
+            int64_t npos = 0, nneg = 0;
+            for (int64_t p = 0; p < np; p++) {
+                const double vt = 0.5 * w->vt[p];
+                if (vt > 0.0) {
+                    pos_idx[npos] = p;
+                    pos_s[npos++] = sqrt(vt);
+                } else if (vt < 0.0) {
+                    neg_idx[nneg] = p;
+                    neg_s[nneg++] = sqrt(-vt);
+                }
             }
-            blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, deriv, np, z, np, 1.0, out, na);
+            if (npos > 0)
+                mgga_syrk_pack(blas, phi, na, np, npos, pos_idx, pos_s, 1.0, z, out);
+            if (nneg > 0)
+                mgga_syrk_pack(blas, phi, na, np, nneg, neg_idx, neg_s, -1.0, z, out);
         }
+        if (na != n)
+            scatter_lower(e->fns, na, n, vsub, tgt);
+    } else {
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, phi, np, z, np, beta0, out, na);
+        if (level == MGGA) {
+            double qvt[CHUNK] __attribute__((aligned(64)));
+            SIMD for (int64_t p = 0; p < np; p++) qvt[p] = 0.25 * w->vt[p];
+            for (int b = 1; b <= 3; b++) {
+                const double *deriv = phi + b * na * np;
+                for (int64_t i = 0; i < na; i++) {
+                    double *restrict zr = z + i * np;
+                    const double *restrict g = deriv + i * np;
+                    SIMD for (int64_t p = 0; p < np; p++) zr[p] = qvt[p] * g[p];
+                }
+                blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, deriv, np, z, np, 1.0, out, na);
+            }
+        }
+        if (na != n)
+            scatter_square(e->fns, na, n, vsub, tgt);
     }
-    if (na != n)
-        scatter_square(e->fns, na, n, vsub, tgt);
 }
 
 /* Pairwise float32 accumulation of block values: part[k] holds the sum of 2^k blocks while bit k of count is set, so the
@@ -2626,7 +2691,8 @@ static void vpot_wrk(void *ctx, int thr) {
     pair_sum energy = { .count = 0 }, electrons = { .count = 0 };
     eval_t e;
     dens_t s;
-    double *z = fscr(0, n * CHUNK);
+    const int sym_lower = (job->blas->dsyr2k != NULL && job->blas->dsyrk != NULL);
+    double *z = fscr(0, (sym_lower && level == MGGA ? 3 : 1) * n * CHUNK);
     double *vsub = fscr(1, n2);
     if (!eval_scr(&e, job->basis, order) || !dens_scr(&s, n) || !z || !vsub) {
         job->failed = 1;
@@ -2650,7 +2716,8 @@ static void vpot_wrk(void *ctx, int thr) {
             const double t = r0[p] + (r1 ? r1[p] : 0.0);
             max = fmax(max, t);
         }
-        if (max < _XC_DENS_CUT)
+        const double dcut = job->dens_cut > 0.0 ? job->dens_cut : _XC_DENS_CUT;
+        if (max < dcut)
             continue;
         deriv_t d;
         blk_xcfun(job->xc, &job->k, nspin, level, np, v, &d);
@@ -2664,7 +2731,7 @@ static void vpot_wrk(void *ctx, int thr) {
         for (int64_t spin = 0; spin < nspin; spin++) {
             wtd_t wtd;
             blk_wts(nspin, spin, level, np, w, &d, v, &wtd);
-            vpot_blk(job->blas, &e, phi, n, na, np, level, &wtd, z, vsub, mine + spin * n2);
+            vpot_blk(job->blas, &e, phi, n, na, np, level, sym_lower, &wtd, z, vsub, mine + spin * n2);
         }
     }
     job->sums[GDFT_PAD_DBL * thr] = pair_total(&energy);
@@ -2910,7 +2977,7 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
  * density: (nspin, n, n); occupied[s]: (n, nocc[s]) or NULL. potential: (nspin, n, n); totals: {energy, electrons}. */
 /* Parallel reduction of padded per-thread partial matrices fused with M + M^T symmetrization. */
 static void vpot_reduce_sym(double *restrict vpot, const double *restrict parts, int64_t nspin, int64_t n,
-    int64_t stride, int nthreads) {
+    int64_t stride, int sym_lower, int nthreads) {
     const int64_t n2 = n * n;
     const int nth = nthreads > 1 ? nthreads : 1;
 #pragma omp parallel for schedule(guided) num_threads(nth) if (nth > 1)
@@ -2918,22 +2985,33 @@ static void vpot_reduce_sym(double *restrict vpot, const double *restrict parts,
         for (int64_t spin = 0; spin < nspin; spin++) {
             const int64_t s0 = spin * n2;
             double *restrict out = vpot + s0;
-            for (int64_t j = 0; j <= i; j++) {
-                double s = 0.0;
-                const int64_t ij = s0 + i * n + j, ji = s0 + j * n + i;
-                for (int t = 0; t < nth; t++) {
-                    const double *restrict pt = parts + (int64_t)t * stride;
-                    s += pt[ij] + pt[ji];
+            if (sym_lower) {
+                for (int64_t j = 0; j <= i; j++) {
+                    double s = 0.0;
+                    const int64_t ij = s0 + i * n + j;
+                    for (int t = 0; t < nth; t++)
+                        s += parts[(int64_t)t * stride + ij];
+                    out[i * n + j] = s;
+                    out[j * n + i] = s;
                 }
-                out[i * n + j] = s;
-                out[j * n + i] = s;
+            } else {
+                for (int64_t j = 0; j <= i; j++) {
+                    double s = 0.0;
+                    const int64_t ij = s0 + i * n + j, ji = s0 + j * n + i;
+                    for (int t = 0; t < nth; t++) {
+                        const double *restrict pt = parts + (int64_t)t * stride;
+                        s += pt[ij] + pt[ji];
+                    }
+                    out[i * n + j] = s;
+                    out[j * n + i] = s;
+                }
             }
         }
     }
 }
 
-int gdft_xc_vpot(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc, const gdft_blas *restrict blas, int64_t nspin,
-    int level, const double *dens, const double *const *occ_ptrs, const int64_t *restrict nocc,
+int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc, const gdft_blas *restrict blas, int64_t nspin,
+    int level, const double *dens, const double *const *occ_ptrs, const int64_t *restrict nocc, double dens_cut,
     int nthreads, double *vpot, double *tot) {
     GDFT_SPAN_FN("xc");
     const int64_t n = basis->nao, n2 = n * n;
@@ -2941,11 +3019,11 @@ int gdft_xc_vpot(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
     double *parts = fscr(2, nthreads * stride);
     double sums[GDFT_PAD_DBL * nthreads];
     memset(sums, 0, sizeof(sums));
-    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .occ = occ_ptrs, .nocc = nocc, .parts = parts, .sums = sums, .stride = stride, .failed = !parts };
+    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .occ = occ_ptrs, .nocc = nocc, .parts = parts, .sums = sums, .stride = stride, .dens_cut = dens_cut > 0.0 ? dens_cut : _XC_DENS_CUT, .failed = !parts };
     if (!job.failed)
         run_pass(&job, nthreads, vpot_wrk);
     if (!job.failed) {
-        vpot_reduce_sym(vpot, parts, nspin, n, stride, nthreads);
+        vpot_reduce_sym(vpot, parts, nspin, n, stride, blas->dsyr2k != NULL && blas->dsyrk != NULL, nthreads);
         tot[0] = tot[1] = 0.0;
         for (int t = 0; t < nthreads; t++) {
             tot[0] += sums[GDFT_PAD_DBL * t];
@@ -2953,6 +3031,12 @@ int gdft_xc_vpot(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
         }
     }
     return job.failed;
+}
+
+int gdft_xc_vpot(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc, const gdft_blas *restrict blas, int64_t nspin,
+    int level, const double *dens, const double *const *occ_ptrs, const int64_t *restrict nocc,
+    int nthreads, double *vpot, double *tot) {
+    return gdft_xc_vpot_cut(basis, grid, xc, blas, nspin, level, dens, occ_ptrs, nocc, _XC_DENS_CUT, nthreads, vpot, tot);
 }
 
 static void integ_wrk(void *ctx, int thr) {
@@ -2978,7 +3062,7 @@ static void integ_wrk(void *ctx, int thr) {
         for (int64_t m = 0; m < job->nmat; m++) {
             wtd_t wtd;
             field_wts(job->fields + m * 5 * npt, npt, h0, level, np, grid->wts + h0, &wtd);
-            vpot_blk(job->blas, &e, phi, n, na, np, level, &wtd, z, vsub, mine + m * n2);
+            vpot_blk(job->blas, &e, phi, n, na, np, level, 0, &wtd, z, vsub, mine + m * n2);
         }
     }
 }
@@ -3859,14 +3943,14 @@ void field_wts(const double *fields, int64_t npt, int64_t h0, int level, int64_t
         memset(out->vt, 0, sizeof(double) * (size_t)np);
 }
 
-int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, const void *restrict xc_v, const void *restrict blas_v,
-    int64_t nspin, int level, const double *restrict dens, const double *const *restrict occ, const int64_t *restrict nocc,
+int gdft_xc_vpot_sym_cut(const void *restrict basis_v, const void *restrict grid_v, const void *restrict xc_v, const void *restrict blas_v,
+    int64_t nspin, int level, const double *restrict dens, const double *const *restrict occ, const int64_t *restrict nocc, double dens_cut,
     int nirr, const int *restrict atm_orbit, const int *restrict rep_atm, const int *restrict orb_mult,
     const int64_t *restrict ao_perm, const signed char *restrict ao_sign, int nthreads, double *restrict vpot, double *restrict tot) {
     const gdft_xcbas *basis = basis_v;
     const gdft_xcgrid *grid = grid_v;
     if (!basis || !grid || nirr <= 1 || !atm_orbit || !rep_atm || !orb_mult || !ao_perm || !ao_sign || grid->nblk <= 0)
-        return gdft_xc_vpot(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, nthreads, vpot, tot);
+        return gdft_xc_vpot_cut(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, dens_cut, nthreads, vpot, tot);
     const int64_t n = basis->nao, nn = n * n;
     /* Verify density is totally symmetric under Abelian group before using the symmetry wedge */
     for (int64_t s = 0; s < nspin; s++) {
@@ -3879,7 +3963,7 @@ int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, 
                 const double si = (double)sg[i];
                 for (int64_t j = 0; j <= i; j++) {
                     if (fabs(ds[pi * n + pg[j]] * si * (double)sg[j] - ds[i * n + j]) > 1e-8)
-                        return gdft_xc_vpot(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, nthreads, vpot, tot);
+                        return gdft_xc_vpot_cut(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, dens_cut, nthreads, vpot, tot);
                 }
             }
         }
@@ -3903,7 +3987,7 @@ int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, 
         }
     }
     if (w_nblk == 0 || w_nblk >= nblk)
-        return gdft_xc_vpot(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, nthreads, vpot, tot);
+        return gdft_xc_vpot_cut(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, dens_cut, nthreads, vpot, tot);
 
     const gdft_mark mark = gdft_arena_mark();
     double *w_pts = gdft_take((size_t)(3 * w_npt) * sizeof(double));
@@ -3955,7 +4039,7 @@ int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, 
     wg.starts = w_starts;
     wg.offs = w_offs;
     /* Keep wg.fns and wg.cache pointing into original grid for zero-recompute cache hits */
-    const int st = gdft_xc_vpot(basis_v, &wg, xc_v, blas_v, nspin, level, dens, occ, nocc, nthreads, v_raw, tot);
+    const int st = gdft_xc_vpot_cut(basis_v, &wg, xc_v, blas_v, nspin, level, dens, occ, nocc, dens_cut, nthreads, v_raw, tot);
     if (!st) {
         const double inv_g = 1.0 / (double)nirr;
         for (int64_t s = 0; s < nspin; s++) {
@@ -3982,4 +4066,12 @@ int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, 
 double gdft_xc_rvv10_fft(const double *restrict x, const double *restrict dens, const double *restrict omega,
     const double *restrict kappa, int64_t n, int nthreads) {
     return gdft_xc_vv10(x, dens, omega, kappa, n, nthreads);
+}
+
+int gdft_xc_vpot_sym(const void *restrict basis_v, const void *restrict grid_v, const void *restrict xc_v, const void *restrict blas_v,
+    int64_t nspin, int level, const double *restrict dens, const double *const *restrict occ, const int64_t *restrict nocc,
+    int nirr, const int *restrict atm_orbit, const int *restrict rep_atm, const int *restrict orb_mult,
+    const int64_t *restrict ao_perm, const signed char *restrict ao_sign, int nthreads, double *restrict vpot, double *restrict tot) {
+    return gdft_xc_vpot_sym_cut(basis_v, grid_v, xc_v, blas_v, nspin, level, dens, occ, nocc, _XC_DENS_CUT,
+        nirr, atm_orbit, rep_atm, orb_mult, ao_perm, ao_sign, nthreads, vpot, tot);
 }

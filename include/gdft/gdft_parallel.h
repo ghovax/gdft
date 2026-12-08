@@ -28,6 +28,17 @@ typedef void (*wrk_fn)(void *ctx, int thread);
 #define GDFT_PAD_DBL 16
 #define GDFT_PAD_I32 32
 
+#ifndef GDFT_TID_DEFINED
+#define GDFT_TID_DEFINED
+static inline int gdft_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+#endif
+
 static inline int64_t gdft_pad_dbl(int64_t n) { return (n + (GDFT_PAD_DBL - 1)) & ~(int64_t)(GDFT_PAD_DBL - 1); }
 static inline int64_t gdft_pad_i32(int64_t n) { return (n + (GDFT_PAD_I32 - 1)) & ~(int64_t)(GDFT_PAD_I32 - 1); }
 

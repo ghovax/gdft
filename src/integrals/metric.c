@@ -20,16 +20,6 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-#ifndef GDFT_TID_DEFINED
-#define GDFT_TID_DEFINED
-static inline int gdft_tid(void) {
-#ifdef _OPENMP
-    return omp_get_thread_num();
-#else
-    return 0;
-#endif
-}
-#endif
 
 void gdft_unpack_ff(const double *packed, int64_t count, int64_t size, double *output, int64_t nthreads);
 void gdft_unpack_df(const double *packed, int64_t count, int64_t size, double *output, int64_t nthreads);
@@ -449,7 +439,7 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
 }
 
 /* Two-step pivoted Cholesky decomposition (Folkestad, Kjonstad, Koch, JCP 150, 194112, 2019).
- * Step 1 selects pivots solely from updated diagonals; Step 2 builds orthogonal Cholesky vectors
+ * First selects pivots solely from updated diagonals, then builds orthogonal Cholesky vectors
  * in row-major layout chol(k, n) with guaranteed ||mat - chol^T chol||_max <= tau. */
 int gdft_cd_twostep(const double *mat, int64_t n, double tau, int64_t max_piv, int64_t *piv, double *chol, int64_t *n_piv) {
     if (!mat || !piv || !chol || !n_piv || n <= 0 || max_piv <= 0 || !(tau > 0.0))

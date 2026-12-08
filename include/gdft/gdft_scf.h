@@ -24,6 +24,7 @@ extern "C" {
  * @return 0 on success, or `1` if scratch allocation fails.
  */
 int gdft_df_ex_f(const void *blas, int64_t naux, int64_t n, int64_t o, const double *facs, const double *c, int64_t chunk, int nthreads, double *ex);
+int gdft_df_ex_pair(const void *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1, const double *facs, const double *c0, const double *c1, int64_t chunk, int nthreads, double *ex0, double *ex1);
 int gdft_df_occ_rik_d(const void *blas, int64_t naux, int64_t n, int64_t o, const double *facs, const double *c, const double *ovlp, double occ_scale, int64_t chunk, int nthreads, double *ex);
 /**
  * @brief Apply an upper-triangular transpose @f$ R^\top @f$ in place to a double-precision matrix @f$ X @f$.
@@ -39,20 +40,6 @@ int gdft_df_occ_rik_d(const void *blas, int64_t naux, int64_t n, int64_t o, cons
  */
 int gdft_tri_tmul(const void *blas, int64_t n, int64_t m, const double *r, int nthreads, double *x);
 /**
- * @brief Compute a Pulay DIIS extrapolated vector in single precision.
- *
- * Builds the error-vector Gram matrix @f$ B_{ij} = \mathbf{e}_i \cdot \mathbf{e}_j @f$ in double precision, solves the augmented Pulay equations @f$ \sum_j B_{ij} c_j - \lambda = 0 @f$, @f$ \sum_j c_j = 1 @f$, and returns @f$ \sum_i c_i \mathbf{v}_i @f$.
- * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgesv`).
- * @param[in] cnt Number of DIIS history vectors.
- * @param[in] vec_len Length of each state vector (e.g. `n * n`).
- * @param[in] err_len Length of each error vector.
- * @param[in] vecs Array of `cnt` pointers to float32 state vectors.
- * @param[in] errors Array of `cnt` pointers to float32 error vectors.
- * @param[out] out Extrapolated float32 state vector, length `vec_len`.
- * @return 0 on success, or non-zero LAPACK error code if the Pulay linear system is singular.
- */
-int gdft_scf_diis_f(const void *blas, int64_t cnt, int64_t vec_len, int64_t err_len, const double *const *vecs, const double *const *errors, double *out);
-/**
  * @brief Compute a Pulay DIIS extrapolated vector in double precision.
  *
  * Builds the error-vector Gram matrix @f$ B_{ij} = \mathbf{e}_i \cdot \mathbf{e}_j @f$, solves the augmented Pulay equations, and returns @f$ \sum_i c_i \mathbf{v}_i @f$.
@@ -66,19 +53,7 @@ int gdft_scf_diis_f(const void *blas, int64_t cnt, int64_t vec_len, int64_t err_
  * @return 0 on success, or non-zero LAPACK error code if the Pulay linear system is singular.
  */
 int gdft_scf_diis_d(const void *blas, int64_t cnt, int64_t vec_len, int64_t err_len, const double *const *vecs, const double *const *errors, double *out);
-/**
- * @brief Construct the canonical orthogonalization matrix @f$ X = U s^{-1/2} @f$ in single precision.
- *
- * Diagonalizes the symmetric overlap matrix @p ovlp in double precision, retains eigenvalues @f$ s_k > \text{tol} @f$, and writes @f$ X_{j k} = U_{j k} s_k^{-1/2} @f$ as float32.
- * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dsyevd`).
- * @param[in] n Number of AO basis functions.
- * @param[in] ovlp Symmetric AO overlap matrix @f$ S @f$, shape `(n, n)` row-major.
- * @param[in] tol Eigenvalue cutoff for dropping linearly dependent canonical orbitals.
- * @param[out] out Canonical orthogonalizer @f$ X @f$, shape `(n, m)` row-major where `m` is the returned rank.
- * @param[out] edge Optional: smallest eigenvalue kept and largest eigenvalue dropped, -1 when none is.
- * @return Number of retained orthogonal orbitals `m`, or `-1` if eigendecomposition fails.
- */
-int64_t gdft_scf_orth_f(const void *blas, int64_t n, const double *ovlp, double tol, double *out);
+int gdft_scf_diis_cmax_d(const void *blas, int64_t cnt, int64_t vec_len, int64_t err_len, const double *const *vecs, const double *const *errors, double cmax, double *out);
 /**
  * @brief Construct the canonical orthogonalization matrix @f$ X = U s^{-1/2} @f$ in double precision.
  *
