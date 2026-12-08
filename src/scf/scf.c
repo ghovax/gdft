@@ -35,7 +35,7 @@ typedef struct {
 /* Precompute per-block active AO rows of localized orbitals c (n x o) once per DF-K call. */
 static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, df_ex_lplan *pl) {
     memset(pl, 0, sizeof(*pl));
-    const int64_t kblk = 16;
+    const int64_t kblk = 8;
     pl->kblk = kblk;
     if (o <= kblk)
         return 0;
@@ -100,22 +100,23 @@ static void df_ex_b_times_l(const gdft_blas *blas, int64_t nb, int64_t n, int64_
         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1.0, facs_blk, n, c, o, 0.0, flat, o);
         return;
     }
-    for (int64_t b = 0; b < pl->nblks; b++) {
-        const int64_t k0 = b * pl->kblk;
-        const int64_t kn = (o - k0 < pl->kblk) ? (o - k0) : pl->kblk;
-        const int64_t m = pl->blk_m[b];
-        if (m == 0) {
-            for (int64_t r = 0; r < nb * n; r++)
-                memset(flat + r * o + k0, 0, (size_t)kn * sizeof(double));
-            continue;
-        }
-        const int64_t *ar = pl->act_rows + b * n;
-        const double *lsub = pl->lsub_all + k0 * n;
-        for (int64_t p = 0; p < nb; p++) {
-            const double *bp = facs_blk + p * n * n;
+    for (int64_t p = 0; p < nb; p++) {
+        const double *bp = facs_blk + p * n * n;
+        double *fp = flat + p * n * o;
+        for (int64_t b = 0; b < pl->nblks; b++) {
+            const int64_t k0 = b * pl->kblk;
+            const int64_t kn = (o - k0 < pl->kblk) ? (o - k0) : pl->kblk;
+            const int64_t m = pl->blk_m[b];
+            if (m == 0) {
+                for (int64_t r = 0; r < n; r++)
+                    memset(fp + r * o + k0, 0, (size_t)kn * sizeof(double));
+                continue;
+            }
+            const int64_t *ar = pl->act_rows + b * n;
+            const double *lsub = pl->lsub_all + k0 * n;
             for (int64_t r = 0; r < m; r++)
                 memcpy(bsub + r * n, bp + ar[r] * n, (size_t)n * sizeof(double));
-            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, kn, m, 1.0, bsub, n, lsub, kn, 0.0, flat + p * n * o + k0, o);
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, kn, m, 1.0, bsub, n, lsub, kn, 0.0, fp + k0, o);
         }
     }
 }

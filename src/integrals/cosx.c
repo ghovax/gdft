@@ -7,6 +7,11 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__ARM_NEON) && defined(__aarch64__)
+#include <arm_neon.h>
+#elif defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -24,7 +29,8 @@
 
 enum { PTR_RINV = 4,
     PTR_RANGE_OMEGA = 8,
-    COSX_BLK_NP = 64 };
+    COSX_BLK_NP = 64,
+    COSX_OS_VLEN = 16 };
 static inline int thr_idx(void) {
 #ifdef _OPENMP
     return omp_get_thread_num();
@@ -56,17 +62,21 @@ typedef struct {
     int32_t sh_a, sh_b, la, lb, nsa, nsb, nca, ncb;
     int64_t ao_a, ao_b;
     double Px, Py, Pz, ABx, ABy, ABz, rcut2, bound;
-    double qmax, dmax, m2max;
-    int32_t nprim;
+    double qmax, dmax, m2max, r_far, m3max;
+    int32_t nprim, mp_exact;
     cosx_prim_t *prims;
     double *mp; /* 10 * nsa * nsb: q, dx, dy, dz, qxx, qxy, qxz, qyy, qyz, qzz */
 } cosx_pair_t;
+
+static const double _INV_2M1[9] = {
+    1.0, 1.0 / 3.0, 1.0 / 5.0, 1.0 / 7.0, 1.0 / 9.0, 1.0 / 11.0, 1.0 / 13.0, 1.0 / 15.0, 1.0 / 17.0
+};
 
 static inline void boys_f32(int mmax, double T, double *restrict F) {
     if (T < 1e-6) {
         const double t2 = 0.5 * T * T;
         for (int m = 0; m <= mmax; m++)
-            F[m] = 1.0 / (double)(2 * m + 1) - T / (double)(2 * m + 3) + t2 / (double)(2 * m + 5);
+            F[m] = _INV_2M1[m] - T * _INV_2M1[m + 1] + t2 * _INV_2M1[m + 2];
         return;
     }
     if (T >= 40.0) {
@@ -81,18 +91,152 @@ static inline void boys_f32(int mmax, double T, double *restrict F) {
         idx = _BOYS_NBINS - 1;
     const double nh = ((double)idx + 0.5) * (double)_BOYS_DT - T;
     const double *restrict row = _BOYS_TBL[idx];
-    double fm = (double)row[mmax + 6] * (1.0 / 720.0);
-    fm = fm * nh + (double)row[mmax + 5] * (1.0 / 120.0);
-    fm = fm * nh + (double)row[mmax + 4] * (1.0 / 24.0);
-    fm = fm * nh + (double)row[mmax + 3] * (1.0 / 6.0);
-    fm = fm * nh + (double)row[mmax + 2] * 0.5;
-    fm = fm * nh + (double)row[mmax + 1];
-    fm = fm * nh + (double)row[mmax];
+    double fm = row[mmax + 6] * (1.0 / 720.0);
+    fm = fm * nh + row[mmax + 5] * (1.0 / 120.0);
+    fm = fm * nh + row[mmax + 4] * (1.0 / 24.0);
+    fm = fm * nh + row[mmax + 3] * (1.0 / 6.0);
+    fm = fm * nh + row[mmax + 2] * 0.5;
+    fm = fm * nh + row[mmax + 1];
+    fm = fm * nh + row[mmax];
     F[mmax] = fm;
     if (mmax > 0) {
         const double ex = exp(-T), twoT = 2.0 * T;
         for (int m = mmax - 1; m >= 0; m--)
-            F[m] = (twoT * F[m + 1] + ex) / (double)(2 * m + 1);
+            F[m] = (twoT * F[m + 1] + ex) * _INV_2M1[m];
+    }
+}
+
+#if defined(__ARM_NEON) && defined(__aarch64__)
+static inline float64x2_t vexp_neg_f64x2(float64x2_t t) {
+    const float64x2_t inv_ln2 = vdupq_n_f64(1.44269504088896340736);
+    const float64x2_t ln2_hi = vdupq_n_f64(0.69314718036912381649);
+    const float64x2_t ln2_lo = vdupq_n_f64(1.90821492927058770002e-10);
+    const float64x2_t kf = vrndnq_f64(vmulq_f64(t, inv_ln2));
+    const float64x2_t r = vfmaq_f64(vfmsq_f64(vnegq_f64(t), kf, vnegq_f64(ln2_hi)), kf, ln2_lo);
+    float64x2_t p = vdupq_n_f64(1.0 / 3628800.0);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 362880.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 40320.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 5040.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 720.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 120.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 24.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0 / 6.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(0.5), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
+    p = vfmaq_f64(vdupq_n_f64(1.0), p, r);
+    const int64x2_t ki = vsubq_s64(vdupq_n_s64(1023), vcvtq_s64_f64(kf));
+    const float64x2_t scale = vreinterpretq_f64_s64(vshlq_n_s64(ki, 52));
+    return vmulq_f64(p, scale);
+}
+#elif defined(__AVX2__) && defined(__FMA__)
+static inline __m256d vexp_neg_f64x4(__m256d t) {
+    const __m256d inv_ln2 = _mm256_set1_pd(1.44269504088896340736);
+    const __m256d ln2_hi = _mm256_set1_pd(0.69314718036912381649);
+    const __m256d ln2_lo = _mm256_set1_pd(1.90821492927058770002e-10);
+    const __m256d kf = _mm256_round_pd(_mm256_mul_pd(t, inv_ln2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+    const __m256d r = _mm256_fmadd_pd(kf, ln2_lo, _mm256_fmsub_pd(kf, ln2_hi, t));
+    __m256d p = _mm256_set1_pd(1.0 / 3628800.0);
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 362880.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 40320.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 5040.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 720.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 120.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 24.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0 / 6.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(0.5));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0));
+    p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(1.0));
+    const __m128i ki32 = _mm256_cvtpd_epi32(kf);
+    const __m256i ki64 = _mm256_sub_epi64(_mm256_set1_epi64x(1023), _mm256_cvtepi32_epi64(ki32));
+    const __m256d scale = _mm256_castsi256_pd(_mm256_slli_epi64(ki64, 52));
+    return _mm256_mul_pd(p, scale);
+}
+#endif
+
+/* Vectorized batch Boys F_0..F_mmax for T[0..vl-1] (0 <= T < 40); outputs F_out[m][k] scaled by qpow[m]. */
+static inline void boys_blk_lt40(int mmax, int vl, const double *restrict Tv, const double *restrict qpow,
+    double F_out[][COSX_OS_VLEN]) {
+    int k = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+    const float64x2_t k6 = vdupq_n_f64(1.0 / 720.0), k5 = vdupq_n_f64(1.0 / 120.0);
+    const float64x2_t k4 = vdupq_n_f64(1.0 / 24.0), k3 = vdupq_n_f64(1.0 / 6.0), k2 = vdupq_n_f64(0.5);
+    for (; k + 1 < vl; k += 2) {
+        const double t0 = Tv[k], t1 = Tv[k + 1];
+        const int i0 = (int)(t0 * (double)_BOYS_INV_DT), i1 = (int)(t1 * (double)_BOYS_INV_DT);
+        const double *restrict r0 = _BOYS_TBL[i0] + mmax;
+        const double *restrict r1 = _BOYS_TBL[i1] + mmax;
+        const float64x2_t vn = { ((double)i0 + 0.5) * (double)_BOYS_DT - t0, ((double)i1 + 0.5) * (double)_BOYS_DT - t1 };
+        const float64x2_t v6 = { r0[6], r1[6] }, v5 = { r0[5], r1[5] }, v4 = { r0[4], r1[4] };
+        const float64x2_t v3 = { r0[3], r1[3] }, v2 = { r0[2], r1[2] }, v1 = { r0[1], r1[1] }, v0 = { r0[0], r1[0] };
+        float64x2_t fm = vmulq_f64(v6, k6);
+        fm = vfmaq_f64(vmulq_f64(v5, k5), fm, vn);
+        fm = vfmaq_f64(vmulq_f64(v4, k4), fm, vn);
+        fm = vfmaq_f64(vmulq_f64(v3, k3), fm, vn);
+        fm = vfmaq_f64(vmulq_f64(v2, k2), fm, vn);
+        fm = vfmaq_f64(v1, fm, vn);
+        fm = vfmaq_f64(v0, fm, vn);
+        vst1q_f64(F_out[mmax] + k, vmulq_f64(fm, vdupq_n_f64(qpow[mmax])));
+        if (mmax > 0) {
+            const float64x2_t vt = vld1q_f64(Tv + k);
+            const float64x2_t ex = vexp_neg_f64x2(vt);
+            const float64x2_t twoT = vaddq_f64(vt, vt);
+            for (int m = mmax - 1; m >= 0; m--) {
+                fm = vmulq_f64(vfmaq_f64(ex, twoT, fm), vdupq_n_f64(_INV_2M1[m]));
+                vst1q_f64(F_out[m] + k, vmulq_f64(fm, vdupq_n_f64(qpow[m])));
+            }
+        }
+    }
+#elif defined(__AVX2__) && defined(__FMA__)
+    const __m256d k6 = _mm256_set1_pd(1.0 / 720.0), k5 = _mm256_set1_pd(1.0 / 120.0);
+    const __m256d k4 = _mm256_set1_pd(1.0 / 24.0), k3 = _mm256_set1_pd(1.0 / 6.0), k2 = _mm256_set1_pd(0.5);
+    for (; k + 3 < vl; k += 4) {
+        const double t0 = Tv[k], t1 = Tv[k + 1], t2 = Tv[k + 2], t3 = Tv[k + 3];
+        const int i0 = (int)(t0 * (double)_BOYS_INV_DT), i1 = (int)(t1 * (double)_BOYS_INV_DT);
+        const int i2 = (int)(t2 * (double)_BOYS_INV_DT), i3 = (int)(t3 * (double)_BOYS_INV_DT);
+        const double *restrict r0 = _BOYS_TBL[i0] + mmax, *restrict r1 = _BOYS_TBL[i1] + mmax;
+        const double *restrict r2 = _BOYS_TBL[i2] + mmax, *restrict r3 = _BOYS_TBL[i3] + mmax;
+        const __m256d vn = _mm256_set_pd(((double)i3 + 0.5) * (double)_BOYS_DT - t3,
+            ((double)i2 + 0.5) * (double)_BOYS_DT - t2, ((double)i1 + 0.5) * (double)_BOYS_DT - t1,
+            ((double)i0 + 0.5) * (double)_BOYS_DT - t0);
+        __m256d fm = _mm256_mul_pd(_mm256_set_pd(r3[6], r2[6], r1[6], r0[6]), k6);
+        fm = _mm256_fmadd_pd(fm, vn, _mm256_mul_pd(_mm256_set_pd(r3[5], r2[5], r1[5], r0[5]), k5));
+        fm = _mm256_fmadd_pd(fm, vn, _mm256_mul_pd(_mm256_set_pd(r3[4], r2[4], r1[4], r0[4]), k4));
+        fm = _mm256_fmadd_pd(fm, vn, _mm256_mul_pd(_mm256_set_pd(r3[3], r2[3], r1[3], r0[3]), k3));
+        fm = _mm256_fmadd_pd(fm, vn, _mm256_mul_pd(_mm256_set_pd(r3[2], r2[2], r1[2], r0[2]), k2));
+        fm = _mm256_fmadd_pd(fm, vn, _mm256_set_pd(r3[1], r2[1], r1[1], r0[1]));
+        fm = _mm256_fmadd_pd(fm, vn, _mm256_set_pd(r3[0], r2[0], r1[0], r0[0]));
+        _mm256_storeu_pd(F_out[mmax] + k, _mm256_mul_pd(fm, _mm256_set1_pd(qpow[mmax])));
+        if (mmax > 0) {
+            const __m256d vt = _mm256_loadu_pd(Tv + k);
+            const __m256d ex = vexp_neg_f64x4(vt);
+            const __m256d twoT = _mm256_add_pd(vt, vt);
+            for (int m = mmax - 1; m >= 0; m--) {
+                fm = _mm256_mul_pd(_mm256_fmadd_pd(twoT, fm, ex), _mm256_set1_pd(_INV_2M1[m]));
+                _mm256_storeu_pd(F_out[m] + k, _mm256_mul_pd(fm, _mm256_set1_pd(qpow[m])));
+            }
+        }
+    }
+#endif
+    for (; k < vl; k++) {
+        const double t = Tv[k];
+        const int idx = (int)(t * (double)_BOYS_INV_DT);
+        const double vn = ((double)idx + 0.5) * (double)_BOYS_DT - t;
+        const double *restrict row = _BOYS_TBL[idx] + mmax;
+        double fm = row[6] * (1.0 / 720.0);
+        fm = fm * vn + row[5] * (1.0 / 120.0);
+        fm = fm * vn + row[4] * (1.0 / 24.0);
+        fm = fm * vn + row[3] * (1.0 / 6.0);
+        fm = fm * vn + row[2] * 0.5;
+        fm = fm * vn + row[1];
+        fm = fm * vn + row[0];
+        F_out[mmax][k] = fm * qpow[mmax];
+        if (mmax > 0) {
+            const double ex = exp(-Tv[k]), twoT = 2.0 * Tv[k];
+            for (int m = mmax - 1; m >= 0; m--) {
+                fm = (twoT * fm + ex) * _INV_2M1[m];
+                F_out[m][k] = fm * qpow[m];
+            }
+        }
     }
 }
 
@@ -386,7 +530,8 @@ static void eval_rinv_os_hi_pt(const cosx_pair_t *restrict pr, double Cx, double
 
 /* SIMD-batched Obara-Saika near-field rinv for la, lb <= 2 over ng <= COSX_BLK_NP points */
 static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restrict Cx, const double *restrict Cy,
-    const double *restrict Cz, double omega, double sph_out[][COSX_BLK_NP]) {
+    const double *restrict Cz, double bx, double by, double bz, double brad, double omega,
+    double sph_out[][COSX_BLK_NP]) {
     const double w2 = omega > 0.0 ? omega * omega : 0.0;
     const int la = pr->la, lb = pr->lb, mmax = la + lb;
     if (mmax == 0) {
@@ -395,14 +540,44 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
         for (int ip = 0; ip < pr->nprim; ip++) {
             const cosx_prim_t *pm = &pr->prims[ip];
             const double px = pm->Px, py = pm->Py, pz = pm->Pz, p = pm->p, fac = pm->fac;
+            if (w2 == 0.0) {
+                const double bdx = bx - px, bdy = by - py, bdz = bz - pz;
+                const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
+                if (dmin > 0.0 && p * dmin * dmin >= 20.0) {
+                    const double f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+#pragma omp simd
+                    for (int k = 0; k < ng; k++) {
+                        const double dx = px - Cx[k], dy = py - Cy[k], dz = pz - Cz[k];
+                        acc[k] += f0c / sqrt(dx * dx + dy * dy + dz * dz);
+                    }
+                    continue;
+                }
+            }
             const double q = w2 > 0.0 ? w2 / (p + w2) : 1.0;
             const double sq = w2 > 0.0 ? sqrt(q) : 1.0;
             const double pq = p * q, fsq = fac * sq;
-            for (int k = 0; k < ng; k++) {
-                const double dx = px - Cx[k], dy = py - Cy[k], dz = pz - Cz[k];
-                double f0;
-                boys_f32(0, pq * (dx * dx + dy * dy + dz * dz), &f0);
-                acc[k] += fsq * f0;
+            const double qpow[1] = { fsq };
+            for (int k0 = 0; k0 < ng; k0 += COSX_OS_VLEN) {
+                const int vl = ng - k0 < COSX_OS_VLEN ? ng - k0 : COSX_OS_VLEN;
+                double Tv[COSX_OS_VLEN], Fv[1][COSX_OS_VLEN];
+                double tmax = 0.0;
+                for (int k = 0; k < vl; k++) {
+                    const double dx = px - Cx[k0 + k], dy = py - Cy[k0 + k], dz = pz - Cz[k0 + k];
+                    const double tv = pq * (dx * dx + dy * dy + dz * dz);
+                    Tv[k] = tv;
+                    if (tv > tmax) tmax = tv;
+                }
+                if (tmax < 40.0) {
+                    boys_blk_lt40(0, vl, Tv, qpow, Fv);
+                    for (int k = 0; k < vl; k++)
+                        acc[k0 + k] += Fv[0][k];
+                } else {
+                    for (int k = 0; k < vl; k++) {
+                        double f0;
+                        boys_f32(0, Tv[k], &f0);
+                        acc[k0 + k] += fsq * f0;
+                    }
+                }
             }
         }
         const double c = (double)(_C2S_0[0][0] * _C2S_0[0][0]);
@@ -421,18 +596,61 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
             const cosx_prim_t *pm = &pr->prims[ip];
             const double px = pm->Px, py = pm->Py, pz = pm->Pz, p = pm->p, fac = pm->fac;
             const double pax = pm->PAx, pay = pm->PAy, paz = pm->PAz;
+            if (w2 == 0.0) {
+                const double bdx = bx - px, bdy = by - py, bdz = bz - pz;
+                const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
+                if (dmin > 0.0 && p * dmin * dmin >= 20.0) {
+                    const double f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+                    const double inv2p = 0.5 * pm->inv_p;
+#pragma omp simd
+                    for (int k = 0; k < ng; k++) {
+                        const double PCx = px - Cx[k], PCy = py - Cy[k], PCz = pz - Cz[k];
+                        const double r2 = PCx * PCx + PCy * PCy + PCz * PCz;
+                        const double ir = 1.0 / sqrt(r2);
+                        const double v0 = f0c * ir;
+                        const double v1 = v0 * inv2p * (ir * ir);
+                        s0[k] += v0;
+                        sx[k] += pax * v0 - PCx * v1;
+                        sy[k] += pay * v0 - PCy * v1;
+                        sz[k] += paz * v0 - PCz * v1;
+                    }
+                    continue;
+                }
+            }
             const double q = w2 > 0.0 ? w2 / (p + w2) : 1.0;
             const double sq = w2 > 0.0 ? sqrt(q) : 1.0;
             const double pq = p * q, f0s = fac * sq, f1s = f0s * q;
-            for (int k = 0; k < ng; k++) {
-                const double PCx = px - Cx[k], PCy = py - Cy[k], PCz = pz - Cz[k];
-                double F[2];
-                boys_f32(1, pq * (PCx * PCx + PCy * PCy + PCz * PCz), F);
-                const double v0 = f0s * F[0], v1 = f1s * F[1];
-                s0[k] += v0;
-                sx[k] += pax * v0 - PCx * v1;
-                sy[k] += pay * v0 - PCy * v1;
-                sz[k] += paz * v0 - PCz * v1;
+            const double qpow[2] = { f0s, f1s };
+            for (int k0 = 0; k0 < ng; k0 += COSX_OS_VLEN) {
+                const int vl = ng - k0 < COSX_OS_VLEN ? ng - k0 : COSX_OS_VLEN;
+                double PCx[COSX_OS_VLEN], PCy[COSX_OS_VLEN], PCz[COSX_OS_VLEN], Tv[COSX_OS_VLEN];
+                double Fv[2][COSX_OS_VLEN];
+                double tmax = 0.0;
+                for (int k = 0; k < vl; k++) {
+                    const double dx = px - Cx[k0 + k], dy = py - Cy[k0 + k], dz = pz - Cz[k0 + k];
+                    PCx[k] = dx; PCy[k] = dy; PCz[k] = dz;
+                    const double tv = pq * (dx * dx + dy * dy + dz * dz);
+                    Tv[k] = tv;
+                    if (tv > tmax) tmax = tv;
+                }
+                if (tmax < 40.0) {
+                    boys_blk_lt40(1, vl, Tv, qpow, Fv);
+                } else {
+                    for (int k = 0; k < vl; k++) {
+                        double F[2];
+                        boys_f32(1, Tv[k], F);
+                        Fv[0][k] = f0s * F[0];
+                        Fv[1][k] = f1s * F[1];
+                    }
+                }
+#pragma omp simd
+                for (int k = 0; k < vl; k++) {
+                    const double v0 = Fv[0][k], v1 = Fv[1][k];
+                    s0[k0 + k] += v0;
+                    sx[k0 + k] += pax * v0 - PCx[k] * v1;
+                    sy[k0 + k] += pay * v0 - PCy[k] * v1;
+                    sz[k0 + k] += paz * v0 - PCz[k] * v1;
+                }
             }
         }
         if (la == 1) {
@@ -455,167 +673,448 @@ static void eval_rinv_os_blk(const cosx_pair_t *pr, int ng, const double *restri
         }
         return;
     }
-    const int n_os = (mmax == 2) ? 10 : ((mmax == 3) ? 20 : 35);
+    if (mmax == 2) {
+        double a0[COSX_BLK_NP], a1[COSX_BLK_NP], a2[COSX_BLK_NP], a3[COSX_BLK_NP];
+        double a4[COSX_BLK_NP], a5[COSX_BLK_NP], a6[COSX_BLK_NP], a7[COSX_BLK_NP], a8[COSX_BLK_NP], a9[COSX_BLK_NP];
+        memset(a0, 0, (size_t)ng * sizeof(double));
+        memset(a1, 0, (size_t)ng * sizeof(double));
+        memset(a2, 0, (size_t)ng * sizeof(double));
+        memset(a3, 0, (size_t)ng * sizeof(double));
+        memset(a4, 0, (size_t)ng * sizeof(double));
+        memset(a5, 0, (size_t)ng * sizeof(double));
+        memset(a6, 0, (size_t)ng * sizeof(double));
+        memset(a7, 0, (size_t)ng * sizeof(double));
+        memset(a8, 0, (size_t)ng * sizeof(double));
+        memset(a9, 0, (size_t)ng * sizeof(double));
+        for (int ip = 0; ip < pr->nprim; ip++) {
+            const cosx_prim_t *pm = &pr->prims[ip];
+            const double px = pm->Px, py = pm->Py, pz = pm->Pz, p = pm->p, fac = pm->fac;
+            const double pax = pm->PAx, pay = pm->PAy, paz = pm->PAz, inv2p = 0.5 * pm->inv_p;
+            if (w2 == 0.0) {
+                const double bdx = bx - px, bdy = by - py, bdz = bz - pz;
+                const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
+                if (dmin > 0.0 && p * dmin * dmin >= 20.0) {
+                    const double f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+#pragma omp simd
+                    for (int k = 0; k < ng; k++) {
+                        const double dx = px - Cx[k], dy = py - Cy[k], dz = pz - Cz[k];
+                        const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz);
+                        const double inv2t = inv2p * (ir * ir);
+                        const double f0 = f0c * ir;
+                        const double f1 = f0 * inv2t;
+                        const double f2 = 3.0 * f1 * inv2t;
+                        const double px0 = pax * f0 - dx * f1, py0 = pay * f0 - dy * f1, pz0 = paz * f0 - dz * f1;
+                        const double px1 = pax * f1 - dx * f2, py1 = pay * f1 - dy * f2, pz1 = paz * f1 - dz * f2;
+                        const double d01 = inv2p * (f0 - f1);
+                        a0[k] += f0; a1[k] += px0; a2[k] += py0; a3[k] += pz0;
+                        a4[k] += pax * px0 - dx * px1 + d01;
+                        a5[k] += pax * py0 - dx * py1;
+                        a6[k] += pax * pz0 - dx * pz1;
+                        a7[k] += pay * py0 - dy * py1 + d01;
+                        a8[k] += pay * pz0 - dy * pz1;
+                        a9[k] += paz * pz0 - dz * pz1 + d01;
+                    }
+                    continue;
+                }
+            }
+            const double q = w2 > 0.0 ? w2 / (p + w2) : 1.0;
+            const double pq = p * q;
+            const double q0 = w2 > 0.0 ? fac * sqrt(q) : fac;
+            const double qpow[3] = { q0, q0 * q, q0 * q * q };
+            for (int k0 = 0; k0 < ng; k0 += COSX_OS_VLEN) {
+                const int vl = ng - k0 < COSX_OS_VLEN ? ng - k0 : COSX_OS_VLEN;
+                double PCx[COSX_OS_VLEN], PCy[COSX_OS_VLEN], PCz[COSX_OS_VLEN], Tv[COSX_OS_VLEN];
+                double Fv[3][COSX_OS_VLEN];
+                double tmax = 0.0;
+                for (int k = 0; k < vl; k++) {
+                    const double dx = px - Cx[k0 + k], dy = py - Cy[k0 + k], dz = pz - Cz[k0 + k];
+                    PCx[k] = dx; PCy[k] = dy; PCz[k] = dz;
+                    const double tv = pq * (dx * dx + dy * dy + dz * dz);
+                    Tv[k] = tv;
+                    if (tv > tmax) tmax = tv;
+                }
+                if (tmax < 40.0) {
+                    boys_blk_lt40(2, vl, Tv, qpow, Fv);
+                } else {
+                    for (int k = 0; k < vl; k++) {
+                        double F[3];
+                        boys_f32(2, Tv[k], F);
+                        Fv[0][k] = qpow[0] * F[0];
+                        Fv[1][k] = qpow[1] * F[1];
+                        Fv[2][k] = qpow[2] * F[2];
+                    }
+                }
+#pragma omp simd
+                for (int k = 0; k < vl; k++) {
+                    const double dx = PCx[k], dy = PCy[k], dz = PCz[k];
+                    const double f0 = Fv[0][k], f1 = Fv[1][k], f2 = Fv[2][k];
+                    const double px0 = pax * f0 - dx * f1, py0 = pay * f0 - dy * f1, pz0 = paz * f0 - dz * f1;
+                    const double px1 = pax * f1 - dx * f2, py1 = pay * f1 - dy * f2, pz1 = paz * f1 - dz * f2;
+                    const double d01 = inv2p * (f0 - f1);
+                    a0[k0 + k] += f0; a1[k0 + k] += px0; a2[k0 + k] += py0; a3[k0 + k] += pz0;
+                    a4[k0 + k] += pax * px0 - dx * px1 + d01;
+                    a5[k0 + k] += pax * py0 - dx * py1;
+                    a6[k0 + k] += pax * pz0 - dx * pz1;
+                    a7[k0 + k] += pay * py0 - dy * py1 + d01;
+                    a8[k0 + k] += pay * pz0 - dy * pz1;
+                    a9[k0 + k] += paz * pz0 - dz * pz1 + d01;
+                }
+            }
+        }
+        const double abx = pr->ABx, aby = pr->ABy, abz = pr->ABz;
+        if (la == 1 && lb == 1) {
+            const double c = (double)(_C2S_1[0][0] * _C2S_1[0][0]);
+#pragma omp simd
+            for (int k = 0; k < ng; k++) {
+                sph_out[0][k] = c * (a4[k] + abx * a1[k]);
+                sph_out[1][k] = c * (a5[k] + aby * a1[k]);
+                sph_out[2][k] = c * (a6[k] + abz * a1[k]);
+                sph_out[3][k] = c * (a5[k] + abx * a2[k]);
+                sph_out[4][k] = c * (a7[k] + aby * a2[k]);
+                sph_out[5][k] = c * (a8[k] + abz * a2[k]);
+                sph_out[6][k] = c * (a6[k] + abx * a3[k]);
+                sph_out[7][k] = c * (a8[k] + aby * a3[k]);
+                sph_out[8][k] = c * (a9[k] + abz * a3[k]);
+            }
+            return;
+        }
+        double cart[6][COSX_BLK_NP];
+        if (lb == 0) {
+            memcpy(cart[0], a4, (size_t)ng * sizeof(double));
+            memcpy(cart[1], a5, (size_t)ng * sizeof(double));
+            memcpy(cart[2], a6, (size_t)ng * sizeof(double));
+            memcpy(cart[3], a7, (size_t)ng * sizeof(double));
+            memcpy(cart[4], a8, (size_t)ng * sizeof(double));
+            memcpy(cart[5], a9, (size_t)ng * sizeof(double));
+        } else {
+            const double abx2 = abx * abx, aby2 = aby * aby, abz2 = abz * abz;
+            const double abxy = abx * aby, abxz = abx * abz, abyz = aby * abz;
+#pragma omp simd
+            for (int k = 0; k < ng; k++) {
+                cart[0][k] = a4[k] + 2.0 * abx * a1[k] + abx2 * a0[k];
+                cart[1][k] = a5[k] + abx * a2[k] + aby * a1[k] + abxy * a0[k];
+                cart[2][k] = a6[k] + abx * a3[k] + abz * a1[k] + abxz * a0[k];
+                cart[3][k] = a7[k] + 2.0 * aby * a2[k] + aby2 * a0[k];
+                cart[4][k] = a8[k] + aby * a3[k] + abz * a2[k] + abyz * a0[k];
+                cart[5][k] = a9[k] + 2.0 * abz * a3[k] + abz2 * a0[k];
+            }
+        }
+        c2s_2d_blk(la, lb, ng, cart, sph_out);
+        return;
+    }
+    const int n_os = (mmax == 3) ? 20 : 35;
     double acc[35][COSX_BLK_NP];
     for (int i = 0; i < n_os; i++)
         memset(acc[i], 0, (size_t)ng * sizeof(double));
-    double V[5][35][COSX_BLK_NP];
+    double V[5][35][COSX_OS_VLEN];
     for (int ip = 0; ip < pr->nprim; ip++) {
         const cosx_prim_t *pm = &pr->prims[ip];
         const double px = pm->Px, py = pm->Py, pz = pm->Pz, p = pm->p, fac = pm->fac;
         const double pax = pm->PAx, pay = pm->PAy, paz = pm->PAz, inv2p = 0.5 * pm->inv_p;
-        double PCx[COSX_BLK_NP], PCy[COSX_BLK_NP], PCz[COSX_BLK_NP];
         const double q = w2 > 0.0 ? w2 / (p + w2) : 1.0;
         const double pq = p * q;
         double qpow[5];
         qpow[0] = w2 > 0.0 ? fac * sqrt(q) : fac;
         for (int m = 1; m <= mmax; m++)
             qpow[m] = qpow[m - 1] * q;
-        for (int k = 0; k < ng; k++) {
-            const double dx = px - Cx[k], dy = py - Cy[k], dz = pz - Cz[k];
-            PCx[k] = dx;
-            PCy[k] = dy;
-            PCz[k] = dz;
-            double F[5];
-            boys_f32(mmax, pq * (dx * dx + dy * dy + dz * dz), F);
-            for (int m = 0; m <= mmax; m++)
-                V[m][0][k] = qpow[m] * F[m];
+        int is_asym = 0;
+        double f0c = 0.0;
+        if (w2 == 0.0) {
+            const double bdx = bx - px, bdy = by - py, bdz = bz - pz;
+            const double dmin = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
+            if (dmin > 0.0 && p * dmin * dmin >= 20.0) {
+                is_asym = 1;
+                f0c = fac * 0.8862269254527580 * sqrt(pm->inv_p);
+            }
         }
-        for (int atot = 1; atot <= mmax; atot++) {
-            const int mlim = mmax - atot;
-            for (int ax = atot; ax >= 0; ax--) {
-                for (int ay = atot - ax; ay >= 0; ay--) {
-                    const int az = atot - ax - ay;
-                    const int dst = _OS_IDX[ax][ay][az];
-                    if (ax > 0) {
-                        const int src1 = _OS_IDX[ax - 1][ay][az];
-                        if (ax > 1) {
-                            const int src2 = _OS_IDX[ax - 2][ay][az];
-                            const double c2 = (double)(ax - 1) * inv2p;
-                            for (int m = 0; m <= mlim; m++) {
+        for (int k0 = 0; k0 < ng; k0 += COSX_OS_VLEN) {
+            const int vl = ng - k0 < COSX_OS_VLEN ? ng - k0 : COSX_OS_VLEN;
+            double PCx[COSX_OS_VLEN], PCy[COSX_OS_VLEN], PCz[COSX_OS_VLEN];
+            if (is_asym) {
 #pragma omp simd
-                                for (int k = 0; k < ng; k++)
-                                    V[m][dst][k] = pax * V[m][src1][k] - PCx[k] * V[m + 1][src1][k]
-                                        + c2 * (V[m][src2][k] - V[m + 1][src2][k]);
+                for (int k = 0; k < vl; k++) {
+                    const double dx = px - Cx[k0 + k], dy = py - Cy[k0 + k], dz = pz - Cz[k0 + k];
+                    PCx[k] = dx; PCy[k] = dy; PCz[k] = dz;
+                    const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz);
+                    const double inv2t = inv2p * (ir * ir);
+                    const double f0 = f0c * ir, f1 = f0 * inv2t, f2 = 3.0 * f1 * inv2t, f3 = 5.0 * f2 * inv2t;
+                    V[0][0][k] = f0; V[1][0][k] = f1; V[2][0][k] = f2; V[3][0][k] = f3;
+                    if (mmax >= 4)
+                        V[4][0][k] = 7.0 * f3 * inv2t;
+                }
+            } else {
+                double Tv[COSX_OS_VLEN], Fv[5][COSX_OS_VLEN];
+                double tmax = 0.0;
+                for (int k = 0; k < vl; k++) {
+                    const double dx = px - Cx[k0 + k], dy = py - Cy[k0 + k], dz = pz - Cz[k0 + k];
+                    PCx[k] = dx; PCy[k] = dy; PCz[k] = dz;
+                    const double tv = pq * (dx * dx + dy * dy + dz * dz);
+                    Tv[k] = tv;
+                    if (tv > tmax) tmax = tv;
+                }
+                if (tmax < 40.0) {
+                    boys_blk_lt40(mmax, vl, Tv, qpow, Fv);
+                    for (int m = 0; m <= mmax; m++)
+                        memcpy(V[m][0], Fv[m], (size_t)vl * sizeof(double));
+                } else {
+                    for (int k = 0; k < vl; k++) {
+                        double F[5];
+                        boys_f32(mmax, Tv[k], F);
+                        for (int m = 0; m <= mmax; m++)
+                            V[m][0][k] = qpow[m] * F[m];
+                    }
+                }
+            }
+            for (int atot = 1; atot <= mmax; atot++) {
+                const int mlim = mmax - atot;
+                for (int ax = atot; ax >= 0; ax--) {
+                    for (int ay = atot - ax; ay >= 0; ay--) {
+                        const int az = atot - ax - ay;
+                        const int dst = _OS_IDX[ax][ay][az];
+                        if (ax > 0) {
+                            const int src1 = _OS_IDX[ax - 1][ay][az];
+                            if (ax > 1) {
+                                const int src2 = _OS_IDX[ax - 2][ay][az];
+                                const double c2 = (double)(ax - 1) * inv2p;
+                                for (int m = 0; m <= mlim; m++) {
+#pragma omp simd
+                                    for (int k = 0; k < vl; k++)
+                                        V[m][dst][k] = pax * V[m][src1][k] - PCx[k] * V[m + 1][src1][k]
+                                            + c2 * (V[m][src2][k] - V[m + 1][src2][k]);
+                                }
+                            } else {
+                                for (int m = 0; m <= mlim; m++) {
+#pragma omp simd
+                                    for (int k = 0; k < vl; k++)
+                                        V[m][dst][k] = pax * V[m][src1][k] - PCx[k] * V[m + 1][src1][k];
+                                }
+                            }
+                        } else if (ay > 0) {
+                            const int src1 = _OS_IDX[0][ay - 1][az];
+                            if (ay > 1) {
+                                const int src2 = _OS_IDX[0][ay - 2][az];
+                                const double c2 = (double)(ay - 1) * inv2p;
+                                for (int m = 0; m <= mlim; m++) {
+#pragma omp simd
+                                    for (int k = 0; k < vl; k++)
+                                        V[m][dst][k] = pay * V[m][src1][k] - PCy[k] * V[m + 1][src1][k]
+                                            + c2 * (V[m][src2][k] - V[m + 1][src2][k]);
+                                }
+                            } else {
+                                for (int m = 0; m <= mlim; m++) {
+#pragma omp simd
+                                    for (int k = 0; k < vl; k++)
+                                        V[m][dst][k] = pay * V[m][src1][k] - PCy[k] * V[m + 1][src1][k];
+                                }
                             }
                         } else {
-                            for (int m = 0; m <= mlim; m++) {
+                            const int src1 = _OS_IDX[0][0][az - 1];
+                            if (az > 1) {
+                                const int src2 = _OS_IDX[0][0][az - 2];
+                                const double c2 = (double)(az - 1) * inv2p;
+                                for (int m = 0; m <= mlim; m++) {
 #pragma omp simd
-                                for (int k = 0; k < ng; k++)
-                                    V[m][dst][k] = pax * V[m][src1][k] - PCx[k] * V[m + 1][src1][k];
-                            }
-                        }
-                    } else if (ay > 0) {
-                        const int src1 = _OS_IDX[0][ay - 1][az];
-                        if (ay > 1) {
-                            const int src2 = _OS_IDX[0][ay - 2][az];
-                            const double c2 = (double)(ay - 1) * inv2p;
-                            for (int m = 0; m <= mlim; m++) {
+                                    for (int k = 0; k < vl; k++)
+                                        V[m][dst][k] = paz * V[m][src1][k] - PCz[k] * V[m + 1][src1][k]
+                                            + c2 * (V[m][src2][k] - V[m + 1][src2][k]);
+                                }
+                            } else {
+                                for (int m = 0; m <= mlim; m++) {
 #pragma omp simd
-                                for (int k = 0; k < ng; k++)
-                                    V[m][dst][k] = pay * V[m][src1][k] - PCy[k] * V[m + 1][src1][k]
-                                        + c2 * (V[m][src2][k] - V[m + 1][src2][k]);
-                            }
-                        } else {
-                            for (int m = 0; m <= mlim; m++) {
-#pragma omp simd
-                                for (int k = 0; k < ng; k++)
-                                    V[m][dst][k] = pay * V[m][src1][k] - PCy[k] * V[m + 1][src1][k];
-                            }
-                        }
-                    } else {
-                        const int src1 = _OS_IDX[0][0][az - 1];
-                        if (az > 1) {
-                            const int src2 = _OS_IDX[0][0][az - 2];
-                            const double c2 = (double)(az - 1) * inv2p;
-                            for (int m = 0; m <= mlim; m++) {
-#pragma omp simd
-                                for (int k = 0; k < ng; k++)
-                                    V[m][dst][k] = paz * V[m][src1][k] - PCz[k] * V[m + 1][src1][k]
-                                        + c2 * (V[m][src2][k] - V[m + 1][src2][k]);
-                            }
-                        } else {
-                            for (int m = 0; m <= mlim; m++) {
-#pragma omp simd
-                                for (int k = 0; k < ng; k++)
-                                    V[m][dst][k] = paz * V[m][src1][k] - PCz[k] * V[m + 1][src1][k];
+                                    for (int k = 0; k < vl; k++)
+                                        V[m][dst][k] = paz * V[m][src1][k] - PCz[k] * V[m + 1][src1][k];
+                                }
                             }
                         }
                     }
                 }
             }
-        }
-        for (int idx = 0; idx < n_os; idx++) {
+            for (int idx = 0; idx < n_os; idx++) {
+                double *restrict ad = acc[idx] + k0;
+                const double *restrict vs = V[0][idx];
 #pragma omp simd
-            for (int k = 0; k < ng; k++)
-                acc[idx][k] += V[0][idx][k];
+                for (int k = 0; k < vl; k++)
+                    ad[k] += vs[k];
+            }
         }
     }
-    /* HRR into cart[nca*ncb][COSX_BLK_NP] */
     double cart[36][COSX_BLK_NP];
     const int nca = pr->nca, ncb = pr->ncb;
     const double abx = pr->ABx, aby = pr->ABy, abz = pr->ABz;
     if (lb == 0) {
-        const int aoff = _OS_OFF[la];
         for (int ia = 0; ia < nca; ia++) {
             const int ax = _COSX_CART[la][ia][0], ay = _COSX_CART[la][ia][1], az = _COSX_CART[la][ia][2];
-            const int idx = _OS_IDX[ax][ay][az];
-            memcpy(cart[ia], acc[idx], (size_t)ng * sizeof(double));
+            memcpy(cart[ia], acc[_OS_IDX[ax][ay][az]], (size_t)ng * sizeof(double));
         }
-        (void)aoff;
     } else if (lb == 1) {
         for (int ia = 0; ia < nca; ia++) {
             const int ax = _COSX_CART[la][ia][0], ay = _COSX_CART[la][ia][1], az = _COSX_CART[la][ia][2];
             const int i0 = _OS_IDX[ax][ay][az];
             const int ix = _OS_IDX[ax + 1][ay][az], iy = _OS_IDX[ax][ay + 1][az], iz = _OS_IDX[ax][ay][az + 1];
+            double *restrict c0 = cart[ia * 3 + 0], *restrict c1 = cart[ia * 3 + 1], *restrict c2 = cart[ia * 3 + 2];
+            const double *restrict a0 = acc[i0], *restrict axp = acc[ix], *restrict ayp = acc[iy], *restrict azp = acc[iz];
 #pragma omp simd
             for (int k = 0; k < ng; k++) {
-                cart[ia * 3 + 0][k] = acc[ix][k] + abx * acc[i0][k];
-                cart[ia * 3 + 1][k] = acc[iy][k] + aby * acc[i0][k];
-                cart[ia * 3 + 2][k] = acc[iz][k] + abz * acc[i0][k];
+                c0[k] = axp[k] + abx * a0[k];
+                c1[k] = ayp[k] + aby * a0[k];
+                c2[k] = azp[k] + abz * a0[k];
             }
         }
     } else {
-        /* lb == 2: first build H1[3][20][COSX_BLK_NP] for btot=1 (atot <= la+1 <= 3), then cart[nca*6] for btot=2 */
-        double H1[3][20][COSX_BLK_NP];
-        const int n_a1 = (la == 0) ? 1 : ((la == 1) ? 4 : ((la == 2) ? 10 : 20));
-        const int alim1 = la + 1;
-        for (int atot = 0; atot <= alim1; atot++) {
-            for (int ax = atot; ax >= 0; ax--) {
-                for (int ay = atot - ax; ay >= 0; ay--) {
-                    const int az = atot - ax - ay;
-                    const int i0 = _OS_IDX[ax][ay][az];
-                    const int ix = _OS_IDX[ax + 1][ay][az], iy = _OS_IDX[ax][ay + 1][az], iz = _OS_IDX[ax][ay][az + 1];
+        for (int ia = 0; ia < nca; ia++) {
+            const int ax = _COSX_CART[la][ia][0], ay = _COSX_CART[la][ia][1], az = _COSX_CART[la][ia][2];
+            const int i000 = _OS_IDX[ax][ay][az];
+            const int i100 = _OS_IDX[ax + 1][ay][az], i010 = _OS_IDX[ax][ay + 1][az], i001 = _OS_IDX[ax][ay][az + 1];
+            const int i200 = _OS_IDX[ax + 2][ay][az], i110 = _OS_IDX[ax + 1][ay + 1][az], i101 = _OS_IDX[ax + 1][ay][az + 1];
+            const int i020 = _OS_IDX[ax][ay + 2][az], i011 = _OS_IDX[ax][ay + 1][az + 1], i002 = _OS_IDX[ax][ay][az + 2];
+            double *restrict c0 = cart[ia * 6 + 0], *restrict c1 = cart[ia * 6 + 1], *restrict c2 = cart[ia * 6 + 2];
+            double *restrict c3 = cart[ia * 6 + 3], *restrict c4 = cart[ia * 6 + 4], *restrict c5 = cart[ia * 6 + 5];
+            const double abx2 = abx * abx, aby2 = aby * aby, abz2 = abz * abz;
+            const double abxy = abx * aby, abxz = abx * abz, abyz = aby * abz;
 #pragma omp simd
-                    for (int k = 0; k < ng; k++) {
-                        H1[0][i0][k] = acc[ix][k] + abx * acc[i0][k];
-                        H1[1][i0][k] = acc[iy][k] + aby * acc[i0][k];
-                        H1[2][i0][k] = acc[iz][k] + abz * acc[i0][k];
+            for (int k = 0; k < ng; k++) {
+                const double v0 = acc[i000][k], vx = acc[i100][k], vy = acc[i010][k], vz = acc[i001][k];
+                c0[k] = acc[i200][k] + 2.0 * abx * vx + abx2 * v0;
+                c1[k] = acc[i110][k] + abx * vy + aby * vx + abxy * v0;
+                c2[k] = acc[i101][k] + abx * vz + abz * vx + abxz * v0;
+                c3[k] = acc[i020][k] + 2.0 * aby * vy + aby2 * v0;
+                c4[k] = acc[i011][k] + aby * vz + abz * vy + abyz * v0;
+                c5[k] = acc[i002][k] + 2.0 * abz * vz + abz2 * v0;
+            }
+        }
+    }
+    c2s_2d_blk(la, lb, ng, cart, sph_out);
+}
+
+typedef struct {
+    double px, py, pz;
+    int has_q2;
+    int valid;
+    double t0[COSX_BLK_NP], t1[COSX_BLK_NP], t2[COSX_BLK_NP], t3[COSX_BLK_NP];
+    double t4[COSX_BLK_NP], t5[COSX_BLK_NP], t6[COSX_BLK_NP], t7[COSX_BLK_NP], t8[COSX_BLK_NP], t9[COSX_BLK_NP];
+} cosx_mp_cache_t;
+
+/* Far-field contracted multipole contraction into Y with center-tensor reuse. */
+static void eval_rinv_mp_acc(cosx_mp_cache_t *restrict mc, const cosx_pair_t *restrict pr, int64_t np,
+    const double *restrict cx_n, const double *restrict cy_n, const double *restrict cz_n,
+    const double *restrict X, double *restrict Y) {
+    const int nsa = pr->nsa, nsb = pr->nsb, nij = nsa * nsb;
+    const int64_t a0 = pr->ao_a, b0 = pr->ao_b;
+    const int same = (pr->sh_a == pr->sh_b);
+    const double px = pr->Px, py = pr->Py, pz = pr->Pz;
+    const double *restrict mp = pr->mp;
+    if (nsa == 1 && nsb == 1 && pr->dmax == 0.0 && pr->m2max == 0.0) {
+        const double q = mp[0];
+        const double *restrict xa = X + a0 * np;
+        double *restrict yb = Y + b0 * np;
+        if (!same) {
+            const double *restrict xb = X + b0 * np;
+            double *restrict ya = Y + a0 * np;
+#pragma omp simd
+            for (int64_t g = 0; g < np; g++) {
+                const double rx = cx_n[g] - px, ry = cy_n[g] - py, rz = cz_n[g] - pz;
+                const double a = q / sqrt(rx * rx + ry * ry + rz * rz);
+                yb[g] += xa[g] * a;
+                ya[g] += xb[g] * a;
+            }
+        } else {
+#pragma omp simd
+            for (int64_t g = 0; g < np; g++) {
+                const double rx = cx_n[g] - px, ry = cy_n[g] - py, rz = cz_n[g] - pz;
+                yb[g] += xa[g] * (q / sqrt(rx * rx + ry * ry + rz * rz));
+            }
+        }
+        return;
+    }
+    double *restrict t0 = mc->t0, *restrict t1 = mc->t1, *restrict t2 = mc->t2, *restrict t3 = mc->t3;
+    double *restrict t4 = mc->t4, *restrict t5 = mc->t5, *restrict t6 = mc->t6;
+    double *restrict t7 = mc->t7, *restrict t8 = mc->t8, *restrict t9 = mc->t9;
+    const int has_q2 = (pr->m2max > 0.0);
+    const int same_ctr = mc->valid && mc->px == px && mc->py == py && mc->pz == pz;
+    if (has_q2) {
+        if (!same_ctr || !mc->has_q2) {
+#pragma omp simd
+            for (int64_t g = 0; g < np; g++) {
+                const double rx = cx_n[g] - px, ry = cy_n[g] - py, rz = cz_n[g] - pz;
+                const double r2 = rx * rx + ry * ry + rz * rz;
+                const double ir = 1.0 / sqrt(r2);
+                const double ir2 = ir * ir, ir3 = ir * ir2, ir5 = ir3 * ir2;
+                t0[g] = ir; t1[g] = rx * ir3; t2[g] = ry * ir3; t3[g] = rz * ir3;
+                t4[g] = 0.5 * (3.0 * rx * rx - r2) * ir5;
+                t5[g] = 3.0 * rx * ry * ir5;
+                t6[g] = 3.0 * rx * rz * ir5;
+                t7[g] = 0.5 * (3.0 * ry * ry - r2) * ir5;
+                t8[g] = 3.0 * ry * rz * ir5;
+                t9[g] = 0.5 * (3.0 * rz * rz - r2) * ir5;
+            }
+            mc->px = px; mc->py = py; mc->pz = pz; mc->has_q2 = 1; mc->valid = 1;
+        }
+        for (int i = 0; i < nsa; i++) {
+            const double *restrict xi = X + (a0 + i) * np;
+            double *restrict yi = Y + (a0 + i) * np;
+            for (int j = 0; j < nsb; j++) {
+                const int ij = i * nsb + j;
+                const double m0 = mp[0 * nij + ij], m1 = mp[1 * nij + ij], m2 = mp[2 * nij + ij], m3 = mp[3 * nij + ij];
+                const double m4 = mp[4 * nij + ij], m5 = mp[5 * nij + ij], m6 = mp[6 * nij + ij];
+                const double m7 = mp[7 * nij + ij], m8 = mp[8 * nij + ij], m9 = mp[9 * nij + ij];
+                double *restrict yj = Y + (b0 + j) * np;
+                if (!same) {
+                    const double *restrict xj = X + (b0 + j) * np;
+#pragma omp simd
+                    for (int64_t g = 0; g < np; g++) {
+                        const double a = m0 * t0[g] + m1 * t1[g] + m2 * t2[g] + m3 * t3[g]
+                            + m4 * t4[g] + m5 * t5[g] + m6 * t6[g] + m7 * t7[g] + m8 * t8[g] + m9 * t9[g];
+                        yj[g] += xi[g] * a;
+                        yi[g] += xj[g] * a;
+                    }
+                } else {
+#pragma omp simd
+                    for (int64_t g = 0; g < np; g++) {
+                        const double a = m0 * t0[g] + m1 * t1[g] + m2 * t2[g] + m3 * t3[g]
+                            + m4 * t4[g] + m5 * t5[g] + m6 * t6[g] + m7 * t7[g] + m8 * t8[g] + m9 * t9[g];
+                        yj[g] += xi[g] * a;
                     }
                 }
             }
         }
-        (void)n_a1;
-        for (int ia = 0; ia < nca; ia++) {
-            const int ax = _COSX_CART[la][ia][0], ay = _COSX_CART[la][ia][1], az = _COSX_CART[la][ia][2];
-            const int i0 = _OS_IDX[ax][ay][az];
-            const int ix = _OS_IDX[ax + 1][ay][az], iy = _OS_IDX[ax][ay + 1][az], iz = _OS_IDX[ax][ay][az + 1];
+    } else {
+        if (!same_ctr) {
 #pragma omp simd
-            for (int k = 0; k < ng; k++) {
-                cart[ia * 6 + 0][k] = H1[0][ix][k] + abx * H1[0][i0][k]; /* (2,0,0) */
-                cart[ia * 6 + 1][k] = H1[0][iy][k] + aby * H1[0][i0][k]; /* (1,1,0) */
-                cart[ia * 6 + 2][k] = H1[0][iz][k] + abz * H1[0][i0][k]; /* (1,0,1) */
-                cart[ia * 6 + 3][k] = H1[1][iy][k] + aby * H1[1][i0][k]; /* (0,2,0) */
-                cart[ia * 6 + 4][k] = H1[1][iz][k] + abz * H1[1][i0][k]; /* (0,1,1) */
-                cart[ia * 6 + 5][k] = H1[2][iz][k] + abz * H1[2][i0][k]; /* (0,0,2) */
+            for (int64_t g = 0; g < np; g++) {
+                const double rx = cx_n[g] - px, ry = cy_n[g] - py, rz = cz_n[g] - pz;
+                const double r2 = rx * rx + ry * ry + rz * rz;
+                const double ir = 1.0 / sqrt(r2), ir3 = ir / r2;
+                t0[g] = ir; t1[g] = rx * ir3; t2[g] = ry * ir3; t3[g] = rz * ir3;
+            }
+            mc->px = px; mc->py = py; mc->pz = pz; mc->has_q2 = 0; mc->valid = 1;
+        }
+        for (int i = 0; i < nsa; i++) {
+            const double *restrict xi = X + (a0 + i) * np;
+            double *restrict yi = Y + (a0 + i) * np;
+            for (int j = 0; j < nsb; j++) {
+                const int ij = i * nsb + j;
+                const double m0 = mp[0 * nij + ij], m1 = mp[1 * nij + ij], m2 = mp[2 * nij + ij], m3 = mp[3 * nij + ij];
+                double *restrict yj = Y + (b0 + j) * np;
+                if (!same) {
+                    const double *restrict xj = X + (b0 + j) * np;
+#pragma omp simd
+                    for (int64_t g = 0; g < np; g++) {
+                        const double a = m0 * t0[g] + m1 * t1[g] + m2 * t2[g] + m3 * t3[g];
+                        yj[g] += xi[g] * a;
+                        yi[g] += xj[g] * a;
+                    }
+                } else {
+#pragma omp simd
+                    for (int64_t g = 0; g < np; g++) {
+                        const double a = m0 * t0[g] + m1 * t1[g] + m2 * t2[g] + m3 * t3[g];
+                        yj[g] += xi[g] * a;
+                    }
+                }
             }
         }
     }
-    (void)ncb;
-    c2s_2d_blk(la, lb, ng, cart, sph_out);
 }
 
-/* Default shell-pair Schwarz cutoff for the COSX exchange build (route Integral Acc2E leg). */
 static const double _COSX_PAIR_TOL = 1e-12;
 /* Relative overlap-eigenvalue cutoff and orthonormal grid-overlap spectral floor for symmetric COSX overlap fitting. */
 static const double _COSX_OVLP_REL_TOL = 1e-12;
@@ -1031,6 +1530,18 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
                 pr->qmax = qm;
                 pr->dmax = dm;
                 pr->m2max = m2m;
+                double r_far = 0.0, max_ext = 0.0;
+                for (int k = 0; k < cnt; k++) {
+                    const double dpx = pbuf[k].Px - pr->Px, dpy = pbuf[k].Py - pr->Py, dpz = pbuf[k].Pz - pr->Pz;
+                    const double dp = sqrt(dpx * dpx + dpy * dpy + dpz * dpz);
+                    const double rf = dp + sqrt(20.0 * pbuf[k].inv_p);
+                    if (rf > r_far) r_far = rf;
+                    const double ext = dp + sqrt((double)(la + lb + 1) * 0.5 * pbuf[k].inv_p);
+                    if (ext > max_ext) max_ext = ext;
+                }
+                pr->r_far = r_far;
+                pr->mp_exact = ((ab2 == 0.0 || cnt == 1) && la + lb <= 2) ? 1 : 0;
+                pr->m3max = pr->mp_exact ? 0.0 : (max_ext * (m2m + 0.25 * max_ext * dm));
             }
         }
     }
@@ -1149,6 +1660,22 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
                 memcpy(D_sub + mu * n, D_eff + fns[mu] * n, (size_t)n * sizeof(double));
             for (int64_t p0 = 0; p0 < np_tot; p0 += COSX_BLK_NP) {
                 const int64_t np = np_tot - p0 < COSX_BLK_NP ? np_tot - p0 : COSX_BLK_NP;
+                double f_norm2 = 0.0;
+                for (int64_t mu = 0; mu < na; mu++) {
+                    const double *restrict fm = F_blk + mu * np_tot + p0;
+                    double s2 = 0.0;
+#pragma omp simd reduction(+ : s2)
+                    for (int64_t g = 0; g < np; g++)
+                        s2 += fm[g] * fm[g];
+                    if (s2 > f_norm2)
+                        f_norm2 = s2;
+                }
+                const double f_norm = sqrt(f_norm2);
+                if (f_norm == 0.0) {
+                    if (p0 == 0)
+                        memset(K_sub, 0, (size_t)(na * n) * sizeof(double));
+                    continue;
+                }
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, np, na, 1.0, D_sub, n, F_blk + p0, np_tot, 0.0, X, np);
                 memset(Y, 0, (size_t)(n * np) * sizeof(double));
                 const double *pts = grid->pts + 3 * (h0 + p0);
@@ -1170,14 +1697,22 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
                         brad2 = d2;
                 }
                 const double brad = sqrt(brad2);
+                double cx_n[COSX_BLK_NP], cy_n[COSX_BLK_NP], cz_n[COSX_BLK_NP];
+                for (int64_t g = 0; g < np; g++) {
+                    cx_n[g] = pts[3 * g + 0];
+                    cy_n[g] = pts[3 * g + 1];
+                    cz_n[g] = pts[3 * g + 2];
+                }
                 for (int64_t mu = 0; mu < n; mu++) {
                     const double *restrict xm = X + mu * np;
-                    double mx = 0.0;
-#pragma omp simd reduction(max : mx)
+                    double s2 = 0.0;
+#pragma omp simd reduction(+ : s2)
                     for (int64_t g = 0; g < np; g++)
-                        mx = fmax(mx, fabs(xm[g]));
-                    col_max[mu] = mx;
+                        s2 += xm[g] * xm[g];
+                    col_max[mu] = f_norm * sqrt(s2);
                 }
+                cosx_mp_cache_t mp_cache;
+                mp_cache.valid = 0;
                 for (int64_t ip = 0; ip < npair; ip++) {
                     const cosx_pair_t *pr = &pairs[ip];
                     const int nsa = pr->nsa, nsb = pr->nsb, nij = nsa * nsb;
@@ -1201,16 +1736,13 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
                     const int same = (pr->sh_a == pr->sh_b);
 
                     if (pr->la <= 2 && pr->lb <= 2 && pr->nprim > 0) {
-                        /* Evaluate exact Obara-Saika 1/r integrals for all points in the block so A(r_g) remains
-                         * strictly positive semidefinite even on near-linearly-dependent diffuse basis sets. */
-                        double cx_n[COSX_BLK_NP], cy_n[COSX_BLK_NP], cz_n[COSX_BLK_NP];
-                        for (int64_t g = 0; g < np; g++) {
-                            cx_n[g] = pts[3 * g + 0];
-                            cy_n[g] = pts[3 * g + 1];
-                            cz_n[g] = pts[3 * g + 2];
+                        if (omega == 0.0 && bdist >= pr->r_far
+                            && (pr->mp_exact || (bdist > 0.0 && xab * pr->m3max / (bdist * bdist * bdist * bdist) < 0.1 * eff_tol))) {
+                            eval_rinv_mp_acc(&mp_cache, pr, np, cx_n, cy_n, cz_n, X, Y);
+                            continue;
                         }
                         double sph[25][COSX_BLK_NP];
-                        eval_rinv_os_blk(pr, (int)np, cx_n, cy_n, cz_n, omega, sph);
+                        eval_rinv_os_blk(pr, (int)np, cx_n, cy_n, cz_n, bx, by, bz, brad, omega, sph);
                         for (int i = 0; i < nsa; i++) {
                             const double *restrict xi = X + (a0 + i) * np;
                             double *restrict yi = Y + (a0 + i) * np;
@@ -1219,11 +1751,13 @@ int gdft_cosx_ex_omega(const gdft_cosx *restrict cx, const gdft_blas *restrict b
                                 double *restrict yj = Y + (b0 + j) * np;
                                 if (!same) {
                                     const double *restrict xj = X + (b0 + j) * np;
+#pragma omp simd
                                     for (int64_t k = 0; k < np; k++) {
                                         yj[k] += xi[k] * aij[k];
                                         yi[k] += xj[k] * aij[k];
                                     }
                                 } else {
+#pragma omp simd
                                     for (int64_t k = 0; k < np; k++)
                                         yj[k] += xi[k] * aij[k];
                                 }

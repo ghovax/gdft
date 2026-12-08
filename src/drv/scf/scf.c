@@ -272,8 +272,10 @@ static void build_df_chol_occ(int64_t n, const double *D, int64_t max_rank, doub
     double *diag = gdft_take((size_t)n * sizeof(double));
     double *lcol = gdft_take((size_t)(lim * n) * sizeof(double));
     unsigned char *used = gdft_take_zeros((size_t)n * sizeof(unsigned char));
+    int64_t *pivs = gdft_take((size_t)lim * sizeof(int64_t));
+    int64_t *ord = gdft_take((size_t)lim * sizeof(int64_t));
     int64_t no = 0;
-    if (diag && lcol && used) {
+    if (diag && lcol && used && pivs && ord) {
         double dmax = 0.0;
         for (int64_t i = 0; i < n; i++) {
             const double di = D[i * n + i];
@@ -295,6 +297,8 @@ static void build_df_chol_occ(int64_t n, const double *D, int64_t max_rank, doub
                 if (piv < 0)
                     break;
                 used[piv] = 1;
+                pivs[no] = piv;
+                ord[no] = no;
                 double *restrict lk = lcol + k * n;
                 memcpy(lk, D + piv * n, (size_t)n * sizeof(double));
                 for (int64_t j = 0; j < k; j++) {
@@ -317,10 +321,19 @@ static void build_df_chol_occ(int64_t n, const double *D, int64_t max_rank, doub
                 }
                 no++;
             }
+            for (int64_t i = 1; i < no; i++) {
+                const int64_t oi = ord[i], pi = pivs[oi];
+                int64_t j = i - 1;
+                while (j >= 0 && pivs[ord[j]] > pi) {
+                    ord[j + 1] = ord[j];
+                    j--;
+                }
+                ord[j + 1] = oi;
+            }
             for (int64_t r = 0; r < n; r++) {
                 double *restrict dst = out + r * no;
                 for (int64_t k = 0; k < no; k++)
-                    dst[k] = lcol[k * n + r];
+                    dst[k] = lcol[ord[k] * n + r];
             }
         }
     }
