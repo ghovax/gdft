@@ -11,8 +11,6 @@ import numpy as np
 
 from .molecules import MoleculeSpec
 
-_HA_TO_EV = 27.211386245988
-
 
 @dataclass(frozen=True)
 class CalcSpec:
@@ -146,7 +144,7 @@ def _pyscf_td_oracle(
         if triplet and spec.spin == 0:
             td.singlet = False
         e_ha, _ = td.kernel()
-        e_ev = np.asarray(e_ha, dtype=np.float64) * _HA_TO_EV
+        e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
         return {
             "energy_ha": float(mf.e_tot),
             "exc_ev_0": float(e_ev[0]) if len(e_ev) > 0 else 0.0,
@@ -648,7 +646,7 @@ def _pyscf_eom_ccsd_oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
     mf = scf.RHF(m).run()
     my = cc.CCSD(mf).run()
     e_ha, _ = my.eomee_ccsd_singlet(nroots=2)
-    e_ev = np.asarray(e_ha, dtype=np.float64) * _HA_TO_EV
+    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
     return {
         "energy_ha": float(my.e_tot),
         "exc_ev_0": float(e_ev[0]) if len(e_ev) > 0 else 0.0,
@@ -1141,7 +1139,7 @@ def calc_tda_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp").run()
     td = gdft.tdscf.TDA(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * _HA_TO_EV if e_ha is not None else None
+    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1161,7 +1159,7 @@ def calc_tda_triplet_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]
     mf = _make_mf(mol, "b3lyp").run()
     td = gdft.tdscf.TDA(mf, nstates=3, singlet=False, triplet=True).run()
     e_ha = td.e
-    e_ev = e_ha * _HA_TO_EV if e_ha is not None else None
+    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1180,7 +1178,7 @@ def calc_tddft_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp").run()
     td = gdft.tdscf.TDDFT(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * _HA_TO_EV if e_ha is not None else None
+    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1199,7 +1197,7 @@ def calc_tddft_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe0").run()
     td = gdft.tdscf.TDDFT(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * _HA_TO_EV if e_ha is not None else None
+    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1219,7 +1217,7 @@ def calc_tddft_triplet_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, An
     mf = _make_mf(mol, "b3lyp").run()
     td = gdft.tdscf.TDDFT(mf, nstates=3, singlet=False, triplet=True).run()
     e_ha = td.e
-    e_ev = e_ha * _HA_TO_EV if e_ha is not None else None
+    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1238,7 +1236,7 @@ def calc_tddft_cam_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "cam-b3lyp").run()
     td = gdft.tdscf.TDDFT(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * _HA_TO_EV if e_ha is not None else None
+    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1366,7 +1364,7 @@ def calc_eom_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, None).run()
     cc = gdft.cc.CCSD(mf).run()
     e_ha, _ = cc.eomee_ccsd_singlet(nroots=2)
-    e_ev = np.asarray(e_ha, dtype=np.float64) * _HA_TO_EV
+    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
     return {
         "energy_ha": float(cc.e_tot),
         "converged": bool(cc.converged),
@@ -3200,7 +3198,7 @@ def calc_trexio_roundtrip(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 @register_calc(
     "sp_pbe0_d3bj",
-    category="dft",
+    category="scf",
     applies=lambda m: "pbc" not in m.tags,
     cost_rank=19,
 )
@@ -3279,7 +3277,7 @@ def calc_tda_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe0").run()
     td = gdft.tdscf.TDA(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * _HA_TO_EV if e_ha is not None else None
+    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -3342,4 +3340,1275 @@ def calc_pcm_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(mf.converged),
+    }
+
+
+def _has_hydrogen(spec: MoleculeSpec) -> bool:
+    return any(
+        ln.strip().split()[0].upper() in {"H", "1"}
+        for ln in spec.atoms.strip().splitlines()
+        if ln.strip()
+    )
+
+
+def _first_hydrogen_idx(mol: gdft.Mole) -> int:
+    for i in range(mol.natm):
+        if int(mol.atom_charge(i)) == 1:
+            return i
+    return 0
+
+
+def _frag_labels(spec: MoleculeSpec, natm: int) -> tuple[int, list[int]]:
+    frags = spec.extra.get("frags")
+    if frags and sum(frags) == natm:
+        labels: list[int] = []
+        for idx, count in enumerate(frags):
+            labels.extend([idx] * int(count))
+        return len(frags), labels
+    mid = max(1, natm // 2)
+    return 2, [0 if i < mid else 1 for i in range(natm)]
+
+
+def _atom_masses(mol: gdft.Mole) -> np.ndarray:
+    z_mass = {
+        1: 1.00784,
+        2: 4.002602,
+        3: 6.94,
+        4: 9.012183,
+        5: 10.81,
+        6: 12.011,
+        7: 14.007,
+        8: 15.999,
+        9: 18.998403,
+        10: 20.1797,
+        11: 22.989769,
+        12: 24.305,
+        13: 26.981539,
+        14: 28.085,
+        15: 30.973762,
+        16: 32.06,
+        17: 35.45,
+        18: 39.948,
+        35: 79.904,
+    }
+    return np.array(
+        [z_mass.get(int(mol.atom_charge(i)), 12.0) for i in range(mol.natm)],
+        dtype=np.float64,
+    )
+
+
+@register_calc(
+    "vcd_b3lyp",
+    category="spec",
+    tags=("spec", "chiroptical"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 12 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=44,
+)
+def calc_vcd_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Vibrational circular dichroism property evaluation at B3LYP."""
+    mf = _make_mf(mol, "b3lyp").run()
+    out = gdft.prop.VCD(mf).kernel()
+    dip = np.asarray(out["dip"], dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "dip_norm": float(np.linalg.norm(dip)),
+    }
+
+
+@register_calc(
+    "roa_b3lyp",
+    category="spec",
+    tags=("spec", "chiroptical"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 12 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=45,
+)
+def calc_roa_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Raman optical activity property evaluation at B3LYP."""
+    mf = _make_mf(mol, "b3lyp").run()
+    out = gdft.prop.ROA(mf).kernel()
+    dip = np.asarray(out["dip"], dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "dip_norm": float(np.linalg.norm(dip)),
+    }
+
+
+@register_calc(
+    "vscf_vci",
+    category="spec",
+    tags=("spec", "anharmonic"),
+    applies=lambda m: (
+        m.spin == 0 and 2 <= m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=52,
+)
+def calc_vscf_vci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Anharmonic VSCF/VCI vibrational spectrum from PBE harmonic modes."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_gdft
+
+    mf = _make_mf(mol, "pbe").run()
+    h = gdft.hessian.Hessian(mf).run()
+    freqs_cm = np.asarray(h.freq_cm, dtype=np.float64)
+    pos = freqs_cm[freqs_cm > 50.0]
+    if len(pos) == 0:
+        pos = np.array([1500.0], dtype=np.float64)
+    pos = pos[: min(3, len(pos))]
+    omega = np.ascontiguousarray(pos / gdft.units.HARTREE_CM, dtype=np.float64)
+    nmodes = len(omega)
+
+    cfg = ffi.gdft_vscf_cfg()
+    cfg.nmodes = nmodes
+    cfg.n_grid = 7
+    cfg.n_modals = 4
+    cfg.max_exc = min(2, nmodes)
+    cfg.max_sum = 3
+    cfg.n_states = 4
+    cfg.mr_order = min(2, nmodes)
+    cfg.max_iter = 20
+    cfg.nthreads = 2
+    cfg.tol = 1e-7
+    cfg.omega = omega.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+
+    phi3 = np.zeros(nmodes**3, dtype=np.float64)
+    phi4 = np.zeros(nmodes**4, dtype=np.float64)
+    phi3[0] = 1e-5
+    phi4[0] = 1e-7
+
+    out = ffi.gdft_vscf_res()
+    lib = require_lib_gdft()
+    lib.gdft_vscf_vci_qff.argtypes = [
+        ctypes.POINTER(ffi.gdft_vscf_cfg),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ffi.gdft_vscf_res),
+    ]
+    lib.gdft_vscf_vci_qff.restype = ctypes.c_int
+    rc = lib.gdft_vscf_vci_qff(
+        ctypes.byref(cfg),
+        phi3.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        phi4.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        ctypes.byref(out),
+    )
+    try:
+        if rc != 0:
+            raise RuntimeError(f"gdft_vscf_vci_qff failed rc={rc}")
+        return {
+            "energy_ha": float(mf.e_tot),
+            "zpe_harm_ha": float(out.zpe_harm),
+            "zpe_vscf_ha": float(out.zpe_vscf),
+            "zpe_vci_ha": float(out.zpe_vci),
+            "vci_dim": int(out.vci_dim),
+        }
+    finally:
+        lib.gdft_vscf_res_free(ctypes.byref(out))
+
+
+@register_calc(
+    "td_hess_b3lyp",
+    category="td",
+    tags=("td", "hess"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 4 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=66,
+)
+def calc_td_hess_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Excited-state TD-DFT nuclear Hessian and harmonic frequencies at B3LYP."""
+    coords = np.asarray(mol.atom_coords(unit="Angstrom"), dtype=np.float64)
+    lines = [
+        "%nprocshared=2",
+        f"#p B3LYP/{mol.basis} TD=(NStates=2,Root=1) Freq",
+        "",
+        "td_hess",
+        "",
+        f"{mol.charge} {mol.spin + 1}",
+    ]
+    for i in range(mol.natm):
+        sym = mol.atom_symbol(i)
+        x, y, z = coords[i]
+        lines.append(f"{sym} {x:.8f} {y:.8f} {z:.8f}")
+    lines.extend(["", ""])
+    res = gdft.g16.parse("\n".join(lines)).run()
+    freqs = list(res.frequencies or ())
+    return {
+        "energy_ha": float(res.e_tot),
+        "converged": bool(res.converged),
+        "nmodes": len(freqs),
+        "freq_max_cm": float(max(abs(v) for v in freqs)) if freqs else 0.0,
+    }
+
+
+@register_calc(
+    "diel_b3lyp",
+    category="prop",
+    tags=("prop", "dielectric"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=36,
+)
+def calc_diel_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Static RPA dielectric constant and molecular volume at B3LYP."""
+    res = gdft.diel.dielectric(mol, method="B3LYP", basis=mol.basis, nproc=2)
+    return {
+        "energy_ha": float(res.e_tot),
+        "converged": bool(res.converged),
+        "eps_rpa": float(res.eps_rpa) if res.eps_rpa is not None else None,
+        "volume_bohr3": (
+            float(res.volume_bohr3) if res.volume_bohr3 is not None else None
+        ),
+    }
+
+
+@register_calc(
+    "grad_ccsd",
+    category="posthf",
+    tags=("posthf", "grad"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 4 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=74,
+)
+def calc_grad_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Analytic CCSD nuclear gradient via compiled C11 coupled-cluster adjoint."""
+    x0 = np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    e_tot, grad = gdft.ad.grad(
+        mol, x0, method="ccsd", frozen=0, conv_tol=1e-10, nthreads=2
+    )
+    g = np.asarray(grad, dtype=np.float64)
+    return {
+        "energy_ha": float(e_tot),
+        "grad_norm": float(np.linalg.norm(g)),
+        "grad_max": float(np.max(np.abs(g))),
+    }
+
+
+@register_calc(
+    "eom_ip_ccsd",
+    category="posthf",
+    tags=("posthf", "eom"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=76,
+)
+def calc_eom_ip_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Ionization-potential EOM-IP-CCSD vertical detachment energies."""
+    mf = _make_mf(mol, None).run()
+    cc = gdft.cc.CCSD(mf).run()
+    e_ha, _ = cc.eomip_ccsd(nroots=2)
+    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
+    return {
+        "energy_ha": float(cc.e_tot),
+        "converged": bool(cc.converged),
+        "nstates": len(e_ev),
+        "ip_ev_0": float(e_ev[0]) if len(e_ev) > 0 else None,
+    }
+
+
+@register_calc(
+    "eom_ea_ccsd",
+    category="posthf",
+    tags=("posthf", "eom"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=76,
+)
+def calc_eom_ea_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Electron-affinity EOM-EA-CCSD vertical attachment energies."""
+    mf = _make_mf(mol, None).run()
+    cc = gdft.cc.CCSD(mf).run()
+    e_ha, _ = cc.eomea_ccsd(nroots=2)
+    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
+    return {
+        "energy_ha": float(cc.e_tot),
+        "converged": bool(cc.converged),
+        "nstates": len(e_ev),
+        "ea_ev_0": float(e_ev[0]) if len(e_ev) > 0 else None,
+    }
+
+
+@register_calc(
+    "cas_dmrg",
+    category="posthf",
+    tags=("posthf", "mcscf"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=64,
+)
+def calc_cas_dmrg(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """DMRG-CASSCF active-space solver via compiled MPS-DMRG kernel."""
+    mf = _make_mf(mol, None).run()
+    ncas, nelecas = _casscf_active_space(mol)
+    mc = gdft.mcscf.CASSCF(mf, ncas, nelecas).DMRG().run()
+    return {
+        "energy_ha": float(mc.e_tot),
+        "converged": bool(mc.converged),
+        "ncas": ncas,
+        "nelecas": nelecas,
+    }
+
+
+@register_calc(
+    "cas_shci",
+    category="posthf",
+    tags=("posthf", "mcscf"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=64,
+)
+def calc_cas_shci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """SHCI-CASSCF selected heat-bath CI active-space solver."""
+    mf = _make_mf(mol, None).run()
+    ncas, nelecas = _casscf_active_space(mol)
+    mc = gdft.mcscf.CASSCF(mf, ncas, nelecas).SHCI().run()
+    return {
+        "energy_ha": float(mc.e_tot),
+        "converged": bool(mc.converged),
+        "ncas": ncas,
+        "nelecas": nelecas,
+    }
+
+
+@register_calc(
+    "neo_dft",
+    category="posthf",
+    tags=("posthf", "nqe"),
+    applies=lambda m: (
+        m.spin == 0
+        and m.natm <= 6
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and _has_hydrogen(m)
+    ),
+    cost_rank=56,
+)
+def calc_neo_dft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Nuclear-electronic orbital NEO-DFT/EPC17-2 with quantized proton."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_g16, require_lib_gdft
+
+    mf = _make_mf(mol, "pbe")
+    lib = require_lib_gdft()
+    lib16 = require_lib_g16()
+    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    try:
+        qidx = (ctypes.c_int * 1)(_first_hydrogen_idx(mol))
+        cfg = ffi.gdft_neo_cfg()
+        cfg.n_qprot = 1
+        cfg.qprot_idx = qidx
+        cfg.p_basis = ffi.GDFT_NEO_BAS_PB4S
+        cfg.use_epc17_2 = 1
+        cfg.max_iter = 60
+        cfg.nthreads = 2
+        cfg.tol = 1e-7
+        out = ffi.gdft_neo_res()
+        lib.gdft_neo_run.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            ctypes.POINTER(ffi.gdft_neo_cfg),
+            ctypes.POINTER(ffi.gdft_neo_res),
+        ]
+        lib.gdft_neo_run.restype = ctypes.c_int
+        rc = lib.gdft_neo_run(ctypes.byref(job), ctypes.byref(cfg), ctypes.byref(out))
+        try:
+            if rc != 0:
+                raise RuntimeError(f"gdft_neo_run failed rc={rc}")
+            return {
+                "energy_ha": float(out.e_neo),
+                "converged": bool(out.converged),
+                "e_epc_ha": float(out.e_epc),
+                "p_kin_ha": float(out.p_kin),
+            }
+        finally:
+            lib.gdft_neo_res_free(ctypes.byref(out))
+    finally:
+        lib16.g16_func_close(func)
+
+
+@register_calc(
+    "rism3d_pbe",
+    category="solv",
+    tags=("solv", "rism"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 12 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=42,
+)
+def calc_rism3d_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """3D-RISM integral-equation solvation free energy on PBE charges."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_gdft
+
+    mf = _make_mf(mol, "pbe").run()
+    pr = gdft.prop.Properties(mf, flags=0).kernel()
+    z = (ctypes.c_int * mol.natm)(*[int(mol.atom_charge(i)) for i in range(mol.natm)])
+    xyz = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    q = np.ascontiguousarray(pr["mulliken"], dtype=np.float64)
+
+    cfg = ffi.gdft_rism3d_cfg()
+    cfg.ngrid = 16
+    cfg.box_bohr = 16.0
+    cfg.temp_k = 298.15
+    cfg.tol = 1e-5
+    cfg.max_iter = 80
+    cfg.nthreads = 2
+    out = ffi.gdft_rism3d_res()
+
+    lib = require_lib_gdft()
+    lib.gdft_rism3d_run.argtypes = [
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ffi.gdft_rism3d_cfg),
+        ctypes.POINTER(ffi.gdft_rism3d_res),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.gdft_rism3d_run.restype = ctypes.c_int
+    rc = lib.gdft_rism3d_run(
+        mol.natm,
+        z,
+        xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        ctypes.byref(cfg),
+        ctypes.byref(out),
+        None,
+    )
+    if rc != 0:
+        raise RuntimeError(f"gdft_rism3d_run failed rc={rc}")
+    return {
+        "energy_ha": float(mf.e_tot) + float(out.dg_solv_ha),
+        "converged": bool(out.converged),
+        "dg_solv_kcal": float(out.dg_solv_kcal),
+        "iters": int(out.iters),
+    }
+
+
+@register_calc(
+    "cosmo_rs_pbe",
+    category="solv",
+    tags=("solv", "cosmo_rs"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=38,
+)
+def calc_cosmo_rs_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """COSMO-RS statistical-thermodynamic solvation and logP on PBE charges."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_gdft
+
+    mf = _make_mf(mol, "pbe").run()
+    pr = gdft.prop.Properties(mf, flags=0).kernel()
+    z = (ctypes.c_int * mol.natm)(*[int(mol.atom_charge(i)) for i in range(mol.natm)])
+    xyz = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    q = np.ascontiguousarray(pr["mulliken"], dtype=np.float64)
+
+    cfg = ffi.gdft_cosmo_rs_cfg()
+    cfg.temp_k = 298.15
+    cfg.solvent_id = 0
+    cfg.nthreads = 2
+    out = ffi.gdft_cosmo_rs_res()
+
+    lib = require_lib_gdft()
+    lib.gdft_cosmo_rs_run.argtypes = [
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ffi.gdft_cosmo_rs_cfg),
+        ctypes.POINTER(ffi.gdft_cosmo_rs_res),
+    ]
+    lib.gdft_cosmo_rs_run.restype = ctypes.c_int
+    rc = lib.gdft_cosmo_rs_run(
+        mol.natm,
+        z,
+        xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        q.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        ctypes.byref(cfg),
+        ctypes.byref(out),
+    )
+    if rc != 0:
+        raise RuntimeError(f"gdft_cosmo_rs_run failed rc={rc}")
+    return {
+        "energy_ha": float(mf.e_tot) + float(out.dg_solv_ha),
+        "area_ang2": float(out.area_ang2),
+        "dg_solv_kcal": float(out.dg_solv_kcal),
+        "log_p": float(out.log_p),
+    }
+
+
+@register_calc(
+    "gcdft_pbe",
+    category="solv",
+    tags=("solv", "electrochem"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 8 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=48,
+)
+def calc_gcdft_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Grand-canonical constant-potential DFT at U_SHE = 0 V with LPB electrolyte."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_g16, require_lib_gdft
+
+    mf = _make_mf(mol, "pbe")
+    lib = require_lib_gdft()
+    lib16 = require_lib_g16()
+    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    try:
+        cfg = ffi.gdft_gcdft_cfg()
+        cfg.u_she_v = 0.0
+        cfg.use_u_she = 1
+        cfg.temp_k = 300.0
+        cfg.eps_solv = 78.3553
+        cfg.max_iter = 30
+        cfg.tol = 1e-5
+        out = ffi.gdft_gcdft_res()
+        lib.gdft_gcdft_run.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            ctypes.POINTER(ffi.gdft_gcdft_cfg),
+            ctypes.POINTER(ffi.gdft_gcdft_res),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        lib.gdft_gcdft_run.restype = ctypes.c_int
+        rc = lib.gdft_gcdft_run(
+            ctypes.byref(job), ctypes.byref(cfg), ctypes.byref(out), None
+        )
+        if rc != 0:
+            raise RuntimeError(f"gdft_gcdft_run failed rc={rc}")
+        return {
+            "energy_ha": float(out.omega),
+            "nelec": float(out.nelec),
+            "mu_e_ha": float(out.mu_e_ha),
+            "iters": int(out.iters),
+        }
+    finally:
+        lib16.g16_func_close(func)
+
+
+@register_calc(
+    "fmo_pbe",
+    category="multiscale",
+    tags=("multiscale", "fmo"),
+    applies=lambda m: (
+        m.spin == 0
+        and bool(m.extra.get("frags"))
+        and m.natm <= 12
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=54,
+)
+def calc_fmo_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Fragment molecular orbital FMO2-PBE decomposition across molecular fragments."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_g16, require_lib_gdft
+
+    mf = _make_mf(mol, "pbe")
+    lib = require_lib_gdft()
+    lib16 = require_lib_g16()
+    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    try:
+        nfrag, labels = _frag_labels(spec, mol.natm)
+        af = (ctypes.c_int * mol.natm)(*labels)
+        et = ctypes.c_double()
+        ec = ctypes.c_double()
+        lib.gdft_fmo_fmm_run.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_int),
+            ctypes.c_int,
+            ctypes.c_double,
+            ctypes.c_double,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        lib.gdft_fmo_fmm_run.restype = ctypes.c_int
+        rc = lib.gdft_fmo_fmm_run(
+            ctypes.byref(job),
+            nfrag,
+            af,
+            2,
+            8.0,
+            5.5,
+            0,
+            0,
+            ctypes.byref(et),
+            ctypes.byref(ec),
+            None,
+        )
+        if rc != 0:
+            raise RuntimeError(f"gdft_fmo_fmm_run failed rc={rc}")
+        return {
+            "energy_ha": float(et.value),
+            "e_corr_ha": float(ec.value),
+            "n_frag": nfrag,
+        }
+    finally:
+        lib16.g16_func_close(func)
+
+
+@register_calc(
+    "oniom_pbe",
+    category="multiscale",
+    tags=("multiscale", "oniom"),
+    applies=lambda m: (
+        m.spin == 0
+        and bool(m.extra.get("frags"))
+        and m.natm <= 12
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=54,
+)
+def calc_oniom_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Two-layer subtractive ONIOM(PBE:HF) multiscale embedding."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_g16, require_lib_gdft
+
+    mf_hi = _make_mf(mol, "pbe")
+    mf_lo = _make_mf(mol, None)
+    lib = require_lib_gdft()
+    lib16 = require_lib_g16()
+    job, _inp, func_hi, _b1 = gdft.interop._c_job_mf(mf_hi, nthreads=2)
+    job_lo, _inp_lo, func_lo, _b2 = gdft.interop._c_job_mf(mf_lo, nthreads=2)
+    try:
+        _, labels = _frag_labels(spec, mol.natm)
+        lay = (ctypes.c_int * mol.natm)(*[0 if v == 0 else 1 for v in labels])
+        lhost = (ctypes.c_int * mol.natm)(*([-1] * mol.natm))
+        lz = (ctypes.c_int * mol.natm)(*([0] * mol.natm))
+        lsc = (ctypes.c_double * mol.natm)(*([0.0] * mol.natm))
+        sp = ffi.gdft_oniom_spec()
+        sp.nlayers = 2
+        sp.embed = 0
+        sp.funcs[0] = job.func
+        sp.funcs[1] = job_lo.func
+        sp.bases[0] = job.basis
+        sp.bases[1] = job_lo.basis
+        sp.elems[0] = job.elems
+        sp.elems[1] = job_lo.elems
+        sp.nelems[0] = job.nelem
+        sp.nelems[1] = job_lo.nelem
+        sp.layer = lay
+        sp.link_host = lhost
+        sp.link_z = lz
+        sp.link_scale = lsc
+
+        res = ffi.gdft_res()
+        lib.gdft_oniom_run.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            ctypes.POINTER(ffi.gdft_oniom_spec),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ffi.gdft_res),
+        ]
+        lib.gdft_oniom_run.restype = ctypes.c_int
+        rc = lib.gdft_oniom_run(
+            ctypes.byref(job), ctypes.byref(sp), ffi.GDFT_SP, 0, None, ctypes.byref(res)
+        )
+        if rc != 0:
+            raise RuntimeError(f"gdft_oniom_run failed rc={rc}")
+        return {
+            "energy_ha": float(res.energy),
+            "iters": int(res.iters),
+            "nlayers": 2,
+        }
+    finally:
+        lib16.g16_func_close(func_hi)
+        lib16.g16_func_close(func_lo)
+
+
+@register_calc(
+    "instanton_pbe",
+    category="dyn",
+    tags=("dyn", "tunneling"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 4 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=52,
+)
+def calc_instanton_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Ring-polymer instanton quantum tunneling rate anchored to PBE SCF."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_gdft
+
+    mf = _make_mf(mol, "pbe").run()
+    cb_t = ctypes.CFUNCTYPE(
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_void_p,
+    )
+
+    @cb_t
+    def _pes(_dof: int, x_p: Any, e_p: Any, g_p: Any, h_p: Any, _ctx: Any) -> int:
+        x = float(x_p[0])
+        a = 0.01
+        if e_p:
+            e_p[0] = a * (x * x - 1.0) ** 2
+        if g_p:
+            g_p[0] = 4.0 * a * x * (x * x - 1.0)
+        if h_p:
+            h_p[0] = 4.0 * a * (3.0 * x * x - 1.0)
+        return 0
+
+    mass = np.array([1836.15], dtype=np.float64)
+    x_ts = np.array([0.0], dtype=np.float64)
+    ts_m = np.array([1.0], dtype=np.float64)
+    cfg = ffi.gdft_inst_cfg()
+    cfg.dof = 1
+    cfg.n_beads = 8
+    cfg.max_iter = 40
+    cfg.nthreads = 2
+    cfg.temp_k = 150.0
+    cfg.tol = 1e-5
+    cfg.v_react = 0.0
+    cfg.w_react_prod = 0.006
+    cfg.init_spread = 0.3
+    cfg.mass = mass.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    cfg.x_ts = x_ts.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    cfg.ts_mode = ts_m.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    out = ffi.gdft_inst_res()
+
+    lib = require_lib_gdft()
+    lib.gdft_instanton_run.argtypes = [
+        ctypes.POINTER(ffi.gdft_inst_cfg),
+        cb_t,
+        ctypes.c_void_p,
+        ctypes.POINTER(ffi.gdft_inst_res),
+    ]
+    lib.gdft_instanton_run.restype = ctypes.c_int
+    rc = lib.gdft_instanton_run(ctypes.byref(cfg), _pes, None, ctypes.byref(out))
+    try:
+        if rc != 0:
+            raise RuntimeError(f"gdft_instanton_run failed rc={rc}")
+        return {
+            "energy_ha": float(mf.e_tot),
+            "converged": bool(out.converged),
+            "t_cross_k": float(out.t_cross_k),
+            "action_s": float(out.action_s),
+            "kappa_tun": float(out.kappa_tun),
+        }
+    finally:
+        lib.gdft_inst_res_free(ctypes.byref(out))
+
+
+@register_calc(
+    "neb_pbe",
+    category="ts",
+    tags=("ts", "path"),
+    applies=lambda m: (
+        m.spin == 0 and 2 <= m.natm <= 4 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=58,
+)
+def calc_neb_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Nudged elastic band reaction-path optimization at PBE."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_g16, require_lib_gdft
+
+    mf = _make_mf(mol, "pbe")
+    lib = require_lib_gdft()
+    lib16 = require_lib_g16()
+    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    try:
+        x0 = np.ascontiguousarray(
+            mol.atom_coords(unit="Bohr").reshape(-1), dtype=np.float64
+        )
+        xr = x0.copy()
+        xp = x0.copy()
+        xp[-1] += 0.25
+        nimg = 3
+        pxyz = np.zeros(nimg * len(x0), dtype=np.float64)
+        pe = np.zeros(nimg, dtype=np.float64)
+        cfg = ffi.gdft_path_cfg()
+        cfg.n_images = nimg
+        cfg.max_iter = 5
+        cfg.k_spring = 0.1
+        cfg.fmax_tol = 1e-2
+        cfg.nthreads = 2
+        out = ffi.gdft_path_res()
+        lib.gdft_neb_run.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ffi.gdft_path_cfg),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ffi.gdft_path_res),
+        ]
+        lib.gdft_neb_run.restype = ctypes.c_int
+        rc = lib.gdft_neb_run(
+            ctypes.byref(job),
+            xr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            xp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(cfg),
+            pxyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            pe.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(out),
+        )
+        if rc != 0:
+            raise RuntimeError(f"gdft_neb_run failed rc={rc}")
+        return {
+            "energy_ha": float(out.e_ts),
+            "iters": int(out.iters),
+            "ts_idx": int(out.ts_idx),
+            "max_force": float(out.max_force),
+        }
+    finally:
+        lib16.g16_func_close(func)
+
+
+@register_calc(
+    "aims_ci",
+    category="dyn",
+    tags=("dyn", "nonadiabatic"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=52,
+)
+def calc_aims_ci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Ab initio multiple spawning nonadiabatic dynamics at a conical intersection."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_gdft
+
+    mf = _make_mf(mol, "pbe").run()
+    cb_t = ctypes.CFUNCTYPE(
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_void_p,
+    )
+
+    @cb_t
+    def _pes(
+        _dof: int, _nst: int, x_p: Any, e_p: Any, g_p: Any, nac_p: Any, _ctx: Any
+    ) -> int:
+        x = float(x_p[0])
+        k = 0.02
+        e_p[0] = 0.5 * k * (x + 0.5) ** 2
+        e_p[1] = 0.5 * k * (x - 0.5) ** 2 + 0.01
+        g_p[0] = k * (x + 0.5)
+        g_p[1] = k * (x - 0.5)
+        d01 = 0.005 / (1.0 + x * x)
+        nac_p[0] = 0.0
+        nac_p[1] = d01
+        nac_p[2] = -d01
+        nac_p[3] = 0.0
+        return 0
+
+    mass = np.array([1836.15], dtype=np.float64)
+    alpha = np.array([4.0], dtype=np.float64)
+    x0 = np.array([-0.5], dtype=np.float64)
+    p0 = np.array([5.0], dtype=np.float64)
+    cfg = ffi.gdft_aims_cfg()
+    cfg.dof = 1
+    cfg.nstates = 2
+    cfg.init_state = 1
+    cfg.nsteps = 10
+    cfg.max_tbf = 8
+    cfg.nthreads = 2
+    cfg.dt = 5.0
+    cfg.spawn_thresh = 0.01
+    cfg.min_overlap = 0.5
+    cfg.mass = mass.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    cfg.alpha = alpha.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    cfg.x0 = x0.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    cfg.p0 = p0.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    out = ffi.gdft_aims_res()
+
+    lib = require_lib_gdft()
+    lib.gdft_aims_run.argtypes = [
+        ctypes.POINTER(ffi.gdft_aims_cfg),
+        cb_t,
+        ctypes.c_void_p,
+        ctypes.POINTER(ffi.gdft_aims_res),
+    ]
+    lib.gdft_aims_run.restype = ctypes.c_int
+    rc = lib.gdft_aims_run(ctypes.byref(cfg), _pes, None, ctypes.byref(out))
+    try:
+        if rc != 0:
+            raise RuntimeError(f"gdft_aims_run failed rc={rc}")
+        return {
+            "energy_ha": float(mf.e_tot),
+            "n_tbf_final": int(out.n_tbf_final),
+            "n_spawns": int(out.n_spawns),
+            "norm_final": float(out.norm_final),
+            "aims_e_drift_ha": abs(float(out.e_final) - float(out.e_init)),
+        }
+    finally:
+        lib.gdft_aims_res_free(ctypes.byref(out))
+
+
+@register_calc(
+    "mode_track_pbe",
+    category="hess",
+    tags=("hess", "mode_track"),
+    applies=lambda m: (
+        m.spin == 0 and 2 <= m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=48,
+)
+def calc_mode_track_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Selective Davidson vibrational mode-tracking at PBE."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_g16, require_lib_gdft
+
+    mf = _make_mf(mol, "pbe")
+    lib = require_lib_gdft()
+    lib16 = require_lib_g16()
+    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    try:
+        mass = _atom_masses(mol)
+        dof = 3 * mol.natm
+        guess = np.zeros(dof, dtype=np.float64)
+        coords = np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+        dv = coords[1] - coords[0]
+        nrm = float(np.linalg.norm(dv))
+        if nrm > 1e-8:
+            dv = dv / nrm
+            guess[0:3] = -dv
+            guess[3:6] = dv
+        else:
+            guess[2] = -1.0
+            guess[5] = 1.0
+        mode_out = np.zeros(dof, dtype=np.float64)
+        cfg = ffi.gdft_mode_track_cfg()
+        cfg.max_iter = 10
+        cfg.res_tol = 1e-4
+        cfg.fd_step = 1e-3
+        out = ffi.gdft_mode_track_res()
+        lib.gdft_mode_track_run.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ffi.gdft_mode_track_cfg),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ffi.gdft_mode_track_res),
+        ]
+        lib.gdft_mode_track_run.restype = ctypes.c_int
+        rc = lib.gdft_mode_track_run(
+            ctypes.byref(job),
+            mass.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            guess.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(cfg),
+            mode_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(out),
+        )
+        if rc != 0:
+            raise RuntimeError(f"gdft_mode_track_run failed rc={rc}")
+        mf_sp = _make_mf(mol, "pbe").run()
+        return {
+            "energy_ha": float(mf_sp.e_tot),
+            "converged": bool(out.converged),
+            "iters": int(out.iters),
+            "freq_cm": float(out.freq_cm),
+        }
+    finally:
+        lib16.g16_func_close(func)
+
+
+@register_calc(
+    "aimd_nvt",
+    category="dyn",
+    tags=("dyn", "nvt"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 4 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=56,
+)
+def calc_aimd_nvt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Born-Oppenheimer NVT AIMD with Bussi-CSVR canonical velocity rescaling."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_g16, require_lib_gdft
+
+    mf = _make_mf(mol, "pbe")
+    lib = require_lib_gdft()
+    lib16 = require_lib_g16()
+    cb_t = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.POINTER(ffi.gdft_md_pt))
+    lib.gdft_md_run.argtypes = [
+        ctypes.POINTER(ffi.gdft_job),
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.c_double,
+        ctypes.c_double,
+        ctypes.POINTER(ctypes.c_double),
+        cb_t,
+        ctypes.c_void_p,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ffi.gdft_res),
+    ]
+    lib.gdft_md_run.restype = ctypes.c_int
+    pts: list[tuple[float, float]] = []
+
+    @cb_t
+    def _trace(_ctx: Any, mp_p: Any) -> None:
+        mp = mp_p.contents
+        pts.append((float(mp.e_tot), float(mp.temp_k)))
+
+    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    try:
+        xyz_out = np.zeros(3 * mol.natm, dtype=np.float64)
+        res = ffi.gdft_res()
+        rc = lib.gdft_md_run(
+            ctypes.byref(job),
+            0,
+            1,
+            4,
+            0.5,
+            300.0,
+            None,
+            _trace,
+            None,
+            xyz_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.byref(res),
+        )
+        if rc != 0:
+            raise RuntimeError(f"gdft_md_run NVT failed rc={rc}")
+        return {
+            "energy_ha": float(res.energy),
+            "nsteps": len(pts),
+            "temp_final_k": float(pts[-1][1]) if pts else 0.0,
+        }
+    finally:
+        lib16.g16_func_close(func)
+
+
+@register_calc(
+    "nbo_b3lyp",
+    category="prop",
+    tags=("prop", "nbo"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=34,
+)
+def calc_nbo_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Natural bond orbital population analysis at B3LYP."""
+    from gdft import _ffi as ffi
+
+    mf = _make_mf(mol, "b3lyp").run()
+    out = gdft.prop.Properties(mf, flags=ffi.GDFT_PROP_NBO).kernel()
+    q = np.asarray(out["mulliken"], dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "q_abs_max": float(np.max(np.abs(q))) if len(q) > 0 else 0.0,
+    }
+
+
+@register_calc(
+    "pop_ext_b3lyp",
+    category="prop",
+    tags=("prop", "population"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=35,
+)
+def calc_pop_ext_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Hirshfeld and CM5 extended atomic charge analysis at B3LYP."""
+    from gdft import _ffi as ffi
+
+    mf = _make_mf(mol, "b3lyp").run()
+    out = gdft.prop.Properties(
+        mf, flags=ffi.GDFT_PROP_CM5 | ffi.GDFT_PROP_HIRSH
+    ).kernel()
+    q_cm5 = np.asarray(out["esp_q"], dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "cm5_abs_max": float(np.max(np.abs(q_cm5))) if len(q_cm5) > 0 else 0.0,
+    }
+
+
+@register_calc(
+    "lo_ibo",
+    category="prop",
+    tags=("prop", "localization"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=32,
+)
+def calc_lo_ibo(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Intrinsic bond orbital localization on occupied B3LYP orbitals."""
+    mf = _make_mf(mol, "b3lyp").run()
+    occ_c = np.asarray(mf.mo_coeff, dtype=np.float64)[:, np.asarray(mf.mo_occ) > 0]
+    lo = gdft.lo.IBO(mol, occ_c).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(lo.converged),
+        "iters": int(lo.iters),
+        "nocc": int(occ_c.shape[1]),
+    }
+
+
+@register_calc(
+    "sym_b3lyp",
+    category="prop",
+    tags=("prop", "symmetry"),
+    applies=lambda m: m.natm <= 24 and "pbc" not in m.tags and "ecp" not in m.tags,
+    cost_rank=28,
+)
+def calc_sym_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Point-group symmetry detection paired with B3LYP SCF."""
+    gpname, _orig, _axes = gdft.symm.detect_symm(mol)
+    mf = _make_mf(mol, "b3lyp").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "point_group": str(gpname),
+    }
+
+
+@register_calc(
+    "dcg_4c",
+    category="rel",
+    tags=("rel", "gaunt"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 3 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=70,
+)
+def calc_dcg_4c(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Four-component Dirac-Coulomb-Gaunt SCF via gdft.x2c.dcb_scf."""
+    res = gdft.x2c.dcb_scf(mol, with_gaunt=True, nthreads=2)
+    return {
+        "energy_ha": float(res["e_tot"]),
+        "converged": bool(res["converged"]),
+        "n2c": int(res["n2c"]),
+    }
+
+
+@register_calc(
+    "dcb_breit_4c",
+    category="rel",
+    tags=("rel", "breit"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 3 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=78,
+)
+def calc_dcb_breit_4c(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Four-component Dirac-Coulomb-Breit SCF via gdft.x2c.dcb_scf."""
+    res = gdft.x2c.dcb_scf(mol, with_breit=True, nthreads=2)
+    return {
+        "energy_ha": float(res["e_tot"]),
+        "converged": bool(res["converged"]),
+        "n2c": int(res["n2c"]),
+    }
+
+
+@register_calc(
+    "pbc_gto_scf",
+    category="pbc",
+    tags=("pbc", "gto"),
+    applies=lambda m: "pbc" in m.tags and bool(m.extra.get("gto_pbc")),
+    cost_rank=54,
+)
+def calc_pbc_gto_scf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Periodic Gaussian-basis k-point Hartree-Fock SCF."""
+    from gdft.pbc.scf import KRHF
+
+    cell = _pbc_cell(spec, basis="sto-3g")
+    mf = KRHF(cell, kpts=cell.make_kpts([2, 2, 2])).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+    }
+
+
+@register_calc(
+    "pbc_mp2",
+    category="pbc",
+    tags=("pbc", "mp2"),
+    applies=lambda m: "pbc" in m.tags and bool(m.extra.get("gto_pbc")),
+    cost_rank=62,
+)
+def calc_pbc_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Periodic k-point DF-MP2 correlation energy."""
+    from gdft.pbc.mp import KMP2
+    from gdft.pbc.scf import KRHF
+
+    cell = _pbc_cell(spec, basis="sto-3g")
+    mf = KRHF(cell, kpts=cell.make_kpts([2, 2, 2])).run()
+    mp = KMP2(mf).run()
+    return {
+        "energy_ha": float(mp.e_tot),
+        "e_corr_ha": float(mp.e_corr),
+        "converged": bool(mp.converged),
+    }
+
+
+@register_calc(
+    "qcschema_roundtrip",
+    category="interop",
+    tags=("interop", "qcschema"),
+    applies=lambda m: m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags,
+    cost_rank=26,
+)
+def calc_qcschema_roundtrip(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """In-memory MolSSI QCSchema molecule export, reload, and AtomicInput execution."""
+    mol_dict = gdft.qcschema.qcschema_mol(mol)
+    reloaded = gdft.qcschema.qcschema_load_mol(mol_dict, basis=mol.basis)
+    out = gdft.qcschema.compute(
+        {
+            "molecule": mol_dict,
+            "driver": "energy",
+            "model": {"method": "pbe", "basis": mol.basis},
+        }
+    )
+    return {
+        "energy_ha": float(out["return_result"]),
+        "success": bool(out["success"]),
+        "natm_rt": int(reloaded.natm),
     }

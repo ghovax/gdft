@@ -358,7 +358,7 @@ def test_in_memory_cell_oracle() -> None:
     assert res_dip.metrics.get("dip_debye", 0.0) > 1.0
 
 
-def test_cycle2_pyscf_oracles_registered() -> None:
+def test_matrix_pyscf_oracles() -> None:
     """All derived-quantity PySCF oracles (NMR, polar, PCM grad/freq, MP2 freq, ASE opt) are wired."""
     from matrix.calculations import CALCULATIONS
 
@@ -442,8 +442,8 @@ def test_zero_duplicate_molecules() -> None:
     }
 
 
-def test_c14_massive_registry() -> None:
-    """Verify all Cycle 8-13 calculation types and new stress systems are registered."""
+def test_matrix_registry_full() -> None:
+    """Verify all calculation categories and stress systems are registered."""
     mol_names = {m.name for m in MOLECULES}
     for req_mol in (
         "hbr",
@@ -485,13 +485,46 @@ def test_c14_massive_registry() -> None:
         "ad_basis",
         "mlxc_exhf",
         "trexio_roundtrip",
+        "vcd_b3lyp",
+        "roa_b3lyp",
+        "vscf_vci",
+        "td_hess_b3lyp",
+        "diel_b3lyp",
+        "grad_ccsd",
+        "eom_ip_ccsd",
+        "eom_ea_ccsd",
+        "cas_dmrg",
+        "cas_shci",
+        "neo_dft",
+        "rism3d_pbe",
+        "cosmo_rs_pbe",
+        "gcdft_pbe",
+        "fmo_pbe",
+        "oniom_pbe",
+        "instanton_pbe",
+        "neb_pbe",
+        "aims_ci",
+        "mode_track_pbe",
+        "aimd_nvt",
+        "nbo_b3lyp",
+        "pop_ext_b3lyp",
+        "lo_ibo",
+        "sym_b3lyp",
+        "dcg_4c",
+        "dcb_breit_4c",
+        "pbc_gto_scf",
+        "pbc_mp2",
+        "qcschema_roundtrip",
     ):
         assert req_calc in calc_names, f"missing calculation: {req_calc}"
 
-    assert len(CALCULATIONS) >= 98
+    assert len(CALCULATIONS) >= 136
+    by_name = {c.name: c for c in CALCULATIONS}
+    assert by_name["sp_pbe0_d3bj"].category == "scf"
+    assert all("noncovalent" not in m.tags for m in MOLECULES)
 
 
-def test_c14_in_memory_dispatch() -> None:
+def test_matrix_mem_dispatch() -> None:
     """Verify fast in-memory dispatch across relativistic, PBC, spec, multiscale, AD, ML-XC, interop."""
     checks = [
         ("hbr", "dcb_4c", "sto-3g"),
@@ -525,8 +558,8 @@ def test_c14_in_memory_dispatch() -> None:
         assert res.peak_rss_mb > 0.0
 
 
-def test_style_368_compliance() -> None:
-    """Verify zero #368 style violations across all matrix sources and tests."""
+def test_matrix_style_gate() -> None:
+    """Verify zero repository naming and comment style violations across matrix sources and tests."""
     import re
 
     root = Path(__file__).resolve().parents[2]
@@ -555,4 +588,4 @@ def test_style_368_compliance() -> None:
                 hits.append(f"NUMC {p.name}:{i}")
             if ban_re.search(line):
                 hits.append(f"BAN {p.name}:{i}")
-    assert hits == [], f"#368 style violations: {hits}"
+    assert hits == [], f"style violations: {hits}"

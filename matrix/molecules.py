@@ -1756,7 +1756,7 @@ O    1.390000  -1.390000   0.000000
 H    1.440000  -0.420000   0.000000
 H    1.810000  -1.620000  -0.830000
 """,
-        tags=frozenset(("closed_shell", "cluster", "hbond", "noncovalent")),
+        tags=frozenset(("closed_shell", "cluster", "hbond", "nc")),
         description="Cyclic S4-symmetric water tetramer (H2O)4 cooperative hydrogen-bond cluster",
     ),
     MoleculeSpec(
@@ -1830,7 +1830,7 @@ H   -2.177000  -1.249000   3.450000
 H   -0.044000  -2.492000   3.450000
 """,
         tags=frozenset(
-            ("aromatic", "closed_shell", "dimer", "noncovalent", "organic", "pi_stack")
+            ("aromatic", "closed_shell", "dimer", "nc", "organic", "pi_stack")
         ),
         description="Parallel-displaced pi-stacked naphthalene dimer (C10H8)2 dispersion complex",
     ),
