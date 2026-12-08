@@ -40,7 +40,7 @@ def _c6h6_mol(basis: str = "sto-3g") -> gdft.gto.Mole:
     return gdft.M(atom=_C6H6_ATOM, basis=basis)
 
 
-# 1. gdft.units: CODATA constants + pint & fallback round-trip < 1e-14
+# gdft.units: CODATA constants + pint & fallback round-trip < 1e-14
 
 
 def test_units_codata_roundtrip() -> None:
@@ -112,7 +112,7 @@ def test_units_codata_roundtrip() -> None:
         np.testing.assert_allclose(arr_rt, arr, rtol=1e-14, atol=1e-15)
 
 
-def test_units_pint_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_units_pint_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     if units.has_pint():
         for u in (
             "angstrom",
@@ -148,7 +148,7 @@ def test_units_pint_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
         units.to_au(1.0, "not_a_real_unit_xyz")
 
 
-# 2. TREXIO (text & HDF5) and Molden export/import on H2O and C6H6
+# TREXIO (text & HDF5) and Molden export/import on H2O and C6H6
 
 
 @pytest.mark.parametrize(
@@ -159,7 +159,7 @@ def test_units_pint_and_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
         (_c6h6_mol, "sto-3g", False),
     ],
 )
-def test_trexio_text_and_hdf5_roundtrip(mol_fn: Any, basis: str, cart: bool) -> None:
+def test_trexio_hdf5_roundtrip(mol_fn: Any, basis: str, cart: bool) -> None:
     mol = mol_fn(basis, cart=cart) if mol_fn is _h2o_mol else mol_fn(basis)
     mf = scf.RHF(mol, nthreads=2).run()
     assert mf.converged
@@ -214,7 +214,7 @@ def test_trexio_text_and_hdf5_roundtrip(mol_fn: Any, basis: str, cart: bool) -> 
         (_c6h6_mol, "sto-3g", False, "[5D]"),
     ],
 )
-def test_molden_roundtrip_spherical_and_cartesian(
+def test_molden_sph_cart_roundtrip(
     mol_fn: Any, basis: str, cart: bool, tag: str
 ) -> None:
     mol = mol_fn(basis, cart=cart) if mol_fn is _h2o_mol else mol_fn(basis)
@@ -243,7 +243,7 @@ def test_molden_roundtrip_spherical_and_cartesian(
     assert tr_ds == pytest.approx(float(mol.nelectron), abs=1e-12)
 
 
-def test_unrestricted_trexio_and_molden_roundtrip() -> None:
+def test_unrestricted_trexio_molden() -> None:
     mol = _h2o_mol("sto-3g", charge=1, spin=1)
     mf = scf.UHF(mol, nthreads=2).run()
     assert mf.converged
@@ -268,7 +268,7 @@ def test_unrestricted_trexio_and_molden_roundtrip() -> None:
     )
 
 
-# 3. PLUMED C-ABI hook + analytic CV/bias FD verification
+# PLUMED C-ABI hook + analytic CV/bias FD verification
 
 
 def _fd_bias_force(
@@ -366,7 +366,7 @@ def test_plumed_hook_bias_forces_vs_fd() -> None:
     assert f_tot[1, 1] == pytest.approx(-(ep - em) / (2.0 * eps), abs=1e-6)
 
 
-# 4. Zero-overhead i-PI socket protocol driver over in-memory socketpair
+# Zero-overhead i-PI socket protocol driver over in-memory socketpair
 
 
 def _recv_exact(sock: socket.socket, n: int) -> bytes:
@@ -378,7 +378,7 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
     return bytes(buf)
 
 
-def test_ipi_socket_driver_h2o_end_to_end() -> None:
+def test_ipi_socket_driver_h2o() -> None:
     mol = _h2o_mol("sto-3g")
     base_coords = mol.atom_coords(unit="Bohr")
     geoms = [
@@ -416,7 +416,7 @@ def test_ipi_socket_driver_h2o_end_to_end() -> None:
     th.start()
 
     try:
-        # 1. Handshake STATUS -> NEEDINIT -> INIT -> STATUS -> READY
+        # Handshake STATUS -> NEEDINIT -> INIT -> STATUS -> READY
         srv_sock.sendall(b"STATUS      ")
         assert _recv_exact(srv_sock, 12) == b"NEEDINIT    "
         init_msg = b"gdft-bead-0"
@@ -426,7 +426,7 @@ def test_ipi_socket_driver_h2o_end_to_end() -> None:
         srv_sock.sendall(b"STATUS      ")
         assert _recv_exact(srv_sock, 12) == b"READY       "
 
-        # 2. Evaluate both displaced H2O geometries over binary wire protocol
+        # Evaluate both displaced H2O geometries over binary wire protocol
         for xyz in geoms:
             srv_sock.sendall(
                 b"POSDATA     "

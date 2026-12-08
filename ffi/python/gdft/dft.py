@@ -278,10 +278,12 @@ class _KSBase(_SCFBase):
         """Attach a custom Python/ML-XC functional callback (PySCF-compatible)."""
         return define_xc_(self, eval_xc, xctype=xctype, hyb=hyb, rsh=rsh, raw_sigma=raw_sigma)
 
-    def _to_c_cfg(self) -> tuple[ffi.gdft_scf_cfg, list[Any]]:
+    def _c_cfg(self) -> tuple[ffi.gdft_scf_cfg, list[Any]]:
         if self.grids.level > 0:
             self.grid_level = int(self.grids.level)
-        return super()._to_c_cfg()
+        return super()._c_cfg()
+
+    _to_c_cfg = _c_cfg
 
 
 class RKS(_KSBase):
@@ -557,14 +559,14 @@ def _run_custom_xc_job(
 ) -> tuple[ffi.gdft_res, np.ndarray | None, ffi.gdft_ckpt]:
     """Execute C11 gdft_job_run with a Python/ML custom XC functional callback (strictly in memory)."""
     from ._bridge import require_lib_g16
-    from .interop import _init_c_job_from_mf
+    from .interop import _c_job_mf
 
     cfg: _CustomXCConfig = mf._custom_xc  # type: ignore[assignment]
     # Build a template C11 job using built-in PBE route, then swap in GDFT_XC_CUSTOM
     saved_xc = mf.xc
     mf.xc = "pbe"
     try:
-        job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=1)
+        job, _inp, func, _buf = _c_job_mf(mf, nthreads=1)
     finally:
         mf.xc = saved_xc
 

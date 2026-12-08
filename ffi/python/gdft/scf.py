@@ -141,7 +141,7 @@ class _SCFBase:
             ffi.LIB_GDFT.gdft_mf_res_free(ctypes.byref(res))
             self._c_res = None
 
-    def _to_c_cfg(self) -> tuple[ffi.gdft_scf_cfg, list[Any]]:
+    def _c_cfg(self) -> tuple[ffi.gdft_scf_cfg, list[Any]]:
         cfg = ffi.gdft_scf_cfg()
         require_lib_gdft().gdft_scf_cfg_default(ctypes.byref(cfg))
         xc_b = c_str(self.xc)
@@ -188,10 +188,12 @@ class _SCFBase:
         cfg.becke_cut = float(self.becke_cut)
         return cfg, keep
 
+    _to_c_cfg = _c_cfg
+
     def validate(self) -> None:
         """Run strict upfront C validation on mol + SCF configuration."""
-        spec, _k1 = self.mol._to_c_spec()
-        cfg, _k2 = self._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        cfg, _k2 = self._c_cfg()
         diag = ffi.gdft_diag()
         rc = require_lib_gdft().gdft_validate_scf(ctypes.byref(spec), ctypes.byref(cfg), ctypes.byref(diag))
         check_rc(rc, diag)
@@ -340,7 +342,7 @@ class _SCFBase:
         """Apply a downstream method/class factory to this mean-field object (PySCF convention)."""
         return cls(self, *args, **kwargs)
 
-    def _populate_from_c_res(self, c_res: ffi.gdft_mf_res) -> None:
+    def _load_c_res(self, c_res: ffi.gdft_mf_res) -> None:
         self._free_c_res()
         self._c_res = c_res
         self.converged = bool(c_res.converged)
@@ -386,8 +388,8 @@ class _SCFBase:
             self.validate()
             return _run_custom_xc_scf(self)
         self.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        cfg, _k2 = self._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        cfg, _k2 = self._c_cfg()
         guess_ptr = ctypes.byref(guess._c_res.ckpt) if (guess is not None and guess._c_res is not None) else None
         c_res = ffi.gdft_mf_res()
         diag = ffi.gdft_diag()
@@ -402,7 +404,7 @@ class _SCFBase:
         if rc != ffi.GDFT_OK:
             require_lib_gdft().gdft_mf_res_free(ctypes.byref(c_res))
             check_rc(rc, diag)
-        self._populate_from_c_res(c_res)
+        self._load_c_res(c_res)
         return self.e_tot
 
     scf = kernel
@@ -855,8 +857,8 @@ class _SCFBase:
     def stability(self, *, opt: bool = False) -> tuple[int, float]:
         """Check wavefunction stability (and optionally re-optimize with opt=True)."""
         self.validate()
-        spec, _k1 = self.mol._to_c_spec()
-        cfg, _k2 = self._to_c_cfg()
+        spec, _k1 = self.mol._c_spec()
+        cfg, _k2 = self._c_cfg()
         scfg = ffi.gdft_stab_cfg()
         scfg.opt_wfn = 1 if opt else 0
         mf_ptr = ctypes.byref(self._c_res) if self._c_res is not None else None
@@ -879,7 +881,7 @@ class _SCFBase:
             new_mf = ffi.gdft_mf_res()
             ctypes.memmove(ctypes.byref(new_mf), ctypes.byref(out.mf), ctypes.sizeof(ffi.gdft_mf_res))
             ctypes.memset(ctypes.byref(out.mf), 0, ctypes.sizeof(ffi.gdft_mf_res))
-            self._populate_from_c_res(new_mf)
+            self._load_c_res(new_mf)
         require_lib_gdft().gdft_stab_res_free(ctypes.byref(out))
         return unstable, eig
 

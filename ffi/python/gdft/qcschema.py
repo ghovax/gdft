@@ -12,7 +12,7 @@ from .errors import GDFTValidationError
 from .gto import Mole
 
 
-def mol_to_qcschema(mol: Mole) -> dict[str, Any]:
+def qcschema_mol(mol: Mole) -> dict[str, Any]:
     """Export a gdft.gto.Mole to a MolSSI QCSchema Molecule dictionary (coordinates in Bohr)."""
     mol._ensure_built()
     coords = np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64).reshape(-1).tolist()
@@ -26,7 +26,7 @@ def mol_to_qcschema(mol: Mole) -> dict[str, Any]:
     }
 
 
-def mol_from_qcschema(mol_dict: dict[str, Any], *, basis: str = "def2-svp") -> Mole:
+def qcschema_load_mol(mol_dict: dict[str, Any], *, basis: str = "def2-svp") -> Mole:
     """Build a gdft.gto.Mole from a MolSSI QCSchema Molecule dictionary (coordinates in Bohr)."""
     symbols = mol_dict.get("symbols")
     geom = mol_dict.get("geometry")
@@ -51,7 +51,7 @@ def compute(atomic_input: dict[str, Any] | str) -> dict[str, Any]:
     method = str(model.get("method", "hf")).strip().lower()
     basis = str(model.get("basis", "def2-svp")).strip()
     keywords = dict(inp.get("keywords") or {})
-    mol = mol_from_qcschema(inp["molecule"], basis=basis)
+    mol = qcschema_load_mol(inp["molecule"], basis=basis)
 
     nthreads = int(keywords.get("nthreads", 0))
     if method in ("hf", "rhf", "uhf", "rohf", "mp2", "ccsd", "ccsd(t)"):
@@ -114,7 +114,7 @@ def compute(atomic_input: dict[str, Any] | str) -> dict[str, Any]:
         "schema_version": 1,
         "driver": driver,
         "model": {"method": model.get("method", "hf"), "basis": basis},
-        "molecule": mol_to_qcschema(mol),
+        "molecule": qcschema_mol(mol),
         "keywords": keywords,
         "return_result": ret,
         "properties": props,
@@ -123,4 +123,7 @@ def compute(atomic_input: dict[str, Any] | str) -> dict[str, Any]:
     }
 
 
-__all__ = ["compute", "mol_from_qcschema", "mol_to_qcschema"]
+mol_to_qcschema = qcschema_mol
+mol_from_qcschema = qcschema_load_mol
+
+__all__ = ["compute", "qcschema_load_mol", "qcschema_mol"]

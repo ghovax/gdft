@@ -178,7 +178,7 @@ class Mole:
                 raise GDFTValidationError(f"unknown Mole keyword '{k}'", code=ffi.GDFT_ERR_PARAM, field=k)
 
         self._z, self._xyz_bohr, self._ghost = _parse_atoms(self.atom, self.unit)
-        spec, _keep = self._to_c_spec()
+        spec, _keep = self._c_spec()
         diag = ffi.gdft_diag()
         rc = require_lib_gdft().gdft_validate_mol(ctypes.byref(spec), ctypes.byref(diag))
         check_rc(rc, diag)
@@ -202,7 +202,7 @@ class Mole:
         if not self._built:
             self.build()
 
-    def _to_c_spec(self) -> tuple[ffi.gdft_mol_spec, list[Any]]:
+    def _c_spec(self) -> tuple[ffi.gdft_mol_spec, list[Any]]:
         z_arr = np.ascontiguousarray(self._z, dtype=np.int32)
         xyz_arr = np.ascontiguousarray(self._xyz_bohr, dtype=np.float64)
         ghost_arr = np.ascontiguousarray(self._ghost, dtype=np.int32)
@@ -245,6 +245,8 @@ class Mole:
                     spec.tv[3 * i + j] = float(lat[i, j])
 
         return spec, keep
+
+    _to_c_spec = _c_spec
 
     def __repr__(self) -> str:
         if not self._built:

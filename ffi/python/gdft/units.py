@@ -283,7 +283,7 @@ def _as_numeric(val: Any) -> tuple[float | np.ndarray, bool]:
     return float(val), False
 
 
-def _pint_to_au(val: Any, unit_hint: str | None = None) -> float | np.ndarray:
+def _pint_au(val: Any, unit_hint: str | None = None) -> float | np.ndarray:
     """Convert a pint.Quantity to atomic units using exact CODATA table when matched."""
     ureg = _get_ureg()
     mag, is_arr = _as_numeric(val.magnitude)
@@ -330,7 +330,7 @@ def to_au(val: Any, unit: str | None = None) -> float | np.ndarray:
     if _is_quantity_like(val):
         if isinstance(val, Quantity):
             return to_au(val.magnitude, val.units)
-        return _pint_to_au(val, unit_hint=unit)
+        return _pint_au(val, unit_hint=unit)
 
     num, is_arr = _as_numeric(val)
     if unit is None:
@@ -345,7 +345,7 @@ def to_au(val: Any, unit: str | None = None) -> float | np.ndarray:
     ureg = _get_ureg()
     if ureg is not None:
         q = ureg.Quantity(num, str(unit))
-        return _pint_to_au(q)
+        return _pint_au(q)
     raise ValueError(f"Unknown unit: {unit!r}")
 
 

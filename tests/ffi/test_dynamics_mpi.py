@@ -429,7 +429,7 @@ def _tully1_eval(
     return e, g, np.array([[0.0, d01], [-d01, 0.0]], dtype=np.float64)
 
 
-def test_fssh_rk4_norm_and_hops() -> None:
+def test_fssh_rk4_norm_hops() -> None:
     """Tully FSSH preserves RK4 norm |sum|c_k|^2 - 1| < 1e-12, conserves energy across hops and frustrated hops."""
     lib = _lib()
 
@@ -459,7 +459,7 @@ def test_fssh_rk4_norm_and_hops() -> None:
     mass_amu = np.array([2000.0 / 1822.888486209], dtype=np.float64)  # 2000 a.u.
     xyz0 = np.array([-5.0, 0.0, 0.0], dtype=np.float64)
 
-    # 1. Pure RK4 norm conservation (edc_c = -1.0 disables decoherence) with -75 Ha energy offset
+    # Pure RK4 norm conservation (edc_c = -1.0 disables decoherence) with -75 Ha energy offset
     vel_hi = np.array([15.0 / 2000.0, 0.0, 0.0], dtype=np.float64)
     pops = np.zeros(2, dtype=np.float64)
     cfg = ffi.gdft_fssh_cfg(
@@ -492,7 +492,7 @@ def test_fssh_rk4_norm_and_hops() -> None:
     )
     assert res.max_edrift < 1e-5, f"FSSH energy drift {res.max_edrift:.3e}"
 
-    # 2. Frustrated-hop reflection: low kinetic energy (E_kin = 0.004 Ha < gap 0.02 Ha)
+    # Frustrated-hop reflection: low kinetic energy (E_kin = 0.004 Ha < gap 0.02 Ha)
     vel_lo = np.array([4.0 / 2000.0, 0.0, 0.0], dtype=np.float64)
     frust_total = 0
     for seed in range(1, 25):
@@ -583,7 +583,7 @@ def test_aims_spawning() -> None:
     assert np.all(pops >= -1e-12)
 
 
-def test_mpi_comm_partition_and_collectives() -> None:
+def test_mpi_comm_collectives() -> None:
     """gdft_comm_t world, partition_range, bcast, barrier, and allreduce_sum match exact semantics."""
     lib = _lib()
     world = lib.gdft_comm_world()

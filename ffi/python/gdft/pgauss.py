@@ -36,7 +36,7 @@ def _arena():
         ffi.LIB_GDFT.pg_arena_free(arena)
 
 
-def _to_python(arena: Any, value: Any, source: Any) -> Any:
+def _py_val(arena: Any, value: Any, source: Any) -> Any:
     """Decode a pg_val tree into plain JSON-serializable Python objects."""
     if not value:
         raise ValueError(f"pgauss cannot read {source}")
@@ -55,14 +55,14 @@ def parse_log(text: str) -> dict[str, Any]:
     raw = text.encode("utf-8")
     with _arena() as arena:
         val = ffi.LIB_GDFT.pg_parse_log(arena, raw, len(raw), None, None)
-        return _to_python(arena, val, "the log text")
+        return _py_val(arena, val, "the log text")
 
 
 def read_log(path: str | os.PathLike[str]) -> dict[str, Any]:
     """Read and parse a Gaussian log file into a structured dict."""
     with _arena() as arena:
         val = ffi.LIB_GDFT.pg_read_log(arena, _encode_path(path), None)
-        return _to_python(arena, val, path)
+        return _py_val(arena, val, path)
 
 
 def parse_fchk(text: str) -> dict[str, Any]:
@@ -71,7 +71,7 @@ def parse_fchk(text: str) -> dict[str, Any]:
     with _arena() as arena:
         fchk = ffi.LIB_GDFT.pg_fchk_parse(arena, raw, len(raw))
         val = ffi.LIB_GDFT.pg_fchk_value(arena, fchk) if fchk else None
-        return _to_python(arena, val, "the fchk text")
+        return _py_val(arena, val, "the fchk text")
 
 
 def read_fchk(path: str | os.PathLike[str]) -> dict[str, Any]:
@@ -79,7 +79,7 @@ def read_fchk(path: str | os.PathLike[str]) -> dict[str, Any]:
     with _arena() as arena:
         fchk = ffi.LIB_GDFT.pg_fchk_read(arena, _encode_path(path))
         val = ffi.LIB_GDFT.pg_fchk_value(arena, fchk) if fchk else None
-        return _to_python(arena, val, path)
+        return _py_val(arena, val, path)
 
 
 def parse_cube(text: str) -> dict[str, Any]:
@@ -88,7 +88,7 @@ def parse_cube(text: str) -> dict[str, Any]:
     with _arena() as arena:
         cube = ffi.LIB_GDFT.pg_cube_parse(arena, raw, len(raw))
         val = ffi.LIB_GDFT.pg_cube_value(arena, cube) if cube else None
-        return _to_python(arena, val, "the cube text")
+        return _py_val(arena, val, "the cube text")
 
 
 def read_cube(path: str | os.PathLike[str]) -> dict[str, Any]:
@@ -96,7 +96,7 @@ def read_cube(path: str | os.PathLike[str]) -> dict[str, Any]:
     with _arena() as arena:
         cube = ffi.LIB_GDFT.pg_cube_read(arena, _encode_path(path))
         val = ffi.LIB_GDFT.pg_cube_value(arena, cube) if cube else None
-        return _to_python(arena, val, path)
+        return _py_val(arena, val, path)
 
 
 def parse_gjf(text: str) -> dict[str, Any]:
@@ -104,7 +104,7 @@ def parse_gjf(text: str) -> dict[str, Any]:
     raw = text.encode("utf-8")
     with _arena() as arena:
         val = ffi.LIB_GDFT.pg_parse_gjf(arena, raw, len(raw))
-        jobs = _to_python(arena, val, "the gjf text")
+        jobs = _py_val(arena, val, "the gjf text")
         return {"jobs": jobs}
 
 
@@ -112,7 +112,7 @@ def read_gjf(path: str | os.PathLike[str]) -> dict[str, Any]:
     """Read and parse a Gaussian input (.gjf) file into linked jobs."""
     with _arena() as arena:
         val = ffi.LIB_GDFT.pg_read_gjf(arena, _encode_path(path))
-        jobs = _to_python(arena, val, path)
+        jobs = _py_val(arena, val, path)
         return {"jobs": jobs}
 
 
@@ -123,9 +123,9 @@ def parse_route(route: str) -> dict[str, Any]:
         req_val = ffi.LIB_GDFT.pg_request(arena, raw)
         kw_val = ffi.LIB_GDFT.pg_route_keywords(arena, raw)
         sec_val = ffi.LIB_GDFT.pg_route_sections(arena, raw)
-        req = _to_python(arena, req_val, "the route")
-        req["keywords"] = _to_python(arena, kw_val, "the route keywords")
-        req["sections"] = _to_python(arena, sec_val, "the route sections")
+        req = _py_val(arena, req_val, "the route")
+        req["keywords"] = _py_val(arena, kw_val, "the route keywords")
+        req["sections"] = _py_val(arena, sec_val, "the route sections")
         return req
 
 
@@ -134,14 +134,14 @@ def parse_sdf(text: str) -> list[dict[str, Any]]:
     raw = text.encode("utf-8")
     with _arena() as arena:
         val = ffi.LIB_GDFT.pg_parse_sdf(arena, raw, len(raw))
-        return _to_python(arena, val, "the sdf text")
+        return _py_val(arena, val, "the sdf text")
 
 
 def read_sdf(path: str | os.PathLike[str]) -> list[dict[str, Any]]:
     """Read and parse an SDF or Molfile."""
     with _arena() as arena:
         val = ffi.LIB_GDFT.pg_read_sdf(arena, _encode_path(path))
-        return _to_python(arena, val, path)
+        return _py_val(arena, val, path)
 
 
 def parse_symmetry(fchk_text: str, tolerance: float = 0.0) -> dict[str, Any]:
@@ -150,7 +150,7 @@ def parse_symmetry(fchk_text: str, tolerance: float = 0.0) -> dict[str, Any]:
     with _arena() as arena:
         fchk = ffi.LIB_GDFT.pg_fchk_parse(arena, raw, len(raw))
         val = ffi.LIB_GDFT.pg_symmetry_value(arena, fchk, float(tolerance)) if fchk else None
-        return _to_python(arena, val, "the fchk text")
+        return _py_val(arena, val, "the fchk text")
 
 
 def symmetry(path: str | os.PathLike[str], tolerance: float = 0.0) -> dict[str, Any]:
@@ -158,4 +158,4 @@ def symmetry(path: str | os.PathLike[str], tolerance: float = 0.0) -> dict[str, 
     with _arena() as arena:
         fchk = ffi.LIB_GDFT.pg_fchk_read(arena, _encode_path(path))
         val = ffi.LIB_GDFT.pg_symmetry_value(arena, fchk, float(tolerance)) if fchk else None
-        return _to_python(arena, val, path)
+        return _py_val(arena, val, path)

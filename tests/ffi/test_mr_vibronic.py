@@ -156,7 +156,7 @@ def test_xms_caspt2_closed_shell_active_limits() -> None:
     assert abs(float(e_vir[0]) - e_mp2_ref) < 1e-10
 
 
-def test_xms_caspt2_native_gdft_scf_end_to_end() -> None:
+def test_xms_caspt2_native_scf() -> None:
     """End-to-end XMSCASPT2(gdft.scf.RHF(mol).run()) matches PySCF MP2 within DF-SCF tolerance."""
     pmol = pgto.M(atom=_H2O, basis="sto-3g", verbose=0)
     pmf = pscf.RHF(pmol).set(conv_tol=1e-12).run()
@@ -190,7 +190,7 @@ def test_xms_caspt2_state_rotation_invariance() -> None:
     assert np.allclose(xms_id.xms_rot.T @ xms_id.xms_rot, np.eye(3), atol=1e-12)
 
 
-def test_xms_caspt2_lif_avoided_crossing_and_shifts() -> None:
+def test_xms_caspt2_lif_shifts() -> None:
     """XMS-CASPT2 produces smooth potential curves across the LiF ionic-covalent crossing."""
     radii = [2.0, 2.5, 3.0, 3.5, 4.0, 5.0]
     e0_list, e1_list = [], []
@@ -301,7 +301,7 @@ def test_vibronic_huang_rhys_analytic(huang_rhys: float) -> None:
         lib.gdft_vib_spec_res_free(ctypes.byref(res))
 
 
-def test_vibronic_distorted_and_multimode_completeness() -> None:
+def test_vibronic_multimode_complete() -> None:
     """Distorted 1D and Duschinsky-rotated 3D harmonic oscillators obey exact completeness sum rule (< 1e-10)."""
     lib = _vib_lib()
 
@@ -383,7 +383,7 @@ def test_vibronic_distorted_and_multimode_completeness() -> None:
         lib.gdft_vib_spec_res_free(ctypes.byref(res3))
 
 
-def test_vibronic_ht_spectra_and_isc_ic_rates() -> None:
+def test_vibronic_ht_isc_ic() -> None:
     """Verify Herzberg-Teller analytic intensity, abs/emi mirror symmetry, and exact Fermi Golden Rule ISC/IC rates."""
     lib = _vib_lib()
     omega = 0.005

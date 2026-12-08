@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from gdft import ad, gto, scf
 from gdft._bridge import require_lib_g16, require_lib_gdft
-from gdft.interop import _init_c_job_from_mf
+from gdft.interop import _c_job_mf
 from gdft.x2c import cvs_eom_ccsd
 
 
@@ -53,7 +53,7 @@ def _call_rixs(
         ctypes.POINTER(ctypes.c_double),
     ]
     fn.restype = ctypes.c_int
-    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nthreads)
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
         job.scf_err = conv_tol
         job.cc_tol = conv_tol

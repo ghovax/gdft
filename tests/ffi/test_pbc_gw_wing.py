@@ -50,7 +50,7 @@ def _cell_eps00_bare(cell: Cell) -> float:
     return float(np.trace(df.eps_inf) / 3.0)
 
 
-def _freqs_from_fc(fc: np.ndarray, masses: np.ndarray) -> np.ndarray:
+def _fc_freqs(fc: np.ndarray, masses: np.ndarray) -> np.ndarray:
     """Diagonalize a Hermitian force-constant matrix (Ha/bohr^2) to phonon frequencies (cm^-1)."""
     inv_sm = np.repeat(1.0 / np.sqrt(masses * _AMU_ME), 3)
     dyn = fc * np.outer(inv_sm, inv_sm)
@@ -146,7 +146,7 @@ def test_gw_bse_nk_convergence_3d() -> None:
     assert abs(bse_e1s[2] - bse_e1s[1]) < abs(bse_e1s[1] - bse_e1s[0])
 
 
-def test_dfpt_3d_dispersion_symmetries_and_asr() -> None:
+def test_dfpt_3d_disp_asr() -> None:
     """Verify 3D DFPT along G -> X -> L: ASR < 1e-14, Hermiticity < 1e-12, time-reversal < 1e-12, FD at Gamma."""
     a = 6.0
     cell = Cell(
@@ -210,12 +210,12 @@ def test_dfpt_3d_dispersion_symmetries_and_asr() -> None:
                     s = sum(fc_fd[3 * ia + ax, 3 * ib + bx] for ib in range(cell.natm))
                     fc_fd[3 * ia + ax, 3 * ia + bx] -= s
     fc_fd = 0.5 * (fc_fd + fc_fd.T)
-    f_fd = _freqs_from_fc(fc_fd, masses)
+    f_fd = _fc_freqs(fc_fd, masses)
     max_df = float(np.max(np.abs(dfpt.freqs_cm[0] - f_fd)))
     assert max_df < 1e-4, f"DFPT vs FD Gamma error = {max_df:.3e} cm^-1"
 
 
-def test_dfpt_3d_supercell_gamma_and_x_match() -> None:
+def test_dfpt_3d_supercell_gx() -> None:
     """Verify C11 Wigner-Seitz IFC 3D dispersion matches direct supercell FD at Gamma and X (< 1e-4 cm^-1)."""
     # 3D He cubic cell (a = 6.0 bohr): direct 2x1x1 supercell FD for Gamma and zone boundary X = (0.5, 0, 0)
     a = 6.0
@@ -250,8 +250,8 @@ def test_dfpt_3d_supercell_gamma_and_x_match() -> None:
     phi_x_ref = phi00 - phi10
     phi_g_ref = np.zeros((3, 3), dtype=np.float64)
     masses = np.array([4.002602], dtype=np.float64)
-    f_g_fd = _freqs_from_fc(phi_g_ref, masses)
-    f_x_fd = _freqs_from_fc(phi_x_ref, masses)
+    f_g_fd = _fc_freqs(phi_g_ref, masses)
+    f_x_fd = _fc_freqs(phi_x_ref, masses)
 
     # Build 2x1x1 coarse q-grid and interpolate along 3D G -> X -> L via C11 gdft_pbc_ifc_build/eval_batch
     q_coarse = np.array([[0.0, 0.0, 0.0], [0.5, 0.0, 0.0]], dtype=np.float64)

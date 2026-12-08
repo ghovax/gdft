@@ -65,7 +65,7 @@ def _rotate_atoms(
     return _xyz_str(rot)
 
 
-def _run_c_adc2_from_pyscf(pmf: object, *, nstates: int, triplet: bool) -> np.ndarray:
+def _run_c_adc2_pyscf(pmf: object, *, nstates: int, triplet: bool) -> np.ndarray:
     from pyscf import lib as plib
 
     b_ao = np.ascontiguousarray(
@@ -144,7 +144,7 @@ def test_adc2_singlet_pyscf_oracle(
     padc.method_type = "ee"
     pe, _, _, _ = padc.kernel(nroots=nroots)
 
-    ge = _run_c_adc2_from_pyscf(pmf, nstates=nroots, triplet=False)
+    ge = _run_c_adc2_pyscf(pmf, nstates=nroots, triplet=False)
     err_ev = float(np.max(np.abs(ge - pe))) * HA2EV
     assert err_ev < 1e-4, f"{name} ADC(2) singlet max error {err_ev:.2e} eV >= 1e-4 eV"
 
@@ -170,12 +170,12 @@ def test_adc2_triplet_pyscf_oracle() -> None:
         [x for x in eu if np.min(np.abs(x - es)) > 1e-5][:4], dtype=np.float64
     )
 
-    ge = _run_c_adc2_from_pyscf(pmf_r, nstates=4, triplet=True)
+    ge = _run_c_adc2_pyscf(pmf_r, nstates=4, triplet=True)
     err_ev = float(np.max(np.abs(ge - et_ref))) * HA2EV
     assert err_ev < 1e-4, f"h2o ADC(2) triplet max error {err_ev:.2e} eV >= 1e-4 eV"
 
 
-def test_adc2_end_to_end_and_frozen_core() -> None:
+def test_adc2_frozen_core() -> None:
     gm = gdft.gto.M(atom=_xyz_str(H2O_XYZ), basis="def2-svp")
     gmf = gdft.scf.RHF(gm).run()
 
@@ -219,7 +219,7 @@ def test_soc_bp1e_ao_ints_vs_pyscf(
     assert float(np.max(np.abs(w_gd + w_gd.transpose(0, 2, 1)))) < 1e-15
 
 
-def test_soc_physics_el_sayed_and_heavy_atom() -> None:
+def test_soc_el_sayed_heavy() -> None:
     gm_h2o = gdft.gto.M(atom=_xyz_str(H2O_XYZ), basis="def2-svp")
     gmf_h2o = gdft.scf.RHF(gm_h2o).run()
     _, rms_h2o_bp = soc_matrix(gmf_h2o, mode="bp1e", nstates=3, tda=True)
@@ -244,7 +244,7 @@ def test_soc_physics_el_sayed_and_heavy_atom() -> None:
 
 @pytest.mark.parametrize("mode", ["bp1e", "somf"])
 @pytest.mark.parametrize("atoms", [H2O_XYZ, CH2O_XYZ, H2S_XYZ])
-def test_soc_hermitian_and_3d_rotation_invariance(
+def test_soc_hermitian_rot3d(
     mode: str, atoms: list[tuple[str, tuple[float, float, float]]]
 ) -> None:
     rmat = _rot_matrix(0.73, 1.19, -0.42)
@@ -264,7 +264,7 @@ def test_soc_hermitian_and_3d_rotation_invariance(
     assert float(np.max(np.abs(rms0 - rms1))) < 1e-10
 
 
-def test_soc_with_adc2_and_rpa() -> None:
+def test_soc_adc2_rpa() -> None:
     gm = gdft.gto.M(atom=_xyz_str(CH2O_XYZ), basis="def2-svp")
     gmf = gdft.scf.RHF(gm).run()
     s_adc = ADC2(gmf, nstates=2, singlet=True).run()

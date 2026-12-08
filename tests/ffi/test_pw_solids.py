@@ -127,7 +127,7 @@ def _al_fcc_cell(
     return lat, [("Al", (0.0, 0.0, 0.0))]
 
 
-def test_upf_v2_and_paw_xml_in_memory() -> None:
+def test_upf_v2_paw_xml() -> None:
     """Verify zero-dep in-memory UPF v2 and PAW-XML parsers."""
     si_xml = _make_upf_v2_xml("Si", 4.0, 0.50, -4.5, 0.60, 18.0, 0.55, 2.0)
     u_si = UPF.from_string(si_xml)
@@ -168,7 +168,7 @@ def test_ibz_symmetry_reduction_counts() -> None:
     assert abs(float(np.sum(w_al)) - 1.0) < 1.0e-13
 
 
-def test_si_diamond_kb_ibz_forces_stress_and_bands() -> None:
+def test_si_diamond_kb_ibz_bands() -> None:
     """Verify bulk diamond Si with nonlocal KB UPF: IBZ vs full-BZ < 1e-11 Ha, forces/stress vs FD < 1e-6."""
     si_upf = _make_upf_v2_xml("Si", 4.0, 0.50, -4.5, 0.60, 18.0, 0.55, 2.0)
     lat, atoms = _si_diamond_cell()
@@ -388,7 +388,7 @@ def test_si_diamond_kb_ibz_forces_stress_and_bands() -> None:
     assert cbm_x > vbm_gamma + 0.05 and cbm_l > vbm_gamma + 0.05
 
 
-def test_al_fcc_metal_kb_ibz_and_tetrahedron_dos() -> None:
+def test_al_fcc_kb_ibz_dos() -> None:
     """Verify bulk fcc metallic Al with nonlocal KB, IBZ reduction, Fermi-Dirac & Bloechl tetrahedron DOS."""
     al_upf = _make_upf_v2_xml("Al", 3.0, 0.65, -1.5, 0.60, 1.2, 0.65, 0.4)
     lat, atoms = _al_fcc_cell()

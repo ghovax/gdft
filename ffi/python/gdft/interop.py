@@ -33,7 +33,7 @@ _HARTREE_TO_KCAL = 627.5094740631
 _NM_TO_ANG = 10.0
 
 
-def _build_mf_from_spec(
+def _mf_spec(
     mol: Mole,
     *,
     xc: str | None = "b3lyp",
@@ -66,7 +66,7 @@ def _build_mf_from_spec(
     return mf
 
 
-def _eval_energy_and_grad(
+def _eval_grad(
     mol_template: Mole,
     coords: np.ndarray,
     *,
@@ -98,7 +98,7 @@ def _eval_energy_and_grad(
         new_mol.basis = basis
         new_mol.build()
 
-    mf = _build_mf_from_spec(
+    mf = _mf_spec(
         new_mol,
         xc=xc,
         nthreads=nthreads,
@@ -115,9 +115,7 @@ def _eval_energy_and_grad(
     return e_tot, grad_bohr * grad_scale
 
 
-# ---------------------------------------------------------------------------
 # ASE (ase.Atoms, ase.calculators)
-# ---------------------------------------------------------------------------
 
 
 def from_ase(
@@ -218,9 +216,7 @@ def ase_calculator(xc: str | None = "b3lyp", basis: str = "def2-svp", **kwargs: 
     return GDFTCalculator(xc=xc, basis=basis, **kwargs)
 
 
-# ---------------------------------------------------------------------------
 # PySCF (pyscf.gto.Mole, mf)
-# ---------------------------------------------------------------------------
 
 
 def from_pyscf(pmol: Any) -> Mole:
@@ -302,12 +298,10 @@ def to_pyscf(mol: Mole) -> Any:
     return pmol
 
 
-# ---------------------------------------------------------------------------
 # MolSSI QCSchema / QCElemental / QCEngine
-# ---------------------------------------------------------------------------
 
 
-def _qcel_to_dict(obj: Any) -> dict[str, Any]:
+def _qcel_dict(obj: Any) -> dict[str, Any]:
     """Normalize a QCSchema dict, JSON string, or QCElemental/Pydantic model to a plain dict."""
     if isinstance(obj, str):
         return dict(json.loads(obj))
@@ -329,19 +323,19 @@ def _qcel_to_dict(obj: Any) -> dict[str, Any]:
 
 def from_qcel(qcel_mol: Any, basis: str = "def2-svp") -> Mole:
     """Convert a ``qcelemental.models.Molecule`` or QCSchema dict into a built ``gdft.gto.Mole``."""
-    mol_dict = _qcel_to_dict(qcel_mol)
+    mol_dict = _qcel_dict(qcel_mol)
     geom = mol_dict.get("geometry")
     if geom is not None:
         mol_dict["geometry"] = np.asarray(geom, dtype=np.float64).reshape(-1).tolist()
     symbols = mol_dict.get("symbols")
     if symbols is not None:
         mol_dict["symbols"] = [str(s) for s in symbols]
-    return qcschema.mol_from_qcschema(mol_dict, basis=basis)
+    return qcschema.qcschema_load_mol(mol_dict, basis=basis)
 
 
 def to_qcel(mol: Mole, *, as_dict: bool = False) -> Any:
     """Export a ``gdft.gto.Mole`` to ``qcelemental.models.Molecule`` (or QCSchema dict if unavailable)."""
-    mol_dict = qcschema.mol_to_qcschema(mol)
+    mol_dict = qcschema.qcschema_mol(mol)
     if as_dict:
         return mol_dict
     try:
@@ -362,7 +356,7 @@ class QCEngineHarness:
 
     def compute(self, input_data: dict[str, Any] | str | Any, config: Any = None) -> dict[str, Any]:
         """Execute a MolSSI QCSchema AtomicInput or OptimizationInput and return a strict JSON-safe result."""
-        inp = _qcel_to_dict(input_data)
+        inp = _qcel_dict(input_data)
         ncores = None
         if config is not None:
             if isinstance(config, dict):
@@ -398,7 +392,7 @@ class QCEngineHarness:
         nthreads = int(spec_kw.get("nthreads", ncores or 0))
 
         mol = from_qcel(init_mol_raw, basis=basis)
-        mf = _build_mf_from_spec(
+        mf = _mf_spec(
             mol,
             xc=method,
             nthreads=nthreads,
@@ -411,7 +405,7 @@ class QCEngineHarness:
         opt = geomopt.Optimizer(mf, max_steps=max_steps, ts=bool(opt_kw.get("ts", False)))
         mol_eq = opt.kernel()
 
-        final_mol_dict = qcschema.mol_to_qcschema(mol_eq)
+        final_mol_dict = qcschema.qcschema_mol(mol_eq)
         final_atomic_inp: dict[str, Any] = {
             "schema_name": "qcschema_input",
             "schema_version": 1,
@@ -425,7 +419,7 @@ class QCEngineHarness:
         return {
             "schema_name": "qcschema_optimization_output",
             "schema_version": 1,
-            "initial_molecule": qcschema.mol_to_qcschema(mol),
+            "initial_molecule": qcschema.qcschema_mol(mol),
             "final_molecule": final_mol_dict,
             "input_specification": {
                 "schema_name": "qcschema_input",
@@ -442,9 +436,7 @@ class QCEngineHarness:
         }
 
 
-# ---------------------------------------------------------------------------
 # RDKit (rdkit.Chem.Mol)
-# ---------------------------------------------------------------------------
 
 
 def from_rdkit(
@@ -512,9 +504,7 @@ def to_rdkit(mol: Mole) -> Any:
     return out
 
 
-# ---------------------------------------------------------------------------
 # Pymatgen (pymatgen.core.Molecule / Structure)
-# ---------------------------------------------------------------------------
 
 
 def _pmg_site_symbol(site_or_species: Any) -> str:
@@ -588,9 +578,7 @@ def to_pymatgen(mol: Mole) -> Any:
     return Molecule(species, coords_ang, charge=int(mol.charge), spin_multiplicity=int(mol.spin) + 1)
 
 
-# ---------------------------------------------------------------------------
 # MDTraj / MDAnalysis / OpenMM
-# ---------------------------------------------------------------------------
 
 
 def _element_symbol(atom: Any) -> str:
@@ -680,7 +668,7 @@ def from_mdanalysis(
     ).build()
 
 
-def _openmm_positions_to_angstrom(positions: Any) -> np.ndarray:
+def _openmm_pos_ang(positions: Any) -> np.ndarray:
     """Convert OpenMM Quantity/Vec3/ndarray positions into an (N, 3) float64 array in Angstrom."""
     scale = _NM_TO_ANG  # OpenMM default internal length unit is nanometer
     raw = positions
@@ -732,7 +720,7 @@ def from_openmm(
     """Convert an OpenMM ``Topology`` and ``positions`` (Quantity in nm/Angstrom or Vec3 list) into ``Mole``."""
     atoms_attr = topology.atoms
     atoms_list = list(atoms_attr() if callable(atoms_attr) else atoms_attr)
-    xyz_ang = _openmm_positions_to_angstrom(positions)
+    xyz_ang = _openmm_pos_ang(positions)
     if len(atoms_list) != len(xyz_ang):
         raise GDFTValidationError("OpenMM topology atom count does not match positions length", field="atom")
 
@@ -747,9 +735,7 @@ def from_openmm(
     ).build()
 
 
-# ---------------------------------------------------------------------------
 # cclib (ccData-compatible schema)
-# ---------------------------------------------------------------------------
 
 
 def to_cclib(mf_or_g16_res: _SCFBase | g16.G16Result, *, as_dict: bool = False) -> Any:
@@ -834,9 +820,7 @@ def to_cclib(mf_or_g16_res: _SCFBase | g16.G16Result, *, as_dict: bool = False) 
     return ccData(cc_attrs)
 
 
-# ---------------------------------------------------------------------------
 # SciPy (scipy.optimize.minimize)
-# ---------------------------------------------------------------------------
 
 
 def scipy_objective(mf: _SCFBase, unit: str = "Bohr") -> Callable[[np.ndarray], tuple[float, np.ndarray]]:
@@ -870,12 +854,10 @@ def scipy_objective(mf: _SCFBase, unit: str = "Bohr") -> Callable[[np.ndarray], 
     return _objective
 
 
-# ---------------------------------------------------------------------------
 # PyTorch & JAX Differentiable Physics / ML Bridges
-# ---------------------------------------------------------------------------
 
 
-def torch_energy_and_forces(
+def torch_forces(
     mol_template: Mole,
     xc: str | None = "b3lyp",
     basis: str | None = None,
@@ -887,7 +869,7 @@ def torch_energy_and_forces(
     try:
         import torch
     except ImportError as exc:
-        raise ImportError("PyTorch is required for torch_energy_and_forces(); install torch.") from exc
+        raise ImportError("PyTorch is required for torch_forces(); install torch.") from exc
 
     mol_template._ensure_built()
     state: dict[str, Any] = {"prev_mf": None}
@@ -896,7 +878,7 @@ def torch_energy_and_forces(
         @staticmethod
         def forward(ctx: Any, coords: Any) -> Any:
             xyz = np.asarray(coords.detach().cpu().numpy(), dtype=np.float64)
-            e_tot, grad = _eval_energy_and_grad(
+            e_tot, grad = _eval_grad(
                 mol_template,
                 xyz,
                 xc=xc,
@@ -915,17 +897,19 @@ def torch_energy_and_forces(
             return grad_output * grad_t
 
         @classmethod
-        def energy_and_forces(cls, coords: Any) -> tuple[Any, Any]:
+        def eval_forces(cls, coords: Any) -> tuple[Any, Any]:
             """Evaluate scalar energy and forces (-dE/dR) for a coordinate tensor."""
             c = coords if getattr(coords, "requires_grad", False) else coords.detach().clone().requires_grad_(True)
             energy = cls.apply(c)
             (grad,) = torch.autograd.grad(energy, c, create_graph=False)
             return energy, -grad
 
+        energy_and_forces = eval_forces
+
     return _GDFTTorchEnergy
 
 
-def jax_energy_and_grad(
+def jax_grad(
     mol_template: Mole,
     xc: str | None = "b3lyp",
     basis: str | None = None,
@@ -938,14 +922,14 @@ def jax_energy_and_grad(
         import jax
         import jax.numpy as jnp
     except ImportError as exc:
-        raise ImportError("JAX is required for jax_energy_and_grad(); install jax.") from exc
+        raise ImportError("JAX is required for jax_grad(); install jax.") from exc
 
     mol_template._ensure_built()
     natm = mol_template.natm
     state: dict[str, Any] = {"prev_mf": None}
 
     def _host_cb(coords_np: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        e_tot, grad = _eval_energy_and_grad(
+        e_tot, grad = _eval_grad(
             mol_template,
             np.asarray(coords_np, dtype=np.float64),
             xc=xc,
@@ -977,9 +961,7 @@ def jax_energy_and_grad(
     return _energy
 
 
-# ---------------------------------------------------------------------------
 # Tabular & Scientific Data Formats (Pandas / Polars / NPZ / HDF5 / XYZ / SDF / FCHK / Molden)
-# ---------------------------------------------------------------------------
 
 
 def to_table(res: Any, kind: str = "auto") -> list[dict[str, Any]]:
@@ -2101,7 +2083,7 @@ def as_dlpack(
     )
 
 
-def _mf_to_gjf_text(mf: _SCFBase) -> str:
+def _mf_gjf(mf: _SCFBase) -> str:
     """Format a Mole + SCF/DFT object as an in-memory Gaussian route string for C11 gdft_job setup."""
     mol = mf.mol
     xc = getattr(mf, "xc", None)
@@ -2120,10 +2102,10 @@ def _mf_to_gjf_text(mf: _SCFBase) -> str:
     return "\n".join(lines)
 
 
-def _init_c_job_from_mf(mf: _SCFBase, nthreads: int = 1) -> tuple[ffi.gdft_job, Any, Any, Any]:
+def _c_job_mf(mf: _SCFBase, nthreads: int = 1) -> tuple[ffi.gdft_job, Any, Any, Any]:
     """Build a C11 gdft_job backed by libgdft_g16 from a Python SCF/DFT object (strictly in memory)."""
     lib_g16 = require_lib_g16()
-    text = _mf_to_gjf_text(mf).encode("utf-8")
+    text = _mf_gjf(mf).encode("utf-8")
     buf = ctypes.create_string_buffer(text)
     cur = ctypes.c_char_p(ctypes.addressof(buf))
     inp = ffi.gjf_job()
@@ -2153,7 +2135,7 @@ def scf_vjp(
     mf.validate()
     lib = require_lib_gdft()
     lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nthreads)
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
         natm = mf.mol.natm
         out = np.zeros((natm, 3), dtype=np.float64)
@@ -2195,7 +2177,7 @@ def batch_run(
     try:
         for i, mf in enumerate(mfs):
             mf.validate()
-            j, inp, func, buf = _init_c_job_from_mf(mf, nthreads=1)
+            j, inp, func, buf = _c_job_mf(mf, nthreads=1)
             jobs[i] = j
             if task_code == 1:
                 results[i].grad = grads[i].ctypes.data_as(ctypes.POINTER(ctypes.c_double))
@@ -2224,7 +2206,7 @@ def mp2_vjp(mf: _SCFBase, *, dL_dE: float = 1.0, nthreads: int = 1) -> np.ndarra
     mf.validate()
     lib = require_lib_gdft()
     lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nthreads)
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
         out = np.zeros((mf.mol.natm, 3), dtype=np.float64)
         rc = lib.gdft_api_mp2_vjp(
@@ -2252,7 +2234,7 @@ def tddft_vjp(
     mf.validate()
     lib = require_lib_gdft()
     lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nthreads)
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
         out = np.zeros((mf.mol.natm, 3), dtype=np.float64)
         rc = lib.gdft_api_tddft_vjp(
@@ -2275,7 +2257,7 @@ def opt_vjp(mf: _SCFBase, dL_dR_star: np.ndarray, *, nthreads: int = 1) -> np.nd
     mf.validate()
     lib = require_lib_gdft()
     lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nthreads)
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
         arr = np.ascontiguousarray(dL_dR_star, dtype=np.float64).reshape(-1)
         if arr.size != 3 * mf.mol.natm:
@@ -2304,7 +2286,7 @@ def ddcosmo_vjp(
     mf.validate()
     lib = require_lib_gdft()
     lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=nthreads)
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
         out = np.zeros((mf.mol.natm, 3), dtype=np.float64)
         dD_ptr = None
@@ -2325,7 +2307,7 @@ def ddcosmo_vjp(
         lib_g16.g16_func_close(func)
 
 
-def ad_dft_energy_and_vjp(
+def ad_dft_vjp(
     mf_builder: Callable[[np.ndarray], _SCFBase],
     coords_bohr: np.ndarray,
     *,
@@ -2381,9 +2363,7 @@ def torch_ad_dft(
         @staticmethod
         def forward(ctx: Any, coords: Any) -> Any:
             arr = np.ascontiguousarray(coords.detach().cpu().numpy(), dtype=np.float64)
-            e, g, dl = ad_dft_energy_and_vjp(
-                mf_builder, arr, method=method, root=root, triplet=triplet, nthreads=nthreads
-            )
+            e, g, dl = ad_dft_vjp(mf_builder, arr, method=method, root=root, triplet=triplet, nthreads=nthreads)
             ctx.grad_dl = dl
             ctx.grad_np = g
             return torch.tensor(e, dtype=coords.dtype, device=coords.device)
@@ -2410,7 +2390,7 @@ def jax_ad_dft(
 
     @jax.custom_vjp
     def _fn(coords: Any) -> Any:
-        e, _g, _dl = ad_dft_energy_and_vjp(
+        e, _g, _dl = ad_dft_vjp(
             mf_builder,
             np.asarray(coords, dtype=np.float64),
             method=method,
@@ -2421,7 +2401,7 @@ def jax_ad_dft(
         return jnp.asarray(e, dtype=coords.dtype)
 
     def _fwd(coords: Any) -> tuple[Any, Any]:
-        e, g, _dl = ad_dft_energy_and_vjp(
+        e, g, _dl = ad_dft_vjp(
             mf_builder,
             np.asarray(coords, dtype=np.float64),
             method=method,
@@ -2486,7 +2466,7 @@ def ad_implicit_vjp(
     grad_out = np.zeros((natm, 3), dtype=np.float64)
     dxc_out = _ct.c_double(0.0)
     # Delegate to C11 checkpoint-free implicit VJP (gdft_api_scf_vjp / gdft_ad_implicit_vjp)
-    mf = _build_mf_from_spec(mol, xc=xc)
+    mf = _mf_spec(mol, xc=xc)
     g_vjp = scf_vjp(mf, dL_dE=1.0, dL_dD=dL_dD)
     grad_out[:] = g_vjp
     return grad_out, float(dxc_out.value)
@@ -2851,7 +2831,7 @@ class IPIClient:
         else:
             assert self.mol is not None
             self.mol.set_geom_(coords_bohr, unit="Bohr", inplace=True)
-            mf = _build_mf_from_spec(self.mol, xc=self.xc, nthreads=self.nthreads)
+            mf = _mf_spec(self.mol, xc=self.xc, nthreads=self.nthreads)
             mf.run()
             grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
             e_val = float(mf.e_tot)
@@ -2944,12 +2924,15 @@ class IPIClient:
         self.close()
 
 
+_init_c_job_from_mf = _c_job_mf
+ad_dft_energy_and_vjp = ad_dft_vjp
+
 __all__ = [
     "GDFTDLPackTensor",
     "IPIClient",
     "PlumedHook",
     "QCEngineHarness",
-    "ad_dft_energy_and_vjp",
+    "ad_dft_vjp",
     "ad_implicit_vjp",
     "as_dlpack",
     "ase_calculator",
@@ -2971,7 +2954,7 @@ __all__ = [
     "from_trexio_hdf5",
     "from_xyz",
     "jax_ad_dft",
-    "jax_energy_and_grad",
+    "jax_grad",
     "revolve_schedule",
     "scf_vjp",
     "scipy_objective",
@@ -2992,5 +2975,5 @@ __all__ = [
     "to_trexio_hdf5",
     "to_xyz",
     "torch_ad_dft",
-    "torch_energy_and_forces",
+    "torch_forces",
 ]

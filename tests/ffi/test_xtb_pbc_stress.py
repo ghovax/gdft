@@ -10,7 +10,7 @@ import pytest
 from gdft import _ffi as ffi
 from gdft._bridge import ANG_PER_BOHR, HARTREE_TO_EV, require_lib_g16, require_lib_gdft
 from gdft.gto import Mole
-from gdft.interop import _init_c_job_from_mf
+from gdft.interop import _c_job_mf
 from gdft.pbc.gto import Cell
 from gdft.pbc.scf import RHF as PBCRHF
 from gdft.pbc.scf import RKS as PBCRKS
@@ -194,7 +194,7 @@ def _eval_pbc_energy(cell: Cell, xc: str | None) -> float:
     mf = PBCRHF(cell, nthreads=2) if xc is None else PBCRKS(cell, xc=xc, nthreads=2)
     lib = require_lib_gdft()
     lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=2)
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=2)
     try:
         a_bohr = np.asarray(cell.lattice_vectors(), dtype=np.float64)
         job.n_tv = int(a_bohr.shape[0])

@@ -226,7 +226,7 @@ def test_rijcosx_rhf_vs_exact_4c_oracle() -> None:
         ("c6h6", _C6H6, (1e-6, 3.33e-7, 1e-7, 1e-8, 1e-10), 5e-5),
     ],
 )
-def test_dlpno_mp2_convergence_to_canonical(
+def test_dlpno_mp2_canonical(
     name: str, geom: str, tcuts: tuple[float, ...], final_tol: float
 ) -> None:
     """Verify DLPNO-MP2 converges monotonically to canonical DF-MP2 as T_CutPNO -> 0."""
@@ -245,7 +245,7 @@ def test_dlpno_mp2_convergence_to_canonical(
     )
 
 
-def test_dlpno_mp2_aspirin_and_anthracene() -> None:
+def test_dlpno_mp2_aspirin_anthracene() -> None:
     """Verify DLPNO-MP2 accuracy (>99.6% recovery), convergence, and bounded RSS on aspirin and anthracene."""
     for name, geom in [("aspirin", _ASPIRIN), ("anthracene", _ANTHRACENE)]:
         mol = gto.M(atom=geom, basis="def2-svp", verbose=0)
@@ -272,7 +272,7 @@ def test_dlpno_mp2_aspirin_and_anthracene() -> None:
 
 
 @pytest.mark.parametrize(("name", "geom"), [("h2o", _H2O), ("c2h4", _C2H4)])
-def test_dlpno_ccsd_t_convergence_to_pyscf(name: str, geom: str) -> None:
+def test_dlpno_ccsd_t_pyscf(name: str, geom: str) -> None:
     """Verify C11 DLPNO-CCSD and DLPNO-CCSD(T) converge to canonical PySCF DF-CCSD(T) as T_CutPNO -> 0."""
     o, v, nfit, b_oo, b_ov, b_vv, u_mat, eo, ev, e_sd_ref, e_sdt_ref = _pyscf_df_mo(
         geom

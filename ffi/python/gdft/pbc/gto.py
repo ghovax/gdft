@@ -116,14 +116,16 @@ class Cell(Mole):
         scaled = np.stack([g.ravel() for g in mesh], axis=1)
         return scaled @ self.reciprocal_vectors()
 
-    def _to_c_spec(self) -> tuple[ffi.gdft_mol_spec, list[Any]]:
-        spec, keep = super()._to_c_spec()
+    def _c_spec(self) -> tuple[ffi.gdft_mol_spec, list[Any]]:
+        spec, keep = super()._c_spec()
         spec.n_tv = int(self._n_tv)
         spec.pbc_nk = int(max(1, self.pbc_nk))
         flat = self._a_bohr.reshape(-1)
         for i in range(min(len(flat), 9)):
             spec.tv[i] = float(flat[i])
         return spec, keep
+
+    _to_c_spec = _c_spec
 
     def to_dict(self) -> dict[str, Any]:
         d = super().to_dict()

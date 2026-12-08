@@ -135,7 +135,7 @@ def test_epr_zfs_o2_triplet_rotational_invariance() -> None:
         assert np.max(np.abs(z1["d_princ"] - z2["d_princ"])) < 1e-10
 
 
-def test_epr_hyperfine_oh_isotropic_and_dipolar() -> None:
+def test_epr_hyperfine_oh_iso_dip() -> None:
     """Verify Fermi-contact A_iso and traceless spin-dipole A_dip hyperfine tensors on OH/def2-svp."""
     rmat = _rot_matrix()
     oh1 = gdft.M(

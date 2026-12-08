@@ -221,7 +221,7 @@ def _cubegen_orbital(
     return val
 
 
-def _molden_from_scf(mf: _SCFBase, filename: str | None = None) -> str:
+def _scf_molden(mf: _SCFBase, filename: str | None = None) -> str:
     if mf.mo_coeff is None:
         raise GDFTValidationError("SCF must be converged before exporting Molden", code=ffi.GDFT_ERR_STATE, field="mf")
     mo_c = mf.mo_coeff[0] if mf.mo_coeff.ndim == 3 else mf.mo_coeff
@@ -236,11 +236,11 @@ def _molden_from_scf(mf: _SCFBase, filename: str | None = None) -> str:
 
 def _molden_dumps(mf_or_mol: _SCFBase | Mole, *args: object, **kwargs: object) -> str:
     if isinstance(mf_or_mol, _SCFBase):
-        return _molden_from_scf(mf_or_mol)
+        return _scf_molden(mf_or_mol)
     return molden_string(mf_or_mol, *args, **kwargs)  # type: ignore[arg-type]
 
 
-def _fchk_from_scf(mf: _SCFBase, filename: str | None = None, title: str = "gdft formatted checkpoint") -> str:
+def _scf_fchk(mf: _SCFBase, filename: str | None = None, title: str = "gdft formatted checkpoint") -> str:
     txt = fchk_string(mf, title=title)
     if filename is not None:
         with open(filename, "w", encoding="utf-8") as fh:
@@ -249,7 +249,7 @@ def _fchk_from_scf(mf: _SCFBase, filename: str | None = None, title: str = "gdft
 
 
 molden = SimpleNamespace(
-    from_scf=_molden_from_scf,
+    from_scf=_scf_molden,
     dumps=_molden_dumps,
 )
 
@@ -259,7 +259,7 @@ cubegen = SimpleNamespace(
 )
 
 fchk = SimpleNamespace(
-    from_scf=_fchk_from_scf,
+    from_scf=_scf_fchk,
     dumps=fchk_string,
 )
 

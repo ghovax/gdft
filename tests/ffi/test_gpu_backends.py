@@ -164,7 +164,7 @@ def gpu_lib() -> ctypes.CDLL:
     return _load_lib()
 
 
-def test_backend_discovery_and_info(gpu_lib: ctypes.CDLL) -> None:
+def test_backend_discovery_info(gpu_lib: ctypes.CDLL) -> None:
     assert gpu_lib.gdft_gpu_available(_ffi.GDFT_GPU_BACKEND_NONE) == 1
     assert gpu_lib.gdft_gpu_available(_ffi.GDFT_GPU_BACKEND_AUTO) in (0, 1)
     for b in (
@@ -371,8 +371,8 @@ def test_ozaki_dsyrk_fp64_accuracy(
         gpu_lib.gdft_gpu_shutdown(dev)
 
 
-def test_native_fp64_vtable_contract_and_no_leaks(gpu_lib: ctypes.CDLL) -> None:
-    # 1. NONE backend supports native FP64 dgemm/dsyrk/dgemm_strided_batched
+def test_native_fp64_vtable_leaks(gpu_lib: ctypes.CDLL) -> None:
+    # NONE backend supports native FP64 dgemm/dsyrk/dgemm_strided_batched
     dev = ctypes.c_void_p()
     assert (
         gpu_lib.gdft_gpu_init(_ffi.GDFT_GPU_BACKEND_NONE, 0, ctypes.byref(dev))
@@ -422,7 +422,7 @@ def test_native_fp64_vtable_contract_and_no_leaks(gpu_lib: ctypes.CDLL) -> None:
     finally:
         gpu_lib.gdft_gpu_shutdown(dev)
 
-    # 2. Repeated Ozaki calls reuse persistent workspace with zero growth
+    # Repeated Ozaki calls reuse persistent workspace with zero growth
     dev2 = ctypes.c_void_p()
     assert (
         gpu_lib.gdft_gpu_init(_ffi.GDFT_GPU_BACKEND_AUTO, 0, ctypes.byref(dev2))

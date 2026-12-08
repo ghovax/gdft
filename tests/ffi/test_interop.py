@@ -23,9 +23,7 @@ def _h2o_mol(basis: str = "sto-3g") -> gdft.gto.Mole:
     return gdft.M(atom=_H2O_ATOM, basis=basis, charge=0, spin=0)
 
 
-# ---------------------------------------------------------------------------
 # ASE (real ase.Atoms + GDFTCalculator)
-# ---------------------------------------------------------------------------
 
 
 def test_ase_roundtrip_calculator() -> None:
@@ -82,9 +80,7 @@ def test_ase_roundtrip_calculator() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # PySCF (real pyscf.gto.Mole)
-# ---------------------------------------------------------------------------
 
 
 def test_pyscf_roundtrip() -> None:
@@ -119,9 +115,7 @@ def test_pyscf_roundtrip() -> None:
     assert gdft_oh.nelec == (5, 4)
 
 
-# ---------------------------------------------------------------------------
 # MolSSI QCSchema / QCElemental / QCEngineHarness
-# ---------------------------------------------------------------------------
 
 
 def test_qcel_qcengine_harness() -> None:
@@ -204,9 +198,7 @@ def test_qcel_qcengine_harness() -> None:
     assert json.loads(json.dumps(opt_res))["success"] is True
 
 
-# ---------------------------------------------------------------------------
 # RDKit (duck-typed protocol + optional import guard)
-# ---------------------------------------------------------------------------
 
 
 @dataclass
@@ -298,9 +290,7 @@ def test_rdkit_duck_typed_guard() -> None:
             interop.to_rdkit(mol)
 
 
-# ---------------------------------------------------------------------------
 # Pymatgen (duck-typed Molecule & periodic Structure + guard)
-# ---------------------------------------------------------------------------
 
 
 def test_pymatgen_duck_typed_guard() -> None:
@@ -347,9 +337,7 @@ def test_pymatgen_duck_typed_guard() -> None:
             interop.to_pymatgen(mol)
 
 
-# ---------------------------------------------------------------------------
 # MDTraj / MDAnalysis / OpenMM (duck-typed protocols)
-# ---------------------------------------------------------------------------
 
 
 def test_mdtraj_mdanalysis_openmm() -> None:
@@ -424,9 +412,7 @@ def test_mdtraj_mdanalysis_openmm() -> None:
     )
 
 
-# ---------------------------------------------------------------------------
 # cclib (ccData-compatible schema)
-# ---------------------------------------------------------------------------
 
 
 def test_cclib_scf_g16() -> None:
@@ -489,9 +475,7 @@ def test_cclib_scf_g16() -> None:
     assert json.loads(json.dumps(cc_g16))["natom"] == 2
 
 
-# ---------------------------------------------------------------------------
 # SciPy (scipy.optimize.minimize with warm wavefunction reuse)
-# ---------------------------------------------------------------------------
 
 
 def test_scipy_minimize_bfgs_lbfgsb() -> None:
@@ -519,9 +503,7 @@ def test_scipy_minimize_bfgs_lbfgsb() -> None:
     np.testing.assert_allclose(g_a, g_b * BOHR_PER_ANG, atol=1e-9)
 
 
-# ---------------------------------------------------------------------------
 # PyTorch & JAX Differentiable Bridges (guards + mocked end-to-end autograd)
-# ---------------------------------------------------------------------------
 
 
 def test_torch_jax_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -533,10 +515,10 @@ def test_torch_jax_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
     # Informative ImportError when torch/jax are not installed
     if "torch" not in sys.modules:
         with pytest.raises(ImportError, match="PyTorch"):
-            interop.torch_energy_and_forces(mol, xc="hf")
+            interop.torch_forces(mol, xc="hf")
     if "jax" not in sys.modules:
         with pytest.raises(ImportError, match="JAX"):
-            interop.jax_energy_and_grad(mol, xc="hf")
+            interop.jax_grad(mol, xc="hf")
 
     # Lightweight mock PyTorch exercising torch.autograd.Function forward & backward
     class _FakeTensor:
@@ -589,7 +571,7 @@ def test_torch_jax_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
     )  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
-    Fn = interop.torch_energy_and_forces(mol, xc="hf", nthreads=2)
+    Fn = interop.torch_forces(mol, xc="hf", nthreads=2)
     assert issubclass(Fn, _FakeFunction)
     c_t = _FakeTensor(coords_bohr)
     e_t = Fn.apply(c_t)
@@ -622,7 +604,7 @@ def test_torch_jax_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setitem(sys.modules, "jax", fake_jax)
     monkeypatch.setitem(sys.modules, "jax.numpy", fake_jnp)
 
-    jax_fn = interop.jax_energy_and_grad(mol, xc="hf", nthreads=2)
+    jax_fn = interop.jax_grad(mol, xc="hf", nthreads=2)
     e_val = jax_fn(coords_bohr)
     np.testing.assert_allclose(e_val, mf_ref.e_tot, atol=1e-10)
     e_fwd, res_vjp = jax_fn.fwd(coords_bohr)
@@ -631,9 +613,7 @@ def test_torch_jax_bridges(monkeypatch: pytest.MonkeyPatch) -> None:
     np.testing.assert_allclose(g_bwd, grad_ref, atol=1e-9)
 
 
-# ---------------------------------------------------------------------------
 # Tabular & Scientific Data Formats (Tables / Pandas / Polars / NPZ / HDF5 / XYZ / SDF / FCHK / Molden)
-# ---------------------------------------------------------------------------
 
 
 def test_tables_pandas_polars(monkeypatch: pytest.MonkeyPatch) -> None:
