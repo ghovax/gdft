@@ -17,6 +17,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__AVX2__)
+#include <immintrin.h>
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -43,6 +46,9 @@ static inline int gdft_tid(void) {
 #define MAX_POWER 24 /* highest momentum + derivative order + 1 */
 #define CHUNK 256 /* upper bound on points per block */
 #define SIMD _Pragma("omp simd")
+
+static const double _XC_DENS_CUT = 1.0e-12;
+static const double _XC_EXP_CUT = -87.0;
 
 enum { LDA = 0,
     GGA = 1,
@@ -778,7 +784,7 @@ int gdft_xc_kernel(const void *restrict handle, int gga, int64_t np, const doubl
      * points carry no weight in any quadrature, and the potential pass skips blocks below this same floor, so the
      * derivatives there are zeroed rather than left to poison sums whose weights are zero. */
     for (size_t p = 0; p < pts; p++)
-        if (rho[2 * p] + rho[2 * p + 1] < 1.0e-12) {
+        if (rho[2 * p] + rho[2 * p + 1] < _XC_DENS_CUT) {
             vpot[2 * p] = vpot[2 * p + 1] = 0.0;
             for (int c = 0; c < 3; c++)
                 d2rho[3 * p + c] = grad_deriv[3 * p + c] = 0.0;
@@ -816,7 +822,7 @@ int gdft_xc_kxc_dir(const void *restrict handle, int gga, int64_t np, const doub
     } else
         ((lda_kxc_fn)kxc_fn)(handle, pts, rho, rrr);
     for (size_t p = 0; p < pts; p++) {
-        const int keep = rho[2 * p] + rho[2 * p + 1] >= 1.0e-12;
+        const int keep = rho[2 * p] + rho[2 * p + 1] >= _XC_DENS_CUT;
         const double a = drho[2 * p], b = drho[2 * p + 1];
         const double g[3] = { gga ? dsig[3 * p] : 0.0, gga ? dsig[3 * p + 1] : 0.0, gga ? dsig[3 * p + 2] : 0.0 };
         for (int u = 0; u < 3; u++) {
@@ -960,7 +966,7 @@ int gdft_xc_mgga_kernel(const void *restrict handle, int64_t np, const double *r
     ((mgga_vxc_fn)vxc_fn)(handle, pts, rho, sig, NULL, t_in, vpot, grad_deriv, NULL, vtau);
     ((mgga_fxc_fn)fxc_fn)(handle, pts, rho, sig, NULL, t_in, d2rho, drho_dsig, NULL, d2rhotau, d2sig, NULL, d2sigtau, NULL, NULL, d2tau2);
     for (size_t p = 0; p < pts; p++)
-        if (rho[2 * p] + rho[2 * p + 1] < 1.0e-12) {
+        if (rho[2 * p] + rho[2 * p + 1] < _XC_DENS_CUT) {
             vpot[2 * p] = vpot[2 * p + 1] = vtau[2 * p] = vtau[2 * p + 1] = 0.0;
             for (int c = 0; c < 3; c++)
                 d2rho[3 * p + c] = grad_deriv[3 * p + c] = d2tau2[3 * p + c] = 0.0;
@@ -1577,57 +1583,58 @@ int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restri
     GDFT_SPAN_FN("xc");
     const int nth = nthreads > 0 ? nthreads : 1;
     const int64_t nblk = g->nblk;
-    double **tbuf = calloc((size_t)nth, sizeof(double *));
-    int64_t *tcap = calloc((size_t)nth, sizeof(int64_t));
+    const gdft_mark amark = gdft_arena_mark();
+    double **tbuf = gdft_take_zeros((size_t)nth * sizeof(double *));
+    int64_t *tcap = gdft_take_zeros((size_t)nth * sizeof(int64_t));
+    int64_t *tlen = gdft_take_zeros((size_t)nth * sizeof(int64_t));
+    int *blk_thr = gdft_take((size_t)(nblk > 0 ? nblk : 1) * sizeof(int));
+    int64_t *blk_toff = gdft_take((size_t)(nblk > 0 ? nblk : 1) * sizeof(int64_t));
+    if (!tbuf || !tcap || !tlen || !blk_thr || !blk_toff) {
+        gdft_arena_free(amark);
+        return 1;
+    }
     const int64_t init_na = b->nao < 160 ? b->nao : 160;
     const int64_t init_cap = ((nblk / nth) + 2) * init_na * (g->cache_ord ? 4 : 1) * CHUNK;
     for (int t = 0; t < nth && nblk > 0; t++) {
         tbuf[t] = malloc((size_t)init_cap * sizeof(double));
         if (tbuf[t]) tcap[t] = init_cap;
     }
-    int64_t *tlen = calloc((size_t)nth, sizeof(int64_t));
-    int *blk_thr = malloc((size_t)(nblk > 0 ? nblk : 1) * sizeof(int));
-    int64_t *blk_toff = malloc((size_t)(nblk > 0 ? nblk : 1) * sizeof(int64_t));
-    if (!tbuf || !tcap || !tlen || !blk_thr || !blk_toff) {
-        free(tbuf); free(tcap); free(tlen); free(blk_thr); free(blk_toff);
-        return 1;
-    }
     sel_cache_job_t job = { .b = b, .g = g, .act = act, .tmp_fns = tmp_fns, .cut = cut,
         .tbuf = tbuf, .tcap = tcap, .tlen = tlen, .blk_thr = blk_thr, .blk_toff = blk_toff };
     parallel_run(nth, sel_cache_wrk, &job);
     if (job.failed) {
         for (int t = 0; t < nth; t++) free(tbuf[t]);
-        free(tbuf); free(tcap); free(tlen); free(blk_thr); free(blk_toff);
+        gdft_arena_free(amark);
         return 1;
     }
-    const int64_t ccomp = g->cache_ord ? 4 : 1;
+    const int ncomp = (int)comp_cnt(g->cache_ord > 0 ? 1 : 0);
     int64_t tot_fns = 0, cache_elems = 0;
     for (int64_t blk = 0; blk < nblk; blk++) {
-        const int64_t na = act[blk], np = g->blks[blk + 1] - g->blks[blk];
+        const int64_t kept = act[blk], np = g->blks[blk + 1] - g->blks[blk];
         starts[blk] = tot_fns;
-        tot_fns += na;
-        offs[blk] = cache_elems;
-        cache_elems += ccomp * na * np;
+        tot_fns += kept;
+        offs[blk] = kept ? cache_elems : -1;
+        cache_elems += (int64_t)ncomp * kept * np;
     }
     int64_t *fns = malloc((size_t)(tot_fns > 0 ? tot_fns : 1) * sizeof(int64_t));
     double *cache = malloc((size_t)(cache_elems > 0 ? cache_elems : 1) * sizeof(double));
     if (!fns || !cache) {
-        free(fns); free(cache);
+        free(fns);
+        free(cache);
         for (int t = 0; t < nth; t++) free(tbuf[t]);
-        free(tbuf); free(tcap); free(tlen); free(blk_thr); free(blk_toff);
+        gdft_arena_free(amark);
         return 1;
     }
 #pragma omp parallel for schedule(static) num_threads(nth)
     for (int64_t blk = 0; blk < nblk; blk++) {
-        const int64_t na = act[blk];
-        if (na <= 0) continue;
-        memcpy(fns + starts[blk], tmp_fns + blk * b->nao, (size_t)na * sizeof(int64_t));
-        const int64_t np = g->blks[blk + 1] - g->blks[blk];
-        const int t = blk_thr[blk];
-        memcpy(cache + offs[blk], tbuf[t] + blk_toff[blk], (size_t)(ccomp * na * np) * sizeof(double));
+        const int64_t kept = act[blk], np = g->blks[blk + 1] - g->blks[blk];
+        if (!kept) continue;
+        memcpy(fns + starts[blk], tmp_fns + blk * b->nao, (size_t)kept * sizeof(int64_t));
+        const int64_t need = (int64_t)ncomp * kept * np;
+        memcpy(cache + offs[blk], tbuf[blk_thr[blk]] + blk_toff[blk], (size_t)need * sizeof(double));
     }
     for (int t = 0; t < nth; t++) free(tbuf[t]);
-    free(tbuf); free(tcap); free(tlen); free(blk_thr); free(blk_toff);
+    gdft_arena_free(amark);
     *fns_out = fns;
     *cache_out = cache;
     return 0;
@@ -1638,7 +1645,7 @@ int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restri
 #define PI 3.14159265358979323846
 #define FLOOR 1.0e-15
 
-static const double KERNEL_THIRD = 1.0 / 3.0, F32X4_KTHIRD = 4.0 / 3.0;
+static const double KERNEL_THIRD = 1.0 / 3.0, _XC_FOUR_THIRDS = 4.0 / 3.0;
 
 const_t consts(void) {
     const_t c;
@@ -1692,7 +1699,7 @@ __attribute__((always_inline)) static inline void pw92_spin(const const_t *k, in
     const double stiff = -a, dstiffness = -da;
     const double plus = 1.0 + z, minus = 1.0 - z, cp = gdft_cbrt_d(plus), cm = gdft_cbrt_d(minus);
     const double f = (plus * cp + minus * cm - 2.0) / k->two_four_thirds;
-    const double df = F32X4_KTHIRD * (cp - cm) / k->two_four_thirds;
+    const double df = _XC_FOUR_THIRDS * (cp - cm) / k->two_four_thirds;
     const double z3 = z * z * z, z4 = z3 * z, diff = e1 - e0;
     *energy = e0 + stiff * f * (1.0 - z4) / curv + diff * f * z4;
     *dr = d0 + dstiffness * f * (1.0 - z4) / curv + (d1 - d0) * f * z4;
@@ -1764,7 +1771,7 @@ void slater(const const_t *k, int64_t nspin, int64_t np, double wt, const double
             const int on = rho[p] >= FLOOR;
             const double e = on ? coeff * gdft_cbrt_d(on ? rho[p] : 1.0) : 0.0;
             exc[p] += wt * e;
-            vr[p] += wt * F32X4_KTHIRD * e;
+            vr[p] += wt * _XC_FOUR_THIRDS * e;
         }
         return;
     }
@@ -1774,8 +1781,8 @@ void slater(const const_t *k, int64_t nspin, int64_t np, double wt, const double
         const double ea = on && ona ? coeff * gdft_cbrt_d(ona ? 2.0 * a : 1.0) : 0.0;
         const double eb = on && onb ? coeff * gdft_cbrt_d(onb ? 2.0 * b : 1.0) : 0.0;
         exc[p] += on ? wt * (a * ea + b * eb) / (on ? total : 1.0) : 0.0;
-        vr[2 * p] += wt * F32X4_KTHIRD * ea;
-        vr[2 * p + 1] += wt * F32X4_KTHIRD * eb;
+        vr[2 * p] += wt * _XC_FOUR_THIRDS * ea;
+        vr[2 * p + 1] += wt * _XC_FOUR_THIRDS * eb;
     }
 }
 
@@ -1818,7 +1825,7 @@ __attribute__((always_inline)) static inline void pbe_x_spin(const const_t *k, d
     const double f = 1.0 + KAPPA - KAPPA * KAPPA * r, dfs = KAPPA * KAPPA * BETA_X * s2 * r * r;
     const double local = k->lda_ex * c, energy = local * f;
     *e = on ? energy : 0.0;
-    *vr = on ? F32X4_KTHIRD * energy - (8.0 / 3.0) * local * dfs : 0.0;
+    *vr = on ? _XC_FOUR_THIRDS * energy - (8.0 / 3.0) * local * dfs : 0.0;
     *vs = on && sigma > 0.0 ? dens * local * dfs / (sigma > GRAD_FLR ? sigma : GRAD_FLR) : 0.0;
 }
 
@@ -1836,7 +1843,7 @@ void pbe_x(const const_t *k, int64_t nspin, int64_t np, double wt, const double 
             const double f = 1.0 + KAPPA - KAPPA * KAPPA * r, dfs = KAPPA * KAPPA * BETA_X * s2 * r * r;
             const double local = k->lda_ex * c, energy = local * f;
             exc[p] += w * energy;
-            vr[p] += w * (F32X4_KTHIRD * energy - (8.0 / 3.0) * local * dfs);
+            vr[p] += w * (_XC_FOUR_THIRDS * energy - (8.0 / 3.0) * local * dfs);
             vs[p] += sigma[p] > 0.0 ? w * dens * local * dfs / (sigma[p] > GRAD_FLR ? sigma[p] : GRAD_FLR) : 0.0;
         }
         return;
@@ -1953,7 +1960,7 @@ void b3lyp(const const_t *k, int64_t np, double wt, const double *rho, const dou
         const double bxa = 6.0 * B88_BETA * x * ash, rd = 1.0 / (1.0 + bxa);
         const double fx = -B88_LDA - B88_BETA * x2 * rd;
         const double fpx = -B88_BETA * (2.0 + bxa - 6.0 * B88_BETA * x2 / sq) * rd * rd; /* F'(x) / x */
-        const double eb = cs * fx, vb = F32X4_KTHIRD * cs * (fx - x2 * fpx), sb = 0.25 * fpx * inv43;
+        const double eb = cs * fx, vb = _XC_FOUR_THIRDS * cs * (fx - x2 * fpx), sb = 0.25 * fpx * inv43;
 
         const double rs = wigner / c, y = sqrt(rs), qy = y * y + VWN_B * y + VWN_C, ty = 2.0 * y + VWN_B;
         const double at = 1.0 - VWN_QQ / (3.0 * ty * ty);
@@ -1977,7 +1984,7 @@ void b3lyp(const const_t *k, int64_t np, double wt, const double *rho, const dou
         const double sl = LYP_A * LYP_B * g * r4 * rn * pd;
 
         exc[p] += w * (0.08 * es + 0.72 * eb + 0.19 * ev + 0.81 * el);
-        vr[p] += w * (0.08 * F32X4_KTHIRD * es + 0.72 * vb + 0.19 * vv + 0.81 * vl);
+        vr[p] += w * (0.08 * _XC_FOUR_THIRDS * es + 0.72 * vb + 0.19 * vv + 0.81 * vl);
         vs[p] += w * (0.72 * sb + 0.81 * sl);
     }
 }
@@ -2629,7 +2636,7 @@ static void vpot_wrk(void *ctx, int thr) {
             const double t = r0[p] + (r1 ? r1[p] : 0.0);
             max = fmax(max, t);
         }
-        if (max < 1e-12)
+        if (max < _XC_DENS_CUT)
             continue;
         deriv_t d;
         blk_xcfun(job->xc, &job->k, nspin, level, np, v, &d);
@@ -3508,7 +3515,7 @@ static inline void vexp_neg_r2(int64_t np, double alpha, const double *restrict 
     int64_t p = 0;
 #if defined(__ARM_NEON) && defined(__aarch64__)
     const float64x2_t valpha = vdupq_n_f64(-alpha);
-    const float64x2_t cut = vdupq_n_f64(-87.0);
+    const float64x2_t cut = vdupq_n_f64(_XC_EXP_CUT);
     const float64x2_t inv_ln2 = vdupq_n_f64(1.44269504088896340736);
     const float64x2_t ln2_hi = vdupq_n_f64(6.93147180369123816490e-1);
     const float64x2_t ln2_lo = vdupq_n_f64(1.90821492927058770002e-10);
@@ -3553,10 +3560,55 @@ static inline void vexp_neg_r2(int64_t np, double alpha, const double *restrict 
         vst1q_f64(e + p, y0);
         vst1q_f64(e + p + 2, y1);
     }
+#elif defined(__AVX2__)
+    const __m256d valpha = _mm256_set1_pd(-alpha);
+    const __m256d cut = _mm256_set1_pd(_XC_EXP_CUT);
+    const __m256d inv_ln2 = _mm256_set1_pd(1.44269504088896340736);
+    const __m256d ln2_hi = _mm256_set1_pd(6.93147180369123816490e-1);
+    const __m256d ln2_lo = _mm256_set1_pd(1.90821492927058770002e-10);
+    const __m256d c1 = _mm256_set1_pd(1.0);
+    const __m256d c2 = _mm256_set1_pd(0.5);
+    const __m256d c3 = _mm256_set1_pd(1.66666666666666657415e-1);
+    const __m256d c4 = _mm256_set1_pd(4.16666666666666643537e-2);
+    const __m256d c5 = _mm256_set1_pd(8.33333333333333321769e-3);
+    const __m256d c6 = _mm256_set1_pd(1.38888888888888894190e-3);
+    const __m256d c7 = _mm256_set1_pd(1.98412698412698412698e-4);
+    const __m256d c8 = _mm256_set1_pd(2.48015873015873015873e-5);
+    const __m256d c9 = _mm256_set1_pd(2.75573192239858906526e-6);
+    const __m256d c10 = _mm256_set1_pd(2.75573192239858906526e-7);
+    const __m256d c11 = _mm256_set1_pd(2.50521083854417187751e-8);
+    const __m128i bias32 = _mm_set1_epi32(1023);
+    for (; p + 8 <= np; p += 8) {
+        __m256d a0 = _mm256_mul_pd(valpha, _mm256_loadu_pd(r2 + p));
+        __m256d a1 = _mm256_mul_pd(valpha, _mm256_loadu_pd(r2 + p + 4));
+        __m256d m0 = _mm256_cmp_pd(a0, cut, _CMP_GE_OQ);
+        __m256d m1 = _mm256_cmp_pd(a1, cut, _CMP_GE_OQ);
+        a0 = _mm256_max_pd(a0, cut);
+        a1 = _mm256_max_pd(a1, cut);
+        __m256d k0 = _mm256_round_pd(_mm256_mul_pd(a0, inv_ln2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        __m256d k1 = _mm256_round_pd(_mm256_mul_pd(a1, inv_ln2), _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        __m256d r0 = _mm256_fnmadd_pd(k0, ln2_lo, _mm256_fnmadd_pd(k0, ln2_hi, a0));
+        __m256d r1 = _mm256_fnmadd_pd(k1, ln2_lo, _mm256_fnmadd_pd(k1, ln2_hi, a1));
+        __m256d p0 = _mm256_fmadd_pd(c11, r0, c10), p1 = _mm256_fmadd_pd(c11, r1, c10);
+        p0 = _mm256_fmadd_pd(p0, r0, c9); p1 = _mm256_fmadd_pd(p1, r1, c9);
+        p0 = _mm256_fmadd_pd(p0, r0, c8); p1 = _mm256_fmadd_pd(p1, r1, c8);
+        p0 = _mm256_fmadd_pd(p0, r0, c7); p1 = _mm256_fmadd_pd(p1, r1, c7);
+        p0 = _mm256_fmadd_pd(p0, r0, c6); p1 = _mm256_fmadd_pd(p1, r1, c6);
+        p0 = _mm256_fmadd_pd(p0, r0, c5); p1 = _mm256_fmadd_pd(p1, r1, c5);
+        p0 = _mm256_fmadd_pd(p0, r0, c4); p1 = _mm256_fmadd_pd(p1, r1, c4);
+        p0 = _mm256_fmadd_pd(p0, r0, c3); p1 = _mm256_fmadd_pd(p1, r1, c3);
+        p0 = _mm256_fmadd_pd(p0, r0, c2); p1 = _mm256_fmadd_pd(p1, r1, c2);
+        p0 = _mm256_fmadd_pd(p0, r0, c1); p1 = _mm256_fmadd_pd(p1, r1, c1);
+        p0 = _mm256_fmadd_pd(p0, r0, c1); p1 = _mm256_fmadd_pd(p1, r1, c1);
+        __m256i s0 = _mm256_slli_epi64(_mm256_cvtepi32_epi64(_mm_add_epi32(_mm256_cvtpd_epi32(k0), bias32)), 52);
+        __m256i s1 = _mm256_slli_epi64(_mm256_cvtepi32_epi64(_mm_add_epi32(_mm256_cvtpd_epi32(k1), bias32)), 52);
+        _mm256_storeu_pd(e + p, _mm256_and_pd(_mm256_mul_pd(p0, _mm256_castsi256_pd(s0)), m0));
+        _mm256_storeu_pd(e + p + 4, _mm256_and_pd(_mm256_mul_pd(p1, _mm256_castsi256_pd(s1)), m1));
+    }
 #endif
     for (; p < np; p++) {
         const double arg = -alpha * r2[p];
-        e[p] = arg < -87.0 ? 0.0 : gdft_exp_d(arg);
+        e[p] = arg < _XC_EXP_CUT ? 0.0 : gdft_exp_d(arg);
     }
 }
 

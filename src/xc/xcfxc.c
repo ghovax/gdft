@@ -330,7 +330,7 @@ typedef struct {
     int64_t stride;
 } fxc_t;
 
-PT store(double *out, double val, int keep) { *out += keep && fabs(val) <= 3.4e38 ? val : 0.0; }
+PT store(double *out, double val, int keep) { *out += keep && isfinite(val) ? val : 0.0; }
 
 /* clang's cost model rejects the large point loops that run four times faster vectorized, so the width is stated */
 #define PRAGMA(x) _Pragma(#x)

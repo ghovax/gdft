@@ -12,6 +12,9 @@ typedef struct {
     int32_t idx;
 } morton_t;
 
+static const double _GRID_WT_CUT = 1e-12;
+static const double _GRID_AO_CUT = 1e-10;
+
 static inline uint32_t spread3(uint32_t a) {
     uint32_t x = a & 0x3ffu;
     x = (x | (x << 16)) & 0x030000ffu;
@@ -241,7 +244,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         double hi0 = -1e30, hi1 = -1e30, hi2 = -1e30;
         for (int64_t i = i0; i < i1; i++) {
             const double w = raw_wts[i] * becke_w[i];
-            if (w > 1e-12) {
+            if (w > _GRID_WT_CUT) {
                 k++;
                 const double x = raw_pts[3 * i + 0];
                 const double y = raw_pts[3 * i + 1];
@@ -295,7 +298,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         int64_t dst = tcnt[tid];
         for (int64_t i = i0; i < i1; i++) {
             const double w = raw_wts[i] * becke_w[i];
-            if (w > 1e-12) {
+            if (w > _GRID_WT_CUT) {
                 const double x = raw_pts[3 * i + 0];
                 const double y = raw_pts[3 * i + 1];
                 const double z = raw_pts[3 * i + 2];
@@ -356,7 +359,7 @@ static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_
         g->starts[b] = b * m->nao;
     int64_t *tmp_fns = gdft_take((size_t)(g->nblk * m->nao) * sizeof(int64_t));
     g->xc_grid = (gdft_xcgrid) { g->nblk, g->blks, g->pts, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, cache_ord };
-    gdft_xc_select_cache(&m->xc_basis, &g->xc_grid, nth, 1e-10, tmp_fns, g->act, g->starts, g->offs, &g->fns, &g->cache);
+    gdft_xc_select_cache(&m->xc_basis, &g->xc_grid, nth, _GRID_AO_CUT, tmp_fns, g->act, g->starts, g->offs, &g->fns, &g->cache);
     gdft_arena_free(amark);
     g->xc_grid.fns = g->fns;
     g->xc_grid.cache = g->cache;
