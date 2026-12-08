@@ -587,29 +587,15 @@ int gdft_exec_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     return set_diag(diag, GDFT_OK, "", "");
 }
 
-int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+static int exec_hess_core(exec_ctx *ctx, const gdft_mol_spec *mol, const gdft_mf_res *mf,
     const gdft_hess_cfg *cfg, gdft_hess_res *out, gdft_diag *diag) {
-    if (!out)
-        return set_diag(diag, GDFT_ERR_NULL, "out", "output gdft_hess_res is NULL");
-    memset(out, 0, sizeof(*out));
-    int rc = gdft_validate_hess(mol, scf, cfg, diag);
-    if (rc != GDFT_OK)
-        return rc;
-    rc = validate_parent_mf(mol, mf, diag);
-    if (rc != GDFT_OK)
-        return rc;
-
-    exec_ctx ctx;
-    rc = exec_ctx_build(&ctx, mol, scf, 0, diag);
-    if (rc != GDFT_OK)
-        return rc;
     if (mf && mf->ckpt.dens)
-        ctx.job.guess = &mf->ckpt;
+        ctx->job.guess = &mf->ckpt;
     if (cfg && cfg->cphf_maxit > 0)
-        ctx.job.cphf_maxit = cfg->cphf_maxit;
+        ctx->job.cphf_maxit = cfg->cphf_maxit;
     if (cfg && cfg->cphf_tol > 0.0) {
-        ctx.job.cphf_tol = cfg->cphf_tol;
-        ctx.job.cphf_conv = cfg->cphf_tol;
+        ctx->job.cphf_tol = cfg->cphf_tol;
+        ctx->job.cphf_conv = cfg->cphf_tol;
     }
 
     const int natm = mol->natm;
@@ -620,7 +606,7 @@ int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     out->dipd = calloc((size_t)(3 * nx), sizeof(double));
     if (!out->grad || !out->hess || !out->dipd) {
         gdft_hess_res_free(out);
-        exec_ctx_free(&ctx);
+        exec_ctx_free(ctx);
         return set_diag(diag, GDFT_ERR_ALLOC, "hess", "out of memory allocating Hessian buffers");
     }
 
@@ -631,10 +617,10 @@ int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     res.grad = out->grad;
     res.freq = &freq;
 
-    int jrc = gdft_job_run(&ctx.job, GDFT_FREQ, NULL, &res);
+    int jrc = gdft_job_run(&ctx->job, GDFT_FREQ, NULL, &res);
     if (jrc != 0) {
         gdft_hess_res_free(out);
-        exec_ctx_free(&ctx);
+        exec_ctx_free(ctx);
         return set_diag(diag, GDFT_ERR_RUNTIME, "hess", "analytic Hessian execution failed");
     }
 
@@ -651,14 +637,14 @@ int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     if (!mass || !rigid || !wnum || !modes || !ir) {
         free(mass), free(rigid), free(wnum), free(modes), free(ir);
         gdft_hess_res_free(out);
-        exec_ctx_free(&ctx);
+        exec_ctx_free(ctx);
         return set_diag(diag, GDFT_ERR_ALLOC, "hess", "out of memory allocating harmonic analysis buffers");
     }
     for (int a = 0; a < natm; a++)
         mass[a] = gdft_pg_mass(mol->z[a]);
 
     int64_t rank = 0;
-    if (gdft_rigid_modes(ctx.job.bl, natm, mass, mol->xyz, 1e-3, rigid, &rank) == 0) {
+    if (gdft_rigid_modes(ctx->job.bl, natm, mass, mol->xyz, 1e-3, rigid, &rank) == 0) {
         const int nmode = nx - (int)rank;
         const double wfac = sqrt(GDFT_HARTREE_J / (GDFT_DALTON_KG * GDFT_BOHR_M * GDFT_BOHR_M))
             / (2.0 * M_PI * GDFT_LIGHT_CMS);
@@ -666,7 +652,7 @@ int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
         const double ir_fac = 974.88011;
         double zpe = 0.0;
         if (nmode > 0
-            && gdft_harm(ctx.job.bl, natm, mass, out->hess, rigid, rank, out->dipd, wfac, w_ha, ir_fac, wnum, modes,
+            && gdft_harm(ctx->job.bl, natm, mass, out->hess, rigid, rank, out->dipd, wfac, w_ha, ir_fac, wnum, modes,
                    &zpe, ir)
                 == 0) {
             out->nmode = nmode;
@@ -698,7 +684,7 @@ int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
             const double s_tr = kb_ha * (log(q_tr) + 2.5);
             const double s_el = kb_ha * log((double)(mol->spin + 1));
             double e_rot = 0.0, s_rot = 0.0, e_vib = 0.0, s_vib = 0.0;
-            gdft_rot_terms(ctx.job.bl, natm, mass, mol->xyz, temp, 1, 1e-3, &e_rot, &s_rot);
+            gdft_rot_terms(ctx->job.bl, natm, mass, mol->xyz, temp, 1, 1e-3, &e_rot, &s_rot);
             const double hz_per_eh = GDFT_HARTREE_J / GDFT_PLANCK_JS;
             gdft_vib_terms(nmode, wnum, temp, 0.0, w_ha, hz_per_eh, &e_vib, &s_vib);
             out->e_thermal = e_tr + e_rot + e_vib;
@@ -709,8 +695,56 @@ int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     }
 
     free(mass), free(rigid), free(wnum), free(modes), free(ir);
-    exec_ctx_free(&ctx);
+    exec_ctx_free(ctx);
     return set_diag(diag, GDFT_OK, "", "");
+}
+
+int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_hess_cfg *cfg, gdft_hess_res *out, gdft_diag *diag) {
+    if (!out)
+        return set_diag(diag, GDFT_ERR_NULL, "out", "output gdft_hess_res is NULL");
+    memset(out, 0, sizeof(*out));
+    int rc = gdft_validate_hess(mol, scf, cfg, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    rc = validate_parent_mf(mol, mf, diag);
+    if (rc != GDFT_OK)
+        return rc;
+
+    exec_ctx ctx;
+    rc = exec_ctx_build(&ctx, mol, scf, 0, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    return exec_hess_core(&ctx, mol, mf, cfg, out, diag);
+}
+
+/* Compute the analytic DF-MP2 nuclear Hessian, harmonic frequencies, and thermochemistry in atomic units.
+ * Populates caller-owned out (free with gdft_hess_res_free), setting out->e_tot to the total MP2 energy.
+ * Returns GDFT_OK (0) on success or a non-zero gdft_err_code with diag populated on failure. */
+int gdft_exec_mp2_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_mp2_cfg *mcfg, const gdft_hess_cfg *hcfg, gdft_hess_res *out, gdft_diag *diag) {
+    if (!out)
+        return set_diag(diag, GDFT_ERR_NULL, "out", "output gdft_hess_res is NULL");
+    memset(out, 0, sizeof(*out));
+    int rc = gdft_validate_mp2(mol, scf, mcfg, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    rc = gdft_validate_hess(mol, scf, hcfg, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    rc = validate_parent_mf(mol, mf, diag);
+    if (rc != GDFT_OK)
+        return rc;
+
+    exec_ctx ctx;
+    rc = exec_ctx_build(&ctx, mol, scf, 1, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    if (mcfg && mcfg->frozen >= 0) {
+        ctx.job.nfrozen = mcfg->frozen;
+        ctx.job.nzcore = mcfg->frozen;
+    }
+    return exec_hess_core(&ctx, mol, mf, hcfg, out, diag);
 }
 
 int gdft_exec_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_mp2_cfg *cfg,

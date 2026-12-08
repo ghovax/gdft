@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import c_str, require_lib_g16, require_lib_gdft
+from ._bridge import c_str, copy_double_ptr, require_lib_g16, require_lib_gdft
 from .errors import check_rc
 from .gto import Mole
 from .scf import _SCFBase
@@ -34,6 +34,22 @@ def _dlpno_mp2_fn() -> Any:
         ctypes.c_double,
         ctypes.c_double,
         ctypes.POINTER(ffi.gdft_mp2_res),
+        ctypes.POINTER(ffi.gdft_diag),
+    ]
+    fn.restype = ctypes.c_int
+    return fn
+
+
+def _mp2_hess_fn() -> Any:
+    lib = require_lib_g16()
+    fn = lib.gdft_exec_mp2_hess
+    fn.argtypes = [
+        ctypes.POINTER(ffi.gdft_mol_spec),
+        ctypes.POINTER(ffi.gdft_scf_cfg),
+        ctypes.POINTER(ffi.gdft_mf_res),
+        ctypes.POINTER(ffi.gdft_mp2_cfg),
+        ctypes.POINTER(ffi.gdft_hess_cfg),
+        ctypes.POINTER(ffi.gdft_hess_res),
         ctypes.POINTER(ffi.gdft_diag),
     ]
     fn.restype = ctypes.c_int
@@ -150,10 +166,22 @@ class MP2:
 
     Gradients = nuc_grad_method
 
-    def Hessian(self, *, temp_k: float = 298.15, press_atm: float = 1.0) -> Any:
-        from . import hessian
-
-        return hessian.Hessian(self._scf, temp_k=temp_k, press_atm=press_atm)
+    def Hessian(
+        self,
+        *,
+        temp_k: float = 298.15,
+        press_atm: float = 1.0,
+        cphf_maxit: int = 0,
+        cphf_tol: float = 0.0,
+    ) -> MP2Hessian:
+        """Return an analytic DF-MP2 Hessian driver bound to this MP2 object (temperature in K, pressure in atm)."""
+        return MP2Hessian(
+            self,
+            temp_k=temp_k,
+            press_atm=press_atm,
+            cphf_maxit=cphf_maxit,
+            cphf_tol=cphf_tol,
+        )
 
     def as_scanner(self) -> Any:
         def _scanner(mol_or_geom: Mole | Any) -> float:
@@ -230,4 +258,132 @@ mp2 = SimpleNamespace(MP2=MP2, RMP2=RMP2, DLPNOMP2=DLPNOMP2)
 ump2 = SimpleNamespace(UMP2=UMP2)
 dfmp2 = SimpleNamespace(DFMP2=DFMP2, DFRMP2=DFRMP2, DFUMP2=DFUMP2, DLPNOMP2=DLPNOMP2)
 
-__all__ = ["DFMP2", "DFRMP2", "DFUMP2", "DLPNOMP2", "MP2", "RMP2", "UMP2", "dfmp2", "mp2", "ump2"]
+
+class MP2Hessian:
+    """Analytic DF-MP2 nuclear Hessian and harmonic frequency solver backed by C11 gdft_exec_mp2_hess."""
+
+    def __init__(
+        self,
+        mp_obj: MP2,
+        *,
+        temp_k: float = 298.15,
+        press_atm: float = 1.0,
+        cphf_maxit: int = 0,
+        cphf_tol: float = 0.0,
+    ) -> None:
+        self.base = mp_obj
+        self._scf = mp_obj._scf
+        self.mol = mp_obj.mol
+        self.temp_k = float(temp_k)
+        self.press_atm = float(press_atm)
+        self.cphf_maxit = int(cphf_maxit)
+        self.cphf_tol = float(cphf_tol)
+
+        self.converged: bool = False
+        self.e_tot: float = 0.0
+        self.zpe: float = 0.0
+        self.e_thermal: float = 0.0
+        self.h_thermal: float = 0.0
+        self.g_thermal: float = 0.0
+        self.s_tot: float = 0.0
+        self.nimag: int = 0
+        self.grad: np.ndarray | None = None
+        self.hess_2d: np.ndarray | None = None
+        self.de: np.ndarray | None = None
+        self.dipd: np.ndarray | None = None
+        self.polar: np.ndarray | None = None
+        self.freq_cm: np.ndarray | None = None
+        self.ir_int: np.ndarray | None = None
+        self.modes: np.ndarray | None = None
+
+    def __repr__(self) -> str:
+        nmode = len(self.freq_cm) if self.freq_cm is not None else 0
+        return f"<gdft.mp.MP2Hessian natm={self.mol.natm} nmode={nmode} converged={self.converged}>"
+
+    def kernel(self) -> np.ndarray:
+        """Evaluate the analytic DF-MP2 nuclear Hessian (natm, natm, 3, 3) in Hartree/bohr^2 and harmonic frequencies."""
+        self._scf.validate()
+        spec, _k1 = self.mol._to_c_spec()
+        scfg, _k2 = self._scf._to_c_cfg()
+        mcfg = ffi.gdft_mp2_cfg()
+        mcfg.frozen = int(self.base.frozen)
+        mcfg.density_fit = 1 if self.base.with_df else 0
+        aux_b = c_str(self.base.auxbasis)
+        mcfg.aux_basis = aux_b
+        hcfg = ffi.gdft_hess_cfg()
+        hcfg.temp_k = self.temp_k
+        hcfg.press_atm = self.press_atm
+        hcfg.cphf_maxit = int(self.cphf_maxit)
+        hcfg.cphf_tol = float(self.cphf_tol)
+        mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
+        out = ffi.gdft_hess_res()
+        diag = ffi.gdft_diag()
+        rc = _mp2_hess_fn()(
+            ctypes.byref(spec),
+            ctypes.byref(scfg),
+            mf_ptr,
+            ctypes.byref(mcfg),
+            ctypes.byref(hcfg),
+            ctypes.byref(out),
+            ctypes.byref(diag),
+        )
+        try:
+            check_rc(rc, diag)
+            natm = int(out.natm)
+            self.converged = bool(out.converged)
+            self.e_tot = float(out.e_tot)
+            self.zpe = float(out.zpe)
+            self.nimag = int(out.nimag)
+            self.e_thermal = float(out.e_thermal)
+            self.h_thermal = float(out.h_thermal)
+            self.g_thermal = float(out.g_thermal)
+            self.s_tot = float(out.s_tot)
+            self.polar = np.array([out.polar[i] for i in range(9)], dtype=np.float64).reshape(3, 3)
+            self.grad = copy_double_ptr(out.grad, (natm, 3))
+            self.hess_2d = copy_double_ptr(out.hess, (3 * natm, 3 * natm))
+            self.dipd = copy_double_ptr(out.dipd, (3 * natm, 3))
+            self.freq_cm = copy_double_ptr(out.freq_cm, (out.nmode,)) if out.nmode > 0 else np.empty(0)
+            self.ir_int = copy_double_ptr(out.ir_int, (out.nmode,)) if out.nmode > 0 else np.empty(0)
+            self.modes = copy_double_ptr(out.modes, (out.nmode, 3 * natm)) if out.nmode > 0 else np.empty((0, 3 * natm))
+            self.de = self.hess_2d.reshape(natm, 3, natm, 3).transpose(0, 2, 1, 3).copy()
+        finally:
+            require_lib_gdft().gdft_hess_res_free(ctypes.byref(out))
+        assert self.de is not None
+        return self.de
+
+    hess = kernel
+
+    def run(self) -> MP2Hessian:
+        """Run the analytic DF-MP2 Hessian calculation and return self."""
+        self.kernel()
+        return self
+
+    def harmonic_analysis(self, *, imaginary_freq: bool = True) -> dict[str, Any]:
+        """Compute mass-weighted harmonic frequencies and normal modes from the MP2 Hessian."""
+        from .hessian import harmonic_analysis
+
+        if self.de is None:
+            self.kernel()
+        assert self.de is not None
+        return harmonic_analysis(self.mol, self.de, imaginary_freq=imaginary_freq)
+
+    def thermo(
+        self,
+        *,
+        temperature: float | None = None,
+        pressure: float | None = None,
+        freq_au: np.ndarray | None = None,
+    ) -> dict[str, Any]:
+        """Compute ideal-gas rigid-rotor harmonic-oscillator thermochemistry (K, atm) in Hartree."""
+        from .hessian import thermo
+
+        if self.de is None:
+            self.kernel()
+        if freq_au is None:
+            freq_au = self.harmonic_analysis()["freq_au"]
+        temp = self.temp_k if temperature is None else float(temperature)
+        press_pa = (self.press_atm if pressure is None else float(pressure)) * 101325.0
+        return thermo(self._scf, freq_au, temp, press_pa)
+
+
+__all__ = ["DFMP2", "DFRMP2", "DFUMP2", "DLPNOMP2", "MP2", "RMP2", "UMP2", "MP2Hessian", "dfmp2", "mp2", "ump2"]
