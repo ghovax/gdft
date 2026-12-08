@@ -252,11 +252,8 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
         const double *cmat = na == n ? occ : s->csub;
         if (na != n)
             occ_rows(e->fns, na, no, occ, s->csub);
-        for (int c = 0; c < ncomp; c++)
-            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi + c * na * np, np, 0.0,
-                s->psi + c * no * np, np);
-        const int64_t s1 = no * np;
         if (level == LDA) {
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, s->psi, np);
             int64_t i = 0;
             for (; i + 4 <= no; i += 4) {
                 const double *restrict p0 = s->psi + i * np, *restrict p1 = p0 + np, *restrict p2 = p1 + np, *restrict p3 = p2 + np;
@@ -268,32 +265,48 @@ void blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *
                 SIMD for (int64_t p = 0; p < np; p++) v->rho[p] += psi[p] * psi[p];
             }
         } else if (level == GGA) {
+            /* Factored GGA density: psi = C^T @ phi, X = C @ psi (4*no*na*np FLOPs: 2x fewer than 4x C^T @ dphi). */
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi, np, 0.0, s->psi, np);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 1.0, cmat, no, s->psi, np, 0.0, s->x, np);
             int64_t i = 0;
-            for (; i + 2 <= no; i += 2) {
-                const double *restrict p0 = s->psi + i * np, *restrict p1 = p0 + np;
-                const double *restrict gx0 = p0 + s1, *restrict gx1 = p1 + s1;
-                const double *restrict gy0 = gx0 + s1, *restrict gy1 = gx1 + s1;
-                const double *restrict gz0 = gy0 + s1, *restrict gz1 = gy1 + s1;
-                SIMD for (int64_t p = 0; p < np; p++) {
-                    const double a0 = p0[p], a1 = p1[p], t0 = 2.0 * a0, t1 = 2.0 * a1;
-                    v->rho[p] += a0 * a0 + a1 * a1;
-                    v->grad[0][p] += t0 * gx0[p] + t1 * gx1[p];
-                    v->grad[1][p] += t0 * gy0[p] + t1 * gy1[p];
-                    v->grad[2][p] += t0 * gz0[p] + t1 * gz1[p];
-                }
+            for (; i + 4 <= no; i += 4) {
+                const double *restrict p0 = s->psi + i * np, *restrict p1 = p0 + np, *restrict p2 = p1 + np, *restrict p3 = p2 + np;
+                SIMD for (int64_t p = 0; p < np; p++)
+                    v->rho[p] += p0[p] * p0[p] + p1[p] * p1[p] + p2[p] * p2[p] + p3[p] * p3[p];
             }
             for (; i < no; i++) {
                 const double *restrict psi = s->psi + i * np;
-                const double *restrict gx = psi + s1, *restrict gy = gx + s1, *restrict gz = gy + s1;
+                SIMD for (int64_t p = 0; p < np; p++) v->rho[p] += psi[p] * psi[p];
+            }
+            const int64_t cs = na * np;
+            i = 0;
+            for (; i + 2 <= na; i += 2) {
+                const double *restrict x0 = s->x + i * np, *restrict x1 = x0 + np;
+                const double *restrict gx0 = phi + cs + i * np, *restrict gx1 = gx0 + np;
+                const double *restrict gy0 = gx0 + cs, *restrict gy1 = gx1 + cs;
+                const double *restrict gz0 = gy0 + cs, *restrict gz1 = gy1 + cs;
                 SIMD for (int64_t p = 0; p < np; p++) {
-                    const double vp = psi[p], vp2 = 2.0 * vp;
-                    v->rho[p] += vp * vp;
-                    v->grad[0][p] += vp2 * gx[p];
-                    v->grad[1][p] += vp2 * gy[p];
-                    v->grad[2][p] += vp2 * gz[p];
+                    const double t0 = 2.0 * x0[p], t1 = 2.0 * x1[p];
+                    v->grad[0][p] += gx0[p] * t0 + gx1[p] * t1;
+                    v->grad[1][p] += gy0[p] * t0 + gy1[p] * t1;
+                    v->grad[2][p] += gz0[p] * t0 + gz1[p] * t1;
+                }
+            }
+            for (; i < na; i++) {
+                const double *restrict xr = s->x + i * np;
+                const double *restrict gx = phi + cs + i * np, *restrict gy = gx + cs, *restrict gz = gy + cs;
+                SIMD for (int64_t p = 0; p < np; p++) {
+                    const double two_xrp = 2.0 * xr[p];
+                    v->grad[0][p] += gx[p] * two_xrp;
+                    v->grad[1][p] += gy[p] * two_xrp;
+                    v->grad[2][p] += gz[p] * two_xrp;
                 }
             }
         } else {
+            for (int c = 0; c < ncomp; c++)
+                blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, np, na, 1.0, cmat, no, phi + c * na * np, np, 0.0,
+                    s->psi + c * no * np, np);
+            const int64_t s1 = no * np;
             int64_t i = 0;
             for (; i + 2 <= no; i += 2) {
                 const double *restrict p0 = s->psi + i * np, *restrict p1 = p0 + np;
@@ -2565,16 +2578,19 @@ static void vpot_blk(const gdft_blas *restrict blas, const eval_t *restrict e, c
     double *out = na == n ? tgt : vsub;
     const double beta0 = na == n ? 1.0 : 0.0;
     blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, phi, np, z, np, beta0, out, na);
-    if (level == MGGA)
+    if (level == MGGA) {
+        double qvt[CHUNK] __attribute__((aligned(64)));
+        SIMD for (int64_t p = 0; p < np; p++) qvt[p] = 0.25 * w->vt[p];
         for (int b = 1; b <= 3; b++) {
             const double *deriv = phi + b * na * np;
             for (int64_t i = 0; i < na; i++) {
                 double *restrict zr = z + i * np;
                 const double *restrict g = deriv + i * np;
-                SIMD for (int64_t p = 0; p < np; p++) zr[p] = 0.25 * w->vt[p] * g[p];
+                SIMD for (int64_t p = 0; p < np; p++) zr[p] = qvt[p] * g[p];
             }
             blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, na, na, np, 1.0, deriv, np, z, np, 1.0, out, na);
         }
+    }
     if (na != n)
         scatter_square(e->fns, na, n, vsub, tgt);
 }
