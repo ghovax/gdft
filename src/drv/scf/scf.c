@@ -568,7 +568,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
 
     const double dtol = job->scf_err > 0.0 ? job->scf_err : 1e-7;
     double e_prev = 0.0, e_tot = 0.0, rmsd = 0.0, e_tol = 0.0, gap_cur = 1.0, dyn_shift = 0.0;
-    int it = 0, done = 0, used_damp = 0, used_fermi = 0, stab_escaped = 0, stab_saved = 0, flat_tail = 0;
+    int it = 0, done = 0, used_damp = 0, used_fermi = 0, stab_escaped = 0, stab_saved = 0;
     double stab_e = 1e30;
     double *stab_C = NULL, *stab_D = NULL, *stab_F = NULL, *stab_eps = NULL;
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
@@ -752,19 +752,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         if (job->on_scf)
             job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
 
-        /* 6. Convergence check. */
+        /* 6. Convergence check: intrinsic energy-change and orbital-gradient (commutator) criteria. */
         const double e_scale = fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0;
-        const double e_base = dtol < 1e-6 ? 1e-10 : 1e-6;
-        e_tol = ((fs.is_dft && max_err < 0.25 * dtol) ? 3.0 * e_base : e_base) * e_scale;
-        const double rmsd_cut = dtol < 1e-6 ? 1e-9 : 1e-5;
-        if (it >= 7 && fabs(e_tot - e_prev) < 1e-8 * e_scale && max_err < fmax(1e-4, 2.0 * dtol) && rmsd < 2e-5)
-            flat_tail++;
-        else
-            flat_tail = 0;
-        const int degen_tail = (fs.is_dft && ns == 2 && flat_tail >= 3);
-        const int conv_err = max_err < dtol || degen_tail
-            || (it >= 10 && fabs(e_tot - e_prev) < 0.1 * e_tol && rmsd < rmsd_cut && max_err < 2.0 * dtol);
-        if (it >= (carried ? 1 : 2) && (fabs(e_tot - e_prev) < e_tol || degen_tail) && conv_err) {
+        e_tol = (dtol < 1e-6 ? 1e-10 : 1e-6) * e_scale;
+        if (it >= (carried ? 1 : 2) && fabs(e_tot - e_prev) < e_tol && max_err < dtol) {
             /* Refresh C_d/eps_d with unshifted diagonalization of converged F[D]. */
             if (!rohf) {
                 for (int s = 0; s < ns; s++) {
@@ -777,7 +768,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             }
             /* Pure-UHF frontier orbital-Hessian stability check to escape symmetry-locked atomic saddles. */
             if (!rohf && !fs.is_dft && ns == 2 && cold && !stab_escaped && dfb
-                && fs.hyb_x > 0.0 && it < 26 && it + 12 < scf_lim) {
+                && fs.hyb_x > 0.0 && it + 1 < scf_lim) {
                 const gdft_mark smark = gdft_arena_mark();
                 double *pii = gdft_take((size_t)nn * sizeof(double));
                 double *jii = gdft_take((size_t)nn * sizeof(double));
