@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, ClassVar
 
 import gdft
 import numpy as np
@@ -198,30 +198,290 @@ def _pyscf_stab_oracle(xc: str | None) -> Callable[[Any, MoleculeSpec], dict[str
     return _oracle
 
 
-def _pyscf_polar_hf_oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
-    from pyscf import scf
+def _pyscf_polar_oracle(
+    xc: str | None,
+) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        mf0 = _pyscf_mf(m, spec, xc, df=xc is not None).set(conv_tol=1e-11).run()
+        h0 = mf0.get_hcore()
+        dip_ao = m.intor("int1e_r", comp=3)
+        field = 1e-4
+        alpha = np.zeros((3, 3), dtype=np.float64)
 
-    mf0 = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).set(conv_tol=1e-11).run()
-    h0 = mf0.get_hcore()
-    dip_ao = m.intor("int1e_r", comp=3)
-    field = 1e-4
-    alpha = np.zeros((3, 3), dtype=np.float64)
+        def _elec_dip(sgn: float, axis: int) -> np.ndarray:
+            mf_f = _pyscf_mf(m, spec, xc, df=xc is not None)
+            mf_f.conv_tol = 1e-11
+            h_f = h0 + (sgn * field) * dip_ao[axis]
+            mf_f.get_hcore = lambda *_a, _h=h_f, **_kw: _h
+            mf_f.kernel(mf0.make_rdm1())
+            dm = mf_f.make_rdm1()
+            dm_tot = dm[0] + dm[1] if dm.ndim == 3 else dm
+            return -np.einsum("xij,ji->x", dip_ao, dm_tot)
 
-    def _elec_dip(sgn: float, axis: int) -> np.ndarray:
-        mf_f = scf.RHF(m) if spec.spin == 0 else scf.UHF(m)
-        mf_f.conv_tol = 1e-11
-        h_f = h0 + (sgn * field) * dip_ao[axis]
-        mf_f.get_hcore = lambda *_a, _h=h_f, **_kw: _h
-        mf_f.kernel(mf0.make_rdm1())
-        dm = mf_f.make_rdm1()
-        dm_tot = dm[0] + dm[1] if dm.ndim == 3 else dm
-        return -np.einsum("xij,ji->x", dip_ao, dm_tot)
+        for axis in range(3):
+            alpha[:, axis] = (_elec_dip(1.0, axis) - _elec_dip(-1.0, axis)) / (
+                2.0 * field
+            )
+        return {
+            "energy_ha": float(mf0.e_tot),
+            "polar_iso": float(np.trace(alpha) / 3.0),
+        }
 
-    for axis in range(3):
-        alpha[:, axis] = (_elec_dip(1.0, axis) - _elec_dip(-1.0, axis)) / (2.0 * field)
+    return _oracle
+
+
+def _pyscf_nmr_oracle(xc: str) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        from pyscf.scf import cphf
+
+        mf = _pyscf_mf(m, spec, xc, df=False).set(conv_tol=1e-11).run()
+        dm = mf.make_rdm1()
+        mo_coeff = mf.mo_coeff
+        mo_occ = mf.mo_occ
+        mo_energy = mf.mo_energy
+        orbocc = mo_coeff[:, mo_occ > 0]
+        orbvir = mo_coeff[:, mo_occ == 0]
+        nocc = orbocc.shape[1]
+        nvir = orbvir.shape[1]
+        hyb = float(mf._numint.hybrid_coeff(mf.xc))
+
+        s1 = m.intor("int1e_igovlp", comp=3)
+        h1 = (
+            0.5 * m.intor("int1e_giao_irjxp", comp=3)
+            + m.intor("int1e_igkin", comp=3)
+            + m.intor("int1e_ignuc", comp=3)
+        )
+        eri_ig1 = m.intor("int2e_ig1", comp=3)
+        j1 = np.einsum("xijkl,lk->xij", eri_ig1, dm)
+        k1 = np.einsum("xijkl,jk->xil", eri_ig1, dm)
+        k1 = k1 - k1.transpose(0, 2, 1)
+
+        ni = mf._numint
+        xctype = ni._xc_type(mf.xc)
+        coords = mf.grids.coords
+        weights = mf.grids.weights
+        deriv = 1 if xctype == "GGA" else 0
+        ao = ni.eval_ao(m, coords, deriv=deriv)
+        rho = ni.eval_rho(m, ao, dm, xctype=xctype)
+        _, vxc, _, _ = ni.eval_xc(mf.xc, rho, spin=0, deriv=1)
+        wv = weights * vxc[0]
+        ao0 = ao[0] if deriv == 1 else ao
+        m_mat = np.zeros((3, m.nao, m.nao), dtype=np.float64)
+        w_cross = np.zeros((3, m.nao, m.nao), dtype=np.float64)
+        if deriv == 1:
+            wvg = 2.0 * weights * vxc[1] * rho[1:4]
+            g_dot_ao = (
+                wvg[0][:, None] * ao[1]
+                + wvg[1][:, None] * ao[2]
+                + wvg[2][:, None] * ao[3]
+            )
+            for d in range(3):
+                rd = coords[:, d]
+                m_mat[d] = (rd[:, None] * (wv[:, None] * ao0 + g_dot_ao)).T @ ao0 + (
+                    rd[:, None] * ao0
+                ).T @ g_dot_ao
+                w_cross[d] = (wvg[d][:, None] * ao0).T @ ao0
+        else:
+            for d in range(3):
+                rd = coords[:, d]
+                m_mat[d] = (rd[:, None] * (wv[:, None] * ao0)).T @ ao0
+        ao_center = np.zeros((m.nao, 3), dtype=np.float64)
+        for a, (_, _, p0, p1) in enumerate(m.aoslice_by_atom()):
+            ao_center[p0:p1] = m.atom_coord(a)
+        dr = ao_center[:, None, :] - ao_center[None, :, :]
+        vxc1 = np.zeros((3, m.nao, m.nao), dtype=np.float64)
+        vxc1[0] = -0.5 * (
+            dr[:, :, 1] * (m_mat[2] + w_cross[2])
+            - dr[:, :, 2] * (m_mat[1] + w_cross[1])
+        )
+        vxc1[1] = -0.5 * (
+            dr[:, :, 2] * (m_mat[0] + w_cross[0])
+            - dr[:, :, 0] * (m_mat[2] + w_cross[2])
+        )
+        vxc1[2] = -0.5 * (
+            dr[:, :, 0] * (m_mat[1] + w_cross[1])
+            - dr[:, :, 1] * (m_mat[0] + w_cross[0])
+        )
+
+        f1_ao = h1 + j1 - 0.5 * hyb * k1 + vxc1
+        s1_oo = np.einsum("mi,xmn,nj->xij", orbocc, s1, orbocc)
+        s1_vo = np.einsum("ma,xmn,ni->xai", orbvir, s1, orbocc)
+        eri = m.intor("int2e")
+
+        def _vind(mo1: np.ndarray) -> np.ndarray:
+            if hyb == 0.0:
+                return np.zeros_like(mo1)
+            u = mo1.reshape(-1, nvir, nocc)
+            dm1_u = np.einsum("ma,xai,ni->xmn", orbvir, u, orbocc)
+            dm1_u = dm1_u - dm1_u.transpose(0, 2, 1)
+            v_ao = -hyb * np.einsum("ijkl,xjk->xil", eri, dm1_u)
+            return np.einsum("ma,xmn,ni->xai", orbvir, v_ao, orbocc).reshape(
+                -1, nvir * nocc
+            )
+
+        dm1_s1 = -2.0 * np.einsum("mi,xij,nj->xmn", orbocc, s1_oo, orbocc)
+        rhs_ao = f1_ao - (
+            0.5 * hyb * np.einsum("ijkl,xjk->xil", eri, dm1_s1) if hyb != 0.0 else 0.0
+        )
+        rhs_vo = (
+            np.einsum("ma,xmn,ni->xai", orbvir, rhs_ao, orbocc)
+            - s1_vo * mo_energy[mo_occ > 0][None, None, :]
+        )
+        mo1, _ = cphf.solve(_vind, mo_energy, mo_occ, rhs_vo, max_cycle=50, tol=1e-9)
+        mo1 = mo1.reshape(3, nvir, nocc)
+        dm1 = 2.0 * (
+            np.einsum("ma,xai,ni->xmn", orbvir, mo1, orbocc)
+            - np.einsum("mi,xai,na->xmn", orbocc, mo1, orbvir)
+            - np.einsum("mi,xij,nj->xmn", orbocc, s1_oo, orbocc)
+        )
+
+        ppm = 53.2513545
+        iso: list[float] = []
+        for a in range(m.natm):
+            with m.with_rinv_origin(m.atom_coord(a)):
+                a11 = m.intor("int1e_giao_a11part", comp=9).reshape(3, 3, m.nao, m.nao)
+                a01 = m.intor("int1e_a01gp", comp=9).reshape(3, 3, m.nao, m.nao)
+                pso = m.intor("int1e_prinvxp", comp=3)
+            dia = np.einsum("xyij,ji->xy", -2.0 * a11 + a01, dm)
+            para = -np.einsum("xij,yji->xy", pso, dm1)
+            iso.append(float(np.trace(dia + para) / 3.0 * ppm))
+        return {
+            "energy_ha": float(mf.e_tot),
+            "nmr_iso_mean": float(np.mean(iso)) if iso else None,
+        }
+
+    return _oracle
+
+
+def _pyscf_pcm_grad_oracle(xc: str) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        mf = _pyscf_mf(m, spec, xc, df=True).PCM().run()
+        g = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+        return {
+            "energy_ha": float(mf.e_tot),
+            "grad_rms": float(np.sqrt(np.mean(g * g))),
+            "grad_max": float(np.max(np.abs(g))),
+        }
+
+    return _oracle
+
+
+def _pyscf_pcm_freq_oracle(xc: str) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        from pyscf.hessian import thermo
+
+        mf = _pyscf_mf(m, spec, xc, df=True).PCM().run()
+        hess = mf.Hessian().kernel()
+        hinfo = thermo.harmonic_analysis(m, hess)
+        tinfo = thermo.thermo(mf, hinfo["freq_au"], 298.15, 101325)
+        freqs = np.asarray(hinfo["freq_wavenumber"], dtype=np.float64)
+        real_freqs = np.real(freqs)
+        return {
+            "energy_ha": float(mf.e_tot),
+            "zpe_ha": float(tinfo["ZPE"][0]),
+            "freq_max_cm": float(np.max(real_freqs)) if len(real_freqs) else 0.0,
+        }
+
+    return _oracle
+
+
+def _pyscf_freq_mp2_oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+    from pyscf import mp
+    from pyscf.hessian import thermo
+
+    # Exact 4c-2e MP2 Hessian via central finite differences of analytic MP2 nuclear gradients.
+    mf0 = _pyscf_mf(m, spec, None, df=False).set(conv_tol=1e-11).run()
+    pt0 = mp.MP2(mf0).run()
+    coords0 = m.atom_coords(unit="Bohr")
+    natm = m.natm
+    step = 1e-3
+    hess_2d = np.zeros((3 * natm, 3 * natm), dtype=np.float64)
+
+    def _grad_at(c_bohr: np.ndarray) -> np.ndarray:
+        mc = m.copy()
+        mc.set_geom_(c_bohr, unit="Bohr")
+        mf_c = _pyscf_mf(mc, spec, None, df=False).set(conv_tol=1e-11).run()
+        return np.asarray(
+            mp.MP2(mf_c).run().nuc_grad_method().kernel(), dtype=np.float64
+        ).ravel()
+
+    for k in range(3 * natm):
+        a, ax = divmod(k, 3)
+        cp = coords0.copy()
+        cm = coords0.copy()
+        cp[a, ax] += step
+        cm[a, ax] -= step
+        hess_2d[:, k] = (_grad_at(cp) - _grad_at(cm)) / (2.0 * step)
+    hess_2d = 0.5 * (hess_2d + hess_2d.T)
+    hess_4d = hess_2d.reshape(natm, 3, natm, 3).transpose(0, 2, 1, 3)
+    hinfo = thermo.harmonic_analysis(m, hess_4d)
+    tinfo = thermo.thermo(mf0, hinfo["freq_au"], 298.15, 101325)
+    freqs = np.asarray(hinfo["freq_wavenumber"], dtype=np.float64)
+    real_freqs = np.real(freqs)
     return {
-        "energy_ha": float(mf0.e_tot),
-        "polar_iso": float(np.trace(alpha) / 3.0),
+        "energy_ha": float(pt0.e_tot),
+        "zpe_ha": float(tinfo["ZPE"][0]),
+        "freq_max_cm": float(np.max(real_freqs)) if len(real_freqs) else 0.0,
+    }
+
+
+def _pyscf_opt_ase_pbe_oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+    from ase import Atoms
+    from ase.calculators.calculator import Calculator, all_changes
+    from ase.optimize import BFGS
+    from ase.units import Bohr, Hartree
+    from pyscf import gto
+
+    basis_name = m.basis
+
+    class _PySCFCalculator(Calculator):
+        implemented_properties: ClassVar[list[str]] = ["energy", "forces"]
+
+        def calculate(
+            self,
+            atoms: Any = None,
+            properties: list[str] | None = None,
+            system_changes: Any = all_changes,
+        ) -> None:
+            super().calculate(atoms, properties or ["energy"], system_changes)
+            atom_str = "; ".join(
+                f"{sym} {x:.12f} {y:.12f} {z:.12f}"
+                for sym, (x, y, z) in zip(
+                    atoms.get_chemical_symbols(), atoms.get_positions(), strict=True
+                )
+            )
+            mc = gto.M(
+                atom=atom_str,
+                basis=basis_name,
+                charge=spec.charge,
+                spin=spec.spin,
+                unit="Angstrom",
+                verbose=0,
+            )
+            mf = _pyscf_mf(mc, spec, "pbe", df=True).run()
+            self.results["energy"] = float(mf.e_tot) * Hartree
+            if "forces" in (properties or []):
+                g = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+                self.results["forces"] = -g * (Hartree / Bohr)
+
+    symbols = []
+    positions = []
+    for ln in spec.atoms.strip().splitlines():
+        parts = ln.strip().split()
+        if parts:
+            symbols.append(parts[0])
+            positions.append([float(parts[1]), float(parts[2]), float(parts[3])])
+    atoms = Atoms(symbols=symbols, positions=positions)
+    atoms.calc = _PySCFCalculator()
+    dyn = BFGS(atoms, logfile=None, trajectory=None)
+    converged = bool(dyn.run(fmax=5e-2, steps=25))
+    forces = atoms.get_forces()
+    fmax_ev_ang = float(np.max(np.linalg.norm(forces, axis=1)))
+    return {
+        "energy_ha": float(atoms.get_potential_energy() / Hartree),
+        "converged": converged,
+        "nsteps": int(dyn.nsteps),
+        "fmax_ev_ang": fmax_ev_ang,
     }
 
 
@@ -565,6 +825,7 @@ def calc_opt_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     category="opt",
     applies=lambda m: m.natm >= 2 and "ecp" not in m.tags,
     cost_rank=47,
+    pyscf_fn=_pyscf_opt_ase_pbe_oracle,
 )
 def calc_opt_ase_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     from ase import Atoms
@@ -972,7 +1233,11 @@ def calc_ddcosmo_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 
 @register_calc(
-    "pcm_grad_b3lyp", category="solv", applies=lambda m: m.natm >= 2, cost_rank=35
+    "pcm_grad_b3lyp",
+    category="solv",
+    applies=lambda m: m.natm >= 2,
+    cost_rank=35,
+    pyscf_fn=_pyscf_pcm_grad_oracle("b3lyp"),
 )
 def calc_pcm_grad_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = gdft.solvent.PCM(_make_mf(mol, "b3lyp"), solvent="water").run()
@@ -986,7 +1251,11 @@ def calc_pcm_grad_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 
 @register_calc(
-    "pcm_freq_b3lyp", category="solv", applies=lambda m: m.natm >= 2, cost_rank=56
+    "pcm_freq_b3lyp",
+    category="solv",
+    applies=lambda m: m.natm >= 2,
+    cost_rank=56,
+    pyscf_fn=_pyscf_pcm_freq_oracle("b3lyp"),
 )
 def calc_pcm_freq_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = gdft.solvent.PCM(_make_mf(mol, "b3lyp"), solvent="water").run()
@@ -1013,7 +1282,11 @@ def calc_dipole_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 
 @register_calc(
-    "nmr_b3lyp", category="prop", applies=lambda m: m.spin == 0, cost_rank=38
+    "nmr_b3lyp",
+    category="prop",
+    applies=lambda m: m.spin == 0,
+    cost_rank=38,
+    pyscf_fn=_pyscf_nmr_oracle("b3lyp"),
 )
 def calc_nmr_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp").run()
@@ -1025,7 +1298,7 @@ def calc_nmr_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 
 @register_calc(
-    "polar_hf", category="prop", cost_rank=42, pyscf_fn=_pyscf_polar_hf_oracle
+    "polar_hf", category="prop", cost_rank=42, pyscf_fn=_pyscf_polar_oracle(None)
 )
 def calc_polar_hf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, None).run()
@@ -1036,7 +1309,9 @@ def calc_polar_hf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     }
 
 
-@register_calc("polar_b3lyp", category="prop", cost_rank=44)
+@register_calc(
+    "polar_b3lyp", category="prop", cost_rank=44, pyscf_fn=_pyscf_polar_oracle("b3lyp")
+)
 def calc_polar_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp").run()
     pol = gdft.prop.Polarizability(mf).kernel()
@@ -1241,6 +1516,7 @@ def calc_cp_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     category="hess",
     applies=lambda m: m.natm >= 2 and m.spin == 0,
     cost_rank=64,
+    pyscf_fn=_pyscf_freq_mp2_oracle,
 )
 def calc_freq_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, None).run()

@@ -356,3 +356,20 @@ def test_in_memory_new_cell_and_oracle() -> None:
     res_dip = run_cell("h2o", "dipole_b3lyp", basis_override="sto-3g")
     assert res_dip.status == "ok"
     assert res_dip.metrics.get("dip_debye", 0.0) > 1.0
+
+
+def test_cycle2_pyscf_oracles_registered() -> None:
+    """All derived-quantity PySCF oracles (NMR, polar, PCM grad/freq, MP2 freq, ASE opt) are wired."""
+    from matrix.calculations import CALCULATIONS
+
+    by_name = {c.name: c for c in CALCULATIONS}
+    for name in (
+        "nmr_b3lyp",
+        "polar_b3lyp",
+        "pcm_grad_b3lyp",
+        "pcm_freq_b3lyp",
+        "freq_mp2",
+        "opt_ase_pbe",
+    ):
+        assert name in by_name
+        assert by_name[name].pyscf_fn is not None, f"missing pyscf_fn for {name}"

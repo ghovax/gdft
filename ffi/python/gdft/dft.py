@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import require_lib_g16
+from ._bridge import require_lib_g16, require_lib_gdft
 from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
 from .scf import _SCFBase
@@ -253,12 +253,30 @@ class Grids:
     coords: np.ndarray | None = None
     weights: np.ndarray | None = None
 
+    def build(self, mol: Mole | None = None) -> Grids:
+        """Populate grid coordinates and Becke weights in memory."""
+        if mol is not None:
+            self.coords, self.weights = build_molecular_grid(mol, level=self.level or 3)
+        return self
+
 
 class _KSBase(_SCFBase):
     def __init__(self, mol: Mole, xc: str = "lda,vwn", **kwargs: Any) -> None:
         super().__init__(mol, xc=xc, **kwargs)
         self.grids = Grids(level=0)
         self._numint = NumInt()
+
+    def define_xc_(
+        self,
+        eval_xc: Any,
+        xctype: str = "LDA",
+        hyb: float = 0.0,
+        rsh: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        *,
+        raw_sigma: bool = False,
+    ) -> _KSBase:
+        """Attach a custom Python/ML-XC functional callback (PySCF-compatible)."""
+        return define_xc_(self, eval_xc, xctype=xctype, hyb=hyb, rsh=rsh, raw_sigma=raw_sigma)
 
     def _to_c_cfg(self) -> tuple[ffi.gdft_scf_cfg, list[Any]]:
         if self.grids.level > 0:
@@ -288,4 +306,438 @@ uks = SimpleNamespace(UKS=UKS)
 roks = SimpleNamespace(ROKS=ROKS)
 grids = SimpleNamespace(Grids=Grids)
 
-__all__ = ["KS", "RKS", "ROKS", "UKS", "Grids", "NumInt", "grids", "libxc", "numint", "rks", "roks", "uks"]
+
+# C11 custom XC callback signature matching src/xc/xc.c custom_fn
+_CUSTOM_XC_CB_TYPE = ctypes.CFUNCTYPE(
+    None,
+    ctypes.c_int64,
+    ctypes.c_int64,
+    ctypes.POINTER(ctypes.c_double),
+    ctypes.POINTER(ctypes.c_double),
+    ctypes.POINTER(ctypes.c_double),
+    ctypes.POINTER(ctypes.c_double),
+    ctypes.POINTER(ctypes.c_double),
+    ctypes.POINTER(ctypes.c_double),
+    ctypes.POINTER(ctypes.c_double),
+)
+
+_XCTYPE_LEVEL: dict[str, int] = {
+    "LDA": 0,
+    "GGA": 1,
+    "MGGA": 2,
+    "META-GGA": 2,
+    "META_GGA": 2,
+}
+
+# Bragg-Slater atomic radii in bohr for radial grid scaling and Becke partitioning
+_BRAGG_RADII_BOHR: dict[int, float] = {
+    1: 0.6614,
+    2: 0.9449,
+    3: 2.7401,
+    4: 1.9842,
+    5: 1.6063,
+    6: 1.3228,
+    7: 1.2283,
+    8: 1.1338,
+    9: 0.9449,
+    10: 1.0960,
+    11: 3.4015,
+    12: 2.8346,
+    13: 2.3622,
+    14: 2.0787,
+    15: 1.8897,
+    16: 1.8897,
+    17: 1.8897,
+    18: 1.8519,
+}
+
+
+def build_molecular_grid(mol: Mole, level: int = 3) -> tuple[np.ndarray, np.ndarray]:
+    """Build molecular quadrature grid (coords, weights) using C11 Becke partitioning."""
+    mol._ensure_built()
+    lvl = max(1, min(int(level), 9))
+    nrad_map = {1: 20, 2: 30, 3: 40, 4: 50, 5: 65, 6: 75, 7: 85, 8: 95, 9: 110}
+    nang_map = {1: 6, 2: 8, 3: 11, 4: 14, 5: 17, 6: 20, 7: 23, 8: 26, 9: 30}
+    nrad = nrad_map[lvl]
+    nl = nang_map[lvl]
+    nphi = 2 * nl
+
+    # Angular quadrature on unit sphere: Gauss-Legendre in cos(theta) x uniform in phi
+    mu, w_mu = np.polynomial.legendre.leggauss(nl)
+    sin_t = np.sqrt(np.maximum(1.0 - mu * mu, 0.0))
+    phi = (2.0 * np.pi / nphi) * np.arange(nphi, dtype=np.float64)
+    c_phi, s_phi = np.cos(phi), np.sin(phi)
+    ux = (sin_t[:, None] * c_phi[None, :]).ravel()
+    uy = (sin_t[:, None] * s_phi[None, :]).ravel()
+    uz = np.broadcast_to(mu[:, None], (nl, nphi)).ravel()
+    ang_xyz = np.column_stack([ux, uy, uz])  # (nang, 3)
+    ang_w = np.broadcast_to(w_mu[:, None] * (2.0 * np.pi / nphi), (nl, nphi)).ravel()
+
+    # Radial Gauss-Chebyshev (second kind) with Becke mapping r = R * (1 + x) / (1 - x)
+    i = np.arange(1, nrad + 1, dtype=np.float64)
+    theta = i * (np.pi / (nrad + 1.0))
+    x = np.cos(theta)
+    sin_th = np.sin(theta)
+    one_m_x = 1.0 - x
+    r_unit = (1.0 + x) / one_m_x
+    dr_dx = 2.0 / (one_m_x * one_m_x)
+    w_unit = (np.pi / (nrad + 1.0)) * sin_th * dr_dx * (r_unit * r_unit)
+
+    coords_atm = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    zs = [int(z) for z in mol.atom_charges()]
+    natm = mol.natm
+
+    pts_list: list[np.ndarray] = []
+    rw_list: list[np.ndarray] = []
+    own_list: list[np.ndarray] = []
+    for a in range(natm):
+        rad_scale = 0.5 * _BRAGG_RADII_BOHR.get(zs[a], 2.0)
+        r = rad_scale * r_unit
+        wr = (rad_scale**3) * w_unit
+        p = coords_atm[a][None, None, :] + r[:, None, None] * ang_xyz[None, :, :]
+        pts_list.append(p.reshape(-1, 3))
+        rw_list.append((wr[:, None] * ang_w[None, :]).ravel())
+        own_list.append(np.full(r.size * ang_w.size, a, dtype=np.int64))
+
+    pts = np.ascontiguousarray(np.vstack(pts_list), dtype=np.float64)
+    rad_w = np.ascontiguousarray(np.concatenate(rw_list), dtype=np.float64)
+    own = np.ascontiguousarray(np.concatenate(own_list), dtype=np.int64)
+    npt = int(pts.shape[0])
+
+    if natm == 1:
+        becke_w = np.ones(npt, dtype=np.float64)
+    else:
+        diff = coords_atm[:, None, :] - coords_atm[None, :, :]
+        dist = np.linalg.norm(diff, axis=-1)
+        inv_dist = np.ascontiguousarray(
+            np.where(dist > 0.0, 1.0 / np.where(dist > 0.0, dist, 1.0), 0.0), dtype=np.float64
+        )
+        radii = np.array([_BRAGG_RADII_BOHR.get(z, 2.0) for z in zs], dtype=np.float64)
+        chi = radii[:, None] / radii[None, :]
+        u_ab = (chi - 1.0) / (chi + 1.0)
+        adj = np.ascontiguousarray(np.clip(u_ab / (u_ab * u_ab - 1.0), -0.5, 0.5), dtype=np.float64)
+        np.fill_diagonal(adj, 0.0)
+        becke_w = np.empty(npt, dtype=np.float64)
+        require_lib_gdft().gdft_becke(
+            pts.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            own.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            ctypes.c_int64(npt),
+            coords_atm.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.c_int64(natm),
+            inv_dist.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            adj.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.c_int64(3),
+            becke_w.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            ctypes.c_int64(1),
+        )
+    weights = rad_w * becke_w
+    keep = weights > 1e-15
+    return np.ascontiguousarray(pts[keep], dtype=np.float64), np.ascontiguousarray(weights[keep], dtype=np.float64)
+
+
+@dataclass
+class _CustomXCConfig:
+    """Configuration for a user-supplied Python/ML-XC functional callback inside C11 SCF."""
+
+    eval_xc: Any
+    xctype: str = "LDA"
+    level: int = 0
+    hyb_x: float = 0.0
+    hyb_lr: float = 0.0
+    omega: float = 0.0
+    raw_sigma: bool = False
+
+
+def _make_custom_xc_c_callback(cfg: _CustomXCConfig, err_box: list[BaseException | None]) -> Any:
+    """Create a ctypes CFUNCTYPE adapter bridging C11 blk_xcfun to a Python/ML eval_xc callback."""
+    level = int(cfg.level)
+    eval_fn = cfg.eval_xc
+    raw_sigma = bool(cfg.raw_sigma)
+    omega = float(cfg.omega) if cfg.omega != 0.0 else None
+
+    def _cb(
+        np_pts: int,
+        nspin: int,
+        rho_p: Any,
+        sigma_p: Any,
+        tau_p: Any,
+        exc_p: Any,
+        vr_p: Any,
+        vs_p: Any,
+        vt_p: Any,
+    ) -> None:
+        if err_box[0] is not None:
+            return
+        n = int(np_pts)
+        if n <= 0:
+            return
+        ns = int(nspin)
+        try:
+            rho = np.ctypeslib.as_array(rho_p, shape=(n,) if ns == 1 else (n, 2))
+            sigma = (
+                np.ctypeslib.as_array(sigma_p, shape=(n,) if ns == 1 else (n, 3)) if (level >= 1 and sigma_p) else None
+            )
+            tau = np.ctypeslib.as_array(tau_p, shape=(n,) if ns == 1 else (n, 2)) if (level >= 2 and tau_p) else None
+            exc = np.ctypeslib.as_array(exc_p, shape=(n,))
+            vr = np.ctypeslib.as_array(vr_p, shape=(n,) if ns == 1 else (n, 2))
+            vs = np.ctypeslib.as_array(vs_p, shape=(n,) if ns == 1 else (n, 3)) if vs_p else None
+            vt = np.ctypeslib.as_array(vt_p, shape=(n,) if ns == 1 else (n, 2)) if vt_p else None
+
+            if raw_sigma:
+                out = eval_fn(rho, sigma, tau, ns - 1)
+                e_val = out[0]
+                v_r = out[1]
+                v_s = out[2] if len(out) > 2 else None
+                v_t = out[3] if len(out) > 3 else None
+            else:
+                if ns == 1:
+                    if level == 0:
+                        rho_in: Any = rho
+                    elif level == 1:
+                        rho_in = np.zeros((4, n), dtype=np.float64)
+                        rho_in[0] = rho
+                        if sigma is not None:
+                            rho_in[1] = np.sqrt(np.maximum(sigma, 0.0))
+                    else:
+                        rho_in = np.zeros((5, n), dtype=np.float64)
+                        rho_in[0] = rho
+                        if sigma is not None:
+                            rho_in[1] = np.sqrt(np.maximum(sigma, 0.0))
+                        if tau is not None:
+                            rho_in[4] = tau
+                else:
+                    if level == 0:
+                        rho_in = (rho[:, 0], rho[:, 1])
+                    else:
+                        nrows = 4 if level == 1 else 5
+                        ra = np.zeros((nrows, n), dtype=np.float64)
+                        rb = np.zeros((nrows, n), dtype=np.float64)
+                        ra[0] = rho[:, 0]
+                        rb[0] = rho[:, 1]
+                        if sigma is not None:
+                            s_aa = sigma[:, 0]
+                            s_ab = sigma[:, 1]
+                            s_bb = sigma[:, 2]
+                            g_ax = np.sqrt(np.maximum(s_aa, 0.0))
+                            g_bx = np.where(g_ax > 0.0, s_ab / np.where(g_ax > 0.0, g_ax, 1.0), 0.0)
+                            g_by = np.sqrt(np.maximum(s_bb - g_bx * g_bx, 0.0))
+                            ra[1] = g_ax
+                            rb[1] = g_bx
+                            rb[2] = g_by
+                        if level >= 2 and tau is not None:
+                            ra[4] = tau[:, 0]
+                            rb[4] = tau[:, 1]
+                        rho_in = (ra, rb)
+
+                res = eval_fn(cfg.xctype, rho_in, spin=ns - 1, relativity=0, deriv=1, omega=omega, verbose=None)
+                e_val = res[0]
+                vxc = res[1]
+                if isinstance(vxc, (tuple, list)):
+                    v_r = vxc[0] if len(vxc) > 0 else None
+                    v_s = vxc[1] if len(vxc) > 1 else None
+                    v_t = vxc[3] if len(vxc) > 3 else (vxc[2] if len(vxc) == 3 and level >= 2 else None)
+                else:
+                    v_r, v_s, v_t = vxc, None, None
+
+            exc[:] = np.asarray(e_val, dtype=np.float64).reshape(n)
+            if v_r is not None:
+                vr[:] = np.asarray(v_r, dtype=np.float64).reshape(vr.shape)
+            if level >= 1 and vs is not None and v_s is not None:
+                vs[:] = np.asarray(v_s, dtype=np.float64).reshape(vs.shape)
+            if level >= 2 and vt is not None and v_t is not None:
+                vt[:] = np.asarray(v_t, dtype=np.float64).reshape(vt.shape)
+        except BaseException as exc_err:  # noqa: BLE001
+            err_box[0] = exc_err
+
+    return _CUSTOM_XC_CB_TYPE(_cb)
+
+
+def _run_custom_xc_job(
+    mf: _SCFBase, *, work: int = ffi.GDFT_SP
+) -> tuple[ffi.gdft_res, np.ndarray | None, ffi.gdft_ckpt]:
+    """Execute C11 gdft_job_run with a Python/ML custom XC functional callback (strictly in memory)."""
+    from ._bridge import require_lib_g16
+    from .interop import _init_c_job_from_mf
+
+    cfg: _CustomXCConfig = mf._custom_xc  # type: ignore[assignment]
+    # Build a template C11 job using built-in PBE route, then swap in GDFT_XC_CUSTOM
+    saved_xc = mf.xc
+    mf.xc = "pbe"
+    try:
+        job, _inp, func, _buf = _init_c_job_from_mf(mf, nthreads=1)
+    finally:
+        mf.xc = saved_xc
+
+    # Transfer SCF tuning parameters from mf onto gdft_job
+    if mf.conv_tol > 0.0:
+        job.scf_err = float(mf.conv_tol)
+    if mf.max_cycle > 0:
+        job.scf_maxit = int(mf.max_cycle)
+    glvl = int(getattr(mf, "grids", Grids()).level) if hasattr(mf, "grids") else 0
+    if glvl > 0:
+        job.grid_lvl = glvl
+    elif mf.grid_level > 0:
+        job.grid_lvl = int(mf.grid_level)
+    if mf.level_shift != 0.0:
+        job.scf_lshift = float(mf.level_shift)
+    if not mf.density_fit:
+        job.aux = None
+        job.naux = 0
+
+    err_box: list[BaseException | None] = [None]
+    cb = _make_custom_xc_c_callback(cfg, err_box)
+    kind_arr = (ctypes.c_int64 * 1)(ffi.GDFT_XC_CUSTOM)
+    wt_arr = (ctypes.c_double * 1)(1.0)
+    hdl_arr = (ctypes.c_void_p * 1)(None)
+    fn_arr = (ctypes.c_void_p * 1)(ctypes.cast(cb, ctypes.c_void_p).value)
+
+    cfunc = ffi.gdft_func()
+    cfunc.is_dft = 1
+    cfunc.level = int(cfg.level)
+    cfunc.hyb_x = float(cfg.hyb_x)
+    cfunc.hyb_lr = float(cfg.hyb_lr)
+    cfunc.omega = float(cfg.omega)
+    cfunc.xc.cnt = 1
+    cfunc.xc.kind = kind_arr
+    cfunc.xc.wt = wt_arr
+    cfunc.xc.handle = hdl_arr
+    cfunc.xc.fn = fn_arr
+    job.func = ctypes.pointer(cfunc)
+
+    ck = ffi.gdft_ckpt()
+    job.ck = ctypes.pointer(ck)
+    job.ck_path = None
+
+    res = ffi.gdft_res()
+    grad_buf: np.ndarray | None = None
+    if work == ffi.GDFT_FORCE:
+        grad_buf = np.zeros((mf.mol.natm, 3), dtype=np.float64)
+        res.grad = grad_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+
+    try:
+        rc = require_lib_gdft().gdft_job_run(ctypes.byref(job), int(work), None, ctypes.byref(res))
+    finally:
+        require_lib_g16().g16_func_close(func)
+
+    if err_box[0] is not None:
+        require_lib_gdft().gdft_ckpt_free(ctypes.byref(ck))
+        raise err_box[0]
+    if rc != 0:
+        require_lib_gdft().gdft_ckpt_free(ctypes.byref(ck))
+        raise GDFTValidationError(f"custom XC gdft_job_run failed (rc={rc})", code=ffi.GDFT_ERR_FUNC, field="xc")
+    return res, grad_buf, ck
+
+
+def _run_custom_xc_scf(mf: _SCFBase) -> float:
+    """Run C11 SCF with custom XC callback and populate mf wavefunction arrays in memory."""
+    from ._bridge import copy_double_ptr
+
+    res, _grad, ck = _run_custom_xc_job(mf, work=ffi.GDFT_SP)
+    try:
+        mf.converged = res.scf_unconv == 0
+        mf.iters = int(res.iters)
+        mf.e_tot = float(res.energy)
+        mf.e_nuc = float(mf.mol.energy_nuc())
+        mf.e_elec = mf.e_tot - mf.e_nuc
+        mf.s2 = float(res.s2)
+        nao = int(ck.nao)
+        nmo = int(ck.nmo)
+        na, nb = mf.mol.nelec
+        if mf._method_code == ffi.GDFT_METHOD_UKS and ck.mo_b:
+            mo_a = copy_double_ptr(ck.mo, (nao, nmo))
+            mo_b = copy_double_ptr(ck.mo_b, (nao, nmo))
+            eps_a = copy_double_ptr(ck.eps, (nmo,))
+            eps_b = copy_double_ptr(ck.eps_b, (nmo,))
+            occ_a = np.zeros(nmo, dtype=np.float64)
+            occ_b = np.zeros(nmo, dtype=np.float64)
+            occ_a[:na] = 1.0
+            occ_b[:nb] = 1.0
+            mf.mo_coeff = np.stack([mo_a, mo_b], axis=0)
+            mf.mo_energy = np.stack([eps_a, eps_b], axis=0)
+            mf.mo_occ = np.stack([occ_a, occ_b], axis=0)
+            d_tot = copy_double_ptr(ck.dens, (nao, nao))
+            d_spin = (
+                copy_double_ptr(ck.spin_dens, (nao, nao)) if ck.spin_dens else np.zeros((nao, nao), dtype=np.float64)
+            )
+            mf._dm = np.stack([0.5 * (d_tot + d_spin), 0.5 * (d_tot - d_spin)], axis=0)
+        else:
+            mf.mo_coeff = copy_double_ptr(ck.mo, (nao, nmo))
+            mf.mo_energy = copy_double_ptr(ck.eps, (nmo,))
+            occ = np.zeros(nmo, dtype=np.float64)
+            occ[:na] = 2.0 if mf._method_code == ffi.GDFT_METHOD_RKS else 1.0
+            if mf._method_code == ffi.GDFT_METHOD_ROKS:
+                occ[:nb] = 2.0
+                occ[nb:na] = 1.0
+            mf.mo_occ = occ
+            mf._dm = copy_double_ptr(ck.dens, (nao, nao))
+        mf._c_res = None
+    finally:
+        require_lib_gdft().gdft_ckpt_free(ctypes.byref(ck))
+    return mf.e_tot
+
+
+def _run_custom_xc_grad(mf: _SCFBase) -> tuple[float, bool, np.ndarray]:
+    """Run C11 analytic nuclear gradient with custom XC callback."""
+    res, grad_buf, ck = _run_custom_xc_job(mf, work=ffi.GDFT_FORCE)
+    require_lib_gdft().gdft_ckpt_free(ctypes.byref(ck))
+    assert grad_buf is not None
+    return float(res.energy), (res.scf_unconv == 0), grad_buf
+
+
+def define_xc_(
+    mf: _KSBase,
+    eval_xc: Any,
+    xctype: str = "LDA",
+    hyb: float = 0.0,
+    rsh: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    *,
+    raw_sigma: bool = False,
+) -> _KSBase:
+    """Attach a custom Python / NumPy / PyTorch / JAX ML-XC functional callback to a KS object.
+
+    Mirrors PySCF's ``dft.numint.define_xc_(mf, eval_xc, xctype, hyb, rsh)`` and executes
+    directly inside gdft's compiled C11 SCF and analytic gradient kernels via ``GDFT_XC_CUSTOM``.
+    """
+    key = xctype.strip().upper()
+    if key not in _XCTYPE_LEVEL:
+        raise GDFTValidationError(
+            f"unsupported xctype '{xctype}' (expected 'LDA', 'GGA', or 'MGGA')",
+            code=ffi.GDFT_ERR_FUNC,
+            field="xctype",
+        )
+    if not callable(eval_xc):
+        raise GDFTValidationError("eval_xc must be callable", code=ffi.GDFT_ERR_FUNC, field="eval_xc")
+    omega, alpha, beta = float(rsh[0]), float(rsh[1]), float(rsh[2])
+    hyb_x = float(hyb) if hyb != 0.0 else (alpha if omega != 0.0 else 0.0)
+    hyb_lr = beta if omega != 0.0 else 0.0
+    mf._custom_xc = _CustomXCConfig(
+        eval_xc=eval_xc,
+        xctype=key,
+        level=_XCTYPE_LEVEL[key],
+        hyb_x=hyb_x,
+        hyb_lr=hyb_lr,
+        omega=omega,
+        raw_sigma=bool(raw_sigma),
+    )
+    mf.xc = f"custom:{key.lower()}"
+    return mf
+
+
+numint.define_xc_ = define_xc_
+
+__all__ = [
+    "KS",
+    "RKS",
+    "ROKS",
+    "UKS",
+    "Grids",
+    "NumInt",
+    "build_molecular_grid",
+    "define_xc_",
+    "grids",
+    "libxc",
+    "numint",
+    "rks",
+    "roks",
+    "uks",
+]

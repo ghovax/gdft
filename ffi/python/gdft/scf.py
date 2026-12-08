@@ -110,6 +110,10 @@ class _SCFBase:
         self._dm: np.ndarray | None = None
         self._dip_au: np.ndarray | None = None
         self._mulliken: np.ndarray | None = None
+        self._custom_xc: Any = None
+        self._cache_hcore: np.ndarray | None = None
+        self._cache_ovlp: np.ndarray | None = None
+        self._cache_ao: dict[int, np.ndarray] = {}
         self._c_res: ffi.gdft_mf_res | None = None
 
     def __repr__(self) -> str:
@@ -182,11 +186,16 @@ class _SCFBase:
         diag = ffi.gdft_diag()
         rc = require_lib_gdft().gdft_validate_scf(ctypes.byref(spec), ctypes.byref(cfg), ctypes.byref(diag))
         check_rc(rc, diag)
-        if self._method_code in (
-            ffi.GDFT_METHOD_RKS,
-            ffi.GDFT_METHOD_UKS,
-            ffi.GDFT_METHOD_ROKS,
-        ) and not require_lib_g16().gdft_func_exists(c_str(self.xc)):
+        if (
+            self._custom_xc is None
+            and self._method_code
+            in (
+                ffi.GDFT_METHOD_RKS,
+                ffi.GDFT_METHOD_UKS,
+                ffi.GDFT_METHOD_ROKS,
+            )
+            and not require_lib_g16().gdft_func_exists(c_str(self.xc))
+        ):
             raise GDFTValidationError(
                 f"unknown xc functional '{self.xc}'",
                 code=ffi.GDFT_ERR_FUNC,
@@ -207,6 +216,9 @@ class _SCFBase:
         out = copy.copy(self)
         out._c_res = None
         out.converged = False
+        out._cache_hcore = None
+        out._cache_ovlp = None
+        out._cache_ao = {}
         return out
 
     # PySCF-style fluent modifiers
@@ -359,6 +371,11 @@ class _SCFBase:
         """Run SCF in C11 and return total energy in Hartree (exact PySCF convention)."""
         if guess is None and isinstance(dm0, _SCFBase):
             guess = dm0
+        if self._custom_xc is not None:
+            from .dft import _run_custom_xc_scf
+
+            self.validate()
+            return _run_custom_xc_scf(self)
         self.validate()
         spec, _k1 = self.mol._to_c_spec()
         cfg, _k2 = self._to_c_cfg()
@@ -513,6 +530,156 @@ class _SCFBase:
         if v_mat.ndim == 3 and h_mat.ndim == 2:
             return np.stack([h_mat + v_mat[0], h_mat + v_mat[1]], axis=0)
         return h_mat + v_mat
+
+    @property
+    def H_core(self) -> np.ndarray:
+        """Zero-copy contiguous float64 view of the core Hamiltonian H_core = T + V_nuc."""
+        if self._cache_hcore is None:
+            self._cache_hcore = np.ascontiguousarray(self.get_hcore(), dtype=np.float64)
+        return self._cache_hcore.view()
+
+    @property
+    def S(self) -> np.ndarray:
+        """Zero-copy contiguous float64 view of the AO overlap matrix S."""
+        if self._cache_ovlp is None:
+            self._cache_ovlp = np.ascontiguousarray(self.get_ovlp(), dtype=np.float64)
+        return self._cache_ovlp.view()
+
+    @property
+    def dm(self) -> np.ndarray:
+        """Zero-copy contiguous float64 view of the converged density matrix."""
+        if self._dm is None:
+            raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+        return self._dm.view()
+
+    @property
+    def grid_coords(self) -> np.ndarray:
+        """Zero-copy contiguous float64 view of molecular quadrature grid coordinates (npts, 3) in bohr."""
+        grids_obj = getattr(self, "grids", None)
+        if grids_obj is not None and grids_obj.coords is not None:
+            return np.ascontiguousarray(grids_obj.coords, dtype=np.float64).view()
+        lvl = (grids_obj.level if grids_obj is not None and grids_obj.level > 0 else 0) or self.grid_level or 3
+        coords, weights = self.mol.build_grid(level=lvl)
+        if grids_obj is not None:
+            grids_obj.coords = coords
+            grids_obj.weights = weights
+        return coords.view()
+
+    @property
+    def grid_weights(self) -> np.ndarray:
+        """Zero-copy contiguous float64 view of molecular quadrature grid weights (npts,)."""
+        grids_obj = getattr(self, "grids", None)
+        if grids_obj is not None and grids_obj.weights is not None:
+            return np.ascontiguousarray(grids_obj.weights, dtype=np.float64).view()
+        _ = self.grid_coords
+        if grids_obj is not None and grids_obj.weights is not None:
+            return grids_obj.weights.view()
+        lvl = self.grid_level or 3
+        _, weights = self.mol.build_grid(level=lvl)
+        return weights.view()
+
+    def ao_values(self, deriv: int = 0, coords: np.ndarray | None = None) -> np.ndarray:
+        """Evaluate (and cache on default grid) AO basis values on quadrature grid points."""
+        d = int(deriv)
+        if coords is not None:
+            return self.mol.ao_values(coords, deriv=d)
+        if d not in self._cache_ao:
+            self._cache_ao[d] = self.mol.ao_values(self.grid_coords, deriv=d)
+        return self._cache_ao[d].view()
+
+    def export_tensors(
+        self,
+        *names: str,
+        dlpack: bool = False,
+        xp: Any = None,
+    ) -> dict[str, Any]:
+        """Export zero-copy views of SCF/grid tensors as NumPy arrays, DLPack capsules, or Array API tensors."""
+        selected = (
+            names
+            if names
+            else ("H_core", "S", "dm", "mo_coeff", "mo_energy", "grid_coords", "grid_weights", "ao_values")
+        )
+        out: dict[str, Any] = {}
+        for name in selected:
+            if name == "H_core":
+                arr = self.H_core
+            elif name == "S":
+                arr = self.S
+            elif name == "dm":
+                arr = self.dm
+            elif name == "mo_coeff":
+                if self.mo_coeff is None:
+                    raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mo_coeff")
+                arr = np.ascontiguousarray(self.mo_coeff, dtype=np.float64).view()
+            elif name == "mo_energy":
+                if self.mo_energy is None:
+                    raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mo_energy")
+                arr = np.ascontiguousarray(self.mo_energy, dtype=np.float64).view()
+            elif name == "grid_coords":
+                arr = self.grid_coords
+            elif name == "grid_weights":
+                arr = self.grid_weights
+            elif name == "ao_values":
+                arr = self.ao_values(deriv=0)
+            else:
+                raise GDFTValidationError(f"unknown tensor name '{name}'", code=ffi.GDFT_ERR_PARAM, field="names")
+            if xp is not None:
+                out[name] = self.mol.to_array_api(arr, xp=xp)
+            elif dlpack:
+                out[name] = self.mol.as_dlpack(arr)
+            else:
+                out[name] = arr
+        return out
+
+    def vjp(
+        self,
+        *,
+        dL_dE: float = 1.0,
+        dL_dD: np.ndarray | None = None,
+        nthreads: int = 1,
+    ) -> np.ndarray:
+        """Exact implicit-differentiation / Hellmann-Feynman / CPHF nuclear VJP dL/dR (natm, 3)."""
+        if self._custom_xc is not None:
+            if dL_dD is not None:
+                raise GDFTValidationError(
+                    "CPHF density response dL_dD is not supported for custom Python XC callbacks (only dL_dE)",
+                    code=ffi.GDFT_ERR_METHOD_COMPAT,
+                    field="dL_dD",
+                )
+            grad = self.nuc_grad_method().kernel()
+            return float(dL_dE) * grad
+        from .interop import scf_vjp
+
+        return scf_vjp(self, dL_dE=float(dL_dE), dL_dD=dL_dD, nthreads=int(nthreads))
+
+    def cphf_response(
+        self,
+        dL_dD: np.ndarray,
+        *,
+        dL_dE: float = 0.0,
+        nthreads: int = 1,
+    ) -> np.ndarray:
+        """Exact CPHF adjoint response Tr(dL/dD * dD/dR) (+ optional dL_dE * dE/dR) in Hartree/bohr."""
+        return self.vjp(dL_dE=float(dL_dE), dL_dD=dL_dD, nthreads=int(nthreads))
+
+    def as_ase_calculator(self, **kwargs: Any) -> Any:
+        """Create an ASE GDFTCalculator pre-configured from this mean-field object."""
+        from .ase import GDFTCalculator
+
+        xc_val: str | None = (
+            self.xc if self._method_code in (ffi.GDFT_METHOD_RKS, ffi.GDFT_METHOD_UKS, ffi.GDFT_METHOD_ROKS) else "hf"
+        )
+        params: dict[str, Any] = {
+            "xc": xc_val,
+            "basis": self.mol.basis,
+            "charge": self.mol.charge,
+            "spin": self.mol.spin,
+            "nthreads": self.nthreads,
+        }
+        if self.solv_model != ffi.GDFT_SOLV_NONE and self.solvent:
+            params["solvent"] = self.solvent
+        params.update(kwargs)
+        return GDFTCalculator(**params)
 
     def energy_nuc(self) -> float:
         return self.mol.energy_nuc()

@@ -1112,6 +1112,9 @@ gdft_xcfxc._fields_ = [
     ("wt", ctypes.POINTER(ctypes.c_double)),
     ("kind", ctypes.POINTER(ctypes.c_int)),
     ("handle", ctypes.POINTER(ctypes.c_void_p)),
+    ("vxc", ctypes.POINTER(ctypes.c_void_p)),
+    ("fxc", ctypes.POINTER(ctypes.c_void_p)),
+    ("kxc", ctypes.POINTER(ctypes.c_void_p)),
 ]
 gdft_func._fields_ = [
     ("is_dft", ctypes.c_int),

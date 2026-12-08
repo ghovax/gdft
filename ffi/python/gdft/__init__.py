@@ -36,6 +36,7 @@ from . import (
     x2c,
 )
 from ._bridge import require_lib_gdft as _require_lib_gdft
+from .dft import define_xc_
 from .errors import GDFTConvergenceError, GDFTError, GDFTValidationError
 from .gto import M, Mole
 from .interop import (
@@ -102,6 +103,7 @@ __all__ = [
     "cc",
     "ddcosmo_vjp",
     "defaults",
+    "define_xc_",
     "df",
     "dft",
     "diel",

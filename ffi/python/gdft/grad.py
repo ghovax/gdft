@@ -29,6 +29,14 @@ class Gradients:
 
     def kernel(self) -> np.ndarray:
         self.base.validate()
+        if getattr(self.base, "_custom_xc", None) is not None and self.root == 0:
+            from .dft import _run_custom_xc_grad
+
+            e_tot, conv, de = _run_custom_xc_grad(self.base)
+            self.e_tot = e_tot
+            self.converged = conv
+            self.de = de
+            return self.de
         spec, _k1 = self.mol._to_c_spec()
         scfg, _k2 = self.base._to_c_cfg()
         gcfg = ffi.gdft_grad_cfg()

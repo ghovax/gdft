@@ -130,8 +130,9 @@ def parse_fields(
         if fm:
             fields.append((fm.group(2), "ctypes.c_void_p"))
             continue
-        # Split comma-separated declarators
-        parts = [p.strip() for p in stmt.split(",") if p.strip()]
+        # Split comma-separated declarators (strip qualifiers so `*const *name` parses cleanly)
+        stmt_q = re.sub(r"\b(const|volatile|restrict|__restrict__)\b", "", stmt)
+        parts = [p.strip() for p in stmt_q.split(",") if p.strip()]
         # Base type is before the first declarator name
         first = parts[0]
         # Match base type + optional leading '*' + name + optional [N][M]

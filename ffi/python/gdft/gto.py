@@ -311,6 +311,74 @@ class Mole:
         """Evaluate a symmetric 1-electron AO integral matrix via compiled C11 kernels."""
         return self.intor(intor_name, comp=comp, hermi=1)
 
+    def get_ovlp(self) -> np.ndarray:
+        """Return cached contiguous float64 AO overlap matrix S (zero-copy view on repeat calls)."""
+        self._ensure_built()
+        cache = getattr(self, "_cache_ovlp", None)
+        if cache is None:
+            cache = np.ascontiguousarray(self.intor("int1e_ovlp"), dtype=np.float64)
+            self._cache_ovlp = cache
+        return cache.view()
+
+    def get_hcore(self) -> np.ndarray:
+        """Return cached contiguous float64 core Hamiltonian T + V_nuc (zero-copy view on repeat calls)."""
+        self._ensure_built()
+        cache = getattr(self, "_cache_hcore", None)
+        if cache is None:
+            cache = np.ascontiguousarray(self.intor("int1e_kin") + self.intor("int1e_nuc"), dtype=np.float64)
+            self._cache_hcore = cache
+        return cache.view()
+
+    @property
+    def S(self) -> np.ndarray:
+        """Zero-copy contiguous float64 view of the AO overlap matrix."""
+        return self.get_ovlp()
+
+    @property
+    def H_core(self) -> np.ndarray:
+        """Zero-copy contiguous float64 view of the core Hamiltonian T + V_nuc."""
+        return self.get_hcore()
+
+    def build_grid(self, level: int = 3) -> tuple[np.ndarray, np.ndarray]:
+        """Build and cache molecular quadrature grid (coords, weights) via C11 Becke partitioning."""
+        from .dft import build_molecular_grid
+
+        lvl = int(level)
+        cache: dict[int, tuple[np.ndarray, np.ndarray]] = getattr(self, "_cache_grids", {})
+        if lvl not in cache:
+            cache[lvl] = build_molecular_grid(self, level=lvl)
+            self._cache_grids = cache
+        c, w = cache[lvl]
+        return c.view(), w.view()
+
+    def ao_values(self, coords: np.ndarray, deriv: int = 0) -> np.ndarray:
+        """Evaluate AO basis values (and derivatives for deriv=1) at grid coordinates."""
+        from .dft import NumInt
+
+        self._ensure_built()
+        return np.ascontiguousarray(NumInt().eval_ao(self, coords, deriv=int(deriv)), dtype=np.float64)
+
+    def eval_gto(self, eval_name: str, coords: np.ndarray) -> np.ndarray:
+        """PySCF-compatible AO evaluator ('GTOval_sph', 'GTOval_sph_deriv1', etc.)."""
+        deriv = 1 if "deriv1" in eval_name.lower() else 0
+        return self.ao_values(coords, deriv=deriv)
+
+    @staticmethod
+    def as_dlpack(arr: np.ndarray) -> Any:
+        """Wrap a contiguous float64 array as a zero-copy DLPack tensor."""
+        from .interop import as_dlpack
+
+        return as_dlpack(arr)
+
+    @staticmethod
+    def to_array_api(arr: np.ndarray, xp: Any = None) -> Any:
+        """Export a tensor to any Python Array API namespace (NumPy, PyTorch, JAX) via zero-copy DLPack."""
+        if xp is None:
+            return np.asarray(arr, dtype=np.float64)
+        from .interop import as_dlpack
+
+        return xp.from_dlpack(as_dlpack(arr))
+
     def intor_by_shell(
         self, intor_name: str, shells: tuple[int, ...] | list[int], comp: int | None = None
     ) -> np.ndarray:
@@ -520,6 +588,9 @@ class Mole:
             target.atom = atoms_or_coords
             target.unit = u
         target._built = False
+        for attr in ("_cache_ovlp", "_cache_hcore", "_cache_grids"):
+            if hasattr(target, attr):
+                delattr(target, attr)
         return target.build()
 
     def copy(self) -> Mole:
