@@ -249,24 +249,67 @@ static void fermi_occ_d(int64_t nmo, int64_t nel, double occ_max, double sigma, 
     *nocc_out = cnt;
 }
 
-static void build_df_occ_from_dens(const gdft_blas *bl, int64_t n, const double *D, double *out, int64_t *no_out) {
+/* Complete-pivoting Cholesky decomposition of PSD density D = L L^T into localized orbitals L (n x no). */
+static void build_df_chol_occ(int64_t n, const double *D, int64_t max_rank, double *out, int64_t *no_out) {
+    if (n <= 0 || max_rank <= 0) {
+        *no_out = 0;
+        return;
+    }
+    const int64_t lim = max_rank < n ? max_rank : n;
     const gdft_mark dmark = gdft_arena_mark();
-    double *vec = gdft_take((size_t)(n * n) * sizeof(double));
-    double *val = gdft_take((size_t)n * sizeof(double));
+    double *diag = gdft_take((size_t)n * sizeof(double));
+    double *lcol = gdft_take((size_t)(lim * n) * sizeof(double));
+    unsigned char *used = gdft_take_zeros((size_t)n * sizeof(unsigned char));
     int64_t no = 0;
-    if (vec && val) {
-        memcpy(vec, D, (size_t)(n * n) * sizeof(double));
-        gdft_eigh(bl, n, vec, val);
-        for (int64_t k = 0; k < n; k++)
-            if (val[k] > 1e-8)
+    if (diag && lcol && used) {
+        double dmax = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            const double di = D[i * n + i];
+            diag[i] = di;
+            if (di > dmax)
+                dmax = di;
+        }
+        const double tol = 1e-14 * dmax;
+        if (dmax > 0.0) {
+            for (int64_t k = 0; k < lim; k++) {
+                int64_t piv = -1;
+                double pval = tol;
+                for (int64_t i = 0; i < n; i++) {
+                    if (!used[i] && diag[i] > pval) {
+                        pval = diag[i];
+                        piv = i;
+                    }
+                }
+                if (piv < 0)
+                    break;
+                used[piv] = 1;
+                double *restrict lk = lcol + k * n;
+                memcpy(lk, D + piv * n, (size_t)n * sizeof(double));
+                for (int64_t j = 0; j < k; j++) {
+                    const double *restrict lj = lcol + j * n;
+                    const double lpj = lj[piv];
+                    if (lpj != 0.0) {
+#pragma omp simd
+                        for (int64_t i = 0; i < n; i++)
+                            lk[i] -= lpj * lj[i];
+                    }
+                }
+                const double inv_s = 1.0 / sqrt(pval);
+#pragma omp simd
+                for (int64_t i = 0; i < n; i++)
+                    lk[i] *= inv_s;
+                diag[piv] = 0.0;
+                for (int64_t i = 0; i < n; i++) {
+                    if (!used[i])
+                        diag[i] -= lk[i] * lk[i];
+                }
                 no++;
-        for (int64_t k = 0, c1 = 0; k < n; k++) {
-            if (!(val[k] > 1e-8))
-                continue;
-            const double sv = sqrt(val[k]);
-            for (int64_t r = 0; r < n; r++)
-                out[r * no + c1] = vec[k * n + r] * sv;
-            c1++;
+            }
+            for (int64_t r = 0; r < n; r++) {
+                double *restrict dst = out + r * no;
+                for (int64_t k = 0; k < no; k++)
+                    dst[k] = lcol[k * n + r];
+            }
         }
     }
     *no_out = no;
@@ -472,18 +515,12 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_fun
     int status = 0;
     if (has_hyb) {
         for (int s = 0; s < ns; s++) {
-            double *occ_s = df_occ + s * nn;
-            if (it > 0 && !used_damp && !used_fermi) {
-                df_no[s] = nel[s];
-                const double sw = sqrt(occ);
-                const double *Cs = C_d + s * nn;
-                for (int64_t r = 0; r < n; r++)
-                    for (int64_t k = 0; k < nel[s]; k++)
-                        occ_s[r * nel[s] + k] = sw * Cs[r * nmo + k];
-            } else if (it > 0) {
-                build_df_occ_from_dens(bl, n, D_d + s * nn, occ_s, &df_no[s]);
+            if (it > 0) {
+                const int64_t lim = (!used_damp && !used_fermi) ? nel[s] : n;
+                build_df_chol_occ(n, D_d + s * nn, lim, df_occ + s * nn, &df_no[s]);
             }
         }
+        (void)occ; (void)nmo; (void)C_d;
         if (ns == 2) {
             if (fs->hyb_x != 0.0)
                 status |= gdft_df_ex_pair(bl, dctx->nfit, n, df_no[0], df_no[1], dfb, df_occ, df_occ + nn,
@@ -848,7 +885,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     int64_t df_no[2] = { nel[0], nel[1] };
     if (!status && df_occ)
         for (int s = 0; s < ns; s++)
-            build_df_occ_from_dens(&bl, n, D_d + s * nn, df_occ + s * nn, &df_no[s]);
+            build_df_chol_occ(n, D_d + s * nn, n, df_occ + s * nn, &df_no[s]);
     lap_stage(res->stage_ms, GDFT_ST_SETUP, mark);
 
     scf_inc_j_t inc = {
