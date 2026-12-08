@@ -304,10 +304,10 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-    const int nth_f = nthreads > 1 ? (int)nthreads : 1;
+    const int nth_f = (nthreads > 1 && n * pairs >= 8192) ? (int)nthreads : 1;
     const gdft_mark fmark = gdft_arena_mark();
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
-#pragma omp parallel num_threads(nth_f)
+#pragma omp parallel num_threads(nth_f) if (nth_f > 1)
     {
         int loc_fail = 0;
         GDFT_SPAN_WORK("ints");
@@ -405,18 +405,18 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, dou
         }
         const int64_t nrb = n >= 256 ? 8 : 4;
         const int64_t rb = (n + nrb - 1) / nrb;
-#pragma omp parallel num_threads(nthreads)
+        const int64_t nth = (nthreads > 1 && n * m >= 8192) ? nthreads : 1;
+#pragma omp parallel num_threads(nth) if (nth > 1)
         {
             GDFT_SPAN_WORK("ints");
-            double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
             double *out = gdft_scr(1, (size_t)(n * TRSM_NB) * sizeof(double));
 #pragma omp for schedule(static) nowait
             for (int64_t h0 = 0; h0 < m; h0 += TRSM_NB) {
                 const int64_t wid = m - h0 < TRSM_NB ? m - h0 : TRSM_NB;
-                if (!blk || !out) {
-                    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0, mf->lowf, n, x + h0, m);
+                if (!out) {
+                    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, x + h0, m);
                     for (int64_t p = 0; p < n; p++) {
-                        const double sp = (double)mf->scl[p];
+                        const double sp = mf->scl[p];
                         double *restrict xp = x + p * m + h0;
                         GDFT_SIMD_GCC(omp simd)
                         for (int64_t e = 0; e < wid; e++)
@@ -424,17 +424,10 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, dou
                     }
                     continue;
                 }
-                for (int64_t p = 0; p < n; p++) {
-                    const double *restrict xp = x + p * m + h0;
-                    double *restrict bp = blk + p * wid;
-                    GDFT_SIMD_GCC(omp simd)
-                    for (int64_t e = 0; e < wid; e++)
-                        bp[e] = xp[e];
-                }
                 for (int64_t r0 = 0; r0 < n; r0 += rb) {
                     const int64_t nr = n - r0 < rb ? n - r0 : rb;
                     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nr, wid, n - r0, 1.0, u_inv + r0 * n + r0, n,
-                        blk + r0 * wid, wid, 0.0, out + r0 * wid, wid);
+                        x + r0 * m + h0, m, 0.0, out + r0 * wid, wid);
                 }
                 for (int64_t p = 0; p < n; p++) {
                     double *restrict xp = x + p * m + h0;
@@ -446,40 +439,21 @@ void gdft_metfac_rx(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, dou
             }
         }
     } else {
-#pragma omp parallel num_threads(nthreads)
+        const int64_t nth = (nthreads > 1 && n * m >= 8192) ? nthreads : 1;
+#pragma omp parallel num_threads(nth) if (nth > 1)
         {
             GDFT_SPAN_WORK("ints");
-            double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
 #pragma omp for schedule(static) nowait
             for (int64_t h0 = 0; h0 < m; h0 += TRSM_NB) {
                 const int64_t wid = m - h0 < TRSM_NB ? m - h0 : TRSM_NB;
-                if (!blk) {
-                    blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0, mf->lowf, n, x + h0, m);
-                    for (int64_t p = 0; p < n; p++) {
-                        const double sp = (double)mf->scl[p];
-                        double *restrict xp = x + p * m + h0;
-                        GDFT_SIMD_GCC(omp simd)
-                        for (int64_t e = 0; e < wid; e++)
-                            xp[e] *= sp;
-                    }
-                    continue;
-                }
-                for (int64_t p = 0; p < n; p++) {
-                    const double *restrict xp = x + p * m + h0;
-                    double *restrict bp = blk + p * wid;
-                    GDFT_SIMD_GCC(omp simd)
-                    for (int64_t e = 0; e < wid; e++)
-                        bp[e] = (double)xp[e];
-                }
-                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, blk, wid);
+                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, x + h0, m);
                 const double *restrict scl = mf->scl;
                 for (int64_t p = 0; p < n; p++) {
                     const double sp = scl[p];
                     double *restrict xp = x + p * m + h0;
-                    const double *restrict bp = blk + p * wid;
                     GDFT_SIMD_GCC(omp simd)
                     for (int64_t e = 0; e < wid; e++)
-                        xp[e] = (double)(sp * bp[e]);
+                        xp[e] *= sp;
                 }
             }
         }

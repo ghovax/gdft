@@ -63,7 +63,8 @@ static inline void mul_f_add(const gdft_blas *blas, int64_t m, int64_t n, int64_
 
 /* Copy count doubles into float32. */
 static inline void narrow(const double *src, int64_t cnt, double *out, int64_t nthreads) {
-#pragma omp parallel num_threads(nthreads)
+    const int64_t nth = (nthreads > 1 && cnt >= 16384) ? nthreads : 1;
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
@@ -114,12 +115,13 @@ void gdft_conv_tk(const gdft_blas *restrict blas, const double *eri, const doubl
 enum { COL_BLK = 1024 }; /* columns per worker of the metric back-transformation */
 enum { OWN_BYTES = 1 << 20,
     ROWS_LEAST = 4,
-    ROWS_MOST = 64 }; /* cache footprint of one block per thread */
+    ROWS_MOST = 128 }; /* cache footprint of one block per thread */
 
 /* Lower triangle in tril order with off-diagonal elements doubled, so packed dot products equal full ones. */
 static void pack_dens(const double *restrict dens, int64_t cnt, int64_t n, double *restrict pack, int64_t nthreads) {
     const int64_t pairs = n * (n + 1) / 2;
-#pragma omp parallel num_threads(nthreads)
+    const int64_t nth = (nthreads > 1 && cnt * pairs >= 4096) ? nthreads : 1;
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) collapse(2) nowait
@@ -278,21 +280,22 @@ static void stream_facs(const gdft_blas *restrict blas, const double *stor, int6
     const double *dens, int64_t cnt, double *gamma, int proj, double *coul,
     int64_t nthreads) {
     const int64_t pairs = n * (n + 1) / 2;
-    const int64_t share = pairs / nthreads + 1;
+    const int64_t nth = (nthreads > 1 && naux * pairs >= 8192) ? nthreads : 1;
+    const int64_t share = pairs / nth + 1;
     int64_t rows = OWN_BYTES / (share * (int64_t)sizeof(double));
     rows = rows < ROWS_LEAST ? ROWS_LEAST : rows > ROWS_MOST ? ROWS_MOST
                                                              : rows / 4 * 4;
     /* partial projections of two consecutive blocks, so a thread may start the next block while others still sum */
-    double *partials = scr(0, 2 * nthreads * cnt * rows);
+    double *partials = scr(0, 2 * nth * cnt * rows);
     double *nar = NULL;
     if (cnt > 1 && proj) {
         nar = fscr(1, cnt * pairs);
-        narrow(dens, cnt * pairs, nar, nthreads);
+        narrow(dens, cnt * pairs, nar, nth);
     }
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
-#pragma omp parallel num_threads(nthreads)
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
 #ifdef _OPENMP
@@ -319,7 +322,7 @@ static void stream_facs(const gdft_blas *restrict blas, const double *stor, int6
                         memcpy(copy + p * wid + i * (i + 1) / 2 - base,
                             blk + p * stride + i * n, (size_t)(i + 1) * sizeof(double));
             if (proj) {
-                double *buf = partials + (turn & 1) * nthreads * cnt * rows;
+                double *buf = partials + (turn & 1) * nth * cnt * rows;
                 double *mine = buf + thr * cnt * rows;
                 if (cnt == 1) {
                     proj_rows(blk, size, stride, n, full, r0, r1, dens, mine);
@@ -331,16 +334,23 @@ static void stream_facs(const gdft_blas *restrict blas, const double *stor, int6
                         for (int64_t p = 0; p < size; p++)
                             mine[m * rows + p] = wid ? (double)prod[m * size + p] : 0.0;
                 }
+                if (thrs > 1) {
 #pragma omp barrier
-                for (int64_t m = 0; m < cnt; m++)
-                    for (int64_t p = 0; p < size; p++) {
-                        double tot = 0.0;
-                        for (int64_t t = 0; t < thrs; t++)
-                            tot += buf[t * cnt * rows + m * rows + p];
-                        g[m * size + p] = tot;
-                        if (thr == 0)
-                            gamma[m * naux + start + p] = tot;
+                    for (int64_t m = 0; m < cnt; m++)
+                        for (int64_t p = 0; p < size; p++) {
+                            double tot = 0.0;
+                            for (int64_t t = 0; t < thrs; t++)
+                                tot += buf[t * cnt * rows + m * rows + p];
+                            g[m * size + p] = tot;
+                            if (thr == 0)
+                                gamma[m * naux + start + p] = tot;
+                        }
+                } else {
+                    for (int64_t m = 0; m < cnt; m++) {
+                        memcpy(g + m * size, mine + m * rows, (size_t)size * sizeof(double));
+                        memcpy(gamma + m * naux + start, mine + m * rows, (size_t)size * sizeof(double));
                     }
+                }
             } else {
                 for (int64_t m = 0; m < cnt; m++)
                     memcpy(g + m * size, gamma + m * naux + start, (size_t)size * sizeof(double));
@@ -358,25 +368,22 @@ static void stream_facs(const gdft_blas *restrict blas, const double *stor, int6
                     own[e] += (double)prod[e];
             }
         }
-        if (coul)
+        if (coul) {
             for (int64_t m = 0; m < cnt; m++)
                 for (int64_t i = r0; i < r1; i++)
                     memcpy(coul + m * n * n + i * n, own + m * wid + i * (i + 1) / 2 - base,
                         (size_t)(i + 1) * sizeof(double));
-    }
-    if (blas->set_threads)
-        blas->set_threads(saved);
-    if (coul) {
-#pragma omp parallel num_threads(nthreads)
-        {
-            GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(dynamic, 8) collapse(2) nowait
+            if (thrs > 1) {
+#pragma omp barrier
+            }
             for (int64_t m = 0; m < cnt; m++)
-                for (int64_t i = 0; i < n; i++)
+                for (int64_t i = r0; i < r1; i++)
                     for (int64_t j = i + 1; j < n; j++)
                         coul[m * n * n + i * n + j] = coul[m * n * n + j * n + i];
         }
     }
+    if (blas->set_threads)
+        blas->set_threads(saved);
 }
 
 /* x (count, naux) <- x R R^T = x V^-1 with R (naux, nfit) float32. The projections are the cross-block accumulator and
@@ -411,19 +418,30 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
     /* storage rows: naux for packed storage, nfit for full storage */
     const int64_t rows = pack ? naux : nfit, pairs = n * (n + 1) / 2, stride = pack ? pairs : n * n;
     /* Every live buffer of this function owns a slot of its own. */
-    double *compact = scr(12, cnt * pairs);
-    pack_dens(dens, cnt, n, compact, nthreads);
     double *proj = scr(7, cnt * rows);
-    if (pack) {
-        stream_facs(blas, stor, rows, stride, n, 0, compact, cnt, proj, 1, NULL, nthreads);
-        if (mf->low || mf->h2_ulv)
-            gdft_metfac_solve(blas, mf, proj, cnt);
-        else
-            apply_imet(blas, mf->rm12, naux, nfit, cnt, proj, nthreads);
+    if (!pack && cnt > 1) {
+        const int saved = blas->get_threads ? blas->get_threads() : 0;
+        if (blas->set_threads)
+            blas->set_threads((nthreads > 1 && cnt * nfit * n * n >= 65536) ? (int)nthreads : 1);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, nfit, n * n, 1.0, dens, n * n, stor, n * n, 0.0, proj, nfit);
         if (coul)
-            stream_facs(blas, stor, rows, stride, n, 0, compact, cnt, proj, 0, coul, nthreads);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, n * n, nfit, 1.0, proj, nfit, stor, n * n, 0.0, coul, n * n);
+        if (blas->set_threads && saved > 0)
+            blas->set_threads(saved);
     } else {
-        stream_facs(blas, stor, rows, stride, n, 1, compact, cnt, proj, 1, coul, nthreads);
+        double *compact = scr(12, cnt * pairs);
+        pack_dens(dens, cnt, n, compact, nthreads);
+        if (pack) {
+            stream_facs(blas, stor, rows, stride, n, 0, compact, cnt, proj, 1, NULL, nthreads);
+            if (mf->low || mf->h2_ulv)
+                gdft_metfac_solve(blas, mf, proj, cnt);
+            else
+                apply_imet(blas, mf->rm12, naux, nfit, cnt, proj, nthreads);
+            if (coul)
+                stream_facs(blas, stor, rows, stride, n, 0, compact, cnt, proj, 0, coul, nthreads);
+        } else {
+            stream_facs(blas, stor, rows, stride, n, 1, compact, cnt, proj, 1, coul, nthreads);
+        }
     }
     if (!coeffs_out)
         return;
@@ -727,7 +745,8 @@ NCTR_KIND(double, f)
 void gdft_unpack_df(const double *restrict pack, int64_t cnt, int64_t size, double *restrict out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t pairs = size * (size + 1) / 2;
-#pragma omp parallel num_threads(nthreads)
+    const int64_t nth = (nthreads > 1 && cnt * size * size >= 16384) ? nthreads : 1;
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait
@@ -753,7 +772,8 @@ void gdft_unpack_df(const double *restrict pack, int64_t cnt, int64_t size, doub
 void gdft_unpack_ff(const double *restrict pack, int64_t cnt, int64_t size, double *restrict out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t pairs = size * (size + 1) / 2;
-#pragma omp parallel num_threads(nthreads)
+    const int64_t nth = (nthreads > 1 && cnt * size * size >= 16384) ? nthreads : 1;
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(static) nowait

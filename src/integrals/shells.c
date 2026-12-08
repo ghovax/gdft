@@ -459,7 +459,9 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     GDFT_SPAN_FN("ints");
     const int64_t max = max_sh(offs, nbas);
     const int64_t bra0 = offs[brash[0]], ket0 = offs[ketsh[0]];
-#pragma omp parallel num_threads(nthreads)
+    const int64_t nbra = brash[1] - brash[0], nket = ketsh[1] - ketsh[0];
+    const int64_t nth = (nthreads > 1 && nbra * nket >= 256 && rows * cols >= 1024) ? nthreads : 1;
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
         double *blk = scr(0, comp * max * max), *work = scr(1, wsize);
@@ -580,7 +582,8 @@ void gdft_schwarz(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("nshell", nshell);
     const int64_t max = max_sh(offs, nbas);
-#pragma omp parallel num_threads(nthreads)
+    const int64_t nth = (nthreads > 1 && npairs >= 64) ? nthreads : 1;
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
         double *blk = scr(0, max * max * max * max), *work = scr(1, wsize);
@@ -1100,11 +1103,12 @@ static inline __attribute__((always_inline)) void pack_3c(int wide, int64_t fn, 
     for (int64_t p = 0; p < npairs; p++)
         ord[p] = (braket_t) { qpair[p], (int32_t)p, 0 };
     qsort(ord, (size_t)npairs, sizeof(braket_t), cmp_braket);
-#pragma omp parallel num_threads(nthreads)
+    const int64_t nth = (nthreads > 1 && (ax1 - ax0) * npairs >= 256) ? nthreads : 1;
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
         double *blk = scr(4, max * max * max), *work = scr(5, wsize);
-#pragma omp for schedule(guided)
+#pragma omp for schedule(dynamic, 1)
         for (int64_t k = ax0; k < ax1; k++) {
             const int64_t k0 = offs[k] - origin, nk = offs[k + 1] - offs[k];
             const double qk = qaux[k - ax0];

@@ -7,7 +7,8 @@
 
 /* Small molecules lose more to team wake-up and barriers than they gain: orbital counts below which the team is
  * capped, and the caps. */
-enum { NAO_SMALL = 48,
+enum { NAO_TINY = 24,
+    NAO_SMALL = 48,
     TEAM_SMALL = 4,
     TEAM_SMALL_WORK = 16 };
 
@@ -20,8 +21,11 @@ const char *gdft_stage_name(int stage) {
 static int team_cap(int nthreads, int64_t nao, const gdft_job *job, gdft_work work) {
     if (nao >= NAO_SMALL)
         return nthreads;
-    if (work == GDFT_SP && job->post_hf == 0 && !(job->func && job->func->is_dft && job->func->level > 0))
+    if (work == GDFT_SP && job->post_hf == 0 && !(job->func && job->func->is_dft && job->func->level > 0)) {
+        if (nao <= NAO_TINY && !(job->func && job->func->is_dft))
+            return 1;
         return nthreads < TEAM_SMALL ? nthreads : TEAM_SMALL;
+    }
     return nthreads < TEAM_SMALL_WORK ? nthreads : TEAM_SMALL_WORK;
 }
 
@@ -77,9 +81,13 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     job = &capped;
     const gdft_func *fs = job->func;
     gdft_grid grid = { 0 };
-    if (fs->is_dft)
+    if (fs->is_dft) {
+        lap_stage(res->stage_ms, GDFT_ST_SETUP, &mark);
         gdft_grid_init_job(&grid, &m, job, (fs->level > 0 || work == GDFT_FORCE || work == GDFT_FREQ) ? 1 : 0, job->nthreads);
-    lap_stage(res->stage_ms, GDFT_ST_GRID, &mark);
+        lap_stage(res->stage_ms, GDFT_ST_GRID, &mark);
+    } else {
+        lap_stage(res->stage_ms, GDFT_ST_SETUP, &mark);
+    }
 
     gdft_wfn w;
     const int allow_cosx = (work == GDFT_SP || work == GDFT_STAB) && !job->post_hf && !job->prop_flags;
