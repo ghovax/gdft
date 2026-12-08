@@ -1,5 +1,6 @@
 #include "priv.h"
 #include "../../../include/gdft/gdft_trc.h"
+#include "../../../include/gdft/gdft_gpu.h"
 #include "../../../include/gdft/gdft_parallel.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -7,6 +8,7 @@
 
 typedef struct {
     const gdft_blas *bl;
+    gdft_gpu_dev *gpu;
     int nth, use_exact, cisd;
     int64_t o, v, o2, v2, ov, o2v2, op, om, vp, vm, nfit;
     const double *b_ov;
@@ -387,9 +389,17 @@ static void rhf_build_r1(const rhf_ctx *c, const double *t1, const double *t2, c
     gdft_arena_free(r1m);
 }
 
+static void cc_ladder_dgemm(const rhf_ctx *c, int ta, int tb, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *dst,
+    int64_t ldc) {
+    if (c->gpu && gdft_gpu_ozaki_dgemm(c->gpu, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, dst, ldc, NULL)
+        == GDFT_GPU_OK)
+        return;
+    cc_dgemm_mt(c->bl, c->nth, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, dst, ldc);
+}
+
 static void rhf_vvvv_ladder(const rhf_ctx *c, const double *tau_p, const double *tau_m, double *r2) {
     GDFT_SPAN_FN("cc");
-    const gdft_blas *bl = c->bl;
     const int nth = c->nth;
     const int64_t o = c->o, v = c->v, v2 = c->v2, op = c->op, om = c->om, vp = c->vp, vm = c->vm;
     const gdft_mark pm = gdft_arena_mark();
@@ -397,9 +407,9 @@ static void rhf_vvvv_ladder(const rhf_ctx *c, const double *tau_p, const double 
     double *rm = (om > 0 && vm > 0) ? gdft_take((size_t)(om * vm) * sizeof(double)) : NULL;
 
     if (c->vp_ex) {
-        cc_dgemm_mt(bl, nth, NO_TRANS, TRANS, op, vp, vp, 1.0, tau_p, vp, c->vp_ex, vp, 0.0, rp, vp);
+        cc_ladder_dgemm(c, NO_TRANS, TRANS, op, vp, vp, 1.0, tau_p, vp, c->vp_ex, vp, 0.0, rp, vp);
         if (om > 0 && vm > 0)
-            cc_dgemm_mt(bl, nth, NO_TRANS, TRANS, om, vm, vm, 1.0, tau_m, vm, c->vm_ex, vm, 0.0, rm, vm);
+            cc_ladder_dgemm(c, NO_TRANS, TRANS, om, vm, vm, 1.0, tau_m, vm, c->vm_ex, vm, 0.0, rm, vm);
     } else {
         const int64_t nfit = c->nfit;
         const int64_t pblk = 256;
@@ -423,7 +433,7 @@ static void rhf_vvvv_ladder(const rhf_ctx *c, const double *tau_p, const double 
             for (int64_t aa = a; aa < a_end; aa++) {
                 const int64_t nb = v - aa, ldv = nb * v;
                 const double *ba = c->b_vv_a + aa * nfit * v;
-                cc_dgemm_mt(bl, nth, TRANS, NO_TRANS, v, ldv, nfit, 1.0, ba, v, c->b_vv + aa * v, v2, 0.0, va_buf, ldv);
+                cc_ladder_dgemm(c, TRANS, NO_TRANS, v, ldv, nfit, 1.0, ba, v, c->b_vv + aa * v, v2, 0.0, va_buf, ldv);
 #pragma omp parallel num_threads(nth) if (nth > 1)
                 {
                     const gdft_mark gm = gdft_arena_mark();
@@ -451,11 +461,11 @@ static void rhf_vvvv_ladder(const rhf_ctx *c, const double *tau_p, const double 
                 cur_p += nb;
                 if (nb > 1) cur_m += nb - 1;
             }
-            cc_dgemm_mt(bl, nth, NO_TRANS, TRANS, op, np_tot, vp, 1.0, tau_p, vp, vp_row, vp, 0.0, rp_col, np_tot);
+            cc_ladder_dgemm(c, NO_TRANS, TRANS, op, np_tot, vp, 1.0, tau_p, vp, vp_row, vp, 0.0, rp_col, np_tot);
             for (int64_t ij_p = 0; ij_p < op; ij_p++)
                 memcpy(rp + ij_p * vp + ab0_p, rp_col + ij_p * np_tot, (size_t)np_tot * sizeof(double));
             if (om > 0 && vm > 0 && nm_tot > 0) {
-                cc_dgemm_mt(bl, nth, NO_TRANS, TRANS, om, nm_tot, vm, 1.0, tau_m, vm, vm_row, vm, 0.0, rm_col, nm_tot);
+                cc_ladder_dgemm(c, NO_TRANS, TRANS, om, nm_tot, vm, 1.0, tau_m, vm, vm_row, vm, 0.0, rm_col, nm_tot);
                 for (int64_t ij_m = 0; ij_m < om; ij_m++)
                     memcpy(rm + ij_m * vm + ab0_m, rm_col + ij_m * nm_tot, (size_t)nm_tot * sizeof(double));
             }
@@ -766,7 +776,8 @@ int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfi
     const gdft_mark am = gdft_arena_mark();
 
     rhf_ctx c = {
-        .bl = bl, .nth = nth, .use_exact = use_exact, .cisd = cisd,
+        .bl = bl,
+        .gpu = gdft_gpu_default_dev(), .nth = nth, .use_exact = use_exact, .cisd = cisd,
         .o = o, .v = v, .o2 = o2, .v2 = v2, .ov = ov, .o2v2 = o2v2,
         .op = op, .om = om, .vp = vp, .vm = vm, .nfit = nfit, .b_vv = b_vv,
         .e_oooo = use_exact ? (double *)ex_oooo : gdft_take((size_t)(o2 * o2) * sizeof(double)),

@@ -182,6 +182,7 @@ typedef struct gdft_gpu_ops {
 } gdft_gpu_ops;
 
 /* Lifecycle, discovery, and telemetry */
+/* Return 1 if GPU `backend` is compiled and a hardware device is available, or 0 otherwise. */
 int gdft_gpu_available(int backend);
 /* Initialize a GPU device handle `out_dev` for explicit `backend` and `device_index`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_init(int backend, int device_index, gdft_gpu_dev **out_dev);
@@ -205,8 +206,13 @@ const char *gdft_gpu_last_error(const gdft_gpu_dev *dev);
 const gdft_gpu_ops *gdft_gpu_get_ops(const gdft_gpu_dev *dev);
 /* Return the canonical name string for auxiliary basis role `role` (JKFIT or RIFIT). */
 const char *gdft_gpu_aux_role_name(int role);
+/* Return the caller-attached opt-in default GPU device handle, or NULL when CPU execution is active. */
+gdft_gpu_dev *gdft_gpu_default_dev(void);
+/* Attach or clear (`dev == NULL`) the process-wide opt-in GPU device handle; returns the previous handle. */
+gdft_gpu_dev *gdft_gpu_set_default_dev(gdft_gpu_dev *dev);
 
 /* Memory and zero-copy unified-memory buffers */
+/* Allocate a GPU buffer of `bytes` bytes on `dev` into `out_buf`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_alloc(gdft_gpu_dev *dev, size_t bytes, gdft_gpu_buf **out_buf);
 /* Wrap an existing page-aligned host allocation `host_ptr` of `bytes` as a zero-copy GPU buffer `out_buf`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_wrap_host(gdft_gpu_dev *dev, void *host_ptr, size_t bytes, gdft_gpu_buf **out_buf);
@@ -229,6 +235,7 @@ int gdft_gpu_copy_offset(gdft_gpu_dev *dev, gdft_gpu_buf *dst, size_t dst_off, c
     size_t bytes);
 
 /* BLAS-3 and strided batched GEMM (row-major float32) */
+/* Compute FP32 C = alpha * op(A) * op(B) + beta * C on `dev`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_sgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, float alpha,
     const gdft_gpu_buf *a, int64_t lda, const gdft_gpu_buf *b, int64_t ldb, float beta, gdft_gpu_buf *c, int64_t ldc);
 /* Compute FP32 C = alpha * op(A) * op(B) + beta * C with byte offsets on `dev`; returns `GDFT_GPU_OK` on success. */
@@ -242,8 +249,16 @@ int gdft_gpu_ssyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int6
 int gdft_gpu_sgemm_strided_batched(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
     float alpha, const gdft_gpu_buf *a, int64_t lda, int64_t stride_a, const gdft_gpu_buf *b, int64_t ldb,
     int64_t stride_b, float beta, gdft_gpu_buf *c, int64_t ldc, int64_t stride_c, int64_t batch_count);
+/* Compute FP64 C = alpha * op(A) * op(B) + beta * C via adaptive-bit Ozaki FP32 slicing on `dev`; returns `GDFT_GPU_OK` on success. */
+int gdft_gpu_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c,
+    int64_t ldc, int *out_calls);
+/* Compute FP64 symmetric rank-k update C = alpha * op(A) * op(A)^T + beta * C via Ozaki FP32 slicing on `dev`; returns `GDFT_GPU_OK` on success. */
+int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls);
 
 /* Elementwise vector math and symmetric pack/unpack */
+/* Compute FP32 y = alpha * x + y for `n` elements on `dev`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_axpy(gdft_gpu_dev *dev, int64_t n, float alpha, const gdft_gpu_buf *x, gdft_gpu_buf *y);
 /* Scale `n` FP32 elements of buffer `x` in-place by `alpha` on `dev`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_scale(gdft_gpu_dev *dev, int64_t n, float alpha, gdft_gpu_buf *x);
@@ -259,6 +274,7 @@ int gdft_gpu_sym_unpack(gdft_gpu_dev *dev, int64_t n, int64_t nbatch, const gdft
 int gdft_gpu_sym_pack(gdft_gpu_dev *dev, int64_t n, int64_t nbatch, const gdft_gpu_buf *full, gdft_gpu_buf *packed);
 
 /* Quantum-chemistry device-resident kernels */
+/* Build the FP32 density-fitted Coulomb matrix `j_out` on `dev` from 3-index factor `b_full` and density `dens`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_df_j_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, const gdft_gpu_buf *b_full, const gdft_gpu_buf *dens,
     gdft_gpu_buf *j_out, gdft_gpu_buf *scratch);
 /* Build the FP32 density-fitted exchange matrix `k_out` on `dev` from 3-index factor `b_full` and occupied MOs `c_occ`; returns `GDFT_GPU_OK` on success. */
@@ -342,7 +358,7 @@ int gdft_gpu_cphf_refine_d(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t n
     const gdft_gpu_buf *eps_occ, const gdft_gpu_buf *eps_virt, const double *rhs_d, gdft_fp64_apply_fn apply_fp64,
     void *ctx, double tol_fp64, int max_outer, double *sol_d, int *out_outer_iters, double *out_rel_res);
 
-/* Angular-momentum shell-pair binning plan for GPU 3c-ERI and derivatives */
+/* Build angular-momentum shell-pair bins in `out_bins` for `nshells` shells above screening threshold `thresh`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_shell_bins_build(int nshells, const int *shell_l, const float *pair_screen, float thresh,
     gdft_gpu_shell_bins *out_bins);
 /* Release angular-momentum shell-pair binning buffers owned by `bins`. */

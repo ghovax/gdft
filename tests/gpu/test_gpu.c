@@ -2,6 +2,7 @@
 #include "gdft/gdft_hmat.h"
 #include "gdft/gdft_trc.h"
 #include "test.h"
+#include "test_blas.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1381,7 +1382,7 @@ static void t_gpu_mo_hybrid_sym_pdm_backend(int backend) {
 static void t_gpu_mo_hybrid_sym_pdm_auto(void) { t_gpu_mo_hybrid_sym_pdm_backend(GDFT_GPU_BACKEND_AUTO); }
 static void t_gpu_mo_hybrid_sym_pdm_none(void) { t_gpu_mo_hybrid_sym_pdm_backend(GDFT_GPU_BACKEND_NONE); }
 
-static void t_gpu_graph_refined_ws(int backend) {
+static void t_gpu_graph_ozaki_ws(int backend) {
     gdft_gpu_dev *dev = NULL;
     ASSERT_EQ(gdft_gpu_init(backend, 0, &dev), GDFT_GPU_OK);
     gdft_gpu_info info;
@@ -1518,11 +1519,137 @@ static void t_gpu_graph_refined_ws(int backend) {
     gdft_gpu_shutdown(dev);
 }
 
-static void t_gpu_graph_refined_ws_auto(void) { t_gpu_graph_refined_ws(GDFT_GPU_BACKEND_AUTO); }
-static void t_gpu_graph_refined_ws_none(void) { t_gpu_graph_refined_ws(GDFT_GPU_BACKEND_NONE); }
+static void t_gpu_graph_ozaki_ws_auto(void) { t_gpu_graph_ozaki_ws(GDFT_GPU_BACKEND_AUTO); }
+static void t_gpu_graph_ozaki_ws_none(void) { t_gpu_graph_ozaki_ws(GDFT_GPU_BACKEND_NONE); }
+
+static void check_ozaki_dgemm_case(gdft_gpu_dev *dev, const gdft_blas *bl, int ta, int tb, int64_t m, int64_t n,
+    int64_t k, double alpha, double beta) {
+    const int64_t a_rows = ta ? k : m, a_cols = ta ? m : k;
+    const int64_t b_rows = tb ? n : k, b_cols = tb ? k : n;
+    double *a = (double *)malloc((size_t)(a_rows * a_cols) * sizeof(double));
+    double *b = (double *)malloc((size_t)(b_rows * b_cols) * sizeof(double));
+    double *c_gpu = (double *)malloc((size_t)(m * n) * sizeof(double));
+    double *c_ref = (double *)malloc((size_t)(m * n) * sizeof(double));
+    ASSERT_TRUE(a && b && c_gpu && c_ref);
+
+    for (int64_t i = 0; i < a_rows; i++) {
+        const double row_scale = (i % 7 == 0) ? 1e-3 : ((i % 11 == 0) ? 1e2 : 1.0);
+        for (int64_t j = 0; j < a_cols; j++)
+            a[i * a_cols + j] = row_scale * (0.25 * sin((double)(i * 13 + j * 7 + 1) * 0.19)
+                + 0.1 * cos((double)(i * 3 - j * 5) * 0.41));
+    }
+    for (int64_t i = 0; i < b_rows; i++) {
+        const double scale = (i % 5 == 0) ? 1e-2 : 1.0;
+        for (int64_t j = 0; j < b_cols; j++)
+            b[i * b_cols + j] = scale * (0.25 * cos((double)(i * 17 + j * 11 + 3) * 0.23)
+                - 0.1 * sin((double)(i * 7 + j * 2) * 0.31));
+    }
+    for (int64_t i = 0; i < m * n; i++) {
+        const double v = 0.05 * sin((double)(i + 1) * 0.13);
+        c_gpu[i] = v;
+        c_ref[i] = v;
+    }
+
+    int calls = 0;
+    ASSERT_EQ(gdft_gpu_ozaki_dgemm(dev, ta, tb, m, n, k, alpha, a, a_cols, b, b_cols, beta, c_gpu, n, &calls),
+        GDFT_GPU_OK);
+    ASSERT_TRUE(calls > 0);
+    bl->dgemm(ROW_MAJOR, ta ? TRANS : NO_TRANS, tb ? TRANS : NO_TRANS, m, n, k, alpha, a, a_cols, b, b_cols, beta,
+        c_ref, n);
+
+    double max_err = 0.0, max_ref = 0.0;
+    for (int64_t i = 0; i < m * n; i++) {
+        const double e = fabs(c_gpu[i] - c_ref[i]);
+        const double r = fabs(c_ref[i]);
+        if (e > max_err) max_err = e;
+        if (r > max_ref) max_ref = r;
+    }
+    ASSERT_TRUE(max_err / (max_ref + 1e-30) < 1e-13);
+
+    free(a);
+    free(b);
+    free(c_gpu);
+    free(c_ref);
+}
+
+static void check_ozaki_dsyrk_case(gdft_gpu_dev *dev, const gdft_blas *bl, int uplo_lower, int trans, int64_t n,
+    int64_t k, double alpha, double beta) {
+    const int64_t a_rows = trans ? k : n, a_cols = trans ? n : k;
+    double *a = (double *)malloc((size_t)(a_rows * a_cols) * sizeof(double));
+    double *c_gpu = (double *)malloc((size_t)(n * n) * sizeof(double));
+    double *c_ref = (double *)malloc((size_t)(n * n) * sizeof(double));
+    ASSERT_TRUE(a && c_gpu && c_ref);
+
+    for (int64_t i = 0; i < a_rows; i++) {
+        const double sc = (i % 9 == 0) ? 1e-3 : 1.0;
+        for (int64_t j = 0; j < a_cols; j++)
+            a[i * a_cols + j] = sc * (0.2 * sin((double)(i * 11 + j * 5 + 1) * 0.29));
+    }
+    for (int64_t i = 0; i < n * n; i++) {
+        const double v = 0.03 * cos((double)(i + 1) * 0.17);
+        c_gpu[i] = v;
+        c_ref[i] = v;
+    }
+
+    int calls = 0;
+    ASSERT_EQ(gdft_gpu_dsyrk_ozaki(dev, uplo_lower, trans, n, k, alpha, a, a_cols, beta, c_gpu, n, &calls),
+        GDFT_GPU_OK);
+    ASSERT_TRUE(calls > 0);
+    bl->dgemm(ROW_MAJOR, trans ? TRANS : NO_TRANS, trans ? NO_TRANS : TRANS, n, n, k, alpha, a, a_cols, a, a_cols,
+        beta, c_ref, n);
+
+    double max_err = 0.0, max_ref = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        const int64_t j0 = uplo_lower ? 0 : i;
+        const int64_t j1 = uplo_lower ? (i + 1) : n;
+        for (int64_t j = j0; j < j1; j++) {
+            const double e = fabs(c_gpu[i * n + j] - c_ref[i * n + j]);
+            const double r = fabs(c_ref[i * n + j]);
+            if (e > max_err) max_err = e;
+            if (r > max_ref) max_ref = r;
+        }
+    }
+    ASSERT_TRUE(max_err / (max_ref + 1e-30) < 1e-13);
+
+    free(a);
+    free(c_gpu);
+    free(c_ref);
+}
+
+static void t_gpu_ozaki_large_shapes(void) {
+    gdft_gpu_dev *dev = NULL;
+    ASSERT_EQ(gdft_gpu_init(GDFT_GPU_BACKEND_AUTO, 0, &dev), GDFT_GPU_OK);
+    gdft_blas bl_val = test_blas();
+    const gdft_blas *bl = &bl_val;
+
+    /* CCSD / DF-K contraction shapes: 256x256x256 and 512x512x512 */
+    check_ozaki_dgemm_case(dev, bl, 0, 0, 256, 256, 256, 1.0, 0.0);
+    check_ozaki_dgemm_case(dev, bl, 0, 1, 256, 256, 256, 1.25, 0.5);
+    check_ozaki_dgemm_case(dev, bl, 1, 0, 128, 256, 320, -0.75, 1.0);
+    check_ozaki_dgemm_case(dev, bl, 0, 0, 512, 512, 512, 1.0, 0.0);
+    check_ozaki_dgemm_case(dev, bl, 0, 1, 512, 512, 512, 1.0, 0.0);
+
+    /* Symmetric rank-k Ozaki contractions */
+    check_ozaki_dsyrk_case(dev, bl, 1, 0, 256, 256, 1.0, 0.0);
+    check_ozaki_dsyrk_case(dev, bl, 0, 1, 256, 320, 0.5, 0.25);
+    check_ozaki_dsyrk_case(dev, bl, 1, 0, 512, 512, 1.0, 0.0);
+
+    /* Default opt-in GPU device registry lifecycle */
+    ASSERT_TRUE(gdft_gpu_default_dev() == NULL);
+    ASSERT_TRUE(gdft_gpu_set_default_dev(dev) == NULL);
+    ASSERT_TRUE(gdft_gpu_default_dev() == dev);
+    ASSERT_TRUE(gdft_gpu_set_default_dev(NULL) == dev);
+    ASSERT_TRUE(gdft_gpu_default_dev() == NULL);
+
+    /* Shutdown auto-clears default device handle */
+    gdft_gpu_set_default_dev(dev);
+    gdft_gpu_shutdown(dev);
+    ASSERT_TRUE(gdft_gpu_default_dev() == NULL);
+}
+
 
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv, GDFT_TEST_CASE(t_gpu_discovery_mem), GDFT_TEST_CASE(t_gpu_blas3_parity),
         GDFT_TEST_CASE(t_gpu_vmath_pack), GDFT_TEST_CASE(t_gpu_shell_bins),
-        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_errors), GDFT_TEST_CASE(t_gpu_fused_auto), GDFT_TEST_CASE(t_gpu_fused_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_edges), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_auto), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_none), GDFT_TEST_CASE(t_gpu_graph_refined_ws_auto), GDFT_TEST_CASE(t_gpu_graph_refined_ws_none));
+        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_errors), GDFT_TEST_CASE(t_gpu_fused_auto), GDFT_TEST_CASE(t_gpu_fused_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_edges), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_auto), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_none), GDFT_TEST_CASE(t_gpu_graph_ozaki_ws_auto), GDFT_TEST_CASE(t_gpu_graph_ozaki_ws_none), GDFT_TEST_CASE(t_gpu_ozaki_large_shapes));
 }
