@@ -10,16 +10,20 @@ duck-typed protocols.
 from __future__ import annotations
 
 import ctypes
+import ctypes.util
 import io
 import json
+import socket
+import struct
 from collections.abc import Callable
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 
 from . import _ffi as ffi
-from . import dft, g16, geomopt, pgauss, qcschema, scf, tools
+from . import dft, g16, geomopt, pgauss, qcschema, scf, tools, units
 from ._bridge import ANG_PER_BOHR, BOHR_PER_ANG, ELEMENTS, HARTREE_TO_EV, require_lib_g16, require_lib_gdft
+from ._intor import _build_cint_tables
 from .ase import GDFTCalculator
 from .errors import GDFTValidationError
 from .gto import Mole
@@ -1366,14 +1370,595 @@ def to_fchk(mf: _SCFBase, *, title: str = "gdft FCHK") -> str:
     return tools.fchk_string(mf, title=title)
 
 
+_MOLDEN_ANG_LABELS = ("s", "p", "d", "f", "g", "h")
+_MOLDEN_LABEL_TO_L = {lbl: idx for idx, lbl in enumerate(_MOLDEN_ANG_LABELS)}
+
+
 def to_molden(mf: _SCFBase, *, title: str = "gdft") -> str:
-    """Format a converged mean-field object as a Molden string in memory."""
+    """Format a converged mean-field object as a full-precision Molden string in memory.
+
+    Supports both restricted (RHF/RKS) and unrestricted (UHF/UKS) wavefunctions,
+    as well as spherical (``[5D]``/``[7F]``/``[9G]``) and Cartesian (``[6D]``/``[10F]``)
+    basis conventions. Strictly in-memory with zero disk I/O.
+    """
     if not mf.converged or mf.mo_coeff is None or mf.mo_energy is None or mf.mo_occ is None:
         raise GDFTValidationError("mean-field object must be converged before Molden export", field="mf")
-    mo_c = mf.mo_coeff[0] if mf.mo_coeff.ndim == 3 else mf.mo_coeff
-    mo_e = mf.mo_energy[0] if mf.mo_energy.ndim == 2 else mf.mo_energy
-    mo_o = mf.mo_occ[0] if mf.mo_occ.ndim == 2 else mf.mo_occ
-    return tools.molden_string(mf.mol, mo_c, mo_energy=mo_e, mo_occ=mo_o, title=title)
+    mol = mf.mol
+    mol._ensure_built()
+    coords_bohr = mol.atom_coords(unit="Bohr")
+    charges = mol.atom_charges()
+
+    buf = io.StringIO()
+    buf.write("[Molden Format]\n")
+    buf.write(f"[Title]\n{title}\n")
+    buf.write("[Atoms] AU\n")
+    for i in range(mol.natm):
+        buf.write(
+            f"{mol.atom_symbol(i):<4s} {i + 1:4d} {int(charges[i]):4d} "
+            f"{coords_bohr[i, 0]:22.15f} {coords_bohr[i, 1]:22.15f} {coords_bohr[i, 2]:22.15f}\n"
+        )
+
+    tbl = _build_cint_tables(mol)
+    buf.write("[GTO]\n")
+    cur_atom = -1
+    for s in range(tbl.nbas):
+        atom_idx = int(tbl.bas[s * 8 + 0])
+        ang = int(tbl.bas[s * 8 + 1])
+        npr = int(tbl.bas[s * 8 + 2])
+        p_exp = int(tbl.bas[s * 8 + 5])
+        p_cof = int(tbl.bas[s * 8 + 6])
+        if atom_idx != cur_atom:
+            if cur_atom >= 0:
+                buf.write("\n")
+            buf.write(f"{atom_idx + 1:4d} 0\n")
+            cur_atom = atom_idx
+        lbl = _MOLDEN_ANG_LABELS[ang] if ang < len(_MOLDEN_ANG_LABELS) else f"l{ang}"
+        buf.write(f" {lbl}   {npr:2d} 1.00\n")
+        exps = tbl.env[p_exp : p_exp + npr]
+        cofs = tbl.env[p_cof : p_cof + npr]
+        for e_val, c_val in zip(exps, cofs, strict=True):
+            buf.write(f" {float(e_val):24.16E} {float(c_val):24.16E}\n")
+    buf.write("\n")
+
+    if mol.cart:
+        buf.write("[6D]\n[10F]\n[15G]\n")
+    else:
+        buf.write("[5D]\n[7F]\n[9G]\n")
+
+    buf.write("[MO]\n")
+    c_arr = np.asarray(mf.mo_coeff, dtype=np.float64)
+    e_arr = np.asarray(mf.mo_energy, dtype=np.float64)
+    o_arr = np.asarray(mf.mo_occ, dtype=np.float64)
+    if c_arr.ndim == 3:
+        spins = (("Alpha", c_arr[0], e_arr[0], o_arr[0]), ("Beta", c_arr[1], e_arr[1], o_arr[1]))
+    else:
+        spins = (("Alpha", c_arr, e_arr, o_arr),)
+
+    for spin_lbl, c_mat, eps, occ in spins:
+        _nao, nmo = c_mat.shape
+        for mo_i in range(nmo):
+            buf.write(" Sym= A\n")
+            buf.write(f" Ene= {float(eps[mo_i]):24.16E}\n")
+            buf.write(f" Spin= {spin_lbl}\n")
+            buf.write(f" Occup= {float(occ[mo_i]):18.12f}\n")
+            col = c_mat[:, mo_i]
+            for ao_i, val in enumerate(col):
+                buf.write(f" {ao_i + 1:4d} {float(val):24.16E}\n")
+
+    return buf.getvalue()
+
+
+def from_molden(text: str) -> dict[str, Any]:
+    """Parse an in-memory Molden string into geometry, basis shells, MOs, and density matrix."""
+    if not text or "[Molden Format]" not in text:
+        raise GDFTValidationError("input is not a valid Molden text stream", field="text")
+    lines = text.splitlines()
+    symbols: list[str] = []
+    charges: list[int] = []
+    coords_list: list[list[float]] = []
+    shells: list[dict[str, Any]] = []
+    cart = False
+    has_5d = False
+    has_6d = False
+
+    alpha_c: list[np.ndarray] = []
+    alpha_e: list[float] = []
+    alpha_o: list[float] = []
+    beta_c: list[np.ndarray] = []
+    beta_e: list[float] = []
+    beta_o: list[float] = []
+
+    i = 0
+    n = len(lines)
+    section = ""
+    atom_unit = "au"
+    while i < n:
+        raw = lines[i].strip()
+        i += 1
+        if not raw:
+            continue
+        low = raw.lower()
+        if low.startswith("["):
+            if low.startswith("[atoms]"):
+                section = "atoms"
+                atom_unit = "angs" if "ang" in low else "au"
+            elif low.startswith("[gto]"):
+                section = "gto"
+            elif low.startswith("[mo]"):
+                section = "mo"
+            elif low in ("[5d]", "[5d7f]", "[7f]", "[9g]"):
+                has_5d = True
+                section = ""
+            elif low in ("[6d]", "[10f]", "[15g]"):
+                has_6d = True
+                section = ""
+            else:
+                section = ""
+            continue
+
+        if section == "atoms":
+            parts = raw.split()
+            if len(parts) < 6:
+                raise GDFTValidationError(f"malformed Molden [Atoms] line: {raw!r}", field="text")
+            symbols.append(parts[0])
+            charges.append(int(parts[2]))
+            xyz = [float(parts[3]), float(parts[4]), float(parts[5])]
+            if atom_unit == "angs":
+                xyz = [v * units.BOHR_PER_ANG for v in xyz]
+            coords_list.append(xyz)
+        elif section == "gto":
+            parts = raw.split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1] == "0":
+                cur_atom = int(parts[0]) - 1
+                while i < n:
+                    s_line = lines[i].strip()
+                    if not s_line:
+                        i += 1
+                        break
+                    if s_line.startswith("["):
+                        break
+                    sp = s_line.split()
+                    if len(sp) < 2:
+                        i += 1
+                        break
+                    lbl = sp[0].lower()
+                    ang = _MOLDEN_LABEL_TO_L[lbl] if lbl in _MOLDEN_LABEL_TO_L else int(lbl.lstrip("l"))
+                    npr = int(sp[1])
+                    i += 1
+                    exps: list[float] = []
+                    cofs: list[float] = []
+                    for _ in range(npr):
+                        p_parts = lines[i].strip().replace("D", "E").replace("d", "e").split()
+                        i += 1
+                        exps.append(float(p_parts[0]))
+                        cofs.append(float(p_parts[1]))
+                    shells.append(
+                        {
+                            "atom": cur_atom,
+                            "ang": ang,
+                            "exponents": np.asarray(exps, dtype=np.float64),
+                            "coefficients": np.asarray(cofs, dtype=np.float64),
+                        }
+                    )
+        elif section == "mo":
+            # Rewind one line so the MO parser handles headers uniformly
+            i -= 1
+            while i < n:
+                s_line = lines[i].strip()
+                if not s_line:
+                    i += 1
+                    continue
+                if s_line.startswith("["):
+                    break
+                ene = 0.0
+                occ = 0.0
+                spin = "alpha"
+                coeffs_idx: list[tuple[int, float]] = []
+                while i < n:
+                    ml = lines[i].strip()
+                    if not ml or ml.startswith("["):
+                        break
+                    if "=" in ml:
+                        if coeffs_idx:
+                            break
+                        k, v = ml.split("=", 1)
+                        kl = k.strip().lower()
+                        vs = v.strip()
+                        if kl == "ene":
+                            ene = float(vs.replace("D", "E").replace("d", "e"))
+                        elif kl == "occup":
+                            occ = float(vs.replace("D", "E").replace("d", "e"))
+                        elif kl == "spin":
+                            spin = vs.lower()
+                        i += 1
+                    else:
+                        cp = ml.split()
+                        coeffs_idx.append((int(cp[0]) - 1, float(cp[1].replace("D", "E").replace("d", "e"))))
+                        i += 1
+                if coeffs_idx:
+                    nao = max(idx for idx, _ in coeffs_idx) + 1
+                    vec = np.zeros(nao, dtype=np.float64)
+                    for idx, val in coeffs_idx:
+                        vec[idx] = val
+                    if spin.startswith("b"):
+                        beta_c.append(vec)
+                        beta_e.append(ene)
+                        beta_o.append(occ)
+                    else:
+                        alpha_c.append(vec)
+                        alpha_e.append(ene)
+                        alpha_o.append(occ)
+
+    if not symbols:
+        raise GDFTValidationError("Molden input contains no atoms", field="text")
+    cart = bool(has_6d and not has_5d)
+    coords_bohr = np.asarray(coords_list, dtype=np.float64)
+    charges_arr = np.asarray(charges, dtype=np.int32)
+    unrestricted = len(beta_c) > 0
+
+    if unrestricted:
+        ca = np.column_stack(alpha_c)
+        cb = np.column_stack(beta_c)
+        mo_coeff = np.stack([ca, cb], axis=0)
+        mo_energy = np.stack([np.asarray(alpha_e, dtype=np.float64), np.asarray(beta_e, dtype=np.float64)], axis=0)
+        mo_occ = np.stack([np.asarray(alpha_o, dtype=np.float64), np.asarray(beta_o, dtype=np.float64)], axis=0)
+        dm_a = (ca * mo_occ[0][None, :]) @ ca.T
+        dm_b = (cb * mo_occ[1][None, :]) @ cb.T
+        dm = np.stack([dm_a, dm_b], axis=0)
+    else:
+        ca = np.column_stack(alpha_c)
+        mo_coeff = ca
+        mo_energy = np.asarray(alpha_e, dtype=np.float64)
+        mo_occ = np.asarray(alpha_o, dtype=np.float64)
+        dm = (ca * mo_occ[None, :]) @ ca.T
+
+    return {
+        "symbols": symbols,
+        "charges": charges_arr,
+        "coords_bohr": coords_bohr,
+        "shells": shells,
+        "cart": cart,
+        "mo_coeff": mo_coeff,
+        "mo_energy": mo_energy,
+        "mo_occ": mo_occ,
+        "dm": dm,
+        "unrestricted": unrestricted,
+    }
+
+
+def _extract_trexio_payload(mf: _SCFBase, *, include_integrals: bool = True, title: str = "gdft") -> dict[str, Any]:
+    """Assemble canonical TREXIO group dictionaries from a converged mean-field object."""
+    if not mf.converged or mf.mo_coeff is None or mf.mo_energy is None or mf.mo_occ is None:
+        raise GDFTValidationError("mean-field object must be converged before TREXIO export", field="mf")
+    mol = mf.mol
+    mol._ensure_built()
+    tbl = _build_cint_tables(mol)
+
+    nuc_idx = np.empty(tbl.nbas, dtype=np.int32)
+    sh_l = np.empty(tbl.nbas, dtype=np.int32)
+    sh_factor = np.ones(tbl.nbas, dtype=np.float64)
+    r_power = np.zeros(tbl.nbas, dtype=np.int32)
+    prim_sh_idx: list[int] = []
+    exps_all: list[float] = []
+    cofs_all: list[float] = []
+    ao_shell: list[int] = []
+
+    for s in range(tbl.nbas):
+        nuc_idx[s] = int(tbl.bas[s * 8 + 0])
+        ang = int(tbl.bas[s * 8 + 1])
+        npr = int(tbl.bas[s * 8 + 2])
+        p_exp = int(tbl.bas[s * 8 + 5])
+        p_cof = int(tbl.bas[s * 8 + 6])
+        sh_l[s] = ang
+        for k in range(npr):
+            prim_sh_idx.append(s)
+            exps_all.append(float(tbl.env[p_exp + k]))
+            cofs_all.append(float(tbl.env[p_cof + k]))
+        n_comp = (ang + 1) * (ang + 2) // 2 if mol.cart else (2 * ang + 1)
+        ao_shell.extend([s] * n_comp)
+
+    c_arr = np.asarray(mf.mo_coeff, dtype=np.float64)
+    e_arr = np.asarray(mf.mo_energy, dtype=np.float64)
+    o_arr = np.asarray(mf.mo_occ, dtype=np.float64)
+    unrestricted = c_arr.ndim == 3
+
+    if unrestricted:
+        nmo_a = c_arr.shape[2]
+        nmo_b = c_arr.shape[2]
+        mo_c_flat = np.concatenate([c_arr[0].T, c_arr[1].T], axis=0)
+        mo_e_flat = np.concatenate([e_arr[0], e_arr[1]], axis=0)
+        mo_o_flat = np.concatenate([o_arr[0], o_arr[1]], axis=0)
+        mo_spin = np.concatenate([np.zeros(nmo_a, dtype=np.int32), np.ones(nmo_b, dtype=np.int32)], axis=0)
+        dm_raw = np.asarray(mf.make_rdm1(), dtype=np.float64)
+        dm_up = dm_raw[0]
+        dm_dn = dm_raw[1]
+        dm_tot = dm_up + dm_dn
+    else:
+        mo_c_flat = c_arr.T.copy()
+        mo_e_flat = e_arr.copy()
+        mo_o_flat = o_arr.copy()
+        mo_spin = np.zeros(c_arr.shape[1], dtype=np.int32)
+        dm_tot = np.asarray(mf.make_rdm1(), dtype=np.float64)
+        dm_up = 0.5 * dm_tot
+        dm_dn = 0.5 * dm_tot
+
+    ao_1e: dict[str, np.ndarray] = {}
+    if include_integrals:
+        ovlp = np.asarray(mol.intor("int1e_ovlp"), dtype=np.float64)
+        kin = np.asarray(mol.intor("int1e_kin"), dtype=np.float64)
+        nuc = np.asarray(mol.intor("int1e_nuc"), dtype=np.float64)
+        ao_1e = {
+            "overlap": ovlp,
+            "kinetic": kin,
+            "potential_n_e": nuc,
+            "core_hamiltonian": kin + nuc,
+        }
+
+    na, nb = mol.nelec
+    basis_name = mol.basis if isinstance(mol.basis, str) else json.dumps(mol.basis)
+    return {
+        "metadata": {
+            "code": "gdft",
+            "title": str(title),
+            "basis_name": basis_name,
+            "unrestricted": int(unrestricted),
+        },
+        "nucleus": {
+            "num": int(mol.natm),
+            "charge": np.asarray(mol.atom_charges(), dtype=np.float64),
+            "coord": np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64),
+            "label": [mol.atom_symbol(i) for i in range(mol.natm)],
+            "repulsion": float(mf.energy_nuc()),
+        },
+        "electron": {
+            "num": int(mol.nelectron),
+            "up_num": int(na),
+            "dn_num": int(nb),
+        },
+        "basis": {
+            "type": "Gaussian",
+            "shell_num": int(tbl.nbas),
+            "prim_num": len(exps_all),
+            "nucleus_index": nuc_idx,
+            "shell_ang_mom": sh_l,
+            "shell_factor": sh_factor,
+            "r_power": r_power,
+            "shell_index": np.asarray(prim_sh_idx, dtype=np.int32),
+            "exponent": np.asarray(exps_all, dtype=np.float64),
+            "coefficient": np.asarray(cofs_all, dtype=np.float64),
+            "prim_factor": np.ones(len(exps_all), dtype=np.float64),
+        },
+        "ao": {
+            "cartesian": int(bool(mol.cart)),
+            "num": int(mol.nao),
+            "shell": np.asarray(ao_shell, dtype=np.int32),
+            "normalization": np.ones(mol.nao, dtype=np.float64),
+        },
+        "ao_1e_int": ao_1e,
+        "mo": {
+            "type": "Canonical",
+            "num": int(mo_c_flat.shape[0]),
+            "spin": mo_spin,
+            "coefficient": mo_c_flat,
+            "energy": mo_e_flat,
+            "occupation": mo_o_flat,
+        },
+        "rdm": {
+            "1e": dm_tot,
+            "1e_up": dm_up,
+            "1e_dn": dm_dn,
+        },
+        "state": {
+            "energy": float(mf.e_tot),
+            "charge": int(mol.charge),
+            "spin": int(mol.spin),
+        },
+    }
+
+
+def _reconstruct_trexio_result(data: dict[str, Any]) -> dict[str, Any]:
+    """Reconstruct convenience Mole, MO arrays, density, and integrals from parsed TREXIO groups."""
+    nuc = data["nucleus"]
+    st = data["state"]
+    ao = data["ao"]
+    mo = data["mo"]
+    meta = data["metadata"]
+    rdm = data["rdm"]
+    ao_1e = data.get("ao_1e_int", {})
+
+    labels = nuc["label"]
+    coords = np.asarray(nuc["coord"], dtype=np.float64)
+    atoms = [(labels[i], tuple(float(x) for x in coords[i])) for i in range(len(labels))]
+    basis_raw = meta.get("basis_name", "sto-3g")
+    basis_spec: Any = basis_raw
+    if isinstance(basis_raw, str) and basis_raw.startswith("{"):
+        basis_spec = json.loads(basis_raw)
+    mol = Mole(
+        atom=atoms,
+        basis=basis_spec,
+        charge=int(st.get("charge", 0)),
+        spin=int(st.get("spin", 0)),
+        cart=bool(int(ao.get("cartesian", 0))),
+        unit="Bohr",
+    ).build()
+
+    unrestricted = bool(int(meta.get("unrestricted", 0)))
+    c_flat = np.asarray(mo["coefficient"], dtype=np.float64)
+    e_flat = np.asarray(mo["energy"], dtype=np.float64)
+    o_flat = np.asarray(mo["occupation"], dtype=np.float64)
+    spin_arr = np.asarray(mo["spin"], dtype=np.int32)
+
+    if unrestricted:
+        idx_a = spin_arr == 0
+        idx_b = spin_arr == 1
+        mo_coeff = np.stack([c_flat[idx_a].T, c_flat[idx_b].T], axis=0)
+        mo_energy = np.stack([e_flat[idx_a], e_flat[idx_b]], axis=0)
+        mo_occ = np.stack([o_flat[idx_a], o_flat[idx_b]], axis=0)
+        dm = np.stack([np.asarray(rdm["1e_up"], dtype=np.float64), np.asarray(rdm["1e_dn"], dtype=np.float64)], axis=0)
+    else:
+        mo_coeff = c_flat.T.copy()
+        mo_energy = e_flat.copy()
+        mo_occ = o_flat.copy()
+        dm = np.asarray(rdm["1e"], dtype=np.float64)
+
+    out = dict(data)
+    out.update(
+        {
+            "mol": mol,
+            "e_tot": float(st["energy"]),
+            "nelec": int(data["electron"]["num"]),
+            "mo_coeff": mo_coeff,
+            "mo_energy": mo_energy,
+            "mo_occ": mo_occ,
+            "dm": dm,
+            "overlap": ao_1e.get("overlap"),
+            "core_hamiltonian": ao_1e.get("core_hamiltonian"),
+        }
+    )
+    return out
+
+
+def to_trexio(mf: _SCFBase, *, include_integrals: bool = True, title: str = "gdft") -> str:
+    """Serialize a converged mean-field object to an in-memory TREXIO text-schema string."""
+    payload = _extract_trexio_payload(mf, include_integrals=include_integrals, title=title)
+    buf = io.StringIO()
+    buf.write("# TREXIO text format v1 (gdft)\n")
+    for grp, fields in payload.items():
+        if not fields:
+            continue
+        buf.write(f"[{grp}]\n")
+        for key, val in fields.items():
+            if isinstance(val, np.ndarray):
+                shape_str = ",".join(str(d) for d in val.shape)
+                dtype_tag = "i" if np.issubdtype(val.dtype, np.integer) else "f"
+                buf.write(f"{key} = array:{dtype_tag}:({shape_str})\n")
+                flat = val.reshape(-1)
+                if dtype_tag == "i":
+                    for start in range(0, flat.size, 16):
+                        buf.write(" " + " ".join(str(int(x)) for x in flat[start : start + 16]) + "\n")
+                else:
+                    for start in range(0, flat.size, 6):
+                        buf.write(" " + " ".join(f"{float(x):.17e}" for x in flat[start : start + 6]) + "\n")
+            elif isinstance(val, list):
+                buf.write(f"{key} = list:{json.dumps(val)}\n")
+            elif isinstance(val, int):
+                buf.write(f"{key} = int:{val}\n")
+            elif isinstance(val, float):
+                buf.write(f"{key} = float:{val:.17e}\n")
+            else:
+                buf.write(f"{key} = str:{json.dumps(str(val))}\n")
+        buf.write("\n")
+    return buf.getvalue()
+
+
+def from_trexio(text: str) -> dict[str, Any]:
+    """Parse an in-memory TREXIO text-schema string into groups, Mole, MOs, density, and 1e integrals."""
+    if not text or "[nucleus]" not in text or "[mo]" not in text:
+        raise GDFTValidationError("input is not a valid TREXIO text stream", field="text")
+    lines = text.splitlines()
+    data: dict[str, dict[str, Any]] = {}
+    grp = ""
+    i = 0
+    n = len(lines)
+    while i < n:
+        raw = lines[i].strip()
+        i += 1
+        if not raw or raw.startswith("#"):
+            continue
+        if raw.startswith("[") and raw.endswith("]"):
+            grp = raw[1:-1].strip()
+            data.setdefault(grp, {})
+            continue
+        if "=" not in raw or not grp:
+            continue
+        key, rhs = raw.split("=", 1)
+        key = key.strip()
+        rhs = rhs.strip()
+        if rhs.startswith("int:"):
+            data[grp][key] = int(rhs[4:])
+        elif rhs.startswith("float:"):
+            data[grp][key] = float(rhs[6:])
+        elif rhs.startswith("str:"):
+            data[grp][key] = json.loads(rhs[4:])
+        elif rhs.startswith("list:"):
+            data[grp][key] = json.loads(rhs[5:])
+        elif rhs.startswith("array:"):
+            parts = rhs.split(":", 2)
+            dtype_tag = parts[1]
+            shape_txt = parts[2].strip("()")
+            shape = tuple(int(x) for x in shape_txt.split(",") if x.strip())
+            total = 1
+            for d in shape:
+                total *= d
+            vals: list[str] = []
+            while len(vals) < total and i < n:
+                vals.extend(lines[i].strip().split())
+                i += 1
+            if len(vals) != total:
+                raise GDFTValidationError(
+                    f"TREXIO array {grp}.{key} expected {total} entries, got {len(vals)}", field="text"
+                )
+            if dtype_tag == "i":
+                arr = np.asarray([int(x) for x in vals], dtype=np.int32).reshape(shape)
+            else:
+                arr = np.asarray([float(x) for x in vals], dtype=np.float64).reshape(shape)
+            data[grp][key] = arr
+    return _reconstruct_trexio_result(data)
+
+
+def to_trexio_hdf5(mf: _SCFBase, *, include_integrals: bool = True, title: str = "gdft") -> bytes:
+    """Serialize a converged mean-field object to an in-memory TREXIO HDF5 byte buffer."""
+    try:
+        import h5py
+    except ImportError as exc:
+        raise GDFTValidationError("h5py is required for TREXIO HDF5 serialization", field="h5py") from exc
+    payload = _extract_trexio_payload(mf, include_integrals=include_integrals, title=title)
+    buf = io.BytesIO()
+    with h5py.File(buf, "w") as f:
+        for grp_name, fields in payload.items():
+            if not fields:
+                continue
+            grp = f.create_group(grp_name)
+            for key, val in fields.items():
+                if isinstance(val, np.ndarray):
+                    grp.create_dataset(key, data=val)
+                elif isinstance(val, list):
+                    grp.create_dataset(key, data=np.asarray([str(x).encode("utf-8") for x in val]))
+                elif isinstance(val, (int, float)):
+                    grp.attrs[key] = val
+                else:
+                    grp.attrs[key] = str(val)
+    return buf.getvalue()
+
+
+def from_trexio_hdf5(buf: bytes | bytearray | memoryview) -> dict[str, Any]:
+    """Deserialize an in-memory TREXIO HDF5 byte buffer into groups, Mole, MOs, density, and 1e integrals."""
+    try:
+        import h5py
+    except ImportError as exc:
+        raise GDFTValidationError("h5py is required for TREXIO HDF5 deserialization", field="h5py") from exc
+    data: dict[str, dict[str, Any]] = {}
+    with h5py.File(io.BytesIO(bytes(buf)), "r") as f:
+        for grp_name in f:
+            grp = f[grp_name]
+            d: dict[str, Any] = {}
+            for k, v in grp.attrs.items():
+                if isinstance(v, (np.integer,)):
+                    d[k] = int(v)
+                elif isinstance(v, (np.floating,)):
+                    d[k] = float(v)
+                elif isinstance(v, bytes):
+                    d[k] = v.decode("utf-8")
+                else:
+                    d[k] = v
+            for k in grp:
+                arr = grp[k][()]
+                if arr.dtype.kind in ("S", "O", "U"):
+                    d[k] = [x.decode("utf-8") if isinstance(x, bytes) else str(x) for x in arr.tolist()]
+                else:
+                    d[k] = np.asarray(arr)
+            data[grp_name] = d
+    return _reconstruct_trexio_result(data)
 
 
 # Zero-Copy DLPack (CPU & GPU), Differentiable SCF VJP, and Multi-Geometry Batch Scheduler
@@ -1907,8 +2492,462 @@ def ad_implicit_vjp(
     return grad_out, float(dxc_out.value)
 
 
+# PLUMED C-ABI Hook & Zero-Overhead i-PI Socket Driver
+
+
+class _PlumedHandle(ctypes.Structure):
+    _fields_ = [("p", ctypes.c_void_p)]
+
+
+def _cv_distance(coords: np.ndarray, atoms: tuple[int, int]) -> tuple[float, np.ndarray]:
+    i, j = atoms
+    d = coords[j] - coords[i]
+    r = float(np.linalg.norm(d))
+    grad = np.zeros_like(coords, dtype=np.float64)
+    if r > 0.0:
+        u = d / r
+        grad[j] = u
+        grad[i] = -u
+    return r, grad
+
+
+def _cv_angle(coords: np.ndarray, atoms: tuple[int, int, int]) -> tuple[float, np.ndarray]:
+    i, j, k = atoms
+    u = coords[i] - coords[j]
+    v = coords[k] - coords[j]
+    ru = float(np.linalg.norm(u))
+    rv = float(np.linalg.norm(v))
+    grad = np.zeros_like(coords, dtype=np.float64)
+    if ru == 0.0 or rv == 0.0:
+        return 0.0, grad
+    uh = u / ru
+    vh = v / rv
+    cos_t = float(np.clip(np.dot(uh, vh), -1.0, 1.0))
+    theta = float(np.arccos(cos_t))
+    sin_t = float(np.sqrt(max(1.0 - cos_t * cos_t, 1.0e-30)))
+    gi = -(vh - cos_t * uh) / (ru * sin_t)
+    gk = -(uh - cos_t * vh) / (rv * sin_t)
+    grad[i] = gi
+    grad[k] = gk
+    grad[j] = -(gi + gk)
+    return theta, grad
+
+
+def _cv_coordination(
+    coords: np.ndarray,
+    atoms: tuple[int, int],
+    *,
+    r0: float = 3.0,
+    nn: int = 6,
+    mm: int = 12,
+) -> tuple[float, np.ndarray]:
+    r, dr = _cv_distance(coords, atoms)
+    x = r / float(r0)
+    if abs(x - 1.0) < 1.0e-7:
+        # Smooth analytic limit of (1 - x^n) / (1 - x^m) at x -> 1
+        s = float(nn) / float(mm)
+        ds_dx = float(nn * (nn - mm)) / float(2 * mm)
+    else:
+        xn = x**nn
+        xm = x**mm
+        denom = 1.0 - xm
+        s = (1.0 - xn) / denom
+        ds_dx = (-nn * (x ** (nn - 1)) * denom + (1.0 - xn) * mm * (x ** (mm - 1))) / (denom * denom)
+    return float(s), (ds_dx / float(r0)) * dr
+
+
+class PlumedHook:
+    """PLUMED C-ABI ctypes bridge with built-in pure-Python CV/bias fallback.
+
+    Uses ``libplumedKernel`` via C-ABI when present; otherwise evaluates collective
+    variables (``distance``, ``angle``, ``coordination``, or custom ``cv_fn``) with
+    harmonic restraints, metadynamics Gaussian hills, or custom ``bias_fn`` strictly
+    in atomic units (bohr, Hartree, Hartree/bohr).
+    """
+
+    def __init__(
+        self,
+        *,
+        natm: int = 0,
+        timestep_au: float = 20.0,
+        lib_path: str | None = None,
+        plumed_input: str | None = None,
+        cv: str | None = None,
+        atoms: tuple[int, ...] = (),
+        cv_params: dict[str, Any] | None = None,
+        cv_fn: Callable[[np.ndarray], tuple[float, np.ndarray]] | None = None,
+        restraint: tuple[float, float] | None = None,
+        hills: list[tuple[float, float, float]] | None = None,
+        metad_pace: int = 0,
+        metad_height: float = 0.0,
+        metad_sigma: float = 0.1,
+        bias_fn: Callable[[np.ndarray], tuple[float, np.ndarray]] | None = None,
+    ) -> None:
+        self.natm = int(natm)
+        self.timestep_au = float(timestep_au)
+        self.cv = cv
+        self.atoms = tuple(int(a) for a in atoms)
+        self.cv_params = dict(cv_params or {})
+        self.cv_fn = cv_fn
+        self.restraint = restraint
+        self.hills: list[tuple[float, float, float]] = list(hills or [])
+        self.metad_pace = int(metad_pace)
+        self.metad_height = float(metad_height)
+        self.metad_sigma = float(metad_sigma)
+        self.bias_fn = bias_fn
+
+        self._lib: Any = None
+        self._handle: _PlumedHandle | None = None
+        if lib_path is not None or plumed_input is not None:
+            self._init_c_abi(lib_path=lib_path, plumed_input=plumed_input)
+
+    def _init_c_abi(self, *, lib_path: str | None, plumed_input: str | None) -> None:
+        path = lib_path or ctypes.util.find_library("plumedKernel")
+        if not path:
+            return
+        try:
+            lib = ctypes.CDLL(path)
+            lib.plumed_create.restype = _PlumedHandle
+            lib.plumed_cmd.argtypes = [_PlumedHandle, ctypes.c_char_p, ctypes.c_void_p]
+            lib.plumed_finalize.argtypes = [_PlumedHandle]
+            handle = lib.plumed_create()
+            self._lib = lib
+            self._handle = handle
+            self._cmd("setMDEngine", b"gdft")
+            self._cmd_int("setRealPrecision", 8)
+            self._cmd_double("setMDLengthUnits", units.BOHR * 0.1)
+            self._cmd_double("setMDEnergyUnits", units.HARTREE_KJ)
+            self._cmd_double("setMDTimeUnits", units.AU_FS * 1.0e-3)
+            self._cmd_double("setTimestep", self.timestep_au)
+            if self.natm > 0:
+                self._cmd_int("setNatoms", self.natm)
+            if plumed_input is not None:
+                self._cmd("setPlumedDat", plumed_input.encode("utf-8"))
+                self._cmd("init", None)
+        except OSError:
+            self._lib = None
+            self._handle = None
+
+    def _cmd(self, key: str, val: bytes | None) -> None:
+        if self._lib is None or self._handle is None:
+            return
+        ptr = ctypes.c_char_p(val) if val is not None else None
+        self._lib.plumed_cmd(self._handle, key.encode("utf-8"), ctypes.cast(ptr, ctypes.c_void_p))
+
+    def _cmd_int(self, key: str, val: int) -> None:
+        if self._lib is None or self._handle is None:
+            return
+        c_val = ctypes.c_int(int(val))
+        self._lib.plumed_cmd(self._handle, key.encode("utf-8"), ctypes.byref(c_val))
+
+    def _cmd_double(self, key: str, val: float) -> None:
+        if self._lib is None or self._handle is None:
+            return
+        c_val = ctypes.c_double(float(val))
+        self._lib.plumed_cmd(self._handle, key.encode("utf-8"), ctypes.byref(c_val))
+
+    @property
+    def has_c_abi(self) -> bool:
+        """Return True if a native libplumedKernel C-ABI handle is active."""
+        return self._lib is not None and self._handle is not None
+
+    def deposit_hill(self, center: float, height: float, sigma: float) -> None:
+        """Deposit a Gaussian metadynamics hill ``h * exp(-0.5 * ((s - c) / sigma)^2)``."""
+        if sigma <= 0.0:
+            raise GDFTValidationError("metadynamics hill sigma must be positive", field="sigma")
+        self.hills.append((float(center), float(height), float(sigma)))
+
+    def evaluate_cv(self, coords_bohr: np.ndarray) -> tuple[float, np.ndarray]:
+        """Evaluate collective variable value ``s`` and analytic gradient ``ds/dR`` in atomic units."""
+        xyz = np.asarray(coords_bohr, dtype=np.float64)
+        if xyz.ndim != 2 or xyz.shape[1] != 3:
+            raise GDFTValidationError("coords_bohr must have shape (natm, 3)", field="coords_bohr")
+        if self.cv_fn is not None:
+            s, grad = self.cv_fn(xyz)
+            return float(s), np.asarray(grad, dtype=np.float64)
+        if self.cv == "distance":
+            if len(self.atoms) != 2:
+                raise GDFTValidationError("distance CV requires 2 atom indices", field="atoms")
+            return _cv_distance(xyz, (self.atoms[0], self.atoms[1]))
+        if self.cv == "angle":
+            if len(self.atoms) != 3:
+                raise GDFTValidationError("angle CV requires 3 atom indices", field="atoms")
+            return _cv_angle(xyz, (self.atoms[0], self.atoms[1], self.atoms[2]))
+        if self.cv == "coordination":
+            if len(self.atoms) != 2:
+                raise GDFTValidationError("coordination CV requires 2 atom indices", field="atoms")
+            return _cv_coordination(xyz, (self.atoms[0], self.atoms[1]), **self.cv_params)
+        raise GDFTValidationError(f"unsupported CV specification: {self.cv!r}", field="cv")
+
+    def bias(self, coords_bohr: np.ndarray, *, step: int = 0) -> tuple[float, np.ndarray]:
+        """Compute bias potential energy (Hartree) and bias force ``-dV_bias/dR`` (Hartree/bohr)."""
+        xyz = np.ascontiguousarray(coords_bohr, dtype=np.float64)
+        if self.has_c_abi:
+            forces = np.zeros_like(xyz, dtype=np.float64)
+            virial = np.zeros((3, 3), dtype=np.float64)
+            masses = np.ones(xyz.shape[0], dtype=np.float64)
+            bias_e = ctypes.c_double(0.0)
+            self._cmd_int("setStep", step)
+            self._lib.plumed_cmd(self._handle, b"setPositions", xyz.ctypes.data_as(ctypes.c_void_p))
+            self._lib.plumed_cmd(self._handle, b"setMasses", masses.ctypes.data_as(ctypes.c_void_p))
+            self._lib.plumed_cmd(self._handle, b"setForces", forces.ctypes.data_as(ctypes.c_void_p))
+            self._lib.plumed_cmd(self._handle, b"setVirial", virial.ctypes.data_as(ctypes.c_void_p))
+            self._cmd("calc", None)
+            self._lib.plumed_cmd(self._handle, b"getBias", ctypes.byref(bias_e))
+            return float(bias_e.value), forces
+
+        if self.bias_fn is not None:
+            e_b, f_b = self.bias_fn(xyz)
+            return float(e_b), np.asarray(f_b, dtype=np.float64)
+
+        if self.cv is None and self.cv_fn is None:
+            return 0.0, np.zeros_like(xyz, dtype=np.float64)
+
+        s, ds_dr = self.evaluate_cv(xyz)
+        v_tot = 0.0
+        dv_ds = 0.0
+        if self.restraint is not None:
+            s0, kappa = float(self.restraint[0]), float(self.restraint[1])
+            diff = s - s0
+            v_tot += 0.5 * kappa * diff * diff
+            dv_ds += kappa * diff
+        for c_m, h_m, sig_m in self.hills:
+            u = (s - c_m) / sig_m
+            g = float(np.exp(-0.5 * u * u))
+            v_tot += h_m * g
+            dv_ds += -h_m * (u / sig_m) * g
+        if self.metad_pace > 0 and step > 0 and (step % self.metad_pace == 0):
+            self.deposit_hill(s, self.metad_height, self.metad_sigma)
+        return float(v_tot), -dv_ds * ds_dr
+
+    def apply(
+        self,
+        coords_bohr: np.ndarray,
+        energy_qm: float,
+        forces_qm: np.ndarray,
+        *,
+        step: int = 0,
+    ) -> tuple[float, np.ndarray, float]:
+        """Compose QM energy and forces with PLUMED bias: ``F_tot = F_qm - dV_bias/dR``."""
+        e_bias, f_bias = self.bias(coords_bohr, step=step)
+        f_tot = np.asarray(forces_qm, dtype=np.float64) + f_bias
+        return float(energy_qm) + e_bias, f_tot, e_bias
+
+    def close(self) -> None:
+        """Finalize native PLUMED handle if active."""
+        if self._lib is not None and self._handle is not None:
+            self._lib.plumed_finalize(self._handle)
+            self._handle = None
+            self._lib = None
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
+_IPI_HDR_LEN = 12
+_IPI_STATUS = b"STATUS      "
+_IPI_NEEDINIT = b"NEEDINIT    "
+_IPI_READY = b"READY       "
+_IPI_HAVEDATA = b"HAVEDATA    "
+_IPI_INIT = b"INIT        "
+_IPI_POSDATA = b"POSDATA     "
+_IPI_GETFORCE = b"GETFORCE    "
+_IPI_FORCEREADY = b"FORCEREADY  "
+_IPI_EXIT = b"EXIT        "
+
+_IPI_STRUCT_I = struct.Struct("<i")
+_IPI_STRUCT_D = struct.Struct("<d")
+_IPI_STRUCT_9D = struct.Struct("<9d")
+
+
+def _recv_exact(sock: socket.socket, nbytes: int) -> bytes:
+    buf = bytearray()
+    while len(buf) < nbytes:
+        chunk = sock.recv(nbytes - len(buf))
+        if not chunk:
+            if not buf:
+                return b""
+            raise EOFError(f"i-PI socket closed mid-message ({len(buf)}/{nbytes} bytes)")
+        buf.extend(chunk)
+    return bytes(buf)
+
+
+class IPIClient:
+    """Zero-overhead i-PI socket protocol driver for PIMD/RPMD and external MD engines.
+
+    Implements the exact 12-byte ASCII header binary wire protocol (``STATUS``,
+    ``INIT``, ``POSDATA``, ``GETFORCE``, ``FORCEREADY``, ``EXIT``) strictly in
+    atomic units (bohr, Hartree, Hartree/bohr, Hartree virial).
+    """
+
+    def __init__(
+        self,
+        mol: Mole | None = None,
+        *,
+        xc: str | None = None,
+        eval_fn: Callable[[np.ndarray, np.ndarray], tuple[float, np.ndarray, np.ndarray]] | None = None,
+        sock: socket.socket | None = None,
+        host: str = "127.0.0.1",
+        port: int = 31415,
+        unix_path: str | None = None,
+        plumed: PlumedHook | None = None,
+        nthreads: int = 1,
+        need_init: bool = False,
+        extra_fn: Callable[[dict[str, Any]], str] | None = None,
+    ) -> None:
+        if mol is None and eval_fn is None:
+            raise GDFTValidationError("either mol or eval_fn must be supplied to IPIClient", field="mol")
+        self.mol = mol
+        self.xc = xc
+        self.eval_fn = eval_fn
+        self._sock = sock
+        self._owns_sock = sock is None
+        self.host = host
+        self.port = int(port)
+        self.unix_path = unix_path
+        self.plumed = plumed
+        self.nthreads = int(nthreads)
+        self._need_init = bool(need_init)
+        self.extra_fn = extra_fn
+
+        self._has_data = False
+        self._last_energy: float = 0.0
+        self._last_forces: np.ndarray = np.zeros((0, 3), dtype=np.float64)
+        self._last_virial: np.ndarray = np.zeros((3, 3), dtype=np.float64)
+        self._last_extra: bytes = b""
+        self.init_info: bytes = b""
+        self.bead_index: int = 0
+        self.n_evals: int = 0
+
+    def connect(self) -> None:
+        """Open TCP or Unix socket connection if an existing socket was not supplied."""
+        if self._sock is not None:
+            return
+        if self.unix_path is not None:
+            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            sock.connect(self.unix_path)
+        else:
+            sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            sock.connect((self.host, self.port))
+        self._sock = sock
+        self._owns_sock = True
+
+    def close(self) -> None:
+        """Close the underlying socket if owned by this client."""
+        if self._sock is not None and self._owns_sock:
+            self._sock.close()
+            self._sock = None
+
+    def _evaluate(self, coords_bohr: np.ndarray, cell_bohr: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
+        if self.eval_fn is not None:
+            energy, forces, virial = self.eval_fn(coords_bohr, cell_bohr)
+            e_val = float(energy)
+            f_arr = np.ascontiguousarray(forces, dtype=np.float64)
+            v_arr = np.ascontiguousarray(virial, dtype=np.float64).reshape(3, 3)
+        else:
+            assert self.mol is not None
+            self.mol.set_geom_(coords_bohr, unit="Bohr", inplace=True)
+            mf = _build_mf_from_spec(self.mol, xc=self.xc, nthreads=self.nthreads)
+            mf.run()
+            grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+            e_val = float(mf.e_tot)
+            f_arr = np.ascontiguousarray(-grad, dtype=np.float64)
+            v_arr = np.zeros((3, 3), dtype=np.float64)
+
+        e_bias = 0.0
+        if self.plumed is not None:
+            e_val, f_arr, e_bias = self.plumed.apply(coords_bohr, e_val, f_arr, step=self.n_evals)
+            f_arr = np.ascontiguousarray(f_arr, dtype=np.float64)
+
+        self.n_evals += 1
+        if self.extra_fn is not None:
+            self._last_extra = self.extra_fn({"energy": e_val, "bias": e_bias, "step": self.n_evals}).encode("utf-8")
+        else:
+            self._last_extra = b""
+        return e_val, f_arr, v_arr
+
+    def step(self) -> bool:
+        """Process one i-PI protocol message. Returns False on EXIT or closed socket."""
+        if self._sock is None:
+            self.connect()
+        assert self._sock is not None
+        hdr = _recv_exact(self._sock, _IPI_HDR_LEN)
+        if not hdr or hdr == _IPI_EXIT:
+            return False
+
+        if hdr == _IPI_STATUS:
+            if self._has_data:
+                self._sock.sendall(_IPI_HAVEDATA)
+            elif self._need_init:
+                self._sock.sendall(_IPI_NEEDINIT)
+            else:
+                self._sock.sendall(_IPI_READY)
+            return True
+
+        if hdr == _IPI_INIT:
+            self.bead_index = _IPI_STRUCT_I.unpack(_recv_exact(self._sock, 4))[0]
+            nbytes = _IPI_STRUCT_I.unpack(_recv_exact(self._sock, 4))[0]
+            self.init_info = _recv_exact(self._sock, nbytes) if nbytes > 0 else b""
+            self._need_init = False
+            return True
+
+        if hdr == _IPI_POSDATA:
+            cell_raw = np.asarray(_IPI_STRUCT_9D.unpack(_recv_exact(self._sock, 72)), dtype=np.float64).reshape(3, 3)
+            _icell_raw = _recv_exact(self._sock, 72)
+            natm = _IPI_STRUCT_I.unpack(_recv_exact(self._sock, 4))[0]
+            pos_bytes = _recv_exact(self._sock, 24 * natm)
+            coords = np.frombuffer(pos_bytes, dtype="<f8").reshape(natm, 3).copy()
+            # i-PI transmits cell vectors as columns; transpose to row-vector convention
+            cell_bohr = cell_raw.T.copy()
+            self._last_energy, self._last_forces, self._last_virial = self._evaluate(coords, cell_bohr)
+            self._has_data = True
+            return True
+
+        if hdr == _IPI_GETFORCE:
+            if not self._has_data:
+                raise GDFTValidationError("i-PI server requested GETFORCE before POSDATA", field="hdr")
+            natm = int(self._last_forces.shape[0])
+            # i-PI expects virial in column-major (transposed) order
+            vir_col = np.ascontiguousarray(self._last_virial.T, dtype="<f8")
+            forces_le = np.ascontiguousarray(self._last_forces, dtype="<f8")
+            payload = (
+                _IPI_FORCEREADY
+                + _IPI_STRUCT_D.pack(self._last_energy)
+                + _IPI_STRUCT_I.pack(natm)
+                + forces_le.tobytes()
+                + vir_col.tobytes()
+                + _IPI_STRUCT_I.pack(len(self._last_extra))
+                + self._last_extra
+            )
+            self._sock.sendall(payload)
+            self._has_data = False
+            return True
+
+        raise GDFTValidationError(f"unexpected i-PI header: {hdr!r}", field="hdr")
+
+    def run(self, *, max_steps: int | None = None) -> int:
+        """Run the i-PI protocol loop until EXIT, EOF, or ``max_steps`` evaluations."""
+        while self.step():
+            if max_steps is not None and self.n_evals >= max_steps and not self._has_data:
+                break
+        return self.n_evals
+
+    def __enter__(self) -> Self:
+        self.connect()
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+
 __all__ = [
     "GDFTDLPackTensor",
+    "IPIClient",
+    "PlumedHook",
     "QCEngineHarness",
     "ad_dft_energy_and_vjp",
     "ad_implicit_vjp",
@@ -1920,6 +2959,7 @@ __all__ = [
     "from_hdf5_bytes",
     "from_mdanalysis",
     "from_mdtraj",
+    "from_molden",
     "from_npz_bytes",
     "from_openmm",
     "from_pymatgen",
@@ -1927,6 +2967,8 @@ __all__ = [
     "from_qcel",
     "from_rdkit",
     "from_sdf",
+    "from_trexio",
+    "from_trexio_hdf5",
     "from_xyz",
     "jax_ad_dft",
     "jax_energy_and_grad",
@@ -1946,6 +2988,8 @@ __all__ = [
     "to_qcel",
     "to_rdkit",
     "to_table",
+    "to_trexio",
+    "to_trexio_hdf5",
     "to_xyz",
     "torch_ad_dft",
     "torch_energy_and_forces",

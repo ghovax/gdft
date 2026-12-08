@@ -34,6 +34,7 @@ from . import (
     tdscf,
     tools,
     trace,
+    units,
     x2c,
 )
 from ._bridge import require_lib_gdft as _require_lib_gdft
@@ -137,5 +138,6 @@ __all__ = [
     "tdscf",
     "tools",
     "trace",
+    "units",
     "x2c",
 ]
