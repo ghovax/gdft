@@ -87,7 +87,7 @@ class CellResult:
 class RunnerConfig:
     """Configuration for asynchronous matrix execution."""
 
-    out_dir: Path | None = None
+    out_dir: Path
     workers: int = 4
     timeout_s: float = 180.0
     threads_per_worker: int = 1
@@ -531,14 +531,17 @@ async def _run_matrix_async(
 
 def run_matrix(
     cells: list[MatrixCell],
-    config: RunnerConfig | None = None,
+    config: RunnerConfig,
     *,
     repo_root: Path | None = None,
 ) -> list[CellResult]:
     """Run all matrix cells asynchronously in a bounded bucket and stream JSONL output."""
-    cfg = config or RunnerConfig()
+    if config.out_dir is None:
+        raise ValueError(
+            "RunnerConfig.out_dir must be specified so traces and results.jsonl are saved."
+        )
     root = repo_root or Path(__file__).resolve().parent.parent
-    return asyncio.run(_run_matrix_async(cells, cfg, root))
+    return asyncio.run(_run_matrix_async(cells, config, root))
 
 
 __all__ = [

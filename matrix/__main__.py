@@ -15,8 +15,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--out",
         type=Path,
-        default=None,
-        help="Optional output directory for results.jsonl and traces.",
+        required=True,
+        help="Output directory for results.jsonl and individual traces.",
     )
     p.add_argument(
         "--workers",

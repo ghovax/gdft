@@ -107,23 +107,31 @@ def test_matrix_order_filter() -> None:
 
 
 def test_cli_flags() -> None:
+    parser = build_parser()
     public_opts = {
         opt
-        for action in build_parser()._actions
+        for action in parser._actions
         if action.help is not argparse.SUPPRESS
         for opt in action.option_strings
     }
     assert public_opts == {"-h", "--help", "--out", "--workers", "--timeout"}
+    args = parser.parse_args(["--out", "/tmp/gdft_matrix_test"])
+    assert args.out == Path("/tmp/gdft_matrix_test")
 
 
-def test_stream_no_out_dir(capsys: object) -> None:
+def test_stream_saves_traces(tmp_path: Path, capsys: object) -> None:
     cells = build_matrix(
         select_molecules(["h2"]), select_calcs(["sp_pbe"]), order="row"
     )
-    results = run_matrix(cells, RunnerConfig(workers=1, timeout_s=30.0, basis="sto-3g"))
+    out_dir = tmp_path / "stream_out"
+    results = run_matrix(
+        cells, RunnerConfig(out_dir=out_dir, workers=1, timeout_s=30.0, basis="sto-3g")
+    )
     assert len(results) == 1
     assert results[0].status == "ok"
-    assert results[0].trace_file is None
+    assert results[0].trace_file == "traces/h2__sp_pbe.trace.json"
+    assert (out_dir / "traces" / "h2__sp_pbe.trace.json").exists()
+    assert (out_dir / "results.jsonl").exists()
     assert len(results[0].spans) > 0
     lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]  # type: ignore[attr-defined]
     assert len(lines) == 1
