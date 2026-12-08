@@ -1,9 +1,8 @@
 /* Relativistic EPR Fermi-contact A_iso, Coupled-Perturbed g-Tensor (RMC + GC + OZ/SOC),
-#include "gdft/gdft_trc.h"
-#include "gdft/gdft_x2c.h"
  * Pederson-Khanna / Neese D-Tensor Zero-Field Splitting (SOC + SS), and Faraday A/B/C-Term MCD. */
 #include "../../../include/gdft/gdft_resp.h"
 #include "gdft/gdft_trc.h"
+#include "gdft/gdft_x2c.h"
 #include "../../../include/gdft/gdft_spec_nqd.h"
 #include "../priv.h"
 #include "gdft_arena.h"
@@ -759,6 +758,32 @@ int gdft_epr_hyperfine_run(const gdft_job *job, double *a_iso_mhz, double *a_dip
         return -5;
     }
     epr_build_pspin(&w, job, &m, pspin);
+    /* Picture-change-error-free X2C transformation: Tr[P_x2c R^T O_LL R] = Tr[(R P_x2c R^T) O_LL]. */
+    if (job->rel == GDFT_REL_X2C && job->ci && job->ci->ovlp && job->ci->kin && job->ci->nuc && job->ci->pnucp) {
+        const int64_t n = w.n, nn = n * n;
+        const int64_t shs[2] = { 0, m.nbas };
+        double *S = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *T = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *V = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *W = gdft_take_zeros((size_t)nn * sizeof(double));
+        double *X = gdft_take((size_t)nn * sizeof(double));
+        double *R = gdft_take((size_t)nn * sizeof(double));
+        double *tmp = gdft_take((size_t)nn * sizeof(double));
+        if (S && T && V && W && X && R && tmp) {
+            const int64_t ws = gdft_query_work(job->ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+            const int64_t wk = gdft_query_work(job->ci->kin, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+            const int64_t wn = gdft_query_work(job->ci->nuc, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+            const int64_t ww = gdft_query_work(job->ci->pnucp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+            gdft_int_mat(job->ci->ovlp, 0, ws, S, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, job->nthreads);
+            gdft_int_mat(job->ci->kin, 0, wk, T, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, job->nthreads);
+            gdft_int_mat(job->ci->nuc, 0, wn, V, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, job->nthreads);
+            gdft_int_mat(job->ci->pnucp, 0, ww, W, m.ao_offs, shs, shs, 0, 1, n, n, m.atm, m.natm, m.bas, m.nbas, m.env, job->nthreads);
+            if (gdft_x2c_decouple(job->bl, S, T, V, W, n, 1.0 / _EPR_ALPHA, 1e-12, X, R, NULL) == 0) {
+                job->bl->dgemm(101, 111, 111, n, n, n, 1.0, R, n, pspin, n, 0.0, tmp, n);
+                job->bl->dgemm(101, 111, 112, n, n, n, 1.0, tmp, n, R, n, 0.0, pspin, n);
+            }
+        }
+    }
     const double c_dip = _EPR_MHZ * 3.0 / (8.0 * M_PI);
     for (int a = 0; a < m.natm; a++) {
         double rho_s = 0.0, tdip[9] = { 0 };

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import os
 from typing import Any
 
 import numpy as np
@@ -265,8 +266,12 @@ def _load_cint_spinor_table() -> _DCBCint:
     )
 
 
-def dcb_scf(
-    mol: Mole,
+def dcb_scf_cint(
+    atm: np.ndarray,
+    bas: np.ndarray,
+    env: np.ndarray,
+    nelec: int,
+    e_nuc: float,
     *,
     with_gaunt: bool = False,
     with_breit: bool = False,
@@ -274,28 +279,32 @@ def dcb_scf(
     conv_tol: float = 1e-10,
     max_cycle: int = 80,
     lin_dep_tol: float = 1e-10,
+    nthreads: int = 0,
+    blas_ptr: int | None = None,
 ) -> dict[str, Any]:
-    """Run native C11 4-component Dirac-Coulomb(-Gaunt/-Breit) Hartree-Fock on a Mole.
+    """Run native C11 4-component Dirac-Coulomb(-Gaunt/-Breit) Hartree-Fock from libcint `(atm, bas, env)` tables.
 
     Args:
-        mol: Built `gdft.gto.Mole` instance.
+        atm: libcint atom table of shape `(natm, 6)` (`int32`).
+        bas: libcint basis table of shape `(nbas, 8)` (`int32`).
+        env: libcint environment array (`float64`).
+        nelec: Total number of electrons.
+        e_nuc: Nuclear repulsion energy in Hartree.
         with_gaunt: Include the magnetic Gaunt two-electron interaction.
         with_breit: Include the full Breit (Gaunt + gauge) two-electron interaction.
         light_speed: Speed of light in atomic units (default 137.03599967994).
         conv_tol: SCF energy convergence threshold in Hartree.
         max_cycle: Maximum DIIS SCF iterations.
         lin_dep_tol: Metric eigenvalue cutoff for orthogonalization.
+        nthreads: OpenMP thread count (0 selects all available CPU cores).
+        blas_ptr: Optional `gdft_blas` pointer; resolved automatically if `None`.
 
     Returns:
         Dictionary containing `e_tot`, `e_elec`, `e_1e`, `e_2e`, `n2c`, `n4c`,
         `niter`, `converged`, `mo_energy`, and complex `dm`.
     """
-    from ._intor import _build_cint_tables
+    from ._bridge import require_lib_g16
 
-    if not isinstance(mol, Mole):
-        raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
-    mol._ensure_built()
-    tbl = _build_cint_tables(mol, cart=False)
     ci = _load_cint_spinor_table()
     if ci.cgto_spinor == 0 or ci.ovlp_spinor == 0:
         raise GDFTValidationError("libcint spinor integrals unavailable", code=ffi.GDFT_ERR_RUNTIME, field="libcint")
@@ -316,46 +325,47 @@ def dcb_scf(
         ctypes.POINTER(ctypes.c_double),
     ]
 
+    atm_c = np.ascontiguousarray(atm, dtype=np.int32)
+    bas_c = np.ascontiguousarray(bas, dtype=np.int32)
+    env_c = np.ascontiguousarray(env, dtype=np.float64)
+    natm = int(atm_c.size // 6)
+    nbas = int(bas_c.size // 8)
     mode = 2 if with_breit else (1 if with_gaunt else 0)
-    atm = np.ascontiguousarray(tbl.atm, dtype=np.int32)
-    bas = np.ascontiguousarray(tbl.bas, dtype=np.int32)
-    env = np.ascontiguousarray(tbl.env, dtype=np.float64)
-    nelec = int(mol.nelectron)
-    e_nuc = float(mol.energy_nuc())
-
-    # Determine n2c from CINTcgto_spinor to size optional output buffers.
-    from ._bridge import require_lib_g16
 
     lib16 = require_lib_g16()
     cgto_fn = lib16.CINTcgto_spinor
     cgto_fn.restype = ctypes.c_int
     cgto_fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
-    bas_ptr = bas.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-    n2c = sum(int(cgto_fn(s, bas_ptr)) for s in range(int(tbl.nbas)))
+    bas_ptr = bas_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+    n2c = sum(int(cgto_fn(s, bas_ptr)) for s in range(nbas))
     n4c = 2 * n2c
+
+    if blas_ptr is None:
+        ref = Mole(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g").build()
+        blas_ptr = get_blas_ptr(ref)
 
     mo_energy = np.zeros(n4c, dtype=np.float64)
     dm_re = np.zeros((n4c, n4c), dtype=np.float64)
     dm_im = np.zeros((n4c, n4c), dtype=np.float64)
     cfg = _DCBCfg(
-        natm=int(tbl.natm),
-        nbas=int(tbl.nbas),
-        nelec=nelec,
+        natm=natm,
+        nbas=nbas,
+        nelec=int(nelec),
         mode=mode,
         max_iter=int(max_cycle),
-        nthreads=1,
+        nthreads=int(nthreads) if int(nthreads) > 0 else (os.cpu_count() or 1),
         light_speed=float(light_speed),
-        e_nuc=e_nuc,
+        e_nuc=float(e_nuc),
         conv_tol=float(conv_tol),
         lin_dep_tol=float(lin_dep_tol),
     )
     res = _DCBRes()
     rc = fn(
-        tbl.bl,
+        blas_ptr,
         ctypes.byref(ci),
-        atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        atm_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
         bas_ptr,
-        env.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        env_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         ctypes.byref(cfg),
         ctypes.byref(res),
         mo_energy.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
@@ -379,6 +389,56 @@ def dcb_scf(
     }
 
 
+def dcb_scf(
+    mol: Mole,
+    *,
+    with_gaunt: bool = False,
+    with_breit: bool = False,
+    light_speed: float = 137.03599967994,
+    conv_tol: float = 1e-10,
+    max_cycle: int = 80,
+    lin_dep_tol: float = 1e-10,
+    nthreads: int = 0,
+) -> dict[str, Any]:
+    """Run native C11 4-component Dirac-Coulomb(-Gaunt/-Breit) Hartree-Fock on a Mole.
+
+    Args:
+        mol: Built `gdft.gto.Mole` instance.
+        with_gaunt: Include the magnetic Gaunt two-electron interaction.
+        with_breit: Include the full Breit (Gaunt + gauge) two-electron interaction.
+        light_speed: Speed of light in atomic units (default 137.03599967994).
+        conv_tol: SCF energy convergence threshold in Hartree.
+        max_cycle: Maximum DIIS SCF iterations.
+        lin_dep_tol: Metric eigenvalue cutoff for orthogonalization.
+        nthreads: OpenMP thread count (0 selects all available CPU cores).
+
+    Returns:
+        Dictionary containing `e_tot`, `e_elec`, `e_1e`, `e_2e`, `n2c`, `n4c`,
+        `niter`, `converged`, `mo_energy`, and complex `dm`.
+    """
+    from ._intor import _build_cint_tables
+
+    if not isinstance(mol, Mole):
+        raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+    mol._ensure_built()
+    tbl = _build_cint_tables(mol, cart=False)
+    return dcb_scf_cint(
+        tbl.atm,
+        tbl.bas,
+        tbl.env,
+        int(mol.nelectron),
+        float(mol.energy_nuc()),
+        with_gaunt=with_gaunt,
+        with_breit=with_breit,
+        light_speed=light_speed,
+        conv_tol=conv_tol,
+        max_cycle=max_cycle,
+        lin_dep_tol=lin_dep_tol,
+        nthreads=nthreads,
+        blas_ptr=tbl.bl,
+    )
+
+
 class DHF:
     """4-component Dirac-Coulomb(-Gaunt/-Breit) Hartree-Fock solver mirroring `pyscf.scf.DHF`."""
 
@@ -389,12 +449,14 @@ class DHF:
         with_gaunt: bool = False,
         with_breit: bool = False,
         light_speed: float = 137.03599967994,
+        nthreads: int = 0,
     ) -> None:
         """Initialize a 4-component Dirac-Hartree-Fock driver on `mol`."""
         self.mol = mol
         self.with_gaunt = bool(with_gaunt)
         self.with_breit = bool(with_breit)
         self.light_speed = float(light_speed)
+        self.nthreads = int(nthreads)
         self.conv_tol: float = 1e-10
         self.max_cycle: int = 80
         self.e_tot: float = 0.0
@@ -411,6 +473,7 @@ class DHF:
             light_speed=self.light_speed,
             conv_tol=self.conv_tol,
             max_cycle=self.max_cycle,
+            nthreads=self.nthreads,
         )
         self.e_tot = out["e_tot"]
         self.converged = out["converged"]
@@ -480,12 +543,18 @@ def epr_zfs(mol: Mole, *, use_cp_neese: bool = False) -> dict[str, Any]:
         lib16.g16_func_close(fh)
 
 
-def epr_hyperfine(mol: Mole) -> dict[str, np.ndarray]:
-    """Compute isotropic Fermi-contact and anisotropic spin-dipole hyperfine tensors in MHz via C11 `gdft_epr_hyperfine_run`."""
+def epr_hyperfine(mol: Mole, *, x2c: bool = False) -> dict[str, np.ndarray]:
+    """Compute isotropic Fermi-contact and anisotropic spin-dipole hyperfine tensors in MHz via C11 `gdft_epr_hyperfine_run`.
+
+    When `x2c=True`, runs scalar-relativistic X2C SCF and applies the picture-change-error-free
+    X2C transformation to the hyperfine spin density before integral contraction.
+    """
     from ._intor import _init_c_job
 
     mol._ensure_built()
     job, fh, lib16, _keep = _init_c_job(mol)
+    if x2c:
+        job.rel = ffi.GDFT_REL_X2C
     try:
         lib = require_lib_gdft()
         fn = lib.gdft_epr_hyperfine_run
@@ -559,12 +628,332 @@ def cvs_eom_ccsd(mol: Mole, *, cvs_ncore: int = 1, nroots: int = 4) -> tuple[np.
         lib16.g16_func_close(fh)
 
 
+def x2c_decouple(
+    mol: Mole,
+    *,
+    light_speed: float = LIGHT_SPEED_AU,
+    tol: float = 1e-12,
+) -> dict[str, np.ndarray]:
+    """Compute spin-free one-electron X2C decoupling matrix `X`, renormalization `R`, and core Hamiltonian `hcore`.
+
+    Args:
+        mol: Built `gdft.gto.Mole` instance.
+        light_speed: Speed of light in atomic units.
+        tol: Metric eigenvalue threshold.
+
+    Returns:
+        Dictionary with real `(nao, nao)` arrays `X`, `R`, and `hcore`.
+    """
+    if not isinstance(mol, Mole):
+        raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+    mol._ensure_built()
+    ovlp = np.ascontiguousarray(eval_intor(mol, "int1e_ovlp"), dtype=np.float64)
+    kin = np.ascontiguousarray(eval_intor(mol, "int1e_kin"), dtype=np.float64)
+    nuc = np.ascontiguousarray(eval_intor(mol, "int1e_nuc"), dtype=np.float64)
+    pnucp = np.ascontiguousarray(eval_intor(mol, "int1e_pnucp"), dtype=np.float64)
+    nao = int(ovlp.shape[0])
+    x_mat = np.zeros((nao, nao), dtype=np.float64)
+    r_mat = np.zeros((nao, nao), dtype=np.float64)
+    hcore = np.zeros((nao, nao), dtype=np.float64)
+    bl = get_blas_ptr(mol)
+
+    lib = require_lib_gdft()
+    fn = lib.gdft_x2c_decouple
+    fn.restype = ctypes.c_int
+    dp = ctypes.POINTER(ctypes.c_double)
+    fn.argtypes = [ctypes.c_void_p, dp, dp, dp, dp, ctypes.c_int64, ctypes.c_double, ctypes.c_double, dp, dp, dp]
+    rc = fn(
+        bl,
+        ovlp.ctypes.data_as(dp),
+        kin.ctypes.data_as(dp),
+        nuc.ctypes.data_as(dp),
+        pnucp.ctypes.data_as(dp),
+        nao,
+        float(light_speed),
+        float(tol),
+        x_mat.ctypes.data_as(dp),
+        r_mat.ctypes.data_as(dp),
+        hcore.ctypes.data_as(dp),
+    )
+    if rc != 0:
+        raise GDFTValidationError(f"gdft_x2c_decouple failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME, field="x2c")
+    return {"X": x_mat, "R": r_mat, "hcore": hcore}
+
+
+def x2c_pce_transform(
+    mol: Mole,
+    o_ll: np.ndarray | None = None,
+    o_ls: np.ndarray | None = None,
+    o_sl: np.ndarray | None = None,
+    o_ss: np.ndarray | None = None,
+    *,
+    x_mat: np.ndarray | None = None,
+    r_mat: np.ndarray | None = None,
+    light_speed: float = LIGHT_SPEED_AU,
+    tol: float = 1e-12,
+) -> np.ndarray:
+    """Apply the exact spin-free X2C picture-change transformation `R^T (O_LL + O_LS X + X^T O_SL + X^T O_SS X) R`.
+
+    Args:
+        mol: Built `gdft.gto.Mole` instance.
+        o_ll: Large-large operator block `(nao, nao)` or `None`.
+        o_ls: Large-small operator block `(nao, nao)` or `None`.
+        o_sl: Small-large operator block `(nao, nao)` or `None`.
+        o_ss: Small-small operator block `(nao, nao)` or `None`.
+        x_mat: Optional precomputed decoupling matrix `X`.
+        r_mat: Optional precomputed renormalization matrix `R`.
+        light_speed: Speed of light in atomic units.
+        tol: Metric eigenvalue threshold.
+
+    Returns:
+        Picture-change-error-free operator matrix `O_X2C` of shape `(nao, nao)`.
+    """
+    if x_mat is None or r_mat is None:
+        dec = x2c_decouple(mol, light_speed=light_speed, tol=tol)
+        x_mat = dec["X"]
+        r_mat = dec["R"]
+    x_c = np.ascontiguousarray(x_mat, dtype=np.float64)
+    r_c = np.ascontiguousarray(r_mat, dtype=np.float64)
+    nao = int(x_c.shape[0])
+    out = np.zeros((nao, nao), dtype=np.float64)
+    bl = get_blas_ptr(mol)
+    dp = ctypes.POINTER(ctypes.c_double)
+
+    def _ptr(arr: np.ndarray | None) -> tuple[np.ndarray | None, Any]:
+        if arr is None:
+            return None, ctypes.cast(0, dp)
+        c_arr = np.ascontiguousarray(arr, dtype=np.float64)
+        return c_arr, c_arr.ctypes.data_as(dp)
+
+    k_ll, p_ll = _ptr(o_ll)
+    k_ls, p_ls = _ptr(o_ls)
+    k_sl, p_sl = _ptr(o_sl)
+    k_ss, p_ss = _ptr(o_ss)
+    _keep = (k_ll, k_ls, k_sl, k_ss)
+
+    lib = require_lib_gdft()
+    fn = lib.gdft_x2c_pce_transform
+    fn.restype = ctypes.c_int
+    fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, dp, dp, dp, dp, dp, dp, dp]
+    rc = fn(bl, nao, x_c.ctypes.data_as(dp), r_c.ctypes.data_as(dp), p_ll, p_ls, p_sl, p_ss, out.ctypes.data_as(dp))
+    if rc != 0:
+        raise GDFTValidationError(f"gdft_x2c_pce_transform failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME, field="x2c")
+    del _keep
+    return out
+
+
+def _eval_spinor_1e(mol: Mole, sym: str, comp: int = 1, rinv_origin: np.ndarray | None = None) -> np.ndarray:
+    """Evaluate a 1-electron complex spinor integral matrix of shape `(n2c, n2c)` or `(comp, n2c, n2c)`."""
+    from ._bridge import require_lib_g16
+    from ._intor import _build_cint_tables
+
+    mol._ensure_built()
+    tbl = _build_cint_tables(mol, cart=False)
+    lib16 = require_lib_g16()
+    cgto_fn = lib16.CINTcgto_spinor
+    cgto_fn.restype = ctypes.c_int
+    cgto_fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
+    int_fn = getattr(lib16, sym)
+    int_fn.restype = ctypes.c_ssize_t
+    int_fn.argtypes = [
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+    ]
+    atm = np.ascontiguousarray(tbl.atm, dtype=np.int32)
+    bas = np.ascontiguousarray(tbl.bas, dtype=np.int32)
+    env = np.ascontiguousarray(tbl.env, dtype=np.float64).copy()
+    if rinv_origin is not None:
+        env[4:7] = np.asarray(rinv_origin, dtype=np.float64).reshape(3)
+    nbas = int(tbl.nbas)
+    natm = int(tbl.natm)
+    bas_p = bas.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+    atm_p = atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+    env_p = env.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    dims = [int(cgto_fn(s, bas_p)) for s in range(nbas)]
+    offs = [0]
+    for d in dims:
+        offs.append(offs[-1] + d)
+    n2c = offs[-1]
+    maxd = max(dims) if dims else 1
+    buf = np.zeros(2 * comp * maxd * maxd, dtype=np.float64)
+    buf_p = buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    out = np.zeros((comp, n2c, n2c), dtype=np.complex128)
+    shls = (ctypes.c_int * 2)()
+    for i in range(nbas):
+        di, oi = dims[i], offs[i]
+        for j in range(nbas):
+            dj, oj = dims[j], offs[j]
+            shls[0], shls[1] = i, j
+            if int_fn(buf_p, None, shls, atm_p, natm, bas_p, nbas, env_p, None, None):
+                blk = buf[: 2 * comp * di * dj].view(np.complex128).reshape(comp, dj, di).transpose(0, 2, 1)
+                out[:, oi : oi + di, oj : oj + dj] = blk
+    return out[0] if comp == 1 else out
+
+
+def x2c_spinor_decouple(
+    mol: Mole,
+    *,
+    light_speed: float = 137.03599967994,
+    tol: float = 1e-12,
+) -> dict[str, np.ndarray]:
+    """Compute 2-component spinor X2C decoupling matrix `X`, renormalization `R`, and 2c `hcore`.
+
+    Args:
+        mol: Built `gdft.gto.Mole` instance.
+        light_speed: Speed of light in atomic units.
+        tol: Metric eigenvalue threshold.
+
+    Returns:
+        Dictionary with complex `(n2c, n2c)` arrays `X`, `R`, `hcore`, and `ovlp`.
+    """
+    if not isinstance(mol, Mole):
+        raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+    mol._ensure_built()
+    s_m = _eval_spinor_1e(mol, "int1e_ovlp_spinor")
+    t_m = 0.5 * _eval_spinor_1e(mol, "int1e_spsp_spinor")
+    v_m = _eval_spinor_1e(mol, "int1e_nuc_spinor")
+    w_m = _eval_spinor_1e(mol, "int1e_spnucsp_spinor")
+    n2c = int(s_m.shape[0])
+    s_r, s_i = np.ascontiguousarray(s_m.real), np.ascontiguousarray(s_m.imag)
+    t_r, t_i = np.ascontiguousarray(t_m.real), np.ascontiguousarray(t_m.imag)
+    v_r, v_i = np.ascontiguousarray(v_m.real), np.ascontiguousarray(v_m.imag)
+    w_r, w_i = np.ascontiguousarray(w_m.real), np.ascontiguousarray(w_m.imag)
+    x_r, x_i = np.zeros((n2c, n2c), dtype=np.float64), np.zeros((n2c, n2c), dtype=np.float64)
+    r_r, r_i = np.zeros((n2c, n2c), dtype=np.float64), np.zeros((n2c, n2c), dtype=np.float64)
+    h_r, h_i = np.zeros((n2c, n2c), dtype=np.float64), np.zeros((n2c, n2c), dtype=np.float64)
+
+    bl = get_blas_ptr(mol)
+    lib = require_lib_gdft()
+    fn = lib.gdft_x2c_spinor_decouple
+    fn.restype = ctypes.c_int
+    dp = ctypes.POINTER(ctypes.c_double)
+    fn.argtypes = [ctypes.c_void_p, ctypes.c_int64] + [dp] * 8 + [ctypes.c_double, ctypes.c_double] + [dp] * 6
+    rc = fn(
+        bl,
+        n2c,
+        s_r.ctypes.data_as(dp),
+        s_i.ctypes.data_as(dp),
+        t_r.ctypes.data_as(dp),
+        t_i.ctypes.data_as(dp),
+        v_r.ctypes.data_as(dp),
+        v_i.ctypes.data_as(dp),
+        w_r.ctypes.data_as(dp),
+        w_i.ctypes.data_as(dp),
+        float(light_speed),
+        float(tol),
+        x_r.ctypes.data_as(dp),
+        x_i.ctypes.data_as(dp),
+        r_r.ctypes.data_as(dp),
+        r_i.ctypes.data_as(dp),
+        h_r.ctypes.data_as(dp),
+        h_i.ctypes.data_as(dp),
+    )
+    if rc != 0:
+        raise GDFTValidationError(f"gdft_x2c_spinor_decouple failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME, field="x2c")
+    return {"X": x_r + 1j * x_i, "R": r_r + 1j * r_i, "hcore": h_r + 1j * h_i, "ovlp": s_m}
+
+
+def x2c_spinor_pce_transform(
+    mol: Mole,
+    o_ll: np.ndarray | None = None,
+    o_ls: np.ndarray | None = None,
+    o_sl: np.ndarray | None = None,
+    o_ss: np.ndarray | None = None,
+    *,
+    x_mat: np.ndarray | None = None,
+    r_mat: np.ndarray | None = None,
+    light_speed: float = 137.03599967994,
+    tol: float = 1e-12,
+) -> np.ndarray:
+    """Apply the exact 2-component spinor X2C picture-change transformation `R^dagger (O_LL + O_LS X + X^dagger O_SL + X^dagger O_SS X) R`.
+
+    Args:
+        mol: Built `gdft.gto.Mole` instance.
+        o_ll: Complex large-large operator block `(n2c, n2c)` or `None`.
+        o_ls: Complex large-small operator block `(n2c, n2c)` or `None`.
+        o_sl: Complex small-large operator block `(n2c, n2c)` or `None`.
+        o_ss: Complex small-small operator block `(n2c, n2c)` or `None`.
+        x_mat: Optional precomputed complex decoupling matrix `X`.
+        r_mat: Optional precomputed complex renormalization matrix `R`.
+        light_speed: Speed of light in atomic units.
+        tol: Metric eigenvalue threshold.
+
+    Returns:
+        Complex picture-change-error-free operator matrix `O_X2C` of shape `(n2c, n2c)`.
+    """
+    if x_mat is None or r_mat is None:
+        dec = x2c_spinor_decouple(mol, light_speed=light_speed, tol=tol)
+        x_mat = dec["X"]
+        r_mat = dec["R"]
+    xc = np.asarray(x_mat, dtype=np.complex128)
+    rc_m = np.asarray(r_mat, dtype=np.complex128)
+    n2c = int(xc.shape[0])
+    xr, xi = np.ascontiguousarray(xc.real), np.ascontiguousarray(xc.imag)
+    rr, ri = np.ascontiguousarray(rc_m.real), np.ascontiguousarray(rc_m.imag)
+    out_r = np.zeros((n2c, n2c), dtype=np.float64)
+    out_i = np.zeros((n2c, n2c), dtype=np.float64)
+    dp = ctypes.POINTER(ctypes.c_double)
+
+    def _cptr(arr: np.ndarray | None) -> tuple[Any, Any, Any, Any]:
+        if arr is None:
+            z = ctypes.cast(0, dp)
+            return None, None, z, z
+        ca = np.asarray(arr, dtype=np.complex128)
+        ar, ai = np.ascontiguousarray(ca.real), np.ascontiguousarray(ca.imag)
+        return ar, ai, ar.ctypes.data_as(dp), ai.ctypes.data_as(dp)
+
+    k1r, k1i, p1r, p1i = _cptr(o_ll)
+    k2r, k2i, p2r, p2i = _cptr(o_ls)
+    k3r, k3i, p3r, p3i = _cptr(o_sl)
+    k4r, k4i, p4r, p4i = _cptr(o_ss)
+    _keep = (k1r, k1i, k2r, k2i, k3r, k3i, k4r, k4i)
+
+    bl = get_blas_ptr(mol)
+    lib = require_lib_gdft()
+    fn = lib.gdft_x2c_spinor_pce_transform
+    fn.restype = ctypes.c_int
+    fn.argtypes = [ctypes.c_void_p, ctypes.c_int64] + [dp] * 14
+    rc = fn(
+        bl,
+        n2c,
+        xr.ctypes.data_as(dp),
+        xi.ctypes.data_as(dp),
+        rr.ctypes.data_as(dp),
+        ri.ctypes.data_as(dp),
+        p1r,
+        p1i,
+        p2r,
+        p2i,
+        p3r,
+        p3i,
+        p4r,
+        p4i,
+        out_r.ctypes.data_as(dp),
+        out_i.ctypes.data_as(dp),
+    )
+    if rc != 0:
+        raise GDFTValidationError(
+            f"gdft_x2c_spinor_pce_transform failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME, field="x2c"
+        )
+    del _keep
+    return out_r + 1j * out_i
+
+
 __all__ = [
     "DHF",
     "LIGHT_SPEED_AU",
     "X2C",
     "cvs_eom_ccsd",
     "dcb_scf",
+    "dcb_scf_cint",
     "dkh2",
     "dlu_sfx2c1e",
     "epr_gtensor",
@@ -574,4 +963,8 @@ __all__ = [
     "sfx2c",
     "sfx2c1e",
     "x2c",
+    "x2c_decouple",
+    "x2c_pce_transform",
+    "x2c_spinor_decouple",
+    "x2c_spinor_pce_transform",
 ]

@@ -4,6 +4,8 @@
 #include "../priv.h"
 #include "gdft/gdft_corr.h"
 #include "gdft/gdft_corr_qed.h"
+#include "gdft/gdft_trc.h"
+#include "gdft/gdft_x2c.h"
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -377,3 +379,68 @@ int gdft_x2c_so_amfi(const gdft_job *job, double *h_sf, double *h_so_xyz) {
     return status ? -1 : 0;
 }
 
+
+int gdft_x2c_decouple(const void *blas_v, const double *ovlp, const double *kin, const double *nuc,
+    const double *rel_vpot, int64_t n, double light_speed, double tol,
+    double *x_out, double *r_out, double *h_out) {
+    GDFT_SPAN_STAGE(sp_dec, "rel", "x2c_decouple");
+    (void)tol;
+    if (!blas_v || !ovlp || !kin || !nuc || !rel_vpot || n <= 0)
+        return -1;
+    const gdft_blas *bl = (const gdft_blas *)blas_v;
+    const double c_light = light_speed > 0.0 ? light_speed : _X2C_C;
+    const gdft_mark mark = gdft_arena_mark();
+    _x2c_state st = { 0 };
+    int rc = x2c_build_state(bl, n, ovlp, kin, nuc, rel_vpot, c_light, &st);
+    if (!rc) {
+        const size_t bytes = (size_t)(n * n) * sizeof(double);
+        if (x_out)
+            memcpy(x_out, st.X, bytes);
+        if (r_out)
+            memcpy(r_out, st.R, bytes);
+        if (h_out) {
+            double *tmp = gdft_take(bytes);
+            if (!tmp) {
+                rc = -2;
+            } else {
+                bl->dgemm(101, 111, 111, n, n, n, 1.0, st.L, n, st.R, n, 0.0, tmp, n);
+                bl->dgemm(101, 112, 111, n, n, n, 1.0, st.R, n, tmp, n, 0.0, h_out, n);
+                for (int64_t i = 0; i < n; i++)
+                    for (int64_t j = i + 1; j < n; j++)
+                        h_out[i * n + j] = h_out[j * n + i] = 0.5 * (h_out[i * n + j] + h_out[j * n + i]);
+            }
+        }
+    }
+    gdft_arena_free(mark);
+    return rc ? -1 : 0;
+}
+
+int gdft_x2c_pce_transform(const void *blas_v, int64_t n, const double *x_mat, const double *r_mat,
+    const double *o_ll, const double *o_ls, const double *o_sl, const double *o_ss, double *o_out) {
+    GDFT_SPAN_STAGE(sp_pce, "rel", "x2c_pce_transform");
+    if (!blas_v || !x_mat || !r_mat || !o_out || n <= 0)
+        return -1;
+    const gdft_blas *bl = (const gdft_blas *)blas_v;
+    const int64_t nn = n * n;
+    const gdft_mark mark = gdft_arena_mark();
+    double *acc = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *tmp = gdft_take((size_t)nn * sizeof(double));
+    if (!acc || !tmp) {
+        gdft_arena_free(mark);
+        return -2;
+    }
+    if (o_ll)
+        memcpy(acc, o_ll, (size_t)nn * sizeof(double));
+    if (o_ls)
+        bl->dgemm(101, 111, 111, n, n, n, 1.0, o_ls, n, x_mat, n, 1.0, acc, n);
+    if (o_sl)
+        bl->dgemm(101, 112, 111, n, n, n, 1.0, x_mat, n, o_sl, n, 1.0, acc, n);
+    if (o_ss) {
+        bl->dgemm(101, 111, 111, n, n, n, 1.0, o_ss, n, x_mat, n, 0.0, tmp, n);
+        bl->dgemm(101, 112, 111, n, n, n, 1.0, x_mat, n, tmp, n, 1.0, acc, n);
+    }
+    bl->dgemm(101, 111, 111, n, n, n, 1.0, acc, n, r_mat, n, 0.0, tmp, n);
+    bl->dgemm(101, 112, 111, n, n, n, 1.0, r_mat, n, tmp, n, 0.0, o_out, n);
+    gdft_arena_free(mark);
+    return 0;
+}

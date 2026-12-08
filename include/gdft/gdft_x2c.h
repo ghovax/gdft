@@ -30,6 +30,107 @@ void gdft_x2c_ham(const void *blas, const double *ovlp, const double *kin, const
  */
 void gdft_dkh2_ham(const void *blas, const double *ovlp, const double *kin, const double *nuc, const double *rel_vpot, int64_t n, double light_speed, double tol, double *out, int64_t nthreads);
 
+/**
+ * @brief Extract the spin-free one-electron X2C decoupling matrix @f$ X @f$, renormalization matrix @f$ R @f$, and optionally the core Hamiltonian @f$ H_{\text{X2C}} @f$.
+ *
+ * Solves the spin-free modified Dirac equation in the kinetically balanced AO basis and writes the decoupling matrix @f$ X = C_S C_L^{-1} @f$ and metric renormalization factor @f$ R = S^{-1/2} (S^{1/2} \tilde{S}^{-1} S^{1/2})^{1/2} S^{1/2} @f$.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
+ * @param[in] ovlp AO overlap matrix @f$ S @f$, shape `(n, n)` row-major.
+ * @param[in] kin AO non-relativistic kinetic energy matrix @f$ T @f$, shape `(n, n)` row-major.
+ * @param[in] nuc AO nuclear attraction matrix @f$ V @f$, shape `(n, n)` row-major.
+ * @param[in] rel_vpot Small-component relativistic potential @f$ W = \langle \mathbf{p} V \cdot \mathbf{p} \rangle @f$, shape `(n, n)` row-major.
+ * @param[in] n Number of spatial AO basis functions.
+ * @param[in] light_speed Speed of light @f$ c @f$ in atomic units (<= 0 selects 137.035999084).
+ * @param[in] tol Eigenvalue threshold for symmetric matrix powers (<= 0 selects 1e-12).
+ * @param[out] x_out Decoupling matrix @f$ X @f$, shape `(n, n)` row-major (may be NULL).
+ * @param[out] r_out Renormalization matrix @f$ R @f$, shape `(n, n)` row-major (may be NULL).
+ * @param[out] h_out Optional spin-free X2C core Hamiltonian @f$ H_{\text{X2C}} @f$, shape `(n, n)` row-major (may be NULL).
+ * @return 0 on success, negative error code on failure.
+ */
+int gdft_x2c_decouple(const void *blas, const double *ovlp, const double *kin, const double *nuc,
+    const double *rel_vpot, int64_t n, double light_speed, double tol,
+    double *x_out, double *r_out, double *h_out);
+
+/**
+ * @brief Apply the exact picture-change-error-free (PCE-free) spin-free X2C operator transformation.
+ *
+ * Computes @f$ O_{\text{X2C}} = R^\top (O_{LL} + O_{LS} X + X^\top O_{SL} + X^\top O_{SS} X) R @f$.
+ * Any of `o_ll`, `o_ls`, `o_sl`, `o_ss` may be NULL and are treated as zero matrices.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
+ * @param[in] n Matrix dimension (number of spatial AOs).
+ * @param[in] x_mat X2C decoupling matrix @f$ X @f$, shape `(n, n)` row-major.
+ * @param[in] r_mat X2C renormalization matrix @f$ R @f$, shape `(n, n)` row-major.
+ * @param[in] o_ll Large-large operator block @f$ O_{LL} @f$, shape `(n, n)` (may be NULL).
+ * @param[in] o_ls Large-small operator block @f$ O_{LS} @f$, shape `(n, n)` (may be NULL).
+ * @param[in] o_sl Small-large operator block @f$ O_{SL} @f$, shape `(n, n)` (may be NULL).
+ * @param[in] o_ss Small-small operator block @f$ O_{SS} @f$, shape `(n, n)` (may be NULL).
+ * @param[out] o_out Picture-change-transformed operator @f$ O_{\text{X2C}} @f$, shape `(n, n)` row-major.
+ * @return 0 on success, negative error code on failure.
+ */
+int gdft_x2c_pce_transform(const void *blas, int64_t n, const double *x_mat, const double *r_mat,
+    const double *o_ll, const double *o_ls, const double *o_sl, const double *o_ss, double *o_out);
+
+/**
+ * @brief Extract 2-component spinor X2C decoupling matrix @f$ X @f$, renormalization matrix @f$ R @f$, and optionally @f$ H_{\text{X2C}} @f$.
+ *
+ * Solves the 4-component one-electron Dirac equation in the kinetically balanced 2c spinor basis
+ * using split real/imaginary float64 layout and returns complex @f$ X = C_S C_L^{-1} @f$ and
+ * @f$ R = S^{-1/2} (S^{1/2} \tilde{S}^{-1} S^{1/2})^{1/2} S^{1/2} @f$.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
+ * @param[in] n2c Number of 2-component spinor basis functions.
+ * @param[in] s_r Real part of spinor overlap @f$ S @f$, shape `(n2c, n2c)`.
+ * @param[in] s_i Imaginary part of spinor overlap @f$ S @f$, shape `(n2c, n2c)`.
+ * @param[in] t_r Real part of spinor kinetic energy @f$ T = \tfrac{1}{2} \langle \boldsymbol{\sigma}\cdot\mathbf{p} | \boldsymbol{\sigma}\cdot\mathbf{p} \rangle @f$, shape `(n2c, n2c)`.
+ * @param[in] t_i Imaginary part of spinor kinetic energy @f$ T @f$, shape `(n2c, n2c)`.
+ * @param[in] v_r Real part of spinor nuclear attraction @f$ V @f$, shape `(n2c, n2c)`.
+ * @param[in] v_i Imaginary part of spinor nuclear attraction @f$ V @f$, shape `(n2c, n2c)`.
+ * @param[in] w_r Real part of spinor @f$ W = \langle (\boldsymbol{\sigma}\cdot\mathbf{p}) V (\boldsymbol{\sigma}\cdot\mathbf{p}) \rangle @f$, shape `(n2c, n2c)`.
+ * @param[in] w_i Imaginary part of spinor @f$ W @f$, shape `(n2c, n2c)`.
+ * @param[in] light_speed Speed of light @f$ c @f$ in atomic units (<= 0 selects 137.03599967994).
+ * @param[in] tol Metric eigenvalue cutoff (<= 0 selects 1e-12).
+ * @param[out] x_r Real part of decoupling matrix @f$ X @f$, shape `(n2c, n2c)` (may be NULL).
+ * @param[out] x_i Imaginary part of decoupling matrix @f$ X @f$, shape `(n2c, n2c)` (may be NULL).
+ * @param[out] r_r Real part of renormalization matrix @f$ R @f$, shape `(n2c, n2c)` (may be NULL).
+ * @param[out] r_i Imaginary part of renormalization matrix @f$ R @f$, shape `(n2c, n2c)` (may be NULL).
+ * @param[out] h_r Optional real part of 2c X2C core Hamiltonian, shape `(n2c, n2c)` (may be NULL).
+ * @param[out] h_i Optional imaginary part of 2c X2C core Hamiltonian, shape `(n2c, n2c)` (may be NULL).
+ * @return 0 on success, negative error code on failure.
+ */
+int gdft_x2c_spinor_decouple(const void *blas, int64_t n2c,
+    const double *s_r, const double *s_i, const double *t_r, const double *t_i,
+    const double *v_r, const double *v_i, const double *w_r, const double *w_i,
+    double light_speed, double tol,
+    double *x_r, double *x_i, double *r_r, double *r_i, double *h_r, double *h_i);
+
+/**
+ * @brief Apply the exact picture-change-error-free (PCE-free) 2-component spinor X2C operator transformation.
+ *
+ * Computes @f$ O_{\text{X2C}} = R^\dagger (O_{LL} + O_{LS} X + X^\dagger O_{SL} + X^\dagger O_{SS} X) R @f$
+ * in split real/imaginary float64 layout. Any operator block pair `(r, i)` may be NULL and is treated as zero.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
+ * @param[in] n2c Number of 2-component spinor basis functions.
+ * @param[in] x_r Real part of decoupling matrix @f$ X @f$, shape `(n2c, n2c)`.
+ * @param[in] x_i Imaginary part of decoupling matrix @f$ X @f$, shape `(n2c, n2c)`.
+ * @param[in] r_r Real part of renormalization matrix @f$ R @f$, shape `(n2c, n2c)`.
+ * @param[in] r_i Imaginary part of renormalization matrix @f$ R @f$, shape `(n2c, n2c)`.
+ * @param[in] oll_r Real part of @f$ O_{LL} @f$ (may be NULL).
+ * @param[in] oll_i Imaginary part of @f$ O_{LL} @f$ (may be NULL).
+ * @param[in] ols_r Real part of @f$ O_{LS} @f$ (may be NULL).
+ * @param[in] ols_i Imaginary part of @f$ O_{LS} @f$ (may be NULL).
+ * @param[in] osl_r Real part of @f$ O_{SL} @f$ (may be NULL).
+ * @param[in] osl_i Imaginary part of @f$ O_{SL} @f$ (may be NULL).
+ * @param[in] oss_r Real part of @f$ O_{SS} @f$ (may be NULL).
+ * @param[in] oss_i Imaginary part of @f$ O_{SS} @f$ (may be NULL).
+ * @param[out] out_r Real part of @f$ O_{\text{X2C}} @f$, shape `(n2c, n2c)`.
+ * @param[out] out_i Imaginary part of @f$ O_{\text{X2C}} @f$, shape `(n2c, n2c)`.
+ * @return 0 on success, negative error code on failure.
+ */
+int gdft_x2c_spinor_pce_transform(const void *blas, int64_t n2c,
+    const double *x_r, const double *x_i, const double *r_r, const double *r_i,
+    const double *oll_r, const double *oll_i, const double *ols_r, const double *ols_i,
+    const double *osl_r, const double *osl_i, const double *oss_r, const double *oss_i,
+    double *out_r, double *out_i);
+
 /** @brief Relativistic two-electron interaction level for 4-component Dirac-Hartree-Fock. */
 typedef enum {
     GDFT_DCB_COULOMB = 0, /**< Dirac-Coulomb (LLLL + SSLL + SSSS). */
