@@ -2158,7 +2158,7 @@ def calc_x2c_pce_prop(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     "pw_kb_ibz",
     category="pbc",
     tags=("pbc",),
-    applies=lambda m: "pbc" in m.tags,
+    applies=lambda m: "pbc" in m.tags and "element" in m.extra,
     cost_rank=64,
 )
 def calc_pw_kb_ibz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
@@ -5081,4 +5081,355 @@ def calc_pop_full_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "dip_norm": float(np.linalg.norm(dip)),
         "mulliken_abs_max": float(np.max(np.abs(q_mul))) if len(q_mul) else 0.0,
         "hirsh_abs_max": float(np.max(np.abs(q_esp))) if len(q_esp) else 0.0,
+    }
+
+
+_POPLE_ELEMS = frozenset(
+    (
+        "H",
+        "Li",
+        "Be",
+        "B",
+        "C",
+        "N",
+        "O",
+        "F",
+        "Ne",
+        "Na",
+        "Mg",
+        "Al",
+        "Si",
+        "P",
+        "S",
+        "Cl",
+        "Ar",
+    )
+)
+_DAUG_ELEMS = frozenset(("H", "He", "B", "C", "N", "O", "F", "Ne"))
+_EPR3_ELEMS = frozenset(("H", "B", "C", "N", "O", "F"))
+
+
+def _spec_elems(spec: MoleculeSpec) -> frozenset[str]:
+    return frozenset(
+        ln.split()[0] for ln in spec.atoms.strip().splitlines() if ln.strip()
+    )
+
+
+def _basis_grad_pbe(
+    spec: MoleculeSpec,
+    *,
+    basis: str,
+    cart: bool = False,
+    ecp: str | None = None,
+) -> dict[str, Any]:
+    mol_b = gdft.M(
+        atom=spec.atoms,
+        basis=basis,
+        charge=spec.charge,
+        spin=spec.spin,
+        cart=cart,
+        ecp=ecp,
+        unit="Angstrom",
+    )
+    mf = _make_mf(mol_b, "pbe").run()
+    grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
+        "grad_norm": float(np.linalg.norm(grad)),
+        "grad_max": float(np.max(np.abs(grad))),
+    }
+
+
+@register_calc(
+    "grad_pople_cart_pbe",
+    category="grad",
+    tags=("basis_stress", "cart"),
+    applies=lambda m: (
+        m.natm <= 8
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and _spec_elems(m) <= _POPLE_ELEMS
+    ),
+    cost_rank=28,
+)
+def calc_grad_pople_cart_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Pople 6D Cartesian 6-311++G(d,p) PBE SCF and analytic nuclear gradient."""
+    return _basis_grad_pbe(spec, basis="6-311++g(d,p)", cart=True)
+
+
+@register_calc(
+    "grad_pople_3df3pd_pbe",
+    category="grad",
+    tags=("basis_stress",),
+    applies=lambda m: (
+        m.natm <= 6
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and _spec_elems(m) <= _POPLE_ELEMS
+    ),
+    cost_rank=34,
+)
+def calc_grad_pople_3df3pd_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Pople diffuse triple-polarization 6-311++G(3df,3pd) PBE SCF and analytic gradient."""
+    return _basis_grad_pbe(spec, basis="6-311++g(3df,3pd)", cart=False)
+
+
+@register_calc(
+    "grad_def2_qzvp_pbe",
+    category="grad",
+    tags=("basis_stress", "high_l"),
+    applies=lambda m: (
+        m.natm <= 4
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and _spec_elems(m) <= _POPLE_ELEMS
+    ),
+    cost_rank=38,
+)
+def calc_grad_def2_qzvp_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """High-angular-momentum def2-QZVP (g-function) PBE SCF and analytic gradient."""
+    return _basis_grad_pbe(spec, basis="def2-qzvp", cart=False)
+
+
+@register_calc(
+    "grad_cc_pvqz_pbe",
+    category="grad",
+    tags=("basis_stress", "high_l"),
+    applies=lambda m: (
+        m.natm <= 4
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and _spec_elems(m) <= _POPLE_ELEMS
+    ),
+    cost_rank=38,
+)
+def calc_grad_cc_pvqz_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Dunning high-angular-momentum cc-pVQZ (g-function) PBE SCF and analytic gradient."""
+    return _basis_grad_pbe(spec, basis="cc-pvqz", cart=False)
+
+
+@register_calc(
+    "polar_td_daug_b3lyp",
+    category="prop",
+    tags=("basis_stress", "diffuse"),
+    applies=lambda m: (
+        m.spin == 0
+        and m.natm <= 5
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and _spec_elems(m) <= _DAUG_ELEMS
+    ),
+    cost_rank=44,
+)
+def calc_polar_td_daug_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Doubly augmented daug-cc-pVDZ B3LYP SCF, static polarizability, and TD-DFT."""
+    mol_d = gdft.M(
+        atom=spec.atoms,
+        basis="daug-cc-pvdz",
+        charge=spec.charge,
+        spin=spec.spin,
+        unit="Angstrom",
+    )
+    mf = _make_mf(mol_d, "b3lyp").run()
+    pol = gdft.prop.Polarizability(mf).run()
+    td = gdft.tdscf.TDDFT(mf, nstates=3).run()
+    e_exc = np.asarray(td.e, dtype=np.float64)
+    alpha = np.asarray(pol.polarizability(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_d.nao),
+        "alpha_iso_au": float(np.trace(alpha) / 3.0),
+        "s1_exc_ha": float(e_exc[0]) if len(e_exc) else 0.0,
+    }
+
+
+@register_calc(
+    "epr_epr3_b3lyp",
+    category="prop",
+    tags=("basis_stress", "epr"),
+    applies=lambda m: (
+        m.spin > 0
+        and m.natm <= 6
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and _spec_elems(m) <= _EPR3_ELEMS
+    ),
+    cost_rank=42,
+)
+def calc_epr_epr3_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Core-tight EPR-III B3LYP open-shell g-tensor and isotropic hyperfine couplings."""
+    mol_e = gdft.M(
+        atom=spec.atoms,
+        basis="epr-iii",
+        charge=spec.charge,
+        spin=spec.spin,
+        unit="Angstrom",
+    )
+    mf = _make_mf(mol_e, "b3lyp").run()
+    g_res = gdft.x2c.epr_gtensor(mol_e)
+    hf_res = gdft.x2c.epr_hyperfine(mol_e)
+    a_iso = np.asarray(hf_res["a_iso_mhz"], dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_e.nao),
+        "dg_iso_ppm": float(g_res["dg_iso_ppm"]),
+        "a_iso_max_mhz": float(np.max(np.abs(a_iso))) if len(a_iso) else 0.0,
+    }
+
+
+@register_calc(
+    "grad_ecp_lanl2dz_pbe",
+    category="grad",
+    tags=("ecp_stress",),
+    applies=lambda m: "ecp" in m.tags and m.natm <= 12,
+    cost_rank=30,
+)
+def calc_grad_ecp_lanl2dz_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """LANL2DZ effective core potential PBE SCF and analytic nuclear gradient."""
+    return _basis_grad_pbe(spec, basis="lanl2dz", ecp="lanl2dz")
+
+
+@register_calc(
+    "grad_ecp_sdd_pbe",
+    category="grad",
+    tags=("ecp_stress",),
+    applies=lambda m: "ecp" in m.tags and m.natm <= 12,
+    cost_rank=30,
+)
+def calc_grad_ecp_sdd_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Stuttgart-Dresden SDD effective core potential PBE SCF and analytic gradient."""
+    return _basis_grad_pbe(spec, basis="sdd", ecp="sdd")
+
+
+@register_calc(
+    "grad_ecp_sddall_pbe",
+    category="grad",
+    tags=("ecp_stress",),
+    applies=lambda m: "ecp" in m.tags and m.natm <= 12,
+    cost_rank=30,
+)
+def calc_grad_ecp_sddall_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """SDDALL all-heavy-element effective core potential PBE SCF and analytic gradient."""
+    return _basis_grad_pbe(spec, basis="sddall", ecp="sddall")
+
+
+@register_calc(
+    "grad_ecp_cep31g_pbe",
+    category="grad",
+    tags=("ecp_stress",),
+    applies=lambda m: "ecp" in m.tags and m.natm <= 12,
+    cost_rank=30,
+)
+def calc_grad_ecp_cep31g_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Stevens-Basch-Krauss CEP-31G effective core potential PBE SCF and analytic gradient."""
+    return _basis_grad_pbe(spec, basis="cep-31g", ecp="cep-31g")
+
+
+@register_calc(
+    "grad_ecp_shc_pbe",
+    category="grad",
+    tags=("ecp_stress",),
+    applies=lambda m: "ecp" in m.tags and m.natm <= 12,
+    cost_rank=30,
+)
+def calc_grad_ecp_shc_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """SHC effective core potential PBE SCF and analytic nuclear gradient."""
+    return _basis_grad_pbe(spec, basis="shc", ecp="shc")
+
+
+@register_calc(
+    "grad_m062x",
+    category="grad",
+    tags=("xc_stress",),
+    applies=lambda m: m.natm <= 16 and "pbc" not in m.tags,
+    cost_rank=28,
+)
+def calc_grad_m062x(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Hybrid meta-GGA M06-2X SCF and analytic nuclear gradient."""
+    mf = _make_mf(mol, "m06-2x").run()
+    grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "grad_norm": float(np.linalg.norm(grad)),
+        "grad_max": float(np.max(np.abs(grad))),
+    }
+
+
+@register_calc(
+    "grad_b2plyp",
+    category="grad",
+    tags=("xc_stress",),
+    applies=lambda m: m.natm <= 12 and "pbc" not in m.tags,
+    cost_rank=36,
+)
+def calc_grad_b2plyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Double-hybrid B2PLYP SCF and analytic nuclear gradient."""
+    mf = _make_mf(mol, "b2plyp").run()
+    grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "grad_norm": float(np.linalg.norm(grad)),
+        "grad_max": float(np.max(np.abs(grad))),
+    }
+
+
+@register_calc(
+    "pw_upf_multispecies_pbe",
+    category="pbc",
+    tags=("pbc", "xc_stress"),
+    applies=lambda m: "pbc" in m.tags and bool(m.extra.get("multispecies")),
+    cost_rank=64,
+)
+def calc_pw_upf_multispecies_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Multi-species UPF plane-wave PBE DFT with IBZ reduction, forces, and stress."""
+    from gdft.pbc.pw import PWDFT, ibz_reduce
+
+    lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+    atoms = spec.extra["atoms_bohr"]
+    upf = {
+        "Si": _analytic_upf("Si", 4.0, 0.65, 1.2, 0.70, 0.8, 0.75, 0.4),
+        "C": _analytic_upf("C", 4.0, 0.50, 1.0, 0.55, 0.7, 0.60, 0.3),
+    }
+    nk = (2, 2, 2)
+    _nsym, ibz_k, _ibz_w, _kmap = ibz_reduce(lat, atoms, nk)
+    pw = PWDFT(
+        lat,
+        atoms,
+        ecut=6.0,
+        nfft=(12, 12, 12),
+        nk=nk,
+        nbands=8,
+        xc="pbe",
+        sigma=1.0e-3,
+        upf=upf,
+        use_sym=True,
+        tol_e=1.0e-10,
+        tol_rho=1.0e-8,
+        calc_force=True,
+        calc_stress=True,
+        nthreads=2,
+    ).run()
+    forces = (
+        np.asarray(pw.forces, dtype=np.float64)
+        if pw.forces is not None
+        else np.zeros((1, 3))
+    )
+    st = (
+        np.asarray(pw.stress_tensor, dtype=np.float64)
+        if pw.stress_tensor is not None
+        else np.zeros((3, 3))
+    )
+    pressure_gpa = -float(np.trace(st)) / 3.0 * gdft.units.AU_GPA
+    return {
+        "energy_ha": float(pw.e_tot),
+        "converged": bool(pw.converged),
+        "nk_ibz": len(ibz_k),
+        "force_max": float(np.max(np.abs(forces))),
+        "pressure_gpa": pressure_gpa,
     }

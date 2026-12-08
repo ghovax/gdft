@@ -1922,4 +1922,100 @@ H  -2.1480   1.2380   0.0000
         tags=frozenset(("aromatic", "closed_shell", "hbond", "organic", "polar")),
         description="Phenol polarizable aromatic fragment for PCM solvation, NMR, and TD-Opt workflows",
     ),
+    MoleculeSpec(
+        name="agcl_ecp",
+        basis="lanl2dz",
+        tier="tiny",
+        atoms="""
+Ag   0.0000   0.0000   0.0000
+Cl   0.0000   0.0000   2.2810
+""",
+        tags=frozenset(("closed_shell", "diatomic", "ecp", "heavy", "polar", "tm")),
+        description="Silver chloride 4d diatomic benchmark for LANL2DZ effective core potential",
+        extra={"ecp": "lanl2dz"},
+    ),
+    MoleculeSpec(
+        name="cdcl2_ecp",
+        basis="sdd",
+        tier="tiny",
+        atoms="""
+Cd   0.0000   0.0000   0.0000
+Cl   0.0000   0.0000   2.2350
+Cl   0.0000   0.0000  -2.2350
+""",
+        tags=frozenset(("closed_shell", "ecp", "heavy", "inorganic", "tm")),
+        description="Linear cadmium dichloride 4d complex benchmark for Stuttgart-Dresden SDD ECP",
+        extra={"ecp": "sdd"},
+    ),
+    MoleculeSpec(
+        name="pd_co2_ecp",
+        basis="sddall",
+        tier="tiny",
+        atoms="""
+Pd   0.0000   0.0000   0.0000
+C    0.0000   0.0000   1.9300
+O    0.0000   0.0000   3.0650
+C    0.0000   0.0000  -1.9300
+O    0.0000   0.0000  -3.0650
+""",
+        tags=frozenset(("closed_shell", "ecp", "heavy", "organometallic", "tm")),
+        description="Linear palladium dicarbonyl 4d organometallic complex for SDDALL ECP",
+        extra={"ecp": "sddall"},
+    ),
+    MoleculeSpec(
+        name="incl3_ecp",
+        basis="cep-31g",
+        tier="small",
+        atoms="""
+In   0.0000   0.0000   0.0000
+Cl   2.3300   0.0000   0.0000
+Cl  -1.1650   2.0180   0.0000
+Cl  -1.1650  -2.0180   0.0000
+""",
+        tags=frozenset(("closed_shell", "ecp", "heavy", "inorganic")),
+        description="Trigonal-planar indium trichloride heavy main-group benchmark for CEP-31G ECP",
+        extra={"ecp": "cep-31g"},
+    ),
+    MoleculeSpec(
+        name="sbh3_ecp",
+        basis="shc",
+        tier="tiny",
+        atoms="""
+Sb   0.0000   0.0000   0.0000
+H    1.2450   0.0000  -1.1700
+H   -0.6220   1.0780  -1.1700
+H   -0.6220  -1.0780  -1.1700
+""",
+        tags=frozenset(("closed_shell", "ecp", "heavy", "inorganic", "polar")),
+        description="Stibine C3v heavy pnictogen hydride benchmark for SHC effective core potential",
+        extra={"ecp": "shc"},
+    ),
+    MoleculeSpec(
+        name="sic_zincblende",
+        basis="sto-3g",
+        tier="tiny",
+        atoms="""
+Si   0.0000   0.0000   0.0000
+C    1.0900   1.0900   1.0900
+""",
+        tags=frozenset(
+            ("closed_shell", "multispecies", "pbc", "semiconductor", "solid")
+        ),
+        description="Zincblende silicon carbide primitive cell for multi-species UPF plane-wave DFT",
+        extra={
+            "pbc": True,
+            "multispecies": True,
+            "elements": ("Si", "C"),
+            "a_bohr": [
+                [0.0, 4.12, 4.12],
+                [4.12, 0.0, 4.12],
+                [4.12, 4.12, 0.0],
+            ],
+            "atoms_bohr": [
+                ("Si", (0.0, 0.0, 0.0)),
+                ("C", (2.06, 2.06, 2.06)),
+            ],
+            "mass_amu": [28.0855, 12.011],
+        },
+    ),
 )

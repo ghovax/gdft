@@ -616,6 +616,67 @@ def test_g16_workflow_matrix() -> None:
         assert res.peak_rss_mb > 0.0
 
 
+def test_basis_ecp_stress_matrix() -> None:
+    """Verify basis-set, ECP family, diverse XC, and multi-species UPF stress entries."""
+    mol_names = {m.name for m in MOLECULES}
+    new_mols = (
+        "agcl_ecp",
+        "cdcl2_ecp",
+        "pd_co2_ecp",
+        "incl3_ecp",
+        "sbh3_ecp",
+        "sic_zincblende",
+    )
+    for mname in new_mols:
+        assert mname in mol_names, f"missing stress molecule: {mname}"
+    assert len(MOLECULES) >= 100
+    bases = {m.basis for m in MOLECULES}
+    assert {"lanl2dz", "sdd", "sddall", "cep-31g", "shc"} <= bases
+
+    calc_names = {c.name for c in CALCULATIONS}
+    new_calcs = (
+        "grad_pople_cart_pbe",
+        "grad_pople_3df3pd_pbe",
+        "grad_def2_qzvp_pbe",
+        "grad_cc_pvqz_pbe",
+        "polar_td_daug_b3lyp",
+        "epr_epr3_b3lyp",
+        "grad_ecp_lanl2dz_pbe",
+        "grad_ecp_sdd_pbe",
+        "grad_ecp_sddall_pbe",
+        "grad_ecp_cep31g_pbe",
+        "grad_ecp_shc_pbe",
+        "grad_m062x",
+        "grad_b2plyp",
+        "pw_upf_multispecies_pbe",
+    )
+    for cname in new_calcs:
+        assert cname in calc_names, f"missing stress calculation: {cname}"
+    assert len(CALCULATIONS) >= 164
+
+    checks = [
+        ("h2o", "grad_pople_cart_pbe", None),
+        ("h2o", "grad_pople_3df3pd_pbe", None),
+        ("hf", "grad_def2_qzvp_pbe", None),
+        ("hf", "grad_cc_pvqz_pbe", None),
+        ("h2o", "polar_td_daug_b3lyp", None),
+        ("no_rad", "epr_epr3_b3lyp", None),
+        ("agcl_ecp", "grad_ecp_lanl2dz_pbe", None),
+        ("cdcl2_ecp", "grad_ecp_sdd_pbe", None),
+        ("pd_co2_ecp", "grad_ecp_sddall_pbe", None),
+        ("incl3_ecp", "grad_ecp_cep31g_pbe", None),
+        ("sbh3_ecp", "grad_ecp_shc_pbe", None),
+        ("h2o", "grad_m062x", "sto-3g"),
+        ("h2o", "grad_b2plyp", "sto-3g"),
+        ("sic_zincblende", "pw_upf_multispecies_pbe", None),
+    ]
+    for mname, cname, basis in checks:
+        res = run_cell(mname, cname, basis_override=basis)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.energy_ha is not None
+        assert res.peak_rss_mb > 0.0
+
+
 def test_matrix_style_gate() -> None:
     """Verify zero repository naming and comment style violations across matrix sources and tests."""
     import re
