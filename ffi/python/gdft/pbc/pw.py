@@ -30,26 +30,117 @@ _SMEAR_MAP = {
     "methfessel-paxton": 2,
 }
 
-_SYM_Z = {
-    "H": 1,
-    "He": 2,
-    "Li": 3,
-    "Be": 4,
-    "B": 5,
-    "C": 6,
-    "N": 7,
-    "O": 8,
-    "F": 9,
-    "Ne": 10,
-    "Na": 11,
-    "Mg": 12,
-    "Al": 13,
-    "Si": 14,
-    "P": 15,
-    "S": 16,
-    "Cl": 17,
-    "Ar": 18,
-}
+_SYM_LIST = [
+    "",
+    "H",
+    "He",
+    "Li",
+    "Be",
+    "B",
+    "C",
+    "N",
+    "O",
+    "F",
+    "Ne",
+    "Na",
+    "Mg",
+    "Al",
+    "Si",
+    "P",
+    "S",
+    "Cl",
+    "Ar",
+    "K",
+    "Ca",
+    "Sc",
+    "Ti",
+    "V",
+    "Cr",
+    "Mn",
+    "Fe",
+    "Co",
+    "Ni",
+    "Cu",
+    "Zn",
+    "Ga",
+    "Ge",
+    "As",
+    "Se",
+    "Br",
+    "Kr",
+    "Rb",
+    "Sr",
+    "Y",
+    "Zr",
+    "Nb",
+    "Mo",
+    "Tc",
+    "Ru",
+    "Rh",
+    "Pd",
+    "Ag",
+    "Cd",
+    "In",
+    "Sn",
+    "Sb",
+    "Te",
+    "I",
+    "Xe",
+    "Cs",
+    "Ba",
+    "La",
+    "Ce",
+    "Pr",
+    "Nd",
+    "Pm",
+    "Sm",
+    "Eu",
+    "Gd",
+    "Tb",
+    "Dy",
+    "Ho",
+    "Er",
+    "Tm",
+    "Yb",
+    "Lu",
+    "Hf",
+    "Ta",
+    "W",
+    "Re",
+    "Os",
+    "Ir",
+    "Pt",
+    "Au",
+    "Hg",
+    "Tl",
+    "Pb",
+    "Bi",
+    "Po",
+    "At",
+    "Rn",
+]
+_SYM_Z = {sym: idx for idx, sym in enumerate(_SYM_LIST) if sym}
+
+
+class _UPFStruct(ctypes.Structure):
+    _fields_ = [
+        ("symbol", ctypes.c_char * 8),
+        ("z", ctypes.c_int),
+        ("z_valence", ctypes.c_double),
+        ("l_max", ctypes.c_int),
+        ("is_paw", ctypes.c_int),
+        ("is_ultrasoft", ctypes.c_int),
+        ("nmesh", ctypes.c_int),
+        ("r", ctypes.POINTER(ctypes.c_double)),
+        ("rab", ctypes.POINTER(ctypes.c_double)),
+        ("v_loc", ctypes.POINTER(ctypes.c_double)),
+        ("rho_atom", ctypes.POINTER(ctypes.c_double)),
+        ("nproj", ctypes.c_int),
+        ("proj_l", ctypes.POINTER(ctypes.c_int)),
+        ("proj_rcut_idx", ctypes.POINTER(ctypes.c_int)),
+        ("beta", ctypes.POINTER(ctypes.c_double)),
+        ("dij", ctypes.POINTER(ctypes.c_double)),
+    ]
 
 
 class _PWConfig(ctypes.Structure):
@@ -81,6 +172,12 @@ class _PWConfig(ctypes.Structure):
         ("calc_force", ctypes.c_int),
         ("calc_stress", ctypes.c_int),
         ("nthreads", ctypes.c_int),
+        ("upf", ctypes.POINTER(ctypes.POINTER(_UPFStruct))),
+        ("use_sym", ctypes.c_int),
+        ("use_tetra", ctypes.c_int),
+        ("n_dos", ctypes.c_int),
+        ("dos_emin", ctypes.c_double),
+        ("dos_emax", ctypes.c_double),
     ]
 
 
@@ -108,11 +205,19 @@ class _PWResult(ctypes.Structure):
         ("occ", ctypes.POINTER(ctypes.c_double)),
         ("forces", ctypes.POINTER(ctypes.c_double)),
         ("stress", ctypes.c_double * 9),
+        ("e_nl", ctypes.c_double),
+        ("nk_full", ctypes.c_int),
+        ("nsym", ctypes.c_int),
+        ("kpts_ibz", ctypes.POINTER(ctypes.c_double)),
+        ("kpts_wgt", ctypes.POINTER(ctypes.c_double)),
+        ("n_dos", ctypes.c_int),
+        ("dos_e", ctypes.POINTER(ctypes.c_double)),
+        ("dos", ctypes.POINTER(ctypes.c_double)),
     ]
 
 
 def _pw_syms() -> tuple[Any, Any, Any]:
-    """Bind C11 plane-wave symbols on LIB_GDFT."""
+    """Bind C11 plane-wave driver symbols on LIB_GDFT."""
     lib = ffi.LIB_GDFT
     if lib is None or not hasattr(lib, "gdft_pw_run"):
         raise GDFTError("libgdft does not export gdft_pw_run", code=ffi.GDFT_ERR_RUNTIME)
@@ -126,6 +231,118 @@ def _pw_syms() -> tuple[Any, Any, Any]:
     fn_free.argtypes = [ctypes.POINTER(_PWResult)]
     fn_free.restype = None
     return fn_init, fn_run, fn_free
+
+
+def _upf_syms() -> tuple[Any, Any]:
+    """Bind C11 UPF v2 / PAW-XML parser symbols on LIB_GDFT."""
+    lib = ffi.LIB_GDFT
+    if lib is None or not hasattr(lib, "gdft_upf_parse_buf"):
+        raise GDFTError("libgdft does not export gdft_upf_parse_buf", code=ffi.GDFT_ERR_RUNTIME)
+    fn_parse = lib.gdft_upf_parse_buf
+    fn_parse.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.POINTER(_UPFStruct)]
+    fn_parse.restype = ctypes.c_int
+    fn_free = lib.gdft_upf_free
+    fn_free.argtypes = [ctypes.POINTER(_UPFStruct)]
+    fn_free.restype = None
+    return fn_parse, fn_free
+
+
+def _sym_tetra_syms() -> tuple[Any, Any]:
+    """Bind C11 IBZ symmetry reduction and Bloechl tetrahedron DOS symbols on LIB_GDFT."""
+    lib = ffi.LIB_GDFT
+    if lib is None or not hasattr(lib, "gdft_pw_ibz_reduce"):
+        raise GDFTError("libgdft does not export gdft_pw_ibz_reduce", code=ffi.GDFT_ERR_RUNTIME)
+    fn_ibz = lib.gdft_pw_ibz_reduce
+    fn_ibz.argtypes = [
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_int),
+    ]
+    fn_ibz.restype = ctypes.c_int
+    fn_tet = lib.gdft_pw_tetra_dos
+    fn_tet.argtypes = [
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    fn_tet.restype = ctypes.c_int
+    return fn_ibz, fn_tet
+
+
+class UPF:
+    """In-memory UPF v2 or PAW-XML pseudopotential parsed by C11 gdft_upf_parse_buf."""
+
+    def __init__(self, text: str | bytes) -> None:
+        """Parse UPF v2 or PAW-XML text buffer into Hartree atomic units."""
+        raw = text.encode("utf-8") if isinstance(text, str) else bytes(text)
+        fn_parse, fn_free = _upf_syms()
+        self._fn_free = fn_free
+        self._struct = _UPFStruct()
+        rc = fn_parse(raw, len(raw), ctypes.byref(self._struct))
+        if rc != 0:
+            raise GDFTValidationError("failed to parse UPF v2 / PAW-XML buffer", code=ffi.GDFT_ERR_PARAM, field="upf")
+
+    @classmethod
+    def from_string(cls, text: str | bytes) -> UPF:
+        """Parse a UPF v2 or PAW-XML pseudopotential directly from an in-memory string."""
+        return cls(text)
+
+    @property
+    def symbol(self) -> str:
+        """Element symbol parsed from the pseudopotential header."""
+        return self._struct.symbol.decode("utf-8", errors="ignore").strip()
+
+    @property
+    def z(self) -> int:
+        """Atomic number of the element."""
+        return int(self._struct.z)
+
+    @property
+    def z_valence(self) -> float:
+        """Valence electron count."""
+        return float(self._struct.z_valence)
+
+    @property
+    def l_max(self) -> int:
+        """Maximum angular momentum channel."""
+        return int(self._struct.l_max)
+
+    @property
+    def is_paw(self) -> bool:
+        """True if parsed from PAW-XML or PAW UPF."""
+        return bool(self._struct.is_paw)
+
+    @property
+    def nmesh(self) -> int:
+        """Number of radial mesh points."""
+        return int(self._struct.nmesh)
+
+    @property
+    def nproj(self) -> int:
+        """Number of radial Kleinman-Bylander projectors."""
+        return int(self._struct.nproj)
+
+    def close(self) -> None:
+        """Release native C memory owned by this parsed pseudopotential."""
+        if getattr(self, "_struct", None) is not None and getattr(self, "_fn_free", None) is not None:
+            self._fn_free(ctypes.byref(self._struct))
+            self._fn_free = None
+
+    def __del__(self) -> None:
+        self.close()
 
 
 def _parse_atoms(atoms: Any) -> tuple[np.ndarray, np.ndarray]:
@@ -145,6 +362,75 @@ def _parse_atoms(atoms: Any) -> tuple[np.ndarray, np.ndarray]:
             zs.append(_SYM_Z[key])
         coords.append([float(pos[0]), float(pos[1]), float(pos[2])])
     return np.ascontiguousarray(zs, dtype=np.int32), np.ascontiguousarray(coords, dtype=np.float64)
+
+
+def ibz_reduce(
+    lattice: Any,
+    atoms: Any,
+    nk: tuple[int, int, int],
+    *,
+    time_reversal: bool = True,
+) -> tuple[int, np.ndarray, np.ndarray, np.ndarray]:
+    """Reduce a uniform k-point mesh to the IBZ using crystal space-group + time-reversal symmetry.
+
+    Returns (nsym, kpts_ibz_frac, kpts_wgt, k_map_full_to_ibz).
+    """
+    lat = np.ascontiguousarray(lattice, dtype=np.float64).reshape(3, 3)
+    zs, xyz = _parse_atoms(atoms)
+    nk_arr = np.ascontiguousarray([int(nk[0]), int(nk[1]), int(nk[2])], dtype=np.int32)
+    nfull = int(nk_arr[0] * nk_arr[1] * nk_arr[2])
+    kpts_buf = np.zeros((nfull, 3), dtype=np.float64)
+    wgt_buf = np.zeros(nfull, dtype=np.float64)
+    kmap_buf = np.zeros(nfull, dtype=np.int32)
+    nsym_c = ctypes.c_int(0)
+    nibz_c = ctypes.c_int(0)
+    fn_ibz, _ = _sym_tetra_syms()
+    rc = fn_ibz(
+        lat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        len(zs),
+        zs.ctypes.data_as(ctypes.POINTER(ctypes.c_int)) if len(zs) > 0 else None,
+        xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if len(zs) > 0 else None,
+        nk_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        1 if time_reversal else 0,
+        ctypes.byref(nsym_c),
+        ctypes.byref(nibz_c),
+        kpts_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        wgt_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        kmap_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+    )
+    if rc != 0:
+        raise GDFTError(f"gdft_pw_ibz_reduce failed with rc={rc}", code=ffi.GDFT_ERR_RUNTIME)
+    nibz = int(nibz_c.value)
+    return int(nsym_c.value), kpts_buf[:nibz].copy(), wgt_buf[:nibz].copy(), kmap_buf
+
+
+def tetra_dos(
+    nk: tuple[int, int, int],
+    eigvals: Any,
+    e_grid: Any,
+    k_map: Any = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Evaluate Bloechl linear tetrahedron DOS and integrated DOS on an energy grid in Hartree."""
+    nk_arr = np.ascontiguousarray([int(nk[0]), int(nk[1]), int(nk[2])], dtype=np.int32)
+    eigs = np.ascontiguousarray(eigvals, dtype=np.float64)
+    grid = np.ascontiguousarray(e_grid, dtype=np.float64).ravel()
+    kmap_arr = np.ascontiguousarray(k_map, dtype=np.int32).ravel() if k_map is not None else None
+    dos_out = np.zeros(len(grid), dtype=np.float64)
+    idos_out = np.zeros(len(grid), dtype=np.float64)
+    _, fn_tet = _sym_tetra_syms()
+    rc = fn_tet(
+        nk_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        int(eigs.shape[1]),
+        kmap_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int)) if kmap_arr is not None else None,
+        eigs.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        len(grid),
+        grid.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        dos_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        idos_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    if rc != 0:
+        raise GDFTError(f"gdft_pw_tetra_dos failed with rc={rc}", code=ffi.GDFT_ERR_RUNTIME)
+    return dos_out, idos_out
 
 
 class PWDFT:
@@ -168,36 +454,62 @@ class PWDFT:
         z_val: Any = None,
         r_loc: Any = None,
         c_loc: Any = None,
+        upf: Any = None,
+        use_sym: bool = False,
+        use_tetra: bool = False,
+        n_dos: int = 0,
+        dos_emin: float = 0.0,
+        dos_emax: float = 0.0,
         max_iter: int = 64,
         tol_e: float = 1.0e-10,
         tol_rho: float = 1.0e-8,
         mix_beta: float = 0.5,
         kerker_q0: float = 0.8,
         diis_dim: int = 8,
+        calc_force: bool = False,
+        calc_stress: bool = False,
         nthreads: int = 1,
     ) -> None:
-        """Configure a plane-wave DFT calculation on a 3D periodic lattice in Bohr."""
-        self.lattice = np.ascontiguousarray(lattice, dtype=np.float64).reshape(3, 3)
-        self.atoms = list(atoms) if atoms is not None else []
+        """Configure a plane-wave DFT calculation (all lengths in Bohr, energies in Hartree)."""
+        lat = np.asarray(lattice, dtype=np.float64)
+        if lat.shape != (3, 3):
+            raise GDFTValidationError("lattice must have shape (3, 3)", code=ffi.GDFT_ERR_PARAM, field="lattice")
+        self.lattice = np.ascontiguousarray(lat, dtype=np.float64)
+        self.z, self.xyz = _parse_atoms(atoms)
+        self.natm = len(self.z)
         self.ecut = float(ecut)
-        self.xc = str(xc).strip().lower()
-        self.smear = str(smear).strip().lower()
+        xc_key = str(xc).strip().lower()
+        if xc_key not in _XC_MAP:
+            raise GDFTValidationError(f"unsupported xc '{xc}'", code=ffi.GDFT_ERR_PARAM, field="xc")
+        self.xc = _XC_MAP[xc_key]
+        sm_key = str(smear).strip().lower()
+        if sm_key not in _SMEAR_MAP:
+            raise GDFTValidationError(f"unsupported smear '{smear}'", code=ffi.GDFT_ERR_PARAM, field="smear")
+        self.smear = _SMEAR_MAP[sm_key]
         self.sigma = float(sigma)
-        self.nk = (int(nk[0]), int(nk[1]), int(nk[2]))
-        self.kpts_frac = None if kpts_frac is None else np.ascontiguousarray(kpts_frac, dtype=np.float64).reshape(-1, 3)
-        self.kpts_wgt = None if kpts_wgt is None else np.ascontiguousarray(kpts_wgt, dtype=np.float64).reshape(-1)
-        self.nfft = (int(nfft[0]), int(nfft[1]), int(nfft[2]))
+        self.nk = tuple(int(v) for v in nk)
+        self.kpts_frac = None if kpts_frac is None else np.ascontiguousarray(kpts_frac, dtype=np.float64)
+        self.kpts_wgt = None if kpts_wgt is None else np.ascontiguousarray(kpts_wgt, dtype=np.float64)
+        self.nfft = tuple(int(v) for v in nfft)
         self.nbands = int(nbands)
         self.nelec = float(nelec)
-        self.z_val = None if z_val is None else np.ascontiguousarray(z_val, dtype=np.float64).reshape(-1)
-        self.r_loc = None if r_loc is None else np.ascontiguousarray(r_loc, dtype=np.float64).reshape(-1)
-        self.c_loc = None if c_loc is None else np.ascontiguousarray(c_loc, dtype=np.float64).reshape(-1, 4)
+        self.z_val = None if z_val is None else np.ascontiguousarray(z_val, dtype=np.float64)
+        self.r_loc = None if r_loc is None else np.ascontiguousarray(r_loc, dtype=np.float64)
+        self.c_loc = None if c_loc is None else np.ascontiguousarray(c_loc, dtype=np.float64)
+        self.upf = upf
+        self.use_sym = bool(use_sym)
+        self.use_tetra = bool(use_tetra)
+        self.n_dos = int(n_dos)
+        self.dos_emin = float(dos_emin)
+        self.dos_emax = float(dos_emax)
         self.max_iter = int(max_iter)
         self.tol_e = float(tol_e)
         self.tol_rho = float(tol_rho)
         self.mix_beta = float(mix_beta)
         self.kerker_q0 = float(kerker_q0)
         self.diis_dim = int(diis_dim)
+        self.calc_force = bool(calc_force)
+        self.calc_stress = bool(calc_stress)
         self.nthreads = int(nthreads)
 
         self.converged: bool = False
@@ -208,53 +520,102 @@ class PWDFT:
         self.e_hartree: float = 0.0
         self.e_xc: float = 0.0
         self.e_loc: float = 0.0
+        self.e_nl: float = 0.0
         self.e_ewald: float = 0.0
         self.e_ent: float = 0.0
         self.e_tot: float = 0.0
         self.e_free: float = 0.0
         self.e_fermi: float = 0.0
         self.rho_res: float = 0.0
+        self.nk_full: int = 0
+        self.nsym: int = 1
         self.eigvals: np.ndarray | None = None
         self.occ: np.ndarray | None = None
+        self.kpts_ibz: np.ndarray | None = None
+        self.kpts_wgt_out: np.ndarray | None = None
+        self.dos_e: np.ndarray | None = None
+        self.dos: np.ndarray | None = None
         self.forces: np.ndarray | None = None
         self.stress_tensor: np.ndarray | None = None
 
-    def kernel(self, *, calc_force: bool = False, calc_stress: bool = False) -> float:
-        """Run C11 plane-wave SCF and return the variational free energy in Hartree."""
-        if self.xc not in _XC_MAP:
-            raise GDFTValidationError(f"unknown xc '{self.xc}'", code=ffi.GDFT_ERR_PARAM, field="xc")
-        if self.smear not in _SMEAR_MAP:
-            raise GDFTValidationError(f"unknown smear '{self.smear}'", code=ffi.GDFT_ERR_PARAM, field="smear")
-        fn_init, fn_run, fn_free = _pw_syms()
-        z_arr, xyz_arr = _parse_atoms(self.atoms)
+    def _resolve_upf(self) -> tuple[list[UPF], Any]:
+        """Resolve per-species dict or per-atom list of UPF objects/strings to C pointer array."""
+        if self.upf is None or self.natm == 0:
+            return [], None
+        owned: list[UPF] = []
+        cache: dict[int, UPF] = {}
+        ptr_arr = (ctypes.POINTER(_UPFStruct) * self.natm)()
+        if isinstance(self.upf, dict):
+            parsed: dict[int, UPF] = {}
+            for k, v in self.upf.items():
+                z_key = int(k) if isinstance(k, (int, np.integer)) else _SYM_Z[str(k).strip().capitalize()]
+                if isinstance(v, UPF):
+                    parsed[z_key] = v
+                else:
+                    obj = UPF.from_string(v)
+                    owned.append(obj)
+                    parsed[z_key] = obj
+            for i in range(self.natm):
+                zi = int(self.z[i])
+                if zi in parsed:
+                    ptr_arr[i] = ctypes.pointer(parsed[zi]._struct)
+                else:
+                    ptr_arr[i] = None
+        else:
+            if len(self.upf) != self.natm:
+                raise GDFTValidationError("upf list length must equal natm", code=ffi.GDFT_ERR_PARAM, field="upf")
+            for i, entry in enumerate(self.upf):
+                if entry is None:
+                    ptr_arr[i] = None
+                elif isinstance(entry, UPF):
+                    ptr_arr[i] = ctypes.pointer(entry._struct)
+                else:
+                    key = id(entry)
+                    if key not in cache:
+                        obj = UPF.from_string(entry)
+                        owned.append(obj)
+                        cache[key] = obj
+                    ptr_arr[i] = ctypes.pointer(cache[key]._struct)
+        return owned, ptr_arr
 
+    def kernel(self, *, calc_force: bool | None = None, calc_stress: bool | None = None) -> float:
+        """Execute the C11 plane-wave Kohn-Sham SCF calculation and return variational free energy."""
+        if calc_force is not None:
+            self.calc_force = bool(calc_force)
+        if calc_stress is not None:
+            self.calc_stress = bool(calc_stress)
+        fn_init, fn_run, fn_free = _pw_syms()
         cfg = _PWConfig()
         fn_init(ctypes.byref(cfg))
-        flat_lat = self.lattice.reshape(9)
         for i in range(9):
-            cfg.lattice[i] = float(flat_lat[i])
-        cfg.natm = len(z_arr)
-        if cfg.natm > 0:
-            cfg.z = z_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-            cfg.xyz = xyz_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            cfg.lattice[i] = float(self.lattice.ravel()[i])
+        cfg.natm = self.natm
+        if self.natm > 0:
+            cfg.z = self.z.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+            cfg.xyz = self.xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
         if self.z_val is not None:
             cfg.z_val = self.z_val.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
         if self.r_loc is not None:
             cfg.r_loc = self.r_loc.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
         if self.c_loc is not None:
             cfg.c_loc = self.c_loc.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        owned_upfs, upf_ptrs = self._resolve_upf()
+        if upf_ptrs is not None:
+            cfg.upf = upf_ptrs
         cfg.ecut = self.ecut
-        cfg.nfft[0], cfg.nfft[1], cfg.nfft[2] = self.nfft
-        cfg.nk[0], cfg.nk[1], cfg.nk[2] = self.nk
+        for d in range(3):
+            cfg.nfft[d] = self.nfft[d]
+            cfg.nk[d] = self.nk[d]
         if self.kpts_frac is not None:
-            cfg.kpts_frac = self.kpts_frac.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-            cfg.nk_explicit = int(self.kpts_frac.shape[0])
+            kpts = self.kpts_frac.reshape(-1, 3)
+            cfg.nk_explicit = int(kpts.shape[0])
+            cfg.kpts_frac = kpts.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
             if self.kpts_wgt is not None:
                 cfg.kpts_wgt = self.kpts_wgt.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
         cfg.nbands = self.nbands
         cfg.nelec = self.nelec
-        cfg.xc = _XC_MAP[self.xc]
-        cfg.smear = _SMEAR_MAP[self.smear]
+        cfg.xc = self.xc
+        cfg.smear = self.smear
         cfg.sigma = self.sigma
         cfg.max_iter = self.max_iter
         cfg.tol_e = self.tol_e
@@ -262,16 +623,20 @@ class PWDFT:
         cfg.mix_beta = self.mix_beta
         cfg.kerker_q0 = self.kerker_q0
         cfg.diis_dim = self.diis_dim
-        cfg.calc_force = 1 if calc_force else 0
-        cfg.calc_stress = 1 if calc_stress else 0
+        cfg.calc_force = 1 if self.calc_force else 0
+        cfg.calc_stress = 1 if self.calc_stress else 0
         cfg.nthreads = self.nthreads
+        cfg.use_sym = 1 if self.use_sym else 0
+        cfg.use_tetra = 1 if self.use_tetra else 0
+        cfg.n_dos = self.n_dos
+        cfg.dos_emin = self.dos_emin
+        cfg.dos_emax = self.dos_emax
 
         res = _PWResult()
-        rc = fn_run(ctypes.byref(cfg), ctypes.byref(res))
-        if rc != 0:
-            fn_free(ctypes.byref(res))
-            raise GDFTError(f"gdft_pw_run failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
         try:
+            rc = fn_run(ctypes.byref(cfg), ctypes.byref(res))
+            if rc != 0:
+                raise GDFTError(f"gdft_pw_run failed with rc={rc}", code=ffi.GDFT_ERR_RUNTIME)
             self.converged = bool(res.converged)
             self.iters = int(res.iters)
             self.nfft = (int(res.nfft[0]), int(res.nfft[1]), int(res.nfft[2]))
@@ -281,25 +646,41 @@ class PWDFT:
             self.e_hartree = float(res.e_hartree)
             self.e_xc = float(res.e_xc)
             self.e_loc = float(res.e_loc)
+            self.e_nl = float(res.e_nl)
             self.e_ewald = float(res.e_ewald)
             self.e_ent = float(res.e_ent)
             self.e_tot = float(res.e_tot)
             self.e_free = float(res.e_free)
             self.e_fermi = float(res.e_fermi)
             self.rho_res = float(res.rho_res)
-            self.eigvals = np.ctypeslib.as_array(res.eigvals, shape=(res.nk, res.nbands)).copy()
-            self.occ = np.ctypeslib.as_array(res.occ, shape=(res.nk, res.nbands)).copy()
-            if calc_force and res.natm > 0 and res.forces:
-                self.forces = np.ctypeslib.as_array(res.forces, shape=(res.natm, 3)).copy()
+            self.nk_full = int(res.nk_full)
+            self.nsym = int(res.nsym)
+            nk, nb = int(res.nk), int(res.nbands)
+            self.eigvals = np.ctypeslib.as_array(res.eigvals, shape=(nk, nb)).copy()
+            self.occ = np.ctypeslib.as_array(res.occ, shape=(nk, nb)).copy()
+            if res.kpts_ibz:
+                self.kpts_ibz = np.ctypeslib.as_array(res.kpts_ibz, shape=(nk, 3)).copy()
+            if res.kpts_wgt:
+                self.kpts_wgt_out = np.ctypeslib.as_array(res.kpts_wgt, shape=(nk,)).copy()
+            if res.n_dos > 0 and res.dos_e and res.dos:
+                self.dos_e = np.ctypeslib.as_array(res.dos_e, shape=(int(res.n_dos),)).copy()
+                self.dos = np.ctypeslib.as_array(res.dos, shape=(int(res.n_dos),)).copy()
+            if self.calc_force and self.natm > 0 and res.forces:
+                self.forces = np.ctypeslib.as_array(res.forces, shape=(self.natm, 3)).copy()
             else:
-                self.forces = None
-            self.stress_tensor = np.array(list(res.stress), dtype=np.float64).reshape(3, 3) if calc_stress else None
+                self.forces = np.zeros((self.natm, 3), dtype=np.float64) if self.calc_force else None
+            if self.calc_stress:
+                self.stress_tensor = np.array([res.stress[i] for i in range(9)], dtype=np.float64).reshape(3, 3)
+            else:
+                self.stress_tensor = None
         finally:
             fn_free(ctypes.byref(res))
+            for obj in owned_upfs:
+                obj.close()
         return self.e_free
 
-    def run(self, *, calc_force: bool = False, calc_stress: bool = False) -> PWDFT:
-        """Run plane-wave SCF and return self."""
+    def run(self, *, calc_force: bool | None = None, calc_stress: bool | None = None) -> PWDFT:
+        """Run plane-wave Kohn-Sham SCF and return self."""
         self.kernel(calc_force=calc_force, calc_stress=calc_stress)
         return self
 
@@ -320,4 +701,4 @@ class PWDFT:
 
 PWSCF = PWDFT
 
-__all__ = ["PWDFT", "PWSCF"]
+__all__ = ["PWDFT", "PWSCF", "UPF", "ibz_reduce", "tetra_dos"]
