@@ -475,6 +475,42 @@ void gdft_becke_grad(const double *pts, const int64_t *own, const double *rad_wt
     const size_t g_stride = ((size_t)nx + 7u) & ~(size_t)7u;
     const gdft_mark gmark = gdft_arena_mark();
     double *g_parts = gdft_take_zeros((size_t)nth * g_stride * sizeof(double));
+    double cx = 0.0, cy = 0.0, cz = 0.0;
+    for (int64_t a = 0; a < natom; a++) {
+        cx += atoms[3 * a + 0];
+        cy += atoms[3 * a + 1];
+        cz += atoms[3 * a + 2];
+    }
+    const double inv_n = 1.0 / (double)natom;
+    cx *= inv_n; cy *= inv_n; cz *= inv_n;
+    double r_mol = 0.0;
+    for (int64_t a = 0; a < natom; a++) {
+        const double dx = atoms[3 * a + 0] - cx, dy = atoms[3 * a + 1] - cy, dz = atoms[3 * a + 2] - cz;
+        const double d = sqrt(dx * dx + dy * dy + dz * dz);
+        if (d > r_mol)
+            r_mol = d;
+    }
+    const double *full_inv = inv_dist;
+    double *built_inv = NULL;
+    if (!full_inv) {
+        built_inv = gdft_take_zeros((size_t)(natom * natom) * sizeof(double));
+        for (int64_t a = 0; a < natom; a++)
+            for (int64_t b = a + 1; b < natom; b++) {
+                const double rx = atoms[3 * a + 0] - atoms[3 * b + 0];
+                const double ry = atoms[3 * a + 1] - atoms[3 * b + 1];
+                const double rz = atoms[3 * a + 2] - atoms[3 * b + 2];
+                const double d = sqrt(rx * rx + ry * ry + rz * rz);
+                const double ir = d > 1e-12 ? 1.0 / d : 0.0;
+                built_inv[a * natom + b] = built_inv[b * natom + a] = ir;
+            }
+        full_inv = built_inv;
+    }
+    const double *full_adj = adj;
+    double *zero_adj = NULL;
+    if (!full_adj) {
+        zero_adj = gdft_take_zeros((size_t)(natom * natom) * sizeof(double));
+        full_adj = zero_adj;
+    }
     becke_cell_list cl;
     becke_cells_build(&cl, atoms, natom, 10.0);
 #pragma omp parallel num_threads(nth)
@@ -482,19 +518,57 @@ void gdft_becke_grad(const double *pts, const int64_t *own, const double *rad_wt
         GDFT_SPAN_WORK("ints");
         const gdft_mark am = gdft_arena_mark();
         double *g_loc = g_parts + (size_t)gdft_tid() * g_stride;
-        {
-            int64_t *cand = gdft_take((size_t)natom * sizeof(int64_t));
-            uint8_t *seen = gdft_take_zeros((size_t)natom);
+        int64_t *cand = gdft_take((size_t)natom * sizeof(int64_t));
+        uint8_t *seen = gdft_take_zeros((size_t)natom);
+        double *latm = gdft_take((size_t)nx * sizeof(double));
+        double *linv = gdft_take((size_t)(natom * natom) * sizeof(double));
+        double *ladj = gdft_take((size_t)(natom * natom) * sizeof(double));
+        double *r = gdft_take((size_t)natom * sizeof(double));
+        double *u = gdft_take((size_t)nx * sizeof(double));
+        double *P = gdft_take((size_t)natom * sizeof(double));
+        int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
+        uint8_t *is_act = gdft_take((size_t)natom * sizeof(uint8_t));
+        int64_t *pos = gdft_take((size_t)natom * sizeof(int64_t));
+        int64_t *act_g = gdft_take((size_t)natom * sizeof(int64_t));
+        double *G = gdft_take((size_t)(2 * nx) * sizeof(double));
+        double *gmean = gdft_take((size_t)nx * sizeof(double));
+        double *dw_c = gdft_take((size_t)nx * sizeof(double));
 #pragma omp for schedule(dynamic, 64) nowait
-            for (int64_t p = 0; p < npt; p++) {
-                const double val = vals[p];
-                if (val == 0.0 || rad_wts[p] == 0.0)
-                    continue;
-                const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
-                const int64_t O = own[p];
-                const double dx0 = px - atoms[3 * O + 0], dy0 = py - atoms[3 * O + 1], dz0 = pz - atoms[3 * O + 2];
-                const double r_min = sqrt(dx0 * dx0 + dy0 * dy0 + dz0 * dz0);
-                const double rad = (adj ? 13.0 : 5.0) * r_min + 20.0;
+        for (int64_t p = 0; p < npt; p++) {
+            const double val = vals[p];
+            if (val == 0.0 || rad_wts[p] == 0.0)
+                continue;
+            const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
+            const int64_t O = own[p];
+            const double dx0 = px - atoms[3 * O + 0], dy0 = py - atoms[3 * O + 1], dz0 = pz - atoms[3 * O + 2];
+            const double r_min = sqrt(dx0 * dx0 + dy0 * dy0 + dz0 * dz0);
+            const double rad = (adj ? 13.0 : 5.0) * r_min + 20.0;
+            const double dcx = px - cx, dcy = py - cy, dcz = pz - cz;
+            const double d_cen = sqrt(dcx * dcx + dcy * dcy + dcz * dcz);
+            if (d_cen + r_mol <= rad) {
+                for (int64_t i = 0; i < natom; i++)
+                    pos[i] = -1;
+                const int64_t nact_g = becke_pt_d1_compact(pts + 3 * p, O, rad_wts[p], atoms, natom, full_inv,
+                    full_adj, niter, r, u, P, act, is_act, pos, act_g, G, gmean, dw_c);
+                double s0 = 0.0, s1 = 0.0, s2 = 0.0;
+                for (int64_t ui = 0; ui < nact_g; ui++) {
+                    const int64_t A = act_g[ui];
+                    if (A == O)
+                        continue;
+                    const double d0 = dw_c[3 * ui + 0] * val;
+                    const double d1 = dw_c[3 * ui + 1] * val;
+                    const double d2 = dw_c[3 * ui + 2] * val;
+                    g_loc[3 * A + 0] += d0;
+                    g_loc[3 * A + 1] += d1;
+                    g_loc[3 * A + 2] += d2;
+                    s0 += d0;
+                    s1 += d1;
+                    s2 += d2;
+                }
+                g_loc[3 * O + 0] -= s0;
+                g_loc[3 * O + 1] -= s1;
+                g_loc[3 * O + 2] -= s2;
+            } else {
                 int64_t nc = becke_cells_query(&cl, atoms, px, py, pz, rad, cand, seen);
                 int64_t loc_O = -1;
                 for (int64_t k = 0; k < nc; k++)
@@ -508,50 +582,25 @@ void gdft_becke_grad(const double *pts, const int64_t *own, const double *rad_wt
                 }
                 if (nc <= 1)
                     continue;
-                const gdft_mark pm = gdft_arena_mark();
-                const int64_t lnx = 3 * nc;
-                double *latm = gdft_take((size_t)lnx * sizeof(double));
-                double *linv = gdft_take_zeros((size_t)(nc * nc) * sizeof(double));
-                double *ladj = gdft_take_zeros((size_t)(nc * nc) * sizeof(double));
                 for (int64_t i = 0; i < nc; i++) {
                     const int64_t a = cand[i];
                     latm[3 * i + 0] = atoms[3 * a + 0];
                     latm[3 * i + 1] = atoms[3 * a + 1];
                     latm[3 * i + 2] = atoms[3 * a + 2];
+                    linv[i * nc + i] = 0.0;
+                    ladj[i * nc + i] = 0.0;
+                    pos[i] = -1;
                 }
                 for (int64_t i = 0; i < nc; i++) {
                     const int64_t a = cand[i];
                     for (int64_t j = i + 1; j < nc; j++) {
                         const int64_t b = cand[j];
-                        double ir;
-                        if (inv_dist) {
-                            ir = inv_dist[a * natom + b];
-                        } else {
-                            const double rx = latm[3 * i] - latm[3 * j];
-                            const double ry = latm[3 * i + 1] - latm[3 * j + 1];
-                            const double rz = latm[3 * i + 2] - latm[3 * j + 2];
-                            const double d = sqrt(rx * rx + ry * ry + rz * rz);
-                            ir = d > 1e-12 ? 1.0 / d : 0.0;
-                        }
+                        const double ir = full_inv[a * natom + b];
                         linv[i * nc + j] = linv[j * nc + i] = ir;
-                        if (adj) {
-                            ladj[i * nc + j] = adj[a * natom + b];
-                            ladj[j * nc + i] = adj[b * natom + a];
-                        }
+                        ladj[i * nc + j] = full_adj[a * natom + b];
+                        ladj[j * nc + i] = full_adj[b * natom + a];
                     }
                 }
-                double *r = gdft_take((size_t)nc * sizeof(double));
-                double *u = gdft_take((size_t)lnx * sizeof(double));
-                double *P = gdft_take((size_t)nc * sizeof(double));
-                int64_t *act = gdft_take((size_t)nc * sizeof(int64_t));
-                uint8_t *is_act = gdft_take((size_t)nc * sizeof(uint8_t));
-                int64_t *pos = gdft_take((size_t)nc * sizeof(int64_t));
-                int64_t *act_g = gdft_take((size_t)nc * sizeof(int64_t));
-                double *G = gdft_take((size_t)(2 * lnx) * sizeof(double));
-                double *gmean = gdft_take((size_t)lnx * sizeof(double));
-                double *dw_c = gdft_take((size_t)lnx * sizeof(double));
-                for (int64_t i = 0; i < nc; i++)
-                    pos[i] = -1;
                 const int64_t nact_g = becke_pt_d1_compact(pts + 3 * p, loc_O, rad_wts[p], latm, nc, linv, ladj,
                     niter, r, u, P, act, is_act, pos, act_g, G, gmean, dw_c);
                 double s0 = 0.0, s1 = 0.0, s2 = 0.0;
@@ -573,7 +622,6 @@ void gdft_becke_grad(const double *pts, const int64_t *own, const double *rad_wt
                 g_loc[3 * O + 0] -= s0;
                 g_loc[3 * O + 1] -= s1;
                 g_loc[3 * O + 2] -= s2;
-                gdft_arena_free(pm);
             }
         }
         gdft_arena_free(am);

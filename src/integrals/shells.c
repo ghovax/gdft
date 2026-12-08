@@ -454,29 +454,79 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     GDFT_SPAN_FN("ints");
     const int64_t max = max_sh(offs, nbas);
     const int64_t bra0 = offs[brash[0]], ket0 = offs[ketsh[0]];
-    const int64_t nbra = brash[1] - brash[0], nket = ketsh[1] - ketsh[0];
     const int64_t nth = nthreads > 1 ? nthreads : 1;
+    const int sym1 = herm && comp == 1 && rows == cols;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
         double *blk = scr(0, comp * max * max), *work = scr(1, wsize);
+        if (sym1) {
+#pragma omp for schedule(dynamic, 1)
+            for (int64_t i = brash[1] - 1; i >= brash[0]; i--) {
+                const int64_t ni = offs[i + 1] - offs[i], i0 = offs[i] - bra0;
+                const int64_t stop = ketsh[0] + i - brash[0] + 1;
+                for (int64_t j = ketsh[0]; j < stop; j++) {
+                    const int64_t nj = offs[j + 1] - offs[j], j0 = offs[j] - ket0;
+                    int shs[2] = { (int)j, (int)i };
+                    if (!INTG(fn, blk, shs, env, opt, work)) {
+                        for (int64_t a = 0; a < ni; a++)
+                            memset(out + (i0 + a) * cols + j0, 0, (size_t)nj * sizeof(double));
+                        continue;
+                    }
+                    for (int64_t a = 0; a < ni; a++) {
+                        double *restrict dst = out + (i0 + a) * cols + j0;
+                        const double *restrict src = blk + a * nj;
+                        for (int64_t b = 0; b < nj; b++)
+                            dst[b] = src[b];
+                    }
+                }
+            }
+            enum { MAT_TILE = 32 };
+            const int64_t ntb = (rows + MAT_TILE - 1) / MAT_TILE;
+#pragma omp for schedule(guided) nowait
+            for (int64_t bi = 0; bi < ntb; bi++) {
+                const int64_t r0 = bi * MAT_TILE;
+                const int64_t r1 = r0 + MAT_TILE < rows ? r0 + MAT_TILE : rows;
+                for (int64_t c0 = 0; c0 <= r0; c0 += MAT_TILE) {
+                    const int64_t c1 = c0 + MAT_TILE < rows ? c0 + MAT_TILE : rows;
+                    for (int64_t r = r0; r < r1; r++) {
+                        const int64_t clim = c1 < r ? c1 : r;
+                        const double *restrict src = out + r * cols;
+                        for (int64_t c = c0; c < clim; c++)
+                            out[c * cols + r] = src[c];
+                    }
+                }
+            }
+        } else {
 #pragma omp for schedule(guided)
-        for (int64_t i = brash[1] - 1; i >= brash[0]; i--) {
-            const int64_t ni = offs[i + 1] - offs[i], i0 = offs[i] - bra0;
-            const int64_t stop = herm ? ketsh[0] + i - brash[0] + 1 : ketsh[1];
-            for (int64_t j = ketsh[0]; j < stop; j++) {
-                const int64_t nj = offs[j + 1] - offs[j], j0 = offs[j] - ket0;
-                int shs[2] = { (int)i, (int)j };
-                if (!INTG(fn, blk, shs, env, opt, work))
-                    memset(blk, 0, (size_t)(comp * ni * nj) * sizeof(double));
-                for (int64_t c = 0; c < comp; c++)
-                    for (int64_t b = 0; b < nj; b++)
+            for (int64_t i = brash[1] - 1; i >= brash[0]; i--) {
+                const int64_t ni = offs[i + 1] - offs[i], i0 = offs[i] - bra0;
+                const int64_t stop = herm ? ketsh[0] + i - brash[0] + 1 : ketsh[1];
+                for (int64_t j = ketsh[0]; j < stop; j++) {
+                    const int64_t nj = offs[j + 1] - offs[j], j0 = offs[j] - ket0;
+                    int shs[2] = { (int)i, (int)j };
+                    if (!INTG(fn, blk, shs, env, opt, work)) {
+                        for (int64_t c = 0; c < comp; c++)
+                            for (int64_t a = 0; a < ni; a++) {
+                                memset(out + (c * rows + i0 + a) * cols + j0, 0, (size_t)nj * sizeof(double));
+                                if (herm)
+                                    for (int64_t b = 0; b < nj; b++)
+                                        out[(c * rows + j0 + b) * cols + i0 + a] = 0.0;
+                            }
+                        continue;
+                    }
+                    for (int64_t c = 0; c < comp; c++)
                         for (int64_t a = 0; a < ni; a++) {
-                            const double val = blk[(c * nj + b) * ni + a];
-                            out[(c * rows + i0 + a) * cols + j0 + b] = val;
-                            if (herm)
-                                out[(c * rows + j0 + b) * cols + i0 + a] = val;
+                            double *restrict dst = out + (c * rows + i0 + a) * cols + j0;
+                            const double *restrict cblk = blk + c * ni * nj + a;
+                            for (int64_t b = 0; b < nj; b++) {
+                                const double val = cblk[b * ni];
+                                dst[b] = val;
+                                if (herm)
+                                    out[(c * rows + j0 + b) * cols + i0 + a] = val;
+                            }
                         }
+                }
             }
         }
     }
@@ -1038,6 +1088,7 @@ void gdft_3c_mirror(double *out, int64_t comp, int64_t n, int64_t naux, int64_t 
  * thread writes the few contiguous rows of one shell, which stay in its cache. */
 typedef struct {
     double q;
+    int64_t row_off;
     int32_t i, j, i0, j0, ni, nj;
 } pair3c_t;
 
@@ -1083,7 +1134,7 @@ static void pack_3c(int64_t fn, int64_t opt, int64_t wsize, double *out,
         }
         const int64_t i0 = offs[i], j0 = offs[j];
         ord[nact++] = (pair3c_t) {
-            qp, (int32_t)i, (int32_t)j, (int32_t)i0, (int32_t)j0,
+            qp, i0 * (i0 + 1) / 2 + j0, (int32_t)i, (int32_t)j, (int32_t)i0, (int32_t)j0,
             (int32_t)(offs[i + 1] - i0), (int32_t)(offs[j + 1] - j0)
         };
     }
@@ -1102,34 +1153,55 @@ static void pack_3c(int64_t fn, int64_t opt, int64_t wsize, double *out,
             memset(out + (size_t)(k0 * stride), 0, (size_t)(nk * stride) * sizeof(double));
             if (nact == 0 || ord[0].q * qk < tol)
                 continue;
+            double *restrict kbase = out + (size_t)(k0 * stride);
             for (int64_t r = 0; r < nact; r++) {
                 if (ord[r].q * qk < tol)
                     break;
                 const int64_t i = ord[r].i, j = ord[r].j;
-                const int64_t i0 = ord[r].i0, ni = ord[r].ni;
-                const int64_t j0 = ord[r].j0, nj = ord[r].nj;
+                const int64_t i0 = ord[r].i0, ni = ord[r].ni, nj = ord[r].nj;
+                const int64_t roff = ord[r].row_off;
                 if (i != j) {
                     int shs[3] = { (int)j, (int)i, (int)k };
                     if (!INTG(fn, blk, shs, env, opt, work))
                         continue;
-                    for (int64_t c = 0; c < nk; c++) {
-                        double *restrict base = out + (size_t)((k0 + c) * stride);
-                        const double *restrict cblk = blk + c * ni * nj;
-                        for (int64_t a = 0; a < ni; a++) {
-                            const int64_t row = i0 + a;
-                            memcpy(base + row * (row + 1) / 2 + j0, cblk + a * nj, (size_t)nj * sizeof(double));
+                    if (ni == 1 && nj == 1) {
+                        for (int64_t c = 0; c < nk; c++)
+                            kbase[(size_t)c * (size_t)stride + (size_t)roff] = blk[c];
+                    } else {
+                        const int64_t nij = ni * nj;
+                        for (int64_t c = 0; c < nk; c++) {
+                            double *restrict base = kbase + (size_t)c * (size_t)stride + (size_t)roff;
+                            const double *restrict cblk = blk + c * nij;
+                            int64_t off = 0;
+                            for (int64_t a = 0; a < ni; a++) {
+                                double *restrict dst = base + off;
+                                const double *restrict src = cblk + a * nj;
+                                for (int64_t b = 0; b < nj; b++)
+                                    dst[b] = src[b];
+                                off += i0 + a + 1;
+                            }
                         }
                     }
                 } else {
                     int shs[3] = { (int)i, (int)i, (int)k };
                     if (!INTG(fn, blk, shs, env, opt, work))
                         continue;
-                    for (int64_t c = 0; c < nk; c++) {
-                        double *restrict base = out + (size_t)((k0 + c) * stride);
-                        const double *restrict cblk = blk + c * ni * ni;
-                        for (int64_t a = 0; a < ni; a++) {
-                            const int64_t row = i0 + a;
-                            memcpy(base + row * (row + 1) / 2 + i0, cblk + a * ni, (size_t)(a + 1) * sizeof(double));
+                    if (ni == 1) {
+                        for (int64_t c = 0; c < nk; c++)
+                            kbase[(size_t)c * (size_t)stride + (size_t)roff] = blk[c];
+                    } else {
+                        const int64_t nii = ni * ni;
+                        for (int64_t c = 0; c < nk; c++) {
+                            double *restrict base = kbase + (size_t)c * (size_t)stride + (size_t)roff;
+                            const double *restrict cblk = blk + c * nii;
+                            int64_t off = 0;
+                            for (int64_t a = 0; a < ni; a++) {
+                                double *restrict dst = base + off;
+                                const double *restrict src = cblk + a * ni;
+                                for (int64_t b = 0; b <= a; b++)
+                                    dst[b] = src[b];
+                                off += i0 + a + 1;
+                            }
                         }
                     }
                 }
@@ -1222,7 +1294,7 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
         double *loc_ij = scr(7, max * max * max);
         double *work = scr(3, wsize);
         double *wmax = scr(8, npairs);
-#pragma omp for schedule(guided)
+#pragma omp for schedule(dynamic, 1)
         for (int64_t ak = 0; ak < naxsh; ak++) {
             const int64_t k = aux_ord[ak].i;
             const int64_t sk = ax0 + k;
@@ -1259,15 +1331,19 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
                     if (srow[j] * wrow[j] < tol)
                         continue;
                     const int64_t j0 = offs[h0 + j], nj = offs[h0 + j + 1] - j0;
-                    const int64_t size = ni * nj * nk;
+                    const int64_t nij = ni * nj, size = nij * nk;
                     if (i == j) {
                         int shs[3] = { (int)(h0 + i), (int)(h0 + i), (int)sk };
                         if (INTG(fn, blk, shs, env, opt, work)) {
                             for (int64_t c = 0; c < nk; c++) {
                                 const double *restrict wc = wts + (k0 + c) * nn;
-                                double *restrict dst_c = loc_ji + c * ni * ni;
-                                for (int64_t a = 0; a < ni; a++)
-                                    memcpy(dst_c + a * ni, wc + (i0 + a) * nao + i0, (size_t)ni * sizeof(double));
+                                double *restrict dst_c = loc_ji + c * nij;
+                                for (int64_t a = 0; a < ni; a++) {
+                                    const double *restrict src = wc + (i0 + a) * nao + i0;
+                                    double *restrict dst = dst_c + a * ni;
+                                    for (int64_t b = 0; b < ni; b++)
+                                        dst[b] = src[b];
+                                }
                             }
                             grad_3c_dot(blk, loc_ji, size, mine + 3 * i, aux_acc);
                         }
@@ -1277,9 +1353,13 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
                         if (INTG(fn, blk, shs_ji, env, opt, work)) {
                             for (int64_t c = 0; c < nk; c++) {
                                 const double *restrict wc = wts + (k0 + c) * nn;
-                                double *restrict dst_c = loc_ji + c * ni * nj;
-                                for (int64_t a = 0; a < ni; a++)
-                                    memcpy(dst_c + a * nj, wc + (i0 + a) * nao + j0, (size_t)nj * sizeof(double));
+                                double *restrict dst_c = loc_ji + c * nij;
+                                for (int64_t a = 0; a < ni; a++) {
+                                    const double *restrict src = wc + (i0 + a) * nao + j0;
+                                    double *restrict dst = dst_c + a * nj;
+                                    for (int64_t b = 0; b < nj; b++)
+                                        dst[b] = src[b];
+                                }
                             }
                             gathered = 1;
                             grad_3c_dot(blk, loc_ji, size, mine + 3 * j, aux_acc);
@@ -1288,8 +1368,8 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
                         if (INTG(fn, blk, shs_ij, env, opt, work)) {
                             if (gathered) {
                                 for (int64_t c = 0; c < nk; c++) {
-                                    const double *restrict src_c = loc_ji + c * ni * nj;
-                                    double *restrict dst_c = loc_ij + c * nj * ni;
+                                    const double *restrict src_c = loc_ji + c * nij;
+                                    double *restrict dst_c = loc_ij + c * nij;
                                     for (int64_t a = 0; a < ni; a++)
                                         for (int64_t b = 0; b < nj; b++)
                                             dst_c[b * ni + a] = src_c[a * nj + b];
@@ -1297,9 +1377,13 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
                             } else {
                                 for (int64_t c = 0; c < nk; c++) {
                                     const double *restrict wc = wts + (k0 + c) * nn;
-                                    double *restrict dst_c = loc_ij + c * nj * ni;
-                                    for (int64_t b = 0; b < nj; b++)
-                                        memcpy(dst_c + b * ni, wc + (j0 + b) * nao + i0, (size_t)ni * sizeof(double));
+                                    double *restrict dst_c = loc_ij + c * nij;
+                                    for (int64_t b = 0; b < nj; b++) {
+                                        const double *restrict src = wc + (j0 + b) * nao + i0;
+                                        double *restrict dst = dst_c + b * ni;
+                                        for (int64_t a = 0; a < ni; a++)
+                                            dst[a] = src[a];
+                                    }
                                 }
                             }
                             grad_3c_dot(blk, loc_ij, size, mine + 3 * i, aux_acc);
@@ -1337,25 +1421,42 @@ static void grad_3c_sep(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
         aux_ord[k] = (braket_t) { (double)(offs[ax0 + k + 1] - offs[ax0 + k]) * bound, (int32_t)k, 0 };
     }
     qsort(aux_ord, (size_t)naxsh, sizeof(braket_t), cmp_braket);
-    braket_t *ord = gdft_take((size_t)(norb * norb) * sizeof(braket_t));
-    int64_t nact = 0;
-    for (int64_t i = 0; i < norb; i++)
+    pair3c_t *ord = gdft_take((size_t)(norb * norb) * sizeof(pair3c_t));
+    int64_t nact = 0, dpack_len = 0;
+    for (int64_t i = 0; i < norb; i++) {
+        const int64_t i0 = offs[h0 + i], ni = offs[h0 + i + 1] - i0;
         for (int64_t j = 0; j < norb; j++) {
             const double a = maxs[i * norb + j], b = maxs[j * norb + i];
             const double q = schwarz[i * norb + j] * (a > b ? a : b);
-            if (q * max_aux >= tol)
-                ord[nact++] = (braket_t) { q, (int32_t)(i * norb + j), 0 };
+            if (q * max_aux >= tol) {
+                const int64_t j0 = offs[h0 + j], nj = offs[h0 + j + 1] - j0;
+                ord[nact++] = (pair3c_t) { q, 0, (int32_t)i, (int32_t)j, (int32_t)i0, (int32_t)j0, (int32_t)ni, (int32_t)nj };
+                dpack_len += ni * nj;
+            }
         }
-    qsort(ord, (size_t)nact, sizeof(braket_t), cmp_braket);
+    }
+    qsort(ord, (size_t)nact, sizeof(pair3c_t), cmp_pair3c);
+    double *dpack = gdft_take((size_t)(dpack_len > 0 ? dpack_len : 1) * sizeof(double));
+    int64_t doff = 0;
+    for (int64_t r = 0; r < nact; r++) {
+        const int64_t i0 = ord[r].i0, j0 = ord[r].j0, ni = ord[r].ni, nj = ord[r].nj;
+        ord[r].row_off = doff;
+        double *restrict dst = dpack + doff;
+        for (int64_t b = 0; b < nj; b++) {
+            const double *restrict src = dens + (j0 + b) * nao + i0;
+            for (int64_t a = 0; a < ni; a++)
+                dst[b * ni + a] = src[a];
+        }
+        doff += ni * nj;
+    }
     const int64_t nth = nthreads > 1 ? nthreads : 1;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
         double *mine = parts + (size_t)THREAD_ID() * (size_t)wid_pad;
         double *blk = scr(1, 3 * max * max * max);
-        double *dblk = scr(2, max * max);
         double *work = scr(3, wsize);
-#pragma omp for schedule(guided)
+#pragma omp for schedule(dynamic, 1)
         for (int64_t ak = 0; ak < naxsh; ak++) {
             const int64_t k = aux_ord[ak].i;
             const double qk = qaux[k];
@@ -1367,15 +1468,13 @@ static void grad_3c_sep(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
             for (int64_t r = 0; r < nact; r++) {
                 if (ord[r].q * qk < tol)
                     break;
-                const int64_t pair_idx = ord[r].i, i = pair_idx / norb, j = pair_idx % norb;
-                const int64_t i0 = offs[h0 + i], ni = offs[h0 + i + 1] - i0;
-                const int64_t j0 = offs[h0 + j], nj = offs[h0 + j + 1] - j0;
+                const int64_t i = ord[r].i, j = ord[r].j;
+                const int64_t nij = (int64_t)ord[r].ni * (int64_t)ord[r].nj;
                 shs[0] = (int)(h0 + i), shs[1] = (int)(h0 + j);
                 if (!INTG(fn, blk, shs, env, opt, work))
                     continue;
-                for (int64_t b = 0; b < nj; b++)
-                    memcpy(dblk + b * ni, dens + (j0 + b) * nao + i0, (size_t)ni * sizeof(double));
-                const int64_t nij = ni * nj, size = nij * nk;
+                const double *restrict dblk = dpack + ord[r].row_off;
+                const int64_t size = nij * nk;
                 const double *restrict v0 = blk, *restrict v1 = blk + size, *restrict v2 = blk + 2 * size;
                 double t0 = 0.0, t1 = 0.0, t2 = 0.0;
                 for (int64_t c = 0; c < nk; c++) {

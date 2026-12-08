@@ -125,13 +125,13 @@ static void apply_imet(const gdft_blas *restrict blas, const double *r, int64_t 
 }
 
 /* Single-density unpacked Coulomb projection and symmetric lower-triangle J accumulation.
- * Processes 4 fitting vectors per strip to reuse d2 and local lower-triangle accumulators 4x
- * and saturate 4 independent FMA pipelines on both ARM64 NEON and Zen 3 AVX2. */
+ * Processes 2 fitting vectors per strip so both slices stay L2-resident across projection and
+ * accumulation on both ARM64 and Zen 3 while halving d2 and local-triangle traffic. */
 static void df_coul_full_one(const double *restrict stor, int64_t nfit, int64_t n,
     const double *restrict dens, double *restrict proj, double *restrict coul, int64_t nthreads) {
     const int64_t nn = n * n, pairs = n * (n + 1) / 2, tri_pad = gdft_pad_dbl(pairs);
     const int64_t nth = nthreads > 1 ? nthreads : 1;
-    const int64_t nblk4 = nfit / 4;
+    const int64_t nblk2 = nfit / 2;
     const gdft_mark jmk = gdft_arena_mark();
     double *d2 = gdft_take((size_t)pairs * sizeof(double));
     double *parts = coul ? gdft_take((size_t)(nth * tri_pad) * sizeof(double)) : NULL;
@@ -152,44 +152,42 @@ static void df_coul_full_one(const double *restrict stor, int64_t nfit, int64_t 
         if (loc)
             memset(loc, 0, (size_t)pairs * sizeof(double));
 #pragma omp for schedule(static)
-        for (int64_t b = 0; b < nblk4; b++) {
-            const int64_t p = b * 4;
+        for (int64_t b = 0; b < nblk2; b++) {
+            const int64_t p = b * 2;
             const double *restrict b0 = stor + p * nn;
             const double *restrict b1 = b0 + nn;
-            const double *restrict b2 = b1 + nn;
-            const double *restrict b3 = b2 + nn;
-            double g0 = 0.0, g1 = 0.0, g2 = 0.0, g3 = 0.0;
+            double g0 = 0.0, g1 = 0.0;
+            size_t tri = 0;
             for (int64_t i = 0; i < n; i++) {
                 const int64_t ro = i * n;
                 const double *restrict r0 = b0 + ro, *restrict r1 = b1 + ro;
-                const double *restrict r2 = b2 + ro, *restrict r3 = b3 + ro;
-                const double *restrict d2r = d2 + (size_t)(i * (i + 1) / 2);
-                double s0 = 0.0, s1 = 0.0, s2 = 0.0, s3 = 0.0;
-                GDFT_SIMD_GCC(omp simd reduction(+ : s0, s1, s2, s3))
+                const double *restrict d2r = d2 + tri;
+                double s0 = 0.0, s1 = 0.0;
+                GDFT_SIMD_GCC(omp simd reduction(+ : s0, s1))
                 for (int64_t j = 0; j <= i; j++) {
                     const double dv = d2r[j];
                     s0 += r0[j] * dv;
                     s1 += r1[j] * dv;
-                    s2 += r2[j] * dv;
-                    s3 += r3[j] * dv;
                 }
-                g0 += s0; g1 += s1; g2 += s2; g3 += s3;
+                g0 += s0; g1 += s1;
+                tri += (size_t)(i + 1);
             }
-            proj[p] = g0; proj[p + 1] = g1; proj[p + 2] = g2; proj[p + 3] = g3;
-            if (loc && (g0 != 0.0 || g1 != 0.0 || g2 != 0.0 || g3 != 0.0)) {
+            proj[p] = g0; proj[p + 1] = g1;
+            if (loc && (g0 != 0.0 || g1 != 0.0)) {
+                size_t ltri = 0;
                 for (int64_t i = 0; i < n; i++) {
                     const int64_t ro = i * n;
                     const double *restrict r0 = b0 + ro, *restrict r1 = b1 + ro;
-                    const double *restrict r2 = b2 + ro, *restrict r3 = b3 + ro;
-                    double *restrict lr = loc + (size_t)(i * (i + 1) / 2);
+                    double *restrict lr = loc + ltri;
                     GDFT_SIMD_GCC(omp simd)
                     for (int64_t j = 0; j <= i; j++)
-                        lr[j] += g0 * r0[j] + g1 * r1[j] + g2 * r2[j] + g3 * r3[j];
+                        lr[j] += g0 * r0[j] + g1 * r1[j];
+                    ltri += (size_t)(i + 1);
                 }
             }
         }
 #pragma omp for schedule(static)
-        for (int64_t p = nblk4 * 4; p < nfit; p++) {
+        for (int64_t p = nblk2 * 2; p < nfit; p++) {
             const double *restrict bp = stor + p * nn;
             double g = 0.0;
             for (int64_t i = 0; i < n; i++) {

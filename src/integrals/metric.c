@@ -199,44 +199,53 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
         GDFT_SPAN_WORK("ints");
         double *blk = gdft_scr(0, (size_t)(n * TRSM_NB) * sizeof(double));
         loc_fail = !blk;
-#pragma omp for schedule(guided)
+#pragma omp for schedule(dynamic, 1)
         for (int64_t h0 = 0; h0 < pairs; h0 += TRSM_NB) {
             if (loc_fail)
                 continue;
             const int64_t wid = pairs - h0 < TRSM_NB ? pairs - h0 : TRSM_NB;
             unsigned char col_nz[TRSM_NB];
             memset(col_nz, 0, (size_t)wid);
+            int64_t p0 = n;
             for (int64_t p = 0; p < n; p++) {
                 const double sp = scl[p];
                 const double *restrict rp = raw + p * pairs + h0;
                 double *restrict bp = blk + p * wid;
-                GDFT_SIMD_GCC(omp simd)
+                unsigned char row_nz = 0;
+                GDFT_SIMD_GCC(omp simd reduction(| : row_nz))
                 for (int64_t e = 0; e < wid; e++) {
                     const double v = rp[e];
-                    col_nz[e] |= (unsigned char)(v != 0.0);
+                    const unsigned char nz = (unsigned char)(v != 0.0);
+                    col_nz[e] |= nz;
+                    row_nz |= nz;
                     bp[e] = sp * v;
                 }
+                if (row_nz && p0 == n)
+                    p0 = p;
             }
             int nz_idx[TRSM_NB], n_nz = 0;
             for (int64_t e = 0; e < wid; e++)
                 if (col_nz[e])
                     nz_idx[n_nz++] = (int)e;
-            if (!n_nz)
+            if (!n_nz || p0 >= n)
                 continue;
+            const int64_t nrows = n - p0;
+            const double *Lsub = mf->low + p0 * n + p0;
             if (n_nz == wid) {
-                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, wid, 1.0, mf->low, n, blk, wid);
-                for (int64_t p = 0; p < n; p++)
+                double *bsub = blk + p0 * wid;
+                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, nrows, wid, 1.0, Lsub, n, bsub, wid);
+                for (int64_t p = p0; p < n; p++)
                     memcpy(raw + p * pairs + h0, blk + p * wid, (size_t)wid * sizeof(double));
             } else {
-                for (int64_t p = 0; p < n; p++) {
+                for (int64_t p = p0; p < n; p++) {
                     const double *src = blk + p * wid;
-                    double *dst = blk + p * n_nz;
+                    double *dst = blk + (p - p0) * n_nz;
                     for (int k = 0; k < n_nz; k++)
                         dst[k] = src[nz_idx[k]];
                 }
-                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, n_nz, 1.0, mf->low, n, blk, n_nz);
-                for (int64_t p = 0; p < n; p++) {
-                    const double *bp = blk + p * n_nz;
+                blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, nrows, n_nz, 1.0, Lsub, n, blk, n_nz);
+                for (int64_t p = p0; p < n; p++) {
+                    const double *bp = blk + (p - p0) * n_nz;
                     double *rp = raw + p * pairs + h0;
                     for (int k = 0; k < n_nz; k++)
                         rp[nz_idx[k]] = bp[k];
