@@ -95,19 +95,6 @@ static int edge_push(edge_list_t *el, int a, int b, char w) {
 }
 
 static int ic_find_cov_bonds(int natm, const int *z, const double *x, int *parent, edge_list_t *el) {
-    if (natm < 64) {
-        for (int a = 0; a < natm; a++)
-            for (int b = 0; b < a; b++) {
-                double d[3];
-                sub3(x + 3 * a, x + 3 * b, d);
-                if (sqrt(dot3(d, d)) <= BOND_SCL * (cov_rad(z[a]) + cov_rad(z[b]))) {
-                    parent[find_root(parent, a)] = find_root(parent, b);
-                    if (el && edge_push(el, b, a, 1))
-                        return 1;
-                }
-            }
-        return 0;
-    }
     double max_rc = 0.0;
     for (int a = 0; a < natm; a++) {
         const double rc = cov_rad(z[a]);
@@ -120,13 +107,14 @@ static int ic_find_cov_bonds(int natm, const int *z, const double *x, int *paren
     while (nbuck < 2 * (int64_t)natm && nbuck < (1LL << 26))
         nbuck <<= 1;
     const int64_t mask = nbuck - 1;
-    int *head = malloc((size_t)nbuck * sizeof(int));
-    int *next = malloc((size_t)natm * sizeof(int));
-    int64_t *cx = malloc((size_t)natm * sizeof(int64_t));
-    int64_t *cy = malloc((size_t)natm * sizeof(int64_t));
-    int64_t *cz = malloc((size_t)natm * sizeof(int64_t));
+    const gdft_mark bm = gdft_arena_mark();
+    int *head = gdft_take((size_t)nbuck * sizeof(int));
+    int *next = gdft_take((size_t)natm * sizeof(int));
+    int64_t *cx = gdft_take((size_t)natm * sizeof(int64_t));
+    int64_t *cy = gdft_take((size_t)natm * sizeof(int64_t));
+    int64_t *cz = gdft_take((size_t)natm * sizeof(int64_t));
     if (!head || !next || !cx || !cy || !cz) {
-        free(head), free(next), free(cx), free(cy), free(cz);
+        gdft_arena_free(bm);
         return 1;
     }
     for (int64_t h = 0; h < nbuck; h++)
@@ -161,7 +149,7 @@ static int ic_find_cov_bonds(int natm, const int *z, const double *x, int *paren
                     }
                 }
     }
-    free(head), free(next), free(cx), free(cy), free(cz);
+    gdft_arena_free(bm);
     return bad;
 }
 
@@ -169,16 +157,17 @@ int gdft_tric_init_ref(gdft_tric *tr, int natm, const int *z, const double *x) {
     gdft_tric_free(tr);
     if (!tr || natm <= 0)
         return 0;
-    int *parent = malloc((size_t)natm * sizeof(int));
-    int *root_id = malloc((size_t)natm * sizeof(int));
+    const gdft_mark tm = gdft_arena_mark();
+    int *parent = gdft_take((size_t)natm * sizeof(int));
+    int *root_id = gdft_take((size_t)natm * sizeof(int));
     if (!parent || !root_id) {
-        free(parent), free(root_id);
+        gdft_arena_free(tm);
         return -1;
     }
     for (int a = 0; a < natm; a++)
         parent[a] = a, root_id[a] = -1;
     if (ic_find_cov_bonds(natm, z, x, parent, NULL)) {
-        free(parent), free(root_id);
+        gdft_arena_free(tm);
         return -1;
     }
     int nfrag = 0;
@@ -195,7 +184,7 @@ int gdft_tric_init_ref(gdft_tric *tr, int natm, const int *z, const double *x) {
     tr->frag_atoms = malloc((size_t)natm * sizeof(int));
     tr->x_ref = malloc((size_t)(3 * natm) * sizeof(double));
     if (!tr->frag_of || !tr->frag_size || !tr->frag_off || !tr->frag_atoms || !tr->x_ref) {
-        free(parent), free(root_id);
+        gdft_arena_free(tm);
         gdft_tric_free(tr);
         return -1;
     }
@@ -206,9 +195,9 @@ int gdft_tric_init_ref(gdft_tric *tr, int natm, const int *z, const double *x) {
     }
     for (int f = 0; f < nfrag; f++)
         tr->frag_off[f + 1] = tr->frag_off[f] + tr->frag_size[f];
-    int *cur = calloc((size_t)nfrag, sizeof(int));
+    int *cur = gdft_take_zeros((size_t)nfrag * sizeof(int));
     if (!cur) {
-        free(parent), free(root_id);
+        gdft_arena_free(tm);
         gdft_tric_free(tr);
         return -1;
     }
@@ -217,7 +206,7 @@ int gdft_tric_init_ref(gdft_tric *tr, int natm, const int *z, const double *x) {
         tr->frag_atoms[tr->frag_off[f] + cur[f]++] = a;
     }
     memcpy(tr->x_ref, x, (size_t)(3 * natm) * sizeof(double));
-    free(cur), free(parent), free(root_id);
+    gdft_arena_free(tm);
     return nfrag;
 }
 
@@ -246,7 +235,8 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
     if (tr)
         gdft_tric_free(tr);
     /* Sparse CSR adjacency built in O(N) time and memory (zero dense adj[natm*natm]). */
-    int *parent = malloc((size_t)natm * sizeof(int));
+    const gdft_mark im = gdft_arena_mark();
+    int *parent = gdft_take((size_t)natm * sizeof(int));
     iclist_t l = { NULL, 0, 0 };
     edge_list_t el = { NULL, NULL, NULL, 0, 0 };
     int bad = !parent;
@@ -290,10 +280,10 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
         }
     }
     /* Build symmetric CSR adjacency (adj_off, adj_nbr, adj_w) from edge list in O(N + E) */
-    int *adj_off = !bad ? calloc((size_t)(natm + 1), sizeof(int)) : NULL;
-    int *adj_nbr = !bad ? malloc((size_t)(el.n > 0 ? 2 * el.n : 1) * sizeof(int)) : NULL;
-    char *adj_w = !bad ? malloc((size_t)(el.n > 0 ? 2 * el.n : 1) * sizeof(char)) : NULL;
-    int *adj_cur = !bad ? calloc((size_t)natm, sizeof(int)) : NULL;
+    int *adj_off = !bad ? gdft_take_zeros((size_t)(natm + 1) * sizeof(int)) : NULL;
+    int *adj_nbr = !bad ? gdft_take((size_t)(el.n > 0 ? 2 * el.n : 1) * sizeof(int)) : NULL;
+    char *adj_w = !bad ? gdft_take((size_t)(el.n > 0 ? 2 * el.n : 1) * sizeof(char)) : NULL;
+    int *adj_cur = !bad ? gdft_take_zeros((size_t)natm * sizeof(int)) : NULL;
     if (!bad && (!adj_off || !adj_nbr || !adj_w || !adj_cur))
         bad = 1;
     if (!bad) {
@@ -379,8 +369,8 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
             }
         }
     }
-    free(adj_off), free(adj_nbr), free(adj_w), free(adj_cur);
-    free(el.a), free(el.b), free(el.w), free(parent);
+    free(el.a), free(el.b), free(el.w);
+    gdft_arena_free(im);
     if (bad) {
         free(l.ic);
         if (tr)
@@ -389,10 +379,6 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
     }
     *out = l.ic;
     return l.n;
-}
-
-int gdft_ic_init(int natm, const int *z, const double *x, gdft_ic **out) {
-    return gdft_ic_init_tric(natm, z, x, out, NULL);
 }
 
 static void add3(double *row, int at, const double *v, double scale) {
@@ -516,10 +502,6 @@ void gdft_ic_bmat_tric(const gdft_ic *ic, const gdft_tric *tr, int nq, int natm,
     gdft_arena_free(amark);
 }
 
-void gdft_ic_bmat(const gdft_ic *ic, int nq, int natm, const double *x, double *q, double *b) {
-    gdft_ic_bmat_tric(ic, NULL, nq, natm, x, q, b);
-}
-
 void gdft_ic_dq(const gdft_ic *ic, int nq, const double *qa, const double *qb, double *d) {
     for (int i = 0; i < nq; i++) {
         double v = qa[i] - qb[i];
@@ -571,24 +553,20 @@ int gdft_ic_stale_tric(const gdft_ic *ic, const gdft_tric *tr, int nq, const dou
     return 0;
 }
 
-int gdft_ic_stale(const gdft_ic *ic, int nq, const double *x) {
-    return gdft_ic_stale_tric(ic, NULL, nq, x);
-}
-
-double gdft_ic_fc(const gdft_ic *c) {
-    if (c->kind == OPT_IC_TRANS || c->kind == OPT_IC_ROT)
-        return 0.05;
-    if (c->kind == GDFT_IC_BOND)
-        return c->weak ? 0.025 : 0.5;
-    if (c->kind == GDFT_IC_TORS)
-        return c->weak ? 0.006 : 0.05;
-    return c->weak ? 0.020 : 0.2;
-}
-
 /* Fischer-Almlof (1992) element-and-distance diagonal model Hessian in atomic units. */
+static double ic_fc_default(const gdft_ic *c) {
+    if (c->kind == OPT_IC_TRANS)
+        return 0.05;
+    if (c->kind == OPT_IC_ROT)
+        return 0.05;
+    if (c->weak)
+        return c->kind == GDFT_IC_BOND ? 0.05 : 0.02;
+    return c->kind == GDFT_IC_BOND ? 0.5 : (c->kind == GDFT_IC_TORS ? 0.1 : 0.2);
+}
+
 double gdft_ic_fc_geom(const gdft_ic *c, const int *z, const double *x) {
     if (!c || !z || !x || c->weak || c->kind == OPT_IC_TRANS || c->kind == OPT_IC_ROT)
-        return gdft_ic_fc(c);
+        return ic_fc_default(c);
     if (c->kind == GDFT_IC_BOND) {
         const int a = c->at[0], b = c->at[1];
         double d[3];

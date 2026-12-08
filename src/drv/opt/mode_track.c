@@ -1,5 +1,6 @@
 /* Matrix-free Mode-Tracking Davidson and Hutch++ Lanczos ZPE estimator (Reiher-Neugebauer 2003; Meyer et al. 2021). */
 #include "../../../include/gdft/gdft_api.h"
+#include "gdft/gdft_arena.h"
 #include "../../../include/gdft/gdft_bcsr.h"
 #include "priv.h"
 #include <math.h>
@@ -15,8 +16,6 @@
 
 static double mt_dot(const double *a, const double *b, int n) {
     double s = 0.0;
-    const int nth = n > 2048 ? 2 : 1;
-#pragma omp parallel for schedule(static) reduction(+ : s) if (n > 2048) num_threads(nth)
     for (int i = 0; i < n; i++)
         s += a[i] * b[i];
     return s;
@@ -103,20 +102,20 @@ typedef struct {
 
 /* Built-in matrix-free directional H*v via central difference of analytic gradients: (g(x+hv) - g(x-hv)) / (2h). */
 static int mt_fd_hv(int dof, const double *v, double *hv, void *vctx) {
+    const gdft_mark _am = gdft_arena_mark();
     mt_fd_ctx_t *ctx = (mt_fd_ctx_t *)vctx;
     const double vn = mt_norm(v, dof);
     if (vn <= 1.0e-30) {
         memset(hv, 0, (size_t)dof * sizeof(double));
-        return 0;
+        { gdft_arena_free(_am); return 0; }
     }
     const double h = ctx->fd_step > 0.0 ? ctx->fd_step : 1.0e-4;
-    double *xp = malloc((size_t)dof * sizeof(double));
-    double *xm = malloc((size_t)dof * sizeof(double));
-    double *gp = malloc((size_t)dof * sizeof(double));
-    double *gm = malloc((size_t)dof * sizeof(double));
+    double *xp = gdft_take((size_t)dof * sizeof(double));
+    double *xm = gdft_take((size_t)dof * sizeof(double));
+    double *gp = gdft_take((size_t)dof * sizeof(double));
+    double *gm = gdft_take((size_t)dof * sizeof(double));
     if (!xp || !xm || !gp || !gm) {
-        free(xp), free(xm), free(gp), free(gm);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     const double inv_vn = 1.0 / vn;
     for (int i = 0; i < dof; i++) {
@@ -142,8 +141,7 @@ static int mt_fd_hv(int dof, const double *v, double *hv, void *vctx) {
         for (int i = 0; i < dof; i++)
             hv[i] = (gp[i] - gm[i]) * sc;
     }
-    free(xp), free(xm), free(gp), free(gm);
-    return rc;
+    { gdft_arena_free(_am); return rc; }
 }
 
 
@@ -163,16 +161,17 @@ static int mt_an_dcpscf_g(void *vctx, const double *D_ao, double *G_ao) {
 
 /* Analytic directional H*v callback backed by CPHF / D-CPSCF (gdft_hess_run_ext + gdft_dcpscf_solve). */
 static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
+    const gdft_mark _am = gdft_arena_mark();
     mt_an_ctx_t *ctx = (mt_an_ctx_t *)vctx;
     if (!ctx || !ctx->job || dof <= 0)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     if (!ctx->ready) {
         ctx->hess = calloc((size_t)dof * (size_t)dof + 1, sizeof(double));
-        double *dipd = calloc((size_t)(3 * dof + 1), sizeof(double));
+        double *dipd = gdft_take_zeros(((size_t)(3 * dof + 1)) * sizeof(double));
         if (!ctx->hess || !dipd) {
-            free(ctx->hess), free(dipd);
+            free(ctx->hess);
             ctx->hess = NULL;
-            return -1;
+            { gdft_arena_free(_am); return -1; }
         }
         gdft_job pt = *ctx->job;
         pt.nosymm = 1;
@@ -180,9 +179,9 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
         gdft_mol m;
         memset(&m, 0, sizeof(m));
         if (gdft_mol_init(&m, &pt) != 0) {
-            free(ctx->hess), free(dipd);
+            free(ctx->hess);
             ctx->hess = NULL;
-            return -1;
+            { gdft_arena_free(_am); return -1; }
         }
         gdft_grid grid;
         memset(&grid, 0, sizeof(grid));
@@ -206,11 +205,10 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
         if (is_dft)
             gdft_grid_free(&grid);
         gdft_mol_free(&m);
-        free(dipd);
         if (rc != 0 || scf_res.scf_unconv) {
             free(ctx->hess);
             ctx->hess = NULL;
-            return -1;
+            { gdft_arena_free(_am); return -1; }
         }
         ctx->ready = 1;
     }
@@ -223,18 +221,18 @@ static int mt_analytic_hv(int dof, const double *v, double *hv, void *vctx) {
             s += row[j] * v[j];
         hv[i] = s;
     }
-    return 0;
+    { gdft_arena_free(_am); return 0; }
 }
 
 /* Apply mass-weighted projected Hessian: out = P_int M^{-1/2} H M^{-1/2} P_int v_mw. */
 static int mt_apply_mw_hv(int natm, int nr, const double *rigid, const double *sqrt_m,
     gdft_hv_cb hv_cb, void *hv_ctx, const double *v_mw, double *out_mw) {
+    const gdft_mark _am = gdft_arena_mark();
     const int dof = 3 * natm;
-    double *vc = malloc((size_t)dof * sizeof(double));
-    double *hvc = malloc((size_t)dof * sizeof(double));
+    double *vc = gdft_take((size_t)dof * sizeof(double));
+    double *hvc = gdft_take((size_t)dof * sizeof(double));
     if (!vc || !hvc) {
-        free(vc), free(hvc);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     memcpy(vc, v_mw, (size_t)dof * sizeof(double));
     mt_project_out(dof, nr, rigid, vc);
@@ -252,15 +250,15 @@ static int mt_apply_mw_hv(int natm, int nr, const double *rigid, const double *s
         }
         mt_project_out(dof, nr, rigid, out_mw);
     }
-    free(vc), free(hvc);
-    return rc;
+    { gdft_arena_free(_am); return rc; }
 }
 
 /* Reiher-Neugebauer Matrix-Free Mode-Tracking Davidson. */
 int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const double *guess_cart,
     const gdft_mode_track_cfg *cfg, double *mode_out, gdft_mode_track_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0 || !job->xyz || !guess_cart)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
     const int max_it = (cfg && cfg->max_iter > 0) ? cfg->max_iter : 20;
     const int max_sub = max_it < dof ? max_it : dof;
@@ -269,18 +267,17 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
 
     const gdft_blas *bl = job->bl;
     if (!bl) return -1;
-    double *sqrt_m = malloc((size_t)natm * sizeof(double));
-    double *rigid = malloc((size_t)(6 * dof) * sizeof(double));
-    double *B = calloc((size_t)max_sub * (size_t)dof + 1, sizeof(double));
-    double *S = calloc((size_t)max_sub * (size_t)dof + 1, sizeof(double));
-    double *target = malloc((size_t)dof * sizeof(double));
-    double *ritz = malloc((size_t)dof * sizeof(double));
-    double *res = malloc((size_t)dof * sizeof(double));
-    double *T = calloc((size_t)max_sub * (size_t)max_sub + 1, sizeof(double));
-    double *evals = calloc((size_t)max_sub + 1, sizeof(double));
+    double *sqrt_m = gdft_take((size_t)natm * sizeof(double));
+    double *rigid = gdft_take((size_t)(6 * dof) * sizeof(double));
+    double *B = gdft_take_zeros(((size_t)max_sub * (size_t)dof + 1) * sizeof(double));
+    double *S = gdft_take_zeros(((size_t)max_sub * (size_t)dof + 1) * sizeof(double));
+    double *target = gdft_take((size_t)dof * sizeof(double));
+    double *ritz = gdft_take((size_t)dof * sizeof(double));
+    double *res = gdft_take((size_t)dof * sizeof(double));
+    double *T = gdft_take_zeros(((size_t)max_sub * (size_t)max_sub + 1) * sizeof(double));
+    double *evals = gdft_take_zeros(((size_t)max_sub + 1) * sizeof(double));
     if (!sqrt_m || !rigid || !B || !S || !target || !ritz || !res || !T || !evals) {
-        free(sqrt_m), free(rigid), free(B), free(S), free(target), free(ritz), free(res), free(T), free(evals);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     for (int a = 0; a < natm; a++) {
@@ -296,8 +293,7 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
     mt_project_out(dof, nr, rigid, target);
     const double tn = mt_norm(target, dof);
     if (tn <= 1.0e-14) {
-        free(sqrt_m), free(rigid), free(B), free(S), free(target), free(ritz), free(res), free(T), free(evals);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     for (int i = 0; i < dof; i++)
         target[i] /= tn;
@@ -418,8 +414,7 @@ int gdft_mode_track_run(const gdft_job *job, const double *mass_amu, const doubl
     }
     free(an_ctx.hess);
     free(fd_ctx.warm.dens);
-    free(sqrt_m), free(rigid), free(B), free(S), free(target), free(ritz), free(res), free(T), free(evals);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }
 
 static double mt_rademacher(uint64_t *rng) {
@@ -431,16 +426,16 @@ static double mt_rademacher(uint64_t *rng) {
  * for ZPE = 0.5 * Tr(H_m^{1/2}) strictly via matrix-free directional H*v products. */
 int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hutchpp_cfg *cfg,
     gdft_hutchpp_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0 || !job->xyz || !out)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
     const gdft_blas *bl = job->bl;
     if (!bl) return -1;
-    double *sqrt_m = malloc((size_t)natm * sizeof(double));
-    double *rigid = malloc((size_t)(6 * dof) * sizeof(double));
+    double *sqrt_m = gdft_take((size_t)natm * sizeof(double));
+    double *rigid = gdft_take((size_t)(6 * dof) * sizeof(double));
     if (!sqrt_m || !rigid) {
-        free(sqrt_m), free(rigid);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     for (int a = 0; a < natm; a++) {
         const double ma = mass_amu ? mass_amu[a] : gdft_pg_mass(job->z[a]);
@@ -450,8 +445,7 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
     const int n_int = dof - nr;
     if (n_int <= 0) {
         memset(out, 0, sizeof(*out));
-        free(sqrt_m), free(rigid);
-        return 0;
+        { gdft_arena_free(_am); return 0; }
     }
 
     int s = (cfg && cfg->n_sketch > 0) ? cfg->n_sketch : 12;
@@ -465,13 +459,12 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
     gdft_hv_cb hv_cb = (cfg && cfg->hv_cb) ? cfg->hv_cb : mt_fd_hv;
     void *hv_ctx = (cfg && cfg->hv_cb) ? cfg->hv_ctx : &fd_ctx;
 
-    double *Q = calloc((size_t)s * (size_t)dof + 1, sizeof(double));
-    double *AQ = calloc((size_t)s * (size_t)dof + 1, sizeof(double));
-    double *v = malloc((size_t)dof * sizeof(double));
-    double *w = malloc((size_t)dof * sizeof(double));
+    double *Q = gdft_take_zeros(((size_t)s * (size_t)dof + 1) * sizeof(double));
+    double *AQ = gdft_take_zeros(((size_t)s * (size_t)dof + 1) * sizeof(double));
+    double *v = gdft_take((size_t)dof * sizeof(double));
+    double *w = gdft_take((size_t)dof * sizeof(double));
     if (!Q || !AQ || !v || !w) {
-        free(sqrt_m), free(rigid), free(Q), free(AQ), free(v), free(w);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     int status = 0, n_hv = 0, r = 0;
@@ -504,9 +497,9 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
 
     /* Helper: K-step Lanczos quadrature for v0^T A^{1/2} v0 on full mass-weighted internal operator A. */
     const int K = (K_lan < n_int) ? K_lan : n_int;
-    double *Vlan = calloc((size_t)K * (size_t)dof + 1, sizeof(double));
-    double *Tmat = calloc((size_t)K * (size_t)K + 1, sizeof(double));
-    double *Tev = calloc((size_t)K + 1, sizeof(double));
+    double *Vlan = gdft_take_zeros(((size_t)K * (size_t)dof + 1) * sizeof(double));
+    double *Tmat = gdft_take_zeros(((size_t)K * (size_t)K + 1) * sizeof(double));
+    double *Tev = gdft_take_zeros(((size_t)K + 1) * sizeof(double));
     if (!Vlan || !Tmat || !Tev)
         status = -1;
 
@@ -545,7 +538,7 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
             beta_prev = beta_k;
         }
         if (!status && k_eff > 0) {
-            double *Tsub = calloc((size_t)k_eff * (size_t)k_eff + 1, sizeof(double));
+            double *Tsub = gdft_take_zeros(((size_t)k_eff * (size_t)k_eff + 1) * sizeof(double));
             if (!Tsub) {
                 status = -1;
                 break;
@@ -560,7 +553,6 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
                         tr_sub += (w0l * w0l) * sqrt(Tev[l]);
                     }
             }
-            free(Tsub);
         }
     }
 
@@ -614,7 +606,7 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
                 beta_prev = beta_k;
             }
             if (!status && k_eff > 0) {
-                double *Tsub = calloc((size_t)k_eff * (size_t)k_eff + 1, sizeof(double));
+                double *Tsub = gdft_take_zeros(((size_t)k_eff * (size_t)k_eff + 1) * sizeof(double));
                 if (!Tsub) {
                     status = -1;
                     break;
@@ -632,12 +624,10 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
                     }
                     sum_q += (gnorm * gnorm) * q_val;
                 }
-                free(Tsub);
             }
         }
         tr_rem = sum_q / (double)g;
     }
-    free(Vlan), free(Tmat), free(Tev);
 
     out->n_hv = n_hv;
     out->rank_q = r;
@@ -646,6 +636,5 @@ int gdft_hutchpp_zpe(const gdft_job *job, const double *mass_amu, const gdft_hut
     out->zpe_ha = 0.5 * (tr_sub + tr_rem);
 
     free(fd_ctx.warm.dens);
-    free(sqrt_m), free(rigid), free(Q), free(AQ), free(v), free(w);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }

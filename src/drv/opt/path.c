@@ -1,5 +1,6 @@
 /* Double-Ended Growing String Method (GSM) and Climbing-Image NEB (CI-NEB) in TRIC + L-BFGS + OpenMP batch. */
 #include "../../../include/gdft/gdft_api.h"
+#include "gdft/gdft_arena.h"
 #include "../../../include/gdft/gdft_spec_nqd.h"
 #include "priv.h"
 #include <math.h>
@@ -27,21 +28,21 @@ static double path_norm(const double *a, int n) {
 /* Evaluate energy & gradient for a batch of M geometries concurrently via OpenMP teams or custom PES callback. */
 static int path_eval_batch(const gdft_job *job, const gdft_path_cfg *cfg, int n_img, const int *active,
     const double *xyz_all, double *e_all, double *g_all) {
+    const gdft_mark _am = gdft_arena_mark();
     const int natm = job->natm, dof = 3 * natm;
     int n_act = 0;
     for (int i = 0; i < n_img; i++)
         if (!active || active[i])
             n_act++;
     if (n_act == 0)
-        return 0;
+        { gdft_arena_free(_am); return 0; }
     const int tot_thr = (cfg && cfg->nthreads > 0) ? cfg->nthreads : (job->nthreads > 0 ? job->nthreads : 1);
     if (!cfg || !cfg->pes) {
-        gdft_job *j_all = calloc((size_t)n_act + 1, sizeof(gdft_job));
-        gdft_res *r_all = calloc((size_t)n_act + 1, sizeof(gdft_res));
-        int *idx_map = calloc((size_t)n_act + 1, sizeof(int));
+        gdft_job *j_all = gdft_take_zeros(((size_t)n_act + 1) * sizeof(gdft_job));
+        gdft_res *r_all = gdft_take_zeros(((size_t)n_act + 1) * sizeof(gdft_res));
+        int *idx_map = gdft_take_zeros(((size_t)n_act + 1) * sizeof(int));
         if (!j_all || !r_all || !idx_map) {
-            free(j_all), free(r_all), free(idx_map);
-            return -1;
+            { gdft_arena_free(_am); return -1; }
         }
         int k = 0;
         for (int i = 0; i < n_img; i++) {
@@ -55,8 +56,7 @@ static int path_eval_batch(const gdft_job *job, const gdft_path_cfg *cfg, int n_
         const int rc = gdft_api_batch_run(j_all, n_act, GDFT_FORCE, tot_thr, r_all);
         for (int j = 0; j < n_act; j++)
             e_all[idx_map[j]] = r_all[j].energy;
-        free(j_all), free(r_all), free(idx_map);
-        return rc == GDFT_OK ? 0 : -1;
+        { gdft_arena_free(_am); return rc == GDFT_OK ? 0 : -1; }
     }
     const int n_teams = n_act < tot_thr ? n_act : tot_thr;
     int fail = 0;
@@ -69,16 +69,17 @@ static int path_eval_batch(const gdft_job *job, const gdft_path_cfg *cfg, int n_
             != 0)
             fail = 1;
     }
-    return fail ? -1 : 0;
+    { gdft_arena_free(_am); return fail ? -1 : 0; }
 }
 
 /* Compute Henkelman-Jonsson improved NEB tangents & forces (optionally projected in TRIC tangent subspace). */
 static void path_neb_forces(const gdft_job *job, int n_img, const double *xyz, const double *e, const double *g,
     double k_spr, int climb_idx, int use_tric, double *frc, double *max_frc_out) {
+    const gdft_mark _am = gdft_arena_mark();
     const int natm = job->natm, dof = 3 * natm;
     gdft_geom_nebf(n_img, dof, xyz, e, g, k_spr, climb_idx, frc, max_frc_out);
     if (!use_tric || natm < 2 || !job->z)
-        return;
+        { gdft_arena_free(_am); return; }
     /* Project each interior image force into the internal-coordinate range (B^+ B) using sparse TRIC CSR PCG,
      * removing rigid-body translation/rotation contamination from the band forces. */
     gdft_ic *ic = NULL;
@@ -88,11 +89,11 @@ static void path_neb_forces(const gdft_job *job, int n_img, const double *xyz, c
     if (nq <= 0 || !ic) {
         free(ic);
         gdft_tric_free(&tr);
-        return;
+        { gdft_arena_free(_am); return; }
     }
-    double *qtmp = malloc((size_t)nq * sizeof(double));
-    double *fq = malloc((size_t)nq * sizeof(double));
-    double *fproj = malloc((size_t)dof * sizeof(double));
+    double *qtmp = gdft_take((size_t)nq * sizeof(double));
+    double *fq = gdft_take((size_t)nq * sizeof(double));
+    double *fproj = gdft_take((size_t)dof * sizeof(double));
     if (qtmp && fq && fproj) {
         double mf = 0.0;
         for (int i = 1; i < n_img - 1; i++) {
@@ -114,9 +115,9 @@ static void path_neb_forces(const gdft_job *job, int n_img, const double *xyz, c
         }
         *max_frc_out = mf;
     }
-    free(qtmp), free(fq), free(fproj);
     free(ic);
     gdft_tric_free(&tr);
+    gdft_arena_free(_am);
 }
 
 /* L-BFGS two-loop recursion for maximizing progress along force f (= -grad) with anti-oscillation safeguard. */
@@ -134,6 +135,7 @@ typedef struct {
 } path_lbfgs_t;
 
 static int path_lbfgs_init(path_lbfgs_t *lb, int n, int m) {
+    const gdft_mark _am = gdft_arena_mark();
     memset(lb, 0, sizeof(*lb));
     lb->n = n;
     lb->m = m;
@@ -142,7 +144,7 @@ static int path_lbfgs_init(path_lbfgs_t *lb, int n, int m) {
     lb->rho = calloc((size_t)m + 1, sizeof(double));
     lb->x_prev = calloc((size_t)n + 1, sizeof(double));
     lb->g_prev = calloc((size_t)n + 1, sizeof(double));
-    return (lb->s && lb->y && lb->rho && lb->x_prev && lb->g_prev) ? 0 : -1;
+    { gdft_arena_free(_am); return (lb->s && lb->y && lb->rho && lb->x_prev && lb->g_prev) ? 0 : -1; }
 }
 
 static void path_lbfgs_free(path_lbfgs_t *lb) {
@@ -158,15 +160,15 @@ static void path_lbfgs_reset(path_lbfgs_t *lb) {
 
 static void path_lbfgs_step(path_lbfgs_t *lb, const double *x, const double *frc, double max_step_per_img,
     int n_img_int, int dof, double *step_out) {
+    const gdft_mark _am = gdft_arena_mark();
     const int n = lb->n;
-    double *g = malloc((size_t)n * sizeof(double));
-    double *q = malloc((size_t)n * sizeof(double));
+    double *g = gdft_take((size_t)n * sizeof(double));
+    double *q = gdft_take((size_t)n * sizeof(double));
     double alpha[PATH_LBFGS_M];
     if (!g || !q) {
-        free(g), free(q);
         for (int i = 0; i < n; i++)
             step_out[i] = 0.05 * frc[i];
-        return;
+        { gdft_arena_free(_am); return; }
     }
     for (int i = 0; i < n; i++)
         g[i] = -frc[i];
@@ -239,14 +241,15 @@ static void path_lbfgs_step(path_lbfgs_t *lb, const double *x, const double *frc
                 si[k] *= sc;
         }
     }
-    free(g), free(q);
+    gdft_arena_free(_am);
 }
 
 /* Climbing-Image Nudged Elastic Band (CI-NEB) in TRIC + L-BFGS + OpenMP batch evaluation. */
 int gdft_neb_run(const gdft_job *job, const double *xyz_react, const double *xyz_prod,
     const gdft_path_cfg *cfg, double *path_xyz, double *path_e, gdft_path_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || !xyz_react || !xyz_prod || !path_xyz || !path_e)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
     const int n_img = (cfg && cfg->n_images >= 3) ? cfg->n_images : 7;
     const int max_it = (cfg && cfg->max_iter > 0) ? cfg->max_iter : 60;
@@ -265,15 +268,14 @@ int gdft_neb_run(const gdft_job *job, const double *xyz_react, const double *xyz
             xi[k] = (1.0 - t) * xyz_react[k] + t * xyz_prod[k];
     }
 
-    double *grads = calloc((size_t)n_img * (size_t)dof + 1, sizeof(double));
-    double *frc = calloc((size_t)n_int * (size_t)dof + 1, sizeof(double));
-    double *step = calloc((size_t)n_int * (size_t)dof + 1, sizeof(double));
-    int *active = calloc((size_t)n_img + 1, sizeof(int));
+    double *grads = gdft_take_zeros(((size_t)n_img * (size_t)dof + 1) * sizeof(double));
+    double *frc = gdft_take_zeros(((size_t)n_int * (size_t)dof + 1) * sizeof(double));
+    double *step = gdft_take_zeros(((size_t)n_int * (size_t)dof + 1) * sizeof(double));
+    int *active = gdft_take_zeros(((size_t)n_img + 1) * sizeof(int));
     path_lbfgs_t lb;
     if (!grads || !frc || !step || !active || path_lbfgs_init(&lb, n_int * dof, PATH_LBFGS_M) != 0) {
-        free(grads), free(frc), free(step), free(active);
         path_lbfgs_free(&lb);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     /* Evaluate all images on step 0 (including endpoints). */
@@ -319,9 +321,8 @@ int gdft_neb_run(const gdft_job *job, const double *xyz_react, const double *xyz
         out->e_ts = path_e[ts_idx];
         out->max_force = max_frc;
     }
-    free(grads), free(frc), free(step), free(active);
     path_lbfgs_free(&lb);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }
 
 /* Double-Ended Growing String Method (GSM, Zimmerman 2013):
@@ -329,8 +330,9 @@ int gdft_neb_run(const gdft_job *job, const double *xyz_react, const double *xyz
  * reparameterization, then refines the full string with climbing-image NEB L-BFGS to the exact saddle point. */
 int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz_prod,
     const gdft_path_cfg *cfg, double *path_xyz, double *path_e, gdft_path_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || !xyz_react || !xyz_prod || !path_xyz || !path_e)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
     const int n_img = (cfg && cfg->n_images >= 5) ? cfg->n_images : 7;
     const int max_it = (cfg && cfg->max_iter > 0) ? cfg->max_iter : 60;
@@ -342,13 +344,12 @@ int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz
     memcpy(path_xyz, xyz_react, (size_t)dof * sizeof(double));
     memcpy(path_xyz + (size_t)(n_img - 1) * (size_t)dof, xyz_prod, (size_t)dof * sizeof(double));
 
-    double *grads = calloc((size_t)n_img * (size_t)dof + 1, sizeof(double));
-    double *frc = calloc((size_t)(n_img - 2) * (size_t)dof + 1, sizeof(double));
-    double *step = calloc((size_t)(n_img - 2) * (size_t)dof + 1, sizeof(double));
-    int *active = calloc((size_t)n_img + 1, sizeof(int));
+    double *grads = gdft_take_zeros(((size_t)n_img * (size_t)dof + 1) * sizeof(double));
+    double *frc = gdft_take_zeros(((size_t)(n_img - 2) * (size_t)dof + 1) * sizeof(double));
+    double *step = gdft_take_zeros(((size_t)(n_img - 2) * (size_t)dof + 1) * sizeof(double));
+    int *active = gdft_take_zeros(((size_t)n_img + 1) * sizeof(int));
     if (!grads || !frc || !step || !active) {
-        free(grads), free(frc), free(step), free(active);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     /* Evaluate endpoints. */
@@ -479,8 +480,7 @@ int gdft_gsm_run(const gdft_job *job, const double *xyz_react, const double *xyz
         out->e_ts = path_e[ts_idx];
         out->max_force = max_frc;
     }
-    free(grads), free(frc), free(step), free(active);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }
 
 /* Riemannian Geodesic Interpolation in Morse-scaled redundant pairwise internal coordinates
@@ -511,8 +511,9 @@ static void geo_eval_morse(int natm, const double *r0_pair, const double *xyz, d
 
 int gdft_path_geodesic(int natm, const int *zval, const double *xyz_a, const double *xyz_b,
     int n_img, int max_iter, int nthreads, double *path_out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (natm < 2 || !xyz_a || !xyz_b || !path_out || n_img < 3)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int dof = 3 * natm;
     const int np = natm * (natm - 1) / 2;
     const int mit = max_iter > 0 ? max_iter : 80;
@@ -525,12 +526,11 @@ int gdft_path_geodesic(int natm, const int *zval, const double *xyz_a, const dou
             path_out[(size_t)k * (size_t)dof + (size_t)i] = (1.0 - t) * xyz_a[i] + t * xyz_b[i];
     }
 
-    double *r0_pair = calloc((size_t)np, sizeof(double));
-    double *q_all = calloc((size_t)n_img * (size_t)np, sizeof(double));
-    double *grad = calloc((size_t)n_img * (size_t)dof, sizeof(double));
+    double *r0_pair = gdft_take_zeros(((size_t)np) * sizeof(double));
+    double *q_all = gdft_take_zeros(((size_t)n_img * (size_t)np) * sizeof(double));
+    double *grad = gdft_take_zeros(((size_t)n_img * (size_t)dof) * sizeof(double));
     if (!r0_pair || !q_all || !grad) {
-        free(r0_pair), free(q_all), free(grad);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     int p_idx = 0;
     for (int i = 0; i < natm; i++)
@@ -599,8 +599,7 @@ int gdft_path_geodesic(int natm, const int *zval, const double *xyz_a, const dou
         }
     }
 
-    free(r0_pair), free(q_all), free(grad);
-    return 0;
+    { gdft_arena_free(_am); return 0; }
 }
 
 

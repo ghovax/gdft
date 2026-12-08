@@ -1,5 +1,6 @@
 /* Intrinsic reaction coordinate (IRC) path following via Hratchian-Schlegel HPC (LQA + DWI + Bulirsch-Stoer). */
 #include "../priv.h"
+#include "gdft/gdft_arena.h"
 #include "gdft_analysis.h"
 #include "gdft_linalg.h"
 #include "gdft_pg.h"
@@ -226,10 +227,11 @@ static void hpc_dwi_correct(const dwi_ctx_t *ctx, double ds, double *q_corr) {
 
 int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, gdft_irc_trace trace, void *ctx,
     double *xyz_out, gdft_res *res) {
+    const gdft_mark _am = gdft_arena_mark();
     GDFT_SPAN_FN("drv");
     const int natm = job->natm, dof = 3 * natm;
     if (natm <= 0)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int maxpts = maxpoints > 0 ? maxpoints : IRC_DEF_PTS;
     const double step = stepsize > 0.0 ? stepsize : IRC_DEF_STEP;
     double *g_user = res->grad;
@@ -254,7 +256,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
     double *ts_vec = gdft_take((size_t)dof * sizeof(double));
     if (!masses || !xyz_f || !rigid || !sqrt_m || !q0 || !q || !at || !grad || !g_mw || !hess || !h_ts || !dipd || !evals || !ts_vec) {
         gdft_arena_free(am);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     for (int a = 0; a < natm; a++) {
         masses[a] = gdft_pg_mass(job->z[a]);
@@ -322,8 +324,8 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
 
     double *d_ts = NULL, *d_prev = NULL;
     if (!status && warm.dens && warm.size > 0) {
-        d_ts = malloc((size_t)warm.size * sizeof(double));
-        d_prev = malloc((size_t)warm.size * sizeof(double));
+        d_ts = gdft_take((size_t)warm.size * sizeof(double));
+        d_prev = gdft_take((size_t)warm.size * sizeof(double));
         if (d_ts)
             memcpy(d_ts, warm.dens, (size_t)warm.size * sizeof(double));
     }
@@ -465,7 +467,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
         res->steps = tot_pts;
         res->converged = 1;
     }
-    free(d_ts), free(d_prev), free(warm.dens);
+    free(warm.dens);
     gdft_arena_free(am);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }

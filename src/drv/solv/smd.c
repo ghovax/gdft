@@ -290,10 +290,9 @@ static int smd_cells_build(smd_cell_list_t *cl, const double *c, int natm, doubl
     if (cl->ny > 64) cl->ny = 64;
     if (cl->nz > 64) cl->nz = 64;
     cl->ncells = cl->nx * cl->ny * cl->nz;
-    cl->head = malloc((size_t)cl->ncells * sizeof(int));
-    cl->next = malloc((size_t)natm * sizeof(int));
+    cl->head = gdft_take((size_t)cl->ncells * sizeof(int));
+    cl->next = gdft_take((size_t)natm * sizeof(int));
     if (!cl->head || !cl->next) {
-        free(cl->head), free(cl->next);
         cl->head = cl->next = NULL;
         return -1;
     }
@@ -333,12 +332,15 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
         return;
     const double rcut = 3.10; /* exceeds max smd_rkk + 0.30 = 3.05 Angstrom */
     const double rcut2 = rcut * rcut;
+    const gdft_mark sm = gdft_arena_mark();
     smd_cell_list_t cl = { 0 };
-    if (smd_cells_build(&cl, c, natm, 3.20) != 0)
+    if (smd_cells_build(&cl, c, natm, 3.20) != 0) {
+        gdft_arena_free(sm);
         return;
-    int *nb_off = calloc((size_t)(natm + 1), sizeof(int));
+    }
+    int *nb_off = gdft_take_zeros((size_t)(natm + 1) * sizeof(int));
     if (!nb_off) {
-        free(cl.head), free(cl.next);
+        gdft_arena_free(sm);
         return;
     }
     /* Pass 1: count neighbors within rcut per atom (O(A)) */
@@ -375,14 +377,13 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
     }
     const int nnz = nb_off[natm];
     const size_t nalloc = (size_t)(nnz > 0 ? nnz : 1);
-    int *nb_j = malloc(nalloc * sizeof(int));
-    double *nb_d = malloc(nalloc * sizeof(double));
-    double *nb_u = malloc(3 * nalloc * sizeof(double));
-    double *nb_cot = malloc(nalloc * sizeof(double));
-    double *nb_dcot = malloc(nalloc * sizeof(double));
+    int *nb_j = gdft_take(nalloc * sizeof(int));
+    double *nb_d = gdft_take(nalloc * sizeof(double));
+    double *nb_u = gdft_take(3 * nalloc * sizeof(double));
+    double *nb_cot = gdft_take(nalloc * sizeof(double));
+    double *nb_dcot = gdft_take(nalloc * sizeof(double));
     if (!nb_j || !nb_d || !nb_u || !nb_cot || !nb_dcot) {
-        free(cl.head), free(cl.next), free(nb_off);
-        free(nb_j), free(nb_d), free(nb_u), free(nb_cot), free(nb_dcot);
+        gdft_arena_free(sm);
         return;
     }
     /* Pass 2: populate CSR neighbor list with distances, unit vectors, cot, dcot */
@@ -428,7 +429,6 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
             }
         }
     }
-    free(cl.head), free(cl.next);
 
     const int want_g = (grad && area) || (dsts != NULL);
     for (int i = 0; i < natm; i++) {
@@ -583,7 +583,7 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
             }
         }
     }
-    free(nb_off), free(nb_j), free(nb_d), free(nb_u), free(nb_cot), free(nb_dcot);
+    gdft_arena_free(sm);
 }
 
 typedef struct {
@@ -938,18 +938,17 @@ int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double 
             max_rad = rad[a];
     }
     smd_cell_list_t sasa_cl = { 0 };
-    const int have_cl = (natm >= 8 && smd_cells_build(&sasa_cl, c, natm, 2.0 * max_rad + 0.05) == 0);
+    const int have_cl = (smd_cells_build(&sasa_cl, c, natm, 2.0 * max_rad + 0.05) == 0);
     double sigma[151], hsigma[151], cssigm = 0.0;
     smd_tbl(job, sigma, hsigma, &cssigm);
     smd_sts(natm, m->z, c, sigma, hsigma, sts, NULL, 0.0, NULL, NULL);
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
-    const int use_par = (natm >= 8 && nth > 1);
+    const int use_par = (nth > 1);
     const int pthr = use_par ? nth : 1;
     const double scale = 0.001 / TO_KCAL * toangs;
     const size_t g_stride = ((size_t)(3 * natm) + 15u) & ~(size_t)15u;
     double *g_parts = grad ? gdft_take_zeros((size_t)pthr * g_stride * sizeof(double)) : NULL;
     if (grad && !g_parts) {
-        if (have_cl) free(sasa_cl.head), free(sasa_cl.next);
         gdft_arena_free(am);
         return -1;
     }
@@ -974,8 +973,6 @@ int gdft_smd_cds(const gdft_job *job, const gdft_mol *m, double *energy, double 
             e_kcal += area[i] * (sts[i] + cssigm) * 0.001;
         }
     }
-    if (have_cl)
-        free(sasa_cl.head), free(sasa_cl.next);
     if (energy)
         *energy = e_kcal / TO_KCAL;
     if (grad) {
@@ -1058,7 +1055,6 @@ static void smd_sts_hess(int natm, const int *z, const double *c, const double s
     const gdft_mark hm = gdft_arena_mark();
     int *nb_off = gdft_take_zeros((size_t)(natm + 1) * sizeof(int));
     if (!nb_off) {
-        free(cl.head), free(cl.next);
         gdft_arena_free(hm);
         return;
     }
@@ -1102,7 +1098,6 @@ static void smd_sts_hess(int natm, const int *z, const double *c, const double s
     double *nb_dcot = gdft_take(nalloc * sizeof(double));
     double *nb_d2cot = gdft_take(nalloc * sizeof(double));
     if (!nb_j || !nb_d || !nb_u || !nb_cot || !nb_dcot || !nb_d2cot) {
-        free(cl.head), free(cl.next);
         gdft_arena_free(hm);
         return;
     }
@@ -1148,7 +1143,6 @@ static void smd_sts_hess(int natm, const int *z, const double *c, const double s
             }
         }
     }
-    free(cl.head), free(cl.next);
 
     enum { ACT_CAP = 256 };
     int act_t[ACT_CAP], act_s[ACT_CAP];
@@ -1453,15 +1447,16 @@ int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
         return 0;
     const int natm = m->natm;
     const double toangs = 1.0 / BOHR_ANG;
-    double *c = malloc((size_t)(3 * natm) * sizeof(double));
-    double *rad = malloc((size_t)natm * sizeof(double));
-    double *area = malloc((size_t)natm * sizeof(double));
-    double *sts = malloc((size_t)natm * sizeof(double));
-    double *dsts = calloc((size_t)(3 * natm * natm), sizeof(double));
-    double *datar = calloc((size_t)(3 * natm * natm), sizeof(double));
-    double *H_ang = calloc((size_t)(natm * natm * 9), sizeof(double));
+    const gdft_mark hm = gdft_arena_mark();
+    double *c = gdft_take((size_t)(3 * natm) * sizeof(double));
+    double *rad = gdft_take((size_t)natm * sizeof(double));
+    double *area = gdft_take((size_t)natm * sizeof(double));
+    double *sts = gdft_take((size_t)natm * sizeof(double));
+    double *dsts = gdft_take_zeros((size_t)natm * natm * 3 * sizeof(double));
+    double *datar = gdft_take_zeros((size_t)natm * natm * 3 * sizeof(double));
+    double *H_ang = gdft_take_zeros((size_t)natm * natm * 9 * sizeof(double));
     if (!c || !rad || !area || !sts || !dsts || !datar || !H_ang) {
-        free(c), free(rad), free(area), free(sts), free(dsts), free(datar), free(H_ang);
+        gdft_arena_free(hm);
         return -1;
     }
     double max_rad = 0.0;
@@ -1474,7 +1469,7 @@ int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
             max_rad = rad[a];
     }
     smd_cell_list_t sasa_cl = { 0 };
-    const int have_cl = (natm >= 8 && smd_cells_build(&sasa_cl, c, natm, 2.0 * max_rad + 0.05) == 0);
+    const int have_cl = (smd_cells_build(&sasa_cl, c, natm, 2.0 * max_rad + 0.05) == 0);
     double sigma[151], hsigma[151], cssigm = 0.0;
     smd_tbl(job, sigma, hsigma, &cssigm);
     smd_sts(natm, m->z, c, sigma, hsigma, sts, NULL, 0.0, NULL, dsts);
@@ -1487,12 +1482,10 @@ int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
     /* 2) sum_i (sts[i] + cssigm) * d2(area[i]) */
     for (int i = 0; i < natm; i++)
         sasa_sph_hess(i, natm, c, rad, have_cl ? &sasa_cl : NULL, sts[i] + cssigm, H_ang);
-    if (have_cl)
-        free(sasa_cl.head), free(sasa_cl.next);
     /* 3) Cross terms: sum_i [ d(sts[i])/dC_Aa * d(area[i])/dC_Bb + (Aa <-> Bb) ] */
     const int nth_h = job->nthreads > 1 ? job->nthreads : 1;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth_h) if (natm >= 8 && nth_h > 1)
+#pragma omp parallel for schedule(static) num_threads(nth_h) if (nth_h > 1)
 #endif
     for (int a = 0; a < natm; a++)
         for (int b = 0; b < natm; b++)
@@ -1507,6 +1500,6 @@ int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
     const double scale = (0.001 / TO_KCAL) * toangs * toangs;
     for (int64_t k = 0; k < (int64_t)natm * natm * 9; k++)
         hess[k] += H_ang[k] * scale;
-    free(c), free(rad), free(area), free(sts), free(dsts), free(datar), free(H_ang);
+    gdft_arena_free(hm);
     return 0;
 }

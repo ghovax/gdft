@@ -32,8 +32,7 @@ static double lcg_norm(uint64_t *rng) {
  * (rescaled to DKE when staged, verbatim otherwise); without vel_in the Maxwell-Boltzmann draw keeps its shape
  * (T-independent up to scale) and is rescaled to DKE instead of the thermal target. dke <= 0 keeps legacy
  * behavior bit-identically (verbatim vel_in, zero start on temp_k <= 0, else MB draw rescaled to temperature). */
-/* rng_seed selects the Maxwell-Boltzmann stream: 0 keeps the legacy fixed LCG seed (bit-identical
- * draws), nonzero selects an independent stream for sampling trajectories. */
+/* rng_seed selects the deterministic Maxwell-Boltzmann stream (0 uses default seed). */
 static void init_vel(int natm, const double *mass, double temp_k, double dke, const double *vel_in, double *v,
     uint64_t rng_seed) {
     const int dof = 3 * natm;
@@ -82,7 +81,7 @@ static double kinetic_energy(int natm, const double *mass, const double *v) {
     return ek;
 }
 
-/* McWeeny purification P <- 3 P^2 - 2 P^3 in float32 using gdft_arena */
+/* McWeeny purification P <- 3 P^2 - 2 P^3 in float64 using gdft_arena */
 static void mcweeny_purify(const gdft_blas *bl, int64_t n, double *p) {
     const gdft_mark amark = gdft_arena_mark();
     const int64_t nn = n * n;
@@ -99,21 +98,21 @@ static void mcweeny_purify(const gdft_blas *bl, int64_t n, double *p) {
 
 int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
     const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
     const int nsteps = maxpoints > 0 ? maxpoints : 10;
     const double dt_fs = stepsize_fs > 0.0 ? stepsize_fs : (admp ? 0.2 : 0.5);
     const double dt = dt_fs * FS_AU;
     const double t_tgt = temp_k > 0.0 ? temp_k : 300.0;
 
-    double *x = malloc((size_t)dof * sizeof(double));
-    double *v = malloc((size_t)dof * sizeof(double));
-    double *g = malloc((size_t)dof * sizeof(double));
-    double *mass = malloc((size_t)natm * sizeof(double));
+    double *x = gdft_take((size_t)dof * sizeof(double));
+    double *v = gdft_take((size_t)dof * sizeof(double));
+    double *g = gdft_take((size_t)dof * sizeof(double));
+    double *mass = gdft_take((size_t)natm * sizeof(double));
     if (!x || !v || !g || !mass) {
-        free(x), free(v), free(g), free(mass);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     memcpy(x, job->xyz, (size_t)dof * sizeof(double));
     for (int a = 0; a < natm; a++) {
@@ -145,20 +144,18 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         xl_len = warm.size;
         int ok = 1;
         for (int k = 0; k < XL_K; k++) {
-            xl_p[k] = malloc((size_t)xl_len * sizeof(double));
+            xl_p[k] = gdft_take((size_t)xl_len * sizeof(double));
             if (!xl_p[k])
                 ok = 0;
         }
-        xl_next = malloc((size_t)xl_len * sizeof(double));
+        xl_next = gdft_take((size_t)xl_len * sizeof(double));
         if (ok && xl_next) {
             for (int k = 0; k < XL_K; k++)
                 memcpy(xl_p[k], warm.dens, (size_t)xl_len * sizeof(double));
         } else {
             for (int k = 0; k < XL_K; k++) {
-                free(xl_p[k]);
                 xl_p[k] = NULL;
             }
-            free(xl_next);
             xl_next = NULL;
             xl_len = 0;
         }
@@ -170,14 +167,13 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     if (!status && admp && res->prop && res->prop->nmo > 0) {
         n_ao = res->prop->nmo;
         const int64_t nn = n_ao * n_ao;
-        p_mat = calloc((size_t)nn, sizeof(double));
-        vp_mat = calloc((size_t)nn, sizeof(double));
-        p_old = calloc((size_t)nn, sizeof(double));
+        p_mat = gdft_take_zeros(((size_t)nn) * sizeof(double));
+        vp_mat = gdft_take_zeros(((size_t)nn) * sizeof(double));
+        p_old = gdft_take_zeros(((size_t)nn) * sizeof(double));
         if (p_mat && vp_mat && p_old) {
             for (int64_t i = 0; i < res->prop->nocc && i < n_ao; i++)
                 p_mat[i * n_ao + i] = 1.0;
         } else {
-            free(p_mat), free(vp_mat), free(p_old);
             p_mat = vp_mat = p_old = NULL;
         }
     }
@@ -263,12 +259,9 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     res->iters = iters;
     res->steps = nsteps;
     res->converged = (status == 0);
-    free(p_mat), free(vp_mat), free(p_old);
     for (int k = 0; k < XL_K; k++)
-        free(xl_p[k]);
-    free(xl_next);
-        free(x), free(v), free(g), free(mass), free(warm.dens);
-    return status;
+        free(warm.dens);
+    { gdft_arena_free(_am); return status; }
 }
 
 /* Multi-trajectory BOMD/ADMP sampling: NTraj independent gdft_md_run trajectories. Each trajectory draws its
@@ -281,22 +274,22 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
  * (ntraj <= 1, seed 0) delegates directly to gdft_md_run, bit-identical to calling it directly. */
 int gdft_md_sample(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
     const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0 || !res)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
     const int ntraj = job->md_ntraj > 1 ? job->md_ntraj : 1;
     const uint64_t seed = job->md_seed;
     if (ntraj <= 1 && seed == 0) {
         const double tk = (nvt && job->md_rtemp > 0.0) ? job->md_rtemp : temp_k;
-        return gdft_md_run(job, admp, nvt, maxpoints, stepsize_fs, tk, vel_in, trace, ctx, xyz_out, res);
+        { gdft_arena_free(_am); return gdft_md_run(job, admp, nvt, maxpoints, stepsize_fs, tk, vel_in, trace, ctx, xyz_out, res); }
     }
     if (vel_in)
-        return -1; /* sampling draws its own velocities; explicit vel_in is single-trajectory only */
-    double *mass = malloc((size_t)natm * sizeof(double));
-    double *v0 = malloc((size_t)dof * sizeof(double));
+        { gdft_arena_free(_am); return -1; } /* sampling draws its own velocities; explicit vel_in is single-trajectory only */
+    double *mass = gdft_take((size_t)natm * sizeof(double));
+    double *v0 = gdft_take((size_t)dof * sizeof(double));
     if (!mass || !v0) {
-        free(mass), free(v0);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     for (int a = 0; a < natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
@@ -324,12 +317,11 @@ int gdft_md_sample(const gdft_job *job, int admp, int nvt, int maxpoints, double
         e_last = one.energy;
         steps_last = one.steps;
     }
-    free(mass), free(v0);
     res->energy = e_last;
     res->iters = iters;
     res->steps = steps_last;
     res->converged = (status == 0);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }
 
 /* * Tully's Fewest-Switches Surface Hopping (FSSH) with NACV velocity rescaling
@@ -363,8 +355,9 @@ static void fssh_dc_dt(int nst, const double *e, const double *vd, const double 
 
 int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, const double *vel_init,
     const gdft_fssh_cfg *cfg, double *xyz_out, double *vel_out, gdft_fssh_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (natm <= 0 || !mass_amu || !xyz_init || !vel_init || !cfg || !cfg->eval || cfg->nstates < 2)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int dof = 3 * natm;
     const int nst = cfg->nstates;
     const int nsteps = cfg->nsteps > 0 ? cfg->nsteps : 10;
@@ -375,25 +368,23 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
     int state = (cfg->init_state >= 0 && cfg->init_state < nst) ? cfg->init_state : 0;
     uint64_t rng = cfg->rng_seed ? cfg->rng_seed : 0x517cc1b727220a95ULL;
 
-    double *x = malloc((size_t)dof * sizeof(double));
-    double *v = malloc((size_t)dof * sizeof(double));
-    double *mass = malloc((size_t)natm * sizeof(double));
-    double *e = malloc((size_t)nst * sizeof(double));
-    double *g = malloc((size_t)nst * (size_t)dof * sizeof(double));
-    double *nacv = malloc((size_t)nst * (size_t)nst * (size_t)dof * sizeof(double));
-    double *vd = malloc((size_t)nst * (size_t)nst * sizeof(double));
-    double *cr = calloc((size_t)nst, sizeof(double));
-    double *ci = calloc((size_t)nst, sizeof(double));
-    double *k1r = malloc((size_t)nst * sizeof(double)), *k1i = malloc((size_t)nst * sizeof(double));
-    double *k2r = malloc((size_t)nst * sizeof(double)), *k2i = malloc((size_t)nst * sizeof(double));
-    double *k3r = malloc((size_t)nst * sizeof(double)), *k3i = malloc((size_t)nst * sizeof(double));
-    double *k4r = malloc((size_t)nst * sizeof(double)), *k4i = malloc((size_t)nst * sizeof(double));
-    double *tr = malloc((size_t)nst * sizeof(double)), *ti = malloc((size_t)nst * sizeof(double));
+    double *x = gdft_take((size_t)dof * sizeof(double));
+    double *v = gdft_take((size_t)dof * sizeof(double));
+    double *mass = gdft_take((size_t)natm * sizeof(double));
+    double *e = gdft_take((size_t)nst * sizeof(double));
+    double *g = gdft_take((size_t)nst * (size_t)dof * sizeof(double));
+    double *nacv = gdft_take((size_t)nst * (size_t)nst * (size_t)dof * sizeof(double));
+    double *vd = gdft_take((size_t)nst * (size_t)nst * sizeof(double));
+    double *cr = gdft_take_zeros(((size_t)nst) * sizeof(double));
+    double *ci = gdft_take_zeros(((size_t)nst) * sizeof(double));
+    double *k1r = gdft_take((size_t)nst * sizeof(double)), *k1i = gdft_take((size_t)nst * sizeof(double));
+    double *k2r = gdft_take((size_t)nst * sizeof(double)), *k2i = gdft_take((size_t)nst * sizeof(double));
+    double *k3r = gdft_take((size_t)nst * sizeof(double)), *k3i = gdft_take((size_t)nst * sizeof(double));
+    double *k4r = gdft_take((size_t)nst * sizeof(double)), *k4i = gdft_take((size_t)nst * sizeof(double));
+    double *tr = gdft_take((size_t)nst * sizeof(double)), *ti = gdft_take((size_t)nst * sizeof(double));
     if (!x || !v || !mass || !e || !g || !nacv || !vd || !cr || !ci || !k1r || !k1i || !k2r || !k2i || !k3r || !k3i
         || !k4r || !k4i || !tr || !ti) {
-        free(x), free(v), free(mass), free(e), free(g), free(nacv), free(vd), free(cr), free(ci);
-        free(k1r), free(k1i), free(k2r), free(k2i), free(k3r), free(k3i), free(k4r), free(k4i), free(tr), free(ti);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     memcpy(x, xyz_init, (size_t)dof * sizeof(double));
@@ -564,9 +555,7 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
                 out->pops[i] = cr[i] * cr[i] + ci[i] * ci[i];
         }
     }
-    free(x), free(v), free(mass), free(e), free(g), free(nacv), free(vd), free(cr), free(ci);
-    free(k1r), free(k1i), free(k2r), free(k2i), free(k3r), free(k3i), free(k4r), free(k4i), free(tr), free(ti);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }
 
 /* * Ring-Polymer Molecular Dynamics (RPMD) with exact normal-mode free-ring
@@ -595,13 +584,13 @@ static void rpmd_build_orth_c(int P, double *C) {
 
 static int rpmd_eval_beads(const gdft_job *job, const gdft_rpmd_cfg *cfg, int P, int tot_thr,
     const double *q, double *ep, double *g) {
+    const gdft_mark _am = gdft_arena_mark();
     const int natm = job->natm, dof = 3 * natm;
     if (!cfg || !cfg->pes) {
         gdft_job *j_all = calloc((size_t)P + 1, sizeof(gdft_job));
         gdft_res *r_all = calloc((size_t)P + 1, sizeof(gdft_res));
         if (!j_all || !r_all) {
-            free(j_all), free(r_all);
-            return -1;
+            { gdft_arena_free(_am); return -1; }
         }
         for (int j = 0; j < P; j++) {
             j_all[j] = *job;
@@ -611,8 +600,7 @@ static int rpmd_eval_beads(const gdft_job *job, const gdft_rpmd_cfg *cfg, int P,
         const int rc = gdft_api_batch_run(j_all, P, GDFT_FORCE, tot_thr, r_all);
         for (int j = 0; j < P; j++)
             ep[j] = r_all[j].energy;
-        free(j_all), free(r_all);
-        return rc == GDFT_OK ? 0 : -1;
+        { gdft_arena_free(_am); return rc == GDFT_OK ? 0 : -1; }
     }
     const int n_teams = P < tot_thr ? P : tot_thr;
     int fail = 0;
@@ -621,12 +609,13 @@ static int rpmd_eval_beads(const gdft_job *job, const gdft_rpmd_cfg *cfg, int P,
         if (cfg->pes(natm, job->z, q + (size_t)j * (size_t)dof, &ep[j], g + (size_t)j * (size_t)dof, cfg->pes_ctx) != 0)
             fail = 1;
     }
-    return fail ? -1 : 0;
+    { gdft_arena_free(_am); return fail ? -1 : 0; }
 }
 
 int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xyz_out, gdft_rpmd_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0 || !job->xyz)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
     const int P = (cfg && cfg->nbeads >= 1) ? cfg->nbeads : 8;
     const int nsteps = (cfg && cfg->nsteps > 0) ? cfg->nsteps : 50;
@@ -638,21 +627,20 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
     const double pi = 3.14159265358979323846;
     uint64_t rng = (cfg && cfg->rng_seed) ? cfg->rng_seed : 0x9e3779b97f4a7c15ULL;
 
-    double *q = calloc((size_t)P * (size_t)dof + 1, sizeof(double));
-    double *p = calloc((size_t)P * (size_t)dof + 1, sizeof(double));
-    double *g = calloc((size_t)P * (size_t)dof + 1, sizeof(double));
-    double *ep = calloc((size_t)P + 1, sizeof(double));
-    double *qt = calloc((size_t)P * (size_t)dof + 1, sizeof(double));
-    double *pt = calloc((size_t)P * (size_t)dof + 1, sizeof(double));
-    double *C = calloc((size_t)P * (size_t)P + 1, sizeof(double));
-    double *wk = calloc((size_t)P + 1, sizeof(double));
-    double *c1 = calloc((size_t)P + 1, sizeof(double));
-    double *c2 = calloc((size_t)P + 1, sizeof(double));
-    double *mass = calloc((size_t)natm + 1, sizeof(double));
-    double *cent = calloc((size_t)dof + 1, sizeof(double));
+    double *q = gdft_take_zeros(((size_t)P * (size_t)dof + 1) * sizeof(double));
+    double *p = gdft_take_zeros(((size_t)P * (size_t)dof + 1) * sizeof(double));
+    double *g = gdft_take_zeros(((size_t)P * (size_t)dof + 1) * sizeof(double));
+    double *ep = gdft_take_zeros(((size_t)P + 1) * sizeof(double));
+    double *qt = gdft_take_zeros(((size_t)P * (size_t)dof + 1) * sizeof(double));
+    double *pt = gdft_take_zeros(((size_t)P * (size_t)dof + 1) * sizeof(double));
+    double *C = gdft_take_zeros(((size_t)P * (size_t)P + 1) * sizeof(double));
+    double *wk = gdft_take_zeros(((size_t)P + 1) * sizeof(double));
+    double *c1 = gdft_take_zeros(((size_t)P + 1) * sizeof(double));
+    double *c2 = gdft_take_zeros(((size_t)P + 1) * sizeof(double));
+    double *mass = gdft_take_zeros(((size_t)natm + 1) * sizeof(double));
+    double *cent = gdft_take_zeros(((size_t)dof + 1) * sizeof(double));
     if (!q || !p || !g || !ep || !qt || !pt || !C || !wk || !c1 || !c2 || !mass || !cent) {
-        free(q), free(p), free(g), free(ep), free(qt), free(pt), free(C), free(wk), free(c1), free(c2), free(mass), free(cent);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     for (int a = 0; a < natm; a++) {
@@ -818,8 +806,7 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
         out->avg_epot = nsteps > 0 ? sum_epot / (double)nsteps : 0.0;
         out->avg_temp_k = nsteps > 0 ? sum_tk / (double)nsteps : 0.0;
     }
-    free(q), free(p), free(g), free(ep), free(qt), free(pt), free(C), free(wk), free(c1), free(c2), free(mass), free(cent);
-    return status ? -1 : 0;
+    { gdft_arena_free(_am); return status ? -1 : 0; }
 }
 
 /* Mapping Approach to Surface Hopping (MASH, Mannouch & Richardson, JCP 158, 104111, 2023). */
@@ -1134,6 +1121,7 @@ typedef struct {
 } mash_job_ctx;
 
 static int mash_job_pes(int dof, int nstates, const double *x, double *e, double *grad, double *nacv, void *vctx) {
+    const gdft_mark _am = gdft_arena_mark();
     const mash_job_ctx *c = (const mash_job_ctx *)vctx;
     gdft_job dj = *c->job;
     dj.xyz = (double *)x;
@@ -1147,7 +1135,7 @@ static int mash_job_pes(int dof, int nstates, const double *x, double *e, double
     gdft_res r0 = { 0 };
     r0.grad = grad;
     if (gdft_job_run(&dj, GDFT_FORCE, NULL, &r0) != 0)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     e[0] = r0.energy;
     for (int s = 1; s < nstates; s++) {
         gdft_job ds = dj;
@@ -1157,12 +1145,12 @@ static int mash_job_pes(int dof, int nstates, const double *x, double *e, double
         rs.state_cap = dj.nstates;
         rs.states = calloc((size_t)ds.nstates, sizeof(*rs.states));
         if (!rs.states)
-            return -1;
+            { gdft_arena_free(_am); return -1; }
         const int rc = gdft_job_run(&ds, GDFT_FORCE, NULL, &rs);
         e[s] = (rc == 0) ? rs.energy_root : e[0];
         free(rs.states);
         if (rc != 0)
-            return -1;
+            { gdft_arena_free(_am); return -1; }
     }
     for (int i = 0; i < nstates; i++) {
         for (int j = i + 1; j < nstates; j++) {
@@ -1175,17 +1163,18 @@ static int mash_job_pes(int dof, int nstates, const double *x, double *e, double
             }
         }
     }
-    return 0;
+    { gdft_arena_free(_am); return 0; }
 }
 
 int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nsteps, double dt,
     const double *v0, gdft_mash_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || !v0 || !out || job->natm <= 0 || nstates < 2)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int dof = 3 * job->natm;
-    double *mass = calloc((size_t)dof, sizeof(double));
+    double *mass = gdft_take_zeros(((size_t)dof) * sizeof(double));
     if (!mass)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     for (int a = 0; a < job->natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
         const double ma = (m_amu > 0.0 ? m_amu : 1.0) * AMU_ME;
@@ -1196,8 +1185,7 @@ int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nste
         .mass = mass, .x0 = job->xyz, .v0 = v0 };
     mash_job_ctx ctx = { .job = job };
     const int rc = gdft_mash_run(&cfg, mash_job_pes, &ctx, out);
-    free(mass);
-    return rc;
+    { gdft_arena_free(_am); return rc; }
 }
 
 /* Well-Tempered Metadynamics (WT-MetaD, Barducci-Bussi-Parrinello, PRL 100, 020603, 2008). */

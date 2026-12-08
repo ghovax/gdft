@@ -137,9 +137,10 @@ void gdft_aims_res_free(gdft_aims_res *res) {
 }
 
 int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx, gdft_aims_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!cfg || !pes_fn || !out || cfg->dof <= 0 || cfg->nstates < 2
         || !cfg->mass || !cfg->alpha || !cfg->x0 || !cfg->p0 || cfg->dt <= 0.0)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     memset(out, 0, sizeof(*out));
     const int dof = cfg->dof;
     const int nst = cfg->nstates;
@@ -150,22 +151,20 @@ int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
     const double spawn_th = cfg->spawn_thresh > 0.0 ? cfg->spawn_thresh : 0.02;
     const double min_ov = cfg->min_overlap > 0.0 ? cfg->min_overlap : 0.6;
 
-    aims_tbf *tbfs = calloc((size_t)max_tbf, sizeof(aims_tbf));
-    double *x_pool = calloc((size_t)(max_tbf * dof), sizeof(double));
-    double *p_pool = calloc((size_t)(max_tbf * dof), sizeof(double));
-    double *e_pool = calloc((size_t)(max_tbf * nst), sizeof(double));
-    double *g_pool = calloc((size_t)(max_tbf * nst * dof), sizeof(double));
-    double *d_pool = calloc((size_t)(max_tbf * nst * nst * dof), sizeof(double));
-    double complex *C = calloc((size_t)max_tbf, sizeof(double complex));
-    double complex *S = calloc((size_t)(max_tbf * max_tbf), sizeof(double complex));
-    double complex *H = calloc((size_t)(max_tbf * max_tbf), sizeof(double complex));
-    double complex *Sdot = calloc((size_t)(max_tbf * max_tbf), sizeof(double complex));
+    aims_tbf *tbfs = gdft_take_zeros(((size_t)max_tbf) * sizeof(aims_tbf));
+    double *x_pool = gdft_take_zeros(((size_t)(max_tbf * dof)) * sizeof(double));
+    double *p_pool = gdft_take_zeros(((size_t)(max_tbf * dof)) * sizeof(double));
+    double *e_pool = gdft_take_zeros(((size_t)(max_tbf * nst)) * sizeof(double));
+    double *g_pool = gdft_take_zeros(((size_t)(max_tbf * nst * dof)) * sizeof(double));
+    double *d_pool = gdft_take_zeros(((size_t)(max_tbf * nst * nst * dof)) * sizeof(double));
+    double complex *C = gdft_take_zeros(((size_t)max_tbf) * sizeof(double complex));
+    double complex *S = gdft_take_zeros(((size_t)(max_tbf * max_tbf)) * sizeof(double complex));
+    double complex *H = gdft_take_zeros(((size_t)(max_tbf * max_tbf)) * sizeof(double complex));
+    double complex *Sdot = gdft_take_zeros(((size_t)(max_tbf * max_tbf)) * sizeof(double complex));
     out->pop_final = calloc((size_t)nst, sizeof(double));
     if (!tbfs || !x_pool || !p_pool || !e_pool || !g_pool || !d_pool || !C || !S || !H || !Sdot || !out->pop_final) {
-        free(tbfs), free(x_pool), free(p_pool), free(e_pool), free(g_pool), free(d_pool);
-        free(C), free(S), free(H), free(Sdot);
         gdft_aims_res_free(out);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     for (int bi = 0; bi < max_tbf; bi++) {
@@ -375,9 +374,7 @@ int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
                 out->pop_final[s] /= norm;
     }
 
-    free(tbfs), free(x_pool), free(p_pool), free(e_pool), free(g_pool), free(d_pool);
-    free(C), free(S), free(H), free(Sdot);
     if (status)
         gdft_aims_res_free(out);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }

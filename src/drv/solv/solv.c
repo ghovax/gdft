@@ -156,7 +156,7 @@ int gdft_solv_extit_done(int cycle, int maxit, double dq, double qconv, double d
 
 struct gdft_solv {
     int64_t n, nsh, natm, np, block;
-    int cpcm, smd, nthreads, use_iter;
+    int cpcm, smd, nthreads;
     int radii_model; /* staged SCRF Radii model (GDFT_SOLV_RADII_*); 0 keeps the engine default */
     double radii_scale; /* staged SCRF Alpha/OFac scale; 0 keeps RADII_SCALE */
     double a0; /* staged SCRF A0 radii offset in angstrom; 0 keeps the current surface */
@@ -175,7 +175,7 @@ struct gdft_solv {
     double *env, *vnuc, *volt, *volt_work, *charges;
     double *ints; /* (n, n, np) when kept */
     double *ones;
-    /* per-cycle buffers: potential and charges in float32, the symmetrized response and uncached integrals */
+    /* per-cycle buffers: potential, charges, symmetrized response, and uncached integrals */
     double *volt_f, *chg_f, *back, *work;
     void *opt;
     /* Domain-decomposition COSMO / PCM state (active when is_dd != 0) */
@@ -217,13 +217,14 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
     const int nsph = gdft_solv_nsph_eff(s->nsph, natm);
     const int64_t nsrc = (int64_t)natm + s->nextra;
     const int64_t cap = nsrc * LEB_N;
-    double *pts = malloc((size_t)(3 * cap) * sizeof(double)), *sw = malloc((size_t)cap * sizeof(double));
-    int64_t *own = malloc((size_t)cap * sizeof(int64_t));
-    double *radius = malloc((size_t)nsrc * sizeof(double)), *inner = malloc((size_t)nsrc * sizeof(double));
-    double *width = malloc((size_t)nsrc * sizeof(double));
+    const gdft_mark cm = gdft_arena_mark();
+    double *pts = gdft_take((size_t)(3 * cap) * sizeof(double)), *sw = gdft_take((size_t)cap * sizeof(double));
+    int64_t *own = gdft_take((size_t)cap * sizeof(int64_t));
+    double *radius = gdft_take((size_t)nsrc * sizeof(double)), *inner = gdft_take((size_t)nsrc * sizeof(double));
+    double *width = gdft_take((size_t)nsrc * sizeof(double));
     /* extended centers for the switching call only when extra spheres exist; per-point ISWIG exponents */
-    double *xctrs = s->nextra ? malloc((size_t)(3 * nsrc) * sizeof(double)) : NULL;
-    double *expn_full = s->surface ? malloc((size_t)cap * sizeof(double)) : NULL;
+    double *xctrs = s->nextra ? gdft_take((size_t)(3 * nsrc) * sizeof(double)) : NULL;
+    double *expn_full = s->surface ? gdft_take((size_t)cap * sizeof(double)) : NULL;
     int64_t *f_off = NULL, *f_atm = NULL;
     double *f_rat = NULL, *f_curv = NULL;
     int status = !pts || !sw || !own || !radius || !inner || !width
@@ -290,7 +291,7 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
     const int64_t full = npt;
     const double *c_ctrs = s->nextra ? xctrs : s->ctrs;
     if (!status) {
-        f_off = calloc((size_t)(full + 1), sizeof(int64_t));
+        f_off = gdft_take_zeros((size_t)(full + 1) * sizeof(int64_t));
         status = !f_off;
         if (!status) {
             if (!s->surface)
@@ -300,9 +301,9 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
         }
         if (!status) {
             const int64_t f_nnz = f_off[full];
-            f_atm = malloc((size_t)(f_nnz > 0 ? f_nnz : 1) * sizeof(int64_t));
-            f_rat = malloc((size_t)(f_nnz > 0 ? f_nnz : 1) * sizeof(double));
-            f_curv = malloc((size_t)(f_nnz > 0 ? f_nnz : 1) * sizeof(double));
+            f_atm = gdft_take((size_t)(f_nnz > 0 ? f_nnz : 1) * sizeof(int64_t));
+            f_rat = gdft_take((size_t)(f_nnz > 0 ? f_nnz : 1) * sizeof(double));
+            f_curv = gdft_take((size_t)(f_nnz > 0 ? f_nnz : 1) * sizeof(double));
             status = !f_atm || !f_rat || !f_curv;
         }
         if (!status) {
@@ -358,88 +359,44 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
         k++;
     }
     if (!status) s->sw_off[np] = cur_nnz;
-    free(pts), free(sw), free(f_off), free(f_atm), free(f_rat), free(f_curv), free(own), free(radius), free(inner), free(width);
-    free(xctrs), free(expn_full);
+    gdft_arena_free(cm);
     return status ? -1 : 0;
 }
 
 /* S and, for IEFPCM, D and the factored system S - scl / (2 pi) D A S */
-#define _PCM_ITER_NP 1024
-
-static int pcm_solve_sys(const struct gdft_solv *s, int64_t count, double scl, const double *mat_or_lu,
-    const int64_t *piv, double *rhs, int64_t trans) {
-    if (s->use_iter)
-        return gdft_pcm_solve_mf(s->pts, s->nrms, s->expn, s->sw, s->rad, s->areas,
-            s->np, count, s->cpcm, scl, trans, 1e-11, 200, s->nthreads, rhs);
-    return gdft_pcm_solve(s->bl, s->np, count, mat_or_lu, piv, rhs, trans);
-}
-
-static void pcm_apply_op(const struct gdft_solv *s, int64_t count, double scl, int64_t trans, double *vals) {
-    if (s->use_iter)
-        gdft_pcm_apply_mf(s->pts, s->nrms, s->expn, s->rad, s->areas, s->np, count, scl, trans, s->nthreads, vals);
-    else
-        gdft_pcm_apply(s->bl, s->np, count, s->dl, s->areas, scl, trans, vals);
-}
 
 static void pcm_mul_s(const struct gdft_solv *s, int64_t count, const double *x, double alpha, double beta, double *out) {
     const int64_t np = s->np;
-    if (!s->use_iter) {
-        if (count == 1)
-            gdft_pcm_mul(s->bl, np, s->coul, x, alpha, beta, 0, out);
-        else
-            s->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, count, np, np, alpha, x, np, s->coul, np, beta, out, np);
-        return;
-    }
-    const gdft_mark mark = gdft_arena_mark();
-    double *tmp = gdft_take((size_t)np * sizeof(double));
-    for (int64_t c = 0; c < count && tmp; c++) {
-        gdft_pcm_s_matvec(s->pts, s->expn, s->sw, np, s->nthreads, x + c * np, tmp);
-        double *o = out + c * np;
-        for (int64_t p = 0; p < np; p++)
-            o[p] = beta == 0.0 ? alpha * tmp[p] : alpha * tmp[p] + beta * o[p];
-    }
-    gdft_arena_free(mark);
+    if (count == 1)
+        gdft_pcm_mul(s->bl, np, s->coul, x, alpha, beta, 0, out);
+    else
+        s->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, count, np, np, alpha, x, np, s->coul, np, beta, out, np);
 }
 
 static void pcm_mul_d(const struct gdft_solv *s, int64_t count, int64_t trans, const double *x, double alpha, double beta, double *out) {
     const int64_t np = s->np;
-    if (!s->use_iter) {
-        if (count == 1)
-            gdft_pcm_mul(s->bl, np, s->dl, x, alpha, beta, trans, out);
-        else
-            s->bl->dgemm(ROW_MAJOR, NO_TRANS, trans ? NO_TRANS : TRANS, count, np, np, alpha, x, np, s->dl, np, beta, out, np);
-        return;
-    }
-    const gdft_mark mark = gdft_arena_mark();
-    double *tmp = gdft_take((size_t)np * sizeof(double));
-    for (int64_t c = 0; c < count && tmp; c++) {
-        gdft_pcm_d_matvec(s->pts, s->nrms, s->expn, s->rad, np, trans, s->nthreads, x + c * np, tmp);
-        double *o = out + c * np;
-        for (int64_t p = 0; p < np; p++)
-            o[p] = beta == 0.0 ? alpha * tmp[p] : alpha * tmp[p] + beta * o[p];
-    }
-    gdft_arena_free(mark);
+    if (count == 1)
+        gdft_pcm_mul(s->bl, np, s->dl, x, alpha, beta, trans, out);
+    else
+        s->bl->dgemm(ROW_MAJOR, NO_TRANS, trans ? NO_TRANS : TRANS, count, np, np, alpha, x, np, s->dl, np, beta, out, np);
 }
 
 static int surface(struct gdft_solv *s) {
     const int64_t np = s->np;
-    const char *env_it = getenv("GDFT_PCM_ITER");
-    s->use_iter = (np >= _PCM_ITER_NP) || (env_it && env_it[0] == '1');
-    if (s->use_iter)
-        return 0;
+    const gdft_mark sm = gdft_arena_mark();
     s->coul = malloc((size_t)(np * np) * sizeof(double)), s->lu = malloc((size_t)(np * np) * sizeof(double));
     s->dl = s->cpcm ? NULL : malloc((size_t)(np * np) * sizeof(double));
     s->piv = malloc((size_t)np * sizeof(int64_t));
-    double *sys = s->cpcm ? NULL : malloc((size_t)(np * np) * sizeof(double));
+    double *sys = s->cpcm ? NULL : gdft_take((size_t)(np * np) * sizeof(double));
     if (!s->coul || !s->lu || !s->piv || (!s->cpcm && (!s->dl || !sys)))
-        return free(sys), -1;
+        return gdft_arena_free(sm), -1;
     gdft_coul_op(s->pts, s->expn, s->sw, np, s->nthreads, s->coul);
     if (!s->cpcm) {
         gdft_dl_op(s->pts, s->nrms, s->expn, s->rad, np, s->nthreads, s->dl);
         gdft_pcm_system(s->bl, np, s->coul, s->dl, s->areas, s->scl / (2.0 * (double)M_PI), sys);
     }
     const int status = gdft_pcm_fac(s->bl, np, s->cpcm ? s->coul : sys, s->lu, s->piv);
-    free(sys);
+    gdft_arena_free(sm);
     return status ? -1 : 0;
 }
 
@@ -494,7 +451,8 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
     const int lmax = 6, nlm = (lmax + 1) * (lmax + 1);
     const double eta = 0.1;
     const int ngrid = LEBC_N;
-    double *rad = malloc((size_t)natm * sizeof(double));
+    const gdft_mark dom = gdft_arena_mark();
+    double *rad = gdft_take((size_t)natm * sizeof(double));
     double pts_1sph[3 * LEBC_N], wts_1sph[LEBC_N];
     if (!rad)
         return -1;
@@ -502,7 +460,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
     for (int a = 0; a < natm; a++) {
         const int z = m->z[a];
         if (z < 1 || z > 102) {
-            free(rad);
+            gdft_arena_free(dom);
             return -1;
         }
         if (radii_dflt)
@@ -518,7 +476,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
         wts_1sph[k] = LEBC[k][3];
     }
     if (gdft_ddcosmo_init(&s->dd, natm, s->ctrs, rad, lmax, eta, ngrid, pts_1sph, wts_1sph, s->is_ddpcm, s->nthreads)) {
-        free(rad);
+        gdft_arena_free(dom);
         return -1;
     }
 
@@ -528,7 +486,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
         for (int k = 0; k < ngrid; k++)
             np += (s->dd.ui[a * ngrid + k] > 0.0);
     if (np == 0) {
-        free(rad);
+        gdft_arena_free(dom);
         return -1;
     }
     s->np = np;
@@ -539,7 +497,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
     s->dd_X = calloc((size_t)(natm * nlm), sizeof(double));
     s->dd_S = calloc((size_t)(natm * nlm), sizeof(double));
     if (!s->pts || !s->expn || !s->own || !s->dd_gidx || !s->dd_X || !s->dd_S) {
-        free(rad);
+        gdft_arena_free(dom);
         return -1;
     }
     for (int a = 0, p = 0; a < natm; a++) {
@@ -555,7 +513,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
         }
     }
     if (charges_basis(s, job, m)) {
-        free(rad);
+        gdft_arena_free(dom);
         return -1;
     }
 
@@ -573,7 +531,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
     s->volt_f = malloc((size_t)np * sizeof(double));
     s->chg_f = malloc((size_t)np * sizeof(double));
     if (!s->ones || !s->vnuc || !s->volt || !s->volt_work || !s->charges || !s->volt_f || !s->chg_f) {
-        free(rad);
+        gdft_arena_free(dom);
         return -1;
     }
     for (int64_t e = 0; e < m->nbas * m->nbas + np; e++)
@@ -596,16 +554,16 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
     }
     s->work = s->ints ? NULL : malloc((size_t)(nn * s->block) * sizeof(double));
     if (!s->ints && !s->work) {
-        free(rad);
+        gdft_arena_free(dom);
         return -1;
     }
 
     /* Build atomic Becke-partitioned quadrature grid for solute multipole Psi and Fock V1. */
     const double ln2 = log(2.0);
     const int nang_becke = LEB_N;
-    int64_t *raw_off = malloc((size_t)(natm + 1) * sizeof(int64_t));
+    int64_t *raw_off = gdft_take((size_t)(natm + 1) * sizeof(int64_t));
     if (!raw_off) {
-        free(rad);
+        gdft_arena_free(dom);
         return -1;
     }
     raw_off[0] = 0;
@@ -614,14 +572,14 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
         raw_off[a + 1] = raw_off[a] + (int64_t)nrad * (int64_t)nang_becke;
     }
     const int64_t np_raw = raw_off[natm];
-    double *raw_pts = malloc((size_t)(3 * np_raw) * sizeof(double));
-    double *raw_wts = malloc((size_t)np_raw * sizeof(double));
-    int64_t *raw_own = malloc((size_t)np_raw * sizeof(int64_t));
-    double *becke_w = malloc((size_t)np_raw * sizeof(double));
+    double *raw_pts = gdft_take((size_t)(3 * np_raw) * sizeof(double));
+    double *raw_wts = gdft_take((size_t)np_raw * sizeof(double));
+    int64_t *raw_own = gdft_take((size_t)np_raw * sizeof(int64_t));
+    double *becke_w = gdft_take((size_t)np_raw * sizeof(double));
     s->dd_inv_dist = calloc((size_t)(natm * natm), sizeof(double));
     s->dd_adj = calloc((size_t)(natm * natm), sizeof(double));
     if (!raw_pts || !raw_wts || !raw_own || !becke_w || !s->dd_inv_dist || !s->dd_adj) {
-        free(rad), free(raw_off), free(raw_pts), free(raw_wts), free(raw_own), free(becke_w);
+        gdft_arena_free(dom);
         return -1;
     }
     for (int a = 0; a < natm; a++) {
@@ -670,7 +628,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
 
     s->dd_atom_off = calloc((size_t)(natm + 1), sizeof(int64_t));
     if (!s->dd_atom_off) {
-        free(rad), free(raw_off), free(raw_pts), free(raw_wts), free(raw_own), free(becke_w);
+        gdft_arena_free(dom);
         return -1;
     }
     int64_t ng = 0;
@@ -688,7 +646,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
     s->dd_gown = malloc((size_t)ng * sizeof(int64_t));
     s->dd_fac_pol = malloc((size_t)(ng * nlm) * sizeof(double));
     if (!s->dd_gpts || !s->dd_gpts_aos || !s->dd_gwts || !s->dd_grad_wts || !s->dd_gown || !s->dd_fac_pol) {
-        free(rad), free(raw_off), free(raw_pts), free(raw_wts), free(raw_own), free(becke_w);
+        gdft_arena_free(dom);
         return -1;
     }
     for (int a = 0, dst = 0; a < natm; a++) {
@@ -737,11 +695,11 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
             dst++;
         }
     }
-    free(rad), free(raw_off), free(raw_pts), free(raw_wts), free(raw_own), free(becke_w);
+    gdft_arena_free(dom);
 
     /* Cache AO values on the atomic grid when it fits in half of INT_BYTES. */
     if (s->n * ng * (int64_t)sizeof(double) <= INT_BYTES / 2) {
-        int64_t *all_sh = malloc((size_t)m->nbas * sizeof(int64_t));
+        int64_t *all_sh = gdft_take((size_t)m->nbas * sizeof(int64_t));
         s->dd_ao = malloc((size_t)(s->n * ng) * sizeof(double));
         if (all_sh && s->dd_ao) {
             for (int64_t sh = 0; sh < m->nbas; sh++)
@@ -754,7 +712,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
             free(s->dd_ao);
             s->dd_ao = NULL;
         }
-        free(all_sh);
+        gdft_arena_free(dom);
     }
     return 0;
 }
@@ -765,17 +723,18 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
     const int nlm = s->dd.nlm, ngrid = s->dd.ngrid;
     const int64_t ndim = natm * (int64_t)nlm;
 
-    double *phi = calloc((size_t)ndim, sizeof(double));
-    double *phi_eff = malloc((size_t)ndim * sizeof(double));
-    double *X = malloc((size_t)ndim * sizeof(double));
-    double *psi = calloc((size_t)ndim, sizeof(double));
-    double *S = malloc((size_t)ndim * sizeof(double));
-    double *S_eff = malloc((size_t)ndim * sizeof(double));
-    double *xi = calloc((size_t)np, sizeof(double));
-    double *v1 = calloc((size_t)nn, sizeof(double));
-    double *tmp = malloc((size_t)(nn > np ? nn : np) * sizeof(double));
+    const gdft_mark dm = gdft_arena_mark();
+    double *phi = gdft_take_zeros((size_t)ndim * sizeof(double));
+    double *phi_eff = gdft_take((size_t)ndim * sizeof(double));
+    double *X = gdft_take((size_t)ndim * sizeof(double));
+    double *psi = gdft_take_zeros((size_t)ndim * sizeof(double));
+    double *S = gdft_take((size_t)ndim * sizeof(double));
+    double *S_eff = gdft_take((size_t)ndim * sizeof(double));
+    double *xi = gdft_take_zeros((size_t)np * sizeof(double));
+    double *v1 = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *tmp = gdft_take((size_t)(nn > np ? nn : np) * sizeof(double));
     if (!phi || !phi_eff || !X || !psi || !S || !S_eff || !xi || !v1 || !tmp) {
-        free(phi), free(phi_eff), free(X), free(psi), free(S), free(S_eff), free(xi), free(v1), free(tmp);
+        gdft_arena_free(dm);
         return -1;
     }
 
@@ -820,10 +779,10 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
                 psi[a * nlm] = s4pi * s->chg[a] / s->dd.rad[a];
         }
         const int64_t bmax = s->dd_ao ? ng : (ng < 4096 ? ng : 4096);
-        double *ao_blk = s->dd_ao ? NULL : malloc((size_t)(n * bmax) * sizeof(double));
-        double *dao_d = malloc((size_t)(n * bmax) * sizeof(double));
-        double *wao = malloc((size_t)(n * bmax) * sizeof(double));
-        int64_t *all_sh = s->dd_ao ? NULL : malloc((size_t)m->nbas * sizeof(int64_t));
+        double *ao_blk = s->dd_ao ? NULL : gdft_take((size_t)(n * bmax) * sizeof(double));
+        double *dao_d = gdft_take((size_t)(n * bmax) * sizeof(double));
+        double *wao = gdft_take((size_t)(n * bmax) * sizeof(double));
+        int64_t *all_sh = s->dd_ao ? NULL : gdft_take((size_t)m->nbas * sizeof(int64_t));
         if ((!s->dd_ao && (!ao_blk || !all_sh)) || !dao_d || !wao) {
             status = -1;
         } else {
@@ -836,7 +795,8 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
                 if (s->dd_ao) {
                     ao = s->dd_ao; /* full (n, ng) with g0 == 0, nb == ng */
                 } else {
-                    double *pts_b = malloc((size_t)(3 * nb) * sizeof(double));
+                    const gdft_mark pm = gdft_arena_mark();
+                    double *pts_b = gdft_take((size_t)(3 * nb) * sizeof(double));
                     if (!pts_b) {
                         status = -1;
                         break;
@@ -845,7 +805,7 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
                     memcpy(pts_b + 1 * nb, s->dd_gpts + 1 * ng + g0, (size_t)nb * sizeof(double));
                     memcpy(pts_b + 2 * nb, s->dd_gpts + 2 * ng + g0, (size_t)nb * sizeof(double));
                     status = gdft_xc_bas_eval(&m->xc_basis, pts_b, nb, 64, 0, all_sh, m->nbas, n, s->nthreads, ao_blk);
-                    free(pts_b);
+                    gdft_arena_free(pm);
                     if (status)
                         break;
                     ao = ao_blk;
@@ -876,7 +836,7 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
                 s->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nb, -1.0, ao, nb, wao, nb, 1.0, v1, n);
             }
         }
-        free(ao_blk), free(dao_d), free(wao), free(all_sh);
+        /* released with dm */
     }
 
     /* 5) Solve adjoint L^T S = Psi (and apply A_ratio^T for ddPCM). */
@@ -930,7 +890,7 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
 
     if (prev_thr > 0)
         s->bl->set_threads(prev_thr);
-    free(phi), free(phi_eff), free(X), free(psi), free(S), free(S_eff), free(xi), free(v1), free(tmp);
+    gdft_arena_free(dm);
     return status ? -1 : 0;
 }
 
@@ -945,12 +905,13 @@ static int dd_grad(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     gdft_ddcosmo_grad_L(&s->dd, s->dd_S, s->dd_X, half_f, grad);
 
     /* 2) +0.5 * f(eps) * S . dPhi/dR: switching weight ui derivative + nuclear/electronic potential derivatives. */
-    double *v_full = calloc((size_t)(natm * ngrid), sizeof(double));
-    double *nuc_atom = calloc((size_t)(3 * natm), sizeof(double));
-    double *nuc_pt = calloc((size_t)(3 * np), sizeof(double));
-    double *elec_tot = calloc((size_t)(3 * natm), sizeof(double));
+    const gdft_mark gm = gdft_arena_mark();
+    double *v_full = gdft_take_zeros((size_t)(natm * ngrid) * sizeof(double));
+    double *nuc_atom = gdft_take_zeros((size_t)(3 * natm) * sizeof(double));
+    double *nuc_pt = gdft_take_zeros((size_t)(3 * np) * sizeof(double));
+    double *elec_tot = gdft_take_zeros((size_t)(3 * natm) * sizeof(double));
     if (!v_full || !nuc_atom || !nuc_pt || !elec_tot) {
-        free(v_full), free(nuc_atom), free(nuc_pt), free(elec_tot);
+        gdft_arena_free(gm);
         return -1;
     }
     for (int64_t p = 0; p < np; p++)
@@ -968,20 +929,21 @@ static int dd_grad(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
         for (int64_t e = 0; e < 3 * natm; e++)
             grad[e] += nuc_atom[e] + elec_tot[e];
     }
-    free(v_full), free(nuc_atom), free(nuc_pt), free(elec_tot);
-    if (status)
+    if (status) {
+        gdft_arena_free(gm);
         return -1;
+    }
 
     /* 3) +0.5 * f(eps) * dPsi/dR . X: Becke weight derivative (moving-grid-point TI) + AO derivative on atomic grid. */
     const int64_t bmax = ng < 4096 ? ng : 4096;
-    double *becke_vals = calloc((size_t)bmax, sizeof(double));
-    double *becke_dw = malloc((size_t)(3 * natm * bmax) * sizeof(double));
-    double *ao_d1 = malloc((size_t)(4 * n * bmax) * sizeof(double));
-    double *dao_d = malloc((size_t)(n * bmax) * sizeof(double));
-    double *pts_b = malloc((size_t)(3 * bmax) * sizeof(double));
-    int64_t *all_sh = malloc((size_t)m->nbas * sizeof(int64_t));
+    double *becke_vals = gdft_take_zeros((size_t)bmax * sizeof(double));
+    double *becke_dw = gdft_take((size_t)(3 * natm * bmax) * sizeof(double));
+    double *ao_d1 = gdft_take((size_t)(4 * n * bmax) * sizeof(double));
+    double *dao_d = gdft_take((size_t)(n * bmax) * sizeof(double));
+    double *pts_b = gdft_take((size_t)(3 * bmax) * sizeof(double));
+    int64_t *all_sh = gdft_take((size_t)m->nbas * sizeof(int64_t));
     if (!becke_vals || !becke_dw || !ao_d1 || !dao_d || !pts_b || !all_sh) {
-        free(becke_vals), free(becke_dw), free(ao_d1), free(dao_d), free(pts_b), free(all_sh);
+        gdft_arena_free(gm);
         return -1;
     }
     for (int64_t sh = 0; sh < m->nbas; sh++)
@@ -1042,7 +1004,7 @@ static int dd_grad(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
             }
         }
     }
-    free(becke_vals), free(becke_dw), free(ao_d1), free(dao_d), free(pts_b), free(all_sh);
+    gdft_arena_free(gm);
     return status ? -1 : 0;
 }
 
@@ -1100,19 +1062,12 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
         s->ones = malloc((size_t)(m->nbas * m->nbas + np) * sizeof(double));
         s->vnuc = malloc((size_t)np * sizeof(double)), s->volt = malloc((size_t)np * sizeof(double));
         s->volt_work = malloc((size_t)np * sizeof(double)), s->charges = malloc((size_t)np * sizeof(double));
-        double *vnuc = malloc((size_t)np * sizeof(double));
-        status = !s->ones || !s->vnuc || !s->volt || !s->volt_work || !s->charges || !vnuc;
+        status = !s->ones || !s->vnuc || !s->volt || !s->volt_work || !s->charges;
         if (!status) {
             for (int64_t e = 0; e < m->nbas * m->nbas + np; e++)
                 s->ones[e] = 1.0;
-            if (s->is_dd && natm >= 32)
-        gdft_ddcosmo_fmm_pot(s->ctrs, s->chg, natm, s->pts, np, s->nthreads, vnuc);
-    else
-        gdft_nuc_vpot(s->pts, s->expn, s->ctrs, s->chg, np, natm, s->nthreads, vnuc);
-            for (int64_t p = 0; p < np; p++)
-                s->vnuc[p] = (double)vnuc[p];
+            gdft_nuc_vpot(s->pts, s->expn, s->ctrs, s->chg, np, natm, s->nthreads, s->vnuc);
         }
-        free(vnuc);
         if (!status && s->block == np && nn * np * (int64_t)sizeof(double) <= INT_BYTES) {
             s->ints = malloc((size_t)(nn * np) * sizeof(double));
             if (s->ints)
@@ -1138,15 +1093,15 @@ static int respond_with(const struct gdft_solv *s, double scl, const double *lu,
     if (s->cpcm) {
         for (int64_t p = 0; p < np; p++)
             charges[p] = -scl * volt[p];
-        return pcm_solve_sys(s, 1, scl, lu, piv, charges, 0);
+        return gdft_pcm_solve(s->bl, s->np, 1, lu, piv, charges, 0);
     }
     double *back = s->back;
     memcpy(charges, volt, (size_t)np * sizeof(double));
-    pcm_apply_op(s, 1, scl, 0, charges);
+    gdft_pcm_apply(s->bl, s->np, 1, s->dl, s->areas, scl, 0, charges);
     memcpy(back, volt, (size_t)np * sizeof(double));
-    int status = pcm_solve_sys(s, 1, scl, lu, piv, charges, 0);
-    status |= pcm_solve_sys(s, 1, scl, lu, piv, back, 1);
-    pcm_apply_op(s, 1, scl, 1, back);
+    int status = gdft_pcm_solve(s->bl, s->np, 1, lu, piv, charges, 0);
+    status |= gdft_pcm_solve(s->bl, s->np, 1, lu, piv, back, 1);
+    gdft_pcm_apply(s->bl, s->np, 1, s->dl, s->areas, scl, 1, back);
     for (int64_t p = 0; p < np; p++)
         charges[p] = 0.5 * (charges[p] + back[p]);
     return status ? -1 : 0;
@@ -1162,49 +1117,35 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     if (s->is_dd)
         return dd_fock_core(s, m, dens, 1, s->eps, s->scl, fock, energy, 0);
     const int64_t n = s->n, nn = n * n, np = s->np;
-    double *work = s->work, *volt = s->volt_f, *chg = s->chg_f;
-    double *dens_f = malloc((size_t)nn * sizeof(double));
-    double *tmp_f = malloc((size_t)(nn > np ? nn : np) * sizeof(double));
-    int status = !dens_f || !tmp_f;
-    for (int64_t e = 0; e < nn && !status; e++)
-        dens_f[e] = (double)dens[e];
+    double *work = s->work;
     const int prev_thr = (s->bl->get_threads && s->nthreads > 1) ? s->bl->get_threads() : 0;
     if (prev_thr > 0)
         s->bl->set_threads(s->nthreads);
-    for (int64_t p0 = 0; p0 < np && !status; p0 += s->block) {
+    memcpy(s->volt, s->vnuc, (size_t)np * sizeof(double));
+    for (int64_t p0 = 0; p0 < np; p0 += s->block) {
         const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
         const double *ints = s->ints;
         if (!ints)
             surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
-        s->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, 1, nn, -1.0, ints, nb, dens_f, 1, 0.0, tmp_f, 1);
-        double *restrict out = s->volt + p0;
-        for (int64_t p = 0; p < nb; p++)
-            out[p] = s->vnuc[p0 + p] + (double)tmp_f[p];
+        s->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, 1, nn, -1.0, ints, nb, dens, 1, 1.0, s->volt + p0, 1);
     }
-    for (int64_t p = 0; p < np && !status; p++)
-        volt[p] = (double)s->volt[p];
-    status = status || respond(s, volt, chg);
-    double sum = 0.0;
-    for (int64_t p = 0; p < np && !status; p++)
-        s->charges[p] = (double)chg[p], sum += s->volt[p] * s->charges[p];
-    if (!status)
+    int status = respond(s, s->volt, s->charges);
+    if (!status) {
+        double sum = 0.0;
+        for (int64_t p = 0; p < np; p++)
+            sum += s->volt[p] * s->charges[p];
         *energy = 0.5 * sum;
-    for (int64_t p0 = 0; p0 < np && !status; p0 += s->block) {
-        const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
-        const double *ints = s->ints;
-        if (!ints)
-            surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
-        s->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nn, 1, nb, -1.0, ints, nb, chg + p0, 1, 0.0, tmp_f, 1);
-        if (p0 == 0)
-            for (int64_t e = 0; e < nn; e++)
-                fock[e] = (double)tmp_f[e];
-        else
-            for (int64_t e = 0; e < nn; e++)
-                fock[e] += (double)tmp_f[e];
+        for (int64_t p0 = 0; p0 < np; p0 += s->block) {
+            const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
+            const double *ints = s->ints;
+            if (!ints)
+                surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
+            s->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nn, 1, nb, -1.0, ints, nb, s->charges + p0, 1,
+                p0 == 0 ? 0.0 : 1.0, fock, 1);
+        }
     }
     if (prev_thr > 0)
         s->bl->set_threads(prev_thr);
-    free(dens_f), free(tmp_f);
     return status ? -1 : 0;
 }
 
@@ -1224,18 +1165,20 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
         return 0;
     }
     const int64_t n = s->n, nn = n * n, np = s->np;
-    if (noneq && !s->cpcm && !s->use_iter && !s->lu_inf) {
-        double *sys = malloc((size_t)(np * np) * sizeof(double));
+    if (noneq && !s->cpcm && !s->lu_inf) {
+        const gdft_mark rm = gdft_arena_mark();
+        double *sys = gdft_take((size_t)(np * np) * sizeof(double));
         s->lu_inf = malloc((size_t)(np * np) * sizeof(double));
         s->piv_inf = malloc((size_t)np * sizeof(int64_t));
         if (!sys || !s->lu_inf || !s->piv_inf) {
-            free(sys), free(s->lu_inf), free(s->piv_inf);
+            gdft_arena_free(rm);
+            free(s->lu_inf), free(s->piv_inf);
             s->lu_inf = NULL, s->piv_inf = NULL;
             return -1;
         }
         gdft_pcm_system(s->bl, np, s->coul, s->dl, s->areas, s->scl_inf / (2.0 * (double)M_PI), sys);
         const int fail = gdft_pcm_fac(s->bl, np, sys, s->lu_inf, s->piv_inf);
-        free(sys);
+        gdft_arena_free(rm);
         if (fail)
             return -1;
     }
@@ -1305,11 +1248,12 @@ static int ints_grad(const struct gdft_solv *s, const gdft_mol *m, const double 
     int64_t block = s->block / 3;
     if (block < 1)
         block = 1;
-    double *work = malloc((size_t)(3 * nn * block) * sizeof(double));
-    double *pts = calloc((size_t)(3 * np), sizeof(double)), *fns = calloc((size_t)(3 * n), sizeof(double));
+    const gdft_mark im = gdft_arena_mark();
+    double *work = gdft_take((size_t)(3 * nn * block) * sizeof(double));
+    double *pts = gdft_take_zeros((size_t)(3 * np) * sizeof(double)), *fns = gdft_take_zeros((size_t)(3 * n) * sizeof(double));
     void *opt = NULL;
     if (!work || !pts || !fns)
-        return free(work), free(pts), free(fns), -1;
+        return gdft_arena_free(im), -1;
     const int natm = m->natm + (int)np;
     s->ci->opt_iperi3c(&opt, s->atm, natm, s->bas, (int)s->nsh, s->env);
     for (int64_t p0 = 0; p0 < np; p0 += block) {
@@ -1341,7 +1285,7 @@ static int ints_grad(const struct gdft_solv *s, const gdft_mol *m, const double 
             if (s->own[p] >= 0)
                 grad[3 * s->own[p] + x] -= 2.0 * chg[p] * pts[x * np + p];
     }
-    free(work), free(pts), free(fns);
+    gdft_arena_free(im);
     return 0;
 }
 
@@ -1350,9 +1294,10 @@ static int operator_grad_pair(const struct gdft_solv *s, double scale, double sc
     const double *v1, const double *q1, const double *v2, const double *q2, double *pt_rows,
     double *atom_rows) {
     const int64_t np = s->np;
-    double *buf = calloc((size_t)(6 * np), sizeof(double)), *rows = malloc((size_t)(3 * np) * sizeof(double));
+    const gdft_mark om = gdft_arena_mark();
+    double *buf = gdft_take_zeros((size_t)(6 * np) * sizeof(double)), *rows = gdft_take((size_t)(3 * np) * sizeof(double));
     if (!buf || !rows)
-        return free(buf), free(rows), -1;
+        return gdft_arena_free(om), -1;
     double *first = buf, *wtd = buf + np, *second = buf + 2 * np;
     int status = 0;
     if (s->cpcm) {
@@ -1365,10 +1310,10 @@ static int operator_grad_pair(const struct gdft_solv *s, double scale, double sc
         double *adj = buf + 3 * np, *left = buf + 4 * np, *sq = buf + 5 * np;
         const double fac = scl / (2.0 * (double)M_PI);
         memcpy(second, v2, (size_t)np * sizeof(double));
-        pcm_apply_op(s, 1, scl, 0, second);
-        status = pcm_solve_sys(s, 1, scl, lu, piv, second, 0);
+        gdft_pcm_apply(s->bl, s->np, 1, s->dl, s->areas, scl, 0, second);
+        status = gdft_pcm_solve(s->bl, s->np, 1, lu, piv, second, 0);
         memcpy(adj, v1, (size_t)np * sizeof(double));
-        status |= pcm_solve_sys(s, 1, scl, lu, piv, adj, 1);
+        status |= gdft_pcm_solve(s->bl, s->np, 1, lu, piv, adj, 1);
         pcm_mul_d(s, 1, 1, adj, 1.0, 0.0, left);
         pcm_mul_s(s, 1, second, 1.0, 0.0, sq);
         for (int64_t p = 0; p < np; p++) {
@@ -1376,7 +1321,7 @@ static int operator_grad_pair(const struct gdft_solv *s, double scale, double sc
             first[p] = scale * (fac * s->areas[p] * left[p] - adj[p]);
         }
         gdft_coul_frc(s->pts, s->expn, first, second, np, s->nthreads, pt_rows);
-        double *half = malloc((size_t)(2 * np) * sizeof(double));
+        double *half = gdft_take((size_t)(2 * np) * sizeof(double));
         status |= !half;
         if (half) {
             for (int64_t p = 0; p < np; p++)
@@ -1385,13 +1330,13 @@ static int operator_grad_pair(const struct gdft_solv *s, double scale, double sc
             for (int64_t e = 0; e < 3 * np; e++)
                 pt_rows[e] += rows[e];
         }
-        free(half);
+        /* released with om */
         for (int64_t p = 0; p < np; p++)
             wtd[p] = (first[p] * second[p] * s->diag_slope[p] + scale * fac * left[p] * sq[p] * s->area_slope[p]) * s->sw[p];
     }
     if (!status)
         gdft_sw_grad_sparse(s->pts, s->own, s->ctrs, wtd, s->sw_off, s->sw_atm, s->sw_rat, np, s->natm, atom_rows);
-    free(buf), free(rows);
+    gdft_arena_free(om);
     return status ? -1 : 0;
 }
 
@@ -1406,8 +1351,9 @@ int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     if (s->is_dd)
         return dd_grad(s, m, dens, grad);
     const int64_t np = s->np, natm = s->natm;
-    double *volt = malloc((size_t)np * sizeof(double)), *chg = malloc((size_t)np * sizeof(double));
-    double *pt_rows = calloc((size_t)(9 * np), sizeof(double)), *atom_rows = calloc((size_t)(9 * natm), sizeof(double));
+    const gdft_mark gm = gdft_arena_mark();
+    double *volt = gdft_take((size_t)np * sizeof(double)), *chg = gdft_take((size_t)np * sizeof(double));
+    double *pt_rows = gdft_take_zeros((size_t)(9 * np) * sizeof(double)), *atom_rows = gdft_take_zeros((size_t)(9 * natm) * sizeof(double));
     int status = !volt || !chg || !pt_rows || !atom_rows;
     if (!status) {
         for (int64_t p = 0; p < np; p++)
@@ -1424,7 +1370,7 @@ int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
         for (int64_t e = 0; e < 3 * natm && !status; e++)
             grad[e] += (double)(total[e] + atom_rows[e] + nuc_atom[e]);
     }
-    free(volt), free(chg), free(pt_rows), free(atom_rows);
+    gdft_arena_free(gm);
     return status ? -1 : 0;
 }
 
@@ -1469,9 +1415,10 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const double *d0
     int triplet, double *grad) {
     GDFT_SPAN_FN("drv");
     const int64_t np = s->np, natm = s->natm;
-    double *v0 = malloc((size_t)np * sizeof(double)), *q0 = malloc((size_t)np * sizeof(double));
-    double *vd = malloc((size_t)np * sizeof(double)), *qd = malloc((size_t)np * sizeof(double));
-    double *pt = calloc((size_t)(9 * np), sizeof(double)), *at = calloc((size_t)(9 * natm), sizeof(double));
+    const gdft_mark rm = gdft_arena_mark();
+    double *v0 = gdft_take((size_t)np * sizeof(double)), *q0 = gdft_take((size_t)np * sizeof(double));
+    double *vd = gdft_take((size_t)np * sizeof(double)), *qd = gdft_take((size_t)np * sizeof(double));
+    double *pt = gdft_take_zeros((size_t)(9 * np) * sizeof(double)), *at = gdft_take_zeros((size_t)(9 * natm) * sizeof(double));
     int status = !v0 || !q0 || !vd || !qd || !pt || !at;
     if (!status) {
         /* ground-state cavity field (v0, q0) paired with relaxed difference density (vd, qd) */
@@ -1481,13 +1428,13 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const double *d0
         status = respond(s, vd, qd);
         if (!status) {
             gdft_nuc_frc(s->pts, s->expn, s->ctrs, s->chg, qd, np, natm, at + 3 * natm, pt + 3 * np);
-            double *pt_t = calloc((size_t)(3 * np), sizeof(double)), *at_t = calloc((size_t)(3 * natm), sizeof(double));
+            double *pt_t = gdft_take_zeros((size_t)(3 * np) * sizeof(double)), *at_t = gdft_take_zeros((size_t)(3 * natm) * sizeof(double));
             status = !pt_t || !at_t || operator_grad_pair(s, 0.5, s->scl, s->lu, s->piv, v0, q0, vd, qd, pt, at) || operator_grad_pair(s, 0.5, s->scl, s->lu, s->piv, vd, qd, v0, q0, pt_t, at_t) || ints_grad(s, m, diff, q0, at + 6 * natm) || ints_grad(s, m, d0, qd, at + 6 * natm);
             for (int64_t e = 0; e < 3 * np && !status; e++)
                 pt[e] += pt_t[e];
             for (int64_t e = 0; e < 3 * natm && !status; e++)
                 at[e] += at_t[e];
-            free(pt_t), free(at_t);
+            /* released with rm */
         }
         for (int64_t p = 0; p < np && !status; p++)
             if (s->own[p] < 0)
@@ -1505,8 +1452,8 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const double *d0
             elec_volt(s, m, sym, vd);
             status = respond_with(s, scl, lu, piv, vd, qd);
             if (!status) {
-                double *pt2 = calloc((size_t)(3 * np), sizeof(double)), *at2 = calloc((size_t)(3 * natm), sizeof(double));
-                double *tgrad = calloc((size_t)(3 * natm), sizeof(double));
+                double *pt2 = gdft_take_zeros((size_t)(3 * np) * sizeof(double)), *at2 = gdft_take_zeros((size_t)(3 * natm) * sizeof(double));
+                double *tgrad = gdft_take_zeros((size_t)(3 * natm) * sizeof(double));
                 if (!pt2 || !at2 || !tgrad)
                     status = -1;
                 else {
@@ -1520,11 +1467,11 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const double *d0
                     for (int64_t e = 0; e < 3 * natm && !status; e++)
                         grad[e] += (double)(tgrad[e] + at2[e]);
                 }
-                free(pt2), free(at2), free(tgrad);
+                /* released with rm */
             }
         }
     }
-    free(v0), free(q0), free(vd), free(qd), free(pt), free(at);
+    gdft_arena_free(rm);
     return status ? -1 : 0;
 }
 
@@ -1540,9 +1487,10 @@ static int ints_hess_parts(const struct gdft_solv *s, const gdft_mol *m, const d
     int64_t blk1 = s->block / 3;
     if (blk1 < 1)
         blk1 = 1;
-    double *work = malloc((size_t)(3 * nn * blk1) * sizeof(double));
+    const gdft_mark hm = gdft_arena_mark();
+    double *work = gdft_take((size_t)(3 * nn * blk1) * sizeof(double));
     if (!work)
-        return -1;
+        return gdft_arena_free(hm), -1;
     void *opt = NULL;
     s->ci->opt_iperi3c(&opt, s->atm, n_all, s->bas, (int)s->nsh, s->env);
     for (int64_t p0 = 0; p0 < np; p0 += blk1) {
@@ -1584,7 +1532,7 @@ static int ints_hess_parts(const struct gdft_solv *s, const gdft_mol *m, const d
         }
     }
     s->ci->opt_del(&opt);
-    free(work);
+    gdft_arena_free(hm);
 
     if (!hess)
         return 0;
@@ -1629,10 +1577,11 @@ static int ints_hess_parts(const struct gdft_solv *s, const gdft_mol *m, const d
     int64_t blk2 = s->block / 9;
     if (blk2 < 1)
         blk2 = 1;
-    double *w_ipip = malloc((size_t)(9 * nn * blk2) * sizeof(double));
-    double *w_ipvip = malloc((size_t)(9 * nn * blk2) * sizeof(double));
+    const gdft_mark hm2 = gdft_arena_mark();
+    double *w_ipip = gdft_take((size_t)(9 * nn * blk2) * sizeof(double));
+    double *w_ipvip = gdft_take((size_t)(9 * nn * blk2) * sizeof(double));
     if (!w_ipip || !w_ipvip) {
-        free(w_ipip), free(w_ipvip);
+        gdft_arena_free(hm2);
         return -1;
     }
     for (int64_t p0 = 0; p0 < np; p0 += blk2) {
@@ -1675,7 +1624,7 @@ static int ints_hess_parts(const struct gdft_solv *s, const gdft_mol *m, const d
             }
         }
     }
-    free(w_ipip), free(w_ipvip);
+    gdft_arena_free(hm2);
     return 0;
 }
 
@@ -1688,6 +1637,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
     const int64_t n = m->nao, nn = n * n;
 
     struct gdft_solv *s = gdft_solv_open(job, m);
+    const gdft_mark hmark = gdft_arena_mark();
     if (!s)
         return -1;
     if (s->is_dd) {
@@ -1698,31 +1648,29 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
         const int nlm = s->dd.nlm, ngrid = s->dd.ngrid;
         const int64_t ndim = (int64_t)natm * (int64_t)nlm;
         const int64_t hh_sz_dd = (int64_t)natm * natm * 9;
-        double *dens_d = calloc((size_t)nn, sizeof(double));
-        double *f0 = calloc((size_t)nn, sizeof(double));
+        double *dens_d = gdft_take_zeros(((size_t)nn) * sizeof(double));
+        double *f0 = gdft_take_zeros(((size_t)nn) * sizeof(double));
         if (!dens_d || !f0) {
-            free(dens_d), free(f0), gdft_solv_close(s);
+            gdft_arena_free(hmark); gdft_solv_close(s);
             return -1;
         }
         for (int64_t e = 0; e < nn; e++)
             dens_d[e] = (double)dens[e];
         double e_solv = 0.0;
         int st = gdft_solv_fock(s, m, dens_d, f0, &e_solv);
-        free(dens_d), free(f0);
         if (st || !s->ci->eri3c_ipip || !s->ci->eri3c_ipvip) {
-            gdft_solv_close(s);
+            gdft_arena_free(hmark); gdft_solv_close(s);
             return st ? -1 : 0;
         }
-        double *q0 = calloc((size_t)np_dd, sizeof(double));
-        double *v1 = calloc((size_t)(nx * np_dd), sizeof(double));
-        double *q1 = calloc((size_t)(nx * np_dd), sizeof(double));
-        double *htmp = calloc((size_t)hh_sz_dd, sizeof(double));
-        double *phi_x = calloc((size_t)ndim, sizeof(double));
-        double *phi_eff = calloc((size_t)ndim, sizeof(double));
-        double *X_x = calloc((size_t)ndim, sizeof(double));
+        double *q0 = gdft_take_zeros(((size_t)np_dd) * sizeof(double));
+        double *v1 = gdft_take_zeros(((size_t)(nx * np_dd)) * sizeof(double));
+        double *q1 = gdft_take_zeros(((size_t)(nx * np_dd)) * sizeof(double));
+        double *htmp = gdft_take_zeros(((size_t)hh_sz_dd) * sizeof(double));
+        double *phi_x = gdft_take_zeros(((size_t)ndim) * sizeof(double));
+        double *phi_eff = gdft_take_zeros(((size_t)ndim) * sizeof(double));
+        double *X_x = gdft_take_zeros(((size_t)ndim) * sizeof(double));
         if (!q0 || !v1 || !q1 || !htmp || !phi_x || !phi_eff || !X_x) {
-            free(q0), free(v1), free(q1), free(htmp), free(phi_x), free(phi_eff), free(X_x);
-            gdft_solv_close(s);
+            gdft_arena_free(hmark); gdft_solv_close(s);
             return -1;
         }
         for (int64_t p = 0; p < np_dd; p++)
@@ -1780,7 +1728,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                 }
         }
         if (!st && fock) {
-            double *df_ao = calloc((size_t)nn, sizeof(double));
+            double *df_ao = gdft_take_zeros(((size_t)nn) * sizeof(double));
             if (!df_ao) {
                 st = -1;
             } else {
@@ -1798,41 +1746,37 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                         for (int64_t e = 0; e < nn; e++)
                             fock[(t * nx + x) * nn + e] += df_ao[e];
                 }
-                free(df_ao);
             }
         }
-        free(q0), free(v1), free(q1), free(htmp), free(phi_x), free(phi_eff), free(X_x);
-        gdft_solv_close(s);
+        gdft_arena_free(hmark); gdft_solv_close(s);
         return st ? -1 : 0;
     }
     const int64_t np = s->np;
-    double *dens_d = calloc((size_t)nn, sizeof(double));
-    double *f0 = calloc((size_t)nn, sizeof(double));
+    double *dens_d = gdft_take_zeros(((size_t)nn) * sizeof(double));
+    double *f0 = gdft_take_zeros(((size_t)nn) * sizeof(double));
     if (!dens_d || !f0) {
-        free(dens_d), free(f0), gdft_solv_close(s);
+        gdft_arena_free(hmark); gdft_solv_close(s);
         return -1;
     }
     for (int64_t e = 0; e < nn; e++)
         dens_d[e] = (double)dens[e];
     double e_solv = 0.0;
     int status = gdft_solv_fock(s, m, dens_d, f0, &e_solv);
-    free(dens_d), free(f0);
     if (status || s->nextra > 0 || !s->ci->eri3c_ipip || !s->ci->eri3c_ipvip) {
-        gdft_solv_close(s);
+        gdft_arena_free(hmark); gdft_solv_close(s);
         return status ? -1 : 0;
     }
 
     const int64_t hh_sz = (int64_t)natm * natm * 9;
-    double *v0 = calloc((size_t)np, sizeof(double));
-    double *q0 = calloc((size_t)np, sizeof(double));
-    double *v1 = calloc((size_t)(nx * np), sizeof(double));
-    double *dF = calloc((size_t)(nx * np), sizeof(double));
-    double *q1 = calloc((size_t)(nx * np), sizeof(double));
-    double *htmp = calloc((size_t)hh_sz, sizeof(double));
-    double *wtd = calloc((size_t)np, sizeof(double));
+    double *v0 = gdft_take_zeros(((size_t)np) * sizeof(double));
+    double *q0 = gdft_take_zeros(((size_t)np) * sizeof(double));
+    double *v1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+    double *dF = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+    double *q1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+    double *htmp = gdft_take_zeros(((size_t)hh_sz) * sizeof(double));
+    double *wtd = gdft_take_zeros(((size_t)np) * sizeof(double));
     if (!v0 || !q0 || !v1 || !dF || !q1 || !htmp || !wtd) {
-        free(v0), free(q0), free(v1), free(dF), free(q1), free(htmp), free(wtd);
-        gdft_solv_close(s);
+        gdft_arena_free(hmark); gdft_solv_close(s);
         return -1;
     }
     for (int64_t p = 0; p < np; p++)
@@ -1853,8 +1797,8 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
 
     if (!status && s->cpcm) {
         /* CPCM: S q = -scl V. */
-        double *sq1 = calloc((size_t)(nx * np), sizeof(double));
-        double *q_sc = malloc((size_t)np * sizeof(double));
+        double *sq1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+        double *q_sc = gdft_take((size_t)np * sizeof(double));
         if (!sq1 || !q_sc) {
             status = -1;
         } else {
@@ -1864,7 +1808,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                     sq1[x * np + p] += s->diag_slope[p] * dF[x * np + p] * q0[p];
                     q1[x * np + p] = -(s->scl * v1[x * np + p] + sq1[x * np + p]);
                 }
-            status = pcm_solve_sys(s, nx, s->scl, s->lu, s->piv, q1, 0);
+            status = gdft_pcm_solve(s->bl, s->np, nx, s->lu, s->piv, q1, 0);
             if (!status && hess) {
                 const double inv_scl = 1.0 / s->scl;
                 /* 0.5/scl * q^T S^(xy) q: off-diagonal via gdft_coul_hess, diagonal via gdft_sw_hess + dF*dF. */
@@ -1895,31 +1839,30 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                     }
             }
         }
-        free(sq1), free(q_sc);
     } else if (!status) {
         /* IEFPCM: K q_R = R V, K^T q_L = V, q = 0.5*(q_R + R^T q_L), K = S - alpha D A S, R = alpha D A - scl I. */
         const double alpha = s->scl / (2.0 * (double)M_PI);
-        double *qR = malloc((size_t)np * sizeof(double));
-        double *qL = malloc((size_t)np * sizeof(double));
-        double *sq = malloc((size_t)np * sizeof(double));
-        double *left = malloc((size_t)np * sizeof(double));
-        double *asq = malloc((size_t)np * sizeof(double));
-        double *qR1 = calloc((size_t)(nx * np), sizeof(double));
-        double *qL1 = calloc((size_t)(nx * np), sizeof(double));
-        double *sqR1 = calloc((size_t)(nx * np), sizeof(double));
-        double *dsq1 = calloc((size_t)(nx * np), sizeof(double));
-        double *dtqL1 = calloc((size_t)(nx * np), sizeof(double));
-        double *r1v = calloc((size_t)(nx * np), sizeof(double));
-        double *k1qR = calloc((size_t)(nx * np), sizeof(double));
-        double *tvec = malloc((size_t)(nx * np) * sizeof(double));
+        double *qR = gdft_take((size_t)np * sizeof(double));
+        double *qL = gdft_take((size_t)np * sizeof(double));
+        double *sq = gdft_take((size_t)np * sizeof(double));
+        double *left = gdft_take((size_t)np * sizeof(double));
+        double *asq = gdft_take((size_t)np * sizeof(double));
+        double *qR1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+        double *qL1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+        double *sqR1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+        double *dsq1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+        double *dtqL1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+        double *r1v = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+        double *k1qR = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+        double *tvec = gdft_take((size_t)(nx * np) * sizeof(double));
         if (!qR || !qL || !sq || !left || !asq || !qR1 || !qL1 || !sqR1 || !dsq1 || !dtqL1 || !r1v || !k1qR || !tvec) {
             status = -1;
         } else {
             memcpy(qR, v0, (size_t)np * sizeof(double));
-            pcm_apply_op(s, 1, s->scl, 0, qR);
-            status = pcm_solve_sys(s, 1, s->scl, s->lu, s->piv, qR, 0);
+            gdft_pcm_apply(s->bl, s->np, 1, s->dl, s->areas, s->scl, 0, qR);
+            status = gdft_pcm_solve(s->bl, s->np, 1, s->lu, s->piv, qR, 0);
             memcpy(qL, v0, (size_t)np * sizeof(double));
-            status |= pcm_solve_sys(s, 1, s->scl, s->lu, s->piv, qL, 1);
+            status |= gdft_pcm_solve(s->bl, s->np, 1, s->lu, s->piv, qL, 1);
             pcm_mul_s(s, 1, qR, 1.0, 0.0, sq);
             for (int64_t p = 0; p < np; p++) {
                 sq[p] += v0[p];
@@ -1942,18 +1885,18 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                     tvec[x * np + p] = alpha * (s->area_slope[p] * dF[x * np + p] * sq[p] + s->areas[p] * sqR1[x * np + p]);
             /* qR1 = R V^(x) + R^(x) V - K^(x) q_R -> solve K qR1 = rhs_R. */
             memcpy(qR1, v1, (size_t)(nx * np) * sizeof(double));
-            pcm_apply_op(s, nx, s->scl, 0, qR1);
+            gdft_pcm_apply(s->bl, s->np, nx, s->dl, s->areas, s->scl, 0, qR1);
             /* Add D * tvec + dsq1 - sqR1 into qR1. */
             pcm_mul_d(s, nx, 0, tvec, 1.0, 1.0, qR1);
             for (int64_t k = 0; k < (int64_t)nx * np; k++)
                 qR1[k] += dsq1[k] - sqR1[k];
-            status |= pcm_solve_sys(s, nx, s->scl, s->lu, s->piv, qR1, 0);
+            status |= gdft_pcm_solve(s->bl, s->np, nx, s->lu, s->piv, qR1, 0);
 
             /* For q^(x) = 0.5*(qR1 + R^T qL1 + R^(x)^T qL): need qL1 solving K^T qL1 = V^(x) - K^(x)^T qL.
              * Compute K^(x)^T qL = S^(x) qL - alpha S^(x) A D^T qL - alpha S A^(x) D^T qL - alpha S A D^(x)^T qL.
              * Let u_L[p] = qL[p] - alpha * areas[p] * left[p], so S^(x) u_L + ... */
-            double *uL = malloc((size_t)np * sizeof(double));
-            double *suL1 = calloc((size_t)(nx * np), sizeof(double));
+            double *uL = gdft_take((size_t)np * sizeof(double));
+            double *suL1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
             if (!uL || !suL1) {
                 status = -1;
             } else {
@@ -1969,11 +1912,11 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                 for (int64_t k = 0; k < (int64_t)nx * np; k++)
                     qL1[k] = v1[k] - suL1[k];
                 pcm_mul_s(s, nx, tvec, 1.0, 1.0, qL1);
-                status |= pcm_solve_sys(s, nx, s->scl, s->lu, s->piv, qL1, 1);
+                status |= gdft_pcm_solve(s->bl, s->np, nx, s->lu, s->piv, qL1, 1);
 
                 /* q^(x) = 0.5 * (qR1 + R^T qL1 + R^(x)^T qL), where R^(x)^T qL = tvec. */
                 memcpy(q1, qL1, (size_t)(nx * np) * sizeof(double));
-                pcm_apply_op(s, nx, s->scl, 1, q1);
+                gdft_pcm_apply(s->bl, s->np, nx, s->dl, s->areas, s->scl, 1, q1);
                 for (int64_t k = 0; k < (int64_t)nx * np; k++)
                     q1[k] = 0.5 * (qR1[k] + q1[k] + tvec[k]);
 
@@ -1994,8 +1937,8 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                      *   response(x, y) = 0.5 * ( (v1[x] - k1t_qL[x]) . qR1[y] + (v1[y] - k1t_qL[y]) . qR1[x]
                      *                            + tvec[x] . v1[y] + tvec[y] . v1[x] )!
                      * CHECK THAT: ZERO extra matvecs needed!! */
-                    double *h_first = malloc((size_t)np * sizeof(double));
-                    double *k1t_qL = malloc((size_t)(nx * np) * sizeof(double));
+                    double *h_first = gdft_take((size_t)np * sizeof(double));
+                    double *k1t_qL = gdft_take((size_t)(nx * np) * sizeof(double));
                     if (h_first && k1t_qL) {
                         for (int64_t p = 0; p < np; p++) {
                             h_first[p] = 0.5 * (alpha * s->areas[p] * left[p] - qL[p]);
@@ -2040,12 +1983,9 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
                                     }
                             }
                     }
-                    free(h_first), free(k1t_qL);
                 }
             }
-            free(uL), free(suL1);
         }
-        free(qR), free(qL), free(sq), free(left), free(asq), free(qR1), free(qL1), free(sqR1), free(dsq1), free(dtqL1), free(r1v), free(k1qR), free(tvec);
     }
 
     /* 3) Add -sum_p q1[x, p] * I_{mu,nu,p} into skeleton Fock derivative fock (ns, nx, nn). */
@@ -2070,9 +2010,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
             }
         }
     }
-
-    free(v0), free(q0), free(v1), free(dF), free(q1), free(htmp), free(wtd);
-    gdft_solv_close(s);
+    gdft_arena_free(hmark); gdft_solv_close(s);
     return status ? -1 : 0;
 }
 

@@ -1,4 +1,5 @@
 #include "../../../include/gdft/gdft_api.h"
+#include "gdft/gdft_arena.h"
 #include "gdft_pg.h"
 #include "priv.h"
 #include "../../../include/gdft/gdft_spec_nqd.h"
@@ -140,11 +141,12 @@ static int mdl_store(const mdl_t *m, const double *at, gdft_ckopt *o) {
 }
 
 int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, double *q) {
+    const gdft_mark _am = gdft_arena_mark();
     GDFT_SPAN_FN("drv");
     const int natm = job->natm, dof = 3 * natm;
-    double *x = malloc((size_t)dof * sizeof(double));
+    double *x = gdft_take((size_t)dof * sizeof(double));
     if (!x || natm <= 0)
-        return free(x), -1;
+        { gdft_arena_free(_am); return -1; }
     mdl_t m = { .bl = job->bl, .natm = natm, .dof = dof, .hess_upd = job->opt_hess_upd };
     const gdft_ckopt *keep = job->opt_restart && job->ck ? &job->ck->opt : NULL;
     for (int i = 0; i < dof; i++)
@@ -155,25 +157,25 @@ int gdft_opt_coords(const gdft_job *job, int cap, gdft_coord *crd, double *q) {
         if (nq <= cap) {
             mdl_coords(&m, crd);
             if (m.ic)
-                gdft_ic_bmat(m.ic, nq, natm, x, q, NULL);
+                gdft_ic_bmat_tric(m.ic, NULL, nq, natm, x, q, NULL);
             else
                 memcpy(q, x, (size_t)dof * sizeof(double));
         }
     }
     mdl_free(&m);
-    free(x);
-    return nq;
+    { gdft_arena_free(_am); return nq; }
 }
 
 /* Project a 3*natm Cartesian vector (gradient or centered coordinates) onto the initial Abelian point group. */
 static void opt_sym_vec(const gdft_pg_orb *pgo, double *v) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!pgo || pgo->nabel <= 1)
-        return;
+        { gdft_arena_free(_am); return; }
     const int natm = pgo->natm, ng = pgo->nabel;
     const double inv = 1.0 / (double)ng;
-    double *tmp = malloc((size_t)(3 * natm) * sizeof(double));
+    double *tmp = gdft_take((size_t)(3 * natm) * sizeof(double));
     if (!tmp)
-        return;
+        { gdft_arena_free(_am); return; }
     memset(tmp, 0, (size_t)(3 * natm) * sizeof(double));
     for (int g = 0; g < ng; g++) {
         const double *R = pgo->r_mat + g * 9;
@@ -188,18 +190,19 @@ static void opt_sym_vec(const gdft_pg_orb *pgo, double *v) {
     }
     for (int i = 0; i < 3 * natm; i++)
         v[i] = inv * tmp[i];
-    free(tmp);
+    gdft_arena_free(_am);
 }
 
 int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, void *ctx, gdft_res *res) {
+    const gdft_mark _am = gdft_arena_mark();
     if (job && job->opt_hess_upd == 4 && !trace) {
         gdft_opt_gpr_cfg gcfg = { .max_steps = job->opt_maxit > 0 ? job->opt_maxit : GDFT_OPT_MAXIT, .ts = job->opt_ts };
-        return gdft_opt_gpr_run(job, &gcfg, xyz_out, res);
+        { gdft_arena_free(_am); return gdft_opt_gpr_run(job, &gcfg, xyz_out, res); }
     }
     GDFT_SPAN_FN("drv");
     const int natm = job->natm, dof = 3 * natm;
     if (natm <= 0)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     double *g_user = res->grad;
     gdft_prop *prop = res->prop;
     gdft_state *states = res->states;
@@ -207,31 +210,30 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     memset(res, 0, sizeof(*res));
     res->grad = g_user, res->prop = prop;
     res->states = states, res->state_cap = state_cap;
-    double *vec = calloc((size_t)(4 * dof), sizeof(double));
+    double *vec = gdft_take_zeros(((size_t)(4 * dof)) * sizeof(double));
     double *xyz = vec, *next = vec + dof, *g_proj = vec + 2 * dof, *g_cart = vec + 3 * dof;
     /* the job interface takes the geometry and returns the gradient and energy in double */
-    double *wide = calloc((size_t)(3 * dof), sizeof(double));
+    double *wide = gdft_take_zeros(((size_t)(3 * dof)) * sizeof(double));
     double *at = wide, *got = wide + dof, *last = wide + 2 * dof;
-    double *proj = malloc((size_t)(dof * dof) * sizeof(double));
+    double *proj = gdft_take((size_t)(dof * dof) * sizeof(double));
     for (int i = 0; i < dof; i++)
         at[i] = job->xyz[i], xyz[i] = (double)job->xyz[i];
     double *qst_tang = NULL;
     if (!job->opt_restart && (job->opt_ts == 2 || job->opt_ts == 3) && job->qst_xyz2) {
         /* Peng-Schlegel QST2/QST3: Kabsch-align endpoints, maximize along transit curve, hand off TS tangent. */
-        double *x_p = malloc((size_t)dof * sizeof(double));
-        double *x_m = malloc((size_t)dof * sizeof(double));
-        double *qpt = malloc((size_t)dof * sizeof(double));
-        double *qg = malloc((size_t)dof * sizeof(double));
-        qst_tang = calloc((size_t)dof, sizeof(double));
+        double *x_p = gdft_take((size_t)dof * sizeof(double));
+        double *x_m = gdft_take((size_t)dof * sizeof(double));
+        double *qpt = gdft_take((size_t)dof * sizeof(double));
+        double *qg = gdft_take((size_t)dof * sizeof(double));
+        qst_tang = gdft_take_zeros(((size_t)dof) * sizeof(double));
         if (x_p && x_m && qpt && qg && qst_tang) {
             gdft_geom_kabsch(natm, job->xyz, job->qst_xyz2, x_p);
             if (job->opt_ts == 3 && job->qst_xyz3) {
-                double *x_g = malloc((size_t)dof * sizeof(double));
+                double *x_g = gdft_take((size_t)dof * sizeof(double));
                 if (x_g) {
                     gdft_geom_kabsch(natm, job->xyz, job->qst_xyz3, x_g);
                     for (int i = 0; i < dof; i++)
                         x_m[i] = 2.0 * x_g[i] - 0.5 * (job->xyz[i] + x_p[i]);
-                    free(x_g);
                 } else {
                     for (int i = 0; i < dof; i++)
                         x_m[i] = 0.5 * (job->xyz[i] + x_p[i]);
@@ -285,9 +287,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 for (int i = 0; i < dof; i++)
                     qst_tang[i] /= tnorm;
             else
-                free(qst_tang), qst_tang = NULL;
+                qst_tang = NULL;
         }
-        free(x_p), free(x_m), free(qpt), free(qg);
     } else if (!job->opt_restart && job->opt_ts == 3 && job->qst_xyz3) {
         for (int i = 0; i < dof; i++)
             at[i] = job->qst_xyz3[i], xyz[i] = (double)at[i];
@@ -296,11 +297,10 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     gdft_pg_orb pgo = { 0 };
     int use_pg = 0;
     if (gdft_job_sym_ok(job, natm) && !job->opt_ts && !job->opt_restart && !job->opt_conical && job->nmods == 0) {
-        int *sym_z = job->ghost ? malloc((size_t)natm * sizeof(int)) : NULL;
+        int *sym_z = job->ghost ? gdft_take((size_t)natm * sizeof(int)) : NULL;
         if (sym_z)
             gdft_job_sym_z(job, natm, sym_z);
         use_pg = (gdft_pg_orbits(natm, sym_z ? sym_z : job->z, xyz, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nabel > 1);
-        free(sym_z);
     }
     double pg_com[3] = { 0.0, 0.0, 0.0 };
     if (use_pg) {
@@ -329,8 +329,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         trust = trmax;
     double pred = 0.0, fmax = 1.0;
     double e_last = 0.0, e_best = 1e30;
-    double *at_best = malloc((size_t)dof * sizeof(double));
-    double *g_best = calloc((size_t)dof, sizeof(double));
+    double *at_best = gdft_take((size_t)dof * sizeof(double));
+    double *g_best = gdft_take_zeros(((size_t)dof) * sizeof(double));
     double *d_best = NULL;
     int64_t d_best_sz = 0;
     int total_scf = 0, converged = 0, nstep = 0, status = 0, update = 0, clamped = 0, done = 0, n_reject = 0;
@@ -359,7 +359,6 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         if (qst_tang)
             mdl_seed_ts_tangent(&m, xyz, qst_tang);
     }
-    free(qst_tang);
     if (trust > trmax)
         trust = trmax;
     memcpy(last, at, (size_t)dof * sizeof(double));
@@ -373,12 +372,11 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         if (nstep > 1 && fmax < tight_fmax && (pt.scf_err == 0.0 || pt.scf_err > (double)tight_err))
             pt.scf_err = (double)tight_err;
         const int want_fc = job->opt_calcfc == 2 || (job->opt_calcfc == 1 && nstep == 1);
-        double *h_cart = want_fc ? calloc((size_t)(dof * dof), sizeof(double)) : NULL;
-        double *dipd = want_fc ? calloc((size_t)(3 * dof), sizeof(double)) : NULL;
+        double *h_cart = want_fc ? gdft_take_zeros(((size_t)(dof * dof)) * sizeof(double)) : NULL;
+        double *dipd = want_fc ? gdft_take_zeros(((size_t)(3 * dof)) * sizeof(double)) : NULL;
         gdft_freq freq_buf = { .hess = h_cart, .dipd = dipd };
         gdft_res one = { .grad = got, .freq = want_fc ? &freq_buf : NULL, .states = states, .state_cap = state_cap, .prop = res->prop };
         if ((want_fc && (!h_cart || !dipd)) || gdft_job_run(&pt, want_fc ? GDFT_FREQ : GDFT_FORCE, &warm, &one) != 0) {
-            free(h_cart), free(dipd);
             status = -1;
             break;
         }
@@ -415,7 +413,7 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
         double value = job->root > 0 ? one.energy_root : one.energy;
         if (job->opt_conical) {
             const int hi = job->root > 1 ? job->root : 1, lo = hi - 1;
-            double *glo = calloc((size_t)dof, sizeof(double));
+            double *glo = gdft_take_zeros(((size_t)dof) * sizeof(double));
             if (glo) {
                 gdft_job jlo = pt;
                 jlo.root = lo;
@@ -431,7 +429,6 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                         g_cart[i] = (double)got[i];
                     }
                 }
-                free(glo);
             }
         }
         opt_rigid_proj(natm, xyz, proj);
@@ -473,7 +470,6 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
                 memcpy(g_best, g_proj, (size_t)dof * sizeof(double));
             if (warm.dens && warm.size > 0) {
                 if (warm.size > d_best_sz) {
-                    free(d_best);
                     d_best = malloc((size_t)warm.size * sizeof(double));
                     d_best_sz = d_best ? warm.size : 0;
                 }
@@ -497,7 +493,6 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             mdl_set_cart_hess(&m, xyz, h_cart);
             update = 0;
         }
-        free(h_cart), free(dipd);
         if (reject) {
             /* 1D cubic Hermite overshoot interpolation between best and current geometry */
             double alpha = 0.5;
@@ -591,7 +586,6 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
             break;
     }
     gdft_pg_orbits_free(&pgo);
-    free(at_best), free(g_best), free(d_best);
     memcpy(xyz_out, last, (size_t)dof * sizeof(double));
     if (g_user)
         memcpy(g_user, got, (size_t)dof * sizeof(double));
@@ -599,8 +593,8 @@ int gdft_opt_run(const gdft_job *job, double *xyz_out, gdft_opt_trace trace, voi
     res->converged = converged;
     res->iters = total_scf;
     mdl_free(&m);
-    free(vec), free(wide), free(proj), free(warm.dens);
-    return status;
+    free(warm.dens);
+    { gdft_arena_free(_am); return status; }
 }
 
 /* Matérn-5/2 Gradient-Enhanced Gaussian Process Regression (Cholesky Kriging) for RFO-GPR. */
@@ -725,8 +719,9 @@ int gdft_gpr_add(gdft_gpr *gp, const double *q, double e, const double *g) {
 }
 
 int gdft_gpr_fit(gdft_gpr *gp) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!gp || gp->n_obs <= 0)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int n = gp->n_obs, d = gp->dim, blk = 1 + d;
     const int M = n * blk;
     double mean_e = 0.0;
@@ -734,19 +729,18 @@ int gdft_gpr_fit(gdft_gpr *gp) {
         mean_e += gp->e_obs[i];
     gp->e_mean = mean_e / (double)n;
 
-    double *K = calloc((size_t)M * (size_t)M, sizeof(double));
-    double *y = calloc((size_t)M, sizeof(double));
-    double *z = calloc((size_t)M, sizeof(double));
-    double *dk = malloc((size_t)d * sizeof(double));
-    double *d2k = malloc((size_t)d * (size_t)d * sizeof(double));
+    double *K = gdft_take_zeros(((size_t)M * (size_t)M) * sizeof(double));
+    double *y = gdft_take_zeros(((size_t)M) * sizeof(double));
+    double *z = gdft_take_zeros(((size_t)M) * sizeof(double));
+    double *dk = gdft_take((size_t)d * sizeof(double));
+    double *d2k = gdft_take((size_t)d * (size_t)d * sizeof(double));
     free(gp->chol_L);
     free(gp->alpha);
     gp->chol_L = calloc((size_t)M * (size_t)M, sizeof(double));
     gp->alpha = calloc((size_t)M, sizeof(double));
     gp->m_tot = M;
     if (!K || !y || !z || !dk || !d2k || !gp->chol_L || !gp->alpha) {
-        free(K), free(y), free(z), free(dk), free(d2k);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     const double sf2 = gp->sigma_f * gp->sigma_f;
@@ -795,23 +789,22 @@ int gdft_gpr_fit(gdft_gpr *gp) {
         gpr_solve_l(M, gp->chol_L, y, z);
         gpr_solve_lt(M, gp->chol_L, z, gp->alpha);
     }
-    free(K), free(y), free(z), free(dk), free(d2k);
-    return rc;
+    { gdft_arena_free(_am); return rc; }
 }
 
 int gdft_gpr_predict(const gdft_gpr *gp, const double *q, double *e_pred, double *g_pred,
     double *h_pred, double *var_pred) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!gp || !gp->chol_L || !gp->alpha || gp->n_obs <= 0 || !q)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int n = gp->n_obs, d = gp->dim, blk = 1 + d, M = gp->m_tot;
     const double sf2 = gp->sigma_f * gp->sigma_f;
-    double *kstar = calloc((size_t)M, sizeof(double));
-    double *v = calloc((size_t)M, sizeof(double));
-    double *dk = malloc((size_t)d * sizeof(double));
-    double *d2k = malloc((size_t)d * (size_t)d * sizeof(double));
+    double *kstar = gdft_take_zeros(((size_t)M) * sizeof(double));
+    double *v = gdft_take_zeros(((size_t)M) * sizeof(double));
+    double *dk = gdft_take((size_t)d * sizeof(double));
+    double *d2k = gdft_take((size_t)d * (size_t)d * sizeof(double));
     if (!kstar || !v || !dk || !d2k) {
-        free(kstar), free(v), free(dk), free(d2k);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     double ep = gp->e_mean;
@@ -886,16 +879,16 @@ int gdft_gpr_predict(const gdft_gpr *gp, const double *q, double *e_pred, double
         double vr = sf2 - vv;
         *var_pred = vr > 0.0 ? vr : 0.0;
     }
-    free(kstar), free(v), free(dk), free(d2k);
-    return 0;
+    { gdft_arena_free(_am); return 0; }
 }
 
 /* RFO-GPR Kriging Geometry Optimizer wired into opt.c:
  * Fits a Matérn-5/2 gradient-enhanced GP surrogate to visited points and takes P-RFO / RFO steps
  * on the Kriging surface inside a variance-controlled trust radius. */
 int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *xyz_out, gdft_res *res) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0 || !job->xyz)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
     const int max_steps = (cfg && cfg->max_steps > 0) ? cfg->max_steps : 50;
     const int ts = cfg ? cfg->ts : 0;
@@ -906,28 +899,26 @@ int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *x
     const int max_obs = (384 / (1 + dof)) > 4 ? (384 / (1 + dof)) : 4;
     const int cap_obs = max_obs < 20 ? max_obs : 20;
 
-    double *x = malloc((size_t)dof * sizeof(double));
-    double *g = malloc((size_t)dof * sizeof(double));
-    double *x_try = malloc((size_t)dof * sizeof(double));
-    double *g_pred = malloc((size_t)dof * sizeof(double));
-    double *h_pred = malloc((size_t)dof * (size_t)dof * sizeof(double));
-    double *step = malloc((size_t)dof * sizeof(double));
+    double *x = gdft_take((size_t)dof * sizeof(double));
+    double *g = gdft_take((size_t)dof * sizeof(double));
+    double *x_try = gdft_take((size_t)dof * sizeof(double));
+    double *g_pred = gdft_take((size_t)dof * sizeof(double));
+    double *h_pred = gdft_take((size_t)dof * (size_t)dof * sizeof(double));
+    double *step = gdft_take((size_t)dof * sizeof(double));
     gdft_gpr gp;
     if (!x || !g || !x_try || !g_pred || !h_pred || !step || gdft_gpr_init(&gp, dof, cap_obs, ell, 0.5) != 0) {
-        free(x), free(g), free(x_try), free(g_pred), free(h_pred), free(step);
         gdft_gpr_free(&gp);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     memcpy(x, job->xyz, (size_t)dof * sizeof(double));
     const gdft_blas *bl = job->bl;
     gdft_warm warm = { NULL, 0 };
     int status = 0, converged = 0, steps = 0;
     double e_cur = 0.0, e_best = 1.0e30;
-    double *x_best = malloc((size_t)dof * sizeof(double));
+    double *x_best = gdft_take((size_t)dof * sizeof(double));
     if (!x_best) {
-        free(x), free(g), free(x_try), free(g_pred), free(h_pred), free(step);
         gdft_gpr_free(&gp);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     memcpy(x_best, x, (size_t)dof * sizeof(double));
 
@@ -979,8 +970,8 @@ int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *x
                     if (bl) gdft_geom_prfo(bl, dof, g_pred, h_pred, 0.5 * trust, step); else { for (int i = 0; i < dof; i++) step[i] = -0.1 * g_pred[i]; }
                 } else {
                     /* Exact RFO on surrogate Hessian (shift all negative eigenvalues positive for minimization). */
-                    double *Hwork = malloc((size_t)dof * (size_t)dof * sizeof(double));
-                    double *ev = malloc((size_t)dof * sizeof(double));
+                    double *Hwork = gdft_take((size_t)dof * (size_t)dof * sizeof(double));
+                    double *ev = gdft_take((size_t)dof * sizeof(double));
                     if (Hwork && ev) {
                         memcpy(Hwork, h_pred, (size_t)dof * (size_t)dof * sizeof(double));
                         if (bl && gdft_eigh(bl, dof, Hwork, ev) == 0) {
@@ -1000,7 +991,6 @@ int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *x
                                 step[i] = -0.1 * g_pred[i];
                         }
                     }
-                    free(Hwork), free(ev);
                 }
                 double s_tot = 0.0;
                 for (int i = 0; i < dof; i++) {
@@ -1057,16 +1047,16 @@ int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *x
             memcpy(res->grad, g, (size_t)dof * sizeof(double));
     }
     free(warm.dens);
-    free(x), free(g), free(x_try), free(g_pred), free(h_pred), free(step), free(x_best);
     gdft_gpr_free(&gp);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }
 
 /* Bearpark-Robb-Schlegel (1994) Projected-Gradient MECI Optimizer. */
 int gdft_opt_meci_run(int natm, const double *xyz_init, const gdft_meci_cfg *cfg, double *xyz_out,
     gdft_meci_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (natm <= 0 || !xyz_init || !cfg || !cfg->eval || cfg->nstates < 2)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int dof = 3 * natm, nst = cfg->nstates;
     const int si = (cfg->state_i >= 0 && cfg->state_i < nst) ? cfg->state_i : 0;
     const int sj = (cfg->state_j >= 0 && cfg->state_j < nst && cfg->state_j != si) ? cfg->state_j : 1;
@@ -1075,19 +1065,18 @@ int gdft_opt_meci_run(int natm, const double *xyz_init, const gdft_meci_cfg *cfg
     const double gmax_tol = cfg->gmax_tol > 0.0 ? cfg->gmax_tol : 1.0e-3;
     const double max_step = cfg->max_step > 0.0 ? cfg->max_step : 0.15;
 
-    double *x = malloc((size_t)dof * sizeof(double));
-    double *xp = malloc((size_t)dof * sizeof(double));
-    double *gp = malloc((size_t)dof * sizeof(double));
-    double *e = malloc((size_t)nst * sizeof(double));
-    double *g = malloc((size_t)nst * (size_t)dof * sizeof(double));
-    double *nacv = malloc((size_t)nst * (size_t)nst * (size_t)dof * sizeof(double));
-    double *x1 = malloc((size_t)dof * sizeof(double));
-    double *x2 = malloc((size_t)dof * sizeof(double));
-    double *gbrs = malloc((size_t)dof * sizeof(double));
-    double *hinv = calloc((size_t)dof * (size_t)dof, sizeof(double));
+    double *x = gdft_take((size_t)dof * sizeof(double));
+    double *xp = gdft_take((size_t)dof * sizeof(double));
+    double *gp = gdft_take((size_t)dof * sizeof(double));
+    double *e = gdft_take((size_t)nst * sizeof(double));
+    double *g = gdft_take((size_t)nst * (size_t)dof * sizeof(double));
+    double *nacv = gdft_take((size_t)nst * (size_t)nst * (size_t)dof * sizeof(double));
+    double *x1 = gdft_take((size_t)dof * sizeof(double));
+    double *x2 = gdft_take((size_t)dof * sizeof(double));
+    double *gbrs = gdft_take((size_t)dof * sizeof(double));
+    double *hinv = gdft_take_zeros(((size_t)dof * (size_t)dof) * sizeof(double));
     if (!x || !xp || !gp || !e || !g || !nacv || !x1 || !x2 || !gbrs || !hinv) {
-        free(x), free(xp), free(gp), free(e), free(g), free(nacv), free(x1), free(x2), free(gbrs), free(hinv);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     memcpy(x, xyz_init, (size_t)dof * sizeof(double));
     for (int i = 0; i < dof; i++)
@@ -1165,19 +1154,19 @@ int gdft_opt_meci_run(int natm, const double *xyz_init, const gdft_meci_cfg *cfg
         out->gap = gap;
         out->gmax = gmax;
     }
-    free(x), free(xp), free(gp), free(e), free(g), free(nacv), free(x1), free(x2), free(gbrs), free(hinv);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }
 
 /* MLIP-preconditioned geometry optimization:
  * Optional MLIP pre-relaxation + MLIP-seeded optimization via RFO-GPR or standard gdft_opt_run. */
 int gdft_opt_mlip_run(const gdft_job *job, const gdft_mlip_opt_cfg *cfg, double *xyz_out, gdft_res *res) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0 || !job->xyz)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
-    double *x = malloc((size_t)dof * sizeof(double));
+    double *x = gdft_take((size_t)dof * sizeof(double));
     if (!x)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     memcpy(x, job->xyz, (size_t)dof * sizeof(double));
 
     /* Optional MLIP surrogate pre-relaxation (zero ab initio evaluations!). */
@@ -1219,8 +1208,7 @@ int gdft_opt_mlip_run(const gdft_job *job, const gdft_mlip_opt_cfg *cfg, double 
             aj.opt_maxit = cfg->max_steps;
         rc = gdft_opt_run(&aj, xyz_out ? xyz_out : x, NULL, NULL, res);
     }
-    free(x);
-    return rc;
+    { gdft_arena_free(_am); return rc; }
 }
 
 /* Sella Saddle-Point Optimizer (Hermes, Sargsyan, Najm, Zador, JCTC 18, 6974, 2022).
@@ -1427,8 +1415,9 @@ static void sella_bofill_update(int d, double *B, const double *dx, const double
 
 static int sella_pes_impl(const gdft_blas *bl, const gdft_sella_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
     double *x_inout, gdft_sella_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!cfg || !pes_fn || !x_inout || !out || cfg->dof <= 0)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     memset(out, 0, sizeof(*out));
     const int d = cfg->dof;
     const int max_it = cfg->max_iter > 0 ? cfg->max_iter : 100;
@@ -1439,27 +1428,25 @@ static int sella_pes_impl(const gdft_blas *bl, const gdft_sella_cfg *cfg, gdft_o
     double trust_r = cfg->trust_r > 0.0 ? cfg->trust_r : 0.15;
 
     const size_t dd = (size_t)d * (size_t)d;
-    double *B = calloc(dd, sizeof(double));
-    double *ev = calloc((size_t)d, sizeof(double));
-    double *U = calloc(dd, sizeof(double));
-    double *g = calloc((size_t)d, sizeof(double));
-    double *g_new = calloc((size_t)d, sizeof(double));
-    double *x_try = calloc((size_t)d, sizeof(double));
-    double *dx = calloc((size_t)d, sizeof(double));
-    double *dg = calloc((size_t)d, sizeof(double));
-    double *xp = calloc((size_t)d, sizeof(double));
-    double *gp = calloc((size_t)d, sizeof(double));
-    double *gm = calloc((size_t)d, sizeof(double));
+    double *B = gdft_take_zeros((dd) * sizeof(double));
+    double *ev = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *U = gdft_take_zeros((dd) * sizeof(double));
+    double *g = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *g_new = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *x_try = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *dx = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *dg = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *xp = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *gp = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *gm = gdft_take_zeros(((size_t)d) * sizeof(double));
     if (!B || !ev || !U || !g || !g_new || !x_try || !dx || !dg || !xp || !gp || !gm) {
-        free(B), free(ev), free(U), free(g), free(g_new), free(x_try), free(dx), free(dg), free(xp), free(gp), free(gm);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     double e_cur = 0.0;
     int n_evals = 0;
     if (pes_fn(d, x_inout, &e_cur, g, pes_ctx) != 0) {
-        free(B), free(ev), free(U), free(g), free(g_new), free(x_try), free(dx), free(dg), free(xp), free(gp), free(gm);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     n_evals++;
 
@@ -1615,8 +1602,7 @@ static int sella_pes_impl(const gdft_blas *bl, const gdft_sella_cfg *cfg, gdft_o
     out->min_eig = ev[0];
     out->sec_eig = d > 1 ? ev[1] : 0.0;
 
-    free(B), free(ev), free(U), free(g), free(g_new), free(x_try), free(dx), free(dg), free(xp), free(gp), free(gm);
-    return 0;
+    { gdft_arena_free(_am); return 0; }
 }
 
 typedef struct {

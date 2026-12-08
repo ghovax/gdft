@@ -2,7 +2,6 @@
  * coupled to O(N) linearized Poisson-Boltzmann (ddLPB) electrolyte screening.
  * Reference: Sundararaman, Goddard, Arias, J. Chem. Phys. 146, 114104 (2017). */
 #include "../priv.h"
-#include "gdft/gdft_bcsr.h"
 #include "../mp2/priv.h"
 #include "gdft/gdft_api.h"
 #include "gdft_arena.h"
@@ -130,114 +129,6 @@ static int64_t gc_pivoted_chol_csc(int64_t n, const double *D, double *c_sc) {
             c_sc[i * rank + j] = cols[j * n + i];
     gdft_arena_free(cm);
     return rank;
-}
-
-/* O(N) BCSR Chebyshev Fermi-Operator Expansion at fixed chemical potential mu_e and smearing sigma.
- * Evaluates P_orth = f(X F X; mu_e, sigma), D_new = 2 X P_orth X, and optionally W = 2 X (F_orth P_orth) X. */
-static int gc_bcsr_foe(const gdft_blas *bl, const gdft_bcsr *X_b, const double *F_ao, double mu_e, double sigma,
-    double tau_blk, int nth, double *D_new_out, double *W_out, double *nelec_out, double *ts_out, double *dne_out) {
-    const gdft_mark fm = gdft_arena_mark();
-    gdft_bcsr fb = { 0 }, tmp_b = { 0 }, F_orth = { 0 };
-    if (gdft_bcsr_from_dense(X_b->n, X_b->blk_sz, F_ao, tau_blk, &fb) != 0
-        || gdft_bcsr_gemm(bl, &fb, X_b, 1.0, tau_blk, &tmp_b, nth) != 0
-        || gdft_bcsr_gemm(bl, X_b, &tmp_b, 1.0, tau_blk, &F_orth, nth) != 0) {
-        gdft_arena_free(fm);
-        return -1;
-    }
-    double emin = 0.0, emax = 0.0;
-    gdft_bcsr_gershgorin(&F_orth, &emin, &emax);
-    const double pad = 0.05 * (emax - emin) + 0.1;
-    emin -= pad;
-    emax += pad;
-    const double ctr = 0.5 * (emax + emin);
-    const double hw = 0.5 * (emax - emin);
-    if (hw < 1.0e-12) {
-        gdft_arena_free(fm);
-        return -1;
-    }
-    int m_cheb = (int)(4.0 * hw / sigma) + 32;
-    if (m_cheb < 32) m_cheb = 32;
-    if (m_cheb > 256) m_cheb = 256;
-    const int mq = 2 * m_cheb;
-    double *ac = gdft_take_zeros((size_t)m_cheb * sizeof(double));
-    double *sc = gdft_take_zeros((size_t)m_cheb * sizeof(double));
-    double *dc = gdft_take_zeros((size_t)m_cheb * sizeof(double));
-    if (!ac || !sc || !dc) {
-        gdft_arena_free(fm);
-        return -1;
-    }
-    for (int j = 0; j < mq; j++) {
-        const double th = _GC_PI * ((double)j + 0.5) / (double)mq;
-        const double x = cos(th);
-        const double e = ctr + hw * x;
-        const double f = gc_fermi(e, mu_e, sigma);
-        const double ent = gc_entropy_term(f, sigma);
-        const double df = f * (1.0 - f) / sigma;
-        for (int k = 0; k < m_cheb; k++) {
-            const double ck = cos((double)k * th);
-            ac[k] += f * ck;
-            sc[k] += ent * ck;
-            dc[k] += df * ck;
-        }
-    }
-    for (int k = 0; k < m_cheb; k++) {
-        const double w = (k == 0 ? 1.0 : 2.0) / (double)mq;
-        ac[k] *= w;
-        sc[k] *= w;
-        dc[k] *= w;
-    }
-    gdft_bcsr eye_b = { 0 }, hs = { 0 }, t0 = { 0 }, t1 = { 0 }, acc = { 0 };
-    if (gdft_bcsr_eye(F_orth.n, F_orth.blk_sz, 1.0, &eye_b) != 0
-        || gdft_bcsr_axpy(1.0 / hw, &F_orth, -ctr / hw, &eye_b, tau_blk, &hs) != 0
-        || gdft_bcsr_copy(&eye_b, &t0) != 0
-        || gdft_bcsr_copy(&hs, &t1) != 0
-        || gdft_bcsr_axpy(ac[0], &t0, ac[1], &t1, tau_blk, &acc) != 0) {
-        gdft_arena_free(fm);
-        return -1;
-    }
-    double ts_el = 2.0 * (sc[0] * gdft_bcsr_trace(&t0) + sc[1] * gdft_bcsr_trace(&t1));
-    double dne = 2.0 * (dc[0] * gdft_bcsr_trace(&t0) + dc[1] * gdft_bcsr_trace(&t1));
-    for (int k = 2; k < m_cheb; k++) {
-        gdft_bcsr prod = { 0 }, t2 = { 0 }, next_acc = { 0 };
-        if (gdft_bcsr_gemm(bl, &hs, &t1, 2.0, tau_blk, &prod, nth) != 0
-            || gdft_bcsr_axpy(1.0, &prod, -1.0, &t0, tau_blk, &t2) != 0) {
-            gdft_arena_free(fm);
-            return -1;
-        }
-        if (fabs(ac[k]) > 1.0e-14) {
-            if (gdft_bcsr_axpy(1.0, &acc, ac[k], &t2, tau_blk, &next_acc) != 0) {
-                gdft_arena_free(fm);
-                return -1;
-            }
-            acc = next_acc;
-        }
-        const double tr2 = gdft_bcsr_trace(&t2);
-        ts_el += 2.0 * sc[k] * tr2;
-        dne += 2.0 * dc[k] * tr2;
-        t0 = t1;
-        t1 = t2;
-    }
-    gdft_bcsr px = { 0 }, dao = { 0 };
-    int rc = 0;
-    if (D_new_out) {
-        if (gdft_bcsr_gemm(bl, &acc, X_b, 2.0, tau_blk, &px, nth) != 0
-            || gdft_bcsr_gemm(bl, X_b, &px, 1.0, tau_blk, &dao, nth) != 0
-            || gdft_bcsr_to_dense(&dao, D_new_out) != 0)
-            rc = -1;
-    }
-    if (rc == 0 && W_out) {
-        gdft_bcsr fp = { 0 }, fpx = { 0 }, wao = { 0 };
-        if (gdft_bcsr_gemm(bl, &F_orth, &acc, 2.0, tau_blk, &fp, nth) != 0
-            || gdft_bcsr_gemm(bl, &fp, X_b, 1.0, tau_blk, &fpx, nth) != 0
-            || gdft_bcsr_gemm(bl, X_b, &fpx, 1.0, tau_blk, &wao, nth) != 0
-            || gdft_bcsr_to_dense(&wao, W_out) != 0)
-            rc = -1;
-    }
-    if (nelec_out) *nelec_out = 2.0 * gdft_bcsr_trace(&acc);
-    if (ts_out) *ts_out = ts_el;
-    if (dne_out) *dne_out = dne;
-    gdft_arena_free(fm);
-    return rc;
 }
 
 /* Evaluate screened Born+Debye-Huckel LPB electrolyte energy, AO Fock contribution, and nuclear gradient
@@ -390,39 +281,28 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     }
     for (int64_t i = 0; i < nn; i++) H[i] = T[i] + V[i];
 
-    /* Symmetric orthogonalizer X = S^{-1/2} (stays in BCSR for n >= 256). */
-    double *X = NULL;
-    gdft_bcsr zb = { 0 };
-    int gc_z_ok = 0;
-    if (n >= 256) {
-        gdft_bcsr sb = { 0 };
-        if (gdft_bcsr_from_dense(n, 16, S, 1e-8, &sb) == 0
-            && gdft_bcsr_sinvhalf(bl, &sb, 1e-8, 1e-8, 40, &zb, NULL, nth) == 0)
-            gc_z_ok = 1;
+    /* Symmetric orthogonalizer X = S^{-1/2} via eigendecomposition + BLAS-3 dgemm. */
+    double *X = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *svec = gdft_take((size_t)nn * sizeof(double));
+    double *svec_s = gdft_take((size_t)nn * sizeof(double));
+    double *seig = gdft_take((size_t)n * sizeof(double));
+    memcpy(svec, S, (size_t)nn * sizeof(double));
+    gdft_eigh(bl, n, svec, seig);
+    for (int64_t k = 0; k < n; k++) {
+        const double inv_s = seig[k] >= 1.0e-10 ? 1.0 / sqrt(seig[k]) : 0.0;
+        for (int64_t a = 0; a < n; a++)
+            svec_s[k * n + a] = inv_s * svec[k * n + a];
     }
-    if (!gc_z_ok) {
-        X = gdft_take_zeros((size_t)nn * sizeof(double));
-        double *svec = gdft_take((size_t)nn * sizeof(double));
-        double *seig = gdft_take((size_t)n * sizeof(double));
-        memcpy(svec, S, (size_t)nn * sizeof(double));
-        gdft_eigh(bl, n, svec, seig);
-        for (int64_t k = 0; k < n; k++) {
-            if (seig[k] < 1.0e-10) continue;
-            const double inv_s = 1.0 / sqrt(seig[k]);
-            for (int64_t a = 0; a < n; a++)
-                for (int64_t b = 0; b < n; b++)
-                    X[a * n + b] += inv_s * svec[k * n + a] * svec[k * n + b];
-        }
-    }
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, svec_s, n, svec, n, 0.0, X, n);
 
     double *D = gdft_take((size_t)nn * sizeof(double));
     double *D_new = gdft_take((size_t)nn * sizeof(double));
     double *F = gdft_take((size_t)nn * sizeof(double));
-    double *F_orth = gc_z_ok ? NULL : gdft_take((size_t)nn * sizeof(double));
-    double *tmp = gc_z_ok ? NULL : gdft_take((size_t)nn * sizeof(double));
-    double *C = gc_z_ok ? NULL : gdft_take((size_t)nn * sizeof(double));
-    double *eps = gc_z_ok ? NULL : gdft_take((size_t)n * sizeof(double));
-    double *occ = gc_z_ok ? NULL : gdft_take((size_t)n * sizeof(double));
+    double *F_orth = gdft_take((size_t)nn * sizeof(double));
+    double *tmp = gdft_take((size_t)nn * sizeof(double));
+    double *C = gdft_take((size_t)nn * sizeof(double));
+    double *eps = gdft_take((size_t)n * sizeof(double));
+    double *occ = gdft_take((size_t)n * sizeof(double));
     double *J = gdft_take_zeros((size_t)nn * sizeof(double));
     double *K = gdft_take_zeros((size_t)nn * sizeof(double));
     double *K_new = gdft_take_zeros((size_t)nn * sizeof(double));
@@ -472,14 +352,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
             }
 
         int64_t n_act = 0;
-        if (gc_z_ok) {
-            if (gc_bcsr_foe(bl, &zb, F, mu_e, sigma, 1e-8, nth, D_new, NULL, &nelec, &ts_el, &dne_dmu) != 0)
-                break;
-            if (do_exch) {
-                n_act = gc_pivoted_chol_csc(n, D_new, c_sc);
-                gc_df_exch_csc(bl, w.dfb, w.df.nfit, n, n_act, c_sc, K_new, nth);
-            }
-        } else {
+        {
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, F, n, X, n, 0.0, tmp, n);
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, n, n, 1.0, X, n, tmp, n, 0.0, F_orth, n);
             gdft_eigh(bl, n, F_orth, eps);
@@ -585,9 +458,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
         memset(grad_out, 0, (size_t)dof * sizeof(double));
         /* Energy-weighted density W = 2 * sum_i occ[i] * eps[i] * C[:,i] C[:,i]^T + V_lpb Mulliken S-deriv */
         double *W = gdft_take_zeros((size_t)nn * sizeof(double));
-        if (gc_z_ok) {
-            gc_bcsr_foe(bl, &zb, F, mu_e, sigma, 1e-8, nth, NULL, W, NULL, NULL, NULL);
-        } else {
+        {
             int64_t nw = 0;
             for (int64_t i = 0; i < n; i++)
                 if (fabs(2.0 * occ[i] * eps[i]) >= 1.0e-18) nw++;
@@ -667,13 +538,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
         /* 2e DF Coulomb + fractional-occupation HF exchange gradient */
         int64_t n_act_occ = 0;
         double *c_packed = NULL;
-        if (gc_z_ok) {
-            n_act_occ = gc_pivoted_chol_csc(n, D, c_sc);
-            c_packed = gdft_take((size_t)(n * (n_act_occ > 0 ? n_act_occ : 1)) * sizeof(double));
-            const double sq2 = sqrt(2.0);
-            for (int64_t e = 0; e < n * n_act_occ; e++)
-                c_packed[e] = sq2 * c_sc[e];
-        } else {
+        {
             for (int64_t i = 0; i < n; i++)
                 if (occ[i] > 1.0e-14)
                     n_act_occ++;

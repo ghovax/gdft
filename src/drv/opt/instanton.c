@@ -164,9 +164,10 @@ void gdft_inst_res_free(gdft_inst_res *res) {
 }
 
 int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *pes_ctx, gdft_inst_res *out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!cfg || !pes_fn || !out || cfg->dof <= 0 || cfg->n_beads < 4 || !cfg->mass || !cfg->x_ts
         || cfg->temp_k <= 0.0)
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     memset(out, 0, sizeof(*out));
     const int d = cfg->dof;
     const int P = (cfg->n_beads % 2 == 0) ? cfg->n_beads : (cfg->n_beads + 1);
@@ -180,24 +181,22 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
 
     /* Evaluate barrier TS energy and unstable mode frequency to determine crossover temperature T_c. */
     double v_ts = 0.0;
-    double *g_ts = calloc((size_t)d, sizeof(double));
-    double *h_ts = calloc((size_t)(d * d), sizeof(double));
-    double *h_mw = calloc((size_t)(d * d), sizeof(double));
-    double *ev_ts = calloc((size_t)d, sizeof(double));
-    double *vec_ts = calloc((size_t)(d * d), sizeof(double));
-    double *sqrt_m = calloc((size_t)d, sizeof(double));
-    double *inv_sm = calloc((size_t)d, sizeof(double));
+    double *g_ts = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *h_ts = gdft_take_zeros(((size_t)(d * d)) * sizeof(double));
+    double *h_mw = gdft_take_zeros(((size_t)(d * d)) * sizeof(double));
+    double *ev_ts = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *vec_ts = gdft_take_zeros(((size_t)(d * d)) * sizeof(double));
+    double *sqrt_m = gdft_take_zeros(((size_t)d) * sizeof(double));
+    double *inv_sm = gdft_take_zeros(((size_t)d) * sizeof(double));
     if (!g_ts || !h_ts || !h_mw || !ev_ts || !vec_ts || !sqrt_m || !inv_sm) {
-        free(g_ts), free(h_ts), free(h_mw), free(ev_ts), free(vec_ts), free(sqrt_m), free(inv_sm);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     for (int j = 0; j < d; j++) {
         sqrt_m[j] = sqrt(cfg->mass[j]);
         inv_sm[j] = 1.0 / sqrt_m[j];
     }
     if (pes_fn(d, cfg->x_ts, &v_ts, g_ts, h_ts, pes_ctx) != 0) {
-        free(g_ts), free(h_ts), free(h_mw), free(ev_ts), free(vec_ts), free(sqrt_m), free(inv_sm);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
     for (int i = 0; i < d; i++)
         for (int j = 0; j < d; j++)
@@ -218,20 +217,18 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
     }
 
     /* Initialize closed ring polymer spread along the unstable TS mode: x_k = x_ts + amp * cos(2*pi*k/P) * mode. */
-    double *y = calloc((size_t)N, sizeof(double));
-    double *x_all = calloc((size_t)N, sizeof(double));
-    double *v_all = calloc((size_t)P, sizeof(double));
-    double *g_all = calloc((size_t)N, sizeof(double));
-    double *h_all = calloc((size_t)(P * d * d), sizeof(double));
-    double *grad_u = calloc((size_t)N, sizeof(double));
-    double *hess_u = calloc((size_t)N * (size_t)N, sizeof(double));
-    double *evals = calloc((size_t)N, sizeof(double));
-    double *evecs = calloc((size_t)N * (size_t)N, sizeof(double));
-    double *step_y = calloc((size_t)N, sizeof(double));
+    double *y = gdft_take_zeros(((size_t)N) * sizeof(double));
+    double *x_all = gdft_take_zeros(((size_t)N) * sizeof(double));
+    double *v_all = gdft_take_zeros(((size_t)P) * sizeof(double));
+    double *g_all = gdft_take_zeros(((size_t)N) * sizeof(double));
+    double *h_all = gdft_take_zeros(((size_t)(P * d * d)) * sizeof(double));
+    double *grad_u = gdft_take_zeros(((size_t)N) * sizeof(double));
+    double *hess_u = gdft_take_zeros(((size_t)N * (size_t)N) * sizeof(double));
+    double *evals = gdft_take_zeros(((size_t)N) * sizeof(double));
+    double *evecs = gdft_take_zeros(((size_t)N * (size_t)N) * sizeof(double));
+    double *step_y = gdft_take_zeros(((size_t)N) * sizeof(double));
     if (!y || !x_all || !v_all || !g_all || !h_all || !grad_u || !hess_u || !evals || !evecs || !step_y) {
-        free(g_ts), free(h_ts), free(h_mw), free(ev_ts), free(vec_ts), free(sqrt_m), free(inv_sm);
-        free(y), free(x_all), free(v_all), free(g_all), free(h_all), free(grad_u), free(hess_u), free(evals), free(evecs), free(step_y);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     const double amp = cfg->init_spread > 0.0 ? cfg->init_spread : 0.5;
@@ -375,7 +372,7 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
 
     if (!status) {
         /* Identify the cyclic permutation zero mode (mode with largest overlap with y_k - y_{k-1}). */
-        double *u_cyc = calloc((size_t)N, sizeof(double));
+        double *u_cyc = gdft_take_zeros(((size_t)N) * sizeof(double));
         int zero_idx = 1;
         if (u_cyc && b_norm > 1e-14) {
             const double inv_sb = 1.0 / sqrt(b_norm);
@@ -395,7 +392,6 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
                 }
             }
         }
-        free(u_cyc);
 
         /* Exact ring-polymer instanton fluctuation determinant:
          * k_inst * Q_r = (1 / beta_P) * sqrt(B_P / (2*pi*beta_P)) / prod_{m != zero} (beta_P * sqrt(|eta_m|)) * exp(-S_P). */
@@ -438,9 +434,7 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
         }
     }
 
-    free(g_ts), free(h_ts), free(h_mw), free(ev_ts), free(vec_ts), free(sqrt_m), free(inv_sm);
-    free(y), free(x_all), free(v_all), free(g_all), free(h_all), free(grad_u), free(hess_u), free(evals), free(evecs), free(step_y);
-    return status;
+    { gdft_arena_free(_am); return status; }
 }
 
 
@@ -486,6 +480,7 @@ static int inst_block_eig_inv(const gdft_blas *bl, int d, const double *A, doubl
 
 int gdft_instanton_logdet_banded(const gdft_blas *bl, int n_beads, int dim_bead,
     const double *hess_beads, double spring_k, double *logdet_out, int *n_neg_out) {
+    const gdft_mark _am = gdft_arena_mark();
     if (!bl || !hess_beads || !logdet_out || n_beads < 2 || dim_bead < 1) return -1;
     const int P = n_beads;
     const int d = dim_bead;
@@ -518,7 +513,7 @@ int gdft_instanton_logdet_banded(const gdft_blas *bl, int n_beads, int dim_bead,
     for (int k = 0; k < P - 1; k++) {
         if (inst_block_eig_inv(bl, d, S, S_inv, &logdet, &n_neg) != 0) {
             gdft_arena_free(am);
-            return -1;
+            { gdft_arena_free(_am); return -1; }
         }
         /* Update S_last -= C_cur^T * S_inv * C_cur */
         for (int i = 0; i < d; i++) {
@@ -558,11 +553,11 @@ int gdft_instanton_logdet_banded(const gdft_blas *bl, int n_beads, int dim_bead,
     /* Final Schur complement block S_last at bead P-1 */
     if (inst_block_eig_inv(bl, d, S_last, NULL, &logdet, &n_neg) != 0) {
         gdft_arena_free(am);
-        return -1;
+        { gdft_arena_free(_am); return -1; }
     }
 
     *logdet_out = logdet;
     if (n_neg_out) *n_neg_out = n_neg;
     gdft_arena_free(am);
-    return 0;
+    { gdft_arena_free(_am); return 0; }
 }
