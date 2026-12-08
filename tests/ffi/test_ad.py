@@ -30,8 +30,8 @@ def _central_fd(e_fn: Any, x0: np.ndarray, step: float = 1e-4) -> np.ndarray:
     return grad
 
 
-def t_energy_and_grad_fd_methods() -> None:
-    """energy_and_grad matches central FD to < 1e-7 Ha/bohr on RHF, RKS (PBE/B3LYP), UKS, and MP2."""
+def t_grad_fd_methods() -> None:
+    """grad matches central FD to < 1e-7 Ha/bohr on RHF, RKS (PBE/B3LYP), UKS, and MP2."""
     h2o = gdft.M(atom=_H2O_ATOM, basis="sto-3g")
     x_h2o = h2o.atom_coords(unit="Bohr")
 
@@ -39,16 +39,16 @@ def t_energy_and_grad_fd_methods() -> None:
     def _build_h2o(xyz: np.ndarray) -> gdft.Mole:
         return h2o.set_geom_(xyz, unit="Bohr", inplace=False)
 
-    e_rhf, g_rhf = ad.energy_and_grad(_build_h2o, x_h2o, method="rhf", conv_tol=1e-11)
+    e_rhf, g_rhf = ad.grad(_build_h2o, x_h2o, method="rhf", conv_tol=1e-11)
     g_rhf_fd = _central_fd(
-        lambda x: ad.energy_and_grad(_build_h2o, x, method="rhf", conv_tol=1e-11)[0],
+        lambda x: ad.grad(_build_h2o, x, method="rhf", conv_tol=1e-11)[0],
         x_h2o,
     )
     assert np.isfinite(e_rhf)
     assert np.max(np.abs(g_rhf - g_rhf_fd)) < 1e-7
 
     # Angstrom unit scaling consistency
-    e_ang, g_ang = ad.energy_and_grad(
+    e_ang, g_ang = ad.grad(
         h2o,
         h2o.atom_coords(unit="Angstrom"),
         method="rhf",
@@ -60,7 +60,7 @@ def t_energy_and_grad_fd_methods() -> None:
 
     # RKS PBE and B3LYP
     for xc_name in ("pbe", "b3lyp"):
-        _, g_ks = ad.energy_and_grad(
+        _, g_ks = ad.grad(
             h2o,
             x_h2o,
             method="rks",
@@ -70,7 +70,7 @@ def t_energy_and_grad_fd_methods() -> None:
             conv_tol=1e-10,
         )
         g_ks_fd = _central_fd(
-            lambda x, xc=xc_name: ad.energy_and_grad(
+            lambda x, xc=xc_name: ad.grad(
                 h2o,
                 x,
                 method="rks",
@@ -86,7 +86,7 @@ def t_energy_and_grad_fd_methods() -> None:
     # UKS PBE on open-shell NH2 doublet
     nh2 = gdft.M(atom=_NH2_ATOM, basis="sto-3g", spin=1)
     x_nh2 = nh2.atom_coords(unit="Bohr")
-    _, g_uks = ad.energy_and_grad(
+    _, g_uks = ad.grad(
         nh2,
         x_nh2,
         method="uks",
@@ -96,7 +96,7 @@ def t_energy_and_grad_fd_methods() -> None:
         conv_tol=1e-10,
     )
     g_uks_fd = _central_fd(
-        lambda x: ad.energy_and_grad(
+        lambda x: ad.grad(
             nh2,
             x,
             method="uks",
@@ -112,16 +112,16 @@ def t_energy_and_grad_fd_methods() -> None:
     # MP2 on H2
     h2 = gdft.M(atom=_H2_ATOM, basis="sto-3g")
     x_h2 = h2.atom_coords(unit="Bohr")
-    _, g_mp2 = ad.energy_and_grad(h2, x_h2, method="mp2", conv_tol=1e-12)
+    _, g_mp2 = ad.grad(h2, x_h2, method="mp2", conv_tol=1e-12)
     g_mp2_fd = _central_fd(
-        lambda x: ad.energy_and_grad(h2, x, method="mp2", conv_tol=1e-12)[0], x_h2
+        lambda x: ad.grad(h2, x, method="mp2", conv_tol=1e-12)[0], x_h2
     )
     assert np.max(np.abs(g_mp2 - g_mp2_fd)) < 1e-7
 
     # Smoke checks for TD-DFT and CASSCF paths
-    e_td, g_td = ad.energy_and_grad(h2, x_h2, method="tddft", xc="pbe", state=1)
+    e_td, g_td = ad.grad(h2, x_h2, method="tddft", xc="pbe", state=1)
     assert np.isfinite(e_td) and g_td.shape == (2, 3) and np.all(np.isfinite(g_td))
-    e_cas, g_cas = ad.energy_and_grad(h2, x_h2, method="casscf", ncas=2, nelecas=2)
+    e_cas, g_cas = ad.grad(h2, x_h2, method="casscf", ncas=2, nelecas=2)
     assert np.isfinite(e_cas) and g_cas.shape == (2, 3) and np.all(np.isfinite(g_cas))
 
 
@@ -187,13 +187,13 @@ def t_xc_param_grad_fd() -> None:
     assert np.max(np.abs(g_an_mode - g_fd_mode)) < 1e-8
 
 
-def t_value_and_vjp_hcore_and_coords() -> None:
-    """value_and_vjp and cphf_response match FD for nuclear coords and H_core perturbations to < 1e-7."""
+def t_vjp_hcore_and_coords() -> None:
+    """vjp and cphf_response match FD for nuclear coords and H_core perturbations to < 1e-7."""
     # 1. Nuclear coordinate implicit density response d(Tr(G * D)) / dR on H2 RHF
     h2 = gdft.M(atom=_H2_ATOM, basis="sto-3g")
     x_h2 = h2.atom_coords(unit="Bohr")
     g_mat_h2 = np.array([[0.3, -0.15], [-0.15, 0.7]], dtype=np.float64)
-    e0, vjp_h2 = ad.value_and_vjp(h2, x_h2, method="rhf", conv_tol=1e-12)
+    e0, vjp_h2 = ad.vjp(h2, x_h2, method="rhf", conv_tol=1e-12)
     assert np.isfinite(e0)
     g_coord_vjp = vjp_h2(dL_dE=0.0, dL_dD=g_mat_h2, wrt="coords")
 
@@ -216,7 +216,7 @@ def t_value_and_vjp_hcore_and_coords() -> None:
     eps = 1e-5
 
     for use_df in (False,):
-        _, vjp_h2o = ad.value_and_vjp(
+        _, vjp_h2o = ad.vjp(
             h2o, x_h2o, method="rhf", density_fit=use_df, conv_tol=1e-12
         )
         dL_dH_e = vjp_h2o(dL_dE=1.0, dL_dD=None, wrt="hcore")
@@ -256,9 +256,7 @@ def t_value_and_vjp_hcore_and_coords() -> None:
     b_mat = rng.standard_normal((nh2.nao, nh2.nao))
     g_uhf = 0.5 * (b_mat + b_mat.T)
     r_nh2 = nh2.intor("int1e_r")
-    _, vjp_nh2 = ad.value_and_vjp(
-        nh2, x_nh2, method="uhf", density_fit=False, conv_tol=1e-12
-    )
+    _, vjp_nh2 = ad.vjp(nh2, x_nh2, method="uhf", density_fit=False, conv_tol=1e-12)
     dL_dH_u = vjp_nh2(dL_dE=0.0, dL_dD=g_uhf, wrt="hcore")
     mp_u = gdft.scf.UHF(nh2)
     mp_u.with_df = False
@@ -280,7 +278,7 @@ def t_torch_and_jax_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
     """torch_energy and jax_energy fail cleanly when absent and register exact VJPs."""
     h2 = gdft.M(atom=_H2_ATOM, basis="sto-3g")
     x_h2 = h2.atom_coords(unit="Bohr")
-    e_ref, g_ref = ad.energy_and_grad(h2, x_h2, method="rhf", conv_tol=1e-12)
+    e_ref, g_ref = ad.grad(h2, x_h2, method="rhf", conv_tol=1e-12)
 
     # Live PyTorch autograd check if installed, else clean ImportError + mock verification
     try:
@@ -416,7 +414,7 @@ def t_torch_and_jax_primitives(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # Pytest aliases
-test_energy_and_grad_fd_methods = t_energy_and_grad_fd_methods
+test_grad_fd_methods = t_grad_fd_methods
 test_xc_param_grad_fd = t_xc_param_grad_fd
-test_value_and_vjp_hcore_and_coords = t_value_and_vjp_hcore_and_coords
+test_vjp_hcore_and_coords = t_vjp_hcore_and_coords
 test_torch_and_jax_primitives = t_torch_and_jax_primitives

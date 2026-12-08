@@ -134,10 +134,10 @@ H  0.000000 -0.757200 -0.469200
 
 `gdft.ad` (`ffi/python/gdft/ad.py`) provides first-class reverse-mode automatic differentiation, implicit CPHF adjoint responses, and parameterized ML-XC gradients backed directly by compiled C11 `libgdft` kernels.
 
-- **`energy_and_grad` and `value_and_vjp`:** Evaluate total energies (Ha) and analytic nuclear gradients or reverse-mode vector-Jacobian products across `rhf`, `uhf`, `rks`, `uks`, `mp2`, `td`, and `casscf`, including custom Python or ML-XC functionals registered via `custom_xc` (equivalent to `gdft.define_xc_`).
+- **`grad` and `vjp`:** Evaluate total energies (Ha) and analytic nuclear gradients or reverse-mode vector-Jacobian products across `rhf`, `uhf`, `rks`, `uks`, `mp2`, `td`, and `casscf`, including custom Python or ML-XC functionals registered via `custom_xc` (equivalent to `gdft.define_xc_`).
 - **`cphf_response(mf, dL_dD, *, dL_dE=0.0, wrt="coords", ...)`:** Solves the exact implicit SCF adjoint CPHF equations for arbitrary density-dependent losses `dL/dD`, supporting differentiation with respect to nuclear coordinates (`wrt="coords"`), core Hamiltonian matrices (`wrt="hcore"`), or external electric fields (`wrt="efield"`).
 - **`xc_param_grad(mf, eval_xc, params, *, xctype="LDA", d_eval_xc=None, hyb_param_index=None, ...)`:** Computes exact Hellmann-Feynman parameter gradients `dE_tot/d(params)` for parameterized or neural XC functionals in a single grid pass on a converged density, with optional exact-exchange mixing differentiation via `hyb_param_index`.
-- **Lazy `torch_energy` and `jax_energy` primitives:** Wrap `energy_and_grad` as a `torch.autograd.Function` or `jax.custom_vjp` callable with lazy framework imports so `torch` and `jax` are never required at `import gdft` time.
+- **Lazy `torch_energy` and `jax_energy` primitives:** Wrap `grad` as a `torch.autograd.Function` or `jax.custom_vjp` callable with lazy framework imports so `torch` and `jax` are never required at `import gdft` time.
 
 ```python
 import numpy as np
@@ -148,8 +148,8 @@ mol = gdft.M(atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", basis
 coords = mol.atom_coords(unit="Bohr")
 
 # Analytic energy, gradient, and reverse-mode VJP
-e_tot, grad = ad.energy_and_grad(mol, coords, method="rks", xc="pbe")
-e_val, vjp_fn = ad.value_and_vjp(mol, coords, method="rks", xc="pbe")
+e_tot, grad = ad.grad(mol, coords, method="rks", xc="pbe")
+e_val, vjp_fn = ad.vjp(mol, coords, method="rks", xc="pbe")
 d_coords = vjp_fn(1.0)
 
 # Exact implicit CPHF adjoint response for a density-dependent observable

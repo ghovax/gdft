@@ -246,7 +246,7 @@ def _build_and_run_forward(
     return float(cas.e_tot), grad, mf
 
 
-def energy_and_grad(
+def grad(
     mol_builder: Callable[[np.ndarray], Mole] | Mole,
     coords: np.ndarray,
     method: str = "rks",
@@ -519,7 +519,7 @@ def cphf_response(
     )
 
 
-def value_and_vjp(
+def vjp(
     mol_builder: Callable[[np.ndarray], Mole] | Mole,
     coords: np.ndarray,
     method: str = "rks",
@@ -767,8 +767,8 @@ def torch_energy(
         @staticmethod
         def forward(ctx: Any, coords: Any) -> Any:
             xyz = np.ascontiguousarray(coords.detach().cpu().numpy(), dtype=np.float64)
-            e_tot, grad = energy_and_grad(mol_builder, xyz, method=method, xc=xc, unit=unit, **kwargs)
-            grad_t = torch.as_tensor(grad, dtype=coords.dtype, device=coords.device).reshape(coords.shape)
+            e_tot, g = grad(mol_builder, xyz, method=method, xc=xc, unit=unit, **kwargs)
+            grad_t = torch.as_tensor(g, dtype=coords.dtype, device=coords.device).reshape(coords.shape)
             ctx.save_for_backward(grad_t)
             return torch.as_tensor(e_tot, dtype=coords.dtype, device=coords.device)
 
@@ -820,8 +820,8 @@ def jax_energy(
 
     def _host_cb(coords_np: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         xyz = np.ascontiguousarray(coords_np, dtype=np.float64)
-        e_tot, grad = energy_and_grad(mol_builder, xyz, method=method, xc=xc, unit=unit, **kwargs)
-        return np.asarray(e_tot, dtype=np.float64), np.ascontiguousarray(grad, dtype=np.float64).reshape(xyz.shape)
+        e_tot, g = grad(mol_builder, xyz, method=method, xc=xc, unit=unit, **kwargs)
+        return np.asarray(e_tot, dtype=np.float64), np.ascontiguousarray(g, dtype=np.float64).reshape(xyz.shape)
 
     def _out_spec(coords: Any) -> tuple[Any, Any]:
         shape = (n_atoms, 3) if n_atoms is not None else tuple(coords.shape)
@@ -849,9 +849,9 @@ def jax_energy(
 __all__ = [
     "ADForwardState",
     "cphf_response",
-    "energy_and_grad",
+    "grad",
     "jax_energy",
     "torch_energy",
-    "value_and_vjp",
+    "vjp",
     "xc_param_grad",
 ]
