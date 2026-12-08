@@ -20,26 +20,22 @@ static const double _VPT2_SYM_TOL = 1e-4;
 static const double _GVPT2_DEF_K11 = 200.0;
 static const double _GVPT2_DEF_K22 = 100.0;
 
-/* Membership mask of the RedDim active set; NULL job, non-positive count or NULL indices mean every mode is
- * active. Returns NULL on OOM or out-of-range indices (caller frees). */
+/* Membership mask of the RedDim active set allocated on the caller's active arena; NULL job, non-positive count
+ * or NULL indices mean every mode is active. Returns NULL on OOM or out-of-range indices. */
 static char *vpt2_active_mask(const gdft_job *job, int nmode) {
-    char *active = calloc((size_t)nmode, sizeof(char));
+    char *active = gdft_take_zeros((size_t)nmode * sizeof(char));
     if (!active)
         return NULL;
     if (!job || job->vpt2_reddim_n <= 0 || !job->vpt2_reddim_idx) {
         memset(active, 1, (size_t)nmode);
         return active;
     }
-    if (job->vpt2_reddim_n > nmode) {
-        free(active);
+    if (job->vpt2_reddim_n > nmode)
         return NULL;
-    }
     for (int k = 0; k < job->vpt2_reddim_n; k++) {
         const int m = job->vpt2_reddim_idx[k];
-        if (m < 0 || m >= nmode) {
-            free(active);
+        if (m < 0 || m >= nmode)
             return NULL;
-        }
         active[m] = 1;
     }
     return active;
@@ -81,33 +77,31 @@ static int vpt2_vec_match(int nx, const double *a, const double *b, double sign)
 static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const double *wnum, int nmode,
     const double *masses, double *f3, double *f4, int *n_disp_out) {
     const int natm = job->natm, nx = 3 * natm;
-    double *xyz_p = malloc((size_t)nx * sizeof(double)), *xyz_m = malloc((size_t)nx * sizeof(double));
-    double *gp = malloc((size_t)nx * sizeof(double)), *gm = malloc((size_t)nx * sizeof(double));
-    double *g0 = malloc((size_t)nx * sizeof(double));
-    double *step_v = malloc((size_t)nx * sizeof(double)), *sym_v = malloc((size_t)nx * sizeof(double));
-    double *gp_all = calloc((size_t)(nmode * nx), sizeof(double));
-    double *gm_all = calloc((size_t)(nmode * nx), sizeof(double));
-    char *done = calloc((size_t)nmode, sizeof(char));
+    const gdft_mark am = gdft_arena_mark();
+    double *xyz_p = gdft_take((size_t)nx * sizeof(double)), *xyz_m = gdft_take((size_t)nx * sizeof(double));
+    double *gp = gdft_take((size_t)nx * sizeof(double)), *gm = gdft_take((size_t)nx * sizeof(double));
+    double *g0 = gdft_take((size_t)nx * sizeof(double));
+    double *step_v = gdft_take((size_t)nx * sizeof(double)), *sym_v = gdft_take((size_t)nx * sizeof(double));
+    double *gp_all = gdft_take_zeros((size_t)(nmode * nx) * sizeof(double));
+    double *gm_all = gdft_take_zeros((size_t)(nmode * nx) * sizeof(double));
+    char *done = gdft_take_zeros((size_t)nmode * sizeof(char));
     if (!xyz_p || !xyz_m || !gp || !gm || !g0 || !step_v || !sym_v || !gp_all || !gm_all || !done) {
-        free(xyz_p), free(xyz_m), free(gp), free(gm), free(g0), free(step_v), free(sym_v);
-        free(gp_all), free(gm_all), free(done);
+        gdft_arena_free(am);
         return -1;
     }
     char *active = vpt2_active_mask(job, nmode);
     if (!active) {
-        free(xyz_p), free(xyz_m), free(gp), free(gm), free(g0), free(step_v), free(sym_v);
-        free(gp_all), free(gm_all), free(done);
+        gdft_arena_free(am);
         return -1;
     }
     gdft_pg_orb pgo = { 0 };
     int use_sym = 0;
     if (gdft_job_sym_ok(job, natm) && job->z && job->xyz && job->bl) {
-        int *sym_z = job->ghost ? malloc((size_t)natm * sizeof(int)) : NULL;
+        int *sym_z = job->ghost ? gdft_take((size_t)natm * sizeof(int)) : NULL;
         if (sym_z)
             gdft_job_sym_z(job, natm, sym_z);
         if (gdft_pg_orbits(natm, sym_z ? sym_z : job->z, job->xyz, job->bl, GDFT_PG_TOL, &pgo) == 0 && pgo.nabel > 1)
             use_sym = 1;
-        free(sym_z);
     }
 
     gdft_job dj = *job;
@@ -215,15 +209,14 @@ static int vpt2_compute_f3f4(const gdft_job *job, const double *modes, const dou
     if (n_disp_out)
         *n_disp_out = n_disp;
     gdft_pg_orbits_free(&pgo);
-    free(active);
-    free(xyz_p), free(xyz_m), free(gp), free(gm), free(g0), free(step_v), free(sym_v);
-    free(gp_all), free(gm_all), free(done);
+    gdft_arena_free(am);
     return status;
 }
 
 /* Semi-diagonal VPT2 anharmonic frequencies from finite differences of analytic gradients along normal modes. */
 int gdft_vpt2_run(const gdft_job *job, const double *hess, const double *modes, const double *wnum, int nmode,
     const double *masses, double *anharm_wnum, double *anharm_zpe) {
+    GDFT_SPAN_STAGE(sp, "prop", "vpt2_run");
     (void)hess;
     if (!job || !modes || !wnum || !masses || !anharm_wnum || nmode <= 0)
         return -1;
@@ -511,14 +504,15 @@ static int vpt2_gvpt2_polyads(const gdft_job *job, int nmode, const double *wnum
 
 int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const double *f3, const double *f4,
     double *anharm_wnum, double *anharm_zpe) {
+    GDFT_SPAN_STAGE(sp, "prop", "vpt2_finalize");
     if (!wnum || !f3 || !f4 || !anharm_wnum || nmode <= 0)
         return -1;
+    const gdft_mark am = gdft_arena_mark();
     const double k11 = (job && job->vpt2_k11min > 0.0) ? job->vpt2_k11min : 0.0;
-    double *chi = calloc((size_t)(nmode * nmode), sizeof(double));
+    double *chi = gdft_take_zeros((size_t)(nmode * nmode) * sizeof(double));
     char *active = vpt2_active_mask(job, nmode);
     if (!chi || !active) {
-        free(chi);
-        free(active);
+        gdft_arena_free(am);
         return -1;
     }
     for (int i = 0; i < nmode; i++) {
@@ -577,25 +571,20 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const
         const double k13 = (job && job->vpt2_k13min > 0.0) ? job->vpt2_k13min : 0.0;
         const double k13mini = (job && job->vpt2_k13mini > 0.0) ? job->vpt2_k13mini : 0.0;
         const double k22 = (job && job->vpt2_k22min > 0.0) ? job->vpt2_k22min : 0.0;
-        char *used = calloc((size_t)nmode, sizeof(char));
+        char *used = gdft_take_zeros((size_t)nmode * sizeof(char));
         char *veto = NULL, *veto13 = NULL;
         if (!used) {
-            free(active);
-            free(chi);
+            gdft_arena_free(am);
             return -1;
         }
         /* Overlap vetoes from the staged 1-2/1-3/2-2 detectors (DVPT2 practice): modes in a flagged
          * non-Fermi pattern invalidate the isolated 2-state model, so their Fermi pairs keep deperturbed
          * values. O(n^3) triples only when k12 is staged. */
         if (k12 > 0.0 || k13 > 0.0 || k22 > 0.0) {
-            veto = calloc((size_t)nmode, sizeof(char));
-            veto13 = calloc((size_t)nmode, sizeof(char));
+            veto = gdft_take_zeros((size_t)nmode * sizeof(char));
+            veto13 = gdft_take_zeros((size_t)nmode * sizeof(char));
             if (!veto || !veto13) {
-                free(active);
-                free(used);
-                free(veto);
-                free(veto13);
-                free(chi);
+                gdft_arena_free(am);
                 return -1;
             }
             if (k22 > 0.0) {
@@ -682,11 +671,7 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const
                 applied = 1;
             }
         }
-        free(veto);
-        free(veto13);
-        free(used);
     }
-    free(active);
     if (applied) {
         zpe = 0.0;
         for (int i = 0; i < nmode; i++) {
@@ -696,7 +681,7 @@ int gdft_vpt2_finalize(const gdft_job *job, int nmode, const double *wnum, const
     }
     if (anharm_zpe)
         *anharm_zpe = zpe;
-    free(chi);
+    gdft_arena_free(am);
     return 0;
 }
 
@@ -1238,6 +1223,7 @@ int gdft_vib_ic_rate(const gdft_vib_spec_cfg *cfg, const double *nac_mode, doubl
 int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const double *masses, const double *xyz_gs,
     const double *xyz_ex, const double *modes_gs, const double *modes_ex, const double *wnum_ex,
     double de_00, int mode_kind, double *hr_fac, double *band_wnum, double *band_int) {
+    GDFT_SPAN_STAGE(sp, "prop", "fcht_run");
     if (!bl || !masses || !xyz_gs || !xyz_ex || !modes_gs || !modes_ex || !wnum_ex
         || !hr_fac || !band_wnum || !band_int || nmode <= 0)
         return -1;
@@ -1279,6 +1265,7 @@ int gdft_fcht_run(const gdft_blas *bl, int natm, int nmode, const double *masses
 
 /* Nonadiabatic derivative coupling vector between electronic states state_i and state_j. */
 int gdft_nac_run(const gdft_job *job, int state_i, int state_j, double *nac_vec, double *de_ij) {
+    GDFT_SPAN_STAGE(sp, "prop", "nac_run");
     if (!job || state_i < 0 || state_j < 0 || state_i >= state_j)
         return -1;
     return gdft_td_nacv(job, state_i, state_j, !job->root_tda, nac_vec, de_ij);

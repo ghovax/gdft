@@ -4,10 +4,10 @@
 #include "gdft_arena.h"
 
 /* Z-vector relative residual and iteration limit; step of the central difference giving third XC derivatives */
-enum { Z_MAXIT = 80 };
-static const double Z_RESID = 1e-5;
-static const double XC3_STEP = 5e-3;
-static const double TD_SCREEN = 1e-10;
+enum { _Z_MAXIT = 80 };
+static const double _Z_RESID = 1e-5;
+static const double _XC3_STEP = 5e-3;
+static const double _TD_SCREEN = 1e-10;
 
 /* AO matrices and grid fields of one gradient, in the order they are allocated */
 typedef struct {
@@ -39,7 +39,7 @@ static void map_fields(const td_op *op, const double *map, const double *restric
 /* out = a op(b)' for row-major matrices */
 static void gemm(const td_op *op, int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha, const double *a,
     const double *b, double beta, double *c) {
-    op->job->bl->dgemm(101, ta ? 112 : 111, tb ? 112 : 111, m, n, k, alpha, a, ta ? m : k, b, tb ? k : n, beta, c, n);
+    op->job->bl->dgemm(ROW_MAJOR, ta ? TRANS : NO_TRANS, tb ? TRANS : NO_TRANS, m, n, k, alpha, a, ta ? m : k, b, tb ? k : n, beta, c, n);
 }
 
 /* out += cx-scaled K(left right^T), plus its transpose times mirror (0 for none) */
@@ -96,7 +96,7 @@ static int third_fields(td_op *op, const double *f_sym, double sign, double *pot
     td_kern kern = { 0 };
     int status = 0;
     for (int dir = -1; dir <= 1 && !status; dir += 2) {
-        const double h = (double)dir * XC3_STEP;
+        const double h = (double)dir * _XC3_STEP;
 #pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1)
         for (int64_t e = 0; e < 2 * np; e++) {
             const double moved = op->rho[e] + h * in_rho[e];
@@ -114,7 +114,7 @@ static int third_fields(td_op *op, const double *f_sym, double sign, double *pot
         if (status)
             break;
         /* average of the two spin outputs, central difference, and the factor of one half twice over */
-        const double wt = (double)dir * 0.5 / (2.0 * XC3_STEP) * 0.25;
+        const double wt = (double)dir * 0.5 / (2.0 * _XC3_STEP) * 0.25;
         if (nc > 1) {
             gdft_xc_rvec(kern.h0, kern.rr, kern.rs, kern.ss, ground, 2, 1, np, 1.0, in_rho, in_grad, op->nthreads,
                 vpot, vec);
@@ -192,9 +192,9 @@ static int solve_z(td_op *op, zbuf *b) {
     }
     if (goal == 0.0)
         return 0;
-    const double tgt = Z_RESID * (double)sqrt(goal);
+    const double tgt = _Z_RESID * (double)sqrt(goal);
     double rho = (double)rz;
-    for (int it = 0; it < Z_MAXIT; it++) {
+    for (int it = 0; it < _Z_MAXIT; it++) {
         if (td_apply(op, 1, p, 0, 1, ap, NULL))
             return op->static_resp = 0, -1;
         const int state = gdft_cg_step(dim, p, ap, op->gaps, rho, tgt, z, r, p, &rho);
@@ -311,7 +311,7 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
         ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
         const int64_t w3 = gdft_query_work(ci->iperi3c, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
         const int64_t w2 = gdft_query_work(ci->iperi2c, 2, m->atm, m->natm, d->bas, d->nsh, d->env);
-        gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, d->offs, ao_sh, aux_sh, wts, coeff, dens, n, schw, TD_SCREEN, orb,
+        gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, d->offs, ao_sh, aux_sh, wts, coeff, dens, n, schw, _TD_SCREEN, orb,
             aux, m->atm, m->natm, d->bas, d->nsh, d->env, nthreads);
         ci->opt_del(&opt);
         td_metric_grad_stream(ci->iperi2c, w2, d->offs, norb, d->nsh, n, naux, metric, rows,
@@ -356,7 +356,7 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
             ci->opt_iperi3c(&opt, m->atm, m->natm, dl->bas, dl->nsh, dl->env);
             const int64_t w3 = gdft_query_work(ci->iperi3c, 3, m->atm, m->natm, dl->bas, dl->nsh, dl->env);
             const int64_t w2 = gdft_query_work(ci->iperi2c, 2, m->atm, m->natm, dl->bas, dl->nsh, dl->env);
-            gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, dl->offs, ao_sh, aux_sh, wts_l, coeff_l, dens, n, schw, TD_SCREEN,
+            gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, dl->offs, ao_sh, aux_sh, wts_l, coeff_l, dens, n, schw, _TD_SCREEN,
                 orb_l, aux_l, m->atm, m->natm, dl->bas, dl->nsh, dl->env, nthreads);
             ci->opt_del(&opt);
             gdft_int_mat(ci->iperi2c, 0, w2, deriv_l, dl->offs, aux_sh, aux_sh, 0, 3, naux_l, naux_l, m->atm, m->natm,
@@ -860,7 +860,7 @@ static int td_nacv_ao_2e(td_op *op, const double *xi, const double *yi, const do
         ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
         const int64_t w3 = gdft_query_work(ci->iperi3c, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
         const int64_t w2 = gdft_query_work(ci->iperi2c, 2, m->atm, m->natm, d->bas, d->nsh, d->env);
-        gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, d->offs, ao_sh, aux_sh, wts, zero_c, zero_d, n, schw, TD_SCREEN,
+        gdft_3c_grad(ci->iperi3c, (int64_t)opt, w3, d->offs, ao_sh, aux_sh, wts, zero_c, zero_d, n, schw, _TD_SCREEN,
             orb, aux, m->atm, m->natm, d->bas, d->nsh, d->env, nthreads);
         ci->opt_del(&opt);
         td_metric_grad_stream(ci->iperi2c, w2, d->offs, norb, d->nsh, n, naux, met, rows,

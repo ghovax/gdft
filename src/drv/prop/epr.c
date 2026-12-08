@@ -15,6 +15,7 @@
 
 enum { _EPR_MAXATM = 512 };
 static const double _EPR_MHZ = 4476.307;
+static const double _EPR_PI = 3.14159265358979323846;
 static const double _EPR_GE = 2.00231930436256;
 static const double _EPR_ALPHA = 7.2973525693e-3; /* fine-structure constant 1/137.035999084 */
 static const double _EPR_HA_CM = 219474.63136320;
@@ -537,15 +538,18 @@ int gdft_mcd_run(const gdft_job *job, int nstates, int paired, gdft_mcd_res *out
     gdft_job dj = *job;
     dj.nstates = nstates;
     dj.root_tda = !paired;
+    const gdft_mark am = gdft_arena_mark();
     gdft_res res = { 0 };
     res.state_cap = nstates;
-    res.states = calloc((size_t)nstates, sizeof(*res.states));
-    if (!res.states)
+    res.states = gdft_take_zeros((size_t)nstates * sizeof(*res.states));
+    if (!res.states) {
+        gdft_arena_free(am);
         return -1;
+    }
 
     int status = gdft_job_run(&dj, paired ? GDFT_RPA : GDFT_TDA, NULL, &res);
     if (status || res.n_ex <= 0) {
-        free(res.states);
+        gdft_arena_free(am);
         return -1;
     }
 
@@ -557,7 +561,7 @@ int gdft_mcd_run(const gdft_job *job, int nstates, int paired, gdft_mcd_res *out
     out->B_term = calloc((size_t)ns, sizeof(double));
     out->C_term = calloc((size_t)ns, sizeof(double));
     if (!out->exc_e || !out->osc || !out->A_term || !out->B_term || !out->C_term) {
-        free(res.states);
+        gdft_arena_free(am);
         gdft_mcd_res_free(out);
         return -1;
     }
@@ -608,7 +612,7 @@ int gdft_mcd_run(const gdft_job *job, int nstates, int paired, gdft_mcd_res *out
         out->C_term[j] = 0.0; /* Closed-shell singlet ground state has C_term = 0. */
     }
 
-    free(res.states);
+    gdft_arena_free(am);
     return 0;
 }
 
@@ -630,7 +634,7 @@ static double eval_ao_at(const gdft_mol *m, int cart, int sh, const double *ra, 
         for (int p = 0; p < np; p++) {
             const double ex = m->env[pe + p];
             const double co = m->env[pc + c * np + p];
-            const double norm = l == 0 ? pow(2.0 * ex / M_PI, 0.75) * 0.28209479177387814 : 0.0;
+            const double norm = l == 0 ? pow(2.0 * ex / _EPR_PI, 0.75) * 0.28209479177387814 : 0.0;
             s += co * norm * exp(-ex * r2);
         }
         rad[c] = s;
@@ -646,9 +650,7 @@ static double eval_ao_at(const gdft_mol *m, int cart, int sh, const double *ra, 
     return 0.0;
 }
 
-#ifndef PTR_RINV_ORIG
-#define PTR_RINV_ORIG 4
-#endif
+enum { _PTR_RINV_ORIG = 4 };
 /* Build AO spin density matrix P_spin = P_alpha - P_beta (n x n). */
 static void epr_build_pspin(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *pspin) {
     const int64_t n = w->n, nmo = w->nmo, nn = n * n;
@@ -680,9 +682,9 @@ static int epr_atom_hfc_ints(const gdft_job *job, const gdft_mol *m, const doubl
         return -1;
     }
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
-    env[PTR_RINV_ORIG + 0] = m->xyz_d[3 * a + 0];
-    env[PTR_RINV_ORIG + 1] = m->xyz_d[3 * a + 1];
-    env[PTR_RINV_ORIG + 2] = m->xyz_d[3 * a + 2];
+    env[_PTR_RINV_ORIG + 0] = m->xyz_d[3 * a + 0];
+    env[_PTR_RINV_ORIG + 1] = m->xyz_d[3 * a + 1];
+    env[_PTR_RINV_ORIG + 2] = m->xyz_d[3 * a + 2];
     double *bra = gdft_vec_ints(job->ci->ipiprinv, m, env, 9, job->nthreads);
     double *ket = gdft_vec_ints(job->ci->iprinvip, m, env, 9, job->nthreads);
     if (!bra || !ket) {
@@ -707,7 +709,7 @@ static int epr_atom_hfc_ints(const gdft_job *job, const gdft_mol *m, const doubl
         }
     }
     const double tr = (h2[0] + h2[4] + h2[8]) / 3.0;
-    *rho_s_out = -(h2[0] + h2[4] + h2[8]) / (4.0 * M_PI);
+    *rho_s_out = -(h2[0] + h2[4] + h2[8]) / (4.0 * _EPR_PI);
     for (int i = 0; i < 9; i++)
         t_dip_out[i] = h2[i];
     t_dip_out[0] -= tr;
@@ -784,7 +786,7 @@ int gdft_epr_hyperfine_run(const gdft_job *job, double *a_iso_mhz, double *a_dip
             }
         }
     }
-    const double c_dip = _EPR_MHZ * 3.0 / (8.0 * M_PI);
+    const double c_dip = _EPR_MHZ * 3.0 / (8.0 * _EPR_PI);
     for (int a = 0; a < m.natm; a++) {
         double rho_s = 0.0, tdip[9] = { 0 };
         if (epr_atom_hfc_ints(job, &m, pspin, a, &rho_s, tdip) != 0) {

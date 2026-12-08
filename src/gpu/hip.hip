@@ -1,5 +1,6 @@
 #ifdef GDFT_GPU_HIP
 #include "priv.h"
+#include "gdft/gdft_trc.h"
 #include <hip/hip_runtime.h>
 #include <math.h>
 #include <rocblas/rocblas.h>
@@ -454,6 +455,7 @@ static inline int hip_check(hipError_t e, char *err, size_t cap) {
 static void hip_shutdown(void *ctx);
 
 static int hip_init(int device_index, void **out_ctx, gdft_gpu_info *info, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "hip_init");
     int count = 0;
     if (hipGetDeviceCount(&count) != hipSuccess || count <= 0) {
         gdft_gpu_set_err(err, cap, "no HIP device available");
@@ -625,6 +627,7 @@ static int hip_copy(void *ctx, void *dst, void *src, size_t bytes, char *err, si
 
 static int hip_sgemm(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, float alpha, void *a,
     int64_t lda, void *b, int64_t ldb, float beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "hip_sgemm");
     hip_ctx *c = (hip_ctx *)ctx;
     rocblas_operation op_b = trans_b ? rocblas_operation_transpose : rocblas_operation_none;
     rocblas_operation op_a = trans_a ? rocblas_operation_transpose : rocblas_operation_none;
@@ -646,6 +649,7 @@ static int hip_sgemm_offset(void *ctx, int trans_a, int trans_b, int64_t m, int6
 
 static int hip_ssyrk(void *ctx, int uplo_lower, int trans, int64_t n, int64_t k, float alpha, void *a, int64_t lda,
     float beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "hip_ssyrk");
     (void)uplo_lower;
     return hip_sgemm(ctx, trans ? 1 : 0, trans ? 0 : 1, n, n, k, alpha, a, lda, a, lda, beta, c_h, ldc, err, cap);
 }
@@ -668,6 +672,7 @@ static int hip_sgemm_strided_batched(void *ctx, int trans_a, int trans_b, int64_
 
 static int hip_dgemm(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha, void *a,
     int64_t lda, void *b, int64_t ldb, double beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "hip_dgemm");
     hip_ctx *c = (hip_ctx *)ctx;
     rocblas_operation op_b = trans_b ? rocblas_operation_transpose : rocblas_operation_none;
     rocblas_operation op_a = trans_a ? rocblas_operation_transpose : rocblas_operation_none;
@@ -682,6 +687,7 @@ static int hip_dgemm(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, 
 
 static int hip_dsyrk(void *ctx, int uplo_lower, int trans, int64_t n, int64_t k, double alpha, void *a, int64_t lda,
     double beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "hip_dsyrk");
     hip_ctx *c = (hip_ctx *)ctx;
     rocblas_fill uplo = uplo_lower ? rocblas_fill_upper : rocblas_fill_lower;
     rocblas_operation op = trans ? rocblas_operation_none : rocblas_operation_transpose;

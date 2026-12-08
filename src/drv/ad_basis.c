@@ -41,9 +41,31 @@ static int64_t _ad_max_shell_size(const int64_t *ao_offs, int nbas) {
     return max_sh;
 }
 
+static int64_t _ad_cint2e_cache_len(_ad_cint2e_fn fn, const int *atm, int natm, const int *bas, int nbas,
+    const double *env) {
+    enum { _AD_MIN_CACHE = 4096 };
+    int64_t need = _AD_MIN_CACHE;
+    int max_l_sh = 0, max_p_sh = 0, max_l = -1, max_p = -1;
+    for (int s = 0; s < nbas; s++) {
+        const int ang = bas[s * _AD_BAS_STRIDE + 1];
+        const int npr = bas[s * _AD_BAS_STRIDE + _AD_BAS_NPRIM];
+        if (ang > max_l) { max_l = ang; max_l_sh = s; }
+        if (npr > max_p) { max_p = npr; max_p_sh = s; }
+        int shls[4] = { s, s, s, s };
+        const int sz = fn(NULL, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, NULL);
+        if ((int64_t)sz > need)
+            need = (int64_t)sz;
+    }
+    int mix[4] = { max_l_sh, max_l_sh, max_p_sh, max_p_sh };
+    const int msz = fn(NULL, NULL, mix, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, NULL);
+    if ((int64_t)msz > need)
+        need = (int64_t)msz;
+    return need * 2;
+}
+
 int gdft_ad_eri_full(int64_t cint2e_fn, const int *atm, int natm, const int *bas, int nbas,
     const double *env, const int64_t *ao_offs, int64_t nao, int nthreads, double *eri) {
-    GDFT_SPAN_STAGE(sp, "ad", "basis_grad_eri");
+    GDFT_SPAN_STAGE(sp, "ad", "basis_eri_full");
     if (!cint2e_fn || !atm || !bas || !env || !ao_offs || !eri || natm <= 0 || nbas <= 0 || nao <= 0)
         return -1;
     const _ad_cint2e_fn fn = (_ad_cint2e_fn)(uintptr_t)cint2e_fn;
@@ -70,12 +92,14 @@ int gdft_ad_eri_full(int64_t cint2e_fn, const int *atm, int natm, const int *bas
         }
     }
 
+    const int64_t cache_len = _ad_cint2e_cache_len(fn, atm, natm, bas, nbas, env);
     int err = 0;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         const gdft_mark lm = gdft_arena_mark();
         double *buf = (double *)gdft_take((size_t)max_q * sizeof(double));
-        if (!buf) {
+        double *cache = (double *)gdft_take((size_t)cache_len * sizeof(double));
+        if (!buf || !cache) {
 #pragma omp atomic write
             err = 1;
         } else {
@@ -89,7 +113,7 @@ int gdft_ad_eri_full(int64_t cint2e_fn, const int *atm, int natm, const int *bas
                     const int64_t k0 = ao_offs[k], nk = ao_offs[k + 1] - k0;
                     const int64_t l0 = ao_offs[l], nl = ao_offs[l + 1] - l0;
                     int shls[4] = {i, j, k, l};
-                    const int rc = fn(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, NULL);
+                    const int rc = fn(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache);
                     if (rc == 0)
                         continue;
                     int64_t pos = 0;
@@ -136,7 +160,7 @@ int gdft_ad_basis_eri_fd(int64_t cint2e_fn, const int *atm, int natm, const int 
     const double *env, int env_len, const int64_t *ao_offs, int64_t nao, const double *q_sym,
     const double *dm_sym, const int64_t *env_indices, int n_idx, double fd_eps, int nthreads,
     double *out_2e) {
-    GDFT_SPAN_STAGE(sp, "ad", "basis_grad_eri");
+    GDFT_SPAN_STAGE(sp, "ad", "basis_eri_fd");
     if (!cint2e_fn || !atm || !bas || !env || !ao_offs || !q_sym || !dm_sym || !out_2e ||
         natm <= 0 || nbas <= 0 || env_len <= 0 || nao <= 0 || n_idx < 0 || fd_eps <= 0.0)
         return -1;
@@ -166,6 +190,7 @@ int gdft_ad_basis_eri_fd(int64_t cint2e_fn, const int *atm, int natm, const int 
         }
     }
 
+    const int64_t cache_len = _ad_cint2e_cache_len(fn, atm, natm, bas, nbas, env);
     int err = 0;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
@@ -174,7 +199,8 @@ int gdft_ad_basis_eri_fd(int64_t cint2e_fn, const int *atm, int natm, const int 
         double *buf_p = (double *)gdft_take((size_t)max_q * sizeof(double));
         double *buf_m = (double *)gdft_take((size_t)max_q * sizeof(double));
         unsigned char *touched = (unsigned char *)gdft_take((size_t)nbas * sizeof(unsigned char));
-        if (!env_work || !buf_p || !buf_m || !touched) {
+        double *cache = (double *)gdft_take((size_t)cache_len * sizeof(double));
+        if (!env_work || !buf_p || !buf_m || !touched || !cache) {
 #pragma omp atomic write
             err = 1;
         } else {
@@ -214,9 +240,9 @@ int gdft_ad_basis_eri_fd(int64_t cint2e_fn, const int *atm, int natm, const int 
                             continue;
                         int shls[4] = {i, j, k, l};
                         env_work[idx] = e0 + h;
-                        const int rcp = fn(buf_p, NULL, shls, (int *)atm, natm, (int *)bas, nbas, env_work, NULL, NULL);
+                        const int rcp = fn(buf_p, NULL, shls, (int *)atm, natm, (int *)bas, nbas, env_work, NULL, cache);
                         env_work[idx] = e0 - h;
-                        const int rcm = fn(buf_m, NULL, shls, (int *)atm, natm, (int *)bas, nbas, env_work, NULL, NULL);
+                        const int rcm = fn(buf_m, NULL, shls, (int *)atm, natm, (int *)bas, nbas, env_work, NULL, cache);
                         if (rcp == 0 && rcm == 0)
                             continue;
                         const double mult = m_ij * ((k == l) ? 1.0 : 2.0) * ((ij_idx == kl_idx) ? 1.0 : 2.0);

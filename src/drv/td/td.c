@@ -13,19 +13,19 @@ extern int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, 
 /* Davidson limits: subspace vectors per tracked root before a restart, iterations, and largest residual element at
  * convergence (strengths need tighter roots than energies, which are second order in the residual). Extra tracked
  * roots beyond the requested ones keep states of a symmetry missed by the guess from being skipped. */
-enum { TD_SPAN = 8,
-    TD_MAXIT = 80,
-    TD_PAD = 4,
-    TD_OPCAP = 32 };
-static const double TD_RESID = 1e-7;
+enum { _TD_SPAN = 8,
+    _TD_MAXIT = 80,
+    _TD_PAD = 4,
+    _TD_OPCAP = 32 };
+static const double _TD_RESID = 1e-7;
 /* residual below which an extra tracked root is trusted to lie where it is */
-static const double TD_PROBE = 2e-3;
-static const double TD_GUESS_TIE = 1e-4;
-static const double TD_ORTH = 1e-7;
-static const double TD_SYM_TOL = 1e-5;
-static const double TD_SYM_DEGEN = 1e-4;
-static const double TD_POS_EIG = 1e-3;
-enum { TD_SYM_PTS = 24 };
+static const double _TD_PROBE = 2e-3;
+static const double _TD_GUESS_TIE = 1e-4;
+static const double _TD_ORTH = 1e-7;
+static const double _TD_SYM_TOL = 1e-5;
+static const double _TD_SYM_DEGEN = 1e-4;
+static const double _TD_POS_EIG = 1e-3;
+enum { _TD_SYM_PTS = 24 };
 
 /* orbital pairs above the cut, X first and Y second, in orbital order */
 static void list_pairs(int64_t core, int64_t o, int64_t v, const double *sum, const double *diff, double cut, gdft_state *state) {
@@ -61,7 +61,7 @@ static int64_t guess_vecs(const td_op *op, int64_t want, int64_t cap, double *ba
         for (int64_t k = 0; k < dim; k++)
             if (!used[k] && (best < 0 || op->gaps[k] < op->gaps[best]))
                 best = k;
-        if (best < 0 || (cnt >= want && op->gaps[best] - last > TD_GUESS_TIE))
+        if (best < 0 || (cnt >= want && op->gaps[best] - last > _TD_GUESS_TIE))
             break;
         used[best] = 1, last = op->gaps[best];
         memset(basis + cnt * dim, 0, (size_t)dim * sizeof(double));
@@ -128,10 +128,10 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     const int nthreads = op->nthreads;
     const int64_t dim = op->o * op->v;
     const int64_t ns = want < dim ? want : dim;
-    int64_t track = ns + (ns / 2 > TD_PAD ? ns / 2 : TD_PAD);
+    int64_t track = ns + (ns / 2 > _TD_PAD ? ns / 2 : _TD_PAD);
     if (track > dim)
         track = dim;
-    int64_t cap = track * TD_SPAN;
+    int64_t cap = track * _TD_SPAN;
     if (cap > dim)
         cap = dim;
     int64_t gcap = 2 * track < cap ? 2 * track : cap;
@@ -160,10 +160,10 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
     track = size;
     double *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
     double *c_plus = coeff, *c_minus = coeff + cap * gcap;
-    const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : TD_MAXIT;
-    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (op->job->td_tol > 0.0 ? op->job->td_tol : TD_RESID);
+    const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : _TD_MAXIT;
+    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (op->job->td_tol > 0.0 ? op->job->td_tol : _TD_RESID);
     if (!paired) {
-        td_tda_ctx tctx = { .op = op, .triplet = triplet, .ns = ns, .dim = dim, .tol = TD_RESID };
+        td_tda_ctx tctx = { .op = op, .triplet = triplet, .ns = ns, .dim = dim, .tol = _TD_RESID };
         const gdft_dav_cfg cfg = {
             .nroots = ns,
             .ntrack = track,
@@ -171,8 +171,8 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
             .maxit = maxit,
             .tol = resid_tol,
             .precond_flr = 0.1,
-            .orth_tol = TD_ORTH,
-            .probe_tol = TD_PROBE,
+            .orth_tol = _TD_ORTH,
+            .probe_tol = _TD_PROBE,
             .use_max_norm = 1,
             .nthreads = nthreads,
             .on_iter = td_tda_iter_cb,
@@ -233,7 +233,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
                 for (int64_t k = 0; k < dim; k++)
                     norm += (double)rm[k] * (double)rm[k];
             }
-            pending[s] = worst > TD_PROBE && energy[s] - (double)sqrt(norm) < energy[ns - 1];
+            pending[s] = worst > _TD_PROBE && energy[s] - (double)sqrt(norm) < energy[ns - 1];
             probe += pending[s];
         }
         {
@@ -247,7 +247,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
             gdft_trc_flush();
         }
         if (op->job->on_td) {
-            const gdft_td_iter info = { .mult = triplet ? 3 : 1, .iter = it + 1, .dim = size, .nnew = nnew, .cap = cap, .npair = dim, .nroot = (int)ns, .ha = energy, .delta = delta, .tol = TD_RESID, .done = !open && !probe };
+            const gdft_td_iter info = { .mult = triplet ? 3 : 1, .iter = it + 1, .dim = size, .nnew = nnew, .cap = cap, .npair = dim, .nroot = (int)ns, .ha = energy, .delta = delta, .tol = _TD_RESID, .done = !open && !probe };
             op->job->on_td(op->job->td_ctx, &info);
         }
         if ((!open && !probe) || size >= dim)
@@ -265,7 +265,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
                     for (int64_t r = 0; r < size; r++)
                         q[m * size + r] = (side ? c_minus : c_plus)[r * track + s];
             double *kq = q + 2 * gcap * cap;
-            if (gdft_dav_orth(bl, m, 0, size, nthreads, TD_ORTH, q, NULL, kq, &kept))
+            if (gdft_dav_orth(bl, m, 0, size, nthreads, _TD_ORTH, q, NULL, kq, &kept))
                 goto done;
             rotate_rows(bl, kq, kept, size, dim, basis, work);
             rotate_rows(bl, kq, kept, size, dim, img, work);
@@ -273,7 +273,7 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
                 rotate_rows(bl, kq, kept, size, dim, imgm, work);
             size = fresh = kept;
         }
-        if (gdft_dav_orth(bl, ncorr, size, dim, nthreads, TD_ORTH, corr, basis, work, &nadd))
+        if (gdft_dav_orth(bl, ncorr, size, dim, nthreads, _TD_ORTH, corr, basis, work, &nadd))
             goto done;
         if (nadd > cap - size)
             nadd = cap - size;
@@ -299,7 +299,7 @@ void td_sym_free(td_sym_blk *sb) {
     memset(sb, 0, sizeof(*sb));
 }
 
-static int td_irrep_of(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], int64_t base, const double *val) {
+static int td_irrep_id(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], int64_t base, const double *val) {
     double norm = 0.0;
     for (int64_t p = 0; p < base; p++)
         norm += val[p] * val[p];
@@ -311,7 +311,7 @@ static int td_irrep_of(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], int6
         for (int64_t p = 0; p < base; p++)
             dot += val[p] * val[op * base + p];
         const double ratio = dot / norm;
-        if (!(fabs(fabs(ratio) - 1.0) < TD_SYM_TOL))
+        if (!(fabs(fabs(ratio) - 1.0) < _TD_SYM_TOL))
             return -1;
         c[op] = ratio > 0.0 ? 1 : -1;
     }
@@ -364,12 +364,12 @@ static void td_sym_classify_mos(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_AB
     int64_t base, int64_t np, int64_t n, int64_t nmo, const double *eps, int allow_rot,
     double *C_mo, double *val_mo, int *irr) {
     for (int64_t p = 0; p < nmo; p++)
-        irr[p] = td_irrep_of(nirr, chi, base, val_mo + p * np);
+        irr[p] = td_irrep_id(nirr, chi, base, val_mo + p * np);
     if (!allow_rot)
         return;
     for (int64_t p0 = 0; p0 < nmo;) {
         int64_t p1 = p0 + 1;
-        while (p1 < nmo && fabs(eps[p1] - eps[p0]) < TD_SYM_DEGEN)
+        while (p1 < nmo && fabs(eps[p1] - eps[p0]) < _TD_SYM_DEGEN)
             p1++;
         const int64_t k = p1 - p0;
         int need = 0;
@@ -424,7 +424,7 @@ static void td_sym_classify_mos(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_AB
                     int all_ok = 1;
                     int new_irr[6];
                     for (int64_t j = 0; j < k; j++) {
-                        new_irr[j] = td_irrep_of(nirr, chi, base, v_new + j * np);
+                        new_irr[j] = td_irrep_id(nirr, chi, base, v_new + j * np);
                         if (new_irr[j] < 0)
                             all_ok = 0;
                     }
@@ -459,7 +459,7 @@ int td_sym_setup(td_op *op, int64_t core, int allow_rot, td_sym_blk *sb) {
     const int nirr = gdft_pg_irreps(&pg, names, chi);
     if (nirr <= 1)
         return 0;
-    const int64_t n = m->nao, base = (int64_t)m->natm * TD_SYM_PTS, np = base * nirr, nsh = m->xc_basis.nshell;
+    const int64_t n = m->nao, base = (int64_t)m->natm * _TD_SYM_PTS, np = base * nirr, nsh = m->xc_basis.nshell;
     const gdft_mark ts_mk = gdft_arena_mark();
     double *pts = gdft_take((size_t)(3 * np) * sizeof(double));
     int64_t *shells = gdft_take((size_t)nsh * sizeof(int64_t));
@@ -473,12 +473,12 @@ int td_sym_setup(td_op *op, int64_t core, int allow_rot, td_sym_blk *sb) {
         return 0;
     }
     for (int a = 0; a < m->natm; a++)
-        for (int k = 0; k < TD_SYM_PTS; k++) {
-            const double z = 1.0 - 2.0 * ((double)k + 0.5) / TD_SYM_PTS, ring = sqrt(1.0 - z * z);
+        for (int k = 0; k < _TD_SYM_PTS; k++) {
+            const double z = 1.0 - 2.0 * ((double)k + 0.5) / _TD_SYM_PTS, ring = sqrt(1.0 - z * z);
             const double angle = 2.39996323 * (double)k, radius = 0.4 + 0.5 * (double)(k % 3);
             const double dir[3] = { ring * cos(angle), ring * sin(angle), z };
             for (int x = 0; x < 3; x++)
-                pts[x * np + a * TD_SYM_PTS + k] = m->xyz_f[3 * a + x] + radius * dir[x];
+                pts[x * np + a * _TD_SYM_PTS + k] = m->xyz_f[3 * a + x] + radius * dir[x];
         }
     for (int g = 1; g < nirr; g++)
         for (int x = 0; x < 3; x++) {
@@ -573,8 +573,8 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
     const int nirr = sb->nirr;
     const int64_t full_dim = op->o * op->v;
     const int64_t ns = want < full_dim ? want : full_dim;
-    const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : TD_MAXIT;
-    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (op->job->td_tol > 0.0 ? op->job->td_tol : TD_RESID);
+    const int maxit = op->job->td_maxit > 0 ? op->job->td_maxit : _TD_MAXIT;
+    const double resid_tol = op->job->td_conv > 0.0 ? op->job->td_conv : (op->job->td_tol > 0.0 ? op->job->td_tol : _TD_RESID);
 
     out->energy = malloc((size_t)ns * sizeof(double));
     out->plus = malloc((size_t)(ns * full_dim) * sizeof(double));
@@ -588,7 +588,7 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
 
     /* Count how many of the global lowest (ns + pad) orbital gaps fall in each irrep. */
     int64_t init_want[GDFT_PG_ABEL] = { 0 };
-    int64_t global_track = ns + (ns / 2 > TD_PAD ? ns / 2 : TD_PAD);
+    int64_t global_track = ns + (ns / 2 > _TD_PAD ? ns / 2 : _TD_PAD);
     if (global_track > full_dim)
         global_track = full_dim;
     {
@@ -607,7 +607,7 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
             for (int64_t k = 0; k < full_dim; k++)
                 if (!used[k] && (best < 0 || op->gaps[k] < op->gaps[best]))
                     best = k;
-            if (best < 0 || (picked >= global_track && op->gaps[best] - last > TD_GUESS_TIE))
+            if (best < 0 || (picked >= global_track && op->gaps[best] - last > _TD_GUESS_TIE))
                 break;
             used[best] = 1, last = op->gaps[best];
             init_want[pair_irr[best]]++;
@@ -628,7 +628,7 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
         if (tr > d)
             tr = d;
         b->track = tr;
-        int64_t cap = tr * TD_SPAN;
+        int64_t cap = tr * _TD_SPAN;
         if (cap > d)
             cap = d;
         int64_t gcap = 2 * tr < cap ? 2 * tr : cap;
@@ -661,7 +661,7 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
             for (int64_t k = 0; k < d; k++)
                 if (!u[k] && (best < 0 || b->gaps[k] < b->gaps[best]))
                     best = k;
-            if (best < 0 || (cnt >= tr && b->gaps[best] - last_g > TD_GUESS_TIE))
+            if (best < 0 || (cnt >= tr && b->gaps[best] - last_g > _TD_GUESS_TIE))
                 break;
             u[best] = 1, last_g = b->gaps[best];
             memset(b->basis + cnt * d, 0, (size_t)d * sizeof(double));
@@ -783,7 +783,7 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
                 b->pending[refs[i].s] = pend;
                 open += refs[i].worst > resid_tol;
             } else {
-                const int8_t pend = (refs[i].worst > TD_PROBE && refs[i].e - refs[i].norm < e_cut && b->size < b->dim) ? 1 : 0;
+                const int8_t pend = (refs[i].worst > _TD_PROBE && refs[i].e - refs[i].norm < e_cut && b->size < b->dim) ? 1 : 0;
                 b->pending[refs[i].s] = pend;
                 probe += pend;
             }
@@ -821,7 +821,7 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
                         for (int64_t j = 0; j < b->size; j++)
                             b->q[m * b->size + j] = (side ? c_minus : c_plus)[j * b->track + s];
                 double *kq = b->q + 2 * b->gcap * b->cap;
-                if (gdft_dav_orth(bl, m, 0, b->size, nthreads, TD_ORTH, b->q, NULL, kq, &kept)) {
+                if (gdft_dav_orth(bl, m, 0, b->size, nthreads, _TD_ORTH, b->q, NULL, kq, &kept)) {
                     goto cleanup;
                 }
                 rotate_rows(bl, kq, kept, b->size, b->dim, b->basis, b->work);
@@ -830,7 +830,7 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
                     rotate_rows(bl, kq, kept, b->size, b->dim, b->imgm, b->work);
                 b->size = b->fresh = kept;
             }
-            if (gdft_dav_orth(bl, ncorr, b->size, b->dim, nthreads, TD_ORTH, b->corr, b->basis, b->work, &nadd)) {
+            if (gdft_dav_orth(bl, ncorr, b->size, b->dim, nthreads, _TD_ORTH, b->corr, b->basis, b->work, &nadd)) {
                 goto cleanup;
             }
             if (nadd > b->cap - b->size)
@@ -863,7 +863,8 @@ cleanup:
 }
 
 /* rotatory strength of one a.u. of <0|r|n> . <0|r x nabla|n> / 2 in 1e-40 erg esu cm / gauss */
-static const double ROT_CGS = 235.7218;
+static const double _TD_PI = 3.14159265358979323846;
+static const double _ROT_CGS = 235.7218;
 
 /* <0|O|n> for the three components of an AO operator: X+Y amplitudes for hermitian ones, X-Y for the others */
 static int contract3(const td_op *op, const double *ints, int trans, int64_t cnt, const double *amps, double *out) {
@@ -879,14 +880,14 @@ static void state_stren(gdft_state *st) {
         vel2 += st->vel[k] * st->vel[k];
         mag2 += st->mag[k] * st->mag[k];
         dot += st->vel[k] * st->mag[k];
-        st->rot_len[k] = 3.0 * ROT_CGS * st->dip[k] * st->mag[k];
-        st->rot_vel[k] = w > 0.0 ? 3.0 * ROT_CGS * st->vel[k] * st->mag[k] / w : 0.0;
+        st->rot_len[k] = 3.0 * _ROT_CGS * st->dip[k] * st->mag[k];
+        st->rot_vel[k] = w > 0.0 ? 3.0 * _ROT_CGS * st->vel[k] * st->mag[k] / w : 0.0;
     }
     st->osc = (2.0 / 3.0) * w * len2;
     st->oscv = w > 0.0 ? (2.0 / 3.0) * vel2 / w : 0.0;
     const double norm = sqrt(vel2 * mag2);
     const double cosine = norm > 1e-8 ? fmax(-1.0, fmin(1.0, dot / norm)) : 0.0;
-    st->em_angle = acos(cosine) * (double)(180.0 / M_PI);
+    st->em_angle = acos(cosine) * (double)(180.0 / _TD_PI);
 }
 
 /* transition moments of the singlet states, with the origin at the center of nuclear charge */
@@ -1363,7 +1364,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     GDFT_SPAN_FN("excited");
     const int64_t core = job->nfrozen;
     utd_op u;
-    if (utd_op_init(&u, w, job, m, grid, TD_OPCAP, core)) {
+    if (utd_op_init(&u, w, job, m, grid, _TD_OPCAP, core)) {
         utd_op_free(&u);
         return -1;
     }
@@ -1371,10 +1372,10 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     const int nthreads = u.nthreads;
     const int64_t dim = u.dim, want = job->nstates > 0 ? job->nstates : 3;
     const int64_t ns = want < dim ? want : dim;
-    int64_t track = ns + (ns / 2 > TD_PAD ? ns / 2 : TD_PAD);
+    int64_t track = ns + (ns / 2 > _TD_PAD ? ns / 2 : _TD_PAD);
     if (track > dim)
         track = dim;
-    int64_t cap = track * TD_SPAN;
+    int64_t cap = track * _TD_SPAN;
     if (cap > dim)
         cap = dim;
     int64_t gcap = 2 * track < cap ? 2 * track : cap;
@@ -1402,7 +1403,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
         for (int64_t k = 0; k < dim; k++)
             if (!used[k] && (best < 0 || u.gaps[k] < u.gaps[best]))
                 best = k;
-        if (best < 0 || (size >= track && u.gaps[best] - last > TD_GUESS_TIE))
+        if (best < 0 || (size >= track && u.gaps[best] - last > _TD_GUESS_TIE))
             break;
         used[best] = 1, last = u.gaps[best];
         basis[size++ * dim + best] = 1.0;
@@ -1413,8 +1414,8 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     int64_t fresh = 0;
     double *plus = vecs, *minus = vecs + gcap * dim, *res_p = resid, *res_m = resid + gcap * dim;
     double *c_plus = coeff, *c_minus = coeff + cap * gcap;
-    const int maxit = job->td_maxit > 0 ? job->td_maxit : TD_MAXIT;
-    const double resid_tol = job->td_conv > 0.0 ? job->td_conv : (job->td_tol > 0.0 ? job->td_tol : TD_RESID);
+    const int maxit = job->td_maxit > 0 ? job->td_maxit : _TD_MAXIT;
+    const double resid_tol = job->td_conv > 0.0 ? job->td_conv : (job->td_tol > 0.0 ? job->td_tol : _TD_RESID);
     int open = 0;
     if (!paired) {
         const gdft_dav_cfg cfg = {
@@ -1424,8 +1425,8 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
             .maxit = maxit,
             .tol = resid_tol,
             .precond_flr = 0.1,
-            .orth_tol = TD_ORTH,
-            .probe_tol = TD_PROBE,
+            .orth_tol = _TD_ORTH,
+            .probe_tol = _TD_PROBE,
             .use_max_norm = 1,
             .nthreads = nthreads,
         };
@@ -1447,7 +1448,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
             goto done;
         int64_t skip = 0;
         if (paired) {
-            while (skip < track && energy[skip] < TD_POS_EIG)
+            while (skip < track && energy[skip] < _TD_POS_EIG)
                 skip++;
             if (skip > track - 1)
                 skip = track - 1;
@@ -1476,7 +1477,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                 for (int64_t k = 0; k < dim; k++)
                     norm += rm[k] * rm[k];
             }
-            pending[s] = worst > TD_PROBE && energy[s] - sqrt(norm) < energy[end_s - 1];
+            pending[s] = worst > _TD_PROBE && energy[s] - sqrt(norm) < energy[end_s - 1];
             probe += pending[s];
         }
         if ((!open && !probe) || size >= dim)
@@ -1493,7 +1494,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                     for (int64_t r = 0; r < size; r++)
                         q[mm * size + r] = (side ? c_minus : c_plus)[r * track + s];
             double *kq = q + 2 * gcap * cap;
-            if (gdft_dav_orth(bl, mm, 0, size, nthreads, TD_ORTH, q, NULL, kq, &kept))
+            if (gdft_dav_orth(bl, mm, 0, size, nthreads, _TD_ORTH, q, NULL, kq, &kept))
                 goto done;
             rotate_rows(bl, kq, kept, size, dim, basis, work);
             rotate_rows(bl, kq, kept, size, dim, img, work);
@@ -1501,7 +1502,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                 rotate_rows(bl, kq, kept, size, dim, imgm, work);
             size = fresh = kept;
         }
-        if (gdft_dav_orth(bl, ncorr, size, dim, nthreads, TD_ORTH, corr, basis, work, &nadd))
+        if (gdft_dav_orth(bl, ncorr, size, dim, nthreads, _TD_ORTH, corr, basis, work, &nadd))
             goto done;
         if (nadd > cap - size)
             nadd = cap - size;
@@ -1528,7 +1529,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     }
     int64_t skip_out = 0;
     if (paired) {
-        while (skip_out < track && energy[skip_out] < TD_POS_EIG)
+        while (skip_out < track && energy[skip_out] < _TD_POS_EIG)
             skip_out++;
         if (skip_out > track - 1)
             skip_out = 0;
@@ -1578,7 +1579,7 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
         return gdft_utd_run(w, job, m, grid, paired, res);
     const int64_t core = job->nfrozen, o = m->nocc - core, v = w->nmo - m->nocc;
     td_op op;
-    int status = core >= 0 && o > 0 && v > 0 ? td_op_init(&op, w, job, m, grid, TD_OPCAP, core) : -1;
+    int status = core >= 0 && o > 0 && v > 0 ? td_op_init(&op, w, job, m, grid, _TD_OPCAP, core) : -1;
     if (!status)
         status = td_solve_op(&op, job, core, paired, res);
     if (core >= 0 && o > 0 && v > 0)
@@ -1590,7 +1591,7 @@ int gdft_td_ris_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
     GDFT_SPAN_FN("drv");
     const int64_t core = job->nfrozen, o = m->nocc - core, v = w->nmo - m->nocc;
     td_op op;
-    int status = core >= 0 && o > 0 && v > 0 ? td_op_init_ris(&op, w, job, m, TD_OPCAP, core) : -1;
+    int status = core >= 0 && o > 0 && v > 0 ? td_op_init_ris(&op, w, job, m, _TD_OPCAP, core) : -1;
     if (!status)
         status = td_solve_op(&op, job, core, paired, res);
     if (core >= 0 && o > 0 && v > 0)
@@ -1744,7 +1745,7 @@ int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_re
     }
 
     td_op op;
-    status = td_op_init_window(&op, &w, job, &m, job->func->is_dft ? &grid : NULL, TD_OPCAP, core_lo, core_hi);
+    status = td_op_init_window(&op, &w, job, &m, job->func->is_dft ? &grid : NULL, _TD_OPCAP, core_lo, core_hi);
     if (status)
         goto cleanup;
 
@@ -1848,7 +1849,7 @@ int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_re
                         out->rixs_w_out[g] = w_in - w_loss;
                         /* Elastic channel (w_loss = 0) + inelastic valence-hole final states f = (j -> a). */
                         double sig = 0.0;
-                        const double lor0 = (gamma / M_PI) / (w_loss * w_loss + gamma * gamma);
+                        const double lor0 = (gamma / _TD_PI) / (w_loss * w_loss + gamma * gamma);
                         double f2_el = 0.0;
                         for (int ab = 0; ab < 9; ab++)
                             f2_el += out->rixs_tensor[ab] * out->rixs_tensor[ab];
@@ -1858,7 +1859,7 @@ int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_re
                                 for (int64_t a = 0; a < nvirt; a++) {
                                     const double e_f = w.eps[nocc + a] - e_val[j];
                                     const double dl = w_loss - e_f;
-                                    const double lorf = (gamma / M_PI) / (dl * dl + gamma * gamma);
+                                    const double lorf = (gamma / _TD_PI) / (dl * dl + gamma * gamma);
                                     if (lorf < 1e-12)
                                         continue;
                                     double f2 = 0.0;
@@ -1907,6 +1908,7 @@ cleanup:
 
 int gdft_td_xy_run(const gdft_job *job, int nstates, int triplet, int paired, int frozen,
     double *exc_out, double *x_out, double *y_out, double *c_mo_out, int *n_out) {
+    GDFT_SPAN_STAGE(sp, "td", "td_xy_run");
     if (!job || !job->func || !job->bl || !job->ci || nstates <= 0 || !exc_out || !x_out)
         return -1;
     gdft_mol m = { 0 };
@@ -1939,7 +1941,7 @@ int gdft_td_xy_run(const gdft_job *job, int nstates, int triplet, int paired, in
     const int64_t want = nstates <= dim ? nstates : dim;
 
     td_op op;
-    status = td_op_init_window(&op, &w, job, &m, job->func->is_dft ? &grid : NULL, TD_OPCAP, core_lo, nocc);
+    status = td_op_init_window(&op, &w, job, &m, job->func->is_dft ? &grid : NULL, _TD_OPCAP, core_lo, nocc);
     if (status)
         goto cleanup;
 

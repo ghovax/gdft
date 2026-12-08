@@ -233,6 +233,31 @@ int gdft_cvs_eomcc_run(const gdft_job *job, int cvs_ncore, int nstates,
  */
 int gdft_epr_hyperfine_run(const gdft_job *job, double *a_iso_mhz, double *a_dip_mhz, double *a_princ_mhz);
 
+/**
+ * @brief Assemble a 1-electron complex spinor integral matrix in compiled C11 with OpenMP.
+ *
+ * Evaluates all shell pairs of a `libcint` 1e spinor integral (`int1e_ovlp_spinor`,
+ * `int1e_spsp_spinor`, `int1e_nuc_spinor`, `int1e_spnucsp_spinor`, `int1e_r_spinor`,
+ * `int1e_sprsp_spinor`, `int1e_p_spinor`, etc.) using per-thread `gdft_arena` scratch
+ * and `libcint` cache buffers, writing split real and imaginary arrays in row-major
+ * `(comp, n2c, n2c)` layout.
+ * @param[in] cgto_fn Function pointer address of `CINTcgto_spinor` cast to `int64_t`.
+ * @param[in] intor_fn Function pointer address of the `libcint` 1e spinor integral cast to `int64_t`.
+ * @param[in] atm `libcint` atom table (`natm * 6` ints).
+ * @param[in] natm Number of atoms (`> 0`).
+ * @param[in] bas `libcint` basis shell table (`nbas * 8` ints).
+ * @param[in] nbas Number of shells (`> 0`).
+ * @param[in] env `libcint` environment double array (caller sets `env[4..6]` for `rinv` origins).
+ * @param[in] comp Number of integral operator components (`>= 1`).
+ * @param[in] nthreads OpenMP thread count (`<= 0` uses runtime default).
+ * @param[out] out_re Real part output buffer of length `comp * n2c * n2c` in row-major `(comp, n2c, n2c)` order.
+ * @param[out] out_im Imaginary part output buffer of length `comp * n2c * n2c` in row-major `(comp, n2c, n2c)` order.
+ * @return 0 on success, negative error code on invalid arguments or allocation failure.
+ */
+int gdft_x2c_spinor_1e(int64_t cgto_fn, int64_t intor_fn, const int *atm, int natm,
+    const int *bas, int nbas, const double *env, int comp, int nthreads,
+    double *out_re, double *out_im);
+
 #ifdef __cplusplus
 }
 #endif

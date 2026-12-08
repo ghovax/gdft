@@ -1388,7 +1388,7 @@ static void t_gpu_graph_ozaki_ws(int backend) {
     gdft_gpu_info info;
     ASSERT_EQ(gdft_gpu_get_info(dev, &info), GDFT_GPU_OK);
 
-    /* 1. Unified vtable graph create / replay / destroy (SGEMM + AXPY + SCALE) */
+    /* Unified vtable graph create / replay / destroy (SGEMM + AXPY + SCALE) */
     const int64_t n = 16;
     const size_t bytes = (size_t)(n * n) * sizeof(float);
     float ha[256], hb[256], hc[256], hd[256];
@@ -1466,7 +1466,7 @@ static void t_gpu_graph_ozaki_ws(int backend) {
     }
     ASSERT_TRUE(max_err / (max_ref + 1e-30) < 1e-13);
 
-    /* 3. Persistent SCF workspace batched J+K parity */
+    /* Persistent SCF workspace batched J+K parity */
     const int64_t naux = 12, nao = 8, nocc = 3;
     double bfull[12 * 64], dm[64], cocc[24], j_gpu[64], k_gpu[64];
     for (int64_t p = 0; p < naux; p++) {

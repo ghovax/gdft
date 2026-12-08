@@ -450,7 +450,14 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         sm->atm_off[i] = pa;
         while (pa + na > cap_atm) {
             cap_atm *= 2;
-            sm->atm_idx = realloc(sm->atm_idx, (size_t)cap_atm * sizeof(int64_t));
+            int64_t *tmp = realloc(sm->atm_idx, (size_t)cap_atm * sizeof(int64_t));
+            if (!tmp) {
+                free(lmo_sh_idx);
+                gdft_arena_free(mark);
+                gdft_smap_free(sm, job);
+                return -1;
+            }
+            sm->atm_idx = tmp;
         }
         for (int64_t u = 0; u < na; u++) sm->atm_idx[pa++] = atm_list[u];
 
@@ -464,7 +471,14 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         sm->ao_sh_off[i] = ps;
         while (ps + n_sh_i > cap_sh) {
             cap_sh *= 2;
-            sm->ao_sh_idx = realloc(sm->ao_sh_idx, (size_t)cap_sh * sizeof(int64_t));
+            int64_t *tmp = realloc(sm->ao_sh_idx, (size_t)cap_sh * sizeof(int64_t));
+            if (!tmp) {
+                free(lmo_sh_idx);
+                gdft_arena_free(mark);
+                gdft_smap_free(sm, job);
+                return -1;
+            }
+            sm->ao_sh_idx = tmp;
         }
         for (int64_t u = 0; u < na; u++) {
             const int64_t a = atm_list[u];
@@ -476,7 +490,14 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         sm->pao_off[i] = pp;
         while (pp + n_pao_i > cap_pao) {
             cap_pao *= 2;
-            sm->pao_idx = realloc(sm->pao_idx, (size_t)cap_pao * sizeof(int64_t));
+            int64_t *tmp = realloc(sm->pao_idx, (size_t)cap_pao * sizeof(int64_t));
+            if (!tmp) {
+                free(lmo_sh_idx);
+                gdft_arena_free(mark);
+                gdft_smap_free(sm, job);
+                return -1;
+            }
+            sm->pao_idx = tmp;
         }
         for (int64_t u = 0; u < na; u++) {
             const int64_t a = atm_list[u];
@@ -488,7 +509,14 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         sm->aux_sh_off[i] = pq;
         while (pq + n_aux_i > cap_aux) {
             cap_aux *= 2;
-            sm->aux_sh_idx = realloc(sm->aux_sh_idx, (size_t)cap_aux * sizeof(int64_t));
+            int64_t *tmp = realloc(sm->aux_sh_idx, (size_t)cap_aux * sizeof(int64_t));
+            if (!tmp) {
+                free(lmo_sh_idx);
+                gdft_arena_free(mark);
+                gdft_smap_free(sm, job);
+                return -1;
+            }
+            sm->aux_sh_idx = tmp;
         }
         for (int64_t u = 0; u < na; u++) {
             const int64_t a = atm_list[u];
@@ -617,8 +645,26 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         qsort(sh_touch, (size_t)nt, sizeof(int64_t), smap_cmp_i64);
         while (pe + nt > cap_ext) {
             cap_ext *= 2;
-            ext_idx_tmp = realloc(ext_idx_tmp, (size_t)cap_ext * sizeof(int64_t));
-            ext_fn_tmp = realloc(ext_fn_tmp, (size_t)cap_ext * sizeof(int64_t));
+            int64_t *tmp_idx = realloc(ext_idx_tmp, (size_t)cap_ext * sizeof(int64_t));
+            if (!tmp_idx) {
+                free(lmo_sh_idx);
+                free(ext_idx_tmp);
+                free(ext_fn_tmp);
+                gdft_arena_free(mark);
+                gdft_smap_free(sm, job);
+                return -1;
+            }
+            ext_idx_tmp = tmp_idx;
+            int64_t *tmp_fn = realloc(ext_fn_tmp, (size_t)cap_ext * sizeof(int64_t));
+            if (!tmp_fn) {
+                free(lmo_sh_idx);
+                free(ext_idx_tmp);
+                free(ext_fn_tmp);
+                gdft_arena_free(mark);
+                gdft_smap_free(sm, job);
+                return -1;
+            }
+            ext_fn_tmp = tmp_fn;
         }
         int64_t fn = 0;
         for (int64_t u = 0; u < nt; u++) {

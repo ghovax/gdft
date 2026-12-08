@@ -142,6 +142,7 @@ void gdft_be_ctx_free(gdft_be_ctx *be) {
 int gdft_be_l_dmet_run(const gdft_blas *bl, const gdft_bcsr *H_oao, const gdft_bcsr *D_oao,
     const double *eri_diag, gdft_be_ctx *be, int solver_kind, int nthreads,
     double *e_be_out, double *be_mismatch_out) {
+    GDFT_SPAN_STAGE(sp, "embed", "be_l_dmet");
     (void)solver_kind;
     if (!bl || !H_oao || !D_oao || !be || !e_be_out || be->n_frag < 1) return -1;
     const int nf = be->n_frag;

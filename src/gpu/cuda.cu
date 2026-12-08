@@ -1,5 +1,6 @@
 #ifdef GDFT_GPU_CUDA
 #include "priv.h"
+#include "gdft/gdft_trc.h"
 #include <cublas_v2.h>
 #include <cuda_runtime.h>
 #include <math.h>
@@ -456,6 +457,7 @@ static inline int cuda_check(cudaError_t e, char *err, size_t cap) {
 static void cuda_shutdown(void *ctx);
 
 static int cuda_init(int device_index, void **out_ctx, gdft_gpu_info *info, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "cuda_init");
     int count = 0;
     if (cudaGetDeviceCount(&count) != cudaSuccess || count <= 0) {
         gdft_gpu_set_err(err, cap, "no CUDA device available");
@@ -633,6 +635,7 @@ static int cuda_copy(void *ctx, void *dst, void *src, size_t bytes, char *err, s
 
 static int cuda_sgemm(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, float alpha, void *a,
     int64_t lda, void *b, int64_t ldb, float beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "cuda_sgemm");
     cuda_ctx *c = (cuda_ctx *)ctx;
     cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
     cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
@@ -654,6 +657,7 @@ static int cuda_sgemm_offset(void *ctx, int trans_a, int trans_b, int64_t m, int
 
 static int cuda_ssyrk(void *ctx, int uplo_lower, int trans, int64_t n, int64_t k, float alpha, void *a, int64_t lda,
     float beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "cuda_ssyrk");
     (void)uplo_lower;
     return cuda_sgemm(ctx, trans ? 1 : 0, trans ? 0 : 1, n, n, k, alpha, a, lda, a, lda, beta, c_h, ldc, err, cap);
 }
@@ -676,6 +680,7 @@ static int cuda_sgemm_strided_batched(void *ctx, int trans_a, int trans_b, int64
 
 static int cuda_dgemm(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha, void *a,
     int64_t lda, void *b, int64_t ldb, double beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "cuda_dgemm");
     cuda_ctx *c = (cuda_ctx *)ctx;
     cublasOperation_t op_b = trans_b ? CUBLAS_OP_T : CUBLAS_OP_N;
     cublasOperation_t op_a = trans_a ? CUBLAS_OP_T : CUBLAS_OP_N;
@@ -690,6 +695,7 @@ static int cuda_dgemm(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n,
 
 static int cuda_dsyrk(void *ctx, int uplo_lower, int trans, int64_t n, int64_t k, double alpha, void *a, int64_t lda,
     double beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    GDFT_SPAN_STAGE(sp, "gpu", "cuda_dsyrk");
     cuda_ctx *c = (cuda_ctx *)ctx;
     cublasFillMode_t uplo = uplo_lower ? CUBLAS_FILL_MODE_UPPER : CUBLAS_FILL_MODE_LOWER;
     cublasOperation_t op = trans ? CUBLAS_OP_N : CUBLAS_OP_T;

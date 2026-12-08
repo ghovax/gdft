@@ -14,9 +14,10 @@ static const double _ADMP_MU_E = 180.0;
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 
-static const double AMU_ME = 1822.888486209;
-static const double FS_AU = 41.341373335;
-static const double KB_HA = 3.166811563e-6;
+static const double _AMU_ME = 1822.888486209;
+static const double _FS_AU = 41.341373335;
+static const double _KB_HA = 3.166811563e-6;
+static const double _MD_PI = 3.14159265358979323846;
 
 static double lcg_norm(uint64_t *rng) {
     /* Deterministic Box-Muller via 64-bit LCG */
@@ -25,7 +26,7 @@ static double lcg_norm(uint64_t *rng) {
         *rng = (*rng * 6364136223846793005ULL + 1442695040888963407ULL);
         u[i] = ((double)(*rng >> 11) + 0.5) * (1.0 / 9007199254740992.0);
     }
-    return sqrt(-2.0 * log(u[0])) * cos(2.0 * M_PI * u[1]);
+    return sqrt(-2.0 * log(u[0])) * cos(2.0 * _MD_PI * u[1]);
 }
 
 /* DKE overrides only the kinetic-energy scale, never the directions: explicit vel_in keeps its directions
@@ -48,7 +49,7 @@ static void init_vel(int natm, const double *mass, double temp_k, double dke, co
         uint64_t rng = rng_seed ? rng_seed : 0x9e3779b97f4a7c15ULL;
         double p_cm[3] = { 0 }, m_tot = 0.0;
         for (int a = 0; a < natm; a++) {
-            const double sig = sqrt(KB_HA * t_draw / mass[a]);
+            const double sig = sqrt(_KB_HA * t_draw / mass[a]);
             m_tot += mass[a];
             for (int c = 0; c < 3; c++) {
                 v[3 * a + c] = sig * lcg_norm(&rng);
@@ -63,7 +64,7 @@ static void init_vel(int natm, const double *mass, double temp_k, double dke, co
     for (int a = 0; a < natm; a++)
         for (int c = 0; c < 3; c++)
             ek += 0.5 * mass[a] * v[3 * a + c] * v[3 * a + c];
-    const double target = dke > 0.0 ? dke : 0.5 * (double)dof * KB_HA * temp_k;
+    const double target = dke > 0.0 ? dke : 0.5 * (double)dof * _KB_HA * temp_k;
     /* a zero-velocity input stays zero even under DKE: there is no direction to scale, and inventing one
      * would silently discard the caller's explicit input */
     if (ek > 1e-16 && target > 0.0) {
@@ -107,10 +108,10 @@ static void bussi_csvr_thermostat(int natm, const double *mass, double dt, doubl
     if (nf <= 0 || t_tgt <= 0.0 || tau <= 0.0)
         return;
     double ek = kinetic_energy(natm, mass, v);
-    const double k_bar = 0.5 * (double)nf * KB_HA * t_tgt;
+    const double k_bar = 0.5 * (double)nf * _KB_HA * t_tgt;
     if (ek <= 1e-18) {
         for (int a = 0; a < natm; a++) {
-            const double sig = sqrt(KB_HA * t_tgt / mass[a]);
+            const double sig = sqrt(_KB_HA * t_tgt / mass[a]);
             for (int c = 0; c < 3; c++)
                 v[3 * a + c] = sig * lcg_norm(rng);
         }
@@ -148,7 +149,7 @@ static void langevin_ou_step(int natm, const double *mass, double dt, double gam
     const double c1 = exp(-gamma * dt);
     const double c2 = sqrt(1.0 - c1 * c1);
     for (int a = 0; a < natm; a++) {
-        const double sig = c2 * sqrt(KB_HA * t_tgt / mass[a]);
+        const double sig = c2 * sqrt(_KB_HA * t_tgt / mass[a]);
         for (int c = 0; c < 3; c++)
             v[3 * a + c] = c1 * v[3 * a + c] + sig * lcg_norm(rng);
     }
@@ -179,7 +180,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     const int natm = job->natm, dof = 3 * natm;
     const int nsteps = maxpoints > 0 ? maxpoints : 10;
     const double dt_fs = stepsize_fs > 0.0 ? stepsize_fs : (admp ? 0.2 : 0.5);
-    const double dt = dt_fs * FS_AU;
+    const double dt = dt_fs * _FS_AU;
     const double t_tgt = temp_k > 0.0 ? temp_k : 300.0;
 
     double *x = gdft_take((size_t)dof * sizeof(double));
@@ -192,13 +193,13 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     memcpy(x, job->xyz, (size_t)dof * sizeof(double));
     for (int a = 0; a < natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
-        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * AMU_ME;
+        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * _AMU_ME;
     }
     init_vel(natm, mass, temp_k > 0.0 ? temp_k : 300.0, job->md_dke, vel_in, v, job->md_seed);
     if (!vel_in && natm > 1) {
         remove_com_drift(natm, mass, v);
         const double ek0 = kinetic_energy(natm, mass, v);
-        const double ek_tgt = job->md_dke > 0.0 ? job->md_dke : 0.5 * (double)(dof - 3) * KB_HA * t_tgt;
+        const double ek_tgt = job->md_dke > 0.0 ? job->md_dke : 0.5 * (double)(dof - 3) * _KB_HA * t_tgt;
         if (ek0 > 1e-18 && ek_tgt > 0.0) {
             const double sc = sqrt(ek_tgt / ek0);
             for (int i = 0; i < dof; i++)
@@ -265,11 +266,11 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     }
 
     /* the ElectronMass override converts amu to atomic units; non-positive keeps the 0.1 amu default */
-    const double mu_e = job->admp_mass > 0.0 ? job->admp_mass * AMU_ME : _ADMP_MU_E;
+    const double mu_e = job->admp_mass > 0.0 ? job->admp_mass * _AMU_ME : _ADMP_MU_E;
     double ek = kinetic_energy(natm, mass, v);
     double ep = one.energy, efict = 0.0;
     if (!status && trace) {
-        const gdft_md_pt mp = { .step = 0, .time_fs = 0.0, .e_pot = ep, .e_kin = ek, .e_tot = ep + ek, .temp_k = 2.0 * ek / ((double)dof * KB_HA), .e_fict = efict };
+        const gdft_md_pt mp = { .step = 0, .time_fs = 0.0, .e_pot = ep, .e_kin = ek, .e_tot = ep + ek, .temp_k = 2.0 * ek / ((double)dof * _KB_HA), .e_fict = efict };
         trace(ctx, &mp);
     }
 
@@ -339,7 +340,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         if (nvt == 1)
             bussi_csvr_thermostat(natm, mass, dt, thermo_tau, t_tgt, v, &thermo_rng);
         ek = kinetic_energy(natm, mass, v);
-        const double tk = 2.0 * ek / ((double)nf_t * KB_HA);
+        const double tk = 2.0 * ek / ((double)nf_t * _KB_HA);
         if (trace) {
             const gdft_md_pt mp = { .step = step, .time_fs = (double)step * dt_fs, .e_pot = ep, .e_kin = ek, .e_tot = ep + ek + efict, .temp_k = tk, .e_fict = efict };
             trace(ctx, &mp);
@@ -368,6 +369,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
  * (ntraj <= 1, seed 0) delegates directly to gdft_md_run, bit-identical to calling it directly. */
 int gdft_md_sample(const gdft_job *job, int admp, int nvt, int maxpoints, double stepsize_fs, double temp_k,
     const double *vel_in, gdft_md_trace trace, void *ctx, double *xyz_out, gdft_res *res) {
+    GDFT_SPAN_STAGE(_sp_sample, "md", "sample");
     const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0 || !res)
         { gdft_arena_free(_am); return -1; }
@@ -387,7 +389,7 @@ int gdft_md_sample(const gdft_job *job, int admp, int nvt, int maxpoints, double
     }
     for (int a = 0; a < natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
-        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * AMU_ME;
+        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * _AMU_ME;
     }
     const double t_draw = temp_k > 0.0 ? temp_k : 300.0;
     const double tk = (nvt && job->md_rtemp > 0.0) ? job->md_rtemp : temp_k;
@@ -607,7 +609,7 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
     const int nst = cfg->nstates;
     const int nsteps = cfg->nsteps > 0 ? cfg->nsteps : 10;
     const int nsub_base = cfg->elec_substeps > 0 ? cfg->elec_substeps : 40;
-    const double dt = (cfg->dt_fs > 0.0 ? cfg->dt_fs : 0.25) * FS_AU;
+    const double dt = (cfg->dt_fs > 0.0 ? cfg->dt_fs : 0.25) * _FS_AU;
     const double edc_c = cfg->edc_c < 0.0 ? 0.0 : (cfg->edc_c > 0.0 ? cfg->edc_c : 0.1);
     int state = (cfg->init_state >= 0 && cfg->init_state < nst) ? cfg->init_state : 0;
     uint64_t rng = cfg->rng_seed ? cfg->rng_seed : 0x517cc1b727220a95ULL;
@@ -637,7 +639,7 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
     memcpy(x, xyz_init, (size_t)dof * sizeof(double));
     memcpy(v, vel_init, (size_t)dof * sizeof(double));
     for (int a = 0; a < natm; a++)
-        mass[a] = (mass_amu[a] > 0.0 ? mass_amu[a] : 1.0) * AMU_ME;
+        mass[a] = (mass_amu[a] > 0.0 ? mass_amu[a] : 1.0) * _AMU_ME;
     cr[state] = 1.0;
 
     int status = cfg->eval(natm, x, nst, e, g, nacv, cfg->eval_ctx);
@@ -723,8 +725,8 @@ static int rpmd_eval_beads(const gdft_job *job, const gdft_rpmd_cfg *cfg, int P,
     const gdft_mark _am = gdft_arena_mark();
     const int natm = job->natm, dof = 3 * natm;
     if (!cfg || !cfg->pes) {
-        gdft_job *j_all = calloc((size_t)P + 1, sizeof(gdft_job));
-        gdft_res *r_all = calloc((size_t)P + 1, sizeof(gdft_res));
+        gdft_job *j_all = gdft_take_zeros(((size_t)P + 1) * sizeof(gdft_job));
+        gdft_res *r_all = gdft_take_zeros(((size_t)P + 1) * sizeof(gdft_res));
         if (!j_all || !r_all) {
             { gdft_arena_free(_am); return -1; }
         }
@@ -749,15 +751,16 @@ static int rpmd_eval_beads(const gdft_job *job, const gdft_rpmd_cfg *cfg, int P,
 }
 
 int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xyz_out, gdft_rpmd_res *out) {
+    GDFT_SPAN_STAGE(_sp_rpmd, "md", "rpmd");
     const gdft_mark _am = gdft_arena_mark();
     if (!job || job->natm <= 0 || !job->xyz)
         { gdft_arena_free(_am); return -1; }
     const int natm = job->natm, dof = 3 * natm;
     const int P = (cfg && cfg->nbeads >= 1) ? cfg->nbeads : 8;
     const int nsteps = (cfg && cfg->nsteps > 0) ? cfg->nsteps : 50;
-    const double dt = ((cfg && cfg->dt_fs > 0.0) ? cfg->dt_fs : 0.25) * FS_AU;
+    const double dt = ((cfg && cfg->dt_fs > 0.0) ? cfg->dt_fs : 0.25) * _FS_AU;
     const double temp_k = (cfg && cfg->temp_k > 0.0) ? cfg->temp_k : 300.0;
-    const double beta = 1.0 / (KB_HA * temp_k);
+    const double beta = 1.0 / (_KB_HA * temp_k);
     const double beta_p = beta / (double)P;
     const double omega_p = (double)P / beta;
     const double pi = 3.14159265358979323846;
@@ -781,7 +784,7 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
 
     for (int a = 0; a < natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
-        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * AMU_ME;
+        mass[a] = (m_amu > 0.0 ? m_amu : 1.0) * _AMU_ME;
     }
     rpmd_build_orth_c(P, C);
     for (int k = 0; k < P; k++) {
@@ -790,7 +793,7 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
         if (k > 0)
             gamma_k = 2.0 * wk[k]; /* critical damping of internal ring-polymer modes (PILE) */
         else if (cfg && cfg->tau_cent > 0.0)
-            gamma_k = 1.0 / (cfg->tau_cent * FS_AU);
+            gamma_k = 1.0 / (cfg->tau_cent * _FS_AU);
         c1[k] = exp(-0.5 * dt * gamma_k);
         c2[k] = sqrt(fmax(0.0, 1.0 - c1[k] * c1[k]));
     }
@@ -926,7 +929,7 @@ int gdft_rpmd_run(const gdft_job *job, const gdft_rpmd_cfg *cfg, double *cent_xy
         }
         const double k_vir = 0.5 * (double)dof / beta + 0.5 * vir_term / (double)P;
         const double k_prim = 0.5 * (double)(P * dof) / beta - spring_term / (double)P;
-        const double t_inst = (2.0 * ek_beads) / ((double)(P * dof) * KB_HA * (double)P);
+        const double t_inst = (2.0 * ek_beads) / ((double)(P * dof) * _KB_HA * (double)P);
         sum_kvir += k_vir;
         sum_kprim += k_prim;
         sum_epot += ep_avg;
@@ -1017,6 +1020,7 @@ void gdft_mash_res_free(gdft_mash_res *res) {
 }
 
 int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx, gdft_mash_res *out) {
+    GDFT_SPAN_STAGE(_sp_mash, "md", "mash");
     if (!cfg || !pes_fn || !out || cfg->dof <= 0 || cfg->nstates < 2 || cfg->nstates > 16
         || !cfg->mass || !cfg->x0 || !cfg->v0 || cfg->dt <= 0.0)
         return -1;
@@ -1089,7 +1093,7 @@ int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
                 const double u = mash_u01(&rng);
                 const double sz_mag = sqrt(u > 1e-12 ? u : 1e-12);
                 const double sz = (init_st == 0) ? -sz_mag : sz_mag;
-                const double phi = 2.0 * M_PI * mash_u01(&rng);
+                const double phi = 2.0 * _MD_PI * mash_u01(&rng);
                 const double c0 = sqrt(0.5 * (1.0 - sz));
                 const double c1 = sqrt(0.5 * (1.0 + sz));
                 cr[0] = c0;
@@ -1104,8 +1108,8 @@ int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
                         const double u1 = mash_u01(&rng) + 1e-15;
                         const double u2 = mash_u01(&rng);
                         const double r = sqrt(-2.0 * log(u1));
-                        cr[n] = r * cos(2.0 * M_PI * u2);
-                        ci[n] = r * sin(2.0 * M_PI * u2);
+                        cr[n] = r * cos(2.0 * _MD_PI * u2);
+                        ci[n] = r * sin(2.0 * _MD_PI * u2);
                         n2 += cr[n] * cr[n] + ci[n] * ci[n];
                     }
                     const double inv = 1.0 / sqrt(n2);
@@ -1279,12 +1283,13 @@ static int mash_job_pes(int dof, int nstates, const double *x, double *e, double
         gdft_res rs = { 0 };
         rs.grad = grad + (size_t)s * (size_t)dof;
         rs.state_cap = dj.nstates;
-        rs.states = calloc((size_t)ds.nstates, sizeof(*rs.states));
+        const gdft_mark _sm = gdft_arena_mark();
+        rs.states = gdft_take_zeros((size_t)ds.nstates * sizeof(*rs.states));
         if (!rs.states)
-            { gdft_arena_free(_am); return -1; }
+            { gdft_arena_free(_sm); gdft_arena_free(_am); return -1; }
         const int rc = gdft_job_run(&ds, GDFT_FORCE, NULL, &rs);
         e[s] = (rc == 0) ? rs.energy_root : e[0];
-        free(rs.states);
+        gdft_arena_free(_sm);
         if (rc != 0)
             { gdft_arena_free(_am); return -1; }
     }
@@ -1304,6 +1309,7 @@ static int mash_job_pes(int dof, int nstates, const double *x, double *e, double
 
 int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nsteps, double dt,
     const double *v0, gdft_mash_res *out) {
+    GDFT_SPAN_STAGE(_sp_mash_job, "md", "mash_job");
     const gdft_mark _am = gdft_arena_mark();
     if (!job || !v0 || !out || job->natm <= 0 || nstates < 2)
         { gdft_arena_free(_am); return -1; }
@@ -1313,7 +1319,7 @@ int gdft_mash_job_run(const gdft_job *job, int nstates, int init_state, int nste
         { gdft_arena_free(_am); return -1; }
     for (int a = 0; a < job->natm; a++) {
         const double m_amu = gdft_pg_mass(job->z[a]);
-        const double ma = (m_amu > 0.0 ? m_amu : 1.0) * AMU_ME;
+        const double ma = (m_amu > 0.0 ? m_amu : 1.0) * _AMU_ME;
         mass[3 * a + 0] = mass[3 * a + 1] = mass[3 * a + 2] = ma;
     }
     gdft_mash_cfg cfg = { .dof = dof, .nstates = nstates, .init_state = init_state, .nsteps = nsteps,
@@ -1352,6 +1358,7 @@ double gdft_wtmetad_eval_fes(const gdft_wtmetad_cfg *cfg, const gdft_wtmetad_res
 
 int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *pes_ctx,
     gdft_cv_fn cv_fn, void *cv_ctx, gdft_wtmetad_res *out) {
+    GDFT_SPAN_STAGE(_sp_wtmetad, "md", "wtmetad");
     if (!cfg || !pes_fn || !cv_fn || !out || cfg->dof <= 0 || cfg->n_cv <= 0 || cfg->n_cv > 4
         || !cfg->mass || !cfg->x0 || !cfg->hill_sigma || cfg->dt <= 0.0)
         return -1;
@@ -1363,8 +1370,8 @@ int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
     const int max_hills = nsteps / stride + 2;
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
     const double dt = cfg->dt;
-    const double kbt = KB_HA * (cfg->temp_k > 1e-6 ? cfg->temp_k : 300.0);
-    const double kb_dt = KB_HA * (cfg->delta_t_k > 1e-6 ? cfg->delta_t_k : 1200.0);
+    const double kbt = _KB_HA * (cfg->temp_k > 1e-6 ? cfg->temp_k : 300.0);
+    const double kb_dt = _KB_HA * (cfg->delta_t_k > 1e-6 ? cfg->delta_t_k : 1200.0);
     const double gamma_l = cfg->gamma_langevin > 0.0 ? cfg->gamma_langevin : 0.01;
     const double c_lan = exp(-gamma_l * dt);
     const double s_lan = sqrt(1.0 - c_lan * c_lan);
@@ -1391,7 +1398,7 @@ int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
         for (int i = 0; i < dof; i++) {
             const double u1 = mash_u01(&rng) + 1e-15;
             const double u2 = mash_u01(&rng);
-            out->v_final[i] = sqrt(kbt / cfg->mass[i]) * sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+            out->v_final[i] = sqrt(kbt / cfg->mass[i]) * sqrt(-2.0 * log(u1)) * cos(2.0 * _MD_PI * u2);
         }
     }
 
@@ -1464,7 +1471,7 @@ int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
             x[i] += 0.5 * dt * v[i];
             const double u1 = mash_u01(&rng) + 1e-15;
             const double u2 = mash_u01(&rng);
-            const double rnd = sqrt(-2.0 * log(u1)) * cos(2.0 * M_PI * u2);
+            const double rnd = sqrt(-2.0 * log(u1)) * cos(2.0 * _MD_PI * u2);
             v[i] = c_lan * v[i] + s_lan * sqrt(kbt / cfg->mass[i]) * rnd;
             x[i] += 0.5 * dt * v[i];
         }
