@@ -608,12 +608,26 @@ static void rhf_build_r1(const rhf_ctx *c, const double *t1, const double *t2, c
     }
 }
 
+#define CC_GPU_NATIVE_MIN_FLOPS 16777216LL
+#define CC_GPU_METAL_MIN_FLOPS 25000000000LL
+
 static void cc_ladder_dgemm(const rhf_ctx *c, int ta, int tb, int64_t m, int64_t n, int64_t k,
     double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *dst,
     int64_t ldc) {
-    if (c->gpu && gdft_gpu_ozaki_dgemm(c->gpu, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, dst, ldc, NULL)
-        == GDFT_GPU_OK)
-        return;
+    if (c->gpu && m > 0 && n > 0 && k > 0) {
+        gdft_gpu_info gi;
+        if (gdft_gpu_get_info(c->gpu, &gi) == GDFT_GPU_OK) {
+            const int64_t work = m * n * k;
+            const int use_gpu =
+                ((gi.backend == GDFT_GPU_BACKEND_CUDA || gi.backend == GDFT_GPU_BACKEND_HIP) &&
+                    m >= 128 && n >= 128 && k >= 128 && work >= CC_GPU_NATIVE_MIN_FLOPS) ||
+                (gi.backend == GDFT_GPU_BACKEND_METAL &&
+                    m >= 1024 && n >= 1024 && k >= 1024 && work >= CC_GPU_METAL_MIN_FLOPS);
+            if (use_gpu && gdft_gpu_ozaki_dgemm(c->gpu, ta == TRANS, tb == TRANS, m, n, k, alpha, a, lda, b, ldb, beta,
+                               dst, ldc, NULL) == GDFT_GPU_OK)
+                return;
+        }
+    }
     cc_dgemm_mt(c->bl, c->nth, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, dst, ldc);
 }
 

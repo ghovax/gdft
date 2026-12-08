@@ -718,3 +718,518 @@ kernel void gdft_sym_dot_rows(
         }
     }
 }
+
+/* Bit-exact IEEE-754 FP64 helpers using 64-bit unsigned integer arithmetic (unaffected by fast-math). */
+static inline ulong gdft_f64_from_long_exp(long val, int e_shift) {
+    if (val == 0L) return 0ul;
+    ulong sign = (val < 0L) ? 0x8000000000000000ul : 0ul;
+    ulong mag = (val < 0L) ? ulong(-val) : ulong(val);
+    int msb = 63 - int(clz(mag));
+    int exp_b = msb + e_shift + 1023;
+    if (exp_b >= 2047) return sign | 0x7FF0000000000000ul;
+    if (exp_b >= 1) {
+        ulong mant = (mag << (52 - msb)) & 0x000FFFFFFFFFFFFFul;
+        return sign | (ulong(exp_b) << 52) | mant;
+    }
+    int lsh = (52 - msb) - (1 - exp_b);
+    if (lsh >= 0) return sign | (mag << lsh);
+    int rsh = -lsh;
+    if (rsh >= 63) return sign;
+    ulong q = mag >> rsh;
+    ulong half_bit = 1ul << (rsh - 1);
+    ulong rem = mag & ((1ul << rsh) - 1ul);
+    if (rem > half_bit || (rem == half_bit && (q & 1ul) != 0ul)) q++;
+    return sign | q;
+}
+
+static inline ulong gdft_f64_add(ulong a, ulong b) {
+    ulong am = a & 0x7FFFFFFFFFFFFFFFul;
+    ulong bm = b & 0x7FFFFFFFFFFFFFFFul;
+    if (am == 0ul) return b;
+    if (bm == 0ul) return a;
+    ulong sa = a >> 63, sb = b >> 63;
+    int ea = int((a >> 52) & 0x7FFul);
+    int eb = int((b >> 52) & 0x7FFul);
+    if (ea == 2047 || eb == 2047) return (ea == 2047) ? a : b;
+    ulong ma = a & 0x000FFFFFFFFFFFFFul;
+    ulong mb = b & 0x000FFFFFFFFFFFFFul;
+    if (ea > 0) ma |= 0x0010000000000000ul; else ea = 1;
+    if (eb > 0) mb |= 0x0010000000000000ul; else eb = 1;
+    if (ea < eb || (ea == eb && ma < mb)) {
+        ulong ts = sa; sa = sb; sb = ts;
+        int te = ea; ea = eb; eb = te;
+        ulong tm = ma; ma = mb; mb = tm;
+    }
+    ma <<= 3;
+    int diff = ea - eb;
+    if (diff == 0) {
+        mb <<= 3;
+    } else if (diff < 56) {
+        ulong mb3 = mb << 3;
+        ulong sticky = (mb3 & ((1ul << diff) - 1ul)) != 0ul ? 1ul : 0ul;
+        mb = (mb3 >> diff) | sticky;
+    } else {
+        mb = (mb != 0ul) ? 1ul : 0ul;
+    }
+    ulong m;
+    if (sa == sb) {
+        m = ma + mb;
+        if (m >= (1ul << 56)) {
+            ulong st = m & 1ul;
+            m = (m >> 1) | st;
+            ea++;
+        }
+    } else {
+        m = ma - mb;
+        if (m == 0ul) return 0ul;
+        int lz = int(clz(m)) - 8;
+        if (lz > 0) {
+            if (ea > lz) {
+                m <<= lz;
+                ea -= lz;
+            } else {
+                m <<= (ea - 1);
+                ea = 0;
+            }
+        }
+    }
+    ulong grs = m & 7ul;
+    ulong q = m >> 3;
+    if (grs > 4ul || (grs == 4ul && (q & 1ul) != 0ul)) {
+        q++;
+        if (q == (1ul << 53)) {
+            q >>= 1;
+            ea++;
+        }
+    }
+    if (ea >= 2047) return (sa << 63) | 0x7FF0000000000000ul;
+    if (ea == 0) {
+        if (q >= (1ul << 52)) return (sa << 63) | (1ul << 52) | (q & 0x000FFFFFFFFFFFFFul);
+        return (sa << 63) | q;
+    }
+    return (sa << 63) | (ulong(ea) << 52) | (q & 0x000FFFFFFFFFFFFFul);
+}
+
+static inline ulong gdft_f64_mul(ulong a, ulong b) {
+    ulong sr = (a ^ b) & 0x8000000000000000ul;
+    ulong am = a & 0x7FFFFFFFFFFFFFFFul;
+    ulong bm = b & 0x7FFFFFFFFFFFFFFFul;
+    if (am == 0ul || bm == 0ul) return sr;
+    int ea = int((a >> 52) & 0x7FFul);
+    int eb = int((b >> 52) & 0x7FFul);
+    if (ea == 2047 || eb == 2047) return sr | 0x7FF0000000000000ul;
+    ulong ma = a & 0x000FFFFFFFFFFFFFul;
+    ulong mb = b & 0x000FFFFFFFFFFFFFul;
+    if (ea > 0) {
+        ma |= 0x0010000000000000ul;
+    } else {
+        int lz = int(clz(ma)) - 11;
+        ma <<= lz;
+        ea = 1 - lz;
+    }
+    if (eb > 0) {
+        mb |= 0x0010000000000000ul;
+    } else {
+        int lz = int(clz(mb)) - 11;
+        mb <<= lz;
+        eb = 1 - lz;
+    }
+    int er = ea + eb - 1023;
+    ulong ash = ma << 11;
+    ulong bsh = mb << 11;
+    ulong hi = mulhi(ash, bsh);
+    ulong lo = ash * bsh;
+    int rsh = 10;
+    if ((hi & 0x8000000000000000ul) != 0ul) {
+        er++;
+        rsh = 11;
+    }
+    ulong q = hi >> rsh;
+    ulong rem = hi & ((1ul << rsh) - 1ul);
+    ulong half_bit = 1ul << (rsh - 1);
+    if (rem > half_bit || (rem == half_bit && (lo != 0ul || (q & 1ul) != 0ul))) {
+        q++;
+        if (q == (1ul << 53)) {
+            q >>= 1;
+            er++;
+        }
+    }
+    if (er >= 2047) return sr | 0x7FF0000000000000ul;
+    if (er <= 0) {
+        int sub_sh = 1 - er;
+        if (sub_sh >= 54) return sr;
+        ulong sq = q >> sub_sh;
+        ulong srem = q & ((1ul << sub_sh) - 1ul);
+        ulong shalf = 1ul << (sub_sh - 1);
+        if (srem > shalf || (srem == shalf && (sq & 1ul) != 0ul)) sq++;
+        return sr | sq;
+    }
+    return sr | (ulong(er) << 52) | (q & 0x000FFFFFFFFFFFFFul);
+}
+
+/* Split FP64 matrix block (rows x kb) into `ns` balanced `bits`-bit signed FP32 slices + per-row max exponent. */
+kernel void gdft_ozaki_split_f64(
+    device const ulong *src [[buffer(0)]],
+    device float *dst_slices [[buffer(1)]],
+    device int *exps [[buffer(2)]],
+    constant uint &rows [[buffer(3)]],
+    constant uint &kb [[buffer(4)]],
+    constant uint &ld [[buffer(5)]],
+    constant uint &row_major [[buffer(6)]],
+    constant uint &ns [[buffer(7)]],
+    constant uint &bits [[buffer(8)]],
+    constant ulong &base_off [[buffer(9)]],
+    uint row [[threadgroup_position_in_grid]],
+    uint tid [[thread_position_in_threadgroup]],
+    uint tg_sz [[threads_per_threadgroup]],
+    uint simd_lane [[thread_index_in_simdgroup]],
+    uint simd_id [[simdgroup_index_in_threadgroup]]) {
+    if (row >= rows) return;
+    int local_max = -2000;
+    for (uint l = tid; l < kb; l += tg_sz) {
+        ulong idx = base_off + (row_major ? (ulong(row) * ulong(ld) + ulong(l))
+                                          : (ulong(l) * ulong(ld) + ulong(row)));
+        ulong u = src[idx];
+        ulong mag = u & 0x7FFFFFFFFFFFFFFFul;
+        if (mag != 0ul) {
+            int er = int((u >> 52) & 0x7FFul);
+            int e;
+            if (er > 0 && er < 2047) {
+                e = er - 1022;
+            } else if (er == 0) {
+                int lz = int(clz(mag)) - 11;
+                e = -1021 - lz;
+            } else {
+                e = 1025;
+            }
+            if (e > local_max) local_max = e;
+        }
+    }
+    int wmax = simd_max(local_max);
+    threadgroup int sm[8];
+    if (simd_lane == 0u) sm[simd_id] = wmax;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0u) {
+        uint nwarps = (tg_sz + 31u) >> 5u;
+        int gmax = -2000;
+        for (uint w = 0u; w < nwarps; w++) {
+            if (sm[w] > gmax) gmax = sm[w];
+        }
+        sm[0] = gmax;
+        exps[row] = gmax;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    int e_max = sm[0];
+    ulong plane = ulong(rows) * ulong(kb);
+    if (e_max == -2000) {
+        for (uint s = 0u; s < ns; s++) {
+            ulong off = ulong(s) * plane + ulong(row) * ulong(kb);
+            for (uint l = tid; l < kb; l += tg_sz) dst_slices[off + ulong(l)] = 0.0f;
+        }
+        return;
+    }
+    int total_bits = int(ns * bits);
+    long half_b = 1L << (bits - 1u);
+    long mask_b = (1L << bits) - 1L;
+    long rad_b = 1L << bits;
+    for (uint l = tid; l < kb; l += tg_sz) {
+        ulong idx = base_off + (row_major ? (ulong(row) * ulong(ld) + ulong(l))
+                                          : (ulong(l) * ulong(ld) + ulong(row)));
+        ulong u = src[idx];
+        ulong mag = u & 0x7FFFFFFFFFFFFFFFul;
+        long m64 = 0L;
+        if (mag != 0ul) {
+            uint sign = uint(u >> 63);
+            int er = int((u >> 52) & 0x7FFul);
+            ulong sig;
+            int e_l;
+            if (er > 0 && er < 2047) {
+                sig = (u & 0x000FFFFFFFFFFFFFul) | 0x0010000000000000ul;
+                e_l = er - 1022;
+            } else if (er == 0) {
+                int lz = int(clz(mag)) - 11;
+                sig = mag << lz;
+                e_l = -1021 - lz;
+            } else {
+                sig = 0ul;
+                e_l = -2000;
+            }
+            int sh = (e_max - e_l) + 54 - total_bits;
+            ulong q = 0ul;
+            if (sh <= 0) {
+                q = (-sh < 10) ? (sig << (-sh)) : 0ul;
+            } else if (sh < 63) {
+                q = (sig + (1ul << (sh - 1))) >> sh;
+            }
+            m64 = sign ? -long(q) : long(q);
+        }
+        for (int s = int(ns) - 1; s >= 1; s--) {
+            long r = m64 & mask_b;
+            if (r >= half_b) r -= rad_b;
+            m64 = (m64 - r) >> bits;
+            dst_slices[ulong(s) * plane + ulong(row) * ulong(kb) + ulong(l)] = float(r);
+        }
+        dst_slices[ulong(row) * ulong(kb) + ulong(l)] = float(m64);
+    }
+}
+
+/* Accumulate `cnt = ns - p` exact-integer FP32 product planes from wide MPS SGEMM `p` into FP64 `C`. */
+kernel void gdft_ozaki_accum_p_f64(
+    device const float *c_p [[buffer(0)]],
+    device const int *ea [[buffer(1)]],
+    device const int *eb [[buffer(2)]],
+    device ulong *c_out [[buffer(3)]],
+    constant uint &m [[buffer(4)]],
+    constant uint &n [[buffer(5)]],
+    constant uint &p_idx [[buffer(6)]],
+    constant uint &cnt [[buffer(7)]],
+    constant uint &bits [[buffer(8)]],
+    constant uint &init_mode [[buffer(9)]],
+    constant ulong &alpha_bits [[buffer(10)]],
+    constant ulong &beta_bits [[buffer(11)]],
+    uint gid [[thread_position_in_grid]]) {
+    ulong total = ulong(m) * ulong(n);
+    if (ulong(gid) >= total) return;
+    uint i = gid / n;
+    uint j = gid - i * n;
+    int eai = ea[i];
+    int ebj = eb[j];
+    ulong acc = 0ul;
+    if (eai != -2000 && ebj != -2000) {
+        int e_base = eai + ebj + 2 - int((p_idx + 2u) * bits);
+        ulong row_base = ulong(i) * ulong(cnt) * ulong(n) + ulong(j);
+        for (int q = int(cnt) - 1; q >= 0; q--) {
+            long v = long(c_p[row_base + ulong(q) * ulong(n)]);
+            if (v != 0L) {
+                ulong term = gdft_f64_from_long_exp(v, e_base - q * int(bits));
+                acc = gdft_f64_add(acc, term);
+            }
+        }
+        if (acc != 0ul && alpha_bits != 0x3FF0000000000000ul) {
+            acc = gdft_f64_mul(acc, alpha_bits);
+        }
+    }
+    if (init_mode == 1u) {
+        c_out[gid] = acc;
+    } else if (init_mode == 2u) {
+        c_out[gid] = gdft_f64_add(gdft_f64_mul(c_out[gid], beta_bits), acc);
+    } else {
+        if (acc != 0ul) c_out[gid] = gdft_f64_add(c_out[gid], acc);
+    }
+}
+
+/* Accumulate symmetric rank-k Ozaki slice products for `p` (`q = p..ns-1-p`) into triangle of FP64 `C`. */
+kernel void gdft_ozaki_accum_sym_p_f64(
+    device const float *c_p [[buffer(0)]],
+    device const int *ea [[buffer(1)]],
+    device ulong *c_out [[buffer(2)]],
+    constant uint &n [[buffer(3)]],
+    constant uint &p_idx [[buffer(4)]],
+    constant uint &cnt [[buffer(5)]],
+    constant uint &bits [[buffer(6)]],
+    constant uint &uplo_lower [[buffer(7)]],
+    constant uint &init_mode [[buffer(8)]],
+    constant ulong &alpha_bits [[buffer(9)]],
+    constant ulong &beta_bits [[buffer(10)]],
+    uint gid [[thread_position_in_grid]]) {
+    ulong total = ulong(n) * ulong(n);
+    if (ulong(gid) >= total) return;
+    uint i = gid / n;
+    uint j = gid - i * n;
+    if (uplo_lower ? (j > i) : (j < i)) return;
+    int eai = ea[i];
+    int eaj = ea[j];
+    ulong acc = 0ul;
+    if (eai != -2000 && eaj != -2000) {
+        int e_base = eai + eaj + 2 - int((2u * p_idx + 2u) * bits);
+        ulong row_i = ulong(i) * ulong(cnt) * ulong(n) + ulong(j);
+        ulong row_j = ulong(j) * ulong(cnt) * ulong(n) + ulong(i);
+        for (int qr = int(cnt) - 1; qr >= 0; qr--) {
+            long v = long(c_p[row_i + ulong(qr) * ulong(n)]);
+            if (qr > 0) v += long(c_p[row_j + ulong(qr) * ulong(n)]);
+            if (v != 0L) {
+                ulong term = gdft_f64_from_long_exp(v, e_base - qr * int(bits));
+                acc = gdft_f64_add(acc, term);
+            }
+        }
+        if (acc != 0ul && alpha_bits != 0x3FF0000000000000ul) {
+            acc = gdft_f64_mul(acc, alpha_bits);
+        }
+    }
+    if (init_mode == 1u) {
+        c_out[gid] = acc;
+    } else if (init_mode == 2u) {
+        c_out[gid] = gdft_f64_add(gdft_f64_mul(c_out[gid], beta_bits), acc);
+    } else {
+        if (acc != 0ul) c_out[gid] = gdft_f64_add(c_out[gid], acc);
+    }
+}
+
+/* 1-pass k-block diagonal accumulator for ns=6 (21 pairs, b=9) or ns=5 (15 pairs, b=10).
+ * Combines 3 diagonals into a single 64-bit exact integer (hi_sum, lo_sum), reducing FP64 adds by 10x. */
+kernel void gdft_ozaki_accum_kblk_f64(
+    device const float *c_all [[buffer(0)]],
+    device const int *ea [[buffer(1)]],
+    device const int *eb [[buffer(2)]],
+    device ulong *c_out [[buffer(3)]],
+    constant uint &m [[buffer(4)]],
+    constant uint &n [[buffer(5)]],
+    constant uint &ns [[buffer(6)]],
+    constant uint &bits [[buffer(7)]],
+    constant uint &init_mode [[buffer(8)]],
+    constant ulong &alpha_bits [[buffer(9)]],
+    constant ulong &beta_bits [[buffer(10)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    uint j = gid.x;
+    uint i = gid.y;
+    if (i >= m || j >= n) return;
+    ulong out_idx = ulong(i) * ulong(n) + ulong(j);
+    int eai = ea[i];
+    int ebj = eb[j];
+    ulong acc = 0ul;
+    if (eai != -2000 && ebj != -2000) {
+        ulong plane_mn = ulong(m) * ulong(n);
+        ulong un = ulong(n);
+        ulong ui = ulong(i);
+        ulong uj = ulong(j);
+        int e_base = eai + ebj + 2 - int(2u * bits);
+        if (ns == 6u) {
+            ulong r0 = (ui * 6ul) * un + uj;
+            ulong r1 = 6ul * plane_mn + (ui * 5ul) * un + uj;
+            ulong r2 = 11ul * plane_mn + (ui * 4ul) * un + uj;
+            ulong r3 = 15ul * plane_mn + (ui * 3ul) * un + uj;
+            ulong r4 = 18ul * plane_mn + (ui * 2ul) * un + uj;
+            ulong r5 = 20ul * plane_mn + ui * un + uj;
+            long d0 = long(c_all[r0]);
+            long d1 = long(c_all[r0 + un]) + long(c_all[r1]);
+            long d2 = long(c_all[r0 + 2ul * un]) + long(c_all[r1 + un]) + long(c_all[r2]);
+            long d3 = long(c_all[r0 + 3ul * un]) + long(c_all[r1 + 2ul * un]) + long(c_all[r2 + un]) + long(c_all[r3]);
+            long d4 = long(c_all[r0 + 4ul * un]) + long(c_all[r1 + 3ul * un]) + long(c_all[r2 + 2ul * un]) + long(c_all[r3 + un]) + long(c_all[r4]);
+            long d5 = long(c_all[r0 + 5ul * un]) + long(c_all[r1 + 4ul * un]) + long(c_all[r2 + 3ul * un]) + long(c_all[r3 + 2ul * un]) + long(c_all[r4 + un]) + long(c_all[r5]);
+            long hi_sum = (d0 << (2u * bits)) + (d1 << bits) + d2;
+            long lo_sum = (d3 << (2u * bits)) + (d4 << bits) + d5;
+            ulong t_lo = gdft_f64_from_long_exp(lo_sum, e_base - int(5u * bits));
+            ulong t_hi = gdft_f64_from_long_exp(hi_sum, e_base - int(2u * bits));
+            acc = gdft_f64_add(t_lo, t_hi);
+        } else if (ns == 5u) {
+            ulong r0 = (ui * 5ul) * un + uj;
+            ulong r1 = 5ul * plane_mn + (ui * 4ul) * un + uj;
+            ulong r2 = 9ul * plane_mn + (ui * 3ul) * un + uj;
+            ulong r3 = 12ul * plane_mn + (ui * 2ul) * un + uj;
+            ulong r4 = 14ul * plane_mn + ui * un + uj;
+            long d0 = long(c_all[r0]);
+            long d1 = long(c_all[r0 + un]) + long(c_all[r1]);
+            long d2 = long(c_all[r0 + 2ul * un]) + long(c_all[r1 + un]) + long(c_all[r2]);
+            long d3 = long(c_all[r0 + 3ul * un]) + long(c_all[r1 + 2ul * un]) + long(c_all[r2 + un]) + long(c_all[r3]);
+            long d4 = long(c_all[r0 + 4ul * un]) + long(c_all[r1 + 3ul * un]) + long(c_all[r2 + 2ul * un]) + long(c_all[r3 + un]) + long(c_all[r4]);
+            long hi_sum = (d0 << (2u * bits)) + (d1 << bits) + d2;
+            long lo_sum = (d3 << bits) + d4;
+            ulong t_lo = gdft_f64_from_long_exp(lo_sum, e_base - int(4u * bits));
+            ulong t_hi = gdft_f64_from_long_exp(hi_sum, e_base - int(2u * bits));
+            acc = gdft_f64_add(t_lo, t_hi);
+        } else {
+            long diag[7];
+            for (uint d = 0u; d < ns; d++) diag[d] = 0L;
+            ulong p_off = 0ul;
+            for (uint p = 0u; p < ns; p++) {
+                uint cnt = ns - p;
+                ulong row_base = p_off * plane_mn + ui * ulong(cnt) * un + uj;
+                for (uint q = 0u; q < cnt; q++) {
+                    diag[p + q] += long(c_all[row_base + ulong(q) * un]);
+                }
+                p_off += ulong(cnt);
+            }
+            for (int d = int(ns) - 1; d >= 0; d--) {
+                if (diag[d] != 0L) {
+                    acc = gdft_f64_add(acc, gdft_f64_from_long_exp(diag[d], e_base - d * int(bits)));
+                }
+            }
+        }
+        if (acc != 0ul && alpha_bits != 0x3FF0000000000000ul) {
+            acc = gdft_f64_mul(acc, alpha_bits);
+        }
+    }
+    if (init_mode == 1u) {
+        c_out[out_idx] = acc;
+    } else if (init_mode == 2u) {
+        c_out[out_idx] = gdft_f64_add(gdft_f64_mul(c_out[out_idx], beta_bits), acc);
+    } else {
+        if (acc != 0ul) c_out[out_idx] = gdft_f64_add(c_out[out_idx], acc);
+    }
+}
+
+/* 1-pass symmetric rank-k diagonal accumulator for dsyrk (12 pairs for ns=6). */
+kernel void gdft_ozaki_accum_sym_kblk_f64(
+    device const float *c_all [[buffer(0)]],
+    device const int *ea [[buffer(1)]],
+    device ulong *c_out [[buffer(2)]],
+    constant uint &n [[buffer(3)]],
+    constant uint &ns [[buffer(4)]],
+    constant uint &bits [[buffer(5)]],
+    constant uint &uplo_lower [[buffer(6)]],
+    constant uint &init_mode [[buffer(7)]],
+    constant ulong &alpha_bits [[buffer(8)]],
+    constant ulong &beta_bits [[buffer(9)]],
+    uint2 gid [[thread_position_in_grid]]) {
+    uint j = gid.x;
+    uint i = gid.y;
+    if (i >= n || j >= n) return;
+    if (uplo_lower ? (j > i) : (j < i)) return;
+    ulong out_idx = ulong(i) * ulong(n) + ulong(j);
+    int eai = ea[i];
+    int eaj = ea[j];
+    ulong acc = 0ul;
+    if (eai != -2000 && eaj != -2000) {
+        ulong plane_nn = ulong(n) * ulong(n);
+        ulong un = ulong(n);
+        ulong ui = ulong(i);
+        ulong uj = ulong(j);
+        int e_base = eai + eaj + 2 - int(2u * bits);
+        if (ns == 6u) {
+            ulong i0 = (ui * 6ul) * un + uj, j0 = (uj * 6ul) * un + ui;
+            ulong i1 = 6ul * plane_nn + (ui * 4ul) * un + uj, j1 = 6ul * plane_nn + (uj * 4ul) * un + ui;
+            ulong i2 = 10ul * plane_nn + (ui * 2ul) * un + uj, j2 = 10ul * plane_nn + (uj * 2ul) * un + ui;
+            long d0 = long(c_all[i0]);
+            long d1 = long(c_all[i0 + un]) + long(c_all[j0 + un]);
+            long d2 = long(c_all[i0 + 2ul * un]) + long(c_all[j0 + 2ul * un]) + long(c_all[i1]);
+            long d3 = long(c_all[i0 + 3ul * un]) + long(c_all[j0 + 3ul * un]) + long(c_all[i1 + un]) + long(c_all[j1 + un]);
+            long d4 = long(c_all[i0 + 4ul * un]) + long(c_all[j0 + 4ul * un]) + long(c_all[i1 + 2ul * un]) + long(c_all[j1 + 2ul * un]) + long(c_all[i2]);
+            long d5 = long(c_all[i0 + 5ul * un]) + long(c_all[j0 + 5ul * un]) + long(c_all[i1 + 3ul * un]) + long(c_all[j1 + 3ul * un]) + long(c_all[i2 + un]) + long(c_all[j2 + un]);
+            long hi_sum = (d0 << (2u * bits)) + (d1 << bits) + d2;
+            long lo_sum = (d3 << (2u * bits)) + (d4 << bits) + d5;
+            ulong t_lo = gdft_f64_from_long_exp(lo_sum, e_base - int(5u * bits));
+            ulong t_hi = gdft_f64_from_long_exp(hi_sum, e_base - int(2u * bits));
+            acc = gdft_f64_add(t_lo, t_hi);
+        } else {
+            long diag[7];
+            for (uint d = 0u; d < ns; d++) diag[d] = 0L;
+            ulong p_off = 0ul;
+            for (uint p = 0u; 2u * p < ns; p++) {
+                uint cnt = ns - 2u * p;
+                ulong base_p = p_off * plane_nn;
+                ulong row_i = base_p + ui * ulong(cnt) * un + uj;
+                ulong row_j = base_p + uj * ulong(cnt) * un + ui;
+                diag[2u * p] += long(c_all[row_i]);
+                for (uint qr = 1u; qr < cnt; qr++) {
+                    diag[2u * p + qr] += long(c_all[row_i + ulong(qr) * un]) + long(c_all[row_j + ulong(qr) * un]);
+                }
+                p_off += ulong(cnt);
+            }
+            for (int d = int(ns) - 1; d >= 0; d--) {
+                if (diag[d] != 0L) {
+                    acc = gdft_f64_add(acc, gdft_f64_from_long_exp(diag[d], e_base - d * int(bits)));
+                }
+            }
+        }
+        if (acc != 0ul && alpha_bits != 0x3FF0000000000000ul) {
+            acc = gdft_f64_mul(acc, alpha_bits);
+        }
+    }
+    if (init_mode == 1u) {
+        c_out[out_idx] = acc;
+    } else if (init_mode == 2u) {
+        c_out[out_idx] = gdft_f64_add(gdft_f64_mul(c_out[out_idx], beta_bits), acc);
+    } else {
+        if (acc != 0ul) c_out[out_idx] = gdft_f64_add(c_out[out_idx], acc);
+    }
+}

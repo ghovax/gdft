@@ -748,6 +748,11 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
     if (lda < min_lda || ldb < min_ldb || ldc < n)
         return GDFT_GPU_INVALID;
 
+#ifdef GDFT_GPU_METAL
+    if (dev->info.backend == GDFT_GPU_BACKEND_METAL && dev->info.unified_memory)
+        return gdft_gpu_metal_ozaki_dgemm(dev, trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc,
+            ns_override, out_calls);
+#endif
     /* Native FP64 hardware path (CUDA cuBLAS / ROCm rocBLAS) via persistent workspace slots. */
     if ((dev->info.backend == GDFT_GPU_BACKEND_CUDA || dev->info.backend == GDFT_GPU_BACKEND_HIP) &&
         dev->ops && dev->ops->dgemm) {
@@ -980,6 +985,10 @@ int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n
     if (lda < min_lda || ldc < n)
         return GDFT_GPU_INVALID;
 
+#ifdef GDFT_GPU_METAL
+    if (dev->info.backend == GDFT_GPU_BACKEND_METAL && dev->info.unified_memory)
+        return gdft_gpu_metal_ozaki_dsyrk(dev, uplo_lower, trans, n, k, alpha, a, lda, beta, c, ldc, out_calls);
+#endif
     /* Native FP64 hardware path (CUDA cuBLAS / ROCm rocBLAS) via persistent workspace slots. */
     if ((dev->info.backend == GDFT_GPU_BACKEND_CUDA || dev->info.backend == GDFT_GPU_BACKEND_HIP) &&
         dev->ops && dev->ops->dsyrk) {

@@ -1,5 +1,6 @@
 #include "../../include/gdft/gdft_trc.h"
 #include "../../include/gdft/gdft_bcsr.h"
+#include "../../include/gdft/gdft_gpu.h"
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -943,6 +944,29 @@ static int pulay_solve(const gdft_blas *blas, int64_t cnt, double *ovlp, double 
 int gdft_scf_diis_d(const gdft_blas *blas, int64_t cnt, int64_t vec_len, int64_t err_len,
     const double *const *vecs, const double *const *errs, double *out);
 int64_t gdft_scf_orth_d(const gdft_blas *blas, int64_t n, const double *ovlp, double tol, double *out, double *edge);
+#define SCF_GPU_NATIVE_MIN_FLOPS 16777216LL
+#define SCF_GPU_METAL_MIN_FLOPS 25000000000LL
+
+static void scf_dgemm(const gdft_blas *blas, int ta, int tb, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
+    gdft_gpu_dev *gpu = gdft_gpu_default_dev();
+    if (gpu && m > 0 && n > 0 && k > 0) {
+        gdft_gpu_info gi;
+        if (gdft_gpu_get_info(gpu, &gi) == GDFT_GPU_OK) {
+            const int64_t work = m * n * k;
+            const int use_gpu =
+                ((gi.backend == GDFT_GPU_BACKEND_CUDA || gi.backend == GDFT_GPU_BACKEND_HIP) &&
+                    m >= 128 && n >= 128 && k >= 128 && work >= SCF_GPU_NATIVE_MIN_FLOPS) ||
+                (gi.backend == GDFT_GPU_BACKEND_METAL &&
+                    m >= 1024 && n >= 1024 && k >= 1024 && work >= SCF_GPU_METAL_MIN_FLOPS);
+            if (use_gpu && gdft_gpu_ozaki_dgemm(gpu, ta == TRANS, tb == TRANS, m, n, k, alpha, a, lda, b, ldb, beta, c,
+                               ldc, NULL) == GDFT_GPU_OK)
+                return;
+        }
+    }
+    blas->dgemm(ROW_MAJOR, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+}
+
 int gdft_scf_diag_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const double *fock,
     const double *x, double *coeff, double *evals);
 void gdft_scf_grad_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, const double *fock,
@@ -1301,8 +1325,8 @@ int gdft_scf_diag_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, 
         const double *f_d = fock + s * n * n;
         double *cs = coeff + s * n * m;
         double *es = evals + s * m;
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, f_d, n, x, m, 0.0, tmp, m);
-        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, x, m, tmp, m, 0.0, f_orth, m);
+        scf_dgemm(blas, NO_TRANS, NO_TRANS, n, m, n, 1.0, f_d, n, x, m, 0.0, tmp, m);
+        scf_dgemm(blas, TRANS, NO_TRANS, m, m, n, 1.0, x, m, tmp, m, 0.0, f_orth, m);
         for (int64_t i = 0; i < m; i++) {
             for (int64_t j = 0; j < i; j++) {
                 const double avg = 0.5 * (f_orth[i * m + j] + f_orth[j * m + i]);
@@ -1316,7 +1340,7 @@ int gdft_scf_diag_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m, 
             gdft_arena_free(mark);
             return info;
         }
-        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, m, m, 1.0, x, m, f_orth, m, 0.0, cs, m);
+        scf_dgemm(blas, NO_TRANS, TRANS, n, m, m, 1.0, x, m, f_orth, m, 0.0, cs, m);
     }
     if (saved > 0)
         blas->set_threads(saved);
@@ -1346,14 +1370,14 @@ void gdft_scf_grad_d(const gdft_blas *blas, int64_t nspin, int64_t n, int64_t m,
     const int saved = (!in_par && blas->set_threads && blas->get_threads && bthr > 1) ? blas->get_threads() : 0;
     if (saved > 0)
         blas->set_threads(bthr);
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, ovlp, n, x, m, 0.0, sx, m);
+    scf_dgemm(blas, NO_TRANS, NO_TRANS, n, m, n, 1.0, ovlp, n, x, m, 0.0, sx, m);
     for (int64_t s = 0; s < nspin; s++) {
         const double *f_d = fock + s * n * n;
         const double *d_d = dens + s * n * n;
         double *es = error + s * m * m;
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, d_d, n, sx, m, 0.0, dsx, m);
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, f_d, n, dsx, m, 0.0, fdsx, m);
-        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, x, m, fdsx, m, 0.0, es, m);
+        scf_dgemm(blas, NO_TRANS, NO_TRANS, n, m, n, 1.0, d_d, n, sx, m, 0.0, dsx, m);
+        scf_dgemm(blas, NO_TRANS, NO_TRANS, n, m, n, 1.0, f_d, n, dsx, m, 0.0, fdsx, m);
+        scf_dgemm(blas, TRANS, NO_TRANS, m, m, n, 1.0, x, m, fdsx, m, 0.0, es, m);
         for (int64_t i = 0; i < m; i++) {
             es[i * m + i] = 0.0;
             for (int64_t j = 0; j < i; j++) {

@@ -36,6 +36,11 @@ typedef struct {
     id<MTLComputePipelineState> p_reduce_sum_axis0;
     id<MTLComputePipelineState> p_td_mo_assemble;
     id<MTLComputePipelineState> p_sym_dot_rows;
+    id<MTLComputePipelineState> p_ozaki_split_f64;
+    id<MTLComputePipelineState> p_ozaki_accum_p_f64;
+    id<MTLComputePipelineState> p_ozaki_accum_sym_p_f64;
+    id<MTLComputePipelineState> p_ozaki_accum_kblk_f64;
+    id<MTLComputePipelineState> p_ozaki_accum_sym_kblk_f64;
     id<MTLBuffer> dot_partials;
     id<MTLBuffer> mp2_os_buf;
     id<MTLBuffer> mp2_ss_buf;
@@ -182,12 +187,19 @@ static int metal_init(int device_index, void **out_ctx, gdft_gpu_info *info, cha
         m->p_reduce_sum_axis0 = metal_make_pipe(dev, lib, "gdft_reduce_sum_axis0", err, cap);
         m->p_td_mo_assemble = metal_make_pipe(dev, lib, "gdft_td_mo_assemble", err, cap);
         m->p_sym_dot_rows = metal_make_pipe(dev, lib, "gdft_sym_dot_rows", err, cap);
+        m->p_ozaki_split_f64 = metal_make_pipe(dev, lib, "gdft_ozaki_split_f64", err, cap);
+        m->p_ozaki_accum_p_f64 = metal_make_pipe(dev, lib, "gdft_ozaki_accum_p_f64", err, cap);
+        m->p_ozaki_accum_sym_p_f64 = metal_make_pipe(dev, lib, "gdft_ozaki_accum_sym_p_f64", err, cap);
+        m->p_ozaki_accum_kblk_f64 = metal_make_pipe(dev, lib, "gdft_ozaki_accum_kblk_f64", err, cap);
+        m->p_ozaki_accum_sym_kblk_f64 = metal_make_pipe(dev, lib, "gdft_ozaki_accum_sym_kblk_f64", err, cap);
         if (!m->p_axpy || !m->p_scale || !m->p_hadamard || !m->p_inv_sqrt || !m->p_reduce_dot || !m->p_sym_unpack ||
             !m->p_sym_pack || !m->p_transpose_pni || !m->p_transpose_onv || !m->p_pack_r_batch ||
             !m->p_unpack_half_batch || !m->p_mp2_e2 || !m->p_mp2_e2_block || !m->p_mp2_pair_amp ||
             !m->p_mp2_pair_amp_sym || !m->p_xc_rho_grad || !m->p_xc_weight_phi || !m->p_sym_add_t ||
             !m->p_reduce_sum_sym || !m->p_reduce_sum_axis0 || !m->p_td_mo_assemble || !m->p_sym_dot_rows ||
-            !m->p_transpose_pin || !m->p_xc_weight_phi_t) {
+            !m->p_transpose_pin || !m->p_xc_weight_phi_t || !m->p_ozaki_split_f64 ||
+            !m->p_ozaki_accum_p_f64 || !m->p_ozaki_accum_sym_p_f64 ||
+            !m->p_ozaki_accum_kblk_f64 || !m->p_ozaki_accum_sym_kblk_f64) {
             metal_shutdown(m);
             return GDFT_GPU_BACKEND_ERR;
         }
@@ -265,6 +277,11 @@ static void metal_shutdown(void *ctx) {
         m->p_reduce_sum_axis0 = nil;
         m->p_td_mo_assemble = nil;
         m->p_sym_dot_rows = nil;
+        m->p_ozaki_split_f64 = nil;
+        m->p_ozaki_accum_p_f64 = nil;
+        m->p_ozaki_accum_sym_p_f64 = nil;
+        m->p_ozaki_accum_kblk_f64 = nil;
+        m->p_ozaki_accum_sym_kblk_f64 = nil;
         m->lib = nil;
         m->queue = nil;
         m->dev = nil;
@@ -1286,6 +1303,466 @@ static const gdft_gpu_ops METAL_OPS = {
     .dsyrk = NULL,
     .dgemm_strided_batched = NULL,
 };
+
+
+static void metal_ozaki_pick_params(int64_t k, int ns_override, int *out_bits, int *out_ns, int64_t *out_kb_max) {
+    if (ns_override > 0) {
+        int ns = ns_override > 7 ? 7 : ns_override;
+        *out_bits = 9;
+        *out_ns = ns;
+        *out_kb_max = 256;
+        return;
+    }
+    (void)k;
+    *out_bits = 9;
+    *out_ns = 6;
+    *out_kb_max = 256;
+}
+
+static inline uint64_t metal_f64_to_u64(double x) {
+    uint64_t u;
+    memcpy(&u, &x, sizeof(u));
+    return u;
+}
+
+int gdft_gpu_metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc,
+    int ns_override, int *out_calls) {
+    if (!dev || !dev->ctx || !a || !b || !c || m <= 0 || n <= 0 || k <= 0)
+        return GDFT_GPU_INVALID;
+    metal_ctx *mc = (metal_ctx *)dev->ctx;
+    int bits = 8, ns = 6;
+    int64_t kb_max = 1024;
+    metal_ozaki_pick_params(k, ns_override, &bits, &ns, &kb_max);
+    const int64_t kb_alloc = k < kb_max ? k : kb_max;
+
+    const int64_t a_rows = trans_a ? k : m, a_cols = trans_a ? m : k;
+    const int64_t b_rows = trans_b ? n : k, b_cols = trans_b ? k : n;
+    const size_t bytesA_sl = (size_t)ns * (size_t)m * (size_t)kb_alloc * sizeof(float);
+    const size_t bytesB_sl = (size_t)ns * (size_t)n * (size_t)kb_alloc * sizeof(float);
+    const int n_pairs_kblk = ns * (ns + 1) / 2;
+    const size_t bytesC_all = (size_t)n_pairs_kblk * (size_t)m * (size_t)n * sizeof(float);
+    const int use_kblk_acc = (bytesC_all <= (size_t)384 * 1024 * 1024);
+    const size_t bytesC_sl = use_kblk_acc ? bytesC_all : ((size_t)ns * (size_t)m * (size_t)n * sizeof(float));
+    const size_t bytesA_f64 = (size_t)a_rows * (size_t)a_cols * sizeof(double);
+    const size_t bytesB_f64 = (size_t)b_rows * (size_t)b_cols * sizeof(double);
+    const size_t bytesC_f64 = (size_t)m * (size_t)n * sizeof(double);
+    const size_t bytesEa = (size_t)m * sizeof(int);
+    const size_t bytesEb = (size_t)n * sizeof(int);
+
+    gdft_gpu_buf *gA_sl = NULL, *gB_sl = NULL, *gC_sl = NULL;
+    gdft_gpu_buf *gA_f64 = NULL, *gB_f64 = NULL, *gC_f64 = NULL, *gEa = NULL, *gEb = NULL;
+    int rc = gdft_gpu_ensure_ws(dev, 0, bytesA_sl, &gA_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 1, bytesB_sl, &gB_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 2, bytesC_sl, &gC_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 3, bytesA_f64, &gA_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 4, bytesB_f64, &gB_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 5, bytesC_f64, &gC_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 6, bytesEa, &gEa);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 7, bytesEb, &gEb);
+    if (rc != GDFT_GPU_OK)
+        return rc;
+
+    /* Flush any prior asynchronous GPU work before writing shared workspace buffers. */
+    rc = metal_flush(mc, NULL, dev->err, sizeof(dev->err));
+    if (rc != GDFT_GPU_OK)
+        return rc;
+
+    double *dstA64 = (double *)gA_f64->host_ptr;
+    double *dstB64 = (double *)gB_f64->host_ptr;
+    double *dstC64 = (double *)gC_f64->host_ptr;
+    if (lda == a_cols) {
+        memcpy(dstA64, a, bytesA_f64);
+    } else {
+        for (int64_t i = 0; i < a_rows; i++)
+            memcpy(dstA64 + i * a_cols, a + i * lda, (size_t)a_cols * sizeof(double));
+    }
+    if (ldb == b_cols) {
+        memcpy(dstB64, b, bytesB_f64);
+    } else {
+        for (int64_t i = 0; i < b_rows; i++)
+            memcpy(dstB64 + i * b_cols, b + i * ldb, (size_t)b_cols * sizeof(double));
+    }
+    if (beta != 0.0) {
+        if (ldc == n) {
+            memcpy(dstC64, c, bytesC_f64);
+        } else {
+            for (int64_t i = 0; i < m; i++)
+                memcpy(dstC64 + i * n, c + i * ldc, (size_t)n * sizeof(double));
+        }
+    }
+
+    const uint64_t alpha_u64 = metal_f64_to_u64(alpha);
+    const uint64_t beta_u64 = metal_f64_to_u64(beta);
+    int total_pairs = 0;
+
+    @autoreleasepool {
+        id<MTLBuffer> bA_sl = (__bridge id<MTLBuffer>)gA_sl->handle;
+        id<MTLBuffer> bB_sl = (__bridge id<MTLBuffer>)gB_sl->handle;
+        id<MTLBuffer> bC_sl = (__bridge id<MTLBuffer>)gC_sl->handle;
+        id<MTLBuffer> bA64 = (__bridge id<MTLBuffer>)gA_f64->handle;
+        id<MTLBuffer> bB64 = (__bridge id<MTLBuffer>)gB_f64->handle;
+        id<MTLBuffer> bC64 = (__bridge id<MTLBuffer>)gC_f64->handle;
+        id<MTLBuffer> bEa = (__bridge id<MTLBuffer>)gEa->handle;
+        id<MTLBuffer> bEb = (__bridge id<MTLBuffer>)gEb->handle;
+
+        id<MTLCommandBuffer> cb = [mc->queue commandBuffer];
+        const uint32_t u_m = (uint32_t)m;
+        const uint32_t u_n = (uint32_t)n;
+        const uint32_t u_ns = (uint32_t)ns;
+        const uint32_t u_bits = (uint32_t)bits;
+        const uint32_t u_lda = (uint32_t)a_cols;
+        const uint32_t u_ldb = (uint32_t)b_cols;
+        const uint32_t rm_a = trans_a ? 0u : 1u;
+        const uint32_t rm_b = trans_b ? 1u : 0u;
+        const NSUInteger total_mn = (NSUInteger)((uint64_t)m * (uint64_t)n);
+        const NSUInteger acc_tg = mc->p_ozaki_accum_p_f64.maxTotalThreadsPerThreadgroup < 256u
+            ? mc->p_ozaki_accum_p_f64.maxTotalThreadsPerThreadgroup : 256u;
+
+        for (int64_t k0 = 0; k0 < k; k0 += kb_max) {
+            const int64_t kb = (k - k0 < kb_max) ? (k - k0) : kb_max;
+            const uint32_t u_kb = (uint32_t)kb;
+            const uint64_t off_a64 = trans_a ? (uint64_t)k0 * (uint64_t)a_cols : (uint64_t)k0;
+            const uint64_t off_b64 = trans_b ? (uint64_t)k0 : (uint64_t)k0 * (uint64_t)b_cols;
+            const NSUInteger split_tg = kb >= 256 ? 256u : (kb >= 128 ? 128u : 64u);
+
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:mc->p_ozaki_split_f64];
+            [enc setBuffer:bA64 offset:0 atIndex:0];
+            [enc setBuffer:bA_sl offset:0 atIndex:1];
+            [enc setBuffer:bEa offset:0 atIndex:2];
+            [enc setBytes:&u_m length:sizeof(u_m) atIndex:3];
+            [enc setBytes:&u_kb length:sizeof(u_kb) atIndex:4];
+            [enc setBytes:&u_lda length:sizeof(u_lda) atIndex:5];
+            [enc setBytes:&rm_a length:sizeof(rm_a) atIndex:6];
+            [enc setBytes:&u_ns length:sizeof(u_ns) atIndex:7];
+            [enc setBytes:&u_bits length:sizeof(u_bits) atIndex:8];
+            [enc setBytes:&off_a64 length:sizeof(off_a64) atIndex:9];
+            [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)m, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(split_tg, 1, 1)];
+
+            [enc setBuffer:bB64 offset:0 atIndex:0];
+            [enc setBuffer:bB_sl offset:0 atIndex:1];
+            [enc setBuffer:bEb offset:0 atIndex:2];
+            [enc setBytes:&u_n length:sizeof(u_n) atIndex:3];
+            [enc setBytes:&u_kb length:sizeof(u_kb) atIndex:4];
+            [enc setBytes:&u_ldb length:sizeof(u_ldb) atIndex:5];
+            [enc setBytes:&rm_b length:sizeof(rm_b) atIndex:6];
+            [enc setBytes:&u_ns length:sizeof(u_ns) atIndex:7];
+            [enc setBytes:&u_bits length:sizeof(u_bits) atIndex:8];
+            [enc setBytes:&off_b64 length:sizeof(off_b64) atIndex:9];
+            [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)n, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(split_tg, 1, 1)];
+            [enc endEncoding];
+
+            const size_t nA = (size_t)m * (size_t)kb;
+            const size_t nC_plane = (size_t)m * (size_t)n;
+            MPSMatrixDescriptor *da = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)m
+                                                                            columns:(NSUInteger)kb
+                                                                           rowBytes:(NSUInteger)kb * sizeof(float)
+                                                                           dataType:MPSDataTypeFloat32];
+            size_t p_off = 0;
+            for (int p = 0; p < ns; p++) {
+                const int cnt = ns - p;
+                const NSUInteger n_wide = (NSUInteger)((int64_t)cnt * n);
+                MPSMatrixDescriptor *db = [MPSMatrixDescriptor matrixDescriptorWithRows:n_wide
+                                                                                columns:(NSUInteger)kb
+                                                                               rowBytes:(NSUInteger)kb * sizeof(float)
+                                                                               dataType:MPSDataTypeFloat32];
+                MPSMatrixDescriptor *dc = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)m
+                                                                                columns:n_wide
+                                                                               rowBytes:n_wide * sizeof(float)
+                                                                               dataType:MPSDataTypeFloat32];
+                MPSMatrix *ma = [[MPSMatrix alloc] initWithBuffer:bA_sl
+                                                           offset:(NSUInteger)((size_t)p * nA * sizeof(float))
+                                                       descriptor:da];
+                MPSMatrix *mb = [[MPSMatrix alloc] initWithBuffer:bB_sl offset:0 descriptor:db];
+                const NSUInteger c_off = use_kblk_acc ? (NSUInteger)(p_off * nC_plane * sizeof(float)) : 0u;
+                MPSMatrix *mc_mat = [[MPSMatrix alloc] initWithBuffer:bC_sl offset:c_off descriptor:dc];
+                MPSMatrixMultiplication *mm = [[MPSMatrixMultiplication alloc] initWithDevice:mc->dev
+                                                                                transposeLeft:NO
+                                                                               transposeRight:YES
+                                                                                   resultRows:(NSUInteger)m
+                                                                                resultColumns:n_wide
+                                                                              interiorColumns:(NSUInteger)kb
+                                                                                        alpha:1.0
+                                                                                         beta:0.0];
+                [mm encodeToCommandBuffer:cb leftMatrix:ma rightMatrix:mb resultMatrix:mc_mat];
+                p_off += (size_t)cnt;
+                total_pairs += cnt;
+
+                if (!use_kblk_acc) {
+                    const uint32_t u_p = (uint32_t)p;
+                    const uint32_t u_cnt = (uint32_t)cnt;
+                    uint32_t init_mode = 0u;
+                    if (k0 == 0 && p == 0) {
+                        init_mode = (beta == 0.0) ? 1u : (beta != 1.0 ? 2u : 0u);
+                    }
+                    id<MTLComputeCommandEncoder> aenc = [cb computeCommandEncoder];
+                    [aenc setComputePipelineState:mc->p_ozaki_accum_p_f64];
+                    [aenc setBuffer:bC_sl offset:0 atIndex:0];
+                    [aenc setBuffer:bEa offset:0 atIndex:1];
+                    [aenc setBuffer:bEb offset:0 atIndex:2];
+                    [aenc setBuffer:bC64 offset:0 atIndex:3];
+                    [aenc setBytes:&u_m length:sizeof(u_m) atIndex:4];
+                    [aenc setBytes:&u_n length:sizeof(u_n) atIndex:5];
+                    [aenc setBytes:&u_p length:sizeof(u_p) atIndex:6];
+                    [aenc setBytes:&u_cnt length:sizeof(u_cnt) atIndex:7];
+                    [aenc setBytes:&u_bits length:sizeof(u_bits) atIndex:8];
+                    [aenc setBytes:&init_mode length:sizeof(init_mode) atIndex:9];
+                    [aenc setBytes:&alpha_u64 length:sizeof(alpha_u64) atIndex:10];
+                    [aenc setBytes:&beta_u64 length:sizeof(beta_u64) atIndex:11];
+                    [aenc dispatchThreads:MTLSizeMake(total_mn, 1, 1)
+                    threadsPerThreadgroup:MTLSizeMake(acc_tg, 1, 1)];
+                    [aenc endEncoding];
+                }
+            }
+            if (use_kblk_acc) {
+                uint32_t init_mode = 0u;
+                if (k0 == 0) {
+                    init_mode = (beta == 0.0) ? 1u : (beta != 1.0 ? 2u : 0u);
+                }
+                id<MTLComputeCommandEncoder> aenc = [cb computeCommandEncoder];
+                [aenc setComputePipelineState:mc->p_ozaki_accum_kblk_f64];
+                [aenc setBuffer:bC_sl offset:0 atIndex:0];
+                [aenc setBuffer:bEa offset:0 atIndex:1];
+                [aenc setBuffer:bEb offset:0 atIndex:2];
+                [aenc setBuffer:bC64 offset:0 atIndex:3];
+                [aenc setBytes:&u_m length:sizeof(u_m) atIndex:4];
+                [aenc setBytes:&u_n length:sizeof(u_n) atIndex:5];
+                [aenc setBytes:&u_ns length:sizeof(u_ns) atIndex:6];
+                [aenc setBytes:&u_bits length:sizeof(u_bits) atIndex:7];
+                [aenc setBytes:&init_mode length:sizeof(init_mode) atIndex:8];
+                [aenc setBytes:&alpha_u64 length:sizeof(alpha_u64) atIndex:9];
+                [aenc setBytes:&beta_u64 length:sizeof(beta_u64) atIndex:10];
+                [aenc dispatchThreads:MTLSizeMake((NSUInteger)n, (NSUInteger)m, 1)
+                threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                [aenc endEncoding];
+            }
+        }
+
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status == MTLCommandBufferStatusError) {
+            metal_copy_nserr(cb.error, dev->err, sizeof(dev->err));
+            return GDFT_GPU_BACKEND_ERR;
+        }
+        double dt = cb.GPUEndTime - cb.GPUStartTime;
+        if (dt > 0.0)
+            dev->stats.gpu_time_ns += (uint64_t)(dt * 1.0e9);
+        dev->stats.blas_launches += (uint64_t)total_pairs;
+    }
+
+    if (ldc == n) {
+        memcpy(c, dstC64, bytesC_f64);
+    } else {
+        for (int64_t i = 0; i < m; i++)
+            memcpy(c + i * ldc, dstC64 + i * n, (size_t)n * sizeof(double));
+    }
+    if (out_calls)
+        *out_calls = total_pairs;
+    return GDFT_GPU_OK;
+}
+
+int gdft_gpu_metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls) {
+    if (!dev || !dev->ctx || !a || !c || n <= 0 || k <= 0)
+        return GDFT_GPU_INVALID;
+    metal_ctx *mc = (metal_ctx *)dev->ctx;
+    int bits = 8, ns = 6;
+    int64_t kb_max = 1024;
+    metal_ozaki_pick_params(k, 0, &bits, &ns, &kb_max);
+    const int64_t kb_alloc = k < kb_max ? k : kb_max;
+
+    const int64_t a_rows = trans ? k : n, a_cols = trans ? n : k;
+    const size_t bytesA_sl = (size_t)ns * (size_t)n * (size_t)kb_alloc * sizeof(float);
+    int n_pairs_sym = 0;
+    for (int p = 0; 2 * p < ns; p++) n_pairs_sym += (ns - 2 * p);
+    const size_t bytesC_all = (size_t)n_pairs_sym * (size_t)n * (size_t)n * sizeof(float);
+    const int use_kblk_acc = (bytesC_all <= (size_t)384 * 1024 * 1024);
+    const size_t bytesC_sl = use_kblk_acc ? bytesC_all : ((size_t)ns * (size_t)n * (size_t)n * sizeof(float));
+    const size_t bytesA_f64 = (size_t)a_rows * (size_t)a_cols * sizeof(double);
+    const size_t bytesC_f64 = (size_t)n * (size_t)n * sizeof(double);
+    const size_t bytesEa = (size_t)n * sizeof(int);
+
+    gdft_gpu_buf *gA_sl = NULL, *gC_sl = NULL, *gA_f64 = NULL, *gC_f64 = NULL, *gEa = NULL;
+    int rc = gdft_gpu_ensure_ws(dev, 0, bytesA_sl, &gA_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 2, bytesC_sl, &gC_sl);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 3, bytesA_f64, &gA_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 5, bytesC_f64, &gC_f64);
+    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, 6, bytesEa, &gEa);
+    if (rc != GDFT_GPU_OK)
+        return rc;
+
+    rc = metal_flush(mc, NULL, dev->err, sizeof(dev->err));
+    if (rc != GDFT_GPU_OK)
+        return rc;
+
+    double *dstA64 = (double *)gA_f64->host_ptr;
+    double *dstC64 = (double *)gC_f64->host_ptr;
+    if (lda == a_cols) {
+        memcpy(dstA64, a, bytesA_f64);
+    } else {
+        for (int64_t i = 0; i < a_rows; i++)
+            memcpy(dstA64 + i * a_cols, a + i * lda, (size_t)a_cols * sizeof(double));
+    }
+    if (beta != 0.0) {
+        if (ldc == n) {
+            memcpy(dstC64, c, bytesC_f64);
+        } else {
+            for (int64_t i = 0; i < n; i++)
+                memcpy(dstC64 + i * n, c + i * ldc, (size_t)n * sizeof(double));
+        }
+    }
+
+    const uint64_t alpha_u64 = metal_f64_to_u64(alpha);
+    const uint64_t beta_u64 = metal_f64_to_u64(beta);
+    int total_pairs = 0;
+
+    @autoreleasepool {
+        id<MTLBuffer> bA_sl = (__bridge id<MTLBuffer>)gA_sl->handle;
+        id<MTLBuffer> bC_sl = (__bridge id<MTLBuffer>)gC_sl->handle;
+        id<MTLBuffer> bA64 = (__bridge id<MTLBuffer>)gA_f64->handle;
+        id<MTLBuffer> bC64 = (__bridge id<MTLBuffer>)gC_f64->handle;
+        id<MTLBuffer> bEa = (__bridge id<MTLBuffer>)gEa->handle;
+
+        id<MTLCommandBuffer> cb = [mc->queue commandBuffer];
+        const uint32_t u_n = (uint32_t)n;
+        const uint32_t u_ns = (uint32_t)ns;
+        const uint32_t u_bits = (uint32_t)bits;
+        const uint32_t u_lda = (uint32_t)a_cols;
+        const uint32_t rm_a = trans ? 0u : 1u;
+        const uint32_t u_lo = uplo_lower ? 1u : 0u;
+        const NSUInteger total_nn = (NSUInteger)((uint64_t)n * (uint64_t)n);
+        const NSUInteger acc_tg = mc->p_ozaki_accum_sym_p_f64.maxTotalThreadsPerThreadgroup < 256u
+            ? mc->p_ozaki_accum_sym_p_f64.maxTotalThreadsPerThreadgroup : 256u;
+
+        for (int64_t k0 = 0; k0 < k; k0 += kb_max) {
+            const int64_t kb = (k - k0 < kb_max) ? (k - k0) : kb_max;
+            const uint32_t u_kb = (uint32_t)kb;
+            const uint64_t off_a64 = trans ? (uint64_t)k0 * (uint64_t)a_cols : (uint64_t)k0;
+            const NSUInteger split_tg = kb >= 256 ? 256u : (kb >= 128 ? 128u : 64u);
+
+            id<MTLComputeCommandEncoder> enc = [cb computeCommandEncoder];
+            [enc setComputePipelineState:mc->p_ozaki_split_f64];
+            [enc setBuffer:bA64 offset:0 atIndex:0];
+            [enc setBuffer:bA_sl offset:0 atIndex:1];
+            [enc setBuffer:bEa offset:0 atIndex:2];
+            [enc setBytes:&u_n length:sizeof(u_n) atIndex:3];
+            [enc setBytes:&u_kb length:sizeof(u_kb) atIndex:4];
+            [enc setBytes:&u_lda length:sizeof(u_lda) atIndex:5];
+            [enc setBytes:&rm_a length:sizeof(rm_a) atIndex:6];
+            [enc setBytes:&u_ns length:sizeof(u_ns) atIndex:7];
+            [enc setBytes:&u_bits length:sizeof(u_bits) atIndex:8];
+            [enc setBytes:&off_a64 length:sizeof(off_a64) atIndex:9];
+            [enc dispatchThreadgroups:MTLSizeMake((NSUInteger)n, 1, 1)
+                threadsPerThreadgroup:MTLSizeMake(split_tg, 1, 1)];
+            [enc endEncoding];
+
+            const size_t nA = (size_t)n * (size_t)kb;
+            const size_t nC_plane = (size_t)n * (size_t)n;
+            MPSMatrixDescriptor *da = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)n
+                                                                            columns:(NSUInteger)kb
+                                                                           rowBytes:(NSUInteger)kb * sizeof(float)
+                                                                           dataType:MPSDataTypeFloat32];
+            size_t p_off = 0;
+            for (int p = 0; 2 * p < ns; p++) {
+                const int cnt = ns - 2 * p;
+                const NSUInteger n_wide = (NSUInteger)((int64_t)cnt * n);
+                MPSMatrixDescriptor *db = [MPSMatrixDescriptor matrixDescriptorWithRows:n_wide
+                                                                                columns:(NSUInteger)kb
+                                                                               rowBytes:(NSUInteger)kb * sizeof(float)
+                                                                               dataType:MPSDataTypeFloat32];
+                MPSMatrixDescriptor *dc = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)n
+                                                                                columns:n_wide
+                                                                               rowBytes:n_wide * sizeof(float)
+                                                                               dataType:MPSDataTypeFloat32];
+                const NSUInteger offA = (NSUInteger)((size_t)p * nA * sizeof(float));
+                MPSMatrix *ma = [[MPSMatrix alloc] initWithBuffer:bA_sl offset:offA descriptor:da];
+                MPSMatrix *mb = [[MPSMatrix alloc] initWithBuffer:bA_sl offset:offA descriptor:db];
+                const NSUInteger c_off = use_kblk_acc ? (NSUInteger)(p_off * nC_plane * sizeof(float)) : 0u;
+                MPSMatrix *mc_mat = [[MPSMatrix alloc] initWithBuffer:bC_sl offset:c_off descriptor:dc];
+                MPSMatrixMultiplication *mm = [[MPSMatrixMultiplication alloc] initWithDevice:mc->dev
+                                                                                transposeLeft:NO
+                                                                               transposeRight:YES
+                                                                                   resultRows:(NSUInteger)n
+                                                                                resultColumns:n_wide
+                                                                              interiorColumns:(NSUInteger)kb
+                                                                                        alpha:1.0
+                                                                                         beta:0.0];
+                [mm encodeToCommandBuffer:cb leftMatrix:ma rightMatrix:mb resultMatrix:mc_mat];
+                p_off += (size_t)cnt;
+                total_pairs += cnt;
+
+                if (!use_kblk_acc) {
+                    const uint32_t u_p = (uint32_t)p;
+                    const uint32_t u_cnt = (uint32_t)cnt;
+                    uint32_t init_mode = 0u;
+                    if (k0 == 0 && p == 0) {
+                        init_mode = (beta == 0.0) ? 1u : (beta != 1.0 ? 2u : 0u);
+                    }
+                    id<MTLComputeCommandEncoder> aenc = [cb computeCommandEncoder];
+                    [aenc setComputePipelineState:mc->p_ozaki_accum_sym_p_f64];
+                    [aenc setBuffer:bC_sl offset:0 atIndex:0];
+                    [aenc setBuffer:bEa offset:0 atIndex:1];
+                    [aenc setBuffer:bC64 offset:0 atIndex:2];
+                    [aenc setBytes:&u_n length:sizeof(u_n) atIndex:3];
+                    [aenc setBytes:&u_p length:sizeof(u_p) atIndex:4];
+                    [aenc setBytes:&u_cnt length:sizeof(u_cnt) atIndex:5];
+                    [aenc setBytes:&u_bits length:sizeof(u_bits) atIndex:6];
+                    [aenc setBytes:&u_lo length:sizeof(u_lo) atIndex:7];
+                    [aenc setBytes:&init_mode length:sizeof(init_mode) atIndex:8];
+                    [aenc setBytes:&alpha_u64 length:sizeof(alpha_u64) atIndex:9];
+                    [aenc setBytes:&beta_u64 length:sizeof(beta_u64) atIndex:10];
+                    [aenc dispatchThreads:MTLSizeMake(total_nn, 1, 1)
+                    threadsPerThreadgroup:MTLSizeMake(acc_tg, 1, 1)];
+                    [aenc endEncoding];
+                }
+            }
+            if (use_kblk_acc) {
+                uint32_t init_mode = 0u;
+                if (k0 == 0) {
+                    init_mode = (beta == 0.0) ? 1u : (beta != 1.0 ? 2u : 0u);
+                }
+                id<MTLComputeCommandEncoder> aenc = [cb computeCommandEncoder];
+                [aenc setComputePipelineState:mc->p_ozaki_accum_sym_kblk_f64];
+                [aenc setBuffer:bC_sl offset:0 atIndex:0];
+                [aenc setBuffer:bEa offset:0 atIndex:1];
+                [aenc setBuffer:bC64 offset:0 atIndex:2];
+                [aenc setBytes:&u_n length:sizeof(u_n) atIndex:3];
+                [aenc setBytes:&u_ns length:sizeof(u_ns) atIndex:4];
+                [aenc setBytes:&u_bits length:sizeof(u_bits) atIndex:5];
+                [aenc setBytes:&u_lo length:sizeof(u_lo) atIndex:6];
+                [aenc setBytes:&init_mode length:sizeof(init_mode) atIndex:7];
+                [aenc setBytes:&alpha_u64 length:sizeof(alpha_u64) atIndex:8];
+                [aenc setBytes:&beta_u64 length:sizeof(beta_u64) atIndex:9];
+                [aenc dispatchThreads:MTLSizeMake((NSUInteger)n, (NSUInteger)n, 1)
+                threadsPerThreadgroup:MTLSizeMake(16, 16, 1)];
+                [aenc endEncoding];
+            }
+        }
+
+        [cb commit];
+        [cb waitUntilCompleted];
+        if (cb.status == MTLCommandBufferStatusError) {
+            metal_copy_nserr(cb.error, dev->err, sizeof(dev->err));
+            return GDFT_GPU_BACKEND_ERR;
+        }
+        double dt = cb.GPUEndTime - cb.GPUStartTime;
+        if (dt > 0.0)
+            dev->stats.gpu_time_ns += (uint64_t)(dt * 1.0e9);
+        dev->stats.blas_launches += (uint64_t)total_pairs;
+    }
+
+    for (int64_t i = 0; i < n; i++) {
+        const int64_t j0 = uplo_lower ? 0 : i;
+        const int64_t j1 = uplo_lower ? (i + 1) : n;
+        memcpy(c + i * ldc + j0, dstC64 + i * n + j0, (size_t)(j1 - j0) * sizeof(double));
+    }
+    if (out_calls)
+        *out_calls = total_pairs;
+    return GDFT_GPU_OK;
+}
 
 const gdft_gpu_ops *gdft_gpu_metal_ops(void) { return &METAL_OPS; }
 
