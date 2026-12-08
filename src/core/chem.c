@@ -120,9 +120,10 @@ static void chem_cells_build(int64_t natom, const double *xyz, double cell_w, ch
         double w = base_w;
         int64_t n = (int64_t)ceil(span / w);
         if (n < 1) n = 1;
-        if (n > 64) {
-            n = 64;
-            w = span / 64.0;
+        enum { _CHEM_AXIS_CAP = 64 };
+        if (n > _CHEM_AXIS_CAP) {
+            n = _CHEM_AXIS_CAP;
+            w = span / (double)_CHEM_AXIS_CAP;
         }
         c->lo[k] = lo[k];
         c->cw[k] = w;

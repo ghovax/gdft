@@ -84,41 +84,9 @@ int gdft_pbc_ifc_eval_q(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
 int gdft_pbc_ifc_eval_batch(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
     const double *q_frac_list, int nq, int nthreads, double *omega_cm_out);
 
-/* ---- FINUFFT/SPME RSGDF: Sparse k-Point ACE + FINUFFT / SPME Range-Separated Density Fitting ---- */
-typedef struct {
-    int nx, ny, nz;           /* 3D FFT mesh dimensions (powers of 2) */
-    int es_width;             /* FINUFFT ES kernel width (default 12 for 1e-12) */
-    double es_beta;           /* ES shape parameter */
-    double omega_rs;          /* optimal range-separation parameter */
-    double tv[9], bvec[9];    /* lattice and reciprocal vectors */
-    double cell_vol;
-    double *vg_lr;            /* [nx * ny * nz] precomputed LR Coulomb in G-space */
-} gdft_pbc_nufft;
 
-int gdft_pbc_nufft_init(const double tv[9], double alpha_min, int nx, int ny, int nz,
-    gdft_pbc_nufft *nu_out);
-void gdft_pbc_nufft_free(gdft_pbc_nufft *nu);
-int gdft_pbc_nufft_j_lr(const gdft_pbc_nufft *nu, int natm, int64_t nao, const double *xyz_uc,
-    const double *D_k_re, const double *D_k_im, int nk_ibz, int nthreads,
-    double *J_k_re, double *J_k_im, double *e_lr_out);
-int gdft_pbc_ace_k_build(const gdft_blas *bl, int64_t n, int64_t nocc, int nk_ibz,
-    const double *C_re, const double *C_im, const double *W_re, const double *W_im,
-    int nthreads, double *xi_re, double *xi_im);
 
-/* ---- Periodic ef-sDFT/sGW: Sub-Linear Periodic PBC-ef-sDFT & PBC-sGW ---- */
-typedef struct {
-    int64_t n_zeta;           /* number of stochastic orbitals (0 = auto-scale ~ C / N_e) */
-    int cheb_deg;             /* Chebyshev polynomial degree (default 32) */
-    double beta_smear;        /* inverse electronic temperature (Ha^-1, default 200.0) */
-    double mu_fermi;          /* chemical potential (Ha) */
-    int64_t n_deflate;        /* deterministic defect/frontier subspace size */
-    uint64_t rng_seed;        /* deterministic SplitMix64 seed */
-} gdft_pbc_sdft_cfg;
 
-int gdft_pbc_ef_sdft_rho(const gdft_bcsr *H_orth, const gdft_bcsr *H0_orth,
-    const gdft_pbc_sdft_cfg *cfg, int nthreads, double *rho_out, double *std_err_out);
-int gdft_pbc_sgw_qp(const gdft_pbc_nufft *nu, const double *phi_target, int64_t n_grid,
-    double eps_ks, const gdft_pbc_sdft_cfg *cfg, int nthreads, double *e_qp_out, double *std_err_out);
 
 /* ---- SKI/FITC RFO-GPR: SKI / KISS-GP & FITC Inducing-Point Linear-Scaling RFO-GPR ---- */
 typedef struct {
@@ -232,10 +200,6 @@ typedef struct {
     double **cores;           /* [n_modes] each [ranks[k] * d_modal * ranks[k+1]] */
 } gdft_tt_vib;
 
-void gdft_nmr_pes_free(gdft_nmr_pes *pes);
-int gdft_nmr_screen_build(int n_modes, int natm, const double *xyz, const double *modes_loc,
-    const double *wnum_cm, const double *dip_deriv, gdft_vscf_pes_fn pes_fn, void *pes_ctx,
-    int n_gh, double r_cut2, double tau_2, double tau_3, int nthreads, gdft_nmr_pes *pes_out);
 void gdft_tt_vib_free(gdft_tt_vib *st);
 int gdft_tt_vci_solve(const gdft_blas *bl, const gdft_nmr_pes *pes,
     const gdft_tt_vib_cfg *cfg, int nthreads, double *evals_cm_out, gdft_tt_vib *states_out);

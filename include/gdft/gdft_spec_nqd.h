@@ -84,7 +84,6 @@ typedef struct {
 
 int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *pes_ctx, gdft_vscf_res *out);
 int gdft_vscf_vci_qff(const gdft_vscf_cfg *cfg, const double *phi3, const double *phi4, gdft_vscf_res *out);
-int gdft_vscf_vci_job(const gdft_job *job, const gdft_vscf_cfg *cfg_opt, gdft_vscf_res *out);
 void gdft_vscf_res_free(gdft_vscf_res *res);
 
 /* Exact O(N^3) Time-Dependent Vibronic Spectra (TD-FC / TD-HT). */

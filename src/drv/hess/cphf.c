@@ -838,11 +838,11 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
     for (int64_t k = 0; k < cnt; k++)
         rhs_nrm[k] = 1.0 + sqrt(norm2(rhs + k * dim, dim));
 
-    /* Step 1: Initial coarse-grid solve (builds reusable coarse Krylov subspace in c->rec_*) */
+    /* Initial coarse-grid solve (builds reusable coarse Krylov subspace in c->rec_*) */
     c->use_coarse_xc = 1;
     c->xc_only = 0;
     int status = solve_krylov(c, cnt, rhs, sol, res, fmax(c->err * 2.0, 1e-5), 1);
-    /* Step 2: Exact XC-only defect-correction sweeps:
+    /* Exact XC-only defect-correction sweeps:
      * Since gaps, J, K, and PCM are identical on fine & coarse grids,
      * res_fine = res_coarse - (V_xc_fine[step] - V_xc_coarse[step]) with ZERO extra J/K/PCM calls! */
     int converged = 0;

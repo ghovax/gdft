@@ -16,11 +16,12 @@ from ..scf import _SCFBase
 class Properties:
     """Molecular property driver backed by C11 gdft_exec_prop."""
 
-    def __init__(self, mf: _SCFBase, *, flags: int = 0) -> None:
+    def __init__(self, mf: _SCFBase, *, flags: int = 0, nmr_tol: float = 0.0) -> None:
         self.mf = mf
         self._scf = mf
         self.mol = mf.mol
         self.flags = int(flags)
+        self.nmr_tol = float(nmr_tol)
         self.dip: np.ndarray | None = None
         self.mulliken: np.ndarray | None = None
         self.nmr_iso: np.ndarray | None = None
@@ -36,6 +37,7 @@ class Properties:
         scfg, _k2 = self.mf._to_c_cfg()
         pcfg = ffi.gdft_prop_cfg()
         pcfg.flags = self.flags
+        pcfg.nmr_tol = float(self.nmr_tol)
         mf_ptr = ctypes.byref(self.mf._c_res) if self.mf._c_res is not None else None
         out = ffi.gdft_prop_res()
         diag = ffi.gdft_diag()

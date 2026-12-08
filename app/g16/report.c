@@ -465,7 +465,8 @@ void g16_print_system(g16_trace *t, const gdft_job *job) {
     print_basis(t, job);
     int nelec = -in->charge;
     for (int a = 0; a < in->natm; a++)
-        nelec += in->z[a] - in->ncore[a];
+        if (!in->ghost[a])
+            nelec += in->z[a] - in->ncore[a];
     fprintf(out, "%6d alpha electrons%9d beta electrons\n", (nelec + in->mult - 1) / 2, (nelec - in->mult + 1) / 2);
     fprintf(out, "       nuclear repulsion energy %20.10f Hartrees.\n", g16_nn_energy(in, in->xyz));
     print_functional(out, in);

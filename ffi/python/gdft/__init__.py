@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import ctypes as _ctypes
+
 from . import _ffi as ffi
 from . import (
     ase,
@@ -33,6 +35,7 @@ from . import (
     trace,
     x2c,
 )
+from ._bridge import require_lib_gdft as _require_lib_gdft
 from .errors import GDFTConvergenceError, GDFTError, GDFTValidationError
 from .gto import M, Mole
 from .interop import (
@@ -49,6 +52,41 @@ from .interop import (
     tddft_vjp,
 )
 
+
+def defaults() -> dict[str, int | float]:
+    """Return all centralized solver defaults initialized by C11 gdft_job_init."""
+    j = ffi.gdft_job()
+    _require_lib_gdft().gdft_job_init(_ctypes.byref(j))
+    return {
+        "grid_prune_tol": float(j.grid_prune_tol),
+        "xc_ao_cut": float(j.xc_ao_cut),
+        "xc_dens_cut": float(j.xc_dens_cut),
+        "xc_fxc_cut": float(j.xc_fxc_cut),
+        "scf_err": float(j.scf_err),
+        "scf_e_tol": float(j.scf_e_tol),
+        "scf_maxit": int(j.scf_maxit),
+        "scf_diis_max": int(j.scf_diis_max),
+        "scf_diis_cmax": float(j.scf_diis_cmax),
+        "scf_inc_max": int(j.scf_inc_max),
+        "dfit_tol": float(j.dfit_tol),
+        "dfit_metric_tol": float(j.dfit_metric_tol),
+        "dfit_grad_tol": float(j.dfit_grad_tol),
+        "cosx_screen_tol": float(j.cosx_screen_tol),
+        "becke_cut": float(j.becke_cut),
+        "int_basistransform": float(j.int_basistransform),
+        "cc_diis_max": int(j.cc_diis_max),
+        "cc_schwarz_tol": float(j.cc_schwarz_tol),
+        "cphf_maxit": int(j.cphf_maxit),
+        "cphf_tol": float(j.cphf_tol),
+        "td_tol": float(j.td_tol),
+        "td_maxit": int(j.td_maxit),
+        "nmr_tol": float(j.nmr_tol),
+        "cas_maxit": int(j.cas_maxit),
+        "scan_maxit": int(j.scan_maxit),
+        "scan_gtol": float(j.scan_gtol),
+    }
+
+
 __all__ = [
     "GDFTConvergenceError",
     "GDFTDLPackTensor",
@@ -63,6 +101,7 @@ __all__ = [
     "batch_run",
     "cc",
     "ddcosmo_vjp",
+    "defaults",
     "df",
     "dft",
     "diel",

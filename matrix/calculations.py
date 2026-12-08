@@ -624,7 +624,7 @@ def calc_irc_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 def calc_scan_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp")
     mods = [gdft.geomopt.bond_scan_mod(0, 1, 3, 0.05)]
-    e_pts, _ = gdft.geomopt.Scan(mf, mods, relaxed=True).kernel()
+    _, e_pts = gdft.geomopt.Scan(mf, mods, relaxed=True).kernel()
     return {"energy_ha": float(e_pts[-1]) if len(e_pts) else None, "npts": len(e_pts)}
 
 

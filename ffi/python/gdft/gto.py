@@ -166,6 +166,7 @@ class Mole:
         self._z = np.empty(0, dtype=np.int32)
         self._xyz_bohr = np.empty((0, 3), dtype=np.float64)
         self._ghost = np.empty(0, dtype=np.int32)
+        self._ncore_total: int | None = None
         self._built = False
 
     def build(self, **kwargs: Any) -> Mole:
@@ -193,6 +194,7 @@ class Mole:
                 code=ffi.GDFT_ERR_BASIS,
                 field="basis",
             )
+        self._ncore_total = None
         self._built = True
         return self
 
@@ -423,8 +425,16 @@ class Mole:
     @property
     def nelectron(self) -> int:
         self._ensure_built()
-        real_z = int(np.sum(self._z[self._ghost == 0]))
-        return real_z - self.charge
+        real_z_arr = self._z[self._ghost == 0]
+        real_z = int(np.sum(real_z_arr))
+        if self._ncore_total is None:
+            if self.ecp is not None or (len(real_z_arr) > 0 and int(np.max(real_z_arr)) > 10):
+                from ._intor import _ecp_ncore_total
+
+                self._ncore_total = _ecp_ncore_total(self)
+            else:
+                self._ncore_total = 0
+        return real_z - self._ncore_total - self.charge
 
     @property
     def nelec(self) -> tuple[int, int]:

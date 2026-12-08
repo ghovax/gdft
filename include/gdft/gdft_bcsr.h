@@ -42,22 +42,11 @@ double gdft_bcsr_frob(const gdft_bcsr *A);
 double gdft_bcsr_max_abs(const gdft_bcsr *A);
 void gdft_bcsr_gershgorin(const gdft_bcsr *A, double *emin_out, double *emax_out);
 
-/* Sparse orthogonalization, purification, PEXSI/FOE, and OMM solvers. */
-int gdft_bcsr_ainv(const gdft_blas *blas, const gdft_bcsr *S, double tau_blk, gdft_bcsr *Z_out, double *D_inv_out,
-    int nthreads);
 int gdft_bcsr_sinvhalf(const gdft_blas *blas, const gdft_bcsr *S, double tau_blk, double tol, int max_iter,
     gdft_bcsr *Z_out, int *iters_out, int nthreads);
 int gdft_bcsr_sp2(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tau_blk, double tol,
     int max_iter, gdft_bcsr *P_out, int *iters_out, int nthreads);
-int gdft_bcsr_trs4(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tau_blk, double tol,
-    int max_iter, gdft_bcsr *P_out, int *iters_out, int nthreads);
 
-int gdft_foe_chebyshev(const gdft_blas *blas, int64_t n, int64_t nocc, const double *restrict H_orth, double beta,
-    int n_cheb, double *restrict P_out, double *mu_out);
-int gdft_pexsi_density(const gdft_blas *blas, int64_t n, int64_t nocc, const double *restrict H,
-    const double *restrict S, double beta, int n_poles, double *restrict P_out, double *mu_out);
-int gdft_omm_solve(const gdft_blas *blas, int64_t n, int64_t nocc, const double *restrict F, const double *restrict S,
-    double *restrict C_occ, double tau_blk, double tol, int max_iter, double *e_out, int *iters_out);
 
 /* Transpose-free TBLIS-style strided tensor contraction and randomized SVD. */
 int gdft_tensor_contract(int ndim_m, const int64_t *dims_m, const int64_t *str_am, const int64_t *str_cm,

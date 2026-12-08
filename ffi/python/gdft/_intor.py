@@ -76,6 +76,7 @@ def _init_c_job(mol: Mole, *, cart: bool | None = None) -> tuple[ffi.gdft_job, A
         raise GDFTValidationError("molecule exceeds 512 atoms", code=ffi.GDFT_ERR_PARAM, field="atom")
     ctypes.memmove(in_job.z, z_arr.ctypes.data, z_arr.nbytes)
     ctypes.memmove(in_job.xyz, xyz_arr.ctypes.data, xyz_arr.nbytes)
+    ctypes.memmove(in_job.ghost, ghost_arr.ctypes.data, ghost_arr.nbytes)
 
     fn_handle = lib16.g16_func_open(0)
     if not fn_handle:
@@ -91,6 +92,16 @@ def _init_c_job(mol: Mole, *, cart: bool | None = None) -> tuple[ffi.gdft_job, A
 
     keep: list[Any] = [in_job, z_arr, xyz_arr, ghost_arr, bkey]
     return job, fn_handle, lib16, keep
+
+
+def _ecp_ncore_total(mol: Mole) -> int:
+    """Return total ECP core electrons replaced across non-ghost atoms."""
+    _job, fn_handle, lib16, keep = _init_c_job(mol)
+    try:
+        in_job = keep[0]
+        return sum(int(in_job.ncore[a]) for a in range(int(mol.natm)) if not mol._ghost[a])
+    finally:
+        lib16.g16_func_close(fn_handle)
 
 
 def _build_cint_tables(mol: Mole, *, cart: bool | None = None) -> _CintTables:

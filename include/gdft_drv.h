@@ -346,7 +346,30 @@ typedef struct {
     gdft_cphf_hook on_cphf; /* called per analytic Hessian sub-phase and CPHF Krylov iteration */
     void *cphf_ctx;
     double opt_conv; /* optimization threshold scale on GDFT_OPT_FMAX/FRMS/DMAX/DRMS; 0 or 1 is standard */
+    /* Centralized solver tolerances, screening cutoffs, and iteration caps (initialized in gdft_job_init) */
+    double grid_prune_tol; /* quadrature grid pruning tolerance (default 1e-12) */
+    double xc_ao_cut; /* AO basis screening cutoff on XC grid blocks (default 1e-10) */
+    double xc_dens_cut; /* density screening cutoff on XC grid points (default 1e-12) */
+    double xc_fxc_cut; /* XC kernel fxc screening cutoff (default 1e-8) */
+    double scf_e_tol; /* SCF energy convergence tolerance in Hartree (default 1e-10) */
+    double scf_diis_cmax; /* SCF Pulay DIIS max coefficient norm (default 10.0) */
+    int scf_inc_max; /* SCF incremental DF-J reset interval (default 8) */
+    int cosx; /* COSX seminumerical exchange flag: 0 default, 1 force on, -1 force off */
+    double dfit_grad_tol; /* density-fitting nuclear gradient screening tolerance (default 1e-11) */
+    double cosx_screen_tol; /* COSX seminumerical exchange screening tolerance (default 1e-8) */
+    double becke_cut; /* Becke partitioning weight cutoff (default 1e-14) */
+    int cc_diis_max; /* coupled-cluster DIIS subspace depth (default 8) */
+    double cc_schwarz_tol; /* coupled-cluster Schwarz screening tolerance (default 1e-12) */
+    double cphf_tol; /* CPHF residual convergence tolerance (default 1e-9) */
+    double td_tol; /* TD-DFT/TDA Davidson residual tolerance (default 1e-7) */
+    double nmr_tol; /* GIAO-NMR CPHF residual tolerance (default 1e-9) */
+    int cas_maxit; /* CASSCF macro-iteration cap (default 64) */
+    int scan_maxit; /* relaxed scan BFGS step cap per point (default 32) */
+    double scan_gtol; /* relaxed scan projected gradient tolerance (default 5e-4) */
 } gdft_job;
+
+/* Initialize a gdft_job with all centralized solver defaults (powers of 2 / powers of 10). */
+void gdft_job_init(gdft_job *job);
 
 typedef enum { GDFT_SP = 0,
     GDFT_FORCE,
@@ -514,6 +537,7 @@ typedef struct {
     int ck_fail; /* checkpoint writes that failed */
     double gradchk_err; /* max |fitted - exact| when job->gradchk is set */
     double smd_cds; /* SMD cavity-dispersion-solvent-structure energy in Hartree */
+    double e_disp; /* empirical dispersion energy in Hartree */
     double stage_ms[GDFT_ST_COUNT]; /* accumulated; zeroed by gdft_job_run and gdft_opt_run */
 } gdft_res;
 

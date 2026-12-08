@@ -249,8 +249,6 @@ int gdft_stab_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdf
 int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res);
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 int gdft_disp_d3_hess(const gdft_job *job, const gdft_mol *m, double *hess);
-int gdft_disp_d4(const gdft_mol *m, const gdft_job *job, double *e_out, double *grad_out, double *q_eeq_out);
-int gdft_disp_d4_hess(const gdft_mol *m, const gdft_job *job, double *hess_out);
 
 void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
     const double *store, const double *C, double *bpq);
@@ -273,9 +271,6 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
 int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
 int gdft_diel_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_spec *spec);
 int gdft_boys_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
-/* Build arena-backed PNO-truncated wavefunction w_out with external virtuals pruned by tcut_pno. */
-int gdft_pno_trunc_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
-    int64_t n_occ_tot, int64_t core, double tcut_pno, gdft_wfn *w_out, int64_t *n_pno_kept_out);
 int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr);
 int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr,
     double *grad);
@@ -343,11 +338,3 @@ int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cin
     const double *S_d, const double *D_s, int nspin, double hyb_x, int nthreads, double *hess_out);
 
 
-/* PBC kernels: arbitrary-L RSDF FT, ACE exact exchange, 3D PME Ewald, analytic stress. */
-int gdft_pbc_rsdf_ft(int la, int lb, double alpha, double beta, const double A[3], const double B[3],
-    const double G[3], double *re_out, double *im_out);
-int gdft_pbc_ace_build(const gdft_blas *bl, int64_t n, int64_t nocc, const double *C_occ,
-    const double *K_mat, double *Xi_out);
-int gdft_pbc_pme_ewald(int natm, const double *q, const double *xyz, const double tv[9],
-    const double bvec[9], double vol, double *e_out, double *grad_out, double *stress_out);
-int gdft_pbc_stress(const gdft_job *job, double stress_out[9]);

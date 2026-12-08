@@ -319,6 +319,34 @@ static int exec_ctx_build(exec_ctx *c, const gdft_mol_spec *mol, const gdft_scf_
         c->job.scf_err = scf->conv_tol;
     if (scf->max_cycle > 0)
         c->job.scf_maxit = scf->max_cycle;
+    if (scf->grid_prune_tol > 0.0)
+        c->job.grid_prune_tol = scf->grid_prune_tol;
+    if (scf->xc_ao_cut > 0.0)
+        c->job.xc_ao_cut = scf->xc_ao_cut;
+    if (scf->xc_dens_cut > 0.0)
+        c->job.xc_dens_cut = scf->xc_dens_cut;
+    if (scf->xc_fxc_cut > 0.0)
+        c->job.xc_fxc_cut = scf->xc_fxc_cut;
+    if (scf->scf_e_tol > 0.0)
+        c->job.scf_e_tol = scf->scf_e_tol;
+    if (scf->diis_space > 0)
+        c->job.scf_diis_max = scf->diis_space;
+    if (scf->diis_cmax > 0.0)
+        c->job.scf_diis_cmax = scf->diis_cmax;
+    if (scf->scf_inc_max > 0)
+        c->job.scf_inc_max = scf->scf_inc_max;
+    if (scf->cosx != 0)
+        c->job.cosx = scf->cosx;
+    if (scf->dfit_tol > 0.0)
+        c->job.dfit_tol = scf->dfit_tol;
+    if (scf->dfit_metric_tol > 0.0)
+        c->job.dfit_metric_tol = scf->dfit_metric_tol;
+    if (scf->dfit_grad_tol > 0.0)
+        c->job.dfit_grad_tol = scf->dfit_grad_tol;
+    if (scf->cosx_screen_tol > 0.0)
+        c->job.cosx_screen_tol = scf->cosx_screen_tol;
+    if (scf->becke_cut > 0.0)
+        c->job.becke_cut = scf->becke_cut;
     if (mol->ghost)
         c->job.ghost = mol->ghost;
     if (scf->density_fit == 0) {
@@ -356,6 +384,7 @@ static int fill_mf_from_ckpt(gdft_mf_res *out, const gdft_mol_spec *mol, const g
     out->e_tot = res->energy;
     out->e_nuc = calc_enuc(mol);
     out->e_elec = res->energy - out->e_nuc;
+    out->e_disp = res->e_disp;
     out->e_solv = res->smd_cds;
     out->s2 = res->s2;
     out->s2a = res->s2a;
@@ -576,6 +605,12 @@ int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
         return rc;
     if (mf && mf->ckpt.dens)
         ctx.job.guess = &mf->ckpt;
+    if (cfg && cfg->cphf_maxit > 0)
+        ctx.job.cphf_maxit = cfg->cphf_maxit;
+    if (cfg && cfg->cphf_tol > 0.0) {
+        ctx.job.cphf_tol = cfg->cphf_tol;
+        ctx.job.cphf_conv = cfg->cphf_tol;
+    }
 
     const int natm = mol->natm;
     const int nx = 3 * natm;
@@ -867,6 +902,10 @@ int gdft_exec_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_m
         ctx.job.cc_maxcyc = cfg->max_cycle;
     if (cfg->conv_tol > 0.0)
         ctx.job.cc_tol = cfg->conv_tol;
+    if (cfg->diis_space > 0)
+        ctx.job.cc_diis_max = cfg->diis_space;
+    if (cfg->schwarz_tol > 0.0)
+        ctx.job.cc_schwarz_tol = cfg->schwarz_tol;
 
     gdft_state *states = NULL;
     gdft_res res = { 0 };
@@ -927,8 +966,10 @@ int gdft_exec_td(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_m
     ctx.job.mult = (gdft_mult)cfg->mult;
     ctx.job.nfrozen = cfg->frozen;
     ctx.job.td_noneq = cfg->noneq_solv;
-    if (cfg->conv_tol > 0.0)
+    if (cfg->conv_tol > 0.0) {
         ctx.job.td_conv = cfg->conv_tol;
+        ctx.job.td_tol = cfg->conv_tol;
+    }
     if (cfg->max_cycle > 0)
         ctx.job.td_maxit = cfg->max_cycle;
 
@@ -997,8 +1038,10 @@ int gdft_exec_cas(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_
         ctx.job.guess = &mf->ckpt;
     ctx.job.cas_elec = cfg->nelecas;
     ctx.job.cas_orb = cfg->ncas;
-    if (cfg->max_cycle > 0)
+    if (cfg->max_cycle > 0) {
         ctx.job.cas_maxcyc = cfg->max_cycle;
+        ctx.job.cas_maxit = cfg->max_cycle;
+    }
     if (cfg->conv_tol > 0.0)
         ctx.job.cas_conv = cfg->conv_tol;
 
@@ -1171,6 +1214,10 @@ int gdft_exec_scan(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     ctx.job.mods = cfg->mods;
     ctx.job.nmods = cfg->nmods;
     ctx.job.scan_mode = cfg->relaxed ? 2 : 1;
+    if (cfg->max_cycle > 0)
+        ctx.job.scan_maxit = cfg->max_cycle;
+    if (cfg->gtol > 0.0)
+        ctx.job.scan_gtol = cfg->gtol;
 
     const int natm = mol->natm;
     out->natm = natm;
@@ -1251,6 +1298,8 @@ int gdft_exec_prop(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     if (mf && mf->ckpt.dens)
         ctx.job.guess = &mf->ckpt;
     ctx.job.prop_flags = cfg->flags;
+    if (cfg->nmr_tol > 0.0)
+        ctx.job.nmr_tol = cfg->nmr_tol;
 
     const int natm = mol->natm;
     const size_t na2 = (size_t)natm * (size_t)natm;

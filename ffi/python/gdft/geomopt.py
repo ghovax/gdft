@@ -249,11 +249,21 @@ class IRC:
 class Scan:
     """Rigid or relaxed internal-coordinate PES scan backed by C11 gdft_scan_run."""
 
-    def __init__(self, mf: _SCFBase, mods: list[ffi.gdft_mod], *, relaxed: bool = False) -> None:
+    def __init__(
+        self,
+        mf: _SCFBase,
+        mods: list[ffi.gdft_mod],
+        *,
+        relaxed: bool = False,
+        max_cycle: int = 0,
+        gtol: float = 0.0,
+    ) -> None:
         self.mf = mf
         self.mol = mf.mol
         self.mods = mods
         self.relaxed = bool(relaxed)
+        self.max_cycle = int(max_cycle)
+        self.gtol = float(gtol)
         self.coords: np.ndarray = np.empty(0, dtype=np.float64)
         self.energies: np.ndarray = np.empty(0, dtype=np.float64)
         self.xyz_pts: np.ndarray = np.empty((0, 0, 3), dtype=np.float64)
@@ -267,6 +277,8 @@ class Scan:
         mods_arr = (ffi.gdft_mod * len(self.mods))(*self.mods) if self.mods else None
         sc.mods = mods_arr
         sc.nmods = len(self.mods)
+        sc.max_cycle = int(self.max_cycle)
+        sc.gtol = float(self.gtol)
         out = ffi.gdft_scan_res()
         diag = ffi.gdft_diag()
         rc = require_lib_g16().gdft_exec_scan(

@@ -29,14 +29,49 @@ class _SCFBase:
 
     _method_code: int = ffi.GDFT_METHOD_RHF
 
-    def __init__(self, mol: Mole, *, xc: str | None = None, nthreads: int = 0, device: int = 0) -> None:
+    def __init__(
+        self,
+        mol: Mole,
+        *,
+        xc: str | None = None,
+        nthreads: int = 0,
+        device: int = 0,
+        conv_tol: float = 0.0,
+        max_cycle: int = 0,
+        grid_prune_tol: float = 0.0,
+        xc_ao_cut: float = 0.0,
+        xc_dens_cut: float = 0.0,
+        xc_fxc_cut: float = 0.0,
+        scf_e_tol: float = 0.0,
+        diis_space: int = 0,
+        diis_cmax: float = 0.0,
+        scf_inc_max: int = 0,
+        dfit_tol: float = 0.0,
+        dfit_metric_tol: float = 0.0,
+        dfit_grad_tol: float = 0.0,
+        cosx_screen_tol: float = 0.0,
+        becke_cut: float = 0.0,
+    ) -> None:
         if not isinstance(mol, Mole):
             raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
         mol._ensure_built()
         self.mol = mol
         self.xc: str | None = xc
-        self.conv_tol: float = 0.0
-        self.max_cycle: int = 0
+        self.conv_tol: float = float(conv_tol)
+        self.max_cycle: int = int(max_cycle)
+        self.grid_prune_tol: float = float(grid_prune_tol)
+        self.xc_ao_cut: float = float(xc_ao_cut)
+        self.xc_dens_cut: float = float(xc_dens_cut)
+        self.xc_fxc_cut: float = float(xc_fxc_cut)
+        self.scf_e_tol: float = float(scf_e_tol)
+        self.diis_space: int = int(diis_space)
+        self.diis_cmax: float = float(diis_cmax)
+        self.scf_inc_max: int = int(scf_inc_max)
+        self.dfit_tol: float = float(dfit_tol)
+        self.dfit_metric_tol: float = float(dfit_metric_tol)
+        self.dfit_grad_tol: float = float(dfit_grad_tol)
+        self.cosx_screen_tol: float = float(cosx_screen_tol)
+        self.becke_cut: float = float(becke_cut)
         self.qc: bool = False
         self.fermi: float = 0.0
         self.level_shift: float = 0.0
@@ -125,6 +160,19 @@ class _SCFBase:
         cfg.nosymm = 1 if self.nosymm else 0
         cfg.nthreads = int(self.nthreads)
         cfg.device = int(self.device)
+        cfg.grid_prune_tol = float(self.grid_prune_tol)
+        cfg.xc_ao_cut = float(self.xc_ao_cut)
+        cfg.xc_dens_cut = float(self.xc_dens_cut)
+        cfg.xc_fxc_cut = float(self.xc_fxc_cut)
+        cfg.scf_e_tol = float(self.scf_e_tol)
+        cfg.diis_space = int(self.diis_space)
+        cfg.diis_cmax = float(self.diis_cmax)
+        cfg.scf_inc_max = int(self.scf_inc_max)
+        cfg.dfit_tol = float(self.dfit_tol)
+        cfg.dfit_metric_tol = float(self.dfit_metric_tol)
+        cfg.dfit_grad_tol = float(self.dfit_grad_tol)
+        cfg.cosx_screen_tol = float(self.cosx_screen_tol)
+        cfg.becke_cut = float(self.becke_cut)
         return cfg, keep
 
     def validate(self) -> None:

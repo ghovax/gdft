@@ -1363,6 +1363,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
      * through untouched: the engine stays all-atom and the selection remains an output filter. */
     if (gjf_nmr_check(in, err, cap))
         return -1;
+    gdft_job dflt;
+    gdft_job_init(&dflt);
     /* copy tv after designated initializer */
     *job = (gdft_job) {
         .bl = &bl,
@@ -1436,7 +1438,7 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .cas_conv = (double)in->cas_conv,
         .cc_tol = (double)in->cc_tol,
         .eom_conv = (double)in->eom_conv,
-        .cphf_maxit = in->cphf_maxit,
+        .cphf_maxit = in->cphf_maxit > 0 ? in->cphf_maxit : dflt.cphf_maxit,
         .dfit_tol = in->dfit_tol,
         .dfit_metric_tol = in->dfit_metric_tol,
         .admp_mass = in->admp_mass,
@@ -1503,6 +1505,24 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         .smd_phi = (in->smd_ovr_mask & 8) ? in->smd_phi_ovr : (in->solvent ? in->solvent->phi : 0.0),
         .smd_psi = (in->smd_ovr_mask & 16) ? in->smd_psi_ovr : (in->solvent ? in->solvent->psi : 0.0),
         .oniom_scale = in->oniom_scale,
+        .grid_prune_tol = dflt.grid_prune_tol,
+        .xc_ao_cut = dflt.xc_ao_cut,
+        .xc_dens_cut = dflt.xc_dens_cut,
+        .xc_fxc_cut = dflt.xc_fxc_cut,
+        .scf_e_tol = dflt.scf_e_tol,
+        .scf_diis_cmax = dflt.scf_diis_cmax,
+        .scf_inc_max = dflt.scf_inc_max,
+        .dfit_grad_tol = dflt.dfit_grad_tol,
+        .cosx_screen_tol = dflt.cosx_screen_tol,
+        .becke_cut = dflt.becke_cut,
+        .cc_diis_max = dflt.cc_diis_max,
+        .cc_schwarz_tol = dflt.cc_schwarz_tol,
+        .cphf_tol = in->cphf_conv > 0.0 ? (double)in->cphf_conv : dflt.cphf_tol,
+        .td_tol = in->td_conv > 0.0 ? in->td_conv : dflt.td_tol,
+        .nmr_tol = dflt.nmr_tol,
+        .cas_maxit = in->cas_maxcyc > 0 ? in->cas_maxcyc : dflt.cas_maxit,
+        .scan_maxit = dflt.scan_maxit,
+        .scan_gtol = dflt.scan_gtol,
     };
     if (in->disp_ovr_mask & 16)
         job->disp = in->disp;

@@ -36,11 +36,21 @@ _GHZ_PER_AU_ROT = _HZ_PER_HARTREE * 1e-9
 class Hessian:
     """Analytic nuclear Hessian and harmonic frequency solver backed by C11 gdft_exec_hess."""
 
-    def __init__(self, base: _SCFBase, *, temp_k: float = 298.15, press_atm: float = 1.0) -> None:
+    def __init__(
+        self,
+        base: _SCFBase,
+        *,
+        temp_k: float = 298.15,
+        press_atm: float = 1.0,
+        cphf_maxit: int = 0,
+        cphf_tol: float = 0.0,
+    ) -> None:
         self.base = base
         self.mol = base.mol
         self.temp_k = float(temp_k)
         self.press_atm = float(press_atm)
+        self.cphf_maxit = int(cphf_maxit)
+        self.cphf_tol = float(cphf_tol)
 
         self.converged: bool = False
         self.e_tot: float = 0.0
@@ -70,6 +80,8 @@ class Hessian:
         hcfg = ffi.gdft_hess_cfg()
         hcfg.temp_k = self.temp_k
         hcfg.press_atm = self.press_atm
+        hcfg.cphf_maxit = int(self.cphf_maxit)
+        hcfg.cphf_tol = float(self.cphf_tol)
         mf_ptr = ctypes.byref(self.base._c_res) if self.base._c_res is not None else None
         out = ffi.gdft_hess_res()
         diag = ffi.gdft_diag()

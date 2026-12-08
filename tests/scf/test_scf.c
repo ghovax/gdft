@@ -6,7 +6,6 @@
 /* Staged Integral Acc2E mapper (src/integrals/cosx.c); declared here as test_pcm.c does for gdft_smd_radius. */
 double gdft_cosx_pair_tol(const gdft_job *job);
 int gdft_sosc_accept(int sosc, int last_sosc, double e_tot, double base, int fails);
-void gdft_scf_ctrl_f(const float *feat, float *out);
 
 int main(void) {
     gdft_blas bl = test_blas();
@@ -435,20 +434,6 @@ int main(void) {
     ASSERT_EQ(gdft_sosc_accept(1, 0, -10.0, -9.0, 0), 1);
     ASSERT_EQ(gdft_sosc_accept(1, 1, -9.5, -10.0, 0), 0);
     ASSERT_EQ(gdft_sosc_accept(1, 0, -10.0, -9.0, 2), 0);
-
-    /* Embedded float32 ML SCF controller: finite outputs in (0, 1), activates shift on small-gap stall,
-     * stays quiet on healthy monotonic large-gap convergence. */
-    const float feat_ok[12] = { -1.0, -0.75, -1.0, -0.02, 0.0, 3.0, 0.0, 0.0, 0.5, 0.0, 0.0, 0.15 };
-    const float feat_sg[12] = { -0.6, -0.6, 0.0, 0.0, 0.0, 0.15, 0.0, 0.0, 1.0, 0.75, 0.0, 0.5 };
-    float out_ok[4] = { 0 }, out_sg[4] = { 0 };
-    gdft_scf_ctrl_f(feat_ok, out_ok);
-    gdft_scf_ctrl_f(feat_sg, out_sg);
-    for (int i = 0; i < 4; i++) {
-        ASSERT_TRUE(isfinite(out_ok[i]) && out_ok[i] > 0.0 && out_ok[i] < 1.0);
-        ASSERT_TRUE(isfinite(out_sg[i]) && out_sg[i] > 0.0 && out_sg[i] < 1.0);
-    }
-    ASSERT_TRUE(out_ok[2] < 0.3);
-    ASSERT_TRUE(out_sg[2] > 0.5);
 
     /* Adversarial in-memory SCF stress: near-singular collinear DIIS + negative-gap level shift. */
     {

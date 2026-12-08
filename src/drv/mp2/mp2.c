@@ -3093,6 +3093,4 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
  * P_occ(tau) = C_occ exp((eps_o - mu) tau) C_occ^T and P_vir(tau) = C_vir exp(-(eps_v - mu) tau) C_vir^T
  * contracted directly in AO basis for both opposite-spin (OS) and same-spin (SS) correlation energy. */
 
-int gdft_isdf_ls_thc_bcsr(const gdft_isdf_ctx *ctx, double r_cut_bohr, double tau_bcsr,
-    int64_t blk_sz, gdft_bcsr *z_bcsr_out);
 

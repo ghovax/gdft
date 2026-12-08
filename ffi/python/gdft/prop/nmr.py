@@ -14,8 +14,8 @@ from ._base import Properties
 class NMR(Properties):
     """GIAO NMR chemical shielding solver mirroring pyscf.prop.nmr."""
 
-    def __init__(self, mf: _SCFBase) -> None:
-        super().__init__(mf, flags=ffi.GDFT_PROP_NMR)
+    def __init__(self, mf: _SCFBase, *, conv_tol: float = 0.0) -> None:
+        super().__init__(mf, flags=ffi.GDFT_PROP_NMR, nmr_tol=conv_tol)
 
     def kernel(self) -> np.ndarray:
         super().kernel()

@@ -122,6 +122,20 @@ typedef struct {
     int nosymm; /* disable point-group symmetry */
     int nthreads; /* 0 = auto, >0 = explicit thread count */
     int device; /* 0 = CPU, 1 = GPU/auto */
+    /* Tunable solver & screening parameters (0 uses centralized gdft_job_init defaults) */
+    double grid_prune_tol;
+    double xc_ao_cut;
+    double xc_dens_cut;
+    double xc_fxc_cut;
+    double scf_e_tol;
+    int diis_space;
+    double diis_cmax;
+    int scf_inc_max;
+    double dfit_tol;
+    double dfit_metric_tol;
+    double dfit_grad_tol;
+    double cosx_screen_tol;
+    double becke_cut;
 } gdft_scf_cfg;
 
 /* Composable mean-field result & in-memory wavefunction handle. */
@@ -171,6 +185,8 @@ typedef struct {
 typedef struct {
     double temp_k; /* temperature in K; 0 uses 298.15 */
     double press_atm; /* pressure in atm; 0 uses 1.0 */
+    int cphf_maxit; /* 0 uses gdft_job_init default (64) */
+    double cphf_tol; /* 0 uses gdft_job_init default (1e-9) */
 } gdft_hess_cfg;
 
 typedef struct {
@@ -226,6 +242,8 @@ typedef struct {
     double conv_tol; /* 0 = engine default */
     int max_cycle; /* 0 = engine default */
     int nstates; /* EOM-CCSD excited states when kind == GDFT_CC_EOM_CCSD */
+    int diis_space; /* 0 uses gdft_job_init default (8) */
+    double schwarz_tol; /* 0 uses gdft_job_init default (1e-12) */
 } gdft_cc_cfg;
 
 typedef struct {
@@ -319,6 +337,8 @@ typedef struct {
     int relaxed; /* 0 = rigid scan, 1 = relaxed scan */
     const gdft_mod *mods;
     int nmods;
+    int max_cycle; /* 0 uses gdft_job_init default (32) */
+    double gtol; /* 0 uses gdft_job_init default (5e-4) */
 } gdft_scan_cfg;
 
 typedef struct {
@@ -341,6 +361,7 @@ typedef struct {
 
 typedef struct {
     int flags; /* bitmask of GDFT_PROP_* */
+    double nmr_tol; /* 0 uses gdft_job_init default (1e-9) */
 } gdft_prop_cfg;
 
 typedef struct {

@@ -13,6 +13,65 @@ enum { NAO_TINY = 24,
     TEAM_SMALL = 4,
     TEAM_SMALL_WORK = 16 };
 
+void gdft_job_init(gdft_job *job) {
+    if (!job)
+        return;
+    memset(job, 0, sizeof(*job));
+    job->grid_prune_tol = 1e-12;
+    job->xc_ao_cut = 1e-10;
+    job->xc_dens_cut = 1e-12;
+    job->xc_fxc_cut = 1e-8;
+    job->scf_err = 1e-7;
+    job->scf_e_tol = 1e-10;
+    job->scf_maxit = 128;
+    job->scf_diis_max = 16;
+    job->scf_diis_cmax = 10.0;
+    job->scf_inc_max = 8;
+    job->dfit_tol = 1e-11;
+    job->dfit_metric_tol = 1e-10;
+    job->dfit_grad_tol = 1e-11;
+    job->cosx_screen_tol = 1e-8;
+    job->becke_cut = 1e-14;
+    job->int_basistransform = 1e-7;
+    job->cc_diis_max = 8;
+    job->cc_schwarz_tol = 1e-12;
+    job->cphf_maxit = 64;
+    job->cphf_tol = 1e-9;
+    job->td_tol = 1e-7;
+    job->td_conv = 1e-7;
+    job->td_maxit = 64;
+    job->nmr_tol = 1e-9;
+    job->cas_maxit = 64;
+    job->scan_maxit = 32;
+    job->scan_gtol = 5e-4;
+    job->opt_conv = 1.0;
+    job->pbc_nk = 1;
+}
+
+static void job_fill_defaults(gdft_job *j) {
+    gdft_job d;
+    gdft_job_init(&d);
+    if (j->grid_prune_tol <= 0.0) j->grid_prune_tol = d.grid_prune_tol;
+    if (j->xc_ao_cut <= 0.0) j->xc_ao_cut = d.xc_ao_cut;
+    if (j->xc_dens_cut <= 0.0) j->xc_dens_cut = d.xc_dens_cut;
+    if (j->xc_fxc_cut <= 0.0) j->xc_fxc_cut = d.xc_fxc_cut;
+    if (j->scf_e_tol <= 0.0) j->scf_e_tol = d.scf_e_tol;
+    if (j->scf_diis_cmax <= 0.0) j->scf_diis_cmax = d.scf_diis_cmax;
+    if (j->scf_inc_max <= 0) j->scf_inc_max = d.scf_inc_max;
+    if (j->dfit_grad_tol <= 0.0) j->dfit_grad_tol = d.dfit_grad_tol;
+    if (j->cosx_screen_tol <= 0.0) j->cosx_screen_tol = d.cosx_screen_tol;
+    if (j->becke_cut <= 0.0) j->becke_cut = d.becke_cut;
+    if (j->cc_diis_max <= 0) j->cc_diis_max = d.cc_diis_max;
+    if (j->cc_schwarz_tol <= 0.0) j->cc_schwarz_tol = d.cc_schwarz_tol;
+    if (j->cphf_maxit <= 0) j->cphf_maxit = d.cphf_maxit;
+    if (j->cphf_tol <= 0.0) j->cphf_tol = d.cphf_tol;
+    if (j->td_tol <= 0.0) j->td_tol = d.td_tol;
+    if (j->nmr_tol <= 0.0) j->nmr_tol = d.nmr_tol;
+    if (j->cas_maxit <= 0) j->cas_maxit = d.cas_maxit;
+    if (j->scan_maxit <= 0) j->scan_maxit = d.scan_maxit;
+    if (j->scan_gtol <= 0.0) j->scan_gtol = d.scan_gtol;
+}
+
 const char *gdft_stage_name(int stage) {
     static const char *const NAMES[GDFT_ST_COUNT] = { "grid", "setup", "jk", "xc", "linalg",
         "grad1e", "grad2e", "gradxc", "td" };
@@ -75,6 +134,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     }
 
     gdft_job capped = *job;
+    job_fill_defaults(&capped);
     capped.nthreads = team_cap(job->nthreads, m.nao, job, work);
     if (job->func && job->func->is_dft && (work == GDFT_FORCE || work == GDFT_FREQ) && capped.grid_lvl == 0)
         capped.grid_lvl = (job->func->level >= 2 || work == GDFT_FREQ) ? 4 : 3;
@@ -105,7 +165,7 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         double e_disp = 0.0;
         status = gdft_disp_d3(job, &m, &e_disp, NULL);
         if (!status)
-            res->energy += e_disp;
+            res->e_disp = e_disp, res->energy += e_disp;
     }
     if (!status && job->ck) {
         if (gdft_ck_fill(job->ck, job, &m, &w, res->energy))

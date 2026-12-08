@@ -60,6 +60,8 @@ class CCSD:
         *,
         conv_tol: float = 0.0,
         max_cycle: int = 0,
+        diis_space: int = 0,
+        schwarz_tol: float = 0.0,
         dlpno: bool = False,
         pno_preset: str = "tight",
         steom: bool = False,
@@ -72,6 +74,8 @@ class CCSD:
             self.frozen = int(frozen) if frozen is not None else 0
         self.conv_tol = float(conv_tol)
         self.max_cycle = int(max_cycle)
+        self.diis_space = int(diis_space)
+        self.schwarz_tol = float(schwarz_tol)
         self.with_dlpno = bool(dlpno)
         self.pno_preset = _normalize_pno_preset(pno_preset)
         self.steom = bool(steom)
@@ -111,6 +115,8 @@ class CCSD:
         ccfg.conv_tol = float(self.conv_tol)
         ccfg.max_cycle = int(self.max_cycle)
         ccfg.nstates = int(nstates)
+        ccfg.diis_space = int(self.diis_space)
+        ccfg.schwarz_tol = float(self.schwarz_tol)
         mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
         out = ffi.gdft_cc_res()
         diag = ffi.gdft_diag()

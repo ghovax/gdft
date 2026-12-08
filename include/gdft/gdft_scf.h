@@ -320,13 +320,11 @@ void gdft_scf_dens_d(const void *blas, int64_t n, int64_t m, int64_t occ_cnt, co
  * @param[in] feat Input feature vector of length 12.
  * @param[out] out Output control probabilities of length 4.
  */
-void gdft_scf_ctrl_f(const float *restrict feat, float *restrict out);
 /**
  * @brief Evaluate the v2 float32 Pre-LN Residual SiLU MLP SCF convergence controller.
  * @param[in] feat Input 16-element dimensionless physical state vector (float32).
  * @param[out] out Output 4-element control probabilities [mix, damp, shift, qc] in (0, 1).
  */
-void gdft_scf_ctrl_v2_f(const float *restrict feat, float *restrict out);
 
 int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const double *A, double *evals, double *evecs, int nthreads);
 
