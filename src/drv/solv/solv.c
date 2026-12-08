@@ -7,6 +7,11 @@
 #include "../tbls.h"
 #include "gdft/gdft_arena.h"
 #include "gdft_hint.h"
+#if defined(__aarch64__) || defined(_M_ARM64)
+#include <arm_neon.h>
+#elif defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -48,6 +53,9 @@ static const double SWITCH_CUT = 1e-8, WEIGHT_CUT = 1e-16;
 static const double SKIP_RAD = 1e-30;
 /* surface integrals are kept in memory below this size and recomputed in blocks of it above */
 static const int64_t INT_BYTES = (int64_t)512 << 20;
+/* exact Cauchy-Schwarz thresholds for <mu nu | g_p> and its nuclear derivatives */
+static const double _SOLV_PAIR_TOL = 1e-13;
+static const double _SOLV_DERIV_TOL = 1e-15;
 
 double gdft_solv_radius(int z) { return z >= 1 && z <= 102 ? (double)UFF_RADII[z - 1] : 0.0; }
 
@@ -173,10 +181,13 @@ struct gdft_solv {
     int64_t *own, *piv, *piv_inf, *offs, *aux_sh;
     int *atm, *bas;
     double *env, *vnuc, *volt, *volt_work, *charges;
-    double *ints; /* (n, n, np) when kept */
-    double *ones;
-    /* per-cycle buffers: potential, charges, symmetrized response, and uncached integrals */
-    double *volt_f, *chg_f, *back, *work;
+    double *ints; /* packed (rows, np) when kept */
+    double *schwarz, *q_gp; /* (nbas, nbas) shell-pair Schwarz bounds and (np) tessera self-norms */
+    int64_t npairs, rows;
+    int64_t *p_sh0, *p_sh1, *p_roff, *p_ao0, *p_ao1;
+    double *p_off, *p_q;
+    /* per-cycle buffers: potential, charges, symmetrized response, and packed D/F */
+    double *volt_f, *chg_f, *back, *d_pack, *f_pack;
     void *opt;
     /* Domain-decomposition COSMO / PCM state (active when is_dd != 0) */
     int is_dd, is_ddpcm;
@@ -204,8 +215,11 @@ void gdft_solv_close(struct gdft_solv *s) {
     free(s->pts), free(s->nrms), free(s->expn), free(s->rad), free(s->areas), free(s->sw), free(s->sw_off), free(s->sw_atm);
     free(s->sw_rat), free(s->sw_curv), free(s->diag_slope), free(s->area_slope), free(s->ctrs), free(s->chg), free(s->coul), free(s->dl);
     free(s->lu), free(s->lu_inf), free(s->own), free(s->piv), free(s->piv_inf), free(s->offs), free(s->atm), free(s->bas), free(s->env), free(s->vnuc);
-    free(s->volt), free(s->volt_work), free(s->charges), free(s->ints), free(s->ones);
-    free(s->volt_f), free(s->chg_f), free(s->back), free(s->work);
+    free(s->volt), free(s->volt_work), free(s->charges), free(s->ints);
+    free(s->schwarz), free(s->q_gp);
+    free(s->p_sh0), free(s->p_sh1), free(s->p_roff), free(s->p_ao0), free(s->p_ao1);
+    free(s->p_off), free(s->p_q);
+    free(s->volt_f), free(s->chg_f), free(s->back), free(s->d_pack), free(s->f_pack);
     free(s);
 }
 
@@ -384,18 +398,20 @@ static void pcm_mul_d(const struct gdft_solv *s, int64_t count, int64_t trans, c
 static int surface(struct gdft_solv *s) {
     const int64_t np = s->np;
     const gdft_mark sm = gdft_arena_mark();
-    s->coul = malloc((size_t)(np * np) * sizeof(double)), s->lu = malloc((size_t)(np * np) * sizeof(double));
+    s->coul = s->cpcm ? NULL : malloc((size_t)(np * np) * sizeof(double));
+    s->lu = malloc((size_t)(np * np) * sizeof(double));
     s->dl = s->cpcm ? NULL : malloc((size_t)(np * np) * sizeof(double));
     s->piv = malloc((size_t)np * sizeof(int64_t));
-    double *sys = s->cpcm ? NULL : gdft_take((size_t)(np * np) * sizeof(double));
-    if (!s->coul || !s->lu || !s->piv || (!s->cpcm && (!s->dl || !sys)))
+    double *sys = gdft_take((size_t)(np * np) * sizeof(double));
+    if (!s->lu || !s->piv || !sys || (!s->cpcm && (!s->coul || !s->dl)))
         return gdft_arena_free(sm), -1;
-    gdft_coul_op(s->pts, s->expn, s->sw, np, s->nthreads, s->coul);
+    double *coul = s->cpcm ? sys : s->coul;
+    gdft_coul_op(s->pts, s->expn, s->sw, np, s->nthreads, coul);
     if (!s->cpcm) {
         gdft_dl_op(s->pts, s->nrms, s->expn, s->rad, np, s->nthreads, s->dl);
         gdft_pcm_system(s->bl, np, s->coul, s->dl, s->areas, s->scl / (2.0 * (double)M_PI), sys);
     }
-    const int status = gdft_pcm_fac(s->bl, np, s->cpcm ? s->coul : sys, s->lu, s->piv);
+    const int status = gdft_pcm_fac(s->bl, np, sys, s->lu, s->piv);
     gdft_arena_free(sm);
     return status ? -1 : 0;
 }
@@ -432,17 +448,452 @@ static int charges_basis(struct gdft_solv *s, const gdft_job *job, const gdft_mo
     return 0;
 }
 
-/* (comp, n, n, nb) integrals of the points [p0, p0 + nb) */
+typedef int (*_solv_intg_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
+
+/* (comp, n, n, nb) derivative integrals of the points [p0, p0 + nb) with exact Cauchy-Schwarz screening */
 static void surface_ints(const struct gdft_solv *s, const gdft_mol *m, int64_t fn, void *opt, int64_t comp,
     int64_t p0, int64_t nb, double *out) {
     const int64_t n = s->n, ao[2] = { 0, m->nbas }, aux[2] = { m->nbas + p0, m->nbas + p0 + nb };
     const int natm = m->natm + (int)s->np;
     const int64_t wsize = gdft_query_work(fn, 3, s->atm, natm, s->bas, (int)s->nsh, s->env);
+    const double tol = comp == 1 ? _SOLV_PAIR_TOL : _SOLV_DERIV_TOL;
     memset(out, 0, (size_t)(comp * n * n * nb) * sizeof(double));
-    gdft_3c_deriv(fn, (int64_t)opt, wsize, out, s->offs, ao, aux, comp, n, nb, comp == 1, s->ones, s->ones, 0.0, s->atm,
-        natm, s->bas, s->nsh, s->env, s->nthreads, 0);
+    gdft_3c_deriv(fn, (int64_t)opt, wsize, out, s->offs, ao, aux, comp, n, nb, comp == 1, s->schwarz,
+        s->q_gp + p0, tol, s->atm, natm, s->bas, s->nsh, s->env, s->nthreads, 0);
     if (comp == 1)
         gdft_3c_mirror(out, 1, n, nb, 0, s->nthreads);
+}
+
+/* Compute packed (rows, np) surface integrals <mu nu | g_p> for all screened unique AO pairs. */
+static int surface_ints_packed(const struct gdft_solv *s, const gdft_mol *m, double *out) {
+    GDFT_SPAN_FN("ints");
+    const int64_t np = s->np, npairs = s->npairs, nbas_orb = m->nbas;
+    if (npairs == 0 || np == 0)
+        return 0;
+    const int natm = m->natm + (int)np;
+    const int64_t fn_addr = s->ci->eri3c;
+    const _solv_intg_fn fn = (_solv_intg_fn)(intptr_t)fn_addr;
+    const int64_t wsize = gdft_query_work(fn_addr, 3, s->atm, natm, s->bas, (int)s->nsh, s->env);
+    int64_t max_ni = 1;
+    for (int64_t sh = 0; sh < nbas_orb; sh++) {
+        const int64_t ni = m->ao_offs[sh + 1] - m->ao_offs[sh];
+        if (ni > max_ni)
+            max_ni = ni;
+    }
+    const int nth = s->nthreads > 1 ? s->nthreads : 1;
+    const size_t blk_stride = ((size_t)(max_ni * max_ni) + 7u) & ~(size_t)7u;
+    const size_t wrk_stride = ((size_t)(wsize > 1 ? wsize : 1) + 7u) & ~(size_t)7u;
+    const size_t thr_stride = blk_stride + wrk_stride;
+    const gdft_mark pm = gdft_arena_mark();
+    double *tbuf = gdft_take((size_t)nth * thr_stride * sizeof(double));
+    if (!tbuf)
+        return gdft_arena_free(pm), -1;
+#pragma omp parallel num_threads(nth)
+    {
+        GDFT_SPAN_WORK("ints");
+        double *blk = tbuf + (size_t)gdft_tid() * thr_stride;
+        double *work = blk + blk_stride;
+#pragma omp for schedule(guided) nowait
+        for (int64_t pair = 0; pair < npairs; pair++) {
+            const int64_t i = s->p_sh0[pair], j = s->p_sh1[pair];
+            const int64_t ni = m->ao_offs[i + 1] - m->ao_offs[i];
+            const int64_t nj = m->ao_offs[j + 1] - m->ao_offs[j];
+            const int64_t r0 = s->p_roff[pair], rcnt = s->p_roff[pair + 1] - r0;
+            const double qij = s->p_q[pair];
+            double *restrict dst_base = out + r0 * np;
+            memset(dst_base, 0, (size_t)(rcnt * np) * sizeof(double));
+            for (int64_t p = 0; p < np; p++) {
+                if (qij * s->q_gp[p] < _SOLV_PAIR_TOL)
+                    continue;
+                int shs[3] = { (int)i, (int)j, (int)(nbas_orb + p) };
+                if (!fn(blk, NULL, shs, s->atm, natm, s->bas, (int)s->nsh, s->env, s->opt, work))
+                    continue;
+                if (i == j) {
+                    int64_t loc = 0;
+                    for (int64_t a = 0; a < ni; a++)
+                        for (int64_t b = 0; b <= a; b++)
+                            dst_base[(loc++) * np + p] = blk[b * ni + a];
+                } else {
+                    int64_t loc = 0;
+                    for (int64_t a = 0; a < ni; a++)
+                        for (int64_t b = 0; b < nj; b++)
+                            dst_base[(loc++) * np + p] = blk[b * ni + a];
+                }
+            }
+        }
+    }
+    gdft_arena_free(pm);
+    return 0;
+}
+
+/* SIMD axpy: y[0..n) += a * x[0..n) */
+static inline void solv_axpy(double *restrict y, const double *restrict x, double a, int64_t n) {
+    int64_t p = 0;
+#if defined(__aarch64__) || defined(_M_ARM64)
+    const float64x2_t va = vdupq_n_f64(a);
+    for (; p + 8 <= n; p += 8) {
+        vst1q_f64(y + p + 0, vfmaq_f64(vld1q_f64(y + p + 0), va, vld1q_f64(x + p + 0)));
+        vst1q_f64(y + p + 2, vfmaq_f64(vld1q_f64(y + p + 2), va, vld1q_f64(x + p + 2)));
+        vst1q_f64(y + p + 4, vfmaq_f64(vld1q_f64(y + p + 4), va, vld1q_f64(x + p + 4)));
+        vst1q_f64(y + p + 6, vfmaq_f64(vld1q_f64(y + p + 6), va, vld1q_f64(x + p + 6)));
+    }
+    for (; p + 2 <= n; p += 2)
+        vst1q_f64(y + p, vfmaq_f64(vld1q_f64(y + p), va, vld1q_f64(x + p)));
+#elif defined(__AVX2__) && defined(__FMA__)
+    const __m256d va = _mm256_set1_pd(a);
+    for (; p + 8 <= n; p += 8) {
+        _mm256_storeu_pd(y + p + 0, _mm256_fmadd_pd(va, _mm256_loadu_pd(x + p + 0), _mm256_loadu_pd(y + p + 0)));
+        _mm256_storeu_pd(y + p + 4, _mm256_fmadd_pd(va, _mm256_loadu_pd(x + p + 4), _mm256_loadu_pd(y + p + 4)));
+    }
+    for (; p + 4 <= n; p += 4)
+        _mm256_storeu_pd(y + p, _mm256_fmadd_pd(va, _mm256_loadu_pd(x + p), _mm256_loadu_pd(y + p)));
+#else
+#pragma omp simd
+    for (; p < n; p++)
+        y[p] += a * x[p];
+#endif
+    for (; p < n; p++)
+        y[p] += a * x[p];
+}
+
+/* SIMD dot product: sum_{p=0..n-1} a[p] * b[p] */
+static inline double solv_dot(const double *restrict a, const double *restrict b, int64_t n) {
+    int64_t p = 0;
+    double acc = 0.0;
+#if defined(__aarch64__) || defined(_M_ARM64)
+    float64x2_t s0 = vdupq_n_f64(0.0), s1 = vdupq_n_f64(0.0), s2 = vdupq_n_f64(0.0), s3 = vdupq_n_f64(0.0);
+    for (; p + 8 <= n; p += 8) {
+        s0 = vfmaq_f64(s0, vld1q_f64(a + p + 0), vld1q_f64(b + p + 0));
+        s1 = vfmaq_f64(s1, vld1q_f64(a + p + 2), vld1q_f64(b + p + 2));
+        s2 = vfmaq_f64(s2, vld1q_f64(a + p + 4), vld1q_f64(b + p + 4));
+        s3 = vfmaq_f64(s3, vld1q_f64(a + p + 6), vld1q_f64(b + p + 6));
+    }
+    s0 = vaddq_f64(vaddq_f64(s0, s1), vaddq_f64(s2, s3));
+    for (; p + 2 <= n; p += 2)
+        s0 = vfmaq_f64(s0, vld1q_f64(a + p), vld1q_f64(b + p));
+    acc = vgetq_lane_f64(s0, 0) + vgetq_lane_f64(s0, 1);
+#elif defined(__AVX2__) && defined(__FMA__)
+    __m256d s0 = _mm256_setzero_pd(), s1 = _mm256_setzero_pd();
+    for (; p + 8 <= n; p += 8) {
+        s0 = _mm256_fmadd_pd(_mm256_loadu_pd(a + p + 0), _mm256_loadu_pd(b + p + 0), s0);
+        s1 = _mm256_fmadd_pd(_mm256_loadu_pd(a + p + 4), _mm256_loadu_pd(b + p + 4), s1);
+    }
+    s0 = _mm256_add_pd(s0, s1);
+    for (; p + 4 <= n; p += 4)
+        s0 = _mm256_fmadd_pd(_mm256_loadu_pd(a + p), _mm256_loadu_pd(b + p), s0);
+    __m128d lo = _mm256_castpd256_pd128(s0), hi = _mm256_extractf128_pd(s0, 1);
+    __m128d sum2 = _mm_add_pd(lo, hi);
+    acc = _mm_cvtsd_f64(sum2) + _mm_cvtsd_f64(_mm_unpackhi_pd(sum2, sum2));
+#else
+    double c0 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0;
+    for (; p + 4 <= n; p += 4) {
+        c0 += a[p + 0] * b[p + 0];
+        c1 += a[p + 1] * b[p + 1];
+        c2 += a[p + 2] * b[p + 2];
+        c3 += a[p + 3] * b[p + 3];
+    }
+    acc = (c0 + c1) + (c2 + c3);
+#endif
+    for (; p < n; p++)
+        acc += a[p] * b[p];
+    return acc;
+}
+
+/* Pack dense (n, n) matrix into unique screened AO pairs (handles both symmetric and non-symmetric dens). */
+static void solv_pack_dens(const struct gdft_solv *s, const double *dens, double *out) {
+    const int64_t n = s->n, rows = s->rows;
+    const int64_t *restrict ao0 = s->p_ao0, *restrict ao1 = s->p_ao1;
+    const double *restrict off = s->p_off;
+    for (int64_t r = 0; r < rows; r++) {
+        const int64_t a = ao0[r], b = ao1[r];
+        out[r] = dens[a * n + b] + off[r] * dens[b * n + a];
+    }
+}
+
+/* Scatter symmetric packed (rows) vector into (n, n) matrix: out = beta * out + scatter(in). */
+static void solv_scatter_sym(const struct gdft_solv *s, const double *in, double beta, double *out) {
+    const int64_t n = s->n, nn = n * n, rows = s->rows;
+    if (beta == 0.0)
+        memset(out, 0, (size_t)nn * sizeof(double));
+    else if (beta != 1.0)
+        for (int64_t e = 0; e < nn; e++)
+            out[e] *= beta;
+    const int64_t *restrict ao0 = s->p_ao0, *restrict ao1 = s->p_ao1;
+    for (int64_t r = 0; r < rows; r++) {
+        const int64_t a = ao0[r], b = ao1[r];
+        const double v = in[r];
+        out[a * n + b] += v;
+        if (a != b)
+            out[b * n + a] += v;
+    }
+}
+
+/* v_out[p] += scale * sum_{mu,nu} dens[mu,nu] * <mu nu | g_p> (cached SIMD or zero-work direct). */
+static int solv_vpot(const struct gdft_solv *s, const gdft_mol *m, const double *dens, double scale, double *v_out) {
+    const int64_t np = s->np, rows = s->rows;
+    if (rows == 0 || np == 0)
+        return 0;
+    double *dpack = s->d_pack;
+    solv_pack_dens(s, dens, dpack);
+    const int nth = (s->nthreads > 1 && (!s->ints || rows * np >= 262144)) ? s->nthreads : 1;
+    const size_t vp_stride = ((size_t)np + 7u) & ~(size_t)7u;
+    const gdft_mark vm = gdft_arena_mark();
+    double *vp_parts = gdft_take_zeros((size_t)nth * vp_stride * sizeof(double));
+    if (!vp_parts)
+        return gdft_arena_free(vm), -1;
+    if (s->ints) {
+        const double *restrict ints = s->ints;
+#pragma omp parallel num_threads(nth)
+        {
+            double *restrict mine = vp_parts + (size_t)gdft_tid() * vp_stride;
+#pragma omp for schedule(static) nowait
+            for (int64_t r = 0; r < rows; r++) {
+                const double d = scale * dpack[r];
+                if (d == 0.0)
+                    continue;
+                solv_axpy(mine, ints + r * np, d, np);
+            }
+        }
+    } else {
+        const int64_t npairs = s->npairs, nbas_orb = m->nbas;
+        const int natm = m->natm + (int)np;
+        const int64_t fn_addr = s->ci->eri3c;
+        const _solv_intg_fn fn = (_solv_intg_fn)(intptr_t)fn_addr;
+        const int64_t wsize = gdft_query_work(fn_addr, 3, s->atm, natm, s->bas, (int)s->nsh, s->env);
+        int64_t max_ni = 1;
+        for (int64_t sh = 0; sh < nbas_orb; sh++) {
+            const int64_t ni = m->ao_offs[sh + 1] - m->ao_offs[sh];
+            if (ni > max_ni)
+                max_ni = ni;
+        }
+        const size_t blk_stride = ((size_t)(max_ni * max_ni) + 7u) & ~(size_t)7u;
+        const size_t wrk_stride = ((size_t)(wsize > 1 ? wsize : 1) + 7u) & ~(size_t)7u;
+        const size_t thr_stride = blk_stride + wrk_stride;
+        double *tbuf = gdft_take((size_t)nth * thr_stride * sizeof(double));
+        if (!tbuf)
+            return gdft_arena_free(vm), -1;
+#pragma omp parallel num_threads(nth)
+        {
+            const int tid = gdft_tid();
+            double *restrict mine = vp_parts + (size_t)tid * vp_stride;
+            double *blk = tbuf + (size_t)tid * thr_stride;
+            double *work = blk + blk_stride;
+#pragma omp for schedule(guided) nowait
+            for (int64_t pair = 0; pair < npairs; pair++) {
+                const int64_t i = s->p_sh0[pair], j = s->p_sh1[pair];
+                const int64_t ni = m->ao_offs[i + 1] - m->ao_offs[i];
+                const int64_t nj = m->ao_offs[j + 1] - m->ao_offs[j];
+                const int64_t r0 = s->p_roff[pair];
+                const double qij = s->p_q[pair];
+                const double *restrict dp = dpack + r0;
+                for (int64_t p = 0; p < np; p++) {
+                    if (qij * s->q_gp[p] < _SOLV_PAIR_TOL)
+                        continue;
+                    int shs[3] = { (int)i, (int)j, (int)(nbas_orb + p) };
+                    if (!fn(blk, NULL, shs, s->atm, natm, s->bas, (int)s->nsh, s->env, s->opt, work))
+                        continue;
+                    double acc = 0.0;
+                    if (i == j) {
+                        int64_t loc = 0;
+                        for (int64_t a = 0; a < ni; a++)
+                            for (int64_t b = 0; b <= a; b++)
+                                acc += dp[loc++] * blk[b * ni + a];
+                    } else {
+                        int64_t loc = 0;
+                        for (int64_t a = 0; a < ni; a++)
+                            for (int64_t b = 0; b < nj; b++)
+                                acc += dp[loc++] * blk[b * ni + a];
+                    }
+                    mine[p] += scale * acc;
+                }
+            }
+        }
+    }
+    for (int t = 0; t < nth; t++) {
+        const double *restrict src = vp_parts + (size_t)t * vp_stride;
+        for (int64_t p = 0; p < np; p++)
+            v_out[p] += src[p];
+    }
+    gdft_arena_free(vm);
+    return 0;
+}
+
+/* mat_out[mu,nu] = beta * mat_out[mu,nu] + scale * sum_p chg[p] * <mu nu | g_p> */
+static int solv_fock_mat(const struct gdft_solv *s, const gdft_mol *m, const double *chg, double scale, double beta,
+    double *mat_out) {
+    const int64_t np = s->np, rows = s->rows;
+    if (rows == 0 || np == 0) {
+        if (beta == 0.0)
+            memset(mat_out, 0, (size_t)(s->n * s->n) * sizeof(double));
+        else if (beta != 1.0)
+            for (int64_t e = 0; e < s->n * s->n; e++)
+                mat_out[e] *= beta;
+        return 0;
+    }
+    double *fpack = s->f_pack;
+    const int nth = (s->nthreads > 1 && (!s->ints || rows * np >= 262144)) ? s->nthreads : 1;
+    if (s->ints) {
+        const double *restrict ints = s->ints;
+#pragma omp parallel for num_threads(nth) schedule(static)
+        for (int64_t r = 0; r < rows; r++)
+            fpack[r] = scale * solv_dot(ints + r * np, chg, np);
+    } else {
+        const int64_t npairs = s->npairs, nbas_orb = m->nbas;
+        const int natm = m->natm + (int)np;
+        const int64_t fn_addr = s->ci->eri3c;
+        const _solv_intg_fn fn = (_solv_intg_fn)(intptr_t)fn_addr;
+        const int64_t wsize = gdft_query_work(fn_addr, 3, s->atm, natm, s->bas, (int)s->nsh, s->env);
+        int64_t max_ni = 1;
+        for (int64_t sh = 0; sh < nbas_orb; sh++) {
+            const int64_t ni = m->ao_offs[sh + 1] - m->ao_offs[sh];
+            if (ni > max_ni)
+                max_ni = ni;
+        }
+        const size_t blk_stride = ((size_t)(max_ni * max_ni) + 7u) & ~(size_t)7u;
+        const size_t wrk_stride = ((size_t)(wsize > 1 ? wsize : 1) + 7u) & ~(size_t)7u;
+        const size_t thr_stride = blk_stride + wrk_stride;
+        const gdft_mark fm = gdft_arena_mark();
+        double *tbuf = gdft_take((size_t)nth * thr_stride * sizeof(double));
+        if (!tbuf)
+            return gdft_arena_free(fm), -1;
+#pragma omp parallel num_threads(nth)
+        {
+            double *blk = tbuf + (size_t)gdft_tid() * thr_stride;
+            double *work = blk + blk_stride;
+#pragma omp for schedule(guided) nowait
+            for (int64_t pair = 0; pair < npairs; pair++) {
+                const int64_t i = s->p_sh0[pair], j = s->p_sh1[pair];
+                const int64_t ni = m->ao_offs[i + 1] - m->ao_offs[i];
+                const int64_t nj = m->ao_offs[j + 1] - m->ao_offs[j];
+                const int64_t r0 = s->p_roff[pair], rcnt = s->p_roff[pair + 1] - r0;
+                const double qij = s->p_q[pair];
+                double *restrict fp = fpack + r0;
+                for (int64_t loc = 0; loc < rcnt; loc++)
+                    fp[loc] = 0.0;
+                for (int64_t p = 0; p < np; p++) {
+                    const double qp = scale * chg[p];
+                    if (qp == 0.0 || qij * s->q_gp[p] < _SOLV_PAIR_TOL)
+                        continue;
+                    int shs[3] = { (int)i, (int)j, (int)(nbas_orb + p) };
+                    if (!fn(blk, NULL, shs, s->atm, natm, s->bas, (int)s->nsh, s->env, s->opt, work))
+                        continue;
+                    if (i == j) {
+                        int64_t loc = 0;
+                        for (int64_t a = 0; a < ni; a++)
+                            for (int64_t b = 0; b <= a; b++)
+                                fp[loc++] += qp * blk[b * ni + a];
+                    } else {
+                        int64_t loc = 0;
+                        for (int64_t a = 0; a < ni; a++)
+                            for (int64_t b = 0; b < nj; b++)
+                                fp[loc++] += qp * blk[b * ni + a];
+                    }
+                }
+            }
+        }
+        gdft_arena_free(fm);
+    }
+    solv_scatter_sym(s, fpack, beta, mat_out);
+    return 0;
+}
+
+/* Build shell-pair Schwarz bounds, screened packed pair tables, and cached (rows, np) integrals if <= INT_BYTES. */
+static int solv_init_integrals(struct gdft_solv *s, const gdft_mol *m) {
+    const int64_t nbas = m->nbas, np = s->np;
+    const int64_t max_pairs = nbas * (nbas + 1) / 2;
+    s->schwarz = malloc((size_t)(nbas * nbas) * sizeof(double));
+    s->q_gp = malloc((size_t)np * sizeof(double));
+    if (!s->schwarz || !s->q_gp)
+        return -1;
+    if (s->ci->eri) {
+        const gdft_mark sm = gdft_arena_mark();
+        int64_t *sh0 = gdft_take((size_t)max_pairs * sizeof(int64_t));
+        int64_t *sh1 = gdft_take((size_t)max_pairs * sizeof(int64_t));
+        if (!sh0 || !sh1)
+            return gdft_arena_free(sm), -1;
+        gdft_sh_pairs(0, nbas, sh0, sh1);
+        const int64_t w2 = gdft_query_work(s->ci->eri, 4, m->atm, m->natm, m->bas, m->nbas, m->env);
+        gdft_schwarz(s->ci->eri, 0, w2, s->schwarz, m->ao_offs, sh0, sh1, max_pairs, nbas,
+            m->atm, m->natm, m->bas, m->nbas, m->env, s->nthreads);
+        gdft_arena_free(sm);
+    } else {
+        for (int64_t e = 0; e < nbas * nbas; e++)
+            s->schwarz[e] = 1.0;
+    }
+    double q_gp_max = 0.0;
+    for (int64_t p = 0; p < np; p++) {
+        const double alpha = s->expn[p] * s->expn[p];
+        const double qg = pow(2.0 * alpha / M_PI, 0.25);
+        s->q_gp[p] = qg;
+        if (qg > q_gp_max)
+            q_gp_max = qg;
+    }
+    int64_t npairs = 0, rows = 0;
+    for (int64_t i = 0; i < nbas; i++) {
+        const int64_t ni = m->ao_offs[i + 1] - m->ao_offs[i];
+        for (int64_t j = 0; j <= i; j++) {
+            if (s->schwarz[i * nbas + j] * q_gp_max < _SOLV_PAIR_TOL)
+                continue;
+            const int64_t nj = m->ao_offs[j + 1] - m->ao_offs[j];
+            npairs++;
+            rows += (i == j) ? (ni * (ni + 1) / 2) : (ni * nj);
+        }
+    }
+    s->npairs = npairs;
+    s->rows = rows;
+    const size_t np_alloc = (size_t)(npairs > 0 ? npairs : 1);
+    const size_t r_alloc = (size_t)(rows > 0 ? rows : 1);
+    s->p_sh0 = malloc(np_alloc * sizeof(int64_t));
+    s->p_sh1 = malloc(np_alloc * sizeof(int64_t));
+    s->p_roff = malloc((size_t)(npairs + 1) * sizeof(int64_t));
+    s->p_q = malloc(np_alloc * sizeof(double));
+    s->p_ao0 = malloc(r_alloc * sizeof(int64_t));
+    s->p_ao1 = malloc(r_alloc * sizeof(int64_t));
+    s->p_off = malloc(r_alloc * sizeof(double));
+    s->d_pack = malloc(r_alloc * sizeof(double));
+    s->f_pack = malloc(r_alloc * sizeof(double));
+    if (!s->p_sh0 || !s->p_sh1 || !s->p_roff || !s->p_q || !s->p_ao0 || !s->p_ao1 || !s->p_off
+        || !s->d_pack || !s->f_pack)
+        return -1;
+    int64_t pidx = 0, ridx = 0;
+    s->p_roff[0] = 0;
+    for (int64_t i = 0; i < nbas; i++) {
+        const int64_t i0 = m->ao_offs[i], ni = m->ao_offs[i + 1] - i0;
+        for (int64_t j = 0; j <= i; j++) {
+            const double qij = s->schwarz[i * nbas + j];
+            if (qij * q_gp_max < _SOLV_PAIR_TOL)
+                continue;
+            const int64_t j0 = m->ao_offs[j], nj = m->ao_offs[j + 1] - j0;
+            s->p_sh0[pidx] = i;
+            s->p_sh1[pidx] = j;
+            s->p_q[pidx] = qij;
+            if (i == j) {
+                for (int64_t a = 0; a < ni; a++)
+                    for (int64_t b = 0; b <= a; b++) {
+                        s->p_ao0[ridx] = i0 + a;
+                        s->p_ao1[ridx] = i0 + b;
+                        s->p_off[ridx] = (a == b) ? 0.0 : 1.0;
+                        ridx++;
+                    }
+            } else {
+                for (int64_t a = 0; a < ni; a++)
+                    for (int64_t b = 0; b < nj; b++) {
+                        s->p_ao0[ridx] = i0 + a;
+                        s->p_ao1[ridx] = j0 + b;
+                        s->p_off[ridx] = 1.0;
+                        ridx++;
+                    }
+            }
+            pidx++;
+            s->p_roff[pidx] = ridx;
+        }
+    }
+    if (rows > 0 && rows * np * (int64_t)sizeof(double) <= INT_BYTES) {
+        s->ints = malloc((size_t)(rows * np) * sizeof(double));
+        if (s->ints && surface_ints_packed(s, m, s->ints))
+            return -1;
+    }
+    return 0;
 }
 
 /* Domain-decomposition COSMO / PCM initialization: sparse cavity, exposed point-charge basis, and atomic Becke grid. */
@@ -523,19 +974,16 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
         s->block = 1;
     if (s->block > np)
         s->block = np;
-    s->ones = malloc((size_t)(m->nbas * m->nbas + np) * sizeof(double));
     s->vnuc = malloc((size_t)np * sizeof(double));
     s->volt = malloc((size_t)np * sizeof(double));
     s->volt_work = malloc((size_t)np * sizeof(double));
     s->charges = malloc((size_t)np * sizeof(double));
     s->volt_f = malloc((size_t)np * sizeof(double));
     s->chg_f = malloc((size_t)np * sizeof(double));
-    if (!s->ones || !s->vnuc || !s->volt || !s->volt_work || !s->charges || !s->volt_f || !s->chg_f) {
+    if (!s->vnuc || !s->volt || !s->volt_work || !s->charges || !s->volt_f || !s->chg_f) {
         gdft_arena_free(dom);
         return -1;
     }
-    for (int64_t e = 0; e < m->nbas * m->nbas + np; e++)
-        s->ones[e] = 1.0;
     for (int64_t p = 0; p < np; p++) {
         double vn = 0.0;
         const double px = s->pts[3 * p], py = s->pts[3 * p + 1], pz = s->pts[3 * p + 2];
@@ -547,13 +995,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
         }
         s->vnuc[p] = vn;
     }
-    if (s->block == np && nn * np * (int64_t)sizeof(double) <= INT_BYTES) {
-        s->ints = malloc((size_t)(nn * np) * sizeof(double));
-        if (s->ints)
-            surface_ints(s, m, s->ci->eri3c, s->opt, 1, 0, np, s->ints);
-    }
-    s->work = s->ints ? NULL : malloc((size_t)(nn * s->block) * sizeof(double));
-    if (!s->ints && !s->work) {
+    if (solv_init_integrals(s, m)) {
         gdft_arena_free(dom);
         return -1;
     }
@@ -743,14 +1185,16 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
         s->bl->set_threads(s->nthreads);
 
     /* 1) Surface electrostatic potential at exposed points: V = V_nuc - V_elec. */
-    for (int64_t p0 = 0; p0 < np; p0 += s->block) {
-        const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
-        const double *ints = s->ints;
-        if (!ints)
-            surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, s->work), ints = s->work;
-        s->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, 1, nn, -1.0, ints, nb, dens, 1, 0.0, tmp, 1);
-        for (int64_t p = 0; p < nb; p++)
-            s->volt[p0 + p] = (with_nuc ? s->vnuc[p0 + p] : 0.0) + tmp[p];
+    (void)tmp;
+    if (with_nuc)
+        memcpy(s->volt, s->vnuc, (size_t)np * sizeof(double));
+    else
+        memset(s->volt, 0, (size_t)np * sizeof(double));
+    if (solv_vpot(s, m, dens, -1.0, s->volt)) {
+        if (prev_thr > 0)
+            s->bl->set_threads(prev_thr);
+        gdft_arena_free(dm);
+        return -1;
     }
 
     /* 2) Project exposed potential onto spherical harmonics: Phi_{j,lm} = -sum_n w_n u_j(n) Y_{lm}(s_n) V_{j,n}. */
@@ -859,13 +1303,7 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
                 s_val += s->dd.ylm_1sph[(size_t)a * (size_t)ngrid + (size_t)k] * Sj[a];
             xi[p] = s->dd.wts_1sph[k] * s->dd.ui[j * ngrid + k] * s_val;
         }
-        for (int64_t p0 = 0; p0 < np; p0 += s->block) {
-            const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
-            const double *ints = s->ints;
-            if (!ints)
-                surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, s->work), ints = s->work;
-            s->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nn, 1, nb, 1.0, ints, nb, xi + p0, 1, 1.0, v1, 1);
-        }
+        status = solv_fock_mat(s, m, xi, 1.0, 1.0, v1);
         const double half_f = 0.5 * scl_use;
         if (energy) {
             double e_dot = 0.0;
@@ -1059,25 +1497,14 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
             s->block = 1;
         if (s->block > np)
             s->block = np;
-        s->ones = malloc((size_t)(m->nbas * m->nbas + np) * sizeof(double));
         s->vnuc = malloc((size_t)np * sizeof(double)), s->volt = malloc((size_t)np * sizeof(double));
         s->volt_work = malloc((size_t)np * sizeof(double)), s->charges = malloc((size_t)np * sizeof(double));
-        status = !s->ones || !s->vnuc || !s->volt || !s->volt_work || !s->charges;
+        s->volt_f = malloc((size_t)np * sizeof(double)), s->chg_f = malloc((size_t)np * sizeof(double));
+        s->back = malloc((size_t)np * sizeof(double));
+        status = !s->vnuc || !s->volt || !s->volt_work || !s->charges || !s->volt_f || !s->chg_f || !s->back;
         if (!status) {
-            for (int64_t e = 0; e < m->nbas * m->nbas + np; e++)
-                s->ones[e] = 1.0;
             gdft_nuc_vpot(s->pts, s->expn, s->ctrs, s->chg, np, natm, s->nthreads, s->vnuc);
-        }
-        if (!status && s->block == np && nn * np * (int64_t)sizeof(double) <= INT_BYTES) {
-            s->ints = malloc((size_t)(nn * np) * sizeof(double));
-            if (s->ints)
-                surface_ints(s, m, s->ci->eri3c, s->opt, 1, 0, np, s->ints);
-        }
-        if (!status) {
-            s->volt_f = malloc((size_t)np * sizeof(double)), s->chg_f = malloc((size_t)np * sizeof(double));
-            s->back = malloc((size_t)np * sizeof(double));
-            s->work = s->ints ? NULL : malloc((size_t)(nn * s->block) * sizeof(double));
-            status = !s->volt_f || !s->chg_f || !s->back || (!s->ints && !s->work);
+            status = solv_init_integrals(s, m);
         }
     }
     if (status)
@@ -1116,33 +1543,20 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     GDFT_SPAN_FN("drv");
     if (s->is_dd)
         return dd_fock_core(s, m, dens, 1, s->eps, s->scl, fock, energy, 0);
-    const int64_t n = s->n, nn = n * n, np = s->np;
-    double *work = s->work;
+    const int64_t np = s->np;
     const int prev_thr = (s->bl->get_threads && s->nthreads > 1) ? s->bl->get_threads() : 0;
     if (prev_thr > 0)
         s->bl->set_threads(s->nthreads);
     memcpy(s->volt, s->vnuc, (size_t)np * sizeof(double));
-    for (int64_t p0 = 0; p0 < np; p0 += s->block) {
-        const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
-        const double *ints = s->ints;
-        if (!ints)
-            surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
-        s->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nb, 1, nn, -1.0, ints, nb, dens, 1, 1.0, s->volt + p0, 1);
-    }
-    int status = respond(s, s->volt, s->charges);
+    int status = solv_vpot(s, m, dens, -1.0, s->volt);
+    if (!status)
+        status = respond(s, s->volt, s->charges);
     if (!status) {
         double sum = 0.0;
         for (int64_t p = 0; p < np; p++)
             sum += s->volt[p] * s->charges[p];
         *energy = 0.5 * sum;
-        for (int64_t p0 = 0; p0 < np; p0 += s->block) {
-            const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
-            const double *ints = s->ints;
-            if (!ints)
-                surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
-            s->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nn, 1, nb, -1.0, ints, nb, s->charges + p0, 1,
-                p0 == 0 ? 0.0 : 1.0, fock, 1);
-        }
+        status = solv_fock_mat(s, m, s->charges, -1.0, 0.0, fock);
     }
     if (prev_thr > 0)
         s->bl->set_threads(prev_thr);
@@ -1185,59 +1599,17 @@ int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const do
     const double scl = noneq ? s->scl_inf : s->scl;
     const double *lu = (s->cpcm || !noneq) ? s->lu : s->lu_inf;
     const int64_t *piv = (s->cpcm || !noneq) ? s->piv : s->piv_inf;
-    double *work = s->work, *volt = s->volt_f, *chg = s->chg_f;
+    double *volt = s->volt_f, *chg = s->chg_f;
     for (int64_t c = 0; c < cnt; c++) {
         const double *dmat = dens + c * nn;
         double *out = pot + c * nn;
-        memset(s->volt_work, 0, (size_t)np * sizeof(double));
-        for (int64_t p0 = 0; p0 < np; p0 += s->block) {
-            const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
-            const double *ints = s->ints;
-            if (!ints)
-                surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
-            double *restrict vp = s->volt_work + p0;
-            const int nth = s->nthreads > 1 ? s->nthreads : 1;
-            const size_t vp_stride = ((size_t)nb + 7u) & ~(size_t)7u;
-            const gdft_mark vmark = gdft_arena_mark();
-            double *vp_parts = gdft_take_zeros((size_t)nth * vp_stride * sizeof(double));
-#pragma omp parallel num_threads(nth)
-            {
-                double *mine = vp_parts + (size_t)gdft_tid() * vp_stride;
-#pragma omp for schedule(static) nowait
-                for (int64_t e = 0; e < nn; e++) {
-                    const double d = dmat[e];
-                    const double *restrict row = ints + e * nb;
-                    for (int64_t p = 0; p < nb; p++)
-                        mine[p] -= d * (double)row[p];
-                }
-            }
-            for (int t = 0; t < nth; t++) {
-                const double *src = vp_parts + (size_t)t * vp_stride;
-                for (int64_t p = 0; p < nb; p++)
-                    vp[p] += src[p];
-            }
-            gdft_arena_free(vmark);
-        }
-        for (int64_t p = 0; p < np; p++)
-            volt[p] = (double)s->volt_work[p];
+        memset(volt, 0, (size_t)np * sizeof(double));
+        if (solv_vpot(s, m, dmat, -1.0, volt))
+            return -1;
         if (respond_with(s, scl, lu, piv, volt, chg))
             return -1;
-        for (int64_t p0 = 0; p0 < np; p0 += s->block) {
-            const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
-            const double *ints = s->ints;
-            if (!ints)
-                surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, work), ints = work;
-            const double *restrict q = chg + p0;
-#pragma omp parallel for num_threads(s->nthreads) schedule(static)
-            for (int64_t e = 0; e < nn; e++) {
-                const double *restrict row = ints + e * nb;
-                double acc = 0.0;
-#pragma omp simd reduction(+ : acc)
-                for (int64_t p = 0; p < nb; p++)
-                    acc += (double)(row[p] * q[p]);
-                out[e] -= acc;
-            }
-        }
+        if (solv_fock_mat(s, m, chg, -1.0, 1.0, out))
+            return -1;
     }
     return 0;
 }
@@ -1377,35 +1749,9 @@ int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
 /* surface potential of an electronic density matrix (no nuclear charges) */
 static void elec_volt(const struct gdft_solv *s, const gdft_mol *m, const double *dens, double *volt_f) {
     const int64_t n = s->n, nn = n * n, np = s->np;
+    (void)nn;
     memset(s->volt_work, 0, (size_t)np * sizeof(double));
-    for (int64_t p0 = 0; p0 < np; p0 += s->block) {
-        const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
-        const double *ints = s->ints;
-        if (!ints)
-            surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, s->work), ints = s->work;
-        double *restrict vp = s->volt_work + p0;
-        const int nth = s->nthreads > 1 ? s->nthreads : 1;
-        const size_t vp_stride = ((size_t)nb + 7u) & ~(size_t)7u;
-        const gdft_mark vmark = gdft_arena_mark();
-        double *vp_parts = gdft_take_zeros((size_t)nth * vp_stride * sizeof(double));
-#pragma omp parallel num_threads(nth)
-        {
-            double *mine = vp_parts + (size_t)gdft_tid() * vp_stride;
-#pragma omp for schedule(static) nowait
-            for (int64_t e = 0; e < nn; e++) {
-                const double d = (double)dens[e];
-                const double *restrict row = ints + e * nb;
-                for (int64_t p = 0; p < nb; p++)
-                    mine[p] -= d * (double)row[p];
-            }
-        }
-        for (int t = 0; t < nth; t++) {
-            const double *src = vp_parts + (size_t)t * vp_stride;
-            for (int64_t p = 0; p < nb; p++)
-                vp[p] += src[p];
-        }
-        gdft_arena_free(vmark);
-    }
+    (void)solv_vpot(s, m, dens, -1.0, s->volt_work);
     for (int64_t p = 0; p < np; p++)
         volt_f[p] = (double)s->volt_work[p];
 }
@@ -1732,19 +2078,13 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
             if (!df_ao) {
                 st = -1;
             } else {
-                for (int x = 0; x < nx; x++) {
-                    memset(df_ao, 0, (size_t)nn * sizeof(double));
+                for (int x = 0; x < nx && !st; x++) {
                     const double *qx = q1 + (int64_t)x * np_dd;
-                    for (int64_t p0 = 0; p0 < np_dd; p0 += s->block) {
-                        const int64_t nb = np_dd - p0 < s->block ? np_dd - p0 : s->block;
-                        const double *ints = s->ints;
-                        if (!ints)
-                            surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, s->work), ints = s->work;
-                        s->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nn, 1, nb, -1.0, ints, nb, qx + p0, 1, 1.0, df_ao, 1);
-                    }
-                    for (int t = 0; t < ns; t++)
-                        for (int64_t e = 0; e < nn; e++)
-                            fock[(t * nx + x) * nn + e] += df_ao[e];
+                    st = solv_fock_mat(s, m, qx, -1.0, 0.0, df_ao);
+                    if (!st)
+                        for (int t = 0; t < ns; t++)
+                            for (int64_t e = 0; e < nn; e++)
+                                fock[(t * nx + x) * nn + e] += df_ao[e];
                 }
             }
         }
@@ -1990,23 +2330,16 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
 
     /* 3) Add -sum_p q1[x, p] * I_{mu,nu,p} into skeleton Fock derivative fock (ns, nx, nn). */
     if (!status && fock) {
-        for (int64_t p0 = 0; p0 < np; p0 += s->block) {
-            const int64_t nb = np - p0 < s->block ? np - p0 : s->block;
-            const double *ints = s->ints;
-            if (!ints)
-                surface_ints(s, m, s->ci->eri3c, s->opt, 1, p0, nb, s->work), ints = s->work;
-            const double *src = s->ints ? s->ints + p0 : ints;
-            const int64_t ldi = s->ints ? np : nb;
-            for (int x = 0; x < nx; x++) {
-                const double *qx = q1 + (int64_t)x * np + p0;
-                for (int64_t e = 0; e < nn; e++) {
-                    const double *restrict row = src + e * ldi;
-                    double acc = 0.0;
-                    for (int64_t p = 0; p < nb; p++)
-                        acc += (double)row[p] * (double)qx[p];
+        double *df_ao = gdft_take((size_t)nn * sizeof(double));
+        if (!df_ao) {
+            status = -1;
+        } else {
+            for (int x = 0; x < nx && !status; x++) {
+                status = solv_fock_mat(s, m, q1 + (int64_t)x * np, -1.0, 0.0, df_ao);
+                if (!status)
                     for (int t = 0; t < ns; t++)
-                        fock[(t * nx + x) * nn + e] -= (double)acc;
-                }
+                        for (int64_t e = 0; e < nn; e++)
+                            fock[(t * nx + x) * nn + e] += df_ao[e];
             }
         }
     }
