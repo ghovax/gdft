@@ -15,6 +15,8 @@ from matrix import (
     MoleculeSpec,
     RunnerConfig,
     build_matrix,
+    default_threads,
+    default_workers,
     git_tag,
     hotspots,
     load_pyscf_refs,
@@ -219,3 +221,11 @@ def test_pyscf_ref_baked_in(tmp_path: Path) -> None:
     assert r.ref_wall_s is not None and r.ref_wall_s > 0.0
     assert r.err_ha is not None and r.err_ha < 1e-4
     assert r.speedup is not None and r.speedup > 0.0
+
+
+def test_default_threading() -> None:
+    w = default_workers()
+    t = default_threads(w)
+    assert w >= 1 and t >= 1
+    cfg = RunnerConfig(out_dir=Path("/tmp/unused"))
+    assert cfg.threads_per_worker >= 1

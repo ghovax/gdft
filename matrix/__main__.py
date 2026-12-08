@@ -4,10 +4,17 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 from pathlib import Path
 
-from . import _RESULT_PREFIX, RunnerConfig, build_matrix, git_tag, run_cell, run_matrix
+from . import (
+    _RESULT_PREFIX,
+    RunnerConfig,
+    build_matrix,
+    default_workers,
+    git_tag,
+    run_cell,
+    run_matrix,
+)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -21,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--workers",
         type=int,
-        default=min(4, os.cpu_count() or 2),
+        default=default_workers(),
         help="Concurrent worker bucket size.",
     )
     p.add_argument(

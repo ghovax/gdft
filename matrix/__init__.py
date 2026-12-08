@@ -92,18 +92,34 @@ class CellResult:
         }
 
 
+def default_workers() -> int:
+    """Choose default concurrent worker count scaled to host CPU count (8 on 48-core nodes)."""
+    cpus = os.cpu_count() or 2
+    return max(1, min(8, cpus // 6 if cpus >= 12 else cpus // 2 or 1))
+
+
+def default_threads(workers: int) -> int:
+    """Distribute host CPU cores evenly across concurrent workers."""
+    cpus = os.cpu_count() or 1
+    return max(1, cpus // max(1, int(workers)))
+
+
 @dataclass
 class RunnerConfig:
     """Configuration for asynchronous matrix execution."""
 
     out_dir: Path
-    workers: int = 4
+    workers: int = field(default_factory=default_workers)
     timeout_s: float = 180.0
-    threads_per_worker: int = 1
+    threads_per_worker: int = 0
     basis: str | None = None
     resume: bool = False
     quiet: bool = False
     user_set_timeout: bool = False
+
+    def __post_init__(self) -> None:
+        if self.threads_per_worker <= 0:
+            self.threads_per_worker = default_threads(self.workers)
 
 
 def get_molecule(
@@ -604,6 +620,8 @@ __all__ = [
     "MoleculeSpec",
     "RunnerConfig",
     "build_matrix",
+    "default_threads",
+    "default_workers",
     "get_calc",
     "get_molecule",
     "git_tag",
