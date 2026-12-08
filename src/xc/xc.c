@@ -1985,27 +1985,18 @@ static void pack_idx_to(double *restrict dst, const double *restrict src, int nc
 /* Evaluate one block into out (ncomp, kept, np), going through the wider geometric list when it differs. */
 static void eval_kept(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, eval_t *restrict e, int64_t blk, int order, double *out) {
     double xyz[3 * CHUNK] __attribute__((aligned(64)));
-    int64_t np, nshell = 0;
+    int64_t np, nshell = 0, geom = 0, fi = 0;
     blk_pts(g, blk, xyz, &np);
     const int64_t kept = g->act[blk];
-    int64_t geom = scr_blk(b, xyz, np, e->geom, e->shs, &nshell);
-    if (geom > kept) {
-        /* Drop shells with zero AOs in e->fns before evaluating higher-order derivatives. */
-        int64_t ns_f = 0, ng_f = 0, fi = 0;
-        for (int64_t k = 0; k < nshell && fi < kept; k++) {
-            const int64_t s = e->shs[k], f0 = b->fn0[s], nf = b->nfn[s], f1 = f0 + nf;
-            while (fi < kept && e->fns[fi] < f0)
+    for (int64_t s = 0; s < b->nshell && fi < kept; s++) {
+        const int64_t f0 = b->fn0[s], nf = b->nfn[s], f1 = f0 + nf;
+        if (e->fns[fi] < f1) {
+            e->shs[nshell++] = s;
+            for (int64_t f = 0; f < nf; f++)
+                e->geom[geom++] = f0 + f;
+            while (fi < kept && e->fns[fi] < f1)
                 fi++;
-            if (fi < kept && e->fns[fi] < f1) {
-                e->shs[ns_f++] = s;
-                for (int64_t f = 0; f < nf; f++)
-                    e->geom[ng_f++] = f0 + f;
-                while (fi < kept && e->fns[fi] < f1)
-                    fi++;
-            }
         }
-        nshell = ns_f;
-        geom = ng_f;
     }
     double *tgt = geom == kept ? out : e->phi;
     eval_blk(b, xyz, np, order, tgt, geom * np, np, e->shs, nshell, e->mono);
@@ -4407,16 +4398,20 @@ static void mgga_syrk_contig(const gdft_blas *restrict blas, const double *restr
 /* Sign-filtered dsyrk for MGGA when kinetic weights change sign within a block. */
 static void mgga_syrk_masked(const gdft_blas *restrict blas, const double *restrict phi, int64_t na, int64_t np,
     int64_t nsub, const int64_t *restrict idx, const double *restrict scl, double alpha, double *restrict z, double *restrict out) {
-    for (int b = 1; b <= 3; b++) {
-        const double *restrict deriv = phi + (int64_t)b * na * np;
-        for (int64_t i = 0; i < na; i++) {
-            double *restrict zr = z + i * nsub;
-            const double *restrict g = deriv + i * np;
-            for (int64_t k = 0; k < nsub; k++)
-                zr[k] = scl[k] * g[idx[k]];
+    const int64_t k3 = 3 * nsub, cs = na * np;
+    const double *restrict gx0 = phi + cs, *restrict gy0 = gx0 + cs, *restrict gz0 = gy0 + cs;
+    for (int64_t i = 0; i < na; i++) {
+        double *restrict zr = z + i * k3;
+        const double *restrict gx = gx0 + i * np, *restrict gy = gy0 + i * np, *restrict gz = gz0 + i * np;
+        for (int64_t k = 0; k < nsub; k++) {
+            const int64_t p = idx[k];
+            const double s = scl[k];
+            zr[k] = s * gx[p];
+            zr[nsub + k] = s * gy[p];
+            zr[2 * nsub + k] = s * gz[p];
         }
-        blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, nsub, alpha, z, nsub, 1.0, out, na);
     }
+    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, k3, alpha, z, k3, 1.0, out, na);
 }
 
 /* Accumulate symmetric lower-triangle phi @ z^T + z @ phi^T (+ 0.5 * sum_b phi_b @ (vt * phi_b)^T for MGGA) into tgt. */
@@ -5500,36 +5495,31 @@ void gdft_xc_rvec(const double *restrict h0, const double *restrict rr, const do
 /* Shells whose bounding-sphere distance passes the exponent cutoff; returns the active function count. */
 int64_t scr_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int64_t *fns, int64_t *shs,
     int64_t *nshell) {
-    double ctr[3] = { 0, 0, 0 }, rad = 0.0;
-    for (int64_t p = 0; p < np; p++)
-        for (int a = 0; a < 3; a++)
-            ctr[a] += xyz[a * CHUNK + p];
-    for (int a = 0; a < 3; a++)
-        ctr[a] /= (double)np;
-    for (int64_t p = 0; p < np; p++) {
-        double r2 = 0.0;
-        for (int a = 0; a < 3; a++) {
-            double d = xyz[a * CHUNK + p] - ctr[a];
-            r2 += d * d;
-        }
-        if (r2 > rad)
-            rad = r2;
+    if (np <= 0) {
+        if (nshell)
+            *nshell = 0;
+        return 0;
     }
-    rad = sqrt(rad);
+    const double *restrict px = xyz, *restrict py = xyz + CHUNK, *restrict pz = xyz + 2 * CHUNK;
+    double x0 = px[0], x1 = px[0], y0 = py[0], y1 = py[0], z0 = pz[0], z1 = pz[0];
+    for (int64_t p = 1; p < np; p++) {
+        const double vx = px[p], vy = py[p], vz = pz[p];
+        x0 = fmin(x0, vx); x1 = fmax(x1, vx);
+        y0 = fmin(y0, vy); y1 = fmax(y1, vy);
+        z0 = fmin(z0, vz); z1 = fmax(z1, vz);
+    }
     int64_t nact_sh = 0, nact = 0;
+    const double ecut = b->exp_cut;
     for (int64_t s = 0; s < b->nshell; s++) {
-        double r2 = 0.0;
-        for (int a = 0; a < 3; a++) {
-            double d = b->ctrs[3 * s + a] - ctr[a];
-            r2 += d * d;
-        }
-        double gap = sqrt(r2) - rad;
-        if (gap < 0)
-            gap = 0;
-        if (b->min_exp[s] * gap * gap <= b->exp_cut) {
+        const double cx = b->ctrs[3 * s + 0], cy = b->ctrs[3 * s + 1], cz = b->ctrs[3 * s + 2];
+        const double dx = cx < x0 ? x0 - cx : (cx > x1 ? cx - x1 : 0.0);
+        const double dy = cy < y0 ? y0 - cy : (cy > y1 ? cy - y1 : 0.0);
+        const double dz = cz < z0 ? z0 - cz : (cz > z1 ? cz - z1 : 0.0);
+        if (b->min_exp[s] * (dx * dx + dy * dy + dz * dz) <= ecut) {
             shs[nact_sh++] = s;
-            for (int64_t f = 0; f < b->nfn[s]; f++)
-                fns[nact++] = b->fn0[s] + f;
+            const int64_t f0 = b->fn0[s], nf = b->nfn[s];
+            for (int64_t f = 0; f < nf; f++)
+                fns[nact++] = f0 + f;
         }
     }
     if (nshell)
@@ -5669,20 +5659,28 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
 #pragma omp simd reduction(min : near)
         for (int64_t p = 1; p < np; p++)
             near = fmin(near, r2[p]);
-        const int64_t top = highest + order;
-        for (int a = 0; a < 3; a++) {
-            SIMD for (int64_t p = 0; p < np; p++) powers[a][0][p] = 1.0;
-            for (int64_t n = 1; n <= top; n++)
-                SIMD for (int64_t p = 0; p < np; p++) powers[a][n][p] = powers[a][n - 1][p] * rel[a][p];
+        const int need_mono = (order > 1) || (highest > 3) || (highest == 2 && b->cartd);
+        if (need_mono) {
+            const int64_t top = highest + order;
+            for (int a = 0; a < 3; a++) {
+                SIMD for (int64_t p = 0; p < np; p++) powers[a][0][p] = 1.0;
+                for (int64_t n = 1; n <= top; n++)
+                    SIMD for (int64_t p = 0; p < np; p++) powers[a][n][p] = powers[a][n - 1][p] * rel[a][p];
+            }
+            /* monomials are sorted by degree: only those up to top exist in powers */
+            const int64_t nmono = b->nmono[highest] < comp_cnt((int)top) ? b->nmono[highest] : comp_cnt((int)top);
+            for (int64_t m = 0; m < nmono; m++) {
+                const int64_t *pw = b->mpow + 3 * m;
+                SIMD for (int64_t p = 0; p < np; p++)
+                    monos[m * CHUNK + p]
+                    = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
+            }
         }
-        /* monomials are sorted by degree: only those up to top exist in powers */
-        const int64_t nmono = b->nmono[highest] < comp_cnt((int)top) ? b->nmono[highest] : comp_cnt((int)top);
-        for (int64_t m = 0; m < nmono; m++) {
-            const int64_t *pw = b->mpow + 3 * m;
-            SIMD for (int64_t p = 0; p < np; p++)
-                monos[m * CHUNK + p]
-                = powers[0][pw[0]][p] * powers[1][pw[1]][p] * powers[2][pw[2]][p];
-        }
+        const double *restrict rx = rel[0], *restrict ry = rel[1], *restrict rz = rel[2];
+        enum { EXP_CACHE = 16 };
+        double exp_a[EXP_CACHE];
+        double exp_v[EXP_CACHE][CHUNK] __attribute__((aligned(64)));
+        int nexp = 0;
         for (int64_t k = grp; k < end; k++) {
             const int64_t s = shs[k], l = b->lmom[s], cart = l == 2 && b->cartd;
             const int64_t nsph = cart ? 6 : 2 * l + 1;
@@ -5698,57 +5696,269 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
                 const double alpha = b->expn[b->prim0[s] + i];
                 if (alpha * near > b->exp_cut)
                     continue;
-                double e[CHUNK] __attribute__((aligned(64)));
-                vexp_neg_r2(np, alpha, r2, e);
-                for (int64_t c = 0; c < ncon; c++) {
-                    double fac = b->coeffs[b->c0[s] + c * nprim + i];
-                    for (int q = 0; q <= order; q++) {
-                        double *restrict rq = radial + (c * nord + q) * CHUNK;
-                        SIMD for (int64_t p = 0; p < np; p++) rq[p] += fac * e[p];
-                        fac *= -2.0 * alpha;
+                double e_loc[CHUNK] __attribute__((aligned(64)));
+                const double *restrict e = NULL;
+                for (int j = 0; j < nexp; j++) {
+                    if (exp_a[j] == alpha) {
+                        e = exp_v[j];
+                        break;
+                    }
+                }
+                if (!e) {
+                    double *dst_e = nexp < EXP_CACHE ? exp_v[nexp] : e_loc;
+                    vexp_neg_r2(np, alpha, r2, dst_e);
+                    if (nexp < EXP_CACHE)
+                        exp_a[nexp++] = alpha;
+                    e = dst_e;
+                }
+                if (order == 1) {
+                    const double m2a = -2.0 * alpha;
+                    for (int64_t c = 0; c < ncon; c++) {
+                        const double f0 = b->coeffs[b->c0[s] + c * nprim + i];
+                        const double f1 = f0 * m2a;
+                        double *restrict rq0 = radial + (c * 2) * CHUNK;
+                        double *restrict rq1 = rq0 + CHUNK;
+                        SIMD for (int64_t p = 0; p < np; p++) {
+                            const double ep = e[p];
+                            rq0[p] += f0 * ep;
+                            rq1[p] += f1 * ep;
+                        }
+                    }
+                } else {
+                    for (int64_t c = 0; c < ncon; c++) {
+                        double fac = b->coeffs[b->c0[s] + c * nprim + i];
+                        for (int q = 0; q <= order; q++) {
+                            double *restrict rq = radial + (c * nord + q) * CHUNK;
+                            SIMD for (int64_t p = 0; p < np; p++) rq[p] += fac * e[p];
+                            fac *= -2.0 * alpha;
+                        }
                     }
                 }
             }
-            for (int64_t c = 0; c < ncon; c++) {
-                const double *rc_base = radial + c * nord * CHUNK;
-                for (int64_t row = 0; row < nrows; row++) {
-                    const int64_t comp = row / nsph, f = col + c * nsph + row % nsph;
-                    double *restrict out = phi + comp * cs + f * fs;
-                    const int64_t h0 = b->term0[row0 + row], last = b->term0[row0 + row + 1];
-                    const int64_t nt = last - h0;
-                    if (nt == 0) {
-                        memset(out, 0, (size_t)np * sizeof(double));
-                    } else if (nt == 1) {
-                        const double w0 = b->term_c[h0];
-                        const double *restrict m0 = monos + b->term_mono[h0] * CHUNK;
-                        const double *restrict r0 = rc_base + b->term_nr[h0] * CHUNK;
-                        SIMD for (int64_t p = 0; p < np; p++) out[p] = w0 * m0[p] * r0[p];
-                    } else if (nt == 2) {
-                        const double w0 = b->term_c[h0], w1 = b->term_c[h0 + 1];
-                        const double *restrict m0 = monos + b->term_mono[h0] * CHUNK;
-                        const double *restrict m1 = monos + b->term_mono[h0 + 1] * CHUNK;
-                        const double *restrict r0 = rc_base + b->term_nr[h0] * CHUNK;
-                        const double *restrict r1 = rc_base + b->term_nr[h0 + 1] * CHUNK;
-                        SIMD for (int64_t p = 0; p < np; p++) out[p] = w0 * m0[p] * r0[p] + w1 * m1[p] * r1[p];
-                    } else if (nt == 3) {
-                        const double w0 = b->term_c[h0], w1 = b->term_c[h0 + 1], w2 = b->term_c[h0 + 2];
-                        const double *restrict m0 = monos + b->term_mono[h0] * CHUNK;
-                        const double *restrict m1 = monos + b->term_mono[h0 + 1] * CHUNK;
-                        const double *restrict m2 = monos + b->term_mono[h0 + 2] * CHUNK;
-                        const double *restrict r0 = rc_base + b->term_nr[h0] * CHUNK;
-                        const double *restrict r1 = rc_base + b->term_nr[h0 + 1] * CHUNK;
-                        const double *restrict r2p = rc_base + b->term_nr[h0 + 2] * CHUNK;
-                        SIMD for (int64_t p = 0; p < np; p++)
-                            out[p] = w0 * m0[p] * r0[p] + w1 * m1[p] * r1[p] + w2 * m2[p] * r2p[p];
+            if (order <= 1 && l == 0) {
+                const double c0 = b->term_c[b->term0[row0]];
+                for (int64_t c = 0; c < ncon; c++) {
+                    const double *restrict r0 = radial + c * nord * CHUNK;
+                    const int64_t f = col + c;
+                    double *restrict o0 = phi + f * fs;
+                    if (order == 0) {
+                        SIMD for (int64_t p = 0; p < np; p++) o0[p] = c0 * r0[p];
                     } else {
-                        for (int64_t t = h0; t < last; t++) {
-                            const double w = b->term_c[t];
-                            const double *restrict m = monos + b->term_mono[t] * CHUNK;
-                            const double *restrict rr = rc_base + b->term_nr[t] * CHUNK;
-                            if (t == h0) {
-                                SIMD for (int64_t p = 0; p < np; p++) out[p] = w * m[p] * rr[p];
-                            } else {
-                                SIMD for (int64_t p = 0; p < np; p++) out[p] += w * m[p] * rr[p];
+                        const double *restrict r1 = r0 + CHUNK;
+                        double *restrict ox = o0 + cs, *restrict oy = ox + cs, *restrict oz = oy + cs;
+                        SIMD for (int64_t p = 0; p < np; p++) {
+                            const double v1 = c0 * r1[p];
+                            o0[p] = c0 * r0[p];
+                            ox[p] = rx[p] * v1;
+                            oy[p] = ry[p] * v1;
+                            oz[p] = rz[p] * v1;
+                        }
+                    }
+                }
+            } else if (order <= 1 && l == 1) {
+                const double c0 = b->term_c[b->term0[row0]];
+                for (int64_t c = 0; c < ncon; c++) {
+                    const double *restrict r0 = radial + c * nord * CHUNK;
+                    const int64_t f = col + c * 3;
+                    double *restrict p0 = phi + f * fs, *restrict p1 = p0 + fs, *restrict p2 = p1 + fs;
+                    if (order == 0) {
+                        SIMD for (int64_t p = 0; p < np; p++) {
+                            const double v0 = c0 * r0[p];
+                            p0[p] = rx[p] * v0;
+                            p1[p] = ry[p] * v0;
+                            p2[p] = rz[p] * v0;
+                        }
+                    } else {
+                        const double *restrict r1 = r0 + CHUNK;
+                        double *restrict x0 = p0 + cs, *restrict x1 = p1 + cs, *restrict x2 = p2 + cs;
+                        double *restrict y0 = x0 + cs, *restrict y1 = x1 + cs, *restrict y2 = x2 + cs;
+                        double *restrict z0 = y0 + cs, *restrict z1 = y1 + cs, *restrict z2 = y2 + cs;
+                        SIMD for (int64_t p = 0; p < np; p++) {
+                            const double x = rx[p], y = ry[p], z = rz[p];
+                            const double v0 = c0 * r0[p], v1 = c0 * r1[p];
+                            const double xv1 = x * v1, yv1 = y * v1, zv1 = z * v1;
+                            const double xy = y * xv1, xz = z * xv1, yz = z * yv1;
+                            p0[p] = x * v0; p1[p] = y * v0; p2[p] = z * v0;
+                            x0[p] = v0 + x * xv1; x1[p] = xy; x2[p] = xz;
+                            y0[p] = xy; y1[p] = v0 + y * yv1; y2[p] = yz;
+                            z0[p] = xz; z1[p] = yz; z2[p] = v0 + z * zv1;
+                        }
+                    }
+                }
+            } else if (order <= 1 && l == 2 && !cart) {
+                const double c_xy = b->term_c[b->term0[row0]];
+                const double c_z2 = b->term_c[b->term0[row0 + 2] + 2];
+                const double c_z2h = -0.5 * c_z2;
+                const double c_x2 = 0.5 * c_xy;
+                for (int64_t c = 0; c < ncon; c++) {
+                    const double *restrict r0 = radial + c * nord * CHUNK;
+                    const int64_t f = col + c * 5;
+                    double *restrict d0 = phi + f * fs, *restrict d1 = d0 + fs, *restrict d2 = d1 + fs;
+                    double *restrict d3 = d2 + fs, *restrict d4 = d3 + fs;
+                    if (order == 0) {
+                        SIMD for (int64_t p = 0; p < np; p++) {
+                            const double x = rx[p], y = ry[p], z = rz[p], v0 = r0[p];
+                            const double xx = x * x, yy = y * y, zz = z * z;
+                            const double cxy0 = c_xy * v0;
+                            d0[p] = cxy0 * x * y;
+                            d1[p] = cxy0 * y * z;
+                            d2[p] = (c_z2h * (xx + yy) + c_z2 * zz) * v0;
+                            d3[p] = cxy0 * x * z;
+                            d4[p] = c_x2 * (xx - yy) * v0;
+                        }
+                    } else {
+                        const double *restrict r1 = r0 + CHUNK;
+                        double *restrict dx0 = d0 + cs, *restrict dx1 = d1 + cs, *restrict dx2 = d2 + cs, *restrict dx3 = d3 + cs, *restrict dx4 = d4 + cs;
+                        double *restrict dy0 = dx0 + cs, *restrict dy1 = dx1 + cs, *restrict dy2 = dx2 + cs, *restrict dy3 = dx3 + cs, *restrict dy4 = dx4 + cs;
+                        double *restrict dz0 = dy0 + cs, *restrict dz1 = dy1 + cs, *restrict dz2 = dy2 + cs, *restrict dz3 = dy3 + cs, *restrict dz4 = dy4 + cs;
+                        SIMD for (int64_t p = 0; p < np; p++) {
+                            const double x = rx[p], y = ry[p], z = rz[p];
+                            const double v0 = r0[p], v1 = r1[p];
+                            const double xx = x * x, yy = y * y, zz = z * z;
+                            const double xy = x * y, yz = y * z, xz = x * z;
+                            const double q2 = c_z2h * (xx + yy) + c_z2 * zz;
+                            const double q4 = c_x2 * (xx - yy);
+                            const double cxy0 = c_xy * v0, cxy1 = c_xy * v1;
+                            const double xyz1 = cxy1 * xy * z;
+                            const double q2_1 = q2 * v1, q4_1 = q4 * v1;
+                            d0[p] = cxy0 * xy;
+                            d1[p] = cxy0 * yz;
+                            d2[p] = q2 * v0;
+                            d3[p] = cxy0 * xz;
+                            d4[p] = q4 * v0;
+                            dx0[p] = cxy0 * y + cxy1 * xx * y;
+                            dx1[p] = xyz1;
+                            dx2[p] = -c_z2 * x * v0 + x * q2_1;
+                            dx3[p] = cxy0 * z + cxy1 * xx * z;
+                            dx4[p] = cxy0 * x + x * q4_1;
+                            dy0[p] = cxy0 * x + cxy1 * x * yy;
+                            dy1[p] = cxy0 * z + cxy1 * yy * z;
+                            dy2[p] = -c_z2 * y * v0 + y * q2_1;
+                            dy3[p] = xyz1;
+                            dy4[p] = -cxy0 * y + y * q4_1;
+                            dz0[p] = xyz1;
+                            dz1[p] = cxy0 * y + cxy1 * y * zz;
+                            dz2[p] = 2.0 * c_z2 * z * v0 + z * q2_1;
+                            dz3[p] = cxy0 * x + cxy1 * x * zz;
+                            dz4[p] = z * q4_1;
+                        }
+                    }
+                }
+            } else if (order <= 1 && l == 3) {
+                const double c0 = b->term_c[b->term0[row0 + 6]];
+                const double c1 = b->term_c[b->term0[row0 + 1]];
+                const double c2 = b->term_c[b->term0[row0 + 2] + 2];
+                const double c3 = b->term_c[b->term0[row0 + 3] + 2];
+                const double c1h = 0.5 * c1;
+                for (int64_t c = 0; c < ncon; c++) {
+                    const double *restrict r0 = radial + c * nord * CHUNK;
+                    const int64_t f = col + c * 7;
+                    double *restrict f0 = phi + f * fs, *restrict f1 = f0 + fs, *restrict f2 = f1 + fs;
+                    double *restrict f3 = f2 + fs, *restrict f4 = f3 + fs, *restrict f5 = f4 + fs, *restrict f6 = f5 + fs;
+                    if (order == 0) {
+                        SIMD for (int64_t p = 0; p < np; p++) {
+                            const double x = rx[p], y = ry[p], z = rz[p], v0 = r0[p];
+                            const double xx = x * x, yy = y * y, zz = z * z, r2xy = xx + yy;
+                            const double q2 = c2 * (zz - 0.25 * r2xy);
+                            f0[p] = c0 * y * (3.0 * xx - yy) * v0;
+                            f1[p] = c1 * x * y * z * v0;
+                            f2[p] = q2 * y * v0;
+                            f3[p] = c3 * z * (zz - 1.5 * r2xy) * v0;
+                            f4[p] = q2 * x * v0;
+                            f5[p] = c1h * z * (xx - yy) * v0;
+                            f6[p] = c0 * x * (xx - 3.0 * yy) * v0;
+                        }
+                    } else {
+                        const double *restrict r1 = r0 + CHUNK;
+                        double *restrict x0 = f0 + cs, *restrict x1 = f1 + cs, *restrict x2 = f2 + cs, *restrict x3 = f3 + cs;
+                        double *restrict x4 = f4 + cs, *restrict x5 = f5 + cs, *restrict x6 = f6 + cs;
+                        double *restrict y0 = x0 + cs, *restrict y1 = x1 + cs, *restrict y2 = x2 + cs, *restrict y3 = x3 + cs;
+                        double *restrict y4 = x4 + cs, *restrict y5 = x5 + cs, *restrict y6 = x6 + cs;
+                        double *restrict z0 = y0 + cs, *restrict z1 = y1 + cs, *restrict z2 = y2 + cs, *restrict z3 = y3 + cs;
+                        double *restrict z4 = y4 + cs, *restrict z5 = y5 + cs, *restrict z6 = y6 + cs;
+                        SIMD for (int64_t p = 0; p < np; p++) {
+                            const double x = rx[p], y = ry[p], z = rz[p];
+                            const double v0 = r0[p], v1 = r1[p];
+                            const double xx = x * x, yy = y * y, zz = z * z, r2xy = xx + yy;
+                            const double xy = x * y, yz = y * z, xz = x * z;
+                            const double p0 = c0 * y * (3.0 * xx - yy);
+                            const double p1 = c1 * xy * z;
+                            const double q2 = c2 * (zz - 0.25 * r2xy);
+                            const double p2 = q2 * y;
+                            const double p3 = c3 * z * (zz - 1.5 * r2xy);
+                            const double p4 = q2 * x;
+                            const double p5 = c1h * z * (xx - yy);
+                            const double p6 = c0 * x * (xx - 3.0 * yy);
+                            f0[p] = p0 * v0; f1[p] = p1 * v0; f2[p] = p2 * v0; f3[p] = p3 * v0;
+                            f4[p] = p4 * v0; f5[p] = p5 * v0; f6[p] = p6 * v0;
+                            const double xv1 = x * v1, yv1 = y * v1, zv1 = z * v1;
+                            const double c0v0 = c0 * v0, c1v0 = c1 * v0, c2v0 = c2 * v0, c3v0 = c3 * v0;
+                            x0[p] = 6.0 * c0v0 * xy + p0 * xv1;
+                            x1[p] = c1v0 * yz + p1 * xv1;
+                            x2[p] = -0.5 * c2v0 * xy + p2 * xv1;
+                            x3[p] = -3.0 * c3v0 * xz + p3 * xv1;
+                            x4[p] = (q2 - 0.5 * c2 * xx) * v0 + p4 * xv1;
+                            x5[p] = c1v0 * xz + p5 * xv1;
+                            x6[p] = 3.0 * c0v0 * (xx - yy) + p6 * xv1;
+                            y0[p] = 3.0 * c0v0 * (xx - yy) + p0 * yv1;
+                            y1[p] = c1v0 * xz + p1 * yv1;
+                            y2[p] = (q2 - 0.5 * c2 * yy) * v0 + p2 * yv1;
+                            y3[p] = -3.0 * c3v0 * yz + p3 * yv1;
+                            y4[p] = -0.5 * c2v0 * xy + p4 * yv1;
+                            y5[p] = -c1v0 * yz + p5 * yv1;
+                            y6[p] = -6.0 * c0v0 * xy + p6 * yv1;
+                            z0[p] = p0 * zv1;
+                            z1[p] = c1v0 * xy + p1 * zv1;
+                            z2[p] = 2.0 * c2v0 * yz + p2 * zv1;
+                            z3[p] = c3v0 * (3.0 * zz - 1.5 * r2xy) + p3 * zv1;
+                            z4[p] = 2.0 * c2v0 * xz + p4 * zv1;
+                            z5[p] = c1h * (xx - yy) * v0 + p5 * zv1;
+                            z6[p] = p6 * zv1;
+                        }
+                    }
+                }
+            } else {
+                for (int64_t c = 0; c < ncon; c++) {
+                    const double *rc_base = radial + c * nord * CHUNK;
+                    for (int64_t row = 0; row < nrows; row++) {
+                        const int64_t comp = row / nsph, f = col + c * nsph + row % nsph;
+                        double *restrict out = phi + comp * cs + f * fs;
+                        const int64_t h0 = b->term0[row0 + row], last = b->term0[row0 + row + 1];
+                        const int64_t nt = last - h0;
+                        if (nt == 0) {
+                            memset(out, 0, (size_t)np * sizeof(double));
+                        } else if (nt == 1) {
+                            const double w0 = b->term_c[h0];
+                            const double *restrict m0 = monos + b->term_mono[h0] * CHUNK;
+                            const double *restrict r0 = rc_base + b->term_nr[h0] * CHUNK;
+                            SIMD for (int64_t p = 0; p < np; p++) out[p] = w0 * m0[p] * r0[p];
+                        } else if (nt == 2) {
+                            const double w0 = b->term_c[h0], w1 = b->term_c[h0 + 1];
+                            const double *restrict m0 = monos + b->term_mono[h0] * CHUNK;
+                            const double *restrict m1 = monos + b->term_mono[h0 + 1] * CHUNK;
+                            const double *restrict r0 = rc_base + b->term_nr[h0] * CHUNK;
+                            const double *restrict r1 = rc_base + b->term_nr[h0 + 1] * CHUNK;
+                            SIMD for (int64_t p = 0; p < np; p++) out[p] = w0 * m0[p] * r0[p] + w1 * m1[p] * r1[p];
+                        } else if (nt == 3) {
+                            const double w0 = b->term_c[h0], w1 = b->term_c[h0 + 1], w2 = b->term_c[h0 + 2];
+                            const double *restrict m0 = monos + b->term_mono[h0] * CHUNK;
+                            const double *restrict m1 = monos + b->term_mono[h0 + 1] * CHUNK;
+                            const double *restrict m2 = monos + b->term_mono[h0 + 2] * CHUNK;
+                            const double *restrict r0 = rc_base + b->term_nr[h0] * CHUNK;
+                            const double *restrict r1 = rc_base + b->term_nr[h0 + 1] * CHUNK;
+                            const double *restrict r2p = rc_base + b->term_nr[h0 + 2] * CHUNK;
+                            SIMD for (int64_t p = 0; p < np; p++)
+                                out[p] = w0 * m0[p] * r0[p] + w1 * m1[p] * r1[p] + w2 * m2[p] * r2p[p];
+                        } else {
+                            const double w0 = b->term_c[h0];
+                            const double *restrict m0 = monos + b->term_mono[h0] * CHUNK;
+                            const double *restrict r0 = rc_base + b->term_nr[h0] * CHUNK;
+                            SIMD for (int64_t p = 0; p < np; p++) out[p] = w0 * m0[p] * r0[p];
+                            for (int64_t h = h0 + 1; h < last; h++) {
+                                const double w = b->term_c[h];
+                                const double *restrict mv = monos + b->term_mono[h] * CHUNK;
+                                const double *restrict rv = rc_base + b->term_nr[h] * CHUNK;
+                                SIMD for (int64_t p = 0; p < np; p++) out[p] += w * mv[p] * rv[p];
                             }
                         }
                     }
@@ -5759,7 +5969,6 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
         grp = end;
     }
 }
-
 /* Pair sum of the VV10 nonlocal correlation kernel. */
 
 typedef struct {

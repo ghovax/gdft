@@ -16,13 +16,34 @@ typedef struct {
 static const double _GRID_WT_CUT = 1e-12;
 static const double _GRID_AO_CUT = 1e-10;
 
-static inline uint32_t spread3(uint32_t a) {
-    uint32_t x = a & 0x3ffu;
-    x = (x | (x << 16)) & 0x030000ffu;
-    x = (x | (x << 8)) & 0x0300f00fu;
-    x = (x | (x << 4)) & 0x030c30c3u;
-    x = (x | (x << 2)) & 0x09249249u;
-    return x;
+/* 30-bit 3D Hilbert curve index (Skilling, 10 bits per axis) for compact spatial grid blocks. */
+static inline uint32_t hilbert3d(uint32_t x, uint32_t y, uint32_t z) {
+    uint32_t c[3] = { x, y, z };
+    for (uint32_t q = 1u << 9; q > 1u; q >>= 1) {
+        const uint32_t p = q - 1u;
+        for (int i = 0; i < 3; i++) {
+            if (c[i] & q)
+                c[0] ^= p;
+            else {
+                const uint32_t t = (c[0] ^ c[i]) & p;
+                c[0] ^= t;
+                c[i] ^= t;
+            }
+        }
+    }
+    c[1] ^= c[0];
+    c[2] ^= c[1];
+    uint32_t t = 0u;
+    for (uint32_t q = 1u << 9; q > 1u; q >>= 1)
+        if (c[2] & q)
+            t ^= q - 1u;
+    c[0] ^= t;
+    c[1] ^= t;
+    c[2] ^= t;
+    uint32_t code = 0u;
+    for (int b = 9; b >= 0; b--)
+        code = (code << 3) | (((c[0] >> b) & 1u) << 2) | (((c[1] >> b) & 1u) << 1) | ((c[2] >> b) & 1u);
+    return code;
 }
 
 /* Parallel stable 3-pass LSD radix sort over 30-bit Morton codes; returns whichever buffer holds the result. */
@@ -313,7 +334,7 @@ gdft_tid();
                 const uint32_t ix = fx <= 0.0 ? 0u : fx >= 1023.0 ? 1023u : (uint32_t)fx;
                 const uint32_t iy = fy <= 0.0 ? 0u : fy >= 1023.0 ? 1023u : (uint32_t)fy;
                 const uint32_t iz = fz <= 0.0 ? 0u : fz >= 1023.0 ? 1023u : (uint32_t)fz;
-                items[dst].code = (spread3(ix) << 2) | (spread3(iy) << 1) | spread3(iz);
+                items[dst].code = hilbert3d(ix, iy, iz);
                 items[dst].idx = (int32_t)dst;
                 dst++;
             }
