@@ -148,6 +148,90 @@ typedef struct {
 int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     double tcut_pno, double tcut_pairs, double *e_corr_out, double *grad);
 
+/**
+ * @brief Options controlling local pair-natural-orbital truncation in DLPNO-CCSD and DLPNO-CCSD(T).
+ */
+typedef struct {
+    double t_cut_pno;   /**< PNO occupation threshold (default 3.33e-7; TightPNO 1.0e-7). */
+    double t_cut_pairs; /**< Strong-pair MP2 energy threshold in Hartree (default 1.0e-4). */
+    int max_iter;       /**< Maximum CCSD amplitude iterations (default 100). */
+    double conv;        /**< Amplitude residual convergence tolerance in Hartree (default 1.0e-7). */
+} gdft_dlpno_cc_opts;
+
+/**
+ * @brief Diagnostics returned by `gdft_dlpno_cc_run`.
+ */
+typedef struct {
+    double e_ccsd;        /**< DLPNO-CCSD correlation energy in Hartree (including weak-pair and PNO corrections). */
+    double e_triples;     /**< Perturbative (T) correlation energy in Hartree (0 when triples == 0). */
+    double e_corr;        /**< Total correlation energy (`e_ccsd + e_triples`) in Hartree. */
+    double e_weak;        /**< Weak-pair semi-canonical MP2 correlation energy in Hartree. */
+    double e_pno_corr;    /**< Semi-canonical MP2 PNO truncation correction in Hartree. */
+    double avg_pno;       /**< Mean number of retained PNOs per strong pair. */
+    int64_t n_pairs_tot;  /**< Total unique occupied pairs `o * (o + 1) / 2`. */
+    int64_t n_pairs_str;  /**< Number of strong pairs treated at CCSD level. */
+    int64_t n_pairs_weak; /**< Number of weak pairs treated at MP2 level. */
+    int iters;            /**< Number of CCSD iterations performed. */
+} gdft_dlpno_cc_stats;
+
+/**
+ * @brief Run closed-shell DLPNO-CCSD or DLPNO-CCSD(T) in pure C11 float64.
+ *
+ * Localizes active occupied orbitals via Foster-Boys, screens weak pairs via semi-canonical MP2,
+ * constructs pair natural orbitals (PNOs) for strong pairs, solves PNO-projected CCSD equations
+ * with DIIS, and optionally evaluates perturbative `(T)` triples.
+ *
+ * @param[in] w Converged closed-shell SCF wavefunction with density-fitting integrals.
+ * @param[in] job Job configuration providing BLAS/libcint tables, thread count, and frozen core.
+ * @param[in] m Molecular geometry and basis definition.
+ * @param[in] triples Non-zero to evaluate perturbative `(T)` triples in addition to DLPNO-CCSD.
+ * @param[in] opts Optional PNO truncation and convergence options (NULL selects defaults).
+ * @param[out] e_corr Output total correlation energy in Hartree.
+ * @param[out] stats Optional diagnostics struct (may be NULL).
+ * @return 0 on success, or non-zero on invalid arguments or solver failure.
+ */
+int gdft_dlpno_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int triples,
+    const gdft_dlpno_cc_opts *opts, double *e_corr, gdft_dlpno_cc_stats *stats);
+
+/**
+ * @brief Run closed-shell SCF followed by DLPNO-CCSD or DLPNO-CCSD(T) from a configured `gdft_job`.
+ *
+ * @param[in] job Configured closed-shell job (atoms, basis, auxiliary basis, BLAS/libcint tables).
+ * @param[in] triples Non-zero to evaluate perturbative `(T)` triples in addition to DLPNO-CCSD.
+ * @param[in] opts Optional PNO truncation and convergence options (NULL selects defaults).
+ * @param[out] e_hf Output Hartree-Fock total energy in Hartree (may be NULL).
+ * @param[out] e_corr Output DLPNO-CCSD or DLPNO-CCSD(T) correlation energy in Hartree.
+ * @param[out] stats Optional diagnostics struct (may be NULL).
+ * @return 0 on success, or non-zero on SCF or coupled-cluster failure.
+ */
+int gdft_dlpno_cc_sp(const gdft_job *job, int triples, const gdft_dlpno_cc_opts *opts,
+    double *e_hf, double *e_corr, gdft_dlpno_cc_stats *stats);
+
+/**
+ * @brief Run closed-shell DLPNO-CCSD or DLPNO-CCSD(T) directly from canonical MO density-fitting tensors and an occupied localization matrix.
+ *
+ * @param[in] bl Pointer to `gdft_blas` dispatch table (`dgemm`, `dsyrk`, `dsyevd`).
+ * @param[in] nth Number of OpenMP threads.
+ * @param[in] o Number of active occupied orbitals.
+ * @param[in] v Number of active virtual orbitals.
+ * @param[in] nfit Number of density-fitting auxiliary functions.
+ * @param[in] b_oo_can Canonical occupied-occupied DF tensor, shape `(nfit, o, o)` row-major.
+ * @param[in] b_ov_can Canonical occupied-virtual DF tensor, shape `(nfit, o, v)` row-major.
+ * @param[in] b_vv Canonical virtual-virtual DF tensor, shape `(nfit, v, v)` row-major.
+ * @param[in] u_occ Unitary localization matrix `L = C_occ * U`, shape `(o, o)` row-major (NULL uses identity).
+ * @param[in] eps_o Canonical occupied orbital energies in Hartree, length `o`.
+ * @param[in] eps_v Canonical virtual orbital energies in Hartree, length `v`.
+ * @param[in] triples Non-zero to evaluate perturbative `(T)` triples.
+ * @param[in] opts Optional PNO truncation and convergence options (NULL selects defaults).
+ * @param[out] e_corr Output total correlation energy in Hartree.
+ * @param[out] stats Optional diagnostics struct (may be NULL).
+ * @return 0 on success, or non-zero on invalid arguments or solver failure.
+ */
+int gdft_dlpno_cc_mo(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfit,
+    const double *b_oo_can, const double *b_ov_can, const double *b_vv,
+    const double *u_occ, const double *eps_o, const double *eps_v,
+    int triples, const gdft_dlpno_cc_opts *opts, double *e_corr, gdft_dlpno_cc_stats *stats);
+
 
 /* Helper to convert CPU float64 <-> GPU Metal/MPS FP32 staging buffers (hardware FP32 boundary). */
 static inline void gdft_posthf_d2f(const double *src, void *dst, size_t n) {

@@ -64,6 +64,10 @@ static int64_t smap_bsearch(const int64_t *arr, int64_t n, int64_t key) {
     return -1;
 }
 
+static inline const gdft_dfit *smap_dfit(const gdft_wfn *w) {
+    return (w && w->df_ri.offs && w->df_ri.naux > 0) ? &w->df_ri : &w->df;
+}
+
 static int smap_cmp_i64(const void *a, const void *b) {
     const int64_t va = *(const int64_t *)a, vb = *(const int64_t *)b;
     return (va > vb) - (va < vb);
@@ -177,13 +181,14 @@ static inline void smap_cell_coords(const smap_cells *c, const double *r, int64_
 int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const double *lmo_ao, const double *pao_ao, const int *pao_atm, const double *ovlp,
     int64_t o, int64_t npao, double t_cut_do, double t_cut_mkn) {
+    const gdft_dfit *df = smap_dfit(w);
     GDFT_SPAN_FN("local");
     (void)pao_ao;
     if (!sm || !w || !job || !m || !lmo_ao || !pao_atm || !ovlp || !job->ci || !job->ci->eri2c || !job->ci->eri3c)
         return -1;
     memset(sm, 0, sizeof(*sm));
     const int64_t n = m->nao, nbas = m->nbas;
-    const int64_t naux_sh = w->df.nsh - nbas;
+    const int64_t naux_sh = df->nsh - nbas;
     const int natm = m->natm;
     if (naux_sh <= 0 || o <= 0)
         return -1;
@@ -193,7 +198,7 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     sm->npao = npao;
     sm->nbas = nbas;
     sm->naux_sh = naux_sh;
-    sm->naux = w->df.naux;
+    sm->naux = df->naux;
     sm->natm = natm;
 
     sm->aux_sh_atm = malloc((size_t)naux_sh * sizeof(int));
@@ -202,7 +207,7 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         return -1;
     }
     for (int64_t q = 0; q < naux_sh; q++)
-        sm->aux_sh_atm[q] = w->df.bas[(nbas + q) * BAS_SLOTS + ATOM_OF];
+        sm->aux_sh_atm[q] = df->bas[(nbas + q) * BAS_SLOTS + ATOM_OF];
 
     const gdft_mark mark = gdft_arena_mark();
 
@@ -561,13 +566,13 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     }
 
     if (job->ci->opt_eri3c)
-        job->ci->opt_eri3c(&sm->opt_3c, (int *)m->atm, m->natm, w->df.bas, (int)w->df.nsh, w->df.env);
-    sm->w2 = gdft_query_work(job->ci->eri2c, 2, (int *)m->atm, m->natm, w->df.bas, w->df.nsh, w->df.env);
-    sm->w3 = gdft_query_work(job->ci->eri3c, 3, (int *)m->atm, m->natm, w->df.bas, w->df.nsh, w->df.env);
+        job->ci->opt_eri3c(&sm->opt_3c, (int *)m->atm, m->natm, df->bas, (int)df->nsh, df->env);
+    sm->w2 = gdft_query_work(job->ci->eri2c, 2, (int *)m->atm, m->natm, df->bas, df->nsh, df->env);
+    sm->w3 = gdft_query_work(job->ci->eri3c, 3, (int *)m->atm, m->natm, df->bas, df->nsh, df->env);
 
     int64_t max_sh_fn = 1;
-    for (int64_t s = 0; s < w->df.nsh; s++) {
-        const int64_t d = w->df.offs[s + 1] - w->df.offs[s];
+    for (int64_t s = 0; s < df->nsh; s++) {
+        const int64_t d = df->offs[s + 1] - df->offs[s];
         if (d > max_sh_fn)
             max_sh_fn = d;
     }
@@ -673,7 +678,7 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         for (int64_t k = sm->aux_sh_off[i]; k < sm->aux_sh_off[i + 1]; k++) {
             gaux_off[k] = n_aux_fn_i;
             const int64_t sp = sm->aux_sh_idx[k];
-            n_aux_fn_i += w->df.offs[sp + 1] - w->df.offs[sp];
+            n_aux_fn_i += df->offs[sp + 1] - df->offs[sp];
         }
         const int64_t fn_i = sm->ext_fn_cnt[i] > 0 ? sm->ext_fn_cnt[i] : 1;
         const int64_t af_i = n_aux_fn_i > 0 ? n_aux_fn_i : 1;
@@ -713,9 +718,9 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
 
     /* Single O(N) parallel pass over aux shells to populate local g_lmo[i] */
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
-    if (full_domain && !w->df.mf.rm12) {
+    if (!full_domain || !df->mf.rm12) {
         const int64_t naux = sm->naux;
-        const int64_t aux0 = w->df.offs[nbas];
+        const int64_t aux0 = df->offs[nbas];
         sm->v2c = calloc((size_t)(naux * naux), sizeof(double));
         if (!sm->v2c) {
             gdft_arena_free(mark);
@@ -729,12 +734,12 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
 #pragma omp for schedule(dynamic, 2)
             for (int64_t a = 0; a < naux_sh; a++) {
                 const int64_t sa = nbas + a;
-                const int64_t oa = w->df.offs[sa] - aux0, da = w->df.offs[sa + 1] - w->df.offs[sa];
+                const int64_t oa = df->offs[sa] - aux0, da = df->offs[sa + 1] - df->offs[sa];
                 for (int64_t b = a; b < naux_sh; b++) {
                     const int64_t sb = nbas + b;
-                    const int64_t ob = w->df.offs[sb] - aux0, db = w->df.offs[sb + 1] - w->df.offs[sb];
+                    const int64_t ob = df->offs[sb] - aux0, db = df->offs[sb + 1] - df->offs[sb];
                     int shs[2] = { (int)sa, (int)sb };
-                    smap_intg(job->ci->eri2c, b2, shs, m, &w->df, NULL, w2);
+                    smap_intg(job->ci->eri2c, b2, shs, m, df, NULL, w2);
                     for (int64_t kb = 0; kb < db; kb++)
                         for (int64_t ka = 0; ka < da; ka++) {
                             const double val = b2[kb * da + ka];
@@ -758,7 +763,7 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
             if (qa0 == qa1)
                 continue;
             const int64_t sp = nbas + q;
-            const int64_t dp = w->df.offs[sp + 1] - w->df.offs[sp];
+            const int64_t dp = df->offs[sp + 1] - df->offs[sp];
 
             int64_t n_act_s1 = 0;
             for (int64_t a = qa0; a < qa1; a++) {
@@ -781,7 +786,7 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
                         continue;
                     const int64_t o2 = m->ao_offs[s2], d2 = m->ao_offs[s2 + 1] - o2;
                     int shs[3] = { (int)s1, (int)s2, (int)sp };
-                    if (!smap_intg(job->ci->eri3c, b3, shs, m, &w->df, sm->opt_3c, w3))
+                    if (!smap_intg(job->ci->eri3c, b3, shs, m, df, sm->opt_3c, w3))
                         continue;
                     for (int64_t a = qa0; a < qa1; a++) {
                         const int64_t i = ql_lmo[a];
@@ -857,13 +862,14 @@ void gdft_smap_free(gdft_smap *sm, const gdft_job *job) {
 
 static int smap_factor_local_metric(const gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const int64_t *aux_sh, int64_t n_aux_sh, double *rm12_out, int64_t *n_aux_fn_out, int64_t *nfit_out) {
+    const gdft_dfit *df = smap_dfit(w);
     int64_t n_aux_fn = 0;
     const gdft_mark mark = gdft_arena_mark();
     int64_t *loc_off = gdft_take((size_t)(n_aux_sh + 1) * sizeof(int64_t));
     for (int64_t a = 0; a < n_aux_sh; a++) {
         loc_off[a] = n_aux_fn;
         const int64_t sh = aux_sh[a];
-        n_aux_fn += w->df.offs[sh + 1] - w->df.offs[sh];
+        n_aux_fn += df->offs[sh + 1] - df->offs[sh];
     }
     loc_off[n_aux_sh] = n_aux_fn;
     *n_aux_fn_out = n_aux_fn;
@@ -873,27 +879,58 @@ static int smap_factor_local_metric(const gdft_smap *sm, const gdft_wfn *w, cons
         return 0;
     }
 
+    if (n_aux_sh == sm->naux_sh && n_aux_fn == sm->naux && df->mf.rm12 && df->nfit > 0) {
+        const int64_t nfit = df->nfit;
+        memcpy(rm12_out, df->mf.rm12, (size_t)(n_aux_fn * nfit) * sizeof(double));
+        gdft_arena_free(mark);
+        *nfit_out = nfit;
+        return 0;
+    }
     double *v_loc = gdft_take_zeros((size_t)(n_aux_fn * n_aux_fn) * sizeof(double));
     if (!v_loc) {
         gdft_arena_free(mark);
         return -1;
     }
-    const int64_t max_sh_fn = sm->ext_sh_pos ? sm->ext_sh_pos[_SM_HDR_MAX_SH_FN] : 16;
-    double *b2 = gdft_scr(0, (size_t)(max_sh_fn * max_sh_fn) * sizeof(double));
-    double *w2 = sm->w2 > 0 ? gdft_scr(1, (size_t)sm->w2 * sizeof(double)) : NULL;
-    for (int64_t a = 0; a < n_aux_sh; a++) {
-        const int64_t sa = aux_sh[a];
-        const int64_t da = loc_off[a + 1] - loc_off[a], oa = loc_off[a];
-        for (int64_t b = a; b < n_aux_sh; b++) {
-            const int64_t sb = aux_sh[b];
-            const int64_t db = loc_off[b + 1] - loc_off[b], ob = loc_off[b];
-            int shs[2] = { (int)sa, (int)sb };
-            smap_intg(job->ci->eri2c, b2, shs, m, &w->df, NULL, w2);
-            for (int64_t kb = 0; kb < db; kb++) {
+    if (sm->v2c) {
+        const int64_t naux = sm->naux;
+        const int64_t aux0 = df->offs[sm->nbas];
+        for (int64_t a = 0; a < n_aux_sh; a++) {
+            const int64_t sa = aux_sh[a];
+            const int64_t da = loc_off[a + 1] - loc_off[a], oa = loc_off[a];
+            const int64_t ga = df->offs[sa] - aux0;
+            for (int64_t b = a; b < n_aux_sh; b++) {
+                const int64_t sb = aux_sh[b];
+                const int64_t db = loc_off[b + 1] - loc_off[b], ob = loc_off[b];
+                const int64_t gb = df->offs[sb] - aux0;
                 for (int64_t ka = 0; ka < da; ka++) {
-                    const double val = b2[kb * da + ka];
-                    v_loc[(oa + ka) * n_aux_fn + (ob + kb)] = val;
-                    v_loc[(ob + kb) * n_aux_fn + (oa + ka)] = val;
+                    const double *src_row = sm->v2c + (ga + ka) * naux + gb;
+                    double *dst_row = v_loc + (oa + ka) * n_aux_fn + ob;
+                    for (int64_t kb = 0; kb < db; kb++) {
+                        const double val = src_row[kb];
+                        dst_row[kb] = val;
+                        v_loc[(ob + kb) * n_aux_fn + (oa + ka)] = val;
+                    }
+                }
+            }
+        }
+    } else {
+        const int64_t max_sh_fn = sm->ext_sh_pos ? sm->ext_sh_pos[_SM_HDR_MAX_SH_FN] : 16;
+        double *b2 = gdft_scr(0, (size_t)(max_sh_fn * max_sh_fn) * sizeof(double));
+        double *w2 = sm->w2 > 0 ? gdft_scr(1, (size_t)sm->w2 * sizeof(double)) : NULL;
+        for (int64_t a = 0; a < n_aux_sh; a++) {
+            const int64_t sa = aux_sh[a];
+            const int64_t da = loc_off[a + 1] - loc_off[a], oa = loc_off[a];
+            for (int64_t b = a; b < n_aux_sh; b++) {
+                const int64_t sb = aux_sh[b];
+                const int64_t db = loc_off[b + 1] - loc_off[b], ob = loc_off[b];
+                int shs[2] = { (int)sa, (int)sb };
+                smap_intg(job->ci->eri2c, b2, shs, m, df, NULL, w2);
+                for (int64_t kb = 0; kb < db; kb++) {
+                    for (int64_t ka = 0; ka < da; ka++) {
+                        const double val = b2[kb * da + ka];
+                        v_loc[(oa + ka) * n_aux_fn + (ob + kb)] = val;
+                        v_loc[(ob + kb) * n_aux_fn + (oa + ka)] = val;
+                    }
                 }
             }
         }
@@ -911,6 +948,7 @@ static int smap_factor_local_metric(const gdft_smap *sm, const gdft_wfn *w, cons
 static void smap_eval_aux_lmo_row(const gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     int64_t lmo_id, const double *lmo_vec, int64_t sp, int64_t dp, const int64_t *ao_ij, int64_t n_ao_ij,
     const int64_t *ao_loc_off, int64_t n_ao_fn, double *gn_dst, double *b3, double *w3) {
+    const gdft_dfit *df = smap_dfit(w);
     if (!lmo_vec)
         return;
     const int64_t *lmo_off = sm->ext_sh_pos + sm->ext_sh_pos[_SM_HDR_LMO_OFF];
@@ -925,7 +963,7 @@ static void smap_eval_aux_lmo_row(const gdft_smap *sm, const gdft_wfn *w, const 
                 continue;
             const int64_t d2 = ao_loc_off[ib + 1] - ao_loc_off[ib];
             int shs[3] = { (int)s1, (int)s2, (int)sp };
-            if (!smap_intg(job->ci->eri3c, b3, shs, m, &w->df, sm->opt_3c, w3))
+            if (!smap_intg(job->ci->eri3c, b3, shs, m, df, sm->opt_3c, w3))
                 continue;
             for (int64_t kp = 0; kp < dp; kp++) {
                 const double *bp = b3 + kp * d2 * d1;
@@ -947,6 +985,7 @@ int gdft_smap_pair_b_ov(const gdft_smap *sm, const gdft_wfn *w, const gdft_job *
     const double *c_vir_ao, int64_t n_vloc,
     int64_t *nfit_ij_out, double *b_i_out, double *b_j_out,
     int64_t *aux_sh_buf, int64_t *n_aux_sh_out, double *rm12_out, int64_t *n_aux_fn_out) {
+    const gdft_dfit *df = smap_dfit(w);
     if (!sm || !w || !job || !m || !nfit_ij_out || !n_aux_sh_out || !n_aux_fn_out)
         return -1;
     const gdft_mark mark = gdft_arena_mark();
@@ -961,16 +1000,63 @@ int gdft_smap_pair_b_ov(const gdft_smap *sm, const gdft_wfn *w, const gdft_job *
     *n_aux_sh_out = n_aux_sh;
 
     int64_t n_aux_fn = 0, nfit_ij = 0;
-    if (smap_factor_local_metric(sm, w, job, m, aux_tmp, n_aux_sh, rm12_out, &n_aux_fn, &nfit_ij) != 0) {
-        gdft_arena_free(mark);
-        return -1;
-    }
-    *n_aux_fn_out = n_aux_fn;
-    *nfit_ij_out = nfit_ij;
+    int use_chol = 0;
     if (!b_i_out || !rm12_out || n_vloc <= 0) {
+        if (smap_factor_local_metric(sm, w, job, m, aux_tmp, n_aux_sh, NULL, &n_aux_fn, &nfit_ij) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        *n_aux_fn_out = n_aux_fn;
+        *nfit_ij_out = nfit_ij;
         gdft_arena_free(mark);
         return 0;
     }
+    int64_t *loc_off_m = gdft_take((size_t)(n_aux_sh + 1) * sizeof(int64_t));
+    for (int64_t a = 0; a < n_aux_sh; a++) {
+        loc_off_m[a] = n_aux_fn;
+        const int64_t sh = aux_tmp[a];
+        n_aux_fn += df->offs[sh + 1] - df->offs[sh];
+    }
+    loc_off_m[n_aux_sh] = n_aux_fn;
+    const int full_cached = (n_aux_sh == sm->naux_sh && n_aux_fn == sm->naux && df->mf.rm12 && df->nfit > 0);
+    if (!full_cached && sm->v2c && job->bl->dpotrf && job->bl->dtrsm) {
+        const int64_t naux = sm->naux;
+        const int64_t aux0 = df->offs[sm->nbas];
+        for (int64_t a = 0; a < n_aux_sh; a++) {
+            const int64_t sa = aux_tmp[a];
+            const int64_t da = loc_off_m[a + 1] - loc_off_m[a], oa = loc_off_m[a];
+            const int64_t ga = df->offs[sa] - aux0;
+            for (int64_t b = a; b < n_aux_sh; b++) {
+                const int64_t sb = aux_tmp[b];
+                const int64_t db = loc_off_m[b + 1] - loc_off_m[b], ob = loc_off_m[b];
+                const int64_t gb = df->offs[sb] - aux0;
+                for (int64_t ka = 0; ka < da; ka++) {
+                    const double *src_row = sm->v2c + (ga + ka) * naux + gb;
+                    double *dst_row = rm12_out + (oa + ka) * n_aux_fn + ob;
+                    memcpy(dst_row, src_row, (size_t)db * sizeof(double));
+                    if (b > a) {
+                        for (int64_t kb = 0; kb < db; kb++)
+                            rm12_out[(ob + kb) * n_aux_fn + (oa + ka)] = src_row[kb];
+                    }
+                }
+            }
+        }
+        int64_t info = 0;
+        const int64_t nf_c = n_aux_fn;
+        job->bl->dpotrf("U", &nf_c, rm12_out, &nf_c, &info, 1);
+        if (info == 0) {
+            use_chol = 1;
+            nfit_ij = n_aux_fn;
+        }
+    }
+    if (!use_chol) {
+        if (smap_factor_local_metric(sm, w, job, m, aux_tmp, n_aux_sh, rm12_out, &n_aux_fn, &nfit_ij) != 0) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+    }
+    *n_aux_fn_out = n_aux_fn;
+    *nfit_ij_out = nfit_ij;
 
     const int64_t *ao_i = sm->ao_sh_idx + sm->ao_sh_off[i];
     const int64_t n_ao_i = sm->ao_sh_off[i + 1] - sm->ao_sh_off[i];
@@ -1009,7 +1095,7 @@ int gdft_smap_pair_b_ov(const gdft_smap *sm, const gdft_wfn *w, const gdft_job *
     for (int64_t a = 0; a < n_aux_sh; a++) {
         loc_off[a] = cur;
         const int64_t sh = aux_tmp[a];
-        cur += w->df.offs[sh + 1] - w->df.offs[sh];
+        cur += df->offs[sh + 1] - df->offs[sh];
     }
     loc_off[n_aux_sh] = cur;
 
@@ -1094,18 +1180,35 @@ int gdft_smap_pair_b_ov(const gdft_smap *sm, const gdft_wfn *w, const gdft_job *
     }
 
     /* BLAS-3 transform to local virtuals and apply local metric factor */
-    job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_aux_fn, n_vloc, n_ao_fn, 1.0, gn_i, n_ao_fn, c_loc, n_vloc,
-        0.0, g_i, n_vloc);
-    job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit_ij, n_vloc, n_aux_fn, 1.0, rm12_out, nfit_ij, g_i, n_vloc,
-        0.0, b_i_out, n_vloc);
-    if (b_j_out) {
-        if (i == j)
-            memcpy(b_j_out, b_i_out, (size_t)(nfit_ij * n_vloc) * sizeof(double));
-        else {
-            job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_aux_fn, n_vloc, n_ao_fn, 1.0, gn_j, n_ao_fn, c_loc, n_vloc,
-                0.0, g_j, n_vloc);
-            job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit_ij, n_vloc, n_aux_fn, 1.0, rm12_out, nfit_ij,
-                g_j, n_vloc, 0.0, b_j_out, n_vloc);
+    if (use_chol) {
+        job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_aux_fn, n_vloc, n_ao_fn, 1.0, gn_i, n_ao_fn, c_loc, n_vloc,
+            0.0, b_i_out, n_vloc);
+        job->bl->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n_aux_fn, n_vloc, 1.0, rm12_out, n_aux_fn,
+            b_i_out, n_vloc);
+        if (b_j_out) {
+            if (i == j)
+                memcpy(b_j_out, b_i_out, (size_t)(nfit_ij * n_vloc) * sizeof(double));
+            else {
+                job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_aux_fn, n_vloc, n_ao_fn, 1.0, gn_j, n_ao_fn, c_loc, n_vloc,
+                    0.0, b_j_out, n_vloc);
+                job->bl->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n_aux_fn, n_vloc, 1.0, rm12_out, n_aux_fn,
+                    b_j_out, n_vloc);
+            }
+        }
+    } else {
+        job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_aux_fn, n_vloc, n_ao_fn, 1.0, gn_i, n_ao_fn, c_loc, n_vloc,
+            0.0, g_i, n_vloc);
+        job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit_ij, n_vloc, n_aux_fn, 1.0, rm12_out, nfit_ij, g_i, n_vloc,
+            0.0, b_i_out, n_vloc);
+        if (b_j_out) {
+            if (i == j)
+                memcpy(b_j_out, b_i_out, (size_t)(nfit_ij * n_vloc) * sizeof(double));
+            else {
+                job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_aux_fn, n_vloc, n_ao_fn, 1.0, gn_j, n_ao_fn, c_loc, n_vloc,
+                    0.0, g_j, n_vloc);
+                job->bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfit_ij, n_vloc, n_aux_fn, 1.0, rm12_out, nfit_ij,
+                    g_j, n_vloc, 0.0, b_j_out, n_vloc);
+            }
         }
     }
     gdft_arena_free(mark);

@@ -338,6 +338,12 @@ typedef struct {
     double base_norm;
 } scf_inc_j_t;
 
+typedef struct {
+    double *D, *K, *K_lr, *dD, *dK;
+    double base_norm[2];
+    int valid[2], steps[2];
+} scf_inc_k_t;
+
 /* Build 1-electron overlap S, core Hamiltonian H (with charges, X2C/DKH2, efield, ECP), and E_nuc. */
 static int scf_build_hcore(const gdft_mol *m, const gdft_job *job, const gdft_blas *bl,
     double *S_d, double *H_d, double *enuc_out) {
@@ -475,12 +481,13 @@ static int scf_init_guess(const gdft_mol *m, const gdft_job *job, const gdft_bla
     return 0;
 }
 
-/* Build incremental DF-J and exact full-AO DF-K / LR-K (or external reference callback). */
-static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_func *fs,
+/* Build incremental DF-J and exact DF-K / RIJCOSX exchange (or external reference callback). */
+static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol *m, const gdft_func *fs,
     const gdft_dfit *dctx, const gdft_dfit *dctx_lr, const double *dfb, const double *dfb_lr,
+    const gdft_grid *cosx_grid, const gdft_cosx *cosx,
     void *ref, int it, int ns, int64_t n, int64_t nmo, const int64_t nel[2], double occ,
     int used_damp, int used_fermi, const double *C_d, const double *D_d, const double *Dt_d,
-    double *df_occ, int64_t df_no[2], scf_inc_j_t *inc, double *jk_d, double *jk_lr) {
+    double *df_occ, int64_t df_no[2], scf_inc_j_t *inc, scf_inc_k_t *inc_k, double *jk_d, double *jk_lr) {
     const int64_t nn = n * n;
     const int nthreads = job->nthreads;
     const int has_hyb = (fs->hyb_x != 0.0 || fs->hyb_lr != 0.0);
@@ -525,7 +532,81 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_fun
         }
     }
     int status = 0;
-    if (has_hyb) {
+    if (has_hyb && cosx && cosx_grid) {
+        (void)occ; (void)nmo; (void)C_d;
+        for (int s = 0; s < ns; s++) {
+            const double *Ds = D_d + s * nn;
+            double *ex = jk_d + (1 + s) * nn;
+            double *ex_lr = jk_lr ? jk_lr + s * nn : NULL;
+            const int has_lr = (ex_lr && fs->hyb_lr != 0.0 && fs->omega > 0.0);
+            int do_inc_k = (inc_k && inc_k->valid[s] && inc_k->D && inc_k->K && inc_k->dD && inc_k->dK
+                && inc_k->steps[s] < inc_max && (!has_lr || inc_k->K_lr));
+            double ddk = 0.0;
+            if (do_inc_k) {
+                const double *Dp = inc_k->D + s * nn;
+                for (int64_t i = 0; i < nn; i++) {
+                    const double dv = Ds[i] - Dp[i];
+                    inc_k->dD[i] = dv;
+                    const double av = fabs(dv);
+                    if (av > ddk) ddk = av;
+                }
+                if (inc_k->base_norm[s] > 0.0 && ddk < 1e-3 * inc_k->base_norm[s])
+                    do_inc_k = 0;
+            }
+            if (do_inc_k) {
+                double *Kp = inc_k->K + s * nn;
+                if (fs->hyb_x != 0.0) {
+                    if (ddk > 1e-14) {
+                        status |= gdft_cosx_ex(cosx, bl, job->ci, &cosx_grid->xc_grid,
+                            m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
+                            inc_k->dD, nthreads, inc_k->dK);
+#pragma omp simd
+                        for (int64_t i = 0; i < nn; i++) ex[i] = Kp[i] + inc_k->dK[i];
+                    } else {
+                        memcpy(ex, Kp, (size_t)nn * sizeof(double));
+                    }
+                } else {
+                    memset(ex, 0, (size_t)nn * sizeof(double));
+                }
+                if (has_lr) {
+                    double *Klp = inc_k->K_lr + s * nn;
+                    if (ddk > 1e-14) {
+                        status |= gdft_cosx_ex_omega(cosx, bl, job->ci, &cosx_grid->xc_grid,
+                            m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
+                            inc_k->dD, fs->omega, nthreads, inc_k->dK);
+#pragma omp simd
+                        for (int64_t i = 0; i < nn; i++) ex_lr[i] = Klp[i] + inc_k->dK[i];
+                    } else {
+                        memcpy(ex_lr, Klp, (size_t)nn * sizeof(double));
+                    }
+                    memcpy(Klp, ex_lr, (size_t)nn * sizeof(double));
+                }
+                memcpy(inc_k->D + s * nn, Ds, (size_t)nn * sizeof(double));
+                memcpy(Kp, ex, (size_t)nn * sizeof(double));
+                inc_k->steps[s]++;
+            } else {
+                if (fs->hyb_x != 0.0)
+                    status |= gdft_cosx_ex(cosx, bl, job->ci, &cosx_grid->xc_grid,
+                        m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
+                        Ds, nthreads, ex);
+                else
+                    memset(ex, 0, (size_t)nn * sizeof(double));
+                if (has_lr)
+                    status |= gdft_cosx_ex_omega(cosx, bl, job->ci, &cosx_grid->xc_grid,
+                        m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
+                        Ds, fs->omega, nthreads, ex_lr);
+                if (inc_k && inc_k->D && inc_k->K) {
+                    memcpy(inc_k->D + s * nn, Ds, (size_t)nn * sizeof(double));
+                    memcpy(inc_k->K + s * nn, ex, (size_t)nn * sizeof(double));
+                    if (has_lr && inc_k->K_lr)
+                        memcpy(inc_k->K_lr + s * nn, ex_lr, (size_t)nn * sizeof(double));
+                    inc_k->valid[s] = 1;
+                    inc_k->steps[s] = 0;
+                    inc_k->base_norm[s] = ddk > 0.0 ? ddk : 1.0;
+                }
+            }
+        }
+    } else if (has_hyb) {
         for (int s = 0; s < ns; s++) {
             if (it > 0) {
                 const int64_t lim = (!used_damp && !used_fermi) ? nel[s] : n;
@@ -768,10 +849,7 @@ static void scf_step_density(const gdft_blas *bl, const gdft_job *job, const gdf
 
 int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdft_grid *gp, gdft_warm *warm,
     int allow_cosx, gdft_res *res, double *mark) {
-    (void)allow_cosx;
-    const double cosx_tol = job->cosx_screen_tol > 0.0 ? job->cosx_screen_tol : 1e-8;
     const double diis_cmax = job->scf_diis_cmax > 0.0 ? job->scf_diis_cmax : 10.0;
-    (void)cosx_tol;
     (void)diis_cmax;
     const gdft_mol m = *mp;
     const gdft_func fs = *job->func;
@@ -868,7 +946,35 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     const int has_hyb = (fs.hyb_x != 0.0 || fs.hyb_lr != 0.0);
     gdft_dfit dctx = { 0 }, dctx_lr = { 0 }, dctx_ri = { 0 };
     double *dfb = (!status && !job->ref) ? gdft_dfit_init(&dctx, job, &m, schwarz) : NULL;
-    double *dfb_lr = (!status && !job->ref && fs.hyb_lr != 0.0 && fs.omega > 0.0)
+    gdft_grid *cosx_grid = NULL;
+    gdft_cosx *cosx = NULL;
+    if (!status && allow_cosx && job->cosx && has_hyb && !job->ref && dfb) {
+        cosx_grid = calloc(1, sizeof(gdft_grid));
+        cosx = calloc(1, sizeof(gdft_cosx));
+        if (!cosx_grid || !cosx) {
+            free(cosx_grid);
+            free(cosx);
+            cosx_grid = NULL;
+            cosx = NULL;
+            status = -1;
+        } else {
+            const double cosx_tol = job->int_acc2e > 0.0 ? job->int_acc2e
+                : (job->cosx_screen_tol > 0.0 ? job->cosx_screen_tol : gdft_cosx_pair_tol(job));
+            gdft_grid_cosx_init(cosx_grid, &m, nthreads);
+            if (gdft_cosx_init(cosx, &bl, ci, &m.xc_basis, &cosx_grid->xc_grid,
+                    m.atm, m.natm, m.bas, m.nbas, m.env, m.ao_offs, schwarz, S_d, nthreads,
+                    cosx_tol) != 0) {
+                gdft_cosx_free(cosx);
+                gdft_grid_free(cosx_grid);
+                free(cosx);
+                free(cosx_grid);
+                cosx = NULL;
+                cosx_grid = NULL;
+                status = -1;
+            }
+        }
+    }
+    double *dfb_lr = (!status && !job->ref && !cosx && fs.hyb_lr != 0.0 && fs.omega > 0.0)
         ? gdft_dfit_init_omega(&dctx_lr, job, &m, schwarz, fs.omega)
         : NULL;
     if (!status && !job->ref && job->aux_ri && job->naux_ri > 0
@@ -892,8 +998,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             status = -1;
     }
 
-    double *jk_lr = dfb_lr ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL;
-    double *df_occ = (!status && dfb && has_hyb) ? gdft_take((size_t)(ns * nn) * sizeof(double)) : NULL;
+    double *jk_lr = (dfb_lr || (cosx && fs.hyb_lr != 0.0 && fs.omega > 0.0))
+        ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double))
+        : NULL;
+    double *df_occ = (!status && dfb && has_hyb && !cosx) ? gdft_take((size_t)(ns * nn) * sizeof(double)) : NULL;
     int64_t df_no[2] = { nel[0], nel[1] };
     if (!status && df_occ)
         for (int s = 0; s < ns; s++)
@@ -906,6 +1014,14 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         .dD = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL,
         .dJ = dfb ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL,
     };
+    scf_inc_k_t inc_k = {
+        .D = cosx ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL,
+        .K = cosx ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL,
+        .K_lr = (cosx && jk_lr) ? gdft_take_zeros((size_t)(ns * nn) * sizeof(double)) : NULL,
+        .dD = cosx ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL,
+        .dK = cosx ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL,
+    };
+    int cosx_final = 0;
     scf_diis_t diis;
     scf_diis_init(&diis, job->scf_diis_max, (int64_t)diis_f_sz, (int64_t)diis_e_sz, diis_slab);
 
@@ -934,8 +1050,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             for (int64_t i = 0; i < nn; i++)
                 Dt_d[i] = D_d[i] + D_d[nn + i];
         }
-        status |= scf_build_jk(&bl, job, &fs, &dctx, &dctx_lr, dfb, dfb_lr, ref, it, ns, n, nmo, nel, occ,
-            used_damp, used_fermi, C_d, D_d, Dt_d, df_occ, df_no, &inc, jk_d, jk_lr);
+        status |= scf_build_jk(&bl, job, &m, &fs, &dctx, &dctx_lr, dfb, dfb_lr, cosx_grid, cosx, ref,
+            it, ns, n, nmo, nel, occ, used_damp, used_fermi, C_d, D_d, Dt_d, df_occ, df_no, &inc, &inc_k, jk_d, jk_lr);
         lap_stage(res->stage_ms, GDFT_ST_JK, mark);
 
         double exc_val = 0.0;
@@ -981,6 +1097,36 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             fine_iters++;
         const int can_conv = !use_coarse && (allow_two_grid ? fine_iters >= 2 : it >= (carried ? 1 : 2));
         if (can_conv && fabs(e_tot - e_prev) < e_tol && (max_err < dtol || grid_floor)) {
+            if (cosx && cosx_grid && !cosx_final) {
+                const double cosx_tol = job->int_acc2e > 0.0 ? job->int_acc2e
+                    : (job->cosx_screen_tol > 0.0 ? job->cosx_screen_tol : gdft_cosx_pair_tol(job));
+                gdft_grid *fg = calloc(1, sizeof(gdft_grid));
+                gdft_cosx *fc = calloc(1, sizeof(gdft_cosx));
+                if (!fg || !fc) {
+                    free(fg); free(fc);
+                    status = -1;
+                    break;
+                }
+                gdft_grid_init(fg, &m, 0, nthreads);
+                if (gdft_cosx_init(fc, &bl, ci, &m.xc_basis, &fg->xc_grid,
+                        m.atm, m.natm, m.bas, m.nbas, m.env, m.ao_offs, schwarz, S_d, nthreads,
+                        cosx_tol) != 0) {
+                    gdft_cosx_free(fc); gdft_grid_free(fg);
+                    free(fc); free(fg);
+                    status = -1;
+                    break;
+                }
+                gdft_cosx_free(cosx); gdft_grid_free(cosx_grid);
+                free(cosx); free(cosx_grid);
+                cosx = fc; cosx_grid = fg;
+                cosx_final = 1;
+                inc_k.valid[0] = inc_k.valid[1] = 0;
+                status |= scf_build_jk(&bl, job, &m, &fs, &dctx, &dctx_lr, dfb, dfb_lr, cosx_grid, cosx, ref,
+                    it, ns, n, nmo, nel, occ, used_damp, used_fermi, C_d, D_d, Dt_d, df_occ, df_no, &inc, &inc_k, jk_d, jk_lr);
+                (void)scf_assemble_fock(&bl, &fs, it, ns, rohf, n, nmo, nel, occ, used_fermi, used_damp,
+            exc_val, enuc, e_solv, H_d, S_d, X_d, SX_d, C_d, D_d, jk_d, jk_lr, vxc_d, solv ? v_solv : NULL,
+            F_d, eps_d, T1_d, T2_d, M_d, A_d, B_d, err_d, &e_tot);
+            }
             if (!rohf) {
                 for (int s = 0; s < ns; s++) {
                     if (soao.nirr > 1 && (ns == 1 || soao_mat_is_sym(&soao, F_d + s * nn)))
@@ -1116,6 +1262,8 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     gdft_pg_soao_free(&soao);
     *w = (gdft_wfn) { n, nmo, C_d, eps_d, Dt_d, schwarz, C_f, D_f, C_occ, dfb, D_d, Ds_f, ref, solv, tbls,
         dctx, dctx_lr, dctx_ri };
+    w->cosx_grid = cosx_grid;
+    w->cosx = cosx;
     gdft_arena_free(scf_mark);
     GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
     return status;

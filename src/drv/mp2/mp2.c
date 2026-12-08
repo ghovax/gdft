@@ -2318,8 +2318,16 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     const double t_cut_pno_in = (opts && opts->t_cut_pno > 0.0) ? opts->t_cut_pno : 3.33e-7;
     /* MP2 PNO cutoff uses standard 0.1x TScaleMP2 factor relative to CCSD TCutPNO (Pinski et al. 2015). */
     const double t_cut_pno = 0.1 * t_cut_pno_in;
-    const double t_cut_do = (opts && opts->t_cut_do > 0.0) ? opts->t_cut_do : 1.0e-2;
-    const double t_cut_mkn = (opts && opts->t_cut_mkn > 0.0) ? opts->t_cut_mkn : 1.0e-3;
+    const double def_do = (t_cut_pno_in <= 1.0e-9) ? 0.0
+        : (t_cut_pno_in <= 1.0e-8) ? 1.0e-3
+        : (t_cut_pno_in <= 1.5e-7) ? 5.0e-3
+        : 1.0e-2;
+    const double def_mkn = (t_cut_pno_in <= 1.0e-9) ? 0.0
+        : (t_cut_pno_in <= 1.0e-8) ? 1.0e-4
+        : (t_cut_pno_in <= 1.5e-7) ? 5.0e-4
+        : 1.0e-3;
+    const double t_cut_do = (opts && opts->t_cut_do > 0.0) ? opts->t_cut_do : def_do;
+    const double t_cut_mkn = (opts && opts->t_cut_mkn > 0.0) ? opts->t_cut_mkn : def_mkn;
     const int max_iter = (opts && opts->max_iter > 0) ? opts->max_iter : 40;
     const double conv = (opts && opts->conv > 0.0) ? opts->conv : 1.0e-8;
 
@@ -2421,41 +2429,25 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     double *f_pao = gdft_take((size_t)(npao * npao) * sizeof(double));
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npao, npao, v, 1.0, v_pao, npao, ev_v, npao, 0.0, f_pao, npao);
 
-    /* Build sparse per-LMO atomic and PAO domains via Mulliken + unsigned differential-overlap proxy |S| |L| */
-    double *s_abs = gdft_take((size_t)(n * n) * sizeof(double));
-    double *l_abs = gdft_take((size_t)(n * o) * sizeof(double));
-    double *do_lmo = gdft_take((size_t)(n * o) * sizeof(double));
-    for (int64_t e = 0; e < n * n; e++)
-        s_abs[e] = fabs(ovlp[e]);
-    for (int64_t e = 0; e < n * o; e++)
-        l_abs[e] = fabs(l_occ[e]);
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, s_abs, n, l_abs, o, 0.0, do_lmo, o);
-    uint8_t *dom_atm = gdft_take_zeros((size_t)(o * natm));
-    for (int64_t i = 0; i < o; i++) {
-        int best_a = 0;
-        double best_q = -1.0;
-        for (int a = 0; a < natm; a++) {
-            const double q = fabs(pop[i * natm + a]);
-            if (q > best_q) {
-                best_q = q;
-                best_a = a;
-            }
-            double s2 = 0.0;
-            for (int64_t mu = 0; mu < n; mu++) {
-                if (ao_atm[mu] == a) {
-                    const double val = do_lmo[mu * o + i];
-                    s2 += val * val;
-                }
-            }
-            if (q >= t_cut_mkn || sqrt(s2) >= t_cut_do)
-                dom_atm[i * natm + a] = 1;
-        }
-        dom_atm[i * natm + best_a] = 1;
+    /* Initialize O(N) SparseMap first using exact analytical Gaussian DOI domains */
+    int *pao_atm_i = gdft_take((size_t)npao * sizeof(int));
+    for (int64_t p = 0; p < npao; p++)
+        pao_atm_i[p] = (int)pao_atm[p];
+    gdft_smap smap;
+    const double sm_do = (t_cut_pno <= 0.0 && t_cut_pairs <= 0.0) ? 0.0 : t_cut_do;
+    const double sm_mkn = (t_cut_pno <= 0.0 && t_cut_pairs <= 0.0) ? 0.0 : t_cut_mkn;
+    if (gdft_smap_init(&smap, w, job, m, l_occ, pao_ao, pao_atm_i, ovlp, o, npao, sm_do, sm_mkn) != 0) {
+        gdft_arena_free(top_mark);
+        free(dip), free(ovlp);
+        return -1;
     }
 
+    uint8_t *dom_atm = gdft_take_zeros((size_t)(o * natm));
     int64_t *dom_cnt = gdft_take_zeros((size_t)o * sizeof(int64_t));
     int64_t *dom_pao = gdft_take((size_t)(o * npao) * sizeof(int64_t));
     for (int64_t i = 0; i < o; i++) {
+        for (int64_t k = smap.atm_off[i]; k < smap.atm_off[i + 1]; k++)
+            dom_atm[i * natm + smap.atm_idx[k]] = 1;
         int64_t cnt = 0;
         for (int64_t p = 0; p < npao; p++) {
             if (dom_atm[i * natm + pao_atm[p]])
@@ -2468,6 +2460,11 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     int64_t *loc_ncan = gdft_take_zeros((size_t)o * sizeof(int64_t));
     double **loc_eval = gdft_take_zeros((size_t)o * sizeof(double *));
     double **loc_dip = gdft_take_zeros((size_t)o * sizeof(double *));
+    size_t loc_tot = 0;
+    for (int64_t i = 0; i < o; i++) loc_tot += (size_t)dom_cnt[i];
+    double *loc_eval_pool = gdft_take((loc_tot > 0 ? loc_tot : 1) * sizeof(double));
+    double *loc_dip_pool = gdft_take((loc_tot > 0 ? loc_tot * 3 : 3) * sizeof(double));
+    size_t loc_pos = 0;
     {
         const gdft_mark dmark = gdft_arena_mark();
         double *r_lmo_pao = gdft_take((size_t)(3 * o * npao) * sizeof(double));
@@ -2541,11 +2538,11 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
                 }
             }
             gdft_arena_free(lmark);
-            gdft_arena_free(dmark);
             if (ok_eigh) {
                 loc_ncan[i] = mc;
-                loc_eval[i] = gdft_take((size_t)mc * sizeof(double));
-                loc_dip[i] = gdft_take((size_t)(mc * 3) * sizeof(double));
+                loc_eval[i] = loc_eval_pool + loc_pos;
+                loc_dip[i] = loc_dip_pool + loc_pos * 3;
+                loc_pos += (size_t)mc;
                 memcpy(loc_eval[i], ev, (size_t)mc * sizeof(double));
                 memcpy(loc_dip[i], dp, (size_t)(mc * 3) * sizeof(double));
             }
@@ -2615,16 +2612,32 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     /* loc_eval / loc_dip live on top_mark arena */
 
     /* Build O(N) SparseMap for local 3-center integrals (ZERO dense O(N^3) b_ipao allocation!) */
-    int *pao_atm_i = gdft_take((size_t)npao * sizeof(int));
-    for (int64_t p = 0; p < npao; p++)
-        pao_atm_i[p] = (int)pao_atm[p];
-    gdft_smap smap;
-    const double sm_do = (t_cut_pno <= 0.0 && t_cut_pairs <= 0.0) ? 0.0 : t_cut_do;
-    const double sm_mkn = (t_cut_pno <= 0.0 && t_cut_pairs <= 0.0) ? 0.0 : t_cut_mkn;
-    if (gdft_smap_init(&smap, w, job, m, l_occ, pao_ao, pao_atm_i, ovlp, o, npao, sm_do, sm_mkn) != 0) {
-        gdft_arena_free(top_mark);
-        free(dip), free(ovlp);
-        return -1;
+
+
+    /* Precontract B_lmo (o, nfit_use, n) from cached DF tensor when available to avoid O(o^2) 3c recomputation */
+    const gdft_dfit *df_use = (w->df_ri.store && !w->df_ri.pack && w->df_ri.nfit > 0) ? &w->df_ri
+        : ((w->dfb && !w->df.pack && w->df.nfit > 0) ? &w->df : NULL);
+    const double *dfb_use = df_use ? (df_use->store ? df_use->store : w->dfb) : NULL;
+    const int64_t nfit_use = df_use ? df_use->nfit : 0;
+    double *b_lmo = NULL;
+    if (dfb_use && nfit_use > 0) {
+        b_lmo = gdft_big_alloc((size_t)(o * nfit_use * n) * sizeof(double));
+        if (b_lmo) {
+            const int64_t nn = n * n;
+            const gdft_mark bmark = gdft_arena_mark();
+            double *tmp_on = gdft_take((size_t)(o * n) * sizeof(double));
+            if (tmp_on) {
+                for (int64_t p = 0; p < nfit_use; p++) {
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0, l_occ, o, dfb_use + p * nn, n, 0.0, tmp_on, n);
+                    for (int64_t i = 0; i < o; i++)
+                        memcpy(b_lmo + (i * nfit_use + p) * n, tmp_on + i * n, (size_t)n * sizeof(double));
+                }
+            } else {
+                gdft_big_free(b_lmo);
+                b_lmo = NULL;
+            }
+            gdft_arena_free(bmark);
+        }
     }
 
     /* Strong-pair PAO canonicalization, pair density diagonalization, and PNO construction */
@@ -2643,6 +2656,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     double *pair_slab = gdft_big_alloc((slab_cap > 0 ? slab_cap : 1) * sizeof(double));
     size_t slab_pos = 0;
     if (!pairs || !pair_keep || !pair_weak_e || !pair_slab) {
+        gdft_big_free(b_lmo);
         gdft_big_free(pair_slab);
         gdft_smap_free(&smap, job);
         gdft_arena_free(top_mark);
@@ -2734,23 +2748,36 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
                 double *c_can_ao = gdft_take((size_t)(n * m_can) * sizeof(double));
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m_can, m_ij, 1.0, pao_sub, m_ij, u_ij, m_can, 0.0,
                     c_can_ao, m_can);
-                double *lmo_i = gdft_take((size_t)n * sizeof(double));
-                double *lmo_j = gdft_take((size_t)n * sizeof(double));
-                for (int64_t mu = 0; mu < n; mu++) {
-                    lmo_i[mu] = l_occ[mu * o + i];
-                    lmo_j[mu] = l_occ[mu * o + j];
-                }
-                int64_t nfit_ij = 0, n_aux_sh = 0, n_aux_fn = 0;
-                gdft_smap_pair_b_ov(&smap, w, job, m, i, j, lmo_i, lmo_j, c_can_ao, m_can,
-                    &nfit_ij, NULL, NULL, NULL, &n_aux_sh, NULL, &n_aux_fn);
-                int64_t *aux_sh = gdft_take((size_t)(n_aux_sh > 0 ? n_aux_sh : 1) * sizeof(int64_t));
-                double *rm12 = gdft_take((size_t)(n_aux_fn * n_aux_fn) * sizeof(double));
-                double *bi_loc = gdft_take((size_t)(n_aux_fn * m_can) * sizeof(double));
-                double *bj_loc = (i == j) ? bi_loc : gdft_take((size_t)(n_aux_fn * m_can) * sizeof(double));
-                if (gdft_smap_pair_b_ov(&smap, w, job, m, i, j, lmo_i, lmo_j, c_can_ao, m_can,
-                        &nfit_ij, bi_loc, (i == j) ? NULL : bj_loc, aux_sh, &n_aux_sh, rm12, &n_aux_fn) != 0) {
-                    gdft_arena_free(pmark);
-                    continue;
+                int64_t nfit_ij = 0;
+                double *bi_loc = NULL, *bj_loc = NULL;
+                if (b_lmo) {
+                    nfit_ij = nfit_use;
+                    bi_loc = gdft_take((size_t)(nfit_ij * m_can) * sizeof(double));
+                    bj_loc = (i == j) ? bi_loc : gdft_take((size_t)(nfit_ij * m_can) * sizeof(double));
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit_ij, m_can, n, 1.0,
+                        b_lmo + i * nfit_ij * n, n, c_can_ao, m_can, 0.0, bi_loc, m_can);
+                    if (i != j)
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit_ij, m_can, n, 1.0,
+                            b_lmo + j * nfit_ij * n, n, c_can_ao, m_can, 0.0, bj_loc, m_can);
+                } else {
+                    double *lmo_i = gdft_take((size_t)n * sizeof(double));
+                    double *lmo_j = gdft_take((size_t)n * sizeof(double));
+                    for (int64_t mu = 0; mu < n; mu++) {
+                        lmo_i[mu] = l_occ[mu * o + i];
+                        lmo_j[mu] = l_occ[mu * o + j];
+                    }
+                    int64_t n_aux_sh = 0, n_aux_fn = 0;
+                    gdft_smap_pair_b_ov(&smap, w, job, m, i, j, lmo_i, lmo_j, c_can_ao, m_can,
+                        &nfit_ij, NULL, NULL, NULL, &n_aux_sh, NULL, &n_aux_fn);
+                    int64_t *aux_sh = gdft_take((size_t)(n_aux_sh > 0 ? n_aux_sh : 1) * sizeof(int64_t));
+                    double *rm12 = gdft_take((size_t)(n_aux_fn * n_aux_fn) * sizeof(double));
+                    bi_loc = gdft_take((size_t)(n_aux_fn * m_can) * sizeof(double));
+                    bj_loc = (i == j) ? bi_loc : gdft_take((size_t)(n_aux_fn * m_can) * sizeof(double));
+                    if (gdft_smap_pair_b_ov(&smap, w, job, m, i, j, lmo_i, lmo_j, c_can_ao, m_can,
+                            &nfit_ij, bi_loc, (i == j) ? NULL : bj_loc, aux_sh, &n_aux_sh, rm12, &n_aux_fn) != 0) {
+                        gdft_arena_free(pmark);
+                        continue;
+                    }
                 }
                 double *k_can = gdft_take((size_t)(m_can * m_can) * sizeof(double));
                 if (i == j) {
@@ -2894,6 +2921,8 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         }
         mp2_blas_restore(bl, saved);
     }
+    gdft_big_free(b_lmo);
+    b_lmo = NULL;
     gdft_smap_free(&smap, job);
 
     /* Compact strong pairs and build (i, j) -> pair index lookup */
