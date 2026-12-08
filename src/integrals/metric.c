@@ -186,18 +186,6 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
     if (n <= 0 || pairs <= 0)
         return 0;
     const double *restrict scl = mf->scl;
-    if (!blas->set_threads && !gdft_blas_single_thr()) {
-#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1)
-        for (int64_t p = 0; p < n; p++) {
-            const double sp = scl[p];
-            double *restrict rp = raw + p * pairs;
-            GDFT_SIMD_GCC(omp simd)
-            for (int64_t e = 0; e < pairs; e++)
-                rp[e] *= sp;
-        }
-        blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, pairs, 1.0, mf->low, n, raw, pairs);
-        return 0;
-    }
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
@@ -364,6 +352,25 @@ int gdft_metfac_rx_d(const gdft_blas *blas, const gdft_metfac *mf, int64_t m, do
 /* the same factors from raw integrals kept in double, which the solve needs: rounding them first is amplified by the
  * inverse of the ill-conditioned metric into the two-electron weights of correlated second derivatives. raw is narrowed
  * in place. */
+/* Unpack packed lower-triangle src(pairs) into full symmetric matrix full(n, n). */
+static void unpack_sym_slice(const double *restrict src, double *restrict full, int64_t n) {
+    enum { UNPACK_TILE = 32 };
+    for (int64_t row = 0; row < n; row++)
+        memcpy(full + row * n, src + row * (row + 1) / 2, (size_t)(row + 1) * sizeof(double));
+    for (int64_t rs = 0; rs < n; rs += UNPACK_TILE) {
+        const int64_t r1 = rs + UNPACK_TILE < n ? rs + UNPACK_TILE : n;
+        for (int64_t cs = rs; cs < n; cs += UNPACK_TILE) {
+            const int64_t c1 = cs + UNPACK_TILE < n ? cs + UNPACK_TILE : n;
+            for (int64_t row = rs; row < r1; row++) {
+                double *restrict dst = full + row * n;
+                const int64_t c0 = cs > row + 1 ? cs : row + 1;
+                for (int64_t col = c0; col < c1; col++)
+                    dst[col] = full[col * n + row];
+            }
+        }
+    }
+}
+
 int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t n, double *facs,
     int64_t nthreads) {
     GDFT_SPAN_FN("ints");
@@ -394,38 +401,19 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
             if (p1 > 0)
                 memcpy(head, raw, (size_t)(p1 * pairs) * sizeof(double));
             const int64_t nth = nthreads > 1 ? nthreads : 1;
-            enum { UNPACK_TILE = 32 };
 #pragma omp parallel num_threads(nth) if (nth > 1)
             {
                 GDFT_SPAN_WORK("ints");
                 for (int w = 0; w < nwave; w++) {
                     const int64_t wp0 = wave_p0[w], wp1 = wave_p1[w];
-#pragma omp for schedule(guided)
-                    for (int64_t m = wp0; m < wp1; m++) {
-                        const double *restrict src_m = raw + m * pairs;
-                        double *restrict full = facs + m * nn;
-                        for (int64_t row = 0; row < n; row++)
-                            memcpy(full + row * n, src_m + row * (row + 1) / 2, (size_t)(row + 1) * sizeof(double));
-                        for (int64_t rs = 0; rs < n; rs += UNPACK_TILE)
-                            for (int64_t cs = rs; cs < n; cs += UNPACK_TILE)
-                                for (int64_t row = rs; row < rs + UNPACK_TILE && row < n; row++)
-                                    for (int64_t col = cs > row + 1 ? cs : row + 1; col < cs + UNPACK_TILE && col < n; col++)
-                                        full[row * n + col] = full[col * n + row];
-                    }
+#pragma omp for schedule(static)
+                    for (int64_t m = wp0; m < wp1; m++)
+                        unpack_sym_slice(raw + m * pairs, facs + m * nn, n);
                 }
                 if (p1 > 0) {
-#pragma omp for schedule(guided) nowait
-                    for (int64_t m = 0; m < p1; m++) {
-                        const double *restrict src_m = head + m * pairs;
-                        double *restrict full = facs + m * nn;
-                        for (int64_t row = 0; row < n; row++)
-                            memcpy(full + row * n, src_m + row * (row + 1) / 2, (size_t)(row + 1) * sizeof(double));
-                        for (int64_t rs = 0; rs < n; rs += UNPACK_TILE)
-                            for (int64_t cs = rs; cs < n; cs += UNPACK_TILE)
-                                for (int64_t row = rs; row < rs + UNPACK_TILE && row < n; row++)
-                                    for (int64_t col = cs > row + 1 ? cs : row + 1; col < cs + UNPACK_TILE && col < n; col++)
-                                        full[row * n + col] = full[col * n + row];
-                    }
+#pragma omp for schedule(static) nowait
+                    for (int64_t m = 0; m < p1; m++)
+                        unpack_sym_slice(head + m * pairs, facs + m * nn, n);
                 }
             }
             gdft_arena_free(umk);
