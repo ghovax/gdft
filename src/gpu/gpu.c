@@ -63,108 +63,58 @@ const char *gdft_gpu_aux_role_name(int role) {
     return "unknown";
 }
 
+typedef struct {
+    int id;
+    int (*available)(void);
+    const gdft_gpu_ops *(*ops)(void);
+} gpu_backend_entry;
+
+static int none_available(void) { return 1; }
+
+static const gpu_backend_entry GPU_BACKENDS[] = {
+#ifdef GDFT_GPU_METAL
+    { GDFT_GPU_BACKEND_METAL, gdft_gpu_metal_available, gdft_gpu_metal_ops },
+#endif
+#ifdef GDFT_GPU_CUDA
+    { GDFT_GPU_BACKEND_CUDA, gdft_gpu_cuda_available, gdft_gpu_cuda_ops },
+#endif
+#ifdef GDFT_GPU_HIP
+    { GDFT_GPU_BACKEND_HIP, gdft_gpu_hip_available, gdft_gpu_hip_ops },
+#endif
+#ifdef GDFT_GPU_WEBGPU
+    { GDFT_GPU_BACKEND_WEBGPU, gdft_gpu_webgpu_available, gdft_gpu_webgpu_ops },
+#endif
+    { GDFT_GPU_BACKEND_NONE, none_available, gdft_gpu_none_ops },
+};
+
+static const size_t GPU_BACKEND_COUNT = sizeof(GPU_BACKENDS) / sizeof(GPU_BACKENDS[0]);
+
 int gdft_gpu_available(int backend) {
-    if (backend == GDFT_GPU_BACKEND_NONE)
-        return 1;
-    if (backend == GDFT_GPU_BACKEND_METAL) {
-#ifdef GDFT_GPU_METAL
-        return gdft_gpu_metal_available();
-#else
-        return 0;
-#endif
-    }
-    if (backend == GDFT_GPU_BACKEND_CUDA) {
-#ifdef GDFT_GPU_CUDA
-        return gdft_gpu_cuda_available();
-#else
-        return 0;
-#endif
-    }
-    if (backend == GDFT_GPU_BACKEND_HIP) {
-#ifdef GDFT_GPU_HIP
-        return gdft_gpu_hip_available();
-#else
-        return 0;
-#endif
-    }
-    if (backend == GDFT_GPU_BACKEND_WEBGPU) {
-#ifdef GDFT_GPU_WEBGPU
-        return gdft_gpu_webgpu_available();
-#else
-        return 0;
-#endif
-    }
     if (backend == GDFT_GPU_BACKEND_AUTO) {
-#ifdef GDFT_GPU_METAL
-        if (gdft_gpu_metal_available())
-            return 1;
-#endif
-#ifdef GDFT_GPU_CUDA
-        if (gdft_gpu_cuda_available())
-            return 1;
-#endif
-#ifdef GDFT_GPU_HIP
-        if (gdft_gpu_hip_available())
-            return 1;
-#endif
-#ifdef GDFT_GPU_WEBGPU
-        if (gdft_gpu_webgpu_available())
-            return 1;
-#endif
+        for (size_t i = 0; i < GPU_BACKEND_COUNT; i++) {
+            if (GPU_BACKENDS[i].id != GDFT_GPU_BACKEND_NONE && GPU_BACKENDS[i].available())
+                return 1;
+        }
         return 0;
+    }
+    for (size_t i = 0; i < GPU_BACKEND_COUNT; i++) {
+        if (GPU_BACKENDS[i].id == backend)
+            return GPU_BACKENDS[i].available();
     }
     return 0;
 }
 
 static const gdft_gpu_ops *select_ops(int backend) {
-    if (backend == GDFT_GPU_BACKEND_NONE)
-        return gdft_gpu_none_ops();
-    if (backend == GDFT_GPU_BACKEND_METAL) {
-#ifdef GDFT_GPU_METAL
-        return gdft_gpu_metal_available() ? gdft_gpu_metal_ops() : NULL;
-#else
-        return NULL;
-#endif
-    }
-    if (backend == GDFT_GPU_BACKEND_CUDA) {
-#ifdef GDFT_GPU_CUDA
-        return gdft_gpu_cuda_available() ? gdft_gpu_cuda_ops() : NULL;
-#else
-        return NULL;
-#endif
-    }
-    if (backend == GDFT_GPU_BACKEND_HIP) {
-#ifdef GDFT_GPU_HIP
-        return gdft_gpu_hip_available() ? gdft_gpu_hip_ops() : NULL;
-#else
-        return NULL;
-#endif
-    }
-    if (backend == GDFT_GPU_BACKEND_WEBGPU) {
-#ifdef GDFT_GPU_WEBGPU
-        return gdft_gpu_webgpu_available() ? gdft_gpu_webgpu_ops() : NULL;
-#else
-        return NULL;
-#endif
-    }
     if (backend == GDFT_GPU_BACKEND_AUTO) {
-#ifdef GDFT_GPU_METAL
-        if (gdft_gpu_metal_available())
-            return gdft_gpu_metal_ops();
-#endif
-#ifdef GDFT_GPU_CUDA
-        if (gdft_gpu_cuda_available())
-            return gdft_gpu_cuda_ops();
-#endif
-#ifdef GDFT_GPU_HIP
-        if (gdft_gpu_hip_available())
-            return gdft_gpu_hip_ops();
-#endif
-#ifdef GDFT_GPU_WEBGPU
-        if (gdft_gpu_webgpu_available())
-            return gdft_gpu_webgpu_ops();
-#endif
+        for (size_t i = 0; i < GPU_BACKEND_COUNT; i++) {
+            if (GPU_BACKENDS[i].available())
+                return GPU_BACKENDS[i].ops();
+        }
         return gdft_gpu_none_ops();
+    }
+    for (size_t i = 0; i < GPU_BACKEND_COUNT; i++) {
+        if (GPU_BACKENDS[i].id == backend)
+            return GPU_BACKENDS[i].available() ? GPU_BACKENDS[i].ops() : NULL;
     }
     return NULL;
 }
@@ -560,25 +510,10 @@ int gdft_gpu_graph_create(gdft_gpu_dev *dev, const gdft_gpu_graph_node *nodes, i
         return GDFT_GPU_OOM;
     }
     memcpy(g->nodes, nodes, (size_t)nnodes * sizeof(gdft_gpu_graph_node));
-
-#ifdef GDFT_GPU_METAL
-    if (dev->info.backend == GDFT_GPU_BACKEND_METAL) {
-        if (gdft_gpu_metal_graph_create(dev->ctx, g->nodes, nnodes, &g->backend_handle, err, err_cap) == GDFT_GPU_OK)
-            g->native = 1;
+    if (dev->ops->graph_create &&
+        dev->ops->graph_create(dev->ctx, g->nodes, nnodes, &g->backend_handle, err, err_cap) == GDFT_GPU_OK) {
+        g->native = 1;
     }
-#endif
-#ifdef GDFT_GPU_CUDA
-    if (dev->info.backend == GDFT_GPU_BACKEND_CUDA) {
-        if (gdft_gpu_cuda_graph_create(dev->ctx, g->nodes, nnodes, &g->backend_handle, err, err_cap) == GDFT_GPU_OK)
-            g->native = 1;
-    }
-#endif
-#ifdef GDFT_GPU_HIP
-    if (dev->info.backend == GDFT_GPU_BACKEND_HIP) {
-        if (gdft_gpu_hip_graph_create(dev->ctx, g->nodes, nnodes, &g->backend_handle, err, err_cap) == GDFT_GPU_OK)
-            g->native = 1;
-    }
-#endif
     *out_graph = g;
     return GDFT_GPU_OK;
 }
@@ -590,19 +525,8 @@ int gdft_gpu_graph_replay(gdft_gpu_graph *graph, int n_iters, uint64_t *out_ns, 
     int rc = GDFT_GPU_OK;
     uint64_t gpu_ns = 0;
 
-    if (graph->native && graph->backend_handle) {
-#ifdef GDFT_GPU_METAL
-        if (graph->dev->info.backend == GDFT_GPU_BACKEND_METAL)
-            rc = gdft_gpu_metal_graph_replay(graph->dev->ctx, graph->backend_handle, n_iters, &gpu_ns, err, err_cap);
-#endif
-#ifdef GDFT_GPU_CUDA
-        if (graph->dev->info.backend == GDFT_GPU_BACKEND_CUDA)
-            rc = gdft_gpu_cuda_graph_replay(graph->dev->ctx, graph->backend_handle, n_iters, &gpu_ns, err, err_cap);
-#endif
-#ifdef GDFT_GPU_HIP
-        if (graph->dev->info.backend == GDFT_GPU_BACKEND_HIP)
-            rc = gdft_gpu_hip_graph_replay(graph->dev->ctx, graph->backend_handle, n_iters, &gpu_ns, err, err_cap);
-#endif
+    if (graph->native && graph->backend_handle && graph->dev->ops->graph_replay) {
+        rc = graph->dev->ops->graph_replay(graph->dev->ctx, graph->backend_handle, n_iters, &gpu_ns, err, err_cap);
     } else {
         for (int it = 0; it < n_iters && rc == GDFT_GPU_OK; it++) {
             for (int i = 0; i < graph->nnodes && rc == GDFT_GPU_OK; i++) {
@@ -621,33 +545,21 @@ int gdft_gpu_graph_replay(gdft_gpu_graph *graph, int n_iters, uint64_t *out_ns, 
         }
         if (rc == GDFT_GPU_OK)
             rc = gdft_gpu_sync(graph->dev);
+        gpu_ns = gdft_gpu_host_ns() - t0;
     }
-
-    const uint64_t elapsed = gdft_gpu_host_ns() - t0;
-    graph->replays += (uint64_t)n_iters;
-    graph->dev->stats.kernel_launches++;
-    if (out_ns)
-        *out_ns = gpu_ns > 0 ? gpu_ns : elapsed;
+    if (rc == GDFT_GPU_OK) {
+        graph->replays += (uint64_t)n_iters;
+        if (out_ns)
+            *out_ns = gpu_ns;
+    }
     return rc;
 }
 
 void gdft_gpu_graph_destroy(gdft_gpu_graph *graph) {
     if (!graph)
         return;
-    if (graph->native && graph->backend_handle && graph->dev) {
-#ifdef GDFT_GPU_METAL
-        if (graph->dev->info.backend == GDFT_GPU_BACKEND_METAL)
-            gdft_gpu_metal_graph_destroy(graph->dev->ctx, graph->backend_handle);
-#endif
-#ifdef GDFT_GPU_CUDA
-        if (graph->dev->info.backend == GDFT_GPU_BACKEND_CUDA)
-            gdft_gpu_cuda_graph_destroy(graph->dev->ctx, graph->backend_handle);
-#endif
-#ifdef GDFT_GPU_HIP
-        if (graph->dev->info.backend == GDFT_GPU_BACKEND_HIP)
-            gdft_gpu_hip_graph_destroy(graph->dev->ctx, graph->backend_handle);
-#endif
-    }
+    if (graph->native && graph->backend_handle && graph->dev && graph->dev->ops->graph_destroy)
+        graph->dev->ops->graph_destroy(graph->dev->ctx, graph->backend_handle);
     free(graph->nodes);
     free(graph);
 }
@@ -660,13 +572,34 @@ int gdft_gpu_graph_is_native(const gdft_gpu_graph *graph) {
     return graph ? graph->native : 0;
 }
 
-/* Exact Ozaki 9-bit mantissa FP32-slice GEMM wrapped in float64 accumulation:
- * Splits A = sum_{p=0}^{S-1} A_p and B = sum_{q=0}^{S-1} B_q into S=6 9-bit slices so every
- * product A_p * B_q has <= 18 bits and accumulates with ZERO rounding error inside FP32 GPU sgemm,
- * achieving < 1e-13 relative error in float64! */
+/* Ozaki-scheme FP64-exact matrix multiplication via FP32 GPU GEMM with float64 accumulation:
+ * splits A = sum_{p=0}^{S-1} A_p and B = sum_{q=0}^{S-1} B_q into S 9-bit slices so every
+ * product A_p * B_q has <= 18 bits and accumulates without rounding error inside FP32 GEMM. */
 static inline double ozaki_slice_bits(double x, double scale_up, double scale_dn) {
-    /* Exact power-of-2 Ozaki mantissa quantization, immune to -fassociative-math. */
     return rint(x * scale_up) * scale_dn;
+}
+
+static void ozaki_split_matrix(const double *restrict src, size_t nelem, int ns,
+    double *restrict rem, float *restrict dst_slices) {
+    memcpy(rem, src, nelem * sizeof(double));
+    for (int s = 0; s < ns; s++) {
+        float *dst = dst_slices + (size_t)s * nelem;
+        double maxv = 0.0;
+        for (size_t i = 0; i < nelem; i++) {
+            const double v = fabs(rem[i]);
+            if (v > maxv)
+                maxv = v;
+        }
+        int e = 0;
+        if (maxv > 0.0)
+            (void)frexp(maxv, &e);
+        const double up = ldexp(1.0, 9 - e), dn = ldexp(1.0, e - 9);
+        for (size_t i = 0; i < nelem; i++) {
+            const double hi = (s + 1 < ns && maxv > 0.0) ? ozaki_slice_bits(rem[i], up, dn) : rem[i];
+            dst[i] = (float)hi;
+            rem[i] -= (double)dst[i];
+        }
+    }
 }
 
 int gdft_gpu_dgemm_refined(gdft_gpu_dev *dev, const gdft_blas *blas, int64_t m, int64_t n, int64_t k,
@@ -679,90 +612,88 @@ int gdft_gpu_dgemm_refined(gdft_gpu_dev *dev, const gdft_blas *blas, int64_t m, 
         if (!blas)
             return -1;
         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, 1.0, A, k, B, n, 0.0, C, n);
-        if (iters_out) *iters_out = 1;
+        if (iters_out)
+            *iters_out = 1;
         return 0;
     }
     const int ns = (max_ref_iters >= 2) ? 6 : 4;
-    const gdft_mark mark = gdft_arena_mark();
+    const int n_pairs = ns * (ns + 1) / 2;
     const size_t nA = (size_t)(m * k), nB = (size_t)(k * n), nC = (size_t)(m * n);
+    const size_t bytesA = (size_t)ns * nA * sizeof(float);
+    const size_t bytesB = (size_t)ns * nB * sizeof(float);
+    const size_t bytesC = (size_t)n_pairs * nC * sizeof(float);
 
-    float *As[6], *Bs[6];
-    gdft_gpu_buf *gA[6] = { 0 }, *gB[6] = { 0 }, *gC = NULL;
-    double *remA = gdft_take(nA * sizeof(double));
-    double *remB = gdft_take(nB * sizeof(double));
-    float *tmpC = gdft_take(nC * sizeof(float));
-    memcpy(remA, A, nA * sizeof(double));
-    memcpy(remB, B, nB * sizeof(double));
+    gdft_gpu_buf *gA = NULL, *gB = NULL, *gC = NULL;
+    int rc = gdft_gpu_ensure_ws(dev, 0, bytesA, &gA);
+    if (rc == GDFT_GPU_OK)
+        rc = gdft_gpu_ensure_ws(dev, 1, bytesB, &gB);
+    if (rc == GDFT_GPU_OK)
+        rc = gdft_gpu_ensure_ws(dev, 2, bytesC, &gC);
 
-    for (int s = 0; s < ns; s++) {
-        As[s] = gdft_take(nA * sizeof(float));
-        Bs[s] = gdft_take(nB * sizeof(float));
-        double maxA = 0.0, maxB = 0.0;
-        for (size_t i = 0; i < nA; i++) {
-            const double v = fabs(remA[i]);
-            if (v > maxA) maxA = v;
-        }
-        for (size_t i = 0; i < nB; i++) {
-            const double v = fabs(remB[i]);
-            if (v > maxB) maxB = v;
-        }
-        int eA = 0, eB = 0;
-        if (maxA > 0.0) (void)frexp(maxA, &eA);
-        if (maxB > 0.0) (void)frexp(maxB, &eB);
-        const double upA = ldexp(1.0, 9 - eA), dnA = ldexp(1.0, eA - 9);
-        const double upB = ldexp(1.0, 9 - eB), dnB = ldexp(1.0, eB - 9);
-        for (size_t i = 0; i < nA; i++) {
-            const double hi = (s + 1 < ns && maxA > 0.0) ? ozaki_slice_bits(remA[i], upA, dnA) : remA[i];
-            As[s][i] = (float)hi;
-            remA[i] -= (double)As[s][i];
-        }
-        for (size_t i = 0; i < nB; i++) {
-            const double hi = (s + 1 < ns && maxB > 0.0) ? ozaki_slice_bits(remB[i], upB, dnB) : remB[i];
-            Bs[s][i] = (float)hi;
-            remB[i] -= (double)Bs[s][i];
-        }
-    }
-
-    int rc = gdft_gpu_alloc(dev, nC * sizeof(float), &gC);
-    for (int s = 0; s < ns && rc == GDFT_GPU_OK; s++) {
-        rc = gdft_gpu_alloc(dev, nA * sizeof(float), &gA[s]);
-        if (rc == GDFT_GPU_OK) rc = gdft_gpu_alloc(dev, nB * sizeof(float), &gB[s]);
-        if (rc == GDFT_GPU_OK) rc = gdft_gpu_upload(dev, gA[s], As[s], nA * sizeof(float));
-        if (rc == GDFT_GPU_OK) rc = gdft_gpu_upload(dev, gB[s], Bs[s], nB * sizeof(float));
-    }
-
-    memset(C, 0, nC * sizeof(double));
-    int n_calls = 0;
-    for (int p = 0; p < ns && rc == GDFT_GPU_OK; p++) {
-        for (int q = 0; q < ns - p && rc == GDFT_GPU_OK; q++) {
-            rc = gdft_gpu_sgemm(dev, 0, 0, m, n, k, 1.0f, gA[p], k, gB[q], n, 0.0f, gC, n);
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_download(dev, tmpC, gC, nC * sizeof(float));
+    const gdft_mark mark = gdft_arena_mark();
+    if (rc == GDFT_GPU_OK) {
+        const size_t nrem = nA > nB ? nA : nB;
+        double *rem = gdft_take(nrem * sizeof(double));
+        const int direct = dev->info.unified_memory && gA->host_ptr && gB->host_ptr && gC->host_ptr;
+        if (direct) {
+            rc = gdft_gpu_sync(dev);
             if (rc == GDFT_GPU_OK) {
-                for (size_t i = 0; i < nC; i++)
-                    C[i] += (double)tmpC[i];
-                n_calls++;
+                ozaki_split_matrix(A, nA, ns, rem, (float *)gA->host_ptr);
+                ozaki_split_matrix(B, nB, ns, rem, (float *)gB->host_ptr);
+            }
+        } else {
+            float *hA = gdft_take(bytesA);
+            float *hB = gdft_take(bytesB);
+            ozaki_split_matrix(A, nA, ns, rem, hA);
+            ozaki_split_matrix(B, nB, ns, rem, hB);
+            rc = gdft_gpu_upload(dev, gA, hA, bytesA);
+            if (rc == GDFT_GPU_OK)
+                rc = gdft_gpu_upload(dev, gB, hB, bytesB);
+        }
+
+        int idx = 0;
+        for (int p = 0; p < ns && rc == GDFT_GPU_OK; p++) {
+            const size_t offA = (size_t)p * nA * sizeof(float);
+            for (int q = 0; q < ns - p && rc == GDFT_GPU_OK; q++) {
+                const size_t offB = (size_t)q * nB * sizeof(float);
+                const size_t offC = (size_t)idx * nC * sizeof(float);
+                rc = gdft_gpu_sgemm_offset(dev, 0, 0, m, n, k, 1.0f, gA, offA, k, gB, offB, n, 0.0f, gC, offC, n);
+                idx++;
+            }
+        }
+
+        if (rc == GDFT_GPU_OK) {
+            const float *c_all = NULL;
+            if (direct) {
+                rc = gdft_gpu_sync(dev);
+                c_all = (const float *)gC->host_ptr;
+            } else {
+                float *tmpC = gdft_take(bytesC);
+                rc = gdft_gpu_download(dev, tmpC, gC, bytesC);
+                c_all = tmpC;
+            }
+            if (rc == GDFT_GPU_OK) {
+                memset(C, 0, nC * sizeof(double));
+                for (int s = 0; s < n_pairs; s++) {
+                    const float *cs = c_all + (size_t)s * nC;
+                    for (size_t i = 0; i < nC; i++)
+                        C[i] += (double)cs[i];
+                }
             }
         }
     }
 
-    for (int s = 0; s < ns; s++) {
-        gdft_gpu_free(dev, gA[s]);
-        gdft_gpu_free(dev, gB[s]);
-    }
-    gdft_gpu_free(dev, gC);
-
+    gdft_arena_free(mark);
     if (rc != GDFT_GPU_OK) {
-        gdft_arena_free(mark);
         if (blas) {
             blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, 1.0, A, k, B, n, 0.0, C, n);
-            if (iters_out) *iters_out = 1;
+            if (iters_out)
+                *iters_out = 1;
             return 0;
         }
         return -1;
     }
     if (iters_out)
-        *iters_out = n_calls;
-    gdft_arena_free(mark);
+        *iters_out = n_pairs;
     return 0;
 }

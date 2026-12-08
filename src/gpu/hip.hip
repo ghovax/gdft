@@ -939,6 +939,10 @@ static int hip_sym_dot_rows(
     return hip_check(hipGetLastError(), err, cap);
 }
 
+static int hip_graph_create(void *ctx, const void *nodes_in, int nnodes, void **out_handle, char *err, size_t err_cap);
+static int hip_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns, char *err, size_t err_cap);
+static void hip_graph_destroy(void *ctx, void *handle);
+
 static const gdft_gpu_ops HIP_OPS = {
     .backend_id = GDFT_GPU_BACKEND_HIP,
     .init = hip_init,
@@ -980,19 +984,23 @@ static const gdft_gpu_ops HIP_OPS = {
     .reduce_sum_axis0 = hip_reduce_sum_axis0,
     .td_mo_assemble = hip_td_mo_assemble,
     .sym_dot_rows = hip_sym_dot_rows,
+    .graph_create = hip_graph_create,
+    .graph_replay = hip_graph_replay,
+    .graph_destroy = hip_graph_destroy,
 };
 
 extern "C" const gdft_gpu_ops *gdft_gpu_hip_ops(void) { return &HIP_OPS; }
 
-/* F15: Native HIP Graph capture & zero-overhead replay (hipStreamBeginCapture / hipGraphLaunch). */
+/* Native HIP Graph capture and replay (hipStreamBeginCapture / hipGraphLaunch). */
 typedef struct {
     hipGraph_t graph;
     hipGraphExec_t exec;
 } hip_graph_handle;
 
-extern "C" int gdft_gpu_hip_graph_create(void *ctx, const gdft_gpu_graph_node *nodes, int nnodes,
+static int hip_graph_create(void *ctx, const void *nodes_in, int nnodes,
     void **out_handle, char *err, size_t err_cap) {
     hip_ctx *hc = (hip_ctx *)ctx;
+    const gdft_gpu_graph_node *nodes = (const gdft_gpu_graph_node *)nodes_in;
     if (!hc || !nodes || nnodes <= 0 || !out_handle)
         return GDFT_GPU_INVALID;
     hip_graph_handle *gh = (hip_graph_handle *)calloc(1, sizeof(*gh));
@@ -1033,7 +1041,7 @@ extern "C" int gdft_gpu_hip_graph_create(void *ctx, const gdft_gpu_graph_node *n
     return GDFT_GPU_OK;
 }
 
-extern "C" int gdft_gpu_hip_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
+static int hip_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
     char *err, size_t err_cap) {
     hip_ctx *hc = (hip_ctx *)ctx;
     hip_graph_handle *gh = (hip_graph_handle *)handle;
@@ -1055,7 +1063,7 @@ extern "C" int gdft_gpu_hip_graph_replay(void *ctx, void *handle, int n_iters, u
     return GDFT_GPU_OK;
 }
 
-extern "C" void gdft_gpu_hip_graph_destroy(void *ctx, void *handle) {
+static void hip_graph_destroy(void *ctx, void *handle) {
     (void)ctx;
     hip_graph_handle *gh = (hip_graph_handle *)handle;
     if (!gh)

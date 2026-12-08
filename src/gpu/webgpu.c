@@ -795,6 +795,9 @@ static const gdft_gpu_ops WEBGPU_OPS = {
     .reduce_sum_axis0 = webgpu_reduce_sum_axis0,
     .td_mo_assemble = webgpu_td_mo_assemble,
     .sym_dot_rows = webgpu_sym_dot_rows,
+    .graph_create = NULL,
+    .graph_replay = NULL,
+    .graph_destroy = NULL,
 };
 
 const gdft_gpu_ops *gdft_gpu_webgpu_ops(void) { return &WEBGPU_OPS; }

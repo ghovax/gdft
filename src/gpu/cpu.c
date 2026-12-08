@@ -805,6 +805,9 @@ static const gdft_gpu_ops NONE_OPS = {
     .reduce_sum_axis0 = none_reduce_sum_axis0,
     .td_mo_assemble = none_td_mo_assemble,
     .sym_dot_rows = none_sym_dot_rows,
+    .graph_create = NULL,
+    .graph_replay = NULL,
+    .graph_destroy = NULL,
 };
 
 const gdft_gpu_ops *gdft_gpu_none_ops(void) { return &NONE_OPS; }

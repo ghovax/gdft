@@ -176,6 +176,9 @@ typedef struct gdft_gpu_ops {
         void *out_amb, char *err, size_t err_cap);
     int (*sym_dot_rows)(void *ctx, int64_t n, int64_t k, float alpha, void *a, void *b, void *out_mat, char *err,
         size_t err_cap);
+    int (*graph_create)(void *ctx, const void *nodes, int nnodes, void **out_handle, char *err, size_t err_cap);
+    int (*graph_replay)(void *ctx, void *handle, int n_iters, uint64_t *out_ns, char *err, size_t err_cap);
+    void (*graph_destroy)(void *ctx, void *handle);
 } gdft_gpu_ops;
 
 /* Lifecycle, discovery, and telemetry */

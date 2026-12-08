@@ -1,4 +1,5 @@
 #include "gdft/gdft_gpu.h"
+#include "gdft/gdft_hmat.h"
 #include "gdft/gdft_trc.h"
 #include "test.h"
 #include <math.h>
@@ -1380,8 +1381,148 @@ static void t_gpu_mo_hybrid_sym_pdm_backend(int backend) {
 static void t_gpu_mo_hybrid_sym_pdm_auto(void) { t_gpu_mo_hybrid_sym_pdm_backend(GDFT_GPU_BACKEND_AUTO); }
 static void t_gpu_mo_hybrid_sym_pdm_none(void) { t_gpu_mo_hybrid_sym_pdm_backend(GDFT_GPU_BACKEND_NONE); }
 
+static void t_gpu_graph_refined_ws(int backend) {
+    gdft_gpu_dev *dev = NULL;
+    ASSERT_EQ(gdft_gpu_init(backend, 0, &dev), GDFT_GPU_OK);
+    gdft_gpu_info info;
+    ASSERT_EQ(gdft_gpu_get_info(dev, &info), GDFT_GPU_OK);
+
+    /* 1. Unified vtable graph create / replay / destroy (SGEMM + AXPY + SCALE) */
+    const int64_t n = 16;
+    const size_t bytes = (size_t)(n * n) * sizeof(float);
+    float ha[256], hb[256], hc[256], hd[256];
+    for (int64_t i = 0; i < n * n; i++) {
+        ha[i] = 0.01f * (float)((i * 7) % 19 - 9);
+        hb[i] = 0.01f * (float)((i * 11) % 17 - 8);
+        hd[i] = 0.02f * (float)((i * 5) % 13 - 6);
+    }
+    gdft_gpu_buf *ga = NULL, *gb = NULL, *gc = NULL, *gd = NULL;
+    ASSERT_EQ(gdft_gpu_alloc(dev, bytes, &ga), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_alloc(dev, bytes, &gb), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_alloc(dev, bytes, &gc), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_alloc(dev, bytes, &gd), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_upload(dev, ga, ha, bytes), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_upload(dev, gb, hb, bytes), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_upload(dev, gd, hd, bytes), GDFT_GPU_OK);
+
+    gdft_gpu_graph_node nodes[3];
+    memset(nodes, 0, sizeof(nodes));
+    nodes[0].kind = GDFT_GPU_GRAPH_OP_SGEMM;
+    nodes[0].m = n; nodes[0].n = n; nodes[0].k = n;
+    nodes[0].alpha = 1.0f; nodes[0].beta = 0.0f;
+    nodes[0].a = ga; nodes[0].b = gb; nodes[0].c = gc;
+    nodes[1].kind = GDFT_GPU_GRAPH_OP_AXPY;
+    nodes[1].m = n * n; nodes[1].alpha = 0.5f;
+    nodes[1].a = gd; nodes[1].c = gc;
+    nodes[2].kind = GDFT_GPU_GRAPH_OP_SCALE;
+    nodes[2].m = n * n; nodes[2].alpha = 2.0f;
+    nodes[2].c = gc;
+
+    char err[128] = { 0 };
+    gdft_gpu_graph *gr = NULL;
+    ASSERT_EQ(gdft_gpu_graph_create(dev, nodes, 3, &gr, err, sizeof(err)), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_graph_is_native(gr), (info.backend == GDFT_GPU_BACKEND_METAL ||
+        info.backend == GDFT_GPU_BACKEND_CUDA || info.backend == GDFT_GPU_BACKEND_HIP) ? 1 : 0);
+    uint64_t gns = 0;
+    ASSERT_EQ(gdft_gpu_graph_replay(gr, 3, &gns, err, sizeof(err)), GDFT_GPU_OK);
+    ASSERT_EQ(gdft_gpu_graph_replays(gr), (uint64_t)3);
+    ASSERT_EQ(gdft_gpu_download(dev, hc, gc, bytes), GDFT_GPU_OK);
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            float ref = 0.0f;
+            for (int64_t k = 0; k < n; k++)
+                ref += ha[i * n + k] * hb[k * n + j];
+            ref = 2.0f * (ref + 0.5f * hd[i * n + j]);
+            ASSERT_TRUE(fabsf(hc[i * n + j] - ref) < 1e-4f);
+        }
+    }
+    gdft_gpu_graph_destroy(gr);
+    gdft_gpu_free(dev, ga);
+    gdft_gpu_free(dev, gb);
+    gdft_gpu_free(dev, gc);
+    gdft_gpu_free(dev, gd);
+
+    /* 2. Ozaki FP64-exact dgemm_refined */
+    const int64_t m = 24;
+    double ad[576], bd[576], cd[576];
+    for (int64_t i = 0; i < m * m; i++) {
+        ad[i] = 0.1 * sin((double)(i + 1) * 0.37);
+        bd[i] = 0.1 * cos((double)(i + 1) * 0.53);
+    }
+    int calls = 0;
+    ASSERT_EQ(gdft_gpu_dgemm_refined(dev, NULL, m, m, m, ad, bd, cd, 1e-12, 2, &calls), 0);
+    ASSERT_EQ(calls, 21);
+    double max_err = 0.0, max_ref = 0.0;
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t j = 0; j < m; j++) {
+            double ref = 0.0;
+            for (int64_t k = 0; k < m; k++)
+                ref += ad[i * m + k] * bd[k * m + j];
+            double e = fabs(cd[i * m + j] - ref);
+            if (e > max_err) max_err = e;
+            if (fabs(ref) > max_ref) max_ref = fabs(ref);
+        }
+    }
+    ASSERT_TRUE(max_err / (max_ref + 1e-30) < 1e-13);
+
+    /* 3. Persistent SCF workspace batched J+K parity */
+    const int64_t naux = 12, nao = 8, nocc = 3;
+    double bfull[12 * 64], dm[64], cocc[24], j_gpu[64], k_gpu[64];
+    for (int64_t p = 0; p < naux; p++) {
+        for (int64_t i = 0; i < nao; i++) {
+            for (int64_t j = 0; j <= i; j++) {
+                double v = 0.05 * sin((double)(p * 31 + i * 7 + j * 3 + 1));
+                bfull[(p * nao + i) * nao + j] = v;
+                bfull[(p * nao + j) * nao + i] = v;
+            }
+        }
+    }
+    for (int64_t i = 0; i < nao; i++) {
+        for (int64_t j = 0; j < nocc; j++)
+            cocc[i * nocc + j] = 0.2 * cos((double)(i * 5 + j * 11 + 1));
+    }
+    for (int64_t i = 0; i < nao; i++) {
+        for (int64_t j = 0; j < nao; j++) {
+            double s = 0.0;
+            for (int64_t o = 0; o < nocc; o++)
+                s += 2.0 * cocc[i * nocc + o] * cocc[j * nocc + o];
+            dm[i * nao + j] = s;
+        }
+    }
+    gdft_gpu_scf_ws ws;
+    ASSERT_EQ(gdft_gpu_scf_ws_init(dev, naux, nao, nocc, bfull, &ws), 0);
+    ASSERT_EQ(gdft_gpu_scf_ws_jk(&ws, nocc, dm, cocc, 1.0, j_gpu, k_gpu), 0);
+    for (int64_t i = 0; i < nao; i++) {
+        for (int64_t j = 0; j < nao; j++) {
+            double jref = 0.0, kref = 0.0;
+            for (int64_t p = 0; p < naux; p++) {
+                double vj = 0.0;
+                for (int64_t u = 0; u < nao; u++)
+                    for (int64_t v = 0; v < nao; v++)
+                        vj += bfull[(p * nao + u) * nao + v] * dm[u * nao + v];
+                jref += bfull[(p * nao + i) * nao + j] * vj;
+                for (int64_t o = 0; o < nocc; o++) {
+                    double wi = 0.0, wj = 0.0;
+                    for (int64_t u = 0; u < nao; u++) {
+                        wi += bfull[(p * nao + i) * nao + u] * cocc[u * nocc + o];
+                        wj += bfull[(p * nao + j) * nao + u] * cocc[u * nocc + o];
+                    }
+                    kref += wi * wj;
+                }
+            }
+            ASSERT_TRUE(fabs(j_gpu[i * nao + j] - jref) < 1e-5);
+            ASSERT_TRUE(fabs(k_gpu[i * nao + j] - kref) < 1e-5);
+        }
+    }
+    gdft_gpu_scf_ws_free(&ws);
+    gdft_gpu_shutdown(dev);
+}
+
+static void t_gpu_graph_refined_ws_auto(void) { t_gpu_graph_refined_ws(GDFT_GPU_BACKEND_AUTO); }
+static void t_gpu_graph_refined_ws_none(void) { t_gpu_graph_refined_ws(GDFT_GPU_BACKEND_NONE); }
+
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv, GDFT_TEST_CASE(t_gpu_discovery_mem), GDFT_TEST_CASE(t_gpu_blas3_parity),
         GDFT_TEST_CASE(t_gpu_vmath_pack), GDFT_TEST_CASE(t_gpu_shell_bins),
-        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_errors), GDFT_TEST_CASE(t_gpu_fused_auto), GDFT_TEST_CASE(t_gpu_fused_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_edges), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_auto), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_none));
+        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_errors), GDFT_TEST_CASE(t_gpu_fused_auto), GDFT_TEST_CASE(t_gpu_fused_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_edges), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_auto), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_none), GDFT_TEST_CASE(t_gpu_graph_refined_ws_auto), GDFT_TEST_CASE(t_gpu_graph_refined_ws_none));
 }

@@ -941,6 +941,10 @@ static int cuda_sym_dot_rows(
     return cuda_check(cudaGetLastError(), err, cap);
 }
 
+static int cuda_graph_create(void *ctx, const void *nodes_in, int nnodes, void **out_handle, char *err, size_t err_cap);
+static int cuda_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns, char *err, size_t err_cap);
+static void cuda_graph_destroy(void *ctx, void *handle);
+
 static const gdft_gpu_ops CUDA_OPS = {
     .backend_id = GDFT_GPU_BACKEND_CUDA,
     .init = cuda_init,
@@ -982,19 +986,23 @@ static const gdft_gpu_ops CUDA_OPS = {
     .reduce_sum_axis0 = cuda_reduce_sum_axis0,
     .td_mo_assemble = cuda_td_mo_assemble,
     .sym_dot_rows = cuda_sym_dot_rows,
+    .graph_create = cuda_graph_create,
+    .graph_replay = cuda_graph_replay,
+    .graph_destroy = cuda_graph_destroy,
 };
 
 extern "C" const gdft_gpu_ops *gdft_gpu_cuda_ops(void) { return &CUDA_OPS; }
 
-/* F15: Native CUDA Graph capture & zero-overhead replay (cudaStreamBeginCapture / cudaGraphLaunch). */
+/* Native CUDA Graph capture and replay (cudaStreamBeginCapture / cudaGraphLaunch). */
 typedef struct {
     cudaGraph_t graph;
     cudaGraphExec_t exec;
 } cuda_graph_handle;
 
-extern "C" int gdft_gpu_cuda_graph_create(void *ctx, const gdft_gpu_graph_node *nodes, int nnodes,
+static int cuda_graph_create(void *ctx, const void *nodes_in, int nnodes,
     void **out_handle, char *err, size_t err_cap) {
     cuda_ctx *cc = (cuda_ctx *)ctx;
+    const gdft_gpu_graph_node *nodes = (const gdft_gpu_graph_node *)nodes_in;
     if (!cc || !nodes || nnodes <= 0 || !out_handle)
         return GDFT_GPU_INVALID;
     cuda_graph_handle *gh = (cuda_graph_handle *)calloc(1, sizeof(*gh));
@@ -1035,7 +1043,7 @@ extern "C" int gdft_gpu_cuda_graph_create(void *ctx, const gdft_gpu_graph_node *
     return GDFT_GPU_OK;
 }
 
-extern "C" int gdft_gpu_cuda_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
+static int cuda_graph_replay(void *ctx, void *handle, int n_iters, uint64_t *out_ns,
     char *err, size_t err_cap) {
     cuda_ctx *cc = (cuda_ctx *)ctx;
     cuda_graph_handle *gh = (cuda_graph_handle *)handle;
@@ -1057,7 +1065,7 @@ extern "C" int gdft_gpu_cuda_graph_replay(void *ctx, void *handle, int n_iters, 
     return GDFT_GPU_OK;
 }
 
-extern "C" void gdft_gpu_cuda_graph_destroy(void *ctx, void *handle) {
+static void cuda_graph_destroy(void *ctx, void *handle) {
     (void)ctx;
     cuda_graph_handle *gh = (cuda_graph_handle *)handle;
     if (!gh)
