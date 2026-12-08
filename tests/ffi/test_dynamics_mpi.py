@@ -492,8 +492,8 @@ def test_fssh_rk4_norm_hops() -> None:
     )
     assert res.max_edrift < 1e-5, f"FSSH energy drift {res.max_edrift:.3e}"
 
-    # Frustrated-hop reflection: low kinetic energy (E_kin = 0.004 Ha < gap 0.02 Ha)
-    vel_lo = np.array([4.0 / 2000.0, 0.0, 0.0], dtype=np.float64)
+    # Frustrated-hop reflection: sub-gap kinetic energy (E_kin = 0.00625 Ha > 0.005 Ha barrier, < 0.01 Ha gap)
+    vel_lo = np.array([5.0 / 2000.0, 0.0, 0.0], dtype=np.float64)
     frust_total = 0
     for seed in range(1, 25):
         cfg_lo = ffi.gdft_fssh_cfg(

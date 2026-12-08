@@ -182,8 +182,7 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     const double *lmo_ao, const double *pao_ao, const int *pao_atm, const double *ovlp,
     int64_t o, int64_t npao, double t_cut_do, double t_cut_mkn) {
     const gdft_dfit *df = smap_dfit(w);
-    GDFT_SPAN_FN("local");
-    (void)pao_ao;
+    GDFT_SPAN_STAGE(_sp_smap, "local", "smap_init");
     if (!sm || !w || !job || !m || !lmo_ao || !pao_atm || !ovlp || !job->ci || !job->ci->eri2c || !job->ci->eri3c)
         return -1;
     memset(sm, 0, sizeof(*sm));
@@ -504,6 +503,12 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     sm->ao_sh_off[o] = ps;
     sm->pao_off[o] = pp;
     sm->aux_sh_off[o] = pq;
+
+    if (!pao_ao) {
+        free(lmo_sh_idx);
+        gdft_arena_free(mark);
+        return 0;
+    }
 
     /* Build sparse AO-shell Schwarz neighbor CSR via spatial cell list */
     int64_t *sp_off = gdft_take_zeros((size_t)(nbas + 1) * sizeof(int64_t));

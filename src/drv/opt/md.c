@@ -447,6 +447,156 @@ static void fssh_dc_dt(int nst, const double *e, const double *vd, const double 
     }
 }
 
+static void fssh_elec_propagate(int nst, int dof, int state, int nsub_base, double dt,
+    const double *e, const double *v, const double *nacv, double *vd, double *e_rel,
+    double *cr, double *ci, double *k1r, double *k1i, double *k2r, double *k2i,
+    double *k3r, double *k3i, double *k4r, double *k4i, double *tr, double *ti, double *b_acc) {
+    double max_h = 0.0;
+    for (int i = 0; i < nst; i++) {
+        vd[i * nst + i] = 0.0;
+        for (int j = i + 1; j < nst; j++) {
+            double sij = 0.0, sji = 0.0;
+            const double *dij = nacv + (size_t)(i * nst + j) * (size_t)dof;
+            const double *dji = nacv + (size_t)(j * nst + i) * (size_t)dof;
+            for (int k = 0; k < dof; k++)
+                sij += v[k] * dij[k], sji += v[k] * dji[k];
+            const double v_anti = 0.5 * (sij - sji);
+            vd[i * nst + j] = v_anti;
+            vd[j * nst + i] = -v_anti;
+            if (fabs(v_anti) > max_h)
+                max_h = fabs(v_anti);
+        }
+    }
+    double e_mean = 0.0;
+    for (int i = 0; i < nst; i++)
+        e_mean += e[i];
+    e_mean /= (double)nst;
+    for (int i = 0; i < nst; i++) {
+        e_rel[i] = e[i] - e_mean;
+        if (fabs(e_rel[i]) > max_h)
+            max_h = fabs(e_rel[i]);
+    }
+    int nsub = nsub_base;
+    const int nsub_need = (int)ceil(dt * (max_h > 0.0 ? max_h : 1e-6) / 0.015);
+    if (nsub_need > nsub)
+        nsub = nsub_need < 20000 ? nsub_need : 20000;
+    const double dt_sub = dt / (double)nsub;
+    memset(b_acc, 0, (size_t)nst * sizeof(double));
+
+    for (int sub = 0; sub < nsub; sub++) {
+        fssh_dc_dt(nst, e_rel, vd, cr, ci, k1r, k1i);
+        for (int i = 0; i < nst; i++)
+            tr[i] = cr[i] + 0.5 * dt_sub * k1r[i], ti[i] = ci[i] + 0.5 * dt_sub * k1i[i];
+        fssh_dc_dt(nst, e_rel, vd, tr, ti, k2r, k2i);
+        for (int i = 0; i < nst; i++)
+            tr[i] = cr[i] + 0.5 * dt_sub * k2r[i], ti[i] = ci[i] + 0.5 * dt_sub * k2i[i];
+        fssh_dc_dt(nst, e_rel, vd, tr, ti, k3r, k3i);
+        for (int i = 0; i < nst; i++)
+            tr[i] = cr[i] + dt_sub * k3r[i], ti[i] = ci[i] + dt_sub * k3i[i];
+        fssh_dc_dt(nst, e_rel, vd, tr, ti, k4r, k4i);
+        for (int i = 0; i < nst; i++) {
+            cr[i] += (dt_sub / 6.0) * (k1r[i] + 2.0 * k2r[i] + 2.0 * k3r[i] + k4r[i]);
+            ci[i] += (dt_sub / 6.0) * (k1i[i] + 2.0 * k2i[i] + 2.0 * k3i[i] + k4i[i]);
+        }
+        /* Accumulate continuous-time Tully Eq. (19) positive hopping flux across substeps. */
+        for (int j = 0; j < nst; j++) {
+            if (j == state)
+                continue;
+            const double re_rho = cr[state] * cr[j] + ci[state] * ci[j];
+            const double flux = 2.0 * re_rho * vd[state * nst + j] * dt_sub;
+            if (flux > 0.0)
+                b_acc[j] += flux;
+        }
+    }
+}
+
+static void fssh_hop_rescale(int natm, int nst, const double *mass, const double *e,
+    const double *nacv, const double *cr, const double *ci, const double *b_acc,
+    double *v, int *state_io, uint64_t *rng, int *n_hops, int *n_frust) {
+    const int dof = 3 * natm;
+    const int state = *state_io;
+    const double pop_k = cr[state] * cr[state] + ci[state] * ci[state];
+    int target = -1;
+    if (pop_k > 1.0e-14) {
+        const double u = lcg_unif(rng);
+        double cum = 0.0;
+        for (int j = 0; j < nst; j++) {
+            if (j == state)
+                continue;
+            double gj = b_acc[j] / pop_k;
+            if (gj < 0.0)
+                gj = 0.0;
+            cum += gj;
+            if (u < cum) {
+                target = j;
+                break;
+            }
+        }
+    }
+    if (target < 0)
+        return;
+    const double *dkj = nacv + (size_t)(state * nst + target) * (size_t)dof;
+    const double de = e[target] - e[state];
+    double qa = 0.0, qb = 0.0;
+    for (int a = 0; a < natm; a++) {
+        const double inv_m = 1.0 / mass[a];
+        for (int c = 0; c < 3; c++) {
+            const double dc = dkj[3 * a + c];
+            qa += 0.5 * dc * dc * inv_m;
+            qb += v[3 * a + c] * dc;
+        }
+    }
+    const double disc = qb * qb - 4.0 * qa * de;
+    if (qa > 1.0e-20 && disc >= 0.0) {
+        const double sdisc = sqrt(disc);
+        const double g1 = (-qb + sdisc) / (2.0 * qa);
+        const double g2 = (-qb - sdisc) / (2.0 * qa);
+        const double gamma = fabs(g1) < fabs(g2) ? g1 : g2;
+        for (int a = 0; a < natm; a++) {
+            const double inv_m = 1.0 / mass[a];
+            for (int c = 0; c < 3; c++)
+                v[3 * a + c] += gamma * dkj[3 * a + c] * inv_m;
+        }
+        *state_io = target;
+        (*n_hops)++;
+    } else {
+        if (qa > 1.0e-20) {
+            const double refl = -qb / qa;
+            for (int a = 0; a < natm; a++) {
+                const double inv_m = 1.0 / mass[a];
+                for (int c = 0; c < 3; c++)
+                    v[3 * a + c] += refl * dkj[3 * a + c] * inv_m;
+            }
+        }
+        (*n_frust)++;
+    }
+}
+
+static void fssh_apply_edc(int nst, int state, double dt, double edc_c, double ekin,
+    const double *e, double *cr, double *ci) {
+    if (edc_c <= 0.0 || ekin <= 1.0e-12)
+        return;
+    double sum_other = 0.0;
+    for (int j = 0; j < nst; j++) {
+        if (j == state)
+            continue;
+        const double de = fabs(e[j] - e[state]);
+        if (de > 1.0e-12) {
+            const double tau = (1.0 / de) * (1.0 + edc_c / ekin);
+            const double decay = exp(-dt / tau);
+            cr[j] *= decay;
+            ci[j] *= decay;
+        }
+        sum_other += cr[j] * cr[j] + ci[j] * ci[j];
+    }
+    const double pk_now = cr[state] * cr[state] + ci[state] * ci[state];
+    if (pk_now > 1.0e-16 && sum_other < 1.0) {
+        const double sc = sqrt((1.0 - sum_other) / pk_now);
+        cr[state] *= sc;
+        ci[state] *= sc;
+    }
+}
+
 int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, const double *vel_init,
     const gdft_fssh_cfg *cfg, double *xyz_out, double *vel_out, gdft_fssh_res *out) {
     GDFT_SPAN_STAGE(_sp_fssh, "md", "fssh");
@@ -466,19 +616,22 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
     double *v = gdft_take((size_t)dof * sizeof(double));
     double *mass = gdft_take((size_t)natm * sizeof(double));
     double *e = gdft_take((size_t)nst * sizeof(double));
+    double *e_rel = gdft_take((size_t)nst * sizeof(double));
     double *g = gdft_take((size_t)nst * (size_t)dof * sizeof(double));
     double *nacv = gdft_take((size_t)nst * (size_t)nst * (size_t)dof * sizeof(double));
     double *vd = gdft_take((size_t)nst * (size_t)nst * sizeof(double));
-    double *cr = gdft_take_zeros(((size_t)nst) * sizeof(double));
-    double *ci = gdft_take_zeros(((size_t)nst) * sizeof(double));
+    double *cr = gdft_take_zeros((size_t)nst * sizeof(double));
+    double *ci = gdft_take_zeros((size_t)nst * sizeof(double));
+    double *b_acc = gdft_take_zeros((size_t)nst * sizeof(double));
     double *k1r = gdft_take((size_t)nst * sizeof(double)), *k1i = gdft_take((size_t)nst * sizeof(double));
     double *k2r = gdft_take((size_t)nst * sizeof(double)), *k2i = gdft_take((size_t)nst * sizeof(double));
     double *k3r = gdft_take((size_t)nst * sizeof(double)), *k3i = gdft_take((size_t)nst * sizeof(double));
     double *k4r = gdft_take((size_t)nst * sizeof(double)), *k4i = gdft_take((size_t)nst * sizeof(double));
     double *tr = gdft_take((size_t)nst * sizeof(double)), *ti = gdft_take((size_t)nst * sizeof(double));
-    if (!x || !v || !mass || !e || !g || !nacv || !vd || !cr || !ci || !k1r || !k1i || !k2r || !k2i || !k3r || !k3i
-        || !k4r || !k4i || !tr || !ti) {
-        { gdft_arena_free(_am); return -1; }
+    if (!x || !v || !mass || !e || !e_rel || !g || !nacv || !vd || !cr || !ci || !b_acc
+        || !k1r || !k1i || !k2r || !k2i || !k3r || !k3i || !k4r || !k4i || !tr || !ti) {
+        gdft_arena_free(_am);
+        return -1;
     }
 
     memcpy(x, xyz_init, (size_t)dof * sizeof(double));
@@ -493,7 +646,6 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
     int n_hops = 0, n_frust = 0;
 
     for (int step = 0; !status && step < nsteps; step++) {
-        /* Half-step velocity & full-step position on active state. */
         const double *ga = g + (size_t)state * (size_t)dof;
         for (int a = 0; a < natm; a++) {
             const double inv_m = 1.0 / mass[a];
@@ -511,146 +663,10 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
             for (int c = 0; c < 3; c++)
                 v[3 * a + c] -= 0.5 * dt * ga[3 * a + c] * inv_m;
         }
-
-        /* Compute anti-symmetrized non-adiabatic scalar couplings vd_{IJ} = v . d_{IJ}. */
-        double max_h = 0.0;
-        for (int i = 0; i < nst; i++) {
-            vd[i * nst + i] = 0.0;
-            for (int j = i + 1; j < nst; j++) {
-                double sij = 0.0, sji = 0.0;
-                const double *dij = nacv + (size_t)(i * nst + j) * (size_t)dof;
-                const double *dji = nacv + (size_t)(j * nst + i) * (size_t)dof;
-                for (int k = 0; k < dof; k++)
-                    sij += v[k] * dij[k], sji += v[k] * dji[k];
-                const double v_anti = 0.5 * (sij - sji);
-                vd[i * nst + j] = v_anti;
-                vd[j * nst + i] = -v_anti;
-                if (fabs(v_anti) > max_h)
-                    max_h = fabs(v_anti);
-            }
-        }
-        /* Shift diagonal energies by mean energy (exact gauge transform) to keep RK4 norm error < 1e-13. */
-        double e_mean = 0.0;
-        for (int i = 0; i < nst; i++)
-            e_mean += e[i];
-        e_mean /= (double)nst;
-        const gdft_mark em = gdft_arena_mark();
-        double *e_rel = gdft_take((size_t)nst * sizeof(double));
-        for (int i = 0; i < nst; i++) {
-            e_rel[i] = e[i] - e_mean;
-            if (fabs(e_rel[i]) > max_h)
-                max_h = fabs(e_rel[i]);
-        }
-        int nsub = nsub_base;
-        const int nsub_need = (int)ceil(dt * (max_h > 0.0 ? max_h : 1e-6) / 0.015);
-        if (nsub_need > nsub)
-            nsub = nsub_need < 20000 ? nsub_need : 20000;
-        const double dt_sub = dt / (double)nsub;
-
-        /* Propagate electronic amplitudes via nsub RK4 substeps. */
-        for (int sub = 0; sub < nsub; sub++) {
-            fssh_dc_dt(nst, e_rel, vd, cr, ci, k1r, k1i);
-            for (int i = 0; i < nst; i++)
-                tr[i] = cr[i] + 0.5 * dt_sub * k1r[i], ti[i] = ci[i] + 0.5 * dt_sub * k1i[i];
-            fssh_dc_dt(nst, e_rel, vd, tr, ti, k2r, k2i);
-            for (int i = 0; i < nst; i++)
-                tr[i] = cr[i] + 0.5 * dt_sub * k2r[i], ti[i] = ci[i] + 0.5 * dt_sub * k2i[i];
-            fssh_dc_dt(nst, e_rel, vd, tr, ti, k3r, k3i);
-            for (int i = 0; i < nst; i++)
-                tr[i] = cr[i] + dt_sub * k3r[i], ti[i] = ci[i] + dt_sub * k3i[i];
-            fssh_dc_dt(nst, e_rel, vd, tr, ti, k4r, k4i);
-            for (int i = 0; i < nst; i++) {
-                cr[i] += (dt_sub / 6.0) * (k1r[i] + 2.0 * k2r[i] + 2.0 * k3r[i] + k4r[i]);
-                ci[i] += (dt_sub / 6.0) * (k1i[i] + 2.0 * k2i[i] + 2.0 * k3i[i] + k4i[i]);
-            }
-        }
-        gdft_arena_free(em);
-
-        /* Tully fewest-switches hopping probability g_{k -> j}. */
-        const double pop_k = cr[state] * cr[state] + ci[state] * ci[state];
-        const double u = lcg_unif(&rng);
-        double cum = 0.0;
-        int target = -1;
-        if (pop_k > 1.0e-14) {
-            for (int j = 0; j < nst; j++) {
-                if (j == state)
-                    continue;
-                /* Re(c_k^* c_j) = cr_k cr_j + ci_k ci_j */
-                const double re_rho = cr[state] * cr[j] + ci[state] * ci[j];
-                double gj = -2.0 * dt * re_rho * vd[state * nst + j] / pop_k;
-                if (gj < 0.0)
-                    gj = 0.0;
-                cum += gj;
-                if (u < cum) {
-                    target = j;
-                    break;
-                }
-            }
-        }
-
-        /* Velocity rescaling along NACV d_{k, target} to conserve exact total energy. */
-        if (target >= 0) {
-            const double *dkj = nacv + (size_t)(state * nst + target) * (size_t)dof;
-            const double de = e[target] - e[state];
-            double qa = 0.0, qb = 0.0;
-            for (int a = 0; a < natm; a++) {
-                const double inv_m = 1.0 / mass[a];
-                for (int c = 0; c < 3; c++) {
-                    const double dc = dkj[3 * a + c];
-                    qa += 0.5 * dc * dc * inv_m;
-                    qb += v[3 * a + c] * dc;
-                }
-            }
-            const double disc = qb * qb - 4.0 * qa * de;
-            if (qa > 1.0e-20 && disc >= 0.0) {
-                const double sdisc = sqrt(disc);
-                const double g1 = (-qb + sdisc) / (2.0 * qa);
-                const double g2 = (-qb - sdisc) / (2.0 * qa);
-                const double gamma = fabs(g1) < fabs(g2) ? g1 : g2;
-                for (int a = 0; a < natm; a++) {
-                    const double inv_m = 1.0 / mass[a];
-                    for (int c = 0; c < 3; c++)
-                        v[3 * a + c] += gamma * dkj[3 * a + c] * inv_m;
-                }
-                state = target;
-                n_hops++;
-            } else {
-                /* Frustrated hop: reflect momentum along NACV direction. */
-                if (qa > 1.0e-20) {
-                    const double refl = -qb / qa;
-                    for (int a = 0; a < natm; a++) {
-                        const double inv_m = 1.0 / mass[a];
-                        for (int c = 0; c < 3; c++)
-                            v[3 * a + c] += refl * dkj[3 * a + c] * inv_m;
-                    }
-                }
-                n_frust++;
-            }
-        }
-
-        /* Granucci-Persico Energy-Based Decoherence (EDC). */
-        const double ekin = kinetic_energy(natm, mass, v);
-        if (edc_c > 0.0 && ekin > 1.0e-12) {
-            double sum_other = 0.0;
-            for (int j = 0; j < nst; j++) {
-                if (j == state)
-                    continue;
-                const double de = fabs(e[j] - e[state]);
-                if (de > 1.0e-12) {
-                    const double tau = (1.0 / de) * (1.0 + edc_c / ekin);
-                    const double decay = exp(-dt / tau);
-                    cr[j] *= decay;
-                    ci[j] *= decay;
-                }
-                sum_other += cr[j] * cr[j] + ci[j] * ci[j];
-            }
-            const double pk_now = cr[state] * cr[state] + ci[state] * ci[state];
-            if (pk_now > 1.0e-16 && sum_other < 1.0) {
-                const double sc = sqrt((1.0 - sum_other) / pk_now);
-                cr[state] *= sc;
-                ci[state] *= sc;
-            }
-        }
+        fssh_elec_propagate(nst, dof, state, nsub_base, dt, e, v, nacv, vd, e_rel,
+            cr, ci, k1r, k1i, k2r, k2i, k3r, k3i, k4r, k4i, tr, ti, b_acc);
+        fssh_hop_rescale(natm, nst, mass, e, nacv, cr, ci, b_acc, v, &state, &rng, &n_hops, &n_frust);
+        fssh_apply_edc(nst, state, dt, edc_c, kinetic_energy(natm, mass, v), e, cr, ci);
 
         const double etot = e[state] + kinetic_energy(natm, mass, v);
         const double drift = fabs(etot - e_init);
@@ -674,7 +690,8 @@ int gdft_fssh_run(int natm, const double *mass_amu, const double *xyz_init, cons
                 out->pops[i] = cr[i] * cr[i] + ci[i] * ci[i];
         }
     }
-    { gdft_arena_free(_am); return status; }
+    gdft_arena_free(_am);
+    return status;
 }
 
 /* * Ring-Polymer Molecular Dynamics (RPMD) with exact normal-mode free-ring

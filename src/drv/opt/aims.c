@@ -129,6 +129,133 @@ static int aims_csolve(int n, const double complex *a_in, const double complex *
     return 0;
 }
 
+static void aims_spawn_children(const gdft_aims_cfg *cfg, int dof, int nst, int max_tbf,
+    double spawn_th, double min_ov, aims_tbf *tbfs, double complex *C, int *ntbf_io, int *nspawns_io) {
+    int ntbf = *ntbf_io;
+    const int ntbf_cur = ntbf;
+    for (int bi = 0; bi < ntbf_cur && ntbf < max_tbf; bi++) {
+        if (tbfs[bi].spawn_cooldown > 0)
+            continue;
+        const int si = tbfs[bi].state;
+        for (int sj = 0; sj < nst && ntbf < max_tbf; sj++) {
+            if (sj == si)
+                continue;
+            const double *dij = tbfs[bi].nacv + (si * nst + sj) * dof;
+            double vd = 0.0, d2m = 0.0;
+            for (int k = 0; k < dof; k++) {
+                vd += (tbfs[bi].p[k] / cfg->mass[k]) * dij[k];
+                d2m += dij[k] * dij[k] / cfg->mass[k];
+            }
+            if (fabs(vd) <= spawn_th)
+                continue;
+            int covered = 0;
+            for (int J = 0; J < ntbf; J++) {
+                if (tbfs[J].state == sj && cabs(aims_ovlp_nuc(dof, cfg->alpha, &tbfs[bi], &tbfs[J])) > min_ov) {
+                    covered = 1;
+                    break;
+                }
+            }
+            if (covered)
+                continue;
+            const double de = tbfs[bi].e[sj] - tbfs[bi].e[si];
+            const double disc = vd * vd - 2.0 * d2m * de;
+            aims_tbf *child = &tbfs[ntbf];
+            child->state = sj;
+            memcpy(child->x, tbfs[bi].x, (size_t)dof * sizeof(double));
+            memcpy(child->p, tbfs[bi].p, (size_t)dof * sizeof(double));
+            if (d2m > 1e-20 && disc >= 0.0) {
+                const double sgn = vd >= 0.0 ? 1.0 : -1.0;
+                const double gamma_p = (-vd + sgn * sqrt(disc)) / d2m;
+                for (int k = 0; k < dof; k++)
+                    child->p[k] += gamma_p * dij[k];
+            }
+            child->gamma = tbfs[bi].gamma;
+            memcpy(child->e, tbfs[bi].e, (size_t)nst * sizeof(double));
+            memcpy(child->grad, tbfs[bi].grad, (size_t)(nst * dof) * sizeof(double));
+            memcpy(child->nacv, tbfs[bi].nacv, (size_t)(nst * nst * dof) * sizeof(double));
+            child->spawn_cooldown = 10;
+            tbfs[bi].spawn_cooldown = 10;
+            C[ntbf] = 0.0 + 0.0 * I;
+            ntbf++;
+            (*nspawns_io)++;
+        }
+    }
+    *ntbf_io = ntbf;
+}
+
+static void aims_assemble_mats(const gdft_aims_cfg *cfg, int dof, int nst, int ntbf, int nth,
+    const aims_tbf *tbfs, double complex *S, double complex *Sdot, double complex *H) {
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ntbf > 2)
+    for (int bi = 0; bi < ntbf; bi++) {
+        for (int J = 0; J < ntbf; J++) {
+            const double complex snuc = aims_ovlp_nuc(dof, cfg->alpha, &tbfs[bi], &tbfs[J]);
+            if (tbfs[bi].state == tbfs[J].state) {
+                const int s = tbfs[bi].state;
+                S[bi * ntbf + J] = snuc;
+                Sdot[bi * ntbf + J] = aims_sdot_elem(dof, cfg->mass, cfg->alpha, &tbfs[bi], &tbfs[J], snuc);
+                const double complex t_ij = aims_kin_elem(dof, cfg->mass, cfg->alpha, &tbfs[bi], &tbfs[J], snuc);
+                const double v_ij = 0.5 * (tbfs[bi].e[s] + tbfs[J].e[s]);
+                H[bi * ntbf + J] = t_ij + v_ij * snuc;
+            } else {
+                S[bi * ntbf + J] = 0.0;
+                Sdot[bi * ntbf + J] = 0.0;
+                const int si = tbfs[bi].state, sj = tbfs[J].state;
+                const double *dij = tbfs[bi].nacv + (si * nst + sj) * dof;
+                double complex p_dot_d = 0.0;
+                for (int k = 0; k < dof; k++) {
+                    const double pmid = 0.5 * (tbfs[bi].p[k] + tbfs[J].p[k]);
+                    p_dot_d += (pmid / cfg->mass[k]) * dij[k];
+                }
+                H[bi * ntbf + J] = -I * p_dot_d * snuc;
+            }
+        }
+    }
+}
+
+static void aims_eval_rhs(int ntbf, const double complex *H, const double complex *Sdot,
+    const double complex *c_in, double complex *rhs) {
+    for (int bi = 0; bi < ntbf; bi++) {
+        double complex acc = 0.0;
+        for (int J = 0; J < ntbf; J++)
+            acc += (-I * H[bi * ntbf + J] - Sdot[bi * ntbf + J]) * c_in[J];
+        rhs[bi] = acc;
+    }
+}
+
+static void aims_rk4_step(int ntbf, double dt, const double complex *S, const double complex *H,
+    const double complex *Sdot, double complex *C) {
+    const gdft_mark rm = gdft_arena_mark();
+    double complex *rhs = gdft_take((size_t)ntbf * sizeof(double complex));
+    double complex *k1 = gdft_take((size_t)ntbf * sizeof(double complex));
+    double complex *k2 = gdft_take((size_t)ntbf * sizeof(double complex));
+    double complex *k3 = gdft_take((size_t)ntbf * sizeof(double complex));
+    double complex *k4 = gdft_take((size_t)ntbf * sizeof(double complex));
+    double complex *ct = gdft_take((size_t)ntbf * sizeof(double complex));
+    if (rhs && k1 && k2 && k3 && k4 && ct) {
+        const int nsub_q = 4;
+        const double hq = dt / (double)nsub_q;
+        for (int sub = 0; sub < nsub_q; sub++) {
+            aims_eval_rhs(ntbf, H, Sdot, C, rhs);
+            aims_csolve(ntbf, S, rhs, k1);
+            for (int bi = 0; bi < ntbf; bi++)
+                ct[bi] = C[bi] + 0.5 * hq * k1[bi];
+            aims_eval_rhs(ntbf, H, Sdot, ct, rhs);
+            aims_csolve(ntbf, S, rhs, k2);
+            for (int bi = 0; bi < ntbf; bi++)
+                ct[bi] = C[bi] + 0.5 * hq * k2[bi];
+            aims_eval_rhs(ntbf, H, Sdot, ct, rhs);
+            aims_csolve(ntbf, S, rhs, k3);
+            for (int bi = 0; bi < ntbf; bi++)
+                ct[bi] = C[bi] + hq * k3[bi];
+            aims_eval_rhs(ntbf, H, Sdot, ct, rhs);
+            aims_csolve(ntbf, S, rhs, k4);
+            for (int bi = 0; bi < ntbf; bi++)
+                C[bi] += (hq / 6.0) * (k1[bi] + 2.0 * k2[bi] + 2.0 * k3[bi] + k4[bi]);
+        }
+    }
+    gdft_arena_free(rm);
+}
+
 void gdft_aims_res_free(gdft_aims_res *res) {
     if (!res)
         return;
@@ -214,143 +341,9 @@ int gdft_aims_run(const gdft_aims_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
         if (status)
             break;
 
-        /* Check spawning criterion |v_I . d_{s_I, s_J}| > spawn_thresh for each active TBF. */
-        const int ntbf_cur = ntbf;
-        for (int bi = 0; bi < ntbf_cur && ntbf < max_tbf; bi++) {
-            if (tbfs[bi].spawn_cooldown > 0)
-                continue;
-            const int si = tbfs[bi].state;
-            for (int sj = 0; sj < nst && ntbf < max_tbf; sj++) {
-                if (sj == si)
-                    continue;
-                const double *dij = tbfs[bi].nacv + (si * nst + sj) * dof;
-                double vd = 0.0, d2m = 0.0;
-                for (int k = 0; k < dof; k++) {
-                    vd += (tbfs[bi].p[k] / cfg->mass[k]) * dij[k];
-                    d2m += dij[k] * dij[k] / cfg->mass[k];
-                }
-                if (fabs(vd) <= spawn_th)
-                    continue;
-                /* Check if an existing TBF on state sj already covers this phase-space region. */
-                int covered = 0;
-                for (int J = 0; J < ntbf; J++) {
-                    if (tbfs[J].state != sj)
-                        continue;
-                    if (cabs(aims_ovlp_nuc(dof, cfg->alpha, &tbfs[bi], &tbfs[J])) > min_ov) {
-                        covered = 1;
-                        break;
-                    }
-                }
-                if (covered)
-                    continue;
-                /* Spawn child TBF on state sj with energy-conserving momentum adjustment along d_{ij}. */
-                const double de = tbfs[bi].e[sj] - tbfs[bi].e[si];
-                const double disc = vd * vd - 2.0 * d2m * de;
-                aims_tbf *child = &tbfs[ntbf];
-                child->state = sj;
-                memcpy(child->x, tbfs[bi].x, (size_t)dof * sizeof(double));
-                memcpy(child->p, tbfs[bi].p, (size_t)dof * sizeof(double));
-                if (d2m > 1e-20 && disc >= 0.0) {
-                    const double sgn = vd >= 0.0 ? 1.0 : -1.0;
-                    const double gamma_p = (-vd + sgn * sqrt(disc)) / d2m;
-                    for (int k = 0; k < dof; k++)
-                        child->p[k] += gamma_p * dij[k];
-                }
-                child->gamma = tbfs[bi].gamma;
-                memcpy(child->e, tbfs[bi].e, (size_t)nst * sizeof(double));
-                memcpy(child->grad, tbfs[bi].grad, (size_t)(nst * dof) * sizeof(double));
-                memcpy(child->nacv, tbfs[bi].nacv, (size_t)(nst * nst * dof) * sizeof(double));
-                child->spawn_cooldown = 10;
-                tbfs[bi].spawn_cooldown = 10;
-                C[ntbf] = 0.0 + 0.0 * I;
-                ntbf++;
-                nspawns++;
-            }
-        }
-
-        /* Assemble exact overlap S, Hamiltonian H, and Sdot matrices in parallel. */
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ntbf > 2)
-        for (int bi = 0; bi < ntbf; bi++) {
-            for (int J = 0; J < ntbf; J++) {
-                const double complex snuc = aims_ovlp_nuc(dof, cfg->alpha, &tbfs[bi], &tbfs[J]);
-                if (tbfs[bi].state == tbfs[J].state) {
-                    const int s = tbfs[bi].state;
-                    S[bi * ntbf + J] = snuc;
-                    Sdot[bi * ntbf + J] = aims_sdot_elem(dof, cfg->mass, cfg->alpha, &tbfs[bi], &tbfs[J], snuc);
-                    const double complex t_ij = aims_kin_elem(dof, cfg->mass, cfg->alpha, &tbfs[bi], &tbfs[J], snuc);
-                    const double v_ij = 0.5 * (tbfs[bi].e[s] + tbfs[J].e[s]);
-                    H[bi * ntbf + J] = t_ij + v_ij * snuc;
-                } else {
-                    /* Off-diagonal electronic states couple through exact non-adiabatic derivative coupling. */
-                    S[bi * ntbf + J] = 0.0;
-                    Sdot[bi * ntbf + J] = 0.0;
-                    const int si = tbfs[bi].state, sj = tbfs[J].state;
-                    const double *dij = tbfs[bi].nacv + (si * nst + sj) * dof;
-                    double complex p_dot_d = 0.0;
-                    for (int k = 0; k < dof; k++) {
-                        const double pmid = 0.5 * (tbfs[bi].p[k] + tbfs[J].p[k]);
-                        p_dot_d += (pmid / cfg->mass[k]) * dij[k];
-                    }
-                    H[bi * ntbf + J] = -I * p_dot_d * snuc;
-                }
-            }
-        }
-
-        /* Integrate TDSE: i S dC/dt = (H - i Sdot) C via 4-stage RK4 with exact midpoint matrix. */
-        const gdft_mark rm = gdft_arena_mark();
-        double complex *rhs = gdft_take((size_t)ntbf * sizeof(double complex));
-        double complex *k1 = gdft_take((size_t)ntbf * sizeof(double complex));
-        double complex *k2 = gdft_take((size_t)ntbf * sizeof(double complex));
-        double complex *k3 = gdft_take((size_t)ntbf * sizeof(double complex));
-        double complex *k4 = gdft_take((size_t)ntbf * sizeof(double complex));
-        double complex *ct = gdft_take((size_t)ntbf * sizeof(double complex));
-        if (rhs && k1 && k2 && k3 && k4 && ct) {
-            const int nsub_q = 4;
-            const double hq = dt / (double)nsub_q;
-            for (int sub = 0; sub < nsub_q; sub++) {
-                /* k1 */
-                for (int bi = 0; bi < ntbf; bi++) {
-                    double complex acc = 0.0;
-                    for (int J = 0; J < ntbf; J++)
-                        acc += (-I * H[bi * ntbf + J] - Sdot[bi * ntbf + J]) * C[J];
-                    rhs[bi] = acc;
-                }
-                aims_csolve(ntbf, S, rhs, k1);
-                /* k2 */
-                for (int bi = 0; bi < ntbf; bi++)
-                    ct[bi] = C[bi] + 0.5 * hq * k1[bi];
-                for (int bi = 0; bi < ntbf; bi++) {
-                    double complex acc = 0.0;
-                    for (int J = 0; J < ntbf; J++)
-                        acc += (-I * H[bi * ntbf + J] - Sdot[bi * ntbf + J]) * ct[J];
-                    rhs[bi] = acc;
-                }
-                aims_csolve(ntbf, S, rhs, k2);
-                /* k3 */
-                for (int bi = 0; bi < ntbf; bi++)
-                    ct[bi] = C[bi] + 0.5 * hq * k2[bi];
-                for (int bi = 0; bi < ntbf; bi++) {
-                    double complex acc = 0.0;
-                    for (int J = 0; J < ntbf; J++)
-                        acc += (-I * H[bi * ntbf + J] - Sdot[bi * ntbf + J]) * ct[J];
-                    rhs[bi] = acc;
-                }
-                aims_csolve(ntbf, S, rhs, k3);
-                /* k4 */
-                for (int bi = 0; bi < ntbf; bi++)
-                    ct[bi] = C[bi] + hq * k3[bi];
-                for (int bi = 0; bi < ntbf; bi++) {
-                    double complex acc = 0.0;
-                    for (int J = 0; J < ntbf; J++)
-                        acc += (-I * H[bi * ntbf + J] - Sdot[bi * ntbf + J]) * ct[J];
-                    rhs[bi] = acc;
-                }
-                aims_csolve(ntbf, S, rhs, k4);
-                for (int bi = 0; bi < ntbf; bi++)
-                    C[bi] += (hq / 6.0) * (k1[bi] + 2.0 * k2[bi] + 2.0 * k3[bi] + k4[bi]);
-            }
-        }
-        gdft_arena_free(rm);
+        aims_spawn_children(cfg, dof, nst, max_tbf, spawn_th, min_ov, tbfs, C, &ntbf, &nspawns);
+        aims_assemble_mats(cfg, dof, nst, ntbf, nth, tbfs, S, Sdot, H);
+        aims_rk4_step(ntbf, dt, S, H, Sdot, C);
     }
 
     if (!status) {

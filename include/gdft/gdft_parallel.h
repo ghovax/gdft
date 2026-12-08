@@ -365,6 +365,131 @@ int gdft_comm_sim_run(int n_ranks, gdft_comm_task_fn fn, void *ctx);
 int gdft_comm_sharded_kernel(int n_ranks, int mode, int64_t dim_a, int64_t dim_b,
     const double *in_a, const double *in_b, double *out_buf);
 
+/**
+ * @brief 2D process grid communicator topology for ScaLAPACK-style block-cyclic and SUMMA kernels.
+ */
+typedef struct gdft_comm_grid2d {
+    int prow;             /**< Number of process rows in the 2D grid (>= 1). */
+    int pcol;             /**< Number of process columns in the 2D grid (>= 1). */
+    int my_row;           /**< Zero-based process row coordinate of this rank in [0, prow). */
+    int my_col;           /**< Zero-based process column coordinate of this rank in [0, pcol). */
+    gdft_comm_t world;    /**< Underlying world communicator covering prow * pcol ranks. */
+    gdft_comm_t row_comm; /**< Row sub-communicator spanning all ranks sharing my_row. */
+    gdft_comm_t col_comm; /**< Column sub-communicator spanning all ranks sharing my_col. */
+} gdft_comm_grid2d_t;
+
+/**
+ * @brief Distributed 3-index density-fitting slab descriptor for B^P_{row, col}.
+ *
+ * Partitions the auxiliary index P across process rows and the secondary index across
+ * process columns so each rank stores only O(1 / (prow * pcol)) of the 3-index tensor.
+ */
+typedef struct gdft_df_slab {
+    int64_t p_start;   /**< Inclusive auxiliary index start owned by this process row. */
+    int64_t p_count;   /**< Number of auxiliary functions owned by this process row. */
+    int64_t naux_glob; /**< Global auxiliary basis dimension. */
+    int64_t row_start; /**< Inclusive primary row index start owned by this process row. */
+    int64_t row_count; /**< Number of primary rows owned by this process row. */
+    int64_t col_start; /**< Inclusive secondary column index start owned by this process column. */
+    int64_t col_count; /**< Number of secondary columns owned by this process column. */
+} gdft_df_slab_t;
+
+/** @brief Callback executed concurrently on every rank of a simulated 2D process grid. */
+typedef int (*gdft_comm_grid2d_task_fn)(const gdft_comm_grid2d_t *grid, void *ctx);
+
+/**
+ * @brief Initialize a @p prow x @p pcol 2D process grid over @p world.
+ *
+ * Splits @p world into row and column sub-communicators when backed by MPI; for 1x1
+ * serial communicators binds row and column communicators directly to @p world.
+ *
+ * @param world World communicator with size == prow * pcol (NULL acts as 1x1 serial).
+ * @param prow  Number of process rows (>= 1).
+ * @param pcol  Number of process columns (>= 1).
+ * @param grid  Output 2D process grid handle.
+ * @return 0 on success, -1 on invalid grid dimensions or communicator split error.
+ */
+int gdft_comm_grid2d_init(const gdft_comm_t *world, int prow, int pcol, gdft_comm_grid2d_t *grid);
+
+/**
+ * @brief Release any MPI sub-communicators owned by @p grid.
+ * @param grid 2D process grid handle to finalize (NULL is a no-op).
+ */
+void gdft_comm_grid2d_free(gdft_comm_grid2d_t *grid);
+
+/**
+ * @brief Compute 2D block-cyclic tile ownership for global element (@p row_idx, @p col_idx).
+ *
+ * Uses ScaLAPACK cyclic block mapping:
+ * owner_row = (row_idx / block_r) % prow, owner_col = (col_idx / block_c) % pcol.
+ *
+ * @param grid          Initialized 2D process grid.
+ * @param row_idx       Global row index (>= 0).
+ * @param col_idx       Global column index (>= 0).
+ * @param block_r       Row block size (>= 1).
+ * @param block_c       Column block size (>= 1).
+ * @param owner_row_out Optional output for owning process row coordinate.
+ * @param owner_col_out Optional output for owning process column coordinate.
+ * @return Owning linear rank (owner_row * pcol + owner_col), or -1 on invalid arguments.
+ */
+int gdft_comm_owner2d(const gdft_comm_grid2d_t *grid, int64_t row_idx, int64_t col_idx,
+    int64_t block_r, int64_t block_c, int *owner_row_out, int *owner_col_out);
+
+/**
+ * @brief Compute the local 3-index auxiliary-slab partition of B^P_{nrow, ncol} on @p grid.
+ *
+ * Auxiliary index P in [0, naux) and primary index [0, nrow) are partitioned across process
+ * rows (col_comm), and secondary index [0, ncol) is partitioned across process columns (row_comm).
+ *
+ * @param grid     Initialized 2D process grid.
+ * @param naux     Global auxiliary dimension (>= 0).
+ * @param nrow     Global primary dimension (>= 0).
+ * @param ncol     Global secondary dimension (>= 0).
+ * @param slab_out Output local slab descriptor.
+ * @return 0 on success, -1 on invalid arguments.
+ */
+int gdft_comm_df_slab(const gdft_comm_grid2d_t *grid, int64_t naux, int64_t nrow, int64_t ncol,
+    gdft_df_slab_t *slab_out);
+
+/**
+ * @brief Execute @p fn concurrently across a simulated @p prow x @p pcol 2D process grid.
+ *
+ * Allocates deterministic rank-ordered row, column, and world pthread teams with zero
+ * full-tensor replication across ranks.
+ *
+ * @param prow Number of process rows (>= 1).
+ * @param pcol Number of process columns (>= 1, prow * pcol <= 64).
+ * @param fn   Rank entry callback receiving its local @c gdft_comm_grid2d_t.
+ * @param ctx  Caller-provided shared context pointer.
+ * @return 0 if every rank returns 0, non-zero otherwise.
+ */
+int gdft_comm_grid2d_sim_run(int prow, int pcol, gdft_comm_grid2d_task_fn fn, void *ctx);
+
+/**
+ * @brief Execute a 2D block-cyclic SUMMA or distributed 3-index DF-K / DF-MP2 contraction.
+ *
+ * Mode 0: SUMMA 2D distributed dgemm C(dim_a, dim_c) = A(dim_a, dim_b) * B(dim_b, dim_c).
+ * Mode 1: Distributed 3-index auxiliary-slab DF-K K_{mu,nu} = sum_{P,k} B^P_{mu,k} B^P_{nu,k}
+ *         where dim_a = naux, dim_b = nao, dim_c = nocc.
+ * Mode 2: Distributed 3-index auxiliary-slab DF-MP2 energy from B^P_{i,a} (naux x nocc x nvir)
+ *         and orbital energies eps (nocc + nvir) where dim_a = naux, dim_b = nocc, dim_c = nvir.
+ *
+ * Every rank holds only its O(1 / (prow * pcol)) local slab with zero full-tensor broadcast.
+ *
+ * @param prow    Process grid rows (>= 1).
+ * @param pcol    Process grid columns (>= 1).
+ * @param mode    Kernel mode (0 = SUMMA dgemm, 1 = DF-K slab, 2 = DF-MP2 slab).
+ * @param dim_a   First tensor dimension (M for mode 0, naux for mode 1/2).
+ * @param dim_b   Second tensor dimension (K for mode 0, nao for mode 1, nocc for mode 2).
+ * @param dim_c   Third tensor dimension (N for mode 0, nocc for mode 1, nvir for mode 2).
+ * @param in_a    First input tensor (A for mode 0, B^P for mode 1/2).
+ * @param in_b    Second input tensor (B for mode 0, NULL for mode 1, eps for mode 2).
+ * @param out_buf Output buffer (dim_a*dim_c for mode 0, dim_b*dim_b for mode 1, 1 double for mode 2).
+ * @return 0 on success, -1 on invalid arguments.
+ */
+int gdft_comm_grid2d_kernel(int prow, int pcol, int mode, int64_t dim_a, int64_t dim_b, int64_t dim_c,
+    const double *in_a, const double *in_b, double *out_buf);
+
 #ifdef __cplusplus
 }
 #endif
