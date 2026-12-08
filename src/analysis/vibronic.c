@@ -2,6 +2,7 @@
  * for Absorption, Fluorescence Emission, ECD, and CPL at arbitrary temperature T. */
 #include "gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"
+#include "gdft_fft.h"
 #include <complex.h>
 #include <math.h>
 #include <stdlib.h>
@@ -70,38 +71,6 @@ static void clu_solve(int n, const double complex *lu, const int *piv, const dou
     }
 }
 
-/* In-place radix-2 Cooley-Tukey FFT (sign = +1 for forward exp(+i*w*t), -1 for inverse). */
-static void vib_fft(int n, double complex *x, int sign) {
-    int j = 0;
-    for (int i = 0; i < n; i++) {
-        if (i < j) {
-            const double complex tmp = x[i];
-            x[i] = x[j];
-            x[j] = tmp;
-        }
-        int m = n >> 1;
-        while (m >= 1 && j >= m) {
-            j -= m;
-            m >>= 1;
-        }
-        j += m;
-    }
-    for (int len = 2; len <= n; len <<= 1) {
-        const double ang = (double)sign * 2.0 * _VIB_PI / (double)len;
-        const double complex wlen = cos(ang) + I * sin(ang);
-        for (int i = 0; i < n; i += len) {
-            double complex w = 1.0;
-            const int half = len >> 1;
-            for (int k = 0; k < half; k++) {
-                const double complex u = x[i + k];
-                const double complex v = x[i + k + half] * w;
-                x[i + k] = u + v;
-                x[i + k + half] = u - v;
-                w *= wlen;
-            }
-        }
-    }
-}
 
 /* Evaluate exact Mehler-kernel correlation function chi(t) at a single time t (in a.u.).
  * Uses overflow-free exponential factorization so T -> 0 K is exact without numeric blow-up. */
@@ -407,7 +376,7 @@ int gdft_vibronic_td_run(const gdft_vibronic_cfg *cfg, gdft_vibronic_res *out) {
     }
 
     /* Compute exact spectral sum rule moment_0 = Re(chi(0)) and FFT to frequency domain. */
-    vib_fft(n_fft, chi, +1);
+    gdft_fft1d_z(n_fft, (double *)chi, +1, 0);
 
     const double dw = 2.0 * _VIB_PI / ((double)n_fft * dt);
     const double scale = dt / (2.0 * _VIB_PI);
@@ -437,30 +406,6 @@ int gdft_vibronic_td_run(const gdft_vibronic_cfg *cfg, gdft_vibronic_res *out) {
  * de Souza, Neese, Izsak JCP 148, 034104 (2018). */
 #include "gdft/gdft_mat.h"
 
-static void vib_td_fft1d(int n, double complex *a) {
-    for (int i = 1, j = 0; i < n; i++) {
-        int bit = n >> 1;
-        for (; j & bit; bit >>= 1) {
-            j ^= bit;
-        }
-        j ^= bit;
-        if (i < j) { const double complex tmp = a[i]; a[i] = a[j]; a[j] = tmp; }
-    }
-    for (int len = 2; len <= n; len <<= 1) {
-        const double ang = 2.0 * _VIB_PI / (double)len;
-        const double complex wlen = cos(ang) + I * sin(ang);
-        for (int i = 0; i < n; i += len) {
-            double complex w = 1.0;
-            for (int j = 0; j < len / 2; j++) {
-                const double complex u = a[i + j];
-                const double complex v = a[i + j + len / 2] * w;
-                a[i + j] = u + v;
-                a[i + j + len / 2] = u - v;
-                w *= wlen;
-            }
-        }
-    }
-}
 
 int gdft_vibronic_compress(int n_modes_tot, const double *w_gs_au, const double *w_es_au,
     const double *J_full, const double *K_full, const double mu0[3], const double *dmu_dq_full,
@@ -583,7 +528,7 @@ int gdft_vibronic_td_fcht(const gdft_blas *bl, const gdft_vibronic_ctx *ctx,
     }
 
     /* Radix-2 1D-FFT: O(N_fft log N_fft) */
-    vib_td_fft1d(nfft, chi);
+    gdft_fft1d_z(nfft, (double *)chi, +1, 0);
 
     const double dw = 2.0 * _VIB_PI / ((double)nfft * dt);
     const int half = nfft / 2;

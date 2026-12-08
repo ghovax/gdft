@@ -4,7 +4,9 @@
 #include "../priv.h"
 #include "gdft/gdft_api.h"
 #include "gdft_arena.h"
+#include "gdft_fft.h"
 #include "gdft_linalg.h"
+#include "gdft_trc.h"
 #include "gdft_parallel.h"
 #include <math.h>
 #include <stdlib.h>
@@ -15,92 +17,7 @@ static const double _RISM_KB_HA = 3.166811563e-6; /* Ha / K */
 static const double _RISM_BOHR_ANG = 0.529177210903;
 static const double _RISM_KCAL_HA = 627.5094740631;
 
-/* In-place 1D radix-2 Cooley-Tukey FFT (dir = +1 forward, -1 inverse with 1/N scaling). */
-static void rism_fft1d(int n, double *re, double *im, int dir) {
-    for (int i = 1, j = 0; i < n; i++) {
-        int bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            double tr = re[i]; re[i] = re[j]; re[j] = tr;
-            double ti = im[i]; im[i] = im[j]; im[j] = ti;
-        }
-    }
-    for (int len = 2; len <= n; len <<= 1) {
-        const double ang = -2.0 * _RISM_PI * (double)dir / (double)len;
-        const double wlr = cos(ang), wli = sin(ang);
-        for (int i = 0; i < n; i += len) {
-            double wr = 1.0, wi = 0.0;
-            for (int j = 0; j < len / 2; j++) {
-                const int u = i + j, v = i + j + len / 2;
-                const double vr = re[v] * wr - im[v] * wi;
-                const double vi = re[v] * wi + im[v] * wr;
-                re[v] = re[u] - vr; im[v] = im[u] - vi;
-                re[u] += vr; im[u] += vi;
-                const double nwr = wr * wlr - wi * wli;
-                wi = wr * wli + wi * wlr;
-                wr = nwr;
-            }
-        }
-    }
-    if (dir < 0) {
-        const double inv = 1.0 / (double)n;
-        for (int i = 0; i < n; i++) { re[i] *= inv; im[i] *= inv; }
-    }
-}
 
-/* 3D-FFT on an nx x ny x nz complex grid (power-of-2 dimensions) with OpenMP over orthogonal slices. */
-static void rism_fft3d(int nx, int ny, int nz, double *re, double *im, int dir, int nthr) {
-    const int nt = nthr > 0 ? nthr : 1;
-    /* Transform along z (contiguous) */
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt)
-#endif
-    for (int xy = 0; xy < nx * ny; xy++) {
-        const size_t off = (size_t)xy * (size_t)nz;
-        rism_fft1d(nz, re + off, im + off, dir);
-    }
-    /* Transform along y */
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt)
-#endif
-    for (int xz = 0; xz < nx * nz; xz++) {
-        const int ix = xz / nz, iz = xz % nz;
-        const gdft_mark tm = gdft_arena_mark();
-        double *br = gdft_take((size_t)ny * sizeof(double));
-        double *bi = gdft_take((size_t)ny * sizeof(double));
-        for (int iy = 0; iy < ny; iy++) {
-            const size_t off = ((size_t)ix * (size_t)ny + (size_t)iy) * (size_t)nz + (size_t)iz;
-            br[iy] = re[off]; bi[iy] = im[off];
-        }
-        rism_fft1d(ny, br, bi, dir);
-        for (int iy = 0; iy < ny; iy++) {
-            const size_t off = ((size_t)ix * (size_t)ny + (size_t)iy) * (size_t)nz + (size_t)iz;
-            re[off] = br[iy]; im[off] = bi[iy];
-        }
-        gdft_arena_free(tm);
-    }
-    /* Transform along x */
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt)
-#endif
-    for (int yz = 0; yz < ny * nz; yz++) {
-        const int iy = yz / nz, iz = yz % nz;
-        const gdft_mark tm = gdft_arena_mark();
-        double *br = gdft_take((size_t)nx * sizeof(double));
-        double *bi = gdft_take((size_t)nx * sizeof(double));
-        for (int ix = 0; ix < nx; ix++) {
-            const size_t off = ((size_t)ix * (size_t)ny + (size_t)iy) * (size_t)nz + (size_t)iz;
-            br[ix] = re[off]; bi[ix] = im[off];
-        }
-        rism_fft1d(nx, br, bi, dir);
-        for (int ix = 0; ix < nx; ix++) {
-            const size_t off = ((size_t)ix * (size_t)ny + (size_t)iy) * (size_t)nz + (size_t)iz;
-            re[off] = br[ix]; im[off] = bi[ix];
-        }
-        gdft_arena_free(tm);
-    }
-}
 
 /* Default UFF/OPLS solute LJ parameters (sigma in bohr, eps in Ha) by atomic number Z. */
 static void rism_solute_lj(int z, double *sig_bohr, double *eps_ha) {
@@ -119,6 +36,7 @@ static void rism_solute_lj(int z, double *sig_bohr, double *eps_ha) {
 /* Solve 3D-RISM-KH on a 3D-FFT grid with MDIIS and exact variational analytic nuclear gradients. */
 int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *charges,
     const gdft_rism3d_cfg *cfg, gdft_rism3d_res *out, double *grad_out) {
+    GDFT_SPAN_STAGE(_sp_rism, "solv", "rism3d");
     if (natm <= 0 || !z || !xyz || !out)
         return -1;
     memset(out, 0, sizeof(*out));
@@ -316,7 +234,7 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
         for (int s = 0; s < ns; s++) {
             memcpy(fft_re + (int64_t)s * ntot, c_r + (int64_t)s * ntot, (size_t)ntot * sizeof(double));
             memset(fft_im + (int64_t)s * ntot, 0, (size_t)ntot * sizeof(double));
-            rism_fft3d(ng, ng, ng, fft_re + (int64_t)s * ntot, fft_im + (int64_t)s * ntot, +1, nthr);
+            gdft_fft3d(ng, ng, ng, fft_re + (int64_t)s * ntot, fft_im + (int64_t)s * ntot, -1, 0, nthr);
         }
 
         /* 3D-OZ convolution in k-space: h_gamma(k) = sum_alpha c_alpha(k) * chi_{alpha,gamma}(k) */
@@ -336,7 +254,7 @@ int gdft_rism3d_run(int natm, const int *z, const double *xyz, const double *cha
 
         /* Inverse 3D-FFT -> t_new(r), h(r) = c(r) + t_new(r) */
         for (int s = 0; s < ns; s++) {
-            rism_fft3d(ng, ng, ng, hk_re + (int64_t)s * ntot, hk_im + (int64_t)s * ntot, -1, nthr);
+            gdft_fft3d(ng, ng, ng, hk_re + (int64_t)s * ntot, hk_im + (int64_t)s * ntot, +1, 1, nthr);
             memcpy(t_new + (int64_t)s * ntot, hk_re + (int64_t)s * ntot, (size_t)ntot * sizeof(double));
         }
 

@@ -2,6 +2,7 @@
  * Born Effective Charges Z*, High-Frequency Dielectric Tensor eps_inf, and Non-Analytic LO-TO Splitting.
  * Reference: Baroni, de Gironcoli, Dal Corso, Giannozzi, Rev. Mod. Phys. 73, 515 (2001). */
 #include "../priv.h"
+#include "gdft_trc.h"
 #include "gdft/gdft_api.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
@@ -58,40 +59,6 @@ static double dfpt_recip(int n_tv, const double *tv, double bvec[9]) {
     return vol;
 }
 
-/* Complex Hermitian eigensolver via exact 2N x 2N real symmetric embedding [Re H, -Im H; Im H, Re H]. */
-static int dfpt_zheev(const gdft_blas *bl, int64_t n, const double complex *H, double *evals, double complex *evecs) {
-    const int64_t n2 = 2 * n;
-    const gdft_mark am = gdft_arena_mark();
-    double *M = gdft_take_zeros((size_t)(n2 * n2) * sizeof(double));
-    double *ev2 = gdft_take((size_t)n2 * sizeof(double));
-    if (!M || !ev2) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = 0; j < n; j++) {
-            const double re = creal(H[i * n + j]);
-            const double im = cimag(H[i * n + j]);
-            M[i * n2 + j] = re;
-            M[i * n2 + (n + j)] = -im;
-            M[(n + i) * n2 + j] = im;
-            M[(n + i) * n2 + (n + j)] = re;
-        }
-    }
-    if (gdft_eigh(bl, n2, M, ev2) != 0) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    for (int64_t k = 0; k < n; k++) {
-        evals[k] = ev2[2 * k];
-        if (evecs) {
-            for (int64_t i = 0; i < n; i++)
-                evecs[i * n + k] = M[i * n2 + 2 * k] + I * M[(n + i) * n2 + 2 * k];
-        }
-    }
-    gdft_arena_free(am);
-    return 0;
-}
 
 static int dfpt_build_fc0(const gdft_job *job, double dh, int nth, double *fc0) {
     GDFT_SPAN_STAGE(sp_fc0, "dfpt", "fc0");
@@ -336,7 +303,7 @@ static void dfpt_eval_qpts(const gdft_job *job, const double *mass_amu, const do
             out->dyn_im[(size_t)iq * dof * dof + e] = cimag(Dq[e]);
         }
         double *evals = gdft_take((size_t)dof * sizeof(double));
-        dfpt_zheev(job->bl, dof, Dq, evals, NULL);
+        gdft_zheev_z(job->bl, dof, (const double *)(Dq), evals, (double *)(NULL), 0);
         for (int k = 0; k < dof; k++) {
             const double ev = (fabs(evals[k]) < 1.0e-15) ? 0.0 : evals[k];
             out->freqs_cm[iq * dof + k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
@@ -380,7 +347,7 @@ static void dfpt_eval_loto(const gdft_job *job, const double *mass_amu, double v
         }
     }
     double *evals = gdft_take((size_t)dof * sizeof(double));
-    dfpt_zheev(job->bl, dof, D_loto, evals, NULL);
+    gdft_zheev_z(job->bl, dof, (const double *)(D_loto), evals, (double *)(NULL), 0);
     for (int k = 0; k < dof; k++) {
         const double ev = (fabs(evals[k]) < 1.0e-15) ? 0.0 : evals[k];
         out->loto_freqs_cm[k] = (ev >= 0.0) ? (sqrt(ev) * _DFPT_HA_CM) : (-sqrt(-ev) * _DFPT_HA_CM);
@@ -390,6 +357,7 @@ static void dfpt_eval_loto(const gdft_job *job, const double *mass_amu, double v
 
 int gdft_pbc_dfpt_run(const gdft_job *job, const double *mass_amu, const double *qpts_frac, int nq,
     const gdft_pbc_dfpt_cfg *cfg, gdft_pbc_dfpt_res *out) {
+    GDFT_SPAN_STAGE(_sp_dfpt, "pbc", "dfpt");
     GDFT_SPAN_STAGE(sp_dfpt, "dfpt", "run");
     if (!job || !mass_amu || !qpts_frac || nq <= 0 || !out || job->n_tv < 1)
         return -1;
@@ -512,6 +480,7 @@ static void dfpt_eval_lr_dyn(const gdft_pbc_ifc *ifc, const double q_frac[3], do
 
 int gdft_pbc_ifc_build(const gdft_pbc_dfpt_coarse *coarse, double tau_ifc,
     int enforce_asr, gdft_pbc_ifc *ifc_out) {
+    GDFT_SPAN_STAGE(_sp_ifc, "pbc", "ifc_build");
     GDFT_SPAN_STAGE(sp_ifc, "dfpt", "ifc_build");
     if (!coarse || !ifc_out || coarse->natm_uc < 1 || coarse->n_q_coarse < 1 ||
         !coarse->mass_amu || !coarse->q_coarse || !coarse->dyn_re || !coarse->dyn_im)
@@ -652,6 +621,7 @@ void gdft_pbc_ifc_free(gdft_pbc_ifc *ifc) {
 
 int gdft_pbc_ifc_eval_q(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
     const double q_frac[3], double *omega_cm_out, double *evec_re_out, double *evec_im_out) {
+    GDFT_SPAN_STAGE(_sp_ifcq, "pbc", "ifc_eval_q");
     if (!bl || !ifc || !q_frac || !omega_cm_out || ifc->natm_uc < 1) return -1;
     const int nat = ifc->natm_uc;
     const int dof = 3 * nat;
@@ -695,7 +665,7 @@ int gdft_pbc_ifc_eval_q(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
     double *evals = gdft_take((size_t)dof * sizeof(double));
     double complex *evecs = (evec_re_out && evec_im_out)
         ? gdft_take((size_t)(dof * dof) * sizeof(double complex)) : NULL;
-    if (dfpt_zheev(bl, dof, D, evals, evecs) != 0) {
+    if (gdft_zheev_z(bl, dof, (const double *)(D), evals, (double *)(evecs), 0) != 0) {
         gdft_arena_free(am);
         return -1;
     }

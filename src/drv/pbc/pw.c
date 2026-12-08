@@ -1,5 +1,7 @@
 /* Native C11 float64 plane-wave / FFT Kohn-Sham DFT engine for periodic solids, metals, and slabs. */
 #include "pw.h"
+#include "gdft_linalg.h"
+#include "gdft_fft.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_trc.h"
 #include <complex.h>
@@ -12,6 +14,12 @@
 
 static const double _PW_PI = 3.14159265358979323846;
 static const double _PW_2PI = 6.28318530717958647692;
+
+static int pw_next_pow2(int n) {
+    int m = 1;
+    while (m < n) m <<= 1;
+    return m;
+}
 static const double _PW_SQRT_PI = 1.77245385090551602730;
 static const double _PW_SQRT_2PI3 = 15.749609945722419; /* (2*pi)^(3/2) */
 
@@ -84,115 +92,10 @@ void gdft_pw_res_free(gdft_pw_res *res) {
 
 /* Self-Contained 1D & 3D Complex float64 FFT (Radix-2 Cooley-Tukey + Bluestein) */
 
-static int pw_next_pow2(int n) {
-    int p = 1;
-    while (p < n) p <<= 1;
-    return p;
-}
 
-static void pw_fft1d_pow2(int n, double complex *x, int dir) {
-    for (int i = 1, j = 0; i < n; i++) {
-        int bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            double complex t = x[i];
-            x[i] = x[j];
-            x[j] = t;
-        }
-    }
-    const double sgn = (dir >= 0) ? 1.0 : -1.0;
-    for (int len = 2; len <= n; len <<= 1) {
-        const double ang = sgn * _PW_2PI / (double)len;
-        const double complex wlen = cos(ang) + I * sin(ang);
-        const int half = len >> 1;
-        for (int i = 0; i < n; i += len) {
-            double complex w = 1.0;
-            for (int j = 0; j < half; j++) {
-                const double complex u = x[i + j];
-                const double complex v = x[i + j + half] * w;
-                x[i + j] = u + v;
-                x[i + j + half] = u - v;
-                w *= wlen;
-            }
-        }
-    }
-    if (dir >= 0) {
-        const double inv = 1.0 / (double)n;
-        for (int i = 0; i < n; i++) x[i] *= inv;
-    }
-}
 
-static void pw_fft1d(int n, double complex *x, int dir, double complex *work) {
-    if (n <= 1) return;
-    if ((n & (n - 1)) == 0) {
-        pw_fft1d_pow2(n, x, dir);
-        return;
-    }
-    /* Bluestein chirp-Z transform for arbitrary non-power-of-2 length n. */
-    const int m = pw_next_pow2(2 * n - 1);
-    double complex *a = work;
-    double complex *b = work + m;
-    double complex *chirp = work + 2 * m;
-    const double sgn = (dir >= 0) ? 1.0 : -1.0;
-    for (int k = 0; k < n; k++) {
-        const double ang = sgn * _PW_PI * (double)((int64_t)k * k % (2 * n)) / (double)n;
-        chirp[k] = cos(ang) + I * sin(ang);
-    }
-    memset(a, 0, (size_t)m * sizeof(double complex));
-    memset(b, 0, (size_t)m * sizeof(double complex));
-    for (int k = 0; k < n; k++) a[k] = x[k] * chirp[k];
-    b[0] = conj(chirp[0]);
-    for (int k = 1; k < n; k++) {
-        b[k] = conj(chirp[k]);
-        b[m - k] = conj(chirp[k]);
-    }
-    pw_fft1d_pow2(m, a, -1);
-    pw_fft1d_pow2(m, b, -1);
-    for (int k = 0; k < m; k++) a[k] *= b[k];
-    pw_fft1d_pow2(m, a, +1);
-    const double scale = (dir >= 0) ? (1.0 / (double)n) : 1.0;
-    for (int k = 0; k < n; k++) x[k] = a[k] * chirp[k] * scale;
-}
 
-static size_t pw_fft_work_len(int nx, int ny, int nz) {
-    int nmax = nx;
-    if (ny > nmax) nmax = ny;
-    if (nz > nmax) nmax = nz;
-    const int m = pw_next_pow2(2 * nmax - 1);
-    return (size_t)(3 * m + nmax);
-}
 
-static void pw_fft3d(int nx, int ny, int nz, double complex *data, int dir, double complex *work) {
-    const int nmax = (nx > ny ? (nx > nz ? nx : nz) : (ny > nz ? ny : nz));
-    double complex *line = work;
-    double complex *w1d = work + nmax;
-    /* Transform along z (contiguous) */
-    if (nz > 1) {
-        for (int ix = 0; ix < nx; ix++)
-            for (int iy = 0; iy < ny; iy++)
-                pw_fft1d(nz, data + ((size_t)ix * ny + iy) * nz, dir, w1d);
-    }
-    /* Transform along y */
-    if (ny > 1) {
-        for (int ix = 0; ix < nx; ix++) {
-            for (int iz = 0; iz < nz; iz++) {
-                for (int iy = 0; iy < ny; iy++) line[iy] = data[((size_t)ix * ny + iy) * nz + iz];
-                pw_fft1d(ny, line, dir, w1d);
-                for (int iy = 0; iy < ny; iy++) data[((size_t)ix * ny + iy) * nz + iz] = line[iy];
-            }
-        }
-    }
-    /* Transform along x */
-    if (nx > 1) {
-        const size_t yz = (size_t)ny * nz;
-        for (size_t iyz = 0; iyz < yz; iyz++) {
-            for (int ix = 0; ix < nx; ix++) line[ix] = data[(size_t)ix * yz + iyz];
-            pw_fft1d(nx, line, dir, w1d);
-            for (int ix = 0; ix < nx; ix++) data[(size_t)ix * yz + iyz] = line[ix];
-        }
-    }
-}
 
 /* Lattice Geometry, Reciprocal Grid, and Self-Contained Hermitian Eigensolver */
 
@@ -213,76 +116,6 @@ static double pw_recip_lattice(const double a[9], double b[9]) {
     return vol;
 }
 
-/* Cyclic Hermitian Jacobi eigensolver: overwrites A with column eigenvectors, writes sorted eigenvalues to w. */
-static int pw_zheev_jacobi(int n, double complex *A, double *w, double complex *V) {
-    if (n <= 0) return -1;
-    memset(V, 0, (size_t)(n * n) * sizeof(double complex));
-    for (int i = 0; i < n; i++) V[i * n + i] = 1.0;
-    const int max_sw = 64;
-    for (int sw = 0; sw < max_sw; sw++) {
-        double off = 0.0;
-        for (int p = 0; p < n; p++)
-            for (int q = p + 1; q < n; q++) {
-                const double complex apq = A[p * n + q];
-                off += creal(apq) * creal(apq) + cimag(apq) * cimag(apq);
-            }
-        if (off < 1.0e-28) break;
-        for (int p = 0; p < n; p++) {
-            for (int q = p + 1; q < n; q++) {
-                const double complex apq = A[p * n + q];
-                const double mag = cabs(apq);
-                if (mag < 1.0e-16) continue;
-                const double app = creal(A[p * n + p]);
-                const double aqq = creal(A[q * n + q]);
-                const double tau = (aqq - app) / (2.0 * mag);
-                const double t = (tau >= 0.0) ? (1.0 / (tau + sqrt(1.0 + tau * tau)))
-                                              : (-1.0 / (-tau + sqrt(1.0 + tau * tau)));
-                const double c = 1.0 / sqrt(1.0 + t * t);
-                const double s = t * c;
-                const double complex phase = apq / mag;
-                const double complex s_ph = s * phase;
-                const double complex s_phc = s * conj(phase);
-                for (int r = 0; r < n; r++) {
-                    if (r == p || r == q) continue;
-                    const double complex arp = A[r * n + p];
-                    const double complex arq = A[r * n + q];
-                    A[r * n + p] = c * arp - s_phc * arq;
-                    A[r * n + q] = s_ph * arp + c * arq;
-                    A[p * n + r] = conj(A[r * n + p]);
-                    A[q * n + r] = conj(A[r * n + q]);
-                }
-                A[p * n + p] = app - t * mag;
-                A[q * n + q] = aqq + t * mag;
-                A[p * n + q] = 0.0;
-                A[q * n + p] = 0.0;
-                for (int r = 0; r < n; r++) {
-                    const double complex vrp = V[r * n + p];
-                    const double complex vrq = V[r * n + q];
-                    V[r * n + p] = c * vrp - s_phc * vrq;
-                    V[r * n + q] = s_ph * vrp + c * vrq;
-                }
-            }
-        }
-    }
-    for (int i = 0; i < n; i++) w[i] = creal(A[i * n + i]);
-    /* Insertion sort eigenvalues & eigenvector columns ascending */
-    for (int i = 1; i < n; i++) {
-        const double key = w[i];
-        int j = i - 1;
-        while (j >= 0 && w[j] > key) {
-            w[j + 1] = w[j];
-            for (int r = 0; r < n; r++) {
-                const double complex tmp = V[r * n + j];
-                V[r * n + j] = V[r * n + j + 1];
-                V[r * n + j + 1] = tmp;
-            }
-            j--;
-        }
-        w[j + 1] = key;
-    }
-    memcpy(A, V, (size_t)(n * n) * sizeof(double complex));
-    return 0;
-}
 
 /* Exact LDA (Slater + PW92) and PBE GGA Exchange-Correlation Kernels */
 
@@ -681,7 +514,7 @@ static int pw_find_lattice_pg(const double a[9], int ops[48][9]) {
 }
 
 static void pw_detect_symmetry(const double a[9], const double b[9], int natm, const int *z,
-    const double *xyz, const gdft_upf_t *const *upf, const int *nfft_opt, pw_sym_t *sym, int *atom_map_buf) {
+    const double *xyz, const gdft_upf_t *const *upf, const int *nfft_best, pw_sym_t *sym, int *atom_map_buf) {
     memset(sym, 0, sizeof(*sym));
     sym->atom_map = atom_map_buf;
     int pg[48][9];
@@ -704,11 +537,11 @@ static void pw_detect_symmetry(const double a[9], const double b[9], int natm, c
 
     for (int io = 0; io < npg && sym->nsym < 48; io++) {
         const int *S = pg[io];
-        if (nfft_opt) {
+        if (nfft_best) {
             int ok_fft = 1;
             for (int r = 0; r < 3; r++)
                 for (int c = 0; c < 3; c++)
-                    if (S[3 * r + c] != 0 && (nfft_opt[r] * abs(S[3 * r + c])) % nfft_opt[c] != 0)
+                    if (S[3 * r + c] != 0 && (nfft_best[r] * abs(S[3 * r + c])) % nfft_best[c] != 0)
                         ok_fft = 0;
             if (!ok_fft) continue;
         }
@@ -729,10 +562,10 @@ static void pw_detect_symmetry(const double a[9], const double b[9], int natm, c
                     t[d] = td;
                 }
             }
-            if (nfft_opt) {
+            if (nfft_best) {
                 int ok_t = 1;
                 for (int d = 0; d < 3; d++) {
-                    const double nt = t[d] * (double)nfft_opt[d];
+                    const double nt = t[d] * (double)nfft_best[d];
                     if (fabs(nt - floor(nt + 0.5)) > 1.0e-4) ok_t = 0;
                 }
                 if (!ok_t) continue;
@@ -1355,13 +1188,13 @@ static void pw_apply_vnl_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, const 
 
 static void pw_apply_hk(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, const double *v_eff_r,
     const double complex *c_in, double complex *hc_out, double complex *grid_buf,
-    double complex *fft_work, double complex *proj_buf) {
+    double complex *proj_buf) {
     const int ng = kb->ngrid, npw = kb->npw;
     memset(grid_buf, 0, (size_t)ng * sizeof(double complex));
     for (int ig = 0; ig < npw; ig++) grid_buf[kb->g_idx[ig]] = c_in[ig];
-    pw_fft3d(kb->nx, kb->ny, kb->nz, grid_buf, +1, fft_work);
+    gdft_fft3d_z(kb->nx, kb->ny, kb->nz, (double *)(grid_buf), +1, 1, 1);
     for (int r = 0; r < ng; r++) grid_buf[r] *= v_eff_r[r];
-    pw_fft3d(kb->nx, kb->ny, kb->nz, grid_buf, -1, fft_work);
+    gdft_fft3d_z(kb->nx, kb->ny, kb->nz, (double *)(grid_buf), -1, 0, 1);
     for (int ig = 0; ig < npw; ig++) hc_out[ig] = kb->ekin[ig] * c_in[ig] + grid_buf[kb->g_idx[ig]];
     if (kb->nchan > 0) pw_apply_vnl_k(kb, nl, c_in, hc_out, proj_buf);
 }
@@ -1395,13 +1228,11 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
     double complex *V = gdft_take_zeros((size_t)max_sub * npw * sizeof(double complex));
     double complex *HV = gdft_take_zeros((size_t)max_sub * npw * sizeof(double complex));
     double complex *Hsub = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double complex));
-    double complex *Zsub = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double complex));
     double *esub = gdft_take((size_t)max_sub * sizeof(double));
     double complex *res = gdft_take((size_t)npw * sizeof(double complex));
     double complex *grid_buf = gdft_take((size_t)kb->ngrid * sizeof(double complex));
-    double complex *fft_work = gdft_take(pw_fft_work_len(kb->nx, kb->ny, kb->nz) * sizeof(double complex));
     double complex *proj_buf = (kb->nchan > 0) ? gdft_take((size_t)(2 * kb->nchan) * sizeof(double complex)) : NULL;
-    if (!V || !HV || !Hsub || !Zsub || !esub || !res || !grid_buf || !fft_work) {
+    if (!V || !HV || !Hsub || !esub || !res || !grid_buf) {
         gdft_arena_free(mk);
         return -1;
     }
@@ -1415,7 +1246,7 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
     int ndone = 0;
     for (int it = 0; it < 64; it++) {
         for (int s = ndone; s < nsub; s++)
-            pw_apply_hk(kb, nl, v_eff_r, V + (size_t)s * npw, HV + (size_t)s * npw, grid_buf, fft_work, proj_buf);
+            pw_apply_hk(kb, nl, v_eff_r, V + (size_t)s * npw, HV + (size_t)s * npw, grid_buf, proj_buf);
         ndone = nsub;
         for (int r = 0; r < nsub; r++) {
             for (int c = r; c < nsub; c++) {
@@ -1428,7 +1259,7 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
             }
             Hsub[r * nsub + r] = creal(Hsub[r * nsub + r]);
         }
-        pw_zheev_jacobi(nsub, Hsub, esub, Zsub);
+        gdft_zheev_z(NULL, nsub, (const double *)Hsub, esub, (double *)Hsub, 1);
 
         double max_rnrm = 0.0;
         int nadd = 0;
@@ -1577,7 +1408,7 @@ static void pw_eval_pot_xc(int nx, int ny, int nz, double vol, int xc_kind,
     const double *gvec_grid, const double *g2_grid, const int *nyq_mask,
     const double *v_ion_r, const double *rho_r, const double complex *rho_g,
     double *v_eff_r, double *e_h_out, double *e_xc_out, double *e_loc_out,
-    double stress_h[9], double stress_xc[9], double complex *cbuf, double complex *fft_work) {
+    double stress_h[9], double stress_xc[9], double complex *cbuf) {
     GDFT_SPAN_STAGE(sp_xc, "pw", "xc");
     const int ng = nx * ny * nz;
     const double dvol = vol / (double)ng;
@@ -1603,7 +1434,7 @@ static void pw_eval_pot_xc(int nx, int ny, int nz, double vol, int xc_kind,
             cbuf[g] = 0.0;
         }
     }
-    pw_fft3d(nx, ny, nz, cbuf, +1, fft_work);
+    gdft_fft3d_z(nx, ny, nz, (double *)(cbuf), +1, 1, 1);
     double e_loc = 0.0;
     for (int r = 0; r < ng; r++) {
         v_eff_r[r] = v_ion_r[r] + (double)ng * creal(cbuf[r]);
@@ -1635,7 +1466,7 @@ static void pw_eval_pot_xc(int nx, int ny, int nz, double vol, int xc_kind,
         for (int d = 0; d < 3; d++) {
             for (int g = 0; g < ng; g++)
                 cbuf[g] = nyq_mask[g] ? 0.0 : (I * gvec_grid[3 * g + d] * rho_g[g]);
-            pw_fft3d(nx, ny, nz, cbuf, +1, fft_work);
+            gdft_fft3d_z(nx, ny, nz, (double *)(cbuf), +1, 1, 1);
             for (int r = 0; r < ng; r++) gr_r[3 * r + d] = (double)ng * creal(cbuf[r]);
         }
         double s_iso = 0.0;
@@ -1666,11 +1497,11 @@ static void pw_eval_pot_xc(int nx, int ny, int nz, double vol, int xc_kind,
         double complex *div_g = gdft_take_zeros((size_t)ng * sizeof(double complex));
         for (int d = 0; d < 3; d++) {
             for (int r = 0; r < ng; r++) cbuf[r] = 2.0 * vsig_r[r] * gr_r[3 * r + d];
-            pw_fft3d(nx, ny, nz, cbuf, -1, fft_work);
+            gdft_fft3d_z(nx, ny, nz, (double *)(cbuf), -1, 0, 1);
             for (int g = 0; g < ng; g++)
                 if (!nyq_mask[g]) div_g[g] += I * gvec_grid[3 * g + d] * cbuf[g];
         }
-        pw_fft3d(nx, ny, nz, div_g, +1, fft_work);
+        gdft_fft3d_z(nx, ny, nz, (double *)(div_g), +1, 1, 1);
         for (int r = 0; r < ng; r++) v_eff_r[r] -= creal(div_g[r]);
         gdft_arena_free(mk);
     }
@@ -2048,7 +1879,7 @@ static void pw_setup_kpts(const gdft_pw_cfg *cfg, const double b[9], int nk, dou
 
 static void pw_build_vion(int natm, int nx, int ny, int nz, double vol, const double *xyz,
     const pw_gth_t *gth, const gdft_upf_t *const *upf, const double *gvec, const double *g2,
-    double *v_ion_r, double complex *cbuf, double complex *fft_work) {
+    double *v_ion_r, double complex *cbuf) {
     const int ng = nx * ny * nz;
     memset(v_ion_r, 0, (size_t)ng * sizeof(double));
     if (natm <= 0) return;
@@ -2062,13 +1893,13 @@ static void pw_build_vion(int natm, int nx, int ny, int nz, double vol, const do
         }
         cbuf[g] = vg;
     }
-    pw_fft3d(nx, ny, nz, cbuf, +1, fft_work);
+    gdft_fft3d_z(nx, ny, nz, (double *)(cbuf), +1, 1, 1);
     for (int r = 0; r < ng; r++) v_ion_r[r] = (double)ng * creal(cbuf[r]);
 }
 
 static double pw_accum_density(int nk, int nb, int nx, int ny, int nz, double vol,
     const pw_kbasis_t *kbas, const double *kwgt, const double *occ,
-    double complex *const *psi_k, double *rho_new_r, double complex *cbuf, double complex *fft_work) {
+    double complex *const *psi_k, double *rho_new_r, double complex *cbuf) {
     const int ng = nx * ny * nz;
     memset(rho_new_r, 0, (size_t)ng * sizeof(double));
     double e_kin = 0.0;
@@ -2088,7 +1919,7 @@ static double pw_accum_density(int nk, int nb, int nx, int ny, int nz, double vo
                 cbuf[kb->g_idx[ig]] = c[ig];
             }
             e_kin += wk * focc * tk;
-            pw_fft3d(nx, ny, nz, cbuf, +1, fft_work);
+            gdft_fft3d_z(nx, ny, nz, (double *)(cbuf), +1, 1, 1);
             const double wf = wk * focc * ng_scale;
             for (int r = 0; r < ng; r++) {
                 const double pr = creal(cbuf[r]), pi = cimag(cbuf[r]);
@@ -2124,7 +1955,7 @@ static void pw_eval_kin_stress(int nk, int nb, double vol, const pw_kbasis_t *kb
 static void pw_mix_step(int nx, int ny, int nz, int diis_cap, double beta, double q0,
     const double *g2, const double complex *rho_new_g, int *hist_len,
     double complex *rho_hist, double complex *res_hist, double complex *rho_g,
-    double *rho_r, double complex *cbuf, double complex *fft_work) {
+    double *rho_r, double complex *cbuf) {
     const int ng = nx * ny * nz;
     if (*hist_len == diis_cap) {
         memmove(rho_hist, rho_hist + ng, (size_t)(diis_cap - 1) * ng * sizeof(double complex));
@@ -2136,7 +1967,7 @@ static void pw_mix_step(int nx, int ny, int nz, int diis_cap, double beta, doubl
     (*hist_len)++;
     pw_kerker_pulay_mix(ng, *hist_len, beta, q0, g2, rho_hist, res_hist, rho_g);
     for (int g = 0; g < ng; g++) cbuf[g] = rho_g[g];
-    pw_fft3d(nx, ny, nz, cbuf, +1, fft_work);
+    gdft_fft3d_z(nx, ny, nz, (double *)(cbuf), +1, 1, 1);
     for (int r = 0; r < ng; r++) {
         const double val = (double)ng * creal(cbuf[r]);
         rho_r[r] = (val > 0.0) ? val : 0.0;
@@ -2373,9 +2204,8 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
     }
 
     double complex *cbuf = gdft_take((size_t)ng * sizeof(double complex));
-    double complex *fft_work = gdft_take(pw_fft_work_len(nx, ny, nz) * sizeof(double complex));
     double *v_ion_r = gdft_take_zeros((size_t)ng * sizeof(double));
-    pw_build_vion(natm, nx, ny, nz, vol, cfg->xyz, gth, cfg->upf, gvec, g2, v_ion_r, cbuf, fft_work);
+    pw_build_vion(natm, nx, ny, nz, vol, cfg->xyz, gth, cfg->upf, gvec, g2, v_ion_r, cbuf);
 
     double stress_ew[9] = { 0 };
     out->e_ewald = pw_ewald_3d(natm, zv, cfg->xyz, cfg->lattice, b, vol,
@@ -2412,7 +2242,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
 
     for (it = 0; it < max_it; it++) {
         pw_eval_pot_xc(nx, ny, nz, vol, cfg->xc, gvec, g2, nyq, v_ion_r, rho_r, rho_g,
-            v_eff_r, &e_h, &e_xc, &e_loc, NULL, NULL, cbuf, fft_work);
+            v_eff_r, &e_h, &e_xc, &e_loc, NULL, NULL, cbuf);
         double dav_tol = (it == 0) ? 1.0e-5 : (0.05 * rho_res);
         if (dav_tol > 1.0e-3) dav_tol = 1.0e-3;
         if (dav_tol < 1.0e-11 || nelec <= 0.0) dav_tol = 1.0e-11;
@@ -2438,11 +2268,11 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
             e_ent = 0.0;
             out->nelec_calc = 0.0;
         }
-        e_kin = pw_accum_density(nk, nb, nx, ny, nz, vol, kbas, kwgt, out->occ, psi_k, rho_new_r, cbuf, fft_work);
+        e_kin = pw_accum_density(nk, nb, nx, ny, nz, vol, kbas, kwgt, out->occ, psi_k, rho_new_r, cbuf);
         if (sym.nsym > 1) pw_symmetrize_rho(nx, ny, nz, &sym, rho_new_r, rho_sym_tmp);
         e_nl = pw_eval_nl_energy(nk, nb, kbas, &nl, kwgt, out->occ, psi_k);
         for (int r = 0; r < ng; r++) cbuf[r] = rho_new_r[r];
-        pw_fft3d(nx, ny, nz, cbuf, -1, fft_work);
+        gdft_fft3d_z(nx, ny, nz, (double *)(cbuf), -1, 0, 1);
         const double inv_ng = 1.0 / (double)ng;
         double dr2 = 0.0;
         for (int g = 0; g < ng; g++) {
@@ -2453,7 +2283,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
         rho_res = sqrt(vol * dr2);
 
         pw_eval_pot_xc(nx, ny, nz, vol, cfg->xc, gvec, g2, nyq, v_ion_r, rho_new_r, rho_new_g,
-            v_eff_r, &e_h, &e_xc, &e_loc, NULL, NULL, cbuf, fft_work);
+            v_eff_r, &e_h, &e_xc, &e_loc, NULL, NULL, cbuf);
         const double e_free = e_kin + e_h + e_xc + e_loc + e_nl + out->e_ewald + e_ent;
         const double de = fabs(e_free - e_free_prev);
         e_free_prev = e_free;
@@ -2464,12 +2294,12 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
             it++;
             break;
         }
-        pw_mix_step(nx, ny, nz, diis_cap, beta, q0, g2, rho_new_g, &hist_len, rho_hist, res_hist, rho_g, rho_r, cbuf, fft_work);
+        pw_mix_step(nx, ny, nz, diis_cap, beta, q0, g2, rho_new_g, &hist_len, rho_hist, res_hist, rho_g, rho_r, cbuf);
     }
 
     pw_eval_pot_xc(nx, ny, nz, vol, cfg->xc, gvec, g2, nyq, v_ion_r, rho_r, rho_g,
         v_eff_r, &e_h, &e_xc, &e_loc, cfg->calc_stress ? stress_h : NULL,
-        cfg->calc_stress ? stress_xc : NULL, cbuf, fft_work);
+        cfg->calc_stress ? stress_xc : NULL, cbuf);
     pw_finalize_force_stress(cfg, natm, ng, nk, nb, vol, gth, gvec, g2, rho_g,
         kbas, &nl, &sym, kwgt, psi_k, e_nl, stress_h, stress_xc, stress_ew, out);
 

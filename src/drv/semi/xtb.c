@@ -10,9 +10,7 @@
 #include <omp.h>
 #endif
 
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
+static const double _XTB_PI = 3.14159265358979323846;
 
 enum {
     _XTB_ZMAX = 36,
@@ -140,46 +138,6 @@ static inline void xtb_dgemm(const gdft_blas *bl, int ta, int tb, int64_t m, int
     bl->dgemm(ROW_MAJOR, ta ? TRANS : NO_TRANS, tb ? TRANS : NO_TRANS, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
 }
 
-/* Fallback small linear solver A*x = b (row-major n x n, destroys A, overwrites b). */
-static int xtb_solve_small(int n, double *a, double *b) {
-    for (int k = 0; k < n; k++) {
-        int piv = k;
-        double mx = fabs(a[k * n + k]);
-        for (int i = k + 1; i < n; i++) {
-            const double v = fabs(a[i * n + k]);
-            if (v > mx) {
-                mx = v;
-                piv = i;
-            }
-        }
-        if (mx < 1e-14)
-            return -1;
-        if (piv != k) {
-            for (int j = k; j < n; j++) {
-                const double t = a[k * n + j];
-                a[k * n + j] = a[piv * n + j];
-                a[piv * n + j] = t;
-            }
-            const double tb = b[k];
-            b[k] = b[piv];
-            b[piv] = tb;
-        }
-        const double inv = 1.0 / a[k * n + k];
-        for (int i = k + 1; i < n; i++) {
-            const double f = a[i * n + k] * inv;
-            for (int j = k + 1; j < n; j++)
-                a[i * n + j] -= f * a[k * n + j];
-            b[i] -= f * b[k];
-        }
-    }
-    for (int i = n - 1; i >= 0; i--) {
-        double s = b[i];
-        for (int j = i + 1; j < n; j++)
-            s -= a[i * n + j] * b[j];
-        b[i] = s / a[i * n + i];
-    }
-    return 0;
-}
 
 /* Initialize normalized STO-3G valence shells for all atoms. */
 static int xtb_build_shells(int natm, const int *z, _xtb_shell *sh, int *nsh_out, int *nao_out, int *nelec_out) {
@@ -206,14 +164,14 @@ static int xtb_build_shells(int natm, const int *z, _xtb_shell *sh, int *nsh_out
             const double z2 = el->zeta_s * el->zeta_s;
             for (int p = 0; p < _XTB_NPRIM; p++) {
                 s->expn[p] = base_a_s[p] * z2;
-                const double ns = pow(2.0 * s->expn[p] / M_PI, 0.75);
+                const double ns = pow(2.0 * s->expn[p] / _XTB_PI, 0.75);
                 s->coef[p] = base_c_s[p] * ns;
             }
             double norm2 = 0.0;
             for (int p = 0; p < _XTB_NPRIM; p++)
                 for (int q = 0; q < _XTB_NPRIM; q++) {
                     const double pp = s->expn[p] + s->expn[q];
-                    norm2 += s->coef[p] * s->coef[q] * pow(M_PI / pp, 1.5);
+                    norm2 += s->coef[p] * s->coef[q] * pow(_XTB_PI / pp, 1.5);
                 }
             const double inv_n = 1.0 / sqrt(norm2);
             for (int p = 0; p < _XTB_NPRIM; p++)
@@ -235,7 +193,7 @@ static int xtb_build_shells(int natm, const int *z, _xtb_shell *sh, int *nsh_out
             const double z2 = el->zeta_p * el->zeta_p;
             for (int p = 0; p < _XTB_NPRIM; p++) {
                 s->expn[p] = base_a_p[p] * z2;
-                const double ns = pow(2.0 * s->expn[p] / M_PI, 0.75);
+                const double ns = pow(2.0 * s->expn[p] / _XTB_PI, 0.75);
                 const double np = 2.0 * sqrt(s->expn[p]) * ns;
                 s->coef[p] = base_c_p[p] * np;
             }
@@ -243,7 +201,7 @@ static int xtb_build_shells(int natm, const int *z, _xtb_shell *sh, int *nsh_out
             for (int p = 0; p < _XTB_NPRIM; p++)
                 for (int q = 0; q < _XTB_NPRIM; q++) {
                     const double pp = s->expn[p] + s->expn[q];
-                    norm2 += s->coef[p] * s->coef[q] * (0.5 / pp) * pow(M_PI / pp, 1.5);
+                    norm2 += s->coef[p] * s->coef[q] * (0.5 / pp) * pow(_XTB_PI / pp, 1.5);
                 }
             const double inv_n = 1.0 / sqrt(norm2);
             for (int p = 0; p < _XTB_NPRIM; p++)
@@ -286,7 +244,7 @@ static void xtb_ovlp_pair(const _xtb_shell *sa, const double *ra, const _xtb_she
             const double arg = mu * r2;
             if (arg > 40.0)
                 continue;
-            const double pref = ca * cb * pow(M_PI * invp, 1.5) * exp(-arg);
+            const double pref = ca * cb * pow(_XTB_PI * invp, 1.5) * exp(-arg);
             if (sa->l == 0 && sb->l == 0) {
                 sblk[0] += pref;
                 if (dsblk) {
@@ -377,50 +335,6 @@ static void xtb_fermi_occ(int64_t n, const double *eps, int nel, double temp_k, 
     }
 }
 
-/* Anderson/DIIS mixing on a vector of length m (shell charges or spin populations). */
-static void xtb_diis_mix(int nh, int m, double *const *x_hist, double *const *r_hist, double beta, double *x_out) {
-    if (nh < 2) {
-        for (int i = 0; i < m; i++)
-            x_out[i] = x_hist[nh - 1][i] + beta * r_hist[nh - 1][i];
-        return;
-    }
-    const int dim = nh + 1;
-    double B[(_XTB_DIIS_MAX + 1) * (_XTB_DIIS_MAX + 1)];
-    double rhs[_XTB_DIIS_MAX + 1];
-    double max_d = 0.0;
-    for (int i = 0; i < nh; i++) {
-        for (int j = 0; j < nh; j++) {
-            double s = 0.0;
-            for (int k = 0; k < m; k++)
-                s += r_hist[i][k] * r_hist[j][k];
-            B[i * dim + j] = s;
-        }
-        if (B[i * dim + i] > max_d)
-            max_d = B[i * dim + i];
-    }
-    const double inv_s = (max_d > 1e-30) ? (1.0 / max_d) : 1.0;
-    for (int i = 0; i < nh; i++) {
-        for (int j = 0; j < nh; j++)
-            B[i * dim + j] *= inv_s;
-        B[i * dim + i] += _XTB_DIIS_REG;
-        B[i * dim + nh] = -1.0;
-        B[nh * dim + i] = -1.0;
-        rhs[i] = 0.0;
-    }
-    B[nh * dim + nh] = 0.0;
-    rhs[nh] = -1.0;
-    if (xtb_solve_small(dim, B, rhs) != 0) {
-        for (int i = 0; i < m; i++)
-            x_out[i] = x_hist[nh - 1][i] + beta * r_hist[nh - 1][i];
-        return;
-    }
-    memset(x_out, 0, (size_t)m * sizeof(double));
-    for (int h = 0; h < nh; h++) {
-        const double w = rhs[h];
-        for (int i = 0; i < m; i++)
-            x_out[i] += w * (x_hist[h][i] + beta * r_hist[h][i]);
-    }
-}
 
 typedef struct {
     int natm, nsh, nao, nelec, n_alpha, n_beta, charge, spin, unrestricted, max_iter;
@@ -762,7 +676,11 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const double *S, cons
                 r_hist[slot][nsh + s] = m_sh_new[s] - m_sh[s];
             }
         }
-        xtb_diis_mix(diis_n, nmix, x_hist, r_hist, beta_mix, x_nxt);
+        if (gdft_diis_extrap(NULL, diis_n, nmix, (const double *const *)x_hist, NULL,
+                    (const double *const *)r_hist, NULL, beta_mix, _XTB_DIIS_REG, x_nxt, NULL) != 0) {
+                for (int i = 0; i < nmix; i++)
+                    x_nxt[i] = x_hist[diis_n - 1][i] + beta_mix * r_hist[diis_n - 1][i];
+            }
         memcpy(q_sh, x_nxt, (size_t)nsh * sizeof(double));
         if (unrestricted)
             memcpy(m_sh, x_nxt + nsh, (size_t)nsh * sizeof(double));
@@ -1043,7 +961,7 @@ static void xtb_grad(int natm, const int *z, const double *xyz, int nsh, const _
                 const double r = sqrt(r2);
                 const double r0 = ra + _XTB_TBL[z[b]].rcov;
                 const double arg = _XTB_KCN * (r - r0) / r0;
-                const double df_dr = -(_XTB_KCN / (sqrt(M_PI) * r0)) * exp(-arg * arg);
+                const double df_dr = -(_XTB_KCN / (sqrt(_XTB_PI) * r0)) * exp(-arg * arg);
                 const double c = (de_dcn[a] + de_dcn[b]) * df_dr / r;
                 grad[3 * a + 0] += c * dx;
                 grad[3 * a + 1] += c * dy;

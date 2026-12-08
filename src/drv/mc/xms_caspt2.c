@@ -1,5 +1,6 @@
 /* Native C11 Extended Multi-State CASPT2 (XMS-CASPT2) in the semi-canonical MO basis. */
 #include "gdft/gdft_arena.h"
+#include "gdft_linalg.h"
 #include "gdft/gdft_corr.h"
 #include "gdft/gdft_trc.h"
 #include <math.h>
@@ -80,156 +81,6 @@ static int xms_str_index(const uint32_t *strs, int nstr, uint32_t val) {
 /* Symmetric eigensolver (Householder tridiagonalization + implicit QL shift).
  * Overwrites `a` (n x n, row-major) with eigenvectors stored as columns (`a[i*n + k]` is component i of mode k),
  * and writes ascending eigenvalues to `w`. */
-static int xms_sym_eigh(int n, double *a, double *w) {
-    if (n <= 0)
-        return 0;
-    if (n == 1) {
-        w[0] = a[0];
-        a[0] = 1.0;
-        return 0;
-    }
-    const gdft_mark mk = gdft_arena_mark();
-    double *e = gdft_take_zeros((size_t)n * sizeof(double));
-    if (!e) {
-        gdft_arena_free(mk);
-        return -1;
-    }
-    for (int i = n - 1; i > 0; i--) {
-        const int l = i - 1;
-        double h = 0.0, scale = 0.0;
-        if (l > 0) {
-            for (int k = 0; k <= l; k++)
-                scale += fabs(a[i * n + k]);
-            if (scale == 0.0) {
-                e[i] = a[i * n + l];
-            } else {
-                for (int k = 0; k <= l; k++) {
-                    a[i * n + k] /= scale;
-                    h += a[i * n + k] * a[i * n + k];
-                }
-                double f = a[i * n + l];
-                double g = (f >= 0.0) ? -sqrt(h) : sqrt(h);
-                e[i] = scale * g;
-                h -= f * g;
-                a[i * n + l] = f - g;
-                f = 0.0;
-                for (int j = 0; j <= l; j++) {
-                    a[j * n + i] = a[i * n + j] / h;
-                    g = 0.0;
-                    for (int k = 0; k <= j; k++)
-                        g += a[j * n + k] * a[i * n + k];
-                    for (int k = j + 1; k <= l; k++)
-                        g += a[k * n + j] * a[i * n + k];
-                    e[j] = g / h;
-                    f += e[j] * a[i * n + j];
-                }
-                const double hh = f / (h + h);
-                for (int j = 0; j <= l; j++) {
-                    f = a[i * n + j];
-                    g = e[j] - hh * f;
-                    e[j] = g;
-                    for (int k = 0; k <= j; k++)
-                        a[j * n + k] -= (f * e[k] + g * a[i * n + k]);
-                }
-            }
-        } else {
-            e[i] = a[i * n + l];
-        }
-        w[i] = h;
-    }
-    w[0] = 0.0;
-    e[0] = 0.0;
-    for (int i = 0; i < n; i++) {
-        const int l = i - 1;
-        if (w[i] != 0.0) {
-            for (int j = 0; j <= l; j++) {
-                double g = 0.0;
-                for (int k = 0; k <= l; k++)
-                    g += a[i * n + k] * a[k * n + j];
-                for (int k = 0; k <= l; k++)
-                    a[k * n + j] -= g * a[k * n + i];
-            }
-        }
-        w[i] = a[i * n + i];
-        a[i * n + i] = 1.0;
-        for (int j = 0; j <= l; j++)
-            a[j * n + i] = a[i * n + j] = 0.0;
-    }
-    for (int i = 1; i < n; i++)
-        e[i - 1] = e[i];
-    e[n - 1] = 0.0;
-    for (int l = 0; l < n; l++) {
-        int iter = 0;
-        for (;;) {
-            int m = l;
-            for (; m < n - 1; m++) {
-                const double dd = fabs(w[m]) + fabs(w[m + 1]);
-                if (fabs(e[m]) <= 1e-15 * dd)
-                    break;
-            }
-            if (m == l)
-                break;
-            if (++iter > _XMS_EIGH_MAXIT) {
-                gdft_arena_free(mk);
-                return -1;
-            }
-            double g = (w[l + 1] - w[l]) / (2.0 * e[l]);
-            double r = hypot(g, 1.0);
-            g = w[m] - w[l] + e[l] / (g + (g >= 0.0 ? fabs(r) : -fabs(r)));
-            double s = 1.0, c = 1.0, p = 0.0;
-            int i;
-            for (i = m - 1; i >= l; i--) {
-                double f = s * e[i];
-                const double b = c * e[i];
-                r = hypot(f, g);
-                e[i + 1] = r;
-                if (r == 0.0) {
-                    w[i + 1] -= p;
-                    e[m] = 0.0;
-                    break;
-                }
-                s = f / r;
-                c = g / r;
-                g = w[i + 1] - p;
-                r = (w[i] - g) * s + 2.0 * c * b;
-                p = s * r;
-                w[i + 1] = g + p;
-                g = c * r - b;
-                for (int k = 0; k < n; k++) {
-                    f = a[k * n + (i + 1)];
-                    a[k * n + (i + 1)] = s * a[k * n + i] + c * f;
-                    a[k * n + i] = c * a[k * n + i] - s * f;
-                }
-            }
-            if (r == 0.0 && i >= l)
-                continue;
-            w[l] -= p;
-            e[l] = g;
-            e[m] = 0.0;
-        }
-    }
-    for (int i = 0; i < n - 1; i++) {
-        int k = i;
-        double p = w[i];
-        for (int j = i + 1; j < n; j++) {
-            if (w[j] < p) {
-                k = j;
-                p = w[j];
-            }
-        }
-        if (k != i) {
-            w[k] = w[i];
-            w[i] = p;
-            for (int j = 0; j < n; j++) {
-                const double tmp = a[j * n + i];
-                a[j * n + i] = a[j * n + k];
-                a[j * n + k] = tmp;
-            }
-        }
-    }
-    gdft_arena_free(mk);
-    return 0;
-}
 
 static inline double xms_eri_df(const double *b_mo, int nfit, int nmo, int p, int q, int r, int s) {
     const int64_t pq = (int64_t)p * nmo + q;
@@ -328,7 +179,7 @@ static int xms_solve_casci(int ncas, int nsa, int nsb, const uint32_t *astr, con
             H[J * ndet + I] = v;
         }
     }
-    if (xms_sym_eigh(ndet, H, evals) != 0) {
+    if (gdft_eigh_cols(NULL, ndet, H, evals, H) != 0) {
         gdft_arena_free(mk);
         return -1;
     }
@@ -1438,7 +1289,7 @@ static int xms_canonicalize_blocks(int nmo, int ncore, int ncas, int nvirt, int 
         for (int i = 0; i < len; i++)
             for (int j = 0; j < len; j++)
                 blk[i * len + j] = f_sa[(off + i) * nmo + (off + j)];
-        if (xms_sym_eigh(len, blk, eps + off) != 0) {
+        if (gdft_eigh_cols(NULL, len, blk, eps + off, blk) != 0) {
             gdft_arena_free(mk);
             return -1;
         }
@@ -1520,7 +1371,7 @@ static int xms_build_rotated_ref(int nmo, int ncore, int ncas, int nfit, int nst
                 const double avg = 0.5 * (f_tilde[M * nstates + N] + f_tilde[N * nstates + M]);
                 f_tilde[M * nstates + N] = f_tilde[N * nstates + M] = avg;
             }
-        if (xms_sym_eigh(nstates, f_tilde, e0_act) != 0) {
+        if (gdft_eigh_cols(NULL, nstates, f_tilde, e0_act, f_tilde) != 0) {
             gdft_arena_free(mk);
             return -1;
         }
@@ -1669,7 +1520,7 @@ int gdft_xms_caspt2_run(const gdft_xms_caspt2_cfg *cfg, gdft_xms_caspt2_res *out
             heff_diag[M * nstates + N] = val;
         }
     }
-    if (xms_sym_eigh(nstates, heff_diag, e_tot) != 0) {
+    if (gdft_eigh_cols(NULL, nstates, heff_diag, e_tot, heff_diag) != 0) {
         gdft_arena_free(mk);
         return -1;
     }

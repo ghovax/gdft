@@ -104,30 +104,6 @@ static int x2c_sym_pow(const gdft_blas *bl, int64_t n, const double *A, double p
     return rc;
 }
 
-/* Frechet derivative of symmetric matrix square root: d(A^{1/2}) given Q (row-wise eigenvecs), w (eigenvals), dA. */
-static void x2c_frechet_sqrt(const gdft_blas *bl, int64_t n, const double *Q, const double *w,
-    const double *dA, double *dAsqrt) {
-    const gdft_mark mark = gdft_arena_mark();
-    double *t1 = gdft_take((size_t)(n * n) * sizeof(double));
-    double *t2 = gdft_take((size_t)(n * n) * sizeof(double));
-    if (t1 && t2) {
-        /* Transform dA into eigenbasis of A: M = Q * dA * Q^T (since rows of Q are eigenvectors). */
-        bl->dgemm(101, 111, 111, n, n, n, 1.0, Q, n, dA, n, 0.0, t1, n);
-        bl->dgemm(101, 111, 112, n, n, n, 1.0, t1, n, Q, n, 0.0, t2, n);
-        for (int64_t p = 0; p < n; p++) {
-            const double sp = w[p] > _X2C_EIG_TOL ? sqrt(w[p]) : 0.0;
-            for (int64_t q = 0; q < n; q++) {
-                const double sq = w[q] > _X2C_EIG_TOL ? sqrt(w[q]) : 0.0;
-                const double den = sp + sq;
-                t2[p * n + q] = den > _X2C_EIG_TOL ? t2[p * n + q] / den : 0.0;
-            }
-        }
-        /* Back-transform: dAsqrt = Q^T * M_div * Q. */
-        bl->dgemm(101, 112, 111, n, n, n, 1.0, Q, n, t2, n, 0.0, t1, n);
-        bl->dgemm(101, 111, 111, n, n, n, 1.0, t1, n, Q, n, 0.0, dAsqrt, n);
-    }
-    gdft_arena_free(mark);
-}
 
 /* Internal state for exact 1-electron X2C decoupling (X, R, Dirac eigenbasis). */
 typedef struct {

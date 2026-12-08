@@ -1,6 +1,8 @@
 /* Variational Anharmonic Vibrations: Gauss-Hermite DVR VSCF / VMP2 / VCI
  * with 1-mode, 2-mode, and 3-mode nMR potential energy surfaces. */
 #include "../../../include/gdft/gdft_spec_nqd.h"
+#include "gdft_linalg.h"
+#include "gdft_trc.h"
 #include "../priv.h"
 #include "gdft_arena.h"
 #include <math.h>
@@ -13,85 +15,6 @@
 static const double _VSCF_HA_CM = 219474.63136320;
 static const double _VSCF_PI = 3.14159265358979323846;
 
-/* Jacobi eigensolver for dense real symmetric matrix A (n x n, row-major); outputs sorted ascending evals and evecs (columns). */
-static int vscf_sym_eig(int n, const double *a_in, double *evals, double *evecs) {
-    if (n <= 0)
-        return -1;
-    const size_t nn = (size_t)n * (size_t)n;
-    const gdft_mark am = gdft_arena_mark();
-    double *a = gdft_take(nn * sizeof(double));
-    if (!a) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    memcpy(a, a_in, nn * sizeof(double));
-    memset(evecs, 0, nn * sizeof(double));
-    for (int i = 0; i < n; i++)
-        evecs[i * n + i] = 1.0;
-
-    const int max_sweeps = 120;
-    for (int sweep = 0; sweep < max_sweeps; sweep++) {
-        double off = 0.0;
-        for (int p = 0; p < n; p++)
-            for (int q = p + 1; q < n; q++) {
-                const double apq = a[p * n + q];
-                off += apq * apq;
-            }
-        if (off < 1e-28)
-            break;
-        for (int p = 0; p < n - 1; p++) {
-            for (int q = p + 1; q < n; q++) {
-                const double apq = a[p * n + q];
-                if (fabs(apq) < 1e-16)
-                    continue;
-                const double app = a[p * n + p];
-                const double aqq = a[q * n + q];
-                const double tau = (aqq - app) / (2.0 * apq);
-                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
-                const double c = 1.0 / sqrt(1.0 + t * t);
-                const double s = t * c;
-                a[p * n + p] = app - t * apq;
-                a[q * n + q] = aqq + t * apq;
-                a[p * n + q] = a[q * n + p] = 0.0;
-                for (int r = 0; r < n; r++) {
-                    if (r == p || r == q)
-                        continue;
-                    const double arp = a[r * n + p];
-                    const double arq = a[r * n + q];
-                    a[r * n + p] = a[p * n + r] = c * arp - s * arq;
-                    a[r * n + q] = a[q * n + r] = s * arp + c * arq;
-                }
-                for (int r = 0; r < n; r++) {
-                    const double vp = evecs[r * n + p];
-                    const double vq = evecs[r * n + q];
-                    evecs[r * n + p] = c * vp - s * vq;
-                    evecs[r * n + q] = s * vp + c * vq;
-                }
-            }
-        }
-    }
-    for (int i = 0; i < n; i++)
-        evals[i] = a[i * n + i];
-    /* Sort eigenvalues ascending and permute eigenvector columns. */
-    for (int i = 0; i < n - 1; i++) {
-        int best = i;
-        for (int j = i + 1; j < n; j++)
-            if (evals[j] < evals[best])
-                best = j;
-        if (best != i) {
-            const double tmp = evals[i];
-            evals[i] = evals[best];
-            evals[best] = tmp;
-            for (int r = 0; r < n; r++) {
-                const double vt = evecs[r * n + i];
-                evecs[r * n + i] = evecs[r * n + best];
-                evecs[r * n + best] = vt;
-            }
-        }
-    }
-    gdft_arena_free(am);
-    return 0;
-}
 
 /* Build Gauss-Hermite DVR grid q_nodes[ng] (mass-weighted a.u.) and exact DVR kinetic matrix T_dvr[ng*ng]
  * for a mode with reference harmonic frequency omega (in Ha). */
@@ -113,7 +36,7 @@ static int vscf_build_dvr(int ng, double omega, double *q_nodes, double *t_dvr) 
         x_ho[n * ng + (n + 1)] = v;
         x_ho[(n + 1) * ng + n] = v;
     }
-    if (vscf_sym_eig(ng, x_ho, q_dimless, u_mat) != 0) {
+    if (gdft_eigh_cols(NULL, ng, x_ho, q_dimless, u_mat) != 0) {
         gdft_arena_free(am);
         return -1;
     }
@@ -182,6 +105,7 @@ void gdft_vscf_res_free(gdft_vscf_res *res) {
 }
 
 int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *pes_ctx, gdft_vscf_res *out) {
+    GDFT_SPAN_STAGE(_sp_vscf, "prop", "vscf_vci");
     if (!cfg || !pes_fn || !out || cfg->nmodes <= 0 || !cfg->omega)
         return -1;
     memset(out, 0, sizeof(*out));
@@ -284,7 +208,7 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
         memcpy(h1, t_dvr + (size_t)i * ng2, ng2 * sizeof(double));
         for (int a = 0; a < ng; a++)
             h1[a * ng + a] += v1[(size_t)i * (size_t)ng + (size_t)a];
-        vscf_sym_eig(ng, h1, meps + (size_t)i * (size_t)ng, modals + (size_t)i * ng2);
+        gdft_eigh_cols(NULL, ng, h1, meps + (size_t)i * (size_t)ng, modals + (size_t)i * ng2);
         gdft_arena_free(hm);
     }
 
@@ -330,7 +254,7 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
                     }
                     h1[a * ng + a] += veff;
                 }
-                vscf_sym_eig(ng, h1, meps + (size_t)i * (size_t)ng, modals_new + (size_t)i * ng2);
+                gdft_eigh_cols(NULL, ng, h1, meps + (size_t)i * (size_t)ng, modals_new + (size_t)i * ng2);
             }
             gdft_arena_free(hm);
         }
@@ -544,7 +468,7 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
         }
     }
 
-    int status = vscf_sym_eig(vci_dim, h_vci, e_vci, c_vci);
+    int status = gdft_eigh_cols(NULL, vci_dim, h_vci, e_vci, c_vci);
     if (!status) {
         const int nst = (cfg->n_states > 0 && cfg->n_states <= vci_dim) ? cfg->n_states : (vci_dim < M + 2 ? vci_dim : M + 2);
         out->nmodes = M;
@@ -703,6 +627,7 @@ void gdft_tt_vib_free(gdft_tt_vib *st) {
 
 int gdft_tt_vci_solve(const gdft_blas *bl, const gdft_nmr_pes *pes,
     const gdft_tt_vib_cfg *cfg, int nthreads, double *evals_cm_out, gdft_tt_vib *states_out) {
+    GDFT_SPAN_STAGE(_sp_ttvci, "prop", "tt_vci");
     if (!bl || !pes || !cfg || !evals_cm_out || pes->n_modes < 1 || pes->n_gh < 3) return -1;
     const int nm = pes->n_modes;
     const int ng = pes->n_gh;
@@ -940,6 +865,7 @@ int gdft_tt_vci_solve(const gdft_blas *bl, const gdft_nmr_pes *pes,
 
 int gdft_mctdh_tdvp_step(const gdft_blas *bl, const gdft_nmr_pes *pes, gdft_tt_vib *state,
     double dt_au, int nthreads, double *e_exp_out, double *norm_out) {
+    GDFT_SPAN_STAGE(_sp_tdvp, "prop", "mctdh_tdvp");
     (void)bl; (void)nthreads;
     if (!pes || !state || state->n_modes != pes->n_modes || !state->cores) return -1;
     const int nm = state->n_modes;

@@ -3,6 +3,7 @@
  * References: Marsman et al. JCP 130, 184103 (2009); Zhu & Chan JCTC 17, 727 (2021);
  * Ye & Berkelbach JCTC 20, 8948 (2024). */
 #include "../priv.h"
+#include "gdft_trc.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
@@ -37,37 +38,6 @@ static void kp_gl_quad(int n, double *t, double *w) {
     }
 }
 
-/* Complex Hermitian eigensolver via 2N x 2N real symmetric embedding. */
-static int kp_zheev(const gdft_blas *bl, int64_t n, const double complex *H, double *evals, double complex *evecs) {
-    const int64_t n2 = 2 * n;
-    const gdft_mark am = gdft_arena_mark();
-    double *A = gdft_take((size_t)(n2 * n2) * sizeof(double));
-    double *w = gdft_take((size_t)n2 * sizeof(double));
-    for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = 0; j < n; j++) {
-            const double hr = creal(H[i * n + j]);
-            const double hi = cimag(H[i * n + j]);
-            A[i * n2 + j] = hr;
-            A[i * n2 + (n + j)] = -hi;
-            A[(n + i) * n2 + j] = hi;
-            A[(n + i) * n2 + (n + j)] = hr;
-        }
-    }
-    if (gdft_eigh(bl, n2, A, w) != 0) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    for (int64_t k = 0; k < n; k++) {
-        evals[k] = w[2 * k];
-        if (evecs) {
-            const double *v = A + (2 * k) * n2;
-            for (int64_t i = 0; i < n; i++)
-                evecs[k * n + i] = v[i] + I * v[n + i];
-        }
-    }
-    gdft_arena_free(am);
-    return 0;
-}
 
 /* Momentum-conserving k-point index arithmetic on (nk1, nk2, nk3) Monkhorst-Pack grid. */
 static inline int kp_add(int k1, int k2, int nk1, int nk2, int nk3, int sign2) {
@@ -556,6 +526,7 @@ static double kp_eval_bse(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_
 }
 
 int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdft_pbc_posthf_res *out) {
+    GDFT_SPAN_STAGE(_sp_phf, "pbc", "posthf");
     GDFT_SPAN_STAGE(sp_ph, "posthf", "run");
     if (!job || !out) return -1;
     memset(out, 0, sizeof(*out));
@@ -660,7 +631,6 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
     out->bse_e1 = bse_e1;
     out->eps_head = eps_head_0;
 
-    (void)kp_zheev;
     if (has_isdf) gdft_pbc_isdf_free(&isdf_ctx);
     gdft_arena_free(am);
     gdft_wfn_free(&w, job);
@@ -696,6 +666,7 @@ static double isdf_recip(const double tv[9], double bvec[9]) {
 
 int gdft_pbc_isdf_build(const gdft_blas *bl, int natm, int64_t nao_in, const double *xyz_uc, const double tv[9],
     int nk1, int nk2, int nk3, int64_t n_ip, double tau_qr, int nthreads, gdft_pbc_isdf *out) {
+    GDFT_SPAN_STAGE(_sp_isdf, "pbc", "isdf_build");
     (void)bl;
     (void)tau_qr;
     if (!tv || !out || natm < 1 || !xyz_uc || nk1 < 1 || nk2 < 1 || nk3 < 1) return -1;
@@ -952,6 +923,7 @@ void gdft_pbc_isdf_free(gdft_pbc_isdf *isdf) {
 
 int gdft_pbc_isdf_kexx(const gdft_blas *bl, const gdft_pbc_isdf *isdf, int64_t nocc,
     int nthreads, double *e_kexx_out, double *vk_re_out, double *vk_im_out) {
+    GDFT_SPAN_STAGE(_sp_kexx, "pbc", "isdf_kexx");
     (void)bl;
     if (!isdf || nocc < 1 || nocc > isdf->n_ao || !e_kexx_out) return -1;
     const int64_t nmu = isdf->n_ip;
@@ -1035,6 +1007,7 @@ int gdft_pbc_isdf_kexx(const gdft_blas *bl, const gdft_pbc_isdf *isdf, int64_t n
 
 int gdft_pbc_isdf_kmp2(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const double *eps_k,
     int64_t nocc, int n_laplace, int nthreads, double *e_kmp2_out) {
+    GDFT_SPAN_STAGE(_sp_kmp2, "pbc", "isdf_kmp2");
     (void)bl;
     if (!isdf || !eps_k || nocc < 1 || nocc >= isdf->n_ao || !e_kmp2_out) return -1;
     const int64_t nao = isdf->n_ao;
@@ -1114,6 +1087,7 @@ int gdft_pbc_isdf_kmp2(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const dou
 
 int gdft_pbc_isdf_kgw(const gdft_blas *bl, const gdft_pbc_isdf *isdf, const double *eps_k,
     int64_t nocc, int n_tau, int nthreads, double *qp_eps_out) {
+    GDFT_SPAN_STAGE(_sp_kgw, "pbc", "isdf_kgw");
     if (!isdf || !eps_k || !qp_eps_out || nocc < 1 || nocc >= isdf->n_ao) return -1;
     const int64_t nao = isdf->n_ao;
     const int64_t nmu = isdf->n_ip;

@@ -7,6 +7,11 @@
 #include <string.h>
 
 static const double _UPF_RY_TO_HA = 0.5;
+enum {
+    _UPF_MAX_MESH = 100000,
+    _UPF_MAX_PROJ = 64,
+    _UPF_MAX_L = 8
+};
 
 static int upf_sym_z(const char *sym) {
     static const char *const tbl[] = {
@@ -160,10 +165,11 @@ static void upf_compute_rab(int n, const double *r, double *rab) {
     rab[n - 1] = r[n - 1] - r[n - 2];
 }
 
-static int upf_parse_v2_nonlocal(const char *nl_s, const char *nl_e, gdft_upf_t *out) {
+static int upf_parse_nonlocal(const char *nl_s, const char *nl_e, gdft_upf_t *out) {
     const int nproj = out->nproj;
     const int nmesh = out->nmesh;
-    if (nproj <= 0) return 0;
+    if (nproj == 0) return 0;
+    if (nproj < 0 || nproj > _UPF_MAX_PROJ || nmesh <= 1 || nmesh > _UPF_MAX_MESH) return -1;
     out->proj_l = calloc((size_t)nproj, sizeof(int));
     out->proj_rcut_idx = calloc((size_t)nproj, sizeof(int));
     out->beta = calloc((size_t)nproj * (size_t)nmesh, sizeof(double));
@@ -193,6 +199,7 @@ static int upf_parse_v2_nonlocal(const char *nl_s, const char *nl_e, gdft_upf_t 
         }
         int lval = 0;
         if (upf_parse_attr(as, ae, "angular_momentum", val, sizeof(val))) lval = atoi(val);
+        if (lval < 0 || lval > _UPF_MAX_L) return -1;
         int cut = nmesh;
         if (upf_parse_attr(as, ae, "cutoff_radius_index", val, sizeof(val))) {
             int cv = atoi(val);
@@ -235,7 +242,7 @@ static int upf_parse_xml(const char *buf, const char *end, gdft_upf_t *out) {
         out->is_paw = (val[0] == 'T' || val[0] == 't' || val[0] == '1') ? 1 : 0;
     if (upf_parse_attr(as, ae, "is_ultrasoft", val, sizeof(val)))
         out->is_ultrasoft = (val[0] == 'T' || val[0] == 't' || val[0] == '1') ? 1 : 0;
-    if (out->nmesh <= 1 || out->z_valence <= 0.0) return -1;
+    if (out->nmesh <= 1 || out->nmesh > _UPF_MAX_MESH || out->nproj < 0 || out->nproj > _UPF_MAX_PROJ || out->l_max < 0 || out->l_max > _UPF_MAX_L || out->z_valence <= 0.0) return -1;
 
     out->r = calloc((size_t)out->nmesh, sizeof(double));
     out->rab = calloc((size_t)out->nmesh, sizeof(double));
@@ -263,7 +270,7 @@ static int upf_parse_xml(const char *buf, const char *end, gdft_upf_t *out) {
     if (out->nproj > 0) {
         const char *nls = NULL, *nle = NULL;
         if (!upf_find_tag(buf, end, "PP_NONLOCAL", NULL, NULL, &nls, &nle, NULL)) return -1;
-        if (upf_parse_v2_nonlocal(nls, nle, out) != 0) return -1;
+        if (upf_parse_nonlocal(nls, nle, out) != 0) return -1;
     }
 
     if (upf_find_tag(buf, end, "PP_RHOATOM", NULL, NULL, &rs, &re, NULL)) {
@@ -281,7 +288,7 @@ static int upf_parse_paw_grid(const char *buf, const char *end, gdft_upf_t *out)
     int istart = 0, iend = 0;
     if (upf_parse_attr(as, ae, "istart", val, sizeof(val))) istart = atoi(val);
     if (upf_parse_attr(as, ae, "iend", val, sizeof(val))) iend = atoi(val);
-    if (iend <= istart) return -1;
+    if (iend <= istart || (int64_t)iend - (int64_t)istart + 1 > _UPF_MAX_MESH) return -1;
     out->nmesh = iend - istart + 1;
     out->r = calloc((size_t)out->nmesh, sizeof(double));
     out->rab = calloc((size_t)out->nmesh, sizeof(double));

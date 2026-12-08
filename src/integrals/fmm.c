@@ -1,4 +1,5 @@
 #include "gdft/gdft_fmm.h"
+#include "gdft_fft.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "gdft_common.h"
 #include "gdft_linalg.h"
@@ -1772,75 +1773,7 @@ int gdft_fmm_marij_hess_apply(const gdft_marij *mj, int64_t n, const int64_t *ao
 /* Fast Gauss Transform (IFGT) & Non-Uniform FFT (FINUFFT ES Kernel) */
 #include "../../include/gdft/gdft_la.h"
 
-/* Iterative Cooley-Tukey radix-2 1D FFT (sign = -1 forward, +1 inverse unnormalized). */
-static void finufft_fft1d(int64_t n, double _Complex *a, int sign) {
-    const double pi = 3.14159265358979323846;
-    for (int64_t i = 1, j = 0; i < n; i++) {
-        int64_t bit = n >> 1;
-        for (; j & bit; bit >>= 1) j ^= bit;
-        j ^= bit;
-        if (i < j) {
-            const double _Complex t = a[i];
-            a[i] = a[j];
-            a[j] = t;
-        }
-    }
-    for (int64_t len = 2; len <= n; len <<= 1) {
-        const double ang = (double)sign * 2.0 * pi / (double)len;
-        const double _Complex wlen = cos(ang) + I * sin(ang);
-        for (int64_t i = 0; i < n; i += len) {
-            double _Complex w = 1.0;
-            const int64_t half = len >> 1;
-            for (int64_t j = 0; j < half; j++) {
-                const double _Complex u = a[i + j];
-                const double _Complex v = a[i + j + half] * w;
-                a[i + j] = u + v;
-                a[i + j + half] = u - v;
-                w *= wlen;
-            }
-        }
-    }
-}
 
-static void finufft_fft3d(int64_t nx, int64_t ny, int64_t nz, double _Complex *g, int sign, int nth) {
-    /* Z lines */
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx * ny >= 32)
-#endif
-    for (int64_t xy = 0; xy < nx * ny; xy++) {
-        finufft_fft1d(nz, g + xy * nz, sign);
-    }
-
-    /* Y lines */
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx >= 4)
-#endif
-    for (int64_t x = 0; x < nx; x++) {
-        const gdft_mark tm = gdft_arena_mark();
-        double _Complex *buf = gdft_take((size_t)ny * sizeof(double _Complex));
-        for (int64_t z = 0; z < nz; z++) {
-            for (int64_t y = 0; y < ny; y++) buf[y] = g[(x * ny + y) * nz + z];
-            finufft_fft1d(ny, buf, sign);
-            for (int64_t y = 0; y < ny; y++) g[(x * ny + y) * nz + z] = buf[y];
-        }
-        gdft_arena_free(tm);
-    }
-
-    /* X lines */
-#ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ny >= 4)
-#endif
-    for (int64_t y = 0; y < ny; y++) {
-        const gdft_mark tm = gdft_arena_mark();
-        double _Complex *buf = gdft_take((size_t)nx * sizeof(double _Complex));
-        for (int64_t z = 0; z < nz; z++) {
-            for (int64_t x = 0; x < nx; x++) buf[x] = g[(x * ny + y) * nz + z];
-            finufft_fft1d(nx, buf, sign);
-            for (int64_t x = 0; x < nx; x++) g[(x * ny + y) * nz + z] = buf[x];
-        }
-        gdft_arena_free(tm);
-    }
-}
 
 static inline double es_kernel_exact(double z, double beta) {
     const double u = 1.0 - z * z;
@@ -1949,7 +1882,7 @@ int gdft_finufft_3d_t1(const gdft_finufft_plan *plan, int64_t npt, const double 
         }
     }
 
-    finufft_fft3d(nx, ny, nz, fk, -1, nth);
+    gdft_fft3d_z(nx, ny, nz, (double *)fk, -1, 0, nth);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx * ny >= 32)
 #endif
@@ -1990,7 +1923,7 @@ int gdft_finufft_3d_t2(const gdft_finufft_plan *plan, int64_t npt, const double 
                 dst[z] = src[z] * (dxy * plan->deconv_z[z]);
         }
     }
-    finufft_fft3d(nx, ny, nz, g, +1, nth);
+    gdft_fft3d_z(nx, ny, nz, (double *)g, +1, 0, nth);
 
     const double sx = (double)nx / plan->box[0];
     const double sy = (double)ny / plan->box[1];

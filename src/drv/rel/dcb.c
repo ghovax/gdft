@@ -38,87 +38,23 @@ typedef int (*dcb_cgto_fn)(int bas_id, const int *bas);
 typedef ptrdiff_t (*dcb_intor_fn)(double *out, int *dims, int *shls,
     int *atm, int natm, int *bas, int nbas, double *env, void *opt, double *cache);
 
-enum { DCB_OP_N = 0, DCB_OP_T = 1, DCB_OP_H = 2 };
+enum { _DCB_OP_N = 0, _DCB_OP_T = 1, _DCB_OP_H = 2 };
 
 /* Split Re/Im complex matrix multiplication: C = alpha * op(A) * op(B) + beta * C. */
 static void dcb_zgemm(const gdft_blas *bl, int op_a, int op_b, int64_t m, int64_t n, int64_t k,
     double alpha, const double *ar, const double *ai, int64_t lda,
     const double *br, const double *bi, int64_t ldb,
     double beta, double *cr, double *ci, int64_t ldc) {
-    const int ta = op_a == DCB_OP_N ? NO_TRANS : TRANS;
-    const int tb = op_b == DCB_OP_N ? NO_TRANS : TRANS;
-    const double sa = op_a == DCB_OP_H ? -1.0 : 1.0;
-    const double sb = op_b == DCB_OP_H ? -1.0 : 1.0;
+    const int ta = op_a == _DCB_OP_N ? NO_TRANS : TRANS;
+    const int tb = op_b == _DCB_OP_N ? NO_TRANS : TRANS;
+    const double sa = op_a == _DCB_OP_H ? -1.0 : 1.0;
+    const double sb = op_b == _DCB_OP_H ? -1.0 : 1.0;
     bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, alpha, ar, lda, br, ldb, beta, cr, ldc);
     bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, -alpha * sa * sb, ai, lda, bi, ldb, 1.0, cr, ldc);
     bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, alpha * sb, ar, lda, bi, ldb, beta, ci, ldc);
     bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, alpha * sa, ai, lda, br, ldb, 1.0, ci, ldc);
 }
 
-/* Exact N x N Hermitian eigensolver via 2N x 2N real symmetric embedding + complex MGS. */
-static int dcb_zheev(const gdft_blas *bl, int64_t n, const double *hr, const double *hi,
-    double *evals, double *vr, double *vi) {
-    const int64_t n2 = 2 * n;
-    const gdft_mark mk = gdft_arena_mark();
-    double *m = gdft_take((size_t)(n2 * n2) * sizeof(double));
-    double *w = gdft_take((size_t)n2 * sizeof(double));
-    double *zr = gdft_take((size_t)n * sizeof(double));
-    double *zi = gdft_take((size_t)n * sizeof(double));
-    if (!m || !w || !zr || !zi) {
-        gdft_arena_free(mk);
-        return -1;
-    }
-    for (int64_t i = 0; i < n; i++) {
-        for (int64_t j = 0; j < n; j++) {
-            const double re = 0.5 * (hr[i * n + j] + hr[j * n + i]);
-            const double im = 0.5 * (hi[i * n + j] - hi[j * n + i]);
-            m[i * n2 + j] = re;
-            m[i * n2 + (n + j)] = -im;
-            m[(n + i) * n2 + j] = im;
-            m[(n + i) * n2 + (n + j)] = re;
-        }
-    }
-    if (gdft_eigh(bl, n2, m, w) != 0) {
-        gdft_arena_free(mk);
-        return -2;
-    }
-    int64_t n_acc = 0;
-    for (int64_t k = 0; k < n2 && n_acc < n; k++) {
-        for (int64_t p = 0; p < n; p++) {
-            zr[p] = m[k * n2 + p];
-            zi[p] = m[k * n2 + n + p];
-        }
-        for (int64_t pass = 0; pass < 2; pass++) {
-            for (int64_t j = 0; j < n_acc; j++) {
-                double dr = 0.0, di = 0.0;
-                for (int64_t p = 0; p < n; p++) {
-                    const double cr = vr[p * n + j], ci = vi[p * n + j];
-                    dr += cr * zr[p] + ci * zi[p];
-                    di += cr * zi[p] - ci * zr[p];
-                }
-                for (int64_t p = 0; p < n; p++) {
-                    const double cr = vr[p * n + j], ci = vi[p * n + j];
-                    zr[p] -= dr * cr - di * ci;
-                    zi[p] -= dr * ci + di * cr;
-                }
-            }
-        }
-        double nrm2 = 0.0;
-        for (int64_t p = 0; p < n; p++)
-            nrm2 += zr[p] * zr[p] + zi[p] * zi[p];
-        if (nrm2 > 0.25) {
-            const double inv = 1.0 / sqrt(nrm2);
-            evals[n_acc] = w[k];
-            for (int64_t p = 0; p < n; p++) {
-                vr[p * n + n_acc] = zr[p] * inv;
-                vi[p * n + n_acc] = zi[p] * inv;
-            }
-            n_acc++;
-        }
-    }
-    gdft_arena_free(mk);
-    return n_acc == n ? 0 : -3;
-}
 
 /* Compute Hermitian M^power for an N x N positive-semidefinite Hermitian matrix M. */
 static int dcb_metric_pow(const gdft_blas *bl, int64_t n, const double *sr, const double *si,
@@ -133,7 +69,7 @@ static int dcb_metric_pow(const gdft_blas *bl, int64_t n, const double *sr, cons
         gdft_arena_free(mk);
         return -1;
     }
-    if (dcb_zheev(bl, n, sr, si, ev, vr, vi) != 0) {
+    if (gdft_zheev(bl, n, sr, si, ev, vr, vi) != 0) {
         gdft_arena_free(mk);
         return -2;
     }
@@ -144,7 +80,7 @@ static int dcb_metric_pow(const gdft_blas *bl, int64_t n, const double *sr, cons
             ti[p * n + k] = vi[p * n + k] * s;
         }
     }
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_H, n, n, n, 1.0, tr, ti, n, vr, vi, n, 0.0, xr, xi, n);
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_H, n, n, n, 1.0, tr, ti, n, vr, vi, n, 0.0, xr, xi, n);
     gdft_arena_free(mk);
     return 0;
 }
@@ -1106,49 +1042,6 @@ static void dcb_jk_gaunt_breit(dcb_intor_fn fn_lsls, dcb_intor_fn fn_lssl, int n
     gdft_arena_free(mk);
 }
 
-/* Complex Pulay DIIS extrapolation for 4c Fock matrices. */
-static void dcb_diis_extrap(const gdft_blas *bl, int64_t n42, int m_cur,
-    const double *f_hist_r, const double *f_hist_i, const double *e_hist_r, const double *e_hist_i,
-    double *f_out_r, double *f_out_i) {
-    if (m_cur < 2 || !bl->dgesv)
-        return;
-    const int64_t dim = (int64_t)m_cur + 1;
-    double a[(_DCB_MAX_DIIS + 1) * (_DCB_MAX_DIIS + 1)];
-    double rhs[_DCB_MAX_DIIS + 1];
-    int64_t ipiv[_DCB_MAX_DIIS + 1];
-    for (int i = 0; i < m_cur; i++) {
-        for (int j = 0; j < m_cur; j++) {
-            double s = 0.0;
-            const double *eri = e_hist_r + (int64_t)i * n42;
-            const double *eii = e_hist_i + (int64_t)i * n42;
-            const double *erj = e_hist_r + (int64_t)j * n42;
-            const double *eij = e_hist_i + (int64_t)j * n42;
-            for (int64_t k = 0; k < n42; k++)
-                s += eri[k] * erj[k] + eii[k] * eij[k];
-            a[i * dim + j] = s;
-        }
-        a[i * dim + m_cur] = -1.0;
-        a[m_cur * dim + i] = -1.0;
-        rhs[i] = 0.0;
-    }
-    a[m_cur * dim + m_cur] = 0.0;
-    rhs[m_cur] = -1.0;
-    int64_t nrhs = 1, info = 0;
-    bl->dgesv(&dim, &nrhs, a, &dim, ipiv, rhs, &dim, &info);
-    if (info != 0)
-        return;
-    memset(f_out_r, 0, (size_t)n42 * sizeof(double));
-    memset(f_out_i, 0, (size_t)n42 * sizeof(double));
-    for (int i = 0; i < m_cur; i++) {
-        const double w = rhs[i];
-        const double *fri = f_hist_r + (int64_t)i * n42;
-        const double *fii = f_hist_i + (int64_t)i * n42;
-        for (int64_t k = 0; k < n42; k++) {
-            f_out_r[k] += w * fri[k];
-            f_out_i[k] += w * fii[k];
-        }
-    }
-}
 
 /* Copy a 2c block (n2c x n2c) into or out of a 4c matrix (n4c x n4c). */
 static void dcb_put_block(int n2c, int r_off, int c_off, const double *br, const double *bi,
@@ -1305,15 +1198,15 @@ static int dcb_diag_density(const gdft_blas *bl, int n4c, int nelec, double c,
     const double *f4_r, const double *f4_i, const double *x4_r, const double *x4_i,
     double *tmp_r, double *tmp_i, double *fo_r, double *fo_i, double *c4_r, double *c4_i,
     double *ev, double *d4_r, double *d4_i) {
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n4c, n4c, n4c, 1.0, f4_r, f4_i, n4c, x4_r, x4_i, n4c, 0.0, tmp_r, tmp_i, n4c);
-    dcb_zgemm(bl, DCB_OP_H, DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, tmp_r, tmp_i, n4c, 0.0, fo_r, fo_i, n4c);
-    if (dcb_zheev(bl, n4c, fo_r, fo_i, ev, tmp_r, tmp_i) != 0)
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n4c, n4c, n4c, 1.0, f4_r, f4_i, n4c, x4_r, x4_i, n4c, 0.0, tmp_r, tmp_i, n4c);
+    dcb_zgemm(bl, _DCB_OP_H, _DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, tmp_r, tmp_i, n4c, 0.0, fo_r, fo_i, n4c);
+    if (gdft_zheev(bl, n4c, fo_r, fo_i, ev, tmp_r, tmp_i) != 0)
         return -7;
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, tmp_r, tmp_i, n4c, 0.0, c4_r, c4_i, n4c);
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, tmp_r, tmp_i, n4c, 0.0, c4_r, c4_i, n4c);
     int pos0 = 0;
     while (pos0 < n4c - nelec && ev[pos0] < -c * c)
         pos0++;
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_H, n4c, n4c, nelec, 1.0,
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_H, n4c, n4c, nelec, 1.0,
         c4_r + pos0, c4_i + pos0, n4c, c4_r + pos0, c4_i + pos0, n4c, 0.0, d4_r, d4_i, n4c);
     return 0;
 }
@@ -1462,8 +1355,8 @@ int gdft_dcb_scf(const void *blas_v, const gdft_dcb_cint *ci, const int *atm, co
         }
         e_elec = e_1e + e_2e;
 
-        dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n4c, n4c, n4c, 1.0, f4_r, f4_i, n4c, d4_r, d4_i, n4c, 0.0, tmp_r, tmp_i, n4c);
-        dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n4c, n4c, n4c, 1.0, tmp_r, tmp_i, n4c, s4_r, s4_i, n4c, 0.0, fo_r, fo_i, n4c);
+        dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n4c, n4c, n4c, 1.0, f4_r, f4_i, n4c, d4_r, d4_i, n4c, 0.0, tmp_r, tmp_i, n4c);
+        dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n4c, n4c, n4c, 1.0, tmp_r, tmp_i, n4c, s4_r, s4_i, n4c, 0.0, fo_r, fo_i, n4c);
         for (int64_t p = 0; p < n4c; p++) {
             for (int64_t q = 0; q < n4c; q++) {
                 const int64_t pq = p * n4c + q, qp = q * n4c + p;
@@ -1473,8 +1366,8 @@ int gdft_dcb_scf(const void *blas_v, const gdft_dcb_cint *ci, const int *atm, co
         }
         const int slot = diis_cnt % _DCB_MAX_DIIS;
         double *er_slot = e_hr + (int64_t)slot * n42, *ei_slot = e_hi + (int64_t)slot * n42;
-        dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n4c, n4c, n4c, 1.0, tmp_r, tmp_i, n4c, x4_r, x4_i, n4c, 0.0, fo_r, fo_i, n4c);
-        dcb_zgemm(bl, DCB_OP_H, DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, fo_r, fo_i, n4c, 0.0, er_slot, ei_slot, n4c);
+        dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n4c, n4c, n4c, 1.0, tmp_r, tmp_i, n4c, x4_r, x4_i, n4c, 0.0, fo_r, fo_i, n4c);
+        dcb_zgemm(bl, _DCB_OP_H, _DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, fo_r, fo_i, n4c, 0.0, er_slot, ei_slot, n4c);
         double err_max = 0.0;
         for (int64_t k = 0; k < n42; k++) {
             const double mag = hypot(er_slot[k], ei_slot[k]);
@@ -1491,7 +1384,17 @@ int gdft_dcb_scf(const void *blas_v, const gdft_dcb_cint *ci, const int *atm, co
             break;
         }
         e_prev = e_elec;
-        dcb_diis_extrap(bl, n42, m_cur, f_hr, f_hi, e_hr, e_hi, f4_r, f4_i);
+        {
+                const double *fr_p[_DCB_MAX_DIIS], *fi_p[_DCB_MAX_DIIS];
+                const double *er_p[_DCB_MAX_DIIS], *ei_p[_DCB_MAX_DIIS];
+                for (int h = 0; h < m_cur; h++) {
+                    fr_p[h] = f_hr + (int64_t)h * n42;
+                    fi_p[h] = f_hi + (int64_t)h * n42;
+                    er_p[h] = e_hr + (int64_t)h * n42;
+                    ei_p[h] = e_hi + (int64_t)h * n42;
+                }
+                (void)gdft_diis_extrap(bl, m_cur, n42, fr_p, fi_p, er_p, ei_p, 0.0, 0.0, f4_r, f4_i);
+            }
         if (dcb_diag_density(bl, n4c, nelec, c, f4_r, f4_i, x4_r, x4_i, tmp_r, tmp_i, fo_r, fo_i, c4_r, c4_i, ev, d4_r, d4_i) != 0) {
             dcb_qcache_free(&qc_ll); dcb_qcache_free(&qc_ssll); dcb_qcache_free(&qc_ss);
             gdft_arena_free(mk);
@@ -1568,10 +1471,10 @@ int gdft_x2c_spinor_decouple(const void *blas_v, int64_t n2c,
     dcb_put_block((int)n2c, 0, 0, smh_r, smh_i, x4_r, x4_i);
     dcb_put_block((int)n2c, (int)n2c, (int)n2c, xs_r, xs_i, x4_r, x4_i);
 
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n4c, n4c, n4c, 1.0, h4_r, h4_i, n4c, x4_r, x4_i, n4c, 0.0, t4_r, t4_i, n4c);
-    dcb_zgemm(bl, DCB_OP_H, DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, t4_r, t4_i, n4c, 0.0, fo_r, fo_i, n4c);
-    if (dcb_zheev(bl, n4c, fo_r, fo_i, ev, t4_r, t4_i) != 0) { gdft_arena_free(mk); return -4; }
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, t4_r, t4_i, n4c, 0.0, c4_r, c4_i, n4c);
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n4c, n4c, n4c, 1.0, h4_r, h4_i, n4c, x4_r, x4_i, n4c, 0.0, t4_r, t4_i, n4c);
+    dcb_zgemm(bl, _DCB_OP_H, _DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, t4_r, t4_i, n4c, 0.0, fo_r, fo_i, n4c);
+    if (gdft_zheev(bl, n4c, fo_r, fo_i, ev, t4_r, t4_i) != 0) { gdft_arena_free(mk); return -4; }
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n4c, n4c, n4c, 1.0, x4_r, x4_i, n4c, t4_r, t4_i, n4c, 0.0, c4_r, c4_i, n4c);
 
     /* Extract positive-energy columns [n2c .. 2*n2c - 1] and solve C_L^T X^T = C_S^T. */
     for (int64_t p = 0; p < n2c; p++) {
@@ -1591,15 +1494,15 @@ int gdft_x2c_spinor_decouple(const void *blas_v, int64_t n2c,
     }
 
     /* S_tilde = S + (1/(2c^2)) X^H T X; A = S^{1/2} S_tilde^{-1} S^{1/2}; R = S^{-1/2} A^{1/2} S^{1/2}. */
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n2c, n2c, n2c, 1.0, t_r, t_i, n2c, xm_r, xm_i, n2c, 0.0, b_r, b_i, n2c);
-    dcb_zgemm(bl, DCB_OP_H, DCB_OP_N, n2c, n2c, n2c, inv2c2, xm_r, xm_i, n2c, b_r, b_i, n2c, 0.0, a_r, a_i, n2c);
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n2c, n2c, n2c, 1.0, t_r, t_i, n2c, xm_r, xm_i, n2c, 0.0, b_r, b_i, n2c);
+    dcb_zgemm(bl, _DCB_OP_H, _DCB_OP_N, n2c, n2c, n2c, inv2c2, xm_r, xm_i, n2c, b_r, b_i, n2c, 0.0, a_r, a_i, n2c);
     for (int64_t k = 0; k < n22; k++) { a_r[k] += s_r[k]; a_i[k] += s_i[k]; }
     if (dcb_metric_pow(bl, n2c, a_r, a_i, -1.0, ltol, b_r, b_i) != 0) { gdft_arena_free(mk); return -6; }
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n2c, n2c, n2c, 1.0, sh_r, sh_i, n2c, b_r, b_i, n2c, 0.0, a_r, a_i, n2c);
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n2c, n2c, n2c, 1.0, a_r, a_i, n2c, sh_r, sh_i, n2c, 0.0, b_r, b_i, n2c);
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n2c, n2c, n2c, 1.0, sh_r, sh_i, n2c, b_r, b_i, n2c, 0.0, a_r, a_i, n2c);
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n2c, n2c, n2c, 1.0, a_r, a_i, n2c, sh_r, sh_i, n2c, 0.0, b_r, b_i, n2c);
     if (dcb_metric_pow(bl, n2c, b_r, b_i, 0.5, ltol, a_r, a_i) != 0) { gdft_arena_free(mk); return -6; }
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n2c, n2c, n2c, 1.0, smh_r, smh_i, n2c, a_r, a_i, n2c, 0.0, b_r, b_i, n2c);
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n2c, n2c, n2c, 1.0, b_r, b_i, n2c, sh_r, sh_i, n2c, 0.0, rm_r, rm_i, n2c);
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n2c, n2c, n2c, 1.0, smh_r, smh_i, n2c, a_r, a_i, n2c, 0.0, b_r, b_i, n2c);
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n2c, n2c, n2c, 1.0, b_r, b_i, n2c, sh_r, sh_i, n2c, 0.0, rm_r, rm_i, n2c);
 
     if (x_r) memcpy(x_r, xm_r, (size_t)n22 * sizeof(double));
     if (x_i) memcpy(x_i, xm_i, (size_t)n22 * sizeof(double));
@@ -1651,15 +1554,15 @@ int gdft_x2c_spinor_pce_transform(const void *blas_v, int64_t n2c,
         memcpy(ai, oll_i, (size_t)n22 * sizeof(double));
     }
     if (ols_r && ols_i)
-        dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n2c, n2c, n2c, 1.0, ols_r, ols_i, n2c, x_r, x_i, n2c, 1.0, ar, ai, n2c);
+        dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n2c, n2c, n2c, 1.0, ols_r, ols_i, n2c, x_r, x_i, n2c, 1.0, ar, ai, n2c);
     if (osl_r && osl_i)
-        dcb_zgemm(bl, DCB_OP_H, DCB_OP_N, n2c, n2c, n2c, 1.0, x_r, x_i, n2c, osl_r, osl_i, n2c, 1.0, ar, ai, n2c);
+        dcb_zgemm(bl, _DCB_OP_H, _DCB_OP_N, n2c, n2c, n2c, 1.0, x_r, x_i, n2c, osl_r, osl_i, n2c, 1.0, ar, ai, n2c);
     if (oss_r && oss_i) {
-        dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n2c, n2c, n2c, 1.0, oss_r, oss_i, n2c, x_r, x_i, n2c, 0.0, tr, ti, n2c);
-        dcb_zgemm(bl, DCB_OP_H, DCB_OP_N, n2c, n2c, n2c, 1.0, x_r, x_i, n2c, tr, ti, n2c, 1.0, ar, ai, n2c);
+        dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n2c, n2c, n2c, 1.0, oss_r, oss_i, n2c, x_r, x_i, n2c, 0.0, tr, ti, n2c);
+        dcb_zgemm(bl, _DCB_OP_H, _DCB_OP_N, n2c, n2c, n2c, 1.0, x_r, x_i, n2c, tr, ti, n2c, 1.0, ar, ai, n2c);
     }
-    dcb_zgemm(bl, DCB_OP_N, DCB_OP_N, n2c, n2c, n2c, 1.0, ar, ai, n2c, r_r, r_i, n2c, 0.0, tr, ti, n2c);
-    dcb_zgemm(bl, DCB_OP_H, DCB_OP_N, n2c, n2c, n2c, 1.0, r_r, r_i, n2c, tr, ti, n2c, 0.0, out_r, out_i, n2c);
+    dcb_zgemm(bl, _DCB_OP_N, _DCB_OP_N, n2c, n2c, n2c, 1.0, ar, ai, n2c, r_r, r_i, n2c, 0.0, tr, ti, n2c);
+    dcb_zgemm(bl, _DCB_OP_H, _DCB_OP_N, n2c, n2c, n2c, 1.0, r_r, r_i, n2c, tr, ti, n2c, 0.0, out_r, out_i, n2c);
     gdft_arena_free(mk);
     return 0;
 }

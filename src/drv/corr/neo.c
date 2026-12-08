@@ -37,29 +37,6 @@ static double neo_gto_norm(int l, double alpha) {
     return sqrt(num * f1 / (f2 * sqrt(_NEO_PI)));
 }
 
-/* Symmetric eigendecomposition via LAPACK dsyevd (gdft_eigh), returning eigenvectors as columns. */
-static int neo_eigh_cols(const gdft_blas *bl, int n, const double *a_in, double *evals, double *evecs) {
-    if (!bl || n <= 0)
-        return -1;
-    const size_t nn = (size_t)n * (size_t)n;
-    const gdft_mark am = gdft_arena_mark();
-    double *tmp = gdft_take(nn * sizeof(double));
-    if (!tmp) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    for (int i = 0; i < n; i++)
-        for (int j = 0; j < n; j++)
-            tmp[i * n + j] = 0.5 * (a_in[i * n + j] + a_in[j * n + i]);
-    const int rc = gdft_eigh(bl, n, tmp, evals);
-    if (!rc) {
-        for (int k = 0; k < n; k++)
-            for (int r = 0; r < n; r++)
-                evecs[r * n + k] = tmp[k * n + r];
-    }
-    gdft_arena_free(am);
-    return rc;
-}
 
 /* Solve generalized symmetric eigenproblem F C = S C eps using canonical orthogonalizer X = S^{-1/2}. */
 static int neo_gen_eig(const gdft_blas *bl, int n, const double *f_mat, const double *x_orth,
@@ -80,7 +57,7 @@ static int neo_gen_eig(const gdft_blas *bl, int n, const double *f_mat, const do
             const double sym = 0.5 * (fp[i * n + j] + fp[j * n + i]);
             fp[i * n + j] = fp[j * n + i] = sym;
         }
-    const int rc = neo_eigh_cols(bl, n, fp, eps, cp);
+    const int rc = gdft_eigh_cols(bl, n, fp, eps, cp);
     if (!rc)
         bl->dgemm(101, 111, 111, n, n, n, 1.0, x_orth, n, cp, n, 0.0, c_out, n);
     gdft_arena_free(am);
@@ -93,7 +70,7 @@ static int neo_build_orth(const gdft_blas *bl, int n, const double *s_mat, doubl
     const gdft_mark am = gdft_arena_mark();
     double *ev = gdft_take((size_t)n * sizeof(double));
     double *u = gdft_take(nn * sizeof(double));
-    if (!ev || !u || neo_eigh_cols(bl, n, s_mat, ev, u) != 0) {
+    if (!ev || !u || gdft_eigh_cols(bl, n, s_mat, ev, u) != 0) {
         gdft_arena_free(am);
         return -1;
     }
@@ -466,7 +443,7 @@ static void neo_run_tddft(const gdft_job *job, const gdft_neo_cfg *cfg, int ne, 
                             amat[c * dim + r] = val;
                         }
                 }
-            if (neo_eigh_cols(job->bl, dim, amat, ev, vec) == 0) {
+            if (gdft_eigh_cols(job->bl, dim, amat, ev, vec) == 0) {
                 const int nst = (cfg->tddft_nstates > 0 && cfg->tddft_nstates < dim) ? cfg->tddft_nstates : (dim < 6 ? dim : 6);
                 out->tddft_n = nst;
                 out->tddft_e = calloc((size_t)nst, sizeof(double));

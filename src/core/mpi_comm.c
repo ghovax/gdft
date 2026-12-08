@@ -4,7 +4,7 @@
 #include <math.h>
 #include <stddef.h>
 
-#if !defined(__wasm__) || defined(__EMSCRIPTEN_PTHREADS__)
+#if !defined(_WIN32) && (!defined(__wasm__) || defined(__EMSCRIPTEN_PTHREADS__))
 #include <pthread.h>
 #define GDFT_COMM_HAVE_PTHREAD 1
 #else
@@ -36,7 +36,7 @@ typedef struct {
 } comm_sim_arg;
 
 #ifdef GDFT_USE_MPI
-static MPI_Comm _gdft_world_mpi = MPI_COMM_WORLD;
+static const MPI_Comm _gdft_world_mpi = MPI_COMM_WORLD;
 #endif
 
 gdft_comm_t gdft_comm_world(void) {

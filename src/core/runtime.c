@@ -607,8 +607,10 @@ typedef struct {
 
 static void *big_raw_alloc(size_t align, size_t size, int allow_mmap) {
     const size_t hdr_sz = (size_t)_BIG_ALIGN;
+    if (size > SIZE_MAX - align - hdr_sz)
+        return NULL;
 #if defined(__unix__) || defined(__APPLE__)
-    if (allow_mmap) {
+    if (allow_mmap || align >= (size_t)_BIG_PAGE) {
         const size_t map_len = size + align + hdr_sz;
         void *base = mmap(NULL, map_len, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         if (base == MAP_FAILED) {
@@ -630,7 +632,8 @@ static void *big_raw_alloc(size_t align, size_t size, int allow_mmap) {
 #else
     (void)allow_mmap;
 #endif
-    const size_t total = size + align + hdr_sz;
+    const size_t heap_align = align;
+    const size_t total = size + heap_align + hdr_sz;
     void *base = gdft_aligned_alloc(hdr_sz, total);
     if (!base) {
         gdft_big_release();
@@ -638,7 +641,7 @@ static void *big_raw_alloc(size_t align, size_t size, int allow_mmap) {
         if (!base)
             return NULL;
     }
-    const uintptr_t addr = ((uintptr_t)base + hdr_sz + align - 1) & ~(uintptr_t)(align - 1);
+    const uintptr_t addr = ((uintptr_t)base + hdr_sz + heap_align - 1) & ~(uintptr_t)(heap_align - 1);
     void *ptr = (void *)addr;
     big_hdr_t *hdr = (big_hdr_t *)((char *)ptr - hdr_sz);
     *hdr = (big_hdr_t) { base, total, 0 };
@@ -674,6 +677,8 @@ static void gdft_big_release(void) {
 void *gdft_big_alloc(size_t bytes) {
     GDFT_MEM(GDFT_MEM_BIG, bytes);
     const size_t page = (size_t)_BIG_PAGE, align = bytes >= page ? page : (size_t)_BIG_ALIGN;
+    if (bytes > SIZE_MAX - align - (size_t)_BIG_ALIGN)
+        return NULL;
     const size_t size = ((bytes ? bytes : 1) + align - 1) & ~(align - 1);
     if (size > _BIG_CACHE_MAX)
         return big_raw_alloc(align, size, 1);
@@ -870,6 +875,28 @@ int gdft_apple_blas_single_thr(void) {
     return _gdft_apple_forced_single;
 }
 #endif
+
+static int _gdft_blas_env_single = -1;
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((constructor))
+#endif
+static void gdft_blas_env_init(void) {
+    const char *v = getenv("VECLIB_MAXIMUM_THREADS");
+    const char *o = getenv("OPENBLAS_NUM_THREADS");
+    const char *m = getenv("MKL_NUM_THREADS");
+    _gdft_blas_env_single = ((v && strcmp(v, "1") == 0) || (o && strcmp(o, "1") == 0) || (m && strcmp(m, "1") == 0)) ? 1 : 0;
+}
+
+int gdft_blas_single_thr_cached(void) {
+#ifdef __APPLE__
+    if (gdft_apple_blas_single_thr())
+        return 1;
+#endif
+    if (_gdft_blas_env_single < 0)
+        gdft_blas_env_init();
+    return _gdft_blas_env_single;
+}
 
 void gdft_numa_zero(double *buf, int64_t n, int nthreads) {
     if (!buf || n <= 0)

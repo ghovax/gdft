@@ -11,7 +11,7 @@
 #include <string.h>
 #ifdef _OPENMP
 #include <omp.h>
-#elif !defined(__wasm__) || defined(__EMSCRIPTEN_PTHREADS__)
+#elif !defined(_WIN32) && (!defined(__wasm__) || defined(__EMSCRIPTEN_PTHREADS__))
 #include <pthread.h>
 #include <unistd.h>
 #endif
@@ -46,30 +46,30 @@ static inline int64_t gdft_pad_dbl(int64_t n) { return (n + (GDFT_PAD_DBL - 1)) 
 static inline int64_t gdft_pad_i32(int64_t n) { return (n + (GDFT_PAD_I32 - 1)) & ~(int64_t)(GDFT_PAD_I32 - 1); }
 
 #ifdef __APPLE__
-/* Restrict Apple Accelerate BLAS to single-threaded execution inside parallel regions; returns previous thread mode. */
+/**
+ * @brief Query whether Apple Accelerate BLAS is restricted to single-threaded execution.
+ * @return Non-zero if Apple BLAS is single-threaded, 0 otherwise.
+ */
 int gdft_apple_blas_single_thr(void);
 #endif
 
-/* Restrict the active CPU BLAS backend to single-threaded execution inside a parallel region; returns previous thread count. */
+/**
+ * @brief Query cached CPU BLAS single-threaded policy initialized once at library startup.
+ * @return Non-zero if the active CPU BLAS backend runs single-threaded, 0 otherwise.
+ */
+int gdft_blas_single_thr_cached(void);
+
+/**
+ * @brief Return whether the active CPU BLAS backend is single-threaded inside parallel regions.
+ * @return Non-zero if single-threaded, 0 otherwise.
+ */
 static inline int gdft_blas_single_thr(void) {
 #ifdef __EMSCRIPTEN__
     /* runtime.c BLAS checks !omp_in_parallel() and is automatically single-threaded inside OpenMP regions. */
     return 1;
+#else
+    return gdft_blas_single_thr_cached();
 #endif
-#ifdef __APPLE__
-    if (gdft_apple_blas_single_thr())
-        return 1;
-#endif
-    const char *v = getenv("VECLIB_MAXIMUM_THREADS");
-    if (v && strcmp(v, "1") == 0)
-        return 1;
-    const char *o = getenv("OPENBLAS_NUM_THREADS");
-    if (o && strcmp(o, "1") == 0)
-        return 1;
-    const char *m = getenv("MKL_NUM_THREADS");
-    if (m && strcmp(m, "1") == 0)
-        return 1;
-    return 0;
 }
 
 /**
