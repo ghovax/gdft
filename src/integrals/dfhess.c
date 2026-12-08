@@ -803,10 +803,8 @@ int gdft_df_hess2(int64_t size, int64_t blk, int64_t atom_count, int64_t range_c
      * once per auxiliary block, so a malloc/free pair per call would be pure overhead. */
     int tuse = nthreads > 1 ? nthreads : 1;
     const int64_t work_items = COMPS * size;
-    if (work_items * blk < 65536)
-        tuse = 1;
-    else if (tuse > (int)(work_items / 8))
-        tuse = (int)(work_items / 8) > 1 ? (int)(work_items / 8) : 1;
+    if (tuse > (int)work_items)
+        tuse = work_items > 1 ? (int)work_items : 1;
     double *parts = scr(1, (size_t)tuse * (size_t)wid);
     double *tot = scr(0, wid);
     if (!parts || !tot)

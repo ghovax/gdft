@@ -197,7 +197,7 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
         return 0;
     const double *restrict scl = mf->scl;
     if (!blas->set_threads && !gdft_blas_single_thr()) {
-#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1 && n * pairs >= 8192)
+#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1)
         for (int64_t p = 0; p < n; p++) {
             const double sp = scl[p];
             double *restrict rp = raw + p * pairs;
@@ -212,9 +212,9 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-    const int nth_f = (nthreads > 1 && n * pairs >= 8192) ? (int)nthreads : 1;
+    const int nth_f = nthreads > 1 ? (int)nthreads : 1;
     const gdft_mark fmark = gdft_arena_mark();
-    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * GDFT_PAD_I32) * sizeof(int));
 #pragma omp parallel num_threads(nth_f) if (nth_f > 1)
     {
         int loc_fail = 0;
@@ -265,10 +265,10 @@ static int raw_trsm(const gdft_blas *blas, const gdft_metfac *mf, int64_t pairs,
                 }
             }
         }
-        fail_pad[gdft_tid() * 16] = loc_fail;
+        fail_pad[gdft_tid() * GDFT_PAD_I32] = loc_fail;
     }
     for (int t = 0; t < nth_f; t++)
-        failed |= fail_pad[t * 16];
+        failed |= fail_pad[t * GDFT_PAD_I32];
     gdft_arena_free(fmark);
     if (blas->set_threads)
         blas->set_threads(saved);
@@ -383,25 +383,62 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
         if (raw_trsm(blas, mf, pairs, raw, nthreads))
             return 1;
         if (raw == facs) {
-            /* In-place wave-backwards parallel unpack: dst(p) = [p*nn, (p+1)*nn) is strictly above
-             * src(0..p1-1) whenever p0*nn >= p1*pairs, so each wave [p0, p1) unpacks in parallel with zero overlap. */
+            /* In-place wave-backwards parallel unpack fused into a single OpenMP team:
+             * dst(p) = [p*nn, (p+1)*nn) lies strictly above src(0..p1-1) whenever p0*nn >= p1*pairs. */
             const int64_t nn = n * n, nfit = mf->nfit;
+            int64_t wave_p0[64], wave_p1[64];
+            int nwave = 0;
             int64_t p1 = nfit;
-            while (p1 > 2 && n >= 3) {
+            while (p1 > 2 && n >= 3 && nwave < 64) {
                 int64_t p0 = (p1 * pairs + nn - 1) / nn;
                 if (p0 < 2) p0 = 2;
                 if (p0 >= p1) break;
-                gdft_unpack_df(raw + p0 * pairs, p1 - p0, n, facs + p0 * nn, nthreads);
+                wave_p0[nwave] = p0;
+                wave_p1[nwave] = p1;
+                nwave++;
                 p1 = p0;
             }
-            if (p1 > 0) {
-                const gdft_mark umk = gdft_arena_mark();
-                double *head = gdft_take((size_t)(p1 * pairs) * sizeof(double));
-                if (!head) { gdft_arena_free(umk); return 1; }
+            const gdft_mark umk = gdft_arena_mark();
+            double *head = p1 > 0 ? gdft_take((size_t)(p1 * pairs) * sizeof(double)) : NULL;
+            if (p1 > 0 && !head) { gdft_arena_free(umk); return 1; }
+            if (p1 > 0)
                 memcpy(head, raw, (size_t)(p1 * pairs) * sizeof(double));
-                gdft_unpack_df(head, p1, n, facs, nthreads);
-                gdft_arena_free(umk);
+            const int64_t nth = nthreads > 1 ? nthreads : 1;
+            enum { UNPACK_TILE = 32 };
+#pragma omp parallel num_threads(nth) if (nth > 1)
+            {
+                GDFT_SPAN_WORK("ints");
+                for (int w = 0; w < nwave; w++) {
+                    const int64_t wp0 = wave_p0[w], wp1 = wave_p1[w];
+#pragma omp for schedule(guided)
+                    for (int64_t m = wp0; m < wp1; m++) {
+                        const double *restrict src_m = raw + m * pairs;
+                        double *restrict full = facs + m * nn;
+                        for (int64_t row = 0; row < n; row++)
+                            memcpy(full + row * n, src_m + row * (row + 1) / 2, (size_t)(row + 1) * sizeof(double));
+                        for (int64_t rs = 0; rs < n; rs += UNPACK_TILE)
+                            for (int64_t cs = rs; cs < n; cs += UNPACK_TILE)
+                                for (int64_t row = rs; row < rs + UNPACK_TILE && row < n; row++)
+                                    for (int64_t col = cs > row + 1 ? cs : row + 1; col < cs + UNPACK_TILE && col < n; col++)
+                                        full[row * n + col] = full[col * n + row];
+                    }
+                }
+                if (p1 > 0) {
+#pragma omp for schedule(guided) nowait
+                    for (int64_t m = 0; m < p1; m++) {
+                        const double *restrict src_m = head + m * pairs;
+                        double *restrict full = facs + m * nn;
+                        for (int64_t row = 0; row < n; row++)
+                            memcpy(full + row * n, src_m + row * (row + 1) / 2, (size_t)(row + 1) * sizeof(double));
+                        for (int64_t rs = 0; rs < n; rs += UNPACK_TILE)
+                            for (int64_t cs = rs; cs < n; cs += UNPACK_TILE)
+                                for (int64_t row = rs; row < rs + UNPACK_TILE && row < n; row++)
+                                    for (int64_t col = cs > row + 1 ? cs : row + 1; col < cs + UNPACK_TILE && col < n; col++)
+                                        full[row * n + col] = full[col * n + row];
+                    }
+                }
             }
+            gdft_arena_free(umk);
         } else {
             gdft_unpack_df(raw, mf->nfit, n, facs, nthreads);
         }

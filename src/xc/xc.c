@@ -17,7 +17,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#if defined(__AVX2__)
+#if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
 #endif
 #ifdef _OPENMP
@@ -141,13 +141,11 @@ typedef struct {
     const double *const *occ;
     const int64_t *nocc;
     double *out, *parts;
-    double *sums; /* (nthreads, 8) */
+    double *sums; /* (nthreads, GDFT_PAD_DBL) */
     int64_t stride;
-    int64_t next;
-    /* Worker count of this pass: the stripe width of the accumulating block loops, so each worker's subset of blocks,
-     * and therefore its single-precision partial sums, repeat bit for bit between runs. */
     int thrs;
-    int failed;
+    _Alignas(GDFT_CACHELINE) int64_t next;
+    _Alignas(GDFT_CACHELINE) int failed;
 } pass_t;
 
 INTERNAL void run_pass(pass_t *job, int nthreads, wrk_fn wrk);
@@ -1638,7 +1636,7 @@ int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restri
         gdft_arena_free(amark);
         return 1;
     }
-#pragma omp parallel for schedule(static) num_threads(nth)
+#pragma omp parallel for schedule(guided) num_threads(nth)
     for (int64_t blk = 0; blk < nblk; blk++) {
         const int64_t kept = act[blk], np = g->blks[blk + 1] - g->blks[blk];
         if (!kept) continue;
@@ -2669,8 +2667,8 @@ static void vpot_wrk(void *ctx, int thr) {
             vpot_blk(job->blas, &e, phi, n, na, np, level, &wtd, z, vsub, mine + spin * n2);
         }
     }
-    job->sums[8 * thr] = pair_total(&energy);
-    job->sums[8 * thr + 1] = pair_total(&electrons);
+    job->sums[GDFT_PAD_DBL * thr] = pair_total(&energy);
+    job->sums[GDFT_PAD_DBL * thr + 1] = pair_total(&electrons);
 }
 
 /* Becke weight-derivative cross Hessian (dw_x * de_xc_y + sym) and skeleton Fock (dw_x * v_xc * phi_mu * phi_nu). */
@@ -2910,25 +2908,48 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
 
 /* Evaluate the XC potential on a grid
  * density: (nspin, n, n); occupied[s]: (n, nocc[s]) or NULL. potential: (nspin, n, n); totals: {energy, electrons}. */
+/* Parallel reduction of padded per-thread partial matrices fused with M + M^T symmetrization. */
+static void vpot_reduce_sym(double *restrict vpot, const double *restrict parts, int64_t nspin, int64_t n,
+    int64_t stride, int nthreads) {
+    const int64_t n2 = n * n;
+    const int nth = nthreads > 1 ? nthreads : 1;
+#pragma omp parallel for schedule(guided) num_threads(nth) if (nth > 1)
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t spin = 0; spin < nspin; spin++) {
+            const int64_t s0 = spin * n2;
+            double *restrict out = vpot + s0;
+            for (int64_t j = 0; j <= i; j++) {
+                double s = 0.0;
+                const int64_t ij = s0 + i * n + j, ji = s0 + j * n + i;
+                for (int t = 0; t < nth; t++) {
+                    const double *restrict pt = parts + (int64_t)t * stride;
+                    s += pt[ij] + pt[ji];
+                }
+                out[i * n + j] = s;
+                out[j * n + i] = s;
+            }
+        }
+    }
+}
+
 int gdft_xc_vpot(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc, const gdft_blas *restrict blas, int64_t nspin,
     int level, const double *dens, const double *const *occ_ptrs, const int64_t *restrict nocc,
     int nthreads, double *vpot, double *tot) {
     GDFT_SPAN_FN("xc");
     const int64_t n = basis->nao, n2 = n * n;
-    double *parts = fscr(2, nthreads * nspin * n2);
-    double sums[8 * nthreads];
+    const int64_t stride = gdft_pad_dbl(nspin * n2);
+    double *parts = fscr(2, nthreads * stride);
+    double sums[GDFT_PAD_DBL * nthreads];
     memset(sums, 0, sizeof(sums));
-    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .occ = occ_ptrs, .nocc = nocc, .parts = parts, .sums = sums, .stride = nspin * n2, .failed = !parts };
+    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .occ = occ_ptrs, .nocc = nocc, .parts = parts, .sums = sums, .stride = stride, .failed = !parts };
     if (!job.failed)
         run_pass(&job, nthreads, vpot_wrk);
     if (!job.failed) {
-        freduce(vpot, parts, nspin * n2, nthreads);
-        for (int64_t spin = 0; spin < nspin; spin++)
-            gdft_symz(n, vpot + spin * n2, 1.0, 1.0, 0, vpot + spin * n2, nthreads);
+        vpot_reduce_sym(vpot, parts, nspin, n, stride, nthreads);
         tot[0] = tot[1] = 0.0;
         for (int t = 0; t < nthreads; t++) {
-            tot[0] += sums[8 * t];
-            tot[1] += sums[8 * t + 1];
+            tot[0] += sums[GDFT_PAD_DBL * t];
+            tot[1] += sums[GDFT_PAD_DBL * t + 1];
         }
     }
     return job.failed;
@@ -3576,7 +3597,7 @@ static inline void vexp_neg_r2(int64_t np, double alpha, const double *restrict 
         vst1q_f64(e + p, y0);
         vst1q_f64(e + p + 2, y1);
     }
-#elif defined(__AVX2__)
+#elif defined(__AVX2__) && defined(__FMA__)
     const __m256d valpha = _mm256_set1_pd(-alpha);
     const __m256d cut = _mm256_set1_pd(_XC_EXP_CUT);
     const __m256d inv_ln2 = _mm256_set1_pd(1.44269504088896340736);
@@ -3785,7 +3806,7 @@ static void pair_wrk(void *ctx, int thr) {
         if (job->n - 1 - idx != idx)
             tot += pair_row(job, job->n - 1 - idx);
     }
-    job->sums[8 * thr] = tot;
+    job->sums[GDFT_PAD_DBL * thr] = tot;
 }
 
 /* 1/2 sum_ij (w rho)_i (w rho)_j Phi_ij of the VV10 kernel. */
@@ -3793,13 +3814,13 @@ double gdft_xc_vv10(const double *restrict x, const double *restrict dens, const
     int nthreads) {
     GDFT_SPAN_FN("xc");
     GDFT_SPAN_N("n", n);
-    double sums[8 * nthreads];
+    double sums[GDFT_PAD_DBL * nthreads];
     memset(sums, 0, sizeof(sums));
     pair_job_t job = { x, dens, omega, kappa, n, sums, 0, nthreads };
     parallel_run(nthreads, pair_wrk, &job);
     double tot = 0.0;
     for (int t = 0; t < nthreads; t++)
-        tot += sums[8 * t];
+        tot += sums[GDFT_PAD_DBL * t];
     return tot;
 }
 

@@ -23,10 +23,26 @@
  */
 typedef void (*wrk_fn)(void *ctx, int thread);
 
+/* Cache-line size covering both 64-byte x86_64 and 128-byte Apple Silicon lines. */
+#define GDFT_CACHELINE 128
+#define GDFT_PAD_DBL 16
+#define GDFT_PAD_I32 32
+
+static inline int64_t gdft_pad_dbl(int64_t n) { return (n + (GDFT_PAD_DBL - 1)) & ~(int64_t)(GDFT_PAD_DBL - 1); }
+static inline int64_t gdft_pad_i32(int64_t n) { return (n + (GDFT_PAD_I32 - 1)) & ~(int64_t)(GDFT_PAD_I32 - 1); }
+
+#ifdef __APPLE__
+int gdft_apple_blas_single_thr(void);
+#endif
+
 static inline int gdft_blas_single_thr(void) {
 #ifdef __EMSCRIPTEN__
     /* runtime.c BLAS checks !omp_in_parallel() and is automatically single-threaded inside OpenMP regions. */
     return 1;
+#endif
+#ifdef __APPLE__
+    if (gdft_apple_blas_single_thr())
+        return 1;
 #endif
     const char *v = getenv("VECLIB_MAXIMUM_THREADS");
     if (v && strcmp(v, "1") == 0)

@@ -100,11 +100,11 @@ enum { OWN_BYTES = 1 << 20,
 /* Lower triangle in tril order with off-diagonal elements doubled, so packed dot products equal full ones. */
 static void pack_dens(const double *restrict dens, int64_t cnt, int64_t n, double *restrict pack, int64_t nthreads) {
     const int64_t pairs = n * (n + 1) / 2;
-    const int64_t nth = (nthreads > 1 && cnt * pairs >= 4096) ? nthreads : 1;
+    const int64_t nth = nthreads > 1 ? nthreads : 1;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) collapse(2) nowait
+#pragma omp for schedule(guided) collapse(2) nowait
         for (int64_t m = 0; m < cnt; m++)
             for (int64_t i = 0; i < n; i++) {
                 const double *restrict slice = dens + m * n * n;
@@ -135,22 +135,24 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
     double *proj = scr(7, cnt * rows);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
-        blas->set_threads((nthreads > 1 && cnt * rows * pairs >= 32768) ? (int)nthreads : 1);
+        blas->set_threads(nthreads > 1 ? (int)nthreads : 1);
     if (!pack && cnt == 1) {
         /* Single-pass cache-hot J: compute g_P = <B_P|D> and immediately accumulate g_P * B_P
-         * while B_P is hot in L1/L2 cache, cutting DRAM traffic in half and saturating all cores. */
-        const int64_t nn = n * n;
-        const int64_t nth = (nthreads > 1 && nfit * nn >= 16384) ? nthreads : 1;
+         * while B_P is hot in L1/L2 cache, with fused barrier reduction and 128B-padded thread strides. */
+        const int64_t nn = n * n, nn_pad = gdft_pad_dbl(nn);
+        const int64_t nth = nthreads > 1 ? nthreads : 1;
         const gdft_mark jmk = gdft_arena_mark();
-        double *parts = (coul && nth > 1) ? gdft_take_zeros((size_t)(nth * nn) * sizeof(double)) : NULL;
+        double *parts = (coul && nth > 1) ? gdft_take((size_t)(nth * nn_pad) * sizeof(double)) : NULL;
         if (coul && (!parts || nth == 1))
             memset(coul, 0, (size_t)nn * sizeof(double));
 #pragma omp parallel num_threads(nth) if (nth > 1)
         {
             GDFT_SPAN_WORK("ints");
             const int tid = THREAD_ID();
-            double *restrict loc = coul ? (parts ? parts + (int64_t)tid * nn : coul) : NULL;
-#pragma omp for schedule(static)
+            double *restrict loc = coul ? (parts ? parts + (int64_t)tid * nn_pad : coul) : NULL;
+            if (coul && parts)
+                memset(loc, 0, (size_t)nn * sizeof(double));
+#pragma omp for schedule(guided)
             for (int64_t p = 0; p < nfit; p++) {
                 const double *restrict bp = stor + p * nn;
                 double g = 0.0;
@@ -164,14 +166,14 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
                         loc[k] += g * bp[k];
                 }
             }
-        }
-        if (coul && parts && nth > 1) {
-#pragma omp parallel for schedule(static) num_threads(nth)
-            for (int64_t k = 0; k < nn; k++) {
-                double s = 0.0;
-                for (int64_t t = 0; t < nth; t++)
-                    s += parts[t * nn + k];
-                coul[k] = s;
+            if (coul && parts && nth > 1) {
+#pragma omp for schedule(static) nowait
+                for (int64_t k = 0; k < nn; k++) {
+                    double s = 0.0;
+                    for (int64_t t = 0; t < nth; t++)
+                        s += parts[t * nn_pad + k];
+                    coul[k] = s;
+                }
             }
         }
         gdft_arena_free(jmk);
@@ -184,8 +186,8 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
         double *compact = scr(12, cnt * pairs);
         pack_dens(dens, cnt, n, compact, nthreads);
         if (cnt == 1) {
-            const int64_t nth = (nthreads > 1 && naux * pairs >= 16384) ? nthreads : 1;
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1)
+            const int64_t nth = nthreads > 1 ? nthreads : 1;
+#pragma omp parallel for schedule(guided) num_threads(nth) if (nth > 1)
             for (int64_t p = 0; p < naux; p++) {
                 const double *restrict bp = stor + p * pairs;
                 double g = 0.0;
@@ -204,36 +206,41 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
         if (coul) {
             double *cpack = scr(13, cnt * pairs);
             if (cnt == 1) {
-                const int64_t nth = (nthreads > 1 && naux * pairs >= 16384) ? nthreads : 1;
-                const gdft_mark jmk = gdft_arena_mark();
-                double *parts = (nth > 1) ? gdft_take_zeros((size_t)(nth * pairs) * sizeof(double)) : NULL;
-                if (!parts)
-                    memset(cpack, 0, (size_t)pairs * sizeof(double));
+                /* Column-tiled 4x p-unrolled accumulation directly into cpack: zero reduction buffer,
+                 * 128B-aligned L1-resident tiles, and balanced dynamic scheduling across P/E cores. */
+                enum { J_KTILE = 256 };
+                const int64_t nth = nthreads > 1 ? nthreads : 1;
+                const int64_t ntile = (pairs + J_KTILE - 1) / J_KTILE;
 #pragma omp parallel num_threads(nth) if (nth > 1)
                 {
                     GDFT_SPAN_WORK("ints");
-                    double *restrict loc = parts ? parts + (int64_t)THREAD_ID() * pairs : cpack;
-#pragma omp for schedule(static)
-                    for (int64_t p = 0; p < naux; p++) {
-                        const double g = proj[p];
-                        if (g == 0.0)
-                            continue;
-                        const double *restrict bp = stor + p * pairs;
-                        GDFT_SIMD_GCC(omp simd)
-                        for (int64_t k = 0; k < pairs; k++)
-                            loc[k] += g * bp[k];
+#pragma omp for schedule(guided) nowait
+                    for (int64_t ti = 0; ti < ntile; ti++) {
+                        const int64_t k0 = ti * J_KTILE;
+                        const int64_t len = pairs - k0 < J_KTILE ? pairs - k0 : J_KTILE;
+                        double acc[J_KTILE] __attribute__((aligned(64)));
+                        memset(acc, 0, (size_t)len * sizeof(double));
+                        int64_t p = 0;
+                        for (; p + 4 <= naux; p += 4) {
+                            const double g0 = proj[p], g1 = proj[p + 1], g2 = proj[p + 2], g3 = proj[p + 3];
+                            const double *restrict b0 = stor + p * pairs + k0;
+                            const double *restrict b1 = b0 + pairs;
+                            const double *restrict b2 = b1 + pairs;
+                            const double *restrict b3 = b2 + pairs;
+                            GDFT_SIMD_GCC(omp simd)
+                            for (int64_t j = 0; j < len; j++)
+                                acc[j] += g0 * b0[j] + g1 * b1[j] + g2 * b2[j] + g3 * b3[j];
+                        }
+                        for (; p < naux; p++) {
+                            const double g = proj[p];
+                            const double *restrict bp = stor + p * pairs + k0;
+                            GDFT_SIMD_GCC(omp simd)
+                            for (int64_t j = 0; j < len; j++)
+                                acc[j] += g * bp[j];
+                        }
+                        memcpy(cpack + k0, acc, (size_t)len * sizeof(double));
                     }
                 }
-                if (parts && nth > 1) {
-#pragma omp parallel for schedule(static) num_threads(nth)
-                    for (int64_t k = 0; k < pairs; k++) {
-                        double s = 0.0;
-                        for (int64_t t = 0; t < nth; t++)
-                            s += parts[t * pairs + k];
-                        cpack[k] = s;
-                    }
-                }
-                gdft_arena_free(jmk);
             } else {
                 blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, pairs, naux, 1.0, proj, naux, stor, pairs, 0.0, cpack, pairs);
             }
@@ -354,7 +361,7 @@ int gdft_mo_exf(const gdft_blas *restrict blas, int64_t naux, int64_t o, int64_t
     }
     const int nth_f = par_thr > 1 ? par_thr : 1;
     const gdft_mark fmark = gdft_arena_mark();
-    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * GDFT_PAD_I32) * sizeof(int));
 #pragma omp parallel num_threads(nth_f)
     {
         int loc_fail = 0;
@@ -416,10 +423,10 @@ int gdft_mo_exf(const gdft_blas *restrict blas, int64_t naux, int64_t o, int64_t
                 }
             }
         }
-        fail_pad[thr_idx() * 16] = loc_fail;
+        fail_pad[thr_idx() * GDFT_PAD_I32] = loc_fail;
     }
     for (int t = 0; t < nth_f; t++)
-        failed |= fail_pad[t * 16];
+        failed |= fail_pad[t * GDFT_PAD_I32];
     gdft_arena_free(fmark);
     if (!failed) {
         memset(direct, 0, size * sizeof(double));
@@ -538,11 +545,11 @@ NCTR_KIND(double, f)
 void gdft_unpack_df(const double *restrict pack, int64_t cnt, int64_t size, double *restrict out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t pairs = size * (size + 1) / 2;
-    const int64_t nth = (nthreads > 1 && cnt * size * size >= 16384) ? nthreads : 1;
+    const int64_t nth = nthreads > 1 ? nthreads : 1;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t m = 0; m < cnt; m++) {
             double *restrict full = out + m * size * size;
             for (int64_t row = 0; row < size; row++) {
@@ -550,7 +557,7 @@ void gdft_unpack_df(const double *restrict pack, int64_t cnt, int64_t size, doub
                 double *restrict tgt = full + row * size;
 #pragma omp simd
                 for (int64_t col = 0; col <= row; col++)
-                    tgt[col] = (double)src[col];
+                    tgt[col] = src[col];
             }
             for (int64_t rs = 0; rs < size; rs += TILE)
                 for (int64_t cs = rs; cs < size; cs += TILE)
@@ -565,11 +572,11 @@ void gdft_unpack_df(const double *restrict pack, int64_t cnt, int64_t size, doub
 void gdft_unpack_ff(const double *restrict pack, int64_t cnt, int64_t size, double *restrict out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t pairs = size * (size + 1) / 2;
-    const int64_t nth = (nthreads > 1 && cnt * size * size >= 16384) ? nthreads : 1;
+    const int64_t nth = nthreads > 1 ? nthreads : 1;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(guided) nowait
         for (int64_t m = 0; m < cnt; m++) {
             double *restrict full = out + m * size * size;
             for (int64_t row = 0; row < size; row++) {
@@ -733,7 +740,7 @@ int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit,
     int failed = 0;
     const int64_t cb = cnt > 8 ? 8 : cnt;
     const gdft_mark fmark = gdft_arena_mark();
-    int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
+    int *fail_pad = gdft_take_zeros((size_t)(nth_f * GDFT_PAD_I32) * sizeof(int));
     /* Pack right (cnt, n, k) -> r_pack (n, cnt * k) so facs is read once per cb vectors (up to 8x less RAM traffic!) */
     double *r_pack = cnt > 1 ? gdft_take((size_t)(n * cnt * k) * sizeof(double)) : NULL;
     if (r_pack) {
@@ -780,10 +787,10 @@ int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit,
                 }
             }
         }
-        fail_pad[thr_idx() * 16] = loc_fail;
+        fail_pad[thr_idx() * GDFT_PAD_I32] = loc_fail;
     }
     for (int t = 0; t < nth_f; t++)
-        failed |= fail_pad[t * 16];
+        failed |= fail_pad[t * GDFT_PAD_I32];
     gdft_arena_free(fmark);
     if (!failed && nth_f > 1) {
 #pragma omp parallel num_threads(nthreads)
@@ -825,7 +832,7 @@ static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdf
 
     const int nth_f0 = nthreads > 1 ? nthreads : 1;
     const gdft_mark fmark0 = gdft_arena_mark();
-    int *fail_pad0 = gdft_take_zeros((size_t)(nth_f0 * 16) * sizeof(int));
+    int *fail_pad0 = gdft_take_zeros((size_t)(nth_f0 * GDFT_PAD_I32) * sizeof(int));
 #pragma omp parallel num_threads(nth_f0)
     {
         int loc_fail = 0;
@@ -841,10 +848,10 @@ static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdf
             for (int64_t k = 0; k < size; k++)
                 mul_f(blas, 1, 0, no, no, n, occ, no, half + k * n * no, no, 0.0, x + (start + k) * oo, no);
         }
-        fail_pad0[thr_idx() * 16] = loc_fail;
+        fail_pad0[thr_idx() * GDFT_PAD_I32] = loc_fail;
     }
     for (int t = 0; t < nth_f0; t++)
-        failed |= fail_pad0[t * 16];
+        failed |= fail_pad0[t * GDFT_PAD_I32];
     gdft_arena_free(fmark0);
     if (blas->set_threads)
         blas->set_threads(saved);
@@ -866,7 +873,7 @@ static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdf
         blas->set_threads(1);
     const int nth_f1 = nthreads > 1 ? nthreads : 1;
     const gdft_mark fmark1 = gdft_arena_mark();
-    int *fail_pad1 = gdft_take_zeros((size_t)(nth_f1 * 16) * sizeof(int));
+    int *fail_pad1 = gdft_take_zeros((size_t)(nth_f1 * GDFT_PAD_I32) * sizeof(int));
 #pragma omp parallel num_threads(nth_f1)
     {
         int loc_fail = 0;
@@ -885,10 +892,10 @@ static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdf
             mul_f(blas, 0, 0, n, no, no, occ, no, d + p * oo, no, 0.0, half, no);
             mul_f_add(blas, n, n, no, -0.5 * hyb_x, half, no, occ, no, w, n);
         }
-        fail_pad1[thr_idx() * 16] = loc_fail;
+        fail_pad1[thr_idx() * GDFT_PAD_I32] = loc_fail;
     }
     for (int t = 0; t < nth_f1; t++)
-        failed |= fail_pad1[t * 16];
+        failed |= fail_pad1[t * GDFT_PAD_I32];
     gdft_arena_free(fmark1);
     if (blas->set_threads)
         blas->set_threads(saved);

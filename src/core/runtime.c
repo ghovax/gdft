@@ -21,6 +21,9 @@
 #include "gdft_align.h"
 #include "gdft_arena.h"
 #include <pthread.h>
+#ifdef __APPLE__
+#include <dlfcn.h>
+#endif
 #if defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
 #elif defined(__wasm_simd128__)
@@ -711,10 +714,40 @@ void gdft_pin_threads(int nthreads) {
 void gdft_pin_threads(int nthreads) { (void)nthreads; }
 #endif
 
+#ifdef __APPLE__
+/* Keep Apple Accelerate single-threaded unless the user explicitly requested multi-threaded vecLib.
+ * Resolves macOS 15+ BLASSetThreading/BLASGetThreading dynamically so libgdft needs no extra link flags
+ * and degrades cleanly to VECLIB_MAXIMUM_THREADS=1 on older macOS releases. */
+enum { _GDFT_BLAS_SINGLE_THREADED = 1 };
+typedef int (*_gdft_blas_set_thr_fn)(int);
+typedef int (*_gdft_blas_get_thr_fn)(void);
+static _gdft_blas_get_thr_fn _gdft_apple_get_thr;
+static int _gdft_apple_forced_single;
+
+__attribute__((constructor)) static void gdft_apple_blas_init(void) {
+    const char *v = getenv("VECLIB_MAXIMUM_THREADS");
+    if (v && strcmp(v, "1") != 0)
+        return;
+    if (!v)
+        setenv("VECLIB_MAXIMUM_THREADS", "1", 0);
+    void *h = dlopen("/System/Library/Frameworks/Accelerate.framework/Accelerate", RTLD_LAZY | RTLD_LOCAL);
+    _gdft_blas_set_thr_fn set_fn = (_gdft_blas_set_thr_fn)dlsym(h ? h : RTLD_DEFAULT, "BLASSetThreading");
+    _gdft_apple_get_thr = (_gdft_blas_get_thr_fn)dlsym(h ? h : RTLD_DEFAULT, "BLASGetThreading");
+    if (set_fn && set_fn(_GDFT_BLAS_SINGLE_THREADED) == 0)
+        _gdft_apple_forced_single = 1;
+}
+
+int gdft_apple_blas_single_thr(void) {
+    if (_gdft_apple_get_thr)
+        return _gdft_apple_get_thr() == _GDFT_BLAS_SINGLE_THREADED;
+    return _gdft_apple_forced_single;
+}
+#endif
+
 void gdft_numa_zero(double *buf, int64_t n, int nthreads) {
     if (!buf || n <= 0)
         return;
-    if (nthreads <= 1 || n < 4096) {
+    if (nthreads <= 1) {
         memset(buf, 0, (size_t)n * sizeof(double));
         return;
     }
@@ -726,7 +759,7 @@ void gdft_numa_zero(double *buf, int64_t n, int nthreads) {
 void gdft_numa_fill(double *buf, int64_t n, double val, int nthreads) {
     if (!buf || n <= 0)
         return;
-    if (nthreads <= 1 || n < 4096) {
+    if (nthreads <= 1) {
         for (int64_t i = 0; i < n; i++)
             buf[i] = val;
         return;

@@ -1,4 +1,5 @@
 #include "shells.h"
+#include "gdft_parallel.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
@@ -454,7 +455,7 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     const int64_t max = max_sh(offs, nbas);
     const int64_t bra0 = offs[brash[0]], ket0 = offs[ketsh[0]];
     const int64_t nbra = brash[1] - brash[0], nket = ketsh[1] - ketsh[0];
-    const int64_t nth = (nthreads > 1 && nbra * nket >= 256 && rows * cols >= 1024) ? nthreads : 1;
+    const int64_t nth = nthreads > 1 ? nthreads : 1;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
@@ -1054,7 +1055,7 @@ static inline __attribute__((always_inline)) void pack_3c(int wide, int64_t fn, 
     for (int64_t p = 0; p < npairs; p++)
         ord[p] = (braket_t) { qpair[p], (int32_t)p, 0 };
     qsort(ord, (size_t)npairs, sizeof(braket_t), cmp_braket);
-    const int64_t nth = (nthreads > 1 && (ax1 - ax0) * npairs >= 256) ? nthreads : 1;
+    const int64_t nth = nthreads > 1 ? nthreads : 1;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
@@ -1191,8 +1192,8 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
     const int64_t h0 = ao_sh[0], norb = ao_sh[1] - h0;
     const int64_t ax0 = aux_sh[0], naxsh = aux_sh[1] - ax0;
     const int64_t axao = offs[ax0], naux = offs[aux_sh[1]] - axao;
-    const int64_t wid = 3 * norb;
-    double *parts = dscr_zero(0, nthreads * wid);
+    const int64_t wid = 3 * norb, wid_pad = gdft_pad_dbl(wid);
+    double *parts = dscr_zero(0, nthreads * wid_pad);
     double *qpair = scr(4, norb * norb), *qaux = scr(5, naxsh);
     if (wts) {
         wt_qpair(wts, offs, h0, norb, naux, nao, schwarz, qpair, nthreads);
@@ -1229,7 +1230,7 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");
-        double *mine = parts + (size_t)THREAD_ID() * (size_t)wid;
+        double *mine = parts + (size_t)THREAD_ID() * (size_t)wid_pad;
         double *blk = scr(1, 3 * max * max * max);
         double *loc = fscr(2, max * max * max);
         double *work = scr(3, wsize);
@@ -1308,7 +1309,7 @@ void gdft_3c_grad(int64_t fn, int64_t opt, int64_t wsize, const int64_t *offs,
     for (int64_t t = 0; t < wid; t++) {
         double tot = 0.0;
         for (int64_t thr = 0; thr < nthreads; thr++)
-            tot += parts[(size_t)thr * (size_t)wid + t];
+            tot += parts[(size_t)thr * (size_t)wid_pad + t];
         orb_rows[t] = (double)tot;
     }
 }
