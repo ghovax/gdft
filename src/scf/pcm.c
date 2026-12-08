@@ -2896,7 +2896,6 @@ struct gdft_ddlpb_ctx {
     double kappa;
     double eps_solv;
     gdft_sep_kernel yukawa;
-    gdft_h2_ulv *h2_precond;
     uint8_t *dirty_sph;
     double *X_prev;
     int has_prev;
@@ -3014,17 +3013,14 @@ int gdft_fmm_ddlpb_solve(gdft_ddlpb_ctx *ctx, const double *restrict q_src,
     } else {
         /* Full O(N) ddCOSMO / ddLPB solve with H2 coarse preconditioner on l=0 monopole channel */
         double *Lx = gdft_take((size_t)natm * (size_t)nlm * sizeof(double));
-        double *r_mono = gdft_take((size_t)natm * sizeof(double));
-        double *z_mono = gdft_take((size_t)natm * sizeof(double));
-        const double damp = 0.7;
+                        const double damp = 0.7;
         for (int it = 0; it < 40; it++) {
             gdft_ddcosmo_apply_L(&ctx->cosmo, X, 0, Lx);
             double res2 = 0.0, rhs2 = 0.0;
             for (int64_t i = 0; i < natm; i++) {
                 const double *rhsi = rhs + i * nlm;
                 const double *Lxi = Lx + i * nlm;
-                r_mono[i] = rhsi[0] - Lxi[0];
-                for (int lm = 0; lm < nlm; lm++) {
+                    for (int lm = 0; lm < nlm; lm++) {
                     const double r = rhsi[lm] - Lxi[lm];
                     res2 += r * r;
                     rhs2 += rhsi[lm] * rhsi[lm];
@@ -3033,9 +3029,6 @@ int gdft_fmm_ddlpb_solve(gdft_ddlpb_ctx *ctx, const double *restrict q_src,
             iters = it + 1;
             if (sqrt(res2) <= 1e-10 * (1.0 + sqrt(rhs2)))
                 break;
-            /* H2 coarse preconditioner on l=0 monopole residual + block-Jacobi on l>=1 */
-            if (ctx->h2_precond)
-                gdft_h2_ulv_apply_inv(ctx->h2_precond, 1, r_mono, z_mono, nth);
             for (int64_t i = 0; i < natm; i++) {
                 const double *Linv = ctx->cosmo.L_inv_diag + i * nlm;
                 const double *rhsi = rhs + i * nlm;
