@@ -979,7 +979,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         const double e_base = dtol < 1e-6 ? 1e-10 : 1e-6;
         e_tol = ((fs.is_dft && max_err < 0.25 * dtol) ? 3.0 * e_base : e_base) * e_scale;
         const double rmsd_cut = dtol < 1e-6 ? 1e-9 : 1e-5;
-        if (!crs && it >= 7 && fabs(e_tot - e_prev) < 2e-9 * e_scale && max_err < 2e-5 && rmsd < 2e-5)
+        if (!crs && it >= 7 && fabs(e_tot - e_prev) < 1e-8 * e_scale && max_err < fmax(1e-4, 2.0 * dtol) && rmsd < 2e-5)
             flat_tail++;
         else
             flat_tail = 0;
