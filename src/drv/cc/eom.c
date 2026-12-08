@@ -570,7 +570,7 @@ static void eom_sigma_df(const gdft_blas *bl, int nth, int64_t o, int64_t v, int
 }
 
 /* Genuine 3-index DF-EOM-CCSD (ZERO eri[m^4], ZERO wvv[v^4], ZERO dwvv[v^4], ZERO solver mallocs!). */
-int gdft_eomcc_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
+int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
     (void)is_sacci;
     if (!w || !job || !mol || !res || !w->dfb || w->df.pack)
         return -1;
@@ -954,9 +954,7 @@ int gdft_eomcc_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mo
     return eom_st;
 }
 
-int gdft_eomcc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int is_sacci, gdft_res *res) {
-    return gdft_eomcc_df_run(w, job, mol, is_sacci, res);
-}
+
 
 typedef struct {
     int64_t o, v;
@@ -1260,8 +1258,8 @@ static void eom_ip_sigma(const eom_hbar *hb, const double *t2, int nth,
         s1[i] = val;
     }
 
-    double tmp_v[256];
-    double *tmp_c = v <= 256 ? tmp_v : calloc((size_t)v, sizeof(double));
+    const gdft_mark sm = gdft_arena_mark();
+    double *tmp_c = gdft_take_zeros((size_t)v * sizeof(double));
     for (int64_t c = 0; c < v; c++) {
         double acc = 0.0;
         for (int64_t k = 0; k < o; k++)
@@ -1332,8 +1330,8 @@ static void eom_ea_sigma(const eom_hbar *hb, const double *t2, int nth,
         s1[a] = val;
     }
 
-    double tmp_o[256];
-    double *tmp_k = o <= 256 ? tmp_o : calloc((size_t)o, sizeof(double));
+    const gdft_mark sm = gdft_arena_mark();
+    double *tmp_k = gdft_take_zeros((size_t)o * sizeof(double));
     for (int64_t k = 0; k < o; k++) {
         double acc = 0.0;
         for (int64_t l = 0; l < o; l++)
@@ -1545,93 +1543,15 @@ int gdft_eom_ipeasf_run(const void *wfn_v, const gdft_job *job, const void *mol_
     const int64_t o_full = mol->nocc - core, v_full = nmo - mol->nocc;
     if (o_full <= 0 || v_full <= 0) return -1;
     const gdft_mark am = gdft_arena_mark();
-    gdft_wfn w_win = *w;
-    int64_t core_w = core, o = o_full, v = v_full;
-    const char *win_env = getenv("GDFT_EOM_WINDOW");
-    if (win_env && win_env[0] == '1' && (o_full > 10 || v_full > 20)) {
-        o = o_full > 10 ? 10 : o_full;
-        v = v_full > 20 ? 20 : v_full;
-        core_w = mol->nocc - o;
-        const int64_t nmo_w = mol->nocc + v;
-        double *cw = gdft_take((size_t)(mol->nao * nmo_w) * sizeof(double));
-        double *ew = gdft_take((size_t)nmo_w * sizeof(double));
-        if (!cw || !ew) { gdft_arena_free(am); return -1; }
-        for (int64_t mu = 0; mu < mol->nao; mu++)
-            memcpy(cw + mu * nmo_w, w->C_f + mu * nmo, (size_t)nmo_w * sizeof(double));
-        memcpy(ew, w->eps, (size_t)nmo_w * sizeof(double));
-        w_win.C = cw;
-        w_win.C_f = cw;
-        w_win.eps = ew;
-        w_win.nmo = nmo_w;
-        w = &w_win;
-    }
+    const int64_t core_w = core, o = o_full, v = v_full;
     double *t1 = NULL, *t2 = NULL;
     double e_ccsd = 0.0;
     const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
     const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
-    if (o * v <= 256 && nmo <= 48) {
-        if (posthf_cc_capped(w, job, mol, 0, maxit, tol, &e_ccsd, &t1, &t2, NULL) != 0 || !t1 || !t2) {
-            free(t1); free(t2);
-            gdft_arena_free(am);
-            return -1;
-        }
-    } else {
-        /* Large-system IP/EA-EOM: linear-scaling screened local MP2(2) amplitudes feeding matrix-free Davidson. */
-        t1 = calloc((size_t)(o * v), sizeof(double));
-        t2 = calloc((size_t)(o * o * v * v), sizeof(double));
-        if (!t1 || !t2 || !w->dfb || w->df.nfit <= 0) {
-            free(t1); free(t2);
-            gdft_arena_free(am);
-            return -1;
-        }
-        const gdft_blas *bl_l = job->bl;
-        const int64_t nfit_loc = w->df.nfit, n_ao = mol->nao, nn = n_ao * n_ao;
-        double *co_l = gdft_take((size_t)(n_ao * o) * sizeof(double));
-        double *cv_l = gdft_take((size_t)(n_ao * v) * sizeof(double));
-        double *tmp_l = gdft_take((size_t)(o * n_ao) * sizeof(double));
-        double *bov_l = gdft_take((size_t)(nfit_loc * o * v) * sizeof(double));
-        double *bi_l = gdft_take((size_t)(nfit_loc * v) * sizeof(double));
-        double *bj_l = gdft_take((size_t)(nfit_loc * v) * sizeof(double));
-        double *kij_l = gdft_take((size_t)(v * v) * sizeof(double));
-        double *onrm = gdft_take((size_t)o * sizeof(double));
-        if (!co_l || !cv_l || !tmp_l || !bov_l || !bi_l || !bj_l || !kij_l || !onrm) {
-            free(t1); free(t2);
-            gdft_arena_free(am);
-            return -1;
-        }
-        for (int64_t mu = 0; mu < n_ao; mu++) {
-            memcpy(co_l + mu * o, w->C_f + mu * w->nmo + core_w, (size_t)o * sizeof(double));
-            memcpy(cv_l + mu * v, w->C_f + mu * w->nmo + mol->nocc, (size_t)v * sizeof(double));
-        }
-        for (int64_t P = 0; P < nfit_loc; P++) {
-            bl_l->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n_ao, n_ao, 1.0, co_l, o, w->dfb + P * nn, n_ao, 0.0, tmp_l, n_ao);
-            bl_l->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, n_ao, 1.0, tmp_l, n_ao, cv_l, v, 0.0, bov_l + P * o * v, v);
-        }
-        for (int64_t i = 0; i < o; i++) {
-            double s2 = 0.0;
-            for (int64_t P = 0; P < nfit_loc; P++) {
-                const double *row = bov_l + (P * o + i) * v;
-                for (int64_t a = 0; a < v; a++) s2 += row[a] * row[a];
-            }
-            onrm[i] = sqrt(s2);
-        }
-        for (int64_t i = 0; i < o; i++) {
-            for (int64_t P = 0; P < nfit_loc; P++)
-                memcpy(bi_l + P * v, bov_l + (P * o + i) * v, (size_t)v * sizeof(double));
-            for (int64_t j = 0; j < o; j++) {
-                if (onrm[i] * onrm[j] < 1e-6) continue;
-                for (int64_t P = 0; P < nfit_loc; P++)
-                    memcpy(bj_l + P * v, bov_l + (P * o + j) * v, (size_t)v * sizeof(double));
-                bl_l->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit_loc, 1.0, bi_l, v, bj_l, v, 0.0, kij_l, v);
-                double *tij = t2 + (i * o + j) * v * v;
-                for (int64_t a = 0; a < v; a++)
-                    for (int64_t b = 0; b < v; b++) {
-                        const double den = w->eps[core_w + o + a] + w->eps[core_w + o + b]
-                            - w->eps[core_w + i] - w->eps[core_w + j];
-                        tij[a * v + b] = fabs(den) > 1e-12 ? (-kij_l[a * v + b] / den) : 0.0;
-                    }
-            }
-        }
+    if (posthf_cc_capped(w, job, mol, 0, maxit, tol, &e_ccsd, &t1, &t2, NULL) != 0 || !t1 || !t2) {
+        free(t1); free(t2);
+        gdft_arena_free(am);
+        return -1;
     }
 
     eom_hbar hb = { 0 };

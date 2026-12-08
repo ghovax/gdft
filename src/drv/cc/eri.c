@@ -51,7 +51,7 @@ int cc_eri_build_packed(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
             return -1;
         }
         memset(sch_loc, 0, (size_t)((int64_t)nbas * nbas) * sizeof(double));
-#pragma omp parallel num_threads(nth) if (nth > 1 && max_sp >= 8)
+#pragma omp parallel num_threads(nth) if (nth > 1)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *buf = gdft_take((size_t)buf_len * sizeof(double));
@@ -98,7 +98,7 @@ int cc_eri_build_packed(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     qsort(sps, (size_t)nsp, sizeof(cc_sp), cc_sp_cmp);
     memset(eri_pk, 0, (size_t)(np_ao * np_ao) * sizeof(double));
 
-#pragma omp parallel num_threads(nth) if (nth > 1 && nsp >= 2)
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *buf = gdft_take((size_t)buf_len * sizeof(double));
@@ -166,7 +166,7 @@ int cc_eri_ao2mo_sym(const gdft_blas *bl, int64_t n, int64_t m, const double *er
 
     /* Stage 1: eri_pk[pq, rs_ao] -> half[pq, rs_mo] */
     const int64_t nt1 = (np_ao + TILE - 1) / TILE;
-#pragma omp parallel num_threads(nth) if (nth > 1 && nt1 >= 2)
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *amat = gdft_take((size_t)(TILE * n2) * sizeof(double));
@@ -202,7 +202,7 @@ int cc_eri_ao2mo_sym(const gdft_blas *bl, int64_t n, int64_t m, const double *er
 
     /* Stage 2: half[pq_ao, rs_mo] -> mo_pk[pq_mo, rs_mo] */
     const int64_t nt2 = (mp + TILE - 1) / TILE;
-#pragma omp parallel num_threads(nth) if (nth > 1 && nt2 >= 2)
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *amat = gdft_take((size_t)(TILE * n2) * sizeof(double));
@@ -255,7 +255,7 @@ int cc_eri_ao2mo_cross(const gdft_blas *bl, int64_t n, int64_t ma, int64_t mb, c
     if (bl->set_threads) bl->set_threads(1);
 
     const int64_t nt1 = (np_ao + TILE - 1) / TILE;
-#pragma omp parallel num_threads(nth) if (nth > 1 && nt1 >= 2)
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *amat = gdft_take((size_t)(TILE * n2) * sizeof(double));
@@ -290,7 +290,7 @@ int cc_eri_ao2mo_cross(const gdft_blas *bl, int64_t n, int64_t ma, int64_t mb, c
     }
 
     const int64_t nt2 = (mpb + TILE - 1) / TILE;
-#pragma omp parallel num_threads(nth) if (nth > 1 && nt2 >= 2)
+#pragma omp parallel num_threads(nth) if (nth > 1)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *amat = gdft_take((size_t)(TILE * n2) * sizeof(double));

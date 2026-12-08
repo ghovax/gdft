@@ -224,7 +224,7 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
                     atm_to_u[A] = -1;
                 for (int64_t u = 0; u < ctx->nu; u++)
                     atm_to_u[ctx->rep_atm[u]] = (int)u;
-                int tuse_c = (nthreads > 1 && naux >= 16) ? nthreads : 1;
+                int tuse_c = nthreads > 1 ? nthreads : 1;
 #pragma omp parallel for num_threads(tuse_c) schedule(static) if (tuse_c > 1)
                 for (int64_t gp = 0; gp < naux; gp++) {
                     const int A_p = (int)aux_atm[gp];

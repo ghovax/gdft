@@ -77,7 +77,7 @@ void cc_diis(int cnt, int64_t n, double *const *restrict xs, double *const *rest
 static void cc_slice_bpq(int nth, int64_t nfit, int64_t o, int64_t v, const double *bpq,
     double *b_oo, double *b_ov, double *b_vv) {
     const int64_t m = o + v, m2 = m * m, o2 = o * o, v2 = v * v, ov = o * v;
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && nfit >= 16)
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
     for (int64_t p = 0; p < nfit; p++) {
         const double *sp = bpq + p * m2;
         double *doo = b_oo + p * o2, *dov = b_ov + p * ov, *dvv = b_vv + p * v2;
@@ -185,7 +185,7 @@ static int cc_exact_rhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_m
 
     if (st == 0) {
         #define MO(p, q, r, s) mo_pk[cc_tri(p, q) * mp + cc_tri(r, s)]
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && o2 >= 16)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = 0; j < o; j++) {
                 for (int64_t k = 0; k < o; k++) {
@@ -198,13 +198,13 @@ static int cc_exact_rhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_m
                     for (int64_t b = 0; b < v; b++)
                         ex_oovv[(i * o + j) * v2 + a * v + b] = MO(i, j, o + a, o + b);
             }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && ov >= 16)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++)
                 for (int64_t j = 0; j < o; j++)
                     for (int64_t b = 0; b < v; b++)
                         ex_ovov[(i * v + a) * ov + j * v + b] = MO(i, o + a, j, o + b);
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1 && v2 >= 16)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
         for (int64_t a = 0; a < v; a++)
             for (int64_t b = 0; b < v; b++) {
                 for (int64_t k = 0; k < o; k++)

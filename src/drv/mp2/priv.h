@@ -1,12 +1,11 @@
 #pragma once
-/* Density-fitted MP2 (RMP2 and UMP2) correlation energy and analytic nuclear gradient in float32. */
+/* Density-fitted MP2 (RMP2 and UMP2) correlation energy and analytic nuclear gradient in float64. */
 #include "../../../include/gdft/gdft_fit.h"
 #include "../../../include/gdft/gdft_pg.h"
 #include "../../../include/gdft/gdft_trc.h"
 #include "../hess/hess.h"
 #include "../priv.h"
 #include "../../../include/gdft/gdft_arena.h"
-#include <stdio.h>
 #include <stdlib.h>
 
 static inline int mp2_blas_single(const gdft_blas *bl, int active) {
@@ -87,7 +86,7 @@ static inline double mp2_v2d_dot(const double *restrict v2_raw, const int64_t *r
 /* Symmetric-packed gdft_metfac_rx for symmetric (naux, n, n) AO weight tensors (2x fewer columns). */
 static inline void mp2_metfac_rx_sym(const gdft_blas *bl, const gdft_metfac *mf, int64_t n, double *wts, int nthreads) {
     const int64_t naux = mf->naux, nn = n * n, npair = n * (n + 1) / 2;
-    if (!mf->low || n < 32) {
+    if (!mf->low) {
         gdft_metfac_rx(bl, mf, nn, wts, nthreads);
         return;
     }
