@@ -7,6 +7,10 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define GDFT_GPU_WS_SLOTS 16
 
 struct gdft_gpu_dev {
@@ -61,4 +65,18 @@ const gdft_gpu_ops *gdft_gpu_webgpu_ops(void);
 int gdft_gpu_webgpu_available(void);
 #endif
 
+#ifdef __cplusplus
+#ifndef restrict
+#define restrict __restrict__
+#define GDFT_GPU_UNDEF_RESTRICT
+#endif
+#endif
 #include "gdft/gdft_hmat.h"
+#ifdef GDFT_GPU_UNDEF_RESTRICT
+#undef restrict
+#undef GDFT_GPU_UNDEF_RESTRICT
+#endif
+
+#ifdef __cplusplus
+}
+#endif

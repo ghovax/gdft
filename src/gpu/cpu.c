@@ -11,6 +11,22 @@ typedef struct {
     int dummy;
 } none_ctx;
 
+static void cpu_dgemm_impl(int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha,
+    const double *restrict a, int64_t lda, const double *restrict b, int64_t ldb, double beta, double *restrict c,
+    int64_t ldc) {
+    for (int64_t i = 0; i < m; i++) {
+        for (int64_t j = 0; j < n; j++) {
+            double acc = 0.0;
+            for (int64_t p = 0; p < k; p++) {
+                double av = trans_a ? a[p * lda + i] : a[i * lda + p];
+                double bv = trans_b ? b[j * ldb + p] : b[p * ldb + j];
+                acc += av * bv;
+            }
+            c[i * ldc + j] = (beta == 0.0) ? (alpha * acc) : (alpha * acc + beta * c[i * ldc + j]);
+        }
+    }
+}
+
 static void cpu_sgemm_impl(int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, float alpha,
     const float *restrict a, int64_t lda, const float *restrict b, int64_t ldb, float beta, float *restrict c,
     int64_t ldc) {
@@ -209,6 +225,57 @@ static int none_sgemm_strided_batched(void *ctx, int trans_a, int trans_b, int64
     float *out = (float *)((none_buf *)c_h)->ptr;
     for (int64_t bi = 0; bi < batch_count; bi++) {
         cpu_sgemm_impl(trans_a, trans_b, m, n, k, alpha, a + bi * stride_a, lda, b + bi * stride_b, ldb, beta,
+            out + bi * stride_c, ldc);
+    }
+    return GDFT_GPU_OK;
+}
+
+static int none_dgemm(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha, void *a_h,
+    int64_t lda, void *b_h, int64_t ldb, double beta, void *c_h, int64_t ldc, char *err, size_t err_cap) {
+    (void)ctx;
+    (void)err;
+    (void)err_cap;
+    const double *a = (const double *)((none_buf *)a_h)->ptr;
+    const double *b = (const double *)((none_buf *)b_h)->ptr;
+    double *out = (double *)((none_buf *)c_h)->ptr;
+    cpu_dgemm_impl(trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, out, ldc);
+    return GDFT_GPU_OK;
+}
+
+static int none_dsyrk(void *ctx, int uplo_lower, int trans, int64_t n, int64_t k, double alpha, void *a_h, int64_t lda,
+    double beta, void *c_h, int64_t ldc, char *err, size_t err_cap) {
+    (void)ctx;
+    (void)err;
+    (void)err_cap;
+    const double *a = (const double *)((none_buf *)a_h)->ptr;
+    double *out = (double *)((none_buf *)c_h)->ptr;
+    for (int64_t i = 0; i < n; i++) {
+        int64_t j0 = uplo_lower ? 0 : i;
+        int64_t j1 = uplo_lower ? (i + 1) : n;
+        for (int64_t j = j0; j < j1; j++) {
+            double acc = 0.0;
+            for (int64_t p = 0; p < k; p++) {
+                double ai = trans ? a[p * lda + i] : a[i * lda + p];
+                double aj = trans ? a[p * lda + j] : a[j * lda + p];
+                acc += ai * aj;
+            }
+            out[i * ldc + j] = (beta == 0.0) ? (alpha * acc) : (alpha * acc + beta * out[i * ldc + j]);
+        }
+    }
+    return GDFT_GPU_OK;
+}
+
+static int none_dgemm_strided_batched(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, void *a_h, int64_t lda, int64_t stride_a, void *b_h, int64_t ldb, int64_t stride_b, double beta,
+    void *c_h, int64_t ldc, int64_t stride_c, int64_t batch_count, char *err, size_t err_cap) {
+    (void)ctx;
+    (void)err;
+    (void)err_cap;
+    const double *a = (const double *)((none_buf *)a_h)->ptr;
+    const double *b = (const double *)((none_buf *)b_h)->ptr;
+    double *out = (double *)((none_buf *)c_h)->ptr;
+    for (int64_t bi = 0; bi < batch_count; bi++) {
+        cpu_dgemm_impl(trans_a, trans_b, m, n, k, alpha, a + bi * stride_a, lda, b + bi * stride_b, ldb, beta,
             out + bi * stride_c, ldc);
     }
     return GDFT_GPU_OK;
@@ -808,6 +875,9 @@ static const gdft_gpu_ops NONE_OPS = {
     .graph_create = NULL,
     .graph_replay = NULL,
     .graph_destroy = NULL,
+    .dgemm = none_dgemm,
+    .dsyrk = none_dsyrk,
+    .dgemm_strided_batched = none_dgemm_strided_batched,
 };
 
 const gdft_gpu_ops *gdft_gpu_none_ops(void) { return &NONE_OPS; }

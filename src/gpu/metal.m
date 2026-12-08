@@ -1282,6 +1282,9 @@ static const gdft_gpu_ops METAL_OPS = {
     .graph_create = metal_graph_create,
     .graph_replay = metal_graph_replay,
     .graph_destroy = metal_graph_destroy,
+    .dgemm = NULL,
+    .dsyrk = NULL,
+    .dgemm_strided_batched = NULL,
 };
 
 const gdft_gpu_ops *gdft_gpu_metal_ops(void) { return &METAL_OPS; }

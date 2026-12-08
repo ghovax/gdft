@@ -179,6 +179,13 @@ typedef struct gdft_gpu_ops {
     int (*graph_create)(void *ctx, const void *nodes, int nnodes, void **out_handle, char *err, size_t err_cap);
     int (*graph_replay)(void *ctx, void *handle, int n_iters, uint64_t *out_ns, char *err, size_t err_cap);
     void (*graph_destroy)(void *ctx, void *handle);
+    int (*dgemm)(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha, void *a,
+        int64_t lda, void *b, int64_t ldb, double beta, void *c, int64_t ldc, char *err, size_t err_cap);
+    int (*dsyrk)(void *ctx, int uplo_lower, int trans, int64_t n, int64_t k, double alpha, void *a, int64_t lda,
+        double beta, void *c, int64_t ldc, char *err, size_t err_cap);
+    int (*dgemm_strided_batched)(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha,
+        void *a, int64_t lda, int64_t stride_a, void *b, int64_t ldb, int64_t stride_b, double beta, void *c,
+        int64_t ldc, int64_t stride_c, int64_t batch_count, char *err, size_t err_cap);
 } gdft_gpu_ops;
 
 /* Lifecycle, discovery, and telemetry */
@@ -249,7 +256,17 @@ int gdft_gpu_ssyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int6
 int gdft_gpu_sgemm_strided_batched(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
     float alpha, const gdft_gpu_buf *a, int64_t lda, int64_t stride_a, const gdft_gpu_buf *b, int64_t ldb,
     int64_t stride_b, float beta, gdft_gpu_buf *c, int64_t ldc, int64_t stride_c, int64_t batch_count);
-/* Compute FP64 C = alpha * op(A) * op(B) + beta * C via adaptive-bit Ozaki FP32 slicing on `dev`; returns `GDFT_GPU_OK` on success. */
+/* Compute native FP64 C = alpha * op(A) * op(B) + beta * C on `dev`; returns `GDFT_GPU_UNAVAILABLE` if backend lacks native FP64. */
+int gdft_gpu_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha,
+    const gdft_gpu_buf *a, int64_t lda, const gdft_gpu_buf *b, int64_t ldb, double beta, gdft_gpu_buf *c, int64_t ldc);
+/* Compute native FP64 symmetric rank-k update C = alpha * op(A) * op(A)^T + beta * C on `dev`; returns `GDFT_GPU_UNAVAILABLE` if backend lacks native FP64. */
+int gdft_gpu_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+    const gdft_gpu_buf *a, int64_t lda, double beta, gdft_gpu_buf *c, int64_t ldc);
+/* Execute `batch_count` strided native FP64 matrix multiplications C_b = alpha * op(A_b) * op(B_b) + beta * C_b on `dev`; returns `GDFT_GPU_UNAVAILABLE` if backend lacks native FP64. */
+int gdft_gpu_dgemm_strided_batched(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, const gdft_gpu_buf *a, int64_t lda, int64_t stride_a, const gdft_gpu_buf *b, int64_t ldb,
+    int64_t stride_b, double beta, gdft_gpu_buf *c, int64_t ldc, int64_t stride_c, int64_t batch_count);
+/* Compute FP64 C = alpha * op(A) * op(B) + beta * C via native FP64 (CUDA/HIP) or adaptive-bit Ozaki FP32 slicing on `dev`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
     double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c,
     int64_t ldc, int *out_calls);

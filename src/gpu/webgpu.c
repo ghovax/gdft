@@ -798,6 +798,9 @@ static const gdft_gpu_ops WEBGPU_OPS = {
     .graph_create = NULL,
     .graph_replay = NULL,
     .graph_destroy = NULL,
+    .dgemm = NULL,
+    .dsyrk = NULL,
+    .dgemm_strided_batched = NULL,
 };
 
 const gdft_gpu_ops *gdft_gpu_webgpu_ops(void) { return &WEBGPU_OPS; }

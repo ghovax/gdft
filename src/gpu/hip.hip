@@ -97,8 +97,9 @@ __global__ static void k_transpose_pni(const float *in_pni, float *out_npi, int6
 }
 
 __global__ static void k_mp2_e2_reduce(const float *k_batch, const int *pair_ij, const float *eps_occ,
-    const float *eps_virt, float *out_os, float *out_ss, int64_t nvirt, int64_t npairs) {
-    int64_t p = (int64_t)blockIdx.x;
+    const float *eps_virt, float *out_os, float *out_ss, int64_t nvirt, int64_t npairs, int64_t pair_off) {
+    int64_t lp = (int64_t)blockIdx.x;
+    int64_t p = pair_off + lp;
     if (p >= npairs)
         return;
     __shared__ float sm_os[256];
@@ -128,8 +129,8 @@ __global__ static void k_mp2_e2_reduce(const float *k_batch, const int *pair_ij,
         __syncthreads();
     }
     if (tid == 0) {
-        out_os[p] = sym_wt * sm_os[0];
-        out_ss[p] = sym_wt * sm_ss[0];
+        out_os[lp] = sym_wt * sm_os[0];
+        out_ss[lp] = sym_wt * sm_ss[0];
     }
 }
 
@@ -442,6 +443,16 @@ extern "C" int gdft_gpu_hip_available(void) {
     return (hipGetDeviceCount(&count) == hipSuccess && count > 0) ? 1 : 0;
 }
 
+static inline int hip_check(hipError_t e, char *err, size_t cap) {
+    if (e != hipSuccess) {
+        gdft_gpu_set_err(err, cap, hipGetErrorString(e));
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    return GDFT_GPU_OK;
+}
+
+static void hip_shutdown(void *ctx);
+
 static int hip_init(int device_index, void **out_ctx, gdft_gpu_info *info, char *err, size_t cap) {
     int count = 0;
     if (hipGetDeviceCount(&count) != hipSuccess || count <= 0) {
@@ -457,7 +468,7 @@ static int hip_init(int device_index, void **out_ctx, gdft_gpu_info *info, char 
     if (!c)
         return GDFT_GPU_OOM;
     c->dev_id = did;
-    c->mp2_cap = 256;
+    c->mp2_cap = 1024;
     c->host_os = (float *)malloc(c->mp2_cap * sizeof(float));
     c->host_ss = (float *)malloc(c->mp2_cap * sizeof(float));
     if (hipStreamCreate(&c->stream) != hipSuccess || rocblas_create_handle(&c->rblas) != rocblas_status_success ||
@@ -478,7 +489,11 @@ static int hip_init(int device_index, void **out_ctx, gdft_gpu_info *info, char 
     }
     if (info) {
         hipDeviceProp_t prop;
-        hipGetDeviceProperties(&prop, did);
+        if (hipGetDeviceProperties(&prop, did) != hipSuccess) {
+            hip_shutdown(c);
+            gdft_gpu_set_err(err, cap, "hipGetDeviceProperties failed");
+            return GDFT_GPU_BACKEND_ERR;
+        }
         memset(info, 0, sizeof(*info));
         info->backend = GDFT_GPU_BACKEND_HIP;
         info->device_index = did;
@@ -539,7 +554,15 @@ static int hip_wrap_host(
     int rc = hip_alloc(ctx, bytes, out_handle, out_mapped_ptr, err, cap);
     if (rc != GDFT_GPU_OK)
         return rc;
-    hipMemcpy(*out_handle, host_ptr, bytes, hipMemcpyHostToDevice);
+    if (bytes > 0) {
+        hipError_t e = hipMemcpy(*out_handle, host_ptr, bytes, hipMemcpyHostToDevice);
+        if (e != hipSuccess) {
+            hipFree(*out_handle);
+            *out_handle = NULL;
+            gdft_gpu_set_err(err, cap, hipGetErrorString(e));
+            return GDFT_GPU_BACKEND_ERR;
+        }
+    }
     return GDFT_GPU_OK;
 }
 
@@ -643,6 +666,50 @@ static int hip_sgemm_strided_batched(void *ctx, int trans_a, int trans_b, int64_
     return GDFT_GPU_OK;
 }
 
+static int hip_dgemm(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha, void *a,
+    int64_t lda, void *b, int64_t ldb, double beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    hip_ctx *c = (hip_ctx *)ctx;
+    rocblas_operation op_b = trans_b ? rocblas_operation_transpose : rocblas_operation_none;
+    rocblas_operation op_a = trans_a ? rocblas_operation_transpose : rocblas_operation_none;
+    rocblas_status st = rocblas_dgemm(c->rblas, op_b, op_a, (rocblas_int)n, (rocblas_int)m, (rocblas_int)k, &alpha,
+        (const double *)b, (rocblas_int)ldb, (const double *)a, (rocblas_int)lda, &beta, (double *)c_h, (rocblas_int)ldc);
+    if (st != rocblas_status_success) {
+        gdft_gpu_set_err(err, cap, "rocblas_dgemm failed");
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    return GDFT_GPU_OK;
+}
+
+static int hip_dsyrk(void *ctx, int uplo_lower, int trans, int64_t n, int64_t k, double alpha, void *a, int64_t lda,
+    double beta, void *c_h, int64_t ldc, char *err, size_t cap) {
+    hip_ctx *c = (hip_ctx *)ctx;
+    rocblas_fill uplo = uplo_lower ? rocblas_fill_upper : rocblas_fill_lower;
+    rocblas_operation op = trans ? rocblas_operation_none : rocblas_operation_transpose;
+    rocblas_status st = rocblas_dsyrk(c->rblas, uplo, op, (rocblas_int)n, (rocblas_int)k, &alpha, (const double *)a,
+        (rocblas_int)lda, &beta, (double *)c_h, (rocblas_int)ldc);
+    if (st != rocblas_status_success) {
+        gdft_gpu_set_err(err, cap, "rocblas_dsyrk failed");
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    return GDFT_GPU_OK;
+}
+
+static int hip_dgemm_strided_batched(void *ctx, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k, double alpha,
+    void *a, int64_t lda, int64_t stride_a, void *b, int64_t ldb, int64_t stride_b, double beta, void *c_h, int64_t ldc,
+    int64_t stride_c, int64_t batch_count, char *err, size_t cap) {
+    hip_ctx *c = (hip_ctx *)ctx;
+    rocblas_operation op_b = trans_b ? rocblas_operation_transpose : rocblas_operation_none;
+    rocblas_operation op_a = trans_a ? rocblas_operation_transpose : rocblas_operation_none;
+    rocblas_status st = rocblas_dgemm_strided_batched(c->rblas, op_b, op_a, (rocblas_int)n, (rocblas_int)m,
+        (rocblas_int)k, &alpha, (const double *)b, (rocblas_int)ldb, stride_b, (const double *)a, (rocblas_int)lda,
+        stride_a, &beta, (double *)c_h, (rocblas_int)ldc, stride_c, (rocblas_int)batch_count);
+    if (st != rocblas_status_success) {
+        gdft_gpu_set_err(err, cap, "rocblas_dgemm_strided_batched failed");
+        return GDFT_GPU_BACKEND_ERR;
+    }
+    return GDFT_GPU_OK;
+}
+
 static int hip_axpy(void *ctx, int64_t n, float alpha, void *x, void *y, char *err, size_t cap) {
     (void)err;
     (void)cap;
@@ -681,23 +748,27 @@ static int hip_inv_sqrt(void *ctx, int64_t n, void *x, void *y, char *err, size_
 
 static int hip_reduce_dot(
     void *ctx, int64_t n, void *x, void *y, float *out_dot, uint64_t *out_gpu_ns, char *err, size_t cap) {
-    (void)err;
-    (void)cap;
     hip_ctx *c = (hip_ctx *)ctx;
-    hipLaunchKernelGGL(
-        k_reduce_dot, dim3(64), dim3(256), 0, c->stream, (const float *)x, (const float *)y, c->dot_partials, n);
+    hipLaunchKernelGGL(k_reduce_dot, dim3(64), dim3(256), 0, c->stream, (const float *)x, (const float *)y,
+        c->dot_partials, n);
+    hipError_t e = hipGetLastError();
     float host[64];
-    hipMemcpyAsync(host, c->dot_partials, 64 * sizeof(float), hipMemcpyDeviceToHost, c->stream);
-    hipStreamSynchronize(c->stream);
+    if (e == hipSuccess)
+        e = hipMemcpyAsync(host, c->dot_partials, 64 * sizeof(float), hipMemcpyDeviceToHost, c->stream);
+    if (e == hipSuccess)
+        e = hipStreamSynchronize(c->stream);
     if (out_gpu_ns)
         *out_gpu_ns = 0;
+    if (e != hipSuccess) {
+        gdft_gpu_set_err(err, cap, hipGetErrorString(e));
+        return GDFT_GPU_BACKEND_ERR;
+    }
     float s = 0.0f;
     for (int i = 0; i < 64; i++)
         s += host[i];
     *out_dot = s;
     return GDFT_GPU_OK;
 }
-
 static int hip_sym_unpack(void *ctx, int64_t n, int64_t nb, void *packed, void *full, char *err, size_t cap) {
     (void)err;
     (void)cap;
@@ -729,46 +800,33 @@ static int hip_transpose_pni(
 
 static int hip_mp2_e2_reduce(void *ctx, int64_t nvirt, int64_t npairs, void *k_batch, void *pair_ij, void *eps_occ,
     void *eps_virt, double *out_e_os, double *out_e_ss, uint64_t *out_gpu_ns, char *err, size_t cap) {
-    (void)err;
-    (void)cap;
     hip_ctx *c = (hip_ctx *)ctx;
-    if ((size_t)npairs > c->mp2_cap) {
-        size_t nc = (size_t)npairs;
-        float *nos = NULL, *nss = NULL;
-        float *nhos = (float *)malloc(nc * sizeof(float));
-        float *nhss = (float *)malloc(nc * sizeof(float));
-        if (!nhos || !nhss || hipMalloc(&nos, nc * sizeof(float)) != hipSuccess ||
-            hipMalloc(&nss, nc * sizeof(float)) != hipSuccess) {
-            if (nos) hipFree(nos);
-            if (nss) hipFree(nss);
-            free(nhos);
-            free(nhss);
-            gdft_gpu_set_err(err, cap, "HIP MP2 buffer reallocation failed");
-            return GDFT_GPU_OOM;
+    double sos = 0.0, sss = 0.0;
+    for (int64_t off = 0; off < npairs; off += (int64_t)c->mp2_cap) {
+        int64_t chunk = npairs - off;
+        if (chunk > (int64_t)c->mp2_cap)
+            chunk = (int64_t)c->mp2_cap;
+        hipLaunchKernelGGL(k_mp2_e2_reduce, dim3((unsigned)chunk), dim3(256), 0, c->stream, (const float *)k_batch,
+            (const int *)pair_ij, (const float *)eps_occ, (const float *)eps_virt, c->mp2_os, c->mp2_ss, nvirt, npairs,
+            off);
+        hipError_t e = hipGetLastError();
+        if (e == hipSuccess)
+            e = hipMemcpyAsync(c->host_os, c->mp2_os, (size_t)chunk * sizeof(float), hipMemcpyDeviceToHost, c->stream);
+        if (e == hipSuccess)
+            e = hipMemcpyAsync(c->host_ss, c->mp2_ss, (size_t)chunk * sizeof(float), hipMemcpyDeviceToHost, c->stream);
+        if (e == hipSuccess)
+            e = hipStreamSynchronize(c->stream);
+        if (e != hipSuccess) {
+            gdft_gpu_set_err(err, cap, hipGetErrorString(e));
+            return GDFT_GPU_BACKEND_ERR;
         }
-        hipFree(c->mp2_os);
-        hipFree(c->mp2_ss);
-        free(c->host_os);
-        free(c->host_ss);
-        c->mp2_os = nos;
-        c->mp2_ss = nss;
-        c->host_os = nhos;
-        c->host_ss = nhss;
-        c->mp2_cap = nc;
+        for (int64_t p = 0; p < chunk; p++) {
+            sos += (double)c->host_os[p];
+            sss += (double)c->host_ss[p];
+        }
     }
-    hipLaunchKernelGGL(k_mp2_e2_reduce, dim3((unsigned)npairs), dim3(256), 0, c->stream, (const float *)k_batch,
-        (const int *)pair_ij, (const float *)eps_occ, (const float *)eps_virt, c->mp2_os, c->mp2_ss, nvirt, npairs);
-    hipMemcpyAsync(c->host_os, c->mp2_os, (size_t)npairs * sizeof(float), hipMemcpyDeviceToHost, c->stream);
-    hipMemcpyAsync(c->host_ss, c->mp2_ss, (size_t)npairs * sizeof(float), hipMemcpyDeviceToHost, c->stream);
-    hipStreamSynchronize(c->stream);
     if (out_gpu_ns)
         *out_gpu_ns = 0;
-    /* double API energy accumulator */
-    double sos = 0.0, sss = 0.0;
-    for (int64_t p = 0; p < npairs; p++) {
-        sos += (double)c->host_os[p];
-        sss += (double)c->host_ss[p];
-    }
     *out_e_os = sos;
     *out_e_ss = sss;
     return GDFT_GPU_OK;
@@ -987,6 +1045,9 @@ static const gdft_gpu_ops HIP_OPS = {
     .graph_create = hip_graph_create,
     .graph_replay = hip_graph_replay,
     .graph_destroy = hip_graph_destroy,
+    .dgemm = hip_dgemm,
+    .dsyrk = hip_dsyrk,
+    .dgemm_strided_batched = hip_dgemm_strided_batched,
 };
 
 extern "C" const gdft_gpu_ops *gdft_gpu_hip_ops(void) { return &HIP_OPS; }
@@ -1023,13 +1084,16 @@ static int hip_graph_create(void *ctx, const void *nodes_in, int nnodes,
             rc = hip_axpy(hc, nd->m, nd->alpha, nd->a->handle, nd->c->handle, err, err_cap);
         } else if (nd->kind == GDFT_GPU_GRAPH_OP_SCALE) {
             rc = hip_scale(hc, nd->m, nd->alpha, nd->c->handle, err, err_cap);
+        } else {
+            gdft_gpu_set_err(err, err_cap, "unsupported HIP graph op kind");
+            rc = GDFT_GPU_INVALID;
         }
     }
     hipError_t he = hipStreamEndCapture(hc->stream, &gh->graph);
     if (rc != GDFT_GPU_OK || he != hipSuccess) {
         if (gh->graph) hipGraphDestroy(gh->graph);
         free(gh);
-        return GDFT_GPU_BACKEND_ERR;
+        return rc != GDFT_GPU_OK ? rc : GDFT_GPU_BACKEND_ERR;
     }
     if (hipGraphInstantiate(&gh->exec, gh->graph, NULL, NULL, 0) != hipSuccess) {
         hipGraphDestroy(gh->graph);
