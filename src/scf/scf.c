@@ -211,7 +211,6 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
         double *gbuf = eff_chunk > 1 ? gdft_take((size_t)(n * eff_chunk * o) * sizeof(double)) : NULL;
         double *bsub = lplan.use_sparse ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
         double *mine = parts + (size_t)gdft_tid() * tri;
-        memset(mine, 0, tri * sizeof(double));
         loc_fail = !part || !flat || (eff_chunk > 1 && !gbuf) || (lplan.use_sparse && !bsub);
         int has_work = 0;
 #pragma omp for schedule(dynamic, 1)
@@ -237,6 +236,8 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
                 for (int64_t j = 0; j <= i; j++)
                     mi[j] = pi[j];
             }
+        } else {
+            memset(mine, 0, tri * sizeof(double));
         }
         fail_pad[gdft_tid() * 16] = loc_fail;
 #pragma omp barrier
@@ -346,7 +347,6 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
         double *bsub = lplan.use_sparse ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
         double *mine0 = parts + (size_t)(2 * gdft_tid()) * tri;
         double *mine1 = mine0 + tri;
-        memset(mine0, 0, 2 * tri * sizeof(double));
         loc_fail = !part0 || !part1 || !flat || (eff_chunk > 1 && !gbuf) || (lplan.use_sparse && !bsub);
         int has_work = 0;
 #pragma omp for schedule(dynamic, 1)
@@ -380,6 +380,8 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
                     m1[j] = p1[j];
                 }
             }
+        } else {
+            memset(mine0, 0, 2 * tri * sizeof(double));
         }
         fail_pad[gdft_tid() * 16] = loc_fail;
 #pragma omp barrier
