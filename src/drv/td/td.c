@@ -1904,3 +1904,56 @@ cleanup:
 
 #include "gdft_linalg.h"
 #include "gdft/gdft_corr.h"
+
+int gdft_td_xy_run(const gdft_job *job, int nstates, int triplet, int paired, int frozen,
+    double *exc_out, double *x_out, double *y_out, double *c_mo_out, int *n_out) {
+    if (!job || !job->func || !job->bl || !job->ci || nstates <= 0 || !exc_out || !x_out)
+        return -1;
+    gdft_mol m = { 0 };
+    gdft_grid grid = { 0 };
+    gdft_wfn w = { 0 };
+    gdft_res scf_res = { 0 };
+    double mark = 0.0;
+    int status = gdft_mol_init(&m, job);
+    if (status)
+        return status;
+    if (m.nspin != 1) {
+        gdft_mol_free(&m);
+        return -1;
+    }
+    if (job->func->is_dft)
+        gdft_grid_init_job(&grid, &m, job, 1, job->nthreads);
+    status = gdft_scf_run(&w, job, &m, job->func->is_dft ? &grid : NULL, NULL, 0, &scf_res, &mark);
+    if (status)
+        goto cleanup;
+
+    const int64_t nocc = m.nocc;
+    const int64_t nvirt = w.nmo - nocc;
+    const int64_t core_lo = frozen > 0 ? frozen : 0;
+    if (core_lo >= nocc || nvirt <= 0) {
+        status = -1;
+        goto cleanup;
+    }
+    const int64_t o = nocc - core_lo;
+    const int64_t dim = o * nvirt;
+    const int64_t want = nstates <= dim ? nstates : dim;
+
+    td_op op;
+    status = td_op_init_window(&op, &w, job, &m, job->func->is_dft ? &grid : NULL, TD_OPCAP, core_lo, nocc);
+    if (status)
+        goto cleanup;
+
+    status = td_solve_roots(&op, want, triplet ? 1 : 0, paired ? 1 : 0, exc_out, x_out, paired ? y_out : NULL);
+    if (!status && c_mo_out)
+        memcpy(c_mo_out, w.C_f, (size_t)(w.n * w.nmo) * sizeof(double));
+    if (!status && n_out)
+        *n_out = (int)want;
+    td_op_free(&op);
+
+cleanup:
+    gdft_wfn_free(&w, job);
+    if (job->func->is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
+    return status;
+}

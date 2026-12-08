@@ -683,3 +683,169 @@ int gdft_epr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     gdft_arena_free(amark);
     return 0;
 }
+
+/* Koseki effective nuclear charges Z_eff for 1e spin-orbit coupling (H..Kr, fallback for Z > 36). */
+static double _soc_zeff(int z) {
+    static const double tbl[37] = {
+        0.0,
+        1.00, 1.70,
+        1.28, 1.91, 2.42, 3.14, 3.83, 4.45, 5.10, 5.76,
+        6.57, 7.39, 8.21, 9.03, 9.85, 10.67, 11.49, 12.31,
+        13.10, 13.90, 14.70, 15.50, 16.30, 17.10, 17.90, 18.70, 19.50, 20.30,
+        21.10, 21.90, 23.00, 24.10, 25.20, 26.30, 27.40, 28.50
+    };
+    if (z >= 0 && z <= 36)
+        return tbl[z];
+    return (double)z * 0.80;
+}
+
+/* libcint 4-center integral signature for 1-center SOMF-1X (int2e_p1vxp1_sph / _cart). */
+typedef int (*_soc_cint4_fn)(double *buf, const int *dims, const int *shls,
+    const int *atm, int natm, const int *bas, int nbas,
+    const double *env, const void *opt, double *cache);
+
+int gdft_soc_ao_ints(const gdft_job *job, const double *dm_ao, gdft_soc_mode mode, int64_t fn_p1vxp1, double *h_so_xyz) {
+    if (!job || !job->ci || !job->ci->prinvxp || !h_so_xyz)
+        return -1;
+    gdft_mol m = { 0 };
+    if (gdft_mol_init(&m, job) != 0)
+        return -1;
+
+    const int64_t n = m.nao, nn = n * n;
+    const int64_t shs[2] = { 0, m.nbas };
+    const double pre = 0.5 * _EPR_ALPHA * _EPR_ALPHA;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    enum { _SOC_PTR_RINV = 4 };
+
+    const gdft_mark am = gdft_arena_mark();
+    double *w_a = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+    double *env_a = gdft_take((size_t)m.env_len * sizeof(double));
+    if (!w_a || !env_a) {
+        gdft_arena_free(am);
+        gdft_mol_free(&m);
+        return -1;
+    }
+
+    memset(h_so_xyz, 0, (size_t)(3 * nn) * sizeof(double));
+    memcpy(env_a, m.env, (size_t)m.env_len * sizeof(double));
+    const int64_t wso_sz = gdft_query_work(job->ci->prinvxp, 2, m.atm, m.natm, m.bas, m.nbas, env_a);
+
+    /* 1-electron Breit-Pauli or Koseki Z_eff spin-orbit integrals: W_1e = -(alpha^2/2) sum_A Z_A prinvxp(R_A). */
+    for (int A = 0; A < m.natm; A++) {
+        env_a[_SOC_PTR_RINV + 0] = m.xyz_d[3 * A + 0];
+        env_a[_SOC_PTR_RINV + 1] = m.xyz_d[3 * A + 1];
+        env_a[_SOC_PTR_RINV + 2] = m.xyz_d[3 * A + 2];
+        memset(w_a, 0, (size_t)(3 * nn) * sizeof(double));
+        gdft_int_mat(job->ci->prinvxp, 0, wso_sz, w_a, m.ao_offs, shs, shs, 0, 3, n, n,
+            m.atm, m.natm, m.bas, m.nbas, env_a, nth);
+        const double zA = (mode == GDFT_SOC_ZEFF) ? _soc_zeff(m.zval[A]) : (double)m.zval[A];
+        const double fac = -pre * zA;
+        if (mode == GDFT_SOC_SOMF && (!dm_ao || fn_p1vxp1 == 0)) {
+            /* Boettger/Hess 1-center atomic screening fallback when 2e integrals or density are omitted. */
+            const double q_scr = (m.zval[A] > 2) ? (1.0 - 2.0 / (double)m.zval[A]) : 1.0;
+            for (int c = 0; c < 3; c++) {
+                double *hc = h_so_xyz + c * nn;
+                const double *wc = w_a + c * nn;
+                for (int64_t mu = 0; mu < n; mu++) {
+                    const int amu = (int)m.sh_atm[m.ao_sh[mu]];
+                    for (int64_t nu = 0; nu < n; nu++) {
+                        const int anu = (int)m.sh_atm[m.ao_sh[nu]];
+                        const double sc = (amu == A && anu == A) ? q_scr : 1.0;
+                        hc[mu * n + nu] += fac * sc * wc[mu * n + nu];
+                    }
+                }
+            }
+        } else {
+            for (int64_t e = 0; e < 3 * nn; e++)
+                h_so_xyz[e] += fac * w_a[e];
+        }
+    }
+
+    /* 2-electron 1-center atomic mean-field SOMF-1X screening via int2e_p1vxp1. */
+    if (mode == GDFT_SOC_SOMF && dm_ao && fn_p1vxp1 != 0) {
+        const _soc_cint4_fn fn4 = (_soc_cint4_fn)(uintptr_t)fn_p1vxp1;
+        const int64_t w4 = gdft_query_work(fn_p1vxp1, 4, m.atm, m.natm, m.bas, m.nbas, m.env);
+        int64_t max_sh_fn = 1;
+        for (int64_t s = 0; s < m.nbas; s++) {
+            const int64_t nf = m.bas[s * 8 + 3] * gdft_nfn(m.bas[s * 8 + 1], job->cartd);
+            if (nf > max_sh_fn)
+                max_sh_fn = nf;
+        }
+        const int64_t max_q = 3 * max_sh_fn * max_sh_fn * max_sh_fn * max_sh_fn;
+        double *qbuf = gdft_take((size_t)max_q * sizeof(double));
+        double *cache = gdft_take((size_t)(w4 > 0 ? w4 : 1) * sizeof(double));
+        int *sh_a = gdft_take((size_t)m.nbas * sizeof(int));
+        if (qbuf && cache && sh_a) {
+            for (int A = 0; A < m.natm; A++) {
+                int nsh_a = 0;
+                for (int s = 0; s < (int)m.nbas; s++)
+                    if (m.sh_atm[s] == A)
+                        sh_a[nsh_a++] = s;
+                for (int ii = 0; ii < nsh_a; ii++) {
+                    const int si = sh_a[ii];
+                    const int64_t oi = m.ao_offs[si];
+                    const int ni = m.bas[si * 8 + 3] * gdft_nfn(m.bas[si * 8 + 1], job->cartd);
+                    for (int jj = 0; jj < nsh_a; jj++) {
+                        const int sj = sh_a[jj];
+                        const int64_t oj = m.ao_offs[sj];
+                        const int nj = m.bas[sj * 8 + 3] * gdft_nfn(m.bas[sj * 8 + 1], job->cartd);
+                        for (int kk = 0; kk < nsh_a; kk++) {
+                            const int sk = sh_a[kk];
+                            const int64_t ok = m.ao_offs[sk];
+                            const int nk = m.bas[sk * 8 + 3] * gdft_nfn(m.bas[sk * 8 + 1], job->cartd);
+                            for (int ll = 0; ll < nsh_a; ll++) {
+                                const int sl = sh_a[ll];
+                                const int64_t ol = m.ao_offs[sl];
+                                const int nl = m.bas[sl * 8 + 3] * gdft_nfn(m.bas[sl * 8 + 1], job->cartd);
+                                const int shls[4] = { si, sj, sk, sl };
+                                if (!fn4(qbuf, NULL, shls, m.atm, m.natm, m.bas, (int)m.nbas, m.env, NULL, cache))
+                                    continue;
+                                /* libcint column-major layout: buf[(((c*nl + l)*nk + k)*nj + j)*ni + i] = (ij|p1vxp1_c|kl) */
+                                const int64_t blk = (int64_t)ni * nj * nk * nl;
+                                for (int c = 0; c < 3; c++) {
+                                    double *hc = h_so_xyz + c * nn;
+                                    const double *bc = qbuf + c * blk;
+                                    for (int l = 0; l < nl; l++) {
+                                        for (int k = 0; k < nk; k++) {
+                                            const double p_kl = dm_ao[(ok + k) * n + (ol + l)];
+                                            for (int j = 0; j < nj; j++) {
+                                                const double p_jk = dm_ao[(oj + j) * n + (ok + k)];
+                                                const int64_t base = ((int64_t)l * nk + k) * nj * ni + (int64_t)j * ni;
+                                                for (int i = 0; i < ni; i++) {
+                                                    const double val = bc[base + i];
+                                                    /* Coulomb J_so(i, j) += P(k, l) * (i j | k l)_c */
+                                                    hc[(oi + i) * n + (oj + j)] += pre * val * p_kl;
+                                                    /* Antisymmetrized exchange: -0.75 * (K1(i, l) - K1(l, i)) where K1(i, l) = P(j, k)*(i j | k l)_c */
+                                                    const double k_term = 0.75 * pre * val * p_jk;
+                                                    hc[(oi + i) * n + (ol + l)] -= k_term;
+                                                    hc[(ol + l) * n + (oi + i)] += k_term;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* Enforce exact antisymmetry W_c = 0.5 * (W_c - W_c^T). */
+    for (int c = 0; c < 3; c++) {
+        double *hc = h_so_xyz + c * nn;
+        for (int64_t i = 0; i < n; i++) {
+            hc[i * n + i] = 0.0;
+            for (int64_t j = i + 1; j < n; j++) {
+                const double v_ij = 0.5 * (hc[i * n + j] - hc[j * n + i]);
+                hc[i * n + j] = v_ij;
+                hc[j * n + i] = -v_ij;
+            }
+        }
+    }
+
+    gdft_arena_free(am);
+    gdft_mol_free(&m);
+    return 0;
+}

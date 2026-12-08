@@ -12,7 +12,7 @@ import numpy as np
 
 from . import _ffi as ffi
 from ._bridge import copy_double_ptr, copy_int_ptr, require_lib_g16, require_lib_gdft
-from .errors import check_rc
+from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
 
@@ -210,3 +210,433 @@ rks = SimpleNamespace(TDA=TDA, TDDFT=TDDFT, dRPA=dRPA, dTDA=dTDA)
 uks = SimpleNamespace(TDA=TDA, TDDFT=TDDFT, dRPA=dRPA, dTDA=dTDA)
 
 __all__ = ["CIS", "RPA", "TDA", "TDDFT", "TDHF", "dRPA", "dTDA", "rhf", "rks", "uhf", "uks"]
+
+
+_C_DBL_P = ctypes.POINTER(ctypes.c_double)
+_C_INT_P = ctypes.POINTER(ctypes.c_int)
+
+
+class _Adc2Cfg(ctypes.Structure):
+    _fields_ = [
+        ("nstates", ctypes.c_int),
+        ("triplet", ctypes.c_int),
+        ("frozen", ctypes.c_int),
+        ("max_cycle", ctypes.c_int),
+        ("max_macro", ctypes.c_int),
+        ("conv_tol", ctypes.c_double),
+    ]
+
+
+_SOC_MODES = {"bp1e": 0, "zeff": 1, "somf": 2}
+_CINT_P1VXP1_CACHE: dict[bool, int] = {}
+
+
+def _bind_adc_soc() -> Any:
+    lib = require_lib_gdft()
+    if not getattr(lib, "_gdft_adc_soc_bound", False):
+        lib.gdft_adc2_df.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            ctypes.POINTER(_Adc2Cfg),
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_INT_P,
+        ]
+        lib.gdft_adc2_df.restype = ctypes.c_int
+
+        lib.gdft_soc_ao_ints.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            _C_DBL_P,
+            ctypes.c_int,
+            ctypes.c_int64,
+            _C_DBL_P,
+        ]
+        lib.gdft_soc_ao_ints.restype = ctypes.c_int
+
+        lib.gdft_soc_st.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int,
+            ctypes.c_int,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+        ]
+        lib.gdft_soc_st.restype = ctypes.c_int
+
+        lib.gdft_td_xy_run.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_DBL_P,
+            _C_INT_P,
+        ]
+        lib.gdft_td_xy_run.restype = ctypes.c_int
+        lib._gdft_adc_soc_bound = True
+    return lib
+
+
+def _lookup_p1vxp1(cart: bool) -> int:
+    if cart in _CINT_P1VXP1_CACHE:
+        return _CINT_P1VXP1_CACHE[cart]
+    sym = "int2e_p1vxp1_cart" if cart else "int2e_p1vxp1_sph"
+    addr = 0
+    for loader in (require_lib_g16, require_lib_gdft):
+        try:
+            lib = loader()
+            if hasattr(lib, sym):
+                addr = int(ctypes.cast(getattr(lib, sym), ctypes.c_void_p).value or 0)
+                if addr:
+                    break
+        except (AttributeError, OSError):
+            continue
+    if not addr:
+        import os
+        import pathlib
+        import sys
+
+        ext = ".dylib" if sys.platform == "darwin" else ".so"
+        cands = [
+            pathlib.Path.home() / ".cache/gdft/kernels/lib" / f"libcint{ext}",
+            pathlib.Path(os.environ.get("GDFT_LIB_DIR", "")) / f"libcint{ext}",
+            pathlib.Path(__file__).resolve().parent / "_libs" / f"libcint{ext}",
+        ]
+        for p in cands:
+            if p.is_file():
+                try:
+                    cl = ctypes.CDLL(str(p))
+                    if hasattr(cl, sym):
+                        addr = int(ctypes.cast(getattr(cl, sym), ctypes.c_void_p).value or 0)
+                        if addr:
+                            break
+                except OSError:
+                    pass
+    _CINT_P1VXP1_CACHE[cart] = addr
+    return addr
+
+
+class ADC2:
+    """Matrix-free density-fitted strict EE-ADC(2) solver backed by C11 gdft_adc2_df."""
+
+    def __init__(
+        self,
+        mf: _SCFBase,
+        *,
+        nstates: int = 3,
+        singlet: bool = True,
+        triplet: bool = False,
+        frozen: int = 0,
+        conv_tol: float = 1e-6,
+        max_cycle: int = 80,
+        max_macro: int = 12,
+        auxbasis: str | None = None,
+    ) -> None:
+        if not isinstance(mf, _SCFBase):
+            raise GDFTValidationError("mf must be a gdft SCF/DFT object", code=ffi.GDFT_ERR_NULL, field="mf")
+        self._scf = mf
+        self.mol = mf.mol
+        self.nstates = int(nstates)
+        self.singlet = bool(singlet)
+        self.triplet = bool(triplet)
+        self.frozen = int(frozen)
+        self.conv_tol = float(conv_tol)
+        self.max_cycle = int(max_cycle)
+        self.max_macro = int(max_macro)
+        self.auxbasis = auxbasis
+
+        self.converged: bool = False
+        self.e_gs: float = 0.0
+        self.e: np.ndarray | None = None
+        self.e_tot: np.ndarray | None = None
+        self.xy: np.ndarray | None = None
+        self.osc: np.ndarray = np.empty(0, dtype=np.float64)
+        self.trans_dip: np.ndarray = np.empty((0, 3), dtype=np.float64)
+        self.r2_norm: np.ndarray = np.empty(0, dtype=np.float64)
+        self.mult: np.ndarray = np.empty(0, dtype=np.int32)
+
+    def kernel(self, nroots: int | None = None) -> tuple[np.ndarray, np.ndarray]:
+        from ._intor import _init_c_job, build_df_factors
+
+        if nroots is not None:
+            self.nstates = int(nroots)
+        if not self._scf.converged or self._scf.mo_coeff is None or self._scf.mo_energy is None:
+            self._scf.kernel()
+        assert self._scf.mo_coeff is not None and self._scf.mo_energy is not None
+
+        c_mo = np.ascontiguousarray(self._scf.mo_coeff, dtype=np.float64)
+        eps = np.ascontiguousarray(self._scf.mo_energy, dtype=np.float64)
+        if c_mo.ndim != 2:
+            raise GDFTValidationError(
+                "ADC2 currently supports closed-shell RHF references", code=ffi.GDFT_ERR_STATE, field="mf"
+            )
+
+        nao, nmo = c_mo.shape
+        nocc = self.mol.nelectron // 2
+        nvirt = nmo - nocc
+        if self.frozen < 0 or self.frozen >= nocc or nvirt <= 0:
+            raise GDFTValidationError("invalid active space for ADC2", code=ffi.GDFT_ERR_STATE, field="frozen")
+        o_act = nocc - self.frozen
+        dim = o_act * nvirt
+        ns = min(self.nstates, dim)
+        is_trip = 1 if (self.triplet or not self.singlet) else 0
+
+        aux = self.auxbasis if self.auxbasis is not None else self._scf.auxbasis
+        facs = np.ascontiguousarray(build_df_factors(self.mol, auxbasis=aux), dtype=np.float64)
+        naux = int(facs.shape[0])
+        c_occ = np.ascontiguousarray(c_mo[:, :nocc], dtype=np.float64)
+        c_virt = np.ascontiguousarray(c_mo[:, nocc:], dtype=np.float64)
+        eps_occ = np.ascontiguousarray(eps[:nocc], dtype=np.float64)
+        eps_virt = np.ascontiguousarray(eps[nocc:], dtype=np.float64)
+        dip_ao = np.ascontiguousarray(self.mol.intor("int1e_r"), dtype=np.float64)
+
+        job, _keep_j, _keep_b, _keep_a = _init_c_job(self.mol)
+        lib = _bind_adc_soc()
+        cfg = _Adc2Cfg(
+            nstates=ns,
+            triplet=is_trip,
+            frozen=self.frozen,
+            max_cycle=self.max_cycle,
+            max_macro=self.max_macro,
+            conv_tol=self.conv_tol,
+        )
+        exc = np.zeros(ns, dtype=np.float64)
+        amps = np.zeros((ns, o_act, nvirt), dtype=np.float64)
+        osc = np.zeros(ns, dtype=np.float64)
+        tdip = np.zeros((ns, 3), dtype=np.float64)
+        r2n = np.zeros(ns, dtype=np.float64)
+        conv = ctypes.c_int(0)
+        rc = lib.gdft_adc2_df(
+            ctypes.cast(job.bl, ctypes.c_void_p),
+            naux,
+            nao,
+            nocc,
+            nvirt,
+            int(job.nthreads) if job.nthreads > 0 else 1,
+            facs.ctypes.data_as(_C_DBL_P),
+            c_occ.ctypes.data_as(_C_DBL_P),
+            c_virt.ctypes.data_as(_C_DBL_P),
+            eps_occ.ctypes.data_as(_C_DBL_P),
+            eps_virt.ctypes.data_as(_C_DBL_P),
+            dip_ao.ctypes.data_as(_C_DBL_P),
+            ctypes.byref(cfg),
+            exc.ctypes.data_as(_C_DBL_P),
+            amps.ctypes.data_as(_C_DBL_P),
+            osc.ctypes.data_as(_C_DBL_P),
+            tdip.ctypes.data_as(_C_DBL_P),
+            r2n.ctypes.data_as(_C_DBL_P),
+            ctypes.byref(conv),
+        )
+        if rc != 0:
+            raise GDFTValidationError(f"gdft_adc2_df failed with rc={rc}", code=rc, field="adc2")
+
+        self.converged = bool(conv.value)
+        self.e_gs = float(self._scf.e_tot)
+        self.e = exc
+        self.e_tot = self.e_gs + exc
+        self.xy = amps
+        self.osc = osc
+        self.trans_dip = tdip
+        self.r2_norm = r2n
+        self.mult = np.full(ns, 3 if is_trip else 1, dtype=np.int32)
+        return self.e, self.xy
+
+    def run(self, *args: Any, **kwargs: Any) -> ADC2:
+        self.kernel(*args, **kwargs)
+        return self
+
+    def oscillator_strength(self) -> np.ndarray:
+        return self.osc.copy()
+
+    def transition_dipole(self) -> np.ndarray:
+        return self.trans_dip.copy()
+
+
+def soc_ao_ints(mf: _SCFBase, *, mode: str = "somf") -> np.ndarray:
+    """Compute AO-basis Breit-Pauli, Koseki Zeff, or SOMF-1X spin-orbit integrals (3, nao, nao) in Hartree."""
+    from ._intor import _init_c_job
+
+    key = mode.lower()
+    if key not in _SOC_MODES:
+        raise GDFTValidationError(f"unknown SOC mode '{mode}'", code=ffi.GDFT_ERR_STATE, field="mode")
+    if key == "somf" and (not mf.converged or mf.mo_coeff is None):
+        mf.kernel()
+    mol = mf.mol
+    job, _kj, _kb, _ka = _init_c_job(mol)
+    nao = int(mol.nao)
+    h_so = np.zeros((3, nao, nao), dtype=np.float64)
+    dm = np.ascontiguousarray(mf.make_rdm1(), dtype=np.float64) if key == "somf" else None
+    dm_p = dm.ctypes.data_as(_C_DBL_P) if dm is not None else ctypes.cast(0, _C_DBL_P)
+    fn_p1 = _lookup_p1vxp1(bool(mol.cart)) if key == "somf" else 0
+    lib = _bind_adc_soc()
+    rc = lib.gdft_soc_ao_ints(ctypes.byref(job), dm_p, _SOC_MODES[key], fn_p1, h_so.ctypes.data_as(_C_DBL_P))
+    if rc != 0:
+        raise GDFTValidationError(f"gdft_soc_ao_ints failed with rc={rc}", code=rc, field="soc")
+    return h_so
+
+
+def td_xy(
+    mf: _SCFBase,
+    *,
+    nstates: int = 3,
+    triplet: bool = False,
+    tda: bool = True,
+    frozen: int = 0,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray]:
+    """Solve closed-shell TDA or RPA/TDDFT roots in C11 and return (energies_ha, X, Y)."""
+    from ._intor import _init_c_job
+
+    if not mf.converged or mf.mo_coeff is None:
+        mf.kernel()
+    mol = mf.mol
+    job, _kj, _kb, _ka = _init_c_job(mol)
+    nocc = mol.nelectron // 2
+    nmo = int(mf.mo_coeff.shape[1]) if mf.mo_coeff is not None else int(mol.nao)
+    o_act = nocc - int(frozen)
+    nvirt = nmo - nocc
+    ns = min(int(nstates), o_act * nvirt)
+    exc = np.zeros(ns, dtype=np.float64)
+    x_arr = np.zeros((ns, o_act, nvirt), dtype=np.float64)
+    y_arr = None if tda else np.zeros((ns, o_act, nvirt), dtype=np.float64)
+    c_mo_out = np.zeros((int(mol.nao), nmo), dtype=np.float64)
+    n_out = ctypes.c_int(0)
+    lib = _bind_adc_soc()
+    rc = lib.gdft_td_xy_run(
+        ctypes.byref(job),
+        ns,
+        1 if triplet else 0,
+        0 if tda else 1,
+        int(frozen),
+        exc.ctypes.data_as(_C_DBL_P),
+        x_arr.ctypes.data_as(_C_DBL_P),
+        y_arr.ctypes.data_as(_C_DBL_P) if y_arr is not None else ctypes.cast(0, _C_DBL_P),
+        c_mo_out.ctypes.data_as(_C_DBL_P),
+        ctypes.byref(n_out),
+    )
+    if rc != 0:
+        raise GDFTValidationError(f"gdft_td_xy_run failed with rc={rc}", code=rc, field="td_xy")
+    k = int(n_out.value)
+    return exc[:k], x_arr[:k], (y_arr[:k] if y_arr is not None else None), c_mo_out
+
+
+def soc_matrix(
+    mf: _SCFBase,
+    singlet_td: Any = None,
+    triplet_td: Any = None,
+    *,
+    mode: str = "somf",
+    include_s0: bool = True,
+    nstates: int = 3,
+    tda: bool = True,
+    frozen: int = 0,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Compute complex <S_i | H_SO | T_j(m_s)> (m_s = -1, 0, +1) in Ha and RMS SOC in cm^-1."""
+    from ._intor import _init_c_job
+
+    if not mf.converged or mf.mo_coeff is None:
+        mf.kernel()
+    assert mf.mo_coeff is not None
+    c_mo = np.ascontiguousarray(mf.mo_coeff, dtype=np.float64)
+    nao, nmo = c_mo.shape
+    nocc = mf.mol.nelectron // 2
+    nvirt = nmo - nocc
+
+    def _extract_xy(obj: Any, is_trip: bool) -> tuple[np.ndarray, np.ndarray | None, int, np.ndarray | None]:
+        if obj is None:
+            _, x, y, c_out = td_xy(mf, nstates=nstates, triplet=is_trip, tda=tda, frozen=frozen)
+            return x, y, int(frozen), c_out
+        if isinstance(obj, ADC2):
+            if obj.xy is None:
+                obj.kernel()
+            assert obj.xy is not None
+            return np.ascontiguousarray(obj.xy, dtype=np.float64), None, int(obj.frozen), None
+        if isinstance(obj, tuple) and len(obj) == 2:
+            x = np.ascontiguousarray(obj[0], dtype=np.float64)
+            y = np.ascontiguousarray(obj[1], dtype=np.float64) if obj[1] is not None else None
+            return x, y, int(frozen), None
+        x = np.ascontiguousarray(obj, dtype=np.float64)
+        return x, None, int(frozen), None
+
+    x_s, y_s, frz_s, c_s = _extract_xy(singlet_td, False)
+    x_t, y_t, frz_t, c_t = _extract_xy(triplet_td, True)
+    if c_s is not None:
+        c_mo = c_s
+    elif c_t is not None:
+        c_mo = c_t
+    if frz_s != frz_t:
+        raise GDFTValidationError(
+            "singlet and triplet frozen core counts must match", code=ffi.GDFT_ERR_STATE, field="frozen"
+        )
+    o_act = nocc - frz_s
+    x_s = np.ascontiguousarray(x_s.reshape(-1, o_act * nvirt), dtype=np.float64)
+    x_t = np.ascontiguousarray(x_t.reshape(-1, o_act * nvirt), dtype=np.float64)
+    y_s = np.ascontiguousarray(y_s.reshape(-1, o_act * nvirt), dtype=np.float64) if y_s is not None else None
+    y_t = np.ascontiguousarray(y_t.reshape(-1, o_act * nvirt), dtype=np.float64) if y_t is not None else None
+
+    h_so = soc_ao_ints(mf, mode=mode)
+    c_occ = np.ascontiguousarray(c_mo[:, frz_s:nocc], dtype=np.float64)
+    c_virt = np.ascontiguousarray(c_mo[:, nocc:], dtype=np.float64)
+    n_sing = int(x_s.shape[0])
+    n_trip = int(x_t.shape[0])
+    n_rows = n_sing + (1 if include_s0 else 0)
+    soc_re = np.zeros((n_rows, n_trip, 3), dtype=np.float64)
+    soc_im = np.zeros((n_rows, n_trip, 3), dtype=np.float64)
+    soc_rms = np.zeros((n_rows, n_trip), dtype=np.float64)
+
+    job, _kj, _kb, _ka = _init_c_job(mf.mol)
+    lib = _bind_adc_soc()
+    rc = lib.gdft_soc_st(
+        ctypes.cast(job.bl, ctypes.c_void_p),
+        nao,
+        o_act,
+        nvirt,
+        n_sing,
+        n_trip,
+        1 if include_s0 else 0,
+        int(job.nthreads) if job.nthreads > 0 else 1,
+        c_occ.ctypes.data_as(_C_DBL_P),
+        c_virt.ctypes.data_as(_C_DBL_P),
+        h_so.ctypes.data_as(_C_DBL_P),
+        x_s.ctypes.data_as(_C_DBL_P) if n_sing > 0 else ctypes.cast(0, _C_DBL_P),
+        y_s.ctypes.data_as(_C_DBL_P) if y_s is not None else ctypes.cast(0, _C_DBL_P),
+        x_t.ctypes.data_as(_C_DBL_P),
+        y_t.ctypes.data_as(_C_DBL_P) if y_t is not None else ctypes.cast(0, _C_DBL_P),
+        soc_re.ctypes.data_as(_C_DBL_P),
+        soc_im.ctypes.data_as(_C_DBL_P),
+        soc_rms.ctypes.data_as(_C_DBL_P),
+    )
+    if rc != 0:
+        raise GDFTValidationError(f"gdft_soc_st failed with rc={rc}", code=rc, field="soc")
+    return soc_re + 1j * soc_im, soc_rms
+
+
+ADC = ADC2
+SOC = soc_matrix

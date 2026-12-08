@@ -1,0 +1,978 @@
+/* Matrix-free density-fitted strict EE-ADC(2) excitation energies via Löwdin doubles folding and Davidson. */
+#include "gdft/gdft_arena.h"
+#include "gdft/gdft_blas.h"
+#include "gdft/gdft_excited.h"
+#include "gdft/gdft_la.h"
+#include "gdft/gdft_parallel.h"
+#include "gdft/gdft_trc.h"
+#include <math.h>
+#include <stdint.h>
+#include <string.h>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+static const double _ADC_POLE_FLR = 1e-6;
+static const double _ADC_PRECOND_FLR = 0.1;
+static const double _ADC_ORTH_TOL = 1e-7;
+static const double _ADC_STEP_CAP = 0.25;
+static const double _ADC_DEFAULT_TOL = 1e-6;
+static const double _ADC_DEG_TOL = 1e-5;
+enum { _ADC_DEFAULT_MAXIT = 80, _ADC_DEFAULT_MACRO = 12 };
+
+typedef struct {
+    const gdft_blas *bl;
+    int64_t naux, o, v, dim;
+    int triplet, nthreads, par_thr;
+    double omega;
+    const double *eps_o, *eps_v;
+    const double *b_oo, *b_ov, *b_vv; /* (naux, o, o), (naux, o, v), (naux, v, v) */
+    const double *b_ov_t;             /* (o, v, naux) contiguous for BLAS-3 pair dgemm */
+    const double *s_oo, *s_vv;        /* (o, o), (v, v) */
+    /* Pre-allocated arena scratch for zero hot-path malloc. */
+    int64_t max_nvec;
+    double *cp_buf;   /* (max_nvec, naux) */
+    double *jy_buf;   /* (max_nvec, dim) */
+    double *s1_buf;   /* (max_nvec, dim) */
+    double *xkc_buf;  /* (max_nvec, dim) */
+    double *by_buf;   /* (par_thr, o * o) */
+    double *w_naux;   /* (naux, dim) */
+    double *w_t;      /* (dim, naux) */
+    double *z_t;      /* (par_thr, dim * naux) */
+    double *z_naux;   /* (naux, dim) */
+    double *vv_scr;   /* (par_thr, 4 * v * v) */
+    double *ov_thr;   /* (par_thr, max_nvec * dim) */
+} _adc2_ctx;
+
+static inline double _safe_denom(double d) {
+    if (fabs(d) >= _ADC_POLE_FLR)
+        return d;
+    return d >= 0.0 ? _ADC_POLE_FLR : -_ADC_POLE_FLR;
+}
+
+/* Matrix-free CIS / ADC(1) operator for fast initial guess. */
+static int _adc2_cis_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    _adc2_ctx *c = (_adc2_ctx *)vctx;
+    const gdft_blas *bl = c->bl;
+    const int64_t naux = c->naux, o = c->o, v = c->v, dim = c->dim;
+    const int par_thr = c->par_thr;
+
+    for (int64_t iv = 0; iv < nvec; iv++) {
+        const double *yv = x + iv * dim;
+        double *ov = ax + iv * dim;
+        for (int64_t i = 0; i < o; i++) {
+            const double ei = c->eps_o[i];
+            for (int64_t a = 0; a < v; a++)
+                ov[i * v + a] = (c->eps_v[a] - ei) * yv[i * v + a];
+        }
+    }
+
+    /* Singlet Coulomb: +2 * sum_P B_ov(P, ia) * (sum_jb B_ov(P, jb) Y(jb)) */
+    if (!c->triplet) {
+        double *cp = c->cp_buf;
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nvec, naux, dim, 1.0, x, dim, c->b_ov, dim, 0.0, cp, naux);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nvec, dim, naux, 2.0, cp, naux, c->b_ov, dim, 1.0, ax, dim);
+    }
+
+    /* Exchange: -sum_{P,j,b} B_oo(P, i, j) * Y(j, b) * B_vv(P, a, b) */
+    const int64_t ov_sz = dim;
+    memset(c->ov_thr, 0, (size_t)(par_thr * nvec * ov_sz) * sizeof(double));
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_thr) if (par_thr > 1)
+#endif
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        double *loc_ax = c->ov_thr + (int64_t)tid * nvec * ov_sz;
+        double *tmp = c->vv_scr + (int64_t)tid * 4 * v * v; /* >= o * v since typically v >= o; guard below */
+        double *use_tmp = (o * v <= 4 * v * v) ? tmp : NULL;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int64_t p = 0; p < naux; p++) {
+            const double *boo_p = c->b_oo + p * o * o;
+            const double *bvv_p = c->b_vv + p * v * v;
+            for (int64_t iv = 0; iv < nvec; iv++) {
+                const double *yv = x + iv * dim;
+                double *ov = loc_ax + iv * dim;
+                if (use_tmp) {
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, 1.0, boo_p, o, yv, v, 0.0, use_tmp, v);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, v, v, -1.0, use_tmp, v, bvv_p, v, 1.0, ov, v);
+                } else {
+                    for (int64_t i = 0; i < o; i++)
+                        for (int64_t a = 0; a < v; a++) {
+                            double acc = 0.0;
+                            for (int64_t j = 0; j < o; j++) {
+                                const double bij = boo_p[i * o + j];
+                                for (int64_t b = 0; b < v; b++)
+                                    acc += bij * yv[j * v + b] * bvv_p[a * v + b];
+                            }
+                            ov[i * v + a] -= acc;
+                        }
+                }
+            }
+        }
+    }
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(c->nthreads);
+
+    for (int t = 0; t < par_thr; t++) {
+        const double *loc = c->ov_thr + (int64_t)t * nvec * ov_sz;
+        for (int64_t k = 0; k < nvec * ov_sz; k++)
+            ax[k] += loc[k];
+    }
+    return 0;
+}
+
+/* Form W_t(i, a, P) = sum_c B_vv(P, a, c) Y(i, c) - sum_k B_oo(P, i, k) Y(k, a) into c->w_t. */
+static void _adc2_build_w(const _adc2_ctx *c, const double *y) {
+    const gdft_blas *bl = c->bl;
+    const int64_t naux = c->naux, o = c->o, v = c->v, dim = c->dim;
+    const int par_thr = c->par_thr;
+
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(par_thr) if (par_thr > 1)
+#endif
+    for (int64_t p = 0; p < naux; p++) {
+        double *wp = c->w_naux + p * dim;
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, v, v, 1.0, y, v, c->b_vv + p * v * v, v, 0.0, wp, v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, -1.0, c->b_oo + p * o * o, o, y, v, 1.0, wp, v);
+    }
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(c->nthreads);
+
+    /* Transpose w_naux (naux, dim) -> w_t (dim, naux) for contiguous BLAS-3 pair dgemm. */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(c->nthreads) if (c->nthreads > 1)
+#endif
+    for (int64_t ia = 0; ia < dim; ia++) {
+        double *dst = c->w_t + ia * naux;
+        for (int64_t p = 0; p < naux; p++)
+            dst[p] = c->w_naux[p * dim + ia];
+    }
+}
+
+/* Compute exact doubles norm squared ||r_2||^2 for a normalized singles vector y at shift omega. */
+static double _adc2_r2_norm2(const _adc2_ctx *c, const double *y, double omega) {
+    const gdft_blas *bl = c->bl;
+    const int64_t naux = c->naux, o = c->o, v = c->v, vv = v * v;
+    const int par_thr = c->par_thr;
+    const int64_t npair = o * (o + 1) / 2;
+
+    _adc2_build_w(c, y);
+
+    double norm2 = 0.0;
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_thr) reduction(+ : norm2) if (par_thr > 1)
+#endif
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        double *u_ij = c->vv_scr + (int64_t)tid * 4 * vv;
+        double *u_ji = u_ij + vv;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t pidx = 0; pidx < npair; pidx++) {
+            int64_t i = 0, rem = pidx;
+            while (rem >= o - i) {
+                rem -= (o - i);
+                i++;
+            }
+            const int64_t j = i + rem;
+            const double *wi = c->w_t + i * v * naux;
+            const double *wj = c->w_t + j * v * naux;
+            const double *bi = c->b_ov_t + i * v * naux;
+            const double *bj = c->b_ov_t + j * v * naux;
+            const double eij = c->eps_o[i] + c->eps_o[j] + omega;
+
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, naux, 1.0, wi, naux, bj, naux, 0.0, u_ij, v);
+            if (i != j)
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, naux, 1.0, wj, naux, bi, naux, 0.0, u_ji, v);
+            else
+                memcpy(u_ji, u_ij, (size_t)vv * sizeof(double));
+
+            const double pair_w = (i == j) ? 1.0 : 2.0;
+            double acc = 0.0;
+            for (int64_t a = 0; a < v; a++) {
+                const double ea = c->eps_v[a];
+                for (int64_t b = 0; b < v; b++) {
+                    const double d = _safe_denom(ea + c->eps_v[b] - eij);
+                    const double u0 = u_ij[a * v + b];
+                    const double u1 = u_ij[b * v + a];
+                    const double u2 = u_ji[a * v + b];
+                    const double u3 = u_ji[b * v + a];
+                    const double inv_d2 = 1.0 / (d * d);
+                    if (!c->triplet) {
+                        /* Singlet: sum_ijab U_ijab * (2*U_ijab + 2*U_jiba - U_ijba - U_jiab) / d^2 */
+                        acc += u0 * (2.0 * u0 + 2.0 * u3 - u1 - u2) * inv_d2;
+                    } else {
+                        /* Triplet: sum_ijab U_ijab * (2*U_ijab - U_ijba - U_jiab) / d^2 */
+                        acc += u0 * (2.0 * u0 - u1 - u2) * inv_d2;
+                    }
+                }
+            }
+            norm2 += pair_w * acc;
+        }
+    }
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(c->nthreads);
+    return norm2;
+}
+
+/* Matrix-free exact strict ADC(2) doubles-folded matvec M_eff(omega) * X. */
+static int _adc2_eff_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    _adc2_ctx *c = (_adc2_ctx *)vctx;
+    const gdft_blas *bl = c->bl;
+    const int64_t naux = c->naux, o = c->o, v = c->v, dim = c->dim, vv = v * v;
+    const int par_thr = c->par_thr;
+    const int64_t npair = o * (o + 1) / 2;
+
+    if (nvec > c->max_nvec)
+        return -1;
+
+    /* 1. 0th + 1st order (CIS) part into ax. */
+    if (_adc2_cis_matvec(c, nvec, x, ax) != 0)
+        return -1;
+
+    /* 2. 2nd-order self-energies: s_oo * Y + Y * s_vv^T. */
+    for (int64_t iv = 0; iv < nvec; iv++) {
+        const double *yv = x + iv * dim;
+        double *ov = ax + iv * dim;
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, 1.0, c->s_oo, o, yv, v, 1.0, ov, v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, v, v, 1.0, yv, v, c->s_vv, v, 1.0, ov, v);
+    }
+
+    /* 3. Prepare jY (singlet) and S1(k, c) = sum_{P,j,b} B_ov(P, k, b) Y(j, b) B_ov(P, j, c). */
+    if (!c->triplet) {
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nvec, naux, dim, 1.0, x, dim, c->b_ov, dim, 0.0, c->cp_buf, naux);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nvec, dim, naux, 1.0, c->cp_buf, naux, c->b_ov, dim, 0.0, c->jy_buf, dim);
+    }
+    memset(c->ov_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_thr) if (par_thr > 1)
+#endif
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        double *loc_s1 = c->ov_thr + (int64_t)tid * nvec * dim;
+        double *by = c->by_buf + (int64_t)tid * o * o;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int64_t p = 0; p < naux; p++) {
+            const double *bov_p = c->b_ov + p * dim;
+            for (int64_t iv = 0; iv < nvec; iv++) {
+                const double *yv = x + iv * dim;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, o, v, 1.0, bov_p, v, yv, v, 0.0, by, o);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, 1.0, by, o, bov_p, v, 1.0, loc_s1 + iv * dim, v);
+            }
+        }
+    }
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(c->nthreads);
+    memset(c->s1_buf, 0, (size_t)(nvec * dim) * sizeof(double));
+    for (int t = 0; t < par_thr; t++) {
+        const double *loc = c->ov_thr + (int64_t)t * nvec * dim;
+        for (int64_t k = 0; k < nvec * dim; k++)
+            c->s1_buf[k] += loc[k];
+    }
+
+    /* 4. 2nd-order particle-hole M2_ph: compute K_ik(a,c) ONCE per (i<=k) pair for all nvec vectors! */
+    memset(c->ov_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
+    /* Reuse z_t as thread-local xkc_thr (size par_thr * nvec * dim <= par_thr * dim * naux if nvec <= naux). */
+    double *xkc_thr = (nvec <= naux) ? c->z_t : NULL;
+    if (xkc_thr)
+        memset(xkc_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
+    memset(c->xkc_buf, 0, (size_t)(nvec * dim) * sizeof(double));
+
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_thr) if (par_thr > 1)
+#endif
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        double *loc_ax = c->ov_thr + (int64_t)tid * nvec * dim;
+        double *loc_xkc = xkc_thr ? (xkc_thr + (int64_t)tid * nvec * dim) : NULL;
+        double *k_ik = c->vv_scr + (int64_t)tid * 4 * vv;
+        double *t_ik = k_ik + vv;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t pidx = 0; pidx < npair; pidx++) {
+            int64_t i = 0, rem = pidx;
+            while (rem >= o - i) {
+                rem -= (o - i);
+                i++;
+            }
+            const int64_t k = i + rem;
+            const double *bi = c->b_ov_t + i * v * naux;
+            const double *bk = c->b_ov_t + k * v * naux;
+            const double eik = c->eps_o[i] + c->eps_o[k];
+
+            /* k_ik(a, c) = (ia | kc) */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, naux, 1.0, bi, naux, bk, naux, 0.0, k_ik, v);
+
+            if (!c->triplet) {
+                /* t_ik(a, c) = tt[i, k, a, c] = (2*(ia|kc) - (ic|ka)) / (ei+ek-ea-ec) */
+                for (int64_t a = 0; a < v; a++) {
+                    const double ea = c->eps_v[a];
+                    for (int64_t b = 0; b < v; b++) {
+                        const double inv_d = -1.0 / (ea + c->eps_v[b] - eik);
+                        t_ik[a * v + b] = (2.0 * k_ik[a * v + b] - k_ik[b * v + a]) * inv_d;
+                    }
+                }
+            } else {
+                /* t_ik(a, c) = t2[k, i, a, c] = (ka|ic) / (ei+ek-ea-ec) = k_ik(c, a) / (ei+ek-ea-ec) */
+                for (int64_t a = 0; a < v; a++) {
+                    const double ea = c->eps_v[a];
+                    for (int64_t b = 0; b < v; b++) {
+                        const double inv_d = -1.0 / (ea + c->eps_v[b] - eik);
+                        t_ik[a * v + b] = k_ik[b * v + a] * inv_d;
+                    }
+                }
+            }
+
+            const double s_sgn = c->triplet ? 0.5 : -0.5;
+            for (int64_t iv = 0; iv < nvec; iv++) {
+                const double *yv = x + iv * dim;
+                const double *s1v = c->s1_buf + iv * dim;
+                double *oax = loc_ax + iv * dim;
+                double *oxk = loc_xkc ? (loc_xkc + iv * dim) : NULL;
+
+                /* Contract t_ik(a, c) with row k of jY and S1 -> row i of ax; and row i of Y -> row k of xkc. */
+                for (int64_t a = 0; a < v; a++) {
+                    double acc_ax = 0.0;
+                    const double *trow = t_ik + a * v;
+                    if (!c->triplet) {
+                        const double *jyk = c->jy_buf + iv * dim + k * v;
+                        const double *s1k = s1v + k * v;
+                        for (int64_t b = 0; b < v; b++)
+                            acc_ax += trow[b] * (jyk[b] - 0.5 * s1k[b]);
+                    } else {
+                        const double *s1k = s1v + k * v;
+                        for (int64_t b = 0; b < v; b++)
+                            acc_ax += 0.5 * trow[b] * s1k[b];
+                    }
+                    oax[i * v + a] += acc_ax;
+                }
+                if (oxk) {
+                    const double *yi = yv + i * v;
+                    for (int64_t b = 0; b < v; b++) {
+                        double acc_x = 0.0;
+                        for (int64_t a = 0; a < v; a++)
+                            acc_x += t_ik[a * v + b] * yi[a];
+                        oxk[k * v + b] += acc_x;
+                    }
+                }
+
+                if (i != k) {
+                    /* Transpose pair (k, i): t_ki(a, c) = t_ik(c, a)! */
+                    for (int64_t a = 0; a < v; a++) {
+                        double acc_ax = 0.0;
+                        if (!c->triplet) {
+                            const double *jyi = c->jy_buf + iv * dim + i * v;
+                            const double *s1i = s1v + i * v;
+                            for (int64_t b = 0; b < v; b++)
+                                acc_ax += t_ik[b * v + a] * (jyi[b] - 0.5 * s1i[b]);
+                        } else {
+                            const double *s1i = s1v + i * v;
+                            for (int64_t b = 0; b < v; b++)
+                                acc_ax += 0.5 * t_ik[b * v + a] * s1i[b];
+                        }
+                        oax[k * v + a] += acc_ax;
+                    }
+                    if (oxk) {
+                        const double *yk = yv + k * v;
+                        for (int64_t b = 0; b < v; b++) {
+                            double acc_x = 0.0;
+                            for (int64_t a = 0; a < v; a++)
+                                acc_x += t_ik[b * v + a] * yk[a];
+                            oxk[i * v + b] += acc_x;
+                        }
+                    }
+                }
+                (void)s_sgn;
+            }
+        }
+    }
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(c->nthreads);
+
+    for (int t = 0; t < par_thr; t++) {
+        const double *loc = c->ov_thr + (int64_t)t * nvec * dim;
+        for (int64_t k = 0; k < nvec * dim; k++)
+            ax[k] += loc[k];
+        if (xkc_thr) {
+            const double *lx = xkc_thr + (int64_t)t * nvec * dim;
+            for (int64_t k = 0; k < nvec * dim; k++)
+                c->xkc_buf[k] += lx[k];
+        }
+    }
+
+    /* Finish Xkc back-contractions into ax:
+     * Singlet: +sum_P B_ov(P, ia) * (sum_kc B_ov(P, kc) Xkc(kc)) - 0.5 * sum_{P,k,c} B_ov(P, k, a) Xkc(k, c) B_ov(P, i, c)
+     * Triplet: +0.5 * sum_{P,k,c} B_ov(P, k, a) Xkc(k, c) B_ov(P, i, c) */
+    if (!c->triplet) {
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nvec, naux, dim, 1.0, c->xkc_buf, dim, c->b_ov, dim, 0.0, c->cp_buf, naux);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nvec, dim, naux, 1.0, c->cp_buf, naux, c->b_ov, dim, 1.0, ax, dim);
+    }
+    const double x_wt = c->triplet ? 0.5 : -0.5;
+    memset(c->ov_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_thr) if (par_thr > 1)
+#endif
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        double *loc_ax = c->ov_thr + (int64_t)tid * nvec * dim;
+        double *by = c->by_buf + (int64_t)tid * o * o;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+        for (int64_t p = 0; p < naux; p++) {
+            const double *bov_p = c->b_ov + p * dim;
+            for (int64_t iv = 0; iv < nvec; iv++) {
+                const double *xkc = c->xkc_buf + iv * dim;
+                /* by(i, k) = sum_c B_ov(P, i, c) * Xkc(k, c) */
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, o, v, 1.0, bov_p, v, xkc, v, 0.0, by, o);
+                /* loc_ax(i, a) += x_wt * sum_k by(i, k) * B_ov(P, k, a) */
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, x_wt, by, o, bov_p, v, 1.0, loc_ax + iv * dim, v);
+            }
+        }
+    }
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(c->nthreads);
+    for (int t = 0; t < par_thr; t++) {
+        const double *loc = c->ov_thr + (int64_t)t * nvec * dim;
+        for (int64_t k = 0; k < nvec * dim; k++)
+            ax[k] += loc[k];
+    }
+
+    /* 5. Doubles-folded term: -M_12 (D_2 - omega)^-1 M_21 Y, one vector at a time with full BLAS-3. */
+    for (int64_t iv = 0; iv < nvec; iv++) {
+        const double *yv = x + iv * dim;
+        double *ov = ax + iv * dim;
+
+        _adc2_build_w(c, yv);
+        memset(c->z_t, 0, (size_t)(par_thr * dim * naux) * sizeof(double));
+
+        if (par_thr > 1 && bl->set_threads)
+            bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_thr) if (par_thr > 1)
+#endif
+        {
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            double *loc_z = c->z_t + (int64_t)tid * dim * naux;
+            double *u_ij = c->vv_scr + (int64_t)tid * 4 * vv;
+            double *u_ji = u_ij + vv;
+            double *rt_ij = u_ji + vv;
+            double *rt_ji = rt_ij + vv;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+            for (int64_t pidx = 0; pidx < npair; pidx++) {
+                int64_t i = 0, rem = pidx;
+                while (rem >= o - i) {
+                    rem -= (o - i);
+                    i++;
+                }
+                const int64_t j = i + rem;
+                const double *wi = c->w_t + i * v * naux;
+                const double *wj = c->w_t + j * v * naux;
+                const double *bi = c->b_ov_t + i * v * naux;
+                const double *bj = c->b_ov_t + j * v * naux;
+                const double eij = c->eps_o[i] + c->eps_o[j] + c->omega;
+
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, naux, 1.0, wi, naux, bj, naux, 0.0, u_ij, v);
+                if (i != j)
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, naux, 1.0, wj, naux, bi, naux, 0.0, u_ji, v);
+                else
+                    memcpy(u_ji, u_ij, (size_t)vv * sizeof(double));
+
+                if (!c->triplet) {
+                    for (int64_t a = 0; a < v; a++) {
+                        const double ea = c->eps_v[a];
+                        for (int64_t b = 0; b < v; b++) {
+                            const double inv_d = 1.0 / _safe_denom(ea + c->eps_v[b] - eij);
+                            const double u0 = u_ij[a * v + b];
+                            const double u1 = u_ij[b * v + a];
+                            const double u2 = u_ji[a * v + b];
+                            const double u3 = u_ji[b * v + a];
+                            rt_ij[a * v + b] = (2.0 * u0 + 2.0 * u3 - u1 - u2) * inv_d;
+                            if (i != j)
+                                rt_ji[a * v + b] = (2.0 * u2 + 2.0 * u1 - u3 - u0) * inv_d;
+                        }
+                    }
+                } else {
+                    for (int64_t a = 0; a < v; a++) {
+                        const double ea = c->eps_v[a];
+                        for (int64_t b = 0; b < v; b++) {
+                            const double inv_d = 1.0 / _safe_denom(ea + c->eps_v[b] - eij);
+                            const double u0 = u_ij[a * v + b];
+                            const double u1 = u_ij[b * v + a];
+                            const double u2 = u_ji[a * v + b];
+                            const double u3 = u_ji[b * v + a];
+                            rt_ij[a * v + b] = (2.0 * u0 - u1 - u2) * inv_d;
+                            if (i != j)
+                                rt_ji[a * v + b] = (2.0 * u2 - u3 - u0) * inv_d;
+                        }
+                    }
+                }
+
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, naux, v, 1.0, rt_ij, v, bj, naux, 1.0, loc_z + i * v * naux, naux);
+                if (i != j)
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, naux, v, 1.0, rt_ji, v, bi, naux, 1.0, loc_z + j * v * naux, naux);
+            }
+        }
+        if (par_thr > 1 && bl->set_threads)
+            bl->set_threads(c->nthreads);
+
+        /* Reduce z_t across threads and transpose (dim, naux) -> z_naux (naux, dim). */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(c->nthreads) if (c->nthreads > 1)
+#endif
+        for (int64_t p = 0; p < naux; p++) {
+            double *zp = c->z_naux + p * dim;
+            for (int64_t ia = 0; ia < dim; ia++) {
+                double acc = 0.0;
+                for (int t = 0; t < par_thr; t++)
+                    acc += c->z_t[((int64_t)t * dim + ia) * naux + p];
+                zp[ia] = acc;
+            }
+        }
+
+        /* Back-contract: ov(i, a) -= sum_{P,c} Z(P, i, c) B_vv(P, a, c) - sum_{P,k} B_oo(P, k, i) Z(P, k, a). */
+        memset(c->ov_thr, 0, (size_t)(par_thr * dim) * sizeof(double));
+        if (par_thr > 1 && bl->set_threads)
+            bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_thr) if (par_thr > 1)
+#endif
+        {
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            double *loc_ov = c->ov_thr + (int64_t)tid * dim;
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int64_t p = 0; p < naux; p++) {
+                const double *zp = c->z_naux + p * dim;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, v, v, -1.0, zp, v, c->b_vv + p * v * v, v, 1.0, loc_ov, v);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, o, 1.0, c->b_oo + p * o * o, o, zp, v, 1.0, loc_ov, v);
+            }
+        }
+        if (par_thr > 1 && bl->set_threads)
+            bl->set_threads(c->nthreads);
+
+        for (int t = 0; t < par_thr; t++) {
+            const double *loc = c->ov_thr + (int64_t)t * dim;
+            for (int64_t k = 0; k < dim; k++)
+                ov[k] += loc[k];
+        }
+    }
+    return 0;
+}
+
+int gdft_adc2_df(const void *blas, int64_t naux, int64_t n, int64_t nocc, int64_t nvirt,
+    int nthreads, const double *facs, const double *c_occ, const double *c_virt,
+    const double *eps_occ, const double *eps_virt, const double *dip_ao,
+    const gdft_adc2_cfg *cfg, double *exc_out, double *amps_out,
+    double *osc_out, double *tdip_out, double *r2_norm_out, int *conv_out) {
+    if (!blas || !facs || !c_occ || !c_virt || !eps_occ || !eps_virt || !cfg || !exc_out)
+        return -1;
+    if (naux <= 0 || n <= 0 || nocc <= 0 || nvirt <= 0 || cfg->nstates <= 0)
+        return -1;
+    const int frozen = cfg->frozen > 0 ? cfg->frozen : 0;
+    if (frozen >= nocc)
+        return -1;
+
+    const gdft_blas *bl = (const gdft_blas *)blas;
+    const int64_t o = nocc - frozen;
+    const int64_t v = nvirt;
+    const int64_t dim = o * v;
+    const int64_t nstates = cfg->nstates <= dim ? cfg->nstates : dim;
+    const int nth = nthreads > 0 ? nthreads : 1;
+    const int par_thr = (nth > 1) ? nth : 1;
+    const int maxit = cfg->max_cycle > 0 ? cfg->max_cycle : _ADC_DEFAULT_MAXIT;
+    const int max_macro = cfg->max_macro > 0 ? cfg->max_macro : _ADC_DEFAULT_MACRO;
+    const double conv_tol = cfg->conv_tol > 0.0 ? cfg->conv_tol : _ADC_DEFAULT_TOL;
+    const int64_t nblk = (nstates + 2 <= dim) ? (nstates + 2) : dim;
+    const int64_t max_nvec = (nblk * 2 < 16) ? 16 : nblk * 2;
+    const int64_t vv = v * v;
+
+    const gdft_mark am = gdft_arena_mark();
+    int status = 0;
+
+    /* Extract contiguous active occupied MO slice (n, o) if frozen > 0. */
+    double *c_act = NULL;
+    if (frozen > 0) {
+        c_act = gdft_take((size_t)(n * o) * sizeof(double));
+        if (!c_act) {
+            gdft_arena_free(am);
+            return -1;
+        }
+        for (int64_t mu = 0; mu < n; mu++)
+            memcpy(c_act + mu * o, c_occ + mu * nocc + frozen, (size_t)o * sizeof(double));
+    }
+    const double *co = c_act ? c_act : c_occ;
+    const double *eo = eps_occ + frozen;
+
+    /* Build MO 3-center DF factors B_oo, B_ov, B_vv. */
+    double *b_oo = gdft_take((size_t)(naux * o * o) * sizeof(double));
+    double *b_ov = gdft_take((size_t)(naux * dim) * sizeof(double));
+    double *b_vv = gdft_take((size_t)(naux * vv) * sizeof(double));
+    double *b_ov_t = gdft_take((size_t)(dim * naux) * sizeof(double));
+    double *s_oo = gdft_take_zeros((size_t)(o * o) * sizeof(double));
+    double *s_vv = gdft_take_zeros((size_t)vv * sizeof(double));
+    double *diag = gdft_take((size_t)dim * sizeof(double));
+    if (!b_oo || !b_ov || !b_vv || !b_ov_t || !s_oo || !s_vv || !diag) {
+        gdft_arena_free(am);
+        return -1;
+    }
+
+    if (gdft_mo_facs(bl, naux, n, o, v, nth, facs, co, c_virt, b_oo, b_ov, b_vv) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
+
+    /* Transpose b_ov (naux, dim) -> b_ov_t (dim, naux). */
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1)
+#endif
+    for (int64_t ia = 0; ia < dim; ia++) {
+        double *dst = b_ov_t + ia * naux;
+        for (int64_t p = 0; p < naux; p++)
+            dst[p] = b_ov[p * dim + ia];
+    }
+
+    /* Allocate all matvec scratch ONCE from arena (zero hot-path malloc). */
+    _adc2_ctx ctx = { 0 };
+    ctx.bl = bl;
+    ctx.naux = naux;
+    ctx.o = o;
+    ctx.v = v;
+    ctx.dim = dim;
+    ctx.triplet = cfg->triplet ? 1 : 0;
+    ctx.nthreads = nth;
+    ctx.par_thr = par_thr;
+    ctx.eps_o = eo;
+    ctx.eps_v = eps_virt;
+    ctx.b_oo = b_oo;
+    ctx.b_ov = b_ov;
+    ctx.b_vv = b_vv;
+    ctx.b_ov_t = b_ov_t;
+    ctx.s_oo = s_oo;
+    ctx.s_vv = s_vv;
+    ctx.max_nvec = max_nvec;
+    ctx.cp_buf = gdft_take((size_t)(max_nvec * naux) * sizeof(double));
+    ctx.jy_buf = gdft_take((size_t)(max_nvec * dim) * sizeof(double));
+    ctx.s1_buf = gdft_take((size_t)(max_nvec * dim) * sizeof(double));
+    ctx.xkc_buf = gdft_take((size_t)(max_nvec * dim) * sizeof(double));
+    ctx.by_buf = gdft_take((size_t)(par_thr * o * o) * sizeof(double));
+    ctx.w_naux = gdft_take((size_t)(naux * dim) * sizeof(double));
+    ctx.w_t = gdft_take((size_t)(dim * naux) * sizeof(double));
+    ctx.z_t = gdft_take((size_t)(par_thr * dim * naux) * sizeof(double));
+    ctx.z_naux = gdft_take((size_t)(naux * dim) * sizeof(double));
+    ctx.vv_scr = gdft_take((size_t)(par_thr * 4 * vv) * sizeof(double));
+    ctx.ov_thr = gdft_take((size_t)(par_thr * max_nvec * dim) * sizeof(double));
+    double *soo_thr = gdft_take_zeros((size_t)(par_thr * o * o) * sizeof(double));
+    double *svv_thr = gdft_take_zeros((size_t)(par_thr * vv) * sizeof(double));
+    if (!ctx.cp_buf || !ctx.jy_buf || !ctx.s1_buf || !ctx.xkc_buf || !ctx.by_buf ||
+        !ctx.w_naux || !ctx.w_t || !ctx.z_t || !ctx.z_naux || !ctx.vv_scr ||
+        !ctx.ov_thr || !soo_thr || !svv_thr) {
+        gdft_arena_free(am);
+        return -1;
+    }
+
+    /* Precompute 2nd-order self-energies s_oo and s_vv in O(N_aux O^2 V^2) without O^2 V^2 RAM. */
+    const int64_t npair = o * (o + 1) / 2;
+    memset(ctx.z_t, 0, (size_t)(par_thr * dim * naux) * sizeof(double));
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(1);
+#ifdef _OPENMP
+#pragma omp parallel num_threads(par_thr) if (par_thr > 1)
+#endif
+    {
+        int tid = 0;
+#ifdef _OPENMP
+        tid = omp_get_thread_num();
+#endif
+        double *l_svv = svv_thr + (int64_t)tid * vv;
+        double *l_z = ctx.z_t + (int64_t)tid * dim * naux;
+        double *k_ij = ctx.vv_scr + (int64_t)tid * 4 * vv;
+        double *tt_ij = k_ij + vv;
+#ifdef _OPENMP
+#pragma omp for schedule(dynamic, 1)
+#endif
+        for (int64_t pidx = 0; pidx < npair; pidx++) {
+            int64_t i = 0, rem = pidx;
+            while (rem >= o - i) {
+                rem -= (o - i);
+                i++;
+            }
+            const int64_t j = i + rem;
+            const double *bi = b_ov_t + i * v * naux;
+            const double *bj = b_ov_t + j * v * naux;
+            const double eij = eo[i] + eo[j];
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, naux, 1.0, bi, naux, bj, naux, 0.0, k_ij, v);
+            for (int64_t a = 0; a < v; a++) {
+                const double ea = eps_virt[a];
+                for (int64_t b = 0; b < v; b++) {
+                    const double inv_d = -1.0 / (ea + eps_virt[b] - eij);
+                    tt_ij[a * v + b] = (2.0 * k_ij[a * v + b] - k_ij[b * v + a]) * inv_d;
+                }
+            }
+            /* s_vv(a, b) -= 0.5 * sum_c [tt_ij(a, c) * k_ij(b, c) + (i!=j ? tt_ij(c, a) * k_ij(c, b) : 0)] */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, v, -0.5, tt_ij, v, k_ij, v, 1.0, l_svv, v);
+            if (i != j)
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, v, -0.5, tt_ij, v, k_ij, v, 1.0, l_svv, v);
+            /* Accumulate T_t(i, a, P) += sum_b tt_ij(a, b) * B_ov_t(j, b, P) for s_oo in O(O^2 V^2 N_aux). */
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, naux, v, 1.0, tt_ij, v, bj, naux, 1.0, l_z + i * v * naux, naux);
+            if (i != j)
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, naux, v, 1.0, tt_ij, v, bi, naux, 1.0, l_z + j * v * naux, naux);
+        }
+    }
+    if (par_thr > 1 && bl->set_threads)
+        bl->set_threads(nth);
+
+    /* Reduce thread-local T_t into ctx.w_t and form s_oo(i, l) = -0.5 * (T_t @ B_ov_t^T + sym). */
+    for (int64_t e = 0; e < dim * naux; e++) {
+        double acc = 0.0;
+        for (int t = 0; t < par_thr; t++)
+            acc += ctx.z_t[(int64_t)t * dim * naux + e];
+        ctx.w_t[e] = acc;
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, o, v * naux, -0.5, ctx.w_t, v * naux, b_ov_t, v * naux, 0.0, s_oo, o);
+    for (int64_t i = 0; i < o; i++) {
+        s_oo[i * o + i] *= 2.0;
+        for (int64_t l = i + 1; l < o; l++) {
+            const double sym = s_oo[i * o + l] + s_oo[l * o + i];
+            s_oo[i * o + l] = sym;
+            s_oo[l * o + i] = sym;
+        }
+    }
+    for (int t = 0; t < par_thr; t++)
+        for (int64_t e = 0; e < vv; e++)
+            s_vv[e] += svv_thr[(int64_t)t * vv + e];
+    for (int64_t a = 0; a < v; a++) {
+        s_vv[a * v + a] *= 2.0;
+        for (int64_t b = a + 1; b < v; b++) {
+            const double sym = s_vv[a * v + b] + s_vv[b * v + a];
+            s_vv[a * v + b] = sym;
+            s_vv[b * v + a] = sym;
+        }
+    }
+
+    /* Approximate diagonal for Davidson preconditioner: eps_a - eps_i + s_oo[i,i] + s_vv[a,a]. */
+    for (int64_t i = 0; i < o; i++)
+        for (int64_t a = 0; a < v; a++)
+            diag[i * v + a] = (eps_virt[a] - eo[i]) + s_oo[i * o + i] + s_vv[a * v + a];
+
+    /* Step 1: Solve CIS/ADC(1) via gdft_krylov_davidson for initial guesses. */
+    double *evals = gdft_take((size_t)nblk * sizeof(double));
+    double *evecs = gdft_take((size_t)(nblk * dim) * sizeof(double));
+    double *init_g = gdft_take_zeros((size_t)(nblk * dim) * sizeof(double));
+    int8_t *used = gdft_take_zeros((size_t)dim);
+    if (!evals || !evecs || !init_g || !used) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    for (int64_t k = 0; k < nblk; k++) {
+        int64_t best = -1;
+        for (int64_t e = 0; e < dim; e++)
+            if (!used[e] && (best < 0 || diag[e] < diag[best]))
+                best = e;
+        if (best >= 0) {
+            used[best] = 1;
+            init_g[k * dim + best] = 1.0;
+        }
+    }
+
+    int64_t maxsub = nblk * 12;
+    if (maxsub > dim)
+        maxsub = dim;
+    if (maxsub < nblk)
+        maxsub = nblk;
+
+    gdft_dav_cfg dcfg = {
+        .nroots = nblk,
+        .ntrack = nblk,
+        .maxsub = maxsub,
+        .maxit = maxit,
+        .tol = 1e-4,
+        .precond_flr = _ADC_PRECOND_FLR,
+        .orth_tol = _ADC_ORTH_TOL,
+        .probe_tol = 0.0,
+        .use_max_norm = 0,
+        .nthreads = nth,
+        .on_iter = NULL,
+        .on_iter_ctx = NULL,
+    };
+    int nconv_cis = 0;
+    status = gdft_krylov_davidson(bl, dim, _adc2_cis_matvec, &ctx, diag, init_g, nblk, &dcfg, evals, evecs, NULL, &nconv_cis);
+    if (status != 0) {
+        gdft_arena_free(am);
+        return status;
+    }
+
+    /* Step 2: Block Davidson at average CIS energy to get accurate ordering and warm-start vectors. */
+    double w_avg = 0.0;
+    for (int64_t k = 0; k < nstates; k++)
+        w_avg += evals[k];
+    w_avg /= (double)nstates;
+    ctx.omega = w_avg;
+    dcfg.tol = (conv_tol * 100.0 < 1e-4) ? 1e-4 : conv_tol * 100.0;
+    memcpy(init_g, evecs, (size_t)(nblk * dim) * sizeof(double));
+    int nconv_blk = 0;
+    status = gdft_krylov_davidson(bl, dim, _adc2_eff_matvec, &ctx, diag, init_g, nblk, &dcfg, evals, evecs, NULL, &nconv_blk);
+    if (status != 0) {
+        gdft_arena_free(am);
+        return status;
+    }
+
+    /* Step 3: Exact Newton-accelerated self-consistent omega refinement per root. */
+    double *cur_evals = gdft_take((size_t)nblk * sizeof(double));
+    double *cur_evecs = gdft_take((size_t)(nblk * dim) * sizeof(double));
+    double *final_vecs = gdft_take((size_t)(nstates * dim) * sizeof(double));
+    double *final_r2 = gdft_take_zeros((size_t)nstates * sizeof(double));
+    if (!cur_evals || !cur_evecs || !final_vecs || !final_r2) {
+        gdft_arena_free(am);
+        return -1;
+    }
+
+    int all_conv = 1;
+    for (int64_t k = 0; k < nstates; k++) {
+        /* If root k is degenerate with root k-1, reuse converged omega and vector directly! */
+        if (k > 0 && fabs(evals[k] - evals[k - 1]) < _ADC_DEG_TOL &&
+            fabs(cur_evals[k] - exc_out[k - 1]) < conv_tol * 10.0) {
+            exc_out[k] = cur_evals[k];
+            memcpy(final_vecs + k * dim, cur_evecs + k * dim, (size_t)dim * sizeof(double));
+            final_r2[k] = _adc2_r2_norm2(&ctx, final_vecs + k * dim, exc_out[k]);
+            continue;
+        }
+
+        double wk = evals[k];
+        const int64_t k_roots = (k + 1 <= nblk) ? (k + 1) : nblk;
+        int64_t k_sub = k_roots * 12;
+        if (k_sub > dim)
+            k_sub = dim;
+        if (k_sub < nblk)
+            k_sub = nblk;
+
+        int root_conv = 0;
+        double r2n = 0.0;
+        memcpy(init_g, evecs, (size_t)(k_roots * dim) * sizeof(double));
+
+        for (int mac = 0; mac < max_macro; mac++) {
+            ctx.omega = wk;
+            gdft_dav_cfg rcfg = {
+                .nroots = k_roots,
+                .ntrack = k_roots,
+                .maxsub = k_sub,
+                .maxit = maxit,
+                .tol = conv_tol,
+                .precond_flr = _ADC_PRECOND_FLR,
+                .orth_tol = _ADC_ORTH_TOL,
+                .probe_tol = 0.0,
+                .use_max_norm = 0,
+                .nthreads = nth,
+                .on_iter = NULL,
+                .on_iter_ctx = NULL,
+            };
+            int ncv = 0;
+            status = gdft_krylov_davidson(bl, dim, _adc2_eff_matvec, &ctx, diag, init_g, k_roots, &rcfg,
+                cur_evals, cur_evecs, NULL, &ncv);
+            if (status != 0)
+                break;
+
+            /* Warm-start next Newton step with converged Ritz vectors. */
+            memcpy(init_g, cur_evecs, (size_t)(k_roots * dim) * sizeof(double));
+            const double lam = cur_evals[k];
+            const double dw = lam - wk;
+            r2n = _adc2_r2_norm2(&ctx, cur_evecs + k * dim, wk);
+            if (fabs(dw) <= conv_tol) {
+                wk = lam;
+                root_conv = (ncv >= k_roots) ? 1 : 0;
+                break;
+            }
+            double step = dw / (1.0 + r2n);
+            if (step > _ADC_STEP_CAP)
+                step = _ADC_STEP_CAP;
+            else if (step < -_ADC_STEP_CAP)
+                step = -_ADC_STEP_CAP;
+            wk += step;
+        }
+        if (status != 0) {
+            gdft_arena_free(am);
+            return status;
+        }
+        if (!root_conv)
+            all_conv = 0;
+        exc_out[k] = wk;
+        memcpy(final_vecs + k * dim, cur_evecs + k * dim, (size_t)dim * sizeof(double));
+        final_r2[k] = r2n;
+    }
+
+    if (amps_out)
+        memcpy(amps_out, final_vecs, (size_t)(nstates * dim) * sizeof(double));
+    if (r2_norm_out)
+        memcpy(r2_norm_out, final_r2, (size_t)nstates * sizeof(double));
+    if (conv_out)
+        *conv_out = all_conv;
+
+    /* Optional 1st-order transition dipoles and oscillator strengths (normalized by 1/sqrt(1 + ||r2||^2)). */
+    if (osc_out || tdip_out) {
+        double *td = tdip_out ? tdip_out : gdft_take_zeros((size_t)(3 * nstates) * sizeof(double));
+        if (td && dip_ao && !ctx.triplet) {
+            if (gdft_exg_tmom(bl, n, o, v, nstates, nth, co, c_virt, dip_ao, 0, final_vecs, M_SQRT2, td) == 0) {
+                for (int64_t k = 0; k < nstates; k++) {
+                    const double scl = 1.0 / sqrt(1.0 + final_r2[k]);
+                    td[3 * k + 0] *= scl;
+                    td[3 * k + 1] *= scl;
+                    td[3 * k + 2] *= scl;
+                    if (osc_out) {
+                        const double d2 = td[3 * k + 0] * td[3 * k + 0] + td[3 * k + 1] * td[3 * k + 1] + td[3 * k + 2] * td[3 * k + 2];
+                        osc_out[k] = (2.0 / 3.0) * exc_out[k] * d2;
+                    }
+                }
+            }
+        } else {
+            if (tdip_out)
+                memset(tdip_out, 0, (size_t)(3 * nstates) * sizeof(double));
+            if (osc_out)
+                memset(osc_out, 0, (size_t)nstates * sizeof(double));
+        }
+    }
+
+    gdft_arena_free(am);
+    return 0;
+}

@@ -467,6 +467,125 @@ void gdft_dav_gather(int64_t cnt, int64_t sub_dim, int64_t full_dim, const int64
  */
 int gdft_td_ris_run(const gdft_job *job, int paired, gdft_res *res);
 
+/**
+ * @brief Configuration for matrix-free density-fitted strict ADC(2) excitation energies.
+ */
+typedef struct {
+    int nstates;     /**< Number of excited states to compute (> 0). */
+    int triplet;     /**< 0 for closed-shell singlet states; non-zero for triplet states. */
+    int frozen;      /**< Number of frozen core occupied orbitals (>= 0). */
+    int max_cycle;   /**< Maximum Davidson iterations per macro step (<= 0 uses 80). */
+    int max_macro;   /**< Maximum Newton-accelerated omega iterations per root (<= 0 uses 12). */
+    double conv_tol; /**< Residual and self-consistent omega convergence tolerance in Hartree (<= 0 uses 1e-6). */
+} gdft_adc2_cfg;
+
+/**
+ * @brief Compute matrix-free density-fitted strict EE-ADC(2) excitation energies and singles amplitudes.
+ *
+ * Solves the exact Löwdin doubles-folded effective Hamiltonian @f$ M_{\text{eff}}(\omega) r_1 = \omega r_1 @f$
+ * via unified `gdft_krylov_davidson` with exact Newton @f$ \omega @f$-updates, using 3-center DF factors
+ * `facs` and BLAS-3 contractions without allocating @f$ O^2 V^2 @f$ tensors.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
+ * @param[in] naux Number of auxiliary density-fitting modes.
+ * @param[in] n Number of AO basis functions.
+ * @param[in] nocc Total number of occupied MOs (including frozen core).
+ * @param[in] nvirt Number of virtual MOs.
+ * @param[in] nthreads Number of OpenMP worker threads.
+ * @param[in] facs AO 3-center DF factors @f$ B^P_{\mu\nu} @f$, shape `(naux, n, n)`.
+ * @param[in] c_occ Occupied MO coefficients, shape `(n, nocc)` row-major.
+ * @param[in] c_virt Virtual MO coefficients, shape `(n, nvirt)` row-major.
+ * @param[in] eps_occ Occupied MO energies in Hartree, length `nocc`.
+ * @param[in] eps_virt Virtual MO energies in Hartree, length `nvirt`.
+ * @param[in] dip_ao Optional AO dipole integrals @f$ \langle \mu | \mathbf{r} | \nu \rangle @f$, shape `(3, n, n)`, or `NULL`.
+ * @param[in] cfg ADC(2) solver configuration.
+ * @param[out] exc_out Converged excitation energies in Hartree, length `cfg->nstates`.
+ * @param[out] amps_out Optional normalized singles amplitudes @f$ r_1 @f$, shape `(cfg->nstates, (nocc - frozen) * nvirt)`, or `NULL`.
+ * @param[out] osc_out Optional oscillator strengths, length `cfg->nstates`, or `NULL`.
+ * @param[out] tdip_out Optional transition dipole moments in atomic units, shape `(cfg->nstates, 3)`, or `NULL`.
+ * @param[out] r2_norm_out Optional doubles norm squared @f$ \|r_2\|^2 @f$ per root, length `cfg->nstates`, or `NULL`.
+ * @param[out] conv_out Optional convergence flag (1 if all roots converged, 0 otherwise), or `NULL`.
+ * @return 0 on success, or non-zero on invalid input or solver failure.
+ */
+int gdft_adc2_df(const void *blas, int64_t naux, int64_t n, int64_t nocc, int64_t nvirt,
+    int nthreads, const double *facs, const double *c_occ, const double *c_virt,
+    const double *eps_occ, const double *eps_virt, const double *dip_ao,
+    const gdft_adc2_cfg *cfg, double *exc_out, double *amps_out,
+    double *osc_out, double *tdip_out, double *r2_norm_out, int *conv_out);
+
+/**
+ * @brief Spin-orbit coupling operator approximation mode.
+ */
+typedef enum {
+    GDFT_SOC_BP1E = 0, /**< Pure 1-electron Breit-Pauli nuclear spin-orbit operator (`int1e_prinvxp`). */
+    GDFT_SOC_ZEFF = 1, /**< Effective nuclear charge (Koseki) 1-electron spin-orbit operator. */
+    GDFT_SOC_SOMF = 2  /**< Breit-Pauli 1-electron plus 1-center atomic mean-field 2-electron SOMF-1X operator. */
+} gdft_soc_mode;
+
+/**
+ * @brief Compute AO-basis Breit-Pauli, effective-charge, or SOMF-1X spin-orbit integrals.
+ *
+ * Evaluates the real antisymmetric spin-orbit integral matrices @f$ W_{\alpha,\mu\nu} @f$
+ * (@f$ \alpha \in \{x, y, z\} @f$) in Hartree including the @f$ \alpha_{\text{FS}}^2 / 2 @f$ prefactor,
+ * such that the Hermitian spin-orbit spatial operator is @f$ h^{\text{SO}}_\alpha = i W_\alpha @f$.
+ * @param[in] job Job descriptor carrying geometry, basis, `gdft_cint` (`prinvxp`), and thread count.
+ * @param[in] dm_ao Optional total SCF AO density matrix `P`, shape `(n, n)`, used by `GDFT_SOC_SOMF`.
+ * @param[in] mode Spin-orbit operator mode (`GDFT_SOC_BP1E`, `GDFT_SOC_ZEFF`, or `GDFT_SOC_SOMF`).
+ * @param[in] fn_p1vxp1 Optional `libcint` function address for `int2e_p1vxp1_sph` / `int2e_p1vxp1_cart` (0 falls back to Boettger screening).
+ * @param[out] h_so_xyz Output real antisymmetric AO spin-orbit matrices, shape `(3, n, n)`.
+ * @return 0 on success, or non-zero on error.
+ */
+int gdft_soc_ao_ints(const gdft_job *job, const double *dm_ao, gdft_soc_mode mode, int64_t fn_p1vxp1, double *h_so_xyz);
+
+/**
+ * @brief Compute complex singlet-triplet spin-orbit coupling matrix elements and RMS SOC.
+ *
+ * Evaluates @f$ \langle S_I | \hat{H}_{\text{SO}} | T_J(m_s) \rangle @f$ for @f$ m_s \in \{-1, 0, +1\} @f$
+ * in Hartree and root-mean-square SOC @f$ \sqrt{\sum_{m_s} |\langle S_I | \hat{H}_{\text{SO}} | T_J(m_s) \rangle|^2} @f$
+ * in @f$ \text{cm}^{-1} @f$ between TDA, RPA/TDDFT, or ADC(2) singlet and triplet states.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table.
+ * @param[in] n Number of AO basis functions.
+ * @param[in] nocc Number of active occupied MOs matching the amplitude dimension.
+ * @param[in] nvirt Number of virtual MOs matching the amplitude dimension.
+ * @param[in] n_sing Number of excited singlet states (>= 0).
+ * @param[in] n_trip Number of excited triplet states (> 0).
+ * @param[in] include_s0 Non-zero to prepend ground state @f$ S_0 @f$ as row 0 (total rows `n_sing + 1`).
+ * @param[in] nthreads Number of OpenMP worker threads.
+ * @param[in] c_occ Active occupied MO coefficients, shape `(n, nocc)`.
+ * @param[in] c_virt Virtual MO coefficients, shape `(n, nvirt)`.
+ * @param[in] h_so_xyz AO spin-orbit matrices @f$ W_\alpha @f$ from `gdft_soc_ao_ints`, shape `(3, n, n)`.
+ * @param[in] x_sing Singlet excitation amplitudes @f$ X^S @f$, shape `(n_sing, nocc * nvirt)` (may be `NULL` if `n_sing == 0`).
+ * @param[in] y_sing Optional singlet de-excitation amplitudes @f$ Y^S @f$ (RPA), shape `(n_sing, nocc * nvirt)`, or `NULL`.
+ * @param[in] x_trip Triplet excitation amplitudes @f$ X^T @f$, shape `(n_trip, nocc * nvirt)`.
+ * @param[in] y_trip Optional triplet de-excitation amplitudes @f$ Y^T @f$ (RPA), shape `(n_trip, nocc * nvirt)`, or `NULL`.
+ * @param[out] soc_re Real parts of @f$ \langle S_I | \hat{H}_{\text{SO}} | T_J(m_s) \rangle @f$ in Hartree, shape `(n_rows, n_trip, 3)` (`m_s = -1, 0, +1`).
+ * @param[out] soc_im Imaginary parts in Hartree, shape `(n_rows, n_trip, 3)` (`m_s = -1, 0, +1`).
+ * @param[out] soc_rms_cm Root-mean-square SOC in @f$ \text{cm}^{-1} @f$, shape `(n_rows, n_trip)`.
+ * @return 0 on success, or non-zero on error.
+ */
+int gdft_soc_st(const void *blas, int64_t n, int64_t nocc, int64_t nvirt,
+    int64_t n_sing, int64_t n_trip, int include_s0, int nthreads,
+    const double *c_occ, const double *c_virt, const double *h_so_xyz,
+    const double *x_sing, const double *y_sing,
+    const double *x_trip, const double *y_trip,
+    double *soc_re, double *soc_im, double *soc_rms_cm);
+
+/**
+ * @brief Solve closed-shell TDA or RPA/TDDFT roots and return excitation energies and `(X, Y)` amplitudes.
+ * @param[in] job Job descriptor carrying molecule, basis, functional, `gdft_blas`, and `gdft_cint`.
+ * @param[in] nstates Number of excited states requested (> 0).
+ * @param[in] triplet 0 for singlet states; non-zero for triplet states.
+ * @param[in] paired 0 for TDA (`X` only); non-zero for full RPA/TDDFT (`X` and `Y`).
+ * @param[in] frozen Number of frozen core occupied orbitals (>= 0).
+ * @param[out] exc_out Excitation energies in Hartree, length `nstates`.
+ * @param[out] x_out Excitation amplitudes @f$ X @f$, shape `(nstates, (nocc - frozen) * nvirt)`.
+ * @param[out] y_out Optional de-excitation amplitudes @f$ Y @f$ (RPA), shape `(nstates, (nocc - frozen) * nvirt)`, or `NULL`.
+ * @param[out] c_mo_out Optional converged MO coefficients in AO basis, shape `(n, nmo)` row-major, or `NULL`.
+ * @param[out] n_out Optional actual number of solved roots, or `NULL`.
+ * @return 0 on success, or non-zero on error.
+ */
+int gdft_td_xy_run(const gdft_job *job, int nstates, int triplet, int paired, int frozen,
+    double *exc_out, double *x_out, double *y_out, double *c_mo_out, int *n_out);
+
 #ifdef __cplusplus
 }
 #endif
