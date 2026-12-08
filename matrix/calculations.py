@@ -4612,3 +4612,473 @@ def calc_qcschema_roundtrip(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any
         "success": bool(out["success"]),
         "natm_rt": int(reloaded.natm),
     }
+
+
+def _opt_freq_dft(mol: gdft.Mole, spec: MoleculeSpec, xc: str) -> dict[str, Any]:
+    """Run DFT geometry optimization followed by analytic harmonic frequency analysis."""
+    mf = _make_mf(mol, xc)
+    opt = gdft.geomopt.Optimizer(mf, max_steps=40).run()
+    mol_eq = opt.mol_eq
+    assert mol_eq is not None
+    mf_eq = _make_mf(mol_eq, xc).run()
+    h = mf_eq.Hessian()
+    h.kernel()
+    out = _freq_metrics(h)
+    out.update(
+        {
+            "opt_converged": bool(opt.converged),
+            "nsteps": int(opt.nsteps),
+            "grad_max": float(opt.grad_max),
+        }
+    )
+    return out
+
+
+@register_calc(
+    "opt_freq_pbe",
+    category="opt",
+    tags=("g16_workflow",),
+    applies=lambda m: m.natm >= 2 and m.natm <= 16 and "pbc" not in m.tags,
+    cost_rank=62,
+)
+def calc_opt_freq_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Compound PBE geometry optimization, harmonic frequencies, and thermochemistry."""
+    return _opt_freq_dft(mol, spec, "pbe")
+
+
+@register_calc(
+    "opt_freq_r2scan",
+    category="opt",
+    tags=("g16_workflow",),
+    applies=lambda m: m.natm >= 2 and m.natm <= 16 and "pbc" not in m.tags,
+    cost_rank=66,
+)
+def calc_opt_freq_r2scan(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Compound meta-GGA r2SCAN geometry optimization and harmonic frequencies."""
+    return _opt_freq_dft(mol, spec, "r2scan")
+
+
+@register_calc(
+    "opt_freq_pcm_b3lyp",
+    category="solv",
+    tags=("g16_workflow", "solv"),
+    applies=lambda m: m.natm >= 2 and m.natm <= 16 and "pbc" not in m.tags,
+    cost_rank=68,
+)
+def calc_opt_freq_pcm_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """IEF-PCM water-solvated B3LYP geometry optimization and harmonic frequencies."""
+    mf = gdft.solvent.PCM(_make_mf(mol, "b3lyp"), solvent="water")
+    opt = gdft.geomopt.Optimizer(mf, max_steps=40).run()
+    mol_eq = opt.mol_eq
+    assert mol_eq is not None
+    mf_eq = gdft.solvent.PCM(_make_mf(mol_eq, "b3lyp"), solvent="water").run()
+    h = mf_eq.Hessian()
+    h.kernel()
+    out = _freq_metrics(h)
+    out.update(
+        {
+            "opt_converged": bool(opt.converged),
+            "nsteps": int(opt.nsteps),
+            "grad_max": float(opt.grad_max),
+        }
+    )
+    return out
+
+
+@register_calc(
+    "ts_freq_b3lyp",
+    category="ts",
+    tags=("g16_workflow",),
+    applies=lambda m: (
+        m.natm >= 3 and m.natm <= 16 and "ts_guess" in m.tags and "pbc" not in m.tags
+    ),
+    cost_rank=68,
+)
+def calc_ts_freq_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Transition-state search with initial analytic Hessian followed by frequency check."""
+    mf = _make_mf(mol, "b3lyp")
+    opt = gdft.geomopt.Optimizer(mf, ts=True, calcfc=1, max_steps=40).run()
+    mol_ts = opt.mol_eq
+    assert mol_ts is not None
+    mf_ts = _make_mf(mol_ts, "b3lyp").run()
+    h = mf_ts.Hessian()
+    h.kernel()
+    out = _freq_metrics(h)
+    out.update(
+        {
+            "opt_converged": bool(opt.converged),
+            "nsteps": int(opt.nsteps),
+            "grad_max": float(opt.grad_max),
+        }
+    )
+    return out
+
+
+@register_calc(
+    "stab_opt_b3lyp",
+    category="prop",
+    tags=("g16_workflow",),
+    applies=lambda m: m.natm <= 12 and "pbc" not in m.tags and "ecp" not in m.tags,
+    cost_rank=36,
+)
+def calc_stab_opt_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """B3LYP wavefunction stability check with broken-symmetry orbital re-optimization."""
+    mf = gdft.dft.UKS(mol, xc="b3lyp").run()
+    e_before = float(mf.e_tot)
+    status, eig_min = mf.stability(opt=True)
+    e_after = float(mf.e_tot)
+    return {
+        "energy_ha": e_after,
+        "e_before_ha": e_before,
+        "e_drop_ha": float(e_before - e_after),
+        "converged": bool(mf.converged),
+        "stable": status == 0,
+        "stab_status": int(status),
+        "eig_min": float(eig_min),
+    }
+
+
+@register_calc(
+    "td_opt_b3lyp",
+    category="td",
+    tags=("g16_workflow",),
+    applies=lambda m: (
+        m.spin == 0 and m.natm >= 2 and m.natm <= 14 and "pbc" not in m.tags
+    ),
+    cost_rank=64,
+)
+def calc_td_opt_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Excited-state S1 geometry optimization and vertical TD-DFT emission at B3LYP."""
+    mf = _make_mf(mol, "b3lyp")
+    opt = gdft.geomopt.Optimizer(mf, root=1, max_steps=25).run()
+    mol_eq = opt.mol_eq
+    assert mol_eq is not None
+    mf_eq = _make_mf(mol_eq, "b3lyp").run()
+    td = gdft.tdscf.TDDFT(mf_eq, nstates=3).run()
+    e_exc = np.asarray(td.e, dtype=np.float64)
+    return {
+        "energy_ha": float(opt.e_tot),
+        "opt_converged": bool(opt.converged),
+        "nsteps": int(opt.nsteps),
+        "grad_max": float(opt.grad_max),
+        "s1_exc_ha": float(e_exc[0]) if len(e_exc) > 0 else 0.0,
+    }
+
+
+@register_calc(
+    "nmr_pcm_b3lyp",
+    category="solv",
+    tags=("g16_workflow", "solv"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=42,
+)
+def calc_nmr_pcm_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Water-solvated IEF-PCM GIAO-NMR isotropic magnetic shieldings at B3LYP."""
+    mf = gdft.solvent.PCM(_make_mf(mol, "b3lyp"), solvent="water").run()
+    iso = gdft.prop.NMR(mf).kernel()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nmr_iso_mean": float(np.mean(iso)) if len(iso) else None,
+        "nmr_iso_span": float(np.max(iso) - np.min(iso)) if len(iso) else 0.0,
+    }
+
+
+@register_calc(
+    "vpt2_anharm_b3lyp",
+    category="spec",
+    tags=("g16_workflow", "spec"),
+    applies=lambda m: (
+        m.spin == 0
+        and m.natm >= 2
+        and m.natm <= 10
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=70,
+)
+def calc_vpt2_anharm_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """In-memory anharmonic VPT2 vibrational frequencies and ZPE at B3LYP."""
+    import re as _re
+
+    job = gdft.g16.G16Job.from_mol(mol, method="b3lyp", freq_anharm=True)
+    res = job.run()
+    anharm = [
+        float(m.group(1))
+        for m in _re.finditer(r"Anharm\s*=\s*([+-]?\d+(?:\.\d+)?)", res.log)
+    ]
+    zpe_m = _re.search(
+        r"Anharmonic Zero-Point Energy\s*=\s*([+-]?\d+(?:\.\d+)?)", res.log
+    )
+    return {
+        "energy_ha": float(res.e_tot),
+        "converged": bool(res.converged),
+        "n_anharm": len(anharm),
+        "anharm_max_cm": float(max(anharm)) if anharm else 0.0,
+        "anharm_zpe_cm": float(zpe_m.group(1)) if zpe_m else 0.0,
+    }
+
+
+@register_calc(
+    "optrot_b3lyp",
+    category="spec",
+    tags=("g16_workflow", "chiroptical"),
+    applies=lambda m: (
+        m.spin == 0
+        and m.natm >= 4
+        and m.natm <= 14
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=48,
+)
+def calc_optrot_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Chiroptical electric-magnetic polarizability and optical rotation response at B3LYP."""
+    mf = _make_mf(mol, "b3lyp").run()
+    pol = gdft.prop.Polarizability(mf).kernel()
+    roa = gdft.prop.ROA(mf).kernel()
+    dip = np.asarray(roa["dip"], dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "polar_iso": float(np.trace(pol) / 3.0),
+        "dip_norm": float(np.linalg.norm(dip)),
+    }
+
+
+@register_calc(
+    "cp_grad_mp2",
+    category="nc",
+    tags=("g16_workflow",),
+    applies=lambda m: (
+        "frags" in m.extra and m.spin == 0 and m.natm <= 10 and "ecp" not in m.tags
+    ),
+    cost_rank=64,
+)
+def calc_cp_grad_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Boys-Bernardi counterpoise-corrected MP2 energy and nuclear gradient on a dimer."""
+    from gdft.geomopt import ANG_PER_BOHR
+
+    bas = mol.basis
+    n1, _n2 = spec.extra["frags"]
+    a_str, b_str, ag_str, bg_str = _split_frags(mol, spec)
+    kw: dict[str, Any] = {"basis": bas, "unit": "Angstrom", "verbose": 0}
+
+    def _mp2_eg(m_obj: gdft.Mole) -> tuple[float, np.ndarray]:
+        mf_i = _make_mf(m_obj, None).run()
+        mp_i = gdft.mp.MP2(mf_i).run()
+        g_i = np.asarray(mp_i.nuc_grad_method().kernel(), dtype=np.float64)
+        return float(mp_i.e_tot), g_i
+
+    def _mp2_fd(atom_str: str) -> tuple[float, np.ndarray]:
+        lines = [
+            ln.strip().split() for ln in atom_str.strip().splitlines() if ln.strip()
+        ]
+        syms = [p[0] for p in lines]
+        coords = np.array([[float(p[1]), float(p[2]), float(p[3])] for p in lines])
+        m0 = gdft.M(atom=atom_str, **kw)
+        e0 = float(gdft.mp.MP2(_make_mf(m0, None).run()).run().e_tot)
+        step_bohr = 1e-3
+        step_ang = step_bohr * ANG_PER_BOHR
+        grad = np.zeros_like(coords)
+        for ia in range(len(syms)):
+            for ic in range(3):
+                cp = coords.copy()
+                cm = coords.copy()
+                cp[ia, ic] += step_ang
+                cm[ia, ic] -= step_ang
+                sp_str = "\n".join(
+                    f"{s} {c[0]:.10f} {c[1]:.10f} {c[2]:.10f}"
+                    for s, c in zip(syms, cp, strict=True)
+                )
+                sm_str = "\n".join(
+                    f"{s} {c[0]:.10f} {c[1]:.10f} {c[2]:.10f}"
+                    for s, c in zip(syms, cm, strict=True)
+                )
+                ep = float(
+                    gdft.mp.MP2(_make_mf(gdft.M(atom=sp_str, **kw), None).run())
+                    .run()
+                    .e_tot
+                )
+                em = float(
+                    gdft.mp.MP2(_make_mf(gdft.M(atom=sm_str, **kw), None).run())
+                    .run()
+                    .e_tot
+                )
+                grad[ia, ic] = (ep - em) / (2.0 * step_bohr)
+        return e0, grad
+
+    e_ab, g_ab = _mp2_eg(mol)
+    e_a, g_a = _mp2_eg(gdft.M(atom=a_str, **kw))
+    e_b, g_b = _mp2_eg(gdft.M(atom=b_str, **kw))
+    e_ag, g_ag = _mp2_fd(ag_str)
+    e_bg, g_bg = _mp2_fd(bg_str)
+    g_a_pad = np.zeros_like(g_ab)
+    g_b_pad = np.zeros_like(g_ab)
+    g_a_pad[:n1] = g_a
+    g_b_pad[n1:] = g_b
+    g_cp = g_ab - (g_ag - g_a_pad) - (g_bg - g_b_pad)
+    bsse = (e_a - e_ag) + (e_b - e_bg)
+    return {
+        "energy_ha": e_ab,
+        "e_cp_ha": float(e_ab + bsse),
+        "bsse_ha": float(bsse),
+        "grad_cp_rms": float(np.sqrt(np.mean(g_cp * g_cp))),
+        "grad_cp_max": float(np.max(np.abs(g_cp))),
+    }
+
+
+@register_calc(
+    "epr_full_b3lyp",
+    category="prop",
+    tags=("g16_workflow",),
+    applies=lambda m: (
+        m.spin > 0 and m.natm <= 12 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=44,
+)
+def calc_epr_full_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full EPR g-tensor, hyperfine coupling, and ZFS D-tensor on an open-shell radical."""
+    mf = _make_mf(mol, "b3lyp").run()
+    g_res = gdft.x2c.epr_gtensor(mol)
+    hf_res = gdft.x2c.epr_hyperfine(mol)
+    a_iso = np.asarray(hf_res["a_iso_mhz"], dtype=np.float64)
+    out: dict[str, Any] = {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "dg_iso_ppm": float(g_res["dg_iso_ppm"]),
+        "a_iso_max_mhz": float(np.max(np.abs(a_iso))) if len(a_iso) else 0.0,
+    }
+    if mol.spin >= 2:
+        zfs_res = gdft.x2c.epr_zfs(mol)
+        out["zfs_d_cm"] = float(zfs_res["D_cm"])
+        out["zfs_e_cm"] = float(zfs_res["E_cm"])
+    return out
+
+
+@register_calc(
+    "opt_mp2",
+    category="opt",
+    tags=("g16_workflow",),
+    applies=lambda m: (
+        m.natm >= 2
+        and m.natm <= 12
+        and m.spin == 0
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=58,
+)
+def calc_opt_mp2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """MP2 geometry optimization via analytic MP2 gradients and ASE BFGS."""
+    from ase import Atoms
+    from ase.calculators.calculator import Calculator, all_changes
+    from ase.optimize import BFGS
+    from ase.units import Bohr, Hartree
+
+    bas = mol.basis
+
+    class _MP2OptCalc(Calculator):
+        implemented_properties: ClassVar[list[str]] = ["energy", "forces"]
+
+        def calculate(
+            self,
+            atoms: Any = None,
+            properties: list[str] | None = None,
+            system_changes: Any = all_changes,
+        ) -> None:
+            super().calculate(atoms, properties or ["energy"], system_changes)
+            astr = "\n".join(
+                f"{sym} {pos[0]:.10f} {pos[1]:.10f} {pos[2]:.10f}"
+                for sym, pos in zip(
+                    atoms.get_chemical_symbols(), atoms.get_positions(), strict=True
+                )
+            )
+            mc = gdft.M(
+                atom=astr,
+                basis=bas,
+                charge=spec.charge,
+                spin=spec.spin,
+                unit="Angstrom",
+                verbose=0,
+            )
+            mf_i = _make_mf(mc, None).run()
+            mp_i = gdft.mp.MP2(mf_i).run()
+            g_i = mp_i.nuc_grad_method().kernel()
+            self.results["energy"] = float(mp_i.e_tot) * Hartree
+            self.results["forces"] = -np.asarray(g_i, dtype=np.float64) * (
+                Hartree / Bohr
+            )
+
+    symbols = []
+    positions = []
+    for ln in spec.atoms.strip().splitlines():
+        parts = ln.strip().split()
+        if parts:
+            symbols.append(parts[0])
+            positions.append([float(parts[1]), float(parts[2]), float(parts[3])])
+    atoms = Atoms(symbols=symbols, positions=positions)
+    atoms.calc = _MP2OptCalc()
+    dyn = BFGS(atoms, logfile=None, trajectory=None)
+    opt_conv = bool(dyn.run(fmax=5e-2, steps=25))
+    e_ha = float(atoms.get_potential_energy() / Hartree)
+    forces = atoms.get_forces()
+    return {
+        "energy_ha": e_ha,
+        "converged": opt_conv,
+        "nsteps": int(dyn.nsteps),
+        "fmax_ev_ang": float(np.max(np.linalg.norm(forces, axis=1))),
+    }
+
+
+@register_calc(
+    "pcm_tddft_b3lyp",
+    category="solv",
+    tags=("g16_workflow", "solv"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=42,
+)
+def calc_pcm_tddft_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Water-solvated IEF-PCM vertical TD-DFT electronic excitations at B3LYP."""
+    mf = gdft.solvent.PCM(_make_mf(mol, "b3lyp"), solvent="water").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=5).run()
+    e_exc = np.asarray(td.e, dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nstates": len(e_exc),
+        "s1_exc_ha": float(e_exc[0]) if len(e_exc) > 0 else 0.0,
+    }
+
+
+@register_calc(
+    "pop_full_b3lyp",
+    category="prop",
+    tags=("g16_workflow", "population"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
+    cost_rank=36,
+)
+def calc_pop_full_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Combined NBO, Hirshfeld, CM5 population analysis and dipole moment at B3LYP."""
+    from gdft import _ffi as ffi
+
+    mf = _make_mf(mol, "b3lyp").run()
+    out = gdft.prop.Properties(
+        mf, flags=ffi.GDFT_PROP_NBO | ffi.GDFT_PROP_HIRSH | ffi.GDFT_PROP_CM5
+    ).kernel()
+    dip = np.asarray(out["dip"], dtype=np.float64)
+    q_mul = np.asarray(out["mulliken"], dtype=np.float64)
+    q_esp = np.asarray(out["esp_q"], dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "dip_norm": float(np.linalg.norm(dip)),
+        "mulliken_abs_max": float(np.max(np.abs(q_mul))) if len(q_mul) else 0.0,
+        "hirsh_abs_max": float(np.max(np.abs(q_esp))) if len(q_esp) else 0.0,
+    }

@@ -1834,4 +1834,92 @@ H   -0.044000  -2.492000   3.450000
         ),
         description="Parallel-displaced pi-stacked naphthalene dimer (C10H8)2 dispersion complex",
     ),
+    MoleculeSpec(
+        name="propylene_oxide",
+        tier="small",
+        atoms="""
+C  -0.1419   0.5256   0.0439
+C   0.6929  -0.6305  -0.3125
+O   0.9228   0.5621   0.4275
+C  -1.5764   0.1422   0.0149
+H   0.1931   1.4841  -0.3478
+H   0.4660  -1.4547   0.3621
+H   1.2016  -0.8404  -1.2512
+H  -2.0695   0.7204  -0.7720
+H  -2.1049   0.3688   0.9462
+H  -1.6901  -0.9228  -0.2131
+""",
+        tags=frozenset(("chiral", "closed_shell", "organic", "polar", "spec")),
+        description="(R)-Propylene oxide chiral epoxide benchmark for VCD, ROA, and optical rotation",
+    ),
+    MoleculeSpec(
+        name="acetaldehyde",
+        tier="small",
+        atoms="""
+C  -0.2361   0.3982   0.0000
+O  -1.2389  -0.2816   0.0000
+C   1.1618  -0.1499   0.0000
+H  -0.3189   1.5031   0.0000
+H   1.8942   0.6594   0.0000
+H   1.3187  -0.7764   0.8834
+H   1.3187  -0.7764  -0.8834
+""",
+        tags=frozenset(("closed_shell", "organic", "polar", "spec")),
+        description="Acetaldehyde carbonyl benchmark for excited-state geometry optimization and GIAO-NMR",
+    ),
+    MoleculeSpec(
+        name="ethanol",
+        tier="small",
+        atoms="""
+C  -1.1862  -0.2286   0.0000
+C   0.2225   0.3318   0.0000
+O   1.1489  -0.7510   0.0000
+H  -1.9261   0.5772   0.0000
+H  -1.3519  -0.8482   0.8878
+H  -1.3519  -0.8482  -0.8878
+H   0.3958   0.9585   0.8859
+H   0.3958   0.9585  -0.8859
+H   2.0422  -0.3886   0.0000
+""",
+        tags=frozenset(("closed_shell", "hbond", "organic", "polar")),
+        description="Ethanol polar protic benchmark for continuum solvation, GIAO-NMR, and VPT2",
+    ),
+    MoleculeSpec(
+        name="malonaldehyde",
+        tier="small",
+        atoms="""
+C   0.0000   0.0000  -0.7120
+C   1.2210   0.0000  -0.0250
+C  -1.2210   0.0000  -0.0250
+O   1.1890   0.0000   1.2420
+O  -1.1890   0.0000   1.2420
+H   0.0000   0.0000   1.3650
+H   0.0000   0.0000  -1.7980
+H   2.1820   0.0000  -0.5420
+H  -2.1820   0.0000  -0.5420
+""",
+        tags=frozenset(("closed_shell", "hbond", "organic", "polar", "ts_guess")),
+        description="Malonaldehyde C2v intramolecular proton-transfer transition-state benchmark",
+    ),
+    MoleculeSpec(
+        name="phenol",
+        tier="small",
+        atoms="""
+C   0.0000   1.3910   0.0000
+C   1.2090   0.6920   0.0000
+C   1.2050  -0.7030   0.0000
+C   0.0000  -1.4020   0.0000
+C  -1.2050  -0.7030   0.0000
+C  -1.2090   0.6920   0.0000
+O   0.0000   2.7580   0.0000
+H   0.9090   3.0810   0.0000
+H   2.1480   1.2380   0.0000
+H   2.1450  -1.2460   0.0000
+H   0.0000  -2.4870   0.0000
+H  -2.1450  -1.2460   0.0000
+H  -2.1480   1.2380   0.0000
+""",
+        tags=frozenset(("aromatic", "closed_shell", "hbond", "organic", "polar")),
+        description="Phenol polarizable aromatic fragment for PCM solvation, NMR, and TD-Opt workflows",
+    ),
 )

@@ -558,6 +558,64 @@ def test_matrix_mem_dispatch() -> None:
         assert res.peak_rss_mb > 0.0
 
 
+def test_g16_workflow_matrix() -> None:
+    """Verify non-redundant G16 benchmark molecules and compound workflow dispatch."""
+    mol_names = {m.name for m in MOLECULES}
+    new_mols = (
+        "propylene_oxide",
+        "acetaldehyde",
+        "ethanol",
+        "malonaldehyde",
+        "phenol",
+    )
+    for mname in new_mols:
+        assert mname in mol_names, f"missing G16 molecule: {mname}"
+    assert len(MOLECULES) >= 94
+
+    calc_names = {c.name for c in CALCULATIONS}
+    new_calcs = (
+        "opt_freq_pbe",
+        "opt_freq_r2scan",
+        "opt_freq_pcm_b3lyp",
+        "ts_freq_b3lyp",
+        "stab_opt_b3lyp",
+        "td_opt_b3lyp",
+        "nmr_pcm_b3lyp",
+        "vpt2_anharm_b3lyp",
+        "optrot_b3lyp",
+        "cp_grad_mp2",
+        "epr_full_b3lyp",
+        "opt_mp2",
+        "pcm_tddft_b3lyp",
+        "pop_full_b3lyp",
+    )
+    for cname in new_calcs:
+        assert cname in calc_names, f"missing G16 calculation: {cname}"
+    assert len(CALCULATIONS) >= 150
+
+    checks = [
+        ("h2o", "opt_freq_pbe", "sto-3g"),
+        ("h2o", "opt_freq_r2scan", "sto-3g"),
+        ("h2o", "opt_freq_pcm_b3lyp", "sto-3g"),
+        ("hcn_ts", "ts_freq_b3lyp", "sto-3g"),
+        ("o3", "stab_opt_b3lyp", "sto-3g"),
+        ("ch2o", "td_opt_b3lyp", "sto-3g"),
+        ("ethanol", "nmr_pcm_b3lyp", "sto-3g"),
+        ("h2o", "vpt2_anharm_b3lyp", "sto-3g"),
+        ("propylene_oxide", "optrot_b3lyp", "sto-3g"),
+        ("he2_dimer", "cp_grad_mp2", "sto-3g"),
+        ("o2_trip", "epr_full_b3lyp", "sto-3g"),
+        ("h2o", "opt_mp2", "sto-3g"),
+        ("acetaldehyde", "pcm_tddft_b3lyp", "sto-3g"),
+        ("phenol", "pop_full_b3lyp", "sto-3g"),
+    ]
+    for mname, cname, basis in checks:
+        res = run_cell(mname, cname, basis_override=basis)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.energy_ha is not None
+        assert res.peak_rss_mb > 0.0
+
+
 def test_matrix_style_gate() -> None:
     """Verify zero repository naming and comment style violations across matrix sources and tests."""
     import re
