@@ -8,6 +8,7 @@
 #include "xc_funcs.h"
 #include <stddef.h>
 #include <stdlib.h>
+#include <ctype.h>
 #include <math.h>
 #include <string.h>
 
@@ -839,25 +840,175 @@ static int claim_atoms(const gjf_job *in, int b, int nctr, const int *ctrs, int 
     return 0;
 }
 
-/* The potential blocks after Gen; owner takes the block of every atom that has one. */
-static int ecp_load(const gjf_job *in, int *owner, char *err, size_t cap) {
-    const char *cur = in->ecp;
-    int got = 0;
-    while (cur && GEN.neblk < GEN_MAXBLK && (got = gdft_gbs_enext(&cur, &GEN.eblks[GEN.neblk], err, cap)) == 1) {
-        const gdft_gbs_eblock *blk = &GEN.eblks[GEN.neblk];
-        if (claim_atoms(in, GEN.neblk++, blk->nctr, blk->ctr, owner, err, cap))
-            return -1;
+static int ecp_read_line(const char **cur, char *out, size_t cap) {
+    while (*cur && **cur) {
+        const char *nl = strchr(*cur, '\n');
+        const char *end = nl ? nl : *cur + strlen(*cur);
+        const char *s = *cur;
+        while (s < end && (*s == ' ' || *s == '\t' || *s == '\r'))
+            s++;
+        const char *e = end;
+        while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r'))
+            e--;
+        *cur = nl ? nl + 1 : end;
+        if (s == e) {
+            out[0] = 0;
+            return 0;
+        }
+        if (*s == '!' || (e - s >= 4 && !strncmp(s, "****", 4)))
+            continue;
+        size_t len = (size_t)(e - s);
+        if (len >= cap)
+            len = cap - 1;
+        memcpy(out, s, len);
+        out[len] = 0;
+        return 1;
     }
-    if (got)
-        return got < 0 ? -1 : (snprintf(err, cap, "GenECP has more than %d potentials", GEN_MAXBLK), -1);
+    out[0] = 0;
+    return 0;
+}
+
+static int ecp_split_tok(const char *line, char tok[][64], int maxtok) {
+    int n = 0;
+    for (const char *p = line; *p && n < maxtok;) {
+        p += strspn(p, " \t,");
+        const size_t len = strcspn(p, " \t,");
+        if (!len)
+            break;
+        snprintf(tok[n++], 64, "%.*s", (int)len, p);
+        p += len;
+    }
+    return n;
+}
+
+static int ecp_strieq(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a++) != tolower((unsigned char)*b++))
+            return 0;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static int ecp_parse_center(const char *s) {
+    if (*s == '-')
+        s++;
+    if (isdigit((unsigned char)*s)) {
+        char *end = NULL;
+        const long n = strtol(s, &end, 10);
+        return !*end && n > 0 ? -(int)n : 0;
+    }
+    for (int z = 1; z <= SET_MAXZ; z++) {
+        const char *sym = g16_symbol(z);
+        if (sym && *sym && ecp_strieq(s, sym))
+            return z;
+    }
+    return 0;
+}
+
+/* Peek at the next GenECP block: returns 1 for a named ECP block (e.g. "Pd 0\nSDD"),
+ * 2 for an inline numerical ECP block (handled by gdft_gbs_enext), 0 at end of section, -1 on error. */
+static int ecp_peek_named(const char **cur, int *nctr, int *ctrs, char *setname, size_t scap, char *err, size_t cap) {
+    const char *p = *cur;
+    char l1[256], l2[256], tok1[GDFT_GBS_MAXCTR + 2][64], tok2[8][64];
+    if (!ecp_read_line(&p, l1, sizeof(l1)))
+        return 0;
+    const char *after_l1 = p;
+    if (!ecp_read_line(&p, l2, sizeof(l2)))
+        return 2;
+    const int n2 = ecp_split_tok(l2, tok2, 8);
+    if (n2 != 1)
+        return 2;
+    const int n1 = ecp_split_tok(l1, tok1, GDFT_GBS_MAXCTR + 2);
+    if (n1 < 1)
+        return 2;
+    int nc = 0;
+    for (int i = 0; i < n1; i++) {
+        if (!strcmp(tok1[i], "0"))
+            break;
+        const int c = ecp_parse_center(tok1[i]);
+        if (!c)
+            return snprintf(err, cap, "unknown center in GenECP: %s", tok1[i]), -1;
+        if (nc >= GDFT_GBS_MAXCTR)
+            return snprintf(err, cap, "too many centers in GenECP block"), -1;
+        ctrs[nc++] = c;
+    }
+    if (nc == 0)
+        return (void)after_l1, snprintf(err, cap, "GenECP block has no centers"), -1;
+    *nctr = nc;
+    snprintf(setname, scap, "%s", tok2[0]);
+    /* consume optional **** terminator immediately following the named ECP set */
+    const char *q = p;
+    while (*q == ' ' || *q == '\t' || *q == '\r')
+        q++;
+    if (!strncmp(q, "****", 4)) {
+        const char *nl = strchr(q, '\n');
+        p = nl ? nl + 1 : q + strlen(q);
+    }
+    *cur = p;
+    return 1;
+}
+
+/* The potential blocks after Gen; ecps receives the resolved ECP pointer per atom (NULL for none). */
+static int ecp_load(const gjf_job *in, const gdft_ecp **ecps, char *err, size_t cap) {
+    const char *cur = in->ecp;
+    int owner[GJF_MAXATM];
+    for (int a = 0; a < in->natm; a++) {
+        owner[a] = -1;
+        ecps[a] = NULL;
+    }
+    int blk_id = 0;
+    while (cur && *cur) {
+        int nctr = 0, ctrs[GDFT_GBS_MAXCTR];
+        char setname[64];
+        const int kind = ecp_peek_named(&cur, &nctr, ctrs, setname, sizeof(setname), err, cap);
+        if (kind < 0)
+            return -1;
+        if (kind == 0)
+            break;
+        if (kind == 1) {
+            const char *key = gjf_basis_key(setname);
+            if (!key || !strcmp(key, "gen"))
+                return snprintf(err, cap, "unknown ECP set in GenECP: %s", setname), -1;
+            const libset *set = load_set(key, err, cap);
+            if (!set)
+                return -1;
+            const int id = blk_id++;
+            if (claim_atoms(in, id, nctr, ctrs, owner, err, cap))
+                return -1;
+            for (int a = 0; a < in->natm; a++) {
+                if (owner[a] != id)
+                    continue;
+                const gdft_elem *found = set_elem(set->elems, set->nelem, in->z[a]);
+                if (!found)
+                    return snprintf(err, cap, "Atomic number out of range for %s ECP.", setname), -1;
+                ecps[a] = found->ecp;
+            }
+        } else {
+            if (GEN.neblk >= GEN_MAXBLK)
+                return snprintf(err, cap, "GenECP has more than %d potentials", GEN_MAXBLK), -1;
+            const int got = gdft_gbs_enext(&cur, &GEN.eblks[GEN.neblk], err, cap);
+            if (got < 0)
+                return -1;
+            if (got == 0)
+                break;
+            const gdft_gbs_eblock *blk = &GEN.eblks[GEN.neblk];
+            const int id = blk_id++;
+            if (claim_atoms(in, id, blk->nctr, blk->ctr, owner, err, cap))
+                return -1;
+            for (int a = 0; a < in->natm; a++)
+                if (owner[a] == id)
+                    ecps[a] = &GEN.eblks[GEN.neblk].ecp;
+            GEN.neblk++;
+        }
+    }
     for (int a = 0; a < in->natm; a++) {
         int first = 0;
         while (in->z[first] != in->z[a])
             first++;
         if (owner[first] != owner[a])
             return snprintf(err, cap, "different potentials for atoms of one element are not supported"), -1;
-        if (owner[a] >= 0) {
-            const int ncore = GEN.eblks[owner[a]].ecp.ncore;
+        if (ecps[a]) {
+            const int ncore = ecps[a]->ncore;
             if (ncore > in->z[a] || ncore % 2)
                 return snprintf(err, cap, "a potential cannot replace %d electrons of atom %d", ncore, a + 1), -1;
         }
@@ -868,10 +1019,13 @@ static int ecp_load(const gjf_job *in, int *owner, char *err, size_t cap) {
 /* The elements of the Gen section of in, named "gen"; 0 or -1 with a message. */
 static int gen_load(const gjf_job *in, char *err, size_t cap) {
     gen_free();
-    int owner[GJF_MAXATM], core[GJF_MAXATM];
-    for (int a = 0; a < in->natm; a++)
-        owner[a] = core[a] = -1;
-    if (ecp_load(in, core, err, cap))
+    int owner[GJF_MAXATM];
+    const gdft_ecp *ecps[GJF_MAXATM];
+    for (int a = 0; a < in->natm; a++) {
+        owner[a] = -1;
+        ecps[a] = NULL;
+    }
+    if (ecp_load(in, ecps, err, cap))
         return -1;
     const char *cur = in->gen;
     int got = 0;
@@ -894,7 +1048,7 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
         if (first != a)
             continue;
         const gdft_gbs_block *blk = &GEN.blks[b];
-        gdft_elem elem = { z, "gen", blk->nshell, blk->shs, core[a] >= 0 ? &GEN.eblks[core[a]].ecp : NULL };
+        gdft_elem elem = { z, "gen", blk->nshell, blk->shs, ecps[a] };
         if (blk->set[0]) {
             const char *key = gjf_basis_key(blk->set);
             if (!key || !strcmp(key, "gen"))
@@ -906,6 +1060,8 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
             if (!found)
                 return snprintf(err, cap, "Atomic number out of range for %s basis set.", blk->set), -1;
             elem.nshell = found->nshell, elem.shs = found->shs;
+            if (!in->pseudo && !elem.ecp && found->ecp)
+                elem.ecp = found->ecp;
         }
         if (GEN.nelem == SET_MAXZ)
             return snprintf(err, cap, "Gen covers too many elements"), -1;

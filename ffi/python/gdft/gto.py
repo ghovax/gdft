@@ -132,24 +132,76 @@ def _parse_atoms(atom: Any, unit: str) -> tuple[np.ndarray, np.ndarray, np.ndarr
     return z_arr, xyz_arr, ghost_arr
 
 
+def _normalize_elem_map(
+    spec: dict[Any, Any],
+    field: str,
+    *,
+    allow_none: bool = False,
+) -> tuple[dict[int, str | None], str | None]:
+    """Normalize a per-element basis or ECP dict into ``({Z: name}, default_name)``."""
+    by_z: dict[int, str | None] = {}
+    default_val: str | None = None
+    for raw_k, raw_v in spec.items():
+        if raw_v is None or (isinstance(raw_v, str) and not raw_v.strip()):
+            if not allow_none:
+                raise GDFTValidationError(
+                    f"empty {field} specification for key {raw_k!r}",
+                    code=ffi.GDFT_ERR_BASIS,
+                    field=field,
+                )
+            val: str | None = None
+        elif isinstance(raw_v, str):
+            val = raw_v.strip()
+        else:
+            raise GDFTValidationError(
+                f"{field} entry for key {raw_k!r} must be a basis set name string",
+                code=ffi.GDFT_ERR_BASIS,
+                field=field,
+            )
+        if isinstance(raw_k, str) and raw_k.strip().lower() == "default":
+            default_val = val
+            continue
+        z, _gh = _parse_symbol(raw_k)
+        by_z[z] = val
+    return by_z, default_val
+
+
+def _validate_basis_name(name: str, field: str) -> None:
+    """Validate that a single named basis or ECP set exists in libgdft_g16."""
+    low = name.strip().lower()
+    if low in ("gen", "genecp"):
+        raise GDFTValidationError(
+            f"{field} '{name}' requires general basis blocks via gdft.g16.G16Job",
+            code=ffi.GDFT_ERR_BASIS,
+            field=field,
+        )
+    if not require_lib_g16().gdft_basis_exists(c_str(name)):
+        raise GDFTValidationError(
+            f"unknown {field} set '{name}'",
+            code=ffi.GDFT_ERR_BASIS,
+            field=field,
+        )
+
+
 class Mole:
     """Molecular specification mirroring pyscf.gto.Mole."""
 
     def __init__(
         self,
         atom: Any = "",
-        basis: str = "sto-3g",
+        basis: str | dict[str, str] = "sto-3g",
         charge: int = 0,
         spin: int = 0,
         unit: str = "Angstrom",
         cart: bool = False,
-        ecp: str | None = None,
+        ecp: str | dict[str, str] | None = None,
         symmetry: bool = False,
         verbose: int = 0,
         point_charges: tuple[np.ndarray, np.ndarray] | None = None,
         lattice: np.ndarray | None = None,
         kmesh: int = 0,
     ) -> None:
+        """Initialize an unbuilt Mole specification supporting string or per-element dict basis/ecp."""
         self.atom = atom
         self.basis = basis
         self.charge = int(charge)
@@ -178,25 +230,115 @@ class Mole:
                 raise GDFTValidationError(f"unknown Mole keyword '{k}'", code=ffi.GDFT_ERR_PARAM, field=k)
 
         self._z, self._xyz_bohr, self._ghost = _parse_atoms(self.atom, self.unit)
+        self._validate_basis_ecp()
         spec, _keep = self._c_spec()
         diag = ffi.gdft_diag()
         rc = require_lib_gdft().gdft_validate_mol(ctypes.byref(spec), ctypes.byref(diag))
         check_rc(rc, diag)
-        if self.basis.strip().lower() in ("gen", "genecp"):
-            raise GDFTValidationError(
-                f"basis '{self.basis}' requires general basis blocks via gdft.g16.G16Job",
-                code=ffi.GDFT_ERR_BASIS,
-                field="basis",
-            )
-        if not require_lib_g16().gdft_basis_exists(c_str(self.basis)):
-            raise GDFTValidationError(
-                f"unknown basis set '{self.basis}'",
-                code=ffi.GDFT_ERR_BASIS,
-                field="basis",
-            )
         self._ncore_total = None
         self._built = True
         return self
+
+    def _validate_basis_ecp(self) -> None:
+        """Validate string or per-element dict basis and ECP specifications against libgdft_g16."""
+        unique_z = list(dict.fromkeys(int(z) for z in self._z))
+        if isinstance(self.basis, str):
+            _validate_basis_name(self.basis, "basis")
+        elif isinstance(self.basis, dict):
+            by_z, dflt = _normalize_elem_map(self.basis, "basis", allow_none=False)
+            for name in by_z.values():
+                if name is not None:
+                    _validate_basis_name(name, "basis")
+            if dflt is not None:
+                _validate_basis_name(dflt, "basis")
+            for z in unique_z:
+                if z not in by_z and dflt is None:
+                    sym = ELEMENTS[z] if 0 <= z < len(ELEMENTS) else str(z)
+                    raise GDFTValidationError(
+                        f"basis dict has no entry for element '{sym}' (and no 'default' key)",
+                        code=ffi.GDFT_ERR_BASIS,
+                        field="basis",
+                    )
+        else:
+            raise GDFTValidationError(
+                "basis must be a basis set name string or a per-element dict",
+                code=ffi.GDFT_ERR_BASIS,
+                field="basis",
+            )
+
+        if self.ecp is None:
+            return
+        if isinstance(self.ecp, str):
+            if self.ecp.strip():
+                _validate_basis_name(self.ecp, "ecp")
+        elif isinstance(self.ecp, dict):
+            by_z, dflt = _normalize_elem_map(self.ecp, "ecp", allow_none=True)
+            for name in by_z.values():
+                if name is not None:
+                    _validate_basis_name(name, "ecp")
+            if dflt is not None:
+                _validate_basis_name(dflt, "ecp")
+        else:
+            raise GDFTValidationError(
+                "ecp must be None, an ECP set name string, or a per-element dict",
+                code=ffi.GDFT_ERR_BASIS,
+                field="ecp",
+            )
+
+    def _resolve_basis_ecp(self) -> tuple[str, str | None, str | None]:
+        """Resolve basis and ECP into ``(basis_wire, gen_text, ecp_text)`` for C libgdft_g16."""
+        if isinstance(self.basis, str):
+            b_clean = self.basis.strip()
+            if self.ecp is None or (isinstance(self.ecp, str) and not self.ecp.strip()):
+                return b_clean, None, None
+            if isinstance(self.ecp, str) and self.ecp.strip().lower() == b_clean.lower():
+                return b_clean, None, self.ecp.strip()
+
+        unique_z = list(dict.fromkeys(int(z) for z in self._z))
+        if isinstance(self.basis, str):
+            b_by_z: dict[int, str | None] = {}
+            b_dflt: str | None = self.basis.strip()
+        elif isinstance(self.basis, dict):
+            b_by_z, b_dflt = _normalize_elem_map(self.basis, "basis", allow_none=False)
+        else:
+            raise GDFTValidationError(
+                "basis must be a basis set name string or a per-element dict",
+                code=ffi.GDFT_ERR_BASIS,
+                field="basis",
+            )
+
+        gen_lines: list[str] = []
+        for z in unique_z:
+            bname = b_by_z.get(z, b_dflt)
+            if not bname:
+                sym = ELEMENTS[z] if 0 <= z < len(ELEMENTS) else str(z)
+                raise GDFTValidationError(
+                    f"basis dict has no entry for element '{sym}'",
+                    code=ffi.GDFT_ERR_BASIS,
+                    field="basis",
+                )
+            gen_lines.append(f"{ELEMENTS[z]} 0\n{bname}\n****")
+        gen_text = "\n".join(gen_lines) + "\n" if gen_lines else ""
+
+        ecp_text: str | None = None
+        if self.ecp is not None:
+            non_ghost_z = list(dict.fromkeys(int(z) for z, gh in zip(self._z, self._ghost, strict=True) if not int(gh)))
+            ecp_lines: list[str] = []
+            if isinstance(self.ecp, str):
+                ename = self.ecp.strip()
+                if ename:
+                    for z in non_ghost_z:
+                        ecp_lines.append(f"{ELEMENTS[z]} 0\n{ename}\n****")
+            elif isinstance(self.ecp, dict):
+                e_by_z, e_dflt = _normalize_elem_map(self.ecp, "ecp", allow_none=True)
+                for z in non_ghost_z:
+                    ename = e_by_z.get(z, e_dflt)
+                    if ename:
+                        ecp_lines.append(f"{ELEMENTS[z]} 0\n{ename}\n****")
+            if ecp_lines:
+                ecp_text = "\n".join(ecp_lines) + "\n"
+
+        return "gen\n" + gen_text, gen_text, ecp_text
 
     def _ensure_built(self) -> None:
         if not self._built:
@@ -206,8 +348,9 @@ class Mole:
         z_arr = np.ascontiguousarray(self._z, dtype=np.int32)
         xyz_arr = np.ascontiguousarray(self._xyz_bohr, dtype=np.float64)
         ghost_arr = np.ascontiguousarray(self._ghost, dtype=np.int32)
-        basis_b = c_str(self.basis) if self.basis is not None else b""
-        ecp_b = c_str(self.ecp)
+        basis_wire, _gen_text, ecp_wire = self._resolve_basis_ecp()
+        basis_b = c_str(basis_wire) if basis_wire else b""
+        ecp_b = c_str(ecp_wire)
         keep: list[Any] = [z_arr, xyz_arr, ghost_arr, basis_b, ecp_b]
 
         spec = ffi.gdft_mol_spec()

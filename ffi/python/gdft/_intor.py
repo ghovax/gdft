@@ -54,15 +54,31 @@ def _init_c_job(mol: Mole, *, cart: bool | None = None) -> tuple[ffi.gdft_job, A
     """Initialize a C gdft_job via g16_job_init to obtain basis tables, libcint pointers, and BLAS table."""
     mol._ensure_built()
     lib16 = require_lib_g16()
-    bkey = lib16.gjf_basis_key(c_str(mol.basis))
-    if not bkey:
-        raise GDFTValidationError(f"unknown basis set '{mol.basis}'", code=ffi.GDFT_ERR_BASIS, field="basis")
-
+    basis_wire, gen_text, ecp_text = mol._resolve_basis_ecp()
+    keep_extra: list[Any] = []
     use_cart = mol.cart if cart is None else bool(cart)
     in_job = ffi.gjf_job()
     in_job.func = 0  # GJF_HF
-    in_job.basis = bkey
-    in_job.label = bkey
+    if gen_text is not None:
+        bkey = b"gen"
+        lbl = b"GenECP" if ecp_text else b"Gen"
+        gen_b = c_str(gen_text)
+        in_job.basis = bkey
+        in_job.label = lbl
+        in_job.gen = gen_b
+        keep_extra.extend([bkey, lbl, gen_b])
+        if ecp_text:
+            ecp_b = c_str(ecp_text)
+            in_job.ecp = ecp_b
+            in_job.pseudo = 1
+            keep_extra.append(ecp_b)
+    else:
+        bkey = lib16.gjf_basis_key(c_str(basis_wire))
+        if not bkey:
+            raise GDFTValidationError(f"unknown basis set '{mol.basis}'", code=ffi.GDFT_ERR_BASIS, field="basis")
+        in_job.basis = bkey
+        in_job.label = bkey
+        keep_extra.append(bkey)
     in_job.charge = int(mol.charge)
     in_job.mult = int(mol.spin) + 1
     in_job.unres = 1 if mol.spin != 0 else 0
@@ -90,7 +106,7 @@ def _init_c_job(mol: Mole, *, cart: bool | None = None) -> tuple[ffi.gdft_job, A
         msg = err_buf.value.decode("utf-8", errors="replace") or "g16_job_init failed"
         raise GDFTValidationError(msg, code=ffi.GDFT_ERR_BASIS, field="basis")
 
-    keep: list[Any] = [in_job, z_arr, xyz_arr, ghost_arr, bkey]
+    keep: list[Any] = [in_job, z_arr, xyz_arr, ghost_arr, *keep_extra]
     return job, fn_handle, lib16, keep
 
 

@@ -178,7 +178,8 @@ static int exec_ctx_build(exec_ctx *c, const gdft_mol_spec *mol, const gdft_scf_
     if (mol->natm > GJF_MAXATM)
         return set_diag(diag, GDFT_ERR_PARAM, "natm", "atom count exceeds GJF_MAXATM");
 
-    const char *bkey = gjf_basis_key(mol->basis);
+    const int is_gen = (mol->basis && !strncmp(mol->basis, "gen\n", 4)) ? 1 : 0;
+    const char *bkey = is_gen ? "gen" : gjf_basis_key(mol->basis);
     if (!bkey) {
         char buf[256];
         snprintf(buf, sizeof(buf), "unknown basis set '%s'", mol->basis ? mol->basis : "");
@@ -226,7 +227,14 @@ static int exec_ctx_build(exec_ctx *c, const gdft_mol_spec *mol, const gdft_scf_
     c->in.mult = mol->spin + 1;
     c->in.func = fid;
     c->in.basis = bkey;
-    c->in.label = mol->basis;
+    c->in.label = is_gen ? ((mol->ecp && mol->ecp[0]) ? "GenECP" : "Gen") : mol->basis;
+    if (is_gen) {
+        c->in.gen = mol->basis + 4;
+        if (mol->ecp && mol->ecp[0]) {
+            c->in.ecp = mol->ecp;
+            c->in.pseudo = 1;
+        }
+    }
     c->in.nosymm = 1; /* preserve exact caller coordinate frame (PySCF convention) */
     c->in.unres = (scf->method == GDFT_METHOD_UHF || scf->method == GDFT_METHOD_UKS) ? 1 : 0;
     c->in.rohf = (scf->method == GDFT_METHOD_ROHF || scf->method == GDFT_METHOD_ROKS) ? 1 : 0;
