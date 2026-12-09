@@ -44,6 +44,8 @@ static const double _XC_DENS_CUT = 1.0e-12;
 static const double _XC_OCC_CUT = 1.0e-7;
 static const double _XC_EXP_CUT = -87.0;
 static const double _XC_VPOT_ROW_CUT = 1.0e-11;
+static const double _XC_WT_SCALE_REF = 0.1;
+static const double _XC_WT_SCALE_MIN = 1.0e-5;
 static const double _XC_RHO_SKIP = 1.0e-14;
 static const double _XC_CHOL_DIAG_NEG = -1.0e-12;
 static const double _XC_CHOL_TOL = 1.0e-14;
@@ -51,8 +53,8 @@ static const double _XC_CHOL_NEG_TOL = -1.0e-11;
 static const double _XC_DIST_INF = 1.0e300;
 static const double _XC_FAR_R2 = 1.0e6;
 enum {
-    _XC_PAIR_OCC_NUM = 2,
-    _XC_PAIR_OCC_DEN = 5,
+    _XC_PAIR_OCC_NUM = 1,
+    _XC_PAIR_OCC_DEN = 3,
     _XC_RUN_CAP = 512,
     _XC_MASK_CAP = 64,
     _XC_RADIAL_STK = 4,
@@ -1438,7 +1440,7 @@ int blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *r
         const double *cmat = na == n ? occ : s->csub;
         if (level == GGA) {
             if (na == n) {
-                if (2 * no >= na)
+                if (no * _XC_PAIR_OCC_DEN > na * _XC_PAIR_OCC_NUM)
                     goto dense_path;
             } else if (occ_mask && occ_nw > 0) {
                 uint64_t umask_stk[_XC_MASK_CAP];
@@ -1448,12 +1450,12 @@ int blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *r
                 const int64_t nact = occ_mask_union(e->fns, na, occ_mask, occ_nw, umask);
                 if (nact == 0)
                     return 0;
-                if (nact > (na - 1) / 2)
+                if (nact * _XC_PAIR_OCC_DEN > na * _XC_PAIR_OCC_NUM)
                     goto dense_path;
                 occ_pack_masked(e->fns, na, no, occ, umask, occ_nw, nact, s->cols, s->csub, nact);
                 no = nact;
             } else {
-                no = occ_rows_screen_cap(e->fns, na, no, occ, _XC_OCC_CUT, (na - 1) / 2, s->csub, s->cmax, s->cols);
+                no = occ_rows_screen_cap(e->fns, na, no, occ, _XC_OCC_CUT, (na * _XC_PAIR_OCC_NUM) / _XC_PAIR_OCC_DEN, s->csub, s->cmax, s->cols);
                 if (no == 0)
                     return 0;
                 if (no < 0)
@@ -1543,7 +1545,9 @@ int blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *r
         return 0;
     }
 dense_path:;
-    if (level != MGGA && d_row_max) {
+    if (d_row_max && d_max == 0.0)
+        return 0;
+    if (level == LDA && d_row_max) {
         int64_t *cidx = s->cols, *cfns = s->cols + na;
         const int64_t nc_act = xc_prune_d_cols(phi, na, np, e->fns, d_row_max, d_max, s->cmax, cidx, cfns);
         if (nc_act == 0)
@@ -3190,7 +3194,16 @@ static void sel_cache_wrk(void *ctx, int thr) {
         if (na)
             eval_blk(b, xyz, np, order, e.phi, na * np, np, e.shs, nshell, e.mono);
         int64_t *list = job->tmp_fns + g->starts[blk];
-        const double cut = job->cut;
+        double wscl = 1.0;
+        if (g->wts) {
+            const double *w = g->wts + g->blks[blk];
+            double wsum = 0.0;
+#pragma omp simd reduction(+ : wsum)
+            for (int64_t p = 0; p < np; p++) wsum += w[p];
+            if (wsum < _XC_WT_SCALE_REF)
+                wscl = fmax(wsum / _XC_WT_SCALE_REF, _XC_WT_SCALE_MIN);
+        }
+        const double cut = job->cut / wscl;
         for (int64_t i = 0; i < na; i++) {
             double max = 0.0;
             for (int c = 0; c < ncomp; c++) {
@@ -6351,7 +6364,7 @@ static void vpot_wrk(void *ctx, int thr) {
                     if (pmax[i] > ptop) ptop = pmax[i];
                     if (zmax[i] > ztop) ztop = zmax[i];
                 }
-                const double thr_r = _XC_VPOT_ROW_CUT / (double)np_use;
+                const double thr_r = _XC_VPOT_ROW_CUT;
                 int64_t na_act = 0;
                 int64_t *idx = s.cols;
                 for (int64_t i = 0; i < na; i++)
@@ -6403,7 +6416,7 @@ static void vpot_wrk(void *ctx, int thr) {
                     if (pmax[i] > ptop) ptop = pmax[i];
                     if (zmax[i] > ztop) ztop = zmax[i];
                 }
-                const double thr_r = _XC_VPOT_ROW_CUT / (double)np_use;
+                const double thr_r = _XC_VPOT_ROW_CUT;
                 int64_t na_act = 0;
                 int64_t *idx = s.cols;
                 for (int64_t i = 0; i < na; i++)
@@ -6837,8 +6850,30 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
             for (int64_t sp = 0; sp < nspin; sp++) {
                 if (nw[sp] > 0) {
                     occ_build_mask(n, use_nocc[sp], use_occ[sp], _XC_OCC_CUT, mbuf + moff);
-                    job.occ_mask[sp] = mbuf + moff;
-                    job.occ_nwords[sp] = nw[sp];
+                    int64_t min_bits = use_nocc[sp];
+                    if (level == GGA && max_na > 0) {
+                        for (int64_t r = 0; r < n; r++) {
+                            const uint64_t *rm = mbuf + moff + r * nw[sp];
+                            int64_t bc = 0;
+                            for (int64_t w = 0; w < nw[sp]; w++) bc += xc_popcnt64(rm[w]);
+                            if (bc < min_bits) min_bits = bc;
+                        }
+                    }
+                    if (level == GGA && max_na > 0 && min_bits * _XC_PAIR_OCC_DEN > max_na * _XC_PAIR_OCC_NUM) {
+                        for (int64_t s2 = 0; s2 < nspin; s2++) {
+                            if (s2 != sp) {
+                                loc_ptrs[s2] = job.occ[s2];
+                                loc_nocc[s2] = job.nocc[s2];
+                            }
+                        }
+                        loc_ptrs[sp] = NULL;
+                        loc_nocc[sp] = 0;
+                        job.occ = loc_ptrs;
+                        job.nocc = loc_nocc;
+                    } else {
+                        job.occ_mask[sp] = mbuf + moff;
+                        job.occ_nwords[sp] = nw[sp];
+                    }
                     moff += n * nw[sp];
                 }
             }
@@ -7699,7 +7734,7 @@ static void resp_ao_wrk(void *ctx, int thr) {
                         if (pmax[i] > ptop) ptop = pmax[i];
                         if (zmax[i] > ztop) ztop = zmax[i];
                     }
-                    const double thr_r = _XC_VPOT_ROW_CUT / (double)np_use;
+                    const double thr_r = _XC_VPOT_ROW_CUT;
                     int64_t na_act = 0;
                     for (int64_t i = 0; i < na; i++)
                         if (pmax[i] * ztop + zmax[i] * ptop >= thr_r)

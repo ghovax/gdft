@@ -38,7 +38,7 @@ void gdft_job_init(gdft_job *job) {
     job->scan_maxit = 32;
     job->scan_gtol = 1e-4;
     job->scf_grid_grad_min = 1e-5;
-    job->scf_grid_grad_rel = 1e2;
+    job->scf_grid_grad_rel = 1e1;
     job->scf_grid_de_min = 1e-6;
     job->scf_grid_de_rel = 1e4;
     job->scf_grid_fine_reserve = 16;
