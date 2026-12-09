@@ -140,9 +140,9 @@ static int df_ex_lplan_init(int64_t n, int64_t o, int64_t kblk, const double *c,
     return 0;
 }
 
-/* Contract ct (o, n) with symmetric auxiliary chunk facs_blk (nb, n, n) into flat (nb * o, n). */
+/* Contract ct (o, n) with symmetric auxiliary slice bp (n, n) into fp (o, n) for localized orbitals. */
 int gdft_df_is_pk(const double *store);
-void gdft_df_pk_unpack_one(const double *store, int64_t p, double *restrict full);
+int gdft_df_pk_ensure(const double *store);
 void gdft_df_pk_unpack_nz(const double *store, int64_t p, double *restrict full);
 
 static void df_ex_ct_times_one(const gdft_blas *blas, int64_t n, int64_t o,
@@ -167,12 +167,12 @@ static void df_ex_ct_times_one(const gdft_blas *blas, int64_t n, int64_t o,
     }
 }
 
-static const size_t _DF_EX_PANEL_BYTES = 1024ULL << 10;
+static const size_t _DF_EX_PANEL_ELEMS = 131072ULL;
 
 /* Choose auxiliary slab size keeping the single zero-copy flat panel L2-resident and threads balanced. */
-static int64_t df_ex_chunk(int64_t naux, int64_t n, int64_t o, int64_t chunk, int64_t tile, size_t panel_bytes, int nth) {
+static int64_t df_ex_chunk(int64_t naux, int64_t n, int64_t o, int64_t chunk, int64_t tile, int nth) {
     int64_t eff = chunk > 0 ? chunk : tile;
-    while (eff > 1 && ((size_t)n * (size_t)eff * (size_t)o * sizeof(double) > panel_bytes
+    while (eff > 1 && ((size_t)n * (size_t)eff * (size_t)o > _DF_EX_PANEL_ELEMS
             || (nth > 1 && (naux + eff - 1) / eff < 4 * nth))) {
         eff >>= 1;
     }
@@ -192,64 +192,6 @@ static void df_ex_mirror_upper(double *restrict ex, int64_t n, int64_t i0, int64
     }
 }
 
-/* GPU-batched DF exchange: contracts slabs in parallel on CPU and offloads rank-k update via gdft_runtime_dsyrk. */
-static int df_ex_gpu_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
-    const double *ct, const df_ex_lplan *lplan, int is_pk, int nth, double *ex) {
-    (void)nth;
-    const int64_t target_k = 4096;
-    int64_t nb_max = (target_k + o - 1) / o;
-    if (nb_max < 16)
-        nb_max = 16;
-    if (nb_max > naux)
-        nb_max = naux;
-    const gdft_mark gmark = gdft_arena_mark();
-    double *flat = gdft_take((size_t)(nb_max * o * n) * sizeof(double));
-    int *fail_pad = gdft_take_zeros((size_t)(nth * 16) * sizeof(int));
-    if (!flat || !fail_pad) {
-        gdft_arena_free(gmark);
-        return 1;
-    }
-    const size_t part_n = df_ex_align64((size_t)(n * n));
-    const size_t bsub_n = lplan->use_sparse ? part_n : 0u;
-    const size_t bfull_n = is_pk ? part_n : 0u;
-    int failed = 0;
-    for (int64_t start = 0; start < naux && !failed; start += nb_max) {
-        const int64_t nb = naux - start < nb_max ? naux - start : nb_max;
-#pragma omp parallel num_threads(nth)
-        {
-            const int tid = gdft_tid();
-            GDFT_SPAN_WORK("scf");
-            const gdft_mark tmark = gdft_arena_mark();
-            double *bsub = bsub_n ? gdft_take(bsub_n * sizeof(double)) : NULL;
-            double *bfull = bfull_n ? gdft_take_zeros(bfull_n * sizeof(double)) : NULL;
-            const int loc_fail = (bsub_n && !bsub) || (bfull_n && !bfull);
-            if (loc_fail)
-                fail_pad[tid * 16] = 1;
-#pragma omp for schedule(static)
-            for (int64_t p = 0; p < nb; p++) {
-                if (loc_fail)
-                    continue;
-                const double *bp = is_pk ? bfull : (facs + (start + p) * n * n);
-                if (is_pk)
-                    gdft_df_pk_unpack_nz(facs, start + p, bfull);
-                df_ex_ct_times_one(blas, n, o, bp, ct, lplan, flat + p * o * n, bsub);
-            }
-            gdft_arena_free(tmark);
-        }
-        for (int t = 0; t < nth; t++)
-            failed |= fail_pad[t * 16];
-        if (!failed)
-            gdft_runtime_dsyrk(blas, LOWER, TRANS, n, nb * o, 1.0, flat, n, start > 0 ? 1.0 : 0.0, ex, n);
-    }
-    if (!failed) {
-#pragma omp parallel for num_threads(nth) schedule(static)
-        for (int64_t i0 = 0; i0 < n; i0 += _DF_EX_TILE)
-            df_ex_mirror_upper(ex, n, i0, _DF_EX_TILE);
-    }
-    gdft_arena_free(gmark);
-    return failed;
-}
-
 /* factors (naux, n, n), c (n, o), exchange (n, n) overwritten. */
 int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
     const double *c, int64_t chunk, int nthreads, double *ex) {
@@ -259,6 +201,9 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
         return 0;
     }
     GDFT_SPAN_FN("scf");
+    const int is_pk = gdft_df_is_pk(facs);
+    if (is_pk && gdft_df_pk_ensure(facs) != 0)
+        return 1;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
@@ -274,16 +219,9 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
     }
     if (!lplan.use_sparse)
         df_ex_trans(n, o, _DF_EX_TILE, c, ct);
-    const int is_pk = gdft_df_is_pk(facs);
-    if (gdft_gpu_default_dev()) {
-        const int rc = df_ex_gpu_f(blas, naux, n, o, facs, ct, &lplan, is_pk, nth_f, ex);
-        gdft_arena_free(fmark);
-        if (blas->set_threads)
-            blas->set_threads(saved);
-        return rc;
-    }
     int failed = 0;
-    const int64_t eff_chunk = df_ex_chunk(naux, n, o, chunk, _DF_EX_TILE, _DF_EX_PANEL_BYTES, nth_f);
+    const int64_t nn = n * n;
+    const int64_t eff_chunk = df_ex_chunk(naux, n, o, chunk, _DF_EX_TILE, nth_f);
     double **part_ptrs = gdft_take_zeros((size_t)nth_f * sizeof(double *));
     int *has_arr = gdft_take_zeros((size_t)nth_f * sizeof(int));
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
@@ -293,7 +231,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
             blas->set_threads(saved);
         return 1;
     }
-    const size_t part_n = df_ex_align64((size_t)(n * n));
+    const size_t part_n = df_ex_align64((size_t)nn);
     const size_t flat_n = df_ex_align64((size_t)(n * eff_chunk * o));
     const size_t bsub_n = lplan.use_sparse ? part_n : 0u;
     const size_t bfull_n = is_pk ? part_n : 0u;
@@ -314,7 +252,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
         double *bsub = (wrk && lplan.use_sparse) ? (flat + flat_n) : NULL;
         double *bfull = (wrk && is_pk) ? (flat + flat_n + bsub_n) : NULL;
         if (bfull)
-            memset(bfull, 0, (size_t)(n * n) * sizeof(double));
+            memset(bfull, 0, (size_t)nn * sizeof(double));
         part_ptrs[tid] = part;
         const int loc_fail = !wrk;
         int has_work = 0;
@@ -324,7 +262,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
                 continue;
             const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
             for (int64_t p = 0; p < nb; p++) {
-                const double *bp = is_pk ? bfull : (facs + (start + p) * n * n);
+                const double *bp = is_pk ? bfull : (facs + (start + p) * nn);
                 if (is_pk)
                     gdft_df_pk_unpack_nz(facs, start + p, bfull);
                 df_ex_ct_times_one(blas, n, o, bp, ct, &lplan, flat + p * o * n, bsub);
@@ -333,7 +271,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
             has_work = 1;
         }
         if (tid == 0 && !has_work && !loc_fail)
-            memset(ex, 0, (size_t)(n * n) * sizeof(double));
+            memset(ex, 0, (size_t)nn * sizeof(double));
         has_arr[tid] = has_work;
         fail_pad[tid * 16] = loc_fail;
 #pragma omp barrier
@@ -387,20 +325,18 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
         memset(ex0, 0, (size_t)(n * n) * sizeof(double));
         return gdft_df_ex_f(blas, naux, n, o1, facs, c1, chunk, nthreads, ex1);
     }
-    if (gdft_gpu_default_dev()) {
-        int rc = gdft_df_ex_f(blas, naux, n, o0, facs, c0, chunk, nthreads, ex0);
-        if (!rc)
-            rc = gdft_df_ex_f(blas, naux, n, o1, facs, c1, chunk, nthreads, ex1);
-        return rc;
-    }
     GDFT_SPAN_FN("scf");
+    const int is_pk = gdft_df_is_pk(facs);
+    if (is_pk && gdft_df_pk_ensure(facs) != 0)
+        return 1;
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
     const int nth_f = nthreads > 1 ? nthreads : 1;
+    const int64_t nn = n * n;
     const int64_t o01 = o0 + o1;
-    const int64_t eff_chunk = df_ex_chunk(naux, n, o01, chunk, _DF_EX_TILE, _DF_EX_PANEL_BYTES, nth_f);
+    const int64_t eff_chunk = df_ex_chunk(naux, n, o01, chunk, _DF_EX_TILE, nth_f);
     const gdft_mark fmark = gdft_arena_mark();
     double *c01_t = gdft_take((size_t)(o01 * n) * sizeof(double));
     double **part0_ptrs = gdft_take_zeros((size_t)nth_f * sizeof(double *));
@@ -421,9 +357,8 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
         df_ex_trans(n, o0, _DF_EX_TILE, c0, c0_t);
     if (!lplan1.use_sparse)
         df_ex_trans(n, o1, _DF_EX_TILE, c1, c1_t);
-    const int is_pk = gdft_df_is_pk(facs);
     const int fuse_spins = (!lplan0.use_sparse && !lplan1.use_sparse);
-    const size_t part_n = df_ex_align64((size_t)(n * n));
+    const size_t part_n = df_ex_align64((size_t)nn);
     const size_t flat0_n = df_ex_align64((size_t)(n * eff_chunk * o0));
     const size_t flat1_n = df_ex_align64((size_t)(n * eff_chunk * o1));
     const size_t bsub_n = (!fuse_spins) ? part_n : 0u;
@@ -449,12 +384,11 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
         double *bfull = (wrk && is_pk) ? (flat1 + flat1_n + bsub_n) : NULL;
         double *y01 = (wrk && fuse_spins) ? (flat1 + flat1_n + bsub_n + bfull_n) : NULL;
         if (bfull)
-            memset(bfull, 0, (size_t)(n * n) * sizeof(double));
+            memset(bfull, 0, (size_t)nn * sizeof(double));
         part0_ptrs[tid] = part0;
         part1_ptrs[tid] = part1;
         const int loc_fail = !wrk;
         int has_work = 0;
-        const int64_t nn = n * n;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
             if (loc_fail)
@@ -617,14 +551,14 @@ int gdft_df_occ_rik_d(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o,
         }
         const double inv_a = 1.0 / occ_scale;
         /* sl = S L (n, o), moo = L^T K_L (o, o) */
-        gdft_runtime_dgemm(blas, NO_TRANS, NO_TRANS, n, o, n, 1.0, ovlp, n, c, o, 0.0, sl, o);
-        gdft_runtime_dgemm(blas, TRANS, NO_TRANS, o, o, n, 1.0, c, o, kl, o, 0.0, moo, o);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, ovlp, n, c, o, 0.0, sl, o);
+        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, c, o, kl, o, 0.0, moo, o);
         /* qmat = (1/alpha) K_L - (1/(2 alpha^2)) (S L) (L^T K_L) */
         for (int64_t idx = 0; idx < no_tot; idx++)
             qmat[idx] = inv_a * kl[idx];
-        gdft_runtime_dgemm(blas, NO_TRANS, NO_TRANS, n, o, o, -0.5 * inv_a * inv_a, sl, o, moo, o, 1.0, qmat, o);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, -0.5 * inv_a * inv_a, sl, o, moo, o, 1.0, qmat, o);
         /* ex = qmat * (S L)^T + (S L) * qmat^T */
-        gdft_runtime_dgemm(blas, NO_TRANS, TRANS, n, n, o, 1.0, qmat, o, sl, o, 0.0, ex, n);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, 1.0, qmat, o, sl, o, 0.0, ex, n);
         gdft_symz(n, ex, 1.0, 1.0, 0, ex, nthreads);
     }
     gdft_arena_free(fmark);
