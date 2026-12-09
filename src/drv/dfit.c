@@ -383,15 +383,15 @@ int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m
     return bad;
 }
 
-void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
+int gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
     const double *store, const double *C, double *bpq) {
     if (nfit <= 0 || n <= 0 || m <= 0)
-        return;
+        return 0;
     const gdft_mark amark = gdft_arena_mark();
     double *ca = gdft_take((size_t)(n * m) * sizeof(double));
     if (!ca) {
         gdft_arena_free(amark);
-        return;
+        return -1;
     }
     for (int64_t mu = 0; mu < n; mu++)
         for (int64_t p = 0; p < m; p++)
@@ -415,10 +415,17 @@ void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int6
     if (pb > nfit)
         pb = nfit;
     const int64_t nn = n * n, mm = m * m;
+    int err = 0;
 #pragma omp parallel num_threads(par_thr) if (par_thr > 1 && nfit >= 4)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *tmp = gdft_take((size_t)(pb * n * m) * sizeof(double));
+        if (!tmp) {
+#ifdef _OPENMP
+#pragma omp atomic write
+#endif
+            err = 1;
+        }
 #pragma omp for schedule(static)
         for (int64_t p0 = 0; p0 < nfit; p0 += pb) {
             if (!tmp)
@@ -433,4 +440,5 @@ void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int6
     if (saved > 0)
         bl->set_threads(saved);
     gdft_arena_free(amark);
+    return err ? -1 : 0;
 }

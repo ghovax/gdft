@@ -116,6 +116,7 @@ void cc_diis(int cnt, int64_t n, double *const *restrict xs, double *const *rest
 
 static void cc_slice_bpq(int nth, int64_t nfit, int64_t o, int64_t v, const double *bpq,
     double *b_oo, double *b_ov, double *b_vv) {
+    (void)nth;
     const int64_t m = o + v, m2 = m * m, o2 = o * o, v2 = v * v, ov = o * v;
 #pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
     for (int64_t p = 0; p < nfit; p++) {
@@ -160,7 +161,10 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
         return -1;
     }
 
-    gdft_df_bpq(bl, nfit, n, nmo, core, m, dfb_cc, w->C_f, bpq);
+    if (gdft_df_bpq(bl, nfit, n, nmo, core, m, dfb_cc, w->C_f, bpq) != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
     cc_slice_bpq(nth, nfit, o, v, bpq, b_oo, b_ov, b_vv);
     if (!out_eri) {
         gdft_arena_free(bm);
@@ -297,7 +301,7 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
     return cc_exact_rhf_run(w, job, mol, kind, maxit, tol, e_corr);
 }
 
-/* Forwarder kept for link compatibility with src/drv/corr/f12.c until Wave 3A removes f12.c */
+/* Forward DLPNO-CC entry point to canonical CC. */
 int gdft_cc_dlpno_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int triples,
     const gdft_dlpno_opts *opts, double *e_corr, gdft_dlpno_stats *stats) {
     (void)opts;
