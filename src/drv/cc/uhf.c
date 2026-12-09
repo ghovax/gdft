@@ -1060,7 +1060,11 @@ static int uhf_build_r1(const uhf_ctx *c, const double *t1a, const double *t1b,
         if (pthr > 1 && bl->set_threads) bl->set_threads(1);
         double *ra_p = gdft_take_zeros((size_t)pthr * (size_t)nova * sizeof(double));
         double *rb_p = gdft_take_zeros((size_t)pthr * (size_t)novb * sizeof(double));
-        if (!ra_p || !rb_p) { gdft_arena_free(rm); return -1; }
+        if (!ra_p || !rb_p) {
+            if (pthr > 1 && bl->set_threads && sv > 0) bl->set_threads(sv);
+            gdft_arena_free(rm);
+            return -1;
+        }
 #pragma omp parallel num_threads(pthr)
         {
             double *la = ra_p + (size_t)gdft_tid() * (size_t)nova;

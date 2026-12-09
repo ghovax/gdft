@@ -753,6 +753,7 @@ int gdft_gpu_graph_is_native(const gdft_gpu_graph *graph) {
 /* Ozaki-scheme FP64-exact matrix multiplication and symmetric rank-k update via
  * adaptive-bit FP32 GPU GEMM with row/column exponent scaling and float64 accumulation. */
 #define _OZAKI_K_BLK 256
+#define _OZAKI_C_ELEM_TILE 16777216LL
 #define _OZAKI_MANT_BITS 54
 #define _OZAKI_EXP_SAFE 480
 
@@ -791,7 +792,7 @@ static int ozaki_split_rows(const double *restrict src, int64_t rows, int64_t kb
         dn_tab[s] = ldexp(1.0, -sh);
     }
     int all_normal = 1;
-#pragma omp parallel for schedule(static) reduction(&:all_normal) if (rows * kb >= 16384)
+#pragma omp parallel for schedule(static) reduction(&:all_normal)
     for (int64_t i = 0; i < rows; i++) {
         double rem[_OZAKI_K_BLK];
         double maxv = 0.0;
@@ -921,9 +922,13 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
     const int b_max = ozaki_slice_bits_k(kb_max);
     const int ns_max = ozaki_num_slices(b_max, ns_override);
     const int np_max = ns_max * (ns_max + 1) / 2;
-    const size_t bytesA_max = (size_t)ns_max * (size_t)m * (size_t)kb_max * sizeof(float);
+    int64_t m_blk = _OZAKI_C_ELEM_TILE / ((int64_t)np_max * n);
+    if (m_blk < 1) m_blk = 1;
+    if (m_blk >= 16) m_blk &= ~(int64_t)15;
+    if (m_blk > m) m_blk = m;
+    const size_t bytesA_max = (size_t)ns_max * (size_t)m_blk * (size_t)kb_max * sizeof(float);
     const size_t bytesB_max = (size_t)ns_max * (size_t)n * (size_t)kb_max * sizeof(float);
-    const size_t bytesC_max = (size_t)np_max * (size_t)m * (size_t)n * sizeof(float);
+    const size_t bytesC_max = (size_t)np_max * (size_t)m_blk * (size_t)n * sizeof(float);
 
     gdft_gpu_buf *gA = NULL, *gB = NULL, *gC = NULL;
     int rc = gdft_gpu_ensure_ws(dev, 0, bytesA_max, &gA);
@@ -935,9 +940,9 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
         return rc;
 
     const gdft_mark mark = gdft_arena_mark();
-    int *ea = (int *)gdft_take((size_t)m * sizeof(int));
+    int *ea = (int *)gdft_take((size_t)m_blk * sizeof(int));
     int *eb = (int *)gdft_take((size_t)n * sizeof(int));
-    double *sa = (double *)gdft_take((size_t)m * sizeof(double));
+    double *sa = (double *)gdft_take((size_t)m_blk * sizeof(double));
     double *sb = (double *)gdft_take((size_t)n * sizeof(double));
     const int direct = dev->info.unified_memory && gA->host_ptr && gB->host_ptr && gC->host_ptr;
     float *hA = direct ? NULL : (float *)gdft_take(bytesA_max);
@@ -955,14 +960,9 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
         const int bits = ozaki_slice_bits_k(kb);
         const int ns = ozaki_num_slices(bits, ns_override);
         const int n_pairs = ns * (ns + 1) / 2;
-        const size_t nA = (size_t)m * (size_t)kb;
         const size_t nB = (size_t)n * (size_t)kb;
-        const size_t nC = (size_t)m * (size_t)n;
-        const size_t bytesA = (size_t)ns * nA * sizeof(float);
         const size_t bytesB = (size_t)ns * nB * sizeof(float);
-        const size_t bytesC = (size_t)n_pairs * nC * sizeof(float);
-
-        const double *ak = trans_a ? (a + k0 * lda) : (a + k0);
+        const double *ak_base = trans_a ? (a + k0 * lda) : (a + k0);
         const double *bk = trans_b ? (b + k0) : (b + k0 * ldb);
 
         if (direct && k0 == 0)
@@ -970,103 +970,111 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
         if (rc != GDFT_GPU_OK)
             break;
 
-        float *dstA = direct ? (float *)gA->host_ptr : hA;
         float *dstB = direct ? (float *)gB->host_ptr : hB;
-        const int norm_a = ozaki_split_rows(ak, m, kb, lda, !trans_a, ns, bits, ea, sa, dstA);
         const int norm_b = ozaki_split_rows(bk, n, kb, ldb, trans_b, ns, bits, eb, sb, dstB);
-        const int all_normal = norm_a && norm_b;
-
-        if (!direct) {
-            rc = gdft_gpu_upload(dev, gA, hA, bytesA);
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_upload(dev, gB, hB, bytesB);
-        }
-
-        size_t pair_off = 0;
-        for (int p = 0; p < ns && rc == GDFT_GPU_OK; p++) {
-            const int cnt = ns - p;
-            const size_t offA = (size_t)p * nA * sizeof(float);
-            const size_t offC = pair_off * nC * sizeof(float);
-            rc = gdft_gpu_sgemm_offset(dev, 0, 1, m, (int64_t)cnt * n, kb, 1.0f,
-                gA, offA, kb, gB, 0, kb, 0.0f, gC, offC, (int64_t)cnt * n);
-            pair_off += (size_t)cnt;
-        }
-        if (rc != GDFT_GPU_OK)
-            break;
-
-        const float *c_all = NULL;
-        if (direct) {
-            rc = gdft_gpu_sync(dev);
-            c_all = (const float *)gC->host_ptr;
-        } else {
-            rc = gdft_gpu_download(dev, hC, gC, bytesC);
-            c_all = hC;
-        }
-        if (rc != GDFT_GPU_OK)
-            break;
+        if (!direct)
+            rc = gdft_gpu_upload(dev, gB, hB, bytesB);
 
         const int first_blk = (k0 == 0);
-        const int64_t jtile = 64;
-#pragma omp parallel for schedule(static) if (m * n >= 16384)
-        for (int64_t i = 0; i < m; i++) {
-            double *ci = c + i * ldc;
-            const double sai = alpha * sa[i];
-            const int eai = ea[i];
-            if (all_normal && sai == 0.0) {
-                if (first_blk) {
-                    if (beta == 0.0) {
-                        memset(ci, 0, (size_t)n * sizeof(double));
-                    } else if (beta != 1.0) {
-                        for (int64_t j = 0; j < n; j++)
-                            ci[j] *= beta;
-                    }
-                }
-                continue;
+        for (int64_t m0 = 0; m0 < m && rc == GDFT_GPU_OK; m0 += m_blk) {
+            const int64_t mb = (m - m0 < m_blk) ? (m - m0) : m_blk;
+            const size_t nA = (size_t)mb * (size_t)kb;
+            const size_t nC = (size_t)mb * (size_t)n;
+            const size_t bytesA = (size_t)ns * nA * sizeof(float);
+            const size_t bytesC = (size_t)n_pairs * nC * sizeof(float);
+            const double *ak = trans_a ? (ak_base + m0) : (ak_base + m0 * lda);
+
+            float *dstA = direct ? (float *)gA->host_ptr : hA;
+            const int norm_a = ozaki_split_rows(ak, mb, kb, lda, !trans_a, ns, bits, ea, sa, dstA);
+            const int all_normal = norm_a && norm_b;
+            if (!direct)
+                rc = gdft_gpu_upload(dev, gA, hA, bytesA);
+
+            size_t pair_off = 0;
+            for (int p = 0; p < ns && rc == GDFT_GPU_OK; p++) {
+                const int cnt = ns - p;
+                const size_t offA = (size_t)p * nA * sizeof(float);
+                const size_t offC = pair_off * nC * sizeof(float);
+                rc = gdft_gpu_sgemm_offset(dev, 0, 1, mb, (int64_t)cnt * n, kb, 1.0f,
+                    gA, offA, kb, gB, 0, kb, 0.0f, gC, offC, (int64_t)cnt * n);
+                pair_off += (size_t)cnt;
             }
-            for (int64_t j0 = 0; j0 < n; j0 += jtile) {
-                const int64_t dj = (j0 + jtile < n) ? jtile : (n - j0);
-                double acc[64];
-                memset(acc, 0, (size_t)dj * sizeof(double));
-                size_t poff = 0;
-                for (int p = 0; p < ns; p++) {
-                    const int cnt = ns - p;
-                    const int64_t row_stride = (int64_t)cnt * n;
-                    const float *cp_row = c_all + poff * nC + (size_t)i * (size_t)row_stride + (size_t)j0;
-                    for (int q = 0; q < cnt; q++) {
-                        const float *cpq = cp_row + (size_t)q * (size_t)n;
-                        for (int64_t jj = 0; jj < dj; jj++)
-                            acc[jj] += (double)cpq[jj];
+            if (rc != GDFT_GPU_OK)
+                break;
+
+            const float *c_all = NULL;
+            if (direct) {
+                rc = gdft_gpu_sync(dev);
+                c_all = (const float *)gC->host_ptr;
+            } else {
+                rc = gdft_gpu_download(dev, hC, gC, bytesC);
+                c_all = hC;
+            }
+            if (rc != GDFT_GPU_OK)
+                break;
+
+            const int64_t jtile = 64;
+#pragma omp parallel for schedule(static)
+            for (int64_t i = 0; i < mb; i++) {
+                double *ci = c + (m0 + i) * ldc;
+                const double sai = alpha * sa[i];
+                const int eai = ea[i];
+                if (all_normal && sai == 0.0) {
+                    if (first_blk) {
+                        if (beta == 0.0) {
+                            memset(ci, 0, (size_t)n * sizeof(double));
+                        } else if (beta != 1.0) {
+                            for (int64_t j = 0; j < n; j++)
+                                ci[j] *= beta;
+                        }
                     }
-                    poff += (size_t)cnt;
+                    continue;
                 }
-                if (all_normal) {
-                    const double *sbj = sb + j0;
-                    if (first_blk && beta == 0.0) {
-                        for (int64_t jj = 0; jj < dj; jj++)
-                            ci[j0 + jj] = (sai * sbj[jj]) * acc[jj];
-                    } else if (first_blk && beta != 1.0) {
-                        for (int64_t jj = 0; jj < dj; jj++)
-                            ci[j0 + jj] = beta * ci[j0 + jj] + (sai * sbj[jj]) * acc[jj];
-                    } else {
-                        for (int64_t jj = 0; jj < dj; jj++)
-                            ci[j0 + jj] += (sai * sbj[jj]) * acc[jj];
+                for (int64_t j0 = 0; j0 < n; j0 += jtile) {
+                    const int64_t dj = (j0 + jtile < n) ? jtile : (n - j0);
+                    double acc[64];
+                    memset(acc, 0, (size_t)dj * sizeof(double));
+                    size_t poff = 0;
+                    for (int p = 0; p < ns; p++) {
+                        const int cnt = ns - p;
+                        const int64_t row_stride = (int64_t)cnt * n;
+                        const float *cp_row = c_all + poff * nC + (size_t)i * (size_t)row_stride + (size_t)j0;
+                        for (int q = 0; q < cnt; q++) {
+                            const float *cpq = cp_row + (size_t)q * (size_t)n;
+                            for (int64_t jj = 0; jj < dj; jj++)
+                                acc[jj] += (double)cpq[jj];
+                        }
+                        poff += (size_t)cnt;
                     }
-                } else {
-                    const int *ebj = eb + j0;
-                    if (first_blk && beta == 0.0) {
-                        for (int64_t jj = 0; jj < dj; jj++)
-                            ci[j0 + jj] = alpha * ldexp(acc[jj], eai + ebj[jj]);
-                    } else if (first_blk && beta != 1.0) {
-                        for (int64_t jj = 0; jj < dj; jj++)
-                            ci[j0 + jj] = beta * ci[j0 + jj] + alpha * ldexp(acc[jj], eai + ebj[jj]);
+                    if (all_normal) {
+                        const double *sbj = sb + j0;
+                        if (first_blk && beta == 0.0) {
+                            for (int64_t jj = 0; jj < dj; jj++)
+                                ci[j0 + jj] = (sai * sbj[jj]) * acc[jj];
+                        } else if (first_blk && beta != 1.0) {
+                            for (int64_t jj = 0; jj < dj; jj++)
+                                ci[j0 + jj] = beta * ci[j0 + jj] + (sai * sbj[jj]) * acc[jj];
+                        } else {
+                            for (int64_t jj = 0; jj < dj; jj++)
+                                ci[j0 + jj] += (sai * sbj[jj]) * acc[jj];
+                        }
                     } else {
-                        for (int64_t jj = 0; jj < dj; jj++)
-                            ci[j0 + jj] += alpha * ldexp(acc[jj], eai + ebj[jj]);
+                        const int *ebj = eb + j0;
+                        if (first_blk && beta == 0.0) {
+                            for (int64_t jj = 0; jj < dj; jj++)
+                                ci[j0 + jj] = alpha * ldexp(acc[jj], eai + ebj[jj]);
+                        } else if (first_blk && beta != 1.0) {
+                            for (int64_t jj = 0; jj < dj; jj++)
+                                ci[j0 + jj] = beta * ci[j0 + jj] + alpha * ldexp(acc[jj], eai + ebj[jj]);
+                        } else {
+                            for (int64_t jj = 0; jj < dj; jj++)
+                                ci[j0 + jj] += alpha * ldexp(acc[jj], eai + ebj[jj]);
+                        }
                     }
                 }
             }
+            total_pairs += n_pairs;
         }
-        total_pairs += n_pairs;
     }
 
     gdft_arena_free(mark);
@@ -1088,6 +1096,7 @@ int gdft_gpu_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m,
 #define _GPU_AUTO_MIN_WORK_CUDA 16777216.0
 #define _GPU_AUTO_MIN_DIM_METAL 256LL
 #define _GPU_AUTO_MIN_WORK_METAL 134217728.0
+#define _GPU_OFFLOAD_MIN_WORK_METAL 4294967296.0
 
 static int gpu_shape_worth_auto_init(int64_t m, int64_t n, int64_t k) {
     if (m <= 0 || n <= 0 || k <= 0)
@@ -1118,7 +1127,7 @@ static int gpu_ozaki_worth_offload(const gdft_gpu_dev *dev, int64_t m, int64_t n
 #if defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL))
     if (dev->info.backend == GDFT_GPU_BACKEND_METAL)
         return (m >= _GPU_AUTO_MIN_DIM_METAL && n >= _GPU_AUTO_MIN_DIM_METAL && k >= _GPU_AUTO_MIN_DIM_METAL &&
-            work >= _GPU_AUTO_MIN_WORK_METAL);
+            work >= _GPU_OFFLOAD_MIN_WORK_METAL);
 #endif
     return 0;
 }
@@ -1286,7 +1295,7 @@ static int ozaki_dsyrk_core(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_
         const int first_blk = (k0 == 0);
         const int64_t tile = 32;
         const int64_t nb = (n + tile - 1) / tile;
-#pragma omp parallel for schedule(dynamic, 1) if (n * n >= 16384)
+#pragma omp parallel for schedule(dynamic, 1)
         for (int64_t bi = 0; bi < nb; bi++) {
             const int64_t i0 = bi * tile;
             const int64_t i1 = (i0 + tile < n) ? (i0 + tile) : n;
