@@ -50,7 +50,6 @@ static const double _XC_CHOL_TOL = 1.0e-14;
 static const double _XC_CHOL_NEG_TOL = -1.0e-11;
 static const double _XC_DIST_INF = 1.0e300;
 static const double _XC_FAR_R2 = 1.0e6;
-static const size_t _XC_CACHE_BUDGET = (size_t)256 * 1024 * 1024;
 enum {
     _XC_PAIR_OCC_NUM = 2,
     _XC_PAIR_OCC_DEN = 5,
@@ -100,8 +99,8 @@ typedef struct {
 
 INTERNAL void xc_gather(const double *d, int64_t n, const int64_t *fns, int64_t na, double *out);
 INTERNAL int blk_dens(const gdft_blas *blas, const eval_t *e, dens_t *s, const double *phi, int64_t n, int64_t na,
-    int64_t np, int level, const double *d, const double *occ, int64_t no, const uint64_t *occ_mask, int64_t occ_nw,
-    vals_t *v);
+    int64_t np, int level, const double *d, const double *d_row_max, double d_max, const double *occ, int64_t no,
+    const uint64_t *occ_mask, int64_t occ_nw, vals_t *v);
 INTERNAL int dens_scr(dens_t *s, int64_t n);
 
 /* Functional component table, its kernels, and pointwise evaluation. */
@@ -127,6 +126,9 @@ INTERNAL void pbe_xc_unpol(const const_t *k, int64_t np, double wx, double wc, c
     const double *sigma, double *restrict exc, double *restrict vr, double *restrict vs);
 INTERNAL void pbe_xc_spin(const const_t *k, int64_t np, double wx, double wc, const double *rho,
     const double *sigma, double *restrict exc, double *restrict vr, double *restrict vs);
+INTERNAL void pbe_xc_spin_soa(const const_t *k, int64_t np, double wx, double wc, const double *restrict ra_in,
+    const double *restrict rb_in, const double *restrict saa_in, const double *restrict sab_in,
+    const double *restrict sbb_in, double *restrict exc, double *restrict vr, double *restrict vs);
 INTERNAL void b3lyp(const const_t *k, int64_t np, double wt, const double *rho, const double *sigma,
     double *restrict exc, double *restrict vr, double *restrict vs);
 INTERNAL void b3lyp_spin(const const_t *k, int64_t np, double wt, const double *rho, const double *sigma,
@@ -164,6 +166,8 @@ typedef struct {
     int64_t nmat;
     int level;
     const double *dens, *fields;
+    const double *d_row_max;
+    double d_max;
     const double *const *occ;
     const int64_t *nocc;
     const uint64_t *occ_mask[2];
@@ -1311,8 +1315,95 @@ static void xc_gga_pair_accum(int64_t na, int64_t np, const double *restrict x0_
     }
 }
 
+static double xc_row_absmax(const double *restrict a, int64_t m, int64_t np, double *restrict out) {
+    double top = 0.0;
+    for (int64_t i = 0; i < m; i++) {
+        const double *restrict row = a + i * np;
+        double mx = 0.0;
+        int64_t p = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        float64x2_t vm0 = vdupq_n_f64(0.0), vm1 = vdupq_n_f64(0.0);
+        for (; p + 4 <= np; p += 4) {
+            vm0 = vmaxq_f64(vm0, vabsq_f64(vld1q_f64(row + p)));
+            vm1 = vmaxq_f64(vm1, vabsq_f64(vld1q_f64(row + p + 2)));
+        }
+        vm0 = vmaxq_f64(vm0, vm1);
+        mx = fmax(vgetq_lane_f64(vm0, 0), vgetq_lane_f64(vm0, 1));
+#elif defined(__AVX2__) && defined(__FMA__)
+        const __m256d amask = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7fffffffffffffffLL));
+        __m256d vm = _mm256_setzero_pd();
+        for (; p + 4 <= np; p += 4)
+            vm = _mm256_max_pd(vm, _mm256_and_pd(_mm256_loadu_pd(row + p), amask));
+        double tmp[4];
+        _mm256_storeu_pd(tmp, vm);
+        mx = fmax(fmax(tmp[0], tmp[1]), fmax(tmp[2], tmp[3]));
+#endif
+        for (; p < np; p++) {
+            const double av = fabs(row[p]);
+            if (av > mx) mx = av;
+        }
+        out[i] = mx;
+        if (mx > top) top = mx;
+    }
+    return top;
+}
+
+static int64_t xc_prune_mo_psi(int64_t na, int64_t no, int64_t ldc, int64_t np, const double *restrict cmat,
+    double *restrict psi, double *restrict cmax, int64_t *restrict cols, double *restrict cdst,
+    const double **c_out, int64_t *ld_out) {
+    *c_out = cmat;
+    *ld_out = ldc;
+    if (no <= 8)
+        return no;
+    xc_row_absmax(psi, no, np, cmax);
+    int64_t nact = 0;
+    for (int64_t k = 0; k < no; k++)
+        if (cmax[k] >= _XC_VPOT_ROW_CUT)
+            cols[nact++] = k;
+    if (nact == 0 || nact * 16 >= no * 15)
+        return nact == 0 ? 0 : no;
+    for (int64_t q = 0; q < nact; q++) {
+        const int64_t k = cols[q];
+        if (q != k)
+            memmove(psi + q * np, psi + k * np, (size_t)np * sizeof(double));
+    }
+    for (int64_t r = 0; r < na; r++) {
+        const double *restrict src = cmat + r * ldc;
+        double *restrict out = cdst + r * nact;
+        for (int64_t q = 0; q < nact; q++)
+            out[q] = src[cols[q]];
+    }
+    *c_out = cdst;
+    *ld_out = nact;
+    return nact;
+}
+
+/* Screen columns of D_sub using precomputed row maxima; returns 0 (skip), <na (compacted), or na (full). */
+static int64_t xc_prune_d_cols(const double *restrict phi, int64_t na, int64_t np,
+    const int64_t *restrict fns, const double *restrict d_row_max, double d_max,
+    double *restrict pmax, int64_t *restrict cidx, int64_t *restrict cfns) {
+    const double ptop = xc_row_absmax(phi, na, np, pmax);
+    double sd = 0.0;
+    for (int64_t j = 0; j < na; j++)
+        sd += pmax[j] * d_row_max[fns[j]];
+    if (ptop * sd < _XC_RHO_SKIP && d_max > 0.0)
+        return 0;
+    const double ctol = 1.0e-15 / (double)(na > 0 ? na : 1);
+    int64_t nc_act = 0;
+    for (int64_t j = 0; j < na; j++) {
+        const int64_t gj = fns[j];
+        if (pmax[j] * d_row_max[gj] >= ctol) {
+            cidx[nc_act] = j;
+            cfns[nc_act] = gj;
+            nc_act++;
+        }
+    }
+    return nc_act;
+}
+
 int blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *restrict s,
-    const double *phi, int64_t n, int64_t na, int64_t np, int level, const double *d, const double *occ, int64_t no,
+    const double *phi, int64_t n, int64_t na, int64_t np, int level, const double *d,
+    const double *restrict d_row_max, double d_max, const double *occ, int64_t no,
     const uint64_t *restrict occ_mask, int64_t occ_nw, vals_t *restrict v) {
     const int ncomp = level ? 4 : 1;
     memset(v->rho, 0, sizeof(double) * (size_t)np);
@@ -1377,7 +1468,12 @@ int blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *r
                 rmax = fmax(rmax, v->rho[p]);
             if (rmax < _XC_RHO_SKIP)
                 return 0;
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no, 1.0, cmat, no, s->psi, np, 0.0, s->x, np);
+            const double *c_use;
+            int64_t ld_use;
+            const int64_t no_use = xc_prune_mo_psi(na, no, no, np, cmat, s->psi, s->cmax, s->cols, s->dsub, &c_use, &ld_use);
+            if (no_use == 0)
+                return 0;
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, no_use, 1.0, c_use, ld_use, s->psi, np, 0.0, s->x, np);
             const int64_t cs = na * np;
             xc_gga_grad_accum(na, np, s->x, phi + cs, phi + 2 * cs, phi + 3 * cs, v->grad[0], v->grad[1], v->grad[2]);
             SIMD for (int64_t p = 0; p < np; p++) {
@@ -1425,6 +1521,33 @@ int blk_dens(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *r
         return 0;
     }
 dense_path:;
+    if (level != MGGA && d_row_max) {
+        int64_t *cidx = s->cols, *cfns = s->cols + na;
+        const int64_t nc_act = xc_prune_d_cols(phi, na, np, e->fns, d_row_max, d_max, s->cmax, cidx, cfns);
+        if (nc_act == 0)
+            return 0;
+        if (nc_act * 16 < na * 15) {
+            double *phi_c = s->psi;
+            for (int64_t c = 0; c < nc_act; c++)
+                memcpy(phi_c + c * np, phi + cidx[c] * np, (size_t)np * sizeof(double));
+            if (level == LDA) {
+                xc_gather(d, n, cfns, nc_act, s->dsub);
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nc_act, np, nc_act, 1.0, s->dsub, nc_act, phi_c, np, 0.0, s->x, np);
+                for (int64_t i = 0; i < nc_act; i++) {
+                    const double *restrict xr = s->x + i * np, *restrict val = phi_c + i * np;
+                    SIMD for (int64_t p = 0; p < np; p++) v->rho[p] += val[p] * xr[p];
+                }
+                return 0;
+            }
+            for (int64_t i = 0; i < na; i++)
+                gather_cols(cfns, nc_act, d + e->fns[i] * n, s->dsub + i * nc_act);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, nc_act, 1.0, s->dsub, nc_act, phi_c, np, 0.0, s->x, np);
+            const int64_t cs = na * np;
+            xc_gga_rho_grad_accum(na, np, s->x, phi, phi + cs, phi + 2 * cs, phi + 3 * cs,
+                v->rho, v->grad[0], v->grad[1], v->grad[2]);
+            return 1;
+        }
+    }
     const double *dmat = na == n ? d : s->dsub;
     if (na != n)
         xc_gather(d, n, e->fns, na, s->dsub);
@@ -1468,16 +1591,58 @@ dense_path:;
     return 0;
 }
 
+static void blk_dens_pair_dense(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *restrict s,
+    const double *phi, int64_t n, int64_t na, int64_t np, const double *dens,
+    const double *restrict d_row_max, double d_max, vals_t *restrict v) {
+    const int64_t n2 = n * n;
+    for (int64_t sp = 0; sp < 2; sp++) {
+        memset(v[sp].rho, 0, sizeof(double) * (size_t)np);
+        for (int a = 0; a < 3; a++)
+            memset(v[sp].grad[a], 0, sizeof(double) * (size_t)np);
+    }
+    int64_t nc_use = na;
+    const double *dmat = dens, *phi_use = phi;
+    if (d_row_max) {
+        int64_t *cidx = s->cols, *cfns = s->cols + na;
+        const int64_t nc_act = xc_prune_d_cols(phi, na, np, e->fns, d_row_max, d_max, s->cmax, cidx, cfns);
+        if (nc_act == 0)
+            return;
+        if (nc_act * 16 < na * 15) {
+            double *phi_c = s->psi;
+            for (int64_t c = 0; c < nc_act; c++)
+                memcpy(phi_c + c * np, phi + cidx[c] * np, (size_t)np * sizeof(double));
+            double *d0_out = s->dsub, *d1_out = s->dsub + na * nc_act;
+            const double *d1_in = dens + n2;
+            for (int64_t i = 0; i < na; i++) {
+                const int64_t r = e->fns[i] * n;
+                gather_cols(cfns, nc_act, dens + r, d0_out + i * nc_act);
+                gather_cols(cfns, nc_act, d1_in + r, d1_out + i * nc_act);
+            }
+            dmat = s->dsub; phi_use = phi_c; nc_use = nc_act;
+        }
+    }
+    if (nc_use == na && na != n) {
+        xc_gather_pair(dens, dens + n2, n, e->fns, na, s->dsub, s->dsub + na * na);
+        dmat = s->dsub;
+    }
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 2 * na, np, nc_use, 1.0, dmat, nc_use, phi_use, np, 0.0, s->x, np);
+    const int64_t cs = na * np;
+    xc_gga_pair_accum(na, np, s->x, s->x + cs, phi, phi + cs, phi + 2 * cs, phi + 3 * cs,
+        v[0].rho, v[1].rho, v[0].grad[0], v[0].grad[1], v[0].grad[2],
+        v[1].grad[0], v[1].grad[1], v[1].grad[2]);
+}
+
 /* Fused two-spin density evaluation reading basis gradients once for both spin channels. */
 static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict e, dens_t *restrict s,
     const double *phi, int64_t n, int64_t na, int64_t np, int level, const double *dens,
+    const double *restrict d_row_max, double d_max,
     const double *const *occ, const int64_t *nocc, const uint64_t *const *occ_mask, const int64_t *occ_nw,
     double *restrict x1_buf, vals_t *restrict v) {
     const int64_t n2 = n * n;
     const int have_occ = occ && occ[0] && occ[1] && nocc[0] > 0 && nocc[1] > 0;
     if (!have_occ && level != GGA) {
         for (int64_t sp = 0; sp < 2; sp++)
-            blk_dens(blas, e, s, phi, n, na, np, level, dens + sp * n2,
+            blk_dens(blas, e, s, phi, n, na, np, level, dens + sp * n2, d_row_max, d_max,
                 occ ? occ[sp] : NULL, occ ? nocc[sp] : 0, NULL, 0, &v[sp]);
         return;
     }
@@ -1531,23 +1696,7 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
             }
         }
         if (no_eff[0] < 0 && no_eff[1] < 0) {
-            /* Stacked spin-pair D @ phi in one BLAS-3 call so phi is packed once. */
-            const double *dmat = dens;
-            if (na != n) {
-                xc_gather_pair(dens, dens + n2, n, e->fns, na, s->dsub, s->dsub + na * na);
-                dmat = s->dsub;
-            }
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 2 * na, np, na, 1.0, dmat, na, phi, np, 0.0, s->x, np);
-            const int64_t cs = na * np;
-            memset(v[0].rho, 0, sizeof(double) * (size_t)np);
-            memset(v[1].rho, 0, sizeof(double) * (size_t)np);
-            for (int a = 0; a < 3; a++) {
-                memset(v[0].grad[a], 0, sizeof(double) * (size_t)np);
-                memset(v[1].grad[a], 0, sizeof(double) * (size_t)np);
-            }
-            xc_gga_pair_accum(na, np, s->x, s->x + cs, phi, phi + cs, phi + 2 * cs, phi + 3 * cs,
-                v[0].rho, v[1].rho, v[0].grad[0], v[0].grad[1], v[0].grad[2],
-                v[1].grad[0], v[1].grad[1], v[1].grad[2]);
+            blk_dens_pair_dense(blas, e, s, phi, n, na, np, dens, d_row_max, d_max, v);
             return;
         }
         int has[2] = { 0, 0 };
@@ -1573,8 +1722,19 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
                 rmax = fmax(rmax, r0p[p] + r1p[p]);
             if (rmax < _XC_RHO_SKIP)
                 return;
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, m0, 1.0, cb, mt, psi0, np, 0.0, s->x, np);
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, m1, 1.0, cb + m0, mt, psi1, np, 0.0, x1_buf, np);
+            double *psi0_m = s->psi, *psi1_m = s->psi + m0 * np;
+            const double *c0_u, *c1_u;
+            int64_t ld0, ld1;
+            const int64_t m0_u = xc_prune_mo_psi(na, m0, mt, np, cb, psi0_m, s->cmax, s->cols, s->csub, &c0_u, &ld0);
+            if (m0_u > 0)
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, m0_u, 1.0, c0_u, ld0, psi0_m, np, 0.0, s->x, np);
+            else
+                memset(s->x, 0, (size_t)(na * np) * sizeof(double));
+            const int64_t m1_u = xc_prune_mo_psi(na, m1, mt, np, cb + m0, psi1_m, s->cmax, s->cols, s->csub, &c1_u, &ld1);
+            if (m1_u > 0)
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, na, np, m1_u, 1.0, c1_u, ld1, psi1_m, np, 0.0, x1_buf, np);
+            else
+                memset(x1_buf, 0, (size_t)(na * np) * sizeof(double));
             const int64_t cs = na * np;
             xc_gga_pair_grad_accum(na, np, s->x, x1_buf, phi + cs, phi + 2 * cs, phi + 3 * cs,
                 v[0].grad[0], v[0].grad[1], v[0].grad[2], v[1].grad[0], v[1].grad[1], v[1].grad[2]);
@@ -1707,7 +1867,7 @@ static void blk_dens_pair(const gdft_blas *restrict blas, const eval_t *restrict
         return;
     }
     for (int64_t sp = 0; sp < 2; sp++)
-        blk_dens(blas, e, s, phi, n, na, np, level, dens + sp * n2, occ[sp], nocc[sp], NULL, 0, &v[sp]);
+        blk_dens(blas, e, s, phi, n, na, np, level, dens + sp * n2, d_row_max, d_max, occ[sp], nocc[sp], NULL, 0, &v[sp]);
 }
 
 int dens_scr(dens_t *s, int64_t n) {
@@ -1769,7 +1929,7 @@ static void dens_wrk(void *ctx, int thr) {
         const int64_t h0 = grid->blks[blk];
         vals_t v;
         for (int64_t m = 0; m < job->nmat; m++) {
-            blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + m * n * n, NULL, 0, NULL, 0, &v);
+            blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + m * n * n, NULL, 0.0, NULL, 0, NULL, 0, &v);
             double *out = job->out + m * 5 * npt;
             memcpy(out + h0, v.rho, (size_t)np * sizeof(double));
             for (int a = 0; a < 3; a++)
@@ -2001,7 +2161,8 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
             memset(exc, 0, sizeof(double) * (size_t)np);
             memset(vr, 0, sizeof(double) * (size_t)(np * nspin));
             memset(vs, 0, sizeof(double) * (size_t)(np * nsigma));
-            memset(vt, 0, sizeof(double) * (size_t)(np * nspin));
+            if (vt)
+                memset(vt, 0, sizeof(double) * (size_t)(np * nspin));
             if (nspin == 1)
                 b3lyp(k, np, w, rho, sigma, exc, vr, vs);
             else
@@ -2012,11 +2173,11 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
             || (kind == GDFT_XC_B3LYP && nspin == 2)) {
             if (kind == GDFT_XC_LDA) {
                 ((lda_fn)xc->fn[0])(xc->handle[0], (size_t)np, rho, exc, vr);
-                memset(vs, 0, sizeof(double) * (size_t)(np * nsigma));
-                memset(vt, 0, sizeof(double) * (size_t)(np * nspin));
+                if (vs) memset(vs, 0, sizeof(double) * (size_t)(np * nsigma));
+                if (vt) memset(vt, 0, sizeof(double) * (size_t)(np * nspin));
             } else if (kind == GDFT_XC_GGA || kind == GDFT_XC_B3LYP) {
                 ((gga_fn)xc->fn[0])(xc->handle[0], (size_t)np, rho, sigma, exc, vr, vs);
-                memset(vt, 0, sizeof(double) * (size_t)(np * nspin));
+                if (vt) memset(vt, 0, sizeof(double) * (size_t)(np * nspin));
                 if (w != 1.0)
                     SIMD for (int64_t i = 0; i < np * nsigma; i++) vs[i] *= w;
             } else {
@@ -2041,7 +2202,8 @@ static void eval_xcfun(const gdft_xcfun *xc, const const_t *k, int64_t nspin, in
         if ((k0 == GDFT_XC_PBE_X && k1 == GDFT_XC_PBE_C) || (k0 == GDFT_XC_PBE_C && k1 == GDFT_XC_PBE_X)) {
             const double wx = k0 == GDFT_XC_PBE_X ? xc->wt[0] : xc->wt[1];
             const double wc = k0 == GDFT_XC_PBE_C ? xc->wt[0] : xc->wt[1];
-            memset(vt, 0, sizeof(double) * (size_t)(np * nspin));
+            if (vt)
+                memset(vt, 0, sizeof(double) * (size_t)(np * nspin));
             if (nspin == 1)
                 pbe_xc_unpol(k, np, wx, wc, rho, sigma, exc, vr, vs);
             else
@@ -2377,6 +2539,23 @@ int gdft_xc_mgga_kernel(const void *restrict handle, int64_t np, const double *r
 
 void blk_xcfun(const gdft_xcfun *restrict xc, const const_t *k, int64_t nspin, int level, int64_t np,
     const vals_t *restrict v, deriv_t *restrict d) {
+    if (nspin == 2 && level == GGA && xc->cnt == 2 && !xc->fn[0] && !xc->fn[1]) {
+        const int64_t k0 = xc->kind[0], k1 = xc->kind[1];
+        if ((k0 == GDFT_XC_PBE_X && k1 == GDFT_XC_PBE_C) || (k0 == GDFT_XC_PBE_C && k1 == GDFT_XC_PBE_X)) {
+            const double wx = k0 == GDFT_XC_PBE_X ? xc->wt[0] : xc->wt[1];
+            const double wc = k0 == GDFT_XC_PBE_C ? xc->wt[0] : xc->wt[1];
+            double saa[CHUNK] _XC_ALIGN, sab[CHUNK] _XC_ALIGN, sbb[CHUNK] _XC_ALIGN;
+            const double *restrict g0x = v[0].grad[0], *restrict g0y = v[0].grad[1], *restrict g0z = v[0].grad[2];
+            const double *restrict g1x = v[1].grad[0], *restrict g1y = v[1].grad[1], *restrict g1z = v[1].grad[2];
+            SIMD for (int64_t p = 0; p < np; p++) {
+                saa[p] = g0x[p] * g0x[p] + g0y[p] * g0y[p] + g0z[p] * g0z[p];
+                sab[p] = g0x[p] * g1x[p] + g0y[p] * g1y[p] + g0z[p] * g1z[p];
+                sbb[p] = g1x[p] * g1x[p] + g1y[p] * g1y[p] + g1z[p] * g1z[p];
+            }
+            pbe_xc_spin_soa(k, np, wx, wc, v[0].rho, v[1].rho, saa, sab, sbb, d->exc, d->vr, d->vs);
+            return;
+        }
+    }
     double rho_buf[2 * CHUNK], sigma[3 * CHUNK], tau_buf[2 * CHUNK];
     const double *rho = v[0].rho, *tau = v[0].tau;
     if (nspin == 2) {
@@ -2489,9 +2668,8 @@ static void grad_wrk(void *ctx, int thr) {
         deriv_t d;
         if (job->xc) {
             for (int64_t spin = 0; spin < job->nmat; spin++)
-                blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
-                    job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, NULL, 0,
-                    &v[spin]);
+                blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2, NULL, 0.0,
+                    job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, NULL, 0, &v[spin]);
             blk_xcfun(job->xc, &job->k, job->nmat, level, np, v, &d);
         }
         for (int64_t m = 0; m < job->nmat; m++) {
@@ -2718,7 +2896,7 @@ static void grad_mol_wrk(void *ctx, int thr) {
             deriv_t d;
             int have_x = 0;
             for (int64_t spin = 0; spin < job->nmat; spin++)
-                have_x = blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2,
+                have_x = blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens + spin * n2, NULL, 0.0,
                     job->occ ? job->occ[spin] : NULL, job->occ ? job->nocc[spin] : 0, NULL, 0, &v[spin]);
             blk_xcfun(job->xc, &job->k, job->nmat, level, np, v, &d);
             for (int64_t m = 0; m < job->nmat; m++) {
@@ -3029,12 +3207,8 @@ int gdft_xc_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, i
 typedef struct {
     const gdft_xcbas *b;
     const gdft_xcgrid *g;
-    const int64_t *blk_ord;
     int64_t *act, *tmp_fns, *offs;
-    double *cache;
     double cut;
-    int64_t cache_cap;
-    int64_t cache_used;
     int64_t next;
     int failed;
 } sel_cache_job_t;
@@ -3053,13 +3227,7 @@ static void sel_cache_wrk(void *ctx, int thr) {
         return;
     }
     eval_scr_bind(&e, wbuf, b, order, b->nao, CHUNK, 1);
-    FOR_EACH(ord_idx, job->next, g->nblk) {
-        const int64_t blk = job->blk_ord ? job->blk_ord[ord_idx] : ord_idx;
-        if (job->offs[blk] == -2) {
-            job->act[blk] = 0;
-            job->offs[blk] = -1;
-            continue;
-        }
+    FOR_EACH(blk, job->next, g->nblk) {
         double xyz[3 * CHUNK] _XC_ALIGN;
         int64_t np, nshell = 0, kept = 0;
         blk_pts(g, blk, xyz, &np);
@@ -3082,108 +3250,37 @@ static void sel_cache_wrk(void *ctx, int thr) {
                 list[kept++] = e.geom[i];
         }
         job->act[blk] = kept;
-        if (kept > 0 && job->cache && job->cache_cap > 0) {
-            const int64_t need = (int64_t)ncomp * kept * np;
-            const int64_t cur = __atomic_load_n(&job->cache_used, __ATOMIC_RELAXED);
-            if (cur + need <= job->cache_cap) {
-                const int64_t off = __atomic_fetch_add(&job->cache_used, need, __ATOMIC_RELAXED);
-                if (off + need <= job->cache_cap) {
-                    job->offs[blk] = off;
-                    pack_idx_to(job->cache + off, e.phi, ncomp, e.geom, na, list, kept, np);
-                    continue;
-                }
-            }
-        }
         job->offs[blk] = -1;
     }
 }
 
 int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, int nthreads, double cut,
-    size_t cache_bytes, int64_t *restrict tmp_fns, int64_t *restrict act, int64_t *restrict starts,
+    int64_t *restrict tmp_fns, int64_t *restrict act, int64_t *restrict starts,
     int64_t *restrict offs, int64_t **fns_out, double **cache_out) {
     GDFT_SPAN_FN("xc");
     const int nth = nthreads > 0 ? nthreads : 1;
     const int64_t nblk = g->nblk;
-    const int ncomp = (int)comp_cnt(g->cache_ord > 0 ? 1 : 0);
-    const gdft_mark amark = gdft_arena_mark();
-    int64_t *geom_act = gdft_take((size_t)(nblk > 0 ? nblk : 1) * sizeof(int64_t));
-    if (!geom_act) {
-        gdft_arena_free(amark);
-        return 1;
-    }
-    grid_job_t sjob = { .b = b, .g = g, .act = geom_act };
-    parallel_run(nth, scr_wrk, &sjob);
-    if (sjob.failed) {
-        gdft_arena_free(amark);
-        return 1;
-    }
-    int64_t geom_elems = 0;
-    for (int64_t blk = 0; blk < nblk; blk++) {
-        const int64_t ga = geom_act[blk], np = g->blks[blk + 1] - g->blks[blk];
-        offs[blk] = ga ? 0 : -2;
-        geom_elems += (int64_t)ncomp * ga * np;
-    }
-    const size_t budget_bytes = cache_bytes > 0 ? cache_bytes : _XC_CACHE_BUDGET;
-    const int64_t budget_elems = (int64_t)(budget_bytes / sizeof(double));
-    const int64_t cache_cap = geom_elems < budget_elems ? geom_elems : budget_elems;
-    int64_t *blk_ord = NULL;
-    if (geom_elems > budget_elems && nblk > 0 && b->nao > 0) {
-        /* Order blocks by descending geom_act so core blocks claim the cache budget first. */
-        const int64_t nbuck = b->nao + 1;
-        int64_t *cnt = gdft_take_zeros((size_t)nbuck * sizeof(int64_t));
-        blk_ord = gdft_take((size_t)nblk * sizeof(int64_t));
-        if (cnt && blk_ord) {
-            for (int64_t blk = 0; blk < nblk; blk++) {
-                const int64_t ga = geom_act[blk] <= b->nao ? geom_act[blk] : b->nao;
-                cnt[ga]++;
-            }
-            int64_t pos = 0;
-            for (int64_t ga = b->nao; ga >= 0; ga--) {
-                const int64_t c = cnt[ga];
-                cnt[ga] = pos;
-                pos += c;
-            }
-            for (int64_t blk = 0; blk < nblk; blk++) {
-                const int64_t ga = geom_act[blk] <= b->nao ? geom_act[blk] : b->nao;
-                blk_ord[cnt[ga]++] = blk;
-            }
-        } else {
-            blk_ord = NULL;
-        }
-    }
-    double *cache = malloc((size_t)(cache_cap > 0 ? cache_cap : 1) * sizeof(double));
-    if (!cache) {
-        gdft_arena_free(amark);
-        return 1;
-    }
     sel_cache_job_t job = {
-        .b = b, .g = g, .blk_ord = blk_ord, .act = act, .tmp_fns = tmp_fns, .offs = offs,
-        .cache = cache, .cut = cut, .cache_cap = cache_cap, .cache_used = 0
+        .b = b, .g = g, .act = act, .tmp_fns = tmp_fns, .offs = offs, .cut = cut
     };
     parallel_run(nth, sel_cache_wrk, &job);
-    gdft_arena_free(amark);
-    if (job.failed) {
-        free(cache);
+    if (job.failed)
         return 1;
-    }
-    (void)job.cache_used;
     int64_t tot_fns = 0;
     for (int64_t blk = 0; blk < nblk; blk++) {
         starts[blk] = tot_fns;
         tot_fns += act[blk];
     }
     int64_t *fns = malloc((size_t)(tot_fns > 0 ? tot_fns : 1) * sizeof(int64_t));
-    if (!fns) {
-        free(cache);
+    if (!fns)
         return 1;
-    }
     for (int64_t blk = 0; blk < nblk; blk++) {
         const int64_t kept = act[blk];
         if (kept)
             memcpy(fns + starts[blk], tmp_fns + blk * b->nao, (size_t)kept * sizeof(int64_t));
     }
     *fns_out = fns;
-    *cache_out = cache;
+    *cache_out = NULL;
     return 0;
 }
 
@@ -3825,14 +3922,114 @@ void pbe_xc_unpol(const const_t *k, int64_t np, double wx, double wc, const doub
     }
 }
 
-/* Fused SIMD float64 spin-polarized PBE (exchange weight wx + correlation weight wc), matching libxc 101+130. */
-void pbe_xc_spin(const const_t *k, int64_t np, double wx, double wc, const double *rho, const double *sigma,
-    double *restrict exc, double *restrict vr, double *restrict vs) {
-    const xc_vd vwx = vd_set1(wx), vwc = vd_set1(wc), z0 = vd_set1(0.0), z1 = vd_set1(1.0), z2 = vd_set1(2.0);
+static inline void pbe_xc_spin_lanes(const const_t *k, xc_vd vwx, xc_vd vwc, xc_vd a, xc_vd b,
+    xc_vd saa, xc_vd sab, xc_vd sbb, double *restrict exc_p, double *restrict vr_p, double *restrict vs_p) {
+    const xc_vd z0 = vd_set1(0.0), z1 = vd_set1(1.0), z2 = vd_set1(2.0);
     const xc_vd vgam = vd_set1(k->gamma), vbg = vd_set1(k->beta_over_gamma);
     const xc_vd vscr_c = vd_set1(4.0 * k->fermi / PI);
     const xc_vd zmax = vd_set1(0.999999999999), zmin = vd_set1(-0.999999999999);
     const xc_vd inv_t43 = vd_set1(1.0 / k->two_four_thirds), inv_curv = vd_set1(1.0 / k->curv);
+    const xc_vd sum = vd_add(a, b);
+    const xc_vm on = vd_ge(sum, vd_set1(FLOOR));
+    const xc_vd tot = vd_sel(on, sum, z1);
+    const xc_vd grad = vd_add(vd_add(saa, sbb), vd_add(sab, sab));
+    const xc_vd z = vd_min(vd_max(vd_div(vd_sub(a, b), tot), zmin), zmax);
+    const xc_vd c = vd_cbrt(tot);
+    const xc_vd plus = vd_add(z1, z), minus = vd_sub(z1, z);
+    const xc_vd cp = vd_cbrt(plus), cm = vd_cbrt(minus);
+    const xc_vd a2 = vd_add(a, a), b2 = vd_add(b, b);
+    const xc_vd ca = vd_mul(c, cp), cb = vd_mul(c, cm);
+    xc_vd exa, vra_x, vsa_x, exb, vrb_x, vsb_x;
+    vd_pbe_x_lane(k, a2, vd_mul(vd_set1(4.0), saa), ca, &exa, &vra_x, &vsa_x);
+    vd_pbe_x_lane(k, b2, vd_mul(vd_set1(4.0), sbb), cb, &exb, &vrb_x, &vsb_x);
+    const xc_vd ex_tot = vd_sel(on, vd_div(vd_fma(a, exa, vd_mul(b, exb)), tot), z0);
+    const xc_vd vsaa_x = vd_mul(z2, vsa_x), vsbb_x = vd_mul(z2, vsb_x);
+    const xc_vd rad = vd_div(vd_set1(k->wigner), c);
+    const xc_vd hrad = vd_sqrt(rad);
+    xc_vd e0, d0, e1, d1, sa, dsa;
+    vd_pw92_branch(rad, hrad, PW92_PARA, &e0, &d0);
+    vd_pw92_branch(rad, hrad, PW92_FERRO, &e1, &d1);
+    vd_pw92_branch(rad, hrad, PW92_STIFF, &sa, &dsa);
+    const xc_vd stiff = vd_sub(z0, sa), dstiff = vd_sub(z0, dsa);
+    const xc_vd fz = vd_mul(vd_sub(vd_fma(plus, cp, vd_mul(minus, cm)), z2), inv_t43);
+    const xc_vd dfz = vd_mul(vd_mul(vd_set1(_XC_FOUR_THIRDS), vd_sub(cp, cm)), inv_t43);
+    const xc_vd z3 = vd_mul(vd_mul(z, z), z), z4 = vd_mul(z3, z), omz4 = vd_sub(z1, z4);
+    const xc_vd diff = vd_sub(e1, e0);
+    const xc_vd local = vd_fma(vd_mul(stiff, inv_curv), vd_mul(fz, omz4), vd_fma(diff, vd_mul(fz, z4), e0));
+    const xc_vd dlocal = vd_fma(vd_mul(dstiff, inv_curv), vd_mul(fz, omz4), vd_fma(vd_sub(d1, d0), vd_mul(fz, z4), d0));
+    const xc_vd dz_local = vd_fma(vd_mul(stiff, inv_curv), vd_sub(vd_mul(dfz, omz4), vd_mul(vd_set1(4.0), vd_mul(fz, z3))),
+        vd_mul(diff, vd_fma(vd_set1(4.0), vd_mul(fz, z3), vd_mul(dfz, z4))));
+    const xc_vd phi = vd_mul(vd_set1(0.5), vd_fma(cp, cp, vd_mul(cm, cm)));
+    const xc_vd inv_phi = vd_div(z1, phi);
+    const xc_vd dphi = vd_mul(vd_set1(KERNEL_THIRD), vd_sub(vd_div(z1, cp), vd_div(z1, cm)));
+    const xc_vd phi3 = vd_mul(vd_mul(phi, phi), phi);
+    const xc_vd scr = vd_sqrt(vd_mul(vscr_c, c));
+    const xc_vd denom = vd_mul(z2, vd_mul(phi, vd_mul(scr, tot)));
+    const xc_vd inv = vd_div(z1, vd_mul(denom, denom));
+    const xc_vm gs = vd_gt(grad, z0);
+    const xc_vd t2 = vd_sel(gs, vd_min(vd_mul(grad, inv), vd_set1(RED_MAX)), z0);
+    const xc_vd gp = vd_mul(vgam, phi3);
+    xc_vd eval, eslp, ee;
+    vd_pbe_corr(vbg, vd_mul(vbg, t2), vd_expm1(vd_div(vd_sub(z0, local), gp)), gp, &eval, &eslp, &ee);
+    const xc_vd scl = vd_div(z1, vd_add(z1, eval));
+    const xc_vd h = vd_mul(gp, vd_log1p(eval));
+    const xc_vd dh_dt = vd_mul(gp, vd_mul(eslp, scl));
+    const xc_vd dh_de = vd_mul(gp, vd_mul(ee, scl));
+    const xc_vd dh_dr = vd_mul(dh_de, dlocal);
+    const xc_vd dh_dphi = vd_mul(vd_sub(vd_sub(vd_mul(vd_set1(3.0), h), vd_mul(vd_set1(3.0), vd_mul(local, dh_de))),
+        vd_mul(z2, vd_mul(t2, dh_dt))), inv_phi);
+    const xc_vd dh_dz = vd_fma(dh_de, dz_local, vd_mul(dh_dphi, dphi));
+    const xc_vd ec = vd_add(local, h);
+    const xc_vd com = vd_sub(vd_sub(ec, vd_mul(vd_set1(KERNEL_THIRD), vd_mul(rad, vd_add(dlocal, dh_dr)))),
+        vd_mul(vd_set1(7.0 / 3.0), vd_mul(t2, dh_dt)));
+    const xc_vd dz = vd_add(dz_local, dh_dz);
+    const xc_vd gden = vd_max(grad, vd_set1(GRAD_FLR));
+    const xc_vd wc_m = vd_sel(on, vwc, z0), wx_m = vd_sel(on, vwx, z0);
+    const xc_vd sc = vd_sel(vd_and(on, gs), vd_div(vd_mul(wc_m, vd_mul(tot, vd_mul(dh_dt, t2))), gden), z0);
+    vd_storeu(exc_p, vd_fma(wx_m, ex_tot, vd_mul(wc_m, ec)));
+    double vra_s[XC_VLEN], vrb_s[XC_VLEN], vsaa_s[XC_VLEN], vsab_s[XC_VLEN], vsbb_s[XC_VLEN];
+    vd_storeu(vra_s, vd_fma(wx_m, vra_x, vd_mul(wc_m, vd_fma(minus, dz, com))));
+    vd_storeu(vrb_s, vd_fma(wx_m, vrb_x, vd_mul(wc_m, vd_sub(com, vd_mul(plus, dz)))));
+    vd_storeu(vsaa_s, vd_fma(wx_m, vsaa_x, sc));
+    vd_storeu(vsab_s, vd_add(sc, sc));
+    vd_storeu(vsbb_s, vd_fma(wx_m, vsbb_x, sc));
+    for (int l = 0; l < XC_VLEN; l++) {
+        vr_p[2 * l] = vra_s[l];
+        vr_p[2 * l + 1] = vrb_s[l];
+        vs_p[3 * l] = vsaa_s[l];
+        vs_p[3 * l + 1] = vsab_s[l];
+        vs_p[3 * l + 2] = vsbb_s[l];
+    }
+}
+
+void pbe_xc_spin_soa(const const_t *k, int64_t np, double wx, double wc, const double *restrict ra_in,
+    const double *restrict rb_in, const double *restrict saa_in, const double *restrict sab_in,
+    const double *restrict sbb_in, double *restrict exc, double *restrict vr, double *restrict vs) {
+    const xc_vd vwx = vd_set1(wx), vwc = vd_set1(wc);
+    int64_t p = 0;
+    for (; p + XC_VLEN <= np; p += XC_VLEN)
+        pbe_xc_spin_lanes(k, vwx, vwc, vd_loadu(ra_in + p), vd_loadu(rb_in + p),
+            vd_loadu(saa_in + p), vd_loadu(sab_in + p), vd_loadu(sbb_in + p),
+            exc + p, vr + 2 * p, vs + 3 * p);
+    if (p < np) {
+        const int64_t rem = np - p;
+        double rt[2 * XC_VLEN], st[3 * XC_VLEN];
+        for (int64_t q = 0; q < rem; q++) {
+            rt[2 * q] = ra_in[p + q]; rt[2 * q + 1] = rb_in[p + q];
+            st[3 * q] = saa_in[p + q]; st[3 * q + 1] = sab_in[p + q]; st[3 * q + 2] = sbb_in[p + q];
+        }
+        memset(exc + p, 0, sizeof(double) * (size_t)rem);
+        memset(vr + 2 * p, 0, sizeof(double) * (size_t)(2 * rem));
+        memset(vs + 3 * p, 0, sizeof(double) * (size_t)(3 * rem));
+        pbe_x(k, 2, rem, wx, rt, st, exc + p, vr + 2 * p, vs + 3 * p);
+        pbe_c(k, 2, rem, wc, rt, st, exc + p, vr + 2 * p, vs + 3 * p);
+    }
+}
+
+/* Fused SIMD float64 spin-polarized PBE (exchange weight wx + correlation weight wc), matching libxc 101+130. */
+void pbe_xc_spin(const const_t *k, int64_t np, double wx, double wc, const double *rho, const double *sigma,
+    double *restrict exc, double *restrict vr, double *restrict vs) {
+    const xc_vd vwx = vd_set1(wx), vwc = vd_set1(wc);
     int64_t p = 0;
     for (; p + XC_VLEN <= np; p += XC_VLEN) {
         double ra_a[XC_VLEN], rb_a[XC_VLEN], saa_a[XC_VLEN], sab_a[XC_VLEN], sbb_a[XC_VLEN];
@@ -3843,85 +4040,9 @@ void pbe_xc_spin(const const_t *k, int64_t np, double wx, double wc, const doubl
             sab_a[l] = sigma[3 * (p + l) + 1];
             sbb_a[l] = sigma[3 * (p + l) + 2];
         }
-        const xc_vd a = vd_loadu(ra_a), b = vd_loadu(rb_a), sum = vd_add(a, b);
-        const xc_vd saa = vd_loadu(saa_a), sab = vd_loadu(sab_a), sbb = vd_loadu(sbb_a);
-        const xc_vm on = vd_ge(sum, vd_set1(FLOOR));
-        const xc_vd tot = vd_sel(on, sum, z1);
-        const xc_vd grad = vd_add(vd_add(saa, sbb), vd_add(sab, sab));
-        const xc_vd z = vd_min(vd_max(vd_div(vd_sub(a, b), tot), zmin), zmax);
-        const xc_vd c = vd_cbrt(tot);
-        const xc_vd plus = vd_add(z1, z), minus = vd_sub(z1, z);
-        const xc_vd cp = vd_cbrt(plus), cm = vd_cbrt(minus);
-        const xc_vd a2 = vd_add(a, a), b2 = vd_add(b, b);
-        const xc_vd ca = vd_mul(c, cp);
-        const xc_vd cb = vd_mul(c, cm);
-        xc_vd exa, vra_x, vsa_x, exb, vrb_x, vsb_x;
-        vd_pbe_x_lane(k, a2, vd_mul(vd_set1(4.0), saa), ca, &exa, &vra_x, &vsa_x);
-        vd_pbe_x_lane(k, b2, vd_mul(vd_set1(4.0), sbb), cb, &exb, &vrb_x, &vsb_x);
-        const xc_vd ex_tot = vd_sel(on, vd_div(vd_fma(a, exa, vd_mul(b, exb)), tot), z0);
-        const xc_vd vsaa_x = vd_mul(z2, vsa_x), vsbb_x = vd_mul(z2, vsb_x);
-        /* PW92 spin correlation */
-        const xc_vd rad = vd_div(vd_set1(k->wigner), c);
-        const xc_vd hrad = vd_sqrt(rad);
-        xc_vd e0, d0, e1, d1, sa, dsa;
-        vd_pw92_branch(rad, hrad, PW92_PARA, &e0, &d0);
-        vd_pw92_branch(rad, hrad, PW92_FERRO, &e1, &d1);
-        vd_pw92_branch(rad, hrad, PW92_STIFF, &sa, &dsa);
-        const xc_vd stiff = vd_sub(z0, sa), dstiff = vd_sub(z0, dsa);
-        const xc_vd fz = vd_mul(vd_sub(vd_fma(plus, cp, vd_mul(minus, cm)), z2), inv_t43);
-        const xc_vd dfz = vd_mul(vd_mul(vd_set1(_XC_FOUR_THIRDS), vd_sub(cp, cm)), inv_t43);
-        const xc_vd z3 = vd_mul(vd_mul(z, z), z), z4 = vd_mul(z3, z), omz4 = vd_sub(z1, z4);
-        const xc_vd diff = vd_sub(e1, e0);
-        const xc_vd local = vd_fma(vd_mul(stiff, inv_curv), vd_mul(fz, omz4), vd_fma(diff, vd_mul(fz, z4), e0));
-        const xc_vd dlocal = vd_fma(vd_mul(dstiff, inv_curv), vd_mul(fz, omz4), vd_fma(vd_sub(d1, d0), vd_mul(fz, z4), d0));
-        const xc_vd dz_local = vd_fma(vd_mul(stiff, inv_curv), vd_sub(vd_mul(dfz, omz4), vd_mul(vd_set1(4.0), vd_mul(fz, z3))),
-            vd_mul(diff, vd_fma(vd_set1(4.0), vd_mul(fz, z3), vd_mul(dfz, z4))));
-        /* PBE spin correlation enhancement */
-        const xc_vd phi = vd_mul(vd_set1(0.5), vd_fma(cp, cp, vd_mul(cm, cm)));
-        const xc_vd inv_phi = vd_div(z1, phi);
-        const xc_vd dphi = vd_mul(vd_set1(KERNEL_THIRD), vd_sub(vd_div(z1, cp), vd_div(z1, cm)));
-        const xc_vd phi3 = vd_mul(vd_mul(phi, phi), phi);
-        const xc_vd scr = vd_sqrt(vd_mul(vscr_c, c));
-        const xc_vd denom = vd_mul(z2, vd_mul(phi, vd_mul(scr, tot)));
-        const xc_vd inv = vd_div(z1, vd_mul(denom, denom));
-        const xc_vm gs = vd_gt(grad, z0);
-        const xc_vd t2 = vd_sel(gs, vd_min(vd_mul(grad, inv), vd_set1(RED_MAX)), z0);
-        const xc_vd gp = vd_mul(vgam, phi3);
-        xc_vd eval, eslp, ee;
-        vd_pbe_corr(vbg, vd_mul(vbg, t2), vd_expm1(vd_div(vd_sub(z0, local), gp)), gp, &eval, &eslp, &ee);
-        const xc_vd scl = vd_div(z1, vd_add(z1, eval));
-        const xc_vd h = vd_mul(gp, vd_log1p(eval));
-        const xc_vd dh_dt = vd_mul(gp, vd_mul(eslp, scl));
-        const xc_vd dh_de = vd_mul(gp, vd_mul(ee, scl));
-        const xc_vd dh_dr = vd_mul(dh_de, dlocal);
-        const xc_vd dh_dphi = vd_mul(vd_sub(vd_sub(vd_mul(vd_set1(3.0), h), vd_mul(vd_set1(3.0), vd_mul(local, dh_de))),
-            vd_mul(z2, vd_mul(t2, dh_dt))), inv_phi);
-        const xc_vd dh_dz = vd_fma(dh_de, dz_local, vd_mul(dh_dphi, dphi));
-        const xc_vd ec = vd_add(local, h);
-        const xc_vd com = vd_sub(vd_sub(ec, vd_mul(vd_set1(KERNEL_THIRD), vd_mul(rad, vd_add(dlocal, dh_dr)))),
-            vd_mul(vd_set1(7.0 / 3.0), vd_mul(t2, dh_dt)));
-        const xc_vd dz = vd_add(dz_local, dh_dz);
-        const xc_vd gden = vd_max(grad, vd_set1(GRAD_FLR));
-        const xc_vd wc_m = vd_sel(on, vwc, z0);
-        const xc_vd wx_m = vd_sel(on, vwx, z0);
-        const xc_vd sc = vd_sel(vd_and(on, gs), vd_div(vd_mul(wc_m, vd_mul(tot, vd_mul(dh_dt, t2))), gden), z0);
-        const xc_vd exc_o = vd_fma(wx_m, ex_tot, vd_mul(wc_m, ec));
-        const xc_vd vra_o = vd_fma(wx_m, vra_x, vd_mul(wc_m, vd_fma(minus, dz, com)));
-        const xc_vd vrb_o = vd_fma(wx_m, vrb_x, vd_mul(wc_m, vd_sub(com, vd_mul(plus, dz))));
-        const xc_vd vsaa_o = vd_fma(wx_m, vsaa_x, sc);
-        const xc_vd vsab_o = vd_add(sc, sc);
-        const xc_vd vsbb_o = vd_fma(wx_m, vsbb_x, sc);
-        vd_storeu(exc + p, exc_o);
-        double vra_s[XC_VLEN], vrb_s[XC_VLEN], vsaa_s[XC_VLEN], vsab_s[XC_VLEN], vsbb_s[XC_VLEN];
-        vd_storeu(vra_s, vra_o); vd_storeu(vrb_s, vrb_o);
-        vd_storeu(vsaa_s, vsaa_o); vd_storeu(vsab_s, vsab_o); vd_storeu(vsbb_s, vsbb_o);
-        for (int l = 0; l < XC_VLEN; l++) {
-            vr[2 * (p + l)] = vra_s[l];
-            vr[2 * (p + l) + 1] = vrb_s[l];
-            vs[3 * (p + l)] = vsaa_s[l];
-            vs[3 * (p + l) + 1] = vsab_s[l];
-            vs[3 * (p + l) + 2] = vsbb_s[l];
-        }
+        pbe_xc_spin_lanes(k, vwx, vwc, vd_loadu(ra_a), vd_loadu(rb_a),
+            vd_loadu(saa_a), vd_loadu(sab_a), vd_loadu(sbb_a),
+            exc + p, vr + 2 * p, vs + 3 * p);
     }
     if (p < np) {
         const int64_t rem = np - p;
@@ -6189,10 +6310,12 @@ static void vpot_wrk(void *ctx, int thr) {
         vals_t v[2];
         if (nspin == 1)
             blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens,
+                job->d_row_max, job->d_max,
                 job->occ ? job->occ[0] : NULL, job->occ ? job->nocc[0] : 0,
                 job->occ_mask[0], job->occ_nwords[0], &v[0]);
         else
             blk_dens_pair(job->blas, &e, &s, phi, n, na, np, level, job->dens,
+                job->d_row_max, job->d_max,
                 job->occ, job->nocc, job->occ_mask, job->occ_nwords, z, v);
         double max = 0.0, min_r = _XC_DIST_INF;
         const double *restrict r0_in = v[0].rho;
@@ -6726,7 +6849,24 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
             }
         }
     }
-    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .occ = use_occ, .nocc = use_nocc, .parts = parts, .sums = sums, .stride = stride, .max_na = max_na, .max_np = max_np, .dens_cut = dens_cut > 0.0 ? dens_cut : _XC_DENS_CUT, .any_uncached = any_uncached, .failed = !parts };
+    double *d_row_max = (dens && n > 0) ? gdft_take((size_t)n * sizeof(double)) : NULL;
+    double d_max = 0.0;
+    if (d_row_max) {
+        d_max = xc_row_absmax(dens, n, n, d_row_max);
+        if (nspin == 2) {
+            for (int64_t i = 0; i < n; i++) {
+                const double *restrict row = dens + n2 + i * n;
+                double mx = d_row_max[i];
+                for (int64_t j = 0; j < n; j++) {
+                    const double av = fabs(row[j]);
+                    if (av > mx) mx = av;
+                }
+                d_row_max[i] = mx;
+                if (mx > d_max) d_max = mx;
+            }
+        }
+    }
+    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .d_row_max = d_row_max, .d_max = d_max, .occ = use_occ, .nocc = use_nocc, .parts = parts, .sums = sums, .stride = stride, .max_na = max_na, .max_np = max_np, .dens_cut = dens_cut > 0.0 ? dens_cut : _XC_DENS_CUT, .any_uncached = any_uncached, .failed = !parts };
     if (!job.failed && use_occ && use_nocc && n > 0) {
         int64_t tot_w = 0;
         int64_t nw[2] = { 0, 0 };
@@ -7075,6 +7215,10 @@ static void resp_z_build(const double *phi, int64_t na, int64_t np, int gga, con
     }
 }
 
+static void resp_z_scan(const double *phi, int64_t na, int64_t np, int gga, const double *restrict v0,
+    const double *restrict vx, const double *restrict vy, const double *restrict vz,
+    double *restrict z, double *restrict pmax, double *restrict zmax, int accum);
+
 static void resp_wrk(void *ctx, int thr) {
     resp_job_t *job = ctx;
     const gdft_xcbas *b = job->pass.basis;
@@ -7094,8 +7238,9 @@ static void resp_wrk(void *ctx, int thr) {
     const int64_t mz_cap = (level == 1) ? batch * max_na * max_np : 0;
     const int64_t kv_cap = nchan * nc * batch * max_np;
     const int64_t ksub_cap = dim * dim * max_np;
+    const int64_t zscr = (level == 1) ? 3 * max_na : 0;
     const int64_t work = most * max_na + nchan * nphi * most * max_np + 2 * rows * max_na
-        + lt_cap + a_cap + mz_cap + 2 * kv_cap + ksub_cap;
+        + lt_cap + a_cap + mz_cap + 2 * kv_cap + ksub_cap + zscr;
     const int64_t eneed = eval_scr_need(b, gga, max_na, max_np, job->pass.any_uncached);
     double *base = fscr(0, work + eneed);
     if (!base) {
@@ -7113,6 +7258,9 @@ static void resp_wrk(void *ctx, int thr) {
     double *drho = mz + mz_cap;
     double *vpot = drho + kv_cap;
     double *ksub = vpot + kv_cap;
+    double *pmax = ksub + ksub_cap;
+    double *zmax = pmax + max_na;
+    int64_t *ridx = (int64_t *)(zmax + max_na);
     const int64_t npt = grid->blks[grid->nblk];
     int64_t pidx[CHUNK];
     FOR_EACH(blk, job->next, grid->nblk) {
@@ -7149,19 +7297,33 @@ static void resp_wrk(void *ctx, int thr) {
                 if (o == 0)
                     continue;
                 const double *ps = psi + c * nphi * most * np_use;
-                for (int64_t t = 0; t < mrows; t++)
-                    gather_cols(e.fns, na, r->left[c] + (t0 * o + t) * n, lsub + t * na);
+                double lmax = 0.0;
+                for (int64_t t = 0; t < mrows; t++) {
+                    double *restrict dst = lsub + t * na;
+                    gather_cols(e.fns, na, r->left[c] + (t0 * o + t) * n, dst);
+                    for (int64_t mu = 0; mu < na; mu++) {
+                        const double av = fabs(dst[mu]);
+                        if (av > lmax) lmax = av;
+                    }
+                }
+                if (lmax < _XC_RHO_SKIP)
+                    continue;
                 if (level == 1) {
                     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mrows, np_use, na, 1.0, lsub, na, phi, np_use, 0.0, a, np_use);
-                    for (int64_t t = 0; t < span; t++) {
+                    for (int64_t t = 0; t < span; t++)
                         resp_occ_dens4(o, np_use, a + t * o * np_use, ps, drho + (c * span + t) * 4 * np_use);
-                        const double *restrict ls = lsub + t * o * na;
-                        double *restrict ld = lt + t * na * o;
-                        for (int64_t i = 0; i < o; i++)
-                            for (int64_t mu = 0; mu < na; mu++)
-                                ld[mu * o + i] = ls[i * na + mu];
+                    if (span == 1) {
+                        blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, na, np_use, o, 1.0, lsub, na, ps, np_use, 0.0, mz, np_use);
+                    } else {
+                        for (int64_t t = 0; t < span; t++) {
+                            const double *restrict ls = lsub + t * o * na;
+                            double *restrict ld = lt + t * na * o;
+                            for (int64_t i = 0; i < o; i++)
+                                for (int64_t mu = 0; mu < na; mu++)
+                                    ld[mu * o + i] = ls[i * na + mu];
+                        }
+                        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, span * na, np_use, o, 1.0, lt, o, ps, np_use, 0.0, mz, np_use);
                     }
-                    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, span * na, np_use, o, 1.0, lt, o, ps, np_use, 0.0, mz, np_use);
                     for (int64_t t = 0; t < span; t++) {
                         double *d = drho + (c * span + t) * 4 * np_use;
                         xc_gga_grad_accum(na, np_use, mz + t * cs, phi + cs, phi + 2 * cs, phi + 3 * cs,
@@ -7200,16 +7362,44 @@ static void resp_wrk(void *ctx, int thr) {
                         resp_occ_grad_dot(o, np_use, s + np_use, ps + o * np_use, a + t * o * np_use);
                         double s0_2[CHUNK] _XC_ALIGN;
                         SIMD for (int64_t p = 0; p < np_use; p++) s0_2[p] = 2.0 * s[p];
-                        resp_z_build(phi, na, np_use, 1, s0_2, s + np_use, s + 2 * np_use, s + 3 * np_use, mz + t * cs);
+                        resp_z_scan(phi, na, np_use, 1, s0_2, s + np_use, s + 2 * np_use, s + 3 * np_use,
+                            mz + t * cs, pmax, zmax, t > 0);
                     }
                     blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np_use, 1.0, a, np_use, phi, np_use, 0.0, rsub, na);
-                    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, span * na, o, np_use, 1.0, mz, np_use, ps, np_use, 0.0, lt, o);
-                    for (int64_t t = 0; t < span; t++) {
-                        const double *restrict lt_t = lt + t * na * o;
-                        double *restrict rs_t = rsub + t * o * na;
-                        for (int64_t mu = 0; mu < na; mu++)
-                            for (int64_t i = 0; i < o; i++)
-                                rs_t[i * na + mu] += lt_t[mu * o + i];
+                    double ps_top = 0.0;
+                    for (int64_t ip = 0; ip < o * np_use; ip++) {
+                        const double av = fabs(ps[ip]);
+                        if (av > ps_top) ps_top = av;
+                    }
+                    const double zthr = _XC_VPOT_ROW_CUT / (double)np_use;
+                    int64_t na_act = 0;
+                    for (int64_t mu = 0; mu < na; mu++)
+                        if (zmax[mu] * ps_top >= zthr)
+                            ridx[na_act++] = mu;
+                    if (na_act > 0) {
+                        const int compact = na_act * 16 < na * 15;
+                        const int64_t n_use = compact ? na_act : na;
+                        if (compact) {
+                            for (int64_t t = 0; t < span; t++) {
+                                double *zd = mz + t * n_use * np_use;
+                                const double *zs = mz + t * cs;
+                                for (int64_t k = 0; k < n_use; k++) {
+                                    const int64_t mu = ridx[k];
+                                    if (zd + k * np_use != zs + mu * np_use)
+                                        memmove(zd + k * np_use, zs + mu * np_use, (size_t)np_use * sizeof(double));
+                                }
+                            }
+                        }
+                        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, span * n_use, o, np_use, 1.0, mz, np_use, ps, np_use, 0.0, lt, o);
+                        for (int64_t t = 0; t < span; t++) {
+                            const double *restrict lt_t = lt + t * n_use * o;
+                            double *restrict rs_t = rsub + t * o * na;
+                            for (int64_t k = 0; k < n_use; k++) {
+                                const int64_t mu = compact ? ridx[k] : k;
+                                for (int64_t i = 0; i < o; i++)
+                                    rs_t[i * na + mu] += lt_t[k * o + i];
+                            }
+                        }
                     }
                 } else if (level == 0) {
                     for (int64_t t = 0; t < span; t++)

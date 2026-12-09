@@ -509,7 +509,7 @@ int gdft_xc_fxc_cut(int kind, double wt, int64_t np, const double *restrict rho,
         tuse = 1;
     else if (tuse > (int)nchunk)
         tuse = (int)nchunk;
-#pragma omp parallel num_threads(tuse) if (tuse > 1)
+#pragma omp parallel num_threads(tuse)
     {
         GDFT_SPAN_WORK("xc");
 #pragma omp for schedule(dynamic, 1) nowait
