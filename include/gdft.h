@@ -35,6 +35,7 @@
 #include "gdft/gdft_topo.h"
 #include "gdft/gdft_rttddft.h"
 #include "gdft/gdft_wannier.h"
+#include "gdft/gdft_negf.h"
 #include "gdft/gdft_corr_solid.h"
 #include "gdft/gdft_afqmc.h"
 #include "gdft/gdft_qmc.h"
