@@ -2,6 +2,12 @@
 
 int gdft_df_is_pk(const double *store);
 void gdft_df_pk_unpack_one(const double *store, int64_t p, double *restrict full);
+int gdft_df_is_lazy_pk(const double *store);
+int gdft_df_pk_ensure(const double *store);
+const double *gdft_df_lazy_aux_q(const double *store);
+int gdft_df_ortho_chol(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t nsig, int nth);
+int gdft_metfac_facs_pk(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t nsig,
+    double **out_ptr, int64_t nthreads);
 #include "../../../include/gdft/gdft_boys.h"
 #include "../../../include/gdft/gdft_linalg.h"
 #include "../../../include/gdft/gdft_posthf.h"
@@ -536,6 +542,8 @@ static int mp2_build_bov_ovp(const gdft_blas *bl, int64_t nfit, int64_t n, int64
     GDFT_SPAN_STAGE(sp_bov, "mp2", "bov");
     if (ni <= 0 || v <= 0 || nfit <= 0)
         return 0;
+    if (gdft_df_is_lazy_pk(store) && gdft_df_pk_ensure(store) != 0)
+        return -1;
     const int is_pk = gdft_df_is_pk(store);
     const gdft_mark amark = gdft_arena_mark();
     double *co = gdft_take((size_t)(n * ni) * sizeof(double));
@@ -1151,6 +1159,339 @@ static int mp2_ump2_ab_run(const gdft_blas *bl, gdft_gpu_dev *gpu, int64_t nfit,
     return 0;
 }
 
+typedef struct {
+    double q;
+    int32_t i, j, i0, j0, ni, nj;
+} mp2_sh_pair_t;
+
+typedef struct {
+    double w;
+    int32_t sh;
+} mp2_aux_ord_t;
+
+static int mp2_sh_pair_cmp(const void *a, const void *b) {
+    const mp2_sh_pair_t *x = (const mp2_sh_pair_t *)a, *y = (const mp2_sh_pair_t *)b;
+    return x->q > y->q ? -1 : (x->q < y->q ? 1 : 0);
+}
+
+static int mp2_aux_ord_cmp(const void *a, const void *b) {
+    const mp2_aux_ord_t *x = (const mp2_aux_ord_t *)a, *y = (const mp2_aux_ord_t *)b;
+    return x->w > y->w ? -1 : (x->w < y->w ? 1 : 0);
+}
+
+/* Stream 3-center RI integrals directly into MO basis B(nfit, o*v) without materializing AO-pair DF tensor. */
+static double *mp2_build_bov_direct(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    const gdft_dfit *df_ri, int64_t core, int64_t o, int64_t v, const double *C, int nthreads) {
+    GDFT_SPAN_STAGE(sp_bov, "mp2", "bov_direct");
+    const int64_t n = w->n, nmo = w->nmo, naux = df_ri->naux, nfit = df_ri->nfit, ov = o * v;
+    if (o <= 0 || v <= 0 || naux <= 0 || nfit <= 0)
+        return NULL;
+    const gdft_blas *bl = job->bl;
+    const gdft_cint *ci = job->ci;
+    const int64_t norb = m->nbas, nbas = df_ri->nsh, naxsh = nbas - norb;
+    const int64_t *offs = df_ri->offs;
+    const double tol = job->dfit_tol > 0.0 ? job->dfit_tol : 1e-11;
+    const double *aux_q = gdft_df_lazy_aux_q(df_ri->store);
+    const int64_t npairs = norb * (norb + 1) / 2;
+    const gdft_mark amk = gdft_arena_mark();
+    double *co_t = gdft_take((size_t)(o * n) * sizeof(double));
+    double *cv = gdft_take((size_t)(n * v) * sizeof(double));
+    mp2_sh_pair_t *pairs = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(mp2_sh_pair_t));
+    mp2_aux_ord_t *aord = gdft_take((size_t)(naxsh > 0 ? naxsh : 1) * sizeof(mp2_aux_ord_t));
+    double *jbuf = gdft_big_alloc((size_t)(naux * ov) * sizeof(double));
+    if (!co_t || !cv || !pairs || !aord || !jbuf || !aux_q) {
+        gdft_big_free(jbuf);
+        gdft_arena_free(amk);
+        return NULL;
+    }
+    for (int64_t i = 0; i < o; i++)
+        for (int64_t mu = 0; mu < n; mu++)
+            co_t[i * n + mu] = C[mu * nmo + core + i];
+    for (int64_t mu = 0; mu < n; mu++)
+        for (int64_t a = 0; a < v; a++)
+            cv[mu * v + a] = C[mu * nmo + core + o + a];
+    double max_aq = 0.0;
+    int64_t max_nk = 1, max_ao = 1;
+    for (int64_t s = 0; s < norb; s++) {
+        const int64_t ns = offs[s + 1] - offs[s];
+        if (ns > max_ao)
+            max_ao = ns;
+    }
+    for (int64_t a = 0; a < naxsh; a++) {
+        const int64_t sh = norb + a;
+        const int64_t nk = offs[sh + 1] - offs[sh];
+        const int64_t nprim = df_ri->bas[sh * BAS_SLOTS + NPRIM_OF] > 0 ? df_ri->bas[sh * BAS_SLOTS + NPRIM_OF] : 1;
+        if (nk > max_nk)
+            max_nk = nk;
+        if (aux_q[a] > max_aq)
+            max_aq = aux_q[a];
+        aord[a] = (mp2_aux_ord_t) { (double)(nk * nprim) * aux_q[a], (int32_t)sh };
+    }
+    qsort(aord, (size_t)naxsh, sizeof(mp2_aux_ord_t), mp2_aux_ord_cmp);
+    int64_t nact = 0;
+    double max_qp = 0.0;
+    for (int64_t i = 0; i < norb; i++) {
+        for (int64_t j = 0; j <= i; j++) {
+            const double q = w->schwarz[i * norb + j];
+            if (q * max_aq < tol)
+                continue;
+            if (q > max_qp)
+                max_qp = q;
+            pairs[nact++] = (mp2_sh_pair_t) {
+                q, (int32_t)i, (int32_t)j, (int32_t)offs[i], (int32_t)offs[j],
+                (int32_t)(offs[i + 1] - offs[i]), (int32_t)(offs[j + 1] - offs[j])
+            };
+        }
+    }
+    qsort(pairs, (size_t)nact, sizeof(mp2_sh_pair_t), mp2_sh_pair_cmp);
+    void *opt = NULL;
+    ci->opt_eri3c(&opt, (int *)m->atm, m->natm, df_ri->bas, (int)nbas, df_ri->env);
+    const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, df_ri->bas, (int)nbas, df_ri->env);
+    const mp2_cint_fn fn3 = (mp2_cint_fn)(uintptr_t)ci->eri3c;
+    const int pthr = nthreads > 1 ? nthreads : 1;
+    const int saved = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (pthr > 1 && bl->set_threads)
+        bl->set_threads(1);
+    const int64_t nn = n * n;
+    int oom = 0;
+#pragma omp parallel num_threads(pthr) reduction(| : oom)
+    {
+        const gdft_mark tmk = gdft_arena_mark();
+        double *bfull = gdft_take((size_t)(max_nk * nn) * sizeof(double));
+        double *tp = gdft_take((size_t)(max_nk * o * n) * sizeof(double));
+        double *blk = gdft_take((size_t)(max_ao * max_ao * max_nk) * sizeof(double));
+        double *work = gdft_take((size_t)(w3 > 0 ? w3 : 1) * sizeof(double));
+        if (!bfull || !tp || !blk || !work)
+            oom = 1;
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t ak = 0; ak < naxsh; ak++) {
+            if (!bfull || !tp || !blk || !work)
+                continue;
+            const int64_t k = aord[ak].sh;
+            const int64_t k0 = offs[k] - n, nk = offs[k + 1] - offs[k];
+            const double qk = aux_q[k - norb];
+            double *restrict jdst = jbuf + (size_t)k0 * (size_t)ov;
+            if (nact == 0 || max_qp * qk < tol) {
+                memset(jdst, 0, (size_t)(nk * ov) * sizeof(double));
+                continue;
+            }
+            memset(bfull, 0, (size_t)(nk * nn) * sizeof(double));
+            for (int64_t r = 0; r < nact; r++) {
+                if (pairs[r].q * qk < tol)
+                    break;
+                const int64_t i = pairs[r].i, j = pairs[r].j;
+                const int64_t i0 = pairs[r].i0, j0 = pairs[r].j0, ni = pairs[r].ni, nj = pairs[r].nj;
+                int shs[3] = { (int)j, (int)i, (int)k };
+                if (!fn3(blk, NULL, shs, (int *)m->atm, m->natm, df_ri->bas, (int)nbas, df_ri->env, opt, work))
+                    continue;
+                const int64_t nij = ni * nj;
+                if (i != j) {
+                    for (int64_t c = 0; c < nk; c++) {
+                        double *restrict fm = bfull + (size_t)c * (size_t)nn;
+                        const double *restrict cb = blk + c * nij;
+                        for (int64_t a = 0; a < ni; a++) {
+                            const int64_t ia = i0 + a;
+                            memcpy(fm + ia * n + j0, cb + a * nj, (size_t)nj * sizeof(double));
+                            for (int64_t b = 0; b < nj; b++)
+                                fm[(j0 + b) * n + ia] = cb[a * nj + b];
+                        }
+                    }
+                } else {
+                    for (int64_t c = 0; c < nk; c++) {
+                        double *restrict fm = bfull + (size_t)c * (size_t)nn;
+                        const double *restrict cb = blk + c * nij;
+                        for (int64_t a = 0; a < ni; a++)
+                            memcpy(fm + (i0 + a) * n + i0, cb + a * ni, (size_t)ni * sizeof(double));
+                    }
+                }
+            }
+            for (int64_t c = 0; c < nk; c++) {
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, n, n, 1.0, co_t, n,
+                    bfull + (size_t)c * (size_t)nn, n, 0.0, tp + (size_t)c * (size_t)(o * n), n);
+            }
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nk * o, v, n, 1.0, tp, n, cv, v, 0.0, jdst, v);
+        }
+        gdft_arena_free(tmk);
+    }
+    if (pthr > 1 && bl->set_threads && saved > 0)
+        bl->set_threads(saved);
+    ci->opt_del(&opt);
+    gdft_arena_free(amk);
+    mp2_reclaim_arenas(pthr);
+    if (oom) {
+        gdft_big_free(jbuf);
+        return NULL;
+    }
+    double *bout = NULL;
+    int ortho_rc = 1;
+    if (df_ri->mf.low) {
+        ortho_rc = gdft_df_ortho_chol(bl, &df_ri->mf, jbuf, ov, pthr);
+        bout = jbuf;
+    } else {
+        ortho_rc = gdft_metfac_facs_pk(bl, &df_ri->mf, jbuf, ov, &bout, nthreads);
+    }
+    if (ortho_rc != 0) {
+        gdft_big_free(jbuf);
+        return NULL;
+    }
+    if (bout != jbuf)
+        gdft_big_free(jbuf);
+    return bout;
+}
+
+static int mp2_sym_contract_pov(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t o, int64_t v,
+    const double *b_pov, const double *es, int rmp2_mode, int nthreads, double *ec_out) {
+    GDFT_SPAN_STAGE(sp_c, "mp2", "contract");
+    if ((rmp2_mode && o <= 0) || (!rmp2_mode && o < 2) || v <= 0)
+        return 0;
+    const int nth = nthreads > 1 ? nthreads : 1;
+    const int64_t ov = o * v;
+    const int64_t nb_occ = mp2_occ_tile(v, v, o, nth);
+    const int64_t nblk = (o + nb_occ - 1) / nb_occ;
+    const int64_t ntiles = nblk * (nblk + 1) / 2;
+    const gdft_mark rmark = gdft_arena_mark();
+    double *ev = gdft_take((size_t)v * sizeof(double));
+    double *eo = gdft_take((size_t)o * sizeof(double));
+    if (!ev || !eo) {
+        gdft_arena_free(rmark);
+        return -1;
+    }
+    for (int64_t a = 0; a < v; a++)
+        ev[a] = es[core + o + a];
+    for (int64_t i = 0; i < o; i++)
+        eo[i] = es[core + i];
+    const int saved = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads)
+        bl->set_threads(1);
+    double ec = 0.0;
+    int oom = 0;
+#pragma omp parallel num_threads(nth) reduction(| : oom) reduction(+ : ec)
+    {
+        const gdft_mark tmark = gdft_arena_mark();
+        double *k_blk = gdft_take((size_t)(nb_occ * v) * (size_t)(nb_occ * v) * sizeof(double));
+        if (!k_blk)
+            oom = 1;
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t tidx = 0; tidx < ntiles; tidx++) {
+            if (!k_blk)
+                continue;
+            int64_t bi_id = (int64_t)((sqrt(8.0 * (double)tidx + 1.0) - 1.0) * 0.5);
+            while ((bi_id + 1) * (bi_id + 2) / 2 <= tidx)
+                bi_id++;
+            while (bi_id * (bi_id + 1) / 2 > tidx)
+                bi_id--;
+            const int64_t bj_id = tidx - bi_id * (bi_id + 1) / 2;
+            const int64_t i0 = bi_id * nb_occ, j0 = bj_id * nb_occ;
+            const int64_t mb = (o - i0) < nb_occ ? (o - i0) : nb_occ;
+            const int64_t nb = (o - j0) < nb_occ ? (o - j0) : nb_occ;
+            const int64_t ldk = nb * v;
+            const double *bi = b_pov + i0 * v;
+            const double *bj = b_pov + j0 * v;
+            if (bi_id == bj_id) {
+                bl->dsyrk(ROW_MAJOR, LOWER, TRANS, mb * v, nfit, 1.0, bi, ov, 0.0, k_blk, ldk);
+                for (int64_t il = 0; il < mb; il++) {
+                    const double ei = eo[i0 + il];
+                    const int64_t jl_end = rmp2_mode ? (il + 1) : il;
+                    for (int64_t jl = 0; jl < jl_end; jl++) {
+                        const double eij = ei + eo[j0 + jl];
+                        const double *k_ij = k_blk + (il * v) * ldk + jl * v;
+                        if (rmp2_mode) {
+                            ec += (il == jl) ? mp2_rmp2_diag_pair_e(v, k_ij, ldk, eij, ev)
+                                             : 2.0 * mp2_rmp2_pair_e(v, k_ij, ldk, eij, ev);
+                        } else {
+                            ec += mp2_ump2_ss_pair_e(v, k_ij, ldk, eij, ev);
+                        }
+                    }
+                }
+            } else {
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mb * v, nb * v, nfit, 1.0, bi, ov, bj, ov, 0.0, k_blk, ldk);
+                for (int64_t il = 0; il < mb; il++) {
+                    const double ei = eo[i0 + il];
+                    for (int64_t jl = 0; jl < nb; jl++) {
+                        const double eij = ei + eo[j0 + jl];
+                        const double *k_ij = k_blk + (il * v) * ldk + jl * v;
+                        ec += rmp2_mode ? (2.0 * mp2_rmp2_pair_e(v, k_ij, ldk, eij, ev))
+                                        : mp2_ump2_ss_pair_e(v, k_ij, ldk, eij, ev);
+                    }
+                }
+            }
+        }
+        gdft_arena_free(tmark);
+    }
+    if (bl->set_threads && saved > 0)
+        bl->set_threads(saved);
+    gdft_arena_free(rmark);
+    if (oom)
+        return -1;
+    *ec_out += ec;
+    return 0;
+}
+
+static int mp2_ab_contract_pov(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oa, int64_t va,
+    int64_t ob, int64_t vb, const double *ba_pov, const double *bb_pov, const double *ea, const double *eb,
+    int nthreads, double *ec_out) {
+    GDFT_SPAN_STAGE(sp_c, "mp2", "contract");
+    if (oa <= 0 || ob <= 0 || va <= 0 || vb <= 0)
+        return 0;
+    const int nth = nthreads > 1 ? nthreads : 1;
+    const int64_t ova = oa * va, ovb = ob * vb;
+    const int64_t nb_ab = mp2_occ_tile(va, vb, oa < ob ? oa : ob, nth);
+    const int64_t nbi = (oa + nb_ab - 1) / nb_ab;
+    const int64_t nbj = (ob + nb_ab - 1) / nb_ab;
+    const int64_t ntiles = nbi * nbj;
+    const gdft_mark rmark = gdft_arena_mark();
+    double *eva = gdft_take((size_t)va * sizeof(double));
+    double *evb = gdft_take((size_t)vb * sizeof(double));
+    if (!eva || !evb) {
+        gdft_arena_free(rmark);
+        return -1;
+    }
+    for (int64_t a = 0; a < va; a++)
+        eva[a] = ea[core + oa + a];
+    for (int64_t b = 0; b < vb; b++)
+        evb[b] = eb[core + ob + b];
+    const int saved = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads)
+        bl->set_threads(1);
+    double ec = 0.0;
+    int oom = 0;
+#pragma omp parallel num_threads(nth) reduction(| : oom) reduction(+ : ec)
+    {
+        const gdft_mark tmark = gdft_arena_mark();
+        double *k_blk = gdft_take((size_t)(nb_ab * va) * (size_t)(nb_ab * vb) * sizeof(double));
+        if (!k_blk)
+            oom = 1;
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t tidx = 0; tidx < ntiles; tidx++) {
+            if (!k_blk)
+                continue;
+            const int64_t bi_id = tidx / nbj, bj_id = tidx % nbj;
+            const int64_t i0 = bi_id * nb_ab, j0 = bj_id * nb_ab;
+            const int64_t mb = (oa - i0) < nb_ab ? (oa - i0) : nb_ab;
+            const int64_t nb = (ob - j0) < nb_ab ? (ob - j0) : nb_ab;
+            const int64_t ldk = nb * vb;
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mb * va, nb * vb, nfit, 1.0,
+                ba_pov + i0 * va, ova, bb_pov + j0 * vb, ovb, 0.0, k_blk, ldk);
+            for (int64_t il = 0; il < mb; il++) {
+                const double ei = ea[core + i0 + il];
+                for (int64_t jl = 0; jl < nb; jl++) {
+                    const double eij = ei + eb[core + j0 + jl];
+                    const double *k_ij = k_blk + (il * va) * ldk + jl * vb;
+                    ec += mp2_ump2_ab_pair_e(va, vb, k_ij, ldk, eij, eva, evb);
+                }
+            }
+        }
+        gdft_arena_free(tmark);
+    }
+    if (bl->set_threads && saved > 0)
+        bl->set_threads(saved);
+    gdft_arena_free(rmark);
+    if (oom)
+        return -1;
+    *ec_out += ec;
+    return 0;
+}
+
 int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_corr) {
     GDFT_SPAN_FN("mp2");
     const int64_t frz = job->nfrozen > 0 ? job->nfrozen : 0;
@@ -1168,28 +1509,54 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     const gdft_blas *bl = job->bl;
     const int nthreads = job->nthreads;
     const int64_t n = w->n, nmo = w->nmo, nfit = df_ri->nfit;
-    const size_t batch_bytes = 128ULL << 20;
-    gdft_gpu_dev *owned_gpu = NULL;
-    gdft_gpu_dev *gpu = gdft_gpu_default_dev();
-    if (!gpu && gdft_gpu_init_hw(0, &owned_gpu) == GDFT_GPU_OK)
-        gpu = owned_gpu;
     int rc = 0;
     double ec = 0.0;
-    if (ns == 1) {
-        const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
-        rc = mp2_sym_spin_run(bl, gpu, nfit, n, nmo, core, o, v, dfb_ri, w->C_f, w->eps, 1, batch_bytes, nthreads, &ec);
+    if (gdft_df_is_lazy_pk(dfb_ri) && job->ci && job->ci->eri3c && df_ri->bas && df_ri->env && df_ri->offs) {
+        if (ns == 1) {
+            const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
+            double *b_pov = mp2_build_bov_direct(w, job, m, df_ri, core, o, v, w->C_f, nthreads);
+            rc = (o > 0 && v > 0 && !b_pov) ? -1
+                                            : mp2_sym_contract_pov(bl, nfit, core, o, v, b_pov, w->eps, 1, nthreads, &ec);
+            gdft_big_free(b_pov);
+        } else {
+            const int64_t oa = m->nel[0] - core, va = nmo - m->nel[0];
+            const int64_t ob = m->nel[1] - core, vb = nmo - m->nel[1];
+            double *ba = (oa > 0 && va > 0) ? mp2_build_bov_direct(w, job, m, df_ri, core, oa, va, w->C_f, nthreads) : NULL;
+            double *bb = (ob > 0 && vb > 0) ? mp2_build_bov_direct(w, job, m, df_ri, core, ob, vb, w->C_f + n * nmo, nthreads) : NULL;
+            if ((oa > 0 && va > 0 && !ba) || (ob > 0 && vb > 0 && !bb)) {
+                rc = -1;
+            } else {
+                rc = mp2_sym_contract_pov(bl, nfit, core, oa, va, ba, w->eps, 0, nthreads, &ec);
+                if (rc == 0)
+                    rc = mp2_sym_contract_pov(bl, nfit, core, ob, vb, bb, w->eps + n, 0, nthreads, &ec);
+                if (rc == 0)
+                    rc = mp2_ab_contract_pov(bl, nfit, core, oa, va, ob, vb, ba, bb, w->eps, w->eps + n, nthreads, &ec);
+            }
+            gdft_big_free(bb);
+            gdft_big_free(ba);
+        }
     } else {
-        const int64_t oa = m->nel[0] - core, va = nmo - m->nel[0];
-        const int64_t ob = m->nel[1] - core, vb = nmo - m->nel[1];
-        rc = mp2_sym_spin_run(bl, gpu, nfit, n, nmo, core, oa, va, dfb_ri, w->C_f, w->eps, 0, batch_bytes, nthreads, &ec);
-        if (rc == 0)
-            rc = mp2_sym_spin_run(bl, gpu, nfit, n, nmo, core, ob, vb, dfb_ri, w->C_f + n * nmo, w->eps + n, 0, batch_bytes, nthreads, &ec);
-        if (rc == 0)
-            rc = mp2_ump2_ab_run(bl, gpu, nfit, n, nmo, core, oa, va, ob, vb, dfb_ri, w->C_f, w->C_f + n * nmo,
-                w->eps, w->eps + n, batch_bytes, nthreads, &ec);
+        const size_t batch_bytes = 128ULL << 20;
+        gdft_gpu_dev *owned_gpu = NULL;
+        gdft_gpu_dev *gpu = gdft_gpu_default_dev();
+        if (!gpu && gdft_gpu_init_hw(0, &owned_gpu) == GDFT_GPU_OK)
+            gpu = owned_gpu;
+        if (ns == 1) {
+            const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
+            rc = mp2_sym_spin_run(bl, gpu, nfit, n, nmo, core, o, v, dfb_ri, w->C_f, w->eps, 1, batch_bytes, nthreads, &ec);
+        } else {
+            const int64_t oa = m->nel[0] - core, va = nmo - m->nel[0];
+            const int64_t ob = m->nel[1] - core, vb = nmo - m->nel[1];
+            rc = mp2_sym_spin_run(bl, gpu, nfit, n, nmo, core, oa, va, dfb_ri, w->C_f, w->eps, 0, batch_bytes, nthreads, &ec);
+            if (rc == 0)
+                rc = mp2_sym_spin_run(bl, gpu, nfit, n, nmo, core, ob, vb, dfb_ri, w->C_f + n * nmo, w->eps + n, 0, batch_bytes, nthreads, &ec);
+            if (rc == 0)
+                rc = mp2_ump2_ab_run(bl, gpu, nfit, n, nmo, core, oa, va, ob, vb, dfb_ri, w->C_f, w->C_f + n * nmo,
+                    w->eps, w->eps + n, batch_bytes, nthreads, &ec);
+        }
+        if (owned_gpu)
+            gdft_gpu_shutdown(owned_gpu);
     }
-    if (owned_gpu)
-        gdft_gpu_shutdown(owned_gpu);
     mp2_reclaim_arenas(nthreads);
     if (rc != 0)
         return -1;

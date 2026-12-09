@@ -19,6 +19,13 @@ int gdft_df_is_pk(const double *store);
 void gdft_df_pk_free(void *store);
 size_t gdft_df_pk_bytes(const double *store);
 void gdft_df_pk_unpack_one(const double *store, int64_t p, double *restrict full);
+int gdft_df_is_lazy_pk(const double *store);
+int gdft_df_pk_ensure(const double *store);
+int64_t gdft_df_make_lazy(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t w3,
+    void (*opt_new)(void **, int *, int, int *, int, double *), void (*opt_del)(void **),
+    const int64_t *offs, int64_t norb, const double *schwarz, double tol, double metric_tol,
+    int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t env_len,
+    gdft_metfac *mf, double **store, int64_t nthreads);
 
 typedef struct {
     _Atomic int refs;
@@ -120,7 +127,7 @@ void gdft_dfit_free(gdft_dfit *d) {
     memset(d, 0, sizeof(*d));
 }
 
-static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega, int force_pack, const gdft_elem *aux_elems, int aux_nelem) {
+static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega, int force_pack, int lazy_ri, const gdft_elem *aux_elems, int aux_nelem) {
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
     const double tol = job->dfit_tol > 0.0 ? job->dfit_tol : _DFIT_TOL;
@@ -185,7 +192,8 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     const int64_t n = m->nao, naux = offs[nsh] - n;
     const int pack_req = omega > 0.0 ? 0 : (force_pack || job->func->hyb_x == 0.0);
     const int pack = pack_req ? 2 : 0;
-    const int make_pack = pack_req ? 2 : 3;
+    const int use_lazy_ri = (lazy_ri && omega == 0.0 && !pack_req && !force_pack);
+    const int make_pack = pack_req ? 2 : (use_lazy_ri ? 4 : 3);
     double *store = NULL;
     gdft_metfac mf = { 0 };
     int64_t kept = 0;
@@ -251,11 +259,17 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             df_cache_slot_free(&_df_cache[oldest]);
         }
         void *opt = NULL;
-        ci->opt_eri3c(&opt, (int *)m->atm, m->natm, bas, nsh, env);
         const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, nsh, env);
         const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, nsh, env);
-        kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
-            schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, make_pack, &mf, &store, nthreads);
+        if (make_pack == 4) {
+            kept = gdft_df_make_lazy(job->bl, ci->eri2c, w2, ci->eri3c, w3, ci->opt_eri3c, ci->opt_del,
+                offs, m->nbas, schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, env_len,
+                &mf, &store, nthreads);
+        } else {
+            ci->opt_eri3c(&opt, (int *)m->atm, m->natm, bas, nsh, env);
+            kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
+                schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, make_pack, &mf, &store, nthreads);
+        }
         if (pack == 2 && store && kept > 0) {
             gdft_stream_cfg scfg;
             gdft_stream_cfg_init(&scfg);
@@ -281,8 +295,8 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         /* Cache DF tensors within a bounded total-memory LRU budget for reuse across Counterpoise / Opt Freq / Link1. */
         const int64_t store_len = (make_pack == 2)
             ? (naux * naux + (int64_t)(gdft_3c_stream_cache_bytes(store) / sizeof(double)))
-            : (make_pack == 3 ? (int64_t)(gdft_df_pk_bytes(store) / sizeof(double))
-                              : (make_pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n)));
+            : ((make_pack == 3 || make_pack == 4) ? (int64_t)(gdft_df_pk_bytes(store) / sizeof(double))
+                                                  : (make_pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n)));
         const size_t store_bytes = (size_t)store_len * sizeof(double);
         if (store && kept > 0) {
             if (!_df_cache_atexit_set) {
@@ -348,19 +362,19 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
 }
 
 double *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
-    return dfit_init_core(ctx, job, m, schwarz, omega, 0, job->aux, job->naux);
+    return dfit_init_core(ctx, job, m, schwarz, omega, 0, 0, job->aux, job->naux);
 }
 
 double *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
-    return dfit_init_core(ctx, job, m, schwarz, 0.0, 0, job->aux, job->naux);
+    return dfit_init_core(ctx, job, m, schwarz, 0.0, 0, 0, job->aux, job->naux);
 }
 
 double *gdft_dfit_init_aux(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, const gdft_elem *aux, int naux) {
-    return dfit_init_core(ctx, job, m, schwarz, 0.0, 0, aux, naux);
+    return dfit_init_core(ctx, job, m, schwarz, 0.0, 0, 1, aux, naux);
 }
 
 double *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz) {
-    return dfit_init_core(ctx, job, m, schwarz, 0.0, 1, job->aux, job->naux);
+    return dfit_init_core(ctx, job, m, schwarz, 0.0, 1, 0, job->aux, job->naux);
 }
 
 /* adds the fitted two-electron gradient of the total density; occ holds L_s with D_s = L_s L_s^T of nset orbital
@@ -440,6 +454,10 @@ int gdft_df_bpq(const gdft_blas *bl, const gdft_job *job, int64_t nfit, int64_t 
         pb = 1;
     if (pb > nfit)
         pb = nfit;
+    if (gdft_df_is_lazy_pk(store) && gdft_df_pk_ensure(store) != 0) {
+        gdft_arena_free(amark);
+        return -1;
+    }
     const int is_pk = gdft_df_is_pk(store);
     const int64_t nn = n * n, mm = m * m;
     int err = 0;
