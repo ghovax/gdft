@@ -14,7 +14,7 @@ from . import dft, mcscf, mp, scf, tdscf
 from ._bridge import BOHR_PER_ANG, require_lib_g16, require_lib_gdft
 from .errors import GDFTValidationError
 from .gto import Mole
-from .scf import _SCFBase
+from .scf import _resolve_nthreads, _SCFBase
 
 if TYPE_CHECKING:
     from .interop import GDFTDLPackTensor
@@ -157,7 +157,7 @@ def _cc_energy(
     mf.validate()
     lib = require_lib_gdft()
     lib_g16 = require_lib_g16()
-    nth = max(int(nthreads), 1)
+    nth = _resolve_nthreads(nthreads if int(nthreads) > 0 else getattr(mf, "nthreads", 0))
     job, _inp, func, _buf = _c_job_mf(mf, nthreads=nth)
     try:
         job.post_hf = 3 if method in ("ccsd(t)", "ccsdt") else 2
@@ -190,7 +190,7 @@ def _cc_grad(
         mf.validate()
         lib = require_lib_gdft()
         lib_g16 = require_lib_g16()
-        nth = max(int(nthreads), 1)
+        nth = _resolve_nthreads(nthreads if int(nthreads) > 0 else getattr(mf, "nthreads", 0))
         job, _inp, func, _buf = _c_job_mf(mf, nthreads=nth)
         try:
             job.post_hf = 2
@@ -535,7 +535,7 @@ def _build_ks_fxc_op(mf: _SCFBase) -> tuple[Callable[[np.ndarray], np.ndarray], 
         if xc_norm in ("lda,vwn", "lda", "svwn", "slater,vwn"):
             mf.xc = "svwn"
         try:
-            job, _inp, c_func, _keep = _c_job_mf(mf, nthreads=1)
+            job, _inp, c_func, _keep = _c_job_mf(mf, nthreads=_resolve_nthreads(getattr(mf, "nthreads", 0)))
         finally:
             mf.xc = saved_xc
         fn_desc = job.func.contents
@@ -778,7 +778,7 @@ def cphf_response(
     *,
     dL_dE: float = 0.0,
     wrt: str = "coords",
-    nthreads: int = 1,
+    nthreads: int = 0,
     tol: float = 1e-12,
     max_cycle: int = 64,
 ) -> np.ndarray:
@@ -901,7 +901,7 @@ def vjp(
         method=method.strip().lower(),
         unit=unit,
         grad_scale=grad_scale,
-        nthreads=max(int(nthreads), 1),
+        nthreads=_resolve_nthreads(nthreads if int(nthreads) > 0 else getattr(mf, "nthreads", 0)),
         state=int(state),
         triplet=bool(triplet),
         tda=bool(tda),
@@ -1087,6 +1087,7 @@ def torch_energy(
     class _GDFTTorchEnergy(torch.autograd.Function):
         @staticmethod
         def forward(ctx: Any, coords: Any) -> Any:
+            """Evaluate total energy in Hartree and cache nuclear gradient for backward."""
             xyz = np.ascontiguousarray(coords.detach().cpu().numpy(), dtype=np.float64)
             e_tot, g = grad(mol_builder, xyz, method=method, xc=xc, unit=unit, **kwargs)
             grad_t = torch.as_tensor(g, dtype=coords.dtype, device=coords.device).reshape(coords.shape)
@@ -1095,6 +1096,7 @@ def torch_energy(
 
         @staticmethod
         def backward(ctx: Any, grad_output: Any) -> Any:
+            """Propagate scalar cotangent through the cached nuclear gradient."""
             (grad_t,) = ctx.saved_tensors
             return grad_output * grad_t
 
@@ -1929,7 +1931,7 @@ def _mf_gjf(mf: _SCFBase) -> str:
     return "\n".join(lines)
 
 
-def _c_job_mf(mf: _SCFBase, nthreads: int = 1) -> tuple[ffi.gdft_job, Any, Any, Any]:
+def _c_job_mf(mf: _SCFBase, nthreads: int = 0) -> tuple[ffi.gdft_job, Any, Any, Any]:
     """Build a C11 gdft_job backed by libgdft_g16 from a Python SCF/DFT object (strictly in memory)."""
     lib_g16 = require_lib_g16()
     text = _mf_gjf(mf).encode("utf-8")
@@ -1944,7 +1946,8 @@ def _c_job_mf(mf: _SCFBase, nthreads: int = 1) -> tuple[ffi.gdft_job, Any, Any, 
     if not func:
         raise GDFTValidationError("failed to open XC/HF functional handle", field="xc")
     job = ffi.gdft_job()
-    rc2 = lib_g16.g16_job_init(ctypes.byref(job), ctypes.byref(inp), func, int(nthreads), err, 256)
+    nth = _resolve_nthreads(nthreads if int(nthreads) > 0 else getattr(mf, "nthreads", 0))
+    rc2 = lib_g16.g16_job_init(ctypes.byref(job), ctypes.byref(inp), func, nth, err, 256)
     if rc2 != 0:
         lib_g16.g16_func_close(func)
         raise GDFTValidationError(f"g16_job_init failed: {err.value.decode()}", field="mf")
@@ -1956,7 +1959,7 @@ def scf_vjp(
     *,
     dL_dE: float = 0.0,
     dL_dD: np.ndarray | None = None,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> np.ndarray:
     """Exact CPHF-adjoint vector-Jacobian product dL/dR (natm, 3) via C11 gdft_api_scf_vjp."""
     mf.validate()
@@ -1984,7 +1987,7 @@ def scf_vjp(
         lib_g16.g16_func_close(func)
 
 
-def mp2_vjp(mf: _SCFBase, *, dL_dE: float = 1.0, nthreads: int = 1) -> np.ndarray:
+def mp2_vjp(mf: _SCFBase, *, dL_dE: float = 1.0, nthreads: int = 0) -> np.ndarray:
     """Exact C11 Z-vector VJP dL/dR (natm, 3) through DF-MP2 via gdft_api_mp2_vjp."""
     mf.validate()
     lib = require_lib_gdft()
@@ -2011,7 +2014,7 @@ def tddft_vjp(
     triplet: bool = False,
     dL_dE_gs: float = 0.0,
     dL_dE_ex: float = 1.0,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> np.ndarray:
     """Exact C11 implicit-differentiation VJP dL/dR (natm, 3) through TDDFT via gdft_api_tddft_vjp."""
     mf.validate()
@@ -2035,7 +2038,7 @@ def tddft_vjp(
         lib_g16.g16_func_close(func)
 
 
-def opt_vjp(mf: _SCFBase, dL_dR_star: np.ndarray, *, nthreads: int = 1) -> np.ndarray:
+def opt_vjp(mf: _SCFBase, dL_dR_star: np.ndarray, *, nthreads: int = 0) -> np.ndarray:
     """Exact implicit-function-theorem VJP H^+ (dL/dR*) through relaxed geometry optimization."""
     mf.validate()
     lib = require_lib_gdft()
@@ -2063,7 +2066,7 @@ def ddcosmo_vjp(
     *,
     dL_dE: float = 1.0,
     dL_dD: np.ndarray | None = None,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> np.ndarray:
     """Exact C11 implicit-differentiation VJP through ddCOSMO-solvated SCF via gdft_api_ddcosmo_vjp."""
     mf.validate()
@@ -2097,7 +2100,7 @@ def ad_dft_vjp(
     method: str = "scf",
     root: int = 1,
     triplet: bool = False,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> tuple[float, np.ndarray, GDFTDLPackTensor]:
     """Unified zero-copy DLPack AD-DFT forward+VJP driver for SCF, ddCOSMO, DF-MP2, TDDFT, and Opt."""
     coords = np.ascontiguousarray(coords_bohr, dtype=np.float64)
@@ -2139,7 +2142,7 @@ def torch_ad_dft(
     method: str = "scf",
     root: int = 1,
     triplet: bool = False,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> Any:
     """Return a PyTorch autograd.Function wrapper over C11 AD-DFT VJPs using zero-copy DLPack."""
     import torch
@@ -2147,6 +2150,7 @@ def torch_ad_dft(
     class _GDFTADFunction(torch.autograd.Function):
         @staticmethod
         def forward(ctx: Any, coords: Any) -> Any:
+            """Evaluate energy and cache zero-copy DLPack VJP gradient for backward."""
             arr = np.ascontiguousarray(coords.detach().cpu().numpy(), dtype=np.float64)
             e, g, dl = ad_dft_vjp(mf_builder, arr, method=method, root=root, triplet=triplet, nthreads=nthreads)
             ctx.grad_dl = dl
@@ -2155,6 +2159,7 @@ def torch_ad_dft(
 
         @staticmethod
         def backward(ctx: Any, grad_output: Any) -> Any:
+            """Propagate upstream cotangent via the cached DLPack VJP tensor."""
             g_t = torch.from_dlpack(ctx.grad_dl).to(dtype=grad_output.dtype, device=grad_output.device)
             return grad_output * g_t
 
@@ -2167,7 +2172,7 @@ def jax_ad_dft(
     method: str = "scf",
     root: int = 1,
     triplet: bool = False,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> Any:
     """Return a JAX custom_vjp callable over C11 AD-DFT VJPs using zero-copy DLPack."""
     import jax

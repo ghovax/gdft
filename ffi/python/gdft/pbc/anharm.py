@@ -26,6 +26,7 @@ from .._bridge import require_lib_gdft
 from .._intor import get_blas_ptr
 from ..errors import GDFTValidationError, check_rc
 from ..gto import Mole
+from ..scf import _resolve_nthreads
 
 _BLAS_CACHE: Any = None
 
@@ -129,7 +130,7 @@ class AnharmConfig:
         asr_tol: Iterative ASR projection tolerance (default ``1e-12``).
         asr_max_iter: Maximum iterative ASR passes when symmetrized (default ``64``).
         seed: Deterministic xoshiro256** PRNG seed (default ``42``).
-        nthreads: OpenMP thread count (default ``1``).
+        nthreads: OpenMP thread count (default ``0`` resolves via OMP_NUM_THREADS or os.cpu_count()).
         exp_clamp: Exponential argument clamp for Bose/Gaussian kernels (default ``512.0``).
         delta_init: Default initial Migdal-Eliashberg gap guess in Hartree (default ``1e-3``).
         taylor_cut: Small-argument Taylor cutoff for mode heat capacity (default ``1e-4``).
@@ -153,7 +154,7 @@ class AnharmConfig:
     asr_tol: float = 1e-12
     asr_max_iter: int = 64
     seed: int = 42
-    nthreads: int = 1
+    nthreads: int = 0
     exp_clamp: float = 512.0
     delta_init: float = 1e-3
     taylor_cut: float = 1e-4
@@ -185,7 +186,7 @@ class AnharmConfig:
         c.asr_tol = float(self.asr_tol)
         c.asr_max_iter = int(self.asr_max_iter)
         c.seed = int(self.seed)
-        c.nthreads = int(self.nthreads)
+        c.nthreads = _resolve_nthreads(self.nthreads)
         c.exp_clamp = float(self.exp_clamp)
         c.delta_init = float(self.delta_init)
         c.taylor_cut = float(self.taylor_cut)

@@ -1294,6 +1294,63 @@ static int cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     return gbad ? -1 : 0;
 }
 
+static int cas_dispatch_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int nelec_cas, int ncas,
+    int na_cas, int nb_cas, double *e_tot, double *e_corr, double *grad) {
+    int64_t nsa_est = 1, nsb_est = 1;
+    const int ka = na_cas < ncas - na_cas ? na_cas : ncas - na_cas;
+    const int kb = nb_cas < ncas - nb_cas ? nb_cas : ncas - nb_cas;
+    for (int i = 1; i <= ka && nsa_est <= 1000000; i++)
+        nsa_est = nsa_est * (ncas - ka + i) / i;
+    for (int i = 1; i <= kb && nsb_est <= 1000000; i++)
+        nsb_est = nsb_est * (ncas - kb + i) / i;
+    if (job->cas_solver != 1 && job->cas_solver != 2 && ncas <= 12 && nsa_est * nsb_est <= 50000)
+        return 1;
+    if (job->cas_solver == 1 || (job->cas_solver == 0 && ncas <= 16)) {
+        const gdft_dmrg_opts dopts = {
+            .n_act_e = nelec_cas, .n_act_o = ncas, .max_bond = 64, .max_sweeps = 12,
+            .tol = 1e-7, .svd_cut = 1e-10
+        };
+        gdft_dmrg_res dres = { 0 };
+        const int st = grad ? gdft_dmrg_grad(w, job, m, &dopts, &dres, grad)
+                            : gdft_dmrg_run(w, job, m, &dopts, &dres, NULL, NULL);
+        if (st != 0)
+            return -1;
+        if (e_tot)
+            *e_tot = dres.e_tot;
+        if (e_corr)
+            *e_corr = dres.e_tot;
+        return 0;
+    }
+    if ((job->cas_solver == 2 || (job->cas_solver == 0 && ncas <= 60)) && !grad) {
+        const gdft_shci_opts sopts = {
+            .n_act_e = nelec_cas, .n_act_o = ncas, .eps1 = 1e-5, .eps2 = 1e-8,
+            .max_dets = 65536, .max_iter = 12, .n_roots = 1
+        };
+        gdft_shci_res sres = { 0 };
+        if (gdft_shci_run(w, job, m, &sopts, &sres, NULL, NULL) != 0)
+            return -1;
+        if (e_tot)
+            *e_tot = sres.e_tot;
+        if (e_corr)
+            *e_corr = sres.e_tot;
+        return 0;
+    }
+    return -1;
+}
+
+static void cas_build_hcore(const gdft_cint *ci, const gdft_mol *m, int64_t n, int nth,
+    double *T_d, double *V_d, double *H_ao) {
+    const int64_t nn = n * n, sh[2] = { 0, m->nbas };
+    memset(T_d, 0, (size_t)nn * sizeof(double));
+    memset(V_d, 0, (size_t)nn * sizeof(double));
+    gdft_int_mat(ci->kin, 0, gdft_query_work(ci->kin, 2, m->atm, m->natm, m->bas, m->nbas, m->env), T_d,
+        m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, nth);
+    gdft_int_mat(ci->nuc, 0, gdft_query_work(ci->nuc, 2, m->atm, m->natm, m->bas, m->nbas, m->env), V_d,
+        m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, nth);
+    for (int64_t i = 0; i < nn; i++)
+        H_ao[i] = T_d[i] + V_d[i];
+}
+
 int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr) {
     return gdft_cas_run_grad(w, job, m, mrci, e_tot, e_corr, NULL);
 }
@@ -1315,48 +1372,10 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         || na_cas < 0 || nb_cas < 0 || na_cas > ncas || nb_cas > ncas)
         return -1;
 
-    /* Dispatch large active spaces beyond exact FCI limits to DMRG or SHCI. */
-    int64_t nsa_est = 1, nsb_est = 1;
-    {
-        const int ka = na_cas < ncas - na_cas ? na_cas : ncas - na_cas;
-        const int kb = nb_cas < ncas - nb_cas ? nb_cas : ncas - nb_cas;
-        for (int i = 1; i <= ka && nsa_est <= 1000000; i++)
-            nsa_est = nsa_est * (ncas - ka + i) / i;
-        for (int i = 1; i <= kb && nsb_est <= 1000000; i++)
-            nsb_est = nsb_est * (ncas - kb + i) / i;
-    }
-    if (!mrci && (ncas > 12 || nsa_est * nsb_est > 50000)) {
-        if (ncas <= 16) {
-            const gdft_dmrg_opts dopts = {
-                .n_act_e = nelec_cas, .n_act_o = ncas, .max_bond = 64, .max_sweeps = 12,
-                .tol = 1e-7, .svd_cut = 1e-10
-            };
-            gdft_dmrg_res dres = { 0 };
-            const int st = grad ? gdft_dmrg_grad(w, job, m, &dopts, &dres, grad)
-                                : gdft_dmrg_run(w, job, m, &dopts, &dres, NULL, NULL);
-            if (st != 0)
-                return -1;
-            if (e_tot)
-                *e_tot = dres.e_tot;
-            if (e_corr)
-                *e_corr = dres.e_tot;
-            return 0;
-        }
-        if (ncas <= 60 && !grad) {
-            const gdft_shci_opts sopts = {
-                .n_act_e = nelec_cas, .n_act_o = ncas, .eps1 = 1e-5, .eps2 = 1e-8,
-                .max_dets = 65536, .max_iter = 12, .n_roots = 1
-            };
-            gdft_shci_res sres = { 0 };
-            if (gdft_shci_run(w, job, m, &sopts, &sres, NULL, NULL) != 0)
-                return -1;
-            if (e_tot)
-                *e_tot = sres.e_tot;
-            if (e_corr)
-                *e_corr = sres.e_tot;
-            return 0;
-        }
-        return -1;
+    if (!mrci) {
+        const int ext = cas_dispatch_ext(w, job, m, nelec_cas, ncas, na_cas, nb_cas, e_tot, e_corr, grad);
+        if (ext <= 0)
+            return ext;
     }
 
     if (job->cas_nroot < 0)
@@ -1411,15 +1430,7 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         return gdft_arena_free(mk), -1;
     }
 
-    const int64_t sh[2] = { 0, m->nbas };
-    memset(T_d, 0, (size_t)nn * sizeof(double));
-    memset(V_d, 0, (size_t)nn * sizeof(double));
-    gdft_int_mat(ci->kin, 0, gdft_query_work(ci->kin, 2, m->atm, m->natm, m->bas, m->nbas, m->env), T_d,
-        m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, nth);
-    gdft_int_mat(ci->nuc, 0, gdft_query_work(ci->nuc, 2, m->atm, m->natm, m->bas, m->nbas, m->env), V_d,
-        m->ao_offs, sh, sh, 1, 1, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, nth);
-    for (int64_t i = 0; i < nn; i++)
-        H_ao[i] = T_d[i] + V_d[i];
+    cas_build_hcore(ci, m, n, nth, T_d, V_d, H_ao);
     memcpy(C, w->C_f, (size_t)(n * nmo) * sizeof(double));
     memcpy(C_best, C, (size_t)(n * nmo) * sizeof(double));
     const double enuc = gdft_enuc(m->natm, m->zval, m->xyz_d);

@@ -1577,6 +1577,8 @@ int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const
     GDFT_SPAN_FN("drv");
     if (m->nspin == 2)
         return gdft_utd_run(w, job, m, grid, paired, res);
+    if (job->td_ris != 0)
+        return gdft_td_ris_wfn(w, job, m, paired, res);
     const int64_t core = job->nfrozen, o = m->nocc - core, v = w->nmo - m->nocc;
     td_op op;
     int status = core >= 0 && o > 0 && v > 0 ? td_op_init(&op, w, job, m, grid, _TD_OPCAP, core) : -1;
@@ -1843,6 +1845,7 @@ int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_re
                     const double wmax = cfg->rixs_w_max > wmin ? cfg->rixs_w_max : 1.0;
                     const double dw_grid = n_out > 1 ? (wmax - wmin) / (double)(n_out - 1) : 0.0;
                     const int nth = job->nthreads > 0 ? job->nthreads : 1;
+                    (void)nth;
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_out > 8)
                     for (int g = 0; g < n_out; g++) {
                         const double w_loss = wmin + (double)g * dw_grid;

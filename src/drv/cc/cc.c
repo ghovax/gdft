@@ -289,6 +289,20 @@ int gdft_posthf_cc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, 
         return -1;
     const int maxit = job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT;
     const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
+    if (job->cc_dlpno != 0 && mol->nspin == 1 && (kind == 0 || kind == 1)) {
+        gdft_dlpno_cc_opts opts = { 0 };
+        if (job->cc_pno_preset == 1) {
+            opts.t_cut_pno = 1e-6;
+            opts.t_cut_pairs = 1e-3;
+        } else if (job->cc_pno_preset == 2) {
+            opts.t_cut_pno = 1e-7;
+            opts.t_cut_pairs = 1e-5;
+        } else if (job->cc_pno_preset == 3) {
+            opts.t_cut_pno = 1e-8;
+            opts.t_cut_pairs = 1e-6;
+        }
+        return gdft_dlpno_cc_run(w, job, mol, kind == 1, &opts, e_corr, NULL);
+    }
     const int has_df = (w->dfb != NULL && !w->df.pack);
     if (mol->nspin == 2) {
         if (kind != 0 && kind != 1)

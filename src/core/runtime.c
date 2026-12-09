@@ -25,6 +25,7 @@
 #endif
 #include "gdft_align.h"
 #include "gdft_arena.h"
+#include "gdft_drv.h"
 #include "gdft_gpu.h"
 #include <pthread.h>
 #ifdef __APPLE__
@@ -736,8 +737,75 @@ void gdft_big_free(void *mem) {
     big_raw_free(mem);
 }
 
+static pthread_mutex_t _gdft_pin_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t _gdft_blas_mtx = PTHREAD_MUTEX_INITIALIZER;
+static int _gdft_pinned_nt = 0;
+static int _gdft_blas_refcnt = 0;
+static int _gdft_blas_saved_thr = 0;
+static pthread_once_t _gdft_atfork_once = PTHREAD_ONCE_INIT;
+
+void gdft_runtime_after_fork(void) {
+    _gdft_pinned_nt = 0;
+    _gdft_blas_refcnt = 0;
+    _gdft_blas_saved_thr = 0;
+}
+
+#if !defined(_WIN32)
+static void _gdft_atfork_prepare(void) {
+    pthread_mutex_lock(&_gdft_pin_mtx);
+    pthread_mutex_lock(&_gdft_blas_mtx);
+}
+
+static void _gdft_atfork_parent(void) {
+    pthread_mutex_unlock(&_gdft_blas_mtx);
+    pthread_mutex_unlock(&_gdft_pin_mtx);
+}
+
+static void _gdft_atfork_child(void) {
+    pthread_mutex_unlock(&_gdft_blas_mtx);
+    pthread_mutex_unlock(&_gdft_pin_mtx);
+    gdft_runtime_after_fork();
+}
+
+static void _gdft_atfork_register(void) {
+    pthread_atfork(_gdft_atfork_prepare, _gdft_atfork_parent, _gdft_atfork_child);
+}
+#else
+static void _gdft_atfork_register(void) {}
+#endif
+
+static void _gdft_ensure_atfork(void) {
+    pthread_once(&_gdft_atfork_once, _gdft_atfork_register);
+}
+
+void gdft_blas_clamp_enter(const gdft_blas *bl) {
+    if (!bl || !bl->set_threads)
+        return;
+    _gdft_ensure_atfork();
+    pthread_mutex_lock(&_gdft_blas_mtx);
+    if (_gdft_blas_refcnt == 0) {
+        _gdft_blas_saved_thr = bl->get_threads ? bl->get_threads() : 0;
+        bl->set_threads(1);
+    }
+    _gdft_blas_refcnt++;
+    pthread_mutex_unlock(&_gdft_blas_mtx);
+}
+
+void gdft_blas_clamp_leave(const gdft_blas *bl) {
+    if (!bl || !bl->set_threads)
+        return;
+    pthread_mutex_lock(&_gdft_blas_mtx);
+    if (_gdft_blas_refcnt > 0) {
+        _gdft_blas_refcnt--;
+        if (_gdft_blas_refcnt == 0 && _gdft_blas_saved_thr > 0) {
+            bl->set_threads(_gdft_blas_saved_thr);
+            _gdft_blas_saved_thr = 0;
+        }
+    }
+    pthread_mutex_unlock(&_gdft_blas_mtx);
+}
+
 #if defined(__linux__) && defined(_OPENMP)
-static _Thread_local int gdft_pinned_nt;
 
 typedef struct {
     int id;
@@ -792,16 +860,24 @@ static int cpu_topo_less(cpu_topo_t a, cpu_topo_t b) {
 
 /* Cpuset-aware OpenMP thread pinning on Linux HPC nodes: respects Slurm cgroup/cpuset masks,
  * fills distinct physical cores (socket 0 first) before SMT siblings, and never overrides
- * explicit OMP_PROC_BIND or GDFT_NO_PIN. */
+ * explicit OMP_PROC_BIND. */
 void gdft_pin_threads(int nthreads) {
-    if (nthreads <= 1 || gdft_pinned_nt == nthreads)
+    if (nthreads <= 1)
         return;
-    if (getenv("OMP_PROC_BIND") != NULL || getenv("GDFT_NO_PIN") != NULL)
+    if (getenv("OMP_PROC_BIND") != NULL)
         return;
+    _gdft_ensure_atfork();
+    pthread_mutex_lock(&_gdft_pin_mtx);
+    if (_gdft_pinned_nt == nthreads) {
+        pthread_mutex_unlock(&_gdft_pin_mtx);
+        return;
+    }
     cpu_set_t allowed;
     CPU_ZERO(&allowed);
-    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0)
+    if (sched_getaffinity(0, sizeof(allowed), &allowed) != 0) {
+        pthread_mutex_unlock(&_gdft_pin_mtx);
         return;
+    }
     cpu_topo_t cpus[CPU_SETSIZE];
     int ncpu = 0;
     for (int c = 0; c < CPU_SETSIZE; c++) {
@@ -818,8 +894,10 @@ void gdft_pin_threads(int nthreads) {
         }
         cpus[ncpu++] = (cpu_topo_t) { c, pkg, core, smt };
     }
-    if (ncpu <= 0)
+    if (ncpu <= 0) {
+        pthread_mutex_unlock(&_gdft_pin_mtx);
         return;
+    }
     for (int i = 1; i < ncpu; i++) {
         const cpu_topo_t key = cpus[i];
         int j = i - 1;
@@ -842,7 +920,8 @@ void gdft_pin_threads(int nthreads) {
             (void)sched_setaffinity(0, sizeof(mask), &mask);
         }
     }
-    gdft_pinned_nt = nthreads;
+    _gdft_pinned_nt = nthreads;
+    pthread_mutex_unlock(&_gdft_pin_mtx);
 }
 #else
 void gdft_pin_threads(int nthreads) { (void)nthreads; }

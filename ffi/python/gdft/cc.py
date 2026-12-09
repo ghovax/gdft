@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import os
-from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -30,22 +28,7 @@ def _normalize_pno_preset(preset: str) -> str:
     return val
 
 
-@contextmanager
-def _env_scope(updates: dict[str, str | None]) -> Any:
-    prev = {k: os.environ.get(k) for k in updates}
-    try:
-        for k, v in updates.items():
-            if v is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = v
-        yield
-    finally:
-        for k, old in prev.items():
-            if old is None:
-                os.environ.pop(k, None)
-            else:
-                os.environ[k] = old
+_PNO_PRESET_CODES = {"normal": 0, "loose": 1, "tight": 2, "verytight": 3}
 
 
 class CCSD:
@@ -105,11 +88,18 @@ class CCSD:
         )
 
     def apply_job_config(self, job: ffi.gdft_job) -> None:
-        """Populate non-zero CC tiling and batching overrides onto a C ``gdft_job`` struct.
+        """Populate explicit coupled-cluster physics options onto a C ``gdft_job`` struct.
 
         Args:
             job: Initialized ``gdft_job`` structure updated in place.
         """
+        job.cc_dlpno = 1 if self.with_dlpno else 0
+        job.cc_pno_preset = _PNO_PRESET_CODES.get(self.pno_preset, 0)
+        job.cc_steom = 1 if self.steom else 0
+        if self.diis_space > 0:
+            job.cc_diis_max = int(self.diis_space)
+        if self.schwarz_tol > 0.0:
+            job.cc_schwarz_tol = float(self.schwarz_tol)
 
     dlpno = DLPNO
 
@@ -128,21 +118,14 @@ class CCSD:
         mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
         out = ffi.gdft_cc_res()
         diag = ffi.gdft_diag()
-        env_updates: dict[str, str | None] = {}
-        if self.with_dlpno:
-            env_updates["GDFT_DLPNO_CC"] = "1"
-            env_updates["GDFT_DLPNO_PRESET"] = self.pno_preset
-        if self.steom:
-            env_updates["GDFT_DLPNO_STEOM"] = "1"
-        with _env_scope(env_updates):
-            rc = require_lib_g16().gdft_exec_cc(
-                ctypes.byref(spec),
-                ctypes.byref(scfg),
-                mf_ptr,
-                ctypes.byref(ccfg),
-                ctypes.byref(out),
-                ctypes.byref(diag),
-            )
+        rc = require_lib_g16().gdft_exec_cc(
+            ctypes.byref(spec),
+            ctypes.byref(scfg),
+            mf_ptr,
+            ctypes.byref(ccfg),
+            ctypes.byref(out),
+            ctypes.byref(diag),
+        )
         try:
             check_rc(rc, diag)
             exc = copy_double_ptr(out.exc_ha, (out.nstates,)) if out.nstates > 0 else None

@@ -391,11 +391,27 @@ typedef struct {
     double marij_ovlp_max; /**< MARIJ maximum Gaussian overlap extent factor for pair binning (default 4.8). */
     double marij_mp_fac; /**< MARIJ multipole radius multiplier on inverse-exponent extent (default 1.45). */
     double marij_ws[5]; /**< MARIJ well-separatedness factors ws(l_k) for auxiliary angular momenta l = 0..4 (default {2.50, 3.10, 3.65, 4.20, 4.75}). */
+    int cc_dlpno; /**< Coupled-cluster DLPNO flag: 0 canonical, 1 DLPNO (default 0). */
+    int cc_pno_preset; /**< DLPNO-CC PNO preset: 0 normal, 1 loose, 2 tight, 3 verytight (default 0). */
+    int cc_steom; /**< DLPNO-STEOM excited-state flag: 0 off, 1 on (default 0). */
+    int cas_solver; /**< Active-space solver: 0 FCI, 1 DMRG, 2 SHCI (default 0). */
+    int td_ris; /**< TDDFT-ris seminumerical RI screening flag: 0 off, 1 on (default 0). */
 } gdft_job;
 
 /** @brief Initialize a gdft_job with centralized power-of-2 and power-of-10 solver defaults.
  *  @param job Job configuration struct to initialize. */
 void gdft_job_init(gdft_job *job);
+
+/** @brief Reference-counted enter for single-threaded BLAS clamping across concurrent jobs.
+ *  @param bl BLAS function table (no-op if NULL or without set_threads). */
+void gdft_blas_clamp_enter(const gdft_blas *bl);
+
+/** @brief Reference-counted leave restoring the saved BLAS thread count when the last job exits.
+ *  @param bl BLAS function table (no-op if NULL or without set_threads). */
+void gdft_blas_clamp_leave(const gdft_blas *bl);
+
+/** @brief Reset runtime pinning and BLAS clamp state in a child process after fork(). */
+void gdft_runtime_after_fork(void);
 
 typedef enum { GDFT_SP = 0,
     GDFT_FORCE,

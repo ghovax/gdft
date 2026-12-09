@@ -6,7 +6,6 @@ import copy
 import ctypes
 import json
 import os
-from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -25,12 +24,24 @@ from .gto import Mole
 
 
 def _resolve_nthreads(nthreads: int = 0) -> int:
+    """Resolve thread count: explicit positive value, else OMP_NUM_THREADS, else os.cpu_count()."""
     if int(nthreads) > 0:
         return int(nthreads)
     raw = os.environ.get("OMP_NUM_THREADS", "").strip()
     if raw.isdigit() and int(raw) > 0:
         return int(raw)
-    return 0
+    return max(int(os.cpu_count() or 1), 1)
+
+
+def _after_fork_child() -> None:
+    """Reset C runtime pinning and BLAS clamp state in child processes after fork()."""
+    lib = getattr(ffi, "_LIB_GDFT", None)
+    if lib is not None and hasattr(lib, "gdft_runtime_after_fork"):
+        lib.gdft_runtime_after_fork()
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_after_fork_child)
 
 
 class _SCFBase:
@@ -239,7 +250,7 @@ class _SCFBase:
         cfg.grid_level = int(self.grid_level)
         cfg.density_fit = 1 if self.with_df else 0
         cfg.aux_basis = aux_b
-        cfg.cosx = 1 if self._cosx else 0
+        cfg.cosx = 0 if self._cosx is None else (1 if self._cosx else -1)
         cfg.rel = int(self.rel_model)
         cfg.disp = int(self.disp_model)
         cfg.disp_s6, cfg.disp_s8, cfg.disp_a1, cfg.disp_a2 = (float(x) for x in self.disp_params)
@@ -337,6 +348,8 @@ class _SCFBase:
             job.dfit_metric_tol = float(self.dfit_metric_tol)
         if self.dfit_grad_tol > 0.0:
             job.dfit_grad_tol = float(self.dfit_grad_tol)
+        if self._cosx is not None:
+            job.cosx = 1 if self._cosx else -1
         if self.cosx_screen_tol > 0.0:
             job.cosx_screen_tol = float(self.cosx_screen_tol)
         if self.becke_cut > 0.0:
@@ -460,21 +473,6 @@ class _SCFBase:
         return out
 
     cosx = COSX
-
-    @contextmanager
-    def _cosx_scope(self) -> Any:
-        if self._cosx is None:
-            yield
-            return
-        prev = os.environ.get("GDFT_COSX")
-        os.environ["GDFT_COSX"] = "1" if self._cosx else "0"
-        try:
-            yield
-        finally:
-            if prev is None:
-                os.environ.pop("GDFT_COSX", None)
-            else:
-                os.environ["GDFT_COSX"] = prev
 
     def density_fit(self, auxbasis: str | None = None) -> _SCFBase:
         """Enable density fitting (RI) with an optional auxiliary basis set."""
@@ -618,14 +616,13 @@ class _SCFBase:
         guess_ptr = ctypes.byref(guess._c_res.ckpt) if (guess is not None and guess._c_res is not None) else None
         c_res = ffi.gdft_mf_res()
         diag = ffi.gdft_diag()
-        with self._cosx_scope():
-            rc = require_lib_g16().gdft_exec_scf(
-                ctypes.byref(spec),
-                ctypes.byref(cfg),
-                guess_ptr,
-                ctypes.byref(c_res),
-                ctypes.byref(diag),
-            )
+        rc = require_lib_g16().gdft_exec_scf(
+            ctypes.byref(spec),
+            ctypes.byref(cfg),
+            guess_ptr,
+            ctypes.byref(c_res),
+            ctypes.byref(diag),
+        )
         if rc != ffi.GDFT_OK:
             require_lib_gdft().gdft_mf_res_free(ctypes.byref(c_res))
             check_rc(rc, diag)
@@ -874,7 +871,7 @@ class _SCFBase:
         *,
         dL_dE: float = 1.0,
         dL_dD: np.ndarray | None = None,
-        nthreads: int = 1,
+        nthreads: int = 0,
     ) -> np.ndarray:
         """Exact implicit-differentiation / Hellmann-Feynman / CPHF nuclear VJP dL/dR (natm, 3)."""
         if self._custom_xc is not None:
@@ -888,14 +885,15 @@ class _SCFBase:
             return float(dL_dE) * grad
         from .interop import scf_vjp
 
-        return scf_vjp(self, dL_dE=float(dL_dE), dL_dD=dL_dD, nthreads=int(nthreads))
+        nth = _resolve_nthreads(nthreads if int(nthreads) > 0 else self.nthreads)
+        return scf_vjp(self, dL_dE=float(dL_dE), dL_dD=dL_dD, nthreads=nth)
 
     def cphf_response(
         self,
         dL_dD: np.ndarray,
         *,
         dL_dE: float = 0.0,
-        nthreads: int = 1,
+        nthreads: int = 0,
     ) -> np.ndarray:
         """Exact CPHF adjoint response Tr(dL/dD * dD/dR) (+ optional dL_dE * dE/dR) in Hartree/bohr."""
         return self.vjp(dL_dE=float(dL_dE), dL_dD=dL_dD, nthreads=int(nthreads))

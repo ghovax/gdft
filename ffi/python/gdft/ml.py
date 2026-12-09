@@ -9,6 +9,7 @@ from typing import Any
 import numpy as np
 
 from .interop import GDFTDLPackTensor, as_dlpack, batch_run
+from .scf import _resolve_nthreads
 from .units import BOHR as _BOHR_TO_ANG
 from .units import HARTREE_EV as _HA_TO_EV
 
@@ -347,7 +348,7 @@ def eval_ex_hf(
     *,
     dm: np.ndarray | None = None,
     vex_hf: np.ndarray | None = None,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Evaluate exact-exchange energy density e_x^HF(r) on grid points via C11 gdft_xc_ex_hf.
 
@@ -417,7 +418,7 @@ def eval_ex_hf(
         wts_c.ctypes.data_as(dp) if wts_c is not None else None,
         vex_c.ctypes.data_as(dp) if vex_c is not None else None,
         ctypes.c_int64(npt),
-        ctypes.c_int(max(1, int(nthreads))),
+        ctypes.c_int(_resolve_nthreads(nthreads if int(nthreads) > 0 else getattr(mf, "nthreads", 0))),
         ex_out.ctypes.data_as(dp),
         vpot_out.ctypes.data_as(dp) if vpot_out is not None else None,
     )
@@ -440,7 +441,7 @@ def mlxc_eval(
     xctype: str = "MGGA",
     use_ex_hf: bool = True,
     batch_size: int = 1024,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> tuple[float, np.ndarray, np.ndarray | None]:
     """Evaluate a batched local-hybrid ML-XC model via C11 gdft_xc_mlxc_eval.
 
@@ -579,7 +580,7 @@ def mlxc_eval(
         ctypes.c_int64(max(1, int(batch_size))),
         c_cb,
         None,
-        ctypes.c_int(max(1, int(nthreads))),
+        ctypes.c_int(_resolve_nthreads(nthreads if int(nthreads) > 0 else getattr(mf, "nthreads", 0))),
         ctypes.byref(exc_tot),
         vxc_out.ctypes.data_as(dp),
         ex_out.ctypes.data_as(dp) if ex_out is not None else None,
@@ -609,7 +610,7 @@ class LocalHybridMLXC:
         batch_size: int = 1024,
         conv_tol: float = 1e-9,
         max_cycle: int = 64,
-        nthreads: int = 1,
+        nthreads: int = 0,
     ) -> None:
         self.mol = mol
         self.model = model
@@ -620,7 +621,7 @@ class LocalHybridMLXC:
         self.batch_size = int(batch_size)
         self.conv_tol = float(conv_tol)
         self.max_cycle = int(max_cycle)
-        self.nthreads = int(nthreads)
+        self.nthreads = _resolve_nthreads(nthreads)
         self.converged = False
         self.e_tot = 0.0
         self.e_xc = 0.0

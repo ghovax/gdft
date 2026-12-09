@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import os
-from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -82,20 +80,14 @@ class CASSCF:
             fcisolver="shci",
         )
 
-    @contextmanager
-    def _solver_scope(self) -> Any:
-        if self.fcisolver == "fci":
-            yield
-            return
-        prev = os.environ.get("GDFT_CAS_SOLVER")
-        os.environ["GDFT_CAS_SOLVER"] = self.fcisolver
-        try:
-            yield
-        finally:
-            if prev is None:
-                os.environ.pop("GDFT_CAS_SOLVER", None)
-            else:
-                os.environ["GDFT_CAS_SOLVER"] = prev
+    def apply_job_config(self, job: ffi.gdft_job) -> None:
+        """Populate explicit active-space solver selection onto a C ``gdft_job`` struct.
+
+        Args:
+            job: Initialized ``gdft_job`` structure updated in place.
+        """
+        solver_codes = {"fci": 0, "dmrg": 1, "shci": 2}
+        job.cas_solver = solver_codes.get(self.fcisolver, 0)
 
     def kernel(self) -> tuple[float, float, Any, Any, Any]:
         """Run C11 CASSCF/CASCI and return ``(e_tot, e_cas, ci, mo_coeff, mo_energy)`` in Hartree."""
@@ -111,15 +103,14 @@ class CASSCF:
         mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
         out = ffi.gdft_cas_res()
         diag = ffi.gdft_diag()
-        with self._solver_scope():
-            rc = require_lib_g16().gdft_exec_cas(
-                ctypes.byref(spec),
-                ctypes.byref(scfg),
-                mf_ptr,
-                ctypes.byref(ccfg),
-                ctypes.byref(out),
-                ctypes.byref(diag),
-            )
+        rc = require_lib_g16().gdft_exec_cas(
+            ctypes.byref(spec),
+            ctypes.byref(scfg),
+            mf_ptr,
+            ctypes.byref(ccfg),
+            ctypes.byref(out),
+            ctypes.byref(diag),
+        )
         try:
             check_rc(rc, diag)
             self.converged = bool(out.converged)

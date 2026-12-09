@@ -644,6 +644,7 @@ def _run_custom_xc_job(
     saved_xc = mf.xc
     mf.xc = "pbe"
     try:
+        # Custom Python CFUNCTYPE XC callbacks execute serialized on the main thread when invoked from C.
         job, _inp, func, _buf = _c_job_mf(mf, nthreads=1)
     finally:
         mf.xc = saved_xc

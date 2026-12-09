@@ -2016,6 +2016,11 @@ gdft_job._fields_ = [
     ("marij_ovlp_max", ctypes.c_double),
     ("marij_mp_fac", ctypes.c_double),
     ("marij_ws", (ctypes.c_double * 5)),
+    ("cc_dlpno", ctypes.c_int),
+    ("cc_pno_preset", ctypes.c_int),
+    ("cc_steom", ctypes.c_int),
+    ("cas_solver", ctypes.c_int),
+    ("td_ris", ctypes.c_int),
 ]
 gdft_marij._fields_ = [
     ("natm", ctypes.c_int64),
@@ -4351,6 +4356,14 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_big_free")
         fn.restype = None
         fn.argtypes = [ctypes.c_void_p]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_blas_clamp_enter"):
+        fn = getattr(LIB_GDFT, "gdft_blas_clamp_enter")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_blas)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_blas_clamp_leave"):
+        fn = getattr(LIB_GDFT, "gdft_blas_clamp_leave")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_blas)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_blk_starts"):
         fn = getattr(LIB_GDFT, "gdft_blk_starts")
         fn.restype = ctypes.c_int64
@@ -6559,6 +6572,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_rt_spectrum")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_int64, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_runtime_after_fork"):
+        fn = getattr(LIB_GDFT, "gdft_runtime_after_fork")
+        fn.restype = None
+        fn.argtypes = []
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_runtime_dgemm"):
         fn = getattr(LIB_GDFT, "gdft_runtime_dgemm")
         fn.restype = None

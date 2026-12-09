@@ -122,6 +122,151 @@ const char *gdft_stage_name(int stage) {
     return stage >= 0 && stage < GDFT_ST_COUNT ? NAMES[stage] : "";
 }
 
+static int job_run_freq(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_func *fs,
+    const gdft_grid *grid, int defer_mp2_grad, gdft_res *res) {
+    int status = 0;
+    const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
+    const int mp2_hess = is_mp2 && w->dfb && !w->df.pack;
+    if (is_mp2 && !mp2_hess) {
+        status = -1;
+    } else if (mp2_hess) {
+        gdft_cphf_nuc nuc = { 0 };
+        status = gdft_hess_run_nuc(w, job, m, fs->is_dft ? grid : NULL, res->freq, &nuc);
+        if (!status)
+            status = gdft_mp2_hess_grad(w, job, m, fs->is_dft ? grid : NULL, &nuc,
+                fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0, res->freq->hess, res->freq->dipd,
+                defer_mp2_grad ? res->grad : NULL);
+        if (!status && defer_mp2_grad && res->grad) {
+            res->grad_max = 0.0;
+            for (int i = 0; i < 3 * m->natm; i++)
+                res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
+            if (job->ck) {
+                if (gdft_ck_grad(job->ck, res->grad))
+                    res->ck_fail++;
+                gdft_ck_write(job, res);
+            }
+        }
+        gdft_cphf_nuc_free(&nuc);
+    } else {
+        status = gdft_hess_run(w, job, m, fs->is_dft ? grid : NULL, res->freq);
+        if (!status && job->root > 0)
+            status = gdft_td_hess(w, job, m, fs->is_dft ? grid : NULL, res->freq);
+    }
+    if (!status && job->disp > 0)
+        status = gdft_disp_d3_hess(job, m, res->freq->hess);
+    if (!status && job->smd)
+        status = gdft_smd_cds_hess(job, m, res->freq->hess);
+    if (!status) {
+        const double *pl = res->freq->polar;
+        GDFT_COUNTER("polar", (pl[0] + pl[4] + pl[8]) / 3.0);
+    }
+    return status;
+}
+
+static int job_run_props(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_func *fs,
+    const gdft_grid *grid, gdft_res *res) {
+    int status = 0;
+    if ((job->prop_flags & GDFT_PROP_NMR) && !status)
+        status = gdft_nmr_run(w, job, m, res->spec);
+    if ((job->prop_flags & GDFT_PROP_EPR) && !status)
+        status = gdft_epr_run(w, job, m, res->spec);
+    if ((job->prop_flags & (GDFT_PROP_VCD | GDFT_PROP_ROA)) && res->freq && !status)
+        status = gdft_vcd_roa_run(w, job, m, res->freq, res->spec);
+    if ((job->prop_flags & GDFT_PROP_NBO) && !status)
+        status = gdft_nbo_run(w, job, m, res->spec);
+    if ((job->prop_flags & (GDFT_PROP_CHELPG | GDFT_PROP_MK | GDFT_PROP_HIRSH | GDFT_PROP_CM5 | GDFT_PROP_AIM)) && !status)
+        status = gdft_pop_ext_run(w, job, m, res->spec);
+    if ((job->prop_flags & GDFT_PROP_DIEL) && !status)
+        status = gdft_diel_prop_run(w, job, m, fs->is_dft ? grid : NULL, res->spec);
+    if ((job->prop_flags & GDFT_PROP_BOYS) && !status)
+        status = gdft_boys_prop_run(w, job, m, res->spec);
+    return status;
+}
+
+static int job_run_posthf(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_func *fs,
+    gdft_grid *grid, int *grid_live, gdft_work work, int need_force, gdft_res *res, double *mark) {
+    if (*grid_live && work == GDFT_SP && !job->prop_flags) {
+        gdft_grid_free(grid);
+        memset(grid, 0, sizeof(*grid));
+        *grid_live = 0;
+    }
+    int status = 0;
+    const double e_hf = res->energy;
+    double e_corr = 0.0, e_post = e_hf;
+    const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
+    if (is_mp2) {
+        status = gdft_mp2_run(w, job, m, &e_corr);
+        const double wt = fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0;
+        e_post = e_hf + wt * e_corr;
+        res->e_corr = wt * e_corr;
+    } else if (job->post_hf == 2 || job->post_hf == 3) {
+        if (need_force && res->grad) {
+            status = gdft_grad_run(w, job, m, fs->is_dft ? grid : NULL, res, mark);
+            if (!status)
+                status = gdft_posthf_cc_grad(w, job, m, job->post_hf == 3, &e_corr, res->grad);
+        } else
+            status = gdft_cc_run(w, job, m, job->post_hf == 3, &e_corr);
+        e_post = e_hf + e_corr;
+        res->e_corr = e_corr;
+    } else if (job->post_hf == 4 || job->post_hf == 5) {
+        if (need_force && res->grad) {
+            if (job->post_hf == 5)
+                status = gdft_grad_run(w, job, m, fs->is_dft ? grid : NULL, res, mark);
+            if (!status)
+                status = gdft_cas_run_grad(w, job, m, job->post_hf == 5, &e_post, &e_corr, res->grad);
+        } else
+            status = gdft_cas_run(w, job, m, job->post_hf == 5, &e_post, &e_corr);
+        res->e_corr = e_post - e_hf;
+    } else if (job->post_hf >= 6 && job->post_hf <= 11) {
+        static const int MAP[6] = { 5, 7, 6, 4, 2, 3 }; /* MP3, MP4, MP4SDQ, CISD, QCISD, QCISD(T) */
+        if (need_force && res->grad) {
+            status = gdft_grad_run(w, job, m, fs->is_dft ? grid : NULL, res, mark);
+            if (!status)
+                status = gdft_posthf_cc_grad(w, job, m, MAP[job->post_hf - 6], &e_corr, res->grad);
+        } else
+            status = gdft_posthf_cc(w, job, m, MAP[job->post_hf - 6], &e_corr);
+        e_post = e_hf + e_corr;
+        res->e_corr = e_corr;
+    } else if (job->post_hf == 12 || job->post_hf == 13) {
+        if (need_force) {
+            status = -1;
+        } else {
+            double *saved_grad = res->grad;
+            res->grad = NULL;
+            status = gdft_eomcc_run(w, job, m, job->post_hf == 13, res);
+            res->grad = saved_grad;
+        }
+        e_post = res->energy;
+    } else if (job->post_hf == 14 || job->post_hf == 15) {
+        if (need_force || !res->states || res->state_cap <= 0) {
+            status = -1;
+        } else {
+            const int ns = (job->nstates > 0 && job->nstates <= res->state_cap) ? job->nstates : res->state_cap;
+            const gdft_mark emk = gdft_arena_mark();
+            double *evals = gdft_take_zeros((size_t)ns * sizeof(double));
+            if (!evals) {
+                status = -1;
+            } else {
+                status = gdft_eom_ipeasf_run(w, job, m, job->post_hf == 14 ? GDFT_EOM_IP : GDFT_EOM_EA, ns, evals, NULL);
+                if (!status) {
+                    for (int s = 0; s < ns; s++) {
+                        memset(&res->states[s], 0, sizeof(gdft_state));
+                        res->states[s].ha = evals[s];
+                        res->states[s].mult = 2;
+                        snprintf(res->states[s].sym, sizeof(res->states[s].sym), "A");
+                    }
+                    res->n_ex = ns;
+                }
+                gdft_arena_free(emk);
+            }
+        }
+        e_post = res->energy;
+    }
+    if (!status)
+        res->energy = e_post;
+    return status;
+}
+
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
     if (!job || !res)
         return -1;
@@ -153,16 +298,14 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         && (job->post_hf > 0 || job->func->mp2_wt != 0.0))
         return -1;
 
-    const int saved_bl_thr = (job->bl && job->bl->get_threads) ? job->bl->get_threads() : 0;
-    if (job->bl && job->bl->set_threads)
-        job->bl->set_threads(1);
+    const gdft_blas *bl_saved = job->bl;
+    gdft_blas_clamp_enter(bl_saved);
 
     double mark = now_sec();
     gdft_mol m;
     if (gdft_mol_init(&m, job) != 0) {
         gdft_mol_free(&m);
-        if (job->bl && job->bl->set_threads && saved_bl_thr > 0)
-            job->bl->set_threads(saved_bl_thr);
+        gdft_blas_clamp_leave(bl_saved);
         return -1;
     }
 
@@ -226,86 +369,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
         if (!res->grad)
             status = -1;
     }
-    if (!status && !res->scf_unconv && (job->post_hf > 0 || fs->mp2_wt != 0.0)) {
-        if (grid_live && work == GDFT_SP && !job->prop_flags) {
-            gdft_grid_free(&grid);
-            memset(&grid, 0, sizeof(grid));
-            grid_live = 0;
-        }
-        const double e_hf = res->energy;
-        double e_corr = 0.0, e_post = e_hf;
-        const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
-        if (is_mp2) {
-            status = gdft_mp2_run(&w, job, &m, &e_corr);
-            const double wt = fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0;
-            e_post = e_hf + wt * e_corr;
-            res->e_corr = wt * e_corr;
-        } else if (job->post_hf == 2 || job->post_hf == 3) {
-            if (need_force && res->grad) {
-                status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
-                if (!status)
-                    status = gdft_posthf_cc_grad(&w, job, &m, job->post_hf == 3, &e_corr, res->grad);
-            } else
-                status = gdft_cc_run(&w, job, &m, job->post_hf == 3, &e_corr);
-            e_post = e_hf + e_corr;
-            res->e_corr = e_corr;
-        } else if (job->post_hf == 4 || job->post_hf == 5) {
-            if (need_force && res->grad) {
-                if (job->post_hf == 5)
-                    status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
-                if (!status)
-                    status = gdft_cas_run_grad(&w, job, &m, job->post_hf == 5, &e_post, &e_corr, res->grad);
-            } else
-                status = gdft_cas_run(&w, job, &m, job->post_hf == 5, &e_post, &e_corr);
-            res->e_corr = e_post - e_hf;
-        } else if (job->post_hf >= 6 && job->post_hf <= 11) {
-            static const int MAP[6] = { 5, 7, 6, 4, 2, 3 }; /* MP3, MP4, MP4SDQ, CISD, QCISD, QCISD(T) */
-            if (need_force && res->grad) {
-                status = gdft_grad_run(&w, job, &m, fs->is_dft ? &grid : NULL, res, &mark);
-                if (!status)
-                    status = gdft_posthf_cc_grad(&w, job, &m, MAP[job->post_hf - 6], &e_corr, res->grad);
-            } else
-                status = gdft_posthf_cc(&w, job, &m, MAP[job->post_hf - 6], &e_corr);
-            e_post = e_hf + e_corr;
-            res->e_corr = e_corr;
-        } else if (job->post_hf == 12 || job->post_hf == 13) {
-            if (need_force) {
-                status = -1;
-            } else {
-                double *saved_grad = res->grad;
-                res->grad = NULL;
-                status = gdft_eomcc_run(&w, job, &m, job->post_hf == 13, res);
-                res->grad = saved_grad;
-            }
-            e_post = res->energy;
-        } else if (job->post_hf == 14 || job->post_hf == 15) {
-            if (need_force || !res->states || res->state_cap <= 0) {
-                status = -1;
-            } else {
-                const int ns = (job->nstates > 0 && job->nstates <= res->state_cap) ? job->nstates : res->state_cap;
-                const gdft_mark emk = gdft_arena_mark();
-        double *evals = gdft_take_zeros((size_t)ns * sizeof(double));
-                if (!evals) {
-                    status = -1;
-                } else {
-                    status = gdft_eom_ipeasf_run(&w, job, &m, job->post_hf == 14 ? GDFT_EOM_IP : GDFT_EOM_EA, ns, evals, NULL);
-                    if (!status) {
-                        for (int s = 0; s < ns; s++) {
-                            memset(&res->states[s], 0, sizeof(gdft_state));
-                            res->states[s].ha = evals[s];
-                            res->states[s].mult = 2;
-                            snprintf(res->states[s].sym, sizeof(res->states[s].sym), "A");
-                        }
-                        res->n_ex = ns;
-                    }
-                    gdft_arena_free(emk);
-                }
-            }
-            e_post = res->energy;
-        }
-        if (!status)
-            res->energy = e_post;
-    }
+    if (!status && !res->scf_unconv && (job->post_hf > 0 || fs->mp2_wt != 0.0))
+        status = job_run_posthf(&w, job, &m, fs, &grid, &grid_live, work, need_force, res, &mark);
     int defer_mp2_grad = 0;
     if (!status && need_force) {
         const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
@@ -365,43 +430,8 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     }
     if (!status && work == GDFT_POLAR)
         status = gdft_cphf_polar(&w, job, &m, fs->is_dft ? &grid : NULL, freq->polar);
-    if (!status && work == GDFT_FREQ) {
-        const int is_mp2 = (job->post_hf == 1 || (job->post_hf == 0 && fs->mp2_wt != 0.0));
-        const int mp2_hess = is_mp2 && w.dfb && !w.df.pack;
-        if (is_mp2 && !mp2_hess) {
-            status = -1;
-        } else if (mp2_hess) {
-            gdft_cphf_nuc nuc = { 0 };
-            status = gdft_hess_run_nuc(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq, &nuc);
-            if (!status)
-                status = gdft_mp2_hess_grad(&w, job, &m, fs->is_dft ? &grid : NULL, &nuc,
-                    fs->mp2_wt != 0.0 ? fs->mp2_wt : 1.0, res->freq->hess, res->freq->dipd,
-                    defer_mp2_grad ? res->grad : NULL);
-            if (!status && defer_mp2_grad && res->grad) {
-                res->grad_max = 0.0;
-                for (int i = 0; i < 3 * m.natm; i++)
-                    res->grad_max = fmax(res->grad_max, fabs(res->grad[i]));
-                if (job->ck) {
-                    if (gdft_ck_grad(job->ck, res->grad))
-                        res->ck_fail++;
-                    gdft_ck_write(job, res);
-                }
-            }
-            gdft_cphf_nuc_free(&nuc);
-        } else {
-            status = gdft_hess_run(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq);
-            if (!status && job->root > 0)
-                status = gdft_td_hess(&w, job, &m, fs->is_dft ? &grid : NULL, res->freq);
-        }
-        if (!status && job->disp > 0)
-            status = gdft_disp_d3_hess(job, &m, res->freq->hess);
-        if (!status && job->smd)
-            status = gdft_smd_cds_hess(job, &m, res->freq->hess);
-        if (!status) {
-            const double *pl = res->freq->polar;
-            GDFT_COUNTER("polar", (pl[0] + pl[4] + pl[8]) / 3.0);
-        }
-    }
+    if (!status && work == GDFT_FREQ)
+        status = job_run_freq(&w, job, &m, fs, &grid, defer_mp2_grad, res);
     if (own)
         free(own), res->grad = NULL;
     if (!status && (work == GDFT_TDA || work == GDFT_RPA)) {
@@ -410,28 +440,13 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
     }
     if (!status && (work == GDFT_STAB || work == GDFT_STAB_OPT))
         status = gdft_stab_run(&w, job, &m, fs->is_dft ? &grid : NULL, work == GDFT_STAB_OPT, res, &mark);
-    if (!status && job->prop_flags && res->spec) {
-        if ((job->prop_flags & GDFT_PROP_NMR) && !status)
-            status = gdft_nmr_run(&w, job, &m, res->spec);
-        if ((job->prop_flags & GDFT_PROP_EPR) && !status)
-            status = gdft_epr_run(&w, job, &m, res->spec);
-        if ((job->prop_flags & (GDFT_PROP_VCD | GDFT_PROP_ROA)) && res->freq && !status)
-            status = gdft_vcd_roa_run(&w, job, &m, res->freq, res->spec);
-        if ((job->prop_flags & GDFT_PROP_NBO) && !status)
-            status = gdft_nbo_run(&w, job, &m, res->spec);
-        if ((job->prop_flags & (GDFT_PROP_CHELPG | GDFT_PROP_MK | GDFT_PROP_HIRSH | GDFT_PROP_CM5 | GDFT_PROP_AIM)) && !status)
-            status = gdft_pop_ext_run(&w, job, &m, res->spec);
-        if ((job->prop_flags & GDFT_PROP_DIEL) && !status)
-            status = gdft_diel_prop_run(&w, job, &m, fs->is_dft ? &grid : NULL, res->spec);
-        if ((job->prop_flags & GDFT_PROP_BOYS) && !status)
-            status = gdft_boys_prop_run(&w, job, &m, res->spec);
-    }
+    if (!status && job->prop_flags && res->spec)
+        status = job_run_props(&w, job, &m, fs, &grid, res);
     gdft_trc_flush();
     gdft_wfn_free(&w, job);
     if (grid_live)
         gdft_grid_free(&grid);
     gdft_mol_free(&m);
-    if (job->bl && job->bl->set_threads && saved_bl_thr > 0)
-        job->bl->set_threads(saved_bl_thr);
+    gdft_blas_clamp_leave(bl_saved);
     return status;
 }

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import os
-from contextlib import contextmanager
 from types import SimpleNamespace
 from typing import Any
 
@@ -68,22 +66,16 @@ class _TDBase:
 
     ris = RIS
 
-    @contextmanager
-    def _ris_scope(self) -> Any:
-        if not self.with_ris:
-            yield
-            return
-        prev = os.environ.get("GDFT_TDDFT_RIS")
-        os.environ["GDFT_TDDFT_RIS"] = "1"
-        try:
-            yield
-        finally:
-            if prev is None:
-                os.environ.pop("GDFT_TDDFT_RIS", None)
-            else:
-                os.environ["GDFT_TDDFT_RIS"] = prev
+    def apply_job_config(self, job: ffi.gdft_job) -> None:
+        """Populate explicit TDDFT-ris flag onto a C ``gdft_job`` struct.
+
+        Args:
+            job: Initialized ``gdft_job`` structure updated in place.
+        """
+        job.td_ris = 1 if self.with_ris else 0
 
     def kernel(self, nstates: int | None = None) -> tuple[np.ndarray, None]:
+        """Solve linear-response excited states and return ``(excitation_energies_ha, None)``."""
         if nstates is not None:
             self.nstates = int(nstates)
         self._scf.validate()
@@ -106,15 +98,14 @@ class _TDBase:
         mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
         out = ffi.gdft_td_res()
         diag = ffi.gdft_diag()
-        with self._ris_scope():
-            rc = require_lib_g16().gdft_exec_td(
-                ctypes.byref(spec),
-                ctypes.byref(scfg),
-                mf_ptr,
-                ctypes.byref(tcfg),
-                ctypes.byref(out),
-                ctypes.byref(diag),
-            )
+        rc = require_lib_g16().gdft_exec_td(
+            ctypes.byref(spec),
+            ctypes.byref(scfg),
+            mf_ptr,
+            ctypes.byref(tcfg),
+            ctypes.byref(out),
+            ctypes.byref(diag),
+        )
         try:
             check_rc(rc, diag)
             self.converged = bool(out.converged)
@@ -134,19 +125,24 @@ class _TDBase:
         return f"<gdft.tdscf.{type(self).__name__} nstates={self.nstates} converged={self.converged}>"
 
     def run(self, *args: Any, **kwargs: Any) -> _TDBase:
+        """Execute ``kernel()`` and return ``self`` for method chaining."""
         self.kernel(*args, **kwargs)
         return self
 
     def oscillator_strength(self) -> np.ndarray:
+        """Return dimensionless dipole oscillator strengths for the solved excited states."""
         return self.osc.copy()
 
     def transition_dipole(self) -> np.ndarray:
+        """Return transition dipole vectors in atomic units with shape ``(nstates, 3)``."""
         return self.trans_dip.copy()
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
+        """Instantiate a downstream method ``cls`` bound to this excited-state object."""
         return cls(self, *args, **kwargs)
 
     def nuc_grad_method(self, state: int = 1) -> Any:
+        """Return an analytic nuclear gradient driver for 1-based excited state ``state``."""
         from . import grad
 
         return grad.Gradients(self._scf, root=int(state), root_tda=self._is_tda, td_noneq=self.noneq_solv)
@@ -154,12 +150,15 @@ class _TDBase:
     Gradients = nuc_grad_method
 
     def Hessian(self, state: int = 1, *, temp_k: float = 298.15, press_atm: float = 1.0) -> Any:
+        """Return an analytic Hessian driver associated with the underlying SCF object."""
         del state
         from . import hessian
 
         return hessian.Hessian(self._scf, temp_k=temp_k, press_atm=press_atm)
 
     def as_scanner(self) -> Any:
+        """Return a callable geometry scanner returning excitation energies in Hartree."""
+
         def _scanner(mol_or_geom: Mole | Any) -> np.ndarray:
             m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
             mf_clone = self._scf._clone_cfg()
