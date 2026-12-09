@@ -55,15 +55,6 @@ static const int _COSX_CART[5][15][3] = {
       { 0, 4, 0 }, { 0, 3, 1 }, { 0, 2, 2 }, { 0, 1, 3 }, { 0, 0, 4 } },
 };
 
-/* Flat index for (ax, ay, az) with ax+ay+az <= 4: 0..34 */
-static const int _OS_IDX[5][5][5] = {
-    { { 0, 3, 9, 19, 34 }, { 2, 8, 18, 33, 0 }, { 7, 17, 32, 0, 0 }, { 16, 31, 0, 0, 0 }, { 30, 0, 0, 0, 0 } },
-    { { 1, 6, 15, 29, 0 }, { 5, 14, 28, 0, 0 }, { 13, 27, 0, 0, 0 }, { 26, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } },
-    { { 4, 12, 25, 0, 0 }, { 11, 24, 0, 0, 0 }, { 23, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } },
-    { { 10, 22, 0, 0, 0 }, { 21, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } },
-    { { 20, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 }, { 0, 0, 0, 0, 0 } }
-};
-
 typedef struct {
     double p, inv_p, Px, Py, Pz, PAx, PAy, PAz, fac, f0c;
 } cosx_prim_t;
@@ -1582,7 +1573,6 @@ static void eval_rinv_os_m4(const cosx_pair_t *restrict pr, int ng,
         }
     }
     if (la > 2 || lb > 2) {
-        const int eff_la = swap_ab ? lb : la;
         const int eff_lb = swap_ab ? la : lb;
         if (eff_lb == 0) {
             double cart[15][COSX_BLK_NP];
@@ -2678,9 +2668,15 @@ static int cosx_build_qmat(int64_t n, const gdft_blas *restrict bl, const gdft_x
         gdft_arena_free(mark);
         return 1;
     }
+    double *M = gdft_take_zeros((size_t)nn * sizeof(double));
+    if (!M) {
+        gdft_arena_free(mark);
+        return 1;
+    }
+    const gdft_mark mmark = gdft_arena_mark();
     const size_t nn_pad = gdft_rows((size_t)nn);
-    double *M_parts = gdft_take_zeros((size_t)nth * nn_pad * sizeof(double));
-    if (!M_parts) {
+    double *M_parts = (nth > 1) ? gdft_take_zeros((size_t)(nth - 1) * nn_pad * sizeof(double)) : NULL;
+    if (nth > 1 && !M_parts) {
         gdft_arena_free(mark);
         return 1;
     }
@@ -2690,7 +2686,8 @@ static int cosx_build_qmat(int64_t n, const gdft_blas *restrict bl, const gdft_x
 #pragma omp parallel num_threads(nth)
     {
         const gdft_mark tmark = gdft_arena_mark();
-        double *M_mine = M_parts + (size_t)thr_idx() * nn_pad;
+        const int tid = thr_idx();
+        double *M_mine = (tid == 0) ? M : (M_parts + (size_t)(tid - 1) * nn_pad);
         double *sw = gdft_take((size_t)max_np * sizeof(double));
         double *F = gdft_take((size_t)(max_na * max_np) * sizeof(double));
         double *loc = gdft_take((size_t)(max_na * max_na) * sizeof(double));
@@ -2732,13 +2729,13 @@ static int cosx_build_qmat(int64_t n, const gdft_blas *restrict bl, const gdft_x
     }
     if (use_blas && bl->set_threads && saved_thr > 0 && nth > 1)
         bl->set_threads(saved_thr);
-    double *M = M_parts;
     for (int t = 1; t < nth; t++) {
-        const double *restrict mp_t = M_parts + (size_t)t * nn_pad;
+        const double *restrict mp_t = M_parts + (size_t)(t - 1) * nn_pad;
 #pragma omp simd
         for (int64_t e = 0; e < nn; e++)
             M[e] += mp_t[e];
     }
+    gdft_arena_free(mmark);
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < i; j++)
             M[j * n + i] = M[i * n + j];
