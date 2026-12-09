@@ -4241,6 +4241,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_dftu_lr_invert")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_corr_solid_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_dftu_lr_job"):
+        fn = getattr(LIB_GDFT, "gdft_dftu_lr_job")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_job), ctypes.c_int64, ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(gdft_corr_solid_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_dftu_project"):
         fn = getattr(LIB_GDFT, "gdft_dftu_project")
         fn.restype = ctypes.c_int
