@@ -578,10 +578,11 @@ static void afqmc_det_nonsing(const afqmc_ctx *ctx, int64_t na, int64_t nb, cons
             }
     }
 
+    const int sym_ab = (ctx->spin_sym && !ctx->multi_det && nb == na && na > 0);
     double *xa_re = na > 0 ? gdft_take((size_t)(nchol * na * na) * sizeof(double)) : NULL;
     double *xa_im = na > 0 ? gdft_take((size_t)(nchol * na * na) * sizeof(double)) : NULL;
-    double *xb_re = nb > 0 ? gdft_take((size_t)(nchol * nb * nb) * sizeof(double)) : NULL;
-    double *xb_im = nb > 0 ? gdft_take((size_t)(nchol * nb * nb) * sizeof(double)) : NULL;
+    double *xb_re = (nb > 0 && !sym_ab) ? gdft_take((size_t)(nchol * nb * nb) * sizeof(double)) : NULL;
+    double *xb_im = (nb > 0 && !sym_ab) ? gdft_take((size_t)(nchol * nb * nb) * sizeof(double)) : NULL;
 
     if (na > 0) {
         if (ctx->gpu_dev) {
@@ -600,11 +601,8 @@ static void afqmc_det_nonsing(const afqmc_ctx *ctx, int64_t na, int64_t nb, cons
                 xa_im, na);
         }
     }
-    if (nb > 0) {
-        if (ctx->spin_sym && !ctx->multi_det) {
-            memcpy(xb_re, xa_re, (size_t)(nchol * na * na) * sizeof(double));
-            memcpy(xb_im, xa_im, (size_t)(nchol * na * na) * sizeof(double));
-        } else if (ctx->gpu_dev) {
+    if (nb > 0 && !sym_ab) {
+        if (ctx->gpu_dev) {
             afqmc_dgemm_batch(ctx, NO_TRANS, NO_TRANS, nb, nb, m, 1.0, lb_re, m, nb * m, wb_re, nb, 0, 0.0, xb_re, nb,
                 nb * nb, nchol);
             afqmc_dgemm_batch(ctx, NO_TRANS, NO_TRANS, nb, nb, m, 1.0, lb_re, m, nb * m, wb_im, nb, 0, 0.0, xb_im, nb,
@@ -627,17 +625,24 @@ static void afqmc_det_nonsing(const afqmc_ctx *ctx, int64_t na, int64_t nb, cons
         if (na > 0) {
             const double *xr = xa_re + g * na * na;
             const double *xi = xa_im + g * na * na;
+            afqmc_c128 ek_a = c_make(0.0, 0.0);
             for (int64_t i = 0; i < na; i++) {
                 tr_a.re += xr[i * na + i];
                 tr_a.im += xi[i * na + i];
                 for (int64_t j = 0; j < na; j++) {
                     const afqmc_c128 a = c_make(xr[i * na + j], xi[i * na + j]);
                     const afqmc_c128 b = c_make(xr[j * na + i], xi[j * na + i]);
-                    ek = c_sub(ek, c_mul(a, b));
+                    ek_a = c_sub(ek_a, c_mul(a, b));
                 }
             }
+            if (sym_ab) {
+                tr_b = tr_a;
+                ek = c_add(ek, c_make(2.0 * ek_a.re, 2.0 * ek_a.im));
+            } else {
+                ek = c_add(ek, ek_a);
+            }
         }
-        if (nb > 0) {
+        if (nb > 0 && !sym_ab) {
             const double *xr = xb_re + g * nb * nb;
             const double *xi = xb_im + g * nb * nb;
             for (int64_t i = 0; i < nb; i++) {
@@ -1134,147 +1139,358 @@ static int afqmc_eval_walker(const afqmc_ctx *ctx, const double *pa_re, const do
     return 0;
 }
 
-/* Apply P1 * exp(V) * P1 to complex walker orbitals Phi (m, n) using K-th order Taylor series. */
-static void afqmc_apply_prop(const afqmc_ctx *ctx, int64_t n, const double *v_re, const double *v_im, double *phi_re,
-    double *phi_im) {
+/* Apply P1 * exp(V) * P1 jointly to alpha (and beta if unrestricted) orbitals using packed [re | im] GEMM. */
+static void afqmc_apply_prop_ab(const afqmc_ctx *ctx, const double *v_re, const double *v_im,
+    double *pa_re, double *pa_im, double *pb_re, double *pb_im) {
+    const int64_t m = ctx->nmo;
+    const int64_t na = ctx->na;
+    const int64_t nb = (!ctx->spin_sym && ctx->nb > 0) ? ctx->nb : 0;
+    const int64_t n = na + nb;
     if (n <= 0)
         return;
-    const int64_t m = ctx->nmo;
-    const int64_t mn = m * n;
+    const int64_t n2 = 2 * n;
+    const int64_t mn2 = m * n2;
     const int order = ctx->cfg->taylor_order;
     const gdft_mark mk = gdft_arena_mark();
-    double *cur_re = gdft_take((size_t)mn * sizeof(double));
-    double *cur_im = gdft_take((size_t)mn * sizeof(double));
-    double *nxt_re = gdft_take((size_t)mn * sizeof(double));
-    double *nxt_im = gdft_take((size_t)mn * sizeof(double));
-    double *acc_re = gdft_take((size_t)mn * sizeof(double));
-    double *acc_im = gdft_take((size_t)mn * sizeof(double));
+    double *phi = gdft_take((size_t)mn2 * sizeof(double));
+    double *cur = gdft_take((size_t)mn2 * sizeof(double));
+    double *swp = gdft_take((size_t)mn2 * sizeof(double));
+    double *nxt = gdft_take((size_t)mn2 * sizeof(double));
+    double *acc = gdft_take((size_t)mn2 * sizeof(double));
 
-    /* Half-step one-body propagator: cur = P1 * phi */
-    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, m, 1.0, ctx->p1, m, phi_re, n, 0.0, cur_re, n);
-    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, m, 1.0, ctx->p1, m, phi_im, n, 0.0, cur_im, n);
-    memcpy(acc_re, cur_re, (size_t)mn * sizeof(double));
-    memcpy(acc_im, cur_im, (size_t)mn * sizeof(double));
-
-    for (int k = 1; k <= order; k++) {
-        afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, m, n, m, v_re, v_im, m, cur_re, cur_im, n, nxt_re, nxt_im, n);
-        const double inv_k = 1.0 / (double)k;
-        for (int64_t i = 0; i < mn; i++) {
-            cur_re[i] = nxt_re[i] * inv_k;
-            cur_im[i] = nxt_im[i] * inv_k;
-            acc_re[i] += cur_re[i];
-            acc_im[i] += cur_im[i];
+    for (int64_t q = 0; q < m; q++) {
+        double *row = phi + q * n2;
+        if (na > 0) {
+            memcpy(row, pa_re + q * na, (size_t)na * sizeof(double));
+            memcpy(row + n, pa_im + q * na, (size_t)na * sizeof(double));
+        }
+        if (nb > 0) {
+            memcpy(row + na, pb_re + q * nb, (size_t)nb * sizeof(double));
+            memcpy(row + n + na, pb_im + q * nb, (size_t)nb * sizeof(double));
         }
     }
 
-    /* Second half-step one-body propagator: phi = P1 * acc */
-    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, m, 1.0, ctx->p1, m, acc_re, n, 0.0, phi_re, n);
-    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, m, 1.0, ctx->p1, m, acc_im, n, 0.0, phi_im, n);
+    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, ctx->p1, m, phi, n2, 0.0, cur, n2);
+    memcpy(acc, cur, (size_t)mn2 * sizeof(double));
+
+    for (int k = 1; k <= order; k++) {
+        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, v_re, m, cur, n2, 0.0, nxt, n2);
+        for (int64_t q = 0; q < m; q++) {
+            const double *cr = cur + q * n2;
+            const double *ci = cr + n;
+            double *sr = swp + q * n2;
+            double *si = sr + n;
+            for (int64_t j = 0; j < n; j++) {
+                sr[j] = -ci[j];
+                si[j] = cr[j];
+            }
+        }
+        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, v_im, m, swp, n2, 1.0, nxt, n2);
+        const double inv_k = 1.0 / (double)k;
+        for (int64_t i = 0; i < mn2; i++) {
+            const double v = nxt[i] * inv_k;
+            cur[i] = v;
+            acc[i] += v;
+        }
+    }
+
+    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, ctx->p1, m, acc, n2, 0.0, phi, n2);
+    for (int64_t q = 0; q < m; q++) {
+        const double *row = phi + q * n2;
+        if (na > 0) {
+            memcpy(pa_re + q * na, row, (size_t)na * sizeof(double));
+            memcpy(pa_im + q * na, row + n, (size_t)na * sizeof(double));
+        }
+        if (nb > 0) {
+            memcpy(pb_re + q * nb, row + na, (size_t)nb * sizeof(double));
+            memcpy(pb_im + q * nb, row + n + na, (size_t)nb * sizeof(double));
+        }
+    }
     gdft_arena_free(mk);
 }
 
-/* Single hybrid phaseless propagation step for one walker. Returns 1 if killed by cos(dtheta) <= 0. */
-static int afqmc_prop_walker(const afqmc_ctx *ctx, double e_shift, gdft_rng *rng, double *pa_re, double *pa_im,
-    double *pb_re, double *pb_im, double *weight, afqmc_c128 *ovlp) {
-    if (*weight <= 0.0)
-        return 0;
+/* Compute Green's functions W = Phi * (Psi^T Phi)^{-1} and overlaps for single-det walkers. */
+static void afqmc_batch_greens(const afqmc_ctx *ctx, int nw, int nthreads, const double *weights,
+    const double *wa_re, const double *wa_im, const double *wb_re, const double *wb_im,
+    int *alive, afqmc_c128 *ov_out, double *wta, double *wtb) {
+    const int64_t m = ctx->nmo, na = ctx->na, nb = ctx->nb;
+    const int64_t sa = m * na, sb = ctx->spin_sym ? 0 : m * nb;
+    const int64_t nw2 = (int64_t)nw * 2;
+    const double cut = ctx->cfg->ovlp_cut;
+    (void)nthreads;
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+    for (int w = 0; w < nw; w++) {
+        alive[w] = 0;
+        ov_out[w] = c_make(0.0, 0.0);
+        if (weights[w] <= 0.0) {
+            if (wta) {
+                for (int64_t k = 0; k < sa; k++) {
+                    wta[k * nw2 + w] = 0.0;
+                    wta[k * nw2 + nw + w] = 0.0;
+                }
+            }
+            if (wtb) {
+                for (int64_t k = 0; k < sb; k++) {
+                    wtb[k * nw2 + w] = 0.0;
+                    wtb[k * nw2 + nw + w] = 0.0;
+                }
+            }
+            continue;
+        }
+        const gdft_mark mk = gdft_arena_mark();
+        const double *par = sa > 0 ? wa_re + (int64_t)w * sa : NULL;
+        const double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
+        const double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
+        const double *pbi = sb > 0 ? wb_im + (int64_t)w * sb : pai;
+        afqmc_c128 da = c_make(1.0, 0.0), db = c_make(1.0, 0.0);
+        int sga = 0, sgb = 0;
+        double *ia_re = na > 0 ? gdft_take((size_t)(na * na) * sizeof(double)) : NULL;
+        double *ia_im = na > 0 ? gdft_take((size_t)(na * na) * sizeof(double)) : NULL;
+        if (na > 0) {
+            double *ma_re = gdft_take((size_t)(na * na) * sizeof(double));
+            double *ma_im = gdft_take((size_t)(na * na) * sizeof(double));
+            afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, na, na, m, ctx->psi_a_buf, NULL, na, par, pai, na, ma_re, ma_im,
+                na);
+            sga = afqmc_clu_inv(na, ma_re, ma_im, cut, &da, ia_re, ia_im);
+        }
+        double *ib_re = NULL, *ib_im = NULL;
+        if (nb > 0) {
+            if (ctx->spin_sym) {
+                db = da;
+                sgb = sga;
+            } else {
+                double *mb_re = gdft_take((size_t)(nb * nb) * sizeof(double));
+                double *mb_im = gdft_take((size_t)(nb * nb) * sizeof(double));
+                ib_re = gdft_take((size_t)(nb * nb) * sizeof(double));
+                ib_im = gdft_take((size_t)(nb * nb) * sizeof(double));
+                afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, nb, nb, m, ctx->psi_b_buf, NULL, nb, pbr, pbi, nb, mb_re,
+                    mb_im, nb);
+                sgb = afqmc_clu_inv(nb, mb_re, mb_im, cut, &db, ib_re, ib_im);
+            }
+        }
+        if (sga || sgb) {
+            if (wta) {
+                for (int64_t k = 0; k < sa; k++) {
+                    wta[k * nw2 + w] = 0.0;
+                    wta[k * nw2 + nw + w] = 0.0;
+                }
+            }
+            if (wtb) {
+                for (int64_t k = 0; k < sb; k++) {
+                    wtb[k * nw2 + w] = 0.0;
+                    wtb[k * nw2 + nw + w] = 0.0;
+                }
+            }
+            gdft_arena_free(mk);
+            continue;
+        }
+        alive[w] = 1;
+        ov_out[w] = c_mul(da, db);
+        if (wta && na > 0) {
+            double *wr = gdft_take((size_t)sa * sizeof(double));
+            double *wi = gdft_take((size_t)sa * sizeof(double));
+            afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, m, na, na, par, pai, na, ia_re, ia_im, na, wr, wi, na);
+            for (int64_t q = 0; q < m; q++)
+                for (int64_t i = 0; i < na; i++) {
+                    const int64_t k = i * m + q;
+                    wta[k * nw2 + w] = wr[q * na + i];
+                    wta[k * nw2 + nw + w] = wi[q * na + i];
+                }
+        }
+        if (wtb && nb > 0) {
+            double *wr = gdft_take((size_t)sb * sizeof(double));
+            double *wi = gdft_take((size_t)sb * sizeof(double));
+            afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, m, nb, nb, pbr, pbi, nb, ib_re, ib_im, nb, wr, wi, nb);
+            for (int64_t q = 0; q < m; q++)
+                for (int64_t i = 0; i < nb; i++) {
+                    const int64_t k = i * m + q;
+                    wtb[k * nw2 + w] = wr[q * nb + i];
+                    wtb[k * nw2 + nw + w] = wi[q * nb + i];
+                }
+        }
+        gdft_arena_free(mk);
+    }
+}
+
+/* Batched hybrid phaseless propagation step across all walkers using BLAS-3 Cholesky contractions. */
+static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double e_shift, gdft_rng *rngs,
+    double *wa_re, double *wa_im, double *wb_re, double *wb_im, double *weights, afqmc_c128 *ovlps, int *w_killed) {
     const int64_t m = ctx->nmo, nchol = ctx->nchol, m2 = m * m;
+    const int64_t na = ctx->na, nb = ctx->nb;
+    const int64_t sa = m * na, sb = ctx->spin_sym ? 0 : m * nb;
+    const int64_t nw2 = (int64_t)nw * 2;
     const double sdt = ctx->sqrt_dt;
     const double fb_cap = ctx->cfg->fb_cap;
     const gdft_mark mk = gdft_arena_mark();
 
-    double *x_g = gdft_take((size_t)nchol * sizeof(double));
-    double *vm_re = gdft_take((size_t)nchol * sizeof(double));
-    double *vm_im = gdft_take((size_t)nchol * sizeof(double));
-    double *c_re = gdft_take((size_t)nchol * sizeof(double));
-    double *c_im = gdft_take((size_t)nchol * sizeof(double));
-    double *v_re = gdft_take((size_t)m2 * sizeof(double));
-    double *v_im = gdft_take((size_t)m2 * sizeof(double));
+    int *alive = gdft_take((size_t)nw * sizeof(int));
+    afqmc_c128 *ov_old = gdft_take((size_t)nw * sizeof(afqmc_c128));
+    afqmc_c128 *fb_exp = gdft_take((size_t)nw * sizeof(afqmc_c128));
+    double *vm_all = gdft_take((size_t)(nchol * nw2) * sizeof(double));
+    double *c_all = gdft_take((size_t)(nw2 * nchol) * sizeof(double));
+    double *v_all = gdft_take((size_t)(nw2 * m2) * sizeof(double));
 
-    afqmc_c128 ov_old = *ovlp;
-    if (afqmc_eval_walker(ctx, pa_re, pa_im, pb_re, pb_im, 1, 0, &ov_old, vm_re, vm_im, NULL) != 0) {
-        *weight = 0.0;
-        gdft_arena_free(mk);
-        return 1;
-    }
-
-    gdft_rng_gauss_vec(rng, nchol, x_g);
-    /* Force bias: xbar_g = -i * sqrt(dt) * (v_mix_g - v_bar_g), capped at |xbar_g| <= fb_cap. */
-    afqmc_c128 fb_exp = c_make(0.0, 0.0);
-    for (int64_t g = 0; g < nchol; g++) {
-        const double dvr = vm_re[g] - ctx->v_bar[g];
-        const double dvi = vm_im[g];
-        /* -i * sqrt(dt) * (dvr + i dvi) = sqrt(dt) * dvi - i * sqrt(dt) * dvr */
-        double xbr = sdt * dvi;
-        double xbi = -sdt * dvr;
-        const double nrm = hypot(xbr, xbi);
-        if (nrm > fb_cap) {
-            const double sc = fb_cap / nrm;
-            xbr *= sc;
-            xbi *= sc;
+    if (!ctx->multi_det) {
+        double *wta = na > 0 ? gdft_take((size_t)(sa * nw2) * sizeof(double)) : NULL;
+        double *wtb = sb > 0 ? gdft_take((size_t)(sb * nw2) * sizeof(double)) : NULL;
+        afqmc_batch_greens(ctx, nw, nthreads, weights, wa_re, wa_im, wb_re, wb_im, alive, ov_old, wta, wtb);
+        const double sc = (ctx->spin_sym && nb == na) ? 2.0 : 1.0;
+        const int64_t g_blk = 16;
+        const int64_t n_gc = (nchol + g_blk - 1) / g_blk;
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+        for (int64_t gc = 0; gc < n_gc; gc++) {
+            const int64_t g0 = gc * g_blk;
+            const int64_t g1 = g0 + g_blk < nchol ? g0 + g_blk : nchol;
+            const int64_t gn = g1 - g0;
+            double *vm = vm_all + g0 * nw2;
+            memset(vm, 0, (size_t)(gn * nw2) * sizeof(double));
+            if (na > 0) {
+                ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, gn, nw2, sa, sc, ctx->l_a_re + g0 * sa, sa, wta, nw2,
+                    1.0, vm, nw2);
+                if (ctx->l_a_im) {
+                    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, gn, nw, sa, -sc, ctx->l_a_im + g0 * sa, sa,
+                        wta + nw, nw2, 1.0, vm, nw2);
+                    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, gn, nw, sa, sc, ctx->l_a_im + g0 * sa, sa, wta, nw2,
+                        1.0, vm + nw, nw2);
+                }
+            }
+            if (sb > 0) {
+                ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, gn, nw2, sb, 1.0, ctx->l_b_re + g0 * sb, sb, wtb, nw2,
+                    1.0, vm, nw2);
+                if (ctx->l_b_im) {
+                    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, gn, nw, sb, -1.0, ctx->l_b_im + g0 * sb, sb,
+                        wtb + nw, nw2, 1.0, vm, nw2);
+                    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, gn, nw, sb, 1.0, ctx->l_b_im + g0 * sb, sb, wtb,
+                        nw2, 1.0, vm + nw, nw2);
+                }
+            }
         }
-        const afqmc_c128 xb = c_make(xbr, xbi);
-        const afqmc_c128 dx = c_make(x_g[g] - xbr, -xbi);
-        /* Exponent: x*xb - 0.5*xb^2 - i*sqrt(dt)*(x - xb)*v_bar */
-        const afqmc_c128 xb2 = c_mul(xb, xb);
-        fb_exp.re += x_g[g] * xb.re - 0.5 * xb2.re + sdt * dx.im * ctx->v_bar[g];
-        fb_exp.im += x_g[g] * xb.im - 0.5 * xb2.im - sdt * dx.re * ctx->v_bar[g];
-        /* Propagator coeff: c_g = i * sqrt(dt) * (x_g - xb_g) */
-        c_re[g] = -sdt * dx.im;
-        c_im[g] = sdt * dx.re;
+    } else {
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+        for (int w = 0; w < nw; w++) {
+            alive[w] = 0;
+            ov_old[w] = ovlps[w];
+            if (weights[w] <= 0.0)
+                continue;
+            const gdft_mark wmk = gdft_arena_mark();
+            double *vr = gdft_take((size_t)nchol * sizeof(double));
+            double *vi = gdft_take((size_t)nchol * sizeof(double));
+            const double *par = sa > 0 ? wa_re + (int64_t)w * sa : NULL;
+            const double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
+            const double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
+            const double *pbi = sb > 0 ? wb_im + (int64_t)w * sb : pai;
+            if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 1, 0, &ov_old[w], vr, vi, NULL) == 0) {
+                alive[w] = 1;
+                for (int64_t g = 0; g < nchol; g++) {
+                    vm_all[g * nw2 + w] = vr[g];
+                    vm_all[g * nw2 + nw + w] = vi[g];
+                }
+            }
+            gdft_arena_free(wmk);
+        }
     }
 
-    /* V_re = sum_g (c_re[g] L_re^g - c_im[g] L_im^g), V_im = sum_g (c_im[g] L_re^g + c_re[g] L_im^g). */
-    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, m2, nchol, 1.0, c_re, nchol, ctx->in->chol_re, m2, 0.0, v_re,
-        m2);
-    ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, m2, nchol, 1.0, c_im, nchol, ctx->in->chol_re, m2, 0.0, v_im,
-        m2);
-    if (ctx->has_chol_im) {
-        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, m2, nchol, -1.0, c_im, nchol, ctx->in->chol_im, m2, 1.0,
-            v_re, m2);
-        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 1, m2, nchol, 1.0, c_re, nchol, ctx->in->chol_im, m2, 1.0,
-            v_im, m2);
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+    for (int w = 0; w < nw; w++) {
+        double *cr = c_all + (int64_t)w * nchol;
+        double *ci = c_all + (int64_t)(nw + w) * nchol;
+        if (!alive[w]) {
+            w_killed[w] = (weights[w] > 0.0) ? 1 : 0;
+            weights[w] = 0.0;
+            memset(cr, 0, (size_t)nchol * sizeof(double));
+            memset(ci, 0, (size_t)nchol * sizeof(double));
+            fb_exp[w] = c_make(0.0, 0.0);
+            continue;
+        }
+        const gdft_mark wmk = gdft_arena_mark();
+        double *x_g = gdft_take((size_t)nchol * sizeof(double));
+        gdft_rng_gauss_vec(&rngs[w], nchol, x_g);
+        afqmc_c128 fbe = c_make(0.0, 0.0);
+        for (int64_t g = 0; g < nchol; g++) {
+            const double dvr = vm_all[g * nw2 + w] - ctx->v_bar[g];
+            const double dvi = vm_all[g * nw2 + nw + w];
+            double xbr = sdt * dvi;
+            double xbi = -sdt * dvr;
+            const double nrm = hypot(xbr, xbi);
+            if (nrm > fb_cap) {
+                const double sc = fb_cap / nrm;
+                xbr *= sc;
+                xbi *= sc;
+            }
+            const afqmc_c128 xb = c_make(xbr, xbi);
+            const afqmc_c128 dx = c_make(x_g[g] - xbr, -xbi);
+            const afqmc_c128 xb2 = c_mul(xb, xb);
+            fbe.re += x_g[g] * xb.re - 0.5 * xb2.re + sdt * dx.im * ctx->v_bar[g];
+            fbe.im += x_g[g] * xb.im - 0.5 * xb2.im - sdt * dx.re * ctx->v_bar[g];
+            cr[g] = -sdt * dx.im;
+            ci[g] = sdt * dx.re;
+        }
+        fb_exp[w] = fbe;
+        gdft_arena_free(wmk);
     }
 
-    afqmc_apply_prop(ctx, ctx->na, v_re, v_im, pa_re, pa_im);
-    if (!ctx->spin_sym && ctx->nb > 0)
-        afqmc_apply_prop(ctx, ctx->nb, v_re, v_im, pb_re, pb_im);
-
-    afqmc_c128 ov_new = c_make(0.0, 0.0);
-    if (afqmc_eval_walker(ctx, pa_re, pa_im, pb_re, pb_im, 0, 0, &ov_new, NULL, NULL, NULL) != 0) {
-        *weight = 0.0;
-        *ovlp = c_make(0.0, 0.0);
-        gdft_arena_free(mk);
-        return 1;
+    const int64_t j_blk = 128;
+    const int64_t n_jc = (m2 + j_blk - 1) / j_blk;
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+    for (int64_t jc = 0; jc < n_jc; jc++) {
+        const int64_t j0 = jc * j_blk;
+        const int64_t j1 = j0 + j_blk < m2 ? j0 + j_blk : m2;
+        const int64_t jn = j1 - j0;
+        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nw2, jn, nchol, 1.0, c_all, nchol, ctx->in->chol_re + j0, m2,
+            0.0, v_all + j0, m2);
+        if (ctx->has_chol_im) {
+            ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nw, jn, nchol, -1.0, c_all + (int64_t)nw * nchol, nchol,
+                ctx->in->chol_im + j0, m2, 1.0, v_all + j0, m2);
+            ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nw, jn, nchol, 1.0, c_all, nchol, ctx->in->chol_im + j0,
+                m2, 1.0, v_all + (int64_t)nw * m2 + j0, m2);
+        }
     }
 
-    const afqmc_c128 ratio = c_div(ov_new, ov_old);
-    const double r_abs = c_abs(ratio);
-    const double r_arg = atan2(ratio.im, ratio.re);
-    const double log_mag = log(r_abs) + fb_exp.re - ctx->cfg->dt * (ctx->e0 - e_shift);
-    const double dtheta = r_arg + fb_exp.im;
-    const double cos_t = cos(dtheta);
-    *ovlp = ov_new;
-
-    if (cos_t <= 0.0 || !isfinite(log_mag)) {
-        *weight = 0.0;
-        gdft_arena_free(mk);
-        return 1;
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+    for (int w = 0; w < nw; w++) {
+        if (!alive[w])
+            continue;
+        double *par = sa > 0 ? wa_re + (int64_t)w * sa : NULL;
+        double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
+        double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
+        double *pbi = sb > 0 ? wb_im + (int64_t)w * sb : pai;
+        const double *vr = v_all + (int64_t)w * m2;
+        const double *vi = v_all + (int64_t)(nw + w) * m2;
+        afqmc_apply_prop_ab(ctx, vr, vi, par, pai, pbr, pbi);
+        afqmc_c128 ov_new = c_make(0.0, 0.0);
+        if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 0, 0, &ov_new, NULL, NULL, NULL) != 0) {
+            weights[w] = 0.0;
+            ovlps[w] = c_make(0.0, 0.0);
+            w_killed[w] = 1;
+            continue;
+        }
+        const afqmc_c128 ratio = c_div(ov_new, ov_old[w]);
+        const double r_abs = c_abs(ratio);
+        const double r_arg = atan2(ratio.im, ratio.re);
+        const double log_mag = log(r_abs) + fb_exp[w].re - ctx->cfg->dt * (ctx->e0 - e_shift);
+        const double dtheta = r_arg + fb_exp[w].im;
+        const double cos_t = cos(dtheta);
+        ovlps[w] = ov_new;
+        if (cos_t <= 0.0 || !isfinite(log_mag)) {
+            weights[w] = 0.0;
+            w_killed[w] = 1;
+            continue;
+        }
+        const double cap_log = ctx->cfg->dt * ctx->e_cap;
+        double lm = log_mag;
+        if (lm > cap_log)
+            lm = cap_log;
+        else if (lm < -cap_log)
+            lm = -cap_log;
+        double wt = weights[w] * exp(lm) * cos_t;
+        if (wt > ctx->cfg->w_max)
+            wt = ctx->cfg->w_max;
+        else if (wt < ctx->cfg->w_min)
+            wt = ctx->cfg->w_min;
+        weights[w] = wt;
+        w_killed[w] = 0;
     }
-    const double cap_log = ctx->cfg->dt * ctx->e_cap;
-    double lm = log_mag;
-    if (lm > cap_log)
-        lm = cap_log;
-    else if (lm < -cap_log)
-        lm = -cap_log;
-    double w = (*weight) * exp(lm) * cos_t;
-    if (w > ctx->cfg->w_max)
-        w = ctx->cfg->w_max;
-    else if (w < ctx->cfg->w_min)
-        w = ctx->cfg->w_min;
-    *weight = w;
     gdft_arena_free(mk);
-    return 0;
 }
 
 /* Stochastic comb population control across all walkers. */
@@ -1510,30 +1726,244 @@ static void afqmc_reorth_all(const afqmc_ctx *ctx, int nw, int nthreads, double 
     }
 }
 
-static void afqmc_meas_all(const afqmc_ctx *ctx, int nw, int nthreads, const double *weights, const double *wa_re,
-    const double *wa_im, const double *wb_re, const double *wb_im, double *w_el_re, double *w_el_im, double *blk_num,
-    double *blk_den, double *im_num, double *im_den) {
-    const int64_t sa = ctx->nmo * ctx->na, sb = ctx->spin_sym ? 0 : ctx->nmo * ctx->nb;
-    (void)nthreads;
+/* Batched single-det local energy across active walkers using g-tiled BLAS-3 contractions. */
+static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const double *weights, const double *wa_re,
+    const double *wa_im, const double *wb_re, const double *wb_im, double *w_el_re, double *w_el_im) {
+    const int64_t m = ctx->nmo, na = ctx->na, nb = ctx->nb, nchol = ctx->nchol;
+    const int64_t sa = m * na, sb = ctx->spin_sym ? 0 : m * nb;
+    const int sym_ab = (ctx->spin_sym && nb == na && na > 0);
+    const double cut = ctx->cfg->ovlp_cut;
+    const gdft_mark mk = gdft_arena_mark();
+
+    int *act_map = gdft_take((size_t)nw * sizeof(int));
+    double *wa_all_r = na > 0 ? gdft_take((size_t)((int64_t)nw * sa) * sizeof(double)) : NULL;
+    double *wa_all_i = na > 0 ? gdft_take((size_t)((int64_t)nw * sa) * sizeof(double)) : NULL;
+    double *wb_all_r = (nb > 0 && !sym_ab) ? gdft_take((size_t)((int64_t)nw * sb) * sizeof(double)) : NULL;
+    double *wb_all_i = (nb > 0 && !sym_ab) ? gdft_take((size_t)((int64_t)nw * sb) * sizeof(double)) : NULL;
+    afqmc_c128 *e1_all = gdft_take((size_t)nw * sizeof(afqmc_c128));
+
 #pragma omp parallel for schedule(static) num_threads(nthreads)
     for (int w = 0; w < nw; w++) {
         w_el_re[w] = ctx->e_trial;
         w_el_im[w] = 0.0;
+        act_map[w] = 0;
+        e1_all[w] = c_make(0.0, 0.0);
         if (weights[w] <= 0.0)
             continue;
+        const gdft_mark wmk = gdft_arena_mark();
         const double *par = sa > 0 ? wa_re + (int64_t)w * sa : NULL;
         const double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
         const double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
         const double *pbi = sb > 0 ? wb_im + (int64_t)w * sb : pai;
-        afqmc_c128 ov_m = c_make(0.0, 0.0), el_m = c_make(0.0, 0.0);
-        if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 0, 1, &ov_m, NULL, NULL, &el_m) == 0 && isfinite(el_m.re)) {
-            double er = el_m.re;
+        afqmc_c128 da = c_make(1.0, 0.0), db = c_make(1.0, 0.0);
+        int sga = 0, sgb = 0;
+        double *ia_r = na > 0 ? gdft_take((size_t)(na * na) * sizeof(double)) : NULL;
+        double *ia_i = na > 0 ? gdft_take((size_t)(na * na) * sizeof(double)) : NULL;
+        if (na > 0) {
+            double *ma_r = gdft_take((size_t)(na * na) * sizeof(double));
+            double *ma_i = gdft_take((size_t)(na * na) * sizeof(double));
+            afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, na, na, m, ctx->psi_a_buf, NULL, na, par, pai, na, ma_r, ma_i, na);
+            sga = afqmc_clu_inv(na, ma_r, ma_i, cut, &da, ia_r, ia_i);
+        }
+        double *ib_r = NULL, *ib_i = NULL;
+        if (nb > 0 && !sym_ab) {
+            double *mb_r = gdft_take((size_t)(nb * nb) * sizeof(double));
+            double *mb_i = gdft_take((size_t)(nb * nb) * sizeof(double));
+            ib_r = gdft_take((size_t)(nb * nb) * sizeof(double));
+            ib_i = gdft_take((size_t)(nb * nb) * sizeof(double));
+            afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, nb, nb, m, ctx->psi_b_buf, NULL, nb, pbr, pbi, nb, mb_r, mb_i, nb);
+            sgb = afqmc_clu_inv(nb, mb_r, mb_i, cut, &db, ib_r, ib_i);
+        }
+        if (sga || sgb) {
+            gdft_arena_free(wmk);
+            continue;
+        }
+        act_map[w] = 1;
+        afqmc_c128 e1 = c_make(0.0, 0.0);
+        if (na > 0) {
+            double *wr = wa_all_r + (int64_t)w * sa;
+            double *wi = wa_all_i + (int64_t)w * sa;
+            afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, m, na, na, par, pai, na, ia_r, ia_i, na, wr, wi, na);
+            const double sc = sym_ab ? 2.0 : 1.0;
+            for (int64_t i = 0; i < na; i++)
+                for (int64_t q = 0; q < m; q++) {
+                    e1.re += sc * ctx->h1_a[i * m + q] * wr[q * na + i];
+                    e1.im += sc * ctx->h1_a[i * m + q] * wi[q * na + i];
+                }
+        }
+        if (nb > 0 && !sym_ab) {
+            double *wr = wb_all_r + (int64_t)w * sb;
+            double *wi = wb_all_i + (int64_t)w * sb;
+            afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, m, nb, nb, pbr, pbi, nb, ib_r, ib_i, nb, wr, wi, nb);
+            for (int64_t i = 0; i < nb; i++)
+                for (int64_t q = 0; q < m; q++) {
+                    e1.re += ctx->h1_b[i * m + q] * wr[q * nb + i];
+                    e1.im += ctx->h1_b[i * m + q] * wi[q * nb + i];
+                }
+        }
+        e1_all[w] = e1;
+        gdft_arena_free(wmk);
+    }
+
+    int *act_idx = gdft_take((size_t)nw * sizeof(int));
+    int n_act = 0;
+    for (int w = 0; w < nw; w++)
+        if (act_map[w])
+            act_idx[n_act++] = w;
+    if (n_act == 0) {
+        gdft_arena_free(mk);
+        return;
+    }
+
+    const int64_t nca = (int64_t)n_act * na;
+    const int64_t ncb = (nb > 0 && !sym_ab) ? (int64_t)n_act * nb : 0;
+    double *pa_r = na > 0 ? gdft_take((size_t)(m * nca) * sizeof(double)) : NULL;
+    double *pa_i = na > 0 ? gdft_take((size_t)(m * nca) * sizeof(double)) : NULL;
+    double *pb_r = ncb > 0 ? gdft_take((size_t)(m * ncb) * sizeof(double)) : NULL;
+    double *pb_i = ncb > 0 ? gdft_take((size_t)(m * ncb) * sizeof(double)) : NULL;
+    for (int a = 0; a < n_act; a++) {
+        const int w = act_idx[a];
+        if (na > 0) {
+            const double *sr = wa_all_r + (int64_t)w * sa;
+            const double *si = wa_all_i + (int64_t)w * sa;
+            for (int64_t q = 0; q < m; q++) {
+                memcpy(pa_r + q * nca + (int64_t)a * na, sr + q * na, (size_t)na * sizeof(double));
+                memcpy(pa_i + q * nca + (int64_t)a * na, si + q * na, (size_t)na * sizeof(double));
+            }
+        }
+        if (ncb > 0) {
+            const double *sr = wb_all_r + (int64_t)w * sb;
+            const double *si = wb_all_i + (int64_t)w * sb;
+            for (int64_t q = 0; q < m; q++) {
+                memcpy(pb_r + q * ncb + (int64_t)a * nb, sr + q * nb, (size_t)nb * sizeof(double));
+                memcpy(pb_i + q * ncb + (int64_t)a * nb, si + q * nb, (size_t)nb * sizeof(double));
+            }
+        }
+    }
+
+    const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
+    const int64_t g_tile = 16;
+    const int64_t n_gc = (nchol + g_tile - 1) / g_tile;
+    afqmc_c128 *gc_e2 = gdft_take_zeros((size_t)(n_gc * n_act) * sizeof(afqmc_c128));
+
+#pragma omp parallel for schedule(static) num_threads(nth)
+    for (int64_t gc = 0; gc < n_gc; gc++) {
+        const int64_t g0 = gc * g_tile;
+        const int64_t bg = (g0 + g_tile < nchol) ? g_tile : (nchol - g0);
+        afqmc_c128 *e2_t = gc_e2 + gc * n_act;
+        const gdft_mark tmk = gdft_arena_mark();
+        double *xa_r = na > 0 ? gdft_take((size_t)(bg * na * nca) * sizeof(double)) : NULL;
+        double *xa_i = na > 0 ? gdft_take((size_t)(bg * na * nca) * sizeof(double)) : NULL;
+        double *xb_r = ncb > 0 ? gdft_take((size_t)(bg * nb * ncb) * sizeof(double)) : NULL;
+        double *xb_i = ncb > 0 ? gdft_take((size_t)(bg * nb * ncb) * sizeof(double)) : NULL;
+        {
+            if (na > 0) {
+                const double *lai = ctx->l_a_im ? ctx->l_a_im + g0 * sa : NULL;
+                afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, bg * na, nca, m, ctx->l_a_re + g0 * sa, lai, m, pa_r, pa_i,
+                    nca, xa_r, xa_i, nca);
+            }
+            if (ncb > 0) {
+                const double *lbi = ctx->l_b_im ? ctx->l_b_im + g0 * sb : NULL;
+                afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, bg * nb, ncb, m, ctx->l_b_re + g0 * sb, lbi, m, pb_r, pb_i,
+                    ncb, xb_r, xb_i, ncb);
+            }
+            for (int64_t gl = 0; gl < bg; gl++) {
+                for (int a = 0; a < n_act; a++) {
+                    afqmc_c128 tr_a = c_make(0.0, 0.0), tr_b = c_make(0.0, 0.0), ek = c_make(0.0, 0.0);
+                    if (na > 0) {
+                        const double *xr = xa_r + gl * na * nca + (int64_t)a * na;
+                        const double *xi = xa_i + gl * na * nca + (int64_t)a * na;
+                        afqmc_c128 ek_a = c_make(0.0, 0.0);
+                        for (int64_t i = 0; i < na; i++) {
+                            tr_a.re += xr[i * nca + i];
+                            tr_a.im += xi[i * nca + i];
+                            for (int64_t j = 0; j < na; j++) {
+                                const afqmc_c128 u = c_make(xr[i * nca + j], xi[i * nca + j]);
+                                const afqmc_c128 v = c_make(xr[j * nca + i], xi[j * nca + i]);
+                                ek_a = c_sub(ek_a, c_mul(u, v));
+                            }
+                        }
+                        if (sym_ab) {
+                            tr_b = tr_a;
+                            ek = c_make(2.0 * ek_a.re, 2.0 * ek_a.im);
+                        } else {
+                            ek = ek_a;
+                        }
+                    }
+                    if (ncb > 0) {
+                        const double *xr = xb_r + gl * nb * ncb + (int64_t)a * nb;
+                        const double *xi = xb_i + gl * nb * ncb + (int64_t)a * nb;
+                        for (int64_t i = 0; i < nb; i++) {
+                            tr_b.re += xr[i * ncb + i];
+                            tr_b.im += xi[i * ncb + i];
+                            for (int64_t j = 0; j < nb; j++) {
+                                const afqmc_c128 u = c_make(xr[i * ncb + j], xi[i * ncb + j]);
+                                const afqmc_c128 v = c_make(xr[j * ncb + i], xi[j * ncb + i]);
+                                ek = c_sub(ek, c_mul(u, v));
+                            }
+                        }
+                    }
+                    const afqmc_c128 tr_tot = c_add(tr_a, tr_b);
+                    const afqmc_c128 ej = c_mul(tr_tot, tr_tot);
+                    e2_t[a].re += ej.re + ek.re;
+                    e2_t[a].im += ej.im + ek.im;
+                }
+            }
+        }
+        gdft_arena_free(tmk);
+    }
+
+    for (int a = 0; a < n_act; a++) {
+        const int w = act_idx[a];
+        double e2r = 0.0, e2i = 0.0;
+        for (int64_t gc = 0; gc < n_gc; gc++) {
+            e2r += gc_e2[gc * n_act + a].re;
+            e2i += gc_e2[gc * n_act + a].im;
+        }
+        const double er_raw = ctx->in->enuc + e1_all[w].re + 0.5 * e2r;
+        const double ei_raw = e1_all[w].im + 0.5 * e2i;
+        if (isfinite(er_raw)) {
+            double er = er_raw;
             if (er > ctx->e_trial + ctx->e_cap)
                 er = ctx->e_trial + ctx->e_cap;
             else if (er < ctx->e_trial - ctx->e_cap)
                 er = ctx->e_trial - ctx->e_cap;
             w_el_re[w] = er;
-            w_el_im[w] = isfinite(el_m.im) ? el_m.im : 0.0;
+            w_el_im[w] = isfinite(ei_raw) ? ei_raw : 0.0;
+        }
+    }
+    gdft_arena_free(mk);
+}
+
+static void afqmc_meas_all(const afqmc_ctx *ctx, int nw, int nthreads, const double *weights, const double *wa_re,
+    const double *wa_im, const double *wb_re, const double *wb_im, double *w_el_re, double *w_el_im, double *blk_num,
+    double *blk_den, double *im_num, double *im_den) {
+    if (!ctx->multi_det) {
+        afqmc_meas_sdet(ctx, nw, nthreads, weights, wa_re, wa_im, wb_re, wb_im, w_el_re, w_el_im);
+    } else {
+        const int64_t sa = ctx->nmo * ctx->na, sb = ctx->spin_sym ? 0 : ctx->nmo * ctx->nb;
+        (void)nthreads;
+#pragma omp parallel for schedule(static) num_threads(nthreads)
+        for (int w = 0; w < nw; w++) {
+            w_el_re[w] = ctx->e_trial;
+            w_el_im[w] = 0.0;
+            if (weights[w] <= 0.0)
+                continue;
+            const double *par = sa > 0 ? wa_re + (int64_t)w * sa : NULL;
+            const double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
+            const double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
+            const double *pbi = sb > 0 ? wb_im + (int64_t)w * sb : pai;
+            afqmc_c128 ov_m = c_make(0.0, 0.0), el_m = c_make(0.0, 0.0);
+            if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 0, 1, &ov_m, NULL, NULL, &el_m) == 0 && isfinite(el_m.re)) {
+                double er = el_m.re;
+                if (er > ctx->e_trial + ctx->e_cap)
+                    er = ctx->e_trial + ctx->e_cap;
+                else if (er < ctx->e_trial - ctx->e_cap)
+                    er = ctx->e_trial - ctx->e_cap;
+                w_el_re[w] = er;
+                w_el_im[w] = isfinite(el_m.im) ? el_m.im : 0.0;
+            }
         }
     }
     for (int w = 0; w < nw; w++) {
@@ -1639,7 +2069,7 @@ int gdft_afqmc_run(const gdft_blas *blas, const gdft_afqmc_in *in, const gdft_af
 #endif
     (void)nthreads;
     const int prev_blas_thr = blas->get_threads ? blas->get_threads() : 1;
-    if (nthreads > 1 && blas->set_threads)
+    if (blas->set_threads)
         blas->set_threads(1);
 
     double e_shift = ctx.e_trial;
@@ -1654,14 +2084,7 @@ int gdft_afqmc_run(const gdft_blas *blas, const gdft_afqmc_in *in, const gdft_af
         double blk_num = 0.0, blk_den = 0.0;
         for (int st = 0; st < cfg.n_steps_block; st++) {
             step_global++;
-#pragma omp parallel for schedule(static) num_threads(nthreads)
-            for (int w = 0; w < nw; w++) {
-                double *par = sa > 0 ? wa_re + (int64_t)w * sa : NULL;
-                double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
-                double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
-                double *pbi = sb > 0 ? wb_im + (int64_t)w * sb : pai;
-                w_killed[w] = afqmc_prop_walker(&ctx, e_shift, &rngs[w], par, pai, pbr, pbi, &weights[w], &ovlps[w]);
-            }
+            afqmc_prop_batch(&ctx, nw, nthreads, e_shift, rngs, wa_re, wa_im, wb_re, wb_im, weights, ovlps, w_killed);
             for (int w = 0; w < nw; w++)
                 total_killed += w_killed[w];
 
@@ -1700,7 +2123,7 @@ int gdft_afqmc_run(const gdft_blas *blas, const gdft_afqmc_in *in, const gdft_af
         }
     }
 
-    if (nthreads > 1 && blas->set_threads)
+    if (blas->set_threads)
         blas->set_threads(prev_blas_thr);
 
     double mean = 0.0;
