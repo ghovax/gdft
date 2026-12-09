@@ -5676,3 +5676,223 @@ def calc_g16_wrapper_genecp_5d(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, 
         "energy_ha": float(res.e_tot) if res.e_tot is not None else float("nan"),
         "converged": bool(res.converged),
     }
+
+
+def _frag_mols(mol: gdft.Mole, spec: MoleculeSpec) -> tuple[gdft.Mole, ...]:
+    frags = spec.extra.get("frags")
+    if not frags:
+        raise ValueError(f"{spec.name} missing fragment partition")
+    lines = [ln.strip() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+    out: list[gdft.Mole] = []
+    pos = 0
+    for count in frags:
+        cnt = int(count)
+        out.append(
+            gdft.M(
+                atom="\n".join(lines[pos : pos + cnt]),
+                basis=mol.basis,
+                unit="Angstrom",
+            )
+        )
+        pos += cnt
+    return tuple(out)
+
+
+def _frag_indices(spec: MoleculeSpec) -> list[list[int]]:
+    frags = spec.extra.get("frags")
+    if not frags:
+        raise ValueError(f"{spec.name} missing fragment partition")
+    out: list[list[int]] = []
+    pos = 0
+    for count in frags:
+        cnt = int(count)
+        out.append(list(range(pos, pos + cnt)))
+        pos += cnt
+    return out
+
+
+@register_calc(
+    "sapt0",
+    category="eda",
+    tags=("eda", "sapt", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and len(m.extra.get("frags", ())) == 2
+        and m.natm <= 16
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=42,
+)
+def calc_sapt0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Density-fitted DCBS SAPT0 intermolecular interaction energy decomposition."""
+    mol_a, mol_b = _frag_mols(mol, spec)
+    res = gdft.sapt.SAPT(mol_a, mol_b, basis_type="dcbs", level="sapt0").kernel()
+    return {
+        "energy_ha": float(res.e_tot),
+        "converged": True,
+        "e_elst_ha": float(res.e_elst),
+        "e_exch_ha": float(res.e_exch),
+        "e_ind_ha": float(res.e_ind),
+        "e_disp_ha": float(res.e_disp),
+        "delta_hf_ha": float(res.delta_hf),
+        "cphf_iters_a": int(res.cphf_iters_a),
+        "cphf_iters_b": int(res.cphf_iters_b),
+    }
+
+
+@register_calc(
+    "sapt2p3",
+    category="eda",
+    tags=("eda", "sapt", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and len(m.extra.get("frags", ())) == 2
+        and m.natm <= 8
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=62,
+)
+def calc_sapt2p3(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Density-fitted DCBS SAPT2+(3) correlated intermolecular energy decomposition."""
+    mol_a, mol_b = _frag_mols(mol, spec)
+    res = gdft.sapt.SAPT(mol_a, mol_b, basis_type="dcbs", level="sapt2+(3)").kernel()
+    return {
+        "energy_ha": float(res.e_tot),
+        "converged": True,
+        "e_elst_ha": float(res.e_elst),
+        "e_exch_ha": float(res.e_exch),
+        "e_ind_ha": float(res.e_ind),
+        "e_disp_ha": float(res.e_disp),
+        "e_disp_corr_ha": float(res.e21_disp + res.e22_disp + res.e30_disp),
+    }
+
+
+@register_calc(
+    "fsapt0",
+    category="eda",
+    tags=("eda", "sapt", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and len(m.extra.get("frags", ())) == 2
+        and 4 <= m.natm <= 16
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=44,
+)
+def calc_fsapt0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Functional-group F-SAPT0 partition verifying exact sum rule."""
+    mol_a, mol_b = _frag_mols(mol, spec)
+    res = gdft.sapt.FSAPT(mol_a, mol_b, basis_type="dcbs").kernel()
+    sum_err = abs(float(np.sum(res.total)) - float(res.tot.e_tot))
+    if sum_err >= 1e-8:
+        raise RuntimeError(f"F-SAPT0 sum rule violated: err={sum_err:.3e}")
+    return {
+        "energy_ha": float(res.tot.e_tot),
+        "converged": True,
+        "sum_rule_err_ha": sum_err,
+        "n_frag_a": len(res.fragments_a),
+        "n_frag_b": len(res.fragments_b),
+    }
+
+
+@register_calc(
+    "almo_eda_pbe",
+    category="eda",
+    tags=("eda", "almo", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and len(m.extra.get("frags", ())) >= 2
+        and m.natm <= 16
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=46,
+)
+def calc_almo_eda_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """DFT PBE multi-fragment ALMO-EDA with COV charge-transfer decomposition."""
+    mf = _make_mf(mol, "pbe")
+    res = gdft.almo.ALMOEDA(mf, _frag_indices(spec)).kernel()
+    return {
+        "energy_ha": float(res.e_int),
+        "converged": bool(res.mi_converged),
+        "e_frz_ha": float(res.e_frz),
+        "e_pol_ha": float(res.e_pol),
+        "e_ct_ha": float(res.e_ct),
+        "e_ct_ho_ha": float(res.e_ct_ho),
+        "nfrag": int(res.nfrag),
+        "mi_iter": int(res.mi_iter),
+        "n_nocv_pairs": int(res.n_nocv_pairs),
+    }
+
+
+@register_calc(
+    "ets_nocv_pbe",
+    category="eda",
+    tags=("eda", "almo", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and len(m.extra.get("frags", ())) >= 2
+        and m.natm <= 16
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=46,
+)
+def calc_ets_nocv_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """DFT PBE ETS-NOCV orbital interaction energy decomposition."""
+    mf = _make_mf(mol, "pbe")
+    res = gdft.almo.ETSNOCV(mf, _frag_indices(spec)).kernel()
+    return {
+        "energy_ha": float(res.e_orb_sum),
+        "converged": True,
+        "nocv_trace": float(res.nocv_trace),
+        "n_pairs": int(res.n_pairs),
+        "max_pair_nu": float(np.max(res.pair_nu)) if res.pair_nu.size else 0.0,
+        "min_pair_de_ha": float(np.min(res.pair_de)) if res.pair_de.size else 0.0,
+    }
+
+
+@register_calc(
+    "qtaim_elf_nci",
+    category="topology",
+    tags=("topology", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and ("topology" in m.tags or ("cage" in m.tags and "row2" not in m.tags))
+        and m.natm <= 16
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=48,
+)
+def calc_qtaim_elf_nci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Real-space QTAIM critical points, Poincare-Hopf, Bader charges, ELF, and NCI."""
+    mf = _make_mf(mol, "pbe")
+    mf.kernel()
+    cps = gdft.topology.find_cps(mf)
+    n_ncp, n_bcp, n_rcp, n_ccp, chi = gdft.topology.poincare_hopf(cps)
+    bader = gdft.topology.bader_charges(mf)
+    pts = (
+        np.asarray([cp.xyz for cp in cps], dtype=np.float64)
+        if cps
+        else np.zeros((1, 3), dtype=np.float64)
+    )
+    elf = gdft.topology.eval_elf(mf, pts)
+    nci = gdft.topology.eval_nci(mf, pts)
+    bader_err = abs(float(bader.total_electrons) - float(mol.nelectron))
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and chi == 1),
+        "n_ncp": int(n_ncp),
+        "n_bcp": int(n_bcp),
+        "n_rcp": int(n_rcp),
+        "n_ccp": int(n_ccp),
+        "poincare_hopf": int(chi),
+        "bader_nelec": float(bader.total_electrons),
+        "bader_err": bader_err,
+        "elf_max": float(np.max(elf)),
+        "nci_rdg_min": float(np.min(nci.rdg)),
+    }

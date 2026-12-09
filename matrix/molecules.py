@@ -1771,17 +1771,19 @@ Cl  2.655000 -1.785000  0.000000
     MoleculeSpec(
         name="nh3_bh3",
         tier="small",
+        basis="def2-svp",
         atoms="""
 N    0.000000   0.000000  -0.829000
-B    0.000000   0.000000   0.829000
 H    0.955838   0.000000  -1.167480
-H    0.584385   1.012185   1.142171
 H   -0.477919   0.827780  -1.167480
-H   -1.168770   0.000000   1.142171
 H   -0.477919  -0.827780  -1.167480
+B    0.000000   0.000000   0.829000
+H    0.584385   1.012185   1.142171
+H   -1.168770   0.000000   1.142171
 H    0.584385  -1.012185   1.142171
 """,
-        tags=frozenset(("closed_shell", "dative", "nc", "polar")),
+        tags=frozenset(("closed_shell", "nc", "dative", "polar", "eda", "topology")),
+        description="Ammonia-borane dative donor-acceptor adduct",
         extra={"frags": (4, 4)},
     ),
     MoleculeSpec(
@@ -3565,5 +3567,208 @@ C     0.57151    2.30192    2.72526
             ],
             "mass_amu": [28.0855, 12.011, 28.0855, 12.011],
         },
+    ),
+    MoleculeSpec(
+        name="h2o_nh3_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+O   -1.48000    0.06000   -0.08000
+H   -0.52000    0.02000    0.04000
+H   -1.76000    0.88000    0.34000
+N    1.46000   -0.05000    0.07000
+H    1.88000   -0.82000   -0.44000
+H    1.76000    0.79000   -0.41000
+H    1.86000   -0.08000    1.01000
+""",
+        tags=frozenset(
+            (
+                "closed_shell",
+                "c1_asym",
+                "dimer",
+                "hbond",
+                "nc",
+                "polar",
+                "eda",
+                "topology",
+            )
+        ),
+        description="Asymmetric C1 water-ammonia hydrogen-bonded heterodimer",
+        extra={"frags": (3, 4)},
+    ),
+    MoleculeSpec(
+        name="formic_h2o_c1",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+C   -1.35000   -0.08000    0.02000
+O   -0.88000    1.04000   -0.11000
+O   -0.64000   -1.20000    0.16000
+H   -2.43000   -0.20000    0.02000
+H    0.31000   -0.96000    0.14000
+O    1.98000    0.21000   -0.14000
+H    1.28000    0.88000   -0.02000
+H    2.54000    0.34000    0.63000
+""",
+        tags=frozenset(
+            (
+                "closed_shell",
+                "c1_asym",
+                "dimer",
+                "hbond",
+                "nc",
+                "polar",
+                "eda",
+                "topology",
+            )
+        ),
+        description="Asymmetric C1 formic acid-water cyclic hydrogen-bonded heterodimer",
+        extra={"frags": (5, 3)},
+    ),
+    MoleculeSpec(
+        name="clf_nh3",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+F   -2.63000    0.00000    0.00000
+Cl  -1.00000    0.00000    0.00000
+N    1.55000    0.00000    0.00000
+H    1.93000    0.94000    0.00000
+H    1.93000   -0.47000    0.81406
+H    1.93000   -0.47000   -0.81406
+""",
+        tags=frozenset(
+            ("closed_shell", "dimer", "halogen_bond", "nc", "polar", "row2", "eda")
+        ),
+        description="ClF-NH3 sigma-hole halogen-bonded complex",
+        extra={"frags": (2, 4)},
+    ),
+    MoleculeSpec(
+        name="pyridine_h2o_c1",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+N    0.00000    0.00000    1.34000
+C    1.14200    0.00000    0.66000
+C    1.19500    0.00000   -0.73000
+C    0.00000    0.00000   -1.44000
+C   -1.19500    0.00000   -0.73000
+C   -1.14200    0.00000    0.66000
+H    2.06000    0.00000    1.24000
+H    2.15500    0.00000   -1.23500
+H    0.00000    0.00000   -2.52500
+H   -2.15500    0.00000   -1.23500
+H   -2.06000    0.00000    1.24000
+O    0.36000    0.72000    4.02000
+H    0.15000    0.32000    3.15000
+H    1.22000    0.38000    4.29000
+""",
+        tags=frozenset(
+            (
+                "closed_shell",
+                "c1_asym",
+                "dimer",
+                "hbond",
+                "aromatic",
+                "heterocycle",
+                "nc",
+                "polar",
+                "eda",
+                "topology",
+            )
+        ),
+        description="Asymmetric C1 pyridine-water hydrogen-bonded heterodimer",
+        extra={"frags": (11, 3)},
+    ),
+    MoleculeSpec(
+        name="c6h6_h2o_c1",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+C    1.39500    0.00000    0.00000
+C    0.69750    1.20811    0.00000
+C   -0.69750    1.20811    0.00000
+C   -1.39500    0.00000    0.00000
+C   -0.69750   -1.20811    0.00000
+C    0.69750   -1.20811    0.00000
+H    2.48000    0.00000    0.00000
+H    1.24000    2.14774    0.00000
+H   -1.24000    2.14774    0.00000
+H   -2.48000    0.00000    0.00000
+H   -1.24000   -2.14774    0.00000
+H    1.24000   -2.14774    0.00000
+O    0.42000    0.28000    3.24000
+H    0.16000   -0.14000    2.40000
+H    1.31000    0.02000    3.48000
+""",
+        tags=frozenset(
+            (
+                "closed_shell",
+                "c1_asym",
+                "dimer",
+                "pi_stack",
+                "aromatic",
+                "nc",
+                "eda",
+                "topology",
+            )
+        ),
+        description="Asymmetric C1 benzene-water OH-pi heterodimer",
+        extra={"frags": (12, 3)},
+    ),
+    MoleculeSpec(
+        name="h2o_trimer_c1",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+O   -1.61000   -0.88000    0.08000
+H   -0.78000   -1.38000   -0.02000
+H   -2.18000   -1.26000   -0.59000
+O    1.24000   -1.08000   -0.12000
+H    1.28000   -0.12000   -0.04000
+H    1.86000   -1.36000    0.56000
+O    0.34000    1.62000    0.06000
+H   -0.46000    1.08000    0.10000
+H    0.58000    1.94000    0.94000
+""",
+        tags=frozenset(
+            (
+                "closed_shell",
+                "c1_asym",
+                "trimer",
+                "cluster",
+                "hbond",
+                "nc",
+                "polar",
+                "eda",
+                "topology",
+            )
+        ),
+        description="Asymmetric C1 cyclic water trimer for three-fragment EDA and QTAIM",
+        extra={"frags": (3, 3, 3)},
+    ),
+    MoleculeSpec(
+        name="bicyclo111pentane",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+C     0.00000    0.00000    0.92500
+C     0.00000    0.00000   -0.92500
+H     0.00000    0.00000    2.01500
+H     0.00000    0.00000   -2.01500
+C     1.24000    0.00000    0.00000
+H     1.92000    0.00000   -0.86000
+H     1.92000    0.00000    0.86000
+C    -0.62000    1.07387    0.00000
+H    -0.96000    1.66277   -0.86000
+H    -0.96000    1.66277    0.86000
+C    -0.62000   -1.07387    0.00000
+H    -0.96000   -1.66277   -0.86000
+H    -0.96000   -1.66277    0.86000
+""",
+        tags=frozenset(
+            ("closed_shell", "cage", "ring", "strained", "organic", "topology")
+        ),
+        description="Bicyclo[1.1.1]pentane strained cage for QTAIM ring and cage critical points",
     ),
 )

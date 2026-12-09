@@ -963,6 +963,12 @@ def test_c1_asym_tier_matrix() -> None:
         "pw_upf_multispecies_pbe",
         "gfn2_xtb",
         "rijcosx_b3lyp",
+        "sapt0",
+        "sapt2p3",
+        "fsapt0",
+        "almo_eda_pbe",
+        "ets_nocv_pbe",
+        "qtaim_elf_nci",
     }
     assert c1_calcs == expected_c1_calcs
 
@@ -976,3 +982,76 @@ def test_c1_asym_tier_matrix() -> None:
         assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
         assert res.energy_ha is not None
         assert res.peak_rss_mb > 0.0
+
+
+def test_eda_topology_matrix() -> None:
+    import numpy as np
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    assert len(MOLECULES) >= 140
+    assert len(CALCULATIONS) >= 177
+
+    eda_mols = (
+        "h2o_nh3_c1",
+        "formic_h2o_c1",
+        "clf_nh3",
+        "pyridine_h2o_c1",
+        "c6h6_h2o_c1",
+        "h2o_trimer_c1",
+        "bicyclo111pentane",
+    )
+    for mname in eda_mols:
+        assert mname in mol_by_name, f"missing EDA/topology molecule: {mname}"
+        spec = mol_by_name[mname]
+        lines = [ln.strip() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+        coords = np.array(
+            [[float(p) for p in ln.split()[1:4]] for ln in lines],
+            dtype=np.float64,
+        )
+        diff = coords[:, None, :] - coords[None, :, :]
+        dist = np.sqrt(np.sum(diff * diff, axis=-1))
+        np.fill_diagonal(dist, np.inf)
+        assert float(np.min(dist)) >= 0.90, f"{mname} clash detected"
+        frags = spec.extra.get("frags")
+        if mname != "bicyclo111pentane":
+            assert frags is not None and sum(frags) == spec.natm
+
+    assert mol_by_name["h2o_trimer_c1"].extra["frags"] == (3, 3, 3)
+
+    eda_calcs = (
+        "sapt0",
+        "sapt2p3",
+        "fsapt0",
+        "almo_eda_pbe",
+        "ets_nocv_pbe",
+        "qtaim_elf_nci",
+    )
+    for cname in eda_calcs:
+        assert cname in calc_by_name, f"missing EDA/topology calculation: {cname}"
+
+    assert calc_by_name["almo_eda_pbe"].matches(mol_by_name["h2o_trimer_c1"])
+    assert calc_by_name["ets_nocv_pbe"].matches(mol_by_name["h2o_trimer_c1"])
+    assert not calc_by_name["sapt0"].matches(mol_by_name["h2o_trimer_c1"])
+    assert calc_by_name["qtaim_elf_nci"].matches(mol_by_name["bicyclo111pentane"])
+
+    smoke_pairs = (
+        ("h2o_nh3_c1", "sapt0"),
+        ("clf_nh3", "sapt2p3"),
+        ("formic_h2o_c1", "fsapt0"),
+        ("h2o_trimer_c1", "almo_eda_pbe"),
+        ("nh3_bh3", "ets_nocv_pbe"),
+        ("bicyclo111pentane", "qtaim_elf_nci"),
+    )
+    for mname, cname in smoke_pairs:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.peak_rss_mb > 0.0
+        if cname == "fsapt0":
+            assert float(res.metrics["sum_rule_err_ha"]) < 1e-8
+        if cname == "qtaim_elf_nci":
+            assert int(res.metrics["poincare_hopf"]) == 1
+            assert int(res.metrics["n_ccp"]) >= 1
