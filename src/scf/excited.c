@@ -13,6 +13,7 @@
 #include "gdft_contract.h"
 #include "gdft_linalg.h"
 #include "gdft_scratch.h"
+#include "../integrals/df_pk.h"
 
 /* Block-Davidson linear algebra for TD-DFT/TD-HF in single precision using BLAS, LAPACK, and gdft_arena. */
 
@@ -810,6 +811,56 @@ void gdft_exg_jwts(int64_t naux, int64_t n, int nthreads, const double *c_g, con
     }
 }
 
+static void exg_df_dot(const gdft_blas *blas, int64_t nfit, int64_t n, int nthreads,
+    const double *facs, const double *mat, double *out) {
+    const int64_t n2 = n * n;
+    if (!gdft_df_is_pk(facs)) {
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, n2, 1.0, facs, n2, mat, 1, 0.0, out, 1);
+        return;
+    }
+#pragma omp parallel num_threads(nthreads)
+    {
+        GDFT_SPAN_WORK("excited");
+        const gdft_mark tmark = gdft_arena_mark();
+        double *bfull = gdft_take((size_t)n2 * sizeof(double));
+#pragma omp for schedule(static)
+        for (int64_t p = 0; p < nfit; p++) {
+            gdft_df_pk_unpack_one(facs, p, bfull);
+            double acc = 0.0;
+            for (int64_t e = 0; e < n2; e++)
+                acc += bfull[e] * mat[e];
+            out[p] = acc;
+        }
+        gdft_arena_free(tmark);
+    }
+}
+
+static void exg_df_half(const gdft_blas *blas, int64_t nfit, int64_t n, int64_t ncol, int nthreads,
+    const double *facs, const double *mat, double *half) {
+    if (!gdft_df_is_pk(facs)) {
+        if (blas->set_threads)
+            blas->set_threads(nthreads);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, ncol, n, 1.0, facs, n, mat, ncol, 0.0, half, ncol);
+        return;
+    }
+    const int64_t n2 = n * n;
+    if (blas->set_threads)
+        blas->set_threads(1);
+#pragma omp parallel num_threads(nthreads)
+    {
+        GDFT_SPAN_WORK("excited");
+        const gdft_mark tmark = gdft_arena_mark();
+        double *bfull = gdft_take((size_t)n2 * sizeof(double));
+#pragma omp for schedule(static)
+        for (int64_t p = 0; p < nfit; p++) {
+            gdft_df_pk_unpack_one(facs, p, bfull);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncol, n, 1.0, bfull, n, mat, ncol, 0.0,
+                half + p * n * ncol, ncol);
+        }
+        gdft_arena_free(tmark);
+    }
+}
+
 int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
     const double *facs, const double *inv_root,
     const double *dens, const double *diff, const double *sym_trans,
@@ -822,20 +873,19 @@ int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, 
     if (blas->set_threads)
         blas->set_threads(nthreads);
     const gdft_mark mark = gdft_arena_mark();
-    const int64_t n2 = n * n;
     double *tmp = gdft_take((size_t)nfit * sizeof(double));
     double *c_g = gdft_take((size_t)naux * sizeof(double));
     double *c_d = gdft_take((size_t)naux * sizeof(double));
     double *c_t = sym_trans ? gdft_take((size_t)naux * sizeof(double)) : NULL;
 
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, n2, 1.0, facs, n2, dens, 1, 0.0, tmp, 1);
+    exg_df_dot(blas, nfit, n, nthreads, facs, dens, tmp);
     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, 1, nfit, 1.0, inv_root, nfit, tmp, 1, 0.0, c_g, 1);
 
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, n2, 1.0, facs, n2, diff, 1, 0.0, tmp, 1);
+    exg_df_dot(blas, nfit, n, nthreads, facs, diff, tmp);
     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, 1, nfit, 1.0, inv_root, nfit, tmp, 1, 0.0, c_d, 1);
 
     if (sym_trans) {
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, n2, 1.0, facs, n2, sym_trans, 1, 0.0, tmp, 1);
+        exg_df_dot(blas, nfit, n, nthreads, facs, sym_trans, tmp);
         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, 1, nfit, 1.0, inv_root, nfit, tmp, 1, 0.0, c_t, 1);
     }
 
@@ -870,9 +920,7 @@ static void exg_dfk_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int6
         const int64_t wb = wbs[side], wk = wks[side], m = ms[side];
         double *half = gdft_take((size_t)(nfit * n * wk) * sizeof(double));
         double *proj = gdft_take((size_t)(nfit * m) * sizeof(double));
-        if (blas->set_threads)
-            blas->set_threads(nthreads);
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, wk, n, 1.0, facs, n, ks[side], wk, 0.0, half, wk);
+        exg_df_half(blas, nfit, n, wk, nthreads, facs, ks[side], half);
         if (blas->set_threads)
             blas->set_threads(1);
 #pragma omp parallel num_threads(nthreads)
@@ -956,9 +1004,9 @@ int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, i
     double *diff_occ = gdft_take((size_t)(nfit * no) * sizeof(double));
     double *df_diff = gdft_take((size_t)(naux * no) * sizeof(double));
 
+    exg_df_half(blas, nfit, n, o, nthreads, facs, occ, half_occ);
     if (blas->set_threads)
         blas->set_threads(nthreads);
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, o, n, 1.0, facs, n, occ, o, 0.0, half_occ, o);
     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, no, nfit, 1.0, inv_root, nfit, half_occ, no, 0.0, df_occ, no);
 
     if (blas->set_threads)
@@ -1141,11 +1189,17 @@ int gdft_exg_sfdf(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, i
     {
         GDFT_SPAN_WORK("excited");
         const gdft_mark tmark = gdft_arena_mark();
+        const int is_pk = gdft_df_is_pk(facs);
+        double *bfull = is_pk ? gdft_take((size_t)n2 * sizeof(double)) : NULL;
         double *tmp_on = gdft_take((size_t)(o_a * n) * sizeof(double));
         double *tmp_vn = gdft_take((size_t)(v_b * n) * sizeof(double));
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < naux; p++) {
             const double *fp = facs + p * n2;
+            if (is_pk) {
+                gdft_df_pk_unpack_one(facs, p, bfull);
+                fp = bfull;
+            }
             blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o_a, n, n, 1.0, alpha_occ, o_a, fp, n, 0.0, tmp_on, n);
             blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o_a, o_a, n, 1.0, tmp_on, n, alpha_occ, o_a, 0.0,
                 alpha_blk + p * oo, o_a);

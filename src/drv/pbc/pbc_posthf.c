@@ -577,8 +577,10 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
 
     double *b_mo = gdft_take((size_t)(nfit * m2) * sizeof(double));
     double *half = gdft_take((size_t)(n * nmo) * sizeof(double));
+    double *bfull = gdft_df_is_pk(w.dfb) ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
     for (int64_t P = 0; P < nfit; P++) {
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, w.dfb + P * n * n, n, w.C, nmo, 0.0, half, nmo);
+        const double *bp = gdft_df_slice_ptr(w.dfb, P, n, bfull);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, bp, n, w.C, nmo, 0.0, half, nmo);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, n, 1.0, w.C, nmo, half, nmo, 0.0, b_mo + P * m2, nmo);
     }
 

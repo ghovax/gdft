@@ -67,12 +67,13 @@ static void gc_df_exch_csc(const gdft_blas *bl, const double *dfb, int64_t nfit,
 #endif
         double *kloc = k_parts + (size_t)tid * k_stride;
         const gdft_mark tm = gdft_arena_mark();
+        double *bfull = gdft_df_is_pk(dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         double *t1 = gdft_take((size_t)(n * n_act) * sizeof(double));
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
         for (int64_t P = 0; P < nfit; P++) {
-            const double *bP = dfb + P * nn;
+            const double *bP = gdft_df_slice_ptr(dfb, P, n, bfull);
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n_act, n, 1.0, bP, n, c_sc, n_act, 0.0, t1, n_act);
             if (bl->dsyrk)
                 bl->dsyrk(ROW_MAJOR, UPPER, NO_TRANS, n, n_act, 1.0, t1, n_act, 1.0, kloc, n);

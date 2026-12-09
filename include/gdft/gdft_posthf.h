@@ -90,13 +90,20 @@ static inline int gdft_df_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         return -1;
     const int64_t n = m->nao, nfit = w->df.nfit, nn = n * n;
     const gdft_blas *bl = job->bl;
+    const int is_pk = gdft_df_is_pk(w->dfb);
     double *tmp = (double *)malloc((size_t)(n * m2) * sizeof(double));
-    if (!tmp)
+    double *bfull = is_pk ? (double *)malloc((size_t)nn * sizeof(double)) : NULL;
+    if (!tmp || (is_pk && !bfull)) {
+        free(tmp);
+        free(bfull);
         return -1;
+    }
     for (int64_t P = 0; P < nfit; P++) {
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m2, n, 1.0, w->dfb + P * nn, n, c2, m2, 0.0, tmp, m2);
+        const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m2, n, 1.0, bp, n, c2, m2, 0.0, tmp, m2);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m1, m2, n, 1.0, c1, m1, tmp, m2, 0.0, out + P * m1 * m2, m2);
     }
+    free(bfull);
     free(tmp);
     return 0;
 }
