@@ -1352,6 +1352,8 @@ typedef struct {
     int32_t *os_p_bnds;      /* (nact + 1) primitive-pair CSR */
     uint8_t *os_p_type;      /* (nact) pair angular type in [0..15], or 255 if ineligible */
     double *os_pp;           /* (npp * 12) precomputed primitive pairs */
+    double *os_pp_q;         /* (npp) conservative Schwarz bound per primitive pair */
+    double *os_pp_rad;       /* (npp) Gaussian extent per primitive pair */
     int32_t *os_a_bnds;      /* (naxsh + 1) aux-primitive CSR */
     uint8_t *os_a_type;      /* (naxsh) lk in [0..4], or 255 if ineligible */
     double *os_ap;           /* (nap * 3) precomputed aux primitives (alpha, inv_a, fac) */
@@ -1362,6 +1364,9 @@ typedef struct {
     double *md_atm_max_qk;   /* (natm) max qk per atom */
     double *md_lc_max_qk;    /* (natm * 5) max qk per (atom, lc) */
     int32_t *md_cint_ak;     /* (md_ncint) ineligible aux shell indices */
+    int32_t *md_c_off;       /* (naxsh) compact Cartesian offset per aux shell */
+    int64_t md_c_tot;        /* total compact Cartesian aux components */
+    int32_t md_nlc_max;      /* max active aux angular momentum + 1 (<= _MD_NLC) */
     void *md_ap;             /* (md_nap) stream_md_ap_t array */
     void *opt;
     void (*opt_del)(void **);
@@ -1380,11 +1385,66 @@ typedef struct {
 
 enum {
     _OS_BOYS_N = 1024,
-    _OS_BOYS_STRIDE = 16
+    _OS_BOYS_STRIDE = 18,
+    _MD_NLC = 7
 };
-static const int _MD_OFF[12] = { 0, 1, 4, 10, 20, 35, 56, 84, 120, 165, 220, 286 };
+static const int _MD_OFF[14] = { 0, 1, 4, 10, 20, 35, 56, 84, 120, 165, 220, 286, 364, 455 };
+static const int _MD_CART_N[7] = { 1, 3, 6, 10, 15, 21, 28 };
+static const double _MD_C2S_5[21][11] = {
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.52946651195696937e-01, 0.0, -4.89238299435250379e-01, 0.0, 6.56382056840170147e-01 },
+    { 3.28191028420085074e+00, 0.0, -1.46771489830575108e+00, 0.0, 4.52946651195696937e-01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 1.75425483680135397e+00, 0.0, -2.39676839248666207e+00, 0.0, 2.07566231488104114e+00, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 9.05893302391393873e-01, 0.0, 9.78476598870500758e-01, 0.0, -6.56382056840170058e+00 },
+    { 0.0, 8.30264925952416455e+00, 0.0, -4.79353678497332414e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -5.43535981434836302e+00, 0.0, 3.91390639548200303e+00, 0.0, 0.0 },
+    { -6.56382056840170058e+00, 0.0, -9.78476598870500758e-01, 0.0, 9.05893302391393873e-01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 3.50850967360270793e+00, 0.0, 0.0, 0.0, -1.24539738892862477e+01, 0.0 },
+    { 0.0, 0.0, 1.17417191864460086e+01, 0.0, -5.43535981434836302e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, -4.67801289813694421e+00, 0.0, 4.79353678497332414e+00, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.52946651195696937e-01, 0.0, 1.46771489830575108e+00, 0.0, 3.28191028420085074e+00 },
+    { 0.0, -8.30264925952416455e+00, 0.0, -4.79353678497332414e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -5.43535981434836302e+00, 0.0, -1.17417191864460086e+01, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 9.58707356994664828e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 3.62357320956557549e+00, 0.0, 0.0, 0.0, 0.0 },
+    { 6.56382056840170147e-01, 0.0, 4.89238299435250379e-01, 0.0, 4.52946651195696937e-01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 1.75425483680135397e+00, 0.0, 2.39676839248666207e+00, 0.0, 2.07566231488104114e+00, 0.0 },
+    { 0.0, 0.0, -3.91390639548200303e+00, 0.0, -5.43535981434836302e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, -4.67801289813694421e+00, 0.0, -4.79353678497332414e+00, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 3.62357320956557549e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 9.35602579627388797e-01, 0.0, 0.0, 0.0, 0.0, 0.0 }
+};
+static const double _MD_C2S_6[28][13] = {
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -3.17846011338142109e-01, 0.0, 4.60602629757461801e-01, 0.0, -5.04564900728724064e-01, 0.0, 6.83184105191914415e-01 },
+    { 4.09910463115148627e+00, 0.0, -2.01825960291489626e+00, 0.0, 9.21205259514923602e-01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.91310681259365678e+00, 0.0, -2.76361577854477058e+00, 0.0, 2.36661916223175250e+00, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -9.53538034014426383e-01, 0.0, 4.60602629757461801e-01, 0.0, 2.52282450364362010e+00, 0.0, -1.02477615778787161e+01 },
+    { 0.0, 1.18330958111587634e+01, 0.0, -8.29084733563431087e+00, 0.0, 2.91310681259365678e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.72122820408655830e+00, 0.0, -7.36964207611938882e+00, 0.0, 5.04564900728724197e+00, 0.0, 0.0 },
+    { -1.36636821038382887e+01, 0.0, 0.0, 0.0, 1.84241051902984720e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.82621362518731356e+00, 0.0, 5.52723155708954117e+00, 0.0, -2.36661916223175268e+01, 0.0 },
+    { 0.0, 0.0, 2.01825960291489679e+01, 0.0, -1.47392841522387776e+01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.16524272503746271e+01, 0.0, 7.36964207611938882e+00, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -9.53538034014426383e-01, 0.0, -4.60602629757461801e-01, 0.0, 2.52282450364362010e+00, 0.0, 1.02477615778787161e+01 },
+    { 0.0, -2.36661916223175268e+01, 0.0, -5.52723155708954117e+00, 0.0, 5.82621362518731356e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.14424564081731166e+01, 0.0, 0.0, 0.0, -3.02738940437234518e+01, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 2.21089262283581647e+01, 0.0, -1.16524272503746271e+01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -7.62830427211541107e+00, 0.0, 7.36964207611938882e+00, 0.0, 0.0, 0.0, 0.0 },
+    { 4.09910463115148627e+00, 0.0, 2.01825960291489626e+00, 0.0, 9.21205259514923602e-01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 2.91310681259365678e+00, 0.0, 8.29084733563431087e+00, 0.0, 1.18330958111587634e+01, 0.0 },
+    { 0.0, 0.0, -2.01825960291489679e+01, 0.0, -1.47392841522387776e+01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -1.16524272503746271e+01, 0.0, -2.21089262283581647e+01, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 1.47392841522387776e+01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 4.66097090014985049e+00, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -3.17846011338142109e-01, 0.0, -4.60602629757461801e-01, 0.0, -5.04564900728724064e-01, 0.0, -6.83184105191914415e-01 },
+    { 0.0, 2.36661916223175250e+00, 0.0, 2.76361577854477058e+00, 0.0, 2.91310681259365678e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 5.72122820408655830e+00, 0.0, 7.36964207611938882e+00, 0.0, 5.04564900728724197e+00, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, -7.36964207611938882e+00, 0.0, -1.16524272503746271e+01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, -7.62830427211541107e+00, 0.0, -7.36964207611938882e+00, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 4.66097090014985049e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.01710723628205479e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 }
+};
 typedef struct {
-    double al, fac_md, qk, mp_q, ext;
+    double al, fac_md, fac_as, qk, mp_q, ext;
     int32_t ak, bin;
 } stream_md_ap_t;
 static const double _OS_BOYS_TMAX = 36.0;
@@ -1490,12 +1550,14 @@ static inline void os_c2s_k_blk(const double *restrict cur, int lc, int nij, dou
             s6[t] = 5.90043589926643519e-01 * c0[t] - 1.77013076977993045e+00 * c3[t];
         }
     } else {
-        const double *restrict tk = &_C2S_4[0][0];
-        for (int sk = 0; sk < 9; sk++) {
+        const double *restrict tk = (lc == 4) ? &_C2S_4[0][0]
+            : (lc == 5) ? &_MD_C2S_5[0][0] : &_MD_C2S_6[0][0];
+        const int nsk = 2 * lc + 1, nck = _MD_CART_N[lc];
+        for (int sk = 0; sk < nsk; sk++) {
             double *restrict dk = blk + sk * nij;
             memset(dk, 0, (size_t)nij * sizeof(double));
-            for (int ck = 0; ck < 15; ck++) {
-                const double w = tk[ck * 9 + sk];
+            for (int ck = 0; ck < nck; ck++) {
+                const double w = tk[ck * nsk + sk];
                 if (w == 0.0)
                     continue;
                 const double *restrict sc = cur + ck * nij;
@@ -1668,7 +1730,7 @@ static inline void os_s2c_2_1d(const double *restrict s, double *restrict c) {
 }
 
 static inline void os_s2c_k(const double *restrict s, int lc, int is_sph, double *restrict c) {
-    const int nc = _MARIJ_CART_N[lc];
+    const int nc = _MD_CART_N[lc];
     if (!is_sph || lc < 2) {
         memcpy(c, s, (size_t)nc * sizeof(double));
         return;
@@ -1677,21 +1739,14 @@ static inline void os_s2c_k(const double *restrict s, int lc, int is_sph, double
         os_s2c_2_1d(s, c);
         return;
     }
-    if (lc == 3) {
-        const double *restrict tk = &_C2S_3[0][0];
-        for (int ck = 0; ck < 10; ck++) {
-            double sum = 0.0;
-            for (int sk = 0; sk < 7; sk++)
-                sum += tk[ck * 7 + sk] * s[sk];
-            c[ck] = sum;
-        }
-        return;
-    }
-    const double *restrict tk = &_C2S_4[0][0];
-    for (int ck = 0; ck < 15; ck++) {
+    const double *restrict tk = (lc == 3) ? &_C2S_3[0][0]
+        : (lc == 4) ? &_C2S_4[0][0]
+        : (lc == 5) ? &_MD_C2S_5[0][0] : &_MD_C2S_6[0][0];
+    const int nsk = 2 * lc + 1;
+    for (int ck = 0; ck < nc; ck++) {
         double sum = 0.0;
-        for (int sk = 0; sk < 9; sk++)
-            sum += tk[ck * 9 + sk] * s[sk];
+        for (int sk = 0; sk < nsk; sk++)
+            sum += tk[ck * nsk + sk] * s[sk];
         c[ck] = sum;
     }
 }
@@ -1924,19 +1979,19 @@ static inline double os_v4_lane3(os_v4_t v) { return v.v[3]; }
 #endif
 
 static int stream_md_init_tbls(gdft_df_stream *s) {
-    uint16_t *p1 = calloc(286, sizeof(uint16_t));
-    uint16_t *p2 = calloc(286, sizeof(uint16_t));
-    double *c2 = calloc(286, sizeof(double));
-    uint16_t *add = malloc((size_t)(84 * 35) * sizeof(uint16_t));
-    uint16_t *add_t = malloc((size_t)(35 * 84) * sizeof(uint16_t));
+    uint16_t *p1 = calloc(455, sizeof(uint16_t));
+    uint16_t *p2 = calloc(455, sizeof(uint16_t));
+    double *c2 = calloc(455, sizeof(double));
+    uint16_t *add = malloc((size_t)(84 * 84) * sizeof(uint16_t));
+    uint16_t *add_t = malloc((size_t)(84 * 84) * sizeof(uint16_t));
     if (!p1 || !p2 || !c2 || !add || !add_t) {
         free(p1); free(p2); free(c2); free(add); free(add_t);
         return 0;
     }
-    int idx_map[11][11][11];
-    int pow_t[286], pow_u[286], pow_v[286];
+    int idx_map[13][13][13];
+    int pow_t[455], pow_u[455], pow_v[455];
     int pos = 0;
-    for (int l = 0; l <= 10; l++) {
+    for (int l = 0; l <= 12; l++) {
         for (int t = l; t >= 0; t--) {
             for (int u = l - t; u >= 0; u--) {
                 const int v = l - t - u;
@@ -1948,7 +2003,7 @@ static int stream_md_init_tbls(gdft_df_stream *s) {
             }
         }
     }
-    for (int i = 1; i < 286; i++) {
+    for (int i = 1; i < 455; i++) {
         const int t = pow_t[i], u = pow_u[i], v = pow_v[i];
         if (t > 0) {
             p1[i] = (uint16_t)idx_map[t - 1][u][v];
@@ -1962,9 +2017,9 @@ static int stream_md_init_tbls(gdft_df_stream *s) {
         }
     }
     for (int e = 0; e < 84; e++) {
-        for (int c = 0; c < 35; c++) {
+        for (int c = 0; c < 84; c++) {
             const uint16_t v = (uint16_t)idx_map[pow_t[e] + pow_t[c]][pow_u[e] + pow_u[c]][pow_v[e] + pow_v[c]];
-            add[e * 35 + c] = v;
+            add[e * 84 + c] = v;
             add_t[c * 84 + e] = v;
         }
     }
@@ -2087,6 +2142,114 @@ static inline void md_jh2je_add(int lhi, int le, double pax, double pay, double 
     }
 }
 
+static inline void md_boys_eval_w1(const double *restrict tbl, int mmax, double z, double r2,
+    double al, double fac, double *restrict b) {
+    const double iza = 1.0 / (z + al);
+    const double rho = (z * al) * iza;
+    const double t = rho * r2;
+    const double w = fac * sqrt(iza);
+    const double sc = -2.0 * rho;
+    double f[14];
+    os_boys_eval(tbl, mmax, t, f);
+    double cur = w;
+    b[0] = cur * f[0];
+    for (int m = 1; m <= mmax; m++) {
+        cur *= sc;
+        b[m] = cur * f[m];
+    }
+}
+
+static inline void md_r_eval_w1(const gdft_df_stream *s, int ltot, int lmin,
+    double pcx, double pcy, double pcz, const double *restrict b, double *restrict r) {
+    if (ltot == 0) { r[0] = b[0]; return; }
+    if (ltot == 1) {
+        r[0] = b[0]; r[1] = pcx * b[1]; r[2] = pcy * b[1]; r[3] = pcz * b[1];
+        return;
+    }
+    if (ltot == 2) {
+        const double b1 = b[1], b2 = b[2];
+        const double x2 = pcx * b2, y2 = pcy * b2, z2 = pcz * b2;
+        r[0] = b[0]; r[1] = pcx * b1; r[2] = pcy * b1; r[3] = pcz * b1;
+        r[4] = b1 + pcx * x2; r[5] = pcx * y2; r[6] = pcx * z2;
+        r[7] = b1 + pcy * y2; r[8] = pcy * z2; r[9] = b1 + pcz * z2;
+        return;
+    }
+    if (ltot == 3) {
+        const double b1 = b[1], b2 = b[2], b3 = b[3];
+        const double x3 = pcx * b3, y3 = pcy * b3, z3 = pcz * b3;
+        const double xx2 = b2 + pcx * x3, yy2 = b2 + pcy * y3, yz2 = pcy * z3, zz2 = b2 + pcz * z3;
+        const double x2 = pcx * b2, y2 = pcy * b2, z2 = pcz * b2;
+        r[0] = b[0]; r[1] = pcx * b1; r[2] = pcy * b1; r[3] = pcz * b1;
+        r[4] = b1 + pcx * x2; r[5] = pcx * y2; r[6] = pcx * z2;
+        r[7] = b1 + pcy * y2; r[8] = pcy * z2; r[9] = b1 + pcz * z2;
+        r[10] = pcx * xx2 + 2.0 * x2; r[11] = pcy * xx2; r[12] = pcz * xx2;
+        r[13] = pcx * yy2; r[14] = pcx * yz2; r[15] = pcx * zz2;
+        r[16] = pcy * yy2 + 2.0 * y2; r[17] = pcz * yy2; r[18] = pcy * zz2;
+        r[19] = pcz * zz2 + 2.0 * z2;
+        return;
+    }
+    if (ltot == 4) {
+        const double b2 = b[2], b3 = b[3], b4 = b[4];
+        const double x2 = pcx * pcx, y2 = pcy * pcy, z2 = pcz * pcz;
+        const double xy = pcx * pcy, xz = pcx * pcz, yz = pcy * pcz;
+        const double x2b4 = x2 * b4, y2b4 = y2 * b4, z2b4 = z2 * b4;
+        const double b3_3 = 3.0 * b3;
+        r[20] = (x2 * x2b4) + 6.0 * x2 * b3 + 3.0 * b2;
+        r[21] = xy * (x2b4 + b3_3);
+        r[22] = xz * (x2b4 + b3_3);
+        r[23] = x2 * y2b4 + (x2 + y2) * b3 + b2;
+        r[24] = yz * (x2b4 + b3);
+        r[25] = x2 * z2b4 + (x2 + z2) * b3 + b2;
+        r[26] = xy * (y2b4 + b3_3);
+        r[27] = xz * (y2b4 + b3);
+        r[28] = xy * (z2b4 + b3);
+        r[29] = xz * (z2b4 + b3_3);
+        r[30] = (y2 * y2b4) + 6.0 * y2 * b3 + 3.0 * b2;
+        r[31] = yz * (y2b4 + b3_3);
+        r[32] = y2 * z2b4 + (y2 + z2) * b3 + b2;
+        r[33] = yz * (z2b4 + b3_3);
+        r[34] = (z2 * z2b4) + 6.0 * z2 * b3 + 3.0 * b2;
+        if (lmin >= 4) return;
+        const double x3 = pcx * b3, y3 = pcy * b3, z3 = pcz * b3;
+        const double xx2 = b2 + pcx * x3, yy2 = b2 + pcy * y3, zz2 = b2 + pcz * z3, yz2 = pcy * z3;
+        const double x2_2 = pcx * b2, y2_2 = pcy * b2, z2_2 = pcz * b2;
+        r[10] = pcx * xx2 + 2.0 * x2_2; r[11] = pcy * xx2; r[12] = pcz * xx2;
+        r[13] = pcx * yy2; r[14] = pcx * yz2; r[15] = pcx * zz2;
+        r[16] = pcy * yy2 + 2.0 * y2_2; r[17] = pcz * yy2; r[18] = pcy * zz2;
+        r[19] = pcz * zz2 + 2.0 * z2_2;
+        if (lmin >= 3) return;
+        const double b1 = b[1];
+        r[4] = b1 + pcx * x2_2; r[5] = pcx * y2_2; r[6] = pcx * z2_2;
+        r[7] = b1 + pcy * y2_2; r[8] = pcy * z2_2; r[9] = b1 + pcz * z2_2;
+        if (lmin >= 2) return;
+        r[0] = b[0]; r[1] = pcx * b1; r[2] = pcy * b1; r[3] = pcz * b1;
+        return;
+    }
+    const uint16_t *restrict p1 = s->md_p1;
+    const uint16_t *restrict p2 = s->md_p2;
+    const double *restrict c2 = s->md_c2;
+    r[0] = b[ltot];
+    for (int step = 1; step <= ltot; step++) {
+        const int l_lo = (step == ltot && lmin > 1) ? lmin : 1;
+        for (int l = step; l >= l_lo; l--) {
+            const int o = _MD_OFF[l];
+            const int nx2 = (l - 1) * l / 2, nx = l * (l + 1) / 2, nxy = nx + l;
+            for (int idx = o; idx < o + nx2; idx++)
+                r[idx] = pcx * r[p1[idx]] + c2[idx] * r[p2[idx]];
+            for (int idx = o + nx2; idx < o + nx; idx++)
+                r[idx] = pcx * r[p1[idx]];
+            for (int idx = o + nx; idx < o + nxy - 1; idx++)
+                r[idx] = pcy * r[p1[idx]] + c2[idx] * r[p2[idx]];
+            r[o + nxy - 1] = pcy * r[p1[o + nxy - 1]];
+            if (l >= 2)
+                r[o + nxy] = pcz * r[p1[o + nxy]] + c2[o + nxy] * r[p2[o + nxy]];
+            else
+                r[o + nxy] = pcz * r[p1[o + nxy]];
+        }
+        r[0] = b[ltot - step];
+    }
+}
+
 static inline void md_boys_eval_w2(const double *restrict tbl, int mmax, double z, double r2,
     os_v2_t val, os_v2_t vfac, os_v2_t *restrict b) {
     const os_v2_t vz = os_v2_set1(z);
@@ -2096,7 +2259,7 @@ static inline void md_boys_eval_w2(const double *restrict tbl, int mmax, double 
     const os_v2_t vw = os_v2_mul(vfac, os_v2_sqrt(viza));
     const os_v2_t vsc = os_v2_mul(os_v2_set1(-2.0), vrho);
     const double t0 = os_v2_lane0(vt), t1 = os_v2_lane1(vt);
-    os_v2_t f[12];
+    os_v2_t f[14];
     if (t0 >= _OS_BOYS_TMAX && t1 >= _OS_BOYS_TMAX) {
         const os_v2_t vit = os_v2_div(os_v2_set1(1.0), vt);
         os_v2_t fm = os_v2_mul(os_v2_set1(0.5), os_v2_sqrt(os_v2_mul(os_v2_set1(_MARIJ_PI), vit)));
@@ -2115,7 +2278,7 @@ static inline void md_boys_eval_w2(const double *restrict tbl, int mmax, double 
         const os_v2_t vh5 = os_v2_mul(os_v2_set1(-0.2), os_v2_mul(vh4, vh));
         const double *restrict r0 = tbl + i0 * _OS_BOYS_STRIDE;
         const double *restrict r1 = tbl + i1 * _OS_BOYS_STRIDE;
-        os_v2_t rt[16];
+        os_v2_t rt[20];
         for (int m = 0; m <= mmax + 5; m++)
             rt[m] = os_v2_set2(r0[m], r1[m]);
         for (int m = 0; m <= mmax; m++) {
@@ -2127,7 +2290,7 @@ static inline void md_boys_eval_w2(const double *restrict tbl, int mmax, double 
             f[m] = v;
         }
     } else {
-        double f0[12], f1[12];
+        double f0[14], f1[14];
         os_boys_eval(tbl, mmax, t0, f0);
         os_boys_eval(tbl, mmax, t1, f1);
         for (int m = 0; m <= mmax; m++)
@@ -2150,7 +2313,7 @@ static inline void md_boys_eval_w4(const double *restrict tbl, int mmax, double 
     const os_v4_t vw = os_v4_mul(vfac, os_v4_sqrt(viza));
     const os_v4_t vsc = os_v4_mul(os_v4_set1(-2.0), vrho);
     const double t0 = os_v4_lane0(vt), t1 = os_v4_lane1(vt), t2 = os_v4_lane2(vt), t3 = os_v4_lane3(vt);
-    os_v4_t f[12];
+    os_v4_t f[14];
     if (t0 >= _OS_BOYS_TMAX && t1 >= _OS_BOYS_TMAX && t2 >= _OS_BOYS_TMAX && t3 >= _OS_BOYS_TMAX) {
         const os_v4_t vit = os_v4_div(os_v4_set1(1.0), vt);
         os_v4_t fm = os_v4_mul(os_v4_set1(0.5), os_v4_sqrt(os_v4_mul(os_v4_set1(_MARIJ_PI), vit)));
@@ -2173,7 +2336,7 @@ static inline void md_boys_eval_w4(const double *restrict tbl, int mmax, double 
         const double *restrict r1 = tbl + i1 * _OS_BOYS_STRIDE;
         const double *restrict r2p = tbl + i2 * _OS_BOYS_STRIDE;
         const double *restrict r3 = tbl + i3 * _OS_BOYS_STRIDE;
-        os_v4_t rt[16];
+        os_v4_t rt[20];
         for (int m = 0; m <= mmax + 5; m++)
             rt[m] = os_v4_set4(r0[m], r1[m], r2p[m], r3[m]);
         for (int m = 0; m <= mmax; m++) {
@@ -2185,7 +2348,7 @@ static inline void md_boys_eval_w4(const double *restrict tbl, int mmax, double 
             f[m] = v;
         }
     } else {
-        double fl[4][12];
+        double fl[4][14];
         os_boys_eval(tbl, mmax, t0, fl[0]);
         os_boys_eval(tbl, mmax, t1, fl[1]);
         os_boys_eval(tbl, mmax, t2, fl[2]);
@@ -2200,6 +2363,7 @@ static inline void md_boys_eval_w4(const double *restrict tbl, int mmax, double 
         b[m] = os_v4_mul(cur, f[m]);
     }
 }
+
 
 static inline void md_r_eval_w2(const gdft_df_stream *s, int ltot, int lmin,
     os_v2_t vpcx, os_v2_t vpcy, os_v2_t vpcz, const os_v2_t *restrict b, os_v2_t *restrict r) {
@@ -2253,6 +2417,60 @@ static inline void md_r_eval_w2(const gdft_df_stream *s, int ltot, int lmin,
         r[17] = os_v2_mul(vpcz, yy2);
         r[18] = os_v2_mul(vpcy, zz2);
         r[19] = os_v2_fma(os_v2_mul(vpcz, zz2), two, z2);
+        return;
+    }
+    if (ltot == 4) {
+        const os_v2_t b2 = b[2], b3 = b[3], b4 = b[4];
+        const os_v2_t x2 = os_v2_mul(vpcx, vpcx), y2 = os_v2_mul(vpcy, vpcy), z2 = os_v2_mul(vpcz, vpcz);
+        const os_v2_t xy = os_v2_mul(vpcx, vpcy), xz = os_v2_mul(vpcx, vpcz), yz = os_v2_mul(vpcy, vpcz);
+        const os_v2_t c3 = os_v2_set1(3.0), c6 = os_v2_set1(6.0);
+        const os_v2_t x2b4 = os_v2_mul(x2, b4), y2b4 = os_v2_mul(y2, b4), z2b4 = os_v2_mul(z2, b4);
+        const os_v2_t b3_3 = os_v2_mul(c3, b3);
+        const os_v2_t ax = os_v2_add(x2b4, b3_3), ay = os_v2_add(y2b4, b3_3), az = os_v2_add(z2b4, b3_3);
+        const os_v2_t bx = os_v2_add(x2b4, b3), by = os_v2_add(y2b4, b3), bz = os_v2_add(z2b4, b3);
+        r[20] = os_v2_fma(os_v2_fma(os_v2_mul(c3, b2), c6, os_v2_mul(x2, b3)), x2, x2b4);
+        r[21] = os_v2_mul(xy, ax);
+        r[22] = os_v2_mul(xz, ax);
+        r[23] = os_v2_fma(os_v2_fma(b2, os_v2_add(x2, y2), b3), x2, y2b4);
+        r[24] = os_v2_mul(yz, bx);
+        r[25] = os_v2_fma(os_v2_fma(b2, os_v2_add(x2, z2), b3), x2, z2b4);
+        r[26] = os_v2_mul(xy, ay);
+        r[27] = os_v2_mul(xz, by);
+        r[28] = os_v2_mul(xy, bz);
+        r[29] = os_v2_mul(xz, az);
+        r[30] = os_v2_fma(os_v2_fma(os_v2_mul(c3, b2), c6, os_v2_mul(y2, b3)), y2, y2b4);
+        r[31] = os_v2_mul(yz, ay);
+        r[32] = os_v2_fma(os_v2_fma(b2, os_v2_add(y2, z2), b3), y2, z2b4);
+        r[33] = os_v2_mul(yz, az);
+        r[34] = os_v2_fma(os_v2_fma(os_v2_mul(c3, b2), c6, os_v2_mul(z2, b3)), z2, z2b4);
+        if (lmin >= 4) return;
+        const os_v2_t b1 = b[1], two = os_v2_set1(2.0);
+        const os_v2_t x3 = os_v2_mul(vpcx, b3), y3 = os_v2_mul(vpcy, b3), z3 = os_v2_mul(vpcz, b3);
+        const os_v2_t xx2 = os_v2_fma(b2, vpcx, x3), yy2 = os_v2_fma(b2, vpcy, y3), zz2 = os_v2_fma(b2, vpcz, z3);
+        const os_v2_t yz2 = os_v2_mul(vpcy, z3);
+        const os_v2_t x2_2 = os_v2_mul(vpcx, b2), y2_2 = os_v2_mul(vpcy, b2), z2_2 = os_v2_mul(vpcz, b2);
+        r[10] = os_v2_fma(os_v2_mul(vpcx, xx2), two, x2_2);
+        r[11] = os_v2_mul(vpcy, xx2);
+        r[12] = os_v2_mul(vpcz, xx2);
+        r[13] = os_v2_mul(vpcx, yy2);
+        r[14] = os_v2_mul(vpcx, yz2);
+        r[15] = os_v2_mul(vpcx, zz2);
+        r[16] = os_v2_fma(os_v2_mul(vpcy, yy2), two, y2_2);
+        r[17] = os_v2_mul(vpcz, yy2);
+        r[18] = os_v2_mul(vpcy, zz2);
+        r[19] = os_v2_fma(os_v2_mul(vpcz, zz2), two, z2_2);
+        if (lmin >= 3) return;
+        r[4] = os_v2_fma(b1, vpcx, x2_2);
+        r[5] = os_v2_mul(vpcx, y2_2);
+        r[6] = os_v2_mul(vpcx, z2_2);
+        r[7] = os_v2_fma(b1, vpcy, y2_2);
+        r[8] = os_v2_mul(vpcy, z2_2);
+        r[9] = os_v2_fma(b1, vpcz, z2_2);
+        if (lmin >= 2) return;
+        r[0] = b[0];
+        r[1] = os_v2_mul(vpcx, b1);
+        r[2] = os_v2_mul(vpcy, b1);
+        r[3] = os_v2_mul(vpcz, b1);
         return;
     }
     const uint16_t *restrict p1 = s->md_p1;
@@ -2336,6 +2554,60 @@ static inline void md_r_eval_w4(const gdft_df_stream *s, int ltot, int lmin,
         r[19] = os_v4_fma(os_v4_mul(vpcz, zz2), two, z2);
         return;
     }
+    if (ltot == 4) {
+        const os_v4_t b2 = b[2], b3 = b[3], b4 = b[4];
+        const os_v4_t x2 = os_v4_mul(vpcx, vpcx), y2 = os_v4_mul(vpcy, vpcy), z2 = os_v4_mul(vpcz, vpcz);
+        const os_v4_t xy = os_v4_mul(vpcx, vpcy), xz = os_v4_mul(vpcx, vpcz), yz = os_v4_mul(vpcy, vpcz);
+        const os_v4_t c3 = os_v4_set1(3.0), c6 = os_v4_set1(6.0);
+        const os_v4_t x2b4 = os_v4_mul(x2, b4), y2b4 = os_v4_mul(y2, b4), z2b4 = os_v4_mul(z2, b4);
+        const os_v4_t b3_3 = os_v4_mul(c3, b3);
+        const os_v4_t ax = os_v4_add(x2b4, b3_3), ay = os_v4_add(y2b4, b3_3), az = os_v4_add(z2b4, b3_3);
+        const os_v4_t bx = os_v4_add(x2b4, b3), by = os_v4_add(y2b4, b3), bz = os_v4_add(z2b4, b3);
+        r[20] = os_v4_fma(os_v4_fma(os_v4_mul(c3, b2), c6, os_v4_mul(x2, b3)), x2, x2b4);
+        r[21] = os_v4_mul(xy, ax);
+        r[22] = os_v4_mul(xz, ax);
+        r[23] = os_v4_fma(os_v4_fma(b2, os_v4_add(x2, y2), b3), x2, y2b4);
+        r[24] = os_v4_mul(yz, bx);
+        r[25] = os_v4_fma(os_v4_fma(b2, os_v4_add(x2, z2), b3), x2, z2b4);
+        r[26] = os_v4_mul(xy, ay);
+        r[27] = os_v4_mul(xz, by);
+        r[28] = os_v4_mul(xy, bz);
+        r[29] = os_v4_mul(xz, az);
+        r[30] = os_v4_fma(os_v4_fma(os_v4_mul(c3, b2), c6, os_v4_mul(y2, b3)), y2, y2b4);
+        r[31] = os_v4_mul(yz, ay);
+        r[32] = os_v4_fma(os_v4_fma(b2, os_v4_add(y2, z2), b3), y2, z2b4);
+        r[33] = os_v4_mul(yz, az);
+        r[34] = os_v4_fma(os_v4_fma(os_v4_mul(c3, b2), c6, os_v4_mul(z2, b3)), z2, z2b4);
+        if (lmin >= 4) return;
+        const os_v4_t b1 = b[1], two = os_v4_set1(2.0);
+        const os_v4_t x3 = os_v4_mul(vpcx, b3), y3 = os_v4_mul(vpcy, b3), z3 = os_v4_mul(vpcz, b3);
+        const os_v4_t xx2 = os_v4_fma(b2, vpcx, x3), yy2 = os_v4_fma(b2, vpcy, y3), zz2 = os_v4_fma(b2, vpcz, z3);
+        const os_v4_t yz2 = os_v4_mul(vpcy, z3);
+        const os_v4_t x2_2 = os_v4_mul(vpcx, b2), y2_2 = os_v4_mul(vpcy, b2), z2_2 = os_v4_mul(vpcz, b2);
+        r[10] = os_v4_fma(os_v4_mul(vpcx, xx2), two, x2_2);
+        r[11] = os_v4_mul(vpcy, xx2);
+        r[12] = os_v4_mul(vpcz, xx2);
+        r[13] = os_v4_mul(vpcx, yy2);
+        r[14] = os_v4_mul(vpcx, yz2);
+        r[15] = os_v4_mul(vpcx, zz2);
+        r[16] = os_v4_fma(os_v4_mul(vpcy, yy2), two, y2_2);
+        r[17] = os_v4_mul(vpcz, yy2);
+        r[18] = os_v4_mul(vpcy, zz2);
+        r[19] = os_v4_fma(os_v4_mul(vpcz, zz2), two, z2_2);
+        if (lmin >= 3) return;
+        r[4] = os_v4_fma(b1, vpcx, x2_2);
+        r[5] = os_v4_mul(vpcx, y2_2);
+        r[6] = os_v4_mul(vpcx, z2_2);
+        r[7] = os_v4_fma(b1, vpcy, y2_2);
+        r[8] = os_v4_mul(vpcy, z2_2);
+        r[9] = os_v4_fma(b1, vpcz, z2_2);
+        if (lmin >= 2) return;
+        r[0] = b[0];
+        r[1] = os_v4_mul(vpcx, b1);
+        r[2] = os_v4_mul(vpcy, b1);
+        r[3] = os_v4_mul(vpcz, b1);
+        return;
+    }
     const uint16_t *restrict p1 = s->md_p1;
     const uint16_t *restrict p2 = s->md_p2;
     const double *restrict c2 = s->md_c2;
@@ -2372,12 +2644,17 @@ static int cmp_md_atm_cnt(const void *a, const void *b) {
     return (y->cnt > x->cnt) - (y->cnt < x->cnt);
 }
 
+static int cmp_md_ap_al(const void *a, const void *b) {
+    const stream_md_ap_t *x = (const stream_md_ap_t *)a, *y = (const stream_md_ap_t *)b;
+    return (y->al > x->al) - (y->al < x->al);
+}
+
 static int stream_md_init_aux(gdft_df_stream *s) {
     const int64_t natm = s->natm, naxsh = s->naxsh;
-    int32_t *bnds = calloc((size_t)(natm * 5 + 1), sizeof(int32_t));
+    int32_t *bnds = calloc((size_t)(natm * _MD_NLC + 1), sizeof(int32_t));
     int32_t *ord = malloc((size_t)(natm > 0 ? natm : 1) * sizeof(int32_t));
     double *atm_mq = calloc((size_t)(natm > 0 ? natm : 1), sizeof(double));
-    double *lc_mq = calloc((size_t)(natm * 5 > 0 ? natm * 5 : 1), sizeof(double));
+    double *lc_mq = calloc((size_t)(natm * _MD_NLC > 0 ? natm * _MD_NLC : 1), sizeof(double));
     if (!bnds || !ord || !atm_mq || !lc_mq) {
         free(bnds); free(ord); free(atm_mq); free(lc_mq);
         return 0;
@@ -2385,36 +2662,36 @@ static int stream_md_init_aux(gdft_df_stream *s) {
     int64_t ncint = 0;
     for (int64_t ak = 0; ak < naxsh; ak++) {
         const uint8_t at = s->os_a_type[ak];
-        if (at <= 4) {
+        if (at < _MD_NLC) {
             const int32_t a = s->aux[ak].atm;
             const int32_t npr = s->os_a_bnds[ak + 1] - s->os_a_bnds[ak];
-            bnds[a * 5 + at + 1] += npr;
+            bnds[a * _MD_NLC + at + 1] += npr;
             const double qk = s->aux[ak].qk;
             if (qk > atm_mq[a]) atm_mq[a] = qk;
-            if (qk > lc_mq[a * 5 + at]) lc_mq[a * 5 + at] = qk;
+            if (qk > lc_mq[a * _MD_NLC + at]) lc_mq[a * _MD_NLC + at] = qk;
         } else {
             ncint++;
         }
     }
-    for (int64_t i = 0; i < natm * 5; i++)
+    for (int64_t i = 0; i < natm * _MD_NLC; i++)
         bnds[i + 1] += bnds[i];
-    const int64_t nap = bnds[natm * 5];
+    const int64_t nap = bnds[natm * _MD_NLC];
     stream_md_ap_t *ap = malloc((size_t)(nap > 0 ? nap : 1) * sizeof(stream_md_ap_t));
     int32_t *cint_ak = malloc((size_t)(ncint > 0 ? ncint : 1) * sizeof(int32_t));
-    int32_t *cur = malloc((size_t)(natm * 5 > 0 ? natm * 5 : 1) * sizeof(int32_t));
+    int32_t *cur = malloc((size_t)(natm * _MD_NLC > 0 ? natm * _MD_NLC : 1) * sizeof(int32_t));
     md_atm_cnt_t *ac = malloc((size_t)(natm > 0 ? natm : 1) * sizeof(md_atm_cnt_t));
     if (!ap || !cint_ak || !cur || !ac) {
         free(bnds); free(ord); free(atm_mq); free(lc_mq);
         free(ap); free(cint_ak); free(cur); free(ac);
         return 0;
     }
-    memcpy(cur, bnds, (size_t)(natm * 5) * sizeof(int32_t));
+    memcpy(cur, bnds, (size_t)(natm * _MD_NLC) * sizeof(int32_t));
     int64_t ci = 0;
     for (int64_t ak = 0; ak < naxsh; ak++) {
         const uint8_t at = s->os_a_type[ak];
-        if (at <= 4) {
+        if (at < _MD_NLC) {
             const stream_aux_t ax = s->aux[ak];
-            const int32_t slot = ax.atm * 5 + at;
+            const int32_t slot = ax.atm * _MD_NLC + at;
             const int32_t a0 = s->os_a_bnds[ak], a1 = s->os_a_bnds[ak + 1];
             for (int32_t p = a0; p < a1; p++) {
                 const double al = s->os_ap[p * 3 + 0];
@@ -2422,16 +2699,38 @@ static int stream_md_init_aux(gdft_df_stream *s) {
                 double sc = 1.0;
                 for (int l = 0; l < (int)at; l++)
                     sc *= -0.5 / al;
+                const double fmd = fac * sc;
                 ap[cur[slot]++] = (stream_md_ap_t) {
-                    al, fac * sc, ax.qk, ax.mp_q, ax.ext, (int32_t)ak, ax.bin
+                    al, fmd, fmd / sqrt(al), ax.qk, ax.mp_q, ax.ext, (int32_t)ak, ax.bin
                 };
             }
         } else {
             cint_ak[ci++] = (int32_t)ak;
         }
     }
+    for (int64_t slot = 0; slot < natm * _MD_NLC; slot++) {
+        const int32_t b0 = bnds[slot], b1 = bnds[slot + 1];
+        if (b1 - b0 > 1)
+            qsort(ap + b0, (size_t)(b1 - b0), sizeof(stream_md_ap_t), cmp_md_ap_al);
+    }
+    int32_t *c_off = calloc((size_t)(naxsh > 0 ? naxsh : 1), sizeof(int32_t));
+    if (!c_off) {
+        free(bnds); free(ord); free(atm_mq); free(lc_mq);
+        free(ap); free(cint_ak); free(cur); free(ac);
+        return 0;
+    }
+    int64_t c_tot = 0;
+    int32_t nlc_max = 0;
+    for (int64_t ak = 0; ak < naxsh; ak++) {
+        const uint8_t at = s->os_a_type[ak];
+        if (at < _MD_NLC) {
+            c_off[ak] = (int32_t)c_tot;
+            c_tot += _MD_CART_N[at];
+            if ((int32_t)at + 1 > nlc_max) nlc_max = (int32_t)at + 1;
+        }
+    }
     for (int64_t a = 0; a < natm; a++)
-        ac[a] = (md_atm_cnt_t) { (int32_t)a, bnds[(a + 1) * 5] - bnds[a * 5] };
+        ac[a] = (md_atm_cnt_t) { (int32_t)a, bnds[(a + 1) * _MD_NLC] - bnds[a * _MD_NLC] };
     if (natm > 1)
         qsort(ac, (size_t)natm, sizeof(md_atm_cnt_t), cmp_md_atm_cnt);
     for (int64_t a = 0; a < natm; a++)
@@ -2445,6 +2744,9 @@ static int stream_md_init_aux(gdft_df_stream *s) {
     s->md_atm_max_qk = atm_mq;
     s->md_lc_max_qk = lc_mq;
     s->md_cint_ak = cint_ak;
+    s->md_c_off = c_off;
+    s->md_c_tot = c_tot;
+    s->md_nlc_max = nlc_max;
     s->md_ap = ap;
     return 1;
 }
@@ -2459,6 +2761,8 @@ static void stream_md_clear(gdft_df_stream *s) {
     free(s->os_p_bnds); s->os_p_bnds = NULL;
     free(s->os_p_type); s->os_p_type = NULL;
     free(s->os_pp); s->os_pp = NULL;
+    free(s->os_pp_q); s->os_pp_q = NULL;
+    free(s->os_pp_rad); s->os_pp_rad = NULL;
     free(s->os_a_bnds); s->os_a_bnds = NULL;
     free(s->os_a_type); s->os_a_type = NULL;
     free(s->os_ap); s->os_ap = NULL;
@@ -2467,6 +2771,7 @@ static void stream_md_clear(gdft_df_stream *s) {
     free(s->md_atm_max_qk); s->md_atm_max_qk = NULL;
     free(s->md_lc_max_qk); s->md_lc_max_qk = NULL;
     free(s->md_cint_ak); s->md_cint_ak = NULL;
+    free(s->md_c_off); s->md_c_off = NULL;
     free(s->md_ap); s->md_ap = NULL;
 }
 
@@ -2481,6 +2786,68 @@ static int stream_os_detect_sph(const gdft_df_stream *s) {
         }
     }
     return 1;
+}
+
+static void stream_os_fill_pp(const gdft_df_stream *s, const uint8_t *p_type,
+    double fac_s, double fac_p, double two_pi52, double prim_log_cut, double max_qk_all, double stat_cut,
+    int32_t *p_bnds, double *os_pp, double *os_pp_q, double *os_pp_rad) {
+    const int64_t nact = s->nact;
+    int64_t pos_p = 0;
+    for (int64_t r = 0; r < nact; r++) {
+        p_bnds[r] = (int32_t)pos_p;
+        if (p_type[r] == 255)
+            continue;
+        const int *bi = s->bas + (int64_t)s->pairs[r].i * 8;
+        const int *bj = s->bas + (int64_t)s->pairs[r].j * 8;
+        const int la = bi[1], lb = bj[1];
+        const double *ri = s->env + s->atm[bi[0] * 6 + 1], *rj = s->env + s->atm[bj[0] * 6 + 1];
+        const double *ei = s->env + bi[5], *ci = s->env + bi[6];
+        const double *ej = s->env + bj[5], *cj = s->env + bj[6];
+        const double r2ij = (ri[0] - rj[0]) * (ri[0] - rj[0]) + (ri[1] - rj[1]) * (ri[1] - rj[1]) + (ri[2] - rj[2]) * (ri[2] - rj[2]);
+        const double ni_f = (la == 0) ? fac_s : ((la == 1) ? fac_p : 1.0);
+        const double nj_f = (lb == 0) ? fac_s : ((lb == 1) ? fac_p : 1.0);
+        const double nij_fac = ni_f * nj_f * two_pi52;
+        for (int p = 0; p < bi[2]; p++) {
+            if (ci[p] == 0.0)
+                continue;
+            for (int q = 0; q < bj[2]; q++) {
+                if (cj[q] == 0.0)
+                    continue;
+                const double z = ei[p] + ej[q], iz = 1.0 / z;
+                const double arg = ei[p] * ej[q] * iz * r2ij;
+                if (arg > prim_log_cut)
+                    continue;
+                const double fab = ci[p] * cj[q] * nij_fac * iz * exp(-arg);
+                const double px = (ei[p] * ri[0] + ej[q] * rj[0]) * iz;
+                const double py = (ei[p] * ri[1] + ej[q] * rj[1]) * iz;
+                const double pz = (ei[p] * ri[2] + ej[q] * rj[2]) * iz;
+                const double pax = px - ri[0], pay = py - ri[1], paz = pz - ri[2];
+                const double pbx = px - rj[0], pby = py - rj[1], pbz = pz - rj[2];
+                double sa = 1.0, sb = 1.0;
+                if (la > 0) {
+                    const double b = sqrt(pax * pax + pay * pay + paz * paz) + sqrt((double)la * iz);
+                    for (int l = 0; l < la; l++) sa *= b;
+                }
+                if (lb > 0) {
+                    const double b = sqrt(pbx * pbx + pby * pby + pbz * pbz) + sqrt((double)lb * iz);
+                    for (int l = 0; l < lb; l++) sb *= b;
+                }
+                const double qp = 0.35 * fabs(fab) * sqrt(sqrt(iz)) * sa * sb;
+                if (max_qk_all > 0.0 && qp * max_qk_all < stat_cut)
+                    continue;
+                double *dst = os_pp + pos_p * 12;
+                dst[0] = z; dst[1] = iz;
+                dst[2] = px; dst[3] = py; dst[4] = pz;
+                dst[5] = pax; dst[6] = pay; dst[7] = paz;
+                dst[8] = pbx; dst[9] = pby; dst[10] = pbz;
+                dst[11] = fab;
+                os_pp_q[pos_p] = qp;
+                os_pp_rad[pos_p] = sqrt(prim_log_cut * iz);
+                pos_p++;
+            }
+        }
+    }
+    p_bnds[nact] = (int32_t)pos_p;
 }
 
 static void stream_os_init(gdft_df_stream *s) {
@@ -2618,7 +2985,7 @@ static void stream_os_init(gdft_df_stream *s) {
     for (int64_t ak = 0; ak < naxsh; ak++) {
         a_bnds[ak] = (int32_t)tot_ap;
         const int *bk = s->bas + (int64_t)s->aux[ak].sh * 8;
-        if (bk[3] == 1 && (is_sph_basis ? (bk[1] <= 4) : (bk[1] <= 1))) {
+        if (bk[3] == 1 && (is_sph_basis ? (bk[1] < _MD_NLC) : (bk[1] <= 1))) {
             a_type[ak] = (uint8_t)bk[1];
             tot_ap += bk[2];
         } else {
@@ -2628,61 +2995,28 @@ static void stream_os_init(gdft_df_stream *s) {
     a_bnds[naxsh] = (int32_t)tot_ap;
 
     double *os_pp = calloc((size_t)(tot_pp > 0 ? tot_pp : 1) * 12, sizeof(double));
+    double *os_pp_q = calloc((size_t)(tot_pp > 0 ? tot_pp : 1), sizeof(double));
+    double *os_pp_rad = calloc((size_t)(tot_pp > 0 ? tot_pp : 1), sizeof(double));
     double *os_ap = malloc((size_t)(tot_ap > 0 ? tot_ap : 1) * 3 * sizeof(double));
-    if (!os_pp || !os_ap) {
+    if (!os_pp || !os_pp_q || !os_pp_rad || !os_ap) {
         free(tbl);
         free(p_bnds);
         free(p_type);
         free(a_bnds);
         free(a_type);
         free(os_pp);
+        free(os_pp_q);
+        free(os_pp_rad);
         free(os_ap);
         return;
     }
 
-    int64_t pos_p = 0;
-    for (int64_t r = 0; r < nact; r++) {
-        if (p_type[r] == 255)
-            continue;
-        const int *bi = s->bas + (int64_t)s->pairs[r].i * 8;
-        const int *bj = s->bas + (int64_t)s->pairs[r].j * 8;
-        const double *ri = s->env + s->atm[bi[0] * 6 + 1], *rj = s->env + s->atm[bj[0] * 6 + 1];
-        const double *ei = s->env + bi[5], *ci = s->env + bi[6];
-        const double *ej = s->env + bj[5], *cj = s->env + bj[6];
-        const double r2ij = (ri[0] - rj[0]) * (ri[0] - rj[0]) + (ri[1] - rj[1]) * (ri[1] - rj[1]) + (ri[2] - rj[2]) * (ri[2] - rj[2]);
-        const double ni_f = (bi[1] == 0) ? fac_s : ((bi[1] == 1) ? fac_p : 1.0);
-        const double nj_f = (bj[1] == 0) ? fac_s : ((bj[1] == 1) ? fac_p : 1.0);
-        const double nij_fac = ni_f * nj_f * two_pi52;
-        for (int p = 0; p < bi[2]; p++) {
-            if (ci[p] == 0.0)
-                continue;
-            for (int q = 0; q < bj[2]; q++) {
-                if (cj[q] == 0.0)
-                    continue;
-                const double z = ei[p] + ej[q], iz = 1.0 / z;
-                const double arg = ei[p] * ej[q] * iz * r2ij;
-                if (arg > prim_log_cut)
-                    continue;
-                const double px = (ei[p] * ri[0] + ej[q] * rj[0]) * iz;
-                const double py = (ei[p] * ri[1] + ej[q] * rj[1]) * iz;
-                const double pz = (ei[p] * ri[2] + ej[q] * rj[2]) * iz;
-                double *dst = os_pp + pos_p * 12;
-                dst[0] = z;
-                dst[1] = iz;
-                dst[2] = px;
-                dst[3] = py;
-                dst[4] = pz;
-                dst[5] = px - ri[0];
-                dst[6] = py - ri[1];
-                dst[7] = pz - ri[2];
-                dst[8] = px - rj[0];
-                dst[9] = py - rj[1];
-                dst[10] = pz - rj[2];
-                dst[11] = ci[p] * cj[q] * nij_fac * iz * exp(-arg);
-                pos_p++;
-            }
-        }
-    }
+    double max_qk_all = 0.0;
+    for (int64_t ak = 0; ak < naxsh; ak++)
+        if (s->aux[ak].qk > max_qk_all) max_qk_all = s->aux[ak].qk;
+    const double stat_cut = (s->tol > 0.0 ? s->tol : 1e-10) * 0.1;
+
+    stream_os_fill_pp(s, p_type, fac_s, fac_p, two_pi52, prim_log_cut, max_qk_all, stat_cut, p_bnds, os_pp, os_pp_q, os_pp_rad);
 
     int64_t pos_a = 0;
     for (int64_t ak = 0; ak < naxsh; ak++) {
@@ -2704,6 +3038,8 @@ static void stream_os_init(gdft_df_stream *s) {
     s->os_p_bnds = p_bnds;
     s->os_p_type = p_type;
     s->os_pp = os_pp;
+    s->os_pp_q = os_pp_q;
+    s->os_pp_rad = os_pp_rad;
     s->os_a_bnds = a_bnds;
     s->os_a_type = a_type;
     s->os_ap = os_ap;
@@ -2728,19 +3064,15 @@ static inline double stream_sh_amin(const int *bas, const double *env, int64_t s
     return amin > 0.0 ? amin : 1.0;
 }
 
-static inline int stream_qqr_skip_d2(double q_val, double mp_val, int l,
-    double d2, double ext_sum, double tol) {
-    if (mp_val <= 0.0)
+static inline int stream_qqr_skip_d(double q_val, double mp_val, int l,
+    double d_dist, double ext_sum, double tol) {
+    if (mp_val <= 0.0 || d_dist <= ext_sum + 1.0)
         return 0;
-    const double e2 = ext_sum * ext_sum;
-    if (d2 <= e2)
-        return 0;
-    const double d = sqrt(d2) - ext_sum;
-    const double inv_d = 1.0 / (d > 1.0 ? d : 1.0);
-    double p = inv_d;
+    const double d = d_dist - ext_sum;
+    double dp = d;
     for (int k = 0; k < l; k++)
-        p *= inv_d;
-    return q_val * mp_val * p < tol;
+        dp *= d;
+    return q_val * mp_val < tol * dp;
 }
 
 static inline int stream_qqr_skip(double q_val, double mp_val, int l,
@@ -4769,26 +5101,53 @@ static void stream_md_prep_dh(const gdft_df_stream *s, const stream_proj_pair_t 
     }
 }
 
-static inline void md_proj_sp_prim(const gdft_df_stream *s, int le,
-    double z, double pcx, double pcy, double pcz, double r2, const double *restrict dh,
-    const double *restrict s0_al, const double *restrict s0_fc, const int32_t *restrict s0_loc, int ns0,
-    const double *restrict s1_al, const double *restrict s1_fc, const int32_t *restrict s1_loc, int ns1,
-    double *restrict acc0, double *restrict acc1) {
-    const int nh = _MD_OFF[le + 1], l_sp = (ns1 > 0) ? (le + 1) : le;
+static inline void md_proj_sp_w(const gdft_df_stream *s, int le, int has_s, int has_p,
+    double pcx, double pcy, double pcz, const double *restrict dh,
+    double ws[8], double wpx[8], double wpy[8], double wpz[8]) {
+    if (le == 0) {
+        const double d0 = dh[0];
+        ws[0] = d0;
+        wpx[0] = 0.0; wpx[1] = pcx * d0;
+        wpy[0] = 0.0; wpy[1] = pcy * d0;
+        wpz[0] = 0.0; wpz[1] = pcz * d0;
+        return;
+    }
+    if (le == 1) {
+        const double d0 = dh[0], dx = dh[1], dy = dh[2], dz = dh[3];
+        const double dot1 = pcx * dx + pcy * dy + pcz * dz;
+        ws[0] = d0; ws[1] = dot1;
+        wpx[0] = 0.0; wpx[1] = pcx * d0 + dx; wpx[2] = pcx * dot1;
+        wpy[0] = 0.0; wpy[1] = pcy * d0 + dy; wpy[2] = pcy * dot1;
+        wpz[0] = 0.0; wpz[1] = pcz * d0 + dz; wpz[2] = pcz * dot1;
+        return;
+    }
+    if (le == 2) {
+        const double d0 = dh[0], dx = dh[1], dy = dh[2], dz = dh[3];
+        const double dxx = dh[4], dxy = dh[5], dxz = dh[6], dyy = dh[7], dyz = dh[8], dzz = dh[9];
+        const double dot1 = pcx * dx + pcy * dy + pcz * dz;
+        const double tr2 = dxx + dyy + dzz;
+        const double s1 = dot1 + tr2;
+        const double dot2 = pcx * (pcx * dxx + pcy * dxy + pcz * dxz)
+            + pcy * (pcy * dyy + pcz * dyz) + pcz * pcz * dzz;
+        ws[0] = d0; ws[1] = s1; ws[2] = dot2;
+        wpx[0] = 0.0; wpx[1] = pcx * d0 + dx; wpx[2] = pcx * s1 + 2.0 * pcx * dxx + pcy * dxy + pcz * dxz; wpx[3] = pcx * dot2;
+        wpy[0] = 0.0; wpy[1] = pcy * d0 + dy; wpy[2] = pcy * s1 + pcx * dxy + 2.0 * pcy * dyy + pcz * dyz; wpy[3] = pcy * dot2;
+        wpz[0] = 0.0; wpz[1] = pcz * d0 + dz; wpz[2] = pcz * s1 + pcx * dxz + pcy * dyz + 2.0 * pcz * dzz; wpz[3] = pcz * dot2;
+        return;
+    }
+    const int nh = _MD_OFF[le + 1], l_sp = has_p ? (le + 1) : le;
     const uint16_t *restrict md_add = s->md_add;
     const uint16_t *restrict p1 = s->md_p1;
     const uint16_t *restrict p2 = s->md_p2;
     const double *restrict c2 = s->md_c2;
-    const double *restrict btbl = s->boys_tbl;
     const os_v4_t vpcx = os_v4_set1(pcx), vpcy = os_v4_set1(pcy), vpcz = os_v4_set1(pcz);
-    os_v4_t wa[120], wb[120], w_m[8];
-    const int n_sp = _MD_OFF[l_sp + 1];
-    memset(wa, 0, (size_t)n_sp * sizeof(os_v4_t));
-    if (ns1 > 0) {
+    os_v4_t wa[120], wb[120];
+    memset(wa, 0, (size_t)_MD_OFF[l_sp + 1] * sizeof(os_v4_t));
+    if (has_p) {
         for (int e = 0; e < nh; e++) {
             const double d = dh[e];
-            const uint16_t *restrict row = md_add + e * 35;
-            if (ns0 > 0)
+            const uint16_t *restrict row = md_add + e * 84;
+            if (has_s)
                 wa[e] = os_v4_add(wa[e], os_v4_set4(d, 0.0, 0.0, 0.0));
             wa[row[1]] = os_v4_add(wa[row[1]], os_v4_set4(0.0, d, 0.0, 0.0));
             wa[row[2]] = os_v4_add(wa[row[2]], os_v4_set4(0.0, 0.0, d, 0.0));
@@ -4800,7 +5159,8 @@ static inline void md_proj_sp_prim(const gdft_df_stream *s, int le,
     }
     os_v4_t *cur = wa, *nxt = wb;
     for (int m = 0; m < l_sp; m++) {
-        w_m[m] = cur[0];
+        ws[m] = os_v4_lane0(cur[0]); wpx[m] = os_v4_lane1(cur[0]);
+        wpy[m] = os_v4_lane2(cur[0]); wpz[m] = os_v4_lane3(cur[0]);
         const int lcur = l_sp - m;
         memset(nxt, 0, (size_t)_MD_OFF[lcur] * sizeof(os_v4_t));
         for (int l = 1; l <= lcur; l++) {
@@ -4819,100 +5179,256 @@ static inline void md_proj_sp_prim(const gdft_df_stream *s, int le,
                 nxt[p2[idx]] = os_v4_fma(nxt[p2[idx]], os_v4_set1(c2[idx]), w);
             }
             nxt[p1[o + nxy - 1]] = os_v4_fma(nxt[p1[o + nxy - 1]], vpcy, cur[o + nxy - 1]);
-            {
-                const int idx = o + nxy;
-                const os_v4_t w = cur[idx];
-                nxt[p1[idx]] = os_v4_fma(nxt[p1[idx]], vpcz, w);
-                if (l >= 2)
-                    nxt[p2[idx]] = os_v4_fma(nxt[p2[idx]], os_v4_set1(c2[idx]), w);
-            }
+            const int idx = o + nxy;
+            const os_v4_t w = cur[idx];
+            nxt[p1[idx]] = os_v4_fma(nxt[p1[idx]], vpcz, w);
+            if (l >= 2)
+                nxt[p2[idx]] = os_v4_fma(nxt[p2[idx]], os_v4_set1(c2[idx]), w);
         }
         os_v4_t *tmp = cur; cur = nxt; nxt = tmp;
     }
-    w_m[l_sp] = cur[0];
+    ws[l_sp] = os_v4_lane0(cur[0]); wpx[l_sp] = os_v4_lane1(cur[0]);
+    wpy[l_sp] = os_v4_lane2(cur[0]); wpz[l_sp] = os_v4_lane3(cur[0]);
+}
 
-    if (ns0 > 0) {
-        int k = 0;
-        os_v4_t bbuf[8];
-        for (; k + 4 <= ns0; k += 4) {
-            md_boys_eval_w4(btbl, le, z, r2, os_v4_load(s0_al + k), os_v4_load(s0_fc + k), bbuf);
-            os_v4_t acc = os_v4_mul(bbuf[0], os_v4_set1(os_v4_lane0(w_m[0])));
-            for (int m = 1; m <= le; m++)
-                acc = os_v4_fma(acc, bbuf[m], os_v4_set1(os_v4_lane0(w_m[m])));
-            acc0[s0_loc[k + 0]] += os_v4_lane0(acc);
-            acc0[s0_loc[k + 1]] += os_v4_lane1(acc);
-            acc0[s0_loc[k + 2]] += os_v4_lane2(acc);
-            acc0[s0_loc[k + 3]] += os_v4_lane3(acc);
+static inline void md_proj_sp_prim(const gdft_df_stream *s, int le,
+    double z, double pcx, double pcy, double pcz, double r2, const double *restrict dh,
+    const double *restrict s0_al, const double *restrict s0_fc, const double *restrict s0_fas, const int32_t *restrict s0_loc, int ns0, int kas0,
+    const double *restrict s1_al, const double *restrict s1_fc, const double *restrict s1_fas, const int32_t *restrict s1_loc, int ns1, int kas1,
+    const double *restrict b_as, double *restrict acc0, double *restrict acc1) {
+    const double *restrict btbl = s->boys_tbl;
+    double ws[8], wpx[8], wpy[8], wpz[8];
+    md_proj_sp_w(s, le, ns0 > 0, ns1 > 0, pcx, pcy, pcz, dh, ws, wpx, wpy, wpz);
+    if (kas0 > 0) {
+        double phi = ws[0] * b_as[0];
+        for (int m = 1; m <= le; m++) phi += ws[m] * b_as[m];
+        for (int k = 0; k < kas0; k++) acc0[s0_loc[k]] += s0_fas[k] * phi;
+    }
+    if (kas1 > 0) {
+        double px = wpx[1] * b_as[1], py = wpy[1] * b_as[1], pz = wpz[1] * b_as[1];
+        for (int m = 2; m <= le + 1; m++) {
+            const double bm = b_as[m];
+            px += wpx[m] * bm; py += wpy[m] * bm; pz += wpz[m] * bm;
         }
-        if (k < ns0) {
-            os_v2_t b2[8];
-            for (; k < ns0; k += 2) {
-                const int nb = (ns0 - k >= 2) ? 2 : 1;
-                md_boys_eval_w2(btbl, le, z, r2,
-                    os_v2_set2(s0_al[k], nb == 2 ? s0_al[k + 1] : s0_al[k]),
-                    os_v2_set2(s0_fc[k], nb == 2 ? s0_fc[k + 1] : 0.0), b2);
-                os_v2_t acc = os_v2_mul(b2[0], os_v2_set1(os_v4_lane0(w_m[0])));
-                for (int m = 1; m <= le; m++)
-                    acc = os_v2_fma(acc, b2[m], os_v2_set1(os_v4_lane0(w_m[m])));
-                acc0[s0_loc[k]] += os_v2_lane0(acc);
-                if (nb == 2) acc0[s0_loc[k + 1]] += os_v2_lane1(acc);
-            }
+        for (int k = 0; k < kas1; k++) {
+            const double w = s1_fas[k];
+            const int l = s1_loc[k] * 3;
+            acc1[l + 0] += w * px; acc1[l + 1] += w * py; acc1[l + 2] += w * pz;
         }
     }
-    if (ns1 > 0) {
-        int k = 0;
-        os_v4_t bbuf[8];
-        for (; k + 4 <= ns1; k += 4) {
-            md_boys_eval_w4(btbl, le + 1, z, r2, os_v4_load(s1_al + k), os_v4_load(s1_fc + k), bbuf);
-            os_v4_t ax = os_v4_mul(bbuf[0], os_v4_set1(os_v4_lane1(w_m[0])));
-            os_v4_t ay = os_v4_mul(bbuf[0], os_v4_set1(os_v4_lane2(w_m[0])));
-            os_v4_t az = os_v4_mul(bbuf[0], os_v4_set1(os_v4_lane3(w_m[0])));
-            for (int m = 1; m <= le + 1; m++) {
-                ax = os_v4_fma(ax, bbuf[m], os_v4_set1(os_v4_lane1(w_m[m])));
-                ay = os_v4_fma(ay, bbuf[m], os_v4_set1(os_v4_lane2(w_m[m])));
-                az = os_v4_fma(az, bbuf[m], os_v4_set1(os_v4_lane3(w_m[m])));
-            }
-            acc1[s1_loc[k + 0] * 3 + 0] += os_v4_lane0(ax); acc1[s1_loc[k + 0] * 3 + 1] += os_v4_lane0(ay); acc1[s1_loc[k + 0] * 3 + 2] += os_v4_lane0(az);
-            acc1[s1_loc[k + 1] * 3 + 0] += os_v4_lane1(ax); acc1[s1_loc[k + 1] * 3 + 1] += os_v4_lane1(ay); acc1[s1_loc[k + 1] * 3 + 2] += os_v4_lane1(az);
-            acc1[s1_loc[k + 2] * 3 + 0] += os_v4_lane2(ax); acc1[s1_loc[k + 2] * 3 + 1] += os_v4_lane2(ay); acc1[s1_loc[k + 2] * 3 + 2] += os_v4_lane2(az);
-            acc1[s1_loc[k + 3] * 3 + 0] += os_v4_lane3(ax); acc1[s1_loc[k + 3] * 3 + 1] += os_v4_lane3(ay); acc1[s1_loc[k + 3] * 3 + 2] += os_v4_lane3(az);
+    int k0 = kas0, k1 = kas1;
+    os_v4_t bbuf[8];
+    for (; k0 + 4 <= ns0; k0 += 4) {
+        md_boys_eval_w4(btbl, le, z, r2, os_v4_load(s0_al + k0), os_v4_load(s0_fc + k0), bbuf);
+        os_v4_t acc = os_v4_mul(bbuf[0], os_v4_set1(ws[0]));
+        for (int m = 1; m <= le; m++)
+            acc = os_v4_fma(acc, bbuf[m], os_v4_set1(ws[m]));
+        acc0[s0_loc[k0 + 0]] += os_v4_lane0(acc);
+        acc0[s0_loc[k0 + 1]] += os_v4_lane1(acc);
+        acc0[s0_loc[k0 + 2]] += os_v4_lane2(acc);
+        acc0[s0_loc[k0 + 3]] += os_v4_lane3(acc);
+    }
+    for (; k1 + 4 <= ns1; k1 += 4) {
+        md_boys_eval_w4(btbl, le + 1, z, r2, os_v4_load(s1_al + k1), os_v4_load(s1_fc + k1), bbuf);
+        os_v4_t ax = os_v4_mul(bbuf[1], os_v4_set1(wpx[1]));
+        os_v4_t ay = os_v4_mul(bbuf[1], os_v4_set1(wpy[1]));
+        os_v4_t az = os_v4_mul(bbuf[1], os_v4_set1(wpz[1]));
+        for (int m = 2; m <= le + 1; m++) {
+            ax = os_v4_fma(ax, bbuf[m], os_v4_set1(wpx[m]));
+            ay = os_v4_fma(ay, bbuf[m], os_v4_set1(wpy[m]));
+            az = os_v4_fma(az, bbuf[m], os_v4_set1(wpz[m]));
         }
-        if (k < ns1) {
-            os_v2_t b2[8];
-            for (; k < ns1; k += 2) {
-                const int nb = (ns1 - k >= 2) ? 2 : 1;
-                md_boys_eval_w2(btbl, le + 1, z, r2,
-                    os_v2_set2(s1_al[k], nb == 2 ? s1_al[k + 1] : s1_al[k]),
-                    os_v2_set2(s1_fc[k], nb == 2 ? s1_fc[k + 1] : 0.0), b2);
-                os_v2_t ax = os_v2_mul(b2[0], os_v2_set1(os_v4_lane1(w_m[0])));
-                os_v2_t ay = os_v2_mul(b2[0], os_v2_set1(os_v4_lane2(w_m[0])));
-                os_v2_t az = os_v2_mul(b2[0], os_v2_set1(os_v4_lane3(w_m[0])));
-                for (int m = 1; m <= le + 1; m++) {
-                    ax = os_v2_fma(ax, b2[m], os_v2_set1(os_v4_lane1(w_m[m])));
-                    ay = os_v2_fma(ay, b2[m], os_v2_set1(os_v4_lane2(w_m[m])));
-                    az = os_v2_fma(az, b2[m], os_v2_set1(os_v4_lane3(w_m[m])));
-                }
-                acc1[s1_loc[k] * 3 + 0] += os_v2_lane0(ax); acc1[s1_loc[k] * 3 + 1] += os_v2_lane0(ay); acc1[s1_loc[k] * 3 + 2] += os_v2_lane0(az);
-                if (nb == 2) {
-                    acc1[s1_loc[k + 1] * 3 + 0] += os_v2_lane1(ax); acc1[s1_loc[k + 1] * 3 + 1] += os_v2_lane1(ay); acc1[s1_loc[k + 1] * 3 + 2] += os_v2_lane1(az);
-                }
+        acc1[s1_loc[k1 + 0] * 3 + 0] += os_v4_lane0(ax); acc1[s1_loc[k1 + 0] * 3 + 1] += os_v4_lane0(ay); acc1[s1_loc[k1 + 0] * 3 + 2] += os_v4_lane0(az);
+        acc1[s1_loc[k1 + 1] * 3 + 0] += os_v4_lane1(ax); acc1[s1_loc[k1 + 1] * 3 + 1] += os_v4_lane1(ay); acc1[s1_loc[k1 + 1] * 3 + 2] += os_v4_lane1(az);
+        acc1[s1_loc[k1 + 2] * 3 + 0] += os_v4_lane2(ax); acc1[s1_loc[k1 + 2] * 3 + 1] += os_v4_lane2(ay); acc1[s1_loc[k1 + 2] * 3 + 2] += os_v4_lane2(az);
+        acc1[s1_loc[k1 + 3] * 3 + 0] += os_v4_lane3(ax); acc1[s1_loc[k1 + 3] * 3 + 1] += os_v4_lane3(ay); acc1[s1_loc[k1 + 3] * 3 + 2] += os_v4_lane3(az);
+    }
+    const int rem0 = ns0 - k0, rem1 = ns1 - k1;
+    if (rem0 > 0 && rem1 > 0 && rem0 + rem1 <= 4) {
+        double al4[4] = { s0_al[k0], s0_al[k0], s1_al[k1], s1_al[k1] };
+        double fc4[4] = { 0.0, 0.0, 0.0, 0.0 };
+        for (int i = 0; i < rem0; i++) { al4[i] = s0_al[k0 + i]; fc4[i] = s0_fc[k0 + i]; }
+        for (int i = 0; i < rem1; i++) { al4[rem0 + i] = s1_al[k1 + i]; fc4[rem0 + i] = s1_fc[k1 + i]; }
+        md_boys_eval_w4(btbl, le + 1, z, r2, os_v4_load(al4), os_v4_load(fc4), bbuf);
+        os_v4_t as = os_v4_mul(bbuf[0], os_v4_set1(ws[0]));
+        for (int m = 1; m <= le; m++) as = os_v4_fma(as, bbuf[m], os_v4_set1(ws[m]));
+        os_v4_t ax = os_v4_mul(bbuf[1], os_v4_set1(wpx[1]));
+        os_v4_t ay = os_v4_mul(bbuf[1], os_v4_set1(wpy[1]));
+        os_v4_t az = os_v4_mul(bbuf[1], os_v4_set1(wpz[1]));
+        for (int m = 2; m <= le + 1; m++) {
+            ax = os_v4_fma(ax, bbuf[m], os_v4_set1(wpx[m]));
+            ay = os_v4_fma(ay, bbuf[m], os_v4_set1(wpy[m]));
+            az = os_v4_fma(az, bbuf[m], os_v4_set1(wpz[m]));
+        }
+        const double sv[4] = { os_v4_lane0(as), os_v4_lane1(as), os_v4_lane2(as), os_v4_lane3(as) };
+        const double xv[4] = { os_v4_lane0(ax), os_v4_lane1(ax), os_v4_lane2(ax), os_v4_lane3(ax) };
+        const double yv[4] = { os_v4_lane0(ay), os_v4_lane1(ay), os_v4_lane2(ay), os_v4_lane3(ay) };
+        const double zv[4] = { os_v4_lane0(az), os_v4_lane1(az), os_v4_lane2(az), os_v4_lane3(az) };
+        for (int i = 0; i < rem0; i++) acc0[s0_loc[k0 + i]] += sv[i];
+        for (int i = 0; i < rem1; i++) {
+            const int l = s1_loc[k1 + i] * 3;
+            acc1[l + 0] += xv[rem0 + i]; acc1[l + 1] += yv[rem0 + i]; acc1[l + 2] += zv[rem0 + i];
+        }
+        return;
+    }
+    if (k0 < ns0) {
+        os_v2_t b2[8];
+        for (; k0 < ns0; k0 += 2) {
+            const int nb = (ns0 - k0 >= 2) ? 2 : 1;
+            md_boys_eval_w2(btbl, le, z, r2,
+                os_v2_set2(s0_al[k0], nb == 2 ? s0_al[k0 + 1] : s0_al[k0]),
+                os_v2_set2(s0_fc[k0], nb == 2 ? s0_fc[k0 + 1] : 0.0), b2);
+            os_v2_t acc = os_v2_mul(b2[0], os_v2_set1(ws[0]));
+            for (int m = 1; m <= le; m++) acc = os_v2_fma(acc, b2[m], os_v2_set1(ws[m]));
+            acc0[s0_loc[k0]] += os_v2_lane0(acc);
+            if (nb == 2) acc0[s0_loc[k0 + 1]] += os_v2_lane1(acc);
+        }
+    }
+    if (k1 < ns1) {
+        os_v2_t b2[8];
+        for (; k1 < ns1; k1 += 2) {
+            const int nb = (ns1 - k1 >= 2) ? 2 : 1;
+            md_boys_eval_w2(btbl, le + 1, z, r2,
+                os_v2_set2(s1_al[k1], nb == 2 ? s1_al[k1 + 1] : s1_al[k1]),
+                os_v2_set2(s1_fc[k1], nb == 2 ? s1_fc[k1 + 1] : 0.0), b2);
+            os_v2_t ax = os_v2_mul(b2[1], os_v2_set1(wpx[1]));
+            os_v2_t ay = os_v2_mul(b2[1], os_v2_set1(wpy[1]));
+            os_v2_t az = os_v2_mul(b2[1], os_v2_set1(wpz[1]));
+            for (int m = 2; m <= le + 1; m++) {
+                ax = os_v2_fma(ax, b2[m], os_v2_set1(wpx[m]));
+                ay = os_v2_fma(ay, b2[m], os_v2_set1(wpy[m]));
+                az = os_v2_fma(az, b2[m], os_v2_set1(wpz[m]));
+            }
+            acc1[s1_loc[k1] * 3 + 0] += os_v2_lane0(ax); acc1[s1_loc[k1] * 3 + 1] += os_v2_lane0(ay); acc1[s1_loc[k1] * 3 + 2] += os_v2_lane0(az);
+            if (nb == 2) {
+                acc1[s1_loc[k1 + 1] * 3 + 0] += os_v2_lane1(ax); acc1[s1_loc[k1 + 1] * 3 + 1] += os_v2_lane1(ay); acc1[s1_loc[k1 + 1] * 3 + 2] += os_v2_lane1(az);
             }
         }
     }
 }
+
+static inline void md_proj_d_w(int le, double x, double y, double z, const double *restrict dh, double wd[6][5]) {
+    const double x2 = x * x, y2 = y * y, z2 = z * z, xy = x * y, xz = x * z, yz = y * z;
+    const double d0 = dh[0];
+    if (le == 0) {
+        wd[0][1] = d0;  wd[0][2] = x2 * d0;
+        wd[1][1] = 0.0; wd[1][2] = xy * d0;
+        wd[2][1] = 0.0; wd[2][2] = xz * d0;
+        wd[3][1] = d0;  wd[3][2] = y2 * d0;
+        wd[4][1] = 0.0; wd[4][2] = yz * d0;
+        wd[5][1] = d0;  wd[5][2] = z2 * d0;
+        return;
+    }
+    const double dx = dh[1], dy = dh[2], dz = dh[3];
+    const double dot1 = x * dx + y * dy + z * dz;
+    if (le == 1) {
+        wd[0][1] = d0;  wd[0][2] = x2 * d0 + 2.0 * x * dx + dot1; wd[0][3] = x2 * dot1;
+        wd[1][1] = 0.0; wd[1][2] = xy * d0 + y * dx + x * dy;     wd[1][3] = xy * dot1;
+        wd[2][1] = 0.0; wd[2][2] = xz * d0 + z * dx + x * dz;     wd[2][3] = xz * dot1;
+        wd[3][1] = d0;  wd[3][2] = y2 * d0 + 2.0 * y * dy + dot1; wd[3][3] = y2 * dot1;
+        wd[4][1] = 0.0; wd[4][2] = yz * d0 + z * dy + y * dz;     wd[4][3] = yz * dot1;
+        wd[5][1] = d0;  wd[5][2] = z2 * d0 + 2.0 * z * dz + dot1; wd[5][3] = z2 * dot1;
+        return;
+    }
+    const double dxx = dh[4], dxy = dh[5], dxz = dh[6], dyy = dh[7], dyz = dh[8], dzz = dh[9];
+    const double tr2 = dxx + dyy + dzz, s1 = dot1 + tr2;
+    const double dot2 = x2 * dxx + xy * dxy + xz * dxz + y2 * dyy + yz * dyz + z2 * dzz;
+    wd[0][1] = d0;  wd[0][2] = x2 * d0 + 2.0 * x * dx + dot1 + 2.0 * dxx + tr2;
+    wd[0][3] = x2 * s1 + 4.0 * x2 * dxx + 2.0 * xy * dxy + 2.0 * xz * dxz + dot2; wd[0][4] = x2 * dot2;
+    wd[1][1] = 0.0; wd[1][2] = xy * d0 + y * dx + x * dy + dxy;
+    wd[1][3] = xy * s1 + 2.0 * xy * (dxx + dyy) + (x2 + y2) * dxy + yz * dxz + xz * dyz; wd[1][4] = xy * dot2;
+    wd[2][1] = 0.0; wd[2][2] = xz * d0 + z * dx + x * dz + dxz;
+    wd[2][3] = xz * s1 + 2.0 * xz * (dxx + dzz) + (x2 + z2) * dxz + yz * dxy + xy * dyz; wd[2][4] = xz * dot2;
+    wd[3][1] = d0;  wd[3][2] = y2 * d0 + 2.0 * y * dy + dot1 + 2.0 * dyy + tr2;
+    wd[3][3] = y2 * s1 + 2.0 * xy * dxy + 4.0 * y2 * dyy + 2.0 * yz * dyz + dot2; wd[3][4] = y2 * dot2;
+    wd[4][1] = 0.0; wd[4][2] = yz * d0 + z * dy + y * dz + dyz;
+    wd[4][3] = yz * s1 + 2.0 * yz * (dyy + dzz) + (y2 + z2) * dyz + xz * dxy + xy * dxz; wd[4][4] = yz * dot2;
+    wd[5][1] = d0;  wd[5][2] = z2 * d0 + 2.0 * z * dz + dot1 + 2.0 * dzz + tr2;
+    wd[5][3] = z2 * s1 + 2.0 * xz * dxz + 2.0 * yz * dyz + 4.0 * z2 * dzz + dot2; wd[5][4] = z2 * dot2;
+}
+
+static inline void md_proj_d_prim(const gdft_df_stream *s, int le,
+    double z, double pcx, double pcy, double pcz, double r2,
+    const double *restrict dh, const double *restrict s_al, const double *restrict s_fac,
+    const double *restrict s_fas, const int32_t *restrict s_loc, int ns, int kas,
+    const double *restrict b_as, double *restrict acc_sh) {
+    const double *restrict btbl = s->boys_tbl;
+    const int ltot = le + 2;
+    double wd[6][5];
+    md_proj_d_w(le, pcx, pcy, pcz, dh, wd);
+    if (kas > 0) {
+        double phi[6];
+        for (int c = 0; c < 6; c++) {
+            double v = wd[c][2] * b_as[2] + wd[c][1] * b_as[1];
+            for (int m = 3; m <= ltot; m++) v += wd[c][m] * b_as[m];
+            phi[c] = v;
+        }
+        for (int k = 0; k < kas; k++) {
+            const double w = s_fas[k];
+            double *restrict d = acc_sh + s_loc[k] * 6;
+            for (int c = 0; c < 6; c++) d[c] += w * phi[c];
+        }
+    }
+    int k = kas;
+    if (ns - k >= 4) {
+        os_v4_t bbuf[6];
+        for (; k + 4 <= ns; k += 4) {
+            md_boys_eval_w4(btbl, ltot, z, r2, os_v4_load(s_al + k), os_v4_load(s_fac + k), bbuf);
+            for (int c = 0; c < 6; c++) {
+                os_v4_t v = os_v4_mul(bbuf[2], os_v4_set1(wd[c][2]));
+                if (wd[c][1] != 0.0) v = os_v4_fma(v, bbuf[1], os_v4_set1(wd[c][1]));
+                for (int m = 3; m <= ltot; m++) v = os_v4_fma(v, bbuf[m], os_v4_set1(wd[c][m]));
+                acc_sh[s_loc[k + 0] * 6 + c] += os_v4_lane0(v);
+                acc_sh[s_loc[k + 1] * 6 + c] += os_v4_lane1(v);
+                acc_sh[s_loc[k + 2] * 6 + c] += os_v4_lane2(v);
+                acc_sh[s_loc[k + 3] * 6 + c] += os_v4_lane3(v);
+            }
+        }
+    }
+    if (k < ns) {
+        os_v2_t b2[6];
+        for (; k < ns; k += 2) {
+            const int nb = (ns - k >= 2) ? 2 : 1;
+            md_boys_eval_w2(btbl, ltot, z, r2,
+                os_v2_set2(s_al[k], nb == 2 ? s_al[k + 1] : s_al[k]),
+                os_v2_set2(s_fac[k], nb == 2 ? s_fac[k + 1] : 0.0), b2);
+            for (int c = 0; c < 6; c++) {
+                os_v2_t v = os_v2_mul(b2[2], os_v2_set1(wd[c][2]));
+                if (wd[c][1] != 0.0) v = os_v2_fma(v, b2[1], os_v2_set1(wd[c][1]));
+                for (int m = 3; m <= ltot; m++) v = os_v2_fma(v, b2[m], os_v2_set1(wd[c][m]));
+                acc_sh[s_loc[k] * 6 + c] += os_v2_lane0(v);
+                if (nb == 2) acc_sh[s_loc[k + 1] * 6 + c] += os_v2_lane1(v);
+            }
+        }
+    }
+}
+
 
 static inline void md_proj_lc_prim(const gdft_df_stream *s, int le, int lc,
     double z, double pcx, double pcy, double pcz, double r2,
     const double *restrict dh, const double *restrict s_al, const double *restrict s_fac,
     const int32_t *restrict s_loc, int ns, double *restrict acc_sh) {
     const int nh = _MD_OFF[le + 1], ltot = le + lc;
-    const int nc_c = _MARIJ_CART_N[lc], c_start = _OS_OFF[lc];
+    const int nc_c = _MD_CART_N[lc], c_start = _OS_OFF[lc];
     const uint16_t *restrict add_t = s->md_add_t;
     const double *restrict btbl = s->boys_tbl;
+    if (ns == 1) {
+        double rbuf[455], bbuf[14];
+        md_boys_eval_w1(btbl, ltot, z, r2, s_al[0], s_fac[0], bbuf);
+        md_r_eval_w1(s, ltot, lc, pcx, pcy, pcz, bbuf, rbuf);
+        double *restrict dst = acc_sh + s_loc[0] * nc_c;
+        for (int c = 0; c < nc_c; c++) {
+            const uint16_t *restrict row = add_t + (c_start + c) * 84;
+            double sum = dh[0] * rbuf[row[0]];
+            for (int e = 1; e < nh; e++) sum += dh[e] * rbuf[row[e]];
+            dst[c] += sum;
+        }
+        return;
+    }
     int k = 0;
     if (ns >= 4) {
         const os_v4_t vpcx = os_v4_set1(pcx), vpcy = os_v4_set1(pcy), vpcz = os_v4_set1(pcz);
-        os_v4_t rbuf[286], bbuf[12];
+        os_v4_t rbuf[455], bbuf[14];
         for (; k + 4 <= ns; k += 4) {
             md_boys_eval_w4(btbl, ltot, z, r2, os_v4_load(s_al + k), os_v4_load(s_fac + k), bbuf);
             md_r_eval_w4(s, ltot, lc, vpcx, vpcy, vpcz, bbuf, rbuf);
@@ -4929,8 +5445,21 @@ static inline void md_proj_lc_prim(const gdft_df_stream *s, int le, int lc,
         }
     }
     if (k < ns) {
+        if (ns - k == 1) {
+            double rbuf[455], bbuf[14];
+            md_boys_eval_w1(btbl, ltot, z, r2, s_al[k], s_fac[k], bbuf);
+            md_r_eval_w1(s, ltot, lc, pcx, pcy, pcz, bbuf, rbuf);
+            double *restrict dst = acc_sh + s_loc[k] * nc_c;
+            for (int c = 0; c < nc_c; c++) {
+                const uint16_t *restrict row = add_t + (c_start + c) * 84;
+                double sum = dh[0] * rbuf[row[0]];
+                for (int e = 1; e < nh; e++) sum += dh[e] * rbuf[row[e]];
+                dst[c] += sum;
+            }
+            return;
+        }
         const os_v2_t vpcx = os_v2_set1(pcx), vpcy = os_v2_set1(pcy), vpcz = os_v2_set1(pcz);
-        os_v2_t rbuf[286], bbuf[12];
+        os_v2_t rbuf[455], bbuf[14];
         for (; k < ns; k += 2) {
             const int nb = (ns - k >= 2) ? 2 : 1;
             const os_v2_t val = os_v2_set2(s_al[k], nb == 2 ? s_al[k + 1] : s_al[k]);
@@ -4950,6 +5479,41 @@ static inline void md_proj_lc_prim(const gdft_df_stream *s, int le, int lc,
     }
 }
 
+static inline void md_proj_asym_hi(const gdft_df_stream *s, int le, int lc_min, int lc_max,
+    double pcx, double pcy, double pcz, const double *restrict b_as, const double *restrict dh,
+    const int k_as[_MD_NLC], double (*restrict s_fas)[128], int32_t (*restrict s_loc)[128],
+    const int32_t acc_off[_MD_NLC], double *restrict acc_buf) {
+    const int nh = _MD_OFF[le + 1], ltot = le + lc_max;
+    double r_as[455];
+    md_r_eval_w1(s, ltot, lc_min, pcx, pcy, pcz, b_as, r_as);
+    const uint16_t *restrict add_t = s->md_add_t;
+    for (int lc = lc_min; lc <= lc_max; lc++) {
+        const int ka = k_as[lc];
+        if (ka == 0) continue;
+        const int nc_c = _MD_CART_N[lc], c_start = _OS_OFF[lc];
+        double *restrict dst_lc = acc_buf + acc_off[lc];
+        double phi[28];
+        if (le == 0) {
+            const double d0 = dh[0];
+            for (int c = 0; c < nc_c; c++) phi[c] = d0 * r_as[c_start + c];
+        } else {
+            for (int c = 0; c < nc_c; c++) {
+                const uint16_t *restrict row = add_t + (c_start + c) * 84;
+                double sum = dh[0] * r_as[row[0]];
+                for (int e = 1; e < nh; e++) sum += dh[e] * r_as[row[e]];
+                phi[c] = sum;
+            }
+        }
+        const double *restrict fas = s_fas[lc];
+        const int32_t *restrict loc = s_loc[lc];
+        for (int k = 0; k < ka; k++) {
+            const double w = fas[k];
+            double *restrict d = dst_lc + loc[k] * nc_c;
+            for (int c = 0; c < nc_c; c++) d[c] += w * phi[c];
+        }
+    }
+}
+
 static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
     const stream_proj_pair_t *pord, int64_t np, const int64_t *dh_off, const double *dh_pack,
     int64_t cnt, double max_qd, double d_tol, double *proj) {
@@ -4959,18 +5523,22 @@ static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
     const double *rc = s->env + s->atm[atm_id * 6 + 1];
     const double kx = rc[0], ky = rc[1], kz = rc[2];
     const stream_md_ap_t *ap_all = (const stream_md_ap_t *)s->md_ap;
-    const int32_t *bnds = s->md_atm_lc_bnds + atm_id * 5;
-    if (bnds[0] >= bnds[5])
+    const int32_t *bnds = s->md_atm_lc_bnds + atm_id * _MD_NLC;
+    if (bnds[0] >= bnds[_MD_NLC])
         return;
     const double tol = s->tol;
     const uint8_t *far_base = s->marij_ready
         ? (s->marij_far_at + (int64_t)atm_id * _MARIJ_NBINS * s->marij_ncells) : NULL;
     const int64_t ncells = s->marij_ncells;
-    const double *lc_mq = s->md_lc_max_qk + atm_id * 5;
+    const double *lc_mq = s->md_lc_max_qk + atm_id * _MD_NLC;
+    const double *pp_q = s->os_pp_q, *pp_rad = s->os_pp_rad;
+    const int nlc = s->md_nlc_max;
 
-    int32_t sh_ak[5][64], ap_loc[5][128];
-    int nsh[5] = { 0 };
-    for (int lc = 0; lc <= 4; lc++) {
+    int32_t sh_ak[_MD_NLC][64], ap_loc[_MD_NLC][128];
+    int nsh[_MD_NLC] = { 0 };
+    int32_t acc_off[_MD_NLC];
+    int32_t tot_acc = 0;
+    for (int lc = 0; lc < nlc; lc++) {
         const int32_t ab0 = bnds[lc], ab1 = bnds[lc + 1];
         for (int32_t a = 0; a < ab1 - ab0 && a < 128; a++) {
             const int32_t ak = ap_all[ab0 + a].ak;
@@ -4980,13 +5548,13 @@ static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
             if (found < 0 && nsh[lc] < 64) { found = nsh[lc]; sh_ak[lc][nsh[lc]++] = ak; }
             ap_loc[lc][a] = found;
         }
+        acc_off[lc] = tot_acc;
+        tot_acc += nsh[lc] * _MD_CART_N[lc];
     }
 
-    double acc_sh[5][64 * 15];
+    double acc_buf[4096];
     for (int64_t m = 0; m < cnt; m++) {
-        for (int lc = 0; lc <= 4; lc++)
-            if (nsh[lc] > 0)
-                memset(acc_sh[lc], 0, (size_t)(nsh[lc] * _MARIJ_CART_N[lc]) * sizeof(double));
+        memset(acc_buf, 0, (size_t)tot_acc * sizeof(double));
         for (int64_t r = 0; r < np; r++) {
             const double qd = pord[r].qd;
             if (qd * max_qk < d_tol)
@@ -4996,32 +5564,42 @@ static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
             if (pt > 15)
                 continue;
             const double pq = pord[r].q;
+            const double dmax_r = pq > 0.0 ? (qd / pq) : 0.0;
             const double dxq = pord[r].px - kx, dyq = pord[r].py - ky, dzq = pord[r].pz - kz;
             const double d2q = dxq * dxq + dyq * dyq + dzq * dzq;
+            double dq = -1.0;
             const double pext = pord[r].ext;
             const int32_t patm = pord[r].atm, pbin = pord[r].bin;
-            double s_al[5][128], s_fac[5][128];
-            int32_t s_loc[5][128];
-            int ns[5] = { 0 }, any = 0;
-            for (int lc = 0; lc <= 4; lc++) {
+            double s_al[_MD_NLC][128], s_fac[_MD_NLC][128], s_fas[_MD_NLC][128];
+            double lc_mp[_MD_NLC] = { 0 }, lc_rad[_MD_NLC] = { 0 };
+            int32_t s_loc[_MD_NLC][128];
+            int ns[_MD_NLC] = { 0 }, any = 0;
+            for (int lc = 0; lc < nlc; lc++) {
                 const int32_t ab0 = bnds[lc], ab1 = bnds[lc + 1];
                 if (ab0 >= ab1 || qd * lc_mq[lc] < d_tol || pq * lc_mq[lc] < tol)
                     continue;
                 int n = 0;
+                double mmp = 0.0, mext = 0.0;
                 for (int32_t a = 0; a < ab1 - ab0 && a < 128; a++) {
                     const stream_md_ap_t ap = ap_all[ab0 + a];
                     if (qd * ap.qk < d_tol || pq * ap.qk < tol) continue;
                     if (far_base && ap.bin < _MARIJ_NBINS && pbin < _MARIJ_NBINS
                         && ((far_base[(int64_t)ap.bin * ncells + patm] >> pbin) & 1u))
                         continue;
-                    if (stream_qqr_skip_d2(qd, ap.mp_q, lc, d2q, pext + ap.ext, d_tol))
+                    if (dq < 0.0) dq = sqrt(d2q);
+                    if (stream_qqr_skip_d(qd, ap.mp_q, lc, dq, pext + ap.ext, d_tol))
                         continue;
                     s_al[lc][n] = ap.al;
                     s_fac[lc][n] = ap.fac_md;
+                    s_fas[lc][n] = ap.fac_as;
                     s_loc[lc][n] = ap_loc[lc][a];
+                    if (ap.mp_q > mmp) mmp = ap.mp_q;
+                    if (ap.ext > mext) mext = ap.ext;
                     n++;
                 }
                 ns[lc] = n;
+                lc_mp[lc] = mmp;
+                lc_rad[lc] = mext;
                 any |= n;
             }
             if (!any)
@@ -5031,29 +5609,99 @@ static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
             const int32_t p0 = s->os_p_bnds[ri], p1 = s->os_p_bnds[ri + 1];
             const int64_t npr = (int64_t)(p1 - p0);
             const double *dh_base = dh_pack + dh_off[r] + (m * npr) * nh;
+            int32_t act_p[64];
+            int nact_p = 0;
             for (int32_t p = p0; p < p1; p++) {
+                const double qp = pp_q[p];
+                if (qp * dmax_r * max_qk < d_tol || qp * max_qk < tol)
+                    continue;
+                if (nact_p < 64) act_p[nact_p++] = p;
+                else {
+                    const double *restrict pp = s->os_pp + (int64_t)p * 12;
+                    const double pcx = pp[2] - kx, pcy = pp[3] - ky, pcz = pp[4] - kz;
+                    const double r2 = pcx * pcx + pcy * pcy + pcz * pcz;
+                    const double *restrict dh = dh_base + (int64_t)(p - p0) * nh;
+                    if (ns[0] > 0 || ns[1] > 0)
+                        md_proj_sp_prim(s, le, pp[0], pcx, pcy, pcz, r2, dh, s_al[0], s_fac[0], s_fas[0], s_loc[0], ns[0], 0, s_al[1], s_fac[1], s_fas[1], s_loc[1], ns[1], 0, NULL, acc_buf + acc_off[0], acc_buf + acc_off[1]);
+                    if (ns[2] > 0) {
+                        if (le <= 2) md_proj_d_prim(s, le, pp[0], pcx, pcy, pcz, r2, dh, s_al[2], s_fac[2], s_fas[2], s_loc[2], ns[2], 0, NULL, acc_buf + acc_off[2]);
+                        else md_proj_lc_prim(s, le, 2, pp[0], pcx, pcy, pcz, r2, dh, s_al[2], s_fac[2], s_loc[2], ns[2], acc_buf + acc_off[2]);
+                    }
+                    for (int lc = 3; lc < _MD_NLC; lc++)
+                        if (ns[lc] > 0) md_proj_lc_prim(s, le, lc, pp[0], pcx, pcy, pcz, r2, dh, s_al[lc], s_fac[lc], s_loc[lc], ns[lc], acc_buf + acc_off[lc]);
+                }
+            }
+            for (int idx = 0; idx < nact_p; idx++) {
+                const int32_t p = act_p[idx];
                 const double *restrict pp = s->os_pp + (int64_t)p * 12;
                 const double z = pp[0];
                 const double pcx = pp[2] - kx, pcy = pp[3] - ky, pcz = pp[4] - kz;
                 const double r2 = pcx * pcx + pcy * pcy + pcz * pcz;
                 const double *restrict dh = dh_base + (int64_t)(p - p0) * nh;
-                if (ns[0] > 0 || ns[1] > 0)
+                const double pqd = pp_q[p] * dmax_r, pex = pp_rad[p];
+                int ok_lc[_MD_NLC], k_as[_MD_NLC] = { 0 };
+                int lc_as_max = -1, hi_min = _MD_NLC, hi_max = -1;
+                const int do_as = (z * r2 > _OS_BOYS_TMAX);
+                const double al_cut = do_as ? ((_OS_BOYS_TMAX * z) / (z * r2 - _OS_BOYS_TMAX)) : 1e300;
+                const int hi_start = (le <= 2) ? 3 : 2;
+                for (int lc = 0; lc < nlc; lc++) {
+                    const int n = ns[lc];
+                    if (n == 0 || pqd * lc_mq[lc] < d_tol || stream_qqr_skip_d(pqd, lc_mp[lc], lc, dq, pex + lc_rad[lc], d_tol)) {
+                        ok_lc[lc] = 0;
+                        continue;
+                    }
+                    ok_lc[lc] = 1;
+                    if (do_as && s_al[lc][0] >= al_cut) {
+                        int ka = 0;
+                        while (ka < n && s_al[lc][ka] >= al_cut) ka++;
+                        k_as[lc] = ka;
+                        lc_as_max = lc;
+                        if (lc >= hi_start) {
+                            if (lc < hi_min) hi_min = lc;
+                            hi_max = lc;
+                        }
+                    }
+                }
+                double b_as[14];
+                if (lc_as_max >= 0) {
+                    const int ltot = le + lc_as_max;
+                    const double inv_r = 1.0 / sqrt(r2), inv_r2 = inv_r * inv_r;
+                    double bm = 0.5 * sqrt(_MARIJ_PI) * inv_r / sqrt(z);
+                    b_as[0] = bm;
+                    for (int m = 1; m <= ltot; m++) {
+                        bm *= -(double)(2 * m - 1) * inv_r2;
+                        b_as[m] = bm;
+                    }
+                }
+                const int n0 = ok_lc[0] ? ns[0] : 0, n1 = ok_lc[1] ? ns[1] : 0;
+                if (n0 > 0 || n1 > 0)
                     md_proj_sp_prim(s, le, z, pcx, pcy, pcz, r2, dh,
-                        s_al[0], s_fac[0], s_loc[0], ns[0], s_al[1], s_fac[1], s_loc[1], ns[1], acc_sh[0], acc_sh[1]);
-                for (int lc = 2; lc <= 4; lc++) {
-                    if (ns[lc] > 0)
-                        md_proj_lc_prim(s, le, lc, z, pcx, pcy, pcz, r2, dh, s_al[lc], s_fac[lc], s_loc[lc], ns[lc], acc_sh[lc]);
+                        s_al[0], s_fac[0], s_fas[0], s_loc[0], n0, k_as[0],
+                        s_al[1], s_fac[1], s_fas[1], s_loc[1], n1, k_as[1],
+                        b_as, acc_buf + acc_off[0], acc_buf + acc_off[1]);
+                if (le <= 2 && ok_lc[2])
+                    md_proj_d_prim(s, le, z, pcx, pcy, pcz, r2, dh,
+                        s_al[2], s_fac[2], s_fas[2], s_loc[2], ns[2], k_as[2],
+                        b_as, acc_buf + acc_off[2]);
+                if (hi_max >= hi_start)
+                    md_proj_asym_hi(s, le, hi_min, hi_max, pcx, pcy, pcz, b_as, dh, k_as, s_fas, s_loc, acc_off, acc_buf);
+                for (int lc = hi_start; lc < nlc; lc++) {
+                    if (!ok_lc[lc]) continue;
+                    const int rem = ns[lc] - k_as[lc];
+                    if (rem > 0)
+                        md_proj_lc_prim(s, le, lc, z, pcx, pcy, pcz, r2, dh,
+                            s_al[lc] + k_as[lc], s_fac[lc] + k_as[lc], s_loc[lc] + k_as[lc], rem, acc_buf + acc_off[lc]);
                 }
             }
         }
-        for (int lc = 0; lc <= 4; lc++) {
-            const int nc_c = _MARIJ_CART_N[lc];
+        for (int lc = 0; lc < nlc; lc++) {
+            const int nc_c = _MD_CART_N[lc];
             for (int u = 0; u < nsh[lc]; u++) {
                 const stream_aux_t ax = s->aux[sh_ak[lc][u]];
                 double *restrict outk = proj + m * s->naux + ax.k0;
-                const double *restrict src = acc_sh[lc] + u * nc_c;
+                const double *restrict src = acc_buf + acc_off[lc] + u * nc_c;
                 if (s->os_is_sph && lc >= 2) {
-                    double spk[9];
+                    double spk[13];
                     os_c2s_k_blk(src, lc, 1, spk);
                     for (int64_t c = 0; c < ax.nk; c++) outk[c] += spk[c];
                 } else {
@@ -5063,7 +5711,6 @@ static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
         }
     }
 }
-
 void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double *dens, int64_t cnt, double *proj, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     (void)blas;
@@ -5180,7 +5827,7 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
                     const double qk = ax.qk;
                     if (max_qd * qk < d_tol || s->max_qp * qk < tol)
                         continue;
-                    const int skip_md_pairs = (s->os_a_type[ak] <= 4);
+                    const int skip_md_pairs = (s->os_a_type[ak] < _MD_NLC);
                     const uint8_t *far_c = (s->marij_ready && ax.bin < _MARIJ_NBINS)
                         ? (s->marij_far_at + ((int64_t)ax.atm * _MARIJ_NBINS + ax.bin) * s->marij_ncells) : NULL;
                     memset(acc, 0, (size_t)(cnt * ax.nk) * sizeof(double));
@@ -5284,127 +5931,335 @@ static void stream_acc_hrr_add(const gdft_df_stream *s, uint8_t pt, int32_t p0, 
     }
 }
 
+
 static inline void md_acc_dfg_prim(const gdft_df_stream *s, int le, int lc,
     double z, double pcx, double pcy, double pcz, double r2,
-    const double *restrict s_al, const double *restrict s_fc, const int32_t *restrict s_ak,
+    const double *restrict s_al, const double *restrict s_fc, const int32_t *restrict s_coff,
     int ns, const double *restrict cc_m, double *restrict jh) {
-    const int nh = _MD_OFF[le + 1], nc_c = _MARIJ_CART_N[lc], c_start = _OS_OFF[lc], ltot = le + lc;
+    const int nh = _MD_OFF[le + 1], nc_c = _MD_CART_N[lc], c_start = _OS_OFF[lc], ltot = le + lc;
     const uint16_t *restrict md_add = s->md_add;
     const double *restrict btbl = s->boys_tbl;
+    if (ns == 1) {
+        double rbuf[455], bbuf[14];
+        md_boys_eval_w1(btbl, ltot, z, r2, s_al[0], s_fc[0], bbuf);
+        md_r_eval_w1(s, ltot, lc, pcx, pcy, pcz, bbuf, rbuf);
+        const double *restrict ck = cc_m + s_coff[0];
+        for (int e = 0; e < nh; e++) {
+            const uint16_t *restrict row = md_add + e * 84 + c_start;
+            double sum = ck[0] * rbuf[row[0]];
+            for (int c = 1; c < nc_c; c++) sum += ck[c] * rbuf[row[c]];
+            jh[e] += sum;
+        }
+        return;
+    }
     int k = 0;
     if (ns >= 4) {
         const os_v4_t vpcx = os_v4_set1(pcx), vpcy = os_v4_set1(pcy), vpcz = os_v4_set1(pcz);
-        os_v4_t rbuf[286], bbuf[12], vc[15];
+        os_v4_t rbuf[455], bbuf[14], vc[28], vjh[84];
+        for (int e = 0; e < nh; e++) vjh[e] = os_v4_set1(0.0);
         for (; k + 4 <= ns; k += 4) {
             md_boys_eval_w4(btbl, ltot, z, r2, os_v4_load(s_al + k), os_v4_load(s_fc + k), bbuf);
             md_r_eval_w4(s, ltot, lc, vpcx, vpcy, vpcz, bbuf, rbuf);
-            const double *c0 = cc_m + s_ak[k] * 15, *c1 = cc_m + s_ak[k + 1] * 15;
-            const double *c2 = cc_m + s_ak[k + 2] * 15, *c3 = cc_m + s_ak[k + 3] * 15;
+            const double *c0 = cc_m + s_coff[k], *c1 = cc_m + s_coff[k + 1];
+            const double *c2 = cc_m + s_coff[k + 2], *c3 = cc_m + s_coff[k + 3];
             for (int c = 0; c < nc_c; c++)
                 vc[c] = os_v4_set4(c0[c], c1[c], c2[c], c3[c]);
             for (int e = 0; e < nh; e++) {
-                const uint16_t *restrict row = md_add + e * 35 + c_start;
+                const uint16_t *restrict row = md_add + e * 84 + c_start;
                 os_v4_t vacc = os_v4_mul(vc[0], rbuf[row[0]]);
                 for (int c = 1; c < nc_c; c++)
                     vacc = os_v4_fma(vacc, vc[c], rbuf[row[c]]);
-                jh[e] += os_v4_hsum(vacc);
+                vjh[e] = os_v4_add(vjh[e], vacc);
             }
         }
+        for (int e = 0; e < nh; e++) jh[e] += os_v4_hsum(vjh[e]);
     }
     if (k < ns) {
+        if (ns - k == 1) {
+            double rbuf[455], bbuf[14];
+            md_boys_eval_w1(btbl, ltot, z, r2, s_al[k], s_fc[k], bbuf);
+            md_r_eval_w1(s, ltot, lc, pcx, pcy, pcz, bbuf, rbuf);
+            const double *restrict ck = cc_m + s_coff[k];
+            for (int e = 0; e < nh; e++) {
+                const uint16_t *restrict row = md_add + e * 84 + c_start;
+                double sum = ck[0] * rbuf[row[0]];
+                for (int c = 1; c < nc_c; c++) sum += ck[c] * rbuf[row[c]];
+                jh[e] += sum;
+            }
+            return;
+        }
         const os_v2_t vpcx = os_v2_set1(pcx), vpcy = os_v2_set1(pcy), vpcz = os_v2_set1(pcz);
-        os_v2_t rbuf[286], bbuf[12], vc[15];
+        os_v2_t rbuf[455], bbuf[14], vc[28], vjh[84];
+        for (int e = 0; e < nh; e++) vjh[e] = os_v2_set1(0.0);
         for (; k < ns; k += 2) {
             const int nb = (ns - k >= 2) ? 2 : 1;
             const os_v2_t val = os_v2_set2(s_al[k], nb == 2 ? s_al[k + 1] : s_al[k]);
             const os_v2_t vfc = os_v2_set2(s_fc[k], nb == 2 ? s_fc[k + 1] : 0.0);
             md_boys_eval_w2(btbl, ltot, z, r2, val, vfc, bbuf);
             md_r_eval_w2(s, ltot, lc, vpcx, vpcy, vpcz, bbuf, rbuf);
-            const double *c0 = cc_m + s_ak[k] * 15;
-            const double *c1 = (nb == 2) ? (cc_m + s_ak[k + 1] * 15) : c0;
+            const double *c0 = cc_m + s_coff[k];
+            const double *c1 = (nb == 2) ? (cc_m + s_coff[k + 1]) : c0;
             for (int c = 0; c < nc_c; c++)
                 vc[c] = os_v2_set2(c0[c], nb == 2 ? c1[c] : 0.0);
             for (int e = 0; e < nh; e++) {
-                const uint16_t *restrict row = md_add + e * 35 + c_start;
+                const uint16_t *restrict row = md_add + e * 84 + c_start;
                 os_v2_t vacc = os_v2_mul(vc[0], rbuf[row[0]]);
                 for (int c = 1; c < nc_c; c++)
                     vacc = os_v2_fma(vacc, vc[c], rbuf[row[c]]);
-                jh[e] += os_v2_hsum(vacc);
+                vjh[e] = os_v2_add(vjh[e], vacc);
             }
         }
+        for (int e = 0; e < nh; e++) jh[e] += os_v2_hsum(vjh[e]);
     }
 }
 
+static inline void md_acc_d_prim(const gdft_df_stream *s, int le,
+    double z, double x, double y, double pz, double r2,
+    const double *restrict s_al, const double *restrict s_fc, const double *restrict s_fas,
+    const int32_t *restrict s_coff, int ns, int kas, const double *restrict b_as,
+    const double *restrict cc_m, double *restrict jh) {
+    const double *restrict btbl = s->boys_tbl;
+    const int ltot = le + 2;
+    double bd[6][5] = { { 0 } };
+    if (kas > 0) {
+        double cs[6] = { 0 };
+        for (int k = 0; k < kas; k++) {
+            const double w = s_fas[k];
+            const double *restrict ck = cc_m + s_coff[k];
+            for (int c = 0; c < 6; c++) cs[c] += w * ck[c];
+        }
+        for (int c = 0; c < 6; c++)
+            for (int m = 1; m <= ltot; m++) bd[c][m] = cs[c] * b_as[m];
+    }
+    int k = kas;
+    if (ns - k >= 4) {
+        os_v4_t bbuf[6], vbd[6][5];
+        for (int c = 0; c < 6; c++)
+            for (int m = 1; m <= ltot; m++) vbd[c][m] = os_v4_set1(0.0);
+        for (; k + 4 <= ns; k += 4) {
+            md_boys_eval_w4(btbl, ltot, z, r2, os_v4_load(s_al + k), os_v4_load(s_fc + k), bbuf);
+            const double *c0 = cc_m + s_coff[k], *c1 = cc_m + s_coff[k + 1];
+            const double *c2 = cc_m + s_coff[k + 2], *c3 = cc_m + s_coff[k + 3];
+            for (int c = 0; c < 6; c++) {
+                const os_v4_t vc = os_v4_set4(c0[c], c1[c], c2[c], c3[c]);
+                for (int m = 1; m <= ltot; m++)
+                    vbd[c][m] = os_v4_fma(vbd[c][m], bbuf[m], vc);
+            }
+        }
+        for (int c = 0; c < 6; c++)
+            for (int m = 1; m <= ltot; m++) bd[c][m] += os_v4_hsum(vbd[c][m]);
+    }
+    if (k < ns) {
+        os_v2_t b2[6];
+        for (; k < ns; k += 2) {
+            const int nb = (ns - k >= 2) ? 2 : 1;
+            md_boys_eval_w2(btbl, ltot, z, r2,
+                os_v2_set2(s_al[k], nb == 2 ? s_al[k + 1] : s_al[k]),
+                os_v2_set2(s_fc[k], nb == 2 ? s_fc[k + 1] : 0.0), b2);
+            const double *c0 = cc_m + s_coff[k];
+            const double *c1 = (nb == 2) ? (cc_m + s_coff[k + 1]) : c0;
+            for (int c = 0; c < 6; c++) {
+                const os_v2_t vc = os_v2_set2(c0[c], nb == 2 ? c1[c] : 0.0);
+                for (int m = 1; m <= ltot; m++)
+                    bd[c][m] += os_v2_hsum(os_v2_mul(b2[m], vc));
+            }
+        }
+    }
+    const double x2 = x * x, y2 = y * y, z2 = pz * pz, xy = x * y, xz = x * pz, yz = y * pz;
+    jh[0] += (bd[0][1] + bd[3][1] + bd[5][1])
+           + x2 * bd[0][2] + xy * bd[1][2] + xz * bd[2][2] + y2 * bd[3][2] + yz * bd[4][2] + z2 * bd[5][2];
+    if (le == 0) return;
+    const double s_b3 = x2 * bd[0][3] + xy * bd[1][3] + xz * bd[2][3] + y2 * bd[3][3] + yz * bd[4][3] + z2 * bd[5][3];
+    const double tr2 = bd[0][2] + bd[3][2] + bd[5][2];
+    jh[1] += x * (tr2 + 2.0 * bd[0][2] + s_b3) + y * bd[1][2] + pz * bd[2][2];
+    jh[2] += y * (tr2 + 2.0 * bd[3][2] + s_b3) + x * bd[1][2] + pz * bd[4][2];
+    jh[3] += pz * (tr2 + 2.0 * bd[5][2] + s_b3) + x * bd[2][2] + y * bd[4][2];
+    if (le == 1) return;
+    const double s_b4 = x2 * bd[0][4] + xy * bd[1][4] + xz * bd[2][4] + y2 * bd[3][4] + yz * bd[4][4] + z2 * bd[5][4];
+    jh[4] += tr2 + 2.0 * bd[0][2] + s_b3 + 5.0 * x2 * bd[0][3] + 2.0 * xy * bd[1][3] + 2.0 * xz * bd[2][3] + x2 * (bd[3][3] + bd[5][3] + s_b4);
+    jh[5] += bd[1][2] + 3.0 * xy * (bd[0][3] + bd[3][3]) + (x2 + y2) * bd[1][3] + yz * bd[2][3] + xz * bd[4][3] + xy * (bd[5][3] + s_b4);
+    jh[6] += bd[2][2] + 3.0 * xz * (bd[0][3] + bd[5][3]) + yz * bd[1][3] + (x2 + z2) * bd[2][3] + xz * (bd[3][3] + s_b4) + xy * bd[4][3];
+    jh[7] += tr2 + 2.0 * bd[3][2] + s_b3 + y2 * (bd[0][3] + bd[5][3] + s_b4) + 2.0 * xy * bd[1][3] + 5.0 * y2 * bd[3][3] + 2.0 * yz * bd[4][3];
+    jh[8] += bd[4][2] + yz * (bd[0][3] + s_b4) + xz * bd[1][3] + xy * bd[2][3] + 3.0 * yz * (bd[3][3] + bd[5][3]) + (y2 + z2) * bd[4][3];
+    jh[9] += tr2 + 2.0 * bd[5][2] + s_b3 + z2 * (bd[0][3] + bd[3][3] + s_b4) + 2.0 * xz * bd[2][3] + 2.0 * yz * bd[4][3] + 5.0 * z2 * bd[5][3];
+}
 static inline void md_acc_sp_prim(const gdft_df_stream *s, int le,
     double z, double pcx, double pcy, double pcz, double r2,
-    const double *restrict s0_al, const double *restrict s0_fc, int ns0,
-    const double *restrict s1_al, const double *restrict s1_fc,
-    const double *restrict s1_cx, const double *restrict s1_cy, const double *restrict s1_cz, int ns1,
-    double *restrict jh) {
+    const double *restrict s0_al, const double *restrict s0_fc, const double *restrict s0_fas, int ns0, int kas0,
+    const double *restrict s1_al, const double *restrict s1_fc, const double *restrict s1_fas,
+    const double *restrict s1_cx, const double *restrict s1_cy, const double *restrict s1_cz, int ns1, int kas1,
+    const double *restrict b_as, double *restrict jh) {
     const int nh = _MD_OFF[le + 1];
     const double *restrict btbl = s->boys_tbl;
     const uint16_t *restrict md_add = s->md_add;
     double bs[8] = { 0 }, bpx[8] = { 0 }, bpy[8] = { 0 }, bpz[8] = { 0 };
-    os_v4_t bbuf[12], rbuf[286];
-    int k = 0;
-    for (; k + 4 <= ns0; k += 4) {
-        md_boys_eval_w4(btbl, le, z, r2, os_v4_load(s0_al + k), os_v4_load(s0_fc + k), bbuf);
-        for (int mm = 0; mm <= le; mm++) bs[mm] += os_v4_hsum(bbuf[mm]);
+    if (kas0 > 0) {
+        double s0 = 0.0;
+        for (int k = 0; k < kas0; k++) s0 += s0_fas[k];
+        for (int mm = 0; mm <= le; mm++) bs[mm] = s0 * b_as[mm];
     }
-    if (k < ns0) {
-        os_v2_t b2[12];
-        for (; k < ns0; k += 2) {
-            const int nb = (ns0 - k >= 2) ? 2 : 1;
-            md_boys_eval_w2(btbl, le, z, r2,
-                os_v2_set2(s0_al[k], nb == 2 ? s0_al[k + 1] : s0_al[k]),
-                os_v2_set2(s0_fc[k], nb == 2 ? s0_fc[k + 1] : 0.0), b2);
-            for (int mm = 0; mm <= le; mm++) bs[mm] += os_v2_hsum(b2[mm]);
+    if (kas1 > 0) {
+        double sx = 0.0, sy = 0.0, sz = 0.0;
+        for (int k = 0; k < kas1; k++) {
+            const double w = s1_fas[k];
+            sx += w * s1_cx[k]; sy += w * s1_cy[k]; sz += w * s1_cz[k];
+        }
+        for (int mm = 1; mm <= le + 1; mm++) {
+            const double bm = b_as[mm];
+            bpx[mm] = sx * bm; bpy[mm] = sy * bm; bpz[mm] = sz * bm;
         }
     }
-    k = 0;
-    for (; k + 4 <= ns1; k += 4) {
-        const os_v4_t vcx = os_v4_load(s1_cx + k), vcy = os_v4_load(s1_cy + k), vcz = os_v4_load(s1_cz + k);
-        md_boys_eval_w4(btbl, le + 1, z, r2, os_v4_load(s1_al + k), os_v4_load(s1_fc + k), bbuf);
-        for (int mm = 0; mm <= le + 1; mm++) {
+    os_v4_t bbuf[8];
+    int k0 = kas0, k1 = kas1;
+    if (ns0 - k0 >= 4) {
+        os_v4_t vbs[8];
+        for (int mm = 0; mm <= le; mm++) vbs[mm] = os_v4_set1(0.0);
+        for (; k0 + 4 <= ns0; k0 += 4) {
+            md_boys_eval_w4(btbl, le, z, r2, os_v4_load(s0_al + k0), os_v4_load(s0_fc + k0), bbuf);
+            for (int mm = 0; mm <= le; mm++) vbs[mm] = os_v4_add(vbs[mm], bbuf[mm]);
+        }
+        for (int mm = 0; mm <= le; mm++) bs[mm] += os_v4_hsum(vbs[mm]);
+    }
+    if (ns1 - k1 >= 4) {
+        os_v4_t vx[8], vy[8], vzv[8];
+        for (int mm = 1; mm <= le + 1; mm++) { vx[mm] = os_v4_set1(0.0); vy[mm] = os_v4_set1(0.0); vzv[mm] = os_v4_set1(0.0); }
+        for (; k1 + 4 <= ns1; k1 += 4) {
+            const os_v4_t vcx = os_v4_load(s1_cx + k1), vcy = os_v4_load(s1_cy + k1), vcz = os_v4_load(s1_cz + k1);
+            md_boys_eval_w4(btbl, le + 1, z, r2, os_v4_load(s1_al + k1), os_v4_load(s1_fc + k1), bbuf);
+            for (int mm = 1; mm <= le + 1; mm++) {
+                vx[mm] = os_v4_fma(vx[mm], bbuf[mm], vcx);
+                vy[mm] = os_v4_fma(vy[mm], bbuf[mm], vcy);
+                vzv[mm] = os_v4_fma(vzv[mm], bbuf[mm], vcz);
+            }
+        }
+        for (int mm = 1; mm <= le + 1; mm++) {
+            bpx[mm] += os_v4_hsum(vx[mm]); bpy[mm] += os_v4_hsum(vy[mm]); bpz[mm] += os_v4_hsum(vzv[mm]);
+        }
+    }
+    const int rem0 = ns0 - k0, rem1 = ns1 - k1;
+    if (rem0 > 0 && rem1 > 0 && rem0 + rem1 <= 4) {
+        double al4[4] = { s0_al[k0], s0_al[k0], s1_al[k1], s1_al[k1] };
+        double fc4[4] = { 0.0, 0.0, 0.0, 0.0 };
+        double ms[4] = { 0.0, 0.0, 0.0, 0.0 }, cx4[4] = { 0.0, 0.0, 0.0, 0.0 };
+        double cy4[4] = { 0.0, 0.0, 0.0, 0.0 }, cz4[4] = { 0.0, 0.0, 0.0, 0.0 };
+        for (int i = 0; i < rem0; i++) { al4[i] = s0_al[k0 + i]; fc4[i] = s0_fc[k0 + i]; ms[i] = 1.0; }
+        for (int i = 0; i < rem1; i++) {
+            al4[rem0 + i] = s1_al[k1 + i]; fc4[rem0 + i] = s1_fc[k1 + i];
+            cx4[rem0 + i] = s1_cx[k1 + i]; cy4[rem0 + i] = s1_cy[k1 + i]; cz4[rem0 + i] = s1_cz[k1 + i];
+        }
+        const os_v4_t vms = os_v4_load(ms), vcx = os_v4_load(cx4), vcy = os_v4_load(cy4), vcz = os_v4_load(cz4);
+        md_boys_eval_w4(btbl, le + 1, z, r2, os_v4_load(al4), os_v4_load(fc4), bbuf);
+        for (int mm = 0; mm <= le; mm++) bs[mm] += os_v4_hsum(os_v4_mul(bbuf[mm], vms));
+        for (int mm = 1; mm <= le + 1; mm++) {
             bpx[mm] += os_v4_hsum(os_v4_mul(bbuf[mm], vcx));
             bpy[mm] += os_v4_hsum(os_v4_mul(bbuf[mm], vcy));
             bpz[mm] += os_v4_hsum(os_v4_mul(bbuf[mm], vcz));
         }
+        k0 = ns0; k1 = ns1;
     }
-    if (k < ns1) {
-        os_v2_t b2[12];
-        for (; k < ns1; k += 2) {
-            const int nb = (ns1 - k >= 2) ? 2 : 1;
-            const os_v2_t vcx = os_v2_set2(s1_cx[k], nb == 2 ? s1_cx[k + 1] : 0.0);
-            const os_v2_t vcy = os_v2_set2(s1_cy[k], nb == 2 ? s1_cy[k + 1] : 0.0);
-            const os_v2_t vcz = os_v2_set2(s1_cz[k], nb == 2 ? s1_cz[k + 1] : 0.0);
+    if (k0 < ns0) {
+        os_v2_t b2[8];
+        for (; k0 < ns0; k0 += 2) {
+            const int nb = (ns0 - k0 >= 2) ? 2 : 1;
+            md_boys_eval_w2(btbl, le, z, r2,
+                os_v2_set2(s0_al[k0], nb == 2 ? s0_al[k0 + 1] : s0_al[k0]),
+                os_v2_set2(s0_fc[k0], nb == 2 ? s0_fc[k0 + 1] : 0.0), b2);
+            for (int mm = 0; mm <= le; mm++) bs[mm] += os_v2_hsum(b2[mm]);
+        }
+    }
+    if (k1 < ns1) {
+        os_v2_t b2[8];
+        for (; k1 < ns1; k1 += 2) {
+            const int nb = (ns1 - k1 >= 2) ? 2 : 1;
+            const os_v2_t vcx = os_v2_set2(s1_cx[k1], nb == 2 ? s1_cx[k1 + 1] : 0.0);
+            const os_v2_t vcy = os_v2_set2(s1_cy[k1], nb == 2 ? s1_cy[k1 + 1] : 0.0);
+            const os_v2_t vcz = os_v2_set2(s1_cz[k1], nb == 2 ? s1_cz[k1 + 1] : 0.0);
             md_boys_eval_w2(btbl, le + 1, z, r2,
-                os_v2_set2(s1_al[k], nb == 2 ? s1_al[k + 1] : s1_al[k]),
-                os_v2_set2(s1_fc[k], nb == 2 ? s1_fc[k + 1] : 0.0), b2);
-            for (int mm = 0; mm <= le + 1; mm++) {
+                os_v2_set2(s1_al[k1], nb == 2 ? s1_al[k1 + 1] : s1_al[k1]),
+                os_v2_set2(s1_fc[k1], nb == 2 ? s1_fc[k1 + 1] : 0.0), b2);
+            for (int mm = 1; mm <= le + 1; mm++) {
                 bpx[mm] += os_v2_hsum(os_v2_mul(b2[mm], vcx));
                 bpy[mm] += os_v2_hsum(os_v2_mul(b2[mm], vcy));
                 bpz[mm] += os_v2_hsum(os_v2_mul(b2[mm], vcz));
             }
         }
     }
+    if (le <= 2) {
+        const double p1 = pcx * bpx[1] + pcy * bpy[1] + pcz * bpz[1];
+        jh[0] += bs[0] + p1;
+        if (le == 0) return;
+        const double p2 = pcx * bpx[2] + pcy * bpy[2] + pcz * bpz[2];
+        const double t1 = bs[1] + p2;
+        jh[1] += pcx * t1 + bpx[1];
+        jh[2] += pcy * t1 + bpy[1];
+        jh[3] += pcz * t1 + bpz[1];
+        if (le == 1) return;
+        const double p3 = pcx * bpx[3] + pcy * bpy[3] + pcz * bpz[3];
+        const double t2 = bs[2] + p3;
+        jh[4] += t1 + pcx * (pcx * t2 + 2.0 * bpx[2]);
+        jh[5] += pcx * pcy * t2 + pcy * bpx[2] + pcx * bpy[2];
+        jh[6] += pcx * pcz * t2 + pcz * bpx[2] + pcx * bpz[2];
+        jh[7] += t1 + pcy * (pcy * t2 + 2.0 * bpy[2]);
+        jh[8] += pcy * pcz * t2 + pcz * bpy[2] + pcy * bpz[2];
+        jh[9] += t1 + pcz * (pcz * t2 + 2.0 * bpz[2]);
+        return;
+    }
     if (ns1 > 0) {
         const int l_sp = le + 1;
+        os_v4_t rbuf[120];
         for (int mm = 0; mm <= l_sp; mm++)
             bbuf[mm] = os_v4_set4(bs[mm], bpx[mm], bpy[mm], bpz[mm]);
         md_r_eval_w4(s, l_sp, 0, os_v4_set1(pcx), os_v4_set1(pcy), os_v4_set1(pcz), bbuf, rbuf);
         for (int e = 0; e < nh; e++) {
-            const uint16_t *restrict row = md_add + e * 35;
+            const uint16_t *restrict row = md_add + e * 84;
             jh[e] += os_v4_lane0(rbuf[e]) + os_v4_lane1(rbuf[row[1]])
                    + os_v4_lane2(rbuf[row[2]]) + os_v4_lane3(rbuf[row[3]]);
         }
     } else {
-        os_v2_t b2[12], r2b[84];
+        os_v2_t b2[8], r2b[84];
         for (int mm = 0; mm <= le; mm++)
             b2[mm] = os_v2_set2(bs[mm], 0.0);
         md_r_eval_w2(s, le, 0, os_v2_set1(pcx), os_v2_set1(pcy), os_v2_set1(pcz), b2, r2b);
         for (int e = 0; e < nh; e++)
             jh[e] += os_v2_lane0(r2b[e]);
+    }
+}
+
+static inline void md_acc_asym_hi(const gdft_df_stream *s, int le, int lc_min, int lc_max,
+    double pcx, double pcy, double pcz, const double *restrict b_as,
+    const int k_as[_MD_NLC], double (*restrict sd_fas)[128], int32_t (*restrict sd_coff)[128],
+    const double *restrict cc_m, double *restrict jh) {
+    const int nh = _MD_OFF[le + 1], ltot = le + lc_max;
+    double r_as[455];
+    md_r_eval_w1(s, ltot, lc_min, pcx, pcy, pcz, b_as, r_as);
+    const uint16_t *restrict md_add = s->md_add;
+    for (int lc = lc_min; lc <= lc_max; lc++) {
+        const int ka = k_as[lc];
+        if (ka == 0) continue;
+        const int nc_c = _MD_CART_N[lc], c_start = _OS_OFF[lc];
+        double cas[28];
+        const double *restrict fas = sd_fas[lc - 2];
+        const int32_t *restrict coff = sd_coff[lc - 2];
+        const double w0 = fas[0];
+        const double *restrict ck0 = cc_m + coff[0];
+        for (int c = 0; c < nc_c; c++) cas[c] = w0 * ck0[c];
+        for (int k = 1; k < ka; k++) {
+            const double w = fas[k];
+            const double *restrict ck = cc_m + coff[k];
+            for (int c = 0; c < nc_c; c++) cas[c] += w * ck[c];
+        }
+        if (le == 0) {
+            double sum = cas[0] * r_as[c_start];
+            for (int c = 1; c < nc_c; c++) sum += cas[c] * r_as[c_start + c];
+            jh[0] += sum;
+        } else {
+            for (int e = 0; e < nh; e++) {
+                const uint16_t *restrict row = md_add + e * 84 + c_start;
+                double sum = cas[0] * r_as[row[0]];
+                for (int c = 1; c < nc_c; c++) sum += cas[c] * r_as[row[c]];
+                jh[e] += sum;
+            }
+        }
     }
 }
 
@@ -5424,36 +6279,47 @@ static void stream_md_acc_pair(const gdft_df_stream *s, int64_t r, uint8_t pt,
         ? (s->marij_far + (int64_t)pg.atm * natm) : NULL;
     const int bp_sh = pg.bin * _MARIJ_NBINS;
     const stream_md_ap_t *ap_all = (const stream_md_ap_t *)s->md_ap;
+    const int32_t *c_off = s->md_c_off;
+    const double *pp_q = s->os_pp_q, *pp_rad = s->os_pp_rad;
+    const int nlc = s->md_nlc_max;
 
     for (int64_t m = 0; m < cnt; m++) {
-        const double *cc_m = c_cart_ak + m * s->naxsh * 15;
+        const double *cc_m = c_cart_ak + m * s->md_c_tot;
         for (int32_t pb = p0; pb < p1; pb += 16) {
             const int32_t pe = (pb + 16 < p1) ? (pb + 16) : p1;
             const int32_t npb = pe - pb;
             double jh_blk[16 * 84];
             memset(jh_blk, 0, (size_t)(npb * nh) * sizeof(double));
             for (int64_t atm_id = 0; atm_id < natm; atm_id++) {
-                if (qp * atm_max_qc[atm_id] < d_tol)
+                const double amq = atm_max_qc[atm_id];
+                if (qp * amq < d_tol)
                     continue;
                 const double *rc = s->env + s->atm[atm_id * 6 + 1];
                 const double kx = rc[0], ky = rc[1], kz = rc[2];
                 const double dxq = pg.px - kx, dyq = pg.py - ky, dzq = pg.pz - kz;
                 const double d2q = dxq * dxq + dyq * dyq + dzq * dzq;
+                double dq = -1.0;
                 const uint64_t fmask = far_row ? far_row[atm_id] : 0ULL;
-                const int32_t *bnds = s->md_atm_lc_bnds + atm_id * 5;
-                const double *lmq = lc_max_qc + atm_id * 5;
+                const int32_t *bnds = s->md_atm_lc_bnds + atm_id * _MD_NLC;
+                const double *lmq = lc_max_qc + atm_id * _MD_NLC;
 
-                double s0_al[128], s0_fc[128];
-                double s1_al[128], s1_fc[128], s1_cx[128], s1_cy[128], s1_cz[128];
+                double s0_al[128], s0_fc[128], s0_fas[128];
+                double s1_al[128], s1_fc[128], s1_fas[128], s1_cx[128], s1_cy[128], s1_cz[128];
+                double lc_mp[_MD_NLC] = { 0 }, lc_rad[_MD_NLC] = { 0 };
                 int ns0 = 0, ns1 = 0;
                 if (bnds[0] < bnds[1] && qp * lmq[0] >= d_tol) {
                     for (int32_t a = bnds[0]; a < bnds[1] && ns0 < 128; a++) {
                         const stream_md_ap_t ap = ap_all[a];
                         if (qp * ak_qc[ap.ak] < d_tol || qp * ap.qk < tol) continue;
                         if (far_row && ap.bin < _MARIJ_NBINS && ((fmask >> (bp_sh + ap.bin)) & 1ULL)) continue;
-                        if (stream_qqr_skip_d2(qp, ak_mpc[ap.ak], 0, d2q, pg.ext + ap.ext, d_tol)) continue;
+                        if (dq < 0.0) dq = sqrt(d2q);
+                        if (stream_qqr_skip_d(qp, ak_mpc[ap.ak], 0, dq, pg.ext + ap.ext, d_tol)) continue;
+                        const double c0v = cc_m[c_off[ap.ak]];
                         s0_al[ns0] = ap.al;
-                        s0_fc[ns0] = ap.fac_md * cc_m[ap.ak * 15];
+                        s0_fc[ns0] = ap.fac_md * c0v;
+                        s0_fas[ns0] = ap.fac_as * c0v;
+                        if (ak_mpc[ap.ak] > lc_mp[0]) lc_mp[0] = ak_mpc[ap.ak];
+                        if (ap.ext > lc_rad[0]) lc_rad[0] = ap.ext;
                         ns0++;
                     }
                 }
@@ -5462,45 +6328,116 @@ static void stream_md_acc_pair(const gdft_df_stream *s, int64_t r, uint8_t pt,
                         const stream_md_ap_t ap = ap_all[a];
                         if (qp * ak_qc[ap.ak] < d_tol || qp * ap.qk < tol) continue;
                         if (far_row && ap.bin < _MARIJ_NBINS && ((fmask >> (bp_sh + ap.bin)) & 1ULL)) continue;
-                        if (stream_qqr_skip_d2(qp, ak_mpc[ap.ak], 1, d2q, pg.ext + ap.ext, d_tol)) continue;
-                        const double *cc = cc_m + ap.ak * 15;
-                        s1_al[ns1] = ap.al; s1_fc[ns1] = ap.fac_md;
+                        if (dq < 0.0) dq = sqrt(d2q);
+                        if (stream_qqr_skip_d(qp, ak_mpc[ap.ak], 1, dq, pg.ext + ap.ext, d_tol)) continue;
+                        const double *cc = cc_m + c_off[ap.ak];
+                        s1_al[ns1] = ap.al; s1_fc[ns1] = ap.fac_md; s1_fas[ns1] = ap.fac_as;
                         s1_cx[ns1] = cc[0]; s1_cy[ns1] = cc[1]; s1_cz[ns1] = cc[2];
+                        if (ak_mpc[ap.ak] > lc_mp[1]) lc_mp[1] = ak_mpc[ap.ak];
+                        if (ap.ext > lc_rad[1]) lc_rad[1] = ap.ext;
                         ns1++;
                     }
                 }
-                double sd_al[3][128], sd_fc[3][128];
-                int32_t sd_ak[3][128];
-                int nsd[3] = { 0 }, any = ns0 | ns1;
-                for (int lc = 2; lc <= 4; lc++) {
+                double sd_al[_MD_NLC - 2][128], sd_fc[_MD_NLC - 2][128], sd_fas[_MD_NLC - 2][128];
+                int32_t sd_coff[_MD_NLC - 2][128];
+                int nsd[_MD_NLC - 2] = { 0 }, any = ns0 | ns1;
+                for (int lc = 2; lc < nlc; lc++) {
                     if (bnds[lc] >= bnds[lc + 1] || qp * lmq[lc] < d_tol) continue;
                     int n = 0;
+                    double mmp = 0.0, mext = 0.0;
                     for (int32_t a = bnds[lc]; a < bnds[lc + 1] && n < 128; a++) {
                         const stream_md_ap_t ap = ap_all[a];
                         if (qp * ak_qc[ap.ak] < d_tol || qp * ap.qk < tol) continue;
                         if (far_row && ap.bin < _MARIJ_NBINS && ((fmask >> (bp_sh + ap.bin)) & 1ULL)) continue;
-                        if (stream_qqr_skip_d2(qp, ak_mpc[ap.ak], lc, d2q, pg.ext + ap.ext, d_tol)) continue;
+                        if (dq < 0.0) dq = sqrt(d2q);
+                        if (stream_qqr_skip_d(qp, ak_mpc[ap.ak], lc, dq, pg.ext + ap.ext, d_tol)) continue;
                         sd_al[lc - 2][n] = ap.al;
                         sd_fc[lc - 2][n] = ap.fac_md;
-                        sd_ak[lc - 2][n] = ap.ak;
+                        sd_fas[lc - 2][n] = ap.fac_as;
+                        sd_coff[lc - 2][n] = c_off[ap.ak];
+                        if (ak_mpc[ap.ak] > mmp) mmp = ak_mpc[ap.ak];
+                        if (ap.ext > mext) mext = ap.ext;
                         n++;
                     }
                     nsd[lc - 2] = n;
+                    lc_mp[lc] = mmp;
+                    lc_rad[lc] = mext;
                     any |= n;
                 }
                 if (!any)
                     continue;
-                for (int32_t p = pb; p < pe; p++) {
+                int32_t act_p[16];
+                int nact_p = 0;
+                for (int32_t p = pb; p < pe; p++)
+                    if (pp_q[p] * amq >= d_tol) act_p[nact_p++] = p;
+                if (nact_p == 0)
+                    continue;
+                for (int idx = 0; idx < nact_p; idx++) {
+                    const int32_t p = act_p[idx];
                     const double *restrict pp = s->os_pp + (int64_t)p * 12;
                     const double z = pp[0];
                     const double pcx = pp[2] - kx, pcy = pp[3] - ky, pcz = pp[4] - kz;
                     const double r2 = pcx * pcx + pcy * pcy + pcz * pcz;
                     double *restrict jh = jh_blk + (int64_t)(p - pb) * nh;
-                    if (ns0 > 0 || ns1 > 0)
-                        md_acc_sp_prim(s, le, z, pcx, pcy, pcz, r2, s0_al, s0_fc, ns0, s1_al, s1_fc, s1_cx, s1_cy, s1_cz, ns1, jh);
-                    for (int lc = 2; lc <= 4; lc++) {
-                        if (nsd[lc - 2] > 0)
-                            md_acc_dfg_prim(s, le, lc, z, pcx, pcy, pcz, r2, sd_al[lc - 2], sd_fc[lc - 2], sd_ak[lc - 2], nsd[lc - 2], cc_m, jh);
+                    const double pqv = pp_q[p], pex = pp_rad[p];
+                    int ok_lc[_MD_NLC], k_as[_MD_NLC] = { 0 };
+                    int lc_as_max = -1, hi_min = _MD_NLC, hi_max = -1;
+                    const int do_as = (z * r2 > _OS_BOYS_TMAX);
+                    const double al_cut = do_as ? ((_OS_BOYS_TMAX * z) / (z * r2 - _OS_BOYS_TMAX)) : 1e300;
+                    const int hi_start = (le <= 2) ? 3 : 2;
+                    ok_lc[0] = (ns0 > 0 && pqv * lmq[0] >= d_tol && !stream_qqr_skip_d(pqv, lc_mp[0], 0, dq, pex + lc_rad[0], d_tol));
+                    if (ok_lc[0] && do_as && s0_al[0] >= al_cut) {
+                        int ka = 0; while (ka < ns0 && s0_al[ka] >= al_cut) ka++;
+                        k_as[0] = ka; lc_as_max = 0;
+                    }
+                    ok_lc[1] = (ns1 > 0 && pqv * lmq[1] >= d_tol && !stream_qqr_skip_d(pqv, lc_mp[1], 1, dq, pex + lc_rad[1], d_tol));
+                    if (ok_lc[1] && do_as && s1_al[0] >= al_cut) {
+                        int ka = 0; while (ka < ns1 && s1_al[ka] >= al_cut) ka++;
+                        k_as[1] = ka; lc_as_max = 1;
+                    }
+                    for (int lc = 2; lc < nlc; lc++) {
+                        const int n = nsd[lc - 2];
+                        if (n == 0 || pqv * lmq[lc] < d_tol || stream_qqr_skip_d(pqv, lc_mp[lc], lc, dq, pex + lc_rad[lc], d_tol)) {
+                            ok_lc[lc] = 0;
+                            continue;
+                        }
+                        ok_lc[lc] = 1;
+                        if (do_as && sd_al[lc - 2][0] >= al_cut) {
+                            int ka = 0; while (ka < n && sd_al[lc - 2][ka] >= al_cut) ka++;
+                            k_as[lc] = ka; lc_as_max = lc;
+                            if (lc >= hi_start) {
+                                if (lc < hi_min) hi_min = lc;
+                                hi_max = lc;
+                            }
+                        }
+                    }
+                    double b_as[14];
+                    if (lc_as_max >= 0) {
+                        const int ltot = le + lc_as_max;
+                        const double inv_r = 1.0 / sqrt(r2), inv_r2 = inv_r * inv_r;
+                        double bm = 0.5 * sqrt(_MARIJ_PI) * inv_r / sqrt(z);
+                        b_as[0] = bm;
+                        for (int m = 1; m <= ltot; m++) {
+                            bm *= -(double)(2 * m - 1) * inv_r2;
+                            b_as[m] = bm;
+                        }
+                    }
+                    const int n0 = ok_lc[0] ? ns0 : 0, n1 = ok_lc[1] ? ns1 : 0;
+                    if (n0 > 0 || n1 > 0)
+                        md_acc_sp_prim(s, le, z, pcx, pcy, pcz, r2,
+                            s0_al, s0_fc, s0_fas, n0, k_as[0],
+                            s1_al, s1_fc, s1_fas, s1_cx, s1_cy, s1_cz, n1, k_as[1], b_as, jh);
+                    if (le <= 2 && ok_lc[2])
+                        md_acc_d_prim(s, le, z, pcx, pcy, pcz, r2,
+                            sd_al[0], sd_fc[0], sd_fas[0], sd_coff[0], nsd[0], k_as[2], b_as, cc_m, jh);
+                    if (hi_max >= hi_start)
+                        md_acc_asym_hi(s, le, hi_min, hi_max, pcx, pcy, pcz, b_as, k_as, sd_fas, sd_coff, cc_m, jh);
+                    for (int lc = hi_start; lc < nlc; lc++) {
+                        if (!ok_lc[lc]) continue;
+                        const int rem = nsd[lc - 2] - k_as[lc];
+                        if (rem > 0)
+                            md_acc_dfg_prim(s, le, lc, z, pcx, pcy, pcz, r2,
+                                sd_al[lc - 2] + k_as[lc], sd_fc[lc - 2] + k_as[lc], sd_coff[lc - 2] + k_as[lc], rem, cc_m, jh);
                     }
                 }
             }
@@ -5512,7 +6449,6 @@ static void stream_md_acc_pair(const gdft_df_stream *s, int64_t r, uint8_t pt,
         }
     }
 }
-
 void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double *proj, int64_t cnt, double *coul, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     (void)blas;
@@ -5538,11 +6474,15 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
     double *ak_qc = gdft_take((size_t)(naxsh > 0 ? naxsh : 1) * sizeof(double));
     double *ak_mpc = gdft_take((size_t)(naxsh > 0 ? naxsh : 1) * sizeof(double));
     double *atm_max_qc = gdft_take((size_t)(natm > 0 ? natm : 1) * sizeof(double));
-    double *lc_max_qc = gdft_take((size_t)(natm * 5 > 0 ? natm * 5 : 1) * sizeof(double));
+    double *lc_max_qc = gdft_take((size_t)(natm * _MD_NLC > 0 ? natm * _MD_NLC : 1) * sizeof(double));
+    if (!aord || !ak_qc || !ak_mpc || !atm_max_qc || !lc_max_qc) {
+        gdft_arena_free(mk);
+        return;
+    }
     memset(ak_qc, 0, (size_t)(naxsh > 0 ? naxsh : 1) * sizeof(double));
     memset(ak_mpc, 0, (size_t)(naxsh > 0 ? naxsh : 1) * sizeof(double));
     memset(atm_max_qc, 0, (size_t)(natm > 0 ? natm : 1) * sizeof(double));
-    memset(lc_max_qc, 0, (size_t)(natm * 5 > 0 ? natm * 5 : 1) * sizeof(double));
+    memset(lc_max_qc, 0, (size_t)(natm * _MD_NLC > 0 ? natm * _MD_NLC : 1) * sizeof(double));
 
     int64_t na = 0;
     for (int64_t ak = 0; ak < naxsh; ak++) {
@@ -5558,10 +6498,10 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
         const double qc = ax.qk * cmax;
         ak_qc[ak] = qc;
         ak_mpc[ak] = ax.mp_q * cmax;
-        if (s->os_ready && s->os_a_type[ak] <= 4) {
+        if (s->os_ready && s->os_a_type[ak] < _MD_NLC) {
             const int32_t at = s->os_a_type[ak];
             if (qc > atm_max_qc[ax.atm]) atm_max_qc[ax.atm] = qc;
-            if (qc > lc_max_qc[ax.atm * 5 + at]) lc_max_qc[ax.atm * 5 + at] = qc;
+            if (qc > lc_max_qc[ax.atm * _MD_NLC + at]) lc_max_qc[ax.atm * _MD_NLC + at] = qc;
         }
         if (cmax > 0.0 && max_qp * qc >= d_tol && max_qp * ax.qk >= tol) {
             aord[na++] = (stream_acc_aux_t) {
@@ -5577,12 +6517,18 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
 
     double *c_cart_ak = NULL;
     if (s->os_ready && na > 0) {
-        c_cart_ak = gdft_take((size_t)(cnt * naxsh * 15) * sizeof(double));
+        const int64_t ctot = s->md_c_tot > 0 ? s->md_c_tot : 1;
+        c_cart_ak = gdft_take((size_t)(cnt * ctot) * sizeof(double));
+        if (!c_cart_ak) {
+            gdft_arena_free(mk);
+            return;
+        }
         for (int64_t ak = 0; ak < naxsh; ak++) {
             const uint8_t at = s->os_a_type[ak];
-            if (at > 4) continue;
+            if (at >= _MD_NLC) continue;
+            const int32_t coff = s->md_c_off[ak];
             for (int64_t m = 0; m < cnt; m++)
-                os_s2c_k(proj + m * naux + s->aux[ak].k0, (int)at, s->os_is_sph, c_cart_ak + (m * naxsh + ak) * 15);
+                os_s2c_k(proj + m * naux + s->aux[ak].k0, (int)at, s->os_is_sph, c_cart_ak + m * ctot + coff);
         }
     }
 
