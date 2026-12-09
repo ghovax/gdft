@@ -63,8 +63,8 @@ static void df_store_rc_release(df_store_rc_t *rc, double *fallback, gdft_metfac
  * Packed J-only tensors above _DF_PACK_INCORE_BUDGET stream on the fly (pack == 2) with O(N_aux + N_pairs) memory. */
 enum {
     _DF_CACHE_SLOTS = 8,
-    _DF_CACHE_BUDGET = 512u << 20,
-    _DF_CACHE_MAX_ENTRY = 256u << 20
+    _DF_CACHE_BUDGET = 256u << 20,
+    _DF_CACHE_MAX_ENTRY = 128u << 20
 };
 static const size_t _DF_PACK_INCORE_BUDGET = (size_t)2048u << 20;
 typedef struct {
@@ -364,9 +364,12 @@ int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m
     const gdft_cint *ci = job->ci;
     const double hyb_x = (double)nset * hyb_lr;
     const int nthreads = job->nthreads;
-    double *zero_d = calloc((size_t)(m->nao * m->nao), sizeof(double));
-    if (!zero_d)
+    const gdft_mark amark = gdft_arena_mark();
+    double *zero_d = gdft_take_zeros((size_t)(m->nao * m->nao) * sizeof(double));
+    if (!zero_d) {
+        gdft_arena_free(amark);
         return -1;
+    }
     void *opt = NULL;
     ci->opt_iperi3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
@@ -376,14 +379,20 @@ int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m
         &d->mf, d->pack, d->offs, m->nbas, schwarz, zero_d, occ, no, nset, hyb_x, gtol,
         (int *)m->atm, m->natm, d->bas, d->nsh, d->env, grad, nthreads);
     ci->opt_del(&opt);
-    free(zero_d);
+    gdft_arena_free(amark);
     return bad;
 }
 
 void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
     const double *store, const double *C, double *bpq) {
+    if (nfit <= 0 || n <= 0 || m <= 0)
+        return;
     const gdft_mark amark = gdft_arena_mark();
     double *ca = gdft_take((size_t)(n * m) * sizeof(double));
+    if (!ca) {
+        gdft_arena_free(amark);
+        return;
+    }
     for (int64_t mu = 0; mu < n; mu++)
         for (int64_t p = 0; p < m; p++)
             ca[mu * m + p] = C[mu * nmo + core + p];
@@ -396,14 +405,28 @@ void gdft_df_bpq(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int6
     const int saved = (par_thr > 1 && nfit >= 4 && bl->set_threads && bl->get_threads) ? bl->get_threads() : 0;
     if (saved > 0)
         bl->set_threads(1);
+    const size_t per_p = (size_t)(n * m) * sizeof(double);
+    const size_t pb_cap = (size_t)8 << 20;
+    int64_t pb = (per_p > 0 && per_p < pb_cap) ? (int64_t)(pb_cap / per_p) : 1;
+    if (pb > 16)
+        pb = 16;
+    if (pb < 1)
+        pb = 1;
+    if (pb > nfit)
+        pb = nfit;
+    const int64_t nn = n * n, mm = m * m;
 #pragma omp parallel num_threads(par_thr) if (par_thr > 1 && nfit >= 4)
     {
         const gdft_mark tmark = gdft_arena_mark();
-        double *tmp = gdft_take((size_t)(n * m) * sizeof(double));
+        double *tmp = gdft_take((size_t)(pb * n * m) * sizeof(double));
 #pragma omp for schedule(static)
-        for (int64_t P = 0; P < nfit; P++) {
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, store + P * n * n, n, ca, m, 0.0, tmp, m);
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, ca, m, tmp, m, 0.0, bpq + P * m * m, m);
+        for (int64_t p0 = 0; p0 < nfit; p0 += pb) {
+            if (!tmp)
+                continue;
+            const int64_t pn = (nfit - p0) < pb ? (nfit - p0) : pb;
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * n, m, n, 1.0, store + p0 * nn, n, ca, m, 0.0, tmp, m);
+            for (int64_t q = 0; q < pn; q++)
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, ca, m, tmp + q * n * m, m, 0.0, bpq + (p0 + q) * mm, m);
         }
         gdft_arena_free(tmark);
     }
