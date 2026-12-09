@@ -5201,6 +5201,26 @@ def calc_grad_pople_3df3pd_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, 
 
 
 @register_calc(
+    "grad_pople_3df3pd_cart_pbe",
+    category="grad",
+    tags=("basis_stress", "cart"),
+    applies=lambda m: (
+        m.spin == 0
+        and m.natm <= 4
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and _spec_elems(m) <= _POPLE_ELEMS
+    ),
+    cost_rank=42,
+)
+def calc_grad_pople_3df3pd_cart_pbe(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Cartesian 6d/10f 6-311++G(3df,3pd) PBE SCF and analytic nuclear gradient."""
+    return _basis_grad_pbe(spec, basis="6-311++g(3df,3pd)", cart=True)
+
+
+@register_calc(
     "grad_def2_qzvp_pbe",
     category="grad",
     tags=("basis_stress", "high_l"),
@@ -5363,6 +5383,63 @@ def calc_grad_ecp_cep31g_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, An
 def calc_grad_ecp_shc_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """SHC effective core potential PBE SCF and analytic nuclear gradient."""
     return _basis_grad_pbe(spec, basis="shc", ecp="shc")
+
+
+_ECP_5D_ELEMS = frozenset(("Au", "Pt", "W"))
+
+
+def _genecp_5d_mol(spec: MoleculeSpec) -> gdft.Mole:
+    """Build a 5d transition-metal Mole with per-element GenECP SDD + def2-SVP."""
+    metals = sorted(_spec_elems(spec) & _ECP_5D_ELEMS)
+    basis_dict: dict[str, str] = {el: "sdd" for el in metals}
+    basis_dict["default"] = "def2-svp"
+    ecp_dict: dict[str, str] = {el: "sdd" for el in metals}
+    return gdft.M(
+        atom=spec.atoms,
+        basis=basis_dict,
+        ecp=ecp_dict,
+        charge=spec.charge,
+        spin=spec.spin,
+        unit="Angstrom",
+    )
+
+
+@register_calc(
+    "grad_genecp_5d_pbe",
+    category="grad",
+    tags=("ecp_stress", "genecp", "5d"),
+    applies=lambda m: "ecp_5d" in m.tags,
+    cost_rank=32,
+)
+def calc_grad_genecp_5d_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """5d transition-metal GenECP (SDD metal, def2-SVP ligands) PBE SCF and gradient."""
+    mol_g = _genecp_5d_mol(spec)
+    mf = _make_mf(mol_g, "pbe").run()
+    grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+        "grad_norm": float(np.linalg.norm(grad)),
+    }
+
+
+@register_calc(
+    "sp_genecp_5d_b3lyp",
+    category="scf",
+    tags=("ecp_stress", "genecp", "5d"),
+    applies=lambda m: "ecp_5d" in m.tags,
+    cost_rank=34,
+)
+def calc_sp_genecp_5d_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """5d transition-metal GenECP (SDD metal, def2-SVP ligands) B3LYP single point."""
+    mol_g = _genecp_5d_mol(spec)
+    mf = _make_mf(mol_g, "b3lyp").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
 
 
 @register_calc(

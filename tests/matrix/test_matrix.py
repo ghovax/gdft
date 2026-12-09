@@ -716,9 +716,9 @@ def test_scale_tiers_matrix() -> None:
 
     inter = [m for m in MOLECULES if "intermediate_scale" in m.tags]
     front = [m for m in MOLECULES if "frontier_scale" in m.tags]
-    assert len(MOLECULES) >= 114
-    assert len(CALCULATIONS) >= 165
-    assert len(inter) >= 10
+    assert len(MOLECULES) >= 121
+    assert len(CALCULATIONS) >= 168
+    assert len(inter) >= 14
     assert len(front) >= 4
     assert all(60 <= m.natm <= 350 for m in inter)
     assert all(m.natm >= 500 for m in front)
@@ -750,3 +750,35 @@ def test_scale_tiers_matrix() -> None:
     res = run_cell("h2o", "td_hess_b3lyp", basis_override="sto-3g")
     assert res.status == "ok", f"h2o/td_hess_b3lyp failed: {res.error}"
     assert res.energy_ha is not None
+
+
+def test_5d_genecp_cart_3df3pd_matrix() -> None:
+    """Verify 5d GenECP workflows, Cartesian 6d/10f 3df3pd, and expanded intermediate tier."""
+    mol_names = {m.name for m in MOLECULES}
+    calc_names = {c.name for c in CALCULATIONS}
+    for mname in (
+        "au_cl_co",
+        "pt_cl2_nh3_2",
+        "w_co6",
+        "hexabenzocoronene",
+        "ru_bpy3_2p",
+        "fe4s4_cys4",
+        "cyclodextrin_alpha",
+    ):
+        assert mname in mol_names, f"missing molecule: {mname}"
+    for cname in (
+        "grad_genecp_5d_pbe",
+        "sp_genecp_5d_b3lyp",
+        "grad_pople_3df3pd_cart_pbe",
+    ):
+        assert cname in calc_names, f"missing calculation: {cname}"
+
+    for mname, cname in (
+        ("au_cl_co", "grad_genecp_5d_pbe"),
+        ("au_cl_co", "sp_genecp_5d_b3lyp"),
+        ("h2o", "grad_pople_3df3pd_cart_pbe"),
+    ):
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.energy_ha is not None
+        assert res.peak_rss_mb > 0.0

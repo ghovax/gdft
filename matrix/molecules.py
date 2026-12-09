@@ -375,6 +375,200 @@ def _build_alkane(n_c: int) -> str:
     return _fmt_xyz(out)
 
 
+def _build_hexabenzocoronene() -> str:
+    """Build planar D6h peri-hexabenzocoronene nanographene C42H18 (60 atoms)."""
+    a = 1.42
+    a1x, a1y = math.sqrt(3.0) * a, 0.0
+    a2x, a2y = 0.5 * math.sqrt(3.0) * a, 1.5 * a
+    centers = (
+        (0, 0),
+        (1, 0),
+        (-1, 0),
+        (0, 1),
+        (0, -1),
+        (1, -1),
+        (-1, 1),
+        (1, 1),
+        (-1, -1),
+        (2, -1),
+        (-2, 1),
+        (1, -2),
+        (-1, 2),
+    )
+    pts: list[tuple[float, float]] = []
+    for m, n in centers:
+        cx = m * a1x + n * a2x
+        cy = m * a1y + n * a2y
+        for k in range(6):
+            th = math.radians(30.0 + 60.0 * k)
+            px = round(cx + a * math.cos(th), 4)
+            py = round(cy + a * math.sin(th), 4)
+            if all(math.hypot(px - qx, py - qy) > 0.2 for qx, qy in pts):
+                pts.append((px, py))
+    atoms: list[tuple[str, float, float, float]] = [("C", x, y, 0.0) for x, y in pts]
+    for i, (xi, yi) in enumerate(pts):
+        nbrs = [
+            j
+            for j, (xj, yj) in enumerate(pts)
+            if j != i and math.hypot(xj - xi, yj - yi) < 1.6
+        ]
+        if len(nbrs) == 2:
+            x0, y0 = pts[nbrs[0]]
+            x1, y1 = pts[nbrs[1]]
+            vx = 2.0 * xi - x0 - x1
+            vy = 2.0 * yi - y0 - y1
+            vn = math.hypot(vx, vy)
+            atoms.append(("H", xi + 1.09 * vx / vn, yi + 1.09 * vy / vn, 0.0))
+    return _fmt_xyz(atoms)
+
+
+def _build_ru_bpy3() -> str:
+    """Build D3 octahedral [Ru(bpy)3]^2+ photoredox complex (61 atoms)."""
+
+    def _half_bpy(sign: float) -> list[tuple[str, float, float, float]]:
+        nx, ny = 1.590, sign * 1.310
+        cx2, cy2 = 2.825, sign * 0.740
+        ux, uy = cx2 - nx, cy2 - ny
+        un = math.hypot(ux, uy)
+        ux, uy = ux / un, uy / un
+        ox, oy = -uy * sign, ux * sign
+        r = 1.385
+        ctrx = 0.5 * (nx + cx2) + 0.5 * math.sqrt(3.0) * r * ox
+        ctry = 0.5 * (ny + cy2) + 0.5 * math.sqrt(3.0) * r * oy
+        vnx, vny = nx - ctrx, ny - ctry
+        vcx, vcy = cx2 - ctrx, cy2 - ctry
+        step = math.radians(60.0) * (1.0 if (vnx * vcy - vny * vcx) > 0.0 else -1.0)
+        vs: list[tuple[float, float]] = []
+        for k in range(6):
+            ca, sa = math.cos(k * step), math.sin(k * step)
+            vs.append((ctrx + ca * vnx - sa * vny, ctry + sa * vnx + ca * vny))
+        res: list[tuple[str, float, float, float]] = [
+            ("N", vs[0][0], vs[0][1], 0.0),
+            ("C", vs[1][0], vs[1][1], 0.0),
+            ("C", vs[2][0], vs[2][1], 0.0),
+            ("C", vs[3][0], vs[3][1], 0.0),
+            ("C", vs[4][0], vs[4][1], 0.0),
+            ("C", vs[5][0], vs[5][1], 0.0),
+        ]
+        for k in (2, 3, 4, 5):
+            dx, dy = vs[k][0] - ctrx, vs[k][1] - ctry
+            dn = math.hypot(dx, dy)
+            res.append(("H", vs[k][0] + 1.09 * dx / dn, vs[k][1] + 1.09 * dy / dn, 0.0))
+        return res
+
+    lig = _half_bpy(1.0) + _half_bpy(-1.0)
+    s2 = 1.0 / math.sqrt(2.0)
+    frames = (
+        ((s2, s2, 0.0), (-s2, s2, 0.0)),
+        ((-s2, 0.0, s2), (s2, 0.0, s2)),
+        ((0.0, -s2, -s2), (0.0, s2, -s2)),
+    )
+    atoms: list[tuple[str, float, float, float]] = [("Ru", 0.0, 0.0, 0.0)]
+    for ex, ey in frames:
+        ez = (
+            ex[1] * ey[2] - ex[2] * ey[1],
+            ex[2] * ey[0] - ex[0] * ey[2],
+            ex[0] * ey[1] - ex[1] * ey[0],
+        )
+        for el, lx, ly, lz in lig:
+            atoms.append(
+                (
+                    el,
+                    lx * ex[0] + ly * ey[0] + lz * ez[0],
+                    lx * ex[1] + ly * ey[1] + lz * ez[1],
+                    lx * ex[2] + ly * ey[2] + lz * ez[2],
+                )
+            )
+    return _fmt_xyz(atoms)
+
+
+def _build_fe4s4_cys4() -> str:
+    """Build Td [Fe4S4(Cys)4]^2- iron-sulfur cubane bioinorganic cluster (60 atoms)."""
+    a, b = 0.96, 1.32
+    fe_dirs = ((1.0, 1.0, 1.0), (1.0, -1.0, -1.0), (-1.0, 1.0, -1.0), (-1.0, -1.0, 1.0))
+    atoms: list[tuple[str, float, float, float]] = []
+    for dx, dy, dz in fe_dirs:
+        atoms.append(("Fe", a * dx, a * dy, a * dz))
+    for dx, dy, dz in fe_dirs:
+        atoms.append(("S", -b * dx, -b * dy, -b * dz))
+    loc = (
+        ("S", 0.00, 0.00, 2.28),
+        ("C", 1.48, 0.00, 3.34),
+        ("H", 2.05, 0.89, 3.08),
+        ("H", 2.05, -0.89, 3.08),
+        ("C", 1.48, 0.00, 4.87),
+        ("H", 1.48, -1.03, 5.22),
+        ("N", 2.73, 0.65, 5.36),
+        ("H", 2.75, 0.65, 6.38),
+        ("H", 3.55, 0.12, 5.05),
+        ("C", 0.26, 0.76, 5.40),
+        ("O", -0.82, 0.20, 5.42),
+        ("O", 0.42, 2.05, 5.82),
+        ("H", -0.45, 2.45, 6.12),
+    )
+    inv_s3 = 1.0 / math.sqrt(3.0)
+    for dx, dy, dz in fe_dirs:
+        ez = (dx * inv_s3, dy * inv_s3, dz * inv_s3)
+        rx, ry, rz = (1.0, 0.0, 0.0) if abs(ez[0]) < 0.8 else (0.0, 1.0, 0.0)
+        ex0 = (
+            ez[1] * rz - ez[2] * ry,
+            ez[2] * rx - ez[0] * rz,
+            ez[0] * ry - ez[1] * rx,
+        )
+        en = math.sqrt(ex0[0] ** 2 + ex0[1] ** 2 + ex0[2] ** 2)
+        ex = (ex0[0] / en, ex0[1] / en, ex0[2] / en)
+        ey = (
+            ez[1] * ex[2] - ez[2] * ex[1],
+            ez[2] * ex[0] - ez[0] * ex[2],
+            ez[0] * ex[1] - ez[1] * ex[0],
+        )
+        fx, fy, fz = a * dx, a * dy, a * dz
+        for el, lx, ly, lz in loc:
+            atoms.append(
+                (
+                    el,
+                    fx + lx * ex[0] + ly * ey[0] + lz * ez[0],
+                    fy + lx * ex[1] + ly * ey[1] + lz * ez[1],
+                    fz + lx * ex[2] + ly * ey[2] + lz * ez[2],
+                )
+            )
+    return _fmt_xyz(atoms)
+
+
+def _build_cyclodextrin_alpha() -> str:
+    """Build C6-symmetric alpha-cyclodextrin cyclic hexasaccharide (126 atoms)."""
+    unit = (
+        ("C", 5.20, 1.28, -0.35),
+        ("C", 5.70, 0.72, -1.68),
+        ("C", 5.30, -0.75, -1.80),
+        ("C", 5.40, -1.45, -0.45),
+        ("C", 4.90, -0.68, 0.78),
+        ("O", 5.35, 0.68, 0.82),
+        ("O", 4.77, -2.72, -0.55),
+        ("O", 7.11, 0.85, -1.72),
+        ("O", 6.05, -1.38, -2.82),
+        ("C", 5.30, -1.32, 2.10),
+        ("O", 4.80, -0.55, 3.18),
+        ("H", 4.13, 1.45, -0.42),
+        ("H", 5.27, 1.28, -2.52),
+        ("H", 4.25, -0.82, -2.10),
+        ("H", 6.47, -1.62, -0.30),
+        ("H", 3.81, -0.62, 0.75),
+        ("H", 6.39, -1.42, 2.15),
+        ("H", 4.87, -2.32, 2.18),
+        ("H", 7.40, 1.76, -1.58),
+        ("H", 5.67, -2.25, -3.02),
+        ("H", 5.20, -0.95, 3.98),
+    )
+    atoms: list[tuple[str, float, float, float]] = []
+    for k in range(6):
+        ang = math.radians(60.0 * k)
+        ca, sa = math.cos(ang), math.sin(ang)
+        for el, x, y, z in unit:
+            atoms.append((el, ca * x - sa * y, sa * x + ca * y, z))
+    return _fmt_xyz(atoms)
+
+
 MOLECULES: tuple[MoleculeSpec, ...] = (
     MoleculeSpec(
         name="h2",
@@ -2497,5 +2691,124 @@ C    1.0900   1.0900   1.0900
             ("closed_shell", "alkane", "aliphatic", "organic", "frontier_scale")
         ),
         description="Linear n-alkane C340H682 thousand-atom chain (1022 atoms)",
+    ),
+    MoleculeSpec(
+        name="au_cl_co",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+Au  0.0000  0.0000  0.0000
+Cl  0.0000  0.0000 -2.2600
+C   0.0000  0.0000  1.9300
+O   0.0000  0.0000  3.0600
+""",
+        tags=frozenset(
+            ("closed_shell", "tm", "organometallic", "heavy", "ecp", "ecp_5d")
+        ),
+        description="Linear 5d gold(I) carbonyl chloride AuCl(CO) GenECP complex",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="pt_cl2_nh3_2",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+Pt  0.0000  0.0000  0.0000
+Cl  1.6500  1.6500  0.0000
+Cl -1.6500  1.6500  0.0000
+N   1.4500 -1.4500  0.0000
+N  -1.4500 -1.4500  0.0000
+H   2.3600 -1.0000  0.0000
+H   1.3600 -2.0200  0.8300
+H   1.3600 -2.0200 -0.8300
+H  -2.3600 -1.0000  0.0000
+H  -1.3600 -2.0200  0.8300
+H  -1.3600 -2.0200 -0.8300
+""",
+        tags=frozenset(
+            ("closed_shell", "tm", "coordination", "heavy", "ecp", "ecp_5d")
+        ),
+        description="Square-planar 5d cisplatin cis-[PtCl2(NH3)2] GenECP complex",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="w_co6",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+W   0.0000  0.0000  0.0000
+C   2.0600  0.0000  0.0000
+O   3.2100  0.0000  0.0000
+C  -2.0600  0.0000  0.0000
+O  -3.2100  0.0000  0.0000
+C   0.0000  2.0600  0.0000
+O   0.0000  3.2100  0.0000
+C   0.0000 -2.0600  0.0000
+O   0.0000 -3.2100  0.0000
+C   0.0000  0.0000  2.0600
+O   0.0000  0.0000  3.2100
+C   0.0000  0.0000 -2.0600
+O   0.0000  0.0000 -3.2100
+""",
+        tags=frozenset(
+            ("closed_shell", "tm", "organometallic", "heavy", "ecp", "ecp_5d")
+        ),
+        description="Octahedral 5d tungsten hexacarbonyl W(CO)6 GenECP complex",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="hexabenzocoronene",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_hexabenzocoronene(),
+        tags=frozenset(("closed_shell", "aromatic", "pah", "intermediate_scale")),
+        description="Planar D6h peri-hexabenzocoronene C42H18 nanographene (60 atoms)",
+    ),
+    MoleculeSpec(
+        name="ru_bpy3_2p",
+        tier="large",
+        basis="def2-svp",
+        charge=2,
+        atoms=_build_ru_bpy3(),
+        tags=frozenset(
+            (
+                "closed_shell",
+                "tm",
+                "coordination",
+                "cation",
+                "ecp",
+                "intermediate_scale",
+            )
+        ),
+        description="D3 octahedral [Ru(bpy)3]^2+ photoredox catalyst (61 atoms)",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="fe4s4_cys4",
+        tier="large",
+        basis="def2-svp",
+        charge=-2,
+        atoms=_build_fe4s4_cys4(),
+        tags=frozenset(
+            (
+                "closed_shell",
+                "tm",
+                "cluster",
+                "coordination",
+                "anion",
+                "intermediate_scale",
+            )
+        ),
+        description="Td [Fe4S4(Cys)4]^2- iron-sulfur cubane bioinorganic cluster (60 atoms)",
+    ),
+    MoleculeSpec(
+        name="cyclodextrin_alpha",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_cyclodextrin_alpha(),
+        tags=frozenset(
+            ("closed_shell", "organic", "macrocycle", "hbond", "intermediate_scale")
+        ),
+        description="C6-symmetric alpha-cyclodextrin cyclic hexasaccharide macrocycle (126 atoms)",
     ),
 )
