@@ -866,6 +866,167 @@ def _build_rh_pph3_3_cl() -> str:
     return _fmt_xyz(out)
 
 
+def _build_ala_val_phe_leu_tyr() -> str:
+    """Asymmetric chiral L-pentapeptide Ala-Val-Phe-Leu-Tyr (89 atoms, strictly C1)."""
+    out: list[tuple[str, float, float, float]] = []
+    residues = ("Ala", "Val", "Phe", "Leu", "Tyr")
+
+    def _unit(v: tuple[float, float, float]) -> tuple[float, float, float]:
+        n = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
+        return (v[0] / n, v[1] / n, v[2] / n)
+
+    def _cross(
+        a: tuple[float, float, float], b: tuple[float, float, float]
+    ) -> tuple[float, float, float]:
+        return (
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        )
+
+    def _add(
+        a: tuple[float, float, float], b: tuple[float, float, float], scale: float = 1.0
+    ) -> tuple[float, float, float]:
+        return (a[0] + scale * b[0], a[1] + scale * b[1], a[2] + scale * b[2])
+
+    def _sub(
+        a: tuple[float, float, float], b: tuple[float, float, float]
+    ) -> tuple[float, float, float]:
+        return (a[0] - b[0], a[1] - b[1], a[2] - b[2])
+
+    def _lin(
+        c1: float,
+        v1: tuple[float, float, float],
+        c2: float,
+        v2: tuple[float, float, float],
+        c3: float = 0.0,
+        v3: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    ) -> tuple[float, float, float]:
+        return (
+            c1 * v1[0] + c2 * v2[0] + c3 * v3[0],
+            c1 * v1[1] + c2 * v2[1] + c3 * v3[1],
+            c1 * v1[2] + c2 * v2[2] + c3 * v3[2],
+        )
+
+    def _add_me(
+        center: tuple[float, float, float],
+        axis: tuple[float, float, float],
+        phase_deg: float,
+    ) -> None:
+        uu = _unit(axis)
+        ref = (0.0, 0.0, 1.0) if abs(uu[2]) < 0.8 else (1.0, 0.0, 0.0)
+        p1 = _unit(_cross(uu, ref))
+        p2 = _cross(uu, p1)
+        for deg in (phase_deg, phase_deg + 120.0, phase_deg + 240.0):
+            rad = math.radians(deg)
+            d = _lin(0.35, uu, 0.937 * math.cos(rad), p1, 0.937 * math.sin(rad), p2)
+            out.append(("H", *_add(center, d, 1.09)))
+
+    for idx, res in enumerate(residues):
+        x0 = idx * 3.65
+        y0 = 0.45 * math.sin(idx * 1.15)
+        z0 = 0.35 * math.cos(idx * 0.95)
+        sgn = 1.0 if idx % 2 == 0 else -1.0
+        n_pos = (x0, y0 + 0.25 * sgn, z0 + 0.15)
+        ca_pos = (x0 + 1.25, y0 - 0.20 * sgn, z0 - 0.18)
+        c_pos = (x0 + 2.52, y0 + 0.22 * sgn, z0 + 0.12)
+        o_pos = _add(c_pos, (0.10, 1.22 * sgn, 0.18))
+        out.extend(
+            [
+                ("N", *n_pos),
+                ("C", *ca_pos),
+                ("C", *c_pos),
+                ("O", *o_pos),
+            ]
+        )
+        if idx == 0:
+            out.append(("H", *_add(n_pos, (-0.72, 0.58, 0.42))))
+            out.append(("H", *_add(n_pos, (-0.68, -0.62, -0.40))))
+        else:
+            out.append(("H", *_add(n_pos, (-0.10, -0.98 * sgn, -0.22))))
+        if idx == len(residues) - 1:
+            oh_pos = _add(c_pos, (1.22, -0.52 * sgn, -0.25))
+            out.append(("O", *oh_pos))
+            out.append(("H", *_add(oh_pos, _unit((0.82, 0.35, 0.32)), 0.96)))
+        out.append(("H", *_add(ca_pos, (0.05, 0.38 * sgn, -1.02))))
+        sd = _unit((0.15, -0.85 * sgn, 0.50))
+        cb = _add(ca_pos, sd, 1.53)
+        out.append(("C", *cb))
+        v1 = _unit(_cross(sd, (1.0, 0.0, 0.0)))
+        v2 = _cross(sd, v1)
+        if res == "Ala":
+            _add_me(cb, sd, 20.0)
+        elif res == "Val":
+            out.append(("H", *_add(cb, _lin(0.25, sd, -0.96, v1), 1.09)))
+            cg1 = _add(cb, _lin(0.50, sd, 0.62, v1, 0.60, v2), 1.53)
+            cg2 = _add(cb, _lin(0.50, sd, 0.42, v1, -0.75, v2), 1.53)
+            for cg in (cg1, cg2):
+                out.append(("C", *cg))
+                _add_me(cg, _sub(cg, cb), 30.0)
+        elif res == "Phe":
+            out.append(("H", *_add(cb, _lin(0.15, sd, 0.80, v1, 0.58, v2), 1.09)))
+            out.append(("H", *_add(cb, _lin(0.15, sd, -0.78, v1, 0.60, v2), 1.09)))
+            cg = _add(cb, sd, 1.51)
+            rp = _unit(_lin(0.60, v1, 0.80, v2))
+            ring_c = [
+                cg,
+                _add(cg, _lin(0.5, sd, 0.866, rp), 1.39),
+                _add(cg, _lin(1.5, sd, 0.866, rp), 1.39),
+                _add(cg, sd, 2.78),
+                _add(cg, _lin(1.5, sd, -0.866, rp), 1.39),
+                _add(cg, _lin(0.5, sd, -0.866, rp), 1.39),
+            ]
+            for pt in ring_c:
+                out.append(("C", *pt))
+            hdirs = (
+                _lin(-0.5, sd, 0.866, rp),
+                _lin(0.5, sd, 0.866, rp),
+                sd,
+                _lin(0.5, sd, -0.866, rp),
+                _lin(-0.5, sd, -0.866, rp),
+            )
+            for pt, hd in zip(ring_c[1:], hdirs):
+                out.append(("H", *_add(pt, _unit(hd), 1.08)))
+        elif res == "Leu":
+            out.append(("H", *_add(cb, _lin(0.15, sd, 0.82, v1, 0.55, v2), 1.09)))
+            out.append(("H", *_add(cb, _lin(0.15, sd, -0.80, v1, 0.58, v2), 1.09)))
+            cg = _add(cb, _lin(0.92, sd, -0.39, v2), 1.53)
+            out.append(("C", *cg))
+            out.append(("H", *_add(cg, _lin(0.20, sd, 0.98, v2), 1.09)))
+            cd1 = _add(cg, _lin(0.55, sd, 0.78, v1, -0.30, v2), 1.53)
+            cd2 = _add(cg, _lin(0.55, sd, -0.78, v1, -0.30, v2), 1.53)
+            for cd in (cd1, cd2):
+                out.append(("C", *cd))
+                _add_me(cd, _sub(cd, cg), 10.0)
+        elif res == "Tyr":
+            out.append(("H", *_add(cb, _lin(0.15, sd, 0.80, v1, -0.58, v2), 1.09)))
+            out.append(("H", *_add(cb, _lin(0.15, sd, -0.78, v1, -0.60, v2), 1.09)))
+            cg = _add(cb, sd, 1.51)
+            rp = _unit(_lin(0.75, v1, -0.66, v2))
+            ring_c = [
+                cg,
+                _add(cg, _lin(0.5, sd, 0.866, rp), 1.39),
+                _add(cg, _lin(1.5, sd, 0.866, rp), 1.39),
+                _add(cg, sd, 2.78),
+                _add(cg, _lin(1.5, sd, -0.866, rp), 1.39),
+                _add(cg, _lin(0.5, sd, -0.866, rp), 1.39),
+            ]
+            for pt in ring_c:
+                out.append(("C", *pt))
+            hdirs = (
+                _lin(-0.5, sd, 0.866, rp),
+                _lin(0.5, sd, 0.866, rp),
+                _lin(0.5, sd, -0.866, rp),
+                _lin(-0.5, sd, -0.866, rp),
+            )
+            for pt, hd in zip((ring_c[1], ring_c[2], ring_c[4], ring_c[5]), hdirs):
+                out.append(("H", *_add(pt, _unit(hd), 1.08)))
+            oh = _add(ring_c[3], sd, 1.37)
+            out.append(("O", *oh))
+            out.append(("H", *_add(oh, _lin(0.35, sd, 0.937, rp), 0.96)))
+    return _fmt_xyz(out)
+
+
 MOLECULES: tuple[MoleculeSpec, ...] = (
     MoleculeSpec(
         name="h2",
@@ -3163,5 +3324,246 @@ O   0.0000  0.0000 -3.2100
         ),
         description="Wilkinson hydrogenation catalyst [RhCl(PPh3)3] C54H45ClP3Rh (104 atoms)",
         extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="s_lactic_acid",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+C     0.00000    0.00000    0.00000
+H     0.08000   -0.12000   -1.08000
+C    -1.25000    0.78000   -0.42000
+H    -0.97097    1.72208   -0.89252
+H    -1.84108    0.20018   -1.12929
+H    -1.87173    1.00041    0.44806
+O    -0.12000   -1.28000    0.56000
+H    -0.84000   -1.76000    0.98000
+C     1.28000    0.62000    0.45000
+O     2.32576    0.28592   -0.05874
+O     1.27162    1.55382    1.42484
+H     1.74374    2.16757    1.99228
+""",
+        tags=frozenset(
+            ("closed_shell", "c1_asym", "chiral", "organic", "polar", "hbond")
+        ),
+        description="Chiral (S)-lactic acid C3H6O3 (12 atoms, C1) for chiroptical response",
+    ),
+    MoleculeSpec(
+        name="l_tryptophan",
+        tier="medium",
+        basis="def2-svp",
+        atoms="""
+N     0.00000    0.00000    0.00000
+C     1.37500    0.00000    0.00000
+C     1.81000    1.30000    0.00000
+C     0.65000    2.15000    0.00000
+C    -0.46000    1.29000    0.00000
+C     0.49000    3.54000    0.00000
+C    -0.80000    4.07000    0.00000
+C    -1.91000    3.22000    0.00000
+C    -1.76000    1.83000    0.00000
+H    -0.62000   -0.80000    0.00000
+H     1.98000   -0.89500    0.00000
+H     1.35000    4.20000    0.00000
+H    -0.94000    5.14500    0.00000
+H    -2.90000    3.66000    0.00000
+H    -2.62000    1.17000    0.00000
+C     3.24000    1.65000    0.35000
+H     3.52000    2.61000   -0.10000
+H     3.56000    1.50000   -0.63000
+C     3.92000    0.56000    1.18000
+H     3.50000    1.14000    2.00000
+N     5.20000    1.28000    1.46000
+H     5.65000    2.10000    1.08000
+H     5.72000    1.16000    2.32000
+C     4.17000   -0.26000    1.80000
+O     5.32000   -1.31000    1.50000
+O     3.62000   -1.98000    2.75000
+H     3.74000   -2.80000    3.27000
+""",
+        tags=frozenset(
+            ("closed_shell", "c1_asym", "chiral", "amino_acid", "organic", "aromatic")
+        ),
+        description="Chiral L-tryptophan aromatic amino acid C11H12N2O2 (27 atoms, C1)",
+    ),
+    MoleculeSpec(
+        name="pt_nh3_py_cl_br",
+        tier="medium",
+        basis="def2-svp",
+        atoms="""
+Pt    0.00000    0.00000    0.00000
+Cl    2.31000    0.04000    0.08000
+Br   -0.06000   -2.44000   -0.12000
+N    -2.06000   -0.05000    0.07000
+H    -2.44000    0.80193    0.46726
+H    -2.44000   -0.82000    0.60916
+H    -2.44000   -0.13193   -0.86642
+N     0.04000    2.04000   -0.06000
+C     0.68286    2.87343   -0.88282
+C     0.58814    4.25547   -0.76159
+C    -0.19820    4.79295    0.24488
+C    -0.86287    3.92424    1.09562
+C    -0.71939    2.55333    0.91197
+H     1.28821    2.41582   -1.65763
+H     1.12277    4.90262   -1.44589
+H    -0.29117    5.86739    0.36387
+H    -1.48661    4.30696    1.89398
+H    -1.22363    1.84243    1.55737
+""",
+        tags=frozenset(
+            (
+                "closed_shell",
+                "c1_asym",
+                "tm",
+                "coordination",
+                "heavy",
+                "ecp",
+                "ecp_5d",
+            )
+        ),
+        description="Mixed-ligand 5d complex [Pt(NH3)(py)ClBr] PtC5H8N2ClBr (18 atoms, C1)",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="da_chiral_ts",
+        tier="medium",
+        basis="def2-svp",
+        atoms="""
+C    -1.42000    0.72000    0.00000
+C    -0.71000   -0.48000    0.05000
+C     0.71000   -0.48000   -0.03000
+C     1.42000    0.72000    0.04000
+C    -2.86000    0.85000   -0.32000
+C    -1.28000    1.05000    2.32000
+C     0.10000    1.08000    2.10000
+C     0.82000   -0.16000    2.38000
+O     0.25000   -1.22000    2.55000
+H     1.91000   -0.08000    2.42000
+H    -0.98000    1.68000   -0.25000
+H    -1.26000   -1.41000    0.14000
+H     1.26000   -1.41000   -0.12000
+H     2.48000    0.68000   -0.18000
+H     1.04000    1.66000   -0.32000
+H    -3.42000    0.04000    0.14000
+H    -3.02000    0.78000   -1.40000
+H    -3.28000    1.80000    0.02000
+H    -1.85000    0.22000    2.72000
+H    -1.72000    2.02000    2.48000
+H     0.58000    2.04000    2.26000
+""",
+        tags=frozenset(("closed_shell", "c1_asym", "ts_guess", "organic")),
+        description="Asynchronous endo Diels-Alder TS (1-methylbutadiene + acrolein) C8H12O (21 atoms, C1)",
+    ),
+    MoleculeSpec(
+        name="glycine_4h2o_c1",
+        tier="medium",
+        basis="def2-svp",
+        atoms="""
+N    -1.28000    0.12000    0.18000
+C    -0.02000   -0.48000   -0.32000
+C     1.18000    0.36000    0.12000
+O     1.02000    1.58000    0.34000
+O     2.28000   -0.22000    0.22000
+H    -1.98000   -0.60000    0.38000
+H    -1.68000    0.78000   -0.48000
+H    -1.08000    0.64000    1.04000
+H     0.02000   -1.48000    0.12000
+H    -0.06000   -0.54000   -1.41000
+O     3.25000    1.92000    1.15000
+H     2.62061    1.29061    0.79035
+H     3.53598    1.52746    1.97809
+O    -3.25000   -1.55000    1.10000
+H    -3.05091   -2.34638    1.59774
+H    -4.06432   -1.22138    1.48792
+O    -1.85000    2.45000   -1.75000
+H    -1.23944    2.24648   -1.03768
+H    -2.36809    3.18739   -1.41918
+O     2.65000   -2.55000   -1.15000
+H     2.54881   -1.74046   -0.64404
+H     3.46287   -2.42408   -1.64496
+""",
+        tags=frozenset(
+            ("closed_shell", "c1_asym", "solvation", "hbond", "zwitterion", "polar")
+        ),
+        description="Microsolvated glycine zwitterion with four disordered waters C2H13NO6 (22 atoms, C1)",
+    ),
+    MoleculeSpec(
+        name="fe_his_cys_h2o_c1",
+        tier="medium",
+        basis="def2-svp",
+        charge=0,
+        spin=4,
+        atoms="""
+Fe    0.00000    0.00000    0.00000
+N     2.06000    0.15000    0.28000
+C     3.15063    0.62613    0.86474
+N     4.18591   -0.14431    0.53454
+C     3.74040   -1.14243   -0.28630
+C     2.41524   -0.95665   -0.44328
+H     3.17453    1.50116    1.50368
+H     5.13459   -0.00124    0.84684
+H     4.38380   -1.90775   -0.69900
+H     1.71443   -1.54327   -1.02227
+S    -1.72000    1.48000    0.38000
+C    -3.17000    2.43000   -0.17000
+H    -2.86666    3.41066   -0.53734
+H    -3.68726    1.90551   -0.97375
+H    -3.86859    2.57167    0.65496
+O    -0.22000   -1.96000   -0.45000
+C     0.13000   -3.14000   -0.77000
+O     1.31000   -3.50000   -0.55000
+H    -0.15000   -4.02000   -1.35000
+O    -0.92000   -0.28000    1.92000
+H    -1.64022   -0.47206    2.52498
+H    -0.30400   -1.00624    2.04136
+""",
+        tags=frozenset(("open_shell", "c1_asym", "tm", "coordination")),
+        description="High-spin distorted tetrahedral bioinorganic site [Fe(Im)(SMe)(HCOO)(H2O)] (22 atoms, C1)",
+    ),
+    MoleculeSpec(
+        name="ala_val_phe_leu_tyr",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_ala_val_phe_leu_tyr(),
+        tags=frozenset(
+            (
+                "closed_shell",
+                "c1_asym",
+                "intermediate_scale",
+                "amino_acid",
+                "organic",
+                "hbond",
+                "chiral",
+            )
+        ),
+        description="Chiral asymmetric pentapeptide Ala-Val-Phe-Leu-Tyr C32H45N5O7 (89 atoms, C1)",
+    ),
+    MoleculeSpec(
+        name="sic_p1_defect",
+        tier="small",
+        basis="sto-3g",
+        atoms="""
+Si    0.09525    0.18521    0.12700
+C     1.66691    1.42878    1.61399
+Si    2.19609    0.43393    2.35484
+C     0.57151    2.30192    2.72526
+""",
+        tags=frozenset(
+            ("closed_shell", "c1_asym", "multispecies", "pbc", "semiconductor", "solid")
+        ),
+        description="Strained triclinic Si2C2 defect cell for P1 unreduced-IBZ plane-wave DFT",
+        extra={
+            "pbc": True,
+            "multispecies": True,
+            "elements": ("Si", "C"),
+            "a_bohr": [[7.45, 0.42, 0.28], [0.34, 7.72, 0.51], [0.25, 0.39, 8.08]],
+            "atoms_bohr": [
+                ("Si", (0.18, 0.35, 0.24)),
+                ("C", (3.15, 2.7, 3.05)),
+                ("Si", (4.15, 0.82, 4.45)),
+                ("C", (1.08, 4.35, 5.15)),
+            ],
+            "mass_amu": [28.0855, 12.011, 28.0855, 12.011],
+        },
     ),
 )

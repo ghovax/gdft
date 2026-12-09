@@ -54,12 +54,17 @@ def register_calc(
     tag_set = frozenset(tags)
     allow_inter = "intermediate_scale" in tag_set
     allow_front = "frontier_scale" in tag_set
+    allow_c1 = "c1_asym" in tag_set
     orig_applies = applies
 
     def _scoped_applies(mol: MoleculeSpec) -> bool:
         if "intermediate_scale" in mol.tags and not allow_inter:
             return False
         if "frontier_scale" in mol.tags and not allow_front:
+            return False
+        if "c1_asym" in mol.tags and not allow_c1:
+            return False
+        if "c1_asym" in mol.tags and "pbc" in mol.tags and "pbc" not in tag_set:
             return False
         return True if orig_applies is None else bool(orig_applies(mol))
 
@@ -766,7 +771,11 @@ def calc_sp_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 
 @register_calc(
-    "sp_b3lyp", category="scf", cost_rank=14, pyscf_fn=_pyscf_sp_oracle("b3lyp")
+    "sp_b3lyp",
+    category="scf",
+    tags=("c1_asym",),
+    cost_rank=14,
+    pyscf_fn=_pyscf_sp_oracle("b3lyp"),
 )
 def calc_sp_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp").run()
@@ -905,6 +914,7 @@ def calc_grad_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "grad_b3lyp",
     category="grad",
+    tags=("c1_asym",),
     applies=lambda m: m.natm >= 2,
     cost_rank=24,
     pyscf_fn=_pyscf_grad_oracle("b3lyp"),
@@ -2618,8 +2628,11 @@ def calc_cvs_rixs(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "rijcosx_b3lyp",
     category="multiscale",
-    tags=("multiscale", "intermediate_scale"),
-    applies=lambda m: "pbc" not in m.tags,
+    tags=("multiscale", "intermediate_scale", "c1_asym"),
+    applies=lambda m: (
+        "pbc" not in m.tags
+        and not ("c1_asym" in m.tags and "intermediate_scale" in m.tags)
+    ),
     cost_rank=28,
 )
 def calc_rijcosx_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
@@ -2655,9 +2668,12 @@ def calc_dlpno_ccsdt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "gfn2_xtb",
     category="multiscale",
-    tags=("multiscale", "intermediate_scale", "frontier_scale"),
+    tags=("multiscale", "intermediate_scale", "frontier_scale", "c1_asym"),
     applies=lambda m: (
-        "pbc" not in m.tags and not ("ecp" in m.tags and "intermediate_scale" in m.tags)
+        "pbc" not in m.tags
+        and not (
+            "ecp" in m.tags and ("intermediate_scale" in m.tags or "c1_asym" in m.tags)
+        )
     ),
     cost_rank=12,
 )
@@ -4792,9 +4808,15 @@ def calc_td_opt_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "nmr_pcm_b3lyp",
     category="solv",
-    tags=("g16_workflow", "solv"),
+    tags=("g16_workflow", "solv", "c1_asym"),
     applies=lambda m: (
-        m.spin == 0 and m.natm <= 16 and "pbc" not in m.tags and "ecp" not in m.tags
+        m.spin == 0
+        and (
+            m.natm <= 16
+            or ("c1_asym" in m.tags and "solvation" in m.tags and m.natm <= 24)
+        )
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
     ),
     cost_rank=42,
 )
@@ -4848,7 +4870,7 @@ def calc_vpt2_anharm_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]
 @register_calc(
     "optrot_b3lyp",
     category="spec",
-    tags=("g16_workflow", "chiroptical"),
+    tags=("g16_workflow", "chiroptical", "c1_asym"),
     applies=lambda m: (
         m.spin == 0
         and m.natm >= 4
@@ -5407,7 +5429,7 @@ def _genecp_5d_mol(spec: MoleculeSpec) -> gdft.Mole:
 @register_calc(
     "grad_genecp_5d_pbe",
     category="grad",
-    tags=("ecp_stress", "genecp", "5d"),
+    tags=("ecp_stress", "genecp", "5d", "c1_asym"),
     applies=lambda m: "ecp_5d" in m.tags,
     cost_rank=32,
 )
@@ -5427,7 +5449,7 @@ def calc_grad_genecp_5d_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any
 @register_calc(
     "sp_genecp_5d_b3lyp",
     category="scf",
-    tags=("ecp_stress", "genecp", "5d"),
+    tags=("ecp_stress", "genecp", "5d", "c1_asym"),
     applies=lambda m: "ecp_5d" in m.tags,
     cost_rank=34,
 )
@@ -5483,7 +5505,7 @@ def calc_grad_b2plyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "pw_upf_multispecies_pbe",
     category="pbc",
-    tags=("pbc", "xc_stress"),
+    tags=("pbc", "xc_stress", "c1_asym"),
     applies=lambda m: "pbc" in m.tags and bool(m.extra.get("multispecies")),
     cost_rank=64,
 )

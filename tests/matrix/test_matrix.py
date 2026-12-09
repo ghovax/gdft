@@ -843,3 +843,136 @@ def test_intermediate_g16_wrapper_matrix() -> None:
         assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
         assert res.energy_ha is not None
         assert res.peak_rss_mb > 0.0
+
+
+def test_c1_asym_tier_matrix() -> None:
+    """Verify strictly C1/P1 asymmetric tier geometries, zero clashes, and tag-scoped routing."""
+    import math
+
+    import gdft
+    import numpy as np
+    from gdft.pbc.pw import ibz_reduce
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    c1_names = (
+        "s_lactic_acid",
+        "l_tryptophan",
+        "pt_nh3_py_cl_br",
+        "da_chiral_ts",
+        "glycine_4h2o_c1",
+        "fe_his_cys_h2o_c1",
+        "ala_val_phe_leu_tyr",
+        "sic_p1_defect",
+    )
+    c1_mols = [m for m in MOLECULES if "c1_asym" in m.tags]
+    assert len(c1_mols) >= len(c1_names)
+    for mname in c1_names:
+        assert mname in mol_by_name, f"missing c1_asym molecule: {mname}"
+        assert "c1_asym" in mol_by_name[mname].tags
+
+    def _rot_axis(axis: tuple[float, float, float], deg: float) -> np.ndarray:
+        u = np.asarray(axis, dtype=np.float64)
+        u = u / np.linalg.norm(u)
+        t = math.radians(deg)
+        c, s = math.cos(t), math.sin(t)
+        x, y, z = float(u[0]), float(u[1]), float(u[2])
+        return np.array(
+            [
+                [c + x * x * (1 - c), x * y * (1 - c) - z * s, x * z * (1 - c) + y * s],
+                [y * x * (1 - c) + z * s, c + y * y * (1 - c), y * z * (1 - c) - x * s],
+                [z * x * (1 - c) - y * s, z * y * (1 - c) + x * s, c + z * z * (1 - c)],
+            ],
+            dtype=np.float64,
+        )
+
+    tol_ang = 0.15
+    for spec in c1_mols:
+        lines = [ln.strip() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+        elems = [ln.split()[0] for ln in lines]
+        coords = np.array(
+            [[float(p) for p in ln.split()[1:4]] for ln in lines],
+            dtype=np.float64,
+        )
+        assert coords.shape == (spec.natm, 3)
+        diff = coords[:, None, :] - coords[None, :, :]
+        dist = np.sqrt(np.sum(diff * diff, axis=-1))
+        np.fill_diagonal(dist, np.inf)
+        min_d = float(np.min(dist))
+        assert min_d >= 0.90, f"{spec.name} clash detected: min_dist={min_d:.3f} A"
+
+        mol = gdft.M(
+            atom=spec.atoms,
+            basis={"Pt": "sdd", "default": "def2-svp"} if "Pt" in elems else spec.basis,
+            ecp={"Pt": "sdd"} if "Pt" in elems else spec.extra.get("ecp"),
+            charge=spec.charge,
+            spin=spec.spin,
+            unit="Angstrom",
+        )
+        gpname, _, _ = gdft.symm.detect_symm(mol, tol=tol_ang)
+        assert gpname == "C1", f"{spec.name} expected C1, got {gpname}"
+
+        centered = coords - coords.mean(axis=0)
+        _, _, vt = np.linalg.svd(centered, full_matrices=False)
+        proj = centered @ vt.T
+        sym_ops: list[tuple[str, np.ndarray]] = [("i", -np.eye(3))]
+        for ax_idx in range(3):
+            refl = np.eye(3)
+            refl[ax_idx, ax_idx] = -1.0
+            sym_ops.append((f"sigma_{ax_idx}", refl))
+            ax_vec = [0.0, 0.0, 0.0]
+            ax_vec[ax_idx] = 1.0
+            ax_t = (ax_vec[0], ax_vec[1], ax_vec[2])
+            for order in (2, 3, 4, 6):
+                rot = _rot_axis(ax_t, 360.0 / order)
+                sym_ops.append((f"C{order}_{ax_idx}", rot))
+                sym_ops.append((f"S{order}_{ax_idx}", rot @ refl))
+        for op_name, op in sym_ops:
+            mapped = proj @ op.T
+            matched = True
+            for i, el in enumerate(elems):
+                d_el = [
+                    float(np.linalg.norm(mapped[i] - proj[j]))
+                    for j, e2 in enumerate(elems)
+                    if e2 == el
+                ]
+                if not d_el or min(d_el) > tol_ang:
+                    matched = False
+                    break
+            assert not matched, f"{spec.name} matched non-trivial symmetry {op_name}"
+
+    pep = mol_by_name["ala_val_phe_leu_tyr"]
+    assert "intermediate_scale" in pep.tags
+    assert 60 <= pep.natm <= 120
+
+    sic = mol_by_name["sic_p1_defect"]
+    assert "pbc" in sic.tags
+    lat = np.asarray(sic.extra["a_bohr"], dtype=np.float64)
+    nsym, ibz_k, _, _ = ibz_reduce(lat, sic.extra["atoms_bohr"], (2, 2, 2))
+    assert nsym == 1, f"sic_p1_defect expected P1 (nsym=1), got {nsym}"
+    assert len(ibz_k) == 8
+
+    cells = build_matrix()
+    c1_calcs = {c.calc.name for c in cells if "c1_asym" in c.mol.tags}
+    expected_c1_calcs = {
+        "sp_b3lyp",
+        "grad_b3lyp",
+        "optrot_b3lyp",
+        "nmr_pcm_b3lyp",
+        "sp_genecp_5d_b3lyp",
+        "grad_genecp_5d_pbe",
+        "pw_upf_multispecies_pbe",
+        "gfn2_xtb",
+        "rijcosx_b3lyp",
+    }
+    assert c1_calcs == expected_c1_calcs
+
+    for mname, cname in (
+        ("sic_p1_defect", "pw_upf_multispecies_pbe"),
+        ("s_lactic_acid", "optrot_b3lyp"),
+        ("pt_nh3_py_cl_br", "sp_genecp_5d_b3lyp"),
+        ("ala_val_phe_leu_tyr", "gfn2_xtb"),
+    ):
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.energy_ha is not None
+        assert res.peak_rss_mb > 0.0
