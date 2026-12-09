@@ -85,7 +85,7 @@ int gdft_mol_init(gdft_mol *m, const gdft_job *job) {
     for (int a = 0; a < natm; a++) {
         const gdft_elem *eb = find_elem(job, m->z[a]);
         for (int s = 0; s < eb->nshell; s++)
-            if (eb->shs[s].l > (job->cartd ? 2 : XC_LMAX))
+            if (eb->shs[s].l > (job->cartd ? XC_CART_LMAX : XC_LMAX))
                 return -1;
         nbas += eb->nshell;
         for (int s = 0; s < eb->nshell; s++) {

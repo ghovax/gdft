@@ -9,6 +9,7 @@ from gdft import g16
 from gdft.errors import GDFTValidationError
 
 pyscf = pytest.importorskip("pyscf")
+from pyscf import df as pdf
 from pyscf import dft as pdft
 from pyscf import gto as pgto
 from pyscf import scf as pscf
@@ -248,3 +249,101 @@ def test_dict_basis_ecp_validation_errors() -> None:
         )
     with pytest.raises(GDFTValidationError):
         gdft.M(atom=_PDCL2, basis={"Pd": "genecp", "Cl": "def2-svp"})
+
+
+_H2O_CART = "O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587"
+_H2O_CART_XYZ = np.array([[0.0, 0.0, 0.0], [0.0, 0.757, 0.587], [0.0, -0.757, 0.587]])
+_BOHR_TO_ANG = 0.529177210903
+
+
+def _pyscf_mixed_cderi(pm: pgto.Mole) -> tuple[pgto.Mole, np.ndarray]:
+    """Build exact (Cartesian orbital, spherical def2-universal-jkfit) DF tensor in memory."""
+    aux_sph = pgto.M(atom=pm.atom, basis="def2-universal-jkfit", cart=False, verbose=0)
+    aux_cart = pgto.M(atom=pm.atom, basis="def2-universal-jkfit", cart=True, verbose=0)
+    c2s = aux_sph.cart2sph_coeff()
+    j2c_sph = aux_sph.intor("int2c2e_sph")
+    j3c_cart = pdf.incore.aux_e2(pm, aux_cart, intor="int3c2e_cart")
+    j3c_mixed = np.einsum("ijP,PQ->ijQ", j3c_cart, c2s)
+    chol = np.linalg.cholesky(j2c_sph)
+    tril = np.tril_indices(pm.nao)
+    return aux_sph, np.linalg.solve(chol, j3c_mixed[tril[0], tril[1], :].T)
+
+
+def _pyscf_mixed_h2o_grad(
+    basis: str, make_mf, h_bohr: float = 5e-4
+) -> tuple[int, float, np.ndarray]:
+    """Compute PySCF mixed-aux energy and central-FD gradient on C2v H2O in memory."""
+    pm = pgto.M(atom=_H2O_CART, basis=basis, cart=True, verbose=0)
+    aux_sph, cderi = _pyscf_mixed_cderi(pm)
+    pmf = make_mf(pm)
+    pmf.with_df.auxmol = aux_sph
+    pmf.with_df._cderi = cderi
+    if hasattr(pmf, "grids"):
+        pmf.grids.level = 5
+    pmf.conv_tol = 1e-12
+    e0 = float(pmf.kernel())
+    assert pmf.converged
+
+    h_ang = h_bohr * _BOHR_TO_ANG
+    gfd = np.zeros((3, 3))
+    for a, c in ((0, 2), (1, 1), (1, 2)):
+        for sign in (1.0, -1.0):
+            xyz = _H2O_CART_XYZ.copy()
+            xyz[a, c] += sign * h_ang
+            at = (
+                f"O {xyz[0, 0]} {xyz[0, 1]} {xyz[0, 2]}; "
+                f"H {xyz[1, 0]} {xyz[1, 1]} {xyz[1, 2]}; "
+                f"H {xyz[2, 0]} {xyz[2, 1]} {xyz[2, 2]}"
+            )
+            p_ = pgto.M(atom=at, basis=basis, cart=True, verbose=0)
+            aux_, cd_ = _pyscf_mixed_cderi(p_)
+            mf_ = make_mf(p_)
+            mf_.with_df.auxmol = aux_
+            mf_.with_df._cderi = cd_
+            if hasattr(mf_, "grids"):
+                mf_.grids.level = 5
+            mf_.conv_tol = 1e-12
+            gfd[a, c] += sign * float(mf_.kernel()) / (2.0 * h_bohr)
+            assert mf_.converged
+    gfd[2, 1] = -gfd[1, 1]
+    gfd[2, 2] = gfd[1, 2]
+    return pm.nao, e0, gfd
+
+
+def test_cart_10f_h2o_rhf_oracle() -> None:
+    """Verify H2O 6-311++G(3df,3pd) cart=True DF-RHF energy (<1e-6) and gradient (<1e-5)."""
+    basis = "6-311++g(3df,3pd)"
+    mol = gdft.M(atom=_H2O_CART, basis=basis, cart=True)
+    mf = mol.RHF()
+    e_g = float(mf.kernel())
+    assert mf.converged
+    g_g = np.asarray(mf.nuc_grad_method().kernel())
+
+    nao_p, e_p, g_p = _pyscf_mixed_h2o_grad(basis, lambda p: pscf.RHF(p).density_fit())
+    assert mol.nao == nao_p == 83
+    assert abs(e_g - e_p) < 1e-6
+    assert np.max(np.abs(g_g - g_p)) < 1e-5
+
+
+@pytest.mark.parametrize(("xc_g", "xc_p"), [("pbe", "pbe"), ("b3lyp", "b3lypg")])
+def test_cart_10f_h2o_dft_oracle(xc_g: str, xc_p: str) -> None:
+    """Verify H2O 6-311++G(3df,3pd) cart=True PBE/B3LYP energy (<1e-5) and gradient (<1e-5)."""
+    basis = "6-311++g(3df,3pd)"
+    mol = gdft.M(atom=_H2O_CART, basis=basis, cart=True)
+    mf = mol.RKS(xc=xc_g)
+    e_g = float(mf.kernel())
+    assert mf.converged
+    g_g = np.asarray(mf.nuc_grad_method().kernel())
+
+    nao_p, e_p, g_p = _pyscf_mixed_h2o_grad(
+        basis, lambda p: pdft.RKS(p, xc=xc_p).density_fit()
+    )
+    assert mol.nao == nao_p == 83
+    assert abs(e_g - e_p) < 1e-5
+    assert np.max(np.abs(g_g - g_p)) < 1e-5
+
+
+def test_cart_above_f_rejected() -> None:
+    """Verify Cartesian basis functions above f (l > 3) raise GDFTValidationError."""
+    with pytest.raises(GDFTValidationError):
+        gdft.M(atom="O 0 0 0", basis="cc-pvqz", cart=True, spin=2).RHF().kernel()

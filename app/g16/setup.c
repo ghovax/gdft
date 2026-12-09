@@ -1503,8 +1503,8 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
         if (!el || !set_elem(fit->elems, fit->nelem, in->z[a]) || (!in->ghost[a] && in->z[a] > FIT_ZMAX && in->ncore[a] < FIT_NCORE))
             return snprintf(err, cap, "Atomic number out of range for %s basis set.", in->label), -1;
         for (int s = 0; in->cartd && s < el->nshell; s++)
-            if (el->shs[s].l > 2)
-                return snprintf(err, cap, "Cartesian d functions with f functions are not available: add 5D"), -1;
+            if (el->shs[s].l > 3)
+                return snprintf(err, cap, "Cartesian basis functions above f are not available: add 5D"), -1;
         if (!in->ghost[a])
             nelec += in->z[a] - in->ncore[a];
     }

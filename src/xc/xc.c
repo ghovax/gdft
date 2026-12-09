@@ -7974,9 +7974,9 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
         double exp_v[_EXP_CACHE][CHUNK] _XC_ALIGN;
         int nexp = 0;
         for (int64_t k = grp; k < end; k++) {
-            const int64_t s = shs[k], l = b->lmom[s], cart = l == 2 && b->cartd;
-            const int64_t nsph = cart ? 6 : 2 * l + 1;
-            const int64_t nprim = b->nprim[s], row0 = b->row_offs[cart ? b->cartd : l];
+            const int64_t s = shs[k], l = b->lmom[s], cart = (l >= 2) && b->cartd;
+            const int64_t nsph = cart ? (l + 1) * (l + 2) / 2 : 2 * l + 1;
+            const int64_t nprim = b->nprim[s], row0 = b->row_offs[cart ? b->cartd + (l - 2) : l];
             const int64_t nrows = (comp_cnt(order)) * nsph;
             const int64_t ncon = b->nctr[s];
             if (ncon == 1 && nprim == 1 && order == 1 && l <= 3 && !cart) {
@@ -8147,7 +8147,7 @@ void eval_blk(const gdft_xcbas *b, const double *xyz, int64_t np, int order, dou
                         eval_l2_g1(np, c_xy, c_z2, 1.0, 1.0, rx, ry, rz, r0, r0 + CHUNK, d0, d1, d2, d3, d4, cs);
                     }
                 }
-            } else if (order <= 1 && l == 3) {
+            } else if (order <= 1 && l == 3 && !cart) {
                 const double c0 = b->term_c[b->term0[row0 + 6]];
                 const double c1 = b->term_c[b->term0[row0 + 1]];
                 const double c2 = b->term_c[b->term0[row0 + 2] + 2];
