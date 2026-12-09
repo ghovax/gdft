@@ -694,6 +694,68 @@ static int nlr_xc_grid_dens(const nlr_ctx *ctx, const double *d_sym, double *fie
         fields);
 }
 
+/* Contract 2nd XC kernel with spin-resolved density/gradient/tau perturbation and accumulate into pot (nc, np). */
+static void nlr_xc_accum(const td_kern *kern, const double *ground, const double *in_rho, const double *in_grad,
+    const double *in_tau, int is_mgga, int64_t nc, int64_t np, double wt, int nth, double *vpot, double *vec,
+    double *pot) {
+    if (nc > 1) {
+        gdft_xc_rvec(kern->h0, kern->rr, kern->rs, kern->ss, ground, 2, 1, np, 1.0, in_rho, in_grad, nth, vpot, vec);
+        if (is_mgga) {
+            static const int SYM_T[2][2] = { { 0, 1 }, { 1, 2 } };
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+            for (int64_t p = 0; p < np; p++) {
+                const double ra = in_rho[p], rb = in_rho[np + p];
+                const double ta = in_tau[p], tb = in_tau[np + p];
+                double ds0 = 0.0, ds1 = 0.0, ds2 = 0.0;
+                for (int x = 0; x < 3; x++) {
+                    const double ga = ground[x * np + p], gb = ground[(3 + x) * np + p];
+                    const double dga = in_grad[x * np + p], dgb = in_grad[(3 + x) * np + p];
+                    ds0 += 2.0 * ga * dga;
+                    ds1 += ga * dgb + gb * dga;
+                    ds2 += 2.0 * gb * dgb;
+                }
+                double vp_sum = vpot[p] + vpot[np + p];
+                double vg_sum[3] = { vec[p] + vec[3 * np + p], vec[np + p] + vec[4 * np + p],
+                    vec[2 * np + p] + vec[5 * np + p] };
+                double vt_sum = 0.0;
+                for (int s = 0; s < 2; s++) {
+                    vp_sum += kern->rt[(s * 2 + 0) * np + p] * ta + kern->rt[(s * 2 + 1) * np + p] * tb;
+                    const double c_ss = kern->st[((2 * s) * 2 + 0) * np + p] * ta
+                        + kern->st[((2 * s) * 2 + 1) * np + p] * tb;
+                    const double c_ab = kern->st[(1 * 2 + 0) * np + p] * ta + kern->st[(1 * 2 + 1) * np + p] * tb;
+                    for (int x = 0; x < 3; x++) {
+                        const double gs = ground[(s * 3 + x) * np + p];
+                        const double go = ground[((1 - s) * 3 + x) * np + p];
+                        vg_sum[x] += 2.0 * c_ss * gs + c_ab * go;
+                    }
+                    vt_sum += kern->rt[(0 * 2 + s) * np + p] * ra + kern->rt[(1 * 2 + s) * np + p] * rb
+                        + kern->st[(0 * 2 + s) * np + p] * ds0 + kern->st[(1 * 2 + s) * np + p] * ds1
+                        + kern->st[(2 * 2 + s) * np + p] * ds2 + kern->tt[SYM_T[s][0] * np + p] * ta
+                        + kern->tt[SYM_T[s][1] * np + p] * tb;
+                }
+                pot[p] += wt * vp_sum;
+                for (int x = 0; x < 3; x++)
+                    pot[(1 + x) * np + p] += wt * vg_sum[x];
+                pot[4 * np + p] += wt * vt_sum;
+            }
+        } else {
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+            for (int64_t p = 0; p < np; p++) {
+                pot[p] += wt * (vpot[p] + vpot[np + p]);
+                for (int x = 0; x < 3; x++)
+                    pot[(1 + x) * np + p] += wt * (vec[x * np + p] + vec[(3 + x) * np + p]);
+            }
+        }
+    } else {
+#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+        for (int64_t p = 0; p < np; p++) {
+            const double v0 = (kern->rr[p] + kern->rr[np + p]) * in_rho[p]
+                + (kern->rr[np + p] + kern->rr[2 * np + p]) * in_rho[np + p];
+            pot[p] += wt * v0;
+        }
+    }
+}
+
 /* Evaluate 2nd-order XC potential fields pot (nc, np) = d/dh [f_xc(rho + h*fa) * fb]|_{h=0} for closed-shell spin-summed fa, fb. */
 static int nlr_xc3_fields(nlr_ctx *ctx, const double *fa, const double *fb, double *pot) {
     const td_op *op = &ctx->op;
@@ -753,23 +815,7 @@ static int nlr_xc3_fields(nlr_ctx *ctx, const double *fa, const double *fb, doub
         if (status)
             break;
         const double wt = (double)dir * 0.5 / (2.0 * step);
-        if (nc > 1) {
-            gdft_xc_rvec(kern.h0, kern.rr, kern.rs, kern.ss, ground, 2, 1, np, 1.0, in_rho, in_grad, ctx->nth, vpot,
-                vec);
-#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
-            for (int64_t p = 0; p < np; p++) {
-                pot[p] += wt * (vpot[p] + vpot[np + p]);
-                for (int x = 0; x < 3; x++)
-                    pot[(1 + x) * np + p] += wt * (vec[x * np + p] + vec[(3 + x) * np + p]);
-            }
-        } else {
-#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
-            for (int64_t p = 0; p < np; p++) {
-                const double v0 = (kern.rr[p] + kern.rr[np + p]) * in_rho[p]
-                    + (kern.rr[np + p] + kern.rr[2 * np + p]) * in_rho[np + p];
-                pot[p] += wt * v0;
-            }
-        }
+        nlr_xc_accum(&kern, ground, in_rho, in_grad, in_tau, is_mgga, nc, np, wt, ctx->nth, vpot, vec, pot);
     }
     td_kern_free(&kern);
     gdft_arena_free(mk);
@@ -813,9 +859,13 @@ static int nlr_xc4_val(nlr_ctx *ctx, const double *fa, const double *fb, const d
     double *vpot = in_grad + 6 * np;
     double *vec = vpot + 2 * np;
     double *tau = is_mgga ? vec + 6 * np : NULL;
+    double *in_tau = is_mgga ? tau + 2 * np : NULL;
     for (int s = 0; s < 2; s++) {
-        for (int64_t p = 0; p < np; p++)
+        for (int64_t p = 0; p < np; p++) {
             in_rho[s * np + p] = 0.5 * fc[p];
+            if (is_mgga)
+                in_tau[s * np + p] = 0.5 * fc[4 * np + p];
+        }
         for (int x = 0; x < 3; x++)
             for (int64_t p = 0; p < np; p++)
                 in_grad[(s * 3 + x) * np + p] = nc > 1 ? 0.5 * fc[(1 + x) * np + p] : 0.0;
@@ -847,23 +897,7 @@ static int nlr_xc4_val(nlr_ctx *ctx, const double *fa, const double *fb, const d
             if (status)
                 break;
             const double wt = (double)(sa * sb) * 0.5 / (4.0 * step * step);
-            if (nc > 1) {
-                gdft_xc_rvec(kern.h0, kern.rr, kern.rs, kern.ss, ground, 2, 1, np, 1.0, in_rho, in_grad, ctx->nth, vpot,
-                    vec);
-#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
-                for (int64_t p = 0; p < np; p++) {
-                    pot[p] += wt * (vpot[p] + vpot[np + p]);
-                    for (int x = 0; x < 3; x++)
-                        pot[(1 + x) * np + p] += wt * (vec[x * np + p] + vec[(3 + x) * np + p]);
-                }
-            } else {
-#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
-                for (int64_t p = 0; p < np; p++) {
-                    const double v0 = (kern.rr[p] + kern.rr[np + p]) * in_rho[p]
-                        + (kern.rr[np + p] + kern.rr[2 * np + p]) * in_rho[np + p];
-                    pot[p] += wt * v0;
-                }
-            }
+            nlr_xc_accum(&kern, ground, in_rho, in_grad, in_tau, is_mgga, nc, np, wt, ctx->nth, vpot, vec, pot);
         }
     }
     td_kern_free(&kern);
@@ -990,14 +1024,14 @@ static double nlr_beta_trace(const nlr_ctx *ctx, const double *xp, const double 
     return t1 - t2;
 }
 
-/* Evaluate Wigner 2n+1 trace sum over all 6 permutations of (A, B, C) where A is negated in frequency (X<->Y, F^T). */
-static double nlr_beta_2n1_elem(const nlr_ctx *ctx, const nlr_pert *pa, int neg_a, const nlr_pert *pb,
-    const nlr_pert *pc) {
-    const double *xs[3] = { neg_a ? pa->y : pa->x, pb->x, pc->x };
-    const double *ys[3] = { neg_a ? pa->x : pa->y, pb->y, pc->y };
+/* Evaluate Wigner 2n+1 trace sum over all 6 permutations of (A, B, C) with per-slot frequency sign negation (X<->Y, F^T). */
+static double nlr_beta_2n1_elem(const nlr_ctx *ctx, const nlr_pert *pa, int neg_a, const nlr_pert *pb, int neg_b,
+    const nlr_pert *pc, int neg_c) {
+    const double *xs[3] = { neg_a ? pa->y : pa->x, neg_b ? pb->y : pb->x, neg_c ? pc->y : pc->x };
+    const double *ys[3] = { neg_a ? pa->x : pa->y, neg_b ? pb->x : pb->y, neg_c ? pc->x : pc->y };
     const double *foo[3] = { pa->f_oo, pb->f_oo, pc->f_oo };
     const double *fvv[3] = { pa->f_vv, pb->f_vv, pc->f_vv };
-    const int tr[3] = { neg_a ? 1 : 0, 0, 0 };
+    const int tr[3] = { neg_a ? 1 : 0, neg_b ? 1 : 0, neg_c ? 1 : 0 };
     static const int PERMS[6][3] = {
         { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 }
     };
@@ -1097,12 +1131,15 @@ int gdft_nlr_beta(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega1, d
         double *xc_pot = is_dft ? gdft_take_zeros((size_t)(5 * ctx.op.np) * sizeof(double)) : NULL;
         if (is_dft && !xc_pot)
             rc = -1;
+        const int neg_a = (omega1 + omega2) > 0.0;
+        const int neg_b = omega1 < 0.0;
+        const int neg_c = omega2 < 0.0;
         for (int a = 0; a < 3 && !rc; a++) {
             for (int b = 0; b < 3 && !rc; b++) {
                 if (is_dft)
                     rc = nlr_xc3_fields(&ctx, pa[a].rho, pb[b].rho, xc_pot);
                 for (int c = 0; c < 3 && !rc; c++) {
-                    double val = nlr_beta_2n1_elem(&ctx, &pa[a], 1, &pb[b], &pc[c]);
+                    double val = nlr_beta_2n1_elem(&ctx, &pa[a], neg_a, &pb[b], neg_b, &pc[c], neg_c);
                     if (is_dft)
                         val -= nlr_xc_dot(&ctx, xc_pot, pc[c].rho);
                     out->beta[9 * a + 3 * b + c] = val;
@@ -1207,7 +1244,7 @@ int gdft_nlr_gamma(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_gamma_
             if (!rc) {
                 /* Populate static beta_{abc} using the already-computed xc_pot[a, b]. */
                 for (int c = 0; c < 3; c++) {
-                    double bval = nlr_beta_2n1_elem(&ctx, &p1[a], 0, &p1[b], &p1[c]) - nlr_xc_dot(&ctx, xc_pot, p1[c].rho);
+                    double bval = nlr_beta_2n1_elem(&ctx, &p1[a], 0, &p1[b], 0, &p1[c], 0) - nlr_xc_dot(&ctx, xc_pot, p1[c].rho);
                     out->beta[9 * a + 3 * b + c] = bval;
                     out->beta[9 * b + 3 * a + c] = bval;
                 }
@@ -1221,7 +1258,7 @@ int gdft_nlr_gamma(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_gamma_
             }
         } else if (!rc) {
             for (int c = 0; c < 3; c++) {
-                const double bval = nlr_beta_2n1_elem(&ctx, &p1[a], 0, &p1[b], &p1[c]);
+                const double bval = nlr_beta_2n1_elem(&ctx, &p1[a], 0, &p1[b], 0, &p1[c], 0);
                 out->beta[9 * a + 3 * b + c] = bval;
                 out->beta[9 * b + 3 * a + c] = bval;
             }
@@ -1646,7 +1683,7 @@ int gdft_nlr_tpa_cd(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_spec_
                 if (is_dft)
                     rc = nlr_xc3_fields(&ctx, pf.rho, pw[a].rho, xc_pot);
                 for (int b = a; b < 3 && !rc; b++) {
-                    double val = (0.5 * _NLR_SQRT2) * nlr_beta_2n1_elem(&ctx, &pf, 1, &pw[a], &pw[b]);
+                    double val = (0.5 * _NLR_SQRT2) * nlr_beta_2n1_elem(&ctx, &pf, 1, &pw[a], 0, &pw[b], 0);
                     if (is_dft)
                         val -= (0.5 * _NLR_SQRT2) * nlr_xc_dot(&ctx, xc_pot, pw[b].rho);
                     s_mat[3 * a + b] = val;

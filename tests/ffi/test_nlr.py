@@ -165,6 +165,62 @@ def test_nlr_shg_eope_dispersion(xc: str) -> None:
     assert b_shg.beta_tot > 0.0
 
 
+@pytest.mark.parametrize(
+    ("atom", "basis", "xc", "perm_tol"),
+    [
+        (HF_ATOM, "sto-3g", "hf", 1e-10),
+        (HF_ATOM, "sto-3g", "pbe", 1e-10),
+        (H2O_ATOM, "def2-svp", "hf", 1e-10),
+        (H2O_ATOM, "def2-svp", "pbe", 1e-8),
+    ],
+)
+def test_nlr_beta_mixed_sign_sym(
+    atom: str, basis: str, xc: str, perm_tol: float
+) -> None:
+    """Verify optical rectification and DFG mixed-sign frequency permutation symmetries."""
+    mol = gto.M(atom=atom, basis=basis)
+    mf = scf.RHF(mol) if xc == "hf" else dft.RKS(mol, xc=xc)
+    mf.conv_tol = 1e-12
+    drv = nlr.NLR(mf)
+    w = 0.05
+    b_or = drv.beta(w, -w).beta
+    b_eope = drv.eope(w).beta
+    assert np.max(np.abs(b_or - np.swapaxes(b_eope, 0, 2))) < perm_tol
+
+    b_dfg = drv.beta(0.04, -0.02).beta
+    b_neg = drv.beta(-0.04, 0.02).beta
+    b_sw12 = drv.beta(-0.02, 0.04).beta
+    b_sw01 = drv.beta(-0.02, -0.02).beta
+    assert np.max(np.abs(b_dfg - b_neg)) < 1e-10
+    assert np.max(np.abs(b_dfg - np.swapaxes(b_sw12, 1, 2))) < 1e-10
+    assert np.max(np.abs(b_dfg - np.swapaxes(b_sw01, 0, 1))) < perm_tol
+
+
+@pytest.mark.parametrize(
+    ("xc", "alpha_tol", "beta_tol", "gamma_tol"),
+    [
+        ("tpss", 1e-5, 1e-4, 1e-3),
+        ("r2scan", 1e-3, 2e-3, 5e-1),
+    ],
+)
+def test_nlr_beta_gamma_mgga_oracle(
+    xc: str, alpha_tol: float, beta_tol: float, gamma_tol: float
+) -> None:
+    """Verify static meta-GGA alpha, beta, and gamma against PySCF finite-field."""
+    mf = dft.RKS(gto.M(atom=HF_ATOM, basis="sto-3g"), xc=xc)
+    mf.grid_level = 5
+    mf.conv_tol = 1e-12
+    res_g = nlr.hyperpolar_gamma(mf)
+    res_b = nlr.hyperpolar_beta(mf, 0.0, 0.0)
+    a_ff, b_ff, g_ff = _ff_alpha_derivs(HF_ATOM, "sto-3g", xc, 2)
+
+    assert np.max(np.abs(res_g.beta - res_b.beta)) < 1e-9
+    assert np.max(np.abs(res_g.alpha - a_ff)) < alpha_tol
+    assert np.max(np.abs(res_g.beta[:, :, 2] - b_ff)) < beta_tol
+    assert np.max(np.abs(res_g.gamma[:, :, 2, 2] - g_ff)) < gamma_tol
+    assert np.isfinite(res_g.gamma_iso)
+
+
 def test_nlr_ord_achiral_chiral_gauge() -> None:
     """Verify ORD achiral vanishing, enantiomer sign flip, and MVG gauge-origin invariance."""
     ord_h2 = nlr.optical_rotation(scf.RHF(gto.M(atom=H2_ATOM, basis="def2-svp")), 0.05)
