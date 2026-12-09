@@ -86,7 +86,7 @@ H  0.000000 -0.757200 -0.469200
 ```
 
 ```bash
-./build/g16 water.gjf
+uv run g16 water.gjf
 ```
 
 ## How This Documentation Is Organized

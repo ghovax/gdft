@@ -13,7 +13,9 @@ CMAKE_LISTS = REPO_ROOT / "CMakeLists.txt"
 
 _FENCED_RE = re.compile(r"```.*?```", re.DOTALL)
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
-_PATH_RE = re.compile(r"(?<![A-Za-z0-9_/-])(?:src|include|ffi)/[A-Za-z0-9_./{},*-]+")
+_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_/-])(?:src|include|ffi|app)/[A-Za-z0-9_./{},*-]+"
+)
 _FILE_SUFFIX_RE = re.compile(r"[A-Za-z0-9_./-]+\.[ch]\b")
 _C_SYM_RE = re.compile(r"\b(gdft_[A-Za-z0-9_]+)\b")
 _CMAKE_TARGET_RE = re.compile(
@@ -60,7 +62,7 @@ def _public_c_symbols() -> set[str]:
 
 
 def test_doc_paths_exist() -> None:
-    """Every backtick-cited src/, include/, or ffi/ path in docs/*.md must exist."""
+    """Every backtick-cited src/, include/, ffi/, or app/ path in docs/*.md must exist."""
     missing: list[str] = []
     for doc in _doc_files():
         text = _FENCED_RE.sub("", doc.read_text(encoding="utf-8"))

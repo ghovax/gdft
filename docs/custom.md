@@ -21,7 +21,7 @@ H  0.000000  0.757200 -0.469200
 H  0.000000 -0.757200 -0.469200
 ```
 
-- **Custom DFT and double-hybrid `IOp` syntax:** `g16` accepts `IOp(3/76, 3/77, 3/78, 3/107, 3/108, 3/119, 3/130, 3/131)` on `SVWN`, `BLYP`, `PBE`, `B3LYP`, `BP86`, `OLYP`, `PW91`, and double-hybrid bases (implemented in `app/g16/iop.c` and `app/g16/setup.c`) to specify custom Slater, non-local GGA exchange, local and non-local correlation, $\omega$, short-range or long-range HF exchange, full HF exchange, and double-hybrid MP2 correlation scaling $c_{\text{PT2}}$ directly.
+- **Custom DFT and double-hybrid `IOp` syntax:** `g16` accepts `IOp(3/76, 3/77, 3/78, 3/107, 3/108, 3/119, 3/130, 3/131)` on `SVWN`, `BLYP`, `PBE`, `B3LYP`, `BP86`, `OLYP`, `PW91`, and double-hybrid bases (parsed in `ffi/python/gdft/g16/parser.py` and executed through `ffi/python/gdft/g16/runner.py` and `app/g16/setup.c`) to specify custom Slater, non-local GGA exchange, local and non-local correlation, $\omega$, short-range or long-range HF exchange, full HF exchange, and double-hybrid MP2 correlation scaling $c_{\text{PT2}}$ directly.
 
 ```gjf
 #P SVWN/6-31G(d) IOp(3/76=0500005000,3/78=1000010000,3/107=0330000000) SP
@@ -92,7 +92,7 @@ H  0.000000 -0.757200 -0.469200
 
 ## Multi-Fragment Counterpoise BSSE and Mixed Input Geometry
 
-`g16` supports Gaussian-style multi-fragment inputs, Boys-Bernardi basis-set superposition error (`Counterpoise=N`), mixed Cartesian and Z-matrix blocks, dummy atoms (`X`), and symbolic `Variables:` / `Constants:` sections (`app/g16/mol.c`, `app/g16/zmat.c`, `app/g16/run.c`).
+`g16` supports Gaussian-style multi-fragment inputs, Boys-Bernardi basis-set superposition error (`Counterpoise=N`), mixed Cartesian and Z-matrix blocks, dummy atoms (`X`), and symbolic `Variables:` / `Constants:` sections (`ffi/python/gdft/g16/parser.py`, `ffi/python/gdft/g16/zmat.py`, `ffi/python/gdft/g16/runner.py`, and `app/g16/mol.c`).
 
 - **Example `.gjf` input:**
 

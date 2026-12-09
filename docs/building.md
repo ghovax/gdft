@@ -22,7 +22,7 @@ bash tools/fetch_kernels.sh --prefix ~/.cache/gdft/kernels
 Build outputs:
 
 - Shared libraries: `build/libgdft.*` and `build/libgdft_g16.*`
-- Standalone Gaussian 16 front end: `build/g16`
+- Gaussian 16 CLI front end: `g16` console entry point (`ffi/python/gdft/g16/`, invoked via `uv run g16`)
 - Formatted checkpoint converter: `build/formchk`
 
 ## Verifying Your Build
@@ -57,7 +57,7 @@ When using the Python API (`import gdft`), wavefunctions, densities, and geometr
 Every major kernel in `gdft` records lightweight timing spans. Pass `--trace=trace.json` to `g16` to export a Chrome trace-event JSON file covering integrals, SCF, XC grid, gradients, CPHF, MP2, and TD-DFT across all OpenMP threads:
 
 ```bash
-./build/g16 --trace=water_trace.json water.gjf
+uv run g16 --trace=water_trace.json water.gjf
 ```
 
 Open `water_trace.json` in [Perfetto UI](https://ui.perfetto.dev/) to inspect per-thread timelines and stage breakdowns. The trace is still written if a calculation fails and does not alter the `.log` file.
