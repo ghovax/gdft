@@ -1633,3 +1633,123 @@ def test_stress_amp_matrix() -> None:
             assert int(res.metrics["nao"]) > 200
         if cname == "mp2_tzvp":
             assert float(res.metrics["e_corr_ha"]) < -0.5
+
+
+def test_c35_wide_matrix() -> None:
+    """Verify wide-spectrum C1/P1 molecules and non-redundant cross-domain calculations."""
+    import gdft
+    import numpy as np
+
+    from matrix import CALCULATIONS, MOLECULES, run_cell
+
+    assert len(MOLECULES) >= 175
+    assert len(CALCULATIONS) >= 209
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    new_mols = {
+        "as_f_cl_br_c1": (4, 4),
+        "au_cl_ph2me_c1": (9, 9),
+        "twisted_c2h2fcl_c1": (6, 6),
+        "imidazole_formic_c1": (14, 14),
+        "s_2nitropropanal_c1": (12, 12),
+        "aln_p1_polar": (4, 4),
+        "li4h2_wire_c1": (6, 6),
+        "bh_nh2_rad_c1": (5, 5),
+        "ala6_24h2o_c1": (120, 200),
+    }
+    for mname, (lo, hi) in new_mols.items():
+        assert mname in mol_by_name, f"missing wide-matrix molecule: {mname}"
+        spec = mol_by_name[mname]
+        assert "c1_asym" in spec.tags
+        assert lo <= spec.natm <= hi, f"{mname} natm={spec.natm} not in [{lo}, {hi}]"
+        lines = [ln.strip() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+        coords = np.array(
+            [[float(p) for p in ln.split()[1:4]] for ln in lines], dtype=np.float64
+        )
+        dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+        np.fill_diagonal(dmat, np.inf)
+        min_d = float(np.min(dmat))
+        assert min_d >= 0.90, f"{mname} clash: min_dist={min_d:.3f} A"
+        if "pbc" in spec.tags:
+            lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+            assert lat.shape == (3, 3)
+            assert abs(float(np.linalg.det(lat))) > 10.0
+            assert np.max(np.abs(lat - np.diag(np.diag(lat)))) > 0.1
+        else:
+            mol = gdft.M(
+                atom=spec.atoms,
+                basis="sto-3g" if spec.natm > 100 else spec.basis,
+                ecp=spec.extra.get("ecp"),
+                charge=spec.charge,
+                spin=spec.spin,
+                unit="Angstrom",
+            )
+            gp, _, _ = gdft.symm.detect_symm(mol, tol=0.15)
+            assert gp == "C1", f"{mname} expected C1, got {gp}"
+
+    new_calcs = (
+        "ccsd_aug_dz",
+        "mp2_aug_dz",
+        "rijcosx_pbe0_tzvp",
+        "x2c_b3lyp_tzvp",
+        "casscf_tzvp",
+    )
+    for cname in new_calcs:
+        assert cname in calc_by_name, f"missing wide-matrix calculation: {cname}"
+
+    assert calc_by_name["dcb_4c"].matches(mol_by_name["as_f_cl_br_c1"])
+    assert calc_by_name["x2c_pce_prop"].matches(mol_by_name["as_f_cl_br_c1"])
+    assert calc_by_name["x2c_b3lyp_tzvp"].matches(mol_by_name["as_f_cl_br_c1"])
+    assert calc_by_name["x2c_b3lyp"].matches(mol_by_name["au_cl_ph2me_c1"])
+    assert calc_by_name["casscf"].matches(mol_by_name["twisted_c2h2fcl_c1"])
+    assert calc_by_name["xms_caspt2"].matches(mol_by_name["twisted_c2h2fcl_c1"])
+    assert calc_by_name["casscf_tzvp"].matches(mol_by_name["twisted_c2h2fcl_c1"])
+    assert calc_by_name["sapt0"].matches(mol_by_name["imidazole_formic_c1"])
+    assert calc_by_name["almo_eda_pbe"].matches(mol_by_name["imidazole_formic_c1"])
+    assert calc_by_name["qtaim_elf_nci"].matches(mol_by_name["imidazole_formic_c1"])
+    assert calc_by_name["nlr_shg_pbe"].matches(mol_by_name["s_2nitropropanal_c1"])
+    assert calc_by_name["nlr_ord_ecd_pbe"].matches(mol_by_name["s_2nitropropanal_c1"])
+    assert calc_by_name["rttddft_pbe"].matches(mol_by_name["s_2nitropropanal_c1"])
+    assert calc_by_name["pbc_wannier_mlwf"].matches(mol_by_name["aln_p1_polar"])
+    assert calc_by_name["pbc_dftu_lr"].matches(mol_by_name["aln_p1_polar"])
+    assert calc_by_name["pbc_ncmag_mae_dmi"].matches(mol_by_name["aln_p1_polar"])
+    assert calc_by_name["pbc_gipaw_nmr_efg"].matches(mol_by_name["aln_p1_polar"])
+    assert calc_by_name["negf_ballistic_iv"].matches(mol_by_name["li4h2_wire_c1"])
+    assert calc_by_name["afqmc_rhf"].matches(mol_by_name["bh_nh2_rad_c1"])
+    assert calc_by_name["dmc_fn"].matches(mol_by_name["bh_nh2_rad_c1"])
+    assert calc_by_name["sp_pbe"].matches(mol_by_name["ala6_24h2o_c1"])
+    assert calc_by_name["gfn2_xtb"].matches(mol_by_name["ala6_24h2o_c1"])
+    assert calc_by_name["ccsd_aug_dz"].matches(mol_by_name["h2o2_skew_c1"])
+    assert calc_by_name["mp2_aug_dz"].matches(mol_by_name["s_2nitropropanal_c1"])
+    assert calc_by_name["rijcosx_pbe0_tzvp"].matches(mol_by_name["s_2nitropropanal_c1"])
+
+    live_cells = (
+        ("as_f_cl_br_c1", "dcb_4c"),
+        ("as_f_cl_br_c1", "x2c_b3lyp_tzvp"),
+        ("au_cl_ph2me_c1", "x2c_b3lyp"),
+        ("twisted_c2h2fcl_c1", "casscf_tzvp"),
+        ("imidazole_formic_c1", "sapt0"),
+        ("imidazole_formic_c1", "almo_eda_pbe"),
+        ("imidazole_formic_c1", "qtaim_elf_nci"),
+        ("s_2nitropropanal_c1", "nlr_shg_pbe"),
+        ("s_2nitropropanal_c1", "nlr_ord_ecd_pbe"),
+        ("s_2nitropropanal_c1", "rttddft_pbe"),
+        ("aln_p1_polar", "pbc_wannier_mlwf"),
+        ("aln_p1_polar", "pbc_dftu_lr"),
+        ("aln_p1_polar", "pbc_ncmag_mae_dmi"),
+        ("aln_p1_polar", "pbc_gipaw_nmr_efg"),
+        ("li4h2_wire_c1", "negf_ballistic_iv"),
+        ("bh_nh2_rad_c1", "afqmc_rhf"),
+        ("bh_nh2_rad_c1", "dmc_fn"),
+        ("ala6_24h2o_c1", "gfn2_xtb"),
+        ("h2o2_skew_c1", "ccsd_aug_dz"),
+        ("s_fluorooxirane", "mp2_aug_dz"),
+        ("c6h6", "rijcosx_pbe0_tzvp"),
+    )
+    for mname, cname in live_cells:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.peak_rss_mb > 0.0

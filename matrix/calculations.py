@@ -1407,7 +1407,10 @@ def calc_eom_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "casscf",
     category="posthf",
-    applies=lambda m: m.spin == 0,
+    tags=("c1_asym",),
+    applies=lambda m: (
+        m.spin == 0 and ("c1_asym" not in m.tags or "multireference" in m.tags)
+    ),
     cost_rank=62,
     pyscf_fn=_pyscf_casscf_oracle,
 )
@@ -1607,7 +1610,12 @@ def calc_stab_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 # Relativistic and semiempirical methods.
 @register_calc(
-    "x2c_b3lyp", category="rel", cost_rank=22, pyscf_fn=_pyscf_x2c_oracle("b3lyp")
+    "x2c_b3lyp",
+    category="rel",
+    tags=("rel", "c1_asym"),
+    applies=lambda m: "c1_asym" not in m.tags or "rel" in m.tags,
+    cost_rank=22,
+    pyscf_fn=_pyscf_x2c_oracle("b3lyp"),
 )
 def calc_x2c_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = gdft.x2c.sfx2c1e(_make_mf(mol, "b3lyp")).run()
@@ -2138,9 +2146,13 @@ def _pyscf_dhf(pm: Any, _spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "dcb_4c",
     category="rel",
-    tags=("rel",),
+    tags=("rel", "c1_asym"),
     applies=lambda m: (
-        m.spin == 0 and m.natm <= 4 and "pbc" not in m.tags and "ecp" not in m.tags
+        m.spin == 0
+        and m.natm <= 4
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and ("c1_asym" not in m.tags or "rel" in m.tags)
     ),
     cost_rank=62,
     pyscf_fn=_pyscf_dhf,
@@ -2158,9 +2170,13 @@ def calc_dcb_4c(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "x2c_pce_prop",
     category="rel",
-    tags=("rel",),
+    tags=("rel", "c1_asym"),
     applies=lambda m: (
-        m.spin == 0 and m.natm <= 4 and "pbc" not in m.tags and "ecp" not in m.tags
+        m.spin == 0
+        and m.natm <= 4
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and ("c1_asym" not in m.tags or "rel" in m.tags)
     ),
     cost_rank=58,
 )
@@ -2377,9 +2393,13 @@ def calc_soc_somf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "xms_caspt2",
     category="spec",
-    tags=("spec",),
+    tags=("spec", "c1_asym"),
     applies=lambda m: (
-        m.spin == 0 and m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+        m.spin == 0
+        and m.natm <= 6
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and ("c1_asym" not in m.tags or "multireference" in m.tags)
     ),
     cost_rank=68,
 )
@@ -6382,7 +6402,7 @@ def calc_pbc_dmet_dmft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "afqmc_rhf",
     category="qmc",
-    tags=("qmc", "afqmc"),
+    tags=("qmc", "afqmc", "c1_asym"),
     applies=lambda m: "qmc" in m.tags and not m.extra.get("qmc_multidet"),
     cost_rank=67,
 )
@@ -6470,7 +6490,7 @@ def calc_afqmc_multidet(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "vmc_sj",
     category="qmc",
-    tags=("qmc", "vmc"),
+    tags=("qmc", "vmc", "c1_asym"),
     applies=lambda m: "qmc" in m.tags and not m.extra.get("qmc_multidet"),
     cost_rank=69,
 )
@@ -6515,7 +6535,7 @@ def calc_vmc_sj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "dmc_fn",
     category="qmc",
-    tags=("qmc", "dmc"),
+    tags=("qmc", "dmc", "c1_asym"),
     applies=lambda m: "qmc" in m.tags and not m.extra.get("qmc_multidet"),
     cost_rank=70,
 )
@@ -7491,5 +7511,121 @@ def calc_sp_pbe_qzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+_AUG_DZ_CCSD_MOLS = frozenset(("h2o", "nh3", "h2o2_skew_c1", "s_fluorooxirane"))
+_AUG_DZ_MP2_MOLS = frozenset(
+    ("h2o2_skew_c1", "s_fluorooxirane", "s_2nitropropanal_c1", "uracil", "c6h6")
+)
+_TZVP_RIJCOSX_PBE0_MOLS = frozenset(
+    ("c6h6", "uracil", "s_2nitropropanal_c1", "ibuprofen_c1", "naproxen_c1")
+)
+_TZVP_X2C_MOLS = frozenset(("hbr", "as_f_cl_br_c1", "h2se"))
+_TZVP_CASSCF_MOLS = frozenset(("twisted_c2h2fcl_c1", "h2o_stretched", "n2_stretched"))
+
+
+@register_calc(
+    "ccsd_aug_dz",
+    category="posthf",
+    tags=("basis_stress", "c1_asym", "diffuse", "posthf"),
+    applies=lambda m: (
+        m.name in _AUG_DZ_CCSD_MOLS and m.spin == 0 and "pbc" not in m.tags
+    ),
+    cost_rank=72,
+)
+def calc_ccsd_aug_dz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Diffuse aug-cc-pVDZ CCSD single-point energy."""
+    mol_b = _build_basis_mol(spec, "aug-cc-pvdz")
+    mf = _make_mf(mol_b, None).run()
+    cc = gdft.cc.CCSD(mf).run()
+    return {
+        "energy_ha": float(cc.e_tot),
+        "e_corr_ha": float(cc.e_corr),
+        "converged": bool(cc.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "mp2_aug_dz",
+    category="posthf",
+    tags=("basis_stress", "c1_asym", "diffuse", "mp2", "posthf"),
+    applies=lambda m: (
+        m.name in _AUG_DZ_MP2_MOLS and m.spin == 0 and "pbc" not in m.tags
+    ),
+    cost_rank=54,
+)
+def calc_mp2_aug_dz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Diffuse aug-cc-pVDZ DF-MP2 single-point energy."""
+    mol_b = _build_basis_mol(spec, "aug-cc-pvdz")
+    mf = _make_mf(mol_b, None).run()
+    mp = gdft.mp.MP2(mf).run()
+    return {
+        "energy_ha": float(mp.e_tot),
+        "e_corr_ha": float(mp.e_corr),
+        "converged": bool(mp.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "rijcosx_pbe0_tzvp",
+    category="multiscale",
+    tags=("basis_stress", "c1_asym", "intermediate_scale", "multiscale"),
+    applies=lambda m: m.name in _TZVP_RIJCOSX_PBE0_MOLS and "pbc" not in m.tags,
+    cost_rank=44,
+)
+def calc_rijcosx_pbe0_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Large-basis def2-TZVP hybrid PBE0 RIJCOSX single-point energy."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = _make_mf(mol_b, "pbe0").density_fit().COSX(True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "x2c_b3lyp_tzvp",
+    category="rel",
+    tags=("basis_stress", "c1_asym", "rel"),
+    applies=lambda m: m.name in _TZVP_X2C_MOLS and "pbc" not in m.tags,
+    cost_rank=46,
+)
+def calc_x2c_b3lyp_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Scalar-relativistic sfx2c1e B3LYP single-point energy in def2-TZVP."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = gdft.x2c.sfx2c1e(_make_mf(mol_b, "b3lyp")).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "casscf_tzvp",
+    category="posthf",
+    tags=("basis_stress", "c1_asym", "multireference", "posthf"),
+    applies=lambda m: (
+        m.name in _TZVP_CASSCF_MOLS and m.spin == 0 and "pbc" not in m.tags
+    ),
+    cost_rank=66,
+)
+def calc_casscf_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Large-basis def2-TZVP CASSCF(2,2) multireference single-point energy."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = _make_mf(mol_b, None).run()
+    ncas = min(2, int(mol_b.nao))
+    nelecas = min(2, int(mol_b.nelectron))
+    mc = gdft.mcscf.CASSCF(mf, ncas, nelecas).run()
+    return {
+        "energy_ha": float(mc.e_tot),
+        "converged": bool(mc.converged),
+        "ncas": ncas,
+        "nelecas": nelecas,
         "nao": int(mol_b.nao),
     }

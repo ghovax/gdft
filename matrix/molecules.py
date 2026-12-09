@@ -1410,6 +1410,43 @@ def _build_erythromycin_frag_c1() -> str:
     return _fmt_xyz(atoms)
 
 
+def _build_ala6_24h2o_c1() -> str:
+    """Build C1 solvated Ala6 hexapeptide with 24 explicit water molecules (135 atoms)."""
+    atoms = [
+        (p[0], float(p[1]), float(p[2]), float(p[3]))
+        for ln in _build_polyala(6).strip().splitlines()
+        if (p := ln.split())
+    ]
+    cen = np.array([[x, y, z] for _, x, y, z in atoms]).mean(axis=0)
+    rng = np.random.default_rng(3501)
+    added = 0
+    for _ in range(40000):
+        if added >= 24:
+            break
+        v = _unit_vec(rng.normal(size=3))
+        o_pos = cen + v * rng.uniform(4.5, 8.6) + rng.uniform(-2.0, 2.0, 3)
+        cur = np.array([[x, y, z] for _, x, y, z in atoms])
+        if float(np.min(np.linalg.norm(cur - o_pos, axis=1))) < 2.75:
+            continue
+        u1 = _unit_vec(rng.normal(size=3))
+        ref = (
+            np.array([1.0, 0.0, 0.0]) if abs(u1[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+        )
+        e1 = _unit_vec(np.cross(u1, ref))
+        u2 = math.cos(math.radians(104.5)) * u1 + math.sin(math.radians(104.5)) * e1
+        h1, h2 = o_pos + 0.96 * u1, o_pos + 0.96 * u2
+        if (
+            float(np.min(np.linalg.norm(cur - h1, axis=1))) < 1.85
+            or float(np.min(np.linalg.norm(cur - h2, axis=1))) < 1.85
+        ):
+            continue
+        atoms.append(("O", float(o_pos[0]), float(o_pos[1]), float(o_pos[2])))
+        atoms.append(("H", float(h1[0]), float(h1[1]), float(h1[2])))
+        atoms.append(("H", float(h2[0]), float(h2[1]), float(h2[2])))
+        added += 1
+    return _fmt_xyz(atoms)
+
+
 def _build_ala4_12h2o_c1() -> str:
     """Build C1 solvated Ala4 tetrapeptide with 12 explicit water molecules (79 atoms)."""
     atoms = [
@@ -4913,5 +4950,258 @@ H     -0.18521   0.29105   2.09025
         ),
         description="Disordered C1 80-ethanol cluster (720 atoms) for frontier GFN2-xTB, PM7, and QM/MM scaling stress",
         extra={"qm_natm": 27},
+    ),
+    MoleculeSpec(
+        name="as_f_cl_br_c1",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+As   0.00000    0.00000    0.00000
+F    1.72000    0.11000   -0.58000
+Cl  -0.98000    1.62000   -0.78000
+Br  -0.89000   -1.74000   -1.02000
+""",
+        tags=frozenset(
+            ("c1_asym", "chiral", "closed_shell", "heavy", "inorganic", "polar", "rel")
+        ),
+        description="Chiral pyramidal C1 AsFClBr for all-electron 4c-DCB, X2C spinor decoupling, and X2C-TZVP",
+    ),
+    MoleculeSpec(
+        name="au_cl_ph2me_c1",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+Au   0.00000    0.00000    0.00000
+Cl  -2.29000    0.08000   -0.05000
+P    2.25000   -0.06000    0.04000
+H    2.78000    1.18000    0.45000
+H    2.82000   -0.38000   -1.22000
+C    2.96000   -1.28000    1.22000
+H    4.04000   -1.16000    1.31000
+H    2.52000   -1.15000    2.21000
+H    2.72000   -2.28000    0.85000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "coordination",
+                "ecp",
+                "ecp_5d",
+                "heavy",
+                "organometallic",
+                "rel",
+                "tm",
+            )
+        ),
+        description="Asymmetric C1 Au(I) chloro-methylphosphine complex for 5d relativistic X2C and ECP DFT",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="twisted_c2h2fcl_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+C   -0.71000    0.04000    0.02000
+C    0.72000   -0.05000   -0.03000
+F   -1.38000    1.19000    0.21000
+H   -1.24000   -0.88000   -0.24000
+Cl   1.46000    0.26000   -1.56000
+H    1.21000   -0.25000    0.92000
+""",
+        tags=frozenset(
+            (
+                "alkene",
+                "c1_asym",
+                "closed_shell",
+                "diradicaloid",
+                "multireference",
+                "organic",
+                "static_corr",
+            )
+        ),
+        description="Twisted C1 1-chloro-2-fluoroethene diradicaloid for CASSCF, XMS-CASPT2, and CASSCF-TZVP",
+    ),
+    MoleculeSpec(
+        name="imidazole_formic_c1",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+N    0.00000    0.00000    0.00000
+C    1.32000    0.04000    0.05000
+N    1.76000    1.31000    0.12000
+C    0.65000    2.11000    0.10000
+C   -0.44000    1.28000    0.02000
+H    1.95000   -0.83000    0.03000
+H    2.72000    1.61000    0.19000
+H    0.72000    3.19000    0.15000
+H   -1.48000    1.56000   -0.01000
+H   -1.45000   -1.40000    0.72000
+O   -2.14000   -2.06000    0.96000
+C   -1.81000   -3.27000    1.39000
+O   -2.65000   -4.11000    1.63000
+H   -0.73000   -3.43000    1.50000
+""",
+        tags=frozenset(
+            (
+                "aromatic",
+                "c1_asym",
+                "closed_shell",
+                "dimer",
+                "eda",
+                "hbond",
+                "heterocycle",
+                "nc",
+                "polar",
+                "topology",
+            )
+        ),
+        description="Asymmetric C1 imidazole-formic acid H-bonded donor-acceptor complex for SAPT0, ALMO-EDA, and QTAIM/ELF/NCI",
+        extra={"frags": (9, 5)},
+    ),
+    MoleculeSpec(
+        name="s_2nitropropanal_c1",
+        tier="small",
+        basis="6-31g",
+        atoms="""
+C    0.00000    0.00000    0.00000
+H   -0.28000   -0.98000    0.38000
+C    1.49000    0.18000    0.18000
+O    2.02000    1.26000    0.35000
+H    2.09000   -0.75000    0.15000
+C   -0.44000    0.12000   -1.46000
+H   -0.04000   -0.70000   -2.06000
+H   -1.53000    0.11000   -1.56000
+H   -0.06000    1.07000   -1.85000
+N   -0.72000    1.06000    0.82000
+O   -1.93000    1.14000    0.66000
+O   -0.04000    1.76000    1.56000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "nlo",
+                "organic",
+                "polar",
+                "push_pull",
+            )
+        ),
+        description="Chiral C1 (S)-2-nitropropanal push-pull chromophore for RT-TDDFT, SHG, ORD/ECD, and aug-cc-pVDZ MP2",
+    ),
+    MoleculeSpec(
+        name="aln_p1_polar",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+Al    0.06350    0.09525    0.07408
+N     1.65103    1.06894    0.79377
+Al    2.25429    2.45538    1.77803
+N     0.85727    2.93164    2.78347
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "correlated",
+                "multispecies",
+                "pbc",
+                "polar",
+                "semiconductor",
+                "solid",
+            )
+        ),
+        description="Distorted P1 polar aluminum nitride cell for MLWF, DFT+U linear response, NC-Mag MAE/DMI, and GIPAW NMR/EFG",
+        extra={
+            "pbc": True,
+            "wannier_pbc": True,
+            "polar_pbc": True,
+            "corr_pbc": True,
+            "ncmag_pbc": True,
+            "gipaw_pbc": True,
+            "eels_pbc": True,
+            "ncmag_soc_xi": 0.040,
+            "ncmag_rashba": 0.022,
+            "ncmag_stoner": 0.44,
+            "elements": ["Al", "N"],
+            "a_bohr": [
+                [7.6, 0.19, -0.14],
+                [0.15, 7.45, 0.21],
+                [-0.17, 0.18, 7.35],
+            ],
+            "atoms_bohr": [
+                ("Al", (0.12, 0.18, 0.14)),
+                ("N", (3.12, 2.02, 1.50)),
+                ("Al", (4.26, 4.64, 3.36)),
+                ("N", (1.62, 5.54, 5.26)),
+            ],
+            "chain_a_bohr": [[6.8, 0.0, 0.0]],
+            "chain_atoms_bohr": [
+                ("Al", (0.0, 0.0, 0.0)),
+                ("N", (3.35, 0.11, -0.07)),
+            ],
+            "q_nuc_barn": [0.1466, 0.02044, 0.1466, 0.02044],
+            "mass_amu": [26.982, 14.007, 26.982, 14.007],
+        },
+    ),
+    MoleculeSpec(
+        name="li4h2_wire_c1",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+Li   0.00000    0.22000    0.11000
+Li   2.65000   -0.19000    0.34000
+H    4.45000    0.38000   -0.25000
+H    5.82000   -0.29000    0.41000
+Li   7.78000    0.14000   -0.31000
+Li  10.42000   -0.36000   -0.12000
+""",
+        tags=frozenset(("c1_asym", "closed_shell", "metal", "negf", "wire")),
+        description="Asymmetric C1 Li2-H2-Li2 heteroatomic molecular junction for NEGF ballistic transport and LOE-IETS",
+        extra={
+            "negf": True,
+            "left_bulk_ao": [0, 1, 2, 3, 4],
+            "left_ao": [5, 6, 7, 8, 9],
+            "dev_ao": [10, 11],
+            "right_ao": [12, 13, 14, 15, 16],
+            "right_bulk_ao": [17, 18, 19, 20, 21],
+            "ep_pair": [0, 1],
+        },
+    ),
+    MoleculeSpec(
+        name="bh_nh2_rad_c1",
+        tier="tiny",
+        basis="cc-pvdz",
+        spin=1,
+        atoms="""
+B    0.00000    0.00000    0.00000
+H   -0.96000    0.68000    0.25000
+N    1.38000   -0.12000    0.08000
+H    1.88000    0.72000   -0.21000
+H    1.76000   -0.95000   -0.38000
+""",
+        tags=frozenset(("c1_asym", "open_shell", "polar", "qmc", "radical")),
+        description="Non-planar C1 open-shell doublet aminoboryl radical for UHF AFQMC, Slater-Jastrow VMC, and Fixed-Node DMC",
+        extra={"qmc": True},
+    ),
+    MoleculeSpec(
+        name="ala6_24h2o_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_ala6_24h2o_c1(),
+        tags=frozenset(
+            (
+                "amino_acid",
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "hbond",
+                "intermediate_scale",
+                "organic",
+                "solvation",
+            )
+        ),
+        description="C1 solvated Ala6 hexapeptide with 24 explicit water molecules (135 atoms) for intermediate-scale DFT, RIJCOSX, and xTB stress",
     ),
 )
