@@ -28,6 +28,15 @@ LR_ALPHA: float = 1e-2
 DIIS_SPACE: int = 8
 DIIS_REG: float = 1e-12
 EIG_CUT: float = 1e-12
+BOLTZ_CUT: float = 1e-18
+EXP_CUT: float = 42.0
+LR_NEUTRAL_TOL: float = 1e-6
+BATH_LM_INIT: float = 1e-3
+BATH_LM_MAX_TRIES: int = 16
+BATH_LM_SHRINK: float = 0.5
+BATH_LM_GROW: float = 4.0
+BATH_LM_SING_GROW: float = 10.0
+BATH_LM_TOL: float = 1e-12
 
 _BLAS_CACHE: Any = None
 
@@ -61,6 +70,15 @@ class CorrSolidConfig:
         diis_reg: DIIS Pulay matrix diagonal regularization (default ``1e-12``).
         eig_cut: Eigenvalue cutoff for bath construction and pseudoinversion (default ``1e-12``).
         nthreads: OpenMP thread count (default ``1``).
+        boltz_cut: Boltzmann weight cutoff for Lehmann Green's function (default ``1e-18``).
+        exp_cut: Exponential argument cutoff ``beta * (E - E_min)`` for thermal weights (default ``42.0``).
+        lr_neutral_tol: Neutrality null-space tolerance for linear-response ``U`` inversion (default ``1e-6``).
+        bath_lm_init: Initial Levenberg-Marquardt damping for bath fitting (default ``1e-3``).
+        bath_lm_max_tries: Maximum LM trial steps per bath-fit iteration (default ``16``).
+        bath_lm_shrink: LM damping shrink factor on accepted steps (default ``0.5``).
+        bath_lm_grow: LM damping growth factor on rejected steps (default ``4.0``).
+        bath_lm_sing_grow: LM damping growth factor on singular linear systems (default ``10.0``).
+        bath_lm_tol: LM relative cost, diagonal-floor, and min-damping tolerance (default ``1e-12``).
     """
 
     scf_tol: float = SCF_TOL
@@ -76,6 +94,15 @@ class CorrSolidConfig:
     diis_reg: float = DIIS_REG
     eig_cut: float = EIG_CUT
     nthreads: int = 1
+    boltz_cut: float = BOLTZ_CUT
+    exp_cut: float = EXP_CUT
+    lr_neutral_tol: float = LR_NEUTRAL_TOL
+    bath_lm_init: float = BATH_LM_INIT
+    bath_lm_max_tries: int = BATH_LM_MAX_TRIES
+    bath_lm_shrink: float = BATH_LM_SHRINK
+    bath_lm_grow: float = BATH_LM_GROW
+    bath_lm_sing_grow: float = BATH_LM_SING_GROW
+    bath_lm_tol: float = BATH_LM_TOL
 
     def to_c(self) -> ffi.gdft_corr_solid_cfg:
         """Convert this Python configuration into a populated ``gdft_corr_solid_cfg`` struct.
@@ -99,6 +126,15 @@ class CorrSolidConfig:
         c_cfg.diis_reg = float(self.diis_reg)
         c_cfg.eig_cut = float(self.eig_cut)
         c_cfg.nthreads = int(self.nthreads)
+        c_cfg.boltz_cut = float(self.boltz_cut)
+        c_cfg.exp_cut = float(self.exp_cut)
+        c_cfg.lr_neutral_tol = float(self.lr_neutral_tol)
+        c_cfg.bath_lm_init = float(self.bath_lm_init)
+        c_cfg.bath_lm_max_tries = int(self.bath_lm_max_tries)
+        c_cfg.bath_lm_shrink = float(self.bath_lm_shrink)
+        c_cfg.bath_lm_grow = float(self.bath_lm_grow)
+        c_cfg.bath_lm_sing_grow = float(self.bath_lm_sing_grow)
+        c_cfg.bath_lm_tol = float(self.bath_lm_tol)
         return c_cfg
 
 
@@ -837,6 +873,8 @@ def dmft_aim_ed(
     v_bath: np.ndarray,
     beta: float,
     omega: np.ndarray,
+    *,
+    cfg: CorrSolidConfig | None = None,
 ) -> dict[str, Any]:
     """Solve the Anderson Impurity Model via C11 exact diagonalization and Lehmann Green's function.
 
@@ -848,6 +886,7 @@ def dmft_aim_ed(
         v_bath: Impurity-bath hybridization hoppings of shape ``(n_bath,)`` in Hartree.
         beta: Inverse temperature in Hartree^-1.
         omega: Positive Matsubara frequencies of shape ``(n_matsubara,)`` in Hartree.
+        cfg: Optional ``CorrSolidConfig`` tolerances.
 
     Returns:
         Dictionary with keys ``g_iw`` (complex array), ``n_imp``, ``double_occ``, and ``e_imp``.
@@ -864,6 +903,7 @@ def dmft_aim_ed(
     e_imp = ctypes.c_double(0.0)
     eb_ptr = _f64_ptr(eb) if nb > 0 else ctypes.POINTER(ctypes.c_double)()
     vb_ptr = _f64_ptr(vb) if nb > 0 else ctypes.POINTER(ctypes.c_double)()
+    c_cfg = _resolve_cfg(cfg).to_c()
     lib = require_lib_gdft()
     rc = lib.gdft_dmft_aim_ed(
         _blas_ptr(),
@@ -876,6 +916,7 @@ def dmft_aim_ed(
         float(beta),
         nw,
         _f64_ptr(om),
+        ctypes.byref(c_cfg),
         _f64_ptr(gr),
         _f64_ptr(gi),
         ctypes.byref(n_imp),

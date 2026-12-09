@@ -93,6 +93,13 @@ class WannierConfig:
         dis_win_max: Outer disentanglement energy window maximum in Hartree.
         dis_froz_min: Inner frozen window minimum in Hartree (disabled when ``min > max``).
         dis_froz_max: Inner frozen window maximum in Hartree (disabled when ``min > max``).
+        eps: Numerical zero and singularity epsilon (default ``1e-14``).
+        deg_tol: Degeneracy grouping tolerance for eigenphases and shell weights (default ``1e-10``).
+        shell_tol: Relative ``|b|^2`` shell grouping tolerance for B1 stencil (default ``1e-9``).
+        zero_tol: Zero-pivot and CG quadratic-step denominator threshold (default ``1e-18``).
+        shell_sv_tol: Relative eigenvalue cutoff in B1 shell solver (default ``1e-12``).
+        shell_res_tol: B1 completeness residual tolerance (default ``1e-8``).
+        grad_tol: Spread-minimization gradient-norm convergence tolerance in bohr^2 (default ``1e-13``).
     """
 
     conv_tol: float = 1e-10
@@ -110,6 +117,13 @@ class WannierConfig:
     dis_win_max: float = 1e30
     dis_froz_min: float = 1e30
     dis_froz_max: float = -1e30
+    eps: float = 1e-14
+    deg_tol: float = 1e-10
+    shell_tol: float = 1e-9
+    zero_tol: float = 1e-18
+    shell_sv_tol: float = 1e-12
+    shell_res_tol: float = 1e-8
+    grad_tol: float = 1e-13
 
     def as_c(self) -> ffi.gdft_wann_cfg:
         """Convert this configuration into a C11 ``gdft_wann_cfg`` struct.
@@ -135,6 +149,13 @@ class WannierConfig:
         c_cfg.dis_win_max = float(self.dis_win_max)
         c_cfg.dis_froz_min = float(self.dis_froz_min)
         c_cfg.dis_froz_max = float(self.dis_froz_max)
+        c_cfg.eps = float(self.eps)
+        c_cfg.deg_tol = float(self.deg_tol)
+        c_cfg.shell_tol = float(self.shell_tol)
+        c_cfg.zero_tol = float(self.zero_tol)
+        c_cfg.shell_sv_tol = float(self.shell_sv_tol)
+        c_cfg.shell_res_tol = float(self.shell_res_tol)
+        c_cfg.grad_tol = float(self.grad_tol)
         return c_cfg
 
 
@@ -359,12 +380,13 @@ class PBCBlochResult:
     shells: ShellResult
 
 
-def shells(a_lat: Any, nk: Sequence[int]) -> ShellResult:
+def shells(a_lat: Any, nk: Sequence[int], *, cfg: WannierConfig | None = None) -> ShellResult:
     """Construct Marzari-Vanderbilt B1 finite-difference neighbor shells for a uniform k-mesh.
 
     Args:
         a_lat: Row-major direct lattice vectors in bohr, shape ``(3, 3)``.
         nk: Uniform k-mesh dimensions ``(nk1, nk2, nk3)``.
+        cfg: Optional ``WannierConfig`` tolerances.
 
     Returns:
         ``ShellResult`` satisfying ``sum_s w_s b_{s,a} b_{s,b} = delta_{ab}`` on active axes.
@@ -373,6 +395,7 @@ def shells(a_lat: Any, nk: Sequence[int]) -> ShellResult:
     lat = _as_lat3(a_lat)
     nk_arr = _as_nk3(nk)
     nk_tot = int(nk_arr[0] * nk_arr[1] * nk_arr[2])
+    c_cfg = (cfg or WannierConfig()).as_c()
 
     b_lat = (ctypes.c_double * 9)()
     nb_c = ctypes.c_int(0)
@@ -382,6 +405,7 @@ def shells(a_lat: Any, nk: Sequence[int]) -> ShellResult:
     nn_g = np.zeros((nk_tot, MAX_NB, 3), dtype=np.int32)
 
     rc = lib.gdft_wann_shells(
+        ctypes.byref(c_cfg),
         _as_lat_c9(lat),
         _as_nk_c3(nk_arr),
         b_lat,
@@ -414,6 +438,7 @@ def overlaps(
     orb_pos: Any = None,
     gauge: int = GAUGE_PERIODIC,
     nthreads: int = 1,
+    cfg: WannierConfig | None = None,
 ) -> np.ndarray:
     """Compute Bloch overlap matrices ``M^{(k,b)}_{mn} = <u_{mk} | u_{n,k+b}>``.
 
@@ -427,11 +452,13 @@ def overlaps(
         orb_pos: Optional Cartesian orbital positions in bohr, shape ``(n_orb, 3)``.
         gauge: Phase convention (``GAUGE_PERIODIC`` or ``GAUGE_LATTICE``).
         nthreads: OpenMP thread count.
+        cfg: Optional ``WannierConfig`` tolerances.
 
     Returns:
         Complex overlap array ``m_kb`` of shape ``(nk_tot, nb, n_bands, n_bands)``.
     """
     lib = require_lib_gdft()
+    c_cfg = (cfg or WannierConfig()).as_c()
     u_arr = _as_c128(u, "u")
     if u_arr.ndim != 3:
         raise GDFTValidationError("u must have shape (nk_tot, n_orb, n_bands)", code=ffi.GDFT_ERR_PARAM, field="u")
@@ -447,6 +474,7 @@ def overlaps(
     m_kb = np.zeros((nk_tot, nb, n_bands, n_bands), dtype=np.complex128)
     rc = lib.gdft_wann_overlaps(
         _blas_ptr(),
+        ctypes.byref(c_cfg),
         int(nk_tot),
         int(nb),
         int(n_orb),
@@ -711,6 +739,7 @@ def berry_pol(
     spin_deg: float = 2.0,
     z_ion: Any = None,
     xyz: Any = None,
+    cfg: WannierConfig | None = None,
 ) -> BerryPolResult:
     """Compute King-Smith-Vanderbilt Berry-phase electric polarization.
 
@@ -724,11 +753,13 @@ def berry_pol(
         spin_deg: Spin degeneracy factor (``2.0`` restricted, ``1.0`` spin-polarized).
         z_ion: Optional ionic valence charges, shape ``(natm,)``.
         xyz: Optional Cartesian atomic coordinates in bohr, shape ``(natm, 3)``.
+        cfg: Optional ``WannierConfig`` tolerances.
 
     Returns:
         ``BerryPolResult`` with Berry phases and polarization vectors in atomic units.
     """
     lib = require_lib_gdft()
+    c_cfg = (cfg or WannierConfig()).as_c()
     lat = _as_lat3(a_lat)
     nk_arr = _as_nk3(nk)
     u_arr = _as_c128(u, "u")
@@ -748,6 +779,7 @@ def berry_pol(
 
     out = ffi.gdft_wann_pol_res()
     rc = lib.gdft_wann_berry_pol(
+        ctypes.byref(c_cfg),
         _as_lat_c9(lat),
         _as_nk_c3(nk_arr),
         int(n_orb),
@@ -788,6 +820,7 @@ def chern(
     orb_pos: Any = None,
     gauge: int = GAUGE_PERIODIC,
     return_curv: bool = True,
+    cfg: WannierConfig | None = None,
 ) -> ChernResult:
     """Compute Fukui-Hatsugai-Suzuki (FHS) discrete Berry curvature and integer Chern number.
 
@@ -801,11 +834,13 @@ def chern(
         orb_pos: Optional Cartesian orbital positions in bohr, shape ``(n_orb, 3)``.
         gauge: Phase convention (``GAUGE_PERIODIC`` or ``GAUGE_LATTICE``).
         return_curv: If ``True``, populate ``curv`` array of shape ``(nk[ax1], nk[ax2])``.
+        cfg: Optional ``WannierConfig`` tolerances.
 
     Returns:
         ``ChernResult`` with exact integer Chern number and Berry curvature grid.
     """
     lib = require_lib_gdft()
+    c_cfg = (cfg or WannierConfig()).as_c()
     lat = _as_lat3(a_lat)
     nk_arr = _as_nk3(nk)
     u_arr = _as_c128(u, "u")
@@ -817,6 +852,7 @@ def chern(
     out = ffi.gdft_wann_chern_res()
 
     rc = lib.gdft_wann_chern(
+        ctypes.byref(c_cfg),
         _as_lat_c9(lat),
         _as_nk_c3(nk_arr),
         int(ax1),
@@ -851,6 +887,7 @@ def wilson_z2(
     orb_pos: Any = None,
     gauge: int = GAUGE_PERIODIC,
     return_wcc: bool = True,
+    cfg: WannierConfig | None = None,
 ) -> WilsonZ2Result:
     """Compute Wilson-loop hybrid Wannier Charge Centers (WCCs) and Z2 topological invariant.
 
@@ -864,11 +901,13 @@ def wilson_z2(
         orb_pos: Optional Cartesian orbital positions in bohr, shape ``(n_orb, 3)``.
         gauge: Phase convention (``GAUGE_PERIODIC`` or ``GAUGE_LATTICE``).
         return_wcc: If ``True``, populate ``wcc`` array of shape ``(nk[ax2], n_occ)``.
+        cfg: Optional ``WannierConfig`` tolerances.
 
     Returns:
         ``WilsonZ2Result`` with Z2 invariant (0 or 1), winding number, and WCCs.
     """
     lib = require_lib_gdft()
+    c_cfg = (cfg or WannierConfig()).as_c()
     lat = _as_lat3(a_lat)
     nk_arr = _as_nk3(nk)
     u_arr = _as_c128(u, "u")
@@ -881,6 +920,7 @@ def wilson_z2(
 
     rc = lib.gdft_wann_wilson_z2(
         _blas_ptr(),
+        ctypes.byref(c_cfg),
         _as_lat_c9(lat),
         _as_nk_c3(nk_arr),
         int(ax1),
@@ -985,6 +1025,7 @@ def pbc_bloch(
     need_overlaps: bool = True,
     need_pol: bool = True,
     nthreads: int = 1,
+    cfg: WannierConfig | None = None,
 ) -> PBCBlochResult:
     """Extract periodic Bloch eigenstates, overlaps, and Berry polarization from a ``Cell``.
 
@@ -994,6 +1035,7 @@ def pbc_bloch(
         need_overlaps: If ``True``, compute occupied overlap matrices ``M(k,b)``.
         need_pol: If ``True``, compute equilibrium Berry-phase polarization.
         nthreads: OpenMP thread count.
+        cfg: Optional ``WannierConfig`` tolerances.
 
     Returns:
         ``PBCBlochResult`` ready for ``localize()`` or ``ham_r()``.
@@ -1002,7 +1044,9 @@ def pbc_bloch(
     nk_arr = _as_nk3(nk)
     nk_tot = int(nk_arr[0] * nk_arr[1] * nk_arr[2])
     a_lat = _cell_lat3(cell)
-    sh = shells(a_lat, nk)
+    wcfg = cfg or WannierConfig()
+    c_cfg = wcfg.as_c()
+    sh = shells(a_lat, nk, cfg=wcfg)
     job, _in_job, _fn_handle = _init_pbc_c_job(cell, nthreads=nthreads)
 
     nao = int(cell.nao)
@@ -1016,6 +1060,7 @@ def pbc_bloch(
 
     rc = lib.gdft_wann_pbc_bloch(
         ctypes.byref(job),
+        ctypes.byref(c_cfg),
         _as_nk_c3(nk_arr),
         sh.nb if need_overlaps else 0,
         _f64_ptr(sh.b_cart) if need_overlaps else None,
@@ -1126,7 +1171,7 @@ class Wannier:
         self.a_lat = _as_lat3(a_lat)
         self.nk = tuple(int(x) for x in _as_nk3(nk))
         self.cfg = cfg or WannierConfig()
-        self.shells_data: ShellResult = shells(self.a_lat, self.nk)
+        self.shells_data: ShellResult = shells(self.a_lat, self.nk, cfg=self.cfg)
         self.dis_res: DisentangleResult | None = None
         self.loc_res: WannierResult | None = None
         self.ham: WannierHam | None = None
@@ -1168,6 +1213,7 @@ class Wannier:
             orb_pos=orb_pos,
             gauge=gauge,
             nthreads=self.cfg.nthreads,
+            cfg=self.cfg,
         )
         if nw < n_bands:
             self.dis_res = disentangle(m_kb, sh.wb, sh.nn_k, nw, eigvals=eigvals, proj=proj, cfg=self.cfg)
@@ -1203,7 +1249,7 @@ class Wannier:
             Tuple ``(wannier_driver, bloch_result)`` with populated ``loc_res`` and ``ham``.
         """
         wcfg = cfg or WannierConfig()
-        bloch = pbc_bloch(cell, nk, need_overlaps=True, need_pol=True, nthreads=wcfg.nthreads)
+        bloch = pbc_bloch(cell, nk, need_overlaps=True, need_pol=True, nthreads=wcfg.nthreads, cfg=wcfg)
         drv = cls(_cell_lat3(cell), nk, cfg=wcfg)
         assert bloch.m_kb is not None
         drv.loc_res = localize(bloch.m_kb, bloch.shells.b_cart, bloch.shells.wb, bloch.shells.nn_k, cfg=wcfg)

@@ -14,13 +14,11 @@
 
 static const double _WANN_PI = 3.14159265358979323846;
 static const double _WANN_TWO_PI = 6.28318530717958647692;
-static const double _WANN_EPS = 1e-14;
-static const double _WANN_DEG_TOL = 1e-10;
-static const double _WANN_SHELL_TOL = 1e-9;
 
 void gdft_wann_cfg_init(gdft_wann_cfg *cfg) {
     if (!cfg)
         return;
+    memset(cfg, 0, sizeof(*cfg));
     cfg->conv_tol = GDFT_WANN_CONV_TOL;
     cfg->dis_tol = GDFT_WANN_DIS_TOL;
     cfg->max_iter = GDFT_WANN_MAX_ITER;
@@ -36,6 +34,60 @@ void gdft_wann_cfg_init(gdft_wann_cfg *cfg) {
     cfg->dis_win_max = 1e30;
     cfg->dis_froz_min = 1e30;
     cfg->dis_froz_max = -1e30;
+    cfg->eps = GDFT_WANN_EPS;
+    cfg->deg_tol = GDFT_WANN_DEG_TOL;
+    cfg->shell_tol = GDFT_WANN_SHELL_TOL;
+    cfg->zero_tol = GDFT_WANN_ZERO_TOL;
+    cfg->shell_sv_tol = GDFT_WANN_SHELL_SV_TOL;
+    cfg->shell_res_tol = GDFT_WANN_SHELL_RES_TOL;
+    cfg->grad_tol = GDFT_WANN_GRAD_TOL;
+}
+
+static gdft_wann_cfg wann_resolve_cfg(const gdft_wann_cfg *cfg) {
+    gdft_wann_cfg out;
+    gdft_wann_cfg_init(&out);
+    if (!cfg)
+        return out;
+    if (cfg->conv_tol > 0.0)
+        out.conv_tol = cfg->conv_tol;
+    if (cfg->dis_tol > 0.0)
+        out.dis_tol = cfg->dis_tol;
+    if (cfg->max_iter >= 0)
+        out.max_iter = cfg->max_iter;
+    if (cfg->dis_max_iter >= 0)
+        out.dis_max_iter = cfg->dis_max_iter;
+    if (cfg->step > 0.0)
+        out.step = cfg->step;
+    if (cfg->mix > 0.0 && cfg->mix <= 1.0)
+        out.mix = cfg->mix;
+    if (cfg->smear > 0.0)
+        out.smear = cfg->smear;
+    if (cfg->fd_disp > 0.0)
+        out.fd_disp = cfg->fd_disp;
+    if (cfg->fd_strain > 0.0)
+        out.fd_strain = cfg->fd_strain;
+    out.use_cg = cfg->use_cg;
+    if (cfg->nthreads > 0)
+        out.nthreads = cfg->nthreads;
+    out.dis_win_min = cfg->dis_win_min;
+    out.dis_win_max = cfg->dis_win_max;
+    out.dis_froz_min = cfg->dis_froz_min;
+    out.dis_froz_max = cfg->dis_froz_max;
+    if (cfg->eps > 0.0)
+        out.eps = cfg->eps;
+    if (cfg->deg_tol > 0.0)
+        out.deg_tol = cfg->deg_tol;
+    if (cfg->shell_tol > 0.0)
+        out.shell_tol = cfg->shell_tol;
+    if (cfg->zero_tol > 0.0)
+        out.zero_tol = cfg->zero_tol;
+    if (cfg->shell_sv_tol > 0.0)
+        out.shell_sv_tol = cfg->shell_sv_tol;
+    if (cfg->shell_res_tol > 0.0)
+        out.shell_res_tol = cfg->shell_res_tol;
+    if (cfg->grad_tol > 0.0)
+        out.grad_tol = cfg->grad_tol;
+    return out;
 }
 
 static inline double wann_wrap_pi(double x) {
@@ -50,13 +102,13 @@ static inline int wann_k_idx(int i0, int i1, int i2, const int nk[3]) {
 }
 
 /* Reciprocal lattice vectors B = 2*pi*(A^{-1})^T; returns |det(A)|. */
-static double wann_recip_lat(const double a_lat[9], double b_lat[9]) {
+static double wann_recip_lat(const double a_lat[9], double b_lat[9], double eps) {
     double c0[3], c1[3], c2[3];
     cross3(a_lat + 3, a_lat + 6, c0);
     cross3(a_lat + 6, a_lat + 0, c1);
     cross3(a_lat + 0, a_lat + 3, c2);
     const double det = dot3(a_lat + 0, c0);
-    if (fabs(det) < _WANN_EPS)
+    if (fabs(det) < eps)
         return 0.0;
     const double inv = _WANN_TWO_PI / det;
     for (int c = 0; c < 3; c++) {
@@ -183,7 +235,7 @@ static int wann_zexpm_ah(const gdft_blas *bl, int n, const double *A, double *E)
 }
 
 /* Polar unitary projection U = M * (M^dagger M)^{-1/2} for m x n (m >= n) complex matrix M. */
-static int wann_zpolar(const gdft_blas *bl, int m, int n, const double *M, double *U) {
+static int wann_zpolar(const gdft_blas *bl, int m, int n, const double *M, double eps, double *U) {
     const gdft_mark mk = gdft_arena_mark();
     const size_t n2 = (size_t)n * (size_t)n;
     double *G = gdft_take(2 * n2 * sizeof(double));
@@ -203,7 +255,7 @@ static int wann_zpolar(const gdft_blas *bl, int m, int n, const double *M, doubl
         for (int j = 0; j < n; j++) {
             double sr = 0.0, si = 0.0;
             for (int k = 0; k < n; k++) {
-                const double sc = (w[k] > _WANN_EPS) ? (1.0 / sqrt(w[k])) : 0.0;
+                const double sc = (w[k] > eps) ? (1.0 / sqrt(w[k])) : 0.0;
                 const double vir = V[2 * (i * n + k)], vii = V[2 * (i * n + k) + 1];
                 const double vjr = V[2 * (j * n + k)], vji = -V[2 * (j * n + k) + 1];
                 sr += sc * (vir * vjr - vii * vji);
@@ -219,7 +271,7 @@ static int wann_zpolar(const gdft_blas *bl, int m, int n, const double *M, doubl
 }
 
 /* Eigenphases theta_n in [-pi, pi) of an n x n unitary matrix W via simultaneous Hermitian blocks. */
-static int wann_unitary_phases(const gdft_blas *bl, int n, const double *W, double *theta) {
+static int wann_unitary_phases(const gdft_blas *bl, int n, const double *W, double deg_tol, double *theta) {
     if (n == 1) {
         theta[0] = atan2(W[1], W[0]);
         return 0;
@@ -256,7 +308,7 @@ static int wann_unitary_phases(const gdft_blas *bl, int n, const double *W, doub
     int b0 = 0;
     while (b0 < n) {
         int b1 = b0 + 1;
-        while (b1 < n && fabs(wr[b1] - wr[b0]) < _WANN_DEG_TOL)
+        while (b1 < n && fabs(wr[b1] - wr[b0]) < deg_tol)
             b1++;
         const int bs = b1 - b0;
         if (bs == 1) {
@@ -307,7 +359,8 @@ static int wann_unitary_phases(const gdft_blas *bl, int n, const double *W, doub
 }
 
 /* Solve small symmetric linear system A * x = b (dim <= 6) via gdft_eigh_cols pseudoinverse. */
-static int wann_solve_shells(int m_eq, int n_sh, const double *A, const double *rhs, double *w_out) {
+static int wann_solve_shells(const gdft_wann_cfg *c, int m_eq, int n_sh, const double *A,
+    const double *rhs, double *w_out) {
     /* Form normal equations (A^T A) w = A^T rhs (n_sh x n_sh, n_sh <= 13). */
     double ata[169] = { 0 };
     double atb[13] = { 0 };
@@ -326,12 +379,12 @@ static int wann_solve_shells(int m_eq, int n_sh, const double *A, const double *
     if (gdft_eigh_cols(NULL, n_sh, ata, evals, evecs) != 0)
         return -1;
     const double smax = evals[n_sh - 1];
-    if (smax < 1e-18)
+    if (smax < c->zero_tol)
         return -1;
     for (int i = 0; i < n_sh; i++)
         w_out[i] = 0.0;
     for (int k = 0; k < n_sh; k++) {
-        if (evals[k] < 1e-12 * smax)
+        if (evals[k] < c->shell_sv_tol * smax)
             continue;
         double dot = 0.0;
         for (int i = 0; i < n_sh; i++)
@@ -348,18 +401,19 @@ static int wann_solve_shells(int m_eq, int n_sh, const double *A, const double *
         const double d = pred - rhs[r];
         res2 += d * d;
     }
-    return (sqrt(res2) < 1e-8) ? 0 : -1;
+    return (sqrt(res2) < c->shell_res_tol) ? 0 : -1;
 }
 
-int gdft_wann_shells(const double a_lat[9], const int nk[3], double b_lat[9], int *nb_out,
-    double *b_cart, double *wb, int *nn_k, int *nn_g) {
+int gdft_wann_shells(const gdft_wann_cfg *cfg, const double a_lat[9], const int nk[3], double b_lat[9],
+    int *nb_out, double *b_cart, double *wb, int *nn_k, int *nn_g) {
     GDFT_SPAN_STAGE(_sp, "wannier", "shells");
     if (!a_lat || !nk || !nb_out || !b_cart || !wb || !nn_k)
         return -1;
     if (nk[0] < 1 || nk[1] < 1 || nk[2] < 1)
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
     double bmat[9] = { 0 };
-    if (wann_recip_lat(a_lat, bmat) <= 0.0)
+    if (wann_recip_lat(a_lat, bmat, wc.eps) <= 0.0)
         return -1;
     if (b_lat)
         memcpy(b_lat, bmat, 9 * sizeof(double));
@@ -382,7 +436,7 @@ int gdft_wann_shells(const double a_lat[9], const int nk[3], double b_lat[9], in
                 v[c] -= proj * e_sub[p][c];
         }
         const double vn = sqrt(dot3(v, v));
-        if (vn < _WANN_EPS)
+        if (vn < wc.eps)
             return -1;
         for (int c = 0; c < 3; c++)
             e_sub[e_cnt][c] = v[c] / vn;
@@ -434,7 +488,7 @@ int gdft_wann_shells(const double a_lat[9], const int nk[3], double b_lat[9], in
     int sh_start[14], sh_end[14], n_sh = 0;
     for (int i = 0; i < n_cand;) {
         int j = i + 1;
-        while (j < n_cand && fabs(cand_n2[ord[j]] - cand_n2[ord[i]]) < _WANN_SHELL_TOL * (1.0 + cand_n2[ord[i]]))
+        while (j < n_cand && fabs(cand_n2[ord[j]] - cand_n2[ord[i]]) < wc.shell_tol * (1.0 + cand_n2[ord[i]]))
             j++;
         sh_start[n_sh] = i;
         sh_end[n_sh] = j;
@@ -466,10 +520,10 @@ int gdft_wann_shells(const double a_lat[9], const int nk[3], double b_lat[9], in
                         A[r++ * k_sh + s] += bp[p] * bp[q];
             }
         }
-        if (wann_solve_shells(m_eq, k_sh, A, rhs, w_sh) == 0) {
+        if (wann_solve_shells(&wc, m_eq, k_sh, A, rhs, w_sh) == 0) {
             int pos = 1;
             for (int s = 0; s < k_sh; s++)
-                if (w_sh[s] < -1e-10)
+                if (w_sh[s] < -wc.deg_tol)
                     pos = 0;
             if (pos) {
                 used_sh = k_sh;
@@ -483,7 +537,7 @@ int gdft_wann_shells(const double a_lat[9], const int nk[3], double b_lat[9], in
     int nb = 0;
     int sel_d[GDFT_WANN_MAX_NB][3];
     for (int s = 0; s < used_sh; s++) {
-        if (fabs(w_sh[s]) < 1e-14)
+        if (fabs(w_sh[s]) < wc.eps)
             continue;
         for (int idx = sh_start[s]; idx < sh_end[s]; idx++) {
             const int ci = ord[idx];
@@ -528,7 +582,7 @@ int gdft_wann_shells(const double a_lat[9], const int nk[3], double b_lat[9], in
 
 /* Single overlap matrix M = U1^dagger * diag(phase) * U2 (or with metric S_kb). */
 static void wann_pair_ovlp(int n_orb, int n_bands, const double *u1, const double *u2,
-    const double *s_kb, const double phase_vec[3], const double *orb_pos, double *m_out) {
+    const double *s_kb, const double phase_vec[3], const double *orb_pos, double eps, double *m_out) {
     if (s_kb) {
         const gdft_mark mk = gdft_arena_mark();
         double *su = gdft_take(2 * (size_t)n_orb * (size_t)n_bands * sizeof(double));
@@ -539,7 +593,7 @@ static void wann_pair_ovlp(int n_orb, int n_bands, const double *u1, const doubl
         gdft_arena_free(mk);
         return;
     }
-    if (!orb_pos || (fabs(phase_vec[0]) < _WANN_EPS && fabs(phase_vec[1]) < _WANN_EPS && fabs(phase_vec[2]) < _WANN_EPS)) {
+    if (!orb_pos || (fabs(phase_vec[0]) < eps && fabs(phase_vec[1]) < eps && fabs(phase_vec[2]) < eps)) {
         wann_zgemm(n_bands, n_bands, n_orb, 1, 0, u1, u2, m_out);
         return;
     }
@@ -562,7 +616,7 @@ static void wann_pair_ovlp(int n_orb, int n_bands, const double *u1, const doubl
     }
 }
 
-int gdft_wann_overlaps(const gdft_blas *bl, int nk_tot, int nb, int n_orb, int n_bands,
+int gdft_wann_overlaps(const gdft_blas *bl, const gdft_wann_cfg *cfg, int nk_tot, int nb, int n_orb, int n_bands,
     const double *u_z, const double *s_kb_z, const double *b_cart, const double b_lat[9],
     const int *nn_k, const int *nn_g, const double *orb_pos, int gauge, int nthreads,
     double *m_kb_z) {
@@ -570,14 +624,15 @@ int gdft_wann_overlaps(const gdft_blas *bl, int nk_tot, int nb, int n_orb, int n
     (void)bl;
     if (nk_tot < 1 || nb < 1 || n_orb < 1 || n_bands < 1 || !u_z || !b_cart || !nn_k || !m_kb_z)
         return -1;
-    const int nth = (nthreads > 0) ? nthreads : 1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
+    const int nth = (nthreads > 0) ? nthreads : wc.nthreads;
     (void)nth;
     const size_t u_str = 2 * (size_t)n_orb * (size_t)n_bands;
     const size_t m_str = 2 * (size_t)n_bands * (size_t)n_bands;
     const size_t s_str = 2 * (size_t)n_orb * (size_t)n_orb;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int ik = 0; ik < nk_tot; ik++) {
         for (int ib = 0; ib < nb; ib++) {
@@ -594,7 +649,7 @@ int gdft_wann_overlaps(const gdft_blas *bl, int nk_tot, int nb, int n_orb, int n
             }
             const double *s_ptr = s_kb_z ? (s_kb_z + ((size_t)ik * (size_t)nb + (size_t)ib) * s_str) : NULL;
             wann_pair_ovlp(n_orb, n_bands, u_z + (size_t)ik * u_str, u_z + (size_t)jk * u_str,
-                s_ptr, pvec, orb_pos, m_kb_z + ((size_t)ik * (size_t)nb + (size_t)ib) * m_str);
+                s_ptr, pvec, orb_pos, wc.eps, m_kb_z + ((size_t)ik * (size_t)nb + (size_t)ib) * m_str);
         }
     }
     return 0;
@@ -638,6 +693,8 @@ int gdft_wann_disentangle(const gdft_blas *bl, const gdft_wann_cfg *cfg,
     if (!cfg || nk_tot < 1 || nb < 1 || n_bands < n_wann || n_wann < 1
         || !wb || !nn_k || !m_kb_z || !u_dis_z || !m_sub_z)
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
+    cfg = &wc;
     const size_t mb2 = 2 * (size_t)n_bands * (size_t)n_bands;
     const size_t ud_str = 2 * (size_t)n_bands * (size_t)n_wann;
 
@@ -645,7 +702,7 @@ int gdft_wann_disentangle(const gdft_blas *bl, const gdft_wann_cfg *cfg,
     for (int ik = 0; ik < nk_tot; ik++) {
         double *uk = u_dis_z + (size_t)ik * ud_str;
         if (proj_z) {
-            if (wann_zpolar(bl, n_bands, n_wann, proj_z + (size_t)ik * ud_str, uk) != 0)
+            if (wann_zpolar(bl, n_bands, n_wann, proj_z + (size_t)ik * ud_str, cfg->eps, uk) != 0)
                 return -2;
         } else {
             memset(uk, 0, ud_str * sizeof(double));
@@ -889,7 +946,7 @@ static void wann_spread_grad(int nk_tot, int nb, int nw, const double *b_cart, c
 
 /* BFS parallel-transport gauge alignment: sets U(k') = polar(M0(k,b)^dagger U(k)) so links start smooth. */
 static void wann_parallel_transport(const gdft_blas *bl, int nk_tot, int nb, int nw,
-    const int *nn_k, const double *m0, double *u_z) {
+    const int *nn_k, const double *m0, double eps, double *u_z) {
     const size_t n2 = 2 * (size_t)nw * (size_t)nw;
     const gdft_mark mk = gdft_arena_mark();
     int *vis = gdft_take_zeros((size_t)nk_tot * sizeof(int));
@@ -916,7 +973,7 @@ static void wann_parallel_transport(const gdft_blas *bl, int nk_tot, int nb, int
             const double *mk0 = m0 + ((size_t)ik * (size_t)nb + (size_t)ib) * n2;
             /* raw = M0(k,b)^dagger * U(k) so U(k)^dagger * M0 * U(k') is positive semi-definite. */
             wann_zgemm(nw, nw, nw, 1, 0, mk0, uk, raw);
-            if (wann_zpolar(bl, nw, nw, raw, u_z + (size_t)jk * n2) != 0) {
+            if (wann_zpolar(bl, nw, nw, raw, eps, u_z + (size_t)jk * n2) != 0) {
                 for (int n = 0; n < nw; n++)
                     u_z[(size_t)jk * n2 + 2 * (n * nw + n)] = 1.0;
             }
@@ -954,10 +1011,12 @@ int gdft_wann_localize(const gdft_blas *bl, const gdft_wann_cfg *cfg,
     GDFT_SPAN_STAGE(_sp, "wannier", "localize");
     if (!cfg || nk_tot < 1 || nb < 1 || n_wann < 1 || !b_cart || !wb || !nn_k || !m_kb_z || !u_z)
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
+    cfg = &wc;
     const size_t n2 = 2 * (size_t)n_wann * (size_t)n_wann;
     if (identity_init) {
         if (cfg->max_iter > 0) {
-            wann_parallel_transport(bl, nk_tot, nb, n_wann, nn_k, m_kb_z, u_z);
+            wann_parallel_transport(bl, nk_tot, nb, n_wann, nn_k, m_kb_z, cfg->eps, u_z);
         } else {
             memset(u_z, 0, (size_t)nk_tot * n2 * sizeof(double));
             for (int ik = 0; ik < nk_tot; ik++)
@@ -984,7 +1043,7 @@ int gdft_wann_localize(const gdft_blas *bl, const gdft_wann_cfg *cfg,
     double wsum = 0.0;
     for (int ib = 0; ib < nb; ib++)
         wsum += wb[ib];
-    const double alpha_base = (wsum > _WANN_EPS) ? (cfg->step * (double)nk_tot / (4.0 * wsum)) : cfg->step;
+    const double alpha_base = (wsum > cfg->eps) ? (cfg->step * (double)nk_tot / (4.0 * wsum)) : cfg->step;
 
     gdft_wann_res cur_res = { 0 };
     wann_rotate_m(nk_tot, nb, n_wann, nn_k, m_kb_z, u_z, m_cur);
@@ -997,7 +1056,7 @@ int gdft_wann_localize(const gdft_blas *bl, const gdft_wann_cfg *cfg,
     gnorm = sqrt(gnorm);
     cur_res.grad_norm = gnorm;
 
-    int it = 0, conv = (gnorm < 1e-13);
+    int it = 0, conv = (gnorm < cfg->grad_tol);
     for (it = 1; !conv && it <= cfg->max_iter; it++) {
         double beta = 0.0;
         if (cfg->use_cg && it > 1) {
@@ -1029,7 +1088,7 @@ int gdft_wann_localize(const gdft_blas *bl, const gdft_wann_cfg *cfg,
         if (wann_trial_step(bl, nk_tot, nb, n_wann, b_cart, wb, nn_k, m_kb_z, u_z, dir,
                 alpha, a_step, exp_a, u_try, m_cur, ctr, spr, &try_res) == 0) {
             const double denom = 2.0 * (try_res.omega_total - cur_res.omega_total - dg_dot * alpha);
-            if (denom > 1e-18) {
+            if (denom > cfg->zero_tol) {
                 double a_opt = -(dg_dot * alpha * alpha) / denom;
                 if (a_opt > 0.0) {
                     if (a_opt > 16.0 * alpha_base)
@@ -1037,7 +1096,7 @@ int gdft_wann_localize(const gdft_blas *bl, const gdft_wann_cfg *cfg,
                     gdft_wann_res opt_res = cur_res;
                     if (wann_trial_step(bl, nk_tot, nb, n_wann, b_cart, wb, nn_k, m_kb_z, u_z, dir,
                             a_opt, a_step, exp_a, u_try, m_cur, ctr, spr, &opt_res) == 0
-                        && opt_res.omega_total <= cur_res.omega_total + 1e-14
+                        && opt_res.omega_total <= cur_res.omega_total + cfg->eps
                         && opt_res.omega_total <= try_res.omega_total) {
                         try_res = opt_res;
                         accepted = 1;
@@ -1048,7 +1107,7 @@ int gdft_wann_localize(const gdft_blas *bl, const gdft_wann_cfg *cfg,
         for (int ls = 0; !accepted && ls < 16; ls++) {
             if (wann_trial_step(bl, nk_tot, nb, n_wann, b_cart, wb, nn_k, m_kb_z, u_z, dir,
                     alpha, a_step, exp_a, u_try, m_cur, ctr, spr, &try_res) == 0
-                && try_res.omega_total <= cur_res.omega_total + 1e-14) {
+                && try_res.omega_total <= cur_res.omega_total + cfg->eps) {
                 accepted = 1;
                 break;
             }
@@ -1061,7 +1120,7 @@ int gdft_wann_localize(const gdft_blas *bl, const gdft_wann_cfg *cfg,
             for (int ls = 0; ls < 16; ls++) {
                 if (wann_trial_step(bl, nk_tot, nb, n_wann, b_cart, wb, nn_k, m_kb_z, u_z, dir,
                         alpha, a_step, exp_a, u_try, m_cur, ctr, spr, &try_res) == 0
-                    && try_res.omega_total <= cur_res.omega_total + 1e-14) {
+                    && try_res.omega_total <= cur_res.omega_total + cfg->eps) {
                     accepted = 1;
                     break;
                 }
@@ -1080,7 +1139,7 @@ int gdft_wann_localize(const gdft_blas *bl, const gdft_wann_cfg *cfg,
             gnorm += grad[p] * grad[p];
         gnorm = sqrt(gnorm);
         cur_res.grad_norm = gnorm;
-        if (d_omega < cfg->conv_tol || gnorm < 1e-13) {
+        if (d_omega < cfg->conv_tol || gnorm < cfg->grad_tol) {
             conv = 1;
             break;
         }
@@ -1185,7 +1244,7 @@ int gdft_wann_interp(const gdft_blas *bl, int nr, int n_wann,
     int fail = 0;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1) reduction(| : fail)
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : fail)
 #endif
     for (int iq = 0; iq < nk_q; iq++) {
         const gdft_mark mk = gdft_arena_mark();
@@ -1217,7 +1276,7 @@ int gdft_wann_interp(const gdft_blas *bl, int nr, int n_wann,
 /* Compute link overlap M(k1, k2) between two k-points along a single grid step. */
 static void wann_link_m(int n_orb, int n_occ, const double *u1, const double *u2,
     const double *s_step, const double b_step[3], const double g_shift[3],
-    const double *orb_pos, int gauge, double *m_out) {
+    const double *orb_pos, int gauge, double eps, double *m_out) {
     double pvec[3] = { 0.0, 0.0, 0.0 };
     if (gauge == GDFT_WANN_GAUGE_LATTICE) {
         pvec[0] = b_step[0];
@@ -1228,10 +1287,10 @@ static void wann_link_m(int n_orb, int n_occ, const double *u1, const double *u2
         pvec[1] = g_shift[1];
         pvec[2] = g_shift[2];
     }
-    wann_pair_ovlp(n_orb, n_occ, u1, u2, s_step, pvec, orb_pos, m_out);
+    wann_pair_ovlp(n_orb, n_occ, u1, u2, s_step, pvec, orb_pos, eps, m_out);
 }
 
-int gdft_wann_berry_pol(const double a_lat[9], const int nk[3], int n_orb, int n_occ,
+int gdft_wann_berry_pol(const gdft_wann_cfg *cfg, const double a_lat[9], const int nk[3], int n_orb, int n_occ,
     const double *u_z, const double *s_step_z, const double *orb_pos, int gauge,
     double spin_deg, int natm, const double *z_ion, const double *xyz,
     gdft_wann_pol_res *out) {
@@ -1239,9 +1298,10 @@ int gdft_wann_berry_pol(const double a_lat[9], const int nk[3], int n_orb, int n
     if (!a_lat || !nk || nk[0] < 1 || nk[1] < 1 || nk[2] < 1
         || n_orb < 1 || n_occ < 1 || !u_z || !out)
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
     memset(out, 0, sizeof(*out));
     double b_lat[9] = { 0 };
-    const double vol = wann_recip_lat(a_lat, b_lat);
+    const double vol = wann_recip_lat(a_lat, b_lat, wc.eps);
     if (vol <= 0.0)
         return -1;
     out->volume = vol;
@@ -1287,7 +1347,7 @@ int gdft_wann_berry_pol(const double a_lat[9], const int nk[3], int n_orb, int n
                     }
                     const double *sp = s_step_z ? (s_step_z + ((size_t)ax * (size_t)nk_tot + (size_t)k1) * s_str) : NULL;
                     wann_link_m(n_orb, n_occ, u_z + (size_t)k1 * u_str, u_z + (size_t)k2 * u_str,
-                        sp, b_step, g_sh, orb_pos, gauge, m_buf);
+                        sp, b_step, g_sh, orb_pos, gauge, wc.eps, m_buf);
                     double dr = 0.0, di = 0.0;
                     wann_zdet(n_occ, m_buf, &dr, &di);
                     const double mag = hypot(dr, di);
@@ -1341,8 +1401,8 @@ int gdft_wann_berry_pol(const double a_lat[9], const int nk[3], int n_orb, int n
     return 0;
 }
 
-int gdft_wann_chern(const double a_lat[9], const int nk[3], int ax1, int ax2, int slice_idx,
-    int n_orb, int n_occ, const double *u_z, const double *orb_pos, int gauge,
+int gdft_wann_chern(const gdft_wann_cfg *cfg, const double a_lat[9], const int nk[3], int ax1, int ax2,
+    int slice_idx, int n_orb, int n_occ, const double *u_z, const double *orb_pos, int gauge,
     double *curv_out, gdft_wann_chern_res *out) {
     GDFT_SPAN_STAGE(_sp, "wannier", "chern");
     if (!a_lat || !nk || ax1 < 0 || ax1 > 2 || ax2 < 0 || ax2 > 2 || ax1 == ax2
@@ -1351,8 +1411,9 @@ int gdft_wann_chern(const double a_lat[9], const int nk[3], int ax1, int ax2, in
     const int ax3 = 3 - ax1 - ax2;
     if (nk[ax1] < 2 || nk[ax2] < 2 || slice_idx < 0 || slice_idx >= nk[ax3])
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
     double b_lat[9] = { 0 };
-    if (wann_recip_lat(a_lat, b_lat) <= 0.0)
+    if (wann_recip_lat(a_lat, b_lat, wc.eps) <= 0.0)
         return -1;
     double bx[3];
     cross3(b_lat + 3 * ax1, b_lat + 3 * ax2, bx);
@@ -1393,14 +1454,14 @@ int gdft_wann_chern(const double a_lat[9], const int nk[3], int ax1, int ax2, in
 
             double dr = 0.0, di = 0.0, mag = 0.0;
             wann_link_m(n_orb, n_occ, u_z + (size_t)k0 * u_str, u_z + (size_t)k1 * u_str,
-                NULL, b1, g1, orb_pos, gauge, m_buf);
+                NULL, b1, g1, orb_pos, gauge, wc.eps, m_buf);
             wann_zdet(n_occ, m_buf, &dr, &di);
             mag = hypot(dr, di);
             u1_r[i * n2 + j] = (mag > 1e-300) ? (dr / mag) : 1.0;
             u1_i[i * n2 + j] = (mag > 1e-300) ? (di / mag) : 0.0;
 
             wann_link_m(n_orb, n_occ, u_z + (size_t)k0 * u_str, u_z + (size_t)k2 * u_str,
-                NULL, b2, g2, orb_pos, gauge, m_buf);
+                NULL, b2, g2, orb_pos, gauge, wc.eps, m_buf);
             wann_zdet(n_occ, m_buf, &dr, &di);
             mag = hypot(dr, di);
             u2_r[i * n2 + j] = (mag > 1e-300) ? (dr / mag) : 1.0;
@@ -1427,7 +1488,7 @@ int gdft_wann_chern(const double a_lat[9], const int nk[3], int ax1, int ax2, in
             if (fabs(f12) > max_p)
                 max_p = fabs(f12);
             if (curv_out)
-                curv_out[i * n2 + j] = (d_area > _WANN_EPS) ? (f12 / d_area) : f12;
+                curv_out[i * n2 + j] = (d_area > wc.eps) ? (f12 / d_area) : f12;
         }
     }
     out->chern = f_sum / _WANN_TWO_PI;
@@ -1454,7 +1515,7 @@ static double wann_largest_gap(int n, const double *wcc, double *z_out) {
     return best_gap;
 }
 
-int gdft_wann_wilson_z2(const gdft_blas *bl, const double a_lat[9], const int nk[3],
+int gdft_wann_wilson_z2(const gdft_blas *bl, const gdft_wann_cfg *cfg, const double a_lat[9], const int nk[3],
     int ax1, int ax2, int slice_idx, int n_orb, int n_occ,
     const double *u_z, const double *orb_pos, int gauge,
     double *wcc_out, gdft_wann_z2_res *out) {
@@ -1466,8 +1527,9 @@ int gdft_wann_wilson_z2(const gdft_blas *bl, const double a_lat[9], const int nk
     const int n1 = nk[ax1], n2 = nk[ax2];
     if (n1 < 2 || n2 < 2 || slice_idx < 0 || slice_idx >= nk[ax3])
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
     double b_lat[9] = { 0 };
-    if (wann_recip_lat(a_lat, b_lat) <= 0.0)
+    if (wann_recip_lat(a_lat, b_lat, wc.eps) <= 0.0)
         return -1;
 
     const size_t u_str = 2 * (size_t)n_orb * (size_t)n_occ;
@@ -1500,15 +1562,15 @@ int gdft_wann_wilson_z2(const gdft_blas *bl, const double a_lat[9], const int nk
             if (i + 1 == n1)
                 memcpy(g1, b_lat + 3 * ax1, 3 * sizeof(double));
             wann_link_m(n_orb, n_occ, u_z + (size_t)k1 * u_str, u_z + (size_t)k2 * u_str,
-                NULL, b1, g1, orb_pos, gauge, m_buf);
-            if (wann_zpolar(bl, n_occ, n_occ, m_buf, m_uni) != 0) {
+                NULL, b1, g1, orb_pos, gauge, wc.eps, m_buf);
+            if (wann_zpolar(bl, n_occ, n_occ, m_buf, wc.eps, m_uni) != 0) {
                 gdft_arena_free(mk);
                 return -2;
             }
             wann_zgemm(n_occ, n_occ, n_occ, 0, 0, w_mat, m_uni, w_tmp);
             memcpy(w_mat, w_tmp, m_str * sizeof(double));
         }
-        if (wann_unitary_phases(bl, n_occ, w_mat, wcc + (size_t)j * (size_t)n_occ) != 0) {
+        if (wann_unitary_phases(bl, n_occ, w_mat, wc.deg_tol, wcc + (size_t)j * (size_t)n_occ) != 0) {
             gdft_arena_free(mk);
             return -2;
         }
@@ -1571,9 +1633,11 @@ int gdft_wann_ahc(const gdft_blas *bl, const gdft_wann_cfg *cfg,
     if (!cfg || !a_lat || nr < 1 || n_wann < 1 || !r_int || !r_cart || !ham_r_z
         || !nk_interp || nk_interp[0] < 1 || nk_interp[1] < 1 || nk_interp[2] < 1 || !out)
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
+    cfg = &wc;
     memset(out, 0, sizeof(*out));
     double b_lat[9] = { 0 };
-    const double vol = wann_recip_lat(a_lat, b_lat);
+    const double vol = wann_recip_lat(a_lat, b_lat, cfg->eps);
     if (vol <= 0.0)
         return -1;
 
@@ -1587,7 +1651,7 @@ int gdft_wann_ahc(const gdft_blas *bl, const gdft_wann_cfg *cfg,
     int fail = 0;
 
 #ifdef _OPENMP
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
 #endif
     {
         double loc[9] = { 0 };
@@ -1656,10 +1720,10 @@ int gdft_wann_ahc(const gdft_blas *bl, const gdft_wann_cfg *cfg,
                 }
             }
             for (int n = 0; n < n_wann; n++) {
-                if (occ[n] < 1e-14)
+                if (occ[n] < cfg->eps)
                     continue;
                 for (int m = 0; m < n_wann; m++) {
-                    if (m == n || occ[m] > 1.0 - 1e-14)
+                    if (m == n || occ[m] > 1.0 - cfg->eps)
                         continue;
                     const double ffac = occ[n] * (1.0 - occ[m]);
                     const double de = ew[m] - ew[n];
@@ -1694,7 +1758,7 @@ int gdft_wann_ahc(const gdft_blas *bl, const gdft_wann_cfg *cfg,
 
     const int is_2d = (nk_interp[2] == 1 && nk_interp[0] > 1 && nk_interp[1] > 1);
     double az_len = sqrt(dot3(a_lat + 6, a_lat + 6));
-    if (az_len < _WANN_EPS)
+    if (az_len < cfg->eps)
         az_len = 1.0;
 
     for (int q = 0; q < 9; q++) {
@@ -1747,7 +1811,7 @@ static int wann_pbc_rgrid(const gdft_job *job, double *rvecs, int *neg_m) {
 
 /* Solve generalized Hermitian eigenproblem F C = S C diag(w) via Lowdin S^{-1/2}. */
 static int wann_zgeigh(const gdft_blas *bl, int n, const double *F, const double *S,
-    double *w, double *C) {
+    double deg_tol, double *w, double *C) {
     const gdft_mark mk = gdft_arena_mark();
     const size_t n2 = 2 * (size_t)n * (size_t)n;
     double *Vs = gdft_take(n2 * sizeof(double));
@@ -1768,7 +1832,7 @@ static int wann_zgeigh(const gdft_blas *bl, int n, const double *F, const double
         for (int j = 0; j < n; j++) {
             double sr = 0.0, si = 0.0;
             for (int k = 0; k < n; k++) {
-                const double sc = (ws[k] > 1e-10) ? (1.0 / sqrt(ws[k])) : 0.0;
+                const double sc = (ws[k] > deg_tol) ? (1.0 / sqrt(ws[k])) : 0.0;
                 const double vir = Vs[2 * (i * n + k)], vii = Vs[2 * (i * n + k) + 1];
                 const double vjr = Vs[2 * (j * n + k)], vji = -Vs[2 * (j * n + k) + 1];
                 sr += sc * (vir * vjr - vii * vji);
@@ -1815,7 +1879,7 @@ static void wann_job_lat(const gdft_job *job, double a_lat[9]) {
 /* Evaluate translationally invariant S(k, b) from real-space S(R) and dipole r(R). */
 static void wann_build_skb(int nr, int n, const double *rvecs, const double *ao_ctr,
     const double *S_R, const double *r_R, const double k_cart[3], const double b_cart[3],
-    double *s_kb) {
+    double sv_tol, double *s_kb) {
     const size_t nn = (size_t)n * (size_t)n;
     memset(s_kb, 0, 2 * nn * sizeof(double));
     const double kb[3] = { k_cart[0] + b_cart[0], k_cart[1] + b_cart[1], k_cart[2] + b_cart[2] };
@@ -1836,7 +1900,7 @@ static void wann_build_skb(int nr, int n, const double *rvecs, const double *ao_
                     0.5 * (ci[2] + cj[2] + rv[2])
                 };
                 const double s_ij = sm[i * n + j];
-                if (fabs(s_ij) > 1e-12) {
+                if (fabs(s_ij) > sv_tol) {
                     const double br = (b_cart[0] * rx[i * n + j]
                         + b_cart[1] * ry[i * n + j]
                         + b_cart[2] * rz[i * n + j]) / s_ij;
@@ -1860,7 +1924,7 @@ static void wann_build_skb(int nr, int n, const double *rvecs, const double *ao_
 /* Evaluate exact real-space electronic dipole along non-periodic vacuum lattice axes (nk[ax] == 1). */
 static void wann_pbc_vac_dipole(int nr, int n, int nocc, int nk_tot, const int nk[3],
     const double a_lat[9], const double b_lat[9], const double *rvecs, const double *r_R,
-    const double *k_cart_all, const double *u_occ, gdft_wann_pol_res *pol_out) {
+    const double *k_cart_all, const double *u_occ, double zero_tol, gdft_wann_pol_res *pol_out) {
     int has_vac = 0;
     for (int ax = 0; ax < 3; ax++)
         if (nk[ax] == 1)
@@ -1881,7 +1945,7 @@ static void wann_pbc_vac_dipole(int nr, int n, int nocc, int nk_tot, const int n
                 for (int i = 0; i < n; i++) {
                     for (int j = 0; j < n; j++) {
                         const double rij = rm[i * n + j];
-                        if (fabs(rij) < 1e-18)
+                        if (fabs(rij) < zero_tol)
                             continue;
                         double dr = 0.0, di = 0.0;
                         for (int o = 0; o < nocc; o++) {
@@ -2054,7 +2118,7 @@ static int wann_pbc_supercell_mats(const gdft_job *job, int nr, const double *rv
     return 0;
 }
 
-int gdft_wann_pbc_bloch(const gdft_job *job, const int nk[3], int nb,
+int gdft_wann_pbc_bloch(const gdft_job *job, const gdft_wann_cfg *cfg, const int nk[3], int nb,
     const double *b_cart, const int *nn_k,
     int *nao_out, int *nocc_out, double *eig_out, double *u_out,
     double *m_kb_out, gdft_wann_pol_res *pol_out) {
@@ -2062,6 +2126,7 @@ int gdft_wann_pbc_bloch(const gdft_job *job, const int nk[3], int nb,
     if (!job || job->n_tv < 1 || job->n_tv > 3 || !job->bl || !job->ci || !job->ci->ovlp
         || !nk || nk[0] < 1 || nk[1] < 1 || nk[2] < 1)
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
     const int nth = (job->nthreads > 0) ? job->nthreads : 1;
     const int natm = job->natm;
     const gdft_mark mk = gdft_arena_mark();
@@ -2084,7 +2149,7 @@ int gdft_wann_pbc_bloch(const gdft_job *job, const int nk[3], int nb,
 
     double a_lat[9], b_lat[9];
     wann_job_lat(job, a_lat);
-    wann_recip_lat(a_lat, b_lat);
+    wann_recip_lat(a_lat, b_lat, wc.eps);
 
     const int nk_tot = nk[0] * nk[1] * nk[2];
     const size_t nn = (size_t)n * (size_t)n;
@@ -2123,7 +2188,7 @@ int gdft_wann_pbc_bloch(const gdft_job *job, const int nk[3], int nb,
                         Sk[2 * p + 1] += sm[p] * sp;
                     }
                 }
-                if (wann_zgeigh(job->bl, n, Fk, Sk, e_all + (size_t)ik * (size_t)n, u_all + (size_t)ik * n2) != 0) {
+                if (wann_zgeigh(job->bl, n, Fk, Sk, wc.deg_tol, e_all + (size_t)ik * (size_t)n, u_all + (size_t)ik * n2) != 0) {
                     gdft_arena_free(mk);
                     return -4;
                 }
@@ -2158,9 +2223,10 @@ int gdft_wann_pbc_bloch(const gdft_job *job, const int nk[3], int nb,
         for (int ik = 0; ik < nk_tot; ik++) {
             for (int ib = 0; ib < nb; ib++) {
                 const int jk = nn_k[ik * nb + ib];
-                wann_build_skb(nr, n, rvecs, ao_ctr, S_R, r_R, k_cart_all + 3 * ik, b_cart + 3 * ib, s_kb);
+                wann_build_skb(nr, n, rvecs, ao_ctr, S_R, r_R, k_cart_all + 3 * ik, b_cart + 3 * ib,
+                    wc.shell_sv_tol, s_kb);
                 wann_pair_ovlp(n, nocc, u_occ + (size_t)ik * uo_str, u_occ + (size_t)jk * uo_str,
-                    s_kb, NULL, NULL, m_kb_out + ((size_t)ik * (size_t)nb + (size_t)ib) * mo2);
+                    s_kb, NULL, NULL, wc.eps, m_kb_out + ((size_t)ik * (size_t)nb + (size_t)ib) * mo2);
             }
         }
     }
@@ -2178,12 +2244,13 @@ int gdft_wann_pbc_bloch(const gdft_job *job, const int nk[3], int nb,
             double bs[3] = { b_lat[3 * ax] / nk[ax], b_lat[3 * ax + 1] / nk[ax], b_lat[3 * ax + 2] / nk[ax] };
             for (int ik = 0; ik < nk_tot; ik++) {
                 wann_build_skb(nr, n, rvecs, ao_ctr, S_R, r_R, k_cart_all + 3 * ik, bs,
-                    s_step + ((size_t)ax * (size_t)nk_tot + (size_t)ik) * n2);
+                    wc.shell_sv_tol, s_step + ((size_t)ax * (size_t)nk_tot + (size_t)ik) * n2);
             }
         }
-        gdft_wann_berry_pol(a_lat, nk, n, nocc, u_occ, s_step, NULL, GDFT_WANN_GAUGE_LATTICE,
+        gdft_wann_berry_pol(&wc, a_lat, nk, n, nocc, u_occ, s_step, NULL, GDFT_WANN_GAUGE_LATTICE,
             2.0, natm, z_ion, job->xyz, pol_out);
-        wann_pbc_vac_dipole(nr, n, nocc, nk_tot, nk, a_lat, b_lat, rvecs, r_R, k_cart_all, u_occ, pol_out);
+        wann_pbc_vac_dipole(nr, n, nocc, nk_tot, nk, a_lat, b_lat, rvecs, r_R, k_cart_all, u_occ,
+            wc.zero_tol, pol_out);
     }
 
     gdft_arena_free(mk);
@@ -2192,9 +2259,9 @@ int gdft_wann_pbc_bloch(const gdft_job *job, const int nk[3], int nb,
 
 /* Unwrap polarization difference dP = P_plus - P_minus to minimal image modulo polarization quantum. */
 static void wann_unwrap_dpol(const double a_lat[9], const int nk[3], double vol, double gs,
-    const double p_plus[3], const double p_minus[3], double dp[3]) {
+    double eps, const double p_plus[3], const double p_minus[3], double dp[3]) {
     double b_lat[9] = { 0 };
-    wann_recip_lat(a_lat, b_lat);
+    wann_recip_lat(a_lat, b_lat, eps);
     double raw[3] = { p_plus[0] - p_minus[0], p_plus[1] - p_minus[1], p_plus[2] - p_minus[2] };
     double frac[3] = { 0.0, 0.0, 0.0 };
     for (int ax = 0; ax < 3; ax++) {
@@ -2213,6 +2280,8 @@ int gdft_wann_pbc_born(const gdft_job *job, const gdft_wann_cfg *cfg,
     GDFT_SPAN_STAGE(_sp, "wannier", "pbc_born");
     if (!job || !cfg || !nk || !z_born || job->natm < 1 || cfg->fd_disp <= 0.0)
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
+    cfg = &wc;
     const int natm = job->natm;
     const double dh = cfg->fd_disp;
     const gdft_mark mk = gdft_arena_mark();
@@ -2233,18 +2302,18 @@ int gdft_wann_pbc_born(const gdft_job *job, const gdft_wann_cfg *cfg,
 
             memcpy(xyz_p, job->xyz, (size_t)(3 * natm) * sizeof(double));
             xyz_p[3 * a + beta] += dh;
-            if (gdft_wann_pbc_bloch(&jp, nk, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &pp) != 0) {
+            if (gdft_wann_pbc_bloch(&jp, cfg, nk, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &pp) != 0) {
                 gdft_arena_free(mk);
                 return -2;
             }
             memcpy(xyz_p, job->xyz, (size_t)(3 * natm) * sizeof(double));
             xyz_p[3 * a + beta] -= dh;
-            if (gdft_wann_pbc_bloch(&jp, nk, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &pm) != 0) {
+            if (gdft_wann_pbc_bloch(&jp, cfg, nk, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL, &pm) != 0) {
                 gdft_arena_free(mk);
                 return -2;
             }
             double dp[3];
-            wann_unwrap_dpol(a_lat, nk, pp.volume, 2.0, pp.pol_tot, pm.pol_tot, dp);
+            wann_unwrap_dpol(a_lat, nk, pp.volume, 2.0, cfg->eps, pp.pol_tot, pm.pol_tot, dp);
             for (int alpha = 0; alpha < 3; alpha++)
                 z_born[(a * 3 + alpha) * 3 + beta] = pp.volume * dp[alpha] / (2.0 * dh);
         }
@@ -2258,6 +2327,8 @@ int gdft_wann_pbc_piezo(const gdft_job *job, const gdft_wann_cfg *cfg,
     GDFT_SPAN_STAGE(_sp, "wannier", "pbc_piezo");
     if (!job || !cfg || !nk || !piezo || job->natm < 1 || cfg->fd_strain <= 0.0)
         return -1;
+    const gdft_wann_cfg wc = wann_resolve_cfg(cfg);
+    cfg = &wc;
     static const int voigt_a[6] = { 0, 1, 2, 1, 0, 0 };
     static const int voigt_b[6] = { 0, 1, 2, 2, 2, 1 };
     const int natm = job->natm;
@@ -2298,14 +2369,14 @@ int gdft_wann_pbc_piezo(const gdft_job *job, const gdft_wann_cfg *cfg,
                         val += D[i][j] * job->xyz[3 * a + j];
                     xyz_s[3 * a + i] = val;
                 }
-            if (gdft_wann_pbc_bloch(&js, nk, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+            if (gdft_wann_pbc_bloch(&js, cfg, nk, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
                     sgn == 0 ? &pp : &pm) != 0) {
                 gdft_arena_free(mk);
                 return -2;
             }
         }
         double dp[3];
-        wann_unwrap_dpol(a_lat, nk, 0.5 * (pp.volume + pm.volume), 2.0, pp.pol_tot, pm.pol_tot, dp);
+        wann_unwrap_dpol(a_lat, nk, 0.5 * (pp.volume + pm.volume), 2.0, cfg->eps, pp.pol_tot, pm.pol_tot, dp);
         for (int alpha = 0; alpha < 3; alpha++)
             piezo[alpha * 6 + v] = dp[alpha] / (2.0 * ds);
     }

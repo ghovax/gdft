@@ -12,8 +12,6 @@
 #endif
 
 static const double _CS_PI = 3.141592653589793238462643383279502884;
-static const double _CS_BOLTZ_CUT = 1e-18;
-static const double _CS_EXP_CUT = 42.0;
 
 void gdft_corr_solid_cfg_init(gdft_corr_solid_cfg *cfg) {
     if (!cfg)
@@ -32,6 +30,15 @@ void gdft_corr_solid_cfg_init(gdft_corr_solid_cfg *cfg) {
     cfg->diis_reg = GDFT_CORR_SOLID_DIIS_REG;
     cfg->eig_cut = GDFT_CORR_SOLID_EIG_CUT;
     cfg->nthreads = 1;
+    cfg->boltz_cut = GDFT_CORR_SOLID_BOLTZ_CUT;
+    cfg->exp_cut = GDFT_CORR_SOLID_EXP_CUT;
+    cfg->lr_neutral_tol = GDFT_CORR_SOLID_LR_NEUTRAL_TOL;
+    cfg->bath_lm_init = GDFT_CORR_SOLID_BATH_LM_INIT;
+    cfg->bath_lm_max_tries = GDFT_CORR_SOLID_BATH_LM_MAX_TRIES;
+    cfg->bath_lm_shrink = GDFT_CORR_SOLID_BATH_LM_SHRINK;
+    cfg->bath_lm_grow = GDFT_CORR_SOLID_BATH_LM_GROW;
+    cfg->bath_lm_sing_grow = GDFT_CORR_SOLID_BATH_LM_SING_GROW;
+    cfg->bath_lm_tol = GDFT_CORR_SOLID_BATH_LM_TOL;
 }
 
 static gdft_corr_solid_cfg cs_resolve_cfg(const gdft_corr_solid_cfg *cfg) {
@@ -65,6 +72,24 @@ static gdft_corr_solid_cfg cs_resolve_cfg(const gdft_corr_solid_cfg *cfg) {
         out.eig_cut = cfg->eig_cut;
     if (cfg->nthreads > 0)
         out.nthreads = cfg->nthreads;
+    if (cfg->boltz_cut > 0.0)
+        out.boltz_cut = cfg->boltz_cut;
+    if (cfg->exp_cut > 0.0)
+        out.exp_cut = cfg->exp_cut;
+    if (cfg->lr_neutral_tol > 0.0)
+        out.lr_neutral_tol = cfg->lr_neutral_tol;
+    if (cfg->bath_lm_init > 0.0)
+        out.bath_lm_init = cfg->bath_lm_init;
+    if (cfg->bath_lm_max_tries > 0)
+        out.bath_lm_max_tries = cfg->bath_lm_max_tries;
+    if (cfg->bath_lm_shrink > 0.0 && cfg->bath_lm_shrink < 1.0)
+        out.bath_lm_shrink = cfg->bath_lm_shrink;
+    if (cfg->bath_lm_grow > 1.0)
+        out.bath_lm_grow = cfg->bath_lm_grow;
+    if (cfg->bath_lm_sing_grow > 1.0)
+        out.bath_lm_sing_grow = cfg->bath_lm_sing_grow;
+    if (cfg->bath_lm_tol > 0.0)
+        out.bath_lm_tol = cfg->bath_lm_tol;
     return out;
 }
 
@@ -87,51 +112,6 @@ static void cs_dgemm(const gdft_blas *blas, int transa, int transb, int64_t m, i
             c[i * ldc + j] = (beta == 0.0) ? (alpha * sum) : (beta * c[i * ldc + j] + alpha * sum);
         }
     }
-}
-
-static int cs_solve_linear(const gdft_blas *blas, int64_t n, double *a, double *b) {
-    if (n <= 0)
-        return -1;
-    if (blas && blas->dgesv)
-        return gdft_solve(blas, n, 1, a, b);
-    for (int64_t col = 0; col < n; col++) {
-        int64_t piv = col;
-        double maxv = fabs(a[col * n + col]);
-        for (int64_t r = col + 1; r < n; r++) {
-            double v = fabs(a[r * n + col]);
-            if (v > maxv) {
-                maxv = v;
-                piv = r;
-            }
-        }
-        if (maxv < 1e-30)
-            return -1;
-        if (piv != col) {
-            for (int64_t c = col; c < n; c++) {
-                double tmp = a[col * n + c];
-                a[col * n + c] = a[piv * n + c];
-                a[piv * n + c] = tmp;
-            }
-            double tmpb = b[col];
-            b[col] = b[piv];
-            b[piv] = tmpb;
-        }
-        double diag = a[col * n + col];
-        for (int64_t r = col + 1; r < n; r++) {
-            double fac = a[r * n + col] / diag;
-            a[r * n + col] = 0.0;
-            for (int64_t c = col + 1; c < n; c++)
-                a[r * n + c] -= fac * a[col * n + c];
-            b[r] -= fac * b[col];
-        }
-    }
-    for (int64_t r = n - 1; r >= 0; r--) {
-        double sum = b[r];
-        for (int64_t c = r + 1; c < n; c++)
-            sum -= a[r * n + c] * b[c];
-        b[r] = sum / a[r * n + r];
-    }
-    return 0;
 }
 
 static inline int cs_popcount32(uint32_t x) {
@@ -472,7 +452,7 @@ int gdft_dftu_lr_invert(const gdft_blas *blas, int64_t n_site, const double *chi
         }
         norm_col += rs * rs;
     }
-    double neutral_tol = (c.lr_alpha > 0.0) ? (1e-4 * c.lr_alpha + 1e-6) : 1e-6;
+    double neutral_tol = c.lr_neutral_tol * (1.0 + 1e2 * c.lr_alpha);
     int is_neutral = (n_site >= 2) && (sqrt(norm_col) <= neutral_tol * sqrt(norm_all + 1e-30));
     if (is_neutral) {
         cs_project_neutral(n_site, chi0, c0_use);
@@ -1397,12 +1377,14 @@ typedef struct {
 
 int gdft_dmft_aim_ed(const gdft_blas *blas, double eps_imp, double mu, double u_val, int n_bath,
     const double *eps_bath, const double *v_bath, double beta, int n_matsubara, const double *omega,
-    double *g_re, double *g_im, double *n_imp_out, double *docc_out, double *e_imp_out) {
+    const gdft_corr_solid_cfg *cfg, double *g_re, double *g_im, double *n_imp_out, double *docc_out,
+    double *e_imp_out) {
     GDFT_SPAN_FN("corr_solid");
     if (n_bath < 0 || beta <= 0.0 || n_matsubara <= 0 || !omega || !g_re || !g_im)
         return -1;
     if (n_bath > 0 && (!eps_bath || !v_bath))
         return -1;
+    const gdft_corr_solid_cfg c = cs_resolve_cfg(cfg);
 
     const int n_orb = 1 + n_bath;
     const int n_sec = (n_orb + 1) * (n_orb + 1);
@@ -1458,7 +1440,7 @@ int gdft_dmft_aim_ed(const gdft_blas *blas, double eps_imp, double mu, double u_
             const cs_ed_sector *s = &secs[na * (n_orb + 1) + nb];
             for (int64_t k = 0; k < s->dim; k++) {
                 double x = beta * (s->evals[k] - e_min);
-                if (x > _CS_EXP_CUT)
+                if (x > c.exp_cut)
                     break;
                 double wk = exp(-x);
                 z_part += wk;
@@ -1497,9 +1479,9 @@ int gdft_dmft_aim_ed(const gdft_blas *blas, double eps_imp, double mu, double u_
             double *c_psi = gdft_take((size_t)sm->dim * sizeof(double));
             for (int64_t k = 0; k < sk->dim; k++) {
                 double xk = beta * (sk->evals[k] - e_min);
-                double wk = (xk <= _CS_EXP_CUT) ? exp(-xk) : 0.0;
+                double wk = (xk <= c.exp_cut) ? exp(-xk) : 0.0;
                 double xm0 = beta * (sm->evals[0] - e_min);
-                if (wk < _CS_BOLTZ_CUT && xm0 > _CS_EXP_CUT)
+                if (wk < c.boltz_cut && xm0 > c.exp_cut)
                     continue;
                 memset(c_psi, 0, (size_t)sm->dim * sizeof(double));
                 for (int64_t ia = 0; ia < sk->da; ia++) {
@@ -1511,8 +1493,8 @@ int gdft_dmft_aim_ed(const gdft_blas *blas, double eps_imp, double mu, double u_
                 }
                 for (int64_t m = 0; m < sm->dim; m++) {
                     double xm = beta * (sm->evals[m] - e_min);
-                    double wm = (xm <= _CS_EXP_CUT) ? exp(-xm) : 0.0;
-                    if (wk + wm < _CS_BOLTZ_CUT)
+                    double wm = (xm <= c.exp_cut) ? exp(-xm) : 0.0;
+                    if (wk + wm < c.boltz_cut)
                         continue;
                     double ov = 0.0;
                     for (int64_t r = 0; r < sm->dim; r++)
@@ -1574,7 +1556,7 @@ int gdft_dmft_fit_bath(const gdft_blas *blas, int n_matsubara, const double *ome
             *err_out = 0.0;
         return 0;
     }
-    if (!eps_bath || !v_bath)
+    if (!eps_bath || !v_bath || !blas || !blas->dgesv)
         return -1;
     const gdft_corr_solid_cfg c = cs_resolve_cfg(cfg);
 
@@ -1617,7 +1599,7 @@ int gdft_dmft_fit_bath(const gdft_blas *blas, int n_matsubara, const double *ome
     double *ji = gdft_take((size_t)np * sizeof(double));
 
     double cost = cs_bath_cost(n_matsubara, omega, hyb_re, hyb_im, n_bath, eps_bath, v_bath);
-    double lam = 1e-3;
+    double lam = c.bath_lm_init;
     for (int it = 0; it < c.max_iter; it++) {
         if (sqrt(cost) < c.bath_tol)
             break;
@@ -1653,13 +1635,13 @@ int gdft_dmft_fit_bath(const gdft_blas *blas, int n_matsubara, const double *ome
             }
         }
         int accepted = 0;
-        for (int tries = 0; tries < 12; tries++) {
+        for (int tries = 0; tries < c.bath_lm_max_tries; tries++) {
             memcpy(a_mat, jtj, (size_t)(np * np) * sizeof(double));
             for (int p = 0; p < np; p++)
-                a_mat[p * np + p] += lam * (a_mat[p * np + p] > 1e-12 ? a_mat[p * np + p] : 1.0);
+                a_mat[p * np + p] += lam * (a_mat[p * np + p] > c.bath_lm_tol ? a_mat[p * np + p] : 1.0);
             memcpy(step, jtr, (size_t)np * sizeof(double));
-            if (cs_solve_linear(blas, np, a_mat, step) != 0) {
-                lam *= 10.0;
+            if (gdft_solve(blas, np, 1, a_mat, step) != 0) {
+                lam *= c.bath_lm_sing_grow;
                 continue;
             }
             for (int b = 0; b < n_bath; b++) {
@@ -1672,13 +1654,13 @@ int gdft_dmft_fit_bath(const gdft_blas *blas, int n_matsubara, const double *ome
                 memcpy(v_bath, v_try, (size_t)n_bath * sizeof(double));
                 double rel = (cost - c_try) / (cost + 1e-30);
                 cost = c_try;
-                lam = (lam * 0.3 > 1e-12) ? (lam * 0.3) : 1e-12;
+                lam = (lam * c.bath_lm_shrink > c.bath_lm_tol) ? (lam * c.bath_lm_shrink) : c.bath_lm_tol;
                 accepted = 1;
-                if (rel < 1e-12)
+                if (rel < c.bath_lm_tol)
                     it = c.max_iter;
                 break;
             }
-            lam *= 5.0;
+            lam *= c.bath_lm_grow;
         }
         if (!accepted)
             break;
@@ -1781,7 +1763,7 @@ int gdft_dmft_solve(const gdft_blas *blas, int64_t nk, const double *eps_k, cons
             bath_err = 0.0;
         }
 
-        if (gdft_dmft_aim_ed(blas, eps_imp, mu, u_val, nb_eff, ebath, vbath, c.beta, nw, omega, gimp_r, gimp_i,
+        if (gdft_dmft_aim_ed(blas, eps_imp, mu, u_val, nb_eff, ebath, vbath, c.beta, nw, omega, &c, gimp_r, gimp_i,
                 &n_imp, &docc, &e_imp)
             != 0) {
             gdft_arena_free(mark);

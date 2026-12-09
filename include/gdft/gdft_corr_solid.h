@@ -50,6 +50,33 @@ extern "C" {
 /** @brief Default eigenvalue cutoff for orthonormalization and Schmidt bath selection. */
 #define GDFT_CORR_SOLID_EIG_CUT 1e-12
 
+/** @brief Default Boltzmann weight cutoff for Lehmann Green's function summation. */
+#define GDFT_CORR_SOLID_BOLTZ_CUT 1e-18
+
+/** @brief Default exponential argument cutoff beta * (E - E_min) for Boltzmann weights. */
+#define GDFT_CORR_SOLID_EXP_CUT 42.0
+
+/** @brief Default neutrality-mode null-space tolerance for linear-response U inversion. */
+#define GDFT_CORR_SOLID_LR_NEUTRAL_TOL 1e-6
+
+/** @brief Default initial Levenberg-Marquardt damping for Anderson bath fitting. */
+#define GDFT_CORR_SOLID_BATH_LM_INIT 1e-3
+
+/** @brief Default maximum Levenberg-Marquardt trial steps per bath-fit iteration. */
+#define GDFT_CORR_SOLID_BATH_LM_MAX_TRIES 16
+
+/** @brief Default Levenberg-Marquardt damping shrink factor on accepted steps. */
+#define GDFT_CORR_SOLID_BATH_LM_SHRINK 0.5
+
+/** @brief Default Levenberg-Marquardt damping growth factor on rejected steps. */
+#define GDFT_CORR_SOLID_BATH_LM_GROW 4.0
+
+/** @brief Default Levenberg-Marquardt damping growth factor on singular linear systems. */
+#define GDFT_CORR_SOLID_BATH_LM_SING_GROW 10.0
+
+/** @brief Default Levenberg-Marquardt relative cost, floor, and min-damping tolerance. */
+#define GDFT_CORR_SOLID_BATH_LM_TOL 1e-12
+
 /** @brief Double-counting functional selector for Liechtenstein DFT+U. */
 typedef enum {
     GDFT_DFTU_DC_FLL = 0, /**< Fully Localized Limit (FLL) double counting. */
@@ -71,8 +98,17 @@ typedef struct {
     double lr_alpha;  /**< Finite-difference perturbation step alpha for linear-response U (Hartree). */
     int diis_space;   /**< DIIS/Anderson extrapolation subspace depth. */
     double diis_reg;  /**< DIIS Pulay matrix diagonal regularization. */
-    double eig_cut;   /**< Eigenvalue cutoff for bath construction and pseudoinversion. */
-    int nthreads;     /**< Number of OpenMP threads (<= 0 uses 1). */
+    double eig_cut;          /**< Eigenvalue cutoff for bath construction and pseudoinversion. */
+    int nthreads;            /**< Number of OpenMP threads (<= 0 uses 1). */
+    double boltz_cut;        /**< Boltzmann weight cutoff for Lehmann Green's function (default 1e-18). */
+    double exp_cut;          /**< Exponential cutoff beta*(E - E_min) for thermal weights (default 42.0). */
+    double lr_neutral_tol;   /**< Neutrality null-space tolerance in linear-response U (default 1e-6). */
+    double bath_lm_init;     /**< Initial Levenberg-Marquardt damping lambda for bath fit (default 1e-3). */
+    int bath_lm_max_tries;   /**< Maximum LM damping trials per bath-fit iteration (default 16). */
+    double bath_lm_shrink;   /**< LM damping shrink factor on accepted step (default 0.5). */
+    double bath_lm_grow;     /**< LM damping growth factor on rejected step (default 4.0). */
+    double bath_lm_sing_grow;/**< LM damping growth factor on singular solve (default 10.0). */
+    double bath_lm_tol;      /**< LM relative cost, diagonal-floor, and min-lambda tolerance (default 1e-12). */
 } gdft_corr_solid_cfg;
 
 /**
@@ -395,6 +431,7 @@ int gdft_dmft_gloc(int64_t nk, const double *eps_k, const double *weights, doubl
  * @param beta       Inverse temperature (Hartree^-1).
  * @param n_matsubara Number of Matsubara frequencies.
  * @param omega      Matsubara frequencies of length @p n_matsubara (Hartree).
+ * @param cfg        Optional configuration struct (if NULL, uses standard defaults).
  * @param g_re       Output real part of impurity Green's function of length @p n_matsubara (Hartree^-1).
  * @param g_im       Output imaginary part of impurity Green's function of length @p n_matsubara (Hartree^-1).
  * @param n_imp_out  Optional output total impurity occupation <n_up + n_dn>, or NULL.
@@ -404,7 +441,8 @@ int gdft_dmft_gloc(int64_t nk, const double *eps_k, const double *weights, doubl
  */
 int gdft_dmft_aim_ed(const gdft_blas *blas, double eps_imp, double mu, double u_val, int n_bath,
     const double *eps_bath, const double *v_bath, double beta, int n_matsubara, const double *omega,
-    double *g_re, double *g_im, double *n_imp_out, double *docc_out, double *e_imp_out);
+    const gdft_corr_solid_cfg *cfg, double *g_re, double *g_im, double *n_imp_out, double *docc_out,
+    double *e_imp_out);
 
 /**
  * @brief Fit an Anderson bath discretization to a target Matsubara hybridization function.

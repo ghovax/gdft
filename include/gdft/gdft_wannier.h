@@ -45,6 +45,27 @@ extern "C" {
 /** @brief Default finite-difference strain step for piezoelectric tensors. */
 #define GDFT_WANN_FD_STRAIN 1e-3
 
+/** @brief Default numerical zero and singularity epsilon. */
+#define GDFT_WANN_EPS 1e-14
+
+/** @brief Default degeneracy grouping tolerance for unitary eigenphases and shell weights. */
+#define GDFT_WANN_DEG_TOL 1e-10
+
+/** @brief Default relative |b|^2 shell grouping tolerance for B1 finite-difference stencils. */
+#define GDFT_WANN_SHELL_TOL 1e-9
+
+/** @brief Default zero-pivot and CG quadratic-step denominator threshold. */
+#define GDFT_WANN_ZERO_TOL 1e-18
+
+/** @brief Default relative singular-value cutoff in the B1 shell-weight pseudoinverse. */
+#define GDFT_WANN_SHELL_SV_TOL 1e-12
+
+/** @brief Default B1 completeness tensor residual tolerance. */
+#define GDFT_WANN_SHELL_RES_TOL 1e-8
+
+/** @brief Default spread-minimization gradient-norm convergence tolerance (bohr^2). */
+#define GDFT_WANN_GRAD_TOL 1e-13
+
 /** @brief Maximum neighbor b-vectors supported in a finite-difference B1 shell. */
 enum {
     GDFT_WANN_MAX_NB = 26 /**< Maximum 3D nearest-neighbor shell vectors (3^3 - 1). */
@@ -75,8 +96,15 @@ typedef struct {
     int nthreads;        /**< OpenMP thread count (<= 0 uses 1; default 1). */
     double dis_win_min;  /**< Outer disentanglement energy window lower bound in Hartree. */
     double dis_win_max;  /**< Outer disentanglement energy window upper bound in Hartree. */
-    double dis_froz_min; /**< Inner frozen energy window lower bound in Hartree (disabled if min > max). */
-    double dis_froz_max; /**< Inner frozen energy window upper bound in Hartree (disabled if min > max). */
+    double dis_froz_min;  /**< Inner frozen energy window lower bound in Hartree (disabled if min > max). */
+    double dis_froz_max;  /**< Inner frozen energy window upper bound in Hartree (disabled if min > max). */
+    double eps;           /**< Numerical zero and singularity epsilon (default 1e-14). */
+    double deg_tol;       /**< Degeneracy grouping tolerance for eigenphases and shell weights (default 1e-10). */
+    double shell_tol;     /**< Relative |b|^2 shell grouping tolerance for B1 stencil (default 1e-9). */
+    double zero_tol;      /**< Zero-pivot and CG quadratic-step denominator threshold (default 1e-18). */
+    double shell_sv_tol;  /**< Relative eigenvalue cutoff in B1 shell solver (default 1e-12). */
+    double shell_res_tol; /**< B1 completeness residual tolerance (default 1e-8). */
+    double grad_tol;      /**< Spread-minimization gradient-norm convergence tolerance in bohr^2 (default 1e-13). */
 } gdft_wann_cfg;
 
 /**
@@ -164,8 +192,8 @@ void gdft_wann_cfg_init(gdft_wann_cfg *cfg);
  * @param[out] nn_g    Integer reciprocal-lattice shift vectors G_b, shape (nk_tot, *nb_out, 3) (may be NULL).
  * @return 0 on success, negative error code on invalid lattice or mesh.
  */
-int gdft_wann_shells(const double a_lat[9], const int nk[3], double b_lat[9], int *nb_out,
-    double *b_cart, double *wb, int *nn_k, int *nn_g);
+int gdft_wann_shells(const gdft_wann_cfg *cfg, const double a_lat[9], const int nk[3], double b_lat[9],
+    int *nb_out, double *b_cart, double *wb, int *nn_k, int *nn_g);
 
 /**
  * @brief Compute Bloch overlap matrices M^{(k,b)}_{mn} = <u_{mk} | u_{n,k+b}>.
@@ -187,7 +215,7 @@ int gdft_wann_shells(const double a_lat[9], const int nk[3], double b_lat[9], in
  * @param[out] m_kb_z  Output interleaved complex overlap matrices, shape (nk_tot, nb, n_bands, n_bands).
  * @return 0 on success, negative error code on invalid input.
  */
-int gdft_wann_overlaps(const gdft_blas *bl, int nk_tot, int nb, int n_orb, int n_bands,
+int gdft_wann_overlaps(const gdft_blas *bl, const gdft_wann_cfg *cfg, int nk_tot, int nb, int n_orb, int n_bands,
     const double *u_z, const double *s_kb_z, const double *b_cart, const double b_lat[9],
     const int *nn_k, const int *nn_g, const double *orb_pos, int gauge, int nthreads,
     double *m_kb_z);
@@ -312,7 +340,7 @@ int gdft_wann_interp(const gdft_blas *bl, int nr, int n_wann,
  * @param[out] out     Output Berry-phase polarization summary.
  * @return 0 on success, negative error code on invalid input.
  */
-int gdft_wann_berry_pol(const double a_lat[9], const int nk[3], int n_orb, int n_occ,
+int gdft_wann_berry_pol(const gdft_wann_cfg *cfg, const double a_lat[9], const int nk[3], int n_orb, int n_occ,
     const double *u_z, const double *s_step_z, const double *orb_pos, int gauge,
     double spin_deg, int natm, const double *z_ion, const double *xyz,
     gdft_wann_pol_res *out);
@@ -334,8 +362,8 @@ int gdft_wann_berry_pol(const double a_lat[9], const int nk[3], int n_orb, int n
  * @param[out] out      Output Chern number summary.
  * @return 0 on success, negative error code on invalid input.
  */
-int gdft_wann_chern(const double a_lat[9], const int nk[3], int ax1, int ax2, int slice_idx,
-    int n_orb, int n_occ, const double *u_z, const double *orb_pos, int gauge,
+int gdft_wann_chern(const gdft_wann_cfg *cfg, const double a_lat[9], const int nk[3], int ax1, int ax2,
+    int slice_idx, int n_orb, int n_occ, const double *u_z, const double *orb_pos, int gauge,
     double *curv_out, gdft_wann_chern_res *out);
 
 /**
@@ -360,7 +388,7 @@ int gdft_wann_chern(const double a_lat[9], const int nk[3], int ax1, int ax2, in
  * @param[out] out      Output Z2 and winding summary.
  * @return 0 on success, negative error code on invalid input.
  */
-int gdft_wann_wilson_z2(const gdft_blas *bl, const double a_lat[9], const int nk[3],
+int gdft_wann_wilson_z2(const gdft_blas *bl, const gdft_wann_cfg *cfg, const double a_lat[9], const int nk[3],
     int ax1, int ax2, int slice_idx, int n_orb, int n_occ,
     const double *u_z, const double *orb_pos, int gauge,
     double *wcc_out, gdft_wann_z2_res *out);
@@ -412,7 +440,7 @@ int gdft_wann_ahc(const gdft_blas *bl, const gdft_wann_cfg *cfg,
  * @param[out] pol_out  Optional output Berry-phase polarization for the equilibrium crystal (may be NULL).
  * @return 0 on success, negative error code on failure.
  */
-int gdft_wann_pbc_bloch(const gdft_job *job, const int nk[3], int nb,
+int gdft_wann_pbc_bloch(const gdft_job *job, const gdft_wann_cfg *cfg, const int nk[3], int nb,
     const double *b_cart, const int *nn_k,
     int *nao_out, int *nocc_out, double *eig_out, double *u_out,
     double *m_kb_out, gdft_wann_pol_res *pol_out);
