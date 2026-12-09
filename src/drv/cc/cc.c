@@ -150,10 +150,11 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
     const int64_t m2 = m * m, o2 = o * o, v2 = v * v, ov = o * v;
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
     const gdft_mark am = gdft_arena_mark();
-    double *bpq = gdft_take((size_t)(nfit * m2) * sizeof(double));
     double *b_oo = gdft_take((size_t)(nfit * o2) * sizeof(double));
     double *b_ov = gdft_take((size_t)(nfit * ov) * sizeof(double));
     double *b_vv = gdft_take((size_t)(nfit * v2) * sizeof(double));
+    const gdft_mark bm = gdft_arena_mark();
+    double *bpq = gdft_take((size_t)(nfit * m2) * sizeof(double));
     if (!bpq || !b_oo || !b_ov || !b_vv) {
         gdft_arena_free(am);
         return -1;
@@ -161,6 +162,10 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
 
     gdft_df_bpq(bl, nfit, n, nmo, core, m, dfb_cc, w->C_f, bpq);
     cc_slice_bpq(nth, nfit, o, v, bpq, b_oo, b_ov, b_vv);
+    if (!out_eri) {
+        gdft_arena_free(bm);
+        bpq = NULL;
+    }
 
     const int st = cc_rhf_solve(bl, nth, o, v, nfit, b_oo, b_ov, b_vv,
         NULL, NULL, NULL, NULL, NULL, NULL,
