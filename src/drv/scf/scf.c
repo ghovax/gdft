@@ -581,10 +581,9 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
                 if (inc_k->base_norm[s] > 0.0 && ddk < _SCF_INC_K_RESET_RATIO * inc_k->base_norm[s])
                     do_inc_k = 0;
             }
-            const double dyn_ctol = fmax(_SCF_COSX_DEF_TOL, fmin(_SCF_COSX_COARSE_TOL, _SCF_COSX_ERR_SCALE * err_prev));
-            const double base_ctol = job->cosx_screen_tol > 0.0
-                ? job->cosx_screen_tol
-                : (cosx_final ? _SCF_COSX_DEF_TOL : dyn_ctol);
+            const double target_ctol = job->cosx_screen_tol > 0.0 ? job->cosx_screen_tol : _SCF_COSX_DEF_TOL;
+            const double dyn_ctol = fmax(target_ctol, fmin(_SCF_COSX_COARSE_TOL, _SCF_COSX_ERR_SCALE * err_prev));
+            const double base_ctol = cosx_final ? target_ctol : dyn_ctol;
             if (do_inc_k) {
                 const double inc_tol = _SCF_COSX_INC_FAC * base_ctol;
                 double *Kp = inc_k->K + s * nn;
@@ -618,7 +617,7 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
                 memcpy(Kp, ex, (size_t)nn * sizeof(double));
                 inc_k->steps[s]++;
             } else {
-                const double full_tol = cosx_final ? job->cosx_screen_tol : base_ctol;
+                const double full_tol = base_ctol;
                 if (fs->hyb_x != 0.0)
                     status |= gdft_cosx_ex_tol(cosx, bl, job->ci, &cosx_grid->xc_grid,
                         m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
@@ -995,7 +994,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             const double cosx_tol = job->int_acc2e > 0.0 ? job->int_acc2e
                 : (job->cosx_screen_tol > 0.0 ? job->cosx_screen_tol : gdft_cosx_pair_tol(job));
             gdft_grid_cosx_init(cosx_grid, &m, nthreads);
-            if (gdft_cosx_init(cosx, &bl, ci, &m.xc_basis, &cosx_grid->xc_grid,
+            if (gdft_cosx_init(cosx, &bl, ci, &mp->xc_basis, &cosx_grid->xc_grid,
                     m.atm, m.natm, m.bas, m.nbas, m.env, m.ao_offs, schwarz, S_d, nthreads,
                     cosx_tol) != 0) {
                 gdft_cosx_free(cosx);

@@ -74,7 +74,7 @@ typedef struct {
     double qmax, dmax, m2max, r_far, m3max, m4max;
     double max_dp, max_sip20;
     int32_t nprim, mp_exact, mp3_exact;
-    double r_far_m, m3max_m;
+    double r_far_m, dmax_m, m2max_m, m3max_m;
     int32_t has_mp_m;
     cosx_prim_t *prims;
     double *mp; /* 20 * nsa * nsb: q(1), d(3), q2(6), q3(10) around Px */
@@ -96,7 +96,8 @@ typedef struct {
     cosx_prim_t *prims_slab;
     double *mp_slab;
     double *mp_m_slab;
-    const gdft_xcbas *xcbas;
+    gdft_xcbas xcbas;
+    int has_xcbas;
 } cosx_table_t;
 
 static const double _INV_2M1[9] = {
@@ -2043,7 +2044,7 @@ static void eval_rinv_mp_acc(cosx_mp_cache_t *restrict mc, const cosx_pair_t *re
     const int nsa = pr->nsa, nsb = pr->nsb, nij = nsa * nsb;
     const int64_t a0 = pr->ao_a, b0 = pr->ao_b;
     const int max_l = pr->la + pr->lb;
-    const int eff_ord = req_ord < max_l ? req_ord : max_l;
+    const int eff_ord = (mp == pr->mp && pr->mp_exact && req_ord > max_l) ? max_l : req_ord;
     const int has_q2 = (eff_ord == 2);
     const int has_q3 = (eff_ord >= 3);
     const int same_ctr = (mc->valid && mc->px == px && mc->py == py && mc->pz == pz);
@@ -2632,7 +2633,7 @@ int gdft_cosx_regrid(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const
     if (!cx || !cx->qmat || !bl || !grid || !S_d)
         return 1;
     const cosx_table_t *tbl = (const cosx_table_t *)cx->pairs;
-    return cosx_build_qmat(cx->n, bl, tbl ? tbl->xcbas : NULL, grid, S_d, nthreads, cx->qmat);
+    return cosx_build_qmat(cx->n, bl, (tbl && tbl->has_xcbas) ? &tbl->xcbas : NULL, grid, S_d, nthreads, cx->qmat);
 }
 
 static int cosx_pair_cmp(const void *pa, const void *pb) {
@@ -3019,11 +3020,16 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
                     double m3_sph[10 * 25];
                     for (int comp = 10; comp < 20; comp++)
                         c2s_2d_f32(la, lb, cmm + comp * 36, m3_sph + (comp - 10) * nij);
-                    double m3m_m = 0.0;
+                    double dm_m = 0.0, m2m_m = 0.0, m3m_m = 0.0;
                     for (int ij = 0; ij < nij; ij++) {
+                        const double ad = fabs(mp_m[1 * nij + ij]) + fabs(mp_m[2 * nij + ij]) + fabs(mp_m[3 * nij + ij]);
+                        const double am2 = fabs(mp_m[4 * nij + ij]) + fabs(mp_m[5 * nij + ij]) + fabs(mp_m[6 * nij + ij])
+                            + fabs(mp_m[7 * nij + ij]) + fabs(mp_m[8 * nij + ij]) + fabs(mp_m[9 * nij + ij]);
                         double am3 = 0.0;
                         for (int c = 0; c < 10; c++)
                             am3 += fabs(m3_sph[c * nij + ij]);
+                        if (ad > dm_m) dm_m = ad;
+                        if (am2 > m2m_m) m2m_m = am2;
                         if (am3 > m3m_m) m3m_m = am3;
                     }
                     double rfm = 0.0;
@@ -3034,6 +3040,8 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
                     }
                     pr->mp_m = mp_m;
                     pr->r_far_m = rfm;
+                    pr->dmax_m = dm_m;
+                    pr->m2max_m = m2m_m;
                     pr->m3max_m = m3m_m;
                     pr->has_mp_m = 1;
                 }
@@ -3081,7 +3089,10 @@ int gdft_cosx_init(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const g
     tbl->prims_slab = prims_slab;
     tbl->mp_slab = mp_slab;
     tbl->mp_m_slab = mp_m_slab;
-    tbl->xcbas = xcbas;
+    if (xcbas) {
+        tbl->xcbas = *xcbas;
+        tbl->has_xcbas = 1;
+    }
     cx->npair = npair;
     cx->pairs = tbl;
     (void)ci;
@@ -3134,7 +3145,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
         if (grid->act[blk] > 0 && (!grid->cache || grid->offs[blk] < 0))
             any_uncached = 1;
     }
-    const gdft_xcbas *xcbas = tbl ? tbl->xcbas : NULL;
+    const gdft_xcbas *xcbas = (tbl && tbl->has_xcbas) ? &tbl->xcbas : NULL;
     if (any_uncached && !xcbas)
         return 1;
     double *K_parts = gdft_scr(3, (size_t)par_thr * nn_pad * sizeof(double));
@@ -3344,7 +3355,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
                     if (omega == 0.0 && pr->has_mp_m && bdist_m >= pr->r_far_m && bdist_m > 0.0
                         && xab * pr->m3max_m < _COSX_MP_M_ERR_FAC * eff_tol * b4_m) {
                         const double invr_m = 1.0 / bdist_m, invr2_m = invr_m * invr_m;
-                        const double f_bnd_m = pr->qmax * invr_m + pr->dmax * invr2_m + pr->m2max * invr2_m * invr_m;
+                        const double f_bnd_m = pr->qmax * invr_m + pr->dmax_m * invr2_m + pr->m2max_m * invr2_m * invr_m;
                         if (xab * f_bnd_m < eff_tol)
                             continue;
                         const double b_eff_m = f_bnd_m < pr->bound ? f_bnd_m : pr->bound;
@@ -3355,8 +3366,8 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
                         any_pair = 1;
                         const double b3_m = b2_m * bdist_m;
                         int mp_ord_m = 2;
-                        if (xab * pr->m2max < _COSX_MP_ERR_FAC * eff_tol * b3_m)
-                            mp_ord_m = (xab * pr->dmax < _COSX_MP_ERR_FAC * eff_tol * b2_m) ? 0 : 1;
+                        if (xab * pr->m2max_m < _COSX_MP_ERR_FAC * eff_tol * b3_m)
+                            mp_ord_m = (xab * pr->dmax_m < _COSX_MP_ERR_FAC * eff_tol * b2_m) ? 0 : 1;
                         eval_rinv_mp_acc(&mp_cache, pr, ap->mx, ap->my, ap->mz, pr->mp_m, np, mp_ord_m, do_a, do_b, cx_n, cy_n, cz_n, X, Y);
                         continue;
                     }

@@ -432,12 +432,50 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
     const gdft_mark fmk = gdft_arena_mark();
     double *unit = gdft_take_zeros((size_t)(naux * naux) * sizeof(double));
     int status = 0;
-    if (d->pack) {
+    if (d->pack == 1) {
         const gdft_mark rmk = gdft_arena_mark();
         const int64_t len = naux * (n * (n + 1) / 2);
         double *raw = gdft_take((size_t)len * sizeof(double));
         memcpy(raw, d->store, (size_t)len * sizeof(double));
         status = gdft_metfac_facs(bl, &d->mf, raw, n, f->facs, job->nthreads);
+        gdft_arena_free(rmk);
+    } else if (d->pack == 2) {
+        static const double _HESS_DFIT_TOL = 1e-12;
+        const gdft_mark rmk = gdft_arena_mark();
+        const int64_t stride = n * (n + 1) / 2, len = naux * stride;
+        const int64_t npairs = (int64_t)m->nbas * (m->nbas + 1) / 2;
+        const int64_t aux_sh[2] = { m->nbas, d->nsh };
+        double *raw = gdft_take_zeros((size_t)len * sizeof(double));
+        double *metric = gdft_take_zeros((size_t)(naux * naux) * sizeof(double));
+        int64_t *sh0 = gdft_take((size_t)npairs * sizeof(int64_t));
+        int64_t *sh1 = gdft_take((size_t)npairs * sizeof(int64_t));
+        double *pair_q = gdft_take((size_t)npairs * sizeof(double));
+        double *aux_q = gdft_take((size_t)(d->nsh - m->nbas) * sizeof(double));
+        if (!raw || !metric || !sh0 || !sh1 || !pair_q || !aux_q) {
+            status = -1;
+        } else {
+            const double tol = job->dfit_tol > 0.0 ? job->dfit_tol : _HESS_DFIT_TOL;
+            const int64_t w2 = gdft_query_work(job->ci->eri2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+            const int64_t w3 = gdft_query_work(job->ci->eri3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+            gdft_int_mat(job->ci->eri2c, 0, w2, metric, d->offs, aux_sh, aux_sh, 1, 1, naux, naux,
+                (int *)m->atm, m->natm, d->bas, d->nsh, d->env, job->nthreads);
+            gdft_sh_pairs(0, m->nbas, sh0, sh1);
+            for (int64_t p = 0; p < npairs; p++)
+                pair_q[p] = w->schwarz[sh0[p] * m->nbas + sh1[p]];
+            for (int64_t s = m->nbas; s < d->nsh; s++) {
+                double peak = 0.0;
+                for (int64_t f0 = d->offs[s] - n; f0 < d->offs[s + 1] - n; f0++)
+                    if (metric[f0 * naux + f0] > peak)
+                        peak = metric[f0 * naux + f0];
+                aux_q[s - m->nbas] = sqrt(peak);
+            }
+            void *opt = NULL;
+            job->ci->opt_eri3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+            gdft_3c_pack(job->ci->eri3c, (int64_t)opt, w3, raw, d->offs, sh0, sh1, npairs, aux_sh, stride,
+                pair_q, aux_q, tol, (int *)m->atm, m->natm, d->bas, d->nsh, d->env, job->nthreads);
+            job->ci->opt_del(&opt);
+            status = gdft_metfac_facs(bl, &d->mf, raw, n, f->facs, job->nthreads);
+        }
         gdft_arena_free(rmk);
     } else if (!status) {
         memcpy(f->facs, d->store, (size_t)(nfit * nn) * sizeof(double));

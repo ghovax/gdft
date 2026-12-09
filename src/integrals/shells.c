@@ -1335,6 +1335,11 @@ void gdft_3c_stream_fill_cache(void *stream, int64_t nthreads) {
     if (!s->cache) {
         s->nax_cache = 0;
         s->naux_cache = 0;
+        double max_qk_st = 0.0;
+        for (int64_t a = 0; a < s->naxsh; a++)
+            if (s->aux[a].qk > max_qk_st)
+                max_qk_st = s->aux[a].qk;
+        s->max_qk_stream = max_qk_st;
         return;
     }
     const int64_t nax_c = s->nax_cache, nact = s->nact, tot_nij = s->tot_nij;
