@@ -7,6 +7,7 @@ import ctypes as _ctypes
 from . import _ffi as ffi
 from . import (
     ad,
+    afqmc,
     almo,
     ase,
     cc,
@@ -29,6 +30,7 @@ from . import (
     pgauss,
     prop,
     qcschema,
+    qmc,
     rttddft,
     sapt,
     scf,
@@ -105,6 +107,7 @@ __all__ = [
     "ad",
     "ad_dft_vjp",
     "ad_implicit_vjp",
+    "afqmc",
     "almo",
     "as_dlpack",
     "ase",
@@ -135,6 +138,7 @@ __all__ = [
     "pgauss",
     "prop",
     "qcschema",
+    "qmc",
     "revolve_schedule",
     "rttddft",
     "sapt",
