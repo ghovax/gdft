@@ -23,8 +23,8 @@ static const double CPHF_ERR = 1e-9;
 static const double CPHF_CORR_ERR = 1e-11;
 /* directions below this share of the target or of the largest singular value are dropped */
 static const double DIR_FLR = 0.25, RANK_FLR = 1e-13;
-/* bytes of the Krylov basis and its products */
-static const uint64_t KRYLOV_BYTES = 1024ULL << 20;
+/* Krylov subspace restart multiplier per RHS vector */
+enum { _CPHF_SUB_MULT = 8, _CPHF_REC_MULT = 4 };
 
 typedef struct {
     const gdft_wfn *w;
@@ -208,19 +208,18 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                 c->gaps[c->off[s] + i * v + a] = (double)(w->eps[s * n + o + a] - w->eps[s * n + i]);
         const int64_t nfit = w->dfb ? w->df.mf.nfit : 0;
         const size_t boa_bytes = (size_t)nfit * (size_t)o * (size_t)nmo * sizeof(double);
-        const size_t boa_cap = (job->nthreads >= 16 ? (size_t)4u : (size_t)1u) << 30;
-        if (c->hyb != 0.0 && nfit > 0 && o > 0 && boa_bytes <= boa_cap) {
+        if (c->hyb != 0.0 && nfit > 0 && o > 0) {
             c->b_oo[s] = gdft_big_alloc((size_t)nfit * (size_t)o * (size_t)o * sizeof(double));
             c->b_oa[s] = gdft_big_alloc(boa_bytes);
             if (c->b_oo[s] && c->b_oa[s]) {
                 const gdft_blas *bl = job->bl;
                 const int nth = job->nthreads;
-                const int par_b = (nth > 1 && nfit > 1);
-                const int sv = (par_b && bl->get_threads) ? bl->get_threads() : 0;
-                if (par_b && bl->set_threads)
+                (void)nth;
+                const int sv = bl->get_threads ? bl->get_threads() : 0;
+                if (bl->set_threads)
                     bl->set_threads(1);
                 const int64_t qb = 8;
-#pragma omp parallel num_threads(nth) if (par_b)
+#pragma omp parallel num_threads(nth)
                 {
                     const gdft_mark pm = gdft_arena_mark();
                     double *half = gdft_take((size_t)(qb * n * o) * sizeof(double));
@@ -241,7 +240,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                     }
                     gdft_arena_free(pm);
                 }
-                if (par_b && bl->set_threads && sv > 0)
+                if (bl->set_threads && sv > 0)
                     bl->set_threads(sv);
             } else {
                 gdft_big_free(c->b_oo[s]), gdft_big_free(c->b_oa[s]);
@@ -399,21 +398,28 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
             /* L^T = U C^T */
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, len * o, n, nmo, 1.0, rot[s] + first * o * nmo, nmo, c->all[s], nmo,
                 0.0, lefts[s], n);
-            for (int64_t k = 0; k < len; k++) {
-                for (int64_t r = 0; r < n; r++)
-                    for (int64_t i = 0; i < o; i++)
-                        c->right[s][(k * n + r) * o + i] = lefts[s][(k * o + i) * n + r];
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, o, 1.0, c->occ[s], o, lefts[s] + k * o * n, n, 0.0,
-                    c->tmp, n);
-                gdft_symz(n, c->tmp, 1.0, 1.0, 0, c->tmp + nn, nth);
+            const int use_mo_k = !c->xc_only && !ao_out && c->hyb != 0.0 && c->b_oa[s] != NULL;
+            const int need_ao_ex = has_k && (!use_mo_k || has_lr);
+            const int need_sym = !c->xc_only || ao_out != NULL;
+            if (need_ao_ex) {
+                for (int64_t k = 0; k < len; k++)
+                    for (int64_t r = 0; r < n; r++)
+                        for (int64_t i = 0; i < o; i++)
+                            c->right[s][(k * n + r) * o + i] = lefts[s][(k * o + i) * n + r];
+            }
+            if (need_sym) {
                 const double both = ns == 1 ? 2.0 : 1.0;
-                for (int64_t e = 0; e < nn; e++) {
-                    const double v_sym = (double)c->tmp[nn + e];
-                    c->sym[k * nn + e] += both * v_sym;
-                    sym_s[(s * len + k) * nn + e] = v_sym;
+                for (int64_t k = 0; k < len; k++) {
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, o, 1.0, c->occ[s], o, lefts[s] + k * o * n, n, 0.0,
+                        c->tmp, n);
+                    gdft_symz(n, c->tmp, 1.0, 1.0, 0, c->tmp + nn, nth);
+                    for (int64_t e = 0; e < nn; e++) {
+                        const double v_sym = (double)c->tmp[nn + e];
+                        c->sym[k * nn + e] += both * v_sym;
+                        sym_s[(s * len + k) * nn + e] = v_sym;
+                    }
                 }
             }
-            const int use_mo_k = !c->xc_only && !ao_out && c->hyb != 0.0 && c->b_oa[s] != NULL;
             if (has_k && (!use_mo_k || has_lr)) {
                 double *exs = c->ex + s * c->batch * nn;
                 if (c->hyb != 0.0 && !use_mo_k) {
@@ -460,12 +466,20 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
                 continue;
             const int use_mo_k = !c->xc_only && !ao_out && c->hyb != 0.0 && c->b_oa[s] != NULL;
             const int has_ao_ex = has_k && (!use_mo_k || has_lr);
-            const int par_k = nth > 1 && len > 1;
-            const int sv_k = (par_k && bl->get_threads) ? bl->get_threads() : 0;
-            if (par_k && bl->set_threads)
+            const int sv_k = bl->get_threads ? bl->get_threads() : 0;
+            if (bl->set_threads)
                 bl->set_threads(1);
-#pragma omp parallel for num_threads(nth) schedule(static) if (par_k)
+#pragma omp parallel for num_threads(nth) schedule(static)
             for (int64_t k = 0; k < len; k++) {
+                double *dst = out[s] + (first + k) * o * nmo;
+                if (c->xc_only && !ao_out) {
+                    if (c->job->func->is_dft)
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, nmo, n, 2.0, c->xc[s] + k * o * n, n, c->all[s],
+                            nmo, 0.0, dst, nmo);
+                    else
+                        memset(dst, 0, (size_t)(o * nmo) * sizeof(double));
+                    continue;
+                }
                 const gdft_mark km = gdft_arena_mark();
                 double *v = gdft_take((size_t)nn * sizeof(double));
                 double *half = gdft_take((size_t)(o * n) * sizeof(double));
@@ -480,7 +494,6 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
                 if (ao_out)
                     memcpy(ao_out + (s * cnt + first + k) * nn, v, (size_t)nn * sizeof(double));
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, n, n, 1.0, c->occ[s], o, v, n, 0.0, half, n);
-                double *dst = out[s] + (first + k) * o * nmo;
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, nmo, n, 1.0, half, n, c->all[s], nmo, 0.0, dst, nmo);
                 /* the grid response of one-sided densities: twice it is the potential of the symmetric change */
                 if (c->job->func->is_dft)
@@ -488,7 +501,7 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
                         1.0, dst, nmo);
                 gdft_arena_free(km);
             }
-            if (par_k && bl->set_threads && sv_k > 0)
+            if (bl->set_threads && sv_k > 0)
                 bl->set_threads(sv_k);
             if (use_mo_k && cphf_ex_mo(c, s, len, rot[s] + first * o * nmo, lefts[s], out[s] + first * o * nmo))
                 return -1;
@@ -581,8 +594,7 @@ static int solve_krylov(cphf_t *c, int64_t cnt, const double *rhs, double *sol, 
     const int64_t dim = c->dim;
     if (!dim || !cnt)
         return 0;
-    const double krylov_bytes = (double)KRYLOV_BYTES;
-    int64_t cap = (int64_t)(krylov_bytes / (8.0 * (double)(dim + 1)));
+    int64_t cap = cnt * _CPHF_SUB_MULT;
     if (cap < 2 * cnt)
         cap = 2 * cnt;
     if (cap > cnt * c->maxit)
@@ -593,9 +605,9 @@ static int solve_krylov(cphf_t *c, int64_t cnt, const double *rhs, double *sol, 
     gdft_krylov_recycle rec = { 0 };
     gdft_krylov_recycle *rec_ptr = NULL;
     if (use_rec) {
-        int64_t want_cap = cap / 2;
-        if (want_cap > 0 && (double)want_cap * (double)dim * 16.0 > krylov_bytes * 0.25)
-            want_cap = (int64_t)(krylov_bytes * 0.25 / (16.0 * (double)dim));
+        int64_t want_cap = cnt * _CPHF_REC_MULT;
+        if (want_cap > cap / 2)
+            want_cap = cap / 2;
         if (want_cap > c->rec_cap) {
             double *rb = realloc(c->rec_basis, (size_t)(want_cap * dim) * sizeof(double));
             double *rp = realloc(c->rec_prod, (size_t)(want_cap * dim) * sizeof(double));
@@ -663,7 +675,7 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
     /* Initial coarse-grid solve (builds reusable coarse Krylov subspace in c->rec_*) */
     c->use_coarse_xc = 1;
     c->xc_only = 0;
-    int status = solve_krylov(c, cnt, rhs, sol, res, fmax(c->err * 2.0, 1e-5), 1);
+    int status = solve_krylov(c, cnt, rhs, sol, res, fmax(c->err * 2.0, 1e-7), 1);
     /* Exact XC-only defect-correction sweeps:
      * Since gaps, J, K, and PCM are identical on fine & coarse grids,
      * res_fine = res_coarse - (V_xc_fine[step] - V_xc_coarse[step]) with ZERO extra J/K/PCM calls! */
@@ -699,7 +711,7 @@ static int solve(cphf_t *c, int64_t cnt, const double *rhs, double *sol, double 
         }
         if (dc < 2) {
             c->use_coarse_xc = 1;
-            status = solve_krylov(c, cnt, res, dx, dres, fmax(c->err, 1e-6), 1);
+            status = solve_krylov(c, cnt, res, dx, dres, c->err, 1);
             c->use_coarse_xc = 0;
             if (!status) {
                 for (int64_t e = 0; e < cnt * dim; e++) {
@@ -756,7 +768,6 @@ int gdft_hess_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
 }
 
 typedef struct cphf_dcpscf_ctx_s cphf_dcpscf_ctx;
-static int cphf_dcpscf_bcsr_g_cb(const gdft_bcsr *X, gdft_bcsr *GX, void *vctx, int nthreads);
 static int hess_build_nuc_raman(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_skel *sk, const gdft_pg_orb *pgo, int use_sym, int64_t nxu, const double *sol, const double *dip, const double *irp,
     double *const *rots, double *const *pot, gdft_freq *out, gdft_cphf_nuc *nuc_out) {

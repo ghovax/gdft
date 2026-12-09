@@ -361,58 +361,43 @@ static int rt_df_ex_mat(const gdft_blas *bl, int64_t nfit, int64_t n, int chunk,
         return GDFT_ERR_ALLOC;
     }
 
-#ifdef _OPENMP
     const int nt = nthreads > 1 ? nthreads : 1;
-    double *k_tls = nt > 1 ? gdft_take_zeros((size_t)((int64_t)nt * nn) * sizeof(double)) : NULL;
-    if (nt > 1 && !k_tls) {
+    double *k_tls = gdft_take_zeros((size_t)((int64_t)nt * nn) * sizeof(double));
+    if (!k_tls) {
         gdft_arena_free(mark);
         return GDFT_ERR_ALLOC;
     }
-#else
-    (void)nthreads;
-#endif
 
     for (int64_t q0 = 0; q0 < nfit; q0 += qb_max) {
         const int64_t qb = (nfit - q0 < qb_max) ? (nfit - q0) : qb_max;
         const double *Bq = dfb + q0 * nn;
         /* T[q, mu, sig] = sum_lam B[q, mu, lam] * D[lam, sig] */
         bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_NO_TRANS, qb * n, n, n, 1.0, Bq, n, D, n, 0.0, T, n);
-#ifdef _OPENMP
-        if (nt > 1 && qb >= 2) {
-            const int saved_thr = bl->get_threads ? bl->get_threads() : 0;
-            if (bl->set_threads)
-                bl->set_threads(1);
+        const int saved_thr = bl->get_threads ? bl->get_threads() : 0;
+        if (bl->set_threads)
+            bl->set_threads(1);
 #pragma omp parallel num_threads(nt)
-            {
-                const int tid = omp_get_thread_num();
-                double *kloc = k_tls + (int64_t)tid * nn;
-#pragma omp for schedule(static)
-                for (int64_t q = 0; q < qb; q++) {
-                    bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_NO_TRANS, n, n, n,
-                        1.0, T + q * nn, n, Bq + q * nn, n, 1.0, kloc, n);
-                }
-            }
-            if (bl->set_threads && saved_thr > 0)
-                bl->set_threads(saved_thr);
-        } else
-#endif
         {
+            int tid = 0;
+#ifdef _OPENMP
+            tid = omp_get_thread_num();
+#endif
+            double *kloc = k_tls + (int64_t)tid * nn;
+#pragma omp for schedule(static)
             for (int64_t q = 0; q < qb; q++) {
                 bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_NO_TRANS, n, n, n,
-                    1.0, T + q * nn, n, Bq + q * nn, n, 1.0, K, n);
+                    1.0, T + q * nn, n, Bq + q * nn, n, 1.0, kloc, n);
             }
         }
+        if (bl->set_threads && saved_thr > 0)
+            bl->set_threads(saved_thr);
     }
 
-#ifdef _OPENMP
-    if (nt > 1 && k_tls) {
-        for (int t = 0; t < nt; t++) {
-            const double *kloc = k_tls + (int64_t)t * nn;
-            for (int64_t i = 0; i < nn; i++)
-                K[i] += kloc[i];
-        }
+    for (int t = 0; t < nt; t++) {
+        const double *kloc = k_tls + (int64_t)t * nn;
+        for (int64_t i = 0; i < nn; i++)
+            K[i] += kloc[i];
     }
-#endif
 
     if (antisym) {
         for (int64_t i = 0; i < n; i++) {
@@ -584,13 +569,63 @@ static int rt_eval_fock(const rt_ctx *ctx, const double *P_re, const double *P_i
     return GDFT_OK;
 }
 
-/* Exact unitary propagation P_out = exp(-i F dt) P exp(+i F dt) in orthonormal basis via gdft_zheev. */
+/* Exact unitary propagation P_out = exp(-i F dt) P exp(+i F dt) in orthonormal basis. */
 static int rt_unitary_step(const gdft_blas *bl, int64_t n, const double *F_re, const double *F_im,
     double dt, const double *P_re, const double *P_im, double *P_out_re, double *P_out_im) {
     GDFT_SPAN_FN("rttddft");
     const int64_t nn = n * n;
     const gdft_mark mark = gdft_arena_mark();
     double *w = gdft_take((size_t)n * sizeof(double));
+    if (!w) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_ALLOC;
+    }
+
+    if (!F_im) {
+        double *u = gdft_take((size_t)nn * sizeof(double));
+        double *ar = gdft_take((size_t)nn * sizeof(double));
+        double *ai = gdft_take((size_t)nn * sizeof(double));
+        double *tmp = gdft_take((size_t)nn * sizeof(double));
+        double *cs = gdft_take((size_t)n * sizeof(double));
+        double *sn = gdft_take((size_t)n * sizeof(double));
+        if (!u || !ar || !ai || !tmp || !cs || !sn) {
+            gdft_arena_free(mark);
+            return GDFT_ERR_ALLOC;
+        }
+        memcpy(u, F_re, (size_t)nn * sizeof(double));
+        if (gdft_eigh(bl, n, u, w) != 0) {
+            gdft_arena_free(mark);
+            return GDFT_ERR_RUNTIME;
+        }
+        for (int64_t j = 0; j < n; j++) {
+            cs[j] = cos(-w[j] * dt);
+            sn[j] = sin(-w[j] * dt);
+        }
+        /* Transform P to eigenbasis of real symmetric F (rows of u are eigenvectors): A = U P U^T. */
+        bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_NO_TRANS, n, n, n, 1.0, u, n, P_re, n, 0.0, tmp, n);
+        bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_TRANS, n, n, n, 1.0, tmp, n, u, n, 0.0, ar, n);
+        bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_NO_TRANS, n, n, n, 1.0, u, n, P_im, n, 0.0, tmp, n);
+        bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_TRANS, n, n, n, 1.0, tmp, n, u, n, 0.0, ai, n);
+        for (int64_t j = 0; j < n; j++) {
+            const double cj = cs[j], sj = sn[j];
+            double *arj = ar + j * n, *aij = ai + j * n;
+            for (int64_t k = 0; k < n; k++) {
+                const double pr = cj * cs[k] + sj * sn[k];
+                const double pi = sj * cs[k] - cj * sn[k];
+                const double r = arj[k], im = aij[k];
+                arj[k] = pr * r - pi * im;
+                aij[k] = pr * im + pi * r;
+            }
+        }
+        bl->dgemm(_RT_ROW_MAJOR, _RT_TRANS, _RT_NO_TRANS, n, n, n, 1.0, u, n, ar, n, 0.0, tmp, n);
+        bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_NO_TRANS, n, n, n, 1.0, tmp, n, u, n, 0.0, P_out_re, n);
+        bl->dgemm(_RT_ROW_MAJOR, _RT_TRANS, _RT_NO_TRANS, n, n, n, 1.0, u, n, ai, n, 0.0, tmp, n);
+        bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_NO_TRANS, n, n, n, 1.0, tmp, n, u, n, 0.0, P_out_im, n);
+        rt_symmetrize(n, P_out_re, P_out_im);
+        gdft_arena_free(mark);
+        return GDFT_OK;
+    }
+
     double *vr = gdft_take((size_t)nn * sizeof(double));
     double *vi = gdft_take((size_t)nn * sizeof(double));
     double *wr = gdft_take((size_t)nn * sizeof(double));
@@ -599,7 +634,7 @@ static int rt_unitary_step(const gdft_blas *bl, int64_t n, const double *F_re, c
     double *ui = gdft_take((size_t)nn * sizeof(double));
     double *tr = gdft_take((size_t)nn * sizeof(double));
     double *ti = gdft_take((size_t)nn * sizeof(double));
-    if (!w || !vr || !vi || !wr || !wi || !ur || !ui || !tr || !ti) {
+    if (!vr || !vi || !wr || !wi || !ur || !ui || !tr || !ti) {
         gdft_arena_free(mark);
         return GDFT_ERR_ALLOC;
     }
@@ -689,56 +724,105 @@ static void rt_diagnostics(const rt_ctx *ctx, const double *P_ao_re, const doubl
 /* Second-order Magnus predictor-corrector step t_n -> t_n + dt. */
 static int rt_step_magnus2(const rt_ctx *ctx, const gdft_rt_cfg *cfg, double t_next,
     const double *P_re, const double *P_im, const double *F_curr_re, const double *F_curr_im,
+    const double *F_prev_re, const double *F_prev_im, const double *F_prev2_re, const double *F_prev2_im,
     double *P_next_re, double *P_next_im, double *P_ao_next_re, double *P_ao_next_im,
     double *F_next_re, double *F_next_im, double *e_next_out, int *unconv_out) {
     GDFT_SPAN_FN("rttddft");
     const int64_t n = ctx->m->nao, nn = n * n;
+    const int has_hyb = (ctx->fs->hyb_x != 0.0) || (ctx->fs->hyb_lr != 0.0 && ctx->wf->df_lr.store != NULL);
     const gdft_mark mark = gdft_arena_mark();
     double *F_mid_re = gdft_take((size_t)nn * sizeof(double));
-    double *F_mid_im = gdft_take((size_t)nn * sizeof(double));
+    double *F_mid_im = has_hyb ? gdft_take((size_t)nn * sizeof(double)) : NULL;
     double *F_ao_re = gdft_take((size_t)nn * sizeof(double));
     double *F_ao_im = gdft_take((size_t)nn * sizeof(double));
     double *P_prev_re = gdft_take((size_t)nn * sizeof(double));
     double *P_prev_im = gdft_take((size_t)nn * sizeof(double));
     double *tmp = gdft_take((size_t)nn * sizeof(double));
-    if (!F_mid_re || !F_mid_im || !F_ao_re || !F_ao_im || !P_prev_re || !P_prev_im || !tmp) {
+    if (!F_mid_re || (has_hyb && !F_mid_im) || !F_ao_re || !F_ao_im || !P_prev_re || !P_prev_im || !tmp) {
         gdft_arena_free(mark);
         return GDFT_ERR_ALLOC;
     }
 
     double e_next[3];
     gdft_rt_field_eval(cfg, t_next, e_next);
-    memcpy(F_mid_re, F_curr_re, (size_t)nn * sizeof(double));
-    memcpy(F_mid_im, F_curr_im, (size_t)nn * sizeof(double));
+    if (F_prev_re && F_prev2_re) {
+        for (int64_t i = 0; i < nn; i++)
+            F_mid_re[i] = 1.875 * F_curr_re[i] - 1.25 * F_prev_re[i] + 0.375 * F_prev2_re[i];
+        if (has_hyb && F_prev_im && F_prev2_im) {
+            for (int64_t i = 0; i < nn; i++)
+                F_mid_im[i] = 1.875 * F_curr_im[i] - 1.25 * F_prev_im[i] + 0.375 * F_prev2_im[i];
+        } else if (has_hyb) {
+            memcpy(F_mid_im, F_curr_im, (size_t)nn * sizeof(double));
+        }
+    } else if (F_prev_re) {
+        for (int64_t i = 0; i < nn; i++)
+            F_mid_re[i] = 1.5 * F_curr_re[i] - 0.5 * F_prev_re[i];
+        if (has_hyb && F_prev_im) {
+            for (int64_t i = 0; i < nn; i++)
+                F_mid_im[i] = 1.5 * F_curr_im[i] - 0.5 * F_prev_im[i];
+        } else if (has_hyb) {
+            memcpy(F_mid_im, F_curr_im, (size_t)nn * sizeof(double));
+        }
+    } else {
+        memcpy(F_mid_re, F_curr_re, (size_t)nn * sizeof(double));
+        if (has_hyb)
+            memcpy(F_mid_im, F_curr_im, (size_t)nn * sizeof(double));
+    }
 
     int converged = 0;
     double e_elec = 0.0;
     for (int it = 0; it < cfg->pc_max_iter; it++) {
-        if (rt_unitary_step(ctx->bl, n, F_mid_re, F_mid_im, cfg->dt, P_re, P_im, P_next_re, P_next_im) != 0) {
+        if (rt_unitary_step(ctx->bl, n, F_mid_re, has_hyb ? F_mid_im : NULL, cfg->dt, P_re, P_im, P_next_re, P_next_im) != 0) {
             gdft_arena_free(mark);
             return GDFT_ERR_RUNTIME;
         }
         rt_congruence(ctx->bl, n, ctx->X, P_next_re, P_ao_next_re, tmp);
-        rt_congruence(ctx->bl, n, ctx->X, P_next_im, P_ao_next_im, tmp);
-        rt_symmetrize(n, P_ao_next_re, P_ao_next_im);
+        if (has_hyb) {
+            rt_congruence(ctx->bl, n, ctx->X, P_next_im, P_ao_next_im, tmp);
+            rt_symmetrize(n, P_ao_next_re, P_ao_next_im);
+        } else {
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = i + 1; j < n; j++) {
+                    const double s = 0.5 * (P_ao_next_re[i * n + j] + P_ao_next_re[j * n + i]);
+                    P_ao_next_re[i * n + j] = P_ao_next_re[j * n + i] = s;
+                }
+        }
 
-        if (rt_eval_fock(ctx, P_ao_next_re, P_ao_next_im, e_next, F_ao_re, F_ao_im, &e_elec) != 0) {
+        if (rt_eval_fock(ctx, P_ao_next_re, has_hyb ? P_ao_next_im : NULL, e_next, F_ao_re, F_ao_im, &e_elec) != 0) {
             gdft_arena_free(mark);
             return GDFT_ERR_RUNTIME;
         }
         rt_congruence(ctx->bl, n, ctx->X, F_ao_re, F_next_re, tmp);
-        rt_congruence(ctx->bl, n, ctx->X, F_ao_im, F_next_im, tmp);
-        rt_symmetrize(n, F_next_re, F_next_im);
+        if (has_hyb) {
+            rt_congruence(ctx->bl, n, ctx->X, F_ao_im, F_next_im, tmp);
+            rt_symmetrize(n, F_next_re, F_next_im);
+        } else {
+            for (int64_t i = 0; i < n; i++)
+                for (int64_t j = i + 1; j < n; j++) {
+                    const double s = 0.5 * (F_next_re[i * n + j] + F_next_re[j * n + i]);
+                    F_next_re[i * n + j] = F_next_re[j * n + i] = s;
+                }
+            memset(F_next_im, 0, (size_t)nn * sizeof(double));
+        }
 
         double f_diff2 = 0.0;
-        for (int64_t i = 0; i < nn; i++) {
-            const double nr = 0.5 * (F_curr_re[i] + F_next_re[i]);
-            const double ni = 0.5 * (F_curr_im[i] + F_next_im[i]);
-            const double dr = nr - F_mid_re[i];
-            const double di = ni - F_mid_im[i];
-            f_diff2 += dr * dr + di * di;
-            F_mid_re[i] = nr;
-            F_mid_im[i] = ni;
+        if (has_hyb) {
+            for (int64_t i = 0; i < nn; i++) {
+                const double nr = 0.5 * (F_curr_re[i] + F_next_re[i]);
+                const double ni = 0.5 * (F_curr_im[i] + F_next_im[i]);
+                const double dr = nr - F_mid_re[i];
+                const double di = ni - F_mid_im[i];
+                f_diff2 += dr * dr + di * di;
+                F_mid_re[i] = nr;
+                F_mid_im[i] = ni;
+            }
+        } else {
+            for (int64_t i = 0; i < nn; i++) {
+                const double nr = 0.5 * (F_curr_re[i] + F_next_re[i]);
+                const double dr = nr - F_mid_re[i];
+                f_diff2 += dr * dr;
+                F_mid_re[i] = nr;
+            }
         }
         const double p_diff = (it > 0) ? rt_frob_diff(nn, P_next_re, P_next_im, P_prev_re, P_prev_im) : 1.0;
         memcpy(P_prev_re, P_next_re, (size_t)nn * sizeof(double));
@@ -748,6 +832,10 @@ static int rt_step_magnus2(const rt_ctx *ctx, const gdft_rt_cfg *cfg, double t_n
             converged = 1;
             break;
         }
+    }
+    if (!has_hyb) {
+        rt_congruence(ctx->bl, n, ctx->X, P_next_im, P_ao_next_im, tmp);
+        rt_symmetrize(n, P_ao_next_re, P_ao_next_im);
     }
 
     if (e_next_out)
@@ -765,6 +853,7 @@ static int rt_step_etrs(const rt_ctx *ctx, const gdft_rt_cfg *cfg, double t_next
     double *F_next_re, double *F_next_im, double *e_next_out, int *unconv_out) {
     GDFT_SPAN_FN("rttddft");
     const int64_t n = ctx->m->nao, nn = n * n;
+    const int has_hyb = (ctx->fs->hyb_x != 0.0) || (ctx->fs->hyb_lr != 0.0 && ctx->wf->df_lr.store != NULL);
     const gdft_mark mark = gdft_arena_mark();
     double *P_half_re = gdft_take((size_t)nn * sizeof(double));
     double *P_half_im = gdft_take((size_t)nn * sizeof(double));
@@ -779,13 +868,13 @@ static int rt_step_etrs(const rt_ctx *ctx, const gdft_rt_cfg *cfg, double t_next
     }
 
     /* First half-step with F(t_n): P_half = exp(-i F(t_n) dt/2) P(t_n) exp(+i F(t_n) dt/2). */
-    if (rt_unitary_step(ctx->bl, n, F_curr_re, F_curr_im, 0.5 * cfg->dt, P_re, P_im, P_half_re, P_half_im) != 0) {
+    if (rt_unitary_step(ctx->bl, n, F_curr_re, has_hyb ? F_curr_im : NULL, 0.5 * cfg->dt, P_re, P_im, P_half_re, P_half_im) != 0) {
         gdft_arena_free(mark);
         return GDFT_ERR_RUNTIME;
     }
 
     /* Predictor full step with F(t_n) to seed F(t_{n+1}). */
-    if (rt_unitary_step(ctx->bl, n, F_curr_re, F_curr_im, 0.5 * cfg->dt, P_half_re, P_half_im, P_prev_re, P_prev_im) != 0) {
+    if (rt_unitary_step(ctx->bl, n, F_curr_re, has_hyb ? F_curr_im : NULL, 0.5 * cfg->dt, P_half_re, P_half_im, P_prev_re, P_prev_im) != 0) {
         gdft_arena_free(mark);
         return GDFT_ERR_RUNTIME;
     }
@@ -806,7 +895,7 @@ static int rt_step_etrs(const rt_ctx *ctx, const gdft_rt_cfg *cfg, double t_next
 
     int converged = 0;
     for (int it = 0; it < cfg->pc_max_iter; it++) {
-        if (rt_unitary_step(ctx->bl, n, F_next_re, F_next_im, 0.5 * cfg->dt, P_half_re, P_half_im, P_next_re, P_next_im) != 0) {
+        if (rt_unitary_step(ctx->bl, n, F_next_re, has_hyb ? F_next_im : NULL, 0.5 * cfg->dt, P_half_re, P_half_im, P_next_re, P_next_im) != 0) {
             gdft_arena_free(mark);
             return GDFT_ERR_RUNTIME;
         }
@@ -1424,6 +1513,16 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
     double max_edrift = 0.0, max_tr = 0.0, max_herm = 0.0, max_idemp = 0.0;
     int pc_unconv = 0;
 
+    double *F_prev_re = gdft_take((size_t)nn * sizeof(double));
+    double *F_prev_im = gdft_take((size_t)nn * sizeof(double));
+    double *F_prev2_re = gdft_take((size_t)nn * sizeof(double));
+    double *F_prev2_im = gdft_take((size_t)nn * sizeof(double));
+    if (!F_prev_re || !F_prev_im || !F_prev2_re || !F_prev2_im) {
+        status = GDFT_ERR_ALLOC;
+        goto cleanup;
+    }
+    int hist_cnt = 0;
+
     rt_record_step(&ctx, &cfg, res, 0, 0.0, e_elec, e_kin, e0_vec,
         P_ao_re, P_orth_re, P_orth_im, xyz, vel, dip_buf, &max_tr, &max_herm, &max_idemp);
 
@@ -1431,6 +1530,8 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
         const double t_next = (double)step * cfg.dt;
         if (cfg.propagator == GDFT_RT_MAGNUS2) {
             status = rt_step_magnus2(&ctx, &cfg, t_next, P_orth_re, P_orth_im, F_orth_re, F_orth_im,
+                hist_cnt >= 1 ? F_prev_re : NULL, hist_cnt >= 1 ? F_prev_im : NULL,
+                hist_cnt >= 2 ? F_prev2_re : NULL, hist_cnt >= 2 ? F_prev2_im : NULL,
                 P_next_re, P_next_im, P_ao_re, P_ao_im, F_next_re, F_next_im, &e_elec, &pc_unconv);
         } else {
             status = rt_step_etrs(&ctx, &cfg, t_next, P_orth_re, P_orth_im, F_orth_re, F_orth_im,
@@ -1439,6 +1540,14 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
         if (status != 0)
             break;
 
+        if (hist_cnt >= 1) {
+            memcpy(F_prev2_re, F_prev_re, (size_t)nn * sizeof(double));
+            memcpy(F_prev2_im, F_prev_im, (size_t)nn * sizeof(double));
+        }
+        memcpy(F_prev_re, F_orth_re, (size_t)nn * sizeof(double));
+        memcpy(F_prev_im, F_orth_im, (size_t)nn * sizeof(double));
+        if (hist_cnt < 2)
+            hist_cnt++;
         memcpy(P_orth_re, P_next_re, (size_t)nn * sizeof(double));
         memcpy(P_orth_im, P_next_im, (size_t)nn * sizeof(double));
         memcpy(F_orth_re, F_next_re, (size_t)nn * sizeof(double));
@@ -1454,6 +1563,7 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
                 tmp, xyz, vel, grad, mass, &e_elec, &e_kin);
             if (status != 0)
                 break;
+            hist_cnt = 0;
         }
         max_edrift = fmax(max_edrift, fabs((e_elec + e_kin) - e_tot0));
         rt_record_step(&ctx, &cfg, res, step, t_next, e_elec, e_kin, e_vec,
