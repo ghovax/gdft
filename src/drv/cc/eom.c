@@ -811,7 +811,7 @@ static int eomcc_rhf_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol
     double *b_oo = gdft_take((size_t)(nfit * o2) * sizeof(double));
     double *b_ov = gdft_take((size_t)(nfit * nov) * sizeof(double));
     double *b_vv = gdft_take((size_t)(nfit * v2) * sizeof(double));
-    gdft_df_bpq(bl, nfit, n, nmo, core, m, w->dfb, w->C_f, bpq);
+    gdft_df_bpq(bl, job, nfit, n, nmo, core, m, w->dfb, w->C_f, bpq);
     for (int64_t P = 0; P < nfit; P++) {
         const double *bp = bpq + P * m2;
         for (int64_t i = 0; i < o; i++) {
@@ -1478,7 +1478,7 @@ static int eom_build_hbar_rhf(const gdft_wfn *w, const gdft_job *job, const gdft
         || !hb->w_oooo || !hb->w_vvvv || !hb->w_ovvo || !hb->w_ovov || !hb->w_ooov || !hb->w_vovv)
         return -1;
 
-    gdft_df_bpq(bl, nfit, n, nmo, core, nact, w->dfb, w->C_f, bpq);
+    gdft_df_bpq(bl, job, nfit, n, nmo, core, nact, w->dfb, w->C_f, bpq);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth)
 #endif

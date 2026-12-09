@@ -389,11 +389,35 @@ typedef struct {
     int grid_coarse_rad_x; /**< Coarse two-grid radial shell count for heavy atoms (default 32). */
     int grid_coarse_nang; /**< Coarse two-grid Lebedev angular order: 50, 74, 110, 194, 302, or 590 (default 110). */
     int grid_coarse_unpruned; /**< Coarse two-grid pruning mode: 0 Bragg-Slater pruned, nonzero unpruned (default 0). */
+    int df_ex_kblk; /**< Occupied-orbital block size for localized DF exact-exchange screening (default 16). */
+    int df_ex_tile; /**< Cache-blocking tile size for DF exact-exchange transpose and symmetrization (default 32). */
+    uint64_t df_ex_panel_bytes; /**< Target per-thread panel byte budget for DF exact-exchange chunks (default 256 KiB, 256ULL << 10). */
+    int cc_ab_blk; /**< Virtual-index block size for CCSD intermediate contractions (default 16). */
+    int cc_pblk; /**< Virtual-pair panel block size for CCSD vvvv ladder contractions (default 512). */
+    int cc_bblk_t; /**< Virtual-index tile size for CCSD vvvv ladder sub-blocks (default 32). */
+    int cc_r2_ab_blk; /**< Virtual-index block size for CCSD R2 residual contractions (default 32). */
+    int cc_triples_nc_blk; /**< Virtual-index tile size for CCSD(T) non-iterative triples (default 8). */
+    int cc_triples_o3_cap; /**< Occupied-triple work-item cap for parallel CCSD(T) batching (default 131072). */
+    int df_cache_slots; /**< Maximum number of slots in the thread-local DF factor LRU cache (default 8). */
+    uint64_t df_cache_budget; /**< Total byte budget for the thread-local DF factor LRU cache (default 256 MiB, 256ULL << 20). */
+    uint64_t df_cache_max_entry; /**< Maximum single-entry byte size eligible for the DF factor LRU cache (default 128 MiB, 128ULL << 20). */
+    uint64_t df_pack_incore_bytes; /**< In-core packed 3-index DF tensor byte threshold above which streaming packing is used (default 2 GiB, 2048ULL << 20). */
+    uint64_t df_bpq_tile_bytes; /**< Target per-thread tile byte budget for AO-to-MO DF factor transformation (default 8 MiB, 8ULL << 20). */
+    int df_bpq_tile_max; /**< Maximum auxiliary-mode tile size for AO-to-MO DF factor transformation (default 16). */
+    uint64_t mp2_occ_tile_bytes; /**< Target per-thread occupied-pair tile byte budget for DF-MP2 contractions (default 8 MiB, 8ULL << 20). */
+    int mp2_occ_tile_max; /**< Maximum occupied-orbital tile size for DF-MP2 contractions (default 8). */
 } gdft_job;
 
 /** @brief Initialize a gdft_job with centralized power-of-2 and power-of-10 solver defaults.
  *  @param job Job configuration struct to initialize. */
 void gdft_job_init(gdft_job *job);
+
+/** @brief Tiling and panel-size parameters for DF exact-exchange kernels. */
+typedef struct {
+    int64_t kblk; /**< Occupied-orbital block size for localized screening (0 uses gdft_job_init default 16). */
+    int64_t tile; /**< Cache-blocking tile size for transpose and symmetrization (0 uses gdft_job_init default 32). */
+    size_t panel_bytes; /**< Target per-thread panel byte budget (0 uses gdft_job_init default 256 KiB). */
+} gdft_df_ex_cfg;
 
 typedef enum { GDFT_SP = 0,
     GDFT_FORCE,

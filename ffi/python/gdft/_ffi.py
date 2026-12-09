@@ -477,6 +477,7 @@ class gdft_ddcosmo_t(ctypes.Structure): pass
 class gdft_ddh_opt(ctypes.Structure): pass
 class gdft_ddh_param(ctypes.Structure): pass
 class gdft_ddh_res(ctypes.Structure): pass
+class gdft_df_ex_cfg(ctypes.Structure): pass
 class gdft_diag(ctypes.Structure): pass
 class gdft_dlpack_view(ctypes.Structure): pass
 class gdft_dmet_res(ctypes.Structure): pass
@@ -1259,6 +1260,11 @@ gdft_ddh_res._fields_ = [
     ("converged", ctypes.c_int),
     ("eps_atm", (ctypes.c_double * 512)),
 ]
+gdft_df_ex_cfg._fields_ = [
+    ("kblk", ctypes.c_int64),
+    ("tile", ctypes.c_int64),
+    ("panel_bytes", ctypes.c_size_t),
+]
 gdft_diag._fields_ = [
     ("code", ctypes.c_int),
     ("field", (ctypes.c_char * 64)),
@@ -2013,6 +2019,23 @@ gdft_job._fields_ = [
     ("grid_coarse_rad_x", ctypes.c_int),
     ("grid_coarse_nang", ctypes.c_int),
     ("grid_coarse_unpruned", ctypes.c_int),
+    ("df_ex_kblk", ctypes.c_int),
+    ("df_ex_tile", ctypes.c_int),
+    ("df_ex_panel_bytes", ctypes.c_uint64),
+    ("cc_ab_blk", ctypes.c_int),
+    ("cc_pblk", ctypes.c_int),
+    ("cc_bblk_t", ctypes.c_int),
+    ("cc_r2_ab_blk", ctypes.c_int),
+    ("cc_triples_nc_blk", ctypes.c_int),
+    ("cc_triples_o3_cap", ctypes.c_int),
+    ("df_cache_slots", ctypes.c_int),
+    ("df_cache_budget", ctypes.c_uint64),
+    ("df_cache_max_entry", ctypes.c_uint64),
+    ("df_pack_incore_bytes", ctypes.c_uint64),
+    ("df_bpq_tile_bytes", ctypes.c_uint64),
+    ("df_bpq_tile_max", ctypes.c_int),
+    ("mp2_occ_tile_bytes", ctypes.c_uint64),
+    ("mp2_occ_tile_max", ctypes.c_int),
 ]
 gdft_marij._fields_ = [
     ("natm", ctypes.c_int64),
@@ -4767,7 +4790,11 @@ def _bind():
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_df_ex_pair"):
         fn = getattr(LIB_GDFT, "gdft_df_ex_pair")
         fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.POINTER(gdft_df_ex_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_df_ex_tiled"):
+        fn = getattr(LIB_GDFT, "gdft_df_ex_tiled")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.POINTER(gdft_df_ex_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_double)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_df_facs"):
         fn = getattr(LIB_GDFT, "gdft_df_facs")
         fn.restype = None

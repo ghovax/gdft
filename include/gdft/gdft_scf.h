@@ -24,8 +24,10 @@ extern "C" {
  * @return 0 on success, or `1` if scratch allocation fails.
  */
 int gdft_df_ex_f(const void *blas, int64_t naux, int64_t n, int64_t o, const double *facs, const double *c, int64_t chunk, int nthreads, double *ex);
+/** @brief Build the density-fitted HF exchange matrix with explicit tiling parameters (`cfg` may be NULL for `gdft_job_init` defaults). */
+int gdft_df_ex_tiled(const void *blas, int64_t naux, int64_t n, int64_t o, const double *facs, const double *c, int64_t chunk, const gdft_df_ex_cfg *cfg, int nthreads, double *ex);
 /* Evaluate two-spin DF exchange matrices `ex0` and `ex1` from Cholesky factors `facs` and occupied orbitals `c0`, `c1`; returns 0 on success. */
-int gdft_df_ex_pair(const void *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1, const double *facs, const double *c0, const double *c1, int64_t chunk, int nthreads, double *ex0, double *ex1);
+int gdft_df_ex_pair(const void *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1, const double *facs, const double *c0, const double *c1, int64_t chunk, const gdft_df_ex_cfg *cfg, int nthreads, double *ex0, double *ex1);
 /* Evaluate occupied-space RI-K exchange matrix `ex` from DF factors `facs`, orbitals `c`, and overlap `ovlp`; returns 0 on success. */
 int gdft_df_occ_rik_d(const void *blas, int64_t naux, int64_t n, int64_t o, const double *facs, const double *c, const double *ovlp, double occ_scale, int64_t chunk, int nthreads, double *ex);
 /**

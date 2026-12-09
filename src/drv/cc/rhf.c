@@ -22,7 +22,19 @@ typedef struct {
     double *e_ovov_k, *e_oovv_cd, *l_oovv_cd, *l_ooov;
     double *e_ooov_mi, *e_ooov_lc, *e_ooov_ki;
     double *m_r1, *vp_ex, *vm_ex;
+    int64_t ab_blk, pblk, bblk_t, r2_ab_blk, triples_nc_blk, triples_o3_cap;
 } rhf_ctx;
+
+static void rhf_ctx_set_knobs(rhf_ctx *c, const gdft_job *job) {
+    gdft_job def;
+    gdft_job_init(&def);
+    c->ab_blk = (job && job->cc_ab_blk > 0) ? (int64_t)job->cc_ab_blk : (int64_t)def.cc_ab_blk;
+    c->pblk = (job && job->cc_pblk > 0) ? (int64_t)job->cc_pblk : (int64_t)def.cc_pblk;
+    c->bblk_t = (job && job->cc_bblk_t > 0) ? (int64_t)job->cc_bblk_t : (int64_t)def.cc_bblk_t;
+    c->r2_ab_blk = (job && job->cc_r2_ab_blk > 0) ? (int64_t)job->cc_r2_ab_blk : (int64_t)def.cc_r2_ab_blk;
+    c->triples_nc_blk = (job && job->cc_triples_nc_blk > 0) ? (int64_t)job->cc_triples_nc_blk : (int64_t)def.cc_triples_nc_blk;
+    c->triples_o3_cap = (job && job->cc_triples_o3_cap > 0) ? (int64_t)job->cc_triples_o3_cap : (int64_t)def.cc_triples_o3_cap;
+}
 
 #define _OOOO(c, i, j, k, l) (c)->e_oooo[((i) * (c)->o + (j)) * (c)->o2 + (k) * (c)->o + (l)]
 #define _OOOV(c, i, j, k, a) (c)->e_ooov[((i) * (c)->o + (j)) * (c)->ov + (k) * (c)->v + (a)]
@@ -384,7 +396,7 @@ static int rhf_build_intermediates(const rhf_ctx *c, const double *t1, const dou
         double *to1 = tmp_ov;
         cc_dgemm_mt(bl, nth, TRANS, NO_TRANS, v, o * ov, o, 1.0, t1, v, c->e_ooov_lc, o * ov, 0.0, to1, o * ov);
         const gdft_mark wm = gdft_arena_mark();
-        const int64_t ab_blk = 16;
+        const int64_t ab_blk = c->ab_blk;
         const int64_t na_max = (v < ab_blk) ? v : ab_blk;
         double *to2_blk = gdft_take((size_t)(na_max * o * ov) * sizeof(double));
         if (!to2_blk) {
@@ -589,9 +601,9 @@ static int rhf_vvvv_ladder(const rhf_ctx *c, const double *tau_p, const double *
     } else {
         const gdft_blas *bl = c->bl;
         const int64_t nfit = c->nfit;
-        const int64_t pblk = 512;
+        const int64_t pblk = c->pblk;
         const int64_t pblk_eff = (v > pblk) ? v : pblk;
-        const int64_t bblk_t = 32;
+        const int64_t bblk_t = c->bblk_t;
         const int pthr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
         const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
         double *vp_row = gdft_take((size_t)(pblk_eff * vp) * sizeof(double));
@@ -743,7 +755,7 @@ static int rhf_build_r2(const rhf_ctx *c, const double *t1, const double *t2, do
 
     if (!cisd) {
         const gdft_mark cm = gdft_arena_mark();
-        const int64_t ab_blk = 32;
+        const int64_t ab_blk = c->r2_ab_blk;
         const int64_t nb_max = (v < ab_blk) ? v : ab_blk;
         double *vp_blk = gdft_take((size_t)(vp * nb_max * o) * sizeof(double));
         double *vm_blk = (om > 0 && vm > 0) ? gdft_take((size_t)(vm * nb_max * o) * sizeof(double)) : NULL;
@@ -1305,10 +1317,9 @@ static int rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
         return -1;
     }
 
-    static const int64_t _CC_TRIPLES_NC_BLK = 8;
-    static const int64_t _CC_TRIPLES_O3_CAP = 131072;
-    int64_t nc_blk = _CC_TRIPLES_NC_BLK;
-    if (o3 > 0 && nc_blk * o3 > _CC_TRIPLES_O3_CAP) nc_blk = _CC_TRIPLES_O3_CAP / o3;
+    int64_t nc_blk = c->triples_nc_blk;
+    const int64_t o3_cap = c->triples_o3_cap;
+    if (o3 > 0 && nc_blk * o3 > o3_cap) nc_blk = o3_cap / o3;
     if (nc_blk < 1) nc_blk = 1;
     if (nc_blk > v) nc_blk = v;
 
@@ -1439,7 +1450,7 @@ static int rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
     return 0;
 }
 
-int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfit,
+int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, int64_t v, int64_t nfit,
     const double *b_oo, const double *b_ov, const double *b_vv,
     const double *ex_oooo, const double *ex_ooov, const double *ex_ovov,
     const double *ex_oovv, const double *ex_vvov, const double *ex_vvvv,
@@ -1470,6 +1481,7 @@ int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfi
         .vp_ex = cache_vvvv ? gdft_big_alloc((size_t)(vp * vp) * sizeof(double)) : NULL,
         .vm_ex = (cache_vvvv && vm > 0) ? gdft_big_alloc((size_t)(vm * vm) * sizeof(double)) : NULL,
     };
+    rhf_ctx_set_knobs(&c, job);
 
     double *t1 = gdft_take((size_t)ov * sizeof(double));
     double *t2 = gdft_take((size_t)o2v2 * sizeof(double));
@@ -1938,6 +1950,7 @@ static int dlpno_cc_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, in
         .e_ooov_ki = gdft_take((size_t)(o2 * ov) * sizeof(double)),
         .m_r1 = gdft_take((size_t)(ov * ov) * sizeof(double)),
     };
+    rhf_ctx_set_knobs(&c, NULL);
     double *r1 = gdft_take((size_t)ov * sizeof(double));
     double *r2 = gdft_take((size_t)o2v2 * sizeof(double));
     double *tau = gdft_take((size_t)o2v2 * sizeof(double));
@@ -2055,6 +2068,7 @@ static int dlpno_cc_eval_triples(const gdft_blas *bl, int nth, int64_t o, int64_
         .e_ovov = gdft_take((size_t)(ov * ov) * sizeof(double)),
         .e_vvov = gdft_big_alloc((size_t)(v2 * ov) * sizeof(double)),
     };
+    rhf_ctx_set_knobs(&c, NULL);
     *et_out = 0.0;
     if (!t1_c || !t2_tmp || !t2_c || !c.e_ooov || !c.e_ovov || !c.e_vvov) {
         gdft_big_free(c.e_vvov);
@@ -2203,7 +2217,7 @@ int gdft_dlpno_cc_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     int boys_it = 0;
     gdft_boys_localize(job->bl, n, o, c_occ, dip, 500, 1.0e-8, l_occ, u_occ, NULL, &boys_it);
     free(dip);
-    if (gdft_df_bpq(job->bl, nfit, n, nmo, core, mo, dfb_cc, w->C_f, bpq) != 0) {
+    if (gdft_df_bpq(job->bl, job, nfit, n, nmo, core, mo, dfb_cc, w->C_f, bpq) != 0) {
         gdft_arena_free(am);
         return -1;
     }

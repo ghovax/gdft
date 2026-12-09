@@ -46,7 +46,7 @@ int cc_eri_ao2mo_sym(const gdft_blas *bl, int64_t n, int64_t m, const double *er
     double *mo_pk, int nth);
 int cc_eri_ao2mo_cross(const gdft_blas *bl, int64_t n, int64_t ma, int64_t mb, const double *eri_pk,
     const double *ca, const double *cb, double *mo_ab, int nth);
-int cc_rhf_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfit,
+int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, int64_t v, int64_t nfit,
     const double *b_oo, const double *b_ov, const double *b_vv,
     const double *ex_oooo, const double *ex_ooov, const double *ex_ovov,
     const double *ex_oovv, const double *ex_vvov, const double *ex_vvvv,

@@ -1418,7 +1418,7 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
     double *pvv = gdft_take_zeros((size_t)(v2 + 1) * sizeof(double));
     double *pov = gdft_take_zeros((size_t)(ov + 1) * sizeof(double));
 
-    gdft_df_bpq(bl, nfit, n, nmo, core, m, w->dfb, w->C_f, b_act);
+    gdft_df_bpq(bl, job, nfit, n, nmo, core, m, w->dfb, w->C_f, b_act);
     for (int64_t P = 0; P < nfit; P++) {
         const double *bp = b_act + P * m2;
         for (int64_t i = 0; i < o; i++) {

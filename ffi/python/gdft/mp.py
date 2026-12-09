@@ -69,7 +69,22 @@ class MP2:
         dlpno: bool = False,
         tcut_pno: float = 0.0,
         tcut_pairs: float = 0.0,
+        mp2_occ_tile_bytes: int = 0,
+        mp2_occ_tile_max: int = 0,
     ) -> None:
+        """Initialize an MP2 / DF-MP2 / DLPNO-MP2 solver for converged mean-field ``mf``.
+
+        Args:
+            mf: Converged mean-field object providing molecule and orbitals.
+            frozen: Number of frozen core orbitals (or orbital index sequence).
+            density_fit: Whether to use density-fitted RI-MP2 (default True).
+            auxbasis: Optional auxiliary basis name override.
+            dlpno: Whether to run opt-in DLPNO-MP2.
+            tcut_pno: Optional DLPNO PNO truncation threshold (0 uses default).
+            tcut_pairs: Optional DLPNO pair screening threshold (0 uses default).
+            mp2_occ_tile_bytes: Target per-thread occupied-pair tile budget in bytes (0 uses ``gdft_job_init`` default 8 MiB).
+            mp2_occ_tile_max: Maximum occupied-orbital tile size (0 uses ``gdft_job_init`` default 8).
+        """
         self._scf = mf
         self.mol = mf.mol
         self.frozen = _normalize_frozen(frozen)
@@ -78,6 +93,8 @@ class MP2:
         self.dlpno = bool(dlpno)
         self.tcut_pno = float(tcut_pno)
         self.tcut_pairs = float(tcut_pairs)
+        self.mp2_occ_tile_bytes: int = int(mp2_occ_tile_bytes)
+        self.mp2_occ_tile_max: int = int(mp2_occ_tile_max)
         self.e_hf: float = 0.0
         self.e_corr: float = 0.0
         self.e_tot: float = 0.0
@@ -105,7 +122,20 @@ class MP2:
             dlpno=bool(enabled),
             tcut_pno=self.tcut_pno if tcut_pno is None else float(tcut_pno),
             tcut_pairs=self.tcut_pairs if tcut_pairs is None else float(tcut_pairs),
+            mp2_occ_tile_bytes=self.mp2_occ_tile_bytes,
+            mp2_occ_tile_max=self.mp2_occ_tile_max,
         )
+
+    def apply_job_config(self, job: ffi.gdft_job) -> None:
+        """Populate non-zero MP2 tiling overrides onto a C ``gdft_job`` struct.
+
+        Args:
+            job: Initialized ``gdft_job`` structure updated in place.
+        """
+        if self.mp2_occ_tile_bytes > 0:
+            job.mp2_occ_tile_bytes = int(self.mp2_occ_tile_bytes)
+        if self.mp2_occ_tile_max > 0:
+            job.mp2_occ_tile_max = int(self.mp2_occ_tile_max)
 
     def kernel(self) -> tuple[float, Any]:
         """Run C11 MP2/DF-MP2/DLPNO-MP2 and return ``(e_corr, t2)`` in Hartree."""

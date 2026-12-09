@@ -161,7 +161,7 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
         return -1;
     }
 
-    if (gdft_df_bpq(bl, nfit, n, nmo, core, m, dfb_cc, w->C_f, bpq) != 0) {
+    if (gdft_df_bpq(bl, job, nfit, n, nmo, core, m, dfb_cc, w->C_f, bpq) != 0) {
         gdft_arena_free(am);
         return -1;
     }
@@ -171,7 +171,7 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
         bpq = NULL;
     }
 
-    const int st = cc_rhf_solve(bl, nth, o, v, nfit, b_oo, b_ov, b_vv,
+    const int st = cc_rhf_solve(bl, job, nth, o, v, nfit, b_oo, b_ov, b_vv,
         NULL, NULL, NULL, NULL, NULL, NULL,
         w->eps + core, w->eps + core + o, kind, maxit_cap, job->cc_diis_max > 0 ? job->cc_diis_max : CC_DIIS, tol, e_corr, out_t1, out_t2);
     if (st != 0) {
@@ -267,7 +267,7 @@ static int cc_exact_rhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_m
         gdft_big_free(mo_pk);
         mo_pk = NULL;
 
-        st = cc_rhf_solve(bl, nth, o, v, 0, NULL, NULL, NULL,
+        st = cc_rhf_solve(bl, job, nth, o, v, 0, NULL, NULL, NULL,
             ex_oooo, ex_ooov, ex_ovov, ex_oovv, ex_vvov, ex_vvvv,
             w->eps + core, w->eps + core + o, kind, maxit, job->cc_diis_max > 0 ? job->cc_diis_max : CC_DIIS, tol, e_corr, NULL, NULL);
     }

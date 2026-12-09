@@ -59,6 +59,23 @@ void gdft_job_init(gdft_job *job) {
     job->grid_coarse_rad_x = 32;
     job->grid_coarse_nang = 110;
     job->grid_coarse_unpruned = 0;
+    job->df_ex_kblk = 16;
+    job->df_ex_tile = 32;
+    job->df_ex_panel_bytes = 256ULL << 10;
+    job->cc_ab_blk = 16;
+    job->cc_pblk = 512;
+    job->cc_bblk_t = 32;
+    job->cc_r2_ab_blk = 32;
+    job->cc_triples_nc_blk = 8;
+    job->cc_triples_o3_cap = 131072;
+    job->df_cache_slots = 8;
+    job->df_cache_budget = 256ULL << 20;
+    job->df_cache_max_entry = 128ULL << 20;
+    job->df_pack_incore_bytes = 2048ULL << 20;
+    job->df_bpq_tile_bytes = 8ULL << 20;
+    job->df_bpq_tile_max = 16;
+    job->mp2_occ_tile_bytes = 8ULL << 20;
+    job->mp2_occ_tile_max = 8;
     job->opt_conv = 1.0;
     job->pbc_nk = 1;
 }
@@ -106,6 +123,23 @@ static void job_fill_defaults(gdft_job *j) {
     if (j->grid_coarse_rad_h <= 0) j->grid_coarse_rad_h = d.grid_coarse_rad_h;
     if (j->grid_coarse_rad_x <= 0) j->grid_coarse_rad_x = d.grid_coarse_rad_x;
     if (j->grid_coarse_nang <= 0) j->grid_coarse_nang = d.grid_coarse_nang;
+    if (j->df_ex_kblk <= 0) j->df_ex_kblk = d.df_ex_kblk;
+    if (j->df_ex_tile <= 0) j->df_ex_tile = d.df_ex_tile;
+    if (j->df_ex_panel_bytes == 0) j->df_ex_panel_bytes = d.df_ex_panel_bytes;
+    if (j->cc_ab_blk <= 0) j->cc_ab_blk = d.cc_ab_blk;
+    if (j->cc_pblk <= 0) j->cc_pblk = d.cc_pblk;
+    if (j->cc_bblk_t <= 0) j->cc_bblk_t = d.cc_bblk_t;
+    if (j->cc_r2_ab_blk <= 0) j->cc_r2_ab_blk = d.cc_r2_ab_blk;
+    if (j->cc_triples_nc_blk <= 0) j->cc_triples_nc_blk = d.cc_triples_nc_blk;
+    if (j->cc_triples_o3_cap <= 0) j->cc_triples_o3_cap = d.cc_triples_o3_cap;
+    if (j->df_cache_slots <= 0) j->df_cache_slots = d.df_cache_slots;
+    if (j->df_cache_budget == 0) j->df_cache_budget = d.df_cache_budget;
+    if (j->df_cache_max_entry == 0) j->df_cache_max_entry = d.df_cache_max_entry;
+    if (j->df_pack_incore_bytes == 0) j->df_pack_incore_bytes = d.df_pack_incore_bytes;
+    if (j->df_bpq_tile_bytes == 0) j->df_bpq_tile_bytes = d.df_bpq_tile_bytes;
+    if (j->df_bpq_tile_max <= 0) j->df_bpq_tile_max = d.df_bpq_tile_max;
+    if (j->mp2_occ_tile_bytes == 0) j->mp2_occ_tile_bytes = d.mp2_occ_tile_bytes;
+    if (j->mp2_occ_tile_max <= 0) j->mp2_occ_tile_max = d.mp2_occ_tile_max;
 }
 
 const char *gdft_stage_name(int stage) {

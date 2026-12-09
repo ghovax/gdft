@@ -700,8 +700,7 @@ static inline double mp2_ump2_ab_pair_e(int64_t va, int64_t vb, const double *re
     return pair_e;
 }
 
-static const size_t _MP2_OCC_TILE_CAP = (size_t)8 << 20;
-static const int64_t _MP2_OCC_TILE_MAX = 8;
+
 
 static int64_t mp2_occ_batch(int64_t o, int64_t v, int64_t nfit, size_t batch_bytes) {
     const size_t one_o_bytes = (size_t)(nfit * v) * sizeof(double);
@@ -716,13 +715,13 @@ static int64_t mp2_occ_batch(int64_t o, int64_t v, int64_t nfit, size_t batch_by
     return ob;
 }
 
-static int64_t mp2_occ_tile(int64_t v1, int64_t v2, int64_t ob_lim, int nth) {
+static int64_t mp2_occ_tile(int64_t v1, int64_t v2, int64_t ob_lim, int nth, size_t tile_bytes, int64_t tile_max) {
     const size_t pair_bytes = (size_t)(v1 * v2) * sizeof(double);
     int64_t nb = 1;
-    if (pair_bytes > 0 && pair_bytes < _MP2_OCC_TILE_CAP) {
-        nb = (int64_t)sqrt((double)(_MP2_OCC_TILE_CAP / pair_bytes));
-        if (nb > _MP2_OCC_TILE_MAX)
-            nb = _MP2_OCC_TILE_MAX;
+    if (pair_bytes > 0 && pair_bytes < tile_bytes) {
+        nb = (int64_t)sqrt((double)(tile_bytes / pair_bytes));
+        if (nb > tile_max)
+            nb = tile_max;
         if (nb < 1)
             nb = 1;
     }
@@ -740,7 +739,7 @@ static int64_t mp2_occ_tile(int64_t v1, int64_t v2, int64_t ob_lim, int nth) {
 
 static int mp2_ump2_ss_run(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core,
     int64_t o, int64_t v, const double *dfb_ri, const double *C, const double *es,
-    size_t batch_bytes, int nthreads, int nth_mp2, double *ec_out) {
+    size_t batch_bytes, size_t occ_tile_bytes, int64_t occ_tile_max, int nthreads, int nth_mp2, double *ec_out) {
     if (o < 2 || v <= 0)
         return 0;
     const int64_t ob = mp2_occ_batch(o, v, nfit, batch_bytes);
@@ -752,7 +751,7 @@ static int mp2_ump2_ss_run(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t
         gdft_big_free(bi_buf);
         return -1;
     }
-    const int64_t nb_occ = mp2_occ_tile(v, v, ob, nth_mp2);
+    const int64_t nb_occ = mp2_occ_tile(v, v, ob, nth_mp2, occ_tile_bytes, occ_tile_max);
     const gdft_mark rmark = gdft_arena_mark();
     double *ev = gdft_take((size_t)v * sizeof(double));
     double *tid_ss = gdft_take((size_t)(nth_mp2 * 8) * sizeof(double));
@@ -875,7 +874,7 @@ static int mp2_ump2_ss_run(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t
 
 static int mp2_ump2_ab_run(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core,
     int64_t oa, int64_t va, int64_t ob, int64_t vb, const double *dfb_ri, const double *ca, const double *cb,
-    const double *ea, const double *eb, size_t batch_bytes, int nthreads, int nth_mp2, double *ec_out) {
+    const double *ea, const double *eb, size_t batch_bytes, size_t occ_tile_bytes, int64_t occ_tile_max, int nthreads, int nth_mp2, double *ec_out) {
     if (oa <= 0 || va <= 0 || ob <= 0 || vb <= 0)
         return 0;
     const size_t half_bytes = batch_bytes / 2;
@@ -892,7 +891,7 @@ static int mp2_ump2_ab_run(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t
         gdft_big_free(bb_buf);
         return -1;
     }
-    const int64_t nb_occ = mp2_occ_tile(va, vb, oba > obb ? oba : obb, nth_mp2);
+    const int64_t nb_occ = mp2_occ_tile(va, vb, oba > obb ? oba : obb, nth_mp2, occ_tile_bytes, occ_tile_max);
     const gdft_mark rmark = gdft_arena_mark();
     double *eva = gdft_take((size_t)va * sizeof(double));
     double *evb = gdft_take((size_t)vb * sizeof(double));
@@ -1004,11 +1003,15 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     const int nth_mp2 = nthreads > 1 ? nthreads : 1;
     const int64_t n = w->n, nmo = w->nmo, nfit = df_ri->nfit;
 
+    gdft_job def_job;
+    gdft_job_init(&def_job);
+    const size_t occ_tile_bytes = job->mp2_occ_tile_bytes > 0 ? (size_t)job->mp2_occ_tile_bytes : (size_t)def_job.mp2_occ_tile_bytes;
+    const int64_t occ_tile_max = job->mp2_occ_tile_max > 0 ? (int64_t)job->mp2_occ_tile_max : (int64_t)def_job.mp2_occ_tile_max;
     if (ns == 1) {
         const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
         if (o <= 0 || v <= 0)
             return *e_corr = 0.0, 0;
-        const size_t batch_bytes = (size_t)job->mp2_batch_bytes;
+        const size_t batch_bytes = job->mp2_batch_bytes > 0 ? (size_t)job->mp2_batch_bytes : (size_t)def_job.mp2_batch_bytes;
         const int64_t ob = mp2_occ_batch(o, v, nfit, batch_bytes);
         double *bi_buf = gdft_big_alloc((size_t)(ob * nfit * v) * sizeof(double));
         double *bj_buf = (ob < o) ? gdft_big_alloc((size_t)(ob * nfit * v) * sizeof(double)) : bi_buf;
@@ -1018,7 +1021,7 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
             gdft_big_free(bi_buf);
             return -1;
         }
-        const int64_t nb_occ = mp2_occ_tile(v, v, ob, nth_mp2);
+        const int64_t nb_occ = mp2_occ_tile(v, v, ob, nth_mp2, occ_tile_bytes, occ_tile_max);
         const gdft_mark rmark = gdft_arena_mark();
         double *ev = gdft_take((size_t)v * sizeof(double));
         double *tid_e = gdft_take((size_t)(nth_mp2 * 8) * sizeof(double));
@@ -1142,14 +1145,14 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     /* Unrestricted UMP2: tiled alpha-alpha, beta-beta, and alpha-beta under batch_bytes */
     const int64_t oa = m->nel[0] - core, va = nmo - m->nel[0];
     const int64_t ob = m->nel[1] - core, vb = nmo - m->nel[1];
-    const size_t batch_bytes = (size_t)job->mp2_batch_bytes;
+    const size_t batch_bytes = job->mp2_batch_bytes > 0 ? (size_t)job->mp2_batch_bytes : (size_t)def_job.mp2_batch_bytes;
     double ec = 0.0;
-    if (mp2_ump2_ss_run(bl, nfit, n, nmo, core, oa, va, dfb_ri, w->C_f, w->eps, batch_bytes, nthreads, nth_mp2, &ec) != 0)
+    if (mp2_ump2_ss_run(bl, nfit, n, nmo, core, oa, va, dfb_ri, w->C_f, w->eps, batch_bytes, occ_tile_bytes, occ_tile_max, nthreads, nth_mp2, &ec) != 0)
         return -1;
-    if (mp2_ump2_ss_run(bl, nfit, n, nmo, core, ob, vb, dfb_ri, w->C_f + n * nmo, w->eps + n, batch_bytes, nthreads, nth_mp2, &ec) != 0)
+    if (mp2_ump2_ss_run(bl, nfit, n, nmo, core, ob, vb, dfb_ri, w->C_f + n * nmo, w->eps + n, batch_bytes, occ_tile_bytes, occ_tile_max, nthreads, nth_mp2, &ec) != 0)
         return -1;
     if (mp2_ump2_ab_run(bl, nfit, n, nmo, core, oa, va, ob, vb, dfb_ri, w->C_f, w->C_f + n * nmo,
-            w->eps, w->eps + n, batch_bytes, nthreads, nth_mp2, &ec) != 0)
+            w->eps, w->eps + n, batch_bytes, occ_tile_bytes, occ_tile_max, nthreads, nth_mp2, &ec) != 0)
         return -1;
     *e_corr = ec;
     return 0;

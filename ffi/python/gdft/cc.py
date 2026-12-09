@@ -65,7 +65,19 @@ class CCSD:
         dlpno: bool = False,
         pno_preset: str = "tight",
         steom: bool = False,
+        cc_ab_blk: int = 0,
+        cc_pblk: int = 0,
+        cc_bblk_t: int = 0,
+        cc_r2_ab_blk: int = 0,
+        cc_triples_nc_blk: int = 0,
+        cc_triples_o3_cap: int = 0,
     ) -> None:
+        """Initialize a coupled-cluster solver for converged mean-field ``mf``.
+
+        Zero-valued tile and block-size overrides (``cc_ab_blk``, ``cc_pblk``, ``cc_bblk_t``,
+        ``cc_r2_ab_blk``, ``cc_triples_nc_blk``, ``cc_triples_o3_cap``) defer to centralized
+        defaults in C11 ``gdft_job_init``.
+        """
         self._scf = mf
         self.mol = mf.mol
         if isinstance(frozen, (list, tuple, np.ndarray)):
@@ -79,6 +91,12 @@ class CCSD:
         self.with_dlpno = bool(dlpno)
         self.pno_preset = _normalize_pno_preset(pno_preset)
         self.steom = bool(steom)
+        self.cc_ab_blk: int = int(cc_ab_blk)
+        self.cc_pblk: int = int(cc_pblk)
+        self.cc_bblk_t: int = int(cc_bblk_t)
+        self.cc_r2_ab_blk: int = int(cc_r2_ab_blk)
+        self.cc_triples_nc_blk: int = int(cc_triples_nc_blk)
+        self.cc_triples_o3_cap: int = int(cc_triples_o3_cap)
         self.e_hf: float = 0.0
         self.e_corr: float = 0.0
         self.e_tot: float = 0.0
@@ -101,7 +119,32 @@ class CCSD:
             dlpno=bool(enabled),
             pno_preset=self.pno_preset if preset is None else _normalize_pno_preset(preset),
             steom=self.steom if steom is None else bool(steom),
+            cc_ab_blk=self.cc_ab_blk,
+            cc_pblk=self.cc_pblk,
+            cc_bblk_t=self.cc_bblk_t,
+            cc_r2_ab_blk=self.cc_r2_ab_blk,
+            cc_triples_nc_blk=self.cc_triples_nc_blk,
+            cc_triples_o3_cap=self.cc_triples_o3_cap,
         )
+
+    def apply_job_config(self, job: ffi.gdft_job) -> None:
+        """Populate non-zero CC tiling and batching overrides onto a C ``gdft_job`` struct.
+
+        Args:
+            job: Initialized ``gdft_job`` structure updated in place.
+        """
+        if self.cc_ab_blk > 0:
+            job.cc_ab_blk = int(self.cc_ab_blk)
+        if self.cc_pblk > 0:
+            job.cc_pblk = int(self.cc_pblk)
+        if self.cc_bblk_t > 0:
+            job.cc_bblk_t = int(self.cc_bblk_t)
+        if self.cc_r2_ab_blk > 0:
+            job.cc_r2_ab_blk = int(self.cc_r2_ab_blk)
+        if self.cc_triples_nc_blk > 0:
+            job.cc_triples_nc_blk = int(self.cc_triples_nc_blk)
+        if self.cc_triples_o3_cap > 0:
+            job.cc_triples_o3_cap = int(self.cc_triples_o3_cap)
 
     dlpno = DLPNO
 
@@ -188,6 +231,12 @@ class CCSD:
                 dlpno=self.with_dlpno,
                 pno_preset=self.pno_preset,
                 steom=self.steom,
+                cc_ab_blk=self.cc_ab_blk,
+                cc_pblk=self.cc_pblk,
+                cc_bblk_t=self.cc_bblk_t,
+                cc_r2_ab_blk=self.cc_r2_ab_blk,
+                cc_triples_nc_blk=self.cc_triples_nc_blk,
+                cc_triples_o3_cap=self.cc_triples_o3_cap,
             )
             cc_obj.kernel()
             self.e_hf = cc_obj.e_hf

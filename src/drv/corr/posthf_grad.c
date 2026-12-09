@@ -151,7 +151,7 @@ int gdft_posthf_grad_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         || !v_tot || !rhs || !z_sol || !w_mo || !w_ao || !part;
 
     if (!status) {
-        gdft_df_bpq(bl, nfit, n, nmo, core, nact, w->dfb, w->C_f, b_act);
+        gdft_df_bpq(bl, job, nfit, n, nmo, core, nact, w->dfb, w->C_f, b_act);
         /* b_full[P, p, q] for p in [0, nmo), q in [core, core+nact) */
         const gdft_mark am = gdft_arena_mark();
         double *c_act = gdft_take((size_t)(n * nact) * sizeof(double));

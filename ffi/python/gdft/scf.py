@@ -94,12 +94,30 @@ class _SCFBase:
         grid_coarse_rad_x: int = 0,
         grid_coarse_nang: int = 0,
         grid_coarse_unpruned: int = 0,
+        df_ex_kblk: int = 0,
+        df_ex_tile: int = 0,
+        df_ex_panel_bytes: int = 0,
+        cc_ab_blk: int = 0,
+        cc_pblk: int = 0,
+        cc_bblk_t: int = 0,
+        cc_r2_ab_blk: int = 0,
+        cc_triples_nc_blk: int = 0,
+        cc_triples_o3_cap: int = 0,
+        df_cache_slots: int = 0,
+        df_cache_budget: int = 0,
+        df_cache_max_entry: int = 0,
+        df_pack_incore_bytes: int = 0,
+        df_bpq_tile_bytes: int = 0,
+        df_bpq_tile_max: int = 0,
+        mp2_occ_tile_bytes: int = 0,
+        mp2_occ_tile_max: int = 0,
     ) -> None:
         """Initialize a mean-field driver for ``mol`` with optional solver overrides.
 
         Zero-valued overrides defer to centralized defaults in C11 ``gdft_job_init``.
-        Two-grid promotion, incremental COSX-K, DF-K chunking, DFT grid-floor, and
-        coarse-grid parameters mirror the corresponding fields on ``gdft_job``.
+        Two-grid promotion, incremental COSX-K, DF-K chunking and tiling, DFT grid-floor,
+        coarse-grid, DF cache/packing/transformation, MP2 occupied-tile, and CC block-size
+        parameters mirror the corresponding fields on ``gdft_job``.
         """
         if not isinstance(mol, Mole):
             raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
@@ -157,6 +175,23 @@ class _SCFBase:
         self.grid_coarse_rad_x: int = int(grid_coarse_rad_x)
         self.grid_coarse_nang: int = int(grid_coarse_nang)
         self.grid_coarse_unpruned: int = int(grid_coarse_unpruned)
+        self.df_ex_kblk: int = int(df_ex_kblk)
+        self.df_ex_tile: int = int(df_ex_tile)
+        self.df_ex_panel_bytes: int = int(df_ex_panel_bytes)
+        self.cc_ab_blk: int = int(cc_ab_blk)
+        self.cc_pblk: int = int(cc_pblk)
+        self.cc_bblk_t: int = int(cc_bblk_t)
+        self.cc_r2_ab_blk: int = int(cc_r2_ab_blk)
+        self.cc_triples_nc_blk: int = int(cc_triples_nc_blk)
+        self.cc_triples_o3_cap: int = int(cc_triples_o3_cap)
+        self.df_cache_slots: int = int(df_cache_slots)
+        self.df_cache_budget: int = int(df_cache_budget)
+        self.df_cache_max_entry: int = int(df_cache_max_entry)
+        self.df_pack_incore_bytes: int = int(df_pack_incore_bytes)
+        self.df_bpq_tile_bytes: int = int(df_bpq_tile_bytes)
+        self.df_bpq_tile_max: int = int(df_bpq_tile_max)
+        self.mp2_occ_tile_bytes: int = int(mp2_occ_tile_bytes)
+        self.mp2_occ_tile_max: int = int(mp2_occ_tile_max)
         self.grid_level: int = 0
         self.with_df: bool = True
         self.auxbasis: str | None = None
@@ -377,6 +412,40 @@ class _SCFBase:
             job.grid_coarse_nang = int(self.grid_coarse_nang)
         if self.grid_coarse_unpruned != 0:
             job.grid_coarse_unpruned = int(self.grid_coarse_unpruned)
+        if self.df_ex_kblk > 0:
+            job.df_ex_kblk = int(self.df_ex_kblk)
+        if self.df_ex_tile > 0:
+            job.df_ex_tile = int(self.df_ex_tile)
+        if self.df_ex_panel_bytes > 0:
+            job.df_ex_panel_bytes = int(self.df_ex_panel_bytes)
+        if self.cc_ab_blk > 0:
+            job.cc_ab_blk = int(self.cc_ab_blk)
+        if self.cc_pblk > 0:
+            job.cc_pblk = int(self.cc_pblk)
+        if self.cc_bblk_t > 0:
+            job.cc_bblk_t = int(self.cc_bblk_t)
+        if self.cc_r2_ab_blk > 0:
+            job.cc_r2_ab_blk = int(self.cc_r2_ab_blk)
+        if self.cc_triples_nc_blk > 0:
+            job.cc_triples_nc_blk = int(self.cc_triples_nc_blk)
+        if self.cc_triples_o3_cap > 0:
+            job.cc_triples_o3_cap = int(self.cc_triples_o3_cap)
+        if self.df_cache_slots > 0:
+            job.df_cache_slots = int(self.df_cache_slots)
+        if self.df_cache_budget > 0:
+            job.df_cache_budget = int(self.df_cache_budget)
+        if self.df_cache_max_entry > 0:
+            job.df_cache_max_entry = int(self.df_cache_max_entry)
+        if self.df_pack_incore_bytes > 0:
+            job.df_pack_incore_bytes = int(self.df_pack_incore_bytes)
+        if self.df_bpq_tile_bytes > 0:
+            job.df_bpq_tile_bytes = int(self.df_bpq_tile_bytes)
+        if self.df_bpq_tile_max > 0:
+            job.df_bpq_tile_max = int(self.df_bpq_tile_max)
+        if self.mp2_occ_tile_bytes > 0:
+            job.mp2_occ_tile_bytes = int(self.mp2_occ_tile_bytes)
+        if self.mp2_occ_tile_max > 0:
+            job.mp2_occ_tile_max = int(self.mp2_occ_tile_max)
 
     def build_c_job(self) -> tuple[ffi.gdft_job, Any, Any, list[Any]]:
         """Initialize a C ``gdft_job`` for this molecule and apply all solver config fields.
@@ -1024,6 +1093,23 @@ class _SCFBase:
             "grid_coarse_rad_x",
             "grid_coarse_nang",
             "grid_coarse_unpruned",
+            "df_ex_kblk",
+            "df_ex_tile",
+            "df_ex_panel_bytes",
+            "cc_ab_blk",
+            "cc_pblk",
+            "cc_bblk_t",
+            "cc_r2_ab_blk",
+            "cc_triples_nc_blk",
+            "cc_triples_o3_cap",
+            "df_cache_slots",
+            "df_cache_budget",
+            "df_cache_max_entry",
+            "df_pack_incore_bytes",
+            "df_bpq_tile_bytes",
+            "df_bpq_tile_max",
+            "mp2_occ_tile_bytes",
+            "mp2_occ_tile_max",
             "fermi",
             "guess_mix",
             "nosymm",
@@ -1269,6 +1355,23 @@ class _SCFBase:
             "grid_coarse_rad_x": int(self.grid_coarse_rad_x),
             "grid_coarse_nang": int(self.grid_coarse_nang),
             "grid_coarse_unpruned": int(self.grid_coarse_unpruned),
+            "df_ex_kblk": int(self.df_ex_kblk),
+            "df_ex_tile": int(self.df_ex_tile),
+            "df_ex_panel_bytes": int(self.df_ex_panel_bytes),
+            "cc_ab_blk": int(self.cc_ab_blk),
+            "cc_pblk": int(self.cc_pblk),
+            "cc_bblk_t": int(self.cc_bblk_t),
+            "cc_r2_ab_blk": int(self.cc_r2_ab_blk),
+            "cc_triples_nc_blk": int(self.cc_triples_nc_blk),
+            "cc_triples_o3_cap": int(self.cc_triples_o3_cap),
+            "df_cache_slots": int(self.df_cache_slots),
+            "df_cache_budget": int(self.df_cache_budget),
+            "df_cache_max_entry": int(self.df_cache_max_entry),
+            "df_pack_incore_bytes": int(self.df_pack_incore_bytes),
+            "df_bpq_tile_bytes": int(self.df_bpq_tile_bytes),
+            "df_bpq_tile_max": int(self.df_bpq_tile_max),
+            "mp2_occ_tile_bytes": int(self.mp2_occ_tile_bytes),
+            "mp2_occ_tile_max": int(self.mp2_occ_tile_max),
             "converged": bool(self.converged),
             "e_tot": float(self.e_tot) if self.e_tot is not None else None,
             "e_elec": float(self.e_elec) if self.e_elec is not None else None,
