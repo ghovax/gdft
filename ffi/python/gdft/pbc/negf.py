@@ -17,7 +17,19 @@ import numpy as np
 
 from .. import _ffi as ffi
 from .._bridge import require_lib_gdft
+from .._intor import get_blas_ptr
 from ..errors import GDFTValidationError, check_rc
+from ..gto import Mole
+
+_BLAS_CACHE: Any = None
+
+
+def _blas_ptr() -> ctypes.POINTER(ffi.gdft_blas):
+    global _BLAS_CACHE
+    if _BLAS_CACHE is None:
+        _BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
+    return ctypes.cast(_BLAS_CACHE, ctypes.POINTER(ffi.gdft_blas))
+
 
 LEAD_RIGHT: int = int(ffi.GDFT_NEGF_LEAD_RIGHT)
 LEAD_LEFT: int = int(ffi.GDFT_NEGF_LEAD_LEFT)
@@ -75,6 +87,10 @@ class NEGFConfig:
         n_quad: Number of Gauss-Legendre quadrature nodes for I-V integration (default ``64``).
         fermi_cut: Fermi-Dirac tail cutoff in units of ``k_B T_e`` (default ``32.0``).
         spin_deg: Spin degeneracy factor ``g_s`` (default ``2.0``).
+        gl_tol: Newton root tolerance for Gauss-Legendre I-V quadrature (default ``1e-15``).
+        gl_max_iter: Maximum Newton iterations for Gauss-Legendre quadrature (default ``64``).
+        bose_taylor: Small-argument Taylor cutoff for LOE Bose derivatives (default ``1e-4``).
+        exp_clamp: Exponential clamp threshold for Fermi-Dirac and Bose factors (default ``64.0``).
         nthreads: OpenMP thread count (default ``1``).
     """
 
@@ -86,6 +102,10 @@ class NEGFConfig:
     n_quad: int = 64
     fermi_cut: float = 32.0
     spin_deg: float = 2.0
+    gl_tol: float = 1e-15
+    gl_max_iter: int = 64
+    bose_taylor: float = 1e-4
+    exp_clamp: float = 64.0
     nthreads: int = 1
 
     def as_c(self) -> Any:
@@ -105,6 +125,10 @@ class NEGFConfig:
         c_cfg.n_quad = int(self.n_quad)
         c_cfg.fermi_cut = float(self.fermi_cut)
         c_cfg.spin_deg = float(self.spin_deg)
+        c_cfg.gl_tol = float(self.gl_tol)
+        c_cfg.gl_max_iter = int(self.gl_max_iter)
+        c_cfg.bose_taylor = float(self.bose_taylor)
+        c_cfg.exp_clamp = float(self.exp_clamp)
         c_cfg.nthreads = int(self.nthreads)
         return c_cfg
 
@@ -212,7 +236,7 @@ def surface_gf(
     g_surf = np.empty((nb, nb), dtype=np.complex128)
     iters = ctypes.c_int(0)
     rc = lib.gdft_negf_surface_gf(
-        None,
+        _blas_ptr(),
         nb,
         _c128_ptr(h0_c),
         _c128_ptr(s0_c),
@@ -257,7 +281,7 @@ def self_energy(
     sigma = np.empty((nd, nd), dtype=np.complex128)
     gamma = np.empty((nd, nd), dtype=np.complex128) if return_gamma else None
     rc = lib.gdft_negf_self_energy(
-        None,
+        _blas_ptr(),
         nd,
         nb,
         _c128_ptr(v_c),
@@ -306,7 +330,7 @@ def device_gf(
     sr_c = _as_opt_c128_mat(sigma_r, "sigma_r", shape=(nd, nd))
     g_r = np.empty((nd, nd), dtype=np.complex128)
     rc = lib.gdft_negf_device_gf(
-        None,
+        _blas_ptr(),
         nd,
         _c128_ptr(h_c),
         _c128_ptr(s_c),
@@ -351,7 +375,7 @@ def trans_point(
     dos = ctypes.c_double(0.0)
     ch = np.empty(nd, dtype=np.float64) if return_channels else None
     rc = lib.gdft_negf_trans_point(
-        None,
+        _blas_ptr(),
         nd,
         _c128_ptr(gr_c),
         _c128_ptr(sd_c),
@@ -461,7 +485,7 @@ def spectrum(
     dos = np.empty(n_e, dtype=np.float64)
     ch = np.empty((n_e, nd), dtype=np.float64) if return_channels else None
     rc = lib.gdft_negf_spectrum(
-        None,
+        _blas_ptr(),
         nd,
         nl,
         nr,
@@ -541,7 +565,7 @@ def iv_curve(
     n_bias = int(v_arr.size)
     currents = np.empty(n_bias, dtype=np.float64)
     rc = lib.gdft_negf_iv(
-        None,
+        _blas_ptr(),
         nd,
         nl,
         nr,
@@ -616,7 +640,7 @@ def loe_iets(
     dg = np.empty(n_bias, dtype=np.float64) if n_bias > 0 else None
     iets_arr = np.empty(n_bias, dtype=np.float64) if n_bias > 0 else None
     rc = lib.gdft_negf_loe_iets(
-        None,
+        _blas_ptr(),
         nd,
         _c128_ptr(gr_c),
         _c128_ptr(gl_c),

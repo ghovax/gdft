@@ -2,6 +2,7 @@
  * Generalized Bloch Theorem spin-spirals, magnetocrystalline anisotropy energy,
  * and relativistic LKAG exchange tensor and DMI extraction. */
 #include "gdft/gdft_ncmag.h"
+#include "gdft/gdft_quad.h"
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "gdft_trc.h"
@@ -13,13 +14,6 @@
 
 static const double _NCMAG_PI = 3.14159265358979323846;
 static const double _NCMAG_TWO_PI = 6.28318530717958647692;
-static const double _NCMAG_EPS = 1e-14;
-static const double _NCMAG_S_MIN = 1e-12;
-static const double _NCMAG_MU_TOL = 1e-13;
-static const int _NCMAG_MU_MAXIT = 128;
-static const double _NCMAG_FD_CLIP = 50.0;
-static const double _NCMAG_GL_TOL = 1e-14;
-static const int _NCMAG_GL_MAXIT = 64;
 
 /* Perdew-Zunger (1981) LSDA correlation constants in atomic units (Hartree). */
 static const double _NCMAG_PZ_GU = -0.1423;
@@ -50,6 +44,14 @@ void gdft_ncmag_cfg_init(gdft_ncmag_cfg *cfg) {
     cfg->diis_space = GDFT_NCMAG_DIIS_SPACE;
     cfg->diis_reg = GDFT_NCMAG_DIIS_REG;
     cfg->n_matsubara = GDFT_NCMAG_N_MATSUBARA;
+    cfg->eps = GDFT_NCMAG_EPS;
+    cfg->s_min = GDFT_NCMAG_S_MIN;
+    cfg->mu_tol = GDFT_NCMAG_MU_TOL;
+    cfg->mu_maxit = GDFT_NCMAG_MU_MAXIT;
+    cfg->fd_clip = GDFT_NCMAG_FD_CLIP;
+    cfg->gl_tol = GDFT_NCMAG_GL_TOL;
+    cfg->gl_maxit = GDFT_NCMAG_GL_MAXIT;
+    cfg->m_norm_cut = GDFT_NCMAG_M_NORM_CUT;
     cfg->nthreads = 1;
 }
 
@@ -64,7 +66,25 @@ static int ncmag_cfg_resolve(const gdft_ncmag_cfg *cfg, gdft_ncmag_cfg *out) {
         return -1;
     if (out->diis_space < 2 || out->diis_reg < 0.0 || out->n_matsubara < 0)
         return -1;
+    if (out->eps <= 0.0 || out->s_min <= 0.0 || out->mu_tol <= 0.0 || out->mu_maxit < 1)
+        return -1;
+    if (out->fd_clip <= 0.0 || out->gl_tol <= 0.0 || out->gl_maxit < 1 || out->m_norm_cut < 0.0)
+        return -1;
     return 0;
+}
+
+static inline int ncmag_blas_clamp(const gdft_blas *blas, int nthr) {
+    if (nthr > 1 && blas && blas->set_threads) {
+        const int prev = blas->get_threads ? blas->get_threads() : 1;
+        blas->set_threads(1);
+        return prev;
+    }
+    return 0;
+}
+
+static inline void ncmag_blas_restore(const gdft_blas *blas, int prev) {
+    if (prev > 0 && blas && blas->set_threads)
+        blas->set_threads(prev);
 }
 
 static inline int ncmag_eff_threads(const gdft_ncmag_cfg *c) {
@@ -76,7 +96,7 @@ static inline int ncmag_eff_threads(const gdft_ncmag_cfg *c) {
 #endif
 }
 
-static inline double ncmag_fermi(double e, double mu, double smear) {
+static inline double ncmag_fermi(double e, double mu, double smear, double fd_clip) {
     if (smear <= 0.0) {
         if (e < mu)
             return 1.0;
@@ -85,33 +105,33 @@ static inline double ncmag_fermi(double e, double mu, double smear) {
         return 0.5;
     }
     const double x = (e - mu) / smear;
-    if (x > _NCMAG_FD_CLIP)
+    if (x > fd_clip)
         return 0.0;
-    if (x < -_NCMAG_FD_CLIP)
+    if (x < -fd_clip)
         return 1.0;
     return 1.0 / (1.0 + exp(x));
 }
 
-static inline double ncmag_fd_entropy(double f, double smear) {
-    if (smear <= 0.0 || f <= _NCMAG_EPS || f >= 1.0 - _NCMAG_EPS)
+static inline double ncmag_fd_entropy(double f, double smear, double eps) {
+    if (smear <= 0.0 || f <= eps || f >= 1.0 - eps)
         return 0.0;
     return smear * (f * log(f) + (1.0 - f) * log(1.0 - f));
 }
 
-static inline double ncmag_grand_pot_ev(double e, double mu, double smear) {
+static inline double ncmag_grand_pot_ev(double e, double mu, double smear, double fd_clip) {
     if (smear <= 0.0)
         return (e < mu) ? (e - mu) : 0.0;
     const double x = (e - mu) / smear;
-    if (x < -40.0)
+    if (x < -fd_clip)
         return e - mu;
-    if (x > 40.0)
+    if (x > fd_clip)
         return -smear * exp(-x);
     return -smear * log1p(exp(-x));
 }
 
 /* Solve chemical potential mu such that sum_k wk[k] sum_n f(e_{kn} - mu) = n_elec. */
 static double ncmag_solve_mu(int nk, int n_spinor, const double *wk, const double *evals,
-    double n_elec, double smear) {
+    double n_elec, const gdft_ncmag_cfg *c) {
     double lo = evals[0], hi = evals[0];
     const int total = nk * n_spinor;
     for (int i = 1; i < total; i++) {
@@ -120,19 +140,19 @@ static double ncmag_solve_mu(int nk, int n_spinor, const double *wk, const doubl
         if (evals[i] > hi)
             hi = evals[i];
     }
-    const double pad = 20.0 * smear + 1.0;
+    const double pad = 20.0 * c->smear + 1.0;
     lo -= pad;
     hi += pad;
-    for (int it = 0; it < _NCMAG_MU_MAXIT; it++) {
+    for (int it = 0; it < c->mu_maxit; it++) {
         const double mid = 0.5 * (lo + hi);
         double ne = 0.0;
         for (int ik = 0; ik < nk; ik++) {
             const double w = wk[ik];
             const double *ev = evals + (size_t)ik * (size_t)n_spinor;
             for (int n = 0; n < n_spinor; n++)
-                ne += w * ncmag_fermi(ev[n], mid, smear);
+                ne += w * ncmag_fermi(ev[n], mid, c->smear, c->fd_clip);
         }
-        if (fabs(ne - n_elec) < _NCMAG_MU_TOL || (hi - lo) < _NCMAG_MU_TOL)
+        if (fabs(ne - n_elec) < c->mu_tol || (hi - lo) < c->mu_tol)
             return mid;
         if (ne < n_elec)
             lo = mid;
@@ -142,32 +162,57 @@ static double ncmag_solve_mu(int nk, int n_spinor, const double *wk, const doubl
     return 0.5 * (lo + hi);
 }
 
-/* Complex matrix multiply C = opA(A) * opB(B) for interleaved float64 arrays.
- * transA/transB: 0 = none, 1 = conjugate transpose. */
-static void ncmag_zgemm(int m, int n, int k, int trans_a, int trans_b,
+/* Complex matrix multiply C = opA(A) * opB(B) for interleaved float64 arrays via BLAS dgemm.
+ * trans_a/trans_b: 0 = none, 1 = conjugate transpose. */
+static int ncmag_zgemm(const gdft_blas *blas, int m, int n, int k, int trans_a, int trans_b,
     const double *a, const double *b, double *c) {
+    if (!blas || !blas->dgemm)
+        return -1;
+    const size_t sa = (size_t)m * (size_t)k;
+    const size_t sb = (size_t)k * (size_t)n;
+    const size_t sc = (size_t)m * (size_t)n;
+    const gdft_mark mark = gdft_arena_mark();
+    double *ar = gdft_take(sa * sizeof(double));
+    double *ai = gdft_take(sa * sizeof(double));
+    double *br = gdft_take(sb * sizeof(double));
+    double *bi = gdft_take(sb * sizeof(double));
+    double *cr = gdft_take(sc * sizeof(double));
+    double *ci = gdft_take(sc * sizeof(double));
+    if (!ar || !ai || !br || !bi || !cr || !ci) {
+        gdft_arena_free(mark);
+        return -2;
+    }
     for (int i = 0; i < m; i++) {
-        for (int j = 0; j < n; j++) {
-            double sr = 0.0, si = 0.0;
-            for (int p = 0; p < k; p++) {
-                const int ia = trans_a ? (p * m + i) : (i * k + p);
-                const int ib = trans_b ? (j * k + p) : (p * n + j);
-                const double ar = a[2 * ia];
-                const double ai = trans_a ? -a[2 * ia + 1] : a[2 * ia + 1];
-                const double br = b[2 * ib];
-                const double bi = trans_b ? -b[2 * ib + 1] : b[2 * ib + 1];
-                sr += ar * br - ai * bi;
-                si += ar * bi + ai * br;
-            }
-            const int ic = i * n + j;
-            c[2 * ic] = sr;
-            c[2 * ic + 1] = si;
+        for (int p = 0; p < k; p++) {
+            const size_t ia = trans_a ? ((size_t)p * (size_t)m + (size_t)i) : ((size_t)i * (size_t)k + (size_t)p);
+            const size_t dst = (size_t)i * (size_t)k + (size_t)p;
+            ar[dst] = a[2 * ia];
+            ai[dst] = trans_a ? -a[2 * ia + 1] : a[2 * ia + 1];
         }
     }
+    for (int p = 0; p < k; p++) {
+        for (int j = 0; j < n; j++) {
+            const size_t ib = trans_b ? ((size_t)j * (size_t)k + (size_t)p) : ((size_t)p * (size_t)n + (size_t)j);
+            const size_t dst = (size_t)p * (size_t)n + (size_t)j;
+            br[dst] = b[2 * ib];
+            bi[dst] = trans_b ? -b[2 * ib + 1] : b[2 * ib + 1];
+        }
+    }
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, 1.0, ar, k, br, n, 0.0, cr, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, -1.0, ai, k, bi, n, 1.0, cr, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, 1.0, ar, k, bi, n, 0.0, ci, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, 1.0, ai, k, br, n, 1.0, ci, n);
+    for (size_t i = 0; i < sc; i++) {
+        c[2 * i] = cr[i];
+        c[2 * i + 1] = ci[i];
+    }
+    gdft_arena_free(mark);
+    return 0;
 }
 
 /* Compute Lowdin orthogonalizer X = S^{-1/2} for an interleaved complex Hermitian matrix S. */
-static int ncmag_lowdin_inv_sqrt(const gdft_blas *blas, int n, const double *s, double *x_out) {
+static int ncmag_lowdin_inv_sqrt(const gdft_blas *blas, int n, const double *s,
+    double s_min, double *x_out) {
     const gdft_mark mark = gdft_arena_mark();
     const size_t nn = (size_t)n * (size_t)n;
     double *w = gdft_take((size_t)n * sizeof(double));
@@ -182,7 +227,7 @@ static int ncmag_lowdin_inv_sqrt(const gdft_blas *blas, int n, const double *s, 
         return -3;
     }
     for (int j = 0; j < n; j++) {
-        if (w[j] < _NCMAG_S_MIN) {
+        if (w[j] < s_min) {
             gdft_arena_free(mark);
             return -4;
         }
@@ -193,14 +238,14 @@ static int ncmag_lowdin_inv_sqrt(const gdft_blas *blas, int n, const double *s, 
             us[2 * idx + 1] = u[2 * idx + 1] * inv_sq;
         }
     }
-    ncmag_zgemm(n, n, n, 0, 1, us, u, x_out);
+    const int rc = ncmag_zgemm(blas, n, n, n, 0, 1, us, u, x_out);
     gdft_arena_free(mark);
-    return 0;
+    return rc;
 }
 
 /* Transform spatial H0(k) and optional spinor H_SOC(k) into Lowdin-orthogonalized basis. */
 static int ncmag_orth_h(const gdft_blas *blas, int nk, int n_orb, const double *s_k,
-    const double *h0_in, const double *hsoc_in, double *h0_out, double *hsoc_out) {
+    double s_min, const double *h0_in, const double *hsoc_in, double *h0_out, double *hsoc_out) {
     const size_t nn = (size_t)n_orb * (size_t)n_orb;
     const size_t n2 = (size_t)(2 * n_orb) * (size_t)(2 * n_orb);
     const gdft_mark mark = gdft_arena_mark();
@@ -212,13 +257,18 @@ static int ncmag_orth_h(const gdft_blas *blas, int nk, int n_orb, const double *
         return -2;
     }
     for (int ik = 0; ik < nk; ik++) {
-        const int rc = ncmag_lowdin_inv_sqrt(blas, n_orb, s_k + 2 * (size_t)ik * nn, x);
+        int rc = ncmag_lowdin_inv_sqrt(blas, n_orb, s_k + 2 * (size_t)ik * nn, s_min, x);
         if (rc != 0) {
             gdft_arena_free(mark);
             return rc;
         }
-        ncmag_zgemm(n_orb, n_orb, n_orb, 0, 0, h0_in + 2 * (size_t)ik * nn, x, tmp);
-        ncmag_zgemm(n_orb, n_orb, n_orb, 1, 0, x, tmp, h0_out + 2 * (size_t)ik * nn);
+        rc = ncmag_zgemm(blas, n_orb, n_orb, n_orb, 0, 0, h0_in + 2 * (size_t)ik * nn, x, tmp);
+        if (rc == 0)
+            rc = ncmag_zgemm(blas, n_orb, n_orb, n_orb, 1, 0, x, tmp, h0_out + 2 * (size_t)ik * nn);
+        if (rc != 0) {
+            gdft_arena_free(mark);
+            return rc;
+        }
         if (hsoc_in && hsoc_out) {
             const double *hs = hsoc_in + 2 * (size_t)ik * n2;
             double *ho = hsoc_out + 2 * (size_t)ik * n2;
@@ -234,8 +284,13 @@ static int ncmag_orth_h(const gdft_blas *blas, int nk, int n_orb, const double *
                             blk[2 * dst + 1] = hs[2 * src + 1];
                         }
                     }
-                    ncmag_zgemm(n_orb, n_orb, n_orb, 0, 0, blk, x, tmp);
-                    ncmag_zgemm(n_orb, n_orb, n_orb, 1, 0, x, tmp, blk);
+                    rc = ncmag_zgemm(blas, n_orb, n_orb, n_orb, 0, 0, blk, x, tmp);
+                    if (rc == 0)
+                        rc = ncmag_zgemm(blas, n_orb, n_orb, n_orb, 1, 0, x, tmp, blk);
+                    if (rc != 0) {
+                        gdft_arena_free(mark);
+                        return rc;
+                    }
                     for (int a = 0; a < n_orb; a++) {
                         for (int b = 0; b < n_orb; b++) {
                             const size_t dst = (size_t)(sa * n_orb + a) * (size_t)ns
@@ -289,10 +344,13 @@ static void ncmag_pz_branch(double rs, double g, double b1, double b2,
     }
 }
 
-int gdft_ncmag_vxc_grid(int64_t n_pts, const double *n_in, const double *m_in,
-    double *e_xc_out, double *v_n_out, double *b_xc_out) {
+int gdft_ncmag_vxc_grid(const gdft_ncmag_cfg *cfg, int64_t n_pts, const double *n_in,
+    const double *m_in, double *e_xc_out, double *v_n_out, double *b_xc_out) {
     GDFT_SPAN_FN("ncmag");
     if (n_pts < 1 || !n_in || !m_in || !e_xc_out || !v_n_out || !b_xc_out)
+        return -1;
+    gdft_ncmag_cfg c;
+    if (ncmag_cfg_resolve(cfg, &c) != 0)
         return -1;
     const double cx = -0.75 * cbrt(3.0 / _NCMAG_PI);
     const double f_den = pow(2.0, 4.0 / 3.0) - 2.0;
@@ -303,7 +361,7 @@ int gdft_ncmag_vxc_grid(int64_t n_pts, const double *n_in, const double *m_in,
         const double mx = m_in[3 * i + 0];
         const double my = m_in[3 * i + 1];
         const double mz = m_in[3 * i + 2];
-        if (n <= _NCMAG_EPS) {
+        if (n <= c.eps) {
             e_xc_out[i] = 0.0;
             v_n_out[i] = 0.0;
             b_xc_out[3 * i + 0] = 0.0;
@@ -313,7 +371,7 @@ int gdft_ncmag_vxc_grid(int64_t n_pts, const double *n_in, const double *m_in,
         }
         const double m_norm = sqrt(mx * mx + my * my + mz * mz);
         const double zeta_raw = m_norm / n;
-        const double zeta = zeta_raw > (1.0 - _NCMAG_EPS) ? (1.0 - _NCMAG_EPS) : zeta_raw;
+        const double zeta = zeta_raw > (1.0 - c.eps) ? (1.0 - c.eps) : zeta_raw;
         const double rs = cbrt(3.0 / (4.0 * _NCMAG_PI * n));
         const double drs_dn = -rs / (3.0 * n);
 
@@ -341,7 +399,7 @@ int gdft_ncmag_vxc_grid(int64_t n_pts, const double *n_in, const double *m_in,
         v_n_out[i] = eps_xc + n * deps_dn_const_z - zeta * deps_dz;
         /* B_xc = (deps_dz) * m_hat = (deps_dz / m_norm) * m; smooth as |m| -> 0. */
         double b_scale = 0.0;
-        if (m_norm > 1e-12 * n)
+        if (m_norm > c.m_norm_cut * n)
             b_scale = deps_dz / m_norm;
         else
             b_scale = (ex_u * x_pol_fac + (ecp - ecu)) * (2.0 * f_d2_zero) / n;
@@ -424,7 +482,7 @@ static void ncmag_build_h_eff(int n_orb, const double *h0, const double *hsoc,
 
 /* Compute orbital density n_a and magnetization m_a from k-resolved spinor eigenvectors. */
 static void ncmag_dens_eval(int nk, int n_orb, const double *wk, const double *evals,
-    const double *evecs, double mu, double smear, double *n_out, double *m_out,
+    const double *evecs, double mu, const gdft_ncmag_cfg *c, double *n_out, double *m_out,
     double *e_band_out, double *e_ent_out) {
     const int ns = 2 * n_orb;
     const size_t n2 = (size_t)ns * (size_t)ns;
@@ -436,10 +494,10 @@ static void ncmag_dens_eval(int nk, int n_orb, const double *wk, const double *e
         const double *ev = evals + (size_t)ik * (size_t)ns;
         const double *vc = evecs + 2 * (size_t)ik * n2;
         for (int n = 0; n < ns; n++) {
-            const double f = ncmag_fermi(ev[n], mu, smear);
+            const double f = ncmag_fermi(ev[n], mu, c->smear, c->fd_clip);
             e_band += w * f * ev[n];
-            e_ent += w * ncmag_fd_entropy(f, smear);
-            if (f <= _NCMAG_EPS)
+            e_ent += w * ncmag_fd_entropy(f, c->smear, c->eps);
+            if (f <= c->eps)
                 continue;
             const double wf = w * f;
             for (int a = 0; a < n_orb; a++) {
@@ -510,7 +568,7 @@ int gdft_ncmag_scf(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, int
             gdft_arena_free(mark);
             return -2;
         }
-        const int orc = ncmag_orth_h(blas, nk, n_orb, s_k, h0_k, h_soc_k, h0_o, hs_o);
+        const int orc = ncmag_orth_h(blas, nk, n_orb, s_k, c.s_min, h0_k, h_soc_k, h0_o, hs_o);
         if (orc != 0) {
             gdft_arena_free(mark);
             return orc;
@@ -557,6 +615,7 @@ int gdft_ncmag_scf(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, int
             }
         }
         diag_err = 0;
+        const int prev_blas = ncmag_blas_clamp(blas, nthr);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : diag_err)
 #endif
@@ -569,13 +628,14 @@ int gdft_ncmag_scf(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, int
                 != 0)
                 diag_err = 1;
         }
+        ncmag_blas_restore(blas, prev_blas);
         if (diag_err) {
             gdft_arena_free(mark);
             return -3;
         }
 
-        mu = ncmag_solve_mu(nk, ns, wk, evals, n_elec, c.smear);
-        ncmag_dens_eval(nk, n_orb, wk, evals, evecs, mu, c.smear,
+        mu = ncmag_solve_mu(nk, ns, wk, evals, n_elec, &c);
+        ncmag_dens_eval(nk, n_orb, wk, evals, evecs, mu, &c,
             n_out, m_out, &e_band, &e_ent);
         ncmag_pack_state(n_orb, n_out, m_out, x_new);
 
@@ -779,6 +839,7 @@ int gdft_ncmag_spiral(const gdft_blas *blas, const gdft_ncmag_cfg *cfg,
             b_vec[3 * a + 2] = ba * e_dir[3 * a + 2];
         }
         int diag_err = 0;
+        const int prev_blas = ncmag_blas_clamp(blas, nthr);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : diag_err)
 #endif
@@ -790,6 +851,7 @@ int gdft_ncmag_spiral(const gdft_blas *blas, const gdft_ncmag_cfg *cfg,
             if (gdft_zheev_z(blas, (int64_t)ns, hk, evals + (size_t)ik * (size_t)ns, vk, 1) != 0)
                 diag_err = 1;
         }
+        ncmag_blas_restore(blas, prev_blas);
         if (diag_err) {
             gdft_arena_free(mark);
             return -3;
@@ -802,15 +864,15 @@ int gdft_ncmag_spiral(const gdft_blas *blas, const gdft_ncmag_cfg *cfg,
                 const double w = wk[ik];
                 const double *ev = evals + (size_t)ik * (size_t)ns;
                 for (int n = 0; n < ns; n++) {
-                    om += w * ncmag_grand_pot_ev(ev[n], mu, c.smear);
-                    e_band += w * ncmag_fermi(ev[n], mu, c.smear) * ev[n];
+                    om += w * ncmag_grand_pot_ev(ev[n], mu, c.smear, c.fd_clip);
+                    e_band += w * ncmag_fermi(ev[n], mu, c.smear, c.fd_clip) * ev[n];
                 }
             }
             e_tot = om;
             break;
         }
 
-        mu = ncmag_solve_mu(nk, ns, wk, evals, n_elec, c.smear);
+        mu = ncmag_solve_mu(nk, ns, wk, evals, n_elec, &c);
         if (mode == GDFT_NCMAG_SPIRAL_FORCE_N) {
             e_band = 0.0;
             e_ent = 0.0;
@@ -818,9 +880,9 @@ int gdft_ncmag_spiral(const gdft_blas *blas, const gdft_ncmag_cfg *cfg,
                 const double w = wk[ik];
                 const double *ev = evals + (size_t)ik * (size_t)ns;
                 for (int n = 0; n < ns; n++) {
-                    const double f = ncmag_fermi(ev[n], mu, c.smear);
+                    const double f = ncmag_fermi(ev[n], mu, c.smear, c.fd_clip);
                     e_band += w * f * ev[n];
-                    e_ent += w * ncmag_fd_entropy(f, c.smear);
+                    e_ent += w * ncmag_fd_entropy(f, c.smear, c.eps);
                 }
             }
             double e_dc = 0.0;
@@ -833,7 +895,7 @@ int gdft_ncmag_spiral(const gdft_blas *blas, const gdft_ncmag_cfg *cfg,
             break;
         }
 
-        ncmag_dens_eval(nk, n_orb, wk, evals, evecs, mu, c.smear,
+        ncmag_dens_eval(nk, n_orb, wk, evals, evecs, mu, &c,
             n_tmp, m_tmp, &e_band, &e_ent);
         double r2 = 0.0;
         for (int a = 0; a < n_orb; a++) {
@@ -872,7 +934,7 @@ static int ncmag_mae_eval_dir(const gdft_blas *blas, const gdft_ncmag_cfg *c, in
     double n_elec, const double *wk, const double *h0_k, const double *h_soc_k,
     const double *v_n, const double *b_mag, const double dir[3], double *e_out) {
     const double dnorm = sqrt(dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2]);
-    if (dnorm < _NCMAG_EPS)
+    if (dnorm < c->eps)
         return -1;
     const double u[3] = { dir[0] / dnorm, dir[1] / dnorm, dir[2] / dnorm };
     const int ns = 2 * n_orb;
@@ -897,6 +959,7 @@ static int ncmag_mae_eval_dir(const gdft_blas *blas, const gdft_ncmag_cfg *c, in
         b_vec[3 * a + 2] = b_mag[a] * u[2];
     }
     int diag_err = 0;
+    const int prev_blas = ncmag_blas_clamp(blas, nthr);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : diag_err)
 #endif
@@ -907,18 +970,19 @@ static int ncmag_mae_eval_dir(const gdft_blas *blas, const gdft_ncmag_cfg *c, in
         if (gdft_zheev_z(blas, (int64_t)ns, hk, evals + (size_t)ik * (size_t)ns, NULL, 1) != 0)
             diag_err = 1;
     }
+    ncmag_blas_restore(blas, prev_blas);
     if (diag_err) {
         gdft_arena_free(mark);
         return -3;
     }
-    const double mu = ncmag_solve_mu(nk, ns, wk, evals, n_elec, c->smear);
+    const double mu = ncmag_solve_mu(nk, ns, wk, evals, n_elec, c);
     double e_free = 0.0;
     for (int ik = 0; ik < nk; ik++) {
         const double w = wk[ik];
         const double *ev = evals + (size_t)ik * (size_t)ns;
         for (int n = 0; n < ns; n++) {
-            const double f = ncmag_fermi(ev[n], mu, c->smear);
-            e_free += w * (f * ev[n] + ncmag_fd_entropy(f, c->smear));
+            const double f = ncmag_fermi(ev[n], mu, c->smear, c->fd_clip);
+            e_free += w * (f * ev[n] + ncmag_fd_entropy(f, c->smear, c->eps));
         }
     }
     *e_out = e_free;
@@ -951,7 +1015,7 @@ int gdft_ncmag_mae(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, int
             gdft_arena_free(mark);
             return -2;
         }
-        const int orc = ncmag_orth_h(blas, nk, n_orb, s_k, h0_k, h_soc_k, h0_o, hs_o);
+        const int orc = ncmag_orth_h(blas, nk, n_orb, s_k, c.s_min, h0_k, h_soc_k, h0_o, hs_o);
         if (orc != 0) {
             gdft_arena_free(mark);
             return orc;
@@ -977,43 +1041,17 @@ int gdft_ncmag_mae(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, int
     return rc;
 }
 
-/* Compute n-point Gauss-Legendre nodes x in [-1, 1] and weights w via Newton iteration. */
-static void ncmag_gauss_legendre(int n, double *x, double *w) {
-    const int m = (n + 1) / 2;
-    for (int i = 0; i < m; i++) {
-        double z = cos(_NCMAG_PI * ((double)i + 0.75) / ((double)n + 0.5));
-        double dp = 0.0;
-        for (int it = 0; it < _NCMAG_GL_MAXIT; it++) {
-            double p1 = 1.0, p2 = 0.0;
-            for (int j = 1; j <= n; j++) {
-                const double p3 = p2;
-                p2 = p1;
-                p1 = ((2.0 * (double)j - 1.0) * z * p2 - ((double)j - 1.0) * p3) / (double)j;
-            }
-            dp = (double)n * (z * p1 - p2) / (z * z - 1.0);
-            const double dz = p1 / dp;
-            z -= dz;
-            if (fabs(dz) < _NCMAG_GL_TOL)
-                break;
-        }
-        x[i] = -z;
-        x[n - 1 - i] = z;
-        const double wi = 2.0 / ((1.0 - z * z) * dp * dp);
-        w[i] = wi;
-        w[n - 1 - i] = wi;
-    }
-}
-
 /* Complex Fermi-Dirac function f(z) = 1 / (1 + exp((z - mu) / smear)). */
-static void ncmag_cfermi(double zr, double zi, double mu, double smear, double *fr, double *fi) {
+static void ncmag_cfermi(double zr, double zi, double mu, double smear, double fd_clip,
+    double *fr, double *fi) {
     const double xr = (zr - mu) / smear;
     const double xi = zi / smear;
-    if (xr > _NCMAG_FD_CLIP) {
+    if (xr > fd_clip) {
         *fr = 0.0;
         *fi = 0.0;
         return;
     }
-    if (xr < -_NCMAG_FD_CLIP) {
+    if (xr < -fd_clip) {
         *fr = 1.0;
         *fi = 0.0;
         return;
@@ -1037,7 +1075,7 @@ static int ncmag_build_contour(const gdft_ncmag_cfg *c, double e_min, double mu,
         gdft_arena_free(mark);
         return -2;
     }
-    ncmag_gauss_legendre(ng, xg, wg);
+    gdft_quad_gl(ng, -1.0, 1.0, c->gl_tol, c->gl_maxit, xg, wg);
     int npts = 0;
 
     if (c->smear > 0.0 && c->n_matsubara > 0) {
@@ -1049,7 +1087,7 @@ static int ncmag_build_contour(const gdft_ncmag_cfg *c, double e_min, double mu,
             double fr = 0.0, fi = 0.0;
             const double pz_r = e_min, pz_i = y_max * u;
             const double dz_r = 0.0, dz_i = y_max * wu;
-            ncmag_cfermi(pz_r, pz_i, mu, c->smear, &fr, &fi);
+            ncmag_cfermi(pz_r, pz_i, mu, c->smear, c->fd_clip, &fr, &fi);
             zr[npts] = pz_r;
             zi[npts] = pz_i;
             wr[npts] = fr * dz_r - fi * dz_i;
@@ -1062,7 +1100,7 @@ static int ncmag_build_contour(const gdft_ncmag_cfg *c, double e_min, double mu,
             double fr = 0.0, fi = 0.0;
             const double pz_r = e_min + (mu - e_min) * u, pz_i = y_max;
             const double dz_r = (mu - e_min) * wu, dz_i = 0.0;
-            ncmag_cfermi(pz_r, pz_i, mu, c->smear, &fr, &fi);
+            ncmag_cfermi(pz_r, pz_i, mu, c->smear, c->fd_clip, &fr, &fi);
             zr[npts] = pz_r;
             zi[npts] = pz_i;
             wr[npts] = fr * dz_r - fi * dz_i;
@@ -1075,7 +1113,7 @@ static int ncmag_build_contour(const gdft_ncmag_cfg *c, double e_min, double mu,
             double fr = 0.0, fi = 0.0;
             const double pz_r = mu + (e_top - mu) * u, pz_i = y_max;
             const double dz_r = (e_top - mu) * wu, dz_i = 0.0;
-            ncmag_cfermi(pz_r, pz_i, mu, c->smear, &fr, &fi);
+            ncmag_cfermi(pz_r, pz_i, mu, c->smear, c->fd_clip, &fr, &fi);
             zr[npts] = pz_r;
             zi[npts] = pz_i;
             wr[npts] = fr * dz_r - fi * dz_i;
@@ -1088,7 +1126,7 @@ static int ncmag_build_contour(const gdft_ncmag_cfg *c, double e_min, double mu,
             double fr = 0.0, fi = 0.0;
             const double pz_r = e_top, pz_i = y_max * (1.0 - u);
             const double dz_r = 0.0, dz_i = -y_max * wu;
-            ncmag_cfermi(pz_r, pz_i, mu, c->smear, &fr, &fi);
+            ncmag_cfermi(pz_r, pz_i, mu, c->smear, c->fd_clip, &fr, &fi);
             zr[npts] = pz_r;
             zi[npts] = pz_i;
             wr[npts] = fr * dz_r - fi * dz_i;
@@ -1252,6 +1290,7 @@ int gdft_ncmag_lkag(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, in
     memset(j_acc, 0, 9 * (size_t)n_pairs * sizeof(double));
 
     int diag_err = 0;
+    const int prev_blas = ncmag_blas_clamp(blas, nthr);
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : diag_err)
 #endif
@@ -1261,6 +1300,7 @@ int gdft_ncmag_lkag(const gdft_blas *blas, const gdft_ncmag_cfg *cfg, int nk, in
             != 0)
             diag_err = 1;
     }
+    ncmag_blas_restore(blas, prev_blas);
     if (diag_err) {
         gdft_arena_free(mark);
         return -3;

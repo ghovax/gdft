@@ -4,6 +4,7 @@
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_common.h"
 #include "gdft/gdft_linalg.h"
+#include "gdft/gdft_quad.h"
 #include "gdft/gdft_trc.h"
 #include <math.h>
 #include <stddef.h>
@@ -11,10 +12,6 @@
 
 #define GDFT_NEGF_PI 3.14159265358979323846264338327950288
 #define GDFT_NEGF_AU_KELVIN (GDFT_HARTREE_J / GDFT_BOLTZMANN_JK)
-#define GDFT_NEGF_GL_TOL 1e-15
-#define GDFT_NEGF_GL_MAX_ITER 64
-#define GDFT_NEGF_BOSE_TAYLOR 1e-4
-#define GDFT_NEGF_EXP_CLAMP 50.0
 
 void gdft_negf_cfg_init(gdft_negf_cfg *cfg) {
     if (!cfg)
@@ -27,6 +24,10 @@ void gdft_negf_cfg_init(gdft_negf_cfg *cfg) {
     cfg->n_quad = GDFT_NEGF_N_QUAD;
     cfg->fermi_cut = GDFT_NEGF_FERMI_CUT;
     cfg->spin_deg = GDFT_NEGF_SPIN_DEG;
+    cfg->gl_tol = GDFT_NEGF_GL_TOL;
+    cfg->gl_max_iter = GDFT_NEGF_GL_MAX_ITER;
+    cfg->bose_taylor = GDFT_NEGF_BOSE_TAYLOR;
+    cfg->exp_clamp = GDFT_NEGF_EXP_CLAMP;
     cfg->nthreads = 1;
 }
 
@@ -56,14 +57,37 @@ static int negf_valid_cfg(const gdft_negf_cfg *c) {
         return 0;
     if (!(c->spin_deg > 0.0) || !isfinite(c->spin_deg))
         return 0;
+    if (!(c->gl_tol > 0.0) || !isfinite(c->gl_tol) || c->gl_max_iter <= 0)
+        return 0;
+    if (!(c->bose_taylor > 0.0) || !isfinite(c->bose_taylor))
+        return 0;
+    if (!(c->exp_clamp > 0.0) || !isfinite(c->exp_clamp))
+        return 0;
     return 1;
 }
 
-#ifdef _OPENMP
-static int negf_threads(const gdft_negf_cfg *c) {
-    return c->nthreads > 0 ? c->nthreads : 1;
+static inline int negf_blas_clamp(const gdft_blas *blas, int nth) {
+    if (nth > 1 && blas && blas->set_threads) {
+        const int prev = blas->get_threads ? blas->get_threads() : 1;
+        blas->set_threads(1);
+        return prev;
+    }
+    return 0;
 }
+
+static inline void negf_blas_restore(const gdft_blas *blas, int prev) {
+    if (prev > 0 && blas && blas->set_threads)
+        blas->set_threads(prev);
+}
+
+static int negf_threads(const gdft_negf_cfg *c) {
+#ifdef _OPENMP
+    return (c && c->nthreads > 0) ? c->nthreads : 1;
+#else
+    (void)c;
+    return 1;
 #endif
+}
 
 static void negf_zsplit(int m, int n, const double *z, int conj_t, double *re, double *im) {
     if (!conj_t) {
@@ -87,58 +111,33 @@ static void negf_zsplit(int m, int n, const double *z, int conj_t, double *re, d
 /* Complex GEMM: C = alpha * op(A) * op(B) + beta * C; op = 0 (N) or 1 (H = conj transpose). */
 static void negf_zgemm(const gdft_blas *blas, int m, int n, int k, int op_a, int op_b,
     double alpha, const double *a, const double *b, double beta, double *c) {
-    if (blas && blas->dgemm) {
-        const gdft_mark mark = gdft_arena_mark();
-        const size_t sa = (size_t)m * (size_t)k;
-        const size_t sb = (size_t)k * (size_t)n;
-        const size_t sc = (size_t)m * (size_t)n;
-        double *ar = gdft_take(sa * sizeof(double));
-        double *ai = gdft_take(sa * sizeof(double));
-        double *br = gdft_take(sb * sizeof(double));
-        double *bi = gdft_take(sb * sizeof(double));
-        double *cr = gdft_take(sc * sizeof(double));
-        double *ci = gdft_take(sc * sizeof(double));
-        negf_zsplit(m, k, a, op_a, ar, ai);
-        negf_zsplit(k, n, b, op_b, br, bi);
-        if (beta != 0.0) {
-            for (size_t i = 0; i < sc; i++) {
-                cr[i] = c[2 * i];
-                ci[i] = c[2 * i + 1];
-            }
-        }
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, alpha, ar, k, br, n, beta, cr, n);
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, -alpha, ai, k, bi, n, 1.0, cr, n);
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, alpha, ar, k, bi, n, beta, ci, n);
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, alpha, ai, k, br, n, 1.0, ci, n);
-        for (size_t i = 0; i < sc; i++) {
-            c[2 * i] = cr[i];
-            c[2 * i + 1] = ci[i];
-        }
-        gdft_arena_free(mark);
-        return;
-    }
+    const gdft_mark mark = gdft_arena_mark();
+    const size_t sa = (size_t)m * (size_t)k;
+    const size_t sb = (size_t)k * (size_t)n;
     const size_t sc = (size_t)m * (size_t)n;
-    if (beta == 0.0) {
-        memset(c, 0, 2 * sc * sizeof(double));
-    } else if (beta != 1.0) {
-        for (size_t i = 0; i < 2 * sc; i++)
-            c[i] *= beta;
-    }
-    for (int i = 0; i < m; i++) {
-        double *ci_row = c + 2 * (size_t)i * (size_t)n;
-        for (int p = 0; p < k; p++) {
-            const size_t ia = op_a ? ((size_t)p * (size_t)m + (size_t)i) : ((size_t)i * (size_t)k + (size_t)p);
-            const double ar = alpha * a[2 * ia];
-            const double ai = alpha * (op_a ? -a[2 * ia + 1] : a[2 * ia + 1]);
-            for (int j = 0; j < n; j++) {
-                const size_t ib = op_b ? ((size_t)j * (size_t)k + (size_t)p) : ((size_t)p * (size_t)n + (size_t)j);
-                const double br = b[2 * ib];
-                const double bi = op_b ? -b[2 * ib + 1] : b[2 * ib + 1];
-                ci_row[2 * j] += ar * br - ai * bi;
-                ci_row[2 * j + 1] += ar * bi + ai * br;
-            }
+    double *ar = gdft_take(sa * sizeof(double));
+    double *ai = gdft_take(sa * sizeof(double));
+    double *br = gdft_take(sb * sizeof(double));
+    double *bi = gdft_take(sb * sizeof(double));
+    double *cr = gdft_take(sc * sizeof(double));
+    double *ci = gdft_take(sc * sizeof(double));
+    negf_zsplit(m, k, a, op_a, ar, ai);
+    negf_zsplit(k, n, b, op_b, br, bi);
+    if (beta != 0.0) {
+        for (size_t i = 0; i < sc; i++) {
+            cr[i] = c[2 * i];
+            ci[i] = c[2 * i + 1];
         }
     }
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, alpha, ar, k, br, n, beta, cr, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, -alpha, ai, k, bi, n, 1.0, cr, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, alpha, ar, k, bi, n, beta, ci, n);
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, alpha, ai, k, br, n, 1.0, ci, n);
+    for (size_t i = 0; i < sc; i++) {
+        c[2 * i] = cr[i];
+        c[2 * i + 1] = ci[i];
+    }
+    gdft_arena_free(mark);
 }
 
 /* Complex LU factorization with partial pivoting in place. Returns 0 on success, -1 if singular. */
@@ -346,7 +345,7 @@ int gdft_negf_surface_gf(const gdft_blas *blas, int nb, const double *h0, const 
     double *g_surf, int *iters_out) {
     GDFT_SPAN_FN("negf");
     GDFT_SPAN_N("nb", nb);
-    if (nb <= 0 || !h0 || !h1 || !g_surf || !isfinite(energy))
+    if (!blas || !blas->dgemm || nb <= 0 || !h0 || !h1 || !g_surf || !isfinite(energy))
         return GDFT_ERR_PARAM;
     if (side != GDFT_NEGF_LEAD_RIGHT && side != GDFT_NEGF_LEAD_LEFT)
         return GDFT_ERR_PARAM;
@@ -444,7 +443,7 @@ int gdft_negf_self_energy(const gdft_blas *blas, int nd, int nb, const double *v
     const double *s_dl, const double *g_surf, double energy, const gdft_negf_cfg *cfg,
     double *sigma, double *gamma) {
     GDFT_SPAN_FN("negf");
-    if (nd <= 0 || nb <= 0 || !v_dl || !g_surf || !sigma || !isfinite(energy))
+    if (!blas || !blas->dgemm || nd <= 0 || nb <= 0 || !v_dl || !g_surf || !sigma || !isfinite(energy))
         return GDFT_ERR_PARAM;
     const gdft_negf_cfg c = negf_resolve_cfg(cfg);
     if (!negf_valid_cfg(&c))
@@ -586,7 +585,7 @@ int gdft_negf_trans_point(const gdft_blas *blas, int nd, const double *g_r, cons
     const double *gamma_l, const double *gamma_r, double *trans_out, double *dos_out,
     double *channels_out) {
     GDFT_SPAN_FN("negf");
-    if (nd <= 0 || !g_r || !gamma_l || !gamma_r)
+    if (!blas || !blas->dgemm || nd <= 0 || !g_r || !gamma_l || !gamma_r)
         return GDFT_ERR_PARAM;
 
     const gdft_mark mark = gdft_arena_mark();
@@ -662,15 +661,19 @@ int gdft_negf_spectrum(const gdft_blas *blas, int nd, int nl, int nr, const doub
     GDFT_SPAN_N("n_e", n_e);
     if (nd <= 0 || nl <= 0 || nr <= 0 || n_e <= 0)
         return GDFT_ERR_PARAM;
-    if (!h_d || !hl0 || !hl1 || !v_dl || !hr0 || !hr1 || !v_dr || !energies)
+    if (!blas || !blas->dgemm || !h_d || !hl0 || !hl1 || !v_dl || !hr0 || !hr1 || !v_dr || !energies)
         return GDFT_ERR_PARAM;
     const gdft_negf_cfg c = negf_resolve_cfg(cfg);
     if (!negf_valid_cfg(&c))
         return GDFT_ERR_PARAM;
 
     int first_err = GDFT_OK;
-#ifdef _OPENMP
     const int nth = negf_threads(&c);
+#ifndef _OPENMP
+    (void)nth;
+#endif
+    const int prev_blas = negf_blas_clamp(blas, nth);
+#ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic) num_threads(nth)
 #endif
     for (int k = 0; k < n_e; k++) {
@@ -689,46 +692,17 @@ int gdft_negf_spectrum(const gdft_blas *blas, int nd, int nl, int nr, const doub
             }
         }
     }
+    negf_blas_restore(blas, prev_blas);
     return first_err;
 }
 
-/* Compute n-point Gauss-Legendre quadrature nodes and weights on [a, b]. */
-static void negf_gl_nodes(int n, double a, double b, double *x, double *w) {
-    const int m = (n + 1) / 2;
-    const double xm = 0.5 * (b + a);
-    const double xl = 0.5 * (b - a);
-    for (int i = 0; i < m; i++) {
-        double z = cos(GDFT_NEGF_PI * ((double)i + 0.75) / ((double)n + 0.5));
-        double pp = 0.0;
-        for (int it = 0; it < GDFT_NEGF_GL_MAX_ITER; it++) {
-            double p1 = 1.0;
-            double p2 = 0.0;
-            for (int j = 1; j <= n; j++) {
-                const double p3 = p2;
-                p2 = p1;
-                p1 = ((2.0 * (double)j - 1.0) * z * p2 - ((double)j - 1.0) * p3) / (double)j;
-            }
-            pp = (double)n * (z * p1 - p2) / (z * z - 1.0);
-            const double dz = p1 / pp;
-            z -= dz;
-            if (fabs(dz) <= GDFT_NEGF_GL_TOL)
-                break;
-        }
-        x[i] = xm - xl * z;
-        x[n - 1 - i] = xm + xl * z;
-        const double wi = 2.0 * xl / ((1.0 - z * z) * pp * pp);
-        w[i] = wi;
-        w[n - 1 - i] = wi;
-    }
-}
-
-static double negf_fermi(double de, double kt) {
+static double negf_fermi(double de, double kt, double exp_clamp) {
     if (kt <= 0.0)
         return de < 0.0 ? 1.0 : (de > 0.0 ? 0.0 : 0.5);
     const double u = de / kt;
-    if (u > GDFT_NEGF_EXP_CLAMP)
+    if (u > exp_clamp)
         return 0.0;
-    if (u < -GDFT_NEGF_EXP_CLAMP)
+    if (u < -exp_clamp)
         return 1.0;
     if (u >= 0.0) {
         const double eu = exp(-u);
@@ -749,7 +723,7 @@ int gdft_negf_iv(const gdft_blas *blas, int nd, int nl, int nr, const double *h_
     if (!h_d || !hl0 || !hl1 || !v_dl || !hr0 || !hr1 || !v_dr || !biases || !currents)
         return GDFT_ERR_PARAM;
     const gdft_negf_cfg c = negf_resolve_cfg(cfg);
-    if (!negf_valid_cfg(&c))
+    if (!blas || !blas->dgemm || !negf_valid_cfg(&c))
         return GDFT_ERR_PARAM;
 
     const double kt = c.temp_k / GDFT_NEGF_AU_KELVIN;
@@ -757,8 +731,12 @@ int gdft_negf_iv(const gdft_blas *blas, int nd, int nl, int nr, const double *h_
     const double pad = c.fermi_cut * kt;
 
     int first_err = GDFT_OK;
-#ifdef _OPENMP
     const int nth = negf_threads(&c);
+#ifndef _OPENMP
+    (void)nth;
+#endif
+    const int prev_blas = negf_blas_clamp(blas, nth);
+#ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic) num_threads(nth)
 #endif
     for (int iv = 0; iv < n_bias; iv++) {
@@ -775,12 +753,13 @@ int gdft_negf_iv(const gdft_blas *blas, int nd, int nl, int nr, const double *h_
         const gdft_mark mark = gdft_arena_mark();
         double *eq = gdft_take((size_t)c.n_quad * sizeof(double));
         double *wq = gdft_take((size_t)c.n_quad * sizeof(double));
-        negf_gl_nodes(c.n_quad, e_lo, e_hi, eq, wq);
+        gdft_quad_gl(c.n_quad, e_lo, e_hi, c.gl_tol, c.gl_max_iter, eq, wq);
 
         double acc = 0.0;
         int local_err = GDFT_OK;
         for (int q = 0; q < c.n_quad; q++) {
-            const double df = negf_fermi(eq[q] - mu_l, kt) - negf_fermi(eq[q] - mu_r, kt);
+            const double df = negf_fermi(eq[q] - mu_l, kt, c.exp_clamp)
+                - negf_fermi(eq[q] - mu_r, kt, c.exp_clamp);
             if (df == 0.0)
                 continue;
             double tr = 0.0;
@@ -804,23 +783,24 @@ int gdft_negf_iv(const gdft_blas *blas, int nd, int nl, int nr, const double *h_
             }
         }
     }
+    negf_blas_restore(blas, prev_blas);
     return first_err;
 }
 
 /* Derivatives of h(u) = u / (exp(u) - 1) for LOE thermal broadening. */
-static void negf_bose_derivs(double u, double *dh, double *d2h) {
-    if (fabs(u) < GDFT_NEGF_BOSE_TAYLOR) {
+static void negf_bose_derivs(double u, double bose_taylor, double exp_clamp, double *dh, double *d2h) {
+    if (fabs(u) < bose_taylor) {
         const double u2 = u * u;
         *dh = -0.5 + u / 6.0 - (u * u2) / 180.0;
         *d2h = (1.0 / 6.0) - u2 / 60.0 + (u2 * u2) / 1260.0;
         return;
     }
-    if (u > GDFT_NEGF_EXP_CLAMP) {
+    if (u > exp_clamp) {
         *dh = 0.0;
         *d2h = 0.0;
         return;
     }
-    if (u < -GDFT_NEGF_EXP_CLAMP) {
+    if (u < -exp_clamp) {
         *dh = -1.0;
         *d2h = 0.0;
         return;
@@ -837,7 +817,7 @@ int gdft_negf_loe_iets(const gdft_blas *blas, int nd, const double *g_r, const d
     const double *biases, const gdft_negf_cfg *cfg, double *gamma_sym, double *gamma_asym,
     double *dg_inel, double *iets) {
     GDFT_SPAN_FN("negf");
-    if (nd <= 0 || n_modes <= 0 || n_bias < 0)
+    if (!blas || !blas->dgemm || nd <= 0 || n_modes <= 0 || n_bias < 0)
         return GDFT_ERR_PARAM;
     if (!g_r || !gamma_l || !gamma_r || !omega || !ep_mats)
         return GDFT_ERR_PARAM;
@@ -924,7 +904,7 @@ int gdft_negf_loe_iets(const gdft_blas *blas, int nd, const double *g_r, const d
             double n_bose = 0.0;
             if (kt > 0.0) {
                 const double r = w / kt;
-                n_bose = r < GDFT_NEGF_EXP_CLAMP ? 1.0 / (exp(r) - 1.0) : 0.0;
+                n_bose = r < c.exp_clamp ? 1.0 / (exp(r) - 1.0) : 0.0;
             }
             for (int iv = 0; iv < n_bias; iv++) {
                 const double v = biases[iv];
@@ -933,8 +913,8 @@ int gdft_negf_loe_iets(const gdft_blas *blas, int nd, const double *g_r, const d
                         dg_inel[iv] += g0 * gs;
                 } else {
                     double dhp = 0.0, d2hp = 0.0, dhm = 0.0, d2hm = 0.0;
-                    negf_bose_derivs((w - v) / kt, &dhp, &d2hp);
-                    negf_bose_derivs((w + v) / kt, &dhm, &d2hm);
+                    negf_bose_derivs((w - v) / kt, c.bose_taylor, c.exp_clamp, &dhp, &d2hp);
+                    negf_bose_derivs((w + v) / kt, c.bose_taylor, c.exp_clamp, &dhm, &d2hm);
                     if (dg_inel)
                         dg_inel[iv] += g0 * gs * (2.0 * n_bose - dhp - dhm);
                     if (iets)

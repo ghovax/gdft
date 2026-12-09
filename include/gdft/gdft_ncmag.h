@@ -45,6 +45,30 @@ extern "C" {
 /** @brief Default number of Matsubara poles enclosed by finite-temperature contour. */
 #define GDFT_NCMAG_N_MATSUBARA 8
 
+/** @brief Default numerical zero guard for densities, occupations, and norms. */
+#define GDFT_NCMAG_EPS 1e-14
+
+/** @brief Default minimum overlap eigenvalue threshold for Lowdin orthogonalization. */
+#define GDFT_NCMAG_S_MIN 1e-12
+
+/** @brief Default bisection convergence tolerance for chemical potential mu in Hartree. */
+#define GDFT_NCMAG_MU_TOL 1e-13
+
+/** @brief Default maximum bisection iterations for chemical potential mu. */
+#define GDFT_NCMAG_MU_MAXIT 128
+
+/** @brief Default dimensionless Fermi-Dirac exponent clipping threshold. */
+#define GDFT_NCMAG_FD_CLIP 64.0
+
+/** @brief Default Newton tolerance for Gauss-Legendre contour quadrature nodes. */
+#define GDFT_NCMAG_GL_TOL 1e-14
+
+/** @brief Default maximum Newton iterations for Gauss-Legendre contour quadrature nodes. */
+#define GDFT_NCMAG_GL_MAXIT 64
+
+/** @brief Default relative magnetization norm cutoff |m|/n for smooth LSDA |m| -> 0 limit. */
+#define GDFT_NCMAG_M_NORM_CUT 1e-12
+
 /** @brief Evaluation mode for Generalized Bloch Theorem spin-spiral calculations. */
 typedef enum {
     GDFT_NCMAG_SPIRAL_SCF = 0,      /**< Self-consistent spin-spiral SCF at fixed electron count. */
@@ -67,6 +91,14 @@ typedef struct {
     int diis_space;   /**< Pulay/Anderson DIIS subspace depth (default 8). */
     double diis_reg;  /**< DIIS B-matrix diagonal regularization (default 1e-12). */
     int n_matsubara;  /**< Number of Matsubara poles enclosed by finite-T contour (default 8). */
+    double eps;       /**< Numerical zero guard for densities, occupations, and norms (default 1e-14). */
+    double s_min;     /**< Minimum overlap eigenvalue for Lowdin orthogonalization (default 1e-12). */
+    double mu_tol;    /**< Bisection tolerance for chemical potential mu in Hartree (default 1e-13). */
+    int mu_maxit;     /**< Maximum bisection iterations for chemical potential mu (default 128). */
+    double fd_clip;   /**< Dimensionless Fermi-Dirac exponent clip threshold (default 64.0). */
+    double gl_tol;    /**< Newton tolerance for Gauss-Legendre quadrature nodes (default 1e-14). */
+    int gl_maxit;     /**< Maximum Newton iterations for Gauss-Legendre quadrature nodes (default 64). */
+    double m_norm_cut;/**< Relative magnetization norm cutoff |m|/n for LSDA B_xc limit (default 1e-12). */
     int nthreads;     /**< OpenMP thread count (<= 0 uses runtime default, default 1). */
 } gdft_ncmag_cfg;
 
@@ -126,6 +158,7 @@ int gdft_ncmag_pauli_decomp(int n_orb, const double *p_spinor, double *n_out, do
  * points, returning energy density e_xc (Ha/bohr^3), scalar potential v_n = d(e_xc)/dn (Ha),
  * and local XC magnetic field B_xc = (d(e_xc)/d|m|) m_hat (Ha) with smooth |m| -> 0 limit.
  *
+ * @param cfg      Optional solver configuration (NULL uses defaults from gdft_ncmag_cfg_init()).
  * @param n_pts    Number of real-space grid points.
  * @param n_in     Total electron density n(r) >= 0 at each grid point (n_pts,).
  * @param m_in     Magnetization vector m(r) at each grid point (n_pts, 3).
@@ -134,8 +167,8 @@ int gdft_ncmag_pauli_decomp(int n_orb, const double *p_spinor, double *n_out, do
  * @param b_xc_out Output local XC magnetic field vector B_xc in Hartree (n_pts, 3).
  * @return 0 on success, or negative error code on invalid input.
  */
-int gdft_ncmag_vxc_grid(int64_t n_pts, const double *n_in, const double *m_in,
-    double *e_xc_out, double *v_n_out, double *b_xc_out);
+int gdft_ncmag_vxc_grid(const gdft_ncmag_cfg *cfg, int64_t n_pts, const double *n_in,
+    const double *m_in, double *e_xc_out, double *v_n_out, double *b_xc_out);
 
 /**
  * @brief Build the Hermitian spin-orbit coupling spinor matrix H_SOC = xi * L . S.

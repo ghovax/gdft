@@ -13,7 +13,19 @@ import numpy as np
 
 from .. import _ffi as ffi
 from .._bridge import require_lib_gdft
+from .._intor import get_blas_ptr
 from ..errors import GDFTValidationError, check_rc
+from ..gto import Mole
+
+_BLAS_CACHE: Any = None
+
+
+def _blas_ptr() -> ctypes.POINTER(ffi.gdft_blas):
+    global _BLAS_CACHE
+    if _BLAS_CACHE is None:
+        _BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
+    return ctypes.cast(_BLAS_CACHE, ctypes.POINTER(ffi.gdft_blas))
+
 
 SPIRAL_SCF: int = int(ffi.GDFT_NCMAG_SPIRAL_SCF)
 SPIRAL_FORCE_N: int = int(ffi.GDFT_NCMAG_SPIRAL_FORCE_N)
@@ -69,6 +81,14 @@ class NcmagConfig:
         diis_space: Pulay/Anderson DIIS history depth (default 8).
         diis_reg: DIIS B-matrix diagonal regularization (default 1e-12).
         n_matsubara: Number of Matsubara poles enclosed by finite-T contour (default 8).
+        eps: Numerical zero guard for densities, occupations, and norms (default 1e-14).
+        s_min: Minimum overlap eigenvalue for Lowdin orthogonalization (default 1e-12).
+        mu_tol: Bisection convergence tolerance for chemical potential mu in Hartree (default 1e-13).
+        mu_maxit: Maximum bisection iterations for chemical potential mu (default 128).
+        fd_clip: Dimensionless Fermi-Dirac exponent clip threshold (default 64.0).
+        gl_tol: Newton tolerance for Gauss-Legendre contour quadrature nodes (default 1e-14).
+        gl_maxit: Maximum Newton iterations for Gauss-Legendre contour quadrature nodes (default 64).
+        m_norm_cut: Relative magnetization norm cutoff ``|m|/n`` for LSDA ``|m| -> 0`` limit (default 1e-12).
         nthreads: OpenMP thread count (<= 0 uses runtime default, default 1).
     """
 
@@ -81,6 +101,14 @@ class NcmagConfig:
     diis_space: int = 8
     diis_reg: float = 1e-12
     n_matsubara: int = 8
+    eps: float = 1e-14
+    s_min: float = 1e-12
+    mu_tol: float = 1e-13
+    mu_maxit: int = 128
+    fd_clip: float = 64.0
+    gl_tol: float = 1e-14
+    gl_maxit: int = 64
+    m_norm_cut: float = 1e-12
     nthreads: int = 1
 
     def c_struct(self) -> ffi.gdft_ncmag_cfg:
@@ -101,6 +129,14 @@ class NcmagConfig:
         c.diis_space = int(self.diis_space)
         c.diis_reg = float(self.diis_reg)
         c.n_matsubara = int(self.n_matsubara)
+        c.eps = float(self.eps)
+        c.s_min = float(self.s_min)
+        c.mu_tol = float(self.mu_tol)
+        c.mu_maxit = int(self.mu_maxit)
+        c.fd_clip = float(self.fd_clip)
+        c.gl_tol = float(self.gl_tol)
+        c.gl_maxit = int(self.gl_maxit)
+        c.m_norm_cut = float(self.m_norm_cut)
         c.nthreads = int(self.nthreads)
         return c
 
@@ -214,12 +250,17 @@ def pauli_decomp(p_spinor: Any) -> tuple[np.ndarray, np.ndarray]:
     return n_out, m_out
 
 
-def vxc_grid(n_pts: Any, m_pts: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def vxc_grid(
+    n_pts: Any,
+    m_pts: Any,
+    cfg: NcmagConfig | None = None,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Evaluate spin-rotationally invariant non-collinear LSDA energy and magnetic field.
 
     Args:
         n_pts: Electron density array ``(n_grid,)`` in bohr^-3.
         m_pts: Magnetization vector array ``(n_grid, 3)`` in bohr^-3.
+        cfg: Optional ``NcmagConfig`` solver parameters.
 
     Returns:
         Tuple ``(e_xc, v_n, b_xc)`` with XC energy density ``(n_grid,)`` in Ha/bohr^3,
@@ -234,11 +275,14 @@ def vxc_grid(n_pts: Any, m_pts: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray
             code=ffi.GDFT_ERR_PARAM,
             field="m_pts",
         )
+    c_cfg = (cfg or NcmagConfig()).c_struct()
     ng = n_arr.shape[0]
     e_xc = np.empty(ng, dtype=np.float64)
     v_n = np.empty(ng, dtype=np.float64)
     b_xc = np.empty((ng, 3), dtype=np.float64)
-    rc = lib.gdft_ncmag_vxc_grid(ng, _f64_ptr(n_arr), _f64_ptr(m_arr), _f64_ptr(e_xc), _f64_ptr(v_n), _f64_ptr(b_xc))
+    rc = lib.gdft_ncmag_vxc_grid(
+        ctypes.byref(c_cfg), ng, _f64_ptr(n_arr), _f64_ptr(m_arr), _f64_ptr(e_xc), _f64_ptr(v_n), _f64_ptr(b_xc)
+    )
     check_rc(rc, "gdft_ncmag_vxc_grid")
     return e_xc, v_n, b_xc
 
@@ -341,7 +385,7 @@ def ncmag_scf(
     c_res = ffi.gdft_ncmag_scf_res()
 
     rc = lib.gdft_ncmag_scf(
-        None,
+        _blas_ptr(),
         ctypes.byref(c_cfg),
         nk,
         n_orb,
@@ -454,7 +498,7 @@ def spin_spiral(
     m_out = np.empty(n_orb, dtype=np.float64)
 
     rc = lib.gdft_ncmag_spiral(
-        None,
+        _blas_ptr(),
         ctypes.byref(c_cfg),
         int(mode),
         nk,
@@ -549,7 +593,7 @@ def mae(
     c_mae = ctypes.c_double(0.0)
 
     rc = lib.gdft_ncmag_mae(
-        None,
+        _blas_ptr(),
         ctypes.byref(c_cfg),
         nk,
         n_orb,
@@ -628,7 +672,7 @@ def lkag(
     c_res = (ffi.gdft_ncmag_lkag_res * n_pairs)()
 
     rc = lib.gdft_ncmag_lkag(
-        None,
+        _blas_ptr(),
         ctypes.byref(c_cfg),
         nk,
         n_orb,

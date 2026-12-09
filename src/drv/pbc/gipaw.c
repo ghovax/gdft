@@ -4,6 +4,7 @@
 #include "gdft/gdft_gipaw.h"
 #include "../priv.h"
 #include "gdft_arena.h"
+#include "gdft_common.h"
 #include "gdft_fft.h"
 #include "gdft_linalg.h"
 #include "gdft_trc.h"
@@ -19,8 +20,6 @@ static const double _GIPAW_FOUR_PI = 12.56637061435917295385;
 static const double _GIPAW_TWO_OVER_SQRT_PI = 1.12837916709551257390;
 static const double _GIPAW_ALPHA_FS = 7.2973525693e-3;
 static const double _GIPAW_PPM = 1.0e6;
-static const double _GIPAW_BOHR_ANG = 0.529177210903;
-static const double _GIPAW_EPS = 1e-14;
 
 void gdft_gipaw_cfg_init(gdft_gipaw_cfg *cfg) {
     if (!cfg)
@@ -39,17 +38,21 @@ void gdft_gipaw_cfg_init(gdft_gipaw_cfg *cfg) {
     cfg->sigma_q = 0.0;
     cfg->deg_tol = GDFT_GIPAW_DEG_TOL;
     cfg->zero_tol = GDFT_GIPAW_ZERO_TOL;
+    cfg->eps = GDFT_GIPAW_EPS;
+    cfg->mic_tol = GDFT_GIPAW_MIC_TOL;
+    cfg->sinc_cut_lo = GDFT_GIPAW_SINC_CUT_LO;
+    cfg->sinc_cut_hi = GDFT_GIPAW_SINC_CUT_HI;
     cfg->nthreads = 1;
 }
 
 /* Reciprocal lattice B = 2*pi*(A^-1)^T; returns cell volume |det(A)|. */
-static double gipaw_recip_lat(const double a_lat[9], double b_lat[9]) {
+static double gipaw_recip_lat(const double a_lat[9], double eps, double b_lat[9]) {
     double c0[3], c1[3], c2[3];
     cross3(a_lat + 3, a_lat + 6, c0);
     cross3(a_lat + 6, a_lat + 0, c1);
     cross3(a_lat + 0, a_lat + 3, c2);
     const double det = dot3(a_lat + 0, c0);
-    if (fabs(det) < _GIPAW_EPS)
+    if (fabs(det) < eps)
         return 0.0;
     const double inv = _GIPAW_TWO_PI / det;
     for (int c = 0; c < 3; c++) {
@@ -61,10 +64,10 @@ static double gipaw_recip_lat(const double a_lat[9], double b_lat[9]) {
 }
 
 /* Maximum integer shell index along each lattice axis to cover sphere of radius r_cut. */
-static void gipaw_shell_bounds(const double lat[9], double r_cut, int nmax[3]) {
+static void gipaw_shell_bounds(const double lat[9], double r_cut, double eps, int nmax[3]) {
     double recip[9];
-    const double vol = gipaw_recip_lat(lat, recip);
-    if (vol < _GIPAW_EPS) {
+    const double vol = gipaw_recip_lat(lat, eps, recip);
+    if (vol < eps) {
         nmax[0] = nmax[1] = nmax[2] = 0;
         return;
     }
@@ -92,15 +95,15 @@ static void gipaw_sym_traceless(double t[9]) {
 
 /* Real-space Ewald ionic EFG contribution for all atoms. */
 static void gipaw_efg_real(const double a_lat[9], int natm, const double *xyz,
-    const double *z_ion, double alpha, double r_cut, int nth, double *v_ion) {
+    const double *z_ion, double alpha, double r_cut, double eps, int nth, double *v_ion) {
     int nmax[3];
-    gipaw_shell_bounds(a_lat, r_cut, nmax);
+    gipaw_shell_bounds(a_lat, r_cut, eps, nmax);
     const double r_cut2 = r_cut * r_cut;
     const double a2 = alpha * alpha;
     (void)nth;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && natm > 1)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int i = 0; i < natm; i++) {
         double acc[9] = { 0 };
@@ -118,7 +121,7 @@ static void gipaw_efg_real(const double a_lat[9], int natm, const double *xyz,
                         const double dy = ri[1] - (xyz[3 * j + 1] + tv[1]);
                         const double dz = ri[2] - (xyz[3 * j + 2] + tv[2]);
                         const double r2 = dx * dx + dy * dy + dz * dz;
-                        if (r2 < _GIPAW_EPS || r2 > r_cut2)
+                        if (r2 < eps || r2 > r_cut2)
                             continue;
                         const double r = sqrt(r2);
                         const double ar = alpha * r;
@@ -144,9 +147,9 @@ static void gipaw_efg_real(const double a_lat[9], int natm, const double *xyz,
 
 /* Reciprocal-space Ewald ionic EFG contribution for all atoms. */
 static void gipaw_efg_recip(const double b_lat[9], double vol, int natm,
-    const double *xyz, const double *z_ion, double alpha, double g_cut, double *v_ion) {
+    const double *xyz, const double *z_ion, double alpha, double g_cut, double eps, double *v_ion) {
     int nmax[3];
-    gipaw_shell_bounds(b_lat, g_cut, nmax);
+    gipaw_shell_bounds(b_lat, g_cut, eps, nmax);
     const double g_cut2 = g_cut * g_cut;
     const double inv_4a2 = 1.0 / (4.0 * alpha * alpha);
     const double pref = -_GIPAW_FOUR_PI / vol;
@@ -160,7 +163,7 @@ static void gipaw_efg_recip(const double b_lat[9], double vol, int natm,
                 for (int c = 0; c < 3; c++)
                     gv[c] = m0 * b_lat[c] + m1 * b_lat[3 + c] + m2 * b_lat[6 + c];
                 const double g2 = dot3(gv, gv);
-                if (g2 < _GIPAW_EPS || g2 > g_cut2)
+                if (g2 < eps || g2 > g_cut2)
                     continue;
                 const double fac = pref * exp(-g2 * inv_4a2) / g2;
                 double s_re = 0.0, s_im = 0.0;
@@ -186,7 +189,7 @@ static void gipaw_efg_recip(const double b_lat[9], double vol, int natm,
 
 /* Valence electronic EFG contribution from a 3D real-space density grid via gdft_fft3d. */
 static int gipaw_efg_val(const double b_lat[9], int natm, const double *xyz,
-    const int nfft[3], const double *rho_val, int nth, double *v_val) {
+    const int nfft[3], const double *rho_val, double eps, int nth, double *v_val) {
     const int64_t nx = nfft[0], ny = nfft[1], nz = nfft[2];
     if (nx < 1 || ny < 1 || nz < 1)
         return -1;
@@ -214,13 +217,13 @@ static int gipaw_efg_val(const double b_lat[9], int natm, const double *xyz,
                     continue;
                 const int64_t idx = (ix * ny + iy) * nz + iz;
                 const double nr = re[idx], ni = im[idx];
-                if (nr * nr + ni * ni < _GIPAW_EPS * _GIPAW_EPS)
+                if (nr * nr + ni * ni < eps * eps)
                     continue;
                 double gv[3];
                 for (int c = 0; c < 3; c++)
                     gv[c] = (double)gx * b_lat[c] + (double)gy * b_lat[3 + c] + (double)gz * b_lat[6 + c];
                 const double g2 = dot3(gv, gv);
-                if (g2 < _GIPAW_EPS)
+                if (g2 < eps)
                     continue;
                 const double fac = _GIPAW_FOUR_PI / g2;
                 double qg[9];
@@ -256,8 +259,8 @@ int gdft_gipaw_efg(const gdft_gipaw_cfg *cfg, const double a_lat[9], int natm,
         return -1;
 
     double b_lat[9];
-    const double vol = gipaw_recip_lat(a_lat, b_lat);
-    if (vol < _GIPAW_EPS)
+    const double vol = gipaw_recip_lat(a_lat, lc.eps, b_lat);
+    if (vol < lc.eps)
         return -1;
 
     const int nth = (lc.nthreads > 0) ? lc.nthreads : 1;
@@ -271,11 +274,11 @@ int gdft_gipaw_efg(const gdft_gipaw_cfg *cfg, const double a_lat[9], int natm,
 
     const double r_cut = lc.ewald_rmax / lc.ewald_alpha;
     const double g_cut = 2.0 * lc.ewald_alpha * lc.ewald_gmax;
-    gipaw_efg_real(a_lat, natm, xyz, z_ion, lc.ewald_alpha, r_cut, nth, v_ion);
-    gipaw_efg_recip(b_lat, vol, natm, xyz, z_ion, lc.ewald_alpha, g_cut, v_ion);
+    gipaw_efg_real(a_lat, natm, xyz, z_ion, lc.ewald_alpha, r_cut, lc.eps, nth, v_ion);
+    gipaw_efg_recip(b_lat, vol, natm, xyz, z_ion, lc.ewald_alpha, g_cut, lc.eps, v_ion);
 
     if (rho_val) {
-        if (!nfft || gipaw_efg_val(b_lat, natm, xyz, nfft, rho_val, nth, v_val) != 0) {
+        if (!nfft || gipaw_efg_val(b_lat, natm, xyz, nfft, rho_val, lc.eps, nth, v_val) != 0) {
             gdft_arena_free(mk);
             return -1;
         }
@@ -423,8 +426,8 @@ int gdft_gipaw_nmr(const gdft_gipaw_cfg *cfg, const double a_lat[9], int natm,
         gdft_gipaw_cfg_init(&lc);
 
     double b_lat[9];
-    const double vol = gipaw_recip_lat(a_lat, b_lat);
-    if (vol < _GIPAW_EPS)
+    const double vol = gipaw_recip_lat(a_lat, lc.eps, b_lat);
+    if (vol < lc.eps)
         return -1;
 
     const double a2 = _GIPAW_ALPHA_FS * _GIPAW_ALPHA_FS;
@@ -443,7 +446,7 @@ int gdft_gipaw_nmr(const gdft_gipaw_cfg *cfg, const double a_lat[9], int natm,
                 for (int m = 0; m < nb; m++) {
                     const double df = fk[n] - fk[m];
                     const double de = ek[m] - ek[n];
-                    if (fabs(df) < _GIPAW_EPS || fabs(de) < lc.deg_tol)
+                    if (fabs(df) < lc.eps || fabs(de) < lc.deg_tol)
                         continue;
                     const double wgt = pref * wk * df / (de * de);
                     for (int a = 0; a < 3; a++) {
@@ -471,7 +474,7 @@ int gdft_gipaw_nmr(const gdft_gipaw_cfg *cfg, const double a_lat[9], int natm,
     const int nth = (lc.nthreads > 0) ? lc.nthreads : 1;
     (void)nth;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && natm > 1)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int at = 0; at < natm; at++) {
         memset(&out[at], 0, sizeof(gdft_gipaw_nmr_atom));
@@ -500,7 +503,7 @@ int gdft_gipaw_nmr(const gdft_gipaw_cfg *cfg, const double a_lat[9], int natm,
                 for (int m = 0; m < nb; m++) {
                     const double df = fk[n] - fk[m];
                     const double de = ek[n] - ek[m];
-                    if (fabs(df) < _GIPAW_EPS || fabs(de) < lc.deg_tol)
+                    if (fabs(df) < lc.eps || fabs(de) < lc.deg_tol)
                         continue;
                     const double wgt = a2 * _GIPAW_PPM * wk * (df / de);
                     const size_t p_nm = (size_t)n * (size_t)nb + (size_t)m;
@@ -564,13 +567,13 @@ static void gipaw_job_lat(const gdft_job *job, double a_lat[9]) {
 /* Inversion-symmetric minimum-image displacement dr = mic(pos - ref) under lattice a_lat / b_lat.
  * Half-lattice zone-boundary coordinates (|frac| = 0.5) have equal +0.5 and -0.5 images and average to 0. */
 static void gipaw_mic(const double a_lat[9], const double b_lat[9],
-    const double pos[3], const double ref[3], double dr[3]) {
+    const double pos[3], const double ref[3], double mic_tol, double dr[3]) {
     const double d[3] = { pos[0] - ref[0], pos[1] - ref[1], pos[2] - ref[2] };
     double frac[3];
     for (int k = 0; k < 3; k++) {
         double f = dot3(b_lat + 3 * k, d) / _GIPAW_TWO_PI;
         f -= round(f);
-        if (fabs(fabs(f) - 0.5) < 1e-9)
+        if (fabs(fabs(f) - 0.5) < mic_tol)
             f = 0.0;
         frac[k] = f;
     }
@@ -578,18 +581,62 @@ static void gipaw_mic(const double a_lat[9], const double b_lat[9],
         dr[c] = frac[0] * a_lat[c] + frac[1] * a_lat[3 + c] + frac[2] * a_lat[6 + c];
 }
 
+/* Complex matrix multiply C = opA(A) * opB(B) for n x n interleaved arrays via BLAS dgemm.
+ * op_a/op_b: 0 = none, 1 = conjugate transpose. */
+static int gipaw_zgemm(const gdft_blas *bl, int n, int op_a, int op_b,
+    const double *a, const double *b, double *c) {
+    if (!bl || !bl->dgemm)
+        return -1;
+    const size_t nn = (size_t)n * (size_t)n;
+    const gdft_mark mk = gdft_arena_mark();
+    double *ar = gdft_take(nn * sizeof(double));
+    double *ai = gdft_take(nn * sizeof(double));
+    double *br = gdft_take(nn * sizeof(double));
+    double *bi = gdft_take(nn * sizeof(double));
+    double *cr = gdft_take(nn * sizeof(double));
+    double *ci = gdft_take(nn * sizeof(double));
+    if (!ar || !ai || !br || !bi || !cr || !ci) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            const size_t dst = (size_t)i * (size_t)n + (size_t)j;
+            const size_t ia = op_a ? ((size_t)j * (size_t)n + (size_t)i) : dst;
+            const size_t ib = op_b ? ((size_t)j * (size_t)n + (size_t)i) : dst;
+            ar[dst] = a[2 * ia];
+            ai[dst] = op_a ? -a[2 * ia + 1] : a[2 * ia + 1];
+            br[dst] = b[2 * ib];
+            bi[dst] = op_b ? -b[2 * ib + 1] : b[2 * ib + 1];
+        }
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, ar, n, br, n, 0.0, cr, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -1.0, ai, n, bi, n, 1.0, cr, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, ar, n, bi, n, 0.0, ci, n);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, ai, n, br, n, 1.0, ci, n);
+    for (size_t p = 0; p < nn; p++) {
+        c[2 * p] = cr[p];
+        c[2 * p + 1] = ci[p];
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
 /* Solve complex generalized eigenproblem F C = S C diag(e) via Lowdin S^{-1/2} and gdft_zheev_z. */
 static int gipaw_zgeev(const gdft_blas *bl, int n, const double *F_z, const double *S_z,
-    double *eig, double *C_z) {
+    double zero_tol, double *eig, double *C_z) {
+    if (!bl || !bl->dgemm)
+        return -1;
     const size_t nn = (size_t)n * (size_t)n;
     const gdft_mark mk = gdft_arena_mark();
     double *sw = gdft_take((size_t)n * sizeof(double));
     double *su = gdft_take(2 * nn * sizeof(double));
+    double *us = gdft_take(2 * nn * sizeof(double));
     double *X = gdft_take(2 * nn * sizeof(double));
     double *T = gdft_take(2 * nn * sizeof(double));
     double *Fp = gdft_take(2 * nn * sizeof(double));
     double *Cp = gdft_take(2 * nn * sizeof(double));
-    if (!sw || !su || !X || !T || !Fp || !Cp) {
+    if (!sw || !su || !us || !X || !T || !Fp || !Cp) {
         gdft_arena_free(mk);
         return -1;
     }
@@ -598,70 +645,20 @@ static int gipaw_zgeev(const gdft_blas *bl, int n, const double *F_z, const doub
         return -1;
     }
     for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            double sr = 0.0, si = 0.0;
-            for (int k = 0; k < n; k++) {
-                if (sw[k] < 1e-12)
-                    continue;
-                const double invs = 1.0 / sqrt(sw[k]);
-                const size_t pi = (size_t)i * (size_t)n + (size_t)k;
-                const size_t pj = (size_t)j * (size_t)n + (size_t)k;
-                const double ar = su[2 * pi], ai = su[2 * pi + 1];
-                const double br = su[2 * pj], bi = -su[2 * pj + 1];
-                sr += invs * (ar * br - ai * bi);
-                si += invs * (ar * bi + ai * br);
-            }
-            const size_t p = (size_t)i * (size_t)n + (size_t)j;
-            X[2 * p] = sr;
-            X[2 * p + 1] = si;
+        for (int k = 0; k < n; k++) {
+            const size_t p = (size_t)i * (size_t)n + (size_t)k;
+            const double invs = (sw[k] >= zero_tol) ? (1.0 / sqrt(sw[k])) : 0.0;
+            us[2 * p] = su[2 * p] * invs;
+            us[2 * p + 1] = su[2 * p + 1] * invs;
         }
     }
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            double sr = 0.0, si = 0.0;
-            for (int k = 0; k < n; k++) {
-                const size_t pa = (size_t)i * (size_t)n + (size_t)k;
-                const size_t pb = (size_t)k * (size_t)n + (size_t)j;
-                sr += F_z[2 * pa] * X[2 * pb] - F_z[2 * pa + 1] * X[2 * pb + 1];
-                si += F_z[2 * pa] * X[2 * pb + 1] + F_z[2 * pa + 1] * X[2 * pb];
-            }
-            const size_t p = (size_t)i * (size_t)n + (size_t)j;
-            T[2 * p] = sr;
-            T[2 * p + 1] = si;
-        }
-    }
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            double sr = 0.0, si = 0.0;
-            for (int k = 0; k < n; k++) {
-                const size_t pa = (size_t)k * (size_t)n + (size_t)i;
-                const size_t pb = (size_t)k * (size_t)n + (size_t)j;
-                const double ar = X[2 * pa], ai = -X[2 * pa + 1];
-                sr += ar * T[2 * pb] - ai * T[2 * pb + 1];
-                si += ar * T[2 * pb + 1] + ai * T[2 * pb];
-            }
-            const size_t p = (size_t)i * (size_t)n + (size_t)j;
-            Fp[2 * p] = sr;
-            Fp[2 * p + 1] = si;
-        }
-    }
-    if (gdft_zheev_z(bl, n, Fp, eig, Cp, 1) != 0) {
+    if (gipaw_zgemm(bl, n, 0, 1, us, su, X) != 0
+        || gipaw_zgemm(bl, n, 0, 0, F_z, X, T) != 0
+        || gipaw_zgemm(bl, n, 1, 0, X, T, Fp) != 0
+        || gdft_zheev_z(bl, n, Fp, eig, Cp, 1) != 0
+        || gipaw_zgemm(bl, n, 0, 0, X, Cp, C_z) != 0) {
         gdft_arena_free(mk);
         return -1;
-    }
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            double sr = 0.0, si = 0.0;
-            for (int k = 0; k < n; k++) {
-                const size_t pa = (size_t)i * (size_t)n + (size_t)k;
-                const size_t pb = (size_t)k * (size_t)n + (size_t)j;
-                sr += X[2 * pa] * Cp[2 * pb] - X[2 * pa + 1] * Cp[2 * pb + 1];
-                si += X[2 * pa] * Cp[2 * pb + 1] + X[2 * pa + 1] * Cp[2 * pb];
-            }
-            const size_t p = (size_t)i * (size_t)n + (size_t)j;
-            C_z[2 * p] = sr;
-            C_z[2 * p + 1] = si;
-        }
     }
     gdft_arena_free(mk);
     return 0;
@@ -891,7 +888,7 @@ int gdft_gipaw_nmr_pbc(const gdft_job *job, const gdft_gipaw_cfg *cfg,
 
     double a_lat[9], b_lat[9];
     gipaw_job_lat(job, a_lat);
-    gipaw_recip_lat(a_lat, b_lat);
+    gipaw_recip_lat(a_lat, lc.eps, b_lat);
 
     const int nk_tot = nk[0] * nk[1] * nk[2];
     const size_t nn = (size_t)n * (size_t)n;
@@ -918,7 +915,7 @@ int gdft_gipaw_nmr_pbc(const gdft_job *job, const gdft_gipaw_cfg *cfg,
         const double r_core2 = 0.25;
         for (int mu = 0; mu < n; mu++) {
             double dr[3];
-            gipaw_mic(a_lat, b_lat, ao_ctr + 3 * mu, job->xyz + 3 * at, dr);
+            gipaw_mic(a_lat, b_lat, ao_ctr + 3 * mu, job->xyz + 3 * at, lc.mic_tol, dr);
             const double d2 = dot3(dr, dr) + r_core2;
             const double inv_d3 = 1.0 / (d2 * sqrt(d2));
             for (int c = 0; c < 3; c++)
@@ -967,7 +964,7 @@ int gdft_gipaw_nmr_pbc(const gdft_job *job, const gdft_gipaw_cfg *cfg,
                         }
                     }
                 }
-                if (gipaw_zgeev(job->bl, n, Fk, Sk, eig + (size_t)ik * (size_t)n, Ck) != 0) {
+                if (gipaw_zgeev(job->bl, n, Fk, Sk, lc.zero_tol, eig + (size_t)ik * (size_t)n, Ck) != 0) {
                     gdft_arena_free(mk);
                     return -1;
                 }
@@ -1058,7 +1055,7 @@ int gdft_gipaw_eels(const gdft_gipaw_cfg *cfg, double volume, const double q_vec
         return -1;
 
     const double q2 = dot3(q_vec, q_vec);
-    if (q2 < _GIPAW_EPS)
+    if (q2 < lc.eps)
         return -1;
     const double q_norm = sqrt(q2);
     const double vq = _GIPAW_FOUR_PI / q2;
@@ -1070,7 +1067,7 @@ int gdft_gipaw_eels(const gdft_gipaw_cfg *cfg, double volume, const double q_vec
     (void)nth;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_omega > 8)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int iw = 0; iw < n_omega; iw++) {
         const double w = omega[iw];
@@ -1085,12 +1082,12 @@ int gdft_gipaw_eels(const gdft_gipaw_cfg *cfg, double volume, const double q_vec
             for (int n = 0; n < nb; n++) {
                 for (int m = 0; m < nb; m++) {
                     const double df = fk[n] - fkq[m];
-                    if (fabs(df) < _GIPAW_EPS)
+                    if (fabs(df) < lc.eps)
                         continue;
                     const size_t p = (size_t)n * (size_t)nb + (size_t)m;
                     const double mr = mk[2 * p], mi = mk[2 * p + 1];
                     const double m2 = mr * mr + mi * mi;
-                    if (m2 < _GIPAW_EPS * _GIPAW_EPS)
+                    if (m2 < lc.eps * lc.eps)
                         continue;
                     const double dw = w + (ek[n] - ekq[m]);
                     const double denom = dw * dw + eta2;
@@ -1107,7 +1104,7 @@ int gdft_gipaw_eels(const gdft_gipaw_cfg *cfg, double volume, const double q_vec
         eps_z[2 * iw] = er;
         eps_z[2 * iw + 1] = ei;
         const double e2 = er * er + ei * ei;
-        const double lv = (e2 > _GIPAW_EPS * _GIPAW_EPS) ? (ei / e2) : 0.0;
+        const double lv = (e2 > lc.eps * lc.eps) ? (ei / e2) : 0.0;
         loss[iw] = (lv > 0.0) ? lv : 0.0;
     }
 
@@ -1176,7 +1173,7 @@ int gdft_gipaw_eels_lindhard(const gdft_gipaw_cfg *cfg, double n_elec_dens, doub
         eps_z[2 * iw] = er;
         eps_z[2 * iw + 1] = ei;
         const double e2 = er * er + ei * ei;
-        const double lv = (e2 > _GIPAW_EPS * _GIPAW_EPS) ? (ei / e2) : 0.0;
+        const double lv = (e2 > lc.eps * lc.eps) ? (ei / e2) : 0.0;
         loss[iw] = (lv > 0.0) ? lv : 0.0;
     }
 
@@ -1225,7 +1222,7 @@ double gdft_gipaw_xray_ff(int z, double q_bohr) {
     if (z <= 0)
         return 0.0;
     const double q = (q_bohr > 0.0) ? q_bohr : 0.0;
-    const double s = q / (_GIPAW_FOUR_PI * _GIPAW_BOHR_ANG);
+    const double s = q / (_GIPAW_FOUR_PI * (GDFT_BOHR_M * 1e10));
     const double s2 = s * s;
     const size_t n_tbl = sizeof(_GIPAW_CM_TBL) / sizeof(_GIPAW_CM_TBL[0]);
     for (size_t i = 0; i < n_tbl; i++) {
@@ -1286,8 +1283,8 @@ int gdft_gipaw_scat(const gdft_gipaw_cfg *cfg, int mode, const double a_lat[9],
     int nmax[3] = { 0, 0, 0 };
     if (is_pbc) {
         double b_lat[9];
-        vol = gipaw_recip_lat(a_lat, b_lat);
-        if (vol < _GIPAW_EPS)
+        vol = gipaw_recip_lat(a_lat, lc.eps, b_lat);
+        if (vol < lc.eps)
             return -1;
         rho0 = (double)natm / vol;
         double r_max_g = 0.0;
@@ -1295,7 +1292,7 @@ int gdft_gipaw_scat(const gdft_gipaw_cfg *cfg, int mode, const double a_lat[9],
             if (r_grid[ir] > r_max_g)
                 r_max_g = r_grid[ir];
         r_cut = r_max_g + 4.0;
-        gipaw_shell_bounds(a_lat, r_cut, nmax);
+        gipaw_shell_bounds(a_lat, r_cut, lc.eps, nmax);
     }
 
     const gdft_mark mk = gdft_arena_mark();
@@ -1336,7 +1333,7 @@ int gdft_gipaw_scat(const gdft_gipaw_cfg *cfg, int mode, const double a_lat[9],
                         const double dy = xyz[3 * i + 1] - (xyz[3 * j + 1] + tv[1]);
                         const double dz = xyz[3 * i + 2] - (xyz[3 * j + 2] + tv[2]);
                         const double r2 = dx * dx + dy * dy + dz * dz;
-                        if (r2 < _GIPAW_EPS || (is_pbc && r2 > r_cut2))
+                        if (r2 < lc.eps || (is_pbc && r2 > r_cut2))
                             continue;
                         npair++;
                     }
@@ -1369,7 +1366,7 @@ int gdft_gipaw_scat(const gdft_gipaw_cfg *cfg, int mode, const double a_lat[9],
                         const double dy = xyz[3 * i + 1] - (xyz[3 * j + 1] + tv[1]);
                         const double dz = xyz[3 * i + 2] - (xyz[3 * j + 2] + tv[2]);
                         const double r2 = dx * dx + dy * dy + dz * dz;
-                        if (r2 < _GIPAW_EPS || (is_pbc && r2 > r_cut2))
+                        if (r2 < lc.eps || (is_pbc && r2 > r_cut2))
                             continue;
                         pair_r[pidx] = sqrt(r2);
                         pair_i[pidx] = i;
@@ -1386,28 +1383,28 @@ int gdft_gipaw_scat(const gdft_gipaw_cfg *cfg, int mode, const double a_lat[9],
     (void)nth;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_q > 16)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int iq = 0; iq < n_q; iq++) {
         const double q = q_grid[iq];
         const double dw = (sig2 > 0.0) ? exp(-sig2 * q * q) : 1.0;
         const double *wi = w_q + (size_t)iq * (size_t)natm;
         const double denom = (double)natm * w_avg[iq] * w_avg[iq];
-        if (fabs(denom) < _GIPAW_EPS) {
+        if (fabs(denom) < lc.eps) {
             s_q[iq] = 1.0;
             continue;
         }
         double acc = 0.0;
         for (size_t p = 0; p < npair; p++) {
             const double qr = q * pair_r[p];
-            const double sinc = (qr > 1e-8) ? (sin(qr) / qr) : (1.0 - qr * qr / 6.0);
+            const double sinc = (qr > lc.sinc_cut_lo) ? (sin(qr) / qr) : (1.0 - qr * qr / 6.0);
             acc += wi[pair_i[p]] * wi[pair_j[p]] * sinc;
         }
         double s_minus_1 = (acc * dw) / denom;
         if (is_pbc) {
             const double qr = q * r_cut;
             double base = 0.0;
-            if (qr > 1e-4) {
+            if (qr > lc.sinc_cut_hi) {
                 base = _GIPAW_FOUR_PI * rho0 * (qr * cos(qr) - sin(qr)) / (q * q * q);
             } else {
                 base = -(_GIPAW_FOUR_PI / 3.0) * rho0 * r_cut * r_cut * r_cut * (1.0 - 0.1 * qr * qr);
@@ -1420,7 +1417,7 @@ int gdft_gipaw_scat(const gdft_gipaw_cfg *cfg, int mode, const double a_lat[9],
     /* Sine Fourier transform G(r) = (2 / pi) * int_0^{Q_max} Q * [S(Q) - 1] * sin(Q * r) dQ. */
     const double pref = 2.0 / _GIPAW_PI;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_r > 16)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int ir = 0; ir < n_r; ir++) {
         const double r = r_grid[ir];

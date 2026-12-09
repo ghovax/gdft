@@ -1482,6 +1482,10 @@ gdft_gipaw_cfg._fields_ = [
     ("sigma_q", ctypes.c_double),
     ("deg_tol", ctypes.c_double),
     ("zero_tol", ctypes.c_double),
+    ("eps", ctypes.c_double),
+    ("mic_tol", ctypes.c_double),
+    ("sinc_cut_lo", ctypes.c_double),
+    ("sinc_cut_hi", ctypes.c_double),
     ("nthreads", ctypes.c_int),
 ]
 gdft_gipaw_eels_res._fields_ = [
@@ -2192,6 +2196,14 @@ gdft_ncmag_cfg._fields_ = [
     ("diis_space", ctypes.c_int),
     ("diis_reg", ctypes.c_double),
     ("n_matsubara", ctypes.c_int),
+    ("eps", ctypes.c_double),
+    ("s_min", ctypes.c_double),
+    ("mu_tol", ctypes.c_double),
+    ("mu_maxit", ctypes.c_int),
+    ("fd_clip", ctypes.c_double),
+    ("gl_tol", ctypes.c_double),
+    ("gl_maxit", ctypes.c_int),
+    ("m_norm_cut", ctypes.c_double),
     ("nthreads", ctypes.c_int),
 ]
 gdft_ncmag_lkag_res._fields_ = [
@@ -2220,6 +2232,10 @@ gdft_negf_cfg._fields_ = [
     ("n_quad", ctypes.c_int),
     ("fermi_cut", ctypes.c_double),
     ("spin_deg", ctypes.c_double),
+    ("gl_tol", ctypes.c_double),
+    ("gl_max_iter", ctypes.c_int),
+    ("bose_taylor", ctypes.c_double),
+    ("exp_clamp", ctypes.c_double),
     ("nthreads", ctypes.c_int),
 ]
 gdft_neo_cfg._fields_ = [
@@ -5861,7 +5877,7 @@ def _bind():
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_ncmag_vxc_grid"):
         fn = getattr(LIB_GDFT, "gdft_ncmag_vxc_grid")
         fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+        fn.argtypes = [ctypes.POINTER(gdft_ncmag_cfg), ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_near_field"):
         fn = getattr(LIB_GDFT, "gdft_near_field")
         fn.restype = None

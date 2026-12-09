@@ -40,6 +40,18 @@ extern "C" {
 /** @brief Default spin degeneracy factor g_s (2.0 for spin-degenerate transport). */
 #define GDFT_NEGF_SPIN_DEG 2.0
 
+/** @brief Default Newton root tolerance for Gauss-Legendre I-V quadrature nodes. */
+#define GDFT_NEGF_GL_TOL 1e-15
+
+/** @brief Default maximum Newton iterations for Gauss-Legendre I-V quadrature nodes. */
+#define GDFT_NEGF_GL_MAX_ITER 64
+
+/** @brief Default small-argument Taylor cutoff for LOE Bose derivative h(u) = u / (exp(u) - 1). */
+#define GDFT_NEGF_BOSE_TAYLOR 1e-4
+
+/** @brief Default dimensionless exponential clamping threshold for Fermi-Dirac and Bose functions. */
+#define GDFT_NEGF_EXP_CLAMP 64.0
+
 /** @brief Semi-infinite lead propagation direction relative to inter-layer hopping H1. */
 typedef enum {
     GDFT_NEGF_LEAD_RIGHT = 0, /**< Lead extends along +H1 (surface layer 0 couples to layer +1 via H1, S1). */
@@ -59,8 +71,12 @@ typedef struct {
     double temp_k;    /**< Electronic temperature in Kelvin for Fermi-Dirac smearing (default 300.0). */
     int n_quad;       /**< Number of Gauss-Legendre quadrature nodes for I-V integration (default 64). */
     double fermi_cut; /**< Fermi-Dirac tail cutoff in units of k_B T_e (default 32.0). */
-    double spin_deg;  /**< Spin degeneracy factor g_s (default 2.0). */
-    int nthreads;     /**< OpenMP thread count (<= 0 uses 1; default 1). */
+    double spin_deg;   /**< Spin degeneracy factor g_s (default 2.0). */
+    double gl_tol;     /**< Newton root tolerance for Gauss-Legendre I-V quadrature (default 1e-15). */
+    int gl_max_iter;   /**< Maximum Newton iterations for Gauss-Legendre quadrature (default 64). */
+    double bose_taylor;/**< Small-argument Taylor cutoff for LOE Bose derivatives (default 1e-4). */
+    double exp_clamp;  /**< Exponential overflow clamp for Fermi-Dirac and Bose factors (default 64.0). */
+    int nthreads;      /**< OpenMP thread count (<= 0 uses 1; default 1). */
 } gdft_negf_cfg;
 
 /**

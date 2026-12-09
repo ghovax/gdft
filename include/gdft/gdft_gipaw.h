@@ -55,8 +55,20 @@ extern "C" {
 /** @brief Default energy degeneracy tolerance in Hartree for response denominators. */
 #define GDFT_GIPAW_DEG_TOL 1e-10
 
-/** @brief Default numerical zero threshold for traceless and isotropy checks. */
+/** @brief Default numerical zero threshold for traceless, overlap, and isotropy checks. */
 #define GDFT_GIPAW_ZERO_TOL 1e-12
+
+/** @brief Default numerical zero guard for cell volumes, distances, and response weights. */
+#define GDFT_GIPAW_EPS 1e-14
+
+/** @brief Default fractional-coordinate zone-boundary tolerance for minimum-image convention. */
+#define GDFT_GIPAW_MIC_TOL 1e-9
+
+/** @brief Default small-argument Taylor cutoff for sin(qr)/(qr) in scattering S(Q). */
+#define GDFT_GIPAW_SINC_CUT_LO 1e-8
+
+/** @brief Default small-argument Taylor cutoff for spherical Bessel term in periodic S(Q). */
+#define GDFT_GIPAW_SINC_CUT_HI 1e-4
 
 /** @brief Radiation mode for scattering structure factor S(Q) and PDF G(r). */
 typedef enum {
@@ -83,7 +95,11 @@ typedef struct {
     double r_max;       /**< Maximum pair distribution radius r in bohr (default 16.0). */
     double sigma_q;     /**< Optional Gaussian thermal damping width in bohr for S(Q) (default 0.0). */
     double deg_tol;     /**< Energy denominator degeneracy cutoff in Hartree (default 1e-10). */
-    double zero_tol;    /**< Numerical zero guard for anisotropy and asymmetry ratios (default 1e-12). */
+    double zero_tol;    /**< Numerical zero guard for overlap, anisotropy, and asymmetry ratios (default 1e-12). */
+    double eps;         /**< Numerical zero guard for cell volumes, distances, and denominators (default 1e-14). */
+    double mic_tol;     /**< Fractional zone-boundary tolerance for minimum-image convention (default 1e-9). */
+    double sinc_cut_lo; /**< Small-argument Taylor cutoff for sin(qr)/(qr) in S(Q) (default 1e-8). */
+    double sinc_cut_hi; /**< Small-argument Taylor cutoff for spherical Bessel term in S(Q) (default 1e-4). */
     int nthreads;       /**< OpenMP thread count (<= 0 uses 1; default 1). */
 } gdft_gipaw_cfg;
 

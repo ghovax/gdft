@@ -114,7 +114,11 @@ class GipawConfig:
         r_max: Default maximum pair distribution radius r in bohr (default ``16.0``).
         sigma_q: Optional Gaussian thermal damping width in bohr for ``S(Q)`` (default ``0.0``).
         deg_tol: Energy denominator degeneracy cutoff in Hartree (default ``1e-10``).
-        zero_tol: Numerical zero guard for traceless and isotropy ratios (default ``1e-12``).
+        zero_tol: Numerical zero guard for overlap, traceless, and isotropy ratios (default ``1e-12``).
+        eps: Numerical zero guard for cell volumes, distances, and denominators (default ``1e-14``).
+        mic_tol: Fractional zone-boundary tolerance for minimum-image convention (default ``1e-9``).
+        sinc_cut_lo: Small-argument Taylor cutoff for ``sin(qr)/(qr)`` in ``S(Q)`` (default ``1e-8``).
+        sinc_cut_hi: Small-argument Taylor cutoff for spherical Bessel term in ``S(Q)`` (default ``1e-4``).
         nthreads: OpenMP thread count (default ``1``).
     """
 
@@ -132,6 +136,10 @@ class GipawConfig:
     sigma_q: float = 0.0
     deg_tol: float = 1e-10
     zero_tol: float = 1e-12
+    eps: float = 1e-14
+    mic_tol: float = 1e-9
+    sinc_cut_lo: float = 1e-8
+    sinc_cut_hi: float = 1e-4
     nthreads: int = 1
 
     def as_c(self) -> ffi.gdft_gipaw_cfg:
@@ -157,6 +165,10 @@ class GipawConfig:
         c_cfg.sigma_q = float(self.sigma_q)
         c_cfg.deg_tol = float(self.deg_tol)
         c_cfg.zero_tol = float(self.zero_tol)
+        c_cfg.eps = float(self.eps)
+        c_cfg.mic_tol = float(self.mic_tol)
+        c_cfg.sinc_cut_lo = float(self.sinc_cut_lo)
+        c_cfg.sinc_cut_hi = float(self.sinc_cut_hi)
         c_cfg.nthreads = int(self.nthreads)
         return c_cfg
 
