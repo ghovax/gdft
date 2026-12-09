@@ -90,7 +90,6 @@ int gdft_cd_enrich(const void *blas, int64_t n, int64_t nfit, const double *dfb,
 
 /** @brief Runtime configuration for streaming Direct-RI-J and MARIJ far-field screening. */
 typedef struct {
-    uint64_t cache_bytes; /**< Sparse near-field auxiliary-shell cache budget in bytes (default 128 MiB, 128ULL << 20). */
     double qqr_ext_fac; /**< Gaussian extent multiplier for QQR pair and auxiliary bounds (default 2.0). */
     double dtol_fac; /**< Density-screened QQR threshold factor relative to integral tol (default 1e-1). */
     double marij_cell_h; /**< MARIJ spatial cell edge length in bohr (default 2.0). */

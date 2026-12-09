@@ -477,7 +477,6 @@ class gdft_ddcosmo_t(ctypes.Structure): pass
 class gdft_ddh_opt(ctypes.Structure): pass
 class gdft_ddh_param(ctypes.Structure): pass
 class gdft_ddh_res(ctypes.Structure): pass
-class gdft_df_ex_cfg(ctypes.Structure): pass
 class gdft_diag(ctypes.Structure): pass
 class gdft_dlpack_view(ctypes.Structure): pass
 class gdft_dmet_res(ctypes.Structure): pass
@@ -1261,11 +1260,6 @@ gdft_ddh_res._fields_ = [
     ("converged", ctypes.c_int),
     ("eps_atm", (ctypes.c_double * 512)),
 ]
-gdft_df_ex_cfg._fields_ = [
-    ("kblk", ctypes.c_int64),
-    ("tile", ctypes.c_int64),
-    ("panel_bytes", ctypes.c_size_t),
-]
 gdft_diag._fields_ = [
     ("code", ctypes.c_int),
     ("field", (ctypes.c_char * 64)),
@@ -1998,16 +1992,12 @@ gdft_job._fields_ = [
     ("cas_maxit", ctypes.c_int),
     ("scan_maxit", ctypes.c_int),
     ("scan_gtol", ctypes.c_double),
-    ("mem_budget_bytes", ctypes.c_uint64),
-    ("xc_cache_bytes", ctypes.c_uint64),
-    ("mp2_batch_bytes", ctypes.c_uint64),
     ("scf_grid_grad_min", ctypes.c_double),
     ("scf_grid_grad_rel", ctypes.c_double),
     ("scf_grid_de_min", ctypes.c_double),
     ("scf_grid_de_rel", ctypes.c_double),
     ("scf_grid_fine_reserve", ctypes.c_int),
     ("scf_grid_diis_keep", ctypes.c_int),
-    ("scf_df_chunk", ctypes.c_int),
     ("scf_inc_k_reset", ctypes.c_double),
     ("scf_inc_k_dd_min", ctypes.c_double),
     ("scf_cosx_inc_min_tol", ctypes.c_double),
@@ -2020,24 +2010,6 @@ gdft_job._fields_ = [
     ("grid_coarse_rad_x", ctypes.c_int),
     ("grid_coarse_nang", ctypes.c_int),
     ("grid_coarse_unpruned", ctypes.c_int),
-    ("df_ex_kblk", ctypes.c_int),
-    ("df_ex_tile", ctypes.c_int),
-    ("df_ex_panel_bytes", ctypes.c_uint64),
-    ("cc_ab_blk", ctypes.c_int),
-    ("cc_pblk", ctypes.c_int),
-    ("cc_bblk_t", ctypes.c_int),
-    ("cc_r2_ab_blk", ctypes.c_int),
-    ("cc_triples_nc_blk", ctypes.c_int),
-    ("cc_triples_o3_cap", ctypes.c_int),
-    ("df_cache_slots", ctypes.c_int),
-    ("df_cache_budget", ctypes.c_uint64),
-    ("df_cache_max_entry", ctypes.c_uint64),
-    ("df_pack_incore_bytes", ctypes.c_uint64),
-    ("df_bpq_tile_bytes", ctypes.c_uint64),
-    ("df_bpq_tile_max", ctypes.c_int),
-    ("mp2_occ_tile_bytes", ctypes.c_uint64),
-    ("mp2_occ_tile_max", ctypes.c_int),
-    ("stream_cache_bytes", ctypes.c_uint64),
     ("stream_qqr_ext_fac", ctypes.c_double),
     ("stream_dtol_fac", ctypes.c_double),
     ("marij_cell_h", ctypes.c_double),
@@ -3106,7 +3078,6 @@ gdft_state._fields_ = [
     ("cont", (gdft_excont * 50)),
 ]
 gdft_stream_cfg._fields_ = [
-    ("cache_bytes", ctypes.c_uint64),
     ("qqr_ext_fac", ctypes.c_double),
     ("dtol_fac", ctypes.c_double),
     ("marij_cell_h", ctypes.c_double),
@@ -4811,11 +4782,7 @@ def _bind():
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_df_ex_pair"):
         fn = getattr(LIB_GDFT, "gdft_df_ex_pair")
         fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.POINTER(gdft_df_ex_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
-    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_df_ex_tiled"):
-        fn = getattr(LIB_GDFT, "gdft_df_ex_tiled")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.POINTER(gdft_df_ex_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_double)]
+        fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_df_facs"):
         fn = getattr(LIB_GDFT, "gdft_df_facs")
         fn.restype = None

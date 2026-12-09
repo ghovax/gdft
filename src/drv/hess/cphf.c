@@ -581,7 +581,7 @@ static int solve_krylov(cphf_t *c, int64_t cnt, const double *rhs, double *sol, 
     const int64_t dim = c->dim;
     if (!dim || !cnt)
         return 0;
-    const double krylov_bytes = (double)(c->job && c->job->mem_budget_bytes > 0 ? c->job->mem_budget_bytes : KRYLOV_BYTES);
+    const double krylov_bytes = (double)KRYLOV_BYTES;
     int64_t cap = (int64_t)(krylov_bytes / (8.0 * (double)(dim + 1)));
     if (cap < 2 * cnt)
         cap = 2 * cnt;

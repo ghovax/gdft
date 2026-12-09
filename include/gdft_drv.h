@@ -367,16 +367,12 @@ typedef struct {
     int cas_maxit; /**< CASSCF macro-iteration cap (default 64). */
     int scan_maxit; /**< Relaxed scan BFGS step cap per point (default 32). */
     double scan_gtol; /**< Relaxed scan projected gradient tolerance in Hartree/bohr (default 1e-4). */
-    uint64_t mem_budget_bytes; /**< Global solver memory budget in bytes (default 1 GiB, 1024ULL << 20). */
-    uint64_t xc_cache_bytes; /**< XC grid AO-value cache budget in bytes (default 512 MiB, 512ULL << 20). */
-    uint64_t mp2_batch_bytes; /**< MP2/correlated integral batching budget in bytes (default 256 MiB, 256ULL << 20). */
     double scf_grid_grad_min; /**< Minimum gradient threshold for coarse-to-fine grid promotion (default 1e-5). */
     double scf_grid_grad_rel; /**< Relative gradient multiplier on scf_err for coarse-to-fine grid promotion (default 1e2). */
     double scf_grid_de_min; /**< Minimum energy-change threshold in Hartree for coarse-to-fine grid promotion (default 1e-6). */
     double scf_grid_de_rel; /**< Relative energy-change multiplier on scf_e_tol for coarse-to-fine grid promotion (default 1e4). */
     int scf_grid_fine_reserve; /**< Minimum SCF iterations reserved for the fine grid (default 16). */
     int scf_grid_diis_keep; /**< Maximum DIIS history vectors retained across coarse-to-fine grid promotion (default 8). */
-    int scf_df_chunk; /**< Auxiliary-basis chunk size for DF exact-exchange contractions (default 32). */
     double scf_inc_k_reset; /**< Incremental COSX-K density-norm ratio triggering a full K rebuild (default 1e-3). */
     double scf_inc_k_dd_min; /**< Minimum incremental density norm for COSX-K update (default 1e-14). */
     double scf_cosx_inc_min_tol; /**< Minimum screening tolerance for incremental COSX-K steps (default 1e-12). */
@@ -389,24 +385,6 @@ typedef struct {
     int grid_coarse_rad_x; /**< Coarse two-grid radial shell count for heavy atoms (default 32). */
     int grid_coarse_nang; /**< Coarse two-grid Lebedev angular order: 50, 74, 110, 194, 302, or 590 (default 110). */
     int grid_coarse_unpruned; /**< Coarse two-grid pruning mode: 0 Bragg-Slater pruned, nonzero unpruned (default 0). */
-    int df_ex_kblk; /**< Occupied-orbital block size for localized DF exact-exchange screening (default 16). */
-    int df_ex_tile; /**< Cache-blocking tile size for DF exact-exchange transpose and symmetrization (default 32). */
-    uint64_t df_ex_panel_bytes; /**< Target per-thread panel byte budget for DF exact-exchange chunks (default 256 KiB, 256ULL << 10). */
-    int cc_ab_blk; /**< Virtual-index block size for CCSD intermediate contractions (default 16). */
-    int cc_pblk; /**< Virtual-pair panel block size for CCSD vvvv ladder contractions (default 512). */
-    int cc_bblk_t; /**< Virtual-index tile size for CCSD vvvv ladder sub-blocks (default 32). */
-    int cc_r2_ab_blk; /**< Virtual-index block size for CCSD R2 residual contractions (default 32). */
-    int cc_triples_nc_blk; /**< Virtual-index tile size for CCSD(T) non-iterative triples (default 8). */
-    int cc_triples_o3_cap; /**< Occupied-triple work-item cap for parallel CCSD(T) batching (default 131072). */
-    int df_cache_slots; /**< Maximum number of slots in the thread-local DF factor LRU cache (default 8). */
-    uint64_t df_cache_budget; /**< Total byte budget for the thread-local DF factor LRU cache (default 256 MiB, 256ULL << 20). */
-    uint64_t df_cache_max_entry; /**< Maximum single-entry byte size eligible for the DF factor LRU cache (default 128 MiB, 128ULL << 20). */
-    uint64_t df_pack_incore_bytes; /**< In-core packed 3-index DF tensor byte threshold above which streaming packing is used (default 2 GiB, 2048ULL << 20). */
-    uint64_t df_bpq_tile_bytes; /**< Target per-thread tile byte budget for AO-to-MO DF factor transformation (default 8 MiB, 8ULL << 20). */
-    int df_bpq_tile_max; /**< Maximum auxiliary-mode tile size for AO-to-MO DF factor transformation (default 16). */
-    uint64_t mp2_occ_tile_bytes; /**< Target per-thread occupied-pair tile byte budget for DF-MP2 contractions (default 8 MiB, 8ULL << 20). */
-    int mp2_occ_tile_max; /**< Maximum occupied-orbital tile size for DF-MP2 contractions (default 8). */
-    uint64_t stream_cache_bytes; /**< Streaming Direct-RI-J sparse near-field cache budget in bytes (default 128 MiB, 128ULL << 20). */
     double stream_qqr_ext_fac; /**< Streaming Direct-RI-J Gaussian extent multiplier for QQR bounds (default 2.0). */
     double stream_dtol_fac; /**< Streaming Direct-RI-J density-screened QQR threshold factor relative to dfit_tol (default 1e-1). */
     double marij_cell_h; /**< MARIJ spatial cell edge length in bohr (default 2.0). */
@@ -418,13 +396,6 @@ typedef struct {
 /** @brief Initialize a gdft_job with centralized power-of-2 and power-of-10 solver defaults.
  *  @param job Job configuration struct to initialize. */
 void gdft_job_init(gdft_job *job);
-
-/** @brief Tiling and panel-size parameters for DF exact-exchange kernels. */
-typedef struct {
-    int64_t kblk; /**< Occupied-orbital block size for localized screening (0 uses gdft_job_init default 16). */
-    int64_t tile; /**< Cache-blocking tile size for transpose and symmetrization (0 uses gdft_job_init default 32). */
-    size_t panel_bytes; /**< Target per-thread panel byte budget (0 uses gdft_job_init default 256 KiB). */
-} gdft_df_ex_cfg;
 
 typedef enum { GDFT_SP = 0,
     GDFT_FORCE,

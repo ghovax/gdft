@@ -171,13 +171,10 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
                 env[env_len++] = x->coeffs[i];
             offs[sh + 1] = offs[sh] + gdft_nfn(x->l, 0);
         }
-    gdft_job def_job;
-    gdft_job_init(&def_job);
-    const size_t pack_incore_bytes = job->df_pack_incore_bytes > 0 ? (size_t)job->df_pack_incore_bytes : (size_t)def_job.df_pack_incore_bytes;
-    int cache_slots = job->df_cache_slots > 0 ? job->df_cache_slots : def_job.df_cache_slots;
-    if (cache_slots > _DF_CACHE_CAP) cache_slots = _DF_CACHE_CAP;
-    const size_t df_cache_budget = job->df_cache_budget > 0 ? (size_t)job->df_cache_budget : (size_t)def_job.df_cache_budget;
-    const size_t df_cache_max_entry = job->df_cache_max_entry > 0 ? (size_t)job->df_cache_max_entry : (size_t)def_job.df_cache_max_entry;
+    const size_t pack_incore_bytes = 2048ULL << 20;
+    const int cache_slots = 8 < _DF_CACHE_CAP ? 8 : _DF_CACHE_CAP;
+    const size_t lru_budget = 256ULL << 20;
+    const size_t lru_max_entry = 128ULL << 20;
     const int64_t n = m->nao, naux = offs[nsh] - n;
     const int pack_req = omega > 0.0 ? 0 : (force_pack || job->func->hyb_x == 0.0);
     const size_t pack_bytes = (size_t)naux * (size_t)(n * (n + 1) / 2) * sizeof(double);
@@ -236,7 +233,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         for (int i = 0; i < cache_slots; i++)
             if (_df_cache[i].valid)
                 pre_used += (size_t)_df_cache[i].store_len * sizeof(double);
-        while (pre_used > 0 && pre_used + est_bytes > df_cache_budget) {
+        while (pre_used > 0 && pre_used + est_bytes > lru_budget) {
             int oldest = -1;
             for (int i = 0; i < cache_slots; i++)
                 if (_df_cache[i].valid && (oldest < 0 || _df_cache[i].stamp < _df_cache[oldest].stamp))
@@ -255,8 +252,6 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         if (pack == 2 && store && kept > 0) {
             gdft_stream_cfg scfg;
             gdft_stream_cfg_init(&scfg);
-            if (job->stream_cache_bytes > 0)
-                scfg.cache_bytes = job->stream_cache_bytes;
             if (job->stream_qqr_ext_fac > 0.0)
                 scfg.qqr_ext_fac = job->stream_qqr_ext_fac;
             if (job->stream_dtol_fac > 0.0)
@@ -281,7 +276,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             ? (naux * naux + (int64_t)(gdft_3c_stream_cache_bytes(store) / sizeof(double)))
             : (pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n));
         const size_t store_bytes = (size_t)store_len * sizeof(double);
-        if (store && kept > 0 && store_bytes <= df_cache_max_entry) {
+        if (store && kept > 0 && store_bytes <= lru_max_entry) {
             if (!_df_cache_atexit_set) {
                 atexit(df_cache_clear);
                 _df_cache_atexit_set = 1;
@@ -290,7 +285,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             for (int i = 0; i < cache_slots; i++)
                 if (_df_cache[i].valid)
                     used_bytes += (size_t)_df_cache[i].store_len * sizeof(double);
-            while (used_bytes + store_bytes > df_cache_budget) {
+            while (used_bytes + store_bytes > lru_budget) {
                 int oldest = -1;
                 for (int i = 0; i < cache_slots; i++) {
                     if (_df_cache[i].valid && (oldest < 0 || _df_cache[i].stamp < _df_cache[oldest].stamp))
@@ -426,11 +421,10 @@ int gdft_df_bpq(const gdft_blas *bl, const gdft_job *job, int64_t nfit, int64_t 
     const int saved = (par_thr > 1 && nfit >= 4 && bl->set_threads && bl->get_threads) ? bl->get_threads() : 0;
     if (saved > 0)
         bl->set_threads(1);
-    gdft_job def_job;
-    gdft_job_init(&def_job);
+    (void)job;
     const size_t per_p = (size_t)(n * m) * sizeof(double);
-    const size_t pb_cap = (job && job->df_bpq_tile_bytes > 0) ? (size_t)job->df_bpq_tile_bytes : (size_t)def_job.df_bpq_tile_bytes;
-    const int64_t pb_max = (job && job->df_bpq_tile_max > 0) ? (int64_t)job->df_bpq_tile_max : (int64_t)def_job.df_bpq_tile_max;
+    const size_t pb_cap = 8ULL << 20;
+    const int64_t pb_max = 16;
     int64_t pb = (per_p > 0 && per_p < pb_cap) ? (int64_t)(pb_cap / per_p) : 1;
     if (pb > pb_max)
         pb = pb_max;

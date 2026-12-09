@@ -72,16 +72,12 @@ class _SCFBase:
         eom_conv: float = 0.0,
         cas_maxcyc: int = 0,
         polar_step: float = 0.0,
-        mem_budget_bytes: int = 0,
-        xc_cache_bytes: int = 0,
-        mp2_batch_bytes: int = 0,
         scf_grid_grad_min: float = 0.0,
         scf_grid_grad_rel: float = 0.0,
         scf_grid_de_min: float = 0.0,
         scf_grid_de_rel: float = 0.0,
         scf_grid_fine_reserve: int = 0,
         scf_grid_diis_keep: int = 0,
-        scf_df_chunk: int = 0,
         scf_inc_k_reset: float = 0.0,
         scf_inc_k_dd_min: float = 0.0,
         scf_cosx_inc_min_tol: float = 0.0,
@@ -94,24 +90,6 @@ class _SCFBase:
         grid_coarse_rad_x: int = 0,
         grid_coarse_nang: int = 0,
         grid_coarse_unpruned: int = 0,
-        df_ex_kblk: int = 0,
-        df_ex_tile: int = 0,
-        df_ex_panel_bytes: int = 0,
-        cc_ab_blk: int = 0,
-        cc_pblk: int = 0,
-        cc_bblk_t: int = 0,
-        cc_r2_ab_blk: int = 0,
-        cc_triples_nc_blk: int = 0,
-        cc_triples_o3_cap: int = 0,
-        df_cache_slots: int = 0,
-        df_cache_budget: int = 0,
-        df_cache_max_entry: int = 0,
-        df_pack_incore_bytes: int = 0,
-        df_bpq_tile_bytes: int = 0,
-        df_bpq_tile_max: int = 0,
-        mp2_occ_tile_bytes: int = 0,
-        mp2_occ_tile_max: int = 0,
-        stream_cache_bytes: int = 0,
         stream_qqr_ext_fac: float = 0.0,
         stream_dtol_fac: float = 0.0,
         marij_cell_h: float = 0.0,
@@ -124,8 +102,7 @@ class _SCFBase:
         Zero-valued overrides defer to centralized defaults in C11 ``gdft_job_init``.
         Two-grid promotion, incremental COSX-K, DF-K chunking and tiling, DFT grid-floor,
         coarse-grid, DF cache/packing/transformation, MP2 occupied-tile, CC block-size,
-        and streaming Direct-RI-J / MARIJ parameters (``stream_cache_bytes`` in bytes,
-        ``stream_qqr_ext_fac``, ``stream_dtol_fac``, ``marij_cell_h`` in bohr,
+        and streaming Direct-RI-J / MARIJ parameters (``stream_qqr_ext_fac``, ``stream_dtol_fac``, ``marij_cell_h`` in bohr,
         ``marij_ovlp_max``, ``marij_mp_fac``, and 5-element ``marij_ws`` for l = 0..4)
         mirror the corresponding fields on ``gdft_job``.
         """
@@ -163,16 +140,12 @@ class _SCFBase:
         self.eom_conv: float = float(eom_conv)
         self.cas_maxcyc: int = int(cas_maxcyc)
         self.polar_step: float = float(polar_step)
-        self.mem_budget_bytes: int = int(mem_budget_bytes)
-        self.xc_cache_bytes: int = int(xc_cache_bytes)
-        self.mp2_batch_bytes: int = int(mp2_batch_bytes)
         self.scf_grid_grad_min: float = float(scf_grid_grad_min)
         self.scf_grid_grad_rel: float = float(scf_grid_grad_rel)
         self.scf_grid_de_min: float = float(scf_grid_de_min)
         self.scf_grid_de_rel: float = float(scf_grid_de_rel)
         self.scf_grid_fine_reserve: int = int(scf_grid_fine_reserve)
         self.scf_grid_diis_keep: int = int(scf_grid_diis_keep)
-        self.scf_df_chunk: int = int(scf_df_chunk)
         self.scf_inc_k_reset: float = float(scf_inc_k_reset)
         self.scf_inc_k_dd_min: float = float(scf_inc_k_dd_min)
         self.scf_cosx_inc_min_tol: float = float(scf_cosx_inc_min_tol)
@@ -185,24 +158,6 @@ class _SCFBase:
         self.grid_coarse_rad_x: int = int(grid_coarse_rad_x)
         self.grid_coarse_nang: int = int(grid_coarse_nang)
         self.grid_coarse_unpruned: int = int(grid_coarse_unpruned)
-        self.df_ex_kblk: int = int(df_ex_kblk)
-        self.df_ex_tile: int = int(df_ex_tile)
-        self.df_ex_panel_bytes: int = int(df_ex_panel_bytes)
-        self.cc_ab_blk: int = int(cc_ab_blk)
-        self.cc_pblk: int = int(cc_pblk)
-        self.cc_bblk_t: int = int(cc_bblk_t)
-        self.cc_r2_ab_blk: int = int(cc_r2_ab_blk)
-        self.cc_triples_nc_blk: int = int(cc_triples_nc_blk)
-        self.cc_triples_o3_cap: int = int(cc_triples_o3_cap)
-        self.df_cache_slots: int = int(df_cache_slots)
-        self.df_cache_budget: int = int(df_cache_budget)
-        self.df_cache_max_entry: int = int(df_cache_max_entry)
-        self.df_pack_incore_bytes: int = int(df_pack_incore_bytes)
-        self.df_bpq_tile_bytes: int = int(df_bpq_tile_bytes)
-        self.df_bpq_tile_max: int = int(df_bpq_tile_max)
-        self.mp2_occ_tile_bytes: int = int(mp2_occ_tile_bytes)
-        self.mp2_occ_tile_max: int = int(mp2_occ_tile_max)
-        self.stream_cache_bytes: int = int(stream_cache_bytes)
         self.stream_qqr_ext_fac: float = float(stream_qqr_ext_fac)
         self.stream_dtol_fac: float = float(stream_dtol_fac)
         self.marij_cell_h: float = float(marij_cell_h)
@@ -320,6 +275,7 @@ class _SCFBase:
 
     @scf_vshift.setter
     def scf_vshift(self, value: float) -> None:
+        """Set the SCF level shift in Hartree."""
         self.level_shift = float(value)
 
     def apply_job_config(self, job: ffi.gdft_job) -> None:
@@ -367,12 +323,6 @@ class _SCFBase:
             job.cas_maxit = int(self.cas_maxcyc)
         if self.polar_step > 0.0:
             job.polar_step = float(self.polar_step)
-        if self.mem_budget_bytes > 0:
-            job.mem_budget_bytes = int(self.mem_budget_bytes)
-        if self.xc_cache_bytes > 0:
-            job.xc_cache_bytes = int(self.xc_cache_bytes)
-        if self.mp2_batch_bytes > 0:
-            job.mp2_batch_bytes = int(self.mp2_batch_bytes)
         if self.grid_prune_tol > 0.0:
             job.grid_prune_tol = float(self.grid_prune_tol)
         if self.xc_ao_cut > 0.0:
@@ -403,8 +353,6 @@ class _SCFBase:
             job.scf_grid_fine_reserve = int(self.scf_grid_fine_reserve)
         if self.scf_grid_diis_keep > 0:
             job.scf_grid_diis_keep = int(self.scf_grid_diis_keep)
-        if self.scf_df_chunk > 0:
-            job.scf_df_chunk = int(self.scf_df_chunk)
         if self.scf_inc_k_reset > 0.0:
             job.scf_inc_k_reset = float(self.scf_inc_k_reset)
         if self.scf_inc_k_dd_min > 0.0:
@@ -429,42 +377,6 @@ class _SCFBase:
             job.grid_coarse_nang = int(self.grid_coarse_nang)
         if self.grid_coarse_unpruned != 0:
             job.grid_coarse_unpruned = int(self.grid_coarse_unpruned)
-        if self.df_ex_kblk > 0:
-            job.df_ex_kblk = int(self.df_ex_kblk)
-        if self.df_ex_tile > 0:
-            job.df_ex_tile = int(self.df_ex_tile)
-        if self.df_ex_panel_bytes > 0:
-            job.df_ex_panel_bytes = int(self.df_ex_panel_bytes)
-        if self.cc_ab_blk > 0:
-            job.cc_ab_blk = int(self.cc_ab_blk)
-        if self.cc_pblk > 0:
-            job.cc_pblk = int(self.cc_pblk)
-        if self.cc_bblk_t > 0:
-            job.cc_bblk_t = int(self.cc_bblk_t)
-        if self.cc_r2_ab_blk > 0:
-            job.cc_r2_ab_blk = int(self.cc_r2_ab_blk)
-        if self.cc_triples_nc_blk > 0:
-            job.cc_triples_nc_blk = int(self.cc_triples_nc_blk)
-        if self.cc_triples_o3_cap > 0:
-            job.cc_triples_o3_cap = int(self.cc_triples_o3_cap)
-        if self.df_cache_slots > 0:
-            job.df_cache_slots = int(self.df_cache_slots)
-        if self.df_cache_budget > 0:
-            job.df_cache_budget = int(self.df_cache_budget)
-        if self.df_cache_max_entry > 0:
-            job.df_cache_max_entry = int(self.df_cache_max_entry)
-        if self.df_pack_incore_bytes > 0:
-            job.df_pack_incore_bytes = int(self.df_pack_incore_bytes)
-        if self.df_bpq_tile_bytes > 0:
-            job.df_bpq_tile_bytes = int(self.df_bpq_tile_bytes)
-        if self.df_bpq_tile_max > 0:
-            job.df_bpq_tile_max = int(self.df_bpq_tile_max)
-        if self.mp2_occ_tile_bytes > 0:
-            job.mp2_occ_tile_bytes = int(self.mp2_occ_tile_bytes)
-        if self.mp2_occ_tile_max > 0:
-            job.mp2_occ_tile_max = int(self.mp2_occ_tile_max)
-        if self.stream_cache_bytes > 0:
-            job.stream_cache_bytes = int(self.stream_cache_bytes)
         if self.stream_qqr_ext_fac > 0.0:
             job.stream_qqr_ext_fac = float(self.stream_qqr_ext_fac)
         if self.stream_dtol_fac > 0.0:
@@ -538,6 +450,7 @@ class _SCFBase:
     # PySCF-style fluent modifiers
     @property
     def with_cosx(self) -> bool:
+        """Return whether RIJCOSX semi-numerical exact exchange is enabled."""
         return bool(self._cosx)
 
     def COSX(self, enabled: bool = True) -> _SCFBase:
@@ -564,17 +477,20 @@ class _SCFBase:
                 os.environ["GDFT_COSX"] = prev
 
     def density_fit(self, auxbasis: str | None = None) -> _SCFBase:
+        """Enable density fitting (RI) with an optional auxiliary basis set."""
         out = self._clone_cfg()
         out.with_df = True
         out.auxbasis = auxbasis
         return out
 
     def newton(self) -> _SCFBase:
+        """Enable second-order (Newton-Raphson) SCF orbital optimization."""
         out = self._clone_cfg()
         out.qc = True
         return out
 
     def x2c(self) -> _SCFBase:
+        """Enable spin-free one-component X2C scalar relativistic Hamiltonian."""
         out = self._clone_cfg()
         out.rel_model = ffi.GDFT_REL_X2C
         return out
@@ -582,11 +498,13 @@ class _SCFBase:
     sfx2c1e = x2c
 
     def dkh2(self) -> _SCFBase:
+        """Enable second-order Douglas-Kroll-Hess scalar relativistic Hamiltonian."""
         out = self._clone_cfg()
         out.rel_model = ffi.GDFT_REL_DKH2
         return out
 
     def PCM(self, solvent: str = "water", method: str = "IEFPCM", eps: float = 0.0) -> _SCFBase:
+        """Attach a polarizable continuum solvation model (IEFPCM, CPCM, SMD, or ddCOSMO)."""
         out = self._clone_cfg()
         m = method.strip().lower()
         if m in ("iefpcm", "pcm"):
@@ -604,17 +522,21 @@ class _SCFBase:
         return out
 
     def DDCOSMO(self, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
+        """Attach a domain-decomposition COSMO (ddCOSMO) continuum solvation model."""
         return self.PCM(solvent=solvent, method="DDCOSMO", eps=eps)
 
     ddCOSMO = DDCOSMO
 
     def CPCM(self, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
+        """Attach a conductor-like polarizable continuum model (CPCM)."""
         return self.PCM(solvent=solvent, method="CPCM", eps=eps)
 
     def SMD(self, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
+        """Attach the universal SMD continuum solvation model."""
         return self.PCM(solvent=solvent, method="SMD", eps=eps)
 
     def dispersion(self, model: str = "d3bj") -> _SCFBase:
+        """Enable empirical dispersion correction (e.g. ``"d3bj"``, ``"d3"``, ``"d4"``)."""
         out = self._clone_cfg()
         m = model.strip().lower()
         if m in ("d3bj", "gd3bj"):
@@ -713,10 +635,12 @@ class _SCFBase:
     scf = kernel
 
     def run(self, *args: Any, **kwargs: Any) -> _SCFBase:
+        """Execute the SCF kernel and return ``self``."""
         self.kernel(*args, **kwargs)
         return self
 
     def make_rdm1(self, mo_coeff: Any = None, mo_occ: Any = None) -> np.ndarray:
+        """Build the one-particle AO density matrix from MO coefficients and occupations."""
         if mo_coeff is not None and mo_occ is not None:
             c = np.asarray(mo_coeff, dtype=np.float64)
             o = np.asarray(mo_occ, dtype=np.float64)
@@ -996,12 +920,15 @@ class _SCFBase:
         return GDFTCalculator(**params)
 
     def energy_nuc(self) -> float:
+        """Return the nuclear repulsion energy in Hartree."""
         return self.mol.energy_nuc()
 
     def energy_elec(self) -> tuple[float, float]:
+        """Return the electronic energy and two-electron energy contribution in Hartree."""
         return (self.e_elec, 0.0)
 
     def energy_tot(self) -> float:
+        """Return the total converged SCF energy in Hartree."""
         return self.e_tot
 
     def spin_square(self, mo_coeff: Any = None, s: Any = None) -> tuple[float, float]:
@@ -1022,6 +949,7 @@ class _SCFBase:
         verbose: int | None = None,
         **kwargs: Any,
     ) -> np.ndarray:
+        """Compute the electric dipole moment vector in Debye or atomic units."""
         del mol, dm, verbose, kwargs
         if self._dip_au is None:
             raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
@@ -1040,6 +968,7 @@ class _SCFBase:
         verbose: int | None = None,
         **kwargs: Any,
     ) -> tuple[np.ndarray, np.ndarray]:
+        """Compute Mulliken atomic orbital populations and partial atomic charges."""
         del verbose, kwargs
         if self._mulliken is None or self._dm is None:
             raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
@@ -1091,9 +1020,6 @@ class _SCFBase:
             "eom_conv",
             "cas_maxcyc",
             "polar_step",
-            "mem_budget_bytes",
-            "xc_cache_bytes",
-            "mp2_batch_bytes",
             "grid_prune_tol",
             "xc_ao_cut",
             "xc_dens_cut",
@@ -1113,7 +1039,6 @@ class _SCFBase:
             "scf_grid_de_rel",
             "scf_grid_fine_reserve",
             "scf_grid_diis_keep",
-            "scf_df_chunk",
             "scf_inc_k_reset",
             "scf_inc_k_dd_min",
             "scf_cosx_inc_min_tol",
@@ -1126,23 +1051,6 @@ class _SCFBase:
             "grid_coarse_rad_x",
             "grid_coarse_nang",
             "grid_coarse_unpruned",
-            "df_ex_kblk",
-            "df_ex_tile",
-            "df_ex_panel_bytes",
-            "cc_ab_blk",
-            "cc_pblk",
-            "cc_bblk_t",
-            "cc_r2_ab_blk",
-            "cc_triples_nc_blk",
-            "cc_triples_o3_cap",
-            "df_cache_slots",
-            "df_cache_budget",
-            "df_cache_max_entry",
-            "df_pack_incore_bytes",
-            "df_bpq_tile_bytes",
-            "df_bpq_tile_max",
-            "mp2_occ_tile_bytes",
-            "mp2_occ_tile_max",
             "fermi",
             "guess_mix",
             "nosymm",
@@ -1252,6 +1160,8 @@ class _SCFBase:
         return unstable, eig
 
     def as_scanner(self) -> Any:
+        """Return a callable geometry scanner that evaluates the SCF energy for new coordinates."""
+
         def _scanner(mol_or_geom: Mole | Any) -> float:
             m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)
             clone = self._clone_cfg()
@@ -1265,6 +1175,7 @@ class _SCFBase:
 
     # Composable downstream method factories (PySCF conventions)
     def nuc_grad_method(self) -> Any:
+        """Return the analytic nuclear gradient driver bound to this SCF object."""
         from . import grad
 
         return grad.Gradients(self)
@@ -1272,51 +1183,61 @@ class _SCFBase:
     Gradients = nuc_grad_method
 
     def Hessian(self, *, temp_k: float = 298.15, press_atm: float = 1.0) -> Any:
+        """Return the analytic Hessian and harmonic frequency driver bound to this SCF object."""
         from . import hessian
 
         return hessian.Hessian(self, temp_k=temp_k, press_atm=press_atm)
 
     def MP2(self, frozen: int = 0) -> Any:
+        """Return a DF-MP2 correlation driver bound to this SCF object."""
         from . import mp
 
         return mp.MP2(self, frozen=frozen)
 
     def CCSD(self, frozen: int = 0) -> Any:
+        """Return a DF-CCSD/CCSD(T) correlation driver bound to this SCF object."""
         from . import cc
 
         return cc.CCSD(self, frozen=frozen)
 
     def TDA(self, nstates: int = 3) -> Any:
+        """Return a Tamm-Dancoff approximation (TDA) excited-state driver."""
         from . import tdscf
 
         return tdscf.TDA(self, nstates=nstates)
 
     def TDHF(self, nstates: int = 3) -> Any:
+        """Return a time-dependent Hartree-Fock (TDHF) excited-state driver."""
         from . import tdscf
 
         return tdscf.TDHF(self, nstates=nstates)
 
     def TDDFT(self, nstates: int = 3) -> Any:
+        """Return a linear-response TD-DFT excited-state driver."""
         from . import tdscf
 
         return tdscf.TDDFT(self, nstates=nstates)
 
     def CASSCF(self, ncas: int, nelecas: int | tuple[int, int]) -> Any:
+        """Return a CASSCF multireference driver for the given active space."""
         from . import mcscf
 
         return mcscf.CASSCF(self, ncas, nelecas)
 
     def NMR(self) -> Any:
+        """Return a GIAO NMR chemical shielding driver bound to this SCF object."""
         from . import prop
 
         return prop.NMR(self)
 
     def Polarizability(self) -> Any:
+        """Return a static dipole polarizability driver bound to this SCF object."""
         from . import prop
 
         return prop.Polarizability(self)
 
     def Optimizer(self, **kwargs: Any) -> Any:
+        """Return a geometry optimization driver bound to this SCF object."""
         from . import geomopt
 
         return geomopt.Optimizer(self, **kwargs)
@@ -1366,16 +1287,12 @@ class _SCFBase:
             "eom_conv": float(self.eom_conv),
             "cas_maxcyc": int(self.cas_maxcyc),
             "polar_step": float(self.polar_step),
-            "mem_budget_bytes": int(self.mem_budget_bytes),
-            "xc_cache_bytes": int(self.xc_cache_bytes),
-            "mp2_batch_bytes": int(self.mp2_batch_bytes),
             "scf_grid_grad_min": float(self.scf_grid_grad_min),
             "scf_grid_grad_rel": float(self.scf_grid_grad_rel),
             "scf_grid_de_min": float(self.scf_grid_de_min),
             "scf_grid_de_rel": float(self.scf_grid_de_rel),
             "scf_grid_fine_reserve": int(self.scf_grid_fine_reserve),
             "scf_grid_diis_keep": int(self.scf_grid_diis_keep),
-            "scf_df_chunk": int(self.scf_df_chunk),
             "scf_inc_k_reset": float(self.scf_inc_k_reset),
             "scf_inc_k_dd_min": float(self.scf_inc_k_dd_min),
             "scf_cosx_inc_min_tol": float(self.scf_cosx_inc_min_tol),
@@ -1388,23 +1305,6 @@ class _SCFBase:
             "grid_coarse_rad_x": int(self.grid_coarse_rad_x),
             "grid_coarse_nang": int(self.grid_coarse_nang),
             "grid_coarse_unpruned": int(self.grid_coarse_unpruned),
-            "df_ex_kblk": int(self.df_ex_kblk),
-            "df_ex_tile": int(self.df_ex_tile),
-            "df_ex_panel_bytes": int(self.df_ex_panel_bytes),
-            "cc_ab_blk": int(self.cc_ab_blk),
-            "cc_pblk": int(self.cc_pblk),
-            "cc_bblk_t": int(self.cc_bblk_t),
-            "cc_r2_ab_blk": int(self.cc_r2_ab_blk),
-            "cc_triples_nc_blk": int(self.cc_triples_nc_blk),
-            "cc_triples_o3_cap": int(self.cc_triples_o3_cap),
-            "df_cache_slots": int(self.df_cache_slots),
-            "df_cache_budget": int(self.df_cache_budget),
-            "df_cache_max_entry": int(self.df_cache_max_entry),
-            "df_pack_incore_bytes": int(self.df_pack_incore_bytes),
-            "df_bpq_tile_bytes": int(self.df_bpq_tile_bytes),
-            "df_bpq_tile_max": int(self.df_bpq_tile_max),
-            "mp2_occ_tile_bytes": int(self.mp2_occ_tile_bytes),
-            "mp2_occ_tile_max": int(self.mp2_occ_tile_max),
             "converged": bool(self.converged),
             "e_tot": float(self.e_tot) if self.e_tot is not None else None,
             "e_elec": float(self.e_elec) if self.e_elec is not None else None,

@@ -1241,7 +1241,7 @@ void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out,
 /* Streaming Direct-RI-J descriptor with unified solid-harmonic MARIJ far-field, compact sparse
  * near-field cache, and Schwarz/QQR density-screened streaming. All auxiliary shells participate in
  * MARIJ far-field contraction; highest-cost auxiliary shells cache only their near-field blocks
- * within cfg.cache_bytes, and remaining shells stream with L1-hoisted far-field masks and
+ * directly with L1-hoisted far-field masks and with L1-hoisted far-field masks and
  * density/coefficient-ordered early exit. */
 
 void *gdft_big_alloc(size_t bytes);
@@ -1298,7 +1298,6 @@ typedef struct {
 
 typedef struct {
     int64_t fn3, w3, norb, nbas, natm, n, naux, max_sh, nact, naxsh, tot_nij;
-    int64_t nax_cache, naux_cache;
     double tol, max_qp, max_qk_stream;
     gdft_stream_cfg cfg;
     int *atm, *bas;
@@ -1306,15 +1305,7 @@ typedef struct {
     int64_t *offs;
     pair3c_t *pairs;         /* row_off stores compact offset into [0..tot_nij) */
     stream_pair_geo_t *pgeo; /* QQR centroid, extent, and MARIJ spatial cell + bin per active pair */
-    stream_aux_t *aux;       /* [0..nax_cache-1] sparse-cached, [nax_cache..naxsh-1] streamed */
-    int64_t cache_nnz, cache_nvals;
-    int64_t *cache_abnds;    /* (nax_cache + 1) CSR offsets per cached aux shell */
-    int32_t *cache_apair;    /* (cache_nnz) active pair index r */
-    uint32_t *cache_avoff;   /* (cache_nnz) offset into cache_vals */
-    int64_t *cache_pbnds;    /* (nact + 1) reverse CSR offsets per active pair */
-    int32_t *cache_paux;     /* (cache_nnz) cached aux shell index ak */
-    uint32_t *cache_pvoff;   /* (cache_nnz) offset into cache_vals */
-    double *cache_vals;      /* (cache_nvals) contiguous near-field integral blocks */
+    stream_aux_t *aux;
     int marij_ready, marij_laux, marij_nacomp;
     int64_t marij_ncells, marij_np_mp, marij_na_mp;
     double *marij_cxyz;      /* (marij_ncells, 3) spatial cell centers */
@@ -2768,13 +2759,6 @@ void gdft_3c_stream_free(void *stream) {
         return;
     if (s->opt && s->opt_del)
         s->opt_del(&s->opt);
-    gdft_big_free(s->cache_vals);
-    free(s->cache_abnds);
-    free(s->cache_apair);
-    free(s->cache_avoff);
-    free(s->cache_pbnds);
-    free(s->cache_paux);
-    free(s->cache_pvoff);
     gdft_big_free(s->marij_pmoms);
     free(s->marij_amoms);
     free(s->marij_cxyz);
@@ -2802,7 +2786,6 @@ void gdft_3c_stream_free(void *stream) {
 void gdft_stream_cfg_init(gdft_stream_cfg *cfg) {
     if (!cfg)
         return;
-    cfg->cache_bytes = 128ULL << 20;
     cfg->qqr_ext_fac = 2.0;
     cfg->dtol_fac = 1e-1;
     cfg->marij_cell_h = 2.0;
@@ -2821,8 +2804,6 @@ void gdft_3c_stream_set_cfg(void *stream, const gdft_stream_cfg *cfg) {
         return;
     gdft_stream_cfg next;
     gdft_stream_cfg_init(&next);
-    if (cfg->cache_bytes > 0)
-        next.cache_bytes = cfg->cache_bytes;
     if (cfg->qqr_ext_fac > 0.0)
         next.qqr_ext_fac = cfg->qqr_ext_fac;
     if (cfg->dtol_fac > 0.0)
@@ -2869,9 +2850,6 @@ size_t gdft_3c_stream_cache_bytes(const void *stream) {
     if (!s)
         return 0;
     size_t bytes = 0;
-    if (s->cache_vals)
-        bytes += (size_t)s->cache_nvals * sizeof(double)
-            + (size_t)s->cache_nnz * (2 * sizeof(int32_t) + 2 * sizeof(uint32_t));
     if (s->marij_pmoms)
         bytes += (size_t)s->marij_np_mp * (size_t)_MARIJ_NCOMP * sizeof(double);
     return bytes;
@@ -2880,187 +2858,12 @@ size_t gdft_3c_stream_cache_bytes(const void *stream) {
 void gdft_3c_stream_fill_cache(void *stream, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     gdft_df_stream *s = (gdft_df_stream *)stream;
-    if (!s || s->tot_nij <= 0 || s->cache_abnds)
+    if (!s || s->tot_nij <= 0)
         return;
-
     if (!s->marij_ready)
         marij_init(s, nthreads);
     if (!s->os_ready)
         stream_os_init(s);
-
-    const int64_t nact = s->nact, naxsh = s->naxsh;
-    const double tol = s->tol, d_tol = tol * s->cfg.dtol_fac, max_qp = s->max_qp;
-    const gdft_mark mk = gdft_arena_mark();
-
-    int64_t *ak_nnz = gdft_take_zeros((size_t)(naxsh + 1) * sizeof(int64_t));
-    int64_t *ak_nval = gdft_take_zeros((size_t)(naxsh + 1) * sizeof(int64_t));
-    size_t used_bytes = 0;
-    int64_t nax_c = 0, naux_c = 0;
-    for (int64_t ak = 0; ak < naxsh; ak++) {
-        const stream_aux_t ax = s->aux[ak];
-        int64_t cnt_nnz = 0, cnt_val = 0;
-        if (nact > 0 && max_qp * ax.qk >= tol) {
-            const int64_t nk = ax.nk;
-            const uint8_t *far_c = (s->marij_ready && ax.bin < _MARIJ_NBINS)
-                ? (s->marij_far_at + ((int64_t)ax.atm * _MARIJ_NBINS + ax.bin) * s->marij_ncells) : NULL;
-            for (int64_t r = 0; r < nact; r++) {
-                const pair3c_t p = s->pairs[r];
-                if (p.q * ax.qk < tol)
-                    continue;
-                const stream_pair_geo_t pg = s->pgeo[r];
-                if (far_c && pg.bin < _MARIJ_NBINS && ((far_c[pg.atm] >> pg.bin) & 1u))
-                    continue;
-                if (stream_qqr_skip(p.q, ax.mp_q, ax.l,
-                        pg.px - ax.x, pg.py - ax.y, pg.pz - ax.z, pg.ext + ax.ext, d_tol))
-                    continue;
-                cnt_nnz++;
-                cnt_val += nk * (int64_t)p.ni * (int64_t)p.nj;
-            }
-        }
-        const size_t add_bytes = (size_t)cnt_val * sizeof(double)
-            + (size_t)cnt_nnz * (2 * sizeof(int32_t) + 2 * sizeof(uint32_t));
-        if (used_bytes + add_bytes > (size_t)s->cfg.cache_bytes)
-            break;
-        ak_nnz[ak] = cnt_nnz;
-        ak_nval[ak] = cnt_val;
-        used_bytes += add_bytes;
-        nax_c++;
-        naux_c += ax.nk;
-    }
-
-    int64_t tot_nnz = 0, tot_nval = 0;
-    for (int64_t ak = 0; ak < nax_c; ak++) {
-        tot_nnz += ak_nnz[ak];
-        tot_nval += ak_nval[ak];
-    }
-
-    if (nax_c > 0 && tot_nnz > 0 && tot_nval <= (int64_t)UINT32_MAX) {
-        int64_t *abnds = malloc((size_t)(nax_c + 1) * sizeof(int64_t));
-        int32_t *apair = malloc((size_t)tot_nnz * sizeof(int32_t));
-        uint32_t *avoff = malloc((size_t)tot_nnz * sizeof(uint32_t));
-        int64_t *pbnds = calloc((size_t)(nact + 1), sizeof(int64_t));
-        int32_t *paux = malloc((size_t)tot_nnz * sizeof(int32_t));
-        uint32_t *pvoff = malloc((size_t)tot_nnz * sizeof(uint32_t));
-        double *vals = gdft_big_alloc((size_t)tot_nval * sizeof(double));
-        if (abnds && apair && avoff && pbnds && paux && pvoff && vals) {
-            int64_t *val_base = gdft_take((size_t)(nax_c + 1) * sizeof(int64_t));
-            abnds[0] = 0;
-            val_base[0] = 0;
-            for (int64_t ak = 0; ak < nax_c; ak++) {
-                abnds[ak + 1] = abnds[ak] + ak_nnz[ak];
-                val_base[ak + 1] = val_base[ak] + ak_nval[ak];
-            }
-            const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
-            int *atm = s->atm, *bas = s->bas;
-            const int64_t natm = s->natm, nbas = s->nbas;
-            double *env = s->env;
-            const int64_t nth = nthreads > 1 ? nthreads : 1;
-            (void)nth;
-#pragma omp parallel num_threads(nth)
-            {
-                GDFT_SPAN_WORK("ints");
-                double *blk = scr(4, max * max * max), *work = scr(5, wsize);
-#pragma omp for schedule(dynamic, 1)
-                for (int64_t ak = 0; ak < nax_c; ak++) {
-                    const stream_aux_t ax = s->aux[ak];
-                    const int k = (int)ax.sh;
-                    const int64_t nk = ax.nk;
-                    const uint8_t *far_c = (s->marij_ready && ax.bin < _MARIJ_NBINS)
-                        ? (s->marij_far_at + ((int64_t)ax.atm * _MARIJ_NBINS + ax.bin) * s->marij_ncells) : NULL;
-                    int64_t pos = abnds[ak], vpos = val_base[ak];
-                    if (nact > 0 && max_qp * ax.qk >= tol) {
-                        for (int64_t r = 0; r < nact; r++) {
-                            const pair3c_t p = s->pairs[r];
-                            if (p.q * ax.qk < tol)
-                                continue;
-                            const stream_pair_geo_t pg = s->pgeo[r];
-                            if (far_c && pg.bin < _MARIJ_NBINS && ((far_c[pg.atm] >> pg.bin) & 1u))
-                                continue;
-                            if (stream_qqr_skip(p.q, ax.mp_q, ax.l,
-                                    pg.px - ax.x, pg.py - ax.y, pg.pz - ax.z, pg.ext + ax.ext, d_tol))
-                                continue;
-                            const int64_t sz = nk * (int64_t)p.ni * (int64_t)p.nj;
-                            int shs[3] = { p.j, p.i, k };
-                            if (INTG(fn3, blk, shs, env, opt, work)) {
-                                apair[pos] = (int32_t)r;
-                                avoff[pos] = (uint32_t)vpos;
-                                memcpy(vals + vpos, blk, (size_t)sz * sizeof(double));
-                                pos++;
-                                vpos += sz;
-                            } else {
-                                apair[pos] = -1;
-                                avoff[pos] = 0;
-                                pos++;
-                            }
-                        }
-                    }
-                    while (pos < abnds[ak + 1]) {
-                        apair[pos] = -1;
-                        avoff[pos] = 0;
-                        pos++;
-                    }
-                }
-            }
-
-            int64_t w_nnz = 0;
-            for (int64_t ak = 0; ak < nax_c; ak++) {
-                const int64_t s0 = abnds[ak], s1 = abnds[ak + 1];
-                abnds[ak] = w_nnz;
-                for (int64_t e = s0; e < s1; e++) {
-                    if (apair[e] < 0)
-                        continue;
-                    apair[w_nnz] = apair[e];
-                    avoff[w_nnz] = avoff[e];
-                    pbnds[apair[e] + 1]++;
-                    w_nnz++;
-                }
-            }
-            abnds[nax_c] = w_nnz;
-            for (int64_t r = 0; r < nact; r++)
-                pbnds[r + 1] += pbnds[r];
-            int64_t *pcur = gdft_take((size_t)(nact > 0 ? nact : 1) * sizeof(int64_t));
-            memcpy(pcur, pbnds, (size_t)(nact > 0 ? nact : 1) * sizeof(int64_t));
-            for (int64_t ak = 0; ak < nax_c; ak++) {
-                for (int64_t e = abnds[ak]; e < abnds[ak + 1]; e++) {
-                    const int32_t r = apair[e];
-                    const int64_t dst = pcur[r]++;
-                    paux[dst] = (int32_t)ak;
-                    pvoff[dst] = avoff[e];
-                }
-            }
-            s->nax_cache = nax_c;
-            s->naux_cache = naux_c;
-            s->cache_nnz = w_nnz;
-            s->cache_nvals = tot_nval;
-            s->cache_abnds = abnds;
-            s->cache_apair = apair;
-            s->cache_avoff = avoff;
-            s->cache_pbnds = pbnds;
-            s->cache_paux = paux;
-            s->cache_pvoff = pvoff;
-            s->cache_vals = vals;
-        } else {
-            free(abnds);
-            free(apair);
-            free(avoff);
-            free(pbnds);
-            free(paux);
-            free(pvoff);
-            gdft_big_free(vals);
-            s->nax_cache = 0;
-            s->naux_cache = 0;
-        }
-    } else {
-        s->nax_cache = nax_c;
-        s->naux_cache = naux_c;
-    }
-
-    double max_qk_st = 0.0;
-    for (int64_t a = s->nax_cache; a < naxsh; a++)
-        if (s->aux[a].qk > max_qk_st)
-            max_qk_st = s->aux[a].qk;
-    s->max_qk_stream = max_qk_st;
-    gdft_arena_free(mk);
 }
 
 void *gdft_3c_stream_new(int64_t fn3, int64_t w3, const int64_t *offs, int64_t norb,
@@ -3408,7 +3211,7 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
     GDFT_SPAN_FN("ints");
     const gdft_df_stream *s = (const gdft_df_stream *)stream;
     const int64_t n = s->n, nn = n * n, naux = s->naux, nact = s->nact, naxsh = s->naxsh;
-    const int64_t tot_nij = s->tot_nij, nax_c = s->cache_vals ? s->nax_cache : 0;
+    const int64_t tot_nij = s->tot_nij;
     const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
     const double tol = s->tol, d_tol = tol * s->cfg.dtol_fac, max_qk_st = s->max_qk_stream;
     int *atm = s->atm, *bas = s->bas;
@@ -3420,9 +3223,7 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
 
     const gdft_mark mk = gdft_arena_mark();
     double *dpack_full = gdft_take((size_t)(cnt * tot_nij) * sizeof(double));
-    double *pair_qd = gdft_take((size_t)nact * sizeof(double));
-    const int need_stream = (nax_c < naxsh);
-    stream_proj_pair_t *pord = need_stream ? gdft_take((size_t)nact * sizeof(stream_proj_pair_t)) : NULL;
+    stream_proj_pair_t *pord = gdft_take((size_t)nact * sizeof(stream_proj_pair_t));
     int64_t np = 0;
 
     for (int64_t r = 0; r < nact; r++) {
@@ -3462,8 +3263,7 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
             }
         }
         const double qd = p.q * dmax;
-        pair_qd[r] = qd;
-        if (need_stream && dmax > 0.0 && qd * max_qk_st >= d_tol) {
+        if (dmax > 0.0 && qd * max_qk_st >= d_tol) {
             const stream_pair_geo_t g = s->pgeo[r];
             pord[np++] = (stream_proj_pair_t) {
                 qd, p.q, g.px, g.py, g.pz, g.ext, poff, (int32_t)i, (int32_t)j, (int32_t)nij, g.atm, g.bin, (int32_t)r
@@ -3474,7 +3274,7 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
     if (s->marij_ready)
         marij_stream_proj(s, dpack_full, cnt, proj, nthreads);
 
-    if (need_stream && np > 1)
+    if (np > 1)
         qsort(pord, (size_t)np, sizeof(stream_proj_pair_t), cmp_stream_proj_pair);
     const double max_qd = np > 0 ? pord[0].qd : 0.0;
     const int64_t nth = nthreads > 1 ? nthreads : 1;
@@ -3485,73 +3285,8 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
         GDFT_SPAN_WORK("ints");
         double *blk = scr(4, max * max * max), *work = scr(5, wsize);
         double *acc = scr(6, cnt * max);
-#pragma omp for schedule(dynamic, 2)
-        for (int64_t ak = 0; ak < nax_c; ak++) {
-            const stream_aux_t ax = s->aux[ak];
-            const int64_t k0 = ax.k0, nk = ax.nk;
-            const int64_t e0 = s->cache_abnds[ak], e1 = s->cache_abnds[ak + 1];
-            if (e0 >= e1)
-                continue;
-            memset(acc, 0, (size_t)(cnt * nk) * sizeof(double));
-            if (cnt == 1) {
-                for (int64_t e = e0; e < e1; e++) {
-                    const int32_t r = s->cache_apair[e];
-                    if (pair_qd[r] * ax.qk < d_tol)
-                        continue;
-                    const pair3c_t pr = s->pairs[r];
-                    const int64_t nij = (int64_t)pr.ni * (int64_t)pr.nj;
-                    const double *restrict dp = dpack_full + pr.row_off;
-                    const double *restrict cv = s->cache_vals + (size_t)s->cache_avoff[e];
-                    if (nij == 1) {
-                        const double dv = dp[0];
-                        for (int64_t c = 0; c < nk; c++)
-                            acc[c] += cv[c] * dv;
-                    } else {
-                        for (int64_t c = 0; c < nk; c++) {
-                            const double *restrict cb = cv + c * nij;
-                            double sum = 0.0;
-#pragma omp simd reduction(+ : sum)
-                            for (int64_t t = 0; t < nij; t++)
-                                sum += cb[t] * dp[t];
-                            acc[c] += sum;
-                        }
-                    }
-                }
-                double *restrict outk = proj + k0;
-                for (int64_t c = 0; c < nk; c++)
-                    outk[c] += acc[c];
-            } else {
-                for (int64_t e = e0; e < e1; e++) {
-                    const int32_t r = s->cache_apair[e];
-                    if (pair_qd[r] * ax.qk < d_tol)
-                        continue;
-                    const pair3c_t pr = s->pairs[r];
-                    const int64_t nij = (int64_t)pr.ni * (int64_t)pr.nj;
-                    const int64_t poff = pr.row_off;
-                    const double *restrict cv = s->cache_vals + (size_t)s->cache_avoff[e];
-                    for (int64_t m = 0; m < cnt; m++) {
-                        const double *restrict dpm = dpack_full + m * tot_nij + poff;
-                        double *restrict accm = acc + m * nk;
-                        for (int64_t c = 0; c < nk; c++) {
-                            const double *restrict cb = cv + c * nij;
-                            double sum = 0.0;
-#pragma omp simd reduction(+ : sum)
-                            for (int64_t t = 0; t < nij; t++)
-                                sum += cb[t] * dpm[t];
-                            accm[c] += sum;
-                        }
-                    }
-                }
-                for (int64_t m = 0; m < cnt; m++) {
-                    double *restrict outk = proj + m * naux + k0;
-                    const double *restrict accm = acc + m * nk;
-                    for (int64_t c = 0; c < nk; c++)
-                        outk[c] += accm[c];
-                }
-            }
-        }
 #pragma omp for schedule(dynamic, 1)
-        for (int64_t ak = nax_c; ak < naxsh; ak++) {
+        for (int64_t ak = 0; ak < naxsh; ak++) {
             const stream_aux_t ax = s->aux[ak];
             const double qk = ax.qk;
             if (np == 0 || max_qd * qk < d_tol || s->max_qp * qk < tol)
@@ -3652,7 +3387,6 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
     GDFT_SPAN_FN("ints");
     const gdft_df_stream *s = (const gdft_df_stream *)stream;
     const int64_t n = s->n, nn = n * n, naux = s->naux, nact = s->nact, naxsh = s->naxsh;
-    const int64_t nax_c = s->cache_vals ? s->nax_cache : 0;
     const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
     const double tol = s->tol, d_tol = tol * s->cfg.dtol_fac, max_qp = s->max_qp;
     int *atm = s->atm, *bas = s->bas;
@@ -3670,8 +3404,7 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
         marij_stream_acc(s, proj, cnt, w_all, nthreads);
     }
 
-    double *aux_cmax = gdft_take((size_t)naxsh * sizeof(double));
-    stream_acc_aux_t *aord = (nax_c < naxsh) ? gdft_take((size_t)(naxsh - nax_c) * sizeof(stream_acc_aux_t)) : NULL;
+    stream_acc_aux_t *aord = gdft_take((size_t)naxsh * sizeof(stream_acc_aux_t));
     int64_t na = 0;
     for (int64_t a = 0; a < naxsh; a++) {
         const stream_aux_t ax = s->aux[a];
@@ -3684,8 +3417,7 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
                     cmax = av;
             }
         }
-        aux_cmax[a] = cmax;
-        if (a >= nax_c && cmax > 0.0 && max_qp * ax.qk * cmax >= d_tol) {
+        if (cmax > 0.0 && max_qp * ax.qk * cmax >= d_tol) {
             aord[na++] = (stream_acc_aux_t) {
                 ax.qk * cmax, ax.qk, ax.mp_q * cmax, ax.x, ax.y, ax.z, ax.ext, ax.sh, ax.k0, ax.nk, ax.l, ax.atm, ax.bin, (int32_t)a
             };
@@ -3708,12 +3440,9 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
             const stream_pair_geo_t pg = s->pgeo[r];
             const double qp = p.q;
             const int64_t i = p.i, j = p.j, i0 = p.i0, j0 = p.j0, ni = p.ni, nj = p.nj, nij = ni * nj;
-            const int64_t ce0 = s->cache_pbnds ? s->cache_pbnds[r] : 0;
-            const int64_t ce1 = s->cache_pbnds ? s->cache_pbnds[r + 1] : 0;
-            const int do_cache = (ce0 < ce1);
             const int do_stream = (na > 0 && qp * max_qc >= d_tol);
             const int do_marij = (w_all != NULL && pg.mp_off >= 0);
-            if (!do_cache && !do_stream && !do_marij)
+            if (!do_stream && !do_marij)
                 continue;
             memset(tot, 0, (size_t)(cnt * nij) * sizeof(double));
 
@@ -3730,46 +3459,6 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
                         for (int c = 0; c < _MARIJ_NCOMP; c++)
                             sum += pmt[c] * wm[c];
                         tm[t] += sum;
-                    }
-                }
-            }
-
-            if (do_cache) {
-                for (int64_t e = ce0; e < ce1; e++) {
-                    const int32_t ak = s->cache_paux[e];
-                    const stream_aux_t ax = s->aux[ak];
-                    if (qp * ax.qk * aux_cmax[ak] < d_tol)
-                        continue;
-                    const int64_t nk = ax.nk, k0 = ax.k0;
-                    const double *restrict cv = s->cache_vals + (size_t)s->cache_pvoff[e];
-                    if (cnt == 1) {
-                        const double *restrict pv = proj + k0;
-                        if (nij == 1) {
-                            double sum = 0.0;
-                            for (int64_t c = 0; c < nk; c++)
-                                sum += cv[c] * pv[c];
-                            tot[0] += sum;
-                        } else {
-                            for (int64_t c = 0; c < nk; c++) {
-                                const double pc = pv[c];
-                                const double *restrict cb = cv + c * nij;
-#pragma omp simd
-                                for (int64_t t = 0; t < nij; t++)
-                                    tot[t] += cb[t] * pc;
-                            }
-                        }
-                    } else {
-                        for (int64_t m = 0; m < cnt; m++) {
-                            const double *restrict pv = proj + m * naux + k0;
-                            double *restrict tm = tot + m * nij;
-                            for (int64_t c = 0; c < nk; c++) {
-                                const double pc = pv[c];
-                                const double *restrict cb = cv + c * nij;
-#pragma omp simd
-                                for (int64_t t = 0; t < nij; t++)
-                                    tm[t] += cb[t] * pc;
-                            }
-                        }
                     }
                 }
             }

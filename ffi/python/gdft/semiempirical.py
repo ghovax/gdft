@@ -33,6 +33,7 @@ class _PM7Gradients:
         return f"<gdft.semiempirical._PM7Gradients natm={self.mol.natm}>"
 
     def kernel(self) -> np.ndarray:
+        """Compute the PM7 analytic nuclear gradient in Hartree/bohr."""
         log = eval_mem(self.base._build_gjf("Force"))
         idx = log.find(_RE_FRC_HDR)
         if idx < 0:
@@ -58,6 +59,7 @@ class _PM7Gradients:
         return self.de
 
     def run(self) -> _PM7Gradients:
+        """Run the PM7 gradient calculation and return ``self``."""
         self.kernel()
         return self
 
@@ -224,12 +226,14 @@ class _GFN2XTBGradients:
         self.de: np.ndarray | None = None
 
     def kernel(self) -> np.ndarray:
+        """Compute the GFN2-xTB analytic nuclear gradient in Hartree/bohr."""
         self.base._run_c(need_grad=True)
         assert self.base._grad is not None
         self.de = self.base._grad.copy()
         return self.de
 
     def run(self) -> _GFN2XTBGradients:
+        """Run the GFN2-xTB gradient calculation and return ``self``."""
         self.kernel()
         return self
 

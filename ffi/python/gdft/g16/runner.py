@@ -137,17 +137,6 @@ def _build_mf(job: G16Job, mol: Mole) -> _scf._SCFBase:
         mf.cas_maxcyc = int(job.cas_maxcyc)
     if job.polar_step > 0.0:
         mf.polar_step = float(job.polar_step)
-    mem_b = int(getattr(job, "mem_budget_bytes", 0) or 0)
-    if mem_b <= 0 and job.mem:
-        mem_b = _parse_mem_bytes(job.mem)
-    if mem_b > 0:
-        mf.mem_budget_bytes = mem_b
-    xc_b = int(getattr(job, "xc_cache_bytes", 0) or 0)
-    if xc_b > 0:
-        mf.xc_cache_bytes = xc_b
-    mp2_b = int(getattr(job, "mp2_batch_bytes", 0) or 0)
-    if mp2_b > 0:
-        mf.mp2_batch_bytes = mp2_b
     if job.nosymm:
         mf.nosymm = True
     if job.grid:

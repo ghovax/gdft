@@ -26,14 +26,13 @@ typedef struct {
 } rhf_ctx;
 
 static void rhf_ctx_set_knobs(rhf_ctx *c, const gdft_job *job) {
-    gdft_job def;
-    gdft_job_init(&def);
-    c->ab_blk = (job && job->cc_ab_blk > 0) ? (int64_t)job->cc_ab_blk : (int64_t)def.cc_ab_blk;
-    c->pblk = (job && job->cc_pblk > 0) ? (int64_t)job->cc_pblk : (int64_t)def.cc_pblk;
-    c->bblk_t = (job && job->cc_bblk_t > 0) ? (int64_t)job->cc_bblk_t : (int64_t)def.cc_bblk_t;
-    c->r2_ab_blk = (job && job->cc_r2_ab_blk > 0) ? (int64_t)job->cc_r2_ab_blk : (int64_t)def.cc_r2_ab_blk;
-    c->triples_nc_blk = (job && job->cc_triples_nc_blk > 0) ? (int64_t)job->cc_triples_nc_blk : (int64_t)def.cc_triples_nc_blk;
-    c->triples_o3_cap = (job && job->cc_triples_o3_cap > 0) ? (int64_t)job->cc_triples_o3_cap : (int64_t)def.cc_triples_o3_cap;
+    (void)job;
+    c->ab_blk = 16;
+    c->pblk = 512;
+    c->bblk_t = 32;
+    c->r2_ab_blk = 32;
+    c->triples_nc_blk = 8;
+    c->triples_o3_cap = 131072;
 }
 
 #define _OOOO(c, i, j, k, l) (c)->e_oooo[((i) * (c)->o + (j)) * (c)->o2 + (k) * (c)->o + (l)]
@@ -140,7 +139,7 @@ static void rhf_build_ints(rhf_ctx *c, const double *b_oo, const double *b_ov, c
         cc_dgemm_mt(bl, nth, TRANS, NO_TRANS, o2, v2, nfit, 1.0, b_oo, o2, c->b_vv, v2, 0.0, c->e_oovv_c, v2);
         cc_dgemm_mt(bl, nth, TRANS, NO_TRANS, v2, ov, nfit, 1.0, c->b_vv, v2, b_ov, ov, 0.0, c->e_vvov, ov);
     } else {
-#pragma omp parallel for num_threads(nth) schedule(dynamic, 1) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 1)
         for (int64_t a = 0; a < v; a++) {
             for (int64_t b = a; b < v; b++) {
                 const int64_t ab_p = a * v - a * (a - 1) / 2 + (b - a);
@@ -162,7 +161,7 @@ static void rhf_build_ints(rhf_ctx *c, const double *b_oo, const double *b_ov, c
         }
     }
 
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
     for (int64_t i = 0; i < o; i++)
         for (int64_t a = 0; a < v; a++) {
             const int64_t ia = i * v + a;
@@ -174,7 +173,7 @@ static void rhf_build_ints(rhf_ctx *c, const double *b_oo, const double *b_ov, c
                     if (c->m_r1) c->m_r1[ia * ov + jb] = 2.0 * g1 - _OOVV_C(c, i, j, a, b);
                 }
         }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
     for (int64_t k = 0; k < o; k++)
         for (int64_t l = 0; l < o; l++) {
             const int64_t kl = k * o + l;
@@ -198,7 +197,7 @@ static void rhf_pack_tau(const rhf_ctx *c, const double *t1, const double *t2,
     double *tau, double *ltau, double *tau_p, double *tau_m) {
     const int nth = c->nth, cisd = c->cisd; (void)nth;
     const int64_t o = c->o, v = c->v, v2 = c->v2, vp = c->vp, vm = c->vm;
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++) {
             const double *restrict t2ij = t2 + (i * o + j) * v2;
@@ -221,7 +220,7 @@ static void rhf_pack_tau(const rhf_ctx *c, const double *t1, const double *t2,
                 }
             }
         }
-#pragma omp parallel for num_threads(nth) schedule(dynamic, 1) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 1)
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = i; j < o; j++) {
             const int64_t ij_p = i * o - i * (i - 1) / 2 + (j - i);
@@ -278,7 +277,7 @@ static int rhf_build_intermediates(const rhf_ctx *c, const double *t1, const dou
             gdft_arena_free(fm);
             return -1;
         }
-#pragma omp parallel num_threads(pthr) if (pthr > 1)
+#pragma omp parallel num_threads(pthr)
         {
             double *floc = fparts + (size_t)gdft_tid() * fstride;
 #pragma omp for schedule(static)
@@ -293,7 +292,7 @@ static int rhf_build_intermediates(const rhf_ctx *c, const double *t1, const dou
             for (int64_t idx = 0; idx < v2; idx++) fvv[idx] += floc[idx];
         }
         cc_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, v2, 1, ov, 2.0, c->e_vvov, ov, t1, 1, 1.0, fvv, 1);
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(static)
         for (int64_t a = 0; a < v; a++) {
             double *restrict fa = fvv + a * v;
             const double *restrict ea = c->e_vvov + a * v * ov;
@@ -313,7 +312,7 @@ static int rhf_build_intermediates(const rhf_ctx *c, const double *t1, const dou
 
     if (!cisd)
         cc_dgemm_mt(bl, nth, NO_TRANS, TRANS, o2 * o, o, v, 1.0, c->e_ooov, v, t1, v, 0.0, tmp_o4, o);
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
     for (int64_t k = 0; k < o; k++)
         for (int64_t l = 0; l < o; l++) {
             double *wkl = woo + (k * o + l) * o2;
@@ -328,7 +327,7 @@ static int rhf_build_intermediates(const rhf_ctx *c, const double *t1, const dou
     if (!cisd) {
         const double *e_cd = c->e_oovv_cd;
         if (!e_cd) {
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
             for (int64_t k = 0; k < o; k++)
                 for (int64_t l = 0; l < o; l++) {
                     double *dst = w1 + (k * o + l) * v2;
@@ -341,7 +340,7 @@ static int rhf_build_intermediates(const rhf_ctx *c, const double *t1, const dou
     }
 
     if (!cisd) {
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 const int64_t row = (i * v + a) * ov;
@@ -377,7 +376,7 @@ static int rhf_build_intermediates(const rhf_ctx *c, const double *t1, const dou
         } else {
             cc_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, ov, ov, ov, 1.0, a1, ov, c->e_ovov, ov, 1.0, w1, ov);
         }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 const int64_t row = (i * v + a) * ov;
@@ -407,7 +406,7 @@ static int rhf_build_intermediates(const rhf_ctx *c, const double *t1, const dou
         for (int64_t a0 = 0; a0 < v; a0 += ab_blk) {
             const int64_t na = (v - a0 < ab_blk) ? (v - a0) : ab_blk;
             cc_dgemm_mt(bl, nth, TRANS, NO_TRANS, na, o * ov, o, 1.0, t1 + a0, v, c->e_ooov_ki, o * ov, 0.0, to2_blk, o * ov);
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
             {
                 const gdft_mark tm = gdft_arena_mark();
                 double *tv2_t = gdft_take((size_t)ov * sizeof(double));
@@ -458,7 +457,7 @@ static int rhf_build_intermediates(const rhf_ctx *c, const double *t1, const dou
         }
         gdft_arena_free(wm);
     } else {
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 const int64_t ia = i * v + a;
@@ -484,7 +483,7 @@ static void rhf_build_r1(const rhf_ctx *c, const double *t1, const double *t2, c
     if (!c->cisd) {
         cc_dgemm_mt(bl, nth, NO_TRANS, TRANS, o, v, v, 1.0, t1, v, fvv, v, 1.0, r1, v);
         cc_dgemm_mt(bl, nth, TRANS, NO_TRANS, o, v, o, -1.0, foo, o, t1, v, 1.0, r1, v);
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 double sum = 0.0;
@@ -507,7 +506,7 @@ static void rhf_build_r1(const rhf_ctx *c, const double *t1, const double *t2, c
         cc_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, ov, 1, ov, 1.0, c->m_r1, ov, t1, 1, 1.0, r1, 1);
     } else {
         cc_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, ov, 1, ov, 2.0, c->e_ovov, ov, t1, 1, 1.0, r1, 1);
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 double sum = 0.0;
@@ -523,7 +522,7 @@ static void rhf_build_r1(const rhf_ctx *c, const double *t1, const double *t2, c
                 r1[i * v + a] -= sum;
             }
     }
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
     for (int64_t i = 0; i < o; i++)
         for (int64_t ci = 0; ci < v; ci++) {
             double *restrict dst = tmp_ov + (i * v + ci) * ov;
@@ -538,7 +537,7 @@ static void rhf_build_r1(const rhf_ctx *c, const double *t1, const double *t2, c
         if (pthr > 1 && bl->set_threads) bl->set_threads(1);
         const size_t rstride = ((size_t)ov + 15u) & ~(size_t)15u;
         double *rparts = gdft_take_zeros((size_t)pthr * rstride * sizeof(double));
-#pragma omp parallel num_threads(pthr) if (pthr > 1)
+#pragma omp parallel num_threads(pthr)
         {
             double *rloc = rparts + (size_t)gdft_tid() * rstride;
 #pragma omp for schedule(static)
@@ -644,7 +643,7 @@ static int rhf_vvvv_ladder(const rhf_ctx *c, const double *tau_p, const double *
             }
             if (pthr > 1 && bl->set_threads) bl->set_threads(1);
             int l_err = 0;
-#pragma omp parallel num_threads(pthr) if (pthr > 1)
+#pragma omp parallel num_threads(pthr)
             {
                 const gdft_mark tm = gdft_arena_mark();
                 double *ba_buf = gdft_take((size_t)(nfit * v) * sizeof(double));
@@ -709,7 +708,7 @@ static int rhf_vvvv_ladder(const rhf_ctx *c, const double *tau_p, const double *
         }
     }
 
-#pragma omp parallel for num_threads(nth) schedule(dynamic, 1) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 1)
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = i; j < o; j++) {
             const int64_t ij_p = i * o - i * (i - 1) / 2 + (j - i);
@@ -770,7 +769,7 @@ static int rhf_build_r2(const rhf_ctx *c, const double *t1, const double *t2, do
         for (int64_t a0 = 0; a0 < v; a0 += ab_blk) {
             const int64_t na = (v - a0 < ab_blk) ? (v - a0) : ab_blk;
             const int64_t nao = na * o;
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(static)
             for (int64_t ai = 0; ai < na; ai++) {
                 const double *restrict ea = c->e_vvov + (a0 + ai) * v * ov;
                 for (int64_t ci = 0; ci < v; ci++) {
@@ -804,7 +803,7 @@ static int rhf_build_r2(const rhf_ctx *c, const double *t1, const double *t2, do
                 cc_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, om, nao, vm, 1.0, tau_m, vm, vm_blk, nao, 0.0, xm_blk, nao);
                 cc_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, om * na, v, o, -1.0, xm_blk, o, t1, v, 0.0, um_blk, v);
             }
-#pragma omp parallel for num_threads(nth) schedule(dynamic, 1) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 1)
             for (int64_t i = 0; i < o; i++)
                 for (int64_t j = i; j < o; j++) {
                     const int64_t ij_p = i * o - i * (i - 1) / 2 + (j - i);
@@ -834,7 +833,7 @@ static int rhf_build_r2(const rhf_ctx *c, const double *t1, const double *t2, do
     double *s2 = w1;
 
     if (cisd) {
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 const int64_t ia = i * v + a;
@@ -853,7 +852,7 @@ static int rhf_build_r2(const rhf_ctx *c, const double *t1, const double *t2, do
                 }
             }
     } else {
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
         for (int64_t i = 0; i < o; i++)
             for (int64_t a = 0; a < v; a++) {
                 double *restrict bj_row = a3 + (i * v + a) * ov;
@@ -892,7 +891,7 @@ static int rhf_build_r2(const rhf_ctx *c, const double *t1, const double *t2, do
                 return -1;
             }
             cc_dgemm_mt(bl, nth, NO_TRANS, TRANS, ov * o, o, v, 1.0, c->e_ovov, v, t1, v, 0.0, g_ov, o);
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
             for (int64_t i = 0; i < o; i++)
                 for (int64_t a = 0; a < v; a++) {
                     const double *src = g_ov + (i * v + a) * o2;
@@ -907,7 +906,7 @@ static int rhf_build_r2(const rhf_ctx *c, const double *t1, const double *t2, do
         }
 
         int r2_err = 0;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *oo_t = oovv_aijb ? gdft_take((size_t)ov * sizeof(double)) : NULL;
@@ -958,7 +957,7 @@ static int rhf_build_r2(const rhf_ctx *c, const double *t1, const double *t2, do
             return -1;
         }
 
-#pragma omp parallel for num_threads(nth) schedule(dynamic, 1) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 1)
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = i; j < o; j++) {
                 double *restrict rij = r2 + (i * o + j) * v2;
@@ -1164,7 +1163,7 @@ static int rhf_triples_prep(const rhf_ctx *c, const double *t1, const double *t2
             pidx++;
         }
     int err = 0;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark sm = gdft_arena_mark();
         double *tmp_a = in_place_vvov ? gdft_take((size_t)(v * ov) * sizeof(double)) : NULL;
@@ -1329,7 +1328,7 @@ static int rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
 
     double et = 0.0;
     int err = 0;
-#pragma omp parallel num_threads(pthr) reduction(+ : et) if (pthr > 1)
+#pragma omp parallel num_threads(pthr) reduction(+ : et)
     {
         const gdft_mark lm = gdft_arena_mark();
         double *m13_t = gdft_take((size_t)(2 * nc_blk * o3) * sizeof(double));
@@ -1536,7 +1535,7 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
     rhf_build_ints(&c, b_oo, b_ov, ex_vvvv);
 
     memset(t1, 0, (size_t)ov * sizeof(double));
-#pragma omp parallel for collapse(2) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++) {
             const double eij = eps_o[i] + eps_o[j];
@@ -1582,7 +1581,7 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
                 t1[ia] = t1n;
             }
         const double sqrt2 = 1.4142135623730950488;
-#pragma omp parallel for reduction(max : rmax) num_threads(nth) schedule(dynamic, 1) if (nth > 1)
+#pragma omp parallel for reduction(max : rmax) num_threads(nth) schedule(dynamic, 1)
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = i; j < o; j++) {
                 const double eij = eps_o[i] + eps_o[j];
@@ -1632,7 +1631,7 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
             if (diis_cnt >= 2) {
                 cc_diis(diis_cnt, namp_sym, d_x, d_e, tmp_x);
                 memcpy(t1, tmp_x, (size_t)ov * sizeof(double));
-#pragma omp parallel for num_threads(nth) schedule(dynamic, 1) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 1)
                 for (int64_t i = 0; i < o; i++)
                     for (int64_t j = i; j < o; j++) {
                         const int64_t ij_p = i * o - i * (i - 1) / 2 + (j - i);
@@ -1650,7 +1649,7 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
         }
 
         double e_new = 0.0;
-#pragma omp parallel for collapse(2) reduction(+ : e_new) num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for collapse(2) reduction(+ : e_new) num_threads(nth) schedule(static)
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = 0; j < o; j++) {
                 const double *t2ij = t2 + (i * o + j) * v2;

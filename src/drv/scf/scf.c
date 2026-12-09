@@ -23,7 +23,6 @@ static gdft_job scf_resolve_job(const gdft_job *src) {
     if (j.scf_grid_de_rel <= 0.0) j.scf_grid_de_rel = d.scf_grid_de_rel;
     if (j.scf_grid_fine_reserve <= 0) j.scf_grid_fine_reserve = d.scf_grid_fine_reserve;
     if (j.scf_grid_diis_keep <= 0) j.scf_grid_diis_keep = d.scf_grid_diis_keep;
-    if (j.scf_df_chunk <= 0) j.scf_df_chunk = d.scf_df_chunk;
     if (j.scf_inc_k_reset <= 0.0) j.scf_inc_k_reset = d.scf_inc_k_reset;
     if (j.scf_inc_k_dd_min <= 0.0) j.scf_inc_k_dd_min = d.scf_inc_k_dd_min;
     if (j.scf_cosx_inc_min_tol <= 0.0) j.scf_cosx_inc_min_tol = d.scf_cosx_inc_min_tol;
@@ -35,13 +34,6 @@ static gdft_job scf_resolve_job(const gdft_job *src) {
     if (j.grid_coarse_rad_h <= 0) j.grid_coarse_rad_h = d.grid_coarse_rad_h;
     if (j.grid_coarse_rad_x <= 0) j.grid_coarse_rad_x = d.grid_coarse_rad_x;
     if (j.grid_coarse_nang <= 0) j.grid_coarse_nang = d.grid_coarse_nang;
-    if (j.df_ex_kblk <= 0) j.df_ex_kblk = d.df_ex_kblk;
-    if (j.df_ex_tile <= 0) j.df_ex_tile = d.df_ex_tile;
-    if (j.df_ex_panel_bytes == 0) j.df_ex_panel_bytes = d.df_ex_panel_bytes;
-    if (j.df_cache_slots <= 0) j.df_cache_slots = d.df_cache_slots;
-    if (j.df_cache_budget == 0) j.df_cache_budget = d.df_cache_budget;
-    if (j.df_cache_max_entry == 0) j.df_cache_max_entry = d.df_cache_max_entry;
-    if (j.df_pack_incore_bytes == 0) j.df_pack_incore_bytes = d.df_pack_incore_bytes;
     return j;
 }
 
@@ -705,25 +697,25 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
                 build_df_chol_occ(n, D_d + s * nn, lim, df_occ + s * nn, &df_no[s]);
             }
         }
-        const gdft_df_ex_cfg ex_cfg = { job->df_ex_kblk, job->df_ex_tile, (size_t)job->df_ex_panel_bytes };
+        const int64_t df_chunk = 32;
         if (ns == 2) {
             if (fs->hyb_x != 0.0)
                 status |= gdft_df_ex_pair(bl, dctx->nfit, n, df_no[0], df_no[1], dfb, df_occ, df_occ + nn,
-                    job->scf_df_chunk, &ex_cfg, nthreads, jk_d + nn, jk_d + 2 * nn);
+                    df_chunk, nthreads, jk_d + nn, jk_d + 2 * nn);
             else
                 memset(jk_d + nn, 0, (size_t)(2 * nn) * sizeof(double));
             if (has_lr)
                 status |= gdft_df_ex_pair(bl, dctx_lr->nfit, n, df_no[0], df_no[1], dfb_lr, df_occ, df_occ + nn,
-                    job->scf_df_chunk, &ex_cfg, nthreads, jk_lr, jk_lr + nn);
+                    df_chunk, nthreads, jk_lr, jk_lr + nn);
         } else {
             double *ex = jk_d + nn;
             if (df_no[0] && fs->hyb_x != 0.0)
-                status |= gdft_df_ex_tiled(bl, dctx->nfit, n, df_no[0], dfb, df_occ, job->scf_df_chunk, &ex_cfg, nthreads, ex);
+                status |= gdft_df_ex_f(bl, dctx->nfit, n, df_no[0], dfb, df_occ, df_chunk, nthreads, ex);
             else
                 memset(ex, 0, (size_t)nn * sizeof(double));
             if (has_lr) {
                 if (df_no[0])
-                    status |= gdft_df_ex_tiled(bl, dctx_lr->nfit, n, df_no[0], dfb_lr, df_occ, job->scf_df_chunk, &ex_cfg, nthreads, jk_lr);
+                    status |= gdft_df_ex_f(bl, dctx_lr->nfit, n, df_no[0], dfb_lr, df_occ, df_chunk, nthreads, jk_lr);
                 else
                     memset(jk_lr, 0, (size_t)nn * sizeof(double));
             }

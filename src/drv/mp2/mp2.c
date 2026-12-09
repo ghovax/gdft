@@ -49,7 +49,7 @@ int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, i
         pb = nfit;
     const int64_t nn = n * n;
     int oom = 0;
-#pragma omp parallel num_threads(pthr) reduction(| : oom) if (pthr > 1)
+#pragma omp parallel num_threads(pthr) reduction(| : oom)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *tp = gdft_take((size_t)(pb * n * ni) * sizeof(double));
@@ -135,7 +135,7 @@ static int mp2_half_transform(const gdft_wfn *w, const gdft_job *job, const gdft
             return -1;
         }
         memset(sch_loc, 0, (size_t)((int64_t)nbas * nbas) * sizeof(double));
-#pragma omp parallel num_threads(nth) if (nth > 1 && max_sp >= 8)
+#pragma omp parallel num_threads(nth)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *buf = gdft_take((size_t)buf_len * sizeof(double));
@@ -185,7 +185,7 @@ static int mp2_half_transform(const gdft_wfn *w, const gdft_job *job, const gdft
     memset(eri_pk, 0, (size_t)(np_ao * np_ao) * sizeof(double));
 
     /* 8-fold symmetric shell-quartet evaluation into packed eri_pk[np_ao, np_ao] */
-#pragma omp parallel num_threads(nth) if (nth > 1 && nsp >= 2)
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *buf = gdft_take((size_t)buf_len * sizeof(double));
@@ -241,7 +241,7 @@ static int mp2_half_transform(const gdft_wfn *w, const gdft_job *job, const gdft
     const int64_t o_max = oa > ob ? oa : ob;
     const int saved = bl->get_threads ? bl->get_threads() : 0;
     if (bl->set_threads) bl->set_threads(1);
-#pragma omp parallel num_threads(nth) if (nth > 1 && ntiles >= 2)
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *amat = gdft_take((size_t)(TILE * n2) * sizeof(double));
@@ -295,7 +295,7 @@ static int mp2_second_half(const gdft_blas *bl, int64_t n, int64_t ov1, int64_t 
     const int64_t ntiles = (ov1 + TILE - 1) / TILE;
     const int saved = bl->get_threads ? bl->get_threads() : 0;
     if (bl->set_threads) bl->set_threads(1);
-#pragma omp parallel num_threads(nth) if (nth > 1 && ntiles >= 2)
+#pragma omp parallel num_threads(nth)
     {
         const gdft_mark tm = gdft_arena_mark();
         double *mbuf = gdft_take((size_t)(TILE * n2) * sizeof(double));
@@ -362,7 +362,7 @@ static int mp2_exact_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         }
         double ec = 0.0;
         const double *eps_o = w->eps + core, *eps_v = w->eps + core + o;
-#pragma omp parallel for reduction(+:ec) num_threads(nth) schedule(dynamic, 1) if (nth > 1 && o >= 2)
+#pragma omp parallel for reduction(+:ec) num_threads(nth) schedule(dynamic, 1)
         for (int64_t i = 0; i < o; i++) {
             double ei = 0.0;
             for (int64_t j = i; j < o; j++) {
@@ -421,7 +421,7 @@ static int mp2_exact_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
                 return -1;
             }
             double e_aa = 0.0;
-#pragma omp parallel for reduction(+:e_aa) num_threads(nth) schedule(dynamic, 1) if (nth > 1 && oa >= 2)
+#pragma omp parallel for reduction(+:e_aa) num_threads(nth) schedule(dynamic, 1)
             for (int64_t i = 0; i < oa; i++)
                 for (int64_t j = i + 1; j < oa; j++) {
                     const double eij = ea[core + i] + ea[core + j];
@@ -446,7 +446,7 @@ static int mp2_exact_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
                 return -1;
             }
             double e_bb = 0.0;
-#pragma omp parallel for reduction(+:e_bb) num_threads(nth) schedule(dynamic, 1) if (nth > 1 && ob >= 2)
+#pragma omp parallel for reduction(+:e_bb) num_threads(nth) schedule(dynamic, 1)
             for (int64_t i = 0; i < ob; i++)
                 for (int64_t j = i + 1; j < ob; j++) {
                     const double eij = eb[core + i] + eb[core + j];
@@ -471,7 +471,7 @@ static int mp2_exact_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
                 return -1;
             }
             double e_ab = 0.0;
-#pragma omp parallel for collapse(2) reduction(+:e_ab) num_threads(nth) if (nth > 1 && oa * ob >= 4)
+#pragma omp parallel for collapse(2) reduction(+:e_ab) num_threads(nth)
             for (int64_t i = 0; i < oa; i++)
                 for (int64_t j = 0; j < ob; j++) {
                     const double eij = ea[core + i] + eb[core + j];
@@ -532,7 +532,7 @@ static int mp2_build_bov_ovp(const gdft_blas *bl, int64_t nfit, int64_t n, int64
         pb = nfit;
     const int64_t nn = n * n;
     int oom = 0;
-#pragma omp parallel num_threads(pthr) reduction(| : oom) if (pthr > 1)
+#pragma omp parallel num_threads(pthr) reduction(| : oom)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *tp = gdft_take((size_t)(pb * n * ni) * sizeof(double));
@@ -1003,15 +1003,13 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     const int nth_mp2 = nthreads > 1 ? nthreads : 1;
     const int64_t n = w->n, nmo = w->nmo, nfit = df_ri->nfit;
 
-    gdft_job def_job;
-    gdft_job_init(&def_job);
-    const size_t occ_tile_bytes = job->mp2_occ_tile_bytes > 0 ? (size_t)job->mp2_occ_tile_bytes : (size_t)def_job.mp2_occ_tile_bytes;
-    const int64_t occ_tile_max = job->mp2_occ_tile_max > 0 ? (int64_t)job->mp2_occ_tile_max : (int64_t)def_job.mp2_occ_tile_max;
+    const size_t occ_tile_bytes = 8ULL << 20;
+    const int64_t occ_tile_max = 8;
+    const size_t batch_bytes = 256ULL << 20;
     if (ns == 1) {
         const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
         if (o <= 0 || v <= 0)
             return *e_corr = 0.0, 0;
-        const size_t batch_bytes = job->mp2_batch_bytes > 0 ? (size_t)job->mp2_batch_bytes : (size_t)def_job.mp2_batch_bytes;
         const int64_t ob = mp2_occ_batch(o, v, nfit, batch_bytes);
         double *bi_buf = gdft_big_alloc((size_t)(ob * nfit * v) * sizeof(double));
         double *bj_buf = (ob < o) ? gdft_big_alloc((size_t)(ob * nfit * v) * sizeof(double)) : bi_buf;
@@ -1145,7 +1143,6 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     /* Unrestricted UMP2: tiled alpha-alpha, beta-beta, and alpha-beta under batch_bytes */
     const int64_t oa = m->nel[0] - core, va = nmo - m->nel[0];
     const int64_t ob = m->nel[1] - core, vb = nmo - m->nel[1];
-    const size_t batch_bytes = job->mp2_batch_bytes > 0 ? (size_t)job->mp2_batch_bytes : (size_t)def_job.mp2_batch_bytes;
     double ec = 0.0;
     if (mp2_ump2_ss_run(bl, nfit, n, nmo, core, oa, va, dfb_ri, w->C_f, w->eps, batch_bytes, occ_tile_bytes, occ_tile_max, nthreads, nth_mp2, &ec) != 0)
         return -1;
@@ -1226,7 +1223,7 @@ static int mp2_df_k_sym(const gdft_blas *bl, int64_t nfit, int64_t n, const doub
     const int sv = (nth_k > 1 && bl->get_threads) ? bl->get_threads() : 0;
     if (nth_k > 1 && bl->set_threads)
         bl->set_threads(1);
-#pragma omp parallel num_threads(nth_k) if (nth_k > 1)
+#pragma omp parallel num_threads(nth_k)
     {
         const gdft_mark tm = gdft_arena_mark();
         const int64_t rmax = rp > rn ? rp : rn;
@@ -1539,7 +1536,7 @@ int mp2_pdm_rmp2_scs(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo
                 for (int64_t j = 0; j <= i; j++, pidx++)
                     pi_arr[pidx] = i, pj_arr[pidx] = j;
             if (bl->set_threads) bl->set_threads(1);
-#pragma omp parallel num_threads(nth_p) if (nth_p > 1)
+#pragma omp parallel num_threads(nth_p)
             {
                 double *pv_loc = pv_parts + (size_t)gdft_tid() * pv_stride;
 #pragma omp for schedule(dynamic, 1)
@@ -1580,7 +1577,7 @@ int mp2_pdm_rmp2_scs(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo
             /* Lock-free parallel gamma accumulation over (i, q-block) -> 48/48 cores! */
             const int64_t qb_g = 128;
             const int64_t nqb = (nfit + qb_g - 1) / qb_g;
-#pragma omp parallel for collapse(2) num_threads(nth_p) schedule(static) if (nth_p > 1)
+#pragma omp parallel for collapse(2) num_threads(nth_p) schedule(static)
             for (int64_t i = 0; i < oo; i++) {
                 for (int64_t qb = 0; qb < nqb; qb++) {
                     const int64_t q0 = qb * qb_g;
@@ -1594,7 +1591,7 @@ int mp2_pdm_rmp2_scs(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo
                 }
             }
             /* Parallel p_vv reduction */
-#pragma omp parallel for num_threads(nth_p) schedule(static) if (nth_p > 1 && vv2 >= 4096)
+#pragma omp parallel for num_threads(nth_p) schedule(static)
             for (int64_t e = 0; e < vv2; e++) {
                 double acc = 0.0;
                 for (int t = 0; t < nth_p; t++) acc += pv_parts[(size_t)t * pv_stride + e];

@@ -994,7 +994,7 @@ void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord,
 void gdft_grid_init_cfg(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads) {
     double wt_cut, ao_cut, bcut;
     grid_resolve_cuts(job, &wt_cut, &ao_cut, &bcut);
-    const size_t cache_bytes = (job && job->xc_cache_bytes > 0) ? (size_t)job->xc_cache_bytes : 0;
+    const size_t cache_bytes = 0;
     const int lvl = job ? job->grid_lvl : 0;
     if (lvl == 1) {
         const qgrid_t c = { 35, 35, LEBC_N, LEBC, 0 };

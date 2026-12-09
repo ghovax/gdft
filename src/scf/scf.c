@@ -20,16 +20,9 @@
 
 /* DF exchange K = sum_P (B_P C)(B_P C)^T via zero-copy Y_P = C^T B_P and dsyrk(TRANS). */
 
-static gdft_df_ex_cfg df_ex_resolve_cfg(const gdft_df_ex_cfg *cfg) {
-    gdft_job def;
-    gdft_job_init(&def);
-    gdft_df_ex_cfg out = {
-        .kblk = (cfg && cfg->kblk > 0) ? cfg->kblk : (int64_t)def.df_ex_kblk,
-        .tile = (cfg && cfg->tile > 0) ? cfg->tile : (int64_t)def.df_ex_tile,
-        .panel_bytes = (cfg && cfg->panel_bytes > 0) ? cfg->panel_bytes : (size_t)def.df_ex_panel_bytes,
-    };
-    return out;
-}
+static const int64_t _DF_EX_KBLK = 16;
+static const int64_t _DF_EX_TILE = 32;
+static const size_t _DF_EX_PANEL_BYTES = 256ULL << 10;
 
 typedef struct {
     int use_sparse;
@@ -202,35 +195,34 @@ static void df_ex_mirror_upper(double *restrict ex, int64_t n, int64_t i0, int64
 }
 
 /* factors (naux, n, n), c (n, o), exchange (n, n) overwritten. */
-int gdft_df_ex_tiled(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
-    const double *c, int64_t chunk, const gdft_df_ex_cfg *cfg_in, int nthreads, double *ex) {
+int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
+    const double *c, int64_t chunk, int nthreads, double *ex) {
     if (n <= 0 || o <= 0 || naux <= 0) {
         if (n > 0)
             memset(ex, 0, (size_t)(n * n) * sizeof(double));
         return 0;
     }
     GDFT_SPAN_FN("scf");
-    const gdft_df_ex_cfg cfg = df_ex_resolve_cfg(cfg_in);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
     const int nth_f = nthreads > 1 ? nthreads : 1;
-    const int64_t eff_chunk = df_ex_chunk(naux, n, o, chunk, cfg.tile, cfg.panel_bytes, nth_f);
+    const int64_t eff_chunk = df_ex_chunk(naux, n, o, chunk, _DF_EX_TILE, _DF_EX_PANEL_BYTES, nth_f);
     const gdft_mark fmark = gdft_arena_mark();
     double *ct = gdft_take((size_t)(o * n) * sizeof(double));
     double **part_ptrs = gdft_take_zeros((size_t)nth_f * sizeof(double *));
     int *has_arr = gdft_take_zeros((size_t)nth_f * sizeof(int));
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
     df_ex_lplan lplan;
-    if (!ct || !part_ptrs || !has_arr || !fail_pad || df_ex_lplan_init(n, o, cfg.kblk, c, &lplan)) {
+    if (!ct || !part_ptrs || !has_arr || !fail_pad || df_ex_lplan_init(n, o, _DF_EX_KBLK, c, &lplan)) {
         gdft_arena_free(fmark);
         if (blas->set_threads)
             blas->set_threads(saved);
         return 1;
     }
     if (!lplan.use_sparse)
-        df_ex_trans(n, o, cfg.tile, c, ct);
+        df_ex_trans(n, o, _DF_EX_TILE, c, ct);
     const size_t part_n = df_ex_align64((size_t)(n * n));
     const size_t flat_n = df_ex_align64((size_t)(n * eff_chunk * o));
     const size_t bsub_n = lplan.use_sparse ? part_n : 0u;
@@ -286,8 +278,8 @@ int gdft_df_ex_tiled(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, 
                 }
             }
 #pragma omp for schedule(static) nowait
-            for (int64_t i0 = 0; i0 < n; i0 += cfg.tile)
-                df_ex_mirror_upper(ex, n, i0, cfg.tile);
+            for (int64_t i0 = 0; i0 < n; i0 += _DF_EX_TILE)
+                df_ex_mirror_upper(ex, n, i0, _DF_EX_TILE);
         }
         gdft_arena_free(tmark);
     }
@@ -299,14 +291,9 @@ int gdft_df_ex_tiled(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, 
     return failed;
 }
 
-int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
-    const double *c, int64_t chunk, int nthreads, double *ex) {
-    return gdft_df_ex_tiled(blas, naux, n, o, facs, c, chunk, NULL, nthreads, ex);
-}
-
 /* Fused two-spin DF exchange: streams facs once per slab for both spins, reusing one zero-copy flat panel. */
 int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1, const double *facs,
-    const double *c0, const double *c1, int64_t chunk, const gdft_df_ex_cfg *cfg_in, int nthreads, double *ex0, double *ex1) {
+    const double *c0, const double *c1, int64_t chunk, int nthreads, double *ex0, double *ex1) {
     if (n <= 0 || naux <= 0 || (o0 <= 0 && o1 <= 0)) {
         if (n > 0) {
             memset(ex0, 0, (size_t)(n * n) * sizeof(double));
@@ -316,21 +303,20 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
     }
     if (o1 <= 0) {
         memset(ex1, 0, (size_t)(n * n) * sizeof(double));
-        return gdft_df_ex_tiled(blas, naux, n, o0, facs, c0, chunk, cfg_in, nthreads, ex0);
+        return gdft_df_ex_f(blas, naux, n, o0, facs, c0, chunk, nthreads, ex0);
     }
     if (o0 <= 0) {
         memset(ex0, 0, (size_t)(n * n) * sizeof(double));
-        return gdft_df_ex_tiled(blas, naux, n, o1, facs, c1, chunk, cfg_in, nthreads, ex1);
+        return gdft_df_ex_f(blas, naux, n, o1, facs, c1, chunk, nthreads, ex1);
     }
     GDFT_SPAN_FN("scf");
-    const gdft_df_ex_cfg cfg = df_ex_resolve_cfg(cfg_in);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
     const int nth_f = nthreads > 1 ? nthreads : 1;
     const int64_t omax = o0 > o1 ? o0 : o1;
-    const int64_t eff_chunk = df_ex_chunk(naux, n, o0 + o1, chunk, cfg.tile, cfg.panel_bytes, nth_f);
+    const int64_t eff_chunk = df_ex_chunk(naux, n, o0 + o1, chunk, _DF_EX_TILE, _DF_EX_PANEL_BYTES, nth_f);
     const gdft_mark fmark = gdft_arena_mark();
     double *c0_t = gdft_take((size_t)(o0 * n) * sizeof(double));
     double *c1_t = gdft_take((size_t)(o1 * n) * sizeof(double));
@@ -340,16 +326,16 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
     df_ex_lplan lplan0, lplan1;
     if (!c0_t || !c1_t || !part0_ptrs || !part1_ptrs || !has_arr || !fail_pad
-        || df_ex_lplan_init(n, o0, cfg.kblk, c0, &lplan0) || df_ex_lplan_init(n, o1, cfg.kblk, c1, &lplan1)) {
+        || df_ex_lplan_init(n, o0, _DF_EX_KBLK, c0, &lplan0) || df_ex_lplan_init(n, o1, _DF_EX_KBLK, c1, &lplan1)) {
         gdft_arena_free(fmark);
         if (blas->set_threads)
             blas->set_threads(saved);
         return 1;
     }
     if (!lplan0.use_sparse)
-        df_ex_trans(n, o0, cfg.tile, c0, c0_t);
+        df_ex_trans(n, o0, _DF_EX_TILE, c0, c0_t);
     if (!lplan1.use_sparse)
-        df_ex_trans(n, o1, cfg.tile, c1, c1_t);
+        df_ex_trans(n, o1, _DF_EX_TILE, c1, c1_t);
     const int need_bsub = lplan0.use_sparse || lplan1.use_sparse;
     const size_t part_n = df_ex_align64((size_t)(n * n));
     const size_t flat_n = df_ex_align64((size_t)(n * eff_chunk * omax));
@@ -419,9 +405,9 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
                 }
             }
 #pragma omp for schedule(static) nowait
-            for (int64_t i0 = 0; i0 < n; i0 += cfg.tile) {
-                df_ex_mirror_upper(ex0, n, i0, cfg.tile);
-                df_ex_mirror_upper(ex1, n, i0, cfg.tile);
+            for (int64_t i0 = 0; i0 < n; i0 += _DF_EX_TILE) {
+                df_ex_mirror_upper(ex0, n, i0, _DF_EX_TILE);
+                df_ex_mirror_upper(ex1, n, i0, _DF_EX_TILE);
             }
         }
         gdft_arena_free(tmark);

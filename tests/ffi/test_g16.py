@@ -845,12 +845,7 @@ def test_gdft_job_config_fields_exposed() -> None:
         "cas_maxcyc": 64,
         "polar_step": 1e-3,
     }
-    cfg = {
-        **cfg_g16,
-        "mem_budget_bytes": 512 << 20,
-        "xc_cache_bytes": 256 << 20,
-        "mp2_batch_bytes": 128 << 20,
-    }
+    cfg = dict(cfg_g16)
     mf_hf = scf.RHF(mol, **cfg)
     mf_ks = dft.RKS(mol, xc="pbe", **cfg)
     for mf in (mf_hf, mf_ks):
@@ -871,9 +866,6 @@ def test_gdft_job_config_fields_exposed() -> None:
             assert abs(job_c.eom_conv - 1e-7) < 1e-15
             assert job_c.cas_maxcyc == 64
             assert abs(job_c.polar_step - 1e-3) < 1e-12
-            assert job_c.mem_budget_bytes == (512 << 20)
-            assert job_c.xc_cache_bytes == (256 << 20)
-            assert job_c.mp2_batch_bytes == (128 << 20)
         finally:
             lib16.g16_func_close(fn_h)
 
@@ -883,10 +875,8 @@ def test_gdft_job_config_fields_exposed() -> None:
     for k, v in cfg_g16.items():
         assert getattr(gj_rt, k) == v
     mf_from_gj = runner._build_mf(gj_rt, mol)
-    assert mf_from_gj.mem_budget_bytes == (512 << 20)
     job_gj, fn_h, lib16, _keep = mf_from_gj.build_c_job()
     try:
-        assert job_gj.mem_budget_bytes == (512 << 20)
         assert abs(job_gj.scf_vshift - 0.25) < 1e-12
     finally:
         lib16.g16_func_close(fn_h)
