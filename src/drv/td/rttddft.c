@@ -1341,15 +1341,16 @@ static int rt_validate_cfg(const gdft_rt_cfg *cfg_in, gdft_rt_cfg *cfg) {
     return GDFT_OK;
 }
 
-static void rt_df_pk_init(gdft_wfn *wf, const gdft_job *sjob, const gdft_mol *m) {
+static int rt_df_pk_init(gdft_wfn *wf, const gdft_job *sjob, const gdft_mol *m) {
     if (!wf->dfb || wf->df.pack == 0)
-        return;
+        return GDFT_OK;
     gdft_func pk_func = *sjob->func;
     gdft_job pk_job = *sjob;
     pk_func.hyb_x = 1.0;
     pk_job.func = &pk_func;
     gdft_dfit_free(&wf->df);
     wf->dfb = gdft_dfit_init(&wf->df, &pk_job, m, wf->schwarz);
+    return wf->dfb ? GDFT_OK : GDFT_ERR_ALLOC;
 }
 
 static void rt_reset_res(gdft_rt_res *res) {
@@ -1423,7 +1424,13 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
         gdft_mol_free(&m);
         return scf_res.scf_unconv ? GDFT_ERR_NOT_CONVERGED : GDFT_ERR_RUNTIME;
     }
-    rt_df_pk_init(&wf, &sjob, &m);
+    if (rt_df_pk_init(&wf, &sjob, &m) != GDFT_OK) {
+        gdft_wfn_free(&wf, &sjob);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&m);
+        return GDFT_ERR_ALLOC;
+    }
 
     const int64_t n = m.nao, nn = n * n, n_pts = cfg.n_steps + 1;
     const int64_t n_freq = n_pts / 2 + 1;

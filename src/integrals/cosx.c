@@ -4087,7 +4087,7 @@ static int32_t cosx_subblk_pairs(const cosx_apair_t *restrict apairs, int64_t na
                     cosx_t_asym_sel(xb_m, eff_tol, &t_asym, &s_asym);
                 double rfm_eff = pr->max_dp_m + s_asym * pr->max_sip20;
                 if (rfm_eff > pr->r_far_m) rfm_eff = pr->r_far_m;
-                const double mp_fac_m = (pr->la + pr->lb <= 3) ? _COSX_MP_ERR_FAC : 1e-3;
+                const double mp_fac_m = (pr->la + pr->lb <= 3) ? _COSX_MP_ERR_FAC : 0.1 * _COSX_MP_ERR_FAC;
                 if (bdist_m >= rfm_eff && xab * pr->m4max_m < mp_fac_m * eff_tol * b4_m * bdist_m) {
                     const int do_b = same || (xa * b_eff_m >= eff_tol);
                     const int do_a = !same && (xb * b_eff_m >= eff_tol);
@@ -4134,7 +4134,7 @@ static int32_t cosx_subblk_pairs(const cosx_apair_t *restrict apairs, int64_t na
                 if (do_b) cosx_touch_y_sh(pr->sh_b, b0, nsb, np, y_mark, y_shs, &ny_sh, Y);
                 if (omega == 0.0 && bdist >= r_far_eff && bdist > 0.0 && pr->la <= 4 && pr->lb <= 4) {
                     const double b2 = bdist * bdist, b3 = b2 * bdist, b4 = b2 * b2;
-                    const double mp_fac = (pr->la + pr->lb <= 3) ? _COSX_MP_ERR_FAC : 1e-3;
+                    const double mp_fac = (pr->la + pr->lb <= 3) ? _COSX_MP_ERR_FAC : 0.1 * _COSX_MP_ERR_FAC;
                     if (pr->mp_exact || (pr->la + pr->lb <= 3 && xab * pr->m3max < mp_fac * eff_tol * b4)) {
                         int mp_ord = 2;
                         if (xab * pr->m2max < mp_fac * eff_tol * b3)

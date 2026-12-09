@@ -46,7 +46,7 @@ void gdft_job_init(gdft_job *job) {
     job->scf_inc_k_reset = 1e-3;
     job->scf_inc_k_dd_min = 1e-14;
     job->scf_cosx_inc_min_tol = 1e-12;
-    job->scf_cosx_inc_rel_tol = 1e-5;
+    job->scf_cosx_inc_rel_tol = 1e-1;
     job->scf_floor_err_ratio = 0.5;
     job->scf_floor_de_fac = 0.1;
     job->scf_floor_rmsd_fac = 4.0;

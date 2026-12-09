@@ -98,6 +98,7 @@ void gdft_axis_tbls(const double *ict0, const double *ict1, const double *expnd,
 /* output (shells,): smallest exponent of every shell. */
 void gdft_min_exp(const double *expn, const int64_t *prim0,
     const int64_t *nprim, int64_t nshell, double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -117,6 +118,7 @@ void gdft_min_exp(const double *expn, const int64_t *prim0,
 /* output (pairs, 3): weighted center of the two shells' most diffuse primitives. */
 void gdft_pair_ctrs(const double *ctrs, const int64_t *h0, const int64_t *h1, int64_t npairs,
     const double *min_val, double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -137,6 +139,7 @@ void gdft_pair_ctrs(const double *ctrs, const int64_t *h0, const int64_t *h1, in
 void gdft_pair_chgs(const double *moms, const int64_t *h0, const int64_t *h1, int64_t npairs,
     const int64_t *offs, const double *dens, int64_t n, int64_t max, int64_t cnt,
     double *output, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -164,6 +167,7 @@ void gdft_pair_chgs(const double *moms, const int64_t *h0, const int64_t *h1, in
 void gdft_pair_field(const double *moms, const int64_t *h0, const int64_t *h1, int64_t npairs,
     const int64_t *offs, const double *vpot, double *half, int64_t n, int64_t max,
     int64_t cnt, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -185,6 +189,7 @@ void gdft_near_proj(const double *blks, const int64_t *blk0, const int64_t *h0,
     const int64_t *h1, const int64_t *aux, const int64_t *order,
     const int64_t *bnds, int64_t ngrp, const int64_t *offs, int64_t origin,
     const double *dens, int64_t n, double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -212,6 +217,7 @@ void gdft_near_proj(const double *blks, const int64_t *blk0, const int64_t *h0,
 void gdft_near_field(const double *blks, const int64_t *blk0, const int64_t *h0, const int64_t *h1,
     const int64_t *aux, const int64_t *bnds, int64_t ngrp, const int64_t *offs,
     int64_t origin, const double *coeff, double *half, int64_t n, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -359,6 +365,7 @@ void gdft_inter_levels(const double sep[3][LANES], const int64_t *comp, const in
 void gdft_inter_tensor(const double *seps, int64_t items, int64_t max, const int64_t *comp,
     const int64_t *lo, const int64_t *ld, int64_t cnt, double *out,
     int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -385,6 +392,7 @@ void gdft_inter_tensor(const double *seps, int64_t items, int64_t max, const int
 void gdft_pair_moms(const double *ctrs, SHS, const int64_t *h0, const int64_t *h1, int64_t npairs,
     const double *expnd, const int64_t *comp, int64_t cnt, int64_t order,
     int64_t max, const double *inv_fact, double *output, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -467,6 +475,7 @@ void gdft_pmom_grad(const double *ctrs, const int64_t *ao_off, SHS, const int64_
     const int64_t *comp, int64_t cnt, int64_t order, const double *dens,
     int64_t n, const double *vpot, const double *inv_fact, double *out,
     int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -551,6 +560,7 @@ void gdft_pmom_grad(const double *ctrs, const int64_t *ao_off, SHS, const int64_
 void gdft_pair_scr(const double *ctrs, const double *min_val, const int64_t *lmom, const int64_t *h0,
     const int64_t *h1, int64_t npairs, double pair_tol, double logarithm, int8_t *keep,
     double *extents, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -614,6 +624,7 @@ void gdft_atom_srcs(const double *coeff, const double *moms, const int64_t *atom
 /* output (count,) = sum_c moments[p][c] potentials[atoms[p]][c] */
 void gdft_gather_proj(const double *moms, const double *vpot, const int64_t *atoms, int64_t cnt,
     int64_t comp, double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -626,6 +637,7 @@ void gdft_gather_proj(const double *moms, const double *vpot, const int64_t *ato
 
 /* output (count, n, n) = half + half^T for every matrix of the stack. */
 void gdft_sym_stack(const double *half, int64_t cnt, int64_t n, double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -659,6 +671,7 @@ void gdft_grp_rows(const double *rows, const int64_t *own, int64_t cnt, int64_t 
 void gdft_sh_moms(const int64_t *ao_off, SHS, int64_t nshell, const int64_t *comp,
     int64_t cnt, int64_t order, const double *inv_fact, double *output,
     int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("nshell", nshell);
     const double origin[3] = { 0.0, 0.0, 0.0 };
@@ -705,6 +718,7 @@ void gdft_sh_moms(const int64_t *ao_off, SHS, int64_t nshell, const int64_t *com
 void gdft_sh_mgrad(const int64_t *ao_off, SHS, int64_t nshell, const int64_t *comp,
     int64_t cnt, int64_t order, const double *fit, const double *vpot,
     const double *inv_fact, double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("nshell", nshell);
     const double origin[3] = { 0.0, 0.0, 0.0 };
@@ -789,6 +803,7 @@ static void mono(const double *sh, const int64_t *comp, int64_t cnt, double *axi
 void gdft_grp_moms(const double *moms, const double *sh, const int64_t *own, int64_t items,
     const int64_t *comp, const int64_t *diff, int64_t cnt, double *output,
     int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     int32_t *terms = scr(0, (3 * cnt * cnt + 1) / 2);
     const int64_t nterms = sh_terms(diff, cnt, terms);
@@ -814,6 +829,7 @@ void gdft_grp_moms(const double *moms, const double *sh, const int64_t *own, int
 /* output (items, count): local coefficients shifted to new centers. */
 void gdft_sh_locs(const double *locs, const double *sh, int64_t items, const int64_t *comp,
     const int64_t *diff, int64_t cnt, double *output, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     int32_t *terms = scr(4, (3 * cnt * cnt + 1) / 2);
     const int64_t nterms = sh_terms(diff, cnt, terms);
@@ -836,6 +852,7 @@ void gdft_sh_locs(const double *locs, const double *sh, int64_t items, const int
 void gdft_sh_locsi(const double *locs, const double *sh, const int64_t *own, int64_t items,
     const int64_t *comp, const int64_t *diff, int64_t cnt,
     int64_t acc, double *output, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     int32_t *terms = scr(9, (3 * cnt * cnt + 1) / 2);
     const int64_t nterms = sh_terms(diff, cnt, terms);
@@ -866,6 +883,7 @@ void gdft_sh_locsi(const double *locs, const double *sh, const int64_t *own, int
 /* output (count, 3) = centers[first[item]] - centers[second[item]] */
 void gdft_ctr_sh(const double *ctrs, const int64_t *h0, const int64_t *h1, int64_t cnt,
     double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -880,6 +898,7 @@ void gdft_ctr_sh(const double *ctrs, const int64_t *h0, const int64_t *h1, int64
 /* output (count, 3) = centers[first[item]] - second[item] */
 void gdft_ctr_shf(const double *ctrs, const int64_t *h0, const double *h1, int64_t cnt,
     double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -897,6 +916,7 @@ void gdft_trans_far(const int64_t *bnds, int64_t ntgt, const int64_t *srcs, cons
     const int64_t *lo, const int64_t *ld, int64_t tensor_cnt, int64_t max,
     const int64_t *sum_idx, const double *parity, int64_t cnt, double *node_locs,
     int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -1121,6 +1141,7 @@ int gdft_fmm_marij_grad(const gdft_marij *mj, const double *atom_moms, int nthre
         return 0;
     const int64_t tmax_g = (2 * mj->lmax + 2) * (2 * mj->lmax + 3) * (2 * mj->lmax + 4) / 6;
     const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
 #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         const int64_t lo = mj->far_bnds[a], hi = mj->far_bnds[a + 1];
@@ -1178,6 +1199,7 @@ int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthre
     if (mj->n_far_pairs <= 0)
         return 0;
     const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
 #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         const int64_t lo = mj->far_bnds[a], hi = mj->far_bnds[a + 1];
@@ -1239,38 +1261,6 @@ int gdft_fmm_marij_hess(const gdft_marij *mj, const double *atom_moms, int nthre
     return 0;
 }
 
-/* Real solid-harmonic FMM (up to Lmax = 12) using exact regular/irregular solid harmonics R_lm, I_lm
- * via Helgaker-Jorgensen-Olsen recurrence relations. */
-static void sh_eval_regular(int64_t lmax, double x, double y, double z, double *R) {
-    /* Indexed by l*l + l + m for l=0..lmax, m=-l..l */
-    const double r2 = x * x + y * y + z * z;
-    R[0] = 1.0;
-    if (lmax == 0)
-        return;
-    /* l = 1 */
-    R[1 * 1 + 1 - 1] = y;
-    R[1 * 1 + 1 + 0] = z;
-    R[1 * 1 + 1 + 1] = x;
-    for (int64_t l = 2; l <= lmax; l++) {
-        /* Sectorial m = +l and m = -l */
-        const double rp = R[(l - 1) * (l - 1) + (l - 1) + (l - 1)];
-        const double rm = R[(l - 1) * (l - 1) + (l - 1) - (l - 1)];
-        const double f_sec = 1.0 / (double)(2 * l);
-        R[l * l + l + l] = f_sec * (x * rp - y * rm);
-        R[l * l + l - l] = f_sec * (y * rp + x * rm);
-        /* m = l-1 and -(l-1) */
-        R[l * l + l + (l - 1)] = z * rp;
-        R[l * l + l - (l - 1)] = z * rm;
-        /* |m| <= l-2 */
-        for (int64_t m = -(l - 2); m <= (l - 2); m++) {
-            const double r1 = R[(l - 1) * (l - 1) + (l - 1) + m];
-            const double r2m = R[(l - 2) * (l - 2) + (l - 2) + m];
-            const double denom = (double)((l - m) * (l + m));
-            R[l * l + l + m] = ((double)(2 * l - 1) * z * r1 - r2 * r2m) / denom;
-        }
-    }
-}
-
 static void sh_eval_irregular(int64_t lmax, double x, double y, double z, double *I_lm) {
     const double r2 = x * x + y * y + z * z;
     if (r2 < 1e-24) {
@@ -1313,6 +1303,7 @@ int gdft_fmm_sh_coul(int64_t natm, int64_t lmax, const double *xyz, const double
     if (efield_out)
         memset(efield_out, 0, (size_t)(3 * natm) * sizeof(double));
     const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
     #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         double Ilm[13 * 13];
@@ -1370,6 +1361,7 @@ int gdft_fmm_sh_grad(int64_t natm, int64_t lmax, const double *xyz, const double
     const int64_t L = lmax > 12 ? 12 : (lmax < 2 ? 2 : lmax);
     memset(grad_out, 0, (size_t)(3 * natm) * sizeof(double));
     const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
     #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         double Ilm[13 * 13];
@@ -1412,6 +1404,7 @@ int gdft_fmm_sh_hess(int64_t natm, int64_t lmax, const double *xyz, const double
     const int64_t dof = 3 * natm;
     memset(hess_out, 0, (size_t)(dof * dof) * sizeof(double));
     const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
     #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1)
     for (int64_t a = 0; a < natm; a++) {
         const double qa = q_monopole[a];
@@ -1853,53 +1846,6 @@ int gdft_fmm_marij_hess_apply(const gdft_marij *mj, int64_t n, const int64_t *ao
 #include "../../include/gdft/gdft_la.h"
 
 
-
-static inline double es_kernel_exact(double z, double beta) {
-    const double u = 1.0 - z * z;
-    return u > 0.0 ? exp(beta * (sqrt(u) - 1.0)) : 0.0;
-}
-
-/* Fit degree-7 polynomial on subinterval [z0, z1] via 8 Chebyshev nodes (Horner coeffs in local t in [0, 1]). */
-static void es_fit_poly(double z0, double z1, double beta, double coeff[GDFT_FINUFFT_POLY_DEG + 1]) {
-    const int d = GDFT_FINUFFT_POLY_DEG;
-    const int m = d + 1;
-    double tx[8], fy[8], V[8][8];
-    const double pi = 3.14159265358979323846;
-    for (int i = 0; i < m; i++) {
-        tx[i] = 0.5 * (1.0 - cos(pi * (2.0 * i + 1.0) / (2.0 * m)));
-        const double z = z0 + tx[i] * (z1 - z0);
-        fy[i] = es_kernel_exact(z, beta);
-        double p = 1.0;
-        for (int j = 0; j < m; j++) {
-            V[i][j] = p;
-            p *= tx[i];
-        }
-    }
-    /* Gaussian elimination with partial pivoting on tiny 8x8 system */
-    for (int k = 0; k < m; k++) {
-        int piv = k;
-        double best = fabs(V[k][k]);
-        for (int i = k + 1; i < m; i++) {
-            if (fabs(V[i][k]) > best) { best = fabs(V[i][k]); piv = i; }
-        }
-        if (piv != k) {
-            for (int j = k; j < m; j++) {
-                const double t = V[k][j]; V[k][j] = V[piv][j]; V[piv][j] = t;
-            }
-            const double t = fy[k]; fy[k] = fy[piv]; fy[piv] = t;
-        }
-        for (int i = k + 1; i < m; i++) {
-            const double f = V[i][k] / V[k][k];
-            for (int j = k; j < m; j++) V[i][j] -= f * V[k][j];
-            fy[i] -= f * fy[k];
-        }
-    }
-    for (int i = m - 1; i >= 0; i--) {
-        double s = fy[i];
-        for (int j = i + 1; j < m; j++) s -= V[i][j] * coeff[j];
-        coeff[i] = s / V[i][i];
-    }
-}
 
 static inline double es_eval_horner(const gdft_finufft_plan *plan, int sub, double t) {
     const double *c = plan->poly_es[sub];

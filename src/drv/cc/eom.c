@@ -335,7 +335,7 @@ static void eom_vvvv_sym_pack(int nth, int64_t v, int64_t na, int64_t vp, int64_
     }
 }
 
-static void eom_vvvv_ladder_batch(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfit,
+static int eom_vvvv_ladder_batch(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfit,
     int nvec, const double *restrict b_vv, const double *restrict dtau_b, double *restrict vvtau_b) {
     GDFT_SPAN_FN("cc");
     const int64_t o2 = o * o, v2 = v * v, o2v2 = o2 * v2;
@@ -354,6 +354,11 @@ static void eom_vvvv_ladder_batch(const gdft_blas *bl, int nth, int64_t o, int64
     double *rm_col = (nom > 0 && vm > 0) ? gdft_take((size_t)(nom * pblk) * sizeof(double)) : NULL;
     double *va_buf = gdft_take((size_t)(pblk * v2) * sizeof(double));
     int64_t *p_meta = gdft_take((size_t)(3 * pblk) * sizeof(int64_t));
+    if (!tau_p || !rp || !vp_row || !rp_col || !va_buf || !p_meta
+        || (vm > 0 && !vm_row) || (nom > 0 && vm > 0 && (!tau_m || !rm || !rm_col))) {
+        gdft_arena_free(pm);
+        return -1;
+    }
     int64_t *p_ai = p_meta, *p_brel = p_meta + pblk, *p_cm = p_meta + 2 * pblk;
 
 #pragma omp parallel for num_threads(nth) schedule(static)
@@ -443,9 +448,10 @@ static void eom_vvvv_ladder_batch(const gdft_blas *bl, int nth, int64_t o, int64
         }
     }
     gdft_arena_free(pm);
+    return 0;
 }
 
-static void eom_sigma_s1(const eom_ctx *c, const double *restrict r1, const double *restrict r2,
+static int eom_sigma_s1(const eom_ctx *c, const double *restrict r1, const double *restrict r2,
     const double *restrict dtau, const double *restrict dfoo, const double *restrict dfvv,
     const double *restrict dfov, double *restrict s1) {
     const gdft_blas *bl = c->bl;
@@ -486,6 +492,7 @@ static void eom_sigma_s1(const eom_ctx *c, const double *restrict r1, const doub
     const gdft_mark s1m = gdft_arena_mark();
     double *dtau_e = gdft_take((size_t)o2v2 * sizeof(double));
     double *dtau_o = gdft_take((size_t)o2v2 * sizeof(double));
+    if (!dtau_e || !dtau_o) { gdft_arena_free(s1m); return -1; }
 #pragma omp parallel for num_threads(nth) schedule(static)
     for (int64_t i = 0; i < o; i++)
         for (int64_t c_idx = 0; c_idx < v; c_idx++)
@@ -511,9 +518,10 @@ static void eom_sigma_s1(const eom_ctx *c, const double *restrict r1, const doub
             }
     gdft_runtime_dgemm(bl, NO_TRANS, TRANS, o, v, o * ov, -1.0, c->e_ooov_i, o * ov, dtau_o, o * ov, 1.0, s1, v);
     gdft_arena_free(s1m);
+    return 0;
 }
 
-static void eom_sigma_s2(const eom_ctx *c, const double *restrict r1, const double *restrict r2,
+static int eom_sigma_s2(const eom_ctx *c, const double *restrict r1, const double *restrict r2,
     const double *restrict dtau, const double *restrict vvtau_a,
     const double *restrict dloo, const double *restrict dlvv, const double *restrict dwoo,
     const double *restrict da1, const double *restrict da3,
@@ -525,14 +533,17 @@ static void eom_sigma_s2(const eom_ctx *c, const double *restrict r1, const doub
     const gdft_mark s2m = gdft_arena_mark();
 
     double *ootau = gdft_take((size_t)o2v2 * sizeof(double));
+    if (!ootau) { gdft_arena_free(s2m); return -1; }
     gdft_runtime_dgemm(bl, TRANS, NO_TRANS, o2, v2, o2, 1.0, c->woo, o2, dtau, v2, 0.0, ootau, v2);
     gdft_runtime_dgemm(bl, TRANS, NO_TRANS, o2, v2, o2, 1.0, dwoo, o2, c->tau, v2, 1.0, ootau, v2);
 
     double *xy_aijb = gdft_take((size_t)o2v2 * sizeof(double));
+    if (!xy_aijb) { gdft_arena_free(s2m); return -1; }
     {
         const gdft_mark xm = gdft_arena_mark();
         double *w_dtau = gdft_take((size_t)(o2 * ov) * sizeof(double));
         double *w_dtau_k = gdft_take((size_t)(o * o2 * v) * sizeof(double));
+        if (!w_dtau || !w_dtau_k) { gdft_arena_free(s2m); return -1; }
         gdft_runtime_dgemm(bl, NO_TRANS, TRANS, o2, ov, v2, 1.0, dtau, v2, c->e_kbcd, v2, 0.0, w_dtau, ov);
         for (int64_t k = 0; k < o; k++)
             for (int64_t ij = 0; ij < o2; ij++)
@@ -544,10 +555,12 @@ static void eom_sigma_s2(const eom_ctx *c, const double *restrict r1, const doub
 
     double *e_s1 = gdft_take((size_t)o2v2 * sizeof(double));
     double *e_s2 = gdft_take((size_t)o2v2 * sizeof(double));
+    if (!e_s1 || !e_s2) { gdft_arena_free(s2m); return -1; }
     {
         const gdft_mark em = gdft_arena_mark();
         double *r_kcjb = gdft_take((size_t)o2v2 * sizeof(double));
         double *r_kcbj = gdft_take((size_t)o2v2 * sizeof(double));
+        if (!r_kcjb || !r_kcbj) { gdft_arena_free(s2m); return -1; }
 #pragma omp parallel for num_threads(nth) schedule(static)
         for (int64_t kc = 0; kc < ov; kc++) {
             const int64_t k = kc / v, c_idx = kc % v;
@@ -574,15 +587,18 @@ static void eom_sigma_s2(const eom_ctx *c, const double *restrict r1, const doub
     }
 
     double *u_s2 = gdft_take((size_t)o2v2 * sizeof(double));
+    if (!u_s2) { gdft_arena_free(s2m); return -1; }
     gdft_runtime_dgemm(bl, NO_TRANS, TRANS, o2 * v, v, v, 1.0, r2, v, c->lvv, v, 0.0, u_s2, v);
     gdft_runtime_dgemm(bl, NO_TRANS, TRANS, o2 * v, v, v, 1.0, c->t2, v, dlvv, v, 1.0, u_s2, v);
     gdft_runtime_dgemm(bl, TRANS, NO_TRANS, o, o * v2, o, -1.0, c->loo, o, r2, o * v2, 1.0, u_s2, o * v2);
     gdft_runtime_dgemm(bl, TRANS, NO_TRANS, o, o * v2, o, -1.0, dloo, o, c->t2, o * v2, 1.0, u_s2, o * v2);
 
     double *x_aibj = gdft_take((size_t)o2v2 * sizeof(double));
+    if (!x_aibj) { gdft_arena_free(s2m); return -1; }
     {
         const gdft_mark xm = gdft_arena_mark();
         double *x_kibj = gdft_take((size_t)(o2 * ov) * sizeof(double));
+        if (!x_kibj) { gdft_arena_free(s2m); return -1; }
         gdft_runtime_dgemm(bl, NO_TRANS, TRANS, o2 * v, o, v, 1.0, c->e_oovv_c, v, r1, v, 0.0, x_kibj, o);
         gdft_runtime_dgemm(bl, TRANS, NO_TRANS, v, o2 * v, o, 1.0, c->t1, v, x_kibj, o2 * v, 0.0, x_aibj, o2 * v);
         gdft_runtime_dgemm(bl, TRANS, NO_TRANS, v, o2 * v, o, 1.0, r1, v, c->x_kibj_t1, o2 * v, 1.0, x_aibj, o2 * v);
@@ -590,10 +606,12 @@ static void eom_sigma_s2(const eom_ctx *c, const double *restrict r1, const doub
     }
 
     double *ov_ijab = gdft_take((size_t)o2v2 * sizeof(double));
+    if (!ov_ijab) { gdft_arena_free(s2m); return -1; }
     {
         const gdft_mark om = gdft_arena_mark();
         double *ov_r = gdft_take((size_t)(o2 * ov) * sizeof(double));
         double *y_ijak = gdft_take((size_t)(o2 * ov) * sizeof(double));
+        if (!ov_r || !y_ijak) { gdft_arena_free(s2m); return -1; }
         gdft_runtime_dgemm(bl, NO_TRANS, TRANS, ov * o, o, v, 1.0, c->e_ovov, v, r1, v, 0.0, ov_r, o);
         gdft_runtime_dgemm(bl, NO_TRANS, NO_TRANS, o2 * v, v, o, 1.0, c->ov_t_ijak, o, r1, v, 0.0, ov_ijab, v);
 #pragma omp parallel for num_threads(nth) schedule(static)
@@ -643,9 +661,10 @@ static void eom_sigma_s2(const eom_ctx *c, const double *restrict r1, const doub
             }
         }
     gdft_arena_free(s2m);
+    return 0;
 }
 
-static void eom_sigma_df(const eom_ctx *c, const double *restrict r1, const double *restrict r2,
+static int eom_sigma_df(const eom_ctx *c, const double *restrict r1, const double *restrict r2,
     const double *restrict dtau, const double *restrict vvtau_a, double *restrict s1, double *restrict s2) {
     GDFT_SPAN_FN("cc");
     const gdft_blas *bl = c->bl;
@@ -665,6 +684,9 @@ static void eom_sigma_df(const eom_ctx *c, const double *restrict r1, const doub
     double *oo_ijab = gdft_take((size_t)o2v2 * sizeof(double));
     double *da1 = gdft_take((size_t)o2v2 * sizeof(double));
     double *da3 = gdft_take((size_t)o2v2 * sizeof(double));
+    if (!dfoo || !dfvv || !dloo || !dlvv || !dfov || !dwoo || !tmp_o4 || !w1 || !w2 || !oo_ijab || !da1 || !da3) {
+        gdft_arena_free(smark); return -1;
+    }
 
     gdft_runtime_dgemm(bl, NO_TRANS, NO_TRANS, ov, 1, ov, 1.0, c->l_ovov, ov, r1, 1, 0.0, dfov, 1);
     gdft_runtime_dgemm(bl, NO_TRANS, TRANS, o, o, o * v2, 1.0, c->l_oovv, o * v2, dtau, o * v2, 0.0, dfoo, o);
@@ -678,6 +700,7 @@ static void eom_sigma_df(const eom_ctx *c, const double *restrict r1, const doub
     {
         const gdft_mark fm = gdft_arena_mark();
         double *dtau_v = gdft_take((size_t)o2v2 * sizeof(double));
+        if (!dtau_v) { gdft_arena_free(smark); return -1; }
 #pragma omp parallel for num_threads(nth) schedule(static)
         for (int64_t a = 0; a < v; a++) {
             double *restrict dst = dtau_v + a * o2 * v;
@@ -713,6 +736,7 @@ static void eom_sigma_df(const eom_ctx *c, const double *restrict r1, const doub
         double *g_da1 = gdft_take((size_t)o2v2 * sizeof(double));
         double *g_d2 = gdft_take((size_t)o2v2 * sizeof(double));
         double *oo_d2 = gdft_take((size_t)o2v2 * sizeof(double));
+        if (!dtau_a1 || !dtau_a3 || !g_da1 || !g_d2 || !oo_d2) { gdft_arena_free(smark); return -1; }
 #pragma omp parallel for num_threads(nth) schedule(static)
         for (int64_t ia = 0; ia < ov; ia++) {
             const int64_t i = ia / v, a = ia % v;
@@ -757,9 +781,10 @@ static void eom_sigma_df(const eom_ctx *c, const double *restrict r1, const doub
         gdft_arena_free(gm);
     }
 
-    eom_sigma_s1(c, r1, r2, dtau, dfoo, dfvv, dfov, s1);
-    eom_sigma_s2(c, r1, r2, dtau, vvtau_a, dloo, dlvv, dwoo, da1, da3, w1, oo_ijab, s2);
+    int st = eom_sigma_s1(c, r1, r2, dtau, dfoo, dfvv, dfov, s1);
+    if (st == 0) st = eom_sigma_s2(c, r1, r2, dtau, vvtau_a, dloo, dlvv, dwoo, da1, da3, w1, oo_ijab, s2);
     gdft_arena_free(smark);
+    return st;
 }
 
 /* Core-Valence Separation (CVS) projector: zero pure-valence singles (i >= cvs_ncore)
@@ -915,6 +940,8 @@ static int eom_ctx_init(eom_ctx *c, const gdft_wfn *w, const gdft_job *job, int6
     double *z_tau_k = gdft_take((size_t)(o * o2 * v) * sizeof(double));
     double *ov_t_ijak = gdft_take((size_t)(o2 * nov) * sizeof(double));
     double *x_kibj_t1 = gdft_take((size_t)(o2 * nov) * sizeof(double));
+    if (!e_oovv_cd || !e_ovov_k || !e_ovov_m || !e_ooov_i || !e_ooov_kicl || !e_kbcd || !l_oovv || !l_ovov || !l_ooov || !l_v_oov || !tau || !foo || !fvv || !loo || !lvv || !fov || !woo || !w_a1 || !w_a3 || !t_kcjb || !t_kcbj || !z_tau_k || !ov_t_ijak || !x_kibj_t1)
+        return -1;
 
 #pragma omp parallel for num_threads(nth) schedule(static)
     for (int64_t k = 0; k < o; k++)
@@ -999,6 +1026,7 @@ static int eom_ctx_init(eom_ctx *c, const gdft_wfn *w, const gdft_job *job, int6
         double *g_s2 = gdft_take((size_t)o2v2 * sizeof(double));
         double *z_tau = gdft_take((size_t)(o2 * nov) * sizeof(double));
         double *ov_t = gdft_take((size_t)(o2 * nov) * sizeof(double));
+        if (!tau_v || !w1_t || !w2_t || !oo_t || !o_tau || !o_t1 || !g_a1 || !g_a2 || !g_a3 || !g_s1 || !g_s2 || !z_tau || !ov_t) { gdft_arena_free(wm); return -1; }
 
 #pragma omp parallel for num_threads(nth) schedule(static)
         for (int64_t a = 0; a < v; a++)
@@ -1118,7 +1146,7 @@ static void eom_build_dtau_batch(int nth, int64_t o, int64_t v, int nvec, int64_
     }
 }
 
-static void eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol,
+static int eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol,
     int cvs_ncore, int nst, int k0, double tol, const double *restrict diag,
     double *restrict B, double *restrict S, double *restrict out_e, double *restrict osc_out, double *restrict r1_out) {
     const gdft_blas *bl = c->bl;
@@ -1127,6 +1155,7 @@ static void eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *jo
     const int max_sub = EOM_MSUB;
     const gdft_mark dm = gdft_arena_mark();
     double *gs_h = gdft_take((size_t)EOM_MSUB * sizeof(double));
+    if (!gs_h) { gdft_arena_free(dm); return -1; }
     double hfull[EOM_MSUB * EOM_MSUB];
     double hsub[EOM_MSUB * EOM_MSUB], wr[EOM_MSUB], wi[EOM_MSUB], vr[EOM_MSUB * EOM_MSUB];
     double vcol[EOM_MSUB];
@@ -1138,13 +1167,18 @@ static void eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *jo
             const gdft_mark bm = gdft_arena_mark();
             double *dtau_b = gdft_take((size_t)((int64_t)nvec * o2v2) * sizeof(double));
             double *vvtau_b = gdft_take((size_t)((int64_t)nvec * o2v2) * sizeof(double));
+            if (!dtau_b || !vvtau_b) { gdft_arena_free(dm); return -1; }
             eom_build_dtau_batch(nth, o, v, nvec, namp, c->t1, B + (size_t)n_done * (size_t)namp, dtau_b);
-            eom_vvvv_ladder_batch(bl, nth, o, v, c->nfit, nvec, c->b_vv, dtau_b, vvtau_b);
+            if (eom_vvvv_ladder_batch(bl, nth, o, v, c->nfit, nvec, c->b_vv, dtau_b, vvtau_b) != 0) {
+                gdft_arena_free(dm); return -1;
+            }
             for (int iv = 0; iv < nvec; iv++) {
                 const int j = n_done + iv;
                 const double *bj = B + (size_t)j * (size_t)namp;
                 double *sj = S + (size_t)j * (size_t)namp;
-                eom_sigma_df(c, bj, bj + nov, dtau_b + (int64_t)iv * o2v2, vvtau_b + (int64_t)iv * o2v2, sj, sj + nov);
+                if (eom_sigma_df(c, bj, bj + nov, dtau_b + (int64_t)iv * o2v2, vvtau_b + (int64_t)iv * o2v2, sj, sj + nov) != 0) {
+                    gdft_arena_free(dm); return -1;
+                }
                 if (cvs_ncore > 0)
                     eom_cvs_project(o, v, cvs_ncore, sj, sj + nov);
             }
@@ -1177,6 +1211,7 @@ static void eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *jo
         if (take > 0) {
             const gdft_mark rm = gdft_arena_mark();
             double *res_all = gdft_take((size_t)((int64_t)take * namp) * sizeof(double));
+            if (!res_all) { gdft_arena_free(dm); return -1; }
             double v_s[EOM_MSUB * EOM_MSUB], v_b[EOM_MSUB * EOM_MSUB];
             for (int s = 0; s < take; s++) {
                 const int r = ord[s];
@@ -1237,6 +1272,7 @@ static void eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *jo
                 const gdft_mark cm = gdft_arena_mark();
                 const int cap = max_sub / 2;
                 double *Bnew = gdft_take((size_t)((int64_t)cap * namp) * sizeof(double));
+                if (!Bnew) { gdft_arena_free(dm); return -1; }
                 int kept = 0;
                 for (int s = 0; s < take && kept < cap; s++) {
                     const int r = ord[s];
@@ -1272,6 +1308,7 @@ static void eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *jo
         n_cur += n_add;
     }
     gdft_arena_free(dm);
+    return 0;
 }
 
 static int eomcc_rhf_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol,
@@ -1317,11 +1354,13 @@ static int eomcc_rhf_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol
     double *diag = gdft_take((size_t)namp * sizeof(double));
     double *B = gdft_take((size_t)(EOM_MSUB * namp) * sizeof(double));
     double *S = gdft_take((size_t)(EOM_MSUB * namp) * sizeof(double));
+    if (!diag || !B || !S) { gdft_arena_free(emark); return -1; }
     memset(B, 0, (size_t)((int64_t)k0 * namp) * sizeof(double));
     {
         const gdft_mark cm = gdft_arena_mark();
         double *cis_h = gdft_take((size_t)(nov * nov) * sizeof(double));
         double *cis_e = gdft_take((size_t)nov * sizeof(double));
+        if (!cis_h || !cis_e) { gdft_arena_free(emark); return -1; }
 #pragma omp parallel for num_threads(nth) schedule(static)
         for (int64_t ia = 0; ia < nov; ia++) {
             const int64_t i = ia / v, a = ia % v;
@@ -1366,7 +1405,10 @@ static int eomcc_rhf_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol
                         = w->eps[core + o + a] + w->eps[core + o + b] - w->eps[core + i] - w->eps[core + j];
 
     double out_e[EOM_MSUB] = { 0 };
-    eom_davidson(&ctx, w, job, mol, cvs_ncore, nst, k0, tol, diag, B, S, out_e, osc_out, r1_out);
+    if (eom_davidson(&ctx, w, job, mol, cvs_ncore, nst, k0, tol, diag, B, S, out_e, osc_out, r1_out) != 0) {
+        gdft_arena_free(emark);
+        return -1;
+    }
 
     if (exc_out) {
         for (int s = 0; s < nst; s++)
@@ -1641,6 +1683,7 @@ static int eom_build_hbar_rhf(const gdft_wfn *w, const gdft_job *job, const gdft
     int64_t core, const double *t1, const double *t2, eom_hbar *hb) {
     const gdft_blas *bl = job->bl;
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    (void)nth;
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
     const int64_t o = mol->nocc - core, v = nmo - mol->nocc;
     const int64_t nact = o + v, na2 = nact * nact;
@@ -1935,6 +1978,7 @@ static void eom_ip_sigma(const eom_hbar *hb, const double *t2, int nth,
 
     const gdft_mark sm = gdft_arena_mark();
     double *tmp_c = gdft_take_zeros((size_t)v * sizeof(double));
+    if (!tmp_c) { gdft_arena_free(sm); return; }
     for (int64_t c = 0; c < v; c++) {
         double acc = 0.0;
         for (int64_t k = 0; k < o; k++)
@@ -1977,8 +2021,7 @@ static void eom_ip_sigma(const eom_hbar *hb, const double *t2, int nth,
             }
         }
     }
-    if (v > 256)
-        free(tmp_c);
+    gdft_arena_free(sm);
 }
 
 /* Exact EA-EOM-CCSD sigma vector: (1p: r1[a], 2p1h: r2[j,a,b]) -> (s1[a], s2[j,a,b]) */
@@ -1987,6 +2030,7 @@ static void eom_ea_sigma(const eom_hbar *hb, const double *t2, int nth,
     const int64_t o = hb->o, v = hb->v, ov = o * v, vv = v * v;
     const double *r1 = r, *r2 = r + v;
     double *s1 = s, *s2 = s + v;
+    (void)nth;
 
     for (int64_t a = 0; a < v; a++) {
         double val = 0.0;
@@ -2007,6 +2051,7 @@ static void eom_ea_sigma(const eom_hbar *hb, const double *t2, int nth,
 
     const gdft_mark sm = gdft_arena_mark();
     double *tmp_k = gdft_take_zeros((size_t)o * sizeof(double));
+    if (!tmp_k) { gdft_arena_free(sm); return; }
     for (int64_t k = 0; k < o; k++) {
         double acc = 0.0;
         for (int64_t l = 0; l < o; l++)
@@ -2049,8 +2094,7 @@ static void eom_ea_sigma(const eom_hbar *hb, const double *t2, int nth,
             }
         }
     }
-    if (o > 256)
-        free(tmp_k);
+    gdft_arena_free(sm);
 }
 
 /* IP-EOM-CCSD, EA-EOM-CCSD, and Spin-Flip SF-EOM-CCSD solver */

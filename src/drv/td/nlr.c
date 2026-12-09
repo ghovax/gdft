@@ -163,6 +163,10 @@ static int nlr_ctx_init(nlr_ctx *ctx, const gdft_job *job, const gdft_nlr_cfg *c
         pk_job.func = &pk_func;
         gdft_dfit_free(&ctx->w.df);
         ctx->w.dfb = gdft_dfit_init(&ctx->w.df, &pk_job, &ctx->m, ctx->w.schwarz);
+        if (!ctx->w.dfb) {
+            nlr_ctx_free(ctx);
+            return -1;
+        }
     }
     ctx->n = ctx->w.n;
     ctx->nmo = ctx->w.nmo;

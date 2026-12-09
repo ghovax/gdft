@@ -635,7 +635,8 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
             }
             const double base_ctol = job->cosx_screen_tol;
             if (do_inc_k) {
-                const double inc_tol = fmax(job->scf_cosx_inc_min_tol, 0.1 * base_ctol);
+                const double inc_rel = job->scf_cosx_inc_rel_tol > 0.0 ? job->scf_cosx_inc_rel_tol : 1e-1;
+                const double inc_tol = fmax(job->scf_cosx_inc_min_tol, inc_rel * base_ctol);
                 double *Kp = inc_k->K + s * nn;
                 if (fs->hyb_x != 0.0) {
                     if (ddk > job->scf_inc_k_dd_min) {
