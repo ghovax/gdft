@@ -291,6 +291,7 @@ static inline void axpy1_simd(double *restrict dst, int64_t len, double g, const
 static const double _DF_PROJ_SKIP_TOL = 1e-14;
 
 #include "df_pk.h"
+void gdft_df_pk_unpack_nz(const double *store, int64_t p, double *restrict full);
 
 static void df_coul_pk_one(const gdft_df_pk *restrict pk, const double *restrict dens,
     double *restrict proj, double *restrict coul, int64_t nthreads) {
@@ -1176,7 +1177,7 @@ int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit,
         double *half = gdft_scr(2, (size_t)(n * blk * k) * sizeof(double));
         double *flat = gdft_scr(4, (size_t)(n * blk * k * (r_pack ? cb : 1)) * sizeof(double));
         const gdft_mark tmk = gdft_arena_mark();
-        double *bfull = is_pk ? gdft_take((size_t)(blk * nn) * sizeof(double)) : NULL;
+        double *bfull = is_pk ? gdft_take_zeros((size_t)(blk * nn) * sizeof(double)) : NULL;
         double *mine = parts + THREAD_ID() * wid;
         memset(mine, 0, (size_t)wid * sizeof(double));
         loc_fail = !shr || !half || !flat || (is_pk && !bfull);
@@ -1188,7 +1189,7 @@ int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit,
             const double *fsrc = facs + start * nn;
             if (is_pk) {
                 for (int64_t p = 0; p < size; p++)
-                    gdft_df_pk_unpack_one(facs, start + p, bfull + p * nn);
+                    gdft_df_pk_unpack_nz(facs, start + p, bfull + p * nn);
                 fsrc = bfull;
             }
             blk_half(blas, fsrc, size, n, left, k, flat, shr);
@@ -1267,7 +1268,7 @@ static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdf
         GDFT_SPAN_WORK("ints");
         const gdft_mark tmk = gdft_arena_mark();
         double *half = gdft_scr(13, (size_t)(WTS_NB * n * no) * sizeof(double));
-        double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+        double *bfull = is_pk ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
         loc_fail = !half || (is_pk && !bfull);
 #pragma omp for schedule(static)
         for (int64_t start = 0; start < nfit; start += WTS_NB) {
@@ -1276,7 +1277,7 @@ static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdf
             const int64_t size = nfit - start < WTS_NB ? nfit - start : WTS_NB;
             if (is_pk) {
                 for (int64_t k = 0; k < size; k++) {
-                    gdft_df_pk_unpack_one(facs, start + k, bfull);
+                    gdft_df_pk_unpack_nz(facs, start + k, bfull);
                     mul_f(blas, 0, 0, n, no, n, bfull, n, occ, no, 0.0, half, no);
                     mul_f(blas, 1, 0, no, no, n, occ, no, half, no, 0.0, x + (start + k) * oo, no);
                 }

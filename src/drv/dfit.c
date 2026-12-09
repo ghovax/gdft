@@ -182,7 +182,6 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         }
     const int cache_slots = 8 < _DF_CACHE_CAP ? 8 : _DF_CACHE_CAP;
     const size_t lru_budget = 256ULL << 20;
-    const size_t lru_max_entry = 128ULL << 20;
     const int64_t n = m->nao, naux = offs[nsh] - n;
     const int pack_req = omega > 0.0 ? 0 : (force_pack || job->func->hyb_x == 0.0);
     const int pack = pack_req ? 2 : 0;
@@ -285,7 +284,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             : (make_pack == 3 ? (int64_t)(gdft_df_pk_bytes(store) / sizeof(double))
                               : (make_pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n)));
         const size_t store_bytes = (size_t)store_len * sizeof(double);
-        if (store && kept > 0 && store_bytes <= lru_max_entry) {
+        if (store && kept > 0) {
             if (!_df_cache_atexit_set) {
                 atexit(df_cache_clear);
                 _df_cache_atexit_set = 1;
