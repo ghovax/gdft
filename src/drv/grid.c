@@ -16,9 +16,9 @@ typedef struct {
 static const double _GRID_WT_CUT = 1e-12;
 static const double _GRID_AO_CUT = 1e-8;
 static const double _GRID_BECKE_CUT = 1e-14;
-static const double _GRID_COSX_WT_CUT = 1e-10;
-static const double _GRID_COSX_AO_CUT = 1e-7;
-static const double _GRID_COSX_BECKE_CUT = 1e-12;
+static const double _GRID_COSX_WT_CUT = 1e-9;
+static const double _GRID_COSX_AO_CUT = 1e-6;
+static const double _GRID_COSX_BECKE_CUT = 1e-11;
 enum {
     _GRID_RAD_COSX_R3 = 12,
     _GRID_RAD_COSX_R4 = 20,
@@ -35,12 +35,12 @@ static const double _GRID_PRUNE_FAR_110 = 6.5;
 static const double _GRID_PRUNE_CORE_110 = 0.32;
 static const double _GRID_PRUNE_FAR_194_H = 5.0;
 static const double _GRID_PRUNE_FAR_194_X = 4.5;
-static const double _GRID_COSX_SCF_FAR_6 = 8.5;
-static const double _GRID_COSX_SCF_CORE_6 = 0.22;
-static const double _GRID_COSX_SCF_FAR_26 = 5.5;
-static const double _GRID_COSX_SCF_CORE_26 = 0.45;
-static const double _GRID_COSX_SCF_FAR_50 = 3.5;
-static const double _GRID_COSX_SCF_CORE_50 = 0.80;
+static const double _GRID_COSX_SCF_FAR_6 = 7.0;
+static const double _GRID_COSX_SCF_CORE_6 = 0.30;
+static const double _GRID_COSX_SCF_FAR_26 = 4.2;
+static const double _GRID_COSX_SCF_CORE_26 = 0.65;
+static const double _GRID_COSX_SCF_FAR_50 = 2.8;
+static const double _GRID_COSX_SCF_CORE_50 = 1.00;
 static const double _GRID_COSX_FIN_FAR_6 = 11.5;
 static const double _GRID_COSX_FIN_CORE_6 = 0.08;
 static const double _GRID_COSX_FIN_FAR_26 = 8.5;
@@ -926,8 +926,8 @@ static const double LEB302[302][4] = {
 };
 
 void gdft_grid_cosx_init(gdft_grid *g, const gdft_mol *m, int nthreads) {
-    /* Pruned COSX SCF grid (Helmrich & Neese, JCP 155, 104109, 2021): 20/24 radial, Bragg-Slater pruned 50-pt Lebedev. */
-    const qgrid_t cosx = { 20, 24, 50, _LEB50, 2 };
+    /* Compact COSX GridX1 SCF grid (Helmrich & Neese, JCP 155, 104109, 2021): 16/20 radial, Bragg-Slater pruned 50-pt Lebedev. */
+    const qgrid_t cosx = { 16, 20, 50, _LEB50, 2 };
     mkgrid_cfg(g, m, &cosx, 0, _GRID_COSX_WT_CUT, _GRID_COSX_AO_CUT, _GRID_COSX_BECKE_CUT, nthreads);
 }
 
