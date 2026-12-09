@@ -1246,9 +1246,13 @@ void *gdft_big_alloc(size_t bytes);
 void gdft_big_free(void *mem);
 
 typedef struct {
-    double qk;
-    int32_t sh, k0, nk, c_row;
+    double qk, mp_q, x, y, z, ext;
+    int32_t sh, k0, nk, c_row, l;
 } stream_aux_t;
+
+typedef struct {
+    double px, py, pz, ext;
+} stream_pair_geo_t;
 
 typedef struct {
     int64_t fn3, w3, norb, nbas, natm, n, naux, max_sh, nact, naxsh, tot_nij;
@@ -1258,6 +1262,7 @@ typedef struct {
     double *env;
     int64_t *offs;
     pair3c_t *pairs; /* row_off stores compact offset into [0..tot_nij) */
+    stream_pair_geo_t *pgeo; /* QQR centroid and extent per active pair */
     stream_aux_t *aux; /* [0..nax_cache-1] cached, [nax_cache..naxsh-1] streamed */
     double *cache; /* (naux_cache, tot_nij) sparse-pair 3c cache, or NULL */
     void *opt;
@@ -1265,15 +1270,46 @@ typedef struct {
 } gdft_df_stream;
 
 typedef struct {
-    double qd, q;
+    double qd, q, px, py, pz, ext;
     int64_t d_off;
     int32_t i, j, nij;
 } stream_proj_pair_t;
 
 typedef struct {
-    double qc, qk;
-    int32_t sh, k0, nk;
+    double qc, qk, mp_c, x, y, z, ext;
+    int32_t sh, k0, nk, l;
 } stream_acc_aux_t;
+
+static const double _STREAM_QQR_DFACT[6] = { 2.0, 6.0, 30.0, 210.0, 1890.0, 20790.0 };
+static const double _STREAM_QQR_EXT_FAC = 2.0;
+static const double _STREAM_DTOL_FAC = 1e-2;
+
+static inline double stream_sh_amin(const int *bas, const double *env, int64_t sh) {
+    const int *b = bas + sh * 8;
+    const int nprim = b[2];
+    const double *e = env + b[5];
+    double amin = e[0];
+    for (int p = 1; p < nprim; p++)
+        if (e[p] < amin)
+            amin = e[p];
+    return amin > 0.0 ? amin : 1.0;
+}
+
+static inline int stream_qqr_skip(double q_val, double mp_val, int l,
+    double dx, double dy, double dz, double r_sum, double d_tol) {
+    if (l < 0 || l > 5)
+        return 0;
+    const double r2 = dx * dx + dy * dy + dz * dz;
+    const double r_thr = r_sum + 1.0;
+    if (r2 <= r_thr * r_thr)
+        return 0;
+    const double d = sqrt(r2) - r_sum;
+    const double inv_d = 1.0 / d;
+    double dec = inv_d;
+    for (int ll = 0; ll < l; ll++)
+        dec *= inv_d;
+    return (q_val * mp_val * dec < d_tol);
+}
 
 static int cmp_stream_proj_pair(const void *a, const void *b) {
     const double qa = ((const stream_proj_pair_t *)a)->qd, qb = ((const stream_proj_pair_t *)b)->qd;
@@ -1304,6 +1340,7 @@ void gdft_3c_stream_free(void *stream) {
     free(s->env);
     free(s->offs);
     free(s->pairs);
+    free(s->pgeo);
     free(s->aux);
     free(s);
 }
@@ -1435,8 +1472,14 @@ void *gdft_3c_stream_new(int64_t fn3, int64_t w3, const int64_t *offs, int64_t n
     qsort(aux_ord, (size_t)naxsh, sizeof(braket_t), cmp_braket);
     for (int64_t a = 0; a < naxsh; a++) {
         const int64_t sh = aux_ord[a].i;
+        const int l = bas[sh * 8 + 1];
+        const double *rk = env + atm[bas[sh * 8 + 0] * 6 + 1];
+        const double amin = stream_sh_amin(bas, env, sh);
+        const double qk = qaux[sh - norb];
+        const double mp_q = (l >= 0 && l <= 5) ? (qk * _STREAM_QQR_DFACT[l] * pow(amin, -(0.5 * (double)l + 0.25))) : qk;
         s->aux[a] = (stream_aux_t) {
-            qaux[sh - norb], (int32_t)sh, (int32_t)(offs[sh] - n), (int32_t)(offs[sh + 1] - offs[sh]), -1
+            qk, mp_q, rk[0], rk[1], rk[2], _STREAM_QQR_EXT_FAC / sqrt(amin),
+            (int32_t)sh, (int32_t)(offs[sh] - n), (int32_t)(offs[sh + 1] - offs[sh]), -1, (int32_t)l
         };
     }
     gdft_arena_free(mk);
@@ -1473,10 +1516,26 @@ void *gdft_3c_stream_new(int64_t fn3, int64_t w3, const int64_t *offs, int64_t n
     s->nact = idx;
     s->max_qp = max_qp;
     qsort(s->pairs, (size_t)idx, sizeof(pair3c_t), cmp_stream_pair_work);
+    s->pgeo = malloc((size_t)(idx > 0 ? idx : 1) * sizeof(stream_pair_geo_t));
+    if (!s->pgeo) {
+        gdft_3c_stream_free(s);
+        return NULL;
+    }
     int64_t tot_nij = 0;
     for (int64_t r = 0; r < idx; r++) {
         s->pairs[r].row_off = tot_nij;
         tot_nij += (int64_t)s->pairs[r].ni * (int64_t)s->pairs[r].nj;
+        const int64_t si = s->pairs[r].i, sj = s->pairs[r].j;
+        const double *ri = env + atm[bas[si * 8 + 0] * 6 + 1];
+        const double *rj = env + atm[bas[sj * 8 + 0] * 6 + 1];
+        const double ai = stream_sh_amin(bas, env, si), aj = stream_sh_amin(bas, env, sj);
+        const double inv_z = 1.0 / (ai + aj);
+        const double px = (ai * ri[0] + aj * rj[0]) * inv_z;
+        const double py = (ai * ri[1] + aj * rj[1]) * inv_z;
+        const double pz = (ai * ri[2] + aj * rj[2]) * inv_z;
+        const double dx = ri[0] - rj[0], dy = ri[1] - rj[1], dz = ri[2] - rj[2];
+        const double rab = sqrt(dx * dx + dy * dy + dz * dz);
+        s->pgeo[r] = (stream_pair_geo_t) { px, py, pz, _STREAM_QQR_EXT_FAC * sqrt(inv_z) + 0.5 * rab };
     }
     s->tot_nij = tot_nij;
 
@@ -1508,7 +1567,7 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
     const int64_t n = s->n, nn = n * n, naux = s->naux, nact = s->nact, naxsh = s->naxsh;
     const int64_t tot_nij = s->tot_nij, nax_c = s->cache ? s->nax_cache : 0, naux_c = s->cache ? s->naux_cache : 0;
     const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
-    const double tol = s->tol, d_tol = tol * 1e-2, max_qk_st = s->max_qk_stream;
+    const double tol = s->tol, d_tol = tol * _STREAM_DTOL_FAC, max_qk_st = s->max_qk_stream;
     int *atm = s->atm, *bas = s->bas;
     const int64_t natm = s->natm, nbas = s->nbas;
     double *env = s->env;
@@ -1558,8 +1617,10 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
                 }
             }
         }
-        if (need_stream && dmax > 0.0 && p.q * dmax * max_qk_st >= d_tol)
-            pord[np++] = (stream_proj_pair_t) { p.q * dmax, p.q, poff, (int32_t)i, (int32_t)j, (int32_t)nij };
+        if (need_stream && dmax > 0.0 && p.q * dmax * max_qk_st >= d_tol) {
+            const stream_pair_geo_t g = s->pgeo[r];
+            pord[np++] = (stream_proj_pair_t) { p.q * dmax, p.q, g.px, g.py, g.pz, g.ext, poff, (int32_t)i, (int32_t)j, (int32_t)nij };
+        }
     }
 
     if (naux_c > 0) {
@@ -1599,6 +1660,9 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
                             break;
                         if (pord[r].q * qk < tol)
                             continue;
+                        if (stream_qqr_skip(pord[r].qd, ax.mp_q, ax.l,
+                                pord[r].px - ax.x, pord[r].py - ax.y, pord[r].pz - ax.z, pord[r].ext + ax.ext, d_tol))
+                            continue;
                         int shs[3] = { pord[r].j, pord[r].i, (int)k };
                         if (!INTG(fn3, blk, shs, env, opt, work))
                             continue;
@@ -1624,6 +1688,9 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
                         if (pord[r].qd * qk < d_tol)
                             break;
                         if (pord[r].q * qk < tol)
+                            continue;
+                        if (stream_qqr_skip(pord[r].qd, ax.mp_q, ax.l,
+                                pord[r].px - ax.x, pord[r].py - ax.y, pord[r].pz - ax.z, pord[r].ext + ax.ext, d_tol))
                             continue;
                         int shs[3] = { pord[r].j, pord[r].i, (int)k };
                         if (!INTG(fn3, blk, shs, env, opt, work))
@@ -1657,7 +1724,7 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
     const int64_t n = s->n, nn = n * n, naux = s->naux, nact = s->nact, naxsh = s->naxsh;
     const int64_t tot_nij = s->tot_nij, nax_c = s->cache ? s->nax_cache : 0, naux_c = s->cache ? s->naux_cache : 0;
     const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
-    const double tol = s->tol, d_tol = tol * 1e-2, max_qp = s->max_qp;
+    const double tol = s->tol, d_tol = tol * _STREAM_DTOL_FAC, max_qp = s->max_qp;
     int *atm = s->atm, *bas = s->bas;
     const int64_t natm = s->natm, nbas = s->nbas;
     double *env = s->env;
@@ -1697,7 +1764,7 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
         }
         if (cmax == 0.0 || max_qp * ax.qk * cmax < d_tol)
             continue;
-        aord[na++] = (stream_acc_aux_t) { ax.qk * cmax, ax.qk, ax.sh, ax.k0, ax.nk };
+        aord[na++] = (stream_acc_aux_t) { ax.qk * cmax, ax.qk, ax.mp_q * cmax, ax.x, ax.y, ax.z, ax.ext, ax.sh, ax.k0, ax.nk, ax.l };
     }
     if (na > 0)
         qsort(aord, (size_t)na, sizeof(stream_acc_aux_t), cmp_stream_acc_aux);
@@ -1712,6 +1779,7 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
 #pragma omp for schedule(dynamic, 8)
         for (int64_t r = 0; r < nact; r++) {
             const pair3c_t p = s->pairs[r];
+            const stream_pair_geo_t pg = s->pgeo[r];
             const double qp = p.q;
             const int64_t i = p.i, j = p.j, i0 = p.i0, j0 = p.j0, ni = p.ni, nj = p.nj, nij = ni * nj;
             const int64_t poff = p.row_off;
@@ -1730,6 +1798,9 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
                         if (qp * aord[a].qc < d_tol)
                             break;
                         if (qp * aord[a].qk < tol)
+                            continue;
+                        if (stream_qqr_skip(qp, aord[a].mp_c, aord[a].l,
+                                pg.px - aord[a].x, pg.py - aord[a].y, pg.pz - aord[a].z, pg.ext + aord[a].ext, d_tol))
                             continue;
                         int shs[3] = { (int)j, (int)i, aord[a].sh };
                         if (!INTG(fn3, blk, shs, env, opt, work))
@@ -1755,6 +1826,9 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
                         if (qp * aord[a].qc < d_tol)
                             break;
                         if (qp * aord[a].qk < tol)
+                            continue;
+                        if (stream_qqr_skip(qp, aord[a].mp_c, aord[a].l,
+                                pg.px - aord[a].x, pg.py - aord[a].y, pg.pz - aord[a].z, pg.ext + aord[a].ext, d_tol))
                             continue;
                         int shs[3] = { (int)j, (int)i, aord[a].sh };
                         if (!INTG(fn3, blk, shs, env, opt, work))

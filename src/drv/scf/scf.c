@@ -12,9 +12,8 @@ extern int gdft_cosx_ex_tol(const gdft_cosx *cx, const gdft_blas *bl, const gdft
 enum { _SCF_DF_CHUNK = 32 };
 static const double _SCF_INC_K_RESET_RATIO = 1e-3;
 static const double _SCF_COSX_DEF_TOL = 1e-8;
-static const double _SCF_COSX_COARSE_TOL = 1e-6;
-static const double _SCF_COSX_ERR_SCALE = 1e-3;
-static const double _SCF_COSX_INC_FAC = 0.5;
+static const double _SCF_COSX_INC_MIN_TOL = 1e-12;
+static const double _SCF_COSX_INC_REL_TOL = 1e-5;
 static const double _SCF_INC_K_DD_MIN = 1e-14;
 extern int gdft_cosx_regrid(gdft_cosx *cx, const gdft_blas *bl, const gdft_xcgrid *grid,
     const double *S_d, int nthreads);
@@ -512,7 +511,7 @@ static int scf_init_guess(const gdft_mol *m, const gdft_job *job, const gdft_bla
 /* Build incremental DF-J and exact DF-K / RIJCOSX exchange (or external reference callback). */
 static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol *m, const gdft_func *fs,
     const gdft_dfit *dctx, const gdft_dfit *dctx_lr, const double *dfb, const double *dfb_lr,
-    const gdft_grid *cosx_grid, const gdft_cosx *cosx, int cosx_final, double err_prev,
+    const gdft_grid *cosx_grid, const gdft_cosx *cosx,
     void *ref, int it, int ns, int64_t n, int64_t nmo, const int64_t nel[2], double occ,
     int used_damp, int used_fermi, const double *X_d, const double *SX_d, const double *C_d, const double *D_d, const double *Dt_d,
     double *df_occ, int64_t df_no[2], scf_inc_j_t *inc, scf_inc_k_t *inc_k, double *jk_d, double *jk_lr) {
@@ -581,11 +580,9 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
                 if (inc_k->base_norm[s] > 0.0 && ddk < _SCF_INC_K_RESET_RATIO * inc_k->base_norm[s])
                     do_inc_k = 0;
             }
-            const double target_ctol = job->cosx_screen_tol > 0.0 ? job->cosx_screen_tol : _SCF_COSX_DEF_TOL;
-            const double dyn_ctol = fmax(target_ctol, fmin(_SCF_COSX_COARSE_TOL, _SCF_COSX_ERR_SCALE * err_prev));
-            const double base_ctol = cosx_final ? target_ctol : dyn_ctol;
+            const double base_ctol = job->cosx_screen_tol > 0.0 ? job->cosx_screen_tol : _SCF_COSX_DEF_TOL;
             if (do_inc_k) {
-                const double inc_tol = _SCF_COSX_INC_FAC * base_ctol;
+                const double inc_tol = fmax(_SCF_COSX_INC_MIN_TOL, fmin(base_ctol, _SCF_COSX_INC_REL_TOL * ddk));
                 double *Kp = inc_k->K + s * nn;
                 if (fs->hyb_x != 0.0) {
                     if (ddk > _SCF_INC_K_DD_MIN) {
@@ -1086,7 +1083,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             for (int64_t i = 0; i < nn; i++)
                 Dt_d[i] = D_d[i] + D_d[nn + i];
         }
-        status |= scf_build_jk(&bl, job, &m, &fs, &dctx, &dctx_lr, dfb, dfb_lr, cosx_grid, cosx, cosx_final, err_prev, ref,
+        status |= scf_build_jk(&bl, job, &m, &fs, &dctx, &dctx_lr, dfb, dfb_lr, cosx_grid, cosx, ref,
             it, ns, n, nmo, nel, occ, used_damp, used_fermi, X_d, SX_d, C_d, D_d, Dt_d, df_occ, df_no, &inc, &inc_k, jk_d, jk_lr);
         lap_stage(res->stage_ms, GDFT_ST_JK, mark);
 
@@ -1143,7 +1140,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
                 }
                 cosx_final = 1;
                 inc_k.valid[0] = inc_k.valid[1] = 0;
-                status |= scf_build_jk(&bl, job, &m, &fs, &dctx, &dctx_lr, dfb, dfb_lr, cosx_grid, cosx, cosx_final, err_prev, ref,
+                status |= scf_build_jk(&bl, job, &m, &fs, &dctx, &dctx_lr, dfb, dfb_lr, cosx_grid, cosx, ref,
                     it, ns, n, nmo, nel, occ, used_damp, used_fermi, X_d, SX_d, C_d, D_d, Dt_d, df_occ, df_no, &inc, &inc_k, jk_d, jk_lr);
                 (void)scf_assemble_fock(&bl, &fs, it, ns, rohf, n, nmo, nel, occ, used_fermi, used_damp,
             exc_val, enuc, e_solv, H_d, S_d, X_d, SX_d, C_d, D_d, jk_d, jk_lr, vxc_d, solv ? v_solv : NULL,
