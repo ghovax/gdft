@@ -1190,7 +1190,8 @@ static int cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     }
 
     (void)cas_build_core_fock(w, bl, n, nmo, nfit, ncore, nth, enuc, H_ao, C, D_core, F_ao, fcore);
-    gdft_df_bpq(bl, job, nfit, n, nmo, 0, nmo, w->dfb, C, bpq);
+    if (gdft_df_bpq(bl, job, nfit, n, nmo, 0, nmo, w->dfb, C, bpq) != 0)
+        return gdft_arena_free(mk), -1;
     for (int64_t P = 0; P < nfit; P++) {
         memcpy(b_act_rows + P * ncas * nmo, bpq + P * mm + (int64_t)ncore * nmo, (size_t)(ncas * nmo) * sizeof(double));
         for (int t = 0; t < ncas; t++)
@@ -1470,7 +1471,8 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         GDFT_INTERVAL("mc", "mc.cas_core_fock", t0_cas_core_fock, gdft_trc_now());
 
         const double t0_cas_df_bpq = gdft_trc_on() ? gdft_trc_now() : 0.0;
-        gdft_df_bpq(bl, job, nfit, n, nmo, 0, nmo, w->dfb, C, bpq);
+        if (gdft_df_bpq(bl, job, nfit, n, nmo, 0, nmo, w->dfb, C, bpq) != 0)
+            return gdft_arena_free(mk), -1;
         for (int64_t P = 0; P < nfit; P++) {
             memcpy(b_act_rows + P * ncas * nmo, bpq + P * mm + (int64_t)ncore * nmo, (size_t)(ncas * nmo) * sizeof(double));
             for (int t = 0; t < ncas; t++)

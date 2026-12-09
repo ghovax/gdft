@@ -769,8 +769,11 @@ int cc_uhf_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, i
         return -1;
     }
 
-    gdft_df_bpq(bl, job, nfit, n, nmo, core, ma, dfb_cc, w->C_f, bpq_a);
-    gdft_df_bpq(bl, job, nfit, n, nmo, core, mb, dfb_cc, w->C_f + n * nmo, bpq_b);
+    if (gdft_df_bpq(bl, job, nfit, n, nmo, core, ma, dfb_cc, w->C_f, bpq_a) != 0
+        || gdft_df_bpq(bl, job, nfit, n, nmo, core, mb, dfb_cc, w->C_f + n * nmo, bpq_b) != 0) {
+        gdft_big_free(mo_aa); gdft_big_free(mo_bb); gdft_big_free(mo_ab); gdft_arena_free(am);
+        return -1;
+    }
 #pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
     for (int64_t P = 0; P < nfit; P++) {
         const double *sa = bpq_a + P * ma * ma;

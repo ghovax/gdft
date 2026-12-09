@@ -598,8 +598,8 @@ static int xtb_build_sh0_bcsr(int natm, const int *z, const double *xyz, int nsh
         }
     }
 
-    const int use_nt = (natm >= 32 && nthreads > 1) ? nthreads : 1; (void)use_nt;
-    #pragma omp parallel for schedule(dynamic, 8) num_threads(use_nt) if(use_nt > 1)
+    const int nth = nthreads > 0 ? nthreads : 1; (void)nth;
+    #pragma omp parallel for schedule(dynamic, 8) num_threads(nth)
     for (int a = 0; a < natm; a++) {
         const _xtb_elem *ea = &_XTB_TBL[z[a]];
         const double ax = xyz[3 * a + 0], ay = xyz[3 * a + 1], az = xyz[3 * a + 2];
@@ -690,8 +690,8 @@ static int xtb_build_sh0_bcsr(int natm, const int *z, const double *xyz, int nsh
 /* Matrix-free shell Coulomb potential v_coul[sa] = sum_sb gamma_{sa, sb} * q[sb]. */
 static void xtb_coul_pot(int nsh, const double *sh_x, const double *sh_y, const double *sh_z,
     const double *sh_ieta, const double *q_sh, double *v_coul, int nthreads) {
-    const int use_nt = (nsh >= 128 && nthreads > 1) ? nthreads : 1; (void)use_nt;
-    #pragma omp parallel for schedule(static) num_threads(use_nt) if(use_nt > 1)
+    const int nth = nthreads > 0 ? nthreads : 1; (void)nth;
+    #pragma omp parallel for schedule(static) num_threads(nth)
     for (int sa = 0; sa < nsh; sa++) {
         const double xa = sh_x[sa], ya = sh_y[sa], za = sh_z[sa], iea = sh_ieta[sa];
         double v = 0.0;
@@ -1093,8 +1093,8 @@ static int xtb_rep_disp(int natm, const int *z, const double *xyz, const double 
     }
 
     double e_disp = 0.0;
-    const int use_nt = (natm >= 64 && nthreads > 1) ? nthreads : 1; (void)use_nt;
-    #pragma omp parallel for schedule(static) reduction(+:e_disp) num_threads(use_nt) if(use_nt > 1)
+    const int nth = nthreads > 0 ? nthreads : 1; (void)nth;
+    #pragma omp parallel for schedule(static) reduction(+:e_disp) num_threads(nth)
     for (int a = 0; a < natm; a++) {
         const _xtb_elem *ea = &_XTB_TBL[z[a]];
         const double ax = xyz[3 * a + 0], ay = xyz[3 * a + 1], az = xyz[3 * a + 2];
@@ -1287,8 +1287,8 @@ static int xtb_grad(int natm, const int *z, const double *xyz, int nsh, const _x
                 a_sh0[a] = s;
             a_nsh[a]++;
         }
-        const int use_nt = (natm >= 64 && nthreads > 1) ? nthreads : 1; (void)use_nt;
-        #pragma omp parallel for schedule(static) num_threads(use_nt) if(use_nt > 1)
+        const int nth = nthreads > 0 ? nthreads : 1; (void)nth;
+        #pragma omp parallel for schedule(static) num_threads(nth)
         for (int a = 0; a < natm; a++) {
             double gx = 0.0, gy = 0.0, gz = 0.0;
             const int sa0 = a_sh0[a], nsa = a_nsh[a];
