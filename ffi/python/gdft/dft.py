@@ -266,10 +266,31 @@ numint = SimpleNamespace(
 
 @dataclass
 class Grids:
-    """DFT integration grid configuration mirroring pyscf.dft.Grids."""
+    """DFT integration grid configuration mirroring ``pyscf.dft.Grids``.
+
+    Attributes:
+        level: Quadrature grid level (0 uses C11 default fine grid).
+        atom_grid: Optional per-element ``(nrad, nang)`` overrides.
+        coarse_rad_h: Two-grid coarse radial shells for H/He (0 defers to ``gdft_job_init`` default 32).
+        coarse_rad_x: Two-grid coarse radial shells for heavy atoms (0 defers to ``gdft_job_init`` default 32).
+        coarse_nang: Two-grid coarse Lebedev angular order: 50, 74, 110, 194, 302, or 590 (0 defers to 110).
+        coarse_unpruned: Two-grid coarse pruning mode: 0 Bragg-Slater pruned, nonzero unpruned.
+        prune_tol: Quadrature weight pruning cutoff (0.0 defers to ``gdft_job_init`` default 1e-12).
+        ao_cut: AO basis block screening cutoff (0.0 defers to ``gdft_job_init`` default 1e-10).
+        becke_cut: Becke atomic partitioning weight cutoff (0.0 defers to ``gdft_job_init`` default 1e-14).
+        coords: Materialized grid coordinates in bohr after :meth:`build`.
+        weights: Materialized quadrature weights after :meth:`build`.
+    """
 
     level: int = 0
     atom_grid: dict[str, tuple[int, int]] = field(default_factory=dict)
+    coarse_rad_h: int = 0
+    coarse_rad_x: int = 0
+    coarse_nang: int = 0
+    coarse_unpruned: int = 0
+    prune_tol: float = 0.0
+    ao_cut: float = 0.0
+    becke_cut: float = 0.0
     coords: np.ndarray | None = None
     weights: np.ndarray | None = None
 
@@ -298,9 +319,41 @@ class _KSBase(_SCFBase):
         """Attach a custom Python/ML-XC functional callback (PySCF-compatible)."""
         return define_xc_(self, eval_xc, xctype=xctype, hyb=hyb, rsh=rsh, raw_sigma=raw_sigma)
 
+    def apply_job_config(self, job: ffi.gdft_job) -> None:
+        """Populate SCF and DFT quadrature grid configuration onto a C ``gdft_job`` struct.
+
+        Args:
+            job: Initialized ``gdft_job`` structure whose fields will be updated in place.
+        """
+        super().apply_job_config(job)
+        if self.grids.level > 0:
+            job.grid_lvl = int(self.grids.level)
+        elif self.grid_level > 0:
+            job.grid_lvl = int(self.grid_level)
+        if self.grids.coarse_rad_h > 0:
+            job.grid_coarse_rad_h = int(self.grids.coarse_rad_h)
+        if self.grids.coarse_rad_x > 0:
+            job.grid_coarse_rad_x = int(self.grids.coarse_rad_x)
+        if self.grids.coarse_nang > 0:
+            job.grid_coarse_nang = int(self.grids.coarse_nang)
+        if self.grids.coarse_unpruned != 0:
+            job.grid_coarse_unpruned = int(self.grids.coarse_unpruned)
+        if self.grids.prune_tol > 0.0:
+            job.grid_prune_tol = float(self.grids.prune_tol)
+        if self.grids.ao_cut > 0.0:
+            job.xc_ao_cut = float(self.grids.ao_cut)
+        if self.grids.becke_cut > 0.0:
+            job.becke_cut = float(self.grids.becke_cut)
+
     def _c_cfg(self) -> tuple[ffi.gdft_scf_cfg, list[Any]]:
         if self.grids.level > 0:
             self.grid_level = int(self.grids.level)
+        if self.grids.prune_tol > 0.0 and self.grid_prune_tol == 0.0:
+            self.grid_prune_tol = float(self.grids.prune_tol)
+        if self.grids.ao_cut > 0.0 and self.xc_ao_cut == 0.0:
+            self.xc_ao_cut = float(self.grids.ao_cut)
+        if self.grids.becke_cut > 0.0 and self.becke_cut == 0.0:
+            self.becke_cut = float(self.grids.becke_cut)
         return super()._c_cfg()
 
 
@@ -595,20 +648,7 @@ def _run_custom_xc_job(
     finally:
         mf.xc = saved_xc
 
-    # Transfer SCF tuning parameters from mf onto gdft_job
-    if mf.conv_tol > 0.0:
-        job.scf_err = float(mf.conv_tol)
-    if mf.max_cycle > 0:
-        job.scf_maxit = int(mf.max_cycle)
-    glvl = int(getattr(mf, "grids", Grids()).level) if hasattr(mf, "grids") else 0
-    if glvl > 0:
-        job.grid_lvl = glvl
-    elif mf.grid_level > 0:
-        job.grid_lvl = int(mf.grid_level)
-    if mf.level_shift != 0.0:
-        job.scf_lshift = float(mf.level_shift)
-    if mf.grid_prune_tol > 0.0:
-        job.grid_prune_tol = float(mf.grid_prune_tol)
+    mf.apply_job_config(job)
     if not mf.with_df:
         job.aux = None
         job.naux = 0

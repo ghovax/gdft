@@ -40,6 +40,25 @@ void gdft_job_init(gdft_job *job) {
     job->mem_budget_bytes = 1024ULL << 20;
     job->xc_cache_bytes = 512ULL << 20;
     job->mp2_batch_bytes = 256ULL << 20;
+    job->scf_grid_grad_min = 1e-5;
+    job->scf_grid_grad_rel = 1e2;
+    job->scf_grid_de_min = 1e-6;
+    job->scf_grid_de_rel = 1e4;
+    job->scf_grid_fine_reserve = 16;
+    job->scf_grid_diis_keep = 8;
+    job->scf_df_chunk = 32;
+    job->scf_inc_k_reset = 1e-3;
+    job->scf_inc_k_dd_min = 1e-14;
+    job->scf_cosx_inc_min_tol = 1e-12;
+    job->scf_cosx_inc_rel_tol = 1e-5;
+    job->scf_floor_err_ratio = 0.5;
+    job->scf_floor_de_fac = 0.1;
+    job->scf_floor_rmsd_fac = 4.0;
+    job->scf_floor_err_fac = 10.0;
+    job->grid_coarse_rad_h = 32;
+    job->grid_coarse_rad_x = 32;
+    job->grid_coarse_nang = 110;
+    job->grid_coarse_unpruned = 0;
     job->opt_conv = 1.0;
     job->pbc_nk = 1;
 }
@@ -69,6 +88,24 @@ static void job_fill_defaults(gdft_job *j) {
     if (j->mem_budget_bytes == 0) j->mem_budget_bytes = d.mem_budget_bytes;
     if (j->xc_cache_bytes == 0) j->xc_cache_bytes = d.xc_cache_bytes;
     if (j->mp2_batch_bytes == 0) j->mp2_batch_bytes = d.mp2_batch_bytes;
+    if (j->scf_grid_grad_min <= 0.0) j->scf_grid_grad_min = d.scf_grid_grad_min;
+    if (j->scf_grid_grad_rel <= 0.0) j->scf_grid_grad_rel = d.scf_grid_grad_rel;
+    if (j->scf_grid_de_min <= 0.0) j->scf_grid_de_min = d.scf_grid_de_min;
+    if (j->scf_grid_de_rel <= 0.0) j->scf_grid_de_rel = d.scf_grid_de_rel;
+    if (j->scf_grid_fine_reserve <= 0) j->scf_grid_fine_reserve = d.scf_grid_fine_reserve;
+    if (j->scf_grid_diis_keep <= 0) j->scf_grid_diis_keep = d.scf_grid_diis_keep;
+    if (j->scf_df_chunk <= 0) j->scf_df_chunk = d.scf_df_chunk;
+    if (j->scf_inc_k_reset <= 0.0) j->scf_inc_k_reset = d.scf_inc_k_reset;
+    if (j->scf_inc_k_dd_min <= 0.0) j->scf_inc_k_dd_min = d.scf_inc_k_dd_min;
+    if (j->scf_cosx_inc_min_tol <= 0.0) j->scf_cosx_inc_min_tol = d.scf_cosx_inc_min_tol;
+    if (j->scf_cosx_inc_rel_tol <= 0.0) j->scf_cosx_inc_rel_tol = d.scf_cosx_inc_rel_tol;
+    if (j->scf_floor_err_ratio <= 0.0) j->scf_floor_err_ratio = d.scf_floor_err_ratio;
+    if (j->scf_floor_de_fac <= 0.0) j->scf_floor_de_fac = d.scf_floor_de_fac;
+    if (j->scf_floor_rmsd_fac <= 0.0) j->scf_floor_rmsd_fac = d.scf_floor_rmsd_fac;
+    if (j->scf_floor_err_fac <= 0.0) j->scf_floor_err_fac = d.scf_floor_err_fac;
+    if (j->grid_coarse_rad_h <= 0) j->grid_coarse_rad_h = d.grid_coarse_rad_h;
+    if (j->grid_coarse_rad_x <= 0) j->grid_coarse_rad_x = d.grid_coarse_rad_x;
+    if (j->grid_coarse_nang <= 0) j->grid_coarse_nang = d.grid_coarse_nang;
 }
 
 const char *gdft_stage_name(int stage) {

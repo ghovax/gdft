@@ -75,7 +75,32 @@ class _SCFBase:
         mem_budget_bytes: int = 0,
         xc_cache_bytes: int = 0,
         mp2_batch_bytes: int = 0,
+        scf_grid_grad_min: float = 0.0,
+        scf_grid_grad_rel: float = 0.0,
+        scf_grid_de_min: float = 0.0,
+        scf_grid_de_rel: float = 0.0,
+        scf_grid_fine_reserve: int = 0,
+        scf_grid_diis_keep: int = 0,
+        scf_df_chunk: int = 0,
+        scf_inc_k_reset: float = 0.0,
+        scf_inc_k_dd_min: float = 0.0,
+        scf_cosx_inc_min_tol: float = 0.0,
+        scf_cosx_inc_rel_tol: float = 0.0,
+        scf_floor_err_ratio: float = 0.0,
+        scf_floor_de_fac: float = 0.0,
+        scf_floor_rmsd_fac: float = 0.0,
+        scf_floor_err_fac: float = 0.0,
+        grid_coarse_rad_h: int = 0,
+        grid_coarse_rad_x: int = 0,
+        grid_coarse_nang: int = 0,
+        grid_coarse_unpruned: int = 0,
     ) -> None:
+        """Initialize a mean-field driver for ``mol`` with optional solver overrides.
+
+        Zero-valued overrides defer to centralized defaults in C11 ``gdft_job_init``.
+        Two-grid promotion, incremental COSX-K, DF-K chunking, DFT grid-floor, and
+        coarse-grid parameters mirror the corresponding fields on ``gdft_job``.
+        """
         if not isinstance(mol, Mole):
             raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
         mol._ensure_built()
@@ -113,6 +138,25 @@ class _SCFBase:
         self.mem_budget_bytes: int = int(mem_budget_bytes)
         self.xc_cache_bytes: int = int(xc_cache_bytes)
         self.mp2_batch_bytes: int = int(mp2_batch_bytes)
+        self.scf_grid_grad_min: float = float(scf_grid_grad_min)
+        self.scf_grid_grad_rel: float = float(scf_grid_grad_rel)
+        self.scf_grid_de_min: float = float(scf_grid_de_min)
+        self.scf_grid_de_rel: float = float(scf_grid_de_rel)
+        self.scf_grid_fine_reserve: int = int(scf_grid_fine_reserve)
+        self.scf_grid_diis_keep: int = int(scf_grid_diis_keep)
+        self.scf_df_chunk: int = int(scf_df_chunk)
+        self.scf_inc_k_reset: float = float(scf_inc_k_reset)
+        self.scf_inc_k_dd_min: float = float(scf_inc_k_dd_min)
+        self.scf_cosx_inc_min_tol: float = float(scf_cosx_inc_min_tol)
+        self.scf_cosx_inc_rel_tol: float = float(scf_cosx_inc_rel_tol)
+        self.scf_floor_err_ratio: float = float(scf_floor_err_ratio)
+        self.scf_floor_de_fac: float = float(scf_floor_de_fac)
+        self.scf_floor_rmsd_fac: float = float(scf_floor_rmsd_fac)
+        self.scf_floor_err_fac: float = float(scf_floor_err_fac)
+        self.grid_coarse_rad_h: int = int(grid_coarse_rad_h)
+        self.grid_coarse_rad_x: int = int(grid_coarse_rad_x)
+        self.grid_coarse_nang: int = int(grid_coarse_nang)
+        self.grid_coarse_unpruned: int = int(grid_coarse_unpruned)
         self.grid_level: int = 0
         self.with_df: bool = True
         self.auxbasis: str | None = None
@@ -277,6 +321,62 @@ class _SCFBase:
             job.xc_cache_bytes = int(self.xc_cache_bytes)
         if self.mp2_batch_bytes > 0:
             job.mp2_batch_bytes = int(self.mp2_batch_bytes)
+        if self.grid_prune_tol > 0.0:
+            job.grid_prune_tol = float(self.grid_prune_tol)
+        if self.xc_ao_cut > 0.0:
+            job.xc_ao_cut = float(self.xc_ao_cut)
+        if self.xc_dens_cut > 0.0:
+            job.xc_dens_cut = float(self.xc_dens_cut)
+        if self.xc_fxc_cut > 0.0:
+            job.xc_fxc_cut = float(self.xc_fxc_cut)
+        if self.dfit_tol > 0.0:
+            job.dfit_tol = float(self.dfit_tol)
+        if self.dfit_metric_tol > 0.0:
+            job.dfit_metric_tol = float(self.dfit_metric_tol)
+        if self.dfit_grad_tol > 0.0:
+            job.dfit_grad_tol = float(self.dfit_grad_tol)
+        if self.cosx_screen_tol > 0.0:
+            job.cosx_screen_tol = float(self.cosx_screen_tol)
+        if self.becke_cut > 0.0:
+            job.becke_cut = float(self.becke_cut)
+        if self.scf_grid_grad_min > 0.0:
+            job.scf_grid_grad_min = float(self.scf_grid_grad_min)
+        if self.scf_grid_grad_rel > 0.0:
+            job.scf_grid_grad_rel = float(self.scf_grid_grad_rel)
+        if self.scf_grid_de_min > 0.0:
+            job.scf_grid_de_min = float(self.scf_grid_de_min)
+        if self.scf_grid_de_rel > 0.0:
+            job.scf_grid_de_rel = float(self.scf_grid_de_rel)
+        if self.scf_grid_fine_reserve > 0:
+            job.scf_grid_fine_reserve = int(self.scf_grid_fine_reserve)
+        if self.scf_grid_diis_keep > 0:
+            job.scf_grid_diis_keep = int(self.scf_grid_diis_keep)
+        if self.scf_df_chunk > 0:
+            job.scf_df_chunk = int(self.scf_df_chunk)
+        if self.scf_inc_k_reset > 0.0:
+            job.scf_inc_k_reset = float(self.scf_inc_k_reset)
+        if self.scf_inc_k_dd_min > 0.0:
+            job.scf_inc_k_dd_min = float(self.scf_inc_k_dd_min)
+        if self.scf_cosx_inc_min_tol > 0.0:
+            job.scf_cosx_inc_min_tol = float(self.scf_cosx_inc_min_tol)
+        if self.scf_cosx_inc_rel_tol > 0.0:
+            job.scf_cosx_inc_rel_tol = float(self.scf_cosx_inc_rel_tol)
+        if self.scf_floor_err_ratio > 0.0:
+            job.scf_floor_err_ratio = float(self.scf_floor_err_ratio)
+        if self.scf_floor_de_fac > 0.0:
+            job.scf_floor_de_fac = float(self.scf_floor_de_fac)
+        if self.scf_floor_rmsd_fac > 0.0:
+            job.scf_floor_rmsd_fac = float(self.scf_floor_rmsd_fac)
+        if self.scf_floor_err_fac > 0.0:
+            job.scf_floor_err_fac = float(self.scf_floor_err_fac)
+        if self.grid_coarse_rad_h > 0:
+            job.grid_coarse_rad_h = int(self.grid_coarse_rad_h)
+        if self.grid_coarse_rad_x > 0:
+            job.grid_coarse_rad_x = int(self.grid_coarse_rad_x)
+        if self.grid_coarse_nang > 0:
+            job.grid_coarse_nang = int(self.grid_coarse_nang)
+        if self.grid_coarse_unpruned != 0:
+            job.grid_coarse_unpruned = int(self.grid_coarse_unpruned)
 
     def build_c_job(self) -> tuple[ffi.gdft_job, Any, Any, list[Any]]:
         """Initialize a C ``gdft_job`` for this molecule and apply all solver config fields.
@@ -892,6 +992,38 @@ class _SCFBase:
             "mem_budget_bytes",
             "xc_cache_bytes",
             "mp2_batch_bytes",
+            "grid_prune_tol",
+            "xc_ao_cut",
+            "xc_dens_cut",
+            "xc_fxc_cut",
+            "scf_e_tol",
+            "diis_space",
+            "diis_cmax",
+            "scf_inc_max",
+            "dfit_tol",
+            "dfit_metric_tol",
+            "dfit_grad_tol",
+            "cosx_screen_tol",
+            "becke_cut",
+            "scf_grid_grad_min",
+            "scf_grid_grad_rel",
+            "scf_grid_de_min",
+            "scf_grid_de_rel",
+            "scf_grid_fine_reserve",
+            "scf_grid_diis_keep",
+            "scf_df_chunk",
+            "scf_inc_k_reset",
+            "scf_inc_k_dd_min",
+            "scf_cosx_inc_min_tol",
+            "scf_cosx_inc_rel_tol",
+            "scf_floor_err_ratio",
+            "scf_floor_de_fac",
+            "scf_floor_rmsd_fac",
+            "scf_floor_err_fac",
+            "grid_coarse_rad_h",
+            "grid_coarse_rad_x",
+            "grid_coarse_nang",
+            "grid_coarse_unpruned",
             "fermi",
             "guess_mix",
             "nosymm",
@@ -1118,6 +1250,25 @@ class _SCFBase:
             "mem_budget_bytes": int(self.mem_budget_bytes),
             "xc_cache_bytes": int(self.xc_cache_bytes),
             "mp2_batch_bytes": int(self.mp2_batch_bytes),
+            "scf_grid_grad_min": float(self.scf_grid_grad_min),
+            "scf_grid_grad_rel": float(self.scf_grid_grad_rel),
+            "scf_grid_de_min": float(self.scf_grid_de_min),
+            "scf_grid_de_rel": float(self.scf_grid_de_rel),
+            "scf_grid_fine_reserve": int(self.scf_grid_fine_reserve),
+            "scf_grid_diis_keep": int(self.scf_grid_diis_keep),
+            "scf_df_chunk": int(self.scf_df_chunk),
+            "scf_inc_k_reset": float(self.scf_inc_k_reset),
+            "scf_inc_k_dd_min": float(self.scf_inc_k_dd_min),
+            "scf_cosx_inc_min_tol": float(self.scf_cosx_inc_min_tol),
+            "scf_cosx_inc_rel_tol": float(self.scf_cosx_inc_rel_tol),
+            "scf_floor_err_ratio": float(self.scf_floor_err_ratio),
+            "scf_floor_de_fac": float(self.scf_floor_de_fac),
+            "scf_floor_rmsd_fac": float(self.scf_floor_rmsd_fac),
+            "scf_floor_err_fac": float(self.scf_floor_err_fac),
+            "grid_coarse_rad_h": int(self.grid_coarse_rad_h),
+            "grid_coarse_rad_x": int(self.grid_coarse_rad_x),
+            "grid_coarse_nang": int(self.grid_coarse_nang),
+            "grid_coarse_unpruned": int(self.grid_coarse_unpruned),
             "converged": bool(self.converged),
             "e_tot": float(self.e_tot) if self.e_tot is not None else None,
             "e_elec": float(self.e_elec) if self.e_elec is not None else None,

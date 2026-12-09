@@ -13,9 +13,7 @@ typedef struct {
     int32_t idx;
 } morton_t;
 
-static const double _GRID_WT_CUT = 1e-12;
-static const double _GRID_AO_CUT = 1e-8;
-static const double _GRID_BECKE_CUT = 1e-14;
+#define _GRID_PI 3.14159265358979323846
 static const double _GRID_COSX_WT_CUT = 1e-9;
 static const double _GRID_COSX_AO_CUT = 1e-6;
 static const double _GRID_COSX_BECKE_CUT = 1e-11;
@@ -250,7 +248,7 @@ static void mkgrid_cfg(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int ca
     for (int a = 0; a < m->natm; a++) {
         const int nrad = rad_count(q, m->z[a]);
         const double ra = (double)bs_rad(m->z[a]);
-        const double step = M_PI / (double)(nrad + 1);
+        const double step = _GRID_PI / (double)(nrad + 1);
         int64_t cnt = 0;
         for (int ir = 1; ir <= nrad; ir++) {
             const double node = cos(step * (double)ir);
@@ -265,11 +263,11 @@ static void mkgrid_cfg(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int ca
     int64_t *raw_own = gdft_take((size_t)np_raw * sizeof(int64_t));
     /* Exact 26-point Lebedev (L=7) weights for core/far-tail radial pruning (reuses LEB_PTS[0..25]). */
     static const double LEB26_W[3] = {
-        4.0 * M_PI / 21.0,
-        4.0 * M_PI * 4.0 / 105.0,
-        4.0 * M_PI * 9.0 / 280.0
+        4.0 * _GRID_PI / 21.0,
+        4.0 * _GRID_PI * 4.0 / 105.0,
+        4.0 * _GRID_PI * 9.0 / 280.0
     };
-    static const double LEB6_W = 4.0 * M_PI / 6.0;
+    static const double LEB6_W = 4.0 * _GRID_PI / 6.0;
 #pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("drv");
@@ -278,7 +276,7 @@ static void mkgrid_cfg(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int ca
             int64_t pos = atom_off[a];
             const int nrad = rad_count(q, m->z[a]);
             const double ra = (double)bs_rad(m->z[a]);
-            const double step = M_PI / (double)(nrad + 1);
+            const double step = _GRID_PI / (double)(nrad + 1);
             const double ax = m->xyz_f[3 * a + 0];
             const double ay = m->xyz_f[3 * a + 1];
             const double az = m->xyz_f[3 * a + 2];
@@ -476,8 +474,18 @@ gdft_tid();
 
 static const double LEB302[302][4];
 
+static void grid_resolve_cuts(const gdft_job *job, double *wt_cut, double *ao_cut, double *bcut) {
+    gdft_job def;
+    gdft_job_init(&def);
+    *wt_cut = (job && job->grid_prune_tol > 0.0) ? job->grid_prune_tol : def.grid_prune_tol;
+    *ao_cut = (job && job->xc_ao_cut > 0.0) ? job->xc_ao_cut : def.xc_ao_cut;
+    *bcut = (job && job->becke_cut > 0.0) ? job->becke_cut : def.becke_cut;
+}
+
 static void mkgrid(gdft_grid *g, const gdft_mol *m, const qgrid_t *q, int cache_ord, int nthreads) {
-    mkgrid_cfg(g, m, q, cache_ord, _GRID_WT_CUT, _GRID_AO_CUT, _GRID_BECKE_CUT, 0, nthreads);
+    double wt_cut, ao_cut, bcut;
+    grid_resolve_cuts(NULL, &wt_cut, &ao_cut, &bcut);
+    mkgrid_cfg(g, m, q, cache_ord, wt_cut, ao_cut, bcut, 0, nthreads);
 }
 
 void gdft_grid_init(gdft_grid *g, const gdft_mol *m, int cache_ord, int nthreads) {
@@ -931,18 +939,37 @@ void gdft_grid_cosx_init(gdft_grid *g, const gdft_mol *m, int nthreads) {
     mkgrid_cfg(g, m, &cosx, 0, _GRID_COSX_WT_CUT, _GRID_COSX_AO_CUT, _GRID_COSX_BECKE_CUT, 0, nthreads);
 }
 
+static const double (*grid_leb_table(int req, int *nang_out))[4] {
+    if (req <= 50) { *nang_out = 50; return _LEB50; }
+    if (req <= 74) { *nang_out = 74; return _LEB74; }
+    if (req <= LEBC_N) { *nang_out = LEBC_N; return LEBC; }
+    if (req <= LEB_N) { *nang_out = LEB_N; return LEB_PTS; }
+    if (req <= 302) { *nang_out = 302; return LEB302; }
+    *nang_out = LEB590_N;
+    return LEB590;
+}
+
 void gdft_grid_coarse_init(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads) {
-    const double wt_cut = (job && job->grid_prune_tol > 0.0) ? job->grid_prune_tol : _GRID_WT_CUT;
-    const double ao_cut = (job && job->xc_ao_cut > 0.0) ? job->xc_ao_cut : _GRID_AO_CUT;
-    const double bcut = (job && job->becke_cut > 0.0) ? job->becke_cut : _GRID_BECKE_CUT;
-    const qgrid_t coarse = { 35, 35, LEBC_N, LEBC, 0 };
+    gdft_job def;
+    gdft_job_init(&def);
+    double wt_cut, ao_cut, bcut;
+    grid_resolve_cuts(job, &wt_cut, &ao_cut, &bcut);
+    const int rad_h = (job && job->grid_coarse_rad_h > 0) ? job->grid_coarse_rad_h : def.grid_coarse_rad_h;
+    const int rad_x = (job && job->grid_coarse_rad_x > 0) ? job->grid_coarse_rad_x : def.grid_coarse_rad_x;
+    const int req_nang = (job && job->grid_coarse_nang > 0) ? job->grid_coarse_nang : def.grid_coarse_nang;
+    const int unpruned = job ? job->grid_coarse_unpruned : def.grid_coarse_unpruned;
+    int nang = LEBC_N;
+    const double (*leb)[4] = grid_leb_table(req_nang, &nang);
+    const qgrid_t coarse = { rad_h, rad_x, nang, leb, unpruned };
     mkgrid_cfg(g, m, &coarse, cache_ord, wt_cut, ao_cut, bcut, 0, nthreads);
 }
 
 void gdft_grid_cosx_final_init(gdft_grid *g, const gdft_mol *m, int nthreads) {
     /* Compact pruned COSX final-energy grid: 35/45 radial, Bragg-Slater pruned 302-pt valence Lebedev. */
+    double wt_cut, ao_cut, bcut;
+    grid_resolve_cuts(NULL, &wt_cut, &ao_cut, &bcut);
     const qgrid_t cosx_f = { 35, 45, 302, LEB302, 3 };
-    mkgrid_cfg(g, m, &cosx_f, 0, _GRID_WT_CUT, _GRID_AO_CUT, _GRID_BECKE_CUT, 0, nthreads);
+    mkgrid_cfg(g, m, &cosx_f, 0, wt_cut, ao_cut, bcut, 0, nthreads);
 }
 
 void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord, int nthreads) {
@@ -965,9 +992,8 @@ void gdft_grid_init_lvl(gdft_grid *g, const gdft_mol *m, int lvl, int cache_ord,
 }
 
 void gdft_grid_init_cfg(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads) {
-    const double wt_cut = (job && job->grid_prune_tol > 0.0) ? job->grid_prune_tol : _GRID_WT_CUT;
-    const double ao_cut = (job && job->xc_ao_cut > 0.0) ? job->xc_ao_cut : _GRID_AO_CUT;
-    const double bcut = (job && job->becke_cut > 0.0) ? job->becke_cut : _GRID_BECKE_CUT;
+    double wt_cut, ao_cut, bcut;
+    grid_resolve_cuts(job, &wt_cut, &ao_cut, &bcut);
     const size_t cache_bytes = (job && job->xc_cache_bytes > 0) ? (size_t)job->xc_cache_bytes : 0;
     const int lvl = job ? job->grid_lvl : 0;
     if (lvl == 1) {

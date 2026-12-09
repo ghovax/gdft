@@ -370,6 +370,25 @@ typedef struct {
     uint64_t mem_budget_bytes; /**< Global solver memory budget in bytes (default 1 GiB, 1024ULL << 20). */
     uint64_t xc_cache_bytes; /**< XC grid AO-value cache budget in bytes (default 512 MiB, 512ULL << 20). */
     uint64_t mp2_batch_bytes; /**< MP2/correlated integral batching budget in bytes (default 256 MiB, 256ULL << 20). */
+    double scf_grid_grad_min; /**< Minimum gradient threshold for coarse-to-fine grid promotion (default 1e-5). */
+    double scf_grid_grad_rel; /**< Relative gradient multiplier on scf_err for coarse-to-fine grid promotion (default 1e2). */
+    double scf_grid_de_min; /**< Minimum energy-change threshold in Hartree for coarse-to-fine grid promotion (default 1e-6). */
+    double scf_grid_de_rel; /**< Relative energy-change multiplier on scf_e_tol for coarse-to-fine grid promotion (default 1e4). */
+    int scf_grid_fine_reserve; /**< Minimum SCF iterations reserved for the fine grid (default 16). */
+    int scf_grid_diis_keep; /**< Maximum DIIS history vectors retained across coarse-to-fine grid promotion (default 8). */
+    int scf_df_chunk; /**< Auxiliary-basis chunk size for DF exact-exchange contractions (default 32). */
+    double scf_inc_k_reset; /**< Incremental COSX-K density-norm ratio triggering a full K rebuild (default 1e-3). */
+    double scf_inc_k_dd_min; /**< Minimum incremental density norm for COSX-K update (default 1e-14). */
+    double scf_cosx_inc_min_tol; /**< Minimum screening tolerance for incremental COSX-K steps (default 1e-12). */
+    double scf_cosx_inc_rel_tol; /**< Relative screening factor on density-change norm for incremental COSX-K (default 1e-5). */
+    double scf_floor_err_ratio; /**< DFT grid-floor convergence ratio on previous gradient error (default 0.5). */
+    double scf_floor_de_fac; /**< DFT grid-floor energy-change multiplier on scf_e_tol (default 0.1). */
+    double scf_floor_rmsd_fac; /**< DFT grid-floor RMS density-change multiplier on scf_err (default 4.0). */
+    double scf_floor_err_fac; /**< DFT grid-floor gradient-error multiplier on scf_err (default 10.0). */
+    int grid_coarse_rad_h; /**< Coarse two-grid radial shell count for H/He atoms (default 32). */
+    int grid_coarse_rad_x; /**< Coarse two-grid radial shell count for heavy atoms (default 32). */
+    int grid_coarse_nang; /**< Coarse two-grid Lebedev angular order: 50, 74, 110, 194, 302, or 590 (default 110). */
+    int grid_coarse_unpruned; /**< Coarse two-grid pruning mode: 0 Bragg-Slater pruned, nonzero unpruned (default 0). */
 } gdft_job;
 
 /** @brief Initialize a gdft_job with centralized power-of-2 and power-of-10 solver defaults.
