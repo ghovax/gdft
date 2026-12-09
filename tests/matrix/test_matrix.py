@@ -1753,3 +1753,125 @@ def test_c35_wide_matrix() -> None:
         assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
         assert res.energy_ha is not None and np.isfinite(res.energy_ha)
         assert res.peak_rss_mb > 0.0
+
+
+def test_c36_wide_matrix() -> None:
+    """Verify non-redundant C1/P1 molecules and wide-spectrum stress calculations."""
+    import gdft
+    import numpy as np
+
+    from matrix import CALCULATIONS, MOLECULES, run_cell
+
+    assert len(MOLECULES) >= 184
+    assert len(CALCULATIONS) >= 214
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    new_mols = {
+        "rh_cl_co_nh3_ph2me_c1": (15, 15),
+        "ir_cl_co_nh3_ph3_c1": (12, 12),
+        "chf_oh_rad_c1": (5, 5),
+        "h2o_h2s_c1": (6, 6),
+        "h2n_no_c1": (5, 5),
+        "bp_p1_distorted": (4, 4),
+        "h2s2_skew_c1": (4, 4),
+        "ala5_30h2o_c1": (120, 180),
+        "meoh_100_c1": (500, 800),
+    }
+    for mname, (lo, hi) in new_mols.items():
+        assert mname in mol_by_name, f"missing wide-matrix molecule: {mname}"
+        spec = mol_by_name[mname]
+        assert "c1_asym" in spec.tags
+        assert lo <= spec.natm <= hi, f"{mname} natm={spec.natm} not in [{lo}, {hi}]"
+        lines = [ln.strip() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+        coords = np.array(
+            [[float(p) for p in ln.split()[1:4]] for ln in lines], dtype=np.float64
+        )
+        dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+        np.fill_diagonal(dmat, np.inf)
+        min_d = float(np.min(dmat))
+        assert min_d >= 0.90, f"{mname} clash: min_dist={min_d:.3f} A"
+        if "pbc" in spec.tags:
+            lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+            assert lat.shape == (3, 3)
+            assert abs(float(np.linalg.det(lat))) > 10.0
+            assert np.max(np.abs(lat - np.diag(np.diag(lat)))) > 0.1
+        else:
+            mol = gdft.M(
+                atom=spec.atoms,
+                basis="sto-3g" if spec.natm > 100 else spec.basis,
+                ecp=spec.extra.get("ecp"),
+                charge=spec.charge,
+                spin=spec.spin,
+                unit="Angstrom",
+            )
+            gp, _, _ = gdft.symm.detect_symm(mol, tol=0.15)
+            assert gp == "C1", f"{mname} expected C1, got {gp}"
+
+    new_calcs = (
+        "sp_b3lyp_tzvp",
+        "ump2",
+        "uccsd",
+        "rijcosx_b3lyp_qzvp",
+        "mp2_qzvp",
+    )
+    for cname in new_calcs:
+        assert cname in calc_by_name, f"missing wide-matrix calculation: {cname}"
+
+    assert calc_by_name["sp_b3lyp"].matches(mol_by_name["rh_cl_co_nh3_ph2me_c1"])
+    assert calc_by_name["grad_b3lyp"].matches(mol_by_name["rh_cl_co_nh3_ph2me_c1"])
+    assert calc_by_name["sp_b3lyp_tzvp"].matches(mol_by_name["rh_cl_co_nh3_ph2me_c1"])
+    assert calc_by_name["sp_b3lyp"].matches(mol_by_name["ir_cl_co_nh3_ph3_c1"])
+    assert calc_by_name["grad_b3lyp"].matches(mol_by_name["ir_cl_co_nh3_ph3_c1"])
+    assert calc_by_name["sp_b3lyp_tzvp"].matches(mol_by_name["chf_oh_rad_c1"])
+    assert calc_by_name["ump2"].matches(mol_by_name["chf_oh_rad_c1"])
+    assert calc_by_name["uccsd"].matches(mol_by_name["chf_oh_rad_c1"])
+    assert calc_by_name["sapt2p3"].matches(mol_by_name["h2o_h2s_c1"])
+    assert calc_by_name["fsapt0"].matches(mol_by_name["h2o_h2s_c1"])
+    assert calc_by_name["adc2"].matches(mol_by_name["h2n_no_c1"])
+    assert calc_by_name["eom_ccsd"].matches(mol_by_name["h2n_no_c1"])
+    assert calc_by_name["pbc_anharm_sscha"].matches(mol_by_name["bp_p1_distorted"])
+    assert calc_by_name["pbc_epw_tc"].matches(mol_by_name["bp_p1_distorted"])
+    assert calc_by_name["pbc_gipaw_nmr_efg"].matches(mol_by_name["bp_p1_distorted"])
+    assert calc_by_name["rijcosx_b3lyp_qzvp"].matches(mol_by_name["h2o2_skew_c1"])
+    assert calc_by_name["mp2_qzvp"].matches(mol_by_name["h2o2_skew_c1"])
+    assert calc_by_name["rijcosx_b3lyp_qzvp"].matches(mol_by_name["h2s2_skew_c1"])
+    assert calc_by_name["mp2_qzvp"].matches(mol_by_name["h2s2_skew_c1"])
+    assert calc_by_name["rijcosx_b3lyp_qzvp"].matches(mol_by_name["s_fluorooxirane"])
+    assert calc_by_name["mp2_qzvp"].matches(mol_by_name["s_fluorooxirane"])
+    assert calc_by_name["sp_pbe"].matches(mol_by_name["ala5_30h2o_c1"])
+    assert calc_by_name["gfn2_xtb"].matches(mol_by_name["ala5_30h2o_c1"])
+    assert calc_by_name["gfn2_xtb"].matches(mol_by_name["meoh_100_c1"])
+    assert calc_by_name["pm7_sp"].matches(mol_by_name["meoh_100_c1"])
+    assert calc_by_name["qmmm_pbe_xtb"].matches(mol_by_name["meoh_100_c1"])
+
+    live_cells = (
+        ("rh_cl_co_nh3_ph2me_c1", "sp_b3lyp"),
+        ("rh_cl_co_nh3_ph2me_c1", "grad_b3lyp"),
+        ("ir_cl_co_nh3_ph3_c1", "sp_b3lyp"),
+        ("ir_cl_co_nh3_ph3_c1", "grad_b3lyp"),
+        ("chf_oh_rad_c1", "sp_b3lyp_tzvp"),
+        ("chf_oh_rad_c1", "ump2"),
+        ("chf_oh_rad_c1", "uccsd"),
+        ("h2o_h2s_c1", "sapt2p3"),
+        ("h2o_h2s_c1", "fsapt0"),
+        ("h2n_no_c1", "adc2"),
+        ("h2n_no_c1", "eom_ccsd"),
+        ("bp_p1_distorted", "pbc_anharm_sscha"),
+        ("bp_p1_distorted", "pbc_epw_tc"),
+        ("bp_p1_distorted", "pbc_gipaw_nmr_efg"),
+        ("h2o2_skew_c1", "rijcosx_b3lyp_qzvp"),
+        ("h2o2_skew_c1", "mp2_qzvp"),
+        ("h2s2_skew_c1", "rijcosx_b3lyp_qzvp"),
+        ("h2s2_skew_c1", "mp2_qzvp"),
+        ("ala5_30h2o_c1", "gfn2_xtb"),
+        ("meoh_100_c1", "gfn2_xtb"),
+        ("meoh_100_c1", "pm7_sp"),
+        ("meoh_100_c1", "qmmm_pbe_xtb"),
+    )
+    for mname, cname in live_cells:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.peak_rss_mb > 0.0

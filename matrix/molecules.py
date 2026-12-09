@@ -1552,6 +1552,89 @@ def _build_water_24_etoh_c1() -> str:
     return _fmt_xyz(atoms)
 
 
+def _build_ala5_30h2o_c1() -> str:
+    """Build C1 solvated Ala5 pentapeptide with 30 explicit water molecules (143 atoms)."""
+    atoms = [
+        (p[0], float(p[1]), float(p[2]), float(p[3]))
+        for ln in _build_polyala(5).strip().splitlines()
+        if (p := ln.split())
+    ]
+    cen = np.array([[x, y, z] for _, x, y, z in atoms]).mean(axis=0)
+    rng = np.random.default_rng(3601)
+    added = 0
+    for _ in range(50000):
+        if added >= 30:
+            break
+        v = _unit_vec(rng.normal(size=3))
+        o_pos = cen + v * rng.uniform(4.2, 9.2) + rng.uniform(-2.0, 2.0, 3)
+        cur = np.array([[x, y, z] for _, x, y, z in atoms])
+        if float(np.min(np.linalg.norm(cur - o_pos, axis=1))) < 2.75:
+            continue
+        d1 = _unit_vec(rng.normal(size=3))
+        d2 = _unit_vec(np.cross(d1, rng.normal(size=3)))
+        h1 = o_pos + 0.96 * d1
+        h2 = o_pos + 0.96 * (
+            np.cos(np.radians(104.5)) * d1 + np.sin(np.radians(104.5)) * d2
+        )
+        if (
+            float(np.min(np.linalg.norm(cur - h1, axis=1))) < 1.95
+            or float(np.min(np.linalg.norm(cur - h2, axis=1))) < 1.95
+        ):
+            continue
+        atoms.extend(
+            [
+                ("O", float(o_pos[0]), float(o_pos[1]), float(o_pos[2])),
+                ("H", float(h1[0]), float(h1[1]), float(h1[2])),
+                ("H", float(h2[0]), float(h2[1]), float(h2[2])),
+            ]
+        )
+        added += 1
+    return _fmt_xyz(atoms)
+
+
+def _build_meoh_100_c1() -> str:
+    """Build C1 disordered 100-methanol frontier cluster (600 atoms)."""
+    base: list[tuple[str, float, float, float]] = [
+        ("C", 0.0, 0.0, 0.0),
+        ("O", 1.425, 0.0, 0.0),
+    ]
+    for dv in _tet_dirs((1.0, 0.0, 0.0)):
+        hp = 1.09 * dv
+        base.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    base.append(("H", 1.76, 0.89, 0.12))
+    bc = np.array([[x, y, z] for _, x, y, z in base])
+    bc -= bc.mean(axis=0)
+    els = [e for e, _, _, _ in base]
+    rng = np.random.default_rng(3602)
+    atoms: list[tuple[str, float, float, float]] = []
+    centers: list[np.ndarray] = []
+    for _ in range(200000):
+        if len(centers) >= 100:
+            break
+        pos = rng.uniform(-11.5, 11.5, size=3)
+        if (
+            centers
+            and float(np.min(np.linalg.norm(np.array(centers) - pos, axis=1))) < 3.55
+        ):
+            continue
+        ax = _unit_vec(rng.normal(size=3))
+        rmat = _rot_mat(ax, float(rng.uniform(0.0, 360.0)))
+        pts = (bc @ rmat.T) + pos
+        if atoms:
+            cur = np.array([[x, y, z] for _, x, y, z in atoms])
+            if (
+                float(
+                    np.min(np.linalg.norm(cur[:, None, :] - pts[None, :, :], axis=-1))
+                )
+                < 1.85
+            ):
+                continue
+        centers.append(pos)
+        for el, pt in zip(els, pts):
+            atoms.append((el, float(pt[0]), float(pt[1]), float(pt[2])))
+    return _fmt_xyz(atoms)
+
+
 def _build_ethanol_80_c1() -> str:
     """Build C1 disordered 80-ethanol cluster (720 atoms) for frontier scaling."""
     base: list[tuple[str, float, float, float]] = [
@@ -5203,5 +5286,257 @@ H    1.76000   -0.95000   -0.38000
             )
         ),
         description="C1 solvated Ala6 hexapeptide with 24 explicit water molecules (135 atoms) for intermediate-scale DFT, RIJCOSX, and xTB stress",
+    ),
+    MoleculeSpec(
+        name="rh_cl_co_nh3_ph2me_c1",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+Rh   0.00000    0.00000    0.00000
+Cl   2.34000    0.12000   -0.08000
+C   -1.84000   -0.09000    0.11000
+O   -2.99000   -0.16000    0.18000
+N    0.05000    2.12000    0.14000
+H    0.88000    2.55000   -0.25000
+H   -0.76000    2.54000   -0.31000
+H    0.02000    2.36000    1.13000
+P   -0.11000   -2.26000   -0.15000
+H    0.92000   -2.95000   -0.83000
+H   -1.26000   -2.83000   -0.74000
+C   -0.04000   -2.92000    1.56000
+H    0.85000   -2.55000    2.07000
+H   -0.92000   -2.61000    2.13000
+H   -0.01000   -4.01000    1.51000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "coordination",
+                "ecp",
+                "heavy",
+                "organometallic",
+                "tm",
+            )
+        ),
+        description="Chiral C1 4d Rh(I) mixed-ligand catalyst RhCl(CO)(NH3)(PH2Me) with ECP for hybrid DFT and gradients",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="ir_cl_co_nh3_ph3_c1",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+Ir   0.00000    0.00000    0.00000
+Cl   2.36000    0.14000   -0.11000
+C   -1.86000   -0.10000    0.13000
+O   -3.01000   -0.18000    0.24000
+N    0.08000    2.14000    0.19000
+H    0.94000    2.54000   -0.18000
+H   -0.71000    2.58000   -0.28000
+H    0.03000    2.38000    1.18000
+P   -0.14000   -2.29000   -0.18000
+H    0.84000   -3.04000   -0.86000
+H   -1.34000   -2.81000   -0.72000
+H   -0.02000   -2.84000    1.12000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "coordination",
+                "ecp",
+                "ecp_5d",
+                "heavy",
+                "organometallic",
+                "tm",
+            )
+        ),
+        description="Chiral C1 5d Ir(I) mixed-ligand catalyst IrCl(CO)(NH3)(PH3) with ECP for hybrid DFT and gradients",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="chf_oh_rad_c1",
+        tier="tiny",
+        basis="def2-svp",
+        spin=1,
+        atoms="""
+C    0.00000    0.00000    0.00000
+F    1.33000    0.11000   -0.18000
+O   -0.68000    1.17000    0.26000
+H   -0.44000   -0.89000   -0.44000
+H   -1.58000    1.09000   -0.08000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "open_shell",
+                "organic",
+                "polar",
+                "radical",
+            )
+        ),
+        description="Pyramidalized C1 fluorohydroxymethyl doublet radical for UMP2, UCCSD, and def2-TZVP UKS",
+    ),
+    MoleculeSpec(
+        name="h2o_h2s_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+O    0.00000    0.00000    0.00000
+H    0.95700    0.04000   -0.05000
+H   -0.24000    0.92700    0.11000
+S   -1.52000   -2.68000    0.92000
+H   -0.96000   -1.56000    0.43000
+H   -2.64000   -2.18000    0.37000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "dimer",
+                "eda",
+                "hbond",
+                "nc",
+                "polar",
+                "row2",
+                "sapt",
+            )
+        ),
+        description="Skewed C1 H2O-H2S hydrogen-bonded dimer for DCBS SAPT2+(3) and F-SAPT0 decomposition",
+        extra={"frags": (3, 3)},
+    ),
+    MoleculeSpec(
+        name="h2n_no_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+N    0.00000    0.00000    0.00000
+N    1.33000    0.08000   -0.06000
+O    1.94000    1.13000    0.19000
+H   -0.46000    0.79000   -0.46000
+H   -0.42000   -0.88000    0.29000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "nlo",
+                "polar",
+                "spec",
+            )
+        ),
+        description="Pyramidalized C1 nitrosamine chromophore for DF-ADC(2) and EOM-EE-CCSD excited states",
+    ),
+    MoleculeSpec(
+        name="bp_p1_distorted",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+B    0.05292    0.07938    0.06350
+P    1.58753    1.03190    0.84668
+B    2.32838    2.48713    1.85212
+P    0.89960    2.96339    2.80464
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "multispecies",
+                "pbc",
+                "polar",
+                "semiconductor",
+                "solid",
+                "superconductor",
+            )
+        ),
+        description="Distorted P1 boron phosphide 3D solid for sparse anharmonic SSCHA, Wannier EPW Tc, and GIPAW NMR/EFG",
+        extra={
+            "pbc": True,
+            "anharm_pbc": True,
+            "epw_pbc": True,
+            "gipaw_pbc": True,
+            "elements": ["B", "P"],
+            "a_bohr": [
+                [7.85, 0.21, -0.15],
+                [0.17, 7.70, 0.22],
+                [-0.19, 0.16, 7.60],
+            ],
+            "atoms_bohr": [
+                ("B", (0.10, 0.15, 0.12)),
+                ("P", (3.00, 1.95, 1.60)),
+                ("B", (4.40, 4.70, 3.50)),
+                ("P", (1.70, 5.60, 5.30)),
+            ],
+            "chain_a_bohr": [[7.0, 0.0, 0.0]],
+            "chain_atoms_bohr": [
+                ("B", (0.0, 0.0, 0.0)),
+                ("P", (3.45, 0.12, -0.08)),
+            ],
+            "q_nuc_barn": [0.04059, 0.0, 0.04059, 0.0],
+            "mass_amu": [10.811, 30.974, 10.811, 30.974],
+        },
+    ),
+    MoleculeSpec(
+        name="h2s2_skew_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+S    0.00000    0.00000    0.00000
+S    2.06000    0.04000   -0.03000
+H   -0.12000    1.33000    0.16000
+H    2.18000   -0.18000    1.37000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "polar",
+                "row2",
+            )
+        ),
+        description="Skewed C1 chiral disulfide for high-L def2-QZVP RIJCOSX-B3LYP and DF-MP2",
+    ),
+    MoleculeSpec(
+        name="ala5_30h2o_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_ala5_30h2o_c1(),
+        tags=frozenset(
+            (
+                "amino_acid",
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "hbond",
+                "intermediate_scale",
+                "organic",
+                "solvation",
+            )
+        ),
+        description="Solvated C1 Ala5 pentapeptide with 30 explicit water molecules (143 atoms) for intermediate-scale stress",
+    ),
+    MoleculeSpec(
+        name="meoh_100_c1",
+        tier="huge",
+        basis="def2-svp",
+        atoms=_build_meoh_100_c1(),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "cluster",
+                "frontier_scale",
+                "hbond",
+                "organic",
+                "polar",
+            )
+        ),
+        description="Disordered C1 100-methanol frontier cluster (600 atoms) for GFN2-xTB, PM7, and PBE/xTB QM/MM",
+        extra={"qm_natm": 12},
     ),
 )

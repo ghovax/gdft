@@ -1387,7 +1387,13 @@ def calc_dlpno_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "eom_ccsd",
     category="posthf",
-    applies=lambda m: m.spin == 0,
+    tags=("c1_asym",),
+    applies=lambda m: (
+        m.spin == 0
+        and not (
+            "c1_asym" in m.tags and (m.natm > 6 or "ecp" in m.tags or "pbc" in m.tags)
+        )
+    ),
     cost_rank=78,
     pyscf_fn=_pyscf_eom_ccsd_oracle,
 )
@@ -2354,8 +2360,10 @@ def calc_pbc_stress(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "adc2",
     category="spec",
-    tags=("spec",),
-    applies=lambda m: m.spin == 0 and m.natm <= 12 and "pbc" not in m.tags,
+    tags=("c1_asym", "spec"),
+    applies=lambda m: (
+        m.spin == 0 and m.natm <= 12 and "pbc" not in m.tags and "ecp" not in m.tags
+    ),
     cost_rank=60,
 )
 def calc_adc2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
@@ -7627,5 +7635,110 @@ def calc_casscf_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "converged": bool(mc.converged),
         "ncas": ncas,
         "nelecas": nelecas,
+        "nao": int(mol_b.nao),
+    }
+
+
+_TZVP_B3LYP_MOLS = frozenset(
+    ("chf_oh_rad_c1", "rh_cl_co_nh3_ph2me_c1", "s_fluorooxirane", "c6h6", "uracil")
+)
+_UMP2_MOLS = frozenset(
+    ("chf_oh_rad_c1", "oh_rad", "no_rad", "o2_trip", "bh_nh2_rad_c1")
+)
+_UCCSD_MOLS = frozenset(("chf_oh_rad_c1", "oh_rad", "no_rad", "bh_nh2_rad_c1"))
+_QZVP_RIJCOSX_B3LYP_MOLS = frozenset(
+    ("h2o2_skew_c1", "s_fluorooxirane", "h2s2_skew_c1", "h2o")
+)
+_QZVP_MP2_MOLS = frozenset(("h2o2_skew_c1", "s_fluorooxirane", "h2s2_skew_c1", "h2o"))
+
+
+@register_calc(
+    "sp_b3lyp_tzvp",
+    category="scf",
+    tags=("basis_stress", "c1_asym"),
+    applies=lambda m: m.name in _TZVP_B3LYP_MOLS and "pbc" not in m.tags,
+    cost_rank=36,
+)
+def calc_sp_b3lyp_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Large-basis def2-TZVP hybrid B3LYP single-point energy."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = _make_mf(mol_b, "b3lyp").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "ump2",
+    category="posthf",
+    tags=("c1_asym", "mp2", "open_shell", "posthf"),
+    applies=lambda m: m.name in _UMP2_MOLS and m.spin > 0 and "pbc" not in m.tags,
+    cost_rank=52,
+)
+def calc_ump2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Unrestricted DF-UMP2 correlation energy for open-shell radicals."""
+    mf = gdft.scf.UHF(mol).run()
+    mp = gdft.mp.UMP2(mf).run()
+    return {
+        "energy_ha": float(mp.e_tot),
+        "e_corr_ha": float(mp.e_corr),
+        "converged": bool(mp.converged),
+    }
+
+
+@register_calc(
+    "uccsd",
+    category="posthf",
+    tags=("c1_asym", "open_shell", "posthf"),
+    applies=lambda m: m.name in _UCCSD_MOLS and m.spin > 0 and "pbc" not in m.tags,
+    cost_rank=74,
+)
+def calc_uccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Unrestricted UCCSD correlation energy for open-shell radicals."""
+    mf = gdft.scf.UHF(mol).run()
+    cc = gdft.cc.UCCSD(mf).run()
+    return {
+        "energy_ha": float(cc.e_tot),
+        "e_corr_ha": float(cc.e_corr),
+        "converged": bool(cc.converged),
+    }
+
+
+@register_calc(
+    "rijcosx_b3lyp_qzvp",
+    category="multiscale",
+    tags=("basis_stress", "c1_asym", "high_l", "multiscale"),
+    applies=lambda m: m.name in _QZVP_RIJCOSX_B3LYP_MOLS and "pbc" not in m.tags,
+    cost_rank=48,
+)
+def calc_rijcosx_b3lyp_qzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """High-angular-momentum def2-QZVP hybrid B3LYP RIJCOSX single-point energy."""
+    mol_b = _build_basis_mol(spec, "def2-qzvp")
+    mf = _make_mf(mol_b, "b3lyp").density_fit().COSX(True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "mp2_qzvp",
+    category="posthf",
+    tags=("basis_stress", "c1_asym", "high_l", "mp2", "posthf"),
+    applies=lambda m: m.name in _QZVP_MP2_MOLS and m.spin == 0 and "pbc" not in m.tags,
+    cost_rank=58,
+)
+def calc_mp2_qzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """High-angular-momentum def2-QZVP DF-MP2 single-point energy."""
+    mol_b = _build_basis_mol(spec, "def2-qzvp")
+    mf = _make_mf(mol_b, None).run()
+    mp = gdft.mp.MP2(mf).run()
+    return {
+        "energy_ha": float(mp.e_tot),
+        "e_corr_ha": float(mp.e_corr),
+        "converged": bool(mp.converged),
         "nao": int(mol_b.nao),
     }
