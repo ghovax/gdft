@@ -10,6 +10,9 @@ extern void gdft_grid_cosx_final_init(gdft_grid *g, const gdft_mol *m, int nthre
 extern int gdft_cosx_ex_tol(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
     const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
     const double *D_f, double omega, double screen_tol, int nthreads, double *ex);
+extern int gdft_cosx_ex_mo(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
+    const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
+    const double *C_occ, int64_t nocc, double occ_wt, double omega, double screen_tol, int nthreads, double *ex);
 extern int gdft_cosx_regrid(gdft_cosx *cx, const gdft_blas *bl, const gdft_xcgrid *grid,
     const double *S_d, int nthreads);
 
@@ -611,7 +614,6 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
     }
     int status = 0;
     if (has_hyb && cosx && cosx_grid) {
-        (void)occ; (void)nmo; (void)C_d;
         for (int s = 0; s < ns; s++) {
             const double *Ds = D_d + s * nn;
             double *ex = jk_d + (1 + s) * nn;
@@ -633,7 +635,7 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
             }
             const double base_ctol = job->cosx_screen_tol;
             if (do_inc_k) {
-                const double inc_tol = fmax(job->scf_cosx_inc_min_tol, fmin(base_ctol, job->scf_cosx_inc_rel_tol * ddk));
+                const double inc_tol = fmax(job->scf_cosx_inc_min_tol, 0.1 * base_ctol);
                 double *Kp = inc_k->K + s * nn;
                 if (fs->hyb_x != 0.0) {
                     if (ddk > job->scf_inc_k_dd_min) {
@@ -666,16 +668,41 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
                 inc_k->steps[s]++;
             } else {
                 const double full_tol = base_ctol;
-                if (fs->hyb_x != 0.0)
-                    status |= gdft_cosx_ex_tol(cosx, bl, job->ci, &cosx_grid->xc_grid,
-                        m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
-                        Ds, 0.0, full_tol, nthreads, ex);
-                else
+                const int use_mo = (it > 0 && !used_damp && !used_fermi && C_d && nel[s] > 0 && nel[s] <= nmo);
+                double *c_occ_s = NULL;
+                const gdft_mark cmark = gdft_arena_mark();
+                if (use_mo) {
+                    const int64_t no = nel[s];
+                    c_occ_s = gdft_take((size_t)(n * no) * sizeof(double));
+                    if (c_occ_s) {
+                        const double *Cs = C_d + s * nn;
+                        for (int64_t mu = 0; mu < n; mu++)
+                            memcpy(c_occ_s + mu * no, Cs + mu * nmo, (size_t)no * sizeof(double));
+                    }
+                }
+                if (fs->hyb_x != 0.0) {
+                    if (c_occ_s)
+                        status |= gdft_cosx_ex_mo(cosx, bl, job->ci, &cosx_grid->xc_grid,
+                            m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
+                            c_occ_s, nel[s], occ, 0.0, full_tol, nthreads, ex);
+                    else
+                        status |= gdft_cosx_ex_tol(cosx, bl, job->ci, &cosx_grid->xc_grid,
+                            m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
+                            Ds, 0.0, full_tol, nthreads, ex);
+                } else {
                     memset(ex, 0, (size_t)nn * sizeof(double));
-                if (has_lr)
-                    status |= gdft_cosx_ex_tol(cosx, bl, job->ci, &cosx_grid->xc_grid,
-                        m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
-                        Ds, fs->omega, full_tol, nthreads, ex_lr);
+                }
+                if (has_lr) {
+                    if (c_occ_s)
+                        status |= gdft_cosx_ex_mo(cosx, bl, job->ci, &cosx_grid->xc_grid,
+                            m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
+                            c_occ_s, nel[s], occ, fs->omega, full_tol, nthreads, ex_lr);
+                    else
+                        status |= gdft_cosx_ex_tol(cosx, bl, job->ci, &cosx_grid->xc_grid,
+                            m->atm, m->natm, m->bas, m->nbas, m->env, m->env_len,
+                            Ds, fs->omega, full_tol, nthreads, ex_lr);
+                }
+                gdft_arena_free(cmark);
                 if (inc_k && inc_k->D && inc_k->K) {
                     memcpy(inc_k->D + s * nn, Ds, (size_t)nn * sizeof(double));
                     memcpy(inc_k->K + s * nn, ex, (size_t)nn * sizeof(double));
