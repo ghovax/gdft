@@ -387,3 +387,33 @@ def test_rt_ehrenfest_h2_energy_conservation() -> None:
     assert res.max_trace_err < 1e-12
     assert res.max_idemp_err < 1e-11
     assert res.max_energy_drift < 1e-6
+
+
+@pytest.mark.parametrize("xc", ["lda", "pbe"])
+def test_rt_ehrenfest_dft(xc: str) -> None:
+    """Verify DFT Ehrenfest dynamics runs cleanly and conserves invariants on H2O."""
+    mol = gdft.M(
+        atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587",
+        basis="def2-svp",
+        unit="Angstrom",
+    )
+    mf = gdft.dft.RKS(mol, xc=xc)
+    res = rttddft.RTTDDFT(
+        mf,
+        dt=0.0625,
+        n_steps=4,
+        propagator="magnus2",
+        field_type="delta",
+        field_amp=0.0,
+        ehrenfest=True,
+        nuc_stride=1,
+    ).kernel()
+    assert res.xyz_traj is not None and res.vel_traj is not None
+    assert res.xyz_traj.shape == (5, 3, 3)
+    assert np.all(np.isfinite(res.xyz_traj))
+    assert np.all(np.isfinite(res.vel_traj))
+    assert np.all(np.isfinite(res.energy))
+    assert np.all(np.isfinite(res.kin_energy))
+    assert res.max_trace_err < 1e-12
+    assert res.max_idemp_err < 1e-11
+    assert res.max_energy_drift < 1e-5

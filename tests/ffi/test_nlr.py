@@ -265,3 +265,55 @@ def test_nlr_validation() -> None:
     mf_open = scf.UHF(gto.M(atom="H 0 0 0", basis="sto-3g", spin=1))
     with pytest.raises(GDFTValidationError):
         nlr.hyperpolar_beta(mf_open)
+
+
+@pytest.mark.parametrize("xc", ["hf", "pbe"])
+def test_nlr_seq_calls(xc: str) -> None:
+    """Verify sequential beta, gamma, shg, and fresh SCF calls share clean process state."""
+    mol = gto.M(atom=H2O2_R_ATOM, basis="6-31g")
+    mf = scf.RHF(mol) if xc == "hf" else dft.RKS(mol, xc=xc)
+    e_before = mf.kernel()
+    drv = nlr.NLR(mf)
+    b0 = drv.beta(0.0, 0.0)
+    g = drv.gamma()
+    s = drv.shg(0.04282)
+    mol_after = gto.M(atom=H2O2_R_ATOM, basis="6-31g")
+    e_after = (scf.RHF(mol_after) if xc == "hf" else dft.RKS(mol_after, xc=xc)).kernel()
+
+    assert np.all(np.isfinite(b0.beta))
+    assert np.all(np.isfinite(g.gamma))
+    assert np.all(np.isfinite(s.beta))
+    assert np.max(np.abs(g.beta - b0.beta)) < 1e-8
+    assert abs(e_after - e_before) < 1e-10
+    assert b0.beta_tot > 0.0
+    assert s.beta_tot > 0.0
+    assert g.gamma_iso > 0.0
+
+
+def test_nlr_alaninol_pbe() -> None:
+    """Verify PBE gamma and SHG execute cleanly on 14-atom chiral S-alaninol."""
+    alaninol = (
+        "C  0.000  0.000  0.000; "
+        "C  1.520  0.000  0.000; "
+        "C -0.510  1.430  0.000; "
+        "N -0.520 -0.710  1.170; "
+        "O  2.010  1.330  0.140; "
+        "H -0.360 -0.510 -0.890; "
+        "H  1.890 -0.580  0.840; "
+        "H  1.880 -0.450 -0.920; "
+        "H -0.180  1.950 -0.900; "
+        "H -1.600  1.430  0.030; "
+        "H -0.150  1.980  0.870; "
+        "H -0.200 -1.670  1.150; "
+        "H -1.530 -0.710  1.160; "
+        "H  2.970  1.300  0.120"
+    )
+    mol = gto.M(atom=alaninol, basis="sto-3g")
+    drv = nlr.NLR(dft.RKS(mol, xc="pbe"))
+    g = drv.gamma()
+    s = drv.shg(0.04282)
+
+    assert np.all(np.isfinite(g.gamma))
+    assert np.all(np.isfinite(s.beta))
+    assert g.gamma_iso > 0.0
+    assert s.beta_tot > 0.0

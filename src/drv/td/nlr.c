@@ -123,7 +123,7 @@ static void nlr_ctx_free(nlr_ctx *ctx) {
 
 static int nlr_ctx_init(nlr_ctx *ctx, const gdft_job *job, const gdft_nlr_cfg *cfg_in) {
     memset(ctx, 0, sizeof(*ctx));
-    if (!job || !job->func || !job->bl || !job->ci || job->unres)
+    if (!job || !job->func || !job->bl || !job->ci || job->unres || job->rohf || job->smult > 1)
         return -1;
     nlr_cfg_resolve(cfg_in, job, &ctx->cfg);
     ctx->sjob = *job;
@@ -727,7 +727,7 @@ static int nlr_xc3_fields(nlr_ctx *ctx, const double *fa, const double *fb, doub
             for (int64_t p = 0; p < np; p++)
                 in_grad[(s * 3 + x) * np + p] = nc > 1 ? 0.5 * fb[(1 + x) * np + p] : 0.0;
     }
-    memset(pot, 0, (size_t)(5 * np) * sizeof(double));
+    memset(pot, 0, (size_t)(nc * np) * sizeof(double));
     td_kern kern = { 0 };
     int status = 0;
     for (int dir = -1; dir <= 1 && !status; dir += 2) {
@@ -1176,7 +1176,7 @@ int gdft_nlr_gamma(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_gamma_
     double *d_tmp = gdft_take((size_t)nn * sizeof(double));
     double *g_tmp = gdft_take((size_t)nn * sizeof(double));
     double *mo_tmp = gdft_take((size_t)(n * (o > v ? o : v)) * sizeof(double));
-    double *xc_pot = is_dft ? gdft_take((size_t)(ctx.op.nc * ctx.op.np) * sizeof(double)) : NULL;
+    double *xc_pot = is_dft ? gdft_take_zeros((size_t)(5 * ctx.op.np) * sizeof(double)) : NULL;
     if (!p2_oo || !p2_vv || !rhs2 || !u2 || !u2_m || !f2_oo || !f2_vv || !d_tmp || !g_tmp || !mo_tmp
         || (is_dft && (!xc2_ao || !rho2 || !xc_pot))) {
         gdft_arena_free(mk);

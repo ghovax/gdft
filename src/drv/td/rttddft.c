@@ -969,13 +969,13 @@ static int rt_ehrenfest_grad(const rt_ctx *ctx, const double *P_ao_re, const dou
             const double *adj = inv_dist + nn_atm;
             double *fields = gdft_take((size_t)(5 * np) * sizeof(double));
             double *rho = gdft_take((size_t)np * sizeof(double));
-            double *sig = fs->level >= 1 ? gdft_take((size_t)np * sizeof(double)) : NULL;
-            double *tau = fs->level == 2 ? gdft_take((size_t)np * sizeof(double)) : NULL;
-            double *exc = gdft_take((size_t)np * sizeof(double));
-            double *vr = gdft_take((size_t)np * sizeof(double));
-            double *vs = fs->level >= 1 ? gdft_take((size_t)np * sizeof(double)) : NULL;
-            double *vt = fs->level == 2 ? gdft_take((size_t)np * sizeof(double)) : NULL;
-            if (!fields || !rho || !exc || !vr || (fs->level >= 1 && (!sig || !vs)) || (fs->level == 2 && (!tau || !vt))) {
+            double *sig = gdft_take_zeros((size_t)np * sizeof(double));
+            double *tau = gdft_take_zeros((size_t)np * sizeof(double));
+            double *exc = gdft_take_zeros((size_t)np * sizeof(double));
+            double *vr = gdft_take_zeros((size_t)np * sizeof(double));
+            double *vs = gdft_take_zeros((size_t)np * sizeof(double));
+            double *vt = gdft_take_zeros((size_t)np * sizeof(double));
+            if (!fields || !rho || !sig || !tau || !exc || !vr || !vs || !vt) {
                 gdft_arena_free(mark);
                 return GDFT_ERR_ALLOC;
             }
