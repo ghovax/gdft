@@ -761,7 +761,7 @@ def calc_sp_lda(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "sp_pbe",
     category="scf",
-    tags=("intermediate_scale",),
+    tags=("intermediate_scale", "c1_asym"),
     cost_rank=12,
     pyscf_fn=_pyscf_sp_oracle("pbe"),
 )
@@ -1623,8 +1623,8 @@ def calc_dkh2_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "pm7_sp",
     category="semi",
-    tags=("semi", "nddo", "intermediate_scale", "frontier_scale"),
-    applies=lambda m: m.natm <= 512 and "tm" not in m.tags and "ecp" not in m.tags,
+    tags=("semi", "nddo", "intermediate_scale", "frontier_scale", "c1_asym"),
+    applies=lambda m: m.natm <= 768 and "tm" not in m.tags and "ecp" not in m.tags,
     cost_rank=5,
 )
 def calc_pm7_sp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
@@ -2631,7 +2631,11 @@ def calc_cvs_rixs(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     tags=("multiscale", "intermediate_scale", "c1_asym"),
     applies=lambda m: (
         "pbc" not in m.tags
-        and not ("c1_asym" in m.tags and "intermediate_scale" in m.tags)
+        and not (
+            "c1_asym" in m.tags
+            and "intermediate_scale" in m.tags
+            and ("ecp" in m.tags or m.natm > 85)
+        )
     ),
     cost_rank=28,
 )
@@ -5561,7 +5565,7 @@ def calc_pw_upf_multispecies_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str
 @register_calc(
     "qmmm_pbe_xtb",
     category="multiscale",
-    tags=("multiscale", "qmmm", "frontier_scale"),
+    tags=("multiscale", "qmmm", "frontier_scale", "c1_asym"),
     applies=lambda m: (
         "frontier_scale" in m.tags
         and bool(m.extra.get("qm_natm"))
@@ -7394,4 +7398,98 @@ def calc_tier2_bridge_rt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "ipi_rt_err": float(ipi_rt_err),
         "plumed_fnet": float(plumed_fnet),
         "wannier_rt_err": float(wannier_rt_err),
+    }
+
+
+_TZVP_DFT_MOLS = frozenset(
+    ("c6h6", "uracil", "aspirin", "caffeine", "ibuprofen_c1", "naproxen_c1", "binol_c1")
+)
+_TZVP_RIJCOSX_MOLS = frozenset(("c6h6", "uracil", "aspirin", "caffeine"))
+_TZVP_MP2_MOLS = frozenset(("c6h6", "uracil", "aspirin", "c2h4", "h2co"))
+_QZVP_DFT_MOLS = frozenset(("c6h6", "uracil", "c2h4", "h2co", "h2o"))
+
+
+def _build_basis_mol(spec: MoleculeSpec, basis: str) -> gdft.Mole:
+    """Construct a gdft.Mole for spec with an explicit large-basis override."""
+    return gdft.M(
+        atom=spec.atoms,
+        basis=basis,
+        charge=spec.charge,
+        spin=spec.spin,
+        ecp=spec.extra.get("ecp"),
+        unit="Angstrom",
+    )
+
+
+@register_calc(
+    "sp_pbe_tzvp",
+    category="scf",
+    tags=("basis_stress", "c1_asym", "intermediate_scale"),
+    applies=lambda m: m.name in _TZVP_DFT_MOLS and "pbc" not in m.tags,
+    cost_rank=32,
+)
+def calc_sp_pbe_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Large-basis def2-TZVP pure DFT PBE single-point energy."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = _make_mf(mol_b, "pbe").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "rijcosx_b3lyp_tzvp",
+    category="multiscale",
+    tags=("basis_stress", "c1_asym", "intermediate_scale", "multiscale"),
+    applies=lambda m: m.name in _TZVP_RIJCOSX_MOLS and "pbc" not in m.tags,
+    cost_rank=42,
+)
+def calc_rijcosx_b3lyp_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Large-basis def2-TZVP hybrid B3LYP RIJCOSX single-point energy."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = _make_mf(mol_b, "b3lyp").density_fit().COSX(True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "mp2_tzvp",
+    category="posthf",
+    tags=("basis_stress", "c1_asym", "mp2", "posthf"),
+    applies=lambda m: m.name in _TZVP_MP2_MOLS and m.spin == 0 and "pbc" not in m.tags,
+    cost_rank=55,
+)
+def calc_mp2_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Large-basis def2-TZVP density-fitted MP2 correlation energy."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = _make_mf(mol_b, None).run()
+    mp = gdft.mp.MP2(mf).run()
+    return {
+        "energy_ha": float(mp.e_tot),
+        "e_corr_ha": float(mp.e_corr),
+        "converged": bool(mp.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "sp_pbe_qzvp",
+    category="scf",
+    tags=("basis_stress", "c1_asym", "high_l"),
+    applies=lambda m: m.name in _QZVP_DFT_MOLS and "pbc" not in m.tags,
+    cost_rank=36,
+)
+def calc_sp_pbe_qzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """High-angular-momentum def2-QZVP pure DFT PBE single-point energy."""
+    mol_b = _build_basis_mol(spec, "def2-qzvp")
+    mf = _make_mf(mol_b, "pbe").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
     }

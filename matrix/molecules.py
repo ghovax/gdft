@@ -6,6 +6,8 @@ import math
 from dataclasses import dataclass, field
 from typing import Any
 
+import numpy as np
+
 _TIER_RANK = {"tiny": 0, "small": 1, "medium": 2, "large": 3}
 
 
@@ -1025,6 +1027,525 @@ def _build_ala_val_phe_leu_tyr() -> str:
             out.append(("O", *oh))
             out.append(("H", *_add(oh, _lin(0.35, sd, 0.937, rp), 0.96)))
     return _fmt_xyz(out)
+
+
+def _unit_vec(vec: tuple[float, float, float] | np.ndarray) -> np.ndarray:
+    """Return unit vector in R^3."""
+    arr = np.asarray(vec, dtype=np.float64)
+    return arr / float(np.linalg.norm(arr))
+
+
+def _rot_mat(axis: tuple[float, float, float] | np.ndarray, deg: float) -> np.ndarray:
+    """Return 3x3 Rodrigues rotation matrix about axis by deg degrees."""
+    ang = math.radians(deg)
+    ux, uy, uz = _unit_vec(axis)
+    c, s = math.cos(ang), math.sin(ang)
+    k = 1.0 - c
+    return np.array(
+        [
+            [c + ux * ux * k, ux * uy * k - uz * s, ux * uz * k + uy * s],
+            [uy * ux * k + uz * s, c + uy * uy * k, uy * uz * k - ux * s],
+            [uz * ux * k - uy * s, uz * uy * k + ux * s, c + uz * uz * k],
+        ],
+        dtype=np.float64,
+    )
+
+
+def _tet_dirs(
+    b1: tuple[float, float, float] | np.ndarray,
+    b2: tuple[float, float, float] | np.ndarray | None = None,
+) -> list[np.ndarray]:
+    """Return remaining tetrahedral unit bond directions given one or two bonds."""
+    u1 = _unit_vec(b1)
+    if b2 is None:
+        ref = (
+            np.array([1.0, 0.0, 0.0]) if abs(u1[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+        )
+        e1 = _unit_vec(np.cross(u1, ref))
+        e2 = np.cross(u1, e1)
+        ca, sa = -1.0 / 3.0, math.sqrt(8.0 / 9.0)
+        return [
+            ca * u1
+            + sa
+            * (
+                math.cos(k * 2.0 * math.pi / 3.0) * e1
+                + math.sin(k * 2.0 * math.pi / 3.0) * e2
+            )
+            for k in range(3)
+        ]
+    u2 = _unit_vec(b2)
+    bis = _unit_vec(u1 + u2)
+    n = _unit_vec(np.cross(u1, u2))
+    c, s = math.cos(math.radians(54.735)), math.sin(math.radians(54.735))
+    return [-c * bis + s * n, -c * bis - s * n]
+
+
+def _add_methyl(
+    atoms: list[tuple[str, float, float, float]],
+    origin: np.ndarray,
+    direction: np.ndarray | tuple[float, float, float],
+    bond_len: float = 1.53,
+) -> np.ndarray:
+    """Attach a tetrahedral methyl group along direction and return carbon position."""
+    u = _unit_vec(direction)
+    c_pos = origin + bond_len * u
+    atoms.append(("C", float(c_pos[0]), float(c_pos[1]), float(c_pos[2])))
+    for h_dir in _tet_dirs(-u):
+        hp = c_pos + 1.09 * h_dir
+        atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    return c_pos
+
+
+def _add_hydroxyl(
+    atoms: list[tuple[str, float, float, float]],
+    origin: np.ndarray,
+    direction: np.ndarray | tuple[float, float, float],
+    bond_len: float = 1.43,
+    phi: float = 0.6,
+) -> np.ndarray:
+    """Attach a hydroxyl group along direction with dihedral angle phi."""
+    u = _unit_vec(direction)
+    o_pos = origin + bond_len * u
+    atoms.append(("O", float(o_pos[0]), float(o_pos[1]), float(o_pos[2])))
+    back = -u
+    ref = np.array([0.0, 0.0, 1.0]) if abs(back[2]) < 0.8 else np.array([1.0, 0.0, 0.0])
+    e1 = _unit_vec(np.cross(back, ref))
+    e2 = np.cross(back, e1)
+    h_dir = math.cos(math.radians(109.5)) * back + math.sin(math.radians(109.5)) * (
+        math.cos(phi) * e1 + math.sin(phi) * e2
+    )
+    hp = o_pos + 0.96 * h_dir
+    atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    return o_pos
+
+
+def _add_carboxyl(
+    atoms: list[tuple[str, float, float, float]],
+    origin: np.ndarray,
+    direction: np.ndarray | tuple[float, float, float],
+    phi: float = 0.4,
+) -> None:
+    """Attach a carboxylic acid group along direction rotated by phi."""
+    u = _unit_vec(direction)
+    c_pos = origin + 1.52 * u
+    atoms.append(("C", float(c_pos[0]), float(c_pos[1]), float(c_pos[2])))
+    ref = np.array([0.0, 0.0, 1.0]) if abs(u[2]) < 0.8 else np.array([1.0, 0.0, 0.0])
+    e1 = _unit_vec(np.cross(u, ref))
+    e2 = np.cross(u, e1)
+    pl = math.cos(phi) * e1 + math.sin(phi) * e2
+    o1 = c_pos + 1.22 * _unit_vec(0.5 * u + 0.866 * pl)
+    o2 = c_pos + 1.35 * _unit_vec(0.5 * u - 0.866 * pl)
+    oh = o2 + 0.97 * _unit_vec(u - 0.3 * pl)
+    atoms.append(("O", float(o1[0]), float(o1[1]), float(o1[2])))
+    atoms.append(("O", float(o2[0]), float(o2[1]), float(o2[2])))
+    atoms.append(("H", float(oh[0]), float(oh[1]), float(oh[2])))
+
+
+def _add_phenyl(
+    atoms: list[tuple[str, float, float, float]],
+    origin: np.ndarray,
+    direction: np.ndarray | tuple[float, float, float],
+    twist: float = 0.0,
+    bond_len: float = 1.83,
+) -> None:
+    """Attach a phenyl ring along direction with plane twist angle."""
+    u = _unit_vec(direction)
+    c1 = origin + bond_len * u
+    ref = np.array([0.0, 0.0, 1.0]) if abs(u[2]) < 0.8 else np.array([1.0, 0.0, 0.0])
+    e1 = _unit_vec(np.cross(u, ref))
+    e2 = np.cross(u, e1)
+    n = math.cos(twist) * e1 + math.sin(twist) * e2
+    r = 1.395
+    cen = c1 + r * u
+    for k in range(6):
+        ang = math.pi + k * math.pi / 3.0
+        pos = cen + r * (math.cos(ang) * u + math.sin(ang) * n)
+        atoms.append(("C", float(pos[0]), float(pos[1]), float(pos[2])))
+        if k > 0:
+            hp = cen + (r + 1.085) * (math.cos(ang) * u + math.sin(ang) * n)
+            atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+
+
+def _build_ibuprofen_c1() -> str:
+    """Build chiral (S)-ibuprofen (C13H18O2, 33 atoms, C1)."""
+    atoms: list[tuple[str, float, float, float]] = []
+    r = 1.395
+    ring = [
+        np.array(
+            [r * math.cos(k * math.pi / 3.0), r * math.sin(k * math.pi / 3.0), 0.0]
+        )
+        for k in range(6)
+    ]
+    for k, pos in enumerate(ring):
+        atoms.append(("C", float(pos[0]), float(pos[1]), float(pos[2])))
+        if k not in (0, 3):
+            hp = pos * (r + 1.085) / r
+            atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    ca = ring[0] + np.array([1.51, 0.0, 0.0])
+    atoms.append(("C", float(ca[0]), float(ca[1]), float(ca[2])))
+    d0 = _tet_dirs((-1.0, 0.0, 0.0))
+    hp = ca + 1.09 * d0[0]
+    atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    _add_methyl(atoms, ca, d0[1])
+    _add_carboxyl(atoms, ca, d0[2], phi=0.8)
+    cb = ring[3] + np.array([-1.51, 0.0, 0.0])
+    atoms.append(("C", float(cb[0]), float(cb[1]), float(cb[2])))
+    d2 = _tet_dirs((1.0, 0.0, 0.0))
+    for h_dir in (d2[0], d2[1]):
+        hp = cb + 1.09 * h_dir
+        atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    cc = cb + 1.53 * d2[2]
+    atoms.append(("C", float(cc[0]), float(cc[1]), float(cc[2])))
+    d3 = _tet_dirs(-d2[2])
+    hp = cc + 1.09 * d3[0]
+    atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    _add_methyl(atoms, cc, d3[1])
+    _add_methyl(atoms, cc, d3[2])
+    return _fmt_xyz(atoms)
+
+
+def _build_binol_c1() -> str:
+    """Build axial-chiral (R)-1,1'-bi-2-naphthol (C20H14O2, 36 atoms, C1)."""
+    r = 1.40
+    s = r * math.sqrt(3.0) / 2.0
+    pts = [
+        np.array(p, dtype=np.float64)
+        for p in (
+            (0.0, 0.0, 0.0),
+            (r, 0.0, 0.0),
+            (1.5 * r, s, 0.0),
+            (r, 2.0 * s, 0.0),
+            (0.0, 2.0 * s, 0.0),
+            (-0.5 * r, s, 0.0),
+            (-1.5 * r, s, 0.0),
+            (-2.0 * r, 2.0 * s, 0.0),
+            (-1.5 * r, 3.0 * s, 0.0),
+            (-0.5 * r, 3.0 * s, 0.0),
+        )
+    ]
+    n1: list[tuple[str, float, float, float]] = [
+        ("C", float(p[0]), float(p[1]), float(p[2])) for p in pts
+    ]
+    for idx, dv in (
+        (2, (1.0, 0.0, 0.0)),
+        (3, (0.5, 0.866, 0.0)),
+        (6, (-0.5, -0.866, 0.0)),
+        (7, (-1.0, 0.0, 0.0)),
+        (8, (-0.5, 0.866, 0.0)),
+        (9, (0.5, 0.866, 0.0)),
+    ):
+        hp = pts[idx] + 1.085 * _unit_vec(dv)
+        n1.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    o_pos = pts[1] + 1.37 * _unit_vec((0.5, -0.866, 0.0))
+    oh = o_pos + 0.96 * _unit_vec((0.9, -0.2, 0.35))
+    n1.append(("O", float(o_pos[0]), float(o_pos[1]), float(o_pos[2])))
+    n1.append(("H", float(oh[0]), float(oh[1]), float(oh[2])))
+    rot = (
+        _rot_mat((0.0, 0.0, 1.0), 9.0)
+        @ _rot_mat((0.0, 1.0, 0.0), 78.0)
+        @ _rot_mat((1.0, 0.0, 0.0), 180.0)
+    )
+    off = np.array([0.0, -1.49, 0.0])
+    n2: list[tuple[str, float, float, float]] = []
+    for i, (el, x, y, z) in enumerate(n1):
+        v = rot @ np.array([x, y, z]) + off
+        if i == len(n1) - 1:
+            v = v + np.array([0.15, 0.08, -0.25])
+        n2.append((el, float(v[0]), float(v[1]), float(v[2])))
+    return _fmt_xyz(n1 + n2)
+
+
+def _build_naproxen_c1() -> str:
+    """Build chiral (S)-naproxen (C14H14O3, 31 atoms, C1)."""
+    r = 1.40
+    s = r * math.sqrt(3.0) / 2.0
+    pts = [
+        np.array(p, dtype=np.float64)
+        for p in (
+            (0.0, 0.0, 0.0),
+            (r, 0.0, 0.0),
+            (1.5 * r, s, 0.0),
+            (r, 2.0 * s, 0.0),
+            (0.0, 2.0 * s, 0.0),
+            (-0.5 * r, s, 0.0),
+            (-1.5 * r, s, 0.0),
+            (-2.0 * r, 2.0 * s, 0.0),
+            (-1.5 * r, 3.0 * s, 0.0),
+            (-0.5 * r, 3.0 * s, 0.0),
+        )
+    ]
+    atoms: list[tuple[str, float, float, float]] = [
+        ("C", float(p[0]), float(p[1]), float(p[2])) for p in pts
+    ]
+    for idx, dv in (
+        (0, (-0.5, -0.866, 0.0)),
+        (1, (0.5, -0.866, 0.0)),
+        (3, (0.5, 0.866, 0.0)),
+        (6, (-0.5, -0.866, 0.0)),
+        (8, (-0.5, 0.866, 0.0)),
+        (9, (0.5, 0.866, 0.0)),
+    ):
+        hp = pts[idx] + 1.085 * _unit_vec(dv)
+        atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    o_pos = pts[7] + 1.37 * _unit_vec((-1.0, 0.0, 0.0))
+    atoms.append(("O", float(o_pos[0]), float(o_pos[1]), float(o_pos[2])))
+    _add_methyl(atoms, o_pos, (-0.5, 0.866, 0.2), bond_len=1.42)
+    ca = pts[2] + 1.51 * _unit_vec((1.0, 0.0, 0.0))
+    atoms.append(("C", float(ca[0]), float(ca[1]), float(ca[2])))
+    ds = _tet_dirs((-1.0, 0.0, 0.0))
+    hp = ca + 1.09 * ds[0]
+    atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    _add_methyl(atoms, ca, ds[1])
+    _add_carboxyl(atoms, ca, ds[2], phi=1.1)
+    return _fmt_xyz(atoms)
+
+
+def _build_co_porphyrin_c1() -> str:
+    """Build ruffled C1 meso-methyl Co(II)-porphyrin aqua complex (C21CoH16N4O, 43 atoms)."""
+    atoms: list[tuple[str, float, float, float]] = [("Co", 0.02, -0.01, 0.12)]
+    base_ring = (
+        ("N", 2.05, 0.00, 0.00),
+        ("N", -2.05, 0.00, 0.00),
+        ("N", 0.00, 2.05, 0.00),
+        ("N", 0.00, -2.05, 0.00),
+        ("C", 2.86, 1.11, 0.00),
+        ("C", 2.86, -1.11, 0.00),
+        ("C", -2.86, 1.11, 0.00),
+        ("C", -2.86, -1.11, 0.00),
+        ("C", 1.11, 2.86, 0.00),
+        ("C", -1.11, 2.86, 0.00),
+        ("C", 1.11, -2.86, 0.00),
+        ("C", -1.11, -2.86, 0.00),
+        ("C", 4.24, 0.68, 0.00),
+        ("C", 4.24, -0.68, 0.00),
+        ("C", -4.24, 0.68, 0.00),
+        ("C", -4.24, -0.68, 0.00),
+        ("C", 0.68, 4.24, 0.00),
+        ("C", -0.68, 4.24, 0.00),
+        ("C", 0.68, -4.24, 0.00),
+        ("C", -0.68, -4.24, 0.00),
+        ("C", 2.43, 2.43, 0.00),
+        ("C", -2.43, 2.43, 0.00),
+        ("C", 2.43, -2.43, 0.00),
+        ("C", -2.43, -2.43, 0.00),
+        ("H", 5.09, 1.35, 0.00),
+        ("H", 5.09, -1.35, 0.00),
+        ("H", -5.09, 1.35, 0.00),
+        ("H", -5.09, -1.35, 0.00),
+        ("H", 1.35, 5.09, 0.00),
+        ("H", -1.35, 5.09, 0.00),
+        ("H", 1.35, -5.09, 0.00),
+        ("H", -1.35, -5.09, 0.00),
+        ("H", 3.20, 3.20, 0.00),
+        ("H", -3.20, 3.20, 0.00),
+        ("H", 3.20, -3.20, 0.00),
+        ("H", -3.20, -3.20, 0.00),
+    )
+    for i, (el, x, y, z) in enumerate(base_ring):
+        dz = 0.14 * math.sin(2.0 * math.atan2(y, x) + 0.3)
+        if i == 32:
+            pos = np.array([x, y, z + dz])
+            d = _unit_vec(pos)
+            _add_methyl(atoms, pos - 1.08 * d, d, bond_len=1.51)
+        else:
+            atoms.append((el, x, y, z + dz))
+    o_pos = np.array([0.08, -0.06, 2.22])
+    atoms.append(("O", float(o_pos[0]), float(o_pos[1]), float(o_pos[2])))
+    h1 = o_pos + np.array([0.78, 0.22, 0.52])
+    h2 = o_pos + np.array([-0.42, 0.72, 0.48])
+    atoms.append(("H", float(h1[0]), float(h1[1]), float(h1[2])))
+    atoms.append(("H", float(h2[0]), float(h2[1]), float(h2[2])))
+    return _fmt_xyz(atoms)
+
+
+def _build_erythromycin_frag_c1() -> str:
+    """Build chiral 14-membered macrolactone erythronolide core (61 atoms, C1)."""
+    atoms: list[tuple[str, float, float, float]] = []
+    ring: list[np.ndarray] = []
+    for k in range(14):
+        th = 2.0 * math.pi * k / 14.0
+        r = 3.45 + 0.12 * math.cos(2.0 * th + 0.3)
+        z = 0.32 * math.sin(2.0 * th + 0.25) + 0.16 * math.cos(3.0 * th - 0.4)
+        ring.append(np.array([r * math.cos(th), r * math.sin(th), z]))
+    avg = float(
+        np.mean([np.linalg.norm(ring[(k + 1) % 14] - ring[k]) for k in range(14)])
+    )
+    ring = [p * (1.53 / avg) for p in ring]
+    for k, pos in enumerate(ring):
+        atoms.append(
+            ("O" if k == 13 else "C", float(pos[0]), float(pos[1]), float(pos[2]))
+        )
+    out = _unit_vec(-(_unit_vec(ring[1] - ring[0]) + _unit_vec(ring[13] - ring[0])))
+    co = ring[0] + 1.22 * out
+    atoms.append(("O", float(co[0]), float(co[1]), float(co[2])))
+    for k in range(1, 13):
+        pos = ring[k]
+        d1, d2 = _tet_dirs(ring[(k - 1) % 14] - pos, ring[(k + 1) % 14] - pos)
+        rad = _unit_vec(np.array([pos[0], pos[1], 0.0]))
+        if float(np.dot(d1, rad)) < float(np.dot(d2, rad)):
+            d1, d2 = d2, d1
+        tilt = _unit_vec(d1 + np.array([0.0, 0.0, 0.35 if k % 2 else -0.35]))
+        if k in (1, 4, 7, 10):
+            _add_methyl(atoms, pos, tilt)
+            hp = pos + 1.09 * d2
+            atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+        elif k in (2, 5, 8, 11):
+            _add_hydroxyl(atoms, pos, tilt, phi=0.7 * k)
+            hp = pos + 1.09 * d2
+            atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+        elif k == 12:
+            c1 = pos + 1.53 * tilt
+            atoms.append(("C", float(c1[0]), float(c1[1]), float(c1[2])))
+            ds = sorted(_tet_dirs(-tilt), key=lambda v: float(np.dot(v, rad)))
+            for h_dir in (ds[0], ds[1]):
+                hp = c1 + 1.09 * h_dir
+                atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+            _add_methyl(atoms, c1, ds[2])
+            hp = pos + 1.09 * d2
+            atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+        else:
+            for h_dir in (d1, d2):
+                hp = pos + 1.09 * h_dir
+                atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    return _fmt_xyz(atoms)
+
+
+def _build_ala4_12h2o_c1() -> str:
+    """Build C1 solvated Ala4 tetrapeptide with 12 explicit water molecules (79 atoms)."""
+    atoms = [
+        (p[0], float(p[1]), float(p[2]), float(p[3]))
+        for ln in _build_polyala(4).strip().splitlines()
+        if (p := ln.split())
+    ]
+    cen = np.array([[x, y, z] for _, x, y, z in atoms]).mean(axis=0)
+    rng = np.random.default_rng(3401)
+    added = 0
+    for _ in range(20000):
+        if added >= 12:
+            break
+        v = _unit_vec(rng.normal(size=3))
+        o_pos = cen + v * rng.uniform(4.2, 7.2) + rng.uniform(-1.5, 1.5, 3)
+        cur = np.array([[x, y, z] for _, x, y, z in atoms])
+        if float(np.min(np.linalg.norm(cur - o_pos, axis=1))) < 2.75:
+            continue
+        u1 = _unit_vec(rng.normal(size=3))
+        ref = (
+            np.array([1.0, 0.0, 0.0]) if abs(u1[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+        )
+        e1 = _unit_vec(np.cross(u1, ref))
+        u2 = math.cos(math.radians(104.5)) * u1 + math.sin(math.radians(104.5)) * e1
+        h1, h2 = o_pos + 0.96 * u1, o_pos + 0.96 * u2
+        if (
+            float(np.min(np.linalg.norm(cur - h1, axis=1))) < 1.85
+            or float(np.min(np.linalg.norm(cur - h2, axis=1))) < 1.85
+        ):
+            continue
+        atoms.append(("O", float(o_pos[0]), float(o_pos[1]), float(o_pos[2])))
+        atoms.append(("H", float(h1[0]), float(h1[1]), float(h1[2])))
+        atoms.append(("H", float(h2[0]), float(h2[1]), float(h2[2])))
+        added += 1
+    return _fmt_xyz(atoms)
+
+
+def _build_pd_phosphane_c1() -> str:
+    """Build C1 Pd(II) mixed-phosphane complex [Pd(PPh3)(PMePh2)(Cl)(Et)] (70 atoms)."""
+    atoms: list[tuple[str, float, float, float]] = [("Pd", 0.0, 0.0, 0.0)]
+    p1 = np.array([2.32, 0.08, 0.05])
+    p2 = np.array([-2.30, 0.12, -0.08])
+    cl = np.array([0.05, 2.34, 0.14])
+    ce1 = np.array([-0.06, -2.06, -0.12])
+    atoms.append(("P", float(p1[0]), float(p1[1]), float(p1[2])))
+    atoms.append(("P", float(p2[0]), float(p2[1]), float(p2[2])))
+    atoms.append(("Cl", float(cl[0]), float(cl[1]), float(cl[2])))
+    atoms.append(("C", float(ce1[0]), float(ce1[1]), float(ce1[2])))
+    de = _tet_dirs(-_unit_vec(ce1))
+    for h_dir in (de[0], de[1]):
+        hp = ce1 + 1.09 * h_dir
+        atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    _add_methyl(atoms, ce1, de[2])
+    for k, dv in enumerate(_tet_dirs(-_unit_vec(p1))):
+        _add_phenyl(atoms, p1, dv, twist=0.45 + 0.9 * k)
+    d2 = _tet_dirs(-_unit_vec(p2))
+    _add_methyl(atoms, p2, d2[0], bond_len=1.84)
+    _add_phenyl(atoms, p2, d2[1], twist=0.3)
+    _add_phenyl(atoms, p2, d2[2], twist=1.4)
+    return _fmt_xyz(atoms)
+
+
+def _build_water_24_etoh_c1() -> str:
+    """Build C1 disordered cluster of 24 H2O and 1 ethanol (81 atoms)."""
+    atoms: list[tuple[str, float, float, float]] = [
+        ("C", 0.0, 0.0, 0.0),
+        ("C", 1.52, 0.0, 0.0),
+    ]
+    for dv in _tet_dirs((1.0, 0.0, 0.0)):
+        hp = 1.09 * dv
+        atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    d1 = _tet_dirs((-1.0, 0.0, 0.0))
+    c2 = np.array([1.52, 0.0, 0.0])
+    for h_dir in (d1[0], d1[1]):
+        hp = c2 + 1.09 * h_dir
+        atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    _add_hydroxyl(atoms, c2, d1[2], bond_len=1.43, phi=0.7)
+    rng = np.random.default_rng(3402)
+    added = 0
+    for _ in range(30000):
+        if added >= 24:
+            break
+        o_pos = rng.normal(scale=3.4, size=3)
+        cur = np.array([[x, y, z] for _, x, y, z in atoms])
+        if float(np.min(np.linalg.norm(cur - o_pos, axis=1))) < 2.75:
+            continue
+        u1 = _unit_vec(rng.normal(size=3))
+        ref = (
+            np.array([1.0, 0.0, 0.0]) if abs(u1[0]) < 0.8 else np.array([0.0, 1.0, 0.0])
+        )
+        e1 = _unit_vec(np.cross(u1, ref))
+        u2 = math.cos(math.radians(104.5)) * u1 + math.sin(math.radians(104.5)) * e1
+        h1, h2 = o_pos + 0.96 * u1, o_pos + 0.96 * u2
+        if (
+            float(np.min(np.linalg.norm(cur - h1, axis=1))) < 1.85
+            or float(np.min(np.linalg.norm(cur - h2, axis=1))) < 1.85
+        ):
+            continue
+        atoms.append(("O", float(o_pos[0]), float(o_pos[1]), float(o_pos[2])))
+        atoms.append(("H", float(h1[0]), float(h1[1]), float(h1[2])))
+        atoms.append(("H", float(h2[0]), float(h2[1]), float(h2[2])))
+        added += 1
+    return _fmt_xyz(atoms)
+
+
+def _build_ethanol_80_c1() -> str:
+    """Build C1 disordered 80-ethanol cluster (720 atoms) for frontier scaling."""
+    base: list[tuple[str, float, float, float]] = [
+        ("C", 0.0, 0.0, 0.0),
+        ("C", 1.52, 0.0, 0.0),
+    ]
+    for dv in _tet_dirs((1.0, 0.0, 0.0)):
+        hp = 1.09 * dv
+        base.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    d1 = _tet_dirs((-1.0, 0.0, 0.0))
+    c2 = np.array([1.52, 0.0, 0.0])
+    for h_dir in (d1[0], d1[1]):
+        hp = c2 + 1.09 * h_dir
+        base.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    _add_hydroxyl(base, c2, d1[2], bond_len=1.43, phi=0.7)
+    bc = np.array([[x, y, z] for _, x, y, z in base])
+    bc -= bc.mean(axis=0)
+    be = [el for el, _, _, _ in base]
+    rng = np.random.default_rng(3403)
+    atoms: list[tuple[str, float, float, float]] = []
+    for ix in range(4):
+        for iy in range(4):
+            for iz in range(5):
+                cen = np.array([ix * 5.2, iy * 5.2, iz * 5.2]) + rng.uniform(
+                    -0.45, 0.45, 3
+                )
+                rot = _rot_mat(rng.normal(size=3), float(rng.uniform(0.0, 360.0)))
+                pts = (bc @ rot.T) + cen
+                for el, pt in zip(be, pts):
+                    atoms.append((el, float(pt[0]), float(pt[1]), float(pt[2])))
+    return _fmt_xyz(atoms)
 
 
 MOLECULES: tuple[MoleculeSpec, ...] = (
@@ -4265,5 +4786,132 @@ H     -0.18521   0.29105   2.09025
             ],
             "mass_amu": [26.982, 1.008, 1.008, 1.008],
         },
+    ),
+    MoleculeSpec(
+        name="ibuprofen_c1",
+        tier="medium",
+        basis="def2-svp",
+        atoms=_build_ibuprofen_c1(),
+        tags=frozenset(("aromatic", "c1_asym", "chiral", "closed_shell", "organic")),
+        description="Chiral (S)-ibuprofen drug for large-basis TZVP DFT, RIJCOSX, and MP2 stress",
+    ),
+    MoleculeSpec(
+        name="binol_c1",
+        tier="medium",
+        basis="def2-svp",
+        atoms=_build_binol_c1(),
+        tags=frozenset(
+            ("aromatic", "c1_asym", "chiral", "closed_shell", "nlo", "organic")
+        ),
+        description="Axial-chiral (R)-BINOL for TZVP DFT, RIJCOSX, and chiroptical stress",
+    ),
+    MoleculeSpec(
+        name="naproxen_c1",
+        tier="medium",
+        basis="def2-svp",
+        atoms=_build_naproxen_c1(),
+        tags=frozenset(
+            ("aromatic", "c1_asym", "chiral", "closed_shell", "nlo", "organic")
+        ),
+        description="Chiral (S)-naproxen drug for large-basis TZVP DFT and chiroptical stress",
+    ),
+    MoleculeSpec(
+        name="co_porphyrin_c1",
+        tier="medium",
+        basis="def2-svp",
+        spin=1,
+        atoms=_build_co_porphyrin_c1(),
+        tags=frozenset(("c1_asym", "coordination", "macrocycle", "open_shell", "tm")),
+        description="Ruffled C1 open-shell 3d Co(II) meso-methyl porphyrin aqua complex for UKS stress",
+    ),
+    MoleculeSpec(
+        name="erythromycin_frag_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_erythromycin_frag_c1(),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "intermediate_scale",
+                "macrocycle",
+                "organic",
+            )
+        ),
+        description="Chiral 14-membered macrolactone erythronolide core for intermediate C1 DFT and RIJCOSX stress",
+    ),
+    MoleculeSpec(
+        name="ala4_12h2o_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_ala4_12h2o_c1(),
+        tags=frozenset(
+            (
+                "amino_acid",
+                "c1_asym",
+                "closed_shell",
+                "hbond",
+                "intermediate_scale",
+                "organic",
+                "solvation",
+            )
+        ),
+        description="C1 solvated Ala4 tetrapeptide with 12 explicit water molecules for intermediate DFT and RIJCOSX stress",
+    ),
+    MoleculeSpec(
+        name="pd_phosphane_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_pd_phosphane_c1(),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "coordination",
+                "ecp",
+                "intermediate_scale",
+                "organometallic",
+                "tm",
+            )
+        ),
+        description="Asymmetric C1 Pd(II) mixed-phosphane catalyst for intermediate ECP DFT stress",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="water_24_etoh_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_water_24_etoh_c1(),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "cluster",
+                "hbond",
+                "intermediate_scale",
+                "polar",
+            )
+        ),
+        description="Disordered C1 24-water ethanol cluster for intermediate DFT and RIJCOSX stress",
+    ),
+    MoleculeSpec(
+        name="ethanol_80_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_ethanol_80_c1(),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "cluster",
+                "frontier_scale",
+                "hbond",
+                "organic",
+                "polar",
+            )
+        ),
+        description="Disordered C1 80-ethanol cluster (720 atoms) for frontier GFN2-xTB, PM7, and QM/MM scaling stress",
+        extra={"qm_natm": 27},
     ),
 )

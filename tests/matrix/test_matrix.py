@@ -902,9 +902,14 @@ def test_c1_asym_tier_matrix() -> None:
         min_d = float(np.min(dist))
         assert min_d >= 0.90, f"{spec.name} clash detected: min_dist={min_d:.3f} A"
 
+        mol_basis = (
+            {"Pt": "sdd", "default": "def2-svp"}
+            if "Pt" in elems
+            else ("sto-3g" if spec.natm > 300 else spec.basis)
+        )
         mol = gdft.M(
             atom=spec.atoms,
-            basis={"Pt": "sdd", "default": "def2-svp"} if "Pt" in elems else spec.basis,
+            basis=mol_basis,
             ecp={"Pt": "sdd"} if "Pt" in elems else spec.extra.get("ecp"),
             charge=spec.charge,
             spin=spec.spin,
@@ -928,16 +933,17 @@ def test_c1_asym_tier_matrix() -> None:
                 rot = _rot_axis(ax_t, 360.0 / order)
                 sym_ops.append((f"C{order}_{ax_idx}", rot))
                 sym_ops.append((f"S{order}_{ax_idx}", rot @ refl))
+        by_el: dict[str, list[int]] = {}
+        for idx_el, el in enumerate(elems):
+            by_el.setdefault(el, []).append(idx_el)
         for op_name, op in sym_ops:
             mapped = proj @ op.T
             matched = True
-            for i, el in enumerate(elems):
-                d_el = [
-                    float(np.linalg.norm(mapped[i] - proj[j]))
-                    for j, e2 in enumerate(elems)
-                    if e2 == el
-                ]
-                if not d_el or min(d_el) > tol_ang:
+            for idxs in by_el.values():
+                sub = proj[idxs]
+                msub = mapped[idxs]
+                dmat = np.linalg.norm(msub[:, None, :] - sub[None, :, :], axis=-1)
+                if float(np.max(np.min(dmat, axis=1))) > tol_ang:
                     matched = False
                     break
             assert not matched, f"{spec.name} matched non-trivial symmetry {op_name}"
@@ -989,6 +995,10 @@ def test_c1_asym_tier_matrix() -> None:
         "pbc_anharm_sscha",
         "pbc_epw_tc",
         "tier2_bridge_rt",
+        "sp_pbe",
+        "pm7_sp",
+        "qmmm_pbe_xtb",
+        "sp_pbe_tzvp",
     }
     assert c1_calcs == expected_c1_calcs
 
@@ -1535,3 +1545,91 @@ def test_mlip_anharm_epw_bridge_matrix() -> None:
             assert float(res.metrics["ipi_rt_err"]) == 0.0
             assert float(res.metrics["plumed_fnet"]) < 1e-12
             assert float(res.metrics["wannier_rt_err"]) < 1e-12
+
+
+def test_stress_amp_matrix() -> None:
+    """Verify stress-amplification C1 molecules and large-basis TZVP/QZVP calculations."""
+    import gdft
+    import numpy as np
+
+    from matrix import CALCULATIONS, MOLECULES, run_cell
+
+    assert len(MOLECULES) >= 166
+    assert len(CALCULATIONS) >= 204
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    tier_bounds = {
+        "ibuprofen_c1": (20, 45),
+        "binol_c1": (20, 45),
+        "naproxen_c1": (20, 45),
+        "co_porphyrin_c1": (20, 45),
+        "erythromycin_frag_c1": (60, 200),
+        "ala4_12h2o_c1": (60, 200),
+        "pd_phosphane_c1": (60, 200),
+        "water_24_etoh_c1": (60, 200),
+        "ethanol_80_c1": (500, 1200),
+    }
+    for mname, (lo, hi) in tier_bounds.items():
+        assert mname in mol_by_name, f"missing stress molecule: {mname}"
+        spec = mol_by_name[mname]
+        assert "c1_asym" in spec.tags
+        assert lo <= spec.natm <= hi, f"{mname} natm={spec.natm} not in [{lo}, {hi}]"
+        lines = [ln.strip() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+        coords = np.array(
+            [[float(p) for p in ln.split()[1:4]] for ln in lines], dtype=np.float64
+        )
+        dmat = np.linalg.norm(coords[:, None, :] - coords[None, :, :], axis=-1)
+        np.fill_diagonal(dmat, np.inf)
+        min_d = float(np.min(dmat))
+        assert min_d >= 0.90, f"{mname} clash: min_dist={min_d:.3f} A"
+        mol = gdft.M(
+            atom=spec.atoms,
+            basis="sto-3g" if spec.natm > 300 else spec.basis,
+            ecp=spec.extra.get("ecp"),
+            charge=spec.charge,
+            spin=spec.spin,
+            unit="Angstrom",
+        )
+        gp, _, _ = gdft.symm.detect_symm(mol, tol=0.15)
+        assert gp == "C1", f"{mname} expected C1, got {gp}"
+
+    for cname in ("sp_pbe_tzvp", "rijcosx_b3lyp_tzvp", "mp2_tzvp", "sp_pbe_qzvp"):
+        assert cname in calc_by_name, f"missing stress calculation: {cname}"
+
+    assert calc_by_name["sp_pbe_tzvp"].matches(mol_by_name["ibuprofen_c1"])
+    assert calc_by_name["sp_pbe_tzvp"].matches(mol_by_name["binol_c1"])
+    assert not calc_by_name["sp_pbe_tzvp"].matches(mol_by_name["ethanol_80_c1"])
+    assert calc_by_name["rijcosx_b3lyp_tzvp"].matches(mol_by_name["c6h6"])
+    assert calc_by_name["rijcosx_b3lyp_tzvp"].matches(mol_by_name["aspirin"])
+    assert calc_by_name["mp2_tzvp"].matches(mol_by_name["c6h6"])
+    assert calc_by_name["mp2_tzvp"].matches(mol_by_name["aspirin"])
+    assert not calc_by_name["mp2_tzvp"].matches(mol_by_name["co_porphyrin_c1"])
+    assert calc_by_name["sp_pbe_qzvp"].matches(mol_by_name["c6h6"])
+    assert calc_by_name["sp_pbe_qzvp"].matches(mol_by_name["uracil"])
+    assert calc_by_name["sp_pbe"].matches(mol_by_name["water_24_etoh_c1"])
+    assert calc_by_name["rijcosx_b3lyp"].matches(mol_by_name["water_24_etoh_c1"])
+    assert calc_by_name["gfn2_xtb"].matches(mol_by_name["ethanol_80_c1"])
+    assert calc_by_name["pm7_sp"].matches(mol_by_name["ethanol_80_c1"])
+    assert calc_by_name["qmmm_pbe_xtb"].matches(mol_by_name["ethanol_80_c1"])
+
+    live_cells = (
+        ("c6h6", "sp_pbe_tzvp"),
+        ("ibuprofen_c1", "sp_pbe_tzvp"),
+        ("c6h6", "rijcosx_b3lyp_tzvp"),
+        ("c6h6", "mp2_tzvp"),
+        ("c6h6", "sp_pbe_qzvp"),
+        ("uracil", "sp_pbe_qzvp"),
+        ("ethanol_80_c1", "gfn2_xtb"),
+        ("ethanol_80_c1", "pm7_sp"),
+    )
+    for mname, cname in live_cells:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.peak_rss_mb > 0.0
+        if cname in ("sp_pbe_tzvp", "rijcosx_b3lyp_tzvp", "mp2_tzvp", "sp_pbe_qzvp"):
+            assert int(res.metrics["nao"]) > 200
+        if cname == "mp2_tzvp":
+            assert float(res.metrics["e_corr_ha"]) < -0.5
