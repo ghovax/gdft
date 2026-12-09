@@ -1334,7 +1334,7 @@ typedef struct {
     int32_t *marij_p_ord, *marij_a_ord;
     uint8_t *marij_p_bmask, *marij_a_bmask;
     int64_t *marij_tm2l_a_bnds, *marij_tm2l_p_bnds;
-    int32_t *marij_tm2l_p_for_a, *marij_tm2l_a_for_p;
+    int32_t *marij_tm2l_pa, *marij_tm2l_ap;
     int64_t *marij_lm2l_a_bnds, *marij_lm2l_p_bnds;
     marij_lpair_t *marij_lm2l_by_a, *marij_lm2l_by_p;
     int os_ready, os_is_sph;
@@ -1374,12 +1374,8 @@ static const uint8_t _OS_PT_LA[9] = { 0, 0, 1, 1, 0, 2, 1, 2, 2 };
 static const uint8_t _OS_PT_LB[9] = { 0, 1, 0, 1, 2, 0, 2, 1, 2 };
 static const uint8_t _OS_AX[35] = { 0, 0, 1, 2, 0, 0, 0, 1, 1, 2, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2 };
 static const uint8_t _OS_D1[35] = { 0, 0, 0, 0, 1, 2, 3, 2, 3, 3, 4, 5, 6, 7, 8, 9, 7, 8, 9, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 16, 17, 18, 19, 19 };
-static const uint8_t _OS_D2[35] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 0, 2, 3, 0, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 0, 7, 8, 9, 0, 9 };
-static const uint8_t _OS_C2[35] = { 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 2, 1, 1, 0, 0, 0, 2, 1, 0, 2, 3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 3, 2, 1, 0, 3 };
 static const uint8_t _OS_UP[20][3] = { {1,2,3}, {4,5,6}, {5,7,8}, {6,8,9}, {10,11,12}, {11,13,14}, {12,14,15}, {13,16,17}, {14,17,18}, {15,18,19}, {20,21,22}, {21,23,24}, {22,24,25}, {23,26,27}, {24,27,28}, {25,28,29}, {26,30,31}, {27,31,32}, {28,32,33}, {29,33,34} };
-static const uint8_t _OS_DN[35][3] = { {0,0,0}, {0,0,0}, {0,0,0}, {0,0,0}, {1,0,0}, {2,1,0}, {3,0,1}, {0,2,0}, {0,3,2}, {0,0,3}, {4,0,0}, {5,4,0}, {6,0,4}, {7,5,0}, {8,6,5}, {9,0,6}, {0,7,0}, {0,8,7}, {0,9,8}, {0,0,9}, {10,0,0}, {11,10,0}, {12,0,10}, {13,11,0}, {14,12,11}, {15,0,12}, {16,13,0}, {17,14,13}, {18,15,14}, {19,0,15}, {0,16,0}, {0,17,16}, {0,18,17}, {0,19,18}, {0,0,19} };
 static const uint8_t _OS_POW[35][3] = { {0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}, {2,0,0}, {1,1,0}, {1,0,1}, {0,2,0}, {0,1,1}, {0,0,2}, {3,0,0}, {2,1,0}, {2,0,1}, {1,2,0}, {1,1,1}, {1,0,2}, {0,3,0}, {0,2,1}, {0,1,2}, {0,0,3}, {4,0,0}, {3,1,0}, {3,0,1}, {2,2,0}, {2,1,1}, {2,0,2}, {1,3,0}, {1,2,1}, {1,1,2}, {1,0,3}, {0,4,0}, {0,3,1}, {0,2,2}, {0,1,3}, {0,0,4} };
-static const uint8_t _OS_CM_OFF[20] = { 0, 5, 9, 13, 17, 20, 23, 26, 29, 32, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53 };
 
 static void os_boys_init_tbl(double *tbl) {
     for (int i = 0; i <= _OS_BOYS_N; i++) {
@@ -3478,15 +3474,15 @@ static int marij_pack_csr(gdft_df_stream *s, const marij_trav_t *tv, int64_t pnn
     const gdft_mark mk = gdft_arena_mark();
     int64_t *tm_a_bnds = calloc((size_t)(ann + 1), sizeof(int64_t));
     int64_t *tm_p_bnds = calloc((size_t)(pnn + 1), sizeof(int64_t));
-    int32_t *tm_p_for_a = malloc((size_t)(ntm > 0 ? ntm : 1) * sizeof(int32_t));
-    int32_t *tm_a_for_p = malloc((size_t)(ntm > 0 ? ntm : 1) * sizeof(int32_t));
+    int32_t *tm_pa = malloc((size_t)(ntm > 0 ? ntm : 1) * sizeof(int32_t));
+    int32_t *tm_ap = malloc((size_t)(ntm > 0 ? ntm : 1) * sizeof(int32_t));
     int64_t *lm_a_bnds = calloc((size_t)(natm + 1), sizeof(int64_t));
     int64_t *lm_p_bnds = calloc((size_t)(ncells + 1), sizeof(int64_t));
     marij_lpair_t *lm_by_a = malloc((size_t)(nlm > 0 ? nlm : 1) * sizeof(marij_lpair_t));
     marij_lpair_t *lm_by_p = malloc((size_t)(nlm > 0 ? nlm : 1) * sizeof(marij_lpair_t));
-    if (!tm_a_bnds || !tm_p_bnds || !tm_p_for_a || !tm_a_for_p
+    if (!tm_a_bnds || !tm_p_bnds || !tm_pa || !tm_ap
         || !lm_a_bnds || !lm_p_bnds || !lm_by_a || !lm_by_p) {
-        free(tm_a_bnds); free(tm_p_bnds); free(tm_p_for_a); free(tm_a_for_p);
+        free(tm_a_bnds); free(tm_p_bnds); free(tm_pa); free(tm_ap);
         free(lm_a_bnds); free(lm_p_bnds); free(lm_by_a); free(lm_by_p);
         gdft_arena_free(mk);
         return -1;
@@ -3502,8 +3498,8 @@ static int marij_pack_csr(gdft_df_stream *s, const marij_trav_t *tv, int64_t pnn
     memcpy(cur_a, tm_a_bnds, (size_t)ann * sizeof(int64_t));
     memcpy(cur_p, tm_p_bnds, (size_t)pnn * sizeof(int64_t));
     for (int64_t i = 0; i < ntm; i++) {
-        tm_p_for_a[cur_a[tv->tm2l[i].a_node]++] = tv->tm2l[i].p_node;
-        tm_a_for_p[cur_p[tv->tm2l[i].p_node]++] = tv->tm2l[i].a_node;
+        tm_pa[cur_a[tv->tm2l[i].a_node]++] = tv->tm2l[i].p_node;
+        tm_ap[cur_p[tv->tm2l[i].p_node]++] = tv->tm2l[i].a_node;
     }
     for (int64_t i = 0; i < nlm; i++) {
         lm_a_bnds[tv->lm2l[i].atm + 1]++;
@@ -3525,8 +3521,8 @@ static int marij_pack_csr(gdft_df_stream *s, const marij_trav_t *tv, int64_t pnn
     s->marij_n_lm2l = nlm;
     s->marij_tm2l_a_bnds = tm_a_bnds;
     s->marij_tm2l_p_bnds = tm_p_bnds;
-    s->marij_tm2l_p_for_a = tm_p_for_a;
-    s->marij_tm2l_a_for_p = tm_a_for_p;
+    s->marij_tm2l_pa = tm_pa;
+    s->marij_tm2l_ap = tm_ap;
     s->marij_lm2l_a_bnds = lm_a_bnds;
     s->marij_lm2l_p_bnds = lm_p_bnds;
     s->marij_lm2l_by_a = lm_by_a;
@@ -3685,11 +3681,11 @@ static void marij_init(gdft_df_stream *s, int64_t nthreads) {
         free(p_ord); free(a_ord); free(p_bmask); free(a_bmask);
         free(ptb.nodes); free(atb.nodes);
         free(s->marij_tm2l_a_bnds); free(s->marij_tm2l_p_bnds);
-        free(s->marij_tm2l_p_for_a); free(s->marij_tm2l_a_for_p);
+        free(s->marij_tm2l_pa); free(s->marij_tm2l_ap);
         free(s->marij_lm2l_a_bnds); free(s->marij_lm2l_p_bnds);
         free(s->marij_lm2l_by_a); free(s->marij_lm2l_by_p);
         s->marij_tm2l_a_bnds = NULL; s->marij_tm2l_p_bnds = NULL;
-        s->marij_tm2l_p_for_a = NULL; s->marij_tm2l_a_for_p = NULL;
+        s->marij_tm2l_pa = NULL; s->marij_tm2l_ap = NULL;
         s->marij_lm2l_a_bnds = NULL; s->marij_lm2l_p_bnds = NULL;
         s->marij_lm2l_by_a = NULL; s->marij_lm2l_by_p = NULL;
         s->marij_ncells = 0;
@@ -3794,8 +3790,8 @@ void gdft_3c_stream_free(void *stream) {
     free(s->marij_a_bmask);
     free(s->marij_tm2l_a_bnds);
     free(s->marij_tm2l_p_bnds);
-    free(s->marij_tm2l_p_for_a);
-    free(s->marij_tm2l_a_for_p);
+    free(s->marij_tm2l_pa);
+    free(s->marij_tm2l_ap);
     free(s->marij_lm2l_a_bnds);
     free(s->marij_lm2l_p_bnds);
     free(s->marij_lm2l_by_a);
@@ -4130,7 +4126,7 @@ static void marij_stream_proj(const gdft_df_stream *s, const double *dpack_full,
                     continue;
                 const marij_node_t an = s->marij_a_nodes[ua];
                 for (int64_t idx = i0; idx < i1; idx++) {
-                    const int32_t up = s->marij_tm2l_p_for_a[idx];
+                    const int32_t up = s->marij_tm2l_pa[idx];
                     if (!p_act[up])
                         continue;
                     const marij_node_t pn = s->marij_p_nodes[up];
@@ -4355,7 +4351,7 @@ static void marij_stream_acc(const gdft_df_stream *s, const double *proj, int64_
                     continue;
                 const marij_node_t pn = s->marij_p_nodes[up];
                 for (int64_t idx = i0; idx < i1; idx++) {
-                    const int32_t ua = s->marij_tm2l_a_for_p[idx];
+                    const int32_t ua = s->marij_tm2l_ap[idx];
                     if (!a_act[ua])
                         continue;
                     const marij_node_t an = s->marij_a_nodes[ua];
