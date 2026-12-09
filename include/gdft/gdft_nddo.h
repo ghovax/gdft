@@ -147,16 +147,107 @@ void gdft_pm7_1c(const void *model, double *mat);
 void gdft_loc_frame(const double *disp, double dist, int64_t width, const double *forms, double *out);
 
 
+/** @brief Default maximum GFN2-xTB SCC iterations. */
+#define GDFT_XTB_DEF_MAXIT 128
+/** @brief Default GFN2-xTB DIIS subspace depth. */
+#define GDFT_XTB_DEF_DIIS_MAX 8
+/** @brief Default GFN2-xTB BCSR block dimension. */
+#define GDFT_XTB_DEF_BCSR_BLK 128
+/** @brief Default GFN2-xTB Newton-Schulz inverse square root maximum iterations. */
+#define GDFT_XTB_DEF_NS_MAXIT 64
+/** @brief Default GFN2-xTB SP2 purification maximum iterations. */
+#define GDFT_XTB_DEF_SP2_MAXIT 128
+/** @brief Default GFN2-xTB SP2 iteration threshold for degenerate Fermi-level projection. */
+#define GDFT_XTB_DEF_SP2_DEGEN_ITER 32
+/** @brief Default GFN2-xTB Lanczos subspace size for spectral bound estimation. */
+#define GDFT_XTB_DEF_LANCZOS_K 16
+/** @brief Default GFN2-xTB maximum Fermi-Dirac chemical-potential bisection iterations. */
+#define GDFT_XTB_DEF_FERMI_MAXIT 64
+/** @brief Default GFN2-xTB Newton-Schulz inversion iterations per Fermi recursion step. */
+#define GDFT_XTB_DEF_FERMI_NS_ITER 8
+/** @brief Default GFN2-xTB maximum Fermi-Dirac recursive expansion depth. */
+#define GDFT_XTB_DEF_FERMI_MAX_DEPTH 32
+/** @brief Default GFN2-xTB minimum spatial hash-table capacity. */
+#define GDFT_XTB_DEF_HASH_CAP 64
+/** @brief Default GFN2-xTB SCC energy convergence threshold in Hartree. */
+#define GDFT_XTB_DEF_ETOL 1e-11
+/** @brief Default GFN2-xTB SCC shell-charge RMS convergence threshold. */
+#define GDFT_XTB_DEF_QTOL 1e-10
+/** @brief Default GFN2-xTB minimum squared internuclear distance cutoff in bohr^2. */
+#define GDFT_XTB_DEF_R_TOL 1e-12
+/** @brief Default GFN2-xTB DIIS diagonal regularization threshold. */
+#define GDFT_XTB_DEF_DIIS_REG 1e-12
+/** @brief Default GFN2-xTB BCSR block Frobenius pruning threshold. */
+#define GDFT_XTB_DEF_BCSR_TAU 1e-11
+/** @brief Default GFN2-xTB Newton-Schulz convergence tolerance. */
+#define GDFT_XTB_DEF_NS_TOL 1e-10
+/** @brief Default GFN2-xTB Newton-Schulz initial scaling numerator. */
+#define GDFT_XTB_DEF_NS_DAMP 1.6
+/** @brief Default GFN2-xTB SP2 idempotency convergence tolerance. */
+#define GDFT_XTB_DEF_SP2_TOL 1e-9
+/** @brief Default GFN2-xTB SP2 trace convergence tolerance per orbital. */
+#define GDFT_XTB_DEF_SP2_TRACE_TOL 1e-12
+/** @brief Default GFN2-xTB SP2 degenerate cycle trace-difference tolerance. */
+#define GDFT_XTB_DEF_SP2_DEGEN_TOL 1e-11
+/** @brief Default GFN2-xTB adaptive SP2 tolerance multiplier relative to charge RMS. */
+#define GDFT_XTB_DEF_SP2_ADAPT_SCALE 1e-2
+/** @brief Default GFN2-xTB adaptive SP2 tolerance upper cap. */
+#define GDFT_XTB_DEF_SP2_ADAPT_CAP 1e-6
+/** @brief Default GFN2-xTB Lanczos breakdown tolerance. */
+#define GDFT_XTB_DEF_LANCZOS_TOL 1e-12
+/** @brief Default GFN2-xTB Lanczos relative spectral padding fraction. */
+#define GDFT_XTB_DEF_LANCZOS_PAD 1e-1
+/** @brief Default GFN2-xTB Fermi-Dirac trace bisection tolerance. */
+#define GDFT_XTB_DEF_FERMI_TOL 1e-10
+/** @brief Default GFN2-xTB Fermi-Dirac half-width scaling cutoff. */
+#define GDFT_XTB_DEF_FERMI_HW_CUT 0.25
+/** @brief Default GFN2-xTB Gaussian overlap pair cutoff in bohr. */
+#define GDFT_XTB_DEF_OVLP_CUT 64.0
+/** @brief Default GFN2-xTB pairwise repulsion cutoff in bohr. */
+#define GDFT_XTB_DEF_REP_CUT 64.0
+
 /** @brief Configuration parameters for a GFN2-xTB single-point or gradient calculation. */
 typedef struct {
-    int charge;      /**< Total molecular charge in elementary charges. */
-    int spin;        /**< Number of unpaired electrons (n_alpha - n_beta). */
-    int max_iter;    /**< Maximum SCC iterations (0 uses default 120). */
-    int nthreads;    /**< Number of OpenMP worker threads (0 uses 1). */
-    double etol;     /**< SCC energy convergence threshold in Hartree (0 uses 1e-11). */
-    double qtol;     /**< SCC shell-charge RMS convergence threshold (0 uses 1e-10). */
-    double temp_k;   /**< Electronic Fermi smearing temperature in Kelvin (0 disables smearing). */
+    int charge;             /**< Total molecular charge in elementary charges. */
+    int spin;               /**< Number of unpaired electrons (n_alpha - n_beta). */
+    int max_iter;           /**< Maximum SCC iterations (0 uses GDFT_XTB_DEF_MAXIT). */
+    int nthreads;           /**< Number of OpenMP worker threads (0 uses 1). */
+    int diis_max;           /**< DIIS subspace depth (0 uses GDFT_XTB_DEF_DIIS_MAX). */
+    int bcsr_blk;           /**< BCSR block dimension (0 uses GDFT_XTB_DEF_BCSR_BLK). */
+    int ns_maxit;           /**< Maximum Newton-Schulz iterations (0 uses GDFT_XTB_DEF_NS_MAXIT). */
+    int sp2_maxit;          /**< Maximum SP2 purification iterations (0 uses GDFT_XTB_DEF_SP2_MAXIT). */
+    int sp2_degen_iter;     /**< SP2 iteration threshold for degenerate cycle projection (0 uses GDFT_XTB_DEF_SP2_DEGEN_ITER). */
+    int lanczos_k;          /**< Lanczos steps for spectral bounds (0 uses GDFT_XTB_DEF_LANCZOS_K). */
+    int fermi_maxit;        /**< Maximum Fermi-Dirac bisection iterations (0 uses GDFT_XTB_DEF_FERMI_MAXIT). */
+    int fermi_ns_iter;      /**< Newton-Schulz inversion iterations per Fermi step (0 uses GDFT_XTB_DEF_FERMI_NS_ITER). */
+    int fermi_max_depth;    /**< Maximum Fermi-Dirac recursive depth (0 uses GDFT_XTB_DEF_FERMI_MAX_DEPTH). */
+    int hash_cap;           /**< Minimum spatial hash-table capacity (0 uses GDFT_XTB_DEF_HASH_CAP). */
+    double etol;            /**< SCC energy convergence threshold in Hartree (0 uses GDFT_XTB_DEF_ETOL). */
+    double qtol;            /**< SCC shell-charge RMS convergence threshold (0 uses GDFT_XTB_DEF_QTOL). */
+    double temp_k;          /**< Electronic Fermi smearing temperature in Kelvin (0 disables smearing). */
+    double r_tol;           /**< Minimum squared internuclear distance cutoff in bohr^2 (0 uses GDFT_XTB_DEF_R_TOL). */
+    double diis_reg;        /**< DIIS diagonal regularization threshold (0 uses GDFT_XTB_DEF_DIIS_REG). */
+    double bcsr_tau;        /**< BCSR block Frobenius pruning threshold (0 uses GDFT_XTB_DEF_BCSR_TAU). */
+    double ns_tol;          /**< Newton-Schulz convergence tolerance (0 uses GDFT_XTB_DEF_NS_TOL). */
+    double ns_damp;         /**< Newton-Schulz initial scaling numerator (0 uses GDFT_XTB_DEF_NS_DAMP). */
+    double sp2_tol;         /**< SP2 idempotency convergence tolerance (0 uses GDFT_XTB_DEF_SP2_TOL). */
+    double sp2_trace_tol;   /**< SP2 trace tolerance per orbital (0 uses GDFT_XTB_DEF_SP2_TRACE_TOL). */
+    double sp2_degen_tol;   /**< SP2 degenerate cycle trace tolerance (0 uses GDFT_XTB_DEF_SP2_DEGEN_TOL). */
+    double sp2_adapt_scale; /**< Adaptive SP2 tolerance multiplier on charge RMS (0 uses GDFT_XTB_DEF_SP2_ADAPT_SCALE). */
+    double sp2_adapt_cap;   /**< Adaptive SP2 tolerance upper cap (0 uses GDFT_XTB_DEF_SP2_ADAPT_CAP). */
+    double lanczos_tol;     /**< Lanczos breakdown tolerance (0 uses GDFT_XTB_DEF_LANCZOS_TOL). */
+    double lanczos_pad;     /**< Lanczos relative spectral padding fraction (0 uses GDFT_XTB_DEF_LANCZOS_PAD). */
+    double fermi_tol;       /**< Fermi-Dirac trace bisection tolerance (0 uses GDFT_XTB_DEF_FERMI_TOL). */
+    double fermi_hw_cut;    /**< Fermi-Dirac half-width scaling cutoff (0 uses GDFT_XTB_DEF_FERMI_HW_CUT). */
+    double ovlp_cut;        /**< Gaussian overlap pair cutoff in bohr (0 uses GDFT_XTB_DEF_OVLP_CUT). */
+    double rep_cut;         /**< Pairwise nuclear repulsion cutoff in bohr (0 uses GDFT_XTB_DEF_REP_CUT). */
 } gdft_xtb_cfg;
+
+/**
+ * @brief Initialize a @ref gdft_xtb_cfg structure with default GFN2-xTB algorithmic constants.
+ * @param[out] cfg Configuration structure to populate.
+ */
+void gdft_xtb_cfg_init(gdft_xtb_cfg *cfg);
 
 /** @brief Results of a GFN2-xTB single-point or gradient calculation. */
 typedef struct {

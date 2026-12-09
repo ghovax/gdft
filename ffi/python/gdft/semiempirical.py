@@ -243,12 +243,107 @@ class GFN2XTB:
         self,
         mol: Mole,
         *,
-        max_iter: int = 120,
+        max_iter: int = 128,
         etol: float = 1e-11,
         qtol: float = 1e-10,
         temp_k: float = 0.0,
         nthreads: int = 1,
+        diis_max: int = 8,
+        bcsr_blk: int = 128,
+        ns_maxit: int = 64,
+        sp2_maxit: int = 128,
+        sp2_degen_iter: int = 32,
+        lanczos_k: int = 16,
+        fermi_maxit: int = 64,
+        fermi_ns_iter: int = 8,
+        fermi_max_depth: int = 32,
+        hash_cap: int = 64,
+        r_tol: float = 1e-12,
+        diis_reg: float = 1e-12,
+        bcsr_tau: float = 1e-11,
+        ns_tol: float = 1e-10,
+        ns_damp: float = 1.6,
+        sp2_tol: float = 1e-9,
+        sp2_trace_tol: float = 1e-12,
+        sp2_degen_tol: float = 1e-11,
+        sp2_adapt_scale: float = 1e-2,
+        sp2_adapt_cap: float = 1e-6,
+        lanczos_tol: float = 1e-12,
+        lanczos_pad: float = 1e-1,
+        fermi_tol: float = 1e-10,
+        fermi_hw_cut: float = 0.25,
+        ovlp_cut: float = 64.0,
+        rep_cut: float = 64.0,
     ) -> None:
+        """Initialize a native C11 GFN2-xTB calculation on ``mol``.
+
+        Parameters
+        ----------
+        mol : Mole
+            Built molecular geometry, charge, and spin specification.
+        max_iter : int, default 128
+            Maximum self-consistent charge (SCC) iterations.
+        etol : float, default 1e-11
+            SCC energy convergence threshold in Hartree.
+        qtol : float, default 1e-10
+            SCC shell-charge RMS convergence threshold in elementary charges.
+        temp_k : float, default 0.0
+            Electronic Fermi-Dirac smearing temperature in Kelvin (0 disables smearing).
+        nthreads : int, default 1
+            Number of OpenMP worker threads.
+        diis_max : int, default 8
+            Maximum DIIS history vectors stored for SCC acceleration.
+        bcsr_blk : int, default 128
+            Block dimension for BCSR sparse linear algebra.
+        ns_maxit : int, default 64
+            Maximum Newton-Schulz inverse square root iterations.
+        sp2_maxit : int, default 128
+            Maximum SP2 density-matrix purification iterations.
+        sp2_degen_iter : int, default 32
+            SP2 iteration threshold before degenerate Fermi-level projection.
+        lanczos_k : int, default 16
+            Lanczos Krylov steps for BCSR spectral bound estimation.
+        fermi_maxit : int, default 64
+            Maximum chemical-potential bisection iterations for Fermi smearing.
+        fermi_ns_iter : int, default 8
+            Newton-Schulz inversion iterations per Fermi recursion step.
+        fermi_max_depth : int, default 32
+            Maximum recursive expansion depth for finite-temperature Fermi purification.
+        hash_cap : int, default 64
+            Minimum hash-table capacity for 3D spatial neighbor grids.
+        r_tol : float, default 1e-12
+            Minimum squared internuclear distance cutoff in bohr^2.
+        diis_reg : float, default 1e-12
+            Diagonal regularization added to the DIIS linear system.
+        bcsr_tau : float, default 1e-11
+            Block Frobenius pruning threshold for BCSR operations.
+        ns_tol : float, default 1e-10
+            Newton-Schulz convergence tolerance.
+        ns_damp : float, default 1.6
+            Newton-Schulz initial scaling numerator.
+        sp2_tol : float, default 1e-9
+            Target SP2 idempotency convergence tolerance.
+        sp2_trace_tol : float, default 1e-12
+            SP2 trace convergence tolerance per orbital.
+        sp2_degen_tol : float, default 1e-11
+            SP2 degenerate cycle trace-difference tolerance.
+        sp2_adapt_scale : float, default 1e-2
+            Adaptive SP2 tolerance multiplier relative to SCC charge RMS.
+        sp2_adapt_cap : float, default 1e-6
+            Upper cap on adaptive SP2 tolerance during early SCC iterations.
+        lanczos_tol : float, default 1e-12
+            Lanczos breakdown tolerance.
+        lanczos_pad : float, default 1e-1
+            Relative spectral padding fraction applied to Lanczos bounds.
+        fermi_tol : float, default 1e-10
+            Fermi-Dirac trace bisection tolerance.
+        fermi_hw_cut : float, default 0.25
+            Half-width scaling cutoff controlling Fermi recursion depth.
+        ovlp_cut : float, default 64.0
+            Gaussian overlap pair cutoff in bohr.
+        rep_cut : float, default 64.0
+            Pairwise nuclear repulsion cutoff in bohr.
+        """
         if not isinstance(mol, Mole):
             raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
         mol._ensure_built()
@@ -258,6 +353,32 @@ class GFN2XTB:
         self.qtol = float(qtol)
         self.temp_k = float(temp_k)
         self.nthreads = int(nthreads)
+        self.diis_max = int(diis_max)
+        self.bcsr_blk = int(bcsr_blk)
+        self.ns_maxit = int(ns_maxit)
+        self.sp2_maxit = int(sp2_maxit)
+        self.sp2_degen_iter = int(sp2_degen_iter)
+        self.lanczos_k = int(lanczos_k)
+        self.fermi_maxit = int(fermi_maxit)
+        self.fermi_ns_iter = int(fermi_ns_iter)
+        self.fermi_max_depth = int(fermi_max_depth)
+        self.hash_cap = int(hash_cap)
+        self.r_tol = float(r_tol)
+        self.diis_reg = float(diis_reg)
+        self.bcsr_tau = float(bcsr_tau)
+        self.ns_tol = float(ns_tol)
+        self.ns_damp = float(ns_damp)
+        self.sp2_tol = float(sp2_tol)
+        self.sp2_trace_tol = float(sp2_trace_tol)
+        self.sp2_degen_tol = float(sp2_degen_tol)
+        self.sp2_adapt_scale = float(sp2_adapt_scale)
+        self.sp2_adapt_cap = float(sp2_adapt_cap)
+        self.lanczos_tol = float(lanczos_tol)
+        self.lanczos_pad = float(lanczos_pad)
+        self.fermi_tol = float(fermi_tol)
+        self.fermi_hw_cut = float(fermi_hw_cut)
+        self.ovlp_cut = float(ovlp_cut)
+        self.rep_cut = float(rep_cut)
         self.converged: bool = False
         self.e_tot: float = 0.0
         self.e_h0: float = 0.0
@@ -284,9 +405,35 @@ class GFN2XTB:
             spin=int(self.mol.spin),
             max_iter=self.max_iter,
             nthreads=self.nthreads,
+            diis_max=self.diis_max,
+            bcsr_blk=self.bcsr_blk,
+            ns_maxit=self.ns_maxit,
+            sp2_maxit=self.sp2_maxit,
+            sp2_degen_iter=self.sp2_degen_iter,
+            lanczos_k=self.lanczos_k,
+            fermi_maxit=self.fermi_maxit,
+            fermi_ns_iter=self.fermi_ns_iter,
+            fermi_max_depth=self.fermi_max_depth,
+            hash_cap=self.hash_cap,
             etol=self.etol,
             qtol=self.qtol,
             temp_k=self.temp_k,
+            r_tol=self.r_tol,
+            diis_reg=self.diis_reg,
+            bcsr_tau=self.bcsr_tau,
+            ns_tol=self.ns_tol,
+            ns_damp=self.ns_damp,
+            sp2_tol=self.sp2_tol,
+            sp2_trace_tol=self.sp2_trace_tol,
+            sp2_degen_tol=self.sp2_degen_tol,
+            sp2_adapt_scale=self.sp2_adapt_scale,
+            sp2_adapt_cap=self.sp2_adapt_cap,
+            lanczos_tol=self.lanczos_tol,
+            lanczos_pad=self.lanczos_pad,
+            fermi_tol=self.fermi_tol,
+            fermi_hw_cut=self.fermi_hw_cut,
+            ovlp_cut=self.ovlp_cut,
+            rep_cut=self.rep_cut,
         )
         res = _XtbRes()
         q = np.zeros(natm, dtype=np.float64)

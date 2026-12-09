@@ -8,6 +8,8 @@ static inline int _bcsr_tid(void) { return omp_get_thread_num(); }
 #else
 static inline int _bcsr_tid(void) { return 0; }
 #endif
+#include "../../include/gdft/gdft_linalg.h"
+#include "../../include/gdft/gdft_scratch.h"
 #include "../../include/gdft/gdft_trc.h"
 #include <math.h>
 #include <string.h>
@@ -602,4 +604,1087 @@ void gdft_bcsr_gershgorin(const gdft_bcsr *A, double *emin_out, double *emax_out
         *emin_out = emin;
     if (emax_out)
         *emax_out = emax;
+}
+
+void gdft_bcsr_solv_cfg_init(gdft_bcsr_solv_cfg *cfg) {
+    if (!cfg)
+        return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->tau_blk = GDFT_BCSR_DEF_TAU;
+    cfg->ns_tol = GDFT_BCSR_DEF_NS_TOL;
+    cfg->ns_maxit = GDFT_BCSR_DEF_NS_MAXIT;
+    cfg->ns_damp = GDFT_BCSR_DEF_NS_DAMP;
+    cfg->sp2_tol = GDFT_BCSR_DEF_SP2_TOL;
+    cfg->sp2_maxit = GDFT_BCSR_DEF_SP2_MAXIT;
+    cfg->sp2_trace_tol = GDFT_BCSR_DEF_SP2_TRACE_TOL;
+    cfg->sp2_degen_iter = GDFT_BCSR_DEF_SP2_DEGEN_ITER;
+    cfg->sp2_degen_tol = GDFT_BCSR_DEF_SP2_DEGEN_TOL;
+    cfg->lanczos_k = GDFT_BCSR_DEF_LANCZOS_K;
+    cfg->lanczos_tol = GDFT_BCSR_DEF_LANCZOS_TOL;
+    cfg->lanczos_pad = GDFT_BCSR_DEF_LANCZOS_PAD;
+    cfg->fermi_tol = GDFT_BCSR_DEF_FERMI_TOL;
+    cfg->fermi_maxit = GDFT_BCSR_DEF_FERMI_MAXIT;
+    cfg->fermi_ns_iter = GDFT_BCSR_DEF_FERMI_NS_ITER;
+    cfg->fermi_max_depth = GDFT_BCSR_DEF_FERMI_MAX_DEPTH;
+    cfg->fermi_hw_cut = GDFT_BCSR_DEF_FERMI_HW_CUT;
+    cfg->slot_u = 7;
+    cfg->slot_panel = 8;
+}
+
+int gdft_spatial_grid_build(int natm, const double *xyz, double r_cut, int min_hash_cap, gdft_spatial_grid *g) {
+    if (natm <= 0 || !xyz || !g)
+        return -1;
+    int hcap = (min_hash_cap > 0) ? min_hash_cap : GDFT_BCSR_DEF_HASH_CAP;
+    int p2 = 1;
+    while (p2 < hcap || p2 < 4 * natm)
+        p2 <<= 1;
+    hcap = p2;
+    g->natm = natm;
+    g->hmask = hcap - 1;
+    g->inv_cell = (r_cut > 1e-6) ? (1.0 / r_cut) : 1.0;
+    double ox = xyz[0], oy = xyz[1], oz = xyz[2];
+    for (int a = 1; a < natm; a++) {
+        if (xyz[3 * a + 0] < ox) ox = xyz[3 * a + 0];
+        if (xyz[3 * a + 1] < oy) oy = xyz[3 * a + 1];
+        if (xyz[3 * a + 2] < oz) oz = xyz[3 * a + 2];
+    }
+    g->ox = ox;
+    g->oy = oy;
+    g->oz = oz;
+    g->head = gdft_take((size_t)hcap * sizeof(int));
+    g->next = gdft_take((size_t)natm * sizeof(int));
+    g->cxyz = gdft_take((size_t)(3 * natm) * sizeof(int));
+    if (!g->head || !g->next || !g->cxyz)
+        return -2;
+    for (int i = 0; i < hcap; i++)
+        g->head[i] = -1;
+    for (int a = 0; a < natm; a++) {
+        const int cx = (int)floor((xyz[3 * a + 0] - ox) * g->inv_cell);
+        const int cy = (int)floor((xyz[3 * a + 1] - oy) * g->inv_cell);
+        const int cz = (int)floor((xyz[3 * a + 2] - oz) * g->inv_cell);
+        g->cxyz[3 * a + 0] = cx;
+        g->cxyz[3 * a + 1] = cy;
+        g->cxyz[3 * a + 2] = cz;
+        const uint32_t h = gdft_spatial_cell_hash(cx, cy, cz, g->hmask);
+        g->next[a] = g->head[h];
+        g->head[h] = a;
+    }
+    return 0;
+}
+
+static inline uint32_t bcsr_morton_part(uint32_t v) {
+    v &= 0x3ffu;
+    v = (v | (v << 16)) & 0x030000ffu;
+    v = (v | (v << 8)) & 0x0300f00fu;
+    v = (v | (v << 4)) & 0x030c30c3u;
+    v = (v | (v << 2)) & 0x09249249u;
+    return v;
+}
+
+int gdft_morton_order(int natm, const double *xyz, int *perm) {
+    if (natm <= 0 || !xyz || !perm)
+        return -1;
+    const gdft_mark mk = gdft_arena_mark();
+    uint32_t *keys = gdft_take((size_t)natm * sizeof(uint32_t));
+    int *tmp_idx = gdft_take((size_t)natm * sizeof(int));
+    uint32_t *tmp_key = gdft_take((size_t)natm * sizeof(uint32_t));
+    if (!keys || !tmp_idx || !tmp_key) {
+        gdft_arena_free(mk);
+        return -2;
+    }
+    double mn[3] = { xyz[0], xyz[1], xyz[2] };
+    double mx[3] = { xyz[0], xyz[1], xyz[2] };
+    for (int a = 1; a < natm; a++) {
+        for (int d = 0; d < 3; d++) {
+            const double v = xyz[3 * a + d];
+            if (v < mn[d]) mn[d] = v;
+            if (v > mx[d]) mx[d] = v;
+        }
+    }
+    double span = mx[0] - mn[0];
+    if (mx[1] - mn[1] > span) span = mx[1] - mn[1];
+    if (mx[2] - mn[2] > span) span = mx[2] - mn[2];
+    const double inv_span = (span > 1e-6) ? (1023.0 / span) : 0.0;
+    for (int a = 0; a < natm; a++) {
+        int ix = (int)((xyz[3 * a + 0] - mn[0]) * inv_span);
+        int iy = (int)((xyz[3 * a + 1] - mn[1]) * inv_span);
+        int iz = (int)((xyz[3 * a + 2] - mn[2]) * inv_span);
+        if (ix < 0) ix = 0; else if (ix > 1023) ix = 1023;
+        if (iy < 0) iy = 0; else if (iy > 1023) iy = 1023;
+        if (iz < 0) iz = 0; else if (iz > 1023) iz = 1023;
+        keys[a] = bcsr_morton_part((uint32_t)ix) | (bcsr_morton_part((uint32_t)iy) << 1)
+            | (bcsr_morton_part((uint32_t)iz) << 2);
+        perm[a] = a;
+    }
+    int cnt[1024];
+    for (int pass = 0; pass < 3; pass++) {
+        const int shift = pass * 10;
+        memset(cnt, 0, sizeof(cnt));
+        for (int a = 0; a < natm; a++)
+            cnt[(keys[a] >> shift) & 1023u]++;
+        int sum = 0;
+        for (int b = 0; b < 1024; b++) {
+            const int c = cnt[b];
+            cnt[b] = sum;
+            sum += c;
+        }
+        for (int a = 0; a < natm; a++) {
+            const uint32_t bucket = (keys[a] >> shift) & 1023u;
+            const int dst = cnt[bucket]++;
+            tmp_key[dst] = keys[a];
+            tmp_idx[dst] = perm[a];
+        }
+        memcpy(keys, tmp_key, (size_t)natm * sizeof(uint32_t));
+        memcpy(perm, tmp_idx, (size_t)natm * sizeof(int));
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
+static inline void *bcsr_scr_alloc(int slot, size_t needed, size_t max_cap) {
+    size_t sz = needed;
+    if (sz < 4096) {
+        sz = 4096;
+    } else if (sz < (2u << 20)) {
+        size_t p = 4096;
+        while (p < sz)
+            p <<= 1;
+        sz = p;
+    } else {
+        sz = ((needed + (needed >> 2) + ((1u << 20) - 1u)) & ~((size_t)(1u << 20) - 1u));
+    }
+    if (sz > max_cap && needed <= max_cap)
+        sz = max_cap;
+    return gdft_scr(slot, sz);
+}
+
+int gdft_bcsr_save(const gdft_bcsr *src, int slot, gdft_bcsr *dst) {
+    if (!src || !dst)
+        return -1;
+    const int64_t nb = src->nblk;
+    const int64_t nnz = src->nnz_blk;
+    const int64_t nvals = (nnz > 0) ? src->val_off[nnz] : 0;
+    const size_t s_bo = (size_t)(nb + 1) * sizeof(int64_t);
+    const size_t s_bd = (size_t)nb * sizeof(int64_t);
+    const size_t s_rp = (size_t)(nb + 1) * sizeof(int64_t);
+    const size_t s_ci = (size_t)(nnz > 0 ? nnz : 1) * sizeof(int64_t);
+    const size_t s_vo = (size_t)(nnz + 1) * sizeof(int64_t);
+    const size_t s_fr = (size_t)(nnz > 0 ? nnz : 1) * sizeof(double);
+    const size_t s_da = (size_t)(nvals > 0 ? nvals : 1) * sizeof(double);
+    const size_t total = s_bo + s_bd + s_rp + s_ci + s_vo + s_fr + s_da;
+    const size_t max_cap = (size_t)(src->n * src->n) * sizeof(double) + (size_t)(nb * nb) * 24 + 4096;
+    unsigned char *buf = (unsigned char *)bcsr_scr_alloc(slot, total, max_cap);
+    if (!buf)
+        return -2;
+    size_t off = 0;
+    dst->n = src->n;
+    dst->nblk = nb;
+    dst->blk_sz = src->blk_sz;
+    dst->nnz_blk = nnz;
+    dst->blk_off = (int64_t *)(buf + off); off += s_bo;
+    dst->blk_dim = (int64_t *)(buf + off); off += s_bd;
+    dst->row_ptr = (int64_t *)(buf + off); off += s_rp;
+    dst->col_idx = (int64_t *)(buf + off); off += s_ci;
+    dst->val_off = (int64_t *)(buf + off); off += s_vo;
+    dst->frob = (double *)(buf + off); off += s_fr;
+    dst->data = (double *)(buf + off);
+    memcpy(dst->blk_off, src->blk_off, s_bo);
+    memcpy(dst->blk_dim, src->blk_dim, s_bd);
+    memcpy(dst->row_ptr, src->row_ptr, s_rp);
+    if (nnz > 0) {
+        memcpy(dst->col_idx, src->col_idx, (size_t)nnz * sizeof(int64_t));
+        memcpy(dst->frob, src->frob, (size_t)nnz * sizeof(double));
+    }
+    memcpy(dst->val_off, src->val_off, s_vo);
+    if (nvals > 0)
+        memcpy(dst->data, src->data, (size_t)nvals * sizeof(double));
+    return 0;
+}
+
+static void bcsr_gemm_symbolic(const gdft_bcsr *A, const gdft_bcsr *B, const double *b_rscale, double abs_a,
+    double tau_blk, int sym_sq, int64_t *mark, int64_t *ub_nnz_out, int64_t *ub_vals_out) {
+    const int64_t nb = A->nblk;
+    for (int64_t i = 0; i < nb; i++)
+        mark[i] = -1;
+    int64_t ub_nnz = 0, ub_vals = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        const int64_t rm = A->blk_dim[bi];
+        for (int64_t pa = A->row_ptr[bi]; pa < A->row_ptr[bi + 1]; pa++) {
+            const double fa = abs_a * A->frob[pa];
+            if (fa == 0.0)
+                continue;
+            const int64_t bk = A->col_idx[pa];
+            for (int64_t pb = B->row_ptr[bk]; pb < B->row_ptr[bk + 1]; pb++) {
+                const int64_t bj = B->col_idx[pb];
+                if (sym_sq && bj < bi)
+                    continue;
+                if (!b_rscale && fa * B->frob[pb] < tau_blk)
+                    continue;
+                if (mark[bj] != bi) {
+                    mark[bj] = bi;
+                    ub_nnz++;
+                    ub_vals += rm * B->blk_dim[bj];
+                }
+            }
+        }
+    }
+    *ub_nnz_out = ub_nnz;
+    *ub_vals_out = ub_vals;
+}
+
+static void bcsr_gemm_numeric(const gdft_blas *bl, const gdft_bcsr *A, const gdft_bcsr *B, const double *b_rscale,
+    double alpha, double tau_blk, int sym_sq, int64_t *mark, int64_t *jlist, double *row_acc, double *b_tmp,
+    int64_t *u_rptr, int64_t *u_col, int64_t *u_voff, double *u_frob, double *u_data,
+    int64_t *nnz_out, int64_t *vals_out) {
+    const int64_t nb = A->nblk, bs = A->blk_sz;
+    const double abs_a = fabs(alpha);
+    for (int64_t i = 0; i < nb; i++)
+        mark[i] = -1;
+    int64_t cur_nnz = 0, cur_vals = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        u_rptr[bi] = cur_nnz;
+        const int64_t rm = A->blk_dim[bi];
+        int64_t nj = 0;
+        for (int64_t pa = A->row_ptr[bi]; pa < A->row_ptr[bi + 1]; pa++) {
+            const double fa = abs_a * A->frob[pa];
+            if (fa == 0.0)
+                continue;
+            const int64_t bk = A->col_idx[pa];
+            const int64_t km = A->blk_dim[bk];
+            const double *Ab = A->data + A->val_off[pa];
+            for (int64_t pb = B->row_ptr[bk]; pb < B->row_ptr[bk + 1]; pb++) {
+                const int64_t bj = B->col_idx[pb];
+                if (sym_sq && bj < bi)
+                    continue;
+                if (!b_rscale && fa * B->frob[pb] < tau_blk)
+                    continue;
+                const int64_t cm = B->blk_dim[bj];
+                double *Cb = row_acc + bj * (bs * bs);
+                double beta_c = 1.0;
+                if (mark[bj] != bi) {
+                    mark[bj] = bi;
+                    jlist[nj++] = bj;
+                    beta_c = 0.0;
+                }
+                const double *Bb = B->data + B->val_off[pb];
+                if (b_rscale) {
+                    const int64_t k0 = B->blk_off[bk];
+                    for (int64_t r = 0; r < km; r++) {
+                        const double sc = b_rscale[k0 + r];
+                        const double *src = Bb + r * cm;
+                        double *dst = b_tmp + r * cm;
+                        for (int64_t c = 0; c < cm; c++)
+                            dst[c] = sc * src[c];
+                    }
+                    Bb = b_tmp;
+                }
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, rm, cm, km, alpha, Ab, km, Bb, cm, beta_c, Cb, cm);
+            }
+        }
+        for (int64_t i = 1; i < nj; i++) {
+            const int64_t key = jlist[i];
+            int64_t j = i - 1;
+            while (j >= 0 && jlist[j] > key) {
+                jlist[j + 1] = jlist[j];
+                j--;
+            }
+            jlist[j + 1] = key;
+        }
+        for (int64_t ij = 0; ij < nj; ij++) {
+            const int64_t bj = jlist[ij];
+            const int64_t cm = B->blk_dim[bj];
+            const int64_t cnt = rm * cm;
+            const double *Cb = row_acc + bj * (bs * bs);
+            const double fn = blk_frob(Cb, cnt);
+            if (fn >= tau_blk) {
+                u_col[cur_nnz] = bj;
+                u_frob[cur_nnz] = fn;
+                u_voff[cur_nnz] = cur_vals;
+                memcpy(u_data + cur_vals, Cb, (size_t)cnt * sizeof(double));
+                cur_vals += cnt;
+                cur_nnz++;
+            }
+        }
+    }
+    u_rptr[nb] = cur_nnz;
+    u_voff[cur_nnz] = cur_vals;
+    *nnz_out = cur_nnz;
+    *vals_out = cur_vals;
+}
+
+static int bcsr_gemm_sym_expand(const gdft_bcsr *A, const int64_t *u_rptr, const int64_t *u_col,
+    const int64_t *u_voff, const double *u_frob, const double *u_data, int64_t *row_cnt, int out_slot,
+    gdft_bcsr *C_out) {
+    const int64_t nb = A->nblk, bs = A->blk_sz;
+    memset(row_cnt, 0, (size_t)nb * sizeof(int64_t));
+    int64_t full_nnz = 0, full_vals = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        const int64_t rm = A->blk_dim[bi];
+        for (int64_t p = u_rptr[bi]; p < u_rptr[bi + 1]; p++) {
+            const int64_t bj = u_col[p];
+            const int64_t cm = A->blk_dim[bj];
+            row_cnt[bi]++;
+            full_nnz++;
+            full_vals += rm * cm;
+            if (bj > bi) {
+                row_cnt[bj]++;
+                full_nnz++;
+                full_vals += rm * cm;
+            }
+        }
+    }
+    int64_t *f_cur = gdft_take((size_t)nb * sizeof(int64_t));
+    if (!f_cur)
+        return -2;
+    const size_t s_bo = (size_t)(nb + 1) * sizeof(int64_t);
+    const size_t s_bd = (size_t)nb * sizeof(int64_t);
+    const size_t s_rp = (size_t)(nb + 1) * sizeof(int64_t);
+    const size_t s_ci = (size_t)(full_nnz > 0 ? full_nnz : 1) * sizeof(int64_t);
+    const size_t s_vo = (size_t)(full_nnz + 1) * sizeof(int64_t);
+    const size_t s_fr = (size_t)(full_nnz > 0 ? full_nnz : 1) * sizeof(double);
+    const size_t s_da = (size_t)(full_vals > 0 ? full_vals : 1) * sizeof(double);
+    const size_t c_cap = (size_t)(A->n * A->n) * sizeof(double) + (size_t)(nb * nb) * 24 + 4096;
+    unsigned char *buf = (unsigned char *)bcsr_scr_alloc(out_slot, s_bo + s_bd + s_rp + s_ci + s_vo + s_fr + s_da, c_cap);
+    if (!buf)
+        return -2;
+    size_t off = 0;
+    C_out->n = A->n;
+    C_out->nblk = nb;
+    C_out->blk_sz = bs;
+    C_out->nnz_blk = full_nnz;
+    C_out->blk_off = (int64_t *)(buf + off); off += s_bo;
+    C_out->blk_dim = (int64_t *)(buf + off); off += s_bd;
+    C_out->row_ptr = (int64_t *)(buf + off); off += s_rp;
+    C_out->col_idx = (int64_t *)(buf + off); off += s_ci;
+    C_out->val_off = (int64_t *)(buf + off); off += s_vo;
+    C_out->frob = (double *)(buf + off); off += s_fr;
+    C_out->data = (double *)(buf + off);
+    memcpy(C_out->blk_off, A->blk_off, s_bo);
+    memcpy(C_out->blk_dim, A->blk_dim, s_bd);
+
+    int64_t acc = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        C_out->row_ptr[bi] = acc;
+        f_cur[bi] = acc;
+        acc += row_cnt[bi];
+    }
+    C_out->row_ptr[nb] = acc;
+
+    for (int64_t bi = 0; bi < nb; bi++) {
+        for (int64_t p = u_rptr[bi]; p < u_rptr[bi + 1]; p++) {
+            const int64_t bj = u_col[p];
+            C_out->col_idx[f_cur[bi]] = bj;
+            C_out->frob[f_cur[bi]] = u_frob[p];
+            f_cur[bi]++;
+            if (bj > bi) {
+                C_out->col_idx[f_cur[bj]] = bi;
+                C_out->frob[f_cur[bj]] = u_frob[p];
+                f_cur[bj]++;
+            }
+        }
+    }
+    int64_t voff = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        const int64_t rm = A->blk_dim[bi];
+        for (int64_t p = C_out->row_ptr[bi]; p < C_out->row_ptr[bi + 1]; p++) {
+            C_out->val_off[p] = voff;
+            voff += rm * A->blk_dim[C_out->col_idx[p]];
+        }
+    }
+    C_out->val_off[full_nnz] = voff;
+
+    for (int64_t bi = 0; bi < nb; bi++)
+        f_cur[bi] = C_out->row_ptr[bi];
+    for (int64_t bi = 0; bi < nb; bi++) {
+        const int64_t rm = A->blk_dim[bi];
+        for (int64_t p = u_rptr[bi]; p < u_rptr[bi + 1]; p++) {
+            const int64_t bj = u_col[p];
+            const int64_t cm = A->blk_dim[bj];
+            const double *src = u_data + u_voff[p];
+            const int64_t pi = f_cur[bi]++;
+            memcpy(C_out->data + C_out->val_off[pi], src, (size_t)(rm * cm) * sizeof(double));
+            if (bj > bi) {
+                const int64_t pj = f_cur[bj]++;
+                double *dst = C_out->data + C_out->val_off[pj];
+                for (int64_t r = 0; r < rm; r++)
+                    for (int64_t c = 0; c < cm; c++)
+                        dst[c * rm + r] = src[r * cm + c];
+            }
+        }
+    }
+    return 0;
+}
+
+int gdft_bcsr_gemm_slot(const gdft_blas *bl, const gdft_bcsr *A, const gdft_bcsr *B, const double *b_rscale,
+    double alpha, double tau_blk, int sym_sq, int out_slot, int scratch_u_slot, int scratch_panel_slot,
+    gdft_bcsr *C_out) {
+    GDFT_SPAN_STAGE(sp_bg, "bcsr", "gemm_slot");
+    if (!bl || !bl->dgemm || !A || !B || !C_out)
+        return -1;
+    const int64_t nb = A->nblk, bs = A->blk_sz;
+    const gdft_mark mk = gdft_arena_mark();
+    int64_t *mark = gdft_take((size_t)nb * sizeof(int64_t));
+    int64_t *jlist = gdft_take((size_t)nb * sizeof(int64_t));
+    int64_t *row_cnt = gdft_take_zeros((size_t)nb * sizeof(int64_t));
+    if (!mark || !jlist || !row_cnt) {
+        gdft_arena_free(mk);
+        return -2;
+    }
+    int64_t ub_nnz = 0, ub_vals = 0;
+    bcsr_gemm_symbolic(A, B, b_rscale, fabs(alpha), tau_blk, sym_sq, mark, &ub_nnz, &ub_vals);
+
+    int64_t *u_rptr = gdft_take((size_t)(nb + 1) * sizeof(int64_t));
+    int64_t *u_col = gdft_take((size_t)(ub_nnz > 0 ? ub_nnz : 1) * sizeof(int64_t));
+    int64_t *u_voff = gdft_take((size_t)(ub_nnz + 1) * sizeof(int64_t));
+    double *u_frob = gdft_take((size_t)(ub_nnz > 0 ? ub_nnz : 1) * sizeof(double));
+    const size_t u_cap = (size_t)(sym_sq ? ((A->n * A->n) / 2 + A->n * bs) : (A->n * A->n)) * sizeof(double);
+    double *u_data = (double *)bcsr_scr_alloc(scratch_u_slot, (size_t)(ub_vals > 0 ? ub_vals : 1) * sizeof(double), u_cap);
+    double *row_acc = (double *)gdft_scr(scratch_panel_slot, (size_t)(nb + 1) * (size_t)(bs * bs) * sizeof(double));
+    double *b_tmp = row_acc ? (row_acc + (size_t)nb * (size_t)(bs * bs)) : NULL;
+    if (!u_rptr || !u_col || !u_voff || !u_frob || !u_data || !row_acc) {
+        gdft_arena_free(mk);
+        return -2;
+    }
+
+    int64_t cur_nnz = 0, cur_vals = 0;
+    bcsr_gemm_numeric(bl, A, B, b_rscale, alpha, tau_blk, sym_sq, mark, jlist, row_acc, b_tmp,
+        u_rptr, u_col, u_voff, u_frob, u_data, &cur_nnz, &cur_vals);
+
+    int rc;
+    if (!sym_sq) {
+        gdft_bcsr C_tmp = { A->n, nb, bs, cur_nnz, A->blk_off, A->blk_dim, u_rptr, u_col, u_voff, u_frob, u_data };
+        rc = gdft_bcsr_save(&C_tmp, out_slot, C_out);
+    } else {
+        rc = bcsr_gemm_sym_expand(A, u_rptr, u_col, u_voff, u_frob, u_data, row_cnt, out_slot, C_out);
+    }
+    gdft_arena_free(mk);
+    return rc;
+}
+
+int gdft_bcsr_axpy_slot(double alpha, const gdft_bcsr *A, double beta, const gdft_bcsr *B, double tau_blk,
+    int out_slot, int scratch_u_slot, gdft_bcsr *C_out) {
+    if (!A || !B || !C_out)
+        return -1;
+    const int64_t nb = A->nblk;
+    const gdft_mark mk = gdft_arena_mark();
+    int64_t ub_nnz = 0, ub_vals = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        const int64_t rm = A->blk_dim[bi];
+        int64_t pa = A->row_ptr[bi], ea = A->row_ptr[bi + 1];
+        int64_t pb = B->row_ptr[bi], eb = B->row_ptr[bi + 1];
+        while (pa < ea || pb < eb) {
+            int64_t bj;
+            if (pa < ea && (pb >= eb || A->col_idx[pa] < B->col_idx[pb]))
+                bj = A->col_idx[pa++];
+            else if (pb < eb && (pa >= ea || B->col_idx[pb] < A->col_idx[pa]))
+                bj = B->col_idx[pb++];
+            else {
+                bj = A->col_idx[pa++];
+                pb++;
+            }
+            ub_nnz++;
+            ub_vals += rm * A->blk_dim[bj];
+        }
+    }
+    const int alias = (C_out == A || C_out == B);
+    const size_t s_bo = (size_t)(nb + 1) * sizeof(int64_t);
+    const size_t s_bd = (size_t)nb * sizeof(int64_t);
+    const size_t s_rp = (size_t)(nb + 1) * sizeof(int64_t);
+    const size_t s_ci = (size_t)(ub_nnz > 0 ? ub_nnz : 1) * sizeof(int64_t);
+    const size_t s_vo = (size_t)(ub_nnz + 1) * sizeof(int64_t);
+    const size_t s_fr = (size_t)(ub_nnz > 0 ? ub_nnz : 1) * sizeof(double);
+    const size_t s_da = (size_t)(ub_vals > 0 ? ub_vals : 1) * sizeof(double);
+    const size_t cap = (size_t)(A->n * A->n) * sizeof(double) + (size_t)(nb * nb) * 24 + 4096;
+    const int dst_slot = alias ? scratch_u_slot : out_slot;
+    unsigned char *buf = (unsigned char *)bcsr_scr_alloc(dst_slot, s_bo + s_bd + s_rp + s_ci + s_vo + s_fr + s_da, cap);
+    if (!buf) {
+        gdft_arena_free(mk);
+        return -2;
+    }
+    gdft_bcsr tmp;
+    size_t off = 0;
+    tmp.n = A->n;
+    tmp.nblk = nb;
+    tmp.blk_sz = A->blk_sz;
+    tmp.blk_off = (int64_t *)(buf + off); off += s_bo;
+    tmp.blk_dim = (int64_t *)(buf + off); off += s_bd;
+    tmp.row_ptr = (int64_t *)(buf + off); off += s_rp;
+    tmp.col_idx = (int64_t *)(buf + off); off += s_ci;
+    tmp.val_off = (int64_t *)(buf + off); off += s_vo;
+    tmp.frob = (double *)(buf + off); off += s_fr;
+    tmp.data = (double *)(buf + off);
+    memcpy(tmp.blk_off, A->blk_off, s_bo);
+    memcpy(tmp.blk_dim, A->blk_dim, s_bd);
+
+    int64_t w = 0, vo = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        tmp.row_ptr[bi] = w;
+        const int64_t rm = A->blk_dim[bi];
+        int64_t pa = A->row_ptr[bi], ea = A->row_ptr[bi + 1];
+        int64_t pb = B->row_ptr[bi], eb = B->row_ptr[bi + 1];
+        while (pa < ea || pb < eb) {
+            int64_t bj;
+            const double *sa = NULL, *sb = NULL;
+            if (pa < ea && (pb >= eb || A->col_idx[pa] < B->col_idx[pb])) {
+                bj = A->col_idx[pa];
+                sa = A->data + A->val_off[pa++];
+            } else if (pb < eb && (pa >= ea || B->col_idx[pb] < A->col_idx[pa])) {
+                bj = B->col_idx[pb];
+                sb = B->data + B->val_off[pb++];
+            } else {
+                bj = A->col_idx[pa];
+                sa = A->data + A->val_off[pa++];
+                sb = B->data + B->val_off[pb++];
+            }
+            const int64_t cnt = rm * A->blk_dim[bj];
+            double *dst = tmp.data + vo;
+            double s2 = 0.0;
+            if (sa && sb) {
+                for (int64_t k = 0; k < cnt; k++) {
+                    const double v = alpha * sa[k] + beta * sb[k];
+                    dst[k] = v;
+                    s2 += v * v;
+                }
+            } else if (sa) {
+                for (int64_t k = 0; k < cnt; k++) {
+                    const double v = alpha * sa[k];
+                    dst[k] = v;
+                    s2 += v * v;
+                }
+            } else {
+                for (int64_t k = 0; k < cnt; k++) {
+                    const double v = beta * sb[k];
+                    dst[k] = v;
+                    s2 += v * v;
+                }
+            }
+            const double fn = sqrt(s2);
+            if (fn >= tau_blk) {
+                tmp.col_idx[w] = bj;
+                tmp.frob[w] = fn;
+                tmp.val_off[w] = vo;
+                vo += cnt;
+                w++;
+            }
+        }
+    }
+    tmp.row_ptr[nb] = w;
+    tmp.val_off[w] = vo;
+    tmp.nnz_blk = w;
+    if (alias) {
+        const int rc = gdft_bcsr_save(&tmp, out_slot, C_out);
+        gdft_arena_free(mk);
+        return rc;
+    }
+    *C_out = tmp;
+    gdft_arena_free(mk);
+    return 0;
+}
+
+int gdft_bcsr_add_sym_slot(const gdft_bcsr *H0, const gdft_bcsr *A, double tau_blk, int out_slot, gdft_bcsr *F_out) {
+    if (!H0 || !A || !F_out)
+        return -1;
+    const int64_t nb = H0->nblk, bs = H0->blk_sz;
+    const gdft_mark mk = gdft_arena_mark();
+    unsigned char *mask = gdft_take_zeros((size_t)(nb * nb));
+    if (!mask) {
+        gdft_arena_free(mk);
+        return -2;
+    }
+    for (int64_t bi = 0; bi < nb; bi++) {
+        for (int64_t p = H0->row_ptr[bi]; p < H0->row_ptr[bi + 1]; p++)
+            mask[bi * nb + H0->col_idx[p]] = 1;
+        for (int64_t p = A->row_ptr[bi]; p < A->row_ptr[bi + 1]; p++) {
+            const int64_t bj = A->col_idx[p];
+            mask[bi * nb + bj] = 1;
+            mask[bj * nb + bi] = 1;
+        }
+    }
+    int64_t ub_nnz = 0, ub_vals = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        const int64_t rm = H0->blk_dim[bi];
+        for (int64_t bj = 0; bj < nb; bj++) {
+            if (mask[bi * nb + bj]) {
+                ub_nnz++;
+                ub_vals += rm * H0->blk_dim[bj];
+            }
+        }
+    }
+    const size_t s_bo = (size_t)(nb + 1) * sizeof(int64_t);
+    const size_t s_bd = (size_t)nb * sizeof(int64_t);
+    const size_t s_rp = (size_t)(nb + 1) * sizeof(int64_t);
+    const size_t s_ci = (size_t)(ub_nnz > 0 ? ub_nnz : 1) * sizeof(int64_t);
+    const size_t s_vo = (size_t)(ub_nnz + 1) * sizeof(int64_t);
+    const size_t s_fr = (size_t)(ub_nnz > 0 ? ub_nnz : 1) * sizeof(double);
+    const size_t s_da = (size_t)(ub_vals > 0 ? ub_vals : 1) * sizeof(double);
+    const size_t f_cap = (size_t)(H0->n * H0->n) * sizeof(double) + (size_t)(nb * nb) * 24 + 4096;
+    unsigned char *buf = (unsigned char *)bcsr_scr_alloc(out_slot, s_bo + s_bd + s_rp + s_ci + s_vo + s_fr + s_da, f_cap);
+    if (!buf) {
+        gdft_arena_free(mk);
+        return -2;
+    }
+    size_t off = 0;
+    F_out->n = H0->n;
+    F_out->nblk = nb;
+    F_out->blk_sz = bs;
+    F_out->blk_off = (int64_t *)(buf + off); off += s_bo;
+    F_out->blk_dim = (int64_t *)(buf + off); off += s_bd;
+    F_out->row_ptr = (int64_t *)(buf + off); off += s_rp;
+    F_out->col_idx = (int64_t *)(buf + off); off += s_ci;
+    F_out->val_off = (int64_t *)(buf + off); off += s_vo;
+    F_out->frob = (double *)(buf + off); off += s_fr;
+    F_out->data = (double *)(buf + off);
+    memcpy(F_out->blk_off, H0->blk_off, s_bo);
+    memcpy(F_out->blk_dim, H0->blk_dim, s_bd);
+
+    int64_t w = 0, vo = 0;
+    for (int64_t bi = 0; bi < nb; bi++) {
+        F_out->row_ptr[bi] = w;
+        const int64_t rm = H0->blk_dim[bi];
+        for (int64_t bj = 0; bj < nb; bj++) {
+            if (!mask[bi * nb + bj])
+                continue;
+            const int64_t cm = H0->blk_dim[bj];
+            const double *hb = gdft_bcsr_find_blk(H0, bi, bj);
+            const double *ab = gdft_bcsr_find_blk(A, bi, bj);
+            const double *atb = gdft_bcsr_find_blk(A, bj, bi);
+            double *dst = F_out->data + vo;
+            double s2 = 0.0;
+            for (int64_t r = 0; r < rm; r++) {
+                for (int64_t c = 0; c < cm; c++) {
+                    double v = hb ? hb[r * cm + c] : 0.0;
+                    if (ab) v += ab[r * cm + c];
+                    if (atb) v += atb[c * rm + r];
+                    dst[r * cm + c] = v;
+                    s2 += v * v;
+                }
+            }
+            const double fn = sqrt(s2);
+            if (fn >= tau_blk) {
+                F_out->col_idx[w] = bj;
+                F_out->frob[w] = fn;
+                F_out->val_off[w] = vo;
+                vo += rm * cm;
+                w++;
+            }
+        }
+    }
+    F_out->row_ptr[nb] = w;
+    F_out->val_off[w] = vo;
+    F_out->nnz_blk = w;
+    gdft_arena_free(mk);
+    return 0;
+}
+
+const double *gdft_bcsr_find_blk(const gdft_bcsr *A, int64_t bi, int64_t bj) {
+    int64_t lo = A->row_ptr[bi], hi = A->row_ptr[bi + 1] - 1;
+    while (lo <= hi) {
+        const int64_t mid = (lo + hi) >> 1;
+        const int64_t col = A->col_idx[mid];
+        if (col == bj)
+            return A->data + A->val_off[mid];
+        if (col < bj)
+            lo = mid + 1;
+        else
+            hi = mid - 1;
+    }
+    return NULL;
+}
+
+double gdft_bcsr_get(const gdft_bcsr *A, int64_t i, int64_t j) {
+    const int64_t bs = A->blk_sz;
+    const int64_t bi = i / bs, bj = j / bs;
+    const double *blk = gdft_bcsr_find_blk(A, bi, bj);
+    if (!blk)
+        return 0.0;
+    const int64_t cm = A->blk_dim[bj];
+    return blk[(i - bi * bs) * cm + (j - bj * bs)];
+}
+
+int gdft_bcsr_diag_prod(const gdft_bcsr *X, const gdft_bcsr *B, double scale, double *diag) {
+    if (!X || !B || !diag)
+        return -1;
+    for (int64_t bi = 0; bi < X->nblk; bi++) {
+        const int64_t r0 = X->blk_off[bi];
+        const int64_t rm = X->blk_dim[bi];
+        for (int64_t px = X->row_ptr[bi]; px < X->row_ptr[bi + 1]; px++) {
+            const int64_t bk = X->col_idx[px];
+            const double *bb = gdft_bcsr_find_blk(B, bk, bi);
+            if (!bb)
+                continue;
+            const int64_t km = X->blk_dim[bk];
+            const double *xb = X->data + X->val_off[px];
+            for (int64_t r = 0; r < rm; r++) {
+                double s = 0.0;
+                const double *xr = xb + r * km;
+                for (int64_t k = 0; k < km; k++)
+                    s += xr[k] * bb[k * rm + r];
+                diag[r0 + r] += scale * s;
+            }
+        }
+    }
+    return 0;
+}
+
+void gdft_bcsr_matvec(const gdft_bcsr *A, const double *x, double *y) {
+    memset(y, 0, (size_t)A->n * sizeof(double));
+    for (int64_t bi = 0; bi < A->nblk; bi++) {
+        const int64_t r0 = A->blk_off[bi], rm = A->blk_dim[bi];
+        for (int64_t p = A->row_ptr[bi]; p < A->row_ptr[bi + 1]; p++) {
+            const int64_t bj = A->col_idx[p];
+            const int64_t c0 = A->blk_off[bj], cm = A->blk_dim[bj];
+            const double *blk = A->data + A->val_off[p];
+            const double *xc = x + c0;
+            for (int64_t r = 0; r < rm; r++) {
+                double sum = 0.0;
+                const double *row = blk + r * cm;
+                for (int64_t c = 0; c < cm; c++)
+                    sum += row[c] * xc[c];
+                y[r0 + r] += sum;
+            }
+        }
+    }
+}
+
+void gdft_bcsr_spec_bounds(const gdft_blas *bl, const gdft_bcsr *A, int lanczos_k, double lanczos_tol,
+    double lanczos_pad, double *emin_out, double *emax_out) {
+    double gmin = 0.0, gmax = 1.0;
+    gdft_bcsr_gershgorin(A, &gmin, &gmax);
+    const int64_t n = A->n;
+    const int64_t k_req = (lanczos_k > 0) ? (int64_t)lanczos_k : GDFT_BCSR_DEF_LANCZOS_K;
+    const int64_t kmax = (n < k_req) ? n : k_req;
+    const double ltol = (lanczos_tol > 0.0) ? lanczos_tol : GDFT_BCSR_DEF_LANCZOS_TOL;
+    const double lpad = (lanczos_pad > 0.0) ? lanczos_pad : GDFT_BCSR_DEF_LANCZOS_PAD;
+    if (kmax < 2) {
+        *emin_out = gmin;
+        *emax_out = gmax;
+        return;
+    }
+    const gdft_mark mk = gdft_arena_mark();
+    double *v0 = gdft_take_zeros((size_t)n * sizeof(double));
+    double *v1 = gdft_take((size_t)n * sizeof(double));
+    double *w = gdft_take((size_t)n * sizeof(double));
+    double *T = gdft_take_zeros((size_t)(kmax * kmax) * sizeof(double));
+    double *evals = gdft_take((size_t)kmax * sizeof(double));
+    if (!v0 || !v1 || !w || !T || !evals) {
+        gdft_arena_free(mk);
+        *emin_out = gmin;
+        *emax_out = gmax;
+        return;
+    }
+    double nrm = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        v1[i] = sin(1.61803398875 * (double)(i + 1)) + 0.5 * cos(2.71828182846 * (double)(i + 1));
+        nrm += v1[i] * v1[i];
+    }
+    nrm = (nrm > 1e-30) ? (1.0 / sqrt(nrm)) : 1.0;
+    for (int64_t i = 0; i < n; i++)
+        v1[i] *= nrm;
+    double beta = 0.0;
+    int64_t k_act = 0;
+    for (int64_t k = 0; k < kmax; k++) {
+        gdft_bcsr_matvec(A, v1, w);
+        double alpha = 0.0;
+        for (int64_t i = 0; i < n; i++)
+            alpha += v1[i] * w[i];
+        T[k * kmax + k] = alpha;
+        if (k > 0) {
+            T[k * kmax + (k - 1)] = beta;
+            T[(k - 1) * kmax + k] = beta;
+        }
+        k_act = k + 1;
+        if (k + 1 == kmax)
+            break;
+        double b2 = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            const double wi = w[i] - alpha * v1[i] - beta * v0[i];
+            w[i] = wi;
+            b2 += wi * wi;
+        }
+        beta = sqrt(b2);
+        if (beta < ltol)
+            break;
+        const double inv_b = 1.0 / beta;
+        for (int64_t i = 0; i < n; i++) {
+            v0[i] = v1[i];
+            v1[i] = w[i] * inv_b;
+        }
+    }
+    if (k_act < kmax) {
+        for (int64_t i = 0; i < k_act; i++)
+            for (int64_t j = 0; j < k_act; j++)
+                T[i * k_act + j] = T[i * kmax + j];
+    }
+    if (gdft_eigh(bl, k_act, T, evals) == 0) {
+        const double span = (evals[k_act - 1] - evals[0]) > 1e-6 ? (evals[k_act - 1] - evals[0]) : 1.0;
+        const double pad = lpad * span + beta * 0.25;
+        double lo = evals[0] - pad;
+        double hi = evals[k_act - 1] + pad;
+        if (lo < gmin) lo = gmin;
+        if (hi > gmax) hi = gmax;
+        *emin_out = lo;
+        *emax_out = hi;
+    } else {
+        *emin_out = gmin;
+        *emax_out = gmax;
+    }
+    gdft_arena_free(mk);
+}
+
+int gdft_bcsr_sinvhalf_slot(const gdft_blas *bl, const gdft_bcsr *S, const gdft_bcsr_solv_cfg *cfg,
+    int slot_z, int slot_y, int slot_t, gdft_bcsr *Z_out) {
+    GDFT_SPAN_STAGE(sp_inv, "bcsr", "sinvhalf_slot");
+    if (!bl || !S || !Z_out || S->n <= 0)
+        return -1;
+    gdft_bcsr_solv_cfg dc;
+    if (!cfg) {
+        gdft_bcsr_solv_cfg_init(&dc);
+        cfg = &dc;
+    }
+    const double tau = cfg->tau_blk;
+    const double tol = cfg->ns_tol;
+    const int max_iter = cfg->ns_maxit;
+    double emin = 0.0, emax = 1.0;
+    gdft_bcsr_spec_bounds(bl, S, cfg->lanczos_k, cfg->lanczos_tol, cfg->lanczos_pad, &emin, &emax);
+    const double alpha = (emax > cfg->lanczos_tol) ? (cfg->ns_damp / emax) : 1.0;
+
+    gdft_bcsr Y, T, TY;
+    {
+        const gdft_mark mk = gdft_arena_mark();
+        gdft_bcsr I_mat, Z0, Y0;
+        if (gdft_bcsr_eye(S->n, S->blk_sz, 1.0, &I_mat) != 0
+            || gdft_bcsr_eye(S->n, S->blk_sz, sqrt(alpha), &Z0) != 0
+            || gdft_bcsr_axpy(alpha, S, 0.0, &I_mat, tau, &Y0) != 0
+            || gdft_bcsr_save(&Z0, slot_z, Z_out) != 0
+            || gdft_bcsr_save(&Y0, slot_y, &Y) != 0) {
+            gdft_arena_free(mk);
+            return -2;
+        }
+        gdft_arena_free(mk);
+    }
+
+    for (int it = 0; it < max_iter; it++) {
+        {
+            const gdft_mark mk = gdft_arena_mark();
+            double mx = 0.0;
+            for (int64_t bi = 0; bi < Y.nblk; bi++) {
+                const int64_t rm = Y.blk_dim[bi];
+                for (int64_t p = Y.row_ptr[bi]; p < Y.row_ptr[bi + 1]; p++) {
+                    const int64_t bj = Y.col_idx[p];
+                    const int64_t cm = Y.blk_dim[bj];
+                    const double *yb = Y.data + Y.val_off[p];
+                    for (int64_t r = 0; r < rm; r++) {
+                        for (int64_t c = 0; c < cm; c++) {
+                            const double v = fabs(yb[r * cm + c] - ((bi == bj && r == c) ? 1.0 : 0.0));
+                            if (v > mx) mx = v;
+                        }
+                    }
+                }
+            }
+            if (mx < tol) {
+                gdft_arena_free(mk);
+                return 0;
+            }
+            gdft_bcsr I_mat;
+            if (gdft_bcsr_eye(S->n, S->blk_sz, 1.0, &I_mat) != 0
+                || gdft_bcsr_axpy_slot(1.5, &I_mat, -0.5, &Y, tau, slot_t, cfg->slot_u, &T) != 0) {
+                gdft_arena_free(mk);
+                return -2;
+            }
+            gdft_arena_free(mk);
+        }
+        if (gdft_bcsr_gemm_slot(bl, Z_out, &T, NULL, 1.0, tau, 0, slot_z, cfg->slot_u, cfg->slot_panel, Z_out) != 0
+            || gdft_bcsr_gemm_slot(bl, &T, &T, NULL, 1.0, tau, 1, slot_t, cfg->slot_u, cfg->slot_panel, &TY) != 0
+            || gdft_bcsr_gemm_slot(bl, &Y, &TY, NULL, 1.0, tau, 0, slot_y, cfg->slot_u, cfg->slot_panel, &Y) != 0)
+            return -2;
+    }
+    return 0;
+}
+
+static double bcsr_max_diff(const gdft_bcsr *A, const gdft_bcsr *B) {
+    double mx = 0.0;
+    for (int64_t bi = 0; bi < A->nblk; bi++) {
+        const int64_t rm = A->blk_dim[bi];
+        int64_t pa = A->row_ptr[bi], ea = A->row_ptr[bi + 1];
+        int64_t pb = B->row_ptr[bi], eb = B->row_ptr[bi + 1];
+        while (pa < ea || pb < eb) {
+            if (pa < ea && (pb >= eb || A->col_idx[pa] < B->col_idx[pb])) {
+                const int64_t cnt = rm * A->blk_dim[A->col_idx[pa]];
+                const double *sa = A->data + A->val_off[pa++];
+                for (int64_t k = 0; k < cnt; k++) {
+                    const double v = fabs(sa[k]);
+                    if (v > mx) mx = v;
+                }
+            } else if (pb < eb && (pa >= ea || B->col_idx[pb] < A->col_idx[pa])) {
+                const int64_t cnt = rm * B->blk_dim[B->col_idx[pb]];
+                const double *sb = B->data + B->val_off[pb++];
+                for (int64_t k = 0; k < cnt; k++) {
+                    const double v = fabs(sb[k]);
+                    if (v > mx) mx = v;
+                }
+            } else {
+                const int64_t cnt = rm * A->blk_dim[A->col_idx[pa]];
+                const double *sa = A->data + A->val_off[pa++];
+                const double *sb = B->data + B->val_off[pb++];
+                for (int64_t k = 0; k < cnt; k++) {
+                    const double v = fabs(sa[k] - sb[k]);
+                    if (v > mx) mx = v;
+                }
+            }
+        }
+    }
+    return mx;
+}
+
+int gdft_bcsr_sp2_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr *F_orth, double tol,
+    const gdft_bcsr_solv_cfg *cfg, int slot_p, int slot_x2, gdft_bcsr *P_out) {
+    GDFT_SPAN_STAGE(sp_sp2, "bcsr", "sp2_slot");
+    if (!bl || !F_orth || !P_out || F_orth->n <= 0)
+        return -1;
+    gdft_bcsr_solv_cfg dc;
+    if (!cfg) {
+        gdft_bcsr_solv_cfg_init(&dc);
+        cfg = &dc;
+    }
+    const double tau = cfg->tau_blk;
+    const double use_tol = (tol > 0.0) ? tol : cfg->sp2_tol;
+    const int max_iter = cfg->sp2_maxit;
+    const int64_t n = F_orth->n;
+    if (nocc <= 0 || nocc >= n) {
+        const gdft_mark mk = gdft_arena_mark();
+        gdft_bcsr M;
+        if (gdft_bcsr_eye(n, F_orth->blk_sz, (nocc >= n) ? 1.0 : 0.0, &M) != 0
+            || gdft_bcsr_save(&M, slot_p, P_out) != 0) {
+            gdft_arena_free(mk);
+            return -2;
+        }
+        gdft_arena_free(mk);
+        return 0;
+    }
+
+    double emin = 0.0, emax = 1.0;
+    gdft_bcsr_spec_bounds(bl, F_orth, cfg->lanczos_k, cfg->lanczos_tol, cfg->lanczos_pad, &emin, &emax);
+    const double span = (emax - emin) > cfg->lanczos_tol ? (emax - emin) : 1.0;
+    {
+        const gdft_mark mk = gdft_arena_mark();
+        gdft_bcsr I_mat;
+        if (gdft_bcsr_eye(n, F_orth->blk_sz, 1.0, &I_mat) != 0
+            || gdft_bcsr_axpy_slot(emax / span, &I_mat, -1.0 / span, F_orth, tau, slot_p, cfg->slot_u, P_out) != 0) {
+            gdft_arena_free(mk);
+            return -2;
+        }
+        gdft_arena_free(mk);
+    }
+
+    const double target = (double)nocc;
+    double prev1_tr = -1e30, prev2_tr = -1e30;
+    for (int it = 0; it < max_iter; it++) {
+        gdft_bcsr X2;
+        if (gdft_bcsr_gemm_slot(bl, P_out, P_out, NULL, 1.0, tau, 1, slot_x2, cfg->slot_u, cfg->slot_panel, &X2) != 0)
+            return -2;
+        const double tr_x = gdft_bcsr_trace(P_out);
+        const double tr_x2 = gdft_bcsr_trace(&X2);
+        if (fabs(tr_x - tr_x2) < use_tol * (double)n && fabs(tr_x - target) < cfg->sp2_trace_tol * (double)n) {
+            if (bcsr_max_diff(P_out, &X2) < use_tol)
+                return 0;
+        }
+        if (it >= cfg->sp2_degen_iter
+            && (fabs(tr_x - prev2_tr) < cfg->sp2_degen_tol || it == max_iter - 1)
+            && fabs(tr_x2 - tr_x) > cfg->sp2_trace_tol) {
+            const double alpha = (target - tr_x) / (tr_x2 - tr_x);
+            const gdft_mark mk = gdft_arena_mark();
+            gdft_bcsr Xproj;
+            if (gdft_bcsr_axpy(1.0 - alpha, P_out, alpha, &X2, tau, &Xproj) != 0
+                || gdft_bcsr_save(&Xproj, slot_p, P_out) != 0) {
+                gdft_arena_free(mk);
+                return -2;
+            }
+            gdft_arena_free(mk);
+            return 0;
+        }
+        prev2_tr = prev1_tr;
+        prev1_tr = tr_x;
+        if (fabs(tr_x2 - target) < fabs(2.0 * tr_x - tr_x2 - target)) {
+            if (gdft_bcsr_save(&X2, slot_p, P_out) != 0)
+                return -2;
+        } else {
+            if (gdft_bcsr_axpy_slot(2.0, P_out, -1.0, &X2, tau, slot_p, cfg->slot_u, P_out) != 0)
+                return -2;
+        }
+    }
+    return 0;
+}
+
+int gdft_bcsr_fermi_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr *F_orth, double beta_ha,
+    const gdft_bcsr_solv_cfg *cfg, int slot_p, gdft_bcsr *P_out, int nthreads) {
+    GDFT_SPAN_STAGE(sp_fd, "bcsr", "fermi_slot");
+    if (!bl || !F_orth || !P_out || F_orth->n <= 0 || beta_ha <= 0.0)
+        return -1;
+    gdft_bcsr_solv_cfg dc;
+    if (!cfg) {
+        gdft_bcsr_solv_cfg_init(&dc);
+        cfg = &dc;
+    }
+    const double tau = cfg->tau_blk;
+    const int64_t n = F_orth->n;
+    double emin = 0.0, emax = 1.0;
+    gdft_bcsr_spec_bounds(bl, F_orth, cfg->lanczos_k, cfg->lanczos_tol, cfg->lanczos_pad, &emin, &emax);
+    const double hw = 0.5 * ((emax - emin) > cfg->lanczos_tol ? (emax - emin) : 1.0);
+    int m = 2;
+    double scale = beta_ha * 0.25;
+    while (scale * hw > cfg->fermi_hw_cut && m < cfg->fermi_max_depth) {
+        scale *= 0.5;
+        m++;
+    }
+    double lo = emin - 1.0, hi = emax + 1.0;
+    const double target = (double)nocc;
+    for (int bis = 0; bis < cfg->fermi_maxit; bis++) {
+        const double mu = 0.5 * (lo + hi);
+        {
+            const gdft_mark mk = gdft_arena_mark();
+            gdft_bcsr I_mat, X0;
+            if (gdft_bcsr_eye(n, F_orth->blk_sz, 1.0, &I_mat) != 0
+                || gdft_bcsr_axpy(0.5 + scale * mu, &I_mat, -scale, F_orth, tau, &X0) != 0
+                || gdft_bcsr_save(&X0, slot_p, P_out) != 0) {
+                gdft_arena_free(mk);
+                return -2;
+            }
+            gdft_arena_free(mk);
+        }
+        for (int k = 0; k < m; k++) {
+            const gdft_mark mk = gdft_arena_mark();
+            gdft_bcsr I_mat, X2, A, Y, AY, T, Yn, Xn;
+            if (gdft_bcsr_eye(n, F_orth->blk_sz, 1.0, &I_mat) != 0
+                || gdft_bcsr_gemm(bl, P_out, P_out, 1.0, tau, &X2, nthreads) != 0
+                || gdft_bcsr_axpy(1.0, &I_mat, -2.0, P_out, tau, &T) != 0
+                || gdft_bcsr_axpy(1.0, &T, 2.0, &X2, tau, &A) != 0
+                || gdft_bcsr_eye(n, F_orth->blk_sz, 1.0, &Y) != 0) {
+                gdft_arena_free(mk);
+                return -2;
+            }
+            for (int ns = 0; ns < cfg->fermi_ns_iter; ns++) {
+                if (gdft_bcsr_gemm(bl, &A, &Y, 1.0, tau, &AY, nthreads) != 0
+                    || gdft_bcsr_axpy(2.0, &I_mat, -1.0, &AY, tau, &T) != 0
+                    || gdft_bcsr_gemm(bl, &Y, &T, 1.0, tau, &Yn, nthreads) != 0) {
+                    gdft_arena_free(mk);
+                    return -2;
+                }
+                Y = Yn;
+            }
+            if (gdft_bcsr_gemm(bl, &X2, &Y, 1.0, tau, &Xn, nthreads) != 0
+                || gdft_bcsr_save(&Xn, slot_p, P_out) != 0) {
+                gdft_arena_free(mk);
+                return -2;
+            }
+            gdft_arena_free(mk);
+        }
+        const double tr = gdft_bcsr_trace(P_out);
+        if (fabs(tr - target) < cfg->fermi_tol)
+            break;
+        if (tr < target)
+            lo = mu;
+        else
+            hi = mu;
+    }
+    return 0;
 }

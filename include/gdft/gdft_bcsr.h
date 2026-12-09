@@ -62,6 +62,123 @@ int gdft_bcsr_sinvhalf(const gdft_blas *blas, const gdft_bcsr *S, double tau_blk
 int gdft_bcsr_sp2(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tau_blk, double tol,
     int max_iter, gdft_bcsr *P_out, int *iters_out, int nthreads);
 
+/** @brief Default block Frobenius pruning threshold for BCSR operations. */
+#define GDFT_BCSR_DEF_TAU 1e-11
+/** @brief Default Newton-Schulz inverse square root convergence tolerance. */
+#define GDFT_BCSR_DEF_NS_TOL 1e-10
+/** @brief Default maximum Newton-Schulz iterations. */
+#define GDFT_BCSR_DEF_NS_MAXIT 64
+/** @brief Default Newton-Schulz initial scaling numerator. */
+#define GDFT_BCSR_DEF_NS_DAMP 1.6
+/** @brief Default SP2 density-matrix purification idempotency tolerance. */
+#define GDFT_BCSR_DEF_SP2_TOL 1e-9
+/** @brief Default maximum SP2 purification iterations. */
+#define GDFT_BCSR_DEF_SP2_MAXIT 128
+/** @brief Default SP2 trace convergence tolerance per orbital. */
+#define GDFT_BCSR_DEF_SP2_TRACE_TOL 1e-12
+/** @brief Default SP2 iteration count before checking for degenerate Fermi-level cycles. */
+#define GDFT_BCSR_DEF_SP2_DEGEN_ITER 32
+/** @brief Default SP2 trace-difference tolerance for degenerate cycle detection. */
+#define GDFT_BCSR_DEF_SP2_DEGEN_TOL 1e-11
+/** @brief Default Lanczos subspace dimension for BCSR spectral bound estimation. */
+#define GDFT_BCSR_DEF_LANCZOS_K 16
+/** @brief Default Lanczos breakdown tolerance. */
+#define GDFT_BCSR_DEF_LANCZOS_TOL 1e-12
+/** @brief Default relative spectral padding fraction applied to Lanczos bounds. */
+#define GDFT_BCSR_DEF_LANCZOS_PAD 1e-1
+/** @brief Default Fermi-Dirac trace bisection tolerance. */
+#define GDFT_BCSR_DEF_FERMI_TOL 1e-10
+/** @brief Default maximum Fermi-Dirac chemical-potential bisection iterations. */
+#define GDFT_BCSR_DEF_FERMI_MAXIT 64
+/** @brief Default Newton-Schulz matrix-inversion iterations per Fermi recursion step. */
+#define GDFT_BCSR_DEF_FERMI_NS_ITER 8
+/** @brief Default maximum recursive expansion depth for Fermi-Dirac purification. */
+#define GDFT_BCSR_DEF_FERMI_MAX_DEPTH 32
+/** @brief Default half-width scaling cutoff controlling Fermi recursion depth. */
+#define GDFT_BCSR_DEF_FERMI_HW_CUT 0.25
+/** @brief Default minimum hash-table capacity for spatial neighbor grids. */
+#define GDFT_BCSR_DEF_HASH_CAP 64
+
+/** @brief Configuration parameters for scratch-backed BCSR iterative solvers. */
+typedef struct {
+    double tau_blk;       /**< Block Frobenius pruning threshold (default GDFT_BCSR_DEF_TAU). */
+    double ns_tol;        /**< Newton-Schulz convergence tolerance (default GDFT_BCSR_DEF_NS_TOL). */
+    int ns_maxit;         /**< Maximum Newton-Schulz iterations (default GDFT_BCSR_DEF_NS_MAXIT). */
+    double ns_damp;       /**< Newton-Schulz initial scaling numerator (default GDFT_BCSR_DEF_NS_DAMP). */
+    double sp2_tol;       /**< SP2 idempotency tolerance (default GDFT_BCSR_DEF_SP2_TOL). */
+    int sp2_maxit;        /**< Maximum SP2 iterations (default GDFT_BCSR_DEF_SP2_MAXIT). */
+    double sp2_trace_tol; /**< SP2 trace tolerance per orbital (default GDFT_BCSR_DEF_SP2_TRACE_TOL). */
+    int sp2_degen_iter;   /**< SP2 iteration threshold for degenerate cycle projection (default GDFT_BCSR_DEF_SP2_DEGEN_ITER). */
+    double sp2_degen_tol; /**< SP2 degenerate cycle trace tolerance (default GDFT_BCSR_DEF_SP2_DEGEN_TOL). */
+    int lanczos_k;        /**< Lanczos steps for spectral bounds (default GDFT_BCSR_DEF_LANCZOS_K). */
+    double lanczos_tol;   /**< Lanczos breakdown tolerance (default GDFT_BCSR_DEF_LANCZOS_TOL). */
+    double lanczos_pad;   /**< Relative spectral padding fraction (default GDFT_BCSR_DEF_LANCZOS_PAD). */
+    double fermi_tol;     /**< Fermi-Dirac trace bisection tolerance (default GDFT_BCSR_DEF_FERMI_TOL). */
+    int fermi_maxit;      /**< Maximum Fermi-Dirac bisection iterations (default GDFT_BCSR_DEF_FERMI_MAXIT). */
+    int fermi_ns_iter;    /**< Newton-Schulz inversion iterations per Fermi step (default GDFT_BCSR_DEF_FERMI_NS_ITER). */
+    int fermi_max_depth;  /**< Maximum Fermi-Dirac recursive depth (default GDFT_BCSR_DEF_FERMI_MAX_DEPTH). */
+    double fermi_hw_cut;  /**< Half-width scaling threshold for Fermi recursion (default GDFT_BCSR_DEF_FERMI_HW_CUT). */
+    int slot_u;           /**< Persistent scratch slot for temporary BCSR payload storage. */
+    int slot_panel;       /**< Persistent scratch slot for dense row accumulation panel. */
+} gdft_bcsr_solv_cfg;
+
+/** @brief Arena-backed 3D spatial hash grid for linear-scaling neighbor queries. */
+typedef struct {
+    int natm;        /**< Number of indexed points/atoms. */
+    int hmask;       /**< Bitmask equal to hash-table capacity minus one. */
+    double inv_cell; /**< Reciprocal cell edge length in inverse bohr. */
+    double ox;       /**< Grid origin x-coordinate in bohr. */
+    double oy;       /**< Grid origin y-coordinate in bohr. */
+    double oz;       /**< Grid origin z-coordinate in bohr. */
+    int *head;       /**< Hash bucket head indices, length hmask + 1. */
+    int *next;       /**< Linked-list next-atom indices, length natm. */
+    int *cxyz;       /**< Integer cell coordinates (cx, cy, cz) per atom, length 3 * natm. */
+} gdft_spatial_grid;
+
+/* Initialize `cfg` with standard default BCSR solver tolerances, iteration limits, and scratch slots. */
+void gdft_bcsr_solv_cfg_init(gdft_bcsr_solv_cfg *cfg);
+/* Hash 3D integer cell coordinates `(cx, cy, cz)` into a bucket index masked by `hmask`. */
+static inline uint32_t gdft_spatial_cell_hash(int cx, int cy, int cz, int hmask) {
+    uint32_t h = ((uint32_t)cx * 73856093u) ^ ((uint32_t)cy * 19349663u) ^ ((uint32_t)cz * 83492791u);
+    return h & (uint32_t)hmask;
+}
+/* Build an arena-backed 3D spatial hash grid for `natm` coordinates `xyz` with cutoff `r_cut` and minimum capacity `min_hash_cap`. */
+int gdft_spatial_grid_build(int natm, const double *xyz, double r_cut, int min_hash_cap, gdft_spatial_grid *grid);
+/* Compute a 3D Morton (Z-order) permutation `perm` of length `natm` for coordinates `xyz` to maximize BCSR block sparsity. */
+int gdft_morton_order(int natm, const double *xyz, int *perm);
+
+/* Pack BCSR matrix `src` into persistent thread-local scratch slot `slot` so arena temporaries can be reclaimed. */
+int gdft_bcsr_save(const gdft_bcsr *src, int slot, gdft_bcsr *dst);
+/* Compute C = alpha * A * diag(b_rscale) * B into persistent scratch slot `out_slot` (`b_rscale` optional; `sym_sq` mirrors upper triangle). */
+int gdft_bcsr_gemm_slot(const gdft_blas *blas, const gdft_bcsr *A, const gdft_bcsr *B, const double *b_rscale,
+    double alpha, double tau_blk, int sym_sq, int out_slot, int scratch_u_slot, int scratch_panel_slot,
+    gdft_bcsr *C_out);
+/* Compute C = alpha * A + beta * B into persistent scratch slot `out_slot` (aliasing `C_out` with `A` or `B` is supported). */
+int gdft_bcsr_axpy_slot(double alpha, const gdft_bcsr *A, double beta, const gdft_bcsr *B, double tau_blk,
+    int out_slot, int scratch_u_slot, gdft_bcsr *C_out);
+/* Compute F_out = H0 + A + A^T in BCSR format directly into persistent scratch slot `out_slot`. */
+int gdft_bcsr_add_sym_slot(const gdft_bcsr *H0, const gdft_bcsr *A, double tau_blk, int out_slot, gdft_bcsr *F_out);
+/* Return a pointer to block `(bi, bj)` payload inside BCSR matrix `A`, or NULL if absent. */
+const double *gdft_bcsr_find_blk(const gdft_bcsr *A, int64_t bi, int64_t bj);
+/* Return scalar entry `A[i, j]` from BCSR matrix `A` (0.0 if absent). */
+double gdft_bcsr_get(const gdft_bcsr *A, int64_t i, int64_t j);
+/* Accumulate `diag[i] += scale * sum_k X[i, k] * B[k, i]` for BCSR matrices `X` and `B` with zero allocation. */
+int gdft_bcsr_diag_prod(const gdft_bcsr *X, const gdft_bcsr *B, double scale, double *diag);
+/* Compute sparse BCSR matrix-vector product `y = A * x`. */
+void gdft_bcsr_matvec(const gdft_bcsr *A, const double *x, double *y);
+/* Estimate spectral bounds `[emin_out, emax_out]` of symmetric BCSR matrix `A` via `lanczos_k`-step Lanczos clamped inside Gershgorin bounds. */
+void gdft_bcsr_spec_bounds(const gdft_blas *blas, const gdft_bcsr *A, int lanczos_k, double lanczos_tol,
+    double lanczos_pad, double *emin_out, double *emax_out);
+/* Compute inverse square root `Z_out = S^{-1/2}` via arena-reclaiming Newton-Schulz iteration in scratch slots `slot_z`, `slot_y`, `slot_t`. */
+int gdft_bcsr_sinvhalf_slot(const gdft_blas *blas, const gdft_bcsr *S, const gdft_bcsr_solv_cfg *cfg,
+    int slot_z, int slot_y, int slot_t, gdft_bcsr *Z_out);
+/* Compute orthonormal-basis density matrix `P_out` for `nocc` orbitals via arena-reclaiming SP2 purification with degeneracy projection. */
+int gdft_bcsr_sp2_slot(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tol,
+    const gdft_bcsr_solv_cfg *cfg, int slot_p, int slot_x2, gdft_bcsr *P_out);
+/* Compute finite-temperature Fermi-Dirac density matrix `P_out` at inverse temperature `beta_ha` (Ha^-1) via recursive BCSR expansion. */
+int gdft_bcsr_fermi_slot(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double beta_ha,
+    const gdft_bcsr_solv_cfg *cfg, int slot_p, gdft_bcsr *P_out, int nthreads);
+
 
 /* Transpose-free TBLIS-style strided tensor contraction and randomized SVD. */
 int gdft_tensor_contract(int ndim_m, const int64_t *dims_m, const int64_t *str_am, const int64_t *str_cm,
