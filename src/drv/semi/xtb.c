@@ -1425,7 +1425,7 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
     int *perm = gdft_take((size_t)natm * sizeof(int));
     int *z_ord = gdft_take((size_t)natm * sizeof(int));
     double *xyz_ord = gdft_take((size_t)(3 * natm) * sizeof(double));
-    if (!perm || !z_ord || !xyz_ord || gdft_rcb_order(natm, xyz, perm) != 0) {
+    if (!perm || !z_ord || !xyz_ord || gdft_morton_order(natm, xyz, perm) != 0) {
         gdft_arena_free(mk);
         return -2;
     }
