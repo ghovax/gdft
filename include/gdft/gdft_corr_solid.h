@@ -6,6 +6,7 @@
  * (Hartree and Hartree^-1).
  */
 #pragma once
+#include "../gdft_drv.h"
 #include "gdft_blas.h"
 #include <stdint.h>
 
@@ -258,6 +259,28 @@ int gdft_dftu_lr_invert(const gdft_blas *blas, int64_t n_site, const double *chi
  * @return 0 on success, or negative error code on failure.
  */
 int gdft_dftu_lr_hubbard(const gdft_blas *blas, int64_t n_site, const double *h0, const double *u_in, int64_t n_occ,
+    const gdft_corr_solid_cfg *cfg, double *chi0, double *chi, double *u_mat, double *u_site);
+
+/**
+ * @brief Compute linear-response Hubbard U via analytic CPKS/CPHF on a molecular or periodic @c gdft_job.
+ *
+ * Constructs the unified system (single molecule for @c n_tv == 0 or nearest-image periodic supercell
+ * for @c n_tv in 1..3), solves the ground-state SCF, projects Lowdin site operators onto the occupied-virtual
+ * orbital space, evaluates the bare (@p chi0) and self-consistent CPKS/CPHF (@p chi) occupation-response
+ * matrices, and inverts them into the interaction matrix @p u_mat and on-site values @p u_site.
+ *
+ * @param job       Molecular or periodic calculation descriptor (@c n_tv in 0..3).
+ * @param n_site    Number of correlated sites.
+ * @param ao_starts Inclusive unit-cell AO start indices of length @p n_site.
+ * @param ao_stops  Exclusive unit-cell AO stop indices of length @p n_site.
+ * @param cfg       Configuration struct (if NULL, uses standard defaults).
+ * @param chi0      Output bare occupation-response matrix (@p n_site, @p n_site) (e/Hartree).
+ * @param chi       Output self-consistent occupation-response matrix (@p n_site, @p n_site) (e/Hartree).
+ * @param u_mat     Output full Hubbard interaction matrix (@p n_site, @p n_site) (Hartree).
+ * @param u_site    Output diagonal site Hubbard U values (@p n_site,) (Hartree).
+ * @return 0 on success, or negative error code on invalid arguments or solver failure.
+ */
+int gdft_dftu_lr_job(const gdft_job *job, int64_t n_site, const int64_t *ao_starts, const int64_t *ao_stops,
     const gdft_corr_solid_cfg *cfg, double *chi0, double *chi, double *u_mat, double *u_site);
 
 /**

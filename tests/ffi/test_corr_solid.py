@@ -136,6 +136,24 @@ def t_lr_u_dft_pbc() -> None:
     assert np.isfinite(res_mol["u_site"][0])
     assert res_mol["u_site"][0] > 0.0
 
+    # Periodic 1D chain: lattice images must actively screen U relative to the isolated unit cell.
+    mol_h2 = gdft.Mole(
+        atom=[("H", (0.0, 0.0, 0.0)), ("H", (1.6, 0.0, 0.0))],
+        basis="sto-3g",
+        unit="Bohr",
+    ).build()
+    res_h2_mol = cs.lr_dft(gdft.dft.RKS(mol_h2, xc="pbe"), sites=[0], cfg=cfg)
+    cell_h2 = pbc_gto.Cell(
+        atom=[("H", (0.0, 0.0, 0.0)), ("H", (1.6, 0.0, 0.0))],
+        a=[[4.0, 0.0, 0.0]],
+        basis="sto-3g",
+        unit="Bohr",
+    ).build()
+    res_h2_pbc = cs.lr_dft(pbc_dft.RKS(cell_h2, xc="pbe"), sites=[0], cfg=cfg)
+    assert np.isfinite(res_h2_pbc["u_site"][0])
+    assert res_h2_pbc["u_site"][0] > 0.0
+    assert abs(res_h2_pbc["u_site"][0] - res_h2_mol["u_site"][0]) > 1e-3
+
     cell = pbc_gto.Cell(
         atom="O 0 0 0; H 0 0.757 0.586; H 0 -0.757 0.586",
         a=[[4.5, 0.0, 0.0], [0.0, 4.5, 0.0], [0.0, 0.0, 4.5]],
@@ -146,6 +164,7 @@ def t_lr_u_dft_pbc() -> None:
     res_pbc = cs.lr_dft(kmf, sites=[0], cfg=cfg)
     assert np.isfinite(res_pbc["u_site"][0])
     assert res_pbc["u_site"][0] > 0.0
+    assert abs(res_pbc["u_site"][0] - res_mol["u_site"][0]) > 1e-5
 
 
 def t_dmet_kspace_bath() -> None:

@@ -10,8 +10,9 @@ from typing import Any
 import numpy as np
 
 from .. import _ffi as ffi
-from .._bridge import require_lib_gdft
+from .._bridge import require_lib_g16, require_lib_gdft
 from .._intor import get_blas_ptr
+from ..ad import _c_job_mf
 from ..errors import GDFTError, GDFTValidationError
 from ..gto import Mole
 
@@ -464,138 +465,108 @@ def lowdin_projectors(ovlp: np.ndarray, ao_slices: Sequence[tuple[int, int]]) ->
     return [np.ascontiguousarray(s_half[:, int(a) : int(b)], dtype=np.float64) for a, b in ao_slices]
 
 
+_LR_JOB_FN: Any = None
+
+
+def _get_lr_job_fn() -> Any:
+    global _LR_JOB_FN
+    if _LR_JOB_FN is None:
+        lib = require_lib_gdft()
+        fn = lib.gdft_dftu_lr_job
+        fn.restype = ctypes.c_int
+        fn.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            ctypes.c_int64,
+            ctypes.POINTER(ctypes.c_int64),
+            ctypes.POINTER(ctypes.c_int64),
+            ctypes.POINTER(ffi.gdft_corr_solid_cfg),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        _LR_JOB_FN = fn
+    return _LR_JOB_FN
+
+
 def lr_dft(
     mf: Any, sites: Sequence[int] | Sequence[tuple[int, int]], *, cfg: CorrSolidConfig | None = None
 ) -> dict[str, np.ndarray]:
     """Compute Cococcioni-de Gironcoli linear-response Hubbard U on a ``gdft.dft`` or ``gdft.pbc.dft`` object.
 
-    Applies symmetric ``+/- alpha`` Lowdin-projected perturbations to each correlated site,
-    evaluates bare (fixed-potential) and self-consistent occupation responses, and inverts
-    ``(chi0, chi)`` via C11 ``gdft_dftu_lr_invert``.
+    Executes the unified compiled C11 ``gdft_dftu_lr_job`` driver (analytic CPKS/CPHF linear
+    response on the exact molecular or periodic supercell Hamiltonian, preserving lattice vectors,
+    spin polarization, and Cartesian/spherical basis conventions) and inverts ``(chi0, chi)`` via
+    ``gdft_dftu_lr_invert``.
 
     Args:
-        mf: Converged or unrun ``gdft.dft`` / ``gdft.pbc.dft`` mean-field object.
+        mf: Converged or unrun ``gdft.dft`` / ``gdft.scf`` / ``gdft.pbc.dft`` / ``gdft.pbc.scf`` object.
         sites: Sequence of atom indices or explicit ``(ao_start, ao_stop)`` AO index slices.
-        cfg: Optional ``CorrSolidConfig`` instance (uses ``lr_alpha`` and ``eig_cut``).
+        cfg: Optional ``CorrSolidConfig`` instance (uses ``scf_tol``, ``eig_cut``, and ``nthreads``).
 
     Returns:
         Dictionary with keys ``chi0``, ``chi``, ``u_mat``, and ``u_site`` (Hartree).
     """
     c = _resolve_cfg(cfg)
-    if getattr(mf, "mo_coeff", None) is None:
-        mf.kernel()
     mol = getattr(mf, "cell", getattr(mf, "mol", None))
     if mol is None:
         raise GDFTValidationError("mf must carry a mol or cell attribute", code=ffi.GDFT_ERR_PARAM, field="mf")
+    mol._ensure_built()
 
-    slices: list[tuple[int, int]] = []
+    starts_list: list[int] = []
+    stops_list: list[int] = []
     ao_by_atom = mol.aoslice_by_atom()
     for s in sites:
         if isinstance(s, (int, np.integer)):
             row = ao_by_atom[int(s)]
-            slices.append((int(row[2]), int(row[3])))
+            starts_list.append(int(row[2]))
+            stops_list.append(int(row[3]))
         else:
-            slices.append((int(s[0]), int(s[1])))
+            starts_list.append(int(s[0]))
+            stops_list.append(int(s[1]))
+    n_site = len(starts_list)
+    if n_site <= 0:
+        raise GDFTValidationError("sites must be non-empty", code=ffi.GDFT_ERR_PARAM, field="sites")
 
-    ovlp = np.asarray(mf.get_ovlp(), dtype=np.float64)
-    projs = lowdin_projectors(ovlp, slices)
-    n_site = len(projs)
+    ao_starts = np.ascontiguousarray(starts_list, dtype=np.int64)
+    ao_stops = np.ascontiguousarray(stops_list, dtype=np.int64)
+    chi0 = np.empty((n_site, n_site), dtype=np.float64)
+    chi = np.empty((n_site, n_site), dtype=np.float64)
+    u_mat = np.empty((n_site, n_site), dtype=np.float64)
+    u_site = np.empty(n_site, dtype=np.float64)
+    c_cfg = c.to_c()
 
-    veff_mf = mf
-    veff_mol = mol
-    mo_c = np.asarray(mf.mo_coeff, dtype=np.float64) if getattr(mf, "mo_coeff", None) is not None else np.empty((0, 0))
-    if hasattr(mol, "lattice_vectors") or mo_c.size == 0:
-        from ..dft import RKS as _MolRKS
-        from ..dft import UKS as _MolUKS
-        from ..scf import RHF as _MolRHF
-        from ..scf import UHF as _MolUHF
-
-        unit_mol = Mole(
-            atom=[(mol.atom_symbol(i), tuple(mol.atom_coord(i, unit="Bohr"))) for i in range(mol.natm)],
-            basis=mol.basis,
-            charge=mol.charge,
-            spin=mol.spin,
-            unit="Bohr",
-        ).build()
-        is_u_cls = "U" in type(mf).__name__
-        xc_name = getattr(mf, "xc", None)
-        if xc_name is not None:
-            veff_mf = _MolUKS(unit_mol, xc=xc_name) if is_u_cls else _MolRKS(unit_mol, xc=xc_name)
-        else:
-            veff_mf = _MolUHF(unit_mol) if is_u_cls else _MolRHF(unit_mol)
-        veff_mf.kernel()
-        veff_mol = unit_mol
-        mo_c = np.asarray(veff_mf.mo_coeff, dtype=np.float64)
-
-    dm0 = np.asarray(veff_mf.make_rdm1(), dtype=np.float64)
-    is_uhf = dm0.ndim == 3
-    mo_e = np.asarray(veff_mf.mo_energy, dtype=np.float64)
-    if is_uhf:
-        fock0 = np.stack(
-            [(ovlp @ mo_c[s]) @ (mo_e[s][:, None] * (mo_c[s].T @ ovlp)) for s in range(2)],
-            axis=0,
+    lib_g16 = require_lib_g16()
+    job, _inp, func, _buf = _c_job_mf(mf, nthreads=max(1, int(c.nthreads)))
+    try:
+        if hasattr(mol, "lattice_vectors"):
+            a_bohr = np.asarray(mol.lattice_vectors(), dtype=np.float64)
+            job.n_tv = int(a_bohr.shape[0])
+            for d in range(job.n_tv):
+                for k in range(3):
+                    job.tv[3 * d + k] = float(a_bohr[d, k])
+            job.pbc_nk = int(getattr(mol, "pbc_nk", 1))
+        if getattr(mol, "cart", False):
+            job.cart = 1
+        if "U" in type(mf).__name__ or int(getattr(mol, "spin", 0)) != 0:
+            job.uhf = 1
+        fn = _get_lr_job_fn()
+        rc = fn(
+            ctypes.byref(job),
+            ctypes.c_int64(n_site),
+            ao_starts.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            ao_stops.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+            ctypes.byref(c_cfg),
+            chi0.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            chi.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            u_mat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            u_site.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         )
-    else:
-        fock0 = (ovlp @ mo_c) @ (mo_e[:, None] * (mo_c.T @ ovlp))
+        if rc != 0:
+            raise GDFTError(f"gdft_dftu_lr_job failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+    finally:
+        lib_g16.g16_func_close(func)
 
-    veff0 = np.asarray(veff_mf.get_veff(veff_mol, dm0), dtype=np.float64)
-    h_eff0 = fock0 - veff0
-
-    w_s, v_s = np.linalg.eigh(0.5 * (ovlp + ovlp.T))
-    x_mat = (v_s * (1.0 / np.sqrt(np.clip(w_s, c.eig_cut, None)))) @ v_s.T
-
-    def _site_occ(dm: np.ndarray) -> np.ndarray:
-        dm_tot = dm[0] + dm[1] if dm.ndim == 3 else dm
-        return np.array([float(np.trace(dftu_project(p, dm_tot))) for p in projs], dtype=np.float64)
-
-    def _solve_fixed_fock(fock: np.ndarray) -> np.ndarray:
-        if is_uhf:
-            na, nb = mol.nelec
-            dms = []
-            for s_idx, n_o in enumerate((int(na), int(nb))):
-                fo = x_mat.T @ fock[s_idx] @ x_mat
-                _, c_o = np.linalg.eigh(0.5 * (fo + fo.T))
-                c_occ = x_mat @ c_o[:, :n_o]
-                dms.append(c_occ @ c_occ.T)
-            return np.stack(dms, axis=0)
-        n_o = int(mol.nelectron) // 2
-        fo = x_mat.T @ fock @ x_mat
-        _, c_o = np.linalg.eigh(0.5 * (fo + fo.T))
-        c_occ = x_mat @ c_o[:, :n_o]
-        return 2.0 * (c_occ @ c_occ.T)
-
-    def _solve_scf_perturbed(h_pert: np.ndarray) -> np.ndarray:
-        dm_cur = dm0.copy()
-        for _ in range(c.max_iter):
-            veff = np.asarray(veff_mf.get_veff(veff_mol, dm_cur), dtype=np.float64)
-            f_cur = h_pert + veff
-            dm_new = _solve_fixed_fock(f_cur)
-            if float(np.max(np.abs(dm_new - dm_cur))) < c.scf_tol:
-                return dm_new
-            dm_cur = (1.0 - c.mix) * dm_cur + c.mix * dm_new
-        return dm_cur
-
-    da = float(c.lr_alpha)
-    chi0 = np.zeros((n_site, n_site), dtype=np.float64)
-    chi = np.zeros((n_site, n_site), dtype=np.float64)
-    for j, pj in enumerate(projs):
-        wj = pj @ pj.T
-        if is_uhf:
-            fp = np.stack([fock0[0] + da * wj, fock0[1] + da * wj], axis=0)
-            fm = np.stack([fock0[0] - da * wj, fock0[1] - da * wj], axis=0)
-            hp = np.stack([h_eff0[0] + da * wj, h_eff0[1] + da * wj], axis=0)
-            hm = np.stack([h_eff0[0] - da * wj, h_eff0[1] - da * wj], axis=0)
-        else:
-            fp = fock0 + da * wj
-            fm = fock0 - da * wj
-            hp = h_eff0 + da * wj
-            hm = h_eff0 - da * wj
-        chi0[:, j] = (_site_occ(_solve_fixed_fock(fp)) - _site_occ(_solve_fixed_fock(fm))) / (2.0 * da)
-        dm_p = _solve_scf_perturbed(hp)
-        dm_m = _solve_scf_perturbed(hm)
-        chi[:, j] = (_site_occ(dm_p) - _site_occ(dm_m)) / (2.0 * da)
-
-    u_mat, u_site = lr_invert(chi0, chi, cfg=c)
     return {"chi0": chi0, "chi": chi, "u_mat": u_mat, "u_site": u_site}
 
 

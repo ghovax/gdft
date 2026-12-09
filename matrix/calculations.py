@@ -6306,14 +6306,14 @@ def calc_pbc_dftu_lr(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     )
     occ0 = cs.dftu_project(p0, dm_spin)
     e_dud, _ = cs.dftu_dudarev(occ0, u_val)
-    e_lie, e_dc, _ = cs.dftu_liechtenstein(occ0, u_val, 0.1 * u_val)
+    e_lie, _, _ = cs.dftu_liechtenstein(occ0, u_val, 0.1 * u_val)
     e_v, _ = cs.dftuv_intersite(p0.T @ dm_spin @ p1, 0.05)
     conv = bool(
         mf.converged
         and np.isfinite(u_val)
         and u_val > 0.0
         and np.isfinite(e_dud)
-        and np.isfinite(e_lie - e_dc)
+        and np.isfinite(e_lie)
         and np.isfinite(e_v)
     )
     return {
@@ -6321,7 +6321,7 @@ def calc_pbc_dftu_lr(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "converged": conv,
         "u_site_ha": u_val,
         "e_dudarev_ha": float(e_dud),
-        "e_liechtenstein_ha": float(e_lie - e_dc),
+        "e_liechtenstein_ha": float(e_lie),
         "e_intersite_ha": float(e_v),
     }
 

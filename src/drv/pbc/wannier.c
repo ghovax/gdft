@@ -1857,10 +1857,10 @@ static void wann_build_skb(int nr, int n, const double *rvecs, const double *ao_
     }
 }
 
-/* Evaluate exact real-space electronic dipole along non-periodic vacuum axes (nk[ax] == 1). */
+/* Evaluate exact real-space electronic dipole along non-periodic vacuum lattice axes (nk[ax] == 1). */
 static void wann_pbc_vac_dipole(int nr, int n, int nocc, int nk_tot, const int nk[3],
-    const double *rvecs, const double *r_R, const double *k_cart_all, const double *u_occ,
-    gdft_wann_pol_res *pol_out) {
+    const double a_lat[9], const double b_lat[9], const double *rvecs, const double *r_R,
+    const double *k_cart_all, const double *u_occ, gdft_wann_pol_res *pol_out) {
     int has_vac = 0;
     for (int ax = 0; ax < 3; ax++)
         if (nk[ax] == 1)
@@ -1876,10 +1876,8 @@ static void wann_pbc_vac_dipole(int nr, int n, int nocc, int nk_tot, const int n
         for (int m = 0; m < nr; m++) {
             const double ph = dot3(kc, rvecs + 3 * m);
             const double cp = cos(ph), sp = sin(ph);
-            for (int ax = 0; ax < 3; ax++) {
-                if (nk[ax] > 1)
-                    continue;
-                const double *rm = r_R + ((size_t)ax * (size_t)nr + (size_t)m) * nn;
+            for (int c = 0; c < 3; c++) {
+                const double *rm = r_R + ((size_t)c * (size_t)nr + (size_t)m) * nn;
                 for (int i = 0; i < n; i++) {
                     for (int j = 0; j < n; j++) {
                         const double rij = rm[i * n + j];
@@ -1892,17 +1890,35 @@ static void wann_pbc_vac_dipole(int nr, int n, int nocc, int nk_tot, const int n
                             dr += uir * ujr - uii * uji;
                             di += uir * uji + uii * ujr;
                         }
-                        dip_el[ax] += 2.0 * rij * (dr * cp - di * sp);
+                        dip_el[c] += 2.0 * rij * (dr * cp - di * sp);
                     }
                 }
             }
         }
     }
+    const double inv_norm = -1.0 / ((double)nk_tot * pol_out->volume);
+    const double p_vac[3] = { dip_el[0] * inv_norm, dip_el[1] * inv_norm, dip_el[2] * inv_norm };
     for (int ax = 0; ax < 3; ax++) {
         if (nk[ax] == 1) {
-            pol_out->pol_el[ax] = -dip_el[ax] / ((double)nk_tot * pol_out->volume);
-            pol_out->pol_tot[ax] = pol_out->pol_el[ax] + pol_out->pol_ion[ax];
+            const double s_ax = dot3(p_vac, b_lat + 3 * ax) / _WANN_TWO_PI;
+            for (int c = 0; c < 3; c++)
+                pol_out->pol_el[c] += s_ax * a_lat[3 * ax + c];
         }
+    }
+    const double ptot[3] = {
+        pol_out->pol_el[0] + pol_out->pol_ion[0],
+        pol_out->pol_el[1] + pol_out->pol_ion[1],
+        pol_out->pol_el[2] + pol_out->pol_ion[2]
+    };
+    double frac[3] = { 0.0, 0.0, 0.0 };
+    for (int ax = 0; ax < 3; ax++) {
+        const double q = dot3(ptot, b_lat + 3 * ax) * (pol_out->volume / (2.0 * _WANN_TWO_PI));
+        frac[ax] = (nk[ax] > 1) ? (q - round(q)) : q;
+    }
+    for (int c = 0; c < 3; c++) {
+        pol_out->pol_tot[c] = 0.0;
+        for (int ax = 0; ax < 3; ax++)
+            pol_out->pol_tot[c] += frac[ax] * pol_out->pol_quant[3 * ax + c];
     }
 }
 
@@ -2167,7 +2183,7 @@ int gdft_wann_pbc_bloch(const gdft_job *job, const int nk[3], int nb,
         }
         gdft_wann_berry_pol(a_lat, nk, n, nocc, u_occ, s_step, NULL, GDFT_WANN_GAUGE_LATTICE,
             2.0, natm, z_ion, job->xyz, pol_out);
-        wann_pbc_vac_dipole(nr, n, nocc, nk_tot, nk, rvecs, r_R, k_cart_all, u_occ, pol_out);
+        wann_pbc_vac_dipole(nr, n, nocc, nk_tot, nk, a_lat, b_lat, rvecs, r_R, k_cart_all, u_occ, pol_out);
     }
 
     gdft_arena_free(mk);

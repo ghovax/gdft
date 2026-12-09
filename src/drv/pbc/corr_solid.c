@@ -1,5 +1,6 @@
 /* Native C11 float64 DFT+U/DFT+U+V, linear-response U, periodic DMET, and DMFT ED engine. */
 #include "gdft/gdft_corr_solid.h"
+#include "../priv.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_linalg.h"
 #include "gdft/gdft_trc.h"
@@ -645,6 +646,252 @@ int gdft_dftu_lr_hubbard(const gdft_blas *blas, int64_t n_site, const double *h0
     return rc;
 }
 
+static int cs_lr_rgrid(const gdft_job *job, double *rvecs) {
+    const int n_tv = job->n_tv;
+    const int lim[3] = {
+        (n_tv >= 1) ? 1 : 0,
+        (n_tv >= 2) ? 1 : 0,
+        (n_tv >= 3) ? 1 : 0
+    };
+    int nr = 0;
+    rvecs[0] = 0.0;
+    rvecs[1] = 0.0;
+    rvecs[2] = 0.0;
+    nr++;
+    for (int i0 = -lim[0]; i0 <= lim[0]; i0++) {
+        for (int i1 = -lim[1]; i1 <= lim[1]; i1++) {
+            for (int i2 = -lim[2]; i2 <= lim[2]; i2++) {
+                if (i0 == 0 && i1 == 0 && i2 == 0)
+                    continue;
+                for (int c = 0; c < 3; c++)
+                    rvecs[3 * nr + c] = i0 * job->tv[0 + c] + i1 * job->tv[3 + c] + i2 * job->tv[6 + c];
+                nr++;
+            }
+        }
+    }
+    return nr;
+}
+
+int gdft_dftu_lr_job(const gdft_job *job, int64_t n_site, const int64_t *ao_starts, const int64_t *ao_stops,
+    const gdft_corr_solid_cfg *cfg, double *chi0, double *chi, double *u_mat, double *u_site) {
+    GDFT_SPAN_STAGE(_sp, "corr_solid", "dftu_lr_job");
+    if (!job || job->natm < 1 || job->n_tv < 0 || job->n_tv > 3 || !job->bl || !job->ci || !job->ci->ovlp
+        || n_site <= 0 || !ao_starts || !ao_stops || !chi0 || !chi || !u_mat || !u_site)
+        return -1;
+
+    const gdft_corr_solid_cfg c = cs_resolve_cfg(cfg);
+    const gdft_mark mark = gdft_arena_mark();
+    double rvecs[27 * 3];
+    const int nr = cs_lr_rgrid(job, rvecs);
+    const int natm = job->natm;
+    int *z_sup = gdft_take((size_t)(nr * natm) * sizeof(int));
+    double *xyz_sup = gdft_take((size_t)(3 * nr * natm) * sizeof(double));
+    if (!z_sup || !xyz_sup) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int m = 0; m < nr; m++) {
+        for (int a = 0; a < natm; a++) {
+            z_sup[m * natm + a] = job->z[a];
+            for (int k = 0; k < 3; k++)
+                xyz_sup[3 * (m * natm + a) + k] = job->xyz[3 * a + k] + rvecs[3 * m + k];
+        }
+    }
+
+    gdft_job j_sup = *job;
+    j_sup.natm = nr * natm;
+    j_sup.z = z_sup;
+    j_sup.xyz = xyz_sup;
+    j_sup.charge = nr * job->charge;
+    j_sup.mult = (job->mult > 1) ? (1 + nr * (job->mult - 1)) : 1;
+    j_sup.n_tv = 0;
+    j_sup.nthreads = c.nthreads;
+    if (c.scf_tol > 0.0) {
+        if (j_sup.scf_err <= 0.0 || c.scf_tol < j_sup.scf_err)
+            j_sup.scf_err = c.scf_tol;
+        if (j_sup.cphf_conv <= 0.0 || c.scf_tol < j_sup.cphf_conv)
+            j_sup.cphf_conv = c.scf_tol;
+    }
+
+    gdft_mol msup;
+    memset(&msup, 0, sizeof(msup));
+    if (gdft_mol_init(&msup, &j_sup) != 0) {
+        gdft_arena_free(mark);
+        return -2;
+    }
+    const int64_t nsup = msup.nao;
+    const int64_t nao_uc = nsup / (int64_t)nr;
+    for (int64_t s = 0; s < n_site; s++) {
+        if (ao_starts[s] < 0 || ao_stops[s] <= ao_starts[s] || ao_stops[s] > nao_uc) {
+            gdft_mol_free(&msup);
+            gdft_arena_free(mark);
+            return -1;
+        }
+    }
+
+    gdft_grid grid;
+    memset(&grid, 0, sizeof(grid));
+    const int is_dft = (j_sup.func && j_sup.func->is_dft);
+    if (is_dft)
+        gdft_grid_init_job(&grid, &msup, &j_sup, j_sup.func->level > 0, c.nthreads);
+
+    gdft_wfn wfn;
+    memset(&wfn, 0, sizeof(wfn));
+    gdft_res sres;
+    memset(&sres, 0, sizeof(sres));
+    double mark_t = 0.0;
+    const int scf_rc = gdft_scf_run(&wfn, &j_sup, &msup, is_dft ? &grid : NULL, NULL, 0, &sres, &mark_t);
+    if (scf_rc != 0 || !wfn.C || !wfn.eps) {
+        gdft_wfn_free(&wfn, &j_sup);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&msup);
+        gdft_arena_free(mark);
+        return -3;
+    }
+
+    const gdft_blas *bl = j_sup.bl;
+    const gdft_cint *ci = j_sup.ci;
+    const int ns = msup.nspin;
+    const int64_t nmo = wfn.nmo;
+    const double wgt = (ns == 1) ? 2.0 : 1.0;
+    int64_t off[3] = { 0, 0, 0 };
+    for (int sp = 0; sp < ns; sp++) {
+        const int64_t no = msup.nel[sp];
+        const int64_t nv = nmo - no;
+        off[sp + 1] = off[sp] + no * nv;
+    }
+    const int64_t dim = off[ns];
+    if (dim <= 0) {
+        gdft_wfn_free(&wfn, &j_sup);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&msup);
+        gdft_arena_free(mark);
+        return -4;
+    }
+
+    /* Compute Lowdin S^{1/2} columns for the central unit cell (0 .. nao_uc - 1). */
+    double *s_half_uc = gdft_take((size_t)(nsup * nao_uc) * sizeof(double));
+    const gdft_mark smk = gdft_arena_mark();
+    double *s_sup = gdft_take_zeros((size_t)(nsup * nsup) * sizeof(double));
+    double *s_eval = gdft_take((size_t)nsup * sizeof(double));
+    double *s_evec = gdft_take((size_t)(nsup * nsup) * sizeof(double));
+    double *vs_uc = gdft_take((size_t)(nsup * nao_uc) * sizeof(double));
+    if (!s_half_uc || !s_sup || !s_eval || !s_evec || !vs_uc) {
+        gdft_arena_free(smk);
+        gdft_wfn_free(&wfn, &j_sup);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&msup);
+        gdft_arena_free(mark);
+        return -1;
+    }
+    const int64_t sh[2] = { 0, msup.nbas };
+    const int64_t work = gdft_query_work(ci->ovlp, 2, msup.atm, msup.natm, msup.bas, msup.nbas, msup.env);
+    gdft_int_mat(ci->ovlp, 0, work, s_sup, msup.ao_offs, sh, sh, 1, 1, nsup, nsup,
+        msup.atm, msup.natm, msup.bas, msup.nbas, msup.env, c.nthreads);
+    if (gdft_eigh_cols(bl, nsup, s_sup, s_eval, s_evec) != 0) {
+        gdft_arena_free(smk);
+        gdft_wfn_free(&wfn, &j_sup);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&msup);
+        gdft_arena_free(mark);
+        return -5;
+    }
+    for (int64_t k = 0; k < nsup; k++) {
+        const double sw = (s_eval[k] > 0.0) ? sqrt(s_eval[k]) : 0.0;
+        for (int64_t mu = 0; mu < nao_uc; mu++)
+            vs_uc[k * nao_uc + mu] = sw * s_evec[mu * nsup + k];
+    }
+    cs_dgemm(bl, NO_TRANS, NO_TRANS, nsup, nao_uc, nsup, 1.0, s_evec, nsup, vs_uc, nao_uc, 0.0, s_half_uc, nao_uc);
+    gdft_arena_free(smk);
+
+    /* Project site operators W_s = P_s P_s^T into occupied-virtual MO space. */
+    double *rhs = gdft_take_zeros((size_t)(n_site * dim) * sizeof(double));
+    double *rhs_w = gdft_take((size_t)(n_site * dim) * sizeof(double));
+    double *sol = gdft_take_zeros((size_t)(n_site * dim) * sizeof(double));
+    if (!rhs || !rhs_w || !sol) {
+        gdft_wfn_free(&wfn, &j_sup);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&msup);
+        gdft_arena_free(mark);
+        return -1;
+    }
+
+    for (int sp = 0; sp < ns; sp++) {
+        const int64_t no = msup.nel[sp];
+        const int64_t nv = nmo - no;
+        if (no <= 0 || nv <= 0)
+            continue;
+        const gdft_mark pm = gdft_arena_mark();
+        const double *c_sp = wfn.C + (size_t)sp * (size_t)(nsup * nmo);
+        const double *eps_sp = wfn.eps + (size_t)sp * (size_t)nmo;
+        double *c_occ = gdft_take((size_t)(nsup * no) * sizeof(double));
+        double *c_vir = gdft_take((size_t)(nsup * nv) * sizeof(double));
+        double *co_sh = gdft_take((size_t)(no * nao_uc) * sizeof(double));
+        double *cv_sh = gdft_take((size_t)(nv * nao_uc) * sizeof(double));
+        if (!c_occ || !c_vir || !co_sh || !cv_sh) {
+            gdft_arena_free(pm);
+            gdft_wfn_free(&wfn, &j_sup);
+            if (is_dft)
+                gdft_grid_free(&grid);
+            gdft_mol_free(&msup);
+            gdft_arena_free(mark);
+            return -1;
+        }
+        for (int64_t i = 0; i < nsup; i++) {
+            memcpy(c_occ + i * no, c_sp + i * nmo, (size_t)no * sizeof(double));
+            memcpy(c_vir + i * nv, c_sp + i * nmo + no, (size_t)nv * sizeof(double));
+        }
+        cs_dgemm(bl, TRANS, NO_TRANS, no, nao_uc, nsup, 1.0, c_occ, no, s_half_uc, nao_uc, 0.0, co_sh, nao_uc);
+        cs_dgemm(bl, TRANS, NO_TRANS, nv, nao_uc, nsup, 1.0, c_vir, nv, s_half_uc, nao_uc, 0.0, cv_sh, nao_uc);
+        for (int64_t s = 0; s < n_site; s++) {
+            const int64_t a0 = ao_starts[s];
+            const int64_t m_s = ao_stops[s] - a0;
+            double *dst = rhs + s * dim + off[sp];
+            cs_dgemm(bl, NO_TRANS, TRANS, no, nv, m_s, 1.0, co_sh + a0, nao_uc, cv_sh + a0, nao_uc, 0.0, dst, nv);
+            double *dst_w = rhs_w + s * dim + off[sp];
+            for (int64_t o = 0; o < no; o++) {
+                const double eo = eps_sp[o];
+                for (int64_t v = 0; v < nv; v++) {
+                    const double gap = eps_sp[no + v] - eo;
+                    dst_w[o * nv + v] = (fabs(gap) > c.eig_cut) ? (dst[o * nv + v] / gap) : 0.0;
+                }
+            }
+        }
+        gdft_arena_free(pm);
+    }
+
+    cs_dgemm(bl, NO_TRANS, TRANS, n_site, n_site, dim, -2.0 * wgt, rhs, dim, rhs_w, dim, 0.0, chi0, n_site);
+    if (gdft_cphf_zvec_batch(&wfn, &j_sup, &msup, is_dft ? &grid : NULL, n_site, rhs, sol) != 0) {
+        gdft_wfn_free(&wfn, &j_sup);
+        if (is_dft)
+            gdft_grid_free(&grid);
+        gdft_mol_free(&msup);
+        gdft_arena_free(mark);
+        return -6;
+    }
+    cs_dgemm(bl, NO_TRANS, TRANS, n_site, n_site, dim, -2.0 * wgt, rhs, dim, sol, dim, 0.0, chi, n_site);
+    for (int64_t i = 0; i < n_site; i++) {
+        for (int64_t j = i + 1; j < n_site; j++) {
+            const double sym = 0.5 * (chi[i * n_site + j] + chi[j * n_site + i]);
+            chi[i * n_site + j] = sym;
+            chi[j * n_site + i] = sym;
+        }
+    }
+
+    const int inv_rc = gdft_dftu_lr_invert(bl, n_site, chi0, chi, &c, u_mat, u_site);
+    gdft_wfn_free(&wfn, &j_sup);
+    if (is_dft)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&msup);
+    gdft_arena_free(mark);
+    return inv_rc;
+}
+
 /* Periodic / fragment DMET engine. */
 
 int gdft_dmet_bath(const gdft_blas *blas, int64_t n_orb, int64_t n_imp, const double *rdm1,
@@ -1187,9 +1434,12 @@ int gdft_dmft_aim_ed(const gdft_blas *blas, double eps_imp, double mu, double u_
             s->dim = s->da * s->db;
             s->evals = gdft_take((size_t)s->dim * sizeof(double));
             s->evecs = gdft_take((size_t)(s->dim * s->dim) * sizeof(double));
+            const gdft_mark hmark = gdft_arena_mark();
             double *ham = gdft_take((size_t)(s->dim * s->dim) * sizeof(double));
             cs_build_fci_sector(n_orb, 1, h1, u_val, dets[na], s->da, dets[nb], s->db, ham);
-            if (gdft_eigh_cols(blas, s->dim, ham, s->evals, s->evecs) != 0) {
+            const int eig_rc = gdft_eigh_cols(blas, s->dim, ham, s->evals, s->evecs);
+            gdft_arena_free(hmark);
+            if (eig_rc != 0) {
                 gdft_arena_free(mark);
                 return -1;
             }
