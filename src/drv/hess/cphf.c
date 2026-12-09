@@ -276,10 +276,8 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
      * For hybrids (J/K-dominated), only UltraFine/SuperFine (grid_lvl >= 3) provides enough
      * grid compression to amortize setup; for pure DFT (XC-dominated), Fine grid also qualifies
      * once max_batch is large enough. */
-    enum { C2F_K_ITER = 6, C2F_K_DC = 2, C2F_K_SETUP = 4, C2F_MIN_RHS_HYB = 9, C2F_MIN_RHS_PURE = 18 };
-    const int is_hyb = (job->func->hyb_x != 0.0 || job->func->hyb_lr != 0.0);
-    const int want_c2f = (job->grid_lvl >= 3 && max_batch >= C2F_MIN_RHS_HYB)
-        || (!is_hyb && job->grid_lvl != 1 && max_batch >= C2F_MIN_RHS_PURE);
+    enum { C2F_K_ITER = 12, C2F_K_DC = 2, C2F_K_SETUP = 4, C2F_MIN_RHS = 9 };
+    const int want_c2f = (job->grid_lvl != 1 && max_batch >= C2F_MIN_RHS);
     if (!status && want_c2f) {
         gdft_grid_init_lvl(&c->coarse_grid, m, 1, job->func->level > 0 ? 1 : 0, job->nthreads);
         const int64_t npc = c->coarse_grid.xc_grid.blks[c->coarse_grid.xc_grid.nblk];
@@ -327,11 +325,10 @@ static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, 
         gdft_arena_free(am);
         return -1;
     }
-    const int par_m = (nth > 1 && nfit > 1);
-    const int sv = (par_m && bl->get_threads) ? bl->get_threads() : 0;
-    if (par_m && bl->set_threads)
+    const int sv = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads)
         bl->set_threads(1);
-#pragma omp parallel num_threads(nth) if (par_m)
+#pragma omp parallel num_threads(nth)
     {
         #ifdef _OPENMP
         const int tid = omp_get_thread_num();
@@ -362,19 +359,19 @@ static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, 
         }
         gdft_arena_free(tm);
     }
-    if (par_m && bl->set_threads && sv > 0)
+    if (bl->set_threads && sv > 0)
         bl->set_threads(sv);
 
     /* Reduce v_parts -> v_parts[0] and t2_parts -> t2_parts[0], then project V with C_all and subtract hyb*(T1+T2). */
     const double neg_hyb = -c->hyb;
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(static)
     for (int64_t e = 0; e < lon; e++) {
         double acc = v_parts[e];
         for (int t_i = 1; t_i < nth; t_i++)
             acc += v_parts[(size_t)t_i * (size_t)lon + e];
         v_parts[e] = acc;
     }
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(static)
     for (int64_t e = 0; e < lom; e++) {
         double acc = t2_parts[e];
         for (int t_i = 1; t_i < nth; t_i++)
@@ -844,7 +841,7 @@ static int hess_build_nuc_raman(cphf_t *c, const gdft_wfn *w, const gdft_job *jo
             for (int s = 0; s < ns && !status; s++) {
                 const int64_t o = c->no[s], v = c->nv[s];
                 const double *Cs = c->all[s];
-#pragma omp parallel for num_threads(job->nthreads) schedule(dynamic, 1) if (job->nthreads > 1 && nxu > 1)
+#pragma omp parallel for num_threads(job->nthreads) schedule(dynamic, 1)
                 for (int64_t xu = 0; xu < nxu; xu++) {
                     const int64_t x = use_sym ? pgo->u_map[xu] : xu;
                     const gdft_mark xam = gdft_arena_mark();

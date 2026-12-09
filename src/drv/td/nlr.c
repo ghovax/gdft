@@ -156,6 +156,14 @@ static int nlr_ctx_init(nlr_ctx *ctx, const gdft_job *job, const gdft_nlr_cfg *c
         nlr_ctx_free(ctx);
         return -1;
     }
+    if (ctx->w.dfb && ctx->w.df.pack != 0) {
+        gdft_func pk_func = *ctx->sjob.func;
+        gdft_job pk_job = ctx->sjob;
+        pk_func.hyb_x = 1.0;
+        pk_job.func = &pk_func;
+        gdft_dfit_free(&ctx->w.df);
+        ctx->w.dfb = gdft_dfit_init(&ctx->w.df, &pk_job, &ctx->m, ctx->w.schwarz);
+    }
     ctx->n = ctx->w.n;
     ctx->nmo = ctx->w.nmo;
     ctx->o = ctx->m.nocc;
@@ -1399,7 +1407,7 @@ int gdft_nlr_gamma(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_gamma_
         }
     }
 
-    const int64_t rec_cap = ov < 64 ? ov : 64;
+    const int64_t rec_cap = ov < 96 ? ov : 96;
     double *rec_b = gdft_take((size_t)(rec_cap * ov) * sizeof(double));
     double *rec_p = gdft_take((size_t)(rec_cap * ov) * sizeof(double));
     double *rec_r = gdft_take((size_t)(rec_cap * rec_cap) * sizeof(double));
