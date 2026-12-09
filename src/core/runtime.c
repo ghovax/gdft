@@ -744,24 +744,35 @@ static int _gdft_blas_refcnt = 0;
 static int _gdft_blas_saved_thr = 0;
 static pthread_once_t _gdft_atfork_once = PTHREAD_ONCE_INIT;
 
+extern void gdft_gpu_after_fork(void);
+#if !defined(_WIN32)
+extern void gdft_gpu_atfork_prepare(void);
+extern void gdft_gpu_atfork_parent(void);
+extern void gdft_gpu_atfork_child(void);
+#endif
+
 void gdft_runtime_after_fork(void) {
     _gdft_pinned_nt = 0;
     _gdft_blas_refcnt = 0;
     _gdft_blas_saved_thr = 0;
+    gdft_gpu_after_fork();
 }
 
 #if !defined(_WIN32)
 static void _gdft_atfork_prepare(void) {
     pthread_mutex_lock(&_gdft_pin_mtx);
     pthread_mutex_lock(&_gdft_blas_mtx);
+    gdft_gpu_atfork_prepare();
 }
 
 static void _gdft_atfork_parent(void) {
+    gdft_gpu_atfork_parent();
     pthread_mutex_unlock(&_gdft_blas_mtx);
     pthread_mutex_unlock(&_gdft_pin_mtx);
 }
 
 static void _gdft_atfork_child(void) {
+    gdft_gpu_atfork_child();
     pthread_mutex_unlock(&_gdft_blas_mtx);
     pthread_mutex_unlock(&_gdft_pin_mtx);
     gdft_runtime_after_fork();
@@ -1023,6 +1034,7 @@ void gdft_runtime_dgemm(const gdft_blas *blas, int trans_a, int trans_b, int64_t
     if (m <= 0 || n <= 0 || k <= 0)
         return;
 #if (defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL))) || defined(GDFT_GPU_CUDA) || defined(GDFT_GPU_HIP)
+    _gdft_ensure_atfork();
     if (gdft_gpu_ozaki_dgemm_try(NULL, trans_a == TRANS, trans_b == TRANS, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc,
             NULL) == GDFT_GPU_OK)
         return;
@@ -1035,6 +1047,7 @@ void gdft_runtime_dsyrk(const gdft_blas *blas, int uplo, int trans, int64_t n, i
     if (n <= 0 || k <= 0)
         return;
 #if (defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL))) || defined(GDFT_GPU_CUDA) || defined(GDFT_GPU_HIP)
+    _gdft_ensure_atfork();
     if (gdft_gpu_dsyrk_ozaki_try(NULL, uplo == LOWER, trans == TRANS, n, k, alpha, a, lda, beta, c, ldc, NULL) ==
         GDFT_GPU_OK)
         return;

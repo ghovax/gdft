@@ -12,9 +12,11 @@
 #include <windows.h>
 static INIT_ONCE _gpu_mtx_once = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION _gpu_ozaki_cs;
+static CRITICAL_SECTION _gpu_auto_cs;
 static BOOL CALLBACK gpu_mtx_init_cb(PINIT_ONCE o, PVOID p, PVOID *c) {
     (void)o; (void)p; (void)c;
     InitializeCriticalSection(&_gpu_ozaki_cs);
+    InitializeCriticalSection(&_gpu_auto_cs);
     return TRUE;
 }
 static void gpu_ozaki_lock(void) {
@@ -26,12 +28,32 @@ static int gpu_ozaki_trylock(void) {
     return TryEnterCriticalSection(&_gpu_ozaki_cs) ? 1 : 0;
 }
 static void gpu_ozaki_unlock(void) { LeaveCriticalSection(&_gpu_ozaki_cs); }
+static void gpu_auto_lock(void) {
+    InitOnceExecuteOnce(&_gpu_mtx_once, gpu_mtx_init_cb, NULL, NULL);
+    EnterCriticalSection(&_gpu_auto_cs);
+}
+static void gpu_auto_unlock(void) { LeaveCriticalSection(&_gpu_auto_cs); }
 #else
 #include <pthread.h>
 static pthread_mutex_t _gpu_ozaki_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t _gpu_auto_mtx = PTHREAD_MUTEX_INITIALIZER;
 static void gpu_ozaki_lock(void) { pthread_mutex_lock(&_gpu_ozaki_mtx); }
 static int gpu_ozaki_trylock(void) { return pthread_mutex_trylock(&_gpu_ozaki_mtx) == 0 ? 1 : 0; }
 static void gpu_ozaki_unlock(void) { pthread_mutex_unlock(&_gpu_ozaki_mtx); }
+static void gpu_auto_lock(void) { pthread_mutex_lock(&_gpu_auto_mtx); }
+static void gpu_auto_unlock(void) { pthread_mutex_unlock(&_gpu_auto_mtx); }
+void gdft_gpu_atfork_prepare(void) {
+    pthread_mutex_lock(&_gpu_auto_mtx);
+    pthread_mutex_lock(&_gpu_ozaki_mtx);
+}
+void gdft_gpu_atfork_parent(void) {
+    pthread_mutex_unlock(&_gpu_ozaki_mtx);
+    pthread_mutex_unlock(&_gpu_auto_mtx);
+}
+void gdft_gpu_atfork_child(void) {
+    pthread_mutex_unlock(&_gpu_ozaki_mtx);
+    pthread_mutex_unlock(&_gpu_auto_mtx);
+}
 #endif
 
 uint64_t gdft_gpu_host_ns(void) {
@@ -194,6 +216,58 @@ int gdft_gpu_init_hw(int device_index, gdft_gpu_dev **out_dev) {
 }
 
 static gdft_gpu_dev *g_default_gpu_dev = NULL;
+static gdft_gpu_dev *g_auto_gpu_dev = NULL;
+/* 0 = unprobed, 1 = auto-init succeeded, -1 = probed & unavailable or shutdown */
+static int g_auto_gpu_state = 0;
+static int g_auto_atexit_reg = 0;
+
+static void gpu_auto_shutdown_atexit(void) {
+    gpu_auto_lock();
+    gdft_gpu_dev *dev = g_auto_gpu_dev;
+    g_auto_gpu_dev = NULL;
+    __atomic_store_n(&g_auto_gpu_state, -1, __ATOMIC_RELEASE);
+    gpu_auto_unlock();
+    if (dev)
+        gdft_gpu_shutdown(dev);
+}
+
+static gdft_gpu_dev *gpu_auto_ensure_default_dev(void) {
+    gdft_gpu_dev *d = __atomic_load_n(&g_default_gpu_dev, __ATOMIC_ACQUIRE);
+    if (d)
+        return d;
+    if (__atomic_load_n(&g_auto_gpu_state, __ATOMIC_ACQUIRE) != 0)
+        return NULL;
+    gpu_auto_lock();
+    d = __atomic_load_n(&g_default_gpu_dev, __ATOMIC_ACQUIRE);
+    if (!d && __atomic_load_n(&g_auto_gpu_state, __ATOMIC_RELAXED) == 0) {
+        gdft_gpu_dev *hw = NULL;
+        if (gdft_gpu_init_hw(0, &hw) == GDFT_GPU_OK && hw) {
+            g_auto_gpu_dev = hw;
+            if (!g_auto_atexit_reg) {
+                atexit(gpu_auto_shutdown_atexit);
+                g_auto_atexit_reg = 1;
+            }
+            gdft_gpu_dev *expected = NULL;
+            if (__atomic_compare_exchange_n(&g_default_gpu_dev, &expected, hw, 0,
+                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+                d = hw;
+            } else {
+                d = expected;
+            }
+            __atomic_store_n(&g_auto_gpu_state, 1, __ATOMIC_RELEASE);
+        } else {
+            __atomic_store_n(&g_auto_gpu_state, -1, __ATOMIC_RELEASE);
+        }
+    }
+    gpu_auto_unlock();
+    return d;
+}
+
+void gdft_gpu_after_fork(void) {
+    __atomic_store_n(&g_default_gpu_dev, NULL, __ATOMIC_RELEASE);
+    g_auto_gpu_dev = NULL;
+    __atomic_store_n(&g_auto_gpu_state, 0, __ATOMIC_RELEASE);
+}
 
 gdft_gpu_dev *gdft_gpu_default_dev(void) {
     return __atomic_load_n(&g_default_gpu_dev, __ATOMIC_ACQUIRE);
@@ -206,6 +280,10 @@ gdft_gpu_dev *gdft_gpu_set_default_dev(gdft_gpu_dev *dev) {
 void gdft_gpu_shutdown(gdft_gpu_dev *dev) {
     if (!dev)
         return;
+    gpu_auto_lock();
+    if (g_auto_gpu_dev == dev)
+        g_auto_gpu_dev = NULL;
+    gpu_auto_unlock();
     gdft_gpu_dev *expected = dev;
     (void)__atomic_compare_exchange_n(&g_default_gpu_dev, &expected, NULL, 0,
         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
@@ -1006,15 +1084,41 @@ int gdft_gpu_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m,
     return rc;
 }
 
+#define _GPU_AUTO_MIN_DIM_CUDA 128LL
+#define _GPU_AUTO_MIN_WORK_CUDA 16777216.0
+#define _GPU_AUTO_MIN_DIM_METAL 256LL
+#define _GPU_AUTO_MIN_WORK_METAL 134217728.0
+
+static int gpu_shape_worth_auto_init(int64_t m, int64_t n, int64_t k) {
+    if (m <= 0 || n <= 0 || k <= 0)
+        return 0;
+#if defined(GDFT_GPU_CUDA) || defined(GDFT_GPU_HIP) || (defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL)))
+    const double work = (double)m * (double)n * (double)k;
+#if defined(GDFT_GPU_CUDA) || defined(GDFT_GPU_HIP)
+    if (m >= _GPU_AUTO_MIN_DIM_CUDA && n >= _GPU_AUTO_MIN_DIM_CUDA && k >= _GPU_AUTO_MIN_DIM_CUDA &&
+        work >= _GPU_AUTO_MIN_WORK_CUDA)
+        return 1;
+#endif
+#if defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL))
+    if (m >= _GPU_AUTO_MIN_DIM_METAL && n >= _GPU_AUTO_MIN_DIM_METAL && k >= _GPU_AUTO_MIN_DIM_METAL &&
+        work >= _GPU_AUTO_MIN_WORK_METAL)
+        return 1;
+#endif
+#endif
+    return 0;
+}
+
 static int gpu_ozaki_worth_offload(const gdft_gpu_dev *dev, int64_t m, int64_t n, int64_t k) {
     if (!dev || m <= 0 || n <= 0 || k <= 0)
         return 0;
-    const int64_t work = m * n * k;
+    const double work = (double)m * (double)n * (double)k;
     if (dev->info.backend == GDFT_GPU_BACKEND_CUDA || dev->info.backend == GDFT_GPU_BACKEND_HIP)
-        return (m >= 128 && n >= 128 && k >= 128 && work >= 16777216LL);
+        return (m >= _GPU_AUTO_MIN_DIM_CUDA && n >= _GPU_AUTO_MIN_DIM_CUDA && k >= _GPU_AUTO_MIN_DIM_CUDA &&
+            work >= _GPU_AUTO_MIN_WORK_CUDA);
 #if defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL))
     if (dev->info.backend == GDFT_GPU_BACKEND_METAL)
-        return (m >= 512 && n >= 512 && k >= 256 && work >= 1073741824LL);
+        return (m >= _GPU_AUTO_MIN_DIM_METAL && n >= _GPU_AUTO_MIN_DIM_METAL && k >= _GPU_AUTO_MIN_DIM_METAL &&
+            work >= _GPU_AUTO_MIN_WORK_METAL);
 #endif
     return 0;
 }
@@ -1022,7 +1126,12 @@ static int gpu_ozaki_worth_offload(const gdft_gpu_dev *dev, int64_t m, int64_t n
 int gdft_gpu_ozaki_dgemm_try(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
     double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c,
     int64_t ldc, int *out_calls) {
-    gdft_gpu_dev *d = dev ? dev : gdft_gpu_default_dev();
+    gdft_gpu_dev *d = dev;
+    if (!d) {
+        if (!gpu_shape_worth_auto_init(m, n, k))
+            return GDFT_GPU_UNAVAILABLE;
+        d = gpu_auto_ensure_default_dev();
+    }
     if (!d || !gpu_ozaki_worth_offload(d, m, n, k))
         return GDFT_GPU_UNAVAILABLE;
     if (!gpu_ozaki_trylock())
@@ -1254,7 +1363,12 @@ int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n
 
 int gdft_gpu_dsyrk_ozaki_try(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
     const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls) {
-    gdft_gpu_dev *d = dev ? dev : gdft_gpu_default_dev();
+    gdft_gpu_dev *d = dev;
+    if (!d) {
+        if (!gpu_shape_worth_auto_init(n, n, k))
+            return GDFT_GPU_UNAVAILABLE;
+        d = gpu_auto_ensure_default_dev();
+    }
     if (!d || !gpu_ozaki_worth_offload(d, n, n, k))
         return GDFT_GPU_UNAVAILABLE;
     if (!gpu_ozaki_trylock())

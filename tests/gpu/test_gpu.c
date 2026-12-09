@@ -1,4 +1,9 @@
+#include "gdft_drv.h"
 #include "gdft/gdft_gpu.h"
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
 #include "gdft/gdft_hmat.h"
 #include "gdft/gdft_trc.h"
 #include "test.h"
@@ -1834,9 +1839,122 @@ static void t_gpu_ozaki_large_shapes(void) {
     ASSERT_TRUE(gdft_gpu_default_dev() == NULL);
 }
 
+static void t_gpu_auto_init_fork(void) {
+    gdft_blas bl_val = test_blas();
+    const gdft_blas *bl = &bl_val;
+    gdft_gpu_dev *prev = gdft_gpu_set_default_dev(NULL);
+    if (prev)
+        gdft_gpu_shutdown(prev);
+    gdft_runtime_after_fork();
+    ASSERT_TRUE(gdft_gpu_default_dev() == NULL);
+
+    /* Small GEMM stays on CPU without initializing GPU */
+    {
+        double a[16], b[16], c[16], ref[16];
+        for (int i = 0; i < 16; i++) {
+            a[i] = 0.25 * (double)(i + 1);
+            b[i] = 0.125 * (double)(16 - i);
+            c[i] = 0.0;
+            ref[i] = 0.0;
+        }
+        gdft_runtime_dgemm(bl, NO_TRANS, NO_TRANS, 4, 4, 4, 1.0, a, 4, b, 4, 0.0, c, 4);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 4, 4, 4, 1.0, a, 4, b, 4, 0.0, ref, 4);
+        for (int i = 0; i < 16; i++)
+            ASSERT_NEAR(c[i], ref[i], 1e-13);
+        ASSERT_TRUE(gdft_gpu_default_dev() == NULL);
+    }
+
+    /* Large GEMM and SYRK trigger lazy auto-init when hardware GPU is available */
+    {
+        const int64_t n = 512;
+        double *a = (double *)malloc((size_t)(n * n) * sizeof(double));
+        double *b = (double *)malloc((size_t)(n * n) * sizeof(double));
+        double *c = (double *)calloc((size_t)(n * n), sizeof(double));
+        double *ref = (double *)calloc((size_t)(n * n), sizeof(double));
+        ASSERT_TRUE(a && b && c && ref);
+        for (int64_t i = 0; i < n * n; i++) {
+            a[i] = 0.001 * (double)((i * 37 + 11) % 97 - 48);
+            b[i] = 0.001 * (double)((i * 53 + 7) % 89 - 44);
+        }
+        gdft_runtime_dgemm(bl, NO_TRANS, NO_TRANS, n, n, n, 1.0, a, n, b, n, 0.0, c, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, a, n, b, n, 0.0, ref, n);
+        double max_err = 0.0, max_ref = 0.0;
+        for (int64_t i = 0; i < n * n; i++) {
+            const double e = fabs(c[i] - ref[i]);
+            const double r = fabs(ref[i]);
+            if (e > max_err) max_err = e;
+            if (r > max_ref) max_ref = r;
+        }
+        ASSERT_TRUE(max_err / (max_ref + 1e-30) < 1e-12);
+
+        if (gdft_gpu_available(GDFT_GPU_BACKEND_AUTO))
+            ASSERT_TRUE(gdft_gpu_default_dev() != NULL);
+
+        /* Concurrent threads calling gdft_runtime_dgemm match CPU reference */
+        int fail_cnt = 0;
+#pragma omp parallel num_threads(4) reduction(+ : fail_cnt)
+        {
+            double *cr = (double *)calloc((size_t)(n * n), sizeof(double));
+            if (!cr) {
+                fail_cnt++;
+            } else {
+                gdft_runtime_dgemm(bl, NO_TRANS, NO_TRANS, n, n, n, 1.0, a, n, b, n, 0.0, cr, n);
+                double lerr = 0.0;
+                for (int64_t i = 0; i < n * n; i++) {
+                    const double e = fabs(cr[i] - ref[i]);
+                    if (e > lerr) lerr = e;
+                }
+                if (lerr / (max_ref + 1e-30) > 1e-12)
+                    fail_cnt++;
+                free(cr);
+            }
+        }
+        ASSERT_EQ(fail_cnt, 0);
+
+        memset(c, 0, (size_t)(n * n) * sizeof(double));
+        memset(ref, 0, (size_t)(n * n) * sizeof(double));
+        gdft_runtime_dsyrk(bl, LOWER, NO_TRANS, n, n, 1.0, a, n, 0.0, c, n);
+        bl->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, n, 1.0, a, n, 0.0, ref, n);
+        max_err = 0.0; max_ref = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            for (int64_t j = 0; j <= i; j++) {
+                const double e = fabs(c[i * n + j] - ref[i * n + j]);
+                const double r = fabs(ref[i * n + j]);
+                if (e > max_err) max_err = e;
+                if (r > max_ref) max_ref = r;
+            }
+        }
+        ASSERT_TRUE(max_err / (max_ref + 1e-30) < 1e-12);
+
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
+        /* Fork child must see cleared GPU state and run safely without deadlock */
+        pid_t pid = fork();
+        ASSERT_TRUE(pid >= 0);
+        if (pid == 0) {
+            int child_ok = (gdft_gpu_default_dev() == NULL);
+            double ca[16], cb[16], cc[16];
+            for (int i = 0; i < 16; i++) { ca[i] = 1.0; cb[i] = 2.0; cc[i] = 0.0; }
+            gdft_runtime_dgemm(bl, NO_TRANS, NO_TRANS, 4, 4, 4, 1.0, ca, 4, cb, 4, 0.0, cc, 4);
+            if (fabs(cc[0] - 8.0) > 1e-12)
+                child_ok = 0;
+            _exit(child_ok ? 0 : 1);
+        }
+        int status = 0;
+        ASSERT_TRUE(waitpid(pid, &status, 0) == pid);
+        ASSERT_TRUE(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+#endif
+        free(a); free(b); free(c); free(ref);
+    }
+
+    gdft_gpu_dev *cur = gdft_gpu_default_dev();
+    if (cur)
+        gdft_gpu_shutdown(cur);
+    ASSERT_TRUE(gdft_gpu_default_dev() == NULL);
+}
+
 
 int main(int argc, char **argv) {
     GDFT_TEST_RUN(argc, argv, GDFT_TEST_CASE(t_gpu_discovery_mem), GDFT_TEST_CASE(t_gpu_blas3_parity),
         GDFT_TEST_CASE(t_gpu_vmath_pack), GDFT_TEST_CASE(t_gpu_shell_bins),
-        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_errors), GDFT_TEST_CASE(t_gpu_fused_auto), GDFT_TEST_CASE(t_gpu_fused_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_edges), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_auto), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_none), GDFT_TEST_CASE(t_gpu_graph_ozaki_ws_auto), GDFT_TEST_CASE(t_gpu_graph_ozaki_ws_none), GDFT_TEST_CASE(t_gpu_ozaki_large_shapes), GDFT_TEST_CASE(t_gpu_fp64_vtable));
+        GDFT_TEST_CASE(t_gpu_qc_kernels_parity), GDFT_TEST_CASE(t_gpu_fallback_errors), GDFT_TEST_CASE(t_gpu_fused_auto), GDFT_TEST_CASE(t_gpu_fused_none), GDFT_TEST_CASE(t_gpu_exhaustive_errors_edges), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_auto), GDFT_TEST_CASE(t_gpu_mo_hybrid_sym_pdm_none), GDFT_TEST_CASE(t_gpu_graph_ozaki_ws_auto), GDFT_TEST_CASE(t_gpu_graph_ozaki_ws_none), GDFT_TEST_CASE(t_gpu_ozaki_large_shapes), GDFT_TEST_CASE(t_gpu_fp64_vtable), GDFT_TEST_CASE(t_gpu_auto_init_fork));
 }
