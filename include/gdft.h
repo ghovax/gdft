@@ -37,6 +37,7 @@
 #include "gdft/gdft_wannier.h"
 #include "gdft/gdft_corr_solid.h"
 #include "gdft/gdft_afqmc.h"
+#include "gdft/gdft_qmc.h"
 #include "gdft_drv.h"
 #include "gdft/gdft_api.h"
 #include "pgauss.h"
