@@ -341,3 +341,252 @@ def test_pgauss_roundtrip() -> None:
     assert cube["dimensions"] == [2, 2, 2]
     assert cube["statistics"]["minimum"] == pytest.approx(1.0)
     assert cube["statistics"]["maximum"] == pytest.approx(8.0)
+
+
+def test_g16_zmatrix_and_variables() -> None:
+    """Verify pure-Python Z-matrix parsing (with Variables/Constants) matches Cartesian energy."""
+    gjf_zmat = (
+        "#P HF/STO-3G SP\n\n"
+        "water z-matrix\n\n"
+        "0 1\n"
+        "O\n"
+        "H 1 rOH\n"
+        "H 1 rOH 2 aHOH\n\n"
+        "Variables:\n"
+        "rOH = 0.958\n"
+        "Constants:\n"
+        "aHOH = 104.5\n\n"
+    )
+    job_z = g16.parse(gjf_zmat)
+    assert job_z.natm == 3
+    res_z = g16.run(gjf_zmat)
+    assert res_z.converged and res_z.e_tot is not None
+
+    # Compare against equivalent Cartesian geometry
+    ang = np.radians(104.5)
+    r = 0.958
+    gjf_cart = (
+        "#P HF/STO-3G SP\n\n"
+        "water cart\n\n"
+        "0 1\n"
+        "O 0.0 0.0 0.0\n"
+        f"H 0.0 0.0 {r:.10f}\n"
+        f"H {r * np.sin(ang):.10f} 0.0 {r * np.cos(ang):.10f}\n\n"
+    )
+    res_c = g16.run(gjf_cart)
+    assert res_c.converged and res_c.e_tot is not None
+    assert abs(res_z.e_tot - res_c.e_tot) < 1e-8
+
+    # 4-atom Z-matrix with dihedral (H2O2) and negative variable sign
+    gjf_h2o2 = (
+        "#P HF/STO-3G SP\n\n"
+        "h2o2 zmat\n\n"
+        "0 1\n"
+        "O\n"
+        "O 1 rOO\n"
+        "H 1 rOH 2 aOOH\n"
+        "H 2 rOH 1 aOOH 3 -dHOOH\n\n"
+        "Variables:\n"
+        "rOO = 1.45\n"
+        "rOH = 0.97\n"
+        "aOOH = 100.0\n"
+        "dHOOH = 112.0\n\n"
+    )
+    res_h2o2 = g16.run(gjf_h2o2)
+    assert (
+        res_h2o2.converged
+        and res_h2o2.e_tot is not None
+        and np.isfinite(res_h2o2.e_tot)
+    )
+
+
+def test_g16_link1_opt_freq_and_geom_check() -> None:
+    """Verify --Link1-- multi-step execution with Geom=Check and Geom=AllCheck."""
+    gjf = (
+        "%NProcShared=2\n"
+        "%Mem=1GB\n"
+        "%Chk=h2_opt.chk\n"
+        "#P HF/STO-3G Opt\n\n"
+        "step 1 opt\n\n"
+        "0 1\n"
+        "H 0.0 0.0 0.0\n"
+        "H 0.0 0.0 0.80\n\n"
+        "--Link1--\n"
+        "%NProcShared=2\n"
+        "%Chk=h2_opt.chk\n"
+        "#P HF/STO-3G Freq Geom=Check\n\n"
+        "step 2 freq\n\n"
+        "0 1\n\n"
+        "--Link1--\n"
+        "%NProcShared=2\n"
+        "#P HF/STO-3G SP Geom=AllCheck\n\n"
+    )
+    jobs = g16.parse_gjf(gjf)
+    assert len(jobs) == 3
+    assert jobs[0].opt and not jobs[0].freq
+    assert jobs[1].freq and jobs[1].geom_check
+    assert jobs[2].geom_check and jobs[2].natm == 2
+
+    res = g16.run(gjf)
+    assert res.converged is True
+    assert res.e_tot is not None and np.isfinite(res.e_tot)
+    assert res.frequencies.size == 1 and res.frequencies[0] > 3500.0
+    assert "Optimization completed." in res.log
+    assert "--Link1--" in res.log
+
+
+def test_g16_genecp_pdcl2_and_auclco() -> None:
+    """Verify pure-Python GenECP parsing and execution on PdCl2 and AuCl(CO) matches gdft.M."""
+    gjf_pd = (
+        "%NProcShared=2\n"
+        "#P B3LYP/GenECP SP\n\n"
+        "PdCl2 GenECP\n\n"
+        "0 1\n"
+        "Pd 0.0 0.0 0.0\n"
+        "Cl 2.31 0.0 0.0\n"
+        "Cl -2.31 0.0 0.0\n\n"
+        "Pd 0\n"
+        "SDD\n"
+        "****\n"
+        "Cl 0\n"
+        "def2-SVP\n"
+        "****\n\n"
+        "Pd 0\n"
+        "SDD\n"
+        "****\n\n"
+    )
+    res_pd = g16.run(gjf_pd)
+    assert res_pd.converged and res_pd.e_tot is not None
+    mol_pd = gdft.M(
+        atom="Pd 0 0 0; Cl 2.31 0 0; Cl -2.31 0 0",
+        basis={"Pd": "sdd", "Cl": "def2-svp"},
+        ecp={"Pd": "sdd"},
+    )
+    e_pd_ref = float(mol_pd.RKS(xc="b3lyp").kernel())
+    assert abs(res_pd.e_tot - e_pd_ref) < 1e-8
+
+    gjf_au = (
+        "%NProcShared=2\n"
+        "#P HF/GenECP SP\n\n"
+        "AuCl(CO) GenECP\n\n"
+        "0 1\n"
+        "Au 0.0 0.0 0.0\n"
+        "Cl 0.0 0.0 -2.28\n"
+        "C  0.0 0.0  1.93\n"
+        "O  0.0 0.0  3.06\n\n"
+        "Au 0\n"
+        "SDD\n"
+        "****\n"
+        "Cl C O 0\n"
+        "def2-SVP\n"
+        "****\n\n"
+        "Au 0\n"
+        "SDD\n"
+        "****\n\n"
+    )
+    res_au = g16.run(gjf_au)
+    assert res_au.converged and res_au.e_tot is not None
+    mol_au = gdft.M(
+        atom="Au 0 0 0; Cl 0 0 -2.28; C 0 0 1.93; O 0 0 3.06",
+        basis={"Au": "sdd", "Cl": "def2-svp", "C": "def2-svp", "O": "def2-svp"},
+        ecp={"Au": "sdd"},
+    )
+    e_au_ref = float(mol_au.RHF().kernel())
+    assert abs(res_au.e_tot - e_au_ref) < 1e-8
+
+
+def test_g16_opt_freq_td_scrf_mp2_ccsdt_cart() -> None:
+    """Verify Opt+Freq, TD, SCRF=CPCM, MP2, CCSD(T), and 6D/10F dispatch through gdft Python API."""
+    h2o_geom = "0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n"
+
+    # Opt + Freq combined route
+    r_of = g16.run(
+        "#P HF/STO-3G Opt Freq\n\nh2 optfreq\n\n0 1\nH 0 0 0\nH 0 0 0.76\n\n"
+    )
+    assert (
+        r_of.converged and r_of.frequencies.size == 1 and r_of.frequencies[0] > 3500.0
+    )
+    assert "Optimization completed." in r_of.log
+
+    # TD-DFT (singlet + 50-50)
+    r_td = g16.run(f"#P B3LYP/STO-3G TD=(NStates=2,50-50)\n\nh2o td\n\n{h2o_geom}")
+    assert r_td.converged
+    assert "Singlet-A" in r_td.log and "Triplet-A" in r_td.log
+
+    # SCRF=CPCM matches direct gdft .CPCM()
+    r_cpcm = g16.run(
+        f"#P B3LYP/STO-3G SCRF=(CPCM,Solvent=Water)\n\nh2o cpcm\n\n{h2o_geom}"
+    )
+    assert r_cpcm.converged and r_cpcm.e_tot is not None
+    mol_w = g16.to_mol(f"#P B3LYP/STO-3G SP\n\nh2o\n\n{h2o_geom}")
+    e_cpcm_ref = float(mol_w.RKS(xc="b3lyp").CPCM(solvent="water").kernel())
+    assert abs(r_cpcm.e_tot - e_cpcm_ref) < 1e-8
+
+    # MP2 and CCSD(T) match direct gdft MP2 and CCSD+ccsd_t()
+    h2_geom = "0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n"
+    r_mp2 = g16.run(f"#P MP2/def2-SVP SP\n\nh2 mp2\n\n{h2_geom}")
+    assert r_mp2.converged and r_mp2.e_tot is not None
+    mol_h2 = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="def2-svp")
+    mf_h2 = mol_h2.RHF().run()
+    mp_h2 = mf_h2.MP2().run()
+    assert abs(r_mp2.e_tot - float(mp_h2.e_tot)) < 1e-8
+
+    r_cc = g16.run(f"#P CCSD(T)/STO-3G SP\n\nh2 ccsdt\n\n{h2_geom}")
+    assert r_cc.converged and r_cc.e_tot is not None
+    mol_h2s = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    mf_h2s = mol_h2s.RHF().run()
+    cc_h2s = mf_h2s.CCSD().run()
+    e_ccsdt_ref = float(cc_h2s.e_tot) + float(cc_h2s.ccsd_t())
+    assert abs(r_cc.e_tot - e_ccsdt_ref) < 1e-8
+    assert "CCSD(T)=" in r_cc.log
+
+    # 6D 10F Cartesian basis functions
+    gjf_cart = f"#P HF/def2-SVP 6D 10F SP\n\nh2o cart\n\n{h2o_geom}"
+    mol_c = g16.to_mol(gjf_cart)
+    assert mol_c.cart is True
+    r_cart = g16.run(gjf_cart)
+    assert r_cart.converged and r_cart.e_tot is not None
+    e_cart_ref = float(mol_c.RHF().kernel())
+    assert abs(r_cart.e_tot - e_cart_ref) < 1e-8
+
+
+def test_g16_unlimited_atoms_over_512_and_xtb_cli(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify zero 512-atom cap (600-atom .gjf), GFN2-xTB execution, and in-memory g16 CLI."""
+    import io
+
+    # 600-atom helium lattice (proves zero 512-atom cap in parser and Mole conversion)
+    coords = []
+    for i in range(600):
+        ix, iy, iz = i % 10, (i // 10) % 10, i // 100
+        coords.append(f"He {ix * 3.0:.4f} {iy * 3.0:.4f} {iz * 3.0:.4f}")
+    gjf_600 = "#P GFN2-xTB SP\n\n600-atom test\n\n0 1\n" + "\n".join(coords) + "\n\n"
+    job_600 = g16.parse(gjf_600)
+    assert job_600.natm == 600
+    assert job_600.z.shape == (600,)
+    assert job_600.xyz_bohr.shape == (600, 3)
+
+    # GFN2-xTB single-point and Force via g16.run
+    gjf_xtb = (
+        "#P GFN2-xTB Force\n\n"
+        "water xtb\n\n"
+        "0 1\n"
+        "O 0.0 0.0 0.1173\n"
+        "H 0.0 0.7572 -0.4692\n"
+        "H 0.0 -0.7572 -0.4692\n\n"
+    )
+    res_xtb = g16.run(gjf_xtb)
+    assert (
+        res_xtb.converged and res_xtb.e_tot is not None and np.isfinite(res_xtb.e_tot)
+    )
+    assert "Forces (Hartrees/Bohr)" in res_xtb.log
+
+    # In-memory CLI main() test (stdin -> stdout, zero disk I/O)
+    buf_in = io.StringIO("#P HF/STO-3G SP\n\ncli test\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n")
+    buf_out = io.StringIO()
+    monkeypatch.setattr(sys, "stdin", buf_in)
+    monkeypatch.setattr(sys, "stdout", buf_out)
+    rc = g16.main([])
+    assert rc == 0
+    assert "Normal termination of Gaussian 16." in buf_out.getvalue()

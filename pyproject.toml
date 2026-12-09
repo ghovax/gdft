@@ -61,6 +61,7 @@ Documentation = "https://github.com/ghovax/gdft/tree/main/docs"
 Issues = "https://github.com/ghovax/gdft/issues"
 
 [project.scripts]
+g16 = "gdft.g16:main"
 gdft-gen-ffi = "gdft._gen:main"
 
 [tool.scikit-build]
