@@ -58,6 +58,46 @@ def test_fc3_asr() -> None:
             assert np.max(np.abs(proj_s[(ij_a == a) & (ik_a == b)].sum(axis=0))) < 1e-11
 
 
+def test_fc3_asr_sparse_sym() -> None:
+    rng = np.random.default_rng(23)
+    n_atom = 6
+    ii, ij, ik = [], [], []
+    for a in range(n_atom):
+        for b in range(n_atom):
+            if abs(a - b) > 2:
+                continue
+            for c in range(n_atom):
+                if abs(a - c) <= 2 and abs(b - c) <= 2:
+                    ii.append(a)
+                    ij.append(b)
+                    ik.append(c)
+    ii_a = np.array(ii, dtype=np.int32)
+    ij_a = np.array(ij, dtype=np.int32)
+    ik_a = np.array(ik, dtype=np.int32)
+    raw = rng.normal(size=(ii_a.size, 3, 3, 3))
+
+    proj, res = anharm.fc3_asr(ii_a, ij_a, ik_a, raw, sym=True)
+    assert res < 1e-10
+    max_ij = 0.0
+    max_ik = 0.0
+    max_jk = 0.0
+    for a in range(n_atom):
+        for b in range(n_atom):
+            m_ij = (ii_a == a) & (ij_a == b)
+            if np.any(m_ij):
+                max_ij = max(max_ij, float(np.max(np.abs(proj[m_ij].sum(axis=0)))))
+            m_ik = (ii_a == a) & (ik_a == b)
+            if np.any(m_ik):
+                max_ik = max(max_ik, float(np.max(np.abs(proj[m_ik].sum(axis=0)))))
+            m_jk = (ij_a == a) & (ik_a == b)
+            if np.any(m_jk):
+                max_jk = max(max_jk, float(np.max(np.abs(proj[m_jk].sum(axis=0)))))
+    assert max_ij < 1e-10
+    assert max_ik < 1e-10
+    assert max_jk < 1e-10
+    assert abs(res - max(max_ij, max_ik, max_jk)) < 1e-14
+
+
 def test_fc4_asr() -> None:
     rng = np.random.default_rng(11)
     n_atom = 3
@@ -171,6 +211,78 @@ def test_linewidth_kappa_high_t() -> None:
 
     kap_si = anharm.kappa_rta(100.0, omega, vel, lw_lo, cfg=cfg_lo, si=True)
     assert np.allclose(kap_si, kap_lo * anharm.AU_KAPPA_WMK, rtol=1e-12)
+
+
+def test_linewidth_coalescence_interference() -> None:
+    masses = np.array([1.0], dtype=np.float64)
+    q_idx = np.arange(3)
+    qpts = np.array(
+        [
+            [0.0, 0.0, 0.0],
+            [2.0 * np.pi / 3.0, 0.0, 0.0],
+            [-2.0 * np.pi / 3.0, 0.0, 0.0],
+        ],
+        dtype=np.float64,
+    )
+    q_sub = (q_idx[:, None] - q_idx[None, :]) % 3
+    q_add = (q_idx[:, None] + q_idx[None, :]) % 3
+    omega = np.array(
+        [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0], [0.02, 0.0, 0.0]], dtype=np.float64
+    )
+    cfg = anharm.AnharmConfig(temp_k=1000.0, smear=1e-4, smear_kind=anharm.SMEAR_GAUSS)
+
+    ii = np.zeros(3, dtype=np.int32)
+    ij = np.zeros(3, dtype=np.int32)
+    ik = np.zeros(3, dtype=np.int32)
+    r_j = np.array(
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [2.0, 0.0, 0.0]], dtype=np.float64
+    )
+    r_k = r_j.copy()
+    fc3_phase = np.zeros((3, 3, 3, 3), dtype=np.float64)
+    fc3_phase[:, 0, 0, 0] = 0.1
+    evec_id = np.broadcast_to(np.eye(3, dtype=np.complex128), (3, 3, 3)).copy()
+    lw_phase = anharm.linewidth(
+        masses,
+        ii,
+        ij,
+        ik,
+        r_j,
+        r_k,
+        fc3_phase,
+        qpts,
+        q_sub,
+        q_add,
+        omega,
+        evec_id,
+        cfg=cfg,
+    )
+    assert lw_phase[1, 0] < 1e-12
+
+    ii1 = np.zeros(1, dtype=np.int32)
+    r0 = np.zeros((1, 3), dtype=np.float64)
+    fc3_conj = np.zeros((1, 3, 3, 3), dtype=np.float64)
+    fc3_conj[0, 0, 0, 0] = 0.1
+    fc3_conj[0, 0, 1, 1] = -0.1
+    evec_c = np.broadcast_to(np.eye(3, dtype=np.complex128), (3, 3, 3)).copy()
+    inv_s2 = 1.0 / math.sqrt(2.0)
+    evec_c[1, 0] = [inv_s2, 1j * inv_s2, 0.0]
+    evec_c[2, 0] = [inv_s2, 1j * inv_s2, 0.0]
+    lw_conj = anharm.linewidth(
+        masses,
+        ii1,
+        ii1,
+        ii1,
+        r0,
+        r0,
+        fc3_conj,
+        qpts,
+        q_sub,
+        q_add,
+        omega,
+        evec_c,
+        cfg=cfg,
+    )
+    assert lw_conj[1, 0] < 1e-12
 
 
 def test_sscha_harmonic_exact() -> None:

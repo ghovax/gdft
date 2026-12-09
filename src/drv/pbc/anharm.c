@@ -138,15 +138,24 @@ static uint64_t anharm_hash3(int32_t a, int32_t b, int32_t c) {
     return h ^ (h >> 31);
 }
 
-static double fc3_project_pair(int64_t nnz, const int32_t *ka, const int32_t *kb, double *val) {
-    const gdft_mark mark = gdft_arena_mark();
+typedef struct {
+    int64_t n_grp;
+    int64_t *elem_gid;
+    double *inv_cnt;
+} fc3_pair_map;
+
+static fc3_pair_map fc3_build_pair_map(int64_t nnz, const int32_t *ka, const int32_t *kb) {
+    fc3_pair_map m;
+    m.elem_gid = gdft_take((size_t)nnz * sizeof(int64_t));
+    int64_t *counts = gdft_take_zeros((size_t)nnz * sizeof(int64_t));
+
+    const gdft_mark tmp = gdft_arena_mark();
     const size_t cap = anharm_next_pow2((size_t)(nnz * 2 + 8));
     const size_t mask = cap - 1;
     int32_t *slot_a = gdft_take(cap * sizeof(int32_t));
     int32_t *slot_b = gdft_take(cap * sizeof(int32_t));
     int64_t *slot_cnt = gdft_take_zeros(cap * sizeof(int64_t));
     int64_t *slot_gid = gdft_take(cap * sizeof(int64_t));
-    int64_t *elem_gid = gdft_take((size_t)nnz * sizeof(int64_t));
     int64_t n_grp = 0;
 
     for (int64_t e = 0; e < nnz; e++) {
@@ -159,23 +168,31 @@ static double fc3_project_pair(int64_t nnz, const int32_t *ka, const int32_t *kb
             slot_gid[pos] = n_grp++;
         }
         slot_cnt[pos]++;
-        elem_gid[e] = slot_gid[pos];
-    }
-
-    double *sums = gdft_take_zeros((size_t)n_grp * 27 * sizeof(double));
-    int64_t *counts = gdft_take_zeros((size_t)n_grp * sizeof(int64_t));
-    for (int64_t e = 0; e < nnz; e++) {
-        const int64_t g = elem_gid[e];
+        const int64_t g = slot_gid[pos];
+        m.elem_gid[e] = g;
         counts[g]++;
-        double *sg = sums + g * 27;
+    }
+    gdft_arena_free(tmp);
+
+    m.n_grp = n_grp;
+    m.inv_cnt = gdft_take((size_t)n_grp * sizeof(double));
+    for (int64_t g = 0; g < n_grp; g++)
+        m.inv_cnt[g] = 1.0 / (double)counts[g];
+    return m;
+}
+
+static double fc3_apply_pair(int64_t nnz, const fc3_pair_map *m, double *sums, double *val) {
+    memset(sums, 0, (size_t)m->n_grp * 27 * sizeof(double));
+    for (int64_t e = 0; e < nnz; e++) {
+        double *sg = sums + m->elem_gid[e] * 27;
         const double *ve = val + e * 27;
         for (int c = 0; c < 27; c++)
             sg[c] += ve[c];
     }
 
     double max_before = 0.0;
-    for (int64_t g = 0; g < n_grp; g++) {
-        const double inv = 1.0 / (double)counts[g];
+    for (int64_t g = 0; g < m->n_grp; g++) {
+        const double inv = m->inv_cnt[g];
         double *sg = sums + g * 27;
         for (int c = 0; c < 27; c++) {
             const double a = fabs(sg[c]);
@@ -186,28 +203,29 @@ static double fc3_project_pair(int64_t nnz, const int32_t *ka, const int32_t *kb
     }
 
     for (int64_t e = 0; e < nnz; e++) {
-        const double *sg = sums + elem_gid[e] * 27;
+        const double *sg = sums + m->elem_gid[e] * 27;
         double *ve = val + e * 27;
         for (int c = 0; c < 27; c++)
             ve[c] -= sg[c];
     }
+    return max_before;
+}
 
-    memset(sums, 0, (size_t)n_grp * 27 * sizeof(double));
+static double fc3_pair_res(int64_t nnz, const fc3_pair_map *m, double *sums, const double *val) {
+    memset(sums, 0, (size_t)m->n_grp * 27 * sizeof(double));
     for (int64_t e = 0; e < nnz; e++) {
-        double *sg = sums + elem_gid[e] * 27;
+        double *sg = sums + m->elem_gid[e] * 27;
         const double *ve = val + e * 27;
         for (int c = 0; c < 27; c++)
             sg[c] += ve[c];
     }
-    double max_after = 0.0;
-    for (int64_t i = 0; i < n_grp * 27; i++) {
+    double max_res = 0.0;
+    for (int64_t i = 0; i < m->n_grp * 27; i++) {
         const double a = fabs(sums[i]);
-        if (a > max_after)
-            max_after = a;
+        if (a > max_res)
+            max_res = a;
     }
-    (void)max_before;
-    gdft_arena_free(mark);
-    return max_after;
+    return max_res;
 }
 
 int gdft_anharm_fc3_asr(int64_t nnz, const int32_t *idx_i, const int32_t *idx_j,
@@ -226,22 +244,53 @@ int gdft_anharm_fc3_asr(int64_t nnz, const int32_t *idx_i, const int32_t *idx_j,
     if (val_out != val_in)
         memcpy(val_out, val_in, (size_t)nnz * 27 * sizeof(double));
 
+    const gdft_mark mark = gdft_arena_mark();
     double res = 0.0;
     if (!sym) {
-        res = fc3_project_pair(nnz, idx_i, idx_j, val_out);
+        const fc3_pair_map m_ij = fc3_build_pair_map(nnz, idx_i, idx_j);
+        double *sums = gdft_take((size_t)m_ij.n_grp * 27 * sizeof(double));
+        (void)fc3_apply_pair(nnz, &m_ij, sums, val_out);
+        res = fc3_pair_res(nnz, &m_ij, sums, val_out);
     } else {
+        const fc3_pair_map m_ij = fc3_build_pair_map(nnz, idx_i, idx_j);
+        const fc3_pair_map m_ik = fc3_build_pair_map(nnz, idx_i, idx_k);
+        const fc3_pair_map m_jk = fc3_build_pair_map(nnz, idx_j, idx_k);
+        int64_t max_grp = m_ij.n_grp > m_ik.n_grp ? m_ij.n_grp : m_ik.n_grp;
+        if (m_jk.n_grp > max_grp)
+            max_grp = m_jk.n_grp;
+        double *sums = gdft_take((size_t)max_grp * 27 * sizeof(double));
+
+        int converged = 0;
         for (int it = 0; it < c.asr_max_iter; it++) {
-            const double r1 = fc3_project_pair(nnz, idx_i, idx_j, val_out);
-            const double r2 = fc3_project_pair(nnz, idx_i, idx_k, val_out);
-            const double r3 = fc3_project_pair(nnz, idx_j, idx_k, val_out);
+            const double b1 = fc3_apply_pair(nnz, &m_ij, sums, val_out);
+            const double b2 = fc3_apply_pair(nnz, &m_ik, sums, val_out);
+            const double b3 = fc3_apply_pair(nnz, &m_jk, sums, val_out);
+            double bmax = b1 > b2 ? b1 : b2;
+            if (b3 > bmax)
+                bmax = b3;
+            if (bmax <= c.asr_tol) {
+                const double r1 = fc3_pair_res(nnz, &m_ij, sums, val_out);
+                const double r2 = fc3_pair_res(nnz, &m_ik, sums, val_out);
+                const double r3 = fc3_pair_res(nnz, &m_jk, sums, val_out);
+                res = r1 > r2 ? r1 : r2;
+                if (r3 > res)
+                    res = r3;
+                if (res <= c.asr_tol) {
+                    converged = 1;
+                    break;
+                }
+            }
+        }
+        if (!converged) {
+            const double r1 = fc3_pair_res(nnz, &m_ij, sums, val_out);
+            const double r2 = fc3_pair_res(nnz, &m_ik, sums, val_out);
+            const double r3 = fc3_pair_res(nnz, &m_jk, sums, val_out);
             res = r1 > r2 ? r1 : r2;
             if (r3 > res)
                 res = r3;
-            if (res <= c.asr_tol)
-                break;
         }
-        res = fc3_project_pair(nnz, idx_i, idx_j, val_out);
     }
+    gdft_arena_free(mark);
     if (max_res)
         *max_res = res;
     return GDFT_OK;
@@ -423,7 +472,8 @@ int gdft_anharm_gruneisen(int n_atom, const double *masses, int64_t nnz, const i
 static double anharm_fc3_elem_sq(int64_t nnz, const int32_t *idx_i, const int32_t *idx_j,
     const int32_t *idx_k, const double *r_j, const double *r_k, const double *fc3,
     const double *inv_sqrt_m, const double *q1, const double *q2, const double *ev0,
-    const double *ev1, const double *ev2) {
+    const double *ev1, int conj1, const double *ev2) {
+    const double sgn1 = conj1 ? -1.0 : 1.0;
     double sum_re = 0.0;
     double sum_im = 0.0;
     for (int64_t e = 0; e < nnz; e++) {
@@ -444,7 +494,7 @@ static double anharm_fc3_elem_sq(int64_t nnz, const int32_t *idx_i, const int32_
             const double e0_im = -ev0[(ai * 3 + a) * 2 + 1];
             for (int b = 0; b < 3; b++) {
                 const double e1_re = ev1[(aj * 3 + b) * 2 + 0];
-                const double e1_im = ev1[(aj * 3 + b) * 2 + 1];
+                const double e1_im = sgn1 * ev1[(aj * 3 + b) * 2 + 1];
                 const double p01_re = e0_re * e1_re - e0_im * e1_im;
                 const double p01_im = e0_re * e1_im + e0_im * e1_re;
                 double c_re = 0.0;
@@ -529,6 +579,7 @@ int gdft_anharm_linewidth(int n_atom, const double *masses, int64_t nnz, const i
                 const int iq_dec = q_sub[iq * n_q + iq1];
                 const int iq_coa = q_add[iq * n_q + iq1];
                 const double *q1 = qpts + (size_t)iq1 * 3;
+                const double neg_q1[3] = { -q1[0], -q1[1], -q1[2] };
                 const double *q_dec = qpts + (size_t)iq_dec * 3;
                 const double *q_coa = qpts + (size_t)iq_coa * 3;
                 for (int n1 = 0; n1 < n_mode; n1++) {
@@ -546,7 +597,7 @@ int gdft_anharm_linewidth(int n_atom, const double *masses, int64_t nnz, const i
                                 const double *ev2 = evec + (size_t)iq_dec * ev_stride
                                     + (size_t)n2 * (size_t)n_mode * 2;
                                 const double phi2 = anharm_fc3_elem_sq(nnz, idx_i, idx_j, idx_k,
-                                    r_j, r_k, fc3, inv_sqrt_m, q1, q_dec, ev0, ev1, ev2);
+                                    r_j, r_k, fc3, inv_sqrt_m, q1, q_dec, ev0, ev1, 0, ev2);
                                 acc += (phi2 / (w0 * w1 * w2d)) * (b1 + b2 + 1.0) * d_dec;
                             }
                         }
@@ -559,7 +610,7 @@ int gdft_anharm_linewidth(int n_atom, const double *masses, int64_t nnz, const i
                                     const double *ev2 = evec + (size_t)iq_coa * ev_stride
                                         + (size_t)n2 * (size_t)n_mode * 2;
                                     const double phi2 = anharm_fc3_elem_sq(nnz, idx_i, idx_j, idx_k,
-                                        r_j, r_k, fc3, inv_sqrt_m, q1, q_coa, ev0, ev1, ev2);
+                                        r_j, r_k, fc3, inv_sqrt_m, neg_q1, q_coa, ev0, ev1, 1, ev2);
                                     acc += (phi2 / (w0 * w1 * w2c)) * (2.0 * dn) * d_coa;
                                 }
                             }

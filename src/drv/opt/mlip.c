@@ -1042,7 +1042,7 @@ int gdft_mlip_bayes_solve(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int n
     double *rhs = gdft_take_zeros((size_t)d * sizeof(double));
 
     for (int i = 0; i < d; i++)
-        a_mat[(size_t)i * (size_t)d + (size_t)i] = c.prior_alpha;
+        a_mat[(size_t)i * (size_t)d + (size_t)i] = c.prior_alpha + c.diag_jitter;
 
     for (int r = 0; r < n_obs; r++) {
         const double prec = precisions ? precisions[r] : c.noise_beta;

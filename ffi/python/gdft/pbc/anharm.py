@@ -23,7 +23,19 @@ import numpy as np
 from .. import _ffi as ffi
 from .. import units as _units
 from .._bridge import require_lib_gdft
+from .._intor import get_blas_ptr
 from ..errors import GDFTValidationError, check_rc
+from ..gto import Mole
+
+_BLAS_CACHE: Any = None
+
+
+def _blas_ptr() -> Any:
+    global _BLAS_CACHE
+    if _BLAS_CACHE is None:
+        _BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
+    return _BLAS_CACHE
+
 
 _FORCE_CB_T = ctypes.CFUNCTYPE(
     ctypes.c_int,
@@ -549,7 +561,7 @@ def sscha_sample(
     pos = np.empty((ns, n_dof), dtype=np.float64)
     _keep, cptr = _cfg_ptr(cfg)
     rc = lib.gdft_anharm_sscha_sample(
-        None,
+        _blas_ptr(),
         n_dof,
         _f64_ptr(m_arr),
         _f64_ptr(cent),
@@ -603,7 +615,7 @@ def sscha_eval(
     dphi = np.empty((n_dof, n_dof), dtype=np.float64)
     _keep, cptr = _cfg_ptr(cfg)
     rc = lib.gdft_anharm_sscha_eval(
-        None,
+        _blas_ptr(),
         n_dof,
         _f64_ptr(m_arr),
         _f64_ptr(phi),
@@ -673,7 +685,7 @@ def sscha_solve(
     c_cb = _FORCE_CB_T(_c_force)
     c_cb_ptr = ctypes.cast(c_cb, ctypes.c_void_p)
     rc = lib.gdft_anharm_sscha_solve(
-        None,
+        _blas_ptr(),
         n_dof,
         _f64_ptr(m_arr),
         _f64_ptr(cent),
