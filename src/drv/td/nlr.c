@@ -16,12 +16,7 @@
 static const int _ROW = 101;
 static const int _NT = 111;
 static const int _TR = 112;
-static const int64_t _NLR_OPCAP = 16;
-static const int64_t _NLR_TK_BLK = 64;
-static const int64_t _NLR_XC_BLK = 64;
 static const double _NLR_SQRT2 = 1.41421356237309504880168872420969808;
-static const double _NLR_FREQ_CUT = 1e-12;
-static const double _NLR_FREQ_EQ = 1e-14;
 
 typedef struct {
     gdft_job sjob;
@@ -75,6 +70,11 @@ void gdft_nlr_cfg_init(gdft_nlr_cfg *cfg) {
     cfg->rank_flr = 1e-12;
     cfg->xc_fd_step = 1e-5;
     cfg->mcd_deg_cut = 1e-6;
+    cfg->op_cap = GDFT_NLR_OPCAP;
+    cfg->tk_blk = GDFT_NLR_TK_BLK;
+    cfg->xc_blk = GDFT_NLR_XC_BLK;
+    cfg->freq_cut = GDFT_NLR_FREQ_CUT;
+    cfg->freq_eq = GDFT_NLR_FREQ_EQ;
     cfg->use_origin = 0;
     cfg->nthreads = 0;
 }
@@ -105,6 +105,16 @@ static void nlr_cfg_resolve(const gdft_nlr_cfg *in, const gdft_job *job, gdft_nl
         out->xc_fd_step = 1e-5;
     if (out->mcd_deg_cut <= 0.0)
         out->mcd_deg_cut = 1e-6;
+    if (out->op_cap <= 0)
+        out->op_cap = GDFT_NLR_OPCAP;
+    if (out->tk_blk <= 0)
+        out->tk_blk = GDFT_NLR_TK_BLK;
+    if (out->xc_blk <= 0)
+        out->xc_blk = GDFT_NLR_XC_BLK;
+    if (out->freq_cut <= 0.0)
+        out->freq_cut = GDFT_NLR_FREQ_CUT;
+    if (out->freq_eq <= 0.0)
+        out->freq_eq = GDFT_NLR_FREQ_EQ;
     if (out->nthreads <= 0)
         out->nthreads = (job && job->nthreads > 0) ? job->nthreads : 1;
 }
@@ -155,7 +165,7 @@ static int nlr_ctx_init(nlr_ctx *ctx, const gdft_job *job, const gdft_nlr_cfg *c
         nlr_ctx_free(ctx);
         return -1;
     }
-    if (td_op_init(&ctx->op, &ctx->w, &ctx->sjob, &ctx->m, ctx->has_grid ? &ctx->grid : NULL, _NLR_OPCAP, 0) != 0) {
+    if (td_op_init(&ctx->op, &ctx->w, &ctx->sjob, &ctx->m, ctx->has_grid ? &ctx->grid : NULL, ctx->cfg.op_cap, 0) != 0) {
         nlr_ctx_free(ctx);
         return -1;
     }
@@ -560,7 +570,7 @@ static int nlr_fock_ov_ao(nlr_ctx *ctx, const double *x, const double *y, const 
             bl->dgemm(_ROW, _NT, _TR, n, o, v, 1.0, ctx->op.virt, v, y, v, 0.0, rx, o);
             bl->dgemm(_ROW, _NT, _TR, n, o, v, 1.0, ctx->op.virt, v, x, v, 0.0, rx + n * o, o);
             if (ctx->op.hyb != 0.0) {
-                if (gdft_df_tk(bl, w->dfb, w->df.nfit, n, ctx->op.occ, o, rx, 2, _NLR_TK_BLK, kx, ctx->nth) != 0) {
+                if (gdft_df_tk(bl, w->dfb, w->df.nfit, n, ctx->op.occ, o, rx, 2, ctx->cfg.tk_blk, kx, ctx->nth) != 0) {
                     gdft_arena_free(mk);
                     return -1;
                 }
@@ -570,7 +580,7 @@ static int nlr_fock_ov_ao(nlr_ctx *ctx, const double *x, const double *y, const 
                         g_ao[i * n + j] -= cx * (kx[i * n + j] + kx[nn + j * n + i]);
             }
             if (ctx->op.hyb_lr != 0.0 && w->df_lr.store != NULL) {
-                if (gdft_df_tk(bl, w->df_lr.store, w->df_lr.nfit, n, ctx->op.occ, o, rx, 2, _NLR_TK_BLK, kx, ctx->nth)
+                if (gdft_df_tk(bl, w->df_lr.store, w->df_lr.nfit, n, ctx->op.occ, o, rx, 2, ctx->cfg.tk_blk, kx, ctx->nth)
                     != 0) {
                     gdft_arena_free(mk);
                     return -1;
@@ -586,7 +596,7 @@ static int nlr_fock_ov_ao(nlr_ctx *ctx, const double *x, const double *y, const 
         double *xc_ao = gdft_take((size_t)nn * sizeof(double));
         if (!xc_ao
             || gdft_xc_resp_ao(&ctx->m.xc_basis, &ctx->grid.xc_grid, bl, ctx->sjob.func->level, 1, 1, d_sym,
-                   ctx->op.map[0], ctx->nth, _NLR_XC_BLK, xc_ao)
+                   ctx->op.map[0], ctx->nth, ctx->cfg.xc_blk, xc_ao)
                 != 0) {
             gdft_arena_free(mk);
             return -1;
@@ -643,7 +653,7 @@ static int nlr_fock_sym_ao(nlr_ctx *ctx, const double *d_sym, const double *p_oo
                     continue;
                 if (p_oo) {
                     bl->dgemm(_ROW, _NT, _TR, n, o, o, 1.0, ctx->op.occ, o, p_oo, o, 0.0, rmat, o);
-                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.occ, o, rmat, 1, _NLR_TK_BLK, ktmp, ctx->nth) != 0) {
+                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.occ, o, rmat, 1, ctx->cfg.tk_blk, ktmp, ctx->nth) != 0) {
                         gdft_arena_free(mk);
                         return -1;
                     }
@@ -652,7 +662,7 @@ static int nlr_fock_sym_ao(nlr_ctx *ctx, const double *d_sym, const double *p_oo
                 }
                 if (p_vv) {
                     bl->dgemm(_ROW, _NT, _TR, n, v, v, 1.0, ctx->op.virt, v, p_vv, v, 0.0, rmat, v);
-                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.virt, v, rmat, 1, _NLR_TK_BLK, ktmp, ctx->nth) != 0) {
+                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.virt, v, rmat, 1, ctx->cfg.tk_blk, ktmp, ctx->nth) != 0) {
                         gdft_arena_free(mk);
                         return -1;
                     }
@@ -661,7 +671,7 @@ static int nlr_fock_sym_ao(nlr_ctx *ctx, const double *d_sym, const double *p_oo
                 }
                 if (u_ov) {
                     bl->dgemm(_ROW, _NT, _TR, n, o, v, 1.0, ctx->op.virt, v, u_ov, v, 0.0, rmat, o);
-                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.occ, o, rmat, 1, _NLR_TK_BLK, ktmp, ctx->nth) != 0) {
+                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.occ, o, rmat, 1, ctx->cfg.tk_blk, ktmp, ctx->nth) != 0) {
                         gdft_arena_free(mk);
                         return -1;
                     }
@@ -676,7 +686,7 @@ static int nlr_fock_sym_ao(nlr_ctx *ctx, const double *d_sym, const double *p_oo
         double *xc_ao = gdft_take((size_t)nn * sizeof(double));
         if (!xc_ao
             || gdft_xc_resp_ao(&ctx->m.xc_basis, &ctx->grid.xc_grid, bl, ctx->sjob.func->level, 1, 1, d_sym,
-                   ctx->op.map[0], ctx->nth, _NLR_XC_BLK, xc_ao)
+                   ctx->op.map[0], ctx->nth, ctx->cfg.xc_blk, xc_ao)
                 != 0) {
             gdft_arena_free(mk);
             return -1;
@@ -702,7 +712,7 @@ static void nlr_xc_accum(const td_kern *kern, const double *ground, const double
         gdft_xc_rvec(kern->h0, kern->rr, kern->rs, kern->ss, ground, 2, 1, np, 1.0, in_rho, in_grad, nth, vpot, vec);
         if (is_mgga) {
             static const int SYM_T[2][2] = { { 0, 1 }, { 1, 2 } };
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(static)
             for (int64_t p = 0; p < np; p++) {
                 const double ra = in_rho[p], rb = in_rho[np + p];
                 const double ta = in_tau[p], tb = in_tau[np + p];
@@ -739,7 +749,7 @@ static void nlr_xc_accum(const td_kern *kern, const double *ground, const double
                 pot[4 * np + p] += wt * vt_sum;
             }
         } else {
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(static)
             for (int64_t p = 0; p < np; p++) {
                 pot[p] += wt * (vpot[p] + vpot[np + p]);
                 for (int x = 0; x < 3; x++)
@@ -747,7 +757,7 @@ static void nlr_xc_accum(const td_kern *kern, const double *ground, const double
             }
         }
     } else {
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1)
+#pragma omp parallel for num_threads(nth) schedule(static)
         for (int64_t p = 0; p < np; p++) {
             const double v0 = (kern->rr[p] + kern->rr[np + p]) * in_rho[p]
                 + (kern->rr[np + p] + kern->rr[2 * np + p]) * in_rho[np + p];
@@ -794,7 +804,7 @@ static int nlr_xc3_fields(nlr_ctx *ctx, const double *fa, const double *fb, doub
     int status = 0;
     for (int dir = -1; dir <= 1 && !status; dir += 2) {
         const double h = (double)dir * step;
-#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
+#pragma omp parallel for num_threads(ctx->nth) schedule(static)
         for (int64_t p = 0; p < np; p++) {
             const double dra = 0.5 * fa[p];
             for (int s = 0; s < 2; s++) {
@@ -827,7 +837,7 @@ static double nlr_xc_dot(const nlr_ctx *ctx, const double *pot, const double *fc
     const int64_t np = ctx->op.np, nc = ctx->op.nc;
     const double *wts = ctx->grid.xc_grid.wts;
     double sum = 0.0;
-#pragma omp parallel for num_threads(ctx->nth) reduction(+ : sum) schedule(static) if (ctx->nth > 1)
+#pragma omp parallel for num_threads(ctx->nth) reduction(+ : sum) schedule(static)
     for (int64_t p = 0; p < np; p++) {
         double acc = pot[p] * fc[p];
         for (int64_t c = 1; c < nc; c++)
@@ -876,7 +886,7 @@ static int nlr_xc4_val(nlr_ctx *ctx, const double *fa, const double *fb, const d
         for (int sb = -1; sb <= 1 && !status; sb += 2) {
             const double ha = (double)sa * step;
             const double hb = (double)sb * step;
-#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
+#pragma omp parallel for num_threads(ctx->nth) schedule(static)
             for (int64_t p = 0; p < np; p++) {
                 const double dr = 0.5 * (ha * fa[p] + hb * fb[p]);
                 for (int s = 0; s < 2; s++) {
@@ -1094,9 +1104,9 @@ int gdft_nlr_beta(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega1, d
 
     const double w1 = fabs(omega1), w2 = fabs(omega2), ws = fabs(omega1 + omega2);
     nlr_pert p_w1[3], p_w2[3], p_ws[3];
-    const int same_21 = fabs(w2 - w1) < _NLR_FREQ_EQ;
-    const int same_s1 = fabs(ws - w1) < _NLR_FREQ_EQ;
-    const int same_s2 = fabs(ws - w2) < _NLR_FREQ_EQ;
+    const int same_21 = fabs(w2 - w1) < ctx.cfg.freq_eq;
+    const int same_s1 = fabs(ws - w1) < ctx.cfg.freq_eq;
+    const int same_s2 = fabs(ws - w2) < ctx.cfg.freq_eq;
 
     int rc = nlr_alloc_pert(&ctx, 0, p_w1);
     if (!rc)
@@ -1394,7 +1404,8 @@ int gdft_nlr_gamma(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_gamma_
 
 int gdft_nlr_ord(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega, gdft_nlr_ord_res *out) {
     GDFT_SPAN_FN("excited");
-    if (!job || !out || fabs(omega) < _NLR_FREQ_CUT)
+    const double freq_cut = (cfg && cfg->freq_cut > 0.0) ? cfg->freq_cut : GDFT_NLR_FREQ_CUT;
+    if (!job || !out || fabs(omega) < freq_cut)
         return -1;
     memset(out, 0, sizeof(*out));
     out->omega = omega;

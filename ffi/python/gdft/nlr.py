@@ -68,6 +68,11 @@ class NLRConfig:
         rank_flr: Krylov Gram eigendecomposition rank cutoff (default ``1e-12``).
         xc_fd_step: Central finite-difference step for 3rd and 4th XC derivatives (default ``1e-5``).
         mcd_deg_cut: Near-degeneracy energy denominator cutoff in Hartree for MCD B-term (default ``1e-6``).
+        op_cap: Maximum simultaneous trial vectors per TD-SCF operator batch (default ``16``).
+        tk_blk: Auxiliary fitting block size for DF transition-exchange contractions (default ``64``).
+        xc_blk: Grid point block size for XC response contractions (default ``64``).
+        freq_cut: Minimum non-zero optical frequency magnitude in Hartree for ORD (default ``1e-12``).
+        freq_eq: Frequency deduplication equality tolerance in Hartree for hyperpolarizability (default ``1e-14``).
         origin: Optional explicit gauge origin ``(x, y, z)`` in bohr; ``None`` uses nuclear charge center.
         nthreads: OpenMP thread count; ``0`` uses the default runtime thread count.
     """
@@ -84,6 +89,11 @@ class NLRConfig:
     rank_flr: float = 1e-12
     xc_fd_step: float = 1e-5
     mcd_deg_cut: float = 1e-6
+    op_cap: int = 16
+    tk_blk: int = 64
+    xc_blk: int = 64
+    freq_cut: float = 1e-12
+    freq_eq: float = 1e-14
     origin: tuple[float, float, float] | None = None
     nthreads: int = 0
 
@@ -110,6 +120,11 @@ class NLRConfig:
         c.rank_flr = float(self.rank_flr)
         c.xc_fd_step = float(self.xc_fd_step)
         c.mcd_deg_cut = float(self.mcd_deg_cut)
+        c.op_cap = int(self.op_cap)
+        c.tk_blk = int(self.tk_blk)
+        c.xc_blk = int(self.xc_blk)
+        c.freq_cut = float(self.freq_cut)
+        c.freq_eq = float(self.freq_eq)
         if self.origin is not None:
             if len(self.origin) != 3:
                 raise GDFTValidationError("origin must have length 3", code=ffi.GDFT_ERR_PARAM, field="origin")
@@ -145,6 +160,11 @@ def default_config() -> NLRConfig:
         rank_flr=float(c.rank_flr),
         xc_fd_step=float(c.xc_fd_step),
         mcd_deg_cut=float(c.mcd_deg_cut),
+        op_cap=int(c.op_cap),
+        tk_blk=int(c.tk_blk),
+        xc_blk=int(c.xc_blk),
+        freq_cut=float(c.freq_cut),
+        freq_eq=float(c.freq_eq),
         origin=None,
         nthreads=int(c.nthreads),
     )

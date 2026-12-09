@@ -17,9 +17,6 @@
 #define _RT_PI 3.141592653589793238462643383279502884
 #define _RT_C_AU 137.035999084
 #define _RT_AMU_ME 1822.888486209
-#define _RT_EIG_CUT 1e-12
-#define _RT_NORM_CUT 1e-15
-#define _RT_IM_CUT 1e-18
 
 enum {
     _RT_ROW_MAJOR = 101,
@@ -44,6 +41,9 @@ typedef struct {
     const double *X;
     const double *S_half;
     double enuc;
+    double eig_cut;
+    double norm_cut;
+    double im_cut;
     double xc_dens_cut;
     int df_chunk;
     int nthreads;
@@ -73,11 +73,15 @@ void gdft_rt_cfg_init(gdft_rt_cfg *cfg) {
     cfg->nuc_stride = GDFT_RT_NUC_STRIDE;
     cfg->scf_tol = GDFT_RT_SCF_TOL;
     cfg->df_chunk = GDFT_RT_DF_CHUNK;
+    cfg->eig_cut = GDFT_RT_EIG_CUT;
+    cfg->norm_cut = GDFT_RT_NORM_CUT;
+    cfg->im_cut = GDFT_RT_IM_CUT;
+    cfg->xc_dens_cut = GDFT_RT_XC_DENS_CUT;
     cfg->nthreads = 0;
     cfg->vel_init = NULL;
 }
 
-static void rt_unit_pol(const double *pol, double out[3]) {
+static void rt_unit_pol(const double *pol, double norm_cut, double out[3]) {
     if (!pol) {
         out[0] = 1.0;
         out[1] = 0.0;
@@ -85,7 +89,7 @@ static void rt_unit_pol(const double *pol, double out[3]) {
         return;
     }
     const double nrm = sqrt(pol[0] * pol[0] + pol[1] * pol[1] + pol[2] * pol[2]);
-    if (nrm > _RT_NORM_CUT) {
+    if (nrm > norm_cut) {
         out[0] = pol[0] / nrm;
         out[1] = pol[1] / nrm;
         out[2] = pol[2] / nrm;
@@ -105,7 +109,8 @@ double gdft_rt_field_eval(const gdft_rt_cfg *cfg, double t, double *e_out) {
     if (!cfg || cfg->field_type == GDFT_FIELD_DELTA)
         return 0.0;
     double pol[3];
-    rt_unit_pol(cfg->field_pol, pol);
+    const double norm_cut = cfg->norm_cut > 0.0 ? cfg->norm_cut : GDFT_RT_NORM_CUT;
+    rt_unit_pol(cfg->field_pol, norm_cut, pol);
     double amp = 0.0;
     if (cfg->field_type == GDFT_FIELD_GAUSS) {
         const double tau = t - cfg->field_t0;
@@ -153,7 +158,7 @@ int gdft_rt_spectrum(int64_t n_pts, double dt, const double *dipole, const doubl
 
     if (need_abs) {
         double upol[3];
-        rt_unit_pol(pol, upol);
+        rt_unit_pol(pol, GDFT_RT_NORM_CUT, upol);
         const double mu0 = upol[0] * dipole[0] + upol[1] * dipole[1] + upol[2] * dipole[2];
         const double gamma = damp_gamma > 0.0 ? damp_gamma : 0.0;
         for (int64_t k = 0; k < n_pts; k++) {
@@ -168,7 +173,7 @@ int gdft_rt_spectrum(int64_t n_pts, double dt, const double *dipole, const doubl
             gdft_arena_free(mark);
             return GDFT_ERR_RUNTIME;
         }
-        const double inv_amp = fabs(field_amp) > _RT_NORM_CUT ? 1.0 / field_amp : 0.0;
+        const double inv_amp = fabs(field_amp) > GDFT_RT_NORM_CUT ? 1.0 / field_amp : 0.0;
         for (int64_t m = 0; m < n_freq; m++) {
             const double w = (double)m * dw;
             const double im_alpha = dt * inv_amp * im[m];
@@ -256,7 +261,7 @@ static int rt_build_1e(const gdft_job *job, const gdft_mol *m, int nthreads,
     return GDFT_OK;
 }
 
-static int rt_lowdin(const gdft_blas *bl, int64_t n, const double *S, double *X, double *S_half) {
+static int rt_lowdin(const gdft_blas *bl, int64_t n, const double *S, double eig_cut, double *X, double *S_half) {
     GDFT_SPAN_FN("rttddft");
     const int64_t nn = n * n;
     const gdft_mark mark = gdft_arena_mark();
@@ -274,14 +279,14 @@ static int rt_lowdin(const gdft_blas *bl, int64_t n, const double *S, double *X,
     }
     /* gdft_eigh stores eigenvectors as rows of u: S = u^T diag(w) u */
     for (int64_t k = 0; k < n; k++) {
-        const double inv_sq = w[k] > _RT_EIG_CUT ? 1.0 / sqrt(w[k]) : 0.0;
+        const double inv_sq = w[k] > eig_cut ? 1.0 / sqrt(w[k]) : 0.0;
         for (int64_t i = 0; i < n; i++)
             scaled[k * n + i] = inv_sq * u[k * n + i];
     }
     bl->dgemm(_RT_ROW_MAJOR, _RT_TRANS, _RT_NO_TRANS, n, n, n, 1.0, u, n, scaled, n, 0.0, X, n);
 
     for (int64_t k = 0; k < n; k++) {
-        const double sq = w[k] > _RT_EIG_CUT ? sqrt(w[k]) : 0.0;
+        const double sq = w[k] > eig_cut ? sqrt(w[k]) : 0.0;
         for (int64_t i = 0; i < n; i++)
             scaled[k * n + i] = sq * u[k * n + i];
     }
@@ -466,7 +471,7 @@ static int rt_eval_fock(const rt_ctx *ctx, const double *P_re, const double *P_i
     }
 
     const int has_hyb = (fs->hyb_x != 0.0 || fs->hyb_lr != 0.0);
-    const int has_im = (P_im != NULL && rt_frob_norm(nn, P_im, NULL) > _RT_IM_CUT);
+    const int has_im = (P_im != NULL && rt_frob_norm(nn, P_im, NULL) > ctx->im_cut);
 
     if (wf->dfb) {
         gdft_df_coul(bl, wf->dfb, &wf->df.mf, n, wf->df.pack, P_re, 1, NULL, J, ctx->nthreads);
@@ -908,13 +913,13 @@ static int rt_ehrenfest_grad(const rt_ctx *ctx, const double *P_ao_re, const dou
     bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_TRANS, n, n, n, 1.0, ctx->X, n, u, n, 0.0, no_ao, n);
     int64_t n_pos = 0;
     for (int64_t k = 0; k < n; k++) {
-        if (ev[k] > _RT_EIG_CUT)
+        if (ev[k] > ctx->eig_cut)
             n_pos++;
     }
     if (n_pos > 0) {
         int64_t col = 0;
         for (int64_t k = 0; k < n; k++) {
-            if (ev[k] > _RT_EIG_CUT) {
+            if (ev[k] > ctx->eig_cut) {
                 const double sc = sqrt(ev[k]);
                 for (int64_t mu = 0; mu < n; mu++)
                     no_occ[mu * n_pos + col] = sc * no_ao[mu * n + k];
@@ -1089,7 +1094,7 @@ static int rt_rebuild_geom(const gdft_job *sjob, const double *xyz_new, int is_d
 
     if (rt_build_1e(&njob, m, nthreads, S, H0, R_ao) != 0)
         return GDFT_ERR_RUNTIME;
-    if (rt_lowdin(njob.bl, m->nao, S, X, S_half) != 0)
+    if (rt_lowdin(njob.bl, m->nao, S, ctx->eig_cut, X, S_half) != 0)
         return GDFT_ERR_RUNTIME;
 
     ctx->m = m;
@@ -1114,7 +1119,7 @@ static int rt_apply_kick(const rt_ctx *ctx, const gdft_rt_cfg *cfg,
         return GDFT_ERR_ALLOC;
     }
     double upol[3];
-    rt_unit_pol(cfg->field_pol, upol);
+    rt_unit_pol(cfg->field_pol, cfg->norm_cut, upol);
     for (int64_t i = 0; i < nn; i++) {
         kick_ao[i] = cfg->field_amp
             * (upol[0] * ctx->R_ao[i] + upol[1] * ctx->R_ao[nn + i] + upol[2] * ctx->R_ao[2 * nn + i]);
@@ -1229,6 +1234,14 @@ static int rt_validate_cfg(const gdft_rt_cfg *cfg_in, gdft_rt_cfg *cfg) {
         cfg->scf_tol = GDFT_RT_SCF_TOL;
     if (cfg->df_chunk <= 0)
         cfg->df_chunk = GDFT_RT_DF_CHUNK;
+    if (cfg->eig_cut <= 0.0)
+        cfg->eig_cut = GDFT_RT_EIG_CUT;
+    if (cfg->norm_cut <= 0.0)
+        cfg->norm_cut = GDFT_RT_NORM_CUT;
+    if (cfg->im_cut <= 0.0)
+        cfg->im_cut = GDFT_RT_IM_CUT;
+    if (cfg->xc_dens_cut <= 0.0)
+        cfg->xc_dens_cut = GDFT_RT_XC_DENS_CUT;
     return GDFT_OK;
 }
 
@@ -1346,7 +1359,7 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
 
     status = rt_build_1e(&sjob, &m, nthreads, S, H0, R_ao);
     if (status == 0)
-        status = rt_lowdin(sjob.bl, n, S, X, S_half);
+        status = rt_lowdin(sjob.bl, n, S, cfg.eig_cut, X, S_half);
     if (status != 0)
         goto cleanup;
 
@@ -1363,7 +1376,10 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
     ctx.X = X;
     ctx.S_half = S_half;
     ctx.enuc = gdft_enuc(m.natm, m.zval, m.xyz_d);
-    ctx.xc_dens_cut = sjob.xc_dens_cut > 0.0 ? sjob.xc_dens_cut : 1e-12;
+    ctx.eig_cut = cfg.eig_cut;
+    ctx.norm_cut = cfg.norm_cut;
+    ctx.im_cut = cfg.im_cut;
+    ctx.xc_dens_cut = cfg.xc_dens_cut;
     ctx.df_chunk = cfg.df_chunk;
     ctx.nthreads = nthreads;
 

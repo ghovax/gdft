@@ -98,6 +98,11 @@ def test_nlr_cfg_defaults() -> None:
     assert cfg.rank_flr == pytest.approx(1e-12)
     assert cfg.xc_fd_step == pytest.approx(1e-5)
     assert cfg.mcd_deg_cut == pytest.approx(1e-6)
+    assert cfg.op_cap == 16
+    assert cfg.tk_blk == 64
+    assert cfg.xc_blk == 64
+    assert cfg.freq_cut == pytest.approx(1e-12)
+    assert cfg.freq_eq == pytest.approx(1e-14)
     assert cfg.origin is None
 
 

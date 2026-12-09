@@ -44,6 +44,18 @@ extern "C" {
 /** @brief Default nuclear Velocity-Verlet update stride in electronic steps. */
 #define GDFT_RT_NUC_STRIDE 1
 
+/** @brief Default overlap and natural-orbital eigenvalue floor. */
+#define GDFT_RT_EIG_CUT 1e-12
+
+/** @brief Default polarization vector and field amplitude norm floor. */
+#define GDFT_RT_NORM_CUT 1e-15
+
+/** @brief Default imaginary density Frobenius norm skip threshold for complex exchange. */
+#define GDFT_RT_IM_CUT 1e-18
+
+/** @brief Default XC quadrature density screening threshold. */
+#define GDFT_RT_XC_DENS_CUT 1e-12
+
 /** @brief Unitary electronic propagator algorithm. */
 typedef enum {
     GDFT_RT_MAGNUS2 = 0, /**< Second-order Magnus predictor-corrector propagator. */
@@ -81,6 +93,10 @@ typedef struct {
     int nuc_stride;          /**< Nuclear update stride in electronic steps (default 1). */
     double scf_tol;          /**< Ground-state SCF gradient convergence tolerance (Hartree). */
     int df_chunk;            /**< Auxiliary batch size for complex DF exchange contraction. */
+    double eig_cut;          /**< Overlap and natural-orbital eigenvalue floor (default 1e-12). */
+    double norm_cut;         /**< Polarization vector and field amplitude norm floor (default 1e-15). */
+    double im_cut;           /**< Imaginary density Frobenius norm skip threshold for complex exchange (default 1e-18). */
+    double xc_dens_cut;      /**< XC quadrature density screening cutoff (default 1e-12). */
     int nthreads;            /**< OpenMP thread count (0 inherits job->nthreads). */
     const double *vel_init;  /**< Optional initial nuclear velocities (natm, 3) in a.u., or NULL for zero. */
 } gdft_rt_cfg;
@@ -124,7 +140,8 @@ typedef struct {
  * Sets dt = 0.0625, n_steps = 256, pc_tol = 1e-10, pc_max_iter = 8,
  * field_amp = 1e-4, damp_gamma = 0.0, propagator = GDFT_RT_MAGNUS2,
  * field_type = GDFT_FIELD_DELTA, field_pol = {1, 0, 0}, scf_tol = 1e-10,
- * df_chunk = 64, nuc_stride = 1, and ehrenfest = 0.
+ * df_chunk = 64, eig_cut = 1e-12, norm_cut = 1e-15, im_cut = 1e-18,
+ * xc_dens_cut = 1e-12, nuc_stride = 1, and ehrenfest = 0.
  *
  * @param[out] cfg Configuration struct to initialize.
  */

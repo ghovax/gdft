@@ -11,6 +11,21 @@
 extern "C" {
 #endif
 
+/** @brief Default maximum simultaneous trial vectors per TD-SCF operator batch. */
+#define GDFT_NLR_OPCAP 16
+
+/** @brief Default auxiliary fitting block size for DF transition-exchange contractions. */
+#define GDFT_NLR_TK_BLK 64
+
+/** @brief Default grid point block size for XC response contractions. */
+#define GDFT_NLR_XC_BLK 64
+
+/** @brief Default minimum non-zero optical frequency magnitude in Hartree for ORD. */
+#define GDFT_NLR_FREQ_CUT 1e-12
+
+/** @brief Default frequency deduplication equality tolerance in Hartree for hyperpolarizability. */
+#define GDFT_NLR_FREQ_EQ 1e-14
+
 /** @brief Electric-dipole gauge selector for optical rotation and circular dichroism. */
 typedef enum {
     GDFT_NLR_LEN = 0,    /**< Length gauge (origin-dependent in finite basis sets). */
@@ -32,6 +47,11 @@ typedef struct {
     double rank_flr;      /**< Krylov Gram eigendecomposition rank cutoff (default 1e-12). */
     double xc_fd_step;    /**< Central finite-difference step for 3rd and 4th XC derivatives (default 1e-5). */
     double mcd_deg_cut;   /**< Near-degeneracy energy denominator cutoff in Ha for MCD B-term (default 1e-6). */
+    int op_cap;           /**< Maximum simultaneous trial vectors per TD-SCF operator batch (default 16). */
+    int tk_blk;           /**< Auxiliary fitting block size for DF transition-exchange contractions (default 64). */
+    int xc_blk;           /**< Grid point block size for XC response contractions (default 64). */
+    double freq_cut;      /**< Minimum non-zero optical frequency magnitude in Ha for ORD (default 1e-12). */
+    double freq_eq;       /**< Frequency deduplication equality tolerance in Ha for hyperpolarizability (default 1e-14). */
     double origin[3];     /**< Explicit gauge origin (x, y, z) in bohr when use_origin is non-zero. */
     int use_origin;       /**< When 0, center gauge origin at nuclear charge center; otherwise use origin. */
     int nthreads;         /**< OpenMP thread count; 0 inherits job->nthreads. */
@@ -84,6 +104,7 @@ typedef struct {
  * Sets resp_tol = 1e-10, resp_max_iter = 64, resp_subspace = 32, n_states = 8,
  * damping = 0.0, gauge = GDFT_NLR_MODVEL, res_slop = 10.0, diag_flr = 1e-12,
  * dir_flr = 1e-12, rank_flr = 1e-12, xc_fd_step = 1e-5, mcd_deg_cut = 1e-6,
+ * op_cap = 16, tk_blk = 64, xc_blk = 64, freq_cut = 1e-12, freq_eq = 1e-14,
  * use_origin = 0, and nthreads = 0.
  *
  * @param[out] cfg Configuration struct to initialize; ignored if NULL.

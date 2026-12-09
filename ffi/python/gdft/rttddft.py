@@ -173,6 +173,7 @@ def field_eval(
     field_sigma: float = 1.0,
     field_chirp: float = 0.0,
     field_phase: float = 0.0,
+    norm_cut: float = 1e-15,
 ) -> np.ndarray:
     """Evaluate the external electric field vector ``E(t)`` via C11 ``gdft_rt_field_eval``.
 
@@ -186,6 +187,7 @@ def field_eval(
         field_sigma: Gaussian pulse width in atomic units.
         field_chirp: Linear chirp rate in atomic units ``time^-2``.
         field_phase: Carrier-envelope phase in radians.
+        norm_cut: Polarization vector norm floor (default ``1e-15``).
 
     Returns:
         Three-component electric field vector in atomic units.
@@ -202,6 +204,7 @@ def field_eval(
     cfg.field_sigma = float(field_sigma)
     cfg.field_chirp = float(field_chirp)
     cfg.field_phase = float(field_phase)
+    cfg.norm_cut = float(norm_cut)
     out = np.zeros(3, dtype=np.float64)
     lib.gdft_rt_field_eval(ctypes.byref(cfg), float(t), _as_f64_ptr(out))
     return out
@@ -281,6 +284,10 @@ class RTTDDFT:
         nuc_stride: Nuclear update stride in electronic steps (default ``1``).
         scf_tol: Ground-state SCF gradient convergence tolerance in Hartree (default ``1e-10``).
         df_chunk: Auxiliary fitting batch size for complex DF exchange (default ``64``).
+        eig_cut: Overlap and natural-orbital eigenvalue floor (default ``1e-12``).
+        norm_cut: Polarization vector and field amplitude norm floor (default ``1e-15``).
+        im_cut: Imaginary density Frobenius norm skip threshold for complex exchange (default ``1e-18``).
+        xc_dens_cut: XC quadrature density screening cutoff (default ``1e-12``).
         vel_init: Optional initial nuclear velocities of shape ``(natm, 3)`` in atomic units.
         nthreads: OpenMP thread count (``None`` inherits ``mf.mol`` / environment default).
     """
@@ -307,6 +314,10 @@ class RTTDDFT:
         nuc_stride: int = 1,
         scf_tol: float = 1e-10,
         df_chunk: int = 64,
+        eig_cut: float = 1e-12,
+        norm_cut: float = 1e-15,
+        im_cut: float = 1e-18,
+        xc_dens_cut: float = 1e-12,
         vel_init: np.ndarray | None = None,
         nthreads: int | None = None,
     ) -> None:
@@ -336,6 +347,10 @@ class RTTDDFT:
         self.nuc_stride = int(nuc_stride)
         self.scf_tol = float(scf_tol)
         self.df_chunk = int(df_chunk)
+        self.eig_cut = float(eig_cut)
+        self.norm_cut = float(norm_cut)
+        self.im_cut = float(im_cut)
+        self.xc_dens_cut = float(xc_dens_cut)
         self.vel_init = None if vel_init is None else np.ascontiguousarray(vel_init, dtype=np.float64)
         self.nthreads = nthreads
 
@@ -384,6 +399,10 @@ class RTTDDFT:
         cfg.nuc_stride = self.nuc_stride
         cfg.scf_tol = self.scf_tol
         cfg.df_chunk = self.df_chunk
+        cfg.eig_cut = self.eig_cut
+        cfg.norm_cut = self.norm_cut
+        cfg.im_cut = self.im_cut
+        cfg.xc_dens_cut = self.xc_dens_cut
         cfg.nthreads = nthreads
         if self.vel_init is not None:
             cfg.vel_init = _as_f64_ptr(self.vel_init)

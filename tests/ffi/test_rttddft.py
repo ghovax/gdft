@@ -417,3 +417,24 @@ def test_rt_ehrenfest_dft(xc: str) -> None:
     assert res.max_trace_err < 1e-12
     assert res.max_idemp_err < 1e-11
     assert res.max_energy_drift < 1e-5
+
+
+def test_rt_cfg_defaults() -> None:
+    """Verify Python RTTDDFT defaults match C gdft_rt_cfg_init values."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_gdft
+
+    c = ffi.gdft_rt_cfg()
+    require_lib_gdft().gdft_rt_cfg_init(ctypes.byref(c))
+    mol = gdft.gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    rt = rttddft.RTTDDFT(gdft.scf.RHF(mol))
+    assert rt.eig_cut == pytest.approx(float(c.eig_cut))
+    assert rt.norm_cut == pytest.approx(float(c.norm_cut))
+    assert rt.im_cut == pytest.approx(float(c.im_cut))
+    assert rt.xc_dens_cut == pytest.approx(float(c.xc_dens_cut))
+    assert rt.eig_cut == pytest.approx(1e-12)
+    assert rt.norm_cut == pytest.approx(1e-15)
+    assert rt.im_cut == pytest.approx(1e-18)
+    assert rt.xc_dens_cut == pytest.approx(1e-12)
