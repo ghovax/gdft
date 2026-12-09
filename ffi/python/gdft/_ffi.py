@@ -368,7 +368,6 @@ GJF_GEOM_INPUT = 0
 GJF_GEOM_CHECK = 1
 GJF_GEOM_ALL = 2
 G16_PATH = 4096
-G16_MAXCYC = 512
 
 gdft_cphf_hook = ctypes.c_void_p
 gdft_cv_fn = ctypes.c_void_p
@@ -400,9 +399,7 @@ class __darwin_pthread_mutexattr_t(ctypes.Structure): pass
 class __darwin_pthread_once_t(ctypes.Structure): pass
 class __darwin_pthread_rwlock_t(ctypes.Structure): pass
 class __darwin_pthread_rwlockattr_t(ctypes.Structure): pass
-class g16_frame(ctypes.Structure): pass
 class g16_func(ctypes.Structure): pass
-class g16_trace(ctypes.Structure): pass
 class gdft_active_opt_ctx(ctypes.Structure): pass
 class gdft_adc2_cfg(ctypes.Structure): pass
 class gdft_aims_cfg(ctypes.Structure): pass
@@ -613,49 +610,6 @@ FILE._fields_ = [
     ("_lb", ctypes.c_void_p),
     ("_blksize", ctypes.c_int),
     ("_offset", ctypes.c_void_p),
-]
-gdft_pg._fields_ = [
-    ("name", (ctypes.c_char * 8)),
-    ("abel", (ctypes.c_char * 8)),
-    ("conc", (ctypes.c_char * 8)),
-    ("nop", ctypes.c_int),
-    ("nabel", ctypes.c_int),
-    ("nconc", ctypes.c_int),
-    ("linear", ctypes.c_int),
-    ("dof", ctypes.c_int),
-    ("frame", (ctypes.c_char * 160)),
-    ("ctr", (ctypes.c_double * 3)),
-    ("rot", (ctypes.c_double * 9)),
-    ("aop", ((ctypes.c_int * 3) * 8)),
-]
-g16_frame._fields_ = [
-    ("pg", gdft_pg),
-    ("rot", (ctypes.c_double * 9)),
-    ("ctr", (ctypes.c_double * 3)),
-]
-g16_trace._fields_ = [
-    ("out", ctypes.c_void_p),
-    ("in", ctypes.POINTER(gjf_job)),
-    ("frame", ctypes.POINTER(g16_frame)),
-    ("bl", ctypes.POINTER(gdft_blas)),
-    ("prop", ctypes.POINTER(gdft_prop)),
-    ("job", ctypes.POINTER(gdft_job)),
-    ("exe", ctypes.c_char_p),
-    ("nn", ctypes.c_double),
-    ("link", ctypes.c_int),
-    ("wall", ctypes.c_double),
-    ("cpu", ctypes.c_double),
-    ("nadapt", ctypes.c_int),
-    ("adapted", (ctypes.c_int * 8)),
-    ("nstep", ctypes.c_int),
-    ("ncycle", ctypes.c_int),
-    ("energy", (ctypes.c_double * 512)),
-    ("err", (ctypes.c_double * 512)),
-    ("tdlog", ctypes.c_void_p),
-    ("tdha", ctypes.POINTER(ctypes.c_double)),
-    ("nimag", ctypes.c_int),
-    ("zpe", ctypes.c_double),
-    ("thermal", ctypes.c_double),
 ]
 gdft_active_opt_ctx._fields_ = [
     ("natm_tot", ctypes.c_int),
@@ -2092,6 +2046,20 @@ gdft_pbc_posthf_res._fields_ = [
     ("bse_e1", ctypes.c_double),
     ("eps_head", ctypes.c_double),
 ]
+gdft_pg._fields_ = [
+    ("name", (ctypes.c_char * 8)),
+    ("abel", (ctypes.c_char * 8)),
+    ("conc", (ctypes.c_char * 8)),
+    ("nop", ctypes.c_int),
+    ("nabel", ctypes.c_int),
+    ("nconc", ctypes.c_int),
+    ("linear", ctypes.c_int),
+    ("dof", ctypes.c_int),
+    ("frame", (ctypes.c_char * 160)),
+    ("ctr", (ctypes.c_double * 3)),
+    ("rot", (ctypes.c_double * 9)),
+    ("aop", ((ctypes.c_int * 3) * 8)),
+]
 gdft_pg_orb._fields_ = [
     ("natm", ctypes.c_int),
     ("nabel", ctypes.c_int),
@@ -3128,42 +3096,10 @@ pg_vib._fields_ = [
 ]
 
 def _bind():
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_block_back"):
-        fn = getattr(LIB_G16, "g16_block_back")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(g16_frame), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_core_orbs"):
         fn = getattr(LIB_G16, "g16_core_orbs")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_int]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_elem"):
-        fn = getattr(LIB_G16, "g16_elem")
-        fn.restype = ctypes.POINTER(gdft_elem)
-        fn.argtypes = [ctypes.POINTER(gdft_job), ctypes.c_int]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_eval_mem"):
-        fn = getattr(LIB_G16, "g16_eval_mem")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_size_t)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_formula"):
-        fn = getattr(LIB_G16, "g16_formula")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_frac"):
-        fn = getattr(LIB_G16, "g16_frac")
-        fn.restype = ctypes.c_char_p
-        fn.argtypes = [ctypes.c_double, ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_frame_back"):
-        fn = getattr(LIB_G16, "g16_frame_back")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(g16_frame), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_double)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_frame_set"):
-        fn = getattr(LIB_G16, "g16_frame_set")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(g16_frame), ctypes.POINTER(gjf_job), ctypes.POINTER(gdft_blas)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_freq_step"):
-        fn = getattr(LIB_G16, "g16_freq_step")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(gjf_job)]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_func_close"):
         fn = getattr(LIB_G16, "g16_func_close")
         fn.restype = None
@@ -3172,198 +3108,22 @@ def _bind():
         fn = getattr(LIB_G16, "g16_func_get")
         fn.restype = ctypes.POINTER(gdft_func)
         fn.argtypes = [ctypes.POINTER(g16_func), ctypes.c_int]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_func_name"):
-        fn = getattr(LIB_G16, "g16_func_name")
-        fn.restype = ctypes.c_char_p
-        fn.argtypes = [ctypes.c_int]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_func_open"):
         fn = getattr(LIB_G16, "g16_func_open")
         fn.restype = ctypes.POINTER(g16_func)
         fn.argtypes = [ctypes.c_int]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_func_open_iop"):
-        fn = getattr(LIB_G16, "g16_func_open_iop")
-        fn.restype = ctypes.POINTER(g16_func)
-        fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.c_char_p, ctypes.c_size_t]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_gjf_parse_str"):
-        fn = getattr(LIB_G16, "g16_gjf_parse_str")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_char_p, ctypes.POINTER(gjf_job), ctypes.c_char_p, ctypes.c_size_t]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_job_init"):
         fn = getattr(LIB_G16, "g16_job_init")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.POINTER(gdft_job), ctypes.POINTER(gjf_job), ctypes.POINTER(g16_func), ctypes.c_int, ctypes.c_char_p, ctypes.c_size_t]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_link"):
-        fn = getattr(LIB_G16, "g16_link")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(g16_trace), ctypes.c_int]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_method"):
-        fn = getattr(LIB_G16, "g16_method")
-        fn.restype = ctypes.c_char_p
-        fn.argtypes = [ctypes.c_int, ctypes.c_int]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_method_job"):
-        fn = getattr(LIB_G16, "g16_method_job")
-        fn.restype = ctypes.c_char_p
-        fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.c_int]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_nbas"):
-        fn = getattr(LIB_G16, "g16_nbas")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.POINTER(gdft_job)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_nn_energy"):
-        fn = getattr(LIB_G16, "g16_nn_energy")
-        fn.restype = ctypes.c_double
-        fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.POINTER(ctypes.c_double)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_cphf"):
-        fn = getattr(LIB_G16, "g16_on_cphf")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_cycle"):
-        fn = getattr(LIB_G16, "g16_on_cycle")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_double, ctypes.c_double]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_freq"):
-        fn = getattr(LIB_G16, "g16_on_freq")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_step"):
-        fn = getattr(LIB_G16, "g16_on_step")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gdft_opt_step)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_td"):
-        fn = getattr(LIB_G16, "g16_on_td")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gdft_td_iter)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_on_td_js"):
-        fn = getattr(LIB_G16, "g16_on_td_js")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.c_double]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_oniom_run"):
-        fn = getattr(LIB_G16, "g16_oniom_run")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.POINTER(gdft_job), ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_res), ctypes.c_char_p, ctypes.c_size_t]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_parse_mem"):
         fn = getattr(LIB_G16, "g16_parse_mem")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_char_p, ctypes.POINTER(gjf_job), ctypes.POINTER(gdft_diag)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_archive"):
-        fn = getattr(LIB_G16, "g16_print_archive")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(g16_trace), ctypes.POINTER(gdft_res), ctypes.POINTER(ctypes.c_double)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_banner"):
-        fn = getattr(LIB_G16, "g16_print_banner")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p, ctypes.c_char_p]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_basis"):
-        fn = getattr(LIB_G16, "g16_print_basis")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gjf_job), ctypes.POINTER(gdft_job)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_berny"):
-        fn = getattr(LIB_G16, "g16_print_berny")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.POINTER(gdft_opt_step)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_dexp"):
-        fn = getattr(LIB_G16, "g16_print_dexp")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_end"):
-        fn = getattr(LIB_G16, "g16_print_end")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_forces"):
-        fn = getattr(LIB_G16, "g16_print_forces")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gjf_job), ctypes.POINTER(g16_frame), ctypes.POINTER(ctypes.c_double)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_freq"):
-        fn = getattr(LIB_G16, "g16_print_freq")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(g16_trace), ctypes.POINTER(gdft_res), ctypes.POINTER(ctypes.c_double)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_geom"):
-        fn = getattr(LIB_G16, "g16_print_geom")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gjf_job), ctypes.POINTER(g16_frame), ctypes.POINTER(gdft_blas), ctypes.POINTER(ctypes.c_double)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_header"):
-        fn = getattr(LIB_G16, "g16_print_header")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(g16_trace)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_irreps"):
-        fn = getattr(LIB_G16, "g16_print_irreps")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gdft_prop), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_orbsym"):
-        fn = getattr(LIB_G16, "g16_print_orbsym")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gdft_prop)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_pop"):
-        fn = getattr(LIB_G16, "g16_print_pop")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gjf_job), ctypes.POINTER(gdft_prop), ctypes.c_double]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_scf"):
-        fn = getattr(LIB_G16, "g16_print_scf")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(g16_trace), ctypes.POINTER(gdft_job), ctypes.POINTER(gdft_res)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_scf_error"):
-        fn = getattr(LIB_G16, "g16_print_scf_error")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_start"):
-        fn = getattr(LIB_G16, "g16_print_start")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gdft_job)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_states"):
-        fn = getattr(LIB_G16, "g16_print_states")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gjf_job), ctypes.POINTER(gdft_res)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_system"):
-        fn = getattr(LIB_G16, "g16_print_system")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(g16_trace), ctypes.POINTER(gdft_job)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_td_iters"):
-        fn = getattr(LIB_G16, "g16_print_td_iters")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(g16_trace), ctypes.POINTER(gdft_res)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_times"):
-        fn = getattr(LIB_G16, "g16_print_times")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_void_p, ctypes.c_double, ctypes.c_double]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_print_vib_ext"):
-        fn = getattr(LIB_G16, "g16_print_vib_ext")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(g16_trace), ctypes.POINTER(gdft_job), ctypes.POINTER(gdft_res), ctypes.POINTER(ctypes.c_double)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_res_free"):
-        fn = getattr(LIB_G16, "g16_res_free")
-        fn.restype = None
-        fn.argtypes = [ctypes.POINTER(gdft_res)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_restart"):
-        fn = getattr(LIB_G16, "g16_restart")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.c_char_p, ctypes.POINTER(gdft_ckpt), ctypes.c_char_p, ctypes.c_size_t]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_run"):
-        fn = getattr(LIB_G16, "g16_run")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gjf_job), ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_run_gjf_mem"):
         fn = getattr(LIB_G16, "g16_run_gjf_mem")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_char_p), ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(gdft_diag)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_run_step"):
-        fn = getattr(LIB_G16, "g16_run_step")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gjf_job), ctypes.c_char_p, ctypes.c_char_p, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_same_shells"):
-        fn = getattr(LIB_G16, "g16_same_shells")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.POINTER(gdft_job), ctypes.POINTER(gdft_ckpt)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_scratch_path"):
-        fn = getattr(LIB_G16, "g16_scratch_path")
-        fn.restype = None
-        fn.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_state_irr"):
-        fn = getattr(LIB_G16, "g16_state_irr")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(gdft_prop), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
-    if LIB_G16 is not None and hasattr(LIB_G16, "g16_step_raw"):
-        fn = getattr(LIB_G16, "g16_step_raw")
-        fn.restype = ctypes.c_int
-        fn.argtypes = [ctypes.POINTER(gjf_job), ctypes.c_int, ctypes.POINTER(gdft_res), ctypes.POINTER(ctypes.c_double), ctypes.c_char_p, ctypes.c_size_t]
     if LIB_G16 is not None and hasattr(LIB_G16, "g16_symbol"):
         fn = getattr(LIB_G16, "g16_symbol")
         fn.restype = ctypes.c_char_p
