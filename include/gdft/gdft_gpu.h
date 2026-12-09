@@ -6,6 +6,7 @@
  * leakage into core headers. All device state is caller-owned via opaque handles.
  */
 #pragma once
+#include "gdft_blas.h"
 #include <stddef.h>
 #include <stdint.h>
 
@@ -286,6 +287,19 @@ int gdft_gpu_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m,
 /* Compute FP64 symmetric rank-k update C = alpha * op(A) * op(A)^T + beta * C via Ozaki FP32 slicing on `dev`; returns `GDFT_GPU_OK` on success. */
 int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
     const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls);
+/* Non-blocking thread-safe FP64 GEMM offload via `dev` (or default device when NULL); returns `GDFT_GPU_UNAVAILABLE` if GPU is absent, below roofline crossover, or busy on another thread. */
+int gdft_gpu_ozaki_dgemm_try(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c,
+    int64_t ldc, int *out_calls);
+/* Non-blocking thread-safe FP64 symmetric rank-k offload via `dev` (or default device when NULL); returns `GDFT_GPU_UNAVAILABLE` if GPU is absent, below roofline crossover, or busy on another thread. */
+int gdft_gpu_dsyrk_ozaki_try(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls);
+/* Thread-safe zero-allocation FP64 GEMM dispatch routing large contractions to GPU Ozaki/native FP64 when idle and falling back to CPU `blas->dgemm`. */
+void gdft_runtime_dgemm(const gdft_blas *blas, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc);
+/* Thread-safe zero-allocation FP64 symmetric rank-k dispatch routing large updates to GPU Ozaki/native FP64 when idle and falling back to CPU `blas->dsyrk`. */
+void gdft_runtime_dsyrk(const gdft_blas *blas, int uplo, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, double beta, double *c, int64_t ldc);
 
 /* Elementwise vector math and symmetric pack/unpack */
 /* Compute FP32 y = alpha * x + y for `n` elements on `dev`; returns `GDFT_GPU_OK` on success. */

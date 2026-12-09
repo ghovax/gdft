@@ -7,6 +7,32 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+static INIT_ONCE _gpu_mtx_once = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION _gpu_ozaki_cs;
+static BOOL CALLBACK gpu_mtx_init_cb(PINIT_ONCE o, PVOID p, PVOID *c) {
+    (void)o; (void)p; (void)c;
+    InitializeCriticalSection(&_gpu_ozaki_cs);
+    return TRUE;
+}
+static void gpu_ozaki_lock(void) {
+    InitOnceExecuteOnce(&_gpu_mtx_once, gpu_mtx_init_cb, NULL, NULL);
+    EnterCriticalSection(&_gpu_ozaki_cs);
+}
+static int gpu_ozaki_trylock(void) {
+    InitOnceExecuteOnce(&_gpu_mtx_once, gpu_mtx_init_cb, NULL, NULL);
+    return TryEnterCriticalSection(&_gpu_ozaki_cs) ? 1 : 0;
+}
+static void gpu_ozaki_unlock(void) { LeaveCriticalSection(&_gpu_ozaki_cs); }
+#else
+#include <pthread.h>
+static pthread_mutex_t _gpu_ozaki_mtx = PTHREAD_MUTEX_INITIALIZER;
+static void gpu_ozaki_lock(void) { pthread_mutex_lock(&_gpu_ozaki_mtx); }
+static int gpu_ozaki_trylock(void) { return pthread_mutex_trylock(&_gpu_ozaki_mtx) == 0 ? 1 : 0; }
+static void gpu_ozaki_unlock(void) { pthread_mutex_unlock(&_gpu_ozaki_mtx); }
+#endif
 
 uint64_t gdft_gpu_host_ns(void) {
     struct timespec ts;
@@ -183,6 +209,7 @@ void gdft_gpu_shutdown(gdft_gpu_dev *dev) {
     gdft_gpu_dev *expected = dev;
     (void)__atomic_compare_exchange_n(&g_default_gpu_dev, &expected, NULL, 0,
         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+    gpu_ozaki_lock();
     for (int i = 0; i < GDFT_GPU_WS_SLOTS; i++) {
         if (dev->ws[i]) {
             gdft_gpu_free(dev, dev->ws[i]);
@@ -191,6 +218,7 @@ void gdft_gpu_shutdown(gdft_gpu_dev *dev) {
     }
     if (dev->ops && dev->ops->shutdown && dev->ctx)
         dev->ops->shutdown(dev->ctx);
+    gpu_ozaki_unlock();
     free(dev);
 }
 
@@ -972,10 +1000,43 @@ static int ozaki_dgemm_core(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t
 int gdft_gpu_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
     double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c,
     int64_t ldc, int *out_calls) {
-    return ozaki_dgemm_core(dev, trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, 0, out_calls);
+    gpu_ozaki_lock();
+    const int rc = ozaki_dgemm_core(dev, trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, 0, out_calls);
+    gpu_ozaki_unlock();
+    return rc;
 }
 
-int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+static int gpu_ozaki_worth_offload(const gdft_gpu_dev *dev, int64_t m, int64_t n, int64_t k) {
+    if (!dev || m <= 0 || n <= 0 || k <= 0)
+        return 0;
+    const int64_t work = m * n * k;
+    if (dev->info.backend == GDFT_GPU_BACKEND_CUDA || dev->info.backend == GDFT_GPU_BACKEND_HIP)
+        return (m >= 128 && n >= 128 && k >= 128 && work >= 16777216LL);
+#if defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL))
+    if (dev->info.backend == GDFT_GPU_BACKEND_METAL)
+        return (m >= 512 && n >= 512 && k >= 256 && work >= 1073741824LL);
+#endif
+    return 0;
+}
+
+int gdft_gpu_ozaki_dgemm_try(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c,
+    int64_t ldc, int *out_calls) {
+    gdft_gpu_dev *d = dev ? dev : gdft_gpu_default_dev();
+    if (!d || !gpu_ozaki_worth_offload(d, m, n, k))
+        return GDFT_GPU_UNAVAILABLE;
+    if (!gpu_ozaki_trylock())
+        return GDFT_GPU_UNAVAILABLE;
+    if (!dev && d != gdft_gpu_default_dev()) {
+        gpu_ozaki_unlock();
+        return GDFT_GPU_UNAVAILABLE;
+    }
+    const int rc = ozaki_dgemm_core(d, trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc, 0, out_calls);
+    gpu_ozaki_unlock();
+    return rc;
+}
+
+static int ozaki_dsyrk_core(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
     const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls) {
     if (!dev || !a || !c || n <= 0 || k <= 0)
         return GDFT_GPU_INVALID;
@@ -1180,6 +1241,30 @@ int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n
     gdft_arena_free(mark);
     if (rc == GDFT_GPU_OK && out_calls)
         *out_calls = total_pairs;
+    return rc;
+}
+
+int gdft_gpu_dsyrk_ozaki(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls) {
+    gpu_ozaki_lock();
+    const int rc = ozaki_dsyrk_core(dev, uplo_lower, trans, n, k, alpha, a, lda, beta, c, ldc, out_calls);
+    gpu_ozaki_unlock();
+    return rc;
+}
+
+int gdft_gpu_dsyrk_ozaki_try(gdft_gpu_dev *dev, int uplo_lower, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, double beta, double *c, int64_t ldc, int *out_calls) {
+    gdft_gpu_dev *d = dev ? dev : gdft_gpu_default_dev();
+    if (!d || !gpu_ozaki_worth_offload(d, n, n, k))
+        return GDFT_GPU_UNAVAILABLE;
+    if (!gpu_ozaki_trylock())
+        return GDFT_GPU_UNAVAILABLE;
+    if (!dev && d != gdft_gpu_default_dev()) {
+        gpu_ozaki_unlock();
+        return GDFT_GPU_UNAVAILABLE;
+    }
+    const int rc = ozaki_dsyrk_core(d, uplo_lower, trans, n, k, alpha, a, lda, beta, c, ldc, out_calls);
+    gpu_ozaki_unlock();
     return rc;
 }
 

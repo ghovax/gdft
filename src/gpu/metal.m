@@ -49,7 +49,64 @@ typedef struct {
     id<MTLCommandBuffer> pending_cb;
     uint32_t pending_ops;
     uint64_t acc_gpu_ns;
+    struct {
+        NSUInteger rows;
+        NSUInteger cols;
+        NSUInteger inner;
+        double alpha;
+        double beta;
+        uint8_t trans_a;
+        uint8_t trans_b;
+        uint8_t valid;
+        MPSMatrixMultiplication *mm;
+    } mps_cache[64];
+    uint32_t mps_cache_next;
 } metal_ctx;
+
+static MPSMatrixMultiplication *metal_get_mps_mm(metal_ctx *mc, BOOL trans_a, BOOL trans_b, NSUInteger rows,
+    NSUInteger cols, NSUInteger inner, double alpha, double beta) {
+    const uint8_t ta = trans_a ? 1u : 0u;
+    const uint8_t tb = trans_b ? 1u : 0u;
+    for (int i = 0; i < 64; i++) {
+        if (mc->mps_cache[i].valid && mc->mps_cache[i].rows == rows && mc->mps_cache[i].cols == cols &&
+            mc->mps_cache[i].inner == inner && mc->mps_cache[i].trans_a == ta && mc->mps_cache[i].trans_b == tb &&
+            mc->mps_cache[i].alpha == alpha && mc->mps_cache[i].beta == beta) {
+            return mc->mps_cache[i].mm;
+        }
+    }
+    MPSMatrixMultiplication *mm = [[MPSMatrixMultiplication alloc] initWithDevice:mc->dev
+                                                                    transposeLeft:trans_a
+                                                                   transposeRight:trans_b
+                                                                       resultRows:rows
+                                                                    resultColumns:cols
+                                                                  interiorColumns:inner
+                                                                            alpha:alpha
+                                                                             beta:beta];
+    if (mm) {
+        const uint32_t slot = mc->mps_cache_next++ & 63u;
+        mc->mps_cache[slot].rows = rows;
+        mc->mps_cache[slot].cols = cols;
+        mc->mps_cache[slot].inner = inner;
+        mc->mps_cache[slot].alpha = alpha;
+        mc->mps_cache[slot].beta = beta;
+        mc->mps_cache[slot].trans_a = ta;
+        mc->mps_cache[slot].trans_b = tb;
+        mc->mps_cache[slot].valid = 1u;
+        mc->mps_cache[slot].mm = mm;
+    }
+    return mm;
+}
+
+static id<MTLBuffer> metal_try_wrap_nocopy(id<MTLDevice> dev, const void *ptr, size_t bytes, size_t page_sz) {
+    if (!ptr || bytes == 0 || page_sz == 0)
+        return nil;
+    if ((((uintptr_t)ptr) & (page_sz - 1u)) != 0 || (bytes & (page_sz - 1u)) != 0)
+        return nil;
+    return [dev newBufferWithBytesNoCopy:(void *)ptr
+                                  length:bytes
+                                 options:MTLResourceStorageModeShared
+                             deallocator:nil];
+}
 
 static void metal_copy_nserr(NSError *e, char *err, size_t cap) {
     if (!e)
@@ -250,6 +307,10 @@ static void metal_shutdown(void *ctx) {
             [m->pending_cb commit];
             [m->pending_cb waitUntilCompleted];
             m->pending_cb = nil;
+        }
+        for (int i = 0; i < 64; i++) {
+            m->mps_cache[i].mm = nil;
+            m->mps_cache[i].valid = 0u;
         }
         m->dot_partials = nil;
         m->mp2_os_buf = nil;
@@ -514,16 +575,8 @@ static int metal_sgemm_offset(void *ctx, int trans_a, int trans_b, int64_t m_dim
         MPSMatrix *ma = [[MPSMatrix alloc] initWithBuffer:ba offset:(NSUInteger)a_off descriptor:da];
         MPSMatrix *mb = [[MPSMatrix alloc] initWithBuffer:bb offset:(NSUInteger)b_off descriptor:db];
         MPSMatrix *mc = [[MPSMatrix alloc] initWithBuffer:bc offset:(NSUInteger)c_off descriptor:dc];
-        /* double API parameters required by MPSMatrixMultiplication */
-        MPSMatrixMultiplication *mm =
-            [[MPSMatrixMultiplication alloc] initWithDevice:m->dev
-                                              transposeLeft:(trans_a ? YES : NO)
-                                             transposeRight:(trans_b ? YES : NO)
-                                                 resultRows:(NSUInteger)m_dim
-                                              resultColumns:(NSUInteger)n_dim
-                                            interiorColumns:(NSUInteger)k_dim
-                                                      alpha:(double)alpha
-                                                       beta:(double)beta];
+        MPSMatrixMultiplication *mm = metal_get_mps_mm(m, trans_a ? YES : NO, trans_b ? YES : NO,
+            (NSUInteger)m_dim, (NSUInteger)n_dim, (NSUInteger)k_dim, (double)alpha, (double)beta);
         id<MTLCommandBuffer> cb = metal_ensure_cb(m);
         [mm encodeToCommandBuffer:cb leftMatrix:ma rightMatrix:mb resultMatrix:mc];
         return metal_maybe_flush(m, err, cap);
@@ -554,16 +607,8 @@ static int metal_sgemm_strided_batched(void *ctx, int trans_a, int trans_b, int6
         size_t min_a = (size_t)a_rows * (size_t)lda;
         size_t min_b = (size_t)b_rows * (size_t)ldb;
         size_t min_c = (size_t)m_dim * (size_t)ldc;
-        /* double API parameters required by MPSMatrixMultiplication */
-        MPSMatrixMultiplication *mm =
-            [[MPSMatrixMultiplication alloc] initWithDevice:m->dev
-                                              transposeLeft:(trans_a ? YES : NO)
-                                             transposeRight:(trans_b ? YES : NO)
-                                                 resultRows:(NSUInteger)m_dim
-                                              resultColumns:(NSUInteger)n_dim
-                                            interiorColumns:(NSUInteger)k_dim
-                                                      alpha:(double)alpha
-                                                       beta:(double)beta];
+        MPSMatrixMultiplication *mm = metal_get_mps_mm(m, trans_a ? YES : NO, trans_b ? YES : NO,
+            (NSUInteger)m_dim, (NSUInteger)n_dim, (NSUInteger)k_dim, (double)alpha, (double)beta);
         id<MTLCommandBuffer> cb = metal_ensure_cb(m);
         if (batch_count > 1 && (size_t)stride_a >= min_a && (size_t)stride_b >= min_b && (size_t)stride_c >= min_c) {
             MPSMatrixDescriptor *da = [MPSMatrixDescriptor matrixDescriptorWithRows:a_rows
@@ -1385,9 +1430,6 @@ static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_
     int rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_SL, bytesA_sl, &gA_sl);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_B_SL, bytesB_sl, &gB_sl);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_SL, bytesC_sl, &gC_sl);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_F64, bytesA_f64, &gA_f64);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_B_F64, bytesB_f64, &gB_f64);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_F64, bytesC_f64, &gC_f64);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_EA, bytesEa, &gEa);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_EB, bytesEb, &gEb);
     if (rc != GDFT_GPU_OK)
@@ -1398,41 +1440,63 @@ static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_
     if (rc != GDFT_GPU_OK)
         return rc;
 
-    double *dstA64 = (double *)gA_f64->host_ptr;
-    double *dstB64 = (double *)gB_f64->host_ptr;
-    double *dstC64 = (double *)gC_f64->host_ptr;
-    if (lda == a_cols) {
-        memcpy(dstA64, a, bytesA_f64);
-    } else {
-        for (int64_t i = 0; i < a_rows; i++)
-            memcpy(dstA64 + i * a_cols, a + i * lda, (size_t)a_cols * sizeof(double));
-    }
-    if (ldb == b_cols) {
-        memcpy(dstB64, b, bytesB_f64);
-    } else {
-        for (int64_t i = 0; i < b_rows; i++)
-            memcpy(dstB64 + i * b_cols, b + i * ldb, (size_t)b_cols * sizeof(double));
-    }
-    if (beta != 0.0) {
-        if (ldc == n) {
-            memcpy(dstC64, c, bytesC_f64);
-        } else {
-            for (int64_t i = 0; i < m; i++)
-                memcpy(dstC64 + i * n, c + i * ldc, (size_t)n * sizeof(double));
-        }
-    }
-
+    const size_t page_sz = (size_t)getpagesize();
     const uint64_t alpha_u64 = metal_f64_bits(alpha);
     const uint64_t beta_u64 = metal_f64_bits(beta);
     int total_pairs = 0;
+    int c_copied = 0;
+    double *dstC64 = NULL;
 
     @autoreleasepool {
+        id<MTLBuffer> bA64 = (lda == a_cols) ? metal_try_wrap_nocopy(mc->dev, a, bytesA_f64, page_sz) : nil;
+        if (!bA64) {
+            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_F64, bytesA_f64, &gA_f64);
+            if (rc != GDFT_GPU_OK)
+                return rc;
+            double *dstA64 = (double *)gA_f64->host_ptr;
+            if (lda == a_cols) {
+                memcpy(dstA64, a, bytesA_f64);
+            } else {
+                for (int64_t i = 0; i < a_rows; i++)
+                    memcpy(dstA64 + i * a_cols, a + i * lda, (size_t)a_cols * sizeof(double));
+            }
+            bA64 = (__bridge id<MTLBuffer>)gA_f64->handle;
+        }
+        id<MTLBuffer> bB64 = (ldb == b_cols) ? metal_try_wrap_nocopy(mc->dev, b, bytesB_f64, page_sz) : nil;
+        if (!bB64) {
+            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_B_F64, bytesB_f64, &gB_f64);
+            if (rc != GDFT_GPU_OK)
+                return rc;
+            double *dstB64 = (double *)gB_f64->host_ptr;
+            if (ldb == b_cols) {
+                memcpy(dstB64, b, bytesB_f64);
+            } else {
+                for (int64_t i = 0; i < b_rows; i++)
+                    memcpy(dstB64 + i * b_cols, b + i * ldb, (size_t)b_cols * sizeof(double));
+            }
+            bB64 = (__bridge id<MTLBuffer>)gB_f64->handle;
+        }
+        id<MTLBuffer> bC64 = (ldc == n) ? metal_try_wrap_nocopy(mc->dev, c, bytesC_f64, page_sz) : nil;
+        if (!bC64) {
+            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_F64, bytesC_f64, &gC_f64);
+            if (rc != GDFT_GPU_OK)
+                return rc;
+            dstC64 = (double *)gC_f64->host_ptr;
+            c_copied = 1;
+            if (beta != 0.0) {
+                if (ldc == n) {
+                    memcpy(dstC64, c, bytesC_f64);
+                } else {
+                    for (int64_t i = 0; i < m; i++)
+                        memcpy(dstC64 + i * n, c + i * ldc, (size_t)n * sizeof(double));
+                }
+            }
+            bC64 = (__bridge id<MTLBuffer>)gC_f64->handle;
+        }
+
         id<MTLBuffer> bA_sl = (__bridge id<MTLBuffer>)gA_sl->handle;
         id<MTLBuffer> bB_sl = (__bridge id<MTLBuffer>)gB_sl->handle;
         id<MTLBuffer> bC_sl = (__bridge id<MTLBuffer>)gC_sl->handle;
-        id<MTLBuffer> bA64 = (__bridge id<MTLBuffer>)gA_f64->handle;
-        id<MTLBuffer> bB64 = (__bridge id<MTLBuffer>)gB_f64->handle;
-        id<MTLBuffer> bC64 = (__bridge id<MTLBuffer>)gC_f64->handle;
         id<MTLBuffer> bEa = (__bridge id<MTLBuffer>)gEa->handle;
         id<MTLBuffer> bEb = (__bridge id<MTLBuffer>)gEb->handle;
 
@@ -1448,6 +1512,19 @@ static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_
         const NSUInteger total_mn = (NSUInteger)((uint64_t)m * (uint64_t)n);
         const NSUInteger acc_tg = mc->p_ozaki_accum_p_f64.maxTotalThreadsPerThreadgroup < _METAL_OZAKI_ACC_TG
             ? mc->p_ozaki_accum_p_f64.maxTotalThreadsPerThreadgroup : _METAL_OZAKI_ACC_TG;
+
+        MPSMatrixDescriptor *dc_arr[7];
+        for (int p = 0; p < ns; p++) {
+            const NSUInteger n_wide = (NSUInteger)((int64_t)(ns - p) * n);
+            dc_arr[p] = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)m
+                                                              columns:n_wide
+                                                             rowBytes:n_wide * sizeof(float)
+                                                             dataType:MPSDataTypeFloat32];
+        }
+        MPSMatrixDescriptor *da_cached = nil;
+        MPSMatrixDescriptor *db_cached[7];
+        for (int p = 0; p < 7; p++) db_cached[p] = nil;
+        int64_t cached_kb = 0;
 
         for (int64_t k0 = 0; k0 < k; k0 += kb_max) {
             const int64_t kb = (k - k0 < kb_max) ? (k - k0) : kb_max;
@@ -1489,36 +1566,32 @@ static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_
 
             const size_t nA = (size_t)m * (size_t)kb;
             const size_t nC_plane = (size_t)m * (size_t)n;
-            MPSMatrixDescriptor *da = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)m
-                                                                            columns:(NSUInteger)kb
-                                                                           rowBytes:(NSUInteger)kb * sizeof(float)
-                                                                           dataType:MPSDataTypeFloat32];
+            if (kb != cached_kb) {
+                da_cached = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)m
+                                                                  columns:(NSUInteger)kb
+                                                                 rowBytes:(NSUInteger)kb * sizeof(float)
+                                                                 dataType:MPSDataTypeFloat32];
+                for (int p = 0; p < ns; p++) {
+                    const NSUInteger n_wide = (NSUInteger)((int64_t)(ns - p) * n);
+                    db_cached[p] = [MPSMatrixDescriptor matrixDescriptorWithRows:n_wide
+                                                                         columns:(NSUInteger)kb
+                                                                        rowBytes:(NSUInteger)kb * sizeof(float)
+                                                                        dataType:MPSDataTypeFloat32];
+                }
+                cached_kb = kb;
+            }
             size_t p_off = 0;
             for (int p = 0; p < ns; p++) {
                 const int cnt = ns - p;
                 const NSUInteger n_wide = (NSUInteger)((int64_t)cnt * n);
-                MPSMatrixDescriptor *db = [MPSMatrixDescriptor matrixDescriptorWithRows:n_wide
-                                                                                columns:(NSUInteger)kb
-                                                                               rowBytes:(NSUInteger)kb * sizeof(float)
-                                                                               dataType:MPSDataTypeFloat32];
-                MPSMatrixDescriptor *dc = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)m
-                                                                                columns:n_wide
-                                                                               rowBytes:n_wide * sizeof(float)
-                                                                               dataType:MPSDataTypeFloat32];
                 MPSMatrix *ma = [[MPSMatrix alloc] initWithBuffer:bA_sl
                                                            offset:(NSUInteger)((size_t)p * nA * sizeof(float))
-                                                       descriptor:da];
-                MPSMatrix *mb = [[MPSMatrix alloc] initWithBuffer:bB_sl offset:0 descriptor:db];
+                                                       descriptor:da_cached];
+                MPSMatrix *mb = [[MPSMatrix alloc] initWithBuffer:bB_sl offset:0 descriptor:db_cached[p]];
                 const NSUInteger c_off = use_kblk_acc ? (NSUInteger)(p_off * nC_plane * sizeof(float)) : 0u;
-                MPSMatrix *mc_mat = [[MPSMatrix alloc] initWithBuffer:bC_sl offset:c_off descriptor:dc];
-                MPSMatrixMultiplication *mm = [[MPSMatrixMultiplication alloc] initWithDevice:mc->dev
-                                                                                transposeLeft:NO
-                                                                               transposeRight:YES
-                                                                                   resultRows:(NSUInteger)m
-                                                                                resultColumns:n_wide
-                                                                              interiorColumns:(NSUInteger)kb
-                                                                                        alpha:1.0
-                                                                                         beta:0.0];
+                MPSMatrix *mc_mat = [[MPSMatrix alloc] initWithBuffer:bC_sl offset:c_off descriptor:dc_arr[p]];
+                MPSMatrixMultiplication *mm = metal_get_mps_mm(mc, NO, YES, (NSUInteger)m, n_wide, (NSUInteger)kb,
+                    1.0, 0.0);
                 [mm encodeToCommandBuffer:cb leftMatrix:ma rightMatrix:mb resultMatrix:mc_mat];
                 p_off += (size_t)cnt;
                 total_pairs += cnt;
@@ -1585,11 +1658,13 @@ static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_
         dev->stats.blas_launches += (uint64_t)total_pairs;
     }
 
-    if (ldc == n) {
-        memcpy(c, dstC64, bytesC_f64);
-    } else {
-        for (int64_t i = 0; i < m; i++)
-            memcpy(c + i * ldc, dstC64 + i * n, (size_t)n * sizeof(double));
+    if (c_copied) {
+        if (ldc == n) {
+            memcpy(c, dstC64, bytesC_f64);
+        } else {
+            for (int64_t i = 0; i < m; i++)
+                memcpy(c + i * ldc, dstC64 + i * n, (size_t)n * sizeof(double));
+        }
     }
     if (out_calls)
         *out_calls = total_pairs;
@@ -1621,8 +1696,6 @@ static int metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64
     gdft_gpu_buf *gA_sl = NULL, *gC_sl = NULL, *gA_f64 = NULL, *gC_f64 = NULL, *gEa = NULL;
     int rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_SL, bytesA_sl, &gA_sl);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_SL, bytesC_sl, &gC_sl);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_F64, bytesA_f64, &gA_f64);
-    if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_F64, bytesC_f64, &gC_f64);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_EA, bytesEa, &gEa);
     if (rc != GDFT_GPU_OK)
         return rc;
@@ -1631,32 +1704,48 @@ static int metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64
     if (rc != GDFT_GPU_OK)
         return rc;
 
-    double *dstA64 = (double *)gA_f64->host_ptr;
-    double *dstC64 = (double *)gC_f64->host_ptr;
-    if (lda == a_cols) {
-        memcpy(dstA64, a, bytesA_f64);
-    } else {
-        for (int64_t i = 0; i < a_rows; i++)
-            memcpy(dstA64 + i * a_cols, a + i * lda, (size_t)a_cols * sizeof(double));
-    }
-    if (beta != 0.0) {
-        if (ldc == n) {
-            memcpy(dstC64, c, bytesC_f64);
-        } else {
-            for (int64_t i = 0; i < n; i++)
-                memcpy(dstC64 + i * n, c + i * ldc, (size_t)n * sizeof(double));
-        }
-    }
-
+    const size_t page_sz = (size_t)getpagesize();
     const uint64_t alpha_u64 = metal_f64_bits(alpha);
     const uint64_t beta_u64 = metal_f64_bits(beta);
     int total_pairs = 0;
+    int c_copied = 0;
+    double *dstC64 = NULL;
 
     @autoreleasepool {
+        id<MTLBuffer> bA64 = (lda == a_cols) ? metal_try_wrap_nocopy(mc->dev, a, bytesA_f64, page_sz) : nil;
+        if (!bA64) {
+            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_F64, bytesA_f64, &gA_f64);
+            if (rc != GDFT_GPU_OK)
+                return rc;
+            double *dstA64 = (double *)gA_f64->host_ptr;
+            if (lda == a_cols) {
+                memcpy(dstA64, a, bytesA_f64);
+            } else {
+                for (int64_t i = 0; i < a_rows; i++)
+                    memcpy(dstA64 + i * a_cols, a + i * lda, (size_t)a_cols * sizeof(double));
+            }
+            bA64 = (__bridge id<MTLBuffer>)gA_f64->handle;
+        }
+        id<MTLBuffer> bC64 = (ldc == n) ? metal_try_wrap_nocopy(mc->dev, c, bytesC_f64, page_sz) : nil;
+        if (!bC64) {
+            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_F64, bytesC_f64, &gC_f64);
+            if (rc != GDFT_GPU_OK)
+                return rc;
+            dstC64 = (double *)gC_f64->host_ptr;
+            c_copied = 1;
+            if (beta != 0.0) {
+                if (ldc == n) {
+                    memcpy(dstC64, c, bytesC_f64);
+                } else {
+                    for (int64_t i = 0; i < n; i++)
+                        memcpy(dstC64 + i * n, c + i * ldc, (size_t)n * sizeof(double));
+                }
+            }
+            bC64 = (__bridge id<MTLBuffer>)gC_f64->handle;
+        }
+
         id<MTLBuffer> bA_sl = (__bridge id<MTLBuffer>)gA_sl->handle;
         id<MTLBuffer> bC_sl = (__bridge id<MTLBuffer>)gC_sl->handle;
-        id<MTLBuffer> bA64 = (__bridge id<MTLBuffer>)gA_f64->handle;
-        id<MTLBuffer> bC64 = (__bridge id<MTLBuffer>)gC_f64->handle;
         id<MTLBuffer> bEa = (__bridge id<MTLBuffer>)gEa->handle;
 
         id<MTLCommandBuffer> cb = [mc->queue commandBuffer];
@@ -1669,6 +1758,19 @@ static int metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64
         const NSUInteger total_nn = (NSUInteger)((uint64_t)n * (uint64_t)n);
         const NSUInteger acc_tg = mc->p_ozaki_accum_sym_p_f64.maxTotalThreadsPerThreadgroup < _METAL_OZAKI_ACC_TG
             ? mc->p_ozaki_accum_sym_p_f64.maxTotalThreadsPerThreadgroup : _METAL_OZAKI_ACC_TG;
+
+        MPSMatrixDescriptor *dc_arr[4];
+        for (int p = 0; 2 * p < ns; p++) {
+            const NSUInteger n_wide = (NSUInteger)((int64_t)(ns - 2 * p) * n);
+            dc_arr[p] = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)n
+                                                              columns:n_wide
+                                                             rowBytes:n_wide * sizeof(float)
+                                                             dataType:MPSDataTypeFloat32];
+        }
+        MPSMatrixDescriptor *da_cached = nil;
+        MPSMatrixDescriptor *db_cached[4];
+        for (int p = 0; p < 4; p++) db_cached[p] = nil;
+        int64_t cached_kb = 0;
 
         for (int64_t k0 = 0; k0 < k; k0 += kb_max) {
             const int64_t kb = (k - k0 < kb_max) ? (k - k0) : kb_max;
@@ -1696,35 +1798,31 @@ static int metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64
 
             const size_t nA = (size_t)n * (size_t)kb;
             const size_t nC_plane = (size_t)n * (size_t)n;
-            MPSMatrixDescriptor *da = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)n
-                                                                            columns:(NSUInteger)kb
-                                                                           rowBytes:(NSUInteger)kb * sizeof(float)
-                                                                           dataType:MPSDataTypeFloat32];
+            if (kb != cached_kb) {
+                da_cached = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)n
+                                                                  columns:(NSUInteger)kb
+                                                                 rowBytes:(NSUInteger)kb * sizeof(float)
+                                                                 dataType:MPSDataTypeFloat32];
+                for (int p = 0; 2 * p < ns; p++) {
+                    const NSUInteger n_wide = (NSUInteger)((int64_t)(ns - 2 * p) * n);
+                    db_cached[p] = [MPSMatrixDescriptor matrixDescriptorWithRows:n_wide
+                                                                         columns:(NSUInteger)kb
+                                                                        rowBytes:(NSUInteger)kb * sizeof(float)
+                                                                        dataType:MPSDataTypeFloat32];
+                }
+                cached_kb = kb;
+            }
             size_t p_off = 0;
             for (int p = 0; 2 * p < ns; p++) {
                 const int cnt = ns - 2 * p;
                 const NSUInteger n_wide = (NSUInteger)((int64_t)cnt * n);
-                MPSMatrixDescriptor *db = [MPSMatrixDescriptor matrixDescriptorWithRows:n_wide
-                                                                                columns:(NSUInteger)kb
-                                                                               rowBytes:(NSUInteger)kb * sizeof(float)
-                                                                               dataType:MPSDataTypeFloat32];
-                MPSMatrixDescriptor *dc = [MPSMatrixDescriptor matrixDescriptorWithRows:(NSUInteger)n
-                                                                                columns:n_wide
-                                                                               rowBytes:n_wide * sizeof(float)
-                                                                               dataType:MPSDataTypeFloat32];
                 const NSUInteger offA = (NSUInteger)((size_t)p * nA * sizeof(float));
-                MPSMatrix *ma = [[MPSMatrix alloc] initWithBuffer:bA_sl offset:offA descriptor:da];
-                MPSMatrix *mb = [[MPSMatrix alloc] initWithBuffer:bA_sl offset:offA descriptor:db];
+                MPSMatrix *ma = [[MPSMatrix alloc] initWithBuffer:bA_sl offset:offA descriptor:da_cached];
+                MPSMatrix *mb = [[MPSMatrix alloc] initWithBuffer:bA_sl offset:offA descriptor:db_cached[p]];
                 const NSUInteger c_off = use_kblk_acc ? (NSUInteger)(p_off * nC_plane * sizeof(float)) : 0u;
-                MPSMatrix *mc_mat = [[MPSMatrix alloc] initWithBuffer:bC_sl offset:c_off descriptor:dc];
-                MPSMatrixMultiplication *mm = [[MPSMatrixMultiplication alloc] initWithDevice:mc->dev
-                                                                                transposeLeft:NO
-                                                                               transposeRight:YES
-                                                                                   resultRows:(NSUInteger)n
-                                                                                resultColumns:n_wide
-                                                                              interiorColumns:(NSUInteger)kb
-                                                                                        alpha:1.0
-                                                                                         beta:0.0];
+                MPSMatrix *mc_mat = [[MPSMatrix alloc] initWithBuffer:bC_sl offset:c_off descriptor:dc_arr[p]];
+                MPSMatrixMultiplication *mm = metal_get_mps_mm(mc, NO, YES, (NSUInteger)n, n_wide, (NSUInteger)kb,
+                    1.0, 0.0);
                 [mm encodeToCommandBuffer:cb leftMatrix:ma rightMatrix:mb resultMatrix:mc_mat];
                 p_off += (size_t)cnt;
                 total_pairs += cnt;
@@ -1789,10 +1887,12 @@ static int metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64
         dev->stats.blas_launches += (uint64_t)total_pairs;
     }
 
-    for (int64_t i = 0; i < n; i++) {
-        const int64_t j0 = uplo_lower ? 0 : i;
-        const int64_t j1 = uplo_lower ? (i + 1) : n;
-        memcpy(c + i * ldc + j0, dstC64 + i * n + j0, (size_t)(j1 - j0) * sizeof(double));
+    if (c_copied) {
+        for (int64_t i = 0; i < n; i++) {
+            const int64_t j0 = uplo_lower ? 0 : i;
+            const int64_t j1 = uplo_lower ? (i + 1) : n;
+            memcpy(c + i * ldc + j0, dstC64 + i * n + j0, (size_t)(j1 - j0) * sizeof(double));
+        }
     }
     if (out_calls)
         *out_calls = total_pairs;

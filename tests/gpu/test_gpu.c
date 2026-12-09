@@ -1730,10 +1730,101 @@ static void t_gpu_ozaki_large_shapes(void) {
     check_ozaki_dsyrk_case(dev, bl, 0, 1, 256, 320, 0.5, 0.25);
     check_ozaki_dsyrk_case(dev, bl, 1, 0, 512, 512, 1.0, 0.0);
 
-    /* Default opt-in GPU device registry lifecycle */
+    /* Page-aligned UMA zero-copy path verification (N=256, 512) */
+    {
+        const int64_t n = 256;
+        const size_t bytes = (size_t)(n * n) * sizeof(double);
+        double *pa = NULL, *pb = NULL, *pc = NULL, *pref = NULL;
+        ASSERT_EQ(posix_memalign((void **)&pa, 16384, bytes), 0);
+        ASSERT_EQ(posix_memalign((void **)&pb, 16384, bytes), 0);
+        ASSERT_EQ(posix_memalign((void **)&pc, 16384, bytes), 0);
+        ASSERT_EQ(posix_memalign((void **)&pref, 16384, bytes), 0);
+        for (int64_t i = 0; i < n * n; i++) {
+            pa[i] = 0.2 * sin((double)(i + 1) * 0.17);
+            pb[i] = 0.2 * cos((double)(i + 3) * 0.13);
+            pc[i] = 0.1 * sin((double)(i + 5) * 0.09);
+            pref[i] = pc[i];
+        }
+        ASSERT_EQ(gdft_gpu_ozaki_dgemm(dev, 0, 0, n, n, n, 1.0, pa, n, pb, n, 0.5, pc, n, NULL), GDFT_GPU_OK);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, pa, n, pb, n, 0.5, pref, n);
+        double mx = 0.0, mr = 0.0;
+        for (int64_t i = 0; i < n * n; i++) {
+            double e = fabs(pc[i] - pref[i]), r = fabs(pref[i]);
+            if (e > mx) mx = e;
+            if (r > mr) mr = r;
+        }
+        ASSERT_TRUE(mx / (mr + 1e-30) < 1e-13);
+
+        for (int64_t i = 0; i < n * n; i++) { pc[i] = 0.0; pref[i] = 0.0; }
+        ASSERT_EQ(gdft_gpu_dsyrk_ozaki(dev, 1, 0, n, n, 1.0, pa, n, 0.0, pc, n, NULL), GDFT_GPU_OK);
+        bl->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, n, 1.0, pa, n, 0.0, pref, n);
+        mx = 0.0; mr = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            for (int64_t j = 0; j <= i; j++) {
+                double e = fabs(pc[i * n + j] - pref[i * n + j]), r = fabs(pref[i * n + j]);
+                if (e > mx) mx = e;
+                if (r > mr) mr = r;
+            }
+        }
+        ASSERT_TRUE(mx / (mr + 1e-30) < 1e-13);
+        free(pa); free(pb); free(pc); free(pref);
+    }
+
+    /* Default opt-in GPU device registry lifecycle and runtime dispatch */
     ASSERT_TRUE(gdft_gpu_default_dev() == NULL);
+    {
+        double a16[16], b16[16], c16[16], r16[16];
+        for (int i = 0; i < 16; i++) { a16[i] = 0.1 * (i + 1); b16[i] = 0.2 * (16 - i); c16[i] = 0.0; r16[i] = 0.0; }
+        ASSERT_EQ(gdft_gpu_ozaki_dgemm_try(NULL, 0, 0, 4, 4, 4, 1.0, a16, 4, b16, 4, 0.0, c16, 4, NULL),
+            GDFT_GPU_UNAVAILABLE);
+        ASSERT_EQ(gdft_gpu_dsyrk_ozaki_try(NULL, 1, 0, 4, 4, 1.0, a16, 4, 0.0, c16, 4, NULL), GDFT_GPU_UNAVAILABLE);
+        gdft_runtime_dgemm(bl, NO_TRANS, NO_TRANS, 4, 4, 4, 1.0, a16, 4, b16, 4, 0.0, c16, 4);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, 4, 4, 4, 1.0, a16, 4, b16, 4, 0.0, r16, 4);
+        for (int i = 0; i < 16; i++) ASSERT_NEAR(c16[i], r16[i], 1e-13);
+        memset(c16, 0, sizeof(c16)); memset(r16, 0, sizeof(r16));
+        gdft_runtime_dsyrk(bl, LOWER, NO_TRANS, 4, 4, 1.0, a16, 4, 0.0, c16, 4);
+        bl->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, 4, 4, 1.0, a16, 4, 0.0, r16, 4);
+        for (int i = 0; i < 4; i++)
+            for (int j = 0; j <= i; j++)
+                ASSERT_NEAR(c16[i * 4 + j], r16[i * 4 + j], 1e-13);
+    }
     ASSERT_TRUE(gdft_gpu_set_default_dev(dev) == NULL);
     ASSERT_TRUE(gdft_gpu_default_dev() == dev);
+
+    /* Concurrent OpenMP thread-safety verification on shared GPU device */
+    {
+        const int64_t n = 64;
+        double *a_mt = (double *)malloc((size_t)(n * n) * sizeof(double));
+        double *b_mt = (double *)malloc((size_t)(n * n) * sizeof(double));
+        double *ref_mt = (double *)malloc((size_t)(n * n) * sizeof(double));
+        ASSERT_TRUE(a_mt && b_mt && ref_mt);
+        for (int64_t i = 0; i < n * n; i++) {
+            a_mt[i] = 0.15 * sin((double)(i + 1) * 0.11);
+            b_mt[i] = 0.15 * cos((double)(i + 2) * 0.17);
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, a_mt, n, b_mt, n, 0.0, ref_mt, n);
+        int fail_cnt = 0;
+#pragma omp parallel for schedule(static) reduction(+:fail_cnt)
+        for (int t = 0; t < 4; t++) {
+            double *ct = (double *)calloc((size_t)(n * n), sizeof(double));
+            if (!ct) {
+                fail_cnt++;
+            } else {
+                int rc = gdft_gpu_ozaki_dgemm(dev, 0, 0, n, n, n, 1.0, a_mt, n, b_mt, n, 0.0, ct, n, NULL);
+                if (rc != GDFT_GPU_OK) {
+                    fail_cnt++;
+                } else {
+                    for (int64_t i = 0; i < n * n; i++) {
+                        if (fabs(ct[i] - ref_mt[i]) > 1e-12) { fail_cnt++; break; }
+                    }
+                }
+                free(ct);
+            }
+        }
+        ASSERT_EQ(fail_cnt, 0);
+        free(a_mt); free(b_mt); free(ref_mt);
+    }
+
     ASSERT_TRUE(gdft_gpu_set_default_dev(NULL) == dev);
     ASSERT_TRUE(gdft_gpu_default_dev() == NULL);
 

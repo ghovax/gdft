@@ -25,6 +25,7 @@
 #endif
 #include "gdft_align.h"
 #include "gdft_arena.h"
+#include "gdft_gpu.h"
 #include <pthread.h>
 #ifdef __APPLE__
 #include <dlfcn.h>
@@ -652,6 +653,7 @@ static void *big_raw_alloc(size_t align, size_t size, int allow_mmap) {
     return ptr;
 }
 
+
 static void big_raw_free(void *ptr) {
     if (!ptr)
         return;
@@ -935,4 +937,28 @@ void *gdft_numa_alloc_touch(size_t bytes, int nthreads) {
     else
         memset(ptr, 0, bytes);
     return ptr;
+}
+
+void gdft_runtime_dgemm(const gdft_blas *blas, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
+    double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc) {
+    if (m <= 0 || n <= 0 || k <= 0)
+        return;
+#if (defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL))) || defined(GDFT_GPU_CUDA) || defined(GDFT_GPU_HIP)
+    if (gdft_gpu_ozaki_dgemm_try(NULL, trans_a == TRANS, trans_b == TRANS, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc,
+            NULL) == GDFT_GPU_OK)
+        return;
+#endif
+    blas->dgemm(ROW_MAJOR, trans_a, trans_b, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+}
+
+void gdft_runtime_dsyrk(const gdft_blas *blas, int uplo, int trans, int64_t n, int64_t k, double alpha,
+    const double *a, int64_t lda, double beta, double *c, int64_t ldc) {
+    if (n <= 0 || k <= 0)
+        return;
+#if (defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL))) || defined(GDFT_GPU_CUDA) || defined(GDFT_GPU_HIP)
+    if (gdft_gpu_dsyrk_ozaki_try(NULL, uplo == LOWER, trans == TRANS, n, k, alpha, a, lda, beta, c, ldc, NULL) ==
+        GDFT_GPU_OK)
+        return;
+#endif
+    blas->dsyrk(ROW_MAJOR, uplo, trans, n, k, alpha, a, lda, beta, c, ldc);
 }
