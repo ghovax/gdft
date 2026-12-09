@@ -77,7 +77,7 @@ typedef struct {
     int32_t atom_a, atom_b;
     int64_t p0, p1;
     double mx, my, mz;
-    double max_bound, max_qmax, max_dmax, max_m2max, max_dp_m;
+    double max_bound, max_qmax, max_dmax, max_m2max, max_m3max, max_m4max, max_dp_m;
     int32_t all_low_l;
 } cosx_apair_t;
 
@@ -93,6 +93,8 @@ typedef struct {
     double *sh_max_q;
     double *sh_max_d;
     double *sh_max_m2;
+    double *sh_max_m3;
+    double *sh_max_m4;
     double *sh_max_dp;
     double *sh_max_rfar;
     uint8_t *sh_all_mp;
@@ -523,6 +525,7 @@ static void eval_rinv_os_hi_vrr(const cosx_pair_t *restrict pr, int mmax, int n_
     double acc[][COSX_BLK_NP]) {
     double V[9][165][COSX_HI_VLEN];
     const int same_atm = (pr->atom_a == pr->atom_b);
+    if (t_asym < 32.0) t_asym = 32.0;
     double dmin_sa = -1.0;
     if (same_atm && w2 == 0.0) {
         const double bdx = bx - pr->Px, bdy = by - pr->Py, bdz = bz - pr->Pz;
@@ -2986,7 +2989,7 @@ static void cosx_init_pair_mp(cosx_pair_t *restrict pr, const double *restrict A
     for (int k = 0; k < cnt; k++) {
         const double dpx = pbuf[k].Px - pr->Px, dpy = pbuf[k].Py - pr->Py, dpz = pbuf[k].Pz - pr->Pz;
         const double dp = sqrt(dpx * dpx + dpy * dpy + dpz * dpz);
-        const double sip20 = sqrt(20.0 * pbuf[k].inv_p);
+        const double sip20 = sqrt((la + lb >= 5 ? 32.0 : 20.0) * pbuf[k].inv_p);
         const double rf = dp + sip20;
         if (rf > r_far) r_far = rf;
         if (dp > max_dp) max_dp = dp;
@@ -3000,7 +3003,11 @@ static void cosx_init_pair_mp(cosx_pair_t *restrict pr, const double *restrict A
     pr->mp_exact = ((ab2 == 0.0 || cnt == 1) && la + lb <= 2) ? 1 : 0;
     pr->mp3_exact = ((ab2 == 0.0 || cnt == 1) && la + lb <= 3) ? 1 : 0;
     pr->m3max = pr->mp_exact ? 0.0 : m3m;
-    pr->m4max = pr->mp3_exact ? 0.0 : (max_ext * (m3m + 0.25 * max_ext * m2m));
+    const double me2 = max_ext * max_ext;
+    const double m4_est = (la + lb <= 3)
+        ? (max_ext * (m3m + 0.25 * max_ext * m2m))
+        : (4.0 * max_ext * (m3m + max_ext * (m2m + max_ext * (dm + max_ext * qm))) + pr->bound * me2 * me2);
+    pr->m4max = pr->mp3_exact ? 0.0 : m4_est;
     pr->mp = mp;
     if (!same_atom && mp_m) {
         const double mx = 0.5 * (A[0] + B[0]), my = 0.5 * (A[1] + B[1]), mz = 0.5 * (A[2] + B[2]);
@@ -3026,7 +3033,7 @@ static void cosx_init_pair_mp(cosx_pair_t *restrict pr, const double *restrict A
         for (int k = 0; k < cnt; k++) {
             const double dpx = pbuf[k].Px - mx, dpy = pbuf[k].Py - my, dpz = pbuf[k].Pz - mz;
             const double dpm = sqrt(dpx * dpx + dpy * dpy + dpz * dpz);
-            const double rf = dpm + sqrt(20.0 * pbuf[k].inv_p);
+            const double rf = dpm + sqrt((la + lb >= 5 ? 32.0 : 20.0) * pbuf[k].inv_p);
             if (rf > rfm) rfm = rf;
             if (dpm > mdpm) mdpm = dpm;
         }
@@ -3058,12 +3065,14 @@ static int cosx_build_apairs(cosx_table_t *restrict tbl, const int *restrict atm
     double *sh_max_q = cosx_zalloc64(nbs * sizeof(double));
     double *sh_max_d = cosx_zalloc64(nbs * sizeof(double));
     double *sh_max_m2 = cosx_zalloc64(nbs * sizeof(double));
+    double *sh_max_m3 = cosx_zalloc64(nbs * sizeof(double));
+    double *sh_max_m4 = cosx_zalloc64(nbs * sizeof(double));
     double *sh_max_dp = cosx_zalloc64(nbs * sizeof(double));
     double *sh_max_rfar = cosx_zalloc64(nbs * sizeof(double));
     uint8_t *sh_all_mp = cosx_alloc64(nbs * sizeof(uint8_t));
-    if (!apairs || !sh_max_bnd || !sh_max_q || !sh_max_d || !sh_max_m2 || !sh_max_dp || !sh_max_rfar || !sh_all_mp) {
+    if (!apairs || !sh_max_bnd || !sh_max_q || !sh_max_d || !sh_max_m2 || !sh_max_m3 || !sh_max_m4 || !sh_max_dp || !sh_max_rfar || !sh_all_mp) {
         free(apairs); free(sh_max_bnd); free(sh_max_q); free(sh_max_d);
-        free(sh_max_m2); free(sh_max_dp); free(sh_max_rfar); free(sh_all_mp);
+        free(sh_max_m2); free(sh_max_m3); free(sh_max_m4); free(sh_max_dp); free(sh_max_rfar); free(sh_all_mp);
         return 1;
     }
     memset(sh_all_mp, 1, nbs);
@@ -3083,6 +3092,8 @@ static int cosx_build_apairs(cosx_table_t *restrict tbl, const int *restrict atm
                 if (pr->qmax > sh_max_q[s]) sh_max_q[s] = pr->qmax;
                 if (pr->dmax > sh_max_d[s]) sh_max_d[s] = pr->dmax;
                 if (pr->m2max > sh_max_m2[s]) sh_max_m2[s] = pr->m2max;
+                if (pr->m3max > sh_max_m3[s]) sh_max_m3[s] = pr->m3max;
+                if (pr->m4max > sh_max_m4[s]) sh_max_m4[s] = pr->m4max;
                 if (dp > sh_max_dp[s]) sh_max_dp[s] = dp;
                 if (rf > sh_max_rfar[s]) sh_max_rfar[s] = rf;
             }
@@ -3093,7 +3104,7 @@ static int cosx_build_apairs(cosx_table_t *restrict tbl, const int *restrict atm
         int64_t j = i + 1;
         while (j < npair && pairs[j].atom_a == pairs[i].atom_a && pairs[j].atom_b == pairs[i].atom_b)
             j++;
-        double mb = 0.0, mq = 0.0, md = 0.0, mm2 = 0.0, mdpm = 0.0;
+        double mb = 0.0, mq = 0.0, md = 0.0, mm2 = 0.0, mm3 = 0.0, mm4 = 0.0, mdpm = 0.0;
         int32_t all_low = 1;
         for (int64_t k = i; k < j; k++) {
             const cosx_pair_t *pr = &pairs[k];
@@ -3104,6 +3115,8 @@ static int cosx_build_apairs(cosx_table_t *restrict tbl, const int *restrict atm
                 if (pr->qmax > mq) mq = pr->qmax;
                 if (pr->dmax > md) md = pr->dmax;
                 if (pr->m2max > mm2) mm2 = pr->m2max;
+                if (pr->m3max > mm3) mm3 = pr->m3max;
+                if (pr->m4max > mm4) mm4 = pr->m4max;
                 const double dpm = pr->has_mp_m ? pr->max_dp_m : pr->max_dp;
                 if (dpm > mdpm) mdpm = dpm;
             }
@@ -3114,7 +3127,8 @@ static int cosx_build_apairs(cosx_table_t *restrict tbl, const int *restrict atm
             .atom_a = pairs[i].atom_a, .atom_b = pairs[i].atom_b,
             .p0 = i, .p1 = j,
             .mx = 0.5 * (A[0] + B[0]), .my = 0.5 * (A[1] + B[1]), .mz = 0.5 * (A[2] + B[2]),
-            .max_bound = mb, .max_qmax = mq, .max_dmax = md, .max_m2max = mm2, .max_dp_m = mdpm,
+            .max_bound = mb, .max_qmax = mq, .max_dmax = md, .max_m2max = mm2,
+            .max_m3max = mm3, .max_m4max = mm4, .max_dp_m = mdpm,
             .all_low_l = all_low,
         };
         i = j;
@@ -3125,6 +3139,8 @@ static int cosx_build_apairs(cosx_table_t *restrict tbl, const int *restrict atm
     tbl->sh_max_q = sh_max_q;
     tbl->sh_max_d = sh_max_d;
     tbl->sh_max_m2 = sh_max_m2;
+    tbl->sh_max_m3 = sh_max_m3;
+    tbl->sh_max_m4 = sh_max_m4;
     tbl->sh_max_dp = sh_max_dp;
     tbl->sh_max_rfar = sh_max_rfar;
     tbl->sh_all_mp = sh_all_mp;
@@ -3288,6 +3304,8 @@ void gdft_cosx_free(gdft_cosx *cx) {
         free(tbl->sh_all_mp);
         free(tbl->sh_max_rfar);
         free(tbl->sh_max_dp);
+        free(tbl->sh_max_m4);
+        free(tbl->sh_max_m3);
         free(tbl->sh_max_m2);
         free(tbl->sh_max_d);
         free(tbl->sh_max_q);
@@ -3373,6 +3391,8 @@ static int64_t cosx_blk_active_cols(int nbas, int64_t n, int64_t na, int64_t np_
     const double *restrict sh_max_q = tbl->sh_max_q;
     const double *restrict sh_max_d = tbl->sh_max_d;
     const double *restrict sh_max_m2 = tbl->sh_max_m2;
+    const double *restrict sh_max_m3 = tbl->sh_max_m3;
+    const double *restrict sh_max_m4 = tbl->sh_max_m4;
     const double *restrict sh_max_dp = tbl->sh_max_dp;
     const double *restrict sh_max_rfar = tbl->sh_max_rfar;
     const uint8_t *restrict sh_all_mp = tbl->sh_all_mp;
@@ -3389,8 +3409,9 @@ static int64_t cosx_blk_active_cols(int nbas, int64_t n, int64_t na, int64_t np_
             if (d_blk > sh_max_rfar[s2]) {
                 const double r_min = d_blk - sh_max_dp[s2];
                 if (r_min > 0.0) {
-                    const double ir = 1.0 / r_min, ir2 = ir * ir;
-                    const double fb = sh_max_q[s2] * ir + sh_max_d[s2] * ir2 + sh_max_m2[s2] * ir2 * ir;
+                    const double ir = 1.0 / r_min, ir2 = ir * ir, ir4 = ir2 * ir2;
+                    const double fb = sh_max_q[s2] * ir + sh_max_d[s2] * ir2 + sh_max_m2[s2] * ir2 * ir
+                        + sh_max_m3[s2] * ir4 + sh_max_m4[s2] * ir4 * ir;
                     if (fb < sb) sb = fb;
                 }
             }
@@ -3563,8 +3584,9 @@ static int32_t cosx_subblk_pairs(const cosx_apair_t *restrict apairs, int64_t na
         const double bdist_m = sqrt(mdx * mdx + mdy * mdy + mdz * mdz) - brad;
         if (ap->all_low_l && bdist_m > ap->max_dp_m) {
             const double b_min = bdist_m - ap->max_dp_m;
-            const double ir_ap = 1.0 / b_min, ir2_ap = ir_ap * ir_ap;
-            const double fb_ap = ap->max_qmax * ir_ap + ap->max_dmax * ir2_ap + ap->max_m2max * ir2_ap * ir_ap;
+            const double ir_ap = 1.0 / b_min, ir2_ap = ir_ap * ir_ap, ir4_ap = ir2_ap * ir2_ap;
+            const double fb_ap = ap->max_qmax * ir_ap + ap->max_dmax * ir2_ap + ap->max_m2max * ir2_ap * ir_ap
+                + ap->max_m3max * ir4_ap + ap->max_m4max * ir4_ap * ir_ap;
             if (xAB * fb_ap < eff_tol)
                 continue;
         }
@@ -3580,9 +3602,10 @@ static int32_t cosx_subblk_pairs(const cosx_apair_t *restrict apairs, int64_t na
                 continue;
             const int same = (pr->sh_a == pr->sh_b);
             double t_asym = 20.0, s_asym = 1.0;
-            if (omega == 0.0 && pr->has_mp_m && bdist_m > 0.0) {
-                const double invr_m = 1.0 / bdist_m, invr2_m = invr_m * invr_m;
-                const double f_bnd_m = pr->qmax * invr_m + pr->dmax_m * invr2_m + pr->m2max_m * invr2_m * invr_m;
+            if (omega == 0.0 && pr->has_mp_m && bdist_m > 0.0 && pr->la + pr->lb <= 3) {
+                const double invr_m = 1.0 / bdist_m, invr2_m = invr_m * invr_m, invr4_m = invr2_m * invr2_m;
+                const double f_bnd_m = pr->qmax * invr_m + pr->dmax_m * invr2_m + pr->m2max_m * invr2_m * invr_m
+                    + pr->m3max_m * invr4_m + pr->m4max * invr4_m * invr_m;
                 const double b_eff_m = f_bnd_m < pr->bound ? f_bnd_m : pr->bound;
                 const double xb_m = xab * b_eff_m;
                 if (xb_m < eff_tol)
@@ -3590,7 +3613,8 @@ static int32_t cosx_subblk_pairs(const cosx_apair_t *restrict apairs, int64_t na
                 cosx_t_asym_sel(xb_m, eff_tol, &t_asym, &s_asym);
                 double rfm_eff = pr->max_dp_m + s_asym * pr->max_sip20;
                 if (rfm_eff > pr->r_far_m) rfm_eff = pr->r_far_m;
-                if (bdist_m >= rfm_eff && xab * pr->m3max_m < _COSX_MP_ERR_FAC * eff_tol * b4_m) {
+                if (bdist_m >= rfm_eff && xab * pr->m3max_m < _COSX_MP_ERR_FAC * eff_tol * b4_m
+                    && xab * pr->m4max < _COSX_MP_ERR_FAC * eff_tol * b4_m * bdist_m) {
                     const int do_b = same || (xa * b_eff_m >= eff_tol);
                     const int do_a = !same && (xb * b_eff_m >= eff_tol);
                     if (!do_a && !do_b)
@@ -3611,16 +3635,17 @@ static int32_t cosx_subblk_pairs(const cosx_apair_t *restrict apairs, int64_t na
                 bdist = sqrt(bdx * bdx + bdy * bdy + bdz * bdz) - brad;
             }
             double f_bnd = pr->bound;
-            if (pr->rcut2 < 1e20 && bdist > 0.0) {
-                const double invr_b = 1.0 / bdist, invr2_b = invr_b * invr_b;
-                const double fb = pr->qmax * invr_b + pr->dmax * invr2_b + pr->m2max * invr2_b * invr_b;
+            if (pr->rcut2 < 1e20 && bdist > 0.0 && ((pr->la <= 2 && pr->lb <= 2) || bdist >= pr->r_far)) {
+                const double invr_b = 1.0 / bdist, invr2_b = invr_b * invr_b, invr4_b = invr2_b * invr2_b;
+                const double fb = pr->qmax * invr_b + pr->dmax * invr2_b + pr->m2max * invr2_b * invr_b
+                    + pr->m3max * invr4_b + pr->m4max * invr4_b * invr_b;
                 if (xab * fb < eff_tol)
                     continue;
                 if (fb < f_bnd)
                     f_bnd = fb;
             }
             if (pr->la <= 4 && pr->lb <= 4 && pr->nprim > 0 && pr->mp) {
-                if (omega == 0.0)
+                if (omega == 0.0 && pr->la + pr->lb <= 4)
                     cosx_t_asym_sel(xab * f_bnd, eff_tol, &t_asym, &s_asym);
                 double r_far_eff = pr->max_dp + s_asym * pr->max_sip20;
                 if (r_far_eff > pr->r_far) r_far_eff = pr->r_far;
@@ -3630,7 +3655,7 @@ static int32_t cosx_subblk_pairs(const cosx_apair_t *restrict apairs, int64_t na
                     continue;
                 if (do_a) cosx_touch_y_sh(pr->sh_a, a0, nsa, np, y_mark, y_shs, &ny_sh, Y);
                 if (do_b) cosx_touch_y_sh(pr->sh_b, b0, nsb, np, y_mark, y_shs, &ny_sh, Y);
-                if (omega == 0.0 && bdist >= r_far_eff && bdist > 0.0) {
+                if (omega == 0.0 && bdist >= r_far_eff && bdist > 0.0 && ((pr->la <= 2 && pr->lb <= 2) || pr->la + pr->lb <= 3)) {
                     const double b2 = bdist * bdist, b3 = b2 * bdist, b4 = b2 * b2;
                     if (pr->mp_exact || xab * pr->m3max < _COSX_MP_ERR_FAC * eff_tol * b4) {
                         int mp_ord = 2;
