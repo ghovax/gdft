@@ -171,7 +171,9 @@ typedef struct {
     double *out, *parts;
     double *sums; /* (nthreads, GDFT_PAD_DBL) */
     int64_t stride;
+    int64_t max_na, max_np;
     double dens_cut;
+    int any_uncached;
     int thrs;
     _Alignas(GDFT_CACHELINE) int64_t next;
     _Alignas(GDFT_CACHELINE) int failed;
@@ -763,7 +765,6 @@ static void sym_lower_add(double *restrict blk, int64_t na) {
 }
 
 /* Fused cache-blocked lower-triangle symmetrization and accumulation into full n x n target. */
-static const double _XC_VPOT_CORE_CUT = 1.0e-6;
 
 static inline void sym_tile4x4_add(const double *restrict lo0, const double *restrict lo1,
     const double *restrict lo2, const double *restrict lo3,
@@ -1718,6 +1719,34 @@ int dens_scr(dens_t *s, int64_t n) {
     s->cmax = s->csub ? s->csub + ccap : NULL;
     s->cols = s->csub ? (int64_t *)(s->csub + ccap + n) : NULL;
     return s->dsub && s->csub && s->x && s->psi;
+}
+
+static int64_t dens_scr_need(int64_t max_na, int64_t max_np, int64_t max_no, int64_t nspin, int level) {
+    const int64_t na = max_na > 0 ? max_na : 1;
+    const int64_t np = max_np > 0 ? max_np : 1;
+    const int64_t mc = max_no > na ? max_no : na;
+    const int64_t ccap = na * np > na * na ? na * np : na * na;
+    const int64_t dcap = nspin * na * na;
+    const int64_t xcap = nspin * na * np;
+    const int64_t pcap = (level == MGGA ? 4 : (nspin > 1 ? 2 : 1)) * na * np;
+    return dcap + (ccap + 3 * mc + 8) + xcap + pcap;
+}
+
+static double *dens_scr_bind(dens_t *s, double *buf, int64_t max_na, int64_t max_np, int64_t max_no, int64_t nspin, int level) {
+    const int64_t na = max_na > 0 ? max_na : 1;
+    const int64_t np = max_np > 0 ? max_np : 1;
+    const int64_t mc = max_no > na ? max_no : na;
+    const int64_t ccap = na * np > na * na ? na * np : na * na;
+    const int64_t dcap = nspin * na * na;
+    const int64_t xcap = nspin * na * np;
+    const int64_t pcap = (level == MGGA ? 4 : (nspin > 1 ? 2 : 1)) * na * np;
+    s->dsub = buf; buf += dcap;
+    s->csub = buf; buf += ccap + 3 * mc + 8;
+    s->x = buf; buf += xcap;
+    s->psi = buf; buf += pcap;
+    s->cmax = s->csub + ccap;
+    s->cols = (int64_t *)(s->csub + ccap + mc);
+    return buf;
 }
 
 static void dens_wrk(void *ctx, int thr) {
@@ -2746,6 +2775,32 @@ int eval_scr(eval_t *restrict e, const gdft_xcbas *restrict b, int order) {
     return e->phi && e->mono && e->fns && e->shs && e->geom;
 }
 
+static int64_t eval_scr_need(const gdft_xcbas *restrict b, int order, int64_t max_na, int64_t max_np, int any_uncached) {
+    const int64_t np = max_np > 0 ? max_np : 1;
+    const int64_t na_phi = any_uncached ? b->nao : (max_na > 0 ? max_na : 1);
+    const int64_t nphi = comp_cnt(order) * na_phi * np;
+    const int64_t nmono = any_uncached ? b->nmono_tot * np : 1;
+    const int64_t nsh = any_uncached && b->nshell > 0 ? b->nshell : 1;
+    const int64_t nfn = b->nao > 0 ? b->nao : 1;
+    return (nphi > 0 ? nphi : 1) + (nmono > 0 ? nmono : 1) + 2 * nfn + nsh;
+}
+
+static double *eval_scr_bind(eval_t *restrict e, double *buf, const gdft_xcbas *restrict b, int order, int64_t max_na,
+    int64_t max_np, int any_uncached) {
+    const int64_t np = max_np > 0 ? max_np : 1;
+    const int64_t na_phi = any_uncached ? b->nao : (max_na > 0 ? max_na : 1);
+    const int64_t nphi = comp_cnt(order) * na_phi * np;
+    const int64_t nmono = any_uncached ? b->nmono_tot * np : 1;
+    const int64_t nsh = any_uncached && b->nshell > 0 ? b->nshell : 1;
+    const int64_t nfn = b->nao > 0 ? b->nao : 1;
+    e->phi = buf; buf += (nphi > 0 ? nphi : 1);
+    e->mono = buf; buf += (nmono > 0 ? nmono : 1);
+    e->fns = (int64_t *)buf; buf += nfn;
+    e->shs = (int64_t *)buf; buf += nsh;
+    e->geom = (int64_t *)buf; buf += nfn;
+    return buf;
+}
+
 void blk_pts(const gdft_xcgrid *restrict g, int64_t blk, double *xyz, int64_t *restrict np) {
     const int64_t h0 = g->blks[blk];
     *np = g->blks[blk + 1] - h0;
@@ -2992,10 +3047,12 @@ static void sel_cache_wrk(void *ctx, int thr) {
     const int order = g->cache_ord > 0 ? 1 : 0;
     const int ncomp = (int)comp_cnt(order);
     eval_t e;
-    if (!eval_scr(&e, b, order)) {
+    double *wbuf = fscr(0, eval_scr_need(b, order, b->nao, CHUNK, 1));
+    if (!wbuf) {
         job->failed = 1;
         return;
     }
+    eval_scr_bind(&e, wbuf, b, order, b->nao, CHUNK, 1);
     FOR_EACH(ord_idx, job->next, g->nblk) {
         const int64_t blk = job->blk_ord ? job->blk_ord[ord_idx] : ord_idx;
         if (job->offs[blk] == -2) {
@@ -3109,12 +3166,7 @@ int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restri
         free(cache);
         return 1;
     }
-    const int64_t used = job.cache_used < cache_cap ? job.cache_used : cache_cap;
-    if (used > 0 && cache_cap - used > cache_cap / 4) {
-        double *shrunk = realloc(cache, (size_t)used * sizeof(double));
-        if (shrunk)
-            cache = shrunk;
-    }
+    (void)job.cache_used;
     int64_t tot_fns = 0;
     for (int64_t blk = 0; blk < nblk; blk++) {
         starts[blk] = tot_fns;
@@ -5494,52 +5546,85 @@ static void vpot_z_scan(const double *phi, int64_t na, int64_t np, int level, co
     if (level) {
         const double *restrict wx = w->vg[0], *restrict wy = w->vg[1], *restrict wz = w->vg[2];
         const int64_t cs = na * np;
-        for (int64_t i = 0; i < na; i++) {
+        int64_t i = 0;
+        for (; i + 2 <= na; i += 2) {
+            double *restrict zr0 = z + i * np, *restrict zr1 = zr0 + np;
+            const double *restrict v0 = phi + i * np, *restrict v1 = v0 + np;
+            const double *restrict gx0 = v0 + cs, *restrict gx1 = v1 + cs;
+            const double *restrict gy0 = gx0 + cs, *restrict gy1 = gx1 + cs;
+            const double *restrict gz0 = gy0 + cs, *restrict gz1 = gy1 + cs;
+            double pm0 = 0.0, zm0 = 0.0, pm1 = 0.0, zm1 = 0.0;
+            int64_t p = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+            float64x2_t vpm0 = vdupq_n_f64(0.0), vzm0 = vdupq_n_f64(0.0);
+            float64x2_t vpm1 = vdupq_n_f64(0.0), vzm1 = vdupq_n_f64(0.0);
+            for (; p + 2 <= np; p += 2) {
+                const float64x2_t h = vld1q_f64(hv0 + p), x = vld1q_f64(wx + p);
+                const float64x2_t y = vld1q_f64(wy + p), g = vld1q_f64(wz + p);
+                const float64x2_t vp0 = vld1q_f64(v0 + p), vp1 = vld1q_f64(v1 + p);
+                float64x2_t zv0 = vfmaq_f64(vfmaq_f64(vfmaq_f64(vmulq_f64(h, vp0), x, vld1q_f64(gx0 + p)), y, vld1q_f64(gy0 + p)), g, vld1q_f64(gz0 + p));
+                float64x2_t zv1 = vfmaq_f64(vfmaq_f64(vfmaq_f64(vmulq_f64(h, vp1), x, vld1q_f64(gx1 + p)), y, vld1q_f64(gy1 + p)), g, vld1q_f64(gz1 + p));
+                vst1q_f64(zr0 + p, zv0);
+                vst1q_f64(zr1 + p, zv1);
+                vpm0 = vmaxq_f64(vpm0, vabsq_f64(vp0));
+                vzm0 = vmaxq_f64(vzm0, vabsq_f64(zv0));
+                vpm1 = vmaxq_f64(vpm1, vabsq_f64(vp1));
+                vzm1 = vmaxq_f64(vzm1, vabsq_f64(zv1));
+            }
+            pm0 = fmax(vgetq_lane_f64(vpm0, 0), vgetq_lane_f64(vpm0, 1));
+            zm0 = fmax(vgetq_lane_f64(vzm0, 0), vgetq_lane_f64(vzm0, 1));
+            pm1 = fmax(vgetq_lane_f64(vpm1, 0), vgetq_lane_f64(vpm1, 1));
+            zm1 = fmax(vgetq_lane_f64(vzm1, 0), vgetq_lane_f64(vzm1, 1));
+#elif defined(__AVX2__) && defined(__FMA__)
+            const __m256d amask = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7fffffffffffffffLL));
+            __m256d vpm0 = _mm256_setzero_pd(), vzm0 = _mm256_setzero_pd();
+            __m256d vpm1 = _mm256_setzero_pd(), vzm1 = _mm256_setzero_pd();
+            for (; p + 4 <= np; p += 4) {
+                const __m256d h = _mm256_loadu_pd(hv0 + p), x = _mm256_loadu_pd(wx + p);
+                const __m256d y = _mm256_loadu_pd(wy + p), g = _mm256_loadu_pd(wz + p);
+                const __m256d vp0 = _mm256_loadu_pd(v0 + p), vp1 = _mm256_loadu_pd(v1 + p);
+                __m256d zv0 = _mm256_fmadd_pd(g, _mm256_loadu_pd(gz0 + p), _mm256_fmadd_pd(y, _mm256_loadu_pd(gy0 + p), _mm256_fmadd_pd(x, _mm256_loadu_pd(gx0 + p), _mm256_mul_pd(h, vp0))));
+                __m256d zv1 = _mm256_fmadd_pd(g, _mm256_loadu_pd(gz1 + p), _mm256_fmadd_pd(y, _mm256_loadu_pd(gy1 + p), _mm256_fmadd_pd(x, _mm256_loadu_pd(gx1 + p), _mm256_mul_pd(h, vp1))));
+                _mm256_storeu_pd(zr0 + p, zv0);
+                _mm256_storeu_pd(zr1 + p, zv1);
+                vpm0 = _mm256_max_pd(vpm0, _mm256_and_pd(vp0, amask));
+                vzm0 = _mm256_max_pd(vzm0, _mm256_and_pd(zv0, amask));
+                vpm1 = _mm256_max_pd(vpm1, _mm256_and_pd(vp1, amask));
+                vzm1 = _mm256_max_pd(vzm1, _mm256_and_pd(zv1, amask));
+            }
+            double tp[4], tz[4];
+            _mm256_storeu_pd(tp, vpm0); _mm256_storeu_pd(tz, vzm0);
+            pm0 = fmax(fmax(tp[0], tp[1]), fmax(tp[2], tp[3]));
+            zm0 = fmax(fmax(tz[0], tz[1]), fmax(tz[2], tz[3]));
+            _mm256_storeu_pd(tp, vpm1); _mm256_storeu_pd(tz, vzm1);
+            pm1 = fmax(fmax(tp[0], tp[1]), fmax(tp[2], tp[3]));
+            zm1 = fmax(fmax(tz[0], tz[1]), fmax(tz[2], tz[3]));
+#endif
+            for (; p < np; p++) {
+                const double hp = hv0[p], xp = wx[p], yp = wy[p], zp = wz[p];
+                const double a0 = v0[p], a1 = v1[p];
+                const double r0 = hp * a0 + xp * gx0[p] + yp * gy0[p] + zp * gz0[p];
+                const double r1 = hp * a1 + xp * gx1[p] + yp * gy1[p] + zp * gz1[p];
+                zr0[p] = r0; zr1[p] = r1;
+                if (fabs(a0) > pm0) pm0 = fabs(a0);
+                if (fabs(r0) > zm0) zm0 = fabs(r0);
+                if (fabs(a1) > pm1) pm1 = fabs(a1);
+                if (fabs(r1) > zm1) zm1 = fabs(r1);
+            }
+            pmax[i] = pm0; zmax[i] = zm0;
+            pmax[i + 1] = pm1; zmax[i + 1] = zm1;
+        }
+        for (; i < na; i++) {
             double *restrict zr = z + i * np;
             const double *restrict v = phi + i * np;
             const double *restrict gx = v + cs, *restrict gy = gx + cs, *restrict gz = gy + cs;
             double pm = 0.0, zm = 0.0;
-            int64_t p = 0;
-#if defined(__ARM_NEON) && defined(__aarch64__)
-            float64x2_t vpm = vdupq_n_f64(0.0), vzm = vdupq_n_f64(0.0);
-            for (; p + 2 <= np; p += 2) {
-                const float64x2_t vp = vld1q_f64(v + p);
-                float64x2_t zv = vmulq_f64(vld1q_f64(hv0 + p), vp);
-                zv = vfmaq_f64(zv, vld1q_f64(wx + p), vld1q_f64(gx + p));
-                zv = vfmaq_f64(zv, vld1q_f64(wy + p), vld1q_f64(gy + p));
-                zv = vfmaq_f64(zv, vld1q_f64(wz + p), vld1q_f64(gz + p));
-                vst1q_f64(zr + p, zv);
-                vpm = vmaxq_f64(vpm, vabsq_f64(vp));
-                vzm = vmaxq_f64(vzm, vabsq_f64(zv));
-            }
-            pm = fmax(vgetq_lane_f64(vpm, 0), vgetq_lane_f64(vpm, 1));
-            zm = fmax(vgetq_lane_f64(vzm, 0), vgetq_lane_f64(vzm, 1));
-#elif defined(__AVX2__) && defined(__FMA__)
-            const __m256d amask = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7fffffffffffffffLL));
-            __m256d vpm = _mm256_setzero_pd(), vzm = _mm256_setzero_pd();
-            for (; p + 4 <= np; p += 4) {
-                const __m256d vp = _mm256_loadu_pd(v + p);
-                __m256d zv = _mm256_mul_pd(_mm256_loadu_pd(hv0 + p), vp);
-                zv = _mm256_fmadd_pd(_mm256_loadu_pd(wx + p), _mm256_loadu_pd(gx + p), zv);
-                zv = _mm256_fmadd_pd(_mm256_loadu_pd(wy + p), _mm256_loadu_pd(gy + p), zv);
-                zv = _mm256_fmadd_pd(_mm256_loadu_pd(wz + p), _mm256_loadu_pd(gz + p), zv);
-                _mm256_storeu_pd(zr + p, zv);
-                vpm = _mm256_max_pd(vpm, _mm256_and_pd(vp, amask));
-                vzm = _mm256_max_pd(vzm, _mm256_and_pd(zv, amask));
-            }
-            double tp[4], tz[4];
-            _mm256_storeu_pd(tp, vpm);
-            _mm256_storeu_pd(tz, vzm);
-            pm = fmax(fmax(tp[0], tp[1]), fmax(tp[2], tp[3]));
-            zm = fmax(fmax(tz[0], tz[1]), fmax(tz[2], tz[3]));
-#endif
-            for (; p < np; p++) {
+            for (int64_t p = 0; p < np; p++) {
                 const double vp = v[p];
                 const double zv = hv0[p] * vp + wx[p] * gx[p] + wy[p] * gy[p] + wz[p] * gz[p];
                 zr[p] = zv;
-                const double ap = fabs(vp), az = fabs(zv);
-                if (ap > pm) pm = ap;
-                if (az > zm) zm = az;
+                if (fabs(vp) > pm) pm = fabs(vp);
+                if (fabs(zv) > zm) zm = fabs(zv);
             }
             pmax[i] = pm;
             zmax[i] = zm;
@@ -5552,13 +5637,71 @@ static void vpot_z_scan(const double *phi, int64_t na, int64_t np, int level, co
             for (int64_t p = 0; p < np; p++) {
                 const double vp = v[p], zv = hv0[p] * vp;
                 zr[p] = zv;
-                const double ap = fabs(vp), az = fabs(zv);
-                if (ap > pm) pm = ap;
-                if (az > zm) zm = az;
+                if (fabs(vp) > pm) pm = fabs(vp);
+                if (fabs(zv) > zm) zm = fabs(zv);
             }
             pmax[i] = pm;
             zmax[i] = zm;
         }
+    }
+}
+
+static void vpot_z_scan_mgga(const double *phi, int64_t na, int64_t np, const wtd_t *restrict w,
+    double *restrict z, double *restrict pmax, double *restrict zmax, double *restrict gmax) {
+    double hv0[CHUNK] _XC_ALIGN;
+    SIMD for (int64_t p = 0; p < np; p++) hv0[p] = 0.5 * w->v0[p];
+    const double *restrict wx = w->vg[0], *restrict wy = w->vg[1], *restrict wz = w->vg[2];
+    const int64_t cs = na * np;
+    for (int64_t i = 0; i < na; i++) {
+        double *restrict zr = z + i * np;
+        const double *restrict v = phi + i * np;
+        const double *restrict gx = v + cs, *restrict gy = gx + cs, *restrict gz = gy + cs;
+        double pm = 0.0, zm = 0.0, gm = 0.0;
+        int64_t p = 0;
+#if defined(__ARM_NEON) && defined(__aarch64__)
+        float64x2_t vpm = vdupq_n_f64(0.0), vzm = vdupq_n_f64(0.0), vgm = vdupq_n_f64(0.0);
+        for (; p + 2 <= np; p += 2) {
+            const float64x2_t vp = vld1q_f64(v + p);
+            const float64x2_t gxv = vld1q_f64(gx + p), gyv = vld1q_f64(gy + p), gzv = vld1q_f64(gz + p);
+            float64x2_t zv = vfmaq_f64(vfmaq_f64(vfmaq_f64(vmulq_f64(vld1q_f64(hv0 + p), vp), vld1q_f64(wx + p), gxv), vld1q_f64(wy + p), gyv), vld1q_f64(wz + p), gzv);
+            vst1q_f64(zr + p, zv);
+            vpm = vmaxq_f64(vpm, vabsq_f64(vp));
+            vzm = vmaxq_f64(vzm, vabsq_f64(zv));
+            vgm = vmaxq_f64(vgm, vmaxq_f64(vabsq_f64(gxv), vmaxq_f64(vabsq_f64(gyv), vabsq_f64(gzv))));
+        }
+        pm = fmax(vgetq_lane_f64(vpm, 0), vgetq_lane_f64(vpm, 1));
+        zm = fmax(vgetq_lane_f64(vzm, 0), vgetq_lane_f64(vzm, 1));
+        gm = fmax(vgetq_lane_f64(vgm, 0), vgetq_lane_f64(vgm, 1));
+#elif defined(__AVX2__) && defined(__FMA__)
+        const __m256d amask = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7fffffffffffffffLL));
+        __m256d vpm = _mm256_setzero_pd(), vzm = _mm256_setzero_pd(), vgm = _mm256_setzero_pd();
+        for (; p + 4 <= np; p += 4) {
+            const __m256d vp = _mm256_loadu_pd(v + p);
+            const __m256d gxv = _mm256_loadu_pd(gx + p), gyv = _mm256_loadu_pd(gy + p), gzv = _mm256_loadu_pd(gz + p);
+            __m256d zv = _mm256_fmadd_pd(_mm256_loadu_pd(wz + p), gzv, _mm256_fmadd_pd(_mm256_loadu_pd(wy + p), gyv, _mm256_fmadd_pd(_mm256_loadu_pd(wx + p), gxv, _mm256_mul_pd(_mm256_loadu_pd(hv0 + p), vp))));
+            _mm256_storeu_pd(zr + p, zv);
+            vpm = _mm256_max_pd(vpm, _mm256_and_pd(vp, amask));
+            vzm = _mm256_max_pd(vzm, _mm256_and_pd(zv, amask));
+            vgm = _mm256_max_pd(vgm, _mm256_max_pd(_mm256_and_pd(gxv, amask), _mm256_max_pd(_mm256_and_pd(gyv, amask), _mm256_and_pd(gzv, amask))));
+        }
+        double tp[4], tz[4], tg[4];
+        _mm256_storeu_pd(tp, vpm); _mm256_storeu_pd(tz, vzm); _mm256_storeu_pd(tg, vgm);
+        pm = fmax(fmax(tp[0], tp[1]), fmax(tp[2], tp[3]));
+        zm = fmax(fmax(tz[0], tz[1]), fmax(tz[2], tz[3]));
+        gm = fmax(fmax(tg[0], tg[1]), fmax(tg[2], tg[3]));
+#endif
+        for (; p < np; p++) {
+            const double vp = v[p], gxp = gx[p], gyp = gy[p], gzp = gz[p];
+            const double zv = hv0[p] * vp + wx[p] * gxp + wy[p] * gyp + wz[p] * gzp;
+            zr[p] = zv;
+            if (fabs(vp) > pm) pm = fabs(vp);
+            if (fabs(zv) > zm) zm = fabs(zv);
+            const double ag = fmax(fabs(gxp), fmax(fabs(gyp), fabs(gzp)));
+            if (ag > gm) gm = ag;
+        }
+        pmax[i] = pm;
+        zmax[i] = zm;
+        gmax[i] = gm;
     }
 }
 
@@ -5641,60 +5784,6 @@ static void vpot_z_pair_scan(const double *phi, int64_t na, int64_t np, int leve
             }
             pmax[i] = pm;
             zmax[i] = zm;
-        }
-    }
-}
-
-static inline void blk_wts_vpot(int level, int64_t np, const double *restrict w, const deriv_t *restrict d,
-    const vals_t *restrict v, double *restrict hv0, wtd_t *restrict out) {
-    const double *restrict vr = d->vr;
-    if (level) {
-        const double *restrict vs = d->vs;
-        const double *restrict gx = v[0].grad[0], *restrict gy = v[0].grad[1], *restrict gz = v[0].grad[2];
-        double *restrict ox = out->vg[0], *restrict oy = out->vg[1], *restrict oz = out->vg[2];
-        SIMD for (int64_t p = 0; p < np; p++) {
-            const double wp = w[p], s2 = 2.0 * wp * vs[p];
-            hv0[p] = 0.5 * wp * vr[p];
-            ox[p] = s2 * gx[p];
-            oy[p] = s2 * gy[p];
-            oz[p] = s2 * gz[p];
-        }
-    } else {
-        SIMD for (int64_t p = 0; p < np; p++) hv0[p] = 0.5 * w[p] * vr[p];
-    }
-}
-
-static inline void blk_wts_vpot_pair(int level, int64_t np, const double *restrict w, const deriv_t *restrict d,
-    const vals_t *restrict v, double *restrict h0, double *restrict h1, wtd_t *restrict w0, wtd_t *restrict w1) {
-    const double *restrict vr = d->vr;
-    if (level) {
-        const double *restrict vs = d->vs;
-        const double *restrict gx0 = v[0].grad[0], *restrict gy0 = v[0].grad[1], *restrict gz0 = v[0].grad[2];
-        const double *restrict gx1 = v[1].grad[0], *restrict gy1 = v[1].grad[1], *restrict gz1 = v[1].grad[2];
-        double *restrict ox0 = w0->vg[0], *restrict oy0 = w0->vg[1], *restrict oz0 = w0->vg[2];
-        double *restrict ox1 = w1->vg[0], *restrict oy1 = w1->vg[1], *restrict oz1 = w1->vg[2];
-        SIMD for (int64_t p = 0; p < np; p++) {
-            const double wp = w[p];
-            const double w2 = 0.5 * wp;
-            h0[p] = w2 * vr[2 * p];
-            h1[p] = w2 * vr[2 * p + 1];
-            const double saa = 2.0 * wp * vs[3 * p];
-            const double sab = wp * vs[3 * p + 1];
-            const double sbb = 2.0 * wp * vs[3 * p + 2];
-            const double ax = gx0[p], ay = gy0[p], az = gz0[p];
-            const double bx = gx1[p], by = gy1[p], bz = gz1[p];
-            ox0[p] = saa * ax + sab * bx;
-            oy0[p] = saa * ay + sab * by;
-            oz0[p] = saa * az + sab * bz;
-            ox1[p] = sbb * bx + sab * ax;
-            oy1[p] = sbb * by + sab * ay;
-            oz1[p] = sbb * bz + sab * az;
-        }
-    } else {
-        SIMD for (int64_t p = 0; p < np; p++) {
-            const double w2 = 0.5 * w[p];
-            h0[p] = w2 * vr[2 * p];
-            h1[p] = w2 * vr[2 * p + 1];
         }
     }
 }
@@ -5845,12 +5934,14 @@ static void vpot_z_pair(const double *phi, int64_t na, int64_t np, int level,
     vpot_z_pair_hv(phi, na, np, level, h0, h1, w0, w1, z0, z1);
 }
 
-static void mgga_syrk_contig(const gdft_blas *restrict blas, const double *restrict phi, int64_t na, int64_t np,
-    const double *restrict scl, double alpha, double *restrict z, double *restrict out) {
-    const int64_t k3 = 3 * np, cs = na * np;
+static void mgga_syrk_contig(const gdft_blas *restrict blas, const double *restrict phi, int64_t na_phi,
+    const int64_t *restrict row_idx, int64_t na_use, int64_t np, const double *restrict scl, double alpha,
+    double *restrict z, double *restrict out) {
+    const int64_t k3 = 3 * np, cs = na_phi * np;
     const double *restrict gx0 = phi + cs, *restrict gy0 = gx0 + cs, *restrict gz0 = gy0 + cs;
-    for (int64_t i = 0; i < na; i++) {
-        double *restrict zr = z + i * k3;
+    for (int64_t r = 0; r < na_use; r++) {
+        const int64_t i = row_idx ? row_idx[r] : r;
+        double *restrict zr = z + r * k3;
         const double *restrict gx = gx0 + i * np, *restrict gy = gy0 + i * np, *restrict gz = gz0 + i * np;
         SIMD for (int64_t p = 0; p < np; p++) {
             const double s = scl[p];
@@ -5859,16 +5950,18 @@ static void mgga_syrk_contig(const gdft_blas *restrict blas, const double *restr
             zr[2 * np + p] = s * gz[p];
         }
     }
-    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, k3, alpha, z, k3, 1.0, out, na);
+    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na_use, k3, alpha, z, k3, 1.0, out, na_use);
 }
 
 /* Sign-filtered dsyrk for MGGA when kinetic weights change sign within a block. */
-static void mgga_syrk_masked(const gdft_blas *restrict blas, const double *restrict phi, int64_t na, int64_t np,
-    int64_t nsub, const int64_t *restrict idx, const double *restrict scl, double alpha, double *restrict z, double *restrict out) {
-    const int64_t k3 = 3 * nsub, cs = na * np;
+static void mgga_syrk_masked(const gdft_blas *restrict blas, const double *restrict phi, int64_t na_phi,
+    const int64_t *restrict row_idx, int64_t na_use, int64_t np, int64_t nsub, const int64_t *restrict idx,
+    const double *restrict scl, double alpha, double *restrict z, double *restrict out) {
+    const int64_t k3 = 3 * nsub, cs = na_phi * np;
     const double *restrict gx0 = phi + cs, *restrict gy0 = gx0 + cs, *restrict gz0 = gy0 + cs;
-    for (int64_t i = 0; i < na; i++) {
-        double *restrict zr = z + i * k3;
+    for (int64_t r = 0; r < na_use; r++) {
+        const int64_t i = row_idx ? row_idx[r] : r;
+        double *restrict zr = z + r * k3;
         const double *restrict gx = gx0 + i * np, *restrict gy = gy0 + i * np, *restrict gz = gz0 + i * np;
         for (int64_t k = 0; k < nsub; k++) {
             const int64_t p = idx[k];
@@ -5878,7 +5971,7 @@ static void mgga_syrk_masked(const gdft_blas *restrict blas, const double *restr
             zr[2 * nsub + k] = s * gz[p];
         }
     }
-    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na, k3, alpha, z, k3, 1.0, out, na);
+    blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, na_use, k3, alpha, z, k3, 1.0, out, na_use);
 }
 
 /* Accumulate symmetric lower-triangle phi @ z^T + z @ phi^T (+ 0.5 * sum_b phi_b @ (vt * phi_b)^T for MGGA) into tgt. */
@@ -5909,10 +6002,10 @@ static void vpot_accum(const gdft_blas *restrict blas, const eval_t *restrict e,
             }
             if (nneg == 0 && npos > 0) {
                 SIMD for (int64_t p = 0; p < np; p++) scl[p] = sqrt(w->vt[p] > 0.0 ? 0.5 * w->vt[p] : 0.0);
-                mgga_syrk_contig(blas, phi, na, np, scl, 1.0, z, vsub);
+                mgga_syrk_contig(blas, phi, na, NULL, na, np, scl, 1.0, z, vsub);
             } else if (npos == 0 && nneg > 0) {
                 SIMD for (int64_t p = 0; p < np; p++) scl[p] = sqrt(w->vt[p] < 0.0 ? -0.5 * w->vt[p] : 0.0);
-                mgga_syrk_contig(blas, phi, na, np, scl, -1.0, z, vsub);
+                mgga_syrk_contig(blas, phi, na, NULL, na, np, scl, -1.0, z, vsub);
             } else if (npos > 0 || nneg > 0) {
                 int64_t pos_idx[CHUNK], neg_idx[CHUNK];
                 double pos_s[CHUNK] _XC_ALIGN, neg_s[CHUNK] _XC_ALIGN;
@@ -5922,8 +6015,8 @@ static void vpot_accum(const gdft_blas *restrict blas, const eval_t *restrict e,
                     if (vt > 0.0) { pos_idx[np_c] = p; pos_s[np_c++] = sqrt(vt); }
                     else if (vt < 0.0) { neg_idx[nn_c] = p; neg_s[nn_c++] = sqrt(-vt); }
                 }
-                if (np_c > 0) mgga_syrk_masked(blas, phi, na, np, np_c, pos_idx, pos_s, 1.0, z, vsub);
-                if (nn_c > 0) mgga_syrk_masked(blas, phi, na, np, nn_c, neg_idx, neg_s, -1.0, z, vsub);
+                if (np_c > 0) mgga_syrk_masked(blas, phi, na, NULL, na, np, np_c, pos_idx, pos_s, 1.0, z, vsub);
+                if (nn_c > 0) mgga_syrk_masked(blas, phi, na, NULL, na, np, nn_c, neg_idx, neg_s, -1.0, z, vsub);
             }
         }
         if (na == n) {
@@ -5979,6 +6072,82 @@ static inline double pair_total(const pair_sum *s) {
     return val;
 }
 
+static void vpot_mgga_blk(const gdft_blas *restrict blas, eval_t *restrict e, dens_t *restrict s,
+    const double *phi, int64_t n, int64_t na, int64_t np_use, const wtd_t *restrict wtd,
+    double *z, double *vsub, double *mine) {
+    double *pmax = s->cmax, *zmax = s->psi, *gmax = s->psi + na;
+    vpot_z_scan_mgga(phi, na, np_use, wtd, z, pmax, zmax, gmax);
+    double ptop = 0.0, ztop = 0.0, gtop = 0.0, vtmax = 0.0;
+    for (int64_t p = 0; p < np_use; p++) {
+        const double av = fabs(0.5 * wtd->vt[p]);
+        if (av > vtmax) vtmax = av;
+    }
+    for (int64_t i = 0; i < na; i++) {
+        if (pmax[i] > ptop) ptop = pmax[i];
+        if (zmax[i] > ztop) ztop = zmax[i];
+        if (gmax[i] > gtop) gtop = gmax[i];
+    }
+    const double thr_r = _XC_VPOT_ROW_CUT / (double)np_use, gcoef = vtmax * gtop;
+    int64_t na_act = 0;
+    int64_t *idx = s->cols;
+    for (int64_t i = 0; i < na; i++)
+        if (pmax[i] * ztop + zmax[i] * ptop + gcoef * gmax[i] >= thr_r)
+            idx[na_act++] = i;
+    if (na_act == 0)
+        return;
+    const double *phi_use = phi;
+    const int64_t *fns_use = e->fns, *row_idx = NULL;
+    int64_t n_use = na;
+    if (na_act * 16 < na * 15) {
+        double *phi_c = s->x;
+        int64_t *fns_c = e->geom;
+        for (int64_t k = 0; k < na_act; k++) {
+            const int64_t i = idx[k];
+            fns_c[k] = e->fns[i];
+            memcpy(phi_c + k * np_use, phi + i * np_use, (size_t)np_use * sizeof(double));
+            if (k != i)
+                memmove(z + k * np_use, z + i * np_use, (size_t)np_use * sizeof(double));
+        }
+        phi_use = phi_c; fns_use = fns_c; row_idx = idx; n_use = na_act;
+    }
+    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n_use, n_use, np_use, 1.0, phi_use, np_use, z, np_use, 0.0, vsub, n_use);
+    sym_lower_add(vsub, n_use);
+    double scl[CHUNK] _XC_ALIGN;
+    int64_t npos = 0, nneg = 0;
+    for (int64_t p = 0; p < np_use; p++) {
+        const double vt = 0.5 * wtd->vt[p];
+        if (vt > 0.0) npos++;
+        else if (vt < 0.0) nneg++;
+    }
+    if (nneg == 0 && npos > 0) {
+        SIMD for (int64_t p = 0; p < np_use; p++) scl[p] = sqrt(wtd->vt[p] > 0.0 ? 0.5 * wtd->vt[p] : 0.0);
+        mgga_syrk_contig(blas, phi, na, row_idx, n_use, np_use, scl, 1.0, z, vsub);
+    } else if (npos == 0 && nneg > 0) {
+        SIMD for (int64_t p = 0; p < np_use; p++) scl[p] = sqrt(wtd->vt[p] < 0.0 ? -0.5 * wtd->vt[p] : 0.0);
+        mgga_syrk_contig(blas, phi, na, row_idx, n_use, np_use, scl, -1.0, z, vsub);
+    } else if (npos > 0 || nneg > 0) {
+        int64_t pos_idx[CHUNK], neg_idx[CHUNK];
+        double pos_s[CHUNK] _XC_ALIGN, neg_s[CHUNK] _XC_ALIGN;
+        int64_t np_c = 0, nn_c = 0;
+        for (int64_t p = 0; p < np_use; p++) {
+            const double vt = 0.5 * wtd->vt[p];
+            if (vt > 0.0) { pos_idx[np_c] = p; pos_s[np_c++] = sqrt(vt); }
+            else if (vt < 0.0) { neg_idx[nn_c] = p; neg_s[nn_c++] = sqrt(-vt); }
+        }
+        if (np_c > 0) mgga_syrk_masked(blas, phi, na, row_idx, n_use, np_use, np_c, pos_idx, pos_s, 1.0, z, vsub);
+        if (nn_c > 0) mgga_syrk_masked(blas, phi, na, row_idx, n_use, np_use, nn_c, neg_idx, neg_s, -1.0, z, vsub);
+    }
+    if (n_use == n) {
+        for (int64_t i = 0; i < n; i++) {
+            double *restrict dst = mine + i * n;
+            const double *restrict src = vsub + i * n;
+            SIMD for (int64_t j = 0; j <= i; j++) dst[j] += src[j];
+        }
+    } else {
+        scatter_lower(fns_use, n_use, n, vsub, mine);
+    }
+}
+
 static void vpot_wrk(void *ctx, int thr) {
     pass_t *job = ctx;
     const gdft_xcgrid *grid = job->grid;
@@ -5991,13 +6160,26 @@ static void vpot_wrk(void *ctx, int thr) {
     eval_t e;
     dens_t s;
     const int sym_lower = job->blas->dsyrk != NULL;
+    const int64_t max_na = job->max_na > 0 ? job->max_na : n;
+    const int64_t max_np = job->max_np > 0 ? job->max_np : CHUNK;
+    int64_t max_no = 0;
+    if (job->nocc)
+        for (int64_t sp = 0; sp < nspin; sp++)
+            if (job->nocc[sp] > max_no) max_no = job->nocc[sp];
     const int64_t zcap = (level == MGGA ? 3 : 1) * nspin;
-    double *z = fscr(0, zcap * n * CHUNK);
-    double *vsub = fscr(1, nspin * n2);
-    if (!eval_scr(&e, job->basis, order) || !dens_scr(&s, n) || !z || !vsub) {
+    const int64_t zlen = zcap * max_na * max_np;
+    const int64_t vlen = nspin * max_na * max_na;
+    const int64_t wneed = zlen + vlen + eval_scr_need(job->basis, order, max_na, max_np, job->any_uncached)
+        + dens_scr_need(max_na, max_np, max_no, nspin, level);
+    double *wbuf = fscr(0, wneed);
+    if (!wbuf) {
         job->failed = 1;
         return;
     }
+    double *z = wbuf;
+    double *vsub = z + zlen;
+    double *cur = eval_scr_bind(&e, vsub + vlen, job->basis, order, max_na, max_np, job->any_uncached);
+    dens_scr_bind(&s, cur, max_na, max_np, max_no, nspin, level);
     FOR_EACH(blk, job->next, grid->nblk) {
         int64_t na, np;
         const double *phi = blk_bas(job->basis, grid, &e, blk, order, &na, &np);
@@ -6082,48 +6264,45 @@ static void vpot_wrk(void *ctx, int thr) {
                 const double *phi_use = phi;
                 const int64_t *fns_use = e.fns;
                 int64_t n_use = na;
-                if (max > _XC_VPOT_CORE_CUT) {
-                    double hv0[CHUNK] _XC_ALIGN;
-                    blk_wts_vpot(level, np_use, w, &d, v, hv0, &wtd);
-                    vpot_z_build_hv(phi, na, np_use, level, hv0, &wtd, z);
-                } else {
-                    blk_wts(1, 0, level, np_use, w, &d, v, &wtd);
-                    double *pmax = s.cmax;
-                    double *zmax = s.psi;
-                    vpot_z_scan(phi, na, np_use, level, &wtd, z, pmax, zmax);
-                    double ptop = 0.0, ztop = 0.0;
-                    for (int64_t i = 0; i < na; i++) {
-                        if (pmax[i] > ptop) ptop = pmax[i];
-                        if (zmax[i] > ztop) ztop = zmax[i];
+                blk_wts(1, 0, level, np_use, w, &d, v, &wtd);
+                double *pmax = s.cmax;
+                double *zmax = s.psi;
+                vpot_z_scan(phi, na, np_use, level, &wtd, z, pmax, zmax);
+                double ptop = 0.0, ztop = 0.0;
+                for (int64_t i = 0; i < na; i++) {
+                    if (pmax[i] > ptop) ptop = pmax[i];
+                    if (zmax[i] > ztop) ztop = zmax[i];
+                }
+                const double thr_r = _XC_VPOT_ROW_CUT / (double)np_use;
+                int64_t na_act = 0;
+                int64_t *idx = s.cols;
+                for (int64_t i = 0; i < na; i++)
+                    if (pmax[i] * ztop + zmax[i] * ptop >= thr_r)
+                        idx[na_act++] = i;
+                if (na_act == 0)
+                    continue;
+                if (na_act * 16 < na * 15) {
+                    double *phi_c = s.x;
+                    int64_t *fns_c = e.geom;
+                    for (int64_t k = 0; k < na_act; k++) {
+                        const int64_t i = idx[k];
+                        fns_c[k] = e.fns[i];
+                        memcpy(phi_c + k * np_use, phi + i * np_use, (size_t)np_use * sizeof(double));
+                        if (k != i)
+                            memmove(z + k * np_use, z + i * np_use, (size_t)np_use * sizeof(double));
                     }
-                    const double thr_r = _XC_VPOT_ROW_CUT / (double)np_use;
-                    int64_t na_act = 0;
-                    int64_t *idx = s.cols;
-                    for (int64_t i = 0; i < na; i++)
-                        if (pmax[i] * ztop + zmax[i] * ptop >= thr_r)
-                            idx[na_act++] = i;
-                    if (na_act == 0)
-                        continue;
-                    if (na_act * 8 < na * 7) {
-                        double *phi_c = s.x;
-                        int64_t *fns_c = e.geom;
-                        for (int64_t k = 0; k < na_act; k++) {
-                            const int64_t i = idx[k];
-                            fns_c[k] = e.fns[i];
-                            memcpy(phi_c + k * np_use, phi + i * np_use, (size_t)np_use * sizeof(double));
-                            if (k != i)
-                                memmove(z + k * np_use, z + i * np_use, (size_t)np_use * sizeof(double));
-                        }
-                        phi_use = phi_c;
-                        fns_use = fns_c;
-                        n_use = na_act;
-                    }
+                    phi_use = phi_c;
+                    fns_use = fns_c;
+                    n_use = na_act;
                 }
                 job->blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n_use, n_use, np_use, 1.0, phi_use, np_use, z, np_use, 0.0, vsub, n_use);
                 if (n_use == n)
                     scatter_sym_lower_full(n, vsub, mine);
                 else
                     scatter_sym_lower(fns_use, n_use, n, vsub, mine);
+            } else if (level == MGGA && sym_lower) {
+                blk_wts(1, 0, level, np_use, w, &d, v, &wtd);
+                vpot_mgga_blk(job->blas, &e, &s, phi, n, na, np_use, &wtd, z, vsub, mine);
             } else {
                 blk_wts(1, 0, level, np_use, w, &d, v, &wtd);
                 vpot_z_build(phi, na, np_use, level, &wtd, z);
@@ -6136,48 +6315,42 @@ static void vpot_wrk(void *ctx, int thr) {
                 const double *phi_use = phi;
                 const int64_t *fns_use = e.fns;
                 int64_t n_use = na;
-                if (max > _XC_VPOT_CORE_CUT) {
-                    double h0[CHUNK] _XC_ALIGN, h1[CHUNK] _XC_ALIGN;
-                    blk_wts_vpot_pair(level, np_use, w, &d, v, h0, h1, &wtd[0], &wtd[1]);
-                    vpot_z_pair_hv(phi, na, np_use, level, h0, h1, &wtd[0], &wtd[1], z, z1);
-                } else {
-                    blk_wts(2, 0, level, np_use, w, &d, v, &wtd[0]);
-                    blk_wts(2, 1, level, np_use, w, &d, v, &wtd[1]);
-                    double *pmax = s.cmax;
-                    double *zmax = s.psi;
-                    vpot_z_pair_scan(phi, na, np_use, level, &wtd[0], &wtd[1], z, z1, pmax, zmax);
-                    double ptop = 0.0, ztop = 0.0;
-                    for (int64_t i = 0; i < na; i++) {
-                        if (pmax[i] > ptop) ptop = pmax[i];
-                        if (zmax[i] > ztop) ztop = zmax[i];
+                blk_wts(2, 0, level, np_use, w, &d, v, &wtd[0]);
+                blk_wts(2, 1, level, np_use, w, &d, v, &wtd[1]);
+                double *pmax = s.cmax;
+                double *zmax = s.psi;
+                vpot_z_pair_scan(phi, na, np_use, level, &wtd[0], &wtd[1], z, z1, pmax, zmax);
+                double ptop = 0.0, ztop = 0.0;
+                for (int64_t i = 0; i < na; i++) {
+                    if (pmax[i] > ptop) ptop = pmax[i];
+                    if (zmax[i] > ztop) ztop = zmax[i];
+                }
+                const double thr_r = _XC_VPOT_ROW_CUT / (double)np_use;
+                int64_t na_act = 0;
+                int64_t *idx = s.cols;
+                for (int64_t i = 0; i < na; i++)
+                    if (pmax[i] * ztop + zmax[i] * ptop >= thr_r)
+                        idx[na_act++] = i;
+                if (na_act == 0)
+                    continue;
+                if (na_act * 16 < na * 15) {
+                    double *phi_c = s.x;
+                    int64_t *fns_c = e.geom;
+                    for (int64_t k = 0; k < na_act; k++) {
+                        const int64_t i = idx[k];
+                        fns_c[k] = e.fns[i];
+                        memcpy(phi_c + k * np_use, phi + i * np_use, (size_t)np_use * sizeof(double));
+                        if (k != i)
+                            memmove(z + k * np_use, z + i * np_use, (size_t)np_use * sizeof(double));
                     }
-                    const double thr_r = _XC_VPOT_ROW_CUT / (double)np_use;
-                    int64_t na_act = 0;
-                    int64_t *idx = s.cols;
-                    for (int64_t i = 0; i < na; i++)
-                        if (pmax[i] * ztop + zmax[i] * ptop >= thr_r)
-                            idx[na_act++] = i;
-                    if (na_act == 0)
-                        continue;
-                    if (na_act * 8 < na * 7) {
-                        double *phi_c = s.x;
-                        int64_t *fns_c = e.geom;
-                        for (int64_t k = 0; k < na_act; k++) {
-                            const int64_t i = idx[k];
-                            fns_c[k] = e.fns[i];
-                            memcpy(phi_c + k * np_use, phi + i * np_use, (size_t)np_use * sizeof(double));
-                            if (k != i)
-                                memmove(z + k * np_use, z + i * np_use, (size_t)np_use * sizeof(double));
-                        }
-                        double *z1_dst = z + na_act * np_use;
-                        for (int64_t k = 0; k < na_act; k++) {
-                            const int64_t i = idx[k];
-                            memmove(z1_dst + k * np_use, z1 + i * np_use, (size_t)np_use * sizeof(double));
-                        }
-                        phi_use = phi_c;
-                        fns_use = fns_c;
-                        n_use = na_act;
+                    double *z1_dst = z + na_act * np_use;
+                    for (int64_t k = 0; k < na_act; k++) {
+                        const int64_t i = idx[k];
+                        memmove(z1_dst + k * np_use, z1 + i * np_use, (size_t)np_use * sizeof(double));
                     }
+                    phi_use = phi_c;
+                    fns_use = fns_c;
+                    n_use = na_act;
                 }
                 job->blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, 2 * n_use, n_use, np_use, 1.0, z, np_use, phi_use, np_use, 0.0, vsub, n_use);
                 for (int64_t sp = 0; sp < 2; sp++) {
@@ -6191,7 +6364,7 @@ static void vpot_wrk(void *ctx, int thr) {
             } else {
                 blk_wts(2, 0, level, np_use, w, &d, v, &wtd[0]);
                 blk_wts(2, 1, level, np_use, w, &d, v, &wtd[1]);
-                double *z1 = z + (level == MGGA ? 3 : 1) * n * CHUNK;
+                double *z1 = z + (level == MGGA ? 3 : 1) * max_na * max_np;
                 vpot_z_pair(phi, na, np_use, level, &wtd[0], &wtd[1], z, z1);
                 vpot_accum(job->blas, &e, phi, n, na, np_use, level, sym_lower, &wtd[0], z, vsub, mine);
                 vpot_accum(job->blas, &e, phi, n, na, np_use, level, sym_lower, &wtd[1], z1, vsub, mine + n2);
@@ -6480,14 +6653,33 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
     GDFT_SPAN_FN("xc");
     const int64_t n = basis->nao, n2 = n * n;
     const int64_t stride = gdft_pad_dbl(nspin * n2);
-    double *parts = fscr(2, nthreads * stride);
+    const int order = level ? 1 : 0;
+    int64_t max_na = 0, max_np = 0;
+    int any_uncached = 0;
+    for (int64_t blk = 0; blk < grid->nblk; blk++) {
+        const int64_t na = grid->act[blk];
+        const int64_t np = grid->blks[blk + 1] - grid->blks[blk];
+        if (na > max_na) max_na = na;
+        if (np > max_np) max_np = np;
+        if (na > 0 && (!grid->cache || order > grid->cache_ord || grid->offs[blk] < 0))
+            any_uncached = 1;
+    }
+    if (n == 0 || max_na == 0 || max_np == 0) {
+        if (n > 0)
+            memset(vpot, 0, (size_t)(nspin * n2) * sizeof(double));
+        tot[0] = tot[1] = 0.0;
+        return 0;
+    }
+    const gdft_mark lmark = gdft_arena_mark();
+    double *parts = gdft_take((size_t)nthreads * (size_t)stride * sizeof(double));
     double sums_stk[GDFT_PAD_DBL * _XC_THR_CAP];
     const int64_t nsum = (int64_t)GDFT_PAD_DBL * nthreads;
-    double *sums = nthreads <= _XC_THR_CAP ? sums_stk : (double *)fscr(15, nsum);
-    if (!sums)
+    double *sums = nthreads <= _XC_THR_CAP ? sums_stk : (double *)gdft_take((size_t)nsum * sizeof(double));
+    if (!parts || !sums) {
+        gdft_arena_free(lmark);
         return 1;
+    }
     memset(sums, 0, (size_t)nsum * sizeof(double));
-    const gdft_mark lmark = gdft_arena_mark();
     const double *loc_ptrs[2] = { NULL, NULL };
     int64_t loc_nocc[2] = { 0, 0 };
     const double *const *use_occ = occ_ptrs;
@@ -6534,7 +6726,7 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
             }
         }
     }
-    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .occ = use_occ, .nocc = use_nocc, .parts = parts, .sums = sums, .stride = stride, .dens_cut = dens_cut > 0.0 ? dens_cut : _XC_DENS_CUT, .failed = !parts };
+    pass_t job = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin, .level = level, .dens = dens, .occ = use_occ, .nocc = use_nocc, .parts = parts, .sums = sums, .stride = stride, .max_na = max_na, .max_np = max_np, .dens_cut = dens_cut > 0.0 ? dens_cut : _XC_DENS_CUT, .any_uncached = any_uncached, .failed = !parts };
     if (!job.failed && use_occ && use_nocc && n > 0) {
         int64_t tot_w = 0;
         int64_t nw[2] = { 0, 0 };
@@ -6559,7 +6751,6 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
     }
     if (!job.failed)
         run_pass(&job, nthreads, vpot_wrk);
-    gdft_arena_free(lmark);
     if (!job.failed) {
         vpot_reduce_sym(vpot, parts, nspin, n, stride, blas->dsyrk != NULL, nthreads);
         tot[0] = tot[1] = 0.0;
@@ -6568,6 +6759,7 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
             tot[1] += sums[GDFT_PAD_DBL * t + 1];
         }
     }
+    gdft_arena_free(lmark);
     return job.failed;
 }
 
@@ -6611,12 +6803,16 @@ int gdft_xc_integrate(const gdft_xcbas *restrict basis, const gdft_xcgrid *restr
     const double *fields, int nthreads, double *out) {
     GDFT_SPAN_FN("xc");
     const int64_t n = basis->nao, n2 = n * n;
-    double *parts = fscr(2, nthreads * nmat * n2);
-    if (!parts)
+    const gdft_mark imk = gdft_arena_mark();
+    double *parts = gdft_take((size_t)nthreads * (size_t)(nmat * n2) * sizeof(double));
+    if (!parts) {
+        gdft_arena_free(imk);
         return 1;
+    }
     pass_t job = { .basis = basis, .grid = grid, .blas = blas, .nmat = nmat, .level = level, .fields = fields, .parts = parts, .stride = nmat * n2 };
     run_pass(&job, nthreads, integ_wrk);
     freduce(out, parts, nmat * n2, nthreads);
+    gdft_arena_free(imk);
     for (int64_t m = 0; m < nmat; m++)
         gdft_symz(n, out + m * n2, 1.0, 1.0, 0, out + m * n2, nthreads);
     return job.failed;
@@ -6900,11 +7096,13 @@ static void resp_wrk(void *ctx, int thr) {
     const int64_t ksub_cap = dim * dim * max_np;
     const int64_t work = most * max_na + nchan * nphi * most * max_np + 2 * rows * max_na
         + lt_cap + a_cap + mz_cap + 2 * kv_cap + ksub_cap;
-    double *base = fscr(0, work);
-    if (!eval_scr(&e, b, gga) || !base) {
+    const int64_t eneed = eval_scr_need(b, gga, max_na, max_np, job->pass.any_uncached);
+    double *base = fscr(0, work + eneed);
+    if (!base) {
         job->pass.failed = 1;
         return;
     }
+    eval_scr_bind(&e, base + work, b, gga, max_na, max_np, job->pass.any_uncached);
     double *csub = base;
     double *psi = csub + most * max_na;
     double *lsub = psi + nchan * nphi * most * max_np;
@@ -7057,12 +7255,17 @@ int gdft_xc_resp(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
     GDFT_SPAN_N("count", count);
     const int64_t n = basis->nao;
     int64_t max_na = 0, max_np = 0;
+    int any_uncached = 0;
+    const int order = gga > 0 ? 1 : 0;
     for (int64_t blk = 0; blk < grid->nblk; blk++) {
-        if (grid->act[blk] > max_na) max_na = grid->act[blk];
+        const int64_t na = grid->act[blk];
+        if (na > max_na) max_na = na;
         const int64_t np = grid->blks[blk + 1] - grid->blks[blk];
         if (np > max_np) max_np = np;
+        if (na > 0 && (!grid->cache || order > grid->cache_ord || grid->offs[blk] < 0))
+            any_uncached = 1;
     }
-    resp_job_t job = { .pass = { .basis = basis, .grid = grid, .blas = blas, .level = gga },
+    resp_job_t job = { .pass = { .basis = basis, .grid = grid, .blas = blas, .level = gga, .any_uncached = any_uncached },
         .r = { .no = no, .cnt = count, .nchan = nchan, .occ = occ_ptrs, .left = left, .kernel = kernel,
             .bat = (batch > 0 && batch < count ? batch : count) > 8 ? 8 : (batch > 0 && batch < count ? batch : count), .max_na = max_na, .max_np = max_np } };
     for (int64_t c = 0; c < nchan; c++) {
@@ -7079,10 +7282,13 @@ int gdft_xc_resp(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
         }
         return 0;
     }
-    job.pass.parts = fscr(1, nthreads * tot);
+    const gdft_mark rmk = gdft_arena_mark();
+    job.pass.parts = gdft_take((size_t)nthreads * (size_t)tot * sizeof(double));
     job.pass.stride = tot;
-    if (!job.pass.parts)
+    if (!job.pass.parts) {
+        gdft_arena_free(rmk);
         return 1;
+    }
     run_pass(&job.pass, nthreads, resp_wrk);
     const double *part = (const double *)job.pass.parts;
     for (int64_t c = 0; c < nchan; c++) {
@@ -7099,6 +7305,7 @@ int gdft_xc_resp(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
             }
         }
     }
+    gdft_arena_free(rmk);
     return job.pass.failed;
 }
 
@@ -7114,6 +7321,112 @@ typedef struct {
     resp_ao_t r;
     int64_t next;
 } resp_ao_job_t;
+
+static void resp_z_scan(const double *phi, int64_t na, int64_t np, int gga, const double *restrict v0,
+    const double *restrict vx, const double *restrict vy, const double *restrict vz, double *restrict z,
+    double *restrict pmax, double *restrict zmax, int accum_max) {
+    if (!gga) {
+        for (int64_t i = 0; i < na; i++) {
+            double *restrict zr = z + i * np;
+            const double *restrict p0 = phi + i * np;
+            double pm = accum_max ? pmax[i] : 0.0, zm = accum_max ? zmax[i] : 0.0;
+            for (int64_t p = 0; p < np; p++) {
+                const double vp = p0[p], zv = v0[p] * vp;
+                zr[p] = zv;
+                if (fabs(vp) > pm) pm = fabs(vp);
+                if (fabs(zv) > zm) zm = fabs(zv);
+            }
+            pmax[i] = pm;
+            zmax[i] = zm;
+        }
+        return;
+    }
+    const int64_t cs = na * np;
+    int64_t i = 0;
+    for (; i + 2 <= na; i += 2) {
+        double *restrict zr0 = z + i * np, *restrict zr1 = zr0 + np;
+        const double *restrict p0 = phi + i * np, *restrict p1 = p0 + np;
+        const double *restrict gx0 = p0 + cs, *restrict gx1 = p1 + cs;
+        const double *restrict gy0 = gx0 + cs, *restrict gy1 = gx1 + cs;
+        const double *restrict gz0 = gy0 + cs, *restrict gz1 = gy1 + cs;
+        double pm0 = accum_max ? pmax[i] : 0.0, zm0 = accum_max ? zmax[i] : 0.0;
+        double pm1 = accum_max ? pmax[i + 1] : 0.0, zm1 = accum_max ? zmax[i + 1] : 0.0;
+        int64_t p = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        float64x2_t vpm0 = vdupq_n_f64(pm0), vzm0 = vdupq_n_f64(zm0);
+        float64x2_t vpm1 = vdupq_n_f64(pm1), vzm1 = vdupq_n_f64(zm1);
+        for (; p + 2 <= np; p += 2) {
+            const float64x2_t ha = vld1q_f64(v0 + p), xa = vld1q_f64(vx + p);
+            const float64x2_t ya = vld1q_f64(vy + p), za = vld1q_f64(vz + p);
+            const float64x2_t vp0 = vld1q_f64(p0 + p), vp1 = vld1q_f64(p1 + p);
+            float64x2_t a0 = vfmaq_f64(vfmaq_f64(vfmaq_f64(vmulq_f64(ha, vp0), xa, vld1q_f64(gx0 + p)), ya, vld1q_f64(gy0 + p)), za, vld1q_f64(gz0 + p));
+            float64x2_t a1 = vfmaq_f64(vfmaq_f64(vfmaq_f64(vmulq_f64(ha, vp1), xa, vld1q_f64(gx1 + p)), ya, vld1q_f64(gy1 + p)), za, vld1q_f64(gz1 + p));
+            vst1q_f64(zr0 + p, a0);
+            vst1q_f64(zr1 + p, a1);
+            vpm0 = vmaxq_f64(vpm0, vabsq_f64(vp0));
+            vzm0 = vmaxq_f64(vzm0, vabsq_f64(a0));
+            vpm1 = vmaxq_f64(vpm1, vabsq_f64(vp1));
+            vzm1 = vmaxq_f64(vzm1, vabsq_f64(a1));
+        }
+        pm0 = fmax(vgetq_lane_f64(vpm0, 0), vgetq_lane_f64(vpm0, 1));
+        zm0 = fmax(vgetq_lane_f64(vzm0, 0), vgetq_lane_f64(vzm0, 1));
+        pm1 = fmax(vgetq_lane_f64(vpm1, 0), vgetq_lane_f64(vpm1, 1));
+        zm1 = fmax(vgetq_lane_f64(vzm1, 0), vgetq_lane_f64(vzm1, 1));
+#elif defined(__AVX2__) && defined(__FMA__)
+        const __m256d amask = _mm256_castsi256_pd(_mm256_set1_epi64x(0x7fffffffffffffffLL));
+        __m256d vpm0 = _mm256_set1_pd(pm0), vzm0 = _mm256_set1_pd(zm0);
+        __m256d vpm1 = _mm256_set1_pd(pm1), vzm1 = _mm256_set1_pd(zm1);
+        for (; p + 4 <= np; p += 4) {
+            const __m256d h = _mm256_loadu_pd(v0 + p), x = _mm256_loadu_pd(vx + p);
+            const __m256d y = _mm256_loadu_pd(vy + p), g = _mm256_loadu_pd(vz + p);
+            const __m256d vp0 = _mm256_loadu_pd(p0 + p), vp1 = _mm256_loadu_pd(p1 + p);
+            __m256d r0 = _mm256_fmadd_pd(g, _mm256_loadu_pd(gz0 + p), _mm256_fmadd_pd(y, _mm256_loadu_pd(gy0 + p), _mm256_fmadd_pd(x, _mm256_loadu_pd(gx0 + p), _mm256_mul_pd(h, vp0))));
+            __m256d r1 = _mm256_fmadd_pd(g, _mm256_loadu_pd(gz1 + p), _mm256_fmadd_pd(y, _mm256_loadu_pd(gy1 + p), _mm256_fmadd_pd(x, _mm256_loadu_pd(gx1 + p), _mm256_mul_pd(h, vp1))));
+            _mm256_storeu_pd(zr0 + p, r0);
+            _mm256_storeu_pd(zr1 + p, r1);
+            vpm0 = _mm256_max_pd(vpm0, _mm256_and_pd(vp0, amask));
+            vzm0 = _mm256_max_pd(vzm0, _mm256_and_pd(r0, amask));
+            vpm1 = _mm256_max_pd(vpm1, _mm256_and_pd(vp1, amask));
+            vzm1 = _mm256_max_pd(vzm1, _mm256_and_pd(r1, amask));
+        }
+        double tp[4], tz[4];
+        _mm256_storeu_pd(tp, vpm0); _mm256_storeu_pd(tz, vzm0);
+        pm0 = fmax(fmax(tp[0], tp[1]), fmax(tp[2], tp[3]));
+        zm0 = fmax(fmax(tz[0], tz[1]), fmax(tz[2], tz[3]));
+        _mm256_storeu_pd(tp, vpm1); _mm256_storeu_pd(tz, vzm1);
+        pm1 = fmax(fmax(tp[0], tp[1]), fmax(tp[2], tp[3]));
+        zm1 = fmax(fmax(tz[0], tz[1]), fmax(tz[2], tz[3]));
+#endif
+        for (; p < np; p++) {
+            const double hp = v0[p], xp = vx[p], yp = vy[p], zp = vz[p];
+            const double a0 = p0[p], a1 = p1[p];
+            const double r0 = hp * a0 + xp * gx0[p] + yp * gy0[p] + zp * gz0[p];
+            const double r1 = hp * a1 + xp * gx1[p] + yp * gy1[p] + zp * gz1[p];
+            zr0[p] = r0; zr1[p] = r1;
+            if (fabs(a0) > pm0) pm0 = fabs(a0);
+            if (fabs(r0) > zm0) zm0 = fabs(r0);
+            if (fabs(a1) > pm1) pm1 = fabs(a1);
+            if (fabs(r1) > zm1) zm1 = fabs(r1);
+        }
+        pmax[i] = pm0; zmax[i] = zm0;
+        pmax[i + 1] = pm1; zmax[i + 1] = zm1;
+    }
+    for (; i < na; i++) {
+        double *restrict zr = z + i * np;
+        const double *restrict p0 = phi + i * np;
+        const double *restrict gx = p0 + cs, *restrict gy = gx + cs, *restrict gz = gy + cs;
+        double pm = accum_max ? pmax[i] : 0.0, zm = accum_max ? zmax[i] : 0.0;
+        for (int64_t p = 0; p < np; p++) {
+            const double vp = p0[p];
+            const double zv = v0[p] * vp + vx[p] * gx[p] + vy[p] * gy[p] + vz[p] * gz[p];
+            zr[p] = zv;
+            if (fabs(vp) > pm) pm = fabs(vp);
+            if (fabs(zv) > zm) zm = fabs(zv);
+        }
+        pmax[i] = pm;
+        zmax[i] = zm;
+    }
+}
 
 static void resp_ao_wrk(void *ctx, int thr) {
     resp_ao_job_t *job = ctx;
@@ -7133,12 +7446,14 @@ static void resp_ao_wrk(void *ctx, int thr) {
     const int64_t flen = dim * batch * max_np;
     const int64_t ksub_cap = dim * dim * max_np;
     const int64_t ak_cap = (level == 2) ? alen : 0;
-    const int64_t work = batch * max_na * max_na + 2 * alen + ak_cap + 2 * flen + ksub_cap;
-    double *base = fscr(0, work);
-    if (!eval_scr(&e, b, gga) || !base) {
+    const int64_t work = batch * max_na * max_na + 2 * alen + ak_cap + 2 * flen + ksub_cap + 3 * max_na;
+    const int64_t eneed = eval_scr_need(b, gga, max_na, max_np, job->pass.any_uncached);
+    double *base = fscr(0, work + eneed);
+    if (!base) {
         job->pass.failed = 1;
         return;
     }
+    eval_scr_bind(&e, base + work, b, gga, max_na, max_np, job->pass.any_uncached);
     double *psub = base;
     double *a = psub + batch * max_na * max_na;
     double *z = a + alen;
@@ -7146,6 +7461,9 @@ static void resp_ao_wrk(void *ctx, int thr) {
     double *drho = ak + ak_cap;
     double *vpot = drho + flen;
     double *ksub = vpot + flen;
+    double *pmax = ksub + ksub_cap;
+    double *zmax = pmax + max_na;
+    int64_t *ridx = (int64_t *)(zmax + max_na);
     const int64_t npt = grid->blks[grid->nblk];
     int64_t pidx[CHUNK];
     FOR_EACH(blk, job->next, grid->nblk) {
@@ -7168,7 +7486,9 @@ static void resp_ao_wrk(void *ctx, int thr) {
         for (int64_t t0 = 0; t0 < count; t0 += batch) {
             const int64_t span = count - t0 < batch ? count - t0 : batch;
             const int64_t mrows = span * na;
+            int any_nz = 0;
             for (int sp = 0; sp < ns; sp++) {
+                double pmax_d = 0.0;
                 for (int64_t t = 0; t < span; t++) {
                     const double *st = r->sym + (sp * count + t0 + t) * nn;
                     double *dt = psub + t * na * na;
@@ -7178,7 +7498,17 @@ static void resp_ao_wrk(void *ctx, int thr) {
                         for (int64_t i = 0; i < na; i++)
                             gather_cols(e.fns, na, st + e.fns[i] * n, dt + i * na);
                     }
+                    const int64_t n2a = na * na;
+                    for (int64_t q = 0; q < n2a; q++) {
+                        const double av = fabs(dt[q]);
+                        if (av > pmax_d) pmax_d = av;
+                    }
                 }
+                if (pmax_d < _XC_RHO_SKIP) {
+                    memset(drho + sp * span * nc * np_use, 0, (size_t)(span * nc * np_use) * sizeof(double));
+                    continue;
+                }
+                any_nz = 1;
                 blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mrows, np_use, na, 1.0, psub, na, phi, np_use, 0.0, a, np_use);
                 for (int64_t t = 0; t < span; t++) {
                     double *restrict d0 = drho + (sp * span + t) * nc * np_use;
@@ -7210,14 +7540,67 @@ static void resp_ao_wrk(void *ctx, int thr) {
                     }
                 }
             }
+            if (!any_nz)
+                continue;
             if (count > 2 || np_use < np) resp_apply_ksub(dim, nc, span, np_use, ksub, drho, vpot); else resp_apply_direct(dim, nc, span, np_use, h0, npt, r->kernel, grid->wts + h0, drho, vpot);
             for (int sp = 0; sp < ns; sp++) {
-                for (int64_t t = 0; t < span; t++) {
-                    const double *restrict v0 = vpot + (sp * span + t) * nc * np_use;
-                    resp_z_build(phi, na, np_use, gga, v0, v0 + np_use, v0 + 2 * np_use, v0 + 3 * np_use, z + t * cs);
-                }
-                blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np_use, 1.0, z, np_use, phi, np_use, 0.0, psub, na);
-                if (level == 2) {
+                if (level < 2) {
+                    for (int64_t t = 0; t < span; t++) {
+                        const double *restrict v0 = vpot + (sp * span + t) * nc * np_use;
+                        resp_z_scan(phi, na, np_use, gga, v0, v0 + np_use, v0 + 2 * np_use, v0 + 3 * np_use,
+                            z + t * cs, pmax, zmax, t > 0);
+                    }
+                    double ptop = 0.0, ztop = 0.0;
+                    for (int64_t i = 0; i < na; i++) {
+                        if (pmax[i] > ptop) ptop = pmax[i];
+                        if (zmax[i] > ztop) ztop = zmax[i];
+                    }
+                    const double thr_r = _XC_VPOT_ROW_CUT / (double)np_use;
+                    int64_t na_act = 0;
+                    for (int64_t i = 0; i < na; i++)
+                        if (pmax[i] * ztop + zmax[i] * ptop >= thr_r)
+                            ridx[na_act++] = i;
+                    if (na_act == 0)
+                        continue;
+                    const double *phi_use = phi;
+                    const int64_t *fns_use = e.fns;
+                    int64_t n_use = na;
+                    if (na_act * 16 < na * 15) {
+                        double *phi_c = a;
+                        int64_t *fns_c = e.geom;
+                        for (int64_t k = 0; k < na_act; k++) {
+                            const int64_t i = ridx[k];
+                            fns_c[k] = e.fns[i];
+                            memcpy(phi_c + k * np_use, phi + i * np_use, (size_t)np_use * sizeof(double));
+                        }
+                        for (int64_t t = 0; t < span; t++) {
+                            double *zd = z + t * na_act * np_use;
+                            const double *zs = z + t * cs;
+                            for (int64_t k = 0; k < na_act; k++) {
+                                const int64_t i = ridx[k];
+                                if (zd + k * np_use != zs + i * np_use)
+                                    memmove(zd + k * np_use, zs + i * np_use, (size_t)np_use * sizeof(double));
+                            }
+                        }
+                        phi_use = phi_c;
+                        fns_use = fns_c;
+                        n_use = na_act;
+                    }
+                    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, span * n_use, n_use, np_use, 1.0, z, np_use, phi_use, np_use, 0.0, psub, n_use);
+                    for (int64_t t = 0; t < span; t++) {
+                        const double *blk_m = psub + t * n_use * n_use;
+                        double *tgt = mine + (sp * count + t0 + t) * nn;
+                        if (n_use == n)
+                            scatter_sym_lower_full(n, blk_m, tgt);
+                        else
+                            scatter_sym_lower(fns_use, n_use, n, blk_m, tgt);
+                    }
+                } else {
+                    for (int64_t t = 0; t < span; t++) {
+                        const double *restrict v0 = vpot + (sp * span + t) * nc * np_use;
+                        resp_z_build(phi, na, np_use, gga, v0, v0 + np_use, v0 + 2 * np_use, v0 + 3 * np_use, z + t * cs);
+                    }
+                    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np_use, 1.0, z, np_use, phi, np_use, 0.0, psub, na);
                     for (int64_t k = 1; k < 4; k++) {
                         const double *phik = phi + k * cs;
                         for (int64_t t = 0; t < span; t++) {
@@ -7231,14 +7614,14 @@ static void resp_ao_wrk(void *ctx, int thr) {
                         }
                         blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mrows, na, np_use, 1.0, z, np_use, phik, np_use, 1.0, psub, na);
                     }
-                }
-                for (int64_t t = 0; t < span; t++) {
-                    const double *blk_m = psub + t * na * na;
-                    double *tgt = mine + (sp * count + t0 + t) * nn;
-                    if (na == n)
-                        scatter_sym_lower_full(n, blk_m, tgt);
-                    else
-                        scatter_sym_lower(e.fns, na, n, blk_m, tgt);
+                    for (int64_t t = 0; t < span; t++) {
+                        const double *blk_m = psub + t * na * na;
+                        double *tgt = mine + (sp * count + t0 + t) * nn;
+                        if (na == n)
+                            scatter_sym_lower_full(n, blk_m, tgt);
+                        else
+                            scatter_sym_lower(e.fns, na, n, blk_m, tgt);
+                    }
                 }
             }
         }
@@ -7251,26 +7634,35 @@ int gdft_xc_resp_ao(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
     GDFT_SPAN_N("count", count);
     const int64_t n = basis->nao, nn = n * n, nmat = (int64_t)nspin * count, tot = nmat * nn;
     int64_t max_na = 0, max_np = 0;
+    int any_uncached = 0;
+    const int order = gga > 0 ? 1 : 0;
     for (int64_t blk = 0; blk < grid->nblk; blk++) {
-        if (grid->act[blk] > max_na) max_na = grid->act[blk];
+        const int64_t na = grid->act[blk];
+        if (na > max_na) max_na = na;
         const int64_t np = grid->blks[blk + 1] - grid->blks[blk];
         if (np > max_np) max_np = np;
+        if (na > 0 && (!grid->cache || order > grid->cache_ord || grid->offs[blk] < 0))
+            any_uncached = 1;
     }
     if (tot == 0 || max_na == 0 || max_np == 0) {
         if (tot > 0)
             memset(out, 0, (size_t)tot * sizeof(double));
         return 0;
     }
-    resp_ao_job_t job = { .pass = { .basis = basis, .grid = grid, .blas = blas, .level = gga },
+    const gdft_mark rmk = gdft_arena_mark();
+    resp_ao_job_t job = { .pass = { .basis = basis, .grid = grid, .blas = blas, .level = gga, .any_uncached = any_uncached },
         .r = { .sym = sym, .kernel = kernel, .cnt = count, .bat = (batch > 0 && batch < count ? batch : count) > 4 ? 4 : (batch > 0 && batch < count ? batch : count),
             .max_na = max_na, .max_np = max_np, .ns = nspin } };
-    job.pass.parts = fscr(1, nthreads * tot);
+    job.pass.parts = gdft_take((size_t)nthreads * (size_t)tot * sizeof(double));
     job.pass.stride = tot;
-    if (!job.pass.parts)
+    if (!job.pass.parts) {
+        gdft_arena_free(rmk);
         return 1;
+    }
     run_pass(&job.pass, nthreads, resp_ao_wrk);
     if (!job.pass.failed)
         vpot_reduce_sym(out, (const double *)job.pass.parts, nmat, n, tot, 1, nthreads);
+    gdft_arena_free(rmk);
     return job.pass.failed;
 }
 

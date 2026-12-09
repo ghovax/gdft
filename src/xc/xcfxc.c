@@ -166,6 +166,15 @@ PT slater_pt(point_t *o, double wt, const double *rho) {
     }
 }
 
+PT slater_pt_u(point_t *o, double wt, const double *rho) {
+    const double inv[NVAR] = { 1.0 / rho[0], 0.0, 0.0 };
+    const jet_t n = j_scl(2.0, j_var(rho[0], 0, rho[0]), 0.0);
+    const jet_t e = j_scl(0.5 * -0.738558769, j_mul(n, j_cbrt(n)), 0.0);
+    const double dv = wt * D1(e, inv, 0), drr = wt * D2(e, inv, 0);
+    o->v[0] += dv; o->v[1] += dv;
+    o->rr[0] += drr; o->rr[2] += drr;
+}
+
 #define KAPPA 0.804
 #define MU_X 0.2195149727645171
 #define FERMI 3.09366775 /* (3 pi^2)^(1/3) */
@@ -181,6 +190,25 @@ PT pbex_pt(point_t *o, double wt, const double *rho, const double *sigma) {
         const jet_t f = j_scl(-KAPPA * KAPPA, j_inv(j_scl(MU_X, s2, KAPPA)), 1.0 + KAPPA);
         put_spin(o, wt, s, j_scl(0.5 * -0.738558769, j_mul(j_mul(c, n), f), 0.0), inv);
     }
+}
+
+PT put_spin_u(point_t *o, double wt, jet_t e, const double *inv) {
+    const double dv = wt * D1(e, inv, 0), ds = wt * D1(e, inv, 1);
+    const double drr = wt * D2(e, inv, 0), drs = wt * D2(e, inv, 1), dss = wt * D2(e, inv, 3);
+    o->v[0] += dv; o->v[1] += dv;
+    o->s[0] += ds; o->s[2] += ds;
+    o->rr[0] += drr; o->rr[2] += drr;
+    o->rs[0] += drs; o->rs[5] += drs;
+    o->ss[0] += dss; o->ss[5] += dss;
+}
+
+PT pbex_pt_u(point_t *o, double wt, const double *rho, const double *sigma) {
+    const double ds = rho[0], gs = ds * ds, inv_ds = 1.0 / ds, inv[NVAR] = { inv_ds, inv_ds * inv_ds, 0.0 };
+    const jet_t n = j_scl(2.0, j_var(rho[0], 0, ds), 0.0), g = j_scl(4.0, j_var(sigma[0], 1, gs), 0.0);
+    const jet_t c = j_cbrt(n), den = j_inv(j_scl(2.0 * FERMI, j_mul(c, n), 0.0));
+    const jet_t s2 = j_mul(g, j_mul(den, den));
+    const jet_t f = j_scl(-KAPPA * KAPPA, j_inv(j_scl(MU_X, s2, KAPPA)), 1.0 + KAPPA);
+    put_spin_u(o, wt, j_scl(0.5 * -0.738558769, j_mul(j_mul(c, n), f), 0.0), inv);
 }
 
 /* Perdew-Wang 92 fit of one channel in the Wigner radius r with square root h */
@@ -267,6 +295,15 @@ PT b88_pt(point_t *o, double wt, const double *rho, const double *sigma) {
     }
 }
 
+PT b88_pt_u(point_t *o, double wt, const double *rho, const double *sigma) {
+    const double beta = 0.0042, lda = 0.9305257364;
+    const double ds = rho[0], gs = ds * ds, inv_ds = 1.0 / ds, inv[NVAR] = { inv_ds, inv_ds * inv_ds, 0.0 };
+    const jet_t n = j_var(rho[0], 0, ds), g = j_var(sigma[0], 1, gs);
+    const jet_t r43 = j_mul(n, j_cbrt(n)), rinv = j_inv(r43), X = j_mul(g, j_mul(rinv, rinv));
+    const jet_t enh = j_mul(X, j_inv(j_scl(6.0 * beta, xasinh_jet(X), 1.0)));
+    put_spin_u(o, wt, j_mul(r43, j_scl(-beta, enh, -lda)), inv);
+}
+
 /* one Vosko-Wilk-Nusair fit in x = sqrt(rs) with precomputed x2 = x*x and inv_x2 = 1/x^2 */
 JET vwn_jet(jet_t x, jet_t x2, jet_t inv_x2, double amp, double b, double c, double x0) {
     const double q = sqrt(4.0 * c - b * b), inv_q = 1.0 / q, x00 = x0 * x0 + b * x0 + c, mx = b * x0 / x00;
@@ -331,7 +368,6 @@ typedef struct {
     double dens_cut;
 } fxc_t;
 
-PT store(double *out, double val, int keep) { *out += keep && isfinite(val) ? val : 0.0; }
 
 /* clang's cost model rejects the large point loops that run four times faster vectorized, so the width is stated */
 #define PRAGMA(x) _Pragma(#x)
@@ -350,43 +386,110 @@ PT store(double *out, double val, int keep) { *out += keep && isfinite(val) ? va
 #define POINT_SIMD PRAGMA(omp simd)
 #endif
 
-/* one functional over points [first, last), adding into the arrays; each case instantiates the point loop */
-#define FXC_LOOP(BODY)                                                                                         \
+typedef struct {
+    int64_t idx[FXC_CHUNK];
+    double da[FXC_CHUNK], db[FXC_CHUNK], aa[FXC_CHUNK], ab[FXC_CHUNK], bb[FXC_CHUNK];
+    int64_t nact;
+    int unpol;
+} fxc_pack_t;
+
+static inline void fxc_pack_chunk(const fxc_t *io, int64_t first, int64_t last, fxc_pack_t *pk) {
+    const int64_t st = io->stride;
+    const double *restrict da_in = io->rho, *restrict db_in = io->rho + st;
+    const double *restrict aa_in = io->sigma, *restrict ab_in = io->sigma + st, *restrict bb_in = io->sigma + 2 * st;
+    const double cut = io->dens_cut;
+    int64_t nact = 0;
+    int unpol = 1;
+    for (int64_t p = first; p < last; p++) {
+        const double da = da_in[p], db = db_in[p];
+        if (da + db >= cut) {
+            const double ra = da > SPIN_FLR ? da : SPIN_FLR;
+            const double rb = db > SPIN_FLR ? db : SPIN_FLR;
+            const double aa = aa_in[p], ab = ab_in[p], bb = bb_in[p];
+            pk->idx[nact] = p;
+            pk->da[nact] = ra;
+            pk->db[nact] = rb;
+            pk->aa[nact] = aa;
+            pk->ab[nact] = ab;
+            pk->bb[nact] = bb;
+            if (ra != rb || aa != bb)
+                unpol = 0;
+            nact++;
+        }
+    }
+    pk->nact = nact;
+    pk->unpol = unpol;
+}
+
+/* Evaluate one functional over packed active points in pk, accumulating into io. */
+#define FXC_LOOP_PK(PK, BODY)                                                                                  \
     {                                                                                                          \
-        const int64_t st = io->stride;                                                                         \
-        const double *restrict da_in = io->rho, *restrict db_in = io->rho + st, *restrict aa_in = io->sigma;    \
-        const double *restrict ab_in = io->sigma + st, *restrict bb_in = io->sigma + 2 * st;                    \
+        const int64_t st = io->stride, nact = (PK)->nact;                                                      \
+        const int64_t *restrict idx = (PK)->idx;                                                               \
+        const double *restrict da_a = (PK)->da, *restrict db_a = (PK)->db;                                     \
+        const double *restrict aa_a = (PK)->aa, *restrict ab_a = (PK)->ab, *restrict bb_a = (PK)->bb;          \
         double *restrict v0 = io->v0, *restrict h0 = io->h0, *restrict rr = io->rr, *restrict rs = io->rs;      \
         double *restrict ss = io->ss;                                                                           \
-        POINT_SIMD for (int64_t p = first; p < last; p++) {                                                    \
-            const double da = da_in[p], db = db_in[p];                                                          \
-            const int keep = da + db >= io->dens_cut;                                                              \
-            const double rho[2] = { keep && da > SPIN_FLR ? da : (keep ? SPIN_FLR : 1.0),                      \
-                keep && db > SPIN_FLR ? db : (keep ? SPIN_FLR : 1.0) };                                       \
-            const double sigma[3] = { keep ? aa_in[p] : 0.0, keep ? ab_in[p] : 0.0, keep ? bb_in[p] : 0.0 }; \
+        double vo[2][FXC_CHUNK], so[3][FXC_CHUNK], rro[3][FXC_CHUNK], rso[6][FXC_CHUNK], sso[6][FXC_CHUNK];    \
+        POINT_SIMD for (int64_t q = 0; q < nact; q++) {                                                        \
+            const double rho[2] = { da_a[q], db_a[q] };                                                        \
+            const double sigma[3] = { aa_a[q], ab_a[q], bb_a[q] };                                             \
             point_t o = { { 0 }, { 0 }, { 0 }, { 0 }, { 0 } };                                                 \
             BODY;                                                                                              \
-            UNROLL for (int c = 0; c < 2; c++) store(v0 + c * st + p, o.v[c], keep);                           \
-            UNROLL for (int c = 0; c < 3; c++) store(h0 + c * st + p, o.s[c], keep);                           \
-            UNROLL for (int c = 0; c < 3; c++) store(rr + c * st + p, o.rr[c], keep);                          \
-            UNROLL for (int c = 0; c < 6; c++) store(rs + c * st + p, o.rs[c], keep);                          \
-            UNROLL for (int c = 0; c < 6; c++) store(ss + c * st + p, o.ss[c], keep);                          \
+            UNROLL for (int c = 0; c < 2; c++) vo[c][q] = isfinite(o.v[c]) ? o.v[c] : 0.0;                     \
+            UNROLL for (int c = 0; c < 3; c++) so[c][q] = isfinite(o.s[c]) ? o.s[c] : 0.0;                     \
+            UNROLL for (int c = 0; c < 3; c++) rro[c][q] = isfinite(o.rr[c]) ? o.rr[c] : 0.0;                  \
+            UNROLL for (int c = 0; c < 6; c++) rso[c][q] = isfinite(o.rs[c]) ? o.rs[c] : 0.0;                  \
+            UNROLL for (int c = 0; c < 6; c++) sso[c][q] = isfinite(o.ss[c]) ? o.ss[c] : 0.0;                  \
+        }                                                                                                      \
+        for (int64_t q = 0; q < nact; q++) {                                                                   \
+            const int64_t p = idx[q];                                                                          \
+            UNROLL for (int c = 0; c < 2; c++) v0[c * st + p] += vo[c][q];                                     \
+            UNROLL for (int c = 0; c < 3; c++) h0[c * st + p] += so[c][q];                                     \
+            UNROLL for (int c = 0; c < 3; c++) rr[c * st + p] += rro[c][q];                                    \
+            UNROLL for (int c = 0; c < 6; c++) rs[c * st + p] += rso[c][q];                                    \
+            UNROLL for (int c = 0; c < 6; c++) ss[c * st + p] += sso[c][q];                                    \
         }                                                                                                      \
     }
 
 static void slater_run(const fxc_t *io, double wt, int64_t first, int64_t last) {
-    FXC_LOOP(slater_pt(&o, wt, rho); (void)sigma)
+    fxc_pack_t pk;
+    fxc_pack_chunk(io, first, last, &pk);
+    if (!pk.nact)
+        return;
+    if (pk.unpol)
+        FXC_LOOP_PK(&pk, slater_pt_u(&o, wt, rho); (void)sigma)
+    else
+        FXC_LOOP_PK(&pk, slater_pt(&o, wt, rho); (void)sigma)
 }
 static void pbex_run(const fxc_t *io, double wt, int64_t first, int64_t last) {
-    FXC_LOOP(pbex_pt(&o, wt, rho, sigma))
+    fxc_pack_t pk;
+    fxc_pack_chunk(io, first, last, &pk);
+    if (!pk.nact)
+        return;
+    if (pk.unpol)
+        FXC_LOOP_PK(&pk, pbex_pt_u(&o, wt, rho, sigma))
+    else
+        FXC_LOOP_PK(&pk, pbex_pt(&o, wt, rho, sigma))
 }
 static void pbec_run(const fxc_t *io, double wt, int64_t first, int64_t last) {
-    FXC_LOOP(pbec_pt(&o, wt, rho, sigma))
+    fxc_pack_t pk;
+    fxc_pack_chunk(io, first, last, &pk);
+    if (!pk.nact)
+        return;
+    FXC_LOOP_PK(&pk, pbec_pt(&o, wt, rho, sigma))
 }
 /* B3LYP without its exact exchange, in two loops so that each stays within the registers */
 static void b3lyp_run(const fxc_t *io, double wt, int64_t first, int64_t last) {
-    FXC_LOOP(slater_pt(&o, 0.08 * wt, rho); b88_pt(&o, 0.72 * wt, rho, sigma))
-    FXC_LOOP(vwnrpa_pt(&o, 0.19 * wt, rho); lyp_pt(&o, 0.81 * wt, rho, sigma))
+    fxc_pack_t pk;
+    fxc_pack_chunk(io, first, last, &pk);
+    if (!pk.nact)
+        return;
+    if (pk.unpol)
+        FXC_LOOP_PK(&pk, slater_pt_u(&o, 0.08 * wt, rho); b88_pt_u(&o, 0.72 * wt, rho, sigma))
+    else
+        FXC_LOOP_PK(&pk, slater_pt(&o, 0.08 * wt, rho); b88_pt(&o, 0.72 * wt, rho, sigma))
+    FXC_LOOP_PK(&pk, vwnrpa_pt(&o, 0.19 * wt, rho); lyp_pt(&o, 0.81 * wt, rho, sigma))
 }
 
 int gdft_xc_fxc_cut(int kind, double wt, int64_t np, const double *restrict rho, const double *restrict sigma, int64_t stride, double *restrict v0,
@@ -409,7 +512,7 @@ int gdft_xc_fxc_cut(int kind, double wt, int64_t np, const double *restrict rho,
 #pragma omp parallel num_threads(tuse) if (tuse > 1)
     {
         GDFT_SPAN_WORK("xc");
-#pragma omp for schedule(static) nowait
+#pragma omp for schedule(dynamic, 1) nowait
         for (int64_t first = 0; first < np; first += FXC_CHUNK)
             run(&io, wt, first, first + FXC_CHUNK < np ? first + FXC_CHUNK : np);
     }
