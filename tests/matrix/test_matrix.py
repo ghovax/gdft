@@ -716,9 +716,9 @@ def test_scale_tiers_matrix() -> None:
 
     inter = [m for m in MOLECULES if "intermediate_scale" in m.tags]
     front = [m for m in MOLECULES if "frontier_scale" in m.tags]
-    assert len(MOLECULES) >= 121
-    assert len(CALCULATIONS) >= 168
-    assert len(inter) >= 14
+    assert len(MOLECULES) >= 125
+    assert len(CALCULATIONS) >= 171
+    assert len(inter) >= 18
     assert len(front) >= 4
     assert all(60 <= m.natm <= 350 for m in inter)
     assert all(m.natm >= 500 for m in front)
@@ -739,7 +739,14 @@ def test_scale_tiers_matrix() -> None:
         min_d = float(np.min(dist))
         assert min_d >= 0.90, f"{spec.name} clash detected: min_dist={min_d:.3f} A"
 
-    inter_allowed = {"sp_pbe", "grad_pbe", "rijcosx_b3lyp", "gfn2_xtb", "pm7_sp"}
+    inter_allowed = {
+        "sp_pbe",
+        "grad_pbe",
+        "rijcosx_b3lyp",
+        "sp_r2scan_d3bj",
+        "gfn2_xtb",
+        "pm7_sp",
+    }
     front_allowed = {"gfn2_xtb", "pm7_sp", "qmmm_pbe_xtb"}
     cells = build_matrix()
     inter_calcs = {c.calc.name for c in cells if "intermediate_scale" in c.mol.tags}
@@ -777,6 +784,60 @@ def test_5d_genecp_cart_3df3pd_matrix() -> None:
         ("au_cl_co", "grad_genecp_5d_pbe"),
         ("au_cl_co", "sp_genecp_5d_b3lyp"),
         ("h2o", "grad_pople_3df3pd_cart_pbe"),
+    ):
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.energy_ha is not None
+        assert res.peak_rss_mb > 0.0
+
+
+def test_intermediate_g16_wrapper_matrix() -> None:
+    """Verify expanded intermediate molecules, stoichiometry uniqueness, and g16 wrapper calcs."""
+    import collections
+
+    import numpy as np
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_names = {c.name for c in CALCULATIONS}
+    new_mols = ("cholesterol", "coronene_dimer", "c60_coronene", "rh_pph3_3_cl")
+    for mname in new_mols:
+        assert mname in mol_by_name, f"missing molecule: {mname}"
+        spec = mol_by_name[mname]
+        assert "intermediate_scale" in spec.tags
+        assert 60 <= spec.natm <= 350
+        coords = np.array(
+            [
+                [float(p) for p in ln.split()[1:4]]
+                for ln in spec.atoms.strip().splitlines()
+            ],
+            dtype=np.float64,
+        )
+        diff = coords[:, None, :] - coords[None, :, :]
+        dist = np.sqrt(np.sum(diff * diff, axis=-1))
+        np.fill_diagonal(dist, np.inf)
+        assert float(np.min(dist)) >= 0.90, (
+            f"{mname} clash: min_dist={np.min(dist):.3f}"
+        )
+
+    seen_stoich: dict[tuple[str, int, int], str] = {}
+    for spec in MOLECULES:
+        cnt = collections.Counter(
+            ln.split()[0] for ln in spec.atoms.strip().splitlines() if ln.strip()
+        )
+        key = ("".join(f"{el}{cnt[el]}" for el in sorted(cnt)), spec.charge, spec.spin)
+        if spec.name in new_mols:
+            assert key not in seen_stoich, (
+                f"duplicate stoichiometry for {spec.name}: matches {seen_stoich[key]}"
+            )
+        seen_stoich.setdefault(key, spec.name)
+
+    for cname in ("sp_r2scan_d3bj", "g16_wrapper_opt_freq", "g16_wrapper_genecp_5d"):
+        assert cname in calc_names, f"missing calculation: {cname}"
+
+    for mname, cname in (
+        ("h2o", "sp_r2scan_d3bj"),
+        ("h2o", "g16_wrapper_opt_freq"),
+        ("au_cl_co", "g16_wrapper_genecp_5d"),
     ):
         res = run_cell(mname, cname)
         assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"

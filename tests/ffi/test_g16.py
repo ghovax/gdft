@@ -649,3 +649,156 @@ def test_g16_td_freq_vpt2_pm7() -> None:
     assert pm7_obj.converged and abs(pm7_obj.e_tot - r_pm7.e_tot) < 1e-8
     g_pm7 = pm7_obj.nuc_grad_method().kernel()
     assert g_pm7.shape == (3, 3) and np.all(np.isfinite(g_pm7))
+
+
+def test_g16_production_routes_parity() -> None:
+    """Verify realistic G16 production routes and < 1e-9 Ha parity against direct gdft."""
+    h2o = "O 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692"
+
+    r_d3 = g16.run(
+        "%nprocshared=4\n"
+        "#P B3LYP/def2-SVP EmpiricalDispersion=GD3BJ SP\n\n"
+        "h2o b3lyp d3bj\n\n"
+        f"0 1\n{h2o}\n\n"
+    )
+    e_d3_ref = float(
+        gdft.M(atom=h2o, basis="def2-svp")
+        .RKS(xc="b3lyp", nthreads=4)
+        .D3(bj=True)
+        .run()
+        .e_tot
+    )
+    assert r_d3.converged and r_d3.e_tot is not None
+    assert abs(r_d3.e_tot - e_d3_ref) < 1e-9
+
+    r_cpcm = g16.run(
+        "%nprocshared=4\n"
+        "#P wB97XD/def2-SVP SCRF=(CPCM,Solvent=Water) SP\n\n"
+        "h2o wb97xd cpcm\n\n"
+        f"0 1\n{h2o}\n\n"
+    )
+    e_cpcm_ref = float(
+        gdft.M(atom=h2o, basis="def2-svp")
+        .RKS(xc="wb97x-d", nthreads=4)
+        .CPCM(solvent="water")
+        .run()
+        .e_tot
+    )
+    assert r_cpcm.converged and r_cpcm.e_tot is not None
+    assert abs(r_cpcm.e_tot - e_cpcm_ref) < 1e-9
+
+    r_cp = g16.run(
+        "%nprocshared=4\n"
+        "#P B3LYP/def2-SVP Counterpoise=2\n\n"
+        "he2 counterpoise\n\n"
+        "0 1\n"
+        "He(Fragment=1) 0.0 0.0 0.0\n"
+        "He(Fragment=2) 0.0 0.0 3.0\n\n"
+    )
+    e_ab = float(
+        gdft.M(atom="He 0 0 0; He 0 0 3.0", basis="def2-svp")
+        .RKS(xc="b3lyp", nthreads=4)
+        .run()
+        .e_tot
+    )
+    e_gh = float(
+        gdft.M(
+            atom=[("He", (0.0, 0.0, 0.0)), ("ghost:He", (0.0, 0.0, 3.0))],
+            basis="def2-svp",
+        )
+        .RKS(xc="b3lyp", nthreads=4)
+        .run()
+        .e_tot
+    )
+    e_mo = float(
+        gdft.M(atom=[("He", (0.0, 0.0, 0.0))], basis="def2-svp")
+        .RKS(xc="b3lyp", nthreads=4)
+        .run()
+        .e_tot
+    )
+    e_cp_ref = e_ab + 2.0 * (e_mo - e_gh)
+    assert r_cp.converged and r_cp.e_tot is not None
+    assert "Counterpoise: corrected energy" in r_cp.log
+    assert "Counterpoise: BSSE energy" in r_cp.log
+    assert abs(r_cp.e_tot - e_cp_ref) < 1e-9
+
+    r_np = g16.run(
+        "%nprocshared=4\n"
+        "#P B3LYP/6-31G(d) NMR Polar\n\n"
+        "h2o nmr polar\n\n"
+        f"0 1\n{h2o}\n\n"
+    )
+    e_np_ref = float(
+        gdft.M(atom=h2o, basis="6-31g(d)").RKS(xc="b3lyp", nthreads=4).run().e_tot
+    )
+    assert r_np.converged and r_np.e_tot is not None
+    assert "SCF GIAO Magnetic shielding" in r_np.log
+    assert "Isotropic polarizability" in r_np.log
+    assert abs(r_np.e_tot - e_np_ref) < 1e-9
+
+    r_cart = g16.run(
+        "%nprocshared=4\n"
+        "#P B3LYP/6-311++G(3df,3pd) 6D 10F SP\n\n"
+        "h2o cart 3df3pd\n\n"
+        f"0 1\n{h2o}\n\n"
+    )
+    mol_cart = gdft.M(atom=h2o, basis="6-311++g(3df,3pd)", cart=True)
+    e_cart_ref = float(mol_cart.RKS(xc="b3lyp", nthreads=4).run().e_tot)
+    assert r_cart.converged and r_cart.e_tot is not None
+    assert abs(r_cart.e_tot - e_cart_ref) < 1e-9
+
+    au_atoms = "Au 0.0 0.0 0.0\nCl 0.0 0.0 -2.26\nC 0.0 0.0 1.93\nO 0.0 0.0 3.05"
+    r_au = g16.run(
+        "%nprocshared=4\n"
+        "#P B3LYP/GenECP SP\n\n"
+        "au_cl_co genecp\n\n"
+        f"0 1\n{au_atoms}\n\n"
+        "C O Cl 0\ndef2-SVP\n****\nAu 0\nSDD\n****\n\n"
+        "Au 0\nSDD\n\n"
+    )
+    e_au_ref = float(
+        gdft.M(
+            atom=au_atoms,
+            basis={"C": "def2-svp", "O": "def2-svp", "Cl": "def2-svp", "Au": "sdd"},
+            ecp={"Au": "sdd"},
+        )
+        .RKS(xc="b3lyp", nthreads=4)
+        .run()
+        .e_tot
+    )
+    assert r_au.converged and r_au.e_tot is not None
+    assert abs(r_au.e_tot - e_au_ref) < 1e-9
+
+    pt_atoms = (
+        "Pt 0.0 0.0 0.0\n"
+        "Cl 2.32 0.0 0.0\n"
+        "Cl 0.0 2.32 0.0\n"
+        "N -2.05 0.0 0.0\n"
+        "N 0.0 -2.05 0.0\n"
+        "H -2.40 0.94 0.0\n"
+        "H -2.40 -0.47 0.81\n"
+        "H -2.40 -0.47 -0.81\n"
+        "H 0.94 -2.40 0.0\n"
+        "H -0.47 -2.40 0.81\n"
+        "H -0.47 -2.40 -0.81"
+    )
+    r_pt = g16.run(
+        "%nprocshared=4\n"
+        "#P B3LYP/GenECP SP\n\n"
+        "pt_cl2_nh3_2 genecp\n\n"
+        f"0 1\n{pt_atoms}\n\n"
+        "N H Cl 0\ndef2-SVP\n****\nPt 0\nSDD\n****\n\n"
+        "Pt 0\nSDD\n\n"
+    )
+    e_pt_ref = float(
+        gdft.M(
+            atom=pt_atoms,
+            basis={"N": "def2-svp", "H": "def2-svp", "Cl": "def2-svp", "Pt": "sdd"},
+            ecp={"Pt": "sdd"},
+        )
+        .RKS(xc="b3lyp", nthreads=4)
+        .run()
+        .e_tot
+    )
+    assert r_pt.converged and r_pt.e_tot is not None
+    assert abs(r_pt.e_tot - e_pt_ref) < 1e-9

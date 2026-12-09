@@ -5572,3 +5572,85 @@ def calc_qmmm_pbe_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "qm_natm": qm_natm,
         "converged": bool(xtb_real.converged and xtb_qm.converged and mf_qm.converged),
     }
+
+
+@register_calc(
+    "sp_r2scan_d3bj",
+    category="scf",
+    tags=("intermediate_scale", "dispersion"),
+    cost_rank=16,
+)
+def calc_sp_r2scan_d3bj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Meta-GGA r2SCAN single point with D3BJ dispersion."""
+    mf = _make_mf(mol, "r2scan").dispersion("d3bj").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+    }
+
+
+@register_calc(
+    "g16_wrapper_opt_freq",
+    category="g16",
+    tags=("g16_wrapper", "opt", "freq", "solvation", "dispersion"),
+    applies=lambda m: m.name in ("h2o", "ch2o"),
+    cost_rank=42,
+)
+def calc_g16_wrapper_opt_freq(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Thin Python gdft.g16 wrapper B3LYP-D3BJ/def2-SVP CPCM Water Opt Freq."""
+    from gdft import g16
+
+    gjf = (
+        "#P B3LYP/def2-SVP EmpiricalDispersion=GD3BJ "
+        "SCRF=(CPCM,Solvent=Water) Opt Freq\n\n"
+        f"{spec.name} g16 wrapper opt freq\n\n"
+        f"{spec.charge} {spec.spin + 1}\n"
+        f"{spec.atoms.strip()}\n\n"
+    )
+    res = g16.run(gjf)
+    freqs = np.asarray(res.frequencies, dtype=np.float64)
+    return {
+        "energy_ha": float(res.e_tot) if res.e_tot is not None else float("nan"),
+        "converged": bool(res.converged),
+        "n_freq": int(freqs.size),
+        "min_freq_cm": float(np.min(freqs)) if freqs.size else 0.0,
+        "max_freq_cm": float(np.max(freqs)) if freqs.size else 0.0,
+    }
+
+
+@register_calc(
+    "g16_wrapper_genecp_5d",
+    category="g16",
+    tags=("g16_wrapper", "ecp_stress", "genecp", "5d"),
+    applies=lambda m: "ecp_5d" in m.tags,
+    cost_rank=35,
+)
+def calc_g16_wrapper_genecp_5d(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Thin Python gdft.g16 wrapper B3LYP/GenECP single point on 5d TM complexes."""
+    from gdft import g16
+
+    elems = _spec_elems(spec)
+    metals = sorted(elems & _ECP_5D_ELEMS)
+    lights = sorted(elems - _ECP_5D_ELEMS)
+    basis_blocks = []
+    if lights:
+        basis_blocks.append(f"{' '.join(lights)} 0\ndef2-SVP\n****")
+    for m in metals:
+        basis_blocks.append(f"{m} 0\nSDD\n****")
+    ecp_blocks = [f"{m} 0\nSDD" for m in metals]
+    gjf = (
+        "#P B3LYP/GenECP SP\n\n"
+        f"{spec.name} g16 wrapper genecp\n\n"
+        f"{spec.charge} {spec.spin + 1}\n"
+        f"{spec.atoms.strip()}\n\n"
+        + "\n".join(basis_blocks)
+        + "\n\n"
+        + "\n".join(ecp_blocks)
+        + "\n\n"
+    )
+    res = g16.run(gjf)
+    return {
+        "energy_ha": float(res.e_tot) if res.e_tot is not None else float("nan"),
+        "converged": bool(res.converged),
+    }

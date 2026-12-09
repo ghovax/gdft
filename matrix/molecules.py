@@ -569,6 +569,303 @@ def _build_cyclodextrin_alpha() -> str:
     return _fmt_xyz(atoms)
 
 
+def _coronene_atoms() -> list[tuple[str, float, float, float]]:
+    """Planar D6h coronene C24H12 coordinates (36 atoms)."""
+    a = 1.42
+    s3 = math.sqrt(3.0)
+    pts: dict[tuple[float, float], tuple[float, float]] = {}
+
+    def add_hex(cx: float, cy: float) -> None:
+        for k in range(6):
+            th = math.pi / 6.0 + k * math.pi / 3.0
+            x, y = cx + a * math.cos(th), cy + a * math.sin(th)
+            pts[(round(x, 4), round(y, 4))] = (x, y)
+
+    add_hex(0.0, 0.0)
+    for k in range(6):
+        th = k * math.pi / 3.0
+        add_hex(s3 * a * math.cos(th), s3 * a * math.sin(th))
+    cs = sorted(pts.values())
+    out: list[tuple[str, float, float, float]] = [("C", x, y, 0.0) for x, y in cs]
+    for i, (x, y) in enumerate(cs):
+        nbrs = [
+            (nx, ny)
+            for j, (nx, ny) in enumerate(cs)
+            if i != j and math.hypot(x - nx, y - ny) < 1.6
+        ]
+        if len(nbrs) == 2:
+            vx = 2.0 * x - nbrs[0][0] - nbrs[1][0]
+            vy = 2.0 * y - nbrs[0][1] - nbrs[1][1]
+            vn = math.hypot(vx, vy)
+            out.append(("H", x + 1.085 * vx / vn, y + 1.085 * vy / vn, 0.0))
+    return out
+
+
+def _build_coronene_dimer() -> str:
+    """Parallel-displaced pi-stacked coronene dimer C48H24 (72 atoms)."""
+    base = _coronene_atoms()
+    out = list(base) + [(el, x + 1.42, y, z + 3.45) for el, x, y, z in base]
+    return _fmt_xyz(out)
+
+
+def _build_c60_coronene() -> str:
+    """Supramolecular C60-on-coronene host-guest pi-stacking complex C84H12 (96 atoms)."""
+    phi = 0.5 * (1.0 + math.sqrt(5.0))
+    raw: list[tuple[float, float, float]] = []
+    for s1 in (-1.0, 1.0):
+        for s2 in (-1.0, 1.0):
+            raw.append((0.0, s1 * 1.0, s2 * 3.0 * phi))
+            raw.append((s1 * 1.0, s2 * 3.0 * phi, 0.0))
+            raw.append((s2 * 3.0 * phi, 0.0, s1 * 1.0))
+    for s1 in (-1.0, 1.0):
+        for s2 in (-1.0, 1.0):
+            for s3 in (-1.0, 1.0):
+                for a, b, c in (
+                    (2.0, 1.0 + 2.0 * phi, phi),
+                    (1.0 + 2.0 * phi, phi, 2.0),
+                    (phi, 2.0, 1.0 + 2.0 * phi),
+                    (1.0, 2.0 + phi, 2.0 * phi),
+                    (2.0 + phi, 2.0 * phi, 1.0),
+                    (2.0 * phi, 1.0, 2.0 + phi),
+                ):
+                    raw.append((s1 * a, s2 * b, s3 * c))
+    scale = 1.42 / 2.0
+    c60 = [(x * scale, y * scale, z * scale) for x, y, z in raw]
+    zmin = min(p[2] for p in c60)
+    shift = 3.25 - zmin
+    out = list(_coronene_atoms()) + [("C", x, y, z + shift) for x, y, z in c60]
+    return _fmt_xyz(out)
+
+
+def _build_cholesterol() -> str:
+    """Fused tetracyclic steroid natural product cholesterol C27H46O (74 atoms)."""
+    s3 = math.sqrt(3.0)
+    r = 1.53
+
+    def hpt(cx: float, cy: float, ang: float, z: float) -> tuple[float, float, float]:
+        rad = math.radians(ang)
+        return (cx + r * math.cos(rad), cy + r * math.sin(rad), z)
+
+    c: dict[int, tuple[float, float, float]] = {
+        3: hpt(0.0, 0.0, 210.0, 0.25),
+        2: hpt(0.0, 0.0, 150.0, -0.25),
+        1: hpt(0.0, 0.0, 90.0, 0.25),
+        10: hpt(0.0, 0.0, 30.0, -0.20),
+        5: hpt(0.0, 0.0, 330.0, 0.05),
+        4: hpt(0.0, 0.0, 270.0, -0.25),
+    }
+    bx, by = s3 * r, 0.0
+    c[9] = hpt(bx, by, 90.0, 0.25)
+    c[8] = hpt(bx, by, 30.0, -0.25)
+    c[7] = hpt(bx, by, 330.0, 0.25)
+    c[6] = hpt(bx, by, 270.0, 0.05)
+    cx, cy = 1.5 * s3 * r, 1.5 * r
+    c[11] = hpt(cx, cy, 150.0, -0.25)
+    c[12] = hpt(cx, cy, 90.0, 0.25)
+    c[13] = hpt(cx, cy, 30.0, -0.25)
+    c[14] = hpt(cx, cy, 330.0, 0.25)
+    x13, y13, _ = c[13]
+    x14, y14, _ = c[14]
+    mx, my = 0.5 * (x13 + x14), 0.5 * (y13 + y14)
+    c[17] = (x13 + 1.45, y13 + 0.47, 0.15)
+    c[15] = (x14 + 1.45, y14 - 0.47, -0.15)
+    c[16] = (mx + 2.35, my, -0.25)
+    c[19] = (c[10][0], c[10][1], c[10][2] + 1.54)
+    c[18] = (c[13][0], c[13][1], c[13][2] + 1.54)
+    c[20] = (c[17][0] + 1.25, c[17][1] + 0.88, c[17][2] + 0.10)
+    c[21] = (c[20][0], c[20][1] + 1.53, c[20][2] - 0.20)
+    c[22] = (c[20][0] + 1.32, c[20][1] - 0.75, c[20][2] + 0.20)
+    c[23] = (c[22][0] + 1.32, c[22][1] + 0.75, c[22][2] - 0.20)
+    c[24] = (c[23][0] + 1.32, c[23][1] - 0.75, c[23][2] + 0.20)
+    c[25] = (c[24][0] + 1.32, c[24][1] + 0.75, c[24][2] - 0.20)
+    c[26] = (c[25][0] + 1.32, c[25][1] - 0.75, c[25][2] + 0.20)
+    c[27] = (c[25][0], c[25][1] + 1.53, c[25][2] + 0.10)
+    o3 = (c[3][0] - 1.23, c[3][1] - 0.71, c[3][2] + 0.15)
+    ho3 = (o3[0] - 0.85, o3[1] + 0.45, o3[2] + 0.15)
+
+    bonds: dict[int, list[tuple[float, float, float]]] = {i: [] for i in range(1, 28)}
+    edges = (
+        (1, 2),
+        (2, 3),
+        (3, 4),
+        (4, 5),
+        (5, 10),
+        (10, 1),
+        (5, 6),
+        (6, 7),
+        (7, 8),
+        (8, 9),
+        (9, 10),
+        (9, 11),
+        (11, 12),
+        (12, 13),
+        (13, 14),
+        (14, 8),
+        (13, 17),
+        (17, 16),
+        (16, 15),
+        (15, 14),
+        (10, 19),
+        (13, 18),
+        (17, 20),
+        (20, 21),
+        (20, 22),
+        (22, 23),
+        (23, 24),
+        (24, 25),
+        (25, 26),
+        (25, 27),
+    )
+    for u, v in edges:
+        bonds[u].append(c[v])
+        bonds[v].append(c[u])
+    bonds[3].append(o3)
+
+    def vnorm(vx: float, vy: float, vz: float) -> tuple[float, float, float]:
+        n = math.sqrt(vx * vx + vy * vy + vz * vz)
+        return (vx / n, vy / n, vz / n)
+
+    def vcross(
+        a: tuple[float, float, float], b: tuple[float, float, float]
+    ) -> tuple[float, float, float]:
+        return (
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        )
+
+    out: list[tuple[str, float, float, float]] = [("C", *c[i]) for i in range(1, 28)]
+    out.append(("O", *o3))
+    out.append(("H", *ho3))
+    rh = 1.09
+    for i in range(1, 28):
+        nh = 0 if i == 5 else (1 if i == 6 else 4 - len(bonds[i]))
+        if nh == 0:
+            continue
+        p0 = c[i]
+        vs = [vnorm(nb[0] - p0[0], nb[1] - p0[1], nb[2] - p0[2]) for nb in bonds[i]]
+        if nh == 1:
+            dx, dy, dz = vnorm(
+                -sum(v[0] for v in vs), -sum(v[1] for v in vs), -sum(v[2] for v in vs)
+            )
+            out.append(("H", p0[0] + rh * dx, p0[1] + rh * dy, p0[2] + rh * dz))
+        elif nh == 2:
+            bis = vnorm(
+                -(vs[0][0] + vs[1][0]), -(vs[0][1] + vs[1][1]), -(vs[0][2] + vs[1][2])
+            )
+            pr = vcross(vs[0], vs[1])
+            pn = math.sqrt(pr[0] ** 2 + pr[1] ** 2 + pr[2] ** 2)
+            perp = (
+                (0.0, 0.0, 1.0) if pn < 1e-3 else (pr[0] / pn, pr[1] / pn, pr[2] / pn)
+            )
+            ca, sa = math.cos(math.radians(54.7)), math.sin(math.radians(54.7))
+            for sgn in (1.0, -1.0):
+                out.append(
+                    (
+                        "H",
+                        p0[0] + rh * (ca * bis[0] + sgn * sa * perp[0]),
+                        p0[1] + rh * (ca * bis[1] + sgn * sa * perp[1]),
+                        p0[2] + rh * (ca * bis[2] + sgn * sa * perp[2]),
+                    )
+                )
+        elif nh == 3:
+            u = (-vs[0][0], -vs[0][1], -vs[0][2])
+            ref = (0.0, 0.0, 1.0) if abs(u[2]) < 0.9 else (1.0, 0.0, 0.0)
+            e1 = vnorm(*vcross(u, ref))
+            e2 = vcross(u, e1)
+            ca, sa = math.cos(math.radians(70.5)), math.sin(math.radians(70.5))
+            for k in range(3):
+                az = k * 2.0 * math.pi / 3.0 + 0.4
+                caz, saz = math.cos(az), math.sin(az)
+                out.append(
+                    (
+                        "H",
+                        p0[0] + rh * (ca * u[0] + sa * (caz * e1[0] + saz * e2[0])),
+                        p0[1] + rh * (ca * u[1] + sa * (caz * e1[1] + saz * e2[1])),
+                        p0[2] + rh * (ca * u[2] + sa * (caz * e1[2] + saz * e2[2])),
+                    )
+                )
+    return _fmt_xyz(out)
+
+
+def _build_rh_pph3_3_cl() -> str:
+    """Wilkinson hydrogenation catalyst [RhCl(PPh3)3] C54H45ClP3Rh (104 atoms)."""
+    out: list[tuple[str, float, float, float]] = [
+        ("Rh", 0.0, 0.0, 0.0),
+        ("Cl", -2.38, 0.0, 0.0),
+    ]
+    rc, rh = 1.395, 1.085
+    cone = 0.68
+    sc = math.sqrt(1.0 - cone * cone)
+    p_dirs = (
+        (0.0, 1.0, 0.18, 2.35),
+        (0.0, -1.0, -0.18, 2.35),
+        (1.0, 0.0, 0.0, 2.26),
+    )
+    for dx, dy, dz, dp in p_dirs:
+        dn = math.sqrt(dx * dx + dy * dy + dz * dz)
+        dx, dy, dz = dx / dn, dy / dn, dz / dn
+        px, py, pz = dx * dp, dy * dp, dz * dp
+        out.append(("P", px, py, pz))
+        rx, ry, rz = (1.0, 0.0, 0.0) if abs(dx) < 0.9 else (0.0, 1.0, 0.0)
+        e1x, e1y, e1z = dy * rz - dz * ry, dz * rx - dx * rz, dx * ry - dy * rx
+        n1 = math.sqrt(e1x * e1x + e1y * e1y + e1z * e1z)
+        e1x, e1y, e1z = e1x / n1, e1y / n1, e1z / n1
+        e2x, e2y, e2z = dy * e1z - dz * e1y, dz * e1x - dx * e1z, dx * e1y - dy * e1x
+        for k in range(3):
+            az = k * 2.0 * math.pi / 3.0
+            ca, sa = math.cos(az), math.sin(az)
+            ux = cone * dx + sc * (ca * e1x + sa * e2x)
+            uy = cone * dy + sc * (ca * e1y + sa * e2y)
+            uz = cone * dz + sc * (ca * e1z + sa * e2z)
+            un = math.sqrt(ux * ux + uy * uy + uz * uz)
+            ux, uy, uz = ux / un, uy / un, uz / un
+            t1x, t1y, t1z = (
+                -sa * e1x + ca * e2x,
+                -sa * e1y + ca * e2y,
+                -sa * e1z + ca * e2z,
+            )
+            t2x, t2y, t2z = (
+                uy * t1z - uz * t1y,
+                uz * t1x - ux * t1z,
+                ux * t1y - uy * t1x,
+            )
+            n2 = math.sqrt(t2x * t2x + t2y * t2y + t2z * t2z)
+            t2x, t2y, t2z = t2x / n2, t2y / n2, t2z / n2
+            c75, s75 = math.cos(0.75), math.sin(0.75)
+            vx, vy, vz = (
+                c75 * t1x + s75 * t2x,
+                c75 * t1y + s75 * t2y,
+                c75 * t1z + s75 * t2z,
+            )
+            cx, cy, cz = (
+                px + (1.84 + rc) * ux,
+                py + (1.84 + rc) * uy,
+                pz + (1.84 + rc) * uz,
+            )
+            for m in range(6):
+                th = math.pi + m * math.pi / 3.0
+                ct, st = math.cos(th), math.sin(th)
+                out.append(
+                    (
+                        "C",
+                        cx + rc * (ct * ux + st * vx),
+                        cy + rc * (ct * uy + st * vy),
+                        cz + rc * (ct * uz + st * vz),
+                    )
+                )
+                if m > 0:
+                    out.append(
+                        (
+                            "H",
+                            cx + (rc + rh) * (ct * ux + st * vx),
+                            cy + (rc + rh) * (ct * uy + st * vy),
+                            cz + (rc + rh) * (ct * uz + st * vz),
+                        )
+                    )
+    return _fmt_xyz(out)
+
+
 MOLECULES: tuple[MoleculeSpec, ...] = (
     MoleculeSpec(
         name="h2",
@@ -2810,5 +3107,61 @@ O   0.0000  0.0000 -3.2100
             ("closed_shell", "organic", "macrocycle", "hbond", "intermediate_scale")
         ),
         description="C6-symmetric alpha-cyclodextrin cyclic hexasaccharide macrocycle (126 atoms)",
+    ),
+    MoleculeSpec(
+        name="cholesterol",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_cholesterol(),
+        tags=frozenset(
+            ("closed_shell", "organic", "natural_product", "intermediate_scale")
+        ),
+        description="Fused tetracyclic steroid natural product cholesterol C27H46O (74 atoms)",
+    ),
+    MoleculeSpec(
+        name="coronene_dimer",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_coronene_dimer(),
+        tags=frozenset(
+            ("closed_shell", "aromatic", "pah", "nci", "pi_stack", "intermediate_scale")
+        ),
+        description="Parallel-displaced pi-stacked coronene dimer C48H24 (72 atoms)",
+    ),
+    MoleculeSpec(
+        name="c60_coronene",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_c60_coronene(),
+        tags=frozenset(
+            (
+                "closed_shell",
+                "fullerene",
+                "pah",
+                "nci",
+                "pi_stack",
+                "supramolecular",
+                "intermediate_scale",
+            )
+        ),
+        description="Supramolecular C60-on-coronene host-guest pi-stacking complex C84H12 (96 atoms)",
+    ),
+    MoleculeSpec(
+        name="rh_pph3_3_cl",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_rh_pph3_3_cl(),
+        tags=frozenset(
+            (
+                "closed_shell",
+                "tm",
+                "organometallic",
+                "coordination",
+                "ecp",
+                "intermediate_scale",
+            )
+        ),
+        description="Wilkinson hydrogenation catalyst [RhCl(PPh3)3] C54H45ClP3Rh (104 atoms)",
+        extra={"ecp": "def2-svp"},
     ),
 )
