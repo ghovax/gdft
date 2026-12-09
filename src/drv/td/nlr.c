@@ -1,0 +1,1745 @@
+/* Native C11 float64 quadratic and cubic optical response (beta, gamma, TPA, ORD, ECD, MCD). */
+#include "../../../include/gdft/gdft_nlr.h"
+#include "../../../include/gdft/gdft_arena.h"
+#include "../../../include/gdft/gdft_la.h"
+#include "../../../include/gdft/gdft_scf.h"
+#include "../../../include/gdft/gdft_trc.h"
+#include "../../../include/gdft/gdft_xc.h"
+#include "td.h"
+#include <math.h>
+#include <string.h>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+static const int _ROW = 101;
+static const int _NT = 111;
+static const int _TR = 112;
+static const int64_t _NLR_OPCAP = 16;
+static const int64_t _NLR_TK_BLK = 64;
+static const int64_t _NLR_XC_BLK = 64;
+static const double _NLR_SQRT2 = 1.41421356237309504880168872420969808;
+static const double _NLR_FREQ_CUT = 1e-12;
+static const double _NLR_FREQ_EQ = 1e-14;
+
+typedef struct {
+    gdft_job sjob;
+    gdft_mol m;
+    gdft_grid grid;
+    gdft_wfn w;
+    td_op op;
+    gdft_nlr_cfg cfg;
+    int has_grid;
+    int has_op;
+    int nth;
+    int64_t n;
+    int64_t nmo;
+    int64_t o;
+    int64_t v;
+    int64_t ov;
+} nlr_ctx;
+
+typedef struct {
+    nlr_ctx *ctx;
+    double omega;
+    double damping;
+    int antisym;
+} nlr_mv_ctx;
+
+typedef struct {
+    double *x;    /* (o, v) */
+    double *y;    /* (o, v) */
+    double *u_p;  /* (o, v) symmetric part (X + Y) / 2 */
+    double *u_m;  /* (o, v) antisymmetric part (X - Y) / 2 */
+    double *f_oo; /* (o, o) first-order Fock oo block */
+    double *f_vv; /* (v, v) first-order Fock vv block */
+    double *f_ov; /* (o, v) first-order Fock ov block (optional) */
+    double *d_sym;/* (n, n) symmetric spin-summed AO density */
+    double *rho;  /* (nc, np) grid density fields (optional, DFT only) */
+} nlr_pert;
+
+void gdft_nlr_cfg_init(gdft_nlr_cfg *cfg) {
+    if (!cfg)
+        return;
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->resp_tol = 1e-10;
+    cfg->resp_max_iter = 64;
+    cfg->resp_subspace = 32;
+    cfg->n_states = 8;
+    cfg->damping = 0.0;
+    cfg->gauge = GDFT_NLR_MODVEL;
+    cfg->res_slop = 10.0;
+    cfg->diag_flr = 1e-12;
+    cfg->dir_flr = 1e-12;
+    cfg->rank_flr = 1e-12;
+    cfg->xc_fd_step = 1e-5;
+    cfg->mcd_deg_cut = 1e-6;
+    cfg->use_origin = 0;
+    cfg->nthreads = 0;
+}
+
+static void nlr_cfg_resolve(const gdft_nlr_cfg *in, const gdft_job *job, gdft_nlr_cfg *out) {
+    gdft_nlr_cfg_init(out);
+    if (in)
+        *out = *in;
+    if (out->resp_tol <= 0.0)
+        out->resp_tol = 1e-10;
+    if (out->resp_max_iter <= 0)
+        out->resp_max_iter = 64;
+    if (out->resp_subspace <= 0)
+        out->resp_subspace = 32;
+    if (out->n_states <= 0)
+        out->n_states = 8;
+    if (out->damping < 0.0)
+        out->damping = 0.0;
+    if (out->res_slop < 1.0)
+        out->res_slop = 10.0;
+    if (out->diag_flr <= 0.0)
+        out->diag_flr = 1e-12;
+    if (out->dir_flr <= 0.0)
+        out->dir_flr = 1e-12;
+    if (out->rank_flr <= 0.0)
+        out->rank_flr = 1e-12;
+    if (out->xc_fd_step <= 0.0)
+        out->xc_fd_step = 1e-5;
+    if (out->mcd_deg_cut <= 0.0)
+        out->mcd_deg_cut = 1e-6;
+    if (out->nthreads <= 0)
+        out->nthreads = (job && job->nthreads > 0) ? job->nthreads : 1;
+}
+
+static void nlr_ctx_free(nlr_ctx *ctx) {
+    if (!ctx)
+        return;
+    if (ctx->has_op)
+        td_op_free(&ctx->op);
+    gdft_wfn_free(&ctx->w, &ctx->sjob);
+    if (ctx->has_grid)
+        gdft_grid_free(&ctx->grid);
+    gdft_mol_free(&ctx->m);
+    memset(ctx, 0, sizeof(*ctx));
+}
+
+static int nlr_ctx_init(nlr_ctx *ctx, const gdft_job *job, const gdft_nlr_cfg *cfg_in) {
+    memset(ctx, 0, sizeof(*ctx));
+    if (!job || !job->func || !job->bl || !job->ci || job->unres)
+        return -1;
+    nlr_cfg_resolve(cfg_in, job, &ctx->cfg);
+    ctx->sjob = *job;
+    ctx->sjob.cosx = 0;
+    ctx->sjob.nthreads = ctx->cfg.nthreads;
+    ctx->nth = ctx->cfg.nthreads;
+
+    if (gdft_mol_init(&ctx->m, &ctx->sjob) != 0) {
+        nlr_ctx_free(ctx);
+        return -1;
+    }
+    if (ctx->sjob.func->is_dft) {
+        gdft_grid_init_job(&ctx->grid, &ctx->m, &ctx->sjob, 1, ctx->nth);
+        ctx->has_grid = 1;
+    }
+    gdft_res scf_res = { 0 };
+    double mark = now_sec();
+    if (gdft_scf_run(&ctx->w, &ctx->sjob, &ctx->m, ctx->has_grid ? &ctx->grid : NULL, NULL, 1, &scf_res, &mark) != 0
+        || scf_res.scf_unconv) {
+        nlr_ctx_free(ctx);
+        return -1;
+    }
+    ctx->n = ctx->w.n;
+    ctx->nmo = ctx->w.nmo;
+    ctx->o = ctx->m.nocc;
+    ctx->v = ctx->nmo - ctx->o;
+    ctx->ov = ctx->o * ctx->v;
+    if (ctx->o <= 0 || ctx->v <= 0) {
+        nlr_ctx_free(ctx);
+        return -1;
+    }
+    if (td_op_init(&ctx->op, &ctx->w, &ctx->sjob, &ctx->m, ctx->has_grid ? &ctx->grid : NULL, _NLR_OPCAP, 0) != 0) {
+        nlr_ctx_free(ctx);
+        return -1;
+    }
+    ctx->has_op = 1;
+    if (ctx->w.dfb && ctx->w.df.pack && (ctx->op.hyb != 0.0 || ctx->op.hyb_lr != 0.0)) {
+        nlr_ctx_free(ctx);
+        return -1;
+    }
+    return 0;
+}
+
+static void nlr_gauge_origin(const nlr_ctx *ctx, double orig[3]) {
+    if (ctx->cfg.use_origin) {
+        orig[0] = ctx->cfg.origin[0];
+        orig[1] = ctx->cfg.origin[1];
+        orig[2] = ctx->cfg.origin[2];
+        return;
+    }
+    double zsum = 0.0;
+    orig[0] = orig[1] = orig[2] = 0.0;
+    for (int a = 0; a < ctx->m.natm; a++) {
+        const double z = ctx->m.zval[a];
+        zsum += z;
+        orig[0] += z * ctx->m.xyz_d[3 * a + 0];
+        orig[1] += z * ctx->m.xyz_d[3 * a + 1];
+        orig[2] += z * ctx->m.xyz_d[3 * a + 2];
+    }
+    if (zsum > 0.0) {
+        orig[0] /= zsum;
+        orig[1] /= zsum;
+        orig[2] /= zsum;
+    }
+}
+
+/* Fill arena-allocated 1e AO integral tensor (comp, n, n) with libcint origin at orig. */
+static double *nlr_int1e_ao(const nlr_ctx *ctx, int64_t fn, int comp, const double orig[3]) {
+    if (!fn)
+        return NULL;
+    const gdft_mol *m = &ctx->m;
+    const int64_t n = ctx->n;
+    const int64_t len = (int64_t)comp * n * n;
+    double *out = gdft_take_zeros((size_t)len * sizeof(double));
+    if (!out)
+        return NULL;
+    const gdft_mark emk = gdft_arena_mark();
+    double *env = gdft_take((size_t)m->env_len * sizeof(double));
+    if (!env) {
+        gdft_arena_free(emk);
+        return NULL;
+    }
+    memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
+    env[1] = orig[0];
+    env[2] = orig[1];
+    env[3] = orig[2];
+    const int64_t shs[2] = { 0, m->nbas };
+    const int64_t wsize = gdft_query_work(fn, 2, m->atm, m->natm, m->bas, m->nbas, env);
+    gdft_int_mat(fn, 0, wsize, out, m->ao_offs, shs, shs, 0, comp, n, n, m->atm, m->natm, m->bas, m->nbas, env,
+        ctx->nth);
+    gdft_arena_free(emk);
+    return out;
+}
+
+/* Transform AO matrix a_ao (n, n) to MO blocks oo (o, o), vv (v, v), ov (o, v); any output may be NULL. */
+static int nlr_ao_to_mo(const nlr_ctx *ctx, const double *a_ao, int trans, double *oo, double *vv, double *ov) {
+    const gdft_blas *bl = ctx->sjob.bl;
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v;
+    const int ta = trans ? _TR : _NT;
+    const gdft_mark mk = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)(n * (o > v ? o : v)) * sizeof(double));
+    if (!tmp) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    if (oo) {
+        bl->dgemm(_ROW, ta, _NT, n, o, n, 1.0, a_ao, n, ctx->op.occ, o, 0.0, tmp, o);
+        bl->dgemm(_ROW, _TR, _NT, o, o, n, 1.0, ctx->op.occ, o, tmp, o, 0.0, oo, o);
+    }
+    if (vv || ov) {
+        bl->dgemm(_ROW, ta, _NT, n, v, n, 1.0, a_ao, n, ctx->op.virt, v, 0.0, tmp, v);
+        if (vv)
+            bl->dgemm(_ROW, _TR, _NT, v, v, n, 1.0, ctx->op.virt, v, tmp, v, 0.0, vv, v);
+        if (ov)
+            bl->dgemm(_ROW, _TR, _NT, o, v, n, 1.0, ctx->op.occ, o, tmp, v, 0.0, ov, v);
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
+static int nlr_has_ex(const nlr_ctx *ctx) {
+    return ctx->op.hyb != 0.0 || (ctx->op.hyb_lr != 0.0 && ctx->w.df_lr.store != NULL);
+}
+
+/* Apply (A - B) to cnt vectors x (cnt, ov) -> out (cnt, ov). */
+static int nlr_apply_amb(nlr_ctx *ctx, int64_t cnt, const double *x, double *out) {
+    const int64_t ov = ctx->ov;
+    if (!nlr_has_ex(ctx)) {
+        for (int64_t c = 0; c < cnt; c++) {
+            const double *xc = x + c * ov;
+            double *oc = out + c * ov;
+            for (int64_t k = 0; k < ov; k++)
+                oc[k] = ctx->op.gaps[k] * xc[k];
+        }
+        return 0;
+    }
+    const gdft_mark mk = gdft_arena_mark();
+    double *dummy = gdft_take((size_t)(cnt * ov) * sizeof(double));
+    if (!dummy) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    const int rc = td_apply(&ctx->op, cnt, x, 0, 1, dummy, out);
+    gdft_arena_free(mk);
+    return rc;
+}
+
+static int nlr_mv_static_apb(void *vctx, int64_t nvec, const double *x, double *ax) {
+    nlr_mv_ctx *mc = (nlr_mv_ctx *)vctx;
+    return td_apply(&mc->ctx->op, nvec, x, 0, 1, ax, NULL);
+}
+
+static int nlr_mv_static_amb(void *vctx, int64_t nvec, const double *x, double *ax) {
+    nlr_mv_ctx *mc = (nlr_mv_ctx *)vctx;
+    return nlr_apply_amb(mc->ctx, nvec, x, ax);
+}
+
+/* Coupled 2*ov real symmetric operator: [A+B, -w I; -w I, A-B] [u+; u-]. */
+static int nlr_mv_dyn(void *vctx, int64_t nvec, const double *x, double *ax) {
+    nlr_mv_ctx *mc = (nlr_mv_ctx *)vctx;
+    nlr_ctx *ctx = mc->ctx;
+    const int64_t ov = ctx->ov, dim = 2 * ov;
+    const double w = mc->omega;
+    const gdft_mark mk = gdft_arena_mark();
+    double *up = gdft_take((size_t)(nvec * ov) * sizeof(double));
+    double *um = gdft_take((size_t)(nvec * ov) * sizeof(double));
+    double *apb = gdft_take((size_t)(nvec * ov) * sizeof(double));
+    double *amb = gdft_take((size_t)(nvec * ov) * sizeof(double));
+    if (!up || !um || !apb || !amb) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t c = 0; c < nvec; c++) {
+        memcpy(up + c * ov, x + c * dim, (size_t)ov * sizeof(double));
+        memcpy(um + c * ov, x + c * dim + ov, (size_t)ov * sizeof(double));
+    }
+    int rc = td_apply(&ctx->op, nvec, up, 0, 1, apb, NULL);
+    if (!rc)
+        rc = nlr_apply_amb(ctx, nvec, um, amb);
+    if (!rc) {
+        for (int64_t c = 0; c < nvec; c++) {
+            double *dst_p = ax + c * dim;
+            double *dst_m = ax + c * dim + ov;
+            const double *src_up = up + c * ov;
+            const double *src_um = um + c * ov;
+            const double *src_apb = apb + c * ov;
+            const double *src_amb = amb + c * ov;
+            for (int64_t k = 0; k < ov; k++) {
+                dst_p[k] = src_apb[k] - w * src_um[k];
+                dst_m[k] = src_amb[k] - w * src_up[k];
+            }
+        }
+    }
+    gdft_arena_free(mk);
+    return rc;
+}
+
+/* Coupled 4*ov real operator for complex damped response with w_c = omega + i * gamma. */
+static int nlr_mv_damped(void *vctx, int64_t nvec, const double *x, double *ax) {
+    nlr_mv_ctx *mc = (nlr_mv_ctx *)vctx;
+    nlr_ctx *ctx = mc->ctx;
+    const int64_t ov = ctx->ov, dim = 4 * ov;
+    const double w = mc->omega, g = mc->damping;
+    const gdft_mark mk = gdft_arena_mark();
+    double *up = gdft_take((size_t)(2 * nvec * ov) * sizeof(double));
+    double *um = gdft_take((size_t)(2 * nvec * ov) * sizeof(double));
+    double *apb = gdft_take((size_t)(2 * nvec * ov) * sizeof(double));
+    double *amb = gdft_take((size_t)(2 * nvec * ov) * sizeof(double));
+    if (!up || !um || !apb || !amb) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t c = 0; c < nvec; c++) {
+        memcpy(up + (2 * c + 0) * ov, x + c * dim + 0 * ov, (size_t)ov * sizeof(double));
+        memcpy(um + (2 * c + 0) * ov, x + c * dim + 1 * ov, (size_t)ov * sizeof(double));
+        memcpy(up + (2 * c + 1) * ov, x + c * dim + 2 * ov, (size_t)ov * sizeof(double));
+        memcpy(um + (2 * c + 1) * ov, x + c * dim + 3 * ov, (size_t)ov * sizeof(double));
+    }
+    int rc = td_apply(&ctx->op, 2 * nvec, up, 0, 1, apb, NULL);
+    if (!rc)
+        rc = nlr_apply_amb(ctx, 2 * nvec, um, amb);
+    if (!rc) {
+        for (int64_t c = 0; c < nvec; c++) {
+            const double *ru_p = up + (2 * c + 0) * ov, *iu_p = up + (2 * c + 1) * ov;
+            const double *ru_m = um + (2 * c + 0) * ov, *iu_m = um + (2 * c + 1) * ov;
+            const double *r_apb = apb + (2 * c + 0) * ov, *i_apb = apb + (2 * c + 1) * ov;
+            const double *r_amb = amb + (2 * c + 0) * ov, *i_amb = amb + (2 * c + 1) * ov;
+            double *out_rp = ax + c * dim + 0 * ov;
+            double *out_rm = ax + c * dim + 1 * ov;
+            double *out_ip = ax + c * dim + 2 * ov;
+            double *out_im = ax + c * dim + 3 * ov;
+            for (int64_t k = 0; k < ov; k++) {
+                out_rp[k] = r_apb[k] - w * ru_m[k] + g * iu_m[k];
+                out_rm[k] = r_amb[k] - w * ru_p[k] + g * iu_p[k];
+                out_ip[k] = i_apb[k] - w * iu_m[k] - g * ru_m[k];
+                out_im[k] = i_amb[k] - w * iu_p[k] - g * ru_p[k];
+            }
+        }
+    }
+    gdft_arena_free(mk);
+    return rc;
+}
+
+static void nlr_krylov_cfg(const nlr_ctx *ctx, int symmetric, int64_t dim, gdft_krylov_lin_cfg *lcfg) {
+    memset(lcfg, 0, sizeof(*lcfg));
+    lcfg->maxit = ctx->cfg.resp_max_iter;
+    const int64_t cap = (int64_t)ctx->cfg.resp_subspace * 4;
+    lcfg->maxsub = cap < dim ? cap : dim;
+    if (lcfg->maxsub < 8)
+        lcfg->maxsub = dim < 8 ? dim : 8;
+    lcfg->tol = ctx->cfg.resp_tol;
+    lcfg->res_slop = ctx->cfg.res_slop;
+    lcfg->diag_flr = ctx->cfg.diag_flr;
+    lcfg->dir_flr = ctx->cfg.dir_flr;
+    lcfg->rank_flr = ctx->cfg.rank_flr;
+    lcfg->symmetric = symmetric;
+    lcfg->nthreads = ctx->nth;
+}
+
+/* Solve TD-CPHF for nrhs perturbations h_ov (nrhs, ov) at frequency omega.
+ * antisym == 0: real symmetric operator (RHS = (-h_ov, 0)).
+ * antisym == 1: real antisymmetric operator (RHS = (0, -h_ov)).
+ * Writes u_p (nrhs, ov) and u_m (nrhs, ov). */
+static int nlr_solve_tdcphf(nlr_ctx *ctx, int64_t nrhs, const double *h_ov, double omega, int antisym,
+    double *u_p, double *u_m) {
+    GDFT_SPAN_FN("excited");
+    const int64_t ov = ctx->ov;
+    const double gamma = ctx->cfg.damping;
+    const gdft_mark mk = gdft_arena_mark();
+    ctx->op.static_resp = (omega == 0.0 && gamma == 0.0) ? 1 : 0;
+
+    if (omega == 0.0 && gamma == 0.0) {
+        double *rhs = gdft_take((size_t)(nrhs * ov) * sizeof(double));
+        if (!rhs) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        for (int64_t k = 0; k < nrhs * ov; k++)
+            rhs[k] = -h_ov[k];
+        if (antisym) {
+            memset(u_p, 0, (size_t)(nrhs * ov) * sizeof(double));
+            if (!nlr_has_ex(ctx)) {
+                for (int64_t c = 0; c < nrhs; c++)
+                    for (int64_t k = 0; k < ov; k++) {
+                        const double d = ctx->op.gaps[k];
+                        u_m[c * ov + k] = fabs(d) > ctx->cfg.diag_flr ? rhs[c * ov + k] / d : 0.0;
+                    }
+                gdft_arena_free(mk);
+                return 0;
+            }
+            nlr_mv_ctx mc = { ctx, 0.0, 0.0, 1 };
+            gdft_krylov_lin_cfg lcfg;
+            nlr_krylov_cfg(ctx, 1, ov, &lcfg);
+            const int rc = gdft_krylov_lin(ctx->sjob.bl, ov, nrhs, nlr_mv_static_amb, &mc, ctx->op.gaps, rhs, &lcfg,
+                NULL, u_m, NULL, NULL);
+            gdft_arena_free(mk);
+            return rc;
+        }
+        memset(u_m, 0, (size_t)(nrhs * ov) * sizeof(double));
+        nlr_mv_ctx mc = { ctx, 0.0, 0.0, 0 };
+        gdft_krylov_lin_cfg lcfg;
+        nlr_krylov_cfg(ctx, 1, ov, &lcfg);
+        const int rc = gdft_krylov_lin(ctx->sjob.bl, ov, nrhs, nlr_mv_static_apb, &mc, ctx->op.gaps, rhs, &lcfg,
+            NULL, u_p, NULL, NULL);
+        gdft_arena_free(mk);
+        return rc;
+    }
+
+    if (gamma == 0.0) {
+        const int64_t dim = 2 * ov;
+        double *rhs = gdft_take_zeros((size_t)(nrhs * dim) * sizeof(double));
+        double *sol = gdft_take_zeros((size_t)(nrhs * dim) * sizeof(double));
+        double *diag = gdft_take((size_t)dim * sizeof(double));
+        if (!rhs || !sol || !diag) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        for (int64_t k = 0; k < ov; k++)
+            diag[k] = diag[ov + k] = ctx->op.gaps[k];
+        for (int64_t c = 0; c < nrhs; c++) {
+            double *dst = rhs + c * dim + (antisym ? ov : 0);
+            for (int64_t k = 0; k < ov; k++)
+                dst[k] = -h_ov[c * ov + k];
+        }
+        nlr_mv_ctx mc = { ctx, omega, 0.0, antisym };
+        gdft_krylov_lin_cfg lcfg;
+        nlr_krylov_cfg(ctx, 0, dim, &lcfg);
+        const int rc = gdft_krylov_lin(ctx->sjob.bl, dim, nrhs, nlr_mv_dyn, &mc, diag, rhs, &lcfg, NULL, sol, NULL,
+            NULL);
+        if (!rc) {
+            for (int64_t c = 0; c < nrhs; c++) {
+                memcpy(u_p + c * ov, sol + c * dim, (size_t)ov * sizeof(double));
+                memcpy(u_m + c * ov, sol + c * dim + ov, (size_t)ov * sizeof(double));
+            }
+        }
+        gdft_arena_free(mk);
+        return rc;
+    }
+
+    const int64_t dim = 4 * ov;
+    double *rhs = gdft_take_zeros((size_t)(nrhs * dim) * sizeof(double));
+    double *sol = gdft_take_zeros((size_t)(nrhs * dim) * sizeof(double));
+    double *diag = gdft_take((size_t)dim * sizeof(double));
+    if (!rhs || !sol || !diag) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t k = 0; k < ov; k++)
+        diag[k] = diag[ov + k] = diag[2 * ov + k] = diag[3 * ov + k] = ctx->op.gaps[k];
+    for (int64_t c = 0; c < nrhs; c++) {
+        double *dst = rhs + c * dim + (antisym ? ov : 0);
+        for (int64_t k = 0; k < ov; k++)
+            dst[k] = -h_ov[c * ov + k];
+    }
+    nlr_mv_ctx mc = { ctx, omega, gamma, antisym };
+    gdft_krylov_lin_cfg lcfg;
+    nlr_krylov_cfg(ctx, 0, dim, &lcfg);
+    const int rc = gdft_krylov_lin(ctx->sjob.bl, dim, nrhs, nlr_mv_damped, &mc, diag, rhs, &lcfg, NULL, sol, NULL,
+        NULL);
+    if (!rc) {
+        for (int64_t c = 0; c < nrhs; c++) {
+            memcpy(u_p + c * ov, sol + c * dim, (size_t)ov * sizeof(double));
+            memcpy(u_m + c * ov, sol + c * dim + ov, (size_t)ov * sizeof(double));
+        }
+    }
+    gdft_arena_free(mk);
+    return rc;
+}
+
+/* Build symmetric spin-summed AO density D_sym = 2 (C_o U_+ C_v^T + C_v U_+^T C_o^T). */
+static int nlr_dens_sym_ov(const nlr_ctx *ctx, const double *u_p, double *d_sym) {
+    const gdft_blas *bl = ctx->sjob.bl;
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v;
+    const gdft_mark mk = gdft_arena_mark();
+    double *uv = gdft_take((size_t)(o * n) * sizeof(double));
+    double *tmp = gdft_take((size_t)(n * n) * sizeof(double));
+    if (!uv || !tmp) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    bl->dgemm(_ROW, _NT, _TR, o, n, v, 1.0, u_p, v, ctx->op.virt, v, 0.0, uv, n);
+    bl->dgemm(_ROW, _NT, _NT, n, n, o, 1.0, ctx->op.occ, o, uv, n, 0.0, tmp, n);
+    for (int64_t a = 0; a < n; a++)
+        for (int64_t b = 0; b < n; b++)
+            d_sym[a * n + b] = 2.0 * (tmp[a * n + b] + tmp[b * n + a]);
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* Build AO Fock response G[D] = J[D_sym] - (cx/2) K[D] + Vxc^(1)[D_sym] for D = 2 (C_v X^T C_o^T + C_o Y C_v^T). */
+static int nlr_fock_ov_ao(nlr_ctx *ctx, const double *x, const double *y, const double *d_sym, double *g_ao) {
+    GDFT_SPAN_FN("excited");
+    const gdft_blas *bl = ctx->sjob.bl;
+    const gdft_wfn *w = &ctx->w;
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v, nn = n * n;
+    const int with_k = nlr_has_ex(ctx);
+    const int with_xc = ctx->sjob.func->is_dft;
+    const gdft_mark mk = gdft_arena_mark();
+    memset(g_ao, 0, (size_t)nn * sizeof(double));
+
+    if (!w->dfb) {
+        /* Reference integral backend when DF is disabled. */
+        double *jk = gdft_take((size_t)(3 * nn) * sizeof(double));
+        double *dm = gdft_take((size_t)(2 * nn) * sizeof(double));
+        double *tmp = gdft_take((size_t)(o * n) * sizeof(double));
+        if (!jk || !dm || !tmp) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        bl->dgemm(_ROW, _NT, _TR, o, n, v, 1.0, y, v, ctx->op.virt, v, 0.0, tmp, n);
+        bl->dgemm(_ROW, _NT, _NT, n, n, o, 2.0, ctx->op.occ, o, tmp, n, 0.0, dm, n);
+        bl->dgemm(_ROW, _NT, _TR, o, n, v, 1.0, x, v, ctx->op.virt, v, 0.0, tmp, n);
+        bl->dgemm(_ROW, _TR, _TR, n, n, o, 2.0, tmp, n, ctx->op.occ, o, 1.0, dm, n);
+        for (int64_t i = 0; i < n; i++)
+            for (int64_t j = 0; j < n; j++)
+                dm[nn + i * n + j] = dm[j * n + i];
+        ctx->sjob.ref->resp(w->ref, d_sym, dm, dm + nn, 1, with_k, jk);
+        for (int64_t e = 0; e < nn; e++)
+            g_ao[e] = jk[e] - (with_k ? 0.5 * ctx->op.hyb * jk[nn + e] : 0.0);
+    } else {
+        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, d_sym, 1, NULL, g_ao, ctx->nth);
+        if (w->solv && gdft_solv_resp(w->solv, &ctx->m, 1, d_sym, g_ao, 0) != 0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        if (with_k) {
+            double *rx = gdft_take((size_t)(2 * n * o) * sizeof(double));
+            double *kx = gdft_take((size_t)(2 * nn) * sizeof(double));
+            if (!rx || !kx) {
+                gdft_arena_free(mk);
+                return -1;
+            }
+            /* R_Y = C_v Y^T (n, o) and R_X = C_v X^T (n, o). */
+            bl->dgemm(_ROW, _NT, _TR, n, o, v, 1.0, ctx->op.virt, v, y, v, 0.0, rx, o);
+            bl->dgemm(_ROW, _NT, _TR, n, o, v, 1.0, ctx->op.virt, v, x, v, 0.0, rx + n * o, o);
+            if (ctx->op.hyb != 0.0) {
+                if (gdft_df_tk(bl, w->dfb, w->df.nfit, n, ctx->op.occ, o, rx, 2, _NLR_TK_BLK, kx, ctx->nth) != 0) {
+                    gdft_arena_free(mk);
+                    return -1;
+                }
+                const double cx = ctx->op.hyb;
+                for (int64_t i = 0; i < n; i++)
+                    for (int64_t j = 0; j < n; j++)
+                        g_ao[i * n + j] -= cx * (kx[i * n + j] + kx[nn + j * n + i]);
+            }
+            if (ctx->op.hyb_lr != 0.0 && w->df_lr.store != NULL) {
+                if (gdft_df_tk(bl, w->df_lr.store, w->df_lr.nfit, n, ctx->op.occ, o, rx, 2, _NLR_TK_BLK, kx, ctx->nth)
+                    != 0) {
+                    gdft_arena_free(mk);
+                    return -1;
+                }
+                const double cxlr = ctx->op.hyb_lr;
+                for (int64_t i = 0; i < n; i++)
+                    for (int64_t j = 0; j < n; j++)
+                        g_ao[i * n + j] -= cxlr * (kx[i * n + j] + kx[nn + j * n + i]);
+            }
+        }
+    }
+    if (with_xc) {
+        double *xc_ao = gdft_take((size_t)nn * sizeof(double));
+        if (!xc_ao
+            || gdft_xc_resp_ao(&ctx->m.xc_basis, &ctx->grid.xc_grid, bl, ctx->sjob.func->level, 1, 1, d_sym,
+                   ctx->op.map[0], ctx->nth, _NLR_XC_BLK, xc_ao)
+                != 0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        /* D_sym is spin-summed (4x op->sym in resp.c), so 0.5 * xc_ao gives exact Vxc^(1)[D_sym]. */
+        for (int64_t e = 0; e < nn; e++)
+            g_ao[e] += 0.5 * xc_ao[e];
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* Build AO Fock response G[D_sym] for a general symmetric AO density D = 2 (C_o P_oo C_o^T + C_v P_vv C_v^T + ...). */
+static int nlr_fock_sym_ao(nlr_ctx *ctx, const double *d_sym, const double *p_oo, const double *p_vv,
+    const double *u_ov, double *g_ao) {
+    GDFT_SPAN_FN("excited");
+    const gdft_blas *bl = ctx->sjob.bl;
+    const gdft_wfn *w = &ctx->w;
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v, nn = n * n;
+    const int with_k = nlr_has_ex(ctx);
+    const int with_xc = ctx->sjob.func->is_dft;
+    const gdft_mark mk = gdft_arena_mark();
+    memset(g_ao, 0, (size_t)nn * sizeof(double));
+
+    if (!w->dfb) {
+        double *jk = gdft_take((size_t)(3 * nn) * sizeof(double));
+        if (!jk) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        ctx->sjob.ref->resp(w->ref, d_sym, d_sym, d_sym, 1, with_k, jk);
+        for (int64_t e = 0; e < nn; e++)
+            g_ao[e] = jk[e] - (with_k ? 0.5 * ctx->op.hyb * jk[nn + e] : 0.0);
+    } else {
+        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, d_sym, 1, NULL, g_ao, ctx->nth);
+        if (w->solv && gdft_solv_resp(w->solv, &ctx->m, 1, d_sym, g_ao, 0) != 0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        if (with_k) {
+            const int64_t kmax = o > v ? o : v;
+            double *rmat = gdft_take((size_t)(n * kmax) * sizeof(double));
+            double *ktmp = gdft_take((size_t)nn * sizeof(double));
+            if (!rmat || !ktmp) {
+                gdft_arena_free(mk);
+                return -1;
+            }
+            const int nfac = (ctx->op.hyb_lr != 0.0 && w->df_lr.store != NULL) ? 2 : 1;
+            for (int fi = 0; fi < nfac; fi++) {
+                const double *facs = fi == 0 ? w->dfb : w->df_lr.store;
+                const int64_t nfit = fi == 0 ? w->df.nfit : w->df_lr.nfit;
+                const double cx = fi == 0 ? ctx->op.hyb : ctx->op.hyb_lr;
+                if (cx == 0.0 || !facs)
+                    continue;
+                if (p_oo) {
+                    bl->dgemm(_ROW, _NT, _TR, n, o, o, 1.0, ctx->op.occ, o, p_oo, o, 0.0, rmat, o);
+                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.occ, o, rmat, 1, _NLR_TK_BLK, ktmp, ctx->nth) != 0) {
+                        gdft_arena_free(mk);
+                        return -1;
+                    }
+                    for (int64_t e = 0; e < nn; e++)
+                        g_ao[e] -= cx * ktmp[e];
+                }
+                if (p_vv) {
+                    bl->dgemm(_ROW, _NT, _TR, n, v, v, 1.0, ctx->op.virt, v, p_vv, v, 0.0, rmat, v);
+                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.virt, v, rmat, 1, _NLR_TK_BLK, ktmp, ctx->nth) != 0) {
+                        gdft_arena_free(mk);
+                        return -1;
+                    }
+                    for (int64_t e = 0; e < nn; e++)
+                        g_ao[e] -= cx * ktmp[e];
+                }
+                if (u_ov) {
+                    bl->dgemm(_ROW, _NT, _TR, n, o, v, 1.0, ctx->op.virt, v, u_ov, v, 0.0, rmat, o);
+                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.occ, o, rmat, 1, _NLR_TK_BLK, ktmp, ctx->nth) != 0) {
+                        gdft_arena_free(mk);
+                        return -1;
+                    }
+                    for (int64_t i = 0; i < n; i++)
+                        for (int64_t j = 0; j < n; j++)
+                            g_ao[i * n + j] -= cx * (ktmp[i * n + j] + ktmp[j * n + i]);
+                }
+            }
+        }
+    }
+    if (with_xc) {
+        double *xc_ao = gdft_take((size_t)nn * sizeof(double));
+        if (!xc_ao
+            || gdft_xc_resp_ao(&ctx->m.xc_basis, &ctx->grid.xc_grid, bl, ctx->sjob.func->level, 1, 1, d_sym,
+                   ctx->op.map[0], ctx->nth, _NLR_XC_BLK, xc_ao)
+                != 0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        for (int64_t e = 0; e < nn; e++)
+            g_ao[e] += 0.5 * xc_ao[e];
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* Evaluate grid fields (nc, np) for a spin-summed symmetric AO density matrix d_sym (n, n). */
+static int nlr_xc_grid_dens(const nlr_ctx *ctx, const double *d_sym, double *fields) {
+    return gdft_xc_dens(&ctx->m.xc_basis, &ctx->grid.xc_grid, ctx->sjob.bl, 1, ctx->sjob.func->level, d_sym, ctx->nth,
+        fields);
+}
+
+/* Evaluate 2nd-order XC potential fields pot (nc, np) = d/dh [f_xc(rho + h*fa) * fb]|_{h=0} for closed-shell spin-summed fa, fb. */
+static int nlr_xc3_fields(nlr_ctx *ctx, const double *fa, const double *fb, double *pot) {
+    const td_op *op = &ctx->op;
+    const int64_t np = op->np, nc = op->nc;
+    const int is_mgga = nc == 5 && op->tau != NULL;
+    const double step = ctx->cfg.xc_fd_step;
+    const gdft_mark mk = gdft_arena_mark();
+    const int64_t nbuf = (is_mgga ? 28 : 24) * np;
+    double *buf = gdft_take((size_t)nbuf * sizeof(double));
+    if (!buf) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    double *rho = buf;
+    double *ground = rho + 2 * np;
+    double *in_rho = ground + 6 * np;
+    double *in_grad = in_rho + 2 * np;
+    double *vpot = in_grad + 6 * np;
+    double *vec = vpot + 2 * np;
+    double *tau = is_mgga ? vec + 6 * np : NULL;
+    double *in_tau = is_mgga ? tau + 2 * np : NULL;
+
+    /* Per-spin perturbations are 0.5 of total spin-summed grid fields. */
+    for (int s = 0; s < 2; s++) {
+        for (int64_t p = 0; p < np; p++) {
+            in_rho[s * np + p] = 0.5 * fb[p];
+            if (is_mgga)
+                in_tau[s * np + p] = 0.5 * fb[4 * np + p];
+        }
+        for (int x = 0; x < 3; x++)
+            for (int64_t p = 0; p < np; p++)
+                in_grad[(s * 3 + x) * np + p] = nc > 1 ? 0.5 * fb[(1 + x) * np + p] : 0.0;
+    }
+    memset(pot, 0, (size_t)(5 * np) * sizeof(double));
+    td_kern kern = { 0 };
+    int status = 0;
+    for (int dir = -1; dir <= 1 && !status; dir += 2) {
+        const double h = (double)dir * step;
+#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
+        for (int64_t p = 0; p < np; p++) {
+            const double dra = 0.5 * fa[p];
+            for (int s = 0; s < 2; s++) {
+                const double mv = op->rho[s * np + p] + h * dra;
+                rho[s * np + p] = mv > 0.0 ? mv : 0.0;
+                if (is_mgga) {
+                    const double mt = op->tau[s * np + p] + h * 0.5 * fa[4 * np + p];
+                    tau[s * np + p] = mt > 0.0 ? mt : 0.0;
+                }
+            }
+            for (int x = 0; x < 3; x++) {
+                const double dg = nc > 1 ? 0.5 * fa[(1 + x) * np + p] : 0.0;
+                ground[x * np + p] = op->ground[x * np + p] + h * dg;
+                ground[(3 + x) * np + p] = op->ground[(3 + x) * np + p] + h * dg;
+            }
+        }
+        status = td_kern_make_mgga(&ctx->sjob.func->fxc, np, rho, ground, tau, ctx->nth, &kern);
+        if (status)
+            break;
+        const double wt = (double)dir * 0.5 / (2.0 * step);
+        if (nc > 1) {
+            gdft_xc_rvec(kern.h0, kern.rr, kern.rs, kern.ss, ground, 2, 1, np, 1.0, in_rho, in_grad, ctx->nth, vpot,
+                vec);
+#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
+            for (int64_t p = 0; p < np; p++) {
+                pot[p] += wt * (vpot[p] + vpot[np + p]);
+                for (int x = 0; x < 3; x++)
+                    pot[(1 + x) * np + p] += wt * (vec[x * np + p] + vec[(3 + x) * np + p]);
+            }
+        } else {
+#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
+            for (int64_t p = 0; p < np; p++) {
+                const double v0 = (kern.rr[p] + kern.rr[np + p]) * in_rho[p]
+                    + (kern.rr[np + p] + kern.rr[2 * np + p]) * in_rho[np + p];
+                pot[p] += wt * v0;
+            }
+        }
+    }
+    td_kern_free(&kern);
+    gdft_arena_free(mk);
+    return status ? -1 : 0;
+}
+
+/* Contract potential fields pot (nc, np) with total density fields fc (nc, np) over grid weights. */
+static double nlr_xc_dot(const nlr_ctx *ctx, const double *pot, const double *fc) {
+    const int64_t np = ctx->op.np, nc = ctx->op.nc;
+    const double *wts = ctx->grid.xc_grid.wts;
+    double sum = 0.0;
+#pragma omp parallel for num_threads(ctx->nth) reduction(+ : sum) schedule(static) if (ctx->nth > 1)
+    for (int64_t p = 0; p < np; p++) {
+        double acc = pot[p] * fc[p];
+        for (int64_t c = 1; c < nc; c++)
+            acc += pot[c * np + p] * fc[c * np + p];
+        sum += wts[p] * acc;
+    }
+    return sum;
+}
+
+/* Evaluate 4th XC derivative E_xc^(4)[fa, fb, fc, fd] via mixed 2nd central difference of f_xc[rho + h_a fa + h_b fb] * fc contracted with fd. */
+static int nlr_xc4_val(nlr_ctx *ctx, const double *fa, const double *fb, const double *fc, const double *fd,
+    double *out) {
+    const td_op *op = &ctx->op;
+    const int64_t np = op->np, nc = op->nc;
+    const int is_mgga = nc == 5 && op->tau != NULL;
+    const double step = ctx->cfg.xc_fd_step;
+    const gdft_mark mk = gdft_arena_mark();
+    const int64_t nbuf = (is_mgga ? 28 : 24) * np;
+    double *buf = gdft_take((size_t)nbuf * sizeof(double));
+    double *pot = gdft_take_zeros((size_t)(5 * np) * sizeof(double));
+    if (!buf || !pot) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    double *rho = buf;
+    double *ground = rho + 2 * np;
+    double *in_rho = ground + 6 * np;
+    double *in_grad = in_rho + 2 * np;
+    double *vpot = in_grad + 6 * np;
+    double *vec = vpot + 2 * np;
+    double *tau = is_mgga ? vec + 6 * np : NULL;
+    for (int s = 0; s < 2; s++) {
+        for (int64_t p = 0; p < np; p++)
+            in_rho[s * np + p] = 0.5 * fc[p];
+        for (int x = 0; x < 3; x++)
+            for (int64_t p = 0; p < np; p++)
+                in_grad[(s * 3 + x) * np + p] = nc > 1 ? 0.5 * fc[(1 + x) * np + p] : 0.0;
+    }
+    td_kern kern = { 0 };
+    int status = 0;
+    for (int sa = -1; sa <= 1 && !status; sa += 2) {
+        for (int sb = -1; sb <= 1 && !status; sb += 2) {
+            const double ha = (double)sa * step;
+            const double hb = (double)sb * step;
+#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
+            for (int64_t p = 0; p < np; p++) {
+                const double dr = 0.5 * (ha * fa[p] + hb * fb[p]);
+                for (int s = 0; s < 2; s++) {
+                    const double mv = op->rho[s * np + p] + dr;
+                    rho[s * np + p] = mv > 0.0 ? mv : 0.0;
+                    if (is_mgga) {
+                        const double mt = op->tau[s * np + p] + 0.5 * (ha * fa[4 * np + p] + hb * fb[4 * np + p]);
+                        tau[s * np + p] = mt > 0.0 ? mt : 0.0;
+                    }
+                }
+                for (int x = 0; x < 3; x++) {
+                    const double dg = nc > 1 ? 0.5 * (ha * fa[(1 + x) * np + p] + hb * fb[(1 + x) * np + p]) : 0.0;
+                    ground[x * np + p] = op->ground[x * np + p] + dg;
+                    ground[(3 + x) * np + p] = op->ground[(3 + x) * np + p] + dg;
+                }
+            }
+            status = td_kern_make_mgga(&ctx->sjob.func->fxc, np, rho, ground, tau, ctx->nth, &kern);
+            if (status)
+                break;
+            const double wt = (double)(sa * sb) * 0.5 / (4.0 * step * step);
+            if (nc > 1) {
+                gdft_xc_rvec(kern.h0, kern.rr, kern.rs, kern.ss, ground, 2, 1, np, 1.0, in_rho, in_grad, ctx->nth, vpot,
+                    vec);
+#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
+                for (int64_t p = 0; p < np; p++) {
+                    pot[p] += wt * (vpot[p] + vpot[np + p]);
+                    for (int x = 0; x < 3; x++)
+                        pot[(1 + x) * np + p] += wt * (vec[x * np + p] + vec[(3 + x) * np + p]);
+                }
+            } else {
+#pragma omp parallel for num_threads(ctx->nth) schedule(static) if (ctx->nth > 1)
+                for (int64_t p = 0; p < np; p++) {
+                    const double v0 = (kern.rr[p] + kern.rr[np + p]) * in_rho[p]
+                        + (kern.rr[np + p] + kern.rr[2 * np + p]) * in_rho[np + p];
+                    pot[p] += wt * v0;
+                }
+            }
+        }
+    }
+    td_kern_free(&kern);
+    if (!status)
+        *out = nlr_xc_dot(ctx, pot, fd);
+    gdft_arena_free(mk);
+    return status ? -1 : 0;
+}
+
+/* Prepare all 3 Cartesian electric-dipole first-order perturbations at frequency omega. */
+static int nlr_prep_dipole_resp(nlr_ctx *ctx, const double *r_ao, const double *r_oo, const double *r_vv,
+    const double *r_ov, double omega, int need_fov, nlr_pert p[3], double alpha_out[9]) {
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v, ov = ctx->ov, nn = n * n;
+    const int is_dft = ctx->sjob.func->is_dft;
+    const gdft_mark tmk = gdft_arena_mark();
+    double *u_p_all = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *u_m_all = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *g_ao = gdft_take((size_t)nn * sizeof(double));
+    if (!u_p_all || !u_m_all || !g_ao) {
+        gdft_arena_free(tmk);
+        return -1;
+    }
+    if (nlr_solve_tdcphf(ctx, 3, r_ov, omega, 0, u_p_all, u_m_all) != 0) {
+        gdft_arena_free(tmk);
+        return -1;
+    }
+    if (alpha_out) {
+        for (int a = 0; a < 3; a++) {
+            for (int b = 0; b < 3; b++) {
+                double dot = 0.0;
+                const double *ra = r_ov + a * ov;
+                const double *ub = u_p_all + b * ov;
+                for (int64_t k = 0; k < ov; k++)
+                    dot += ra[k] * ub[k];
+                alpha_out[3 * a + b] = -4.0 * dot;
+            }
+        }
+    }
+    for (int a = 0; a < 3; a++) {
+        const double *up = u_p_all + a * ov;
+        const double *um = u_m_all + a * ov;
+        memcpy(p[a].u_p, up, (size_t)ov * sizeof(double));
+        memcpy(p[a].u_m, um, (size_t)ov * sizeof(double));
+        for (int64_t k = 0; k < ov; k++) {
+            p[a].x[k] = up[k] + um[k];
+            p[a].y[k] = up[k] - um[k];
+        }
+        if (nlr_dens_sym_ov(ctx, p[a].u_p, p[a].d_sym) != 0) {
+            gdft_arena_free(tmk);
+            return -1;
+        }
+        if (nlr_fock_ov_ao(ctx, p[a].x, p[a].y, p[a].d_sym, g_ao) != 0) {
+            gdft_arena_free(tmk);
+            return -1;
+        }
+        if (nlr_ao_to_mo(ctx, g_ao, 0, p[a].f_oo, p[a].f_vv, need_fov ? p[a].f_ov : NULL) != 0) {
+            gdft_arena_free(tmk);
+            return -1;
+        }
+        for (int64_t k = 0; k < o * o; k++)
+            p[a].f_oo[k] += r_oo[a * o * o + k];
+        for (int64_t k = 0; k < v * v; k++)
+            p[a].f_vv[k] += r_vv[a * v * v + k];
+        if (need_fov && p[a].f_ov) {
+            for (int64_t k = 0; k < ov; k++)
+                p[a].f_ov[k] += r_ov[a * ov + k];
+        }
+        if (is_dft && p[a].rho) {
+            if (nlr_xc_grid_dens(ctx, p[a].d_sym, p[a].rho) != 0) {
+                gdft_arena_free(tmk);
+                return -1;
+            }
+        }
+    }
+    (void)r_ao;
+    gdft_arena_free(tmk);
+    return 0;
+}
+
+static int nlr_alloc_pert(const nlr_ctx *ctx, int need_fov, nlr_pert p[3]) {
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v, ov = ctx->ov, nn = n * n;
+    const int is_dft = ctx->sjob.func->is_dft;
+    for (int a = 0; a < 3; a++) {
+        memset(&p[a], 0, sizeof(p[a]));
+        p[a].x = gdft_take((size_t)ov * sizeof(double));
+        p[a].y = gdft_take((size_t)ov * sizeof(double));
+        p[a].u_p = gdft_take((size_t)ov * sizeof(double));
+        p[a].u_m = gdft_take((size_t)ov * sizeof(double));
+        p[a].f_oo = gdft_take((size_t)(o * o) * sizeof(double));
+        p[a].f_vv = gdft_take((size_t)(v * v) * sizeof(double));
+        p[a].f_ov = need_fov ? gdft_take((size_t)ov * sizeof(double)) : NULL;
+        p[a].d_sym = gdft_take((size_t)nn * sizeof(double));
+        p[a].rho = is_dft ? gdft_take_zeros((size_t)(5 * ctx->op.np) * sizeof(double)) : NULL;
+        if (!p[a].x || !p[a].y || !p[a].u_p || !p[a].u_m || !p[a].f_oo || !p[a].f_vv || !p[a].d_sym
+            || (need_fov && !p[a].f_ov) || (is_dft && !p[a].rho))
+            return -1;
+    }
+    return 0;
+}
+
+/* Single trace term: Tr(X_p^T F_q_oo Y_r) - Tr(Y_p F_q_vv X_r^T). */
+static double nlr_beta_trace(const nlr_ctx *ctx, const double *xp, const double *yp, const double *fq_oo, int trans_q,
+    const double *fq_vv, const double *xr, const double *yr) {
+    const gdft_blas *bl = ctx->sjob.bl;
+    const int64_t o = ctx->o, v = ctx->v, ov = ctx->ov;
+    const gdft_mark mk = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)ov * sizeof(double));
+    if (!tmp) {
+        gdft_arena_free(mk);
+        return 0.0;
+    }
+    const int tq = trans_q ? _TR : _NT;
+    /* tmp = F_q_oo * Y_r (o, v) */
+    bl->dgemm(_ROW, tq, _NT, o, v, o, 1.0, fq_oo, o, yr, v, 0.0, tmp, v);
+    double t1 = 0.0;
+    for (int64_t k = 0; k < ov; k++)
+        t1 += xp[k] * tmp[k];
+    /* tmp = X_r * F_q_vv^T if !trans_q else X_r * F_q_vv (note Tr(Y_p F_q_vv X_r^T) = sum_{i,a,b} Y_p[i,a] F_q_vv[a,b] X_r[i,b]). */
+    bl->dgemm(_ROW, _NT, trans_q ? _NT : _TR, o, v, v, 1.0, xr, v, fq_vv, v, 0.0, tmp, v);
+    double t2 = 0.0;
+    for (int64_t k = 0; k < ov; k++)
+        t2 += yp[k] * tmp[k];
+    gdft_arena_free(mk);
+    return t1 - t2;
+}
+
+/* Evaluate Wigner 2n+1 trace sum over all 6 permutations of (A, B, C) where A is negated in frequency (X<->Y, F^T). */
+static double nlr_beta_2n1_elem(const nlr_ctx *ctx, const nlr_pert *pa, int neg_a, const nlr_pert *pb,
+    const nlr_pert *pc) {
+    const double *xs[3] = { neg_a ? pa->y : pa->x, pb->x, pc->x };
+    const double *ys[3] = { neg_a ? pa->x : pa->y, pb->y, pc->y };
+    const double *foo[3] = { pa->f_oo, pb->f_oo, pc->f_oo };
+    const double *fvv[3] = { pa->f_vv, pb->f_vv, pc->f_vv };
+    const int tr[3] = { neg_a ? 1 : 0, 0, 0 };
+    static const int PERMS[6][3] = {
+        { 0, 1, 2 }, { 0, 2, 1 }, { 1, 0, 2 }, { 1, 2, 0 }, { 2, 0, 1 }, { 2, 1, 0 }
+    };
+    double acc = 0.0;
+    for (int m = 0; m < 6; m++) {
+        const int i = PERMS[m][0], j = PERMS[m][1], k = PERMS[m][2];
+        acc += nlr_beta_trace(ctx, xs[i], ys[i], foo[j], tr[j], fvv[j], xs[k], ys[k]);
+    }
+    return 2.0 * acc;
+}
+
+static void nlr_beta_summary(const double beta[27], double beta_vec[3], double *beta_tot) {
+    double n2 = 0.0;
+    for (int i = 0; i < 3; i++) {
+        double s = 0.0;
+        for (int j = 0; j < 3; j++)
+            s += beta[9 * i + 3 * j + j] + beta[9 * j + 3 * i + j] + beta[9 * j + 3 * j + i];
+        beta_vec[i] = s / 3.0;
+        n2 += beta_vec[i] * beta_vec[i];
+    }
+    *beta_tot = sqrt(n2);
+}
+
+int gdft_nlr_beta(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega1, double omega2, gdft_nlr_beta_res *out) {
+    GDFT_SPAN_FN("excited");
+    if (!job || !out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    out->omega1 = omega1;
+    out->omega2 = omega2;
+
+    nlr_ctx ctx;
+    if (nlr_ctx_init(&ctx, job, cfg) != 0)
+        return -1;
+    if (!ctx.sjob.ci->r) {
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+
+    const gdft_mark mk = gdft_arena_mark();
+    double orig[3];
+    nlr_gauge_origin(&ctx, orig);
+    double *r_ao = nlr_int1e_ao(&ctx, ctx.sjob.ci->r, 3, orig);
+    const int64_t n = ctx.n, o = ctx.o, v = ctx.v, ov = ctx.ov, nn = n * n;
+    double *r_oo = gdft_take((size_t)(3 * o * o) * sizeof(double));
+    double *r_vv = gdft_take((size_t)(3 * v * v) * sizeof(double));
+    double *r_ov = gdft_take((size_t)(3 * ov) * sizeof(double));
+    if (!r_ao || !r_oo || !r_vv || !r_ov) {
+        gdft_arena_free(mk);
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+    for (int a = 0; a < 3; a++) {
+        if (nlr_ao_to_mo(&ctx, r_ao + a * nn, 0, r_oo + a * o * o, r_vv + a * v * v, r_ov + a * ov) != 0) {
+            gdft_arena_free(mk);
+            nlr_ctx_free(&ctx);
+            return -1;
+        }
+    }
+
+    const double w1 = fabs(omega1), w2 = fabs(omega2), ws = fabs(omega1 + omega2);
+    nlr_pert p_w1[3], p_w2[3], p_ws[3];
+    const int same_21 = fabs(w2 - w1) < _NLR_FREQ_EQ;
+    const int same_s1 = fabs(ws - w1) < _NLR_FREQ_EQ;
+    const int same_s2 = fabs(ws - w2) < _NLR_FREQ_EQ;
+
+    int rc = nlr_alloc_pert(&ctx, 0, p_w1);
+    if (!rc)
+        rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, w1, 0, p_w1, out->alpha_w1);
+    if (!rc) {
+        if (same_21) {
+            memcpy(out->alpha_w2, out->alpha_w1, 9 * sizeof(double));
+        } else {
+            rc = nlr_alloc_pert(&ctx, 0, p_w2);
+            if (!rc)
+                rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, w2, 0, p_w2, out->alpha_w2);
+        }
+    }
+    if (!rc) {
+        if (same_s1) {
+            memcpy(out->alpha_ws, out->alpha_w1, 9 * sizeof(double));
+        } else if (same_s2) {
+            memcpy(out->alpha_ws, out->alpha_w2, 9 * sizeof(double));
+        } else {
+            rc = nlr_alloc_pert(&ctx, 0, p_ws);
+            if (!rc)
+                rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, ws, 0, p_ws, out->alpha_ws);
+        }
+    }
+
+    const nlr_pert *pa = same_s1 ? p_w1 : (same_s2 ? p_w2 : p_ws);
+    const nlr_pert *pb = p_w1;
+    const nlr_pert *pc = same_21 ? p_w1 : p_w2;
+
+    if (!rc) {
+        const int is_dft = ctx.sjob.func->is_dft;
+        double *xc_pot = is_dft ? gdft_take_zeros((size_t)(5 * ctx.op.np) * sizeof(double)) : NULL;
+        if (is_dft && !xc_pot)
+            rc = -1;
+        for (int a = 0; a < 3 && !rc; a++) {
+            for (int b = 0; b < 3 && !rc; b++) {
+                if (is_dft)
+                    rc = nlr_xc3_fields(&ctx, pa[a].rho, pb[b].rho, xc_pot);
+                for (int c = 0; c < 3 && !rc; c++) {
+                    double val = nlr_beta_2n1_elem(&ctx, &pa[a], 1, &pb[b], &pc[c]);
+                    if (is_dft)
+                        val -= nlr_xc_dot(&ctx, xc_pot, pc[c].rho);
+                    out->beta[9 * a + 3 * b + c] = val;
+                }
+            }
+        }
+        if (!rc)
+            nlr_beta_summary(out->beta, out->beta_vec, &out->beta_tot);
+    }
+
+    gdft_arena_free(mk);
+    nlr_ctx_free(&ctx);
+    return rc;
+}
+
+int gdft_nlr_gamma(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_gamma_res *out) {
+    GDFT_SPAN_FN("excited");
+    if (!job || !out)
+        return -1;
+    memset(out, 0, sizeof(*out));
+
+    nlr_ctx ctx;
+    if (nlr_ctx_init(&ctx, job, cfg) != 0)
+        return -1;
+    if (!ctx.sjob.ci->r) {
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+
+    const gdft_mark mk = gdft_arena_mark();
+    double orig[3];
+    nlr_gauge_origin(&ctx, orig);
+    double *r_ao = nlr_int1e_ao(&ctx, ctx.sjob.ci->r, 3, orig);
+    const int64_t n = ctx.n, o = ctx.o, v = ctx.v, ov = ctx.ov, nn = n * n;
+    const int is_dft = ctx.sjob.func->is_dft;
+    double *r_oo = gdft_take((size_t)(3 * o * o) * sizeof(double));
+    double *r_vv = gdft_take((size_t)(3 * v * v) * sizeof(double));
+    double *r_ov = gdft_take((size_t)(3 * ov) * sizeof(double));
+    if (!r_ao || !r_oo || !r_vv || !r_ov) {
+        gdft_arena_free(mk);
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+    for (int a = 0; a < 3; a++) {
+        if (nlr_ao_to_mo(&ctx, r_ao + a * nn, 0, r_oo + a * o * o, r_vv + a * v * v, r_ov + a * ov) != 0) {
+            gdft_arena_free(mk);
+            nlr_ctx_free(&ctx);
+            return -1;
+        }
+    }
+
+    nlr_pert p1[3];
+    int rc = nlr_alloc_pert(&ctx, 1, p1);
+    if (!rc)
+        rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, 0.0, 1, p1, out->alpha);
+
+    /* Static beta(0; 0, 0) and 2nd-order XC potentials for the 6 unique pairs (a <= b). */
+    static const int PAIR_A[6] = { 0, 0, 0, 1, 1, 2 };
+    static const int PAIR_B[6] = { 0, 1, 2, 1, 2, 2 };
+    static const int PAIR_IDX[3][3] = { { 0, 1, 2 }, { 1, 3, 4 }, { 2, 4, 5 } };
+
+    double *p2_oo = gdft_take((size_t)(6 * o * o) * sizeof(double));
+    double *p2_vv = gdft_take((size_t)(6 * v * v) * sizeof(double));
+    double *rhs2 = gdft_take((size_t)(6 * ov) * sizeof(double));
+    double *u2 = gdft_take((size_t)(6 * ov) * sizeof(double));
+    double *u2_m = gdft_take((size_t)(6 * ov) * sizeof(double));
+    double *f2_oo = gdft_take((size_t)(6 * o * o) * sizeof(double));
+    double *f2_vv = gdft_take((size_t)(6 * v * v) * sizeof(double));
+    double *xc2_ao = is_dft ? gdft_take((size_t)(6 * nn) * sizeof(double)) : NULL;
+    double *rho2 = is_dft ? gdft_take_zeros((size_t)(6 * 5 * ctx.op.np) * sizeof(double)) : NULL;
+    double *d_tmp = gdft_take((size_t)nn * sizeof(double));
+    double *g_tmp = gdft_take((size_t)nn * sizeof(double));
+    double *mo_tmp = gdft_take((size_t)(n * (o > v ? o : v)) * sizeof(double));
+    double *xc_pot = is_dft ? gdft_take((size_t)(ctx.op.nc * ctx.op.np) * sizeof(double)) : NULL;
+    if (!p2_oo || !p2_vv || !rhs2 || !u2 || !u2_m || !f2_oo || !f2_vv || !d_tmp || !g_tmp || !mo_tmp
+        || (is_dft && (!xc2_ao || !rho2 || !xc_pot))) {
+        gdft_arena_free(mk);
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+
+    const gdft_blas *bl = ctx.sjob.bl;
+    for (int pi = 0; pi < 6 && !rc; pi++) {
+        const int a = PAIR_A[pi], b = PAIR_B[pi];
+        double *poo = p2_oo + pi * o * o;
+        double *pvv = p2_vv + pi * v * v;
+        /* P^(ab)_oo = -(U^a U^b^T + U^b U^a^T), P^(ab)_vv = +(U^a^T U^b + U^b^T U^a). */
+        bl->dgemm(_ROW, _NT, _TR, o, o, v, -1.0, p1[a].u_p, v, p1[b].u_p, v, 0.0, poo, o);
+        bl->dgemm(_ROW, _NT, _TR, o, o, v, -1.0, p1[b].u_p, v, p1[a].u_p, v, 1.0, poo, o);
+        bl->dgemm(_ROW, _TR, _NT, v, v, o, 1.0, p1[a].u_p, v, p1[b].u_p, v, 0.0, pvv, v);
+        bl->dgemm(_ROW, _TR, _NT, v, v, o, 1.0, p1[b].u_p, v, p1[a].u_p, v, 1.0, pvv, v);
+
+        /* D^(ab)_indep = 2 (C_o P^(ab)_oo C_o^T + C_v P^(ab)_vv C_v^T). */
+        bl->dgemm(_ROW, _NT, _NT, n, o, o, 2.0, ctx.op.occ, o, poo, o, 0.0, mo_tmp, o);
+        bl->dgemm(_ROW, _NT, _TR, n, n, o, 1.0, mo_tmp, o, ctx.op.occ, o, 0.0, d_tmp, n);
+        bl->dgemm(_ROW, _NT, _NT, n, v, v, 2.0, ctx.op.virt, v, pvv, v, 0.0, mo_tmp, v);
+        bl->dgemm(_ROW, _NT, _TR, n, n, v, 1.0, mo_tmp, v, ctx.op.virt, v, 1.0, d_tmp, n);
+
+        rc = nlr_fock_sym_ao(&ctx, d_tmp, poo, pvv, NULL, g_tmp);
+        if (!rc && is_dft) {
+            rc = nlr_xc3_fields(&ctx, p1[a].rho, p1[b].rho, xc_pot);
+            if (!rc) {
+                /* Populate static beta_{abc} using the already-computed xc_pot[a, b]. */
+                for (int c = 0; c < 3; c++) {
+                    double bval = nlr_beta_2n1_elem(&ctx, &p1[a], 0, &p1[b], &p1[c]) - nlr_xc_dot(&ctx, xc_pot, p1[c].rho);
+                    out->beta[9 * a + 3 * b + c] = bval;
+                    out->beta[9 * b + 3 * a + c] = bval;
+                }
+                /* Integrate 2nd-order XC AO potential Vxc^(2)[D^a, D^b]. */
+                rc = gdft_xc_integrate(&ctx.m.xc_basis, &ctx.grid.xc_grid, bl, 1, ctx.sjob.func->level, xc_pot, ctx.nth,
+                    xc2_ao + pi * nn);
+                if (!rc) {
+                    for (int64_t e = 0; e < nn; e++)
+                        g_tmp[e] += xc2_ao[pi * nn + e];
+                }
+            }
+        } else if (!rc) {
+            for (int c = 0; c < 3; c++) {
+                const double bval = nlr_beta_2n1_elem(&ctx, &p1[a], 0, &p1[b], &p1[c]);
+                out->beta[9 * a + 3 * b + c] = bval;
+                out->beta[9 * b + 3 * a + c] = bval;
+            }
+        }
+        if (!rc) {
+            double *rh = rhs2 + pi * ov;
+            rc = nlr_ao_to_mo(&ctx, g_tmp, 0, NULL, NULL, rh);
+            if (!rc) {
+                /* RHS^(ab) += U^b F^a_vv - F^a_oo U^b + U^a F^b_vv - F^b_oo U^a. */
+                bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, p1[b].u_p, v, p1[a].f_vv, v, 1.0, rh, v);
+                bl->dgemm(_ROW, _NT, _NT, o, v, o, -1.0, p1[a].f_oo, o, p1[b].u_p, v, 1.0, rh, v);
+                bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, p1[a].u_p, v, p1[b].f_vv, v, 1.0, rh, v);
+                bl->dgemm(_ROW, _NT, _NT, o, v, o, -1.0, p1[b].f_oo, o, p1[a].u_p, v, 1.0, rh, v);
+            }
+        }
+    }
+
+    /* Solve 2nd-order CPHF: (A + B) U^(ab) = -RHS^(ab) in one batched Krylov call. */
+    if (!rc)
+        rc = nlr_solve_tdcphf(&ctx, 6, rhs2, 0.0, 0, u2, u2_m);
+
+    /* Build full 2nd-order Fock blocks F^(ab)_oo, F^(ab)_vv and 2nd-order grid density rho^(ab). */
+    for (int pi = 0; pi < 6 && !rc; pi++) {
+        const double *poo = p2_oo + pi * o * o;
+        const double *pvv = p2_vv + pi * v * v;
+        const double *uab = u2 + pi * ov;
+        rc = nlr_dens_sym_ov(&ctx, uab, d_tmp);
+        if (!rc) {
+            bl->dgemm(_ROW, _NT, _NT, n, o, o, 2.0, ctx.op.occ, o, poo, o, 0.0, mo_tmp, o);
+            bl->dgemm(_ROW, _NT, _TR, n, n, o, 1.0, mo_tmp, o, ctx.op.occ, o, 1.0, d_tmp, n);
+            bl->dgemm(_ROW, _NT, _NT, n, v, v, 2.0, ctx.op.virt, v, pvv, v, 0.0, mo_tmp, v);
+            bl->dgemm(_ROW, _NT, _TR, n, n, v, 1.0, mo_tmp, v, ctx.op.virt, v, 1.0, d_tmp, n);
+            rc = nlr_fock_sym_ao(&ctx, d_tmp, poo, pvv, uab, g_tmp);
+        }
+        if (!rc && is_dft) {
+            for (int64_t e = 0; e < nn; e++)
+                g_tmp[e] += xc2_ao[pi * nn + e];
+            rc = nlr_xc_grid_dens(&ctx, d_tmp, rho2 + pi * 5 * ctx.op.np);
+        }
+        if (!rc)
+            rc = nlr_ao_to_mo(&ctx, g_tmp, 0, f2_oo + pi * o * o, f2_vv + pi * v * v, NULL);
+    }
+
+    /* Assemble gamma_{abcd}(0; 0, 0, 0) via exact 2n+1 rule. */
+    if (!rc) {
+        double *m_ai = gdft_take((size_t)ov * sizeof(double));
+        double *tmp_ov = gdft_take((size_t)ov * sizeof(double));
+        if (!m_ai || !tmp_ov)
+            rc = -1;
+        /* Cache DFT E_xc^(3)[D^a, D^b, D^(cd)] and E_xc^(4)[D^a, D^b, D^c, D^d] for all unique index tuples. */
+        double xc3_12[6][6];
+        double xc4_tbl[6][6];
+        memset(xc3_12, 0, sizeof(xc3_12));
+        memset(xc4_tbl, 0, sizeof(xc4_tbl));
+        if (!rc && is_dft) {
+            for (int pab = 0; pab < 6 && !rc; pab++) {
+                const int a = PAIR_A[pab], b = PAIR_B[pab];
+                rc = nlr_xc3_fields(&ctx, p1[a].rho, p1[b].rho, xc_pot);
+                for (int pcd = 0; pcd < 6 && !rc; pcd++)
+                    xc3_12[pab][pcd] = nlr_xc_dot(&ctx, xc_pot, rho2 + pcd * 5 * ctx.op.np);
+            }
+            for (int pab = 0; pab < 6 && !rc; pab++) {
+                for (int pcd = pab; pcd < 6 && !rc; pcd++) {
+                    double v4 = 0.0;
+                    rc = nlr_xc4_val(&ctx, p1[PAIR_A[pab]].rho, p1[PAIR_B[pab]].rho, p1[PAIR_A[pcd]].rho,
+                        p1[PAIR_B[pcd]].rho, &v4);
+                    xc4_tbl[pab][pcd] = xc4_tbl[pcd][pab] = v4;
+                }
+            }
+        }
+        for (int a = 0; a < 3 && !rc; a++) {
+            for (int b = 0; b < 3 && !rc; b++) {
+                for (int c = 0; c < 3 && !rc; c++) {
+                    for (int d = 0; d < 3 && !rc; d++) {
+                        const int cyc[3][3] = { { b, c, d }, { c, d, b }, { d, b, c } };
+                        double gval = 0.0;
+                        for (int m = 0; m < 3; m++) {
+                            const int x = cyc[m][0], y = cyc[m][1], z = cyc[m][2];
+                            const int pyz = PAIR_IDX[y][z];
+                            const double *uyz = u2 + pyz * ov;
+                            const double *pyz_oo = p2_oo + pyz * o * o;
+                            const double *pyz_vv = p2_vv + pyz * v * v;
+                            const double *fyz_oo = f2_oo + pyz * o * o;
+                            const double *fyz_vv = f2_vv + pyz * v * v;
+
+                            /* +4 (Tr(U^x^T F^a_oo U^(yz)) - Tr(U^x F^a_vv U^(yz)^T)). */
+                            bl->dgemm(_ROW, _NT, _NT, o, v, o, 1.0, p1[a].f_oo, o, uyz, v, 0.0, tmp_ov, v);
+                            double t1 = 0.0;
+                            for (int64_t k = 0; k < ov; k++)
+                                t1 += p1[x].u_p[k] * tmp_ov[k];
+                            bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, uyz, v, p1[a].f_vv, v, 0.0, tmp_ov, v);
+                            double t2 = 0.0;
+                            for (int64_t k = 0; k < ov; k++)
+                                t2 += p1[x].u_p[k] * tmp_ov[k];
+                            gval += 4.0 * (t1 - t2);
+
+                            /* -4 <U^a, ([F^x, P^(yz)] + [F^(yz), P^x])_ai>. */
+                            bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, uyz, v, p1[x].f_vv, v, 0.0, m_ai, v);
+                            bl->dgemm(_ROW, _NT, _NT, o, v, o, -1.0, p1[x].f_oo, o, uyz, v, 1.0, m_ai, v);
+                            bl->dgemm(_ROW, _NT, _NT, o, v, o, 1.0, pyz_oo, o, p1[x].f_ov, v, 1.0, m_ai, v);
+                            bl->dgemm(_ROW, _NT, _NT, o, v, v, -1.0, p1[x].f_ov, v, pyz_vv, v, 1.0, m_ai, v);
+                            bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, p1[x].u_p, v, fyz_vv, v, 1.0, m_ai, v);
+                            bl->dgemm(_ROW, _NT, _NT, o, v, o, -1.0, fyz_oo, o, p1[x].u_p, v, 1.0, m_ai, v);
+                            double t3 = 0.0;
+                            for (int64_t k = 0; k < ov; k++)
+                                t3 += p1[a].u_p[k] * m_ai[k];
+                            gval -= 4.0 * t3;
+
+                            if (is_dft)
+                                gval -= xc3_12[PAIR_IDX[a][x]][pyz];
+                        }
+                        if (is_dft)
+                            gval -= xc4_tbl[PAIR_IDX[a][b]][PAIR_IDX[c][d]];
+                        out->gamma[27 * a + 9 * b + 3 * c + d] = gval;
+                    }
+                }
+            }
+        }
+        if (!rc) {
+            double iso = 0.0;
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    iso += out->gamma[27 * i + 9 * i + 3 * j + j] + out->gamma[27 * i + 9 * j + 3 * i + j]
+                        + out->gamma[27 * i + 9 * j + 3 * j + i];
+            out->gamma_iso = iso / 15.0;
+        }
+    }
+
+    gdft_arena_free(mk);
+    nlr_ctx_free(&ctx);
+    return rc;
+}
+
+int gdft_nlr_ord(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega, gdft_nlr_ord_res *out) {
+    GDFT_SPAN_FN("excited");
+    if (!job || !out || fabs(omega) < _NLR_FREQ_CUT)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    out->omega = omega;
+
+    nlr_ctx ctx;
+    if (nlr_ctx_init(&ctx, job, cfg) != 0)
+        return -1;
+    const gdft_cint *ci = ctx.sjob.ci;
+    if (!ci->r || !ci->ipovlp || !ci->rxp) {
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+
+    const gdft_mark mk = gdft_arena_mark();
+    double orig[3];
+    nlr_gauge_origin(&ctx, orig);
+    const int64_t n = ctx.n, ov = ctx.ov, nn = n * n;
+    double *r_ao = nlr_int1e_ao(&ctx, ci->r, 3, orig);
+    double *ip_ao = nlr_int1e_ao(&ctx, ci->ipovlp, 3, orig);
+    double *rxp_ao = nlr_int1e_ao(&ctx, ci->rxp, 3, orig);
+    double *r_ov = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *nab_ov = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *rxp_ov = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *u_p = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *u_m = gdft_take((size_t)(3 * ov) * sizeof(double));
+    if (!r_ao || !ip_ao || !rxp_ao || !r_ov || !nab_ov || !rxp_ov || !u_p || !u_m) {
+        gdft_arena_free(mk);
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+
+    int rc = 0;
+    for (int a = 0; a < 3 && !rc; a++) {
+        rc = nlr_ao_to_mo(&ctx, r_ao + a * nn, 0, NULL, NULL, r_ov + a * ov);
+        /* <i | nabla | a> is the transpose of <nabla i | a> (ipovlp). */
+        if (!rc)
+            rc = nlr_ao_to_mo(&ctx, ip_ao + a * nn, 1, NULL, NULL, nab_ov + a * ov);
+        if (!rc)
+            rc = nlr_ao_to_mo(&ctx, rxp_ao + a * nn, 0, NULL, NULL, rxp_ov + a * ov);
+    }
+
+    if (!rc) {
+        if (ctx.cfg.gauge == GDFT_NLR_LEN) {
+            rc = nlr_solve_tdcphf(&ctx, 3, r_ov, omega, 0, u_p, u_m);
+            if (!rc) {
+                double a_tr = 0.0;
+                for (int a = 0; a < 3; a++) {
+                    for (int64_t k = 0; k < ov; k++)
+                        a_tr += -4.0 * r_ov[a * ov + k] * u_p[a * ov + k];
+                    for (int b = 0; b < 3; b++) {
+                        double dot = 0.0;
+                        const double *lb = rxp_ov + b * ov;
+                        const double *uma = u_m + a * ov;
+                        for (int64_t k = 0; k < ov; k++)
+                            dot += lb[k] * uma[k];
+                        out->g_prime[3 * a + b] = 2.0 * dot;
+                    }
+                }
+                out->alpha_iso = a_tr / 3.0;
+            }
+        } else {
+            double *u0_p = gdft_take((size_t)(3 * ov) * sizeof(double));
+            double *u0_m = gdft_take((size_t)(3 * ov) * sizeof(double));
+            if (!u0_p || !u0_m)
+                rc = -1;
+            if (!rc)
+                rc = nlr_solve_tdcphf(&ctx, 3, nab_ov, omega, 1, u_p, u_m);
+            if (!rc && ctx.cfg.gauge == GDFT_NLR_MODVEL)
+                rc = nlr_solve_tdcphf(&ctx, 3, nab_ov, 0.0, 1, u0_p, u0_m);
+            if (!rc) {
+                const int modvel = ctx.cfg.gauge == GDFT_NLR_MODVEL;
+                double a_tr = 0.0;
+                for (int a = 0; a < 3; a++) {
+                    for (int64_t k = 0; k < ov; k++) {
+                        const double dm = u_m[a * ov + k] - (modvel ? u0_m[a * ov + k] : 0.0);
+                        a_tr += -4.0 * nab_ov[a * ov + k] * dm / (omega * omega);
+                    }
+                    for (int b = 0; b < 3; b++) {
+                        double dot = 0.0;
+                        const double *lb = rxp_ov + b * ov;
+                        const double *uma = u_m + a * ov;
+                        const double *u0ma = u0_m + a * ov;
+                        for (int64_t k = 0; k < ov; k++)
+                            dot += lb[k] * (uma[k] - (modvel ? u0ma[k] : 0.0));
+                        out->g_prime[3 * a + b] = 2.0 * dot / omega;
+                    }
+                }
+                out->alpha_iso = a_tr / 3.0;
+            }
+        }
+        if (!rc) {
+            const double tr_gp = out->g_prime[0] + out->g_prime[4] + out->g_prime[8];
+            out->beta_opt = -tr_gp / (3.0 * omega);
+        }
+    }
+
+    gdft_arena_free(mk);
+    nlr_ctx_free(&ctx);
+    return rc;
+}
+
+/* Compute unrelaxed excited-to-excited dipole matrix element <k | mu_bar_b | f> = -<k | r_bar_b | f>
+ * using Casida singlet eigenvectors (X_k, Y_k) and (X_f, Y_f). */
+static double nlr_ex_ex_dip(const nlr_ctx *ctx, const double *xk, const double *yk, const double *xf, const double *yf,
+    const double *r_oo, const double *r_vv) {
+    const gdft_blas *bl = ctx->sjob.bl;
+    const int64_t o = ctx->o, v = ctx->v, ov = ctx->ov;
+    const gdft_mark mk = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)ov * sizeof(double));
+    if (!tmp) {
+        gdft_arena_free(mk);
+        return 0.0;
+    }
+    /* <k | r_bar | f> = Tr(X_k^T X_f r_vv - X_k r_oo X_f^T) + Tr(Y_k^T Y_f r_vv - Y_k r_oo Y_f^T). */
+    bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, xf, v, r_vv, v, 0.0, tmp, v);
+    double vv_x = 0.0;
+    for (int64_t e = 0; e < ov; e++)
+        vv_x += xk[e] * tmp[e];
+    bl->dgemm(_ROW, _NT, _NT, o, v, o, 1.0, r_oo, o, xf, v, 0.0, tmp, v);
+    double oo_x = 0.0;
+    for (int64_t e = 0; e < ov; e++)
+        oo_x += xk[e] * tmp[e];
+
+    bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, yf, v, r_vv, v, 0.0, tmp, v);
+    double vv_y = 0.0;
+    for (int64_t e = 0; e < ov; e++)
+        vv_y += yk[e] * tmp[e];
+    bl->dgemm(_ROW, _NT, _NT, o, v, o, 1.0, r_oo, o, yf, v, 0.0, tmp, v);
+    double oo_y = 0.0;
+    for (int64_t e = 0; e < ov; e++)
+        oo_y += yk[e] * tmp[e];
+
+    gdft_arena_free(mk);
+    /* mu = -r, so <k | mu_bar | f> = -(vv - oo) = oo - vv. */
+    return (oo_x - vv_x) + (oo_y - vv_y);
+}
+
+int gdft_nlr_tpa_cd(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_spec_res *out) {
+    GDFT_SPAN_FN("excited");
+    if (!job || !out)
+        return -1;
+    out->n_states = 0;
+
+    nlr_ctx ctx;
+    if (nlr_ctx_init(&ctx, job, cfg) != 0)
+        return -1;
+    const gdft_cint *ci = ctx.sjob.ci;
+    if (!ci->r || !ci->ipovlp || !ci->rxp) {
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+
+    const int64_t n = ctx.n, o = ctx.o, v = ctx.v, ov = ctx.ov, nn = n * n;
+    const int64_t want = ctx.cfg.n_states < ov ? (int64_t)ctx.cfg.n_states : ov;
+    if (want <= 0) {
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+
+    const gdft_mark mk = gdft_arena_mark();
+    double *energy = gdft_take((size_t)want * sizeof(double));
+    double *x_all = gdft_take((size_t)(want * ov) * sizeof(double));
+    double *y_all = gdft_take((size_t)(want * ov) * sizeof(double));
+    if (!energy || !x_all || !y_all) {
+        gdft_arena_free(mk);
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+    if (td_solve_roots(&ctx.op, want, 0, 1, energy, x_all, y_all) != 0) {
+        gdft_arena_free(mk);
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+    out->n_states = (int)want;
+
+    double orig[3];
+    nlr_gauge_origin(&ctx, orig);
+    double *r_ao = nlr_int1e_ao(&ctx, ci->r, 3, orig);
+    double *ip_ao = nlr_int1e_ao(&ctx, ci->ipovlp, 3, orig);
+    double *rxp_ao = nlr_int1e_ao(&ctx, ci->rxp, 3, orig);
+    double *r_oo = gdft_take((size_t)(3 * o * o) * sizeof(double));
+    double *r_vv = gdft_take((size_t)(3 * v * v) * sizeof(double));
+    double *r_ov = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *nab_ov = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *rxp_ov = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *mu_0n = gdft_take((size_t)(want * 3) * sizeof(double));
+    double *vel_0n = gdft_take((size_t)(want * 3) * sizeof(double));
+    double *mag_0n = gdft_take((size_t)(want * 3) * sizeof(double));
+    if (!r_ao || !ip_ao || !rxp_ao || !r_oo || !r_vv || !r_ov || !nab_ov || !rxp_ov || !mu_0n || !vel_0n || !mag_0n) {
+        gdft_arena_free(mk);
+        nlr_ctx_free(&ctx);
+        return -1;
+    }
+
+    int rc = 0;
+    for (int a = 0; a < 3 && !rc; a++) {
+        rc = nlr_ao_to_mo(&ctx, r_ao + a * nn, 0, r_oo + a * o * o, r_vv + a * v * v, r_ov + a * ov);
+        if (!rc)
+            rc = nlr_ao_to_mo(&ctx, ip_ao + a * nn, 1, NULL, NULL, nab_ov + a * ov);
+        if (!rc)
+            rc = nlr_ao_to_mo(&ctx, rxp_ao + a * nn, 0, NULL, NULL, rxp_ov + a * ov);
+    }
+
+    /* Transition dipole, velocity, magnetic dipole, oscillator strengths, and ECD rotatory strengths. */
+    for (int64_t s = 0; s < want && !rc; s++) {
+        const double w_s = energy[s];
+        const double *xs = x_all + s * ov;
+        const double *ys = y_all + s * ov;
+        double d2 = 0.0, r_l = 0.0, r_v = 0.0;
+        for (int a = 0; a < 3; a++) {
+            const double *ra = r_ov + a * ov;
+            const double *na = nab_ov + a * ov;
+            const double *la = rxp_ov + a * ov;
+            double dp = 0.0, dv = 0.0, dm = 0.0;
+            for (int64_t k = 0; k < ov; k++) {
+                const double xp = xs[k] + ys[k];
+                const double xm = xs[k] - ys[k];
+                dp += ra[k] * xp;
+                dv += na[k] * xm;
+                dm += la[k] * xm;
+            }
+            /* Electronic dipole mu = -r, velocity nabla, magnetic m_rxp = r x nabla. */
+            const double d_len = _NLR_SQRT2 * dp;
+            const double d_vel = _NLR_SQRT2 * dv;
+            const double m_rxp = _NLR_SQRT2 * dm;
+            mu_0n[3 * s + a] = -d_len;
+            vel_0n[3 * s + a] = d_vel;
+            mag_0n[3 * s + a] = 0.5 * m_rxp;
+            d2 += d_len * d_len;
+            r_l += 0.5 * d_len * m_rxp;
+            r_v += w_s > 0.0 ? 0.5 * d_vel * m_rxp / w_s : 0.0;
+        }
+        if (out->exc_e)
+            out->exc_e[s] = w_s;
+        if (out->osc)
+            out->osc[s] = (2.0 / 3.0) * w_s * d2;
+        if (out->rot_len)
+            out->rot_len[s] = r_l;
+        if (out->rot_vel)
+            out->rot_vel[s] = r_v;
+    }
+
+    /* Two-Photon Absorption (TPA) via quadratic-response single residue at omega = omega_f / 2. */
+    const int want_tpa = out->tpa_tensor || out->tpa_lin || out->tpa_circ;
+    if (!rc && want_tpa) {
+        const int is_dft = ctx.sjob.func->is_dft;
+        nlr_pert pf;
+        memset(&pf, 0, sizeof(pf));
+        pf.x = gdft_take((size_t)ov * sizeof(double));
+        pf.y = gdft_take((size_t)ov * sizeof(double));
+        pf.u_p = gdft_take((size_t)ov * sizeof(double));
+        pf.u_m = gdft_take((size_t)ov * sizeof(double));
+        pf.f_oo = gdft_take((size_t)(o * o) * sizeof(double));
+        pf.f_vv = gdft_take((size_t)(v * v) * sizeof(double));
+        pf.d_sym = gdft_take((size_t)nn * sizeof(double));
+        pf.rho = is_dft ? gdft_take_zeros((size_t)(5 * ctx.op.np) * sizeof(double)) : NULL;
+        double *g_ao = gdft_take((size_t)nn * sizeof(double));
+        double *xc_pot = is_dft ? gdft_take_zeros((size_t)(5 * ctx.op.np) * sizeof(double)) : NULL;
+        nlr_pert pw[3];
+        if (!pf.x || !pf.y || !pf.u_p || !pf.u_m || !pf.f_oo || !pf.f_vv || !pf.d_sym || !g_ao
+            || (is_dft && (!pf.rho || !xc_pot)) || nlr_alloc_pert(&ctx, 0, pw) != 0)
+            rc = -1;
+
+        for (int64_t s = 0; s < want && !rc; s++) {
+            const double w_half = 0.5 * energy[s];
+            const double *xs = x_all + s * ov;
+            const double *ys = y_all + s * ov;
+            for (int64_t k = 0; k < ov; k++) {
+                pf.x[k] = xs[k];
+                pf.y[k] = ys[k];
+                pf.u_p[k] = 0.5 * (xs[k] + ys[k]);
+                pf.u_m[k] = 0.5 * (xs[k] - ys[k]);
+            }
+            rc = nlr_dens_sym_ov(&ctx, pf.u_p, pf.d_sym);
+            if (!rc)
+                rc = nlr_fock_ov_ao(&ctx, pf.x, pf.y, pf.d_sym, g_ao);
+            if (!rc)
+                rc = nlr_ao_to_mo(&ctx, g_ao, 0, pf.f_oo, pf.f_vv, NULL);
+            if (!rc && is_dft)
+                rc = nlr_xc_grid_dens(&ctx, pf.d_sym, pf.rho);
+            if (!rc)
+                rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, w_half, 0, pw, NULL);
+
+            double s_mat[9] = { 0.0 };
+            for (int a = 0; a < 3 && !rc; a++) {
+                if (is_dft)
+                    rc = nlr_xc3_fields(&ctx, pf.rho, pw[a].rho, xc_pot);
+                for (int b = a; b < 3 && !rc; b++) {
+                    double val = (0.5 * _NLR_SQRT2) * nlr_beta_2n1_elem(&ctx, &pf, 1, &pw[a], &pw[b]);
+                    if (is_dft)
+                        val -= (0.5 * _NLR_SQRT2) * nlr_xc_dot(&ctx, xc_pot, pw[b].rho);
+                    s_mat[3 * a + b] = val;
+                    s_mat[3 * b + a] = val;
+                }
+            }
+            if (!rc) {
+                if (out->tpa_tensor)
+                    memcpy(out->tpa_tensor + 9 * s, s_mat, 9 * sizeof(double));
+                const double tr_s = s_mat[0] + s_mat[4] + s_mat[8];
+                double s2 = 0.0;
+                for (int e = 0; e < 9; e++)
+                    s2 += s_mat[e] * s_mat[e];
+                if (out->tpa_lin)
+                    out->tpa_lin[s] = (tr_s * tr_s + 2.0 * s2) / 15.0;
+                if (out->tpa_circ)
+                    out->tpa_circ[s] = (3.0 * s2 - tr_s * tr_s) / 15.0;
+            }
+        }
+    }
+
+    /* MCD Faraday B-terms: static magnetic-dipole response (ground-state mixing) + excited-state manifold mixing. */
+    if (!rc && out->mcd_b) {
+        double *um_p = gdft_take((size_t)(3 * ov) * sizeof(double));
+        double *um_m = gdft_take((size_t)(3 * ov) * sizeof(double));
+        double *m_rhs = gdft_take((size_t)(3 * ov) * sizeof(double));
+        if (!um_p || !um_m || !m_rhs)
+            rc = -1;
+        for (int c = 0; c < 3 && !rc; c++) {
+            for (int64_t k = 0; k < ov; k++)
+                m_rhs[c * ov + k] = 0.5 * rxp_ov[c * ov + k];
+        }
+        if (!rc)
+            rc = nlr_solve_tdcphf(&ctx, 3, m_rhs, 0.0, 1, um_p, um_m);
+        static const int LC[6][4] = {
+            { 0, 1, 2, 1 }, { 1, 2, 0, 1 }, { 2, 0, 1, 1 },
+            { 0, 2, 1, -1 }, { 2, 1, 0, -1 }, { 1, 0, 2, -1 }
+        };
+        for (int64_t f = 0; f < want && !rc; f++) {
+            const double *xf = x_all + f * ov;
+            const double *yf = y_all + f * ov;
+            double b_tot = 0.0;
+            for (int m = 0; m < 6; m++) {
+                const int a = LC[m][0], b = LC[m][1], c = LC[m][2];
+                const double sgn = (double)LC[m][3];
+                const double mu_0fa = mu_0n[3 * f + a];
+                /* Ground-state magnetic mixing via exact static magnetic response U_m^(c)(0). */
+                const double *umc = um_m + c * ov;
+                double gs_mix = 0.0;
+                const gdft_mark bmk = gdft_arena_mark();
+                double *tmp = gdft_take((size_t)ov * sizeof(double));
+                if (!tmp) {
+                    gdft_arena_free(bmk);
+                    rc = -1;
+                    break;
+                }
+                const gdft_blas *bl = ctx.sjob.bl;
+                /* Contract <f | r_bar_b | m_c^(1)> = -<f | mu_bar_b | m_c^(1)> (antisymmetric m_c^(1): X = +U_m, Y = -U_m). */
+                bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, xf, v, r_vv + b * v * v, v, 0.0, tmp, v);
+                for (int64_t k = 0; k < ov; k++)
+                    gs_mix -= umc[k] * tmp[k];
+                bl->dgemm(_ROW, _NT, _NT, o, v, o, 1.0, r_oo + b * o * o, o, xf, v, 0.0, tmp, v);
+                for (int64_t k = 0; k < ov; k++)
+                    gs_mix += umc[k] * tmp[k];
+                bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, yf, v, r_vv + b * v * v, v, 0.0, tmp, v);
+                for (int64_t k = 0; k < ov; k++)
+                    gs_mix += umc[k] * tmp[k];
+                bl->dgemm(_ROW, _NT, _NT, o, v, o, 1.0, r_oo + b * o * o, o, yf, v, 0.0, tmp, v);
+                for (int64_t k = 0; k < ov; k++)
+                    gs_mix -= umc[k] * tmp[k];
+                gdft_arena_free(bmk);
+                gs_mix *= _NLR_SQRT2;
+
+                /* Excited-state manifold mixing: sum_{k != f} <0|m_c|k> <k|mu_bar_b|f> / (w_k - w_f). */
+                double ex_mix = 0.0;
+                for (int64_t k = 0; k < want; k++) {
+                    if (k == f)
+                        continue;
+                    const double dw = energy[k] - energy[f];
+                    if (fabs(dw) < ctx.cfg.mcd_deg_cut)
+                        continue;
+                    const double m_0kc = mag_0n[3 * k + c];
+                    const double mu_kfb = nlr_ex_ex_dip(&ctx, x_all + k * ov, y_all + k * ov, xf, yf,
+                        r_oo + b * o * o, r_vv + b * v * v);
+                    ex_mix += m_0kc * mu_kfb / dw;
+                }
+                b_tot += sgn * mu_0fa * (gs_mix + ex_mix);
+            }
+            out->mcd_b[f] = b_tot;
+        }
+    }
+
+    gdft_arena_free(mk);
+    nlr_ctx_free(&ctx);
+    return rc;
+}

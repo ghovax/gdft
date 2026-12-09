@@ -22,6 +22,7 @@
 #include "gdft/gdft_geom.h"
 #include "gdft/gdft_gpu.h"
 #include "gdft/gdft_nddo.h"
+#include "gdft/gdft_nlr.h"
 #include "gdft/gdft_pcm.h"
 #include "gdft/gdft_pg.h"
 #include "gdft/gdft_runtime.h"
