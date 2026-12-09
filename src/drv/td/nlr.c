@@ -219,7 +219,7 @@ static double *nlr_int1e_ao(const nlr_ctx *ctx, int64_t fn, int comp, const doub
 }
 
 /* Transform AO matrix a_ao (n, n) to MO blocks oo (o, o), vv (v, v), ov (o, v); any output may be NULL. */
-static int nlr_ao_to_mo(const nlr_ctx *ctx, const double *a_ao, int trans, double *oo, double *vv, double *ov) {
+static int nlr_ao_mo(const nlr_ctx *ctx, const double *a_ao, int trans, double *oo, double *vv, double *ov) {
     const gdft_blas *bl = ctx->sjob.bl;
     const int64_t n = ctx->n, o = ctx->o, v = ctx->v;
     const int ta = trans ? _TR : _NT;
@@ -919,7 +919,7 @@ static int nlr_prep_dipole_resp(nlr_ctx *ctx, const double *r_ao, const double *
             gdft_arena_free(tmk);
             return -1;
         }
-        if (nlr_ao_to_mo(ctx, g_ao, 0, p[a].f_oo, p[a].f_vv, need_fov ? p[a].f_ov : NULL) != 0) {
+        if (nlr_ao_mo(ctx, g_ao, 0, p[a].f_oo, p[a].f_vv, need_fov ? p[a].f_ov : NULL) != 0) {
             gdft_arena_free(tmk);
             return -1;
         }
@@ -1051,7 +1051,7 @@ int gdft_nlr_beta(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega1, d
         return -1;
     }
     for (int a = 0; a < 3; a++) {
-        if (nlr_ao_to_mo(&ctx, r_ao + a * nn, 0, r_oo + a * o * o, r_vv + a * v * v, r_ov + a * ov) != 0) {
+        if (nlr_ao_mo(&ctx, r_ao + a * nn, 0, r_oo + a * o * o, r_vv + a * v * v, r_ov + a * ov) != 0) {
             gdft_arena_free(mk);
             nlr_ctx_free(&ctx);
             return -1;
@@ -1147,7 +1147,7 @@ int gdft_nlr_gamma(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_gamma_
         return -1;
     }
     for (int a = 0; a < 3; a++) {
-        if (nlr_ao_to_mo(&ctx, r_ao + a * nn, 0, r_oo + a * o * o, r_vv + a * v * v, r_ov + a * ov) != 0) {
+        if (nlr_ao_mo(&ctx, r_ao + a * nn, 0, r_oo + a * o * o, r_vv + a * v * v, r_ov + a * ov) != 0) {
             gdft_arena_free(mk);
             nlr_ctx_free(&ctx);
             return -1;
@@ -1228,7 +1228,7 @@ int gdft_nlr_gamma(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_gamma_
         }
         if (!rc) {
             double *rh = rhs2 + pi * ov;
-            rc = nlr_ao_to_mo(&ctx, g_tmp, 0, NULL, NULL, rh);
+            rc = nlr_ao_mo(&ctx, g_tmp, 0, NULL, NULL, rh);
             if (!rc) {
                 /* RHS^(ab) += U^b F^a_vv - F^a_oo U^b + U^a F^b_vv - F^b_oo U^a. */
                 bl->dgemm(_ROW, _NT, _NT, o, v, v, 1.0, p1[b].u_p, v, p1[a].f_vv, v, 1.0, rh, v);
@@ -1262,7 +1262,7 @@ int gdft_nlr_gamma(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_gamma_
             rc = nlr_xc_grid_dens(&ctx, d_tmp, rho2 + pi * 5 * ctx.op.np);
         }
         if (!rc)
-            rc = nlr_ao_to_mo(&ctx, g_tmp, 0, f2_oo + pi * o * o, f2_vv + pi * v * v, NULL);
+            rc = nlr_ao_mo(&ctx, g_tmp, 0, f2_oo + pi * o * o, f2_vv + pi * v * v, NULL);
     }
 
     /* Assemble gamma_{abcd}(0; 0, 0, 0) via exact 2n+1 rule. */
@@ -1391,12 +1391,12 @@ int gdft_nlr_ord(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega, gdf
 
     int rc = 0;
     for (int a = 0; a < 3 && !rc; a++) {
-        rc = nlr_ao_to_mo(&ctx, r_ao + a * nn, 0, NULL, NULL, r_ov + a * ov);
+        rc = nlr_ao_mo(&ctx, r_ao + a * nn, 0, NULL, NULL, r_ov + a * ov);
         /* <i | nabla | a> is the transpose of <nabla i | a> (ipovlp). */
         if (!rc)
-            rc = nlr_ao_to_mo(&ctx, ip_ao + a * nn, 1, NULL, NULL, nab_ov + a * ov);
+            rc = nlr_ao_mo(&ctx, ip_ao + a * nn, 1, NULL, NULL, nab_ov + a * ov);
         if (!rc)
-            rc = nlr_ao_to_mo(&ctx, rxp_ao + a * nn, 0, NULL, NULL, rxp_ov + a * ov);
+            rc = nlr_ao_mo(&ctx, rxp_ao + a * nn, 0, NULL, NULL, rxp_ov + a * ov);
     }
 
     if (!rc) {
@@ -1554,11 +1554,11 @@ int gdft_nlr_tpa_cd(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_spec_
 
     int rc = 0;
     for (int a = 0; a < 3 && !rc; a++) {
-        rc = nlr_ao_to_mo(&ctx, r_ao + a * nn, 0, r_oo + a * o * o, r_vv + a * v * v, r_ov + a * ov);
+        rc = nlr_ao_mo(&ctx, r_ao + a * nn, 0, r_oo + a * o * o, r_vv + a * v * v, r_ov + a * ov);
         if (!rc)
-            rc = nlr_ao_to_mo(&ctx, ip_ao + a * nn, 1, NULL, NULL, nab_ov + a * ov);
+            rc = nlr_ao_mo(&ctx, ip_ao + a * nn, 1, NULL, NULL, nab_ov + a * ov);
         if (!rc)
-            rc = nlr_ao_to_mo(&ctx, rxp_ao + a * nn, 0, NULL, NULL, rxp_ov + a * ov);
+            rc = nlr_ao_mo(&ctx, rxp_ao + a * nn, 0, NULL, NULL, rxp_ov + a * ov);
     }
 
     /* Transition dipole, velocity, magnetic dipole, oscillator strengths, and ECD rotatory strengths. */
@@ -1635,7 +1635,7 @@ int gdft_nlr_tpa_cd(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_spec_
             if (!rc)
                 rc = nlr_fock_ov_ao(&ctx, pf.x, pf.y, pf.d_sym, g_ao);
             if (!rc)
-                rc = nlr_ao_to_mo(&ctx, g_ao, 0, pf.f_oo, pf.f_vv, NULL);
+                rc = nlr_ao_mo(&ctx, g_ao, 0, pf.f_oo, pf.f_vv, NULL);
             if (!rc && is_dft)
                 rc = nlr_xc_grid_dens(&ctx, pf.d_sym, pf.rho);
             if (!rc)
