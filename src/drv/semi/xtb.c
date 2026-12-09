@@ -387,6 +387,8 @@ static void xtb_resolve_cfg(const gdft_xtb_cfg *in, gdft_xtb_cfg *out, gdft_bcsr
         if (in->ovlp_cut > 0.0) out->ovlp_cut = in->ovlp_cut;
         if (in->rep_cut > 0.0) out->rep_cut = in->rep_cut;
     }
+    if (out->bcsr_blk == GDFT_XTB_DEF_BCSR_BLK)
+        out->bcsr_blk = 64;
     gdft_bcsr_solv_cfg_init(bcfg);
     bcfg->tau_blk = out->bcsr_tau;
     bcfg->ns_tol = out->ns_tol;
@@ -844,14 +846,14 @@ static int xtb_scc_grad_mats(const gdft_blas *bl, const _xtb_ctx *c, const gdft_
         return -2;
     if (gdft_bcsr_axpy_slot(1.0, &PF0, 1.0, &PF1, tau, _XTB_SCR_W, _XTB_SCR_U, &W_o) != 0
         || gdft_bcsr_gemm_slot(bl, X, &W_o, NULL, 1.0, tau, 0, _XTB_SCR_TMP0, _XTB_SCR_U, _XTB_SCR_PANEL, &XW) != 0
-        || gdft_bcsr_gemm_slot(bl, &XW, X, NULL, 1.0, tau, 0, _XTB_SCR_W, _XTB_SCR_U, _XTB_SCR_PANEL, W_out) != 0)
+        || gdft_bcsr_gemm_slot(bl, &XW, X, NULL, 1.0, tau, 1, _XTB_SCR_W, _XTB_SCR_U, _XTB_SCR_PANEL, W_out) != 0)
         return -2;
     if (gdft_bcsr_axpy_slot(1.0, &P_orth[0], 1.0, &P_orth[1], tau, _XTB_SCR_TMP0, _XTB_SCR_U, &Ptot_o) != 0
         || gdft_bcsr_axpy_slot(1.0, &P_orth[0], -1.0, &P_orth[1], tau, _XTB_SCR_TMP1, _XTB_SCR_U, &Psp_o) != 0
         || gdft_bcsr_gemm_slot(bl, X, &Ptot_o, NULL, 1.0, tau, 0, _XTB_SCR_P, _XTB_SCR_U, _XTB_SCR_PANEL, &XP) != 0
-        || gdft_bcsr_gemm_slot(bl, &XP, X, NULL, 1.0, tau, 0, _XTB_SCR_P, _XTB_SCR_U, _XTB_SCR_PANEL, P_out) != 0
+        || gdft_bcsr_gemm_slot(bl, &XP, X, NULL, 1.0, tau, 1, _XTB_SCR_P, _XTB_SCR_U, _XTB_SCR_PANEL, P_out) != 0
         || gdft_bcsr_gemm_slot(bl, X, &Psp_o, NULL, 1.0, tau, 0, _XTB_SCR_PS, _XTB_SCR_U, _XTB_SCR_PANEL, &XPs) != 0
-        || gdft_bcsr_gemm_slot(bl, &XPs, X, NULL, 1.0, tau, 0, _XTB_SCR_PS, _XTB_SCR_U, _XTB_SCR_PANEL, Ps_out) != 0)
+        || gdft_bcsr_gemm_slot(bl, &XPs, X, NULL, 1.0, tau, 1, _XTB_SCR_PS, _XTB_SCR_U, _XTB_SCR_PANEL, Ps_out) != 0)
         return -2;
     return 0;
 }
@@ -873,10 +875,9 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const gdft_bcsr *S, g
     gdft_bcsr P_orth[2];
     if (gdft_bcsr_sinvhalf_slot(bl, S, &c->bcfg, _XTB_SCR_X, _XTB_SCR_PO0, _XTB_SCR_TMP0, &X) != 0)
         return -3;
-    if (gdft_bcsr_gemm_slot(bl, S, &X, NULL, 1.0, tau, 0, _XTB_SCR_TMP0, _XTB_SCR_U, _XTB_SCR_PANEL, &XH0) != 0
-        || gdft_bcsr_save(&XH0, _XTB_SCR_S, &S_half) != 0
+    if (gdft_bcsr_gemm_slot(bl, S, &X, NULL, 1.0, tau, 1, _XTB_SCR_S, _XTB_SCR_U, _XTB_SCR_PANEL, &S_half) != 0
         || gdft_bcsr_gemm_slot(bl, &X, H0, NULL, 1.0, tau, 0, _XTB_SCR_TMP0, _XTB_SCR_U, _XTB_SCR_PANEL, &XH0) != 0
-        || gdft_bcsr_gemm_slot(bl, &XH0, &X, NULL, 1.0, tau, 0, _XTB_SCR_H0, _XTB_SCR_U, _XTB_SCR_PANEL, &H0_orth) != 0)
+        || gdft_bcsr_gemm_slot(bl, &XH0, &X, NULL, 1.0, tau, 1, _XTB_SCR_H0, _XTB_SCR_U, _XTB_SCR_PANEL, &H0_orth) != 0)
         return -2;
 
     const int nmix = unrestricted ? (2 * nsh) : nsh;

@@ -153,6 +153,26 @@ int gdft_bcsr_save(const gdft_bcsr *src, int slot, gdft_bcsr *dst);
 int gdft_bcsr_gemm_slot(const gdft_blas *blas, const gdft_bcsr *A, const gdft_bcsr *B, const double *b_rscale,
     double alpha, double tau_blk, int sym_sq, int out_slot, int scratch_u_slot, int scratch_panel_slot,
     gdft_bcsr *C_out);
+
+/**
+ * @brief Compute symmetric BCSR square C_out = alpha * A * A into scratch slot `out_slot`.
+ *
+ * Evaluates only the upper block triangle using BLAS dsyrk on diagonal blocks and dgemm on
+ * off-diagonal blocks with Frobenius-norm pre-screening, then mirrors to full symmetric BCSR.
+ *
+ * @param blas               BLAS dispatch table.
+ * @param A                  Symmetric input BCSR matrix.
+ * @param alpha              Scalar multiplier.
+ * @param tau_blk            Block Frobenius pruning threshold.
+ * @param out_slot           Destination gdft_scratch slot index.
+ * @param scratch_u_slot     Temporary scratch slot for upper-triangle values.
+ * @param scratch_panel_slot Temporary scratch slot for per-thread row accumulators.
+ * @param C_out              Output BCSR descriptor pointing into `out_slot`.
+ * @param nthreads           Number of OpenMP worker threads (<= 0 uses OpenMP max threads).
+ * @return 0 on success, negative error code on failure.
+ */
+int gdft_bcsr_syrk_slot(const gdft_blas *blas, const gdft_bcsr *A, double alpha, double tau_blk,
+    int out_slot, int scratch_u_slot, int scratch_panel_slot, gdft_bcsr *C_out, int nthreads);
 /* Compute C = alpha * A + beta * B into persistent scratch slot `out_slot` (aliasing `C_out` with `A` or `B` is supported). */
 int gdft_bcsr_axpy_slot(double alpha, const gdft_bcsr *A, double beta, const gdft_bcsr *B, double tau_blk,
     int out_slot, int scratch_u_slot, gdft_bcsr *C_out);
