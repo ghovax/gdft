@@ -29,6 +29,7 @@
 #include "gdft/gdft_trc.h"
 #include "gdft/gdft_x2c.h"
 #include "gdft/gdft_xc.h"
+#include "gdft/gdft_topo.h"
 #include "gdft_drv.h"
 #include "gdft/gdft_api.h"
 #include "pgauss.h"
