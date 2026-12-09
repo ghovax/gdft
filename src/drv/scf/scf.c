@@ -6,6 +6,7 @@
 #include "priv.h"
 
 extern void gdft_grid_coarse_init(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads);
+static const double _SCF_COSX_INC_DDK_FAC = 1e-4;
 extern void gdft_grid_cosx_final_init(gdft_grid *g, const gdft_mol *m, int nthreads);
 extern int gdft_cosx_ex_tol(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
     const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
@@ -636,7 +637,7 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
             const double base_ctol = job->cosx_screen_tol;
             if (do_inc_k) {
                 const double inc_rel = job->scf_cosx_inc_rel_tol > 0.0 ? job->scf_cosx_inc_rel_tol : 1e-1;
-                const double inc_tol = fmax(job->scf_cosx_inc_min_tol, inc_rel * base_ctol);
+                const double inc_tol = fmax(job->scf_cosx_inc_min_tol, fmin(base_ctol, inc_rel * _SCF_COSX_INC_DDK_FAC * ddk));
                 double *Kp = inc_k->K + s * nn;
                 if (fs->hyb_x != 0.0) {
                     if (ddk > job->scf_inc_k_dd_min) {

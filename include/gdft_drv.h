@@ -376,7 +376,7 @@ typedef struct {
     double scf_inc_k_reset; /**< Incremental COSX-K density-norm ratio triggering a full K rebuild (default 1e-3). */
     double scf_inc_k_dd_min; /**< Minimum incremental density norm for COSX-K update (default 1e-14). */
     double scf_cosx_inc_min_tol; /**< Minimum screening tolerance for incremental COSX-K steps (default 1e-12). */
-    double scf_cosx_inc_rel_tol; /**< Relative screening factor on density-change norm for incremental COSX-K (default 1e-5). */
+    double scf_cosx_inc_rel_tol; /**< Relative screening factor on density-change norm for incremental COSX-K (default 1e-1). */
     double scf_floor_err_ratio; /**< DFT grid-floor convergence ratio on previous gradient error (default 0.5). */
     double scf_floor_de_fac; /**< DFT grid-floor energy-change multiplier on scf_e_tol (default 0.1). */
     double scf_floor_rmsd_fac; /**< DFT grid-floor RMS density-change multiplier on scf_err (default 4.0). */
