@@ -1,5 +1,4 @@
 /* The route section: methods, basis sets, job types and their options. */
-#include "iop.h"
 #include "parse.h"
 #include <ctype.h>
 #include <math.h>
@@ -1503,7 +1502,7 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         return gjf_fail(rd, "unsupported EmpiricalDispersion option: %s", opt[0]);
     }
     if (!strcasecmp(key, "iop"))
-        return gjf_iop_parse(rd, job, opt, nopt);
+        return gjf_fail(rd, "IOp is handled by the Python gdft.g16 front end");
     if (!strcasecmp(key, "7f") || !strcasecmp(key, "10f") || !strcasecmp(key, "densityfit") || !strcasecmp(key, "denfit")) {
         /* recipes of an already-converged fit; Convergence/InvToler set the raw screening thresholds
          * the engine reads (dfit.c dfit_tol/metric_tol) */
@@ -1665,16 +1664,6 @@ int gjf_route(gjf_rd *rd, gjf_job *job) {
         if ((r.method >= 0 && METHODS[r.method].func != GJF_HF) || r.td || r.tda)
             return gjf_fail(rd, "CIS takes no other method or excited-state keyword");
         job->func = GJF_HF;
-    }
-    if (job->niops > 0) {
-        gjf_iop_route irt = { r.method, r.basis, r.pure, r.cart, r.nosymm, r.full,
-            r.nstates, r.spin, r.root, r.td, r.tda, r.stab };
-        if (gjf_iop_apply(rd, job, &irt))
-            return -1;
-        r.method = irt.method, r.basis = irt.basis, r.pure = irt.pure, r.cart = irt.cart;
-        r.nosymm = irt.nosymm, r.full = irt.full, r.nstates = irt.nstates, r.spin = irt.spin;
-        r.root = irt.root, r.td = irt.td, r.tda = irt.tda, r.stab = irt.stab;
-        exc = r.td || r.tda || r.cis;
     }
     job->basis = BASES[r.basis >= 0 ? r.basis : 0].basis;
     job->label = BASES[r.basis >= 0 ? r.basis : 0].label;

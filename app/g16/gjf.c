@@ -42,7 +42,7 @@ static int read_mol(gjf_rd *rd, gjf_job *job) {
     job->mol = rd->p;
     if (!gjf_line(rd, line) || gjf_blank(line))
         return gjf_fail(rd, "missing molecule specification");
-    if (gjf_mol(rd, job, line))
+    if (gjf_cart(rd, job, line))
         return -1;
     job->mol_len = (size_t)(rd->p - job->mol);
     return gjf_check(job, rd->err, rd->cap);
@@ -804,11 +804,8 @@ static int read_gic(gjf_rd *rd, gjf_job *job) {
 static int read_step(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP];
     int have = gjf_line(rd, line);
-    while (have && (gjf_blank(line) || *gjf_trim(line) == '%')) {
-        if (!gjf_blank(line) && gjf_link0(rd, job, line))
-            return -1;
+    while (have && (gjf_blank(line) || *gjf_trim(line) == '%'))
         have = gjf_line(rd, line);
-    }
     if (!have || *gjf_trim(line) != '#')
         return gjf_fail(rd, "missing route section (a line starting with #)");
     size_t len = 0;

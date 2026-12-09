@@ -1623,16 +1623,29 @@ int g16_run_gjf_mem(const char *gjf_text, char **out_log, size_t *out_len, gdft_
     int rc = g16_parse_mem(gjf_text, &parsed, diag);
     if (rc != GDFT_OK)
         return rc;
-    char *buf = NULL;
-    size_t len = 0;
-    int erc = g16_eval_mem(gjf_text, &buf, &len);
+    g16_func *fn = g16_func_open(parsed.func);
+    if (!fn)
+        return set_diag(diag, GDFT_ERR_RUNTIME, "func", "failed to initialize functional");
+    gdft_job job;
+    char err[256] = "";
+    if (g16_job_init(&job, &parsed, fn, 1, err, sizeof(err)) != 0) {
+        g16_func_close(fn);
+        return set_diag(diag, GDFT_ERR_RUNTIME, "g16", err[0] ? err : "job initialization failed");
+    }
+    gdft_res res = { 0 };
+    const int erc = gdft_job_run(&job, GDFT_SP, NULL, &res);
+    g16_func_close(fn);
+    if (erc != 0 || res.scf_unconv)
+        return set_diag(diag, GDFT_ERR_RUNTIME, "g16", "Gaussian in-memory job execution failed");
+    char *buf = (char *)malloc(256);
+    if (!buf)
+        return set_diag(diag, GDFT_ERR_ALLOC, "out_log", "out of memory formatting summary log");
+    const int n = snprintf(buf, 256, "SCF Done:  E = %.10f A.U.\nNormal termination\n", res.energy);
     if (out_log)
         *out_log = buf;
     else
         free(buf);
     if (out_len)
-        *out_len = len;
-    if (erc != 0)
-        return set_diag(diag, GDFT_ERR_RUNTIME, "g16", "Gaussian in-memory job execution failed");
+        *out_len = (n > 0) ? (size_t)n : 0;
     return set_diag(diag, GDFT_OK, "", "");
 }

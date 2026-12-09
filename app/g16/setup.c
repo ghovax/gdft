@@ -258,78 +258,6 @@ g16_func *g16_func_open(gjf_func id) {
     return func_open_sp(id, &FUNC_SPECS[id]);
 }
 
-/* Overlay 3 custom DFT remix over LDA/GGA/hybrid/double-hybrid bases via IOp(3/76..3/131). */
-g16_func *g16_func_open_iop(const gjf_job *in, char *err, size_t cap) {
-    if (!in->iop_custom) {
-        if (err && cap)
-            snprintf(err, cap, "IOp custom functional not set");
-        return NULL;
-    }
-    func_spec_t sp = { 0 };
-    if (in->func == GJF_SVWN5) {
-        sp.name = "S+HF-VWN";
-        sp.level = 0;
-        sp.hyb_x = in->iop_hfx + in->iop_sr_hfx;
-        if (fabs(in->iop_dfx[0]) > 1e-12)
-            sp.xc_id[sp.cnt] = XC_LDA_X, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (double)in->iop_dfx[0], sp.cnt++;
-        if (fabs(in->iop_dfx[2]) > 1e-12)
-            sp.xc_id[sp.cnt] = XC_LDA_C_VWN, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (double)in->iop_dfx[2], sp.cnt++;
-    } else {
-        int gx = XC_GGA_X_B88, gc = XC_GGA_C_LYP, lc = XC_LDA_C_VWN_RPA;
-        if (in->func == GJF_PBE || in->func == GJF_PBE0 || in->func == GJF_PBE0DH)
-            gx = XC_GGA_X_PBE, gc = XC_GGA_C_PBE, lc = XC_LDA_C_PW;
-        else if (in->func == GJF_BP86 || in->func == GJF_B3P86)
-            gx = XC_GGA_X_B88, gc = XC_GGA_C_P86, lc = XC_LDA_C_VWN;
-        else if (in->func == GJF_OLYP || in->func == GJF_O3LYP)
-            gx = XC_GGA_X_OPTX, gc = XC_GGA_C_LYP, lc = XC_LDA_C_VWN_RPA;
-        else if (in->func == GJF_PW91 || in->func == GJF_B3PW91)
-            gx = XC_GGA_X_PW91, gc = XC_GGA_C_PW91, lc = XC_LDA_C_PW;
-        else if (in->func == GJF_MPW2PLYP)
-            gx = XC_GGA_X_MPW91, gc = XC_GGA_C_LYP, lc = XC_LDA_C_VWN_RPA;
-        sp.name = "B+HF-LYP";
-        sp.level = 1;
-        sp.hyb_x = in->iop_hfx + in->iop_sr_hfx;
-        /* LibXC GGA exchange includes Slater; split (P1*P4 - P1*P3)*Slater + (P1*P3)*GGA_X. */
-        const double w_lx = in->iop_dfx[0] - in->iop_dfx[1], w_gx = in->iop_dfx[1];
-        const double w_lc = in->iop_dfx[2] - in->iop_dfx[3], w_gc = in->iop_dfx[3];
-        if (fabs(w_lx) > 1e-12)
-            sp.xc_id[sp.cnt] = XC_LDA_X, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (double)w_lx, sp.cnt++;
-        if (fabs(w_gx) > 1e-12)
-            sp.xc_id[sp.cnt] = gx, sp.kind[sp.cnt] = GDFT_XC_GGA, sp.wt[sp.cnt] = (double)w_gx, sp.cnt++;
-        if (fabs(w_lc) > 1e-12)
-            sp.xc_id[sp.cnt] = lc, sp.kind[sp.cnt] = GDFT_XC_LDA, sp.wt[sp.cnt] = (double)w_lc, sp.cnt++;
-        if (fabs(w_gc) > 1e-12)
-            sp.xc_id[sp.cnt] = gc, sp.kind[sp.cnt] = GDFT_XC_GGA, sp.wt[sp.cnt] = (double)w_gc, sp.cnt++;
-    }
-    if (sp.cnt == 0) {
-        /* Pure HF via IOp(3/76=0000010000,3/78=0000000000) */
-        g16_func *f = calloc(1, sizeof(*f));
-        if (!f)
-            return NULL;
-        f->func.hyb_x = sp.hyb_x;
-        f->func.mp2_wt = in->iop_pt2;
-        f->ufunc = f->func;
-        return f;
-    }
-    g16_func *f = func_open_sp(in->func, &sp);
-    if (!f) {
-        if (err && cap)
-            snprintf(err, cap, "cannot initialize custom IOp functional");
-        return NULL;
-    }
-    if (in->iop_omega > 0.0 && (in->iop_sr_hfx > 0.0 || in->iop_lr_hfx > 0.0)) {
-        f->func.hyb_lr = in->iop_lr_hfx - in->iop_sr_hfx;
-        f->func.omega = in->iop_omega;
-        f->ufunc.hyb_lr = f->func.hyb_lr;
-        f->ufunc.omega = f->func.omega;
-    }
-    if (in->iop_pt2 > 0.0) {
-        f->func.mp2_wt = in->iop_pt2;
-        f->ufunc.mp2_wt = in->iop_pt2;
-    }
-    return f;
-}
-
 void g16_func_close(g16_func *f) {
     if (!f)
         return;
@@ -342,38 +270,8 @@ void g16_func_close(g16_func *f) {
     free(f);
 }
 
-const char *g16_func_name(gjf_func id) {
-    return (unsigned)id < GJF_FUNC_COUNT ? FUNC_SPECS[id].name : "HF";
-}
-
 const gdft_func *g16_func_get(const g16_func *f, int unres) {
     return unres ? &f->ufunc : &f->func;
-}
-
-const char *g16_method(gjf_func id, int unres) {
-    static char buf[3][GJF_FUNC_COUNT][24];
-    const int u = unres == 2 ? 2 : unres != 0;
-    static const char *const PFX[3] = { "R", "U", "RO" };
-    if ((unsigned)id >= GJF_FUNC_COUNT)
-        return u == 2 ? "ROHF" : u ? "UHF"
-                                   : "RHF";
-    if (!buf[u][id][0])
-        snprintf(buf[u][id], sizeof(buf[u][id]), "%s%s", PFX[u], FUNC_SPECS[id].name);
-    return buf[u][id];
-}
-
-/* method with its spin prefix, naming a custom IOp functional B+HF-LYP as Gaussian does */
-const char *g16_method_job(const gjf_job *in, int unres) {
-    static char custom[3][16], plain[3][16];
-    const int u = unres == 2 ? 2 : unres != 0;
-    if (!in->iop_custom)
-        return g16_method(in->func, unres);
-    static const char *const PFX[3] = { "R", "U", "RO" };
-    /* without HF exchange Gaussian names the functional B-LYP rather than B+HF-LYP */
-    char *dst = in->iop_hfx > 0.0 ? custom[u] : plain[u];
-    if (!dst[0])
-        snprintf(dst, sizeof(custom[u]), "%sB%s-LYP", PFX[u], in->iop_hfx > 0.0 ? "+HF" : "");
-    return dst;
 }
 
 /* a shipped basis set, every element of its file read once per process */
@@ -1725,35 +1623,3 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
     return 0;
 }
 
-int g16_oniom_run(const gjf_job *in, const gdft_job *job, gdft_work work, int opt, double *fin, gdft_res *res, char *err, size_t cap) {
-    gdft_oniom_spec sp = { .nlayers = in->oniom_layers, .embed = in->oniom_embed, .layer = in->oniom_layer, .link_host = in->oniom_link_host, .link_z = in->oniom_link_z, .link_scale = in->oniom_link_scale };
-    g16_func *fs[3] = { 0 };
-    for (int l = 0; l < in->oniom_layers; l++) {
-        if (in->oniom_func[l] >= GJF_PM6 && in->oniom_func[l] <= GJF_DFTB) {
-            for (int k = 0; k < l; k++)
-                g16_func_close(fs[k]);
-            return snprintf(err, cap, "unsupported NDDO layer method (only PM7 is parameterized)"), -1;
-        }
-        fs[l] = g16_func_open(in->oniom_func[l]);
-        if (!fs[l]) {
-            for (int k = 0; k < l; k++)
-                g16_func_close(fs[k]);
-            return -1;
-        }
-        sp.funcs[l] = (in->unres || in->rohf) ? &fs[l]->ufunc : &fs[l]->func;
-        sp.bases[l] = in->oniom_basis[l];
-        sp.nddo[l] = (in->oniom_func[l] >= GJF_PM7 && in->oniom_func[l] <= GJF_MNDO) ? (int)(in->oniom_func[l] - GJF_PM7 + 1) : 0;
-        const libset *orb = load_set(sp.bases[l], err, cap);
-        if (!orb) {
-            for (int k = 0; k <= l; k++)
-                g16_func_close(fs[k]);
-            return -1;
-        }
-        sp.elems[l] = orb->elems;
-        sp.nelems[l] = orb->nelem;
-    }
-    const int st = gdft_oniom_run(job, &sp, work, opt, fin, res);
-    for (int l = 0; l < in->oniom_layers; l++)
-        g16_func_close(fs[l]);
-    return st;
-}

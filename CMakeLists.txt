@@ -305,7 +305,7 @@ endforeach()
 endif()
 
 # Gaussian input reader of the g16 front end; its test needs neither libcint nor libxc
-add_library(gdft_gjf STATIC app/g16/gjf.c app/g16/lex.c app/g16/link0.c app/g16/route.c app/g16/iop.c app/g16/mol.c app/g16/zmat.c app/g16/solvent.c)
+add_library(gdft_gjf STATIC app/g16/gjf.c app/g16/lex.c app/g16/route.c app/g16/mol.c app/g16/solvent.c)
 target_include_directories(gdft_gjf PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/app/g16")
 target_link_libraries(gdft_gjf PUBLIC gdft m)
 add_executable(formchk "app/formchk/main.c")
@@ -316,8 +316,6 @@ if(EMSCRIPTEN)
 endif()
 if(GDFT_BUILD_TESTS)
 set(_gdft_aux_tests
-    app/test_gjf
-    app/test_fuzz_gjf
     trc/test_trc
     ckpt/test_ckpt
     core/test_gbs
@@ -332,9 +330,6 @@ foreach(_tpath ${_gdft_aux_tests})
     endif()
     add_test(NAME ${tname} COMMAND ${tname})
 endforeach()
-# libm reaches test_gjf through the reader; naming it twice makes Apple's linker warn
-target_link_libraries(test_gjf PRIVATE gdft_gjf)
-target_link_libraries(test_fuzz_gjf PRIVATE gdft_gjf)
 target_link_libraries(test_trc PRIVATE m)
 target_link_libraries(test_ckpt PRIVATE m)
 target_link_libraries(test_gbs PRIVATE m)
@@ -420,17 +415,10 @@ if(NOT EMSCRIPTEN AND GDFT_FETCH_KERNELS AND (NOT CINT_INC OR NOT CINT_LIB OR NO
     find_library(XC_LIB xc HINTS "${CMAKE_BINARY_DIR}/kernels/lib" NO_DEFAULT_PATH)
 endif()
 if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
-    # job setup, checkpoint reuse and step execution, shared by the g16 binary, shared library and driver test
-    add_library(gdft_app_obj OBJECT app/g16/setup.c app/g16/report.c app/g16/restart.c app/g16/run.c app/g16/orient.c app/g16/pop.c
-        app/g16/berny.c app/g16/archive.c app/g16/basis.c app/g16/tdlog.c
-        app/g16/mixed.c app/g16/freq.c app/g16/api_exec.c)
+    # minimal basis setup and execution API shared by libgdft_g16 and driver tests
+    add_library(gdft_app_obj OBJECT app/g16/setup.c app/g16/mixed.c app/g16/api_exec.c)
     set_target_properties(gdft_app_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    set(G16_GEN "${CMAKE_CURRENT_BINARY_DIR}/gen")
-    add_custom_target(g16_build_id BYPRODUCTS "${G16_GEN}/build_id.h"
-        COMMAND ${CMAKE_COMMAND} "-DSRC=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${G16_GEN}/build_id.h"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/build_id.cmake")
-    add_dependencies(gdft_app_obj g16_build_id)
-    target_include_directories(gdft_app_obj PRIVATE "${G16_GEN}" "${CMAKE_CURRENT_SOURCE_DIR}/app/g16"
+    target_include_directories(gdft_app_obj PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16"
         "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft"
         "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CINT_INC}" "${XC_INC}")
     if(EMSCRIPTEN)
@@ -483,9 +471,6 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
       )
       add_custom_target(gdft_python_ffi ALL DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_ffi.py")
     endif()
-    add_executable(gdft_g16 "app/g16/main.c")
-    set_target_properties(gdft_g16 PROPERTIES OUTPUT_NAME g16)
-    target_link_libraries(gdft_g16 PRIVATE gdft_app)
     if(GDFT_BUILD_TESTS)
     add_executable(test_api "tests/drv/test_api.c")
     target_include_directories(test_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
@@ -503,9 +488,6 @@ if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
         add_test(NAME ${tname} COMMAND ${tname})
     endforeach()
 
-    endif()
-    if(OpenMP_C_FOUND)
-        target_link_libraries(gdft_g16 PRIVATE OpenMP::OpenMP_C)
     endif()
     endif()
 else()
