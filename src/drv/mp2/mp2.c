@@ -725,9 +725,10 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
         const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
         if (o <= 0 || v <= 0)
             return *e_corr = 0.0, 0;
+        const size_t batch_bytes = (job && job->mp2_batch_bytes > 0) ? (size_t)job->mp2_batch_bytes : _MP2_BATCH_BYTES;
         const size_t one_o_bytes = (size_t)(nfit * v) * sizeof(double);
-        int64_t ob = (one_o_bytes > 0 && one_o_bytes < _MP2_BATCH_BYTES)
-            ? (int64_t)(_MP2_BATCH_BYTES / one_o_bytes) : 1;
+        int64_t ob = (one_o_bytes > 0 && one_o_bytes < batch_bytes)
+            ? (int64_t)(batch_bytes / one_o_bytes) : 1;
         if (ob < 1)
             ob = 1;
         if (ob > o)

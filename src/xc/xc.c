@@ -3042,8 +3042,8 @@ static void sel_cache_wrk(void *ctx, int thr) {
 }
 
 int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restrict g, int nthreads, double cut,
-    int64_t *restrict tmp_fns, int64_t *restrict act, int64_t *restrict starts, int64_t *restrict offs,
-    int64_t **fns_out, double **cache_out) {
+    size_t cache_bytes, int64_t *restrict tmp_fns, int64_t *restrict act, int64_t *restrict starts,
+    int64_t *restrict offs, int64_t **fns_out, double **cache_out) {
     GDFT_SPAN_FN("xc");
     const int nth = nthreads > 0 ? nthreads : 1;
     const int64_t nblk = g->nblk;
@@ -3066,7 +3066,8 @@ int gdft_xc_select_cache(const gdft_xcbas *restrict b, const gdft_xcgrid *restri
         offs[blk] = ga ? 0 : -2;
         geom_elems += (int64_t)ncomp * ga * np;
     }
-    const int64_t budget_elems = (int64_t)(_XC_CACHE_BUDGET / sizeof(double));
+    const size_t budget_bytes = cache_bytes > 0 ? cache_bytes : _XC_CACHE_BUDGET;
+    const int64_t budget_elems = (int64_t)(budget_bytes / sizeof(double));
     const int64_t cache_cap = geom_elems < budget_elems ? geom_elems : budget_elems;
     int64_t *blk_ord = NULL;
     if (geom_elems > budget_elems && nblk > 0 && b->nao > 0) {

@@ -826,12 +826,12 @@ def test_g16_package_modular_exports() -> None:
 
 
 def test_gdft_job_config_fields_exposed() -> None:
-    """Verify all 12 gdft_job config fields round-trip on SCF, DFT, and G16Job."""
-    from gdft import _ffi as ffi
+    """Verify all 15 gdft_job config fields round-trip on SCF, DFT, build_c_job, and G16Job."""
     from gdft import dft
+    from gdft.g16 import runner
 
     mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
-    cfg = {
+    cfg_g16 = {
         "scf_vshift": 0.25,
         "scf_diis_mode": 1,
         "cphf_conv": 1e-9,
@@ -845,31 +845,51 @@ def test_gdft_job_config_fields_exposed() -> None:
         "cas_maxcyc": 64,
         "polar_step": 1e-3,
     }
+    cfg = {
+        **cfg_g16,
+        "mem_budget_bytes": 512 << 20,
+        "xc_cache_bytes": 256 << 20,
+        "mp2_batch_bytes": 128 << 20,
+    }
     mf_hf = scf.RHF(mol, **cfg)
     mf_ks = dft.RKS(mol, xc="pbe", **cfg)
     for mf in (mf_hf, mf_ks):
         d = mf.to_dict()
         for k, v in cfg.items():
             assert d[k] == v
-        job_c = ffi.gdft_job()
-        mf.apply_job_config(job_c)
-        assert abs(job_c.scf_vshift - 0.25) < 1e-12
-        assert job_c.scf_diis_mode == 1
-        assert abs(job_c.cphf_conv - 1e-9) < 1e-15
-        assert abs(job_c.td_conv - 1e-7) < 1e-15
-        assert abs(job_c.td_print_cut - 0.05) < 1e-12
-        assert job_c.opt_maxtot == 128
-        assert abs(job_c.opt_maxstep - 0.2) < 1e-12
-        assert abs(job_c.opt_conv - 1e-4) < 1e-12
-        assert job_c.eom_maxcyc == 64
-        assert abs(job_c.eom_conv - 1e-7) < 1e-15
-        assert job_c.cas_maxcyc == 64
-        assert abs(job_c.polar_step - 1e-3) < 1e-12
+        job_c, fn_h, lib16, _keep = mf.build_c_job()
+        try:
+            assert abs(job_c.scf_vshift - 0.25) < 1e-12
+            assert job_c.scf_diis_mode == 1
+            assert abs(job_c.cphf_conv - 1e-9) < 1e-15
+            assert abs(job_c.td_conv - 1e-7) < 1e-15
+            assert abs(job_c.td_print_cut - 0.05) < 1e-12
+            assert job_c.opt_maxtot == 128
+            assert abs(job_c.opt_maxstep - 0.2) < 1e-12
+            assert abs(job_c.opt_conv - 1e-4) < 1e-12
+            assert job_c.eom_maxcyc == 64
+            assert abs(job_c.eom_conv - 1e-7) < 1e-15
+            assert job_c.cas_maxcyc == 64
+            assert abs(job_c.polar_step - 1e-3) < 1e-12
+            assert job_c.mem_budget_bytes == (512 << 20)
+            assert job_c.xc_cache_bytes == (256 << 20)
+            assert job_c.mp2_batch_bytes == (128 << 20)
+        finally:
+            lib16.g16_func_close(fn_h)
 
-    gj = g16.G16Job.from_mol(mol, method="PBE", basis="sto-3g", **cfg)
+    gj = g16.G16Job.from_mol(mol, method="PBE", basis="sto-3g", **cfg_g16)
+    gj.mem = "512MB"
     gj_rt = g16.G16Job.from_dict(gj.to_dict())
-    for k, v in cfg.items():
+    for k, v in cfg_g16.items():
         assert getattr(gj_rt, k) == v
+    mf_from_gj = runner._build_mf(gj_rt, mol)
+    assert mf_from_gj.mem_budget_bytes == (512 << 20)
+    job_gj, fn_h, lib16, _keep = mf_from_gj.build_c_job()
+    try:
+        assert job_gj.mem_budget_bytes == (512 << 20)
+        assert abs(job_gj.scf_vshift - 0.25) < 1e-12
+    finally:
+        lib16.g16_func_close(fn_h)
 
 
 def test_dynamic_atom_counts_no_caps() -> None:

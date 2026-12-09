@@ -41,6 +41,36 @@ from .parser import (
 )
 
 
+def _parse_mem_bytes(mem: str) -> int:
+    """Parse a Gaussian %Mem specification (e.g. '512MB', '2GB', '100MW') into bytes."""
+    s = mem.strip().upper()
+    if not s:
+        return 0
+    units = (
+        ("GB", 1024**3),
+        ("MB", 1024**2),
+        ("KB", 1024),
+        ("GW", 8 * 1024**3),
+        ("MW", 8 * 1024**2),
+        ("KW", 8 * 1024),
+        ("B", 1),
+        ("W", 8),
+    )
+    for suf, mult in units:
+        if s.endswith(suf):
+            num = s[: -len(suf)].strip()
+            try:
+                val = int(float(num) * mult)
+                return max(0, val)
+            except ValueError:
+                return 0
+    try:
+        val = int(s)
+        return val * 8 if val > 0 else 0
+    except ValueError:
+        return 0
+
+
 def _build_mf(job: G16Job, mol: Mole) -> _scf._SCFBase:
     """Instantiate and configure a gdft mean-field object (RHF/UHF/ROHF/RKS/UKS/ROKS) from a G16Job."""
     prefix, base_m = _strip_spin_prefix(job.method)
@@ -107,6 +137,17 @@ def _build_mf(job: G16Job, mol: Mole) -> _scf._SCFBase:
         mf.cas_maxcyc = int(job.cas_maxcyc)
     if job.polar_step > 0.0:
         mf.polar_step = float(job.polar_step)
+    mem_b = int(getattr(job, "mem_budget_bytes", 0) or 0)
+    if mem_b <= 0 and job.mem:
+        mem_b = _parse_mem_bytes(job.mem)
+    if mem_b > 0:
+        mf.mem_budget_bytes = mem_b
+    xc_b = int(getattr(job, "xc_cache_bytes", 0) or 0)
+    if xc_b > 0:
+        mf.xc_cache_bytes = xc_b
+    mp2_b = int(getattr(job, "mp2_batch_bytes", 0) or 0)
+    if mp2_b > 0:
+        mf.mp2_batch_bytes = mp2_b
     if job.nosymm:
         mf.nosymm = True
     if job.grid:
@@ -307,6 +348,8 @@ def _run_pm7(job: G16Job, mol: Mole) -> tuple[float, bool, int, np.ndarray | Non
     z_arr = np.ascontiguousarray(mol.atom_charges(), dtype=np.int32)
     xyz_arr = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
     c_job = ffi.gdft_job()
+    require_lib_gdft().gdft_job_init(ctypes.byref(c_job))
+    _build_mf(job, mol).apply_job_config(c_job)
     c_job.natm = int(natm)
     c_job.charge = int(job.charge)
     c_job.smult = int(job.mult)

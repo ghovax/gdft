@@ -72,6 +72,9 @@ class _SCFBase:
         eom_conv: float = 0.0,
         cas_maxcyc: int = 0,
         polar_step: float = 0.0,
+        mem_budget_bytes: int = 0,
+        xc_cache_bytes: int = 0,
+        mp2_batch_bytes: int = 0,
     ) -> None:
         if not isinstance(mol, Mole):
             raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
@@ -107,6 +110,9 @@ class _SCFBase:
         self.eom_conv: float = float(eom_conv)
         self.cas_maxcyc: int = int(cas_maxcyc)
         self.polar_step: float = float(polar_step)
+        self.mem_budget_bytes: int = int(mem_budget_bytes)
+        self.xc_cache_bytes: int = int(xc_cache_bytes)
+        self.mp2_batch_bytes: int = int(mp2_batch_bytes)
         self.grid_level: int = 0
         self.with_df: bool = True
         self.auxbasis: str | None = None
@@ -265,6 +271,25 @@ class _SCFBase:
             job.cas_maxit = int(self.cas_maxcyc)
         if self.polar_step > 0.0:
             job.polar_step = float(self.polar_step)
+        if self.mem_budget_bytes > 0:
+            job.mem_budget_bytes = int(self.mem_budget_bytes)
+        if self.xc_cache_bytes > 0:
+            job.xc_cache_bytes = int(self.xc_cache_bytes)
+        if self.mp2_batch_bytes > 0:
+            job.mp2_batch_bytes = int(self.mp2_batch_bytes)
+
+    def build_c_job(self) -> tuple[ffi.gdft_job, Any, Any, list[Any]]:
+        """Initialize a C ``gdft_job`` for this molecule and apply all solver config fields.
+
+        Returns:
+            Tuple ``(job, fn_handle, lib16, keep)`` where ``job`` has all configured
+            solver tolerances and memory budgets applied via :meth:`apply_job_config`.
+        """
+        from ._intor import _init_c_job
+
+        job, fn_handle, lib16, keep = _init_c_job(self.mol)
+        self.apply_job_config(job)
+        return job, fn_handle, lib16, keep
 
     def validate(self) -> None:
         """Run strict upfront C validation on mol + SCF configuration."""
@@ -864,6 +889,9 @@ class _SCFBase:
             "eom_conv",
             "cas_maxcyc",
             "polar_step",
+            "mem_budget_bytes",
+            "xc_cache_bytes",
+            "mp2_batch_bytes",
             "fermi",
             "guess_mix",
             "nosymm",
@@ -1087,6 +1115,9 @@ class _SCFBase:
             "eom_conv": float(self.eom_conv),
             "cas_maxcyc": int(self.cas_maxcyc),
             "polar_step": float(self.polar_step),
+            "mem_budget_bytes": int(self.mem_budget_bytes),
+            "xc_cache_bytes": int(self.xc_cache_bytes),
+            "mp2_batch_bytes": int(self.mp2_batch_bytes),
             "converged": bool(self.converged),
             "e_tot": float(self.e_tot) if self.e_tot is not None else None,
             "e_elec": float(self.e_elec) if self.e_elec is not None else None,
