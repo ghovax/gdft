@@ -5,6 +5,7 @@
 #include "gdft_x2c.h"
 #include "priv.h"
 
+extern void gdft_grid_coarse_init(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads);
 extern void gdft_grid_cosx_final_init(gdft_grid *g, const gdft_mol *m, int nthreads);
 extern int gdft_cosx_ex_tol(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cint *ci, const gdft_xcgrid *grid,
     const int *atm, int natm, const int *bas, int nbas, const double *env, int env_len,
@@ -18,8 +19,47 @@ static const double _SCF_INC_K_DD_MIN = 1e-14;
 extern int gdft_cosx_regrid(gdft_cosx *cx, const gdft_blas *bl, const gdft_xcgrid *grid,
     const double *S_d, int nthreads);
 
-static const double _SCF_GRID_SWITCH_GRAD = 5e-3;
-static const double _SCF_GRID_SWITCH_DE = 1e-3;
+static const double _SCF_GRID_SWITCH_GRAD_MIN = 1e-5;
+static const double _SCF_GRID_SWITCH_GRAD_REL = 1e2;
+static const double _SCF_GRID_SWITCH_DE_MIN = 1e-6;
+static const double _SCF_GRID_SWITCH_DE_REL = 1e4;
+enum { _SCF_GRID_FINE_RESERVE = 16, _SCF_GRID_DIIS_KEEP = 8 };
+
+/* Shift cached DIIS Fock and error vectors across a coarse-to-fine grid promotion. */
+static void scf_diis_shift(scf_diis_t *st, const double *dF, const double *dE) {
+    const int cnt = st->cnt;
+    const int64_t nf = st->nf, ne = st->ne;
+    for (int i = 0; i < cnt; i++) {
+        double *restrict fi = st->f[i];
+        double *restrict ei = st->e[i];
+#pragma omp simd
+        for (int64_t k = 0; k < nf; k++)
+            fi[k] += dF[k];
+#pragma omp simd
+        for (int64_t k = 0; k < ne; k++)
+            ei[k] += dE[k];
+    }
+    for (int i = 0; i < cnt; i++) {
+        const double *restrict ei = st->e[i];
+        const double *restrict di = st->d[i];
+        for (int j = 0; j <= i; j++) {
+            const double *restrict ej = st->e[j];
+            double s = 0.0;
+#pragma omp simd reduction(+ : s)
+            for (int64_t k = 0; k < ne; k++)
+                s += ei[k] * ej[k];
+            st->gram[i][j] = st->gram[j][i] = s;
+        }
+        for (int j = 0; j < cnt; j++) {
+            const double *restrict fj = st->f[j];
+            double s = 0.0;
+#pragma omp simd reduction(+ : s)
+            for (int64_t k = 0; k < nf; k++)
+                s += di[k] * fj[k];
+            st->dfmat[i][j] = s;
+        }
+    }
+}
 
 static int scf_has_custom_xc(const gdft_xcfun *xc) {
     if (!xc || !xc->kind)
@@ -1068,7 +1108,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
     gdft_grid cgrid = { 0 };
     int use_coarse = 0, fine_iters = 0;
     if (!status && allow_two_grid) {
-        gdft_grid_init_lvl(&cgrid, &m, 1, 0, nthreads);
+        gdft_grid_coarse_init(&cgrid, &m, job, 0, nthreads);
         if (cgrid.xc_grid.nblk > 0 && cgrid.xc_grid.nblk < grid.xc_grid.nblk)
             use_coarse = 1;
         else
@@ -1111,19 +1151,55 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             has_prev_s = 1;
         }
 
-        const double max_err = scf_assemble_fock(&bl, &fs, it, ns, rohf, n, nmo, nel, occ, used_fermi, used_damp,
+        double max_err = scf_assemble_fock(&bl, &fs, it, ns, rohf, n, nmo, nel, occ, used_fermi, used_damp,
             exc_val, enuc, e_solv, H_d, S_d, X_d, SX_d, C_d, D_d, jk_d, jk_lr, vxc_d, solv ? v_solv : NULL,
             F_d, eps_d, T1_d, T2_d, M_d, A_d, B_d, err_d, &e_tot);
+        const double e_scale = fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0;
+        const double base_etol = job->scf_e_tol > 0.0 ? job->scf_e_tol : 1e-3 * dtol;
+        e_tol = base_etol * e_scale;
+        const double coarse_grad = fmax(_SCF_GRID_SWITCH_GRAD_MIN, _SCF_GRID_SWITCH_GRAD_REL * dtol);
+        const double coarse_de = fmax(_SCF_GRID_SWITCH_DE_MIN, _SCF_GRID_SWITCH_DE_REL * base_etol) * e_scale;
+        const int fine_cutoff = scf_lim > _SCF_GRID_FINE_RESERVE ? scf_lim - _SCF_GRID_FINE_RESERVE : scf_lim / 2;
+        if (use_coarse && ((it >= 2 && max_err < coarse_grad && fabs(e_tot - e_prev) < coarse_de)
+                || it >= fine_cutoff)) {
+            const gdft_mark pmark = gdft_arena_mark();
+            double *f_old = gdft_take((size_t)(ns_fock * nn) * sizeof(double));
+            double *e_old = gdft_take((size_t)(ns_fock * nmo * nmo) * sizeof(double));
+            if (f_old && e_old) {
+                memcpy(f_old, F_d, (size_t)(ns_fock * nn) * sizeof(double));
+                memcpy(e_old, err_d, (size_t)(ns_fock * nmo * nmo) * sizeof(double));
+            }
+            use_coarse = 0;
+            gdft_grid_free(&cgrid);
+            lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
+            status |= scf_build_vxc(&m, &grid, &fs, &bl, &soao, it, ns, n, nmo, nel, occ, job->xc_dens_cut,
+                used_fermi, used_damp, nthreads, C_d, D_d, C_occ, vxc_d, &exc_val);
+            lap_stage(res->stage_ms, GDFT_ST_XC, mark);
+            max_err = scf_assemble_fock(&bl, &fs, it, ns, rohf, n, nmo, nel, occ, used_fermi, used_damp,
+                exc_val, enuc, e_solv, H_d, S_d, X_d, SX_d, C_d, D_d, jk_d, jk_lr, vxc_d, solv ? v_solv : NULL,
+                F_d, eps_d, T1_d, T2_d, M_d, A_d, B_d, err_d, &e_tot);
+            if (f_old && e_old && diis.cnt > 0) {
+                scf_diis_trim(&diis, _SCF_GRID_DIIS_KEEP);
+#pragma omp simd
+                for (int64_t k = 0; k < ns_fock * nn; k++)
+                    f_old[k] = F_d[k] - f_old[k];
+#pragma omp simd
+                for (int64_t k = 0; k < ns_fock * nmo * nmo; k++)
+                    e_old[k] = err_d[k] - e_old[k];
+                scf_diis_shift(&diis, f_old, e_old);
+            } else {
+                scf_diis_reset(&diis);
+            }
+            gdft_arena_free(pmark);
+            e_prev = 0.0;
+            err_prev = 1e30;
+        }
         GDFT_COUNTER("scf_e", e_tot);
         GDFT_COUNTER("scf_err", max_err);
         if (it > 0)
             GDFT_COUNTER("scf_de", e_tot - e_prev);
         if (job->on_scf)
             job->on_scf(job->scf_ctx, it + 1, e_tot, max_err);
-
-        const double e_scale = fabs(e_tot) > 100.0 ? fabs(e_tot) / 100.0 : 1.0;
-        const double base_etol = job->scf_e_tol > 0.0 ? job->scf_e_tol : 1e-3 * dtol;
-        e_tol = base_etol * e_scale;
         const int grid_floor = fs.is_dft && max_err >= 0.5 * err_prev && fabs(e_tot - e_prev) < 0.1 * e_tol
             && rmsd < 5.0 * dtol && max_err < 10.0 * dtol;
         if (!use_coarse)
@@ -1168,8 +1244,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
         err_prev = max_err;
         if (!(it == 0 && cold))
             scf_diis_push(&diis, F_d, err_d, D_d, e_tot);
-        if (allow_two_grid && !use_coarse && fine_iters == 4)
-            scf_diis_trim(&diis, 4);
         GDFT_COUNTER("scf_dim", (double)diis.cnt);
 
         const int e_up = (it >= 2 && e_last != 0.0 && e_tot > e_last + 1e-2);
@@ -1228,13 +1302,6 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job, const gdft_mol *mp, const gdf
             status = gdft_sym_orbs(&m, job->bl, C_f, nmo, nmo < prop->cap ? nmo : prop->cap, nthreads, &first);
             if (!first.nirr)
                 guess[0] = -1;
-        }
-        if (use_coarse && ((it >= 2 && max_err < _SCF_GRID_SWITCH_GRAD && fabs(e_tot - e_last) < _SCF_GRID_SWITCH_DE)
-                || it >= scf_lim - 8)) {
-            use_coarse = 0;
-            gdft_grid_free(&cgrid);
-            e_prev = 0.0;
-            err_prev = 1e30;
         }
         lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
         GDFT_INTERVAL("drv", "scf_iter", iter0, *mark);

@@ -931,6 +931,14 @@ void gdft_grid_cosx_init(gdft_grid *g, const gdft_mol *m, int nthreads) {
     mkgrid_cfg(g, m, &cosx, 0, _GRID_COSX_WT_CUT, _GRID_COSX_AO_CUT, _GRID_COSX_BECKE_CUT, 0, nthreads);
 }
 
+void gdft_grid_coarse_init(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads) {
+    const double wt_cut = (job && job->grid_prune_tol > 0.0) ? job->grid_prune_tol : _GRID_WT_CUT;
+    const double ao_cut = (job && job->xc_ao_cut > 0.0) ? job->xc_ao_cut : _GRID_AO_CUT;
+    const double bcut = (job && job->becke_cut > 0.0) ? job->becke_cut : _GRID_BECKE_CUT;
+    const qgrid_t coarse = { 35, 35, LEBC_N, LEBC, 0 };
+    mkgrid_cfg(g, m, &coarse, cache_ord, wt_cut, ao_cut, bcut, 0, nthreads);
+}
+
 void gdft_grid_cosx_final_init(gdft_grid *g, const gdft_mol *m, int nthreads) {
     /* Compact pruned COSX final-energy grid: 35/45 radial, Bragg-Slater pruned 302-pt valence Lebedev. */
     const qgrid_t cosx_f = { 35, 45, 302, LEB302, 3 };
