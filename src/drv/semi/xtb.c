@@ -869,6 +869,11 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const gdft_bcsr *S, g
     const double *xyz = c->xyz;
     const _xtb_shell *sh = c->sh;
 
+    double emin_s = 0.0, emax_s = 1.0;
+    gdft_bcsr_spec_bounds(bl, S, c->bcfg.lanczos_k, c->bcfg.lanczos_tol, c->bcfg.lanczos_pad, &emin_s, &emax_s);
+    const double ltol = c->bcfg.lanczos_tol;
+    const double kappa_s = sqrt((emax_s > ltol ? emax_s : 1.0) / (emin_s > ltol ? emin_s : ltol));
+
     gdft_bcsr X, S_half, H0_orth, F_orth, XH0;
     gdft_bcsr P_orth[2];
     if (gdft_bcsr_sinvhalf_slot(bl, S, &c->bcfg, _XTB_SCR_X, _XTB_SCR_PO0, _XTB_SCR_TMP0, &X) != 0)
@@ -902,6 +907,13 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const gdft_bcsr *S, g
         for (int s = 0; s < nsh; s++)
             m_sh[s] = (double)c->cfg.spin / (double)nsh;
     }
+
+    double *v_ao_prev = gdft_take_zeros((size_t)(unrestricted ? 2 * nao : nao) * sizeof(double));
+    if (!v_ao_prev)
+        return -2;
+    double emin_sp[2] = { 0.0, 0.0 }, emax_sp[2] = { 0.0, 0.0 };
+    double weyl_acc[2] = { 0.0, 0.0 }, span_ref[2] = { 0.0, 0.0 };
+    int have_bnds[2] = { 0, 0 };
 
     int diis_n = 0, it = 0, conv = 0;
     double e_el = 0.0, e_el_prev = 0.0, e_h0 = 0.0, e_scc = 0.0;
@@ -939,8 +951,35 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const gdft_bcsr *S, g
                 if (gdft_bcsr_fermi_slot(bl, nocc, &F_orth, beta_ha, &c->bcfg, po_slot, &P_orth[sp], nthreads) != 0)
                     return -3;
             } else {
-                if (gdft_bcsr_sp2_slot(bl, nocc, &F_orth, sp2_tol, &c->bcfg, po_slot, _XTB_SCR_TMP0, &P_orth[sp]) != 0)
+                double *vp = v_ao_prev + (size_t)sp * (size_t)nao;
+                if (have_bnds[sp]) {
+                    double dv_min = v_ao[0] - vp[0], dv_max = dv_min;
+                    for (int i = 1; i < nao; i++) {
+                        const double dv = v_ao[i] - vp[i];
+                        if (dv < dv_min) dv_min = dv;
+                        if (dv > dv_max) dv_max = dv;
+                    }
+                    const double shift = dv_min + dv_max;
+                    const double delta = kappa_s * (dv_max - dv_min);
+                    if (weyl_acc[sp] + delta < 0.5 * c->bcfg.lanczos_pad * span_ref[sp]) {
+                        emin_sp[sp] += shift - delta;
+                        emax_sp[sp] += shift + delta;
+                        weyl_acc[sp] += delta;
+                    } else {
+                        emin_sp[sp] = 0.0;
+                        emax_sp[sp] = 0.0;
+                        weyl_acc[sp] = 0.0;
+                        have_bnds[sp] = 0;
+                    }
+                }
+                memcpy(vp, v_ao, (size_t)nao * sizeof(double));
+                if (gdft_bcsr_sp2_bounds_slot(bl, nocc, &F_orth, sp2_tol, &c->bcfg, po_slot, _XTB_SCR_TMP0,
+                        &P_orth[sp], &emin_sp[sp], &emax_sp[sp]) != 0)
                     return -3;
+                if (!have_bnds[sp] && emax_sp[sp] > emin_sp[sp]) {
+                    span_ref[sp] = emax_sp[sp] - emin_sp[sp];
+                    have_bnds[sp] = 1;
+                }
             }
             e_h0 += max_occ * gdft_bcsr_trace_prod(&P_orth[sp], &H0_orth);
             memset(diag_ps, 0, (size_t)nao * sizeof(double));
@@ -1386,7 +1425,7 @@ int gdft_xtb_run(const gdft_blas *bl, int natm, const int *z, const double *xyz,
     int *perm = gdft_take((size_t)natm * sizeof(int));
     int *z_ord = gdft_take((size_t)natm * sizeof(int));
     double *xyz_ord = gdft_take((size_t)(3 * natm) * sizeof(double));
-    if (!perm || !z_ord || !xyz_ord || gdft_morton_order(natm, xyz, perm) != 0) {
+    if (!perm || !z_ord || !xyz_ord || gdft_rcb_order(natm, xyz, perm) != 0) {
         gdft_arena_free(mk);
         return -2;
     }

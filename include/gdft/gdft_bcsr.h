@@ -146,6 +146,8 @@ static inline uint32_t gdft_spatial_cell_hash(int cx, int cy, int cz, int hmask)
 int gdft_spatial_grid_build(int natm, const double *xyz, double r_cut, int min_hash_cap, gdft_spatial_grid *grid);
 /* Compute a 3D Morton (Z-order) permutation `perm` of length `natm` for coordinates `xyz` to maximize BCSR block sparsity. */
 int gdft_morton_order(int natm, const double *xyz, int *perm);
+/* Compute a 3D recursive coordinate bisection (RCB) permutation `perm` of length `natm` for coordinates `xyz`. */
+int gdft_rcb_order(int natm, const double *xyz, int *perm);
 
 /* Pack BCSR matrix `src` into persistent thread-local scratch slot `slot` so arena temporaries can be reclaimed. */
 int gdft_bcsr_save(const gdft_bcsr *src, int slot, gdft_bcsr *dst);
@@ -195,6 +197,10 @@ int gdft_bcsr_sinvhalf_slot(const gdft_blas *blas, const gdft_bcsr *S, const gdf
 /* Compute orthonormal-basis density matrix `P_out` for `nocc` orbitals via arena-reclaiming SP2 purification with degeneracy projection. */
 int gdft_bcsr_sp2_slot(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tol,
     const gdft_bcsr_solv_cfg *cfg, int slot_p, int slot_x2, gdft_bcsr *P_out);
+/* Compute orthonormal-basis density matrix `P_out` via SP2 purification reusing and updating optional spectral bounds `[emin_io, emax_io]`. */
+int gdft_bcsr_sp2_bounds_slot(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tol,
+    const gdft_bcsr_solv_cfg *cfg, int slot_p, int slot_x2, gdft_bcsr *P_out,
+    double *emin_io, double *emax_io);
 /* Compute finite-temperature Fermi-Dirac density matrix `P_out` at inverse temperature `beta_ha` (Ha^-1) via recursive BCSR expansion. */
 int gdft_bcsr_fermi_slot(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double beta_ha,
     const gdft_bcsr_solv_cfg *cfg, int slot_p, gdft_bcsr *P_out, int nthreads);
