@@ -78,6 +78,16 @@ void gdft_job_init(gdft_job *job) {
     job->mp2_occ_tile_max = 8;
     job->opt_conv = 1.0;
     job->pbc_nk = 1;
+    gdft_stream_cfg scfg;
+    gdft_stream_cfg_init(&scfg);
+    job->stream_cache_bytes = scfg.cache_bytes;
+    job->stream_qqr_ext_fac = scfg.qqr_ext_fac;
+    job->stream_dtol_fac = scfg.dtol_fac;
+    job->marij_cell_h = scfg.marij_cell_h;
+    job->marij_ovlp_max = scfg.marij_ovlp_max;
+    job->marij_mp_fac = scfg.marij_mp_fac;
+    for (int l = 0; l < 5; l++)
+        job->marij_ws[l] = scfg.marij_ws[l];
 }
 
 static void job_fill_defaults(gdft_job *j) {
@@ -140,6 +150,14 @@ static void job_fill_defaults(gdft_job *j) {
     if (j->df_bpq_tile_max <= 0) j->df_bpq_tile_max = d.df_bpq_tile_max;
     if (j->mp2_occ_tile_bytes == 0) j->mp2_occ_tile_bytes = d.mp2_occ_tile_bytes;
     if (j->mp2_occ_tile_max <= 0) j->mp2_occ_tile_max = d.mp2_occ_tile_max;
+    if (j->stream_cache_bytes == 0) j->stream_cache_bytes = d.stream_cache_bytes;
+    if (j->stream_qqr_ext_fac <= 0.0) j->stream_qqr_ext_fac = d.stream_qqr_ext_fac;
+    if (j->stream_dtol_fac <= 0.0) j->stream_dtol_fac = d.stream_dtol_fac;
+    if (j->marij_cell_h <= 0.0) j->marij_cell_h = d.marij_cell_h;
+    if (j->marij_ovlp_max <= 0.0) j->marij_ovlp_max = d.marij_ovlp_max;
+    if (j->marij_mp_fac <= 0.0) j->marij_mp_fac = d.marij_mp_fac;
+    for (int l = 0; l < 5; l++)
+        if (j->marij_ws[l] <= 0.0) j->marij_ws[l] = d.marij_ws[l];
 }
 
 const char *gdft_stage_name(int stage) {

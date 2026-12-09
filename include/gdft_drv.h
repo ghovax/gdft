@@ -406,6 +406,13 @@ typedef struct {
     int df_bpq_tile_max; /**< Maximum auxiliary-mode tile size for AO-to-MO DF factor transformation (default 16). */
     uint64_t mp2_occ_tile_bytes; /**< Target per-thread occupied-pair tile byte budget for DF-MP2 contractions (default 8 MiB, 8ULL << 20). */
     int mp2_occ_tile_max; /**< Maximum occupied-orbital tile size for DF-MP2 contractions (default 8). */
+    uint64_t stream_cache_bytes; /**< Streaming Direct-RI-J sparse near-field cache budget in bytes (default 128 MiB, 128ULL << 20). */
+    double stream_qqr_ext_fac; /**< Streaming Direct-RI-J Gaussian extent multiplier for QQR bounds (default 2.0). */
+    double stream_dtol_fac; /**< Streaming Direct-RI-J density-screened QQR threshold factor relative to dfit_tol (default 1e-1). */
+    double marij_cell_h; /**< MARIJ spatial cell edge length in bohr (default 2.0). */
+    double marij_ovlp_max; /**< MARIJ maximum Gaussian overlap extent factor for pair binning (default 4.8). */
+    double marij_mp_fac; /**< MARIJ multipole radius multiplier on inverse-exponent extent (default 1.45). */
+    double marij_ws[5]; /**< MARIJ well-separatedness factors ws(l_k) for auxiliary angular momenta l = 0..4 (default {2.50, 3.10, 3.65, 4.20, 4.75}). */
 } gdft_job;
 
 /** @brief Initialize a gdft_job with centralized power-of-2 and power-of-10 solver defaults.

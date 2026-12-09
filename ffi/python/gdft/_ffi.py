@@ -612,6 +612,7 @@ class gdft_spec(ctypes.Structure): pass
 class gdft_stab_cfg(ctypes.Structure): pass
 class gdft_stab_res(ctypes.Structure): pass
 class gdft_state(ctypes.Structure): pass
+class gdft_stream_cfg(ctypes.Structure): pass
 class gdft_tbls(ctypes.Structure): pass
 class gdft_td_cfg(ctypes.Structure): pass
 class gdft_td_iter(ctypes.Structure): pass
@@ -2036,6 +2037,13 @@ gdft_job._fields_ = [
     ("df_bpq_tile_max", ctypes.c_int),
     ("mp2_occ_tile_bytes", ctypes.c_uint64),
     ("mp2_occ_tile_max", ctypes.c_int),
+    ("stream_cache_bytes", ctypes.c_uint64),
+    ("stream_qqr_ext_fac", ctypes.c_double),
+    ("stream_dtol_fac", ctypes.c_double),
+    ("marij_cell_h", ctypes.c_double),
+    ("marij_ovlp_max", ctypes.c_double),
+    ("marij_mp_fac", ctypes.c_double),
+    ("marij_ws", (ctypes.c_double * 5)),
 ]
 gdft_marij._fields_ = [
     ("natm", ctypes.c_int64),
@@ -3097,6 +3105,15 @@ gdft_state._fields_ = [
     ("ncont", ctypes.c_int),
     ("cont", (gdft_excont * 50)),
 ]
+gdft_stream_cfg._fields_ = [
+    ("cache_bytes", ctypes.c_uint64),
+    ("qqr_ext_fac", ctypes.c_double),
+    ("dtol_fac", ctypes.c_double),
+    ("marij_cell_h", ctypes.c_double),
+    ("marij_ovlp_max", ctypes.c_double),
+    ("marij_mp_fac", ctypes.c_double),
+    ("marij_ws", (ctypes.c_double * 5)),
+]
 gdft_tbls._fields_ = [
     ("natm", ctypes.c_int),
     ("nbas", ctypes.c_int),
@@ -3999,6 +4016,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_3c_pack_d")
         fn.restype = None
         fn.argtypes = [ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.c_int64, ctypes.POINTER(ctypes.c_int64), ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.POINTER(ctypes.c_int), ctypes.c_int64, ctypes.POINTER(ctypes.c_int), ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.c_int64]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_3c_stream_set_cfg"):
+        fn = getattr(LIB_GDFT, "gdft_3c_stream_set_cfg")
+        fn.restype = None
+        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(gdft_stream_cfg)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_3c_wts"):
         fn = getattr(LIB_GDFT, "gdft_3c_wts")
         fn.restype = None
@@ -6771,6 +6792,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_stock_q")
         fn.restype = None
         fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_stream_cfg_init"):
+        fn = getattr(LIB_GDFT, "gdft_stream_cfg_init")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_stream_cfg)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_sub_diag"):
         fn = getattr(LIB_GDFT, "gdft_sub_diag")
         fn.restype = ctypes.c_int

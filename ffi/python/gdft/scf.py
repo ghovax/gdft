@@ -111,13 +111,23 @@ class _SCFBase:
         df_bpq_tile_max: int = 0,
         mp2_occ_tile_bytes: int = 0,
         mp2_occ_tile_max: int = 0,
+        stream_cache_bytes: int = 0,
+        stream_qqr_ext_fac: float = 0.0,
+        stream_dtol_fac: float = 0.0,
+        marij_cell_h: float = 0.0,
+        marij_ovlp_max: float = 0.0,
+        marij_mp_fac: float = 0.0,
+        marij_ws: tuple[float, ...] | None = None,
     ) -> None:
         """Initialize a mean-field driver for ``mol`` with optional solver overrides.
 
         Zero-valued overrides defer to centralized defaults in C11 ``gdft_job_init``.
         Two-grid promotion, incremental COSX-K, DF-K chunking and tiling, DFT grid-floor,
-        coarse-grid, DF cache/packing/transformation, MP2 occupied-tile, and CC block-size
-        parameters mirror the corresponding fields on ``gdft_job``.
+        coarse-grid, DF cache/packing/transformation, MP2 occupied-tile, CC block-size,
+        and streaming Direct-RI-J / MARIJ parameters (``stream_cache_bytes`` in bytes,
+        ``stream_qqr_ext_fac``, ``stream_dtol_fac``, ``marij_cell_h`` in bohr,
+        ``marij_ovlp_max``, ``marij_mp_fac``, and 5-element ``marij_ws`` for l = 0..4)
+        mirror the corresponding fields on ``gdft_job``.
         """
         if not isinstance(mol, Mole):
             raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
@@ -192,6 +202,13 @@ class _SCFBase:
         self.df_bpq_tile_max: int = int(df_bpq_tile_max)
         self.mp2_occ_tile_bytes: int = int(mp2_occ_tile_bytes)
         self.mp2_occ_tile_max: int = int(mp2_occ_tile_max)
+        self.stream_cache_bytes: int = int(stream_cache_bytes)
+        self.stream_qqr_ext_fac: float = float(stream_qqr_ext_fac)
+        self.stream_dtol_fac: float = float(stream_dtol_fac)
+        self.marij_cell_h: float = float(marij_cell_h)
+        self.marij_ovlp_max: float = float(marij_ovlp_max)
+        self.marij_mp_fac: float = float(marij_mp_fac)
+        self.marij_ws: tuple[float, ...] | None = tuple(float(v) for v in marij_ws) if marij_ws is not None else None
         self.grid_level: int = 0
         self.with_df: bool = True
         self.auxbasis: str | None = None
@@ -446,6 +463,22 @@ class _SCFBase:
             job.mp2_occ_tile_bytes = int(self.mp2_occ_tile_bytes)
         if self.mp2_occ_tile_max > 0:
             job.mp2_occ_tile_max = int(self.mp2_occ_tile_max)
+        if self.stream_cache_bytes > 0:
+            job.stream_cache_bytes = int(self.stream_cache_bytes)
+        if self.stream_qqr_ext_fac > 0.0:
+            job.stream_qqr_ext_fac = float(self.stream_qqr_ext_fac)
+        if self.stream_dtol_fac > 0.0:
+            job.stream_dtol_fac = float(self.stream_dtol_fac)
+        if self.marij_cell_h > 0.0:
+            job.marij_cell_h = float(self.marij_cell_h)
+        if self.marij_ovlp_max > 0.0:
+            job.marij_ovlp_max = float(self.marij_ovlp_max)
+        if self.marij_mp_fac > 0.0:
+            job.marij_mp_fac = float(self.marij_mp_fac)
+        if self.marij_ws is not None:
+            for l_idx, val in enumerate(self.marij_ws[:5]):
+                if val > 0.0:
+                    job.marij_ws[l_idx] = float(val)
 
     def build_c_job(self) -> tuple[ffi.gdft_job, Any, Any, list[Any]]:
         """Initialize a C ``gdft_job`` for this molecule and apply all solver config fields.

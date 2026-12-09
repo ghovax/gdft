@@ -88,6 +88,26 @@ int gdft_metfac_atten_init(const void *blas, int64_t nfit, double omega, const d
 int gdft_cd_enrich(const void *blas, int64_t n, int64_t nfit, const double *dfb, const double *diag_eri,
     double tol, int64_t *n_enriched_out, int64_t *piv_out);
 
+/** @brief Runtime configuration for streaming Direct-RI-J and MARIJ far-field screening. */
+typedef struct {
+    uint64_t cache_bytes; /**< Sparse near-field auxiliary-shell cache budget in bytes (default 128 MiB, 128ULL << 20). */
+    double qqr_ext_fac; /**< Gaussian extent multiplier for QQR pair and auxiliary bounds (default 2.0). */
+    double dtol_fac; /**< Density-screened QQR threshold factor relative to integral tol (default 1e-1). */
+    double marij_cell_h; /**< MARIJ spatial cell edge length in bohr (default 2.0). */
+    double marij_ovlp_max; /**< Maximum Gaussian overlap extent factor for MARIJ pair binning (default 4.8). */
+    double marij_mp_fac; /**< Multipole radius multiplier on inverse-exponent extent for MARIJ (default 1.45). */
+    double marij_ws[5]; /**< Well-separatedness factors ws(l_k) for auxiliary angular momenta l = 0..4 (default {2.50, 3.10, 3.65, 4.20, 4.75}). */
+} gdft_stream_cfg;
+
+/** @brief Initialize a streaming Direct-RI-J and MARIJ configuration with centralized defaults.
+ *  @param[out] cfg Configuration struct to initialize. */
+void gdft_stream_cfg_init(gdft_stream_cfg *cfg);
+
+/** @brief Apply runtime streaming and MARIJ configuration before building the stream cache.
+ *  @param[in,out] stream Opaque streaming descriptor returned by `gdft_df_make` with `pack == 2`.
+ *  @param[in] cfg Configuration overrides (zero-valued entries retain defaults). */
+void gdft_3c_stream_set_cfg(void *stream, const gdft_stream_cfg *cfg);
+
 #ifdef __cplusplus
 }
 #endif

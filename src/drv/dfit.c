@@ -253,6 +253,24 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
             schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
         if (pack == 2 && store && kept > 0) {
+            gdft_stream_cfg scfg;
+            gdft_stream_cfg_init(&scfg);
+            if (job->stream_cache_bytes > 0)
+                scfg.cache_bytes = job->stream_cache_bytes;
+            if (job->stream_qqr_ext_fac > 0.0)
+                scfg.qqr_ext_fac = job->stream_qqr_ext_fac;
+            if (job->stream_dtol_fac > 0.0)
+                scfg.dtol_fac = job->stream_dtol_fac;
+            if (job->marij_cell_h > 0.0)
+                scfg.marij_cell_h = job->marij_cell_h;
+            if (job->marij_ovlp_max > 0.0)
+                scfg.marij_ovlp_max = job->marij_ovlp_max;
+            if (job->marij_mp_fac > 0.0)
+                scfg.marij_mp_fac = job->marij_mp_fac;
+            for (int l = 0; l < 5; l++)
+                if (job->marij_ws[l] > 0.0)
+                    scfg.marij_ws[l] = job->marij_ws[l];
+            gdft_3c_stream_set_cfg(store, &scfg);
             gdft_3c_stream_set_opt(store, opt, ci->opt_del);
             gdft_3c_stream_fill_cache(store, nthreads);
             opt = NULL;

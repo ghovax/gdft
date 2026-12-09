@@ -5,6 +5,7 @@
 #include "gdft_common.h"
 #include "gdft_hint.h"
 #include "gdft/gdft_fmm.h"
+#include "gdft/gdft_fit.h"
 #include "cint3c_tbl.h"
 #include <math.h>
 #include "../../include/gdft/gdft_trc.h"
@@ -1240,9 +1241,8 @@ void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out,
 /* Streaming Direct-RI-J descriptor with unified solid-harmonic MARIJ far-field, compact sparse
  * near-field cache, and Schwarz/QQR density-screened streaming. All auxiliary shells participate in
  * MARIJ far-field contraction; highest-cost auxiliary shells cache only their near-field blocks
- * within _STREAM_CACHE_BYTES, and remaining shells stream with L1-hoisted far-field masks and
+ * within cfg.cache_bytes, and remaining shells stream with L1-hoisted far-field masks and
  * density/coefficient-ordered early exit. */
-enum { _STREAM_CACHE_BYTES = 128u << 20 };
 
 void *gdft_big_alloc(size_t bytes);
 void gdft_big_free(void *mem);
@@ -1257,14 +1257,9 @@ enum {
     _MARIJ_MAX_TERMS = 1024
 };
 
-static const double _MARIJ_CELL_H = 2.0;
 static const double _MARIJ_PBIN_EDGE[_MARIJ_NBINS] = { 1.6, 2.3, 3.1, 4.0, 5.1, 6.5, 8.5, 12.0 };
 static const double _MARIJ_SP_EDGE[2] = { 1.2, 4.5 };
 static const double _MARIJ_D_EDGE[2] = { 1.1, 4.5 };
-/* Binomial-scaled multipole separation factors ws(l_k) for LP = 8 (pure shift radius). */
-static const double _MARIJ_WS_L[5] = { 2.50, 3.10, 3.65, 4.20, 4.75 };
-static const double _MARIJ_OVLP_MAX = 4.8;
-static const double _MARIJ_MP_FAC = 1.45;
 static const double _MARIJ_PI = 3.14159265358979323846;
 
 static const int _MARIJ_CART_N[5] = { 1, 3, 6, 10, 15 };
@@ -1305,6 +1300,7 @@ typedef struct {
     int64_t fn3, w3, norb, nbas, natm, n, naux, max_sh, nact, naxsh, tot_nij;
     int64_t nax_cache, naux_cache;
     double tol, max_qp, max_qk_stream;
+    gdft_stream_cfg cfg;
     int *atm, *bas;
     double *env;
     int64_t *offs;
@@ -1984,8 +1980,6 @@ static void stream_os_init(gdft_df_stream *s) {
 
 /* Exact multipole QQR constants for spherical auxiliary shells of angular momentum l <= 5. */
 static const double _STREAM_QQR_DFACT[6] = { 2.0, 6.0, 30.0, 210.0, 1890.0, 20790.0 };
-static const double _STREAM_QQR_EXT_FAC = 2.0;
-static const double _STREAM_DTOL_FAC = 1e-1;
 
 static inline double stream_sh_amin(const int *bas, const double *env, int64_t sh) {
     const int nprim = bas[sh * 8 + 2];
@@ -2392,7 +2386,7 @@ static int64_t marij_build_cells(gdft_df_stream *s, double **out_cxyz) {
         if (s->pgeo[r].py < pmin[1]) pmin[1] = s->pgeo[r].py;
         if (s->pgeo[r].pz < pmin[2]) pmin[2] = s->pgeo[r].pz;
     }
-    const double inv_h = 1.0 / _MARIJ_CELL_H;
+    const double inv_h = 1.0 / s->cfg.marij_cell_h;
     marij_cell_key_t *ckeys = gdft_take((size_t)nact * sizeof(marij_cell_key_t));
     int64_t ninter = 0;
     for (int64_t r = 0; r < nact; r++) {
@@ -2470,7 +2464,7 @@ static int marij_assign_bins(gdft_df_stream *s, const double *cxyz, double *max_
     const double ovlp_tol = s->tol > 0.0 ? s->tol : 1e-10;
     const double prim_log_cut = s->tol > 0.0 ? (-1.5 * log(s->tol)) : 36.0;
     const double prim_wcut = s->tol > 0.0 ? s->tol : 1e-10;
-    const double c_min = 0.75 * _MARIJ_OVLP_MAX;
+    const double ovlp_max = s->cfg.marij_ovlp_max, c_min = 0.75 * ovlp_max;
 
     for (int64_t r = 0; r < nact; r++) {
         const pair3c_t pr = s->pairs[r];
@@ -2486,7 +2480,7 @@ static int marij_assign_bins(gdft_df_stream *s, const double *cxyz, double *max_
             double c_eff = c_min;
             if (q_prod > ovlp_tol) {
                 const double c_est = sqrt(log(q_prod / ovlp_tol));
-                c_eff = c_est < c_min ? c_min : (c_est > _MARIJ_OVLP_MAX ? _MARIJ_OVLP_MAX : c_est);
+                c_eff = c_est < c_min ? c_min : (c_est > ovlp_max ? ovlp_max : c_est);
             }
             const int npi = bi[2], npj = bj[2], nci = bi[3], ncj = bj[3];
             const double *ei = s->env + bi[5], *ej = s->env + bj[5];
@@ -2636,14 +2630,14 @@ static void marij_init(gdft_df_stream *s, int64_t nthreads) {
                 if (!has_p[pidx])
                     continue;
                 const double iz = max_iz[pidx], sh = max_sh_p[pidx], ce = max_ce[pidx];
-                const double r_p = sh + _MARIJ_MP_FAC * sqrt(iz);
-                if (dist <= _MARIJ_WS_L[0] * r_p)
+                const double r_p = sh + s->cfg.marij_mp_fac * sqrt(iz);
+                if (dist <= s->cfg.marij_ws[0] * r_p)
                     continue;
                 for (int ba = 0; ba < _MARIJ_NBINS; ba++) {
                     const int64_t aidx = b * _MARIJ_NBINS + ba;
                     if (!has_a[aidx])
                         continue;
-                    if (dist > _MARIJ_WS_L[max_la[aidx]] * r_p && dist > sh + ce * sqrt(iz + max_ia[aidx])) {
+                    if (dist > s->cfg.marij_ws[max_la[aidx]] * r_p && dist > sh + ce * sqrt(iz + max_ia[aidx])) {
                         mask |= (1ULL << (bp * _MARIJ_NBINS + ba));
                         far_at[(b * _MARIJ_NBINS + ba) * ncells + c] |= (uint8_t)(1u << bp);
                         p_used[pidx] = 1;
@@ -2805,6 +2799,61 @@ void gdft_3c_stream_free(void *stream) {
     free(s);
 }
 
+void gdft_stream_cfg_init(gdft_stream_cfg *cfg) {
+    if (!cfg)
+        return;
+    cfg->cache_bytes = 128ULL << 20;
+    cfg->qqr_ext_fac = 2.0;
+    cfg->dtol_fac = 1e-1;
+    cfg->marij_cell_h = 2.0;
+    cfg->marij_ovlp_max = 4.8;
+    cfg->marij_mp_fac = 1.45;
+    cfg->marij_ws[0] = 2.50;
+    cfg->marij_ws[1] = 3.10;
+    cfg->marij_ws[2] = 3.65;
+    cfg->marij_ws[3] = 4.20;
+    cfg->marij_ws[4] = 4.75;
+}
+
+void gdft_3c_stream_set_cfg(void *stream, const gdft_stream_cfg *cfg) {
+    gdft_df_stream *s = (gdft_df_stream *)stream;
+    if (!s || !cfg)
+        return;
+    gdft_stream_cfg next;
+    gdft_stream_cfg_init(&next);
+    if (cfg->cache_bytes > 0)
+        next.cache_bytes = cfg->cache_bytes;
+    if (cfg->qqr_ext_fac > 0.0)
+        next.qqr_ext_fac = cfg->qqr_ext_fac;
+    if (cfg->dtol_fac > 0.0)
+        next.dtol_fac = cfg->dtol_fac;
+    if (cfg->marij_cell_h > 0.0)
+        next.marij_cell_h = cfg->marij_cell_h;
+    if (cfg->marij_ovlp_max > 0.0)
+        next.marij_ovlp_max = cfg->marij_ovlp_max;
+    if (cfg->marij_mp_fac > 0.0)
+        next.marij_mp_fac = cfg->marij_mp_fac;
+    for (int l = 0; l < 5; l++)
+        if (cfg->marij_ws[l] > 0.0)
+            next.marij_ws[l] = cfg->marij_ws[l];
+    if (next.qqr_ext_fac != s->cfg.qqr_ext_fac) {
+        const double ef = next.qqr_ext_fac;
+        for (int64_t a = 0; a < s->naxsh; a++) {
+            const double amin = stream_sh_amin(s->bas, s->env, s->aux[a].sh);
+            s->aux[a].ext = ef / sqrt(amin);
+        }
+        for (int64_t r = 0; r < s->nact; r++) {
+            const int64_t si = s->pairs[r].i, sj = s->pairs[r].j;
+            const double *ri = s->env + s->atm[s->bas[si * 8 + 0] * 6 + 1];
+            const double *rj = s->env + s->atm[s->bas[sj * 8 + 0] * 6 + 1];
+            const double ai = stream_sh_amin(s->bas, s->env, si), aj = stream_sh_amin(s->bas, s->env, sj);
+            const double dx = ri[0] - rj[0], dy = ri[1] - rj[1], dz = ri[2] - rj[2];
+            s->pgeo[r].ext = ef * sqrt(1.0 / (ai + aj)) + 0.5 * sqrt(dx * dx + dy * dy + dz * dz);
+        }
+    }
+    s->cfg = next;
+}
+
 void gdft_3c_stream_set_opt(void *stream, void *opt, void (*opt_del)(void **)) {
     gdft_df_stream *s = (gdft_df_stream *)stream;
     if (!s)
@@ -2840,7 +2889,7 @@ void gdft_3c_stream_fill_cache(void *stream, int64_t nthreads) {
         stream_os_init(s);
 
     const int64_t nact = s->nact, naxsh = s->naxsh;
-    const double tol = s->tol, d_tol = tol * _STREAM_DTOL_FAC, max_qp = s->max_qp;
+    const double tol = s->tol, d_tol = tol * s->cfg.dtol_fac, max_qp = s->max_qp;
     const gdft_mark mk = gdft_arena_mark();
 
     int64_t *ak_nnz = gdft_take_zeros((size_t)(naxsh + 1) * sizeof(int64_t));
@@ -2870,7 +2919,7 @@ void gdft_3c_stream_fill_cache(void *stream, int64_t nthreads) {
         }
         const size_t add_bytes = (size_t)cnt_val * sizeof(double)
             + (size_t)cnt_nnz * (2 * sizeof(int32_t) + 2 * sizeof(uint32_t));
-        if (used_bytes + add_bytes > (size_t)_STREAM_CACHE_BYTES)
+        if (used_bytes + add_bytes > (size_t)s->cfg.cache_bytes)
             break;
         ak_nnz[ak] = cnt_nnz;
         ak_nval[ak] = cnt_val;
@@ -3031,6 +3080,7 @@ void *gdft_3c_stream_new(int64_t fn3, int64_t w3, const int64_t *offs, int64_t n
     s->max_sh = max_sh(offs, nbas);
     s->naxsh = nbas - norb;
     s->tol = tol;
+    gdft_stream_cfg_init(&s->cfg);
 
     s->atm = malloc((size_t)(natm * 6) * sizeof(int));
     s->bas = malloc((size_t)(nbas * 8) * sizeof(int));
@@ -3073,7 +3123,7 @@ void *gdft_3c_stream_new(int64_t fn3, int64_t w3, const int64_t *offs, int64_t n
         const double qk = qaux[sh - norb];
         const double mp_q = (l_eff >= 0 && l_eff <= 5) ? (qk * _STREAM_QQR_DFACT[l_eff] * pow(amin, -(0.5 * (double)l_eff + 0.25))) : qk;
         s->aux[a] = (stream_aux_t) {
-            qk, mp_q, rk[0], rk[1], rk[2], _STREAM_QQR_EXT_FAC / sqrt(amin),
+            qk, mp_q, rk[0], rk[1], rk[2], s->cfg.qqr_ext_fac / sqrt(amin),
             (int32_t)sh, (int32_t)(offs[sh] - n), nk, -1, (int32_t)l_eff, atm_k, _MARIJ_NBINS, -1
         };
     }
@@ -3131,7 +3181,7 @@ void *gdft_3c_stream_new(int64_t fn3, int64_t w3, const int64_t *offs, int64_t n
         const double dx = ri[0] - rj[0], dy = ri[1] - rj[1], dz = ri[2] - rj[2];
         const double rab = sqrt(dx * dx + dy * dy + dz * dz);
         s->pgeo[r] = (stream_pair_geo_t) {
-            px, py, pz, _STREAM_QQR_EXT_FAC * sqrt(inv_z) + 0.5 * rab,
+            px, py, pz, s->cfg.qqr_ext_fac * sqrt(inv_z) + 0.5 * rab,
             bas[si * 8 + 0], _MARIJ_NBINS, -1
         };
     }
@@ -3360,7 +3410,7 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
     const int64_t n = s->n, nn = n * n, naux = s->naux, nact = s->nact, naxsh = s->naxsh;
     const int64_t tot_nij = s->tot_nij, nax_c = s->cache_vals ? s->nax_cache : 0;
     const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
-    const double tol = s->tol, d_tol = tol * _STREAM_DTOL_FAC, max_qk_st = s->max_qk_stream;
+    const double tol = s->tol, d_tol = tol * s->cfg.dtol_fac, max_qk_st = s->max_qk_stream;
     int *atm = s->atm, *bas = s->bas;
     const int64_t natm = s->natm, nbas = s->nbas;
     double *env = s->env;
@@ -3604,7 +3654,7 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
     const int64_t n = s->n, nn = n * n, naux = s->naux, nact = s->nact, naxsh = s->naxsh;
     const int64_t nax_c = s->cache_vals ? s->nax_cache : 0;
     const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
-    const double tol = s->tol, d_tol = tol * _STREAM_DTOL_FAC, max_qp = s->max_qp;
+    const double tol = s->tol, d_tol = tol * s->cfg.dtol_fac, max_qp = s->max_qp;
     int *atm = s->atm, *bas = s->bas;
     const int64_t natm = s->natm, nbas = s->nbas;
     double *env = s->env;
