@@ -22,8 +22,8 @@
 #define _ALMO_DAMP_MAX 0.70
 
 int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc,
-    const void *blas, int nspin, int level, const double *restrict dm, const double *const *occ, const int64_t *nocc,
-    double dens_cut, int nthreads, double *restrict vxc, double *restrict tot);
+    const gdft_blas *restrict blas, int64_t nspin, int level, const double *dens, const double *const *occ_ptrs,
+    const int64_t *restrict nocc, double dens_cut, int nthreads, double *vpot, double *tot);
 
 typedef struct {
     const gdft_blas *bl;
@@ -275,10 +275,20 @@ static int almo_eval_fock(const almo_ctx *ctx, const double *D_d, const double *
     if (wf->dfb) {
         gdft_df_coul(bl, wf->dfb, &wf->df.mf, n, wf->df.pack, D_d, 1, NULL, J, ctx->nthreads);
         if (has_hyb && L_occ && nocc > 0) {
-            if (fs->hyb_x != 0.0)
+            if (fs->hyb_x != 0.0) {
+                if (wf->df.pack) {
+                    gdft_arena_free(mark);
+                    return GDFT_ERR_RUNTIME;
+                }
                 status |= gdft_df_ex_f(bl, wf->df.nfit, n, nocc, wf->dfb, L_occ, _ALMO_DF_CHUNK, ctx->nthreads, K);
-            if (Klr && wf->df_lr.store)
+            }
+            if (fs->hyb_lr != 0.0) {
+                if (!Klr || !wf->df_lr.store || wf->df_lr.pack) {
+                    gdft_arena_free(mark);
+                    return GDFT_ERR_RUNTIME;
+                }
                 status |= gdft_df_ex_f(bl, wf->df_lr.nfit, n, nocc, wf->df_lr.store, L_occ, _ALMO_DF_CHUNK, ctx->nthreads, Klr);
+            }
         }
     } else if (wf->ref && ctx->job->ref) {
         double *jk = gdft_take_zeros((size_t)(2 * nn) * sizeof(double));
@@ -337,11 +347,11 @@ static int almo_run_frags(const gdft_job *job, const gdft_mol *m, int nfrag, con
     fm->nfrag = nfrag;
     fm->nao = n;
     fm->nocc = m->nocc;
-    fm->frag_nao = calloc((size_t)nfrag, sizeof(int64_t));
-    fm->frag_nocc = calloc((size_t)nfrag, sizeof(int64_t));
-    fm->frag_occ_off = calloc((size_t)(nfrag + 1), sizeof(int64_t));
-    fm->frag_ao_off = calloc((size_t)(nfrag + 1), sizeof(int64_t));
-    fm->frag_ao_idx = calloc((size_t)n, sizeof(int64_t));
+    fm->frag_nao = gdft_take_zeros((size_t)nfrag * sizeof(int64_t));
+    fm->frag_nocc = gdft_take_zeros((size_t)nfrag * sizeof(int64_t));
+    fm->frag_occ_off = gdft_take_zeros((size_t)(nfrag + 1) * sizeof(int64_t));
+    fm->frag_ao_off = gdft_take_zeros((size_t)(nfrag + 1) * sizeof(int64_t));
+    fm->frag_ao_idx = gdft_take_zeros((size_t)n * sizeof(int64_t));
     if (!fm->frag_nao || !fm->frag_nocc || !fm->frag_occ_off || !fm->frag_ao_off || !fm->frag_ao_idx)
         return GDFT_ERR_ALLOC;
 
@@ -471,17 +481,6 @@ static int almo_run_frags(const gdft_job *job, const gdft_mol *m, int nfrag, con
         return GDFT_ERR_CHARGE_SPIN;
     *e_iso_out = e_iso;
     return GDFT_OK;
-}
-
-static void almo_frag_map_free(almo_frag_map *fm) {
-    if (!fm)
-        return;
-    free(fm->frag_nao);
-    free(fm->frag_nocc);
-    free(fm->frag_occ_off);
-    free(fm->frag_ao_off);
-    free(fm->frag_ao_idx);
-    memset(fm, 0, sizeof(*fm));
 }
 
 /* Form Stoll/Gianinetti projected Fock F_x^proj and overlap S_x^proj, compute Pulay error, and diagonalize. */
@@ -1214,6 +1213,7 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
 
     gdft_job sjob = *job;
     sjob.nosymm = 1;
+    sjob.cosx = 0;
     sjob.scf_err = cfg.scf_tol;
     sjob.scf_maxit = cfg.max_iter;
     sjob.nthreads = nthreads;
@@ -1392,7 +1392,6 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
         memcpy(res->dm_full, w_full.D, (size_t)nn * sizeof(double));
 
 cleanup:
-    almo_frag_map_free(&fm);
     gdft_arena_free(amark);
     gdft_wfn_free(&w_full, &sjob);
     if (is_dft)

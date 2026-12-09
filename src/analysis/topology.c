@@ -317,6 +317,7 @@ int gdft_topo_eval(const gdft_job *job, const gdft_topo_cfg *cfg, int nspin, con
         blas->set_threads(1);
 
     const int nthr = topo_nthreads(job);
+    (void)nthr;
     const int64_t nblk = (npt + _TOPO_BATCH - 1) / _TOPO_BATCH;
     int err = 0;
 
@@ -424,6 +425,7 @@ int gdft_topo_elf(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
         blas->set_threads(1);
 
     const int nthr = topo_nthreads(job);
+    (void)nthr;
     const int64_t nblk = (npt + _TOPO_BATCH - 1) / _TOPO_BATCH;
     int err = 0;
 
@@ -534,6 +536,7 @@ int gdft_topo_nci(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
         blas->set_threads(1);
 
     const int nthr = topo_nthreads(job);
+    (void)nthr;
     const int64_t nblk = (npt + _TOPO_BATCH - 1) / _TOPO_BATCH;
     const int need_h = (sign_l2_rho != NULL) ? 1 : 0;
     const int order = need_h ? 2 : 1;
@@ -886,6 +889,7 @@ int gdft_topo_cp_find(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspi
         blas->set_threads(1);
 
     const int nthr = topo_nthreads(job);
+    (void)nthr;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 4) num_threads(nthr)
 #endif
@@ -1024,6 +1028,7 @@ int gdft_topo_bader(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin,
     m.xc_basis.exp_cut = _TOPO_EXP_CUT;
 
     const int nthr = topo_nthreads(job);
+    (void)nthr;
     const int glvl = (cfg.grid_lvl > 0) ? cfg.grid_lvl : job->grid_lvl;
     gdft_grid g;
     gdft_grid_init_lvl(&g, &m, glvl, 0, nthr);

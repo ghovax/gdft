@@ -114,9 +114,6 @@ int gdft_topo_elf(const gdft_job *job, const gdft_topo_cfg *cfg, int nspin, cons
  * @brief Evaluate Non-Covalent Interaction (NCI) reduced density gradient and signed second Hessian eigenvalue.
  *
  * Computes @f$ s(r) = |\nabla\rho| / [2 (3\pi^2)^{1/3} \rho^{4/3}] @f$ and @f$ \mathrm{sign}(\lambda_2)\rho(r) @f$.
-ho| / [2 (3\pi^2)^{1/3} 
-ho^{4/3}] @f$ and @f$ \mathrm{sign}(\lambda_2)
-ho(r) @f$.
  *
  * @param[in]  job         Initialized molecular job descriptor.
  * @param[in]  cfg         Topology configuration (uses `nci_rho_cut`), or NULL for defaults.

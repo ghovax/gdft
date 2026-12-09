@@ -1516,6 +1516,8 @@ int gdft_fsapt_run(const gdft_blas *bl, const gdft_fsapt_in *in, const gdft_sapt
     lcfg.exch_s2 = 0;
 
     const gdft_sapt_in *b = in->base;
+    if (sapt_validate(bl, b, &out->tot) != 0)
+        return -1;
     const int64_t nao = b->nao, nn = nao * nao, oa = b->oa, va = b->va, ob = b->ob, vb = b->vb;
     const int64_t fa = lcfg.freeze_core ? b->ncore_a : 0;
     const int64_t fb = lcfg.freeze_core ? b->ncore_b : 0;

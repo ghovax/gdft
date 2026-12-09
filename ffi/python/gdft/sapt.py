@@ -16,9 +16,9 @@ from .gto import Mole
 from .scf import RHF
 
 _LEVEL_MAP: dict[str, int] = {
-    "sapt0": ffi.GDFT_SAPT0 if hasattr(ffi, "GDFT_SAPT0") else 0,
-    "sapt2+(3)": ffi.GDFT_SAPT2P3 if hasattr(ffi, "GDFT_SAPT2P3") else 1,
-    "sapt2p3": ffi.GDFT_SAPT2P3 if hasattr(ffi, "GDFT_SAPT2P3") else 1,
+    "sapt0": ffi.GDFT_SAPT0,
+    "sapt2+(3)": ffi.GDFT_SAPT2P3,
+    "sapt2p3": ffi.GDFT_SAPT2P3,
 }
 
 
@@ -58,21 +58,84 @@ def _atom_entries(mol: Mole, *, ghost: bool = False) -> list[tuple[str, tuple[fl
     return out
 
 
+def _monomer_elem_spec(mol: Mole, spec: Any, field: str, *, allow_none: bool) -> dict[str, str | None]:
+    """Resolve a monomer basis or ECP spec onto each unique element symbol present in mol."""
+    syms = list(dict.fromkeys(mol.atom_pure_symbol(i) for i in range(int(mol.natm))))
+    if spec is None or (isinstance(spec, str) and not spec.strip()):
+        if not allow_none:
+            raise GDFTValidationError(f"empty {field} specification on monomer", field=field)
+        return {sym: None for sym in syms}
+    if isinstance(spec, str):
+        val = spec.strip()
+        return {sym: val for sym in syms}
+    if isinstance(spec, dict):
+        by_low: dict[str, str | None] = {}
+        dflt: str | None = None
+        for k, v in spec.items():
+            v_norm = None if (v is None or (isinstance(v, str) and not v.strip())) else str(v).strip()
+            ks = str(k).strip().lower()
+            if ks == "default":
+                dflt = v_norm
+            else:
+                by_low[ks] = v_norm
+        out: dict[str, str | None] = {}
+        for sym in syms:
+            val = by_low.get(sym.lower(), dflt)
+            if val is None and not allow_none:
+                raise GDFTValidationError(f"{field} dict has no entry for element '{sym}'", field=field)
+            out[sym] = val
+        return out
+    raise GDFTValidationError(f"{field} must be a string or per-element dict", field=field)
+
+
+def _merge_monomer_spec(mol_a: Mole, mol_b: Mole, field: str, *, allow_none: bool) -> Any:
+    """Merge basis or ECP specifications from both monomers, validating conflicting elements."""
+    spec_a = getattr(mol_a, field)
+    spec_b = getattr(mol_b, field)
+    if allow_none and not spec_a and not spec_b:
+        return None
+    if spec_a == spec_b:
+        return spec_a
+    map_a = _monomer_elem_spec(mol_a, spec_a, field, allow_none=allow_none)
+    map_b = _monomer_elem_spec(mol_b, spec_b, field, allow_none=allow_none)
+    merged: dict[str, str] = {}
+    for sym, val in map_a.items():
+        if sym in map_b and map_b[sym] != val:
+            raise GDFTValidationError(
+                f"conflicting {field} for element '{sym}': {val!r} vs {map_b[sym]!r}",
+                field=field,
+            )
+        if val is not None:
+            merged[sym] = val
+    for sym, val in map_b.items():
+        if val is not None:
+            merged[sym] = val
+    if not merged:
+        return None if allow_none else spec_a
+    return merged
+
+
 def _build_dimer_mols(mol_a: Mole, mol_b: Mole) -> tuple[Mole, Mole, Mole]:
     """Construct dimer AB and ghost-padded monomer A and B Mole instances in Bohr."""
+    if bool(mol_a.cart) != bool(mol_b.cart):
+        raise GDFTValidationError(
+            "SAPT monomers must have identical Cartesian/spherical convention (cart)",
+            field="cart",
+        )
     entries_a = _atom_entries(mol_a, ghost=False)
     entries_b = _atom_entries(mol_b, ghost=False)
     ghost_a = _atom_entries(mol_a, ghost=True)
     ghost_b = _atom_entries(mol_b, ghost=True)
 
     kw: dict[str, Any] = {
-        "basis": mol_a.basis,
+        "basis": _merge_monomer_spec(mol_a, mol_b, "basis", allow_none=False),
         "cart": mol_a.cart,
         "unit": "Bohr",
         "verbose": 0,
     }
-    if mol_a.ecp:
-        kw["ecp"] = mol_a.ecp
+    merged_ecp = _merge_monomer_spec(mol_a, mol_b, "ecp", allow_none=True)
+    if merged_ecp:
+        kw["ecp"] = merged_ecp
 
     mol_ab = Mole(atom=entries_a + entries_b, charge=int(mol_a.charge) + int(mol_b.charge), spin=0, **kw).build()
     mol_a_dcbs = Mole(atom=entries_a + ghost_b, charge=int(mol_a.charge), spin=0, **kw).build()
@@ -485,17 +548,6 @@ class SAPT:
         lib = require_lib_gdft()
         bl_ptr = get_blas_ptr(mol_ab)
         rhf_e = lib.gdft_sapt_rhf_energy
-        rhf_e.argtypes = [
-            ctypes.c_void_p,
-            ctypes.c_int64,
-            ctypes.c_int64,
-            ctypes.c_int64,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.c_double,
-        ]
-        rhf_e.restype = ctypes.c_double
         nfit = int(df_b.shape[0])
         e_ab_df = float(
             rhf_e(
@@ -565,10 +617,7 @@ class SAPT:
     def _build_c_cfg(self, lib: Any, cfg_t: Any) -> Any:
         """Populate a C ``gdft_sapt_cfg`` struct from instance settings."""
         cfg = cfg_t()
-        init_fn = lib.gdft_sapt_cfg_init
-        init_fn.argtypes = [ctypes.POINTER(cfg_t)]
-        init_fn.restype = None
-        init_fn(ctypes.byref(cfg))
+        lib.gdft_sapt_cfg_init(ctypes.byref(cfg))
         cfg.cphf_tol = self.cphf_tol
         cfg.cphf_res_slop = self.cphf_res_slop
         cfg.cphf_diag_flr = self.cphf_diag_flr
@@ -620,10 +669,7 @@ class SAPT:
         cres = res_t()
         bl_ptr = get_blas_ptr(mol_ab)
 
-        fn = lib.gdft_sapt_run
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(in_t), ctypes.POINTER(cfg_t), ctypes.POINTER(res_t)]
-        fn.restype = ctypes.c_int
-        rc = int(fn(bl_ptr, ctypes.byref(cin), ctypes.byref(cfg), ctypes.byref(cres)))
+        rc = int(lib.gdft_sapt_run(bl_ptr, ctypes.byref(cin), ctypes.byref(cfg), ctypes.byref(cres)))
         if rc != 0:
             raise GDFTError(f"gdft_sapt_run failed with status {rc}")
 
@@ -775,10 +821,7 @@ class FSAPT(SAPT):
         fres.total = ptr_double(total_m)
 
         bl_ptr = get_blas_ptr(mol_ab)
-        fn = lib.gdft_fsapt_run
-        fn.argtypes = [ctypes.c_void_p, ctypes.POINTER(fin_t), ctypes.POINTER(cfg_t), ctypes.POINTER(fres_t)]
-        fn.restype = ctypes.c_int
-        rc = int(fn(bl_ptr, ctypes.byref(fin), ctypes.byref(cfg), ctypes.byref(fres)))
+        rc = int(lib.gdft_fsapt_run(bl_ptr, ctypes.byref(fin), ctypes.byref(cfg), ctypes.byref(fres)))
         if rc != 0:
             raise GDFTError(f"gdft_fsapt_run failed with status {rc}")
 
