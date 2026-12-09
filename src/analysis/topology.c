@@ -4,6 +4,7 @@
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_blas.h"
 #include "gdft/gdft_common.h"
+#include "gdft/gdft_linalg.h"
 #include "gdft/gdft_trc.h"
 #include "gdft/gdft_xc.h"
 #include <math.h>
@@ -1017,15 +1018,171 @@ int gdft_topo_cp_find(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspi
 }
 
 /* Batched unit-gradient helper for RK4 steepest-ascent Bader tracing. */
-static int eval_unit_grad_batch(const gdft_xcbas *bas, const gdft_blas *blas, const int64_t *shs,
-    const double *dm_tot, const double *pts_3xn, int64_t nact, double *u_3xn, int *valid) {
-    if (eval_batch(bas, blas, shs, dm_tot, pts_3xn, nact, 1, 0, NULL, u_3xn, NULL, NULL) != 0)
+typedef struct {
+    int64_t nao;
+    int64_t nfac;
+    double *l_mat;
+    double *sgn;
+} topo_dm_fac;
+
+static int topo_dm_factorize(const gdft_blas *blas, int64_t nao, const double *dm_sym, topo_dm_fac *fac) {
+    const gdft_mark mk = gdft_arena_mark();
+    double *ev = gdft_take((size_t)nao * sizeof(double));
+    double *ec = gdft_take((size_t)(nao * nao) * sizeof(double));
+    if (!ev || !ec) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    if (gdft_eigh_cols(blas, nao, dm_sym, ev, ec) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    int64_t nfac = 0;
+    for (int64_t k = 0; k < nao; k++) {
+        if (fabs(ev[k]) > 1e-14)
+            nfac++;
+    }
+    if (nfac == 0)
+        nfac = 1;
+    double *l_mat = gdft_take((size_t)(nao * nfac) * sizeof(double));
+    double *sgn = gdft_take((size_t)nfac * sizeof(double));
+    if (!l_mat || !sgn) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    int64_t col = 0;
+    for (int64_t k = 0; k < nao; k++) {
+        if (fabs(ev[k]) <= 1e-14)
+            continue;
+        const double sc = sqrt(fabs(ev[k]));
+        sgn[col] = (ev[k] >= 0.0) ? 1.0 : -1.0;
+        for (int64_t i = 0; i < nao; i++)
+            l_mat[i * nfac + col] = ec[i * nao + k] * sc;
+        col++;
+    }
+    if (col == 0) {
+        memset(l_mat, 0, (size_t)nao * sizeof(double));
+        sgn[0] = 1.0;
+    }
+    fac->nao = nao;
+    fac->nfac = nfac;
+    fac->l_mat = l_mat;
+    fac->sgn = sgn;
+    return 0;
+}
+
+static void topo_sh_radii2(const gdft_xcbas *bas, double *rad2) {
+    const double ecut = bas->exp_cut > 0.0 ? bas->exp_cut : 36.0;
+    for (int64_t s = 0; s < bas->nshell; s++) {
+        const double me = bas->min_exp ? bas->min_exp[s] : 0.0;
+        rad2[s] = (me > 1e-12) ? (ecut / me) : 1e30;
+    }
+}
+
+static int64_t topo_screen_shells(const gdft_xcbas *bas, const double *rad2, const double *pts_3xn,
+    int64_t np, int64_t *sh_act, int64_t *nao_act_out) {
+    double xmin = pts_3xn[0], xmax = xmin;
+    double ymin = pts_3xn[np], ymax = ymin;
+    double zmin = pts_3xn[2 * np], zmax = zmin;
+    for (int64_t p = 1; p < np; p++) {
+        const double x = pts_3xn[p], y = pts_3xn[np + p], z = pts_3xn[2 * np + p];
+        if (x < xmin) xmin = x;
+        if (x > xmax) xmax = x;
+        if (y < ymin) ymin = y;
+        if (y > ymax) ymax = y;
+        if (z < zmin) zmin = z;
+        if (z > zmax) zmax = z;
+    }
+    int64_t nsh = 0, nao_act = 0;
+    for (int64_t s = 0; s < bas->nshell; s++) {
+        const double cx = bas->ctrs[3 * s], cy = bas->ctrs[3 * s + 1], cz = bas->ctrs[3 * s + 2];
+        const double dx = (cx < xmin) ? (xmin - cx) : ((cx > xmax) ? (cx - xmax) : 0.0);
+        const double dy = (cy < ymin) ? (ymin - cy) : ((cy > ymax) ? (cy - ymax) : 0.0);
+        const double dz = (cz < zmin) ? (zmin - cz) : ((cz > zmax) ? (cz - zmax) : 0.0);
+        if (dx * dx + dy * dy + dz * dz <= rad2[s]) {
+            sh_act[nsh++] = s;
+            nao_act += bas->nfn[s];
+        }
+    }
+    *nao_act_out = nao_act;
+    return nsh;
+}
+
+static int eval_batch_fac(const gdft_xcbas *bas, const gdft_blas *blas, const double *rad2,
+    const topo_dm_fac *fac, const double *pts_3xn, int64_t np, int order,
+    int64_t *sh_act, double *l_sub, double *t_buf, double *rho, double *grad_3xn) {
+    int64_t nao_act = 0;
+    const int64_t nsh_act = topo_screen_shells(bas, rad2, pts_3xn, np, sh_act, &nao_act);
+    if (nsh_act == 0 || nao_act == 0) {
+        if (rho)
+            memset(rho, 0, (size_t)np * sizeof(double));
+        if (grad_3xn && order >= 1)
+            memset(grad_3xn, 0, (size_t)(3 * np) * sizeof(double));
+        return 0;
+    }
+    const int64_t ncomp = comp_count(order);
+    const int64_t nfac = fac->nfac;
+    double *phi = scr(0, ncomp * nao_act * np);
+    if (gdft_xc_bas_eval(bas, pts_3xn, np, np, order, sh_act, nsh_act, nao_act, 1, phi) != 0)
+        return -1;
+    const double *l_use = fac->l_mat;
+    if (nsh_act < bas->nshell) {
+        int64_t row = 0;
+        for (int64_t k = 0; k < nsh_act; k++) {
+            const int64_t s = sh_act[k];
+            const int64_t a0 = bas->fn0[s], nf = bas->nfn[s];
+            memcpy(l_sub + row * nfac, fac->l_mat + a0 * nfac, (size_t)(nf * nfac) * sizeof(double));
+            row += nf;
+        }
+        l_use = l_sub;
+    }
+    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nfac, np, nao_act, 1.0, l_use, nfac, phi, np, 0.0, t_buf, np);
+    if (rho) {
+        memset(rho, 0, (size_t)np * sizeof(double));
+        for (int64_t k = 0; k < nfac; k++) {
+            const double sk = fac->sgn[k];
+            const double *tk = t_buf + k * np;
+            for (int64_t p = 0; p < np; p++)
+                rho[p] += sk * tk[p] * tk[p];
+        }
+    }
+    if (grad_3xn && order >= 1) {
+        for (int64_t k = 0; k < nfac; k++) {
+            const double sk = fac->sgn[k];
+            if (sk < 0.0) {
+                double *tk = t_buf + k * np;
+                for (int64_t p = 0; p < np; p++)
+                    tk[p] = -tk[p];
+            }
+        }
+        double *w = scr(1, nao_act * np);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao_act, np, nfac, 1.0, l_use, nfac, t_buf, np, 0.0, w, np);
+        const int64_t stride = nao_act * np;
+        memset(grad_3xn, 0, (size_t)(3 * np) * sizeof(double));
+        for (int c = 0; c < 3; c++) {
+            double *gout = grad_3xn + c * np;
+            const double *pc_base = phi + (c + 1) * stride;
+            for (int64_t i = 0; i < nao_act; i++) {
+                const double *pc = pc_base + i * np;
+                const double *w0 = w + i * np;
+                for (int64_t p = 0; p < np; p++)
+                    gout[p] += 2.0 * pc[p] * w0[p];
+            }
+        }
+    }
+    return 0;
+}
+
+static int eval_unit_grad_fac(const gdft_xcbas *bas, const gdft_blas *blas, const double *rad2,
+    const topo_dm_fac *fac, const double *pts_3xn, int64_t nact, int64_t *sh_act,
+    double *l_sub, double *t_buf, double *u_3xn, int *valid) {
+    if (eval_batch_fac(bas, blas, rad2, fac, pts_3xn, nact, 1, sh_act, l_sub, t_buf, NULL, u_3xn) != 0)
         return -1;
     for (int64_t i = 0; i < nact; i++) {
-        double gx = u_3xn[i], gy = u_3xn[nact + i], gz = u_3xn[2 * nact + i];
-        double nrm = sqrt(gx * gx + gy * gy + gz * gz);
+        const double gx = u_3xn[i], gy = u_3xn[nact + i], gz = u_3xn[2 * nact + i];
+        const double nrm = sqrt(gx * gx + gy * gy + gz * gz);
         if (nrm > 1e-18) {
-            double inv = 1.0 / nrm;
+            const double inv = 1.0 / nrm;
             u_3xn[i] = gx * inv;
             u_3xn[nact + i] = gy * inv;
             u_3xn[2 * nact + i] = gz * inv;
@@ -1033,6 +1190,102 @@ static int eval_unit_grad_batch(const gdft_xcbas *bas, const gdft_blas *blas, co
         } else {
             u_3xn[i] = u_3xn[nact + i] = u_3xn[2 * nact + i] = 0.0;
             valid[i] = 0;
+        }
+    }
+    return 0;
+}
+
+static int bader_rk4_chunk(const gdft_mol *m, const gdft_blas *blas, const gdft_topo_cfg *cfg,
+    const double *rad2, const topo_dm_fac *fac, const double *cap_r, int64_t np,
+    double *rx, double *ry, double *rz, double *h_cur, int *owner_out, double *db, int *ib,
+    int64_t *sh_act, double *l_sub, double *t_buf) {
+    double *cur_3xn = db;
+    double *tmp_3xn = cur_3xn + 3 * np;
+    double *k1 = tmp_3xn + 3 * np;
+    double *k2 = k1 + 3 * np;
+    double *k3 = k2 + 3 * np;
+    double *k4 = k3 + 3 * np;
+    double *h_arr = k4 + 3 * np;
+    int *v1 = ib;
+    int *v2 = v1 + np;
+    int *v3 = v2 + np;
+    int *v4 = v3 + np;
+
+    for (int64_t i = 0; i < np; i++) {
+        cur_3xn[i] = rx[i];
+        cur_3xn[np + i] = ry[i];
+        cur_3xn[2 * np + i] = rz[i];
+        double r_cur[3] = { rx[i], ry[i], rz[i] };
+        double dmin = 0.0;
+        nearest_atom(m, r_cur, &dmin);
+        double h = h_cur[i];
+        if (dmin * 0.25 < h)
+            h = dmin * 0.25;
+        if (h < cfg->ascent_step_min)
+            h = cfg->ascent_step_min;
+        h_arr[i] = h;
+    }
+    if (eval_unit_grad_fac(&m->xc_basis, blas, rad2, fac, cur_3xn, np, sh_act, l_sub, t_buf, k1, v1) != 0)
+        return -1;
+    for (int64_t i = 0; i < np; i++) {
+        const double hh = 0.5 * h_arr[i];
+        tmp_3xn[i] = rx[i] + hh * k1[i];
+        tmp_3xn[np + i] = ry[i] + hh * k1[np + i];
+        tmp_3xn[2 * np + i] = rz[i] + hh * k1[2 * np + i];
+    }
+    if (eval_unit_grad_fac(&m->xc_basis, blas, rad2, fac, tmp_3xn, np, sh_act, l_sub, t_buf, k2, v2) != 0)
+        return -1;
+    for (int64_t i = 0; i < np; i++) {
+        const double hh = 0.5 * h_arr[i];
+        tmp_3xn[i] = rx[i] + hh * k2[i];
+        tmp_3xn[np + i] = ry[i] + hh * k2[np + i];
+        tmp_3xn[2 * np + i] = rz[i] + hh * k2[2 * np + i];
+    }
+    if (eval_unit_grad_fac(&m->xc_basis, blas, rad2, fac, tmp_3xn, np, sh_act, l_sub, t_buf, k3, v3) != 0)
+        return -1;
+    for (int64_t i = 0; i < np; i++) {
+        const double h = h_arr[i];
+        tmp_3xn[i] = rx[i] + h * k3[i];
+        tmp_3xn[np + i] = ry[i] + h * k3[np + i];
+        tmp_3xn[2 * np + i] = rz[i] + h * k3[2 * np + i];
+    }
+    if (eval_unit_grad_fac(&m->xc_basis, blas, rad2, fac, tmp_3xn, np, sh_act, l_sub, t_buf, k4, v4) != 0)
+        return -1;
+
+    for (int64_t i = 0; i < np; i++) {
+        const int ok = v1[i] && v2[i] && v3[i] && v4[i];
+        double r_new[3];
+        if (ok) {
+            const double h6 = h_arr[i] / 6.0;
+            r_new[0] = rx[i] + h6 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
+            r_new[1] = ry[i] + h6 * (k1[np + i] + 2.0 * k2[np + i] + 2.0 * k3[np + i] + k4[np + i]);
+            r_new[2] = rz[i] + h6 * (k1[2 * np + i] + 2.0 * k2[2 * np + i] + 2.0 * k3[2 * np + i] + k4[2 * np + i]);
+        } else {
+            r_new[0] = rx[i];
+            r_new[1] = ry[i];
+            r_new[2] = rz[i];
+        }
+        double dmin = 0.0;
+        const int na = nearest_atom(m, r_new, &dmin);
+        if (!ok || dmin <= cap_r[na]) {
+            owner_out[i] = na;
+        } else {
+            owner_out[i] = -1;
+            rx[i] = r_new[0];
+            ry[i] = r_new[1];
+            rz[i] = r_new[2];
+            const double align = k1[i] * k4[i] + k1[np + i] * k4[np + i] + k1[2 * np + i] * k4[2 * np + i];
+            if (align > 0.995) {
+                double hn = h_arr[i] * 2.0;
+                const double hmax = fmin(1.5, 0.35 * dmin);
+                if (hn > hmax)
+                    hn = hmax;
+                if (hn < cfg->ascent_step)
+                    hn = cfg->ascent_step;
+                h_cur[i] = hn;
+            } else if (align < 0.99) {
+                h_cur[i] = cfg->ascent_step;
+            }
         }
     }
     return 0;
@@ -1061,189 +1314,161 @@ int gdft_topo_bader(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin,
 
     const gdft_mark mark = gdft_arena_mark();
     const int natm = m.natm;
-    const int64_t nao = m.xc_basis.nao;
+    const int64_t nao = m.xc_basis.nao, nsh = m.xc_basis.nshell, npt = g.npt;
+    const gdft_blas *blas = job->bl;
     double *dm_tot = gdft_take((size_t)(nao * nao) * sizeof(double));
-    sym_dm(nspin, -1, nao, dm, dm_tot);
-    int64_t *shs = build_all_shells(m.xc_basis.nshell);
+    double *sh_rad2 = gdft_take((size_t)nsh * sizeof(double));
     double *cap_r = gdft_take((size_t)natm * sizeof(double));
+    topo_dm_fac fac;
+    if (!dm_tot || !sh_rad2 || !cap_r) {
+        gdft_arena_free(mark);
+        gdft_grid_free(&g);
+        gdft_mol_free(&m);
+        return -1;
+    }
+    sym_dm(nspin, -1, nao, dm, dm_tot);
+    if (topo_dm_factorize(blas, nao, dm_tot, &fac) != 0) {
+        gdft_arena_free(mark);
+        gdft_grid_free(&g);
+        gdft_mol_free(&m);
+        return -1;
+    }
+    topo_sh_radii2(&m.xc_basis, sh_rad2);
     compute_capture_radii(&m, cfg.basin_capture_bohr, cap_r);
 
+    const int64_t bs = (cfg.batch_size >= 512) ? cfg.batch_size : 512;
+    const int64_t nblk = (npt + bs - 1) / bs;
+    double *rho_all = gdft_take((size_t)npt * sizeof(double));
+    int *owner = gdft_take((size_t)npt * sizeof(int));
+    int64_t *act_idx = gdft_take((size_t)npt * sizeof(int64_t));
+    double *act_rx = gdft_take((size_t)npt * sizeof(double));
+    double *act_ry = gdft_take((size_t)npt * sizeof(double));
+    double *act_rz = gdft_take((size_t)npt * sizeof(double));
+    double *act_h = gdft_take((size_t)npt * sizeof(double));
+    int *step_own = gdft_take((size_t)npt * sizeof(int));
+    const size_t thr_d_stride = (size_t)(19 * bs);
+    const size_t thr_i_stride = (size_t)(4 * bs);
+    const size_t thr_l_stride = (size_t)(nao * fac.nfac);
+    const size_t thr_t_stride = (size_t)(fac.nfac * bs);
+    double *thr_dbuf = gdft_take((size_t)nthr * thr_d_stride * sizeof(double));
+    int *thr_ibuf = gdft_take((size_t)nthr * thr_i_stride * sizeof(int));
+    int64_t *thr_sh = gdft_take((size_t)(nthr * nsh) * sizeof(int64_t));
+    double *thr_lsub = gdft_take((size_t)nthr * thr_l_stride * sizeof(double));
+    double *thr_tbuf = gdft_take((size_t)nthr * thr_t_stride * sizeof(double));
     double *thr_pop = gdft_take_zeros((size_t)(nthr * natm) * sizeof(double));
     double *thr_dip = gdft_take_zeros((size_t)(nthr * 3 * natm) * sizeof(double));
+    if (!rho_all || !owner || !act_idx || !act_rx || !act_ry || !act_rz || !act_h || !step_own
+        || !thr_dbuf || !thr_ibuf || !thr_sh || !thr_lsub || !thr_tbuf || !thr_pop || !thr_dip) {
+        gdft_arena_free(mark);
+        gdft_grid_free(&g);
+        gdft_mol_free(&m);
+        return -1;
+    }
 
-    const gdft_blas *blas = job->bl;
     const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
     if (blas->set_threads)
         blas->set_threads(1);
-
-    const int64_t npt = g.npt;
-    const int64_t bs = cfg.batch_size;
-    const int64_t nblk = (npt + bs - 1) / bs;
-    const size_t thr_d_stride = (size_t)(26 * bs);
-    const size_t thr_i_stride = (size_t)(6 * bs);
-    double *thr_dbuf = gdft_take((size_t)nthr * thr_d_stride * sizeof(double));
-    int *thr_ibuf = gdft_take((size_t)nthr * thr_i_stride * sizeof(int));
     int err = 0;
 
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nthr) reduction(| : err)
-#endif
+    #pragma omp parallel for schedule(dynamic, 1) num_threads(nthr) reduction(| : err)
     for (int64_t blk = 0; blk < nblk; blk++) {
         const int tid = THREAD_ID();
-        double *my_pop = thr_pop + (size_t)tid * (size_t)natm;
-        double *my_dip = thr_dip + (size_t)tid * (size_t)(3 * natm);
-        double *db = thr_dbuf + (size_t)tid * thr_d_stride;
-        int *ib = thr_ibuf + (size_t)tid * thr_i_stride;
         const int64_t p0 = blk * bs;
         const int64_t np = (p0 + bs <= npt) ? bs : (npt - p0);
-
-        double *pts_3xn = db;
-        double *rho = pts_3xn + 3 * bs;
-        double *rx = rho + bs;
-        double *ry = rx + bs;
-        double *rz = ry + bs;
-        double *cur_3xn = rz + bs;
-        double *tmp_3xn = cur_3xn + 3 * bs;
-        double *k1 = tmp_3xn + 3 * bs;
-        double *k2 = k1 + 3 * bs;
-        double *k3 = k2 + 3 * bs;
-        double *k4 = k3 + 3 * bs;
-        double *h_arr = k4 + 3 * bs;
-        int *owner = ib;
-        int *act_idx = owner + bs;
-        int *v1 = act_idx + bs;
-        int *v2 = v1 + bs;
-        int *v3 = v2 + bs;
-        int *v4 = v3 + bs;
+        double *pts_3xn = thr_dbuf + (size_t)tid * thr_d_stride;
+        int64_t *sh_act = thr_sh + (size_t)tid * (size_t)nsh;
+        double *l_sub = thr_lsub + (size_t)tid * thr_l_stride;
+        double *t_buf = thr_tbuf + (size_t)tid * thr_t_stride;
         for (int64_t p = 0; p < np; p++) {
             pts_3xn[p] = g.pts[3 * (p0 + p)];
             pts_3xn[np + p] = g.pts[3 * (p0 + p) + 1];
             pts_3xn[2 * np + p] = g.pts[3 * (p0 + p) + 2];
         }
-        if (eval_batch(&m.xc_basis, blas, shs, dm_tot, pts_3xn, np, 0, 0, rho, NULL, NULL, NULL) != 0) {
+        if (eval_batch_fac(&m.xc_basis, blas, sh_rad2, &fac, pts_3xn, np, 0,
+                sh_act, l_sub, t_buf, rho_all + p0, NULL) != 0) {
             err = 1;
             continue;
         }
-
-        int64_t nact = 0;
-
         for (int64_t p = 0; p < np; p++) {
-            double r0[3] = { pts_3xn[p], pts_3xn[np + p], pts_3xn[2 * np + p] };
-            double wr = g.wts[p0 + p] * rho[p];
+            const int64_t gp = p0 + p;
             if (natm == 1) {
-                owner[p] = 0;
+                owner[gp] = 0;
                 continue;
             }
+            const double r0[3] = { g.pts[3 * gp], g.pts[3 * gp + 1], g.pts[3 * gp + 2] };
+            const double wr = g.wts[gp] * rho_all[gp];
             double dmin = 0.0;
-            int na = nearest_atom(&m, r0, &dmin);
-            if (fabs(wr) < cfg.wt_rho_skip || dmin <= cap_r[na]) {
-                owner[p] = na;
-            } else {
-                owner[p] = -1;
-                act_idx[nact] = (int)p;
-                rx[nact] = r0[0];
-                ry[nact] = r0[1];
-                rz[nact] = r0[2];
-                nact++;
-            }
-        }
-
-        /* Batched RK4 steepest-ascent for all active trajectories in this chunk. */
-        for (int step = 0; step < cfg.ascent_max_steps && nact > 0; step++) {
-            for (int64_t i = 0; i < nact; i++) {
-                double r_cur[3] = { rx[i], ry[i], rz[i] };
-                double dmin = 0.0;
-                nearest_atom(&m, r_cur, &dmin);
-                double h = cfg.ascent_step;
-                if (h > 0.5 * dmin)
-                    h = 0.5 * dmin;
-                if (h < cfg.ascent_step_min)
-                    h = cfg.ascent_step_min;
-                h_arr[i] = h;
-                cur_3xn[i] = rx[i];
-                cur_3xn[nact + i] = ry[i];
-                cur_3xn[2 * nact + i] = rz[i];
-            }
-            if (eval_unit_grad_batch(&m.xc_basis, blas, shs, dm_tot, cur_3xn, nact, k1, v1) != 0) {
-                err = 1;
-                break;
-            }
-            for (int64_t i = 0; i < nact; i++) {
-                double hh = 0.5 * h_arr[i];
-                tmp_3xn[i] = rx[i] + hh * k1[i];
-                tmp_3xn[nact + i] = ry[i] + hh * k1[nact + i];
-                tmp_3xn[2 * nact + i] = rz[i] + hh * k1[2 * nact + i];
-            }
-            if (eval_unit_grad_batch(&m.xc_basis, blas, shs, dm_tot, tmp_3xn, nact, k2, v2) != 0) {
-                err = 1;
-                break;
-            }
-            for (int64_t i = 0; i < nact; i++) {
-                double hh = 0.5 * h_arr[i];
-                tmp_3xn[i] = rx[i] + hh * k2[i];
-                tmp_3xn[nact + i] = ry[i] + hh * k2[nact + i];
-                tmp_3xn[2 * nact + i] = rz[i] + hh * k2[2 * nact + i];
-            }
-            if (eval_unit_grad_batch(&m.xc_basis, blas, shs, dm_tot, tmp_3xn, nact, k3, v3) != 0) {
-                err = 1;
-                break;
-            }
-            for (int64_t i = 0; i < nact; i++) {
-                double h = h_arr[i];
-                tmp_3xn[i] = rx[i] + h * k3[i];
-                tmp_3xn[nact + i] = ry[i] + h * k3[nact + i];
-                tmp_3xn[2 * nact + i] = rz[i] + h * k3[2 * nact + i];
-            }
-            if (eval_unit_grad_batch(&m.xc_basis, blas, shs, dm_tot, tmp_3xn, nact, k4, v4) != 0) {
-                err = 1;
-                break;
-            }
-
-            int64_t keep = 0;
-            for (int64_t i = 0; i < nact; i++) {
-                int ok = v1[i] && v2[i] && v3[i] && v4[i];
-                double r_new[3];
-                if (ok) {
-                    double h6 = h_arr[i] / 6.0;
-                    r_new[0] = rx[i] + h6 * (k1[i] + 2.0 * k2[i] + 2.0 * k3[i] + k4[i]);
-                    r_new[1] = ry[i] + h6 * (k1[nact + i] + 2.0 * k2[nact + i] + 2.0 * k3[nact + i] + k4[nact + i]);
-                    r_new[2] = rz[i] + h6 * (k1[2 * nact + i] + 2.0 * k2[2 * nact + i] + 2.0 * k3[2 * nact + i] + k4[2 * nact + i]);
-                } else {
-                    r_new[0] = rx[i];
-                    r_new[1] = ry[i];
-                    r_new[2] = rz[i];
-                }
-                double dmin = 0.0;
-                int na = nearest_atom(&m, r_new, &dmin);
-                if (!ok || dmin <= cap_r[na]) {
-                    owner[act_idx[i]] = na;
-                } else {
-                    act_idx[keep] = act_idx[i];
-                    rx[keep] = r_new[0];
-                    ry[keep] = r_new[1];
-                    rz[keep] = r_new[2];
-                    keep++;
-                }
-            }
-            nact = keep;
-        }
-
-        for (int64_t i = 0; i < nact; i++) {
-            double r_fin[3] = { rx[i], ry[i], rz[i] };
-            owner[act_idx[i]] = nearest_atom(&m, r_fin, NULL);
-        }
-
-        for (int64_t p = 0; p < np; p++) {
-            int a = owner[p];
-            double wr = g.wts[p0 + p] * rho[p];
-            my_pop[a] += wr;
-            my_dip[3 * a] -= wr * (pts_3xn[p] - m.xyz_d[3 * a]);
-            my_dip[3 * a + 1] -= wr * (pts_3xn[np + p] - m.xyz_d[3 * a + 1]);
-            my_dip[3 * a + 2] -= wr * (pts_3xn[2 * np + p] - m.xyz_d[3 * a + 2]);
+            const int na = nearest_atom(&m, r0, &dmin);
+            owner[gp] = (fabs(wr) < cfg.wt_rho_skip || dmin <= cap_r[na]) ? na : -1;
         }
     }
 
+    int64_t nact = 0;
     if (!err) {
+        for (int64_t gp = 0; gp < npt; gp++) {
+            if (owner[gp] < 0) {
+                act_idx[nact] = gp;
+                act_rx[nact] = g.pts[3 * gp];
+                act_ry[nact] = g.pts[3 * gp + 1];
+                act_rz[nact] = g.pts[3 * gp + 2];
+                act_h[nact] = cfg.ascent_step;
+                nact++;
+            }
+        }
+    }
+
+    for (int step = 0; step < cfg.ascent_max_steps && nact > 0 && !err; step++) {
+        const int64_t nchk = (nact + bs - 1) / bs;
+        #pragma omp parallel for schedule(dynamic, 1) num_threads(nthr) reduction(| : err)
+        for (int64_t c = 0; c < nchk; c++) {
+            const int tid = THREAD_ID();
+            const int64_t i0 = c * bs;
+            const int64_t np = (i0 + bs <= nact) ? bs : (nact - i0);
+            if (bader_rk4_chunk(&m, blas, &cfg, sh_rad2, &fac, cap_r, np,
+                    act_rx + i0, act_ry + i0, act_rz + i0, act_h + i0, step_own + i0,
+                    thr_dbuf + (size_t)tid * thr_d_stride, thr_ibuf + (size_t)tid * thr_i_stride,
+                    thr_sh + (size_t)tid * (size_t)nsh, thr_lsub + (size_t)tid * thr_l_stride,
+                    thr_tbuf + (size_t)tid * thr_t_stride) != 0)
+                err = 1;
+        }
+        int64_t keep = 0;
+        for (int64_t i = 0; i < nact; i++) {
+            if (step_own[i] >= 0) {
+                owner[act_idx[i]] = step_own[i];
+            } else {
+                act_idx[keep] = act_idx[i];
+                act_rx[keep] = act_rx[i];
+                act_ry[keep] = act_ry[i];
+                act_rz[keep] = act_rz[i];
+                act_h[keep] = act_h[i];
+                keep++;
+            }
+        }
+        nact = keep;
+    }
+
+    if (!err) {
+        for (int64_t i = 0; i < nact; i++) {
+            const double r_fin[3] = { act_rx[i], act_ry[i], act_rz[i] };
+            owner[act_idx[i]] = nearest_atom(&m, r_fin, NULL);
+        }
+        #pragma omp parallel for schedule(static) num_threads(nthr)
+        for (int64_t blk = 0; blk < nblk; blk++) {
+            const int tid = THREAD_ID();
+            double *my_pop = thr_pop + (size_t)tid * (size_t)natm;
+            double *my_dip = thr_dip + (size_t)tid * (size_t)(3 * natm);
+            const int64_t p0 = blk * bs;
+            const int64_t np = (p0 + bs <= npt) ? bs : (npt - p0);
+            for (int64_t p = 0; p < np; p++) {
+                const int64_t gp = p0 + p;
+                const int a = owner[gp];
+                const double wr = g.wts[gp] * rho_all[gp];
+                my_pop[a] += wr;
+                my_dip[3 * a] -= wr * (g.pts[3 * gp] - m.xyz_d[3 * a]);
+                my_dip[3 * a + 1] -= wr * (g.pts[3 * gp + 1] - m.xyz_d[3 * a + 1]);
+                my_dip[3 * a + 2] -= wr * (g.pts[3 * gp + 2] - m.xyz_d[3 * a + 2]);
+            }
+        }
         for (int a = 0; a < natm; a++) {
             double psum = 0.0, dx = 0.0, dy = 0.0, dz = 0.0;
             for (int t = 0; t < nthr; t++) {

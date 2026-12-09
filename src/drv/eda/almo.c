@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+extern void gdft_grid_coarse_init(gdft_grid *g, const gdft_mol *m, const gdft_job *job, int cache_ord, int nthreads);
 int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc,
     const gdft_blas *restrict blas, int64_t nspin, int level, const double *dens, const double *const *occ_ptrs,
     const int64_t *restrict nocc, double dens_cut, int nthreads, double *vpot, double *tot);
@@ -22,6 +23,7 @@ typedef struct {
     const gdft_mol *m;
     const gdft_grid *grid;
     const gdft_wfn *w_full;
+    const gdft_dfit *df_pk;
     const gdft_func *fs;
     const double *S_d;
     const double *H_d;
@@ -282,7 +284,8 @@ static int almo_build_dm(const gdft_blas *bl, int64_t n, int64_t nocc, double ei
 }
 
 /* Evaluate AO Fock matrix, optional J/K/Klr/Vxc components, and total closed-shell energy. */
-static int almo_eval_fock(const almo_ctx *ctx, const double *D_d, const double *L_occ, int64_t nocc,
+static int almo_eval_fock(const almo_ctx *ctx, const gdft_grid *grid_use, const double *D_d,
+    const double *L_occ, int64_t nocc, const double *D_ref_j, const double *J_ref,
     double *J_out, double *K_out, double *Klr_out, double *Vxc_out, double *F_out, double *e_tot_out) {
     GDFT_SPAN_FN("almo");
     const int64_t n = ctx->m->nao, nn = n * n;
@@ -307,7 +310,23 @@ static int almo_eval_fock(const almo_ctx *ctx, const double *D_d, const double *
     const int has_hyb = (fs->hyb_x != 0.0 || fs->hyb_lr != 0.0);
     int status = 0;
     if (wf->dfb) {
-        gdft_df_coul(bl, wf->dfb, &wf->df.mf, n, wf->df.pack, D_d, 1, NULL, J, ctx->nthreads);
+        const double *j_store = (ctx->df_pk && ctx->df_pk->store) ? ctx->df_pk->store : wf->dfb;
+        const gdft_metfac *j_mf = (ctx->df_pk && ctx->df_pk->store) ? &ctx->df_pk->mf : &wf->df.mf;
+        const int j_pack = (ctx->df_pk && ctx->df_pk->store) ? ctx->df_pk->pack : wf->df.pack;
+        if (D_ref_j && J_ref) {
+            double *dD = gdft_take((size_t)nn * sizeof(double));
+            if (!dD) {
+                gdft_arena_free(mark);
+                return -1;
+            }
+            for (int64_t i = 0; i < nn; i++)
+                dD[i] = D_d[i] - D_ref_j[i];
+            gdft_df_coul(bl, j_store, j_mf, n, j_pack, dD, 1, NULL, J, ctx->nthreads);
+            for (int64_t i = 0; i < nn; i++)
+                J[i] += J_ref[i];
+        } else {
+            gdft_df_coul(bl, j_store, j_mf, n, j_pack, D_d, 1, NULL, J, ctx->nthreads);
+        }
         if (has_hyb && L_occ && nocc > 0) {
             if (fs->hyb_x != 0.0) {
                 if (wf->df.pack) {
@@ -340,12 +359,12 @@ static int almo_eval_fock(const almo_ctx *ctx, const double *D_d, const double *
     }
 
     double exc_val = 0.0;
-    if (!status && fs->is_dft && ctx->grid) {
+    if (!status && fs->is_dft && grid_use) {
         const double *occ_ptrs[1] = { L_occ };
         const int64_t nel_arr[1] = { nocc };
         double tot[2] = { 0.0, 0.0 };
         const double dens_cut = ctx->job->xc_dens_cut > 0.0 ? ctx->job->xc_dens_cut : ctx->cfg->xc_dens_cut;
-        status |= gdft_xc_vpot_cut(&ctx->m->xc_basis, &ctx->grid->xc_grid, &fs->xc, bl, 1, fs->level,
+        status |= gdft_xc_vpot_cut(&ctx->m->xc_basis, &grid_use->xc_grid, &fs->xc, bl, 1, fs->level,
             D_d, (L_occ && nocc > 0) ? occ_ptrs : NULL, nel_arr, dens_cut, ctx->nthreads, Vxc, tot);
         exc_val = tot[0];
     }
@@ -673,26 +692,33 @@ static int almo_frag_proj_step(const gdft_blas *bl, int64_t n, int64_t nocc, int
 
 /* Self-consistent Stoll/Gianinetti MI-SCF with Pulay DIIS and adaptive anti-oscillation safeguards. */
 static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gdft_almo_cfg *cfg,
-    const double *T_frz, double e_frz_tot, double *T_mi, double *D_mi, double *F_mi,
-    double *V_mi, double *eps_mi, double *e_mi_out, int *iter_out, int *conv_out, double *grad_out) {
+    const double *T_frz, const double *D_frz, const double *J_frz, const double *F_frz, double e_frz_tot,
+    double *T_mi, double *D_mi, double *F_mi, double *V_mi, double *eps_mi,
+    double *e_mi_out, int *iter_out, int *conv_out, double *grad_out) {
     GDFT_SPAN_FN("almo");
     const int64_t n = ctx->m->nao, nn = n * n, nocc = ctx->m->nocc;
-    const int nfrag = fm->nfrag;
-    const int max_it = cfg->max_iter;
-    const int diis_cap = cfg->diis_space;
+    const int nfrag = fm->nfrag, max_it = cfg->max_iter, diis_cap = cfg->diis_space;
     const double tol = cfg->scf_tol;
-
-    int64_t max_nx = 0;
+    int64_t max_nx = 1;
     for (int f = 0; f < nfrag; f++) {
         if (fm->frag_nao[f] > max_nx)
             max_nx = fm->frag_nao[f];
     }
+
+    const int use_two_grid = (ctx->fs->is_dft && ctx->grid && ctx->job->grid_lvl != 1 && ctx->job->grid_lvl < 6);
+    gdft_grid cgrid;
+    memset(&cgrid, 0, sizeof(cgrid));
+    if (use_two_grid)
+        gdft_grid_coarse_init(&cgrid, ctx->m, ctx->job, 1, ctx->nthreads);
 
     const gdft_mark mark = gdft_arena_mark();
     double *L_cur = gdft_take((size_t)(n * nocc) * sizeof(double));
     double *F_cur = gdft_take((size_t)nn * sizeof(double));
     double *F_use = gdft_take((size_t)nn * sizeof(double));
     double *F_prev = gdft_take((size_t)nn * sizeof(double));
+    double *D_prev_j = gdft_take((size_t)nn * sizeof(double));
+    double *J_prev = gdft_take((size_t)nn * sizeof(double));
+    double *J_cur = gdft_take((size_t)nn * sizeof(double));
     double *T_next = gdft_take((size_t)(n * nocc) * sizeof(double));
     double *err_cur = gdft_take_zeros((size_t)nn * sizeof(double));
     double *C_buf = gdft_take((size_t)(max_nx * max_nx) * sizeof(double));
@@ -700,35 +726,51 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
     double *diis_e = diis_cap > 0 ? gdft_take((size_t)((int64_t)diis_cap * nn) * sizeof(double)) : NULL;
     const double **f_ptrs = diis_cap > 0 ? gdft_take((size_t)diis_cap * sizeof(double *)) : NULL;
     const double **e_ptrs = diis_cap > 0 ? gdft_take((size_t)diis_cap * sizeof(double *)) : NULL;
-    if (!L_cur || !F_cur || !F_use || !F_prev || !T_next || !err_cur || !C_buf
-        || (diis_cap > 0 && (!diis_f || !diis_e || !f_ptrs || !e_ptrs))) {
+    if (!L_cur || !F_cur || !F_use || !F_prev || !D_prev_j || !J_prev || !J_cur || !T_next
+        || !err_cur || !C_buf || (diis_cap > 0 && (!diis_f || !diis_e || !f_ptrs || !e_ptrs))) {
         gdft_arena_free(mark);
+        if (use_two_grid)
+            gdft_grid_free(&cgrid);
         return GDFT_ERR_ALLOC;
     }
 
     memcpy(T_mi, T_frz, (size_t)(n * nocc) * sizeof(double));
-    double e_prev = e_frz_tot;
-    double e_cur = e_frz_tot;
-    double gmax = 1.0;
-    double vshift = cfg->level_shift > 0.0 ? cfg->level_shift : 0.0;
-    double damp = 0.0;
-    int inc_cnt = 0;
-    int diis_cnt = 0;
-    int diis_pos = 0;
-    int converged = 0;
-    int it = 0;
+    memcpy(D_prev_j, D_frz, (size_t)nn * sizeof(double));
+    memcpy(J_prev, J_frz, (size_t)nn * sizeof(double));
+    double e_prev = e_frz_tot, e_cur = e_frz_tot, gmax = 1.0;
+    double vshift = cfg->level_shift > 0.0 ? cfg->level_shift : 0.0, damp = 0.0;
+    int inc_cnt = 0, diis_cnt = 0, diis_pos = 0, converged = 0, it = 0;
+    int use_coarse = use_two_grid, fine_iters = 0, inc_steps = 0;
 
     for (it = 0; it < max_it; it++) {
-        if (almo_build_dm(ctx->bl, n, nocc, cfg->eig_cut, ctx->S_d, T_mi, D_mi, L_cur) != 0) {
-            gdft_arena_free(mark);
-            return GDFT_ERR_RUNTIME;
-        }
-        if (almo_eval_fock(ctx, D_mi, L_cur, nocc, NULL, NULL, NULL, NULL, F_cur, &e_cur) != 0) {
-            gdft_arena_free(mark);
-            return GDFT_ERR_RUNTIME;
+        if (it == 0) {
+            memcpy(D_mi, D_frz, (size_t)nn * sizeof(double));
+            memcpy(F_cur, F_frz, (size_t)nn * sizeof(double));
+            e_cur = e_frz_tot;
+        } else {
+            if (almo_build_dm(ctx->bl, n, nocc, cfg->eig_cut, ctx->S_d, T_mi, D_mi, L_cur) != 0) {
+                gdft_arena_free(mark);
+                if (use_two_grid)
+                    gdft_grid_free(&cgrid);
+                return GDFT_ERR_RUNTIME;
+            }
+            const int do_inc = (inc_steps < 8 && ctx->w_full->dfb != NULL);
+            const gdft_grid *g_use = use_coarse ? &cgrid : ctx->grid;
+            if (almo_eval_fock(ctx, g_use, D_mi, L_cur, nocc,
+                    do_inc ? D_prev_j : NULL, do_inc ? J_prev : NULL,
+                    J_cur, NULL, NULL, NULL, F_cur, &e_cur) != 0) {
+                gdft_arena_free(mark);
+                if (use_two_grid)
+                    gdft_grid_free(&cgrid);
+                return GDFT_ERR_RUNTIME;
+            }
+            memcpy(D_prev_j, D_mi, (size_t)nn * sizeof(double));
+            memcpy(J_prev, J_cur, (size_t)nn * sizeof(double));
+            inc_steps = do_inc ? (inc_steps + 1) : 0;
+            if (!use_coarse)
+                fine_iters++;
         }
 
-        /* Evaluate exact projected Pulay gradient across all fragments at current (T_mi, F_cur). */
         memset(err_cur, 0, (size_t)nn * sizeof(double));
         gmax = 0.0;
         int64_t eoff = 0;
@@ -738,6 +780,8 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
             if (almo_frag_proj_step(ctx->bl, n, nocc, f, fm, cfg->eig_cut, ctx->S_d, F_cur, T_mi, 0.0,
                     NULL, NULL, NULL, err_cur + eoff, &gf) != 0) {
                 gdft_arena_free(mark);
+                if (use_two_grid)
+                    gdft_grid_free(&cgrid);
                 return GDFT_ERR_RUNTIME;
             }
             if (gf > gmax)
@@ -745,13 +789,22 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
             eoff += nx * nx;
         }
 
+        if (use_coarse && it > 0 && (gmax < 1e-3 || it >= 6)) {
+            use_coarse = 0;
+            diis_cnt = 0;
+            diis_pos = 0;
+            inc_cnt = 0;
+            inc_steps = 8;
+            e_prev = e_cur;
+            continue;
+        }
+
         const double de = fabs(e_cur - e_prev);
-        if (it > 0 && gmax < tol && de < tol) {
+        if (!use_coarse && it > 0 && (!use_two_grid || fine_iters >= 2) && gmax < tol && de < tol) {
             converged = 1;
             break;
         }
 
-        /* Anti-oscillation safeguard: adapt level shift and damping when energy rises. */
         if (it > 0 && e_cur > e_prev + cfg->osc_de_tol) {
             inc_cnt++;
             if (inc_cnt >= 2) {
@@ -770,7 +823,6 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
                 damp = 0.0;
         }
 
-        /* Push to Pulay DIIS history and extrapolate global Fock matrix. */
         memcpy(F_use, F_cur, (size_t)nn * sizeof(double));
         if (diis_cap > 0) {
             const int slot = diis_cnt < diis_cap ? diis_cnt : diis_pos;
@@ -784,28 +836,26 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
                     f_ptrs[k] = diis_f + (int64_t)k * nn;
                     e_ptrs[k] = diis_e + (int64_t)k * nn;
                 }
-                if (gdft_diis_extrap(ctx->bl, diis_cnt, nn, f_ptrs, NULL, e_ptrs, NULL,
-                        0.0, cfg->diis_reg, F_use, NULL) != 0)
+                if (gdft_diis_extrap(ctx->bl, diis_cnt, nn, f_ptrs, NULL, e_ptrs, NULL, 0.0, cfg->diis_reg, F_use, NULL) != 0)
                     memcpy(F_use, F_cur, (size_t)nn * sizeof(double));
             }
         }
-        if (it > 0 && damp > 0.0) {
-            const double w0 = 1.0 - damp;
+        if (damp > 0.0 && it > 0) {
+            const double keep = 1.0 - damp;
             for (int64_t i = 0; i < nn; i++)
-                F_use[i] = w0 * F_use[i] + damp * F_prev[i];
+                F_use[i] = keep * F_use[i] + damp * F_prev[i];
         }
-        memcpy(F_prev, F_use, (size_t)nn * sizeof(double));
+        memcpy(F_prev, F_cur, (size_t)nn * sizeof(double));
 
-        /* Simultaneously update each fragment's occupied ALMOs using the extrapolated Fock matrix. */
         memset(T_next, 0, (size_t)(n * nocc) * sizeof(double));
         for (int f = 0; f < nfrag; f++) {
-            const int64_t nx = fm->frag_nao[f];
-            const int64_t nox = fm->frag_nocc[f];
-            const int64_t occ0 = fm->frag_occ_off[f];
-            const int64_t ao0 = fm->frag_ao_off[f];
+            const int64_t nx = fm->frag_nao[f], nox = fm->frag_nocc[f];
+            const int64_t occ0 = fm->frag_occ_off[f], ao0 = fm->frag_ao_off[f];
             if (almo_frag_proj_step(ctx->bl, n, nocc, f, fm, cfg->eig_cut, ctx->S_d, F_use, T_mi, vshift,
                     C_buf, NULL, NULL, NULL, NULL) != 0) {
                 gdft_arena_free(mark);
+                if (use_two_grid)
+                    gdft_grid_free(&cgrid);
                 return GDFT_ERR_RUNTIME;
             }
             for (int64_t r = 0; r < nx; r++) {
@@ -818,24 +868,28 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
         e_prev = e_cur;
     }
 
-    /* Final unshifted evaluation and extraction of MI-SCF virtual ALMOs and occupied energies. */
-    if (almo_build_dm(ctx->bl, n, nocc, cfg->eig_cut, ctx->S_d, T_mi, D_mi, L_cur) != 0
-        || almo_eval_fock(ctx, D_mi, L_cur, nocc, NULL, NULL, NULL, NULL, F_mi, &e_cur) != 0) {
-        gdft_arena_free(mark);
-        return GDFT_ERR_RUNTIME;
+    if (converged && !use_coarse) {
+        memcpy(F_mi, F_cur, (size_t)nn * sizeof(double));
+    } else {
+        if (almo_build_dm(ctx->bl, n, nocc, cfg->eig_cut, ctx->S_d, T_mi, D_mi, L_cur) != 0
+            || almo_eval_fock(ctx, ctx->grid, D_mi, L_cur, nocc, NULL, NULL, NULL, NULL, NULL, NULL, F_mi, &e_cur) != 0) {
+            gdft_arena_free(mark);
+            if (use_two_grid)
+                gdft_grid_free(&cgrid);
+            return GDFT_ERR_RUNTIME;
+        }
     }
     const int64_t nvirt = n - nocc;
     memset(V_mi, 0, (size_t)(n * (nvirt > 0 ? nvirt : 1)) * sizeof(double));
     int64_t virt_off = 0;
     for (int f = 0; f < nfrag; f++) {
-        const int64_t nx = fm->frag_nao[f];
-        const int64_t nox = fm->frag_nocc[f];
-        const int64_t nvx = nx - nox;
-        const int64_t occ0 = fm->frag_occ_off[f];
-        const int64_t ao0 = fm->frag_ao_off[f];
+        const int64_t nx = fm->frag_nao[f], nox = fm->frag_nocc[f], nvx = nx - nox;
+        const int64_t occ0 = fm->frag_occ_off[f], ao0 = fm->frag_ao_off[f];
         if (almo_frag_proj_step(ctx->bl, n, nocc, f, fm, cfg->eig_cut, ctx->S_d, F_mi, T_mi, 0.0,
                 NULL, C_buf, eps_mi + occ0, NULL, NULL) != 0) {
             gdft_arena_free(mark);
+            if (use_two_grid)
+                gdft_grid_free(&cgrid);
             return GDFT_ERR_RUNTIME;
         }
         for (int64_t r = 0; r < nx; r++) {
@@ -851,6 +905,8 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
     *conv_out = converged;
     *grad_out = gmax;
     gdft_arena_free(mark);
+    if (use_two_grid)
+        gdft_grid_free(&cgrid);
     return GDFT_OK;
 }
 
@@ -1194,6 +1250,34 @@ int gdft_ets_nocv(const gdft_blas *bl, int64_t nao, const double *ovlp, const do
     return GDFT_OK;
 }
 
+static int almo_init_df_pk(const gdft_wfn *w_full, const gdft_job *sjob, const gdft_mol *m, gdft_dfit *df_pk) {
+    if (!w_full->dfb || w_full->df.pack != 2 || !w_full->schwarz)
+        return 0;
+    gdft_func pk_func = *sjob->func;
+    pk_func.hyb_x = 1.0;
+    gdft_job pk_job = *sjob;
+    pk_job.func = &pk_func;
+    if (gdft_dfit_init(df_pk, &pk_job, m, w_full->schwarz) != NULL && df_pk->pack == 0)
+        return 1;
+    gdft_dfit_free(df_pk);
+    return 0;
+}
+
+static void almo_reset_res(gdft_almo_res *res) {
+    gdft_almo_res saved = *res;
+    memset(res, 0, sizeof(*res));
+    res->frag_e = saved.frag_e;
+    res->ct_mat = saved.ct_mat;
+    res->ct_q = saved.ct_q;
+    res->nocv_eig = saved.nocv_eig;
+    res->nocv_vec = saved.nocv_vec;
+    res->nocv_pair_nu = saved.nocv_pair_nu;
+    res->nocv_pair_de = saved.nocv_pair_de;
+    res->dm_frz = saved.dm_frz;
+    res->dm_mi = saved.dm_mi;
+    res->dm_full = saved.dm_full;
+}
+
 int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int *frag_charge,
     const gdft_almo_cfg *cfg_in, gdft_almo_res *res) {
     GDFT_SPAN_FN("almo");
@@ -1213,27 +1297,7 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
     const int nthreads = cfg.nthreads > 0 ? cfg.nthreads : (job->nthreads > 0 ? job->nthreads : 1);
 
     /* Preserve caller output buffer pointers before zeroing scalar fields. */
-    double *out_frag_e = res->frag_e;
-    double *out_ct_mat = res->ct_mat;
-    double *out_ct_q = res->ct_q;
-    double *out_nocv_eig = res->nocv_eig;
-    double *out_nocv_vec = res->nocv_vec;
-    double *out_pair_nu = res->nocv_pair_nu;
-    double *out_pair_de = res->nocv_pair_de;
-    double *out_dm_frz = res->dm_frz;
-    double *out_dm_mi = res->dm_mi;
-    double *out_dm_full = res->dm_full;
-    memset(res, 0, sizeof(*res));
-    res->frag_e = out_frag_e;
-    res->ct_mat = out_ct_mat;
-    res->ct_q = out_ct_q;
-    res->nocv_eig = out_nocv_eig;
-    res->nocv_vec = out_nocv_vec;
-    res->nocv_pair_nu = out_pair_nu;
-    res->nocv_pair_de = out_pair_de;
-    res->dm_frz = out_dm_frz;
-    res->dm_mi = out_dm_mi;
-    res->dm_full = out_dm_full;
+    almo_reset_res(res);
 
     gdft_job sjob = *job;
     sjob.nosymm = 1;
@@ -1258,20 +1322,6 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
     if (is_dft)
         gdft_grid_init_job(&grid, &m, &sjob, 1, nthreads);
 
-    gdft_wfn w_full;
-    memset(&w_full, 0, sizeof(w_full));
-    gdft_res full_res;
-    memset(&full_res, 0, sizeof(full_res));
-    double mark_t = now_sec();
-    int status = gdft_scf_run(&w_full, &sjob, &m, is_dft ? &grid : NULL, NULL, 0, &full_res, &mark_t);
-    if (status != 0 || full_res.scf_unconv) {
-        gdft_wfn_free(&w_full, &sjob);
-        if (is_dft)
-            gdft_grid_free(&grid);
-        gdft_mol_free(&m);
-        return full_res.scf_unconv ? GDFT_ERR_NOT_CONVERGED : GDFT_ERR_RUNTIME;
-    }
-
     const int64_t n = m.nao, nn = n * n, nocc = m.nocc, nvirt = n - nocc;
     const gdft_mark amark = gdft_arena_mark();
     double *S_d = gdft_take((size_t)nn * sizeof(double));
@@ -1283,25 +1333,33 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
     double *L_frz = gdft_take((size_t)(n * nocc) * sizeof(double));
     double *L_full = gdft_take((size_t)(n * nocc) * sizeof(double));
     double *D_frz = gdft_take((size_t)nn * sizeof(double));
+    double *D_guess = gdft_take((size_t)nn * sizeof(double));
     double *D_mi = gdft_take((size_t)nn * sizeof(double));
+    double *F_frz = gdft_take((size_t)nn * sizeof(double));
     double *F_mi = gdft_take((size_t)nn * sizeof(double));
     double *J_frz = gdft_take((size_t)nn * sizeof(double));
     double *K_frz = gdft_take((size_t)nn * sizeof(double));
-    double *Klr_frz = (sjob.func->hyb_lr != 0.0 && w_full.df_lr.store) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
     double *J_full = gdft_take((size_t)nn * sizeof(double));
     double *K_full = gdft_take((size_t)nn * sizeof(double));
-    double *Klr_full = (sjob.func->hyb_lr != 0.0 && w_full.df_lr.store) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
     double *F_ts = gdft_take((size_t)nn * sizeof(double));
     double *frag_e = gdft_take((size_t)nfrag * sizeof(double));
     double *ct_mat = gdft_take((size_t)(nfrag * nfrag) * sizeof(double));
     double *ct_q = gdft_take((size_t)(nfrag * nfrag) * sizeof(double));
     almo_frag_map fm;
     memset(&fm, 0, sizeof(fm));
+    gdft_wfn w_full;
+    memset(&w_full, 0, sizeof(w_full));
+    gdft_dfit df_pk;
+    memset(&df_pk, 0, sizeof(df_pk));
+    int has_df_pk = 0;
+    gdft_res full_res;
+    memset(&full_res, 0, sizeof(full_res));
+    double *Klr_frz = NULL, *Klr_full = NULL;
+    int status = GDFT_OK;
 
     if (!S_d || !H_d || !T_frz || !T_mi || !V_mi || !eps_mi || !L_frz || !L_full || !D_frz
-        || !D_mi || !F_mi || !J_frz || !K_frz || !J_full || !K_full || !F_ts || !frag_e
-        || !ct_mat || !ct_q
-        || (sjob.func->hyb_lr != 0.0 && w_full.df_lr.store && (!Klr_frz || !Klr_full))) {
+        || !D_guess || !D_mi || !F_frz || !F_mi || !J_frz || !K_frz || !J_full || !K_full
+        || !F_ts || !frag_e || !ct_mat || !ct_q) {
         status = GDFT_ERR_ALLOC;
         goto cleanup;
     }
@@ -1312,6 +1370,37 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
         goto cleanup;
     }
 
+    double e_iso = 0.0;
+    status = almo_run_frags(&sjob, &m, nfrag, frag_id, frag_charge, &cfg, nthreads, &fm, T_frz, frag_e, &e_iso);
+    if (status != GDFT_OK)
+        goto cleanup;
+
+    if (almo_build_dm(sjob.bl, n, nocc, cfg.eig_cut, S_d, T_frz, D_frz, L_frz) != 0) {
+        status = GDFT_ERR_RUNTIME;
+        goto cleanup;
+    }
+    memcpy(D_guess, D_frz, (size_t)nn * sizeof(double));
+    gdft_warm warm = { .dens = D_guess, .size = nn };
+    gdft_job fjob = sjob;
+    if (fjob.scf_err > 1e-10)
+        fjob.scf_err = 1e-10;
+    double mark_t = now_sec();
+    status = gdft_scf_run(&w_full, &fjob, &m, is_dft ? &grid : NULL, &warm, 0, &full_res, &mark_t);
+    if (status != 0 || full_res.scf_unconv) {
+        status = full_res.scf_unconv ? GDFT_ERR_NOT_CONVERGED : GDFT_ERR_RUNTIME;
+        goto cleanup;
+    }
+    if (sjob.func->hyb_lr != 0.0 && w_full.df_lr.store) {
+        Klr_frz = gdft_take((size_t)nn * sizeof(double));
+        Klr_full = gdft_take((size_t)nn * sizeof(double));
+        if (!Klr_frz || !Klr_full) {
+            status = GDFT_ERR_ALLOC;
+            goto cleanup;
+        }
+    }
+
+    has_df_pk = almo_init_df_pk(&w_full, &sjob, &m, &df_pk);
+
     const almo_ctx ctx = {
         .bl = sjob.bl,
         .job = &sjob,
@@ -1319,6 +1408,7 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
         .m = &m,
         .grid = is_dft ? &grid : NULL,
         .w_full = &w_full,
+        .df_pk = has_df_pk ? &df_pk : NULL,
         .fs = sjob.func,
         .S_d = S_d,
         .H_d = H_d,
@@ -1326,15 +1416,8 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
         .nthreads = nthreads,
     };
 
-    double e_iso = 0.0;
-    status = almo_run_frags(&sjob, &m, nfrag, frag_id, frag_charge, &cfg, nthreads, &fm, T_frz, frag_e, &e_iso);
-    if (status != GDFT_OK)
-        goto cleanup;
-
-    /* Evaluate antisymmetrized frozen-orbital state (D_frz, J_frz, K_frz, E_frz_tot). */
     double e_frz_tot = 0.0;
-    if (almo_build_dm(sjob.bl, n, nocc, cfg.eig_cut, S_d, T_frz, D_frz, L_frz) != 0
-        || almo_eval_fock(&ctx, D_frz, L_frz, nocc, J_frz, K_frz, Klr_frz, NULL, NULL, &e_frz_tot) != 0) {
+    if (almo_eval_fock(&ctx, ctx.grid, D_frz, L_frz, nocc, NULL, NULL, J_frz, K_frz, Klr_frz, NULL, F_frz, &e_frz_tot) != 0) {
         status = GDFT_ERR_RUNTIME;
         goto cleanup;
     }
@@ -1346,7 +1429,7 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
             L_full[r * nocc + c] = s2 * w_full.C[r * w_full.nmo + c];
     }
     double e_full = 0.0;
-    if (almo_eval_fock(&ctx, w_full.D, L_full, nocc, J_full, K_full, Klr_full, NULL, NULL, &e_full) != 0) {
+    if (almo_eval_fock(&ctx, ctx.grid, w_full.D, L_full, nocc, NULL, NULL, J_full, K_full, Klr_full, NULL, NULL, &e_full) != 0) {
         status = GDFT_ERR_RUNTIME;
         goto cleanup;
     }
@@ -1355,7 +1438,7 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
     double e_mi_tot = 0.0;
     int mi_iter = 0, mi_conv = 0;
     double mi_grad = 0.0;
-    status = almo_run_miscf(&ctx, &fm, &cfg, T_frz, e_frz_tot, T_mi, D_mi, F_mi, V_mi, eps_mi,
+    status = almo_run_miscf(&ctx, &fm, &cfg, T_frz, D_frz, J_frz, F_frz, e_frz_tot, T_mi, D_mi, F_mi, V_mi, eps_mi,
         &e_mi_tot, &mi_iter, &mi_conv, &mi_grad);
     if (status != GDFT_OK)
         goto cleanup;
@@ -1418,6 +1501,8 @@ int gdft_almo_run(const gdft_job *job, int nfrag, const int *frag_id, const int 
 
 cleanup:
     gdft_arena_free(amark);
+    if (has_df_pk)
+        gdft_dfit_free(&df_pk);
     gdft_wfn_free(&w_full, &sjob);
     if (is_dft)
         gdft_grid_free(&grid);

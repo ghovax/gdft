@@ -813,6 +813,7 @@ void gdft_exg_jwts(int64_t naux, int64_t n, int nthreads, const double *c_g, con
 
 static void exg_df_dot(const gdft_blas *blas, int64_t nfit, int64_t n, int nthreads,
     const double *facs, const double *mat, double *out) {
+    (void)nthreads;
     const int64_t n2 = n * n;
     if (!gdft_df_is_pk(facs)) {
         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, n2, 1.0, facs, n2, mat, 1, 0.0, out, 1);

@@ -652,6 +652,35 @@ static int cs_lr_rgrid(const gdft_job *job, double *rvecs) {
     return nr;
 }
 
+static int cs_lr_cphf_solve(gdft_wfn *wfn, const gdft_job *j_sup, const gdft_mol *msup,
+    const gdft_grid *grid, int64_t n_site, const double *rhs, double *sol) {
+    gdft_dfit df_pk;
+    memset(&df_pk, 0, sizeof(df_pk));
+    int has_df_pk = 0;
+    double *saved_dfb = wfn->dfb;
+    gdft_dfit saved_df = wfn->df;
+    if (wfn->dfb && wfn->df.pack == 2 && wfn->schwarz && j_sup->func) {
+        gdft_func pk_func = *j_sup->func;
+        pk_func.hyb_x = 1.0;
+        gdft_job pk_job = *j_sup;
+        pk_job.func = &pk_func;
+        if (gdft_dfit_init(&df_pk, &pk_job, msup, wfn->schwarz) != NULL && df_pk.pack == 0) {
+            wfn->dfb = df_pk.store;
+            wfn->df = df_pk;
+            has_df_pk = 1;
+        } else {
+            gdft_dfit_free(&df_pk);
+        }
+    }
+    const int rc = gdft_cphf_zvec_batch(wfn, j_sup, msup, grid, n_site, rhs, sol);
+    if (has_df_pk) {
+        wfn->dfb = saved_dfb;
+        wfn->df = saved_df;
+        gdft_dfit_free(&df_pk);
+    }
+    return rc;
+}
+
 int gdft_dftu_lr_job(const gdft_job *job, int64_t n_site, const int64_t *ao_starts, const int64_t *ao_stops,
     const gdft_corr_solid_cfg *cfg, double *chi0, double *chi, double *u_mat, double *u_site) {
     GDFT_SPAN_STAGE(_sp, "corr_solid", "dftu_lr_job");
@@ -829,6 +858,12 @@ int gdft_dftu_lr_job(const gdft_job *job, int64_t n_site, const int64_t *ao_star
         }
         cs_dgemm(bl, TRANS, NO_TRANS, no, nao_uc, nsup, 1.0, c_occ, no, s_half_uc, nao_uc, 0.0, co_sh, nao_uc);
         cs_dgemm(bl, TRANS, NO_TRANS, nv, nao_uc, nsup, 1.0, c_vir, nv, s_half_uc, nao_uc, 0.0, cv_sh, nao_uc);
+        const int prev_bt = bl->get_threads ? bl->get_threads() : 1;
+        if (n_site > 1 && bl->set_threads)
+            bl->set_threads(1);
+        const int nth_s = (n_site > 1 && c.nthreads > 1) ? c.nthreads : 1;
+        (void)nth_s;
+        #pragma omp parallel for schedule(static) num_threads(nth_s)
         for (int64_t s = 0; s < n_site; s++) {
             const int64_t a0 = ao_starts[s];
             const int64_t m_s = ao_stops[s] - a0;
@@ -843,11 +878,13 @@ int gdft_dftu_lr_job(const gdft_job *job, int64_t n_site, const int64_t *ao_star
                 }
             }
         }
+        if (n_site > 1 && bl->set_threads)
+            bl->set_threads(prev_bt);
         gdft_arena_free(pm);
     }
 
     cs_dgemm(bl, NO_TRANS, TRANS, n_site, n_site, dim, -2.0 * wgt, rhs, dim, rhs_w, dim, 0.0, chi0, n_site);
-    if (gdft_cphf_zvec_batch(&wfn, &j_sup, &msup, is_dft ? &grid : NULL, n_site, rhs, sol) != 0) {
+    if (cs_lr_cphf_solve(&wfn, &j_sup, &msup, is_dft ? &grid : NULL, n_site, rhs, sol) != 0) {
         gdft_wfn_free(&wfn, &j_sup);
         if (is_dft)
             gdft_grid_free(&grid);

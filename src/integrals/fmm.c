@@ -1453,13 +1453,186 @@ static inline uint64_t fmm_cell_hash(int64_t cx, int64_t cy, int64_t cz, uint64_
     return h & mask;
 }
 
+int gdft_df_is_pk(const double *store);
+const double *gdft_df_slice_ptr(const double *store, int64_t p, int64_t n, double *restrict tmp);
+
+static int marij_coul_proj(int use_sparse, int64_t natm, int64_t n, int64_t nfit, int nth,
+    const double *dfb, const double *D, const int64_t *near_atm_ptr, const int64_t *near_atm_idx,
+    const int64_t *atm_ao_ptr, const int64_t *atm_ao_idx, const int64_t *atm_aux_ptr,
+    const int64_t *atm_aux_idx, double *c_aux) {
+    (void)nth;
+    const int64_t nn = n * n;
+    const int is_pk = gdft_df_is_pk(dfb);
+    int alloc_err = 0;
+    if (use_sparse) {
+        #pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+        {
+            const gdft_mark tm = gdft_arena_mark();
+            double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+            if (is_pk && !bfull) {
+                alloc_err = 1;
+            } else {
+                #pragma omp for schedule(dynamic, 1)
+                for (int64_t ap = 0; ap < natm; ap++) {
+                    const int64_t p0 = atm_aux_ptr[ap], p1 = atm_aux_ptr[ap + 1];
+                    if (p1 <= p0)
+                        continue;
+                    for (int64_t ip = p0; ip < p1; ip++) {
+                        const int64_t p_i = atm_aux_idx[ip];
+                        const double *bp = gdft_df_slice_ptr(dfb, p_i, n, bfull);
+                        double acc = 0.0;
+                        for (int64_t ia = near_atm_ptr[ap]; ia < near_atm_ptr[ap + 1]; ia++) {
+                            const int64_t am = near_atm_idx[ia];
+                            for (int64_t imu = atm_ao_ptr[am]; imu < atm_ao_ptr[am + 1]; imu++) {
+                                const int64_t mu = atm_ao_idx[imu];
+                                const double *bpr = bp + mu * n;
+                                const double *dr = D + mu * n;
+                                for (int64_t ib = near_atm_ptr[am]; ib < near_atm_ptr[am + 1]; ib++) {
+                                    const int64_t an = near_atm_idx[ib];
+                                    for (int64_t inu = atm_ao_ptr[an]; inu < atm_ao_ptr[an + 1]; inu++) {
+                                        const int64_t nu = atm_ao_idx[inu];
+                                        acc += bpr[nu] * dr[nu];
+                                    }
+                                }
+                            }
+                        }
+                        c_aux[p_i] = acc;
+                    }
+                }
+            }
+            gdft_arena_free(tm);
+        }
+    } else {
+        #pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+        {
+            const gdft_mark tm = gdft_arena_mark();
+            double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+            if (is_pk && !bfull) {
+                alloc_err = 1;
+            } else {
+                #pragma omp for schedule(static)
+                for (int64_t p_i = 0; p_i < nfit; p_i++) {
+                    const double *bp = gdft_df_slice_ptr(dfb, p_i, n, bfull);
+                    double acc = 0.0;
+                    for (int64_t k = 0; k < nn; k++)
+                        acc += bp[k] * D[k];
+                    c_aux[p_i] = acc;
+                }
+            }
+            gdft_arena_free(tm);
+        }
+    }
+    return alloc_err ? -1 : 0;
+}
+
+static int marij_coul_acc(int use_sparse, int64_t natm, int64_t n, int64_t nfit, int nth,
+    const double *dfb, const double *c_aux, const int64_t *near_atm_ptr, const int64_t *near_atm_idx,
+    const int64_t *atm_ao_ptr, const int64_t *atm_ao_idx, const int64_t *atm_aux_ptr,
+    const int64_t *atm_aux_idx, double *J_out) {
+    (void)nth;
+    const int64_t nn = n * n;
+    const int is_pk = gdft_df_is_pk(dfb);
+    int alloc_err = 0;
+    memset(J_out, 0, (size_t)nn * sizeof(double));
+    if (use_sparse) {
+        #pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+        {
+            const gdft_mark tm = gdft_arena_mark();
+            double *jloc = gdft_take_zeros((size_t)nn * sizeof(double));
+            double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+            int64_t *in_ap = gdft_take((size_t)natm * sizeof(int64_t));
+            if (!jloc || (is_pk && !bfull) || !in_ap) {
+                alloc_err = 1;
+            } else {
+                for (int64_t a = 0; a < natm; a++)
+                    in_ap[a] = -1;
+                int64_t stamp = 0;
+                #pragma omp for schedule(dynamic, 1)
+                for (int64_t ap = 0; ap < natm; ap++) {
+                    const int64_t p0 = atm_aux_ptr[ap], p1 = atm_aux_ptr[ap + 1];
+                    if (p1 <= p0)
+                        continue;
+                    stamp++;
+                    for (int64_t k = near_atm_ptr[ap]; k < near_atm_ptr[ap + 1]; k++)
+                        in_ap[near_atm_idx[k]] = stamp;
+                    for (int64_t ip = p0; ip < p1; ip++) {
+                        const int64_t p_i = atm_aux_idx[ip];
+                        const double cp = c_aux[p_i];
+                        if (cp == 0.0)
+                            continue;
+                        const double *bp = gdft_df_slice_ptr(dfb, p_i, n, bfull);
+                        for (int64_t ia = near_atm_ptr[ap]; ia < near_atm_ptr[ap + 1]; ia++) {
+                            const int64_t a = near_atm_idx[ia];
+                            for (int64_t ib = near_atm_ptr[a]; ib < near_atm_ptr[a + 1]; ib++) {
+                                const int64_t b = near_atm_idx[ib];
+                                if (in_ap[b] == stamp && b < a)
+                                    continue;
+                                const int64_t am = a <= b ? a : b;
+                                const int64_t an = a <= b ? b : a;
+                                for (int64_t imu = atm_ao_ptr[am]; imu < atm_ao_ptr[am + 1]; imu++) {
+                                    const int64_t mu = atm_ao_idx[imu];
+                                    const double *bpr = bp + mu * n;
+                                    double *jr = jloc + mu * n;
+                                    for (int64_t inu = atm_ao_ptr[an]; inu < atm_ao_ptr[an + 1]; inu++) {
+                                        const int64_t nu = atm_ao_idx[inu];
+                                        if (am == an && nu < mu)
+                                            continue;
+                                        jr[nu] += cp * bpr[nu];
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                #pragma omp critical
+                {
+                    for (int64_t k = 0; k < nn; k++)
+                        J_out[k] += jloc[k];
+                }
+            }
+            gdft_arena_free(tm);
+        }
+        if (!alloc_err) {
+            for (int64_t mu = 0; mu < n; mu++)
+                for (int64_t nu = mu + 1; nu < n; nu++)
+                    J_out[nu * n + mu] = J_out[mu * n + nu];
+        }
+    } else {
+        #pragma omp parallel num_threads(nth) reduction(| : alloc_err)
+        {
+            const gdft_mark tm = gdft_arena_mark();
+            double *jloc = gdft_take_zeros((size_t)nn * sizeof(double));
+            double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+            if (!jloc || (is_pk && !bfull)) {
+                alloc_err = 1;
+            } else {
+                #pragma omp for schedule(static)
+                for (int64_t p_i = 0; p_i < nfit; p_i++) {
+                    const double cp = c_aux[p_i];
+                    if (cp == 0.0)
+                        continue;
+                    const double *bp = gdft_df_slice_ptr(dfb, p_i, n, bfull);
+                    for (int64_t k = 0; k < nn; k++)
+                        jloc[k] += cp * bp[k];
+                }
+                #pragma omp critical
+                {
+                    for (int64_t k = 0; k < nn; k++)
+                        J_out[k] += jloc[k];
+                }
+            }
+            gdft_arena_free(tm);
+        }
+    }
+    return alloc_err ? -1 : 0;
+}
+
 int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n, int64_t nfit,
     const double *dfb, const int64_t *ao_atm, const int64_t *aux_atm, const double *ovlp,
     const double *D, int nthreads, double *J_out) {
     (void)blas;
     if (!mj || !dfb || !D || !J_out || n <= 0 || nfit <= 0)
         return -1;
-    const int64_t nn = n * n;
     const int64_t natm = mj->natm;
     const int nth = nthreads > 0 ? nthreads : 1;
     const gdft_mark mark = gdft_arena_mark();
@@ -1588,110 +1761,15 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
         gdft_arena_free(mark);
         return -1;
     }
-    if (use_sparse) {
-        #pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if(nth > 1)
-        for (int64_t ap = 0; ap < natm; ap++) {
-            const int64_t p0 = atm_aux_ptr[ap], p1 = atm_aux_ptr[ap + 1];
-            if (p1 <= p0) continue;
-            for (int64_t ip = p0; ip < p1; ip++) {
-                const int64_t p_i = atm_aux_idx[ip];
-                const double *bp = dfb + p_i * nn;
-                double acc = 0.0;
-                for (int64_t ia = near_atm_ptr[ap]; ia < near_atm_ptr[ap + 1]; ia++) {
-                    const int64_t am = near_atm_idx[ia];
-                    for (int64_t imu = atm_ao_ptr[am]; imu < atm_ao_ptr[am + 1]; imu++) {
-                        const int64_t mu = atm_ao_idx[imu];
-                        const double *bpr = bp + mu * n;
-                        const double *dr = D + mu * n;
-                        for (int64_t ib = near_atm_ptr[am]; ib < near_atm_ptr[am + 1]; ib++) {
-                            const int64_t an = near_atm_idx[ib];
-                            for (int64_t inu = atm_ao_ptr[an]; inu < atm_ao_ptr[an + 1]; inu++) {
-                                const int64_t nu = atm_ao_idx[inu];
-                                acc += bpr[nu] * dr[nu];
-                            }
-                        }
-                    }
-                }
-                c_aux[p_i] = acc;
-            }
-        }
-    } else {
-        #pragma omp parallel for schedule(static) num_threads(nth) if(nth > 1)
-        for (int64_t p_i = 0; p_i < nfit; p_i++) {
-            const double *bp = dfb + p_i * nn;
-            double acc = 0.0;
-            for (int64_t k = 0; k < nn; k++)
-                acc += bp[k] * D[k];
-            c_aux[p_i] = acc;
-        }
+    if (marij_coul_proj(use_sparse, natm, n, nfit, nth, dfb, D, near_atm_ptr, near_atm_idx,
+            atm_ao_ptr, atm_ao_idx, atm_aux_ptr, atm_aux_idx, c_aux) != 0
+        || marij_coul_acc(use_sparse, natm, n, nfit, nth, dfb, c_aux, near_atm_ptr, near_atm_idx,
+            atm_ao_ptr, atm_ao_idx, atm_aux_ptr, atm_aux_idx, J_out) != 0) {
+        gdft_arena_free(mark);
+        return -1;
     }
 
-    /* Exact O(N) near-field contraction: only near-field (mu, nu) pairs and O(1) near-field aux P */
-    memset(J_out, 0, (size_t)nn * sizeof(double));
-    if (use_sparse) {
-        #pragma omp parallel num_threads(nth) if(nth > 1)
-        {
-            const gdft_mark tm = gdft_arena_mark();
-            int64_t *seen_a = gdft_take((size_t)natm * sizeof(int64_t));
-            int64_t *u_atm = gdft_take((size_t)natm * sizeof(int64_t));
-            if (seen_a && u_atm) {
-                for (int64_t a = 0; a < natm; a++) seen_a[a] = -1;
-                int64_t stamp = 0;
-                #pragma omp for schedule(dynamic, 1)
-                for (int64_t am = 0; am < natm; am++) {
-                    for (int64_t ib = near_atm_ptr[am]; ib < near_atm_ptr[am + 1]; ib++) {
-                        const int64_t an = near_atm_idx[ib];
-                        if (an < am) continue;
-                        stamp++;
-                        int64_t nu_a = 0;
-                        for (int64_t k = near_atm_ptr[am]; k < near_atm_ptr[am + 1]; k++) {
-                            const int64_t ap = near_atm_idx[k];
-                            if (seen_a[ap] != stamp) { seen_a[ap] = stamp; u_atm[nu_a++] = ap; }
-                        }
-                        if (an != am) {
-                            for (int64_t k = near_atm_ptr[an]; k < near_atm_ptr[an + 1]; k++) {
-                                const int64_t ap = near_atm_idx[k];
-                                if (seen_a[ap] != stamp) { seen_a[ap] = stamp; u_atm[nu_a++] = ap; }
-                            }
-                        }
-                        for (int64_t imu = atm_ao_ptr[am]; imu < atm_ao_ptr[am + 1]; imu++) {
-                            const int64_t mu = atm_ao_idx[imu];
-                            for (int64_t inu = atm_ao_ptr[an]; inu < atm_ao_ptr[an + 1]; inu++) {
-                                const int64_t nu = atm_ao_idx[inu];
-                                if (am == an && nu < mu) continue;
-                                const int64_t off = mu * n + nu;
-                                double val = 0.0;
-                                for (int64_t k = 0; k < nu_a; k++) {
-                                    const int64_t ap = u_atm[k];
-                                    for (int64_t ip = atm_aux_ptr[ap]; ip < atm_aux_ptr[ap + 1]; ip++) {
-                                        const int64_t p_i = atm_aux_idx[ip];
-                                        val += dfb[p_i * nn + off] * c_aux[p_i];
-                                    }
-                                }
-                                J_out[mu * n + nu] = val;
-                                J_out[nu * n + mu] = val;
-                            }
-                        }
-                    }
-                }
-            }
-            gdft_arena_free(tm);
-        }
-    } else {
-        #pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (nth > 1)
-        for (int64_t mu = 0; mu < n; mu++) {
-            for (int64_t nu = mu; nu < n; nu++) {
-                double val = 0.0;
-                const int64_t off = mu * n + nu;
-                for (int64_t p_i = 0; p_i < nfit; p_i++)
-                    val += dfb[p_i * nn + off] * c_aux[p_i];
-                J_out[mu * n + nu] = val;
-                J_out[nu * n + mu] = val;
-            }
-        }
-    }
-
-    /* Far-field solid-harmonic FMM contribution for well-separated atom pairs */
+        /* Far-field solid-harmonic FMM contribution for well-separated atom pairs */
     if (use_sparse && ovlp) {
         double *q_at = gdft_take_zeros((size_t)natm * sizeof(double));
         double *phi_far = gdft_take_zeros((size_t)natm * sizeof(double));
