@@ -976,7 +976,7 @@ static int64_t marij_find_comp(const int64_t *comp, int64_t cnt, int64_t x, int6
 }
 
 int gdft_fmm_marij_should_use(int64_t natm, const double *xyz) {
-    if (natm < 24 || !xyz)
+    if (natm < 2 || !xyz)
         return 0;
     double rmax2 = 0.0;
     for (int64_t a = 0; a < natm; a++)

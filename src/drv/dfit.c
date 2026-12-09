@@ -64,14 +64,14 @@ static void df_store_rc_release(df_store_rc_t *rc, double *fallback, gdft_metfac
 enum {
     _DF_CACHE_SLOTS = 8,
     _DF_CACHE_BUDGET = 512u << 20,
-    _DF_CACHE_MAX_ENTRY = 384u << 20
+    _DF_CACHE_MAX_ENTRY = 256u << 20
 };
-static const size_t _DF_PACK_INCORE_BUDGET = (size_t)1536u << 20;
+static const size_t _DF_PACK_INCORE_BUDGET = (size_t)2048u << 20;
 typedef struct {
     int valid;
     uint64_t hash;
-    int64_t nsh, env_len, naux, kept, store_len;
-    int pack;
+    int64_t nsh, env_len, naux, nao, nbas, kept, store_len;
+    int pack, cartd, necp;
     double omega, tol, metric_tol;
     int *bas;
     double *env;
@@ -183,25 +183,34 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     int64_t kept = 0;
 
     /* Check geometry+basis-keyed in-memory DF cache */
+    const int64_t nbas_orb = m->nbas;
+    const int cartd = job->cartd, necp = m->necp;
     uint64_t key_h = 14695981039346656037ULL;
     key_h = fnv1a_bytes(key_h, &nsh, sizeof(nsh));
     key_h = fnv1a_bytes(key_h, &env_len, sizeof(env_len));
     key_h = fnv1a_bytes(key_h, &naux, sizeof(naux));
+    key_h = fnv1a_bytes(key_h, &n, sizeof(n));
+    key_h = fnv1a_bytes(key_h, &nbas_orb, sizeof(nbas_orb));
     key_h = fnv1a_bytes(key_h, &pack, sizeof(pack));
+    key_h = fnv1a_bytes(key_h, &cartd, sizeof(cartd));
+    key_h = fnv1a_bytes(key_h, &necp, sizeof(necp));
     key_h = fnv1a_bytes(key_h, &omega, sizeof(omega));
     key_h = fnv1a_bytes(key_h, &tol, sizeof(tol));
     key_h = fnv1a_bytes(key_h, &metric_tol, sizeof(metric_tol));
     key_h = fnv1a_bytes(key_h, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int));
     key_h = fnv1a_bytes(key_h, env, (size_t)env_len * sizeof(double));
+    key_h = fnv1a_bytes(key_h, offs, (size_t)(nsh + 1) * sizeof(int64_t));
     df_store_rc_t *store_rc = NULL;
     int cache_hit = 0;
     for (int i = 0; i < _DF_CACHE_SLOTS; i++) {
         df_cache_slot_t *sl = &_df_cache[i];
         if (sl->valid && sl->hash == key_h && sl->nsh == nsh && sl->env_len == env_len
-            && sl->naux == naux && sl->pack == pack && sl->omega == omega
+            && sl->naux == naux && sl->nao == n && sl->nbas == nbas_orb && sl->pack == pack
+            && sl->cartd == cartd && sl->necp == necp && sl->omega == omega
             && sl->tol == tol && sl->metric_tol == metric_tol
             && memcmp(sl->bas, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int)) == 0
-            && memcmp(sl->env, env, (size_t)env_len * sizeof(double)) == 0) {
+            && memcmp(sl->env, env, (size_t)env_len * sizeof(double)) == 0
+            && memcmp(sl->offs, offs, (size_t)(nsh + 1) * sizeof(int64_t)) == 0) {
             if (sl->store_rc && !sl->mf.h2_ulv) {
                 df_store_rc_retain(sl->store_rc);
                 mf = sl->store_rc->mf;
@@ -295,6 +304,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
                 sl->store = store;
                 sl->store_rc = store_rc;
                 sl->hash = key_h, sl->nsh = nsh, sl->env_len = env_len, sl->naux = naux;
+                sl->nao = n, sl->nbas = nbas_orb, sl->cartd = cartd, sl->necp = necp;
                 sl->kept = kept, sl->store_len = store_len, sl->pack = pack;
                 sl->omega = omega, sl->tol = tol, sl->metric_tol = metric_tol;
                 sl->stamp = ++_df_cache_tick;
