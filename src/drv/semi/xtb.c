@@ -387,8 +387,6 @@ static void xtb_resolve_cfg(const gdft_xtb_cfg *in, gdft_xtb_cfg *out, gdft_bcsr
         if (in->ovlp_cut > 0.0) out->ovlp_cut = in->ovlp_cut;
         if (in->rep_cut > 0.0) out->rep_cut = in->rep_cut;
     }
-    if (out->bcsr_blk == GDFT_XTB_DEF_BCSR_BLK)
-        out->bcsr_blk = 64;
     gdft_bcsr_solv_cfg_init(bcfg);
     bcfg->tau_blk = out->bcsr_tau;
     bcfg->ns_tol = out->ns_tol;

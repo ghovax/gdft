@@ -152,7 +152,7 @@ void gdft_loc_frame(const double *disp, double dist, int64_t width, const double
 /** @brief Default GFN2-xTB DIIS subspace depth. */
 #define GDFT_XTB_DEF_DIIS_MAX 8
 /** @brief Default GFN2-xTB BCSR block dimension. */
-#define GDFT_XTB_DEF_BCSR_BLK 128
+#define GDFT_XTB_DEF_BCSR_BLK 64
 /** @brief Default GFN2-xTB Newton-Schulz inverse square root maximum iterations. */
 #define GDFT_XTB_DEF_NS_MAXIT 64
 /** @brief Default GFN2-xTB SP2 purification maximum iterations. */

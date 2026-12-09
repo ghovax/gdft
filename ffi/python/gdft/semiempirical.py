@@ -253,7 +253,7 @@ class GFN2XTB:
         temp_k: float = 0.0,
         nthreads: int = 1,
         diis_max: int = 8,
-        bcsr_blk: int = 128,
+        bcsr_blk: int = 64,
         ns_maxit: int = 64,
         sp2_maxit: int = 128,
         sp2_degen_iter: int = 32,
@@ -297,7 +297,7 @@ class GFN2XTB:
             Number of OpenMP worker threads.
         diis_max : int, default 8
             Maximum DIIS history vectors stored for SCC acceleration.
-        bcsr_blk : int, default 128
+        bcsr_blk : int, default 64
             Block dimension for BCSR sparse linear algebra.
         ns_maxit : int, default 64
             Maximum Newton-Schulz inverse square root iterations.

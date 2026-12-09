@@ -4291,6 +4291,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_bcsr_spec_bounds")
         fn.restype = None
         fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.POINTER(gdft_bcsr), ctypes.c_int, ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bcsr_syrk_slot"):
+        fn = getattr(LIB_GDFT, "gdft_bcsr_syrk_slot")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.POINTER(gdft_bcsr), ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(gdft_bcsr), ctypes.c_int]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bcsr_to_dense"):
         fn = getattr(LIB_GDFT, "gdft_bcsr_to_dense")
         fn.restype = ctypes.c_int
