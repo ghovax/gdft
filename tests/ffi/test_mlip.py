@@ -70,6 +70,8 @@ def test_mlip_defaults_dim_validation() -> None:
     assert cfg.force_weight == 1.0
     assert cfg.unc_thresh == 1e-2
     assert cfg.dt_au == 16.0
+    assert cfg.det_tol == 1e-12
+    assert cfg.hash_cap == 1 << 24
 
     for n_sp in (1, 2, 3):
         for l_max in (0, 1, 2, 3):
@@ -317,10 +319,42 @@ def test_mlip_bayes_online_matches_batch_monotonic_unc() -> None:
     assert np.max(np.abs(online.weights - w_batch)) < 1e-9
     assert np.max(np.abs(online.cov - cov_batch)) < 1e-9
 
-    batch_noblas = ACEModel(cfg, species_z=(1, 8))
-    w_nb, cov_nb = batch_noblas.solve_batch(phi_all, tgt_all, prec_all, blas_ptr=None)
+    batch_auto = ACEModel(cfg, species_z=(1, 8))
+    w_nb, cov_nb = batch_auto.solve_batch(phi_all, tgt_all, prec_all, blas_ptr=None)
     assert np.max(np.abs(w_nb - w_batch)) < 1e-9
     assert np.max(np.abs(cov_nb - cov_batch)) < 1e-9
+
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_gdft
+
+    lib = require_lib_gdft()
+    raw = cfg.c_struct()
+    w_tmp = np.zeros(online.dim, dtype=np.float64)
+    c_tmp = np.eye(online.dim, dtype=np.float64)
+    rc_solve = lib.gdft_mlip_bayes_solve(
+        None,
+        ctypes.byref(raw),
+        phi_all.shape[0],
+        phi_all.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        tgt_all.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        prec_all.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        w_tmp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        c_tmp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc_solve == ffi.GDFT_ERR_PARAM
+    rc_upd = lib.gdft_mlip_bayes_update(
+        None,
+        ctypes.byref(raw),
+        phi_all.shape[0],
+        phi_all.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        tgt_all.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        prec_all.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        w_tmp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        c_tmp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    assert rc_upd == ffi.GDFT_ERR_PARAM
 
 
 def test_mlip_active_learning_aimd_h2o_pbe() -> None:

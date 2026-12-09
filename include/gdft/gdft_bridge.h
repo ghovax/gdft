@@ -33,14 +33,11 @@ extern "C" {
 /** @brief Default maximum alternating-projection iterations for fc2 acoustic sum rule. */
 #define GDFT_BRIDGE_ASR_MAX_ITER 64
 
-/** @brief CODATA 2018 Bohr radius in Angstrom (exact match with gdft.units.BOHR). */
-#define GDFT_BRIDGE_BOHR_ANG 0.529177210903
+/** @brief Default sin^2(theta) floor preventing division by zero in bond-angle CV gradients. */
+#define GDFT_BRIDGE_ANGLE_FLOOR 1e-30
 
-/** @brief CODATA 2018 Hartree energy in eV (exact match with gdft.units.HARTREE_EV). */
-#define GDFT_BRIDGE_HARTREE_EV 27.211386245988
-
-/** @brief CODATA 2018 Hartree energy in kJ/mol (exact match with gdft.units.HARTREE_KJ). */
-#define GDFT_BRIDGE_HARTREE_KJ 2625.4996394799
+/** @brief Default |x - 1| Taylor switch cutoff in coordination-number rational switching CV. */
+#define GDFT_BRIDGE_RAT_CUT 1e-5
 
 /** @brief Ecosystem unit systems supported by the zero-copy bridge kernels. */
 typedef enum {
@@ -74,8 +71,10 @@ typedef struct {
     double vol_tol;   /**< Minimum |det(cell)| threshold for virial/stress conversion (default 1e-12). */
     double dist_tol;  /**< Minimum interatomic distance threshold for CV gradients (default 1e-12). */
     double asr_tol;   /**< Acoustic sum rule convergence tolerance (default 1e-12). */
-    int asr_max_iter; /**< Maximum alternating-projection iterations for fc2 ASR (default 64). */
-    int nthreads;     /**< OpenMP thread count (<= 0 uses 1; default 1). */
+    int asr_max_iter;   /**< Maximum alternating-projection iterations for fc2/fc3 ASR (default 64). */
+    int nthreads;       /**< OpenMP thread count (<= 0 uses 1; default 1). */
+    double angle_floor; /**< Minimum sin^2(theta) floor in angle CV gradients (default 1e-30). */
+    double rat_cut;     /**< |x - 1| Taylor cutoff in coordination switching CV (default 1e-5). */
 } gdft_bridge_cfg;
 
 /**

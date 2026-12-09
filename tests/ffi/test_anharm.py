@@ -24,6 +24,11 @@ def test_cfg_defaults() -> None:
     assert cfg.me_tol == 1e-8
     assert cfg.seed == 42
     assert cfg.nthreads == 1
+    assert cfg.exp_clamp == 512.0
+    assert cfg.delta_init == 1e-3
+    assert cfg.taylor_cut == 1e-4
+    assert cfg.deg_cut == 1e-10
+    assert cfg.diag_floor == 1e-6
 
 
 def test_fc3_asr() -> None:

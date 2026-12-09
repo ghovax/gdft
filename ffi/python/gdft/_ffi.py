@@ -846,6 +846,11 @@ gdft_anharm_cfg._fields_ = [
     ("asr_max_iter", ctypes.c_int),
     ("seed", ctypes.c_uint64),
     ("nthreads", ctypes.c_int),
+    ("exp_clamp", ctypes.c_double),
+    ("delta_init", ctypes.c_double),
+    ("taylor_cut", ctypes.c_double),
+    ("deg_cut", ctypes.c_double),
+    ("diag_floor", ctypes.c_double),
 ]
 gdft_bcsr._fields_ = [
     ("n", ctypes.c_int64),
@@ -902,6 +907,8 @@ gdft_bridge_cfg._fields_ = [
     ("asr_tol", ctypes.c_double),
     ("asr_max_iter", ctypes.c_int),
     ("nthreads", ctypes.c_int),
+    ("angle_floor", ctypes.c_double),
+    ("rat_cut", ctypes.c_double),
 ]
 gdft_bridge_frame._fields_ = [
     ("abi_version", ctypes.c_int32),
@@ -2090,6 +2097,8 @@ gdft_mlip_cfg._fields_ = [
     ("temp_k", ctypes.c_double),
     ("nthreads", ctypes.c_int),
     ("rng_seed", ctypes.c_uint64),
+    ("det_tol", ctypes.c_double),
+    ("hash_cap", ctypes.c_int),
 ]
 gdft_mlip_opt_cfg._fields_ = [
     ("max_steps", ctypes.c_int),

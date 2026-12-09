@@ -130,6 +130,11 @@ class AnharmConfig:
         asr_max_iter: Maximum iterative ASR passes when symmetrized (default ``64``).
         seed: Deterministic xoshiro256** PRNG seed (default ``42``).
         nthreads: OpenMP thread count (default ``1``).
+        exp_clamp: Exponential argument clamp for Bose/Gaussian kernels (default ``512.0``).
+        delta_init: Default initial Migdal-Eliashberg gap guess in Hartree (default ``1e-3``).
+        taylor_cut: Small-argument Taylor cutoff for mode heat capacity (default ``1e-4``).
+        deg_cut: Relative frequency degeneracy cutoff in SSCHA Lambda (default ``1e-10``).
+        diag_floor: Diagonal curvature floor for SSCHA centroid step (default ``1e-6``).
     """
 
     temp_k: float = 300.0
@@ -149,6 +154,11 @@ class AnharmConfig:
     asr_max_iter: int = 64
     seed: int = 42
     nthreads: int = 1
+    exp_clamp: float = 512.0
+    delta_init: float = 1e-3
+    taylor_cut: float = 1e-4
+    deg_cut: float = 1e-10
+    diag_floor: float = 1e-6
 
     def as_c(self) -> Any:
         """Convert this configuration into a C ``gdft_anharm_cfg`` struct.
@@ -176,6 +186,11 @@ class AnharmConfig:
         c.asr_max_iter = int(self.asr_max_iter)
         c.seed = int(self.seed)
         c.nthreads = int(self.nthreads)
+        c.exp_clamp = float(self.exp_clamp)
+        c.delta_init = float(self.delta_init)
+        c.taylor_cut = float(self.taylor_cut)
+        c.deg_cut = float(self.deg_cut)
+        c.diag_floor = float(self.diag_floor)
         return c
 
 

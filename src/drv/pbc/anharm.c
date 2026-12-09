@@ -18,8 +18,7 @@
 #define GDFT_ANHARM_TWO_PI 6.28318530717958647692528676655900577
 #define GDFT_ANHARM_INV_SQRT2PI 0.39894228040143267793994605993438187
 #define GDFT_ANHARM_AU_KELVIN (GDFT_HARTREE_J / GDFT_BOLTZMANN_JK)
-#define GDFT_ANHARM_EXP_CLAMP 500.0
-#define GDFT_ANHARM_DELTA_INIT_DEFAULT 1e-3
+
 
 void gdft_anharm_cfg_init(gdft_anharm_cfg *cfg) {
     if (!cfg)
@@ -41,6 +40,11 @@ void gdft_anharm_cfg_init(gdft_anharm_cfg *cfg) {
     cfg->asr_max_iter = GDFT_ANHARM_ASR_MAX_ITER;
     cfg->seed = GDFT_ANHARM_SEED;
     cfg->nthreads = 1;
+    cfg->exp_clamp = GDFT_ANHARM_EXP_CLAMP;
+    cfg->delta_init = GDFT_ANHARM_DELTA_INIT;
+    cfg->taylor_cut = GDFT_ANHARM_TAYLOR_CUT;
+    cfg->deg_cut = GDFT_ANHARM_DEG_CUT;
+    cfg->diag_floor = GDFT_ANHARM_DIAG_FLOOR;
 }
 
 static gdft_anharm_cfg anharm_resolve_cfg(const gdft_anharm_cfg *cfg) {
@@ -77,34 +81,44 @@ static int anharm_valid_cfg(const gdft_anharm_cfg *c) {
         return 0;
     if (!(c->asr_tol > 0.0) || !isfinite(c->asr_tol) || c->asr_max_iter <= 0)
         return 0;
+    if (!(c->exp_clamp > 0.0) || !isfinite(c->exp_clamp))
+        return 0;
+    if (!(c->delta_init > 0.0) || !isfinite(c->delta_init))
+        return 0;
+    if (!(c->taylor_cut > 0.0) || !isfinite(c->taylor_cut))
+        return 0;
+    if (!(c->deg_cut > 0.0) || !isfinite(c->deg_cut))
+        return 0;
+    if (!(c->diag_floor > 0.0) || !isfinite(c->diag_floor))
+        return 0;
     return 1;
 }
 
-static double anharm_smear_val(double x, double sigma, int kind) {
+static double anharm_smear_val(double x, double sigma, int kind, double exp_clamp) {
     if (kind == GDFT_ANHARM_SMEAR_LORENTZ)
         return (sigma / GDFT_ANHARM_PI) / (x * x + sigma * sigma);
     const double u = x / sigma;
-    if (u * u > 2.0 * GDFT_ANHARM_EXP_CLAMP)
+    if (u * u > 2.0 * exp_clamp)
         return 0.0;
     return (GDFT_ANHARM_INV_SQRT2PI / sigma) * exp(-0.5 * u * u);
 }
 
-static double anharm_bose(double omega, double kbt) {
+static double anharm_bose(double omega, double kbt, double exp_clamp) {
     if (kbt <= 0.0 || omega <= 0.0)
         return 0.0;
     const double x = omega / kbt;
-    if (x > GDFT_ANHARM_EXP_CLAMP)
+    if (x > exp_clamp)
         return 0.0;
     return 1.0 / expm1(x);
 }
 
-static double anharm_heat_cap(double omega, double kbt) {
+static double anharm_heat_cap(double omega, double kbt, double exp_clamp, double taylor_cut) {
     if (kbt <= 0.0 || omega <= 0.0)
         return 0.0;
     const double x = omega / kbt;
-    if (x > GDFT_ANHARM_EXP_CLAMP)
+    if (x > exp_clamp)
         return 0.0;
-    if (x < 1e-4) {
+    if (x < taylor_cut) {
         const double x2 = x * x;
         return 1.0 - x2 / 12.0 + x2 * x2 / 240.0;
     }
@@ -556,7 +570,7 @@ int gdft_anharm_linewidth(int n_atom, const double *masses, int64_t nnz, const i
     const double kbt = c.temp_k / GDFT_ANHARM_AU_KELVIN;
     double *n_bose = gdft_take((size_t)n_q * (size_t)n_mode * sizeof(double));
     for (int i = 0; i < n_q * n_mode; i++)
-        n_bose[i] = omega[i] > c.freq_cut ? anharm_bose(omega[i], kbt) : 0.0;
+        n_bose[i] = omega[i] > c.freq_cut ? anharm_bose(omega[i], kbt, c.exp_clamp) : 0.0;
 
     const double pref = GDFT_ANHARM_PI / (16.0 * (double)n_q);
     const size_t ev_stride = (size_t)n_mode * (size_t)n_mode * 2;
@@ -591,7 +605,7 @@ int gdft_anharm_linewidth(int n_atom, const double *masses, int64_t nnz, const i
                     for (int n2 = 0; n2 < n_mode; n2++) {
                         const double w2d = omega[iq_dec * n_mode + n2];
                         if (w2d > c.freq_cut) {
-                            const double d_dec = anharm_smear_val(w0 - w1 - w2d, c.smear, c.smear_kind);
+                            const double d_dec = anharm_smear_val(w0 - w1 - w2d, c.smear, c.smear_kind, c.exp_clamp);
                             if (d_dec > 0.0) {
                                 const double b2 = n_bose[iq_dec * n_mode + n2];
                                 const double *ev2 = evec + (size_t)iq_dec * ev_stride
@@ -605,7 +619,7 @@ int gdft_anharm_linewidth(int n_atom, const double *masses, int64_t nnz, const i
                         if (w2c > c.freq_cut) {
                             const double dn = b1 - n_bose[iq_coa * n_mode + n2];
                             if (dn > 0.0) {
-                                const double d_coa = anharm_smear_val(w0 + w1 - w2c, c.smear, c.smear_kind);
+                                const double d_coa = anharm_smear_val(w0 + w1 - w2c, c.smear, c.smear_kind, c.exp_clamp);
                                 if (d_coa > 0.0) {
                                     const double *ev2 = evec + (size_t)iq_coa * ev_stride
                                         + (size_t)n2 * (size_t)n_mode * 2;
@@ -647,7 +661,7 @@ int gdft_anharm_kappa_rta(int n_q, int n_mode, double cell_vol, const double *om
         const double g = gamma_lw[idx];
         if (w <= c.freq_cut || g <= 0.0)
             continue;
-        const double cv = anharm_heat_cap(w, kbt);
+        const double cv = anharm_heat_cap(w, kbt, c.exp_clamp, c.taylor_cut);
         const double tau = 0.5 / g;
         const double wt = norm * cv * tau;
         const double vx = vel[idx * 3 + 0];
@@ -758,7 +772,7 @@ int gdft_anharm_sscha_sample(const gdft_blas *blas, int n_dof, const double *mas
         const double om = w2[mu] > 0.0 ? sqrt(w2[mu]) : 0.0;
         omega_out[mu] = om;
         if (om > c.freq_cut) {
-            const double nb = anharm_bose(om, kbt);
+            const double nb = anharm_bose(om, kbt, c.exp_clamp);
             width[mu] = sqrt((0.5 / om) * (1.0 + 2.0 * nb));
         } else {
             width[mu] = 0.0;
@@ -816,12 +830,13 @@ int gdft_anharm_sscha_sample(const gdft_blas *blas, int n_dof, const double *mas
     return GDFT_OK;
 }
 
-static double sscha_lambda_elem(double om_a, double om_b, double a2_a, double a2_b, double kbt) {
+static double sscha_lambda_elem(double om_a, double om_b, double a2_a, double a2_b, double kbt,
+    double deg_cut, double exp_clamp) {
     const double dw2 = om_a * om_a - om_b * om_b;
-    if (fabs(dw2) > 1e-10 * (om_a * om_a + om_b * om_b))
+    if (fabs(dw2) > deg_cut * (om_a * om_a + om_b * om_b))
         return -(a2_a - a2_b) / dw2;
     const double om = 0.5 * (om_a + om_b);
-    const double nb = anharm_bose(om, kbt);
+    const double nb = anharm_bose(om, kbt, exp_clamp);
     double val = (1.0 + 2.0 * nb) / (4.0 * om * om * om);
     if (kbt > 0.0)
         val += (nb * (nb + 1.0)) / (2.0 * kbt * om * om);
@@ -865,12 +880,12 @@ int gdft_anharm_sscha_eval(const gdft_blas *blas, int n_dof, const double *masse
         const double om = w2[mu] > 0.0 ? sqrt(w2[mu]) : 0.0;
         omega[mu] = om;
         if (om > c.freq_cut) {
-            const double nb = anharm_bose(om, kbt);
+            const double nb = anharm_bose(om, kbt, c.exp_clamp);
             a2[mu] = (0.5 / om) * (1.0 + 2.0 * nb);
             f_harm += 0.5 * om;
             if (kbt > 0.0) {
                 const double x = om / kbt;
-                if (x < GDFT_ANHARM_EXP_CLAMP)
+                if (x < c.exp_clamp)
                     f_harm += kbt * log(-expm1(-x));
             }
         } else {
@@ -948,7 +963,8 @@ int gdft_anharm_sscha_eval(const gdft_blas *blas, int n_dof, const double *masse
                     for (int j = 0; j < n_dof; j++)
                         proj += em * dphi[i * n_dof + j] * evecs[j * n_dof + nu] * inv_sqrt_m[j];
                 }
-                const double lam = sscha_lambda_elem(omega[mu], omega[nu], a2[mu], a2[nu], kbt);
+                const double lam = sscha_lambda_elem(omega[mu], omega[nu], a2[mu], a2[nu], kbt,
+                c.deg_cut, c.exp_clamp);
                 dp_mode[mu * n_dof + nu] = -0.5 * lam * proj;
             }
         }
@@ -1060,7 +1076,7 @@ int gdft_anharm_sscha_solve(const gdft_blas *blas, int n_dof, const double *mass
             phi_io[i] += c.sscha_step * dphi[i];
         if (!fix_centroid) {
             for (int i = 0; i < n_dof; i++) {
-                const double denom = phi_io[i * n_dof + i] > 1e-6 ? phi_io[i * n_dof + i] : 1.0;
+                const double denom = phi_io[i * n_dof + i] > c.diag_floor ? phi_io[i * n_dof + i] : 1.0;
                 centroid_io[i] -= c.sscha_step * g_cent[i] / denom;
             }
         }
@@ -1277,11 +1293,11 @@ int gdft_anharm_a2f(int n_kq, int n_b, int n_p, const double *weights, const dou
                 continue;
             double weight_mode = 0.0;
             for (int n = 0; n < n_b; n++) {
-                const double dk = anharm_smear_val(ek[n] - e_fermi, sig_el, c.smear_kind);
+                const double dk = anharm_smear_val(ek[n] - e_fermi, sig_el, c.smear_kind, c.exp_clamp);
                 if (dk == 0.0)
                     continue;
                 for (int m = 0; m < n_b; m++) {
-                    const double dkq = anharm_smear_val(ekq[m] - e_fermi, sig_el, c.smear_kind);
+                    const double dkq = anharm_smear_val(ekq[m] - e_fermi, sig_el, c.smear_kind, c.exp_clamp);
                     if (dkq == 0.0)
                         continue;
                     const size_t gi = ((size_t)(m * n_b + n) * (size_t)n_p + (size_t)nu) * 2;
@@ -1293,7 +1309,7 @@ int gdft_anharm_a2f(int n_kq, int n_b, int n_p, const double *weights, const dou
                 continue;
             const double scale = wkq * inv_2dos * weight_mode;
             for (int iw = 0; iw < n_w; iw++)
-                a2f_out[iw] += scale * anharm_smear_val(w_grid[iw] - w_ph, sig_ph, c.smear_kind);
+                a2f_out[iw] += scale * anharm_smear_val(w_grid[iw] - w_ph, sig_ph, c.smear_kind, c.exp_clamp);
         }
     }
     return GDFT_OK;
@@ -1395,7 +1411,7 @@ int gdft_anharm_eliashberg(int n_w, const double *w_grid, const double *a2f, dou
     for (int n = 0; n < nm; n++) {
         om_n[n] = (double)(2 * n + 1) * pi_t;
         z_out[n] = 1.0;
-        delta_out[n] = delta_init > 0.0 ? delta_init : GDFT_ANHARM_DELTA_INIT_DEFAULT;
+        delta_out[n] = delta_init > 0.0 ? delta_init : c.delta_init;
     }
     if (omega_n_out)
         memcpy(omega_n_out, om_n, (size_t)nm * sizeof(double));

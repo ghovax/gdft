@@ -28,6 +28,14 @@ from .units import AMU_ME, AU_KELVIN
 
 _F64_PTR = ctypes.POINTER(ctypes.c_double)
 _I32_PTR = ctypes.POINTER(ctypes.c_int)
+_BLAS_CACHE: Any = None
+
+
+def _default_blas_ptr() -> Any:
+    global _BLAS_CACHE
+    if _BLAS_CACHE is None:
+        _BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
+    return _BLAS_CACHE
 
 
 def _as_f64_arr(arr: Any, name: str, shape: tuple[int, ...] | None = None) -> np.ndarray:
@@ -85,6 +93,8 @@ class MLIPConfig:
         temp_k: Target temperature in Kelvin for Langevin dynamics (default ``300.0``).
         nthreads: OpenMP thread count (``<= 0`` uses runtime default).
         rng_seed: Deterministic PRNG seed for Langevin thermostat (default ``1``).
+        det_tol: Minimum ``|det(cell)|`` threshold in bohr^3 (default ``1e-12``).
+        hash_cap: Maximum spatial-hash table capacity, ``>= 64`` (default ``1 << 24``).
     """
 
     r_cut: float = 8.0
@@ -101,6 +111,8 @@ class MLIPConfig:
     temp_k: float = 300.0
     nthreads: int = 0
     rng_seed: int = 1
+    det_tol: float = 1e-12
+    hash_cap: int = 1 << 24
 
     @classmethod
     def c_defaults(cls) -> MLIPConfig:
@@ -127,6 +139,8 @@ class MLIPConfig:
             temp_k=float(raw.temp_k),
             nthreads=int(raw.nthreads),
             rng_seed=int(raw.rng_seed),
+            det_tol=float(raw.det_tol),
+            hash_cap=int(raw.hash_cap),
         )
 
     def c_struct(self) -> Any:
@@ -150,6 +164,8 @@ class MLIPConfig:
         raw.temp_k = float(self.temp_k)
         raw.nthreads = int(self.nthreads)
         raw.rng_seed = int(self.rng_seed)
+        raw.det_tol = float(self.det_tol)
+        raw.hash_cap = int(self.hash_cap)
         return raw
 
 
@@ -370,8 +386,9 @@ class ACEModel:
         prec_c = _as_f64_arr(precisions, "precisions", shape=(n_obs,)) if precisions is not None else None
         raw = self.cfg.c_struct()
 
+        bp = blas_ptr if blas_ptr is not None else _default_blas_ptr()
         rc = lib.gdft_mlip_bayes_update(
-            blas_ptr,
+            bp,
             ctypes.byref(raw),
             n_obs,
             _f64_ptr(phi_c),
@@ -414,8 +431,9 @@ class ACEModel:
         f_c = _as_f64_arr(forces, "forces", shape=(natm, 3)) if forces is not None else None
         raw = self.cfg.c_struct()
 
+        bp = blas_ptr if blas_ptr is not None else _default_blas_ptr()
         rc = lib.gdft_mlip_bayes_frame(
-            blas_ptr,
+            bp,
             ctypes.byref(raw),
             natm,
             _i32_ptr(sp_c),
@@ -462,8 +480,9 @@ class ACEModel:
         cov_out = np.empty((d, d), dtype=np.float64)
         raw = self.cfg.c_struct()
 
+        bp = blas_ptr if blas_ptr is not None else _default_blas_ptr()
         rc = lib.gdft_mlip_bayes_solve(
-            blas_ptr,
+            bp,
             ctypes.byref(raw),
             n_obs,
             _f64_ptr(phi_c),
@@ -515,8 +534,9 @@ class ACEModel:
         func = np.empty(natm, dtype=np.float64) if want_force_unc else None
         raw = self.cfg.c_struct()
 
+        bp = blas_ptr if blas_ptr is not None else _default_blas_ptr()
         rc = lib.gdft_mlip_bayes_unc(
-            blas_ptr,
+            bp,
             ctypes.byref(raw),
             natm,
             _i32_ptr(sp_c),
@@ -662,7 +682,7 @@ class ActiveLearningMD:
         self.oracle = oracle
         self.baseline = baseline
         self.cell = _as_f64_arr(cell, "cell", shape=(3, 3)) if cell is not None else None
-        self.blas_ptr = get_blas_ptr(mol_blas) if mol_blas is not None else None
+        self.blas_ptr = get_blas_ptr(mol_blas) if mol_blas is not None else _default_blas_ptr()
 
     def _eval_step(
         self,

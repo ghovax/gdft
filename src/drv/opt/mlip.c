@@ -43,6 +43,8 @@ void gdft_mlip_cfg_init(gdft_mlip_cfg *cfg) {
     cfg->temp_k = GDFT_MLIP_TEMP_K;
     cfg->nthreads = 0;
     cfg->rng_seed = GDFT_MLIP_RNG_SEED;
+    cfg->det_tol = GDFT_MLIP_DET_TOL;
+    cfg->hash_cap = GDFT_MLIP_HASH_CAP;
 }
 
 static gdft_mlip_cfg mlip_resolve_cfg(const gdft_mlip_cfg *cfg) {
@@ -76,6 +78,10 @@ static int mlip_valid_cfg(const gdft_mlip_cfg *c) {
     if (c->friction_au < 0.0 || !isfinite(c->friction_au))
         return 0;
     if (c->temp_k < 0.0 || !isfinite(c->temp_k))
+        return 0;
+    if (!(c->det_tol > 0.0) || !isfinite(c->det_tol))
+        return 0;
+    if (c->hash_cap < 64)
         return 0;
     return 1;
 }
@@ -288,12 +294,12 @@ typedef struct {
     int *next;
 } mlip_grid;
 
-static int mlip_cell_invert(const double cell[9], double inv[9], double *vol_out) {
+static int mlip_cell_invert(const double cell[9], double det_tol, double inv[9], double *vol_out) {
     const double c00 = cell[4] * cell[8] - cell[5] * cell[7];
     const double c01 = cell[5] * cell[6] - cell[3] * cell[8];
     const double c02 = cell[3] * cell[7] - cell[4] * cell[6];
     const double det = cell[0] * c00 + cell[1] * c01 + cell[2] * c02;
-    if (!isfinite(det) || fabs(det) < 1e-12)
+    if (!isfinite(det) || fabs(det) < det_tol)
         return GDFT_ERR_PARAM;
     const double idet = 1.0 / det;
     inv[0] = c00 * idet;
@@ -310,12 +316,13 @@ static int mlip_cell_invert(const double cell[9], double inv[9], double *vol_out
 }
 
 static int mlip_grid_build(mlip_grid *g, int natm, const double *xyz, const double *cell,
-    double r_cut) {
+    const gdft_mlip_cfg *c) {
+    const double r_cut = c->r_cut;
     memset(g, 0, sizeof(*g));
     g->natm = natm;
     g->xyz = xyz;
     int hsz = 64;
-    while (hsz < 4 * natm && hsz < (1 << 24))
+    while (hsz < 4 * natm && hsz <= c->hash_cap / 2)
         hsz <<= 1;
     g->hash_mask = hsz - 1;
     g->cx = gdft_take((size_t)natm * sizeof(int));
@@ -329,7 +336,7 @@ static int mlip_grid_build(mlip_grid *g, int natm, const double *xyz, const doub
     if (cell) {
         g->pbc = 1;
         memcpy(g->cell, cell, 9 * sizeof(double));
-        const int rc = mlip_cell_invert(cell, g->inv_cell, &g->vol);
+        const int rc = mlip_cell_invert(cell, c->det_tol, g->inv_cell, &g->vol);
         if (rc != GDFT_OK)
             return rc;
         for (int a = 0; a < 3; a++) {
@@ -743,7 +750,7 @@ int gdft_mlip_desc(const gdft_mlip_cfg *cfg, int natm, const int *species, const
 
     const gdft_mark mark = gdft_arena_mark();
     mlip_grid g;
-    const int grc = mlip_grid_build(&g, natm, xyz, cell, c.r_cut);
+    const int grc = mlip_grid_build(&g, natm, xyz, cell, &c);
     if (grc != GDFT_OK) {
         gdft_arena_free(mark);
         return grc;
@@ -795,7 +802,7 @@ int gdft_mlip_eval(const gdft_mlip_cfg *cfg, int natm, const int *species, const
 
     const gdft_mark mark = gdft_arena_mark();
     mlip_grid g;
-    const int grc = mlip_grid_build(&g, natm, xyz, cell, c.r_cut);
+    const int grc = mlip_grid_build(&g, natm, xyz, cell, &c);
     if (grc != GDFT_OK) {
         gdft_arena_free(mark);
         return grc;
@@ -897,12 +904,7 @@ static void mlip_sm_rank1(const gdft_blas *blas, int d, const double *phi, doubl
     double prec, double *w, double *cov, double *v) {
     if (!(prec > 0.0))
         return;
-    if (blas && blas->dgemm) {
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, d, 1, d, 1.0, cov, d, phi, 1, 0.0, v, 1);
-    } else {
-        for (int i = 0; i < d; i++)
-            v[i] = mlip_dot(d, cov + (size_t)i * (size_t)d, phi);
-    }
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, d, 1, d, 1.0, cov, d, phi, 1, 0.0, v, 1);
     const double phi_v = mlip_dot(d, phi, v);
     const double denom = (1.0 / prec) + phi_v;
     if (!(denom > 0.0) || !isfinite(denom))
@@ -922,7 +924,7 @@ int gdft_mlip_bayes_update(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int 
     GDFT_SPAN_FN("mlip");
     GDFT_SPAN_N("n_obs", n_obs);
     const gdft_mlip_cfg c = mlip_resolve_cfg(cfg);
-    if (!mlip_valid_cfg(&c) || n_obs < 0 || !weights || !cov)
+    if (!blas || !blas->dgemm || !mlip_valid_cfg(&c) || n_obs < 0 || !weights || !cov)
         return GDFT_ERR_PARAM;
     if (n_obs == 0)
         return GDFT_OK;
@@ -986,27 +988,6 @@ int gdft_mlip_bayes_frame(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int n
     return rc;
 }
 
-static int mlip_chol_portable(int n, double *a) {
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j <= i; j++) {
-            double sum = a[(size_t)i * (size_t)n + (size_t)j];
-            for (int k = 0; k < j; k++)
-                sum -= a[(size_t)i * (size_t)n + (size_t)k]
-                       * a[(size_t)j * (size_t)n + (size_t)k];
-            if (i == j) {
-                if (!(sum > 0.0) || !isfinite(sum))
-                    return GDFT_ERR_RUNTIME;
-                a[(size_t)i * (size_t)n + (size_t)i] = sqrt(sum);
-            } else {
-                a[(size_t)i * (size_t)n + (size_t)j] = sum / a[(size_t)j * (size_t)n + (size_t)j];
-            }
-        }
-        for (int j = i + 1; j < n; j++)
-            a[(size_t)i * (size_t)n + (size_t)j] = 0.0;
-    }
-    return GDFT_OK;
-}
-
 static void mlip_chol_solve_vec(int n, const double *l, const double *rhs, double *x) {
     for (int i = 0; i < n; i++) {
         double sum = rhs[i];
@@ -1029,7 +1010,7 @@ int gdft_mlip_bayes_solve(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int n
     GDFT_SPAN_FN("mlip");
     GDFT_SPAN_N("n_obs", n_obs);
     const gdft_mlip_cfg c = mlip_resolve_cfg(cfg);
-    if (!mlip_valid_cfg(&c) || n_obs < 0 || !weights || !cov)
+    if (!blas || !blas->dgemm || !mlip_valid_cfg(&c) || n_obs < 0 || !weights || !cov)
         return GDFT_ERR_PARAM;
     if (n_obs == 0)
         return gdft_mlip_bayes_init(&c, weights, cov);
@@ -1057,31 +1038,18 @@ int gdft_mlip_bayes_solve(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int n
     }
 
     int rc = GDFT_OK;
-    if (blas && blas->dpotrf && blas->dtrtri && blas->dgemm) {
-        if (gdft_chol(blas, (int64_t)d, a_mat) != 0)
+    if (!blas->dpotrf || !blas->dtrtri) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_PARAM;
+    }
+    if (gdft_chol(blas, (int64_t)d, a_mat) != 0)
+        rc = GDFT_ERR_RUNTIME;
+    if (rc == GDFT_OK) {
+        mlip_chol_solve_vec(d, a_mat, rhs, weights);
+        if (gdft_inv_lower(blas, (int64_t)d, a_mat) != 0)
             rc = GDFT_ERR_RUNTIME;
-        if (rc == GDFT_OK) {
-            mlip_chol_solve_vec(d, a_mat, rhs, weights);
-            if (gdft_inv_lower(blas, (int64_t)d, a_mat) != 0)
-                rc = GDFT_ERR_RUNTIME;
-            else
-                blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, d, d, d, 1.0, a_mat, d, a_mat, d, 0.0, cov,
-                    d);
-        }
-    } else {
-        rc = mlip_chol_portable(d, a_mat);
-        if (rc == GDFT_OK) {
-            mlip_chol_solve_vec(d, a_mat, rhs, weights);
-            double *e_col = gdft_take_zeros((size_t)d * sizeof(double));
-            double *x_col = gdft_take((size_t)d * sizeof(double));
-            for (int j = 0; j < d; j++) {
-                e_col[j] = 1.0;
-                mlip_chol_solve_vec(d, a_mat, e_col, x_col);
-                e_col[j] = 0.0;
-                for (int i = 0; i < d; i++)
-                    cov[(size_t)i * (size_t)d + (size_t)j] = x_col[i];
-            }
-        }
+        else
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, d, d, d, 1.0, a_mat, d, a_mat, d, 0.0, cov, d);
     }
 
     gdft_arena_free(mark);
@@ -1094,7 +1062,7 @@ int gdft_mlip_bayes_unc(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int nat
     GDFT_SPAN_FN("mlip");
     GDFT_SPAN_N("natm", natm);
     const gdft_mlip_cfg c = mlip_resolve_cfg(cfg);
-    if (!mlip_valid_cfg(&c) || !cov)
+    if (!blas || !blas->dgemm || !mlip_valid_cfg(&c) || !cov)
         return GDFT_ERR_PARAM;
     const int d = c.n_species * mlip_dim_sp(&c);
     const gdft_mark mark = gdft_arena_mark();
@@ -1109,11 +1077,7 @@ int gdft_mlip_bayes_unc(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int nat
 
     if (energy_var_out) {
         double *v = gdft_take((size_t)d * sizeof(double));
-        if (blas && blas->dgemm)
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, d, 1, d, 1.0, cov, d, phi_e, 1, 0.0, v, 1);
-        else
-            for (int i = 0; i < d; i++)
-                v[i] = mlip_dot(d, cov + (size_t)i * (size_t)d, phi_e);
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, d, 1, d, 1.0, cov, d, phi_e, 1, 0.0, v, 1);
         double var_e = mlip_dot(d, phi_e, v);
         if (var_e < 0.0)
             var_e = 0.0;
@@ -1123,16 +1087,7 @@ int gdft_mlip_bayes_unc(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int nat
     if (force_unc_out) {
         const int nf = 3 * natm;
         double *u = gdft_take((size_t)nf * (size_t)d * sizeof(double));
-        if (blas && blas->dgemm) {
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nf, d, d, 1.0, phi_f, d, cov, d, 0.0, u, d);
-        } else {
-            for (int r = 0; r < nf; r++) {
-                const double *pr = phi_f + (size_t)r * (size_t)d;
-                double *ur = u + (size_t)r * (size_t)d;
-                for (int k = 0; k < d; k++)
-                    ur[k] = mlip_dot(d, pr, cov + (size_t)k * (size_t)d);
-            }
-        }
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nf, d, d, 1.0, phi_f, d, cov, d, 0.0, u, d);
         for (int i = 0; i < natm; i++) {
             double var_f = 0.0;
             for (int a = 0; a < 3; a++) {

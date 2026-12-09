@@ -41,6 +41,10 @@ extern "C" {
 #define GDFT_MLIP_TEMP_K 300.0
 /** @brief Default deterministic PRNG seed for Langevin thermostat. */
 #define GDFT_MLIP_RNG_SEED 1ULL
+/** @brief Default singular-cell determinant tolerance in bohr^3. */
+#define GDFT_MLIP_DET_TOL 1e-12
+/** @brief Default maximum spatial-hash table capacity (power of two). */
+#define GDFT_MLIP_HASH_CAP (1 << 24)
 /** @brief Maximum supported angular momentum order l_max. */
 #define GDFT_MLIP_MAX_L 3
 
@@ -62,6 +66,8 @@ typedef struct gdft_mlip_cfg {
     double temp_k; /**< Target temperature in Kelvin for Langevin thermostat (default 300.0). */
     int nthreads; /**< OpenMP thread count (<= 0 uses runtime default). */
     uint64_t rng_seed; /**< Deterministic PRNG seed for Langevin dynamics (default 1). */
+    double det_tol; /**< Minimum |det(cell)| threshold in bohr^3 (default 1e-12). */
+    int hash_cap; /**< Maximum spatial-hash table capacity, >= 64 (default 1 << 24). */
 } gdft_mlip_cfg;
 
 /**

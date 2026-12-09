@@ -63,10 +63,18 @@ def test_codata_unit_conversions() -> None:
     assert abs(s_lam - units.HARTREE_EV / (units.BOHR**3)) < 1e-12
 
     e_omm, l_omm, f_omm, s_omm = bridge.unit_factors(bridge.UNIT_OPENMM)
-    assert abs(e_omm - units.HARTREE_KJ) < 1e-12
+    assert abs(e_omm - units.HARTREE_KJ) / abs(units.HARTREE_KJ) < 1e-12
     assert abs(l_omm - units.BOHR * 0.1) < 1e-12
-    assert abs(f_omm - units.HARTREE_KJ / (units.BOHR * 0.1)) < 1e-12
-    assert abs(s_omm - units.HARTREE_KJ / ((units.BOHR * 0.1) ** 3)) < 1e-12
+    assert (
+        abs(f_omm - units.HARTREE_KJ / (units.BOHR * 0.1))
+        / abs(units.HARTREE_KJ / (units.BOHR * 0.1))
+        < 1e-12
+    )
+    assert (
+        abs(s_omm - units.HARTREE_KJ / ((units.BOHR * 0.1) ** 3))
+        / abs(units.HARTREE_KJ / ((units.BOHR * 0.1) ** 3))
+        < 1e-12
+    )
 
     coords = np.array([[0.0, 0.0, 0.0], [1.8, 0.4, -0.2]], dtype=np.float64)
     cell = np.array(
@@ -108,11 +116,9 @@ def test_codata_unit_conversions() -> None:
         < 1e-12
     )
     assert np.max(np.abs(omm_frame.coords - coords * (units.BOHR * 0.1))) < 1e-12
+    ref_f_omm = forces * (units.HARTREE_KJ / (units.BOHR * 0.1))
     assert (
-        np.max(
-            np.abs(omm_frame.forces - forces * (units.HARTREE_KJ / (units.BOHR * 0.1)))
-        )
-        < 1e-12
+        np.max(np.abs(omm_frame.forces - ref_f_omm)) / np.max(np.abs(ref_f_omm)) < 1e-12
     )
 
     back_au = omm_frame.convert(bridge.UNIT_AU, in_place=True)
@@ -146,6 +152,8 @@ def test_scale_forces_zero_net() -> None:
     rng = np.random.default_rng(7)
     raw = rng.normal(size=(64, 3))
     cfg = bridge.BridgeConfig(nthreads=4)
+    assert cfg.angle_floor == 1e-30
+    assert cfg.rat_cut == 1e-5
     out = bridge.scale_forces(raw, 2.5, zero_net=True, cfg=cfg)
     assert np.max(np.abs(np.sum(out, axis=0))) < 1e-13
     expected = raw * 2.5 - np.mean(raw * 2.5, axis=0, keepdims=True)

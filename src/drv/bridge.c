@@ -1,7 +1,9 @@
 /* Zero-copy O(N) C-ABI bridge kernels for external MD, sampling, and lattice-dynamics ecosystems. */
 #include "gdft/gdft_bridge.h"
+#include "gdft/gdft_anharm.h"
 #include "gdft/gdft_api.h"
 #include "gdft/gdft_arena.h"
+#include "gdft/gdft_common.h"
 #include "gdft/gdft_trc.h"
 #include <math.h>
 #include <stddef.h>
@@ -33,6 +35,8 @@ void gdft_bridge_cfg_init(gdft_bridge_cfg *cfg) {
     cfg->asr_tol = GDFT_BRIDGE_ASR_TOL;
     cfg->asr_max_iter = GDFT_BRIDGE_ASR_MAX_ITER;
     cfg->nthreads = 1;
+    cfg->angle_floor = GDFT_BRIDGE_ANGLE_FLOOR;
+    cfg->rat_cut = GDFT_BRIDGE_RAT_CUT;
 }
 
 void gdft_bridge_frame_init(gdft_bridge_frame *frame, int32_t natm, int32_t unit_sys) {
@@ -60,6 +64,10 @@ static gdft_bridge_cfg bridge_cfg(const gdft_bridge_cfg *cfg) {
         c.asr_max_iter = GDFT_BRIDGE_ASR_MAX_ITER;
     if (c.nthreads <= 0)
         c.nthreads = 1;
+    if (!(c.angle_floor > 0.0) || !isfinite(c.angle_floor))
+        c.angle_floor = GDFT_BRIDGE_ANGLE_FLOOR;
+    if (!(c.rat_cut > 0.0) || !isfinite(c.rat_cut))
+        c.rat_cut = GDFT_BRIDGE_RAT_CUT;
     return c;
 }
 
@@ -74,13 +82,13 @@ int gdft_bridge_unit_factors(int unit_sys, double *e_scale, double *l_scale, dou
         break;
     case GDFT_BRIDGE_UNIT_LAMMPS:
     case GDFT_BRIDGE_UNIT_PHONO3PY:
-        es = GDFT_BRIDGE_HARTREE_EV;
-        ls = GDFT_BRIDGE_BOHR_ANG;
+        es = GDFT_HARTREE_J / 1.602176634e-19;
+        ls = GDFT_BOHR_M * 1e10;
         break;
     case GDFT_BRIDGE_UNIT_OPENMM:
     case GDFT_BRIDGE_UNIT_PLUMED:
-        es = GDFT_BRIDGE_HARTREE_KJ;
-        ls = GDFT_BRIDGE_BOHR_ANG * 0.1;
+        es = GDFT_HARTREE_J * GDFT_AVOGADRO * 1e-3;
+        ls = GDFT_BOHR_M * 1e9;
         break;
     default:
         return GDFT_ERR_PARAM;
@@ -513,6 +521,7 @@ static int eval_cv_angle(
     int32_t j,
     int32_t k,
     double dist_tol,
+    double angle_floor,
     double *s_out,
     double *gi,
     double *gj,
@@ -534,7 +543,7 @@ static int eval_cv_angle(
     else if (cos_t < -1.0)
         cos_t = -1.0;
     double sin_sq = 1.0 - cos_t * cos_t;
-    double sin_t = sqrt(sin_sq > 1e-30 ? sin_sq : 1e-30);
+    double sin_t = sqrt(sin_sq > angle_floor ? sin_sq : angle_floor);
     *s_out = acos(cos_t);
     for (int d = 0; d < 3; ++d) {
         gi[d] = -(vh[d] - cos_t * uh[d]) / (ru * sin_t);
@@ -578,7 +587,7 @@ int gdft_bridge_plumed_bias(
         ak = atoms[2];
         if (ak < 0 || ak >= natm || ak == aj || ak == ai)
             return GDFT_ERR_PARAM;
-        rc = eval_cv_angle(coords, ai, aj, ak, c.dist_tol, &s, gi, gj, gk);
+        rc = eval_cv_angle(coords, ai, aj, ak, c.dist_tol, c.angle_floor, &s, gi, gj, gk);
     } else if (cv_kind == GDFT_BRIDGE_CV_COORD) {
         double r0 = cv_params ? cv_params[0] : 3.0;
         double nn = cv_params ? cv_params[1] : 6.0;
@@ -591,7 +600,7 @@ int gdft_bridge_plumed_bias(
             return rc;
         double x = r / r0;
         double ds_dx = 0.0;
-        if (fabs(x - 1.0) < 1e-5) {
+        if (fabs(x - 1.0) < c.rat_cut) {
             double dx = x - 1.0;
             double c0 = nn / mm;
             double c1 = (nn * (nn - mm)) / (2.0 * mm);
@@ -703,21 +712,6 @@ int gdft_bridge_fc2_asr(double *fc2, int32_t natm, double *max_residual, const g
     return GDFT_OK;
 }
 
-static size_t next_pow2_sz(size_t n) {
-    size_t p = 16u;
-    while (p < n)
-        p <<= 1u;
-    return p;
-}
-
-static size_t pair_slot(uint64_t key, uint64_t *keys, uint8_t *used, size_t mask) {
-    uint64_t h = key * 11400714819323198485ULL;
-    size_t idx = (size_t)(h ^ (h >> 32)) & mask;
-    while (used[idx] && keys[idx] != key)
-        idx = (idx + 1u) & mask;
-    return idx;
-}
-
 int gdft_bridge_fc3_asr(
     double *fc3,
     const int32_t *triplets,
@@ -726,7 +720,6 @@ int gdft_bridge_fc3_asr(
     double *max_residual,
     const gdft_bridge_cfg *cfg) {
     GDFT_SPAN_FN("bridge");
-    (void)cfg;
     if (n_triplets < 0 || natm <= 0)
         return GDFT_ERR_PARAM;
     if (n_triplets == 0) {
@@ -736,68 +729,33 @@ int gdft_bridge_fc3_asr(
     }
     if (!fc3 || !triplets)
         return GDFT_ERR_NULL;
-    for (int64_t t = 0; t < n_triplets; ++t) {
-        int32_t i = triplets[3 * t + 0];
-        int32_t j = triplets[3 * t + 1];
-        int32_t k = triplets[3 * t + 2];
-        if (i < 0 || i >= natm || j < 0 || j >= natm || k < 0 || k >= natm)
-            return GDFT_ERR_PARAM;
-    }
-    size_t cap = next_pow2_sz((size_t)n_triplets * 2u + 1u);
-    size_t mask = cap - 1u;
+    gdft_bridge_cfg bc = bridge_cfg(cfg);
     gdft_mark mk = gdft_arena_mark();
-    uint64_t *keys = (uint64_t *)gdft_take_zeros(cap * sizeof(uint64_t));
-    uint8_t *used = (uint8_t *)gdft_take_zeros(cap * sizeof(uint8_t));
-    int64_t *cnts = (int64_t *)gdft_take_zeros(cap * sizeof(int64_t));
-    double *sums = (double *)gdft_take_zeros(cap * 27u * sizeof(double));
-    if (!keys || !used || !cnts || !sums) {
+    int32_t *idx_i = (int32_t *)gdft_take((size_t)n_triplets * sizeof(int32_t));
+    int32_t *idx_j = (int32_t *)gdft_take((size_t)n_triplets * sizeof(int32_t));
+    int32_t *idx_k = (int32_t *)gdft_take((size_t)n_triplets * sizeof(int32_t));
+    if (!idx_i || !idx_j || !idx_k) {
         gdft_arena_free(mk);
         return GDFT_ERR_ALLOC;
     }
     for (int64_t t = 0; t < n_triplets; ++t) {
-        uint64_t key = ((uint64_t)(uint32_t)triplets[3 * t + 0] << 32) | (uint32_t)triplets[3 * t + 1];
-        size_t s = pair_slot(key, keys, used, mask);
-        if (!used[s]) {
-            used[s] = 1u;
-            keys[s] = key;
+        int32_t i = triplets[3 * t + 0];
+        int32_t j = triplets[3 * t + 1];
+        int32_t k = triplets[3 * t + 2];
+        if (i < 0 || i >= natm || j < 0 || j >= natm || k < 0 || k >= natm) {
+            gdft_arena_free(mk);
+            return GDFT_ERR_PARAM;
         }
-        cnts[s] += 1;
-        double *acc = sums + s * 27u;
-        const double *blk = fc3 + (size_t)t * 27u;
-        for (int m = 0; m < 27; ++m)
-            acc[m] += blk[m];
+        idx_i[t] = i;
+        idx_j[t] = j;
+        idx_k[t] = k;
     }
-    for (int64_t t = 0; t < n_triplets; ++t) {
-        uint64_t key = ((uint64_t)(uint32_t)triplets[3 * t + 0] << 32) | (uint32_t)triplets[3 * t + 1];
-        size_t s = pair_slot(key, keys, used, mask);
-        double inv_c = 1.0 / (double)cnts[s];
-        const double *acc = sums + s * 27u;
-        double *blk = fc3 + (size_t)t * 27u;
-        for (int m = 0; m < 27; ++m)
-            blk[m] -= acc[m] * inv_c;
-    }
-    memset(sums, 0, cap * 27u * sizeof(double));
-    for (int64_t t = 0; t < n_triplets; ++t) {
-        uint64_t key = ((uint64_t)(uint32_t)triplets[3 * t + 0] << 32) | (uint32_t)triplets[3 * t + 1];
-        size_t s = pair_slot(key, keys, used, mask);
-        double *acc = sums + s * 27u;
-        const double *blk = fc3 + (size_t)t * 27u;
-        for (int m = 0; m < 27; ++m)
-            acc[m] += blk[m];
-    }
-    double res = 0.0;
-    for (size_t s = 0; s < cap; ++s) {
-        if (!used[s])
-            continue;
-        const double *acc = sums + s * 27u;
-        for (int m = 0; m < 27; ++m) {
-            double a = fabs(acc[m]);
-            if (a > res)
-                res = a;
-        }
-    }
+    gdft_anharm_cfg ac;
+    gdft_anharm_cfg_init(&ac);
+    ac.asr_tol = bc.asr_tol;
+    ac.asr_max_iter = bc.asr_max_iter;
+    ac.nthreads = bc.nthreads;
+    int rc = gdft_anharm_fc3_asr(n_triplets, idx_i, idx_j, idx_k, fc3, 1, &ac, fc3, max_residual);
     gdft_arena_free(mk);
-    if (max_residual)
-        *max_residual = res;
-    return GDFT_OK;
+    return rc;
 }

@@ -94,8 +94,10 @@ class BridgeConfig:
         vol_tol: Minimum ``|det(cell)|`` threshold for virial/stress conversion (default ``1e-12``).
         dist_tol: Minimum interatomic distance threshold for CV gradients (default ``1e-12``).
         asr_tol: Acoustic sum rule convergence tolerance (default ``1e-12``).
-        asr_max_iter: Maximum alternating-projection iterations for ``fc2`` ASR (default ``64``).
+        asr_max_iter: Maximum alternating-projection iterations for ``fc2``/``fc3`` ASR (default ``64``).
         nthreads: OpenMP thread count (default ``1``).
+        angle_floor: Minimum ``sin^2(theta)`` floor in angle CV gradients (default ``1e-30``).
+        rat_cut: ``|x - 1|`` Taylor cutoff in coordination switching CV (default ``1e-5``).
     """
 
     vol_tol: float = 1e-12
@@ -103,6 +105,8 @@ class BridgeConfig:
     asr_tol: float = 1e-12
     asr_max_iter: int = 64
     nthreads: int = 1
+    angle_floor: float = 1e-30
+    rat_cut: float = 1e-5
 
     def as_c(self) -> ffi.gdft_bridge_cfg:
         """Convert this configuration into a C ``gdft_bridge_cfg`` struct.
@@ -118,6 +122,8 @@ class BridgeConfig:
         c_cfg.asr_tol = float(self.asr_tol)
         c_cfg.asr_max_iter = int(self.asr_max_iter)
         c_cfg.nthreads = int(self.nthreads)
+        c_cfg.angle_floor = float(self.angle_floor)
+        c_cfg.rat_cut = float(self.rat_cut)
         return c_cfg
 
 

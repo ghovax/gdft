@@ -65,6 +65,21 @@ extern "C" {
 /** @brief Default deterministic xoshiro256** PRNG seed. */
 #define GDFT_ANHARM_SEED 42ULL
 
+/** @brief Default exponential argument clamp for Bose-Einstein and Gaussian smearing. */
+#define GDFT_ANHARM_EXP_CLAMP 512.0
+
+/** @brief Default initial superconducting gap guess in Hartree for Migdal-Eliashberg. */
+#define GDFT_ANHARM_DELTA_INIT 1e-3
+
+/** @brief Default small-argument Taylor switch for mode heat capacity x = omega / (k_B T). */
+#define GDFT_ANHARM_TAYLOR_CUT 1e-4
+
+/** @brief Default relative frequency degeneracy cutoff in SSCHA Lambda tensor evaluation. */
+#define GDFT_ANHARM_DEG_CUT 1e-10
+
+/** @brief Default diagonal curvature floor in Ha/bohr^2 for SSCHA centroid preconditioner. */
+#define GDFT_ANHARM_DIAG_FLOOR 1e-6
+
 /** @brief Smearing kernel for delta-function energy conservation. */
 typedef enum {
     GDFT_ANHARM_SMEAR_LORENTZ = 0, /**< Lorentzian delta_sigma(x) = (sigma/pi)/(x^2 + sigma^2). */
@@ -94,6 +109,11 @@ typedef struct {
     int asr_max_iter;       /**< Maximum iterative ASR passes when symmetrized (default 64). */
     uint64_t seed;          /**< Deterministic xoshiro256** PRNG seed (default 42). */
     int nthreads;           /**< OpenMP thread count (<= 0 uses 1; default 1). */
+    double exp_clamp;       /**< Exponential argument clamp for Bose/Gaussian kernels (default 512.0). */
+    double delta_init;      /**< Default initial Migdal-Eliashberg gap guess in Hartree (default 1e-3). */
+    double taylor_cut;      /**< Small-argument Taylor cutoff for mode heat capacity (default 1e-4). */
+    double deg_cut;         /**< Relative frequency degeneracy cutoff in SSCHA Lambda (default 1e-10). */
+    double diag_floor;      /**< Diagonal curvature floor for SSCHA centroid step (default 1e-6). */
 } gdft_anharm_cfg;
 
 /**
