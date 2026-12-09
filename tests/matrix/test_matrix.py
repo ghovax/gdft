@@ -708,3 +708,45 @@ def test_matrix_style_gate() -> None:
             if ban_re.search(line):
                 hits.append(f"BAN {p.name}:{i}")
     assert hits == [], f"style violations: {hits}"
+
+
+def test_scale_tiers_matrix() -> None:
+    """Verify intermediate (60-350) and frontier (500-1000+) tiers, geometries, and routing."""
+    import numpy as np
+
+    inter = [m for m in MOLECULES if "intermediate_scale" in m.tags]
+    front = [m for m in MOLECULES if "frontier_scale" in m.tags]
+    assert len(MOLECULES) >= 114
+    assert len(CALCULATIONS) >= 165
+    assert len(inter) >= 10
+    assert len(front) >= 4
+    assert all(60 <= m.natm <= 350 for m in inter)
+    assert all(m.natm >= 500 for m in front)
+    assert any(m.natm >= 1000 for m in front)
+
+    for spec in (*inter, *front):
+        coords = np.array(
+            [
+                [float(p) for p in ln.split()[1:4]]
+                for ln in spec.atoms.strip().splitlines()
+            ],
+            dtype=np.float64,
+        )
+        assert coords.shape == (spec.natm, 3)
+        diff = coords[:, None, :] - coords[None, :, :]
+        dist = np.sqrt(np.sum(diff * diff, axis=-1))
+        np.fill_diagonal(dist, np.inf)
+        min_d = float(np.min(dist))
+        assert min_d >= 0.90, f"{spec.name} clash detected: min_dist={min_d:.3f} A"
+
+    inter_allowed = {"sp_pbe", "grad_pbe", "rijcosx_b3lyp", "gfn2_xtb", "pm7_sp"}
+    front_allowed = {"gfn2_xtb", "pm7_sp", "qmmm_pbe_xtb"}
+    cells = build_matrix()
+    inter_calcs = {c.calc.name for c in cells if "intermediate_scale" in c.mol.tags}
+    front_calcs = {c.calc.name for c in cells if "frontier_scale" in c.mol.tags}
+    assert inter_calcs == inter_allowed
+    assert front_calcs == front_allowed
+
+    res = run_cell("h2o", "td_hess_b3lyp", basis_override="sto-3g")
+    assert res.status == "ok", f"h2o/td_hess_b3lyp failed: {res.error}"
+    assert res.energy_ha is not None

@@ -51,6 +51,18 @@ def register_calc(
     if any(c.name == name for c in CALCULATIONS):
         raise ValueError(f"Duplicate calculation registration: {name}")
 
+    tag_set = frozenset(tags)
+    allow_inter = "intermediate_scale" in tag_set
+    allow_front = "frontier_scale" in tag_set
+    orig_applies = applies
+
+    def _scoped_applies(mol: MoleculeSpec) -> bool:
+        if "intermediate_scale" in mol.tags and not allow_inter:
+            return False
+        if "frontier_scale" in mol.tags and not allow_front:
+            return False
+        return True if orig_applies is None else bool(orig_applies(mol))
+
     def _wrap(
         fn: Callable[[Any, MoleculeSpec], dict[str, Any]],
     ) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
@@ -59,8 +71,8 @@ def register_calc(
                 name=name,
                 category=category,
                 fn=fn,
-                tags=frozenset(tags),
-                applies=applies,
+                tags=tag_set,
+                applies=_scoped_applies,
                 default_timeout=default_timeout,
                 cost_rank=cost_rank,
                 description=description or (fn.__doc__ or "").strip(),
@@ -741,7 +753,13 @@ def calc_sp_lda(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
 
 
-@register_calc("sp_pbe", category="scf", cost_rank=12, pyscf_fn=_pyscf_sp_oracle("pbe"))
+@register_calc(
+    "sp_pbe",
+    category="scf",
+    tags=("intermediate_scale",),
+    cost_rank=12,
+    pyscf_fn=_pyscf_sp_oracle("pbe"),
+)
 def calc_sp_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe").run()
     return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
@@ -866,7 +884,10 @@ def calc_grad_hf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "grad_pbe",
     category="grad",
-    applies=lambda m: m.natm >= 2,
+    tags=("intermediate_scale",),
+    applies=lambda m: (
+        m.natm >= 2 and ("intermediate_scale" not in m.tags or m.natm <= 120)
+    ),
     cost_rank=22,
     pyscf_fn=_pyscf_grad_oracle("pbe"),
 )
@@ -1592,7 +1613,8 @@ def calc_dkh2_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "pm7_sp",
     category="semi",
-    applies=lambda m: "tm" not in m.tags and "ecp" not in m.tags,
+    tags=("semi", "nddo", "intermediate_scale", "frontier_scale"),
+    applies=lambda m: m.natm <= 512 and "tm" not in m.tags and "ecp" not in m.tags,
     cost_rank=5,
 )
 def calc_pm7_sp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
@@ -2596,7 +2618,7 @@ def calc_cvs_rixs(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "rijcosx_b3lyp",
     category="multiscale",
-    tags=("multiscale",),
+    tags=("multiscale", "intermediate_scale"),
     applies=lambda m: "pbc" not in m.tags,
     cost_rank=28,
 )
@@ -2633,8 +2655,10 @@ def calc_dlpno_ccsdt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "gfn2_xtb",
     category="multiscale",
-    tags=("multiscale",),
-    applies=lambda m: "pbc" not in m.tags,
+    tags=("multiscale", "intermediate_scale", "frontier_scale"),
+    applies=lambda m: (
+        "pbc" not in m.tags and not ("ecp" in m.tags and "intermediate_scale" in m.tags)
+    ),
     cost_rank=12,
 )
 def calc_gfn2_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
@@ -3538,7 +3562,7 @@ def calc_td_hess_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         lines.append(f"{sym} {x:.8f} {y:.8f} {z:.8f}")
     lines.extend(["", ""])
     res = gdft.g16.parse("\n".join(lines)).run()
-    freqs = list(res.frequencies or ())
+    freqs = list(res.frequencies) if res.frequencies is not None else []
     return {
         "energy_ha": float(res.e_tot),
         "converged": bool(res.converged),
@@ -5432,4 +5456,42 @@ def calc_pw_upf_multispecies_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str
         "nk_ibz": len(ibz_k),
         "force_max": float(np.max(np.abs(forces))),
         "pressure_gpa": pressure_gpa,
+    }
+
+
+@register_calc(
+    "qmmm_pbe_xtb",
+    category="multiscale",
+    tags=("multiscale", "qmmm", "frontier_scale"),
+    applies=lambda m: (
+        "frontier_scale" in m.tags
+        and bool(m.extra.get("qm_natm"))
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=32,
+)
+def calc_qmmm_pbe_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Subtractive mechanical-embedding QM/MM with PBE core in GFN2-xTB environment."""
+    qm_natm = int(spec.extra["qm_natm"])
+    atom_lines = [ln for ln in spec.atoms.strip().splitlines() if ln.strip()]
+    qm_atoms = "\n".join(atom_lines[:qm_natm])
+    mol_qm = gdft.M(
+        atom=qm_atoms,
+        basis=spec.basis,
+        charge=0,
+        spin=0,
+        unit="Angstrom",
+    )
+    xtb_real = gdft.semiempirical.GFN2XTB(mol).run()
+    xtb_qm = gdft.semiempirical.GFN2XTB(mol_qm).run()
+    mf_qm = _make_mf(mol_qm, "pbe").run()
+    e_qmmm = float(xtb_real.e_tot) + float(mf_qm.e_tot) - float(xtb_qm.e_tot)
+    return {
+        "energy_ha": e_qmmm,
+        "e_real_xtb_ha": float(xtb_real.e_tot),
+        "e_qm_pbe_ha": float(mf_qm.e_tot),
+        "e_qm_xtb_ha": float(xtb_qm.e_tot),
+        "qm_natm": qm_natm,
+        "converged": bool(xtb_real.converged and xtb_qm.converged and mf_qm.converged),
     }

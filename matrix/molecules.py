@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -39,6 +40,339 @@ class MoleculeSpec:
     def complexity(self) -> int:
         tier_base = _TIER_RANK.get(self.tier, 2) * 100
         return tier_base + self.heavy_atoms * 4 + self.natm
+
+
+def _fmt_xyz(atoms: list[tuple[str, float, float, float]]) -> str:
+    return "\n".join(f"{s:2s} {x:10.5f} {y:10.5f} {z:10.5f}" for s, x, y, z in atoms)
+
+
+def _build_c70() -> str:
+    """Deterministic D5h C70 fullerene cage built from 5-fold ring layers."""
+    upper = (
+        (3.4644, 1.4288, 23.15),
+        (3.4644, 1.4288, 71.22),
+        (3.0098, 2.6498, 33.88),
+        (3.0098, 2.6498, 60.47),
+        (2.3990, 3.4051, 11.17),
+        (1.2217, 4.1333, 11.17),
+    )
+    eq = ((3.4644, 0.0, 23.15), (3.4644, 0.0, 71.22))
+    out: list[tuple[str, float, float, float]] = []
+    for rad, z, a0 in upper:
+        for k in range(5):
+            th = math.radians(a0 + 72.0 * k)
+            x, y = rad * math.cos(th), rad * math.sin(th)
+            out.append(("C", x, y, z))
+            out.append(("C", x, y, -z))
+    for rad, _, a0 in eq:
+        for k in range(5):
+            th = math.radians(a0 + 72.0 * k)
+            out.append(("C", rad * math.cos(th), rad * math.sin(th), 0.0))
+    return _fmt_xyz(out)
+
+
+def _build_pd_pph3_2_cl2() -> str:
+    """Deterministic trans-square-planar Pd(PPh3)2Cl2 organometallic catalyst."""
+    out: list[tuple[str, float, float, float]] = [
+        ("Pd", 0.0, 0.0, 0.0),
+        ("Cl", 0.0, 2.31, 0.0),
+        ("Cl", 0.0, -2.31, 0.0),
+    ]
+    rc, rh = 1.395, 1.085
+    for sgn in (1.0, -1.0):
+        px = sgn * 2.34
+        out.append(("P", px, 0.0, 0.0))
+        for k in range(3):
+            az = k * 2.0 * math.pi / 3.0 + (0.35 if sgn > 0 else 0.85)
+            ux, uy, uz = sgn * 0.52, 0.854 * math.cos(az), 0.854 * math.sin(az)
+            un = math.sqrt(ux * ux + uy * uy + uz * uz)
+            ux, uy, uz = ux / un, uy / un, uz / un
+            t1x, t1y, t1z = 0.0, -math.sin(az), math.cos(az)
+            t2x = uy * t1z - uz * t1y
+            t2y = uz * t1x - ux * t1z
+            t2z = ux * t1y - uy * t1x
+            t2n = math.sqrt(t2x * t2x + t2y * t2y + t2z * t2z)
+            t2x, t2y, t2z = t2x / t2n, t2y / t2n, t2z / t2n
+            c75, s75 = math.cos(0.75), math.sin(0.75)
+            vx, vy, vz = (
+                c75 * t1x + s75 * t2x,
+                c75 * t1y + s75 * t2y,
+                c75 * t1z + s75 * t2z,
+            )
+            cx, cy, cz = px + (1.83 + rc) * ux, (1.83 + rc) * uy, (1.83 + rc) * uz
+            for m in range(6):
+                th = math.pi + m * math.pi / 3.0
+                ct, st = math.cos(th), math.sin(th)
+                out.append(
+                    (
+                        "C",
+                        cx + rc * (ct * ux + st * vx),
+                        cy + rc * (ct * uy + st * vy),
+                        cz + rc * (ct * uz + st * vz),
+                    )
+                )
+                if m > 0:
+                    out.append(
+                        (
+                            "H",
+                            cx + (rc + rh) * (ct * ux + st * vx),
+                            cy + (rc + rh) * (ct * uy + st * vy),
+                            cz + (rc + rh) * (ct * uz + st * vz),
+                        )
+                    )
+    return _fmt_xyz(out)
+
+
+def _build_squalene() -> str:
+    """Deterministic all-trans squalene triterpene (C30H50, 80 atoms)."""
+    n_bb = 24
+    rcc = 1.48
+    th = math.radians(59.0)
+    dx, dz = rcc * math.sin(th), rcc * math.cos(th)
+    me_idx = {1, 5, 9, 14, 18, 22}
+    ch_idx = {2, 6, 10, 13, 17, 21}
+    out: list[tuple[str, float, float, float]] = []
+    for i in range(n_bb):
+        x = i * dx
+        s = 1.0 if i % 2 == 0 else -1.0
+        z = 0.5 * dz * s
+        out.append(("C", x, 0.0, z))
+        if i in (0, n_bb - 1):
+            out.append(("H", x, 0.89, z + s * 0.63))
+            out.append(("H", x, -0.89, z + s * 0.63))
+            out.append(("H", x + (-0.95 if i == 0 else 0.95), 0.0, z - s * 0.54))
+        elif i in me_idx:
+            cz = z + s * 1.51
+            out.append(("C", x, 0.0, cz))
+            for j in range(3):
+                a = j * 2.0 * math.pi / 3.0
+                out.append(
+                    ("H", x + 1.02 * math.cos(a), 1.02 * math.sin(a), cz + s * 0.38)
+                )
+        elif i in ch_idx:
+            out.append(("H", x, 0.0, z + s * 1.085))
+        else:
+            out.append(("H", x, 0.89, z + s * 0.63))
+            out.append(("H", x, -0.89, z + s * 0.63))
+    return _fmt_xyz(out)
+
+
+def _build_heme_im() -> str:
+    """Deterministic low-spin Fe(II)-etioporphyrin with axial imidazole (82 atoms)."""
+    out: list[tuple[str, float, float, float]] = [("Fe", 0.0, 0.0, 0.0)]
+    for k in range(4):
+        ang = k * math.pi / 2.0
+        ca, sa = math.cos(ang), math.sin(ang)
+
+        def _rot(
+            x: float, y: float, z: float = 0.0, *, c: float = ca, s: float = sa
+        ) -> tuple[float, float, float]:
+            return (x * c - y * s, x * s + y * c, z)
+
+        out.append(("N", *_rot(2.01, 0.0)))
+        out.append(("C", *_rot(2.85, 1.10)))
+        out.append(("C", *_rot(2.85, -1.10)))
+        out.append(("C", *_rot(4.21, 0.68)))
+        out.append(("C", *_rot(4.21, -0.68)))
+        ma = ang + math.pi / 4.0
+        out.append(("C", 3.44 * math.cos(ma), 3.44 * math.sin(ma), 0.0))
+        out.append(("H", 4.52 * math.cos(ma), 4.52 * math.sin(ma), 0.0))
+        mx, my, mz = _rot(5.48, 1.48)
+        out.append(("C", mx, my, mz))
+        mn = math.hypot(mx, my)
+        ux, uy = mx / mn, my / mn
+        w1x, w1y = -uy, ux
+        for j in range(3):
+            a = j * 2.0 * math.pi / 3.0
+            out.append(
+                (
+                    "H",
+                    mx + 1.09 * (0.35 * ux + 0.94 * math.cos(a) * w1x),
+                    my + 1.09 * (0.35 * uy + 0.94 * math.cos(a) * w1y),
+                    mz + 1.09 * (0.94 * math.sin(a)),
+                )
+            )
+        ex, ey, ez = _rot(5.48, -1.48)
+        out.append(("C", ex, ey, ez))
+        en = math.hypot(ex, ey)
+        uex, uey = ex / en, ey / en
+        we1x, we1y = -uey, uex
+        sz = 1.0 if k % 2 == 0 else -1.0
+        e2x = ex + 1.53 * 0.50 * uex
+        e2y = ey + 1.53 * 0.50 * uey
+        e2z = ez + 1.53 * 0.866 * sz
+        out.append(("C", e2x, e2y, e2z))
+        for sh in (-1.0, 1.0):
+            out.append(
+                (
+                    "H",
+                    ex + 1.09 * (0.30 * uex + 0.82 * sh * we1x),
+                    ey + 1.09 * (0.30 * uey + 0.82 * sh * we1y),
+                    ez - 1.09 * 0.48 * sz,
+                )
+            )
+        dx, dy, dz = e2x - ex, e2y - ey, e2z - ez
+        dn = math.sqrt(dx * dx + dy * dy + dz * dz)
+        dx, dy, dz = dx / dn, dy / dn, dz / dn
+        w2x = -dz * we1y
+        w2y = dz * we1x
+        w2z = dx * we1y - dy * we1x
+        w2n = math.sqrt(w2x * w2x + w2y * w2y + w2z * w2z)
+        w2x, w2y, w2z = w2x / w2n, w2y / w2n, w2z / w2n
+        for j in range(3):
+            a = j * 2.0 * math.pi / 3.0 + 0.4
+            cj, sj = math.cos(a), math.sin(a)
+            out.append(
+                (
+                    "H",
+                    e2x + 1.09 * (0.35 * dx + 0.94 * (cj * we1x + sj * w2x)),
+                    e2y + 1.09 * (0.35 * dy + 0.94 * (cj * we1y + sj * w2y)),
+                    e2z + 1.09 * (0.35 * dz + 0.94 * (sj * w2z)),
+                )
+            )
+    out.extend(
+        [
+            ("N", 0.0, 0.0, 2.05),
+            ("C", 1.10, 0.0, 2.78),
+            ("N", 0.68, 0.0, 4.04),
+            ("C", -0.68, 0.0, 4.04),
+            ("C", -1.10, 0.0, 2.78),
+            ("H", 2.12, 0.0, 2.42),
+            ("H", 1.32, 0.0, 4.82),
+            ("H", -1.38, 0.0, 4.86),
+            ("H", -2.12, 0.0, 2.42),
+        ]
+    )
+    return _fmt_xyz(out)
+
+
+def _build_water_cluster(n_mol: int) -> str:
+    """Deterministic 3D water droplet ordered radially from center for clean QM/MM cores."""
+    spacing = 3.05
+    rad = math.ceil((n_mol ** (1.0 / 3.0)) / 2.0) + 2
+    pts = [
+        (i * i + j * j + k * k, i, j, k)
+        for i in range(-rad, rad + 1)
+        for j in range(-rad, rad + 1)
+        for k in range(-rad, rad + 1)
+    ]
+    pts.sort()
+    oh = 0.9572
+    half = math.radians(104.52 / 2.0)
+    dx, dy = oh * math.cos(half), oh * math.sin(half)
+    out: list[tuple[str, float, float, float]] = []
+    for _, i, j, k in pts[:n_mol]:
+        ox, oy, oz = i * spacing, j * spacing, k * spacing
+        th = 0.7 * (i + 2 * j + 3 * k)
+        ph = 0.5 * (i - j + 2 * k)
+        ux = math.cos(th) * math.cos(ph)
+        uy = math.sin(th) * math.cos(ph)
+        uz = math.sin(ph)
+        vx, vy = -math.sin(th), math.cos(th)
+        out.append(("O", ox, oy, oz))
+        out.append(("H", ox + dx * ux + dy * vx, oy + dx * uy + dy * vy, oz + dx * uz))
+        out.append(("H", ox + dx * ux - dy * vx, oy + dx * uy - dy * vy, oz + dx * uz))
+    return _fmt_xyz(out)
+
+
+def _nerf_pos(
+    a: tuple[float, float, float],
+    b: tuple[float, float, float],
+    c: tuple[float, float, float],
+    bond: float,
+    ang_deg: float,
+    dih_deg: float,
+) -> tuple[float, float, float]:
+    """Place atom D using standard NeRF internal coordinates (bond, angle, dihedral)."""
+    bcx, bcy, bcz = c[0] - b[0], c[1] - b[1], c[2] - b[2]
+    bcn = math.sqrt(bcx * bcx + bcy * bcy + bcz * bcz)
+    bcx, bcy, bcz = bcx / bcn, bcy / bcn, bcz / bcn
+    abx, aby, abz = b[0] - a[0], b[1] - a[1], b[2] - a[2]
+    nx = aby * bcz - abz * bcy
+    ny = abz * bcx - abx * bcz
+    nz = abx * bcy - aby * bcx
+    nn = math.sqrt(nx * nx + ny * ny + nz * nz)
+    nx, ny, nz = nx / nn, ny / nn, nz / nn
+    mx = ny * bcz - nz * bcy
+    my = nz * bcx - nx * bcz
+    mz = nx * bcy - ny * bcx
+    th = math.radians(180.0 - ang_deg)
+    ph = math.radians(dih_deg)
+    ct, st = math.cos(th), math.sin(th)
+    cp, sp = math.cos(ph), math.sin(ph)
+    return (
+        c[0] + bond * (bcx * ct + mx * st * cp + nx * st * sp),
+        c[1] + bond * (bcy * ct + my * st * cp + ny * st * sp),
+        c[2] + bond * (bcz * ct + mz * st * cp + nz * st * sp),
+    )
+
+
+def _build_polyala(n_res: int) -> str:
+    """Deterministic right-handed polyalanine alpha-helix H-(Ala)_n-OH via NeRF (-60, -45)."""
+    phi, psi = -60.0, -45.0
+    n0 = (0.0, 0.0, 0.0)
+    ca0 = (1.458, 0.0, 0.0)
+    c0 = _nerf_pos((-1.0, 1.0, 0.0), n0, ca0, 1.525, 111.2, 180.0)
+    out: list[tuple[str, float, float, float]] = []
+    prev_n = prev_ca = prev_c = n0
+    for i in range(n_res):
+        if i == 0:
+            rn, rca, rc = n0, ca0, c0
+            h1 = _nerf_pos(rc, rca, rn, 1.010, 110.0, -60.0)
+            h2 = _nerf_pos(rc, rca, rn, 1.010, 110.0, 60.0)
+            out.extend([("N", *rn), ("H", *h1), ("H", *h2)])
+        else:
+            rn = _nerf_pos(prev_n, prev_ca, prev_c, 1.329, 116.2, psi)
+            rca = _nerf_pos(prev_ca, prev_c, rn, 1.458, 121.7, 180.0)
+            rc = _nerf_pos(prev_c, rn, rca, 1.525, 111.2, phi)
+            hn = _nerf_pos(prev_ca, prev_c, rn, 1.010, 119.5, 0.0)
+            out.extend([("N", *rn), ("H", *hn)])
+        ha = _nerf_pos(rn, rc, rca, 1.090, 109.5, 121.0)
+        cb = _nerf_pos(rn, rc, rca, 1.521, 110.5, -122.0)
+        hb1 = _nerf_pos(rn, rca, cb, 1.090, 109.5, 60.0)
+        hb2 = _nerf_pos(rn, rca, cb, 1.090, 109.5, 180.0)
+        hb3 = _nerf_pos(rn, rca, cb, 1.090, 109.5, -60.0)
+        out.extend(
+            [
+                ("C", *rca),
+                ("H", *ha),
+                ("C", *cb),
+                ("H", *hb1),
+                ("H", *hb2),
+                ("H", *hb3),
+            ]
+        )
+        ro = _nerf_pos(rn, rca, rc, 1.231, 120.5, psi + 180.0)
+        out.extend([("C", *rc), ("O", *ro)])
+        if i == n_res - 1:
+            roh = _nerf_pos(rn, rca, rc, 1.340, 115.0, psi)
+            rho = _nerf_pos(ro, rc, roh, 0.970, 108.0, 0.0)
+            out.extend([("O", *roh), ("H", *rho)])
+        prev_n, prev_ca, prev_c = rn, rca, rc
+    return _fmt_xyz(out)
+
+
+def _build_alkane(n_c: int) -> str:
+    """Deterministic all-trans linear n-alkane C_n H_{2n+2}."""
+    rcc, rch = 1.530, 1.090
+    th = math.radians(56.0)
+    phi = math.radians(54.75)
+    dx, dz = rcc * math.sin(th), rcc * math.cos(th)
+    hy = rch * math.sin(phi)
+    out: list[tuple[str, float, float, float]] = []
+    for i in range(n_c):
+        x = i * dx
+        s = 1.0 if i % 2 == 0 else -1.0
+        z = 0.5 * dz * s
+        out.append(("C", x, 0.0, z))
+        hz = z + s * rch * math.cos(phi)
+        out.append(("H", x, hy, hz))
+        out.append(("H", x, -hy, hz))
+        if i == 0:
+            out.append(("H", x - rch * math.sin(th), 0.0, z - s * rch * math.cos(th)))
+        if i == n_c - 1:
+            out.append(("H", x + rch * math.sin(th), 0.0, z - s * rch * math.cos(th)))
+    return _fmt_xyz(out)
 
 
 MOLECULES: tuple[MoleculeSpec, ...] = (
@@ -2017,5 +2351,151 @@ C    1.0900   1.0900   1.0900
             ],
             "mass_amu": [28.0855, 12.011],
         },
+    ),
+    MoleculeSpec(
+        name="c70_fullerene",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_c70(),
+        tags=frozenset(
+            ("closed_shell", "cage", "fullerene", "pah", "intermediate_scale")
+        ),
+        description="D5h C70 fullerene cage (70 atoms)",
+    ),
+    MoleculeSpec(
+        name="pd_pph3_2_cl2",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_pd_pph3_2_cl2(),
+        tags=frozenset(
+            (
+                "closed_shell",
+                "organometallic",
+                "tm",
+                "ecp",
+                "coordination",
+                "intermediate_scale",
+            )
+        ),
+        description="Trans-Pd(PPh3)2Cl2 4d organometallic catalyst (71 atoms)",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="squalene",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_squalene(),
+        tags=frozenset(
+            ("closed_shell", "organic", "aliphatic", "alkene", "intermediate_scale")
+        ),
+        description="All-trans squalene triterpene natural product (80 atoms)",
+    ),
+    MoleculeSpec(
+        name="heme_im",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_heme_im(),
+        tags=frozenset(
+            ("closed_shell", "macrocycle", "tm", "coordination", "intermediate_scale")
+        ),
+        description="Fe(II)-etioporphyrin with axial imidazole active site (82 atoms)",
+    ),
+    MoleculeSpec(
+        name="water_36",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_water_cluster(36),
+        tags=frozenset(
+            ("closed_shell", "hbond", "cluster", "polar", "intermediate_scale")
+        ),
+        description="3D H-bonded 36-water droplet (108 atoms)",
+    ),
+    MoleculeSpec(
+        name="polyala_15",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_polyala(15),
+        tags=frozenset(
+            ("closed_shell", "organic", "amino_acid", "hbond", "intermediate_scale")
+        ),
+        description="Right-handed polyalanine-15 alpha-helix (153 atoms)",
+    ),
+    MoleculeSpec(
+        name="water_64",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_water_cluster(64),
+        tags=frozenset(
+            ("closed_shell", "hbond", "cluster", "polar", "intermediate_scale")
+        ),
+        description="3D H-bonded 64-water droplet (192 atoms)",
+    ),
+    MoleculeSpec(
+        name="polyala_25",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_polyala(25),
+        tags=frozenset(
+            ("closed_shell", "organic", "amino_acid", "hbond", "intermediate_scale")
+        ),
+        description="Right-handed polyalanine-25 alpha-helix (253 atoms)",
+    ),
+    MoleculeSpec(
+        name="water_100",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_water_cluster(100),
+        tags=frozenset(
+            ("closed_shell", "hbond", "cluster", "polar", "intermediate_scale")
+        ),
+        description="3D H-bonded 100-water solvent cluster (300 atoms)",
+    ),
+    MoleculeSpec(
+        name="alkane_c110",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_alkane(110),
+        tags=frozenset(
+            ("closed_shell", "alkane", "aliphatic", "organic", "intermediate_scale")
+        ),
+        description="Linear n-alkane C110H222 aliphatic chain (332 atoms)",
+    ),
+    MoleculeSpec(
+        name="polyala_50",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_polyala(50),
+        tags=frozenset(
+            ("closed_shell", "organic", "amino_acid", "hbond", "frontier_scale")
+        ),
+        description="Right-handed polyalanine-50 alpha-helix (503 atoms)",
+    ),
+    MoleculeSpec(
+        name="water_170",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_water_cluster(170),
+        tags=frozenset(("closed_shell", "hbond", "cluster", "polar", "frontier_scale")),
+        description="3D 170-water frontier solvent cluster (510 atoms)",
+        extra={"qm_natm": 24},
+    ),
+    MoleculeSpec(
+        name="water_334",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_water_cluster(334),
+        tags=frozenset(("closed_shell", "hbond", "cluster", "polar", "frontier_scale")),
+        description="3D 334-water thousand-atom solvent cluster (1002 atoms)",
+        extra={"qm_natm": 27},
+    ),
+    MoleculeSpec(
+        name="alkane_c340",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_alkane(340),
+        tags=frozenset(
+            ("closed_shell", "alkane", "aliphatic", "organic", "frontier_scale")
+        ),
+        description="Linear n-alkane C340H682 thousand-atom chain (1022 atoms)",
     ),
 )
