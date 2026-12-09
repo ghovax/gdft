@@ -1238,11 +1238,9 @@ void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out,
     pack_3c(fn, opt, wsize, out, offs, sh0, sh1, npairs, aux_sh, stride, qpair, qaux, tol, atm, natm, bas, nbas, env, nthreads);
 }
 
-/* Streaming Direct-RI-J descriptor with unified solid-harmonic MARIJ far-field, compact sparse
- * near-field cache, and Schwarz/QQR density-screened streaming. All auxiliary shells participate in
- * MARIJ far-field contraction; highest-cost auxiliary shells cache only their near-field blocks
- * directly with L1-hoisted far-field masks and with L1-hoisted far-field masks and
- * density/coefficient-ordered early exit. */
+/* Streaming Direct-RI-J descriptor with unified hierarchical solid-harmonic CFMM/MARIJ far-field,
+ * direct Obara-Saika / Head-Gordon-Pople 3c2e near-field kernels, and Schwarz/QQR density-screened
+ * streaming. */
 
 void *gdft_big_alloc(size_t bytes);
 void gdft_big_free(void *mem);
@@ -1250,7 +1248,8 @@ void gdft_big_free(void *mem);
 enum {
     _MARIJ_LP = 8,
     _MARIJ_LAUX_MAX = 4,
-    _MARIJ_LMAX = _MARIJ_LP + _MARIJ_LAUX_MAX,
+    _MARIJ_LLOC = _MARIJ_LP,
+    _MARIJ_LMAX = _MARIJ_LP + _MARIJ_LLOC,
     _MARIJ_NCOMP = (_MARIJ_LP + 1) * (_MARIJ_LP + 1),
     _MARIJ_MAX_ACOMP = (_MARIJ_LAUX_MAX + 1) * (_MARIJ_LAUX_MAX + 1),
     _MARIJ_NBINS = 8,
@@ -1285,6 +1284,21 @@ typedef struct {
 } marij_cell_key_t;
 
 typedef struct {
+    double cx, cy, cz, rad, max_rp, max_sh, max_iz, max_ia, max_ce;
+    int32_t parent, child[8], nchild, leaf0, leaf1, max_la;
+    uint8_t bin_mask;
+} marij_node_t;
+
+typedef struct {
+    int32_t p_node, a_node;
+} marij_tpair_t;
+
+typedef struct {
+    int32_t cell, atm;
+    uint64_t mask;
+} marij_lpair_t;
+
+typedef struct {
     double qk, mp_q, x, y, z, ext;
     int32_t sh, k0, nk, c_row, l, atm, bin;
     int64_t mp_off;
@@ -1315,8 +1329,17 @@ typedef struct {
     double *marij_amoms;     /* (marij_na_mp, marij_nacomp) */
     int64_t *marij_cp_bnds;  /* (marij_ncells + 1) CSR offsets of MARIJ pairs per cell */
     int32_t *marij_cp_idx;   /* MARIJ pair indices grouped by cell */
-    int os_ready;
+    int64_t marij_p_nnodes, marij_a_nnodes, marij_n_tm2l, marij_n_lm2l;
+    marij_node_t *marij_p_nodes, *marij_a_nodes;
+    int32_t *marij_p_ord, *marij_a_ord;
+    uint8_t *marij_p_bmask, *marij_a_bmask;
+    int64_t *marij_tm2l_a_bnds, *marij_tm2l_p_bnds;
+    int32_t *marij_tm2l_p_for_a, *marij_tm2l_a_for_p;
+    int64_t *marij_lm2l_a_bnds, *marij_lm2l_p_bnds;
+    marij_lpair_t *marij_lm2l_by_a, *marij_lm2l_by_p;
+    int os_ready, os_is_sph;
     double *boys_tbl;        /* ((_OS_BOYS_N + 1) * _OS_BOYS_STRIDE) precomputed Boys table */
+    double *rys_tbl;         /* precomputed Chebyshev Rys roots/weights for Nr = 2..5 */
     int32_t *os_p_bnds;      /* (nact + 1) primitive-pair CSR for (s/p, s/p) pairs */
     uint8_t *os_p_type;      /* (nact) (li << 1) | lj, or 255 if ineligible */
     double *os_pp;           /* (npp * 12) precomputed primitive pairs */
@@ -1340,11 +1363,23 @@ typedef struct {
 
 enum {
     _OS_BOYS_N = 1024,
-    _OS_BOYS_STRIDE = 10
+    _OS_BOYS_STRIDE = 14
 };
 static const double _OS_BOYS_TMAX = 36.0;
 static const double _OS_BOYS_DT = 36.0 / 1024.0;
 static const double _OS_BOYS_INV_DT = 1024.0 / 36.0;
+
+static const int _OS_OFF[6] = { 0, 1, 4, 10, 20, 35 };
+static const uint8_t _OS_PT_LA[9] = { 0, 0, 1, 1, 0, 2, 1, 2, 2 };
+static const uint8_t _OS_PT_LB[9] = { 0, 1, 0, 1, 2, 0, 2, 1, 2 };
+static const uint8_t _OS_AX[35] = { 0, 0, 1, 2, 0, 0, 0, 1, 1, 2, 0, 0, 0, 0, 0, 0, 1, 1, 1, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2 };
+static const uint8_t _OS_D1[35] = { 0, 0, 0, 0, 1, 2, 3, 2, 3, 3, 4, 5, 6, 7, 8, 9, 7, 8, 9, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 16, 17, 18, 19, 19 };
+static const uint8_t _OS_D2[35] = { 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 3, 0, 0, 0, 2, 3, 0, 3, 4, 5, 6, 7, 8, 9, 0, 0, 0, 0, 7, 8, 9, 0, 9 };
+static const uint8_t _OS_C2[35] = { 0, 0, 0, 0, 1, 0, 0, 1, 0, 1, 2, 1, 1, 0, 0, 0, 2, 1, 0, 2, 3, 2, 2, 1, 1, 1, 0, 0, 0, 0, 3, 2, 1, 0, 3 };
+static const uint8_t _OS_UP[20][3] = { {1,2,3}, {4,5,6}, {5,7,8}, {6,8,9}, {10,11,12}, {11,13,14}, {12,14,15}, {13,16,17}, {14,17,18}, {15,18,19}, {20,21,22}, {21,23,24}, {22,24,25}, {23,26,27}, {24,27,28}, {25,28,29}, {26,30,31}, {27,31,32}, {28,32,33}, {29,33,34} };
+static const uint8_t _OS_DN[35][3] = { {0,0,0}, {0,0,0}, {0,0,0}, {0,0,0}, {1,0,0}, {2,1,0}, {3,0,1}, {0,2,0}, {0,3,2}, {0,0,3}, {4,0,0}, {5,4,0}, {6,0,4}, {7,5,0}, {8,6,5}, {9,0,6}, {0,7,0}, {0,8,7}, {0,9,8}, {0,0,9}, {10,0,0}, {11,10,0}, {12,0,10}, {13,11,0}, {14,12,11}, {15,0,12}, {16,13,0}, {17,14,13}, {18,15,14}, {19,0,15}, {0,16,0}, {0,17,16}, {0,18,17}, {0,19,18}, {0,0,19} };
+static const uint8_t _OS_POW[35][3] = { {0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}, {2,0,0}, {1,1,0}, {1,0,1}, {0,2,0}, {0,1,1}, {0,0,2}, {3,0,0}, {2,1,0}, {2,0,1}, {1,2,0}, {1,1,1}, {1,0,2}, {0,3,0}, {0,2,1}, {0,1,2}, {0,0,3}, {4,0,0}, {3,1,0}, {3,0,1}, {2,2,0}, {2,1,1}, {2,0,2}, {1,3,0}, {1,2,1}, {1,1,2}, {1,0,3}, {0,4,0}, {0,3,1}, {0,2,2}, {0,1,3}, {0,0,4} };
+static const uint8_t _OS_CM_OFF[20] = { 0, 5, 9, 13, 17, 20, 23, 26, 29, 32, 35, 37, 39, 41, 43, 45, 47, 49, 51, 53 };
 
 static void os_boys_init_tbl(double *tbl) {
     for (int i = 0; i <= _OS_BOYS_N; i++) {
@@ -1354,11 +1389,10 @@ static void os_boys_init_tbl(double *tbl) {
             for (int m = 0; m < _OS_BOYS_STRIDE; m++)
                 row[m] = 1.0 / (double)(2 * m + 1) - t / (double)(2 * m + 3) + 0.5 * t * t / (double)(2 * m + 5);
         } else {
-            /* Compute F_m(t) via downward recurrence from m = 24 for full 16-digit stability. */
             const double et = exp(-t);
             const double st = sqrt(t);
             const double f0 = 0.5 * sqrt(_MARIJ_PI) * erf(st) / st;
-            if (t >= 2.0) {
+            if (t >= 15.0) {
                 row[0] = f0;
                 const double inv_2t = 0.5 / t;
                 for (int m = 1; m < _OS_BOYS_STRIDE; m++)
@@ -1366,11 +1400,12 @@ static void os_boys_init_tbl(double *tbl) {
             } else {
                 double f = 0.0;
                 const double two_t = 2.0 * t;
-                for (int m = 24; m >= 0; m--) {
+                for (int m = 48; m >= 0; m--) {
                     f = (two_t * f + et) / (double)(2 * m + 1);
                     if (m < _OS_BOYS_STRIDE)
                         row[m] = f;
                 }
+                row[0] = f0;
             }
         }
     }
@@ -1389,21 +1424,11 @@ static inline void os_boys_eval(const double *restrict tbl, int mmax, double t, 
             f[m] = row[m] - h * row[m + 1] + h2 * row[m + 2] + h3 * row[m + 3] + h4 * row[m + 4] + h5 * row[m + 5];
     } else {
         const double inv_t = 1.0 / t;
-        const double f0 = 0.5 * sqrt(_MARIJ_PI * inv_t);
-        f[0] = f0;
-        if (mmax >= 1) {
-            const double f1 = 0.5 * inv_t * f0;
-            f[1] = f1;
-            if (mmax >= 2) {
-                const double f2 = 1.5 * inv_t * f1;
-                f[2] = f2;
-                if (mmax >= 3) {
-                    const double f3 = 2.5 * inv_t * f2;
-                    f[3] = f3;
-                    if (mmax >= 4)
-                        f[4] = 3.5 * inv_t * f3;
-                }
-            }
+        double fm = 0.5 * sqrt(_MARIJ_PI * inv_t);
+        f[0] = fm;
+        for (int m = 1; m <= mmax; m++) {
+            fm *= ((double)(2 * m - 1) * 0.5) * inv_t;
+            f[m] = fm;
         }
     }
 }
@@ -1411,6 +1436,7 @@ static inline void os_boys_eval(const double *restrict tbl, int mmax, double t, 
 static inline void stream_os_3c_d(const gdft_df_stream *s, int32_t p0, int32_t p1, int32_t a0, int32_t a1,
     uint8_t pt, double kx, double ky, double kz, double *restrict blk) {
     const double *restrict tbl = s->boys_tbl;
+    const double fac_d_sph = sqrt(15.0 / (4.0 * _MARIJ_PI));
     { /* (s/p, s/p | d_sph) */
         const double is3 = 0.57735026918962576451;
         const double h_is3 = 0.5 * is3;
@@ -1422,7 +1448,7 @@ static inline void stream_os_3c_d(const gdft_df_stream *s, int32_t p0, int32_t p
                 const double r2 = pcx * pcx + pcy * pcy + pcz * pcz;
                 for (int32_t a = a0; a < a1; a++) {
                     const double *restrict ap = s->os_ap + (int64_t)a * 3;
-                    const double al = ap[0], fac_a = ap[2];
+                    const double al = ap[0], fac_a = ap[2] * fac_d_sph;
                     const double iza = 1.0 / (z + al);
                     const double z_iza = z * iza;
                     double f[3];
@@ -1449,7 +1475,7 @@ static inline void stream_os_3c_d(const gdft_df_stream *s, int32_t p0, int32_t p
                 const double r2 = pcx * pcx + pcy * pcy + pcz * pcz;
                 for (int32_t a = a0; a < a1; a++) {
                     const double *restrict ap = s->os_ap + (int64_t)a * 3;
-                    const double al = ap[0], fac_a = ap[2];
+                    const double al = ap[0], fac_a = ap[2] * fac_d_sph;
                     const double iza = 1.0 / (z + al);
                     const double z_iza = z * iza, al_iza = -al * iza;
                     double f[4];
@@ -1497,7 +1523,7 @@ static inline void stream_os_3c_d(const gdft_df_stream *s, int32_t p0, int32_t p
             const double r2 = pcx * pcx + pcy * pcy + pcz * pcz;
             for (int32_t a = a0; a < a1; a++) {
                 const double *restrict ap = s->os_ap + (int64_t)a * 3;
-                const double al = ap[0], fac_a = ap[2];
+                const double al = ap[0], fac_a = ap[2] * fac_d_sph;
                 const double iza = 1.0 / (z + al);
                 const double z_iza = z * iza, al_iza = -al * iza;
                 double f[5];
@@ -1547,10 +1573,486 @@ static inline void stream_os_3c_d(const gdft_df_stream *s, int32_t p0, int32_t p
     }
 }
 
+static inline void os_c2s_2_1d(const double *restrict c, double *restrict s) {
+    s[0] = 1.09254843059207918e+00 * c[1];
+    s[1] = 1.09254843059207918e+00 * c[4];
+    s[2] = -3.15391565252519990e-01 * (c[0] + c[3]) + 6.30783130505039979e-01 * c[5];
+    s[3] = 1.09254843059207918e+00 * c[2];
+    s[4] = 5.46274215296039589e-01 * (c[0] - c[3]);
+}
+
+static inline void os_c2s_k_blk(const double *restrict cur, int lc, int nij, double *restrict blk) {
+    if (lc == 2) {
+        const double *restrict c0 = cur + 0 * nij, *restrict c1 = cur + 1 * nij, *restrict c2 = cur + 2 * nij;
+        const double *restrict c3 = cur + 3 * nij, *restrict c4 = cur + 4 * nij, *restrict c5 = cur + 5 * nij;
+        double *restrict s0 = blk + 0 * nij, *restrict s1 = blk + 1 * nij, *restrict s2 = blk + 2 * nij;
+        double *restrict s3 = blk + 3 * nij, *restrict s4 = blk + 4 * nij;
+        for (int t = 0; t < nij; t++) {
+            s0[t] = 1.09254843059207918e+00 * c1[t];
+            s1[t] = 1.09254843059207918e+00 * c4[t];
+            s2[t] = -3.15391565252519990e-01 * (c0[t] + c3[t]) + 6.30783130505039979e-01 * c5[t];
+            s3[t] = 1.09254843059207918e+00 * c2[t];
+            s4[t] = 5.46274215296039589e-01 * (c0[t] - c3[t]);
+        }
+    } else if (lc == 3) {
+        const double *restrict c0 = cur + 0 * nij, *restrict c1 = cur + 1 * nij, *restrict c2 = cur + 2 * nij;
+        const double *restrict c3 = cur + 3 * nij, *restrict c4 = cur + 4 * nij, *restrict c5 = cur + 5 * nij;
+        const double *restrict c6 = cur + 6 * nij, *restrict c7 = cur + 7 * nij, *restrict c8 = cur + 8 * nij;
+        const double *restrict c9 = cur + 9 * nij;
+        double *restrict s0 = blk + 0 * nij, *restrict s1 = blk + 1 * nij, *restrict s2 = blk + 2 * nij;
+        double *restrict s3 = blk + 3 * nij, *restrict s4 = blk + 4 * nij, *restrict s5 = blk + 5 * nij;
+        double *restrict s6 = blk + 6 * nij;
+        for (int t = 0; t < nij; t++) {
+            s0[t] = 1.77013076977993045e+00 * c1[t] - 5.90043589926643519e-01 * c6[t];
+            s1[t] = 2.89061144264055425e+00 * c4[t];
+            s2[t] = -4.57045799464465718e-01 * (c1[t] + c6[t]) + 1.82818319785786287e+00 * c8[t];
+            s3[t] = -1.11952899777034620e+00 * (c2[t] + c7[t]) + 7.46352665180230801e-01 * c9[t];
+            s4[t] = -4.57045799464465718e-01 * (c0[t] + c3[t]) + 1.82818319785786287e+00 * c5[t];
+            s5[t] = 1.44530572132027713e+00 * (c2[t] - c7[t]);
+            s6[t] = 5.90043589926643519e-01 * c0[t] - 1.77013076977993045e+00 * c3[t];
+        }
+    } else {
+        const double *restrict tk = &_C2S_4[0][0];
+        for (int sk = 0; sk < 9; sk++) {
+            double *restrict dk = blk + sk * nij;
+            memset(dk, 0, (size_t)nij * sizeof(double));
+            for (int ck = 0; ck < 15; ck++) {
+                const double w = tk[ck * 9 + sk];
+                if (w == 0.0)
+                    continue;
+                const double *restrict sc = cur + ck * nij;
+                for (int t = 0; t < nij; t++)
+                    dk[t] += w * sc[t];
+            }
+        }
+    }
+}
+
+static void stream_os_hrr_c2s(const double *restrict ec, int la, int lb, int lc, int swapped,
+    int is_sph, const double ab[3], double *restrict blk) {
+    const int lhi = swapped ? lb : la, llo = swapped ? la : lb;
+    const int e_start = _OS_OFF[lhi], n_e = _OS_OFF[la + lb + 1] - e_start;
+    const int na_c = _MARIJ_CART_N[lhi], nb_c = _MARIJ_CART_N[llo], nc_c = _MARIJ_CART_N[lc];
+    const int ni_c = _MARIJ_CART_N[la], nj_c = _MARIJ_CART_N[lb];
+    const int ni_s = (is_sph && la >= 2) ? (2 * la + 1) : ni_c;
+    const int nj_s = (is_sph && lb >= 2) ? (2 * lb + 1) : nj_c;
+    double ab_c[15 * 6 * 6];
+    if (llo == 0) {
+        memcpy(ab_c, ec, (size_t)(nc_c * na_c) * sizeof(double));
+    } else if (llo == 1) {
+        for (int c = 0; c < nc_c; c++) {
+            const double *restrict ecc = ec + c * n_e;
+            double *restrict dst = ab_c + c * na_c * 3;
+            for (int a = 0; a < na_c; a++) {
+                const int e = e_start + a;
+                const double base = ecc[a];
+                dst[a * 3 + 0] = ecc[_OS_UP[e][0] - e_start] + ab[0] * base;
+                dst[a * 3 + 1] = ecc[_OS_UP[e][1] - e_start] + ab[1] * base;
+                dst[a * 3 + 2] = ecc[_OS_UP[e][2] - e_start] + ab[2] * base;
+            }
+        }
+    } else {
+        double ep[16 * 3];
+        const int n_ep = _OS_OFF[lhi + 2] - e_start;
+        for (int c = 0; c < nc_c; c++) {
+            const double *restrict ecc = ec + c * n_e;
+            for (int er = 0; er < n_ep; er++) {
+                const int e = e_start + er;
+                const double base = ecc[er];
+                ep[er * 3 + 0] = ecc[_OS_UP[e][0] - e_start] + ab[0] * base;
+                ep[er * 3 + 1] = ecc[_OS_UP[e][1] - e_start] + ab[1] * base;
+                ep[er * 3 + 2] = ecc[_OS_UP[e][2] - e_start] + ab[2] * base;
+            }
+            double *restrict dst = ab_c + c * na_c * 6;
+            for (int a = 0; a < na_c; a++) {
+                const int e = e_start + a;
+                for (int b = 0; b < 6; b++) {
+                    const int ax = _OS_AX[4 + b], b1 = _OS_D1[4 + b] - 1;
+                    dst[a * 6 + b] = ep[(_OS_UP[e][ax] - e_start) * 3 + b1] + ab[ax] * ep[a * 3 + b1];
+                }
+            }
+        }
+    }
+    double ij_c[15 * 6 * 6];
+    const double *src = ab_c;
+    if (swapped && na_c > 1 && nb_c > 1) {
+        for (int c = 0; c < nc_c; c++) {
+            const double *restrict sc = ab_c + c * na_c * nb_c;
+            double *restrict dc = ij_c + c * ni_c * nj_c;
+            for (int b = 0; b < nb_c; b++)
+                for (int a = 0; a < na_c; a++)
+                    dc[b * na_c + a] = sc[a * nb_c + b];
+        }
+        src = ij_c;
+    }
+    if (!is_sph || (la < 2 && lb < 2 && lc < 2)) {
+        memcpy(blk, src, (size_t)(nc_c * ni_c * nj_c) * sizeof(double));
+        return;
+    }
+    double tmp1[15 * 6 * 6], tmp2[15 * 6 * 6];
+    const double *cur = src;
+    if (lb == 2) {
+        const int rows = nc_c * ni_c;
+        for (int r = 0; r < rows; r++)
+            os_c2s_2_1d(cur + r * 6, tmp1 + r * 5);
+        cur = tmp1;
+    }
+    if (la == 2) {
+        double *dst = (cur == tmp1) ? tmp2 : tmp1;
+        for (int c = 0; c < nc_c; c++) {
+            const double *restrict sc = cur + c * 6 * nj_s;
+            double *restrict dc = dst + c * 5 * nj_s;
+            for (int sj = 0; sj < nj_s; sj++) {
+                const double c0 = sc[0 * nj_s + sj], c1 = sc[1 * nj_s + sj], c2 = sc[2 * nj_s + sj];
+                const double c3 = sc[3 * nj_s + sj], c4 = sc[4 * nj_s + sj], c5 = sc[5 * nj_s + sj];
+                dc[0 * nj_s + sj] = 1.09254843059207918e+00 * c1;
+                dc[1 * nj_s + sj] = 1.09254843059207918e+00 * c4;
+                dc[2 * nj_s + sj] = -3.15391565252519990e-01 * (c0 + c3) + 6.30783130505039979e-01 * c5;
+                dc[3 * nj_s + sj] = 1.09254843059207918e+00 * c2;
+                dc[4 * nj_s + sj] = 5.46274215296039589e-01 * (c0 - c3);
+            }
+        }
+        cur = dst;
+    }
+    const int nij_s = ni_s * nj_s;
+    if (lc >= 2)
+        os_c2s_k_blk(cur, lc, nij_s, blk);
+    else
+        memcpy(blk, cur, (size_t)(nc_c * nij_s) * sizeof(double));
+}
+
+enum {
+    _OS_RYS_NSEG = 36,
+    _OS_RYS_DEG = 8,
+    _OS_RYS_NN = _OS_RYS_DEG + 1,
+    _OS_RYS_TOT_R = 14 /* 2 + 3 + 4 + 5 roots */
+};
+static const int _OS_RYS_OFF[6] = { 0, 0, 0, 2, 5, 9 };
+static const double _OS_GH_X2[14] = {
+    0.275255128608411, 2.7247448713915885,
+    0.19016350919348812, 1.7844927485432518, 5.525343742263261,
+    0.14530352150331713, 1.3390972881263614, 3.9269635013582875, 8.588635689012035,
+    0.11758132021177813, 1.074562012436904, 3.0859374437175497, 6.41472973366203, 11.807189489971735
+};
+static const double _OS_GH_W[14] = {
+    0.8049140900055127, 0.08131283544724524,
+    0.7246295952243924, 0.15706732032285647, 0.00453000990550884,
+    0.6611470125582414, 0.20780232581489183, 0.01707798300741347, 0.00019960407221137,
+    0.6108626337353258, 0.2401386110823147, 0.03387439445548111, 0.00134364574678123, 7.64043285523e-06
+};
+
+static void os_boys_exact(int mmax, double t, double *f) {
+    if (t < 1e-8) {
+        for (int m = 0; m <= mmax; m++)
+            f[m] = 1.0 / (double)(2 * m + 1) - t / (double)(2 * m + 3) + 0.5 * t * t / (double)(2 * m + 5);
+        return;
+    }
+    const double et = exp(-t), st = sqrt(t);
+    const double f0 = 0.5 * sqrt(_MARIJ_PI) * erf(st) / st;
+    if (t >= 15.0) {
+        f[0] = f0;
+        const double inv_2t = 0.5 / t;
+        for (int m = 1; m <= mmax; m++)
+            f[m] = ((double)(2 * m - 1) * f[m - 1] - et) * inv_2t;
+    } else {
+        double val = 0.0;
+        const double two_t = 2.0 * t;
+        for (int m = 56; m >= 0; m--) {
+            val = (two_t * val + et) / (double)(2 * m + 1);
+            if (m <= mmax)
+                f[m] = val;
+        }
+        f[0] = f0;
+    }
+}
+
+static void os_rys_gw(int nr, double t, double *xr, double *wr) {
+    double m[10], sig[6][10], a[5], b[5], mat[5][5], vec[5][5];
+    os_boys_exact(2 * nr - 1, t, m);
+    memset(sig, 0, sizeof(sig));
+    for (int l = 0; l < 2 * nr; l++)
+        sig[1][l] = m[l];
+    a[0] = m[1] / m[0];
+    b[0] = 0.0;
+    for (int k = 1; k < nr; k++) {
+        for (int l = k; l < 2 * nr - k; l++)
+            sig[k + 1][l] = sig[k][l + 1] - a[k - 1] * sig[k][l] - b[k - 1] * sig[k - 1][l];
+        a[k] = sig[k + 1][k + 1] / sig[k + 1][k] - sig[k][k] / sig[k][k - 1];
+        b[k] = sig[k + 1][k] / sig[k][k - 1];
+    }
+    memset(mat, 0, sizeof(mat));
+    memset(vec, 0, sizeof(vec));
+    for (int i = 0; i < nr; i++) {
+        mat[i][i] = a[i];
+        vec[i][i] = 1.0;
+        if (i > 0) {
+            const double sb = b[i] > 0.0 ? sqrt(b[i]) : 0.0;
+            mat[i][i - 1] = sb;
+            mat[i - 1][i] = sb;
+        }
+    }
+    for (int sw = 0; sw < 40; sw++) {
+        double off = 0.0;
+        for (int p = 0; p < nr; p++) {
+            for (int q = p + 1; q < nr; q++) {
+                const double apq = mat[p][q];
+                off += fabs(apq);
+                if (fabs(apq) < 1e-16)
+                    continue;
+                const double tau = (mat[q][q] - mat[p][p]) / (2.0 * apq);
+                const double tv = (tau >= 0.0) ? (1.0 / (tau + sqrt(1.0 + tau * tau)))
+                                               : (-1.0 / (-tau + sqrt(1.0 + tau * tau)));
+                const double cs = 1.0 / sqrt(1.0 + tv * tv), sn = tv * cs;
+                const double app = mat[p][p], aqq = mat[q][q];
+                mat[p][p] = cs * cs * app - 2.0 * sn * cs * apq + sn * sn * aqq;
+                mat[q][q] = sn * sn * app + 2.0 * sn * cs * apq + cs * cs * aqq;
+                mat[p][q] = 0.0;
+                mat[q][p] = 0.0;
+                for (int k = 0; k < nr; k++) {
+                    if (k != p && k != q) {
+                        const double akp = mat[k][p], akq = mat[k][q];
+                        mat[k][p] = mat[p][k] = cs * akp - sn * akq;
+                        mat[k][q] = mat[q][k] = sn * akp + cs * akq;
+                    }
+                    const double vkp = vec[k][p], vkq = vec[k][q];
+                    vec[k][p] = cs * vkp - sn * vkq;
+                    vec[k][q] = sn * vkp + cs * vkq;
+                }
+            }
+        }
+        if (off < 1e-15)
+            break;
+    }
+    for (int i = 0; i < nr; i++) {
+        xr[i] = mat[i][i];
+        wr[i] = m[0] * vec[0][i] * vec[0][i];
+    }
+    for (int i = 0; i < nr; i++) {
+        for (int j = i + 1; j < nr; j++) {
+            if (xr[j] < xr[i]) {
+                const double tx = xr[i], tw = wr[i];
+                xr[i] = xr[j]; wr[i] = wr[j];
+                xr[j] = tx; wr[j] = tw;
+            }
+        }
+    }
+}
+
+static void os_rys_init_tbl(double *tbl) {
+    /* Layout: tbl[seg * _OS_RYS_TOT_R * 2 * _OS_RYS_NN + (off + r) * 2 * _OS_RYS_NN + (0:x,1:w) * _OS_RYS_NN + j] */
+    double nodes[_OS_RYS_NN], cmat[_OS_RYS_NN][_OS_RYS_NN];
+    for (int k = 0; k < _OS_RYS_NN; k++) {
+        const double ang = (double)(2 * k + 1) * _MARIJ_PI / (double)(2 * _OS_RYS_NN);
+        nodes[k] = cos(ang);
+        for (int j = 0; j < _OS_RYS_NN; j++)
+            cmat[j][k] = ((j == 0) ? 1.0 : 2.0) / (double)_OS_RYS_NN * cos((double)j * ang);
+    }
+    for (int seg = 0; seg < _OS_RYS_NSEG; seg++) {
+        const double t0 = (double)seg;
+        double *base = tbl + (size_t)seg * (_OS_RYS_TOT_R * 2 * _OS_RYS_NN);
+        for (int nr = 2; nr <= 5; nr++) {
+            double xs[_OS_RYS_NN][5], ws[_OS_RYS_NN][5];
+            for (int k = 0; k < _OS_RYS_NN; k++)
+                os_rys_gw(nr, t0 + 0.5 + 0.5 * nodes[k], xs[k], ws[k]);
+            const int roff = _OS_RYS_OFF[nr];
+            for (int r = 0; r < nr; r++) {
+                double *cx = base + (size_t)(roff + r) * (2 * _OS_RYS_NN);
+                double *cw = cx + _OS_RYS_NN;
+                for (int j = 0; j < _OS_RYS_NN; j++) {
+                    double sx = 0.0, sw = 0.0;
+                    for (int k = 0; k < _OS_RYS_NN; k++) {
+                        sx += cmat[j][k] * xs[k][r];
+                        sw += cmat[j][k] * ws[k][r];
+                    }
+                    cx[j] = sx;
+                    cw[j] = sw;
+                }
+            }
+        }
+    }
+}
+
+static inline void os_rys_eval(const double *restrict tbl, int nr, double t, double *restrict xr, double *restrict wr) {
+    const int roff = _OS_RYS_OFF[nr];
+    if (t < 36.0) {
+        const int seg = (int)t;
+        const double u = 2.0 * (t - (double)seg) - 1.0;
+        const double u2 = 2.0 * u;
+        const double *restrict base = tbl + (size_t)seg * (_OS_RYS_TOT_R * 2 * _OS_RYS_NN)
+            + (size_t)roff * (2 * _OS_RYS_NN);
+        for (int r = 0; r < nr; r++) {
+            const double *restrict cx = base + (size_t)r * (2 * _OS_RYS_NN);
+            const double *restrict cw = cx + _OS_RYS_NN;
+            double b1x = 0.0, b2x = 0.0, b1w = 0.0, b2w = 0.0;
+            for (int j = _OS_RYS_DEG; j >= 1; j--) {
+                const double b0x = u2 * b1x - b2x + cx[j];
+                b2x = b1x; b1x = b0x;
+                const double b0w = u2 * b1w - b2w + cw[j];
+                b2w = b1w; b1w = b0w;
+            }
+            xr[r] = u * b1x - b2x + cx[0];
+            wr[r] = u * b1w - b2w + cw[0];
+        }
+    } else {
+        const double inv_t = 1.0 / t, inv_st = sqrt(inv_t);
+        const double *restrict hx2 = _OS_GH_X2 + roff;
+        const double *restrict hw = _OS_GH_W + roff;
+        for (int r = 0; r < nr; r++) {
+            xr[r] = hx2[r] * inv_t;
+            wr[r] = hw[r] * inv_st;
+        }
+    }
+}
+
+static void stream_os_3c_hgp(const gdft_df_stream *s, int32_t p0, int32_t p1, int32_t a0, int32_t a1,
+    uint8_t pt, uint8_t at, double kx, double ky, double kz, double *restrict blk) {
+    const int la = _OS_PT_LA[pt], lb = _OS_PT_LB[pt], lc = (int)at;
+    const int swapped = (la < lb);
+    const int lhi = swapped ? lb : la, le = la + lb;
+    const int nr = (le + lc) / 2 + 1;
+    const int e_start = _OS_OFF[lhi], e_end = _OS_OFF[le + 1], n_e = e_end - e_start;
+    const int c_start = _OS_OFF[lc], nc_c = _MARIJ_CART_N[lc];
+    const int p_off = swapped ? 8 : 5;
+    const double *restrict rtbl = s->rys_tbl;
+    double ec[15 * 31];
+    memset(ec, 0, (size_t)(nc_c * n_e) * sizeof(double));
+    double ix[5][5][8], iy[5][5][8], iz[5][5][8];
+    for (int32_t p = p0; p < p1; p++) {
+        const double *restrict pp = s->os_pp + (int64_t)p * 12;
+        const double z = pp[0], h_iz = 0.5 * pp[1];
+        const double pcx = pp[2] - kx, pcy = pp[3] - ky, pcz = pp[4] - kz;
+        const double pax = pp[p_off], pay = pp[p_off + 1], paz = pp[p_off + 2];
+        const double fab = pp[11];
+        const double r2 = pcx * pcx + pcy * pcy + pcz * pcz;
+        for (int32_t a = a0; a < a1; a++) {
+            const double *restrict ap = s->os_ap + (int64_t)a * 3;
+            const double al = ap[0], h_ial = 0.5 * ap[1], fac_a = ap[2];
+            const double iza = 1.0 / (z + al), h_iza = 0.5 * iza;
+            const double z_iza = z * iza, al_iza = al * iza;
+            double xr[5], wr[5];
+            os_rys_eval(rtbl, nr, z_iza * al * r2, xr, wr);
+            const double pref = fab * fac_a * sqrt(iza);
+            double b00[8], b10[8], b01[8], c0x[8], c0y[8], c0z[8], d0x[8], d0y[8], d0z[8];
+            for (int r = 0; r < nr; r++) {
+                const double u = xr[r], alu = al_iza * u, zu = z_iza * u;
+                b00[r] = h_iza * u;
+                b10[r] = h_iz * (1.0 - alu);
+                b01[r] = h_ial * (1.0 - zu);
+                c0x[r] = pax - alu * pcx;
+                c0y[r] = pay - alu * pcy;
+                c0z[r] = paz - alu * pcz;
+                d0x[r] = zu * pcx;
+                d0y[r] = zu * pcy;
+                d0z[r] = zu * pcz;
+                ix[0][0][r] = 1.0;
+                iy[0][0][r] = 1.0;
+                iz[0][0][r] = pref * wr[r];
+            }
+            if (le >= 1) {
+                for (int r = 0; r < nr; r++) {
+                    ix[0][1][r] = c0x[r];
+                    iy[0][1][r] = c0y[r];
+                    iz[0][1][r] = c0z[r] * iz[0][0][r];
+                }
+                for (int e = 1; e < le; e++) {
+                    const double fe = (double)e;
+                    for (int r = 0; r < nr; r++) {
+                        ix[0][e + 1][r] = c0x[r] * ix[0][e][r] + fe * b10[r] * ix[0][e - 1][r];
+                        iy[0][e + 1][r] = c0y[r] * iy[0][e][r] + fe * b10[r] * iy[0][e - 1][r];
+                        iz[0][e + 1][r] = c0z[r] * iz[0][e][r] + fe * b10[r] * iz[0][e - 1][r];
+                    }
+                }
+            }
+            if (lc >= 1) {
+                for (int r = 0; r < nr; r++) {
+                    ix[1][0][r] = d0x[r];
+                    iy[1][0][r] = d0y[r];
+                    iz[1][0][r] = d0z[r] * iz[0][0][r];
+                }
+                for (int e = 1; e <= le; e++) {
+                    const double fe = (double)e;
+                    for (int r = 0; r < nr; r++) {
+                        ix[1][e][r] = d0x[r] * ix[0][e][r] + fe * b00[r] * ix[0][e - 1][r];
+                        iy[1][e][r] = d0y[r] * iy[0][e][r] + fe * b00[r] * iy[0][e - 1][r];
+                        iz[1][e][r] = d0z[r] * iz[0][e][r] + fe * b00[r] * iz[0][e - 1][r];
+                    }
+                }
+                for (int c = 1; c < lc; c++) {
+                    const double fc = (double)c;
+                    for (int r = 0; r < nr; r++) {
+                        ix[c + 1][0][r] = d0x[r] * ix[c][0][r] + fc * b01[r] * ix[c - 1][0][r];
+                        iy[c + 1][0][r] = d0y[r] * iy[c][0][r] + fc * b01[r] * iy[c - 1][0][r];
+                        iz[c + 1][0][r] = d0z[r] * iz[c][0][r] + fc * b01[r] * iz[c - 1][0][r];
+                    }
+                    for (int e = 1; e <= le; e++) {
+                        const double fe = (double)e;
+                        for (int r = 0; r < nr; r++) {
+                            ix[c + 1][e][r] = d0x[r] * ix[c][e][r] + fc * b01[r] * ix[c - 1][e][r] + fe * b00[r] * ix[c][e - 1][r];
+                            iy[c + 1][e][r] = d0y[r] * iy[c][e][r] + fc * b01[r] * iy[c - 1][e][r] + fe * b00[r] * iy[c][e - 1][r];
+                            iz[c + 1][e][r] = d0z[r] * iz[c][e][r] + fc * b01[r] * iz[c - 1][e][r] + fe * b00[r] * iz[c][e - 1][r];
+                        }
+                    }
+                }
+            }
+            for (int c = 0; c < nc_c; c++) {
+                const int cx = _OS_POW[c_start + c][0], cy = _OS_POW[c_start + c][1], cz = _OS_POW[c_start + c][2];
+                const double (*restrict gxc)[8] = ix[cx];
+                const double (*restrict gyc)[8] = iy[cy];
+                const double (*restrict gzc)[8] = iz[cz];
+                double *restrict dst = ec + c * n_e;
+                if (nr == 2) {
+                    for (int e = 0; e < n_e; e++) {
+                        const int ex = _OS_POW[e_start + e][0], ey = _OS_POW[e_start + e][1], ez = _OS_POW[e_start + e][2];
+                        dst[e] += gxc[ex][0] * gyc[ey][0] * gzc[ez][0]
+                                + gxc[ex][1] * gyc[ey][1] * gzc[ez][1];
+                    }
+                } else if (nr == 3) {
+                    for (int e = 0; e < n_e; e++) {
+                        const int ex = _OS_POW[e_start + e][0], ey = _OS_POW[e_start + e][1], ez = _OS_POW[e_start + e][2];
+                        dst[e] += gxc[ex][0] * gyc[ey][0] * gzc[ez][0]
+                                + gxc[ex][1] * gyc[ey][1] * gzc[ez][1]
+                                + gxc[ex][2] * gyc[ey][2] * gzc[ez][2];
+                    }
+                } else if (nr == 4) {
+                    for (int e = 0; e < n_e; e++) {
+                        const int ex = _OS_POW[e_start + e][0], ey = _OS_POW[e_start + e][1], ez = _OS_POW[e_start + e][2];
+                        dst[e] += (gxc[ex][0] * gyc[ey][0] * gzc[ez][0]
+                                 + gxc[ex][1] * gyc[ey][1] * gzc[ez][1])
+                                + (gxc[ex][2] * gyc[ey][2] * gzc[ez][2]
+                                 + gxc[ex][3] * gyc[ey][3] * gzc[ez][3]);
+                    }
+                } else {
+                    for (int e = 0; e < n_e; e++) {
+                        const int ex = _OS_POW[e_start + e][0], ey = _OS_POW[e_start + e][1], ez = _OS_POW[e_start + e][2];
+                        dst[e] += (gxc[ex][0] * gyc[ey][0] * gzc[ez][0]
+                                 + gxc[ex][1] * gyc[ey][1] * gzc[ez][1])
+                                + (gxc[ex][2] * gyc[ey][2] * gzc[ez][2]
+                                 + gxc[ex][3] * gyc[ey][3] * gzc[ez][3])
+                                + gxc[ex][4] * gyc[ey][4] * gzc[ez][4];
+                    }
+                }
+            }
+        }
+    }
+    double ab[3] = { 0.0, 0.0, 0.0 };
+    if (p0 < p1) {
+        const double *pp0 = s->os_pp + (int64_t)p0 * 12;
+        const double sgn = swapped ? -1.0 : 1.0;
+        ab[0] = sgn * (pp0[8] - pp0[5]);
+        ab[1] = sgn * (pp0[9] - pp0[6]);
+        ab[2] = sgn * (pp0[10] - pp0[7]);
+    }
+    stream_os_hrr_c2s(ec, la, lb, lc, swapped, s->os_is_sph, ab, blk);
+}
+
 static inline void stream_os_3c(const gdft_df_stream *s, int32_t r, int32_t ak, uint8_t pt, uint8_t at,
     double kx, double ky, double kz, double *restrict blk) {
     const int32_t p0 = s->os_p_bnds[r], p1 = s->os_p_bnds[r + 1];
     const int32_t a0 = s->os_a_bnds[ak], a1 = s->os_a_bnds[ak + 1];
+    if (pt > 3 || at > 2 || (at == 2 && !s->os_is_sph)) {
+        stream_os_3c_hgp(s, p0, p1, a0, a1, pt, at, kx, ky, kz, blk);
+        return;
+    }
     if (at == 2) {
         stream_os_3c_d(s, p0, p1, a0, a1, pt, kx, ky, kz, blk);
         return;
@@ -1763,9 +2265,14 @@ static void stream_os_init(gdft_df_stream *s) {
         return;
 
     double *tbl = malloc((size_t)((_OS_BOYS_N + 1) * _OS_BOYS_STRIDE) * sizeof(double));
-    if (!tbl)
+    double *rtbl = malloc((size_t)(_OS_RYS_NSEG * _OS_RYS_TOT_R * 2 * _OS_RYS_NN) * sizeof(double));
+    if (!tbl || !rtbl) {
+        free(tbl);
+        free(rtbl);
         return;
+    }
     os_boys_init_tbl(tbl);
+    os_rys_init_tbl(rtbl);
 
     /* Compute raw unnormalized (s,s|s) on probe triple and compare against INTG(fn3). */
     double ref_val = 0.0;
@@ -1778,6 +2285,7 @@ static void stream_os_init(gdft_df_stream *s) {
         if (!INTG(s->fn3, &ref_val, shs, s->env, (int64_t)s->opt, work) || fabs(ref_val) < 1e-12) {
             gdft_arena_free(mk);
             free(tbl);
+        free(rtbl);
             return;
         }
         gdft_arena_free(mk);
@@ -1816,21 +2324,20 @@ static void stream_os_init(gdft_df_stream *s) {
     }
     const double fac_s_sph = 1.0 / sqrt(4.0 * _MARIJ_PI);
     const double fac_p_sph = sqrt(3.0 / (4.0 * _MARIJ_PI));
-    const double fac_d_sph = sqrt(15.0 / (4.0 * _MARIJ_PI));
     const double sph_ratio = fac_s_sph * fac_s_sph * fac_s_sph;
     const double got_ratio = raw_val != 0.0 ? (ref_val / raw_val) : 0.0;
-    double fac_s = 0.0, fac_p = 0.0, fac_d = 0.0;
+    double fac_s = 0.0, fac_p = 0.0;
     int is_sph_basis = 0;
     if (fabs(got_ratio - sph_ratio) <= 1e-10 * sph_ratio) {
         fac_s = fac_s_sph;
         fac_p = fac_p_sph;
-        fac_d = fac_d_sph;
         is_sph_basis = 1;
     } else if (fabs(got_ratio - 1.0) <= 1e-10) {
         fac_s = 1.0;
         fac_p = 1.0;
     } else {
         free(tbl);
+        free(rtbl);
         return;
     }
 
@@ -1841,6 +2348,7 @@ static void stream_os_init(gdft_df_stream *s) {
     uint8_t *a_type = malloc((size_t)naxsh * sizeof(uint8_t));
     if (!p_bnds || !p_type || !a_bnds || !a_type) {
         free(tbl);
+        free(rtbl);
         free(p_bnds);
         free(p_type);
         free(a_bnds);
@@ -1852,8 +2360,9 @@ static void stream_os_init(gdft_df_stream *s) {
         p_bnds[r] = (int32_t)tot_pp;
         const int *bi = s->bas + (int64_t)s->pairs[r].i * 8;
         const int *bj = s->bas + (int64_t)s->pairs[r].j * 8;
-        if (bi[1] <= 1 && bj[1] <= 1 && bi[3] == 1 && bj[3] == 1) {
-            p_type[r] = (uint8_t)((bi[1] << 1) | bj[1]);
+        if (bi[3] == 1 && bj[3] == 1 && (is_sph_basis ? (bi[1] <= 2 && bj[1] <= 2) : (bi[1] <= 1 && bj[1] <= 1))) {
+            static const uint8_t pt_map[3][3] = { { 0, 1, 4 }, { 2, 3, 6 }, { 5, 7, 8 } };
+            p_type[r] = pt_map[bi[1]][bj[1]];
             const double *ri = s->env + s->atm[bi[0] * 6 + 1], *rj = s->env + s->atm[bj[0] * 6 + 1];
             const double *ei = s->env + bi[5], *ci = s->env + bi[6];
             const double *ej = s->env + bj[5], *cj = s->env + bj[6];
@@ -1879,7 +2388,7 @@ static void stream_os_init(gdft_df_stream *s) {
     for (int64_t ak = 0; ak < naxsh; ak++) {
         a_bnds[ak] = (int32_t)tot_ap;
         const int *bk = s->bas + (int64_t)s->aux[ak].sh * 8;
-        if ((bk[1] <= 1 || (bk[1] == 2 && is_sph_basis && s->aux[ak].nk == 5)) && bk[3] == 1) {
+        if (bk[3] == 1 && (is_sph_basis ? (bk[1] <= 4) : (bk[1] <= 1))) {
             a_type[ak] = (uint8_t)bk[1];
             tot_ap += bk[2];
         } else {
@@ -1892,6 +2401,7 @@ static void stream_os_init(gdft_df_stream *s) {
     double *os_ap = malloc((size_t)(tot_ap > 0 ? tot_ap : 1) * 3 * sizeof(double));
     if (!os_pp || !os_ap) {
         free(tbl);
+        free(rtbl);
         free(p_bnds);
         free(p_type);
         free(a_bnds);
@@ -1911,7 +2421,9 @@ static void stream_os_init(gdft_df_stream *s) {
         const double *ei = s->env + bi[5], *ci = s->env + bi[6];
         const double *ej = s->env + bj[5], *cj = s->env + bj[6];
         const double r2ij = (ri[0] - rj[0]) * (ri[0] - rj[0]) + (ri[1] - rj[1]) * (ri[1] - rj[1]) + (ri[2] - rj[2]) * (ri[2] - rj[2]);
-        const double nij_fac = (bi[1] ? fac_p : fac_s) * (bj[1] ? fac_p : fac_s) * two_pi52;
+        const double ni_f = (bi[1] == 0) ? fac_s : ((bi[1] == 1) ? fac_p : 1.0);
+        const double nj_f = (bj[1] == 0) ? fac_s : ((bj[1] == 1) ? fac_p : 1.0);
+        const double nij_fac = ni_f * nj_f * two_pi52;
         for (int p = 0; p < bi[2]; p++) {
             if (ci[p] == 0.0)
                 continue;
@@ -1949,7 +2461,7 @@ static void stream_os_init(gdft_df_stream *s) {
             continue;
         const int *bk = s->bas + (int64_t)s->aux[ak].sh * 8;
         const double *ek = s->env + bk[5], *ck = s->env + bk[6];
-        const double nk_fac = (bk[1] == 0) ? fac_s : ((bk[1] == 1) ? fac_p : fac_d);
+        const double nk_fac = (bk[1] == 0) ? fac_s : ((bk[1] == 1) ? fac_p : 1.0);
         for (int a = 0; a < bk[2]; a++) {
             double *dst = os_ap + pos_a * 3;
             dst[0] = ek[a];
@@ -1960,12 +2472,14 @@ static void stream_os_init(gdft_df_stream *s) {
     }
 
     s->boys_tbl = tbl;
+    s->rys_tbl = rtbl;
     s->os_p_bnds = p_bnds;
     s->os_p_type = p_type;
     s->os_pp = os_pp;
     s->os_a_bnds = a_bnds;
     s->os_a_type = a_type;
     s->os_ap = os_ap;
+    s->os_is_sph = is_sph_basis;
     s->os_ready = 1;
 }
 
@@ -2368,6 +2882,390 @@ static void marij_m2l_acc_one(const double *restrict c_in, const double *restric
     }
 }
 
+
+static inline void marij_eval_reg(int lmax, double x, double y, double z, double *restrict ore, double *restrict oim) {
+    const double r2 = x * x + y * y + z * z;
+    ore[0] = 1.0;
+    oim[0] = 0.0;
+    for (int l = 0; l < lmax; l++) {
+        const int idx_ll = l * l + 2 * l;
+        const double f = -0.5 / (double)(l + 1);
+        const int ip_ll = (l + 1) * (l + 1) + 2 * (l + 1);
+        ore[ip_ll] = f * (x * ore[idx_ll] - y * oim[idx_ll]);
+        oim[ip_ll] = f * (x * oim[idx_ll] + y * ore[idx_ll]);
+        for (int m = 0; m <= l; m++) {
+            const int idx1 = l * l + l + m;
+            double re = (double)(2 * l + 1) * z * ore[idx1];
+            double im = (double)(2 * l + 1) * z * oim[idx1];
+            if (l > 0 && m <= l - 1) {
+                const int idx2 = (l - 1) * (l - 1) + (l - 1) + m;
+                re -= r2 * ore[idx2];
+                im -= r2 * oim[idx2];
+            }
+            const double inv_den = 1.0 / (double)((l + 1) * (l + 1) - m * m);
+            const int ip = (l + 1) * (l + 1) + (l + 1) + m;
+            ore[ip] = re * inv_den;
+            oim[ip] = im * inv_den;
+        }
+        for (int m = 1; m <= l + 1; m++) {
+            const double sgn = (m & 1) ? -1.0 : 1.0;
+            const int ip = (l + 1) * (l + 1) + (l + 1) + m;
+            const int in_ = (l + 1) * (l + 1) + (l + 1) - m;
+            ore[in_] = sgn * ore[ip];
+            oim[in_] = -sgn * oim[ip];
+        }
+    }
+}
+
+static void marij_m2m_add(const double *restrict q_in, int l_in, int l_out,
+    const double *restrict ore, const double *restrict oim, double *restrict q_out) {
+    double qre[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)], qim[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)];
+    for (int l = 0; l <= l_in; l++) {
+        const int b = l * l + l;
+        qre[b] = q_in[l * l];
+        qim[b] = 0.0;
+        for (int m = 1; m <= l; m++) {
+            const double qr = q_in[l * l + 2 * m - 1], qi = q_in[l * l + 2 * m];
+            const double sm = (m & 1) ? -1.0 : 1.0;
+            qre[b + m] = qr;
+            qim[b + m] = qi;
+            qre[b - m] = sm * qr;
+            qim[b - m] = -sm * qi;
+        }
+    }
+    for (int L = 0; L <= l_out; L++) {
+        for (int M = 0; M <= L; M++) {
+            double sr = 0.0, si = 0.0;
+            const int l_hi = L < l_in ? L : l_in;
+            for (int l = 0; l <= l_hi; l++) {
+                const int dl = L - l, ob = dl * dl + dl, qb = l * l + l;
+                const int m_lo = (-l > M - dl) ? -l : (M - dl);
+                const int m_hi = (l < M + dl) ? l : (M + dl);
+                for (int m = m_lo; m <= m_hi; m++) {
+                    const int oi = ob + (M - m), qi_ = qb + m;
+                    sr += ore[oi] * qre[qi_] - oim[oi] * qim[qi_];
+                    if (M > 0)
+                        si += ore[oi] * qim[qi_] + oim[oi] * qre[qi_];
+                }
+            }
+            if (M == 0) {
+                q_out[L * L] += sr;
+            } else {
+                q_out[L * L + 2 * M - 1] += sr;
+                q_out[L * L + 2 * M] += si;
+            }
+        }
+    }
+}
+
+static void marij_l2l_add(const double *restrict v_in, int l_in, int l_out,
+    const double *restrict ore, const double *restrict oim, double *restrict v_out) {
+    double vre[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)], vim[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)];
+    for (int J = 0; J <= l_in; J++) {
+        const int b = J * J + J;
+        vre[b] = v_in[J * J];
+        vim[b] = 0.0;
+        for (int K = 1; K <= J; K++) {
+            const double vr = v_in[J * J + 2 * K - 1], vi = v_in[J * J + 2 * K];
+            const double sk = (K & 1) ? -1.0 : 1.0;
+            vre[b + K] = vr;
+            vim[b + K] = vi;
+            vre[b - K] = sk * vr;
+            vim[b - K] = -sk * vi;
+        }
+    }
+    for (int j = 0; j <= l_out; j++) {
+        for (int k = 0; k <= j; k++) {
+            double sr = 0.0, si = 0.0;
+            for (int J = j; J <= l_in; J++) {
+                const int dj = J - j, ob = dj * dj + dj, vb = J * J + J;
+                const int K_lo = (-J > k - dj) ? -J : (k - dj);
+                const int K_hi = (J < k + dj) ? J : (k + dj);
+                for (int K = K_lo; K <= K_hi; K++) {
+                    const int oi = ob + (K - k), vi_ = vb + K;
+                    sr += ore[oi] * vre[vi_] - oim[oi] * vim[vi_];
+                    if (k > 0)
+                        si += ore[oi] * vim[vi_] + oim[oi] * vre[vi_];
+                }
+            }
+            if (k == 0) {
+                v_out[j * j] += sr;
+            } else {
+                v_out[j * j + 2 * k - 1] += sr;
+                v_out[j * j + 2 * k] += si;
+            }
+        }
+    }
+}
+
+
+static void marij_l2l_adj_add(const double *restrict a_in, int l_in, int l_out,
+    const double *restrict ore, const double *restrict oim, double *restrict a_out) {
+    double vre[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)], vim[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)];
+    memset(vre, 0, sizeof(vre));
+    memset(vim, 0, sizeof(vim));
+    for (int j = 0; j <= l_in; j++) {
+        for (int k = 0; k <= j; k++) {
+            const double ar = (k == 0) ? a_in[j * j] : a_in[j * j + 2 * k - 1];
+            const double ai = (k == 0) ? 0.0 : a_in[j * j + 2 * k];
+            if (ar == 0.0 && ai == 0.0)
+                continue;
+            for (int J = j; J <= l_out; J++) {
+                const int dj = J - j, ob = dj * dj + dj, vb = J * J + J;
+                const int K_lo = (-J > k - dj) ? -J : (k - dj);
+                const int K_hi = (J < k + dj) ? J : (k + dj);
+                for (int K = K_lo; K <= K_hi; K++) {
+                    const int oi = ob + (K - k), vi_ = vb + K;
+                    vre[vi_] += ore[oi] * ar + oim[oi] * ai;
+                    vim[vi_] += -oim[oi] * ar + ore[oi] * ai;
+                }
+            }
+        }
+    }
+    for (int J = 0; J <= l_out; J++) {
+        const int b = J * J + J;
+        a_out[J * J] += vre[b];
+        for (int K = 1; K <= J; K++) {
+            const double sk = (K & 1) ? -1.0 : 1.0;
+            a_out[J * J + 2 * K - 1] += vre[b + K] + sk * vre[b - K];
+            a_out[J * J + 2 * K] += vim[b + K] - sk * vim[b - K];
+        }
+    }
+}
+
+static void marij_m2m_adj_add(const double *restrict w_in, int l_in, int l_out,
+    const double *restrict ore, const double *restrict oim, double *restrict w_out) {
+    double qre[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)], qim[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)];
+    memset(qre, 0, sizeof(qre));
+    memset(qim, 0, sizeof(qim));
+    for (int L = 0; L <= l_in; L++) {
+        for (int M = 0; M <= L; M++) {
+            const double wr = (M == 0) ? w_in[L * L] : w_in[L * L + 2 * M - 1];
+            const double wi = (M == 0) ? 0.0 : w_in[L * L + 2 * M];
+            if (wr == 0.0 && wi == 0.0)
+                continue;
+            const int l_hi = L < l_out ? L : l_out;
+            for (int l = 0; l <= l_hi; l++) {
+                const int dl = L - l, ob = dl * dl + dl, qb = l * l + l;
+                const int m_lo = (-l > M - dl) ? -l : (M - dl);
+                const int m_hi = (l < M + dl) ? l : (M + dl);
+                for (int m = m_lo; m <= m_hi; m++) {
+                    const int oi = ob + (M - m), qi_ = qb + m;
+                    qre[qi_] += ore[oi] * wr + oim[oi] * wi;
+                    qim[qi_] += -oim[oi] * wr + ore[oi] * wi;
+                }
+            }
+        }
+    }
+    for (int l = 0; l <= l_out; l++) {
+        const int b = l * l + l;
+        w_out[l * l] += qre[b];
+        for (int m = 1; m <= l; m++) {
+            const double sm = (m & 1) ? -1.0 : 1.0;
+            w_out[l * l + 2 * m - 1] += qre[b + m] + sm * qre[b - m];
+            w_out[l * l + 2 * m] += qim[b + m] - sm * qim[b - m];
+        }
+    }
+}
+
+typedef struct {
+    marij_node_t *nodes;
+    int64_t n, cap;
+    int32_t *ord, *tmp;
+    const double *xyz;
+} marij_tbuild_t;
+
+static int32_t marij_tree_rec(marij_tbuild_t *tb, int32_t l0, int32_t l1, int32_t parent, int depth) {
+    if (tb->n >= tb->cap) {
+        const int64_t ncap = tb->cap ? tb->cap * 2 : 64;
+        marij_node_t *nn = realloc(tb->nodes, (size_t)ncap * sizeof(marij_node_t));
+        if (!nn)
+            return -1;
+        tb->nodes = nn;
+        tb->cap = ncap;
+    }
+    const int32_t id = (int32_t)tb->n++;
+    double bmin[3] = { 1e30, 1e30, 1e30 }, bmax[3] = { -1e30, -1e30, -1e30 };
+    double cx = 0.0, cy = 0.0, cz = 0.0;
+    const int32_t cnt = l1 - l0;
+    for (int32_t i = l0; i < l1; i++) {
+        const double *r = tb->xyz + 3 * (int64_t)tb->ord[i];
+        cx += r[0]; cy += r[1]; cz += r[2];
+        for (int d = 0; d < 3; d++) {
+            if (r[d] < bmin[d]) bmin[d] = r[d];
+            if (r[d] > bmax[d]) bmax[d] = r[d];
+        }
+    }
+    const double inv_cnt = cnt > 0 ? (1.0 / (double)cnt) : 0.0;
+    cx *= inv_cnt; cy *= inv_cnt; cz *= inv_cnt;
+    double rad2 = 0.0;
+    for (int32_t i = l0; i < l1; i++) {
+        const double *r = tb->xyz + 3 * (int64_t)tb->ord[i];
+        const double dx = r[0] - cx, dy = r[1] - cy, dz = r[2] - cz;
+        const double d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 > rad2) rad2 = d2;
+    }
+    tb->nodes[id] = (marij_node_t) {
+        cx, cy, cz, sqrt(rad2), 0.0, 0.0, 0.0, 0.0, 0.0, parent, { -1, -1, -1, -1, -1, -1, -1, -1 }, 0, l0, l1, 0, 0
+    };
+    if (cnt <= 8 || depth >= 12 || rad2 < 1e-8)
+        return id;
+    const double mx = 0.5 * (bmin[0] + bmax[0]);
+    const double my = 0.5 * (bmin[1] + bmax[1]);
+    const double mz = 0.5 * (bmin[2] + bmax[2]);
+    int32_t oct_cnt[8] = { 0 }, oct_off[8] = { 0 };
+    for (int32_t i = l0; i < l1; i++) {
+        const double *r = tb->xyz + 3 * (int64_t)tb->ord[i];
+        const int o = (r[0] >= mx ? 1 : 0) | (r[1] >= my ? 2 : 0) | (r[2] >= mz ? 4 : 0);
+        oct_cnt[o]++;
+    }
+    int n_nonempty = 0;
+    for (int o = 0; o < 8; o++)
+        if (oct_cnt[o] > 0) n_nonempty++;
+    if (n_nonempty <= 1)
+        return id;
+    int32_t cur = l0;
+    for (int o = 0; o < 8; o++) {
+        oct_off[o] = cur;
+        cur += oct_cnt[o];
+    }
+    int32_t oct_pos[8];
+    memcpy(oct_pos, oct_off, sizeof(oct_pos));
+    for (int32_t i = l0; i < l1; i++) {
+        const double *r = tb->xyz + 3 * (int64_t)tb->ord[i];
+        const int o = (r[0] >= mx ? 1 : 0) | (r[1] >= my ? 2 : 0) | (r[2] >= mz ? 4 : 0);
+        tb->tmp[oct_pos[o]++] = tb->ord[i];
+    }
+    memcpy(tb->ord + l0, tb->tmp + l0, (size_t)cnt * sizeof(int32_t));
+    int nch = 0;
+    for (int o = 0; o < 8; o++) {
+        if (oct_cnt[o] == 0)
+            continue;
+        const int32_t ch = marij_tree_rec(tb, oct_off[o], oct_off[o] + oct_cnt[o], id, depth + 1);
+        if (ch < 0)
+            return -1;
+        tb->nodes[id].child[nch++] = ch;
+    }
+    tb->nodes[id].nchild = nch;
+    return id;
+}
+
+typedef struct {
+    const gdft_df_stream *s;
+    const marij_node_t *p_nodes, *a_nodes;
+    const int32_t *p_ord, *a_ord;
+    const double *cxyz, *max_iz, *max_sh_p, *max_ce, *max_ia;
+    const uint8_t *max_la;
+    const uint8_t *has_p, *has_a;
+    uint64_t *far;
+    uint8_t *far_at, *p_used, *a_used;
+    marij_tpair_t *tm2l;
+    int64_t n_tm2l, cap_tm2l;
+    marij_lpair_t *lm2l;
+    int64_t n_lm2l, cap_lm2l;
+    int64_t nfar_bits;
+} marij_trav_t;
+
+static void marij_dual_trav(marij_trav_t *tv, int32_t up, int32_t ua) {
+    const marij_node_t pn = tv->p_nodes[up], an = tv->a_nodes[ua];
+    if (!pn.bin_mask || !an.bin_mask)
+        return;
+    const int64_t natm = tv->s->natm, ncells = tv->s->marij_ncells;
+    const double dx = an.cx - pn.cx, dy = an.cy - pn.cy, dz = an.cz - pn.cz;
+    const double dist = sqrt(dx * dx + dy * dy + dz * dz);
+    const int can_cluster = ((pn.leaf1 - pn.leaf0) > 1 || (an.leaf1 - an.leaf0) > 1);
+    if (can_cluster && (pn.rad + an.rad) < 0.25 * dist
+        && dist > tv->s->cfg.marij_ws[an.max_la] * (pn.rad + pn.max_rp + an.rad)
+        && dist > pn.rad + an.rad + pn.max_sh + pn.max_ce * sqrt(pn.max_iz + an.max_ia)) {
+        if (tv->n_tm2l >= tv->cap_tm2l) {
+            const int64_t nc = tv->cap_tm2l ? tv->cap_tm2l * 2 : 256;
+            marij_tpair_t *nt = realloc(tv->tm2l, (size_t)nc * sizeof(marij_tpair_t));
+            if (!nt)
+                return;
+            tv->tm2l = nt;
+            tv->cap_tm2l = nc;
+        }
+        tv->tm2l[tv->n_tm2l++] = (marij_tpair_t) { up, ua };
+        for (int32_t ip = pn.leaf0; ip < pn.leaf1; ip++) {
+            const int64_t c = tv->p_ord[ip];
+            for (int32_t ia = an.leaf0; ia < an.leaf1; ia++) {
+                const int64_t b = tv->a_ord[ia];
+                uint64_t mask = 0;
+                for (int bp = 0; bp < _MARIJ_NBINS; bp++) {
+                    const int64_t pidx = c * _MARIJ_NBINS + bp;
+                    if (!tv->has_p[pidx])
+                        continue;
+                    for (int ba = 0; ba < _MARIJ_NBINS; ba++) {
+                        const int64_t aidx = b * _MARIJ_NBINS + ba;
+                        if (!tv->has_a[aidx])
+                            continue;
+                        mask |= (1ULL << (bp * _MARIJ_NBINS + ba));
+                        tv->far_at[(b * _MARIJ_NBINS + ba) * ncells + c] |= (uint8_t)(1u << bp);
+                        tv->p_used[pidx] = 1;
+                        tv->a_used[aidx] = 1;
+                        tv->nfar_bits++;
+                    }
+                }
+                tv->far[c * natm + b] |= mask;
+            }
+        }
+        return;
+    }
+    if (pn.nchild == 0 && an.nchild == 0) {
+        for (int32_t ip = pn.leaf0; ip < pn.leaf1; ip++) {
+            const int64_t c = tv->p_ord[ip];
+            const double *rc = tv->cxyz + 3 * c;
+            for (int32_t ia = an.leaf0; ia < an.leaf1; ia++) {
+                const int64_t b = tv->a_ord[ia];
+                const double *rb = tv->s->env + tv->s->atm[b * 6 + 1];
+                const double ldx = rb[0] - rc[0], ldy = rb[1] - rc[1], ldz = rb[2] - rc[2];
+                const double ldist = sqrt(ldx * ldx + ldy * ldy + ldz * ldz);
+                uint64_t mask = 0;
+                for (int bp = 0; bp < _MARIJ_NBINS; bp++) {
+                    const int64_t pidx = c * _MARIJ_NBINS + bp;
+                    if (!tv->has_p[pidx])
+                        continue;
+                    const double iz = tv->max_iz[pidx], sh = tv->max_sh_p[pidx], ce = tv->max_ce[pidx];
+                    const double r_p = sh + tv->s->cfg.marij_mp_fac * sqrt(iz);
+                    for (int ba = 0; ba < _MARIJ_NBINS; ba++) {
+                        const int64_t aidx = b * _MARIJ_NBINS + ba;
+                        if (!tv->has_a[aidx])
+                            continue;
+                        if (ldist > tv->s->cfg.marij_ws[tv->max_la[aidx]] * r_p
+                            && ldist > sh + ce * sqrt(iz + tv->max_ia[aidx])) {
+                            mask |= (1ULL << (bp * _MARIJ_NBINS + ba));
+                            tv->far_at[(b * _MARIJ_NBINS + ba) * ncells + c] |= (uint8_t)(1u << bp);
+                            tv->p_used[pidx] = 1;
+                            tv->a_used[aidx] = 1;
+                            tv->nfar_bits++;
+                        }
+                    }
+                }
+                if (mask) {
+                    tv->far[c * natm + b] |= mask;
+                    if (tv->n_lm2l >= tv->cap_lm2l) {
+                        const int64_t nc = tv->cap_lm2l ? tv->cap_lm2l * 2 : 512;
+                        marij_lpair_t *nl = realloc(tv->lm2l, (size_t)nc * sizeof(marij_lpair_t));
+                        if (!nl)
+                            return;
+                        tv->lm2l = nl;
+                        tv->cap_lm2l = nc;
+                    }
+                    tv->lm2l[tv->n_lm2l++] = (marij_lpair_t) { (int32_t)c, (int32_t)b, mask };
+                }
+            }
+        }
+        return;
+    }
+    if (pn.nchild > 0 && (an.nchild == 0 || pn.rad >= an.rad)) {
+        for (int i = 0; i < pn.nchild; i++)
+            marij_dual_trav(tv, pn.child[i], ua);
+    } else {
+        for (int j = 0; j < an.nchild; j++)
+            marij_dual_trav(tv, up, an.child[j]);
+    }
+}
+
 static int64_t marij_build_cells(gdft_df_stream *s, double **out_cxyz) {
     const int64_t natm = s->natm, nact = s->nact;
     const gdft_mark mk = gdft_arena_mark();
@@ -2575,6 +3473,68 @@ static int marij_assign_bins(gdft_df_stream *s, const double *cxyz, double *max_
     return laux_max;
 }
 
+static int marij_pack_csr(gdft_df_stream *s, const marij_trav_t *tv, int64_t pnn, int64_t ann) {
+    const int64_t natm = s->natm, ncells = s->marij_ncells, ntm = tv->n_tm2l, nlm = tv->n_lm2l;
+    const gdft_mark mk = gdft_arena_mark();
+    int64_t *tm_a_bnds = calloc((size_t)(ann + 1), sizeof(int64_t));
+    int64_t *tm_p_bnds = calloc((size_t)(pnn + 1), sizeof(int64_t));
+    int32_t *tm_p_for_a = malloc((size_t)(ntm > 0 ? ntm : 1) * sizeof(int32_t));
+    int32_t *tm_a_for_p = malloc((size_t)(ntm > 0 ? ntm : 1) * sizeof(int32_t));
+    int64_t *lm_a_bnds = calloc((size_t)(natm + 1), sizeof(int64_t));
+    int64_t *lm_p_bnds = calloc((size_t)(ncells + 1), sizeof(int64_t));
+    marij_lpair_t *lm_by_a = malloc((size_t)(nlm > 0 ? nlm : 1) * sizeof(marij_lpair_t));
+    marij_lpair_t *lm_by_p = malloc((size_t)(nlm > 0 ? nlm : 1) * sizeof(marij_lpair_t));
+    if (!tm_a_bnds || !tm_p_bnds || !tm_p_for_a || !tm_a_for_p
+        || !lm_a_bnds || !lm_p_bnds || !lm_by_a || !lm_by_p) {
+        free(tm_a_bnds); free(tm_p_bnds); free(tm_p_for_a); free(tm_a_for_p);
+        free(lm_a_bnds); free(lm_p_bnds); free(lm_by_a); free(lm_by_p);
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t i = 0; i < ntm; i++) {
+        tm_a_bnds[tv->tm2l[i].a_node + 1]++;
+        tm_p_bnds[tv->tm2l[i].p_node + 1]++;
+    }
+    for (int64_t i = 0; i < ann; i++) tm_a_bnds[i + 1] += tm_a_bnds[i];
+    for (int64_t i = 0; i < pnn; i++) tm_p_bnds[i + 1] += tm_p_bnds[i];
+    int64_t *cur_a = gdft_take((size_t)ann * sizeof(int64_t));
+    int64_t *cur_p = gdft_take((size_t)pnn * sizeof(int64_t));
+    memcpy(cur_a, tm_a_bnds, (size_t)ann * sizeof(int64_t));
+    memcpy(cur_p, tm_p_bnds, (size_t)pnn * sizeof(int64_t));
+    for (int64_t i = 0; i < ntm; i++) {
+        tm_p_for_a[cur_a[tv->tm2l[i].a_node]++] = tv->tm2l[i].p_node;
+        tm_a_for_p[cur_p[tv->tm2l[i].p_node]++] = tv->tm2l[i].a_node;
+    }
+    for (int64_t i = 0; i < nlm; i++) {
+        lm_a_bnds[tv->lm2l[i].atm + 1]++;
+        lm_p_bnds[tv->lm2l[i].cell + 1]++;
+    }
+    for (int64_t i = 0; i < natm; i++) lm_a_bnds[i + 1] += lm_a_bnds[i];
+    for (int64_t i = 0; i < ncells; i++) lm_p_bnds[i + 1] += lm_p_bnds[i];
+    int64_t *lcur_a = gdft_take((size_t)natm * sizeof(int64_t));
+    int64_t *lcur_p = gdft_take((size_t)ncells * sizeof(int64_t));
+    memcpy(lcur_a, lm_a_bnds, (size_t)natm * sizeof(int64_t));
+    memcpy(lcur_p, lm_p_bnds, (size_t)ncells * sizeof(int64_t));
+    for (int64_t i = 0; i < nlm; i++) {
+        lm_by_a[lcur_a[tv->lm2l[i].atm]++] = tv->lm2l[i];
+        lm_by_p[lcur_p[tv->lm2l[i].cell]++] = tv->lm2l[i];
+    }
+    s->marij_p_nnodes = pnn;
+    s->marij_a_nnodes = ann;
+    s->marij_n_tm2l = ntm;
+    s->marij_n_lm2l = nlm;
+    s->marij_tm2l_a_bnds = tm_a_bnds;
+    s->marij_tm2l_p_bnds = tm_p_bnds;
+    s->marij_tm2l_p_for_a = tm_p_for_a;
+    s->marij_tm2l_a_for_p = tm_a_for_p;
+    s->marij_lm2l_a_bnds = lm_a_bnds;
+    s->marij_lm2l_p_bnds = lm_p_bnds;
+    s->marij_lm2l_by_a = lm_by_a;
+    s->marij_lm2l_by_p = lm_by_p;
+    gdft_arena_free(mk);
+    return 0;
+}
+
 static void marij_init(gdft_df_stream *s, int64_t nthreads) {
     const int64_t natm = s->natm, nact = s->nact, naxsh = s->naxsh;
     if (natm <= 1 || nact == 0 || naxsh == 0)
@@ -2606,44 +3566,87 @@ static void marij_init(gdft_df_stream *s, int64_t nthreads) {
         return;
     }
 
-    int64_t nfar_bits = 0;
+    double *axyz = gdft_take((size_t)(natm * 3) * sizeof(double));
+    for (int64_t b = 0; b < natm; b++) {
+        const double *rb = s->env + s->atm[b * 6 + 1];
+        axyz[3 * b + 0] = rb[0]; axyz[3 * b + 1] = rb[1]; axyz[3 * b + 2] = rb[2];
+    }
+    int32_t *p_ord = malloc((size_t)ncells * sizeof(int32_t));
+    int32_t *a_ord = malloc((size_t)natm * sizeof(int32_t));
+    int32_t *p_tmp = gdft_take((size_t)ncells * sizeof(int32_t));
+    int32_t *a_tmp = gdft_take((size_t)natm * sizeof(int32_t));
+    uint8_t *p_bmask = calloc((size_t)ncells, 1);
+    uint8_t *a_bmask = calloc((size_t)natm, 1);
+    if (!p_ord || !a_ord || !p_bmask || !a_bmask) {
+        free(cxyz); free(far); free(far_at); free(p_ord); free(a_ord); free(p_bmask); free(a_bmask);
+        gdft_arena_free(mk);
+        return;
+    }
     for (int64_t c = 0; c < ncells; c++) {
-        const double *rc = cxyz + 3 * c;
-        for (int64_t b = 0; b < natm; b++) {
-            const double *rb = s->env + s->atm[b * 6 + 1];
-            const double dx = rb[0] - rc[0], dy = rb[1] - rc[1], dz = rb[2] - rc[2];
-            const double dist = sqrt(dx * dx + dy * dy + dz * dz);
-            if (dist < 1e-6)
-                continue;
-            uint64_t mask = 0;
+        p_ord[c] = (int32_t)c;
+        for (int bp = 0; bp < _MARIJ_NBINS; bp++)
+            if (has_p[c * _MARIJ_NBINS + bp]) p_bmask[c] |= (uint8_t)(1u << bp);
+    }
+    for (int64_t b = 0; b < natm; b++) {
+        a_ord[b] = (int32_t)b;
+        for (int ba = 0; ba < _MARIJ_NBINS; ba++)
+            if (has_a[b * _MARIJ_NBINS + ba]) a_bmask[b] |= (uint8_t)(1u << ba);
+    }
+    marij_tbuild_t ptb = { NULL, 0, 0, p_ord, p_tmp, cxyz };
+    marij_tbuild_t atb = { NULL, 0, 0, a_ord, a_tmp, axyz };
+    if (marij_tree_rec(&ptb, 0, (int32_t)ncells, -1, 0) < 0 || marij_tree_rec(&atb, 0, (int32_t)natm, -1, 0) < 0) {
+        free(cxyz); free(far); free(far_at); free(p_ord); free(a_ord); free(p_bmask); free(a_bmask);
+        free(ptb.nodes); free(atb.nodes);
+        gdft_arena_free(mk);
+        return;
+    }
+    for (int64_t u = ptb.n - 1; u >= 0; u--) {
+        marij_node_t *nd = ptb.nodes + u;
+        for (int32_t i = nd->leaf0; i < nd->leaf1; i++) {
+            const int64_t c = p_ord[i];
+            nd->bin_mask |= p_bmask[c];
             for (int bp = 0; bp < _MARIJ_NBINS; bp++) {
                 const int64_t pidx = c * _MARIJ_NBINS + bp;
-                if (!has_p[pidx])
-                    continue;
-                const double iz = max_iz[pidx], sh = max_sh_p[pidx], ce = max_ce[pidx];
-                const double r_p = sh + s->cfg.marij_mp_fac * sqrt(iz);
-                if (dist <= s->cfg.marij_ws[0] * r_p)
-                    continue;
-                for (int ba = 0; ba < _MARIJ_NBINS; ba++) {
-                    const int64_t aidx = b * _MARIJ_NBINS + ba;
-                    if (!has_a[aidx])
-                        continue;
-                    if (dist > s->cfg.marij_ws[max_la[aidx]] * r_p && dist > sh + ce * sqrt(iz + max_ia[aidx])) {
-                        mask |= (1ULL << (bp * _MARIJ_NBINS + ba));
-                        far_at[(b * _MARIJ_NBINS + ba) * ncells + c] |= (uint8_t)(1u << bp);
-                        p_used[pidx] = 1;
-                        a_used[aidx] = 1;
-                        nfar_bits++;
-                    }
-                }
+                if (!has_p[pidx]) continue;
+                const double rp = max_sh_p[pidx] + s->cfg.marij_mp_fac * sqrt(max_iz[pidx]);
+                if (rp > nd->max_rp) nd->max_rp = rp;
+                if (max_sh_p[pidx] > nd->max_sh) nd->max_sh = max_sh_p[pidx];
+                if (max_iz[pidx] > nd->max_iz) nd->max_iz = max_iz[pidx];
+                if (max_ce[pidx] > nd->max_ce) nd->max_ce = max_ce[pidx];
             }
-            far[c * natm + b] = mask;
         }
     }
-    if (nfar_bits == 0) {
-        free(cxyz);
-        free(far);
-        free(far_at);
+    for (int64_t u = atb.n - 1; u >= 0; u--) {
+        marij_node_t *nd = atb.nodes + u;
+        for (int32_t i = nd->leaf0; i < nd->leaf1; i++) {
+            const int64_t b = a_ord[i];
+            nd->bin_mask |= a_bmask[b];
+            for (int ba = 0; ba < _MARIJ_NBINS; ba++) {
+                const int64_t aidx = b * _MARIJ_NBINS + ba;
+                if (!has_a[aidx]) continue;
+                if (max_ia[aidx] > nd->max_ia) nd->max_ia = max_ia[aidx];
+                if (max_la[aidx] > nd->max_la) nd->max_la = max_la[aidx];
+            }
+        }
+    }
+    s->marij_ncells = ncells;
+    marij_trav_t tv = { s, ptb.nodes, atb.nodes, p_ord, a_ord, cxyz, max_iz, max_sh_p, max_ce, max_ia,
+        max_la, has_p, has_a, far, far_at, p_used, a_used, NULL, 0, 0, NULL, 0, 0, 0 };
+    marij_dual_trav(&tv, 0, 0);
+    if (tv.nfar_bits == 0) {
+        free(cxyz); free(far); free(far_at); free(p_ord); free(a_ord); free(p_bmask); free(a_bmask);
+        free(ptb.nodes); free(atb.nodes); free(tv.tm2l); free(tv.lm2l);
+        s->marij_ncells = 0;
+        gdft_arena_free(mk);
+        return;
+    }
+    const int csr_rc = marij_pack_csr(s, &tv, ptb.n, atb.n);
+    free(tv.tm2l);
+    free(tv.lm2l);
+    if (csr_rc != 0) {
+        free(cxyz); free(far); free(far_at); free(p_ord); free(a_ord); free(p_bmask); free(a_bmask);
+        free(ptb.nodes); free(atb.nodes);
+        s->marij_ncells = 0;
         gdft_arena_free(mk);
         return;
     }
@@ -2679,6 +3682,17 @@ static void marij_init(gdft_df_stream *s, int64_t nthreads) {
         free(amoms);
         free(cp_bnds);
         free(cp_idx);
+        free(p_ord); free(a_ord); free(p_bmask); free(a_bmask);
+        free(ptb.nodes); free(atb.nodes);
+        free(s->marij_tm2l_a_bnds); free(s->marij_tm2l_p_bnds);
+        free(s->marij_tm2l_p_for_a); free(s->marij_tm2l_a_for_p);
+        free(s->marij_lm2l_a_bnds); free(s->marij_lm2l_p_bnds);
+        free(s->marij_lm2l_by_a); free(s->marij_lm2l_by_p);
+        s->marij_tm2l_a_bnds = NULL; s->marij_tm2l_p_bnds = NULL;
+        s->marij_tm2l_p_for_a = NULL; s->marij_tm2l_a_for_p = NULL;
+        s->marij_lm2l_a_bnds = NULL; s->marij_lm2l_p_bnds = NULL;
+        s->marij_lm2l_by_a = NULL; s->marij_lm2l_by_p = NULL;
+        s->marij_ncells = 0;
         gdft_arena_free(mk);
         return;
     }
@@ -2733,6 +3747,12 @@ static void marij_init(gdft_df_stream *s, int64_t nthreads) {
     s->marij_amoms = amoms;
     s->marij_cp_bnds = cp_bnds;
     s->marij_cp_idx = cp_idx;
+    s->marij_p_nodes = ptb.nodes;
+    s->marij_a_nodes = atb.nodes;
+    s->marij_p_ord = p_ord;
+    s->marij_a_ord = a_ord;
+    s->marij_p_bmask = p_bmask;
+    s->marij_a_bmask = a_bmask;
     gdft_arena_free(mk);
 }
 
@@ -2766,7 +3786,22 @@ void gdft_3c_stream_free(void *stream) {
     free(s->marij_far_at);
     free(s->marij_cp_bnds);
     free(s->marij_cp_idx);
+    free(s->marij_p_nodes);
+    free(s->marij_a_nodes);
+    free(s->marij_p_ord);
+    free(s->marij_a_ord);
+    free(s->marij_p_bmask);
+    free(s->marij_a_bmask);
+    free(s->marij_tm2l_a_bnds);
+    free(s->marij_tm2l_p_bnds);
+    free(s->marij_tm2l_p_for_a);
+    free(s->marij_tm2l_a_for_p);
+    free(s->marij_lm2l_a_bnds);
+    free(s->marij_lm2l_p_bnds);
+    free(s->marij_lm2l_by_a);
+    free(s->marij_lm2l_by_p);
     free(s->boys_tbl);
+    free(s->rys_tbl);
     free(s->os_p_bnds);
     free(s->os_p_type);
     free(s->os_pp);
@@ -2997,12 +4032,16 @@ static void marij_stream_proj(const gdft_df_stream *s, const double *dpack_full,
     double *proj, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t natm = s->natm, ncells = s->marij_ncells, naux = s->naux, tot_nij = s->tot_nij;
-    const int64_t naxsh = s->naxsh;
+    const int64_t naxsh = s->naxsh, pnn = s->marij_p_nnodes, ann = s->marij_a_nnodes;
     const int laux = s->marij_laux, nacomp = s->marij_nacomp;
     const int64_t nb_p = ncells * _MARIJ_NBINS, nb_a = natm * _MARIJ_NBINS;
     const gdft_mark mk = gdft_arena_mark();
     double *q_all = gdft_take_zeros((size_t)(cnt * nb_p * _MARIJ_NCOMP) * sizeof(double));
     double *v_all = gdft_take_zeros((size_t)(cnt * nb_a * nacomp) * sizeof(double));
+    double *p_moms = s->marij_n_tm2l > 0 ? gdft_take_zeros((size_t)(cnt * pnn * _MARIJ_NCOMP) * sizeof(double)) : NULL;
+    double *a_locs = s->marij_n_tm2l > 0 ? gdft_take_zeros((size_t)(cnt * ann * _MARIJ_NCOMP) * sizeof(double)) : NULL;
+    uint8_t *p_act = s->marij_n_tm2l > 0 ? gdft_take_zeros((size_t)pnn) : NULL;
+    uint8_t *c_act = gdft_take_zeros((size_t)ncells);
 
     const int64_t nth = nthreads > 1 ? nthreads : 1;
     (void)nth;
@@ -3012,12 +4051,12 @@ static void marij_stream_proj(const gdft_df_stream *s, const double *dpack_full,
 #pragma omp for schedule(dynamic, 1)
         for (int64_t c = 0; c < ncells; c++) {
             const int64_t p0 = s->marij_cp_bnds[c], p1 = s->marij_cp_bnds[c + 1];
+            uint8_t nz = 0;
             for (int64_t idx = p0; idx < p1; idx++) {
                 const int64_t r = s->marij_cp_idx[idx];
                 const pair3c_t pr = s->pairs[r];
                 const int64_t nij = (int64_t)pr.ni * (int64_t)pr.nj;
-                const int64_t poff = pr.row_off;
-                const int64_t moff = s->pgeo[r].mp_off;
+                const int64_t poff = pr.row_off, moff = s->pgeo[r].mp_off;
                 const int64_t bkt = c * _MARIJ_NBINS + s->pgeo[r].bin;
                 const double *restrict pm = s->marij_pmoms + moff * _MARIJ_NCOMP;
                 for (int64_t m = 0; m < cnt; m++) {
@@ -3027,6 +4066,7 @@ static void marij_stream_proj(const gdft_df_stream *s, const double *dpack_full,
                         const double dv = dp[t];
                         if (dv == 0.0)
                             continue;
+                        nz = 1;
                         const double *restrict pmt = pm + t * _MARIJ_NCOMP;
 #pragma omp simd
                         for (int k = 0; k < _MARIJ_NCOMP; k++)
@@ -3034,18 +4074,131 @@ static void marij_stream_proj(const gdft_df_stream *s, const double *dpack_full,
                     }
                 }
             }
+            c_act[c] = nz;
         }
+    }
+
+    if (s->marij_n_tm2l > 0) {
+        double ore[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)], oim[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)];
+        double q_cell[_MARIJ_NCOMP];
+        for (int64_t u = pnn - 1; u >= 0; u--) {
+            const marij_node_t nd = s->marij_p_nodes[u];
+            if (nd.nchild == 0) {
+                for (int32_t i = nd.leaf0; i < nd.leaf1; i++) {
+                    const int64_t c = s->marij_p_ord[i];
+                    if (!c_act[c] || !s->marij_p_bmask[c])
+                        continue;
+                    p_act[u] = 1;
+                    const double *rc = s->marij_cxyz + 3 * c;
+                    marij_eval_reg(_MARIJ_LP, rc[0] - nd.cx, rc[1] - nd.cy, rc[2] - nd.cz, ore, oim);
+                    for (int64_t m = 0; m < cnt; m++) {
+                        memset(q_cell, 0, sizeof(q_cell));
+                        for (int bp = 0; bp < _MARIJ_NBINS; bp++) {
+                            if (!((s->marij_p_bmask[c] >> bp) & 1u))
+                                continue;
+                            const double *restrict qb = q_all + (m * nb_p + c * _MARIJ_NBINS + bp) * _MARIJ_NCOMP;
+                            for (int k = 0; k < _MARIJ_NCOMP; k++)
+                                q_cell[k] += qb[k];
+                        }
+                        marij_m2m_add(q_cell, _MARIJ_LP, _MARIJ_LP, ore, oim, p_moms + (m * pnn + u) * _MARIJ_NCOMP);
+                    }
+                }
+            } else {
+                for (int ch_i = 0; ch_i < nd.nchild; ch_i++) {
+                    const int32_t ch = nd.child[ch_i];
+                    if (!p_act[ch])
+                        continue;
+                    p_act[u] = 1;
+                    const marij_node_t cn = s->marij_p_nodes[ch];
+                    marij_eval_reg(_MARIJ_LP, cn.cx - nd.cx, cn.cy - nd.cy, cn.cz - nd.cz, ore, oim);
+                    for (int64_t m = 0; m < cnt; m++)
+                        marij_m2m_add(p_moms + (m * pnn + ch) * _MARIJ_NCOMP, _MARIJ_LP, _MARIJ_LP,
+                            ore, oim, p_moms + (m * pnn + u) * _MARIJ_NCOMP);
+                }
+            }
+        }
+#pragma omp parallel num_threads(nth)
+        {
+            GDFT_SPAN_WORK("ints");
+            double mre[(_MARIJ_LMAX + 1) * (_MARIJ_LMAX + 1)];
+            double mim[(_MARIJ_LMAX + 1) * (_MARIJ_LMAX + 1)];
+            double v_tmp[_MARIJ_NCOMP];
+#pragma omp for schedule(dynamic, 1)
+            for (int64_t ua = 0; ua < ann; ua++) {
+                const int64_t i0 = s->marij_tm2l_a_bnds[ua], i1 = s->marij_tm2l_a_bnds[ua + 1];
+                if (i0 >= i1)
+                    continue;
+                const marij_node_t an = s->marij_a_nodes[ua];
+                for (int64_t idx = i0; idx < i1; idx++) {
+                    const int32_t up = s->marij_tm2l_p_for_a[idx];
+                    if (!p_act[up])
+                        continue;
+                    const marij_node_t pn = s->marij_p_nodes[up];
+                    marij_eval_irr(_MARIJ_LP + _MARIJ_LLOC, an.cx - pn.cx, an.cy - pn.cy, an.cz - pn.cz, mre, mim);
+                    for (int64_t m = 0; m < cnt; m++) {
+                        marij_m2l_proj_one(p_moms + (m * pnn + up) * _MARIJ_NCOMP, mre, mim, _MARIJ_LLOC, v_tmp);
+                        double *restrict dst = a_locs + (m * ann + ua) * _MARIJ_NCOMP;
+#pragma omp simd
+                        for (int k = 0; k < _MARIJ_NCOMP; k++)
+                            dst[k] += v_tmp[k];
+                    }
+                }
+            }
+        }
+        double v_at[_MARIJ_MAX_ACOMP];
+        for (int64_t ua = 0; ua < ann; ua++) {
+            const marij_node_t an = s->marij_a_nodes[ua];
+            if (an.nchild > 0) {
+                for (int ch_i = 0; ch_i < an.nchild; ch_i++) {
+                    const int32_t ch = an.child[ch_i];
+                    const marij_node_t cn = s->marij_a_nodes[ch];
+                    marij_eval_reg(_MARIJ_LLOC, cn.cx - an.cx, cn.cy - an.cy, cn.cz - an.cz, ore, oim);
+                    for (int64_t m = 0; m < cnt; m++)
+                        marij_l2l_add(a_locs + (m * ann + ua) * _MARIJ_NCOMP, _MARIJ_LLOC, _MARIJ_LLOC,
+                            ore, oim, a_locs + (m * ann + ch) * _MARIJ_NCOMP);
+                }
+            } else {
+                for (int32_t i = an.leaf0; i < an.leaf1; i++) {
+                    const int64_t b = s->marij_a_ord[i];
+                    if (!s->marij_a_bmask[b])
+                        continue;
+                    const double *rb = s->env + s->atm[b * 6 + 1];
+                    marij_eval_reg(_MARIJ_LLOC, rb[0] - an.cx, rb[1] - an.cy, rb[2] - an.cz, ore, oim);
+                    for (int64_t m = 0; m < cnt; m++) {
+                        memset(v_at, 0, (size_t)nacomp * sizeof(double));
+                        marij_l2l_add(a_locs + (m * ann + ua) * _MARIJ_NCOMP, _MARIJ_LLOC, laux, ore, oim, v_at);
+                        for (int ba = 0; ba < _MARIJ_NBINS; ba++) {
+                            if (!((s->marij_a_bmask[b] >> ba) & 1u))
+                                continue;
+                            double *restrict vb = v_all + (m * nb_a + b * _MARIJ_NBINS + ba) * nacomp;
+                            for (int u = 0; u < nacomp; u++)
+                                vb[u] += v_at[u];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+#pragma omp parallel num_threads(nth)
+    {
+        GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 1)
         for (int64_t b = 0; b < natm; b++) {
+            const int64_t i0 = s->marij_lm2l_a_bnds[b], i1 = s->marij_lm2l_a_bnds[b + 1];
+            if (i0 >= i1)
+                continue;
             const double *rb = s->env + s->atm[b * 6 + 1];
             double mre[(_MARIJ_LMAX + 1) * (_MARIJ_LMAX + 1)];
             double mim[(_MARIJ_LMAX + 1) * (_MARIJ_LMAX + 1)];
             double q_sum[_MARIJ_NCOMP];
             double v_tmp[_MARIJ_MAX_ACOMP];
-            for (int64_t c = 0; c < ncells; c++) {
-                const uint64_t mask = s->marij_far[c * natm + b];
-                if (!mask)
+            for (int64_t idx = i0; idx < i1; idx++) {
+                const marij_lpair_t lp = s->marij_lm2l_by_a[idx];
+                const int64_t c = lp.cell;
+                if (!c_act[c])
                     continue;
+                const uint64_t mask = lp.mask;
                 const double *rc = s->marij_cxyz + 3 * c;
                 marij_eval_irr(_MARIJ_LP + laux, rb[0] - rc[0], rb[1] - rc[1], rb[2] - rc[2], mre, mim);
                 uint8_t done = 0;
@@ -3089,7 +4242,7 @@ static void marij_stream_proj(const gdft_df_stream *s, const double *dpack_full,
                 }
             }
         }
-#pragma omp for schedule(static)
+#pragma omp for schedule(dynamic, 4)
         for (int64_t ak = 0; ak < naxsh; ak++) {
             const stream_aux_t ax = s->aux[ak];
             if (ax.mp_off < 0)
@@ -3116,10 +4269,12 @@ static void marij_stream_acc(const gdft_df_stream *s, const double *proj, int64_
     double *w_all, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     const int64_t natm = s->natm, ncells = s->marij_ncells, naux = s->naux, naxsh = s->naxsh;
+    const int64_t pnn = s->marij_p_nnodes, ann = s->marij_a_nnodes;
     const int laux = s->marij_laux, nacomp = s->marij_nacomp;
     const int64_t nb_p = ncells * _MARIJ_NBINS, nb_a = natm * _MARIJ_NBINS;
     const gdft_mark mk = gdft_arena_mark();
     double *c_all = gdft_take_zeros((size_t)(cnt * nb_a * nacomp) * sizeof(double));
+    uint8_t *b_act = gdft_take_zeros((size_t)natm);
     memset(w_all, 0, (size_t)(cnt * nb_p * _MARIJ_NCOMP) * sizeof(double));
 
     for (int64_t ak = 0; ak < naxsh; ak++) {
@@ -3135,6 +4290,7 @@ static void marij_stream_acc(const gdft_df_stream *s, const double *proj, int64_
                 const double pv = pm[c];
                 if (pv == 0.0)
                     continue;
+                b_act[ax.atm] = 1;
                 const double *restrict amc = am + c * nacomp;
                 for (int u = 0; u < nacomp; u++)
                     cb[u] += pv * amc[u];
@@ -3144,20 +4300,127 @@ static void marij_stream_acc(const gdft_df_stream *s, const double *proj, int64_
 
     const int64_t nth = nthreads > 1 ? nthreads : 1;
     (void)nth;
+
+    if (s->marij_n_tm2l > 0) {
+        double *a_moms = gdft_take_zeros((size_t)(cnt * ann * _MARIJ_NCOMP) * sizeof(double));
+        double *p_locs = gdft_take_zeros((size_t)(cnt * pnn * _MARIJ_NCOMP) * sizeof(double));
+        uint8_t *a_act = gdft_take_zeros((size_t)ann);
+        double ore[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)], oim[(_MARIJ_LP + 1) * (_MARIJ_LP + 1)];
+        double c_at[_MARIJ_MAX_ACOMP];
+        for (int64_t ua = ann - 1; ua >= 0; ua--) {
+            const marij_node_t an = s->marij_a_nodes[ua];
+            if (an.nchild == 0) {
+                for (int32_t i = an.leaf0; i < an.leaf1; i++) {
+                    const int64_t b = s->marij_a_ord[i];
+                    if (!b_act[b] || !s->marij_a_bmask[b])
+                        continue;
+                    a_act[ua] = 1;
+                    const double *rb = s->env + s->atm[b * 6 + 1];
+                    marij_eval_reg(_MARIJ_LLOC, rb[0] - an.cx, rb[1] - an.cy, rb[2] - an.cz, ore, oim);
+                    for (int64_t m = 0; m < cnt; m++) {
+                        memset(c_at, 0, (size_t)nacomp * sizeof(double));
+                        for (int ba = 0; ba < _MARIJ_NBINS; ba++) {
+                            if (!((s->marij_a_bmask[b] >> ba) & 1u))
+                                continue;
+                            const double *restrict cb = c_all + (m * nb_a + b * _MARIJ_NBINS + ba) * nacomp;
+                            for (int u = 0; u < nacomp; u++)
+                                c_at[u] += cb[u];
+                        }
+                        marij_l2l_adj_add(c_at, laux, _MARIJ_LLOC, ore, oim, a_moms + (m * ann + ua) * _MARIJ_NCOMP);
+                    }
+                }
+            } else {
+                for (int ch_i = 0; ch_i < an.nchild; ch_i++) {
+                    const int32_t ch = an.child[ch_i];
+                    if (!a_act[ch])
+                        continue;
+                    a_act[ua] = 1;
+                    const marij_node_t cn = s->marij_a_nodes[ch];
+                    marij_eval_reg(_MARIJ_LLOC, cn.cx - an.cx, cn.cy - an.cy, cn.cz - an.cz, ore, oim);
+                    for (int64_t m = 0; m < cnt; m++)
+                        marij_l2l_adj_add(a_moms + (m * ann + ch) * _MARIJ_NCOMP, _MARIJ_LLOC, _MARIJ_LLOC,
+                            ore, oim, a_moms + (m * ann + ua) * _MARIJ_NCOMP);
+                }
+            }
+        }
+#pragma omp parallel num_threads(nth)
+        {
+            GDFT_SPAN_WORK("ints");
+            double mre[(_MARIJ_LMAX + 1) * (_MARIJ_LMAX + 1)];
+            double mim[(_MARIJ_LMAX + 1) * (_MARIJ_LMAX + 1)];
+#pragma omp for schedule(dynamic, 1)
+            for (int64_t up = 0; up < pnn; up++) {
+                const int64_t i0 = s->marij_tm2l_p_bnds[up], i1 = s->marij_tm2l_p_bnds[up + 1];
+                if (i0 >= i1)
+                    continue;
+                const marij_node_t pn = s->marij_p_nodes[up];
+                for (int64_t idx = i0; idx < i1; idx++) {
+                    const int32_t ua = s->marij_tm2l_a_for_p[idx];
+                    if (!a_act[ua])
+                        continue;
+                    const marij_node_t an = s->marij_a_nodes[ua];
+                    marij_eval_irr(_MARIJ_LP + _MARIJ_LLOC, an.cx - pn.cx, an.cy - pn.cy, an.cz - pn.cz, mre, mim);
+                    for (int64_t m = 0; m < cnt; m++)
+                        marij_m2l_acc_one(a_moms + (m * ann + ua) * _MARIJ_NCOMP, mre, mim, _MARIJ_LLOC,
+                            p_locs + (m * pnn + up) * _MARIJ_NCOMP);
+                }
+            }
+        }
+        double w_cell[_MARIJ_NCOMP];
+        for (int64_t up = 0; up < pnn; up++) {
+            const marij_node_t pn = s->marij_p_nodes[up];
+            if (pn.nchild > 0) {
+                for (int ch_i = 0; ch_i < pn.nchild; ch_i++) {
+                    const int32_t ch = pn.child[ch_i];
+                    const marij_node_t cn = s->marij_p_nodes[ch];
+                    marij_eval_reg(_MARIJ_LP, cn.cx - pn.cx, cn.cy - pn.cy, cn.cz - pn.cz, ore, oim);
+                    for (int64_t m = 0; m < cnt; m++)
+                        marij_m2m_adj_add(p_locs + (m * pnn + up) * _MARIJ_NCOMP, _MARIJ_LP, _MARIJ_LP,
+                            ore, oim, p_locs + (m * pnn + ch) * _MARIJ_NCOMP);
+                }
+            } else {
+                for (int32_t i = pn.leaf0; i < pn.leaf1; i++) {
+                    const int64_t c = s->marij_p_ord[i];
+                    if (!s->marij_p_bmask[c])
+                        continue;
+                    const double *rc = s->marij_cxyz + 3 * c;
+                    marij_eval_reg(_MARIJ_LP, rc[0] - pn.cx, rc[1] - pn.cy, rc[2] - pn.cz, ore, oim);
+                    for (int64_t m = 0; m < cnt; m++) {
+                        memset(w_cell, 0, sizeof(w_cell));
+                        marij_m2m_adj_add(p_locs + (m * pnn + up) * _MARIJ_NCOMP, _MARIJ_LP, _MARIJ_LP, ore, oim, w_cell);
+                        for (int bp = 0; bp < _MARIJ_NBINS; bp++) {
+                            if (!((s->marij_p_bmask[c] >> bp) & 1u))
+                                continue;
+                            double *restrict wc = w_all + (m * nb_p + c * _MARIJ_NBINS + bp) * _MARIJ_NCOMP;
+#pragma omp simd
+                            for (int k = 0; k < _MARIJ_NCOMP; k++)
+                                wc[k] += w_cell[k];
+                        }
+                    }
+                }
+            }
+        }
+    }
+
 #pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(dynamic, 1)
         for (int64_t c = 0; c < ncells; c++) {
+            const int64_t i0 = s->marij_lm2l_p_bnds[c], i1 = s->marij_lm2l_p_bnds[c + 1];
+            if (i0 >= i1)
+                continue;
             const double *rc = s->marij_cxyz + 3 * c;
             double mre[(_MARIJ_LMAX + 1) * (_MARIJ_LMAX + 1)];
             double mim[(_MARIJ_LMAX + 1) * (_MARIJ_LMAX + 1)];
             double c_sum[_MARIJ_MAX_ACOMP];
             double w_tmp[_MARIJ_NCOMP];
-            for (int64_t b = 0; b < natm; b++) {
-                const uint64_t mask = s->marij_far[c * natm + b];
-                if (!mask)
+            for (int64_t idx = i0; idx < i1; idx++) {
+                const marij_lpair_t lp = s->marij_lm2l_by_p[idx];
+                const int64_t b = lp.atm;
+                if (!b_act[b])
                     continue;
+                const uint64_t mask = lp.mask;
                 const double *rb = s->env + s->atm[b * 6 + 1];
                 marij_eval_irr(_MARIJ_LP + laux, rb[0] - rc[0], rb[1] - rc[1], rb[2] - rc[2], mre, mim);
                 uint8_t done = 0;
@@ -3268,6 +4531,9 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
             pord[np++] = (stream_proj_pair_t) {
                 qd, p.q, g.px, g.py, g.pz, g.ext, poff, (int32_t)i, (int32_t)j, (int32_t)nij, g.atm, g.bin, (int32_t)r
             };
+        } else {
+            for (int64_t m = 0; m < cnt; m++)
+                memset(dpack_full + m * tot_nij + poff, 0, (size_t)nij * sizeof(double));
         }
     }
 
@@ -3308,7 +4574,7 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
                         continue;
                     const uint8_t pt = s->os_ready ? s->os_p_type[pord[r].r_idx] : 255;
                     const uint8_t at = s->os_ready ? s->os_a_type[ak] : 255;
-                    if (pt <= 3 && at <= 2) {
+                    if (pt <= 8 && at <= 4) {
                         stream_os_3c(s, pord[r].r_idx, (int32_t)ak, pt, at, ax.x, ax.y, ax.z, blk);
                     } else {
                         int shs[3] = { pord[r].j, pord[r].i, (int)k };
@@ -3348,7 +4614,7 @@ void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double
                         continue;
                     const uint8_t pt = s->os_ready ? s->os_p_type[pord[r].r_idx] : 255;
                     const uint8_t at = s->os_ready ? s->os_a_type[ak] : 255;
-                    if (pt <= 3 && at <= 2) {
+                    if (pt <= 8 && at <= 4) {
                         stream_os_3c(s, pord[r].r_idx, (int32_t)ak, pt, at, ax.x, ax.y, ax.z, blk);
                     } else {
                         int shs[3] = { pord[r].j, pord[r].i, (int)k };
@@ -3481,7 +4747,7 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
                             continue;
                         const uint8_t pt = s->os_ready ? s->os_p_type[r] : 255;
                         const uint8_t at = s->os_ready ? s->os_a_type[aord[a].ak_idx] : 255;
-                        if (pt <= 3 && at <= 2) {
+                        if (pt <= 8 && at <= 4) {
                             stream_os_3c(s, (int32_t)r, aord[a].ak_idx, pt, at, aord[a].x, aord[a].y, aord[a].z, blk);
                         } else {
                             int shs[3] = { (int)j, (int)i, aord[a].sh };
@@ -3519,7 +4785,7 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
                             continue;
                         const uint8_t pt = s->os_ready ? s->os_p_type[r] : 255;
                         const uint8_t at = s->os_ready ? s->os_a_type[aord[a].ak_idx] : 255;
-                        if (pt <= 3 && at <= 2) {
+                        if (pt <= 8 && at <= 4) {
                             stream_os_3c(s, (int32_t)r, aord[a].ak_idx, pt, at, aord[a].x, aord[a].y, aord[a].z, blk);
                         } else {
                             int shs[3] = { (int)j, (int)i, aord[a].sh };
