@@ -1473,13 +1473,16 @@ void *gdft_3c_stream_new(int64_t fn3, int64_t w3, const int64_t *offs, int64_t n
     for (int64_t a = 0; a < naxsh; a++) {
         const int64_t sh = aux_ord[a].i;
         const int l = bas[sh * 8 + 1];
+        const int nctr = bas[sh * 8 + 3];
+        const int32_t nk = (int32_t)(offs[sh + 1] - offs[sh]);
+        const int l_eff = (l >= 2 && nk != nctr * (2 * l + 1)) ? (l & 1) : l;
         const double *rk = env + atm[bas[sh * 8 + 0] * 6 + 1];
         const double amin = stream_sh_amin(bas, env, sh);
         const double qk = qaux[sh - norb];
-        const double mp_q = (l >= 0 && l <= 5) ? (qk * _STREAM_QQR_DFACT[l] * pow(amin, -(0.5 * (double)l + 0.25))) : qk;
+        const double mp_q = (l_eff >= 0 && l_eff <= 5) ? (qk * _STREAM_QQR_DFACT[l_eff] * pow(amin, -(0.5 * (double)l_eff + 0.25))) : qk;
         s->aux[a] = (stream_aux_t) {
             qk, mp_q, rk[0], rk[1], rk[2], _STREAM_QQR_EXT_FAC / sqrt(amin),
-            (int32_t)sh, (int32_t)(offs[sh] - n), (int32_t)(offs[sh + 1] - offs[sh]), -1, (int32_t)l
+            (int32_t)sh, (int32_t)(offs[sh] - n), nk, -1, (int32_t)l_eff
         };
     }
     gdft_arena_free(mk);
