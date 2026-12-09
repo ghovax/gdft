@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import copy as _copy
+import ctypes
 import json
 import math
 import re
@@ -52,7 +53,8 @@ _POST_HF_METHODS = {
     "ccsdt",
 }
 _SEMI_SUPPORTED = {"gfn2-xtb", "gfn2xtb", "xtb"}
-_SEMI_UNSUPPORTED = {"pm7", "pm6", "am1", "mndo", "pm3", "zindo", "indo", "cndo", "dftb"}
+_SEMI_PM7 = {"pm7"}
+_SEMI_UNSUPPORTED = {"pm6", "am1", "mndo", "pm3", "zindo", "indo", "cndo", "dftb"}
 _DDH_METHODS = {
     "dd-svwn": "dd-svwn",
     "dd-blyp": "dd-blyp",
@@ -182,6 +184,7 @@ def _strip_spin_prefix(method_raw: str) -> tuple[str, str]:
         low in _POST_HF_METHODS
         or low in _XC_ALIASES
         or low in _SEMI_SUPPORTED
+        or low in _SEMI_PM7
         or low in _SEMI_UNSUPPORTED
         or low in _DDH_METHODS
     ):
@@ -205,6 +208,7 @@ def _is_known_method(method_raw: str) -> bool:
         or base in _POST_HF_METHODS
         or base in _XC_ALIASES
         or base in _SEMI_SUPPORTED
+        or base in _SEMI_PM7
         or base in _SEMI_UNSUPPORTED
         or base in _DDH_METHODS
     )
@@ -728,7 +732,7 @@ class G16Job:
         elif self.unres and not method.upper().startswith(("U", "RO")):
             method = f"U{method}"
         _, base_m = _strip_spin_prefix(method)
-        if base_m in _SEMI_SUPPORTED:
+        if base_m in _SEMI_SUPPORTED or base_m in _SEMI_PM7:
             parts = ["#P", method]
         elif self.basis_dict:
             btag = "GenECP" if self.ecp_dict else "Gen"
@@ -881,7 +885,7 @@ class G16Job:
         _, base_m = _strip_spin_prefix(self.method)
         basis_arg: str | dict[str, str]
         ecp_arg: str | dict[str, str] | None = None
-        if base_m in _SEMI_SUPPORTED:
+        if base_m in _SEMI_SUPPORTED or base_m in _SEMI_PM7:
             basis_arg = "sto-3g"
         elif self.basis_dict:
             basis_arg = dict(self.basis_dict)
@@ -1753,6 +1757,147 @@ def _run_counterpoise(job: G16Job, mol: Mole) -> tuple[float, float, list[str]]:
     return e_cp, bsse_sum, frag_lines
 
 
+def _eckart_modes(mol: Mole, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute Eckart-projected mass-weighted normal modes (nmode, 3*natm), frequencies (cm^-1), and masses (amu)."""
+    natm = mol.natm
+    nx = 3 * natm
+    masses = np.asarray(mol.atom_mass_list(), dtype=np.float64)
+    sqrt_m = np.repeat(np.sqrt(masses), 3)
+    xyz = np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    com = np.sum(masses[:, None] * xyz, axis=0) / float(np.sum(masses))
+    r = xyz - com[None, :]
+
+    basis_tr: list[np.ndarray] = []
+    for axis in range(3):
+        v = np.zeros(nx, dtype=np.float64)
+        v[axis::3] = np.sqrt(masses)
+        basis_tr.append(v)
+    for axis in range(3):
+        e = np.zeros(3, dtype=np.float64)
+        e[axis] = 1.0
+        rot = np.cross(r, e[None, :]) * np.sqrt(masses)[:, None]
+        v = rot.reshape(nx)
+        if float(np.linalg.norm(v)) > 1e-8:
+            basis_tr.append(v)
+
+    q_tr, _ = np.linalg.qr(np.column_stack(basis_tr))
+    keep_cols = [k for k in range(q_tr.shape[1]) if float(np.linalg.norm(q_tr[:, k])) > 1e-8]
+    q_tr = q_tr[:, keep_cols]
+    proj = np.eye(nx, dtype=np.float64) - q_tr @ q_tr.T
+
+    hmw = np.asarray(hess_2d, dtype=np.float64) / np.outer(sqrt_m, sqrt_m)
+    hmw = 0.5 * (hmw + hmw.T)
+    h_proj = proj @ hmw @ proj
+    h_proj = 0.5 * (h_proj + h_proj.T)
+    evals, evecs = np.linalg.eigh(h_proj)
+
+    # Filter out the translational/rotational zero-eigenvalue modes by overlap with q_tr
+    tr_overlap = np.sum((q_tr.T @ evecs) ** 2, axis=0)
+    vib_idx = [i for i in range(nx) if tr_overlap[i] < 0.5]
+    nmode = len(vib_idx)
+    modes = np.zeros((nmode, nx), dtype=np.float64)
+    wnum = np.zeros(nmode, dtype=np.float64)
+    scale_cm = _units.HARTREE_CM / math.sqrt(_units.AMU_ME)
+    for k, idx in enumerate(vib_idx):
+        modes[k] = evecs[:, idx]
+        ev = float(evals[idx])
+        wnum[k] = math.sqrt(ev) * scale_cm if ev >= 0.0 else -math.sqrt(-ev) * scale_cm
+    return modes, wnum, masses
+
+
+def _run_vpt2(mf: _scf._SCFBase, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, float] | None:
+    """Compute semi-diagonal VPT2 anharmonic frequencies and ZPE (cm^-1) via libgdft gdft_vpt2_finalize."""
+    from ._bridge import require_lib_gdft
+
+    modes, wnum, masses = _eckart_modes(mf.mol, hess_2d)
+    nmode = len(wnum)
+    if nmode <= 0:
+        return None
+    xyz0 = np.asarray(mf.mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    g0 = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64).reshape(-1)
+    sqrt_m_amu = np.repeat(np.sqrt(masses), 3)
+    w_proj = modes / (sqrt_m_amu[None, :] * math.sqrt(_units.AMU_ME))
+    g0_q = w_proj @ g0
+
+    f3 = np.zeros((nmode, nmode), dtype=np.float64)
+    f4 = np.zeros((nmode, nmode), dtype=np.float64)
+    dq_dimless = 0.05
+    wmin_cm = 10.0
+
+    def _eval_grad(coords_bohr: np.ndarray) -> np.ndarray:
+        m_disp = mf.mol.set_geom_(coords_bohr, unit="Bohr", inplace=False)
+        mf_disp = mf._clone_cfg()
+        mf_disp.mol = m_disp
+        mf_disp.kernel()
+        return np.asarray(mf_disp.nuc_grad_method().kernel(), dtype=np.float64).reshape(-1)
+
+    for i in range(nmode):
+        wi_cm = float(wnum[i])
+        if wi_cm < wmin_cm:
+            continue
+        wi = wi_cm / _units.HARTREE_CM
+        dq = dq_dimless / math.sqrt(wi * _units.AMU_ME)
+        step = (dq * modes[i] / sqrt_m_amu).reshape(-1, 3)
+        gp = _eval_grad(xyz0 + step)
+        gm = _eval_grad(xyz0 - step)
+        gp_q = w_proj @ gp
+        gm_q = w_proj @ gm
+        d2q = dq * math.sqrt(_units.AMU_ME)
+        f3[:, i] = (gp_q + gm_q - 2.0 * g0_q) / (d2q * d2q)
+        f4[i, i] = (gp_q[i] - gm_q[i] - 2.0 * wi * wi * d2q) / (d2q * d2q * d2q / 3.0)
+
+    wnum_c = np.ascontiguousarray(wnum, dtype=np.float64)
+    f3_c = np.ascontiguousarray(f3, dtype=np.float64)
+    f4_c = np.ascontiguousarray(f4, dtype=np.float64)
+    anharm = np.zeros(nmode, dtype=np.float64)
+    azpe = ctypes.c_double(0.0)
+    rc = require_lib_gdft().gdft_vpt2_finalize(
+        None,
+        int(nmode),
+        wnum_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        f3_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        f4_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        anharm.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        ctypes.byref(azpe),
+    )
+    if rc != 0:
+        return None
+    return wnum, anharm, float(azpe.value)
+
+
+def _run_pm7(job: G16Job, mol: Mole) -> tuple[float, bool, int, np.ndarray | None, np.ndarray | None]:
+    """Run compiled C11 PM7 via libgdft gdft_nddo_run without libgdft_g16 orchestration."""
+    from . import _ffi as ffi
+    from ._bridge import require_lib_gdft
+    from ._intor import get_blas_ptr
+
+    natm = mol.natm
+    z_arr = np.ascontiguousarray(mol.atom_charges(), dtype=np.int32)
+    xyz_arr = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    c_job = ffi.gdft_job()
+    c_job.natm = int(natm)
+    c_job.charge = int(job.charge)
+    c_job.smult = int(job.mult)
+    c_job.unres = 1 if (job.unres or job.mult > 1) else 0
+    c_job.nthreads = max(1, job.nproc) if job.nproc > 0 else 1
+    c_job.nddo = 1
+    c_job.bl = get_blas_ptr(mol)
+    c_job.z = z_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+    c_job.xyz = xyz_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+
+    res = ffi.gdft_res()
+    grad_buf: np.ndarray | None = None
+    work = ffi.GDFT_SP
+    if job.force:
+        grad_buf = np.zeros((natm, 3), dtype=np.float64)
+        res.grad = grad_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        work = ffi.GDFT_FORCE
+    rc = require_lib_gdft().gdft_nddo_run(ctypes.byref(c_job), work, None, ctypes.byref(res))
+    if rc != 0:
+        raise GDFTError("PM7 C11 NDDO execution failed", code=ffi.GDFT_ERR_RUNTIME)
+    return float(res.energy), not bool(res.scf_unconv), int(res.iters or 1), grad_buf, None
+
+
 def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | None, bool, np.ndarray, Mole]:
     """Execute a single G16Job via the PySCF-style gdft Python library and return Gaussian log text."""
     t0 = time.perf_counter()
@@ -1795,6 +1940,19 @@ def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | N
         if job.force:
             g = xtb.nuc_grad_method().kernel()
             lines.extend(_fmt_forces(mol, g))
+        elapsed = time.perf_counter() - t0
+        lines.append(f" Job cpu time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
+        lines.append(f" Elapsed time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
+        if converged:
+            lines.append(" Normal termination of Gaussian 16.")
+        return "\n".join(lines) + "\n", e_tot, converged, freqs_cm, mol
+
+    if base_m in _SEMI_PM7:
+        e_val, converged, n_cyc, grad_arr, _ = _run_pm7(job, mol)
+        e_tot = e_val
+        lines.append(f" SCF Done:  E(PM7) =  {e_val:18.12f}     A.U. after {n_cyc:4d} cycles")
+        if grad_arr is not None:
+            lines.extend(_fmt_forces(mol, grad_arr))
         elapsed = time.perf_counter() - t0
         lines.append(f" Job cpu time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
         lines.append(f" Elapsed time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
@@ -1963,6 +2121,8 @@ def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | N
     if job.freq or job.raman or job.freq_anharm:
         if mp_obj is not None:
             hess = mp_obj.Hessian(temp_k=job.temperature, press_atm=job.pressure).run()
+        elif td_obj is not None and job.td_root > 0:
+            hess = td_obj.Hessian(state=job.td_root, temp_k=job.temperature, press_atm=job.pressure).run()
         else:
             hess = mf.Hessian(temp_k=job.temperature, press_atm=job.pressure).run()
         raw_f = (
@@ -1970,6 +2130,17 @@ def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | N
         )
         freqs_cm = raw_f * float(job.freq_scale)
         lines.extend(_fmt_freqs(freqs_cm, hess.ir_int, float(hess.zpe)))
+        if job.freq_anharm and hess.hess_2d is not None:
+            vpt2 = _run_vpt2(mf, hess.hess_2d)
+            if vpt2 is not None:
+                harm_w, anharm_w, azpe_cm = vpt2
+                lines.append("")
+                lines.append(" Anharmonic Frequencies (cm**-1):")
+                for k in range(len(anharm_w)):
+                    lines.append(
+                        f"   Mode {k + 1:4d}:   Harm = {float(harm_w[k]):10.4f}   Anharm = {float(anharm_w[k]):10.4f}"
+                    )
+                lines.append(f" Anharmonic Zero-Point Energy = {azpe_cm:12.4f} cm**-1")
 
     if job.nmr:
         nmr_iso = mf.NMR().kernel()

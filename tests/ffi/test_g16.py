@@ -343,7 +343,7 @@ def test_pgauss_roundtrip() -> None:
     assert cube["statistics"]["maximum"] == pytest.approx(8.0)
 
 
-def test_g16_zmatrix_and_variables() -> None:
+def test_g16_zmatrix() -> None:
     """Verify pure-Python Z-matrix parsing (with Variables/Constants) matches Cartesian energy."""
     gjf_zmat = (
         "#P HF/STO-3G SP\n\n"
@@ -400,7 +400,7 @@ def test_g16_zmatrix_and_variables() -> None:
     )
 
 
-def test_g16_link1_opt_freq_and_geom_check() -> None:
+def test_g16_link1_geom_check() -> None:
     """Verify --Link1-- multi-step execution with Geom=Check and Geom=AllCheck."""
     gjf = (
         "%NProcShared=2\n"
@@ -435,7 +435,7 @@ def test_g16_link1_opt_freq_and_geom_check() -> None:
     assert "--Link1--" in res.log
 
 
-def test_g16_genecp_pdcl2_and_auclco() -> None:
+def test_g16_genecp_heavy() -> None:
     """Verify pure-Python GenECP parsing and execution on PdCl2 and AuCl(CO) matches gdft.M."""
     gjf_pd = (
         "%NProcShared=2\n"
@@ -550,7 +550,7 @@ def test_g16_opt_freq_td_scrf_mp2_ccsdt_cart() -> None:
     assert abs(r_cart.e_tot - e_cart_ref) < 1e-8
 
 
-def test_g16_unlimited_atoms_over_512_and_xtb_cli(
+def test_g16_large_natm_xtb_cli(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Verify zero 512-atom cap (600-atom .gjf), GFN2-xTB execution, and in-memory g16 CLI."""
@@ -590,3 +590,62 @@ def test_g16_unlimited_atoms_over_512_and_xtb_cli(
     rc = g16.main([])
     assert rc == 0
     assert "Normal termination of Gaussian 16." in buf_out.getvalue()
+
+
+def test_g16_td_freq_vpt2_pm7() -> None:
+    """Verify TD Freq, Freq=Anharm (VPT2), and PM7 SP/Force dispatch through libgdft."""
+    import re as _re
+
+    from gdft import semiempirical
+
+    # TD=(NStates=2,Root=1) Freq (excited-state Hessian dispatch)
+    gjf_td_freq = (
+        "%nprocshared=2\n"
+        "#p B3LYP/sto-3g TD=(NStates=2,Root=1) Freq\n\n"
+        "td freq h2\n\n"
+        "0 1\n"
+        "H 0.0 0.0 0.0\n"
+        "H 0.0 0.0 0.74\n\n"
+    )
+    r_tdf = g16.parse(gjf_td_freq).run()
+    assert r_tdf.converged and r_tdf.e_tot is not None
+    assert "Excited State   1:" in r_tdf.log
+    assert r_tdf.frequencies.size == 1 and r_tdf.frequencies[0] > 3000.0
+
+    # Freq=Anharm (VPT2) emitting Anharm = ... and Anharmonic Zero-Point Energy = ...
+    mol_h2 = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    r_vpt2 = g16.G16Job.from_mol(
+        mol_h2, method="b3lyp", freq_anharm=True, nproc=2
+    ).run()
+    assert r_vpt2.converged and r_vpt2.e_tot is not None
+    anharm = [
+        float(m.group(1))
+        for m in _re.finditer(r"Anharm\s*=\s*([+-]?\d+(?:\.\d+)?)", r_vpt2.log)
+    ]
+    zpe_m = _re.search(
+        r"Anharmonic Zero-Point Energy\s*=\s*([+-]?\d+(?:\.\d+)?)", r_vpt2.log
+    )
+    assert len(anharm) == 1 and anharm[0] > 2000.0
+    assert zpe_m is not None and float(zpe_m.group(1)) > 1000.0
+
+    # PM7 via g16.run (SP & Force) and gdft.semiempirical.PM7 (no recursion)
+    gjf_pm7 = (
+        "#P PM7 Force\n\n"
+        "water pm7\n\n"
+        "0 1\n"
+        "O 0.0 0.0 0.1173\n"
+        "H 0.0 0.7572 -0.4692\n"
+        "H 0.0 -0.7572 -0.4692\n\n"
+    )
+    r_pm7 = g16.run(gjf_pm7)
+    assert r_pm7.converged and r_pm7.e_tot is not None and np.isfinite(r_pm7.e_tot)
+    assert "Forces (Hartrees/Bohr)" in r_pm7.log
+
+    mol_w = gdft.M(
+        atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+        basis="sto-3g",
+    )
+    pm7_obj = semiempirical.PM7(mol_w, nthreads=2).run()
+    assert pm7_obj.converged and abs(pm7_obj.e_tot - r_pm7.e_tot) < 1e-8
+    g_pm7 = pm7_obj.nuc_grad_method().kernel()
+    assert g_pm7.shape == (3, 3) and np.all(np.isfinite(g_pm7))
