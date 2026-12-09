@@ -19,7 +19,7 @@ void gdft_job_init(gdft_job *job) {
     job->scf_maxit = 128;
     job->scf_diis_max = 16;
     job->scf_diis_cmax = 10.0;
-    job->scf_inc_max = 8;
+    job->scf_inc_max = 16;
     job->dfit_tol = 1e-11;
     job->dfit_metric_tol = 1e-10;
     job->dfit_grad_tol = 1e-11;

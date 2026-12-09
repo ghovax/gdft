@@ -702,7 +702,8 @@ static int newton_cp(const gdft_xcbas *bas, const gdft_blas *blas, const int64_t
         if (eval_single(bas, blas, shs, dm_tot, r, 2, 1, &rho, g, h6, NULL) != 0)
             return 0;
         double gnorm = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
-        if (gnorm < cfg->cp_grad_tol) {
+        double gtol = cfg->cp_grad_tol * (rho > 1.0 ? rho : 1.0);
+        if (gnorm < gtol) {
             if (rho < cfg->vac_rho_cut)
                 return 0;
             out_r[0] = r[0];
@@ -755,7 +756,8 @@ static int newton_cp(const gdft_xcbas *bas, const gdft_blas *blas, const int64_t
     if (eval_single(bas, blas, shs, dm_tot, r, 1, 0, &rho, g, NULL, NULL) != 0)
         return 0;
     double gnorm = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
-    if (gnorm < cfg->cp_grad_tol && rho >= cfg->vac_rho_cut) {
+    double gtol = cfg->cp_grad_tol * (rho > 1.0 ? rho : 1.0);
+    if (gnorm < gtol && rho >= cfg->vac_rho_cut) {
         out_r[0] = r[0];
         out_r[1] = r[1];
         out_r[2] = r[2];

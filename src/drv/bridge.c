@@ -755,7 +755,7 @@ int gdft_bridge_fc3_asr(
     ac.asr_tol = bc.asr_tol;
     ac.asr_max_iter = bc.asr_max_iter;
     ac.nthreads = bc.nthreads;
-    int rc = gdft_anharm_fc3_asr(n_triplets, idx_i, idx_j, idx_k, fc3, 1, &ac, fc3, max_residual);
+    int rc = gdft_anharm_fc3_asr(n_triplets, idx_i, idx_j, idx_k, fc3, 0, &ac, fc3, max_residual);
     gdft_arena_free(mk);
     return rc;
 }

@@ -574,10 +574,10 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
         job->ref->fock(ref, it, has_hyb ? 1 : 0, D_d, jk_d);
         return 0;
     }
-    const int inc_max = job->scf_inc_max > 0 ? job->scf_inc_max : 8;
-    int do_inc = (inc->valid && inc->Dt && inc->J && inc->dD && inc->dJ && inc->steps < inc_max);
+    const int inc_max = job->scf_inc_max > 0 ? job->scf_inc_max : 16;
+    const int can_inc = (inc->valid && inc->Dt && inc->J && inc->dD && inc->dJ);
     double dd_max = 0.0;
-    if (do_inc) {
+    if (can_inc) {
         for (int64_t i = 0; i < nn; i++) {
             const double dv = Dt_d[i] - inc->Dt[i];
             inc->dD[i] = dv;
@@ -585,11 +585,10 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
             if (av > dd_max)
                 dd_max = av;
         }
-        if (inc->base_norm > 0.0 && dd_max < 1e-3 * inc->base_norm)
-            do_inc = 0;
     }
+    const int do_inc = (can_inc && inc->steps < inc_max && dd_max <= 0.5);
     if (do_inc) {
-        if (dd_max > 1e-14) {
+        if (dd_max > job->scf_inc_k_dd_min) {
             gdft_df_coul(bl, dfb, &dctx->mf, n, dctx->pack, inc->dD, 1, NULL, inc->dJ, nthreads);
 #pragma omp simd
             for (int64_t i = 0; i < nn; i++)
@@ -1390,7 +1389,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
         const double coarse_grad = fmax(job->scf_grid_grad_min, job->scf_grid_grad_rel * dtol);
         const double coarse_de = fmax(job->scf_grid_de_min, job->scf_grid_de_rel * base_etol) * e_scale;
         const int fine_cutoff = scf_lim > job->scf_grid_fine_reserve ? scf_lim - job->scf_grid_fine_reserve : scf_lim / 2;
-        if (use_coarse && ((it >= 2 && max_err < coarse_grad && fabs(e_tot - e_prev) < coarse_de) || it >= fine_cutoff)) {
+        const int coarse_floor = (it >= 4 && fabs(e_tot - e_prev) < coarse_de
+            && max_err < job->scf_floor_err_fac * coarse_grad
+            && max_err >= job->scf_floor_err_ratio * err_prev);
+        if (use_coarse && ((it >= 2 && max_err < coarse_grad && fabs(e_tot - e_prev) < coarse_de) || coarse_floor || it >= fine_cutoff)) {
             use_coarse = 0;
             status |= scf_promote_grid(&m, &grid, &cgrid, job, &fs, &bl, &soao, it, ns, rohf, ns_fock, n, nmo, nel,
                 occ, used_fermi, used_damp, enuc, e_solv, H_d, S_d, X_d, SX_d, C_d, D_d, jk_d, jk.jk_lr,
