@@ -6548,3 +6548,305 @@ def calc_dmc_fn(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "e_trial_ha": float(dmc.e_trial),
         "accept_rate": float(dmc.accept_rate),
     }
+
+
+@register_calc(
+    "pbc_ncmag_mae_dmi",
+    category="pbc",
+    tags=("pbc", "ncmag", "c1_asym"),
+    applies=lambda m: "pbc" in m.tags and bool(m.extra.get("ncmag_pbc")),
+    cost_rank=71,
+)
+def calc_pbc_ncmag_mae_dmi(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Periodic non-collinear spinor SCF, spin-spiral, Force Theorem MAE, and LKAG/DMI."""
+    from gdft.pbc import ncmag
+
+    nk = 32
+    kpts = np.zeros((nk, 3), dtype=np.float64)
+    kpts[:, 0] = np.arange(nk, dtype=np.float64) / nk
+    t_hop = np.array([-0.12, -0.10, -0.08], dtype=np.float64)
+    eps_cf = np.array([0.04, -0.02, -0.02], dtype=np.float64)
+    r_vec = np.array([[0, 0, 0], [1, 0, 0], [-1, 0, 0]], dtype=np.int32)
+    h0_r = np.zeros((3, 3, 3), dtype=np.complex128)
+    h0_r[0] = np.diag(eps_cf)
+    h0_r[1] = np.diag(t_hop)
+    h0_r[2] = np.diag(t_hop)
+    h0_k = np.zeros((nk, 3, 3), dtype=np.complex128)
+    for ik, kx in enumerate(kpts[:, 0]):
+        ph = np.exp(2.0j * np.pi * kx)
+        h0_k[ik] = h0_r[0] + h0_r[1] * ph + h0_r[2] * np.conj(ph)
+
+    lx = np.array([[0, 0, 0], [0, 0, -1j], [0, 1j, 0]], dtype=np.complex128)
+    ly = np.array([[0, 0, 1j], [0, 0, 0], [-1j, 0, 0]], dtype=np.complex128)
+    lz = np.array([[0, -1j, 0], [1j, 0, 0], [0, 0, 0]], dtype=np.complex128)
+    xi = float(spec.extra.get("ncmag_soc_xi", 0.045))
+    rashba = float(spec.extra.get("ncmag_rashba", 0.025))
+    stoner_val = float(spec.extra.get("ncmag_stoner", 0.45))
+
+    h_soc_site = ncmag.soc_ls(np.full(3, xi, dtype=np.float64), lx, ly, lz)
+    h_soc_k = np.broadcast_to(h_soc_site[None, :, :], (nk, 6, 6)).copy()
+    sigma_y = np.array([[0.0, -1.0j], [1.0j, 0.0]], dtype=np.complex128)
+    sigma_z = np.array([[1.0, 0.0], [0.0, -1.0]], dtype=np.complex128)
+    eye3 = np.eye(3, dtype=np.complex128)
+    for ik, kx in enumerate(kpts[:, 0]):
+        h_soc_k[ik] += np.kron(2.0 * rashba * np.sin(2.0 * np.pi * kx) * sigma_y, eye3)
+
+    i_stoner = np.full(3, stoner_val, dtype=np.float64)
+    m_init = np.array(
+        [[0.15, 0.0, 0.45], [0.15, 0.0, 0.45], [0.15, 0.0, 0.45]],
+        dtype=np.float64,
+    )
+    cfg = ncmag.NcmagConfig(smear=0.01, n_contour=32, n_matsubara=8, nthreads=2)
+    scf_res = ncmag.ncmag_scf(h0_k, 2.5, i_stoner, m_init, h_soc_k=h_soc_k, cfg=cfg)
+    m_mag = np.linalg.norm(scf_res.m_orb, axis=1)
+    sp0 = ncmag.spin_spiral(
+        h0_r, r_vec, kpts, [0.0, 0.0, 0.0], i_stoner, m_mag, n_elec=2.5, cfg=cfg
+    )
+    spq = ncmag.spin_spiral(
+        h0_r, r_vec, kpts, [0.25, 0.0, 0.0], i_stoner, m_mag, n_elec=2.5, cfg=cfg
+    )
+    b_mag = -0.5 * i_stoner * m_mag
+    mae_zx = ncmag.mae(
+        h0_k, 2.5, b_mag, [0.0, 0.0, 1.0], [1.0, 0.0, 0.0], h_soc_k=h_soc_k, cfg=cfg
+    )
+    mae_tr = ncmag.mae(
+        h0_k, 2.5, b_mag, [0.0, 0.0, 1.0], [0.0, 0.0, -1.0], h_soc_k=h_soc_k, cfg=cfg
+    )
+    delta_orb = i_stoner * m_mag
+    h_spinor = np.zeros((nk, 6, 6), dtype=np.complex128)
+    for ik in range(nk):
+        h_spinor[ik] = (
+            np.kron(np.eye(2, dtype=np.complex128), h0_k[ik])
+            + h_soc_k[ik]
+            - 0.5 * np.kron(sigma_z, np.diag(delta_orb))
+        )
+    lk = ncmag.lkag(
+        h_spinor,
+        kpts,
+        scf_res.mu,
+        delta_orb,
+        [(0, 0, [1, 0, 0]), (0, 0, [-1, 0, 0])],
+        site_offs=[0, 3],
+        cfg=cfg,
+    )
+    dmi_norm = float(np.linalg.norm(lk[0].dmi))
+    dmi_asym_err = float(np.linalg.norm(lk[0].dmi + lk[1].dmi))
+    m_tot_norm = float(np.linalg.norm(scf_res.m_tot))
+    conv = bool(
+        scf_res.converged
+        and np.isfinite(scf_res.e_tot)
+        and m_tot_norm > 0.05
+        and abs(mae_tr.mae) < 1e-10
+        and dmi_asym_err < 1e-10
+        and dmi_norm > 1e-5
+    )
+    return {
+        "energy_ha": float(scf_res.e_tot),
+        "converged": conv,
+        "m_tot_norm": m_tot_norm,
+        "spiral_de_ha": float(spq.e_tot - sp0.e_tot),
+        "mae_zx_ha": float(mae_zx.mae),
+        "mae_tr_err": float(abs(mae_tr.mae)),
+        "lkag_j_iso_ha": float(lk[0].j_iso),
+        "dmi_norm_ha": dmi_norm,
+        "dmi_asym_err": dmi_asym_err,
+    }
+
+
+@register_calc(
+    "pbc_gipaw_nmr_efg",
+    category="pbc",
+    tags=("pbc", "gipaw", "nmr", "efg", "c1_asym"),
+    applies=lambda m: (
+        "pbc" in m.tags and m.spin == 0 and bool(m.extra.get("gipaw_pbc"))
+    ),
+    cost_rank=72,
+)
+def calc_pbc_gipaw_nmr_efg(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Periodic GIPAW solid-state NMR chemical shielding and traceless Ewald EFG/NQR."""
+    from gdft.pbc import gipaw
+
+    cfg = gipaw.GipawConfig(nthreads=2)
+    cell = _pbc_chain_cell(spec, basis="sto-3g")
+    nmr_res = gipaw.nmr_pbc(cell, nk=(2, 1, 1), cfg=cfg)
+    a_lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+    atoms_bohr = spec.extra["atoms_bohr"]
+    xyz = np.asarray([pos for _, pos in atoms_bohr], dtype=np.float64)
+    z_ion = np.asarray(
+        gdft.gto.M(
+            atom=atoms_bohr, basis="sto-3g", unit="Bohr", verbose=0
+        ).atom_charges(),
+        dtype=np.float64,
+    )
+    q_nuc = np.asarray(
+        spec.extra.get("q_nuc_barn", [0.04] * len(z_ion)),
+        dtype=np.float64,
+    )
+    efg_res = gipaw.efg(a_lat, xyz, z_ion, q_nuc_barn=q_nuc, cfg=cfg)
+    decomp_err = float(
+        np.max(
+            np.abs(
+                nmr_res.sigma
+                - (nmr_res.sigma_dia + nmr_res.sigma_para + nmr_res.sigma_macro)
+            )
+        )
+    )
+    efg_trace_err = float(np.max(np.abs(efg_res.trace)))
+    v_zz_max = float(np.max(np.abs(efg_res.v_zz)))
+    cq_max_mhz = float(np.max(np.abs(efg_res.cq_mhz)))
+    conv = bool(
+        np.all(np.isfinite(nmr_res.sigma_iso))
+        and decomp_err < 1e-10
+        and efg_trace_err < 1e-10
+        and v_zz_max > 1e-4
+    )
+    return {
+        "energy_ha": float(np.mean(nmr_res.sigma_iso)),
+        "converged": conv,
+        "sigma_iso_0_ppm": float(nmr_res.sigma_iso[0]),
+        "sigma_decomp_err": decomp_err,
+        "efg_trace_err": efg_trace_err,
+        "efg_vzz_max_au": v_zz_max,
+        "nqr_cq_max_mhz": cq_max_mhz,
+    }
+
+
+@register_calc(
+    "pbc_eels_sq_gr",
+    category="pbc",
+    tags=("pbc", "gipaw", "eels", "scat", "c1_asym"),
+    applies=lambda m: "pbc" in m.tags and m.spin == 0 and bool(m.extra.get("eels_pbc")),
+    cost_rank=73,
+)
+def calc_pbc_eels_sq_gr(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Periodic RPA EELS loss spectrum and X-ray/neutron scattering S(Q) and G(r)."""
+    from gdft.pbc import gipaw
+    from gdft.pbc import wannier as wn
+
+    cell = _pbc_chain_cell(spec, basis="sto-3g")
+    bloch = wn.pbc_bloch(
+        cell, (4, 1, 1), need_overlaps=False, need_pol=False, nthreads=2
+    )
+    a_lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+    vol = abs(float(np.linalg.det(a_lat)))
+    nkt, nb = bloch.eigvals.shape
+    nocc = int(bloch.nocc)
+    occ = np.zeros((nkt, nb), dtype=np.float64)
+    occ[:, :nocc] = 2.0
+    m_kq = np.zeros((nkt, nb, nb), dtype=np.complex128)
+    m_kq[:, :nocc, nocc:] = 0.05
+    m_kq[:, nocc:, :nocc] = 0.05
+    wgt = np.full(nkt, 1.0 / nkt, dtype=np.float64)
+
+    eels_res = gipaw.eels(
+        vol,
+        [0.05, 0.0, 0.0],
+        wgt,
+        bloch.eigvals,
+        bloch.eigvals,
+        occ,
+        occ,
+        m_kq,
+        cfg=gipaw.GipawConfig(n_omega=64, omega_max=2.0, eta=0.05, nthreads=2),
+    )
+    lind_res = gipaw.eels_lindhard(
+        float(2 * nocc) / vol,
+        0.05,
+        cfg=gipaw.GipawConfig(n_omega=64, omega_max=2.0, eta=0.02, nthreads=2),
+    )
+    atoms_bohr = spec.extra["atoms_bohr"]
+    xyz = np.asarray([pos for _, pos in atoms_bohr], dtype=np.float64)
+    zs = np.asarray(
+        gdft.gto.M(
+            atom=atoms_bohr, basis="sto-3g", unit="Bohr", verbose=0
+        ).atom_charges(),
+        dtype=np.int32,
+    )
+    scat_cfg = gipaw.GipawConfig(n_q=128, n_r=128, nthreads=2)
+    sc_x = gipaw.scat(zs, xyz, a_lat=a_lat, mode="xray", cfg=scat_cfg)
+    sc_n = gipaw.scat(zs, xyz, a_lat=a_lat, mode="neutron", cfg=scat_cfg)
+    energy_ha = float(2.0 * np.mean(np.sum(bloch.eigvals[:, :nocc], axis=1)))
+    conv = bool(
+        np.isfinite(energy_ha)
+        and eels_res.loss_peak > 0.0
+        and eels_res.f_sum_loss > 0.0
+        and lind_res.omega_p_eff > 0.0
+        and np.all(np.isfinite(sc_x.s_q))
+        and np.all(np.isfinite(sc_x.g_r))
+        and np.all(np.isfinite(sc_n.s_q))
+        and np.all(np.isfinite(sc_n.g_r))
+    )
+    return {
+        "energy_ha": energy_ha,
+        "converged": conv,
+        "eels_omega_peak_ha": float(eels_res.omega_peak),
+        "eels_loss_peak": float(eels_res.loss_peak),
+        "eels_f_sum": float(eels_res.f_sum_loss),
+        "lindhard_wp_ha": float(lind_res.omega_p_eff),
+        "xray_sq_max": float(np.max(sc_x.s_q)),
+        "neutron_sq_max": float(np.max(sc_n.s_q)),
+    }
+
+
+@register_calc(
+    "negf_ballistic_iv",
+    category="negf",
+    tags=("negf", "transport", "c1_asym"),
+    applies=lambda m: "negf" in m.tags and m.spin == 0 and bool(m.extra.get("negf")),
+    cost_rank=74,
+)
+def calc_negf_ballistic_iv(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Sancho-Rubio + Landauer-Buttiker non-orthogonal GTO junction T(E), I(V), and LOE/IETS."""
+    from gdft.pbc import negf
+
+    mf = gdft.scf.RHF(mol)
+    mf.kernel()
+    cfg = negf.NEGFConfig(sr_tol=1e-12, eta=1e-5, temp_k=300.0, n_quad=64, nthreads=2)
+    junc = negf.NEGF.partition_scf(
+        mf,
+        left_ao=spec.extra["left_ao"],
+        dev_ao=spec.extra["dev_ao"],
+        right_ao=spec.extra["right_ao"],
+        left_bulk_ao=spec.extra["left_bulk_ao"],
+        right_bulk_ao=spec.extra["right_bulk_ao"],
+        cfg=cfg,
+    )
+    nocc = int(mol.nelectron // 2)
+    e_homo = float(mf.mo_energy[nocc - 1])
+    e_lumo = float(mf.mo_energy[nocc])
+    e_fermi = 0.5 * (e_homo + e_lumo)
+    energies = np.linspace(e_homo - 0.4, e_lumo + 0.4, 31)
+    sp = junc.spectrum(energies, return_channels=True)
+    g_ef = float(junc.conductance(e_fermi))
+    biases = np.linspace(-0.2, 0.2, 9)
+    iv = junc.iv(e_fermi, biases)
+    nd = len(spec.extra["dev_ao"])
+    i0, i1 = spec.extra.get("ep_pair", [0, min(1, nd - 1)])
+    ep_mats = np.zeros((1, nd, nd), dtype=np.complex128)
+    ep_mats[0, i0, i1] = 0.04
+    ep_mats[0, i1, i0] = 0.04
+    loe = junc.loe_iets(e_fermi, [0.05], ep_mats, biases=biases)
+    iets_max = float(np.max(np.abs(loe.iets))) if loe.iets is not None else 0.0
+    iv_zero_err = float(abs(iv[len(biases) // 2]))
+    t_max = float(np.max(sp.trans))
+    conv = bool(
+        mf.converged
+        and np.all(np.isfinite(sp.trans))
+        and np.all(sp.trans >= -1e-10)
+        and np.all(sp.dos >= -1e-10)
+        and t_max > 0.05
+        and g_ef >= 0.0
+        and iv_zero_err < 1e-12
+        and np.max(np.abs(iv)) > 1e-4
+        and np.isfinite(iets_max)
+        and iets_max > 0.0
+    )
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": conv,
+        "trans_max": t_max,
+        "conductance_ef_au": g_ef,
+        "iv_max_au": float(np.max(np.abs(iv))),
+        "iv_zero_err": iv_zero_err,
+        "iets_max": iets_max,
+    }

@@ -3906,6 +3906,11 @@ N     0.71439    2.61943    2.40776
             "pbc": True,
             "wannier_pbc": True,
             "polar_pbc": True,
+            "ncmag_pbc": True,
+            "eels_pbc": True,
+            "ncmag_soc_xi": 0.035,
+            "ncmag_rashba": 0.020,
+            "ncmag_stoner": 0.42,
             "elements": ["B", "N"],
             "a_bohr": [
                 [6.9, 0.18, -0.12],
@@ -3952,6 +3957,8 @@ H     0.76731    2.46067    2.30192
             "pbc": True,
             "wannier_pbc": True,
             "polar_pbc": True,
+            "gipaw_pbc": True,
+            "q_nuc_barn": [-0.0401, 0.0, -0.0401, 0.0],
             "elements": ["Li", "H"],
             "a_bohr": [
                 [7.8, 0.16, -0.1],
@@ -3998,6 +4005,10 @@ O     0.82022    2.69880    2.61943
         extra={
             "pbc": True,
             "corr_pbc": True,
+            "ncmag_pbc": True,
+            "ncmag_soc_xi": 0.045,
+            "ncmag_rashba": 0.025,
+            "ncmag_stoner": 0.45,
             "elements": ["Mg", "O"],
             "a_bohr": [
                 [8.1, 0.2, -0.15],
@@ -4093,5 +4104,100 @@ H     0.00000    0.00000    2.00000
         ),
         description="Stretched H2 bond (2.0 A) for multi-determinant phaseless AFQMC",
         extra={"qmc": True, "qmc_multidet": True},
+    ),
+    MoleculeSpec(
+        name="beo_p1_quad",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+Be     0.05292   0.07408   0.06350
+O      1.56107   0.66147   0.34397
+Be     1.93150   2.03733   1.29648
+O      0.60855   1.87858   2.56651
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "ionic",
+                "multispecies",
+                "pbc",
+                "polar",
+                "solid",
+            )
+        ),
+        description="Distorted P1 BeO polar quadrupolar crystal for GIPAW NMR, EFG/NQR, EELS, and scattering",
+        extra={
+            "pbc": True,
+            "gipaw_pbc": True,
+            "eels_pbc": True,
+            "elements": ["Be", "O"],
+            "a_bohr": [
+                [6.4, 0.18, -0.12],
+                [0.14, 6.3, 0.16],
+                [-0.15, 0.12, 6.2],
+            ],
+            "atoms_bohr": [
+                ("Be", (0.10, 0.14, 0.12)),
+                ("O", (2.95, 1.25, 0.65)),
+                ("Be", (3.65, 3.85, 2.45)),
+                ("O", (1.15, 3.55, 4.85)),
+            ],
+            "chain_a_bohr": [[6.2, 0.0, 0.0]],
+            "chain_atoms_bohr": [
+                ("Be", (0.0, 0.0, 0.0)),
+                ("O", (2.85, 0.08, -0.05)),
+            ],
+            "q_nuc_barn": [0.05288, -0.02558, 0.05288, -0.02558],
+            "mass_amu": [9.012, 15.999, 9.012, 15.999],
+        },
+    ),
+    MoleculeSpec(
+        name="h6_wire",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+H      0.00000   0.00000   0.00000
+H      0.95000   0.00000   0.00000
+H      1.92000   0.45000   0.20000
+H      2.84000  -0.18000   0.58000
+H      3.85000   0.00000   0.00000
+H      4.80000   0.00000   0.00000
+""",
+        tags=frozenset(("c1_asym", "closed_shell", "negf", "wire")),
+        description="Non-orthogonal GTO H6 molecular wire with C1 scattering core for NEGF transport",
+        extra={
+            "negf": True,
+            "left_bulk_ao": [0],
+            "left_ao": [1],
+            "dev_ao": [2, 3],
+            "right_ao": [4],
+            "right_bulk_ao": [5],
+            "ep_pair": [0, 1],
+        },
+    ),
+    MoleculeSpec(
+        name="li6_wire",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+Li     0.00000   0.00000   0.00000
+Li     2.80000   0.00000   0.00000
+Li     5.65000   0.52000   0.24000
+Li     8.28000  -0.22000   0.68000
+Li    11.20000   0.00000   0.00000
+Li    14.00000   0.00000   0.00000
+""",
+        tags=frozenset(("c1_asym", "closed_shell", "metal", "negf", "wire")),
+        description="Multi-channel non-orthogonal GTO Li6 metallic wire with C1 core for NEGF transport",
+        extra={
+            "negf": True,
+            "left_bulk_ao": [0, 1, 2, 3, 4],
+            "left_ao": [5, 6, 7, 8, 9],
+            "dev_ao": [10, 11, 12, 13, 14, 15, 16, 17, 18, 19],
+            "right_ao": [20, 21, 22, 23, 24],
+            "right_bulk_ao": [25, 26, 27, 28, 29],
+            "ep_pair": [1, 6],
+        },
     ),
 )

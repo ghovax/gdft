@@ -980,6 +980,10 @@ def test_c1_asym_tier_matrix() -> None:
         "pbc_topo_chern_z2",
         "pbc_dftu_lr",
         "pbc_dmet_dmft",
+        "pbc_ncmag_mae_dmi",
+        "pbc_gipaw_nmr_efg",
+        "pbc_eels_sq_gr",
+        "negf_ballistic_iv",
     }
     assert c1_calcs == expected_c1_calcs
 
@@ -1341,3 +1345,89 @@ def test_qmc_matrix() -> None:
         if cname == "dmc_fn":
             assert res.energy_ha < e_hf - 0.02
             assert float(res.metrics["accept_rate"]) > 0.8
+
+
+def test_ncmag_gipaw_negf_matrix() -> None:
+    """Verify non-collinear magnetism, GIPAW NMR/EFG/EELS/scattering, and NEGF cells."""
+    import numpy as np
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    assert len(MOLECULES) >= 155
+    assert len(CALCULATIONS) >= 195
+
+    new_mols = ("beo_p1_quad", "h6_wire", "li6_wire")
+    for mname in new_mols:
+        assert mname in mol_by_name, f"missing molecule: {mname}"
+        spec = mol_by_name[mname]
+        assert "c1_asym" in spec.tags
+        coords = np.asarray(
+            [
+                [float(p) for p in line.split()[1:4]]
+                for line in spec.atoms.strip().splitlines()
+                if line.split()
+            ],
+            dtype=np.float64,
+        )
+        for i in range(len(coords)):
+            for j in range(i + 1, len(coords)):
+                dist = float(np.linalg.norm(coords[j] - coords[i]))
+                assert dist >= 0.90, f"{mname} clash: min_dist={dist:.3f} A"
+
+    new_calcs = (
+        "pbc_ncmag_mae_dmi",
+        "pbc_gipaw_nmr_efg",
+        "pbc_eels_sq_gr",
+        "negf_ballistic_iv",
+    )
+    for cname in new_calcs:
+        assert cname in calc_by_name, f"missing calculation: {cname}"
+        assert not calc_by_name[cname].matches(mol_by_name["h2o"])
+
+    assert calc_by_name["pbc_ncmag_mae_dmi"].matches(mol_by_name["mgo_p1_distorted"])
+    assert calc_by_name["pbc_ncmag_mae_dmi"].matches(mol_by_name["bn_p1_polar"])
+    assert calc_by_name["pbc_gipaw_nmr_efg"].matches(mol_by_name["beo_p1_quad"])
+    assert calc_by_name["pbc_gipaw_nmr_efg"].matches(mol_by_name["lih_p1_chain"])
+    assert calc_by_name["pbc_eels_sq_gr"].matches(mol_by_name["beo_p1_quad"])
+    assert calc_by_name["pbc_eels_sq_gr"].matches(mol_by_name["bn_p1_polar"])
+    assert calc_by_name["negf_ballistic_iv"].matches(mol_by_name["h6_wire"])
+    assert calc_by_name["negf_ballistic_iv"].matches(mol_by_name["li6_wire"])
+
+    cells = (
+        ("mgo_p1_distorted", "pbc_ncmag_mae_dmi"),
+        ("bn_p1_polar", "pbc_ncmag_mae_dmi"),
+        ("beo_p1_quad", "pbc_gipaw_nmr_efg"),
+        ("lih_p1_chain", "pbc_gipaw_nmr_efg"),
+        ("beo_p1_quad", "pbc_eels_sq_gr"),
+        ("bn_p1_polar", "pbc_eels_sq_gr"),
+        ("h6_wire", "negf_ballistic_iv"),
+        ("li6_wire", "negf_ballistic_iv"),
+    )
+    for mname, cname in cells:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.wall_s < 5.0, f"{mname}/{cname} too slow: {res.wall_s:.2f}s"
+        assert res.peak_rss_mb > 0.0
+        if cname == "pbc_ncmag_mae_dmi":
+            assert float(res.metrics["m_tot_norm"]) > 0.05
+            assert float(res.metrics["mae_tr_err"]) < 1e-10
+            assert float(res.metrics["dmi_asym_err"]) < 1e-10
+            assert float(res.metrics["dmi_norm_ha"]) > 1e-5
+        if cname == "pbc_gipaw_nmr_efg":
+            assert float(res.metrics["sigma_decomp_err"]) < 1e-10
+            assert float(res.metrics["efg_trace_err"]) < 1e-10
+            assert float(res.metrics["efg_vzz_max_au"]) > 1e-4
+        if cname == "pbc_eels_sq_gr":
+            assert float(res.metrics["eels_loss_peak"]) > 0.0
+            assert float(res.metrics["eels_f_sum"]) > 0.0
+            assert float(res.metrics["lindhard_wp_ha"]) > 0.0
+            assert float(res.metrics["xray_sq_max"]) > 0.5
+            assert float(res.metrics["neutron_sq_max"]) > 0.5
+        if cname == "negf_ballistic_iv":
+            assert float(res.metrics["trans_max"]) > 0.05
+            assert float(res.metrics["iv_zero_err"]) < 1e-12
+            assert float(res.metrics["iv_max_au"]) > 1e-4
+            assert float(res.metrics["iets_max"]) > 0.0
