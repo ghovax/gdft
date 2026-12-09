@@ -41,6 +41,7 @@
 #include "gdft/gdft_afqmc.h"
 #include "gdft/gdft_qmc.h"
 #include "gdft/gdft_ncmag.h"
+#include "gdft/gdft_mlip.h"
 #include "gdft_drv.h"
 #include "gdft/gdft_api.h"
 #include "pgauss.h"
