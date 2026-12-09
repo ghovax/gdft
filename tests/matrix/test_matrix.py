@@ -466,7 +466,6 @@ def test_matrix_registry_full() -> None:
         "dcb_4c",
         "x2c_pce_prop",
         "pw_kb_ibz",
-        "pw_dfpt",
         "pbc_gw_bse",
         "pbc_stress",
         "adc2",
@@ -999,6 +998,35 @@ def test_c1_asym_tier_matrix() -> None:
         "pm7_sp",
         "qmmm_pbe_xtb",
         "sp_pbe_tzvp",
+        "adc2",
+        "afqmc_rhf",
+        "cas_dmrg",
+        "casscf",
+        "casscf_tzvp",
+        "ccsd_aug_dz",
+        "ccsd_t",
+        "cpcm_grad_b3lyp",
+        "dcb_4c",
+        "dlpno_ccsdt",
+        "dmc_fn",
+        "eom_ccsd",
+        "epr_g_hyperfine",
+        "mp2_aug_dz",
+        "mp2_qzvp",
+        "nmr_pbe0",
+        "pbc_gw_bse",
+        "rijcosx_b3lyp_qzvp",
+        "rijcosx_pbe0_tzvp",
+        "smd_sp_b3lyp",
+        "sp_b3lyp_tzvp",
+        "td_uks_b3lyp",
+        "uccsd",
+        "ump2",
+        "vmc_sj",
+        "x2c_b3lyp",
+        "x2c_b3lyp_tzvp",
+        "x2c_pce_prop",
+        "xms_caspt2",
     }
     assert c1_calcs == expected_c1_calcs
 
@@ -1870,6 +1898,97 @@ def test_c36_wide_matrix() -> None:
         ("meoh_100_c1", "qmmm_pbe_xtb"),
     )
     for mname, cname in live_cells:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.peak_rss_mb > 0.0
+
+
+def test_c37_wide_matrix() -> None:
+    """Verify wide non-redundant C1/P1 expansion across excited, CC, solvation, MR, EPR/NMR, PBC, and multi-scale tiers."""
+    import gdft
+    import numpy as np
+    from gdft.pbc.pw import ibz_reduce
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+    assert len(MOLECULES) >= 193
+    assert len(CALCULATIONS) >= 219
+
+    new_mols = (
+        "chf_cho_rad_c1",
+        "chfcl_oh_c1",
+        "s_2_chloropropanoic_c1",
+        "h2c_si_hf_c1",
+        "chcl_nh2_rad_c1",
+        "chf_cn_oh_c1",
+        "alp_p1_distorted",
+        "ala7_45h2o_c1",
+        "acetonitrile_105_c1",
+    )
+    for mname in new_mols:
+        assert mname in mol_by_name, f"missing wide-matrix molecule: {mname}"
+        spec = mol_by_name[mname]
+        assert "c1_asym" in spec.tags
+        lines = [ln.strip() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+        coords = np.array(
+            [[float(p) for p in ln.split()[1:4]] for ln in lines], dtype=np.float64
+        )
+        diff = coords[:, None, :] - coords[None, :, :]
+        dist = np.sqrt(np.sum(diff * diff, axis=-1))
+        np.fill_diagonal(dist, np.inf)
+        assert float(np.min(dist)) >= 0.90, f"{mname} clash: min_d={np.min(dist):.3f}"
+        if "pbc" in spec.tags:
+            lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+            nsym, ibz_k, _, _ = ibz_reduce(lat, spec.extra["atoms_bohr"], (2, 2, 2))
+            assert nsym == 1, f"{mname} expected P1 (nsym=1), got {nsym}"
+            assert len(ibz_k) == 8
+        else:
+            mol = gdft.M(
+                atom=spec.atoms,
+                basis="sto-3g" if spec.natm > 100 else spec.basis,
+                charge=spec.charge,
+                spin=spec.spin,
+                unit="Angstrom",
+            )
+            gp, _, _ = gdft.symm.detect_symm(mol, tol=0.15)
+            assert gp == "C1", f"{mname} expected C1, got {gp}"
+
+    assert 180 <= mol_by_name["ala7_45h2o_c1"].natm <= 250
+    assert 600 <= mol_by_name["acetonitrile_105_c1"].natm <= 900
+
+    new_calcs = (
+        "td_uks_b3lyp",
+        "cpcm_grad_b3lyp",
+        "smd_sp_b3lyp",
+        "epr_g_hyperfine",
+        "nmr_pbe0",
+    )
+    for cname in new_calcs:
+        assert cname in calc_by_name, f"missing wide-matrix calculation: {cname}"
+
+    live_cells = (
+        ("li4h2_wire_c1", "negf_ballistic_iv"),
+        ("chf_cho_rad_c1", "td_uks_b3lyp"),
+        ("chfcl_oh_c1", "dlpno_ccsdt"),
+        ("chfcl_oh_c1", "ccsd_t"),
+        ("s_2_chloropropanoic_c1", "cpcm_grad_b3lyp"),
+        ("s_2_chloropropanoic_c1", "smd_sp_b3lyp"),
+        ("h2c_si_hf_c1", "xms_caspt2"),
+        ("h2c_si_hf_c1", "cas_dmrg"),
+        ("chcl_nh2_rad_c1", "epr_g_hyperfine"),
+        ("chf_cn_oh_c1", "nmr_pbe0"),
+        ("alp_p1_distorted", "pbc_gw_bse"),
+        ("alp_p1_distorted", "mlip_aimd_pbe"),
+        ("ala7_45h2o_c1", "gfn2_xtb"),
+        ("acetonitrile_105_c1", "gfn2_xtb"),
+        ("acetonitrile_105_c1", "qmmm_pbe_xtb"),
+    )
+    for mname, cname in live_cells:
+        assert calc_by_name[cname].matches(mol_by_name[mname]), (
+            f"{mname}/{cname} mismatch"
+        )
         res = run_cell(mname, cname)
         assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
         assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"

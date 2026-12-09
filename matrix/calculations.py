@@ -1362,7 +1362,14 @@ def calc_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     }
 
 
-@register_calc("ccsd_t", category="posthf", cost_rank=75, pyscf_fn=_pyscf_ccsd_t_oracle)
+@register_calc(
+    "ccsd_t",
+    category="posthf",
+    tags=("c1_asym",),
+    applies=lambda m: "c1_asym" not in m.tags or m.name == "chfcl_oh_c1",
+    cost_rank=75,
+    pyscf_fn=_pyscf_ccsd_t_oracle,
+)
 def calc_ccsd_t(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, None).run()
     cc = gdft.cc.CCSDT(mf).run()
@@ -2311,8 +2318,12 @@ def calc_pw_dfpt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "pbc_gw_bse",
     category="pbc",
-    tags=("pbc",),
-    applies=lambda m: "pbc" in m.tags and "metal" not in m.tags,
+    tags=("c1_asym", "pbc"),
+    applies=lambda m: (
+        "pbc" in m.tags
+        and "metal" not in m.tags
+        and ("c1_asym" not in m.tags or m.name == "alp_p1_distorted")
+    ),
     cost_rank=72,
 )
 def calc_pbc_gw_bse(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
@@ -2680,9 +2691,13 @@ def calc_rijcosx_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "dlpno_ccsdt",
     category="multiscale",
-    tags=("multiscale",),
+    tags=("c1_asym", "multiscale"),
     applies=lambda m: (
-        m.spin == 0 and m.natm <= 24 and "pbc" not in m.tags and "ecp" not in m.tags
+        m.spin == 0
+        and m.natm <= 24
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and ("c1_asym" not in m.tags or m.name == "chfcl_oh_c1")
     ),
     cost_rank=76,
 )
@@ -2694,6 +2709,7 @@ def calc_dlpno_ccsdt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "energy_ha": float(cc.e_tot),
         "e_corr_ha": float(cc.e_corr),
         "e_t_ha": float(getattr(cc, "e_t", 0.0)),
+        "converged": bool(mf.converged and cc.converged),
     }
 
 
@@ -3713,9 +3729,13 @@ def calc_eom_ea_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "cas_dmrg",
     category="posthf",
-    tags=("posthf", "mcscf"),
+    tags=("c1_asym", "mcscf", "posthf"),
     applies=lambda m: (
-        m.spin == 0 and m.natm <= 6 and "pbc" not in m.tags and "ecp" not in m.tags
+        m.spin == 0
+        and m.natm <= 6
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+        and ("c1_asym" not in m.tags or m.name == "h2c_si_hf_c1")
     ),
     cost_rank=64,
 )
@@ -6900,7 +6920,7 @@ _MASS_AMU: dict[int, float] = {
 @register_calc(
     "mlip_aimd_pbe",
     category="mlip",
-    tags=("mlip", "aimd", "c1_asym"),
+    tags=("mlip", "aimd", "c1_asym", "pbc"),
     applies=lambda m: bool(m.extra.get("mlip_aimd")),
     cost_rank=75,
 )
@@ -7741,4 +7761,106 @@ def calc_mp2_qzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "e_corr_ha": float(mp.e_corr),
         "converged": bool(mp.converged),
         "nao": int(mol_b.nao),
+    }
+
+
+_TD_UKS_MOLS = frozenset(("chf_cho_rad_c1",))
+_CPCM_GRAD_MOLS = frozenset(("s_2_chloropropanoic_c1",))
+_SMD_SP_MOLS = frozenset(("s_2_chloropropanoic_c1",))
+_EPR_GHF_MOLS = frozenset(("chcl_nh2_rad_c1",))
+_NMR_PBE0_MOLS = frozenset(("chf_cn_oh_c1",))
+
+
+@register_calc(
+    "td_uks_b3lyp",
+    category="td",
+    tags=("c1_asym", "open_shell", "td"),
+    applies=lambda m: m.name in _TD_UKS_MOLS and m.spin > 0 and "pbc" not in m.tags,
+    cost_rank=42,
+)
+def calc_td_uks_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Unrestricted TD-B3LYP vertical excitation energies on open-shell C1 chromophores."""
+    mf = _make_mf(mol, "b3lyp").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=3).run()
+    e_ha = td.e
+    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and td.converged),
+        "nstates": len(e_ev) if e_ev is not None else 0,
+        "exc_ev": [float(x) for x in e_ev] if e_ev is not None else [],
+    }
+
+
+@register_calc(
+    "cpcm_grad_b3lyp",
+    category="solv",
+    tags=("c1_asym", "grad", "solv"),
+    applies=lambda m: m.name in _CPCM_GRAD_MOLS and "pbc" not in m.tags,
+    cost_rank=36,
+)
+def calc_cpcm_grad_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """CPCM aqueous-solvated B3LYP analytic nuclear gradient on chiral C1 molecules."""
+    mf = gdft.solvent.CPCM(_make_mf(mol, "b3lyp"), solvent="water").run()
+    g = mf.Gradients().kernel()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "grad_rms": float(np.sqrt(np.mean(g * g))),
+        "grad_max": float(np.max(np.abs(g))),
+    }
+
+
+@register_calc(
+    "smd_sp_b3lyp",
+    category="solv",
+    tags=("c1_asym", "solv"),
+    applies=lambda m: m.name in _SMD_SP_MOLS and "pbc" not in m.tags,
+    cost_rank=28,
+)
+def calc_smd_sp_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """SMD DMSO-solvated B3LYP single-point energy on chiral C1 molecules."""
+    mf = gdft.solvent.SMD(_make_mf(mol, "b3lyp"), solvent="dmso").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+    }
+
+
+@register_calc(
+    "epr_g_hyperfine",
+    category="prop",
+    tags=("c1_asym", "epr", "open_shell", "prop"),
+    applies=lambda m: m.name in _EPR_GHF_MOLS and m.spin > 0 and "pbc" not in m.tags,
+    cost_rank=44,
+)
+def calc_epr_g_hyperfine(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Relativistic EPR g-tensor shift and isotropic hyperfine coupling on C1 radicals."""
+    mf = _make_mf(mol, "b3lyp").run()
+    g_res = gdft.x2c.epr_gtensor(mol)
+    hf_res = gdft.x2c.epr_hyperfine(mol)
+    a_iso = np.asarray(hf_res["a_iso_mhz"], dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "dg_iso_ppm": float(g_res["dg_iso_ppm"]),
+        "a_iso_max_mhz": float(np.max(np.abs(a_iso))) if a_iso.size else 0.0,
+    }
+
+
+@register_calc(
+    "nmr_pbe0",
+    category="prop",
+    tags=("c1_asym", "nmr", "prop"),
+    applies=lambda m: m.name in _NMR_PBE0_MOLS and m.spin == 0 and "pbc" not in m.tags,
+    cost_rank=39,
+)
+def calc_nmr_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """PBE0 GIAO isotropic NMR shielding constants on chiral C1 molecules."""
+    mf = _make_mf(mol, "pbe0").run()
+    iso = gdft.prop.NMR(mf).kernel()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nmr_iso_mean": float(np.mean(iso)) if len(iso) else None,
     }
