@@ -484,6 +484,53 @@ int gdft_metfac_facs_d(const gdft_blas *blas, const gdft_metfac *mf, double *raw
     return 0;
 }
 
+void *gdft_big_alloc(size_t bytes);
+
+int gdft_metfac_facs_pk(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t nsig,
+    double **out_ptr, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    GDFT_SPAN_N("nsig", nsig);
+    *out_ptr = NULL;
+    if (nsig <= 0 || mf->nfit <= 0) {
+        *out_ptr = raw;
+        return 0;
+    }
+    if (mf->low) {
+        if (raw_trsm(blas, mf, nsig, raw, nthreads))
+            return 1;
+        *out_ptr = raw;
+        return 0;
+    }
+    const int64_t naux = mf->naux, nfit = mf->nfit;
+    double *out = gdft_big_alloc((size_t)(nfit * nsig) * sizeof(double));
+    if (!out)
+        return 1;
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (blas->set_threads)
+        blas->set_threads(nthreads > 1 ? (int)nthreads : 1);
+    enum { _PK_COLS = 256 };
+    for (int64_t k0 = 0; k0 < nfit; k0 += _PK_COLS) {
+        const int64_t kb = nfit - k0 < _PK_COLS ? nfit - k0 : _PK_COLS;
+        int64_t last = naux;
+        for (int zero = 1; last > 0; last--) {
+            for (int64_t k = k0; k < k0 + kb; k++)
+                if (mf->rm12[(last - 1) * nfit + k] != 0.0)
+                    zero = 0;
+            if (!zero)
+                break;
+        }
+        if (last > 0)
+            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, kb, nsig, last, 1.0,
+                mf->rm12 + k0, nfit, raw, nsig, 0.0, out + k0 * nsig, nsig);
+        else
+            memset(out + k0 * nsig, 0, (size_t)(kb * nsig) * sizeof(double));
+    }
+    if (blas->set_threads && saved > 0)
+        blas->set_threads(saved);
+    *out_ptr = out;
+    return 0;
+}
+
 /* Two-step pivoted Cholesky decomposition (Folkestad, Kjonstad, Koch, JCP 150, 194112, 2019).
  * First selects pivots solely from updated diagonals, then builds orthogonal Cholesky vectors
  * in row-major layout chol(k, n) with guaranteed ||mat - chol^T chol||_max <= tau. */

@@ -362,8 +362,10 @@ static int rt_df_ex_mat(const gdft_blas *bl, int64_t nfit, int64_t n, int chunk,
     }
 
     const int nt = nthreads > 1 ? nthreads : 1;
+    const int is_pk = gdft_df_is_pk(dfb);
     double *k_tls = gdft_take_zeros((size_t)((int64_t)nt * nn) * sizeof(double));
-    if (!k_tls) {
+    double *bq_buf = is_pk ? gdft_take((size_t)(qb_max * nn) * sizeof(double)) : NULL;
+    if (!k_tls || (is_pk && !bq_buf)) {
         gdft_arena_free(mark);
         return GDFT_ERR_ALLOC;
     }
@@ -371,6 +373,11 @@ static int rt_df_ex_mat(const gdft_blas *bl, int64_t nfit, int64_t n, int chunk,
     for (int64_t q0 = 0; q0 < nfit; q0 += qb_max) {
         const int64_t qb = (nfit - q0 < qb_max) ? (nfit - q0) : qb_max;
         const double *Bq = dfb + q0 * nn;
+        if (is_pk) {
+            for (int64_t q = 0; q < qb; q++)
+                gdft_df_pk_unpack_one(dfb, q0 + q, bq_buf + q * nn);
+            Bq = bq_buf;
+        }
         /* T[q, mu, sig] = sum_lam B[q, mu, lam] * D[lam, sig] */
         bl->dgemm(_RT_ROW_MAJOR, _RT_NO_TRANS, _RT_NO_TRANS, qb * n, n, n, 1.0, Bq, n, D, n, 0.0, T, n);
         const int saved_thr = bl->get_threads ? bl->get_threads() : 0;

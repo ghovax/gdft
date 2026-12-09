@@ -157,10 +157,12 @@ int gdft_posthf_grad_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         const gdft_mark am = gdft_arena_mark();
         double *c_act = gdft_take((size_t)(n * nact) * sizeof(double));
         double *tmp = gdft_take((size_t)(nmo * n) * sizeof(double));
+        double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         for (int64_t mu = 0; mu < n; mu++)
             memcpy(c_act + mu * nact, w->C_f + mu * nmo + core, (size_t)nact * sizeof(double));
         for (int64_t P = 0; P < nfit; P++) {
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C_f, nmo, w->dfb + P * nn, n, 0.0, tmp, n);
+            const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C_f, nmo, bp, n, 0.0, tmp, n);
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nact, n, 1.0, tmp, n, c_act, nact, 0.0,
                 b_full + P * nmo * nact, nact);
         }
@@ -316,11 +318,13 @@ int gdft_posthf_grad_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
                 double *co_f = gdft_take((size_t)(n * O) * sizeof(double));
                 double *xk = gdft_take((size_t)(nfit * n * O) * sizeof(double));
                 double *yk = gdft_take((size_t)(nfit * n * O) * sizeof(double));
-                if (co_f && xk && yk && O > 0) {
+                double *bfull_k = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+                if (co_f && xk && yk && (!gdft_df_is_pk(w->dfb) || bfull_k) && O > 0) {
                     for (int64_t mu = 0; mu < n; mu++)
                         memcpy(co_f + mu * O, w->C_f + mu * nmo, (size_t)O * sizeof(double));
                     for (int64_t P = 0; P < nfit; P++) {
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, w->dfb + P * nn, n, co_f, O, 0.0, xk + P * n * O, O);
+                        const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull_k);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, bp, n, co_f, O, 0.0, xk + P * n * O, O);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, p_tot, n, xk + P * n * O, O, 0.0, yk + P * n * O, O);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, O, 1.0, yk + P * n * O, O, co_f, O, 0.0, ao, n);
                         double *dst = wts_fit + P * nn;

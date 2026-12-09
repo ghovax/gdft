@@ -477,6 +477,9 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
             status = gdft_metfac_facs(bl, &d->mf, raw, n, f->facs, job->nthreads);
         }
         gdft_arena_free(rmk);
+    } else if (!status && gdft_df_is_pk(d->store)) {
+        for (int64_t q = 0; q < nfit; q++)
+            gdft_df_pk_unpack_one(d->store, q, f->facs + q * nn);
     } else if (!status) {
         memcpy(f->facs, d->store, (size_t)(nfit * nn) * sizeof(double));
     }
@@ -529,11 +532,13 @@ static int chan_make(chan_t *c, const fit_t *f, const gdft_blas *bl, const doubl
     c->fitpair = pair;
     const gdft_mark cmk = gdft_arena_mark();
     double *half = gdft_take((size_t)(nfit * n * o) * sizeof(double));
-    const int status = 0;
+    double *bfull = gdft_df_is_pk(f->facs) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+    const int status = (!half || (gdft_df_is_pk(f->facs) && !bfull)) ? -1 : 0;
     if (!status) {
         memcpy(c->occ, occ, (size_t)(n * o) * sizeof(double));
         for (int64_t q = 0; q < nfit; q++) {
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, f->facs + q * nn, n, occ, o, 0.0,
+            const double *fq = gdft_df_slice_ptr(f->facs, q, n, bfull);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, fq, n, occ, o, 0.0,
                 half + q * n * o, o);
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, occ, o, half + q * n * o, o, 0.0, pair + q * o * o,
                 o);
@@ -894,8 +899,12 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
                     for (int64_t p = 0; p < naux; p++)
                         for (int64_t j = 0; j < nkeep; j++)
                             trim_rm12[p * nkeep + j] = d_in->mf.rm12[p * nfit + keep_col[j]];
-                    for (int64_t j = 0; j < nkeep; j++)
-                        memcpy(trim_store + j * nn, d_in->store + keep_col[j] * nn, (size_t)nn * sizeof(double));
+                    for (int64_t j = 0; j < nkeep; j++) {
+                        if (gdft_df_is_pk(d_in->store))
+                            gdft_df_pk_unpack_one(d_in->store, keep_col[j], trim_store + j * nn);
+                        else
+                            memcpy(trim_store + j * nn, d_in->store + keep_col[j] * nn, (size_t)nn * sizeof(double));
+                    }
                     d_trim.mf.rm12 = trim_rm12;
                     d_trim.mf.nfit = nkeep;
                     d_trim.nfit = nkeep;

@@ -124,12 +124,12 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         {
             const gdft_mark tm = gdft_arena_mark();
             double *tmp = gdft_take((size_t)(nmo * n) * sizeof(double));
-#ifdef _OPENMP
+            double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
-#endif
             for (int64_t P = 0; P < nfit; P++) {
-                if (!tmp) continue;
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C_f, nmo, w->dfb + P * nn, n, 0.0, tmp, n);
+                if (!tmp || (gdft_df_is_pk(w->dfb) && !bfull)) continue;
+                const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C_f, nmo, bp, n, 0.0, tmp, n);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nact, n, 1.0, tmp, n, c_act, nact, 0.0,
                     b_full + P * nmo * nact, nact);
             }
@@ -337,12 +337,12 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
                 {
                     const gdft_mark tm = gdft_arena_mark();
                     double *ao = gdft_take((size_t)nn * sizeof(double));
-#ifdef _OPENMP
+                    double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
-#endif
                     for (int64_t P = 0; P < nfit; P++) {
-                        if (!ao) continue;
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, w->dfb + P * nn, n, co_f, O, 0.0, xk + P * n * O, O);
+                        if (!ao || (gdft_df_is_pk(w->dfb) && !bfull)) continue;
+                        const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, bp, n, co_f, O, 0.0, xk + P * n * O, O);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, p_tot, n, xk + P * n * O, O, 0.0, yk + P * n * O, O);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, O, 1.0, yk + P * n * O, O, co_f, O, 0.0, ao, n);
                         double *dst = wts_fit + P * nn;
@@ -449,14 +449,16 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
         const int nth_cc = job->nthreads > 1 ? job->nthreads : 1;
         const int sv_cc = (nth_cc > 1 && nfit >= 4 && bl->get_threads) ? bl->get_threads() : 0;
         if (nth_cc > 1 && nfit >= 4 && bl->set_threads) bl->set_threads(1);
-#pragma omp parallel num_threads(nth_cc) if (nth_cc > 1 && nfit >= 4)
+#pragma omp parallel num_threads(nth_cc)
         {
             const gdft_mark tm = gdft_arena_mark();
             double *tmp = gdft_take((size_t)(m * n) * sizeof(double));
+            double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
             for (int64_t P = 0; P < nfit; P++) {
-                if (!tmp) continue;
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, n, n, 1.0, c_act, m, w->dfb + P * n * n, n, 0.0, tmp, n);
+                if (!tmp || (gdft_df_is_pk(w->dfb) && !bfull)) continue;
+                const double *bpf = gdft_df_slice_ptr(w->dfb, P, n, bfull);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, n, n, 1.0, c_act, m, bpf, n, 0.0, tmp, n);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, m, n, 1.0, tmp, n, c_act, m, 0.0, b_act + P * m2, m);
                 const double *bp = b_act + P * m2;
                 for (int64_t i = 0; i < o; i++) {

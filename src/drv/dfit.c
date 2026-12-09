@@ -15,20 +15,24 @@ void gdft_3c_stream_free(void *stream);
 void gdft_3c_stream_set_opt(void *stream, void *opt, void (*opt_del)(void **));
 void gdft_3c_stream_fill_cache(void *stream, int64_t nthreads);
 size_t gdft_3c_stream_cache_bytes(const void *stream);
+int gdft_df_is_pk(const double *store);
+void gdft_df_pk_free(void *store);
+size_t gdft_df_pk_bytes(const double *store);
+void gdft_df_pk_unpack_one(const double *store, int64_t p, double *restrict full);
 
 typedef struct {
     _Atomic int refs;
-    int is_stream;
+    int kind;
     double *data;
     gdft_metfac mf;
 } df_store_rc_t;
 
-static df_store_rc_t *df_store_rc_init(double *data, const gdft_metfac *mf, int is_stream) {
+static df_store_rc_t *df_store_rc_init(double *data, const gdft_metfac *mf, int kind) {
     if (!data) return NULL;
     df_store_rc_t *rc = malloc(sizeof(*rc));
     if (!rc) return NULL;
     atomic_init(&rc->refs, 1);
-    rc->is_stream = is_stream;
+    rc->kind = kind;
     rc->data = data;
     rc->mf = *mf;
     return rc;
@@ -38,21 +42,26 @@ static void df_store_rc_retain(df_store_rc_t *rc) {
     if (rc) atomic_fetch_add_explicit(&rc->refs, 1, memory_order_relaxed);
 }
 
-static void df_store_rc_release(df_store_rc_t *rc, double *fallback, gdft_metfac *mf_fallback, int is_stream) {
+static void df_store_free_raw(double *data, int kind) {
+    if (!data)
+        return;
+    if (kind == 2)
+        gdft_3c_stream_free(data);
+    else if (kind == 3 || gdft_df_is_pk(data))
+        gdft_df_pk_free(data);
+    else
+        gdft_big_free(data);
+}
+
+static void df_store_rc_release(df_store_rc_t *rc, double *fallback, gdft_metfac *mf_fallback, int kind) {
     if (rc) {
         if (atomic_fetch_sub_explicit(&rc->refs, 1, memory_order_acq_rel) == 1) {
-            if (rc->is_stream)
-                gdft_3c_stream_free(rc->data);
-            else
-                gdft_big_free(rc->data);
+            df_store_free_raw(rc->data, rc->kind);
             gdft_metfac_free(&rc->mf);
             free(rc);
         }
     } else {
-        if (is_stream)
-            gdft_3c_stream_free(fallback);
-        else
-            gdft_big_free(fallback);
+        df_store_free_raw(fallback, kind);
         if (mf_fallback)
             gdft_metfac_free(mf_fallback);
     }
@@ -60,7 +69,7 @@ static void df_store_rc_release(df_store_rc_t *rc, double *fallback, gdft_metfac
 
 /* Geometry- and basis-keyed in-memory DF cache (8-slot LRU, thread-safe, atexit-cleaned).
  * Reuses factored metric and 3-center tensors across Opt Freq, Link1, Counterpoise, and ONIOM.
- * Packed J-only tensors above _DF_PACK_INCORE_BUDGET stream on the fly (pack == 2) with O(N_aux + N_pairs) memory. */
+ * Packed J-only jobs stream Direct-RI-J on the fly (pack == 2) with O(N_aux + N_pairs) memory. */
 enum {
     _DF_CACHE_CAP = 64
 };
@@ -96,7 +105,7 @@ static void df_cache_slot_free(df_cache_slot_t *s) {
     if (!s->valid)
         return;
     free(s->bas), free(s->env), free(s->offs);
-    df_store_rc_release(s->store_rc, s->store, &s->mf, s->pack == 2);
+    df_store_rc_release(s->store_rc, s->store, &s->mf, s->pack == 2 ? 2 : (gdft_df_is_pk(s->store) ? 3 : 0));
     memset(s, 0, sizeof(*s));
 }
 
@@ -106,7 +115,7 @@ static void df_cache_clear(void) {
 }
 
 void gdft_dfit_free(gdft_dfit *d) {
-    df_store_rc_release((df_store_rc_t *)d->store_rc, d->store, &d->mf, d->pack == 2);
+    df_store_rc_release((df_store_rc_t *)d->store_rc, d->store, &d->mf, d->pack == 2 ? 2 : (gdft_df_is_pk(d->store) ? 3 : 0));
     free(d->env), free(d->bas), free(d->offs);
     memset(d, 0, sizeof(*d));
 }
@@ -171,14 +180,13 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
                 env[env_len++] = x->coeffs[i];
             offs[sh + 1] = offs[sh] + gdft_nfn(x->l, 0);
         }
-    const size_t pack_incore_bytes = 2048ULL << 20;
     const int cache_slots = 8 < _DF_CACHE_CAP ? 8 : _DF_CACHE_CAP;
     const size_t lru_budget = 256ULL << 20;
     const size_t lru_max_entry = 128ULL << 20;
     const int64_t n = m->nao, naux = offs[nsh] - n;
     const int pack_req = omega > 0.0 ? 0 : (force_pack || job->func->hyb_x == 0.0);
-    const size_t pack_bytes = (size_t)naux * (size_t)(n * (n + 1) / 2) * sizeof(double);
-    const int pack = !pack_req ? 0 : (pack_bytes > pack_incore_bytes ? 2 : 1);
+    const int pack = pack_req ? 2 : 0;
+    const int make_pack = pack_req ? 2 : 3;
     double *store = NULL;
     gdft_metfac mf = { 0 };
     int64_t kept = 0;
@@ -192,7 +200,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     key_h = fnv1a_bytes(key_h, &naux, sizeof(naux));
     key_h = fnv1a_bytes(key_h, &n, sizeof(n));
     key_h = fnv1a_bytes(key_h, &nbas_orb, sizeof(nbas_orb));
-    key_h = fnv1a_bytes(key_h, &pack, sizeof(pack));
+    key_h = fnv1a_bytes(key_h, &make_pack, sizeof(make_pack));
     key_h = fnv1a_bytes(key_h, &cartd, sizeof(cartd));
     key_h = fnv1a_bytes(key_h, &necp, sizeof(necp));
     key_h = fnv1a_bytes(key_h, &omega, sizeof(omega));
@@ -206,7 +214,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     for (int i = 0; i < cache_slots; i++) {
         df_cache_slot_t *sl = &_df_cache[i];
         if (sl->valid && sl->hash == key_h && sl->nsh == nsh && sl->env_len == env_len
-            && sl->naux == naux && sl->nao == n && sl->nbas == nbas_orb && sl->pack == pack
+            && sl->naux == naux && sl->nao == n && sl->nbas == nbas_orb && sl->pack == make_pack
             && sl->cartd == cartd && sl->necp == necp && sl->omega == omega
             && sl->tol == tol && sl->metric_tol == metric_tol
             && memcmp(sl->bas, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int)) == 0
@@ -227,7 +235,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
 
     if (!cache_hit) {
 
-        const int64_t est_len = (pack == 2) ? (naux * naux) : (pack ? (naux * (n * (n + 1) / 2)) : (naux * n * n));
+        const int64_t est_len = (make_pack == 2) ? (naux * naux) : (make_pack ? (naux * (n * (n + 1) / 2)) : (naux * n * n));
         const size_t est_bytes = (size_t)est_len * sizeof(double);
         size_t pre_used = 0;
         for (int i = 0; i < cache_slots; i++)
@@ -248,7 +256,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, nsh, env);
         const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, nsh, env);
         kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
-            schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
+            schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, make_pack, &mf, &store, nthreads);
         if (pack == 2 && store && kept > 0) {
             gdft_stream_cfg scfg;
             gdft_stream_cfg_init(&scfg);
@@ -272,9 +280,10 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         }
         ci->opt_del(&opt);
         /* Cache DF tensors within a bounded total-memory LRU budget for reuse across Counterpoise / Opt Freq / Link1. */
-        const int64_t store_len = (pack == 2)
+        const int64_t store_len = (make_pack == 2)
             ? (naux * naux + (int64_t)(gdft_3c_stream_cache_bytes(store) / sizeof(double)))
-            : (pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n));
+            : (make_pack == 3 ? (int64_t)(gdft_df_pk_bytes(store) / sizeof(double))
+                              : (make_pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n)));
         const size_t store_bytes = (size_t)store_len * sizeof(double);
         if (store && kept > 0 && store_bytes <= lru_max_entry) {
             if (!_df_cache_atexit_set) {
@@ -307,7 +316,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             }
             df_cache_slot_t *sl = &_df_cache[victim];
             df_cache_slot_free(sl);
-            store_rc = !mf.h2_ulv ? df_store_rc_init(store, &mf, pack == 2) : NULL;
+            store_rc = !mf.h2_ulv ? df_store_rc_init(store, &mf, make_pack == 2 ? 2 : (make_pack == 3 ? 3 : 0)) : NULL;
             sl->bas = malloc((size_t)(nsh * BAS_SLOTS) * sizeof(int));
             sl->env = malloc((size_t)env_len * sizeof(double));
             sl->offs = malloc((size_t)(nsh + 1) * sizeof(int64_t));
@@ -321,7 +330,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
                 sl->store_rc = store_rc;
                 sl->hash = key_h, sl->nsh = nsh, sl->env_len = env_len, sl->naux = naux;
                 sl->nao = n, sl->nbas = nbas_orb, sl->cartd = cartd, sl->necp = necp;
-                sl->kept = kept, sl->store_len = store_len, sl->pack = pack;
+                sl->kept = kept, sl->store_len = store_len, sl->pack = make_pack;
                 sl->omega = omega, sl->tol = tol, sl->metric_tol = metric_tol;
                 sl->stamp = ++_df_cache_tick;
                 sl->valid = 1;
@@ -432,13 +441,16 @@ int gdft_df_bpq(const gdft_blas *bl, const gdft_job *job, int64_t nfit, int64_t 
         pb = 1;
     if (pb > nfit)
         pb = nfit;
+    const int is_pk = gdft_df_is_pk(store);
     const int64_t nn = n * n, mm = m * m;
     int err = 0;
-#pragma omp parallel num_threads(par_thr) if (par_thr > 1 && nfit >= 4)
+#pragma omp parallel num_threads(par_thr)
     {
         const gdft_mark tmark = gdft_arena_mark();
         double *tmp = gdft_take((size_t)(pb * n * m) * sizeof(double));
-        if (!tmp) {
+        double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+        const int ok = (tmp != NULL && (!is_pk || bfull != NULL));
+        if (!ok) {
 #ifdef _OPENMP
 #pragma omp atomic write
 #endif
@@ -446,12 +458,20 @@ int gdft_df_bpq(const gdft_blas *bl, const gdft_job *job, int64_t nfit, int64_t 
         }
 #pragma omp for schedule(static)
         for (int64_t p0 = 0; p0 < nfit; p0 += pb) {
-            if (!tmp)
+            if (!ok)
                 continue;
             const int64_t pn = (nfit - p0) < pb ? (nfit - p0) : pb;
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * n, m, n, 1.0, store + p0 * nn, n, ca, m, 0.0, tmp, m);
-            for (int64_t q = 0; q < pn; q++)
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, ca, m, tmp + q * n * m, m, 0.0, bpq + (p0 + q) * mm, m);
+            if (is_pk) {
+                for (int64_t q = 0; q < pn; q++) {
+                    gdft_df_pk_unpack_one(store, p0 + q, bfull);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, n, 1.0, bfull, n, ca, m, 0.0, tmp, m);
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, ca, m, tmp, m, 0.0, bpq + (p0 + q) * mm, m);
+                }
+            } else {
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * n, m, n, 1.0, store + p0 * nn, n, ca, m, 0.0, tmp, m);
+                for (int64_t q = 0; q < pn; q++)
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, ca, m, tmp + q * n * m, m, 0.0, bpq + (p0 + q) * mm, m);
+            }
         }
         gdft_arena_free(tmark);
     }

@@ -1213,8 +1213,10 @@ static int exact_rdm_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol
     double *b_full = gdft_take((size_t)(nfit * nmo * nact) * sizeof(double));
     double *b_act = gdft_take((size_t)(nfit * na2) * sizeof(double));
     double *tmp_mn = gdft_take((size_t)(nmo * n) * sizeof(double));
+    double *bfull_m = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
     for (int64_t P = 0; P < nfit; P++) {
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C, nmo, w->dfb + P * nn, n, 0.0, tmp_mn, n);
+        const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull_m);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C, nmo, bp, n, 0.0, tmp_mn, n);
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nact, n, 1.0, tmp_mn, n, c_act, nact, 0.0, b_full + P * nmo * nact, nact);
         const double *bf = b_full + P * nmo * nact;
         double *ba = b_act + P * na2;
@@ -1378,9 +1380,11 @@ static int exact_rdm_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol
         /* HF exchange cross term: -0.5 * (D_HF * K[p_tot] + p_tot * K[D_HF]) */
         double *xk = gdft_take((size_t)(nfit * n * (O > 0 ? O : 1)) * sizeof(double));
         double *yk = gdft_take((size_t)(nfit * n * (O > 0 ? O : 1)) * sizeof(double));
+        double *bfull_k = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         if (O > 0) {
             for (int64_t P = 0; P < nfit; P++) {
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, w->dfb + P * nn, n, co, O, 0.0, xk + P * n * O, O);
+                const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull_k);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, bp, n, co, O, 0.0, xk + P * n * O, O);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, p_tot, n, xk + P * n * O, O, 0.0, yk + P * n * O, O);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, O, 1.0, yk + P * n * O, O, co, O, 0.0, ao, n);
                 double *dst = wts_fit + P * nn;
@@ -1394,7 +1398,7 @@ static int exact_rdm_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol
         double *bp_c = gdft_take_zeros((size_t)nfit * sizeof(double));
         double *bd_c = gdft_take_zeros((size_t)nfit * sizeof(double));
         for (int64_t P = 0; P < nfit; P++) {
-            const double *bP = w->dfb + P * nn;
+            const double *bP = gdft_df_slice_ptr(w->dfb, P, n, bfull_k);
             double sp = 0.0, sd = 0.0;
             for (int64_t e = 0; e < nn; e++) { sp += bP[e] * p_tot[e]; sd += bP[e] * w->D[e]; }
             bp_c[P] = sp; bd_c[P] = sd;

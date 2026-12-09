@@ -1909,10 +1909,12 @@ int gdft_eom_ipeasf_run(const void *wfn_v, const gdft_job *job, const void *mol_
             memcpy(c_vb + mu * vb, cb + mu * nmo + mol->nel[1], (size_t)vb * sizeof(double));
         }
         const int64_t nn = n * n;
+        double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         for (int64_t P = 0; P < nfit; P++) {
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, oa, n, n, 1.0, c_oa, oa, w->dfb + P * nn, n, 0.0, tmp_o, n);
+            const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, oa, n, n, 1.0, c_oa, oa, bp, n, 0.0, tmp_o, n);
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, oa, oa, n, 1.0, tmp_o, n, c_oa, oa, 0.0, b_oa + P * oa * oa, oa);
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, vb, n, n, 1.0, c_vb, vb, w->dfb + P * nn, n, 0.0, tmp_v, n);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, vb, n, n, 1.0, c_vb, vb, bp, n, 0.0, tmp_v, n);
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, vb, vb, n, 1.0, tmp_v, n, c_vb, vb, 0.0, b_vb + P * vb * vb, vb);
         }
 

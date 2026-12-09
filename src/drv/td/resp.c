@@ -506,13 +506,15 @@ int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, const g
             const int sv = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
             if (nth > 1 && bl->set_threads)
                 bl->set_threads(1);
-#pragma omp parallel num_threads(nth) if (nth > 1 && nfit > 1)
+#pragma omp parallel num_threads(nth)
             {
                 const gdft_mark pm = gdft_arena_mark();
                 double *half = gdft_take((size_t)(n * o) * sizeof(double));
+                double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
                 for (int64_t q = 0; q < nfit; q++) {
-                    bl->dgemm(101, 111, 111, n, o, n, 1.0, w->dfb + q * nn, n, op->occ, o, 0.0, half, o);
+                    const double *bq = gdft_df_slice_ptr(w->dfb, q, n, bfull);
+                    bl->dgemm(101, 111, 111, n, o, n, 1.0, bq, n, op->occ, o, 0.0, half, o);
                     bl->dgemm(101, 112, 111, o, o, n, 1.0, op->occ, o, half, o, 0.0, op->b_oo + q * o * o, o);
                     bl->dgemm(101, 112, 111, o, v, n, 1.0, half, o, op->virt, v, 0.0, op->b_ov + q * o * v, v);
                 }
@@ -561,6 +563,7 @@ static int td_ex_mo(const td_op *op, int64_t len, const double *x, int paired, d
         const gdft_mark tm = gdft_arena_mark();
         double *w_blk = gdft_take((size_t)lon * sizeof(double));
         double *m_blk = paired ? gdft_take((size_t)(o * lo) * sizeof(double)) : NULL;
+        double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         double *v_loc = v_parts + (size_t)tid * (size_t)lon;
         double *t2_loc = paired ? t2_parts + (size_t)tid * (size_t)lod : NULL;
 #pragma omp for schedule(static)
@@ -568,7 +571,8 @@ static int td_ex_mo(const td_op *op, int64_t len, const double *x, int paired, d
             const double *boo_q = op->b_oo + q * o * o;
             for (int64_t c = 0; c < len; c++)
                 bl->dgemm(101, 111, 111, o, n, o, 1.0, boo_q, o, op->left + c * o * n, n, 0.0, w_blk + c * o * n, n);
-            bl->dgemm(101, 111, 111, lo, n, n, 1.0, w_blk, n, w->dfb + q * nn, n, 1.0, v_loc, n);
+            const double *bq = gdft_df_slice_ptr(w->dfb, q, n, bfull);
+            bl->dgemm(101, 111, 111, lo, n, n, 1.0, w_blk, n, bq, n, 1.0, v_loc, n);
             if (paired) {
                 const double *bov_q = op->b_ov + q * o * v;
                 bl->dgemm(101, 111, 112, o, lo, v, 1.0, bov_q, v, x, v, 0.0, m_blk, lo);

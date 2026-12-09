@@ -223,11 +223,20 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                 {
                     const gdft_mark pm = gdft_arena_mark();
                     double *half = gdft_take((size_t)(qb * n * o) * sizeof(double));
+                    double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
                     for (int64_t q0 = 0; q0 < nfit; q0 += qb) {
                         const int64_t qn = (nfit - q0) < qb ? (nfit - q0) : qb;
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, qn * n, o, n, 1.0, w->dfb + q0 * nn, n, c->occ[s], o,
-                            0.0, half, o);
+                        if (gdft_df_is_pk(w->dfb)) {
+                            for (int64_t k = 0; k < qn; k++) {
+                                gdft_df_pk_unpack_one(w->dfb, q0 + k, bfull);
+                                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, bfull, n, c->occ[s], o,
+                                    0.0, half + k * n * o, o);
+                            }
+                        } else {
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, qn * n, o, n, 1.0, w->dfb + q0 * nn, n, c->occ[s], o,
+                                0.0, half, o);
+                        }
                         for (int64_t k = 0; k < qn; k++) {
                             const int64_t q = q0 + k;
                             double *boa_q = c->b_oa[s] + q * o * nmo;
@@ -332,6 +341,7 @@ static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, 
         const gdft_mark tm = gdft_arena_mark();
         double *w_blk = gdft_take((size_t)lon * sizeof(double));
         double *m_blk = gdft_take((size_t)(o * lo) * sizeof(double));
+        double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         double *v_loc = v_parts + (size_t)tid * (size_t)lon;
         double *t2_loc = t2_parts + (size_t)tid * (size_t)lom;
 #pragma omp for schedule(static)
@@ -342,7 +352,8 @@ static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, 
             for (int64_t k = 0; k < len; k++)
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, n, o, 1.0, boo_q, o, left_s + k * o * n, n, 0.0,
                     w_blk + k * o * n, n);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, lo, n, n, 1.0, w_blk, n, w->dfb + q * nn, n, 1.0, v_loc, n);
+            const double *bq = gdft_df_slice_ptr(w->dfb, q, n, bfull);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, lo, n, n, 1.0, w_blk, n, bq, n, 1.0, v_loc, n);
             /* T2 (pure MO): M_k[i, j] = sum_p B^q_{ip} rot_k[j, p]; T2_k += M_k @ B^q_{jp} */
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, lo, nmo, 1.0, boa_q, nmo, rot_s, nmo, 0.0, m_blk, lo);
             for (int64_t k = 0; k < len; k++)
