@@ -29,6 +29,48 @@ extern "C" {
 /** @brief Default Gauss-Legendre quadrature points on [0, 1] for transition-state Fock integration. */
 #define GDFT_ALMO_TS_QUAD_PTS 4
 
+/** @brief Default density-fitting exchange chunk size for ALMO Fock builds. */
+#define GDFT_ALMO_DF_CHUNK 128
+
+/** @brief Default metric eigenvalue threshold for symmetric orthogonalization and inversions. */
+#define GDFT_ALMO_EIG_CUT 1e-12
+
+/** @brief Default overlap eigenvalue threshold for projected virtual-orbital canonicalization. */
+#define GDFT_ALMO_VIRT_CUT 1e-10
+
+/** @brief Default minimum occupied-virtual orbital gap for COV charge-transfer pairs (Hartree). */
+#define GDFT_ALMO_GAP_MIN 1e-6
+
+/** @brief Default Tikhonov regularization for MI-SCF Pulay DIIS extrapolation. */
+#define GDFT_ALMO_DIIS_REG 1e-12
+
+/** @brief Default adaptive virtual-orbital level-shift increment on energy rise (Hartree). */
+#define GDFT_ALMO_SHIFT_STEP 0.25
+
+/** @brief Default maximum adaptive virtual-orbital level shift (Hartree). */
+#define GDFT_ALMO_SHIFT_MAX 2.0
+
+/** @brief Default initial Fock damping fraction when MI-SCF energy oscillates. */
+#define GDFT_ALMO_DAMP_INIT 0.25
+
+/** @brief Default incremental Fock damping step on consecutive energy rises. */
+#define GDFT_ALMO_DAMP_STEP 0.125
+
+/** @brief Default maximum Fock damping fraction for MI-SCF anti-oscillation. */
+#define GDFT_ALMO_DAMP_MAX 0.75
+
+/** @brief Default energy-rise tolerance triggering MI-SCF anti-oscillation safeguards (Hartree). */
+#define GDFT_ALMO_OSC_DE_TOL 1e-10
+
+/** @brief Default MI-SCF gradient norm below which adaptive level shift relaxes (Hartree). */
+#define GDFT_ALMO_SHIFT_RELAX_GRAD 1e-3
+
+/** @brief Default MI-SCF gradient norm below which Fock damping is cleared (Hartree). */
+#define GDFT_ALMO_DAMP_RELAX_GRAD 1e-4
+
+/** @brief Default XC density screening cutoff fallback when job->xc_dens_cut is unset. */
+#define GDFT_ALMO_XC_DENS_CUT 1e-12
+
 /** @brief Configuration parameters for ALMO-EDA and ETS-NOCV calculations. */
 typedef struct {
     double scf_tol; /**< Convergence tolerance for MI-SCF and fragment SCF gradients (Hartree). */
@@ -37,6 +79,20 @@ typedef struct {
     double level_shift; /**< Virtual-orbital level shift for MI-SCF (Hartree). */
     double nocv_thresh; /**< Minimum absolute NOCV eigenvalue threshold for reported pairs. */
     int ts_quad_pts; /**< Gauss-Legendre quadrature order on [0, 1] for ETS-NOCV Fock integration. */
+    int df_chunk; /**< Density-fitting exchange chunk size for ALMO Fock builds. */
+    double eig_cut; /**< Metric eigenvalue cutoff for symmetric orthogonalization and inversions. */
+    double virt_cut; /**< Overlap eigenvalue cutoff for projected virtual-orbital canonicalization. */
+    double gap_min; /**< Minimum occupied-virtual orbital gap for COV CT pairs (Hartree). */
+    double diis_reg; /**< Tikhonov regularization for MI-SCF Pulay DIIS extrapolation. */
+    double shift_step; /**< Adaptive level-shift increment on MI-SCF energy rises (Hartree). */
+    double shift_max; /**< Maximum adaptive level shift for MI-SCF (Hartree). */
+    double damp_init; /**< Initial Fock damping fraction on MI-SCF oscillation. */
+    double damp_step; /**< Incremental Fock damping step on consecutive MI-SCF energy rises. */
+    double damp_max; /**< Maximum Fock damping fraction for MI-SCF anti-oscillation. */
+    double osc_de_tol; /**< Energy-rise tolerance triggering MI-SCF anti-oscillation (Hartree). */
+    double shift_relax_grad; /**< MI-SCF gradient norm below which adaptive level shift relaxes (Hartree). */
+    double damp_relax_grad; /**< MI-SCF gradient norm below which Fock damping is cleared (Hartree). */
+    double xc_dens_cut; /**< XC density screening cutoff when job->xc_dens_cut is unset. */
     int nthreads; /**< OpenMP thread count (0 inherits job->nthreads). */
 } gdft_almo_cfg;
 

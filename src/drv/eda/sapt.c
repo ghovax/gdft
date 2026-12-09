@@ -196,15 +196,15 @@ static int sapt_solve_cphf(const sapt_cphf_ctx *ctx, const gdft_sapt_cfg *cfg,
         }
     gdft_krylov_lin_cfg lcfg;
     memset(&lcfg, 0, sizeof(lcfg));
-    lcfg.maxit = cfg->cphf_max_iter > 0 ? cfg->cphf_max_iter : 64;
-    lcfg.maxsub = cfg->cphf_subspace > 0 ? cfg->cphf_subspace : 32;
+    lcfg.maxit = cfg->cphf_max_iter;
+    lcfg.maxsub = cfg->cphf_subspace;
     if (lcfg.maxsub > ov)
         lcfg.maxsub = ov;
-    lcfg.tol = cfg->cphf_tol > 0.0 ? cfg->cphf_tol : 1e-10;
-    lcfg.res_slop = cfg->cphf_res_slop >= 1.0 ? cfg->cphf_res_slop : 10.0;
-    lcfg.diag_flr = cfg->cphf_diag_flr > 0.0 ? cfg->cphf_diag_flr : 1e-12;
-    lcfg.dir_flr = cfg->cphf_dir_flr > 0.0 ? cfg->cphf_dir_flr : 1e-14;
-    lcfg.rank_flr = cfg->cphf_rank_flr > 0.0 ? cfg->cphf_rank_flr : 1e-12;
+    lcfg.tol = cfg->cphf_tol;
+    lcfg.res_slop = cfg->cphf_res_slop;
+    lcfg.diag_flr = cfg->cphf_diag_flr;
+    lcfg.dir_flr = cfg->cphf_dir_flr;
+    lcfg.rank_flr = cfg->cphf_rank_flr;
     lcfg.symmetric = 1;
     lcfg.nthreads = sapt_resolve_threads(cfg->nthreads);
     int rc = gdft_krylov_lin(ctx->bl, ov, 1, sapt_cphf_matvec, (void *)ctx,
@@ -777,7 +777,7 @@ static void sapt_disp20(const gdft_blas *bl, const gdft_sapt_in *in, const gdft_
         return;
 
     const int64_t oav = oa * va, obv = ob * vb;
-    const double flr = cfg->denom_flr > 0.0 ? cfg->denom_flr : 1e-12;
+    const double flr = cfg->denom_flr;
     const gdft_mark mk = gdft_arena_mark();
 
     double *ca_act = gdft_take((size_t)(nao * oa) * sizeof(double));
@@ -837,7 +837,7 @@ static void sapt_mp2_rdm(const gdft_blas *bl, const gdft_sapt_cfg *cfg,
     const double *e_o, const double *e_v, const double *b_ov_act,
     double *p_oo, double *p_vv, double *yq, double *th) {
     const int64_t ov = o * v;
-    const double flr = cfg->denom_flr > 0.0 ? cfg->denom_flr : 1e-12;
+    const double flr = cfg->denom_flr;
     const gdft_mark mk = gdft_arena_mark();
     double *v_ovov = gdft_take((size_t)(ov * ov) * sizeof(double));
     double *t2 = gdft_take((size_t)(ov * ov) * sizeof(double));
@@ -1056,7 +1056,7 @@ static void sapt_e22_ind_disp(const gdft_blas *bl, const gdft_sapt_in *in, const
     const int64_t nao = in->nao, nfit = in->nfit;
     const int64_t oa = in->oa - fa, ob = in->ob - fb, va = in->va, vb = in->vb;
     const int64_t oav = oa * va, obv = ob * vb;
-    const double flr = cfg->denom_flr > 0.0 ? cfg->denom_flr : 1e-12;
+    const double flr = cfg->denom_flr;
     const gdft_mark mk = gdft_arena_mark();
 
     double *wb_ar = gdft_take((size_t)oav * sizeof(double));
@@ -1199,7 +1199,7 @@ static int sapt_ind20(const gdft_blas *bl, const gdft_sapt_in *in, const gdft_sa
     double *c_a, double *c_b, gdft_sapt_res *out) {
     const int64_t nao = in->nao, nfit = in->nfit;
     const int64_t oa = in->oa, va = in->va, ob = in->ob, vb = in->vb;
-    const double flr = cfg->denom_flr > 0.0 ? cfg->denom_flr : 1e-12;
+    const double flr = cfg->denom_flr;
     const gdft_mark mk = gdft_arena_mark();
 
     double e20_ind_u = 0.0, e20_ind_r = 0.0;
@@ -1290,17 +1290,31 @@ void gdft_sapt_cfg_init(gdft_sapt_cfg *cfg) {
     cfg->nthreads = 0;
 }
 
+static gdft_sapt_cfg sapt_resolve_cfg(const gdft_sapt_cfg *cfg) {
+    gdft_sapt_cfg def;
+    gdft_sapt_cfg_init(&def);
+    if (!cfg)
+        return def;
+    gdft_sapt_cfg out = *cfg;
+    if (out.cphf_tol <= 0.0) out.cphf_tol = def.cphf_tol;
+    if (out.cphf_res_slop < 1.0) out.cphf_res_slop = def.cphf_res_slop;
+    if (out.cphf_diag_flr <= 0.0) out.cphf_diag_flr = def.cphf_diag_flr;
+    if (out.cphf_dir_flr <= 0.0) out.cphf_dir_flr = def.cphf_dir_flr;
+    if (out.cphf_rank_flr <= 0.0) out.cphf_rank_flr = def.cphf_rank_flr;
+    if (out.denom_flr <= 0.0) out.denom_flr = def.denom_flr;
+    if (out.cphf_max_iter <= 0) out.cphf_max_iter = def.cphf_max_iter;
+    if (out.cphf_subspace <= 0) out.cphf_subspace = def.cphf_subspace;
+    return out;
+}
+
 /* Core SAPT driver with optional orbital-pair and CPHF amplitude exports for F-SAPT0. */
-static int sapt_core(const gdft_blas *bl, const gdft_sapt_in *in, const gdft_sapt_cfg *cfg,
+static int sapt_core(const gdft_blas *bl, const gdft_sapt_in *in, const gdft_sapt_cfg *cfg_in,
     gdft_sapt_res *out, double *exch_ab_out, double *disp_ab_out, double *exch_disp_ab_out,
     double *c_ind_a_out, double *c_ind_b_out) {
     if (sapt_validate(bl, in, out) != 0)
         return -1;
-    gdft_sapt_cfg def;
-    if (!cfg) {
-        gdft_sapt_cfg_init(&def);
-        cfg = &def;
-    }
+    const gdft_sapt_cfg rcfg = sapt_resolve_cfg(cfg_in);
+    const gdft_sapt_cfg *cfg = &rcfg;
     memset(out, 0, sizeof(*out));
     out->e_hf_int = in->e_hf_int;
 
@@ -1488,7 +1502,7 @@ static void sapt_fsapt_ind(const gdft_blas *bl, const gdft_fsapt_in *in, const g
     double abs_sum = 0.0;
     for (int64_t k = 0; k < nfa * nfb; k++)
         abs_sum += fabs(ind_out[k]);
-    const double flr = cfg->denom_flr > 0.0 ? cfg->denom_flr : 1e-12;
+    const double flr = cfg->denom_flr;
     if (abs_sum > flr) {
         for (int64_t k = 0; k < nfa * nfb; k++)
             ind_out[k] += ind_rem * (fabs(ind_out[k]) / abs_sum);
@@ -1507,11 +1521,7 @@ int gdft_fsapt_run(const gdft_blas *bl, const gdft_fsapt_in *in, const gdft_sapt
         || !out->elst || !out->exch || !out->ind || !out->disp || !out->total)
         return -1;
 
-    gdft_sapt_cfg lcfg;
-    if (cfg)
-        lcfg = *cfg;
-    else
-        gdft_sapt_cfg_init(&lcfg);
+    gdft_sapt_cfg lcfg = sapt_resolve_cfg(cfg);
     lcfg.level = GDFT_SAPT0;
     lcfg.exch_s2 = 0;
 

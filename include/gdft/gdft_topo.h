@@ -19,6 +19,51 @@ typedef enum {
     GDFT_CP_CCP = 3  /**< Cage critical point (3, +3): local density minimum inside a cage. */
 } gdft_cp_kind;
 
+/** @brief Default Newton-Raphson gradient norm tolerance for critical point search (a.u.). */
+#define GDFT_TOPO_CP_GRAD_TOL 1e-10
+/** @brief Default maximum Newton-Raphson iterations per critical point seed. */
+#define GDFT_TOPO_CP_MAX_ITER 64
+/** @brief Default trust-region maximum Newton step length (bohr). */
+#define GDFT_TOPO_CP_STEP_MAX 0.25
+/** @brief Default Euclidean deduplication radius for critical points (bohr). */
+#define GDFT_TOPO_CP_DEDUP_BOHR 1e-3
+/** @brief Default RK4 steepest-ascent step size (bohr). */
+#define GDFT_TOPO_ASCENT_STEP 0.0625
+/** @brief Default minimum clamped RK4 steepest-ascent step size (bohr). */
+#define GDFT_TOPO_ASCENT_STEP_MIN 1e-4
+/** @brief Default maximum RK4 steepest-ascent steps per trajectory. */
+#define GDFT_TOPO_ASCENT_MAX_STEPS 256
+/** @brief Default minimum density cutoff for ELF evaluation (a.u.). */
+#define GDFT_TOPO_ELF_RHO_CUT 1e-12
+/** @brief Default minimum density cutoff for NCI evaluation (a.u.). */
+#define GDFT_TOPO_NCI_RHO_CUT 1e-8
+/** @brief Default maximum interatomic distance for critical point seeding (bohr). */
+#define GDFT_TOPO_SEED_BOND_MAX 8.0
+/** @brief Default nuclear attractor capture radius (bohr). */
+#define GDFT_TOPO_BASIN_CAPTURE_BOHR 0.25
+/** @brief Default Becke quadrature grid level for Bader integration (0=default). */
+#define GDFT_TOPO_GRID_LVL 0
+/** @brief Default grid-point evaluation batch size for real-space topology kernels. */
+#define GDFT_TOPO_BATCH_SIZE 128
+/** @brief Default Hessian eigenvalue magnitude cutoff for critical point rank determination (a.u.). */
+#define GDFT_TOPO_RANK_TOL 1e-10
+/** @brief Default minimum density cutoff to accept a converged critical point (a.u.). */
+#define GDFT_TOPO_VAC_RHO_CUT 1e-7
+/** @brief Default minimum weighted density threshold for Bader trajectory tracing (a.u.). */
+#define GDFT_TOPO_WT_RHO_SKIP 1e-14
+/** @brief Default maximum cyclic Jacobi sweeps for 3x3 symmetric Hessian diagonalization. */
+#define GDFT_TOPO_JACOBI_MAX_ITER 16
+/** @brief Default maximum nearest neighbors per atom for ring/cage centroid CP seeding. */
+#define GDFT_TOPO_MAX_NBR_QUAD 16
+/** @brief Default eigenvector displacement from a BCP for bond-path endpoint tracing (bohr). */
+#define GDFT_TOPO_BOND_DISP_BOHR 0.0625
+/** @brief Default Gaussian radial exponent screening cutoff for real-space AO evaluation. */
+#define GDFT_TOPO_EXP_CUT 64.0
+/** @brief Default minimum density floor during Newton-Raphson critical point iteration (a.u.). */
+#define GDFT_TOPO_CP_RHO_CUT 1e-10
+/** @brief Default Hessian eigenvalue denominator floor for Newton steps and BCP ellipticity (a.u.). */
+#define GDFT_TOPO_HESS_EIG_FLR 1e-14
+
 /**
  * @brief Configurable tolerances and numerical limits for real-space topology kernels.
  *
@@ -31,12 +76,23 @@ typedef struct {
     double cp_step_max;        /**< Trust-region maximum Newton step length in bohr (default 0.25). */
     double cp_dedup_bohr;      /**< Euclidean deduplication radius in bohr (default 1e-3). */
     double ascent_step;        /**< RK4 steepest-ascent step size in bohr (default 0.0625). */
+    double ascent_step_min;    /**< Minimum clamped RK4 steepest-ascent step size in bohr (default 1e-4). */
     int ascent_max_steps;      /**< Maximum RK4 steepest-ascent steps per trajectory (default 256). */
     double elf_rho_cut;        /**< Minimum density cutoff in a.u. for ELF evaluation (default 1e-12). */
     double nci_rho_cut;        /**< Minimum density cutoff in a.u. for NCI evaluation (default 1e-8). */
     double seed_bond_max;      /**< Maximum interatomic distance in bohr for CP seeding (default 8.0). */
     double basin_capture_bohr; /**< Nuclear attractor capture radius in bohr (default 0.25). */
     int grid_lvl;              /**< Becke quadrature grid level for Bader integration (0=default, 3=ultrafine, 4=superfine). */
+    int batch_size;            /**< Grid-point evaluation batch size (default 128). */
+    double rank_tol;           /**< Hessian eigenvalue cutoff for CP rank determination in a.u. (default 1e-10). */
+    double vac_rho_cut;        /**< Minimum density cutoff to accept a converged CP in a.u. (default 1e-7). */
+    double wt_rho_skip;        /**< Minimum weighted density for Bader trajectory tracing in a.u. (default 1e-14). */
+    int jacobi_max_iter;       /**< Maximum cyclic Jacobi sweeps for 3x3 Hessian diagonalization (default 16). */
+    int max_nbr_quad;          /**< Maximum nearest neighbors per atom for ring/cage CP seeding (default 16). */
+    double bond_disp_bohr;     /**< Eigenvector displacement from BCP for bond-path tracing in bohr (default 0.0625). */
+    double exp_cut;            /**< Gaussian radial exponent screening cutoff for AO evaluation (default 64.0). */
+    double cp_rho_cut;         /**< Minimum density floor during Newton CP iteration in a.u. (default 1e-10). */
+    double hess_eig_flr;       /**< Hessian eigenvalue floor for Newton steps and ellipticity in a.u. (default 1e-14). */
 } gdft_topo_cfg;
 
 /**

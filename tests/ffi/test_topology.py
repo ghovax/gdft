@@ -361,3 +361,28 @@ def test_analytic_grad_hess_fd() -> None:
         h_fd[a, :] = (pp.grad[0] - pm.grad[0]) / (2.0 * h)
     assert np.max(np.abs(props0.grad[0] - g_fd)) < 1e-9
     assert np.max(np.abs(props0.hess[0] - h_fd)) < 1e-7
+
+
+def test_topo_cfg_parity() -> None:
+    """Verify 100% C-to-Python parity between gdft_topo_cfg_init and TopoConfig."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_gdft
+
+    c_cfg = ffi.gdft_topo_cfg()
+    require_lib_gdft().gdft_topo_cfg_init(ctypes.byref(c_cfg))
+    py_def = topo.TopoConfig()
+    py_from_c = topo.default_config()
+    c_round = py_def.to_c()
+    for name, _ in ffi.gdft_topo_cfg._fields_:
+        assert hasattr(py_def, name), f"TopoConfig missing gdft_topo_cfg field {name}"
+        assert getattr(py_def, name) == getattr(c_cfg, name), (
+            f"Default mismatch for {name}"
+        )
+        assert getattr(py_from_c, name) == getattr(c_cfg, name), (
+            f"default_config mismatch for {name}"
+        )
+        assert getattr(c_round, name) == getattr(c_cfg, name), (
+            f"to_c mismatch for {name}"
+        )

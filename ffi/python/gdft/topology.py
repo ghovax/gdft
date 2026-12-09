@@ -34,12 +34,23 @@ class TopoConfig:
         cp_step_max: Trust-region maximum step length in bohr.
         cp_dedup_bohr: Euclidean deduplication radius in bohr.
         ascent_step: RK4 steepest-ascent step size in bohr.
+        ascent_step_min: Minimum clamped RK4 steepest-ascent step size in bohr.
         ascent_max_steps: Maximum RK4 steepest-ascent steps per trajectory.
         elf_rho_cut: Minimum density cutoff in a.u. for ELF evaluation.
         nci_rho_cut: Minimum density cutoff in a.u. for NCI evaluation.
         seed_bond_max: Maximum interatomic distance in bohr for CP seeding.
         basin_capture_bohr: Nuclear attractor capture radius in bohr.
         grid_lvl: Becke quadrature grid level for Bader integration (0=default, 3=ultrafine, 4=superfine).
+        batch_size: Grid-point evaluation batch size.
+        rank_tol: Hessian eigenvalue cutoff for CP rank determination in a.u.
+        vac_rho_cut: Minimum density cutoff to accept a converged CP in a.u.
+        wt_rho_skip: Minimum weighted density for Bader trajectory tracing in a.u.
+        jacobi_max_iter: Maximum cyclic Jacobi sweeps for 3x3 Hessian diagonalization.
+        max_nbr_quad: Maximum nearest neighbors per atom for ring/cage CP seeding.
+        bond_disp_bohr: Eigenvector displacement from BCP for bond-path tracing in bohr.
+        exp_cut: Gaussian radial exponent screening cutoff for AO evaluation.
+        cp_rho_cut: Minimum density floor during Newton CP iteration in a.u.
+        hess_eig_flr: Hessian eigenvalue floor for Newton steps and ellipticity in a.u.
     """
 
     cp_grad_tol: float = 1e-10
@@ -47,12 +58,23 @@ class TopoConfig:
     cp_step_max: float = 0.25
     cp_dedup_bohr: float = 1e-3
     ascent_step: float = 0.0625
+    ascent_step_min: float = 1e-4
     ascent_max_steps: int = 256
     elf_rho_cut: float = 1e-12
     nci_rho_cut: float = 1e-8
     seed_bond_max: float = 8.0
     basin_capture_bohr: float = 0.25
     grid_lvl: int = 0
+    batch_size: int = 128
+    rank_tol: float = 1e-10
+    vac_rho_cut: float = 1e-7
+    wt_rho_skip: float = 1e-14
+    jacobi_max_iter: int = 16
+    max_nbr_quad: int = 16
+    bond_disp_bohr: float = 0.0625
+    exp_cut: float = 64.0
+    cp_rho_cut: float = 1e-10
+    hess_eig_flr: float = 1e-14
 
     def to_c(self) -> ffi.gdft_topo_cfg:
         """Convert this configuration into a C ``gdft_topo_cfg`` struct.
@@ -67,12 +89,23 @@ class TopoConfig:
         c.cp_step_max = float(self.cp_step_max)
         c.cp_dedup_bohr = float(self.cp_dedup_bohr)
         c.ascent_step = float(self.ascent_step)
+        c.ascent_step_min = float(self.ascent_step_min)
         c.ascent_max_steps = int(self.ascent_max_steps)
         c.elf_rho_cut = float(self.elf_rho_cut)
         c.nci_rho_cut = float(self.nci_rho_cut)
         c.seed_bond_max = float(self.seed_bond_max)
         c.basin_capture_bohr = float(self.basin_capture_bohr)
         c.grid_lvl = int(self.grid_lvl)
+        c.batch_size = int(self.batch_size)
+        c.rank_tol = float(self.rank_tol)
+        c.vac_rho_cut = float(self.vac_rho_cut)
+        c.wt_rho_skip = float(self.wt_rho_skip)
+        c.jacobi_max_iter = int(self.jacobi_max_iter)
+        c.max_nbr_quad = int(self.max_nbr_quad)
+        c.bond_disp_bohr = float(self.bond_disp_bohr)
+        c.exp_cut = float(self.exp_cut)
+        c.cp_rho_cut = float(self.cp_rho_cut)
+        c.hess_eig_flr = float(self.hess_eig_flr)
         return c
 
 
@@ -182,12 +215,23 @@ def default_config() -> TopoConfig:
         cp_step_max=float(c.cp_step_max),
         cp_dedup_bohr=float(c.cp_dedup_bohr),
         ascent_step=float(c.ascent_step),
+        ascent_step_min=float(c.ascent_step_min),
         ascent_max_steps=int(c.ascent_max_steps),
         elf_rho_cut=float(c.elf_rho_cut),
         nci_rho_cut=float(c.nci_rho_cut),
         seed_bond_max=float(c.seed_bond_max),
         basin_capture_bohr=float(c.basin_capture_bohr),
         grid_lvl=int(c.grid_lvl),
+        batch_size=int(c.batch_size),
+        rank_tol=float(c.rank_tol),
+        vac_rho_cut=float(c.vac_rho_cut),
+        wt_rho_skip=float(c.wt_rho_skip),
+        jacobi_max_iter=int(c.jacobi_max_iter),
+        max_nbr_quad=int(c.max_nbr_quad),
+        bond_disp_bohr=float(c.bond_disp_bohr),
+        exp_cut=float(c.exp_cut),
+        cp_rho_cut=float(c.cp_rho_cut),
+        hess_eig_flr=float(c.hess_eig_flr),
     )
 
 

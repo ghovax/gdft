@@ -381,3 +381,21 @@ def test_almo_validation() -> None:
         ALMOEDA(mf, [[0, 1, 2], [3, 4]])
     with pytest.raises(GDFTValidationError):
         ALMOEDA(mf, [[0, 1, 2], [3, 4, 5]], frag_charges=[0])
+
+
+def test_almo_cfg_parity() -> None:
+    """Verify 100% C-to-Python parity between gdft_almo_cfg_init and ALMOEDA defaults."""
+    import ctypes
+
+    from gdft import _ffi as ffi
+    from gdft._bridge import require_lib_gdft
+
+    c_cfg = ffi.gdft_almo_cfg()
+    require_lib_gdft().gdft_almo_cfg_init(ctypes.byref(c_cfg))
+    mf = _gdft_mf(WATER_DIMER, "sto-3g", None)
+    almo = ALMOEDA(mf, [[0, 1, 2], [3, 4, 5]])
+    for name, _ in ffi.gdft_almo_cfg._fields_:
+        assert hasattr(almo, name), f"ALMOEDA missing gdft_almo_cfg field {name}"
+        assert getattr(almo, name) == getattr(c_cfg, name), (
+            f"Default mismatch for {name}"
+        )

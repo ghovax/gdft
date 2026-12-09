@@ -217,6 +217,20 @@ class ALMOEDA:
         level_shift: float = 0.0,
         nocv_thresh: float = 1e-4,
         ts_quad_pts: int = 4,
+        df_chunk: int = 128,
+        eig_cut: float = 1e-12,
+        virt_cut: float = 1e-10,
+        gap_min: float = 1e-6,
+        diis_reg: float = 1e-12,
+        shift_step: float = 0.25,
+        shift_max: float = 2.0,
+        damp_init: float = 0.25,
+        damp_step: float = 0.125,
+        damp_max: float = 0.75,
+        osc_de_tol: float = 1e-10,
+        shift_relax_grad: float = 1e-3,
+        damp_relax_grad: float = 1e-4,
+        xc_dens_cut: float = 1e-12,
         nthreads: int = 0,
     ) -> None:
         """Initialize an ALMO-EDA calculation from a closed-shell RHF or RKS mean-field object.
@@ -232,6 +246,20 @@ class ALMOEDA:
             level_shift: Virtual-orbital level shift for MI-SCF in Hartree (default ``0.0``).
             nocv_thresh: Minimum positive NOCV eigenvalue threshold for reported pairs (default ``1e-4``).
             ts_quad_pts: Gauss-Legendre quadrature points on ``[0, 1]`` for ETS-NOCV (default ``4``).
+            df_chunk: Density-fitting exchange chunk size for ALMO Fock builds (default ``128``).
+            eig_cut: Metric eigenvalue cutoff for symmetric orthogonalization and inversions (default ``1e-12``).
+            virt_cut: Overlap eigenvalue cutoff for projected virtual-orbital canonicalization (default ``1e-10``).
+            gap_min: Minimum occupied-virtual orbital gap for COV CT pairs in Hartree (default ``1e-6``).
+            diis_reg: Tikhonov regularization for MI-SCF Pulay DIIS extrapolation (default ``1e-12``).
+            shift_step: Adaptive level-shift increment on MI-SCF energy rises in Hartree (default ``0.25``).
+            shift_max: Maximum adaptive level shift for MI-SCF in Hartree (default ``2.0``).
+            damp_init: Initial Fock damping fraction on MI-SCF oscillation (default ``0.25``).
+            damp_step: Incremental Fock damping step on consecutive energy rises (default ``0.125``).
+            damp_max: Maximum Fock damping fraction for MI-SCF anti-oscillation (default ``0.75``).
+            osc_de_tol: Energy-rise tolerance triggering MI-SCF anti-oscillation in Hartree (default ``1e-10``).
+            shift_relax_grad: MI-SCF gradient norm below which adaptive level shift relaxes in Hartree (default ``1e-3``).
+            damp_relax_grad: MI-SCF gradient norm below which Fock damping is cleared in Hartree (default ``1e-4``).
+            xc_dens_cut: XC density screening cutoff fallback when ``job.xc_dens_cut`` is unset (default ``1e-12``).
             nthreads: OpenMP thread count (``0`` resolves from ``OMP_NUM_THREADS`` or runtime default).
         """
         if not isinstance(mf, _SCFBase):
@@ -255,6 +283,20 @@ class ALMOEDA:
         self.level_shift = float(level_shift)
         self.nocv_thresh = float(nocv_thresh)
         self.ts_quad_pts = int(ts_quad_pts)
+        self.df_chunk = int(df_chunk)
+        self.eig_cut = float(eig_cut)
+        self.virt_cut = float(virt_cut)
+        self.gap_min = float(gap_min)
+        self.diis_reg = float(diis_reg)
+        self.shift_step = float(shift_step)
+        self.shift_max = float(shift_max)
+        self.damp_init = float(damp_init)
+        self.damp_step = float(damp_step)
+        self.damp_max = float(damp_max)
+        self.osc_de_tol = float(osc_de_tol)
+        self.shift_relax_grad = float(shift_relax_grad)
+        self.damp_relax_grad = float(damp_relax_grad)
+        self.xc_dens_cut = float(xc_dens_cut)
         self.nthreads = int(nthreads)
         self.result: ALMOEDAResult | None = None
         self.e_int: float = 0.0
@@ -288,6 +330,20 @@ class ALMOEDA:
             cfg.level_shift = self.level_shift
             cfg.nocv_thresh = self.nocv_thresh
             cfg.ts_quad_pts = self.ts_quad_pts
+            cfg.df_chunk = self.df_chunk
+            cfg.eig_cut = self.eig_cut
+            cfg.virt_cut = self.virt_cut
+            cfg.gap_min = self.gap_min
+            cfg.diis_reg = self.diis_reg
+            cfg.shift_step = self.shift_step
+            cfg.shift_max = self.shift_max
+            cfg.damp_init = self.damp_init
+            cfg.damp_step = self.damp_step
+            cfg.damp_max = self.damp_max
+            cfg.osc_de_tol = self.osc_de_tol
+            cfg.shift_relax_grad = self.shift_relax_grad
+            cfg.damp_relax_grad = self.damp_relax_grad
+            cfg.xc_dens_cut = self.xc_dens_cut
             cfg.nthreads = nth
 
             frag_e = np.empty(self.nfrag, dtype=np.float64)
@@ -384,6 +440,20 @@ class ETSNOCV:
         level_shift: float = 0.0,
         nocv_thresh: float = 1e-4,
         ts_quad_pts: int = 4,
+        df_chunk: int = 128,
+        eig_cut: float = 1e-12,
+        virt_cut: float = 1e-10,
+        gap_min: float = 1e-6,
+        diis_reg: float = 1e-12,
+        shift_step: float = 0.25,
+        shift_max: float = 2.0,
+        damp_init: float = 0.25,
+        damp_step: float = 0.125,
+        damp_max: float = 0.75,
+        osc_de_tol: float = 1e-10,
+        shift_relax_grad: float = 1e-3,
+        damp_relax_grad: float = 1e-4,
+        xc_dens_cut: float = 1e-12,
         nthreads: int = 0,
     ) -> None:
         """Initialize an ETS-NOCV calculation over a closed-shell RHF or RKS mean-field object.
@@ -398,6 +468,20 @@ class ETSNOCV:
             level_shift: Virtual-orbital level shift in Hartree (default ``0.0``).
             nocv_thresh: Minimum positive NOCV eigenvalue threshold for reported pairs (default ``1e-4``).
             ts_quad_pts: Gauss-Legendre quadrature order on ``[0, 1]`` (default ``4``).
+            df_chunk: Density-fitting exchange chunk size for ALMO Fock builds (default ``128``).
+            eig_cut: Metric eigenvalue cutoff for symmetric orthogonalization and inversions (default ``1e-12``).
+            virt_cut: Overlap eigenvalue cutoff for projected virtual-orbital canonicalization (default ``1e-10``).
+            gap_min: Minimum occupied-virtual orbital gap for COV CT pairs in Hartree (default ``1e-6``).
+            diis_reg: Tikhonov regularization for MI-SCF Pulay DIIS extrapolation (default ``1e-12``).
+            shift_step: Adaptive level-shift increment on MI-SCF energy rises in Hartree (default ``0.25``).
+            shift_max: Maximum adaptive level shift for MI-SCF in Hartree (default ``2.0``).
+            damp_init: Initial Fock damping fraction on MI-SCF oscillation (default ``0.25``).
+            damp_step: Incremental Fock damping step on consecutive energy rises (default ``0.125``).
+            damp_max: Maximum Fock damping fraction for MI-SCF anti-oscillation (default ``0.75``).
+            osc_de_tol: Energy-rise tolerance triggering MI-SCF anti-oscillation in Hartree (default ``1e-10``).
+            shift_relax_grad: MI-SCF gradient norm below which adaptive level shift relaxes in Hartree (default ``1e-3``).
+            damp_relax_grad: MI-SCF gradient norm below which Fock damping is cleared in Hartree (default ``1e-4``).
+            xc_dens_cut: XC density screening cutoff fallback when ``job.xc_dens_cut`` is unset (default ``1e-12``).
             nthreads: OpenMP thread count (``0`` resolves from ``OMP_NUM_THREADS`` or runtime default).
         """
         self._almo = ALMOEDA(
@@ -410,6 +494,20 @@ class ETSNOCV:
             level_shift=level_shift,
             nocv_thresh=nocv_thresh,
             ts_quad_pts=ts_quad_pts,
+            df_chunk=df_chunk,
+            eig_cut=eig_cut,
+            virt_cut=virt_cut,
+            gap_min=gap_min,
+            diis_reg=diis_reg,
+            shift_step=shift_step,
+            shift_max=shift_max,
+            damp_init=damp_init,
+            damp_step=damp_step,
+            damp_max=damp_max,
+            osc_de_tol=osc_de_tol,
+            shift_relax_grad=shift_relax_grad,
+            damp_relax_grad=damp_relax_grad,
+            xc_dens_cut=xc_dens_cut,
             nthreads=nthreads,
         )
         self.result: ETSNOCVResult | None = None
