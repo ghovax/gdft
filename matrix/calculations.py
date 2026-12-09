@@ -6850,3 +6850,548 @@ def calc_negf_ballistic_iv(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]
         "iv_zero_err": iv_zero_err,
         "iets_max": iets_max,
     }
+
+
+_MASS_AMU: dict[int, float] = {
+    1: 1.008,
+    3: 6.941,
+    4: 9.012,
+    5: 10.811,
+    6: 12.011,
+    7: 14.007,
+    8: 15.999,
+    9: 18.998,
+    13: 26.982,
+}
+
+
+@register_calc(
+    "mlip_aimd_pbe",
+    category="mlip",
+    tags=("mlip", "aimd", "c1_asym"),
+    applies=lambda m: bool(m.extra.get("mlip_aimd")),
+    cost_rank=75,
+)
+def calc_mlip_aimd_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Live active-learning BO-AIMD with online O(d^2) Bayesian ACE MLIP and RKS PBE oracle."""
+    from gdft import mlip
+
+    z_arr = np.asarray(mol.atom_charges(), dtype=np.int32)
+    uniq_z = tuple(dict.fromkeys(int(z) for z in z_arr))
+    masses = np.asarray(
+        [_MASS_AMU.get(int(z), 2.0 * float(z)) for z in z_arr], dtype=np.float64
+    )
+    cfg = mlip.MLIPConfig(
+        r_cut=8.0,
+        n_rad=6,
+        l_max=2,
+        unc_thresh=0.10,
+        dt_au=12.0,
+        nthreads=2,
+        rng_seed=42,
+    )
+    model = mlip.ACEModel(cfg, species_z=uniq_z)
+    oracle = mlip.make_dft_oracle(mol, xc="pbe", nthreads=2)
+    md = mlip.ActiveLearningMD(model, oracle, mol_blas=mol)
+    xyz0 = np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    n_steps = 6
+    res = md.run(z_arr, xyz0, masses, n_steps=n_steps, temp_k=300.0, init_frames=2)
+    e_ml, f_ml, _ = model.eval(z_arr, res.positions[-1], want_forces=True)
+    assert f_ml is not None
+    f_net = float(np.linalg.norm(np.sum(f_ml, axis=0)))
+    drift = float(np.ptp(res.energies_tot))
+    conv = bool(
+        np.all(np.isfinite(res.energies_tot))
+        and np.isfinite(e_ml)
+        and res.dft_calls >= 2
+        and res.mlip_calls >= 1
+        and (res.dft_calls + res.mlip_calls) == (n_steps + 1)
+        and f_net < 1e-10
+    )
+    return {
+        "energy_ha": float(res.energies_pot[-1]),
+        "converged": conv,
+        "dft_calls": int(res.dft_calls),
+        "mlip_calls": int(res.mlip_calls),
+        "max_unc_ha_bohr": float(np.max(res.max_unc)),
+        "energy_drift_ha": drift,
+        "ace_force_net": f_net,
+    }
+
+
+@register_calc(
+    "mlip_delta_xtb",
+    category="mlip",
+    tags=("mlip", "delta_ml", "linear_scaling", "intermediate_scale", "frontier_scale"),
+    applies=lambda m: bool(m.extra.get("mlip_delta")),
+    cost_rank=76,
+)
+def calc_mlip_delta_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """O(N) spatial-hash ACE force evaluation and GFN2-xTB delta-ML on large water clusters."""
+    import time
+
+    from gdft import mlip
+
+    xyz_full = np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    z_full = np.asarray(mol.atom_charges(), dtype=np.int32)
+    uniq_z = tuple(dict.fromkeys(int(z) for z in z_full))
+    cfg = mlip.MLIPConfig(r_cut=8.0, n_rad=8, l_max=2, nthreads=2)
+    model = mlip.ACEModel(cfg, species_z=uniq_z)
+
+    core_lines = [ln for ln in spec.atoms.strip().splitlines() if ln.strip()][:9]
+    m_core = gdft.M(
+        atom="\n".join(core_lines),
+        basis="sto-3g",
+        charge=spec.charge,
+        spin=spec.spin,
+        unit="Angstrom",
+        verbose=0,
+    )
+    xyz_c = np.asarray(m_core.atom_coords(unit="Bohr"), dtype=np.float64)
+    z_c = np.asarray(m_core.atom_charges(), dtype=np.int32)
+    base_fn = mlip.make_xtb_baseline(m_core, nthreads=2)
+    ora_fn = mlip.make_dft_oracle(m_core, xc="pbe", nthreads=2)
+    for disp in (0.0, 0.04):
+        xyzd = xyz_c.copy()
+        xyzd[0, 0] += disp
+        e_b, f_b = base_fn(xyzd)
+        e_o, f_o = ora_fn(xyzd)
+        model.update_frame(z_c, xyzd, e_o - e_b, f_o - f_b)
+
+    model.eval(z_full, xyz_full, want_forces=True, want_stress=True)
+    t0 = time.perf_counter()
+    e_ml, f_ml, s_ml = model.eval(z_full, xyz_full, want_forces=True, want_stress=True)
+    eval_ms = (time.perf_counter() - t0) * 1.0e3
+    assert f_ml is not None and s_ml is not None
+    f_net = float(np.linalg.norm(np.sum(f_ml, axis=0)))
+    f_rms = float(np.sqrt(np.mean(f_ml * f_ml)))
+    conv = bool(
+        np.isfinite(e_ml)
+        and np.all(np.isfinite(f_ml))
+        and np.all(np.isfinite(s_ml))
+        and f_net < 1e-10
+        and eval_ms < 10.0
+    )
+    return {
+        "energy_ha": float(e_ml),
+        "converged": conv,
+        "natm": int(mol.natm),
+        "ace_eval_ms": float(eval_ms),
+        "ace_force_rms": f_rms,
+        "ace_force_net": f_net,
+    }
+
+
+@register_calc(
+    "pbc_anharm_sscha",
+    category="pbc",
+    tags=("pbc", "anharm", "sscha", "c1_asym"),
+    applies=lambda m: "pbc" in m.tags and bool(m.extra.get("anharm_pbc")),
+    cost_rank=77,
+)
+def calc_pbc_anharm_sscha(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Sparse FC3/FC4 ASR, mode Gruneisen, RTA thermal conductivity, and antithetic SSCHA."""
+    from gdft import units
+    from gdft.pbc import anharm
+
+    cfg = anharm.AnharmConfig(
+        temp_k=300.0,
+        smear=1e-3,
+        sscha_samples=64,
+        sscha_max_iter=32,
+        sscha_tol=1e-5,
+        sscha_step=0.3,
+        seed=42,
+        nthreads=2,
+    )
+    a_lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+    cell_vol = abs(float(np.linalg.det(a_lat)))
+    masses_amu = np.asarray(spec.extra["mass_amu"], dtype=np.float64)
+    masses_au = masses_amu * units.AMU_ME
+    n_atom = int(masses_au.size)
+    n_mode = 3 * n_atom
+
+    rng = np.random.default_rng(17)
+    ii3: list[int] = []
+    ij3: list[int] = []
+    ik3: list[int] = []
+    rj3: list[list[float]] = []
+    rk3: list[list[float]] = []
+    for i in range(n_atom):
+        for j in range(n_atom):
+            for k in range(n_atom):
+                ii3.append(i)
+                ij3.append(j)
+                ik3.append(k)
+                rj3.append([0.55 * (j - i), 0.12 * j, -0.06 * i])
+                rk3.append([0.55 * (k - i), -0.09 * k, 0.08 * j])
+    fc3_raw = rng.normal(0.0, 2e-3, size=(len(ii3), 3, 3, 3))
+    fc3_proj, fc3_res = anharm.fc3_asr(ii3, ij3, ik3, fc3_raw, sym=True, cfg=cfg)
+
+    ii4 = np.repeat(np.arange(n_atom, dtype=np.int32), n_atom)
+    ij4 = np.tile(np.arange(n_atom, dtype=np.int32), n_atom)
+    ik4 = np.zeros_like(ii4)
+    il4 = ij4.copy()
+    fc4_raw = rng.normal(0.0, 1e-3, size=(len(ii4), 3, 3, 3, 3))
+    _, fc4_res = anharm.fc4_asr(ii4, ij4, ik4, il4, fc4_raw, cfg=cfg)
+
+    nq = 4
+    qpts = np.zeros((nq, 3), dtype=np.float64)
+    qpts[:, 0] = np.arange(nq, dtype=np.float64) * (
+        2.0 * np.pi / (nq * float(np.linalg.norm(a_lat[0])))
+    )
+    q_sub = np.array(
+        [[(a - b) % nq for b in range(nq)] for a in range(nq)], dtype=np.int32
+    )
+    q_add = np.array(
+        [[(a + b) % nq for b in range(nq)] for a in range(nq)], dtype=np.int32
+    )
+    omega = np.zeros((nq, n_mode), dtype=np.float64)
+    evec = np.zeros((nq, n_mode, n_mode), dtype=np.complex128)
+    vel = np.zeros((nq, n_mode, 3), dtype=np.float64)
+    for iq in range(nq):
+        for m in range(n_mode):
+            omega[iq, m] = (
+                1.5e-3 + 4e-4 * m + 3e-4 * np.sin(np.pi * (iq + 1) / (nq + 1))
+            )
+            evec[iq, m, m] = 1.0 + 0.0j
+            vel[iq, m, 0] = 0.05 * (1.0 + 0.2 * (m % 3))
+
+    gam = anharm.gruneisen(
+        masses_au, ii3, ij3, rj3, rk3, fc3_proj, qpts, omega, evec, cfg=cfg
+    )
+    lw = anharm.linewidth(
+        masses_au,
+        ii3,
+        ij3,
+        ik3,
+        rj3,
+        rk3,
+        fc3_proj,
+        qpts,
+        q_sub,
+        q_add,
+        omega,
+        evec,
+        cfg=cfg,
+    )
+    kap = anharm.kappa_rta(cell_vol, omega, vel, np.maximum(lw, 1e-6), cfg=cfg, si=True)
+
+    m_ss = np.full(3, float(np.min(masses_au)), dtype=np.float64)
+    k_h = np.diag([0.08, 0.11, 0.14])
+    c4 = np.array([0.06, 0.05, 0.04], dtype=np.float64)
+
+    def _quartic_force(pos: np.ndarray) -> tuple[float, np.ndarray]:
+        e_val = 0.5 * float(pos @ (k_h @ pos)) + 0.25 * float(np.sum(c4 * (pos**4)))
+        f_val = -(k_h @ pos) - c4 * (pos**3)
+        return e_val, f_val
+
+    ss = anharm.sscha_solve(
+        m_ss, np.zeros(3), k_h, _quartic_force, fix_centroid=True, cfg=cfg
+    )
+    om_h = np.sqrt(np.diag(k_h) / m_ss)
+    om_ratio = float(np.min(ss.omega / om_h))
+    kap_xx = float(kap[0, 0])
+    conv = bool(
+        ss.converged
+        and np.isfinite(ss.free_energy)
+        and fc3_res < 1e-10
+        and fc4_res < 1e-10
+        and np.all(np.isfinite(gam))
+        and np.isfinite(kap_xx)
+        and kap_xx > 0.0
+        and om_ratio > 1.0
+    )
+    return {
+        "energy_ha": float(ss.free_energy),
+        "converged": conv,
+        "fc3_asr_res": float(fc3_res),
+        "fc4_asr_res": float(fc4_res),
+        "gruneisen_rms": float(np.sqrt(np.mean(gam * gam))),
+        "kappa_xx_wmk": kap_xx,
+        "sscha_iters": int(ss.iters),
+        "sscha_omega_ratio": om_ratio,
+    }
+
+
+@register_calc(
+    "pbc_epw_tc",
+    category="pbc",
+    tags=("pbc", "epw", "superconductor", "c1_asym"),
+    applies=lambda m: "pbc" in m.tags and bool(m.extra.get("epw_pbc")),
+    cost_rank=78,
+)
+def calc_pbc_epw_tc(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Wannier EPW interpolation, alpha^2 F(omega), Allen-Dynes T_c, and Migdal-Eliashberg gap."""
+    from gdft.pbc import anharm
+    from gdft.pbc import wannier as wn
+
+    cell = _pbc_chain_cell(spec, basis="sto-3g")
+    bloch = wn.pbc_bloch(
+        cell, (4, 1, 1), need_overlaps=False, need_pol=False, nthreads=2
+    )
+    nocc = int(bloch.nocc)
+    e_ref = float(2.0 * np.mean(np.sum(bloch.eigvals[:, :nocc], axis=1)))
+
+    masses_amu = np.asarray(spec.extra["mass_amu"], dtype=np.float64)
+    m_scale = float(np.sqrt(1.008 / float(np.min(masses_amu))))
+    n_w, n_p = 2, 2
+    re_vec = np.array(
+        [[0, 0, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 0], [1, 0, 0], [-1, 0, 0]],
+        dtype=np.float64,
+    )
+    rp_vec = np.array(
+        [[0, 0, 0], [0, 0, 0], [0, 0, 0], [1, 0, 0], [0, 0, 0], [-1, 0, 0]],
+        dtype=np.float64,
+    )
+    idx_m = np.array([0, 0, 1, 1, 0, 1], dtype=np.int32)
+    idx_n = np.array([0, 1, 0, 1, 1, 0], dtype=np.int32)
+    idx_p = np.array([0, 1, 0, 1, 0, 1], dtype=np.int32)
+    g_r = np.array(
+        [0.0036, 0.0020 + 0.0005j, 0.0020 - 0.0005j, 0.0032, 0.0016, 0.0016],
+        dtype=np.complex128,
+    ) * (0.5 + 0.5 * m_scale)
+    nkq = 16
+    kpts = np.zeros((nkq, 3), dtype=np.float64)
+    kpts[:, 0] = np.linspace(0.0, 0.9375, nkq)
+    qpts = np.zeros((nkq, 3), dtype=np.float64)
+    qpts[:, 0] = np.linspace(0.0625, 0.9375, nkq)
+
+    cfg = anharm.AnharmConfig(
+        temp_k=10.0,
+        smear=4e-4 * (0.5 + 0.5 * m_scale),
+        mu_star=0.1,
+        n_matsubara=64,
+        me_tol=1e-8,
+        me_max_iter=256,
+        nthreads=2,
+    )
+    g_kq = anharm.epw_interp(
+        n_w, n_p, re_vec, rp_vec, idx_m, idx_n, idx_p, g_r, kpts, qpts, cfg=cfg
+    )
+    eig_k = np.column_stack(
+        [
+            -0.01 * np.cos(2.0 * np.pi * kpts[:, 0]),
+            0.01 * np.cos(2.0 * np.pi * kpts[:, 0]),
+        ]
+    )
+    eig_kq = np.column_stack(
+        [
+            -0.01 * np.cos(2.0 * np.pi * (kpts[:, 0] + qpts[:, 0])),
+            0.01 * np.cos(2.0 * np.pi * (kpts[:, 0] + qpts[:, 0])),
+        ]
+    )
+    om_scale = 0.5 + 0.5 * m_scale
+    om_q = (
+        np.column_stack(
+            [
+                0.0025 + 0.001 * np.abs(np.sin(np.pi * qpts[:, 0])),
+                0.0045 + 0.001 * np.abs(np.sin(np.pi * qpts[:, 0])),
+            ]
+        )
+        * om_scale
+    )
+    w_grid = np.linspace(0.0005 * om_scale, 0.008 * om_scale, 128)
+    a2f = anharm.eliashberg_a2f(
+        eig_k,
+        eig_kq,
+        om_q,
+        g_kq,
+        e_fermi=0.0,
+        dos_ef=8.0,
+        w_grid=w_grid,
+        smear_el=0.005,
+        cfg=cfg,
+    )
+    tc = anharm.tc_allen_dynes(w_grid, a2f, cfg=cfg)
+    me = anharm.eliashberg_solve(w_grid, a2f, delta_init=1e-3, cfg=cfg)
+    delta0 = float(me.delta_n[0])
+    z0 = float(me.z_n[0])
+    conv = bool(
+        np.isfinite(e_ref)
+        and np.all(np.isfinite(a2f))
+        and tc.lam > 0.2
+        and tc.omega_log > 0.0
+        and tc.tc_ad_k > 10.0
+        and me.converged
+        and delta0 > 0.0
+        and z0 > 1.0
+    )
+    return {
+        "energy_ha": e_ref,
+        "converged": conv,
+        "epw_lam": float(tc.lam),
+        "epw_omega_log_ha": float(tc.omega_log),
+        "tc_mcmillan_k": float(tc.tc_mcmillan_k),
+        "tc_ad_k": float(tc.tc_ad_k),
+        "me_delta0_ha": delta0,
+        "me_z0": z0,
+    }
+
+
+@register_calc(
+    "tier2_bridge_rt",
+    category="bridge",
+    tags=("bridge", "interop", "c1_asym", "pbc"),
+    applies=lambda m: bool(m.extra.get("bridge_rt")),
+    cost_rank=79,
+)
+def calc_tier2_bridge_rt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Zero-copy BridgeFrame and LAMMPS, OpenMM, Phono3py, i-PI, PLUMED, and Wannier roundtrip."""
+    import ctypes
+
+    from gdft import bridge, units
+
+    m_run = gdft.M(
+        atom=spec.atoms,
+        basis="sto-3g",
+        charge=spec.charge,
+        spin=spec.spin,
+        unit="Angstrom",
+        verbose=0,
+    )
+    mf = gdft.dft.RKS(m_run, xc="pbe").run()
+    grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    coords_au = np.ascontiguousarray(m_run.atom_coords(unit="Bohr"), dtype=np.float64)
+    forces_au = np.ascontiguousarray(-grad, dtype=np.float64)
+    z_nums = np.ascontiguousarray(m_run.atom_charges(), dtype=np.int32)
+    cell_au = np.ascontiguousarray(
+        spec.extra.get(
+            "a_bohr",
+            [[12.0, 0.2, 0.0], [0.0, 12.2, 0.15], [0.1, 0.0, 12.4]],
+        ),
+        dtype=np.float64,
+    )
+    virial_au = np.array(
+        [[0.05, 0.01, -0.005], [0.01, 0.04, 0.002], [-0.005, 0.002, 0.06]],
+        dtype=np.float64,
+    )
+    stress_au = bridge.virial_stress(cell_au, virial_au, invert=False)
+
+    fr_au = bridge.BridgeFrame(
+        m_run.natm,
+        unit_sys=bridge.UNIT_AU,
+        periodic=True,
+        energy=float(mf.e_tot),
+        coords=coords_au,
+        cell=cell_au,
+        forces=forces_au,
+        stress=stress_au,
+        virial=virial_au,
+        z_nums=z_nums,
+    )
+    ptr_zero_copy = bool(
+        ctypes.cast(fr_au.c_frame.coords, ctypes.c_void_p).value
+        == coords_au.ctypes.data
+    )
+    fr_rt = (
+        fr_au.convert(bridge.UNIT_LAMMPS)
+        .convert(bridge.UNIT_OPENMM)
+        .convert(bridge.UNIT_AU)
+    )
+    assert fr_rt.forces is not None and fr_rt.stress is not None
+    frame_rt_err = max(
+        abs(fr_rt.energy - fr_au.energy),
+        float(np.max(np.abs(fr_rt.forces - forces_au))),
+        float(np.max(np.abs(fr_rt.stress - stress_au))),
+    )
+
+    eval_cb = lambda _c, _cell: (float(mf.e_tot), forces_au, virial_au)
+    lb = bridge.LAMMPSBridge(eval_fn=eval_cb, zero_net=False)
+    ob = bridge.OpenMMBridge(eval_fn=eval_cb, zero_net=False)
+    lf = lb.evaluate(coords_au * units.BOHR, cell=cell_au * units.BOHR).convert(
+        bridge.UNIT_AU
+    )
+    of = ob.evaluate(
+        coords_au * (units.BOHR * 0.1), cell=cell_au * (units.BOHR * 0.1)
+    ).convert(bridge.UNIT_AU)
+    assert lf.forces is not None and of.forces is not None
+    lammps_openmm_err = max(
+        abs(lf.energy - float(mf.e_tot)),
+        abs(of.energy - float(mf.e_tot)),
+        float(np.max(np.abs(lf.forces - forces_au))),
+        float(np.max(np.abs(of.forces - forces_au))),
+    )
+
+    pb = bridge.Phono3pyBridge()
+    f_ph = pb.export_forces(forces_au, zero_net=True)
+    ph_fnet = float(np.linalg.norm(np.sum(f_ph, axis=0)))
+    fc2 = np.zeros((m_run.natm, m_run.natm, 3, 3), dtype=np.float64)
+    fc2[0, 1] = np.eye(3) * 0.12
+    fc2[1, 0] = np.eye(3) * 0.12
+    fc2[0, 0] = -np.eye(3) * 0.12
+    fc2[1, 1] = -np.eye(3) * 0.12
+    fc2_ev, fc2_asr_res = pb.export_fc2(fc2, enforce_asr=True)
+    fc2_rt_err = float(np.max(np.abs(pb.import_fc2(fc2_ev) - fc2)))
+    trip = np.array([[0, 0, 0], [0, 0, 1]], dtype=np.int32)
+    fc3_in = np.zeros((2, 3, 3, 3), dtype=np.float64)
+    fc3_in[0] = 0.02
+    fc3_in[1] = -0.02
+    fc3_pkg = pb.export_fc3(fc3_in, trip, m_run.natm, enforce_asr=True)
+    fc3_rt_err = float(np.max(np.abs(pb.import_fc3(fc3_pkg["fc3"]) - fc3_in)))
+    phono_rt_err = max(
+        fc2_rt_err, fc3_rt_err, fc2_asr_res, float(fc3_pkg["asr_residual"])
+    )
+
+    ib = bridge.IPIBridge()
+    c_rt, x_rt = ib.unpack_posdata(ib.pack_posdata(cell_au, coords_au))
+    e_rt, f_rt, v_rt, ex_rt = ib.unpack_forceready(
+        ib.pack_forceready(float(mf.e_tot), forces_au, virial_au, extra=b"gdft")
+    )
+    ipi_rt_err = max(
+        float(np.max(np.abs(c_rt - cell_au))),
+        float(np.max(np.abs(x_rt - coords_au))),
+        abs(e_rt - float(mf.e_tot)),
+        float(np.max(np.abs(f_rt - forces_au))),
+        float(np.max(np.abs(v_rt - virial_au))),
+        0.0 if ex_rt == b"gdft" else 1.0,
+    )
+
+    pl = bridge.PLUMEDBridge()
+    cv_d, eb_d, fb_d = pl.bias(
+        coords_au, cv_kind="dist", atoms=[0, 1], target=1.5, kappa=0.2
+    )
+    _, eb_a, fb_a = pl.bias(
+        coords_au, cv_kind="angle", atoms=[1, 0, 2], target=1.8, kappa=0.15
+    )
+    plumed_fnet = max(
+        float(np.linalg.norm(np.sum(fb_d, axis=0))),
+        float(np.linalg.norm(np.sum(fb_a, axis=0))),
+    )
+
+    wb = bridge.WannierBridge()
+    hr = np.array([[[0.12, 0.03 + 0.01j], [0.03 - 0.01j, -0.08]]], dtype=np.complex128)
+    ri = np.array([[0, 0, 0]], dtype=np.int32)
+    hr_rt = wb.load_hr(wb.dump_hr(hr, ri))
+    tx_rt = wb.load_trexio(wb.dump_trexio(hr, ri))
+    wannier_rt_err = max(
+        float(np.max(np.abs(hr_rt["ham_r"] - hr))),
+        float(np.max(np.abs(tx_rt["ham_r"] - hr))),
+    )
+
+    conv = bool(
+        mf.converged
+        and bridge.abi_version() == bridge.ABI_VERSION
+        and ptr_zero_copy
+        and frame_rt_err < 1e-12
+        and lammps_openmm_err < 1e-12
+        and phono_rt_err < 1e-12
+        and ph_fnet < 1e-12
+        and ipi_rt_err == 0.0
+        and plumed_fnet < 1e-12
+        and cv_d > 0.0
+        and eb_d >= 0.0
+        and eb_a >= 0.0
+        and wannier_rt_err < 1e-12
+    )
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": conv,
+        "ptr_zero_copy": ptr_zero_copy,
+        "frame_rt_err": float(frame_rt_err),
+        "lammps_openmm_err": float(lammps_openmm_err),
+        "phono_rt_err": float(phono_rt_err),
+        "ipi_rt_err": float(ipi_rt_err),
+        "plumed_fnet": float(plumed_fnet),
+        "wannier_rt_err": float(wannier_rt_err),
+    }

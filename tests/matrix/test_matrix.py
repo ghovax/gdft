@@ -747,8 +747,9 @@ def test_scale_tiers_matrix() -> None:
         "sp_r2scan_d3bj",
         "gfn2_xtb",
         "pm7_sp",
+        "mlip_delta_xtb",
     }
-    front_allowed = {"gfn2_xtb", "pm7_sp", "qmmm_pbe_xtb"}
+    front_allowed = {"gfn2_xtb", "pm7_sp", "qmmm_pbe_xtb", "mlip_delta_xtb"}
     cells = build_matrix()
     inter_calcs = {c.calc.name for c in cells if "intermediate_scale" in c.mol.tags}
     front_calcs = {c.calc.name for c in cells if "frontier_scale" in c.mol.tags}
@@ -984,6 +985,10 @@ def test_c1_asym_tier_matrix() -> None:
         "pbc_gipaw_nmr_efg",
         "pbc_eels_sq_gr",
         "negf_ballistic_iv",
+        "mlip_aimd_pbe",
+        "pbc_anharm_sscha",
+        "pbc_epw_tc",
+        "tier2_bridge_rt",
     }
     assert c1_calcs == expected_c1_calcs
 
@@ -1431,3 +1436,102 @@ def test_ncmag_gipaw_negf_matrix() -> None:
             assert float(res.metrics["iv_zero_err"]) < 1e-12
             assert float(res.metrics["iv_max_au"]) > 1e-4
             assert float(res.metrics["iets_max"]) > 0.0
+
+
+def test_mlip_anharm_epw_bridge_matrix() -> None:
+    """Verify MLIP AIMD/delta-ML, sparse anharmonic/SSCHA, EPW T_c, and Tier-2 bridge cells."""
+    import numpy as np
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    assert len(MOLECULES) >= 157
+    assert len(CALCULATIONS) >= 200
+
+    for mname in ("hf_h2o_c1", "alh3_p1_sc"):
+        assert mname in mol_by_name, f"missing molecule: {mname}"
+        spec = mol_by_name[mname]
+        assert "c1_asym" in spec.tags
+        coords = np.asarray(
+            [
+                [float(p) for p in line.split()[1:4]]
+                for line in spec.atoms.strip().splitlines()
+                if line.split()
+            ],
+            dtype=np.float64,
+        )
+        for i in range(len(coords)):
+            for j in range(i + 1, len(coords)):
+                dist = float(np.linalg.norm(coords[j] - coords[i]))
+                assert dist >= 0.90, f"{mname} clash: min_dist={dist:.3f} A"
+
+    new_calcs = (
+        "mlip_aimd_pbe",
+        "mlip_delta_xtb",
+        "pbc_anharm_sscha",
+        "pbc_epw_tc",
+        "tier2_bridge_rt",
+    )
+    for cname in new_calcs:
+        assert cname in calc_by_name, f"missing calculation: {cname}"
+
+    assert calc_by_name["mlip_aimd_pbe"].matches(mol_by_name["h2o"])
+    assert calc_by_name["mlip_aimd_pbe"].matches(mol_by_name["hf_h2o_c1"])
+    assert not calc_by_name["mlip_aimd_pbe"].matches(mol_by_name["water_36"])
+    assert calc_by_name["mlip_delta_xtb"].matches(mol_by_name["water_36"])
+    assert calc_by_name["mlip_delta_xtb"].matches(mol_by_name["water_334"])
+    assert not calc_by_name["mlip_delta_xtb"].matches(mol_by_name["h2o"])
+    assert calc_by_name["pbc_anharm_sscha"].matches(mol_by_name["alh3_p1_sc"])
+    assert calc_by_name["pbc_anharm_sscha"].matches(mol_by_name["beo_p1_quad"])
+    assert not calc_by_name["pbc_anharm_sscha"].matches(mol_by_name["h2o"])
+    assert calc_by_name["pbc_epw_tc"].matches(mol_by_name["alh3_p1_sc"])
+    assert calc_by_name["pbc_epw_tc"].matches(mol_by_name["bn_p1_polar"])
+    assert not calc_by_name["pbc_epw_tc"].matches(mol_by_name["h2o"])
+    assert calc_by_name["tier2_bridge_rt"].matches(mol_by_name["hf_h2o_c1"])
+    assert calc_by_name["tier2_bridge_rt"].matches(mol_by_name["lih_p1_chain"])
+    assert not calc_by_name["tier2_bridge_rt"].matches(mol_by_name["h2o"])
+
+    cells = (
+        ("h2o", "mlip_aimd_pbe"),
+        ("hf_h2o_c1", "mlip_aimd_pbe"),
+        ("water_36", "mlip_delta_xtb"),
+        ("water_334", "mlip_delta_xtb"),
+        ("alh3_p1_sc", "pbc_anharm_sscha"),
+        ("beo_p1_quad", "pbc_anharm_sscha"),
+        ("alh3_p1_sc", "pbc_epw_tc"),
+        ("bn_p1_polar", "pbc_epw_tc"),
+        ("hf_h2o_c1", "tier2_bridge_rt"),
+        ("lih_p1_chain", "tier2_bridge_rt"),
+    )
+    for mname, cname in cells:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.wall_s < 5.0, f"{mname}/{cname} too slow: {res.wall_s:.2f}s"
+        assert res.peak_rss_mb > 0.0
+        if cname == "mlip_aimd_pbe":
+            assert int(res.metrics["dft_calls"]) >= 2
+            assert int(res.metrics["mlip_calls"]) >= 1
+            assert float(res.metrics["ace_force_net"]) < 1e-10
+        if cname == "mlip_delta_xtb":
+            assert float(res.metrics["ace_eval_ms"]) < 10.0
+            assert float(res.metrics["ace_force_net"]) < 1e-10
+        if cname == "pbc_anharm_sscha":
+            assert float(res.metrics["fc3_asr_res"]) < 1e-10
+            assert float(res.metrics["fc4_asr_res"]) < 1e-10
+            assert float(res.metrics["kappa_xx_wmk"]) > 0.0
+            assert float(res.metrics["sscha_omega_ratio"]) > 1.0
+        if cname == "pbc_epw_tc":
+            assert float(res.metrics["epw_lam"]) > 0.2
+            assert float(res.metrics["tc_ad_k"]) > 10.0
+            assert float(res.metrics["me_delta0_ha"]) > 0.0
+            assert float(res.metrics["me_z0"]) > 1.0
+        if cname == "tier2_bridge_rt":
+            assert res.metrics["ptr_zero_copy"] is True
+            assert float(res.metrics["frame_rt_err"]) < 1e-12
+            assert float(res.metrics["lammps_openmm_err"]) < 1e-12
+            assert float(res.metrics["phono_rt_err"]) < 1e-12
+            assert float(res.metrics["ipi_rt_err"]) == 0.0
+            assert float(res.metrics["plumed_fnet"]) < 1e-12
+            assert float(res.metrics["wannier_rt_err"]) < 1e-12

@@ -1055,6 +1055,7 @@ H  0.0000  0.7572 -0.4692
 H  0.0000 -0.7572 -0.4692
 """,
         tags=frozenset(("closed_shell", "hbond", "polar")),
+        extra={"mlip_aimd": True},
     ),
     MoleculeSpec(
         name="oh_rad",
@@ -3063,6 +3064,7 @@ C    1.0900   1.0900   1.0900
             ("closed_shell", "hbond", "cluster", "polar", "intermediate_scale")
         ),
         description="3D H-bonded 36-water droplet (108 atoms)",
+        extra={"mlip_delta": True},
     ),
     MoleculeSpec(
         name="polyala_15",
@@ -3140,7 +3142,7 @@ C    1.0900   1.0900   1.0900
         atoms=_build_water_cluster(334),
         tags=frozenset(("closed_shell", "hbond", "cluster", "polar", "frontier_scale")),
         description="3D 334-water thousand-atom solvent cluster (1002 atoms)",
-        extra={"qm_natm": 27},
+        extra={"qm_natm": 27, "mlip_delta": True},
     ),
     MoleculeSpec(
         name="alkane_c340",
@@ -3904,6 +3906,7 @@ N     0.71439    2.61943    2.40776
         description="Distorted P1 polar boron nitride cell for MLWF, Berry polarization, Born charges, piezoelectricity, and topology",
         extra={
             "pbc": True,
+            "epw_pbc": True,
             "wannier_pbc": True,
             "polar_pbc": True,
             "ncmag_pbc": True,
@@ -3955,6 +3958,7 @@ H     0.76731    2.46067    2.30192
         description="Distorted P1 ionic LiH periodic chain for MLWF, Berry-phase polarization, Born ASR, and piezoelectric response",
         extra={
             "pbc": True,
+            "bridge_rt": True,
             "wannier_pbc": True,
             "polar_pbc": True,
             "gipaw_pbc": True,
@@ -4129,6 +4133,7 @@ O      0.60855   1.87858   2.56651
         description="Distorted P1 BeO polar quadrupolar crystal for GIPAW NMR, EFG/NQR, EELS, and scattering",
         extra={
             "pbc": True,
+            "anharm_pbc": True,
             "gipaw_pbc": True,
             "eels_pbc": True,
             "elements": ["Be", "O"],
@@ -4198,6 +4203,67 @@ Li    14.00000   0.00000   0.00000
             "right_ao": [20, 21, 22, 23, 24],
             "right_bulk_ao": [25, 26, 27, 28, 29],
             "ep_pair": [1, 6],
+        },
+    ),
+    MoleculeSpec(
+        name="hf_h2o_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+O      0.00000   0.00000   0.00000
+H      0.95720   0.00000   0.00000
+H     -0.23999   0.92663   0.00000
+H      0.85000  -1.15000   1.12000
+F      1.35000  -1.82000   1.56000
+""",
+        tags=frozenset(("c1_asym", "closed_shell", "dimer", "hbond", "mlip", "polar")),
+        description="Asymmetric C1 H-bonded HF-H2O complex for active-learning MLIP AIMD and Tier-2 bridge roundtrips",
+        extra={"mlip_aimd": True, "bridge_rt": True},
+    ),
+    MoleculeSpec(
+        name="alh3_p1_sc",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+Al     0.06350   0.09525   0.07938
+H      1.71983   0.13229   0.09525
+H      0.22225   1.93150   0.44980
+H     -0.18521   0.29105   2.09025
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "hydride",
+                "multispecies",
+                "pbc",
+                "solid",
+                "superconductor",
+            )
+        ),
+        description="Distorted P1 AlH3 hydride crystal for sparse anharmonic FC3/FC4, SSCHA, and Wannier EPW superconductivity",
+        extra={
+            "pbc": True,
+            "anharm_pbc": True,
+            "epw_pbc": True,
+            "elements": ["Al", "H"],
+            "a_bohr": [
+                [7.4, 0.22, -0.14],
+                [0.16, 7.2, 0.19],
+                [-0.18, 0.15, 7.3],
+            ],
+            "atoms_bohr": [
+                ("Al", (0.12, 0.18, 0.15)),
+                ("H", (3.25, 0.25, 0.18)),
+                ("H", (0.42, 3.65, 0.85)),
+                ("H", (-0.35, 0.55, 3.95)),
+            ],
+            "chain_a_bohr": [[7.4, 0.0, 0.0]],
+            "chain_atoms_bohr": [
+                ("Al", (0.0, 0.0, 0.0)),
+                ("H", (3.20, 0.12, -0.08)),
+            ],
+            "mass_amu": [26.982, 1.008, 1.008, 1.008],
         },
     ),
 )
