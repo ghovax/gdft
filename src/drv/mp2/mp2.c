@@ -501,7 +501,7 @@ static int mp2_build_bov_ovp(const gdft_blas *bl, int64_t nfit, int64_t n, int64
     if (pthr > 1 && bl->set_threads)
         bl->set_threads(1);
     const size_t per_p = (size_t)(n * ni + ni * v) * sizeof(double);
-    const size_t pb_cap = (size_t)4 << 20;
+    const size_t pb_cap = (size_t)2 << 20;
     int64_t pb = (per_p > 0 && per_p < pb_cap) ? (int64_t)(pb_cap / per_p) : 1;
     if (pb > 8)
         pb = 8;
@@ -516,31 +516,32 @@ static int mp2_build_bov_ovp(const gdft_blas *bl, int64_t nfit, int64_t n, int64
         const gdft_mark tmark = gdft_arena_mark();
         double *tp = gdft_take((size_t)(pb * n * ni) * sizeof(double));
         double *bv = gdft_take((size_t)(pb * ni * v) * sizeof(double));
-        if (!tp || !bv) {
+        const int ok = (tp != NULL && bv != NULL);
+        if (!ok)
             oom = 1;
-        } else {
 #pragma omp for schedule(static)
-            for (int64_t p0 = 0; p0 < nfit; p0 += pb) {
-                const int64_t pn = (nfit - p0) < pb ? (nfit - p0) : pb;
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * n, ni, n, 1.0,
-                    store + p0 * nn, n, co, ni, 0.0, tp, ni);
-                for (int64_t q = 0; q < pn; q++) {
-                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ni, v, n, 1.0,
-                        tp + q * n * ni, ni, cv, v, 0.0, bv + q * ni * v, v);
-                }
-                for (int64_t i = 0; i < ni; i++) {
-                    double *restrict bi = b_ov + i * v * nfit + p0;
-                    for (int64_t a0 = 0; a0 < v; a0 += 8) {
-                        const int64_t na = (v - a0) < 8 ? (v - a0) : 8;
-                        double tr[8 * 8];
-                        for (int64_t q = 0; q < pn; q++) {
-                            const double *restrict src = bv + (q * ni + i) * v + a0;
-                            for (int64_t ai = 0; ai < na; ai++)
-                                tr[ai * 8 + q] = src[ai];
-                        }
+        for (int64_t p0 = 0; p0 < nfit; p0 += pb) {
+            if (!ok)
+                continue;
+            const int64_t pn = (nfit - p0) < pb ? (nfit - p0) : pb;
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * n, ni, n, 1.0,
+                store + p0 * nn, n, co, ni, 0.0, tp, ni);
+            for (int64_t q = 0; q < pn; q++) {
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ni, v, n, 1.0,
+                    tp + q * n * ni, ni, cv, v, 0.0, bv + q * ni * v, v);
+            }
+            for (int64_t i = 0; i < ni; i++) {
+                double *restrict bi = b_ov + i * v * nfit + p0;
+                for (int64_t a0 = 0; a0 < v; a0 += 8) {
+                    const int64_t na = (v - a0) < 8 ? (v - a0) : 8;
+                    double tr[8 * 8];
+                    for (int64_t q = 0; q < pn; q++) {
+                        const double *restrict src = bv + (q * ni + i) * v + a0;
                         for (int64_t ai = 0; ai < na; ai++)
-                            memcpy(bi + (a0 + ai) * nfit, tr + ai * 8, (size_t)pn * sizeof(double));
+                            tr[ai * 8 + q] = src[ai];
                     }
+                    for (int64_t ai = 0; ai < na; ai++)
+                        memcpy(bi + (a0 + ai) * nfit, tr + ai * 8, (size_t)pn * sizeof(double));
                 }
             }
         }
@@ -675,10 +676,9 @@ static inline double mp2_ump2_ab_pair_e(int64_t va, int64_t vb, const double *re
     return pair_e;
 }
 
-static const size_t _MP2_OCC_TILE_CAP = (size_t)14 << 20;
+static const size_t _MP2_OCC_TILE_CAP = (size_t)8 << 20;
 static const int64_t _MP2_OCC_TILE_MAX = 4;
-static const size_t _MP2_SINGLE_PASS_CAP = (size_t)384 << 20;
-static const size_t _MP2_DUAL_PASS_CAP = (size_t)128 << 20;
+static const size_t _MP2_BATCH_BYTES = (size_t)128 << 20;
 
 static int64_t mp2_occ_tile(int64_t v1, int64_t v2, int64_t ob_lim, int nth) {
     const size_t pair_bytes = (size_t)(v1 * v2) * sizeof(double);
@@ -726,18 +726,12 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
         if (o <= 0 || v <= 0)
             return *e_corr = 0.0, 0;
         const size_t one_o_bytes = (size_t)(nfit * v) * sizeof(double);
-        const size_t single_cap = _MP2_SINGLE_PASS_CAP;
-        const size_t dual_cap = _MP2_DUAL_PASS_CAP;
-        int64_t ob;
-        if (one_o_bytes > 0 && (size_t)o * one_o_bytes <= single_cap) {
+        int64_t ob = (one_o_bytes > 0 && one_o_bytes < _MP2_BATCH_BYTES)
+            ? (int64_t)(_MP2_BATCH_BYTES / one_o_bytes) : 1;
+        if (ob < 1)
+            ob = 1;
+        if (ob > o)
             ob = o;
-        } else {
-            ob = (one_o_bytes > 0 && one_o_bytes < dual_cap) ? (int64_t)(dual_cap / one_o_bytes) : 1;
-            if (ob < 1)
-                ob = 1;
-            if (ob > o)
-                ob = o;
-        }
         double *bi_buf = gdft_big_alloc((size_t)(ob * nfit * v) * sizeof(double));
         double *bj_buf = (ob < o) ? gdft_big_alloc((size_t)(ob * nfit * v) * sizeof(double)) : bi_buf;
         if (!bi_buf || !bj_buf) {
@@ -761,24 +755,36 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
             ev[a] = (double)w->eps[core + o + a];
         double ec = 0.0;
         int oom = 0;
-        for (int64_t i0 = 0; i0 < o && !oom; i0 += ob) {
+        const int64_t nblk_o = (o + ob - 1) / ob;
+        int bi_loaded = 0;
+        for (int64_t ib = 0; ib < nblk_o && !oom; ib++) {
+            const int64_t i0 = ib * ob;
             const int64_t ni = o - i0 < ob ? o - i0 : ob;
-            if (mp2_build_bov_ovp(bl, nfit, n, nmo, core, o, i0, ni, v, dfb_ri, w->C_f, bi_buf, nthreads) != 0) {
-                oom = 1;
-                break;
+            if (!bi_loaded) {
+                if (mp2_build_bov_ovp(bl, nfit, n, nmo, core, o, i0, ni, v, dfb_ri, w->C_f, bi_buf, nthreads) != 0) {
+                    oom = 1;
+                    break;
+                }
+                bi_loaded = 1;
             }
-            for (int64_t j0 = i0; j0 < o && !oom; j0 += ob) {
+            /* Sweep j blocks: diagonal first, then descending so j == ib + 1 finishes last in bj_buf for swap reuse. */
+            int next_bi_ready = 0;
+            for (int64_t step = 0; step < (nblk_o - ib) && !oom; step++) {
+                const int64_t jb = (step == 0) ? ib : (nblk_o - step);
+                const int64_t j0 = jb * ob;
                 const int64_t nj = o - j0 < ob ? o - j0 : ob;
-                const double *bj_use = (j0 == i0) ? bi_buf : bj_buf;
-                if (j0 != i0) {
+                const double *bj_use = (jb == ib) ? bi_buf : bj_buf;
+                if (jb != ib) {
                     if (mp2_build_bov_ovp(bl, nfit, n, nmo, core, o, j0, nj, v, dfb_ri, w->C_f, bj_buf, nthreads) != 0) {
                         oom = 1;
                         break;
                     }
+                    if (jb == ib + 1)
+                        next_bi_ready = 1;
                 }
                 const int64_t nbi = (ni + nb_occ - 1) / nb_occ;
                 const int64_t nbj = (nj + nb_occ - 1) / nb_occ;
-                const int64_t ntiles = (j0 == i0) ? (nbi * (nbi + 1) / 2) : (nbi * nbj);
+                const int64_t ntiles = (jb == ib) ? (nbi * (nbi + 1) / 2) : (nbi * nbj);
                 const int saved = bl->get_threads ? bl->get_threads() : 0;
                 if (bl->set_threads)
                     bl->set_threads(1);
@@ -788,43 +794,43 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
                     const gdft_mark tmark = gdft_arena_mark();
                     double *k_blk = gdft_take((size_t)(nb_occ * v * nb_occ * v) * sizeof(double));
                     double local_e = 0.0;
-                    if (!k_blk) {
+                    if (!k_blk)
                         oom = 1;
-                    } else {
 #pragma omp for schedule(dynamic, 1)
-                        for (int64_t tidx = 0; tidx < ntiles; tidx++) {
-                            int64_t bi_id, bj_id;
-                            if (j0 == i0) {
-                                bi_id = (int64_t)(0.5 * (double)(2 * nbi + 1 - sqrt((double)(2 * nbi + 1) * (2 * nbi + 1) - 8.0 * (double)tidx)));
-                                while (bi_id * (2 * nbi - bi_id + 1) / 2 > tidx)
-                                    bi_id--;
-                                while ((bi_id + 1) * (2 * nbi - bi_id) / 2 <= tidx)
-                                    bi_id++;
-                                bj_id = bi_id + (tidx - bi_id * (2 * nbi - bi_id + 1) / 2);
-                            } else {
-                                bi_id = tidx / nbj;
-                                bj_id = tidx % nbj;
-                            }
-                            const int64_t il0 = bi_id * nb_occ, jl0 = bj_id * nb_occ;
-                            const int64_t mb = (ni - il0) < nb_occ ? (ni - il0) : nb_occ;
-                            const int64_t nb = (nj - jl0) < nb_occ ? (nj - jl0) : nb_occ;
-                            const double *bi_blk = bi_buf + il0 * v * nfit;
-                            const double *bj_blk = bj_use + jl0 * v * nfit;
-                            const int64_t ldk = nb * v;
-                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mb * v, nb * v, nfit, 1.0,
-                                bi_blk, nfit, bj_blk, nfit, 0.0, k_blk, ldk);
-                            const int diag_blk = (j0 == i0 && bi_id == bj_id);
-                            for (int64_t il = 0; il < mb; il++) {
-                                const int64_t jl_start = diag_blk ? il : 0;
-                                const int64_t i = i0 + il0 + il;
-                                const double ei = (double)w->eps[core + i];
-                                for (int64_t jl = jl_start; jl < nb; jl++) {
-                                    const int64_t j = j0 + jl0 + jl;
-                                    const double eij = ei + (double)w->eps[core + j];
-                                    const double sym_wt = (i == j) ? 1.0 : 2.0;
-                                    const double *k_ij = k_blk + (il * v) * ldk + jl * v;
-                                    local_e += sym_wt * mp2_rmp2_pair_e(v, k_ij, ldk, eij, ev);
-                                }
+                    for (int64_t tidx = 0; tidx < ntiles; tidx++) {
+                        if (!k_blk)
+                            continue;
+                        int64_t bi_id, bj_id;
+                        if (jb == ib) {
+                            bi_id = (int64_t)(0.5 * (double)(2 * nbi + 1 - sqrt((double)(2 * nbi + 1) * (2 * nbi + 1) - 8.0 * (double)tidx)));
+                            while (bi_id * (2 * nbi - bi_id + 1) / 2 > tidx)
+                                bi_id--;
+                            while ((bi_id + 1) * (2 * nbi - bi_id) / 2 <= tidx)
+                                bi_id++;
+                            bj_id = bi_id + (tidx - bi_id * (2 * nbi - bi_id + 1) / 2);
+                        } else {
+                            bi_id = tidx / nbj;
+                            bj_id = tidx % nbj;
+                        }
+                        const int64_t il0 = bi_id * nb_occ, jl0 = bj_id * nb_occ;
+                        const int64_t mb = (ni - il0) < nb_occ ? (ni - il0) : nb_occ;
+                        const int64_t nb = (nj - jl0) < nb_occ ? (nj - jl0) : nb_occ;
+                        const double *bi_blk = bi_buf + il0 * v * nfit;
+                        const double *bj_blk = bj_use + jl0 * v * nfit;
+                        const int64_t ldk = nb * v;
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mb * v, nb * v, nfit, 1.0,
+                            bi_blk, nfit, bj_blk, nfit, 0.0, k_blk, ldk);
+                        const int diag_blk = (jb == ib && bi_id == bj_id);
+                        for (int64_t il = 0; il < mb; il++) {
+                            const int64_t jl_start = diag_blk ? il : 0;
+                            const int64_t i = i0 + il0 + il;
+                            const double ei = (double)w->eps[core + i];
+                            for (int64_t jl = jl_start; jl < nb; jl++) {
+                                const int64_t j = j0 + jl0 + jl;
+                                const double eij = ei + (double)w->eps[core + j];
+                                const double sym_wt = (i == j) ? 1.0 : 2.0;
+                                const double *k_ij = k_blk + (il * v) * ldk + jl * v;
+                                local_e += sym_wt * mp2_rmp2_pair_e(v, k_ij, ldk, eij, ev);
                             }
                         }
                     }
@@ -835,6 +841,14 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
                     ec += tid_e[t * 8];
                 if (bl->set_threads && saved > 0)
                     bl->set_threads(saved);
+            }
+            if (next_bi_ready && bj_buf != bi_buf) {
+                double *tmp = bi_buf;
+                bi_buf = bj_buf;
+                bj_buf = tmp;
+                bi_loaded = 1;
+            } else {
+                bi_loaded = 0;
             }
         }
         gdft_arena_free(rmark);
@@ -889,38 +903,38 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
             const gdft_mark tmark = gdft_arena_mark();
             double *k_blk = gdft_take((size_t)(nb_occ * v * nb_occ * v) * sizeof(double));
             double local_e = 0.0;
-            if (!k_blk) {
+            if (!k_blk)
                 oom = 1;
-            } else {
 #pragma omp for schedule(dynamic, 1)
-                for (int64_t tidx = 0; tidx < ntiles; tidx++) {
-                    int64_t bi_id = (int64_t)(0.5 * (double)(2 * nbi + 1 - sqrt((double)(2 * nbi + 1) * (2 * nbi + 1) - 8.0 * (double)tidx)));
-                    while (bi_id * (2 * nbi - bi_id + 1) / 2 > tidx)
-                        bi_id--;
-                    while ((bi_id + 1) * (2 * nbi - bi_id) / 2 <= tidx)
-                        bi_id++;
-                    const int64_t bj_id = bi_id + (tidx - bi_id * (2 * nbi - bi_id + 1) / 2);
-                    const int64_t il0 = bi_id * nb_occ, jl0 = bj_id * nb_occ;
-                    const int64_t mb = (o - il0) < nb_occ ? (o - il0) : nb_occ;
-                    const int64_t nb = (o - jl0) < nb_occ ? (o - jl0) : nb_occ;
-                    const int diag_blk = (bi_id == bj_id);
-                    if (diag_blk && mb < 2)
-                        continue;
-                    const double *bi_blk = bs + il0 * v * nfit;
-                    const double *bj_blk = bs + jl0 * v * nfit;
-                    const int64_t ldk = nb * v;
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mb * v, nb * v, nfit, 1.0,
-                        bi_blk, nfit, bj_blk, nfit, 0.0, k_blk, ldk);
-                    for (int64_t il = 0; il < mb; il++) {
-                        const int64_t jl_start = diag_blk ? (il + 1) : 0;
-                        const int64_t i = il0 + il;
-                        const double ei = (double)es[core + i];
-                        for (int64_t jl = jl_start; jl < nb; jl++) {
-                            const int64_t j = jl0 + jl;
-                            const double eij = ei + (double)es[core + j];
-                            const double *k_ij = k_blk + (il * v) * ldk + jl * v;
-                            local_e += mp2_ump2_ss_pair_e(v, k_ij, ldk, eij, ev);
-                        }
+            for (int64_t tidx = 0; tidx < ntiles; tidx++) {
+                if (!k_blk)
+                    continue;
+                int64_t bi_id = (int64_t)(0.5 * (double)(2 * nbi + 1 - sqrt((double)(2 * nbi + 1) * (2 * nbi + 1) - 8.0 * (double)tidx)));
+                while (bi_id * (2 * nbi - bi_id + 1) / 2 > tidx)
+                    bi_id--;
+                while ((bi_id + 1) * (2 * nbi - bi_id) / 2 <= tidx)
+                    bi_id++;
+                const int64_t bj_id = bi_id + (tidx - bi_id * (2 * nbi - bi_id + 1) / 2);
+                const int64_t il0 = bi_id * nb_occ, jl0 = bj_id * nb_occ;
+                const int64_t mb = (o - il0) < nb_occ ? (o - il0) : nb_occ;
+                const int64_t nb = (o - jl0) < nb_occ ? (o - jl0) : nb_occ;
+                const int diag_blk = (bi_id == bj_id);
+                if (diag_blk && mb < 2)
+                    continue;
+                const double *bi_blk = bs + il0 * v * nfit;
+                const double *bj_blk = bs + jl0 * v * nfit;
+                const int64_t ldk = nb * v;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mb * v, nb * v, nfit, 1.0,
+                    bi_blk, nfit, bj_blk, nfit, 0.0, k_blk, ldk);
+                for (int64_t il = 0; il < mb; il++) {
+                    const int64_t jl_start = diag_blk ? (il + 1) : 0;
+                    const int64_t i = il0 + il;
+                    const double ei = (double)es[core + i];
+                    for (int64_t jl = jl_start; jl < nb; jl++) {
+                        const int64_t j = jl0 + jl;
+                        const double eij = ei + (double)es[core + j];
+                        const double *k_ij = k_blk + (il * v) * ldk + jl * v;
+                        local_e += mp2_ump2_ss_pair_e(v, k_ij, ldk, eij, ev);
                     }
                 }
             }
@@ -954,29 +968,29 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
                 const gdft_mark tmark = gdft_arena_mark();
                 double *k_blk = gdft_take((size_t)(nb_occ * va * nb_occ * vb) * sizeof(double));
                 double local_e = 0.0;
-                if (!k_blk) {
+                if (!k_blk)
                     oom = 1;
-                } else {
 #pragma omp for schedule(dynamic, 1)
-                    for (int64_t tidx = 0; tidx < ntiles; tidx++) {
-                        const int64_t bi_id = tidx / nbj, bj_id = tidx % nbj;
-                        const int64_t il0 = bi_id * nb_occ, jl0 = bj_id * nb_occ;
-                        const int64_t mb = (oa - il0) < nb_occ ? (oa - il0) : nb_occ;
-                        const int64_t nb = (ob - jl0) < nb_occ ? (ob - jl0) : nb_occ;
-                        const double *bi_blk = ba + il0 * va * nfit;
-                        const double *bj_blk = bb + jl0 * vb * nfit;
-                        const int64_t ldk = nb * vb;
-                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mb * va, nb * vb, nfit, 1.0,
-                            bi_blk, nfit, bj_blk, nfit, 0.0, k_blk, ldk);
-                        for (int64_t il = 0; il < mb; il++) {
-                            const int64_t i = il0 + il;
-                            const double ei = (double)w->eps[core + i];
-                            for (int64_t jl = 0; jl < nb; jl++) {
-                                const int64_t j = jl0 + jl;
-                                const double eij = ei + (double)w->eps[n + core + j];
-                                const double *k_ij = k_blk + (il * va) * ldk + jl * vb;
-                                local_e += mp2_ump2_ab_pair_e(va, vb, k_ij, ldk, eij, eva, evb);
-                            }
+                for (int64_t tidx = 0; tidx < ntiles; tidx++) {
+                    if (!k_blk)
+                        continue;
+                    const int64_t bi_id = tidx / nbj, bj_id = tidx % nbj;
+                    const int64_t il0 = bi_id * nb_occ, jl0 = bj_id * nb_occ;
+                    const int64_t mb = (oa - il0) < nb_occ ? (oa - il0) : nb_occ;
+                    const int64_t nb = (ob - jl0) < nb_occ ? (ob - jl0) : nb_occ;
+                    const double *bi_blk = ba + il0 * va * nfit;
+                    const double *bj_blk = bb + jl0 * vb * nfit;
+                    const int64_t ldk = nb * vb;
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mb * va, nb * vb, nfit, 1.0,
+                        bi_blk, nfit, bj_blk, nfit, 0.0, k_blk, ldk);
+                    for (int64_t il = 0; il < mb; il++) {
+                        const int64_t i = il0 + il;
+                        const double ei = (double)w->eps[core + i];
+                        for (int64_t jl = 0; jl < nb; jl++) {
+                            const int64_t j = jl0 + jl;
+                            const double eij = ei + (double)w->eps[n + core + j];
+                            const double *k_ij = k_blk + (il * va) * ldk + jl * vb;
+                            local_e += mp2_ump2_ab_pair_e(va, vb, k_ij, ldk, eij, eva, evb);
                         }
                     }
                 }
