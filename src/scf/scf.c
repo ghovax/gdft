@@ -17,12 +17,13 @@
 #include <math.h>
 
 
-/* DF exchange K = sum_P (B_P C)(B_P C)^T; each thread writes a private slice reduced after. */
+/* DF exchange K = sum_P (B_P C)(B_P C)^T via zero-copy Y_P = C^T B_P and dsyrk(TRANS). */
 
-#ifdef _OPENMP
-#endif
-
-
+enum {
+    _DF_EX_KBLK = 16,
+    _DF_EX_TILE = 32,
+    _DF_EX_PANEL_BYTES = 256u << 10
+};
 
 typedef struct {
     int use_sparse;
@@ -30,13 +31,30 @@ typedef struct {
     int64_t kblk;
     int64_t *blk_m;
     int64_t *act_rows;
-    double *lsub_all;
+    double *lsub_t;
 } df_ex_lplan;
 
-/* Precompute per-block active AO rows of localized orbitals c (n x o) once per DF-K call. */
-static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, int allow_perm, df_ex_lplan *pl) {
+static size_t df_ex_align64(size_t n) { return (n + 7u) & ~(size_t)7u; }
+
+/* Cache-blocked transpose: ct (o, n) = c^T of c (n, o). */
+static void df_ex_trans(int64_t n, int64_t o, const double *restrict c, double *restrict ct) {
+    for (int64_t i0 = 0; i0 < n; i0 += _DF_EX_TILE) {
+        const int64_t i1 = i0 + _DF_EX_TILE < n ? i0 + _DF_EX_TILE : n;
+        for (int64_t k0 = 0; k0 < o; k0 += _DF_EX_TILE) {
+            const int64_t k1 = k0 + _DF_EX_TILE < o ? k0 + _DF_EX_TILE : o;
+            for (int64_t i = i0; i < i1; i++) {
+                const double *restrict ci = c + i * o;
+                for (int64_t k = k0; k < k1; k++)
+                    ct[k * n + i] = ci[k];
+            }
+        }
+    }
+}
+
+/* Precompute per-block active AO rows of localized orbitals c (n x o) in transposed (kn, m) layout. */
+static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, df_ex_lplan *pl) {
     memset(pl, 0, sizeof(*pl));
-    const int64_t kblk = 16;
+    const int64_t kblk = _DF_EX_KBLK;
     pl->kblk = kblk;
     if (o <= kblk)
         return 0;
@@ -65,7 +83,6 @@ static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, int allow_per
     if (lmax == 0.0)
         return 0;
     /* Cluster localized orbital columns by dominant AO index (K = sum_P (B_P C)(B_P C)^T is column-permutation invariant). */
-    if (allow_perm)
     for (int64_t i = 1; i < o; i++) {
         const int64_t ki = perm[i];
         const int64_t pi = peak_ao[ki];
@@ -80,8 +97,8 @@ static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, int allow_per
     const int64_t nblks = (o + kblk - 1) / kblk;
     int64_t *blk_m = gdft_take((size_t)nblks * sizeof(int64_t));
     int64_t *act_rows = gdft_take((size_t)(nblks * n) * sizeof(int64_t));
-    double *lsub_all = gdft_take((size_t)(n * o) * sizeof(double));
-    if (!blk_m || !act_rows || !lsub_all)
+    double *lsub_t = gdft_take((size_t)(n * o) * sizeof(double));
+    if (!blk_m || !act_rows || !lsub_t)
         return 1;
     int64_t total_act = 0;
     for (int64_t b = 0; b < nblks; b++) {
@@ -110,92 +127,73 @@ static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, int allow_per
         const int64_t kn = (o - k0 < kblk) ? (o - k0) : kblk;
         const int64_t m = blk_m[b];
         const int64_t *ar = act_rows + b * n;
-        double *ldst = lsub_all + k0 * n;
-        for (int64_t r = 0; r < m; r++) {
-            const double *crow = c + ar[r] * o;
-            double *dst = ldst + r * kn;
-            for (int64_t j = 0; j < kn; j++)
-                dst[j] = crow[perm[k0 + j]];
+        double *ldst = lsub_t + k0 * n;
+        for (int64_t j = 0; j < kn; j++) {
+            const int64_t col = perm[k0 + j];
+            double *dst = ldst + j * m;
+            for (int64_t r = 0; r < m; r++)
+                dst[r] = c[ar[r] * o + col];
         }
     }
     pl->use_sparse = 1;
     pl->nblks = nblks;
     pl->blk_m = blk_m;
     pl->act_rows = act_rows;
-    pl->lsub_all = lsub_all;
+    pl->lsub_t = lsub_t;
     return 0;
 }
 
-/* Contract auxiliary chunk facs_blk (nb, n, n) with localized orbitals c (n, o) using precomputed plan. */
-static void df_ex_b_times_l(const gdft_blas *blas, int64_t nb, int64_t n, int64_t o,
-    const double *facs_blk, const double *c, const df_ex_lplan *pl, double *flat, double *bsub) {
+/* Contract ct (o, n) with symmetric auxiliary chunk facs_blk (nb, n, n) into flat (nb * o, n). */
+static void df_ex_ct_times_b(const gdft_blas *blas, int64_t nb, int64_t n, int64_t o,
+    const double *facs_blk, const double *ct, const df_ex_lplan *pl, double *flat, double *bsub) {
+    const int64_t nn = n * n;
     if (!pl->use_sparse) {
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nb * n, o, n, 1.0, facs_blk, n, c, o, 0.0, flat, o);
+        for (int64_t p = 0; p < nb; p++)
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, n, n, 1.0, ct, n, facs_blk + p * nn, n, 0.0,
+                flat + p * o * n, n);
         return;
     }
     for (int64_t p = 0; p < nb; p++) {
-        const double *bp = facs_blk + p * n * n;
-        double *fp = flat + p * n * o;
+        const double *bp = facs_blk + p * nn;
+        double *fp = flat + p * o * n;
         for (int64_t b = 0; b < pl->nblks; b++) {
             const int64_t k0 = b * pl->kblk;
             const int64_t kn = (o - k0 < pl->kblk) ? (o - k0) : pl->kblk;
             const int64_t m = pl->blk_m[b];
             if (m == 0) {
-                for (int64_t r = 0; r < n; r++)
-                    memset(fp + r * o + k0, 0, (size_t)kn * sizeof(double));
+                memset(fp + k0 * n, 0, (size_t)(kn * n) * sizeof(double));
                 continue;
             }
             const int64_t *ar = pl->act_rows + b * n;
-            const double *lsub = pl->lsub_all + k0 * n;
+            const double *lsub = pl->lsub_t + k0 * n;
             for (int64_t r = 0; r < m; r++)
                 memcpy(bsub + r * n, bp + ar[r] * n, (size_t)n * sizeof(double));
-            blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, kn, m, 1.0, bsub, n, lsub, kn, 0.0, fp + k0, o);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, kn, n, m, 1.0, lsub, m, bsub, n, 0.0, fp + k0 * n, n);
         }
     }
 }
 
-/* Repack flat (nb, n, ldf) cols [col_off, col_off+o) into g (n, nb * o) with sequential writes. */
-static void df_ex_repack_syrk(const double *restrict flat, int64_t nb, int64_t n, int64_t o,
-    int64_t ldf, int64_t col_off, double *restrict g) {
-    const int64_t nbo = nb * o;
-    const int64_t stride_p = n * ldf;
-    for (int64_t i = 0; i < n; i++) {
-        double *restrict gi = g + i * nbo;
-        const double *restrict fi = flat + i * ldf + col_off;
-        for (int64_t p = 0; p < nb; p++)
-            memcpy(gi + p * o, fi + p * stride_p, (size_t)o * sizeof(double));
-    }
-}
-
-/* Fused two-spin repack: streams flat (nb, n, o0 + o1) once into g0 (n, nb * o0) and g1 (n, nb * o1). */
-static void df_ex_repack_pair(const double *restrict flat, int64_t nb, int64_t n, int64_t o0, int64_t o1,
-    double *restrict g0, double *restrict g1) {
-    const int64_t oab = o0 + o1;
-    const int64_t nbo0 = nb * o0;
-    const int64_t nbo1 = nb * o1;
-    const int64_t stride_p = n * oab;
-    for (int64_t i = 0; i < n; i++) {
-        double *restrict gi0 = g0 + i * nbo0;
-        double *restrict gi1 = g1 + i * nbo1;
-        const double *restrict fi = flat + i * oab;
-        for (int64_t p = 0; p < nb; p++) {
-            const double *restrict src = fi + p * stride_p;
-            memcpy(gi0 + p * o0, src, (size_t)o0 * sizeof(double));
-            memcpy(gi1 + p * o1, src + o0, (size_t)o1 * sizeof(double));
-        }
-    }
-}
-
-/* Choose auxiliary slab size balancing L2/L3 cache residency and OpenMP load balance. */
+/* Choose auxiliary slab size keeping the single zero-copy flat panel L2-resident and threads balanced. */
 static int64_t df_ex_chunk(int64_t naux, int64_t n, int64_t o, int64_t chunk, int nth) {
-    int64_t eff = chunk > 0 ? chunk : 32;
-    while (eff > 1 && ((size_t)n * (size_t)eff * (size_t)o * sizeof(double) > (256u << 10)
+    int64_t eff = chunk > 0 ? chunk : _DF_EX_TILE;
+    while (eff > 1 && ((size_t)n * (size_t)eff * (size_t)o * sizeof(double) > _DF_EX_PANEL_BYTES
             || (nth > 1 && (naux + eff - 1) / eff < 4 * nth))) {
-        if (eff == 2 && o < 48)
-            break;
         eff >>= 1;
     }
     return eff;
+}
+
+/* Mirror lower triangle of symmetric matrix ex (n, n) to upper triangle in cache-blocked tiles. */
+static void df_ex_mirror_upper(double *restrict ex, int64_t n, int64_t i0) {
+    const int64_t i1 = i0 + _DF_EX_TILE < n ? i0 + _DF_EX_TILE : n;
+    for (int64_t j0 = 0; j0 <= i0; j0 += _DF_EX_TILE) {
+        const int64_t j1 = j0 + _DF_EX_TILE < n ? j0 + _DF_EX_TILE : n;
+        for (int64_t i = i0; i < i1; i++) {
+            const int64_t jlim = j1 < i ? j1 : i;
+            for (int64_t j = j0; j < jlim; j++)
+                ex[j * n + i] = ex[i * n + j];
+        }
+    }
 }
 
 /* factors (naux, n, n), c (n, o), exchange (n, n) overwritten. */
@@ -212,100 +210,80 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
         blas->set_threads(1);
     int failed = 0;
     const int nth_f = nthreads > 1 ? nthreads : 1;
-    const size_t tri = ((size_t)(n * (n + 1) / 2) + 7u) & ~(size_t)7u;
-    double *parts = gdft_scr(3, (size_t)nth_f * tri * sizeof(double));
-    if (!parts) {
-        if (blas->set_threads)
-            blas->set_threads(saved);
-        return 1;
-    }
     const int64_t eff_chunk = df_ex_chunk(naux, n, o, chunk, nth_f);
     const gdft_mark fmark = gdft_arena_mark();
+    double *ct = gdft_take((size_t)(o * n) * sizeof(double));
+    double **part_ptrs = gdft_take_zeros((size_t)nth_f * sizeof(double *));
+    int *has_arr = gdft_take_zeros((size_t)nth_f * sizeof(int));
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
     df_ex_lplan lplan;
-    if (!fail_pad || df_ex_lplan_init(n, o, c, 1, &lplan)) {
+    if (!ct || !part_ptrs || !has_arr || !fail_pad || df_ex_lplan_init(n, o, c, &lplan)) {
         gdft_arena_free(fmark);
         if (blas->set_threads)
             blas->set_threads(saved);
         return 1;
     }
+    if (!lplan.use_sparse)
+        df_ex_trans(n, o, c, ct);
+    const size_t part_n = df_ex_align64((size_t)(n * n));
+    const size_t flat_n = df_ex_align64((size_t)(n * eff_chunk * o));
+    const size_t bsub_n = lplan.use_sparse ? part_n : 0u;
     int nact = 1;
 #pragma omp parallel num_threads(nth_f)
     {
+        const int tid = gdft_tid();
         int loc_fail = 0;
         GDFT_SPAN_WORK("scf");
 #ifdef _OPENMP
-        if (gdft_tid() == 0)
+        if (tid == 0)
             nact = omp_get_num_threads();
 #endif
         const gdft_mark tmark = gdft_arena_mark();
-        double *part = gdft_scr(1, (size_t)(n * n) * sizeof(double));
-        double *flat = gdft_scr(2, (size_t)(n * eff_chunk * o) * sizeof(double));
-        double *gbuf = eff_chunk > 1 ? gdft_take((size_t)(n * eff_chunk * o) * sizeof(double)) : NULL;
-        double *bsub = lplan.use_sparse ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
-        double *mine = parts + (size_t)gdft_tid() * tri;
-        loc_fail = !part || !flat || (eff_chunk > 1 && !gbuf) || (lplan.use_sparse && !bsub);
+        const size_t need = (tid == 0 ? 0u : part_n) + flat_n + bsub_n;
+        double *wrk = gdft_take(need * sizeof(double));
+        double *part = (tid == 0) ? ex : wrk;
+        double *flat = wrk ? (wrk + (tid == 0 ? 0u : part_n)) : NULL;
+        double *bsub = (wrk && lplan.use_sparse) ? (flat + flat_n) : NULL;
+        part_ptrs[tid] = part;
+        loc_fail = !wrk;
         int has_work = 0;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
             if (loc_fail)
                 continue;
             const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
-            df_ex_b_times_l(blas, nb, n, o, facs + start * n * n, c, &lplan, flat, bsub);
-            const double *syrk_a = flat;
-            if (nb > 1) {
-                df_ex_repack_syrk(flat, nb, n, o, o, 0, gbuf);
-                syrk_a = gbuf;
-            }
-            blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o, 1.0, syrk_a, nb * o, has_work ? 1.0 : 0.0, part, n);
+            df_ex_ct_times_b(blas, nb, n, o, facs + start * n * n, ct, &lplan, flat, bsub);
+            blas->dsyrk(ROW_MAJOR, LOWER, TRANS, n, nb * o, 1.0, flat, n, has_work ? 1.0 : 0.0, part, n);
             has_work = 1;
         }
-        gdft_arena_free(tmark);
-        if (has_work && !loc_fail) {
-            for (int64_t i = 0; i < n; i++) {
-                double *restrict mi = mine + (size_t)(i * (i + 1) / 2);
-                const double *restrict pi = part + i * n;
-#pragma omp simd
-                for (int64_t j = 0; j <= i; j++)
-                    mi[j] = pi[j];
-            }
-        } else {
-            memset(mine, 0, tri * sizeof(double));
-        }
-        fail_pad[gdft_tid() * 16] = loc_fail;
+        if (tid == 0 && !has_work && !loc_fail)
+            memset(ex, 0, (size_t)(n * n) * sizeof(double));
+        has_arr[tid] = has_work;
+        fail_pad[tid * 16] = loc_fail;
 #pragma omp barrier
         int any_fail = 0;
         for (int t = 0; t < nact; t++)
             any_fail |= fail_pad[t * 16];
         if (!any_fail) {
+            if (nact > 1) {
 #pragma omp for schedule(static)
-            for (int64_t i = 0; i < n; i++) {
-                const size_t base = (size_t)(i * (i + 1) / 2);
-                double *restrict row = ex + i * n;
-                const double *restrict p0 = parts + base;
+                for (int64_t i = 0; i < n; i++) {
+                    double *restrict row = ex + i * n;
+                    for (int t = 1; t < nact; t++) {
+                        if (!has_arr[t])
+                            continue;
+                        const double *restrict pt = part_ptrs[t] + i * n;
 #pragma omp simd
-                for (int64_t j = 0; j <= i; j++)
-                    row[j] = p0[j];
-                for (int t = 1; t < nact; t++) {
-                    const double *restrict pt = parts + (size_t)t * tri + base;
-#pragma omp simd
-                    for (int64_t j = 0; j <= i; j++)
-                        row[j] += pt[j];
-                }
-            }
-#pragma omp for schedule(static) nowait
-            for (int64_t i0 = 0; i0 < n; i0 += 32) {
-                const int64_t i1 = i0 + 32 < n ? i0 + 32 : n;
-                for (int64_t j0 = 0; j0 <= i0; j0 += 32) {
-                    const int64_t j1 = j0 + 32 < n ? j0 + 32 : n;
-                    for (int64_t i = i0; i < i1; i++) {
-                        const int64_t jlim = j1 < i ? j1 : i;
-                        for (int64_t j = j0; j < jlim; j++)
-                            ex[j * n + i] = ex[i * n + j];
+                        for (int64_t j = 0; j <= i; j++)
+                            row[j] += pt[j];
                     }
                 }
             }
+#pragma omp for schedule(static) nowait
+            for (int64_t i0 = 0; i0 < n; i0 += _DF_EX_TILE)
+                df_ex_mirror_upper(ex, n, i0);
         }
+        gdft_arena_free(tmark);
     }
     for (int t = 0; t < nact; t++)
         failed |= fail_pad[t * 16];
@@ -315,7 +293,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
     return failed;
 }
 
-/* Fused two-spin DF exchange: streams facs once for both spins and uses fat contiguous dsyrk per spin. */
+/* Fused two-spin DF exchange: streams facs once per slab for both spins, reusing one zero-copy flat panel. */
 int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1, const double *facs,
     const double *c0, const double *c1, int64_t chunk, int nthreads, double *ex0, double *ex1) {
     if (n <= 0 || naux <= 0 || (o0 <= 0 && o1 <= 0)) {
@@ -339,124 +317,102 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
         blas->set_threads(1);
     int failed = 0;
     const int nth_f = nthreads > 1 ? nthreads : 1;
-    const int64_t oab = o0 + o1;
-    const size_t tri = ((size_t)(n * (n + 1) / 2) + 7u) & ~(size_t)7u;
-    double *parts = gdft_scr(3, (size_t)(2 * nth_f) * tri * sizeof(double));
+    const int64_t omax = o0 > o1 ? o0 : o1;
+    const int64_t eff_chunk = df_ex_chunk(naux, n, o0 + o1, chunk, nth_f);
     const gdft_mark fmark = gdft_arena_mark();
-    double *cab = gdft_take((size_t)(n * oab) * sizeof(double));
+    double *c0_t = gdft_take((size_t)(o0 * n) * sizeof(double));
+    double *c1_t = gdft_take((size_t)(o1 * n) * sizeof(double));
+    double **part0_ptrs = gdft_take_zeros((size_t)nth_f * sizeof(double *));
+    double **part1_ptrs = gdft_take_zeros((size_t)nth_f * sizeof(double *));
+    int *has_arr = gdft_take_zeros((size_t)nth_f * sizeof(int));
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
-    if (!parts || !cab || !fail_pad) {
+    df_ex_lplan lplan0, lplan1;
+    if (!c0_t || !c1_t || !part0_ptrs || !part1_ptrs || !has_arr || !fail_pad
+        || df_ex_lplan_init(n, o0, c0, &lplan0) || df_ex_lplan_init(n, o1, c1, &lplan1)) {
         gdft_arena_free(fmark);
         if (blas->set_threads)
             blas->set_threads(saved);
         return 1;
     }
-    for (int64_t mu = 0; mu < n; mu++) {
-        memcpy(cab + mu * oab, c0 + mu * o0, (size_t)o0 * sizeof(double));
-        memcpy(cab + mu * oab + o0, c1 + mu * o1, (size_t)o1 * sizeof(double));
-    }
-    df_ex_lplan lplan;
-    if (df_ex_lplan_init(n, oab, cab, 0, &lplan)) {
-        gdft_arena_free(fmark);
-        if (blas->set_threads)
-            blas->set_threads(saved);
-        return 1;
-    }
-    const int64_t eff_chunk = df_ex_chunk(naux, n, oab, chunk, nth_f);
+    if (!lplan0.use_sparse)
+        df_ex_trans(n, o0, c0, c0_t);
+    if (!lplan1.use_sparse)
+        df_ex_trans(n, o1, c1, c1_t);
+    const int need_bsub = lplan0.use_sparse || lplan1.use_sparse;
+    const size_t part_n = df_ex_align64((size_t)(n * n));
+    const size_t flat_n = df_ex_align64((size_t)(n * eff_chunk * omax));
+    const size_t bsub_n = need_bsub ? part_n : 0u;
     int nact = 1;
 #pragma omp parallel num_threads(nth_f)
     {
+        const int tid = gdft_tid();
         int loc_fail = 0;
         GDFT_SPAN_WORK("scf");
 #ifdef _OPENMP
-        if (gdft_tid() == 0)
+        if (tid == 0)
             nact = omp_get_num_threads();
 #endif
         const gdft_mark tmark = gdft_arena_mark();
-        double *part0 = gdft_scr(0, (size_t)(n * n) * sizeof(double));
-        double *part1 = gdft_scr(1, (size_t)(n * n) * sizeof(double));
-        double *flat = gdft_scr(2, (size_t)(n * eff_chunk * oab) * sizeof(double));
-        double *gbuf = eff_chunk > 1 ? gdft_take((size_t)(n * eff_chunk * oab) * sizeof(double)) : NULL;
-        double *bsub = lplan.use_sparse ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
-        double *mine0 = parts + (size_t)(2 * gdft_tid()) * tri;
-        double *mine1 = mine0 + tri;
-        loc_fail = !part0 || !part1 || !flat || (eff_chunk > 1 && !gbuf) || (lplan.use_sparse && !bsub);
+        const size_t need = (tid == 0 ? 0u : 2u * part_n) + flat_n + bsub_n;
+        double *wrk = gdft_take(need * sizeof(double));
+        double *part0 = (tid == 0) ? ex0 : wrk;
+        double *part1 = (tid == 0) ? ex1 : (wrk ? wrk + part_n : NULL);
+        double *flat = wrk ? (wrk + (tid == 0 ? 0u : 2u * part_n)) : NULL;
+        double *bsub = (wrk && need_bsub) ? (flat + flat_n) : NULL;
+        part0_ptrs[tid] = part0;
+        part1_ptrs[tid] = part1;
+        loc_fail = !wrk;
         int has_work = 0;
+        const int64_t nn = n * n;
 #pragma omp for schedule(dynamic, 1)
         for (int64_t start = 0; start < naux; start += eff_chunk) {
             if (loc_fail)
                 continue;
             const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
             const double beta = has_work ? 1.0 : 0.0;
-            df_ex_b_times_l(blas, nb, n, oab, facs + start * n * n, cab, &lplan, flat, bsub);
-            if (nb == 1) {
-                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, o0, 1.0, flat, oab, beta, part0, n);
-                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, o1, 1.0, flat + o0, oab, beta, part1, n);
-            } else {
-                double *g0 = gbuf;
-                double *g1 = gbuf + n * nb * o0;
-                df_ex_repack_pair(flat, nb, n, o0, o1, g0, g1);
-                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o0, 1.0, g0, nb * o0, beta, part0, n);
-                blas->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, nb * o1, 1.0, g1, nb * o1, beta, part1, n);
-            }
+            const double *fblk = facs + start * nn;
+            df_ex_ct_times_b(blas, nb, n, o0, fblk, c0_t, &lplan0, flat, bsub);
+            blas->dsyrk(ROW_MAJOR, LOWER, TRANS, n, nb * o0, 1.0, flat, n, beta, part0, n);
+            df_ex_ct_times_b(blas, nb, n, o1, fblk, c1_t, &lplan1, flat, bsub);
+            blas->dsyrk(ROW_MAJOR, LOWER, TRANS, n, nb * o1, 1.0, flat, n, beta, part1, n);
             has_work = 1;
         }
-        gdft_arena_free(tmark);
-        if (has_work && !loc_fail) {
-            for (int64_t i = 0; i < n; i++) {
-                const size_t off = (size_t)(i * (i + 1) / 2);
-                double *restrict m0 = mine0 + off, *restrict m1 = mine1 + off;
-                const double *restrict p0 = part0 + i * n, *restrict p1 = part1 + i * n;
-#pragma omp simd
-                for (int64_t j = 0; j <= i; j++) {
-                    m0[j] = p0[j];
-                    m1[j] = p1[j];
-                }
-            }
-        } else {
-            memset(mine0, 0, 2 * tri * sizeof(double));
+        if (tid == 0 && !has_work && !loc_fail) {
+            memset(ex0, 0, (size_t)nn * sizeof(double));
+            memset(ex1, 0, (size_t)nn * sizeof(double));
         }
-        fail_pad[gdft_tid() * 16] = loc_fail;
+        has_arr[tid] = has_work;
+        fail_pad[tid * 16] = loc_fail;
 #pragma omp barrier
         int any_fail = 0;
         for (int t = 0; t < nact; t++)
             any_fail |= fail_pad[t * 16];
         if (!any_fail) {
+            if (nact > 1) {
 #pragma omp for schedule(static)
-            for (int64_t i = 0; i < n; i++) {
-                const size_t base = (size_t)(i * (i + 1) / 2);
-                double *restrict r0 = ex0 + i * n, *restrict r1 = ex1 + i * n;
-                const double *restrict a0 = parts + base, *restrict b0 = parts + tri + base;
+                for (int64_t i = 0; i < n; i++) {
+                    double *restrict r0 = ex0 + i * n;
+                    double *restrict r1 = ex1 + i * n;
+                    for (int t = 1; t < nact; t++) {
+                        if (!has_arr[t])
+                            continue;
+                        const double *restrict a0 = part0_ptrs[t] + i * n;
+                        const double *restrict a1 = part1_ptrs[t] + i * n;
 #pragma omp simd
-                for (int64_t j = 0; j <= i; j++) {
-                    r0[j] = a0[j];
-                    r1[j] = b0[j];
-                }
-                for (int t = 1; t < nact; t++) {
-                    const double *restrict at = parts + (size_t)(2 * t) * tri + base;
-                    const double *restrict bt = at + tri;
-#pragma omp simd
-                    for (int64_t j = 0; j <= i; j++) {
-                        r0[j] += at[j];
-                        r1[j] += bt[j];
-                    }
-                }
-            }
-#pragma omp for schedule(static) nowait
-            for (int64_t i0 = 0; i0 < n; i0 += 32) {
-                const int64_t i1 = i0 + 32 < n ? i0 + 32 : n;
-                for (int64_t j0 = 0; j0 <= i0; j0 += 32) {
-                    const int64_t j1 = j0 + 32 < n ? j0 + 32 : n;
-                    for (int64_t i = i0; i < i1; i++) {
-                        const int64_t jlim = j1 < i ? j1 : i;
-                        for (int64_t j = j0; j < jlim; j++) {
-                            ex0[j * n + i] = ex0[i * n + j];
-                            ex1[j * n + i] = ex1[i * n + j];
+                        for (int64_t j = 0; j <= i; j++) {
+                            r0[j] += a0[j];
+                            r1[j] += a1[j];
                         }
                     }
                 }
             }
+#pragma omp for schedule(static) nowait
+            for (int64_t i0 = 0; i0 < n; i0 += _DF_EX_TILE) {
+                df_ex_mirror_upper(ex0, n, i0);
+                df_ex_mirror_upper(ex1, n, i0);
+            }
         }
+        gdft_arena_free(tmark);
     }
     for (int t = 0; t < nact; t++)
         failed |= fail_pad[t * 16];
