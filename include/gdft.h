@@ -26,6 +26,7 @@
 #include "gdft/gdft_pg.h"
 #include "gdft/gdft_runtime.h"
 #include "gdft/gdft_scf.h"
+#include "gdft/gdft_sapt.h"
 #include "gdft/gdft_shells.h"
 #include "gdft/gdft_trc.h"
 #include "gdft/gdft_x2c.h"
