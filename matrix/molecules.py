@@ -4056,4 +4056,42 @@ H     4.28634    0.25401   -0.34397
             "mass_amu": [1.008, 1.008, 1.008, 1.008],
         },
     ),
+    MoleculeSpec(
+        name="li_atom",
+        tier="tiny",
+        basis="cc-pvdz",
+        atoms="""
+Li    0.00000    0.00000    0.00000
+""",
+        spin=1,
+        tags=frozenset(("atom", "open_shell", "qmc")),
+        description="Open-shell doublet Li atom for UHF AFQMC, Slater-Jastrow VMC, and Fixed-Node DMC",
+        extra={"qmc": True},
+    ),
+    MoleculeSpec(
+        name="lih_mol",
+        tier="tiny",
+        basis="cc-pvdz",
+        atoms="""
+Li    0.00000    0.00000    0.00000
+H     0.00000    0.00000    1.59500
+""",
+        tags=frozenset(("closed_shell", "diatomic", "polar", "qmc")),
+        description="Polar LiH diatomic for RHF AFQMC, Slater-Jastrow VMC, and Fixed-Node DMC",
+        extra={"qmc": True},
+    ),
+    MoleculeSpec(
+        name="h2_stretched",
+        tier="tiny",
+        basis="cc-pvdz",
+        atoms="""
+H     0.00000    0.00000    0.00000
+H     0.00000    0.00000    2.00000
+""",
+        tags=frozenset(
+            ("closed_shell", "diatomic", "multireference", "qmc", "static_corr")
+        ),
+        description="Stretched H2 bond (2.0 A) for multi-determinant phaseless AFQMC",
+        extra={"qmc": True, "qmc_multidet": True},
+    ),
 )

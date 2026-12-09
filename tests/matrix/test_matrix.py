@@ -438,7 +438,8 @@ def test_zero_duplicate_molecules() -> None:
         by_key[key].append(m.name)
     dups = {k: v for k, v in by_key.items() if len(v) > 1}
     assert set(dups.values() and [tuple(sorted(v)) for v in dups.values()]) <= {
-        ("h2o", "h2o_stretched")
+        ("h2", "h2_stretched"),
+        ("h2o", "h2o_stretched"),
     }
 
 
@@ -1264,3 +1265,79 @@ def test_solid_wannier_corr_matrix() -> None:
             assert 0.0 < float(res.metrics["dmft_z_qp"]) < 1.0
             assert abs(float(res.metrics["dmet_n_imp"]) - 2.0) < 1e-6
             assert abs(float(res.metrics["dmft_n_imp"]) - 1.0) < 0.05
+
+
+def test_qmc_matrix() -> None:
+    """Verify QMC benchmark systems and AFQMC, VMC, and Fixed-Node DMC cells."""
+    import numpy as np
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    assert len(MOLECULES) >= 152
+    assert len(CALCULATIONS) >= 191
+
+    qmc_mols = ("li_atom", "lih_mol", "h2_stretched")
+    for mname in qmc_mols:
+        assert mname in mol_by_name, f"missing QMC molecule: {mname}"
+        spec = mol_by_name[mname]
+        assert "qmc" in spec.tags
+        coords = np.asarray(
+            [
+                [float(p) for p in line.split()[1:4]]
+                for line in spec.atoms.strip().splitlines()
+                if line.split()
+            ],
+            dtype=np.float64,
+        )
+        for i in range(len(coords)):
+            for j in range(i + 1, len(coords)):
+                dist = float(np.linalg.norm(coords[j] - coords[i]))
+                assert dist >= 1.0, f"{mname} clash: min_dist={dist:.3f} A"
+
+    qmc_calcs = ("afqmc_rhf", "afqmc_multidet", "vmc_sj", "dmc_fn")
+    for cname in qmc_calcs:
+        assert cname in calc_by_name, f"missing QMC calculation: {cname}"
+        assert not calc_by_name[cname].matches(mol_by_name["h2o"])
+
+    assert calc_by_name["afqmc_rhf"].matches(mol_by_name["li_atom"])
+    assert calc_by_name["afqmc_rhf"].matches(mol_by_name["lih_mol"])
+    assert not calc_by_name["afqmc_rhf"].matches(mol_by_name["h2_stretched"])
+    assert calc_by_name["afqmc_multidet"].matches(mol_by_name["h2_stretched"])
+    assert not calc_by_name["afqmc_multidet"].matches(mol_by_name["lih_mol"])
+    assert calc_by_name["vmc_sj"].matches(mol_by_name["li_atom"])
+    assert calc_by_name["vmc_sj"].matches(mol_by_name["lih_mol"])
+    assert calc_by_name["dmc_fn"].matches(mol_by_name["li_atom"])
+    assert calc_by_name["dmc_fn"].matches(mol_by_name["lih_mol"])
+
+    qmc_cells = (
+        ("li_atom", "afqmc_rhf"),
+        ("lih_mol", "afqmc_rhf"),
+        ("h2_stretched", "afqmc_multidet"),
+        ("li_atom", "vmc_sj"),
+        ("lih_mol", "vmc_sj"),
+        ("li_atom", "dmc_fn"),
+        ("lih_mol", "dmc_fn"),
+    )
+    for mname, cname in qmc_cells:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.wall_s < 5.0, f"{mname}/{cname} too slow: {res.wall_s:.2f}s"
+        assert res.peak_rss_mb > 0.0
+        stderr = float(res.metrics["stderr_ha"])
+        assert np.isfinite(stderr) and 0.0 < stderr < 0.1
+        e_hf = float(res.metrics["e_hf_ha"])
+        assert res.energy_ha < e_hf, f"{mname}/{cname} E={res.energy_ha} >= HF {e_hf}"
+        if cname == "afqmc_multidet":
+            e_trial = float(res.metrics["e_trial_ha"])
+            assert e_trial < e_hf - 0.05
+            assert res.energy_ha < e_trial
+        if cname == "vmc_sj":
+            assert 0.1 < float(res.metrics["accept_rate"]) < 1.0
+            assert float(res.metrics["var_e"]) > 0.0
+            assert float(res.metrics["jastrow_b_ud"]) > 0.0
+        if cname == "dmc_fn":
+            assert res.energy_ha < e_hf - 0.02
+            assert float(res.metrics["accept_rate"]) > 0.8

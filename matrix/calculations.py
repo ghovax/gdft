@@ -6373,3 +6373,178 @@ def calc_pbc_dmet_dmft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "dmft_n_imp": float(dmft_res.n_imp),
         "dmft_double_occ": float(dmft_res.double_occ),
     }
+
+
+@register_calc(
+    "afqmc_rhf",
+    category="qmc",
+    tags=("qmc", "afqmc"),
+    applies=lambda m: "qmc" in m.tags and not m.extra.get("qmc_multidet"),
+    cost_rank=67,
+)
+def calc_afqmc_rhf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Single-determinant phaseless AFQMC over 3-index DF/Cholesky integrals."""
+    mf = _make_mf(mol)
+    mf.kernel()
+    af = gdft.afqmc.AFQMC(
+        mf,
+        n_walkers=64,
+        n_blocks=32,
+        n_steps_block=16,
+        n_equil_blocks=8,
+        seed=42,
+    ).run()
+    conv = bool(
+        mf.converged
+        and np.isfinite(af.e_tot)
+        and np.isfinite(af.e_err)
+        and af.e_err > 0.0
+    )
+    return {
+        "energy_ha": float(af.e_tot),
+        "converged": conv,
+        "stderr_ha": float(af.e_err),
+        "e_hf_ha": float(mf.e_tot),
+        "e_corr_ha": float(af.e_corr),
+        "e_imag_ha": float(af.e_imag),
+    }
+
+
+@register_calc(
+    "afqmc_multidet",
+    category="qmc",
+    tags=("qmc", "afqmc", "multireference"),
+    applies=lambda m: (
+        "qmc" in m.tags and m.spin == 0 and bool(m.extra.get("qmc_multidet"))
+    ),
+    cost_rank=68,
+)
+def calc_afqmc_multidet(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Multi-determinant phaseless AFQMC with a 2-determinant CAS(2,2) trial wavefunction."""
+    mf = gdft.scf.RHF(mol)
+    mf.kernel()
+    c_act = np.asarray(mf.mo_coeff, dtype=np.float64)[:, :2]
+    h1_act = c_act.T @ np.asarray(mf.get_hcore(), dtype=np.float64) @ c_act
+    eri_ao = np.asarray(mol.intor("int2e"), dtype=np.float64)
+    eri_act = np.einsum("pi,qj,pqrs,rk,sl->ijkl", c_act, c_act, eri_ao, c_act, c_act)
+    enuc = float(mol.energy_nuc())
+    h00 = enuc + 2.0 * h1_act[0, 0] + eri_act[0, 0, 0, 0]
+    h11 = enuc + 2.0 * h1_act[1, 1] + eri_act[1, 1, 1, 1]
+    h01 = eri_act[0, 1, 0, 1]
+    _, evecs = np.linalg.eigh(np.array([[h00, h01], [h01, h11]], dtype=np.float64))
+    det_a = np.array([[0], [1]], dtype=np.int64)
+    det_b = np.array([[0], [1]], dtype=np.int64)
+    det_c = np.ascontiguousarray(evecs[:, 0], dtype=np.float64)
+    af = gdft.afqmc.AFQMC(
+        mf,
+        det_a=det_a,
+        det_b=det_b,
+        det_c=det_c,
+        n_walkers=64,
+        n_blocks=32,
+        n_steps_block=16,
+        n_equil_blocks=8,
+        seed=42,
+    ).run()
+    conv = bool(
+        mf.converged
+        and np.isfinite(af.e_tot)
+        and np.isfinite(af.e_err)
+        and af.e_err > 0.0
+        and af.e_tot < mf.e_tot
+    )
+    return {
+        "energy_ha": float(af.e_tot),
+        "converged": conv,
+        "stderr_ha": float(af.e_err),
+        "e_hf_ha": float(mf.e_tot),
+        "e_trial_ha": float(af.e_trial),
+        "e_corr_ha": float(af.e_corr),
+    }
+
+
+@register_calc(
+    "vmc_sj",
+    category="qmc",
+    tags=("qmc", "vmc"),
+    applies=lambda m: "qmc" in m.tags and not m.extra.get("qmc_multidet"),
+    cost_rank=69,
+)
+def calc_vmc_sj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Slater-Jastrow VMC with Kato-cusp Pade Jastrow and Stochastic Reconfiguration fit."""
+    mf = _make_mf(mol)
+    mf.kernel()
+    vmc = gdft.qmc.VMC(
+        mf,
+        n_walkers=128,
+        n_blocks=32,
+        n_steps_block=16,
+        n_equil_blocks=8,
+        vmc_step=0.25 if mol.spin else 0.5,
+        seed=42,
+        use_jastrow=True,
+        jastrow_b_ud=1.0,
+        jastrow_b_uu=1.0,
+        jastrow_sr_iter=4,
+    )
+    fit_res = vmc.fit_jastrow()
+    e_vmc = vmc.kernel()
+    conv = bool(
+        mf.converged
+        and np.isfinite(e_vmc)
+        and np.isfinite(vmc.stderr)
+        and vmc.stderr > 0.0
+        and 0.1 < vmc.accept_rate < 1.0
+    )
+    return {
+        "energy_ha": float(e_vmc),
+        "converged": conv,
+        "stderr_ha": float(vmc.stderr),
+        "e_hf_ha": float(mf.e_tot),
+        "e_corr_ha": float(vmc.e_corr),
+        "var_e": float(vmc.var_e),
+        "accept_rate": float(vmc.accept_rate),
+        "jastrow_b_ud": float(fit_res.jastrow_b_ud),
+    }
+
+
+@register_calc(
+    "dmc_fn",
+    category="qmc",
+    tags=("qmc", "dmc"),
+    applies=lambda m: "qmc" in m.tags and not m.extra.get("qmc_multidet"),
+    cost_rank=70,
+)
+def calc_dmc_fn(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Fixed-Node importance-sampled branching DMC with Kato-cusp Pade Jastrow."""
+    mf = _make_mf(mol)
+    mf.kernel()
+    dmc = gdft.qmc.DMC(
+        mf,
+        n_walkers=128,
+        n_blocks=48,
+        n_steps_block=16,
+        n_equil_blocks=16,
+        dmc_dt=0.015625,
+        seed=42,
+        use_jastrow=True,
+        jastrow_b_ud=0.5,
+        jastrow_b_uu=0.5,
+    )
+    e_dmc = dmc.kernel()
+    conv = bool(
+        mf.converged
+        and np.isfinite(e_dmc)
+        and np.isfinite(dmc.stderr)
+        and dmc.stderr > 0.0
+        and e_dmc < mf.e_tot
+    )
+    return {
+        "energy_ha": float(e_dmc),
+        "converged": conv,
+        "stderr_ha": float(dmc.stderr),
+        "e_hf_ha": float(mf.e_tot),
+        "e_corr_ha": float(dmc.e_corr),
+        "e_trial_ha": float(dmc.e_trial),
+        "accept_rate": float(dmc.accept_rate),
+    }
