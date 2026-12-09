@@ -6108,3 +6108,268 @@ def calc_nlr_tpa_mcd_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         if cd_res.mcd_b.size
         else 0.0,
     }
+
+
+def _pbc_chain_cell(spec: MoleculeSpec, *, basis: str = "sto-3g") -> Any:
+    from gdft.pbc.gto import Cell
+
+    a_bohr = spec.extra.get("chain_a_bohr", spec.extra["a_bohr"])
+    atoms_bohr = spec.extra.get("chain_atoms_bohr", spec.extra["atoms_bohr"])
+    dim = 1 if len(a_bohr) == 1 else 3
+    return Cell(
+        atom=atoms_bohr,
+        a=a_bohr,
+        basis=basis,
+        spin=spec.spin,
+        unit="Bohr",
+        dimension=dim,
+    ).build()
+
+
+@register_calc(
+    "pbc_wannier_mlwf",
+    category="pbc",
+    tags=("pbc", "wannier", "c1_asym"),
+    applies=lambda m: (
+        "pbc" in m.tags and m.spin == 0 and bool(m.extra.get("wannier_pbc"))
+    ),
+    cost_rank=64,
+)
+def calc_pbc_wannier_mlwf(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Periodic MLWF spread minimization and Wannier band interpolation."""
+    from gdft.pbc import wannier as wn
+
+    cell = _pbc_chain_cell(spec, basis="sto-3g")
+    nk = (6, 1, 1)
+    cfg = wn.WannierConfig(max_iter=256, conv_tol=1e-10, nthreads=2)
+    drv, bloch = wn.Wannier.pbc_run(cell, nk, cfg=cfg)
+    assert drv.loc_res is not None and drv.ham is not None
+    kpts = np.array([[i / nk[0], 0.0, 0.0] for i in range(nk[0])], dtype=np.float64)
+    eig_occ = bloch.eigvals[:, : bloch.nocc]
+    eig_interp = drv.ham.interp(kpts)
+    interp_err = float(np.max(np.abs(eig_interp - eig_occ)))
+    energy_ha = float(2.0 * np.mean(np.sum(eig_occ, axis=1)))
+    conv = bool(drv.loc_res.converged and interp_err < 1e-10)
+    return {
+        "energy_ha": energy_ha,
+        "converged": conv,
+        "nocc": int(bloch.nocc),
+        "omega_total": float(drv.loc_res.omega_total),
+        "omega_i": float(drv.loc_res.omega_i),
+        "omega_od": float(drv.loc_res.omega_od),
+        "interp_max_err_ha": interp_err,
+    }
+
+
+@register_calc(
+    "pbc_berry_born_piezo",
+    category="pbc",
+    tags=("pbc", "wannier", "polar", "c1_asym"),
+    applies=lambda m: (
+        "pbc" in m.tags and m.spin == 0 and bool(m.extra.get("polar_pbc"))
+    ),
+    cost_rank=66,
+)
+def calc_pbc_berry_born_piezo(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """King-Smith-Vanderbilt Berry-phase polarization, Born effective charges, and piezoelectric tensor."""
+    from gdft.pbc import wannier as wn
+
+    cell = _pbc_chain_cell(spec, basis="sto-3g")
+    nk = (6, 1, 1)
+    bloch = wn.pbc_bloch(cell, nk, need_overlaps=False, need_pol=True, nthreads=2)
+    assert bloch.pol is not None
+    z_born = wn.born_charges(cell, nk, cfg=wn.WannierConfig(fd_disp=1e-3, nthreads=2))
+    piezo = wn.piezo_tensor(cell, nk, cfg=wn.WannierConfig(fd_strain=1e-3, nthreads=2))
+    pol_norm = float(np.linalg.norm(bloch.pol.pol_tot))
+    asr_err = float(np.max(np.abs(np.sum(z_born, axis=0))))
+    piezo_max = float(np.max(np.abs(piezo)))
+    energy_ha = float(2.0 * np.mean(np.sum(bloch.eigvals[:, : bloch.nocc], axis=1)))
+    conv = bool(
+        np.isfinite(pol_norm)
+        and np.all(np.isfinite(z_born))
+        and np.all(np.isfinite(piezo))
+        and asr_err < 1e-3
+    )
+    return {
+        "energy_ha": energy_ha,
+        "converged": conv,
+        "pol_norm": pol_norm,
+        "born_asr_err": asr_err,
+        "born_z0_xx": float(z_born[0, 0, 0]),
+        "born_z1_xx": float(z_born[1, 0, 0]),
+        "piezo_max": piezo_max,
+    }
+
+
+@register_calc(
+    "pbc_topo_chern_z2",
+    category="pbc",
+    tags=("pbc", "wannier", "topology", "c1_asym"),
+    applies=lambda m: "pbc" in m.tags and m.name == "bn_p1_polar",
+    cost_rank=62,
+)
+def calc_pbc_topo_chern_z2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """FHS Berry curvature, Chern number, Wilson-loop Z2 invariant, and Kubo AHC."""
+    from gdft.pbc import wannier as wn
+
+    nk = (12, 12, 1)
+    a_lat = np.eye(3, dtype=np.float64)
+    kpts = np.array(
+        [[i / nk[0], j / nk[1], 0.0] for i in range(nk[0]) for j in range(nk[1])],
+        dtype=np.float64,
+    )
+    sx = np.array([[0.0, 1.0], [1.0, 0.0]], dtype=np.complex128)
+    sy = np.array([[0.0, -1.0j], [1.0j, 0.0]], dtype=np.complex128)
+    sz = np.array([[1.0, 0.0], [0.0, -1.0]], dtype=np.complex128)
+    nkt = nk[0] * nk[1]
+    eig = np.zeros((nkt, 2), dtype=np.float64)
+    u_qwz = np.zeros((nkt, 2, 2), dtype=np.complex128)
+    u_bhz = np.zeros((nkt, 4, 4), dtype=np.complex128)
+    for idx, (kx, ky, _) in enumerate(kpts):
+        px, py = 2.0 * np.pi * kx, 2.0 * np.pi * ky
+        mass_term = -1.0 + np.cos(px) + np.cos(py)
+        h_up = np.sin(px) * sx + np.sin(py) * sy + mass_term * sz
+        h_dn = -np.sin(px) * sx + np.sin(py) * sy + mass_term * sz
+        w_q, v_q = np.linalg.eigh(h_up)
+        eig[idx] = w_q
+        u_qwz[idx] = v_q
+        h4 = np.zeros((4, 4), dtype=np.complex128)
+        h4[:2, :2] = h_up
+        h4[2:, 2:] = h_dn
+        h4[0, 3] = 0.15
+        h4[3, 0] = 0.15
+        h4[1, 2] = -0.15
+        h4[2, 1] = -0.15
+        _, v_b = np.linalg.eigh(h4)
+        u_bhz[idx] = v_b
+
+    ch = wn.chern(a_lat, nk, u_qwz[:, :, :1], ax1=0, ax2=1, slice_idx=0)
+    ham = wn.ham_r(a_lat, nk, eig, u_qwz)
+    ah = ham.ahc(a_lat, (16, 16, 1), 0.0, cfg=wn.WannierConfig(smear=1e-3, nthreads=2))
+    wz = wn.wilson_z2(a_lat, nk, u_bhz[:, :, :2], ax1=0, ax2=1, slice_idx=0)
+    energy_ha = float(np.mean(eig[:, 0]))
+    ahc_xy = float(ah.sigma_e2h[0, 1])
+    conv = bool(
+        abs(ch.chern_int) == 1
+        and wz.z2 == 1
+        and np.isfinite(ahc_xy)
+        and np.isfinite(ch.max_plaq)
+    )
+    return {
+        "energy_ha": energy_ha,
+        "converged": conv,
+        "chern_int": int(ch.chern_int),
+        "chern_val": float(ch.chern),
+        "z2": int(wz.z2),
+        "wilson_gap": float(wz.max_gap),
+        "ahc_xy_e2h": ahc_xy,
+        "max_plaq": float(ch.max_plaq),
+    }
+
+
+@register_calc(
+    "pbc_dftu_lr",
+    category="pbc",
+    tags=("pbc", "corr_solid", "c1_asym"),
+    applies=lambda m: "pbc" in m.tags and m.spin == 0 and bool(m.extra.get("corr_pbc")),
+    cost_rank=64,
+)
+def calc_pbc_dftu_lr(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Periodic Dudarev/Liechtenstein DFT+U+V and Cococcioni-de Gironcoli linear-response U."""
+    from gdft.pbc import corr_solid as cs
+    from gdft.pbc import dft as pbc_dft
+
+    cell = _pbc_chain_cell(spec, basis="sto-3g")
+    mf = pbc_dft.RKS(cell, xc="pbe")
+    mf.kernel()
+    cfg = cs.CorrSolidConfig(lr_alpha=1e-2, scf_tol=1e-8, max_iter=64, nthreads=2)
+    lr = cs.lr_dft(mf, sites=[0], cfg=cfg)
+    u_val = float(lr["u_site"][0])
+
+    from gdft.pbc import wannier as wn
+
+    bloch = wn.pbc_bloch(
+        cell, (2, 1, 1), need_overlaps=False, need_pol=False, nthreads=2
+    )
+    ovlp = np.asarray(mf.get_ovlp(), dtype=np.float64)
+    w_s, v_s = np.linalg.eigh(0.5 * (ovlp + ovlp.T))
+    x_mat = (v_s * (1.0 / np.sqrt(np.clip(w_s, cfg.eig_cut, None)))) @ v_s.T
+    c_occ = np.real(bloch.u[0, :, : bloch.nocc])
+    dm_spin = x_mat @ (c_occ @ c_occ.T) @ x_mat.T
+    ao_s = cell.aoslice_by_atom()
+    p0, p1 = cs.lowdin_projectors(
+        ovlp,
+        [
+            (int(ao_s[0][2]), int(ao_s[0][3])),
+            (int(ao_s[1][2]), int(ao_s[1][3])),
+        ],
+    )
+    occ0 = cs.dftu_project(p0, dm_spin)
+    e_dud, _ = cs.dftu_dudarev(occ0, u_val)
+    e_lie, e_dc, _ = cs.dftu_liechtenstein(occ0, u_val, 0.1 * u_val)
+    e_v, _ = cs.dftuv_intersite(p0.T @ dm_spin @ p1, 0.05)
+    conv = bool(
+        mf.converged
+        and np.isfinite(u_val)
+        and u_val > 0.0
+        and np.isfinite(e_dud)
+        and np.isfinite(e_lie - e_dc)
+        and np.isfinite(e_v)
+    )
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": conv,
+        "u_site_ha": u_val,
+        "e_dudarev_ha": float(e_dud),
+        "e_liechtenstein_ha": float(e_lie - e_dc),
+        "e_intersite_ha": float(e_v),
+    }
+
+
+@register_calc(
+    "pbc_dmet_dmft",
+    category="pbc",
+    tags=("pbc", "corr_solid", "c1_asym"),
+    applies=lambda m: "pbc" in m.tags and m.spin == 0 and bool(m.extra.get("corr_pbc")),
+    cost_rank=66,
+)
+def calc_pbc_dmet_dmft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Periodic DMET bath+FCI embedding and DMFT ED self-consistency with quasiparticle Z."""
+    from gdft.pbc import corr_solid as cs
+    from gdft.pbc import wannier as wn
+
+    cell = _pbc_chain_cell(spec, basis="sto-3g")
+    nk = (8, 1, 1)
+    bloch = wn.pbc_bloch(cell, nk, need_overlaps=False, need_pol=False, nthreads=2)
+    band = bloch.eigvals[:, bloch.nocc - 1]
+    eps_k = band - float(np.mean(band))
+    wk = np.full(len(eps_k), 1.0 / len(eps_k), dtype=np.float64)
+    bw = max(float(np.max(eps_k) - np.min(eps_k)), 0.04)
+    t_eff = 0.25 * bw
+    n_site = 16
+    h1 = np.zeros((n_site, n_site), dtype=np.float64)
+    for i in range(n_site):
+        j = (i + 1) % n_site
+        sgn = -1.0 if j == 0 else 1.0
+        h1[i, j] = h1[j, i] = -sgn * t_eff
+    u_val = 2.0 * t_eff
+    cfg = cs.CorrSolidConfig(
+        beta=32.0, n_matsubara=64, n_bath=4, scf_tol=1e-7, max_iter=128, nthreads=2
+    )
+    dmet_res = cs.DMET(h1, n_imp=2, n_occ_spin=n_site // 2, u=u_val, cfg=cfg).kernel()
+    dmft_res = cs.DMFT(eps_k, wk, mu=0.5 * u_val, u=u_val, cfg=cfg).kernel()
+    conv = bool(
+        dmet_res.converged
+        and dmft_res.converged
+        and np.isfinite(dmet_res.e_site)
+        and 0.0 < dmft_res.z_qp < 1.0
+    )
+    return {
+        "energy_ha": float(dmet_res.e_site),
+        "converged": conv,
+        "dmet_n_imp": float(dmet_res.n_imp_elec),
+        "dmet_mu": float(dmet_res.mu),
+        "dmft_z_qp": float(dmft_res.z_qp),
+        "dmft_n_imp": float(dmft_res.n_imp),
+        "dmft_double_occ": float(dmft_res.double_occ),
+    }

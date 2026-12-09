@@ -974,6 +974,11 @@ def test_c1_asym_tier_matrix() -> None:
         "nlr_shg_pbe",
         "nlr_ord_ecd_pbe",
         "nlr_tpa_mcd_pbe",
+        "pbc_wannier_mlwf",
+        "pbc_berry_born_piezo",
+        "pbc_topo_chern_z2",
+        "pbc_dftu_lr",
+        "pbc_dmet_dmft",
     }
     assert c1_calcs == expected_c1_calcs
 
@@ -1155,3 +1160,107 @@ def test_rt_nlr_matrix() -> None:
         if cname == "nlr_tpa_mcd_pbe":
             assert float(res.metrics["tpa_lin_max"]) > 0.0
             assert float(res.metrics["mcd_b_abs_max"]) > 0.0
+
+
+def test_solid_wannier_corr_matrix() -> None:
+    import numpy as np
+    from gdft.pbc.pw import ibz_reduce
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    assert len(MOLECULES) >= 149
+    assert len(CALCULATIONS) >= 187
+
+    solid_mols = (
+        "bn_p1_polar",
+        "lih_p1_chain",
+        "mgo_p1_distorted",
+        "h_chain_pbc",
+    )
+    for mname in solid_mols:
+        assert mname in mol_by_name, f"missing periodic solid: {mname}"
+        spec = mol_by_name[mname]
+        assert "pbc" in spec.tags and "c1_asym" in spec.tags
+        a_arr = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+        assert a_arr.shape == (3, 3)
+        assert abs(float(np.linalg.det(a_arr))) > 10.0
+        atoms_bohr = spec.extra["atoms_bohr"]
+        pos = np.asarray([xyz for _, xyz in atoms_bohr], dtype=np.float64)
+        mind = float("inf")
+        for i in range(len(pos)):
+            for j in range(len(pos)):
+                for n1 in (-1, 0, 1):
+                    for n2 in (-1, 0, 1):
+                        for n3 in (-1, 0, 1):
+                            if i == j and n1 == 0 and n2 == 0 and n3 == 0:
+                                continue
+                            shift = n1 * a_arr[0] + n2 * a_arr[1] + n3 * a_arr[2]
+                            dist = float(np.linalg.norm(pos[j] + shift - pos[i]))
+                            mind = min(mind, dist)
+        assert mind >= 2.0, f"{mname} periodic clash: min_dist={mind:.3f} bohr"
+        nsym, _, _, _ = ibz_reduce(a_arr, atoms_bohr, (2, 2, 2))
+        assert nsym == 1, f"{mname} expected P1 (nsym=1), got {nsym}"
+
+    solid_calcs = (
+        "pbc_wannier_mlwf",
+        "pbc_berry_born_piezo",
+        "pbc_topo_chern_z2",
+        "pbc_dftu_lr",
+        "pbc_dmet_dmft",
+    )
+    for cname in solid_calcs:
+        assert cname in calc_by_name, f"missing periodic calculation: {cname}"
+
+    assert calc_by_name["pbc_wannier_mlwf"].matches(mol_by_name["bn_p1_polar"])
+    assert calc_by_name["pbc_wannier_mlwf"].matches(mol_by_name["lih_p1_chain"])
+    assert calc_by_name["pbc_wannier_mlwf"].matches(mol_by_name["h_chain_pbc"])
+    assert not calc_by_name["pbc_wannier_mlwf"].matches(mol_by_name["h2o"])
+    assert calc_by_name["pbc_berry_born_piezo"].matches(mol_by_name["bn_p1_polar"])
+    assert calc_by_name["pbc_berry_born_piezo"].matches(mol_by_name["lih_p1_chain"])
+    assert not calc_by_name["pbc_berry_born_piezo"].matches(mol_by_name["h_chain_pbc"])
+    assert calc_by_name["pbc_topo_chern_z2"].matches(mol_by_name["bn_p1_polar"])
+    assert not calc_by_name["pbc_topo_chern_z2"].matches(mol_by_name["lih_p1_chain"])
+    assert calc_by_name["pbc_dftu_lr"].matches(mol_by_name["mgo_p1_distorted"])
+    assert calc_by_name["pbc_dftu_lr"].matches(mol_by_name["h_chain_pbc"])
+    assert calc_by_name["pbc_dmet_dmft"].matches(mol_by_name["h_chain_pbc"])
+    assert calc_by_name["pbc_dmet_dmft"].matches(mol_by_name["mgo_p1_distorted"])
+
+    smoke_pairs = (
+        ("bn_p1_polar", "pbc_wannier_mlwf"),
+        ("lih_p1_chain", "pbc_wannier_mlwf"),
+        ("h_chain_pbc", "pbc_wannier_mlwf"),
+        ("bn_p1_polar", "pbc_berry_born_piezo"),
+        ("lih_p1_chain", "pbc_berry_born_piezo"),
+        ("bn_p1_polar", "pbc_topo_chern_z2"),
+        ("mgo_p1_distorted", "pbc_dftu_lr"),
+        ("h_chain_pbc", "pbc_dftu_lr"),
+        ("h_chain_pbc", "pbc_dmet_dmft"),
+        ("mgo_p1_distorted", "pbc_dmet_dmft"),
+    )
+    for mname, cname in smoke_pairs:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.peak_rss_mb > 0.0
+        if cname == "pbc_wannier_mlwf":
+            assert float(res.metrics["interp_max_err_ha"]) < 1e-10
+            assert np.isfinite(float(res.metrics["omega_total"]))
+        if cname == "pbc_berry_born_piezo":
+            assert float(res.metrics["born_asr_err"]) < 1e-3
+            assert abs(float(res.metrics["born_z0_xx"])) > 0.1
+            assert float(res.metrics["piezo_max"]) > 0.0
+        if cname == "pbc_topo_chern_z2":
+            assert abs(int(res.metrics["chern_int"])) == 1
+            assert int(res.metrics["z2"]) == 1
+            assert abs(float(res.metrics["ahc_xy_e2h"])) > 0.05
+        if cname == "pbc_dftu_lr":
+            assert float(res.metrics["u_site_ha"]) > 0.0
+            assert np.isfinite(float(res.metrics["e_dudarev_ha"]))
+            assert np.isfinite(float(res.metrics["e_liechtenstein_ha"]))
+            assert np.isfinite(float(res.metrics["e_intersite_ha"]))
+        if cname == "pbc_dmet_dmft":
+            assert 0.0 < float(res.metrics["dmft_z_qp"]) < 1.0
+            assert abs(float(res.metrics["dmet_n_imp"]) - 2.0) < 1e-6
+            assert abs(float(res.metrics["dmft_n_imp"]) - 1.0) < 0.05

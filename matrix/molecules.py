@@ -3880,4 +3880,180 @@ H    -2.28586    1.33234   -1.91153
         ),
         description="Chiral C1 (R)-3-methylcyclopentanone for carbonyl ORD, ECD, TPA, and MCD",
     ),
+    MoleculeSpec(
+        name="bn_p1_polar",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+B     0.05292    0.10584    0.07938
+N     1.41819    0.97898    0.75143
+B     1.98441    2.16963    1.56107
+N     0.71439    2.61943    2.40776
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "multispecies",
+                "pbc",
+                "polar",
+                "semiconductor",
+                "solid",
+            )
+        ),
+        description="Distorted P1 polar boron nitride cell for MLWF, Berry polarization, Born charges, piezoelectricity, and topology",
+        extra={
+            "pbc": True,
+            "wannier_pbc": True,
+            "polar_pbc": True,
+            "elements": ["B", "N"],
+            "a_bohr": [
+                [6.9, 0.18, -0.12],
+                [0.14, 6.75, 0.22],
+                [-0.16, 0.19, 6.65],
+            ],
+            "atoms_bohr": [
+                ("B", (0.1, 0.2, 0.15)),
+                ("N", (2.68, 1.85, 1.42)),
+                ("B", (3.75, 4.1, 2.95)),
+                ("N", (1.35, 4.95, 4.55)),
+            ],
+            "chain_a_bohr": [[5.6, 0.0, 0.0]],
+            "chain_atoms_bohr": [
+                ("B", (0.0, 0.0, 0.0)),
+                ("N", (2.75, 0.12, -0.08)),
+            ],
+            "mass_amu": [10.81, 14.007, 10.81, 14.007],
+        },
+    ),
+    MoleculeSpec(
+        name="lih_p1_chain",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+Li    0.04233    0.07938    0.05292
+H     1.56107    0.66147    0.44980
+Li    2.19609    2.03733    1.27003
+H     0.76731    2.46067    2.30192
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "ionic",
+                "multispecies",
+                "pbc",
+                "polar",
+                "solid",
+            )
+        ),
+        description="Distorted P1 ionic LiH periodic chain for MLWF, Berry-phase polarization, Born ASR, and piezoelectric response",
+        extra={
+            "pbc": True,
+            "wannier_pbc": True,
+            "polar_pbc": True,
+            "elements": ["Li", "H"],
+            "a_bohr": [
+                [7.8, 0.16, -0.1],
+                [0.12, 7.5, 0.18],
+                [-0.14, 0.15, 7.3],
+            ],
+            "atoms_bohr": [
+                ("Li", (0.08, 0.15, 0.1)),
+                ("H", (2.95, 1.25, 0.85)),
+                ("Li", (4.15, 3.85, 2.4)),
+                ("H", (1.45, 4.65, 4.35)),
+            ],
+            "chain_a_bohr": [[6.2, 0.0, 0.0]],
+            "chain_atoms_bohr": [
+                ("Li", (0.0, 0.0, 0.0)),
+                ("H", (3.05, 0.08, -0.05)),
+            ],
+            "mass_amu": [6.94, 1.008, 6.94, 1.008],
+        },
+    ),
+    MoleculeSpec(
+        name="mgo_p1_distorted",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+Mg    0.06350    0.09525    0.07408
+O     1.82566    0.87314    0.63501
+Mg    2.32838    2.30192    1.71983
+O     0.82022    2.69880    2.61943
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "correlated",
+                "ionic",
+                "multispecies",
+                "oxide",
+                "pbc",
+                "solid",
+            )
+        ),
+        description="Distorted P1 magnesium oxide cell for DFT+U+V, linear-response U, periodic DMET, and DMFT",
+        extra={
+            "pbc": True,
+            "corr_pbc": True,
+            "elements": ["Mg", "O"],
+            "a_bohr": [
+                [8.1, 0.2, -0.15],
+                [0.16, 7.85, 0.24],
+                [-0.18, 0.21, 7.7],
+            ],
+            "atoms_bohr": [
+                ("Mg", (0.12, 0.18, 0.14)),
+                ("O", (3.45, 1.65, 1.2)),
+                ("Mg", (4.4, 4.35, 3.25)),
+                ("O", (1.55, 5.1, 4.95)),
+            ],
+            "chain_a_bohr": [[7.4, 0.0, 0.0]],
+            "chain_atoms_bohr": [
+                ("Mg", (0.0, 0.0, 0.0)),
+                ("O", (3.65, 0.1, -0.06)),
+            ],
+            "mass_amu": [24.305, 15.999, 24.305, 15.999],
+        },
+    ),
+    MoleculeSpec(
+        name="h_chain_pbc",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+H     0.00000    0.00000    0.00000
+H     1.27003    0.32809   -0.13229
+H     2.93693   -0.29105    0.41276
+H     4.28634    0.25401   -0.34397
+""",
+        tags=frozenset(("c1_asym", "closed_shell", "correlated", "pbc", "solid")),
+        description="Peierls-dimerized P1 periodic hydrogen chain for MLWF, linear-response U, DMET, and DMFT",
+        extra={
+            "pbc": True,
+            "wannier_pbc": True,
+            "corr_pbc": True,
+            "elements": ["H"],
+            "a_bohr": [
+                [11.2, 0.18, -0.12],
+                [0.14, 9.6, 0.16],
+                [-0.15, 0.12, 9.4],
+            ],
+            "atoms_bohr": [
+                ("H", (0.0, 0.0, 0.0)),
+                ("H", (2.4, 0.62, -0.25)),
+                ("H", (5.55, -0.55, 0.78)),
+                ("H", (8.1, 0.48, -0.65)),
+            ],
+            "chain_a_bohr": [[11.2, 0.0, 0.0]],
+            "chain_atoms_bohr": [
+                ("H", (0.0, 0.0, 0.0)),
+                ("H", (2.4, 0.06, -0.04)),
+                ("H", (5.6, -0.05, 0.03)),
+                ("H", (8.0, 0.04, -0.03)),
+            ],
+            "mass_amu": [1.008, 1.008, 1.008, 1.008],
+        },
+    ),
 )
