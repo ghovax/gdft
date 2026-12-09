@@ -802,3 +802,142 @@ def test_g16_production_routes_parity() -> None:
     )
     assert r_pt.converged and r_pt.e_tot is not None
     assert abs(r_pt.e_tot - e_pt_ref) < 1e-9
+
+
+def test_g16_package_modular_exports() -> None:
+    """Verify modular gdft.g16 package exports and submodules."""
+    from gdft.g16 import logfmt, parser, runner, zmat
+
+    for name in (
+        "G16Job",
+        "G16Result",
+        "eval_mem",
+        "main",
+        "parse",
+        "parse_gjf",
+        "run",
+        "to_mol",
+    ):
+        assert hasattr(g16, name)
+    assert hasattr(zmat, "_parse_zmatrix_coords")
+    assert hasattr(parser, "parse_gjf")
+    assert hasattr(runner, "_build_mf")
+    assert hasattr(logfmt, "_fmt_orientation")
+
+
+def test_gdft_job_config_fields_exposed() -> None:
+    """Verify all 12 gdft_job config fields round-trip on SCF, DFT, and G16Job."""
+    from gdft import _ffi as ffi
+    from gdft import dft
+
+    mol = gto.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
+    cfg = {
+        "scf_vshift": 0.25,
+        "scf_diis_mode": 1,
+        "cphf_conv": 1e-9,
+        "td_conv": 1e-7,
+        "td_print_cut": 0.05,
+        "opt_maxtot": 128,
+        "opt_maxstep": 0.2,
+        "opt_conv": 1e-4,
+        "eom_maxcyc": 64,
+        "eom_conv": 1e-7,
+        "cas_maxcyc": 64,
+        "polar_step": 1e-3,
+    }
+    mf_hf = scf.RHF(mol, **cfg)
+    mf_ks = dft.RKS(mol, xc="pbe", **cfg)
+    for mf in (mf_hf, mf_ks):
+        d = mf.to_dict()
+        for k, v in cfg.items():
+            assert d[k] == v
+        job_c = ffi.gdft_job()
+        mf.apply_job_config(job_c)
+        assert abs(job_c.scf_vshift - 0.25) < 1e-12
+        assert job_c.scf_diis_mode == 1
+        assert abs(job_c.cphf_conv - 1e-9) < 1e-15
+        assert abs(job_c.td_conv - 1e-7) < 1e-15
+        assert abs(job_c.td_print_cut - 0.05) < 1e-12
+        assert job_c.opt_maxtot == 128
+        assert abs(job_c.opt_maxstep - 0.2) < 1e-12
+        assert abs(job_c.opt_conv - 1e-4) < 1e-12
+        assert job_c.eom_maxcyc == 64
+        assert abs(job_c.eom_conv - 1e-7) < 1e-15
+        assert job_c.cas_maxcyc == 64
+        assert abs(job_c.polar_step - 1e-3) < 1e-12
+
+    gj = g16.G16Job.from_mol(mol, method="PBE", basis="sto-3g", **cfg)
+    gj_rt = g16.G16Job.from_dict(gj.to_dict())
+    for k, v in cfg.items():
+        assert getattr(gj_rt, k) == v
+
+
+def test_dynamic_atom_counts_no_caps() -> None:
+    """Verify >512 atom _init_c_job and >2048 atom G16Job validation work dynamically."""
+    from gdft._intor import _init_c_job
+
+    atoms_600 = [(1, (float(i) * 2.0, 0.0, 0.0)) for i in range(600)]
+    mol600 = gto.M(atom=atoms_600, basis="sto-3g", unit="Bohr")
+    job, fn_handle, lib16, _keep = _init_c_job(mol600)
+    try:
+        assert int(job.natm) == 600
+    finally:
+        lib16.g16_func_close(fn_handle)
+
+    n_big = 2100
+    xyz_big = np.zeros((n_big, 3), dtype=np.float64)
+    xyz_big[:, 0] = np.arange(n_big, dtype=np.float64) * 2.0
+    big_job = g16.G16Job(
+        natm=n_big,
+        charge=0,
+        mult=1,
+        func=0,
+        basis="sto-3g",
+        work=0,
+        unres=False,
+        rohf=False,
+        z=np.ones(n_big, dtype=np.int32),
+        xyz_bohr=xyz_big,
+        method="HF",
+    )
+    big_job.validate()
+
+    xyz_overlap = xyz_big.copy()
+    xyz_overlap[2099] = xyz_overlap[2098]
+    bad_job = g16.G16Job(
+        natm=n_big,
+        charge=0,
+        mult=1,
+        func=0,
+        basis="sto-3g",
+        work=0,
+        unres=False,
+        rohf=False,
+        z=np.ones(n_big, dtype=np.int32),
+        xyz_bohr=xyz_overlap,
+        method="HF",
+    )
+    with pytest.raises(GDFTValidationError):
+        bad_job.validate()
+
+
+def test_plumed_fail_loud_solid_harmonics() -> None:
+    """Verify PlumedHook fails loud on invalid lib_path and _solid_harmonics is exact for f/g shells."""
+    from gdft import GDFTError, interop
+    from gdft.dft import _solid_harmonics
+
+    with pytest.raises(GDFTError):
+        interop.PlumedHook(lib_path="/nonexistent/libplumedKernel_missing.so")
+
+    rng = np.random.default_rng(42)
+    pts = rng.normal(size=(32, 3))
+    dx, dy, dz = pts[:, 0], pts[:, 1], pts[:, 2]
+    for ang in (3, 4):
+        sph = _solid_harmonics(ang, dx, dy, dz, cart=False)
+        crt = _solid_harmonics(ang, dx, dy, dz, cart=True)
+        assert sph.shape == (2 * ang + 1, 32)
+        assert crt.shape == ((ang + 1) * (ang + 2) // 2, 32)
+        assert np.linalg.matrix_rank(sph) == 2 * ang + 1
+        assert np.linalg.matrix_rank(crt) == (ang + 1) * (ang + 2) // 2
+        sph_2x = _solid_harmonics(ang, 2.0 * dx, 2.0 * dy, 2.0 * dz, cart=False)
+        assert np.allclose(sph_2x, (2.0**ang) * sph, atol=1e-12, rtol=1e-12)

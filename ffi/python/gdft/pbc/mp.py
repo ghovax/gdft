@@ -50,18 +50,26 @@ def _init_pbc_c_job(cell: Cell, *, nthreads: int = 0) -> tuple[ffi.gdft_job, Any
     in_job.func = 0  # GJF_HF
     in_job.basis = bkey
     in_job.label = bkey
-    in_job.charge = int(cell.charge)
-    in_job.mult = int(cell.spin) + 1
-    in_job.unres = 1 if cell.spin != 0 else 0
-    in_job.cartd = 1 if cell.cart else 0
-    in_job.natm = int(cell.natm)
-
     z_arr = np.ascontiguousarray(cell._z, dtype=np.int32)
     xyz_arr = np.ascontiguousarray(cell._xyz_bohr, dtype=np.float64).reshape(-1)
-    if len(z_arr) > 512:
-        raise GDFTValidationError("cell exceeds 512 atoms", code=ffi.GDFT_ERR_PARAM, field="atom")
-    ctypes.memmove(in_job.z, z_arr.ctypes.data, z_arr.nbytes)
-    ctypes.memmove(in_job.xyz, xyz_arr.ctypes.data, xyz_arr.nbytes)
+    probe_z: list[int] = []
+    for z_val in z_arr:
+        zi = int(z_val)
+        if zi not in probe_z:
+            probe_z.append(zi)
+    probe_nelec = sum(probe_z)
+    probe_z_arr = np.ascontiguousarray(probe_z, dtype=np.int32)
+    probe_xyz_arr = np.zeros(3 * len(probe_z), dtype=np.float64)
+    for idx in range(len(probe_z)):
+        probe_xyz_arr[3 * idx] = 2.0 * float(idx)
+
+    in_job.charge = 0
+    in_job.mult = 1 if (probe_nelec % 2 == 0) else 2
+    in_job.unres = 1 if in_job.mult != 1 else 0
+    in_job.cartd = 1 if cell.cart else 0
+    in_job.natm = len(probe_z)
+    ctypes.memmove(in_job.z, probe_z_arr.ctypes.data, probe_z_arr.nbytes)
+    ctypes.memmove(in_job.xyz, probe_xyz_arr.ctypes.data, probe_xyz_arr.nbytes)
 
     if isinstance(cell, Cell) and cell._n_tv > 0:
         in_job.n_tv = int(cell._n_tv)
@@ -82,7 +90,14 @@ def _init_pbc_c_job(cell: Cell, *, nthreads: int = 0) -> tuple[ffi.gdft_job, Any
         lib16.g16_func_close(fn_handle)
         msg = err_buf.value.decode("utf-8", errors="replace") or "g16_job_init failed"
         raise GDFTValidationError(msg, code=ffi.GDFT_ERR_BASIS, field="basis")
-    return job, in_job, fn_handle
+
+    job.natm = int(cell.natm)
+    job.z = z_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+    job.xyz = xyz_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    job.charge = int(cell.charge)
+    job.smult = int(cell.spin) + 1
+    job.unres = 1 if cell.spin != 0 else 0
+    return job, (in_job, z_arr, xyz_arr, probe_z_arr, probe_xyz_arr), fn_handle
 
 
 class MP2:

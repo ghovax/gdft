@@ -25,7 +25,7 @@ from . import dft, g16, geomopt, pgauss, qcschema, scf, tools, units
 from ._bridge import ANG_PER_BOHR, BOHR_PER_ANG, ELEMENTS, HARTREE_TO_EV, require_lib_g16, require_lib_gdft
 from ._intor import _build_cint_tables
 from .ase import GDFTCalculator
-from .errors import GDFTValidationError
+from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
 from .scf import _SCFBase
 
@@ -2085,12 +2085,13 @@ def _cv_coordination(
 
 
 class PlumedHook:
-    """PLUMED C-ABI ctypes bridge with built-in pure-Python CV/bias fallback.
+    """PLUMED C-ABI ctypes bridge and analytic atomic-unit CV/bias hook.
 
-    Uses ``libplumedKernel`` via C-ABI when present; otherwise evaluates collective
-    variables (``distance``, ``angle``, ``coordination``, or custom ``cv_fn``) with
-    harmonic restraints, metadynamics Gaussian hills, or custom ``bias_fn`` strictly
-    in atomic units (bohr, Hartree, Hartree/bohr).
+    Loads ``libplumedKernel`` via C-ABI when ``lib_path`` is supplied (failing loud if
+    the shared library cannot be opened). When ``lib_path`` is ``None``, evaluates
+    user-configured collective variables (``distance``, ``angle``, ``coordination``, or
+    custom ``cv_fn``) with harmonic restraints, metadynamics Gaussian hills, or custom
+    ``bias_fn`` strictly in atomic units (bohr, Hartree, Hartree/bohr).
     """
 
     def __init__(
@@ -2132,7 +2133,7 @@ class PlumedHook:
     def _init_c_abi(self, *, lib_path: str | None, plumed_input: str | None) -> None:
         path = lib_path or ctypes.util.find_library("plumedKernel")
         if not path:
-            return
+            raise GDFTError("libplumedKernel shared library not found; install PLUMED or supply lib_path")
         try:
             lib = ctypes.CDLL(path)
             lib.plumed_create.restype = _PlumedHandle
@@ -2152,9 +2153,10 @@ class PlumedHook:
             if plumed_input is not None:
                 self._cmd("setPlumedDat", plumed_input.encode("utf-8"))
                 self._cmd("init", None)
-        except OSError:
+        except OSError as exc:
             self._lib = None
             self._handle = None
+            raise GDFTError(f"failed to load PLUMED library '{path}': {exc}") from exc
 
     def _cmd(self, key: str, val: bytes | None) -> None:
         if self._lib is None or self._handle is None:

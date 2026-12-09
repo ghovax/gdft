@@ -79,20 +79,34 @@ def _init_c_job(mol: Mole, *, cart: bool | None = None) -> tuple[ffi.gdft_job, A
         in_job.basis = bkey
         in_job.label = bkey
         keep_extra.append(bkey)
-    in_job.charge = int(mol.charge)
-    in_job.mult = int(mol.spin) + 1
-    in_job.unres = 1 if mol.spin != 0 else 0
-    in_job.cartd = 1 if use_cart else 0
-    in_job.natm = int(mol.natm)
-
     z_arr = np.ascontiguousarray(mol._z, dtype=np.int32)
     xyz_arr = np.ascontiguousarray(mol._xyz_bohr, dtype=np.float64).reshape(-1)
     ghost_arr = np.ascontiguousarray(mol._ghost, dtype=np.int32)
-    if len(z_arr) > 512:
-        raise GDFTValidationError("molecule exceeds 512 atoms", code=ffi.GDFT_ERR_PARAM, field="atom")
-    ctypes.memmove(in_job.z, z_arr.ctypes.data, z_arr.nbytes)
-    ctypes.memmove(in_job.xyz, xyz_arr.ctypes.data, xyz_arr.nbytes)
-    ctypes.memmove(in_job.ghost, ghost_arr.ctypes.data, ghost_arr.nbytes)
+
+    seen_pairs: dict[tuple[int, int], int] = {}
+    probe_z: list[int] = []
+    probe_ghost: list[int] = []
+    for idx in range(len(z_arr)):
+        pair = (int(z_arr[idx]), int(ghost_arr[idx]))
+        if pair not in seen_pairs:
+            seen_pairs[pair] = len(probe_z)
+            probe_z.append(pair[0])
+            probe_ghost.append(pair[1])
+    probe_nelec = sum(z for z, g in zip(probe_z, probe_ghost, strict=True) if not g)
+    probe_z_arr = np.ascontiguousarray(probe_z, dtype=np.int32)
+    probe_ghost_arr = np.ascontiguousarray(probe_ghost, dtype=np.int32)
+    probe_xyz_arr = np.zeros(3 * len(probe_z), dtype=np.float64)
+    for idx in range(len(probe_z)):
+        probe_xyz_arr[3 * idx] = 2.0 * float(idx)
+
+    in_job.charge = 0
+    in_job.mult = 1 if (probe_nelec % 2 == 0) else 2
+    in_job.unres = 1 if in_job.mult != 1 else 0
+    in_job.cartd = 1 if use_cart else 0
+    in_job.natm = len(probe_z)
+    ctypes.memmove(in_job.z, probe_z_arr.ctypes.data, probe_z_arr.nbytes)
+    ctypes.memmove(in_job.xyz, probe_xyz_arr.ctypes.data, probe_xyz_arr.nbytes)
+    ctypes.memmove(in_job.ghost, probe_ghost_arr.ctypes.data, probe_ghost_arr.nbytes)
 
     fn_handle = lib16.g16_func_open(0)
     if not fn_handle:
@@ -106,16 +120,29 @@ def _init_c_job(mol: Mole, *, cart: bool | None = None) -> tuple[ffi.gdft_job, A
         msg = err_buf.value.decode("utf-8", errors="replace") or "g16_job_init failed"
         raise GDFTValidationError(msg, code=ffi.GDFT_ERR_BASIS, field="basis")
 
-    keep: list[Any] = [in_job, z_arr, xyz_arr, ghost_arr, *keep_extra]
+    job.natm = int(mol.natm)
+    job.z = z_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+    job.xyz = xyz_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    job.ghost = ghost_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+    job.charge = int(mol.charge)
+    job.smult = int(mol.spin) + 1
+    job.unres = 1 if mol.spin != 0 else 0
+
+    keep: list[Any] = [in_job, z_arr, xyz_arr, ghost_arr, probe_z_arr, probe_xyz_arr, probe_ghost_arr, *keep_extra]
     return job, fn_handle, lib16, keep
 
 
 def _ecp_ncore_total(mol: Mole) -> int:
     """Return total ECP core electrons replaced across non-ghost atoms."""
-    _job, fn_handle, lib16, keep = _init_c_job(mol)
+    job, fn_handle, lib16, _keep = _init_c_job(mol)
     try:
-        in_job = keep[0]
-        return sum(int(in_job.ncore[a]) for a in range(int(mol.natm)) if not mol._ghost[a])
+        basis_name = job.basis
+        ncore_by_z: dict[int, int] = {}
+        for i in range(int(job.nelem)):
+            eb = job.elems[i]
+            if eb.basis == basis_name:
+                ncore_by_z[int(eb.z)] = int(eb.ecp.contents.ncore) if bool(eb.ecp) else 0
+        return sum(ncore_by_z.get(int(mol._z[a]), 0) for a in range(int(mol.natm)) if not mol._ghost[a])
     finally:
         lib16.g16_func_close(fn_handle)
 

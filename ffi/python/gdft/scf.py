@@ -60,6 +60,18 @@ class _SCFBase:
         dfit_grad_tol: float = 0.0,
         cosx_screen_tol: float = 0.0,
         becke_cut: float = 0.0,
+        scf_vshift: float = 0.0,
+        scf_diis_mode: int = 0,
+        cphf_conv: float = 0.0,
+        td_conv: float = 0.0,
+        td_print_cut: float = 0.0,
+        opt_maxtot: int = 0,
+        opt_maxstep: float = 0.0,
+        opt_conv: float = 0.0,
+        eom_maxcyc: int = 0,
+        eom_conv: float = 0.0,
+        cas_maxcyc: int = 0,
+        polar_step: float = 0.0,
     ) -> None:
         if not isinstance(mol, Mole):
             raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
@@ -83,7 +95,18 @@ class _SCFBase:
         self.becke_cut: float = float(becke_cut)
         self.qc: bool = False
         self.fermi: float = 0.0
-        self.level_shift: float = 0.0
+        self.level_shift: float = float(scf_vshift)
+        self.scf_diis_mode: int = int(scf_diis_mode)
+        self.cphf_conv: float = float(cphf_conv)
+        self.td_conv: float = float(td_conv)
+        self.td_print_cut: float = float(td_print_cut)
+        self.opt_maxtot: int = int(opt_maxtot)
+        self.opt_maxstep: float = float(opt_maxstep)
+        self.opt_conv: float = float(opt_conv)
+        self.eom_maxcyc: int = int(eom_maxcyc)
+        self.eom_conv: float = float(eom_conv)
+        self.cas_maxcyc: int = int(cas_maxcyc)
+        self.polar_step: float = float(polar_step)
         self.grid_level: int = 0
         self.with_df: bool = True
         self.auxbasis: str | None = None
@@ -187,6 +210,61 @@ class _SCFBase:
         cfg.cosx_screen_tol = float(self.cosx_screen_tol)
         cfg.becke_cut = float(self.becke_cut)
         return cfg, keep
+
+    @property
+    def scf_vshift(self) -> float:
+        """Virtual orbital level shift in Hartree (alias for ``level_shift``)."""
+        return float(self.level_shift)
+
+    @scf_vshift.setter
+    def scf_vshift(self, value: float) -> None:
+        self.level_shift = float(value)
+
+    def apply_job_config(self, job: ffi.gdft_job) -> None:
+        """Populate non-zero solver configuration fields onto a C ``gdft_job`` struct.
+
+        Args:
+            job: Initialized ``gdft_job`` structure whose fields will be updated in place.
+        """
+        if self.conv_tol > 0.0:
+            job.scf_err = float(self.conv_tol)
+        if self.max_cycle > 0:
+            job.scf_maxit = int(self.max_cycle)
+        if self.level_shift != 0.0:
+            job.scf_vshift = float(self.level_shift)
+        if self.scf_diis_mode != 0:
+            job.scf_diis_mode = int(self.scf_diis_mode)
+        if self.diis_space > 0:
+            job.scf_diis_max = int(self.diis_space)
+        if self.diis_cmax > 0.0:
+            job.scf_diis_cmax = float(self.diis_cmax)
+        if self.scf_e_tol > 0.0:
+            job.scf_e_tol = float(self.scf_e_tol)
+        if self.scf_inc_max > 0:
+            job.scf_inc_max = int(self.scf_inc_max)
+        if self.cphf_conv > 0.0:
+            job.cphf_conv = float(self.cphf_conv)
+            job.cphf_tol = float(self.cphf_conv)
+        if self.td_conv > 0.0:
+            job.td_conv = float(self.td_conv)
+            job.td_tol = float(self.td_conv)
+        if self.td_print_cut > 0.0:
+            job.td_print_cut = float(self.td_print_cut)
+        if self.opt_maxtot > 0:
+            job.opt_maxtot = int(self.opt_maxtot)
+        if self.opt_maxstep > 0.0:
+            job.opt_maxstep = float(self.opt_maxstep)
+        if self.opt_conv > 0.0:
+            job.opt_conv = float(self.opt_conv)
+        if self.eom_maxcyc > 0:
+            job.eom_maxcyc = int(self.eom_maxcyc)
+        if self.eom_conv > 0.0:
+            job.eom_conv = float(self.eom_conv)
+        if self.cas_maxcyc > 0:
+            job.cas_maxcyc = int(self.cas_maxcyc)
+            job.cas_maxit = int(self.cas_maxcyc)
+        if self.polar_step > 0.0:
+            job.polar_step = float(self.polar_step)
 
     def validate(self) -> None:
         """Run strict upfront C validation on mol + SCF configuration."""
@@ -775,6 +853,17 @@ class _SCFBase:
             "conv_tol",
             "max_cycle",
             "level_shift",
+            "scf_diis_mode",
+            "cphf_conv",
+            "td_conv",
+            "td_print_cut",
+            "opt_maxtot",
+            "opt_maxstep",
+            "opt_conv",
+            "eom_maxcyc",
+            "eom_conv",
+            "cas_maxcyc",
+            "polar_step",
             "fermi",
             "guess_mix",
             "nosymm",
@@ -986,6 +1075,18 @@ class _SCFBase:
             "xc": getattr(self, "xc", ""),
             "conv_tol": float(self.conv_tol),
             "max_cycle": int(self.max_cycle),
+            "scf_vshift": float(self.level_shift),
+            "scf_diis_mode": int(self.scf_diis_mode),
+            "cphf_conv": float(self.cphf_conv),
+            "td_conv": float(self.td_conv),
+            "td_print_cut": float(self.td_print_cut),
+            "opt_maxtot": int(self.opt_maxtot),
+            "opt_maxstep": float(self.opt_maxstep),
+            "opt_conv": float(self.opt_conv),
+            "eom_maxcyc": int(self.eom_maxcyc),
+            "eom_conv": float(self.eom_conv),
+            "cas_maxcyc": int(self.cas_maxcyc),
+            "polar_step": float(self.polar_step),
             "converged": bool(self.converged),
             "e_tot": float(self.e_tot) if self.e_tot is not None else None,
             "e_elec": float(self.e_elec) if self.e_elec is not None else None,

@@ -12,7 +12,7 @@ import numpy as np
 from . import _ffi as ffi
 from ._bridge import require_lib_gdft
 from ._intor import eval_intor, get_blas_ptr
-from .errors import GDFTValidationError
+from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
 from .units import SPEED_LIGHT_AU as LIGHT_SPEED_AU
 
@@ -700,33 +700,28 @@ def _eval_spinor_1e(mol: Mole, sym: str, comp: int = 1, rinv_origin: np.ndarray 
     bas_p = bas.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
     atm_p = atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
     env_p = env.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    dims = [int(cgto_fn(s, bas_p)) for s in range(nbas)]
-    offs = [0]
-    for d in dims:
-        offs.append(offs[-1] + d)
-    n2c = offs[-1]
-    libgdft = require_lib_gdft()
-    c_spinor = getattr(libgdft, "gdft_x2c_spinor_1e", None)
-    if c_spinor is not None:
-        c_spinor.restype = ctypes.c_int
-        c_spinor.argtypes = [
-            ctypes.c_int64,
-            ctypes.c_int64,
-            ctypes.POINTER(ctypes.c_int),
-            ctypes.c_int,
-            ctypes.POINTER(ctypes.c_int),
-            ctypes.c_int,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ctypes.c_double),
-        ]
-        out_re = np.zeros((comp, n2c, n2c), dtype=np.float64)
-        out_im = np.zeros((comp, n2c, n2c), dtype=np.float64)
-        cgto_addr = int(ctypes.cast(cgto_fn, ctypes.c_void_p).value or 0)
-        int_addr = int(ctypes.cast(int_fn, ctypes.c_void_p).value or 0)
-        rc = c_spinor(
+    n2c = sum(int(cgto_fn(s, bas_p)) for s in range(nbas))
+    c_spinor = require_lib_gdft().gdft_x2c_spinor_1e
+    c_spinor.restype = ctypes.c_int
+    c_spinor.argtypes = [
+        ctypes.c_int64,
+        ctypes.c_int64,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int),
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    out_re = np.zeros((comp, n2c, n2c), dtype=np.float64)
+    out_im = np.zeros((comp, n2c, n2c), dtype=np.float64)
+    cgto_addr = int(ctypes.cast(cgto_fn, ctypes.c_void_p).value or 0)
+    int_addr = int(ctypes.cast(int_fn, ctypes.c_void_p).value or 0)
+    rc = int(
+        c_spinor(
             cgto_addr,
             int_addr,
             atm_p,
@@ -739,23 +734,11 @@ def _eval_spinor_1e(mol: Mole, sym: str, comp: int = 1, rinv_origin: np.ndarray 
             out_re.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             out_im.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
         )
-        if rc == 0:
-            out_c = out_re + 1j * out_im
-            return out_c[0] if comp == 1 else out_c
-    out = np.zeros((comp, n2c, n2c), dtype=np.complex128)
-    maxd = max(dims) if dims else 1
-    buf = np.zeros(2 * comp * maxd * maxd, dtype=np.float64)
-    buf_p = buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    shls = (ctypes.c_int * 2)()
-    for i in range(nbas):
-        di, oi = dims[i], offs[i]
-        for j in range(nbas):
-            dj, oj = dims[j], offs[j]
-            shls[0], shls[1] = i, j
-            if int_fn(buf_p, None, shls, atm_p, natm, bas_p, nbas, env_p, None, None):
-                blk = buf[: 2 * comp * di * dj].view(np.complex128).reshape(comp, dj, di).transpose(0, 2, 1)
-                out[:, oi : oi + di, oj : oj + dj] = blk
-    return out[0] if comp == 1 else out
+    )
+    if rc != 0:
+        raise GDFTError(f"gdft_x2c_spinor_1e failed with status {rc}", code=rc)
+    out_c = out_re + 1j * out_im
+    return out_c[0] if comp == 1 else out_c
 
 
 def x2c_spinor_decouple(

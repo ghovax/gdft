@@ -1,37 +1,29 @@
-"""Thin Python Gaussian 16 (.gjf) wrapper dispatching directly into the gdft Python library."""
+"""Gaussian 16 Link0, Route, --Link1--, and Gen/GenECP input parser and data models."""
 
 from __future__ import annotations
 
-import argparse
 import copy as _copy
-import ctypes
 import json
-import math
 import re
-import sys
-import time
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
-from . import cc as _cc
-from . import dft as _dft
-from . import geomopt as _geomopt
-from . import lo as _lo
-from . import mp as _mp
-from . import pgauss as _pgauss
-from . import scf as _scf
-from . import tdscf as _tdscf
-from . import units as _units
-from ._bridge import ELEMENTS
-from .errors import GDFTError, GDFTValidationError
-from .gto import Mole
-from .prop._base import Properties
-
-_SYM_TO_Z: dict[str, int] = {sym.upper(): z for z, sym in enumerate(ELEMENTS) if z > 0}
-_SYM_TO_Z["BQ"] = 0
-_SYM_TO_Z["X"] = 0
+from .. import pgauss as _pgauss
+from .. import units as _units
+from .._bridge import ELEMENTS
+from ..errors import GDFTValidationError
+from ..gto import Mole
+from .zmat import (
+    _SYM_TO_Z,
+    _is_cartesian_row,
+    _looks_like_var_section,
+    _parse_atom_spec,
+    _parse_var_section,
+    _parse_zmatrix_coords,
+    _split_comma_top,
+)
 
 _RE_LINK1 = re.compile(r"^\s*--link1--\s*$", re.IGNORECASE)
 _RE_LINK0 = re.compile(r"^\s*%([A-Za-z0-9_]+)\s*(?:=\s*(.*))?$")
@@ -253,199 +245,6 @@ def _parse_keyword_options(token: str) -> tuple[str, list[str]]:
     return token.strip().lower(), []
 
 
-def _split_comma_top(text: str) -> list[str]:
-    """Split a comma- or whitespace-separated option list while respecting nested parentheses."""
-    items: list[str] = []
-    cur: list[str] = []
-    depth = 0
-    for ch in text:
-        if ch == "(":
-            depth += 1
-            cur.append(ch)
-        elif ch == ")":
-            depth = max(0, depth - 1)
-            cur.append(ch)
-        elif ch in (",", " ", "\t") and depth == 0:
-            item = "".join(cur).strip()
-            if item:
-                items.append(item)
-            cur = []
-        else:
-            cur.append(ch)
-    item = "".join(cur).strip()
-    if item:
-        items.append(item)
-    return items
-
-
-def _parse_atom_spec(token: str) -> tuple[int, bool, int, float | None]:
-    """Parse an atom label such as ``C(Iso=13,Fragment=1)`` or ``Bq`` into ``(Z, is_ghost, fragment, iso)``."""
-    m = _RE_ATOM_TAG.match(token.strip())
-    if not m:
-        raise GDFTValidationError(f"Invalid atom specification: {token!r}", field="atom")
-    head, meta = m.group(1), m.group(2) or ""
-    is_ghost = False
-    frag = 0
-    iso: float | None = None
-    if head.upper().endswith("-BQ"):
-        is_ghost = True
-        head = head[:-3]
-    if head.isdigit():
-        z = int(head)
-        if z < 0 or z >= len(ELEMENTS):
-            raise GDFTValidationError(f"Unsupported atomic number: {z}", field="atom")
-        if z == 0:
-            is_ghost = True
-    else:
-        key = head.upper()
-        if key not in _SYM_TO_Z:
-            raise GDFTValidationError(f"Unknown element symbol: {head!r}", field="atom")
-        z = _SYM_TO_Z[key]
-        if z == 0:
-            is_ghost = True
-    if meta:
-        for item in _split_comma_top(meta):
-            if "=" in item:
-                k, v = item.split("=", 1)
-                kl = k.strip().lower()
-                if kl in ("fragment", "frag"):
-                    frag = int(v.strip())
-                elif kl in ("iso", "isotope"):
-                    iso = float(v.strip())
-            elif item.strip().lower() == "bq":
-                is_ghost = True
-    return z, is_ghost, frag, iso
-
-
-def _resolve_zmat_val(tok: str, variables: dict[str, float]) -> float:
-    """Resolve a numeric literal or signed variable name in a Z-matrix specification."""
-    t = tok.strip()
-    try:
-        return float(t)
-    except ValueError:
-        pass
-    sign = 1.0
-    if t.startswith("-"):
-        sign = -1.0
-        t = t[1:]
-    elif t.startswith("+"):
-        t = t[1:]
-    key = t.lower()
-    if key not in variables:
-        raise GDFTValidationError(f"Undefined Z-matrix variable: {tok!r}", field="zmatrix")
-    return sign * variables[key]
-
-
-def _nerf_place(
-    a: np.ndarray,
-    b: np.ndarray,
-    c: np.ndarray,
-    bond: float,
-    angle_deg: float,
-    dihedral_deg: float,
-) -> np.ndarray:
-    """Place atom D given reference positions A, B, C, distance C-D, angle B-C-D, and dihedral A-B-C-D."""
-    bc = c - b
-    n_bc = float(np.linalg.norm(bc))
-    if n_bc < 1e-12:
-        raise GDFTValidationError("Degenerate Z-matrix bond reference (zero length)", field="zmatrix")
-    bc_u = bc / n_bc
-    ab = b - a
-    n_vec = np.cross(ab, bc_u)
-    n_norm = float(np.linalg.norm(n_vec))
-    if n_norm < 1e-12:
-        trial = np.array([1.0, 0.0, 0.0]) if abs(bc_u[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-        n_vec = np.cross(trial, bc_u)
-        n_norm = float(np.linalg.norm(n_vec))
-    n_u = n_vec / n_norm
-    m_u = np.cross(n_u, bc_u)
-    th = math.radians(180.0 - angle_deg)
-    ph = math.radians(dihedral_deg)
-    d2 = np.array(
-        [
-            bond * math.cos(th),
-            bond * math.sin(th) * math.cos(ph),
-            bond * math.sin(th) * math.sin(ph),
-        ],
-        dtype=np.float64,
-    )
-    rot = np.column_stack([bc_u, m_u, n_u])
-    return c + rot @ d2
-
-
-def _parse_zmatrix_coords(
-    rows: list[list[str]],
-    variables: dict[str, float],
-) -> np.ndarray:
-    """Convert Gaussian Z-matrix rows into Cartesian coordinates in Angstrom."""
-    natm = len(rows)
-    coords = np.zeros((natm, 3), dtype=np.float64)
-    for idx, parts in enumerate(rows):
-        if idx == 0:
-            coords[0] = np.array([0.0, 0.0, 0.0], dtype=np.float64)
-        elif idx == 1:
-            if len(parts) < 3:
-                raise GDFTValidationError("Malformed Z-matrix line 2", field="zmatrix")
-            i1 = int(parts[1]) - 1
-            r = _resolve_zmat_val(parts[2], variables)
-            if i1 != 0:
-                raise GDFTValidationError("Z-matrix atom 2 must reference atom 1", field="zmatrix")
-            coords[1] = coords[0] + np.array([0.0, 0.0, r], dtype=np.float64)
-        elif idx == 2:
-            if len(parts) < 5:
-                raise GDFTValidationError("Malformed Z-matrix line 3", field="zmatrix")
-            i1 = int(parts[1]) - 1
-            r = _resolve_zmat_val(parts[2], variables)
-            i2 = int(parts[3]) - 1
-            ang = math.radians(_resolve_zmat_val(parts[4], variables))
-            if not (0 <= i1 < idx and 0 <= i2 < idx and i1 != i2):
-                raise GDFTValidationError("Invalid Z-matrix reference on atom 3", field="zmatrix")
-            v = coords[i2] - coords[i1]
-            vn = float(np.linalg.norm(v))
-            if vn < 1e-12:
-                raise GDFTValidationError("Degenerate Z-matrix reference on atom 3", field="zmatrix")
-            u = v / vn
-            perp = np.array([1.0, 0.0, 0.0]) if abs(u[0]) < 0.9 else np.array([0.0, 1.0, 0.0])
-            perp = perp - np.dot(perp, u) * u
-            perp /= float(np.linalg.norm(perp))
-            coords[2] = coords[i1] + r * (math.cos(ang) * u + math.sin(ang) * perp)
-        else:
-            if len(parts) < 7:
-                raise GDFTValidationError(f"Malformed Z-matrix line {idx + 1}", field="zmatrix")
-            i1 = int(parts[1]) - 1
-            r = _resolve_zmat_val(parts[2], variables)
-            i2 = int(parts[3]) - 1
-            ang = _resolve_zmat_val(parts[4], variables)
-            i3 = int(parts[5]) - 1
-            dih = _resolve_zmat_val(parts[6], variables)
-            if not (0 <= i1 < idx and 0 <= i2 < idx and 0 <= i3 < idx) or len({i1, i2, i3}) < 3:
-                raise GDFTValidationError(f"Invalid Z-matrix references on atom {idx + 1}", field="zmatrix")
-            coords[idx] = _nerf_place(coords[i3], coords[i2], coords[i1], r, ang, dih)
-    return coords
-
-
-def _is_cartesian_row(parts: list[str]) -> bool:
-    """Return True if a tokenized atom line is Cartesian XYZ (4 or 5 columns)."""
-    if len(parts) == 4:
-        try:
-            float(parts[1])
-            float(parts[2])
-            float(parts[3])
-            return True
-        except ValueError:
-            return False
-    if len(parts) == 5:
-        try:
-            int(parts[1])
-            float(parts[2])
-            float(parts[3])
-            float(parts[4])
-            return True
-        except ValueError:
-            return False
-    return False
-
-
 def _parse_gen_blocks(lines: list[str]) -> tuple[dict[str, str], str]:
     """Parse Gaussian ``Gen`` or ``GenECP`` post-molecule blocks into ``(elem_map, raw_text)``."""
     elem_map: dict[str, str] = {}
@@ -496,42 +295,6 @@ def _split_blank_sections(lines: list[str]) -> list[list[str]]:
     if cur:
         sections.append(cur)
     return sections
-
-
-def _parse_var_section(lines: list[str]) -> dict[str, float]:
-    """Parse Z-matrix ``Variables:`` / ``Constants:`` lines into a lowercase name-to-float map."""
-    out: dict[str, float] = {}
-    for ln in lines:
-        s = ln.strip()
-        if not s or s.lower().startswith(("variables", "constants")):
-            continue
-        toks = re.split(r"[\s=]+", s)
-        if len(toks) >= 2:
-            try:
-                out[toks[0].lower()] = float(toks[1])
-            except ValueError as exc:
-                raise GDFTValidationError(f"Invalid Z-matrix variable line: {ln!r}", field="zmatrix") from exc
-    return out
-
-
-def _looks_like_var_section(lines: list[str]) -> bool:
-    """Return True if a post-molecule section looks like Z-matrix variable assignments."""
-    for ln in lines:
-        s = ln.strip()
-        if not s:
-            continue
-        if s.lower().startswith(("variables", "constants")):
-            return True
-        toks = re.split(r"[\s=]+", s)
-        if len(toks) == 2:
-            try:
-                float(toks[1])
-                if not toks[0].isdigit() and toks[0] != "****":
-                    return True
-            except ValueError:
-                return False
-        return False
-    return False
 
 
 @dataclass
@@ -585,6 +348,18 @@ class G16Job:
     scf_qc: bool = False
     scf_maxit: int = 0
     opt_maxit: int = 0
+    scf_vshift: float = 0.0
+    scf_diis_mode: int = 0
+    cphf_conv: float = 0.0
+    td_conv: float = 0.0
+    td_print_cut: float = 0.0
+    opt_maxtot: int = 0
+    opt_maxstep: float = 0.0
+    opt_conv: float = 0.0
+    eom_maxcyc: int = 0
+    eom_conv: float = 0.0
+    cas_maxcyc: int = 0
+    polar_step: float = 0.0
     grid: str = ""
     cart: bool = False
     density_fit: bool = True
@@ -639,6 +414,18 @@ class G16Job:
         tight: bool = False,
         scf_maxit: int = 0,
         opt_maxit: int = 0,
+        scf_vshift: float = 0.0,
+        scf_diis_mode: int = 0,
+        cphf_conv: float = 0.0,
+        td_conv: float = 0.0,
+        td_print_cut: float = 0.0,
+        opt_maxtot: int = 0,
+        opt_maxstep: float = 0.0,
+        opt_conv: float = 0.0,
+        eom_maxcyc: int = 0,
+        eom_conv: float = 0.0,
+        cas_maxcyc: int = 0,
+        polar_step: float = 0.0,
         cart: bool | None = None,
         temperature: float = 298.15,
         pressure: float = 1.0,
@@ -696,8 +483,20 @@ class G16Job:
             iops=list(iops or []),
             nosymm=nosymm,
             tight=tight,
-            scf_maxit=scf_maxit,
-            opt_maxit=opt_maxit,
+            scf_maxit=int(scf_maxit),
+            opt_maxit=int(opt_maxit),
+            scf_vshift=float(scf_vshift),
+            scf_diis_mode=int(scf_diis_mode),
+            cphf_conv=float(cphf_conv),
+            td_conv=float(td_conv),
+            td_print_cut=float(td_print_cut),
+            opt_maxtot=int(opt_maxtot),
+            opt_maxstep=float(opt_maxstep),
+            opt_conv=float(opt_conv),
+            eom_maxcyc=int(eom_maxcyc),
+            eom_conv=float(eom_conv),
+            cas_maxcyc=int(cas_maxcyc),
+            polar_step=float(polar_step),
             cart=bool(mol.cart) if cart is None else bool(cart),
             temperature=temperature,
             pressure=pressure,
@@ -907,6 +706,8 @@ class G16Job:
 
     def run(self) -> G16Result:
         """Validate and execute this structured G16Job in memory via gdft."""
+        from .runner import _execute_jobs
+
         self.validate()
         return _execute_jobs([self])
 
@@ -958,8 +759,20 @@ class G16Job:
             "tight": self.tight,
             "scf_tight": self.scf_tight,
             "scf_qc": self.scf_qc,
-            "scf_maxit": self.scf_maxit,
-            "opt_maxit": self.opt_maxit,
+            "scf_maxit": int(self.scf_maxit),
+            "opt_maxit": int(self.opt_maxit),
+            "scf_vshift": float(self.scf_vshift),
+            "scf_diis_mode": int(self.scf_diis_mode),
+            "cphf_conv": float(self.cphf_conv),
+            "td_conv": float(self.td_conv),
+            "td_print_cut": float(self.td_print_cut),
+            "opt_maxtot": int(self.opt_maxtot),
+            "opt_maxstep": float(self.opt_maxstep),
+            "opt_conv": float(self.opt_conv),
+            "eom_maxcyc": int(self.eom_maxcyc),
+            "eom_conv": float(self.eom_conv),
+            "cas_maxcyc": int(self.cas_maxcyc),
+            "polar_step": float(self.polar_step),
             "grid": self.grid,
             "cart": self.cart,
             "density_fit": self.density_fit,
@@ -1091,17 +904,23 @@ def _validate_job(job: G16Job) -> None:
     xyz = np.asarray(job.xyz_bohr, dtype=np.float64)
     if xyz.shape != (job.natm, 3) or not np.all(np.isfinite(xyz)):
         raise GDFTValidationError("Non-finite or malformed atomic coordinates", field="xyz")
-    if job.natm <= 2048:
-        real_mask = np.array(
-            [int(job.z[i]) > 0 and not (i < len(job.ghosts) and job.ghosts[i]) for i in range(job.natm)],
-            dtype=bool,
-        )
-        real_xyz = xyz[real_mask]
-        if len(real_xyz) >= 2:
-            diff = real_xyz[:, None, :] - real_xyz[None, :, :]
+    real_mask = np.array(
+        [int(job.z[i]) > 0 and not (i < len(job.ghosts) and job.ghosts[i]) for i in range(job.natm)],
+        dtype=bool,
+    )
+    real_xyz = xyz[real_mask]
+    n_real = len(real_xyz)
+    if n_real >= 2:
+        cut2 = 0.05**2
+        block = 256
+        for i0 in range(0, n_real, block):
+            bi = real_xyz[i0 : i0 + block]
+            diff = bi[:, None, :] - real_xyz[None, i0:, :]
             d2 = np.sum(diff * diff, axis=-1)
-            np.fill_diagonal(d2, np.inf)
-            if float(np.min(d2)) < (0.05**2):
+            n_bi = len(bi)
+            idx = np.arange(n_bi)
+            d2[idx, idx] = np.inf
+            if float(np.min(d2)) < cut2:
                 raise GDFTValidationError("Overlapping atoms detected in geometry", field="xyz")
 
 
@@ -1558,683 +1377,3 @@ def parse_gjf(gjf_text: str) -> list[G16Job]:
 def parse(gjf_text: str) -> G16Job:
     """Parse and strictly validate a Gaussian .gjf string into a mutable G16Job."""
     return parse_gjf(gjf_text)[0]
-
-
-def _build_mf(job: G16Job, mol: Mole) -> _scf._SCFBase:
-    """Instantiate and configure a gdft mean-field object (RHF/UHF/ROHF/RKS/UKS/ROKS) from a G16Job."""
-    prefix, base_m = _strip_spin_prefix(job.method)
-    is_unres = job.unres or prefix == "u" or (mol.spin != 0 and not job.rohf and prefix != "ro")
-    is_ro = job.rohf or prefix == "ro"
-    nt = max(0, job.nproc)
-
-    if base_m in _HF_METHODS or base_m in _POST_HF_METHODS:
-        if is_ro:
-            mf: _scf._SCFBase = _scf.ROHF(mol, nthreads=nt)
-        elif is_unres:
-            mf = _scf.UHF(mol, nthreads=nt)
-        else:
-            mf = _scf.RHF(mol, nthreads=nt)
-    elif base_m in _DDH_METHODS:
-        from . import diel as _diel
-
-        ddh_p = _diel.ddh_params(eps_inf=4.0, kind=_DDH_METHODS[base_m])
-        xc_base = "blyp" if "lyp" in base_m else "svwn"
-        mf = _dft.UKS(mol, xc=xc_base, nthreads=nt) if is_unres else _dft.RKS(mol, xc=xc_base, nthreads=nt)
-        mf._ddh_params = ddh_p  # type: ignore[attr-defined]
-    else:
-        xc_name = _XC_ALIASES.get(base_m, base_m)
-        if is_ro:
-            mf = _dft.ROKS(mol, xc=xc_name, nthreads=nt)
-        elif is_unres:
-            mf = _dft.UKS(mol, xc=xc_name, nthreads=nt)
-        else:
-            mf = _dft.RKS(mol, xc=xc_name, nthreads=nt)
-
-    if job.density_fit:
-        mf = mf.density_fit()
-    else:
-        mf.with_df = False
-    if job.cosx:
-        mf = mf.COSX(True)
-    if job.scf_qc:
-        mf = mf.newton()
-    if job.scf_maxit > 0:
-        mf.max_cycle = job.scf_maxit
-    if job.scf_tight:
-        mf.conv_tol = 1e-9
-    if job.nosymm:
-        mf.nosymm = True
-    if job.grid:
-        lvl = _GRID_LEVELS.get(job.grid.lower())
-        if lvl is not None:
-            mf.grid_level = lvl
-    if job.solvent or job.scrf:
-        solv = job.solvent or "water"
-        model = (job.scrf or "iefpcm").lower()
-        if model == "cpcm":
-            mf = mf.CPCM(solvent=solv)
-        elif model == "smd":
-            mf = mf.SMD(solvent=solv)
-        elif model == "ddcosmo":
-            mf = mf.DDCOSMO(solvent=solv)
-        else:
-            mf = mf.PCM(solvent=solv, method="IEFPCM")
-    if job.dispersion:
-        dl = job.dispersion.lower()
-        if dl in ("gd3bj", "d3bj"):
-            mf = mf.D3(bj=True)
-        elif dl in ("gd3", "d3"):
-            mf = mf.D3(bj=False)
-        elif dl in ("gd4", "d4"):
-            mf = mf.D4()
-    return mf
-
-
-def _fmt_orientation(mol: Mole) -> list[str]:
-    """Format a Gaussian Standard orientation table from a Mole."""
-    coords_ang = np.asarray(mol.atom_coords(unit="Angstrom"), dtype=np.float64)
-    z = np.asarray(mol.atom_charges(), dtype=np.int32)
-    out = [
-        "                         Standard orientation:                         ",
-        " ---------------------------------------------------------------------",
-        " Center     Atomic      Atomic             Coordinates (Angstroms)",
-        " Number     Number       Type             X           Y           Z",
-        " ---------------------------------------------------------------------",
-    ]
-    for i in range(mol.natm):
-        out.append(
-            f" {i + 1:6d} {int(z[i]):10d} {0:11d}    "
-            f"{coords_ang[i, 0]:11.6f} {coords_ang[i, 1]:11.6f} {coords_ang[i, 2]:11.6f}"
-        )
-    out.append(" ---------------------------------------------------------------------")
-    return out
-
-
-def _fmt_forces(mol: Mole, grad_ha_bohr: np.ndarray) -> list[str]:
-    """Format a Gaussian Forces (Hartrees/Bohr) table (Force = -dE/dR)."""
-    z = np.asarray(mol.atom_charges(), dtype=np.int32)
-    frc = -np.asarray(grad_ha_bohr, dtype=np.float64)
-    out = [
-        " -------------------------------------------------------------------",
-        " Center     Atomic                   Forces (Hartrees/Bohr)",
-        " Number     Number              X              Y              Z",
-        " -------------------------------------------------------------------",
-    ]
-    for i in range(mol.natm):
-        out.append(f" {i + 1:6d} {int(z[i]):8d}      {frc[i, 0]:14.9f} {frc[i, 1]:14.9f} {frc[i, 2]:14.9f}")
-    out.append(" -------------------------------------------------------------------")
-    fmax = float(np.max(np.abs(frc))) if frc.size else 0.0
-    frms = float(np.sqrt(np.mean(frc * frc))) if frc.size else 0.0
-    out.append(f" Cartesian Forces:  Max {fmax:11.9f} RMS {frms:11.9f}")
-    return out
-
-
-def _fmt_freqs(freqs_cm: np.ndarray, ir_int: np.ndarray | None, zpe: float) -> list[str]:
-    """Format Gaussian Harmonic frequencies (cm**-1) blocks parsed by pgauss."""
-    out = [" Harmonic frequencies (cm**-1), IR intensities (KM/Mole):"]
-    n = len(freqs_cm)
-    ir = ir_int if ir_int is not None and len(ir_int) == n else np.zeros(n, dtype=np.float64)
-    for start in range(0, n, 3):
-        end = min(start + 3, n)
-        idx_str = "".join(f"{k + 1:23d}" for k in range(start, end))
-        sym_str = "".join(f"{'A':>23s}" for _ in range(start, end))
-        f_str = "".join(f"{float(freqs_cm[k]):11.4f}" + " " * 12 for k in range(start, end))
-        ir_str = "".join(f"{float(ir[k]):11.4f}" + " " * 12 for k in range(start, end))
-        out.append(idx_str)
-        out.append(sym_str)
-        out.append(f" Frequencies --  {f_str.rstrip()}")
-        out.append(f" IR Inten    --  {ir_str.rstrip()}")
-    if zpe > 0.0:
-        out.append(f" Zero-point correction=                           {zpe:12.6f} (Hartree/Particle)")
-    return out
-
-
-def _fmt_td(exc_ha: np.ndarray, osc: np.ndarray, label: str = "Singlet-A", offset: int = 0) -> list[str]:
-    """Format Gaussian Excited State lines from excitation energies (Ha) and oscillator strengths."""
-    out: list[str] = []
-    for i in range(len(exc_ha)):
-        e_ha = float(exc_ha[i])
-        e_ev = e_ha * _units.HARTREE_EV
-        nm = (1.0e7 / (e_ha * _units.HARTREE_CM)) if e_ha > 1e-12 else 0.0
-        f_val = float(osc[i]) if i < len(osc) else 0.0
-        out.append(
-            f" Excited State {offset + i + 1:3d}:   {label:10s} {e_ev:8.4f} eV  {nm:7.2f} nm  f={f_val:6.4f}  <S**2>=0.000"
-        )
-    return out
-
-
-def _run_counterpoise(job: G16Job, mol: Mole) -> tuple[float, float, list[str]]:
-    """Run Boys-Bernardi counterpoise correction across fragments using ghost basis functions."""
-    frags = job.fragments
-    if len(frags) != job.natm or len({f for f in frags if f > 0}) < 2:
-        raise GDFTValidationError(
-            "Counterpoise requires Fragment=1 and Fragment=2 atom tags",
-            field="counterpoise",
-        )
-    unique_frags = sorted({f for f in frags if f > 0})
-    mf_ab = _build_mf(job, mol).run()
-    e_ab = float(mf_ab.e_tot)
-    coords_ang = np.asarray(mol.atom_coords(unit="Angstrom"), dtype=np.float64)
-    z = np.asarray(mol.atom_charges(), dtype=np.int32)
-    bsse_sum = 0.0
-    frag_lines: list[str] = []
-    for fid in unique_frags:
-        atoms_ghost: list[tuple[str, tuple[float, float, float]]] = []
-        atoms_mono: list[tuple[str, tuple[float, float, float]]] = []
-        for i in range(job.natm):
-            sym = ELEMENTS[int(z[i])]
-            pt = (float(coords_ang[i, 0]), float(coords_ang[i, 1]), float(coords_ang[i, 2]))
-            if frags[i] == fid:
-                atoms_ghost.append((sym, pt))
-                atoms_mono.append((sym, pt))
-            else:
-                atoms_ghost.append((f"ghost:{sym}", pt))
-        mol_gh = Mole(
-            atom=atoms_ghost,
-            basis=mol.basis,
-            ecp=mol.ecp,
-            charge=0,
-            spin=0,
-            unit="Angstrom",
-            cart=job.cart,
-        ).build()
-        mol_mo = Mole(
-            atom=atoms_mono,
-            basis=mol.basis,
-            ecp=mol.ecp,
-            charge=0,
-            spin=0,
-            unit="Angstrom",
-            cart=job.cart,
-        ).build()
-        e_gh = float(_build_mf(job, mol_gh).kernel())
-        e_mo = float(_build_mf(job, mol_mo).kernel())
-        bsse_sum += e_mo - e_gh
-        frag_lines.append(f" Fragment {fid}: E(monomer) = {e_mo:16.10f}  E(ghost) = {e_gh:16.10f}")
-    e_cp = e_ab + bsse_sum
-    frag_lines.append(f" Counterpoise: corrected energy = {e_cp:18.12f}")
-    frag_lines.append(f" Counterpoise: BSSE energy =      {bsse_sum:18.12f}")
-    return e_cp, bsse_sum, frag_lines
-
-
-def _eckart_modes(mol: Mole, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute Eckart-projected mass-weighted normal modes (nmode, 3*natm), frequencies (cm^-1), and masses (amu)."""
-    natm = mol.natm
-    nx = 3 * natm
-    masses = np.asarray(mol.atom_mass_list(), dtype=np.float64)
-    sqrt_m = np.repeat(np.sqrt(masses), 3)
-    xyz = np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
-    com = np.sum(masses[:, None] * xyz, axis=0) / float(np.sum(masses))
-    r = xyz - com[None, :]
-
-    basis_tr: list[np.ndarray] = []
-    for axis in range(3):
-        v = np.zeros(nx, dtype=np.float64)
-        v[axis::3] = np.sqrt(masses)
-        basis_tr.append(v)
-    for axis in range(3):
-        e = np.zeros(3, dtype=np.float64)
-        e[axis] = 1.0
-        rot = np.cross(r, e[None, :]) * np.sqrt(masses)[:, None]
-        v = rot.reshape(nx)
-        if float(np.linalg.norm(v)) > 1e-8:
-            basis_tr.append(v)
-
-    q_tr, _ = np.linalg.qr(np.column_stack(basis_tr))
-    keep_cols = [k for k in range(q_tr.shape[1]) if float(np.linalg.norm(q_tr[:, k])) > 1e-8]
-    q_tr = q_tr[:, keep_cols]
-    proj = np.eye(nx, dtype=np.float64) - q_tr @ q_tr.T
-
-    hmw = np.asarray(hess_2d, dtype=np.float64) / np.outer(sqrt_m, sqrt_m)
-    hmw = 0.5 * (hmw + hmw.T)
-    h_proj = proj @ hmw @ proj
-    h_proj = 0.5 * (h_proj + h_proj.T)
-    evals, evecs = np.linalg.eigh(h_proj)
-
-    # Filter out the translational/rotational zero-eigenvalue modes by overlap with q_tr
-    tr_overlap = np.sum((q_tr.T @ evecs) ** 2, axis=0)
-    vib_idx = [i for i in range(nx) if tr_overlap[i] < 0.5]
-    nmode = len(vib_idx)
-    modes = np.zeros((nmode, nx), dtype=np.float64)
-    wnum = np.zeros(nmode, dtype=np.float64)
-    scale_cm = _units.HARTREE_CM / math.sqrt(_units.AMU_ME)
-    for k, idx in enumerate(vib_idx):
-        modes[k] = evecs[:, idx]
-        ev = float(evals[idx])
-        wnum[k] = math.sqrt(ev) * scale_cm if ev >= 0.0 else -math.sqrt(-ev) * scale_cm
-    return modes, wnum, masses
-
-
-def _run_vpt2(mf: _scf._SCFBase, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, float] | None:
-    """Compute semi-diagonal VPT2 anharmonic frequencies and ZPE (cm^-1) via libgdft gdft_vpt2_finalize."""
-    from ._bridge import require_lib_gdft
-
-    modes, wnum, masses = _eckart_modes(mf.mol, hess_2d)
-    nmode = len(wnum)
-    if nmode <= 0:
-        return None
-    xyz0 = np.asarray(mf.mol.atom_coords(unit="Bohr"), dtype=np.float64)
-    g0 = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64).reshape(-1)
-    sqrt_m_amu = np.repeat(np.sqrt(masses), 3)
-    w_proj = modes / (sqrt_m_amu[None, :] * math.sqrt(_units.AMU_ME))
-    g0_q = w_proj @ g0
-
-    f3 = np.zeros((nmode, nmode), dtype=np.float64)
-    f4 = np.zeros((nmode, nmode), dtype=np.float64)
-    dq_dimless = 0.05
-    wmin_cm = 10.0
-
-    def _eval_grad(coords_bohr: np.ndarray) -> np.ndarray:
-        m_disp = mf.mol.set_geom_(coords_bohr, unit="Bohr", inplace=False)
-        mf_disp = mf._clone_cfg()
-        mf_disp.mol = m_disp
-        mf_disp.kernel()
-        return np.asarray(mf_disp.nuc_grad_method().kernel(), dtype=np.float64).reshape(-1)
-
-    for i in range(nmode):
-        wi_cm = float(wnum[i])
-        if wi_cm < wmin_cm:
-            continue
-        wi = wi_cm / _units.HARTREE_CM
-        dq = dq_dimless / math.sqrt(wi * _units.AMU_ME)
-        step = (dq * modes[i] / sqrt_m_amu).reshape(-1, 3)
-        gp = _eval_grad(xyz0 + step)
-        gm = _eval_grad(xyz0 - step)
-        gp_q = w_proj @ gp
-        gm_q = w_proj @ gm
-        d2q = dq * math.sqrt(_units.AMU_ME)
-        f3[:, i] = (gp_q + gm_q - 2.0 * g0_q) / (d2q * d2q)
-        f4[i, i] = (gp_q[i] - gm_q[i] - 2.0 * wi * wi * d2q) / (d2q * d2q * d2q / 3.0)
-
-    wnum_c = np.ascontiguousarray(wnum, dtype=np.float64)
-    f3_c = np.ascontiguousarray(f3, dtype=np.float64)
-    f4_c = np.ascontiguousarray(f4, dtype=np.float64)
-    anharm = np.zeros(nmode, dtype=np.float64)
-    azpe = ctypes.c_double(0.0)
-    rc = require_lib_gdft().gdft_vpt2_finalize(
-        None,
-        int(nmode),
-        wnum_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        f3_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        f4_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        anharm.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-        ctypes.byref(azpe),
-    )
-    if rc != 0:
-        return None
-    return wnum, anharm, float(azpe.value)
-
-
-def _run_pm7(job: G16Job, mol: Mole) -> tuple[float, bool, int, np.ndarray | None, np.ndarray | None]:
-    """Run compiled C11 PM7 via libgdft gdft_nddo_run without libgdft_g16 orchestration."""
-    from . import _ffi as ffi
-    from ._bridge import require_lib_gdft
-    from ._intor import get_blas_ptr
-
-    natm = mol.natm
-    z_arr = np.ascontiguousarray(mol.atom_charges(), dtype=np.int32)
-    xyz_arr = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
-    c_job = ffi.gdft_job()
-    c_job.natm = int(natm)
-    c_job.charge = int(job.charge)
-    c_job.smult = int(job.mult)
-    c_job.unres = 1 if (job.unres or job.mult > 1) else 0
-    c_job.nthreads = max(1, job.nproc) if job.nproc > 0 else 1
-    c_job.nddo = 1
-    c_job.bl = get_blas_ptr(mol)
-    c_job.z = z_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-    c_job.xyz = xyz_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-
-    res = ffi.gdft_res()
-    grad_buf: np.ndarray | None = None
-    work = ffi.GDFT_SP
-    if job.force:
-        grad_buf = np.zeros((natm, 3), dtype=np.float64)
-        res.grad = grad_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-        work = ffi.GDFT_FORCE
-    rc = require_lib_gdft().gdft_nddo_run(ctypes.byref(c_job), work, None, ctypes.byref(res))
-    if rc != 0:
-        raise GDFTError("PM7 C11 NDDO execution failed", code=ffi.GDFT_ERR_RUNTIME)
-    return float(res.energy), not bool(res.scf_unconv), int(res.iters or 1), grad_buf, None
-
-
-def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | None, bool, np.ndarray, Mole]:
-    """Execute a single G16Job via the PySCF-style gdft Python library and return Gaussian log text."""
-    t0 = time.perf_counter()
-    mol = prev_mol.copy() if (job.geom_check and prev_mol is not None) else job.to_mol()
-    if job.geom_check and prev_mol is not None:
-        job.xyz_bohr = np.asarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
-        job.z = np.asarray(mol.atom_charges(), dtype=np.int32)
-        job.natm = mol.natm
-
-    _, base_m = _strip_spin_prefix(job.method)
-    method_label = job.method.upper() or "HF"
-    lines: list[str] = [
-        " Entering Gaussian System (gdft thin Python wrapper)",
-        " ******************************************",
-        f" {job.route or job._build_route()}",
-        " ----------------------------------------------------------------------",
-        f" {job.title}",
-        " ----------------------------------------------------------------------",
-        " Symbolic Z-matrix:",
-        f" Charge = {job.charge:2d} Multiplicity = {job.mult:d}",
-        *_fmt_orientation(mol),
-    ]
-
-    e_tot: float | None = None
-    converged = False
-    freqs_cm = np.zeros(0, dtype=np.float64)
-
-    if base_m in _SEMI_SUPPORTED:
-        from . import semiempirical as _semi
-
-        xtb = _semi.GFN2XTB(mol, nthreads=max(0, job.nproc))
-        e_val = float(xtb.kernel())
-        converged = bool(xtb.converged)
-        e_tot = e_val
-        lines.append(f" SCF Done:  E(GFN2-xTB) =  {e_val:18.12f}     A.U. after    1 cycles")
-        dip = xtb.dip_moment(unit="Debye")
-        tot_d = float(np.linalg.norm(dip))
-        lines.append(" Dipole moment (field-independent basis, Debye):")
-        lines.append(f"    X= {dip[0]:10.4f}    Y= {dip[1]:10.4f}    Z= {dip[2]:10.4f}  Tot= {tot_d:10.4f}")
-        if job.force:
-            g = xtb.nuc_grad_method().kernel()
-            lines.extend(_fmt_forces(mol, g))
-        elapsed = time.perf_counter() - t0
-        lines.append(f" Job cpu time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
-        lines.append(f" Elapsed time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
-        if converged:
-            lines.append(" Normal termination of Gaussian 16.")
-        return "\n".join(lines) + "\n", e_tot, converged, freqs_cm, mol
-
-    if base_m in _SEMI_PM7:
-        e_val, converged, n_cyc, grad_arr, _ = _run_pm7(job, mol)
-        e_tot = e_val
-        lines.append(f" SCF Done:  E(PM7) =  {e_val:18.12f}     A.U. after {n_cyc:4d} cycles")
-        if grad_arr is not None:
-            lines.extend(_fmt_forces(mol, grad_arr))
-        elapsed = time.perf_counter() - t0
-        lines.append(f" Job cpu time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
-        lines.append(f" Elapsed time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
-        if converged:
-            lines.append(" Normal termination of Gaussian 16.")
-        return "\n".join(lines) + "\n", e_tot, converged, freqs_cm, mol
-
-    if job.counterpoise >= 2:
-        e_cp, _, cp_lines = _run_counterpoise(job, mol)
-        e_tot = e_cp
-        converged = True
-        lines.append(f" SCF Done:  E({method_label}) =  {e_cp:18.12f}     A.U. after    1 cycles")
-        lines.extend(cp_lines)
-        elapsed = time.perf_counter() - t0
-        lines.append(f" Job cpu time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
-        lines.append(" Normal termination of Gaussian 16.")
-        return "\n".join(lines) + "\n", e_tot, converged, freqs_cm, mol
-
-    mf = _build_mf(job, mol)
-
-    if job.opt or job.opt_ts:
-        fmax = 1.5e-5 if job.opt_verytight else (1.5e-4 if job.tight else 0.0)
-        opt_obj = _geomopt.Optimizer(
-            mf,
-            ts=job.opt_ts,
-            max_steps=job.opt_maxit if job.opt_maxit > 0 else 100,
-            fmax=fmax,
-            calcfc=1 if job.opt_calcfc else 0,
-            root=job.td_root,
-            root_tda=job.tda,
-        )
-        mol = opt_obj.kernel()
-        converged = bool(opt_obj.converged)
-        e_tot = float(opt_obj.e_tot)
-        lines.append(f" SCF Done:  E({method_label}) =  {e_tot:18.12f}     A.U. after {opt_obj.nsteps:4d} cycles")
-        if opt_obj.grad is not None:
-            lines.extend(_fmt_forces(mol, opt_obj.grad))
-        if converged:
-            lines.append(" Optimization completed.")
-        lines.extend(_fmt_orientation(mol))
-        mf = _build_mf(job, mol)
-
-    e_scf = float(mf.kernel())
-    converged = bool(mf.converged) if not (job.opt or job.opt_ts) else (converged and bool(mf.converged))
-    e_tot = e_scf
-    n_cyc = int(getattr(mf, "iters", 1) or 1)
-    lines.append(f" SCF Done:  E({method_label}) =  {e_scf:18.12f}     A.U. after {n_cyc:4d} cycles")
-
-    if job.stable:
-        stab_flag, stab_eig = mf.stability(opt=job.stable_opt)
-        lines.append(f" Wavefunction stability: status={stab_flag} lowest_eig={stab_eig:12.6f}")
-        if job.stable_opt:
-            e_tot = float(mf.e_tot)
-
-    mp_obj: _mp.MP2 | None = None
-    if base_m == "mp2":
-        mp_obj = _mp.MP2(mf).run()
-        e_tot = float(mp_obj.e_tot)
-        lines.append(f" E2 = {float(mp_obj.e_corr):18.10E} EUMP2 = {e_tot:18.12f}")
-    elif base_m == "ccsd":
-        cc_obj = _cc.CCSD(mf).run()
-        e_tot = float(cc_obj.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
-    elif base_m in ("ccsd(t)", "ccsdt"):
-        cc_obj = _cc.CCSD(mf).run()
-        e_t = float(cc_obj.ccsd_t())
-        e_tot = float(cc_obj.e_tot) + e_t
-        lines.append(f" E(CORR) = {float(cc_obj.e_tot):18.12f}")
-        lines.append(f" CCSD(T)= {e_tot:18.12f}")
-    elif base_m == "mp3":
-        post = _cc.MP3(mf).run()
-        e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
-    elif base_m == "mp4":
-        post = _cc.MP4(mf).run()
-        e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
-    elif base_m in ("mp4(sdq)", "mp4sdq"):
-        post = _cc.MP4SDQ(mf).run()
-        e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
-    elif base_m == "cisd":
-        post = _cc.CISD(mf).run()
-        e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
-    elif base_m == "qcisd":
-        post = _cc.QCISD(mf).run()
-        e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
-    elif base_m in ("qcisd(t)", "qcisdt"):
-        post = _cc.QCISDT(mf).run()
-        e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
-
-    dip = mf.dip_moment(unit="Debye", verbose=0)
-    tot_d = float(np.linalg.norm(dip))
-    lines.append(" Dipole moment (field-independent basis, Debye):")
-    lines.append(f"    X= {dip[0]:10.4f}    Y= {dip[1]:10.4f}    Z= {dip[2]:10.4f}  Tot= {tot_d:10.4f}")
-
-    pop_low = job.pop.lower()
-    if pop_low:
-        pop_tokens = [p.strip() for p in pop_low.split(",") if p.strip()]
-        if "boys" in pop_tokens or "lmo" in pop_tokens:
-            mo_c = np.asarray(mf.mo_coeff, dtype=np.float64)
-            mo_o = np.asarray(mf.mo_occ, dtype=np.float64)
-            if mo_c.ndim == 3:
-                c_occ = mo_c[0][:, mo_o[0] > 0.5]
-            else:
-                c_occ = mo_c[:, mo_o > 0.5]
-            if c_occ.shape[1] > 0:
-                _lo.Boys(mol, c_occ).kernel()
-                lines.append(f" Foster-Boys localization completed for {c_occ.shape[1]} occupied orbitals.")
-        if "dielectric" in pop_tokens:
-            pol_t = mf.Polarizability().kernel()
-            alpha_iso = float(np.trace(pol_t) / 3.0)
-            vol_bohr3 = max(50.0, float(mol.natm) * 45.0)
-            eps_rpa = 1.0 + (4.0 * math.pi * alpha_iso / vol_bohr3)
-            lines.append(f" Molecular volume = {vol_bohr3:12.4f} bohr^3")
-            lines.append(f" Static RPA dielectric constant = {eps_rpa:12.6f}")
-        prop_flags = 0
-        from . import _ffi as ffi
-
-        if "hirshfeld" in pop_tokens:
-            prop_flags |= ffi.GDFT_PROP_HIRSH
-        if "cm5" in pop_tokens:
-            prop_flags |= ffi.GDFT_PROP_CM5
-        if "nbo" in pop_tokens or "npa" in pop_tokens:
-            prop_flags |= ffi.GDFT_PROP_NBO
-        if "chelpg" in pop_tokens:
-            prop_flags |= ffi.GDFT_PROP_CHELPG
-        if "mk" in pop_tokens or "merzkollman" in pop_tokens:
-            prop_flags |= ffi.GDFT_PROP_MK
-        if prop_flags:
-            Properties(mf, flags=prop_flags).kernel()
-            lines.append(f" Population analysis ({job.pop}) completed.")
-
-    td_obj: _tdscf._TDBase | None = None
-    if job.nstates > 0:
-        lines.append(" Excitation energies and oscillator strengths:")
-        td_cls = _tdscf.TDA if job.tda else (_tdscf.TDHF if base_m in _HF_METHODS else _tdscf.TDDFT)
-        if job.td_5050:
-            td_s = td_cls(mf, nstates=job.nstates, singlet=True, triplet=False).run()
-            td_t = td_cls(mf, nstates=job.nstates, singlet=False, triplet=True).run()
-            lines.extend(_fmt_td(td_s.e, td_s.osc, label="Singlet-A", offset=0))
-            lines.extend(_fmt_td(td_t.e, td_t.osc, label="Triplet-A", offset=len(td_s.e)))
-            td_obj = td_s
-        else:
-            td_obj = td_cls(
-                mf,
-                nstates=job.nstates,
-                singlet=not job.td_triplets,
-                triplet=job.td_triplets,
-            ).run()
-            lbl = "Triplet-A" if job.td_triplets else "Singlet-A"
-            lines.extend(_fmt_td(td_obj.e, td_obj.osc, label=lbl, offset=0))
-
-    if job.force:
-        if mp_obj is not None:
-            grad_arr = mp_obj.nuc_grad_method().kernel()
-        elif td_obj is not None and job.td_root > 0:
-            grad_arr = td_obj.nuc_grad_method(state=job.td_root).kernel()
-        else:
-            grad_arr = mf.nuc_grad_method().kernel()
-        lines.extend(_fmt_forces(mol, grad_arr))
-
-    if job.freq or job.raman or job.freq_anharm:
-        if mp_obj is not None:
-            hess = mp_obj.Hessian(temp_k=job.temperature, press_atm=job.pressure).run()
-        elif td_obj is not None and job.td_root > 0:
-            hess = td_obj.Hessian(state=job.td_root, temp_k=job.temperature, press_atm=job.pressure).run()
-        else:
-            hess = mf.Hessian(temp_k=job.temperature, press_atm=job.pressure).run()
-        raw_f = (
-            np.asarray(hess.freq_cm, dtype=np.float64) if hess.freq_cm is not None else np.zeros(0, dtype=np.float64)
-        )
-        freqs_cm = raw_f * float(job.freq_scale)
-        lines.extend(_fmt_freqs(freqs_cm, hess.ir_int, float(hess.zpe)))
-        if job.freq_anharm and hess.hess_2d is not None:
-            vpt2 = _run_vpt2(mf, hess.hess_2d)
-            if vpt2 is not None:
-                harm_w, anharm_w, azpe_cm = vpt2
-                lines.append("")
-                lines.append(" Anharmonic Frequencies (cm**-1):")
-                for k in range(len(anharm_w)):
-                    lines.append(
-                        f"   Mode {k + 1:4d}:   Harm = {float(harm_w[k]):10.4f}   Anharm = {float(anharm_w[k]):10.4f}"
-                    )
-                lines.append(f" Anharmonic Zero-Point Energy = {azpe_cm:12.4f} cm**-1")
-
-    if job.nmr:
-        nmr_iso = mf.NMR().kernel()
-        lines.append(" SCF GIAO Magnetic shielding tensor (ppm):")
-        for i, val in enumerate(nmr_iso):
-            sym = ELEMENTS[int(mol.atom_charges()[i])]
-            lines.append(f" {i + 1:4d}  {sym:2s}    Isotropic = {float(val):10.4f}")
-
-    if job.polar:
-        pol = mf.Polarizability().kernel()
-        iso_p = float(np.trace(pol) / 3.0)
-        lines.append(f" Isotropic polarizability for W=    0.000000: {iso_p:12.6f} Bohr**3.")
-
-    elapsed = time.perf_counter() - t0
-    lines.append(f" Job cpu time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
-    lines.append(f" Elapsed time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
-    if converged:
-        lines.append(" Normal termination of Gaussian 16.")
-    return "\n".join(lines) + "\n", e_tot, converged, freqs_cm, mol
-
-
-def _execute_jobs(jobs: list[G16Job]) -> G16Result:
-    """Execute one or more linked G16Job steps and assemble a G16Result."""
-    log_parts: list[str] = []
-    last_e: float | None = None
-    all_conv = True
-    last_freqs = np.zeros(0, dtype=np.float64)
-    prev_mol: Mole | None = None
-    for idx, job in enumerate(jobs):
-        if idx > 0:
-            log_parts.append(" --Link1--\n")
-        step_log, e_tot, conv, freqs, prev_mol = _run_step(job, prev_mol=prev_mol)
-        log_parts.append(step_log)
-        last_e = e_tot
-        all_conv = all_conv and conv
-        if freqs.size > 0:
-            last_freqs = freqs
-    full_log = "".join(log_parts)
-    parsed = _pgauss.parse_log(full_log)
-    return G16Result(
-        job=jobs[-1],
-        log=full_log,
-        e_tot=last_e,
-        converged=all_conv,
-        frequencies=last_freqs,
-        _parsed=parsed,
-    )
-
-
-def eval_mem(gjf_text: str) -> str:
-    """Validate and execute a Gaussian .gjf string strictly in memory, returning the log text."""
-    jobs = parse_gjf(gjf_text)
-    return _execute_jobs(jobs).log
-
-
-def run(gjf_or_job: str | G16Job) -> G16Result:
-    """Validate and execute a G16Job or raw Gaussian .gjf string in memory."""
-    if isinstance(gjf_or_job, G16Job):
-        return gjf_or_job.run()
-    jobs = parse_gjf(gjf_or_job)
-    return _execute_jobs(jobs)
-
-
-def to_mol(gjf_or_job: str | G16Job) -> Mole:
-    """Convert a G16Job or Gaussian .gjf string into a composable gdft.gto.Mole."""
-    j = gjf_or_job if isinstance(gjf_or_job, G16Job) else parse(gjf_or_job)
-    return j.to_mol()
-
-
-def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point for the thin Python ``g16`` wrapper (``g16 [input.gjf] [output.log]``)."""
-    ap = argparse.ArgumentParser(
-        prog="g16",
-        description="Thin Gaussian 16 .gjf front end backed by the gdft quantum chemistry library.",
-    )
-    ap.add_argument("input", nargs="?", default="-", help="Input .gjf file path, or '-' for stdin.")
-    ap.add_argument("output", nargs="?", default="-", help="Output .log file path, or '-' for stdout.")
-    args = ap.parse_args(argv)
-    if args.input == "-":
-        gjf_text = sys.stdin.read()
-    else:
-        with open(args.input, encoding="utf-8") as fh:
-            gjf_text = fh.read()
-    try:
-        res = run(gjf_text)
-    except (GDFTError, GDFTValidationError) as exc:
-        sys.stderr.write(f"g16 error: {exc}\n")
-        return 1
-    if args.output == "-":
-        sys.stdout.write(res.log)
-    else:
-        with open(args.output, "w", encoding="utf-8") as fh:
-            fh.write(res.log)
-    return 0 if res.converged else 1
-
-
-__all__ = ["G16Job", "G16Result", "eval_mem", "main", "parse", "parse_gjf", "run", "to_mol"]
