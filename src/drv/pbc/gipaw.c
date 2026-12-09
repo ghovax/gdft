@@ -724,7 +724,7 @@ static int gipaw_pbc_mats(const gdft_job *job, int nr, const double *rvecs,
     j_sup.z = z_sup;
     j_sup.xyz = xyz_sup;
     j_sup.charge = nr * job->charge;
-    j_sup.mult = 1;
+    j_sup.smult = 1;
     j_sup.n_tv = 0;
     j_sup.nthreads = nth;
 
@@ -742,7 +742,7 @@ static int gipaw_pbc_mats(const gdft_job *job, int nr, const double *rvecs,
 
     gdft_grid grid;
     memset(&grid, 0, sizeof(grid));
-    const int is_dft = (j_sup.func && j_sup.func->level >= 0);
+    const int is_dft = (j_sup.func && j_sup.func->is_dft);
     if (is_dft)
         gdft_grid_init_job(&grid, &msup, &j_sup, j_sup.func->level > 0, nth);
 
@@ -831,6 +831,7 @@ int gdft_gipaw_nmr_pbc(const gdft_job *job, const gdft_gipaw_cfg *cfg,
     const int nk[3], gdft_gipaw_nmr_atom *out, double chi0_out[9]) {
     GDFT_SPAN_STAGE(_sp, "gipaw", "nmr_pbc");
     if (!job || job->n_tv < 1 || job->n_tv > 3 || !job->bl || !job->ci || !job->ci->ovlp
+        || job->unres || job->rohf || job->smult > 1
         || !nk || nk[0] < 1 || nk[1] < 1 || nk[2] < 1 || !out)
         return -1;
     gdft_gipaw_cfg lc;
