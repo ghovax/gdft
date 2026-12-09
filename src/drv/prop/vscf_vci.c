@@ -115,7 +115,7 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
     const int max_exc = cfg->max_exc >= 1 ? (cfg->max_exc > M ? M : cfg->max_exc) : (M < 2 ? M : 2);
     const int max_sum = cfg->max_sum >= 1 ? cfg->max_sum : 4;
     const int mr = cfg->mr_order >= 1 ? cfg->mr_order : 2;
-    const int max_iter = cfg->max_iter > 0 ? cfg->max_iter : 60;
+    const int max_iter = cfg->max_iter > 0 ? cfg->max_iter : 64;
     const double tol = cfg->tol > 0.0 ? cfg->tol : 1e-10;
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
 

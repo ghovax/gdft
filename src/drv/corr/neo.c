@@ -692,7 +692,7 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
     memset(out, 0, sizeof(*out));
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : (job->nthreads > 0 ? job->nthreads : 1);
     const double mp = cfg->p_mass > 0.0 ? cfg->p_mass : _NEO_MP;
-    const int max_iter = cfg->max_iter > 0 ? cfg->max_iter : 80;
+    const int max_iter = cfg->max_iter > 0 ? cfg->max_iter : 64;
     const double tol = cfg->tol > 0.0 ? cfg->tol : 1e-10;
 
     GDFT_SPAN_FN("corr");

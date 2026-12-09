@@ -15,7 +15,7 @@
 /* trial vectors of one response build, and Krylov iterations before the solve gives up */
 enum { CPHF_BATCH = 64,
     CPHF_TK = 32,
-    CPHF_MAXIT = 80,
+    CPHF_MAXIT = 64,
     _CPHF_RES_SLOP = 10 };
 /* preconditioned residual at convergence in float64 for sub-0.05 cm-1 harmonic frequencies */
 static const double CPHF_ERR = 1e-9;
@@ -24,7 +24,7 @@ static const double CPHF_CORR_ERR = 1e-11;
 /* directions below this share of the target or of the largest singular value are dropped */
 static const double DIR_FLR = 0.25, RANK_FLR = 1e-13;
 /* bytes of the Krylov basis and its products */
-static const double KRYLOV_BYTES = 1e9;
+static const uint64_t KRYLOV_BYTES = 1024ULL << 20;
 
 typedef struct {
     const gdft_wfn *w;
@@ -581,7 +581,8 @@ static int solve_krylov(cphf_t *c, int64_t cnt, const double *rhs, double *sol, 
     const int64_t dim = c->dim;
     if (!dim || !cnt)
         return 0;
-    int64_t cap = (int64_t)(KRYLOV_BYTES / (8.0 * (double)(dim + 1)));
+    const double krylov_bytes = (double)(c->job && c->job->mem_budget_bytes > 0 ? c->job->mem_budget_bytes : KRYLOV_BYTES);
+    int64_t cap = (int64_t)(krylov_bytes / (8.0 * (double)(dim + 1)));
     if (cap < 2 * cnt)
         cap = 2 * cnt;
     if (cap > cnt * c->maxit)
@@ -593,8 +594,8 @@ static int solve_krylov(cphf_t *c, int64_t cnt, const double *rhs, double *sol, 
     gdft_krylov_recycle *rec_ptr = NULL;
     if (use_rec) {
         int64_t want_cap = cap / 2;
-        if (want_cap > 0 && (double)want_cap * (double)dim * 16.0 > KRYLOV_BYTES * 0.25)
-            want_cap = (int64_t)(KRYLOV_BYTES * 0.25 / (16.0 * (double)dim));
+        if (want_cap > 0 && (double)want_cap * (double)dim * 16.0 > krylov_bytes * 0.25)
+            want_cap = (int64_t)(krylov_bytes * 0.25 / (16.0 * (double)dim));
         if (want_cap > c->rec_cap) {
             double *rb = realloc(c->rec_basis, (size_t)(want_cap * dim) * sizeof(double));
             double *rp = realloc(c->rec_prod, (size_t)(want_cap * dim) * sizeof(double));

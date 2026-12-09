@@ -103,7 +103,7 @@ static void path_neb_forces(const gdft_job *job, int n_img, const double *xyz, c
             if (gdft_ic_bmat_tric_csr(ic, &tr, nq, natm, xi, qtmp, &B_csr) == 0) {
                 /* Project fi into row-space of B: fi_proj = B^T (B^+)^T fi = B^+ (B fi). */
                 gdft_csr_matvec(&B_csr, fi, fq);
-                gdft_tric_solve_step(&B_csr, xi, fq, 1.0e-10, 400, fproj);
+                gdft_tric_solve_step(&B_csr, xi, fq, 1.0e-10, 512, fproj);
                 gdft_csr_free(&B_csr);
                 memcpy(fi, fproj, (size_t)dof * sizeof(double));
             }
@@ -541,7 +541,7 @@ int gdft_path_geodesic(int natm, const int *zval, const double *xyz_a, const dou
         }
 
     const double alpha = 1.7, beta = 0.01;
-    double step_sz = 0.15;
+    double step_sz = 0.1;
     for (int it = 0; it < mit; it++) {
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_img > 4)
         for (int k = 0; k < n_img; k++)

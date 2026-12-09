@@ -259,15 +259,15 @@ typedef struct {
                  * excited-state nfrozen default (mp2.c:34 plus cc.c:82 ground solve and cc.c:508 EOM gaps read
                  * max(nfrozen, nzcore), so 0 feeds the legacy value bit-identically; staged until the Gen
                  * route reader lands, Gen still rejects loud at the route) */
-    int cas_maxcyc; /* CASSCF MaxCyc macro cap; 0 keeps CAS_MAXIT=80 (cas.c:15, read at cas.c:347) */
+    int cas_maxcyc; /**< CASSCF MaxCyc macro-iteration override alias for cas_maxit; 0 defers to cas_maxit (default 64). */
     double cas_conv; /* CASSCF orbital-gradient tolerance (raw); 0 keeps _CAS_GTOL=1e-4 (cas.c:16, read at
                      * cas.c:486 and checked at cas.c:507) */
     int cas_nroot; /* CASSCF state-average/target root count; 0/1 keeps the lowest-root-specific path
                     * bit-identically (cas.c:383 resolves nroot; the nroot == 1 legs at cas.c:482 and cas.c:514
                     * run the legacy solve verbatim). k > 1 averages the lowest-k RDMs with equal weights
                     * (cas.c:320) and reports root k; NRoot stays rejected loud at the route until A wires it */
-    int cphf_maxit; /* CPHF MaxCyc/MaxInv cap; 0 keeps CPHF_MAXIT=60 (cphf.c:14, read at cphf.c:47) */
-    double cphf_conv; /* CPHF Convergence residual; 0.0 keeps CPHF_ERR=1e-4 (cphf.c:17, read at cphf.c:48) */
+    int cphf_maxit; /**< CPHF Krylov iteration cap; 0 defers to default 64. */
+    double cphf_conv; /**< CPHF residual override alias for cphf_tol; 0.0 defers to cphf_tol (default 1e-9, or 1e-11 for correlated derivatives). */
     double dfit_tol; /* DensityFit Convergence screening; 0.0 keeps _DFIT_TOL=1e-8 (dfit.c:7, read at dfit.c:21) */
     double dfit_metric_tol; /* DensityFit InvToler cutoff; 0.0 keeps _DFIT_METRIC_TOL=1e-8 (dfit.c:7, read at dfit.c:22) */
     double int_acc2e; /* Integral Acc2E 2e screening cutoff; 0.0 keeps _COSX_PAIR_TOL=1e-7 (cosx.c:444, read at
@@ -288,7 +288,7 @@ typedef struct {
     int solv_radii_model; /* SCRF Radii model (GDFT_SOLV_RADII_*); 0 keeps the engine default, SMD Coulomb radius
                            * under SMD else UFF (solv.c:59-64, stored at solv.c:260) */
     double solv_radii_scale; /* SCRF Alpha/OFac scale; 0 keeps RADII_SCALE=1.1 (solv.c:12, stored at solv.c:260) */
-    int solv_maxextit; /* SCRF MaxExtIt/MxIter cap; 0 keeps _solv_dflt_maxit=50 (solv.c:72), read in the SCF
+    int solv_maxextit; /**< SCRF MaxExtIt/MxIter cap; 0 defers to _solv_dflt_maxit=64, read in the SCF
                         * external-iteration trace (scf.c:878-879); staged values steer the stop through extit_done */
     double solv_qconv, solv_pdens; /* SCRF QConv/PDens; 0 keeps 1e-8 each (solv.c:73), read beside maxextit
                                     * at scf.c:878-879; staged values steer the residual thresholds */
@@ -321,7 +321,7 @@ typedef struct {
     int scf_diis_max; /* SCF DIIS subspace cap (IOp 5/32); 0 keeps SCF_DIIS_MAX */
     int scf_diis_mode; /* SCF DIIS mode (IOp 5/22): 0 default, 1 NoDIIS/damp, 2 force DIIS */
     double td_print_cut; /* TD-DFT orbital-pair print cutoff (IOp 9/40 = 10^-N); 0 keeps GDFT_EXC_CUT */
-    double td_conv; /* TD-DFT Davidson residual tolerance (IOp 9/42 = 10^-N); 0 keeps TD_RESID */
+    double td_conv; /**< TD-DFT Davidson residual override alias for td_tol (IOp 9/42 = 10^-N); default 1e-7 synced in gdft_job_init. */
     int td_maxit; /* TD-DFT Davidson iteration cap (IOp 9/6); 0 keeps TD_MAXIT */
     int opt_hess_upd; /* Opt Hessian update (IOp 1/9): 0 default, 1 BFGS, 2 Bofill */
     int opt_cart; /* Opt coordinate system (IOp 1/11): 0 default internals, 1 Cartesians */
@@ -361,15 +361,19 @@ typedef struct {
     double becke_cut; /* Becke partitioning weight cutoff (default 1e-14) */
     int cc_diis_max; /* coupled-cluster DIIS subspace depth (default 8) */
     double cc_schwarz_tol; /* coupled-cluster Schwarz screening tolerance (default 1e-12) */
-    double cphf_tol; /* CPHF residual convergence tolerance (default 1e-9) */
-    double td_tol; /* TD-DFT/TDA Davidson residual tolerance (default 1e-7) */
-    double nmr_tol; /* GIAO-NMR CPHF residual tolerance (default 1e-9) */
-    int cas_maxit; /* CASSCF macro-iteration cap (default 64) */
-    int scan_maxit; /* relaxed scan BFGS step cap per point (default 32) */
-    double scan_gtol; /* relaxed scan projected gradient tolerance (default 5e-4) */
+    double cphf_tol; /**< CPHF residual convergence tolerance (default 1e-9). */
+    double td_tol; /**< TD-DFT/TDA Davidson residual tolerance (default 1e-7). */
+    double nmr_tol; /**< GIAO-NMR CPHF residual tolerance (default 1e-9). */
+    int cas_maxit; /**< CASSCF macro-iteration cap (default 64). */
+    int scan_maxit; /**< Relaxed scan BFGS step cap per point (default 32). */
+    double scan_gtol; /**< Relaxed scan projected gradient tolerance in Hartree/bohr (default 1e-4). */
+    uint64_t mem_budget_bytes; /**< Global solver memory budget in bytes (default 1 GiB, 1024ULL << 20). */
+    uint64_t xc_cache_bytes; /**< XC grid AO-value cache budget in bytes (default 512 MiB, 512ULL << 20). */
+    uint64_t mp2_batch_bytes; /**< MP2/correlated integral batching budget in bytes (default 256 MiB, 256ULL << 20). */
 } gdft_job;
 
-/* Initialize a gdft_job with all centralized solver defaults (powers of 2 / powers of 10). */
+/** @brief Initialize a gdft_job with centralized power-of-2 and power-of-10 solver defaults.
+ *  @param job Job configuration struct to initialize. */
 void gdft_job_init(gdft_job *job);
 
 typedef enum { GDFT_SP = 0,

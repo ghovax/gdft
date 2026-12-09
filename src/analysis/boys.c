@@ -17,7 +17,7 @@ int gdft_boys_localize(const gdft_blas *blas, int64_t nao, int64_t norb, const d
     GDFT_SPAN_N("norb", norb);
     if (!blas || !cmo_in || !dip_ao || !lmo_out || nao <= 0 || norb <= 0)
         return -1;
-    const int lim = maxiter > 0 ? maxiter : 400;
+    const int lim = maxiter > 0 ? maxiter : 512;
     const double eps = tol > 0.0 ? tol : 1.0e-7;
     const double skip_s = eps * 1.0e-3 < 1.0e-12 ? eps * 1.0e-3 : 1.0e-12;
     const gdft_mark mark = gdft_arena_mark();
@@ -253,7 +253,7 @@ int gdft_boys_localize_sparse(const gdft_blas *blas, int64_t nao, int64_t norb, 
     GDFT_SPAN_FN("analysis");
     if (!blas || !cmo_in || !dip_ao || !lmo_out || nao <= 0 || norb <= 0)
         return -1;
-    const int lim = maxiter > 0 ? maxiter : 400;
+    const int lim = maxiter > 0 ? maxiter : 512;
     const double eps = tol > 0.0 ? tol : 1.0e-7;
     const double ptol = pair_tol > 0.0 ? pair_tol : 1.0e-10;
     const double skip_s = eps * 1.0e-3 < 1.0e-12 ? eps * 1.0e-3 : 1.0e-12;
@@ -419,7 +419,7 @@ int gdft_ibo_localize(const gdft_blas *blas, int64_t nao, int64_t norb, int natm
     GDFT_SPAN_FN("analysis");
     if (!blas || !ao_atm || !cmo_in || !ovlp || !lmo_out || nao <= 0 || norb <= 0 || natm <= 0)
         return -1;
-    const int lim = maxiter > 0 ? maxiter : 400;
+    const int lim = maxiter > 0 ? maxiter : 512;
     const double eps = tol > 0.0 ? tol : 1.0e-7;
     const gdft_mark mark = gdft_arena_mark();
     const size_t mm = (size_t)(norb * norb);

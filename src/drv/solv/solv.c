@@ -52,7 +52,7 @@ static const double SWITCH_CUT = 1e-8, WEIGHT_CUT = 1e-16;
  * (SWIG s >> 1, ISWIG fac = 1) and owning no points, so excluded entries are never read uninitialized */
 static const double SKIP_RAD = 1e-30;
 /* surface integrals are kept in memory below this size and recomputed in blocks of it above */
-static const int64_t INT_BYTES = (int64_t)512 << 20;
+static const int64_t INT_BYTES = (int64_t)(512u << 20);
 /* exact Cauchy-Schwarz thresholds for <mu nu | g_p> and its nuclear derivatives */
 static const double _SOLV_PAIR_TOL = 1e-13;
 static const double _SOLV_DERIV_TOL = 1e-15;
@@ -147,7 +147,7 @@ double gdft_solv_floor_radius(double r, double floor_ang) {
 /* SCRF external-iteration stop (route MaxExtIt/MxIter caps, QConv/PDens thresholds): done once the cycle cap
  * is reached or both the charge residual dq and the polarization-density residual dp clear their thresholds.
  * The defaults below are gdft-chosen fallbacks until the route wires explicit values. */
-static const int _solv_dflt_maxit = 50;
+static const int _solv_dflt_maxit = 64;
 static const double _solv_dflt_qconv = 1e-8, _solv_dflt_pdens = 1e-8;
 
 int gdft_solv_extit_done(int cycle, int maxit, double dq, double qconv, double dp, double pdens) {

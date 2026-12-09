@@ -6,13 +6,6 @@
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_api.h"
 
-/* Small molecules lose more to team wake-up and barriers than they gain: orbital counts below which the team is
- * capped, and the caps. */
-enum { NAO_TINY = 24,
-    NAO_SMALL = 48,
-    TEAM_SMALL = 4,
-    TEAM_SMALL_WORK = 16 };
-
 void gdft_job_init(gdft_job *job) {
     if (!job)
         return;
@@ -43,7 +36,10 @@ void gdft_job_init(gdft_job *job) {
     job->nmr_tol = 1e-9;
     job->cas_maxit = 64;
     job->scan_maxit = 32;
-    job->scan_gtol = 5e-4;
+    job->scan_gtol = 1e-4;
+    job->mem_budget_bytes = 1024ULL << 20;
+    job->xc_cache_bytes = 512ULL << 20;
+    job->mp2_batch_bytes = 256ULL << 20;
     job->opt_conv = 1.0;
     job->pbc_nk = 1;
 }
@@ -70,23 +66,15 @@ static void job_fill_defaults(gdft_job *j) {
     if (j->cas_maxit <= 0) j->cas_maxit = d.cas_maxit;
     if (j->scan_maxit <= 0) j->scan_maxit = d.scan_maxit;
     if (j->scan_gtol <= 0.0) j->scan_gtol = d.scan_gtol;
+    if (j->mem_budget_bytes == 0) j->mem_budget_bytes = d.mem_budget_bytes;
+    if (j->xc_cache_bytes == 0) j->xc_cache_bytes = d.xc_cache_bytes;
+    if (j->mp2_batch_bytes == 0) j->mp2_batch_bytes = d.mp2_batch_bytes;
 }
 
 const char *gdft_stage_name(int stage) {
     static const char *const NAMES[GDFT_ST_COUNT] = { "grid", "setup", "jk", "xc", "linalg",
         "grad1e", "grad2e", "gradxc", "td" };
     return stage >= 0 && stage < GDFT_ST_COUNT ? NAMES[stage] : "";
-}
-
-static int team_cap(int nthreads, int64_t nao, const gdft_job *job, gdft_work work) {
-    if (nao >= NAO_SMALL)
-        return nthreads;
-    if (work == GDFT_SP && job->post_hf == 0 && !(job->func && job->func->is_dft && job->func->level > 0)) {
-        if (nao <= NAO_TINY && !(job->func && job->func->is_dft))
-            return 1;
-        return nthreads < TEAM_SMALL ? nthreads : TEAM_SMALL;
-    }
-    return nthreads < TEAM_SMALL_WORK ? nthreads : TEAM_SMALL_WORK;
 }
 
 int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res *res) {
@@ -135,7 +123,6 @@ int gdft_job_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res 
 
     gdft_job capped = *job;
     job_fill_defaults(&capped);
-    capped.nthreads = team_cap(job->nthreads, m.nao, job, work);
     if (job->func && job->func->is_dft && (work == GDFT_FORCE || work == GDFT_FREQ) && capped.grid_lvl == 0)
         capped.grid_lvl = (job->func->level >= 2 || work == GDFT_FREQ) ? 4 : 3;
     gdft_pin_threads(capped.nthreads);

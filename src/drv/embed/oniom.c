@@ -5,9 +5,9 @@
 /* Staged ONIOM ScaleCharge factor (gdft_job.oniom_scale): 0/unset keeps the neutral default; the route still rejects the option (interim), direct API users may set it. */
 static const double _ONIOM_SCALE_CHARGE = 1.0;
 static const double _ONIOM_LINK_G = 0.723886;
-static const int _ONIOM_OPT_MAXIT = 80;
+static const int _ONIOM_OPT_MAXIT = 64;
 static const double _ONIOM_OPT_FMAX = 4.5e-4;
-static const double _ONIOM_OPT_STEP = 0.15;
+static const double _ONIOM_OPT_STEP = 0.1;
 
 typedef struct {
     gdft_warm slot[5]; /* 0: real_low, 1: mod_low, 2: mod_high, 3: mid_low, 4: mid_med */

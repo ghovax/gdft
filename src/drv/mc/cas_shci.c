@@ -298,7 +298,7 @@ static int shci_davidson(const gdft_blas *bl, int64_t ndet, const shci_det *dets
     }
     const gdft_mark mark = gdft_arena_mark();
     const int max_sub = ndet < 32 ? (int)ndet : 32;
-    const int max_it = 60;
+    const int max_it = 64;
     double *diag = gdft_take((size_t)ndet * sizeof(double));
     int64_t best = 0;
     for (int64_t i = 0; i < ndet; i++) {
