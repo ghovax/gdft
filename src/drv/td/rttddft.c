@@ -19,6 +19,7 @@
 #define _RT_AMU_ME 1822.888486209
 #define _RT_EIG_CUT 1e-12
 #define _RT_NORM_CUT 1e-15
+#define _RT_IM_CUT 1e-18
 
 enum {
     _RT_ROW_MAJOR = 101,
@@ -465,7 +466,7 @@ static int rt_eval_fock(const rt_ctx *ctx, const double *P_re, const double *P_i
     }
 
     const int has_hyb = (fs->hyb_x != 0.0 || fs->hyb_lr != 0.0);
-    const int has_im = (P_im != NULL && rt_frob_norm(nn, P_im, NULL) > 1e-18);
+    const int has_im = (P_im != NULL && rt_frob_norm(nn, P_im, NULL) > _RT_IM_CUT);
 
     if (wf->dfb) {
         gdft_df_coul(bl, wf->dfb, &wf->df.mf, n, wf->df.pack, P_re, 1, NULL, J, ctx->nthreads);
@@ -1098,48 +1099,145 @@ static int rt_rebuild_geom(const gdft_job *sjob, const double *xyz_new, int is_d
     return GDFT_OK;
 }
 
-int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res) {
-    GDFT_SPAN_FN("rttddft");
-    if (!job || !res || !job->bl || !job->ci || !job->func)
-        return GDFT_ERR_PARAM;
-    if (job->unres || job->rohf || job->smult > 1)
-        return GDFT_ERR_METHOD_COMPAT;
+static int rt_apply_kick(const rt_ctx *ctx, const gdft_rt_cfg *cfg,
+    double *P_orth_re, double *P_orth_im, double *P_ao_re, double *P_ao_im,
+    double *P_next_re, double *P_next_im, double *tmp) {
+    if (cfg->field_type != GDFT_FIELD_DELTA || fabs(cfg->field_amp) <= 0.0)
+        return GDFT_OK;
+    const int64_t n = ctx->m->nao, nn = n * n;
+    const gdft_mark mark = gdft_arena_mark();
+    double *kick_ao = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *kick_orth = gdft_take_zeros((size_t)nn * sizeof(double));
+    double *zero_im = gdft_take_zeros((size_t)nn * sizeof(double));
+    if (!kick_ao || !kick_orth || !zero_im) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_ALLOC;
+    }
+    double upol[3];
+    rt_unit_pol(cfg->field_pol, upol);
+    for (int64_t i = 0; i < nn; i++) {
+        kick_ao[i] = cfg->field_amp
+            * (upol[0] * ctx->R_ao[i] + upol[1] * ctx->R_ao[nn + i] + upol[2] * ctx->R_ao[2 * nn + i]);
+    }
+    rt_congruence(ctx->bl, n, ctx->X, kick_ao, kick_orth, tmp);
+    rt_symmetrize(n, kick_orth, NULL);
+    const int st = rt_unitary_step(ctx->bl, n, kick_orth, zero_im, 1.0,
+        P_orth_re, P_orth_im, P_next_re, P_next_im);
+    gdft_arena_free(mark);
+    if (st != 0)
+        return st;
+    memcpy(P_orth_re, P_next_re, (size_t)nn * sizeof(double));
+    memcpy(P_orth_im, P_next_im, (size_t)nn * sizeof(double));
+    rt_congruence(ctx->bl, n, ctx->X, P_orth_re, P_ao_re, tmp);
+    rt_congruence(ctx->bl, n, ctx->X, P_orth_im, P_ao_im, tmp);
+    rt_symmetrize(n, P_ao_re, P_ao_im);
+    return GDFT_OK;
+}
 
-    gdft_rt_cfg cfg;
+static void rt_record_step(const rt_ctx *ctx, const gdft_rt_cfg *cfg, gdft_rt_res *res,
+    int64_t step, double t_now, double e_elec, double e_kin, const double e_vec[3],
+    const double *P_ao_re, const double *P_orth_re, const double *P_orth_im,
+    const double *xyz, const double *vel, double *dip_buf,
+    double *max_tr, double *max_herm, double *max_idemp) {
+    double tr_e = 0.0, h_e = 0.0, id_e = 0.0;
+    rt_diagnostics(ctx, P_ao_re, P_orth_re, P_orth_im, &tr_e, &h_e, &id_e);
+    *max_tr = fmax(*max_tr, tr_e);
+    *max_herm = fmax(*max_herm, h_e);
+    *max_idemp = fmax(*max_idemp, id_e);
+    rt_dipole_eval(ctx, P_ao_re, dip_buf + 3 * step);
+    if (res->time)
+        res->time[step] = t_now;
+    if (res->energy)
+        res->energy[step] = e_elec;
+    if (res->kin_energy)
+        res->kin_energy[step] = e_kin;
+    if (res->field) {
+        res->field[3 * step + 0] = e_vec[0];
+        res->field[3 * step + 1] = e_vec[1];
+        res->field[3 * step + 2] = e_vec[2];
+    }
+    if (cfg->ehrenfest) {
+        const int dof = 3 * ctx->m->natm;
+        if (res->xyz_traj)
+            memcpy(res->xyz_traj + step * dof, xyz, (size_t)dof * sizeof(double));
+        if (res->vel_traj)
+            memcpy(res->vel_traj + step * dof, vel, (size_t)dof * sizeof(double));
+    }
+}
+
+static int rt_ehrenfest_step(const gdft_job *sjob, const gdft_rt_cfg *cfg, int is_dft, int nthreads,
+    gdft_mol *m, gdft_grid *grid, gdft_wfn *wf, rt_ctx *ctx, double *schwarz_buf,
+    int *owns_schwarz_in_arena, const double e_vec[3],
+    double *S, double *H0, double *R_ao, double *X, double *S_half,
+    const double *P_orth_re, const double *P_orth_im,
+    double *P_ao_re, double *P_ao_im, double *F_ao_re, double *F_ao_im,
+    double *F_orth_re, double *F_orth_im, double *tmp,
+    double *xyz, double *vel, double *grad, const double *mass,
+    double *e_elec_out, double *e_kin_out) {
+    const int natm = m->natm;
+    const int64_t n = m->nao;
+    const double dt_nuc = cfg->dt * (double)cfg->nuc_stride;
+    for (int a = 0; a < natm; a++) {
+        const double inv_m = 1.0 / mass[a];
+        for (int c = 0; c < 3; c++) {
+            vel[3 * a + c] -= 0.5 * dt_nuc * grad[3 * a + c] * inv_m;
+            xyz[3 * a + c] += dt_nuc * vel[3 * a + c];
+        }
+    }
+    if (*owns_schwarz_in_arena)
+        wf->schwarz = NULL;
+    int st = rt_rebuild_geom(sjob, xyz, is_dft, nthreads, m, grid, wf, ctx, schwarz_buf,
+        S, H0, R_ao, X, S_half);
+    *owns_schwarz_in_arena = 1;
+    if (st != 0)
+        return st;
+    rt_congruence(ctx->bl, n, X, P_orth_re, P_ao_re, tmp);
+    rt_congruence(ctx->bl, n, X, P_orth_im, P_ao_im, tmp);
+    rt_symmetrize(n, P_ao_re, P_ao_im);
+    st = rt_eval_fock(ctx, P_ao_re, P_ao_im, e_vec, F_ao_re, F_ao_im, e_elec_out);
+    if (st != 0)
+        return st;
+    rt_congruence(ctx->bl, n, X, F_ao_re, F_orth_re, tmp);
+    rt_congruence(ctx->bl, n, X, F_ao_im, F_orth_im, tmp);
+    rt_symmetrize(n, F_orth_re, F_orth_im);
+    st = rt_ehrenfest_grad(ctx, P_ao_re, P_ao_im, P_orth_re, F_ao_re, F_ao_im, e_vec, grad);
+    if (st != 0)
+        return st;
+    for (int a = 0; a < natm; a++) {
+        const double inv_m = 1.0 / mass[a];
+        for (int c = 0; c < 3; c++)
+            vel[3 * a + c] -= 0.5 * dt_nuc * grad[3 * a + c] * inv_m;
+    }
+    *e_kin_out = rt_kin_energy(natm, mass, vel);
+    return GDFT_OK;
+}
+
+static int rt_validate_cfg(const gdft_rt_cfg *cfg_in, gdft_rt_cfg *cfg) {
     if (cfg_in)
-        cfg = *cfg_in;
+        *cfg = *cfg_in;
     else
-        gdft_rt_cfg_init(&cfg);
-
-    if (cfg.dt <= 0.0 || cfg.n_steps < 0 || cfg.pc_max_iter <= 0 || cfg.pc_tol <= 0.0)
+        gdft_rt_cfg_init(cfg);
+    if (cfg->dt <= 0.0 || cfg->n_steps < 0 || cfg->pc_max_iter <= 0 || cfg->pc_tol <= 0.0)
         return GDFT_ERR_PARAM;
-    if (cfg.propagator != GDFT_RT_MAGNUS2 && cfg.propagator != GDFT_RT_ETRS)
+    if (cfg->propagator != GDFT_RT_MAGNUS2 && cfg->propagator != GDFT_RT_ETRS)
         return GDFT_ERR_PARAM;
-    if (cfg.field_type != GDFT_FIELD_DELTA && cfg.field_type != GDFT_FIELD_GAUSS && cfg.field_type != GDFT_FIELD_CW)
+    if (cfg->field_type != GDFT_FIELD_DELTA && cfg->field_type != GDFT_FIELD_GAUSS && cfg->field_type != GDFT_FIELD_CW)
         return GDFT_ERR_PARAM;
-    if (cfg.nuc_stride <= 0)
-        cfg.nuc_stride = GDFT_RT_NUC_STRIDE;
-    if (cfg.scf_tol <= 0.0)
-        cfg.scf_tol = GDFT_RT_SCF_TOL;
-    if (cfg.df_chunk <= 0)
-        cfg.df_chunk = GDFT_RT_DF_CHUNK;
+    if (cfg->nuc_stride <= 0)
+        cfg->nuc_stride = GDFT_RT_NUC_STRIDE;
+    if (cfg->scf_tol <= 0.0)
+        cfg->scf_tol = GDFT_RT_SCF_TOL;
+    if (cfg->df_chunk <= 0)
+        cfg->df_chunk = GDFT_RT_DF_CHUNK;
+    return GDFT_OK;
+}
 
-    const int nthreads = cfg.nthreads > 0 ? cfg.nthreads : (job->nthreads > 0 ? job->nthreads : 1);
-
-    /* Preserve caller-allocated output pointers before clearing scalar fields. */
-    double *out_time = res->time;
-    double *out_dipole = res->dipole;
-    double *out_energy = res->energy;
-    double *out_kin = res->kin_energy;
-    double *out_field = res->field;
-    double *out_freq = res->freq;
-    double *out_sigma = res->sigma;
-    double *out_strength = res->strength;
-    double *out_hhg = res->hhg;
-    double *out_dm_re = res->dm_re;
-    double *out_dm_im = res->dm_im;
-    double *out_xyz = res->xyz_traj;
-    double *out_vel = res->vel_traj;
+static void rt_reset_res(gdft_rt_res *res) {
+    double *out_time = res->time, *out_dipole = res->dipole, *out_energy = res->energy;
+    double *out_kin = res->kin_energy, *out_field = res->field, *out_freq = res->freq;
+    double *out_sigma = res->sigma, *out_strength = res->strength, *out_hhg = res->hhg;
+    double *out_dm_re = res->dm_re, *out_dm_im = res->dm_im;
+    double *out_xyz = res->xyz_traj, *out_vel = res->vel_traj;
     memset(res, 0, sizeof(*res));
     res->time = out_time;
     res->dipole = out_dipole;
@@ -1154,6 +1252,21 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
     res->dm_im = out_dm_im;
     res->xyz_traj = out_xyz;
     res->vel_traj = out_vel;
+}
+
+int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res) {
+    GDFT_SPAN_FN("rttddft");
+    if (!job || !res || !job->bl || !job->ci || !job->func)
+        return GDFT_ERR_PARAM;
+    if (job->unres || job->rohf || job->smult > 1)
+        return GDFT_ERR_METHOD_COMPAT;
+
+    gdft_rt_cfg cfg;
+    if (rt_validate_cfg(cfg_in, &cfg) != GDFT_OK)
+        return GDFT_ERR_PARAM;
+
+    const int nthreads = cfg.nthreads > 0 ? cfg.nthreads : (job->nthreads > 0 ? job->nthreads : 1);
+    rt_reset_res(res);
 
     gdft_job sjob = *job;
     sjob.nosymm = 1;
@@ -1216,7 +1329,7 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
     double *F_ao_re = gdft_take_zeros((size_t)nn * sizeof(double));
     double *F_ao_im = gdft_take_zeros((size_t)nn * sizeof(double));
     double *tmp = gdft_take((size_t)nn * sizeof(double));
-    double *dip_buf = out_dipole ? out_dipole : gdft_take((size_t)(3 * n_pts) * sizeof(double));
+    double *dip_buf = res->dipole ? res->dipole : gdft_take((size_t)(3 * n_pts) * sizeof(double));
     double *xyz = cfg.ehrenfest ? gdft_take((size_t)dof * sizeof(double)) : NULL;
     double *vel = cfg.ehrenfest ? gdft_take_zeros((size_t)dof * sizeof(double)) : NULL;
     double *grad = cfg.ehrenfest ? gdft_take_zeros((size_t)dof * sizeof(double)) : NULL;
@@ -1261,31 +1374,9 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
     memset(P_orth_im, 0, (size_t)nn * sizeof(double));
     rt_symmetrize(n, P_orth_re, P_orth_im);
 
-    /* Apply analytical delta kick at t = 0+ if GDFT_FIELD_DELTA with non-zero amplitude. */
-    if (cfg.field_type == GDFT_FIELD_DELTA && fabs(cfg.field_amp) > 0.0) {
-        double upol[3];
-        rt_unit_pol(cfg.field_pol, upol);
-        double *kick_ao = gdft_take_zeros((size_t)nn * sizeof(double));
-        double *kick_orth = gdft_take_zeros((size_t)nn * sizeof(double));
-        double *zero_im = gdft_take_zeros((size_t)nn * sizeof(double));
-        if (!kick_ao || !kick_orth || !zero_im) {
-            status = GDFT_ERR_ALLOC;
-            goto cleanup;
-        }
-        for (int64_t i = 0; i < nn; i++) {
-            kick_ao[i] = cfg.field_amp * (upol[0] * R_ao[i] + upol[1] * R_ao[nn + i] + upol[2] * R_ao[2 * nn + i]);
-        }
-        rt_congruence(ctx.bl, n, X, kick_ao, kick_orth, tmp);
-        rt_symmetrize(n, kick_orth, NULL);
-        status = rt_unitary_step(ctx.bl, n, kick_orth, zero_im, 1.0, P_orth_re, P_orth_im, P_next_re, P_next_im);
-        if (status != 0)
-            goto cleanup;
-        memcpy(P_orth_re, P_next_re, (size_t)nn * sizeof(double));
-        memcpy(P_orth_im, P_next_im, (size_t)nn * sizeof(double));
-        rt_congruence(ctx.bl, n, X, P_orth_re, P_ao_re, tmp);
-        rt_congruence(ctx.bl, n, X, P_orth_im, P_ao_im, tmp);
-        rt_symmetrize(n, P_ao_re, P_ao_im);
-    }
+    status = rt_apply_kick(&ctx, &cfg, P_orth_re, P_orth_im, P_ao_re, P_ao_im, P_next_re, P_next_im, tmp);
+    if (status != 0)
+        goto cleanup;
 
     /* Evaluate initial Fock and energy at t = 0. */
     double e0_vec[3];
@@ -1317,32 +1408,8 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
     double max_edrift = 0.0, max_tr = 0.0, max_herm = 0.0, max_idemp = 0.0;
     int pc_unconv = 0;
 
-    /* Record initial step k = 0. */
-    {
-        double tr_e = 0.0, h_e = 0.0, id_e = 0.0;
-        rt_diagnostics(&ctx, P_ao_re, P_orth_re, P_orth_im, &tr_e, &h_e, &id_e);
-        max_tr = fmax(max_tr, tr_e);
-        max_herm = fmax(max_herm, h_e);
-        max_idemp = fmax(max_idemp, id_e);
-        rt_dipole_eval(&ctx, P_ao_re, dip_buf);
-        if (out_time)
-            out_time[0] = 0.0;
-        if (out_energy)
-            out_energy[0] = e_elec;
-        if (out_kin)
-            out_kin[0] = e_kin;
-        if (out_field) {
-            out_field[0] = e0_vec[0];
-            out_field[1] = e0_vec[1];
-            out_field[2] = e0_vec[2];
-        }
-        if (cfg.ehrenfest) {
-            if (out_xyz)
-                memcpy(out_xyz, xyz, (size_t)dof * sizeof(double));
-            if (out_vel)
-                memcpy(out_vel, vel, (size_t)dof * sizeof(double));
-        }
-    }
+    rt_record_step(&ctx, &cfg, res, 0, 0.0, e_elec, e_kin, e0_vec,
+        P_ao_re, P_orth_re, P_orth_im, xyz, vel, dip_buf, &max_tr, &max_herm, &max_idemp);
 
     for (int64_t step = 1; step <= cfg.n_steps; step++) {
         const double t_next = (double)step * cfg.dt;
@@ -1365,80 +1432,26 @@ int gdft_rt_run(const gdft_job *job, const gdft_rt_cfg *cfg_in, gdft_rt_res *res
         gdft_rt_field_eval(&cfg, t_next, e_vec);
 
         if (cfg.ehrenfest && (step % cfg.nuc_stride == 0)) {
-            const double dt_nuc = cfg.dt * (double)cfg.nuc_stride;
-            /* Velocity-Verlet half-step velocity and full-step position update. */
-            for (int a = 0; a < natm; a++) {
-                const double inv_m = 1.0 / mass[a];
-                for (int c = 0; c < 3; c++) {
-                    vel[3 * a + c] -= 0.5 * dt_nuc * grad[3 * a + c] * inv_m;
-                    xyz[3 * a + c] += dt_nuc * vel[3 * a + c];
-                }
-            }
-            if (owns_schwarz_in_arena)
-                wf.schwarz = NULL;
-            status = rt_rebuild_geom(&sjob, xyz, is_dft, nthreads, &m, &grid, &wf, &ctx, schwarz_buf,
-                S, H0, R_ao, X, S_half);
-            owns_schwarz_in_arena = 1;
+            status = rt_ehrenfest_step(&sjob, &cfg, is_dft, nthreads, &m, &grid, &wf, &ctx,
+                schwarz_buf, &owns_schwarz_in_arena, e_vec, S, H0, R_ao, X, S_half,
+                P_orth_re, P_orth_im, P_ao_re, P_ao_im, F_ao_re, F_ao_im, F_orth_re, F_orth_im,
+                tmp, xyz, vel, grad, mass, &e_elec, &e_kin);
             if (status != 0)
                 break;
-            /* Reconstruct AO density at new geometry from orthonormal P' and recompute Fock & force. */
-            rt_congruence(ctx.bl, n, X, P_orth_re, P_ao_re, tmp);
-            rt_congruence(ctx.bl, n, X, P_orth_im, P_ao_im, tmp);
-            rt_symmetrize(n, P_ao_re, P_ao_im);
-            status = rt_eval_fock(&ctx, P_ao_re, P_ao_im, e_vec, F_ao_re, F_ao_im, &e_elec);
-            if (status != 0)
-                break;
-            rt_congruence(ctx.bl, n, X, F_ao_re, F_orth_re, tmp);
-            rt_congruence(ctx.bl, n, X, F_ao_im, F_orth_im, tmp);
-            rt_symmetrize(n, F_orth_re, F_orth_im);
-
-            status = rt_ehrenfest_grad(&ctx, P_ao_re, P_ao_im, P_orth_re, F_ao_re, F_ao_im, e_vec, grad);
-            if (status != 0)
-                break;
-            /* Complete Velocity-Verlet second half-step velocity update. */
-            for (int a = 0; a < natm; a++) {
-                const double inv_m = 1.0 / mass[a];
-                for (int c = 0; c < 3; c++)
-                    vel[3 * a + c] -= 0.5 * dt_nuc * grad[3 * a + c] * inv_m;
-            }
-            e_kin = rt_kin_energy(natm, mass, vel);
         }
-
-        double tr_e = 0.0, h_e = 0.0, id_e = 0.0;
-        rt_diagnostics(&ctx, P_ao_re, P_orth_re, P_orth_im, &tr_e, &h_e, &id_e);
-        max_tr = fmax(max_tr, tr_e);
-        max_herm = fmax(max_herm, h_e);
-        max_idemp = fmax(max_idemp, id_e);
         max_edrift = fmax(max_edrift, fabs((e_elec + e_kin) - e_tot0));
-
-        rt_dipole_eval(&ctx, P_ao_re, dip_buf + 3 * step);
-        if (out_time)
-            out_time[step] = t_next;
-        if (out_energy)
-            out_energy[step] = e_elec;
-        if (out_kin)
-            out_kin[step] = e_kin;
-        if (out_field) {
-            out_field[3 * step + 0] = e_vec[0];
-            out_field[3 * step + 1] = e_vec[1];
-            out_field[3 * step + 2] = e_vec[2];
-        }
-        if (cfg.ehrenfest) {
-            if (out_xyz)
-                memcpy(out_xyz + step * dof, xyz, (size_t)dof * sizeof(double));
-            if (out_vel)
-                memcpy(out_vel + step * dof, vel, (size_t)dof * sizeof(double));
-        }
+        rt_record_step(&ctx, &cfg, res, step, t_next, e_elec, e_kin, e_vec,
+            P_ao_re, P_orth_re, P_orth_im, xyz, vel, dip_buf, &max_tr, &max_herm, &max_idemp);
     }
 
     if (status == 0) {
-        if (out_dm_re)
-            memcpy(out_dm_re, P_ao_re, (size_t)nn * sizeof(double));
-        if (out_dm_im)
-            memcpy(out_dm_im, P_ao_im, (size_t)nn * sizeof(double));
-        if (n_pts >= 4 && (out_freq || out_sigma || out_strength || out_hhg)) {
+        if (res->dm_re)
+            memcpy(res->dm_re, P_ao_re, (size_t)nn * sizeof(double));
+        if (res->dm_im)
+            memcpy(res->dm_im, P_ao_im, (size_t)nn * sizeof(double));
+        if (n_pts >= 4 && (res->freq || res->sigma || res->strength || res->hhg)) {
             status = gdft_rt_spectrum(n_pts, cfg.dt, dip_buf, cfg.field_pol, cfg.field_amp,
-                cfg.damp_gamma, out_freq, out_sigma, out_strength, out_hhg);
+                cfg.damp_gamma, res->freq, res->sigma, res->strength, res->hhg);
         }
     }
 
