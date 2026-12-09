@@ -703,7 +703,8 @@ int gdft_dftu_lr_job(const gdft_job *job, int64_t n_site, const int64_t *ao_star
     j_sup.z = z_sup;
     j_sup.xyz = xyz_sup;
     j_sup.charge = nr * job->charge;
-    j_sup.mult = (job->mult > 1) ? (1 + nr * (job->mult - 1)) : 1;
+    const int sm = (job->smult > 1) ? job->smult : 1;
+    j_sup.smult = 1 + nr * (sm - 1);
     j_sup.n_tv = 0;
     j_sup.nthreads = c.nthreads;
     if (c.scf_tol > 0.0) {

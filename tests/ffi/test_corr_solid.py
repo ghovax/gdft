@@ -167,6 +167,34 @@ def t_lr_u_dft_pbc() -> None:
     assert abs(res_pbc["u_site"][0] - res_mol["u_site"][0]) > 1e-5
 
 
+def t_lr_u_open_shell_cart() -> None:
+    """Verify periodic open-shell smult scaling (1D triplet O2) and Cartesian cc-pvdz basis."""
+    cfg = cs.CorrSolidConfig(lr_alpha=1e-2, scf_tol=1e-8, max_iter=64)
+    o2_atom = [("O", (0.0, 0.0, 0.0)), ("O", (0.0, 0.0, 2.28))]
+    mol_o2 = gdft.Mole(atom=o2_atom, basis="sto-3g", spin=2, unit="Bohr").build()
+    res_o2_mol = cs.lr_dft(gdft.dft.UKS(mol_o2, xc="pbe"), sites=[0], cfg=cfg)
+    cell_o2 = pbc_gto.Cell(
+        atom=o2_atom,
+        a=[[20.0, 0.0, 0.0]],
+        basis="sto-3g",
+        spin=2,
+        unit="Bohr",
+    ).build()
+    res_o2_pbc = cs.lr_dft(pbc_dft.UKS(cell_o2, xc="pbe"), sites=[0], cfg=cfg)
+    assert np.isfinite(res_o2_mol["u_site"][0])
+    assert np.isfinite(res_o2_pbc["u_site"][0])
+    assert abs(res_o2_pbc["u_site"][0] - res_o2_mol["u_site"][0]) < 1e-5
+
+    mol_cart = gdft.Mole(
+        atom="O 0 0 0; H 0 0.757 0.586; H 0 -0.757 0.586",
+        basis="cc-pvdz",
+        cart=True,
+    ).build()
+    res_cart = cs.lr_dft(gdft.dft.RKS(mol_cart, xc="pbe"), sites=[0], cfg=cfg)
+    assert np.isfinite(res_cart["u_site"][0])
+    assert res_cart["u_site"][0] > 0.0
+
+
 def t_dmet_kspace_bath() -> None:
     """Verify k-space 1-RDM idempotency and exact Schmidt bath orthonormality."""
     nk = 16
@@ -281,6 +309,7 @@ def t_dmft_chain_self_consistency() -> None:
         t_dftuv_intersite_hf_deriv,
         t_lr_u_hubbard_exact,
         t_lr_u_dft_pbc,
+        t_lr_u_open_shell_cart,
         t_dmet_kspace_bath,
         t_dmet_hubbard_1d_chain,
         t_dmft_exact_limits,

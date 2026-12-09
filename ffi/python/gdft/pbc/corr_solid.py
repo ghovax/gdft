@@ -12,7 +12,7 @@ import numpy as np
 from .. import _ffi as ffi
 from .._bridge import require_lib_g16, require_lib_gdft
 from .._intor import get_blas_ptr
-from ..ad import _c_job_mf
+from ..ad import _mf_gjf
 from ..errors import GDFTError, GDFTValidationError
 from ..gto import Mole
 
@@ -489,6 +489,35 @@ def _get_lr_job_fn() -> Any:
     return _LR_JOB_FN
 
 
+def _lr_c_job(mf: Any, nthreads: int = 1) -> tuple[ffi.gdft_job, Any, Any, Any]:
+    """Build a C11 gdft_job for linear-response U, preserving Cartesian shells and spin polarization."""
+    lib_g16 = require_lib_g16()
+    mol = getattr(mf, "cell", getattr(mf, "mol", None))
+    first, sep, rest = _mf_gjf(mf).partition("\n")
+    cart_kw = " 6D 10F" if getattr(mol, "cart", False) else " 5D 7F"
+    text = f"{first}{cart_kw}{sep}{rest}".encode()
+    buf = ctypes.create_string_buffer(text)
+    cur = ctypes.c_char_p(ctypes.addressof(buf))
+    inp = ffi.gjf_job()
+    err = ctypes.create_string_buffer(256)
+    rc = lib_g16.gjf_next(ctypes.byref(cur), ctypes.byref(inp), err, 256)
+    if rc != 1:
+        raise GDFTValidationError(f"failed to build in-memory job: {err.value.decode()}", field="mf")
+    if "U" in type(mf).__name__ or int(getattr(mol, "spin", 0)) != 0:
+        inp.unres = 1
+    func = lib_g16.g16_func_open(inp.func)
+    if not func:
+        raise GDFTValidationError("failed to open XC/HF functional handle", field="xc")
+    job = ffi.gdft_job()
+    rc2 = lib_g16.g16_job_init(ctypes.byref(job), ctypes.byref(inp), func, int(nthreads), err, 256)
+    if rc2 != 0:
+        lib_g16.g16_func_close(func)
+        raise GDFTValidationError(f"g16_job_init failed: {err.value.decode()}", field="mf")
+    if inp.unres:
+        job.unres = 1
+    return job, inp, func, buf
+
+
 def lr_dft(
     mf: Any, sites: Sequence[int] | Sequence[tuple[int, int]], *, cfg: CorrSolidConfig | None = None
 ) -> dict[str, np.ndarray]:
@@ -537,7 +566,7 @@ def lr_dft(
     c_cfg = c.to_c()
 
     lib_g16 = require_lib_g16()
-    job, _inp, func, _buf = _c_job_mf(mf, nthreads=max(1, int(c.nthreads)))
+    job, _inp, func, _buf = _lr_c_job(mf, nthreads=max(1, int(c.nthreads)))
     try:
         if hasattr(mol, "lattice_vectors"):
             a_bohr = np.asarray(mol.lattice_vectors(), dtype=np.float64)
@@ -546,10 +575,6 @@ def lr_dft(
                 for k in range(3):
                     job.tv[3 * d + k] = float(a_bohr[d, k])
             job.pbc_nk = int(getattr(mol, "pbc_nk", 1))
-        if getattr(mol, "cart", False):
-            job.cart = 1
-        if "U" in type(mf).__name__ or int(getattr(mol, "spin", 0)) != 0:
-            job.uhf = 1
         fn = _get_lr_job_fn()
         rc = fn(
             ctypes.byref(job),
