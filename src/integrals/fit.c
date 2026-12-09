@@ -27,17 +27,7 @@ void gdft_3c_stream_free(void *stream);
 int gdft_metfac_facs_pk(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t nsig,
     double **out_ptr, int64_t nthreads);
 
-#define GDFT_DF_PK_MAGIC 0x7FF8474446545033ULL
-
-typedef struct gdft_df_pk {
-    uint64_t magic;
-    int64_t nfit;
-    int64_t n;
-    int64_t nsig;
-    int32_t *pair_i;
-    int32_t *pair_j;
-    double *data;
-} gdft_df_pk;
+#include "df_pk.h"
 
 int gdft_df_is_pk(const double *store) {
     if (!store)

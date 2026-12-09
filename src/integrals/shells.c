@@ -3162,7 +3162,9 @@ typedef struct {
     int64_t nfar_bits;
 } marij_trav_t;
 
-static void marij_dual_trav(marij_trav_t *tv, int32_t up, int32_t ua) {
+static void marij_dual_trav(marij_trav_t *tv, int32_t up, int32_t ua, int *oom) {
+    if (*oom)
+        return;
     const marij_node_t pn = tv->p_nodes[up], an = tv->a_nodes[ua];
     if (!pn.bin_mask || !an.bin_mask)
         return;
@@ -3176,8 +3178,10 @@ static void marij_dual_trav(marij_trav_t *tv, int32_t up, int32_t ua) {
         if (tv->n_tm2l >= tv->cap_tm2l) {
             const int64_t nc = tv->cap_tm2l ? tv->cap_tm2l * 2 : 256;
             marij_tpair_t *nt = realloc(tv->tm2l, (size_t)nc * sizeof(marij_tpair_t));
-            if (!nt)
+            if (!nt) {
+                *oom = 1;
                 return;
+            }
             tv->tm2l = nt;
             tv->cap_tm2l = nc;
         }
@@ -3242,8 +3246,10 @@ static void marij_dual_trav(marij_trav_t *tv, int32_t up, int32_t ua) {
                     if (tv->n_lm2l >= tv->cap_lm2l) {
                         const int64_t nc = tv->cap_lm2l ? tv->cap_lm2l * 2 : 512;
                         marij_lpair_t *nl = realloc(tv->lm2l, (size_t)nc * sizeof(marij_lpair_t));
-                        if (!nl)
+                        if (!nl) {
+                            *oom = 1;
                             return;
+                        }
                         tv->lm2l = nl;
                         tv->cap_lm2l = nc;
                     }
@@ -3254,11 +3260,11 @@ static void marij_dual_trav(marij_trav_t *tv, int32_t up, int32_t ua) {
         return;
     }
     if (pn.nchild > 0 && (an.nchild == 0 || pn.rad >= an.rad)) {
-        for (int i = 0; i < pn.nchild; i++)
-            marij_dual_trav(tv, pn.child[i], ua);
+        for (int i = 0; i < pn.nchild && !*oom; i++)
+            marij_dual_trav(tv, pn.child[i], ua, oom);
     } else {
-        for (int j = 0; j < an.nchild; j++)
-            marij_dual_trav(tv, up, an.child[j]);
+        for (int j = 0; j < an.nchild && !*oom; j++)
+            marij_dual_trav(tv, up, an.child[j], oom);
     }
 }
 
@@ -3573,7 +3579,7 @@ static void marij_init(gdft_df_stream *s, int64_t nthreads) {
     int32_t *a_tmp = gdft_take((size_t)natm * sizeof(int32_t));
     uint8_t *p_bmask = calloc((size_t)ncells, 1);
     uint8_t *a_bmask = calloc((size_t)natm, 1);
-    if (!p_ord || !a_ord || !p_bmask || !a_bmask) {
+    if (!p_ord || !a_ord || !p_tmp || !a_tmp || !p_bmask || !a_bmask) {
         free(cxyz); free(far); free(far_at); free(p_ord); free(a_ord); free(p_bmask); free(a_bmask);
         gdft_arena_free(mk);
         return;
@@ -3628,8 +3634,9 @@ static void marij_init(gdft_df_stream *s, int64_t nthreads) {
     s->marij_ncells = ncells;
     marij_trav_t tv = { s, ptb.nodes, atb.nodes, p_ord, a_ord, cxyz, max_iz, max_sh_p, max_ce, max_ia,
         max_la, has_p, has_a, far, far_at, p_used, a_used, NULL, 0, 0, NULL, 0, 0, 0 };
-    marij_dual_trav(&tv, 0, 0);
-    if (tv.nfar_bits == 0) {
+    int trav_oom = 0;
+    marij_dual_trav(&tv, 0, 0, &trav_oom);
+    if (trav_oom || tv.nfar_bits == 0) {
         free(cxyz); free(far); free(far_at); free(p_ord); free(a_ord); free(p_bmask); free(a_bmask);
         free(ptb.nodes); free(atb.nodes); free(tv.tm2l); free(tv.lm2l);
         s->marij_ncells = 0;

@@ -1,6 +1,6 @@
-#ifdef _OPENMP
 #include "../../include/gdft/gdft_parallel.h"
 #include "../../include/gdft/gdft_trc.h"
+#ifdef _OPENMP
 #include <omp.h>
 #endif
 #include <math.h>
@@ -290,17 +290,7 @@ static inline void axpy1_simd(double *restrict dst, int64_t len, double g, const
 
 static const double _DF_PROJ_SKIP_TOL = 1e-14;
 
-typedef struct gdft_df_pk {
-    uint64_t magic;
-    int64_t nfit;
-    int64_t n;
-    int64_t nsig;
-    int32_t *pair_i;
-    int32_t *pair_j;
-    double *data;
-} gdft_df_pk;
-int gdft_df_is_pk(const double *store);
-void gdft_df_pk_unpack_one(const double *store, int64_t p, double *restrict full);
+#include "df_pk.h"
 
 static void df_coul_pk_one(const gdft_df_pk *restrict pk, const double *restrict dens,
     double *restrict proj, double *restrict coul, int64_t nthreads) {

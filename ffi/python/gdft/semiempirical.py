@@ -251,7 +251,7 @@ class GFN2XTB:
         etol: float = 1e-11,
         qtol: float = 1e-10,
         temp_k: float = 0.0,
-        nthreads: int = 1,
+        nthreads: int = 0,
         diis_max: int = 8,
         bcsr_blk: int = 64,
         ns_maxit: int = 64,
@@ -293,8 +293,8 @@ class GFN2XTB:
             SCC shell-charge RMS convergence threshold in elementary charges.
         temp_k : float, default 0.0
             Electronic Fermi-Dirac smearing temperature in Kelvin (0 disables smearing).
-        nthreads : int, default 1
-            Number of OpenMP worker threads.
+        nthreads : int, default 0
+            Number of OpenMP worker threads (0 uses the default thread count).
         diis_max : int, default 8
             Maximum DIIS history vectors stored for SCC acceleration.
         bcsr_blk : int, default 64
@@ -408,7 +408,7 @@ class GFN2XTB:
             charge=int(self.mol.charge),
             spin=int(self.mol.spin),
             max_iter=self.max_iter,
-            nthreads=self.nthreads,
+            nthreads=_resolve_nthreads(self.nthreads),
             diis_max=self.diis_max,
             bcsr_blk=self.bcsr_blk,
             ns_maxit=self.ns_maxit,
@@ -521,5 +521,6 @@ XTB = GFN2XTB
 
 
 from .ase import GFN2XTBCalculator
+from .scf import _resolve_nthreads
 
 __all__ = ["AM1", "GFN2XTB", "MNDO", "PM6", "PM7", "XTB", "GFN2XTBCalculator"]

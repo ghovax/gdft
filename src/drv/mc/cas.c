@@ -1294,7 +1294,7 @@ static int cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     return gbad ? -1 : 0;
 }
 
-static int cas_dispatch_ext(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int nelec_cas, int ncas,
+static int cas_dispatch_solver(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int nelec_cas, int ncas,
     int na_cas, int nb_cas, double *e_tot, double *e_corr, double *grad) {
     int64_t nsa_est = 1, nsb_est = 1;
     const int ka = na_cas < ncas - na_cas ? na_cas : ncas - na_cas;
@@ -1373,9 +1373,9 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         return -1;
 
     if (!mrci) {
-        const int ext = cas_dispatch_ext(w, job, m, nelec_cas, ncas, na_cas, nb_cas, e_tot, e_corr, grad);
-        if (ext <= 0)
-            return ext;
+        const int disp = cas_dispatch_solver(w, job, m, nelec_cas, ncas, na_cas, nb_cas, e_tot, e_corr, grad);
+        if (disp <= 0)
+            return disp;
     }
 
     if (job->cas_nroot < 0)
