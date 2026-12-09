@@ -368,7 +368,7 @@ typedef struct {
     int scan_maxit; /**< Relaxed scan BFGS step cap per point (default 32). */
     double scan_gtol; /**< Relaxed scan projected gradient tolerance in Hartree/bohr (default 1e-4). */
     double scf_grid_grad_min; /**< Minimum gradient threshold for coarse-to-fine grid promotion (default 1e-5). */
-    double scf_grid_grad_rel; /**< Relative gradient multiplier on scf_err for coarse-to-fine grid promotion (default 1e2). */
+    double scf_grid_grad_rel; /**< Relative gradient multiplier on scf_err for coarse-to-fine grid promotion (default 1e1). */
     double scf_grid_de_min; /**< Minimum energy-change threshold in Hartree for coarse-to-fine grid promotion (default 1e-6). */
     double scf_grid_de_rel; /**< Relative energy-change multiplier on scf_e_tol for coarse-to-fine grid promotion (default 1e4). */
     int scf_grid_fine_reserve; /**< Minimum SCF iterations reserved for the fine grid (default 16). */
