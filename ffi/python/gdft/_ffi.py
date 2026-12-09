@@ -199,6 +199,19 @@ GDFT_DFTU_DC_AMF = 1
 GDFT_NCMAG_SPIRAL_SCF = 0
 GDFT_NCMAG_SPIRAL_FORCE_N = 1
 GDFT_NCMAG_SPIRAL_FORCE_MU = 2
+GDFT_ANHARM_SMEAR_LORENTZ = 0
+GDFT_ANHARM_SMEAR_GAUSS = 1
+GDFT_BRIDGE_UNIT_AU = 0
+GDFT_BRIDGE_UNIT_LAMMPS = 1
+GDFT_BRIDGE_UNIT_OPENMM = 2
+GDFT_BRIDGE_UNIT_PHONO3PY = 3
+GDFT_BRIDGE_UNIT_IPI = 4
+GDFT_BRIDGE_UNIT_PLUMED = 5
+GDFT_BRIDGE_IPI_POSDATA = 0
+GDFT_BRIDGE_IPI_FORCEREADY = 1
+GDFT_BRIDGE_CV_DIST = 0
+GDFT_BRIDGE_CV_ANGLE = 1
+GDFT_BRIDGE_CV_COORD = 2
 GDFT_VIB_ABS = 0
 GDFT_VIB_EMI = 1
 GDFT_VIB_ECD = 2
@@ -395,6 +408,7 @@ GJF_GEOM_CHECK = 1
 GJF_GEOM_ALL = 2
 G16_PATH = 4096
 
+gdft_anharm_force_fn = ctypes.c_void_p
 gdft_cphf_hook = ctypes.c_void_p
 gdft_cv_fn = ctypes.c_void_p
 gdft_dcpscf_g_fn = ctypes.c_void_p
@@ -435,9 +449,12 @@ class gdft_aims_cfg(ctypes.Structure): pass
 class gdft_aims_res(ctypes.Structure): pass
 class gdft_almo_cfg(ctypes.Structure): pass
 class gdft_almo_res(ctypes.Structure): pass
+class gdft_anharm_cfg(ctypes.Structure): pass
 class gdft_bcsr(ctypes.Structure): pass
 class gdft_be_ctx(ctypes.Structure): pass
 class gdft_blas(ctypes.Structure): pass
+class gdft_bridge_cfg(ctypes.Structure): pass
+class gdft_bridge_frame(ctypes.Structure): pass
 class gdft_cas_cfg(ctypes.Structure): pass
 class gdft_cas_res(ctypes.Structure): pass
 class gdft_cc_cfg(ctypes.Structure): pass
@@ -521,6 +538,7 @@ class gdft_meci_res(ctypes.Structure): pass
 class gdft_metfac(ctypes.Structure): pass
 class gdft_mexop(ctypes.Structure): pass
 class gdft_mf_res(ctypes.Structure): pass
+class gdft_mlip_cfg(ctypes.Structure): pass
 class gdft_mlip_opt_cfg(ctypes.Structure): pass
 class gdft_mod(ctypes.Structure): pass
 class gdft_mode_track_cfg(ctypes.Structure): pass
@@ -808,6 +826,25 @@ gdft_almo_res._fields_ = [
     ("dm_mi", ctypes.POINTER(ctypes.c_double)),
     ("dm_full", ctypes.POINTER(ctypes.c_double)),
 ]
+gdft_anharm_cfg._fields_ = [
+    ("temp_k", ctypes.c_double),
+    ("smear", ctypes.c_double),
+    ("smear_kind", ctypes.c_int),
+    ("sscha_samples", ctypes.c_int),
+    ("sscha_max_iter", ctypes.c_int),
+    ("sscha_tol", ctypes.c_double),
+    ("sscha_step", ctypes.c_double),
+    ("mu_star", ctypes.c_double),
+    ("n_matsubara", ctypes.c_int),
+    ("me_tol", ctypes.c_double),
+    ("me_max_iter", ctypes.c_int),
+    ("me_mix", ctypes.c_double),
+    ("freq_cut", ctypes.c_double),
+    ("asr_tol", ctypes.c_double),
+    ("asr_max_iter", ctypes.c_int),
+    ("seed", ctypes.c_uint64),
+    ("nthreads", ctypes.c_int),
+]
 gdft_bcsr._fields_ = [
     ("n", ctypes.c_int64),
     ("nblk", ctypes.c_int64),
@@ -856,6 +893,27 @@ gdft_blas._fields_ = [
     ("dgetrf", ctypes.c_void_p),
     ("dgetrs", ctypes.c_void_p),
     ("dsyr2k", ctypes.c_void_p),
+]
+gdft_bridge_cfg._fields_ = [
+    ("vol_tol", ctypes.c_double),
+    ("dist_tol", ctypes.c_double),
+    ("asr_tol", ctypes.c_double),
+    ("asr_max_iter", ctypes.c_int),
+    ("nthreads", ctypes.c_int),
+]
+gdft_bridge_frame._fields_ = [
+    ("abi_version", ctypes.c_int32),
+    ("natm", ctypes.c_int32),
+    ("unit_sys", ctypes.c_int32),
+    ("periodic", ctypes.c_int32),
+    ("energy", ctypes.c_double),
+    ("coords", ctypes.POINTER(ctypes.c_double)),
+    ("cell", ctypes.POINTER(ctypes.c_double)),
+    ("forces", ctypes.POINTER(ctypes.c_double)),
+    ("stress", ctypes.POINTER(ctypes.c_double)),
+    ("virial", ctypes.POINTER(ctypes.c_double)),
+    ("charges", ctypes.POINTER(ctypes.c_double)),
+    ("z_nums", ctypes.POINTER(ctypes.c_int32)),
 ]
 gdft_cas_cfg._fields_ = [
     ("nelecas", ctypes.c_int),
@@ -2014,6 +2072,22 @@ gdft_mf_res._fields_ = [
     ("mulliken", ctypes.POINTER(ctypes.c_double)),
     ("natm", ctypes.c_int),
     ("ckpt", gdft_ckpt),
+]
+gdft_mlip_cfg._fields_ = [
+    ("r_cut", ctypes.c_double),
+    ("n_rad", ctypes.c_int),
+    ("l_max", ctypes.c_int),
+    ("n_species", ctypes.c_int),
+    ("prior_alpha", ctypes.c_double),
+    ("noise_beta", ctypes.c_double),
+    ("force_weight", ctypes.c_double),
+    ("unc_thresh", ctypes.c_double),
+    ("dt_au", ctypes.c_double),
+    ("diag_jitter", ctypes.c_double),
+    ("friction_au", ctypes.c_double),
+    ("temp_k", ctypes.c_double),
+    ("nthreads", ctypes.c_int),
+    ("rng_seed", ctypes.c_uint64),
 ]
 gdft_mlip_opt_cfg._fields_ = [
     ("max_steps", ctypes.c_int),
@@ -3800,6 +3874,58 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_ana_mov3")
         fn.restype = None
         fn.argtypes = [ctypes.c_void_p, ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_a2f"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_a2f")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_cfg_init"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_cfg_init")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_anharm_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_eliashberg"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_eliashberg")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_epw_interp"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_epw_interp")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_fc3_asr"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_fc3_asr")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int64, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_fc4_asr"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_fc4_asr")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int64, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_gruneisen"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_gruneisen")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_kappa_rta"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_kappa_rta")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_linewidth"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_linewidth")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_sscha_eval"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_sscha_eval")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_sscha_sample"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_sscha_sample")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_sscha_solve"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_sscha_solve")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int, gdft_anharm_force_fn, ctypes.c_void_p, ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_anharm_tc_ad"):
+        fn = getattr(LIB_GDFT, "gdft_anharm_tc_ad")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_anharm_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_api_batch_run"):
         fn = getattr(LIB_GDFT, "gdft_api_batch_run")
         fn.restype = ctypes.c_int
@@ -4012,6 +4138,58 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_bpcg_step")
         fn.restype = None
         fn.argtypes = [ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_abi_version"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_abi_version")
+        fn.restype = ctypes.c_int
+        fn.argtypes = []
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_cfg_init"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_cfg_init")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_bridge_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_fc2_asr"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_fc2_asr")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.c_int32, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_bridge_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_fc3_asr"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_fc3_asr")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int32), ctypes.c_int64, ctypes.c_int32, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_bridge_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_frame_convert"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_frame_convert")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_bridge_frame), ctypes.POINTER(gdft_bridge_frame), ctypes.c_int, ctypes.POINTER(gdft_bridge_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_frame_init"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_frame_init")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_bridge_frame), ctypes.c_int32, ctypes.c_int32]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_ipi_bytes"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_ipi_bytes")
+        fn.restype = ctypes.c_size_t
+        fn.argtypes = [ctypes.c_int, ctypes.c_int32, ctypes.c_int32]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_ipi_pack"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_ipi_pack")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.c_int32, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32, ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(gdft_bridge_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_ipi_unpack"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_ipi_unpack")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(ctypes.c_uint8), ctypes.c_size_t, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_uint8), ctypes.c_int32, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(gdft_bridge_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_plumed_bias"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_plumed_bias")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.c_int32, ctypes.c_int, ctypes.POINTER(ctypes.c_int32), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_bridge_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_scale_forces"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_scale_forces")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int64, ctypes.c_double, ctypes.c_int, ctypes.POINTER(gdft_bridge_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_unit_factors"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_unit_factors")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bridge_virial_stress"):
+        fn = getattr(LIB_GDFT, "gdft_bridge_virial_stress")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(gdft_bridge_cfg)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_cas_res_free"):
         fn = getattr(LIB_GDFT, "gdft_cas_res_free")
         fn.restype = None
@@ -5524,6 +5702,46 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_min_exp")
         fn.restype = None
         fn.argtypes = [ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_int64), ctypes.c_int64, ctypes.POINTER(ctypes.c_double), ctypes.c_int64]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_bayes_frame"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_bayes_frame")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.POINTER(gdft_mlip_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_bayes_init"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_bayes_init")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_mlip_cfg), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_bayes_solve"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_bayes_solve")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.POINTER(gdft_mlip_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_bayes_unc"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_bayes_unc")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.POINTER(gdft_mlip_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_bayes_update"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_bayes_update")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.POINTER(gdft_mlip_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_cfg_init"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_cfg_init")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_mlip_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_desc"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_desc")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_mlip_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_dim"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_dim")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_mlip_cfg)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_eval"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_eval")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_mlip_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mlip_md_step"):
+        fn = getattr(LIB_GDFT, "gdft_mlip_md_step")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_mlip_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_double)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_mo_comb"):
         fn = getattr(LIB_GDFT, "gdft_mo_comb")
         fn.restype = ctypes.c_int
