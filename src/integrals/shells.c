@@ -1235,6 +1235,566 @@ void gdft_3c_pack_d(int64_t fn, int64_t opt, int64_t wsize, double *out,
     pack_3c(fn, opt, wsize, out, offs, sh0, sh1, npairs, aux_sh, stride, qpair, qaux, tol, atm, natm, bas, nbas, env, nthreads);
 }
 
+/* Streaming Direct-RI-J descriptor with bounded sparse-pair high-L cache + on-the-fly streaming.
+ * Active orbital shell pairs are packed into a compact O(N) basis-pair vector of length tot_nij.
+ * The highest-cost auxiliary shells (sorted by nprim*(l+1)*(l+2)) are cached up to _STREAM_CACHE_BYTES
+ * (256 MiB) for BLAS dgemm contraction; all remaining (cheap s/p) shells stream on the fly with
+ * Schwarz + density/coefficient early-exit screening. Memory stays strictly O(N_aux + N_pairs) + 256 MiB. */
+enum { _STREAM_CACHE_BYTES = 256u << 20 };
+
+void *gdft_big_alloc(size_t bytes);
+void gdft_big_free(void *mem);
+
+typedef struct {
+    double qk;
+    int32_t sh, k0, nk, c_row;
+} stream_aux_t;
+
+typedef struct {
+    int64_t fn3, w3, norb, nbas, natm, n, naux, max_sh, nact, naxsh, tot_nij;
+    int64_t nax_cache, naux_cache;
+    double tol, max_qp, max_qk_stream;
+    int *atm, *bas;
+    double *env;
+    int64_t *offs;
+    pair3c_t *pairs; /* row_off stores compact offset into [0..tot_nij) */
+    stream_aux_t *aux; /* [0..nax_cache-1] cached, [nax_cache..naxsh-1] streamed */
+    double *cache; /* (naux_cache, tot_nij) sparse-pair 3c cache, or NULL */
+    void *opt;
+    void (*opt_del)(void **);
+} gdft_df_stream;
+
+typedef struct {
+    double qd, q;
+    int64_t d_off;
+    int32_t i, j, nij;
+} stream_proj_pair_t;
+
+typedef struct {
+    double qc, qk;
+    int32_t sh, k0, nk;
+} stream_acc_aux_t;
+
+static int cmp_stream_proj_pair(const void *a, const void *b) {
+    const double qa = ((const stream_proj_pair_t *)a)->qd, qb = ((const stream_proj_pair_t *)b)->qd;
+    return (qb > qa) - (qb < qa);
+}
+
+static int cmp_stream_acc_aux(const void *a, const void *b) {
+    const double qa = ((const stream_acc_aux_t *)a)->qc, qb = ((const stream_acc_aux_t *)b)->qc;
+    return (qb > qa) - (qb < qa);
+}
+
+static int cmp_stream_pair_work(const void *a, const void *b) {
+    const pair3c_t *pa = (const pair3c_t *)a, *pb = (const pair3c_t *)b;
+    const double wa = (double)(pa->ni * pa->nj) * pa->q;
+    const double wb = (double)(pb->ni * pb->nj) * pb->q;
+    return (wb > wa) - (wb < wa);
+}
+
+void gdft_3c_stream_free(void *stream) {
+    gdft_df_stream *s = (gdft_df_stream *)stream;
+    if (!s)
+        return;
+    if (s->opt && s->opt_del)
+        s->opt_del(&s->opt);
+    gdft_big_free(s->cache);
+    free(s->atm);
+    free(s->bas);
+    free(s->env);
+    free(s->offs);
+    free(s->pairs);
+    free(s->aux);
+    free(s);
+}
+
+void gdft_3c_stream_set_opt(void *stream, void *opt, void (*opt_del)(void **)) {
+    gdft_df_stream *s = (gdft_df_stream *)stream;
+    if (!s)
+        return;
+    if (s->opt && s->opt_del)
+        s->opt_del(&s->opt);
+    s->opt = opt;
+    s->opt_del = opt_del;
+}
+
+size_t gdft_3c_stream_cache_bytes(const void *stream) {
+    const gdft_df_stream *s = (const gdft_df_stream *)stream;
+    if (!s || !s->cache)
+        return 0;
+    return (size_t)s->naux_cache * (size_t)s->tot_nij * sizeof(double);
+}
+
+void gdft_3c_stream_fill_cache(void *stream, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    gdft_df_stream *s = (gdft_df_stream *)stream;
+    if (!s || s->nax_cache <= 0 || s->tot_nij <= 0 || s->cache)
+        return;
+    const size_t bytes = (size_t)s->naux_cache * (size_t)s->tot_nij * sizeof(double);
+    s->cache = gdft_big_alloc(bytes);
+    if (!s->cache) {
+        s->nax_cache = 0;
+        s->naux_cache = 0;
+        return;
+    }
+    const int64_t nax_c = s->nax_cache, nact = s->nact, tot_nij = s->tot_nij;
+    const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
+    const double tol = s->tol, max_qp = s->max_qp;
+    int *atm = s->atm, *bas = s->bas;
+    const int64_t natm = s->natm, nbas = s->nbas;
+    double *env = s->env;
+    const int64_t nth = nthreads > 1 ? nthreads : 1;
+
+#pragma omp parallel num_threads(nth)
+    {
+        GDFT_SPAN_WORK("ints");
+        double *blk = scr(4, max * max * max), *work = scr(5, wsize);
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t ak = 0; ak < nax_c; ak++) {
+            const stream_aux_t ax = s->aux[ak];
+            double *restrict kbase = s->cache + (size_t)ax.c_row * (size_t)tot_nij;
+            memset(kbase, 0, (size_t)ax.nk * (size_t)tot_nij * sizeof(double));
+            if (nact == 0 || max_qp * ax.qk < tol)
+                continue;
+            const int k = (int)ax.sh;
+            const int64_t nk = ax.nk;
+            for (int64_t r = 0; r < nact; r++) {
+                const pair3c_t p = s->pairs[r];
+                if (p.q * ax.qk < tol)
+                    continue;
+                int shs[3] = { p.j, p.i, k };
+                if (!INTG(fn3, blk, shs, env, opt, work))
+                    continue;
+                const int64_t nij = (int64_t)p.ni * (int64_t)p.nj;
+                const int64_t poff = p.row_off;
+                if (nij == 1) {
+                    for (int64_t c = 0; c < nk; c++)
+                        kbase[(size_t)c * (size_t)tot_nij + (size_t)poff] = blk[c];
+                } else {
+                    for (int64_t c = 0; c < nk; c++)
+                        memcpy(kbase + (size_t)c * (size_t)tot_nij + (size_t)poff,
+                            blk + c * nij, (size_t)nij * sizeof(double));
+                }
+            }
+        }
+    }
+}
+
+void *gdft_3c_stream_new(int64_t fn3, int64_t w3, const int64_t *offs, int64_t norb,
+    const int64_t *sh0, const int64_t *sh1, int64_t npairs, const double *qpair,
+    const double *qaux, double tol, const int *atm, int64_t natm, const int *bas,
+    int64_t nbas, const double *env, int64_t env_len) {
+    gdft_df_stream *s = calloc(1, sizeof(*s));
+    if (!s)
+        return NULL;
+    const int64_t n = offs[norb], naux = offs[nbas] - n, naxsh = nbas - norb;
+    s->fn3 = fn3;
+    s->w3 = w3;
+    s->norb = norb;
+    s->nbas = nbas;
+    s->natm = natm;
+    s->n = n;
+    s->naux = naux;
+    s->naxsh = naxsh;
+    s->tol = tol;
+    s->max_sh = max_sh(offs, nbas);
+    s->atm = malloc((size_t)(natm * 6) * sizeof(int));
+    s->bas = malloc((size_t)(nbas * 8) * sizeof(int));
+    s->env = malloc((size_t)env_len * sizeof(double));
+    s->offs = malloc((size_t)(nbas + 1) * sizeof(int64_t));
+    s->aux = malloc((size_t)naxsh * sizeof(stream_aux_t));
+    if (!s->atm || !s->bas || !s->env || !s->offs || !s->aux) {
+        gdft_3c_stream_free(s);
+        return NULL;
+    }
+    memcpy(s->atm, atm, (size_t)(natm * 6) * sizeof(int));
+    memcpy(s->bas, bas, (size_t)(nbas * 8) * sizeof(int));
+    memcpy(s->env, env, (size_t)env_len * sizeof(double));
+    memcpy(s->offs, offs, (size_t)(nbas + 1) * sizeof(int64_t));
+
+    /* Sort auxiliary shells by descending cost per basis function: nprim * (l+1) * (l+2),
+     * so high-angular-momentum (g/f/d) shells fill the bounded sparse cache first. */
+    const gdft_mark mk = gdft_arena_mark();
+    braket_t *aux_ord = gdft_take((size_t)naxsh * sizeof(braket_t));
+    double max_qk = 0.0;
+    for (int64_t a = 0; a < naxsh; a++) {
+        const double qk = qaux[a];
+        if (qk > max_qk)
+            max_qk = qk;
+        const int64_t sh = norb + a;
+        const int64_t l = bas[sh * 8 + 1];
+        const int64_t nprim = bas[sh * 8 + 2] > 0 ? bas[sh * 8 + 2] : 1;
+        const double cost_per_fn = (double)(nprim * (l + 1) * (l + 2)) + 1e-6 * qk;
+        aux_ord[a] = (braket_t) { cost_per_fn, (int32_t)sh, 0 };
+    }
+    qsort(aux_ord, (size_t)naxsh, sizeof(braket_t), cmp_braket);
+    for (int64_t a = 0; a < naxsh; a++) {
+        const int64_t sh = aux_ord[a].i;
+        s->aux[a] = (stream_aux_t) {
+            qaux[sh - norb], (int32_t)sh, (int32_t)(offs[sh] - n), (int32_t)(offs[sh + 1] - offs[sh]), -1
+        };
+    }
+    gdft_arena_free(mk);
+
+    int64_t nact = 0;
+    for (int64_t p = 0; p < npairs; p++)
+        if (qpair[p] * max_qk >= tol)
+            nact++;
+    s->pairs = malloc((size_t)(nact > 0 ? nact : 1) * sizeof(pair3c_t));
+    if (!s->pairs) {
+        gdft_3c_stream_free(s);
+        return NULL;
+    }
+    double max_qp = 0.0;
+    int64_t idx = 0;
+    for (int64_t p = 0; p < npairs; p++) {
+        const double qp = qpair[p];
+        if (qp * max_qk < tol)
+            continue;
+        if (qp > max_qp)
+            max_qp = qp;
+        int64_t i = sh0[p], j = sh1[p];
+        if (offs[i] < offs[j]) {
+            const int64_t tmp = i;
+            i = j;
+            j = tmp;
+        }
+        const int64_t i0 = offs[i], j0 = offs[j];
+        s->pairs[idx++] = (pair3c_t) {
+            qp, 0, (int32_t)i, (int32_t)j, (int32_t)i0, (int32_t)j0,
+            (int32_t)(offs[i + 1] - i0), (int32_t)(offs[j + 1] - j0)
+        };
+    }
+    s->nact = idx;
+    s->max_qp = max_qp;
+    qsort(s->pairs, (size_t)idx, sizeof(pair3c_t), cmp_stream_pair_work);
+    int64_t tot_nij = 0;
+    for (int64_t r = 0; r < idx; r++) {
+        s->pairs[r].row_off = tot_nij;
+        tot_nij += (int64_t)s->pairs[r].ni * (int64_t)s->pairs[r].nj;
+    }
+    s->tot_nij = tot_nij;
+
+    /* Partition auxiliary shells into cached prefix (<= _STREAM_CACHE_BYTES) and streamed suffix. */
+    int64_t nax_c = 0, naux_c = 0;
+    if (tot_nij > 0) {
+        const int64_t max_rows = (int64_t)((size_t)_STREAM_CACHE_BYTES / ((size_t)tot_nij * sizeof(double)));
+        for (int64_t a = 0; a < naxsh; a++) {
+            if (naux_c + s->aux[a].nk > max_rows)
+                break;
+            s->aux[a].c_row = (int32_t)naux_c;
+            naux_c += s->aux[a].nk;
+            nax_c++;
+        }
+    }
+    s->nax_cache = nax_c;
+    s->naux_cache = naux_c;
+    double max_qk_st = 0.0;
+    for (int64_t a = nax_c; a < naxsh; a++)
+        if (s->aux[a].qk > max_qk_st)
+            max_qk_st = s->aux[a].qk;
+    s->max_qk_stream = max_qk_st;
+    return s;
+}
+
+void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double *dens, int64_t cnt, double *proj, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    const gdft_df_stream *s = (const gdft_df_stream *)stream;
+    const int64_t n = s->n, nn = n * n, naux = s->naux, nact = s->nact, naxsh = s->naxsh;
+    const int64_t tot_nij = s->tot_nij, nax_c = s->cache ? s->nax_cache : 0, naux_c = s->cache ? s->naux_cache : 0;
+    const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
+    const double tol = s->tol, d_tol = tol * 1e-2, max_qk_st = s->max_qk_stream;
+    int *atm = s->atm, *bas = s->bas;
+    const int64_t natm = s->natm, nbas = s->nbas;
+    double *env = s->env;
+    memset(proj, 0, (size_t)(cnt * naux) * sizeof(double));
+    if (nact == 0 || naxsh == 0 || cnt <= 0)
+        return;
+
+    const gdft_mark mk = gdft_arena_mark();
+    double *dpack_full = gdft_take((size_t)(cnt * tot_nij) * sizeof(double));
+    const int need_stream = (nax_c < naxsh);
+    stream_proj_pair_t *pord = need_stream ? gdft_take((size_t)nact * sizeof(stream_proj_pair_t)) : NULL;
+    int64_t np = 0;
+
+    for (int64_t r = 0; r < nact; r++) {
+        const pair3c_t p = s->pairs[r];
+        const int64_t i = p.i, j = p.j, i0 = p.i0, j0 = p.j0, ni = p.ni, nj = p.nj, nij = ni * nj;
+        const int64_t poff = p.row_off;
+        double dmax = 0.0;
+        if (i != j) {
+            for (int64_t m = 0; m < cnt; m++) {
+                const double *dm = dens + m * nn;
+                double *dmb = dpack_full + m * tot_nij + poff;
+                for (int64_t a = 0; a < ni; a++) {
+                    const double *row = dm + (i0 + a) * n + j0;
+                    for (int64_t b = 0; b < nj; b++) {
+                        const double v = row[b] + dm[(j0 + b) * n + (i0 + a)];
+                        dmb[a * nj + b] = v;
+                        const double av = fabs(v);
+                        if (av > dmax)
+                            dmax = av;
+                    }
+                }
+            }
+        } else {
+            for (int64_t m = 0; m < cnt; m++) {
+                const double *dm = dens + m * nn;
+                double *dmb = dpack_full + m * tot_nij + poff;
+                for (int64_t a = 0; a < ni; a++) {
+                    const double *row = dm + (i0 + a) * n + i0;
+                    for (int64_t b = 0; b < ni; b++) {
+                        const double v = row[b];
+                        dmb[a * ni + b] = v;
+                        const double av = fabs(v);
+                        if (av > dmax)
+                            dmax = av;
+                    }
+                }
+            }
+        }
+        if (need_stream && dmax > 0.0 && p.q * dmax * max_qk_st >= d_tol)
+            pord[np++] = (stream_proj_pair_t) { p.q * dmax, p.q, poff, (int32_t)i, (int32_t)j, (int32_t)nij };
+    }
+
+    if (naux_c > 0) {
+        double *proj_c = gdft_take((size_t)(cnt * naux_c) * sizeof(double));
+        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, naux_c, tot_nij, 1.0,
+            dpack_full, tot_nij, s->cache, tot_nij, 0.0, proj_c, naux_c);
+        for (int64_t m = 0; m < cnt; m++) {
+            const double *pm = proj_c + m * naux_c;
+            double *outm = proj + m * naux;
+            for (int64_t ak = 0; ak < nax_c; ak++) {
+                const stream_aux_t ax = s->aux[ak];
+                memcpy(outm + ax.k0, pm + ax.c_row, (size_t)ax.nk * sizeof(double));
+            }
+        }
+    }
+
+    if (need_stream && np > 0) {
+        qsort(pord, (size_t)np, sizeof(stream_proj_pair_t), cmp_stream_proj_pair);
+        const double max_qd = pord[0].qd;
+        const int64_t nth = nthreads > 1 ? nthreads : 1;
+#pragma omp parallel num_threads(nth)
+        {
+            GDFT_SPAN_WORK("ints");
+            double *blk = scr(4, max * max * max), *work = scr(5, wsize);
+            double *acc = scr(6, cnt * max);
+#pragma omp for schedule(dynamic, 1)
+            for (int64_t ak = nax_c; ak < naxsh; ak++) {
+                const stream_aux_t ax = s->aux[ak];
+                const double qk = ax.qk;
+                if (max_qd * qk < d_tol || s->max_qp * qk < tol)
+                    continue;
+                const int64_t k = ax.sh, k0 = ax.k0, nk = ax.nk;
+                memset(acc, 0, (size_t)(cnt * nk) * sizeof(double));
+                if (cnt == 1) {
+                    for (int64_t r = 0; r < np; r++) {
+                        if (pord[r].qd * qk < d_tol)
+                            break;
+                        if (pord[r].q * qk < tol)
+                            continue;
+                        int shs[3] = { pord[r].j, pord[r].i, (int)k };
+                        if (!INTG(fn3, blk, shs, env, opt, work))
+                            continue;
+                        const double *restrict dp = dpack_full + pord[r].d_off;
+                        const int64_t nij = pord[r].nij;
+                        if (nij == 1) {
+                            const double dv = dp[0];
+                            for (int64_t c = 0; c < nk; c++)
+                                acc[c] += blk[c] * dv;
+                        } else {
+                            for (int64_t c = 0; c < nk; c++) {
+                                const double *restrict cb = blk + c * nij;
+                                double sum = 0.0;
+                                for (int64_t t = 0; t < nij; t++)
+                                    sum += cb[t] * dp[t];
+                                acc[c] += sum;
+                            }
+                        }
+                    }
+                    memcpy(proj + k0, acc, (size_t)nk * sizeof(double));
+                } else {
+                    for (int64_t r = 0; r < np; r++) {
+                        if (pord[r].qd * qk < d_tol)
+                            break;
+                        if (pord[r].q * qk < tol)
+                            continue;
+                        int shs[3] = { pord[r].j, pord[r].i, (int)k };
+                        if (!INTG(fn3, blk, shs, env, opt, work))
+                            continue;
+                        const int64_t nij = pord[r].nij;
+                        const int64_t poff = pord[r].d_off;
+                        for (int64_t m = 0; m < cnt; m++) {
+                            const double *restrict dpm = dpack_full + m * tot_nij + poff;
+                            double *restrict accm = acc + m * nk;
+                            for (int64_t c = 0; c < nk; c++) {
+                                const double *restrict cb = blk + c * nij;
+                                double sum = 0.0;
+                                for (int64_t t = 0; t < nij; t++)
+                                    sum += cb[t] * dpm[t];
+                                accm[c] += sum;
+                            }
+                        }
+                    }
+                    for (int64_t m = 0; m < cnt; m++)
+                        memcpy(proj + m * naux + k0, acc + m * nk, (size_t)nk * sizeof(double));
+                }
+            }
+        }
+    }
+    gdft_arena_free(mk);
+}
+
+void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double *proj, int64_t cnt, double *coul, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    const gdft_df_stream *s = (const gdft_df_stream *)stream;
+    const int64_t n = s->n, nn = n * n, naux = s->naux, nact = s->nact, naxsh = s->naxsh;
+    const int64_t tot_nij = s->tot_nij, nax_c = s->cache ? s->nax_cache : 0, naux_c = s->cache ? s->naux_cache : 0;
+    const int64_t max = s->max_sh, wsize = s->w3, fn3 = s->fn3, opt = (int64_t)s->opt;
+    const double tol = s->tol, d_tol = tol * 1e-2, max_qp = s->max_qp;
+    int *atm = s->atm, *bas = s->bas;
+    const int64_t natm = s->natm, nbas = s->nbas;
+    double *env = s->env;
+    memset(coul, 0, (size_t)(cnt * nn) * sizeof(double));
+    if (nact == 0 || naxsh == 0 || cnt <= 0)
+        return;
+
+    const gdft_mark mk = gdft_arena_mark();
+    double *jpack_full = NULL;
+    if (naux_c > 0) {
+        double *proj_c = gdft_take((size_t)(cnt * naux_c) * sizeof(double));
+        for (int64_t m = 0; m < cnt; m++) {
+            const double *pm = proj + m * naux;
+            double *pcm = proj_c + m * naux_c;
+            for (int64_t ak = 0; ak < nax_c; ak++) {
+                const stream_aux_t ax = s->aux[ak];
+                memcpy(pcm + ax.c_row, pm + ax.k0, (size_t)ax.nk * sizeof(double));
+            }
+        }
+        jpack_full = gdft_take((size_t)(cnt * tot_nij) * sizeof(double));
+        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, tot_nij, naux_c, 1.0,
+            proj_c, naux_c, s->cache, tot_nij, 0.0, jpack_full, tot_nij);
+    }
+
+    stream_acc_aux_t *aord = (nax_c < naxsh) ? gdft_take((size_t)(naxsh - nax_c) * sizeof(stream_acc_aux_t)) : NULL;
+    int64_t na = 0;
+    for (int64_t a = nax_c; a < naxsh; a++) {
+        const stream_aux_t ax = s->aux[a];
+        double cmax = 0.0;
+        for (int64_t m = 0; m < cnt; m++) {
+            const double *pm = proj + m * naux + ax.k0;
+            for (int64_t c = 0; c < ax.nk; c++) {
+                const double av = fabs(pm[c]);
+                if (av > cmax)
+                    cmax = av;
+            }
+        }
+        if (cmax == 0.0 || max_qp * ax.qk * cmax < d_tol)
+            continue;
+        aord[na++] = (stream_acc_aux_t) { ax.qk * cmax, ax.qk, ax.sh, ax.k0, ax.nk };
+    }
+    if (na > 0)
+        qsort(aord, (size_t)na, sizeof(stream_acc_aux_t), cmp_stream_acc_aux);
+    const double max_qc = na > 0 ? aord[0].qc : 0.0;
+    const int64_t nth = nthreads > 1 ? nthreads : 1;
+
+#pragma omp parallel num_threads(nth)
+    {
+        GDFT_SPAN_WORK("ints");
+        double *blk = scr(4, max * max * max), *work = scr(5, wsize);
+        double *tot = scr(6, cnt * max * max);
+#pragma omp for schedule(dynamic, 8)
+        for (int64_t r = 0; r < nact; r++) {
+            const pair3c_t p = s->pairs[r];
+            const double qp = p.q;
+            const int64_t i = p.i, j = p.j, i0 = p.i0, j0 = p.j0, ni = p.ni, nj = p.nj, nij = ni * nj;
+            const int64_t poff = p.row_off;
+            const int do_stream = (na > 0 && qp * max_qc >= d_tol);
+            if (!jpack_full && !do_stream)
+                continue;
+            if (jpack_full) {
+                for (int64_t m = 0; m < cnt; m++)
+                    memcpy(tot + m * nij, jpack_full + m * tot_nij + poff, (size_t)nij * sizeof(double));
+            } else {
+                memset(tot, 0, (size_t)(cnt * nij) * sizeof(double));
+            }
+            if (do_stream) {
+                if (cnt == 1) {
+                    for (int64_t a = 0; a < na; a++) {
+                        if (qp * aord[a].qc < d_tol)
+                            break;
+                        if (qp * aord[a].qk < tol)
+                            continue;
+                        int shs[3] = { (int)j, (int)i, aord[a].sh };
+                        if (!INTG(fn3, blk, shs, env, opt, work))
+                            continue;
+                        const double *restrict pv = proj + aord[a].k0;
+                        const int64_t nk = aord[a].nk;
+                        if (nij == 1) {
+                            double sum = 0.0;
+                            for (int64_t c = 0; c < nk; c++)
+                                sum += blk[c] * pv[c];
+                            tot[0] += sum;
+                        } else {
+                            for (int64_t c = 0; c < nk; c++) {
+                                const double pc = pv[c];
+                                const double *restrict cb = blk + c * nij;
+                                for (int64_t t = 0; t < nij; t++)
+                                    tot[t] += cb[t] * pc;
+                            }
+                        }
+                    }
+                } else {
+                    for (int64_t a = 0; a < na; a++) {
+                        if (qp * aord[a].qc < d_tol)
+                            break;
+                        if (qp * aord[a].qk < tol)
+                            continue;
+                        int shs[3] = { (int)j, (int)i, aord[a].sh };
+                        if (!INTG(fn3, blk, shs, env, opt, work))
+                            continue;
+                        const int64_t nk = aord[a].nk, k0 = aord[a].k0;
+                        for (int64_t m = 0; m < cnt; m++) {
+                            const double *restrict pv = proj + m * naux + k0;
+                            double *restrict tm = tot + m * nij;
+                            for (int64_t c = 0; c < nk; c++) {
+                                const double pc = pv[c];
+                                const double *restrict cb = blk + c * nij;
+                                for (int64_t t = 0; t < nij; t++)
+                                    tm[t] += cb[t] * pc;
+                            }
+                        }
+                    }
+                }
+            }
+            for (int64_t m = 0; m < cnt; m++) {
+                double *cm = coul + m * nn;
+                const double *tm = tot + m * nij;
+                if (i != j) {
+                    for (int64_t a = 0; a < ni; a++) {
+                        double *restrict row = cm + (i0 + a) * n + j0;
+                        const double *restrict ta = tm + a * nj;
+                        for (int64_t b = 0; b < nj; b++) {
+                            const double v = ta[b];
+                            row[b] = v;
+                            cm[(j0 + b) * n + (i0 + a)] = v;
+                        }
+                    }
+                } else {
+                    for (int64_t a = 0; a < ni; a++) {
+                        double *restrict row = cm + (i0 + a) * n + i0;
+                        const double *restrict ta = tm + a * ni;
+                        for (int64_t b = 0; b < ni; b++)
+                            row[b] = ta[b];
+                    }
+                }
+            }
+        }
+    }
+    gdft_arena_free(mk);
+}
+
 /* Derivative three-center integrals contracted with fitted weights. */
 
 /* Largest |density| over every shell block of the orbital range, double precision. */

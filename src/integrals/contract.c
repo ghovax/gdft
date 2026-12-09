@@ -28,6 +28,8 @@ void gdft_mv_f(const double *mat, const double *vec, int64_t rows, int64_t cols,
     int64_t nthreads);
 void gdft_trans_mv_d(const double *mat, const double *vec, int64_t rows, int64_t cols, int64_t blk,
     double *output, int64_t nthreads);
+void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double *dens, int64_t cnt, double *proj, int64_t nthreads);
+void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double *proj, int64_t cnt, double *coul, int64_t nthreads);
 void gdft_trans_mv_f(const double *mat, const double *vec, int64_t rows, int64_t cols, int64_t blk,
     double *output, int64_t nthreads);
 void gdft_unpack_d(const double *packed, int64_t count, int64_t size, double *output, int64_t nthreads);
@@ -518,19 +520,25 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
         if (coul)
             blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, nn, nfit, 1.0, proj, nfit, stor, nn, 0.0, coul, nn);
     } else {
-        double *compact = scr(12, cnt * pairs);
-        if (cnt == 1) {
-            df_coul_pack_proj(stor, naux, n, dens, compact, proj, nthreads);
+        if (pack == 2) {
+            gdft_3c_stream_proj(blas, (const void *)stor, dens, cnt, proj, nthreads);
         } else {
-            pack_dens(dens, cnt, n, compact, nthreads);
-            blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, naux, pairs, 1.0, compact, pairs, stor, pairs, 0.0, proj, naux);
+            double *compact = scr(12, cnt * pairs);
+            if (cnt == 1) {
+                df_coul_pack_proj(stor, naux, n, dens, compact, proj, nthreads);
+            } else {
+                pack_dens(dens, cnt, n, compact, nthreads);
+                blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, naux, pairs, 1.0, compact, pairs, stor, pairs, 0.0, proj, naux);
+            }
         }
         if (mf->low || mf->h2_ulv)
             gdft_metfac_solve(blas, mf, proj, cnt);
         else
             apply_imet(blas, mf->rm12, naux, nfit, cnt, proj);
         if (coul) {
-            if (cnt == 1) {
+            if (pack == 2) {
+                gdft_3c_stream_acc(blas, (const void *)stor, proj, cnt, coul, nthreads);
+            } else if (cnt == 1) {
                 df_coul_pack_acc(stor, naux, n, proj, coul, nthreads);
             } else {
                 double *cpack = scr(13, cnt * pairs);

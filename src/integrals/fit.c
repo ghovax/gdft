@@ -11,8 +11,19 @@
 /* libcint atm and bas row layout */
 enum { _ATOM_OF = 0,
     _PTR_COORD = 1,
+    _NPRIM_OF = 2,
+    _NCTR_OF = 3,
+    _PTR_EXP = 5,
+    _PTR_COEFF = 6,
     _ATM_SLOTS = 6,
-    _BAS_SLOTS = 8 };
+    _BAS_SLOTS = 8,
+    _PTR_ENV_START = 20 };
+
+void *gdft_3c_stream_new(int64_t fn3, int64_t w3, const int64_t *offs, int64_t norb,
+    const int64_t *sh0, const int64_t *sh1, int64_t npairs, const double *qpair,
+    const double *qaux, double tol, const int *atm, int64_t natm, const int *bas,
+    int64_t nbas, const double *env, int64_t env_len);
+void gdft_3c_stream_free(void *stream);
 
 int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3,
     const int64_t *offs, int64_t norb, const double *schwarz, double tol, double metric_tol, int *atm,
@@ -31,11 +42,12 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
     int64_t *sh1 = gdft_take((size_t)npairs * sizeof(int64_t));
     double *pair_q = gdft_take((size_t)npairs * sizeof(double));
     double *aux_q = gdft_take((size_t)(nbas - norb) * sizeof(double));
-    /* with exchange the integrals stay in double until the metric solve has run */
-    const int64_t raw_cap = pack ? (naux * stride) : (naux * n * n);
-    double *raw = gdft_big_alloc((size_t)raw_cap * sizeof(double));
+    /* pack == 2 streams Direct-RI-J on the fly with O(N_aux + N_pairs) memory (zero 3c tensor). */
+    const int is_stream = (pack == 2);
+    const int64_t raw_cap = is_stream ? 0 : (pack ? (naux * stride) : (naux * n * n));
+    double *raw = is_stream ? NULL : gdft_big_alloc((size_t)raw_cap * sizeof(double));
     int64_t kept = 0;
-    if (metric && sh0 && sh1 && pair_q && aux_q && raw) {
+    if (metric && sh0 && sh1 && pair_q && aux_q && (is_stream || raw)) {
         gdft_int_mat(fn2, 0, w2, metric, offs, aux_sh, aux_sh, 1, 1, naux, naux, atm, natm, bas, nbas, env, nthreads);
         gdft_sh_pairs(0, norb, sh0, sh1);
         for (int64_t p = 0; p < npairs; p++)
@@ -47,15 +59,43 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
                     peak = metric[f * naux + f];
             aux_q[s - norb] = (double)sqrt(peak);
         }
-        if (pack)
-            gdft_3c_pack(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
-                env, nthreads);
-        else
-            gdft_3c_pack_d(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
-                env, nthreads);
+        if (!is_stream) {
+            if (pack)
+                gdft_3c_pack(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
+                    env, nthreads);
+            else
+                gdft_3c_pack_d(fn3, opt3, w3, raw, offs, sh0, sh1, npairs, aux_sh, stride, pair_q, aux_q, tol, atm, natm, bas, nbas,
+                    env, nthreads);
+        }
 
         kept = gdft_metfac_init(blas, metric, naux, metric_tol, mf, nthreads);
-        if (kept > 0 && pack) {
+        if (kept > 0 && is_stream) {
+            int64_t env_len = _PTR_ENV_START;
+            for (int64_t a = 0; a < natm; a++) {
+                const int64_t c_end = atm[a * _ATM_SLOTS + _PTR_COORD] + 3;
+                const int64_t z_end = atm[a * _ATM_SLOTS + 3] + 1;
+                if (c_end > env_len)
+                    env_len = c_end;
+                if (z_end > env_len)
+                    env_len = z_end;
+            }
+            for (int64_t s = 0; s < nbas; s++) {
+                const int *b = bas + s * _BAS_SLOTS;
+                const int64_t e_end = b[_PTR_EXP] + b[_NPRIM_OF];
+                const int64_t c_end = b[_PTR_COEFF] + b[_NPRIM_OF] * b[_NCTR_OF];
+                if (e_end > env_len)
+                    env_len = e_end;
+                if (c_end > env_len)
+                    env_len = c_end;
+            }
+            void *st = gdft_3c_stream_new(fn3, w3, offs, norb, sh0, sh1, npairs, pair_q, aux_q, tol,
+                atm, natm, bas, nbas, env, env_len);
+            if (!st) {
+                gdft_metfac_free(mf), kept = 0;
+            } else {
+                *store = (double *)st;
+            }
+        } else if (kept > 0 && pack) {
             /* without exchange the raw integrals are all the contractions need */
             *store = raw, raw = NULL;
         } else if (kept > 0) {
@@ -105,8 +145,8 @@ int gdft_df_grad(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_
     int bad = !coeff || (hyb_x != 0.0 && !wts) || !orb || !aux || !metric || !deriv || !rows;
     if (!bad) {
         if (pack) {
-            /* c = V^-1 (P|D) from the raw integrals, M = c c^T */
-            gdft_df_coul(blas, store, mf, n, 1, dens, 1, coeff, NULL, nthreads);
+            /* c = V^-1 (P|D) from the raw or streamed integrals, M = c c^T */
+            gdft_df_coul(blas, store, mf, n, pack, dens, 1, coeff, NULL, nthreads);
             for (int64_t p = 0; p < naux; p++)
                 for (int64_t q = 0; q < naux; q++)
                     metric[p * naux + q] = coeff[p] * coeff[q];

@@ -11,17 +11,24 @@ static const double _DFIT_TOL = 1e-11, _DFIT_METRIC_TOL = 1e-10, _DFIT_GRAD_TOL 
 #include "gdft_parallel.h"
 #include "priv.h"
 
+void gdft_3c_stream_free(void *stream);
+void gdft_3c_stream_set_opt(void *stream, void *opt, void (*opt_del)(void **));
+void gdft_3c_stream_fill_cache(void *stream, int64_t nthreads);
+size_t gdft_3c_stream_cache_bytes(const void *stream);
+
 typedef struct {
     _Atomic int refs;
+    int is_stream;
     double *data;
     gdft_metfac mf;
 } df_store_rc_t;
 
-static df_store_rc_t *df_store_rc_init(double *data, const gdft_metfac *mf) {
+static df_store_rc_t *df_store_rc_init(double *data, const gdft_metfac *mf, int is_stream) {
     if (!data) return NULL;
     df_store_rc_t *rc = malloc(sizeof(*rc));
     if (!rc) return NULL;
     atomic_init(&rc->refs, 1);
+    rc->is_stream = is_stream;
     rc->data = data;
     rc->mf = *mf;
     return rc;
@@ -31,27 +38,35 @@ static void df_store_rc_retain(df_store_rc_t *rc) {
     if (rc) atomic_fetch_add_explicit(&rc->refs, 1, memory_order_relaxed);
 }
 
-static void df_store_rc_release(df_store_rc_t *rc, double *fallback, gdft_metfac *mf_fallback) {
+static void df_store_rc_release(df_store_rc_t *rc, double *fallback, gdft_metfac *mf_fallback, int is_stream) {
     if (rc) {
         if (atomic_fetch_sub_explicit(&rc->refs, 1, memory_order_acq_rel) == 1) {
-            gdft_big_free(rc->data);
+            if (rc->is_stream)
+                gdft_3c_stream_free(rc->data);
+            else
+                gdft_big_free(rc->data);
             gdft_metfac_free(&rc->mf);
             free(rc);
         }
     } else {
-        gdft_big_free(fallback);
+        if (is_stream)
+            gdft_3c_stream_free(fallback);
+        else
+            gdft_big_free(fallback);
         if (mf_fallback)
             gdft_metfac_free(mf_fallback);
     }
 }
 
 /* Geometry- and basis-keyed in-memory DF cache (8-slot LRU, thread-safe, atexit-cleaned).
- * Reuses factored metric and 3-center tensors across Opt Freq, Link1, Counterpoise, and ONIOM. */
+ * Reuses factored metric and 3-center tensors across Opt Freq, Link1, Counterpoise, and ONIOM.
+ * Packed J-only tensors above _DF_PACK_INCORE_BUDGET stream on the fly (pack == 2) with O(N_aux + N_pairs) memory. */
 enum {
     _DF_CACHE_SLOTS = 8,
     _DF_CACHE_BUDGET = 512u << 20,
     _DF_CACHE_MAX_ENTRY = 384u << 20
 };
+static const size_t _DF_PACK_INCORE_BUDGET = (size_t)1536u << 20;
 typedef struct {
     int valid;
     uint64_t hash;
@@ -84,7 +99,7 @@ static void df_cache_slot_free(df_cache_slot_t *s) {
     if (!s->valid)
         return;
     free(s->bas), free(s->env), free(s->offs);
-    df_store_rc_release(s->store_rc, s->store, &s->mf);
+    df_store_rc_release(s->store_rc, s->store, &s->mf, s->pack == 2);
     memset(s, 0, sizeof(*s));
 }
 
@@ -94,7 +109,7 @@ static void df_cache_clear(void) {
 }
 
 void gdft_dfit_free(gdft_dfit *d) {
-    df_store_rc_release((df_store_rc_t *)d->store_rc, d->store, &d->mf);
+    df_store_rc_release((df_store_rc_t *)d->store_rc, d->store, &d->mf, d->pack == 2);
     free(d->env), free(d->bas), free(d->offs);
     memset(d, 0, sizeof(*d));
 }
@@ -160,7 +175,9 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             offs[sh + 1] = offs[sh] + gdft_nfn(x->l, 0);
         }
     const int64_t n = m->nao, naux = offs[nsh] - n;
-    const int pack = omega > 0.0 ? 0 : (force_pack || job->func->hyb_x == 0.0);
+    const int pack_req = omega > 0.0 ? 0 : (force_pack || job->func->hyb_x == 0.0);
+    const size_t pack_bytes = (size_t)naux * (size_t)(n * (n + 1) / 2) * sizeof(double);
+    const int pack = !pack_req ? 0 : (pack_bytes > (size_t)_DF_PACK_INCORE_BUDGET ? 2 : 1);
     double *store = NULL;
     gdft_metfac mf = { 0 };
     int64_t kept = 0;
@@ -201,7 +218,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     if (!cache_hit) {
         const size_t df_cache_budget = (size_t)_DF_CACHE_BUDGET;
         const size_t df_cache_max_entry = (size_t)_DF_CACHE_MAX_ENTRY;
-        const int64_t est_len = pack ? (naux * (n * (n + 1) / 2)) : (naux * n * n);
+        const int64_t est_len = (pack == 2) ? (naux * naux) : (pack ? (naux * (n * (n + 1) / 2)) : (naux * n * n));
         const size_t est_bytes = (size_t)est_len * sizeof(double);
         size_t pre_used = 0;
         for (int i = 0; i < _DF_CACHE_SLOTS; i++)
@@ -223,9 +240,16 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
         const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, nsh, env);
         kept = gdft_df_make(job->bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
             schwarz, tol, metric_tol, (int *)m->atm, m->natm, bas, nsh, env, pack, &mf, &store, nthreads);
+        if (pack == 2 && store && kept > 0) {
+            gdft_3c_stream_set_opt(store, opt, ci->opt_del);
+            gdft_3c_stream_fill_cache(store, nthreads);
+            opt = NULL;
+        }
         ci->opt_del(&opt);
         /* Cache DF tensors within a bounded total-memory LRU budget for reuse across Counterpoise / Opt Freq / Link1. */
-        const int64_t store_len = pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n);
+        const int64_t store_len = (pack == 2)
+            ? (naux * naux + (int64_t)(gdft_3c_stream_cache_bytes(store) / sizeof(double)))
+            : (pack ? (naux * (n * (n + 1) / 2)) : (kept * n * n));
         const size_t store_bytes = (size_t)store_len * sizeof(double);
         if (store && kept > 0 && store_bytes <= df_cache_max_entry) {
             if (!_df_cache_atexit_set) {
@@ -258,7 +282,7 @@ static double *dfit_init_core(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             }
             df_cache_slot_t *sl = &_df_cache[victim];
             df_cache_slot_free(sl);
-            store_rc = !mf.h2_ulv ? df_store_rc_init(store, &mf) : NULL;
+            store_rc = !mf.h2_ulv ? df_store_rc_init(store, &mf, pack == 2) : NULL;
             sl->bas = malloc((size_t)(nsh * BAS_SLOTS) * sizeof(int));
             sl->env = malloc((size_t)env_len * sizeof(double));
             sl->offs = malloc((size_t)(nsh + 1) * sizeof(int64_t));
