@@ -29,7 +29,7 @@ extern "C" {
 /** @brief Default deterministic PRNG seed. */
 #define GDFT_AFQMC_SEED 42
 /** @brief Default Taylor expansion order for the HS exponential propagator. */
-#define GDFT_AFQMC_TAYLOR_ORDER 6
+#define GDFT_AFQMC_TAYLOR_ORDER 8
 /** @brief Default multiplier for the sqrt(2/dt) local-energy outlier cap. */
 #define GDFT_AFQMC_ENERGY_CAP 1.0
 /** @brief Default magnitude cap per auxiliary-field force-bias component. */
@@ -40,6 +40,10 @@ extern "C" {
 #define GDFT_AFQMC_W_MIN 0.0009765625
 /** @brief Default upper walker weight clamp. */
 #define GDFT_AFQMC_W_MAX 16.0
+/** @brief Default orthogonality norm cutoff in small complex SVD completion. */
+#define GDFT_AFQMC_ORTH_CUT 1e-6
+/** @brief Default LU pivot cutoff for determinant phase evaluation in complex SVD. */
+#define GDFT_AFQMC_LU_PIVOT_CUT 1e-15
 
 /** @brief Runtime configuration and numerical tolerances for phaseless AFQMC. */
 typedef struct {
@@ -52,12 +56,14 @@ typedef struct {
     int pop_ctrl_steps; /**< Steps between stochastic comb population control (default 8). */
     uint64_t seed;      /**< Deterministic splitmix64/xoshiro256** PRNG seed (default 42). */
     int use_gpu;        /**< Non-zero enables gdft_gpu_ops batched GEMM dispatch when available (default 0). */
-    int taylor_order;   /**< Taylor expansion order for exp(V(x)) propagator (default 6). */
+    int taylor_order;   /**< Taylor expansion order for exp(V(x)) propagator (default 8). */
     double energy_cap;  /**< Outlier cap multiplier on sqrt(2/dt) local-energy guard (default 1.0). */
     double fb_cap;      /**< Maximum magnitude per force-bias component (default 1.0). */
     double ovlp_cut;    /**< Singularity cutoff for overlap determinants and LU pivots (default 1e-12). */
     double w_min;       /**< Lower weight clamp per walker (default 0.0009765625). */
     double w_max;       /**< Upper weight clamp per walker (default 16.0). */
+    double orth_cut;    /**< Orthogonality norm cutoff in complex SVD completion (default 1e-6). */
+    double lu_pivot_cut; /**< LU pivot cutoff for determinant phase in complex SVD (default 1e-15). */
     int nthreads;       /**< OpenMP thread count; 0 uses runtime default. */
 } gdft_afqmc_cfg;
 
@@ -124,7 +130,7 @@ int gdft_afqmc_local_energy(const gdft_blas *blas, const gdft_afqmc_in *in, cons
  * @brief Run phaseless Auxiliary-Field Quantum Monte Carlo propagation and block averaging.
  *
  * Performs mean-field background subtraction, hybrid importance-sampled Hubbard-Stratonovich
- * propagation with dynamic force bias, 6th-order Taylor matrix exponential, cos(dtheta) phaseless
+ * propagation with dynamic force bias, Taylor matrix exponential, cos(dtheta) phaseless
  * projection, periodic MGS re-orthogonalization, and stochastic comb population control.
  *
  * @param blas CBLAS/LAPACK function pointer table.

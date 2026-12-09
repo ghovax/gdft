@@ -38,6 +38,20 @@ class QMCConfig:
         jastrow_sr_iter: Number of Stochastic Reconfiguration iterations (default 8).
         dmc_et_damp: Population-control damping factor for DMC trial energy E_T (default 0.125).
         ao_exp_cut: Gaussian exponent screening cutoff in AO evaluation (default 64.0).
+        r_min: Interparticle distance floor in bohr for Coulomb and Jastrow terms (default 1e-12).
+        det_min: Minimum determinant and LU pivot magnitude cutoff (default 1e-300).
+        init_retries: Maximum walker initialization retry attempts (default 64).
+        jastrow_b_min: Lower bound on optimized e-e Jastrow parameters b_ud/b_uu in bohr^-1 (default 0.125).
+        jastrow_b_max: Upper bound on optimized e-e Jastrow parameters b_ud/b_uu in bohr^-1 (default 16.0).
+        jastrow_c_max: Symmetric bound on optimized e-n Jastrow parameter |c_en| in bohr^-1 (default 2.0).
+        sr_pivot_cut: Pivot singularity cutoff for the 3x3 SR linear solve (default 1e-18).
+        sr_ess_min: Minimum effective sample size fraction for SR correlated sampling (default 0.25).
+        sr_diag_shift: Additive diagonal shift factor multiplying jastrow_sr_reg in SR (default 1e-6).
+        sr_bt_steps: Number of backtracking line-search trial steps in SR (default 8).
+        sr_bt_scale: Geometric backtracking step scale factor in SR (default 0.5).
+        dmc_ecut_min: Minimum local-energy cutoff floor in Hartree for DMC branching (default 2.0).
+        dmc_ecut_scale: Coefficient multiplying 1/sqrt(dmc_dt) for DMC local-energy cutoff (default 2.0).
+        dmc_exp_clamp: Symmetric clamp on the DMC branching weight exponent (default 10.0).
     """
 
     n_walkers: int = 128
@@ -57,6 +71,20 @@ class QMCConfig:
     jastrow_sr_iter: int = 8
     dmc_et_damp: float = 0.125
     ao_exp_cut: float = 64.0
+    r_min: float = 1e-12
+    det_min: float = 1e-300
+    init_retries: int = 64
+    jastrow_b_min: float = 0.125
+    jastrow_b_max: float = 16.0
+    jastrow_c_max: float = 2.0
+    sr_pivot_cut: float = 1e-18
+    sr_ess_min: float = 0.25
+    sr_diag_shift: float = 1e-6
+    sr_bt_steps: int = 8
+    sr_bt_scale: float = 0.5
+    dmc_ecut_min: float = 2.0
+    dmc_ecut_scale: float = 2.0
+    dmc_exp_clamp: float = 10.0
 
     def to_c(self) -> ffi.gdft_qmc_cfg:
         """Convert this configuration into a C ``gdft_qmc_cfg`` struct.
@@ -83,6 +111,20 @@ class QMCConfig:
         c.jastrow_sr_iter = int(self.jastrow_sr_iter)
         c.dmc_et_damp = float(self.dmc_et_damp)
         c.ao_exp_cut = float(self.ao_exp_cut)
+        c.r_min = float(self.r_min)
+        c.det_min = float(self.det_min)
+        c.init_retries = int(self.init_retries)
+        c.jastrow_b_min = float(self.jastrow_b_min)
+        c.jastrow_b_max = float(self.jastrow_b_max)
+        c.jastrow_c_max = float(self.jastrow_c_max)
+        c.sr_pivot_cut = float(self.sr_pivot_cut)
+        c.sr_ess_min = float(self.sr_ess_min)
+        c.sr_diag_shift = float(self.sr_diag_shift)
+        c.sr_bt_steps = int(self.sr_bt_steps)
+        c.sr_bt_scale = float(self.sr_bt_scale)
+        c.dmc_ecut_min = float(self.dmc_ecut_min)
+        c.dmc_ecut_scale = float(self.dmc_ecut_scale)
+        c.dmc_exp_clamp = float(self.dmc_exp_clamp)
         return c
 
 
@@ -158,6 +200,20 @@ def default_config() -> QMCConfig:
         jastrow_sr_iter=int(c.jastrow_sr_iter),
         dmc_et_damp=float(c.dmc_et_damp),
         ao_exp_cut=float(c.ao_exp_cut),
+        r_min=float(c.r_min),
+        det_min=float(c.det_min),
+        init_retries=int(c.init_retries),
+        jastrow_b_min=float(c.jastrow_b_min),
+        jastrow_b_max=float(c.jastrow_b_max),
+        jastrow_c_max=float(c.jastrow_c_max),
+        sr_pivot_cut=float(c.sr_pivot_cut),
+        sr_ess_min=float(c.sr_ess_min),
+        sr_diag_shift=float(c.sr_diag_shift),
+        sr_bt_steps=int(c.sr_bt_steps),
+        sr_bt_scale=float(c.sr_bt_scale),
+        dmc_ecut_min=float(c.dmc_ecut_min),
+        dmc_ecut_scale=float(c.dmc_ecut_scale),
+        dmc_exp_clamp=float(c.dmc_exp_clamp),
     )
 
 

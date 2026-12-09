@@ -10,6 +10,69 @@
 extern "C" {
 #endif
 
+/** @brief Default number of Monte Carlo walkers in the ensemble. */
+#define GDFT_QMC_NWALKERS 128
+/** @brief Default number of production statistical blocks. */
+#define GDFT_QMC_NBLOCKS 64
+/** @brief Default number of Monte Carlo sweeps per block. */
+#define GDFT_QMC_NSTEPS_BLOCK 16
+/** @brief Default number of equilibration blocks before production. */
+#define GDFT_QMC_NEQUIL_BLOCKS 16
+/** @brief Default VMC drift-diffusion proposal time step in Ha^-1. */
+#define GDFT_QMC_VMC_STEP 0.5
+/** @brief Default DMC imaginary-time step in Ha^-1 (1 / 64). */
+#define GDFT_QMC_DMC_DT 0.015625
+/** @brief Default deterministic PRNG seed. */
+#define GDFT_QMC_SEED 42ULL
+/** @brief Default flag enabling the Pade Kato-cusp Jastrow factor. */
+#define GDFT_QMC_USE_JASTROW 1
+/** @brief Default opposite-spin e-e Pade denominator parameter b_ud in bohr^-1. */
+#define GDFT_QMC_JASTROW_B_UD 1.0
+/** @brief Default same-spin e-e Pade denominator parameter b_uu in bohr^-1. */
+#define GDFT_QMC_JASTROW_B_UU 1.0
+/** @brief Default electron-nucleus Pade numerator parameter c_en in bohr^-1. */
+#define GDFT_QMC_JASTROW_C_EN 0.0
+/** @brief Default electron-nucleus Pade denominator parameter d_en in bohr^-1. */
+#define GDFT_QMC_JASTROW_D_EN 1.0
+/** @brief Default maximum Stochastic Reconfiguration parameter step. */
+#define GDFT_QMC_JASTROW_SR_STEP 0.25
+/** @brief Default diagonal Tikhonov regularization for the SR overlap matrix. */
+#define GDFT_QMC_JASTROW_SR_REG 1e-2
+/** @brief Default number of Stochastic Reconfiguration iterations. */
+#define GDFT_QMC_JASTROW_SR_ITER 8
+/** @brief Default population-control damping factor for DMC trial energy E_T. */
+#define GDFT_QMC_DMC_ET_DAMP 0.125
+/** @brief Default Gaussian exponent screening cutoff in gdft_xc_bas_eval. */
+#define GDFT_QMC_AO_EXP_CUT 64.0
+/** @brief Default minimum interparticle distance floor in bohr for Coulomb and Jastrow terms. */
+#define GDFT_QMC_R_MIN 1e-12
+/** @brief Default minimum determinant and LU pivot magnitude cutoff. */
+#define GDFT_QMC_DET_MIN 1e-300
+/** @brief Default maximum walker initialization retry attempts. */
+#define GDFT_QMC_INIT_RETRIES 64
+/** @brief Default lower bound on optimized e-e Jastrow parameters b_ud and b_uu in bohr^-1. */
+#define GDFT_QMC_JASTROW_B_MIN 0.125
+/** @brief Default upper bound on optimized e-e Jastrow parameters b_ud and b_uu in bohr^-1. */
+#define GDFT_QMC_JASTROW_B_MAX 16.0
+/** @brief Default symmetric bound on optimized e-n Jastrow parameter |c_en| in bohr^-1. */
+#define GDFT_QMC_JASTROW_C_MAX 2.0
+/** @brief Default pivot singularity cutoff for the 3x3 Stochastic Reconfiguration linear solve. */
+#define GDFT_QMC_SR_PIVOT_CUT 1e-18
+/** @brief Default minimum effective sample size fraction for correlated-sampling line search. */
+#define GDFT_QMC_SR_ESS_MIN 0.25
+/** @brief Default additive diagonal shift factor multiplying jastrow_sr_reg in SR. */
+#define GDFT_QMC_SR_DIAG_SHIFT 1e-6
+/** @brief Default number of backtracking line-search trial steps in SR. */
+#define GDFT_QMC_SR_BT_STEPS 8
+/** @brief Default geometric backtracking step scale factor in SR. */
+#define GDFT_QMC_SR_BT_SCALE 0.5
+/** @brief Default minimum local-energy cutoff floor in Hartree for DMC branching. */
+#define GDFT_QMC_DMC_ECUT_MIN 2.0
+/** @brief Default coefficient multiplying 1/sqrt(dmc_dt) for DMC local-energy cutoff. */
+#define GDFT_QMC_DMC_ECUT_SCALE 2.0
+/** @brief Default symmetric clamp on the DMC branching weight exponent. */
+#define GDFT_QMC_DMC_EXP_CLAMP 10.0
+
 /**
  * @brief Configurable parameters and tolerances for Slater-Jastrow VMC and Fixed-Node DMC.
  *
@@ -34,6 +97,20 @@ typedef struct {
     int jastrow_sr_iter;      /**< Number of Stochastic Reconfiguration iterations (default 8). */
     double dmc_et_damp;       /**< Population-control damping factor for DMC trial energy E_T (default 0.125). */
     double ao_exp_cut;        /**< Gaussian exponent screening cutoff in gdft_xc_bas_eval (default 64.0). */
+    double r_min;             /**< Interparticle distance floor in bohr for Coulomb and Jastrow terms (default 1e-12). */
+    double det_min;           /**< Minimum determinant and LU pivot magnitude cutoff (default 1e-300). */
+    int init_retries;         /**< Maximum walker initialization retry attempts (default 64). */
+    double jastrow_b_min;     /**< Lower bound on optimized b_ud and b_uu in bohr^-1 (default 0.125). */
+    double jastrow_b_max;     /**< Upper bound on optimized b_ud and b_uu in bohr^-1 (default 16.0). */
+    double jastrow_c_max;     /**< Symmetric bound on optimized |c_en| in bohr^-1 (default 2.0). */
+    double sr_pivot_cut;      /**< Pivot singularity cutoff for the 3x3 SR linear solve (default 1e-18). */
+    double sr_ess_min;        /**< Minimum effective sample size fraction for SR correlated sampling (default 0.25). */
+    double sr_diag_shift;     /**< Additive diagonal shift factor multiplying jastrow_sr_reg in SR (default 1e-6). */
+    int sr_bt_steps;          /**< Number of backtracking line-search trial steps in SR (default 8). */
+    double sr_bt_scale;       /**< Geometric backtracking step scale factor in SR (default 0.5). */
+    double dmc_ecut_min;      /**< Minimum local-energy cutoff floor in Hartree for DMC branching (default 2.0). */
+    double dmc_ecut_scale;    /**< Coefficient multiplying 1/sqrt(dmc_dt) for DMC local-energy cutoff (default 2.0). */
+    double dmc_exp_clamp;     /**< Symmetric clamp on the DMC branching weight exponent (default 10.0). */
 } gdft_qmc_cfg;
 
 /**

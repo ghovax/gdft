@@ -285,3 +285,11 @@ def test_afqmc_validation_errors() -> None:
         AFQMC(mf, n_walkers=0).run()
     with pytest.raises(GDFTError):
         AFQMC(mf, dt=-0.01).run()
+    with pytest.raises(GDFTError):
+        AFQMC(mf, orth_cut=0.0).run()
+    with pytest.raises(GDFTError):
+        AFQMC(mf, lu_pivot_cut=-1e-15).run()
+    af = AFQMC(mf)
+    assert af.taylor_order == 8
+    assert af.orth_cut == 1e-6
+    assert af.lu_pivot_cut == 1e-15

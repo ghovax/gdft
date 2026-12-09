@@ -734,6 +734,8 @@ gdft_afqmc_cfg._fields_ = [
     ("ovlp_cut", ctypes.c_double),
     ("w_min", ctypes.c_double),
     ("w_max", ctypes.c_double),
+    ("orth_cut", ctypes.c_double),
+    ("lu_pivot_cut", ctypes.c_double),
     ("nthreads", ctypes.c_int),
 ]
 gdft_afqmc_in._fields_ = [
@@ -2569,6 +2571,20 @@ gdft_qmc_cfg._fields_ = [
     ("jastrow_sr_iter", ctypes.c_int),
     ("dmc_et_damp", ctypes.c_double),
     ("ao_exp_cut", ctypes.c_double),
+    ("r_min", ctypes.c_double),
+    ("det_min", ctypes.c_double),
+    ("init_retries", ctypes.c_int),
+    ("jastrow_b_min", ctypes.c_double),
+    ("jastrow_b_max", ctypes.c_double),
+    ("jastrow_c_max", ctypes.c_double),
+    ("sr_pivot_cut", ctypes.c_double),
+    ("sr_ess_min", ctypes.c_double),
+    ("sr_diag_shift", ctypes.c_double),
+    ("sr_bt_steps", ctypes.c_int),
+    ("sr_bt_scale", ctypes.c_double),
+    ("dmc_ecut_min", ctypes.c_double),
+    ("dmc_ecut_scale", ctypes.c_double),
+    ("dmc_exp_clamp", ctypes.c_double),
 ]
 gdft_qmc_res._fields_ = [
     ("energy", ctypes.c_double),

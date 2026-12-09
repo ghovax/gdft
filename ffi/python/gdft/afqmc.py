@@ -73,7 +73,7 @@ class AFQMC:
     use_gpu : bool, optional
         Enable ``gdft_gpu_ops`` batched GEMM dispatch when a GPU device is active (default ``False``).
     taylor_order : int, optional
-        Taylor expansion order for ``exp(V(x))`` propagator (default ``6``).
+        Taylor expansion order for ``exp(V(x))`` propagator (default ``8``).
     energy_cap : float, optional
         Outlier cap multiplier on ``sqrt(2 / dt)`` local-energy guard (default ``1.0``).
     fb_cap : float, optional
@@ -84,6 +84,10 @@ class AFQMC:
         Lower walker weight clamp (default ``0.0009765625``).
     w_max : float, optional
         Upper walker weight clamp (default ``16.0``).
+    orth_cut : float, optional
+        Orthogonality norm cutoff in complex SVD completion (default ``1e-6``).
+    lu_pivot_cut : float, optional
+        LU pivot cutoff for determinant phase in complex SVD (default ``1e-15``).
     nthreads : int, optional
         OpenMP thread count; ``0`` uses runtime default (default ``0``).
     det_a : np.ndarray | None, optional
@@ -112,12 +116,14 @@ class AFQMC:
         pop_ctrl_steps: int = 8,
         seed: int = 42,
         use_gpu: bool = False,
-        taylor_order: int = 6,
+        taylor_order: int = 8,
         energy_cap: float = 1.0,
         fb_cap: float = 1.0,
         ovlp_cut: float = 1e-12,
         w_min: float = 0.0009765625,
         w_max: float = 16.0,
+        orth_cut: float = 1e-6,
+        lu_pivot_cut: float = 1e-15,
         nthreads: int = 0,
         det_a: np.ndarray | None = None,
         det_b: np.ndarray | None = None,
@@ -141,6 +147,8 @@ class AFQMC:
         self.ovlp_cut = float(ovlp_cut)
         self.w_min = float(w_min)
         self.w_max = float(w_max)
+        self.orth_cut = float(orth_cut)
+        self.lu_pivot_cut = float(lu_pivot_cut)
         self.nthreads = int(nthreads)
 
         self._h1_override = None if h1 is None else np.ascontiguousarray(h1, dtype=np.float64)
@@ -286,6 +294,8 @@ class AFQMC:
         cfg.ovlp_cut = self.ovlp_cut
         cfg.w_min = self.w_min
         cfg.w_max = self.w_max
+        cfg.orth_cut = self.orth_cut
+        cfg.lu_pivot_cut = self.lu_pivot_cut
         cfg.nthreads = self.nthreads
         return cfg
 

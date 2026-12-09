@@ -308,4 +308,18 @@ def test_qmc_config_defaults() -> None:
     assert cfg.jastrow_b_uu == 1.0
     assert cfg.jastrow_c_en == 0.0
     assert cfg.jastrow_d_en == 1.0
+    assert cfg.r_min == 1e-12
+    assert cfg.det_min == 1e-300
+    assert cfg.init_retries == 64
+    assert cfg.jastrow_b_min == 0.125
+    assert cfg.jastrow_b_max == 16.0
+    assert cfg.jastrow_c_max == 2.0
+    assert cfg.sr_pivot_cut == 1e-18
+    assert cfg.sr_ess_min == 0.25
+    assert cfg.sr_diag_shift == 1e-6
+    assert cfg.sr_bt_steps == 8
+    assert cfg.sr_bt_scale == 0.5
+    assert cfg.dmc_ecut_min == 2.0
+    assert cfg.dmc_ecut_scale == 2.0
+    assert cfg.dmc_exp_clamp == 10.0
     assert gdft.qmc is qmc

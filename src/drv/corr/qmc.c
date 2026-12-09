@@ -3,6 +3,7 @@
 #include "../priv.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_blas.h"
+#include "gdft/gdft_rng.h"
 #include "gdft/gdft_trc.h"
 #include "gdft/gdft_xc.h"
 #include <math.h>
@@ -13,20 +14,6 @@
 #ifdef _OPENMP
 #include <omp.h>
 #endif
-
-#define _QMC_TWO_PI 6.283185307179586476925286766559
-#define _QMC_R_MIN 1e-12
-#define _QMC_DET_MIN 1e-300
-#define _QMC_INIT_RETRIES 64
-#define _QMC_B_MIN 0.125
-#define _QMC_B_MAX 16.0
-#define _QMC_C_MAX 2.0
-
-typedef struct {
-    uint64_t s[4];
-    int has_spare;
-    double spare;
-} qmc_rng;
 
 typedef struct {
     const gdft_mol *mol;
@@ -56,79 +43,41 @@ typedef struct {
     double *grad_s, *lap_s;
 } qmc_ws;
 
-static inline uint64_t splitmix64(uint64_t *x) {
-    uint64_t z = (*x += 0x9e3779b97f4a7c15ULL);
-    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
-    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
-    return z ^ (z >> 31);
-}
-
-static inline uint64_t rotl64(uint64_t x, int k) {
-    return (x << k) | (x >> (64 - k));
-}
-
-static void rng_seed(qmc_rng *r, uint64_t seed, uint64_t stream) {
-    uint64_t state = seed + 0x9e3779b97f4a7c15ULL * (stream + 1ULL);
-    r->s[0] = splitmix64(&state);
-    r->s[1] = splitmix64(&state);
-    r->s[2] = splitmix64(&state);
-    r->s[3] = splitmix64(&state);
-    r->has_spare = 0;
-    r->spare = 0.0;
-}
-
-static inline uint64_t rng_u64(qmc_rng *r) {
-    const uint64_t result = rotl64(r->s[1] * 5ULL, 7) * 9ULL;
-    const uint64_t t = r->s[1] << 17;
-    r->s[2] ^= r->s[0];
-    r->s[3] ^= r->s[1];
-    r->s[1] ^= r->s[2];
-    r->s[0] ^= r->s[3];
-    r->s[2] ^= t;
-    r->s[3] = rotl64(r->s[3], 45);
-    return result;
-}
-
-static inline double rng_u01(qmc_rng *r) {
-    return (double)(rng_u64(r) >> 11) * (1.0 / 9007199254740992.0);
-}
-
-static inline double rng_gauss(qmc_rng *r) {
-    if (r->has_spare) {
-        r->has_spare = 0;
-        return r->spare;
-    }
-    double u1 = rng_u01(r);
-    if (u1 < 1e-300)
-        u1 = 1e-300;
-    const double u2 = rng_u01(r);
-    const double mag = sqrt(-2.0 * log(u1));
-    r->spare = mag * sin(_QMC_TWO_PI * u2);
-    r->has_spare = 1;
-    return mag * cos(_QMC_TWO_PI * u2);
-}
-
 void gdft_qmc_cfg_init(gdft_qmc_cfg *cfg) {
     if (!cfg)
         return;
     memset(cfg, 0, sizeof(*cfg));
-    cfg->n_walkers = 128;
-    cfg->n_blocks = 64;
-    cfg->n_steps_block = 16;
-    cfg->n_equil_blocks = 16;
-    cfg->vmc_step = 0.5;
-    cfg->dmc_dt = 0.015625;
-    cfg->seed = 42ULL;
-    cfg->use_jastrow = 1;
-    cfg->jastrow_b_ud = 1.0;
-    cfg->jastrow_b_uu = 1.0;
-    cfg->jastrow_c_en = 0.0;
-    cfg->jastrow_d_en = 1.0;
-    cfg->jastrow_sr_step = 0.25;
-    cfg->jastrow_sr_reg = 1e-2;
-    cfg->jastrow_sr_iter = 8;
-    cfg->dmc_et_damp = 0.125;
-    cfg->ao_exp_cut = 64.0;
+    cfg->n_walkers = GDFT_QMC_NWALKERS;
+    cfg->n_blocks = GDFT_QMC_NBLOCKS;
+    cfg->n_steps_block = GDFT_QMC_NSTEPS_BLOCK;
+    cfg->n_equil_blocks = GDFT_QMC_NEQUIL_BLOCKS;
+    cfg->vmc_step = GDFT_QMC_VMC_STEP;
+    cfg->dmc_dt = GDFT_QMC_DMC_DT;
+    cfg->seed = GDFT_QMC_SEED;
+    cfg->use_jastrow = GDFT_QMC_USE_JASTROW;
+    cfg->jastrow_b_ud = GDFT_QMC_JASTROW_B_UD;
+    cfg->jastrow_b_uu = GDFT_QMC_JASTROW_B_UU;
+    cfg->jastrow_c_en = GDFT_QMC_JASTROW_C_EN;
+    cfg->jastrow_d_en = GDFT_QMC_JASTROW_D_EN;
+    cfg->jastrow_sr_step = GDFT_QMC_JASTROW_SR_STEP;
+    cfg->jastrow_sr_reg = GDFT_QMC_JASTROW_SR_REG;
+    cfg->jastrow_sr_iter = GDFT_QMC_JASTROW_SR_ITER;
+    cfg->dmc_et_damp = GDFT_QMC_DMC_ET_DAMP;
+    cfg->ao_exp_cut = GDFT_QMC_AO_EXP_CUT;
+    cfg->r_min = GDFT_QMC_R_MIN;
+    cfg->det_min = GDFT_QMC_DET_MIN;
+    cfg->init_retries = GDFT_QMC_INIT_RETRIES;
+    cfg->jastrow_b_min = GDFT_QMC_JASTROW_B_MIN;
+    cfg->jastrow_b_max = GDFT_QMC_JASTROW_B_MAX;
+    cfg->jastrow_c_max = GDFT_QMC_JASTROW_C_MAX;
+    cfg->sr_pivot_cut = GDFT_QMC_SR_PIVOT_CUT;
+    cfg->sr_ess_min = GDFT_QMC_SR_ESS_MIN;
+    cfg->sr_diag_shift = GDFT_QMC_SR_DIAG_SHIFT;
+    cfg->sr_bt_steps = GDFT_QMC_SR_BT_STEPS;
+    cfg->sr_bt_scale = GDFT_QMC_SR_BT_SCALE;
+    cfg->dmc_ecut_min = GDFT_QMC_DMC_ECUT_MIN;
+    cfg->dmc_ecut_scale = GDFT_QMC_DMC_ECUT_SCALE;
+    cfg->dmc_exp_clamp = GDFT_QMC_DMC_EXP_CLAMP;
 }
 
 static gdft_qmc_cfg resolve_cfg(const gdft_qmc_cfg *cfg_in) {
@@ -165,6 +114,34 @@ static gdft_qmc_cfg resolve_cfg(const gdft_qmc_cfg *cfg_in) {
         out.dmc_et_damp = def.dmc_et_damp;
     if (out.ao_exp_cut <= 0.0)
         out.ao_exp_cut = def.ao_exp_cut;
+    if (out.r_min <= 0.0)
+        out.r_min = def.r_min;
+    if (out.det_min <= 0.0)
+        out.det_min = def.det_min;
+    if (out.init_retries <= 0)
+        out.init_retries = def.init_retries;
+    if (out.jastrow_b_min <= 0.0)
+        out.jastrow_b_min = def.jastrow_b_min;
+    if (out.jastrow_b_max <= 0.0 || out.jastrow_b_max < out.jastrow_b_min)
+        out.jastrow_b_max = def.jastrow_b_max;
+    if (out.jastrow_c_max <= 0.0)
+        out.jastrow_c_max = def.jastrow_c_max;
+    if (out.sr_pivot_cut <= 0.0)
+        out.sr_pivot_cut = def.sr_pivot_cut;
+    if (out.sr_ess_min <= 0.0 || out.sr_ess_min > 1.0)
+        out.sr_ess_min = def.sr_ess_min;
+    if (out.sr_diag_shift <= 0.0)
+        out.sr_diag_shift = def.sr_diag_shift;
+    if (out.sr_bt_steps <= 0)
+        out.sr_bt_steps = def.sr_bt_steps;
+    if (out.sr_bt_scale <= 0.0 || out.sr_bt_scale >= 1.0)
+        out.sr_bt_scale = def.sr_bt_scale;
+    if (out.dmc_ecut_min <= 0.0)
+        out.dmc_ecut_min = def.dmc_ecut_min;
+    if (out.dmc_ecut_scale <= 0.0)
+        out.dmc_ecut_scale = def.dmc_ecut_scale;
+    if (out.dmc_exp_clamp <= 0.0)
+        out.dmc_exp_clamp = def.dmc_exp_clamp;
     return out;
 }
 
@@ -214,7 +191,7 @@ static void ws_alloc(qmc_ws *ws, const qmc_ctx *ctx) {
 }
 
 /* Invert an n x n row-major matrix via partial-pivoting LU and return log|det| and sign. */
-static int mat_inv_det(int n, const double *a, double *lu, int *piv,
+static int mat_inv_det(int n, const double *a, double det_min, double *lu, int *piv,
     double *a_inv, double *log_abs_det, int *sign_out) {
     if (n <= 0) {
         *log_abs_det = 0.0;
@@ -223,7 +200,7 @@ static int mat_inv_det(int n, const double *a, double *lu, int *piv,
     }
     if (n == 1) {
         const double v = a[0];
-        if (fabs(v) < _QMC_DET_MIN)
+        if (fabs(v) < det_min)
             return -1;
         *sign_out = v > 0.0 ? 1 : -1;
         *log_abs_det = log(fabs(v));
@@ -232,7 +209,7 @@ static int mat_inv_det(int n, const double *a, double *lu, int *piv,
     }
     if (n == 2) {
         const double det = a[0] * a[3] - a[1] * a[2];
-        if (fabs(det) < _QMC_DET_MIN)
+        if (fabs(det) < det_min)
             return -1;
         const double inv = 1.0 / det;
         *sign_out = det > 0.0 ? 1 : -1;
@@ -257,7 +234,7 @@ static int mat_inv_det(int n, const double *a, double *lu, int *piv,
                 imax = i;
             }
         }
-        if (vmax < _QMC_DET_MIN)
+        if (vmax < det_min)
             return -1;
         if (imax != k) {
             sgn = -sgn;
@@ -468,14 +445,14 @@ static int eval_slater_full(const qmc_ctx *ctx, qmc_ws *ws, const double *pos,
         ws->d_up, ws->gx_up, ws->gy_up, ws->gz_up, ws->lap_up);
     double log_up = 0.0, log_dn = 0.0;
     int sgn_up = 1, sgn_dn = 1;
-    if (mat_inv_det(ctx->n_up, ws->d_up, ws->lu_buf, ws->piv, ws->dinv_up, &log_up, &sgn_up) != 0)
+    if (mat_inv_det(ctx->n_up, ws->d_up, ctx->cfg.det_min, ws->lu_buf, ws->piv, ws->dinv_up, &log_up, &sgn_up) != 0)
         return -1;
     slater_derivs(ctx->n_up, 0, ws->dinv_up, ws->gx_up, ws->gy_up, ws->gz_up, ws->lap_up,
         ws->grad_s, ws->lap_s);
     if (ctx->n_dn > 0) {
         fill_spin_mats(ctx->nao, ne, ctx->n_up, ctx->n_dn, ws->phi, ctx->c_dn,
             ws->d_dn, ws->gx_dn, ws->gy_dn, ws->gz_dn, ws->lap_dn);
-        if (mat_inv_det(ctx->n_dn, ws->d_dn, ws->lu_buf, ws->piv, ws->dinv_dn, &log_dn, &sgn_dn) != 0)
+        if (mat_inv_det(ctx->n_dn, ws->d_dn, ctx->cfg.det_min, ws->lu_buf, ws->piv, ws->dinv_dn, &log_dn, &sgn_dn) != 0)
             return -1;
         slater_derivs(ctx->n_dn, ctx->n_up, ws->dinv_dn, ws->gx_dn, ws->gy_dn, ws->gz_dn, ws->lap_dn,
             ws->grad_s, ws->lap_s);
@@ -510,7 +487,7 @@ static void eval_jastrow_full(const qmc_ctx *ctx, const double *pos,
             const double dy = yi - pos[3 * j + 1];
             const double dz = zi - pos[3 * j + 2];
             const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            const double rs = r > _QMC_R_MIN ? r : _QMC_R_MIN;
+            const double rs = r > ctx->cfg.r_min ? r : ctx->cfg.r_min;
             const double den = 1.0 + b * r;
             const double den2 = den * den;
             const double gfac = a / (rs * den2);
@@ -538,7 +515,7 @@ static void eval_jastrow_full(const qmc_ctx *ctx, const double *pos,
                 const double dy = yi - xyz[3 * a + 1];
                 const double dz = zi - xyz[3 * a + 2];
                 const double r = sqrt(dx * dx + dy * dy + dz * dz);
-                const double rs = r > _QMC_R_MIN ? r : _QMC_R_MIN;
+                const double rs = r > ctx->cfg.r_min ? r : ctx->cfg.r_min;
                 const double den = 1.0 + d_en * r;
                 const double den2 = den * den;
                 const double gfac = c_en / (rs * den2);
@@ -576,7 +553,7 @@ static void eval_jastrow_single(const qmc_ctx *ctx, const double *pos, int ei,
         const double dy = ri[1] - pos[3 * j + 1];
         const double dz = ri[2] - pos[3 * j + 2];
         const double r = sqrt(dx * dx + dy * dy + dz * dz);
-        const double rs = r > _QMC_R_MIN ? r : _QMC_R_MIN;
+        const double rs = r > ctx->cfg.r_min ? r : ctx->cfg.r_min;
         const double den = 1.0 + b * r;
         const double gfac = a / (rs * den * den);
         jsum += (a * r) / den;
@@ -594,7 +571,7 @@ static void eval_jastrow_single(const qmc_ctx *ctx, const double *pos, int ei,
             const double dy = ri[1] - xyz[3 * a + 1];
             const double dz = ri[2] - xyz[3 * a + 2];
             const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            const double rs = r > _QMC_R_MIN ? r : _QMC_R_MIN;
+            const double rs = r > ctx->cfg.r_min ? r : ctx->cfg.r_min;
             const double den = 1.0 + d_en * r;
             const double gfac = c_en / (rs * den * den);
             jsum += (c_en * r) / den;
@@ -624,14 +601,14 @@ static double eval_coulomb(const qmc_ctx *ctx, const double *pos) {
             const double dy = yi - xyz[3 * a + 1];
             const double dz = zi - xyz[3 * a + 2];
             const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            v -= (double)zval[a] / (r > _QMC_R_MIN ? r : _QMC_R_MIN);
+            v -= (double)zval[a] / (r > ctx->cfg.r_min ? r : ctx->cfg.r_min);
         }
         for (int j = i + 1; j < ne; j++) {
             const double dx = xi - pos[3 * j + 0];
             const double dy = yi - pos[3 * j + 1];
             const double dz = zi - pos[3 * j + 2];
             const double r = sqrt(dx * dx + dy * dy + dz * dz);
-            v += 1.0 / (r > _QMC_R_MIN ? r : _QMC_R_MIN);
+            v += 1.0 / (r > ctx->cfg.r_min ? r : ctx->cfg.r_min);
         }
     }
     return v;
@@ -685,7 +662,7 @@ static inline void scale_drift(const double v[3], double dt, double out[3]) {
 }
 
 /* Draw non-singular initial electron coordinates distributed around real nuclei. */
-static int init_walker_pos(const qmc_ctx *ctx, qmc_ws *ws, qmc_rng *rng, double *pos) {
+static int init_walker_pos(const qmc_ctx *ctx, qmc_ws *ws, gdft_rng *rng, double *pos) {
     const int ne = ctx->n_elec;
     const double *xyz = ctx->mol->xyz_d;
     const int *zval = ctx->mol->zval;
@@ -694,7 +671,7 @@ static int init_walker_pos(const qmc_ctx *ctx, qmc_ws *ws, qmc_rng *rng, double 
         if (zval[a] > 0)
             z_tot += zval[a];
     }
-    for (int attempt = 0; attempt < _QMC_INIT_RETRIES; attempt++) {
+    for (int attempt = 0; attempt < ctx->cfg.init_retries; attempt++) {
         for (int i = 0; i < ne; i++) {
             int atom = 0;
             if (z_tot > 0) {
@@ -712,9 +689,9 @@ static int init_walker_pos(const qmc_ctx *ctx, qmc_ws *ws, qmc_rng *rng, double 
             }
             const double z_eff = zval[atom] > 0 ? (double)zval[atom] : 1.0;
             const double sigma = 1.0 / cbrt(z_eff);
-            pos[3 * i + 0] = xyz[3 * atom + 0] + sigma * rng_gauss(rng);
-            pos[3 * i + 1] = xyz[3 * atom + 1] + sigma * rng_gauss(rng);
-            pos[3 * i + 2] = xyz[3 * atom + 2] + sigma * rng_gauss(rng);
+            pos[3 * i + 0] = xyz[3 * atom + 0] + sigma * gdft_rng_gauss(rng);
+            pos[3 * i + 1] = xyz[3 * atom + 1] + sigma * gdft_rng_gauss(rng);
+            pos[3 * i + 2] = xyz[3 * atom + 2] + sigma * gdft_rng_gauss(rng);
         }
         double log_s = 0.0;
         int sgn_s = 1;
@@ -725,7 +702,7 @@ static int init_walker_pos(const qmc_ctx *ctx, qmc_ws *ws, qmc_rng *rng, double 
 }
 
 /* Perform one single-electron drift-diffusion sweep across all electrons in a walker. */
-static int qmc_sweep(const qmc_ctx *ctx, qmc_ws *ws, qmc_rng *rng, double *pos,
+static int qmc_sweep(const qmc_ctx *ctx, qmc_ws *ws, gdft_rng *rng, double *pos,
     double dt, int fixed_node, double *e_loc_out, int *n_acc_out, double *dt_eff_out) {
     const int ne = ctx->n_elec;
     const double sqrt_dt = sqrt(dt);
@@ -763,9 +740,9 @@ static int qmc_sweep(const qmc_ctx *ctx, qmc_ws *ws, qmc_rng *rng, double *pos,
         scale_drift(v_old, dt, veff_old);
 
         const double r_new[3] = {
-            r_old[0] + veff_old[0] * dt + sqrt_dt * rng_gauss(rng),
-            r_old[1] + veff_old[1] * dt + sqrt_dt * rng_gauss(rng),
-            r_old[2] + veff_old[2] * dt + sqrt_dt * rng_gauss(rng)
+            r_old[0] + veff_old[0] * dt + sqrt_dt * gdft_rng_gauss(rng),
+            r_old[1] + veff_old[1] * dt + sqrt_dt * gdft_rng_gauss(rng),
+            r_old[2] + veff_old[2] * dt + sqrt_dt * gdft_rng_gauss(rng)
         };
         const double dr[3] = { r_new[0] - r_old[0], r_new[1] - r_old[1], r_new[2] - r_old[2] };
         const double dr2 = dot3(dr, dr);
@@ -783,7 +760,7 @@ static int qmc_sweep(const qmc_ctx *ctx, qmc_ws *ws, qmc_rng *rng, double *pos,
         }
         if (fixed_node && r_slater <= 0.0)
             continue;
-        if (fabs(r_slater) < _QMC_DET_MIN)
+        if (fabs(r_slater) < ctx->cfg.det_min)
             continue;
         const double inv_rs = 1.0 / r_slater;
         const double gs_new[3] = { gx_sum * inv_rs, gy_sum * inv_rs, gz_sum * inv_rs };
@@ -805,7 +782,7 @@ static int qmc_sweep(const qmc_ctx *ctx, qmc_ws *ws, qmc_rng *rng, double *pos,
         };
         const double log_g = -(dot3(db, db) - dot3(df, df)) / (2.0 * dt);
         const double log_acc = 2.0 * log(fabs(r_slater)) + 2.0 * (j_new - j_old) + log_g;
-        const int accept = (log_acc >= 0.0) ? 1 : (rng_u01(rng) < exp(log_acc));
+        const int accept = (log_acc >= 0.0) ? 1 : (gdft_rng_u01(rng) < exp(log_acc));
         if (accept) {
             n_acc++;
             dr2_acc += dr2;
@@ -933,7 +910,7 @@ int gdft_qmc_vmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
     for (int t = 0; t < nthr; t++)
         ws_alloc(&ws_arr[t], &ctx);
     double *w_pos = gdft_take((size_t)(nw * 3 * ne) * sizeof(double));
-    qmc_rng *w_rng = gdft_take((size_t)nw * sizeof(qmc_rng));
+    gdft_rng *w_rng = gdft_take((size_t)nw * sizeof(gdft_rng));
     double *w_eblk = gdft_take((size_t)(nw * nb) * sizeof(double));
     double *w_e2sum = gdft_take((size_t)nw * sizeof(double));
     double *w_esum = gdft_take((size_t)nw * sizeof(double));
@@ -952,7 +929,7 @@ int gdft_qmc_vmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
 #endif
         qmc_ws *ws = &ws_arr[tid];
         double *pos = w_pos + (size_t)w * (size_t)(3 * ne);
-        rng_seed(&w_rng[w], ctx.cfg.seed, (uint64_t)w);
+        gdft_rng_seed_stream(&w_rng[w], ctx.cfg.seed, (uint64_t)w);
         if (init_walker_pos(&ctx, ws, &w_rng[w], pos) != 0) {
             err = 1;
             continue;
@@ -1045,7 +1022,7 @@ static void jastrow_derivs(const qmc_ctx *ctx, const double *pos, double o_vec[3
 }
 
 /* Solve a 3x3 symmetric positive-definite linear system S * x = rhs via Gaussian elimination. */
-static int solve3(const double s_in[9], const double rhs_in[3], double x[3]) {
+static int solve3(const double s_in[9], const double rhs_in[3], double pivot_cut, double x[3]) {
     double a[3][4];
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++)
@@ -1061,7 +1038,7 @@ static int solve3(const double s_in[9], const double rhs_in[3], double x[3]) {
                 piv = i;
             }
         }
-        if (vmax < 1e-18)
+        if (vmax < pivot_cut)
             return -1;
         if (piv != k) {
             for (int j = k; j < 4; j++) {
@@ -1124,7 +1101,7 @@ static double cs_eval_energy(const qmc_ctx *base_ctx, qmc_ws *ws, int n_cfg,
         w2_sum += wt * wt;
         e_sum += wt * eloc;
     }
-    if (w2_sum <= 1e-300 || (w_sum * w_sum) / w2_sum < 0.25 * (double)n_cfg)
+    if (w2_sum <= base_ctx->cfg.det_min || (w_sum * w_sum) / w2_sum < base_ctx->cfg.sr_ess_min * (double)n_cfg)
         return 1e300;
     return e_sum / w_sum;
 }
@@ -1157,7 +1134,7 @@ int gdft_qmc_jastrow_fit(const gdft_job *job, gdft_qmc_cfg *cfg_io, int n_up, in
     for (int t = 0; t < nthr; t++)
         ws_alloc(&ws_arr[t], &ctx);
     double *w_pos = gdft_take((size_t)(nw * 3 * ne) * sizeof(double));
-    qmc_rng *w_rng = gdft_take((size_t)nw * sizeof(qmc_rng));
+    gdft_rng *w_rng = gdft_take((size_t)nw * sizeof(gdft_rng));
     double *w_eloc = gdft_take((size_t)nw * sizeof(double));
     double *cs_pos = gdft_take((size_t)(n_cs * 3 * ne) * sizeof(double));
     double *cs_jref = gdft_take((size_t)n_cs * sizeof(double));
@@ -1178,7 +1155,7 @@ int gdft_qmc_jastrow_fit(const gdft_job *job, gdft_qmc_cfg *cfg_io, int n_up, in
 #else
         const int tid = 0;
 #endif
-        rng_seed(&w_rng[w], ctx.cfg.seed, (uint64_t)w);
+        gdft_rng_seed_stream(&w_rng[w], ctx.cfg.seed, (uint64_t)w);
         if (init_walker_pos(&ctx, &ws_arr[tid], &w_rng[w], w_pos + (size_t)w * (size_t)(3 * ne)) != 0)
             err = 1;
     }
@@ -1258,12 +1235,13 @@ int gdft_qmc_jastrow_fit(const gdft_job *job, gdft_qmc_cfg *cfg_io, int n_up, in
                 oo_mean[3 * p + q] *= inv_nw;
                 s_mat[3 * p + q] = oo_mean[3 * p + q] - o_mean[p] * o_mean[q];
             }
-            s_mat[3 * p + p] = s_mat[3 * p + p] * (1.0 + ctx.cfg.jastrow_sr_reg) + 1e-6 * ctx.cfg.jastrow_sr_reg;
+            s_mat[3 * p + p] = s_mat[3 * p + p] * (1.0 + ctx.cfg.jastrow_sr_reg)
+                + ctx.cfg.sr_diag_shift * ctx.cfg.jastrow_sr_reg;
         }
 
         double rhs[3] = { -g_vec[0], -g_vec[1], -g_vec[2] };
         double dtheta[3] = { 0.0, 0.0, 0.0 };
-        if (solve3(s_mat, rhs, dtheta) != 0)
+        if (solve3(s_mat, rhs, ctx.cfg.sr_pivot_cut, dtheta) != 0)
             continue;
         const double step_norm = sqrt(dot3(dtheta, dtheta));
         if (step_norm > ctx.cfg.jastrow_sr_step) {
@@ -1278,11 +1256,14 @@ int gdft_qmc_jastrow_fit(const gdft_job *job, gdft_qmc_cfg *cfg_io, int n_up, in
         double best_b_ud = ctx.cfg.jastrow_b_ud;
         double best_b_uu = ctx.cfg.jastrow_b_uu;
         double best_c_en = ctx.cfg.jastrow_c_en;
-        static const double alphas[6] = { 1.0, 0.5, 0.25, 0.125, 0.0625, 0.03125 };
-        for (int a = 0; a < 6; a++) {
-            const double t_bud = clamp_val(ctx.cfg.jastrow_b_ud + alphas[a] * dtheta[0], _QMC_B_MIN, _QMC_B_MAX);
-            const double t_buu = clamp_val(ctx.cfg.jastrow_b_uu + alphas[a] * dtheta[1], _QMC_B_MIN, _QMC_B_MAX);
-            const double t_cen = clamp_val(ctx.cfg.jastrow_c_en + alphas[a] * dtheta[2], -_QMC_C_MAX, _QMC_C_MAX);
+        double alpha = 1.0;
+        for (int a = 0; a < ctx.cfg.sr_bt_steps; a++, alpha *= ctx.cfg.sr_bt_scale) {
+            const double t_bud = clamp_val(ctx.cfg.jastrow_b_ud + alpha * dtheta[0],
+                ctx.cfg.jastrow_b_min, ctx.cfg.jastrow_b_max);
+            const double t_buu = clamp_val(ctx.cfg.jastrow_b_uu + alpha * dtheta[1],
+                ctx.cfg.jastrow_b_min, ctx.cfg.jastrow_b_max);
+            const double t_cen = clamp_val(ctx.cfg.jastrow_c_en + alpha * dtheta[2],
+                -ctx.cfg.jastrow_c_max, ctx.cfg.jastrow_c_max);
             const double te = cs_eval_energy(&ctx, &ws_arr[0], n_cs, cs_pos, cs_jref, cs_slap,
                 cs_sgrad, cs_coul, t_bud, t_buu, t_cen);
             if (isfinite(te) && te < best_e) {
@@ -1312,8 +1293,8 @@ int gdft_qmc_jastrow_fit(const gdft_job *job, gdft_qmc_cfg *cfg_io, int n_up, in
 /* Stochastic comb resampling keeping population fixed at nw with zero dynamic allocation. */
 static void comb_resample(int nw, int ne, const double *weights, double w_tot,
     const double *pos_src, const double *eloc_src, double *pos_dst, double *eloc_dst,
-    qmc_rng *master_rng) {
-    const double u0 = rng_u01(master_rng);
+    gdft_rng *master_rng) {
+    const double u0 = gdft_rng_u01(master_rng);
     const double step = w_tot / (double)nw;
     double cum = weights[0];
     int src = 0;
@@ -1347,7 +1328,7 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
     const int ns_blk = ctx.cfg.n_steps_block;
     const int n_eq = ctx.cfg.n_equil_blocks;
     const double dt = ctx.cfg.dmc_dt;
-    const double e_cut = fmax(2.0, 2.0 / sqrt(dt));
+    const double e_cut = fmax(ctx.cfg.dmc_ecut_min, ctx.cfg.dmc_ecut_scale / sqrt(dt));
     const int nthr = qmc_nthreads(job);
 
     qmc_ws *ws_arr = gdft_take((size_t)nthr * sizeof(qmc_ws));
@@ -1359,10 +1340,10 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
     double *eloc_b = gdft_take((size_t)nw * sizeof(double));
     double *weights = gdft_take((size_t)nw * sizeof(double));
     int *w_acc = gdft_take((size_t)nw * sizeof(int));
-    qmc_rng *w_rng = gdft_take((size_t)nw * sizeof(qmc_rng));
+    gdft_rng *w_rng = gdft_take((size_t)nw * sizeof(gdft_rng));
     double *blk_e = gdft_take((size_t)nb * sizeof(double));
-    qmc_rng master_rng;
-    rng_seed(&master_rng, ctx.cfg.seed, 0ULL);
+    gdft_rng master_rng;
+    gdft_rng_seed_stream(&master_rng, ctx.cfg.seed, 0ULL);
 
     int err = 0;
 #ifdef _OPENMP
@@ -1376,7 +1357,7 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
 #endif
         qmc_ws *ws = &ws_arr[tid];
         double *pos = pos_a + (size_t)w * (size_t)(3 * ne);
-        rng_seed(&w_rng[w], ctx.cfg.seed, (uint64_t)(w + 1));
+        gdft_rng_seed_stream(&w_rng[w], ctx.cfg.seed, (uint64_t)(w + 1));
         if (init_walker_pos(&ctx, ws, &w_rng[w], pos) != 0) {
             err = 1;
             continue;
@@ -1425,7 +1406,8 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
                 }
                 const double de_old = clamp_val(e_old - e_trial, -e_cut, e_cut);
                 const double de_new = clamp_val(e_new - e_trial, -e_cut, e_cut);
-                const double expo = clamp_val(-0.5 * dt_eff * (de_old + de_new), -10.0, 10.0);
+                const double expo = clamp_val(-0.5 * dt_eff * (de_old + de_new),
+                    -ctx.cfg.dmc_exp_clamp, ctx.cfg.dmc_exp_clamp);
                 weights[w] = exp(expo);
                 eloc_a[w] = e_new;
                 w_acc[w] = acc;

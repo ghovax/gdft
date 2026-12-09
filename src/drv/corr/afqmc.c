@@ -4,6 +4,7 @@
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_gpu.h"
 #include "gdft/gdft_linalg.h"
+#include "gdft/gdft_rng.h"
 #include "gdft/gdft_trc.h"
 #include <math.h>
 #include <string.h>
@@ -11,17 +12,10 @@
 #include <omp.h>
 #endif
 
-#define _AFQMC_PI 3.141592653589793238462643383279502884
-#define _AFQMC_INV_2P53 (1.0 / 9007199254740992.0)
-
 typedef struct {
     double re;
     double im;
 } afqmc_c128;
-
-typedef struct {
-    uint64_t s[4];
-} afqmc_rng;
 
 typedef struct {
     const gdft_blas *blas;
@@ -68,51 +62,6 @@ static inline afqmc_c128 c_div(afqmc_c128 a, afqmc_c128 b) {
 }
 
 static inline double c_abs(afqmc_c128 a) { return hypot(a.re, a.im); }
-
-static uint64_t afqmc_splitmix64(uint64_t *x) {
-    uint64_t z = (*x += UINT64_C(0x9E3779B97F4A7C15));
-    z = (z ^ (z >> 30)) * UINT64_C(0xBF58476D1CE4E5B9);
-    z = (z ^ (z >> 27)) * UINT64_C(0x94D049BB133111EB);
-    return z ^ (z >> 31);
-}
-
-static inline uint64_t afqmc_rotl64(uint64_t x, int k) { return (x << k) | (x >> (64 - k)); }
-
-static void afqmc_rng_seed(afqmc_rng *r, uint64_t seed) {
-    uint64_t z = seed;
-    r->s[0] = afqmc_splitmix64(&z);
-    r->s[1] = afqmc_splitmix64(&z);
-    r->s[2] = afqmc_splitmix64(&z);
-    r->s[3] = afqmc_splitmix64(&z);
-}
-
-static uint64_t afqmc_rng_u64(afqmc_rng *r) {
-    const uint64_t res = afqmc_rotl64(r->s[1] * 5, 7) * 9;
-    const uint64_t t = r->s[1] << 17;
-    r->s[2] ^= r->s[0];
-    r->s[3] ^= r->s[1];
-    r->s[1] ^= r->s[2];
-    r->s[0] ^= r->s[3];
-    r->s[2] ^= t;
-    r->s[3] = afqmc_rotl64(r->s[3], 45);
-    return res;
-}
-
-static double afqmc_rng_u01(afqmc_rng *r) {
-    return ((double)(afqmc_rng_u64(r) >> 11) + 0.5) * _AFQMC_INV_2P53;
-}
-
-static void afqmc_rng_gauss(afqmc_rng *r, int64_t n, double *out) {
-    for (int64_t i = 0; i < n; i += 2) {
-        const double u1 = afqmc_rng_u01(r);
-        const double u2 = afqmc_rng_u01(r);
-        const double rad = sqrt(-2.0 * log(u1));
-        const double ang = 2.0 * _AFQMC_PI * u2;
-        out[i] = rad * cos(ang);
-        if (i + 1 < n)
-            out[i + 1] = rad * sin(ang);
-    }
-}
 
 static void afqmc_dgemm_batch(const afqmc_ctx *ctx, int ta, int tb, int64_t m, int64_t n, int64_t k, double alpha,
     const double *a, int64_t lda, int64_t sa, const double *b, int64_t ldb, int64_t sb, double beta, double *c,
@@ -312,7 +261,8 @@ static void afqmc_cmgs(int64_t m, int64_t n, double *q_re, double *q_im, double 
 
 /* Exact SVD of small n x n complex matrix M = U diag(sig) V^H via Hermitian eigendecomposition of M^H M. */
 static int afqmc_csvd_small(const gdft_blas *blas, int64_t n, const double *m_re, const double *m_im, double cut,
-    double *u_re, double *u_im, double *sig, double *v_re, double *v_im, afqmc_c128 *phase_out) {
+    double orth_cut, double lu_pivot_cut, double *u_re, double *u_im, double *sig, double *v_re, double *v_im,
+    afqmc_c128 *phase_out) {
     const gdft_mark mk = gdft_arena_mark();
     double *gram_re = gdft_take((size_t)(n * n) * sizeof(double));
     double *gram_im = gdft_take((size_t)(n * n) * sizeof(double));
@@ -382,7 +332,7 @@ static int afqmc_csvd_small(const gdft_blas *blas, int64_t n, const double *m_re
             double nrm2 = 0.0;
             for (int64_t i = 0; i < n; i++)
                 nrm2 += u_re[i * n + j] * u_re[i * n + j] + u_im[i * n + j] * u_im[i * n + j];
-            if (sqrt(nrm2) > 1e-6) {
+            if (sqrt(nrm2) > orth_cut) {
                 const double inv = 1.0 / sqrt(nrm2);
                 for (int64_t i = 0; i < n; i++) {
                     u_re[i * n + j] *= inv;
@@ -393,8 +343,8 @@ static int afqmc_csvd_small(const gdft_blas *blas, int64_t n, const double *m_re
         }
     }
     afqmc_c128 det_u = c_make(1.0, 0.0), det_v = c_make(1.0, 0.0);
-    afqmc_clu_inv(n, u_re, u_im, 1e-15, &det_u, NULL, NULL);
-    afqmc_clu_inv(n, v_re, v_im, 1e-15, &det_v, NULL, NULL);
+    afqmc_clu_inv(n, u_re, u_im, lu_pivot_cut, &det_u, NULL, NULL);
+    afqmc_clu_inv(n, v_re, v_im, lu_pivot_cut, &det_v, NULL, NULL);
     /* det(U) * det(V^H) = det(U) * conj(det(V)) */
     *phase_out = c_mul(det_u, c_make(det_v.re, -det_v.im));
     gdft_arena_free(mk);
@@ -946,8 +896,10 @@ static void afqmc_det_sing(const afqmc_ctx *ctx, const int64_t *idx_a, const int
     double *sb = nb > 0 ? gdft_take((size_t)nb * sizeof(double)) : NULL;
 
     afqmc_c128 pha = c_make(1.0, 0.0), phb = c_make(1.0, 0.0);
-    if ((na > 0 && afqmc_csvd_small(ctx->blas, na, ma_re, ma_im, cut, ua_re, ua_im, sa, va_re, va_im, &pha) != 0) ||
-        (nb > 0 && afqmc_csvd_small(ctx->blas, nb, mb_re, mb_im, cut, ub_re, ub_im, sb, vb_re, vb_im, &phb) != 0)) {
+    if ((na > 0 && afqmc_csvd_small(ctx->blas, na, ma_re, ma_im, cut, ctx->cfg->orth_cut, ctx->cfg->lu_pivot_cut,
+             ua_re, ua_im, sa, va_re, va_im, &pha) != 0) ||
+        (nb > 0 && afqmc_csvd_small(ctx->blas, nb, mb_re, mb_im, cut, ctx->cfg->orth_cut, ctx->cfg->lu_pivot_cut,
+             ub_re, ub_im, sb, vb_re, vb_im, &phb) != 0)) {
         gdft_arena_free(mk);
         return;
     }
@@ -1222,7 +1174,7 @@ static void afqmc_apply_prop(const afqmc_ctx *ctx, int64_t n, const double *v_re
 }
 
 /* Single hybrid phaseless propagation step for one walker. Returns 1 if killed by cos(dtheta) <= 0. */
-static int afqmc_prop_walker(const afqmc_ctx *ctx, double e_shift, afqmc_rng *rng, double *pa_re, double *pa_im,
+static int afqmc_prop_walker(const afqmc_ctx *ctx, double e_shift, gdft_rng *rng, double *pa_re, double *pa_im,
     double *pb_re, double *pb_im, double *weight, afqmc_c128 *ovlp) {
     if (*weight <= 0.0)
         return 0;
@@ -1246,7 +1198,7 @@ static int afqmc_prop_walker(const afqmc_ctx *ctx, double e_shift, afqmc_rng *rn
         return 1;
     }
 
-    afqmc_rng_gauss(rng, nchol, x_g);
+    gdft_rng_gauss_vec(rng, nchol, x_g);
     /* Force bias: xbar_g = -i * sqrt(dt) * (v_mix_g - v_bar_g), capped at |xbar_g| <= fb_cap. */
     afqmc_c128 fb_exp = c_make(0.0, 0.0);
     for (int64_t g = 0; g < nchol; g++) {
@@ -1326,7 +1278,7 @@ static int afqmc_prop_walker(const afqmc_ctx *ctx, double e_shift, afqmc_rng *rn
 }
 
 /* Stochastic comb population control across all walkers. */
-static double afqmc_comb_resample(const afqmc_ctx *ctx, int nw, afqmc_rng *master_rng, double *weights,
+static double afqmc_comb_resample(const afqmc_ctx *ctx, int nw, gdft_rng *master_rng, double *weights,
     afqmc_c128 *ovlps, double *wa_re, double *wa_im, double *wb_re, double *wb_im) {
     const int64_t sa = ctx->nmo * ctx->na;
     const int64_t sb = ctx->spin_sym ? 0 : ctx->nmo * ctx->nb;
@@ -1345,7 +1297,7 @@ static double afqmc_comb_resample(const afqmc_ctx *ctx, int nw, afqmc_rng *maste
     }
 
     const double step = w_tot / (double)nw;
-    const double u0 = afqmc_rng_u01(master_rng);
+    const double u0 = gdft_rng_u01_open(master_rng);
     int k = 0;
     for (int m = 0; m < nw; m++) {
         const double pos = ((double)m + u0) * step;
@@ -1455,6 +1407,8 @@ void gdft_afqmc_cfg_init(gdft_afqmc_cfg *cfg) {
     cfg->ovlp_cut = GDFT_AFQMC_OVLP_CUT;
     cfg->w_min = GDFT_AFQMC_W_MIN;
     cfg->w_max = GDFT_AFQMC_W_MAX;
+    cfg->orth_cut = GDFT_AFQMC_ORTH_CUT;
+    cfg->lu_pivot_cut = GDFT_AFQMC_LU_PIVOT_CUT;
     cfg->nthreads = 0;
 }
 
@@ -1536,7 +1490,7 @@ static void afqmc_reorth_all(const afqmc_ctx *ctx, int nw, int nthreads, double 
     const int64_t m = ctx->nmo, na = ctx->na, nb = ctx->nb;
     const int64_t sa = m * na, sb = ctx->spin_sym ? 0 : m * nb;
     (void)nthreads;
-#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
     for (int w = 0; w < nw; w++) {
         if (weights[w] <= 0.0)
             continue;
@@ -1561,7 +1515,7 @@ static void afqmc_meas_all(const afqmc_ctx *ctx, int nw, int nthreads, const dou
     double *blk_den, double *im_num, double *im_den) {
     const int64_t sa = ctx->nmo * ctx->na, sb = ctx->spin_sym ? 0 : ctx->nmo * ctx->nb;
     (void)nthreads;
-#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
     for (int w = 0; w < nw; w++) {
         w_el_re[w] = ctx->e_trial;
         w_el_im[w] = 0.0;
@@ -1609,7 +1563,7 @@ int gdft_afqmc_run(const gdft_blas *blas, const gdft_afqmc_in *in, const gdft_af
     if (cfg.n_walkers <= 0 || cfg.n_blocks <= 0 || cfg.n_steps_block <= 0 || cfg.n_equil_blocks < 0 ||
         cfg.dt <= 0.0 || cfg.reorth_steps <= 0 || cfg.pop_ctrl_steps <= 0 || cfg.taylor_order <= 0 ||
         cfg.energy_cap <= 0.0 || cfg.fb_cap <= 0.0 || cfg.ovlp_cut <= 0.0 || cfg.w_min <= 0.0 ||
-        cfg.w_max < cfg.w_min) {
+        cfg.w_max < cfg.w_min || cfg.orth_cut <= 0.0 || cfg.lu_pivot_cut <= 0.0) {
         return GDFT_ERR_PARAM;
     }
 
@@ -1653,7 +1607,7 @@ int gdft_afqmc_run(const gdft_blas *blas, const gdft_afqmc_in *in, const gdft_af
     double *wb_im = sb > 0 ? gdft_take((size_t)((int64_t)nw * sb) * sizeof(double)) : NULL;
     double *weights = gdft_take((size_t)nw * sizeof(double));
     afqmc_c128 *ovlps = gdft_take((size_t)nw * sizeof(afqmc_c128));
-    afqmc_rng *rngs = gdft_take((size_t)nw * sizeof(afqmc_rng));
+    gdft_rng *rngs = gdft_take((size_t)nw * sizeof(gdft_rng));
     double *blk_e = gdft_take((size_t)cfg.n_blocks * sizeof(double));
     double *w_el_re = gdft_take((size_t)nw * sizeof(double));
     double *w_el_im = gdft_take((size_t)nw * sizeof(double));
@@ -1670,11 +1624,11 @@ int gdft_afqmc_run(const gdft_blas *blas, const gdft_afqmc_in *in, const gdft_af
         }
         weights[w] = 1.0;
         ovlps[w] = ov0;
-        afqmc_rng_seed(&rngs[w], cfg.seed + (uint64_t)(w + 1) * UINT64_C(0x9E3779B97F4A7C15));
+        gdft_rng_seed_stream(&rngs[w], cfg.seed, (uint64_t)w);
     }
 
-    afqmc_rng master_rng;
-    afqmc_rng_seed(&master_rng, cfg.seed ^ UINT64_C(0xD1B54A32D192ED03));
+    gdft_rng master_rng;
+    gdft_rng_seed(&master_rng, cfg.seed ^ UINT64_C(0xD1B54A32D192ED03));
 
     int nthreads = cfg.nthreads;
 #ifdef _OPENMP
@@ -1700,7 +1654,7 @@ int gdft_afqmc_run(const gdft_blas *blas, const gdft_afqmc_in *in, const gdft_af
         double blk_num = 0.0, blk_den = 0.0;
         for (int st = 0; st < cfg.n_steps_block; st++) {
             step_global++;
-#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1)
+#pragma omp parallel for schedule(static) num_threads(nthreads)
             for (int w = 0; w < nw; w++) {
                 double *par = sa > 0 ? wa_re + (int64_t)w * sa : NULL;
                 double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
