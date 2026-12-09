@@ -1399,6 +1399,38 @@ static inline uint64_t metal_f64_bits(double x) {
     return u;
 }
 
+static int metal_ozaki_bind_f64(gdft_gpu_dev *dev, metal_ctx *mc, int ws_slot, const double *src, int64_t rows,
+    int64_t cols, int64_t ld, size_t page_sz, int copy_in, id<MTLBuffer> *out_buf, double **out_stage,
+    int *out_staged) {
+    const size_t bytes = (size_t)rows * (size_t)cols * sizeof(double);
+    if (out_stage) *out_stage = NULL;
+    if (out_staged) *out_staged = 0;
+    if (ld == cols) {
+        id<MTLBuffer> nc = metal_try_wrap_nocopy(mc->dev, src, bytes, page_sz);
+        if (nc) {
+            *out_buf = nc;
+            return GDFT_GPU_OK;
+        }
+    }
+    gdft_gpu_buf *ws = NULL;
+    const int rc = gdft_gpu_ensure_ws(dev, ws_slot, bytes, &ws);
+    if (rc != GDFT_GPU_OK)
+        return rc;
+    double *dst = (double *)ws->host_ptr;
+    if (copy_in) {
+        if (ld == cols) {
+            memcpy(dst, src, bytes);
+        } else {
+            for (int64_t i = 0; i < rows; i++)
+                memcpy(dst + i * cols, src + i * ld, (size_t)cols * sizeof(double));
+        }
+    }
+    *out_buf = (__bridge id<MTLBuffer>)ws->handle;
+    if (out_stage) *out_stage = dst;
+    if (out_staged) *out_staged = 1;
+    return GDFT_GPU_OK;
+}
+
 static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_t m, int64_t n, int64_t k,
     double alpha, const double *a, int64_t lda, const double *b, int64_t ldb, double beta, double *c, int64_t ldc,
     int ns_override, int *out_calls) {
@@ -1419,14 +1451,11 @@ static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_
     const size_t bytesC_all = (size_t)n_pairs_kblk * (size_t)m * (size_t)n * sizeof(float);
     const int use_kblk_acc = (bytesC_all <= _METAL_OZAKI_KBLK_ACC_CAP);
     const size_t bytesC_sl = use_kblk_acc ? bytesC_all : ((size_t)ns * (size_t)m * (size_t)n * sizeof(float));
-    const size_t bytesA_f64 = (size_t)a_rows * (size_t)a_cols * sizeof(double);
-    const size_t bytesB_f64 = (size_t)b_rows * (size_t)b_cols * sizeof(double);
     const size_t bytesC_f64 = (size_t)m * (size_t)n * sizeof(double);
     const size_t bytesEa = (size_t)m * sizeof(int);
     const size_t bytesEb = (size_t)n * sizeof(int);
 
-    gdft_gpu_buf *gA_sl = NULL, *gB_sl = NULL, *gC_sl = NULL;
-    gdft_gpu_buf *gA_f64 = NULL, *gB_f64 = NULL, *gC_f64 = NULL, *gEa = NULL, *gEb = NULL;
+    gdft_gpu_buf *gA_sl = NULL, *gB_sl = NULL, *gC_sl = NULL, *gEa = NULL, *gEb = NULL;
     int rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_SL, bytesA_sl, &gA_sl);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_B_SL, bytesB_sl, &gB_sl);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_SL, bytesC_sl, &gC_sl);
@@ -1448,51 +1477,14 @@ static int metal_ozaki_dgemm(gdft_gpu_dev *dev, int trans_a, int trans_b, int64_
     double *dstC64 = NULL;
 
     @autoreleasepool {
-        id<MTLBuffer> bA64 = (lda == a_cols) ? metal_try_wrap_nocopy(mc->dev, a, bytesA_f64, page_sz) : nil;
-        if (!bA64) {
-            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_F64, bytesA_f64, &gA_f64);
-            if (rc != GDFT_GPU_OK)
-                return rc;
-            double *dstA64 = (double *)gA_f64->host_ptr;
-            if (lda == a_cols) {
-                memcpy(dstA64, a, bytesA_f64);
-            } else {
-                for (int64_t i = 0; i < a_rows; i++)
-                    memcpy(dstA64 + i * a_cols, a + i * lda, (size_t)a_cols * sizeof(double));
-            }
-            bA64 = (__bridge id<MTLBuffer>)gA_f64->handle;
-        }
-        id<MTLBuffer> bB64 = (ldb == b_cols) ? metal_try_wrap_nocopy(mc->dev, b, bytesB_f64, page_sz) : nil;
-        if (!bB64) {
-            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_B_F64, bytesB_f64, &gB_f64);
-            if (rc != GDFT_GPU_OK)
-                return rc;
-            double *dstB64 = (double *)gB_f64->host_ptr;
-            if (ldb == b_cols) {
-                memcpy(dstB64, b, bytesB_f64);
-            } else {
-                for (int64_t i = 0; i < b_rows; i++)
-                    memcpy(dstB64 + i * b_cols, b + i * ldb, (size_t)b_cols * sizeof(double));
-            }
-            bB64 = (__bridge id<MTLBuffer>)gB_f64->handle;
-        }
-        id<MTLBuffer> bC64 = (ldc == n) ? metal_try_wrap_nocopy(mc->dev, c, bytesC_f64, page_sz) : nil;
-        if (!bC64) {
-            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_F64, bytesC_f64, &gC_f64);
-            if (rc != GDFT_GPU_OK)
-                return rc;
-            dstC64 = (double *)gC_f64->host_ptr;
-            c_copied = 1;
-            if (beta != 0.0) {
-                if (ldc == n) {
-                    memcpy(dstC64, c, bytesC_f64);
-                } else {
-                    for (int64_t i = 0; i < m; i++)
-                        memcpy(dstC64 + i * n, c + i * ldc, (size_t)n * sizeof(double));
-                }
-            }
-            bC64 = (__bridge id<MTLBuffer>)gC_f64->handle;
-        }
+        id<MTLBuffer> bA64 = nil, bB64 = nil, bC64 = nil;
+        rc = metal_ozaki_bind_f64(dev, mc, _METAL_OZAKI_SLOT_A_F64, a, a_rows, a_cols, lda, page_sz, 1, &bA64, NULL, NULL);
+        if (rc == GDFT_GPU_OK)
+            rc = metal_ozaki_bind_f64(dev, mc, _METAL_OZAKI_SLOT_B_F64, b, b_rows, b_cols, ldb, page_sz, 1, &bB64, NULL, NULL);
+        if (rc == GDFT_GPU_OK)
+            rc = metal_ozaki_bind_f64(dev, mc, _METAL_OZAKI_SLOT_C_F64, c, m, n, ldc, page_sz, beta != 0.0, &bC64, &dstC64, &c_copied);
+        if (rc != GDFT_GPU_OK)
+            return rc;
 
         id<MTLBuffer> bA_sl = (__bridge id<MTLBuffer>)gA_sl->handle;
         id<MTLBuffer> bB_sl = (__bridge id<MTLBuffer>)gB_sl->handle;
@@ -1689,11 +1681,10 @@ static int metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64
     const size_t bytesC_all = (size_t)n_pairs_sym * (size_t)n * (size_t)n * sizeof(float);
     const int use_kblk_acc = (bytesC_all <= _METAL_OZAKI_KBLK_ACC_CAP);
     const size_t bytesC_sl = use_kblk_acc ? bytesC_all : ((size_t)ns * (size_t)n * (size_t)n * sizeof(float));
-    const size_t bytesA_f64 = (size_t)a_rows * (size_t)a_cols * sizeof(double);
-    const size_t bytesC_f64 = (size_t)n * (size_t)n * sizeof(double);
+    /* FP64 A/C buffers bound via metal_ozaki_bind_f64 */
     const size_t bytesEa = (size_t)n * sizeof(int);
 
-    gdft_gpu_buf *gA_sl = NULL, *gC_sl = NULL, *gA_f64 = NULL, *gC_f64 = NULL, *gEa = NULL;
+    gdft_gpu_buf *gA_sl = NULL, *gC_sl = NULL, *gEa = NULL;
     int rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_SL, bytesA_sl, &gA_sl);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_SL, bytesC_sl, &gC_sl);
     if (rc == GDFT_GPU_OK) rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_EA, bytesEa, &gEa);
@@ -1712,37 +1703,12 @@ static int metal_ozaki_dsyrk(gdft_gpu_dev *dev, int uplo_lower, int trans, int64
     double *dstC64 = NULL;
 
     @autoreleasepool {
-        id<MTLBuffer> bA64 = (lda == a_cols) ? metal_try_wrap_nocopy(mc->dev, a, bytesA_f64, page_sz) : nil;
-        if (!bA64) {
-            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_A_F64, bytesA_f64, &gA_f64);
-            if (rc != GDFT_GPU_OK)
-                return rc;
-            double *dstA64 = (double *)gA_f64->host_ptr;
-            if (lda == a_cols) {
-                memcpy(dstA64, a, bytesA_f64);
-            } else {
-                for (int64_t i = 0; i < a_rows; i++)
-                    memcpy(dstA64 + i * a_cols, a + i * lda, (size_t)a_cols * sizeof(double));
-            }
-            bA64 = (__bridge id<MTLBuffer>)gA_f64->handle;
-        }
-        id<MTLBuffer> bC64 = (ldc == n) ? metal_try_wrap_nocopy(mc->dev, c, bytesC_f64, page_sz) : nil;
-        if (!bC64) {
-            rc = gdft_gpu_ensure_ws(dev, _METAL_OZAKI_SLOT_C_F64, bytesC_f64, &gC_f64);
-            if (rc != GDFT_GPU_OK)
-                return rc;
-            dstC64 = (double *)gC_f64->host_ptr;
-            c_copied = 1;
-            if (beta != 0.0) {
-                if (ldc == n) {
-                    memcpy(dstC64, c, bytesC_f64);
-                } else {
-                    for (int64_t i = 0; i < n; i++)
-                        memcpy(dstC64 + i * n, c + i * ldc, (size_t)n * sizeof(double));
-                }
-            }
-            bC64 = (__bridge id<MTLBuffer>)gC_f64->handle;
-        }
+        id<MTLBuffer> bA64 = nil, bC64 = nil;
+        rc = metal_ozaki_bind_f64(dev, mc, _METAL_OZAKI_SLOT_A_F64, a, a_rows, a_cols, lda, page_sz, 1, &bA64, NULL, NULL);
+        if (rc == GDFT_GPU_OK)
+            rc = metal_ozaki_bind_f64(dev, mc, _METAL_OZAKI_SLOT_C_F64, c, n, n, ldc, page_sz, beta != 0.0, &bC64, &dstC64, &c_copied);
+        if (rc != GDFT_GPU_OK)
+            return rc;
 
         id<MTLBuffer> bA_sl = (__bridge id<MTLBuffer>)gA_sl->handle;
         id<MTLBuffer> bC_sl = (__bridge id<MTLBuffer>)gC_sl->handle;
