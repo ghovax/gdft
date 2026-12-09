@@ -34,20 +34,48 @@ typedef struct {
 } df_ex_lplan;
 
 /* Precompute per-block active AO rows of localized orbitals c (n x o) once per DF-K call. */
-static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, df_ex_lplan *pl) {
+static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, int allow_perm, df_ex_lplan *pl) {
     memset(pl, 0, sizeof(*pl));
-    const int64_t kblk = 8;
+    const int64_t kblk = 16;
     pl->kblk = kblk;
     if (o <= kblk)
         return 0;
     double lmax = 0.0;
-    for (int64_t i = 0; i < n * o; i++) {
-        const double av = fabs(c[i]);
-        if (av > lmax)
-            lmax = av;
+    int64_t *perm = gdft_take((size_t)o * sizeof(int64_t));
+    int64_t *peak_ao = gdft_take((size_t)o * sizeof(int64_t));
+    double *peak_val = gdft_take_zeros((size_t)o * sizeof(double));
+    if (!perm || !peak_ao || !peak_val)
+        return 1;
+    for (int64_t k = 0; k < o; k++) {
+        perm[k] = k;
+        peak_ao[k] = 0;
+    }
+    for (int64_t mu = 0; mu < n; mu++) {
+        const double *crow = c + mu * o;
+        for (int64_t k = 0; k < o; k++) {
+            const double av = fabs(crow[k]);
+            if (av > lmax)
+                lmax = av;
+            if (av > peak_val[k]) {
+                peak_val[k] = av;
+                peak_ao[k] = mu;
+            }
+        }
     }
     if (lmax == 0.0)
         return 0;
+    /* Cluster localized orbital columns by dominant AO index (K = sum_P (B_P C)(B_P C)^T is column-permutation invariant). */
+    if (allow_perm)
+    for (int64_t i = 1; i < o; i++) {
+        const int64_t ki = perm[i];
+        const int64_t pi = peak_ao[ki];
+        int64_t j = i - 1;
+        while (j >= 0 && peak_ao[perm[j]] > pi) {
+            perm[j + 1] = perm[j];
+            j--;
+        }
+        perm[j + 1] = ki;
+    }
     const double cut = 1e-10 * lmax;
     const int64_t nblks = (o + kblk - 1) / kblk;
     int64_t *blk_m = gdft_take((size_t)nblks * sizeof(int64_t));
@@ -62,10 +90,10 @@ static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, df_ex_lplan *
         int64_t *ar = act_rows + b * n;
         int64_t m = 0;
         for (int64_t mu = 0; mu < n; mu++) {
-            const double *crow = c + mu * o + k0;
+            const double *crow = c + mu * o;
             double rmx = 0.0;
             for (int64_t j = 0; j < kn; j++) {
-                const double av = fabs(crow[j]);
+                const double av = fabs(crow[perm[k0 + j]]);
                 if (av > rmx)
                     rmx = av;
             }
@@ -83,8 +111,12 @@ static int df_ex_lplan_init(int64_t n, int64_t o, const double *c, df_ex_lplan *
         const int64_t m = blk_m[b];
         const int64_t *ar = act_rows + b * n;
         double *ldst = lsub_all + k0 * n;
-        for (int64_t r = 0; r < m; r++)
-            memcpy(ldst + r * kn, c + ar[r] * o + k0, (size_t)kn * sizeof(double));
+        for (int64_t r = 0; r < m; r++) {
+            const double *crow = c + ar[r] * o;
+            double *dst = ldst + r * kn;
+            for (int64_t j = 0; j < kn; j++)
+                dst[j] = crow[perm[k0 + j]];
+        }
     }
     pl->use_sparse = 1;
     pl->nblks = nblks;
@@ -191,7 +223,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
     const gdft_mark fmark = gdft_arena_mark();
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * 16) * sizeof(int));
     df_ex_lplan lplan;
-    if (!fail_pad || df_ex_lplan_init(n, o, c, &lplan)) {
+    if (!fail_pad || df_ex_lplan_init(n, o, c, 1, &lplan)) {
         gdft_arena_free(fmark);
         if (blas->set_threads)
             blas->set_threads(saved);
@@ -324,7 +356,7 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
         memcpy(cab + mu * oab + o0, c1 + mu * o1, (size_t)o1 * sizeof(double));
     }
     df_ex_lplan lplan;
-    if (df_ex_lplan_init(n, oab, cab, &lplan)) {
+    if (df_ex_lplan_init(n, oab, cab, 0, &lplan)) {
         gdft_arena_free(fmark);
         if (blas->set_threads)
             blas->set_threads(saved);

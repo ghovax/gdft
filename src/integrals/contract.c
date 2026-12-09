@@ -434,6 +434,11 @@ static void df_coul_pack_acc(const double *restrict stor, int64_t naux, int64_t 
     int64_t *nz_p = gdft_take((size_t)naux * sizeof(int64_t));
     double *nz_g = gdft_take((size_t)naux * sizeof(double));
     double *parts = gdft_take((size_t)(nth * tri_pad) * sizeof(double));
+    if (!nz_p || !nz_g || !parts) {
+        gdft_arena_free(amk);
+        memset(coul, 0, (size_t)(n * n) * sizeof(double));
+        return;
+    }
     int64_t nnz = 0;
     for (int64_t p = 0; p < naux; p++)
         if (fabs(proj[p]) > _DF_PROJ_SKIP_TOL) {

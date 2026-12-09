@@ -59,7 +59,7 @@ int64_t gdft_df_make(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int
             /* without exchange the raw integrals are all the contractions need */
             *store = raw, raw = NULL;
         } else if (kept > 0) {
-            if (mf->low && kept == naux) {
+            if (mf->low && kept <= naux) {
                 /* Reuse raw buffer in-place as *store (cuts Peak RSS by 33-50% bit-identically). */
                 if (gdft_metfac_facs_d(blas, mf, raw, n, raw, nthreads)) {
                     gdft_metfac_free(mf), kept = 0;
