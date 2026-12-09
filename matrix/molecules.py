@@ -3771,4 +3771,113 @@ H    -0.96000   -1.66277    0.86000
         ),
         description="Bicyclo[1.1.1]pentane strained cage for QTAIM ring and cage critical points",
     ),
+    MoleculeSpec(
+        name="h2o2_skew_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+O     0.00000    0.00000    0.00000
+O     1.45600    0.00000    0.00000
+H    -0.13361    0.95066    0.00000
+H     1.97328   -0.39730    0.98335
+""",
+        tags=frozenset(("closed_shell", "polar", "chiral", "nlo", "c1_asym")),
+        description="Asymmetric skewed C1 hydrogen peroxide for RT-TDDFT, Ehrenfest, SHG, ORD, and ECD",
+    ),
+    MoleculeSpec(
+        name="s_fluorooxirane",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+O     0.00000    1.23800    0.00000
+C    -0.73500    0.00000    0.00000
+C     0.73500    0.00000    0.00000
+F    -1.45500   -0.50000   -1.05000
+H    -1.28500   -0.45000    0.82000
+H     1.28500   -0.45000    0.82000
+H     1.28500   -0.45000   -0.82000
+""",
+        tags=frozenset(
+            ("closed_shell", "organic", "polar", "chiral", "nlo", "c1_asym")
+        ),
+        description="Chiral C1 (S)-2-fluorooxirane for gauge-invariant ORD, ECD, SHG, and RT-TDDFT",
+    ),
+    MoleculeSpec(
+        name="s_alaninol_c1",
+        tier="small",
+        basis="6-31g",
+        atoms="""
+C     0.00000    0.00000    0.00000
+C     1.52500    0.00000    0.00000
+C    -0.50833   -0.71889    1.24516
+N    -0.48833    1.38122    0.00000
+O     2.00035    1.06955    0.81286
+H    -0.36500   -0.51619   -0.89406
+H     1.89090   -0.90010    0.50494
+H     1.89051    0.05483   -1.03074
+H     1.08664    1.18397    0.51442
+H    -0.99670    1.73707    0.80322
+H    -0.99670    1.73707   -0.80322
+H    -1.09512   -0.02615    1.85200
+H    -1.13478   -1.56276    0.94865
+H     0.34038   -1.08328    1.82771
+""",
+        tags=frozenset(
+            ("closed_shell", "organic", "polar", "chiral", "nlo", "c1_asym")
+        ),
+        description="Chiral C1 (S)-2-aminopropan-1-ol for ORD, ECD, TPA, and RT-TDDFT",
+    ),
+    MoleculeSpec(
+        name="p_nitroaniline",
+        tier="small",
+        basis="6-31g",
+        atoms="""
+C    -1.39500    0.00000    0.00000
+C    -0.69750    1.20811    0.00000
+C     0.69750    1.20811    0.00000
+C     1.39500    0.00000    0.00000
+C     0.69750   -1.20811    0.00000
+C    -0.69750   -1.20811    0.00000
+H    -1.23950    2.14688    0.00000
+H     1.23950    2.14688    0.00000
+H     1.23950   -2.14688    0.00000
+H    -1.23950   -2.14688    0.00000
+N    -2.77000    0.00000    0.00000
+H    -3.29000    0.86000    0.12000
+H    -3.29000   -0.86000    0.12000
+N     2.85000    0.00000    0.00000
+O     3.44000    1.08000    0.00000
+O     3.44000   -1.08000    0.00000
+""",
+        tags=frozenset(("closed_shell", "organic", "polar", "push_pull", "nlo")),
+        description="Push-pull donor-acceptor p-nitroaniline chromophore for SHG, gamma, and TPA",
+    ),
+    MoleculeSpec(
+        name="r_3methylcyclopentanone",
+        tier="small",
+        basis="6-31g",
+        atoms="""
+C     1.22000    0.00000    0.00000
+C     0.38000    1.18000    0.12000
+C    -1.05000    0.72000   -0.26000
+C    -1.02000   -0.76000    0.15000
+C     0.36000   -1.19000   -0.05000
+O     2.43500    0.00000    0.02000
+C    -1.30552    0.87742   -1.75518
+H     0.72292    1.96327   -0.56404
+H     0.39842    1.55822    1.14744
+H    -1.80974    1.27417    0.30099
+H    -1.69850   -1.34546   -0.47921
+H    -1.30758   -0.87219    1.20059
+H     0.45888   -1.67866   -1.02491
+H     0.64887   -1.89016    0.74079
+H    -0.53468    1.51611   -2.19145
+H    -1.27925   -0.10330   -2.23471
+H    -2.28586    1.33234   -1.91153
+""",
+        tags=frozenset(
+            ("closed_shell", "organic", "polar", "chiral", "nlo", "c1_asym")
+        ),
+        description="Chiral C1 (R)-3-methylcyclopentanone for carbonyl ORD, ECD, TPA, and MCD",
+    ),
 )

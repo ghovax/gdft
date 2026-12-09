@@ -5896,3 +5896,215 @@ def calc_qtaim_elf_nci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "elf_max": float(np.max(elf)),
         "nci_rdg_min": float(np.min(nci.rdg)),
     }
+
+
+@register_calc(
+    "rttddft_pbe",
+    category="td",
+    tags=("td", "rttddft", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and ("nlo" in m.tags or m.name in ("h2", "h2o", "nh3", "co", "hf"))
+        and m.natm <= 18
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=52,
+)
+def calc_rttddft_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Real-time TDDFT PBE delta-kick Magnus2 broadband absorption."""
+    mf = _make_mf(mol, "pbe")
+    mf.kernel()
+    res = gdft.rttddft.RTTDDFT(
+        mf,
+        dt=0.0625,
+        n_steps=32,
+        propagator="magnus2",
+        field_type="delta",
+        field_amp=1e-4,
+        field_pol=(1.0, 0.0, 0.0),
+        damp_gamma=0.01,
+    ).kernel()
+    conv = bool(
+        mf.converged
+        and res.pc_unconv_steps == 0
+        and res.max_trace_err < 1e-8
+        and res.max_energy_drift < 1e-6
+    )
+    return {
+        "energy_ha": float(res.e_final),
+        "converged": conv,
+        "n_steps": int(res.n_steps),
+        "max_energy_drift": float(res.max_energy_drift),
+        "max_trace_err": float(res.max_trace_err),
+        "max_idemp_err": float(res.max_idemp_err),
+        "pc_unconv_steps": int(res.pc_unconv_steps),
+        "strength_max": float(np.max(res.strength)) if res.strength.size else 0.0,
+        "dip_final_norm": float(np.linalg.norm(res.dipole[-1])),
+    }
+
+
+@register_calc(
+    "rttddft_ehrenfest",
+    category="td",
+    tags=("td", "rttddft", "ehrenfest", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and m.name in ("h2", "h2o", "hf", "h2o2_skew_c1")
+        and m.natm <= 6
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=54,
+)
+def calc_rttddft_ehrenfest(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Real-time Ehrenfest nuclear-electronic dynamics on compact systems."""
+    mf = _make_mf(mol, None)
+    mf.kernel()
+    res = gdft.rttddft.RTTDDFT(
+        mf,
+        dt=0.0625,
+        n_steps=16,
+        propagator="magnus2",
+        field_type="delta",
+        field_amp=1e-4,
+        field_pol=(1.0, 0.0, 0.0),
+        ehrenfest=True,
+        nuc_stride=1,
+    ).kernel()
+    conv = bool(
+        mf.converged
+        and res.pc_unconv_steps == 0
+        and res.max_energy_drift < 1e-6
+        and res.xyz_traj is not None
+    )
+    return {
+        "energy_ha": float(res.e_final),
+        "converged": conv,
+        "n_steps": int(res.n_steps),
+        "max_energy_drift": float(res.max_energy_drift),
+        "max_trace_err": float(res.max_trace_err),
+        "kin_energy_max": float(np.max(res.kin_energy)) if res.kin_energy.size else 0.0,
+        "pc_unconv_steps": int(res.pc_unconv_steps),
+    }
+
+
+@register_calc(
+    "nlr_shg_pbe",
+    category="response",
+    tags=("response", "nlo", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and ("nlo" in m.tags or m.name in ("h2o", "nh3", "hf", "co"))
+        and m.natm <= 16
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=56,
+)
+def calc_nlr_shg_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """PBE static beta, dynamic SHG beta(-2w;w,w), and static gamma hyperpolarizability."""
+    mf = _make_mf(mol, "pbe")
+    mf.kernel()
+    drv = gdft.nlr.NLR(mf)
+    omega = 0.04282
+    g_res = drv.gamma()
+    shg_res = drv.shg(omega)
+    b_stat = g_res.beta
+    b_vec = (
+        np.einsum("ijj->i", b_stat)
+        + np.einsum("jij->i", b_stat)
+        + np.einsum("jji->i", b_stat)
+    ) / 3.0
+    beta_static = float(np.linalg.norm(b_vec))
+    conv = bool(
+        mf.converged
+        and np.isfinite(beta_static)
+        and np.isfinite(shg_res.beta_tot)
+        and np.isfinite(g_res.gamma_iso)
+    )
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": conv,
+        "beta_static_au": beta_static,
+        "beta_shg_au": float(shg_res.beta_tot),
+        "gamma_iso_au": float(g_res.gamma_iso),
+        "shg_omega_ha": omega,
+    }
+
+
+@register_calc(
+    "nlr_ord_ecd_pbe",
+    category="response",
+    tags=("response", "nlo", "chiroptical", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and "chiral" in m.tags
+        and ("nlo" in m.tags or m.name in ("propylene_oxide", "s_lactic_acid"))
+        and m.natm <= 18
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=58,
+)
+def calc_nlr_ord_ecd_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """PBE gauge-invariant MVG optical rotation and ECD rotatory strengths."""
+    mf = _make_mf(mol, "pbe")
+    mf.kernel()
+    drv = gdft.nlr.NLR(mf)
+    omega = 0.07732
+    ord_res = drv.ord(omega, gauge="modvel")
+    cd_res = drv.tpa_cd(n_states=2)
+    conv = bool(
+        mf.converged
+        and np.isfinite(ord_res.specific_rotation)
+        and np.all(np.isfinite(cd_res.rot_vel))
+        and np.all(np.isfinite(cd_res.rot_len))
+    )
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": conv,
+        "specific_rotation": float(ord_res.specific_rotation),
+        "beta_opt_au": float(ord_res.beta_opt),
+        "g_prime_trace": float(np.trace(ord_res.g_prime)),
+        "ecd_rot_vel_0": float(cd_res.rot_vel[0]) if cd_res.rot_vel.size else 0.0,
+        "ecd_rot_len_0": float(cd_res.rot_len[0]) if cd_res.rot_len.size else 0.0,
+        "exc_e0_ha": float(cd_res.exc_e[0]) if cd_res.exc_e.size else 0.0,
+    }
+
+
+@register_calc(
+    "nlr_tpa_mcd_pbe",
+    category="response",
+    tags=("response", "nlo", "c1_asym"),
+    applies=lambda m: (
+        m.spin == 0
+        and ("nlo" in m.tags or m.name in ("h2o", "nh3"))
+        and m.natm <= 18
+        and "pbc" not in m.tags
+        and "ecp" not in m.tags
+    ),
+    cost_rank=58,
+)
+def calc_nlr_tpa_mcd_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """PBE two-photon absorption cross sections and MCD Faraday B-terms."""
+    mf = _make_mf(mol, "pbe")
+    mf.kernel()
+    cd_res = gdft.nlr.tpa_cd(mf, n_states=2)
+    conv = bool(
+        mf.converged
+        and np.all(np.isfinite(cd_res.tpa_lin))
+        and np.all(np.isfinite(cd_res.tpa_circ))
+        and np.all(np.isfinite(cd_res.mcd_b))
+    )
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": conv,
+        "n_states": int(cd_res.n_states),
+        "exc_e0_ha": float(cd_res.exc_e[0]) if cd_res.exc_e.size else 0.0,
+        "tpa_lin_max": float(np.max(cd_res.tpa_lin)) if cd_res.tpa_lin.size else 0.0,
+        "tpa_circ_max": float(np.max(cd_res.tpa_circ)) if cd_res.tpa_circ.size else 0.0,
+        "mcd_b_abs_max": float(np.max(np.abs(cd_res.mcd_b)))
+        if cd_res.mcd_b.size
+        else 0.0,
+    }

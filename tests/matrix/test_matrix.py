@@ -969,6 +969,11 @@ def test_c1_asym_tier_matrix() -> None:
         "almo_eda_pbe",
         "ets_nocv_pbe",
         "qtaim_elf_nci",
+        "rttddft_pbe",
+        "rttddft_ehrenfest",
+        "nlr_shg_pbe",
+        "nlr_ord_ecd_pbe",
+        "nlr_tpa_mcd_pbe",
     }
     assert c1_calcs == expected_c1_calcs
 
@@ -1055,3 +1060,98 @@ def test_eda_topology_matrix() -> None:
         if cname == "qtaim_elf_nci":
             assert int(res.metrics["poincare_hopf"]) == 1
             assert int(res.metrics["n_ccp"]) >= 1
+
+
+def test_rt_nlr_matrix() -> None:
+    import gdft
+    import numpy as np
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    assert len(MOLECULES) >= 145
+    assert len(CALCULATIONS) >= 182
+
+    nlo_mols = (
+        "h2o2_skew_c1",
+        "s_fluorooxirane",
+        "s_alaninol_c1",
+        "p_nitroaniline",
+        "r_3methylcyclopentanone",
+    )
+    c1_nlo_mols = {
+        "h2o2_skew_c1",
+        "s_fluorooxirane",
+        "s_alaninol_c1",
+        "r_3methylcyclopentanone",
+    }
+    for mname in nlo_mols:
+        assert mname in mol_by_name, f"missing NLO/chiral molecule: {mname}"
+        spec = mol_by_name[mname]
+        lines = [ln.strip() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+        coords = np.array(
+            [[float(p) for p in ln.split()[1:4]] for ln in lines],
+            dtype=np.float64,
+        )
+        diff = coords[:, None, :] - coords[None, :, :]
+        dist = np.sqrt(np.sum(diff * diff, axis=-1))
+        np.fill_diagonal(dist, np.inf)
+        assert float(np.min(dist)) >= 0.90, f"{mname} clash detected"
+        if mname in c1_nlo_mols:
+            assert "c1_asym" in spec.tags
+            mol = gdft.M(atom=spec.atoms, basis=spec.basis, unit="Angstrom")
+            gpname, _, _ = gdft.symm.detect_symm(mol, tol=0.15)
+            assert gpname == "C1", f"{mname} expected C1, got {gpname}"
+
+    rt_nlr_calcs = (
+        "rttddft_pbe",
+        "rttddft_ehrenfest",
+        "nlr_shg_pbe",
+        "nlr_ord_ecd_pbe",
+        "nlr_tpa_mcd_pbe",
+    )
+    for cname in rt_nlr_calcs:
+        assert cname in calc_by_name, f"missing RT/NLR calculation: {cname}"
+
+    assert calc_by_name["rttddft_pbe"].matches(mol_by_name["s_fluorooxirane"])
+    assert calc_by_name["rttddft_ehrenfest"].matches(mol_by_name["h2o2_skew_c1"])
+    assert not calc_by_name["rttddft_ehrenfest"].matches(mol_by_name["p_nitroaniline"])
+    assert calc_by_name["nlr_shg_pbe"].matches(mol_by_name["p_nitroaniline"])
+    assert calc_by_name["nlr_ord_ecd_pbe"].matches(mol_by_name["s_fluorooxirane"])
+    assert not calc_by_name["nlr_ord_ecd_pbe"].matches(mol_by_name["p_nitroaniline"])
+    assert calc_by_name["nlr_tpa_mcd_pbe"].matches(
+        mol_by_name["r_3methylcyclopentanone"]
+    )
+
+    smoke_pairs = (
+        ("h2o2_skew_c1", "rttddft_pbe"),
+        ("h2o2_skew_c1", "rttddft_ehrenfest"),
+        ("h2o2_skew_c1", "nlr_ord_ecd_pbe"),
+        ("h2o2_skew_c1", "nlr_tpa_mcd_pbe"),
+        ("h2o2_skew_c1", "nlr_shg_pbe"),
+    )
+    for mname, cname in smoke_pairs:
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert (
+            res.energy_ha is not None
+            and np.isfinite(res.energy_ha)
+            and res.energy_ha < 0.0
+        )
+        assert res.peak_rss_mb > 0.0
+        if cname == "rttddft_pbe":
+            assert float(res.metrics["strength_max"]) > 0.0
+            assert float(res.metrics["max_trace_err"]) < 1e-8
+        if cname == "rttddft_ehrenfest":
+            assert float(res.metrics["kin_energy_max"]) > 0.0
+            assert float(res.metrics["max_energy_drift"]) < 1e-6
+        if cname == "nlr_shg_pbe":
+            assert float(res.metrics["beta_shg_au"]) > 0.0
+            assert float(res.metrics["gamma_iso_au"]) > 0.0
+        if cname == "nlr_ord_ecd_pbe":
+            assert abs(float(res.metrics["specific_rotation"])) > 1.0
+            assert abs(float(res.metrics["ecd_rot_vel_0"])) > 1e-5
+        if cname == "nlr_tpa_mcd_pbe":
+            assert float(res.metrics["tpa_lin_max"]) > 0.0
+            assert float(res.metrics["mcd_b_abs_max"]) > 0.0
