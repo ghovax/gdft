@@ -66,7 +66,7 @@ e_ev = (mf.e_tot * ureg.hartree).to("eV")
 bond_bohr = (0.957 * ureg.angstrom).to("bohr").magnitude
 ```
 
-See the 40 self-contained runnable walkthroughs in [examples/README.md](examples/README.md) (including `examples/dft_rks_uks.py`, `examples/units_pint.py`, `examples/protein_xtb_qmmm.py`, and 37 additional domain walkthroughs).
+See the 41 self-contained runnable walkthroughs in [`examples/README.md`](examples/README.md) (including `examples/dft_rks_uks.py`, `examples/units_pint.py`, `examples/protein_xtb_qmmm.py`, and 38 additional domain walkthroughs).
 
 ## Highlights
 
@@ -110,6 +110,7 @@ uv run python -m matrix --out /tmp/gdft-matrix
 - [API Reference](docs/api.md)
 - [Reference Catalog (Basis Sets, ECPs, Functionals, Solvents, Methods)](docs/reference.md)
 - [Gaussian 16 Front End Reference](docs/g16.md)
+- [VASP Front End Reference](docs/vasp.md)
 - [Building, Checkpoints, and Profiling](docs/building.md)
 - [Architecture and Numerics](docs/architecture.md)
 - [Performance](docs/performance.md)

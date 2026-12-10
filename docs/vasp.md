@@ -50,6 +50,8 @@ relaxed_atoms = res.to_ase()
 ## Command-Line Interface
 
 ```bash
+uv run gdft-vasp [workdir] [--potcar-dir /path/to/potpaw_PBE] [--nthreads 4]
+# or directly as a Python module:
 python -m gdft.vasp [workdir] [--potcar-dir /path/to/potpaw_PBE] [--nthreads 4]
 ```
 

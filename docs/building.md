@@ -23,7 +23,7 @@ Build outputs:
 
 - Shared library: `build/libgdft.*`
 - Gaussian 16 CLI front end: `g16` console entry point (`ffi/python/gdft/g16/`, invoked via `uv run g16`)
-- Formatted checkpoint converter: `build/formchk`
+- Formatted checkpoint converter: `formchk` console entry point (`ffi/python/gdft/g16/formchk.py`, invoked via `uv run formchk`)
 
 ## Verifying Your Build
 
@@ -34,7 +34,7 @@ ctest --test-dir build --output-on-failure -j
 uv run pytest tests/ -q
 ```
 
-To run the full 56-molecule, 61-calculation adversarial trace and PySCF oracle matrix:
+To run the full 232-molecule, 247-calculation adversarial trace and PySCF oracle matrix:
 
 ```bash
 uv run python -m matrix --out /tmp/gdft-matrix
@@ -45,12 +45,12 @@ uv run python -m matrix --out /tmp/gdft-matrix
 When running the standalone `g16` CLI, specify `%Chk=name.chk` in Link 0 to persist molecular geometries, basis definitions, MO coefficients, and orbital energies across `--Link1--` steps (`Geom=Check Guess=Read`), or convert the binary checkpoint to an ASCII formatted checkpoint:
 
 ```bash
-./build/formchk water.chk water.fchk
+uv run formchk water.chk water.fchk
 ```
 
 To read from an existing checkpoint without overwriting it, specify `%OldChk=prev.chk` alongside `%Chk=next.chk`.
 
-When using the Python API (`import gdft`), wavefunctions, densities, and geometries pass directly in memory (`guess=prev_mf`, `Workflow`) with zero `.chk` files needed.
+When using the Python API (`import gdft`), wavefunctions, densities, and geometries pass directly in memory (`guess=prev_mf`, `G16Job`, `Optimizer`) with zero `.chk` files needed.
 
 ## Profiling with Perfetto
 

@@ -153,7 +153,7 @@ H  0.000000 -0.757200 -0.469200
 ```
 
 ```bash
-./build/g16 water.gjf
+uv run g16 water.gjf
 ```
 
 - Link 0 thread directives (`%NProcShared`, `%NProc`, `%CPU`) control OpenMP threads; `%Mem` is accepted for Gaussian compatibility.

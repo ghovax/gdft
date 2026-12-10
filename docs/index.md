@@ -112,6 +112,7 @@ extensions
 api
 reference
 g16
+vasp
 custom
 building
 architecture

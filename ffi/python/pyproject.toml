@@ -37,6 +37,7 @@ dev = [
 docs = [
     "sphinx>=8.0",
     "myst-parser>=4.0",
+    "furo",
 ]
 
 [project.urls]
@@ -48,6 +49,7 @@ Issues = "https://github.com/ghovax/gdft/issues"
 [project.scripts]
 g16 = "gdft.g16.__main__:main"
 formchk = "gdft.g16.formchk:main"
+gdft-vasp = "gdft.vasp.__main__:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

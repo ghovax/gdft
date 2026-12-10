@@ -5,7 +5,7 @@
 ## Atomic Units Convention
 
 - **All numerical outputs are returned in atomic units:** energies in Hartree ($\mathrm{E_h}$), nuclear coordinates and lengths in bohr ($a_0$), gradients and forces in $\mathrm{E_h} / a_0$, Hessians in $\mathrm{E_h} / a_0^2$, dipole moments in $e \cdot a_0$, polarizabilities in $e^2 a_0^2 / \mathrm{E_h}$, first hyperpolarizabilities $\beta$ in $e^3 a_0^3 / \mathrm{E_h}^2$, second hyperpolarizabilities $\gamma$ in $e^4 a_0^4 / \mathrm{E_h}^3$, and internal vibrational frequencies in $\mathrm{E_h} / \hbar$.
-- **External `pint` interoperability:** `gdft` accepts duck-typed `pint.Quantity` values directly at Python input boundaries and expects callers to perform output unit conversions (such as $\mathrm{kcal\,mol}^{-1}$, $\mathrm{eV}$, $\mathrm{cm}^{-1}$, $\text{\AA}$, or Debye) with their own standard `pint.UnitRegistry()`. There is no public `gdft.units` wrapper module; internal CODATA factors stay private in `gdft._units`.
+- **External `pint` interoperability:** `gdft` accepts duck-typed `pint.Quantity` values directly at Python input boundaries and expects callers to perform output unit conversions (such as $\mathrm{kcal\,mol}^{-1}$, $\mathrm{eV}$, $\mathrm{cm}^{-1}$, $\text{\AA}$, or Debye) with their own standard `pint.UnitRegistry()`. Internal CODATA conversion factors stay private in `gdft._units` rather than exposing a separate public units wrapper module.
 
 ## Pure-Python Gaussian 16 Front End (`gdft.g16`)
 
