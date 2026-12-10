@@ -337,13 +337,20 @@ int gdft_gpu_mp2_pdm_f(gdft_gpu_dev *dev, int64_t naux, int64_t nocc, int64_t nv
     int64_t vv = nvirt * nvirt;
     int64_t ov = nocc * nvirt;
     size_t bt_bytes = (size_t)(ov * naux) * sizeof(float);
-    size_t all_bytes = (size_t)ov * (size_t)ov * sizeof(float);
-    size_t cap_bytes = (size_t)512u * 1024u * 1024u;
-    if (dev->info.max_buffer_bytes > 0 && dev->info.max_buffer_bytes / 4 < cap_bytes)
-        cap_bytes = (size_t)(dev->info.max_buffer_bytes / 4);
+    size_t slab_bytes = (size_t)(ov * nvirt) * sizeof(float);
 
-    gdft_gpu_buf *bt_buf = NULL;
+    gdft_gpu_buf *bt_buf = NULL, *k_buf = NULL, *t_buf = NULL, *tt_buf = NULL;
     int rc = gdft_gpu_ensure_ws(dev, 1, bt_bytes, &bt_buf);
+    if (rc == GDFT_GPU_OK) {
+        if (scratch && scratch->bytes >= slab_bytes)
+            k_buf = scratch;
+        else
+            rc = gdft_gpu_ensure_ws(dev, 0, slab_bytes, &k_buf);
+    }
+    if (rc == GDFT_GPU_OK)
+        rc = gdft_gpu_ensure_ws(dev, 2, slab_bytes, &t_buf);
+    if (rc == GDFT_GPU_OK)
+        rc = gdft_gpu_ensure_ws(dev, 3, slab_bytes, &tt_buf);
     if (rc != GDFT_GPU_OK)
         return rc;
 
@@ -351,96 +358,23 @@ int gdft_gpu_mp2_pdm_f(gdft_gpu_dev *dev, int64_t naux, int64_t nocc, int64_t nv
     dev->stats.kernel_launches++;
     rc = dev->ops->transpose_onv(dev->ctx, nocc, naux, nvirt, b_ov->handle, bt_buf->handle, dev->err, sizeof(dev->err));
 
-    if (rc == GDFT_GPU_OK && all_bytes <= cap_bytes) {
-        /* Fast unordered (i <= j) pair-symmetric path: 2x fewer K GEMMs, large blocked tiles,
-         * and single batched/split-K GEMMs for P_vv, P_oo, and Gamma. */
-        int64_t blk = 8;
-        if (blk > nocc)
-            blk = nocc;
-        while (blk > 1 && (size_t)(blk * blk) * (size_t)vv * sizeof(float) > 96ULL * 1024ULL * 1024ULL)
-            blk--;
-        size_t k_bytes = (size_t)(blk * blk) * (size_t)vv * sizeof(float);
-        size_t gam_bytes = (size_t)(naux * ov) * sizeof(float);
-        gdft_gpu_buf *k_buf = NULL, *t_all = NULL, *tt_all = NULL, *gam_raw = NULL;
-        if (scratch && scratch->bytes >= k_bytes)
-            k_buf = scratch;
-        else
-            rc = gdft_gpu_ensure_ws(dev, 0, k_bytes, &k_buf);
-        if (rc == GDFT_GPU_OK)
-            rc = gdft_gpu_ensure_ws(dev, 2, all_bytes, &t_all);
-        if (rc == GDFT_GPU_OK)
-            rc = gdft_gpu_ensure_ws(dev, 3, all_bytes, &tt_all);
-        if (rc == GDFT_GPU_OK)
-            rc = gdft_gpu_ensure_ws(dev, 4, gam_bytes, &gam_raw);
-
-        for (int64_t i0 = 0; i0 < nocc && rc == GDFT_GPU_OK; i0 += blk) {
-            int64_t bi = nocc - i0 < blk ? nocc - i0 : blk;
-            size_t a_off = (size_t)(i0 * nvirt * naux) * sizeof(float);
-            for (int64_t j0 = i0; j0 < nocc && rc == GDFT_GPU_OK; j0 += blk) {
-                int64_t bj = nocc - j0 < blk ? nocc - j0 : blk;
-                size_t b_off = (size_t)(j0 * nvirt * naux) * sizeof(float);
-                rc = gdft_gpu_sgemm_offset(dev, 0, 1, bi * nvirt, bj * nvirt, naux, 1.0f, bt_buf, a_off, naux, bt_buf,
-                    b_off, naux, 0.0f, k_buf, 0, bj * nvirt);
-                if (rc == GDFT_GPU_OK) {
-                    dev->stats.kernel_launches++;
-                    rc = dev->ops->mp2_pair_amp_sym(dev->ctx, i0, bi, j0, bj, nocc, nvirt, k_buf->handle,
-                        eps_occ->handle, eps_virt->handle, t_all->handle, tt_all->handle, dev->err, sizeof(dev->err));
-                }
-            }
-        }
-        /* P_vv = 2 * TT_all^T * T_all with layout (nocc*nvirt*nocc, nvirt) */
-        if (rc == GDFT_GPU_OK)
-            rc = gemm_sym(dev, 1, 0, nvirt, nocc * ov, tt_all, nvirt, t_all, nvirt, p_vv_out, 0, 5);
-        if (rc == GDFT_GPU_OK)
-            rc = gdft_gpu_scale(dev, vv, 2.0f, p_vv_out);
-        /* P_oo = -2 * TT_all * T_all^T with layout (nocc, nocc*nvirt*nvirt), exact j <= k symmetry */
+    for (int64_t i = 0; i < nocc && rc == GDFT_GPU_OK; i++) {
+        float beta = (i == 0) ? 0.0f : 1.0f;
+        rc = gdft_gpu_sgemm_offset(dev, 0, 1, ov, nvirt, naux, 1.0f, bt_buf, 0, naux, bt_buf,
+            (size_t)(i * nvirt * naux) * sizeof(float), naux, 0.0f, k_buf, 0, nvirt);
         if (rc == GDFT_GPU_OK) {
             dev->stats.kernel_launches++;
-            rc = dev->ops->sym_dot_rows(dev->ctx, nocc, nocc * vv, -2.0f, tt_all->handle, t_all->handle,
-                p_oo_out->handle, dev->err, sizeof(dev->err));
+            rc = dev->ops->mp2_pair_amp(dev->ctx, 0, nocc, i, 1, nvirt, k_buf->handle, eps_occ->handle,
+                eps_virt->handle, t_buf->handle, tt_buf->handle, dev->err, sizeof(dev->err));
         }
-        /* Gamma_raw (naux, nocc*nvirt) = bt_buf^T (naux, ov) * TT_all (ov, ov), then transpose (P, i, b) -> (i, P, b) */
         if (rc == GDFT_GPU_OK)
-            rc = gdft_gpu_sgemm(dev, 1, 0, naux, ov, ov, 1.0f, bt_buf, naux, tt_all, ov, 0.0f, gam_raw, ov);
+            rc = gdft_gpu_sgemm(
+                dev, 1, 0, nvirt, nvirt, ov, 2.0f, tt_buf, nvirt, t_buf, nvirt, beta, p_vv_out, nvirt);
+        if (rc == GDFT_GPU_OK)
+            rc = gdft_gpu_sgemm(dev, 0, 1, nocc, nocc, vv, -2.0f, tt_buf, vv, t_buf, vv, beta, p_oo_out, nocc);
         if (rc == GDFT_GPU_OK) {
-            dev->stats.kernel_launches++;
-            rc = dev->ops->transpose_pni(
-                dev->ctx, naux, nocc, nvirt, gam_raw->handle, gamma_out->handle, dev->err, sizeof(dev->err));
-        }
-    } else if (rc == GDFT_GPU_OK) {
-        /* Streaming fallback for very large (nocc*nvirt)^2 exceeding workspace cap */
-        size_t slab_bytes = (size_t)(ov * nvirt) * sizeof(float);
-        gdft_gpu_buf *k_buf = NULL, *t_buf = NULL, *tt_buf = NULL, *gam_i = NULL;
-        if (scratch && scratch->bytes >= slab_bytes)
-            k_buf = scratch;
-        else
-            rc = gdft_gpu_ensure_ws(dev, 0, slab_bytes, &k_buf);
-        if (rc == GDFT_GPU_OK)
-            rc = gdft_gpu_ensure_ws(dev, 2, slab_bytes, &t_buf);
-        if (rc == GDFT_GPU_OK)
-            rc = gdft_gpu_ensure_ws(dev, 3, slab_bytes, &tt_buf);
-        if (rc == GDFT_GPU_OK)
-            rc = gdft_gpu_ensure_ws(dev, 4, (size_t)(naux * nvirt) * sizeof(float), &gam_i);
-        for (int64_t i = 0; i < nocc && rc == GDFT_GPU_OK; i++) {
-            float beta = (i == 0) ? 0.0f : 1.0f;
-            rc = gdft_gpu_sgemm_offset(dev, 0, 1, ov, nvirt, naux, 1.0f, bt_buf, 0, naux, bt_buf,
-                (size_t)(i * nvirt * naux) * sizeof(float), naux, 0.0f, k_buf, 0, nvirt);
-            if (rc == GDFT_GPU_OK) {
-                dev->stats.kernel_launches++;
-                rc = dev->ops->mp2_pair_amp(dev->ctx, 0, nocc, i, 1, nvirt, k_buf->handle, eps_occ->handle,
-                    eps_virt->handle, t_buf->handle, tt_buf->handle, dev->err, sizeof(dev->err));
-            }
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_sgemm(
-                    dev, 1, 0, nvirt, nvirt, ov, 2.0f, tt_buf, nvirt, t_buf, nvirt, beta, p_vv_out, nvirt);
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_sgemm(dev, 0, 1, nocc, nocc, vv, -2.0f, tt_buf, vv, t_buf, vv, beta, p_oo_out, nocc);
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_sgemm(dev, 1, 0, naux, nvirt, ov, 1.0f, bt_buf, naux, tt_buf, nvirt, 0.0f, gam_i, nvirt);
-            if (rc == GDFT_GPU_OK) {
-                rc = dev->ops->copy_offset(dev->ctx, gamma_out->handle, (size_t)(i * naux * nvirt) * sizeof(float),
-                    gam_i->handle, 0, (size_t)(naux * nvirt) * sizeof(float), dev->err, sizeof(dev->err));
-            }
+            rc = gdft_gpu_sgemm_offset(dev, 1, 0, naux, nvirt, ov, 1.0f, bt_buf, 0, naux, tt_buf, 0, nvirt, 0.0f,
+                gamma_out, (size_t)(i * naux * nvirt) * sizeof(float), nvirt);
         }
     }
     uint64_t dt = gdft_gpu_host_ns() - t0;
@@ -779,6 +713,88 @@ int gdft_gpu_td_apply_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t nocc
     return rc;
 }
 
+static void cphf_fold_sol(int64_t dim, int64_t cnt, int64_t cap, int64_t size, const float *h_coeff,
+    const float *h_basis, float *h_sol) {
+    for (int64_t k = 0; k < cnt; k++) {
+        for (int64_t b = 0; b < size; b++) {
+            float ck = h_coeff[k * cap + b];
+            for (int64_t e = 0; e < dim; e++)
+                h_sol[k * dim + e] += ck * h_basis[b * dim + e];
+        }
+    }
+}
+
+static int64_t cphf_ortho_append(int64_t dim, int64_t cap, int64_t size, int64_t nact, float *cand, float *basis) {
+    int64_t got = 0;
+    for (int64_t c = 0; c < nact && size + got < cap; c++) {
+        float *v = cand + c * dim;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int64_t b = 0; b < size + got; b++) {
+                const float *qb = basis + b * dim;
+                /* double dot product for Krylov orthogonalization stability */
+                double dot = 0.0;
+                for (int64_t e = 0; e < dim; e++)
+                    dot += (double)qb[e] * (double)v[e];
+                float df = (float)dot;
+                for (int64_t e = 0; e < dim; e++)
+                    v[e] -= df * qb[e];
+            }
+        }
+        double n2 = 0.0;
+        for (int64_t e = 0; e < dim; e++)
+            n2 += (double)v[e] * (double)v[e];
+        float nrm = (float)sqrt(n2);
+        if (nrm > 1e-6f) {
+            float *dst = basis + (size + got) * dim;
+            for (int64_t e = 0; e < dim; e++)
+                dst[e] = v[e] / nrm;
+            got++;
+        }
+    }
+    return got;
+}
+
+static int cphf_project_solve(gdft_gpu_dev *dev, int64_t dim, int64_t cnt, int64_t cap, int64_t size,
+    const float *h_basis, const float *h_img, const float *h_rhs_cur, gdft_gpu_buf *g_basis, gdft_gpu_buf *g_img,
+    const gdft_gpu_buf *g_rhs, gdft_gpu_buf *g_red, gdft_gpu_buf *g_y, float *h_red_f, float *h_y_f, double *h_red_d,
+    double *h_y_d, float *h_coeff, float *h_left) {
+    int rc = gdft_gpu_upload(dev, g_basis, h_basis, (size_t)(size * dim) * sizeof(float));
+    if (rc == GDFT_GPU_OK)
+        rc = gdft_gpu_upload(dev, g_img, h_img, (size_t)(size * dim) * sizeof(float));
+    if (rc == GDFT_GPU_OK)
+        rc = gdft_gpu_sgemm(dev, 0, 1, size, size, dim, 1.0f, g_basis, dim, g_img, dim, 0.0f, g_red, size);
+    if (rc == GDFT_GPU_OK)
+        rc = gdft_gpu_sgemm(dev, 0, 1, size, cnt, dim, 1.0f, g_basis, dim, g_rhs, dim, 0.0f, g_y, cnt);
+    if (rc == GDFT_GPU_OK)
+        rc = gdft_gpu_download(dev, h_red_f, g_red, (size_t)(size * size) * sizeof(float));
+    if (rc == GDFT_GPU_OK)
+        rc = gdft_gpu_download(dev, h_y_f, g_y, (size_t)(size * cnt) * sizeof(float));
+    if (rc == GDFT_GPU_OK) {
+        for (int64_t i = 0; i < size * size; i++)
+            h_red_d[i] = (double)h_red_f[i];
+        for (int64_t i = 0; i < size * cnt; i++)
+            h_y_d[i] = (double)h_y_f[i];
+    }
+    if (rc == GDFT_GPU_OK && solve_small_linear_d(size, cnt, h_red_d, h_y_d) != 0)
+        rc = GDFT_GPU_BACKEND_ERR;
+    if (rc == GDFT_GPU_OK) {
+        for (int64_t k = 0; k < cnt; k++) {
+            for (int64_t b = 0; b < size; b++)
+                h_coeff[k * cap + b] = (float)h_y_d[b * cnt + k];
+        }
+        /* Update residual left = rhs_cur - coeff * img */
+        memcpy(h_left, h_rhs_cur, (size_t)(cnt * dim) * sizeof(float));
+        for (int64_t k = 0; k < cnt; k++) {
+            for (int64_t b = 0; b < size; b++) {
+                float ck = h_coeff[k * cap + b];
+                for (int64_t e = 0; e < dim; e++)
+                    h_left[k * dim + e] -= ck * h_img[b * dim + e];
+            }
+        }
+    }
+    return rc;
+}
+
 int gdft_gpu_cphf_solve_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t nocc, int64_t nvirt, int64_t cnt,
     float exx, const gdft_gpu_buf *b_jkfit, const gdft_gpu_buf *c_occ, const gdft_gpu_buf *c_virt,
     const gdft_gpu_buf *eps_occ, const gdft_gpu_buf *eps_virt, const gdft_gpu_buf *rhs, float tol, int maxit,
@@ -851,7 +867,7 @@ int gdft_gpu_cphf_solve_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t no
     int iters = 0;
     float max_rel = 0.0f;
     if (rc == GDFT_GPU_OK) {
-        /* Preconditioner sqrt(eps_a - eps_i) and per-RHS relative residual scale 1 + ||rhs||_2 (dbb8623) */
+        /* Preconditioner sqrt(eps_a - eps_i) and per-RHS relative residual scale 1 + ||rhs||_2 */
         for (int64_t i = 0; i < nocc; i++) {
             for (int64_t a = 0; a < nvirt; a++) {
                 float gap = h_ev[a] - h_eo[i];
@@ -907,43 +923,13 @@ int gdft_gpu_cphf_solve_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t no
                 break;
             }
 
-            /* Modified Gram-Schmidt orthogonalization against existing Krylov basis */
-            int64_t got = 0;
-            for (int64_t c = 0; c < nact && size + got < cap; c++) {
-                float *v = h_cand + c * dim;
-                for (int pass = 0; pass < 2; pass++) {
-                    for (int64_t b = 0; b < size + got; b++) {
-                        const float *qb = h_basis + b * dim;
-                        /* double dot product for Krylov orthogonalization stability */
-                        double dot = 0.0;
-                        for (int64_t e = 0; e < dim; e++)
-                            dot += (double)qb[e] * (double)v[e];
-                        float df = (float)dot;
-                        for (int64_t e = 0; e < dim; e++)
-                            v[e] -= df * qb[e];
-                    }
-                }
-                double n2 = 0.0;
-                for (int64_t e = 0; e < dim; e++)
-                    n2 += (double)v[e] * (double)v[e];
-                float nrm = (float)sqrt(n2);
-                if (nrm > 1e-6f) {
-                    float *dst = h_basis + (size + got) * dim;
-                    for (int64_t e = 0; e < dim; e++)
-                        dst[e] = v[e] / nrm;
-                    got++;
-                }
-            }
+            int64_t got = cphf_ortho_append(dim, cap, size, nact, h_cand, h_basis);
 
             if (got == 0) {
-                /* Defect-correction restart (dbb8623): fold sol and recompute true residual */
+                /* Defect-correction restart: fold sol and recompute true residual */
                 if (size > 0 && nref < 2) {
+                    cphf_fold_sol(dim, cnt, cap, size, h_coeff, h_basis, h_sol);
                     for (int64_t k = 0; k < cnt; k++) {
-                        for (int64_t b = 0; b < size; b++) {
-                            float ck = h_coeff[k * cap + b];
-                            for (int64_t e = 0; e < dim; e++)
-                                h_sol[k * dim + e] += ck * h_basis[b * dim + e];
-                        }
                         for (int64_t e = 0; e < dim; e++)
                             h_cand[k * dim + e] = h_sol[k * dim + e] / h_scl[e];
                     }
@@ -992,51 +978,14 @@ int gdft_gpu_cphf_solve_f(gdft_gpu_dev *dev, int64_t naux, int64_t n, int64_t no
             }
             size += got;
 
-            /* Build reduced matrix H = B * (A*B)^T and projected RHS Y = B * rhs^T on device */
-            rc = gdft_gpu_upload(dev, g_basis, h_basis, (size_t)(size * dim) * sizeof(float));
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_upload(dev, g_img, h_img, (size_t)(size * dim) * sizeof(float));
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_sgemm(dev, 0, 1, size, size, dim, 1.0f, g_basis, dim, g_img, dim, 0.0f, g_red, size);
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_sgemm(dev, 0, 1, size, cnt, dim, 1.0f, g_basis, dim, g_rhs, dim, 0.0f, g_y, cnt);
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_download(dev, h_red_f, g_red, (size_t)(size * size) * sizeof(float));
-            if (rc == GDFT_GPU_OK)
-                rc = gdft_gpu_download(dev, h_y_f, g_y, (size_t)(size * cnt) * sizeof(float));
-            if (rc == GDFT_GPU_OK) {
-                for (int64_t i = 0; i < size * size; i++)
-                    h_red_d[i] = (double)h_red_f[i];
-                for (int64_t i = 0; i < size * cnt; i++)
-                    h_y_d[i] = (double)h_y_f[i];
-            }
-            if (rc == GDFT_GPU_OK && solve_small_linear_d(size, cnt, h_red_d, h_y_d) != 0)
-                rc = GDFT_GPU_BACKEND_ERR;
-            if (rc == GDFT_GPU_OK) {
-                for (int64_t k = 0; k < cnt; k++) {
-                    for (int64_t b = 0; b < size; b++)
-                        h_coeff[k * cap + b] = (float)h_y_d[b * cnt + k];
-                }
-                /* Update residual left = rhs_cur - coeff * img */
-                memcpy(h_left, h_rhs_cur, (size_t)(cnt * dim) * sizeof(float));
-                for (int64_t k = 0; k < cnt; k++) {
-                    for (int64_t b = 0; b < size; b++) {
-                        float ck = h_coeff[k * cap + b];
-                        for (int64_t e = 0; e < dim; e++)
-                            h_left[k * dim + e] -= ck * h_img[b * dim + e];
-                    }
-                }
-            }
+            rc = cphf_project_solve(dev, dim, cnt, cap, size, h_basis, h_img, h_rhs_cur, g_basis, g_img, g_rhs, g_red,
+                g_y, h_red_f, h_y_f, h_red_d, h_y_d, h_coeff, h_left);
 
         }
 
         if (rc == GDFT_GPU_OK) {
+            cphf_fold_sol(dim, cnt, cap, size, h_coeff, h_basis, h_sol);
             for (int64_t k = 0; k < cnt; k++) {
-                for (int64_t b = 0; b < size; b++) {
-                    float ck = h_coeff[k * cap + b];
-                    for (int64_t e = 0; e < dim; e++)
-                        h_sol[k * dim + e] += ck * h_basis[b * dim + e];
-                }
                 for (int64_t e = 0; e < dim; e++)
                     h_sol[k * dim + e] /= h_scl[e];
             }

@@ -32,8 +32,42 @@ enum {
     _WGPU_OP_XC_RHO = 9,
     _WGPU_OP_XC_WPHI = 10,
     _WGPU_OP_TD_MO = 11,
-    _WGPU_OP_SYM_DOT = 12
+    _WGPU_OP_SYM_DOT = 12,
+    _WGPU_OP_DGEMM_DF64 = 13
 };
+
+typedef enum {
+    _WGPU_VMATH_AXPY = 0,
+    _WGPU_VMATH_SCALE = 1,
+    _WGPU_VMATH_HADAMARD = 2,
+    _WGPU_VMATH_INV_SQRT = 3,
+    _WGPU_VMATH_DOT = 4
+} wgpu_vmath_op;
+
+typedef enum {
+    _WGPU_SHAPE_SYM_UNPACK = 0,
+    _WGPU_SHAPE_SYM_PACK = 1,
+    _WGPU_SHAPE_TRANSPOSE_PNI = 2,
+    _WGPU_SHAPE_TRANSPOSE_ONV = 3,
+    _WGPU_SHAPE_TRANSPOSE_PIN = 4,
+    _WGPU_SHAPE_PACK_R_BATCH = 5,
+    _WGPU_SHAPE_UNPACK_HALF_BATCH = 6,
+    _WGPU_SHAPE_SYMMETRIZE_ADD_T = 7,
+    _WGPU_SHAPE_REDUCE_SUM_SYM = 8,
+    _WGPU_SHAPE_REDUCE_SUM_AXIS0 = 9
+} wgpu_shape_op;
+
+typedef enum {
+    _WGPU_MP2_E2_REDUCE = 0,
+    _WGPU_MP2_E2_BLOCK = 1,
+    _WGPU_MP2_PAIR_AMP = 2,
+    _WGPU_MP2_PAIR_AMP_SYM = 3
+} wgpu_mp2_op;
+
+typedef enum {
+    _WGPU_XC_WPHI_DIRECT = 0,
+    _WGPU_XC_WPHI_TRANSPOSED = 1
+} wgpu_xc_wphi_op;
 
 enum {
     _WGPU_SYNC_NONE = 0,
@@ -470,14 +504,14 @@ static int webgpu_sgemm_strided_batched(void *ctx, int trans_a, int trans_b, int
 }
 
 static int webgpu_vmath(
-    void *ctx, uint32_t kind, int64_t n, float alpha, void *a, void *b, void *c, char *err, size_t cap) {
+    void *ctx, wgpu_vmath_op kind, int64_t n, float alpha, void *a, void *b, void *c, char *err, size_t cap) {
     webgpu_ctx *w = (webgpu_ctx *)ctx;
     if (n <= 0)
         return GDFT_GPU_OK;
     if (wgpu_reserve(w, 7, err, cap) != GDFT_GPU_OK)
         return GDFT_GPU_BACKEND_ERR;
     wgpu_emit_hdr(w, _WGPU_OP_VMATH, 6);
-    w->cmd_buf[w->cmd_len++] = kind;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)kind;
     w->cmd_buf[w->cmd_len++] = handle_id(a);
     w->cmd_buf[w->cmd_len++] = handle_id(b);
     w->cmd_buf[w->cmd_len++] = handle_id(c);
@@ -487,16 +521,16 @@ static int webgpu_vmath(
 }
 
 static int webgpu_axpy(void *ctx, int64_t n, float alpha, void *x, void *y, char *err, size_t cap) {
-    return webgpu_vmath(ctx, 0, n, alpha, x, y, NULL, err, cap);
+    return webgpu_vmath(ctx, _WGPU_VMATH_AXPY, n, alpha, x, y, NULL, err, cap);
 }
 static int webgpu_scale(void *ctx, int64_t n, float alpha, void *x, char *err, size_t cap) {
-    return webgpu_vmath(ctx, 1, n, alpha, x, NULL, NULL, err, cap);
+    return webgpu_vmath(ctx, _WGPU_VMATH_SCALE, n, alpha, x, NULL, NULL, err, cap);
 }
 static int webgpu_hadamard(void *ctx, int64_t n, void *a, void *b, void *c, char *err, size_t cap) {
-    return webgpu_vmath(ctx, 2, n, 0.0f, a, b, c, err, cap);
+    return webgpu_vmath(ctx, _WGPU_VMATH_HADAMARD, n, 0.0f, a, b, c, err, cap);
 }
 static int webgpu_inv_sqrt(void *ctx, int64_t n, void *x, void *y, char *err, size_t cap) {
-    return webgpu_vmath(ctx, 3, n, 0.0f, x, y, NULL, err, cap);
+    return webgpu_vmath(ctx, _WGPU_VMATH_INV_SQRT, n, 0.0f, x, y, NULL, err, cap);
 }
 static int webgpu_reduce_dot(
     void *ctx, int64_t n, void *x, void *y, float *out_dot, uint64_t *out_gpu_ns, char *err, size_t cap) {
@@ -508,7 +542,7 @@ static int webgpu_reduce_dot(
             *out_gpu_ns = 0;
         return GDFT_GPU_OK;
     }
-    int rc = webgpu_vmath(ctx, 4, n, 0.0f, x, y, NULL, err, cap);
+    int rc = webgpu_vmath(ctx, _WGPU_VMATH_DOT, n, 0.0f, x, y, NULL, err, cap);
     if (rc != GDFT_GPU_OK)
         return rc;
     double sc[3] = { 0, 0, 0 };
@@ -522,13 +556,13 @@ static int webgpu_reduce_dot(
     return GDFT_GPU_OK;
 }
 
-static int webgpu_shape(void *ctx, uint32_t kind, void *in_h, void *out_h, uint32_t d0, uint32_t d1, uint32_t d2,
-    uint32_t d3, uint32_t d4, float f0, char *err, size_t cap) {
+static int webgpu_shape(void *ctx, wgpu_shape_op kind, void *in_h, void *out_h, uint32_t d0, uint32_t d1,
+    uint32_t d2, uint32_t d3, uint32_t d4, float f0, char *err, size_t cap) {
     webgpu_ctx *w = (webgpu_ctx *)ctx;
     if (wgpu_reserve(w, 10, err, cap) != GDFT_GPU_OK)
         return GDFT_GPU_BACKEND_ERR;
     wgpu_emit_hdr(w, _WGPU_OP_SHAPE, 9);
-    w->cmd_buf[w->cmd_len++] = kind;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)kind;
     w->cmd_buf[w->cmd_len++] = handle_id(in_h);
     w->cmd_buf[w->cmd_len++] = handle_id(out_h);
     w->cmd_buf[w->cmd_len++] = d0;
@@ -541,52 +575,59 @@ static int webgpu_shape(void *ctx, uint32_t kind, void *in_h, void *out_h, uint3
 }
 
 static int webgpu_sym_unpack(void *ctx, int64_t n, int64_t nbatch, void *packed, void *full, char *err, size_t cap) {
-    return webgpu_shape(ctx, 0, packed, full, (uint32_t)n, (uint32_t)nbatch, 0, 0, 0, 0.0f, err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_SYM_UNPACK, packed, full, (uint32_t)n, (uint32_t)nbatch, 0, 0, 0, 0.0f, err,
+        cap);
 }
 static int webgpu_sym_pack(void *ctx, int64_t n, int64_t nbatch, void *full, void *packed, char *err, size_t cap) {
-    return webgpu_shape(ctx, 1, full, packed, (uint32_t)n, (uint32_t)nbatch, 0, 0, 0, 0.0f, err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_SYM_PACK, full, packed, (uint32_t)n, (uint32_t)nbatch, 0, 0, 0, 0.0f, err,
+        cap);
 }
 static int webgpu_transpose_pni(
     void *ctx, int64_t naux, int64_t n, int64_t nocc, void *in_pni, void *out_npi, char *err, size_t cap) {
-    return webgpu_shape(ctx, 2, in_pni, out_npi, (uint32_t)naux, (uint32_t)n, (uint32_t)nocc, 0, 0, 0.0f, err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_TRANSPOSE_PNI, in_pni, out_npi, (uint32_t)naux, (uint32_t)n, (uint32_t)nocc,
+        0, 0, 0.0f, err, cap);
 }
 static int webgpu_transpose_onv(
     void *ctx, int64_t nocc, int64_t naux, int64_t nvirt, void *in_onv, void *out_ovn, char *err, size_t cap) {
-    return webgpu_shape(ctx, 3, in_onv, out_ovn, (uint32_t)nocc, (uint32_t)naux, (uint32_t)nvirt, 0, 0, 0.0f, err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_TRANSPOSE_ONV, in_onv, out_ovn, (uint32_t)nocc, (uint32_t)naux,
+        (uint32_t)nvirt, 0, 0, 0.0f, err, cap);
 }
 static int webgpu_transpose_pin(
     void *ctx, int64_t naux, int64_t n, int64_t k, void *in_pnk, void *out_pkn, char *err, size_t cap) {
-    return webgpu_shape(ctx, 4, in_pnk, out_pkn, (uint32_t)naux, (uint32_t)n, (uint32_t)k, 0, 0, 0.0f, err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_TRANSPOSE_PIN, in_pnk, out_pkn, (uint32_t)naux, (uint32_t)n, (uint32_t)k, 0,
+        0, 0.0f, err, cap);
 }
 static int webgpu_pack_r_batch(
     void *ctx, int64_t cnt, int64_t n, int64_t k, void *in_cnk, void *out_nck, char *err, size_t cap) {
-    return webgpu_shape(ctx, 5, in_cnk, out_nck, (uint32_t)cnt, (uint32_t)n, (uint32_t)k, 0, 0, 0.0f, err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_PACK_R_BATCH, in_cnk, out_nck, (uint32_t)cnt, (uint32_t)n, (uint32_t)k, 0, 0,
+        0.0f, err, cap);
 }
 static int webgpu_unpack_half_batch(void *ctx, int64_t naux, int64_t n, int64_t cw, int64_t k, int64_t cl,
     void *in_flat, void *out_half, char *err, size_t cap) {
-    return webgpu_shape(ctx, 6, in_flat, out_half, (uint32_t)naux, (uint32_t)n, (uint32_t)cw, (uint32_t)k, (uint32_t)cl,
-        0.0f, err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_UNPACK_HALF_BATCH, in_flat, out_half, (uint32_t)naux, (uint32_t)n,
+        (uint32_t)cw, (uint32_t)k, (uint32_t)cl, 0.0f, err, cap);
 }
 static int webgpu_symmetrize_add_t(void *ctx, int64_t n, void *in_mat, void *out_mat, char *err, size_t cap) {
-    return webgpu_shape(ctx, 7, in_mat, out_mat, (uint32_t)n, 0, 0, 0, 0, 0.0f, err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_SYMMETRIZE_ADD_T, in_mat, out_mat, (uint32_t)n, 0, 0, 0, 0, 0.0f, err, cap);
 }
 static int webgpu_reduce_sum_sym(
     void *ctx, int64_t n, int64_t nchunks, int add_transpose, void *partials, void *out_mat, char *err, size_t cap) {
-    return webgpu_shape(ctx, 8, partials, out_mat, (uint32_t)n, (uint32_t)nchunks, add_transpose ? 1u : 0u, 0, 0, 0.0f,
-        err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_REDUCE_SUM_SYM, partials, out_mat, (uint32_t)n, (uint32_t)nchunks,
+        add_transpose ? 1u : 0u, 0, 0, 0.0f, err, cap);
 }
 static int webgpu_reduce_sum_axis0(
     void *ctx, int64_t nbatch, int64_t nelem, float beta, void *in_batched, void *out_acc, char *err, size_t cap) {
-    return webgpu_shape(ctx, 9, in_batched, out_acc, (uint32_t)nbatch, (uint32_t)nelem, 0, 0, 0, beta, err, cap);
+    return webgpu_shape(ctx, _WGPU_SHAPE_REDUCE_SUM_AXIS0, in_batched, out_acc, (uint32_t)nbatch, (uint32_t)nelem, 0,
+        0, 0, beta, err, cap);
 }
 
-static int webgpu_mp2_emit(void *ctx, uint32_t kind, void *k_h, void *pij_h, void *eo_h, void *ev_h, void *o0_h,
+static int webgpu_mp2_emit(void *ctx, wgpu_mp2_op kind, void *k_h, void *pij_h, void *eo_h, void *ev_h, void *o0_h,
     void *o1_h, uint32_t d0, uint32_t d1, uint32_t d2, uint32_t d3, uint32_t d4, uint32_t d5, char *err, size_t cap) {
     webgpu_ctx *w = (webgpu_ctx *)ctx;
     if (wgpu_reserve(w, 14, err, cap) != GDFT_GPU_OK)
         return GDFT_GPU_BACKEND_ERR;
     wgpu_emit_hdr(w, _WGPU_OP_MP2, 13);
-    w->cmd_buf[w->cmd_len++] = kind;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)kind;
     w->cmd_buf[w->cmd_len++] = handle_id(k_h);
     w->cmd_buf[w->cmd_len++] = handle_id(pij_h);
     w->cmd_buf[w->cmd_len++] = handle_id(eo_h);
@@ -614,7 +655,7 @@ static int webgpu_mp2_e2_reduce(void *ctx, int64_t nvirt, int64_t npairs, void *
             *out_gpu_ns = 0;
         return GDFT_GPU_OK;
     }
-    int rc = webgpu_mp2_emit(ctx, 0, k_batch, pair_ij, eps_occ, eps_virt, NULL, NULL, (uint32_t)nvirt, (uint32_t)npairs,
+    int rc = webgpu_mp2_emit(ctx, _WGPU_MP2_E2_REDUCE, k_batch, pair_ij, eps_occ, eps_virt, NULL, NULL, (uint32_t)nvirt, (uint32_t)npairs,
         0, 0, 0, 0, err, cap);
     if (rc != GDFT_GPU_OK)
         return rc;
@@ -633,19 +674,19 @@ static int webgpu_mp2_e2_reduce(void *ctx, int64_t nvirt, int64_t npairs, void *
 
 static int webgpu_mp2_e2_block(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nvirt, void *k_blk,
     void *eps_occ, void *eps_virt, void *out_os, void *out_ss, int64_t pair_offset, char *err, size_t cap) {
-    return webgpu_mp2_emit(ctx, 1, k_blk, NULL, eps_occ, eps_virt, out_os, out_ss, (uint32_t)i0, (uint32_t)bi,
+    return webgpu_mp2_emit(ctx, _WGPU_MP2_E2_BLOCK, k_blk, NULL, eps_occ, eps_virt, out_os, out_ss, (uint32_t)i0, (uint32_t)bi,
         (uint32_t)j0, (uint32_t)bj, (uint32_t)nvirt, (uint32_t)pair_offset, err, cap);
 }
 
 static int webgpu_mp2_pair_amp(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nvirt, void *k_blk,
     void *eps_occ, void *eps_virt, void *t_out, void *tt_out, char *err, size_t cap) {
-    return webgpu_mp2_emit(ctx, 2, k_blk, NULL, eps_occ, eps_virt, t_out, tt_out, (uint32_t)i0, (uint32_t)bi,
+    return webgpu_mp2_emit(ctx, _WGPU_MP2_PAIR_AMP, k_blk, NULL, eps_occ, eps_virt, t_out, tt_out, (uint32_t)i0, (uint32_t)bi,
         (uint32_t)j0, (uint32_t)bj, (uint32_t)nvirt, tt_out ? 1u : 0u, err, cap);
 }
 
 static int webgpu_mp2_pair_amp_sym(void *ctx, int64_t i0, int64_t bi, int64_t j0, int64_t bj, int64_t nocc,
     int64_t nvirt, void *k_blk, void *eps_occ, void *eps_virt, void *t_all, void *tt_all, char *err, size_t cap) {
-    return webgpu_mp2_emit(ctx, 3, k_blk, NULL, eps_occ, eps_virt, t_all, tt_all, (uint32_t)i0, (uint32_t)bi,
+    return webgpu_mp2_emit(ctx, _WGPU_MP2_PAIR_AMP_SYM, k_blk, NULL, eps_occ, eps_virt, t_all, tt_all, (uint32_t)i0, (uint32_t)bi,
         (uint32_t)j0, (uint32_t)bj, (uint32_t)nocc, (uint32_t)nvirt, err, cap);
 }
 
@@ -674,7 +715,7 @@ static int webgpu_xc_weight_phi(void *ctx, int64_t n, int64_t np, int is_gga, vo
     if (wgpu_reserve(w, 15, err, cap) != GDFT_GPU_OK)
         return GDFT_GPU_BACKEND_ERR;
     wgpu_emit_hdr(w, _WGPU_OP_XC_WPHI, 14);
-    w->cmd_buf[w->cmd_len++] = 0u;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)_WGPU_XC_WPHI_DIRECT;
     w->cmd_buf[w->cmd_len++] = handle_id(phi);
     w->cmd_buf[w->cmd_len++] = handle_id(dphi_x);
     w->cmd_buf[w->cmd_len++] = handle_id(dphi_y);
@@ -698,7 +739,7 @@ static int webgpu_xc_weight_phi_t(void *ctx, int64_t n, int64_t np, int is_gga, 
     if (wgpu_reserve(w, 15, err, cap) != GDFT_GPU_OK)
         return GDFT_GPU_BACKEND_ERR;
     wgpu_emit_hdr(w, _WGPU_OP_XC_WPHI, 14);
-    w->cmd_buf[w->cmd_len++] = 1u;
+    w->cmd_buf[w->cmd_len++] = (uint32_t)_WGPU_XC_WPHI_TRANSPOSED;
     w->cmd_buf[w->cmd_len++] = handle_id(phi);
     w->cmd_buf[w->cmd_len++] = handle_id(dphi_x);
     w->cmd_buf[w->cmd_len++] = handle_id(dphi_y);
@@ -814,7 +855,7 @@ int gdft_webgpu_dgemm_df64_dispatch(gdft_gpu_dev *dev, int64_t m, int64_t n, int
     webgpu_ctx *w = (webgpu_ctx *)dev->ctx;
     if (wgpu_reserve(w, 13, dev->err, sizeof(dev->err)) != GDFT_GPU_OK)
         return GDFT_GPU_BACKEND_ERR;
-    wgpu_emit_hdr(w, 13u, 12u);
+    wgpu_emit_hdr(w, _WGPU_OP_DGEMM_DF64, 12u);
     w->cmd_buf[w->cmd_len++] = handle_id(in_buf->handle);
     w->cmd_buf[w->cmd_len++] = handle_id(in_buf->handle);
     w->cmd_buf[w->cmd_len++] = handle_id(out_buf->handle);
