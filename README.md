@@ -1,6 +1,9 @@
 # `gdft`
 
-`gdft` is a fast, composable double-precision (`float64`) C11 quantum chemistry library with a PySCF-compatible Python API (`ffi/python/gdft/`), a structured Gaussian 16 (`g16`) interface, an orthogonal C11 API (`include/gdft.h`), ASE interoperability, and MolSSI QCSchema v1 support.
+`gdft` is a composable double-precision (`float64`) C11 electronic-structure library with a PySCF-compatible Python API (`ffi/python/gdft/`), a structured Gaussian 16 (`g16`) interface, an orthogonal C11 API (`include/gdft.h`), ASE interoperability, and MolSSI QCSchema v1 support.
+
+> [!NOTE]
+> **PySCF Compatibility for Users and AI Coding Agents:** Because `gdft` mirrors the standard PySCF Python API (`Mole`, `RHF`, `RKS`, `UKS`, `MP2`, `CCSD`, `TDDFT`, `CASSCF`, `Gradients`, `Hessian`, `density_fit`, `ddCOSMO`), existing PySCF workflows and AI coding agents work with `gdft` directly, while also providing compiled C11 extensions beyond PySCF. See [Extensions Beyond PySCF](docs/extensions.md) for the full overview (`gdft.g16`, `gdft.ad`, DLPack and Array API, external `pint` interoperability, `GDFTCalculator`, $O(N)$ BCSR SP2 `GFN2-xTB` and QM/MM, RT-TDDFT, Ehrenfest dynamics, nonlinear optical response, ALMO-EDA/ETS-NOCV, DF-SAPT, QTAIM/ELF/NCI, 4c-DCB/X2C, GIPAW, NEGF, non-collinear magnetism, ACE MLIP, AFQMC/VMC/DMC, and Ozaki FP64 GPU offload).
 
 ## Quickstart (Python)
 
@@ -41,9 +44,9 @@ qc_res = qcschema.compute(
 )
 ```
 
-## Units of Measurement (`pint`)
+## Atomic Units and `pint` Interoperability
 
-`gdft` computes in atomic units internally (Hartree, bohr, elementary charge times bohr) and interoperates directly with any user-created `pint.UnitRegistry()` and native `pint.Quantity` objects:
+All `gdft` numerical outputs are returned in **atomic units** (energies in Hartree $\mathrm{E_h}$, coordinates and lengths in bohr $a_0$, gradients in $\mathrm{E_h} / a_0$, Hessians in $\mathrm{E_h} / a_0^2$, dipole moments in $e \cdot a_0$, polarizabilities in $e^2 a_0^2 / \mathrm{E_h}$, and internal vibrational frequencies in $\mathrm{E_h} / \hbar$). `gdft` accepts duck-typed `pint.Quantity` inputs at Python boundaries and interoperates directly with any user-created `pint.UnitRegistry()` for output conversions ($\mathrm{kcal\,mol}^{-1}$, $\mathrm{eV}$, $\mathrm{cm}^{-1}$, $\text{\AA}$, Debye):
 
 ```python
 import gdft
@@ -63,7 +66,7 @@ e_ev = (mf.e_tot * ureg.hartree).to("eV")
 bond_bohr = (0.957 * ureg.angstrom).to("bohr").magnitude
 ```
 
-See the self-contained runnable walkthroughs in [examples/README.md](examples/README.md) (including `examples/dft_rks_uks.py`, `examples/units_pint.py`, `examples/protein_xtb_qmmm.py`, and 21 additional domain walkthroughs).
+See the 40 self-contained runnable walkthroughs in [examples/README.md](examples/README.md) (including `examples/dft_rks_uks.py`, `examples/units_pint.py`, `examples/protein_xtb_qmmm.py`, and 37 additional domain walkthroughs).
 
 ## Highlights
 
@@ -79,13 +82,13 @@ See the self-contained runnable walkthroughs in [examples/README.md](examples/RE
 - [`CMakeLists.txt`](CMakeLists.txt): CMake build for `libgdft` and `ctest` targets.
 - [`include/gdft.h`](include/gdft.h) and [`include/gdft/`](include/gdft/): Public umbrella headers, orthogonal C API (`gdft_api.h`), and per-module kernel headers.
 - [`src/`](src/): Compiled C11 core (`core/`, `integrals/`, `scf/`, `xc/`, `sym/`, `geom/`, `analysis/`, `drv/`, `ckpt/`, `trc/`, `gpu/`).
-- [`ffi/python/gdft/`](ffi/python/gdft/): PySCF-compatible Python package (`gto`, `scf`, `dft`, `grad`, `hessian`, `mp`, `cc`, `tdscf`, `mcscf`, `geomopt`, `prop`, `lo`, `diel`, `solvent`, `semiempirical`, `ad`, `interop`, `ml`, `g16`, `qcschema`, `ase`, `tools`, `units`) backed by auto-generated `_ffi.py`.
+- [`ffi/python/gdft/`](ffi/python/gdft/): PySCF-compatible Python package (`gto`, `scf`, `dft`, `grad`, `hessian`, `mp`, `cc`, `tdscf`, `mcscf`, `geomopt`, `prop`, `lo`, `diel`, `solvent`, `semiempirical`, `ad`, `interop`, `ml`, `mlip`, `almo`, `sapt`, `topology`, `rttddft`, `nlr`, `afqmc`, `qmc`, `pbc`, `x2c`, `bridge`, `g16`, `qcschema`, `ase`, `tools`) backed by auto-generated `_ffi.py`.
 - [`ffi/python/gdft/g16/`](ffi/python/gdft/g16/): Thin pure-Python Gaussian 16 front end (`g16` and `formchk` CLIs, `.gjf`/`.log`/`.fchk`/`.cube`/`.sdf` parsers in `gdft.g16.logparse`, embedded parser tables, and solvent tables) backed by `libgdft`.
 - [`matrix/`](matrix/): 218-molecule, 228-calculation adversarial trace and PySCF oracle verification matrix (`uv run python -m matrix --out <dir>`).
 - [`basis/`](basis/): Shipped Gaussian basis sets, auxiliary fitting sets, and ECP definitions (`.gbs`, `.ecp`).
 - [`tests/`](tests/): Strictly in-memory C (`ctest`) and Python/PySCF oracle suites (`tests/ffi/`, `tests/drv/`).
 - [`examples/`](examples/): 40 self-contained runnable Python examples covering DFT, units, optimization, TS/IRC, TD-DFT, correlated methods, solvation/EDA, biomolecular xTB/QM-MM, PBC, `gdft.g16`, DataFrame pipelines, and autodiff ([`examples/README.md`](examples/README.md)).
-- [`docs/`](docs/): Sphinx User Guides (`docs/guides/`) and Technical Reference (`api.md`, `reference.md`, `benchmarks.md`, `g16.md`, `custom.md`, `building.md`, `architecture.md`, `performance.md`, `gpu.md`).
+- [`docs/`](docs/): Sphinx User Guides (`docs/guides/`) and Technical Reference (`extensions.md`, `api.md`, `reference.md`, `benchmarks.md`, `g16.md`, `custom.md`, `building.md`, `architecture.md`, `performance.md`, `gpu.md`).
 
 ## Build and Test
 
@@ -99,6 +102,7 @@ uv run python -m matrix --out /tmp/gdft-matrix
 
 ## Documentation
 
+- [Extensions Beyond PySCF](docs/extensions.md)
 - [Runnable Examples](examples/README.md)
 - [Getting Started](docs/guides/getting-started.md)
 - [Running Calculations in Python](docs/guides/running-jobs.md)
@@ -116,4 +120,4 @@ uv run python -m matrix --out /tmp/gdft-matrix
 `gdft` is released under the Apache License 2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE)) — permissive for commercial and public use with attribution.
 
 > [!IMPORTANT]
-> **AI Agents and Contributors:** Before contributing to `gdft`, you must first read [.claude/skills/gdft/SKILL.md](.claude/skills/gdft/SKILL.md) and [AGENTS.md](AGENTS.md) and inspect the recent commit history (`git log`) to adopt the repository's engineering standards, architectural invariants, and verification discipline. Adhere to those standards strictly and submit all contributions via Pull Requests (PRs).
+> **AI Agents and Contributors:** Before contributing to `gdft`, you must first read [the gdft skill](.claude/skills/gdft/SKILL.md) and [AGENTS.md](AGENTS.md) and inspect the recent commit history (`git log`) to adopt the repository's engineering standards, architectural invariants, and verification discipline. Adhere to those standards strictly and submit all contributions via Pull Requests (PRs).

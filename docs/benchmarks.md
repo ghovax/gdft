@@ -1,6 +1,6 @@
 # Benchmarks
 
-Absolute benchmark measurements for the curated verification matrix recorded from an uncontended serial sweep (`workers=1`, full CPU thread pool per calculation).
+Absolute benchmark measurements for the curated verification matrix recorded from an uncontended serial sweep (`workers=1`, full CPU thread pool per calculation). All benchmarked electronic-structure outputs and oracle accuracy checks use **atomic units** (Hartree $\mathrm{E_h}$, bohr $a_0$, $\mathrm{E_h} / a_0$, $e \cdot a_0$, converted externally via `pint.UnitRegistry()` when needed); the tables below report wall time in seconds ($\mathrm{s}$) and peak resident memory in gigabytes ($\mathrm{GB}$).
 
 ## Hardware and Build Configuration
 
