@@ -44,6 +44,9 @@ static const double _XC_DENS_CUT = 1.0e-12;
 static const double _XC_OCC_CUT = 1.0e-7;
 static const double _XC_EXP_CUT = -87.0;
 static const double _XC_VPOT_ROW_CUT = 1.0e-11;
+static const double _XC_VPOT_INC_ROW_CUT = 1.0e-15;
+static const double _XC_INC_DW_CUT = 1.0e-15;
+static const double _XC_INC_DD_CUT = 1.0e-18;
 static const double _XC_WT_SCALE_REF = 0.1;
 static const double _XC_WT_SCALE_MIN = 1.0e-5;
 static const double _XC_RHO_SKIP = 1.0e-14;
@@ -6930,6 +6933,7 @@ typedef struct gdft_xc_inc {
     double *blk_exc;
     double *blk_nel;
     double *blk_pmax;
+    double *blk_dd;
 } gdft_xc_inc;
 
 typedef struct {
@@ -6952,7 +6956,7 @@ static double blk_phi_absmax(const double *restrict phi, int64_t na, int64_t np,
 
 static void vpot_inc_accum_blk(const pass_t *job, eval_t *e, dens_t *s, double *zmax_buf,
     const double *phi, int64_t n, int64_t na, int64_t np, int nspin, int level, int sym_lower,
-    const wtd_t wuse[2], double *z, double *vsub, double *mine) {
+    double row_cut, const wtd_t wuse[2], double *z, double *vsub, double *mine) {
     const int64_t n2 = n * n;
     if (nspin == 1) {
         if (level != MGGA && sym_lower) {
@@ -6969,7 +6973,7 @@ static void vpot_inc_accum_blk(const pass_t *job, eval_t *e, dens_t *s, double *
             int64_t na_act = 0;
             int64_t *idx = s->cols;
             for (int64_t i = 0; i < na; i++)
-                if (pmax[i] * ztop + zmax[i] * ptop >= _XC_VPOT_ROW_CUT)
+                if (pmax[i] * ztop + zmax[i] * ptop >= row_cut)
                     idx[na_act++] = i;
             if (na_act == 0)
                 return;
@@ -7014,7 +7018,7 @@ static void vpot_inc_accum_blk(const pass_t *job, eval_t *e, dens_t *s, double *
             int64_t na_act = 0;
             int64_t *idx = s->cols;
             for (int64_t i = 0; i < na; i++)
-                if (pmax[i] * ztop + zmax[i] * ptop >= _XC_VPOT_ROW_CUT)
+                if (pmax[i] * ztop + zmax[i] * ptop >= row_cut)
                     idx[na_act++] = i;
             if (na_act == 0)
                 return;
@@ -7103,12 +7107,17 @@ static void vpot_inc_wrk(void *ctx, int thr) {
                 const double rv = ijob->dd_row_max[bfns[i]];
                 if (rv > bdd) bdd = rv;
             }
+            const double eff_dd = inc->blk_dd[blk] + bdd;
             const double pm = inc->blk_pmax[blk];
-            if (bdd * (double)na_blk * pm * pm < 1.0e-15) {
+            if (eff_dd * (double)na_blk * (double)na_blk * pm * pm < _XC_INC_DD_CUT) {
+                inc->blk_dd[blk] = eff_dd;
                 pair_add(&energy, inc->blk_exc[blk]);
                 pair_add(&electrons, inc->blk_nel[blk]);
                 continue;
             }
+            inc->blk_dd[blk] = 0.0;
+        } else {
+            inc->blk_dd[blk] = 0.0;
         }
         int64_t na, np;
         const double *phi = blk_bas(job->basis, grid, &e, blk, order, &na, &np);
@@ -7276,7 +7285,7 @@ static void vpot_inc_wrk(void *ctx, int thr) {
                     }
                 }
             }
-            if (dw_max * pmax * pmax * (double)na < 1.0e-13)
+            if (dw_max * pmax * pmax * (double)np < _XC_INC_DW_CUT)
                 continue;
             for (int64_t sp = 0; sp < nspin; sp++) {
                 memcpy(inc->wv0_prev + sp * npt + p0, wnew[sp].v0, (size_t)np * sizeof(double));
@@ -7287,7 +7296,8 @@ static void vpot_inc_wrk(void *ctx, int thr) {
                     memcpy(inc->wvt_prev + sp * npt + p0, wnew[sp].vt, (size_t)np * sizeof(double));
             }
         }
-        vpot_inc_accum_blk(job, &e, &s, zmax_buf, phi, n, na, np, (int)nspin, level, sym_lower, wuse, z, vsub, mine);
+        vpot_inc_accum_blk(job, &e, &s, zmax_buf, phi, n, na, np, (int)nspin, level, sym_lower,
+            inc_mode ? _XC_VPOT_INC_ROW_CUT : _XC_VPOT_ROW_CUT, wuse, z, vsub, mine);
     }
     job->sums[GDFT_PAD_DBL * thr] = pair_total(&energy);
     job->sums[GDFT_PAD_DBL * thr + 1] = pair_total(&electrons);
@@ -7298,7 +7308,7 @@ int gdft_xc_vpot_inc_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *re
     const double *dens, const double *const *occ_ptrs, const int64_t *restrict nocc, double dens_cut,
     int inc_max, gdft_xc_inc *inc, int nthreads, double *vpot, double *tot) {
     if (!inc || !inc->d_prev || !inc->v_prev || !inc->wv0_prev
-        || !inc->blk_exc || !inc->blk_nel || !inc->blk_pmax)
+        || !inc->blk_exc || !inc->blk_nel || !inc->blk_pmax || !inc->blk_dd)
         return gdft_xc_vpot_cut(basis, grid, xc, blas, nspin, level, dens, occ_ptrs, nocc, dens_cut, nthreads, vpot, tot);
     GDFT_SPAN_FN("xc");
     const int64_t n = basis->nao, n2 = n * n, npt = grid->nblk > 0 ? grid->blks[grid->nblk] : 0;
