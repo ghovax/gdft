@@ -20,6 +20,13 @@ static const double _CBS_ZPE_SCL = 0.9900;
 static const double _CBS_EMP_PAIR = 0.005330;
 static const double _CBS_SPIN_FAC = 0.009540;
 
+typedef enum {
+    _COMP_G3 = 1,
+    _COMP_G4 = 2,
+    _COMP_CBS_QB3 = 3,
+    _COMP_W1U = 4
+} comp_kind_t;
+
 /* Atomic core electron count for valence pair counting in HLC / empirical corrections. */
 static int core_elec(int z) {
     if (z <= 2) return 0;
@@ -118,7 +125,7 @@ static double comp_zpe_hess(const gdft_job *job, const double *xyz, const double
 
 /* Run one in-memory single-point stage (HF, MP2, or CCSD(T)), reusing the thread-local DF cache. */
 static int comp_sp(const gdft_job *base, const double *xyz, const gdft_func *fn, const char *basis, int post_hf,
-    double *e_out, double *s2_out, int *iters_out) {
+    double *e_out, double *s2_out, int *iters_out, int *unconv_out) {
     gdft_job pt = *base;
     pt.xyz = xyz;
     pt.func = fn;
@@ -138,6 +145,8 @@ static int comp_sp(const gdft_job *base, const double *xyz, const gdft_func *fn,
         memset(&r, 0, sizeof(r));
         st = gdft_job_run(&pt, GDFT_SP, NULL, &r);
     }
+    if (r.scf_unconv && unconv_out)
+        *unconv_out = 1;
     if (st != 0 || r.scf_unconv || !isfinite(r.energy))
         return -1;
     *e_out = r.energy;
@@ -149,8 +158,8 @@ static int comp_sp(const gdft_job *base, const double *xyz, const gdft_func *fn,
 
 int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
     GDFT_SPAN_FN("drv");
-    /* kind: 2 = G4, 3 = CBS-QB3. Fail loud for unimplemented protocols (1 = G3, 4 = W1U). */
-    if (!job || !res || job->natm <= 0 || (kind != 2 && kind != 3))
+    /* Fail loud for unimplemented protocols (_COMP_G3, _COMP_W1U). */
+    if (!job || !res || job->natm <= 0 || (kind != _COMP_G4 && kind != _COMP_CBS_QB3))
         return -1;
 
     const int natm = job->natm, dof = 3 * natm;
@@ -182,12 +191,12 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
     }
     memcpy(xyz_opt, job->xyz, (size_t)dof * sizeof(double));
 
-    int total_iters = 0, opt_steps = 0;
+    int total_iters = 0, opt_steps = 0, scf_unconv = 0;
 
     /* B3LYP geometry optimization in memory. */
     static const char *const G4_OPT_BAS[] = { "6-31G(2df,p)", "6-31G*", "6-31G(d)", "def2-SVP" };
     static const char *const CBS_OPT_BAS[] = { "6-311G(2d,d,p)", "6-311G**", "6-311G(d,p)", "6-31G*" };
-    const char *opt_bas = (kind == 2)
+    const char *opt_bas = (kind == _COMP_G4)
         ? comp_pick_basis(job, G4_OPT_BAS, 4)
         : comp_pick_basis(job, CBS_OPT_BAS, 4);
 
@@ -203,7 +212,9 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
         j_opt.on_scf = NULL;
         j_opt.on_td = NULL;
         gdft_res r_opt = { 0 };
-        if (gdft_opt_run(&j_opt, xyz_opt, NULL, NULL, &r_opt) != 0 || !r_opt.converged) {
+        if (gdft_opt_run(&j_opt, xyz_opt, NULL, NULL, &r_opt) != 0 || !r_opt.converged || r_opt.scf_unconv) {
+            res->scf_unconv = (r_opt.scf_unconv || !r_opt.converged) ? 1 : 0;
+            res->converged = 0;
             gdft_arena_free(cmk);
             return -1;
         }
@@ -231,6 +242,8 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
         gdft_freq fq = { .hess = h_cart, .dipd = dipd };
         gdft_res r_fq = { .freq = &fq };
         if (gdft_job_run(&j_fq, GDFT_FREQ, NULL, &r_fq) != 0 || r_fq.scf_unconv) {
+            res->scf_unconv = r_fq.scf_unconv ? 1 : 0;
+            res->converged = 0;
             gdft_arena_free(cmk);
             return -1;
         }
@@ -257,7 +270,7 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
     double e_comp = 0.0;
     int st = 0;
 
-    if (kind == 2) {
+    if (kind == _COMP_G4) {
         /* G4 protocol (Curtiss et al. 2007): CCSD(T)/base + dE(+) + dE(2df,p) + dE(Large) + dE(HF) + HLC + SO + ZPE. */
         static const char *const B_BASE[] = { "6-31G*", "6-31G(d)", "def2-SVP" };
         static const char *const B_PLUS[] = { "6-31+G*", "6-31+G(d)" };
@@ -273,33 +286,33 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
         const char *b_hf4 = comp_pick_basis(job, B_HF4, 2);
 
         double e_cc = 0.0, e_mp2_base = 0.0;
-        st = comp_sp(job, xyz_opt, &f_hf, b_base, can_corr ? 3 : 0, &e_cc, NULL, &total_iters);
+        st = comp_sp(job, xyz_opt, &f_hf, b_base, can_corr ? 3 : 0, &e_cc, NULL, &total_iters, &scf_unconv);
         if (!st && can_corr)
-            st = comp_sp(job, xyz_opt, &f_hf, b_base, 1, &e_mp2_base, NULL, &total_iters);
+            st = comp_sp(job, xyz_opt, &f_hf, b_base, 1, &e_mp2_base, NULL, &total_iters, &scf_unconv);
         else
             e_mp2_base = e_cc;
 
         double de_plus = 0.0, de_2dfp = 0.0, de_lrg = 0.0, de_hf = 0.0;
         if (!st && strcmp(b_plus, b_base) != 0) {
             double e_p = 0.0;
-            st = comp_sp(job, xyz_opt, &f_hf, b_plus, can_corr ? 1 : 0, &e_p, NULL, &total_iters);
+            st = comp_sp(job, xyz_opt, &f_hf, b_plus, can_corr ? 1 : 0, &e_p, NULL, &total_iters, &scf_unconv);
             if (!st) de_plus = e_p - e_mp2_base;
         }
         if (!st && strcmp(b_2dfp, b_base) != 0) {
             double e_2 = 0.0;
-            st = comp_sp(job, xyz_opt, &f_hf, b_2dfp, can_corr ? 1 : 0, &e_2, NULL, &total_iters);
+            st = comp_sp(job, xyz_opt, &f_hf, b_2dfp, can_corr ? 1 : 0, &e_2, NULL, &total_iters, &scf_unconv);
             if (!st) de_2dfp = e_2 - e_mp2_base;
         }
         if (!st && strcmp(b_lrg, b_base) != 0) {
             double e_l = 0.0;
-            st = comp_sp(job, xyz_opt, &f_hf, b_lrg, can_corr ? 1 : 0, &e_l, NULL, &total_iters);
+            st = comp_sp(job, xyz_opt, &f_hf, b_lrg, can_corr ? 1 : 0, &e_l, NULL, &total_iters, &scf_unconv);
             if (!st) de_lrg = e_l - e_mp2_base;
         }
         if (!st && strcmp(b_hf3, b_hf4) != 0 && strcmp(b_hf4, b_base) != 0) {
             double eh3 = 0.0, eh4 = 0.0, ehl = 0.0;
-            st = comp_sp(job, xyz_opt, &f_hf, b_hf3, 0, &eh3, NULL, &total_iters);
-            if (!st) st = comp_sp(job, xyz_opt, &f_hf, b_hf4, 0, &eh4, NULL, &total_iters);
-            if (!st) st = comp_sp(job, xyz_opt, &f_hf, b_lrg, 0, &ehl, NULL, &total_iters);
+            st = comp_sp(job, xyz_opt, &f_hf, b_hf3, 0, &eh3, NULL, &total_iters, &scf_unconv);
+            if (!st) st = comp_sp(job, xyz_opt, &f_hf, b_hf4, 0, &eh4, NULL, &total_iters, &scf_unconv);
+            if (!st) st = comp_sp(job, xyz_opt, &f_hf, b_lrg, 0, &ehl, NULL, &total_iters, &scf_unconv);
             if (!st) {
                 const double ea = exp(-_G4_HF_ALPHA);
                 const double eh_cbs = (eh4 - eh3 * ea) / (1.0 - ea);
@@ -319,9 +332,9 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
         const char *b_lrg = comp_pick_basis(job, B_LRG, 3);
 
         double e_cc = 0.0, e_mp2_cc = 0.0, e_hf_cc = 0.0, s2 = 0.0;
-        st = comp_sp(job, xyz_opt, &f_hf, b_cc, can_corr ? 3 : 0, &e_cc, &s2, &total_iters);
+        st = comp_sp(job, xyz_opt, &f_hf, b_cc, can_corr ? 3 : 0, &e_cc, &s2, &total_iters, &scf_unconv);
         if (!st && can_corr)
-            st = comp_sp(job, xyz_opt, &f_hf, b_cc, 1, &e_mp2_cc, NULL, &total_iters);
+            st = comp_sp(job, xyz_opt, &f_hf, b_cc, 1, &e_mp2_cc, NULL, &total_iters, &scf_unconv);
         else
             e_mp2_cc = e_cc;
         const double de_cc = e_cc - e_mp2_cc;
@@ -329,10 +342,10 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
         double e_mp2_lrg = e_mp2_cc, de_cbs = 0.0;
         if (!st && strcmp(b_lrg, b_cc) != 0) {
             double e_hf_lrg = 0.0;
-            st = comp_sp(job, xyz_opt, &f_hf, b_lrg, can_corr ? 1 : 0, &e_mp2_lrg, NULL, &total_iters);
+            st = comp_sp(job, xyz_opt, &f_hf, b_lrg, can_corr ? 1 : 0, &e_mp2_lrg, NULL, &total_iters, &scf_unconv);
             if (!st && can_corr) {
-                st = comp_sp(job, xyz_opt, &f_hf, b_cc, 0, &e_hf_cc, NULL, &total_iters);
-                if (!st) st = comp_sp(job, xyz_opt, &f_hf, b_lrg, 0, &e_hf_lrg, NULL, &total_iters);
+                st = comp_sp(job, xyz_opt, &f_hf, b_cc, 0, &e_hf_cc, NULL, &total_iters, &scf_unconv);
+                if (!st) st = comp_sp(job, xyz_opt, &f_hf, b_lrg, 0, &e_hf_lrg, NULL, &total_iters, &scf_unconv);
                 if (!st) {
                     const double ec_cc = e_mp2_cc - e_hf_cc;
                     const double ec_lrg = e_mp2_lrg - e_hf_lrg;
@@ -348,11 +361,14 @@ int gdft_comp_run(const gdft_job *job, int kind, gdft_res *res) {
     }
 
     gdft_arena_free(cmk);
-    if (st != 0 || !isfinite(e_comp))
+    res->scf_unconv = scf_unconv;
+    if (st != 0 || scf_unconv || !isfinite(e_comp)) {
+        res->converged = 0;
         return -1;
+    }
     res->energy = e_comp;
     res->iters = total_iters;
     res->steps = opt_steps;
-    res->converged = 1;
+    res->converged = (scf_unconv == 0) ? 1 : 0;
     return 0;
 }

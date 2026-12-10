@@ -190,13 +190,13 @@ typedef struct {
 
 typedef struct {
     int64_t cap, size, cnt, next;
-    double *vecs, *errors, *ovlp;
+    double *vecs, *errors;
 } diis_t;
 
 /* The buffers of diis_alloc, geom_build, and state_alloc live in the arena until the caller's mark. */
-void diis_alloc(diis_t *diis, int64_t cap, int64_t size);
-void diis_push(diis_t *diis, const double *vec, const double *error);
-void diis_xtrap(const gdft_blas *blas, const diis_t *diis, double *output);
+static void diis_alloc(diis_t *diis, int64_t cap, int64_t size);
+static void diis_push(diis_t *diis, const double *vec, const double *error);
+static void diis_xtrap(const gdft_blas *blas, const diis_t *diis, double *output);
 
 void geom_build(const model_t *model, const double *xyz, int nthreads, geom_t *geom);
 void state_alloc(const model_t *model, state_t *state);
@@ -303,7 +303,7 @@ double gdft_core_rep(const atoms_t *atoms, const core_const_t *csts, const doubl
     double e = 0.0;
     const int64_t na_rep = atoms->atom_cnt;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 4) reduction(+ : e) if (na_rep >= PAR_NATM)
+#pragma omp parallel for schedule(dynamic, 4) reduction(+ : e)
 #endif
     for (int64_t src = 0; src < na_rep; src++)
         for (int64_t prt = src + 1; prt < atoms->atom_cnt; prt++) {
@@ -320,78 +320,40 @@ double gdft_core_rep(const atoms_t *atoms, const core_const_t *csts, const doubl
 
 /* Pulay DIIS: extrapolate the stored vectors with the coefficients minimizing the error subject to unit sum. */
 
-void diis_alloc(diis_t *diis, int64_t cap_vecs, int64_t size) {
+static void diis_alloc(diis_t *diis, int64_t cap_vecs, int64_t size) {
     diis->cap = cap_vecs;
     diis->size = size;
     diis->cnt = diis->next = 0;
     diis->vecs = gdft_take((size_t)(cap_vecs * size) * sizeof(double));
     diis->errors = gdft_take((size_t)(cap_vecs * size) * sizeof(double));
-    diis->ovlp = gdft_take_zeros((size_t)(cap_vecs * cap_vecs) * sizeof(double));
 }
 
-void diis_push(diis_t *diis, const double *vec, const double *error) {
+static void diis_push(diis_t *diis, const double *vec, const double *error) {
     const int64_t slot = diis->next, size = diis->size;
     memcpy(diis->vecs + slot * size, vec, (size_t)size * sizeof(double));
     memcpy(diis->errors + slot * size, error, (size_t)size * sizeof(double));
     if (diis->cnt < diis->cap)
         diis->cnt++;
     diis->next = (slot + 1) % diis->cap;
-    for (int64_t i = 0; i < diis->cnt; i++)
-        diis->ovlp[slot * diis->cap + i] = diis->ovlp[i * diis->cap + slot] = dot_prod(diis->errors + i * size, error, size);
 }
 
-/* The bordered system is solved by its pseudo-inverse, dropping eigenvalues below 1e-6 of the largest: that is the
- * noise floor of the single-precision commutator overlaps, so a smaller cutoff would divide by rounding error. */
-void diis_xtrap(const gdft_blas *blas, const diis_t *diis, double *output) {
-    const int64_t count = diis->cnt, n = count + 1, size = diis->size;
+static void diis_xtrap(const gdft_blas *blas, const diis_t *diis, double *output) {
+    const int64_t count = diis->cnt, size = diis->size;
     const gdft_mark mark = gdft_arena_mark();
-    double *system = gdft_take_zeros((size_t)(n * n) * sizeof(double));
-    double *coeffs = gdft_take_zeros((size_t)count * sizeof(double));
-    double scl = 0.0;
-    for (int64_t i = 0; i < count; i++)
-        for (int64_t j = 0; j < count; j++) {
-            const double value = fabs(diis->ovlp[i * diis->cap + j]);
-            if (value > scl)
-                scl = value;
+    const double **x_ptrs = gdft_take((size_t)count * sizeof(double *));
+    const double **e_ptrs = gdft_take((size_t)count * sizeof(double *));
+    if (x_ptrs && e_ptrs) {
+        for (int64_t i = 0; i < count; i++) {
+            x_ptrs[i] = diis->vecs + i * size;
+            e_ptrs[i] = diis->errors + i * size;
         }
-    if (!(scl > 0.0))
-        scl = 1.0;
-    for (int64_t i = 0; i < count; i++) {
-        for (int64_t j = 0; j < count; j++)
-            system[i * n + j] = diis->ovlp[i * diis->cap + j] / scl;
-
-        system[i * n + count] = system[count * n + i] = -1.0;
+        if (gdft_diis_extrap(blas, (int)count, size, x_ptrs, NULL, e_ptrs, NULL, 0.0, 1.0e-9, output, NULL) == 0) {
+            gdft_arena_free(mark);
+            return;
+        }
     }
-    double *sys_d = gdft_take((size_t)(n * n) * sizeof(double));
-    double *val_d = gdft_take((size_t)n * sizeof(double));
-    for (int64_t i = 0; i < n * n; i++)
-        sys_d[i] = (double)system[i];
-    for (int64_t i = 0; i < count; i++)
-        sys_d[i * n + i] += 1e-9;
-    gdft_eigh(blas, n, sys_d, val_d);
-    double maxd = 0.0;
-    for (int64_t k = 0; k < n; k++)
-        if (fabs(val_d[k]) > maxd)
-            maxd = fabs(val_d[k]);
-    for (int64_t k = 0; k < n; k++) {
-        if (fabs(val_d[k]) <= 1.0e-10 * maxd)
-            continue;
-        const double proj = -sys_d[k * n + count] / val_d[k];
-        for (int64_t i = 0; i < count; i++)
-            coeffs[i] += (double)(proj * sys_d[k * n + i]);
-    }
-    memset(output, 0, (size_t)size * sizeof(double));
-    double csum = 0.0;
-    for (int64_t i = 0; i < count; i++)
-        csum += coeffs[i];
-    if (fabs(csum) > 1e-6)
-        for (int64_t i = 0; i < count; i++)
-            coeffs[i] /= csum;
-    for (int64_t i = 0; i < count; i++) {
-        const double wt = coeffs[i], *restrict vec = diis->vecs + i * size;
-        for (int64_t e = 0; e < size; e++)
-            output[e] += wt * vec[e];
-    }
+    const int64_t last = (diis->next + diis->cap - 1) % diis->cap;
+    memcpy(output, diis->vecs + last * size, (size_t)size * sizeof(double));
     gdft_arena_free(mark);
 }
 
@@ -1502,7 +1464,7 @@ void gdft_pair_ints(const atoms_t *atoms, const pair_set_t *cfg, const double *x
         monops, diags, offs, 0 };
     parallel_run(nthreads, int_wrk, &task);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1 && natom >= PAR_NATM)
+#pragma omp parallel for schedule(static) num_threads(nthreads > 0 ? nthreads : 1)
 #endif
     for (int64_t atom = 0; atom < natom; atom++) {
         const int64_t h0 = atoms->offs[atom];
@@ -2176,7 +2138,7 @@ void fock_mats(const model_t *model, const geom_t *geom, const double *dens, dou
             fs[i] += geom->mat[i];
         const int64_t na_f = model->atoms->atom_cnt;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(geom->nthreads) if (geom->nthreads > 1 && na_f >= PAR_NATM)
+#pragma omp parallel for schedule(static) num_threads(geom->nthreads > 0 ? geom->nthreads : 1)
 #endif
         for (int64_t a = 0; a < na_f; a++) {
             const int64_t h0 = model->atoms->offs[a], cnt = model->atoms->cnts[a];
@@ -2263,7 +2225,6 @@ static void diag(const model_t *model, int64_t norb, const double *fock, double 
 static void converge(const model_t *model, const geom_t *geom, const double *init, int need_vecs, state_t *state) {
     const scf_set_t *cfg = model->scf;
     const int64_t norb = geom->orb_cnt, square = norb * norb, size = model->spins * square;
-    const int nth = geom->nthreads > 0 ? geom->nthreads : 1;
     const gdft_mark mark = gdft_arena_mark();
     diis_t diis;
     diis_alloc(&diis, cfg->diis_space, size);
@@ -2296,9 +2257,9 @@ static void converge(const model_t *model, const geom_t *geom, const double *ini
         }
         state->elec = 0.5 * elec_sum;
         const double e = state->elec + cst;
-        const double etol = fmax(cfg->e_tol, 2e-6 * fmax(1.0, fabs(e)));
-        const double gtol = iter >= 40 ? fmax(cfg->err_tol, 3e-4) : cfg->err_tol;
-        if (iter > 0 && largest < 0.08 && fabs(e - prev) <= etol && largest < gtol) {
+        const double etol = cfg->e_tol;
+        const double gtol = cfg->err_tol;
+        if (iter > 0 && fabs(e - prev) <= etol && largest <= gtol) {
             state->conv = 1;
             if (need_vecs)
                 diag(model, norb, state->fock, state->vecs, state->orb_e);

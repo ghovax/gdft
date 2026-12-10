@@ -330,12 +330,14 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             memcpy(d_ts, warm.dens, (size_t)warm.size * sizeof(double));
     }
     const double e_ts = res->energy;
-    int tot_pts = 0;
+    int tot_pts = 0, ran_dir = 0, all_conv = 1;
     const int dirs[2] = { 1, -1 };
     for (int di = 0; di < 2 && !status; di++) {
         const int d = dirs[di];
         if ((dir > 0 && d < 0) || (dir < 0 && d > 0))
             continue;
+        ran_dir = 1;
+        int dir_conv = 0;
         if (d_ts && warm.dens)
             memcpy(warm.dens, d_ts, (size_t)warm.size * sizeof(double));
         if (d_prev && d_ts)
@@ -434,7 +436,11 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
                 const gdft_irc_pt pt = { p, d, d > 0 ? 1 : 2, pt_res.energy, (double)d * arc, pt_res.grad_max, at };
                 trace(ctx, &pt);
             }
-            if (gnorm < IRC_GTOL || (p > 1 && pt_res.energy > e_prev + 1e-5))
+            if (gnorm < IRC_GTOL) {
+                dir_conv = 1;
+                break;
+            }
+            if (p > 1 && pt_res.energy > e_prev + 1e-5)
                 break;
             if (has_prev && cur_step < step) {
                 const double gn_cur = vec_norm(g_mw, dof), gn_prv = vec_norm(g_prev, dof);
@@ -457,6 +463,8 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
             /* LQA predictor for the next IRC point */
             hpc_lqa_predict(dof, q_prev, g_prev, H_prev, cur_step, q);
         }
+        if (!dir_conv)
+            all_conv = 0;
         gdft_arena_free(pm);
     }
     if (!status) {
@@ -465,7 +473,7 @@ int gdft_irc_run(const gdft_job *job, int dir, int maxpoints, double stepsize, g
         if (g_user)
             memcpy(g_user, grad, (size_t)dof * sizeof(double));
         res->steps = tot_pts;
-        res->converged = 1;
+        res->converged = (ran_dir && all_conv) ? 1 : 0;
     }
     free(warm.dens);
     gdft_arena_free(am);

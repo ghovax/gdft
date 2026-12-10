@@ -26,7 +26,11 @@ class Boys:
         conv_tol: float = 1e-6,
     ) -> None:
         if not isinstance(mol, Mole):
-            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+            raise GDFTValidationError(
+                "mol must be a gdft.gto.Mole instance",
+                code=ffi.GDFT_ERR_NULL,
+                field="mol",
+            )
         mol._ensure_built()
         self.mol = mol
         self.mo_coeff: np.ndarray | None = np.asarray(mo_coeff, dtype=np.float64) if mo_coeff is not None else None
@@ -79,14 +83,14 @@ class Boys:
             ctypes.byref(spread_out),
             ctypes.byref(iters_out),
         )
-        if rc != 0:
+        if rc < 0:
             raise GDFTError(f"gdft_boys_localize failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
 
         self.mo_coeff = lmo_out
         self.u = u_out
         self.spread = float(spread_out.value)
         self.iters = int(iters_out.value)
-        self.converged = True
+        self.converged = rc == 0
         return lmo_out
 
     def run(self, mo_coeff: np.ndarray | None = None) -> Boys:
@@ -128,7 +132,11 @@ def orth_ao(mol: Mole, method: str = "meta_lowdin", s: np.ndarray | None = None)
         return lowdin(ovlp)
     if m == "schmidt":
         return schmidt(ovlp)
-    raise GDFTValidationError(f"unsupported orth_ao method '{method}'", code=ffi.GDFT_ERR_PARAM, field="method")
+    raise GDFTValidationError(
+        f"unsupported orth_ao method '{method}'",
+        code=ffi.GDFT_ERR_PARAM,
+        field="method",
+    )
 
 
 orth = SimpleNamespace(
@@ -160,7 +168,11 @@ class PipekMezey:
         conv_tol: float = 1e-6,
     ) -> None:
         if not isinstance(mol, Mole):
-            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+            raise GDFTValidationError(
+                "mol must be a gdft.gto.Mole instance",
+                code=ffi.GDFT_ERR_NULL,
+                field="mol",
+            )
         mol._ensure_built()
         self.mol = mol
         self.mo_coeff: np.ndarray | None = np.asarray(mo_coeff, dtype=np.float64) if mo_coeff is not None else None
@@ -178,7 +190,11 @@ class PipekMezey:
         """Localize ``mo_coeff`` by Pipek-Mezey population maximization and return localized MO coefficients."""
         c_in = np.asarray(mo_coeff if mo_coeff is not None else self.mo_coeff, dtype=np.float64)
         if c_in.ndim != 2:
-            raise GDFTValidationError("mo_coeff must be 2D (nao, norb)", code=ffi.GDFT_ERR_PARAM, field="mo_coeff")
+            raise GDFTValidationError(
+                "mo_coeff must be 2D (nao, norb)",
+                code=ffi.GDFT_ERR_PARAM,
+                field="mo_coeff",
+            )
         norb = c_in.shape[1]
         ovlp = eval_intor(self.mol, "int1e_ovlp")
         sc = ovlp @ c_in
@@ -245,7 +261,11 @@ class ER:
         conv_tol: float = 1e-6,
     ) -> None:
         if not isinstance(mol, Mole):
-            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+            raise GDFTValidationError(
+                "mol must be a gdft.gto.Mole instance",
+                code=ffi.GDFT_ERR_NULL,
+                field="mol",
+            )
         mol._ensure_built()
         self.mol = mol
         self.mo_coeff: np.ndarray | None = np.asarray(mo_coeff, dtype=np.float64) if mo_coeff is not None else None
@@ -263,7 +283,11 @@ class ER:
         """Localize ``mo_coeff`` by Edmiston-Ruedenberg self-repulsion maximization and return localized MOs."""
         c_in = np.asarray(mo_coeff if mo_coeff is not None else self.mo_coeff, dtype=np.float64)
         if c_in.ndim != 2:
-            raise GDFTValidationError("mo_coeff must be 2D (nao, norb)", code=ffi.GDFT_ERR_PARAM, field="mo_coeff")
+            raise GDFTValidationError(
+                "mo_coeff must be 2D (nao, norb)",
+                code=ffi.GDFT_ERR_PARAM,
+                field="mo_coeff",
+            )
         norb = c_in.shape[1]
         facs = build_df_factors(self.mol)
         b_mo = np.einsum("pab,ai,bj->pij", facs, c_in, c_in, optimize=True)
@@ -305,7 +329,11 @@ class IBO:
         conv_tol: float = 1e-6,
     ) -> None:
         if not isinstance(mol, Mole):
-            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+            raise GDFTValidationError(
+                "mol must be a gdft.gto.Mole instance",
+                code=ffi.GDFT_ERR_NULL,
+                field="mol",
+            )
         mol._ensure_built()
         self.mol = mol
         self.mo_coeff: np.ndarray | None = np.asarray(mo_coeff, dtype=np.float64) if mo_coeff is not None else None

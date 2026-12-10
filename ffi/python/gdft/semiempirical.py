@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import ctypes
-import re
 from typing import Any
 
 import numpy as np
@@ -12,50 +11,46 @@ from . import _ffi as ffi
 from ._bridge import require_lib_gdft
 from ._intor import get_blas_ptr
 from .errors import GDFTError, GDFTValidationError
-from .g16 import eval_mem
 from .gto import Mole
 from .units import AU_DEBYE as DEBYE_PER_AU
 
-_RE_SCF = re.compile(r"SCF Done:\s+E\([^)]+\)\s*=\s*([+-]?\d+\.\d+(?:[Ee][+-]?\d+)?)")
-_RE_DIP = re.compile(r"X=\s*([+-]?\d+\.\d+)\s+Y=\s*([+-]?\d+\.\d+)\s+Z=\s*([+-]?\d+\.\d+)\s+Tot=")
-_RE_FRC_HDR = "Forces (Hartrees/Bohr)"
+_NDDO_FN: Any = None
+
+
+def _get_nddo_fn() -> Any:
+    global _NDDO_FN
+    if _NDDO_FN is None:
+        lib = require_lib_gdft()
+        fn = lib.gdft_nddo_run
+        fn.restype = ctypes.c_int
+        fn.argtypes = [
+            ctypes.POINTER(ffi.gdft_job),
+            ctypes.c_int,
+            ctypes.c_void_p,
+            ctypes.POINTER(ffi.gdft_res),
+        ]
+        _NDDO_FN = fn
+    return _NDDO_FN
 
 
 class _PM7Gradients:
-    """Analytic nuclear gradients for PM7 via in-memory C11 libgdft_g16."""
+    """Analytic nuclear gradients for PM7 backed directly by C11 gdft_nddo_run."""
 
     def __init__(self, base: PM7) -> None:
         self.base = base
         self.mol = base.mol
+        self.converged: bool = False
         self.de: np.ndarray | None = None
 
     def __repr__(self) -> str:
-        return f"<gdft.semiempirical._PM7Gradients natm={self.mol.natm}>"
+        return f"<gdft.semiempirical._PM7Gradients natm={self.mol.natm} converged={self.converged}>"
 
     def kernel(self) -> np.ndarray:
         """Compute the PM7 analytic nuclear gradient in Hartree/bohr."""
-        log = eval_mem(self.base._build_gjf("Force"))
-        idx = log.find(_RE_FRC_HDR)
-        if idx < 0:
-            raise GDFTError("PM7 gradient block missing from C11 output", code=ffi.GDFT_ERR_RUNTIME)
-        lines = log[idx:].splitlines()
-        forces = np.zeros((self.mol.natm, 3), dtype=np.float64)
-        found = 0
-        for line in lines[3:]:
-            parts = line.split()
-            if len(parts) == 5 and parts[0].isdigit() and parts[1].isdigit():
-                atom_idx = int(parts[0]) - 1
-                if 0 <= atom_idx < self.mol.natm:
-                    # Gaussian prints Force = -dE/dR; gradient dE/dR = -Force
-                    forces[atom_idx, 0] = -float(parts[2])
-                    forces[atom_idx, 1] = -float(parts[3])
-                    forces[atom_idx, 2] = -float(parts[4])
-                    found += 1
-            elif found >= self.mol.natm:
-                break
-        if found != self.mol.natm:
-            raise GDFTError(f"parsed {found}/{self.mol.natm} PM7 gradient rows", code=ffi.GDFT_ERR_RUNTIME)
-        self.de = forces
+        self.base._run_c(need_grad=True)
+        assert self.base._grad is not None
+        self.converged = self.base.converged
+        self.de = self.base._grad.copy()
         return self.de
 
     def run(self) -> _PM7Gradients:
@@ -65,63 +60,96 @@ class _PM7Gradients:
 
 
 class PM7:
-    """Stewart PM7 semiempirical method backed by compiled C11 NDDO kernels (strictly in-memory)."""
+    """Stewart PM7 semiempirical method backed directly by compiled C11 NDDO kernels."""
 
     _method_name = "PM7"
 
-    def __init__(self, mol: Mole, *, nthreads: int = 0) -> None:
+    def __init__(
+        self,
+        mol: Mole,
+        *,
+        nthreads: int = 0,
+        max_cycle: int = 0,
+        conv_tol: float = 0.0,
+    ) -> None:
+        """Initialize a native C11 PM7 calculation on ``mol``.
+
+        Parameters
+        ----------
+        mol : Mole
+            Built molecular geometry, charge, and spin specification.
+        nthreads : int, default 0
+            Number of OpenMP worker threads (0 resolves from the runtime default).
+        max_cycle : int, default 0
+            Maximum SCF iterations (0 uses the C11 NDDO default).
+        conv_tol : float, default 0.0
+            SCF commutator error tolerance (0.0 uses the C11 NDDO default).
+        """
         if not isinstance(mol, Mole):
-            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+            raise GDFTValidationError(
+                "mol must be a gdft.gto.Mole instance",
+                code=ffi.GDFT_ERR_NULL,
+                field="mol",
+            )
         mol._ensure_built()
         self.mol = mol
         self.nthreads = int(nthreads)
+        self.max_cycle = int(max_cycle)
+        self.conv_tol = float(conv_tol)
         self.converged: bool = False
         self.e_tot: float = 0.0
+        self.iters: int = 0
         self._dip_debye: np.ndarray | None = None
-        self.log: str = ""
+        self._grad: np.ndarray | None = None
 
     def __repr__(self) -> str:
         return f"<gdft.semiempirical.{self._method_name} natm={self.mol.natm} converged={self.converged} e_tot={self.e_tot:.8f}>"
 
-    def _build_gjf(self, job_kw: str = "SP") -> str:
-        prefix = "U" if self.mol.spin != 0 else ""
-        coords = self.mol.atom_coords(unit="Angstrom")
-        geom_lines = [
-            f"{self.mol.atom_symbol(i)} {coords[i, 0]:.10f} {coords[i, 1]:.10f} {coords[i, 2]:.10f}"
-            for i in range(self.mol.natm)
-        ]
-        head = f"%nprocshared={self.nthreads}\n" if self.nthreads > 0 else ""
-        return (
-            f"{head}#P {prefix}{self._method_name} {job_kw} NoSymm\n\n"
-            f"gdft {self._method_name}\n\n"
-            f"{self.mol.charge} {self.mol.spin + 1}\n" + "\n".join(geom_lines) + "\n\n"
-        )
+    def _run_c(self, *, need_grad: bool = False) -> float:
+        lib = require_lib_gdft()
+        fn = _get_nddo_fn()
+        natm = int(self.mol.natm)
+        z_arr = np.ascontiguousarray(self.mol.atom_charges(), dtype=np.int32)
+        xyz_arr = np.ascontiguousarray(self.mol.atom_coords(unit="Bohr"), dtype=np.float64)
+
+        c_job = ffi.gdft_job()
+        lib.gdft_job_init(ctypes.byref(c_job))
+        c_job.natm = natm
+        c_job.charge = int(self.mol.charge)
+        c_job.smult = int(self.mol.spin) + 1
+        c_job.unres = 1 if self.mol.spin != 0 else 0
+        c_job.nthreads = _resolve_nthreads(self.nthreads)
+        c_job.nddo = 1
+        if self.max_cycle > 0:
+            c_job.scf_maxit = self.max_cycle
+        if self.conv_tol > 0.0:
+            c_job.scf_err = self.conv_tol
+        c_job.bl = get_blas_ptr(self.mol)
+        c_job.z = z_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+        c_job.xyz = xyz_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+
+        res = ffi.gdft_res()
+        grad_buf: np.ndarray | None = None
+        work = ffi.GDFT_SP
+        if need_grad:
+            grad_buf = np.zeros((natm, 3), dtype=np.float64)
+            res.grad = grad_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            work = ffi.GDFT_FORCE
+
+        rc = fn(ctypes.byref(c_job), work, None, ctypes.byref(res))
+        if rc != 0:
+            raise GDFTError(f"gdft_nddo_run failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+
+        self.e_tot = float(res.energy)
+        self.converged = not bool(res.scf_unconv)
+        self.iters = int(res.iters)
+        self._dip_debye = np.zeros(3, dtype=np.float64)
+        self._grad = grad_buf
+        return self.e_tot
 
     def kernel(self) -> float:
-        """Run C11 PM7 SCF strictly in memory and return total energy in Hartree."""
-        log = eval_mem(self._build_gjf("SP"))
-        self.log = log
-        m_e = _RE_SCF.search(log)
-        if not m_e:
-            raise GDFTError("PM7 SCF energy not found in C11 output", code=ffi.GDFT_ERR_RUNTIME)
-        self.e_tot = float(m_e.group(1))
-        self.converged = True
-        m_d = _RE_DIP.search(log)
-        if m_d:
-            self._dip_debye = np.array(
-                [float(m_d.group(1)), float(m_d.group(2)), float(m_d.group(3))], dtype=np.float64
-            )
-        else:
-            unwrapped = log.replace("\n ", "")
-            m_arc = re.search(r"Dipole=([+-]?\d[^,\\\s]*),([+-]?\d[^,\\\s]*),([+-]?\d[^,\\\s]*)", unwrapped)
-            if m_arc:
-                self._dip_debye = (
-                    np.array([float(m_arc.group(1)), float(m_arc.group(2)), float(m_arc.group(3))], dtype=np.float64)
-                    * DEBYE_PER_AU
-                )
-            else:
-                self._dip_debye = np.zeros(3, dtype=np.float64)
-        return self.e_tot
+        """Run C11 PM7 SCF directly via gdft_nddo_run and return total energy in Hartree."""
+        return self._run_c(need_grad=False)
 
     def run(self) -> PM7:
         """Execute ``kernel()`` and return ``self`` for method chaining."""
@@ -349,7 +377,11 @@ class GFN2XTB:
             Pairwise nuclear repulsion cutoff in bohr.
         """
         if not isinstance(mol, Mole):
-            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+            raise GDFTValidationError(
+                "mol must be a gdft.gto.Mole instance",
+                code=ffi.GDFT_ERR_NULL,
+                field="mol",
+            )
         mol._ensure_built()
         self.mol = mol
         self.max_iter = int(max_iter)
