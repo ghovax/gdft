@@ -1,4 +1,4 @@
-"""Thin pure-Python gdft.g16 wrapper (.gjf, G16Job, in-memory run, logparse, fchk)."""
+"""Gaussian 16 .gjf route execution, G16Job configuration, .log parsing, and .fchk."""
 
 from __future__ import annotations
 
@@ -39,7 +39,7 @@ def main() -> None:
     parsed_fchk = g16.logparse.parse_fchk(fchk_text)
     assert parsed_fchk["Number of atoms"] == mol.natm
 
-    print("Gaussian 16 pure-Python wrapper (strictly in memory)")
+    print("Gaussian 16 .gjf route execution (strictly in memory)")
     print(f"  parsed route   : {job.method}/{job.basis} ({job.natm} atoms)")
     print(
         f"  reconfigured   : {job_pbe0.method}/{job_pbe0.basis} (solvent={job_pbe0.solvent})"
