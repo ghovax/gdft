@@ -586,6 +586,52 @@ int gdft_soc_st(const void *blas, int64_t n, int64_t nocc, int64_t nvirt,
 int gdft_td_xy_run(const gdft_job *job, int nstates, int triplet, int paired, int frozen,
     double *exc_out, double *x_out, double *y_out, double *c_mo_out, int *n_out);
 
+/**
+ * @brief Transform AO multipole integrals to MO basis and contract with TD excitation amplitudes.
+ *
+ * Transforms each AO integral slice @f$ M^{(c)}_{\text{AO}} @f$ to the occupied-virtual MO block
+ * @f$ M^{(c)}_{ia} = (C_{\text{occ}}^\top M^{(c)}_{\text{AO}} C_{\text{virt}})_{ia} @f$ via BLAS-3 `dgemm`,
+ * and contracts with all states' `x_amp` (and optionally `y_amp` with `+scale` if `hermi != 0`
+ * or `-scale` if `hermi == 0`) in a single BLAS-3 `dgemm`.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] nocc Number of active occupied MOs.
+ * @param[in] nvirt Number of virtual MOs.
+ * @param[in] ncomp Number of multipole components (e.g. 3 for dipole, 9 for quadrupole).
+ * @param[in] nstates Number of excited states.
+ * @param[in] hermi Non-zero for Hermitian operators (`X + Y`), 0 for anti-Hermitian operators (`X - Y`).
+ * @param[in] scale Prefactor applied to the contraction (e.g. `2.0` for restricted singlets, `1.0` per spin for unrestricted).
+ * @param[in] ints_ao AO multipole integrals, shape `(ncomp, nao, nao)` row-major.
+ * @param[in] c_occ Active occupied MO coefficients, shape `(nao, nocc)` row-major.
+ * @param[in] c_virt Virtual MO coefficients, shape `(nao, nvirt)` row-major.
+ * @param[in] x_amp Excitation amplitudes @f$ X @f$, shape `(nstates, nocc, nvirt)` row-major.
+ * @param[in] y_amp De-excitation amplitudes @f$ Y @f$, shape `(nstates, nocc, nvirt)` row-major, or NULL for TDA/CIS.
+ * @param[in] bl Pointer to the `gdft_blas` dispatch table (`dgemm`).
+ * @param[out] out Output contracted transition multipoles, shape `(nstates, ncomp)` row-major.
+ * @return 0 on success, or `-1` on invalid arguments or allocation failure.
+ */
+int gdft_td_contract_multipole(int nao, int nocc, int nvirt, int ncomp, int nstates,
+    int hermi, double scale, const double *ints_ao, const double *c_occ, const double *c_virt,
+    const double *x_amp, const double *y_amp, const gdft_blas *bl, double *out);
+
+/**
+ * @brief Compute dimensionless TDDFT/TDHF oscillator strengths in length or velocity gauge.
+ *
+ * In length gauge (`velocity_gauge == 0`), evaluates @f$ f_n = \tfrac{2}{3} \omega_n |\boldsymbol{\mu}_n|^2 @f$.
+ * In velocity gauge (`velocity_gauge != 0`), evaluates @f$ f_n = \tfrac{2}{3} \omega_n^{-1} |\mathbf{p}_n|^2 @f$,
+ * adding the order-2 magnetic dipole contribution @f$ \tfrac{\alpha^2}{6} \omega_n |\mathbf{m}_n|^2 @f$
+ * when `order > 0` (where @f$ \mathbf{m}_n = \tfrac{1}{2}\langle 0 | \mathbf{r}\times\mathbf{p} | n \rangle @f$).
+ * @param[in] nstates Number of excited states.
+ * @param[in] velocity_gauge Non-zero for velocity gauge, 0 for length gauge.
+ * @param[in] order Multipole expansion order (when `velocity_gauge != 0` and `order > 0`, adds magnetic dipole term).
+ * @param[in] e_ha Excitation energies @f$ \omega_n @f$ in Hartree, length `nstates`.
+ * @param[in] tdip Electric (length or velocity) transition dipoles, shape `(nstates, 3)` row-major.
+ * @param[in] mdip Magnetic transition dipoles @f$ \mathbf{m}_n @f$, shape `(nstates, 3)` row-major (required when `velocity_gauge != 0 && order > 0`).
+ * @param[out] f_out Output dimensionless oscillator strengths, length `nstates`.
+ * @return 0 on success, or `-1` on invalid arguments.
+ */
+int gdft_td_osc_strength(int nstates, int velocity_gauge, int order, const double *e_ha,
+    const double *tdip, const double *mdip, double *f_out);
+
 #ifdef __cplusplus
 }
 #endif

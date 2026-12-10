@@ -13,7 +13,7 @@ import numpy as np
 
 from . import _ffi as ffi
 from ._bridge import HARTREE_TO_EV, copy_double_ptr, copy_int_ptr, require_lib_gdft
-from ._units import SPEED_LIGHT_AU
+from ._intor import get_blas_ptr
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
@@ -37,6 +37,40 @@ class _TdXyRes(ctypes.Structure):
         ("x", ctypes.POINTER(ctypes.c_double)),
         ("y", ctypes.POINTER(ctypes.c_double)),
     ]
+
+
+def _bind_td_parity() -> Any:
+    lib = require_lib_gdft()
+    if not getattr(lib, "_gdft_td_parity_bound", False):
+        lib.gdft_td_contract_multipole.argtypes = [
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_double,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        lib.gdft_td_contract_multipole.restype = ctypes.c_int
+        lib.gdft_td_osc_strength.argtypes = [
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        lib.gdft_td_osc_strength.restype = ctypes.c_int
+        lib._gdft_td_parity_bound = True
+    return lib
 
 
 def _bind_td_xy() -> Any:
@@ -72,7 +106,7 @@ def _charge_center(mol: Mole) -> np.ndarray:
     """Return the nuclear charge center in Bohr matching PySCF ``_charge_center``."""
     charges = mol.atom_charges().astype(np.float64)
     coords = mol.atom_coords()
-    return np.einsum("z,zr->r", charges, coords) / float(np.sum(charges))
+    return (charges @ coords) / float(np.sum(charges))
 
 
 class _TDBase:
@@ -231,7 +265,40 @@ class _TDBase:
             raise GDFTValidationError("Underlying SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
         mo_c = self._scf.mo_coeff
         mo_o = self._scf.mo_occ
-        ints_2d = ints.reshape(-1, nao, nao)
+        ints_2d = np.ascontiguousarray(ints.reshape(-1, nao, nao), dtype=np.float64)
+        ncomp = int(ints_2d.shape[0])
+        lib = _bind_td_parity()
+        bl = get_blas_ptr(self.mol)
+        c_hermi = 1 if hermi else 0
+        dbl_p = ctypes.POINTER(ctypes.c_double)
+
+        def _call_c(
+            orbo: np.ndarray, orbv: np.ndarray, x_arr: np.ndarray, y_arr: np.ndarray | None, scale: float
+        ) -> np.ndarray:
+            co = np.ascontiguousarray(orbo, dtype=np.float64)
+            cv = np.ascontiguousarray(orbv, dtype=np.float64)
+            xa = np.ascontiguousarray(x_arr, dtype=np.float64)
+            ya = np.ascontiguousarray(y_arr, dtype=np.float64) if y_arr is not None else None
+            out = np.empty((nstates, ncomp), dtype=np.float64)
+            rc = lib.gdft_td_contract_multipole(
+                nao,
+                int(co.shape[1]),
+                int(cv.shape[1]),
+                ncomp,
+                nstates,
+                c_hermi,
+                float(scale),
+                ints_2d.ctypes.data_as(dbl_p),
+                co.ctypes.data_as(dbl_p),
+                cv.ctypes.data_as(dbl_p),
+                xa.ctypes.data_as(dbl_p),
+                ya.ctypes.data_as(dbl_p) if ya is not None else ctypes.cast(0, dbl_p),
+                bl,
+                out.ctypes.data_as(dbl_p),
+            )
+            check_rc(rc, "gdft_td_contract_multipole")
+            return out
+
         if isinstance(xy_list[0][0], tuple):
             orbo_a = mo_c[0][:, mo_o[0] > 0]
             orbv_a = mo_c[0][:, mo_o[0] == 0]
@@ -243,18 +310,12 @@ class _TDBase:
                 orbo_a = orbo_a[:, orbo_a.shape[1] - no_a :]
             if no_b < orbo_b.shape[1]:
                 orbo_b = orbo_b[:, orbo_b.shape[1] - no_b :]
-            ints_a = np.einsum("xpq,pi,qj->xij", ints_2d, orbo_a, orbv_a)
-            ints_b = np.einsum("xpq,pi,qj->xij", ints_2d, orbo_b, orbv_b)
-            pol = np.array(
-                [np.einsum("xij,ij->x", ints_a, x[0]) + np.einsum("xij,ij->x", ints_b, x[1]) for x, _y in xy_list],
-                dtype=np.float64,
-            )
-            if isinstance(xy_list[0][1], tuple) and isinstance(xy_list[0][1][0], np.ndarray):
-                pol_y = np.array(
-                    [np.einsum("xij,ij->x", ints_a, y[0]) + np.einsum("xij,ij->x", ints_b, y[1]) for _x, y in xy_list],
-                    dtype=np.float64,
-                )
-                pol = pol + pol_y if hermi else pol - pol_y
+            has_y = isinstance(xy_list[0][1], tuple) and isinstance(xy_list[0][1][0], np.ndarray)
+            xa = np.stack([x[0] for x, _y in xy_list], axis=0)
+            xb = np.stack([x[1] for x, _y in xy_list], axis=0)
+            ya = np.stack([y[0] for _x, y in xy_list], axis=0) if has_y else None
+            yb = np.stack([y[1] for _x, y in xy_list], axis=0) if has_y else None
+            pol = _call_c(orbo_a, orbv_a, xa, ya, 1.0) + _call_c(orbo_b, orbv_b, xb, yb, 1.0)
             return pol.reshape((nstates,) + pol_shape)
         if not self.singlet:
             return np.zeros((nstates,) + pol_shape, dtype=np.float64)
@@ -263,11 +324,10 @@ class _TDBase:
         no = int(xy_list[0][0].shape[0])
         if no < orbo.shape[1]:
             orbo = orbo[:, orbo.shape[1] - no :]
-        ints_ov = np.einsum("xpq,pi,qj->xij", ints_2d, orbo, orbv)
-        pol = np.array([2.0 * np.einsum("xij,ij->x", ints_ov, x) for x, _y in xy_list], dtype=np.float64)
-        if isinstance(xy_list[0][1], np.ndarray):
-            pol_y = np.array([2.0 * np.einsum("xij,ij->x", ints_ov, y) for _x, y in xy_list], dtype=np.float64)
-            pol = pol + pol_y if hermi else pol - pol_y
+        has_y = isinstance(xy_list[0][1], np.ndarray)
+        x_arr = np.stack([x for x, _y in xy_list], axis=0)
+        y_arr = np.stack([y for _x, y in xy_list], axis=0) if has_y else None
+        pol = _call_c(orbo, orbv, x_arr, y_arr, 2.0)
         return pol.reshape((nstates,) + pol_shape)
 
     def transition_dipole(self, xy: Any = None) -> np.ndarray:
@@ -330,18 +390,42 @@ class _TDBase:
         g = gauge.strip().lower()
         if e is None and xy is None and g == "length" and order == 0 and self.osc.size > 0:
             return self.osc.copy()
-        e_arr = np.asarray(self.e if e is None else e, dtype=np.float64)
+        e_arr = np.ascontiguousarray(self.e if e is None else e, dtype=np.float64)
+        nstates = int(e_arr.shape[0])
+        lib = _bind_td_parity()
+        dbl_p = ctypes.POINTER(ctypes.c_double)
+        f_out = np.empty(nstates, dtype=np.float64)
         if g == "length":
-            tdip = self.transition_dipole(xy=xy)
-            return (2.0 / 3.0) * np.einsum("s,sx,sx->s", e_arr, tdip, tdip)
+            tdip = np.ascontiguousarray(self.transition_dipole(xy=xy), dtype=np.float64)
+            rc = lib.gdft_td_osc_strength(
+                nstates,
+                0,
+                0,
+                e_arr.ctypes.data_as(dbl_p),
+                tdip.ctypes.data_as(dbl_p),
+                ctypes.cast(0, dbl_p),
+                f_out.ctypes.data_as(dbl_p),
+            )
+            check_rc(rc, "gdft_td_osc_strength")
+            return f_out
         if g == "velocity":
-            tdip = self.transition_velocity_dipole(xy=xy)
-            f = (2.0 / 3.0) * np.einsum("s,sx,sx->s", 1.0 / e_arr, tdip, tdip)
-            if order > 0:
-                alpha = 1.0 / SPEED_LIGHT_AU
-                m_dip = 0.5 * self.transition_magnetic_dipole(xy=xy)
-                f = f + (alpha**2 / 6.0) * np.einsum("s,sx,sx->s", e_arr, m_dip, m_dip)
-            return f
+            tdip = np.ascontiguousarray(self.transition_velocity_dipole(xy=xy), dtype=np.float64)
+            m_dip = (
+                np.ascontiguousarray(0.5 * self.transition_magnetic_dipole(xy=xy), dtype=np.float64)
+                if order > 0
+                else None
+            )
+            rc = lib.gdft_td_osc_strength(
+                nstates,
+                1,
+                int(order),
+                e_arr.ctypes.data_as(dbl_p),
+                tdip.ctypes.data_as(dbl_p),
+                m_dip.ctypes.data_as(dbl_p) if m_dip is not None else ctypes.cast(0, dbl_p),
+                f_out.ctypes.data_as(dbl_p),
+            )
+            check_rc(rc, "gdft_td_osc_strength")
+            return f_out
         raise GDFTValidationError(
             f"unknown oscillator strength gauge '{gauge}'", code=ffi.GDFT_ERR_PARAM, field="gauge"
         )

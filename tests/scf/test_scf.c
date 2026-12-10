@@ -500,5 +500,58 @@ int main(void) {
         free(nbuf);
     }
 
+    /* Parity C11 kernels: gdft_scf_rdm2_rhf, gdft_scf_rdm2_uhf, gdft_scf_energy_elec, gdft_scf_orb_grad */
+    {
+        const double dm1[4] = { 1.2, 0.3, 0.3, 0.8 };
+        double dm2[16] = { 0 };
+        ASSERT_EQ(gdft_scf_rdm2_rhf(2, dm1, dm2, 2), 0);
+        for (int i = 0; i < 2; i++)
+            for (int j = 0; j < 2; j++)
+                for (int k = 0; k < 2; k++)
+                    for (int l = 0; l < 2; l++) {
+                        double ref = dm1[i * 2 + j] * dm1[k * 2 + l] - 0.5 * dm1[i * 2 + l] * dm1[j * 2 + k];
+                        ASSERT_NEAR(dm2[((i * 2 + j) * 2 + k) * 2 + l], ref, 1e-14);
+                    }
+        ASSERT_EQ(gdft_scf_rdm2_rhf(-1, dm1, dm2, 1), -1);
+        ASSERT_EQ(gdft_scf_rdm2_rhf(2, NULL, dm2, 1), -1);
+
+        const double dm1b[4] = { 0.7, -0.1, -0.1, 0.5 };
+        double aa[16] = { 0 }, ab[16] = { 0 }, bb[16] = { 0 };
+        ASSERT_EQ(gdft_scf_rdm2_uhf(2, dm1, dm1b, aa, ab, bb, 2), 0);
+        for (int i = 0; i < 2; i++)
+            for (int j = 0; j < 2; j++)
+                for (int k = 0; k < 2; k++)
+                    for (int l = 0; l < 2; l++) {
+                        int idx = ((i * 2 + j) * 2 + k) * 2 + l;
+                        ASSERT_NEAR(aa[idx], dm1[i * 2 + j] * dm1[k * 2 + l] - dm1[i * 2 + l] * dm1[j * 2 + k], 1e-14);
+                        ASSERT_NEAR(ab[idx], dm1[i * 2 + j] * dm1b[k * 2 + l], 1e-14);
+                        ASSERT_NEAR(bb[idx], dm1b[i * 2 + j] * dm1b[k * 2 + l] - dm1b[i * 2 + l] * dm1b[j * 2 + k], 1e-14);
+                    }
+        ASSERT_EQ(gdft_scf_rdm2_uhf(2, dm1, NULL, aa, ab, bb, 1), -1);
+
+        const double h1e[4] = { -1.5, 0.2, 0.2, -0.9 };
+        const double va[4] = { 0.6, 0.1, 0.1, 0.4 };
+        const double vb[4] = { 0.5, -0.05, -0.05, 0.3 };
+        double e1 = 0.0, e2 = 0.0;
+        ASSERT_EQ(gdft_scf_energy_elec(2, 0, dm1, NULL, h1e, va, NULL, &e1, &e2), 0);
+        ASSERT_NEAR(e1, -1.5 * 1.2 + 0.2 * 0.3 + 0.2 * 0.3 - 0.9 * 0.8, 1e-14);
+        ASSERT_NEAR(e2, 0.5 * (0.6 * 1.2 + 0.1 * 0.3 + 0.1 * 0.3 + 0.4 * 0.8), 1e-14);
+        ASSERT_EQ(gdft_scf_energy_elec(2, 1, dm1, dm1b, h1e, va, vb, &e1, &e2), 0);
+        double e1_u = (-1.5 * (1.2 + 0.7) + 0.2 * (0.3 - 0.1) + 0.2 * (0.3 - 0.1) - 0.9 * (0.8 + 0.5));
+        double e2_u = 0.5 * ((0.6 * 1.2 + 0.1 * 0.3 + 0.1 * 0.3 + 0.4 * 0.8) + (0.5 * 0.7 - 0.05 * (-0.1) - 0.05 * (-0.1) + 0.3 * 0.5));
+        ASSERT_NEAR(e1, e1_u, 1e-14);
+        ASSERT_NEAR(e2, e2_u, 1e-14);
+        ASSERT_EQ(gdft_scf_energy_elec(2, 1, dm1, NULL, h1e, va, vb, &e1, &e2), -1);
+
+        const double c_occ[2] = { 0.8, 0.6 };
+        const double c_virt[2] = { -0.6, 0.8 };
+        double grad[1] = { 0.0 };
+        ASSERT_EQ(gdft_scf_orb_grad(2, 1, 1, c_occ, c_virt, h1e, &bl, grad), 0);
+        double fc0 = h1e[0] * 0.8 + h1e[1] * 0.6;
+        double fc1 = h1e[2] * 0.8 + h1e[3] * 0.6;
+        ASSERT_NEAR(grad[0], 2.0 * (-0.6 * fc0 + 0.8 * fc1), 1e-14);
+        ASSERT_EQ(gdft_scf_orb_grad(2, 1, 1, c_occ, c_virt, h1e, NULL, grad), -1);
+    }
+
     return _gdft_nfail ? 1 : 0;
 }

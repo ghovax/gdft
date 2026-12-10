@@ -2012,3 +2012,78 @@ cleanup:
     gdft_mol_free(&m);
     return status;
 }
+
+int gdft_td_contract_multipole(int nao, int nocc, int nvirt, int ncomp, int nstates,
+    int hermi, double scale, const double *ints_ao, const double *c_occ, const double *c_virt,
+    const double *x_amp, const double *y_amp, const gdft_blas *bl, double *out) {
+    GDFT_SPAN_FN("td");
+    if (nao < 0 || nocc < 0 || nvirt < 0 || ncomp < 0 || nstates < 0)
+        return -1;
+    if (nstates == 0 || ncomp == 0)
+        return 0;
+    if (!out)
+        return -1;
+    if (nocc == 0 || nvirt == 0) {
+        memset(out, 0, (size_t)nstates * (size_t)ncomp * sizeof(double));
+        return 0;
+    }
+    if (nao == 0 || !ints_ao || !c_occ || !c_virt || !x_amp || !bl || !bl->dgemm)
+        return -1;
+    const int64_t n = nao;
+    const int64_t o = nocc;
+    const int64_t v = nvirt;
+    const int64_t ov = o * v;
+    const size_t nn = (size_t)n * (size_t)n;
+    const gdft_mark mark = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)o * (size_t)n * sizeof(double));
+    double *ints_mo = gdft_take((size_t)ncomp * (size_t)ov * sizeof(double));
+    if (!tmp || !ints_mo) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int c = 0; c < ncomp; c++) {
+        const double *mc = ints_ao + (size_t)c * nn;
+        double *mo_c = ints_mo + (size_t)c * (size_t)ov;
+        bl->dgemm(101, 112, 111, o, n, n, 1.0, c_occ, o, mc, n, 0.0, tmp, n);
+        bl->dgemm(101, 111, 111, o, v, n, 1.0, tmp, n, c_virt, v, 0.0, mo_c, v);
+    }
+    bl->dgemm(101, 111, 112, nstates, ncomp, ov, scale, x_amp, ov, ints_mo, ov, 0.0, out, ncomp);
+    if (y_amp) {
+        const double y_scale = hermi ? scale : -scale;
+        bl->dgemm(101, 111, 112, nstates, ncomp, ov, y_scale, y_amp, ov, ints_mo, ov, 1.0, out, ncomp);
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
+int gdft_td_osc_strength(int nstates, int velocity_gauge, int order, const double *e_ha,
+    const double *tdip, const double *mdip, double *f_out) {
+    GDFT_SPAN_FN("td");
+    static const double _SPEED_LIGHT_AU = 137.035999084;
+    if (nstates < 0)
+        return -1;
+    if (nstates == 0)
+        return 0;
+    if (!e_ha || !tdip || !f_out)
+        return -1;
+    if (velocity_gauge && order > 0 && !mdip)
+        return -1;
+    const double alpha = 1.0 / _SPEED_LIGHT_AU;
+    const double mag_pref = (alpha * alpha) / 6.0;
+    for (int s = 0; s < nstates; s++) {
+        const double *d = tdip + (size_t)s * 3;
+        const double d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+        if (!velocity_gauge) {
+            f_out[s] = (2.0 / 3.0) * e_ha[s] * d2;
+        } else {
+            double f = (2.0 / 3.0) * (d2 / e_ha[s]);
+            if (order > 0) {
+                const double *m = mdip + (size_t)s * 3;
+                const double m2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+                f += mag_pref * e_ha[s] * m2;
+            }
+            f_out[s] = f;
+        }
+    }
+    return 0;
+}

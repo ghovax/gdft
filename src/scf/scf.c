@@ -1643,3 +1643,160 @@ int gdft_bcsr_sp2(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, 
 }
 
 /* 4th-order Trace-Resetting Purification (TRS4, Niklasson-Tymczak-Challacombe 2003) in BCSR. */
+
+int gdft_scf_rdm2_rhf(int nao, const double *dm1, double *dm2, int nthreads) {
+    GDFT_SPAN_FN("scf");
+    if (nao < 0)
+        return -1;
+    if (nao == 0)
+        return 0;
+    if (!dm1 || !dm2)
+        return -1;
+    const size_t n = (size_t)nao;
+    const size_t nn = n * n;
+    const int nt = nthreads > 0 ? nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) collapse(2) num_threads(nt)
+#else
+    (void)nt;
+#endif
+    for (int i = 0; i < nao; i++) {
+        for (int j = 0; j < nao; j++) {
+            const double *di = dm1 + (size_t)i * n;
+            const double *dj = dm1 + (size_t)j * n;
+            const double dij = di[j];
+            double *out_ij = dm2 + ((size_t)i * n + (size_t)j) * nn;
+            for (int k = 0; k < nao; k++) {
+                const double djk = dj[k];
+                const double *dk = dm1 + (size_t)k * n;
+                double *out_ijk = out_ij + (size_t)k * n;
+                for (int l = 0; l < nao; l++) {
+                    out_ijk[l] = dij * dk[l] - 0.5 * di[l] * djk;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int gdft_scf_rdm2_uhf(int nao, const double *dm1a, const double *dm1b,
+    double *dm2aa, double *dm2ab, double *dm2bb, int nthreads) {
+    GDFT_SPAN_FN("scf");
+    if (nao < 0)
+        return -1;
+    if (nao == 0)
+        return 0;
+    if (!dm1a || !dm1b || !dm2aa || !dm2ab || !dm2bb)
+        return -1;
+    const size_t n = (size_t)nao;
+    const size_t nn = n * n;
+    const int nt = nthreads > 0 ? nthreads : 1;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) collapse(2) num_threads(nt)
+#else
+    (void)nt;
+#endif
+    for (int i = 0; i < nao; i++) {
+        for (int j = 0; j < nao; j++) {
+            const double *dai = dm1a + (size_t)i * n;
+            const double *daj = dm1a + (size_t)j * n;
+            const double *dbi = dm1b + (size_t)i * n;
+            const double *dbj = dm1b + (size_t)j * n;
+            const double daij = dai[j];
+            const double dbij = dbi[j];
+            const size_t off_ij = ((size_t)i * n + (size_t)j) * nn;
+            double *oaa_ij = dm2aa + off_ij;
+            double *oab_ij = dm2ab + off_ij;
+            double *obb_ij = dm2bb + off_ij;
+            for (int k = 0; k < nao; k++) {
+                const double dajk = daj[k];
+                const double dbjk = dbj[k];
+                const double *dak = dm1a + (size_t)k * n;
+                const double *dbk = dm1b + (size_t)k * n;
+                const size_t off_k = (size_t)k * n;
+                double *oaa = oaa_ij + off_k;
+                double *oab = oab_ij + off_k;
+                double *obb = obb_ij + off_k;
+                for (int l = 0; l < nao; l++) {
+                    oaa[l] = daij * dak[l] - dai[l] * dajk;
+                    oab[l] = daij * dbk[l];
+                    obb[l] = dbij * dbk[l] - dbi[l] * dbjk;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
+int gdft_scf_energy_elec(int nao, int unres, const double *dm_a, const double *dm_b,
+    const double *h1e, const double *vhf_a, const double *vhf_b, double *e1_out, double *e2_out) {
+    GDFT_SPAN_FN("scf");
+    if (nao < 0 || !e1_out || !e2_out)
+        return -1;
+    if (nao == 0) {
+        *e1_out = 0.0;
+        *e2_out = 0.0;
+        return 0;
+    }
+    if (!dm_a || !h1e)
+        return -1;
+    if (unres && !dm_b)
+        return -1;
+    if (unres && ((vhf_a != NULL) != (vhf_b != NULL)))
+        return -1;
+    const size_t n = (size_t)nao;
+    double e1 = 0.0;
+    double e2 = 0.0;
+    if (!unres) {
+        for (int i = 0; i < nao; i++) {
+            const double *hi = h1e + (size_t)i * n;
+            const double *vi = vhf_a ? (vhf_a + (size_t)i * n) : NULL;
+            for (int j = 0; j < nao; j++) {
+                const double dji = dm_a[(size_t)j * n + (size_t)i];
+                e1 += hi[j] * dji;
+                if (vi)
+                    e2 += vi[j] * dji;
+            }
+        }
+        e2 *= 0.5;
+    } else {
+        for (int i = 0; i < nao; i++) {
+            const double *hi = h1e + (size_t)i * n;
+            const double *vai = vhf_a ? (vhf_a + (size_t)i * n) : NULL;
+            const double *vbi = vhf_b ? (vhf_b + (size_t)i * n) : NULL;
+            for (int j = 0; j < nao; j++) {
+                const size_t ji = (size_t)j * n + (size_t)i;
+                const double daji = dm_a[ji];
+                const double dbji = dm_b[ji];
+                e1 += hi[j] * (daji + dbji);
+                if (vai && vbi)
+                    e2 += vai[j] * daji + vbi[j] * dbji;
+            }
+        }
+        e2 *= 0.5;
+    }
+    *e1_out = e1;
+    *e2_out = e2;
+    return 0;
+}
+
+int gdft_scf_orb_grad(int nao, int nocc, int nvirt, const double *c_occ, const double *c_virt,
+    const double *fock, const gdft_blas *bl, double *grad_out) {
+    GDFT_SPAN_FN("scf");
+    if (nao < 0 || nocc < 0 || nvirt < 0)
+        return -1;
+    if (nocc == 0 || nvirt == 0)
+        return 0;
+    if (nao == 0 || !c_occ || !c_virt || !fock || !bl || !bl->dgemm || !grad_out)
+        return -1;
+    const gdft_mark mark = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)nao * (size_t)nocc * sizeof(double));
+    if (!tmp) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    bl->dgemm(101, 111, 111, nao, nocc, nao, 1.0, fock, nao, c_occ, nocc, 0.0, tmp, nocc);
+    bl->dgemm(101, 112, 111, nvirt, nocc, nao, 2.0, c_virt, nvirt, tmp, nocc, 0.0, grad_out, nocc);
+    gdft_arena_free(mark);
+    return 0;
+}

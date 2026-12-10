@@ -290,6 +290,42 @@ void gdft_nmr_dens(const void *blas, int64_t nao, int64_t nocc, int64_t nvirt, d
  */
 void gdft_nmr_contract(int64_t nao, double ppm, const double *dia_int, const double *tot_dens, const double *para_int, const double *dens_mag, double *out_tensor);
 
+/**
+ * @brief Compute the raw Cartesian electric quadrupole second-moment tensor in atomic units.
+ *
+ * Evaluates @f$ Q_{ab} = \sum_A Z_A (r_{A,a} - O_a)(r_{A,b} - O_b) - \sum_{pq} (\mathbf{r}\mathbf{r})_{ab,pq} D_{pq} @f$
+ * for @f$ a, b \in \{0, 1, 2\} @f$ in atomic units, where `rr_ao` is already shifted to `origin` if non-zero.
+ * @param[in] natm Number of atoms.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] z Nuclear charges (atomic numbers), length `natm`.
+ * @param[in] xyz_bohr Nuclear coordinates in bohr, shape `(natm, 3)` row-major.
+ * @param[in] origin Gauge origin in bohr, length 3 (NULL defaults to `{0, 0, 0}`).
+ * @param[in] rr_ao AO quadrupole integrals @f$ \langle p | (r-O)_a (r-O)_b | q \rangle @f$, shape `(3, 3, nao, nao)` row-major.
+ * @param[in] dm_tot Total AO density matrix @f$ D @f$, shape `(nao, nao)` row-major.
+ * @param[out] quad_out Output Cartesian quadrupole tensor @f$ Q_{ab} @f$ in atomic units, shape `(3, 3)` row-major (length 9).
+ * @return 0 on success, or `-1` on invalid arguments.
+ */
+int gdft_quad_moment(int natm, int nao, const int *z, const double *xyz_bohr,
+    const double *origin, const double *rr_ao, const double *dm_tot, double quad_out[9]);
+
+/**
+ * @brief Compute the electric dipole moment vector with an arbitrary gauge origin in atomic units.
+ *
+ * Evaluates @f$ \mu_a = \sum_A Z_A (r_{A,a} - O_a) - \sum_{pq} r_{a,pq} D_{qp} @f$
+ * for @f$ a \in \{0, 1, 2\} @f$ in atomic units, where `r_ao` is already shifted to `origin` if non-zero.
+ * @param[in] natm Number of atoms.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] z Nuclear charges (atomic numbers), length `natm`.
+ * @param[in] xyz_bohr Nuclear coordinates in bohr, shape `(natm, 3)` row-major.
+ * @param[in] origin Gauge origin in bohr, length 3 (NULL defaults to `{0, 0, 0}`).
+ * @param[in] r_ao AO dipole integrals @f$ \langle p | (r-O)_a | q \rangle @f$, shape `(3, nao, nao)` row-major.
+ * @param[in] dm_tot Total AO density matrix @f$ D @f$, shape `(nao, nao)` row-major.
+ * @param[out] dip_out Output electric dipole vector in atomic units, length 3.
+ * @return 0 on success, or `-1` on invalid arguments.
+ */
+int gdft_dip_origin(int natm, int nao, const int *z, const double *xyz_bohr,
+    const double *origin, const double *r_ao, const double *dm_tot, double dip_out[3]);
+
 #ifdef __cplusplus
 }
 #endif

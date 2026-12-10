@@ -816,5 +816,31 @@ int main(void) {
     gdft_job vj_bad = { .vpt2_reddim_n = 1, .vpt2_reddim_idx = bad_idx };
     ASSERT_EQ(gdft_vpt2_finalize(&vj_bad, 3, vw_e6, f3_e6, f4_e6, ew_red, &ez_red), -1);
 
+    /* Parity C11 kernels: gdft_quad_moment and gdft_dip_origin */
+    {
+        const int z[2] = { 8, 1 };
+        const double xyz[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 2.0 };
+        const double orig[3] = { 0.0, 0.0, 0.5 };
+        const double dm[4] = { 2.0, 0.0, 0.0, 1.0 };
+        double r_ao[12] = { 0 };
+        r_ao[2 * 4 + 0] = 0.25;
+        r_ao[2 * 4 + 3] = 1.5;
+        double dip[3] = { 0 };
+        ASSERT_EQ(gdft_dip_origin(2, 2, z, xyz, orig, r_ao, dm, dip), 0);
+        ASSERT_NEAR(dip[0], 0.0, 1e-14);
+        ASSERT_NEAR(dip[1], 0.0, 1e-14);
+        ASSERT_NEAR(dip[2], (8.0 * (-0.5) + 1.0 * 1.5) - (0.25 * 2.0 + 1.5 * 1.0), 1e-14);
+        ASSERT_EQ(gdft_dip_origin(2, 2, NULL, xyz, orig, r_ao, dm, dip), -1);
+
+        double rr_ao[36] = { 0 };
+        rr_ao[8 * 4 + 0] = 0.5;
+        rr_ao[8 * 4 + 3] = 2.0;
+        double quad[9] = { 0 };
+        ASSERT_EQ(gdft_quad_moment(2, 2, z, xyz, orig, rr_ao, dm, quad), 0);
+        ASSERT_NEAR(quad[0], 0.0, 1e-14);
+        ASSERT_NEAR(quad[8], (8.0 * 0.25 + 1.0 * 2.25) - (0.5 * 2.0 + 2.0 * 1.0), 1e-14);
+        ASSERT_EQ(gdft_quad_moment(2, 2, z, xyz, orig, NULL, dm, quad), -1);
+    }
+
     return _gdft_nfail ? 1 : 0;
 }

@@ -309,6 +309,75 @@ void gdft_scf_dens_d(const void *blas, int64_t n, int64_t m, int64_t occ_cnt, co
 
 int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const double *A, double *evals, double *evecs, int nthreads);
 
+/**
+ * @brief Build the restricted Hartree-Fock two-particle AO density matrix.
+ *
+ * Computes @f$ \Gamma_{ijkl} = D_{ij} D_{kl} - \tfrac{1}{2} D_{il} D_{jk} @f$
+ * in double precision across all @f$ \text{nao}^4 @f$ elements using OpenMP.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] dm1 One-particle AO density matrix @f$ D @f$, shape `(nao, nao)` row-major.
+ * @param[out] dm2 Output two-particle AO density matrix @f$ \Gamma @f$, shape `(nao, nao, nao, nao)` row-major.
+ * @param[in] nthreads Number of OpenMP worker threads (values <= 0 default to 1).
+ * @return 0 on success, or `-1` on invalid arguments.
+ */
+int gdft_scf_rdm2_rhf(int nao, const double *dm1, double *dm2, int nthreads);
+
+/**
+ * @brief Build the unrestricted Hartree-Fock spin-resolved two-particle AO density matrices.
+ *
+ * Computes @f$ \Gamma^{\alpha\alpha}_{ijkl} = D^\alpha_{ij} D^\alpha_{kl} - D^\alpha_{il} D^\alpha_{jk} @f$,
+ * @f$ \Gamma^{\alpha\beta}_{ijkl} = D^\alpha_{ij} D^\beta_{kl} @f$, and
+ * @f$ \Gamma^{\beta\beta}_{ijkl} = D^\beta_{ij} D^\beta_{kl} - D^\beta_{il} D^\beta_{jk} @f$
+ * in double precision using OpenMP.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] dm1a Alpha one-particle AO density matrix @f$ D^\alpha @f$, shape `(nao, nao)` row-major.
+ * @param[in] dm1b Beta one-particle AO density matrix @f$ D^\beta @f$, shape `(nao, nao)` row-major.
+ * @param[out] dm2aa Output alpha-alpha two-particle density, shape `(nao, nao, nao, nao)` row-major.
+ * @param[out] dm2ab Output alpha-beta two-particle density, shape `(nao, nao, nao, nao)` row-major.
+ * @param[out] dm2bb Output beta-beta two-particle density, shape `(nao, nao, nao, nao)` row-major.
+ * @param[in] nthreads Number of OpenMP worker threads (values <= 0 default to 1).
+ * @return 0 on success, or `-1` on invalid arguments.
+ */
+int gdft_scf_rdm2_uhf(int nao, const double *dm1a, const double *dm1b,
+    double *dm2aa, double *dm2ab, double *dm2bb, int nthreads);
+
+/**
+ * @brief Evaluate one-electron and two-electron SCF energy contractions in atomic units.
+ *
+ * For restricted wavefunctions (`unres == 0`), evaluates
+ * @f$ E_1 = \operatorname{Tr}(h_{1e} D) @f$ and @f$ E_2 = \tfrac{1}{2} \operatorname{Tr}(V_{\text{HF}} D) @f$.
+ * For unrestricted wavefunctions (`unres != 0`), sums the alpha and beta contractions.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] unres Non-zero for spin-unrestricted (alpha/beta), 0 for restricted.
+ * @param[in] dm_a Total (restricted) or alpha (unrestricted) AO density matrix, shape `(nao, nao)` row-major.
+ * @param[in] dm_b Beta AO density matrix (required when `unres != 0`, ignored otherwise), shape `(nao, nao)` row-major.
+ * @param[in] h1e Core Hamiltonian matrix @f$ h_{1e} @f$, shape `(nao, nao)` row-major.
+ * @param[in] vhf_a Effective two-electron potential (total or alpha), shape `(nao, nao)` row-major; may be NULL if only `e1_out` is needed.
+ * @param[in] vhf_b Beta effective two-electron potential (when `unres != 0`), shape `(nao, nao)` row-major.
+ * @param[out] e1_out Output one-electron energy @f$ E_1 @f$ in Hartree.
+ * @param[out] e2_out Output two-electron energy @f$ E_2 @f$ in Hartree.
+ * @return 0 on success, or `-1` on invalid arguments.
+ */
+int gdft_scf_energy_elec(int nao, int unres, const double *dm_a, const double *dm_b,
+    const double *h1e, const double *vhf_a, const double *vhf_b, double *e1_out, double *e2_out);
+
+/**
+ * @brief Compute the MO-basis electronic orbital gradient @f$ 2 C_{\text{virt}}^\top F C_{\text{occ}} @f$.
+ *
+ * Evaluates the virtual-occupied Fock block via BLAS-3 `dgemm` in double precision.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] nocc Number of occupied MOs.
+ * @param[in] nvirt Number of virtual MOs.
+ * @param[in] c_occ Occupied MO coefficients, shape `(nao, nocc)` row-major.
+ * @param[in] c_virt Virtual MO coefficients, shape `(nao, nvirt)` row-major.
+ * @param[in] fock AO Fock matrix @f$ F @f$, shape `(nao, nao)` row-major.
+ * @param[in] bl Pointer to the `gdft_blas` dispatch table (`dgemm`).
+ * @param[out] grad_out Output orbital gradient @f$ 2 C_{\text{virt}}^\top F C_{\text{occ}} @f$, shape `(nvirt, nocc)` row-major.
+ * @return 0 on success, or `-1` on invalid arguments or allocation failure.
+ */
+int gdft_scf_orb_grad(int nao, int nocc, int nvirt, const double *c_occ, const double *c_virt,
+    const double *fock, const gdft_blas *bl, double *grad_out);
+
 #ifdef __cplusplus
 }
 #endif

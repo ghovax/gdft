@@ -260,3 +260,69 @@ int gdft_chelpg(const gdft_blas *blas, int64_t natom, int64_t npts, const double
     gdft_arena_free(mark);
     return 0;
 }
+
+int gdft_quad_moment(int natm, int nao, const int *z, const double *xyz_bohr,
+    const double *origin, const double *rr_ao, const double *dm_tot, double quad_out[9]) {
+    GDFT_SPAN_FN("analysis");
+    if (natm < 0 || nao < 0 || !quad_out)
+        return -1;
+    if (natm > 0 && (!z || !xyz_bohr))
+        return -1;
+    if (nao > 0 && (!rr_ao || !dm_tot))
+        return -1;
+    const double ox = origin ? origin[0] : 0.0;
+    const double oy = origin ? origin[1] : 0.0;
+    const double oz = origin ? origin[2] : 0.0;
+    const double ovec[3] = { ox, oy, oz };
+    const size_t nn = (size_t)nao * (size_t)nao;
+    for (int a = 0; a < 3; a++) {
+        for (int b = 0; b < 3; b++) {
+            double nuc = 0.0;
+            for (int g = 0; g < natm; g++) {
+                const double ra = xyz_bohr[(size_t)g * 3 + (size_t)a] - ovec[a];
+                const double rb = xyz_bohr[(size_t)g * 3 + (size_t)b] - ovec[b];
+                nuc += (double)z[g] * ra * rb;
+            }
+            const double *rr_ab = rr_ao + (size_t)(a * 3 + b) * nn;
+            double elec = 0.0;
+            for (size_t idx = 0; idx < nn; idx++) {
+                elec += rr_ab[idx] * dm_tot[idx];
+            }
+            quad_out[a * 3 + b] = nuc - elec;
+        }
+    }
+    return 0;
+}
+
+int gdft_dip_origin(int natm, int nao, const int *z, const double *xyz_bohr,
+    const double *origin, const double *r_ao, const double *dm_tot, double dip_out[3]) {
+    GDFT_SPAN_FN("analysis");
+    if (natm < 0 || nao < 0 || !dip_out)
+        return -1;
+    if (natm > 0 && (!z || !xyz_bohr))
+        return -1;
+    if (nao > 0 && (!r_ao || !dm_tot))
+        return -1;
+    const double ox = origin ? origin[0] : 0.0;
+    const double oy = origin ? origin[1] : 0.0;
+    const double oz = origin ? origin[2] : 0.0;
+    const double ovec[3] = { ox, oy, oz };
+    const size_t n = (size_t)nao;
+    const size_t nn = n * n;
+    for (int a = 0; a < 3; a++) {
+        double nuc = 0.0;
+        for (int g = 0; g < natm; g++) {
+            nuc += (double)z[g] * (xyz_bohr[(size_t)g * 3 + (size_t)a] - ovec[a]);
+        }
+        const double *r_a = r_ao + (size_t)a * nn;
+        double elec = 0.0;
+        for (int p = 0; p < nao; p++) {
+            const double *rp = r_a + (size_t)p * n;
+            for (int q = 0; q < nao; q++) {
+                elec += rp[q] * dm_tot[(size_t)q * n + (size_t)p];
+            }
+        }
+        dip_out[a] = nuc - elec;
+    }
+    return 0;
+}
