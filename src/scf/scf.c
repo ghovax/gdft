@@ -330,7 +330,7 @@ int gdft_df_ex_f_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o
         if (r == 0) {
             memset(ex, 0, (size_t)(n * n) * sizeof(double));
             gdft_arena_free(fmark);
-            if (blas->set_threads)
+            if (blas->set_threads && saved > 0)
                 blas->set_threads(saved);
             return 0;
         }
