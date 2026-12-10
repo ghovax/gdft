@@ -2377,130 +2377,6 @@ static double uhf_triples_t(const uhf_ctx *c, const double *t1a, const double *t
     return et;
 }
 
-typedef struct {
-    int cap, cnt;
-    int64_t n;
-    double *x[CC_DIIS_CAP + 1];
-    double m_coef[CC_DIIS_CAP][CC_DIIS_CAP + 1];
-    double g_mat[(CC_DIIS_CAP + 1) * (CC_DIIS_CAP + 1)];
-    double last_c[CC_DIIS_CAP];
-    int has_c;
-} uhf_xdiis;
-
-static double uhf_dot_mt(int nth, int64_t n, const double *restrict a, const double *restrict b) {
-    (void)nth;
-    double sum = 0.0;
-#pragma omp parallel for reduction(+ : sum) num_threads(nth) schedule(static)
-    for (int64_t i = 0; i < n; i++) sum += a[i] * b[i];
-    return sum;
-}
-
-static void uhf_xdiis_reset(uhf_xdiis *d, int nth, const double *x0) {
-    d->cnt = 0;
-    d->has_c = 0;
-    memcpy(d->x[0], x0, (size_t)d->n * sizeof(double));
-    d->g_mat[0] = uhf_dot_mt(nth, d->n, d->x[0], d->x[0]);
-}
-
-static void uhf_xdiis_step(uhf_xdiis *d, int nth, const double *x_new, double *out) {
-    const int stride = CC_DIIS_CAP + 1;
-    const int k = d->cnt;
-    memcpy(d->x[k + 1], x_new, (size_t)d->n * sizeof(double));
-    for (int p = 0; p <= k + 1; p++) {
-        const double g = uhf_dot_mt(nth, d->n, d->x[p], d->x[k + 1]);
-        d->g_mat[p * stride + (k + 1)] = g;
-        d->g_mat[(k + 1) * stride + p] = g;
-    }
-    memset(d->m_coef[k], 0, (size_t)stride * sizeof(double));
-    d->m_coef[k][k + 1] = 1.0;
-    if (!d->has_c) {
-        d->m_coef[k][k] = -1.0;
-    } else {
-        for (int j = 0; j < k; j++) d->m_coef[k][j + 1] -= d->last_c[j];
-    }
-    d->cnt = k + 1;
-    const int m = d->cnt;
-    if (m < 2) {
-        memcpy(out, x_new, (size_t)d->n * sizeof(double));
-        d->has_c = 0;
-        return;
-    }
-    double a[(CC_DIIS_CAP + 1) * (CC_DIIS_CAP + 1)];
-    double rhs[CC_DIIS_CAP + 1];
-    int solved = 0;
-    for (int start = 0; start < m - 1 && !solved; start++) {
-        const int sz = m - start;
-        const int dim = sz + 1;
-        for (int i = 0; i < sz; i++) {
-            for (int j = 0; j <= i; j++) {
-                double bij = 0.0;
-                for (int p = 0; p <= m; p++) {
-                    const double mip = d->m_coef[start + i][p];
-                    if (mip == 0.0) continue;
-                    const double *gp = d->g_mat + p * stride;
-                    double s = 0.0;
-                    for (int q = 0; q <= m; q++) s += gp[q] * d->m_coef[start + j][q];
-                    bij += mip * s;
-                }
-                a[i * dim + j] = bij;
-                a[j * dim + i] = bij;
-            }
-            a[i * dim + sz] = -1.0;
-            a[sz * dim + i] = -1.0;
-            rhs[i] = 0.0;
-        }
-        a[sz * dim + sz] = 0.0;
-        rhs[sz] = -1.0;
-        /* Tiny Gaussian elimination with partial pivoting (dim <= 33) */
-        int ok = 1;
-        for (int col = 0; col < dim; col++) {
-            int piv = col;
-            double best = fabs(a[col * dim + col]);
-            for (int r = col + 1; r < dim; r++) {
-                const double v = fabs(a[r * dim + col]);
-                if (v > best) { best = v; piv = r; }
-            }
-            if (best < 1e-18) { ok = 0; break; }
-            if (piv != col) {
-                for (int c = col; c < dim; c++) {
-                    const double t = a[col * dim + c]; a[col * dim + c] = a[piv * dim + c]; a[piv * dim + c] = t;
-                }
-                const double t = rhs[col]; rhs[col] = rhs[piv]; rhs[piv] = t;
-            }
-            const double inv = 1.0 / a[col * dim + col];
-            for (int r = col + 1; r < dim; r++) {
-                const double f = a[r * dim + col] * inv;
-                for (int c = col + 1; c < dim; c++) a[r * dim + c] -= f * a[col * dim + c];
-                rhs[r] -= f * rhs[col];
-            }
-        }
-        if (!ok) continue;
-        for (int r = dim - 1; r >= 0; r--) {
-            double s = rhs[r];
-            for (int c = r + 1; c < dim; c++) s -= a[r * dim + c] * rhs[c];
-            rhs[r] = s / a[r * dim + r];
-        }
-        for (int i = 0; i < sz; i++) if (!isfinite(rhs[i])) { ok = 0; break; }
-        if (!ok) continue;
-        memset(d->last_c, 0, (size_t)m * sizeof(double));
-        for (int i = 0; i < sz; i++) d->last_c[start + i] = rhs[i];
-#pragma omp parallel for num_threads(nth) schedule(static)
-        for (int64_t idx = 0; idx < d->n; idx++) {
-            double val = 0.0;
-            for (int i = 0; i < sz; i++) val += rhs[i] * d->x[start + i + 1][idx];
-            out[idx] = val;
-        }
-        d->has_c = 1;
-        solved = 1;
-    }
-    if (!solved) {
-        memcpy(out, x_new, (size_t)d->n * sizeof(double));
-        d->has_c = 0;
-    }
-    if (d->cnt >= d->cap)
-        uhf_xdiis_reset(d, nth, out);
-}
-
 static int uhf_solve(const gdft_blas *bl, int nth, int64_t oa, int64_t ob, int64_t va, int64_t vb,
     int64_t nfit, const double *b_oo_a, const double *b_ov_a, const double *b_vv_a,
     const double *b_oo_b, const double *b_ov_b, const double *b_vv_b,
@@ -2552,7 +2428,7 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t oa, int64_t ob, int64
     const gdft_mark itm = gdft_arena_mark();
     const int64_t n_wrk = 2 * (oa2 * va2 + ob2 * vb2 + oab * vab) + 2 * (nova + novb)
         + va2 + vb2 + oa2 + ob2 + oa2 * oa2 + ob2 * ob2 + oab * oab
-        + (2 + (int64_t)n_diis) * namp;
+        + (2 + 2 * (int64_t)n_diis) * namp;
     double *wbuf = gdft_take((size_t)n_wrk * sizeof(double));
     if (!abuf || !wbuf) { gdft_arena_free(am); return -1; }
     double *ap = abuf, *wp = wbuf;
@@ -2567,9 +2443,9 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t oa, int64_t ob, int64
     double *f_mi_a = wp; wp += oa2; double *f_mi_b = wp; wp += ob2;
     double *w_mnij_aa = wp; wp += oa2 * oa2; double *w_mnij_bb = wp; wp += ob2 * ob2; double *w_mnij_ab = wp; wp += oab * oab;
 
-    double *tmp_x = wp; wp += namp;
-    uhf_xdiis xdiis = { .cap = n_diis, .cnt = 0, .n = namp, .has_c = 0 };
-    for (int i = 0; i <= n_diis; i++) { xdiis.x[i] = wp; wp += namp; }
+    double *tmp_x = wp; wp += namp; double *tmp_e = wp; wp += namp;
+    double *d_x[CC_DIIS_CAP], *d_e[CC_DIIS_CAP];
+    for (int i = 0; i < n_diis; i++) { d_x[i] = wp; wp += namp; d_e[i] = wp; wp += namp; }
 
 #pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
     for (int64_t i = 0; i < oa; i++)
@@ -2593,8 +2469,7 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t oa, int64_t ob, int64
                     t2ab[(i * ob + j) * vab + a * vb + b] =
                         c.g_oovv_ab[(i * ob + j) * vab + a * vb + b] / (eps_oa[i] + eps_ob[j] - eps_va[a] - eps_vb[b]);
 
-    uhf_pack_amp(&c, t1a, t1b, t2aa, t2bb, t2ab, tmp_x);
-    uhf_xdiis_reset(&xdiis, nth, tmp_x);
+    int diis_cnt = 0;
     double prev_r = 1e9, e_cc = 0.0;
     for (int iter = 0; iter < maxit; iter++) {
         uhf_build_tau(&c, t1a, t1b, t2aa, t2bb, t2ab, tau_aa, tau_bb, tau_ab, taut_aa, taut_bb, taut_ab);
@@ -2622,6 +2497,7 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t oa, int64_t ob, int64
         }
 
 
+        uhf_pack_amp(&c, t1a, t1b, t2aa, t2bb, t2ab, tmp_e);
         double rmax = 0.0;
         for (int64_t i = 0; i < oa; i++)
             for (int64_t a = 0; a < va; a++) {
@@ -2672,13 +2548,24 @@ static int uhf_solve(const gdft_blas *bl, int nth, int64_t oa, int64_t ob, int64
                     }
 
         uhf_pack_amp(&c, t1a, t1b, t2aa, t2bb, t2ab, tmp_x);
-        if (rmax > 5.0 * prev_r && iter > 2)
-            uhf_xdiis_reset(&xdiis, nth, tmp_x);
-        else {
-            uhf_xdiis_step(&xdiis, nth, tmp_x, tmp_x);
-            if (xdiis.has_c) uhf_unpack_amp(&c, tmp_x, t1a, t1b, t2aa, t2bb, t2ab);
-        }
+        for (int64_t k = 0; k < namp; k++) tmp_e[k] = tmp_x[k] - tmp_e[k];
+        if (rmax > 5.0 * prev_r && iter > 2) diis_cnt = 0;
         prev_r = rmax;
+        int slot;
+        if (diis_cnt < n_diis) {
+            slot = diis_cnt++;
+        } else {
+            double *tx = d_x[0], *te = d_e[0];
+            for (int k = 0; k < n_diis - 1; k++) { d_x[k] = d_x[k + 1]; d_e[k] = d_e[k + 1]; }
+            d_x[n_diis - 1] = tx; d_e[n_diis - 1] = te;
+            slot = n_diis - 1;
+        }
+        memcpy(d_x[slot], tmp_x, (size_t)namp * sizeof(double));
+        memcpy(d_e[slot], tmp_e, (size_t)namp * sizeof(double));
+        if (diis_cnt >= 2) {
+            cc_diis(diis_cnt, namp, d_x, d_e, tmp_x);
+            uhf_unpack_amp(&c, tmp_x, t1a, t1b, t2aa, t2bb, t2ab);
+        }
 
         double en = 0.0;
 #pragma omp parallel for collapse(2) reduction(+ : en) num_threads(nth) schedule(static)
