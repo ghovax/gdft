@@ -3029,18 +3029,8 @@ static int ints_hess_parts(const struct gdft_solv *s, const gdft_mol *m, const d
 }
 
 /* Analytic 2nd-order PCM solvation Hessian and 1st-order Fock derivatives at fixed density dens (n, n). */
-int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, int ns, double *hess, double *fock) {
-    if (!job || job->eps <= 1.0 || !m || !dens)
-        return 0;
-    GDFT_SPAN_FN("drv");
-    const int natm = m->natm, nx = 3 * natm;
-    const int64_t n = m->nao, nn = n * n;
-
-    struct gdft_solv *s = gdft_solv_open(job, m);
-    const gdft_mark hmark = gdft_arena_mark();
-    if (!s)
-        return -1;
-    if (s->is_dd) {
+static int solv_hess_dd(struct gdft_solv *s, const gdft_mol *m, const double *dens, int ns,
+    int natm, int nx, int64_t nn, gdft_mark hmark, double *hess, double *fock) {
         /* Analytic ddCOSMO/ddPCM skeleton Hessian & Fock derivatives using unperturbed cavity charges q0,
          * analytic 1e/nuclear surface-potential derivatives (gdft_nuc_v1, ints_hess_parts, gdft_nuc_vh),
          * and first-order linear-response ddCOSMO solves L X^(x) = Phi^(x). */
@@ -3144,6 +3134,71 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
         }
         gdft_arena_free(hmark); gdft_solv_close(s);
         return st ? -1 : 0;
+}
+
+static int solv_hess_cpcm(struct gdft_solv *s, int natm, int nx, int64_t np,
+    const double *v1, const double *q0, const double *dF, double *q1, double *htmp, double *wtd, double *hess) {
+    int status = 0;
+    const int64_t hh_sz = (int64_t)natm * natm * 9;
+        /* CPCM: S q = -scl V. */
+        double *sq1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
+        double *q_sc = gdft_take((size_t)np * sizeof(double));
+        if (!sq1 || !q_sc) {
+            status = -1;
+        } else {
+            gdft_coul_vec(s->pts, s->expn, s->own, q0, np, natm, s->nthreads, sq1);
+            for (int x = 0; x < nx; x++)
+                for (int64_t p = 0; p < np; p++) {
+                    sq1[x * np + p] += s->diag_slope[p] * dF[x * np + p] * q0[p];
+                    q1[x * np + p] = -(s->scl * v1[x * np + p] + sq1[x * np + p]);
+                }
+            status = gdft_pcm_solve(s->bl, s->np, nx, s->lu, s->piv, q1, 0);
+            if (!status && hess) {
+                const double inv_scl = 1.0 / s->scl;
+                /* 0.5/scl * q^T S^(xy) q: off-diagonal via gdft_coul_hess, diagonal via gdft_sw_hess + dF*dF. */
+                for (int64_t p = 0; p < np; p++) {
+                    q_sc[p] = 0.5 * inv_scl * q0[p];
+                    wtd[p] = 0.5 * inv_scl * q0[p] * q0[p] * s->diag_slope[p] * s->sw[p];
+                }
+                memset(htmp, 0, (size_t)hh_sz * sizeof(double));
+                gdft_coul_hess(s->pts, s->expn, s->own, q_sc, q0, np, natm, s->nthreads, htmp);
+                gdft_sw_hess_sparse(s->pts, s->own, s->ctrs, wtd, s->sw_off, s->sw_atm, s->sw_rat, s->sw_curv, np, natm, s->nthreads, htmp);
+                for (int64_t k = 0; k < hh_sz; k++)
+                    hess[k] += (double)htmp[k];
+                /* Diagonal (d2(1/F) = -F''/F^2 + 2*(F')^2/F^3): second term + response q1^(x)^T (v1^(y) + (1/scl)*sq1^(y)). */
+                for (int a = 0; a < natm; a++)
+                    for (int k = 0; k < 3; k++) {
+                        const int x = 3 * a + k;
+                        for (int b = 0; b < natm; b++)
+                            for (int l = 0; l < 3; l++) {
+                                const int y = 3 * b + l;
+                                double acc = 0.0;
+                                for (int64_t p = 0; p < np; p++) {
+                                    const double d2 = (double)(-inv_scl * q0[p] * q0[p] * s->diag_slope[p] / s->sw[p]);
+                                    acc += d2 * (double)dF[x * np + p] * (double)dF[y * np + p];
+                                    acc += (double)q1[x * np + p] * ((double)v1[y * np + p] + (double)inv_scl * (double)sq1[y * np + p]);
+                                }
+                                hess[((a * natm + b) * 3 + k) * 3 + l] += acc;
+                            }
+                    }
+            }
+        }
+    return status;
+}
+
+int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, int ns, double *hess, double *fock) {
+    if (!job || job->eps <= 1.0 || !m || !dens)
+        return 0;
+    GDFT_SPAN_FN("drv");
+    const int natm = m->natm, nx = 3 * natm;
+    const int64_t n = m->nao, nn = n * n;
+
+    struct gdft_solv *s = gdft_solv_open(job, m);
+    const gdft_mark hmark = gdft_arena_mark();
+    if (!s)
+        return -1;
+    if (s->is_dd) {
+        return solv_hess_dd(s, m, dens, ns, natm, nx, nn, hmark, hess, fock);
     }
     const int64_t np = s->np;
     double *dens_d = gdft_take_zeros(((size_t)nn) * sizeof(double));
@@ -3190,49 +3245,7 @@ int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, i
     gdft_switch_deriv_sparse(s->pts, s->own, s->ctrs, s->sw, s->sw_off, s->sw_atm, s->sw_rat, np, natm, s->nthreads, dF);
 
     if (!status && s->cpcm) {
-        /* CPCM: S q = -scl V. */
-        double *sq1 = gdft_take_zeros(((size_t)(nx * np)) * sizeof(double));
-        double *q_sc = gdft_take((size_t)np * sizeof(double));
-        if (!sq1 || !q_sc) {
-            status = -1;
-        } else {
-            gdft_coul_vec(s->pts, s->expn, s->own, q0, np, natm, s->nthreads, sq1);
-            for (int x = 0; x < nx; x++)
-                for (int64_t p = 0; p < np; p++) {
-                    sq1[x * np + p] += s->diag_slope[p] * dF[x * np + p] * q0[p];
-                    q1[x * np + p] = -(s->scl * v1[x * np + p] + sq1[x * np + p]);
-                }
-            status = gdft_pcm_solve(s->bl, s->np, nx, s->lu, s->piv, q1, 0);
-            if (!status && hess) {
-                const double inv_scl = 1.0 / s->scl;
-                /* 0.5/scl * q^T S^(xy) q: off-diagonal via gdft_coul_hess, diagonal via gdft_sw_hess + dF*dF. */
-                for (int64_t p = 0; p < np; p++) {
-                    q_sc[p] = 0.5 * inv_scl * q0[p];
-                    wtd[p] = 0.5 * inv_scl * q0[p] * q0[p] * s->diag_slope[p] * s->sw[p];
-                }
-                memset(htmp, 0, (size_t)hh_sz * sizeof(double));
-                gdft_coul_hess(s->pts, s->expn, s->own, q_sc, q0, np, natm, s->nthreads, htmp);
-                gdft_sw_hess_sparse(s->pts, s->own, s->ctrs, wtd, s->sw_off, s->sw_atm, s->sw_rat, s->sw_curv, np, natm, s->nthreads, htmp);
-                for (int64_t k = 0; k < hh_sz; k++)
-                    hess[k] += (double)htmp[k];
-                /* Diagonal (d2(1/F) = -F''/F^2 + 2*(F')^2/F^3): second term + response q1^(x)^T (v1^(y) + (1/scl)*sq1^(y)). */
-                for (int a = 0; a < natm; a++)
-                    for (int k = 0; k < 3; k++) {
-                        const int x = 3 * a + k;
-                        for (int b = 0; b < natm; b++)
-                            for (int l = 0; l < 3; l++) {
-                                const int y = 3 * b + l;
-                                double acc = 0.0;
-                                for (int64_t p = 0; p < np; p++) {
-                                    const double d2 = (double)(-inv_scl * q0[p] * q0[p] * s->diag_slope[p] / s->sw[p]);
-                                    acc += d2 * (double)dF[x * np + p] * (double)dF[y * np + p];
-                                    acc += (double)q1[x * np + p] * ((double)v1[y * np + p] + (double)inv_scl * (double)sq1[y * np + p]);
-                                }
-                                hess[((a * natm + b) * 3 + k) * 3 + l] += acc;
-                            }
-                    }
-            }
-        }
+        status = solv_hess_cpcm(s, natm, nx, np, v1, q0, dF, q1, htmp, wtd, hess);
     } else if (!status) {
         /* IEFPCM: K q_R = R V, K^T q_L = V, q = 0.5*(q_R + R^T q_L), K = S - alpha D A S, R = alpha D A - scl I. */
         const double alpha = s->scl / (2.0 * (double)M_PI);

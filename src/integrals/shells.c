@@ -469,7 +469,7 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     const int64_t nth = nthreads > 1 ? nthreads : 1;
     (void)nth;
     const int sym1 = herm && comp == 1 && rows == cols;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         double *blk = scr(0, comp * max * max), *work = scr(1, wsize);
@@ -632,6 +632,72 @@ void gdft_nuc_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
             out[3 * atom + c] *= -2.0 * (double)atm[atom * 6];
 }
 
+void gdft_int_mat_grids(int64_t fn, int64_t opt, int64_t wsize, double *out, const double *grids, int64_t ngrids,
+    const int64_t *offs, int64_t nao, int *atm, int64_t natm, int *bas, int64_t nbas, const double *env,
+    int64_t env_len, int64_t nthreads) {
+    GDFT_SPAN_FN("ints");
+    if (!out || !grids || ngrids <= 0 || !offs || nao <= 0 || nbas <= 0 || !env || env_len < 7)
+        return;
+    const int64_t max = max_sh(offs, nbas);
+    const int64_t nn = nao * nao;
+    int64_t nth = nthreads > 0 ? nthreads : 1;
+#ifdef _OPENMP
+    if (nthreads <= 0)
+        nth = omp_get_max_threads();
+#endif
+    if (nth < 1)
+        nth = 1;
+    (void)nth;
+#pragma omp parallel num_threads(nth)
+    {
+        GDFT_SPAN_WORK("ints");
+        const gdft_mark tmk = gdft_arena_mark();
+        double *env_loc = gdft_take((size_t)env_len * sizeof(double));
+        double *blk = scr(0, max * max), *work = scr(1, wsize);
+        if (env_loc)
+            memcpy(env_loc, env, (size_t)env_len * sizeof(double));
+#pragma omp for schedule(static)
+        for (int64_t g = 0; g < ngrids; g++) {
+            if (!env_loc)
+                continue;
+            env_loc[4] = grids[3 * g + 0];
+            env_loc[5] = grids[3 * g + 1];
+            env_loc[6] = grids[3 * g + 2];
+            double *out_g = out + g * nn;
+            for (int64_t i = nbas - 1; i >= 0; i--) {
+                const int64_t ni = offs[i + 1] - offs[i], i0 = offs[i];
+                for (int64_t j = 0; j <= i; j++) {
+                    const int64_t nj = offs[j + 1] - offs[j], j0 = offs[j];
+                    int shs[2] = { (int)j, (int)i };
+                    if (!INTG(fn, blk, shs, env_loc, opt, work)) {
+                        for (int64_t a = 0; a < ni; a++)
+                            memset(out_g + (i0 + a) * nao + j0, 0, (size_t)nj * sizeof(double));
+                        if (i != j) {
+                            for (int64_t b = 0; b < nj; b++)
+                                memset(out_g + (j0 + b) * nao + i0, 0, (size_t)ni * sizeof(double));
+                        }
+                        continue;
+                    }
+                    for (int64_t a = 0; a < ni; a++) {
+                        double *restrict dst = out_g + (i0 + a) * nao + j0;
+                        const double *restrict src = blk + a * nj;
+                        for (int64_t b = 0; b < nj; b++)
+                            dst[b] = src[b];
+                    }
+                    if (i != j) {
+                        for (int64_t b = 0; b < nj; b++) {
+                            double *restrict dst = out_g + (j0 + b) * nao + i0;
+                            for (int64_t a = 0; a < ni; a++)
+                                dst[a] = blk[a * nj + b];
+                        }
+                    }
+                }
+            }
+        }
+        gdft_arena_free(tmk);
+    }
+}
+
 /* Four-center derivative integrals contracted with densities. */
 
 /* Schwarz factors and the dense four-center repulsion tensor. */
@@ -644,7 +710,7 @@ void gdft_schwarz(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     const int64_t max = max_sh(offs, nbas);
     const int64_t nth = (nthreads > 1 && npairs >= 64) ? nthreads : 1;
     (void)nth;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         double *blk = scr(0, max * max * max * max), *work = scr(1, wsize);
@@ -1175,7 +1241,7 @@ static void pack_3c(int64_t fn, int64_t opt, int64_t wsize, double *out,
     qsort(ord, (size_t)nact, sizeof(pair3c_t), cmp_pair3c_off);
     const int64_t nth = nthreads > 1 ? nthreads : 1;
     (void)nth;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         double *blk = scr(4, max * max * max), *work = scr(5, wsize);
@@ -6841,7 +6907,7 @@ static void grad_3c_wts(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
     qsort(aux_ord, (size_t)naxsh, sizeof(braket_t), cmp_braket);
     const int64_t nth = nthreads > 1 ? nthreads : 1;
     (void)nth;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         double *mine = parts + (size_t)THREAD_ID() * (size_t)wid_pad;
@@ -7021,7 +7087,7 @@ static void grad_3c_sep(int64_t fn, int64_t opt, int64_t wsize, const int64_t *o
     }
     const int64_t nth = nthreads > 1 ? nthreads : 1;
     (void)nth;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("ints");
         double *mine = parts + (size_t)THREAD_ID() * (size_t)wid_pad;

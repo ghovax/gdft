@@ -158,12 +158,12 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
             double *gloc = g_parts + (size_t)tid * g_stride;
             const gdft_mark tmk = gdft_arena_mark();
             double *buf = gdft_take(buf_cnt * sizeof(double));
-            if (buf) {
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic, 1)
 #endif
-                for (int ksh = ks0; ksh < ks1; ksh++) {
-                    const int64_t k0 = offs[ksh] - n, dk = offs[ksh + 1] - offs[ksh];
+            for (int ksh = ks0; ksh < ks1; ksh++) {
+                if (!buf) { continue; }
+                const int64_t k0 = offs[ksh] - n, dk = offs[ksh + 1] - offs[ksh];
                     const int64_t kloc = k0 - k0_base;
                     if (!do_k) {
                         double cmax = 0.0;
@@ -219,7 +219,6 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
                             }
                         }
                     }
-                }
             }
             gdft_arena_free(tmk);
         }

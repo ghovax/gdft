@@ -744,11 +744,17 @@ int gdft_epr_hyperfine_run(const gdft_job *job, double *a_iso_mhz, double *a_dip
         return 0;
     }
     gdft_job sjob = *job;
+    int max_z = 0;
+    for (int a = 0; a < m.natm; a++)
+        if (job->z[a] > max_z)
+            max_z = job->z[a];
     if (!sjob.func->is_dft) {
-        if (sjob.scf_err <= 0.0 || sjob.scf_err > 5e-13)
-            sjob.scf_err = 5e-13;
-        if (sjob.scf_e_tol <= 0.0 || sjob.scf_e_tol > 1e-12)
-            sjob.scf_e_tol = 1e-12;
+        const double target_err = (sjob.rel != 0 || max_z > 18) ? 1e-10 : 5e-13;
+        const double target_etol = (sjob.rel != 0 || max_z > 18) ? 1e-11 : 1e-12;
+        if (sjob.scf_err <= 0.0 || sjob.scf_err > target_err)
+            sjob.scf_err = target_err;
+        if (sjob.scf_e_tol <= 0.0 || sjob.scf_e_tol > target_etol)
+            sjob.scf_e_tol = target_etol;
         if (sjob.scf_maxit < 200)
             sjob.scf_maxit = 200;
     }

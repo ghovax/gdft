@@ -2,6 +2,7 @@
 #include "gdft/gdft_analysis.h"
 #include "gdft/gdft_api.h"
 #include "gdft/gdft_common.h"
+#include "gdft/gdft_parallel.h"
 #include "priv.h"
 #include "mp2/priv.h"
 #include "td/td.h"
@@ -14,6 +15,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static const double _API_JK_SCHWARZ_TOL = 1e-13;
 
 static int set_diag(gdft_diag *d, int code, const char *field, const char *msg) {
     if (d) {
@@ -927,8 +930,21 @@ int gdft_exec_td_xy(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdf
             gdft_grid_init_job(&grid, &m, &ctx.job, ctx.job.func->level > 0 ? 1 : 0, ctx.job.nthreads);
             grid_live = 1;
         }
+        gdft_warm td_warm = { 0 };
+        if (mf && mf->converged && mf->dm && mf->nao == (int)m.nao) {
+            const size_t nn = (size_t)m.nao * (size_t)m.nao;
+            const size_t ns_w = (m.nspin == 2) ? 2 : 1;
+            td_warm.dens = malloc(ns_w * nn * sizeof(double));
+            if (td_warm.dens) {
+                td_warm.size = (int64_t)(ns_w * nn);
+                memcpy(td_warm.dens, mf->dm, nn * sizeof(double));
+                if (m.nspin == 2)
+                    memcpy(td_warm.dens + nn, mf->dm_b ? mf->dm_b : mf->dm, nn * sizeof(double));
+            }
+        }
         double mark = 0.0;
-        jrc = gdft_scf_run(&w, &ctx.job, &m, grid_live ? &grid : NULL, NULL, 0, &res, &mark);
+        jrc = gdft_scf_run(&w, &ctx.job, &m, grid_live ? &grid : NULL, td_warm.dens ? &td_warm : NULL, 0, &res, &mark);
+        free(td_warm.dens);
         if (!jrc && res.scf_unconv)
             jrc = -1;
     }
@@ -951,6 +967,72 @@ int gdft_exec_td_xy(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdf
         res.states = states;
         res.state_cap = cap;
         jrc = gdft_td_solve_xy(&w, &ctx.job, &m, grid_live ? &grid : NULL, cfg->tda ? 0 : 1, &res, x_buf, y_buf);
+    }
+    if (!jrc && !use_ris_reuse && res.n_ex > 0 && mf && mf->converged && mf->mo_coeff
+        && mf->nao == (int)m.nao && mf->nmo == (int)w.nmo && ctx.job.ci && ctx.job.ci->ovlp) {
+        const gdft_blas *bl = ctx.job.bl;
+        const int64_t n = m.nao, nmo = w.nmo;
+        const gdft_mark am = gdft_arena_mark();
+        double *S = gdft_take_zeros((size_t)(n * n) * sizeof(double));
+        const int64_t shs[2] = { 0, m.nbas };
+        if (S) {
+            const int64_t w_ov = gdft_query_work(ctx.job.ci->ovlp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+            gdft_int_mat(ctx.job.ci->ovlp, 0, w_ov, S, m.ao_offs, shs, shs, 1, 1, n, n,
+                m.atm, m.natm, m.bas, m.nbas, m.env, ctx.job.nthreads);
+            const int nsp_align = (unres && mf->unres && mf->mo_coeff_b) ? 2 : 1;
+            for (int sp = 0; sp < nsp_align; sp++) {
+                const int64_t no = (sp == 0) ? nocc_a : nocc_b;
+                const int64_t nv = (sp == 0) ? nvir_a : nvir_b;
+                const int64_t occ0 = cfg->frozen;
+                const int64_t vir0 = (sp == 0) ? (unres ? m.nel[0] : m.nocc) : m.nel[1];
+                const int64_t blk_off = (sp == 0) ? 0 : (int64_t)nocc_a * nvir_a;
+                if (no <= 0 || nv <= 0)
+                    continue;
+                const double *c_mf = (sp == 0) ? mf->mo_coeff : mf->mo_coeff_b;
+                const double *c_td = w.C_f + (int64_t)sp * n * nmo;
+                const gdft_mark sm = gdft_arena_mark();
+                double *sc = gdft_take((size_t)(n * nmo) * sizeof(double));
+                double *uo = gdft_take((size_t)(no * no) * sizeof(double));
+                double *uv = gdft_take((size_t)(nv * nv) * sizeof(double));
+                double *t_ov = gdft_take((size_t)(no * nv) * sizeof(double));
+                if (sc && uo && uv && t_ov) {
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, S, n, c_td, nmo, 0.0, sc, nmo);
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, no, n, 1.0, c_mf + occ0, nmo, sc + occ0, nmo, 0.0, uo, no);
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nv, nv, n, 1.0, c_mf + vir0, nmo, sc + vir0, nmo, 0.0, uv, nv);
+                    for (int st = 0; st < res.n_ex; st++) {
+                        double *xs = x_buf + (int64_t)st * dim + blk_off;
+                        double nrm_pre = 0.0, nrm_post = 0.0;
+                        for (int64_t k = 0; k < no * nv; k++)
+                            nrm_pre += xs[k] * xs[k];
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, no, nv, no, 1.0, uo, no, xs, nv, 0.0, t_ov, nv);
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, no, nv, nv, 1.0, t_ov, nv, uv, nv, 0.0, xs, nv);
+                        for (int64_t k = 0; k < no * nv; k++)
+                            nrm_post += xs[k] * xs[k];
+                        if (!cfg->tda && y_buf) {
+                            double *ys = y_buf + (int64_t)st * dim + blk_off;
+                            for (int64_t k = 0; k < no * nv; k++)
+                                nrm_pre -= ys[k] * ys[k];
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, no, nv, no, 1.0, uo, no, ys, nv, 0.0, t_ov, nv);
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, no, nv, nv, 1.0, t_ov, nv, uv, nv, 0.0, ys, nv);
+                            for (int64_t k = 0; k < no * nv; k++)
+                                nrm_post -= ys[k] * ys[k];
+                        }
+                        if (nrm_pre > 0.0 && nrm_post > 0.0) {
+                            const double scl = sqrt(nrm_pre / nrm_post);
+                            for (int64_t k = 0; k < no * nv; k++)
+                                xs[k] *= scl;
+                            if (!cfg->tda && y_buf) {
+                                double *ys = y_buf + (int64_t)st * dim + blk_off;
+                                for (int64_t k = 0; k < no * nv; k++)
+                                    ys[k] *= scl;
+                            }
+                        }
+                    }
+                }
+                gdft_arena_free(sm);
+            }
+        }
+        gdft_arena_free(am);
     }
 
     if (use_ris_reuse)
@@ -1050,6 +1132,8 @@ static int jk_exec_df(const gdft_job *job, const gdft_mol *m, const double *schw
         memset(vk_out, 0, (size_t)ndm * (size_t)nn * sizeof(double));
         const int64_t nfit = df.nfit;
         int pthr = nth < (int)nfit ? nth : (int)nfit;
+        if (!bl->set_threads && !gdft_blas_single_thr())
+            pthr = 1;
         if (pthr < 1)
             pthr = 1;
         double *k_parts = (pthr > 1) ? gdft_take_zeros((size_t)pthr * (size_t)ndm * (size_t)nn * sizeof(double)) : vk_out;
@@ -1115,7 +1199,7 @@ static int jk_exec_direct(const gdft_job *job, const gdft_mol *m, const double *
     const int nbas = m->nbas, natm = m->natm;
     const int64_t n = m->nao, nn = n * n;
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
-    const double tol = 1e-13;
+    const double tol = _API_JK_SCHWARZ_TOL;
 
     double dm_max = 0.0;
     for (int64_t e = 0; e < (int64_t)ndm * nn; e++) {
@@ -1282,14 +1366,19 @@ int gdft_exec_jk(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, int ndm, con
         return set_diag(diag, GDFT_ERR_NULL, "vj_out", "vj_out is NULL when with_j is set");
     if (with_k && !vk_out)
         return set_diag(diag, GDFT_ERR_NULL, "vk_out", "vk_out is NULL when with_k is set");
-    int rc = gdft_validate_scf(mol, scf, diag);
+    gdft_scf_cfg scf_jk = *scf;
+    scf_jk.method = (mol->spin != 0) ? GDFT_METHOD_UHF : GDFT_METHOD_RHF;
+    scf_jk.xc = NULL;
+    const int df_mode = scf->density_fit;
+    scf_jk.density_fit = (df_mode == 1) ? 1 : 0;
+    int rc = gdft_validate_scf(mol, &scf_jk, diag);
     if (rc != GDFT_OK)
         return rc;
     if (!with_j && !with_k)
         return set_diag(diag, GDFT_OK, "", "");
 
     exec_ctx ctx;
-    rc = exec_ctx_build(&ctx, mol, scf, 0, diag);
+    rc = exec_ctx_build(&ctx, mol, &scf_jk, 0, diag);
     if (rc != GDFT_OK)
         return rc;
 
@@ -1308,8 +1397,8 @@ int gdft_exec_jk(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, int ndm, con
     double *schwarz = calloc((size_t)((int64_t)m.nbas * m.nbas), sizeof(double));
     int jrc = (!schwarz || api_compute_schwarz(&ctx.job, &m, schwarz) != 0) ? -1 : 0;
     if (!jrc) {
-        jrc = scf->density_fit ? jk_exec_df(&ctx.job, &m, schwarz, ndm, dm, hermi, with_j, with_k, vj_out, vk_out)
-                               : jk_exec_direct(&ctx.job, &m, schwarz, ndm, dm, with_j, with_k, vj_out, vk_out);
+        jrc = (df_mode != 0) ? jk_exec_df(&ctx.job, &m, schwarz, ndm, dm, hermi, with_j, with_k, vj_out, vk_out)
+                             : jk_exec_direct(&ctx.job, &m, schwarz, ndm, dm, with_j, with_k, vj_out, vk_out);
     }
     free(schwarz);
     gdft_mol_free(&m);
@@ -1819,7 +1908,7 @@ int gdft_exec_workflow(const gdft_wf_plan *plan, gdft_wf_res *out, gdft_diag *di
                 break;
             case GDFT_STEP_SCAN:
                 rc = gdft_exec_scan(&cur_mol, scf, st->scan, &so->scan, diag);
-                so->converged = 1;
+                so->converged = (rc == GDFT_OK) ? 1 : 0;
                 if (rc == GDFT_OK && so->scan.npts > 0)
                     so->e_tot = so->scan.energies[so->scan.npts - 1];
                 break;
@@ -1830,7 +1919,7 @@ int gdft_exec_workflow(const gdft_wf_plan *plan, gdft_wf_res *out, gdft_diag *di
                 break;
             case GDFT_STEP_PROP:
                 rc = gdft_exec_prop(&cur_mol, scf, parent_mf, st->prop, &so->prop, diag);
-                so->converged = 1;
+                so->converged = (rc == GDFT_OK) ? 1 : 0;
                 break;
             default:
                 rc = set_diag(diag, GDFT_ERR_WORKFLOW, "kind", "unknown step kind");

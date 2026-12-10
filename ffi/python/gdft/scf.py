@@ -204,6 +204,7 @@ class _SCFBase:
         self.grid_level: int = 0
         self.with_df: bool = True
         self._explicit_df: bool = False
+        self._c_scf_ran: bool = False
         self.auxbasis: str | None = None
         self._cosx: bool | None = None
         self.rel_model: int = ffi.GDFT_REL_NONE
@@ -708,7 +709,9 @@ class _SCFBase:
             from .dft import _run_custom_xc_scf
 
             self.validate()
-            return _run_custom_xc_scf(self)
+            e_tot = _run_custom_xc_scf(self)
+            self._c_scf_ran = True
+            return e_tot
         self.validate()
         spec, _k1 = self.mol._c_spec()
         cfg, _k2 = self._c_cfg()
@@ -726,6 +729,7 @@ class _SCFBase:
             require_lib_gdft().gdft_mf_res_free(ctypes.byref(c_res))
             check_rc(rc, diag)
         self._load_c_res(c_res)
+        self._c_scf_ran = True
         return self.e_tot
 
     scf = kernel
@@ -908,6 +912,7 @@ class _SCFBase:
         with_j: bool = True,
         with_k: bool = True,
         omega: float | None = None,
+        _df_mode: int | None = None,
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
         r"""Compute AO-basis Coulomb (:math:`J`) and/or Hartree-Fock exchange (:math:`K`) matrices via compiled C11 ``gdft_exec_jk``.
 
@@ -953,7 +958,12 @@ class _SCFBase:
         vk_buf = np.zeros((ndm, nao, nao), dtype=np.float64) if with_k else None
         spec, _k1 = m._c_spec()
         scfg, _k2 = self._c_cfg()
-        scfg.density_fit = 1 if getattr(self, "_explicit_df", False) else 0
+        scfg.method = int(ffi.GDFT_METHOD_UHF if int(m.spin) != 0 else ffi.GDFT_METHOD_RHF)
+        scfg.xc = None
+        if _df_mode is not None:
+            scfg.density_fit = int(_df_mode)
+        else:
+            scfg.density_fit = 1 if getattr(self, "_explicit_df", False) else 0
         diag = ffi.gdft_diag()
         lib = _bind_jk()
         rc = lib.gdft_exec_jk(

@@ -216,6 +216,25 @@ void gdft_grid_grad(int64_t fn, int64_t opt, double *out, const int64_t *offs, c
  */
 void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs, const int64_t *bra_shs, const int64_t *ket_shs, int64_t herm, int64_t comp, int64_t rows, int64_t cols, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t nthreads);
 /**
+ * @brief Evaluate batched symmetric 2-center libcint `int1e_grids` matrices over `ngrids` origin points in parallel.
+ * @param[in] fn libcint 2-center `rinv` integral function identifier.
+ * @param[in] opt libcint optimizer handle (or `0`).
+ * @param[in] wsize Per-thread libcint work buffer size in doubles.
+ * @param[out] out Assembled symmetric matrices, shape `(ngrids, nao, nao)` row-major.
+ * @param[in] grids Grid point coordinates in bohr, shape `(ngrids, 3)` row-major.
+ * @param[in] ngrids Number of grid points.
+ * @param[in] offs AO function offset per shell, length `nbas + 1`.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] atm libcint `atm` table.
+ * @param[in] natm Number of entries in `atm`.
+ * @param[in] bas libcint `bas` table.
+ * @param[in] nbas Number of entries in `bas`.
+ * @param[in] env libcint `env` buffer template (at least `env_len` doubles, `env_len >= 7`).
+ * @param[in] env_len Number of doubles in `env`.
+ * @param[in] nthreads Number of OpenMP worker threads.
+ */
+void gdft_int_mat_grids(int64_t fn, int64_t opt, int64_t wsize, double *out, const double *grids, int64_t ngrids, const int64_t *offs, int64_t nao, int *atm, int64_t natm, int *bas, int64_t nbas, const double *env, int64_t env_len, int64_t nthreads);
+/**
  * @brief Contract auxiliary metric derivative matrices with fitting coefficients for nuclear gradients.
  * @param[in] deriv 2-center auxiliary metric derivative matrices, shape `(3, naux, naux)`.
  * @param[in] coeff Auxiliary fitting coefficients, length `naux`.

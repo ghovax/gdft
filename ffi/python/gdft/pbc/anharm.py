@@ -663,7 +663,7 @@ def sscha_solve(
         masses: Masses per degree of freedom in electron masses m_e, shape ``(n_dof,)``.
         centroid: Initial centroid coordinates in bohr, shape ``(n_dof,)``.
         phi_aux: Initial symmetric auxiliary force-constant matrix in :math:`\mathrm{Ha}/\mathrm{bohr}^2`, shape ``(n_dof, n_dof)``.
-        force_fn: Callable ``(pos) -> (energy, force)`` returning energy (Ha) and force (:math:`\mathrm{Ha}/\mathrm{bohr}`).
+        force_fn: Callable ``(pos)`` returning ``(energy, force)`` in Ha and :math:`\mathrm{Ha}/\mathrm{bohr}`.
         fix_centroid: Keep centroids fixed while optimizing ``phi_aux`` when True.
         cfg: Optional ``AnharmConfig`` instance.
 

@@ -566,6 +566,64 @@ static int cmp_root_ref(const void *a, const void *b) {
 }
 
 /* Abelian irrep-blocked Davidson: maintains independent compact subspaces per irrep while batching td_apply calls. */
+static int davidson_sym_init_irrep(const td_op *op, const td_sym_blk *sb, int r, int64_t ns, int64_t init_want_r,
+    int paired, td_irr_dav *b, int64_t *max_tot_roots) {
+        const int64_t d = sb->dim[r];
+        if (d <= 0)
+        return 0;
+                b->dim = d;
+        int64_t tr = init_want_r > 0 ? init_want_r : 1;
+        if (tr > ns + 2)
+            tr = ns + 2;
+        if (tr > d)
+            tr = d;
+        b->track = tr;
+        int64_t cap = tr * _TD_SPAN;
+        if (cap > d)
+            cap = d;
+        int64_t gcap = 2 * tr < cap ? 2 * tr : cap;
+        b->cap = cap, b->gcap = gcap;
+        b->gaps = gdft_take((size_t)d  * sizeof(double));
+        b->basis = gdft_take((size_t)(cap * d) * sizeof(double));
+        b->img = gdft_take((size_t)(cap * d) * sizeof(double));
+        b->imgm = paired ? gdft_take((size_t)(cap * d) * sizeof(double)) : NULL;
+        b->energy = gdft_take((size_t)gcap  * sizeof(double));
+        b->coeff = gdft_take((size_t)(2 * cap * gcap) * sizeof(double));
+        b->vecs = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
+        b->resid = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
+        b->corr = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
+        b->q = gdft_take((size_t)(4 * gcap * cap) * sizeof(double));
+        b->work = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
+        b->pending = gdft_take((size_t)gcap);
+        if (!b->gaps || !b->basis || !b->img || (paired && !b->imgm) || !b->energy || !b->coeff
+            || !b->vecs || !b->resid || !b->corr || !b->q || !b->work || !b->pending)
+            return -1;
+        for (int64_t k = 0; k < d; k++)
+            b->gaps[k] = op->gaps[sb->idx[r][k]];
+        /* Unit guesses on lowest gaps within this irrep */
+        int8_t *u = gdft_take_zeros((size_t)d);
+        if (!u)
+            return -1;
+        int64_t cnt = 0;
+        double last_g = 0.0;
+        while (cnt < gcap) {
+            int64_t best = -1;
+            for (int64_t k = 0; k < d; k++)
+                if (!u[k] && (best < 0 || b->gaps[k] < b->gaps[best]))
+                    best = k;
+            if (best < 0 || (cnt >= tr && b->gaps[best] - last_g > _TD_GUESS_TIE))
+                break;
+            u[best] = 1, last_g = b->gaps[best];
+            memset(b->basis + cnt * d, 0, (size_t)d * sizeof(double));
+            b->basis[cnt++ * d + best] = 1.0;
+        }
+        b->size = cnt;
+        b->track = cnt;
+        b->fresh = 0;
+        *max_tot_roots += cnt;
+    return 0;
+}
+
 static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int triplet, int paired, td_roots *out) {
     GDFT_SPAN_FN("excited");
     GDFT_SPAN_N("nstates", want);
@@ -618,60 +676,8 @@ static int davidson_sym(td_op *op, const td_sym_blk *sb, int64_t want, int tripl
 
     int64_t max_tot_roots = 0;
     for (int r = 0; r < nirr; r++) {
-        const int64_t d = sb->dim[r];
-        if (d <= 0)
-            continue;
-        td_irr_dav *b = &blk[r];
-        b->dim = d;
-        int64_t tr = init_want[r] > 0 ? init_want[r] : 1;
-        if (tr > ns + 2)
-            tr = ns + 2;
-        if (tr > d)
-            tr = d;
-        b->track = tr;
-        int64_t cap = tr * _TD_SPAN;
-        if (cap > d)
-            cap = d;
-        int64_t gcap = 2 * tr < cap ? 2 * tr : cap;
-        b->cap = cap, b->gcap = gcap;
-        b->gaps = gdft_take((size_t)d  * sizeof(double));
-        b->basis = gdft_take((size_t)(cap * d) * sizeof(double));
-        b->img = gdft_take((size_t)(cap * d) * sizeof(double));
-        b->imgm = paired ? gdft_take((size_t)(cap * d) * sizeof(double)) : NULL;
-        b->energy = gdft_take((size_t)gcap  * sizeof(double));
-        b->coeff = gdft_take((size_t)(2 * cap * gcap) * sizeof(double));
-        b->vecs = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
-        b->resid = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
-        b->corr = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
-        b->q = gdft_take((size_t)(4 * gcap * cap) * sizeof(double));
-        b->work = gdft_take((size_t)(2 * gcap * d) * sizeof(double));
-        b->pending = gdft_take((size_t)gcap);
-        if (!b->gaps || !b->basis || !b->img || (paired && !b->imgm) || !b->energy || !b->coeff
-            || !b->vecs || !b->resid || !b->corr || !b->q || !b->work || !b->pending)
+        if (davidson_sym_init_irrep(op, sb, r, ns, init_want[r], paired, &blk[r], &max_tot_roots) != 0)
             goto cleanup;
-        for (int64_t k = 0; k < d; k++)
-            b->gaps[k] = op->gaps[sb->idx[r][k]];
-        /* Unit guesses on lowest gaps within this irrep */
-        int8_t *u = gdft_take_zeros((size_t)d);
-        if (!u)
-            goto cleanup;
-        int64_t cnt = 0;
-        double last_g = 0.0;
-        while (cnt < gcap) {
-            int64_t best = -1;
-            for (int64_t k = 0; k < d; k++)
-                if (!u[k] && (best < 0 || b->gaps[k] < b->gaps[best]))
-                    best = k;
-            if (best < 0 || (cnt >= tr && b->gaps[best] - last_g > _TD_GUESS_TIE))
-                break;
-            u[best] = 1, last_g = b->gaps[best];
-            memset(b->basis + cnt * d, 0, (size_t)d * sizeof(double));
-            b->basis[cnt++ * d + best] = 1.0;
-        }
-        b->size = cnt;
-        b->track = cnt;
-        b->fresh = 0;
-        max_tot_roots += cnt;
     }
 
     td_root_ref *refs = gdft_take((size_t)(max_tot_roots ? max_tot_roots : 1) * sizeof(*refs));
@@ -1667,6 +1673,112 @@ void gdft_cvs_res_free(gdft_cvs_res *res) {
 }
 
 /* Core-Valence Separation (CVS-TDDFT / CVS-TDA) for K/L-edge XAS, XPS, and Kramers-Heisenberg RIXS. */
+static void cvs_compute_rixs(const gdft_job *job, const gdft_cvs_cfg *cfg, const gdft_wfn *w, const td_op *op,
+    const double *rints, const double *plus_vec, int64_t n, int64_t nmo, int64_t nocc, int64_t o, int64_t nvirt,
+    int64_t core_lo, int64_t core_hi, int64_t want, int64_t dim, gdft_cvs_res *out) {
+    const int64_t nn = n * n;
+                const int n_out = cfg->n_rixs_out;
+                const double gamma = cfg->rixs_gamma > 0.0 ? cfg->rixs_gamma : 0.005;
+                double w_in = cfg->rixs_w_in;
+                if (w_in <= 0.0) {
+                    int best = 0;
+                    for (int k = 1; k < (int)want; k++)
+                        if (out->osc[k] > out->osc[best])
+                            best = k;
+                    w_in = out->exc_e[best];
+                }
+                /* Compute core-valence dipole matrix elements <v_j | r_alpha | core_i> for RIXS decay channels. */
+                const int64_t nval = nocc - o;
+                const gdft_mark rxm = gdft_arena_mark();
+                double *mu_vc = nval > 0 ? gdft_take_zeros((size_t)(3 * nval * o) * sizeof(double)) : NULL;
+                double *c_val = nval > 0 ? gdft_take((size_t)(n * nval) * sizeof(double)) : NULL;
+                double *e_val = nval > 0 ? gdft_take((size_t)nval * sizeof(double)) : NULL;
+                double *tmp_r = nval > 0 ? gdft_take((size_t)(n * o) * sizeof(double)) : NULL;
+                if (nval > 0 && mu_vc && c_val && e_val && tmp_r) {
+                    int64_t idx = 0;
+                    for (int64_t j = 0; j < nocc; j++) {
+                        if (j >= core_lo && j < core_hi)
+                            continue;
+                        e_val[idx] = w->eps[j];
+                        for (int64_t mu = 0; mu < n; mu++)
+                            c_val[mu * nval + idx] = w->C_f[mu * nmo + j];
+                        idx++;
+                    }
+                    for (int c = 0; c < 3; c++) {
+                        job->bl->dgemm(101, 111, 111, n, o, n, 1.0, rints + c * nn, n, op->occ, o, 0.0, tmp_r, o);
+                        job->bl->dgemm(101, 112, 111, nval, o, n, 1.0, c_val, nval, tmp_r, o, 0.0,
+                            mu_vc + c * nval * o, o);
+                    }
+                }
+                /* Elastic Kramers-Heisenberg tensor F_{ab}(w_in) = sum_n mu_{0n,a} mu_{n0,b} / (w_in - w_n + i*Gamma). */
+                for (int a = 0; a < 3; a++) {
+                    for (int b = 0; b < 3; b++) {
+                        double re = 0.0, im = 0.0;
+                        for (int64_t k = 0; k < want; k++) {
+                            const double dw = w_in - out->exc_e[k];
+                            const double denom = dw * dw + gamma * gamma;
+                            const double num = out->dip[3 * k + a] * out->dip[3 * k + b];
+                            re += num * dw / denom;
+                            im += -num * gamma / denom;
+                        }
+                        out->rixs_tensor[3 * a + b] = sqrt(re * re + im * im);
+                    }
+                }
+                out->n_rixs_out = n_out;
+                out->rixs_w_out = calloc((size_t)n_out, sizeof(double));
+                out->rixs_sigma = calloc((size_t)n_out, sizeof(double));
+                if (out->rixs_w_out && out->rixs_sigma) {
+                    const double wmin = cfg->rixs_w_min > 0.0 ? cfg->rixs_w_min : 0.0;
+                    const double wmax = cfg->rixs_w_max > wmin ? cfg->rixs_w_max : 1.0;
+                    const double dw_grid = n_out > 1 ? (wmax - wmin) / (double)(n_out - 1) : 0.0;
+                    const int nth = job->nthreads > 0 ? job->nthreads : 1;
+                    (void)nth;
+#pragma omp parallel for schedule(static) num_threads(nth)
+                    for (int g = 0; g < n_out; g++) {
+                        const double w_loss = wmin + (double)g * dw_grid;
+                        out->rixs_w_out[g] = w_in - w_loss;
+                        /* Elastic channel (w_loss = 0) + inelastic valence-hole final states f = (j -> a). */
+                        double sig = 0.0;
+                        const double lor0 = (gamma / _TD_PI) / (w_loss * w_loss + gamma * gamma);
+                        double f2_el = 0.0;
+                        for (int ab = 0; ab < 9; ab++)
+                            f2_el += out->rixs_tensor[ab] * out->rixs_tensor[ab];
+                        sig += f2_el * lor0;
+                        if (nval > 0 && mu_vc && e_val) {
+                            for (int64_t j = 0; j < nval; j++) {
+                                for (int64_t a = 0; a < nvirt; a++) {
+                                    const double e_f = w->eps[nocc + a] - e_val[j];
+                                    const double dl = w_loss - e_f;
+                                    const double lorf = (gamma / _TD_PI) / (dl * dl + gamma * gamma);
+                                    if (lorf < 1e-12)
+                                        continue;
+                                    double f2 = 0.0;
+                                    for (int ca = 0; ca < 3; ca++) {
+                                        for (int cb = 0; cb < 3; cb++) {
+                                            double re = 0.0, im = 0.0;
+                                            for (int64_t k = 0; k < want; k++) {
+                                                double decay = 0.0;
+                                                for (int64_t ci = 0; ci < o; ci++)
+                                                    decay += plus_vec[k * dim + ci * nvirt + a] * mu_vc[(ca * nval + j) * o + ci];
+                                                const double dwn = w_in - out->exc_e[k];
+                                                const double dn = dwn * dwn + gamma * gamma;
+                                                const double num = decay * out->dip[3 * k + cb];
+                                                re += num * dwn / dn;
+                                                im += -num * gamma / dn;
+                                            }
+                                            f2 += re * re + im * im;
+                                        }
+                                    }
+                                    sig += f2 * lorf;
+                                }
+                            }
+                        }
+                        out->rixs_sigma[g] = sig;
+                    }
+                }
+                gdft_arena_free(rxm);
+}
+
 int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_res *out) {
     GDFT_SPAN_FN("excited");
     if (!job || !cfg || !out || !job->func || !job->bl || !job->ci || job->unres)
@@ -1818,106 +1930,7 @@ int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_re
             }
             /* Kramers-Heisenberg RIXS cross-section tensor and emission spectrum. */
             if (cfg->n_rixs_out > 0 && !cfg->triplet) {
-                const int n_out = cfg->n_rixs_out;
-                const double gamma = cfg->rixs_gamma > 0.0 ? cfg->rixs_gamma : 0.005;
-                double w_in = cfg->rixs_w_in;
-                if (w_in <= 0.0) {
-                    int best = 0;
-                    for (int k = 1; k < (int)want; k++)
-                        if (out->osc[k] > out->osc[best])
-                            best = k;
-                    w_in = out->exc_e[best];
-                }
-                /* Compute core-valence dipole matrix elements <v_j | r_alpha | core_i> for RIXS decay channels. */
-                const int64_t nval = nocc - o;
-                const gdft_mark rxm = gdft_arena_mark();
-                double *mu_vc = nval > 0 ? gdft_take_zeros((size_t)(3 * nval * o) * sizeof(double)) : NULL;
-                double *c_val = nval > 0 ? gdft_take((size_t)(n * nval) * sizeof(double)) : NULL;
-                double *e_val = nval > 0 ? gdft_take((size_t)nval * sizeof(double)) : NULL;
-                double *tmp_r = nval > 0 ? gdft_take((size_t)(n * o) * sizeof(double)) : NULL;
-                if (nval > 0 && mu_vc && c_val && e_val && tmp_r) {
-                    int64_t idx = 0;
-                    for (int64_t j = 0; j < nocc; j++) {
-                        if (j >= core_lo && j < core_hi)
-                            continue;
-                        e_val[idx] = w.eps[j];
-                        for (int64_t mu = 0; mu < n; mu++)
-                            c_val[mu * nval + idx] = w.C_f[mu * nmo + j];
-                        idx++;
-                    }
-                    for (int c = 0; c < 3; c++) {
-                        job->bl->dgemm(101, 111, 111, n, o, n, 1.0, rints + c * nn, n, op.occ, o, 0.0, tmp_r, o);
-                        job->bl->dgemm(101, 112, 111, nval, o, n, 1.0, c_val, nval, tmp_r, o, 0.0,
-                            mu_vc + c * nval * o, o);
-                    }
-                }
-                /* Elastic Kramers-Heisenberg tensor F_{ab}(w_in) = sum_n mu_{0n,a} mu_{n0,b} / (w_in - w_n + i*Gamma). */
-                for (int a = 0; a < 3; a++) {
-                    for (int b = 0; b < 3; b++) {
-                        double re = 0.0, im = 0.0;
-                        for (int64_t k = 0; k < want; k++) {
-                            const double dw = w_in - out->exc_e[k];
-                            const double denom = dw * dw + gamma * gamma;
-                            const double num = out->dip[3 * k + a] * out->dip[3 * k + b];
-                            re += num * dw / denom;
-                            im += -num * gamma / denom;
-                        }
-                        out->rixs_tensor[3 * a + b] = sqrt(re * re + im * im);
-                    }
-                }
-                out->n_rixs_out = n_out;
-                out->rixs_w_out = calloc((size_t)n_out, sizeof(double));
-                out->rixs_sigma = calloc((size_t)n_out, sizeof(double));
-                if (out->rixs_w_out && out->rixs_sigma) {
-                    const double wmin = cfg->rixs_w_min > 0.0 ? cfg->rixs_w_min : 0.0;
-                    const double wmax = cfg->rixs_w_max > wmin ? cfg->rixs_w_max : 1.0;
-                    const double dw_grid = n_out > 1 ? (wmax - wmin) / (double)(n_out - 1) : 0.0;
-                    const int nth = job->nthreads > 0 ? job->nthreads : 1;
-                    (void)nth;
-#pragma omp parallel for schedule(static) num_threads(nth)
-                    for (int g = 0; g < n_out; g++) {
-                        const double w_loss = wmin + (double)g * dw_grid;
-                        out->rixs_w_out[g] = w_in - w_loss;
-                        /* Elastic channel (w_loss = 0) + inelastic valence-hole final states f = (j -> a). */
-                        double sig = 0.0;
-                        const double lor0 = (gamma / _TD_PI) / (w_loss * w_loss + gamma * gamma);
-                        double f2_el = 0.0;
-                        for (int ab = 0; ab < 9; ab++)
-                            f2_el += out->rixs_tensor[ab] * out->rixs_tensor[ab];
-                        sig += f2_el * lor0;
-                        if (nval > 0 && mu_vc && e_val) {
-                            for (int64_t j = 0; j < nval; j++) {
-                                for (int64_t a = 0; a < nvirt; a++) {
-                                    const double e_f = w.eps[nocc + a] - e_val[j];
-                                    const double dl = w_loss - e_f;
-                                    const double lorf = (gamma / _TD_PI) / (dl * dl + gamma * gamma);
-                                    if (lorf < 1e-12)
-                                        continue;
-                                    double f2 = 0.0;
-                                    for (int ca = 0; ca < 3; ca++) {
-                                        for (int cb = 0; cb < 3; cb++) {
-                                            double re = 0.0, im = 0.0;
-                                            for (int64_t k = 0; k < want; k++) {
-                                                double decay = 0.0;
-                                                for (int64_t ci = 0; ci < o; ci++)
-                                                    decay += plus_vec[k * dim + ci * nvirt + a] * mu_vc[(ca * nval + j) * o + ci];
-                                                const double dwn = w_in - out->exc_e[k];
-                                                const double dn = dwn * dwn + gamma * gamma;
-                                                const double num = decay * out->dip[3 * k + cb];
-                                                re += num * dwn / dn;
-                                                im += -num * gamma / dn;
-                                            }
-                                            f2 += re * re + im * im;
-                                        }
-                                    }
-                                    sig += f2 * lorf;
-                                }
-                            }
-                        }
-                        out->rixs_sigma[g] = sig;
-                    }
-                }
-                gdft_arena_free(rxm);
+                cvs_compute_rixs(job, cfg, &w, &op, rints, plus_vec, n, nmo, nocc, o, nvirt, core_lo, core_hi, want, dim, out);
             }
             free(rints);
         }

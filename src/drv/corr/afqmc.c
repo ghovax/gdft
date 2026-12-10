@@ -1429,7 +1429,7 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
         if ((na > 0 && !wta) || (sb > 0 && !wtb)) { gdft_arena_free(mk); return; }
         afqmc_batch_greens(ctx, nw, nthreads, weights, wa_re, wa_im, wb_re, wb_im, alive, ov_old, wta, wtb);
         const double sc = (ctx->spin_sym && nb == na) ? 2.0 : 1.0;
-        const int64_t g_blk = (nchol + nthreads - 1) / nthreads;
+        const int64_t g_blk = 16;
         const int64_t n_gc = (nchol + g_blk - 1) / g_blk;
 #pragma omp parallel for schedule(static) num_threads(nthreads)
         for (int64_t gc = 0; gc < n_gc; gc++) {
@@ -1527,7 +1527,7 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
 
     {
         
-        const int64_t j_blk = (v_stride + nthreads - 1) / nthreads;
+        const int64_t j_blk = 64;
         const int64_t n_jc = (v_stride + j_blk - 1) / j_blk;
         const double *chol_src = ctx->chol_sym ? ctx->chol_pack_re : ctx->in->chol_re;
 #pragma omp parallel for schedule(static) num_threads(nthreads)
@@ -2258,7 +2258,7 @@ int gdft_afqmc_run(const gdft_blas *blas, const gdft_afqmc_in *in, const gdft_af
         }
     }
 
-    if (blas->set_threads)
+    if (blas->set_threads && prev_blas_thr > 0)
         blas->set_threads(prev_blas_thr);
 
     double mean = 0.0;

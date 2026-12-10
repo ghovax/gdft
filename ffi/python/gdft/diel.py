@@ -197,7 +197,7 @@ def dielectric(
 def dd_dft(
     mol: Mole,
     *,
-    method: str = "DD-SVWN",
+    method: str = "dd-svwn",
     basis: str | None = None,
     opt: bool = False,
     freq: bool = False,

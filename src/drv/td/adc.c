@@ -79,8 +79,8 @@ static int _adc2_cis_matvec(void *vctx, int64_t nvec, const double *x, double *a
     /* Exchange: -sum_{P,j,b} B_oo(P, i, j) * Y(j, b) * B_vv(P, a, b) */
     const int64_t ov_sz = dim;
     memset(c->ov_thr, 0, (size_t)(par_thr * nvec * ov_sz) * sizeof(double));
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(1);
+    if (par_thr > 1)
+        gdft_blas_clamp_enter(bl);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(par_thr)
 #endif
@@ -119,8 +119,8 @@ static int _adc2_cis_matvec(void *vctx, int64_t nvec, const double *x, double *a
             }
         }
     }
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(c->nthreads);
+    if (par_thr > 1)
+        gdft_blas_clamp_leave(bl);
 
     for (int t = 0; t < par_thr; t++) {
         const double *loc = c->ov_thr + (int64_t)t * nvec * ov_sz;
@@ -159,8 +159,8 @@ static double _adc2_r2_norm2(const _adc2_ctx *c, const double *y, double omega) 
     _adc2_build_w(c, y);
 
     double norm2 = 0.0;
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(1);
+    if (par_thr > 1)
+        gdft_blas_clamp_enter(bl);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(par_thr) reduction(+ : norm2)
 #endif
@@ -216,8 +216,8 @@ static double _adc2_r2_norm2(const _adc2_ctx *c, const double *y, double omega) 
             norm2 += pair_w * acc;
         }
     }
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(c->nthreads);
+    if (par_thr > 1)
+        gdft_blas_clamp_leave(bl);
     return norm2;
 }
 
@@ -428,8 +428,8 @@ static int _adc2_m11_matvec(_adc2_ctx *c, int64_t nvec, const double *x, double 
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nvec, dim, naux, 1.0, c->cp_buf, naux, c->b_ov, dim, 0.0, c->jy_buf, dim);
     }
     memset(c->ov_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(1);
+    if (par_thr > 1)
+        gdft_blas_clamp_enter(bl);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(par_thr)
 #endif
@@ -452,8 +452,8 @@ static int _adc2_m11_matvec(_adc2_ctx *c, int64_t nvec, const double *x, double 
             }
         }
     }
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(c->nthreads);
+    if (par_thr > 1)
+        gdft_blas_clamp_leave(bl);
     memset(c->s1_buf, 0, (size_t)(nvec * dim) * sizeof(double));
     for (int t = 0; t < par_thr; t++) {
         const double *loc = c->ov_thr + (int64_t)t * nvec * dim;
@@ -469,8 +469,8 @@ static int _adc2_m11_matvec(_adc2_ctx *c, int64_t nvec, const double *x, double 
         memset(xkc_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
     memset(c->xkc_buf, 0, (size_t)(nvec * dim) * sizeof(double));
 
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(1);
+    if (par_thr > 1)
+        gdft_blas_clamp_enter(bl);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(par_thr)
 #endif
@@ -583,8 +583,8 @@ static int _adc2_m11_matvec(_adc2_ctx *c, int64_t nvec, const double *x, double 
             }
         }
     }
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(c->nthreads);
+    if (par_thr > 1)
+        gdft_blas_clamp_leave(bl);
 
     for (int t = 0; t < par_thr; t++) {
         const double *loc = c->ov_thr + (int64_t)t * nvec * dim;
@@ -606,8 +606,8 @@ static int _adc2_m11_matvec(_adc2_ctx *c, int64_t nvec, const double *x, double 
     }
     const double x_wt = c->triplet ? 0.5 : -0.5;
     memset(c->ov_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(1);
+    if (par_thr > 1)
+        gdft_blas_clamp_enter(bl);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(par_thr)
 #endif
@@ -632,8 +632,8 @@ static int _adc2_m11_matvec(_adc2_ctx *c, int64_t nvec, const double *x, double 
             }
         }
     }
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(c->nthreads);
+    if (par_thr > 1)
+        gdft_blas_clamp_leave(bl);
     for (int t = 0; t < par_thr; t++) {
         const double *loc = c->ov_thr + (int64_t)t * nvec * dim;
         for (int64_t k = 0; k < nvec * dim; k++)
@@ -654,7 +654,7 @@ static int _adc2_eff_matvec(void *vctx, int64_t nvec, const double *x, double *a
 static int _adc2_build_self_energy(_adc2_ctx *ctx, double *s_oo, double *s_vv, double *diag) {
     const gdft_blas *bl = ctx->bl;
     const int64_t o = ctx->o, v = ctx->v, vv = v * v, dim = ctx->dim, naux = ctx->naux;
-    const int nth = ctx->nthreads, par_thr = ctx->par_thr;
+    const int par_thr = ctx->par_thr;
     const double *eo = ctx->eps_o, *eps_virt = ctx->eps_v;
     const double *b_ov_t = ctx->b_ov_t;
     double *svv_thr = gdft_take_zeros((size_t)(par_thr * vv) * sizeof(double));
@@ -667,8 +667,8 @@ static int _adc2_build_self_energy(_adc2_ctx *ctx, double *s_oo, double *s_vv, d
     /* Precompute 2nd-order self-energies s_oo and s_vv in O(N_aux O^2 V^2) without O^2 V^2 RAM. */
     const int64_t npair = o * (o + 1) / 2;
     memset(ctx->z_t, 0, (size_t)(par_thr * dim * naux) * sizeof(double));
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(1);
+    if (par_thr > 1)
+        gdft_blas_clamp_enter(bl);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(par_thr)
 #endif
@@ -712,8 +712,8 @@ static int _adc2_build_self_energy(_adc2_ctx *ctx, double *s_oo, double *s_vv, d
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, naux, v, 1.0, tt_ij, v, bi, naux, 1.0, l_z + j * v * naux, naux);
         }
     }
-    if (par_thr > 1 && bl->set_threads)
-        bl->set_threads(nth);
+    if (par_thr > 1)
+        gdft_blas_clamp_leave(bl);
 
     /* Reduce thread-local T_t into ctx->w_t and form s_oo(i, l) = -0.5 * (T_t @ B_ov_t^T + sym). */
     for (int64_t e = 0; e < dim * naux; e++) {

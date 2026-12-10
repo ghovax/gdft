@@ -34,7 +34,7 @@ if(EMSCRIPTEN)
     add_compile_options(-pthread -m64)
     add_link_options(-m64)
     # relaxed SIMD FMA in the register-blocked kernels; native builds are untouched
-    set_source_files_properties(src/core/runtime.c src/integrals/cint3c.c src/integrals/contract.c PROPERTIES COMPILE_OPTIONS "-mrelaxed-simd")
+    set_source_files_properties(src/core/runtime.c src/integrals/contract.c PROPERTIES COMPILE_OPTIONS "-mrelaxed-simd")
 endif()
 if(GDFT_SHARED)
 add_library(gdft SHARED ${GDFT_SOURCES})

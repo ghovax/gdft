@@ -394,7 +394,7 @@ def grad(
     """Compute total energy (Ha) and analytic nuclear gradient (Ha/unit) via compiled C11 kernels.
 
     Supports RHF, UHF, ROHF, RKS, UKS, ROKS, MP2, TD-DFT/TD-HF/TDA, and CASSCF. ``mol_builder``
-    may be either a template ``Mole`` or a callable ``mol_builder(coords) -> Mole``.
+    may be either a template ``Mole`` or a callable ``mol_builder(coords)`` returning a ``Mole``.
     """
     mol, _xyz, grad_scale = _resolve_mol(mol_builder, coords, unit)
     e_tot, grad_bohr, _mf = _run_forward(
@@ -426,8 +426,10 @@ def grad(
 def _jk_operator(mf: _SCFBase) -> Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]]:
     """Build an exact four-center Coulomb/exchange (J, K) operator backed by compiled C11 integrals."""
 
+    df_mode = (1 if mf.with_df else 2) if getattr(mf, "_c_scf_ran", False) else None
+
     def _exact_jk(dm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        vj, vk = mf.get_jk(dm=np.ascontiguousarray(dm, dtype=np.float64))
+        vj, vk = mf.get_jk(dm=np.ascontiguousarray(dm, dtype=np.float64), _df_mode=df_mode)
         assert vj is not None and vk is not None
         return vj, vk
 

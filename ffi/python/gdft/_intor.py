@@ -422,39 +422,54 @@ def eval_intor(
     if base == "int1e_grids" or (base == "int1e_rinv" and grids is not None):
         if grids is None:
             raise GDFTValidationError("grids is required for int1e_grids", code=ffi.GDFT_ERR_PARAM, field="grids")
-        pts = np.asarray(grids, dtype=np.float64).reshape(-1, 3)
+        pts = np.ascontiguousarray(grids, dtype=np.float64).reshape(-1, 3)
         fn_ptr = int(tbl.ci.rinv)
         if fn_ptr == 0:
             raise GDFTError(f"integral kernel '{intor_name}' unavailable", code=ffi.GDFT_ERR_RUNTIME)
         lib = require_lib_gdft()
+        if not getattr(lib, "_gdft_int_mat_grids_bound", False):
+            lib.gdft_int_mat_grids.argtypes = [
+                ctypes.c_int64,
+                ctypes.c_int64,
+                ctypes.c_int64,
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.c_int64,
+                ctypes.POINTER(ctypes.c_int64),
+                ctypes.c_int64,
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.c_int64,
+                ctypes.POINTER(ctypes.c_int),
+                ctypes.c_int64,
+                ctypes.POINTER(ctypes.c_double),
+                ctypes.c_int64,
+                ctypes.c_int64,
+            ]
+            lib.gdft_int_mat_grids.restype = None
+            lib._gdft_int_mat_grids_bound = True
         atm_p = tbl.atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
         bas_p = tbl.bas.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-        env_work = tbl.env.copy()
+        env_work = np.ascontiguousarray(tbl.env, dtype=np.float64)
         env_p = env_work.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
         offs_p = tbl.ao_offs.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
-        shs = np.array([0, tbl.nbas], dtype=np.int64)
-        shs_p = shs.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
         wsize = int(lib.gdft_query_work(fn_ptr, 2, atm_p, tbl.natm, bas_p, tbl.nbas, env_p))
         res_g = np.zeros((pts.shape[0], tbl.nao, tbl.nao), dtype=np.float64)
-        for g_idx in range(pts.shape[0]):
-            env_work[4:7] = pts[g_idx]
-            lib.gdft_int_mat(
+        if pts.shape[0] > 0:
+            lib.gdft_int_mat_grids(
                 fn_ptr,
                 0,
                 wsize,
-                res_g[g_idx].ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                res_g.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                pts.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                int(pts.shape[0]),
                 offs_p,
-                shs_p,
-                shs_p,
-                1,
-                1,
-                tbl.nao,
                 tbl.nao,
                 atm_p,
                 tbl.natm,
                 bas_p,
                 tbl.nbas,
                 env_p,
+                int(env_work.size),
                 0,
             )
         if shls_slice is not None and len(shls_slice) == 4:

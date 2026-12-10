@@ -1534,10 +1534,11 @@ static int mp2_df_k_sym(const gdft_blas *bl, int64_t nfit, int64_t n, const gdft
         double *tmp = gdft_take((size_t)(n * rmax) * sizeof(double));
         double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         double *loc = k_parts ? (k_parts + (size_t)gdft_tid() * k_stride) : k_out;
-        if (tmp && (!is_pk || bfull)) {
+        const int thr_ok = (tmp != NULL && (!is_pk || bfull != NULL));
 #pragma omp for schedule(static) nowait
-            for (int64_t p = 0; p < nfit; p++) {
-                const double *bp = gdft_df_store_dense(dfb) + p * nn;
+        for (int64_t p = 0; p < nfit; p++) {
+            if (!thr_ok) { continue; }
+            const double *bp = gdft_df_store_dense(dfb) + p * nn;
                 if (is_pk) {
                     gdft_df_pk_unpack_one(dfb, p, bfull);
                     bp = bfull;
@@ -1550,7 +1551,6 @@ static int mp2_df_k_sym(const gdft_blas *bl, int64_t nfit, int64_t n, const gdft
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, rn, n, 1.0, bp, n, ln, rn, 0.0, tmp, rn);
                     bl->dsyrk(ROW_MAJOR, UPPER, NO_TRANS, n, rn, -1.0, tmp, rn, 1.0, loc, n);
                 }
-            }
         }
         gdft_arena_free(tm);
     }
@@ -2938,12 +2938,13 @@ static int dlpno_build_b_lmo_pao(const gdft_blas *bl, int nthreads, int64_t n, i
         const gdft_mark tmark = gdft_arena_mark();
         double *tmp_on = gdft_take((size_t)(o * n) * sizeof(double));
         double *tmp_op = gdft_take((size_t)(PB * o * npao) * sizeof(double));
-        if (!tmp_on || !tmp_op) {
+        const int thr_ok = (tmp_on != NULL && tmp_op != NULL);
+        if (!thr_ok)
             err = 1;
-        } else {
 #pragma omp for schedule(dynamic, 1)
-            for (int64_t bi = 0; bi < nblk; bi++) {
-                const int64_t p0 = bi * PB;
+        for (int64_t bi = 0; bi < nblk; bi++) {
+            if (!thr_ok) { continue; }
+            const int64_t p0 = bi * PB;
                 const int64_t pb = (p0 + PB <= nfit) ? PB : (nfit - p0);
                 const int is_pk_d = gdft_df_store_is_pk(dfb);
                 double *bfull_d = is_pk_d ? gdft_take((size_t)nn * sizeof(double)) : NULL;
@@ -2966,7 +2967,6 @@ static int dlpno_build_b_lmo_pao(const gdft_blas *bl, int nthreads, int64_t n, i
                             dst[dp] = tmp_op[(dp * o + i) * npao + q];
                     }
                 }
-            }
         }
         gdft_arena_free(tmark);
     }

@@ -2815,7 +2815,8 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
         {
             GDFT_SPAN_STAGE(sp_diag, "pw", "diag");
             const gdft_blas *bl = gdft_default_blas();
-            const int k_nth = (nk < nth) ? nk : nth;
+            const int k_nth_raw = (nk < nth) ? nk : nth;
+            const int k_nth = k_nth_raw > 0 ? k_nth_raw : 1;
             const int inner_nth = (k_nth > 0 && nth > k_nth) ? (nth / k_nth) : 1;
             if (k_nth > 1) gdft_blas_clamp_enter(bl);
             int diag_err = 0;

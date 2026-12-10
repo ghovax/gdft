@@ -10,6 +10,61 @@
 
 /* Hessenberg reduction + Francis QR (EISPACK elmhes/hqr2) for small real non-symmetric matrices (n <= 32).
  * Returns 0 on convergence, writing eigenvalues (wr, wi) and right eigenvectors in columns of z[n*n]. */
+static void eom_hqr2_backsub(int n, double *a, const double *wr, const double *wi, double norm, double *z) {
+    if (norm == 0.0)
+        return;
+    for (int en = n - 1; en >= 0; en--) {
+        double p = wr[en], q = wi[en];
+        if (q == 0.0) {
+            int l = en;
+            a[en * n + en] = 1.0;
+            for (int i = en - 1; i >= 0; i--) {
+                double w = a[i * n + i] - p;
+                double r = 0.0;
+                for (int j = l; j <= en; j++)
+                    r += a[i * n + j] * a[j * n + en];
+                if (wi[i] < 0.0) {
+                    l = i;
+                } else {
+                    l = i;
+                    if (wi[i] == 0.0) {
+                        double t2 = (w != 0.0) ? w : (1e-13 * norm);
+                        a[i * n + en] = -r / t2;
+                    } else {
+                        double x = a[i * n + (i + 1)];
+                        double y = a[(i + 1) * n + i];
+                        double r2 = 0.0;
+                        for (int j = i + 1; j <= en; j++)
+                            r2 += a[(i + 1) * n + j] * a[j * n + en];
+                        double t3 = (x * r2 - r * (wr[i] - p));
+                        double denom = w * (wr[i] - p) - x * y;
+                        a[i * n + en] = (fabs(denom) > 1e-14 * norm) ? t3 / denom : 0.0;
+                    }
+                }
+            }
+        }
+    }
+    const gdft_mark tmark = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)n * sizeof(double));
+    for (int j = n - 1; j >= 0; j--) {
+        if (wi[j] != 0.0)
+            continue;
+        for (int i = 0; i < n; i++) {
+            double s = 0.0;
+            for (int k = 0; k <= j; k++)
+                s += z[i * n + k] * a[k * n + j];
+            tmp[i] = s;
+        }
+        double nrm = 0.0;
+        for (int i = 0; i < n; i++)
+            nrm += tmp[i] * tmp[i];
+        nrm = nrm > 0.0 ? sqrt(nrm) : 1.0;
+        for (int i = 0; i < n; i++)
+            z[i * n + j] = tmp[i] / nrm;
+    }
+    gdft_arena_free(tmark);
+}
+
 static int eom_hqr2(int n, double *a, double *wr, double *wi, double *z) {
     for (int i = 0; i < n; i++)
         for (int j = 0; j < n; j++)
@@ -219,62 +274,7 @@ static int eom_hqr2(int n, double *a, double *wr, double *wi, double *z) {
             }
         } while (l + 1 < nn);
     }
-    /* Backsubstitute on real Schur form to get right eigenvectors for real eigenvalues */
-    if (norm == 0.0)
-        return 0;
-    for (int en = n - 1; en >= 0; en--) {
-        double p = wr[en], q = wi[en];
-        if (q == 0.0) {
-            int l = en;
-            a[en * n + en] = 1.0;
-            for (int i = en - 1; i >= 0; i--) {
-                double w = a[i * n + i] - p;
-                double r = 0.0;
-                for (int j = l; j <= en; j++)
-                    r += a[i * n + j] * a[j * n + en];
-                if (wi[i] < 0.0) {
-                    l = i;
-                } else {
-                    l = i;
-                    if (wi[i] == 0.0) {
-                        double t2 = (w != 0.0) ? w : (1e-13 * norm);
-                        a[i * n + en] = -r / t2;
-                    } else {
-                        double x = a[i * n + (i + 1)];
-                        double y = a[(i + 1) * n + i];
-                        double t2 = (x * 0.0 - r * (wr[i] - p)); /* real RHS only */
-                        double r2 = 0.0;
-                        for (int j = i + 1; j <= en; j++)
-                            r2 += a[(i + 1) * n + j] * a[j * n + en];
-                        double t3 = (x * r2 - r * (wr[i] - p));
-                        (void)t2;
-                        double denom = w * (wr[i] - p) - x * y;
-                        a[i * n + en] = (fabs(denom) > 1e-14 * norm) ? t3 / denom : 0.0;
-                    }
-                }
-            }
-        }
-    }
-    /* Multiply by Schur vectors z (iterate j from n-1 down to 0 so z[:,0..j-1] is untouched!) */
-    const gdft_mark tmark = gdft_arena_mark();
-    double *tmp = gdft_take((size_t)n * sizeof(double));
-    for (int j = n - 1; j >= 0; j--) {
-        if (wi[j] != 0.0)
-            continue;
-        for (int i = 0; i < n; i++) {
-            double s = 0.0;
-            for (int k = 0; k <= j; k++)
-                s += z[i * n + k] * a[k * n + j];
-            tmp[i] = s;
-        }
-        double nrm = 0.0;
-        for (int i = 0; i < n; i++)
-            nrm += tmp[i] * tmp[i];
-        nrm = nrm > 0.0 ? sqrt(nrm) : 1.0;
-        for (int i = 0; i < n; i++)
-            z[i * n + j] = tmp[i] / nrm;
-    }
-    gdft_arena_free(tmark);
+    eom_hqr2_backsub(n, a, wr, wi, norm, z);
     return 0;
 }
 

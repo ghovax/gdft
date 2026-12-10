@@ -5638,12 +5638,12 @@ void run_pass(pass_t *job, int nthreads, wrk_fn wrk) {
     const gdft_blas *blas = job->blas;
     job->thrs = nthreads;
     int threads = 0;
-    if (blas->get_threads) {
-        threads = blas->get_threads();
-        blas->set_threads(1);
-    }
-    parallel_run(nthreads, wrk, job);
     if (blas->get_threads)
+        threads = blas->get_threads();
+    if (blas->set_threads)
+        blas->set_threads(1);
+    parallel_run(nthreads, wrk, job);
+    if (blas->set_threads && threads > 0)
         blas->set_threads(threads);
 }
 
@@ -6546,25 +6546,22 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
         memset(h_loc, 0, h_stride * sizeof(double));
         const gdft_mark am = gdft_arena_mark();
         eval_t e;
-        if (!eval_scr(&e, basis, order)) {
+        const int eval_ok = eval_scr(&e, basis, order);
+        double *dw = eval_ok ? gdft_take((size_t)(nx * CHUNK) * sizeof(double)) : NULL;
+        double *de_xc = eval_ok ? gdft_take((size_t)(nx * CHUNK) * sizeof(double)) : NULL;
+        double *h_blk = eval_ok ? gdft_take((size_t)(nx * nx) * sizeof(double)) : NULL;
+        double *psub = eval_ok ? gdft_take((size_t)(max_na * max_na) * sizeof(double)) : NULL;
+        double *a0 = eval_ok ? gdft_take((size_t)(max_na * CHUNK) * sizeof(double)) : NULL;
+        double *ak = (eval_ok && level) ? gdft_take((size_t)(3 * max_na * CHUNK) * sizeof(double)) : NULL;
+        double *z = eval_ok ? gdft_take((size_t)(max_na * CHUNK) * sizeof(double)) : NULL;
+        double *prod = eval_ok ? gdft_take((size_t)(max_na * max_na) * sizeof(double)) : NULL;
+        const int scr_ok = eval_ok && dw && de_xc && h_blk && psub && a0 && (!level || ak) && z && prod;
+        if (!scr_ok)
             __atomic_store_n(&failed, 1, __ATOMIC_RELAXED);
-        } else {
-            double *dw = gdft_take((size_t)(nx * CHUNK) * sizeof(double));
-            double *de_xc = gdft_take((size_t)(nx * CHUNK) * sizeof(double));
-            double *h_blk = gdft_take((size_t)(nx * nx) * sizeof(double));
-            double *psub = gdft_take((size_t)(max_na * max_na) * sizeof(double));
-            double *a0 = gdft_take((size_t)(max_na * CHUNK) * sizeof(double));
-            double *ak = level ? gdft_take((size_t)(3 * max_na * CHUNK) * sizeof(double)) : NULL;
-            double *z = gdft_take((size_t)(max_na * CHUNK) * sizeof(double));
-            double *prod = gdft_take((size_t)(max_na * max_na) * sizeof(double));
-            const int scr_ok = dw && de_xc && h_blk && psub && a0 && (!level || ak) && z && prod;
-            if (!scr_ok)
-                __atomic_store_n(&failed, 1, __ATOMIC_RELAXED);
 #pragma omp for schedule(dynamic, 1)
-            for (int64_t blk = 0; blk < grid->nblk; blk++) {
-                if (!scr_ok)
-                    continue;
-                int64_t na, np;
+        for (int64_t blk = 0; blk < grid->nblk; blk++) {
+            if (!scr_ok) { continue; }
+            int64_t na, np;
                 const double *phi = blk_bas(basis, grid, &e, blk, order, &na, &np);
                 if (!phi || na <= 0 || np <= 0)
                     continue;
@@ -6700,7 +6697,6 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
                     for (int64_t y = 0; y < nx; y++)
                         h_loc[x * nx + y] += (double)h_blk[x * nx + y] + (double)h_blk[y * nx + x];
             }
-        }
         gdft_arena_free(am);
     }
 #ifdef _OPENMP
@@ -6731,7 +6727,7 @@ static void vpot_reduce_sym(double *restrict vpot, const double *restrict parts,
     int64_t stride, int sym_lower, int nthreads) {
     const int64_t n2 = n * n;
     const int nth = nthreads > 1 ? nthreads : 1;
-#pragma omp parallel for schedule(guided) num_threads(nth) if (nth > 1)
+#pragma omp parallel for schedule(guided) num_threads(nth)
     for (int64_t i = 0; i < n; i++) {
         for (int64_t spin = 0; spin < nspin; spin++) {
             const int64_t s0 = spin * n2;

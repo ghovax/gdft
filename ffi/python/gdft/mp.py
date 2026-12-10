@@ -140,8 +140,8 @@ class MP2:
         eris: Any = None,
         with_t2: bool = True,
     ) -> tuple[float, Any]:
-        del mo_energy, mo_coeff, eris, with_t2
         """Run C11 MP2/DF-MP2/DLPNO-MP2 and return ``(e_corr, t2)`` in Hartree."""
+        del mo_energy, mo_coeff, eris, with_t2
         self._scf.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self._scf._c_cfg()

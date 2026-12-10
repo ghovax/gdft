@@ -1013,12 +1013,12 @@ static void pbc_becke_uc_mask(int natm, int n_sup, const double *xyz_sup, gdft_g
     {
         const gdft_mark tmk = gdft_arena_mark();
         double *ra = gdft_take((size_t)n_sup * sizeof(double));
-        if (ra) {
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
-            for (int64_t ip = 0; ip < npts; ip++) {
-                const double px = uc_grid->pts[3 * ip + 0];
+        for (int64_t ip = 0; ip < npts; ip++) {
+            if (!ra) { continue; }
+            const double px = uc_grid->pts[3 * ip + 0];
                 const double py = uc_grid->pts[3 * ip + 1];
                 const double pz = uc_grid->pts[3 * ip + 2];
                 for (int a = 0; a < n_sup; a++) {
@@ -1046,7 +1046,6 @@ static void pbc_becke_uc_mask(int natm, int n_sup, const double *xyz_sup, gdft_g
                     if (a < natm) w_uc += pa;
                 }
                 if (w_tot > 0.0) uc_grid->wts[ip] *= (w_uc / w_tot);
-            }
         }
         gdft_arena_free(tmk);
     }

@@ -145,10 +145,11 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
                 double *blk = gdft_take((size_t)blk_len * sizeof(double));
                 double *work = gdft_take((size_t)(w1 > 0 ? w1 : 1) * sizeof(double));
                 double *loc_r = r_parts + (size_t)gdft_tid() * r_stride;
-                if (blk && work && loc_r) {
+                const int thr_ok = (blk != NULL && work != NULL && loc_r != NULL);
 #pragma omp for schedule(guided)
-                    for (int64_t ksh = m->nbas; ksh < d->nsh; ksh++) {
-                        const int64_t k0 = d->offs[ksh] - n, nk = d->offs[ksh + 1] - d->offs[ksh];
+                for (int64_t ksh = m->nbas; ksh < d->nsh; ksh++) {
+                    if (!thr_ok) { continue; }
+                    const int64_t k0 = d->offs[ksh] - n, nk = d->offs[ksh + 1] - d->offs[ksh];
                         const int64_t Ak = d->bas[ksh * BAS_SLOTS + ATOM_OF];
                         const int uk = ctx->atm_orbit[Ak];
                         const int is_uk = (ctx->rep_atm[uk] == Ak);
@@ -193,7 +194,6 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
                                 }
                             }
                         }
-                    }
                 }
                 gdft_arena_free(tmark);
             }

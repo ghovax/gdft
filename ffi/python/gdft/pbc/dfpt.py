@@ -194,7 +194,7 @@ def bz_path_3d(
     labels: tuple[str, ...] = ("G", "X", "L"),
     n_per_seg: int = 10,
 ) -> tuple[np.ndarray, np.ndarray, list[float], list[str]]:
-    """Build a piecewise-linear 3D Brillouin-zone fractional q-point path (e.g. G -> X -> L)."""
+    """Build a piecewise-linear 3D Brillouin-zone fractional q-point path (e.g. G to X to L)."""
     if len(labels) < 2:
         raise ValueError("bz_path_3d requires at least two high-symmetry labels")
     pts: list[np.ndarray] = []

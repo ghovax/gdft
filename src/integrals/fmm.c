@@ -1461,12 +1461,13 @@ static int marij_coul_proj(int use_sparse, int64_t natm, int64_t n, int64_t nfit
         {
             const gdft_mark tm = gdft_arena_mark();
             double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
-            if (is_pk && !bfull) {
+            const int thr_ok = (!is_pk || bfull != NULL);
+            if (!thr_ok)
                 alloc_err = 1;
-            } else {
-                #pragma omp for schedule(dynamic, 1)
-                for (int64_t ap = 0; ap < natm; ap++) {
-                    const int64_t p0 = atm_aux_ptr[ap], p1 = atm_aux_ptr[ap + 1];
+            #pragma omp for schedule(dynamic, 1)
+            for (int64_t ap = 0; ap < natm; ap++) {
+                if (!thr_ok) { continue; }
+                const int64_t p0 = atm_aux_ptr[ap], p1 = atm_aux_ptr[ap + 1];
                     if (p1 <= p0)
                         continue;
                     for (int64_t ip = p0; ip < p1; ip++) {
@@ -1490,7 +1491,6 @@ static int marij_coul_proj(int use_sparse, int64_t natm, int64_t n, int64_t nfit
                         }
                         c_aux[p_i] = acc;
                     }
-                }
             }
             gdft_arena_free(tm);
         }
@@ -1499,17 +1499,17 @@ static int marij_coul_proj(int use_sparse, int64_t natm, int64_t n, int64_t nfit
         {
             const gdft_mark tm = gdft_arena_mark();
             double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
-            if (is_pk && !bfull) {
+            const int thr_ok = (!is_pk || bfull != NULL);
+            if (!thr_ok)
                 alloc_err = 1;
-            } else {
-                #pragma omp for schedule(static)
-                for (int64_t p_i = 0; p_i < nfit; p_i++) {
-                    const double *bp = gdft_df_slice_ptr(dfb, p_i, n, bfull);
+            #pragma omp for schedule(static)
+            for (int64_t p_i = 0; p_i < nfit; p_i++) {
+                if (!thr_ok) { continue; }
+                const double *bp = gdft_df_slice_ptr(dfb, p_i, n, bfull);
                     double acc = 0.0;
                     for (int64_t k = 0; k < nn; k++)
                         acc += bp[k] * D[k];
                     c_aux[p_i] = acc;
-                }
             }
             gdft_arena_free(tm);
         }
@@ -1533,15 +1533,18 @@ static int marij_coul_acc(int use_sparse, int64_t natm, int64_t n, int64_t nfit,
             double *jloc = gdft_take_zeros((size_t)nn * sizeof(double));
             double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
             int64_t *in_ap = gdft_take((size_t)natm * sizeof(int64_t));
-            if (!jloc || (is_pk && !bfull) || !in_ap) {
+            const int thr_ok = (jloc != NULL && (!is_pk || bfull != NULL) && in_ap != NULL);
+            if (!thr_ok)
                 alloc_err = 1;
-            } else {
+            else {
                 for (int64_t a = 0; a < natm; a++)
                     in_ap[a] = -1;
-                int64_t stamp = 0;
-                #pragma omp for schedule(dynamic, 1)
-                for (int64_t ap = 0; ap < natm; ap++) {
-                    const int64_t p0 = atm_aux_ptr[ap], p1 = atm_aux_ptr[ap + 1];
+            }
+            int64_t stamp = 0;
+            #pragma omp for schedule(dynamic, 1)
+            for (int64_t ap = 0; ap < natm; ap++) {
+                if (!thr_ok) { continue; }
+                const int64_t p0 = atm_aux_ptr[ap], p1 = atm_aux_ptr[ap + 1];
                     if (p1 <= p0)
                         continue;
                     stamp++;
@@ -1576,6 +1579,7 @@ static int marij_coul_acc(int use_sparse, int64_t natm, int64_t n, int64_t nfit,
                         }
                     }
                 }
+            if (thr_ok) {
                 #pragma omp critical
                 {
                     for (int64_t k = 0; k < nn; k++)
@@ -1595,18 +1599,20 @@ static int marij_coul_acc(int use_sparse, int64_t natm, int64_t n, int64_t nfit,
             const gdft_mark tm = gdft_arena_mark();
             double *jloc = gdft_take_zeros((size_t)nn * sizeof(double));
             double *bfull = is_pk ? gdft_take((size_t)nn * sizeof(double)) : NULL;
-            if (!jloc || (is_pk && !bfull)) {
+            const int thr_ok = (jloc != NULL && (!is_pk || bfull != NULL));
+            if (!thr_ok)
                 alloc_err = 1;
-            } else {
-                #pragma omp for schedule(static)
-                for (int64_t p_i = 0; p_i < nfit; p_i++) {
-                    const double cp = c_aux[p_i];
+            #pragma omp for schedule(static)
+            for (int64_t p_i = 0; p_i < nfit; p_i++) {
+                if (!thr_ok) { continue; }
+                const double cp = c_aux[p_i];
                     if (cp == 0.0)
                         continue;
                     const double *bp = gdft_df_slice_ptr(dfb, p_i, n, bfull);
                     for (int64_t k = 0; k < nn; k++)
                         jloc[k] += cp * bp[k];
                 }
+            if (thr_ok) {
                 #pragma omp critical
                 {
                     for (int64_t k = 0; k < nn; k++)

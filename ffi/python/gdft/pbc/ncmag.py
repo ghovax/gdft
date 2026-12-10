@@ -91,7 +91,7 @@ class NcmagConfig:
         fd_clip: Dimensionless Fermi-Dirac exponent clip threshold (default 64.0).
         gl_tol: Newton tolerance for Gauss-Legendre contour quadrature nodes (default 1e-14).
         gl_maxit: Maximum Newton iterations for Gauss-Legendre contour quadrature nodes (default 64).
-        m_norm_cut: Relative magnetization norm cutoff ``|m|/n`` for LSDA ``|m| -> 0`` limit (default 1e-12).
+        m_norm_cut: Relative magnetization norm cutoff ``|m|/n`` for the LSDA :math:`|m| \to 0` limit (default 1e-12).
         nthreads: OpenMP thread count (<= 0 uses runtime default, default 0).
     """
 
