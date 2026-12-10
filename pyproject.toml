@@ -7,7 +7,7 @@ name = "gdft"
 version = "0.1.0"
 description = "Fast, composable double-precision C11 quantum chemistry library with PySCF-compatible Python API and Gaussian 16 interface"
 readme = "README.md"
-license = { text = "MIT" }
+license = { text = "Apache-2.0" }
 authors = [
     { name = "Giovanni Gravili" },
 ]
@@ -74,7 +74,6 @@ sdist.include = [
     "include/**",
     "src/**",
     "basis/**",
-    "data/g16/**",
     "tests/common/**",
     "cmake/**",
     "ffi/python/**",

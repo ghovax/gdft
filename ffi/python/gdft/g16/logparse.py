@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import functools
 import json
 import os
 import pathlib as P
 import re
 import sys
-import tomllib
 from typing import Any
 
 import numpy as np
 
 from .._bridge import ELEMENTS
+from ._tables import CATALOGUE, LINE_REASONS, LINE_RULES
 
 _SYM_TO_Z: dict[str, int] = {sym.lower(): z for z, sym in enumerate(ELEMENTS) if sym}
 
@@ -37,29 +38,19 @@ def _to_float(tok: str) -> float:
     return float(tok.replace("D", "E").replace("d", "e"))
 
 
-def _catalogue_path() -> P.Path | None:
-    """Locate ``data/g16/catalogue.toml`` relative to the package or repository root."""
-    here = P.Path(__file__).resolve()
-    for anc in here.parents:
-        cand = anc / "data" / "g16" / "catalogue.toml"
-        if cand.is_file():
-            return cand
-    return None
-
-
-@functools.lru_cache(maxsize=1)
 def load_catalogue() -> dict[str, Any]:
-    """Load Gaussian log message/section patterns from ``data/g16/catalogue.toml`` via ``tomllib``."""
-    path = _catalogue_path()
-    if path is None:
-        return {"sections": [], "errors": {}, "warnings": {}}
-    with path.open("rb") as fh:
-        return tomllib.load(fh)
+    """Return a fresh copy of the embedded Gaussian log message/section catalogue."""
+    return copy.deepcopy(CATALOGUE)
+
+
+def load_line_rules() -> dict[str, Any]:
+    """Return a fresh copy of the embedded Gaussian log line-rule tables and ignore reasons."""
+    return {"reasons": dict(LINE_REASONS), "rules": copy.deepcopy(LINE_RULES)}
 
 
 @functools.lru_cache(maxsize=1)
 def _compiled_catalogue() -> tuple[list[tuple[str, re.Pattern[str]]], list[tuple[str, re.Pattern[str]]]]:
-    """Compile error and warning regex tables from the TOML catalogue."""
+    """Compile error and warning regex tables from the embedded catalogue."""
     cat = load_catalogue()
 
     def _collect(tbl: dict[str, Any]) -> list[tuple[str, re.Pattern[str]]]:
@@ -644,6 +635,7 @@ def main(argv: list[str] | None = None) -> int:
 
 __all__ = [
     "load_catalogue",
+    "load_line_rules",
     "main",
     "parse_cube",
     "parse_fchk",
