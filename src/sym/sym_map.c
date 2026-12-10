@@ -102,6 +102,10 @@ int gdft_chem_caxes(int64_t natom, const double *xyz, const gdft_blas *blas, dou
         return -1;
     const gdft_mark mark = gdft_arena_mark();
     double *radial = gdft_take((size_t)(natom * 3) * sizeof(double));
+    if (!radial) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     double cx = 0.0, cy = 0.0, cz = 0.0;
     for (int64_t i = 0; i < natom; i++) {
         cx += xyz[i * 3 + 0];
@@ -177,7 +181,7 @@ int gdft_chem_mop(int64_t natom, const double *xyz, const int64_t *nums, const d
     int64_t *cx = gdft_take((size_t)natom * sizeof(int64_t));
     int64_t *cy = gdft_take((size_t)natom * sizeof(int64_t));
     int64_t *cz = gdft_take((size_t)natom * sizeof(int64_t));
-    if (!head || !next || !cx || !cy || !cz) {
+    if (!used || !head || !next || !cx || !cy || !cz) {
         gdft_arena_free(mark);
         return -1;
     }
@@ -276,6 +280,10 @@ int gdft_chem_dmap(int64_t natom, int64_t nops, const int64_t *perms, const doub
     int64_t *labels = gdft_take((size_t)cnt * sizeof(int64_t));
     int64_t *label_to_slot = gdft_take((size_t)cnt * sizeof(int64_t));
     uint8_t *chosen = gdft_take_zeros((size_t)cnt);
+    if (!img_op || !img_src || !img_tgt || !img_fac || !labels || !label_to_slot || !chosen) {
+        gdft_arena_free(mark);
+        return -1;
+    }
 
     int64_t idx = 0;
     for (int64_t op = 0; op < nops; op++) {
@@ -363,6 +371,10 @@ int gdft_chem_pmap(int64_t natom, int64_t nops, const int64_t *perms, const doub
     int64_t *cols = gdft_take((size_t)npair * sizeof(int64_t));
     int64_t *pos = gdft_take((size_t)(cnt * cnt) * sizeof(int64_t));
     int64_t *queue = gdft_take((size_t)npair * sizeof(int64_t));
+    if (!images || !facs || !rows || !cols || !pos || !queue) {
+        gdft_arena_free(mark);
+        return -1;
+    }
 
     for (int64_t op = 0; op < nops; op++) {
         const int64_t *perm = perms + op * natom;
@@ -442,6 +454,10 @@ int gdft_chem_pred(int64_t cnt, int64_t nrep, const int64_t *label, const double
         return -1;
     const gdft_mark mark = gdft_arena_mark();
     int64_t *cnts = gdft_take_zeros((size_t)nrep * sizeof(int64_t));
+    if (!cnts) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     memset(unique_out, 0, (size_t)nrep * sizeof(double));
     int64_t p = 0;
     for (int64_t r = 0; r < cnt; r++) {

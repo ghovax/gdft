@@ -71,6 +71,70 @@ static const double PG_MASS[] = {
     129.9062227,
     126.9044719,
     131.9041551,
+    132.9054520,
+    137.9052470,
+    138.9063563,
+    139.9054431,
+    140.9076576,
+    141.9077290,
+    144.9127559,
+    151.9197397,
+    152.9212380,
+    157.9241123,
+    158.9253547,
+    163.9291819,
+    164.9303288,
+    165.9302995,
+    168.9342179,
+    173.9388664,
+    174.9407752,
+    179.9465570,
+    180.9479958,
+    183.9509309,
+    186.9557501,
+    191.9614807,
+    192.9629216,
+    194.9647917,
+    196.9665687,
+    201.9706430,
+    204.9744275,
+    207.9766521,
+    208.9803987,
+    208.9824304,
+    209.9871480,
+    222.0175777,
+    223.0197359,
+    226.0254098,
+    227.0277521,
+    232.0380553,
+    231.0358840,
+    238.0507882,
+    237.0481734,
+    244.0642040,
+    243.0613811,
+    247.0703540,
+    247.0703070,
+    251.0795870,
+    252.0829800,
+    257.0951050,
+    258.0984310,
+    259.1010300,
+    262.1096100,
+    267.1217900,
+    268.1256700,
+    269.1286300,
+    270.1333600,
+    277.1519000,
+    278.1563100,
+    281.1645100,
+    282.1691200,
+    285.1771200,
+    286.1822100,
+    289.1904200,
+    290.1959800,
+    293.2044900,
+    294.2104600,
+    294.2139200,
 };
 enum { PG_NMASS = sizeof(PG_MASS) / sizeof(PG_MASS[0]) };
 
@@ -363,6 +427,127 @@ static void add_dir(double *dirs, int *ndir, double x, double y, double z) {
     memcpy(dirs + 3 * (*ndir)++, v, sizeof(v));
 }
 
+static void close_ops(mol_t *m) {
+    double rot[9];
+    for (int a = 0; a < m->nops; a++)
+        for (int b = 0; b < m->nops; b++) {
+            for (int i = 0; i < 3; i++)
+                for (int j = 0; j < 3; j++)
+                    rot[3 * i + j] = m->op[a][3 * i] * m->op[b][j] + m->op[a][3 * i + 1] * m->op[b][3 + j] + m->op[a][3 * i + 2] * m->op[b][6 + j];
+            if (m->nops < PG_MAXOP && !has_op(m, rot))
+                memcpy(m->op[m->nops++], rot, sizeof(rot));
+        }
+}
+
+/* Add triangle normals and centroids from small equidistant radial shells to expose off-axis C3/Cn axes */
+static void add_shell_triples(const mol_t *m, double *dirs, int *ndir) {
+    const int n = m->natm;
+    const gdft_mark mark = gdft_arena_mark();
+    uint8_t *done = gdft_take_zeros((size_t)n);
+    int *shell = gdft_take((size_t)n * sizeof(int));
+    if (!done || !shell) {
+        gdft_arena_free(mark);
+        return;
+    }
+    for (int a = 0; a < n && *ndir < PG_MAXAX; a++) {
+        if (done[a])
+            continue;
+        const double ra = sqrt(dot3(m->xyz + 3 * a, m->xyz + 3 * a));
+        if (ra < m->tol) {
+            done[a] = 1;
+            continue;
+        }
+        int ns = 0;
+        for (int b = a; b < n; b++) {
+            if (done[b] || m->z[b] != m->z[a])
+                continue;
+            const double rb = sqrt(dot3(m->xyz + 3 * b, m->xyz + 3 * b));
+            if (fabs(rb - ra) <= m->tol) {
+                done[b] = 1;
+                shell[ns++] = b;
+            }
+        }
+        if (ns < 3 || ns > 24)
+            continue;
+        const double *p0 = m->xyz + 3 * shell[0];
+        for (int i = 1; i < ns && *ndir < PG_MAXAX; i++) {
+            const double *p1 = m->xyz + 3 * shell[i];
+            const double d1[3] = { p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2] };
+            for (int j = i + 1; j < ns && *ndir < PG_MAXAX; j++) {
+                const double *p2 = m->xyz + 3 * shell[j];
+                const double d2[3] = { p2[0] - p0[0], p2[1] - p0[1], p2[2] - p0[2] };
+                double c[3];
+                cross3(d1, d2, c);
+                add_dir(dirs, ndir, c[0], c[1], c[2]);
+                add_dir(dirs, ndir, p0[0] + p1[0] + p2[0], p0[1] + p1[1] + p2[1], p0[2] + p1[2] + p2[2]);
+            }
+        }
+    }
+    gdft_arena_free(mark);
+}
+
+/* When 3 mutually orthogonal C2 axes exist (D2/D2h), probe the 4 body diagonals for C3/S6 (T/Th/Td/O/Oh) */
+static void probe_cubic_diagonals(mol_t *m) {
+    double c2[64][3];
+    int nc2 = 0;
+    for (int o = 0; o < m->nops && nc2 < 64; o++) {
+        const double *r = m->op[o];
+        const double det = r[0] * (r[4] * r[8] - r[5] * r[7]) - r[1] * (r[3] * r[8] - r[5] * r[6]) + r[2] * (r[3] * r[7] - r[4] * r[6]);
+        const double tr = r[0] + r[4] + r[8];
+        if (det <= 0.0 || fabs(tr + 1.0) > 10.0 * PG_SAME)
+            continue;
+        double v[3] = { 0.0 }, best = 0.0;
+        for (int j = 0; j < 3; j++) {
+            const double col[3] = { (j == 0) + r[j], (j == 1) + r[3 + j], (j == 2) + r[6 + j] };
+            if (dot3(col, col) > best)
+                best = dot3(col, col), memcpy(v, col, sizeof(col));
+        }
+        if (!unit3(v))
+            continue;
+        int dup = 0;
+        for (int k = 0; k < nc2; k++)
+            if (fabs(dot3(v, c2[k])) > 1.0 - PG_SAME)
+                dup = 1;
+        if (!dup)
+            memcpy(c2[nc2++], v, sizeof(v));
+    }
+    if (nc2 < 3)
+        return;
+    const int before = m->nops;
+    double rot[9];
+    for (int i = 0; i < nc2; i++)
+        for (int j = i + 1; j < nc2; j++) {
+            if (fabs(dot3(c2[i], c2[j])) > PG_SAME)
+                continue;
+            double e2[3];
+            cross3(c2[i], c2[j], e2);
+            if (!unit3(e2))
+                continue;
+            int has_e2 = 0;
+            for (int k = 0; k < nc2; k++)
+                if (fabs(dot3(c2[k], e2)) > 1.0 - PG_SAME)
+                    has_e2 = 1;
+            if (!has_e2)
+                continue;
+            static const double sgn[4][3] = { { 1, 1, 1 }, { 1, 1, -1 }, { 1, -1, 1 }, { 1, -1, -1 } };
+            for (int d = 0; d < 4; d++) {
+                double u[3];
+                for (int q = 0; q < 3; q++)
+                    u[q] = sgn[d][0] * c2[i][q] + sgn[d][1] * c2[j][q] + sgn[d][2] * e2[q];
+                if (!unit3(u))
+                    continue;
+                turn(u, (2.0 * M_PI) / 3.0, 0, rot);
+                keep_op(m, rot);
+                turn(u, (2.0 * M_PI) / 6.0, 1, rot);
+                keep_op(m, rot);
+            }
+            if (m->nops > before) {
+                close_ops(m);
+                return;
+            }
+        }
+}
+
 /* candidate axes of chem, plus the midpoints and differences of equivalent atom pairs */
 static int find_ops(mol_t *m, const gdft_blas *bl) {
     const gdft_mark mark = gdft_arena_mark();
@@ -385,6 +570,7 @@ static int find_ops(mol_t *m, const gdft_blas *bl) {
             add_dir(dirs, &ndir, p[0] + q[0], p[1] + q[1], p[2] + q[2]);
             add_dir(dirs, &ndir, p[0] - q[0], p[1] - q[1], p[2] - q[2]);
         }
+    add_shell_triples(m, dirs, &ndir);
     const double eye[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, flip[9] = { -1, 0, 0, 0, -1, 0, 0, 0, -1 };
     double rot[9];
     m->nops = 0;
@@ -396,20 +582,13 @@ static int find_ops(mol_t *m, const gdft_blas *bl) {
         keep_op(m, rot);
         for (int n = 2; n <= PG_ORDER; n++)
             for (int improper = 0; improper < 2; improper++) {
-                turn(u, (double)(2.0 * M_PI) / (double)n, improper, rot);
+                turn(u, (2.0 * M_PI) / (double)n, improper, rot);
                 keep_op(m, rot);
             }
     }
     gdft_arena_free(mark);
-    /* close under multiplication */
-    for (int a = 0; a < m->nops; a++)
-        for (int b = 0; b < m->nops; b++) {
-            for (int i = 0; i < 3; i++)
-                for (int j = 0; j < 3; j++)
-                    rot[3 * i + j] = m->op[a][3 * i] * m->op[b][j] + m->op[a][3 * i + 1] * m->op[b][3 + j] + m->op[a][3 * i + 2] * m->op[b][6 + j];
-            if (m->nops < PG_MAXOP && !has_op(m, rot))
-                memcpy(m->op[m->nops++], rot, sizeof(rot));
-        }
+    close_ops(m);
+    probe_cubic_diagonals(m);
     return 0;
 }
 
@@ -458,12 +637,12 @@ static void classify(const mol_t *m, elems_t *e) {
                 memcpy(e->mir[e->nmir++], v, sizeof(v));
         } else if (det < 0.0) {
             const double angle = acos(fmax(-1.0, fmin(1.0, 0.5 * (trace + 1.0))));
-            const int n = (int)lroundf((double)(2.0 * M_PI) / angle);
-            if (n > e->sn)
+            const int n = angle > 1e-6 ? (int)lround((2.0 * M_PI) / angle) : 0;
+            if (n > 0 && fabs(angle * (double)n - 2.0 * M_PI) < 0.1 && n > e->sn)
                 e->sn = n;
         } else if (trace < 2.9) {
             const double angle = acos(fmax(-1.0, fmin(1.0, 0.5 * (trace - 1.0))));
-            const int n = (int)lroundf((double)(2.0 * M_PI) / angle);
+            const int n = angle > 1e-6 ? (int)lround((2.0 * M_PI) / angle) : 0;
             if (angle > 3.0) {
                 /* a half turn is 2 n n^T - 1 */
                 double best = 0.0;
@@ -508,15 +687,15 @@ static int name_grp(const mol_t *m, const elems_t *e, char *name) {
     }
     if (nhigh >= 2) {
         snprintf(name, 8, "%s",
-            n == 5        ? (e->inv ? "IH" : "I")
-                : n == 4  ? (e->inv ? "OH" : "O")
-                : e->inv  ? "TH"
-                : e->nmir ? "TD"
+            n == 5        ? (e->inv ? "Ih" : "I")
+                : n == 4  ? (e->inv ? "Oh" : "O")
+                : e->inv  ? "Th"
+                : e->nmir ? "Td"
                           : "T");
         return -1;
     }
     if (n == 1) {
-        snprintf(name, 8, "%s", e->nmir ? "CS" : e->inv ? "CI"
+        snprintf(name, 8, "%s", e->nmir ? "Cs" : e->inv ? "Ci"
                                                         : "C1");
         return -1;
     }
@@ -540,12 +719,12 @@ static int name_grp(const mol_t *m, const elems_t *e, char *name) {
     }
     const int tag = n % 100; /* the label holds two digits; no finite group here comes near */
     if (nperp >= n)
-        snprintf(name, 8, "D%d%s", tag, horiz ? "H" : vert ? "D"
+        snprintf(name, 8, "D%d%s", tag, horiz ? "h" : vert ? "d"
                                                            : "");
     else if (horiz)
-        snprintf(name, 8, "C%dH", tag);
+        snprintf(name, 8, "C%dh", tag);
     else if (vert)
-        snprintf(name, 8, "C%dV", tag);
+        snprintf(name, 8, "C%dv", tag);
     else if (e->sn == 2 * n)
         snprintf(name, 8, "S%d", (2 * n) % 100);
     else
@@ -619,7 +798,7 @@ static int inertial_frame(const mol_t *m, const gdft_blas *bl, double *rot) {
 static int orient(const mol_t *m, const gdft_blas *bl, const elems_t *e, int principal, gdft_pg *pg) {
     double z[3] = { 0.0, 0.0, 1.0 }, y[3] = { 0.0, 1.0, 0.0 };
     int first_x = 0; /* the first off-axis atom goes to +x rather than +y */
-    if (!strcmp(pg->name, "C1") || !strcmp(pg->name, "CI"))
+    if (!strcmp(pg->name, "C1") || !strcmp(pg->name, "Ci"))
         return inertial_frame(m, bl, pg->rot);
     if (pg->linear) {
         for (int a = 0; a < m->natm; a++)
@@ -631,7 +810,7 @@ static int orient(const mol_t *m, const gdft_blas *bl, const elems_t *e, int pri
         frame_rows(pg->rot, z, y);
         return 0;
     }
-    if (principal < 0 && strcmp(pg->name, "CS")) {
+    if (principal < 0 && strcmp(pg->name, "Cs")) {
         /* cubic groups: three perpendicular axes of the highest even order become x, y and z */
         int pick = -1, other = -1;
         for (int k = 0; k < e->nax; k++)
@@ -715,13 +894,13 @@ static const char *abel_name(const int (*op)[3], int nop) {
         mir += minus == 1, rot += minus == 2, inv += minus == 3;
     }
     if (nop == 8)
-        return "D2H";
+        return "D2h";
     if (nop == 4)
-        return rot == 3 ? "D2" : inv ? "C2H"
-                                     : "C2V";
+        return rot == 3 ? "D2" : inv ? "C2h"
+                                     : "C2v";
     if (nop == 2)
-        return rot ? "C2" : mir ? "CS"
-                                : "CI";
+        return rot ? "C2" : mir ? "Cs"
+                                : "Ci";
     return "C1";
 }
 
@@ -817,7 +996,7 @@ static int sym_dof(const mol_t *m) {
             fixed += m->perm[a] == a;
         sum += trace * ((double)fixed - 1.0 - det3(r));
     }
-    return (int)lroundf(sum / (double)m->nops);
+    return (int)lround(sum / (double)m->nops);
 }
 
 /* "C2H6" of the atoms marked in take */
@@ -834,7 +1013,7 @@ static void formula(const mol_t *m, const char *take, char *out, size_t cap) {
     if (has_c)
         order[n++] = 6, order[n++] = 1;
     /* the other elements alphabetically */
-    for (int used = n;; used++) {
+    for (;;) {
         int best = 0;
         for (int z = 1; z < PG_NMASS; z++) {
             if (has_c && (z == 6 || z == 1))
@@ -914,7 +1093,7 @@ static void frame_grp(const mol_t *m, const elems_t *e, int principal, gdft_pg *
         frame_part(m, done, NULL, 0, "O", out, cap, take);
         frame_part(m, done, z, 1, "C*", out, cap, take);
     } else {
-        if (pg->nop > 1 && strcmp(pg->name, "CS") && strcmp(pg->name, "CI"))
+        if (pg->nop > 1 && strcmp(pg->name, "Cs") && strcmp(pg->name, "Ci"))
             frame_part(m, done, NULL, 0, "O", out, cap, take);
         if (principal >= 0) {
             snprintf(label, sizeof(label), "C%d", e->order[principal]);
@@ -1022,12 +1201,12 @@ int gdft_pg_find(int natm, const int *z, const double *xyz, const gdft_blas *bl,
         }
         int principal = -1;
         if (natm == 1) {
-            snprintf(pg->name, sizeof(pg->name), "OH");
+            snprintf(pg->name, sizeof(pg->name), "SO3");
             pg->nop = 48;
         } else if (pg->linear) {
             const double flip[9] = { -1, 0, 0, 0, -1, 0, 0, 0, -1 };
             const int both = maps(m, flip);
-            snprintf(pg->name, sizeof(pg->name), "%s", both ? "D*H" : "C*V");
+            snprintf(pg->name, sizeof(pg->name), "%s", both ? "Dooh" : "Coov");
             pg->nop = both ? 8 : 4;
         } else {
             status = find_ops(m, bl);
@@ -1071,38 +1250,38 @@ int gdft_pg_irreps(const gdft_pg *pg, char name[GDFT_PG_ABEL][4], int chi[GDFT_P
     int axis = 2;
     for (int o = 0; o < n; o++) {
         const int *s = pg->aop[o], minus = (s[0] < 0) + (s[1] < 0) + (s[2] < 0);
-        if ((minus == 2 && strcmp(pg->abel, "D2") && strcmp(pg->abel, "D2H")) || (minus == 1 && !strcmp(pg->abel, "CS")))
+        if ((minus == 2 && strcmp(pg->abel, "D2") && strcmp(pg->abel, "D2h")) || (minus == 1 && !strcmp(pg->abel, "Cs")))
             for (int k = 0; k < 3; k++)
                 if (minus == 2 ? s[k] > 0 : s[k] < 0)
                     axis = k;
     }
     const int a = 1 << axis, b = 1 << (axis + 1) % 3, c = 1 << (axis + 2) % 3;
-    static const char *const D2H[8] = { "AG", "B1G", "B2G", "B3G", "AU", "B1U", "B2U", "B3U" };
+    static const char *const D2H[8] = { "Ag", "B1g", "B2g", "B3g", "Au", "B1u", "B2u", "B3u" };
     static const int D2H_MON[8] = { 0, 3, 5, 6, 7, 4, 2, 1 };
     static const char *const D2[4] = { "A", "B1", "B2", "B3" };
     static const int D2_MON[4] = { 0, 4, 2, 1 };
     static const char *const C2V[4] = { "A1", "A2", "B1", "B2" };
-    static const char *const C2H[4] = { "AG", "BG", "AU", "BU" };
+    static const char *const C2H[4] = { "Ag", "Bg", "Au", "Bu" };
     const char *names[8] = { "A" };
     int mon[8] = { 0 };
-    if (!strcmp(pg->abel, "D2H")) {
+    if (!strcmp(pg->abel, "D2h")) {
         for (int k = 0; k < 8; k++)
             names[k] = D2H[k], mon[k] = D2H_MON[k];
     } else if (!strcmp(pg->abel, "D2")) {
         for (int k = 0; k < 4; k++)
             names[k] = D2[k], mon[k] = D2_MON[k];
-    } else if (!strcmp(pg->abel, "C2V")) {
+    } else if (!strcmp(pg->abel, "C2v")) {
         const int pick[4] = { 0, b | c, b, c };
         for (int k = 0; k < 4; k++)
             names[k] = C2V[k], mon[k] = pick[k];
-    } else if (!strcmp(pg->abel, "C2H")) {
+    } else if (!strcmp(pg->abel, "C2h")) {
         const int pick[4] = { 0, a | b, a, b };
         for (int k = 0; k < 4; k++)
             names[k] = C2H[k], mon[k] = pick[k];
-    } else if (!strcmp(pg->abel, "CS")) {
+    } else if (!strcmp(pg->abel, "Cs")) {
         names[0] = "A'", names[1] = "A\"", mon[1] = a;
-    } else if (!strcmp(pg->abel, "CI")) {
-        names[0] = "AG", names[1] = "AU", mon[1] = 7;
+    } else if (!strcmp(pg->abel, "Ci")) {
+        names[0] = "Ag", names[1] = "Au", mon[1] = 7;
     } else if (!strcmp(pg->abel, "C2")) {
         names[1] = "B", mon[1] = b;
     }
@@ -1331,6 +1510,269 @@ static void *pg_zalloc64(size_t bytes) {
     return p;
 }
 
+static double ir_p(int i, int l, int a, int b, const double *R1, const double *Rl1) {
+    const int stride = 2 * l - 1;
+    const int ia = a + (l - 1), ib = b + (l - 1), ii = i + 1;
+    if (b == l)
+        return R1[ii * 3 + 2] * Rl1[ia * stride + (stride - 1)] - R1[ii * 3 + 0] * Rl1[ia * stride + 0];
+    if (b == -l)
+        return R1[ii * 3 + 2] * Rl1[ia * stride + 0] + R1[ii * 3 + 0] * Rl1[ia * stride + (stride - 1)];
+    return R1[ii * 3 + 1] * Rl1[ia * stride + ib];
+}
+
+/* Ivanic-Ruedenberg real spherical harmonic rotation matrices D^{(l)}(R) for l = 0..4 in libcint order. */
+static void wigner_d_all(const double R[9], double D[5][81]) {
+    D[0][0] = 1.0;
+    const int idx[3] = { 1, 2, 0 }; /* (y, z, x) = (m=-1, 0, +1) */
+    double R1[9];
+    for (int i = 0; i < 3; i++)
+        for (int j = 0; j < 3; j++)
+            R1[3 * i + j] = R[3 * idx[i] + idx[j]];
+    memcpy(D[1], R1, 9 * sizeof(double));
+    for (int l = 2; l <= 4; l++) {
+        const int nf = 2 * l + 1;
+        const double *Rl1 = D[l - 1];
+        double *Rl = D[l];
+        for (int m = -l; m <= l; m++) {
+            const double d = m == 0 ? 1.0 : 0.0;
+            const int am = m < 0 ? -m : m;
+            for (int n = -l; n <= l; n++) {
+                const int an = n < 0 ? -n : n;
+                const double denom = an == l ? (double)((2 * l) * (2 * l - 1)) : (double)((l + n) * (l - n));
+                const double u = sqrt((double)((l + m) * (l - m)) / denom);
+                const double v = 0.5 * sqrt((1.0 + d) * (double)((l + am - 1) * (l + am)) / denom) * (1.0 - 2.0 * d);
+                const double w = -0.5 * sqrt((double)((l - am - 1) * (l - am)) / denom) * (1.0 - d);
+                double val = 0.0;
+                if (u != 0.0)
+                    val += u * ir_p(0, l, m, n, R1, Rl1);
+                if (v != 0.0) {
+                    double V = 0.0;
+                    if (m == 0)
+                        V = ir_p(1, l, 1, n, R1, Rl1) + ir_p(-1, l, -1, n, R1, Rl1);
+                    else if (m > 0) {
+                        const double d1 = m == 1 ? 1.0 : 0.0;
+                        V = ir_p(1, l, m - 1, n, R1, Rl1) * sqrt(1.0 + d1) - ir_p(-1, l, -(m - 1), n, R1, Rl1) * (1.0 - d1);
+                    } else {
+                        const double d1 = m == -1 ? 1.0 : 0.0;
+                        V = ir_p(1, l, m + 1, n, R1, Rl1) * (1.0 - d1) + ir_p(-1, l, -(m + 1), n, R1, Rl1) * sqrt(1.0 + d1);
+                    }
+                    val += v * V;
+                }
+                if (w != 0.0) {
+                    const double W = m > 0 ? (ir_p(1, l, m + 1, n, R1, Rl1) + ir_p(-1, l, -(m + 1), n, R1, Rl1))
+                                           : (ir_p(1, l, m - 1, n, R1, Rl1) - ir_p(-1, l, -(m - 1), n, R1, Rl1));
+                    val += w * W;
+                }
+                Rl[(m + l) * nf + (n + l)] = val;
+            }
+        }
+    }
+    /* libcint orders l=1 as (x, y, z) rather than (y, z, x) */
+    memcpy(D[1], R, 9 * sizeof(double));
+}
+
+/* Exact libcint Cartesian GTO shell rotation matrix C^{(l)}(R) for l = 0..4 (up to 15x15). */
+static void cart_rot_shell(int l, const double R[9], double *M) {
+    const int nf = (l + 1) * (l + 2) / 2;
+    int px[15], py[15], pz[15], idx[5][5][5];
+    memset(idx, 0, sizeof(idx));
+    int k = 0;
+    for (int lx = l; lx >= 0; lx--)
+        for (int ly = l - lx; ly >= 0; ly--) {
+            const int lz = l - lx - ly;
+            px[k] = lx, py[k] = ly, pz[k] = lz, idx[lx][ly][lz] = k;
+            k++;
+        }
+    memset(M, 0, (size_t)(nf * nf) * sizeof(double));
+    for (int ip = 0; ip < nf; ip++) {
+        double poly[5][5][5], nxt[5][5][5];
+        memset(poly, 0, sizeof(poly));
+        poly[0][0][0] = 1.0;
+        const int deg[3] = { px[ip], py[ip], pz[ip] };
+        int cur_d = 0;
+        for (int r = 0; r < 3; r++) {
+            for (int step = 0; step < deg[r]; step++) {
+                memset(nxt, 0, sizeof(nxt));
+                for (int a = 0; a <= cur_d; a++)
+                    for (int b = 0; b <= cur_d - a; b++) {
+                        const int c = cur_d - a - b;
+                        const double v = poly[a][b][c];
+                        if (v == 0.0)
+                            continue;
+                        nxt[a + 1][b][c] += v * R[3 * r + 0];
+                        nxt[a][b + 1][c] += v * R[3 * r + 1];
+                        nxt[a][b][c + 1] += v * R[3 * r + 2];
+                    }
+                memcpy(poly, nxt, sizeof(poly));
+                cur_d++;
+            }
+        }
+        for (int iq = 0; iq < nf; iq++)
+            M[ip * nf + iq] = poly[px[iq]][py[iq]][pz[iq]];
+    }
+}
+
+/* Build signed AO permutation table (ao_perm, ao_sign) in the frame where ops have signs sg[g][3]. */
+static int soao_build_perm(int natm, int nsh, const int *bas, const int64_t *ao_offs, int64_t nao, int cart,
+    const gdft_pg_orb *orb, const int sg[GDFT_PG_ABEL][3], int64_t *ao_perm, signed char *ao_sign) {
+    const int nabel = orb->nabel;
+    int *atm_sh0 = pg_alloc64((size_t)natm * sizeof(int));
+    int *atm_nsh = pg_zalloc64((size_t)natm * sizeof(int));
+    if (!atm_sh0 || !atm_nsh) {
+        free(atm_sh0);
+        free(atm_nsh);
+        return 0;
+    }
+    for (int a = 0; a < natm; a++)
+        atm_sh0[a] = -1;
+    int ok = 1;
+    for (int s = 0; s < nsh; s++) {
+        const int a = bas[s * 8 + 0];
+        if (a < 0 || a >= natm) {
+            ok = 0;
+            break;
+        }
+        if (atm_sh0[a] < 0)
+            atm_sh0[a] = s;
+        atm_nsh[a]++;
+    }
+    for (int g = 0; g < nabel && ok; g++) {
+        for (int s = 0; s < nsh && ok; s++) {
+            const int a = bas[s * 8 + 0], l = bas[s * 8 + 1], nctr = bas[s * 8 + 3];
+            const int b = orb->perm[g * natm + a];
+            const int local_s = s - atm_sh0[a];
+            if (b < 0 || b >= natm || local_s < 0 || local_s >= atm_nsh[b]) {
+                ok = 0;
+                break;
+            }
+            const int sb = atm_sh0[b] + local_s;
+            if (bas[sb * 8 + 1] != l || bas[sb * 8 + 3] != nctr) {
+                ok = 0;
+                break;
+            }
+            const int64_t off_a = ao_offs[s], off_b = ao_offs[sb];
+            const int64_t nf = (ao_offs[s + 1] - off_a) / (nctr > 0 ? nctr : 1);
+            if (ao_offs[sb + 1] - off_b != nctr * nf || l > 4) {
+                ok = 0;
+                break;
+            }
+            const int sh_cart = cart || (l >= 2 && nf == (int64_t)((l + 1) * (l + 2) / 2));
+            for (int c = 0; c < nctr && ok; c++)
+                for (int64_t m = 0; m < nf; m++) {
+                    const int par = sh_cart ? ao_cart_parity(l, (int)m, sg[g][0], sg[g][1], sg[g][2])
+                                            : ao_sph_parity(l, (int)m, sg[g][0], sg[g][1], sg[g][2]);
+                    if (par == 0) {
+                        ok = 0;
+                        break;
+                    }
+                    ao_perm[g * nao + off_a + c * nf + m] = off_b + c * nf + m;
+                    ao_sign[g * nao + off_a + c * nf + m] = (signed char)par;
+                }
+        }
+    }
+    free(atm_sh0);
+    free(atm_nsh);
+    return ok;
+}
+
+/* Project signed AO permutations onto orthonormal irrep blocks in U_so (nao, nao). */
+static int soao_project_u(int nabel, int64_t nao, const int chi[GDFT_PG_ABEL][GDFT_PG_ABEL],
+    const int64_t *ao_perm, const signed char *ao_sign, gdft_soao *so, double *U_so) {
+    unsigned char *seen = pg_zalloc64((size_t)nao);
+    double *vec = pg_alloc64((size_t)nao * sizeof(double));
+    if (!seen || !vec) {
+        free(seen);
+        free(vec);
+        return 0;
+    }
+    int64_t col = 0;
+    for (int r = 0; r < nabel; r++) {
+        so->blk_off[r] = col;
+        memset(seen, 0, (size_t)nao);
+        for (int64_t mu = 0; mu < nao; mu++) {
+            if (seen[mu])
+                continue;
+            int64_t orb_ao[GDFT_PG_ABEL];
+            int norb = 0;
+            for (int g = 0; g < nabel; g++) {
+                const int64_t nu = ao_perm[g * nao + mu];
+                if (!seen[nu]) {
+                    seen[nu] = 1;
+                    orb_ao[norb++] = nu;
+                }
+            }
+            for (int k = 0; k < norb; k++)
+                vec[orb_ao[k]] = 0.0;
+            for (int g = 0; g < nabel; g++) {
+                const int64_t nu = ao_perm[g * nao + mu];
+                vec[nu] += (double)(chi[r][g] * (int)ao_sign[g * nao + mu]);
+            }
+            double n2 = 0.0;
+            for (int k = 0; k < norb; k++)
+                n2 += vec[orb_ao[k]] * vec[orb_ao[k]];
+            if (n2 > 1e-8 && col < nao) {
+                const double inv = 1.0 / sqrt(n2);
+                for (int k = 0; k < norb; k++)
+                    U_so[orb_ao[k] * nao + col] = vec[orb_ao[k]] * inv;
+                col++;
+            }
+        }
+        so->blk_n[r] = col - so->blk_off[r];
+    }
+    so->blk_off[nabel] = col;
+    free(seen);
+    free(vec);
+    return col == nao;
+}
+
+/* Rotate U_so from standard frame back to lab frame via U_lab = W^T U_std and verify block-diagonality of U^T S U. */
+static int soao_rotate_and_verify(int nsh, const int *bas, const int64_t *ao_offs, int64_t nao, int cart,
+    const double Q[9], const double *S_d, const gdft_blas *bl, int nabel, const gdft_soao *so, double *U_so) {
+    double Dsph[5][81], Ccart[5][225];
+    wigner_d_all(Q, Dsph);
+    for (int l = 0; l <= 4; l++)
+        cart_rot_shell(l, Q, Ccart[l]);
+    const gdft_mark mark = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)(15 * nao) * sizeof(double));
+    double *su = gdft_take((size_t)(nao * nao) * sizeof(double));
+    double *usu = gdft_take((size_t)(nao * nao) * sizeof(double));
+    if (!tmp || !su || !usu) {
+        gdft_arena_free(mark);
+        return 0;
+    }
+    for (int s = 0; s < nsh; s++) {
+        const int l = bas[s * 8 + 1], nctr = bas[s * 8 + 3];
+        const int64_t off = ao_offs[s];
+        const int64_t nf = (ao_offs[s + 1] - off) / (nctr > 0 ? nctr : 1);
+        const int sh_cart = cart || (l >= 2 && nf == (int64_t)((l + 1) * (l + 2) / 2));
+        const double *W = sh_cart ? Ccart[l] : Dsph[l];
+        for (int c = 0; c < nctr; c++) {
+            double *blk = U_so + (off + c * nf) * nao;
+            for (int64_t p = 0; p < nf; p++)
+                for (int64_t col = 0; col < nao; col++) {
+                    double acc = 0.0;
+                    for (int64_t q = 0; q < nf; q++)
+                        acc += W[q * nf + p] * blk[q * nao + col];
+                    tmp[p * nao + col] = acc;
+                }
+            memcpy(blk, tmp, (size_t)(nf * nao) * sizeof(double));
+        }
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nao, nao, 1.0, S_d, nao, U_so, nao, 0.0, su, nao);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nao, nao, nao, 1.0, U_so, nao, su, nao, 0.0, usu, nao);
+    double max_off = 0.0;
+    for (int r1 = 0; r1 < nabel; r1++)
+        for (int r2 = r1 + 1; r2 < nabel; r2++)
+            for (int64_t i = so->blk_off[r1]; i < so->blk_off[r1 + 1]; i++)
+                for (int64_t j = so->blk_off[r2]; j < so->blk_off[r2 + 1]; j++) {
+                    const double d = fabs(usu[i * nao + j]);
+                    if (d > max_off)
+                        max_off = d;
+                }
+    gdft_arena_free(mark);
+    return max_off < 1e-8;
+}
+
 int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const int *bas,
     const int64_t *ao_offs, int64_t nao, int cart, const double *S_d, const gdft_blas *bl,
     double tol, gdft_soao *so) {
@@ -1340,7 +1782,7 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
     so->blk_off[0] = 0;
     so->blk_off[1] = nao;
     so->blk_n[0] = nao;
-    if (natm <= 1 || nao <= 1 || !z || !xyz || !bas || !ao_offs || !S_d || !bl)
+    if (natm <= 0 || nao <= 1 || !z || !xyz || !bas || !ao_offs || !S_d || !bl)
         return 0;
 
     gdft_pg pg;
@@ -1359,96 +1801,41 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
         return 0;
     }
 
-    /* Verify all Abelian ops are axis-aligned reflections/inversions in the molecular frame */
+    int aligned = 1;
     int sg[GDFT_PG_ABEL][3];
-    for (int g = 0; g < nabel; g++) {
+    for (int g = 0; g < nabel && aligned; g++) {
         const double *R = orb.r_mat + g * 9;
         for (int i = 0; i < 3; i++)
             for (int j = 0; j < 3; j++) {
                 if (i == j) {
-                    if (fabs(fabs(R[3 * i + j]) - 1.0) > 1e-7) {
-                        gdft_pg_orbits_free(&orb);
-                        return 0;
-                    }
-                    sg[g][i] = R[3 * i + j] > 0.0 ? 1 : -1;
-                } else if (fabs(R[3 * i + j]) > 1e-7) {
-                    gdft_pg_orbits_free(&orb);
-                    return 0;
-                }
+                    if (fabs(fabs(R[3 * i + j]) - 1.0) > 1e-7)
+                        aligned = 0;
+                    else
+                        sg[g][i] = R[3 * i + j] > 0.0 ? 1 : -1;
+                } else if (fabs(R[3 * i + j]) > 1e-7)
+                    aligned = 0;
             }
     }
+    if (!aligned) {
+        for (int g = 0; g < nabel; g++)
+            memcpy(sg[g], pg.aop[g], 3 * sizeof(int));
+    }
 
-    /* Map each atom to its first shell index and shell count */
-    int *atm_sh0 = pg_alloc64((size_t)natm * sizeof(int));
-    int *atm_nsh = pg_zalloc64((size_t)natm * sizeof(int));
     int64_t *ao_perm = pg_alloc64((size_t)(nabel * nao) * sizeof(int64_t));
     signed char *ao_sign = pg_alloc64((size_t)(nabel * nao) * sizeof(signed char));
-    if (!atm_sh0 || !atm_nsh || !ao_perm || !ao_sign) {
-        free(atm_sh0); free(atm_nsh); free(ao_perm); free(ao_sign);
+    double *U_so = pg_zalloc64((size_t)(nao * nao) * sizeof(double));
+    if (!ao_perm || !ao_sign || !U_so) {
+        free(ao_perm);
+        free(ao_sign);
+        free(U_so);
         gdft_pg_orbits_free(&orb);
         return 0;
     }
-    for (int a = 0; a < natm; a++)
-        atm_sh0[a] = -1;
-    for (int s = 0; s < nsh; s++) {
-        const int a = bas[s * 8 + 0];
-        if (a < 0 || a >= natm) {
-            free(atm_sh0); free(atm_nsh); free(ao_perm); free(ao_sign);
-            gdft_pg_orbits_free(&orb);
-            return 0;
-        }
-        if (atm_sh0[a] < 0)
-            atm_sh0[a] = s;
-        atm_nsh[a]++;
-    }
 
-    /* Build signed AO permutation for every Abelian op g */
-    int ok = 1;
-    for (int g = 0; g < nabel && ok; g++) {
-        for (int s = 0; s < nsh && ok; s++) {
-            const int a = bas[s * 8 + 0];
-            const int l = bas[s * 8 + 1];
-            const int nctr = bas[s * 8 + 3];
-            const int b = orb.perm[g * natm + a];
-            const int local_s = s - atm_sh0[a];
-            if (b < 0 || b >= natm || local_s < 0 || local_s >= atm_nsh[b]) {
-                ok = 0;
-                break;
-            }
-            const int sb = atm_sh0[b] + local_s;
-            if (bas[sb * 8 + 1] != l || bas[sb * 8 + 3] != nctr) {
-                ok = 0;
-                break;
-            }
-            const int64_t off_a = ao_offs[s], off_b = ao_offs[sb];
-            const int64_t nf = (ao_offs[s + 1] - off_a) / (nctr > 0 ? nctr : 1);
-            if (ao_offs[sb + 1] - off_b != nctr * nf || l > 4) {
-                ok = 0;
-                break;
-            }
-            for (int c = 0; c < nctr; c++)
-                for (int64_t m = 0; m < nf; m++) {
-                    const int sh_cart = cart || (l >= 2 && nf == (int64_t)((l + 1) * (l + 2) / 2));
-                    const int par = sh_cart ? ao_cart_parity(l, (int)m, sg[g][0], sg[g][1], sg[g][2])
-                                         : ao_sph_parity(l, (int)m, sg[g][0], sg[g][1], sg[g][2]);
-                    if (par == 0) {
-                        ok = 0;
-                        break;
-                    }
-                    const int64_t mu = off_a + c * nf + m;
-                    const int64_t nu = off_b + c * nf + m;
-                    ao_perm[g * nao + mu] = nu;
-                    ao_sign[g * nao + mu] = (signed char)par;
-                }
-        }
-    }
-    free(atm_sh0);
-    free(atm_nsh);
-
-    /* Exact algebraic self-verification: D_g^T S D_g == S to < 1e-10 */
-    if (ok) {
+    int ok = soao_build_perm(natm, nsh, bas, ao_offs, nao, cart, &orb, sg, ao_perm, ao_sign);
+    if (ok && aligned) {
         double max_s_err = 0.0;
-        for (int g = 1; g < nabel && ok; g++) {
+        for (int g = 1; g < nabel; g++) {
             const int64_t *pg_ao = ao_perm + g * nao;
             const signed char *sg_ao = ao_sign + g * nao;
             for (int64_t i = 0; i < nao; i++) {
@@ -1464,68 +1851,15 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
         if (max_s_err > 1e-9)
             ok = 0;
     }
+    if (ok)
+        ok = soao_project_u(nabel, nao, chi, ao_perm, ao_sign, so, U_so);
+    if (ok && !aligned)
+        ok = soao_rotate_and_verify(nsh, bas, ao_offs, nao, cart, pg.rot, S_d, bl, nabel, so, U_so);
 
     if (!ok) {
+        free(U_so);
         free(ao_perm);
         free(ao_sign);
-        gdft_pg_orbits_free(&orb);
-        return 0;
-    }
-
-    /* Build orthonormal SOAO matrix U_so (nao, nao), column-blocked by Abelian irrep */
-    double *U_so = pg_zalloc64((size_t)(nao * nao) * sizeof(double));
-    unsigned char *seen = pg_zalloc64((size_t)nao);
-    double *vec = pg_alloc64((size_t)nao * sizeof(double));
-    if (!U_so || !seen || !vec) {
-        free(U_so); free(seen); free(vec); free(ao_perm); free(ao_sign);
-        gdft_pg_orbits_free(&orb);
-        return 0;
-    }
-
-    int64_t col = 0;
-    for (int r = 0; r < nabel; r++) {
-        so->blk_off[r] = col;
-        memset(seen, 0, (size_t)nao);
-        for (int64_t mu = 0; mu < nao; mu++) {
-            if (seen[mu])
-                continue;
-            /* Mark entire AO orbit of mu */
-            int64_t orb_ao[GDFT_PG_ABEL];
-            int norb = 0;
-            for (int g = 0; g < nabel; g++) {
-                const int64_t nu = ao_perm[g * nao + mu];
-                if (!seen[nu]) {
-                    seen[nu] = 1;
-                    orb_ao[norb++] = nu;
-                }
-            }
-            /* Project mu onto irrep r: v = sum_g chi[r][g] * sign_g(mu) * e_{perm_g(mu)} */
-            for (int k = 0; k < norb; k++)
-                vec[orb_ao[k]] = 0.0;
-            for (int g = 0; g < nabel; g++) {
-                const int64_t nu = ao_perm[g * nao + mu];
-                vec[nu] += (double)(chi[r][g] * (int)ao_sign[g * nao + mu]);
-            }
-            double n2 = 0.0;
-            for (int k = 0; k < norb; k++)
-                n2 += vec[orb_ao[k]] * vec[orb_ao[k]];
-            if (n2 > 1e-8) {
-                const double inv = 1.0 / sqrt(n2);
-                if (col < nao) {
-                    for (int k = 0; k < norb; k++)
-                        U_so[orb_ao[k] * nao + col] = vec[orb_ao[k]] * inv;
-                    col++;
-                }
-            }
-        }
-        so->blk_n[r] = col - so->blk_off[r];
-    }
-    so->blk_off[nabel] = col;
-    free(seen);
-    free(vec);
-
-    if (col != nao) {
-        free(U_so); free(ao_perm); free(ao_sign);
         gdft_pg_orbits_free(&orb);
         so->nirr = 1;
         so->blk_off[0] = 0;
@@ -1537,8 +1871,13 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
     so->nirr = nabel;
     memcpy(so->chi, chi, sizeof(chi));
     so->U_so = U_so;
-    so->ao_perm = ao_perm;
-    so->ao_sign = ao_sign;
+    if (aligned) {
+        so->ao_perm = ao_perm;
+        so->ao_sign = ao_sign;
+    } else {
+        free(ao_perm);
+        free(ao_sign);
+    }
     so->natm = natm;
     so->nu = (int)orb.nu;
     so->atm_orbit = pg_alloc64((size_t)natm * sizeof(int));
@@ -1549,6 +1888,13 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
         memcpy(so->rep_atm, orb.rep_atm, (size_t)orb.nu * sizeof(int));
         for (int a = 0; a < natm; a++)
             so->orb_mult[orb.atm_orbit[a]]++;
+    } else {
+        free(so->atm_orbit);
+        free(so->rep_atm);
+        free(so->orb_mult);
+        so->atm_orbit = NULL;
+        so->rep_atm = NULL;
+        so->orb_mult = NULL;
     }
     gdft_pg_orbits_free(&orb);
     return 0;
@@ -1685,7 +2031,6 @@ int gdft_dpd_contract_ov(const gdft_dpd_table *dpd, const void *blas, const doub
     if (!dpd || !A_ov || !B_ov || !C_out)
         return -1;
     const int64_t nocc = dpd->nocc, nvirt = dpd->nvirt;
-    double total = 0.0;
     for (int G = 0; G < dpd->nirr; G++) {
         double gsum = 0.0;
         for (int64_t i = 0; i < nocc; i++) {
@@ -1696,7 +2041,6 @@ int gdft_dpd_contract_ov(const gdft_dpd_table *dpd, const void *blas, const doub
             }
         }
         C_out[G] = gsum;
-        total += gsum;
     }
     return 0;
 }
