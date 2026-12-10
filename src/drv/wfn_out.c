@@ -34,11 +34,23 @@ static int wfn_type_code(int l, int comp) {
     return 1;
 }
 
+typedef enum {
+    WFN_FMT_WFN = 1,
+    WFN_FMT_WFX = 2,
+    WFN_FMT_MOLDEN = 3,
+} wfn_export_fmt;
+
+typedef enum {
+    CUBE_KIND_DENSITY = 1,
+    CUBE_KIND_ORBITAL = 2,
+    CUBE_KIND_POTENTIAL = 3,
+} cube_field_kind;
+
 int gdft_wfn_write_e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double energy, int fmt, FILE *fp) {
     if (!w || !job || !m || !fp)
         return -1;
     const int nmo = (int)w->nmo, n = (int)w->n, ns = m->nspin;
-    if (fmt == 3) {
+    if (fmt == WFN_FMT_MOLDEN) {
         /* Full MOLDEN format: [Atoms], [GTO], [5D]/[7F], and [MO] (alpha + beta) */
         wfn_fmt(fp, "[Molden Format]\n[Atoms] AU\n");
         for (int a = 0; a < m->natm; a++)
@@ -89,7 +101,7 @@ int gdft_wfn_write_e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     }
     const int nocc_tot = ns == 1 ? m->nel[0] : (m->nel[0] + m->nel[1]);
 
-    if (fmt == 2) {
+    if (fmt == WFN_FMT_WFX) {
         /* AIMAll WFX XML format */
         wfn_fmt(fp, "<Title>\nGDFT WFX Wavefunction\n</Title>\n");
         wfn_fmt(fp, "<Keywords>\nGTO\n</Keywords>\n");
@@ -255,10 +267,6 @@ int gdft_wfn_write_e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, 
     return 0;
 }
 
-int gdft_wfn_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int fmt, FILE *fp) {
-    return gdft_wfn_write_e(w, job, m, 0.0, fmt, fp);
-}
-
 int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int kind, FILE *fp) {
     if (!w || !job || !m || !fp || m->natm <= 0)
         return -1;
@@ -288,8 +296,8 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
         step[c] = span / (double)(cnt - 1);
     }
     wfn_fmt(fp, "GDFT Cube file (%s)\nGenerated on real 3D molecular grid (bohr)\n",
-        kind == 2 ? "Orbitals" : kind == 3 ? "Potential"
-                                           : "Density");
+        kind == CUBE_KIND_ORBITAL ? "Orbitals" : kind == CUBE_KIND_POTENTIAL ? "Potential"
+                                                                             : "Density");
     wfn_fmt(fp, "%5d %12.6f %12.6f %12.6f\n", m->natm, (double)org[0], (double)org[1], (double)org[2]);
     wfn_fmt(fp, "%5d %12.6f %12.6f %12.6f\n", ng[0], (double)step[0], 0.0, 0.0);
     wfn_fmt(fp, "%5d %12.6f %12.6f %12.6f\n", ng[1], 0.0, (double)step[1], 0.0);
@@ -382,7 +390,7 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
                 }
 
                 double tile_vals[64];
-                if (kind == 3) {
+                if (kind == CUBE_KIND_POTENTIAL) {
                     for (int64_t p = 0; p < ntile; p++) {
                         const double gx = pts_t[p], gy = pts_t[ntile + p], gz = pts_t[2 * ntile + p];
                         double v = 0.0;
@@ -401,7 +409,7 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
                 }
 
                 if (nact > 0 && gdft_xc_bas_eval(&m->xc_basis, pts_t, ntile, 64, 0, act_sh, nact_sh, nact, job->nthreads, ao) == 0) {
-                    if (kind == 2 && w->C) {
+                    if (kind == CUBE_KIND_ORBITAL && w->C) {
                         for (int64_t p = 0; p < ntile; p++) {
                             double psi = 0.0;
                             for (int64_t mu = 0; mu < nact; mu++)
@@ -420,7 +428,7 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
                             for (int64_t mu = 0; mu < nact; mu++) {
                                 const double *am = ao + mu * ntile;
                                 const double *tm = tmp + mu * ntile;
-                                if (kind == 3) {
+                                if (kind == CUBE_KIND_POTENTIAL) {
                                     for (int64_t p = 0; p < ntile; p++)
                                         tile_vals[p] -= am[p] * tm[p];
                                 } else {
@@ -439,7 +447,7 @@ int gdft_cube_write(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
                                         acc += drow[nu] * ao[nu * ntile + p];
                                     rho += pm * acc;
                                 }
-                                tile_vals[p] = (kind == 3) ? (tile_vals[p] - rho) : rho;
+                                tile_vals[p] = (kind == CUBE_KIND_POTENTIAL) ? (tile_vals[p] - rho) : rho;
                             }
                         }
                     }

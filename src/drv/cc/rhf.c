@@ -1408,7 +1408,7 @@ static void rhf_t_build_w3(const gdft_blas *bl, int64_t o, int64_t v,
     }
 }
 
-static inline double rhf_t_contract_v3(int64_t v, double eijk, const double *restrict eps_v,
+static inline double rhf_t_contract_ijk(int64_t v, double eijk, const double *restrict eps_v,
     const double *restrict t1_i, const double *restrict t1_j, const double *restrict t1_k,
     const double *restrict g_ij, const double *restrict g_ji,
     const double *restrict g_ik, const double *restrict g_ki,
@@ -1722,14 +1722,14 @@ static int rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
             const int64_t i = ti_a[idx], j = tj_a[idx], k = tk_a[idx];
             if (i > j && j > k) {
                 rhf_t_build_w3(bl, o, v, i, j, k, g_k, t2, t2_abm, ooov_jk, w3, out);
-                et += 2.0 * rhf_t_contract_v3(v, eps_o[i] + eps_o[j] + eps_o[k], eps_v,
+                et += 2.0 * rhf_t_contract_ijk(v, eps_o[i] + eps_o[j] + eps_o[k], eps_v,
                     t1 + i * v, t1 + j * v, t1 + k * v,
                     ovov_ij + (i * o + j) * v2, ovov_ij + (j * o + i) * v2,
                     ovov_ij + (i * o + k) * v2, ovov_ij + (k * o + i) * v2,
                     ovov_ij + (j * o + k) * v2, ovov_ij + (k * o + j) * v2, w3);
             } else {
                 rhf_t_build_w3_deg(bl, o, v, i, j, k, g_k, t2, t2_abm, ooov_jk, w3, out);
-                et += rhf_t_contract_v3(v, eps_o[i] + eps_o[j] + eps_o[k], eps_v,
+                et += rhf_t_contract_ijk(v, eps_o[i] + eps_o[j] + eps_o[k], eps_v,
                     t1 + i * v, t1 + j * v, t1 + k * v,
                     ovov_ij + (i * o + j) * v2, ovov_ij + (j * o + i) * v2,
                     ovov_ij + (i * o + k) * v2, ovov_ij + (k * o + i) * v2,
@@ -1784,6 +1784,17 @@ static void rhf_diis_step(int nth, int64_t o, int64_t v, int64_t namp_sym, int n
     }
 }
 
+typedef enum {
+    CC_RHF_CCSD = 0,
+    CC_RHF_CCSD_T = 1,
+    CC_RHF_QCISD = 2,
+    CC_RHF_QCISD_T = 3,
+    CC_RHF_CISD = 4,
+    CC_RHF_MP3 = 5,
+    CC_RHF_MP4SDQ = 6,
+    CC_RHF_MP4 = 7,
+} cc_rhf_kind;
+
 int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, int64_t v, int64_t nfit,
     const double *b_oo, const double *b_ov, const double *b_vv,
     const double *ex_oooo, const double *ex_ooov, const double *ex_ovov,
@@ -1792,9 +1803,9 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
     double *e_corr, double **out_t1, double **out_t2) {
     GDFT_SPAN_FN("cc");
     (void)job;
-    const int triples = (kind == 1);
-    const int cisd = (kind == 2);
-    const int mp_mode = (kind == 3 || kind == 4 || kind == 5);
+    const int triples = (kind == CC_RHF_CCSD_T);
+    const int cisd = (kind == CC_RHF_QCISD);
+    const int mp_mode = (kind == CC_RHF_QCISD_T || kind == CC_RHF_CISD || kind == CC_RHF_MP3);
     const int use_exact = (ex_oooo != NULL);
     const int n_diis = (diis_max > 0 && diis_max <= CC_DIIS_CAP) ? diis_max : (diis_max > CC_DIIS_CAP ? CC_DIIS_CAP : CC_DIIS);
     const int64_t o2 = o * o, v2 = v * v, ov = o * v, o2v2 = o2 * v2;
@@ -1875,7 +1886,7 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
 
     int diis_cnt = 0;
     double ec = 0.0, prev_r = 1e9;
-    const int n_iter = mp_mode ? (kind == 5 ? 1 : 2) : maxit;
+    const int n_iter = mp_mode ? (kind == CC_RHF_MP3 ? 1 : 2) : maxit;
     if (mp_mode) {
         for (int64_t i = 0; i < o2v2; i++) ec += c.l_oovv_cd[i] * t2[i];
     }
@@ -1941,7 +1952,7 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
                 }
             }
 
-        if (mp_mode && kind == 5) {
+        if (mp_mode && kind == CC_RHF_MP3) {
             ec = 0.0;
             for (int64_t i = 0; i < o2v2; i++) ec += c.l_oovv_cd[i] * t2[i];
             break;

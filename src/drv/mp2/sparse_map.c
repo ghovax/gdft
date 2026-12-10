@@ -178,38 +178,8 @@ static inline void smap_cell_coords(const smap_cells *c, const double *r, int64_
     *iz = z;
 }
 
-int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
-    const double *lmo_ao, const double *pao_ao, const int *pao_atm, const double *ovlp,
-    int64_t o, int64_t npao, double t_cut_do, double t_cut_mkn) {
-    const gdft_dfit *df = smap_dfit(w);
-    GDFT_SPAN_STAGE(_sp_smap, "local", "smap_init");
-    if (!sm || !w || !job || !m || !lmo_ao || !pao_atm || !ovlp || !job->ci || !job->ci->eri2c || !job->ci->eri3c)
-        return -1;
-    memset(sm, 0, sizeof(*sm));
-    const int64_t n = m->nao, nbas = m->nbas;
-    const int64_t naux_sh = df->nsh - nbas;
-    const int natm = m->natm;
-    if (naux_sh <= 0 || o <= 0)
-        return -1;
-
-    sm->n = n;
-    sm->o = o;
-    sm->npao = npao;
-    sm->nbas = nbas;
-    sm->naux_sh = naux_sh;
-    sm->naux = df->naux;
-    sm->natm = natm;
-
-    sm->aux_sh_atm = malloc((size_t)naux_sh * sizeof(int));
-    if (!sm->aux_sh_atm) {
-        gdft_smap_free(sm, job);
-        return -1;
-    }
-    for (int64_t q = 0; q < naux_sh; q++)
-        sm->aux_sh_atm[q] = df->bas[(nbas + q) * BAS_SLOTS + ATOM_OF];
-
-    const gdft_mark mark = gdft_arena_mark();
-
+static void smap_build_doi_csr(const gdft_mol *m, int64_t nbas, smap_cells *cells,
+    int64_t **doi_off_out, int64_t **doi_idx_out, double **doi_val_out) {
     /* Compute per-shell Gaussian bounding radii r_sh[s] = sqrt(45.0 / alpha_min) for exact DOI and Schwarz screening */
     double *r_sh = gdft_take((size_t)nbas * sizeof(double));
     double *doi_diag = gdft_take((size_t)nbas * sizeof(double));
@@ -232,26 +202,25 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     }
 
     /* Build 3D spatial cell list over AO shells */
-    smap_cells cells;
-    smap_cells_build(m, nbas, 2.0 * max_r_sh, &cells);
+    smap_cells_build(m, nbas, 2.0 * max_r_sh, cells);
 
     /* Build sparse CSR AO-shell DOI matrix (exact zero outside r_sh[s1] + r_sh[s2]) */
     int64_t *doi_off = gdft_take_zeros((size_t)(nbas + 1) * sizeof(int64_t));
     for (int64_t s1 = 0; s1 < nbas; s1++) {
         const double *r1 = m->xyz_d + (size_t)m->sh_atm[s1] * 3;
         int64_t ix, iy, iz;
-        smap_cell_coords(&cells, r1, &ix, &iy, &iz);
+        smap_cell_coords(cells, r1, &ix, &iy, &iz);
         int64_t cnt = 0;
         for (int64_t dx = -1; dx <= 1; dx++) {
             const int64_t jx = ix + dx;
-            if (jx < 0 || jx >= cells.nc[0]) continue;
+            if (jx < 0 || jx >= cells->nc[0]) continue;
             for (int64_t dy = -1; dy <= 1; dy++) {
                 const int64_t jy = iy + dy;
-                if (jy < 0 || jy >= cells.nc[1]) continue;
+                if (jy < 0 || jy >= cells->nc[1]) continue;
                 for (int64_t dz = -1; dz <= 1; dz++) {
                     const int64_t jz = iz + dz;
-                    if (jz < 0 || jz >= cells.nc[2]) continue;
-                    for (int64_t s2 = cells.head[(jx * cells.nc[1] + jy) * cells.nc[2] + jz]; s2 >= 0; s2 = cells.next[s2]) {
+                    if (jz < 0 || jz >= cells->nc[2]) continue;
+                    for (int64_t s2 = cells->head[(jx * cells->nc[1] + jy) * cells->nc[2] + jz]; s2 >= 0; s2 = cells->next[s2]) {
                         const double *r2 = m->xyz_d + (size_t)m->sh_atm[s2] * 3;
                         const double rx = r1[0] - r2[0], ry = r1[1] - r2[1], rz = r1[2] - r2[2];
                         const double rcut = r_sh[s1] + r_sh[s2];
@@ -270,18 +239,18 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         const double *r1 = m->xyz_d + (size_t)m->sh_atm[s1] * 3;
         const double d1 = doi_diag[s1];
         int64_t ix, iy, iz;
-        smap_cell_coords(&cells, r1, &ix, &iy, &iz);
+        smap_cell_coords(cells, r1, &ix, &iy, &iz);
         int64_t pos = doi_off[s1];
         for (int64_t dx = -1; dx <= 1; dx++) {
             const int64_t jx = ix + dx;
-            if (jx < 0 || jx >= cells.nc[0]) continue;
+            if (jx < 0 || jx >= cells->nc[0]) continue;
             for (int64_t dy = -1; dy <= 1; dy++) {
                 const int64_t jy = iy + dy;
-                if (jy < 0 || jy >= cells.nc[1]) continue;
+                if (jy < 0 || jy >= cells->nc[1]) continue;
                 for (int64_t dz = -1; dz <= 1; dz++) {
                     const int64_t jz = iz + dz;
-                    if (jz < 0 || jz >= cells.nc[2]) continue;
-                    for (int64_t s2 = cells.head[(jx * cells.nc[1] + jy) * cells.nc[2] + jz]; s2 >= 0; s2 = cells.next[s2]) {
+                    if (jz < 0 || jz >= cells->nc[2]) continue;
+                    for (int64_t s2 = cells->head[(jx * cells->nc[1] + jy) * cells->nc[2] + jz]; s2 >= 0; s2 = cells->next[s2]) {
                         const double *r2 = m->xyz_d + (size_t)m->sh_atm[s2] * 3;
                         const double rx = r1[0] - r2[0], ry = r1[1] - r2[1], rz = r1[2] - r2[2];
                         const double rcut = r_sh[s1] + r_sh[s2];
@@ -300,6 +269,29 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
             }
         }
     }
+    *doi_off_out = doi_off;
+    *doi_idx_out = doi_idx;
+    *doi_val_out = doi_val;
+}
+
+static int smap_grow_i64(int64_t **buf, int64_t *cap, int64_t need) {
+    while (need > *cap) {
+        *cap *= 2;
+        int64_t *tmp = realloc(*buf, (size_t)(*cap) * sizeof(int64_t));
+        if (!tmp)
+            return -1;
+        *buf = tmp;
+    }
+    return 0;
+}
+
+static int smap_build_lmo_domains(gdft_smap *sm, const gdft_job *job, const gdft_mol *m,
+    const double *lmo_ao, const int *pao_atm, const double *ovlp,
+    const int64_t *doi_off, const int64_t *doi_idx, const double *doi_val,
+    double t_cut_do, double t_cut_mkn, int full_domain,
+    int64_t **lmo_sh_off_out, int64_t **lmo_sh_idx_out, int64_t *pl_out, int64_t *pq_out) {
+    const int64_t n = sm->n, o = sm->o, npao = sm->npao, nbas = sm->nbas, naux_sh = sm->naux_sh;
+    const int natm = sm->natm;
 
     /* Build atom -> AO shell, atom -> PAO, and atom -> aux shell CSRs for O(1) domain assembly */
     int64_t *atm_sh_off = gdft_take_zeros((size_t)(natm + 1) * sizeof(int64_t));
@@ -326,14 +318,10 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
 
     /* Compute Mulliken populations, LMO shell norms, and sparse LMO significant-shell CSR in O(N) scratch */
     double *sl = gdft_take((size_t)(n * o) * sizeof(double));
-    if (!sl) {
-        gdft_arena_free(mark);
-        gdft_smap_free(sm, job);
+    if (!sl)
         return -1;
-    }
     job->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, ovlp, n, lmo_ao, o, 0.0, sl, o);
 
-    const int full_domain = (t_cut_do <= 0.0 && t_cut_mkn <= 0.0);
     int64_t cap_atm = o * 32 + 64, cap_sh = o * 64 + 128, cap_pao = o * 64 + 128, cap_aux = o * 64 + 128;
     int64_t cap_lmo = o * 64 + 128;
     sm->atm_off = calloc((size_t)(o + 1), sizeof(int64_t));
@@ -349,8 +337,6 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     if (!sm->atm_off || !sm->atm_idx || !sm->ao_sh_off || !sm->ao_sh_idx || !sm->pao_off || !sm->pao_idx
         || !sm->aux_sh_off || !sm->aux_sh_idx || !lmo_sh_idx) {
         free(lmo_sh_idx);
-        gdft_arena_free(mark);
-        gdft_smap_free(sm, job);
         return -1;
     }
 
@@ -379,16 +365,9 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
             }
             const double wn = sqrt(sn2);
             if (lm > 1.0e-10) {
-                if (pl >= cap_lmo) {
-                    cap_lmo *= 2;
-                    int64_t *tmp = realloc(lmo_sh_idx, (size_t)cap_lmo * sizeof(int64_t));
-                    if (!tmp) {
-                        free(lmo_sh_idx);
-                        gdft_arena_free(mark);
-                        gdft_smap_free(sm, job);
-                        return -1;
-                    }
-                    lmo_sh_idx = tmp;
+                if (smap_grow_i64(&lmo_sh_idx, &cap_lmo, pl + 1)) {
+                    free(lmo_sh_idx);
+                    return -1;
                 }
                 lmo_sh_idx[pl++] = s;
             }
@@ -448,16 +427,9 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
 
         /* Append atoms, AO shells, PAOs, and aux shells for LMO i */
         sm->atm_off[i] = pa;
-        while (pa + na > cap_atm) {
-            cap_atm *= 2;
-            int64_t *tmp = realloc(sm->atm_idx, (size_t)cap_atm * sizeof(int64_t));
-            if (!tmp) {
-                free(lmo_sh_idx);
-                gdft_arena_free(mark);
-                gdft_smap_free(sm, job);
-                return -1;
-            }
-            sm->atm_idx = tmp;
+        if (smap_grow_i64(&sm->atm_idx, &cap_atm, pa + na)) {
+            free(lmo_sh_idx);
+            return -1;
         }
         for (int64_t u = 0; u < na; u++) sm->atm_idx[pa++] = atm_list[u];
 
@@ -469,75 +441,41 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
             n_aux_i += atm_aux_off[a + 1] - atm_aux_off[a];
         }
         sm->ao_sh_off[i] = ps;
-        while (ps + n_sh_i > cap_sh) {
-            cap_sh *= 2;
-            int64_t *tmp = realloc(sm->ao_sh_idx, (size_t)cap_sh * sizeof(int64_t));
-            if (!tmp) {
-                free(lmo_sh_idx);
-                gdft_arena_free(mark);
-                gdft_smap_free(sm, job);
-                return -1;
-            }
-            sm->ao_sh_idx = tmp;
+        sm->pao_off[i] = pp;
+        sm->aux_sh_off[i] = pq;
+        if (smap_grow_i64(&sm->ao_sh_idx, &cap_sh, ps + n_sh_i)
+            || smap_grow_i64(&sm->pao_idx, &cap_pao, pp + n_pao_i)
+            || smap_grow_i64(&sm->aux_sh_idx, &cap_aux, pq + n_aux_i)) {
+            free(lmo_sh_idx);
+            return -1;
         }
         for (int64_t u = 0; u < na; u++) {
             const int64_t a = atm_list[u];
             for (int64_t k = atm_sh_off[a]; k < atm_sh_off[a + 1]; k++)
                 sm->ao_sh_idx[ps++] = atm_sh_idx[k];
-        }
-        qsort(sm->ao_sh_idx + sm->ao_sh_off[i], (size_t)n_sh_i, sizeof(int64_t), smap_cmp_i64);
-
-        sm->pao_off[i] = pp;
-        while (pp + n_pao_i > cap_pao) {
-            cap_pao *= 2;
-            int64_t *tmp = realloc(sm->pao_idx, (size_t)cap_pao * sizeof(int64_t));
-            if (!tmp) {
-                free(lmo_sh_idx);
-                gdft_arena_free(mark);
-                gdft_smap_free(sm, job);
-                return -1;
-            }
-            sm->pao_idx = tmp;
-        }
-        for (int64_t u = 0; u < na; u++) {
-            const int64_t a = atm_list[u];
             for (int64_t k = atm_pao_off[a]; k < atm_pao_off[a + 1]; k++)
                 sm->pao_idx[pp++] = atm_pao_idx[k];
-        }
-        qsort(sm->pao_idx + sm->pao_off[i], (size_t)n_pao_i, sizeof(int64_t), smap_cmp_i64);
-
-        sm->aux_sh_off[i] = pq;
-        while (pq + n_aux_i > cap_aux) {
-            cap_aux *= 2;
-            int64_t *tmp = realloc(sm->aux_sh_idx, (size_t)cap_aux * sizeof(int64_t));
-            if (!tmp) {
-                free(lmo_sh_idx);
-                gdft_arena_free(mark);
-                gdft_smap_free(sm, job);
-                return -1;
-            }
-            sm->aux_sh_idx = tmp;
-        }
-        for (int64_t u = 0; u < na; u++) {
-            const int64_t a = atm_list[u];
             for (int64_t k = atm_aux_off[a]; k < atm_aux_off[a + 1]; k++)
                 sm->aux_sh_idx[pq++] = atm_aux_idx[k];
         }
+        qsort(sm->ao_sh_idx + sm->ao_sh_off[i], (size_t)n_sh_i, sizeof(int64_t), smap_cmp_i64);
+        qsort(sm->pao_idx + sm->pao_off[i], (size_t)n_pao_i, sizeof(int64_t), smap_cmp_i64);
         qsort(sm->aux_sh_idx + sm->aux_sh_off[i], (size_t)n_aux_i, sizeof(int64_t), smap_cmp_i64);
-
         for (int64_t u = 0; u < na; u++) mark_atm[atm_list[u]] = 0;
     }
     sm->atm_off[o] = pa;
     sm->ao_sh_off[o] = ps;
     sm->pao_off[o] = pp;
     sm->aux_sh_off[o] = pq;
+    *lmo_sh_off_out = lmo_sh_off;
+    *lmo_sh_idx_out = lmo_sh_idx;
+    *pl_out = pl;
+    *pq_out = pq;
+    return 0;
+}
 
-    if (!pao_ao) {
-        free(lmo_sh_idx);
-        gdft_arena_free(mark);
-        return 0;
-    }
-
+static void smap_build_schwarz_csr(const gdft_wfn *w, const gdft_mol *m, const smap_cells *cells,
+    int64_t nbas, int64_t **sp_off_out, int64_t **sp_idx_out) {
     /* Build sparse AO-shell Schwarz neighbor CSR via spatial cell list */
     int64_t *sp_off = gdft_take_zeros((size_t)(nbas + 1) * sizeof(int64_t));
     for (int64_t s1 = 0; s1 < nbas; s1++) {
@@ -547,17 +485,17 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         } else {
             const double *r1 = m->xyz_d + (size_t)m->sh_atm[s1] * 3;
             int64_t ix, iy, iz;
-            smap_cell_coords(&cells, r1, &ix, &iy, &iz);
+            smap_cell_coords(cells, r1, &ix, &iy, &iz);
             for (int64_t dx = -1; dx <= 1; dx++) {
                 const int64_t jx = ix + dx;
-                if (jx < 0 || jx >= cells.nc[0]) continue;
+                if (jx < 0 || jx >= cells->nc[0]) continue;
                 for (int64_t dy = -1; dy <= 1; dy++) {
                     const int64_t jy = iy + dy;
-                    if (jy < 0 || jy >= cells.nc[1]) continue;
+                    if (jy < 0 || jy >= cells->nc[1]) continue;
                     for (int64_t dz = -1; dz <= 1; dz++) {
                         const int64_t jz = iz + dz;
-                        if (jz < 0 || jz >= cells.nc[2]) continue;
-                        for (int64_t s2 = cells.head[(jx * cells.nc[1] + jy) * cells.nc[2] + jz]; s2 >= 0; s2 = cells.next[s2]) {
+                        if (jz < 0 || jz >= cells->nc[2]) continue;
+                        for (int64_t s2 = cells->head[(jx * cells->nc[1] + jy) * cells->nc[2] + jz]; s2 >= 0; s2 = cells->next[s2]) {
                             if (w->schwarz[s1 * nbas + s2] >= 1.0e-10)
                                 cnt++;
                         }
@@ -577,17 +515,17 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         } else {
             const double *r1 = m->xyz_d + (size_t)m->sh_atm[s1] * 3;
             int64_t ix, iy, iz;
-            smap_cell_coords(&cells, r1, &ix, &iy, &iz);
+            smap_cell_coords(cells, r1, &ix, &iy, &iz);
             for (int64_t dx = -1; dx <= 1; dx++) {
                 const int64_t jx = ix + dx;
-                if (jx < 0 || jx >= cells.nc[0]) continue;
+                if (jx < 0 || jx >= cells->nc[0]) continue;
                 for (int64_t dy = -1; dy <= 1; dy++) {
                     const int64_t jy = iy + dy;
-                    if (jy < 0 || jy >= cells.nc[1]) continue;
+                    if (jy < 0 || jy >= cells->nc[1]) continue;
                     for (int64_t dz = -1; dz <= 1; dz++) {
                         const int64_t jz = iz + dz;
-                        if (jz < 0 || jz >= cells.nc[2]) continue;
-                        for (int64_t s2 = cells.head[(jx * cells.nc[1] + jy) * cells.nc[2] + jz]; s2 >= 0; s2 = cells.next[s2]) {
+                        if (jz < 0 || jz >= cells->nc[2]) continue;
+                        for (int64_t s2 = cells->head[(jx * cells->nc[1] + jy) * cells->nc[2] + jz]; s2 >= 0; s2 = cells->next[s2]) {
                             if (w->schwarz[s1 * nbas + s2] >= 1.0e-10)
                                 sp_idx[pos++] = s2;
                         }
@@ -597,19 +535,14 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
             qsort(sp_idx + sp_off[s1], (size_t)(pos - sp_off[s1]), sizeof(int64_t), smap_cmp_i64);
         }
     }
+    *sp_off_out = sp_off;
+    *sp_idx_out = sp_idx;
+}
 
-    if (job->ci->opt_eri3c)
-        job->ci->opt_eri3c(&sm->opt_3c, (int *)m->atm, m->natm, df->bas, (int)df->nsh, df->env);
-    sm->w2 = gdft_query_work(job->ci->eri2c, 2, (int *)m->atm, m->natm, df->bas, df->nsh, df->env);
-    sm->w3 = gdft_query_work(job->ci->eri3c, 3, (int *)m->atm, m->natm, df->bas, df->nsh, df->env);
-
-    int64_t max_sh_fn = 1;
-    for (int64_t s = 0; s < df->nsh; s++) {
-        const int64_t d = df->offs[s + 1] - df->offs[s];
-        if (d > max_sh_fn)
-            max_sh_fn = d;
-    }
-
+static int smap_pack_ext_meta(gdft_smap *sm, const gdft_mol *m, const gdft_dfit *df,
+    const int64_t *lmo_sh_off, const int64_t *lmo_sh_idx, const int64_t *sp_off, const int64_t *sp_idx,
+    int64_t nnz_lmo, int64_t nnz_aux, int64_t max_sh_fn) {
+    const int64_t o = sm->o, nbas = sm->nbas;
     /* Build O(N) sparse extended AO shell CSR per LMO i via union of sp_nbrs(s1) for s1 in lmo_sh(i) */
     sm->ext_fn_cnt = calloc((size_t)o, sizeof(int64_t));
     sm->g_lmo = calloc((size_t)o, sizeof(double *));
@@ -618,11 +551,8 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     int64_t *ext_idx_tmp = malloc((size_t)cap_ext * sizeof(int64_t));
     int64_t *ext_fn_tmp = malloc((size_t)cap_ext * sizeof(int64_t));
     if (!sm->ext_fn_cnt || !sm->g_lmo || !ext_idx_tmp || !ext_fn_tmp) {
-        free(lmo_sh_idx);
         free(ext_idx_tmp);
         free(ext_fn_tmp);
-        gdft_arena_free(mark);
-        gdft_smap_free(sm, job);
         return -1;
     }
 
@@ -647,21 +577,15 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
             cap_ext *= 2;
             int64_t *tmp_idx = realloc(ext_idx_tmp, (size_t)cap_ext * sizeof(int64_t));
             if (!tmp_idx) {
-                free(lmo_sh_idx);
                 free(ext_idx_tmp);
                 free(ext_fn_tmp);
-                gdft_arena_free(mark);
-                gdft_smap_free(sm, job);
                 return -1;
             }
             ext_idx_tmp = tmp_idx;
             int64_t *tmp_fn = realloc(ext_fn_tmp, (size_t)cap_ext * sizeof(int64_t));
             if (!tmp_fn) {
-                free(lmo_sh_idx);
                 free(ext_idx_tmp);
                 free(ext_fn_tmp);
-                gdft_arena_free(mark);
-                gdft_smap_free(sm, job);
                 return -1;
             }
             ext_fn_tmp = tmp_fn;
@@ -681,8 +605,6 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
 
     /* Pack all O(N) sparse metadata into sm->ext_sh_pos (single allocation) */
     const int64_t nnz_ext = pe;
-    const int64_t nnz_lmo = pl;
-    const int64_t nnz_aux = pq;
     const int64_t off_ext_off = _SM_HDR_SIZE;
     const int64_t off_ext_idx = off_ext_off + (o + 1);
     const int64_t off_ext_fn = off_ext_idx + nnz_ext;
@@ -693,11 +615,8 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
 
     sm->ext_sh_pos = malloc((size_t)total_meta * sizeof(int64_t));
     if (!sm->ext_sh_pos) {
-        free(lmo_sh_idx);
         free(ext_idx_tmp);
         free(ext_fn_tmp);
-        gdft_arena_free(mark);
-        gdft_smap_free(sm, job);
         return -1;
     }
     sm->ext_sh_pos[_SM_HDR_EXT_OFF] = off_ext_off;
@@ -718,7 +637,6 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
     if (nnz_lmo > 0)
         memcpy(sm->ext_sh_pos + off_lmo_idx, lmo_sh_idx, (size_t)nnz_lmo * sizeof(int64_t));
 
-    free(lmo_sh_idx);
     free(ext_idx_tmp);
     free(ext_fn_tmp);
 
@@ -734,12 +652,22 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         const int64_t fn_i = sm->ext_fn_cnt[i] > 0 ? sm->ext_fn_cnt[i] : 1;
         const int64_t af_i = n_aux_fn_i > 0 ? n_aux_fn_i : 1;
         sm->g_lmo[i] = calloc((size_t)(af_i * fn_i), sizeof(double));
-        if (!sm->g_lmo[i]) {
-            gdft_arena_free(mark);
-            gdft_smap_free(sm, job);
+        if (!sm->g_lmo[i])
             return -1;
-        }
     }
+    return 0;
+}
+
+static int smap_fill_g_lmo(gdft_smap *sm, const gdft_job *job, const gdft_mol *m, const gdft_dfit *df,
+    const double *lmo_ao, const int64_t *sp_off, const int64_t *sp_idx,
+    int64_t nnz_aux, int64_t max_sh_fn, int full_domain) {
+    const int64_t o = sm->o, nbas = sm->nbas, naux_sh = sm->naux_sh;
+    const int64_t *ext_off = sm->ext_sh_pos + sm->ext_sh_pos[_SM_HDR_EXT_OFF];
+    const int64_t *ext_idx = sm->ext_sh_pos + sm->ext_sh_pos[_SM_HDR_EXT_IDX];
+    const int64_t *ext_fn = sm->ext_sh_pos + sm->ext_sh_pos[_SM_HDR_EXT_FN];
+    const int64_t *lmo_off = sm->ext_sh_pos + sm->ext_sh_pos[_SM_HDR_LMO_OFF];
+    const int64_t *lmo_idx = sm->ext_sh_pos + sm->ext_sh_pos[_SM_HDR_LMO_IDX];
+    const int64_t *gaux_off = sm->ext_sh_pos + sm->ext_sh_pos[_SM_HDR_GAUX_OFF];
 
     /* Build inverted aux_sh -> active LMOs CSR so 3c pass visits only O(N) active (q, s1, s2, i) tuples */
     int64_t *ql_off = gdft_take_zeros((size_t)(naux_sh + 1) * sizeof(int64_t));
@@ -761,24 +689,16 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
         }
     }
 
-    const int64_t *ext_off = sm->ext_sh_pos + off_ext_off;
-    const int64_t *ext_idx = sm->ext_sh_pos + off_ext_idx;
-    const int64_t *ext_fn = sm->ext_sh_pos + off_ext_fn;
-    const int64_t *lmo_off = sm->ext_sh_pos + off_lmo_off;
-    const int64_t *lmo_idx = sm->ext_sh_pos + off_lmo_idx;
-
     /* Single O(N) parallel pass over aux shells to populate local g_lmo[i] */
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    (void)nth;
     if (!full_domain || !df->mf.rm12) {
         const int64_t naux = sm->naux;
         const int64_t aux0 = df->offs[nbas];
         sm->v2c = calloc((size_t)(naux * naux), sizeof(double));
-        if (!sm->v2c) {
-            gdft_arena_free(mark);
-            gdft_smap_free(sm, job);
+        if (!sm->v2c)
             return -1;
-        }
-#pragma omp parallel num_threads(nth) if (nth > 1 && naux_sh >= 4)
+#pragma omp parallel num_threads(nth)
         {
             double *b2 = gdft_scr(0, (size_t)(max_sh_fn * max_sh_fn) * sizeof(double));
             double *w2 = sm->w2 > 0 ? gdft_scr(1, (size_t)sm->w2 * sizeof(double)) : NULL;
@@ -801,7 +721,7 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
             }
         }
     }
-#pragma omp parallel num_threads(nth) if (nth > 1 && naux_sh >= 4)
+#pragma omp parallel num_threads(nth)
     {
         double *b3 = gdft_scr(0, (size_t)(max_sh_fn * max_sh_fn * max_sh_fn) * sizeof(double));
         double *w3 = sm->w3 > 0 ? gdft_scr(1, (size_t)sm->w3 * sizeof(double)) : NULL;
@@ -886,6 +806,82 @@ int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const 
             for (int64_t u = 0; u < n_act_s1; u++)
                 t_in_act[t_act_s1[u]] = 0;
         }
+    }
+    return 0;
+}
+
+int gdft_smap_init(gdft_smap *sm, const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+    const double *lmo_ao, const double *pao_ao, const int *pao_atm, const double *ovlp,
+    int64_t o, int64_t npao, double t_cut_do, double t_cut_mkn) {
+    const gdft_dfit *df = smap_dfit(w);
+    GDFT_SPAN_STAGE(_sp_smap, "local", "smap_init");
+    if (!sm || !w || !job || !m || !lmo_ao || !pao_atm || !ovlp || !job->ci || !job->ci->eri2c || !job->ci->eri3c)
+        return -1;
+    memset(sm, 0, sizeof(*sm));
+    const int64_t n = m->nao, nbas = m->nbas;
+    const int64_t naux_sh = df->nsh - nbas;
+    const int natm = m->natm;
+    if (naux_sh <= 0 || o <= 0)
+        return -1;
+
+    sm->n = n;
+    sm->o = o;
+    sm->npao = npao;
+    sm->nbas = nbas;
+    sm->naux_sh = naux_sh;
+    sm->naux = df->naux;
+    sm->natm = natm;
+
+    sm->aux_sh_atm = malloc((size_t)naux_sh * sizeof(int));
+    if (!sm->aux_sh_atm) {
+        gdft_smap_free(sm, job);
+        return -1;
+    }
+    for (int64_t q = 0; q < naux_sh; q++)
+        sm->aux_sh_atm[q] = df->bas[(nbas + q) * BAS_SLOTS + ATOM_OF];
+
+    const gdft_mark mark = gdft_arena_mark();
+    smap_cells cells;
+    int64_t *doi_off = NULL, *doi_idx = NULL;
+    double *doi_val = NULL;
+    smap_build_doi_csr(m, nbas, &cells, &doi_off, &doi_idx, &doi_val);
+
+    const int full_domain = (t_cut_do <= 0.0 && t_cut_mkn <= 0.0);
+    int64_t *lmo_sh_off = NULL, *lmo_sh_idx = NULL;
+    int64_t pl = 0, pq = 0;
+    if (smap_build_lmo_domains(sm, job, m, lmo_ao, pao_atm, ovlp, doi_off, doi_idx, doi_val,
+            t_cut_do, t_cut_mkn, full_domain, &lmo_sh_off, &lmo_sh_idx, &pl, &pq)) {
+        gdft_arena_free(mark);
+        gdft_smap_free(sm, job);
+        return -1;
+    }
+    if (!pao_ao) {
+        free(lmo_sh_idx);
+        gdft_arena_free(mark);
+        return 0;
+    }
+
+    int64_t *sp_off = NULL, *sp_idx = NULL;
+    smap_build_schwarz_csr(w, m, &cells, nbas, &sp_off, &sp_idx);
+
+    if (job->ci->opt_eri3c)
+        job->ci->opt_eri3c(&sm->opt_3c, (int *)m->atm, m->natm, df->bas, (int)df->nsh, df->env);
+    sm->w2 = gdft_query_work(job->ci->eri2c, 2, (int *)m->atm, m->natm, df->bas, df->nsh, df->env);
+    sm->w3 = gdft_query_work(job->ci->eri3c, 3, (int *)m->atm, m->natm, df->bas, df->nsh, df->env);
+
+    int64_t max_sh_fn = 1;
+    for (int64_t s = 0; s < df->nsh; s++) {
+        const int64_t d = df->offs[s + 1] - df->offs[s];
+        if (d > max_sh_fn)
+            max_sh_fn = d;
+    }
+
+    const int pack_rc = smap_pack_ext_meta(sm, m, df, lmo_sh_off, lmo_sh_idx, sp_off, sp_idx, pl, pq, max_sh_fn);
+    free(lmo_sh_idx);
+    if (pack_rc || smap_fill_g_lmo(sm, job, m, df, lmo_ao, sp_off, sp_idx, pq, max_sh_fn, full_domain)) {
+        gdft_arena_free(mark);
+        gdft_smap_free(sm, job);
+        return -1;
     }
 
     gdft_arena_free(mark);

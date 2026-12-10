@@ -1536,10 +1536,6 @@ static int respond_with(const struct gdft_solv *s, double scl, const double *lu,
     return status ? -1 : 0;
 }
 
-static int respond(const struct gdft_solv *s, const double *volt, double *charges) {
-    return respond_with(s, s->scl, s->lu, s->piv, volt, charges);
-}
-
 /* Evaluate the PCM/SMD surface potential, apparent surface charges, solvation energy, and Fock contribution. */
 int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, double *fock, double *energy) {
     GDFT_SPAN_FN("drv");
@@ -1552,7 +1548,7 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     memcpy(s->volt, s->vnuc, (size_t)np * sizeof(double));
     int status = solv_vpot(s, m, dens, -1.0, s->volt);
     if (!status)
-        status = respond(s, s->volt, s->charges);
+        status = respond_with(s, s->scl, s->lu, s->piv, s->volt, s->charges);
     if (!status) {
         double sum = 0.0;
         for (int64_t p = 0; p < np; p++)
@@ -1714,11 +1710,6 @@ static int operator_grad_pair(const struct gdft_solv *s, double scale, double sc
     return status ? -1 : 0;
 }
 
-static int operator_grad(const struct gdft_solv *s, const double *volt, const double *chg, double *pt_rows,
-    double *atom_rows) {
-    return operator_grad_pair(s, 0.5, s->scl, s->lu, s->piv, volt, chg, volt, chg, pt_rows, atom_rows);
-}
-
 /* adds the gradient of the solvation energy at the converged total density; gdft_solv_fock ran for it */
 int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const double *dens, double *grad) {
     GDFT_SPAN_FN("drv");
@@ -1734,7 +1725,7 @@ int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
             volt[p] = (double)s->volt[p], chg[p] = (double)s->charges[p];
         double *nuc_atom = atom_rows + 3 * natm, *nuc_pt = pt_rows + 3 * np, *total = atom_rows + 6 * natm;
         gdft_nuc_frc(s->pts, s->expn, s->ctrs, s->chg, chg, np, natm, nuc_atom, nuc_pt);
-        status = operator_grad(s, volt, chg, pt_rows, atom_rows) || ints_grad(s, m, dens, chg, total);
+        status = operator_grad_pair(s, 0.5, s->scl, s->lu, s->piv, volt, chg, volt, chg, pt_rows, atom_rows) || ints_grad(s, m, dens, chg, total);
         for (int64_t p = 0; p < np && !status; p++)
             if (s->own[p] < 0)
                 continue;
@@ -1773,7 +1764,7 @@ int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const double *d0
         for (int64_t p = 0; p < np; p++)
             v0[p] = (double)s->volt[p], q0[p] = (double)s->charges[p];
         elec_volt(s, m, diff, vd);
-        status = respond(s, vd, qd);
+        status = respond_with(s, s->scl, s->lu, s->piv, vd, qd);
         if (!status) {
             gdft_nuc_frc(s->pts, s->expn, s->ctrs, s->chg, qd, np, natm, at + 3 * natm, pt + 3 * np);
             double *pt_t = gdft_take_zeros((size_t)(3 * np) * sizeof(double)), *at_t = gdft_take_zeros((size_t)(3 * natm) * sizeof(double));

@@ -278,8 +278,14 @@ int gdft_comm_sim_run(int n_ranks, gdft_comm_task_fn fn, void *ctx) {
 #endif
 }
 
+typedef enum {
+    COMM_SHARDED_XC_FOCK = 0,
+    COMM_SHARDED_DFK = 1,
+    COMM_SHARDED_MP2 = 2,
+} comm_sharded_mode;
+
 typedef struct {
-    int mode;
+    comm_sharded_mode mode;
     int64_t dim_a;
     int64_t dim_b;
     const double *in_a;
@@ -292,7 +298,7 @@ static int sharded_worker(const gdft_comm_t *comm, void *vctx) {
     const int rk = gdft_comm_rank(comm);
     const gdft_mark mk = gdft_arena_mark();
     int rc = 0;
-    if (c->mode == 0) {
+    if (c->mode == COMM_SHARDED_XC_FOCK) {
         /* Mode 0: XC-grid Fock contraction V_{mu,nu} = sum_g w_g phi_{g,mu} phi_{g,nu}. */
         const int64_t ng = c->dim_a, nao = c->dim_b, nn = nao * nao;
         double *phi = gdft_take((size_t)(ng * nao) * sizeof(double));
@@ -322,7 +328,7 @@ static int sharded_worker(const gdft_comm_t *comm, void *vctx) {
             rc = gdft_comm_allreduce_sum(comm, loc, glob, nn);
         if (!rc && rk == 0)
             memcpy(c->out_buf, glob, (size_t)nn * sizeof(double));
-    } else if (c->mode == 1) {
+    } else if (c->mode == COMM_SHARDED_DFK) {
         /* Mode 1: DF-K exchange contraction K_{mu,nu} = sum_P sum_k B_{P,mu,k} B_{P,nu,k}. */
         const int64_t naux = c->dim_a, nao = c->dim_b, nn = nao * nao;
         double *bten = gdft_take((size_t)(naux * nn) * sizeof(double));
@@ -352,7 +358,7 @@ static int sharded_worker(const gdft_comm_t *comm, void *vctx) {
             rc = gdft_comm_allreduce_sum(comm, loc, glob, nn);
         if (!rc && rk == 0)
             memcpy(c->out_buf, glob, (size_t)nn * sizeof(double));
-    } else if (c->mode == 2) {
+    } else if (c->mode == COMM_SHARDED_MP2) {
         /* Mode 2: MP2 correlation energy sharded over occupied pairs (i, j). */
         const int64_t o = c->dim_a, v = c->dim_b, ov = o * v;
         double *eri = gdft_take((size_t)(ov * ov) * sizeof(double));
@@ -397,11 +403,11 @@ int gdft_comm_sharded_kernel(int n_ranks, int mode, int64_t dim_a, int64_t dim_b
     GDFT_SPAN_STAGE(_sp_sh, "mpi", "sharded_kernel");
     if (n_ranks < 1 || dim_a <= 0 || dim_b <= 0 || !in_a || !out_buf)
         return -1;
-    if ((mode == 0 || mode == 2) && !in_b)
+    if (mode < COMM_SHARDED_XC_FOCK || mode > COMM_SHARDED_MP2)
         return -1;
-    if (mode < 0 || mode > 2)
+    if ((mode == COMM_SHARDED_XC_FOCK || mode == COMM_SHARDED_MP2) && !in_b)
         return -1;
-    sharded_ctx ctx = { .mode = mode, .dim_a = dim_a, .dim_b = dim_b, .in_a = in_a, .in_b = in_b, .out_buf = out_buf };
+    sharded_ctx ctx = { .mode = (comm_sharded_mode)mode, .dim_a = dim_a, .dim_b = dim_b, .in_a = in_a, .in_b = in_b, .out_buf = out_buf };
     return gdft_comm_sim_run(n_ranks, sharded_worker, &ctx);
 }
 
@@ -593,8 +599,14 @@ int gdft_comm_grid2d_sim_run(int prow, int pcol, gdft_comm_grid2d_task_fn fn, vo
 #endif
 }
 
+typedef enum {
+    COMM_GRID2D_SUMMA_DGEMM = 0,
+    COMM_GRID2D_DFK_SLAB = 1,
+    COMM_GRID2D_DFMP2_SLAB = 2,
+} comm_grid2d_mode;
+
 typedef struct {
-    int mode;
+    comm_grid2d_mode mode;
     int64_t dim_a;
     int64_t dim_b;
     int64_t dim_c;
@@ -805,11 +817,11 @@ static int grid2d_dfmp2_slab(const gdft_comm_grid2d_t *g, const grid2d_kernel_ct
 
 static int grid2d_kernel_worker(const gdft_comm_grid2d_t *g, void *vctx) {
     const grid2d_kernel_ctx *c = (const grid2d_kernel_ctx *)vctx;
-    if (c->mode == 0)
+    if (c->mode == COMM_GRID2D_SUMMA_DGEMM)
         return grid2d_summa_dgemm(g, c);
-    if (c->mode == 1)
+    if (c->mode == COMM_GRID2D_DFK_SLAB)
         return grid2d_dfk_slab(g, c);
-    if (c->mode == 2)
+    if (c->mode == COMM_GRID2D_DFMP2_SLAB)
         return grid2d_dfmp2_slab(g, c);
     return -1;
 }
@@ -819,11 +831,11 @@ int gdft_comm_grid2d_kernel(int prow, int pcol, int mode, int64_t dim_a, int64_t
     GDFT_SPAN_STAGE(_sp_g2k, "mpi", "grid2d_kernel");
     if (prow < 1 || pcol < 1 || dim_a <= 0 || dim_b <= 0 || dim_c <= 0 || !in_a || !out_buf)
         return -1;
-    if ((mode == 0 || mode == 2) && !in_b)
+    if (mode < COMM_GRID2D_SUMMA_DGEMM || mode > COMM_GRID2D_DFMP2_SLAB)
         return -1;
-    if (mode < 0 || mode > 2)
+    if ((mode == COMM_GRID2D_SUMMA_DGEMM || mode == COMM_GRID2D_DFMP2_SLAB) && !in_b)
         return -1;
-    grid2d_kernel_ctx ctx = { .mode = mode, .dim_a = dim_a, .dim_b = dim_b, .dim_c = dim_c,
+    grid2d_kernel_ctx ctx = { .mode = (comm_grid2d_mode)mode, .dim_a = dim_a, .dim_b = dim_b, .dim_c = dim_c,
         .in_a = in_a, .in_b = in_b, .out_buf = out_buf };
     return gdft_comm_grid2d_sim_run(prow, pcol, grid2d_kernel_worker, &ctx);
 }

@@ -1193,8 +1193,9 @@ static int utd_op_init(utd_op *u, const gdft_wfn *w, const gdft_job *job, const 
     return 0;
 }
 
-static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, int paired, double *sum, double *diff) {
+static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, double *sum, double *diff) {
     GDFT_SPAN_FN("excited");
+    const int paired = (diff != NULL);
     const gdft_blas *bl = u->job->bl;
     const gdft_wfn *w = u->w;
     const int64_t n = u->n, nn = n * n, dim = u->dim, da = u->dim_s[0], db = u->dim_s[1];
@@ -1356,7 +1357,7 @@ static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, int paire
 }
 
 static int utd_tda_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
-    return utd_apply((const utd_op *)vctx, nvec, x, 0, ax, NULL);
+    return utd_apply((const utd_op *)vctx, nvec, x, ax, NULL);
 }
 
 static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
@@ -1439,7 +1440,7 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     } else
     for (int it = 0; it < maxit; it++) {
         const int64_t nnew = size - fresh;
-        if (nnew > 0 && utd_apply(&u, nnew, basis + fresh * dim, paired, img + fresh * dim, paired ? imgm + fresh * dim : NULL))
+        if (nnew > 0 && utd_apply(&u, nnew, basis + fresh * dim, img + fresh * dim, imgm + fresh * dim))
             goto done;
         fresh = size;
         if (paired ? gdft_dav_rpa(bl, size, dim, track, nthreads, basis, img, imgm, energy, c_plus, c_minus, plus,
