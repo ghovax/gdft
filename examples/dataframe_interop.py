@@ -63,7 +63,7 @@ def _screen_mol(
     name: str, geom: str
 ) -> tuple[dict[str, float | int | str], gdft.Mole, dft.RKS]:
     """Run gas-phase and CPCM aqueous RKS on one molecule and collect structured observables."""
-    mol = gdft.M(atom=geom, basis="def2-svp", unit="Angstrom")
+    mol = gdft.M(atom=geom, basis="6-31g*", unit="Angstrom")
     t0 = time.perf_counter()
     mf_gas = dft.RKS(mol, xc="pbe").run()
     mf_aq = solvent.CPCM(dft.RKS(mol, xc="pbe"), solvent="water").run()

@@ -13,7 +13,7 @@ _UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 def main() -> None:
     """Compare non-relativistic RHF, spin-free X2C, DLU-X2C, and 4c-DCB on HF and HBr."""
-    mol_hf = gdft.M(atom="H 0 0 0; F 0 0 0.917", basis="sto-3g", unit="Angstrom")
+    mol_hf = gdft.M(atom="H 0 0 0; F 0 0 0.917", basis="d95", unit="Angstrom")
     mf_nr = scf.RHF(mol_hf).run()
     mf_x2c = x2c.sfx2c1e(scf.RHF(mol_hf)).run()
     mf_dc = x2c.DHF(mol_hf).run()
@@ -23,7 +23,7 @@ def main() -> None:
     for mf in (mf_nr, mf_x2c, mf_dc, mf_gaunt, mf_breit):
         assert mf.converged and np.isfinite(mf.e_tot)
 
-    mol_hbr = gdft.M(atom="H 0 0 0; Br 0 0 1.414", basis="def2-svp", unit="Angstrom")
+    mol_hbr = gdft.M(atom="H 0 0 0; Br 0 0 1.414", basis="def2-tzvp", unit="Angstrom")
     mf_hbr_nr = scf.RHF(mol_hbr).run()
     mf_hbr_x2c = x2c.sfx2c1e(scf.RHF(mol_hbr)).run()
     mf_hbr_dlu = x2c.dlu_sfx2c1e(scf.RHF(mol_hbr)).run()

@@ -19,7 +19,7 @@ def main() -> None:
             H  0.000000  0.757200 -0.469200
             H  0.000000 -0.757200 -0.469200
         """,
-        basis="sto-3g",
+        basis="dgdzvp",
         unit="Angstrom",
     )
     mf = dft.RKS(mol, xc="pbe").run()

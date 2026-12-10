@@ -20,7 +20,7 @@ _FORMALDEHYDE = """
 
 def main() -> None:
     """Compute formaldehyde singlet/triplet vertical spectra, CPCM shift, and S1 forces."""
-    mol = gdft.M(atom=_FORMALDEHYDE, basis="def2-svp", unit="Angstrom")
+    mol = gdft.M(atom=_FORMALDEHYDE, basis="jul-cc-pvdz", unit="Angstrom")
     mf_gas = dft.RKS(mol, xc="pbe0").run()
     assert mf_gas.converged
 

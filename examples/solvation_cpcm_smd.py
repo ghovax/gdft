@@ -25,7 +25,7 @@ _ETHANOL = """
 
 def main() -> None:
     """Compute CPCM and SMD solvation free energies of ethanol in water and ethanol."""
-    mol = gdft.M(atom=_ETHANOL, basis="def2-svp", unit="Angstrom")
+    mol = gdft.M(atom=_ETHANOL, basis="6-31+g*", unit="Angstrom")
     mf_gas = dft.RKS(mol, xc="b3lyp").run()
     mf_cpcm = solvent.CPCM(dft.RKS(mol, xc="b3lyp"), solvent="water").run()
     mf_smd_w = solvent.SMD(dft.RKS(mol, xc="b3lyp"), solvent="water").run()

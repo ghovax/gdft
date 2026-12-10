@@ -14,7 +14,7 @@ _UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 def main() -> None:
     """Run UCCSD on the hydroxyl radical and CCSD analytic nuclear gradients on water."""
     mol_oh = gdft.M(
-        atom="O 0 0 0; H 0 0 0.97", basis="def2-svp", spin=1, unit="Angstrom"
+        atom="O 0 0 0; H 0 0 0.97", basis="aug-cc-pvdz", spin=1, unit="Angstrom"
     )
     mf_uhf = scf.UHF(mol_oh).run()
     ucc = cc.CCSD(mf_uhf, frozen=1).run()
@@ -26,7 +26,7 @@ def main() -> None:
             H  0.000000  0.800000 -0.470000
             H  0.000000 -0.800000 -0.470000
         """,
-        basis="sto-3g",
+        basis="cc-pvdz",
         unit="Angstrom",
     )
     mf_rhf = scf.RHF(mol_h2o).run()

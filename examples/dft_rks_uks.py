@@ -27,7 +27,7 @@ _OH_RADICAL = """
 
 def main() -> None:
     """Run RKS functional comparisons with D3BJ dispersion and UKS radical SCF."""
-    mol_amide = gdft.M(atom=_FORMAMIDE, basis="def2-svp", unit="Angstrom")
+    mol_amide = gdft.M(atom=_FORMAMIDE, basis="def2-tzvp", unit="Angstrom")
 
     mf_pbe = dft.RKS(mol_amide, xc="pbe").run()
     mf_b3lyp = dft.RKS(mol_amide, xc="b3lyp").run()
@@ -40,7 +40,7 @@ def main() -> None:
     e_disp_kcal = ((mf_disp.e_disp) * _UREG.hartree).to("kcal/mol").magnitude
     dip_debye = float(np.linalg.norm(mf_disp.dip_moment(unit="Debye")))
 
-    mol_rad = gdft.M(atom=_OH_RADICAL, basis="def2-svp", spin=1, unit="Angstrom")
+    mol_rad = gdft.M(atom=_OH_RADICAL, basis="def2-svpd", spin=1, unit="Angstrom")
     mf_uks = dft.UKS(mol_rad, xc="b3lyp").run()
     assert mf_uks.converged and np.isfinite(mf_uks.e_tot)
 

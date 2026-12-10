@@ -2226,6 +2226,7 @@ H 0.0000 0.0000 0.9697
     ),
     MoleculeSpec(
         name="o2_trip",
+        basis="def2-qzvp",
         tier="tiny",
         atoms="""
 O 0.0000 0.0000 -0.6037
@@ -2259,6 +2260,7 @@ H  0.6291 -0.6291 -0.6291
     ),
     MoleculeSpec(
         name="hcn_ts",
+        basis="aug-cc-pvtz",
         tier="tiny",
         atoms="""
 C  0.0000  0.0000 -0.5900
@@ -2269,6 +2271,7 @@ H  1.1200  0.0000 -0.1200
     ),
     MoleculeSpec(
         name="no_rad",
+        basis="daug-cc-pvdz",
         tier="tiny",
         atoms="""
 N 0.0000 0.0000 -0.5754
@@ -2279,6 +2282,7 @@ O 0.0000 0.0000 0.5754
     ),
     MoleculeSpec(
         name="he2_dimer",
+        basis="def2-tzvpd",
         tier="tiny",
         atoms="""
 He 0.0000 0.0000 0.0000
@@ -2289,6 +2293,7 @@ He 0.0000 0.0000 2.9700
     ),
     MoleculeSpec(
         name="c2h4",
+        basis="def2-tzvp",
         tier="small",
         atoms="""
 C  0.0000  0.0000  0.6650
@@ -2302,6 +2307,7 @@ H  0.0000 -0.9230 -1.2380
     ),
     MoleculeSpec(
         name="formic_dimer",
+        basis="cc-pvtz",
         tier="small",
         atoms="""
 C -1.9000  0.0000  0.0000
@@ -2320,6 +2326,7 @@ H  0.2900  1.1000  0.0000
     ),
     MoleculeSpec(
         name="c6h6",
+        basis="aug-cc-pvdz",
         tier="small",
         atoms="""
 C  1.3960  0.0000  0.0000
@@ -2339,6 +2346,7 @@ H  1.2410 -2.1490  0.0000
     ),
     MoleculeSpec(
         name="cubane",
+        basis="6-31g*",
         tier="medium",
         atoms="""
 C  0.7850  0.7850  0.7850
@@ -2362,6 +2370,7 @@ H -1.4140 -1.4140 -1.4140
     ),
     MoleculeSpec(
         name="aspirin",
+        basis="6-31g**",
         tier="medium",
         atoms="""
 C  1.1500 -0.6500  0.0200
@@ -2390,6 +2399,7 @@ H  0.4600 -4.5200 -0.6600
     ),
     MoleculeSpec(
         name="anthracene",
+        basis="6-31g**",
         tier="medium",
         atoms="""
 C -3.6580  0.7060  0.0000
@@ -2422,6 +2432,7 @@ H  2.4680  2.4910  0.0000
     ),
     MoleculeSpec(
         name="anthracene_cat",
+        basis="cc-pvdz",
         tier="medium",
         atoms="""
 C -3.6580  0.7060  0.0000
@@ -2455,6 +2466,7 @@ H  2.4680  2.4910  0.0000
     ),
     MoleculeSpec(
         name="phosphorine",
+        basis="6-311g**",
         tier="small",
         atoms="""
 C    -0.719392   -1.154837    0.000000
@@ -2476,6 +2488,7 @@ H    -1.340254    2.068838    0.000000
     ),
     MoleculeSpec(
         name="azulene",
+        basis="def2-svpd",
         tier="medium",
         atoms="""
 C     0.733741    0.534264    0.000000
@@ -2504,6 +2517,7 @@ H    -2.084183   -2.635276    0.000000
     ),
     MoleculeSpec(
         name="phosphorine_dimer",
+        basis="def2-svpp",
         tier="medium",
         atoms="""
 C     0.000000   -1.382048    0.000000
@@ -2546,6 +2560,7 @@ H    -0.524657    2.268726    4.299287
     ),
     MoleculeSpec(
         name="c6h6_dimer",
+        basis="dgdzvp",
         tier="medium",
         atoms="""
 C     0.000000    1.393280    0.000000
@@ -2581,6 +2596,7 @@ H     2.142755   -0.488044    3.385825
     ),
     MoleculeSpec(
         name="mno4_an",
+        basis="def2-tzvpp",
         tier="tiny",
         atoms="""
 Mn   0.000000   0.000000   0.000000
@@ -2594,6 +2610,7 @@ O   -0.940504  -0.940504   0.940504
     ),
     MoleculeSpec(
         name="cucl4_2m",
+        basis="tzvp",
         tier="tiny",
         atoms="""
 Cu   0.000000   0.000000   0.000000
@@ -2608,6 +2625,7 @@ Cl   0.000000  -2.039193  -0.950891
     ),
     MoleculeSpec(
         name="fe_co5",
+        basis="6-31++g**",
         tier="small",
         atoms="""
 Fe  0.0000  0.0000  0.0000
@@ -2645,6 +2663,7 @@ H  -1.3600 -2.0200 -0.8300
     ),
     MoleculeSpec(
         name="fe2s2_sh4_2m",
+        basis="def2-svp",
         tier="small",
         atoms="""
 Fe  -1.350000   0.000000   0.000000
@@ -2666,6 +2685,7 @@ H    3.100000   0.000000   3.110000
     ),
     MoleculeSpec(
         name="cr_co6",
+        basis="dgdzvp2",
         tier="medium",
         atoms="""
 Cr  0.0000  0.0000  0.0000
@@ -2735,6 +2755,7 @@ H   -0.774676   0.000000  -2.703761
     ),
     MoleculeSpec(
         name="ferrocene",
+        basis="svp",
         tier="medium",
         atoms="""
 Fe  0.0000  0.0000  0.0000
@@ -2763,6 +2784,7 @@ H   0.7080 -2.1780 -1.6600
     ),
     MoleculeSpec(
         name="zddp_me",
+        basis="dgdzvp",
         tier="medium",
         atoms="""
 Zn   0.000000   0.000000   0.000000
@@ -2797,6 +2819,7 @@ H   -5.632862   1.027479  -1.725100
     ),
     MoleculeSpec(
         name="lif",
+        basis="6-311++g**",
         tier="tiny",
         atoms="""
 Li  0.000000  0.000000  0.000000
@@ -2806,6 +2829,7 @@ F   0.000000  0.000000  1.564000
     ),
     MoleculeSpec(
         name="mgo",
+        basis="6-311+g**",
         tier="tiny",
         atoms="""
 Mg  0.000000  0.000000  0.000000
@@ -2815,6 +2839,7 @@ O   0.000000  0.000000  1.749000
     ),
     MoleculeSpec(
         name="h2se",
+        basis="cbsb7",
         tier="tiny",
         atoms="""
 Se 0.0000  0.0000  0.0600
@@ -2835,6 +2860,7 @@ I 0.0000 0.0000 1.3330
     ),
     MoleculeSpec(
         name="clf3",
+        basis="dgtzvp",
         tier="tiny",
         atoms="""
 Cl  0.000000  0.000000  0.000000
@@ -2846,6 +2872,7 @@ F   0.000000 -1.696000 -0.074000
     ),
     MoleculeSpec(
         name="sif4",
+        basis="6-31+g**",
         tier="tiny",
         atoms="""
 Si  0.000000  0.000000  0.000000
@@ -2871,6 +2898,7 @@ F   0.000000 -1.953000  0.000000
     ),
     MoleculeSpec(
         name="ti2o4",
+        basis="jul-cc-pvdz",
         tier="small",
         atoms="""
 Ti -1.380000  0.000000  0.000000
@@ -2884,6 +2912,7 @@ O   2.200000  0.000000 -1.400000
     ),
     MoleculeSpec(
         name="sf6",
+        basis="apr-cc-pvdz",
         tier="small",
         atoms="""
 S  0.0000  0.0000  0.0000
@@ -2898,6 +2927,7 @@ F  0.0000  0.0000 -1.5640
     ),
     MoleculeSpec(
         name="b2h6",
+        basis="epr-ii",
         tier="small",
         atoms="""
 B  -0.885000  0.000000  0.000000
@@ -2913,6 +2943,7 @@ H   1.480000 -1.030000  0.000000
     ),
     MoleculeSpec(
         name="al2cl6",
+        basis="d95",
         tier="small",
         atoms="""
 Al -1.605000  0.000000  0.000000
@@ -2929,7 +2960,7 @@ Cl  2.655000 -1.785000  0.000000
     MoleculeSpec(
         name="nh3_bh3",
         tier="small",
-        basis="def2-svp",
+        basis="epr-iii",
         atoms="""
 N    0.000000   0.000000  -0.829000
 H    0.955838   0.000000  -1.167480
@@ -2955,6 +2986,7 @@ F   0.000000  0.000000  0.000000
     ),
     MoleculeSpec(
         name="c2",
+        basis="def2-qzvp",
         tier="tiny",
         atoms="""
 C   0.000000  0.000000  0.000000
@@ -2964,6 +2996,7 @@ C   0.000000  0.000000  1.242500
     ),
     MoleculeSpec(
         name="be2",
+        basis="aug-cc-pvtz",
         tier="tiny",
         atoms="""
 Be  0.000000  0.000000  0.000000
@@ -2973,6 +3006,7 @@ Be  0.000000  0.000000  2.450000
     ),
     MoleculeSpec(
         name="bn",
+        basis="daug-cc-pvdz",
         tier="tiny",
         atoms="""
 B   0.000000  0.000000  0.000000
@@ -2982,6 +3016,7 @@ N   0.000000  0.000000  1.281000
     ),
     MoleculeSpec(
         name="n2_stretched",
+        basis="epr-iii",
         tier="tiny",
         atoms="""
 N   0.000000  0.000000  0.000000
@@ -2991,6 +3026,7 @@ N   0.000000  0.000000  2.200000
     ),
     MoleculeSpec(
         name="ar2",
+        basis="def2-tzvpd",
         tier="tiny",
         atoms="""
 Ar  0.000000  0.000000  0.000000
@@ -3003,6 +3039,7 @@ Ar  0.000000  0.000000  3.760000
     ),
     MoleculeSpec(
         name="o3",
+        basis="epr-ii",
         tier="tiny",
         atoms="""
 O   0.000000  0.000000  0.435000
@@ -3013,6 +3050,7 @@ O   0.000000 -1.084000 -0.218000
     ),
     MoleculeSpec(
         name="so4_di_an",
+        basis="midix",
         tier="tiny",
         atoms="""
 S  0.0000  0.0000  0.0000
@@ -3026,6 +3064,7 @@ O  0.8600 -0.8600 -0.8600
     ),
     MoleculeSpec(
         name="c2h4_f2",
+        basis="d95v",
         tier="small",
         atoms="""
 C  -0.665000  0.000000  0.000000
@@ -3042,6 +3081,7 @@ F   0.000000  0.000000  5.412000
     ),
     MoleculeSpec(
         name="glycine_zwit",
+        basis="def2-tzvp",
         tier="small",
         atoms="""
 N  -1.460000 -0.100000  0.000000
@@ -3061,6 +3101,7 @@ H   0.160000  0.890000 -0.880000
     ),
     MoleculeSpec(
         name="porphyrin",
+        basis="6-311g*",
         tier="large",
         atoms="""
 N  0.0000  2.0500  0.0000
@@ -3106,6 +3147,7 @@ H -3.1800  3.1800  0.0000
     ),
     MoleculeSpec(
         name="c60",
+        basis="3-21g",
         tier="large",
         atoms="""
 C 2.210195 0.586663 2.666950
@@ -3173,6 +3215,7 @@ C 0.025790 -0.076357 -3.508445
     ),
     MoleculeSpec(
         name="mof5_node",
+        basis="def2-sv",
         tier="large",
         atoms="""
 O 0.000000 0.000000 0.000000
@@ -3430,6 +3473,7 @@ O -1.719926 -1.719926  1.719926
     ),
     MoleculeSpec(
         name="hbr",
+        basis="def2-tzvpp",
         tier="tiny",
         atoms="""
 H   0.000000  0.000000  0.000000
@@ -3542,6 +3586,7 @@ He  0.000000  0.000000  0.000000
     ),
     MoleculeSpec(
         name="ch2nh2_ci",
+        basis="cc-pvtz",
         tier="small",
         atoms="""
 C   0.000000  0.000000 -0.680000
@@ -3603,6 +3648,7 @@ H    3.61298   -3.12966  0.00000
     ),
     MoleculeSpec(
         name="ch2o",
+        basis="dgtzvp",
         tier="tiny",
         atoms="""
 C   0.000000  0.000000 -0.528000
@@ -3635,6 +3681,7 @@ O  -1.555000 -2.693339  0.000000
     ),
     MoleculeSpec(
         name="b20_cluster",
+        basis="sto-6g",
         tier="medium",
         atoms="""
 B   2.620000  0.000000  0.800000
@@ -3663,6 +3710,7 @@ B   2.491768 -0.809625 -0.800000
     ),
     MoleculeSpec(
         name="sio2_ring",
+        basis="aug-cc-pvdz",
         tier="small",
         atoms="""
 Si   1.480000  0.000000  0.000000
@@ -3694,6 +3742,7 @@ Cl -1.316359 -1.316359  1.316359
     ),
     MoleculeSpec(
         name="mn2_co10",
+        basis="6-31g",
         tier="medium",
         atoms="""
 Mn   0.000000   0.000000   1.450000
@@ -3743,6 +3792,7 @@ F    0.000000   0.000000  -1.880000
     ),
     MoleculeSpec(
         name="caffeine",
+        basis="6-31g*",
         tier="medium",
         atoms="""
 N   -1.268200   0.528400   0.000000
@@ -3775,6 +3825,7 @@ H    2.548000   2.825600  -0.896500
     ),
     MoleculeSpec(
         name="co_nh3_6_3p",
+        basis="6-31g**",
         tier="medium",
         charge=3,
         atoms="""
@@ -3809,6 +3860,7 @@ H    0.477500  -0.827054  -2.320000
     ),
     MoleculeSpec(
         name="uracil",
+        basis="6-311g**",
         tier="small",
         atoms="""
 N   -1.224000  -0.678000   0.000000
@@ -3831,6 +3883,7 @@ H   -0.140000  -2.482000   0.000000
     ),
     MoleculeSpec(
         name="adamantane",
+        basis="6-31+g*",
         tier="medium",
         atoms="""
 C    0.889000   0.889000   0.889000
@@ -3865,6 +3918,7 @@ H   -0.635000  -0.635000  -2.419000
     ),
     MoleculeSpec(
         name="v_co6_an",
+        basis="cc-pvdz",
         tier="medium",
         charge=-1,
         atoms="""
@@ -3887,6 +3941,7 @@ O    0.000000   0.000000  -3.080000
     ),
     MoleculeSpec(
         name="h2o_tetramer",
+        basis="6-311+g**",
         tier="medium",
         atoms="""
 O    1.390000   1.390000   0.000000
@@ -3907,6 +3962,7 @@ H    1.810000  -1.620000  -0.830000
     ),
     MoleculeSpec(
         name="cr_h2o6_3p",
+        basis="def2-svpd",
         tier="medium",
         charge=3,
         spin=3,
@@ -3936,6 +3992,7 @@ H   -0.774676   0.000000  -2.563761
     ),
     MoleculeSpec(
         name="naphthalene_dimer",
+        basis="def2-svpp",
         tier="large",
         atoms="""
 C    0.000000   0.710000   0.000000
@@ -3982,6 +4039,7 @@ H   -0.044000  -2.492000   3.450000
     ),
     MoleculeSpec(
         name="propylene_oxide",
+        basis="6-311++g**",
         tier="small",
         atoms="""
 C  -0.1419   0.5256   0.0439
@@ -4000,6 +4058,7 @@ H  -1.6901  -0.9228  -0.2131
     ),
     MoleculeSpec(
         name="acetaldehyde",
+        basis="tzvp",
         tier="small",
         atoms="""
 C  -0.2361   0.3982   0.0000
@@ -4015,6 +4074,7 @@ H   1.3187  -0.7764  -0.8834
     ),
     MoleculeSpec(
         name="ethanol",
+        basis="cbsb7",
         tier="small",
         atoms="""
 C  -1.1862  -0.2286   0.0000
@@ -4032,6 +4092,7 @@ H   2.0422  -0.3886   0.0000
     ),
     MoleculeSpec(
         name="malonaldehyde",
+        basis="6-31+g**",
         tier="small",
         atoms="""
 C   0.0000   0.0000  -0.7120
@@ -4049,6 +4110,7 @@ H  -2.1820   0.0000  -0.5420
     ),
     MoleculeSpec(
         name="phenol",
+        basis="dgdzvp",
         tier="small",
         atoms="""
 C   0.0000   1.3910   0.0000
@@ -4167,7 +4229,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="c70_fullerene",
         tier="large",
-        basis="def2-svp",
+        basis="svp",
         atoms=_build_c70(),
         tags=frozenset(
             ("closed_shell", "cage", "fullerene", "pah", "intermediate_scale")
@@ -4195,7 +4257,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="squalene",
         tier="large",
-        basis="def2-svp",
+        basis="3-21g",
         atoms=_build_squalene(),
         tags=frozenset(
             ("closed_shell", "organic", "aliphatic", "alkene", "intermediate_scale")
@@ -4205,7 +4267,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="heme_im",
         tier="large",
-        basis="def2-svp",
+        basis="def2-sv",
         atoms=_build_heme_im(),
         tags=frozenset(
             ("closed_shell", "macrocycle", "tm", "coordination", "intermediate_scale")
@@ -4215,7 +4277,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="water_36",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g",
         atoms=_build_water_cluster(36),
         tags=frozenset(
             ("closed_shell", "hbond", "cluster", "polar", "intermediate_scale")
@@ -4226,7 +4288,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="polyala_15",
         tier="large",
-        basis="def2-svp",
+        basis="sto-6g",
         atoms=_build_polyala(15),
         tags=frozenset(
             ("closed_shell", "organic", "amino_acid", "hbond", "intermediate_scale")
@@ -4236,7 +4298,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="water_64",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g*",
         atoms=_build_water_cluster(64),
         tags=frozenset(
             ("closed_shell", "hbond", "cluster", "polar", "intermediate_scale")
@@ -4246,7 +4308,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="polyala_25",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g**",
         atoms=_build_polyala(25),
         tags=frozenset(
             ("closed_shell", "organic", "amino_acid", "hbond", "intermediate_scale")
@@ -4256,7 +4318,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="water_100",
         tier="large",
-        basis="def2-svp",
+        basis="cc-pvdz",
         atoms=_build_water_cluster(100),
         tags=frozenset(
             ("closed_shell", "hbond", "cluster", "polar", "intermediate_scale")
@@ -4266,7 +4328,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="alkane_c110",
         tier="large",
-        basis="def2-svp",
+        basis="dgdzvp",
         atoms=_build_alkane(110),
         tags=frozenset(
             ("closed_shell", "alkane", "aliphatic", "organic", "intermediate_scale")
@@ -4276,7 +4338,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="polyala_50",
         tier="large",
-        basis="def2-svp",
+        basis="svp",
         atoms=_build_polyala(50),
         tags=frozenset(
             ("closed_shell", "organic", "amino_acid", "hbond", "frontier_scale")
@@ -4286,7 +4348,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="water_170",
         tier="large",
-        basis="def2-svp",
+        basis="3-21g",
         atoms=_build_water_cluster(170),
         tags=frozenset(("closed_shell", "hbond", "cluster", "polar", "frontier_scale")),
         description="3D 170-water frontier solvent cluster (510 atoms)",
@@ -4295,7 +4357,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="water_334",
         tier="large",
-        basis="def2-svp",
+        basis="def2-sv",
         atoms=_build_water_cluster(334),
         tags=frozenset(("closed_shell", "hbond", "cluster", "polar", "frontier_scale")),
         description="3D 334-water thousand-atom solvent cluster (1002 atoms)",
@@ -4304,7 +4366,7 @@ C    1.0900   1.0900   1.0900
     MoleculeSpec(
         name="alkane_c340",
         tier="large",
-        basis="def2-svp",
+        basis="def2-svpp",
         atoms=_build_alkane(340),
         tags=frozenset(
             ("closed_shell", "alkane", "aliphatic", "organic", "frontier_scale")
@@ -4378,7 +4440,7 @@ O   0.0000  0.0000 -3.2100
     MoleculeSpec(
         name="hexabenzocoronene",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g",
         atoms=_build_hexabenzocoronene(),
         tags=frozenset(("closed_shell", "aromatic", "pah", "intermediate_scale")),
         description="Planar D6h peri-hexabenzocoronene C42H18 nanographene (60 atoms)",
@@ -4405,7 +4467,7 @@ O   0.0000  0.0000 -3.2100
     MoleculeSpec(
         name="fe4s4_cys4",
         tier="large",
-        basis="def2-svp",
+        basis="sto-6g",
         charge=-2,
         atoms=_build_fe4s4_cys4(),
         tags=frozenset(
@@ -4423,7 +4485,7 @@ O   0.0000  0.0000 -3.2100
     MoleculeSpec(
         name="cyclodextrin_alpha",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g*",
         atoms=_build_cyclodextrin_alpha(),
         tags=frozenset(
             ("closed_shell", "organic", "macrocycle", "hbond", "intermediate_scale")
@@ -4433,7 +4495,7 @@ O   0.0000  0.0000 -3.2100
     MoleculeSpec(
         name="cholesterol",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g**",
         atoms=_build_cholesterol(),
         tags=frozenset(
             ("closed_shell", "organic", "natural_product", "intermediate_scale")
@@ -4443,7 +4505,7 @@ O   0.0000  0.0000 -3.2100
     MoleculeSpec(
         name="coronene_dimer",
         tier="large",
-        basis="def2-svp",
+        basis="cc-pvdz",
         atoms=_build_coronene_dimer(),
         tags=frozenset(
             ("closed_shell", "aromatic", "pah", "nci", "pi_stack", "intermediate_scale")
@@ -4453,7 +4515,7 @@ O   0.0000  0.0000 -3.2100
     MoleculeSpec(
         name="c60_coronene",
         tier="large",
-        basis="def2-svp",
+        basis="dgdzvp",
         atoms=_build_c60_coronene(),
         tags=frozenset(
             (
@@ -4489,7 +4551,7 @@ O   0.0000  0.0000 -3.2100
     MoleculeSpec(
         name="s_lactic_acid",
         tier="small",
-        basis="def2-svp",
+        basis="6-31++g**",
         atoms="""
 C     0.00000    0.00000    0.00000
 H     0.08000   -0.12000   -1.08000
@@ -4512,7 +4574,7 @@ H     1.74374    2.16757    1.99228
     MoleculeSpec(
         name="l_tryptophan",
         tier="medium",
-        basis="def2-svp",
+        basis="dgdzvp2",
         atoms="""
 N     0.00000    0.00000    0.00000
 C     1.37500    0.00000    0.00000
@@ -4588,7 +4650,7 @@ H    -1.22363    1.84243    1.55737
     MoleculeSpec(
         name="da_chiral_ts",
         tier="medium",
-        basis="def2-svp",
+        basis="may-cc-pvdz",
         atoms="""
 C    -1.42000    0.72000    0.00000
 C    -0.71000   -0.48000    0.05000
@@ -4618,7 +4680,7 @@ H     0.58000    2.04000    2.26000
     MoleculeSpec(
         name="glycine_4h2o_c1",
         tier="medium",
-        basis="def2-svp",
+        basis="jun-cc-pvdz",
         atoms="""
 N    -1.28000    0.12000    0.18000
 C    -0.02000   -0.48000   -0.32000
@@ -4684,7 +4746,7 @@ H    -0.30400   -1.00624    2.04136
     MoleculeSpec(
         name="ala_val_phe_leu_tyr",
         tier="large",
-        basis="def2-svp",
+        basis="svp",
         atoms=_build_ala_val_phe_leu_tyr(),
         tags=frozenset(
             (
@@ -4730,7 +4792,7 @@ C     0.57151    2.30192    2.72526
     MoleculeSpec(
         name="h2o_nh3_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="apr-cc-pvdz",
         atoms="""
 O   -1.48000    0.06000   -0.08000
 H   -0.52000    0.02000    0.04000
@@ -4758,7 +4820,7 @@ H    1.86000   -0.08000    1.01000
     MoleculeSpec(
         name="formic_h2o_c1",
         tier="small",
-        basis="def2-svp",
+        basis="d95",
         atoms="""
 C   -1.35000   -0.08000    0.02000
 O   -0.88000    1.04000   -0.11000
@@ -4787,7 +4849,7 @@ H    2.54000    0.34000    0.63000
     MoleculeSpec(
         name="clf_nh3",
         tier="tiny",
-        basis="def2-svp",
+        basis="midix",
         atoms="""
 F   -2.63000    0.00000    0.00000
 Cl  -1.00000    0.00000    0.00000
@@ -4805,7 +4867,7 @@ H    1.93000   -0.47000   -0.81406
     MoleculeSpec(
         name="pyridine_h2o_c1",
         tier="small",
-        basis="def2-svp",
+        basis="6-311g*",
         atoms="""
 N    0.00000    0.00000    1.34000
 C    1.14200    0.00000    0.66000
@@ -4842,7 +4904,7 @@ H    1.22000    0.38000    4.29000
     MoleculeSpec(
         name="c6h6_h2o_c1",
         tier="small",
-        basis="def2-svp",
+        basis="d95v",
         atoms="""
 C    1.39500    0.00000    0.00000
 C    0.69750    1.20811    0.00000
@@ -4878,7 +4940,7 @@ H    1.31000    0.02000    3.48000
     MoleculeSpec(
         name="h2o_trimer_c1",
         tier="small",
-        basis="def2-svp",
+        basis="def2-tzvp",
         atoms="""
 O   -1.61000   -0.88000    0.08000
 H   -0.78000   -1.38000   -0.02000
@@ -4909,7 +4971,7 @@ H    0.58000    1.94000    0.94000
     MoleculeSpec(
         name="bicyclo111pentane",
         tier="small",
-        basis="def2-svp",
+        basis="6-31+g*",
         atoms="""
 C     0.00000    0.00000    0.92500
 C     0.00000    0.00000   -0.92500
@@ -4933,7 +4995,7 @@ H    -0.96000   -1.66277    0.86000
     MoleculeSpec(
         name="h2o2_skew_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="def2-qzvp",
         atoms="""
 O     0.00000    0.00000    0.00000
 O     1.45600    0.00000    0.00000
@@ -4946,7 +5008,7 @@ H     1.97328   -0.39730    0.98335
     MoleculeSpec(
         name="s_fluorooxirane",
         tier="small",
-        basis="def2-svp",
+        basis="cc-pvtz",
         atoms="""
 O     0.00000    1.23800    0.00000
 C    -0.73500    0.00000    0.00000
@@ -4964,7 +5026,7 @@ H     1.28500   -0.45000   -0.82000
     MoleculeSpec(
         name="s_alaninol_c1",
         tier="small",
-        basis="6-31g",
+        basis="def2-svpd",
         atoms="""
 C     0.00000    0.00000    0.00000
 C     1.52500    0.00000    0.00000
@@ -4989,7 +5051,7 @@ H     0.34038   -1.08328    1.82771
     MoleculeSpec(
         name="p_nitroaniline",
         tier="small",
-        basis="6-31g",
+        basis="dgdzvp2",
         atoms="""
 C    -1.39500    0.00000    0.00000
 C    -0.69750    1.20811    0.00000
@@ -5014,7 +5076,7 @@ O     3.44000   -1.08000    0.00000
     MoleculeSpec(
         name="r_3methylcyclopentanone",
         tier="small",
-        basis="6-31g",
+        basis="may-cc-pvdz",
         atoms="""
 C     1.22000    0.00000    0.00000
 C     0.38000    1.18000    0.12000
@@ -5231,7 +5293,7 @@ H     4.28634    0.25401   -0.34397
     MoleculeSpec(
         name="li_atom",
         tier="tiny",
-        basis="cc-pvdz",
+        basis="aug-cc-pvtz",
         atoms="""
 Li    0.00000    0.00000    0.00000
 """,
@@ -5243,7 +5305,7 @@ Li    0.00000    0.00000    0.00000
     MoleculeSpec(
         name="lih_mol",
         tier="tiny",
-        basis="cc-pvdz",
+        basis="def2-tzvpd",
         atoms="""
 Li    0.00000    0.00000    0.00000
 H     0.00000    0.00000    1.59500
@@ -5255,7 +5317,7 @@ H     0.00000    0.00000    1.59500
     MoleculeSpec(
         name="h2_stretched",
         tier="tiny",
-        basis="cc-pvdz",
+        basis="daug-cc-pvdz",
         atoms="""
 H     0.00000    0.00000    0.00000
 H     0.00000    0.00000    2.00000
@@ -5317,7 +5379,7 @@ O      0.60855   1.87858   2.56651
     MoleculeSpec(
         name="h6_wire",
         tier="tiny",
-        basis="sto-3g",
+        basis="aug-cc-pvdz",
         atoms="""
 H      0.00000   0.00000   0.00000
 H      0.95000   0.00000   0.00000
@@ -5341,7 +5403,7 @@ H      4.80000   0.00000   0.00000
     MoleculeSpec(
         name="li6_wire",
         tier="tiny",
-        basis="sto-3g",
+        basis="6-311g**",
         atoms="""
 Li     0.00000   0.00000   0.00000
 Li     2.80000   0.00000   0.00000
@@ -5365,7 +5427,7 @@ Li    14.00000   0.00000   0.00000
     MoleculeSpec(
         name="hf_h2o_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="6-311+g**",
         atoms="""
 O      0.00000   0.00000   0.00000
 H      0.95720   0.00000   0.00000
@@ -5426,7 +5488,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="ibuprofen_c1",
         tier="medium",
-        basis="def2-svp",
+        basis="6-31g*",
         atoms=_build_ibuprofen_c1(),
         tags=frozenset(("aromatic", "c1_asym", "chiral", "closed_shell", "organic")),
         description="Chiral (S)-ibuprofen drug for large-basis TZVP DFT, RIJCOSX, and MP2 stress",
@@ -5434,7 +5496,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="binol_c1",
         tier="medium",
-        basis="def2-svp",
+        basis="def2-svpp",
         atoms=_build_binol_c1(),
         tags=frozenset(
             ("aromatic", "c1_asym", "chiral", "closed_shell", "nlo", "organic")
@@ -5444,7 +5506,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="naproxen_c1",
         tier="medium",
-        basis="def2-svp",
+        basis="apr-cc-pvdz",
         atoms=_build_naproxen_c1(),
         tags=frozenset(
             ("aromatic", "c1_asym", "chiral", "closed_shell", "nlo", "organic")
@@ -5454,7 +5516,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="co_porphyrin_c1",
         tier="medium",
-        basis="def2-svp",
+        basis="3-21g",
         spin=1,
         atoms=_build_co_porphyrin_c1(),
         tags=frozenset(("c1_asym", "coordination", "macrocycle", "open_shell", "tm")),
@@ -5463,7 +5525,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="erythromycin_frag_c1",
         tier="large",
-        basis="def2-svp",
+        basis="def2-sv",
         atoms=_build_erythromycin_frag_c1(),
         tags=frozenset(
             (
@@ -5480,7 +5542,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="ala4_12h2o_c1",
         tier="large",
-        basis="def2-svp",
+        basis="def2-svpp",
         atoms=_build_ala4_12h2o_c1(),
         tags=frozenset(
             (
@@ -5517,7 +5579,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="water_24_etoh_c1",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g",
         atoms=_build_water_24_etoh_c1(),
         tags=frozenset(
             (
@@ -5534,7 +5596,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="ethanol_80_c1",
         tier="large",
-        basis="def2-svp",
+        basis="sto-6g",
         atoms=_build_ethanol_80_c1(),
         tags=frozenset(
             (
@@ -5553,7 +5615,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="as_f_cl_br_c1",
         tier="tiny",
-        basis="sto-3g",
+        basis="def2-tzvpp",
         atoms="""
 As   0.00000    0.00000    0.00000
 F    1.72000    0.11000   -0.58000
@@ -5624,7 +5686,7 @@ H    1.21000   -0.25000    0.92000
     MoleculeSpec(
         name="imidazole_formic_c1",
         tier="small",
-        basis="def2-svp",
+        basis="6-311g*",
         atoms="""
 N    0.00000    0.00000    0.00000
 C    1.32000    0.04000    0.05000
@@ -5661,7 +5723,7 @@ H   -0.73000   -3.43000    1.50000
     MoleculeSpec(
         name="s_2nitropropanal_c1",
         tier="small",
-        basis="6-31g",
+        basis="epr-ii",
         atoms="""
 C    0.00000    0.00000    0.00000
 H   -0.28000   -0.98000    0.38000
@@ -5747,7 +5809,7 @@ N     0.85727    2.93164    2.78347
     MoleculeSpec(
         name="li4h2_wire_c1",
         tier="tiny",
-        basis="sto-3g",
+        basis="tzvp",
         atoms="""
 Li   0.00000    0.18000    0.09000
 Li   2.55000    0.62000    0.45000
@@ -5771,7 +5833,7 @@ Li  10.74000   -0.28000    0.36000
     MoleculeSpec(
         name="bh_nh2_rad_c1",
         tier="tiny",
-        basis="cc-pvdz",
+        basis="epr-iii",
         spin=1,
         atoms="""
 B    0.00000    0.00000    0.00000
@@ -5787,7 +5849,7 @@ H    1.76000   -0.95000   -0.38000
     MoleculeSpec(
         name="ala6_24h2o_c1",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g*",
         atoms=_build_ala6_24h2o_c1(),
         tags=frozenset(
             (
@@ -5876,7 +5938,7 @@ H   -0.02000   -2.84000    1.12000
     MoleculeSpec(
         name="chf_oh_rad_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="dgtzvp",
         spin=1,
         atoms="""
 C    0.00000    0.00000    0.00000
@@ -5900,7 +5962,7 @@ H   -1.58000    1.09000   -0.08000
     MoleculeSpec(
         name="h2o_h2s_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="cbsb7",
         atoms="""
 O    0.00000    0.00000    0.00000
 H    0.95700    0.04000   -0.05000
@@ -5928,7 +5990,7 @@ H   -2.64000   -2.18000    0.37000
     MoleculeSpec(
         name="h2n_no_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="6-31+g**",
         atoms="""
 N    0.00000    0.00000    0.00000
 N    1.33000    0.08000   -0.06000
@@ -5999,7 +6061,7 @@ P    0.89960    2.96339    2.80464
     MoleculeSpec(
         name="h2s2_skew_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="6-31++g**",
         atoms="""
 S    0.00000    0.00000    0.00000
 S    2.06000    0.04000   -0.03000
@@ -6020,7 +6082,7 @@ H    2.18000   -0.18000    1.37000
     MoleculeSpec(
         name="ala5_30h2o_c1",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g**",
         atoms=_build_ala5_30h2o_c1(),
         tags=frozenset(
             (
@@ -6039,7 +6101,7 @@ H    2.18000   -0.18000    1.37000
     MoleculeSpec(
         name="meoh_100_c1",
         tier="huge",
-        basis="def2-svp",
+        basis="cc-pvdz",
         atoms=_build_meoh_100_c1(),
         tags=frozenset(
             (
@@ -6058,7 +6120,7 @@ H    2.18000   -0.18000    1.37000
     MoleculeSpec(
         name="chf_cho_rad_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="d95",
         spin=1,
         atoms="""
 C   0.00000    0.00000    0.00000
@@ -6074,7 +6136,7 @@ H   1.89000   -0.91000    0.36000
     MoleculeSpec(
         name="chfcl_oh_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="midix",
         atoms="""
 C   0.00000    0.00000    0.00000
 F  -0.52000    1.18000   -0.46000
@@ -6089,7 +6151,7 @@ H  -0.31000   -0.12000    1.04000
     MoleculeSpec(
         name="s_2_chloropropanoic_c1",
         tier="small",
-        basis="def2-svp",
+        basis="def2-tzvp",
         atoms="""
 C   0.00000    0.00000    0.00000
 C   1.52000    0.05000    0.02000
@@ -6111,7 +6173,7 @@ H  -0.32000   -0.84000   -1.97000
     MoleculeSpec(
         name="h2c_si_hf_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="cc-pvtz",
         atoms="""
 C   0.00000    0.00000    0.00000
 Si  1.76000    0.09000   -0.06000
@@ -6126,7 +6188,7 @@ H   2.42000   -0.86000    0.88000
     MoleculeSpec(
         name="chcl_nh2_rad_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="aug-cc-pvdz",
         spin=1,
         atoms="""
 C   0.00000    0.00000    0.00000
@@ -6142,7 +6204,7 @@ H   1.88000   -0.76000    0.29000
     MoleculeSpec(
         name="chf_cn_oh_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="d95v",
         atoms="""
 C   0.00000    0.00000    0.00000
 C   1.46000    0.04000   -0.04000
@@ -6198,7 +6260,7 @@ P    1.03190    3.25444    3.04277
     MoleculeSpec(
         name="ala7_45h2o_c1",
         tier="large",
-        basis="def2-svp",
+        basis="dgdzvp",
         atoms=_build_ala7_45h2o_c1(),
         tags=frozenset(
             (
@@ -6216,7 +6278,7 @@ P    1.03190    3.25444    3.04277
     MoleculeSpec(
         name="acetonitrile_105_c1",
         tier="huge",
-        basis="def2-svp",
+        basis="svp",
         atoms=_build_acetonitrile_105_c1(),
         tags=frozenset(
             (
@@ -6234,7 +6296,7 @@ P    1.03190    3.25444    3.04277
     MoleculeSpec(
         name="s_4_f_mandelate_et_c1",
         tier="medium",
-        basis="def2-svp",
+        basis="6-31+g*",
         atoms=_build_s_4_f_mandelate_et_c1(),
         tags=frozenset(
             (
@@ -6252,7 +6314,7 @@ P    1.03190    3.25444    3.04277
     MoleculeSpec(
         name="chf_noh_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="6-311g**",
         atoms="""
 C   0.00000    0.00000    0.00000
 N   1.28000    0.05000    0.04000
@@ -6267,7 +6329,7 @@ H  -0.54000   -0.93000   -0.19000
     MoleculeSpec(
         name="ser_asp_motif_c1",
         tier="large",
-        basis="def2-svp",
+        basis="3-21g",
         atoms=_build_helix_protein("SDAVGS", n_water=4, seed=1.0),
         tags=frozenset(
             (
@@ -6287,7 +6349,7 @@ H  -0.54000   -0.93000   -0.19000
     MoleculeSpec(
         name="alpha_helix_14mer_c1",
         tier="large",
-        basis="def2-svp",
+        basis="def2-sv",
         atoms=_build_helix_protein("AVLGSDFAVGSLAD", n_water=0, seed=2.0),
         tags=frozenset(
             (
@@ -6306,7 +6368,7 @@ H  -0.54000   -0.93000   -0.19000
     MoleculeSpec(
         name="solv_miniprotein_c1",
         tier="huge",
-        basis="def2-svp",
+        basis="def2-svpp",
         atoms=_build_helix_protein(
             "AVLGSDFAVGSLADFVGS", n_water=125, seed=3.0, prepend_ligand=True
         ),
@@ -6364,7 +6426,7 @@ H  -0.12000   -2.82000    1.48000
     MoleculeSpec(
         name="hcooh_hf_dimer_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="6-311+g**",
         atoms="""
 C   0.00000    0.00000    0.00000
 O   1.20000    0.06000    0.04000
@@ -6383,7 +6445,7 @@ F   3.54000   -0.78000    0.84000
     MoleculeSpec(
         name="s_2_fluoropropanal_c1",
         tier="tiny",
-        basis="def2-svp",
+        basis="6-311++g**",
         atoms="""
 C   0.00000    0.00000    0.00000
 C   1.51000    0.08000    0.05000
@@ -6453,7 +6515,7 @@ F      0.92077    2.89989    2.70939
     MoleculeSpec(
         name="s_2_f_3_mefuran_c1",
         tier="small",
-        basis="6-31g",
+        basis="epr-ii",
         atoms="""
 O   0.00000    0.00000    0.00000
 C   1.34000    0.06000    0.04000
@@ -6474,7 +6536,7 @@ H   3.41000    2.61000   -0.80000
     MoleculeSpec(
         name="s_2_f_butyl_rad_c1",
         tier="small",
-        basis="6-31g",
+        basis="def2-svpd",
         spin=1,
         atoms="""
 C   0.00000    0.00000    0.00000
@@ -6497,7 +6559,7 @@ H   3.99000    1.12000    0.83000
     MoleculeSpec(
         name="s_2_f_butanol_c1",
         tier="small",
-        basis="6-31g",
+        basis="dgdzvp2",
         atoms="""
 C   0.00000    0.00000    0.00000
 C   1.52000    0.04000    0.05000
@@ -6521,7 +6583,7 @@ H   4.01000    1.10000    0.86000
     MoleculeSpec(
         name="l_ala_val_dipep_c1",
         tier="medium",
-        basis="sto-3g",
+        basis="sto-6g",
         atoms=_build_helix_protein("AV", n_water=0, seed=7.0, prepend_ligand=False),
         tags=frozenset(
             ("c1_asym", "chiral", "closed_shell", "organic", "peptide", "polar")
@@ -6531,7 +6593,7 @@ H   4.01000    1.10000    0.86000
     MoleculeSpec(
         name="s_2_f_ethanol_c1",
         tier="small",
-        basis="sto-3g",
+        basis="epr-iii",
         atoms="""
 C   0.00000    0.00000    0.00000
 C   1.51500    0.04000    0.03000
@@ -6652,7 +6714,7 @@ H   2.96000   -1.18000    0.54000
     MoleculeSpec(
         name="mg_kinase_solv_c1",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g",
         atoms=_build_mg_kinase_solv(),
         tags=frozenset(
             (
@@ -6675,7 +6737,7 @@ H   2.96000   -1.18000    0.54000
     MoleculeSpec(
         name="helix_bundle_310_c1",
         tier="large",
-        basis="def2-svp",
+        basis="6-31g*",
         atoms=_build_helix_protein(
             "AVLGSDFAVGSLADFVGSAVLG", n_water=15, seed=19.0, prepend_ligand=True
         ),
@@ -6699,7 +6761,7 @@ H   2.96000   -1.18000    0.54000
     MoleculeSpec(
         name="prot_ligand_460_c1",
         tier="huge",
-        basis="def2-svp",
+        basis="6-31g**",
         atoms=_build_helix_protein(
             "AVLGSDFAVGSLADFVGSAVLGSD", n_water=72, seed=23.0, prepend_ligand=True
         ),
@@ -6722,7 +6784,7 @@ H   2.96000   -1.18000    0.54000
     MoleculeSpec(
         name="solv_crambin_c1",
         tier="huge",
-        basis="def2-svp",
+        basis="cc-pvdz",
         atoms=_build_helix_protein(
             "AVLGSDFAVGSLADFVGSAVLGSDFAVG", n_water=212, seed=29.0, prepend_ligand=True
         ),
@@ -6746,7 +6808,7 @@ H   2.96000   -1.18000    0.54000
     MoleculeSpec(
         name="solv_ubiquitin_c1",
         tier="huge",
-        basis="def2-svp",
+        basis="dgdzvp",
         atoms=_build_helix_protein(
             "AVLGSDFAVGSLADFVGSAVLGSDFAVGSLADFVGSAV",
             n_water=316,
@@ -6773,7 +6835,7 @@ H   2.96000   -1.18000    0.54000
     MoleculeSpec(
         name="solv_bpti_2k_c1",
         tier="huge",
-        basis="def2-svp",
+        basis="svp",
         atoms=_build_helix_protein(
             "AVLGSDFAVGSLADFVGSAVLGSDFAVGSLADFVGSAVLGSDFAVGSLADFVGS",
             n_water=480,
@@ -6800,7 +6862,7 @@ H   2.96000   -1.18000    0.54000
     MoleculeSpec(
         name="s_2_ph_propanoic_c1",
         tier="medium",
-        basis="sto-3g",
+        basis="sto-6g",
         atoms="""
 C     0.14491   -0.02083   -0.05504
 C     1.29143    0.16182    0.73887

@@ -23,7 +23,7 @@ def main() -> None:
     assert np.isclose(mc_cas.e_tot, mc_dmrg.e_tot, atol=1e-5)
     assert np.isclose(mc_cas.e_tot, mc_shci.e_tot, atol=1e-5)
 
-    mol_lif = gdft.M(atom="Li 0 0 0; F 0 0 2.2", basis="sto-3g", unit="Angstrom")
+    mol_lif = gdft.M(atom="Li 0 0 0; F 0 0 2.2", basis="6-31g*", unit="Angstrom")
     mf_lif = scf.RHF(mol_lif).run()
     assert mf_lif.converged
     xms = mcscf.XMSCASPT2(mf_lif, ncas=2, nelecas=2, nstates=2, shift_imag=0.15).run()

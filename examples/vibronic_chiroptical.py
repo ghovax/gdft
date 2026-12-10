@@ -20,7 +20,7 @@ _H2O2_CHIRAL = """
 
 def main() -> None:
     """Compute optical rotation dispersion, ECD rotatory strengths, TPA, and MCD B-terms."""
-    mol = gdft.M(atom=_H2O2_CHIRAL, basis="def2-svp", unit="Angstrom")
+    mol = gdft.M(atom=_H2O2_CHIRAL, basis="dgtzvp", unit="Angstrom")
     mf = dft.RKS(mol, xc="pbe").run()
     assert mf.converged
 

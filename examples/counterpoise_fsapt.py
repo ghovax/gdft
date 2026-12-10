@@ -27,10 +27,10 @@ _ACCEPTOR_NH3 = """
 def main() -> None:
     """Compute counterpoise-corrected binding energy and functional-group F-SAPT0."""
     mol_ab = gdft.M(
-        atom=f"{_DONOR_H2O}\n{_ACCEPTOR_NH3}", basis="def2-svp", unit="Angstrom"
+        atom=f"{_DONOR_H2O}\n{_ACCEPTOR_NH3}", basis="jun-cc-pvdz", unit="Angstrom"
     )
-    mol_a = gdft.M(atom=_DONOR_H2O, basis="def2-svp", unit="Angstrom")
-    mol_b = gdft.M(atom=_ACCEPTOR_NH3, basis="def2-svp", unit="Angstrom")
+    mol_a = gdft.M(atom=_DONOR_H2O, basis="jun-cc-pvdz", unit="Angstrom")
+    mol_b = gdft.M(atom=_ACCEPTOR_NH3, basis="jun-cc-pvdz", unit="Angstrom")
 
     mf_ab = dft.RKS(mol_ab, xc="pbe").run()
     mf_a = dft.RKS(mol_a, xc="pbe").run()

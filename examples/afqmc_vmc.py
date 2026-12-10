@@ -9,7 +9,7 @@ from gdft import afqmc, qmc, scf
 
 def main() -> None:
     """Compute ground-state correlation energies on H2 with AFQMC, VMC, and DMC."""
-    mol = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g", unit="Angstrom")
+    mol = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-6g", unit="Angstrom")
     mf = scf.RHF(mol).run()
     assert mf.converged
 

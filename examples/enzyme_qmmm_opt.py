@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, semiempirical, solvent, units
+from gdft import dft, semiempirical, solvent
+
+_BOHR_TO_ANG = 0.529177210903
 
 _ACTIVE_SITE = [
     ("O", (0.00, 0.00, 0.00)),
@@ -35,7 +37,7 @@ def main() -> None:
     """Compute subtractive QM/MM energy and gradient and perform one steepest-descent step."""
     atoms_full = _pocket_atoms()
     mol_full = gdft.M(atom=atoms_full, basis="sto-3g", unit="Angstrom")
-    mol_qm = gdft.M(atom=_ACTIVE_SITE, basis="def2-svp", unit="Angstrom")
+    mol_qm = gdft.M(atom=_ACTIVE_SITE, basis="6-31g**", unit="Angstrom")
 
     xtb_full = semiempirical.GFN2XTB(mol_full).run()
     xtb_qm = semiempirical.GFN2XTB(mol_qm).run()
@@ -54,7 +56,7 @@ def main() -> None:
     coords_bohr = mol_full.atom_coords(unit="Bohr")
     step_bohr = np.clip(-0.15 * g_qmmm, -0.05, 0.05)
     coords_next = coords_bohr + step_bohr
-    max_disp_ang = float(np.max(np.abs(step_bohr)) * units.BOHR)
+    max_disp_ang = float(np.max(np.abs(step_bohr)) * _BOHR_TO_ANG)
 
     print(
         f"Subtractive QM/MM gradient ({mol_full.natm} total atoms, {mol_qm.natm} QM atoms)"

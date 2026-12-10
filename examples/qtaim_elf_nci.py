@@ -18,7 +18,7 @@ _WATER_DIMER = """
 
 def main() -> None:
     """Analyze QTAIM critical points, ELF, and NCI descriptors on the water dimer."""
-    mol = gdft.M(atom=_WATER_DIMER, basis="def2-svp", unit="Angstrom")
+    mol = gdft.M(atom=_WATER_DIMER, basis="def2-tzvpd", unit="Angstrom")
     mf = dft.RKS(mol, xc="pbe").run()
     assert mf.converged
 

@@ -18,7 +18,7 @@ _METHANOL = """
 
 def main() -> None:
     """Compute GIAO NMR shieldings, dipole, polarizability, and radical EPR tensors."""
-    mol_meoh = gdft.M(atom=_METHANOL, basis="def2-svp", unit="Angstrom")
+    mol_meoh = gdft.M(atom=_METHANOL, basis="epr-ii", unit="Angstrom")
     mf_meoh = dft.RKS(mol_meoh, xc="pbe").run()
     assert mf_meoh.converged
 
@@ -29,7 +29,7 @@ def main() -> None:
     assert np.all(np.isfinite(nmr_res.nmr_iso)) and np.isfinite(iso_pol)
 
     mol_rad = gdft.M(
-        atom="O 0 0 0; H 0 0 0.97", basis="def2-svp", spin=1, unit="Angstrom"
+        atom="O 0 0 0; H 0 0 0.97", basis="epr-ii", spin=1, unit="Angstrom"
     )
     g_res = x2c.epr_gtensor(mol_rad)
     hfc_res = x2c.epr_hyperfine(mol_rad)

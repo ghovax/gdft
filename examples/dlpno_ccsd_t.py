@@ -26,7 +26,7 @@ _GLYCOLAMIDE = """
 
 def main() -> None:
     """Compute local correlation DLPNO-MP2 and DLPNO-CCSD(T) on glycolamide."""
-    mol = gdft.M(atom=_GLYCOLAMIDE, basis="def2-svp", unit="Angstrom")
+    mol = gdft.M(atom=_GLYCOLAMIDE, basis="cc-pvdz", unit="Angstrom")
     mf = scf.RHF(mol).run()
     assert mf.converged
 

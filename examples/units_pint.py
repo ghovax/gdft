@@ -19,11 +19,11 @@ def main() -> None:
             ("C", np.array([0.0, 0.0, 0.0]) * ureg.angstrom),
             ("N", np.array([0.0, 0.0, 1.153]) * ureg.angstrom),
         ],
-        basis="def2-svp",
+        basis="svp",
     )
     mol_hnc = gdft.M(
         atom="H 0 0 2.165; C 0 0 0.0; N 0 0 1.170",
-        basis="def2-svp",
+        basis="svp",
         unit=ureg.angstrom,
     )
     mf_hcn = dft.RKS(mol_hcn, xc="pbe").run()

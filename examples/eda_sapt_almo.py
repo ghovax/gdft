@@ -27,7 +27,7 @@ _ACCEPTOR_NH3 = """
 def main() -> None:
     """Decompose the H2O-NH3 hydrogen bond with ALMO-EDA, ETS-NOCV, and DF-SAPT0."""
     mol_dimer = gdft.M(
-        atom=f"{_DONOR_H2O}\n{_ACCEPTOR_NH3}", basis="def2-svp", unit="Angstrom"
+        atom=f"{_DONOR_H2O}\n{_ACCEPTOR_NH3}", basis="aug-cc-pvdz", unit="Angstrom"
     )
     mf = dft.RKS(mol_dimer, xc="pbe").run()
     assert mf.converged
@@ -36,8 +36,8 @@ def main() -> None:
     eda = almo.ALMOEDA(mf, frags).kernel()
     nocv = almo.ETSNOCV(mf, frags).kernel()
 
-    mol_a = gdft.M(atom=_DONOR_H2O, basis="def2-svp", unit="Angstrom")
-    mol_b = gdft.M(atom=_ACCEPTOR_NH3, basis="def2-svp", unit="Angstrom")
+    mol_a = gdft.M(atom=_DONOR_H2O, basis="aug-cc-pvdz", unit="Angstrom")
+    mol_b = gdft.M(atom=_ACCEPTOR_NH3, basis="aug-cc-pvdz", unit="Angstrom")
     sapt_res = sapt.SAPT(mol_a, mol_b, basis_type="dcbs", level="sapt0").kernel()
 
     assert np.isfinite(eda.e_int) and np.isfinite(sapt_res.e_tot)

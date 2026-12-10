@@ -19,7 +19,7 @@ def main() -> None:
             H  0.000000  0.757200 -0.469200
             H  0.000000 -0.757200 -0.469200
         """,
-        basis="def2-svp",
+        basis="def2-svpd",
         unit="Angstrom",
     )
     mf = scf.RHF(mol).run()

@@ -15,7 +15,7 @@ def main() -> None:
             H  0.000000  0.757200 -0.469200
             H  0.000000 -0.757200 -0.469200
         """,
-        basis="sto-3g",
+        basis="6-31g",
         unit="Angstrom",
     )
     coords_bohr = mol.atom_coords(unit="Bohr")
@@ -49,7 +49,7 @@ def main() -> None:
     mf = dft.RKS(mol, xc="pbe").run()
     assert mf.converged
     atoms = interop.to_ase(mol)
-    mol_ase = interop.from_ase(atoms, basis="sto-3g")
+    mol_ase = interop.from_ase(atoms, basis="6-31g")
     xyz_text = interop.to_xyz(mol)
     npz_bytes = interop.to_npz_bytes(mf)
     npz_data = interop.from_npz_bytes(npz_bytes)

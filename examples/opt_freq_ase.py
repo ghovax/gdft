@@ -20,7 +20,7 @@ def main() -> None:
             H  0.000000  0.840000 -0.490000
             H  0.000000 -0.840000 -0.490000
         """,
-        basis="def2-svp",
+        basis="6-311++g**",
         unit="Angstrom",
     )
 
@@ -46,7 +46,7 @@ def main() -> None:
     assert len(vib_freqs) == 3
 
     atoms = interop.to_ase(mol_opt)
-    atoms.calc = gdft_ase.GDFTCalculator(xc="pbe", basis="def2-svp")
+    atoms.calc = gdft_ase.GDFTCalculator(xc="pbe", basis="6-311++g**")
     e_ase_ev = float(atoms.get_potential_energy())
     forces_ev_ang = np.asarray(atoms.get_forces(), dtype=np.float64)
     fmax_ev_ang = float(np.max(np.abs(forces_ev_ang)))

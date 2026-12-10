@@ -20,7 +20,7 @@ _FORMALDEHYDE = """
 
 def main() -> None:
     """Evaluate El-Sayed singlet-triplet SOC couplings and 5d-metal ECP single point."""
-    mol_ch2o = gdft.M(atom=_FORMALDEHYDE, basis="def2-svp", unit="Angstrom")
+    mol_ch2o = gdft.M(atom=_FORMALDEHYDE, basis="may-cc-pvdz", unit="Angstrom")
     mf_ch2o = scf.RHF(mol_ch2o).run()
     assert mf_ch2o.converged
 
@@ -30,8 +30,8 @@ def main() -> None:
 
     mol_auh = gdft.M(
         atom="Au 0 0 0; H 0 0 1.524",
-        basis={"Au": "def2-svp", "H": "def2-svp"},
-        ecp={"Au": "def2-svp"},
+        basis={"Au": "sdd", "H": "def2-svp"},
+        ecp={"Au": "sdd"},
         unit="Angstrom",
     )
     mf_auh = dft.RKS(mol_auh, xc="pbe0").run()

@@ -1048,6 +1048,8 @@ def test_c1_asym_tier_matrix() -> None:
         "sp_pbe_qzvp",
         "opt_freq_b3lyp",
         "afqmc_prod",
+        "tda_ris_b3lyp",
+        "tddft_ris_b3lyp",
     }
     assert c1_calcs == expected_c1_calcs
 
@@ -2198,3 +2200,73 @@ def test_scale_canonical_matrix() -> None:
         if m.group(1) != m.group(1).lower()
     ]
     assert not bad_args, f"non-lowercase canonical args in calculations.py: {bad_args}"
+
+
+def test_basis_diversity() -> None:
+    """Verify broad canonical lowercase basis-set diversity across matrix and examples."""
+    import re
+
+    mol_bases = {m.basis for m in MOLECULES}
+    assert len(mol_bases) >= 25, (
+        f"expected >=25 distinct matrix bases, got {len(mol_bases)}"
+    )
+    assert all(b == b.lower() for b in mol_bases), "non-lowercase basis in MOLECULES"
+    required = {
+        "def2-svp",
+        "def2-svpd",
+        "def2-tzvp",
+        "def2-tzvpp",
+        "def2-tzvpd",
+        "def2-qzvp",
+        "cc-pvdz",
+        "cc-pvtz",
+        "aug-cc-pvdz",
+        "aug-cc-pvtz",
+        "6-31g*",
+        "6-31+g**",
+        "6-311g**",
+        "6-311++g**",
+        "dgdzvp",
+        "epr-ii",
+        "epr-iii",
+        "lanl2dz",
+        "sdd",
+    }
+    missing = required - mol_bases
+    assert not missing, (
+        f"missing required basis families in MOLECULES: {sorted(missing)}"
+    )
+
+    ex_dir = Path(__file__).resolve().parents[2] / "examples"
+    pat = re.compile(r'basis\s*=\s*["\']([^"\']+)["\']')
+    ex_bases: set[str] = set()
+    for path in sorted(ex_dir.glob("*.py")):
+        for match in pat.findall(path.read_text(encoding="utf-8")):
+            ex_bases.add(match)
+    assert len(ex_bases) >= 18, (
+        f"expected >=18 distinct example bases, got {len(ex_bases)}"
+    )
+    assert all(b == b.lower() for b in ex_bases), "non-lowercase basis in examples"
+
+
+def test_td_ris_matrix() -> None:
+    """Verify TDA-ris and TDDFT-ris calculations on organic chromophores."""
+    import numpy as np
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+    for cname in ("tda_ris_b3lyp", "tddft_ris_b3lyp"):
+        assert cname in calc_by_name, f"missing calculation: {cname}"
+        for mname in ("l_tryptophan", "caffeine", "azulene", "p_nitroaniline"):
+            assert calc_by_name[cname].matches(mol_by_name[mname]), (
+                f"{cname} does not match {mname}"
+            )
+
+    for cname in ("tda_ris_b3lyp", "tddft_ris_b3lyp"):
+        res = run_cell("p_nitroaniline", cname)
+        assert res.status == "ok", f"p_nitroaniline/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, (
+            f"p_nitroaniline/{cname} not converged"
+        )
+        exc0 = res.metrics.get("exc_ev_0")
+        assert exc0 is not None and np.isfinite(exc0) and exc0 > 0.0

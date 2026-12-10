@@ -17,12 +17,12 @@ def main() -> None:
     """Compute HCN/HNC isomerization barrier, crossover temperature, and tunneling factor."""
     mol_r = gdft.M(
         atom="H 0 0 -1.066; C 0 0 0.0; N 0 0 1.153",
-        basis="sto-3g",
+        basis="3-21g",
         unit="Angstrom",
     )
     mol_ts_guess = gdft.M(
         atom="C -0.58 0 0; N 0.58 0 0; H 0.05 1.12 0",
-        basis="sto-3g",
+        basis="3-21g",
         unit="Angstrom",
     )
     mf_r = dft.RKS(mol_r, xc="pbe").run()

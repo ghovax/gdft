@@ -23,7 +23,7 @@ H   1.142000  -1.320000   0.000000
 def main() -> None:
     """Parse a .gjf string, reconfigure G16Job, run in memory, and parse .log and .fchk."""
     job = g16.parse(_GJF_INPUT)
-    job_pbe0 = job.configure(method="pbe0", basis="def2-svp", solvent="water")
+    job_pbe0 = job.configure(method="pbe0", basis="6-31+g**", solvent="water")
     res = g16.run(job_pbe0)
     assert "Normal termination" in res.log
 

@@ -45,7 +45,7 @@ def _build_cluster() -> list[tuple[str, tuple[float, float, float]]]:
 def main() -> None:
     """Run GFN2-xTB on a 30-atom solvated peptide and evaluate subtractive QM/MM energy."""
     mol_full = gdft.M(atom=_build_cluster(), basis="sto-3g", unit="Angstrom")
-    mol_qm = gdft.M(atom=_PEPTIDE_CORE, basis="def2-svp", unit="Angstrom")
+    mol_qm = gdft.M(atom=_PEPTIDE_CORE, basis="dgdzvp2", unit="Angstrom")
 
     xtb_full = semiempirical.GFN2XTB(mol_full).run()
     xtb_core = semiempirical.GFN2XTB(mol_qm).run()

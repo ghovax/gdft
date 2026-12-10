@@ -20,7 +20,7 @@ _H2O2_CHIRAL = """
 
 def main() -> None:
     """Run RT-TDDFT delta-kick propagation and nonlinear optical beta/gamma/ECD response."""
-    mol = gdft.M(atom=_H2O2_CHIRAL, basis="sto-3g", unit="Angstrom")
+    mol = gdft.M(atom=_H2O2_CHIRAL, basis="6-31+g*", unit="Angstrom")
     mf = dft.RKS(mol, xc="pbe").run()
     assert mf.converged
 

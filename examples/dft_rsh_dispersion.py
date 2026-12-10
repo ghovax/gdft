@@ -19,8 +19,8 @@ _CH2 = """
 
 def main() -> None:
     """Evaluate singlet-triplet spin-state gaps on methylene with r2scan, pbe0-d3bj, and wb97x-d."""
-    mol_s = gdft.M(atom=_CH2, basis="def2-svp", spin=0, unit="Angstrom")
-    mol_t = gdft.M(atom=_CH2, basis="def2-svp", spin=2, unit="Angstrom")
+    mol_s = gdft.M(atom=_CH2, basis="6-311g**", spin=0, unit="Angstrom")
+    mol_t = gdft.M(atom=_CH2, basis="6-311g**", spin=2, unit="Angstrom")
 
     specs = [
         ("r2scan-d3bj", "r2scan", True),

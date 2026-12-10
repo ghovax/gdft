@@ -1221,6 +1221,49 @@ def calc_tddft_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     }
 
 
+_TD_RIS_MOLS = frozenset({"l_tryptophan", "caffeine", "azulene", "p_nitroaniline"})
+
+
+@register_calc(
+    "tda_ris_b3lyp",
+    category="td",
+    tags=("c1_asym",),
+    applies=lambda m: m.name in _TD_RIS_MOLS,
+    cost_rank=34,
+)
+def calc_tda_ris_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    mf = _make_mf(mol, "b3lyp").run()
+    td = gdft.tdscf.TDA(mf, nstates=3, ris=True).run()
+    e_ha = td.e
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and td.converged),
+        "nstates": len(e_ev) if e_ev is not None else 0,
+        "exc_ev_0": float(e_ev[0]) if e_ev is not None and len(e_ev) > 0 else None,
+    }
+
+
+@register_calc(
+    "tddft_ris_b3lyp",
+    category="td",
+    tags=("c1_asym",),
+    applies=lambda m: m.name in _TD_RIS_MOLS,
+    cost_rank=35,
+)
+def calc_tddft_ris_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    mf = _make_mf(mol, "b3lyp").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=3, ris=True).run()
+    e_ha = td.e
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and td.converged),
+        "nstates": len(e_ev) if e_ev is not None else 0,
+        "exc_ev_0": float(e_ev[0]) if e_ev is not None and len(e_ev) > 0 else None,
+    }
+
+
 @register_calc(
     "tddft_pbe0",
     category="td",

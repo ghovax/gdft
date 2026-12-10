@@ -10,7 +10,7 @@ from gdft import scf, x2c
 def main() -> None:
     """Compare DKH2/X2C energies, X2C hyperfine couplings on OH, and ZFS on triplet O2."""
     mol_oh = gdft.M(
-        atom="O 0 0 0; H 0 0 0.97", basis="def2-svp", spin=1, unit="Angstrom"
+        atom="O 0 0 0; H 0 0 0.97", basis="epr-iii", spin=1, unit="Angstrom"
     )
     mf_nr = scf.UHF(mol_oh).run()
     mf_dkh = x2c.dkh2(scf.UHF(mol_oh)).run()
@@ -22,7 +22,7 @@ def main() -> None:
     assert np.all(np.isfinite(hfc_x2c["a_iso_mhz"]))
 
     mol_o2 = gdft.M(
-        atom="O 0 0 0; O 0 0 1.208", basis="def2-svp", spin=2, unit="Angstrom"
+        atom="O 0 0 0; O 0 0 1.208", basis="epr-iii", spin=2, unit="Angstrom"
     )
     zfs = x2c.epr_zfs(mol_o2, use_cp_neese=True)
     assert np.isfinite(zfs["D_cm"]) and abs(zfs["D_cm"]) > 0.1
