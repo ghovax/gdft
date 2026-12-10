@@ -46,7 +46,7 @@ static const double _XC_EXP_CUT = -87.0;
 static const double _XC_VPOT_ROW_CUT = 1.0e-11;
 static const double _XC_VPOT_INC_ROW_CUT = 1.0e-15;
 static const double _XC_INC_DW_CUT = 1.0e-15;
-static const double _XC_INC_DD_CUT = 1.0e-18;
+static const double _XC_INC_DD_CUT = 1.0e-13;
 static const double _XC_WT_SCALE_REF = 0.1;
 static const double _XC_WT_SCALE_MIN = 1.0e-5;
 static const double _XC_RHO_SKIP = 1.0e-14;
@@ -6944,13 +6944,22 @@ typedef struct {
 } pass_inc_t;
 
 static double blk_phi_absmax(const double *restrict phi, int64_t na, int64_t np, int level) {
-    (void)level;
-    const int64_t total = na * np;
-    double mx = 0.0;
-    for (int64_t i = 0; i < total; i++) {
-        const double av = fabs(phi[i]);
-        if (av > mx) mx = av;
+    double s_pt[CHUNK];
+    const int64_t nlim = np <= CHUNK ? np : CHUNK;
+    memset(s_pt, 0, (size_t)nlim * sizeof(double));
+    const int ncomp = level >= GGA ? 4 : 1;
+    const int64_t cs = na * np;
+    for (int c = 0; c < ncomp; c++) {
+        const double *restrict pc = phi + (int64_t)c * cs;
+        for (int64_t i = 0; i < na; i++) {
+            const double *restrict row = pc + i * np;
+            for (int64_t pt = 0; pt < nlim; pt++)
+                s_pt[pt] += fabs(row[pt]);
+        }
     }
+    double mx = 0.0;
+    for (int64_t pt = 0; pt < nlim; pt++)
+        if (s_pt[pt] > mx) mx = s_pt[pt];
     return mx;
 }
 
@@ -7109,7 +7118,7 @@ static void vpot_inc_wrk(void *ctx, int thr) {
             }
             const double eff_dd = inc->blk_dd[blk] + bdd;
             const double pm = inc->blk_pmax[blk];
-            if (eff_dd * (double)na_blk * (double)na_blk * pm * pm < _XC_INC_DD_CUT) {
+            if (eff_dd * pm * pm < _XC_INC_DD_CUT) {
                 inc->blk_dd[blk] = eff_dd;
                 pair_add(&energy, inc->blk_exc[blk]);
                 pair_add(&electrons, inc->blk_nel[blk]);
@@ -8028,7 +8037,7 @@ int gdft_xc_resp(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict g
     }
     resp_job_t job = { .pass = { .basis = basis, .grid = grid, .blas = blas, .level = gga, .any_uncached = any_uncached },
         .r = { .no = no, .cnt = count, .nchan = nchan, .occ = occ_ptrs, .left = left, .kernel = kernel,
-            .bat = (batch > 0 && batch < count ? batch : count) > 8 ? 8 : (batch > 0 && batch < count ? batch : count), .max_na = max_na, .max_np = max_np } };
+            .bat = (batch > 0 && batch < count ? batch : count) > 32 ? 32 : (batch > 0 && batch < count ? batch : count), .max_na = max_na, .max_np = max_np } };
     for (int64_t c = 0; c < nchan; c++) {
         job.r.off[c + 1] = job.r.off[c] + count * no[c] * n;
         if (no[c] > job.r.most)

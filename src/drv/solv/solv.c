@@ -51,8 +51,8 @@ static const double SWITCH_CUT = 1e-8, WEIGHT_CUT = 1e-16;
 /* degenerate sphere radius (bohr) for NSph-capped or SphereOnH-dropped sources: switching-inert
  * (SWIG s >> 1, ISWIG fac = 1) and owning no points, so excluded entries are never read uninitialized */
 static const double SKIP_RAD = 1e-30;
-/* surface integrals are kept in memory below this size and recomputed in blocks of it above */
-static const int64_t INT_BYTES = (int64_t)(512u << 20);
+/* derivative integral tile size for nuclear gradients and Hessians */
+static const int64_t _SOLV_DERIV_BLK = 64;
 /* exact Cauchy-Schwarz thresholds for <mu nu | g_p> and its nuclear derivatives */
 static const double _SOLV_PAIR_TOL = 1e-13;
 static const double _SOLV_DERIV_TOL = 1e-15;
@@ -181,13 +181,18 @@ struct gdft_solv {
     int64_t *own, *piv, *piv_inf, *offs, *aux_sh;
     int *atm, *bas;
     double *env, *vnuc, *volt, *volt_work, *charges;
-    double *ints; /* packed (rows, np) when kept */
+    double *boys_tbl; /* Boys Taylor table for direct MD surface-charge integrals */
+    int64_t ngrp; /* cavity-atom groups for SoA SIMD surface-point evaluation */
+    int64_t *g_off, *g_idx;
+    double *g_x, *g_y, *g_z, *g_al, *g_ctr, *g_rad, *g_min_al;
     double *schwarz, *q_gp; /* (nbas, nbas) shell-pair Schwarz bounds and (np) tessera self-norms */
     int64_t npairs, rows;
     int64_t *p_sh0, *p_sh1, *p_roff, *p_ao0, *p_ao1;
     double *p_off, *p_q;
-    /* per-cycle buffers: potential, charges, symmetrized response, and packed D/F */
+    /* per-cycle buffers: potential, charges, symmetrized response, packed D/F, and incremental state */
     double *volt_f, *chg_f, *back, *d_pack, *f_pack;
+    int has_prev;
+    double *d_prev, *f_prev, *v_elec_prev, *q_prev;
     void *opt;
     /* Domain-decomposition COSMO / PCM state (active when is_dd != 0) */
     int is_dd, is_ddpcm;
@@ -215,11 +220,14 @@ void gdft_solv_close(struct gdft_solv *s) {
     free(s->pts), free(s->nrms), free(s->expn), free(s->rad), free(s->areas), free(s->sw), free(s->sw_off), free(s->sw_atm);
     free(s->sw_rat), free(s->sw_curv), free(s->diag_slope), free(s->area_slope), free(s->ctrs), free(s->chg), free(s->coul), free(s->dl);
     free(s->lu), free(s->lu_inf), free(s->own), free(s->piv), free(s->piv_inf), free(s->offs), free(s->atm), free(s->bas), free(s->env), free(s->vnuc);
-    free(s->volt), free(s->volt_work), free(s->charges), free(s->ints);
+    free(s->volt), free(s->volt_work), free(s->charges), free(s->boys_tbl);
+    free(s->g_off), free(s->g_idx), free(s->g_x), free(s->g_y), free(s->g_z), free(s->g_al);
+    free(s->g_ctr), free(s->g_rad), free(s->g_min_al);
     free(s->schwarz), free(s->q_gp);
     free(s->p_sh0), free(s->p_sh1), free(s->p_roff), free(s->p_ao0), free(s->p_ao1);
     free(s->p_off), free(s->p_q);
     free(s->volt_f), free(s->chg_f), free(s->back), free(s->d_pack), free(s->f_pack);
+    free(s->d_prev), free(s->f_prev), free(s->v_elec_prev), free(s->q_prev);
     free(s);
 }
 
@@ -448,8 +456,6 @@ static int charges_basis(struct gdft_solv *s, const gdft_job *job, const gdft_mo
     return 0;
 }
 
-typedef int (*_solv_intg_fn)(double *, int *, int *, int *, int, int *, int, double *, void *, double *);
-
 /* (comp, n, n, nb) derivative integrals of the points [p0, p0 + nb) with exact Cauchy-Schwarz screening */
 static void surface_ints(const struct gdft_solv *s, const gdft_mol *m, int64_t fn, void *opt, int64_t comp,
     int64_t p0, int64_t nb, double *out) {
@@ -464,139 +470,704 @@ static void surface_ints(const struct gdft_solv *s, const gdft_mol *m, int64_t f
         gdft_3c_mirror(out, 1, n, nb, 0, s->nthreads);
 }
 
-/* Compute packed (rows, np) surface integrals <mu nu | g_p> for all screened unique AO pairs. */
-static int surface_ints_packed(const struct gdft_solv *s, const gdft_mol *m, double *out) {
-    GDFT_SPAN_FN("ints");
-    const int64_t np = s->np, npairs = s->npairs, nbas_orb = m->nbas;
-    if (npairs == 0 || np == 0)
-        return 0;
-    const int natm = m->natm + (int)np;
-    const int64_t fn_addr = s->ci->eri3c;
-    const _solv_intg_fn fn = (_solv_intg_fn)(intptr_t)fn_addr;
-    const int64_t wsize = gdft_query_work(fn_addr, 3, s->atm, natm, s->bas, (int)s->nsh, s->env);
-    int64_t max_ni = 1;
-    for (int64_t sh = 0; sh < nbas_orb; sh++) {
-        const int64_t ni = m->ao_offs[sh + 1] - m->ao_offs[sh];
-        if (ni > max_ni)
-            max_ni = ni;
-    }
-    const int nth = s->nthreads > 1 ? s->nthreads : 1;
-    const size_t blk_stride = ((size_t)(max_ni * max_ni) + 7u) & ~(size_t)7u;
-    const size_t wrk_stride = ((size_t)(wsize > 1 ? wsize : 1) + 7u) & ~(size_t)7u;
-    const size_t thr_stride = blk_stride + wrk_stride;
-    const gdft_mark pm = gdft_arena_mark();
-    double *tbuf = gdft_take((size_t)nth * thr_stride * sizeof(double));
-    if (!tbuf)
-        return gdft_arena_free(pm), -1;
-#pragma omp parallel num_threads(nth)
-    {
-        GDFT_SPAN_WORK("ints");
-        double *blk = tbuf + (size_t)gdft_tid() * thr_stride;
-        double *work = blk + blk_stride;
-#pragma omp for schedule(guided) nowait
-        for (int64_t pair = 0; pair < npairs; pair++) {
-            const int64_t i = s->p_sh0[pair], j = s->p_sh1[pair];
-            const int64_t ni = m->ao_offs[i + 1] - m->ao_offs[i];
-            const int64_t nj = m->ao_offs[j + 1] - m->ao_offs[j];
-            const int64_t r0 = s->p_roff[pair], rcnt = s->p_roff[pair + 1] - r0;
-            const double qij = s->p_q[pair];
-            double *restrict dst_base = out + r0 * np;
-            memset(dst_base, 0, (size_t)(rcnt * np) * sizeof(double));
-            for (int64_t p = 0; p < np; p++) {
-                if (qij * s->q_gp[p] < _SOLV_PAIR_TOL)
-                    continue;
-                int shs[3] = { (int)i, (int)j, (int)(nbas_orb + p) };
-                if (!fn(blk, NULL, shs, s->atm, natm, s->bas, (int)s->nsh, s->env, s->opt, work))
-                    continue;
-                if (i == j) {
-                    int64_t loc = 0;
-                    for (int64_t a = 0; a < ni; a++)
-                        for (int64_t b = 0; b <= a; b++)
-                            dst_base[(loc++) * np + p] = blk[b * ni + a];
-                } else {
-                    int64_t loc = 0;
-                    for (int64_t a = 0; a < ni; a++)
-                        for (int64_t b = 0; b < nj; b++)
-                            dst_base[(loc++) * np + p] = blk[b * ni + a];
-                }
+/* McMurchie-Davidson direct surface-charge integral engine (0-MB cache, 4-wide SIMD + asymptotic 1/R). */
+enum { _SOLV_BOYS_NTBL = 400, _SOLV_BOYS_MMAX = 14, _SOLV_BOYS_STRIDE = 16, _SOLV_LMAX = 4 };
+static const double _SOLV_BOYS_TMAX = 40.0;
+static const double _SOLV_BOYS_INV_DX = 10.0; /* _SOLV_BOYS_NTBL / _SOLV_BOYS_TMAX */
+static const double _SOLV_ASYM_T = 38.0;
+static const double _SOLV_INC_TOL = 1e-14;
+
+static const int _SOLV_CART_N[5] = { 1, 3, 6, 10, 15 };
+static const int _SOLV_H_OFF[10] = { 0, 1, 4, 10, 20, 35, 56, 84, 120, 165 };
+
+static const double _SOLV_C2S_4[15][9] = {
+    { 0.0, 0.0, 0.0, 0.0, 3.17356640745612928e-01, 0.0, -4.73087347878779985e-01, 0.0, 6.25835735449176145e-01 },
+    { 2.50334294179670458e+00, 0.0, -9.46174695757559969e-01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, -2.00713963067186763e+00, 0.0, 1.77013076977993045e+00, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 6.34713281491225856e-01, 0.0, 0.0, 0.0, -3.75501441269505687e+00 },
+    { 0.0, 5.31039230933979134e+00, 0.0, -2.00713963067186763e+00, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, -2.53885312596490342e+00, 0.0, 2.83852408727268024e+00, 0.0, 0.0 },
+    { -2.50334294179670458e+00, 0.0, -9.46174695757559969e-01, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, -2.00713963067186763e+00, 0.0, -5.31039230933979134e+00, 0.0 },
+    { 0.0, 0.0, 5.67704817454536048e+00, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 0.0, 2.67618617422915683e+00, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 3.17356640745612928e-01, 0.0, 4.73087347878779985e-01, 0.0, 6.25835735449176145e-01 },
+    { 0.0, -1.77013076977993045e+00, 0.0, -2.00713963067186763e+00, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, -2.53885312596490342e+00, 0.0, -2.83852408727268024e+00, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 2.67618617422915683e+00, 0.0, 0.0, 0.0, 0.0, 0.0 },
+    { 0.0, 0.0, 0.0, 0.0, 8.46284375321634474e-01, 0.0, 0.0, 0.0, 0.0 }
+};
+
+static void solv_boys_init(double *tbl) {
+    const double dx = _SOLV_BOYS_TMAX / (double)_SOLV_BOYS_NTBL;
+    for (int i = 0; i <= _SOLV_BOYS_NTBL; i++) {
+        const double t = (double)i * dx;
+        double *row = tbl + (size_t)i * _SOLV_BOYS_STRIDE;
+        if (t < 1e-12) {
+            for (int m = 0; m <= _SOLV_BOYS_MMAX; m++)
+                row[m] = 1.0 / (double)(2 * m + 1);
+        } else if (t > 25.0) {
+            const double inv_t = 1.0 / t;
+            double fm = 0.5 * sqrt(M_PI * inv_t) * erf(sqrt(t));
+            const double emt = exp(-t);
+            row[0] = fm;
+            for (int m = 1; m <= _SOLV_BOYS_MMAX; m++) {
+                fm = ((double)(2 * m - 1) * fm - emt) * (0.5 * inv_t);
+                row[m] = fm;
+            }
+        } else {
+            const double emt = exp(-t);
+            double sum = 1.0 / (double)(2 * _SOLV_BOYS_MMAX + 1), term = sum;
+            for (int k = 1; k < 120; k++) {
+                term *= (2.0 * t) / (double)(2 * (_SOLV_BOYS_MMAX + k) + 1);
+                sum += term;
+                if (term < sum * 1e-16)
+                    break;
+            }
+            double fm = emt * sum;
+            row[_SOLV_BOYS_MMAX] = fm;
+            for (int m = _SOLV_BOYS_MMAX - 1; m >= 0; m--) {
+                fm = (2.0 * t * fm + emt) / (double)(2 * m + 1);
+                row[m] = fm;
             }
         }
     }
-    gdft_arena_free(pm);
-    return 0;
 }
 
-/* SIMD axpy: y[0..n) += a * x[0..n) */
-static inline void solv_axpy(double *restrict y, const double *restrict x, double a, int64_t n) {
-    int64_t p = 0;
-#if defined(__aarch64__) || defined(_M_ARM64)
-    const float64x2_t va = vdupq_n_f64(a);
-    for (; p + 8 <= n; p += 8) {
-        vst1q_f64(y + p + 0, vfmaq_f64(vld1q_f64(y + p + 0), va, vld1q_f64(x + p + 0)));
-        vst1q_f64(y + p + 2, vfmaq_f64(vld1q_f64(y + p + 2), va, vld1q_f64(x + p + 2)));
-        vst1q_f64(y + p + 4, vfmaq_f64(vld1q_f64(y + p + 4), va, vld1q_f64(x + p + 4)));
-        vst1q_f64(y + p + 6, vfmaq_f64(vld1q_f64(y + p + 6), va, vld1q_f64(x + p + 6)));
+static inline void solv_boys_eval(const double *restrict tbl, int mmax, double t, double *restrict f) {
+    if (t < _SOLV_BOYS_TMAX) {
+        const double x = t * _SOLV_BOYS_INV_DX;
+        int idx = (int)(x + 0.5);
+        if (idx > _SOLV_BOYS_NTBL)
+            idx = _SOLV_BOYS_NTBL;
+        const double h = t - (double)idx * (1.0 / _SOLV_BOYS_INV_DX);
+        const double h2 = 0.5 * h * h, h3 = -(1.0 / 6.0) * h * h * h;
+        const double h4 = (1.0 / 24.0) * h * h * h * h, h5 = -(1.0 / 120.0) * h * h * h * h * h;
+        const double *restrict row = tbl + (size_t)idx * _SOLV_BOYS_STRIDE;
+        for (int m = 0; m <= mmax; m++)
+            f[m] = row[m] - h * row[m + 1] + h2 * row[m + 2] + h3 * row[m + 3] + h4 * row[m + 4] + h5 * row[m + 5];
+    } else {
+        const double inv_t = 1.0 / t;
+        double fm = 0.5 * sqrt(M_PI * inv_t);
+        f[0] = fm;
+        for (int m = 1; m <= mmax; m++) {
+            fm *= ((double)(2 * m - 1) * 0.5) * inv_t;
+            f[m] = fm;
+        }
     }
-    for (; p + 2 <= n; p += 2)
-        vst1q_f64(y + p, vfmaq_f64(vld1q_f64(y + p), va, vld1q_f64(x + p)));
-#elif defined(__AVX2__) && defined(__FMA__)
-    const __m256d va = _mm256_set1_pd(a);
-    for (; p + 8 <= n; p += 8) {
-        _mm256_storeu_pd(y + p + 0, _mm256_fmadd_pd(va, _mm256_loadu_pd(x + p + 0), _mm256_loadu_pd(y + p + 0)));
-        _mm256_storeu_pd(y + p + 4, _mm256_fmadd_pd(va, _mm256_loadu_pd(x + p + 4), _mm256_loadu_pd(y + p + 4)));
-    }
-    for (; p + 4 <= n; p += 4)
-        _mm256_storeu_pd(y + p, _mm256_fmadd_pd(va, _mm256_loadu_pd(x + p), _mm256_loadu_pd(y + p)));
-#else
-#pragma omp simd
-    for (; p < n; p++)
-        y[p] += a * x[p];
-#endif
-    for (; p < n; p++)
-        y[p] += a * x[p];
 }
 
-/* SIMD dot product: sum_{p=0..n-1} a[p] * b[p] */
-static inline double solv_dot(const double *restrict a, const double *restrict b, int64_t n) {
-    int64_t p = 0;
-    double acc = 0.0;
-#if defined(__aarch64__) || defined(_M_ARM64)
-    float64x2_t s0 = vdupq_n_f64(0.0), s1 = vdupq_n_f64(0.0), s2 = vdupq_n_f64(0.0), s3 = vdupq_n_f64(0.0);
-    for (; p + 8 <= n; p += 8) {
-        s0 = vfmaq_f64(s0, vld1q_f64(a + p + 0), vld1q_f64(b + p + 0));
-        s1 = vfmaq_f64(s1, vld1q_f64(a + p + 2), vld1q_f64(b + p + 2));
-        s2 = vfmaq_f64(s2, vld1q_f64(a + p + 4), vld1q_f64(b + p + 4));
-        s3 = vfmaq_f64(s3, vld1q_f64(a + p + 6), vld1q_f64(b + p + 6));
+static inline int solv_h_idx(int t, int u, int v) {
+    const int n = t + u + v;
+    const int r = u + v;
+    return _SOLV_H_OFF[n] + r * (r + 1) / 2 + v;
+}
+
+static void solv_md_e1d(int la, int lb, double pa, double pb, double inv2z, double E[5][5][9]) {
+    for (int i = 0; i <= la; i++)
+        for (int j = 0; j <= lb; j++)
+            for (int t = 0; t <= i + j; t++)
+                E[i][j][t] = 0.0;
+    E[0][0][0] = 1.0;
+    for (int i = 0; i < la; i++) {
+        for (int t = 0; t <= i; t++) {
+            const double v = E[i][0][t];
+            if (t > 0)
+                E[i + 1][0][t - 1] += (double)t * v;
+            E[i + 1][0][t] += pa * v;
+            E[i + 1][0][t + 1] += inv2z * v;
+        }
     }
-    s0 = vaddq_f64(vaddq_f64(s0, s1), vaddq_f64(s2, s3));
-    for (; p + 2 <= n; p += 2)
-        s0 = vfmaq_f64(s0, vld1q_f64(a + p), vld1q_f64(b + p));
-    acc = vgetq_lane_f64(s0, 0) + vgetq_lane_f64(s0, 1);
+    for (int j = 0; j < lb; j++) {
+        for (int i = 0; i <= la; i++) {
+            for (int t = 0; t <= i + j; t++) {
+                const double v = E[i][j][t];
+                if (t > 0)
+                    E[i][j + 1][t - 1] += (double)t * v;
+                E[i][j + 1][t] += pb * v;
+                E[i][j + 1][t + 1] += inv2z * v;
+            }
+        }
+    }
+}
+
+static void solv_c2s_1d(int l, const double *restrict c, double *restrict s) {
+    if (l == 2) {
+        s[0] = 1.09254843059207918e+00 * c[1];
+        s[1] = 1.09254843059207918e+00 * c[4];
+        s[2] = -3.15391565252519990e-01 * (c[0] + c[3]) + 6.30783130505039979e-01 * c[5];
+        s[3] = 1.09254843059207918e+00 * c[2];
+        s[4] = 5.46274215296039589e-01 * (c[0] - c[3]);
+    } else if (l == 3) {
+        s[0] = 1.77013076977993045e+00 * c[1] - 5.90043589926643519e-01 * c[6];
+        s[1] = 2.89061144264055425e+00 * c[4];
+        s[2] = -4.57045799464465718e-01 * (c[1] + c[6]) + 1.82818319785786287e+00 * c[8];
+        s[3] = -1.11952899777034620e+00 * (c[2] + c[7]) + 7.46352665180230801e-01 * c[9];
+        s[4] = -4.57045799464465718e-01 * (c[0] + c[3]) + 1.82818319785786287e+00 * c[5];
+        s[5] = 1.44530572132027713e+00 * (c[2] - c[7]);
+        s[6] = 5.90043589926643519e-01 * c[0] - 1.77013076977993045e+00 * c[3];
+    } else if (l == 4) {
+        for (int k = 0; k < 9; k++) {
+            double v = 0.0;
+            for (int r = 0; r < 15; r++)
+                v += _SOLV_C2S_4[r][k] * c[r];
+            s[k] = v;
+        }
+    }
+}
+
+static void solv_s2c_1d(int l, const double *restrict s, double *restrict c) {
+    if (l == 2) {
+        c[0] = -3.15391565252519990e-01 * s[2] + 5.46274215296039589e-01 * s[4];
+        c[1] = 1.09254843059207918e+00 * s[0];
+        c[2] = 1.09254843059207918e+00 * s[3];
+        c[3] = -3.15391565252519990e-01 * s[2] - 5.46274215296039589e-01 * s[4];
+        c[4] = 1.09254843059207918e+00 * s[1];
+        c[5] = 6.30783130505039979e-01 * s[2];
+    } else if (l == 3) {
+        c[0] = -4.57045799464465718e-01 * s[4] + 5.90043589926643519e-01 * s[6];
+        c[1] = 1.77013076977993045e+00 * s[0] - 4.57045799464465718e-01 * s[2];
+        c[2] = -1.11952899777034620e+00 * s[3] + 1.44530572132027713e+00 * s[5];
+        c[3] = -4.57045799464465718e-01 * s[4] - 1.77013076977993045e+00 * s[6];
+        c[4] = 2.89061144264055425e+00 * s[1];
+        c[5] = 1.82818319785786287e+00 * s[4];
+        c[6] = -5.90043589926643519e-01 * s[0] - 4.57045799464465718e-01 * s[2];
+        c[7] = -1.11952899777034620e+00 * s[3] - 1.44530572132027713e+00 * s[5];
+        c[8] = 1.82818319785786287e+00 * s[2];
+        c[9] = 7.46352665180230801e-01 * s[3];
+    } else if (l == 4) {
+        for (int r = 0; r < 15; r++) {
+            double v = 0.0;
+            for (int k = 0; k < 9; k++)
+                v += _SOLV_C2S_4[r][k] * s[k];
+            c[r] = v;
+        }
+    }
+}
+
+static inline double solv_l_norm(int l) {
+    if (l == 0)
+        return 0.28209479177387814347; /* 1 / (2 sqrt(pi)) */
+    if (l == 1)
+        return 0.48860251190291992159; /* sqrt(3 / (4 pi)) */
+    return 1.0;
+}
+
+static void solv_cart_lmn(int l, int lx[15], int ly[15], int lz[15]) {
+    int k = 0;
+    for (int ix = l; ix >= 0; ix--)
+        for (int iy = l - ix; iy >= 0; iy--) {
+            lx[k] = ix;
+            ly[k] = iy;
+            lz[k] = l - ix - iy;
+            k++;
+        }
+}
+
+/* Build Hermite Coulomb integrals R_{t,u,v}^{(0)} from scaled Boys B_m = (-2 rho)^m sqrt(al/(z+al)) F_m(T). */
+static inline void solv_md_r_build(int le, double dx, double dy, double dz, const double *restrict bm, double *restrict r_out) {
+    if (le == 0) {
+        r_out[0] = bm[0];
+        return;
+    }
+    if (le == 1) {
+        r_out[0] = bm[0];
+        r_out[1] = dx * bm[1];
+        r_out[2] = dy * bm[1];
+        r_out[3] = dz * bm[1];
+        return;
+    }
+    if (le == 2) {
+        const double b1 = bm[1], b2 = bm[2];
+        r_out[0] = bm[0];
+        r_out[1] = dx * b1;
+        r_out[2] = dy * b1;
+        r_out[3] = dz * b1;
+        r_out[4] = b1 + dx * dx * b2;
+        r_out[5] = dx * dy * b2;
+        r_out[6] = dx * dz * b2;
+        r_out[7] = b1 + dy * dy * b2;
+        r_out[8] = dy * dz * b2;
+        r_out[9] = b1 + dz * dz * b2;
+        return;
+    }
+    double cur[165], nxt[165];
+    cur[0] = bm[le];
+    for (int m = le - 1; m >= 0; m--) {
+        const int lmax = le - m;
+        nxt[0] = bm[m];
+        for (int n = 1; n <= lmax; n++) {
+            for (int t = n; t >= 0; t--) {
+                for (int u = n - t; u >= 0; u--) {
+                    const int v = n - t - u;
+                    double val;
+                    if (t > 0) {
+                        val = dx * cur[solv_h_idx(t - 1, u, v)];
+                        if (t > 1)
+                            val += (double)(t - 1) * cur[solv_h_idx(t - 2, u, v)];
+                    } else if (u > 0) {
+                        val = dy * cur[solv_h_idx(0, u - 1, v)];
+                        if (u > 1)
+                            val += (double)(u - 1) * cur[solv_h_idx(0, u - 2, v)];
+                    } else {
+                        val = dz * cur[solv_h_idx(0, 0, v - 1)];
+                        if (v > 1)
+                            val += (double)(v - 1) * cur[solv_h_idx(0, 0, v - 2)];
+                    }
+                    nxt[solv_h_idx(t, u, v)] = val;
+                }
+            }
+        }
+        memcpy(cur, nxt, (size_t)_SOLV_H_OFF[lmax + 1] * sizeof(double));
+    }
+    memcpy(r_out, cur, (size_t)_SOLV_H_OFF[le + 1] * sizeof(double));
+}
+
+/* Evaluate polynomial sum_{t,u,v} dh[t,u,v] * R_{t,u,v}(dx,dy,dz, bm) for le <= 4 without building R. */
+static inline double solv_md_dot_le4(int le, double dx, double dy, double dz,
+    const double *restrict dh, const double *restrict bm,
+    double tr2, double c3x, double c3y, double c3z, double c4_0, const double c4_2[6]) {
+    double acc = dh[0] * bm[0];
+    if (le == 0)
+        return acc;
+    const double dot1 = dx * dh[1] + dy * dh[2] + dz * dh[3];
+    if (le == 1)
+        return acc + dot1 * bm[1];
+    const double dx2 = dx * dx, dy2 = dy * dy, dz2 = dz * dz;
+    const double dot2 = dx * (dx * dh[4] + dy * dh[5] + dz * dh[6])
+        + dy * (dy * dh[7] + dz * dh[8]) + dz2 * dh[9];
+    acc += (dot1 + tr2) * bm[1];
+    if (le == 2)
+        return acc + dot2 * bm[2];
+    const double dot3 = dx2 * (dx * dh[10] + dy * dh[11] + dz * dh[12])
+        + dx * (dy2 * dh[13] + dy * dz * dh[14] + dz2 * dh[15])
+        + dy2 * (dy * dh[16] + dz * dh[17]) + dz2 * (dy * dh[18] + dz * dh[19]);
+    acc += (dot2 + dx * c3x + dy * c3y + dz * c3z + c4_0) * bm[2];
+    if (le == 3)
+        return acc + dot3 * bm[3];
+    const double q3 = dx2 * c4_2[0] + dy2 * c4_2[1] + dz2 * c4_2[2]
+        + dx * dy * c4_2[3] + dx * dz * c4_2[4] + dy * dz * c4_2[5];
+    const double dot4 = dx2 * (dx2 * dh[20] + dx * dy * dh[21] + dx * dz * dh[22] + dy2 * dh[23] + dy * dz * dh[24] + dz2 * dh[25])
+        + dx * (dy2 * (dy * dh[26] + dz * dh[27]) + dz2 * (dy * dh[28] + dz * dh[29]))
+        + dy2 * (dy2 * dh[30] + dy * dz * dh[31] + dz2 * dh[32])
+        + dz2 * (dy * dz * dh[33] + dz2 * dh[34]);
+    return acc + (dot3 + q3) * bm[3] + dot4 * bm[4];
+}
+
+/* Accumulate rh[0..nh-1] += R_{t,u,v}(dx,dy,dz, bm) for le <= 4 directly into registers without memcpy. */
+static inline void solv_md_acc_le4(int le, double dx, double dy, double dz,
+    const double *restrict bm, double *restrict rh) {
+    rh[0] += bm[0];
+    if (le == 0)
+        return;
+    const double b1 = bm[1];
+    rh[1] += dx * b1; rh[2] += dy * b1; rh[3] += dz * b1;
+    if (le == 1)
+        return;
+    const double b2 = bm[2], dx2 = dx * dx, dy2 = dy * dy, dz2 = dz * dz;
+    const double dx_b2 = dx * b2, dy_b2 = dy * b2, dz_b2 = dz * b2;
+    rh[4] += b1 + dx * dx_b2; rh[5] += dx * dy_b2; rh[6] += dx * dz_b2;
+    rh[7] += b1 + dy * dy_b2; rh[8] += dy * dz_b2; rh[9] += b1 + dz * dz_b2;
+    if (le == 2)
+        return;
+    const double b3 = bm[3], dx_b3 = dx * b3, dy_b3 = dy * b3, dz_b3 = dz * b3;
+    rh[10] += 3.0 * dx_b2 + dx2 * dx_b3;
+    rh[11] += dy_b2 + dx2 * dy_b3;
+    rh[12] += dz_b2 + dx2 * dz_b3;
+    rh[13] += dx_b2 + dy2 * dx_b3;
+    rh[14] += dx * dy * dz_b3;
+    rh[15] += dx_b2 + dz2 * dx_b3;
+    rh[16] += 3.0 * dy_b2 + dy2 * dy_b3;
+    rh[17] += dz_b2 + dy2 * dz_b3;
+    rh[18] += dy_b2 + dz2 * dy_b3;
+    rh[19] += 3.0 * dz_b2 + dz2 * dz_b3;
+    if (le == 3)
+        return;
+    const double b4 = bm[4], dx3 = dx2 * dx, dy3 = dy2 * dy, dz3 = dz2 * dz;
+    const double dx2_b3 = dx2 * b3, dy2_b3 = dy2 * b3, dz2_b3 = dz2 * b3;
+    rh[20] += 3.0 * b2 + 6.0 * dx2_b3 + dx3 * dx * b4;
+    rh[21] += 3.0 * dx * dy_b3 + dx3 * dy * b4;
+    rh[22] += 3.0 * dx * dz_b3 + dx3 * dz * b4;
+    rh[23] += b2 + dx2_b3 + dy2_b3 + dx2 * dy2 * b4;
+    rh[24] += dy * dz_b3 + dx2 * dy * dz * b4;
+    rh[25] += b2 + dx2_b3 + dz2_b3 + dx2 * dz2 * b4;
+    rh[26] += 3.0 * dx * dy_b3 + dx * dy3 * b4;
+    rh[27] += dx * dz_b3 + dx * dy2 * dz * b4;
+    rh[28] += dx * dy_b3 + dx * dy * dz2 * b4;
+    rh[29] += 3.0 * dx * dz_b3 + dx * dz3 * b4;
+    rh[30] += 3.0 * b2 + 6.0 * dy2_b3 + dy3 * dy * b4;
+    rh[31] += 3.0 * dy * dz_b3 + dy3 * dz * b4;
+    rh[32] += b2 + dy2_b3 + dz2_b3 + dy2 * dz2 * b4;
+    rh[33] += 3.0 * dy * dz_b3 + dy * dz3 * b4;
+    rh[34] += 3.0 * b2 + 6.0 * dz2_b3 + dz3 * dz * b4;
+}
+
+/* Evaluate v_grp[p] += sum_{t,u,v} dh[t,u,v] * R_{t,u,v}(P - C_p) for one primitive pair across all cavity groups. */
+static void solv_md_vpot_prim(const struct gdft_solv *s, int le, double z, double px, double py, double pz,
+    const double *restrict dh, double *restrict v_grp) {
+    const int nh = _SOLV_H_OFF[le + 1];
+    const double *restrict btbl = s->boys_tbl;
+    const double *restrict gx = s->g_x, *restrict gy = s->g_y, *restrict gz = s->g_z, *restrict gal = s->g_al;
+    const double asym_c0 = 0.5 * sqrt(M_PI / z);
+    const int64_t ngrp = s->ngrp;
+    const double tr2 = le >= 2 ? (dh[4] + dh[7] + dh[9]) : 0.0;
+    const double c3x = le >= 3 ? (3.0 * dh[10] + dh[13] + dh[15]) : 0.0;
+    const double c3y = le >= 3 ? (dh[11] + 3.0 * dh[16] + dh[18]) : 0.0;
+    const double c3z = le >= 3 ? (dh[12] + dh[17] + 3.0 * dh[19]) : 0.0;
+    const double c4_0 = le >= 4 ? (3.0 * (dh[20] + dh[30] + dh[34]) + dh[23] + dh[25] + dh[32]) : 0.0;
+    const double c4_2[6] = {
+        le >= 4 ? (6.0 * dh[20] + dh[23] + dh[25]) : 0.0,
+        le >= 4 ? (dh[23] + 6.0 * dh[30] + dh[32]) : 0.0,
+        le >= 4 ? (dh[25] + dh[32] + 6.0 * dh[34]) : 0.0,
+        le >= 4 ? (3.0 * dh[21] + 3.0 * dh[26] + dh[28]) : 0.0,
+        le >= 4 ? (3.0 * dh[22] + dh[27] + 3.0 * dh[29]) : 0.0,
+        le >= 4 ? (dh[24] + 3.0 * dh[31] + 3.0 * dh[33]) : 0.0
+    };
+    for (int64_t g = 0; g < ngrp; g++) {
+        const int64_t p0 = s->g_off[g], p1 = s->g_off[g + 1];
+        if (p0 >= p1)
+            continue;
+        const double dcx = px - s->g_ctr[3 * g + 0], dcy = py - s->g_ctr[3 * g + 1], dcz = pz - s->g_ctr[3 * g + 2];
+        const double dist = sqrt(dcx * dcx + dcy * dcy + dcz * dcz) - s->g_rad[g];
+        const double al_min = s->g_min_al[g];
+        const int all_asym = (dist > 0.0) && ((z * al_min / (z + al_min)) * dist * dist > _SOLV_ASYM_T);
+        if (all_asym && le <= 2) {
+            const double d0 = dh[0] * asym_c0;
+            const double d1x = le >= 1 ? dh[1] * asym_c0 : 0.0, d1y = le >= 1 ? dh[2] * asym_c0 : 0.0, d1z = le >= 1 ? dh[3] * asym_c0 : 0.0;
+            const double dxx = le >= 2 ? dh[4] * asym_c0 : 0.0, dxy = le >= 2 ? dh[5] * asym_c0 : 0.0, dxz = le >= 2 ? dh[6] * asym_c0 : 0.0;
+            const double dyy = le >= 2 ? dh[7] * asym_c0 : 0.0, dyz = le >= 2 ? dh[8] * asym_c0 : 0.0, dzz = le >= 2 ? dh[9] * asym_c0 : 0.0;
+            const double tr2s = tr2 * asym_c0;
+            int64_t p = p0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+            const float64x2_t vpx = vdupq_n_f64(px), vpy = vdupq_n_f64(py), vpz = vdupq_n_f64(pz);
+            const float64x2_t vd0 = vdupq_n_f64(d0), v3 = vdupq_n_f64(3.0);
+            for (; p + 2 <= p1; p += 2) {
+                const float64x2_t dx = vsubq_f64(vpx, vld1q_f64(gx + p));
+                const float64x2_t dy = vsubq_f64(vpy, vld1q_f64(gy + p));
+                const float64x2_t dz = vsubq_f64(vpz, vld1q_f64(gz + p));
+                const float64x2_t r2 = vfmaq_f64(vfmaq_f64(vmulq_f64(dx, dx), dy, dy), dz, dz);
+                const float64x2_t ir = vdivq_f64(vdupq_n_f64(1.0), vsqrtq_f64(r2));
+                float64x2_t acc = vmulq_f64(vd0, ir);
+                if (le >= 1) {
+                    const float64x2_t ir2 = vmulq_f64(ir, ir);
+                    const float64x2_t ir3 = vmulq_f64(ir, ir2);
+                    const float64x2_t dot1 = vfmaq_f64(vfmaq_f64(vmulq_f64(dx, vdupq_n_f64(d1x)), dy, vdupq_n_f64(d1y)), dz, vdupq_n_f64(d1z));
+                    acc = vfmsq_f64(acc, dot1, ir3);
+                    if (le >= 2) {
+                        const float64x2_t qx = vfmaq_f64(vfmaq_f64(vmulq_f64(dx, vdupq_n_f64(dxx)), dy, vdupq_n_f64(dxy)), dz, vdupq_n_f64(dxz));
+                        const float64x2_t qy = vfmaq_f64(vmulq_f64(dy, vdupq_n_f64(dyy)), dz, vdupq_n_f64(dyz));
+                        const float64x2_t dot2 = vfmaq_f64(vfmaq_f64(vmulq_f64(dx, qx), dy, qy), dz, vmulq_f64(dz, vdupq_n_f64(dzz)));
+                        acc = vfmsq_f64(acc, vdupq_n_f64(tr2s), ir3);
+                        acc = vfmaq_f64(acc, vmulq_f64(v3, dot2), vmulq_f64(ir3, ir2));
+                    }
+                }
+                vst1q_f64(v_grp + p, vaddq_f64(vld1q_f64(v_grp + p), acc));
+            }
 #elif defined(__AVX2__) && defined(__FMA__)
-    __m256d s0 = _mm256_setzero_pd(), s1 = _mm256_setzero_pd();
-    for (; p + 8 <= n; p += 8) {
-        s0 = _mm256_fmadd_pd(_mm256_loadu_pd(a + p + 0), _mm256_loadu_pd(b + p + 0), s0);
-        s1 = _mm256_fmadd_pd(_mm256_loadu_pd(a + p + 4), _mm256_loadu_pd(b + p + 4), s1);
-    }
-    s0 = _mm256_add_pd(s0, s1);
-    for (; p + 4 <= n; p += 4)
-        s0 = _mm256_fmadd_pd(_mm256_loadu_pd(a + p), _mm256_loadu_pd(b + p), s0);
-    __m128d lo = _mm256_castpd256_pd128(s0), hi = _mm256_extractf128_pd(s0, 1);
-    __m128d sum2 = _mm_add_pd(lo, hi);
-    acc = _mm_cvtsd_f64(sum2) + _mm_cvtsd_f64(_mm_unpackhi_pd(sum2, sum2));
-#else
-    double c0 = 0.0, c1 = 0.0, c2 = 0.0, c3 = 0.0;
-    for (; p + 4 <= n; p += 4) {
-        c0 += a[p + 0] * b[p + 0];
-        c1 += a[p + 1] * b[p + 1];
-        c2 += a[p + 2] * b[p + 2];
-        c3 += a[p + 3] * b[p + 3];
-    }
-    acc = (c0 + c1) + (c2 + c3);
+            const __m256d vpx = _mm256_set1_pd(px), vpy = _mm256_set1_pd(py), vpz = _mm256_set1_pd(pz);
+            const __m256d vd0 = _mm256_set1_pd(d0), v3 = _mm256_set1_pd(3.0);
+            for (; p + 4 <= p1; p += 4) {
+                const __m256d dx = _mm256_sub_pd(vpx, _mm256_loadu_pd(gx + p));
+                const __m256d dy = _mm256_sub_pd(vpy, _mm256_loadu_pd(gy + p));
+                const __m256d dz = _mm256_sub_pd(vpz, _mm256_loadu_pd(gz + p));
+                const __m256d r2 = _mm256_fmadd_pd(dz, dz, _mm256_fmadd_pd(dy, dy, _mm256_mul_pd(dx, dx)));
+                const __m256d ir = _mm256_div_pd(_mm256_set1_pd(1.0), _mm256_sqrt_pd(r2));
+                __m256d acc = _mm256_mul_pd(vd0, ir);
+                if (le >= 1) {
+                    const __m256d ir2 = _mm256_mul_pd(ir, ir);
+                    const __m256d ir3 = _mm256_mul_pd(ir, ir2);
+                    const __m256d dot1 = _mm256_fmadd_pd(dz, _mm256_set1_pd(d1z), _mm256_fmadd_pd(dy, _mm256_set1_pd(d1y), _mm256_mul_pd(dx, _mm256_set1_pd(d1x))));
+                    acc = _mm256_fnmadd_pd(dot1, ir3, acc);
+                    if (le >= 2) {
+                        const __m256d qx = _mm256_fmadd_pd(dz, _mm256_set1_pd(dxz), _mm256_fmadd_pd(dy, _mm256_set1_pd(dxy), _mm256_mul_pd(dx, _mm256_set1_pd(dxx))));
+                        const __m256d qy = _mm256_fmadd_pd(dz, _mm256_set1_pd(dyz), _mm256_mul_pd(dy, _mm256_set1_pd(dyy)));
+                        const __m256d dot2 = _mm256_fmadd_pd(dz, _mm256_mul_pd(dz, _mm256_set1_pd(dzz)), _mm256_fmadd_pd(dy, qy, _mm256_mul_pd(dx, qx)));
+                        acc = _mm256_fnmadd_pd(_mm256_set1_pd(tr2s), ir3, acc);
+                        acc = _mm256_fmadd_pd(_mm256_mul_pd(v3, dot2), _mm256_mul_pd(ir3, ir2), acc);
+                    }
+                }
+                _mm256_storeu_pd(v_grp + p, _mm256_add_pd(_mm256_loadu_pd(v_grp + p), acc));
+            }
 #endif
-    for (; p < n; p++)
-        acc += a[p] * b[p];
-    return acc;
+            for (; p < p1; p++) {
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz);
+                double acc = d0 * ir;
+                if (le >= 1) {
+                    const double ir2 = ir * ir, ir3 = ir * ir2;
+                    acc -= (dx * d1x + dy * d1y + dz * d1z) * ir3;
+                    if (le >= 2) {
+                        const double dot2 = dx * (dx * dxx + dy * dxy + dz * dxz) + dy * (dy * dyy + dz * dyz) + dz * dz * dzz;
+                        acc += (-tr2s + 3.0 * dot2 * ir2) * ir3;
+                    }
+                }
+                v_grp[p] += acc;
+            }
+        } else if (all_asym && le <= 4) {
+            for (int64_t p = p0; p < p1; p++) {
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+                double bm[5];
+                bm[0] = asym_c0 * ir;
+                bm[1] = -bm[0] * ir2;
+                bm[2] = -3.0 * bm[1] * ir2;
+                bm[3] = -5.0 * bm[2] * ir2;
+                bm[4] = -7.0 * bm[3] * ir2;
+                v_grp[p] += solv_md_dot_le4(le, dx, dy, dz, dh, bm, tr2, c3x, c3y, c3z, c4_0, c4_2);
+            }
+        } else if (all_asym) {
+            double bm[9], rv[165];
+            for (int64_t p = p0; p < p1; p++) {
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+                double c = asym_c0 * ir;
+                bm[0] = c;
+                for (int m = 1; m <= le; m++) {
+                    c *= -(double)(2 * m - 1) * ir2;
+                    bm[m] = c;
+                }
+                solv_md_r_build(le, dx, dy, dz, bm, rv);
+                double acc = 0.0;
+                for (int h = 0; h < nh; h++)
+                    acc += dh[h] * rv[h];
+                v_grp[p] += acc;
+            }
+        } else if (le <= 4) {
+            double f[5], bm[5];
+            for (int64_t p = p0; p < p1; p++) {
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double al = gal[p], inv_za = 1.0 / (z + al);
+                const double rho = z * al * inv_za, t = rho * r2;
+                const double sfac = sqrt(al * inv_za);
+                solv_boys_eval(btbl, le, t, f);
+                double m2r = sfac;
+                for (int m = 0; m <= le; m++) {
+                    bm[m] = m2r * f[m];
+                    m2r *= -2.0 * rho;
+                }
+                v_grp[p] += solv_md_dot_le4(le, dx, dy, dz, dh, bm, tr2, c3x, c3y, c3z, c4_0, c4_2);
+            }
+        } else {
+            double f[9], bm[9], rv[165];
+            for (int64_t p = p0; p < p1; p++) {
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double al = gal[p], inv_za = 1.0 / (z + al);
+                const double rho = z * al * inv_za, t = rho * r2;
+                const double sfac = sqrt(al * inv_za);
+                solv_boys_eval(btbl, le, t, f);
+                double m2r = sfac;
+                for (int m = 0; m <= le; m++) {
+                    bm[m] = m2r * f[m];
+                    m2r *= -2.0 * rho;
+                }
+                solv_md_r_build(le, dx, dy, dz, bm, rv);
+                double acc = 0.0;
+                for (int h = 0; h < nh; h++)
+                    acc += dh[h] * rv[h];
+                v_grp[p] += acc;
+            }
+        }
+    }
+}
+
+/* Accumulate rh[t,u,v] += sum_p q_grp[p] * R_{t,u,v}(P - C_p) for one primitive pair across all cavity groups. */
+static void solv_md_fock_prim(const struct gdft_solv *s, int le, double z, double px, double py, double pz,
+    const double *restrict q_grp, const double *restrict g_qmax, double qij, double *restrict rh) {
+    const int nh = _SOLV_H_OFF[le + 1];
+    const double *restrict btbl = s->boys_tbl;
+    const double *restrict gx = s->g_x, *restrict gy = s->g_y, *restrict gz = s->g_z, *restrict gal = s->g_al;
+    const double asym_c0 = 0.5 * sqrt(M_PI / z);
+    const int64_t ngrp = s->ngrp;
+    memset(rh, 0, (size_t)nh * sizeof(double));
+    for (int64_t g = 0; g < ngrp; g++) {
+        const int64_t p0 = s->g_off[g], p1 = s->g_off[g + 1];
+        if (p0 >= p1 || qij * g_qmax[g] < _SOLV_INC_TOL)
+            continue;
+        const double dcx = px - s->g_ctr[3 * g + 0], dcy = py - s->g_ctr[3 * g + 1], dcz = pz - s->g_ctr[3 * g + 2];
+        const double dist = sqrt(dcx * dcx + dcy * dcy + dcz * dcz) - s->g_rad[g];
+        const double al_min = s->g_min_al[g];
+        const int all_asym = (dist > 0.0) && ((z * al_min / (z + al_min)) * dist * dist > _SOLV_ASYM_T);
+        if (all_asym && le <= 2) {
+            double r0 = 0.0, rx = 0.0, ry = 0.0, rz = 0.0;
+            double rxx = 0.0, rxy = 0.0, rxz = 0.0, ryy = 0.0, ryz = 0.0, rzz = 0.0;
+            int64_t p = p0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+            const float64x2_t vpx = vdupq_n_f64(px), vpy = vdupq_n_f64(py), vpz = vdupq_n_f64(pz);
+            const float64x2_t v3 = vdupq_n_f64(3.0);
+            float64x2_t vr0 = vdupq_n_f64(0.0), vrx = vdupq_n_f64(0.0), vry = vdupq_n_f64(0.0), vrz = vdupq_n_f64(0.0);
+            float64x2_t vrxx = vdupq_n_f64(0.0), vrxy = vdupq_n_f64(0.0), vrxz = vdupq_n_f64(0.0);
+            float64x2_t vryy = vdupq_n_f64(0.0), vryz = vdupq_n_f64(0.0), vrzz = vdupq_n_f64(0.0);
+            for (; p + 2 <= p1; p += 2) {
+                const float64x2_t qp = vld1q_f64(q_grp + p);
+                const float64x2_t dx = vsubq_f64(vpx, vld1q_f64(gx + p));
+                const float64x2_t dy = vsubq_f64(vpy, vld1q_f64(gy + p));
+                const float64x2_t dz = vsubq_f64(vpz, vld1q_f64(gz + p));
+                const float64x2_t r2 = vfmaq_f64(vfmaq_f64(vmulq_f64(dx, dx), dy, dy), dz, dz);
+                const float64x2_t ir = vdivq_f64(vdupq_n_f64(1.0), vsqrtq_f64(r2));
+                const float64x2_t q1 = vmulq_f64(qp, ir);
+                vr0 = vaddq_f64(vr0, q1);
+                if (le >= 1) {
+                    const float64x2_t ir2 = vmulq_f64(ir, ir);
+                    const float64x2_t q3 = vmulq_f64(q1, ir2);
+                    vrx = vfmsq_f64(vrx, dx, q3);
+                    vry = vfmsq_f64(vry, dy, q3);
+                    vrz = vfmsq_f64(vrz, dz, q3);
+                    if (le >= 2) {
+                        const float64x2_t q5 = vmulq_f64(v3, vmulq_f64(q3, ir2));
+                        vrxx = vsubq_f64(vfmaq_f64(vrxx, vmulq_f64(dx, dx), q5), q3);
+                        vrxy = vfmaq_f64(vrxy, vmulq_f64(dx, dy), q5);
+                        vrxz = vfmaq_f64(vrxz, vmulq_f64(dx, dz), q5);
+                        vryy = vsubq_f64(vfmaq_f64(vryy, vmulq_f64(dy, dy), q5), q3);
+                        vryz = vfmaq_f64(vryz, vmulq_f64(dy, dz), q5);
+                        vrzz = vsubq_f64(vfmaq_f64(vrzz, vmulq_f64(dz, dz), q5), q3);
+                    }
+                }
+            }
+            r0 = vaddvq_f64(vr0);
+            if (le >= 1) { rx = vaddvq_f64(vrx); ry = vaddvq_f64(vry); rz = vaddvq_f64(vrz); }
+            if (le >= 2) {
+                rxx = vaddvq_f64(vrxx); rxy = vaddvq_f64(vrxy); rxz = vaddvq_f64(vrxz);
+                ryy = vaddvq_f64(vryy); ryz = vaddvq_f64(vryz); rzz = vaddvq_f64(vrzz);
+            }
+#elif defined(__AVX2__) && defined(__FMA__)
+            const __m256d vpx = _mm256_set1_pd(px), vpy = _mm256_set1_pd(py), vpz = _mm256_set1_pd(pz);
+            const __m256d v3 = _mm256_set1_pd(3.0);
+            __m256d vr0 = _mm256_setzero_pd(), vrx = _mm256_setzero_pd(), vry = _mm256_setzero_pd(), vrz = _mm256_setzero_pd();
+            __m256d vrxx = _mm256_setzero_pd(), vrxy = _mm256_setzero_pd(), vrxz = _mm256_setzero_pd();
+            __m256d vryy = _mm256_setzero_pd(), vryz = _mm256_setzero_pd(), vrzz = _mm256_setzero_pd();
+            for (; p + 4 <= p1; p += 4) {
+                const __m256d qp = _mm256_loadu_pd(q_grp + p);
+                const __m256d dx = _mm256_sub_pd(vpx, _mm256_loadu_pd(gx + p));
+                const __m256d dy = _mm256_sub_pd(vpy, _mm256_loadu_pd(gy + p));
+                const __m256d dz = _mm256_sub_pd(vpz, _mm256_loadu_pd(gz + p));
+                const __m256d r2 = _mm256_fmadd_pd(dz, dz, _mm256_fmadd_pd(dy, dy, _mm256_mul_pd(dx, dx)));
+                const __m256d ir = _mm256_div_pd(_mm256_set1_pd(1.0), _mm256_sqrt_pd(r2));
+                const __m256d q1 = _mm256_mul_pd(qp, ir);
+                vr0 = _mm256_add_pd(vr0, q1);
+                if (le >= 1) {
+                    const __m256d ir2 = _mm256_mul_pd(ir, ir);
+                    const __m256d q3 = _mm256_mul_pd(q1, ir2);
+                    vrx = _mm256_fnmadd_pd(dx, q3, vrx);
+                    vry = _mm256_fnmadd_pd(dy, q3, vry);
+                    vrz = _mm256_fnmadd_pd(dz, q3, vrz);
+                    if (le >= 2) {
+                        const __m256d q5 = _mm256_mul_pd(v3, _mm256_mul_pd(q3, ir2));
+                        vrxx = _mm256_sub_pd(_mm256_fmadd_pd(_mm256_mul_pd(dx, dx), q5, vrxx), q3);
+                        vrxy = _mm256_fmadd_pd(_mm256_mul_pd(dx, dy), q5, vrxy);
+                        vrxz = _mm256_fmadd_pd(_mm256_mul_pd(dx, dz), q5, vrxz);
+                        vryy = _mm256_sub_pd(_mm256_fmadd_pd(_mm256_mul_pd(dy, dy), q5, vryy), q3);
+                        vryz = _mm256_fmadd_pd(_mm256_mul_pd(dy, dz), q5, vryz);
+                        vrzz = _mm256_sub_pd(_mm256_fmadd_pd(_mm256_mul_pd(dz, dz), q5, vrzz), q3);
+                    }
+                }
+            }
+            double t4[4];
+            _mm256_storeu_pd(t4, vr0); r0 = t4[0] + t4[1] + t4[2] + t4[3];
+            if (le >= 1) {
+                _mm256_storeu_pd(t4, vrx); rx = t4[0] + t4[1] + t4[2] + t4[3];
+                _mm256_storeu_pd(t4, vry); ry = t4[0] + t4[1] + t4[2] + t4[3];
+                _mm256_storeu_pd(t4, vrz); rz = t4[0] + t4[1] + t4[2] + t4[3];
+            }
+            if (le >= 2) {
+                _mm256_storeu_pd(t4, vrxx); rxx = t4[0] + t4[1] + t4[2] + t4[3];
+                _mm256_storeu_pd(t4, vrxy); rxy = t4[0] + t4[1] + t4[2] + t4[3];
+                _mm256_storeu_pd(t4, vrxz); rxz = t4[0] + t4[1] + t4[2] + t4[3];
+                _mm256_storeu_pd(t4, vryy); ryy = t4[0] + t4[1] + t4[2] + t4[3];
+                _mm256_storeu_pd(t4, vryz); ryz = t4[0] + t4[1] + t4[2] + t4[3];
+                _mm256_storeu_pd(t4, vrzz); rzz = t4[0] + t4[1] + t4[2] + t4[3];
+            }
+#endif
+            for (; p < p1; p++) {
+                const double qp = q_grp[p];
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz);
+                const double q1 = qp * ir;
+                r0 += q1;
+                if (le >= 1) {
+                    const double ir2 = ir * ir, q3 = q1 * ir2;
+                    rx -= dx * q3; ry -= dy * q3; rz -= dz * q3;
+                    if (le >= 2) {
+                        const double q5 = 3.0 * q3 * ir2;
+                        rxx += dx * dx * q5 - q3; rxy += dx * dy * q5; rxz += dx * dz * q5;
+                        ryy += dy * dy * q5 - q3; ryz += dy * dz * q5; rzz += dz * dz * q5 - q3;
+                    }
+                }
+            }
+            rh[0] += asym_c0 * r0;
+            if (le >= 1) { rh[1] += asym_c0 * rx; rh[2] += asym_c0 * ry; rh[3] += asym_c0 * rz; }
+            if (le >= 2) {
+                rh[4] += asym_c0 * rxx; rh[5] += asym_c0 * rxy; rh[6] += asym_c0 * rxz;
+                rh[7] += asym_c0 * ryy; rh[8] += asym_c0 * ryz; rh[9] += asym_c0 * rzz;
+            }
+        } else if (all_asym && le <= 4) {
+            for (int64_t p = p0; p < p1; p++) {
+                const double qp = q_grp[p];
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+                double bm[5];
+                bm[0] = asym_c0 * ir * qp;
+                bm[1] = -bm[0] * ir2;
+                bm[2] = -3.0 * bm[1] * ir2;
+                bm[3] = -5.0 * bm[2] * ir2;
+                bm[4] = -7.0 * bm[3] * ir2;
+                solv_md_acc_le4(le, dx, dy, dz, bm, rh);
+            }
+        } else if (all_asym) {
+            double bm[9], rv[165];
+            for (int64_t p = p0; p < p1; p++) {
+                const double qp = q_grp[p];
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+                double c = asym_c0 * ir * qp;
+                bm[0] = c;
+                for (int m = 1; m <= le; m++) {
+                    c *= -(double)(2 * m - 1) * ir2;
+                    bm[m] = c;
+                }
+                solv_md_r_build(le, dx, dy, dz, bm, rv);
+                for (int h = 0; h < nh; h++)
+                    rh[h] += rv[h];
+            }
+        } else if (le <= 4) {
+            double f[5], bm[5];
+            for (int64_t p = p0; p < p1; p++) {
+                const double qp = q_grp[p];
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double al = gal[p], inv_za = 1.0 / (z + al);
+                const double rho = z * al * inv_za, t = rho * r2;
+                const double sfac = sqrt(al * inv_za) * qp;
+                solv_boys_eval(btbl, le, t, f);
+                double m2r = sfac;
+                for (int m = 0; m <= le; m++) {
+                    bm[m] = m2r * f[m];
+                    m2r *= -2.0 * rho;
+                }
+                solv_md_acc_le4(le, dx, dy, dz, bm, rh);
+            }
+        } else {
+            double f[9], bm[9], rv[165];
+            for (int64_t p = p0; p < p1; p++) {
+                const double qp = q_grp[p];
+                const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+                const double r2 = dx * dx + dy * dy + dz * dz;
+                const double al = gal[p], inv_za = 1.0 / (z + al);
+                const double rho = z * al * inv_za, t = rho * r2;
+                const double sfac = sqrt(al * inv_za) * qp;
+                solv_boys_eval(btbl, le, t, f);
+                double m2r = sfac;
+                for (int m = 0; m <= le; m++) {
+                    bm[m] = m2r * f[m];
+                    m2r *= -2.0 * rho;
+                }
+                solv_md_r_build(le, dx, dy, dz, bm, rv);
+                for (int h = 0; h < nh; h++)
+                    rh[h] += rv[h];
+            }
+        }
+    }
 }
 
 /* Pack dense (n, n) matrix into unique screened AO pairs (handles both symmetric and non-symmetric dens). */
@@ -628,102 +1199,581 @@ static void solv_scatter_sym(const struct gdft_solv *s, const double *in, double
     }
 }
 
-/* v_out[p] += scale * sum_{mu,nu} dens[mu,nu] * <mu nu | g_p> (cached SIMD or zero-work direct). */
-static int solv_vpot(const struct gdft_solv *s, const gdft_mol *m, const double *dens, double scale, double *v_out) {
-    const int64_t np = s->np, rows = s->rows;
-    if (rows == 0 || np == 0)
+/* Minimum exponent z for which an atom-centered Gaussian at R_a is asymptotic to every cavity point. */
+static void solv_atom_zcut(const struct gdft_solv *s, const gdft_mol *m, double *zcut) {
+    const int natm = m->natm;
+    const int64_t np = s->np;
+    const double *restrict gx = s->g_x, *restrict gy = s->g_y, *restrict gz = s->g_z, *restrict gal = s->g_al;
+    for (int a = 0; a < natm; a++) {
+        const double *ra = m->env + m->atm[a * ATM_SLOTS + PTR_COORD];
+        const double ax = ra[0], ay = ra[1], az = ra[2];
+        double zc = 0.0;
+        for (int64_t p = 0; p < np; p++) {
+            const double dx = ax - gx[p], dy = ay - gy[p], dz = az - gz[p];
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            const double al = gal[p];
+            if (al * d2 <= _SOLV_ASYM_T) {
+                zc = 1e300;
+                break;
+            }
+            const double req = (_SOLV_ASYM_T * al) / (al * d2 - _SOLV_ASYM_T);
+            if (req > zc)
+                zc = req;
+        }
+        zcut[a] = zc;
+    }
+}
+
+/* Evaluate asymptotic 1/R potential for an atom-collapsed Hermite vector dh_a (already scaled by 0.5*sqrt(pi/z)). */
+static void solv_md_vpot_atom_asym(const struct gdft_solv *s, int le, double px, double py, double pz,
+    const double *restrict dh, double *restrict v_grp) {
+    const int nh = _SOLV_H_OFF[le + 1];
+    const double *restrict gx = s->g_x, *restrict gy = s->g_y, *restrict gz = s->g_z;
+    const double tr2 = le >= 2 ? (dh[4] + dh[7] + dh[9]) : 0.0;
+    const double c3x = le >= 3 ? (3.0 * dh[10] + dh[13] + dh[15]) : 0.0;
+    const double c3y = le >= 3 ? (dh[11] + 3.0 * dh[16] + dh[18]) : 0.0;
+    const double c3z = le >= 3 ? (dh[12] + dh[17] + 3.0 * dh[19]) : 0.0;
+    const double c4_0 = le >= 4 ? (3.0 * (dh[20] + dh[30] + dh[34]) + dh[23] + dh[25] + dh[32]) : 0.0;
+    const double c4_2[6] = {
+        le >= 4 ? (6.0 * dh[20] + dh[23] + dh[25]) : 0.0,
+        le >= 4 ? (dh[23] + 6.0 * dh[30] + dh[32]) : 0.0,
+        le >= 4 ? (dh[25] + dh[32] + 6.0 * dh[34]) : 0.0,
+        le >= 4 ? (3.0 * dh[21] + 3.0 * dh[26] + dh[28]) : 0.0,
+        le >= 4 ? (3.0 * dh[22] + dh[27] + 3.0 * dh[29]) : 0.0,
+        le >= 4 ? (dh[24] + 3.0 * dh[31] + 3.0 * dh[33]) : 0.0
+    };
+    const int64_t np = s->np;
+    if (le <= 4) {
+        for (int64_t p = 0; p < np; p++) {
+            const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+            const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+            double bm[5];
+            bm[0] = ir;
+            bm[1] = -ir * ir2;
+            bm[2] = -3.0 * bm[1] * ir2;
+            bm[3] = -5.0 * bm[2] * ir2;
+            bm[4] = -7.0 * bm[3] * ir2;
+            v_grp[p] += solv_md_dot_le4(le, dx, dy, dz, dh, bm, tr2, c3x, c3y, c3z, c4_0, c4_2);
+        }
+    } else {
+        double bm[9], rv[165];
+        for (int64_t p = 0; p < np; p++) {
+            const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+            const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+            double c = ir;
+            bm[0] = c;
+            for (int m = 1; m <= le; m++) {
+                c *= -(double)(2 * m - 1) * ir2;
+                bm[m] = c;
+            }
+            solv_md_r_build(le, dx, dy, dz, bm, rv);
+            double acc = 0.0;
+            for (int h = 0; h < nh; h++)
+                acc += dh[h] * rv[h];
+            v_grp[p] += acc;
+        }
+    }
+}
+
+/* Precompute asymptotic 1/R Hermite potential vector rh_a[0..nh-1] (without 0.5*sqrt(pi/z)) at atom center R_a. */
+static void solv_md_fock_atom_asym(const struct gdft_solv *s, int le, double px, double py, double pz,
+    const double *restrict q_grp, double *restrict rh) {
+    const int nh = _SOLV_H_OFF[le + 1];
+    const double *restrict gx = s->g_x, *restrict gy = s->g_y, *restrict gz = s->g_z;
+    const int64_t np = s->np;
+    memset(rh, 0, (size_t)nh * sizeof(double));
+    if (le <= 4) {
+        for (int64_t p = 0; p < np; p++) {
+            const double qp = q_grp[p];
+            if (qp == 0.0)
+                continue;
+            const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+            const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+            double bm[5];
+            bm[0] = qp * ir;
+            bm[1] = -bm[0] * ir2;
+            bm[2] = -3.0 * bm[1] * ir2;
+            bm[3] = -5.0 * bm[2] * ir2;
+            bm[4] = -7.0 * bm[3] * ir2;
+            solv_md_acc_le4(le, dx, dy, dz, bm, rh);
+        }
+    } else {
+        double bm[9], rv[165];
+        for (int64_t p = 0; p < np; p++) {
+            const double qp = q_grp[p];
+            if (qp == 0.0)
+                continue;
+            const double dx = px - gx[p], dy = py - gy[p], dz = pz - gz[p];
+            const double ir = 1.0 / sqrt(dx * dx + dy * dy + dz * dz), ir2 = ir * ir;
+            double c = qp * ir;
+            bm[0] = c;
+            for (int m = 1; m <= le; m++) {
+                c *= -(double)(2 * m - 1) * ir2;
+                bm[m] = c;
+            }
+            solv_md_r_build(le, dx, dy, dz, bm, rv);
+            for (int h = 0; h < nh; h++)
+                rh[h] += rv[h];
+        }
+    }
+}
+
+/* v_out[p] += scale * sum_{mu,nu} dpack[r] * <mu nu | g_p> using direct MD + SIMD + atom-collapsed asymptotic 1/R. */
+static int solv_vpot_packed(const struct gdft_solv *s, const gdft_mol *m, const double *dpack, double scale, double *v_out) {
+    GDFT_SPAN_FN("pcm");
+    const int64_t np = s->np, npairs = s->npairs;
+    const int natm = m->natm;
+    if (s->rows == 0 || np == 0)
         return 0;
-    enum { _SOLV_PAR_WORK_MIN = 262144 };
-    double *dpack = s->d_pack;
-    solv_pack_dens(s, dens, dpack);
-    const int nth = (s->nthreads > 1 && (!s->ints || rows * np >= _SOLV_PAR_WORK_MIN)) ? s->nthreads : 1;
+    const int nth = s->nthreads > 1 ? s->nthreads : 1;
     const size_t vp_stride = ((size_t)np + 7u) & ~(size_t)7u;
     const gdft_mark vm = gdft_arena_mark();
     double *vp_parts = gdft_take_zeros((size_t)nth * vp_stride * sizeof(double));
-    if (!vp_parts)
+    double *a_zcut = gdft_take((size_t)(natm > 0 ? natm : 1) * sizeof(double));
+    double *a_dh_parts = gdft_take_zeros((size_t)nth * (size_t)(natm > 0 ? natm : 1) * 165u * sizeof(double));
+    int *a_le_parts = gdft_take_zeros((size_t)nth * (size_t)(natm > 0 ? natm : 1) * sizeof(int));
+    if (!vp_parts || !a_zcut || !a_dh_parts || !a_le_parts)
         return gdft_arena_free(vm), -1;
-    if (s->ints) {
-        const double *restrict ints = s->ints;
+    solv_atom_zcut(s, m, a_zcut);
 #pragma omp parallel num_threads(nth)
-        {
-            double *restrict mine = vp_parts + (size_t)gdft_tid() * vp_stride;
-#pragma omp for schedule(static) nowait
-            for (int64_t r = 0; r < rows; r++) {
-                const double d = scale * dpack[r];
-                if (d == 0.0)
-                    continue;
-                solv_axpy(mine, ints + r * np, d, np);
-            }
-        }
-    } else {
-        const int64_t npairs = s->npairs, nbas_orb = m->nbas;
-        const int natm = m->natm + (int)np;
-        const int64_t fn_addr = s->ci->eri3c;
-        const _solv_intg_fn fn = (_solv_intg_fn)(intptr_t)fn_addr;
-        const int64_t wsize = gdft_query_work(fn_addr, 3, s->atm, natm, s->bas, (int)s->nsh, s->env);
-        int64_t max_ni = 1;
-        for (int64_t sh = 0; sh < nbas_orb; sh++) {
-            const int64_t ni = m->ao_offs[sh + 1] - m->ao_offs[sh];
-            if (ni > max_ni)
-                max_ni = ni;
-        }
-        const size_t blk_stride = ((size_t)(max_ni * max_ni) + 7u) & ~(size_t)7u;
-        const size_t wrk_stride = ((size_t)(wsize > 1 ? wsize : 1) + 7u) & ~(size_t)7u;
-        const size_t thr_stride = blk_stride + wrk_stride;
-        double *tbuf = gdft_take((size_t)nth * thr_stride * sizeof(double));
-        if (!tbuf)
-            return gdft_arena_free(vm), -1;
-#pragma omp parallel num_threads(nth)
-        {
-            const int tid = gdft_tid();
-            double *restrict mine = vp_parts + (size_t)tid * vp_stride;
-            double *blk = tbuf + (size_t)tid * thr_stride;
-            double *work = blk + blk_stride;
+    {
+        GDFT_SPAN_WORK("pcm");
+        double *restrict mine = vp_parts + (size_t)gdft_tid() * vp_stride;
+        double d_cart[15 * 15], d_tmp[15 * 15], d_sph[15 * 15], dh[165];
+        double ex[5][5][9], ey[5][5][9], ez[5][5][9];
+        int lxa[15], lya[15], lza[15], lxb[15], lyb[15], lzb[15];
 #pragma omp for schedule(guided) nowait
-            for (int64_t pair = 0; pair < npairs; pair++) {
-                const int64_t i = s->p_sh0[pair], j = s->p_sh1[pair];
-                const int64_t ni = m->ao_offs[i + 1] - m->ao_offs[i];
-                const int64_t nj = m->ao_offs[j + 1] - m->ao_offs[j];
-                const int64_t r0 = s->p_roff[pair];
-                const double qij = s->p_q[pair];
-                const double *restrict dp = dpack + r0;
-                for (int64_t p = 0; p < np; p++) {
-                    if (qij * s->q_gp[p] < _SOLV_PAIR_TOL)
-                        continue;
-                    int shs[3] = { (int)i, (int)j, (int)(nbas_orb + p) };
-                    if (!fn(blk, NULL, shs, s->atm, natm, s->bas, (int)s->nsh, s->env, s->opt, work))
-                        continue;
-                    double acc = 0.0;
-                    if (i == j) {
-                        int64_t loc = 0;
-                        for (int64_t a = 0; a < ni; a++)
-                            for (int64_t b = 0; b <= a; b++)
-                                acc += dp[loc++] * blk[b * ni + a];
-                    } else {
-                        int64_t loc = 0;
-                        for (int64_t a = 0; a < ni; a++)
-                            for (int64_t b = 0; b < nj; b++)
-                                acc += dp[loc++] * blk[b * ni + a];
+        for (int64_t pair = 0; pair < npairs; pair++) {
+            const int64_t i = s->p_sh0[pair], j = s->p_sh1[pair];
+            const int64_t r0 = s->p_roff[pair], r1 = s->p_roff[pair + 1];
+            const double *restrict dp = dpack + r0;
+            double dmax = 0.0;
+            for (int64_t r = 0; r < r1 - r0; r++) {
+                const double av = fabs(dp[r]);
+                if (av > dmax)
+                    dmax = av;
+            }
+            if (dmax * s->p_q[pair] < _SOLV_INC_TOL)
+                continue;
+            const int *ba = m->bas + i * BAS_SLOTS, *bb = m->bas + j * BAS_SLOTS;
+            const int la = ba[ANG_OF], lb = bb[ANG_OF];
+            const int npri_a = ba[NPRIM_OF], nctr_a = ba[NCTR_OF];
+            const int npri_b = bb[NPRIM_OF], nctr_b = bb[NCTR_OF];
+            const int nfn_a = (int)(m->ao_offs[i + 1] - m->ao_offs[i]) / nctr_a;
+            const int nfn_b = (int)(m->ao_offs[j + 1] - m->ao_offs[j]) / nctr_b;
+            const int sph_a = (la >= 2) && (nfn_a == 2 * la + 1);
+            const int sph_b = (lb >= 2) && (nfn_b == 2 * lb + 1);
+            const int nca = _SOLV_CART_N[la], ncb = _SOLV_CART_N[lb], le = la + lb, nh = _SOLV_H_OFF[le + 1];
+            const double *ra = m->env + m->atm[ba[ATOM_OF] * ATM_SLOTS + PTR_COORD];
+            const double *rb = m->env + m->atm[bb[ATOM_OF] * ATM_SLOTS + PTR_COORD];
+            const double rab2 = (ra[0] - rb[0]) * (ra[0] - rb[0]) + (ra[1] - rb[1]) * (ra[1] - rb[1]) + (ra[2] - rb[2]) * (ra[2] - rb[2]);
+            const double *ea = m->env + ba[PTR_EXP], *ca = m->env + ba[PTR_COEFF];
+            const double *eb = m->env + bb[PTR_EXP], *cb = m->env + bb[PTR_COEFF];
+            const double nrm_ab = solv_l_norm(la) * solv_l_norm(lb) * scale;
+            const int nj = nfn_b * nctr_b;
+            solv_cart_lmn(la, lxa, lya, lza);
+            solv_cart_lmn(lb, lxb, lyb, lzb);
+            const int single_ctr = (nctr_a == 1 && nctr_b == 1);
+            if (single_ctr) {
+                for (int a = 0; a < nfn_a; a++) {
+                    for (int b = 0; b < nfn_b; b++) {
+                        if (i == j) {
+                            const int hi = a >= b ? a : b, lo = a >= b ? b : a;
+                            d_sph[a * nfn_b + b] = (a == b) ? dp[hi * (hi + 1) / 2 + lo] : 0.5 * dp[hi * (hi + 1) / 2 + lo];
+                        } else {
+                            d_sph[a * nfn_b + b] = dp[a * nj + b];
+                        }
                     }
-                    mine[p] += scale * acc;
+                }
+                if (sph_b) {
+                    for (int a = 0; a < nfn_a; a++)
+                        solv_s2c_1d(lb, d_sph + a * nfn_b, d_tmp + a * ncb);
+                } else {
+                    memcpy(d_tmp, d_sph, (size_t)(nfn_a * ncb) * sizeof(double));
+                }
+                if (sph_a) {
+                    for (int cb_i = 0; cb_i < ncb; cb_i++) {
+                        double col_s[15], col_c[15];
+                        for (int a = 0; a < nfn_a; a++)
+                            col_s[a] = d_tmp[a * ncb + cb_i];
+                        solv_s2c_1d(la, col_s, col_c);
+                        for (int ca_i = 0; ca_i < nca; ca_i++)
+                            d_cart[ca_i * ncb + cb_i] = col_c[ca_i];
+                    }
+                } else {
+                    memcpy(d_cart, d_tmp, (size_t)(nca * ncb) * sizeof(double));
+                }
+            }
+            for (int pa = 0; pa < npri_a; pa++) {
+                const double aa = ea[pa];
+                for (int pb = 0; pb < npri_b; pb++) {
+                    const double ab = eb[pb], z = aa + ab, inv_z = 1.0 / z;
+                    const double kab = exp(-aa * ab * inv_z * rab2);
+                    if (kab < 1e-16)
+                        continue;
+                    double w_ctr = 1.0;
+                    if (single_ctr) {
+                        w_ctr = ca[pa] * cb[pb];
+                        if (fabs(w_ctr) * kab * dmax < 1e-16)
+                            continue;
+                    } else {
+                        memset(d_cart, 0, (size_t)(nca * ncb) * sizeof(double));
+                        for (int ia_c = 0; ia_c < nctr_a; ia_c++) {
+                            const double wca = ca[ia_c * npri_a + pa];
+                            if (wca == 0.0)
+                                continue;
+                            for (int jb_c = 0; jb_c < nctr_b; jb_c++) {
+                                const double w = wca * cb[jb_c * npri_b + pb];
+                                if (w == 0.0)
+                                    continue;
+                                for (int a = 0; a < nfn_a; a++) {
+                                    const int ao_a = ia_c * nfn_a + a;
+                                    for (int b = 0; b < nfn_b; b++) {
+                                        const int ao_b = jb_c * nfn_b + b;
+                                        double dv;
+                                        if (i == j) {
+                                            const int hi = ao_a >= ao_b ? ao_a : ao_b, lo = ao_a >= ao_b ? ao_b : ao_a;
+                                            dv = (ao_a == ao_b) ? dp[hi * (hi + 1) / 2 + lo] : 0.5 * dp[hi * (hi + 1) / 2 + lo];
+                                        } else {
+                                            dv = dp[ao_a * nj + ao_b];
+                                        }
+                                        d_sph[a * nfn_b + b] = w * dv;
+                                    }
+                                }
+                                if (sph_b) {
+                                    for (int a = 0; a < nfn_a; a++)
+                                        solv_s2c_1d(lb, d_sph + a * nfn_b, d_tmp + a * ncb);
+                                } else {
+                                    memcpy(d_tmp, d_sph, (size_t)(nfn_a * ncb) * sizeof(double));
+                                }
+                                if (sph_a) {
+                                    for (int cb_i = 0; cb_i < ncb; cb_i++) {
+                                        double col_s[15], col_c[15];
+                                        for (int a = 0; a < nfn_a; a++)
+                                            col_s[a] = d_tmp[a * ncb + cb_i];
+                                        solv_s2c_1d(la, col_s, col_c);
+                                        for (int ca_i = 0; ca_i < nca; ca_i++)
+                                            d_cart[ca_i * ncb + cb_i] += col_c[ca_i];
+                                    }
+                                } else {
+                                    for (int k = 0; k < nca * ncb; k++)
+                                        d_cart[k] += d_tmp[k];
+                                }
+                            }
+                        }
+                    }
+                    const double px = (aa * ra[0] + ab * rb[0]) * inv_z;
+                    const double py = (aa * ra[1] + ab * rb[1]) * inv_z;
+                    const double pz = (aa * ra[2] + ab * rb[2]) * inv_z;
+                    solv_md_e1d(la, lb, px - ra[0], px - rb[0], 0.5 * inv_z, ex);
+                    solv_md_e1d(la, lb, py - ra[1], py - rb[1], 0.5 * inv_z, ey);
+                    solv_md_e1d(la, lb, pz - ra[2], pz - rb[2], 0.5 * inv_z, ez);
+                    memset(dh, 0, (size_t)nh * sizeof(double));
+                    const double pfac = (2.0 * M_PI * inv_z) * kab * nrm_ab * w_ctr;
+                    for (int ca_i = 0; ca_i < nca; ca_i++) {
+                        const int ax = lxa[ca_i], ay = lya[ca_i], az = lza[ca_i];
+                        for (int cb_i = 0; cb_i < ncb; cb_i++) {
+                            const double val = pfac * d_cart[ca_i * ncb + cb_i];
+                            if (val == 0.0)
+                                continue;
+                            const int bx = lxb[cb_i], by = lyb[cb_i], bz = lzb[cb_i];
+                            for (int t = 0; t <= ax + bx; t++) {
+                                const double vt = val * ex[ax][bx][t];
+                                for (int u = 0; u <= ay + by; u++) {
+                                    const double vtu = vt * ey[ay][by][u];
+                                    for (int v = 0; v <= az + bz; v++)
+                                        dh[solv_h_idx(t, u, v)] += vtu * ez[az][bz][v];
+                                }
+                            }
+                        }
+                    }
+                    double dh_max = 0.0;
+                    for (int h = 0; h < nh; h++) {
+                        const double av = fabs(dh[h]);
+                        if (av > dh_max)
+                            dh_max = av;
+                    }
+                    if (dh_max < 1e-16)
+                        continue;
+                    const int at_a = ba[ATOM_OF], at_b = bb[ATOM_OF];
+                    if (at_a == at_b && z > a_zcut[at_a]) {
+                        const double sc = 0.5 * sqrt(M_PI / z);
+                        double *restrict ad = a_dh_parts + ((size_t)gdft_tid() * (size_t)natm + (size_t)at_a) * 165u;
+                        for (int h = 0; h < nh; h++)
+                            ad[h] += sc * dh[h];
+                        int *al = a_le_parts + (size_t)gdft_tid() * (size_t)natm + (size_t)at_a;
+                        if (le + 1 > *al)
+                            *al = le + 1;
+                    } else {
+                        solv_md_vpot_prim(s, le, z, px, py, pz, dh, mine);
+                    }
                 }
             }
         }
     }
+#pragma omp parallel num_threads(nth)
+    {
+        double *restrict mine = vp_parts + (size_t)gdft_tid() * vp_stride;
+        double dh_sum[165];
+#pragma omp for schedule(static) nowait
+        for (int a = 0; a < natm; a++) {
+            int max_le1 = 0;
+            for (int t = 0; t < nth; t++) {
+                const int l1 = a_le_parts[(size_t)t * (size_t)natm + (size_t)a];
+                if (l1 > max_le1)
+                    max_le1 = l1;
+            }
+            if (max_le1 == 0)
+                continue;
+            const int le = max_le1 - 1, nh = _SOLV_H_OFF[le + 1];
+            memset(dh_sum, 0, (size_t)nh * sizeof(double));
+            for (int t = 0; t < nth; t++) {
+                const double *restrict src_d = a_dh_parts + ((size_t)t * (size_t)natm + (size_t)a) * 165u;
+                for (int h = 0; h < nh; h++)
+                    dh_sum[h] += src_d[h];
+            }
+            const double *ra = m->env + m->atm[a * ATM_SLOTS + PTR_COORD];
+            solv_md_vpot_atom_asym(s, le, ra[0], ra[1], ra[2], dh_sum, mine);
+        }
+    }
+    const int64_t *restrict gidx = s->g_idx;
     for (int t = 0; t < nth; t++) {
         const double *restrict src = vp_parts + (size_t)t * vp_stride;
         for (int64_t p = 0; p < np; p++)
-            v_out[p] += src[p];
+            v_out[gidx[p]] += src[p];
     }
     gdft_arena_free(vm);
     return 0;
 }
 
-/* mat_out[mu,nu] = beta * mat_out[mu,nu] + scale * sum_p chg[p] * <mu nu | g_p> */
+static int solv_vpot(const struct gdft_solv *s, const gdft_mol *m, const double *dens, double scale, double *v_out) {
+    if (s->rows == 0 || s->np == 0)
+        return 0;
+    solv_pack_dens(s, dens, s->d_pack);
+    return solv_vpot_packed(s, m, s->d_pack, scale, v_out);
+}
+
+/* fpack[r] = beta_f * fpack[r] + scale * sum_p chg[p] * <mu nu | g_p> using direct MD + SIMD + asymptotic 1/R. */
+static int solv_fock_packed(const struct gdft_solv *s, const gdft_mol *m, const double *chg, double scale,
+    double beta_f, double *fpack) {
+    GDFT_SPAN_FN("pcm");
+    const int64_t np = s->np, npairs = s->npairs, ngrp = s->ngrp;
+    if (s->rows == 0 || np == 0)
+        return 0;
+    const gdft_mark fm = gdft_arena_mark();
+    double *q_grp = gdft_take((size_t)np * sizeof(double));
+    double *g_qmax = gdft_take((size_t)(ngrp > 0 ? ngrp : 1) * sizeof(double));
+    if (!q_grp || !g_qmax)
+        return gdft_arena_free(fm), -1;
+    double qmax_all = 0.0;
+    for (int64_t g = 0; g < ngrp; g++) {
+        double gm = 0.0;
+        for (int64_t p = s->g_off[g]; p < s->g_off[g + 1]; p++) {
+            const double q = scale * chg[s->g_idx[p]];
+            q_grp[p] = q;
+            const double aq = fabs(q);
+            if (aq > gm)
+                gm = aq;
+        }
+        g_qmax[g] = gm;
+        if (gm > qmax_all)
+            qmax_all = gm;
+    }
+    const int natm = m->natm;
+    const int nth = s->nthreads > 1 ? s->nthreads : 1;
+    (void)nth;
+    double *a_zcut = gdft_take((size_t)(natm > 0 ? natm : 1) * sizeof(double));
+    int *a_lmax = gdft_take_zeros((size_t)(natm > 0 ? natm : 1) * sizeof(int));
+    double *a_rh = gdft_take_zeros((size_t)(natm > 0 ? natm : 1) * 165u * sizeof(double));
+    if (!a_zcut || !a_lmax || !a_rh)
+        return gdft_arena_free(fm), -1;
+    solv_atom_zcut(s, m, a_zcut);
+    for (int sh = 0; sh < m->nbas; sh++) {
+        const int a = m->bas[sh * BAS_SLOTS + ATOM_OF];
+        const int l = m->bas[sh * BAS_SLOTS + ANG_OF];
+        if (2 * l + 1 > a_lmax[a])
+            a_lmax[a] = 2 * l + 1;
+    }
+#pragma omp parallel for num_threads(nth) schedule(static)
+    for (int a = 0; a < natm; a++) {
+        if (a_lmax[a] == 0 || a_zcut[a] >= 1e299)
+            continue;
+        const int le = a_lmax[a] - 1;
+        const double *ra = m->env + m->atm[a * ATM_SLOTS + PTR_COORD];
+        solv_md_fock_atom_asym(s, le, ra[0], ra[1], ra[2], q_grp, a_rh + (size_t)a * 165u);
+    }
+#pragma omp parallel num_threads(nth)
+    {
+        GDFT_SPAN_WORK("pcm");
+        double f_cart[15 * 15], f_tmp[15 * 15], f_sph[15 * 15], rh[165];
+        double ex[5][5][9], ey[5][5][9], ez[5][5][9];
+        int lxa[15], lya[15], lza[15], lxb[15], lyb[15], lzb[15];
+#pragma omp for schedule(guided) nowait
+        for (int64_t pair = 0; pair < npairs; pair++) {
+            const int64_t i = s->p_sh0[pair], j = s->p_sh1[pair];
+            const int64_t r0 = s->p_roff[pair], r1 = s->p_roff[pair + 1];
+            double *restrict fp = fpack + r0;
+            if (beta_f == 0.0)
+                memset(fp, 0, (size_t)(r1 - r0) * sizeof(double));
+            else if (beta_f != 1.0)
+                for (int64_t r = 0; r < r1 - r0; r++)
+                    fp[r] *= beta_f;
+            if (qmax_all * s->p_q[pair] < _SOLV_INC_TOL)
+                continue;
+            const int *ba = m->bas + i * BAS_SLOTS, *bb = m->bas + j * BAS_SLOTS;
+            const int la = ba[ANG_OF], lb = bb[ANG_OF];
+            const int npri_a = ba[NPRIM_OF], nctr_a = ba[NCTR_OF];
+            const int npri_b = bb[NPRIM_OF], nctr_b = bb[NCTR_OF];
+            const int nfn_a = (int)(m->ao_offs[i + 1] - m->ao_offs[i]) / nctr_a;
+            const int nfn_b = (int)(m->ao_offs[j + 1] - m->ao_offs[j]) / nctr_b;
+            const int sph_a = (la >= 2) && (nfn_a == 2 * la + 1);
+            const int sph_b = (lb >= 2) && (nfn_b == 2 * lb + 1);
+            const int nca = _SOLV_CART_N[la], ncb = _SOLV_CART_N[lb], le = la + lb;
+            const double *ra = m->env + m->atm[ba[ATOM_OF] * ATM_SLOTS + PTR_COORD];
+            const double *rb = m->env + m->atm[bb[ATOM_OF] * ATM_SLOTS + PTR_COORD];
+            const double rab2 = (ra[0] - rb[0]) * (ra[0] - rb[0]) + (ra[1] - rb[1]) * (ra[1] - rb[1]) + (ra[2] - rb[2]) * (ra[2] - rb[2]);
+            const double *ea = m->env + ba[PTR_EXP], *ca = m->env + ba[PTR_COEFF];
+            const double *eb = m->env + bb[PTR_EXP], *cb = m->env + bb[PTR_COEFF];
+            const double nrm_ab = solv_l_norm(la) * solv_l_norm(lb);
+            const int nj = nfn_b * nctr_b;
+            const int single_ctr = (nctr_a == 1 && nctr_b == 1);
+            solv_cart_lmn(la, lxa, lya, lza);
+            solv_cart_lmn(lb, lxb, lyb, lzb);
+            if (single_ctr)
+                memset(f_cart, 0, (size_t)(nca * ncb) * sizeof(double));
+            for (int pa = 0; pa < npri_a; pa++) {
+                const double aa = ea[pa];
+                for (int pb = 0; pb < npri_b; pb++) {
+                    const double ab = eb[pb], z = aa + ab, inv_z = 1.0 / z;
+                    const double kab = exp(-aa * ab * inv_z * rab2);
+                    if (kab < 1e-16)
+                        continue;
+                    if (single_ctr && fabs(ca[pa] * cb[pb]) * kab * qmax_all < 1e-16)
+                        continue;
+                    const double px = (aa * ra[0] + ab * rb[0]) * inv_z;
+                    const double py = (aa * ra[1] + ab * rb[1]) * inv_z;
+                    const double pz = (aa * ra[2] + ab * rb[2]) * inv_z;
+                    const int at_a = ba[ATOM_OF], at_b = bb[ATOM_OF];
+                    if (at_a == at_b && z > a_zcut[at_a]) {
+                        const double sc = 0.5 * sqrt(M_PI / z);
+                        const int nh = _SOLV_H_OFF[le + 1];
+                        const double *restrict ar = a_rh + (size_t)at_a * 165u;
+                        for (int h = 0; h < nh; h++)
+                            rh[h] = sc * ar[h];
+                    } else {
+                        solv_md_fock_prim(s, le, z, px, py, pz, q_grp, g_qmax, s->p_q[pair], rh);
+                    }
+                    solv_md_e1d(la, lb, px - ra[0], px - rb[0], 0.5 * inv_z, ex);
+                    solv_md_e1d(la, lb, py - ra[1], py - rb[1], 0.5 * inv_z, ey);
+                    solv_md_e1d(la, lb, pz - ra[2], pz - rb[2], 0.5 * inv_z, ez);
+                    const double pfac = (2.0 * M_PI * inv_z) * kab * nrm_ab * (single_ctr ? (ca[pa] * cb[pb]) : 1.0);
+                    for (int ca_i = 0; ca_i < nca; ca_i++) {
+                        const int ax = lxa[ca_i], ay = lya[ca_i], az = lza[ca_i];
+                        for (int cb_i = 0; cb_i < ncb; cb_i++) {
+                            const int bx = lxb[cb_i], by = lyb[cb_i], bz = lzb[cb_i];
+                            double sum = 0.0;
+                            for (int t = 0; t <= ax + bx; t++) {
+                                const double et = ex[ax][bx][t];
+                                for (int u = 0; u <= ay + by; u++) {
+                                    const double etu = et * ey[ay][by][u];
+                                    for (int v = 0; v <= az + bz; v++)
+                                        sum += etu * ez[az][bz][v] * rh[solv_h_idx(t, u, v)];
+                                }
+                            }
+                            if (single_ctr)
+                                f_cart[ca_i * ncb + cb_i] += pfac * sum;
+                            else
+                                f_cart[ca_i * ncb + cb_i] = pfac * sum;
+                        }
+                    }
+                    if (!single_ctr) {
+                        if (sph_b) {
+                            for (int ca_i = 0; ca_i < nca; ca_i++)
+                                solv_c2s_1d(lb, f_cart + ca_i * ncb, f_tmp + ca_i * nfn_b);
+                        } else {
+                            memcpy(f_tmp, f_cart, (size_t)(nca * nfn_b) * sizeof(double));
+                        }
+                        if (sph_a) {
+                            for (int b = 0; b < nfn_b; b++) {
+                                double col_c[15], col_s[15];
+                                for (int ca_i = 0; ca_i < nca; ca_i++)
+                                    col_c[ca_i] = f_tmp[ca_i * nfn_b + b];
+                                solv_c2s_1d(la, col_c, col_s);
+                                for (int a = 0; a < nfn_a; a++)
+                                    f_sph[a * nfn_b + b] = col_s[a];
+                            }
+                        } else {
+                            memcpy(f_sph, f_tmp, (size_t)(nfn_a * nfn_b) * sizeof(double));
+                        }
+                        for (int ia_c = 0; ia_c < nctr_a; ia_c++) {
+                            const double wca = ca[ia_c * npri_a + pa];
+                            if (wca == 0.0)
+                                continue;
+                            for (int jb_c = 0; jb_c < nctr_b; jb_c++) {
+                                const double w = wca * cb[jb_c * npri_b + pb];
+                                if (w == 0.0)
+                                    continue;
+                                if (i == j) {
+                                    for (int a = 0; a < nfn_a; a++) {
+                                        const int ao_a = ia_c * nfn_a + a;
+                                        for (int b = 0; b < nfn_b; b++) {
+                                            const int ao_b = jb_c * nfn_b + b;
+                                            if (ao_a >= ao_b)
+                                                fp[ao_a * (ao_a + 1) / 2 + ao_b] += w * f_sph[a * nfn_b + b];
+                                        }
+                                    }
+                                } else {
+                                    for (int a = 0; a < nfn_a; a++) {
+                                        const int ao_a = ia_c * nfn_a + a;
+                                        for (int b = 0; b < nfn_b; b++) {
+                                            const int ao_b = jb_c * nfn_b + b;
+                                            fp[ao_a * nj + ao_b] += w * f_sph[a * nfn_b + b];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if (single_ctr) {
+                if (sph_b) {
+                    for (int ca_i = 0; ca_i < nca; ca_i++)
+                        solv_c2s_1d(lb, f_cart + ca_i * ncb, f_tmp + ca_i * nfn_b);
+                } else {
+                    memcpy(f_tmp, f_cart, (size_t)(nca * nfn_b) * sizeof(double));
+                }
+                if (sph_a) {
+                    for (int b = 0; b < nfn_b; b++) {
+                        double col_c[15], col_s[15];
+                        for (int ca_i = 0; ca_i < nca; ca_i++)
+                            col_c[ca_i] = f_tmp[ca_i * nfn_b + b];
+                        solv_c2s_1d(la, col_c, col_s);
+                        for (int a = 0; a < nfn_a; a++)
+                            f_sph[a * nfn_b + b] = col_s[a];
+                    }
+                } else {
+                    memcpy(f_sph, f_tmp, (size_t)(nfn_a * nfn_b) * sizeof(double));
+                }
+                if (i == j) {
+                    for (int a = 0; a < nfn_a; a++)
+                        for (int b = 0; b <= a; b++)
+                            fp[a * (a + 1) / 2 + b] += f_sph[a * nfn_b + b];
+                } else {
+                    for (int a = 0; a < nfn_a; a++)
+                        for (int b = 0; b < nfn_b; b++)
+                            fp[a * nj + b] += f_sph[a * nfn_b + b];
+                }
+            }
+        }
+    }
+    gdft_arena_free(fm);
+    return 0;
+}
+
 static int solv_fock_mat(const struct gdft_solv *s, const gdft_mol *m, const double *chg, double scale, double beta,
     double *mat_out) {
-    const int64_t np = s->np, rows = s->rows;
-    if (rows == 0 || np == 0) {
+    if (s->rows == 0 || s->np == 0) {
         if (beta == 0.0)
             memset(mat_out, 0, (size_t)(s->n * s->n) * sizeof(double));
         else if (beta != 1.0)
@@ -731,82 +1781,22 @@ static int solv_fock_mat(const struct gdft_solv *s, const gdft_mol *m, const dou
                 mat_out[e] *= beta;
         return 0;
     }
-    enum { _SOLV_PAR_WORK_MIN = 262144 };
-    double *fpack = s->f_pack;
-    const int nth = (s->nthreads > 1 && (!s->ints || rows * np >= _SOLV_PAR_WORK_MIN)) ? s->nthreads : 1;
-    if (s->ints) {
-        const double *restrict ints = s->ints;
-#pragma omp parallel for num_threads(nth) schedule(static)
-        for (int64_t r = 0; r < rows; r++)
-            fpack[r] = scale * solv_dot(ints + r * np, chg, np);
-    } else {
-        const int64_t npairs = s->npairs, nbas_orb = m->nbas;
-        const int natm = m->natm + (int)np;
-        const int64_t fn_addr = s->ci->eri3c;
-        const _solv_intg_fn fn = (_solv_intg_fn)(intptr_t)fn_addr;
-        const int64_t wsize = gdft_query_work(fn_addr, 3, s->atm, natm, s->bas, (int)s->nsh, s->env);
-        int64_t max_ni = 1;
-        for (int64_t sh = 0; sh < nbas_orb; sh++) {
-            const int64_t ni = m->ao_offs[sh + 1] - m->ao_offs[sh];
-            if (ni > max_ni)
-                max_ni = ni;
-        }
-        const size_t blk_stride = ((size_t)(max_ni * max_ni) + 7u) & ~(size_t)7u;
-        const size_t wrk_stride = ((size_t)(wsize > 1 ? wsize : 1) + 7u) & ~(size_t)7u;
-        const size_t thr_stride = blk_stride + wrk_stride;
-        const gdft_mark fm = gdft_arena_mark();
-        double *tbuf = gdft_take((size_t)nth * thr_stride * sizeof(double));
-        if (!tbuf)
-            return gdft_arena_free(fm), -1;
-#pragma omp parallel num_threads(nth)
-        {
-            double *blk = tbuf + (size_t)gdft_tid() * thr_stride;
-            double *work = blk + blk_stride;
-#pragma omp for schedule(guided) nowait
-            for (int64_t pair = 0; pair < npairs; pair++) {
-                const int64_t i = s->p_sh0[pair], j = s->p_sh1[pair];
-                const int64_t ni = m->ao_offs[i + 1] - m->ao_offs[i];
-                const int64_t nj = m->ao_offs[j + 1] - m->ao_offs[j];
-                const int64_t r0 = s->p_roff[pair], rcnt = s->p_roff[pair + 1] - r0;
-                const double qij = s->p_q[pair];
-                double *restrict fp = fpack + r0;
-                for (int64_t loc = 0; loc < rcnt; loc++)
-                    fp[loc] = 0.0;
-                for (int64_t p = 0; p < np; p++) {
-                    const double qp = scale * chg[p];
-                    if (qp == 0.0 || qij * s->q_gp[p] < _SOLV_PAIR_TOL)
-                        continue;
-                    int shs[3] = { (int)i, (int)j, (int)(nbas_orb + p) };
-                    if (!fn(blk, NULL, shs, s->atm, natm, s->bas, (int)s->nsh, s->env, s->opt, work))
-                        continue;
-                    if (i == j) {
-                        int64_t loc = 0;
-                        for (int64_t a = 0; a < ni; a++)
-                            for (int64_t b = 0; b <= a; b++)
-                                fp[loc++] += qp * blk[b * ni + a];
-                    } else {
-                        int64_t loc = 0;
-                        for (int64_t a = 0; a < ni; a++)
-                            for (int64_t b = 0; b < nj; b++)
-                                fp[loc++] += qp * blk[b * ni + a];
-                    }
-                }
-            }
-        }
-        gdft_arena_free(fm);
-    }
-    solv_scatter_sym(s, fpack, beta, mat_out);
+    if (solv_fock_packed(s, m, chg, scale, 0.0, s->f_pack))
+        return -1;
+    solv_scatter_sym(s, s->f_pack, beta, mat_out);
     return 0;
 }
 
-/* Build shell-pair Schwarz bounds, screened packed pair tables, and cached (rows, np) integrals if <= INT_BYTES. */
+/* Build shell-pair Schwarz bounds, screened packed pair tables, Boys table, and cavity-atom SoA point groups. */
 static int solv_init_integrals(struct gdft_solv *s, const gdft_mol *m) {
     const int64_t nbas = m->nbas, np = s->np;
     const int64_t max_pairs = nbas * (nbas + 1) / 2;
     s->schwarz = malloc((size_t)(nbas * nbas) * sizeof(double));
     s->q_gp = malloc((size_t)np * sizeof(double));
-    if (!s->schwarz || !s->q_gp)
+    s->boys_tbl = malloc((size_t)(_SOLV_BOYS_NTBL + 1) * _SOLV_BOYS_STRIDE * sizeof(double));
+    if (!s->schwarz || !s->q_gp || !s->boys_tbl)
         return -1;
+    solv_boys_init(s->boys_tbl);
     if (s->ci->eri) {
         const gdft_mark sm = gdft_arena_mark();
         int64_t *sh0 = gdft_take((size_t)max_pairs * sizeof(int64_t));
@@ -823,12 +1813,76 @@ static int solv_init_integrals(struct gdft_solv *s, const gdft_mol *m) {
             s->schwarz[e] = 1.0;
     }
     double q_gp_max = 0.0;
+    int64_t max_own = 0;
     for (int64_t p = 0; p < np; p++) {
         const double alpha = s->expn[p] * s->expn[p];
         const double qg = pow(2.0 * alpha / M_PI, 0.25);
         s->q_gp[p] = qg;
         if (qg > q_gp_max)
             q_gp_max = qg;
+        if (s->own && s->own[p] > max_own)
+            max_own = s->own[p];
+    }
+    const int64_t ngrp = np > 0 ? (max_own + 1) : 0;
+    s->ngrp = ngrp;
+    s->g_off = calloc((size_t)(ngrp + 1), sizeof(int64_t));
+    s->g_idx = malloc((size_t)(np > 0 ? np : 1) * sizeof(int64_t));
+    s->g_x = malloc((size_t)(np > 0 ? np : 1) * sizeof(double));
+    s->g_y = malloc((size_t)(np > 0 ? np : 1) * sizeof(double));
+    s->g_z = malloc((size_t)(np > 0 ? np : 1) * sizeof(double));
+    s->g_al = malloc((size_t)(np > 0 ? np : 1) * sizeof(double));
+    s->g_ctr = calloc((size_t)(ngrp > 0 ? 3 * ngrp : 3), sizeof(double));
+    s->g_rad = calloc((size_t)(ngrp > 0 ? ngrp : 1), sizeof(double));
+    s->g_min_al = malloc((size_t)(ngrp > 0 ? ngrp : 1) * sizeof(double));
+    if (!s->g_off || !s->g_idx || !s->g_x || !s->g_y || !s->g_z || !s->g_al || !s->g_ctr || !s->g_rad || !s->g_min_al)
+        return -1;
+    for (int64_t p = 0; p < np; p++)
+        s->g_off[s->own[p] + 1]++;
+    for (int64_t g = 0; g < ngrp; g++)
+        s->g_off[g + 1] += s->g_off[g];
+    const gdft_mark gm = gdft_arena_mark();
+    int64_t *cur = gdft_take((size_t)(ngrp > 0 ? ngrp : 1) * sizeof(int64_t));
+    if (!cur)
+        return gdft_arena_free(gm), -1;
+    memcpy(cur, s->g_off, (size_t)ngrp * sizeof(int64_t));
+    for (int64_t p = 0; p < np; p++) {
+        const int64_t g = s->own[p];
+        const int64_t dst = cur[g]++;
+        s->g_idx[dst] = p;
+        s->g_x[dst] = s->pts[3 * p + 0];
+        s->g_y[dst] = s->pts[3 * p + 1];
+        s->g_z[dst] = s->pts[3 * p + 2];
+        s->g_al[dst] = s->expn[p] * s->expn[p];
+    }
+    gdft_arena_free(gm);
+    for (int64_t g = 0; g < ngrp; g++) {
+        const int64_t p0 = s->g_off[g], p1 = s->g_off[g + 1];
+        if (p0 >= p1) {
+            s->g_min_al[g] = 1.0;
+            continue;
+        }
+        double cx = 0.0, cy = 0.0, cz = 0.0, amin = s->g_al[p0];
+        for (int64_t p = p0; p < p1; p++) {
+            cx += s->g_x[p];
+            cy += s->g_y[p];
+            cz += s->g_z[p];
+            if (s->g_al[p] < amin)
+                amin = s->g_al[p];
+        }
+        const double inv_n = 1.0 / (double)(p1 - p0);
+        cx *= inv_n; cy *= inv_n; cz *= inv_n;
+        double rmax2 = 0.0;
+        for (int64_t p = p0; p < p1; p++) {
+            const double dx = s->g_x[p] - cx, dy = s->g_y[p] - cy, dz = s->g_z[p] - cz;
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            if (r2 > rmax2)
+                rmax2 = r2;
+        }
+        s->g_ctr[3 * g + 0] = cx;
+        s->g_ctr[3 * g + 1] = cy;
+        s->g_ctr[3 * g + 2] = cz;
+        s->g_rad[g] = sqrt(rmax2);
+        s->g_min_al[g] = amin;
     }
     int64_t npairs = 0, rows = 0;
     for (int64_t i = 0; i < nbas; i++) {
@@ -854,8 +1908,12 @@ static int solv_init_integrals(struct gdft_solv *s, const gdft_mol *m) {
     s->p_off = malloc(r_alloc * sizeof(double));
     s->d_pack = malloc(r_alloc * sizeof(double));
     s->f_pack = malloc(r_alloc * sizeof(double));
+    s->d_prev = malloc(r_alloc * sizeof(double));
+    s->f_prev = malloc(r_alloc * sizeof(double));
+    s->v_elec_prev = malloc((size_t)(np > 0 ? np : 1) * sizeof(double));
+    s->q_prev = malloc((size_t)(np > 0 ? np : 1) * sizeof(double));
     if (!s->p_sh0 || !s->p_sh1 || !s->p_roff || !s->p_q || !s->p_ao0 || !s->p_ao1 || !s->p_off
-        || !s->d_pack || !s->f_pack)
+        || !s->d_pack || !s->f_pack || !s->d_prev || !s->f_prev || !s->v_elec_prev || !s->q_prev)
         return -1;
     int64_t pidx = 0, ridx = 0;
     s->p_roff[0] = 0;
@@ -889,11 +1947,6 @@ static int solv_init_integrals(struct gdft_solv *s, const gdft_mol *m) {
             pidx++;
             s->p_roff[pidx] = ridx;
         }
-    }
-    if (rows > 0 && rows * np * (int64_t)sizeof(double) <= INT_BYTES) {
-        s->ints = malloc((size_t)(rows * np) * sizeof(double));
-        if (s->ints && surface_ints_packed(s, m, s->ints))
-            return -1;
     }
     return 0;
 }
@@ -970,12 +2023,9 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
         return -1;
     }
 
-    const int64_t nn = s->n * s->n;
-    s->block = INT_BYTES / (4 * nn * (int64_t)sizeof(double));
+    s->block = np < _SOLV_DERIV_BLK ? np : _SOLV_DERIV_BLK;
     if (s->block < 1)
         s->block = 1;
-    if (s->block > np)
-        s->block = np;
     s->vnuc = malloc((size_t)np * sizeof(double));
     s->volt = malloc((size_t)np * sizeof(double));
     s->volt_work = malloc((size_t)np * sizeof(double));
@@ -1141,23 +2191,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
     }
     gdft_arena_free(dom);
 
-    /* Cache AO values on the atomic grid when it fits in half of INT_BYTES. */
-    if (s->n * ng * (int64_t)sizeof(double) <= INT_BYTES / 2) {
-        int64_t *all_sh = gdft_take((size_t)m->nbas * sizeof(int64_t));
-        s->dd_ao = malloc((size_t)(s->n * ng) * sizeof(double));
-        if (all_sh && s->dd_ao) {
-            for (int64_t sh = 0; sh < m->nbas; sh++)
-                all_sh[sh] = sh;
-            if (gdft_xc_bas_eval(&m->xc_basis, s->dd_gpts, ng, 64, 0, all_sh, m->nbas, s->n, s->nthreads, s->dd_ao)) {
-                free(s->dd_ao);
-                s->dd_ao = NULL;
-            }
-        } else {
-            free(s->dd_ao);
-            s->dd_ao = NULL;
-        }
-        gdft_arena_free(dom);
-    }
+    s->dd_ao = NULL;
     return 0;
 }
 
@@ -1493,12 +2527,10 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m) {
     }
     status = status || cavity(s, m) || surface(s) || charges_basis(s, job, m);
     if (!status) {
-        const int64_t np = s->np, nn = s->n * s->n;
-        s->block = INT_BYTES / (4 * nn * (int64_t)sizeof(double));
+        const int64_t np = s->np;
+        s->block = np < _SOLV_DERIV_BLK ? np : _SOLV_DERIV_BLK;
         if (s->block < 1)
             s->block = 1;
-        if (s->block > np)
-            s->block = np;
         s->vnuc = malloc((size_t)np * sizeof(double)), s->volt = malloc((size_t)np * sizeof(double));
         s->volt_work = malloc((size_t)np * sizeof(double)), s->charges = malloc((size_t)np * sizeof(double));
         s->volt_f = malloc((size_t)np * sizeof(double)), s->chg_f = malloc((size_t)np * sizeof(double));
@@ -1545,8 +2577,23 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     const int prev_thr = (s->bl->get_threads && s->nthreads > 1) ? s->bl->get_threads() : 0;
     if (prev_thr > 0)
         s->bl->set_threads(s->nthreads);
-    memcpy(s->volt, s->vnuc, (size_t)np * sizeof(double));
-    int status = solv_vpot(s, m, dens, -1.0, s->volt);
+    const int64_t rows = s->rows;
+    solv_pack_dens(s, dens, s->d_pack);
+    int status = 0;
+    if (s->has_prev) {
+        for (int64_t r = 0; r < rows; r++) {
+            const double dn = s->d_pack[r];
+            s->d_pack[r] = dn - s->d_prev[r];
+            s->d_prev[r] = dn;
+        }
+        status = solv_vpot_packed(s, m, s->d_pack, -1.0, s->v_elec_prev);
+    } else {
+        memcpy(s->d_prev, s->d_pack, (size_t)rows * sizeof(double));
+        memset(s->v_elec_prev, 0, (size_t)np * sizeof(double));
+        status = solv_vpot_packed(s, m, s->d_pack, -1.0, s->v_elec_prev);
+    }
+    for (int64_t p = 0; p < np; p++)
+        s->volt[p] = s->vnuc[p] + s->v_elec_prev[p];
     if (!status)
         status = respond_with(s, s->scl, s->lu, s->piv, s->volt, s->charges);
     if (!status) {
@@ -1554,7 +2601,21 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
         for (int64_t p = 0; p < np; p++)
             sum += s->volt[p] * s->charges[p];
         *energy = 0.5 * sum;
-        status = solv_fock_mat(s, m, s->charges, -1.0, 0.0, fock);
+        if (s->has_prev) {
+            for (int64_t p = 0; p < np; p++) {
+                const double qn = s->charges[p];
+                s->chg_f[p] = qn - s->q_prev[p];
+                s->q_prev[p] = qn;
+            }
+            status = solv_fock_packed(s, m, s->chg_f, -1.0, 1.0, s->f_prev);
+        } else {
+            memcpy(s->q_prev, s->charges, (size_t)np * sizeof(double));
+            status = solv_fock_packed(s, m, s->charges, -1.0, 0.0, s->f_prev);
+            if (!status)
+                s->has_prev = 1;
+        }
+        if (!status)
+            solv_scatter_sym(s, s->f_prev, 0.0, fock);
     }
     if (prev_thr > 0)
         s->bl->set_threads(prev_thr);
