@@ -4,7 +4,7 @@
 
 ## Installation
 
-- Install pre-built wheels with `uv add gdft` (or `pip install gdft`), bundling `libgdft`, `libcint`, `libxc`, and all 130 Gaussian 16 Rev. C.01 built-in basis and ECP files.
+- Install pre-built wheels with `uv add gdft` (or `pip install gdft`), bundling `libgdft`, `libcint`, `libxc`, and all 133 Gaussian 16 Rev. C.01 built-in basis and ECP files (127 `.gbs` and 6 `.ecp`).
 - Add optional ASE interoperability with `uv add "gdft[ase]"` (or `pip install "gdft[ase]"`).
 - Every built-in Gaussian 16 basis set (275 route aliases, dynamic Pople and UGBS composers, and `Gen`/`GenECP`) is available identically from the C11 API, the PySCF-compatible Python API, and the `g16` front end.
 

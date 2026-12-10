@@ -708,10 +708,15 @@ def to_mol(gjf_or_job: str | G16Job) -> Mole:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point for the thin Python ``g16`` wrapper (``g16 [input.gjf] [output.log]``)."""
+    """Command-line entry point for the Gaussian 16 front end (``g16 [--trace=out.json] [input.gjf] [output.log]``)."""
     ap = argparse.ArgumentParser(
         prog="g16",
-        description="Thin Gaussian 16 .gjf front end backed by the gdft quantum chemistry library.",
+        description="Gaussian 16 .gjf front end backed by the gdft quantum chemistry library.",
+    )
+    ap.add_argument(
+        "--trace",
+        default=None,
+        help="Write C11 span trace in Chrome Trace Event Format JSON to this path.",
     )
     ap.add_argument("input", nargs="?", default="-", help="Input .gjf file path, or '-' for stdin.")
     ap.add_argument("output", nargs="?", default="-", help="Output .log file path, or '-' for stdout.")
@@ -722,7 +727,13 @@ def main(argv: list[str] | None = None) -> int:
         with open(args.input, encoding="utf-8") as fh:
             gjf_text = fh.read()
     try:
-        res = run(gjf_text)
+        if args.trace:
+            from .. import trace as _trace
+
+            with _trace.TraceSession(trace_path=args.trace):
+                res = run(gjf_text)
+        else:
+            res = run(gjf_text)
     except (GDFTError, GDFTValidationError) as exc:
         sys.stderr.write(f"g16 error: {exc}\n")
         return 1
