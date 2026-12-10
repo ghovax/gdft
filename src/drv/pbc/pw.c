@@ -1863,6 +1863,7 @@ static void pw_eval_pot_xc(const pw_fft1d_plan_t *px, const pw_fft1d_plan_t *py,
         const gdft_mark mk = gdft_arena_mark();
         double *gr_r = gdft_take((size_t)(3 * ng) * sizeof(double));
         double *vsig_r = gdft_take((size_t)ng * sizeof(double));
+        if (!gr_r || !vsig_r) { gdft_arena_free(mk); return; }
         for (int d = 0; d < 3; d++) {
             for (int g = 0; g < ng; g++)
                 cbuf[g] = nyq_mask[g] ? 0.0 : (I * gvec_grid[3 * g + d] * rho_g[g]);
@@ -1895,13 +1896,14 @@ static void pw_eval_pot_xc(const pw_fft1d_plan_t *px, const pw_fft1d_plan_t *py,
         }
         /* Add GGA potential divergence: -div(2 * vsig * grad rho) via FFT */
         double complex *div_g = gdft_take_zeros((size_t)ng * sizeof(double complex));
+        if (!div_g) { gdft_arena_free(mk); return; }
         for (int d = 0; d < 3; d++) {
             for (int r = 0; r < ng; r++) cbuf[r] = 2.0 * vsig_r[r] * gr_r[3 * r + d];
             pw_fft3d_full(px, py, pz, cbuf, wbuf, -1, 0);
             for (int g = 0; g < ng; g++)
                 if (!nyq_mask[g]) div_g[g] += I * gvec_grid[3 * g + d] * cbuf[g];
         }
-        gdft_fft3d_z(nx, ny, nz, (double *)(div_g), +1, 1, 1);
+        pw_fft3d_full(px, py, pz, div_g, wbuf, +1, 1);
         for (int r = 0; r < ng; r++) v_eff_r[r] -= creal(div_g[r]);
         gdft_arena_free(mk);
     }
@@ -2604,6 +2606,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
     const gdft_mark am = gdft_arena_mark();
     pw_gth_t *gth = natm > 0 ? gdft_take((size_t)natm * sizeof(pw_gth_t)) : NULL;
     double *zv = natm > 0 ? gdft_take((size_t)natm * sizeof(double)) : NULL;
+    if (natm > 0 && (!gth || !zv)) { gdft_arena_free(am); return -1; }
     const double zsum = pw_init_atoms(cfg, natm, gth, zv);
     const double nelec = (cfg->nelec > 0.0) ? cfg->nelec : zsum;
     int nb = (cfg->nbands > 0) ? cfg->nbands : ((int)ceil(0.5 * nelec) + 4);
@@ -2611,6 +2614,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
 
     pw_sym_t sym;
     int *atom_map_buf = (cfg->use_sym && !explicit_k && natm > 0) ? gdft_take((size_t)(48 * natm) * sizeof(int)) : NULL;
+    if (cfg->use_sym && !explicit_k && natm > 0 && !atom_map_buf) { gdft_arena_free(am); return -1; }
     if (cfg->use_sym && !explicit_k) {
         pw_detect_symmetry(cfg->lattice, b, natm, cfg->z, cfg->xyz, cfg->upf, nfft, &sym, atom_map_buf);
     } else {
@@ -2622,17 +2626,18 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
     double *kcart = gdft_take((size_t)(3 * nk_full) * sizeof(double));
     double *kwgt = gdft_take((size_t)nk_full * sizeof(double));
     int *k_map = (!explicit_k) ? gdft_take((size_t)nk_full * sizeof(int)) : NULL;
-    const int nk = pw_setup_kpts_ibz(cfg, b, nk_mesh, explicit_k, nk_full, &sym, kfrac, kcart, kwgt, k_map);
-
     double *gvec = gdft_take((size_t)(3 * ng) * sizeof(double));
     double *g2 = gdft_take((size_t)ng * sizeof(double));
     int *nyq = gdft_take((size_t)ng * sizeof(int));
+    if (!kfrac || !kcart || !kwgt || (!explicit_k && !k_map) || !gvec || !g2 || !nyq) { gdft_arena_free(am); return -1; }
+    const int nk = pw_setup_kpts_ibz(cfg, b, nk_mesh, explicit_k, nk_full, &sym, kfrac, kcart, kwgt, k_map);
     pw_build_ggrid(nx, ny, nz, b, gvec, g2, nyq);
 
     pw_nl_spec_t nl;
     pw_nl_spec_init(natm, cfg->upf, cfg->xyz, &nl);
 
     pw_kbasis_t *kbas = gdft_take((size_t)nk * sizeof(pw_kbasis_t));
+    if (!kbas) { gdft_arena_free(am); return -1; }
     int min_npw = ng;
     for (int ik = 0; ik < nk; ik++) {
         if (pw_build_kbasis(nx, ny, nz, gvec, kcart + 3 * ik, ecut, &kbas[ik]) != 0) {
@@ -2651,6 +2656,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
 
     double complex *cbuf = gdft_take((size_t)ng * sizeof(double complex));
     double *v_ion_r = gdft_take_zeros((size_t)ng * sizeof(double));
+    if (!cbuf || !v_ion_r) { gdft_arena_free(am); return -1; }
     pw_build_vion(natm, nx, ny, nz, vol, cfg->xyz, gth, cfg->upf, gvec, g2, v_ion_r, cbuf);
 
     double stress_ew[9] = { 0 };
@@ -2658,8 +2664,10 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
         cfg->calc_force ? out->forces : NULL, cfg->calc_stress ? stress_ew : NULL);
 
     double complex **psi_k = gdft_take((size_t)nk * sizeof(double complex *));
+    if (!psi_k) { gdft_arena_free(am); return -1; }
     for (int ik = 0; ik < nk; ik++) {
         psi_k[ik] = gdft_take_zeros((size_t)nb * kbas[ik].npw * sizeof(double complex));
+        if (!psi_k[ik]) { gdft_arena_free(am); return -1; }
         for (int ib = 0; ib < nb; ib++) psi_k[ik][(size_t)ib * kbas[ik].npw + ib] = 1.0;
     }
 
@@ -2669,6 +2677,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
     double *v_eff_r = gdft_take((size_t)ng * sizeof(double));
     double complex *rho_g = gdft_take_zeros((size_t)ng * sizeof(double complex));
     double complex *rho_new_g = gdft_take_zeros((size_t)ng * sizeof(double complex));
+    if (!rho_r || !rho_new_r || (sym.nsym > 1 && !rho_sym_tmp) || !v_eff_r || !rho_g || !rho_new_g) { gdft_arena_free(am); return -1; }
     for (int r = 0; r < ng; r++) rho_r[r] = nelec / vol;
     rho_g[0] = nelec / vol;
 
