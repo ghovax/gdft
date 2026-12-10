@@ -1125,9 +1125,9 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
         for (int64_t p = 0; p < npao; p++)
             v_pao[a * npao + p] = v_raw[a * n + pao_src[p]] * pao_invn[p];
     double *pao_ao = gdft_take((size_t)(n * npao) * sizeof(double));
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npao, v, 1.0, c_vir, v, v_pao, npao, 0.0, pao_ao, npao);
     double *s_pao = gdft_take_zeros((size_t)(npao * npao) * sizeof(double));
     if (!pao_ao || !s_pao) goto oom;
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npao, v, 1.0, c_vir, v, v_pao, npao, 0.0, pao_ao, npao);
     bl->dsyrk(ROW_MAJOR, UPPER, TRANS, npao, v, 1.0, v_pao, npao, 0.0, s_pao, npao);
     for (int64_t p = 0; p < npao; p++)
         for (int64_t q = p + 1; q < npao; q++)
