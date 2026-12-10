@@ -42,7 +42,7 @@ static void cc_dgemm_mt(const gdft_blas *bl, int nth, int ta, int tb, int64_t m,
     if (m <= 0 || n <= 0 || k <= 0)
         return;
     if (nth <= 1 || !gdft_blas_single_thr()) {
-        gdft_runtime_dgemm(bl, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
+        bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, alpha, a, lda, b, ldb, beta, c, ldc);
         return;
     }
 #if (defined(__APPLE__) && (defined(GDFT_GPU_METAL) || defined(GDFT_USE_METAL))) || defined(GDFT_GPU_CUDA) || defined(GDFT_GPU_HIP)
@@ -1797,6 +1797,141 @@ static int rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
     return 0;
 }
 
+typedef struct {
+    int cap, cnt, has_c;
+    int64_t n;
+    double *x[CC_DIIS_CAP + 1];
+    double m_coef[CC_DIIS_CAP][CC_DIIS_CAP + 1];
+    double g_mat[(CC_DIIS_CAP + 1) * (CC_DIIS_CAP + 1)];
+    double last_c[CC_DIIS_CAP];
+} rhf_xdiis;
+
+static double rhf_dot_mt(int nth, int64_t n, const double *restrict a, const double *restrict b) {
+    (void)nth;
+    double sum = 0.0;
+#pragma omp parallel for reduction(+ : sum) num_threads(nth) schedule(static)
+    for (int64_t i = 0; i < n; i++) sum += a[i] * b[i];
+    return sum;
+}
+
+static void rhf_pack_sym_amp(int64_t o, int64_t v, const double *t1, const double *t2, double *dst) {
+    const int64_t ov = o * v, v2 = v * v;
+    memcpy(dst, t1, (size_t)ov * sizeof(double));
+    for (int64_t i = 0; i < o; i++)
+        for (int64_t j = i; j < o; j++) {
+            const int64_t ij_p = i * o - i * (i - 1) / 2 + (j - i);
+            memcpy(dst + ov + ij_p * v2, t2 + (i * o + j) * v2, (size_t)v2 * sizeof(double));
+        }
+}
+
+static void rhf_unpack_sym_amp(int nth, int64_t o, int64_t v, const double *src, double *t1, double *t2) {
+    (void)nth;
+    const int64_t ov = o * v, v2 = v * v;
+    memcpy(t1, src, (size_t)ov * sizeof(double));
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 1)
+    for (int64_t i = 0; i < o; i++)
+        for (int64_t j = i; j < o; j++) {
+            const int64_t ij_p = i * o - i * (i - 1) / 2 + (j - i);
+            const double *sp = src + ov + ij_p * v2;
+            memcpy(t2 + (i * o + j) * v2, sp, (size_t)v2 * sizeof(double));
+            if (j > i) {
+                double *dst_ji = t2 + (j * o + i) * v2;
+                for (int64_t a = 0; a < v; a++)
+                    for (int64_t b = 0; b < v; b++) dst_ji[b * v + a] = sp[a * v + b];
+            }
+        }
+}
+
+static void rhf_xdiis_reset(rhf_xdiis *d, int nth, const double *x0) {
+    d->cnt = 0;
+    d->has_c = 0;
+    memcpy(d->x[0], x0, (size_t)d->n * sizeof(double));
+    d->g_mat[0] = rhf_dot_mt(nth, d->n, d->x[0], d->x[0]);
+}
+
+static void rhf_xdiis_step(rhf_xdiis *d, int nth, int64_t o, int64_t v, double *tmp_x, double *t1, double *t2) {
+    const int stride = CC_DIIS_CAP + 1;
+    const int k = d->cnt;
+    rhf_pack_sym_amp(o, v, t1, t2, d->x[k + 1]);
+    for (int p = 0; p <= k + 1; p++) {
+        const double g = rhf_dot_mt(nth, d->n, d->x[p], d->x[k + 1]);
+        d->g_mat[p * stride + (k + 1)] = g;
+        d->g_mat[(k + 1) * stride + p] = g;
+    }
+    memset(d->m_coef[k], 0, (size_t)stride * sizeof(double));
+    d->m_coef[k][k + 1] = 1.0;
+    if (!d->has_c) d->m_coef[k][k] = -1.0;
+    else for (int j = 0; j < k; j++) d->m_coef[k][j + 1] -= d->last_c[j];
+    d->cnt = k + 1;
+    const int m = d->cnt;
+    if (m < 2) { d->has_c = 0; return; }
+    double a[(CC_DIIS_CAP + 1) * (CC_DIIS_CAP + 1)], rhs[CC_DIIS_CAP + 1];
+    int solved = 0;
+    for (int start = 0; start < m - 1 && !solved; start++) {
+        const int sz = m - start, dim = sz + 1;
+        for (int i = 0; i < sz; i++) {
+            for (int j = 0; j <= i; j++) {
+                double bij = 0.0;
+                for (int p = 0; p <= m; p++) {
+                    const double mip = d->m_coef[start + i][p];
+                    if (mip == 0.0) continue;
+                    const double *gp = d->g_mat + p * stride;
+                    double s = 0.0;
+                    for (int q = 0; q <= m; q++) s += gp[q] * d->m_coef[start + j][q];
+                    bij += mip * s;
+                }
+                a[i * dim + j] = bij; a[j * dim + i] = bij;
+            }
+            a[i * dim + sz] = -1.0; a[sz * dim + i] = -1.0; rhs[i] = 0.0;
+        }
+        a[sz * dim + sz] = 0.0; rhs[sz] = -1.0;
+        int ok = 1;
+        for (int col = 0; col < dim; col++) {
+            int piv = col;
+            double best = fabs(a[col * dim + col]);
+            for (int r = col + 1; r < dim; r++) {
+                const double val = fabs(a[r * dim + col]);
+                if (val > best) { best = val; piv = r; }
+            }
+            if (best < 1e-18) { ok = 0; break; }
+            if (piv != col) {
+                for (int c = col; c < dim; c++) { const double t = a[col * dim + c]; a[col * dim + c] = a[piv * dim + c]; a[piv * dim + c] = t; }
+                const double t = rhs[col]; rhs[col] = rhs[piv]; rhs[piv] = t;
+            }
+            const double inv = 1.0 / a[col * dim + col];
+            for (int r = col + 1; r < dim; r++) {
+                const double f = a[r * dim + col] * inv;
+                for (int c = col + 1; c < dim; c++) a[r * dim + c] -= f * a[col * dim + c];
+                rhs[r] -= f * rhs[col];
+            }
+        }
+        if (!ok) continue;
+        for (int r = dim - 1; r >= 0; r--) {
+            double s = rhs[r];
+            for (int c = r + 1; c < dim; c++) s -= a[r * dim + c] * rhs[c];
+            rhs[r] = s / a[r * dim + r];
+        }
+        for (int i = 0; i < sz; i++) if (!isfinite(rhs[i])) { ok = 0; break; }
+        if (!ok) continue;
+        memset(d->last_c, 0, (size_t)m * sizeof(double));
+        for (int i = 0; i < sz; i++) d->last_c[start + i] = rhs[i];
+#pragma omp parallel for num_threads(nth) schedule(static)
+        for (int64_t idx = 0; idx < d->n; idx++) {
+            double val = 0.0;
+            for (int i = 0; i < sz; i++) val += rhs[i] * d->x[start + i + 1][idx];
+            tmp_x[idx] = val;
+        }
+        rhf_unpack_sym_amp(nth, o, v, tmp_x, t1, t2);
+        d->has_c = 1;
+        solved = 1;
+    }
+    if (!solved) d->has_c = 0;
+    if (d->cnt >= d->cap) {
+        if (!solved) rhf_pack_sym_amp(o, v, t1, t2, tmp_x);
+        rhf_xdiis_reset(d, nth, tmp_x);
+    }
+}
+
 static void rhf_diis_step(int nth, int64_t o, int64_t v, int64_t namp_sym, int n_diis, int *diis_cnt,
     double **d_x, double **d_e, double *tmp_x, double *t1, double *t2) {
     (void)nth;
@@ -1904,13 +2039,11 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
     double *tmp_x = gdft_take((size_t)namp_sym * sizeof(double));
     double *tau_p = gdft_take((size_t)(op * vp) * sizeof(double));
     double *tau_m = (om > 0 && vm > 0) ? gdft_take((size_t)(om * vm) * sizeof(double)) : NULL;
-    double *d_x[CC_DIIS_CAP], *d_e[CC_DIIS_CAP];
-    double *diis_slab = !mp_mode ? gdft_take((size_t)(2 * n_diis) * (size_t)namp_sym * sizeof(double)) : NULL;
+    rhf_xdiis xdiis = { .cap = n_diis, .cnt = 0, .has_c = 0, .n = namp_sym };
+    double *diis_slab = !mp_mode ? gdft_take((size_t)(n_diis + 1) * (size_t)namp_sym * sizeof(double)) : NULL;
     int diis_ok = mp_mode ? 1 : (diis_slab != NULL);
-    for (int i = 0; i < n_diis; i++) {
-        d_x[i] = diis_slab ? (diis_slab + (size_t)(2 * i) * (size_t)namp_sym) : NULL;
-        d_e[i] = diis_slab ? (diis_slab + (size_t)(2 * i + 1) * (size_t)namp_sym) : NULL;
-    }
+    for (int i = 0; i <= n_diis; i++)
+        xdiis.x[i] = diis_slab ? (diis_slab + (size_t)i * (size_t)namp_sym) : NULL;
 
     if (!c.e_oooo || !c.e_ooov || !c.e_ovov || !c.e_oovv_c || (use_exact && !c.e_vvov)
         || !c.e_ovov_k || !c.l_oovv_cd || !c.l_ooov
@@ -1937,7 +2070,10 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
             }
         }
 
-    int diis_cnt = 0;
+    if (!mp_mode) {
+        rhf_pack_sym_amp(o, v, t1, t2, tmp_x);
+        rhf_xdiis_reset(&xdiis, nth, tmp_x);
+    }
     double ec = 0.0, prev_r = 1e9;
     const int n_iter = mp_mode ? (kind == CC_RHF_MP3 ? 1 : 2) : maxit;
     if (mp_mode) {
@@ -2011,9 +2147,13 @@ int cc_rhf_solve(const gdft_blas *bl, const gdft_job *job, int nth, int64_t o, i
             break;
         }
         if (!mp_mode) {
-            if (rmax > 5.0 * prev_r && it > 2) diis_cnt = 0;
+            if (rmax > 5.0 * prev_r && it > 2) {
+                rhf_pack_sym_amp(o, v, t1, t2, tmp_x);
+                rhf_xdiis_reset(&xdiis, nth, tmp_x);
+            } else {
+                rhf_xdiis_step(&xdiis, nth, o, v, tmp_x, t1, t2);
+            }
             prev_r = rmax;
-            rhf_diis_step(nth, o, v, namp_sym, n_diis, &diis_cnt, d_x, d_e, tmp_x, t1, t2);
         }
 
         double e_new = 0.0;

@@ -1213,7 +1213,7 @@ static double *mp2_build_bov_direct(const gdft_wfn *w, const gdft_job *job, cons
     return bout;
 }
 
-static int mp2_sym_contract_pov(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t o, int64_t v,
+static int mp2_sym_contract_pov(const gdft_blas *bl, gdft_gpu_dev *gpu, int64_t nfit, int64_t core, int64_t o, int64_t v,
     const double *b_pov, const double *es, int rmp2_mode, int nthreads, double *ec_out) {
     GDFT_SPAN_STAGE(sp_c, "mp2", "contract");
     if ((rmp2_mode && o <= 0) || (!rmp2_mode && o < 2) || v <= 0)
@@ -1262,7 +1262,8 @@ static int mp2_sym_contract_pov(const gdft_blas *bl, int64_t nfit, int64_t core,
             const double *bi = b_pov + i0 * v;
             const double *bj = b_pov + j0 * v;
             if (bi_id == bj_id) {
-                bl->dsyrk(ROW_MAJOR, LOWER, TRANS, mb * v, nfit, 1.0, bi, ov, 0.0, k_blk, ldk);
+                if (!gpu || gdft_gpu_dsyrk_ozaki_try(gpu, 1, 1, mb * v, nfit, 1.0, bi, ov, 0.0, k_blk, ldk, NULL) != GDFT_GPU_OK)
+                    bl->dsyrk(ROW_MAJOR, LOWER, TRANS, mb * v, nfit, 1.0, bi, ov, 0.0, k_blk, ldk);
                 for (int64_t il = 0; il < mb; il++) {
                     const double ei = eo[i0 + il];
                     const int64_t jl_end = rmp2_mode ? (il + 1) : il;
@@ -1278,7 +1279,8 @@ static int mp2_sym_contract_pov(const gdft_blas *bl, int64_t nfit, int64_t core,
                     }
                 }
             } else {
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mb * v, nb * v, nfit, 1.0, bi, ov, bj, ov, 0.0, k_blk, ldk);
+                if (!gpu || gdft_gpu_ozaki_dgemm_try(gpu, 1, 0, mb * v, nb * v, nfit, 1.0, bi, ov, bj, ov, 0.0, k_blk, ldk, NULL) != GDFT_GPU_OK)
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mb * v, nb * v, nfit, 1.0, bi, ov, bj, ov, 0.0, k_blk, ldk);
                 for (int64_t il = 0; il < mb; il++) {
                     const double ei = eo[i0 + il];
                     for (int64_t jl = 0; jl < nb; jl++) {
@@ -1390,7 +1392,7 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
             const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
             double *b_pov = mp2_build_bov_direct(w, job, m, df_ri, core, o, v, w->C_f, nthreads);
             rc = (o > 0 && v > 0 && !b_pov) ? -1
-                                            : mp2_sym_contract_pov(bl, nfit, core, o, v, b_pov, w->eps, 1, nthreads, &ec);
+                                            : mp2_sym_contract_pov(bl, gdft_gpu_default_dev(), nfit, core, o, v, b_pov, w->eps, 1, nthreads, &ec);
             gdft_big_free(b_pov);
         } else {
             const int64_t oa = m->nel[0] - core, va = nmo - m->nel[0];
@@ -1400,9 +1402,9 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
             if ((oa > 0 && va > 0 && !ba) || (ob > 0 && vb > 0 && !bb)) {
                 rc = -1;
             } else {
-                rc = mp2_sym_contract_pov(bl, nfit, core, oa, va, ba, w->eps, 0, nthreads, &ec);
+                rc = mp2_sym_contract_pov(bl, gdft_gpu_default_dev(), nfit, core, oa, va, ba, w->eps, 0, nthreads, &ec);
                 if (rc == 0)
-                    rc = mp2_sym_contract_pov(bl, nfit, core, ob, vb, bb, w->eps + n, 0, nthreads, &ec);
+                    rc = mp2_sym_contract_pov(bl, gdft_gpu_default_dev(), nfit, core, ob, vb, bb, w->eps + n, 0, nthreads, &ec);
                 if (rc == 0)
                     rc = mp2_ab_contract_pov(bl, nfit, core, oa, va, ob, vb, ba, bb, w->eps, w->eps + n, nthreads, &ec);
             }
