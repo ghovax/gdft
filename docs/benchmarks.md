@@ -108,8 +108,7 @@ Absolute benchmark measurements for the curated verification matrix recorded fro
 | `helix_bundle_310_c1` | 348 | `qmmm_b3lyp_tzvp_xtb` | `def2-svp` | 1.40 | 0.325 |
 | `alkane_c340` | 1022 | `gfn2_xtb` | `def2-svp` | 0.61 | 0.228 |
 
-<details>
-<summary><strong>Full Matrix Results (425 cells)</strong></summary>
+## Full Matrix Results (425 cells)
 
 | Molecule | Atoms | Calculation | Basis | Wall Time (s) | Peak RSS (GB) |
 | --- | ---: | --- | --- | ---: | ---: |
@@ -539,4 +538,3 @@ Absolute benchmark measurements for the curated verification matrix recorded fro
 | `lih_p1_chain` | 4 | `pbc_gipaw_nmr_efg` | `sto-3g` | 0.01 | 0.060 |
 | `he_cubic` | 1 | `pbc_gw_bse` | `sto-3g` | 0.00 | 0.059 |
 
-</details>
