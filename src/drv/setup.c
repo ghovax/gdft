@@ -1745,6 +1745,18 @@ static int append_prim_sh(gdft_sh **shs, int *nsh, int l, double alpha) {
     return 0;
 }
 
+static void sort_elem_shells(gdft_sh *shs, int nsh) {
+    for (int i = 1; i < nsh; i++) {
+        const gdft_sh key = shs[i];
+        int j = i - 1;
+        while (j >= 0 && shs[j].l > key.l) {
+            shs[j + 1] = shs[j];
+            j--;
+        }
+        shs[j + 1] = key;
+    }
+}
+
 static const libset *compose_dynamic_set(const char *key, char *err, size_t cap) {
     for (int i = 0; i < DYN_NSET; i++)
         if (!strcmp(DYN_KEYS[i], key))
@@ -1777,7 +1789,7 @@ static const libset *compose_dynamic_set(const char *key, char *err, size_t cap)
                 const gdft_elem *de = find_set_elem(diff, be->z);
                 if (de && de->nshell > 0) {
                     /* Diffuse shells are the outermost S/P single-primitive shells in 6-31++G */
-                    for (int s = de->nshell - 1; s >= 0; s--)
+                    for (int s = 0; s < de->nshell; s++)
                         if (de->shs[s].nprim == 1 && de->shs[s].expn[0] < 0.12)
                             if (append_sh(&shs, &nsh, &de->shs[s]))
                                 return snprintf(err, cap, "out of memory composing %s", key), NULL;
@@ -1791,6 +1803,7 @@ static const libset *compose_dynamic_set(const char *key, char *err, size_t cap)
                             if (append_sh(&shs, &nsh, &pe->shs[s]))
                                 return snprintf(err, cap, "out of memory composing %s", key), NULL;
             }
+            sort_elem_shells(shs, nsh);
             out->elems[out->nelem++] = (gdft_elem) { be->z, out->key, nsh, shs, NULL };
         }
         return out;
@@ -1879,6 +1892,7 @@ static const libset *compose_dynamic_set(const char *key, char *err, size_t cap)
                             }
                 }
             }
+            sort_elem_shells(shs, nsh);
             out->elems[out->nelem++] = (gdft_elem) { be->z, out->key, nsh, shs, NULL };
         }
         return out;
@@ -1941,6 +1955,7 @@ static const libset *compose_dynamic_set(const char *key, char *err, size_t cap)
                     }
                 }
             }
+            sort_elem_shells(shs, nsh);
             out->elems[out->nelem++] = (gdft_elem) { be->z, out->key, nsh, shs, NULL };
         }
         return out;

@@ -49,6 +49,8 @@ static void check_gbs_file(const char *file, int min_elems) {
         for (int s = 0; s < blk.nshell; s++) {
             const gdft_sh *sh = &blk.shs[s];
             ASSERT_TRUE(sh->l >= 0 && sh->l <= 6 && sh->nprim > 0 && sh->nctr > 0);
+            if (s > 0)
+                ASSERT_TRUE(blk.shs[s - 1].l <= sh->l);
             for (int k = 0; k < sh->nprim; k++) {
                 ASSERT_TRUE(isfinite(sh->expn[k]) && sh->expn[k] > 0.0);
                 ASSERT_TRUE(isfinite(sh->coeffs[k]));
@@ -78,6 +80,19 @@ static void t_gbs_ok(void) {
     gdft_gbs_free(&blk);
     ASSERT_EQ(gdft_gbs_next(&cur, &blk, err, sizeof(err)), 0);
     ASSERT_TRUE(!strcmp(cur, "rest"));
+    /* Multiple SP shells must be stably sorted by angular momentum l: S, S, S, P, P, D. */
+    cur = "C 0\nS 1 1.0\n 100.0 1.0\nSP 1 1.0\n 5.0 1.0 1.0\nSP 1 1.0\n 0.2 1.0 1.0\nD 1 1.0\n 0.8 1.0\n****\n";
+    ASSERT_EQ(gdft_gbs_next(&cur, &blk, err, sizeof(err)), 1);
+    ASSERT_EQ(blk.nshell, 6);
+    ASSERT_TRUE(blk.shs[0].l == 0 && blk.shs[1].l == 0 && blk.shs[2].l == 0);
+    ASSERT_TRUE(blk.shs[3].l == 1 && blk.shs[4].l == 1 && blk.shs[5].l == 2);
+    ASSERT_NEAR(blk.shs[0].expn[0], 100.0, 1e-12);
+    ASSERT_NEAR(blk.shs[1].expn[0], 5.0, 1e-12);
+    ASSERT_NEAR(blk.shs[2].expn[0], 0.2, 1e-12);
+    ASSERT_NEAR(blk.shs[3].expn[0], 5.0, 1e-12);
+    ASSERT_NEAR(blk.shs[4].expn[0], 0.2, 1e-12);
+    ASSERT_NEAR(blk.shs[5].expn[0], 0.8, 1e-12);
+    gdft_gbs_free(&blk);
 }
 
 /* Verify malformed basis blocks return parse error. */

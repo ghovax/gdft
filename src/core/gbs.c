@@ -107,6 +107,19 @@ static int normalize(int l, int n, const double *expn, double *c) {
     return 0;
 }
 
+/* Stable insertion sort of shells by angular momentum l, preserving contraction order within each l. */
+static void sort_shells(gdft_sh *shs, int n) {
+    for (int i = 1; i < n; i++) {
+        const gdft_sh key = shs[i];
+        int j = i - 1;
+        while (j >= 0 && shs[j].l > key.l) {
+            shs[j + 1] = shs[j];
+            j--;
+        }
+        shs[j + 1] = key;
+    }
+}
+
 static int add_shell(gdft_gbs_block *blk, int l, int n, const double *expn, const double *coeffs) {
     gdft_sh *grown = realloc(blk->shs, (size_t)(blk->nshell + 1) * sizeof(*grown));
     if (!grown)
@@ -179,6 +192,7 @@ int gdft_gbs_next(const char **cur, gdft_gbs_block *blk, char *err, size_t cap) 
     }
     if (!blk->nshell && !blk->set[0])
         return fail(err, cap, "empty block", line);
+    sort_shells(blk->shs, blk->nshell);
     return 1;
 }
 
