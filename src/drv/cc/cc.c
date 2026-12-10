@@ -1,4 +1,5 @@
 #include "priv.h"
+#include "../../../include/gdft/gdft_linalg.h"
 #include "../../../include/gdft/gdft_trc.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -9,109 +10,26 @@ static inline int64_t cc_tri(int64_t p, int64_t q) {
 }
 
 void cc_diis(int cnt, int64_t n, double *const *restrict xs, double *const *restrict es, double *restrict out) {
-    if (cnt > CC_DIIS_CAP) cnt = CC_DIIS_CAP;
-    const int d = cnt + 1;
-    double a[(CC_DIIS_CAP + 1) * (CC_DIIS_CAP + 1)], b[CC_DIIS_CAP + 1];
-    memset(a, 0, sizeof(a));
-    memset(b, 0, sizeof(b));
-    {
-        const int64_t blk = 4096;
-        const int64_t nblk = (n + blk - 1) / blk;
-#pragma omp parallel
-        {
-            double loc[(CC_DIIS_CAP + 1) * (CC_DIIS_CAP + 1)];
-            memset(loc, 0, sizeof(loc));
-#pragma omp for schedule(static)
-            for (int64_t b0 = 0; b0 < nblk; b0++) {
-                const int64_t k0 = b0 * blk;
-                const int64_t len = (n - k0 < blk) ? (n - k0) : blk;
-                for (int i = 0; i < cnt; i++) {
-                    const double *restrict ei = es[i] + k0;
-                    for (int j = i; j < cnt; j++) {
-                        const double *restrict ej = es[j] + k0;
-                        double s = 0.0;
-#pragma omp simd reduction(+ : s)
-                        for (int64_t k = 0; k < len; k++)
-                            s += ei[k] * ej[k];
-                        loc[i * d + j] += s;
-                    }
+    if (cnt <= 0 || n <= 0)
+        return;
+    if (cnt > CC_DIIS_CAP)
+        cnt = CC_DIIS_CAP;
+    for (int start = 0; start < cnt - 1; start++) {
+        const int m = cnt - start;
+        if (gdft_diis_extrap(NULL, m, n, (const double *const *)(xs + start), NULL,
+                (const double *const *)(es + start), NULL, 0.0, 1e-14, out, NULL) == 0) {
+            int ok = 1;
+            for (int64_t k = 0; k < n; k++) {
+                if (!isfinite(out[k])) {
+                    ok = 0;
+                    break;
                 }
             }
-#pragma omp critical
-            {
-                for (int i = 0; i < cnt; i++)
-                    for (int j = i; j < cnt; j++)
-                        a[i * d + j] += loc[i * d + j];
-            }
-        }
-        for (int i = 0; i < cnt; i++) {
-            for (int j = i + 1; j < cnt; j++)
-                a[j * d + i] = a[i * d + j];
-            a[i * d + cnt] = a[cnt * d + i] = -1.0;
+            if (ok)
+                return;
         }
     }
-    b[cnt] = -1.0;
-    for (int i = 0; i < cnt; i++)
-        a[i * d + i] *= (1.0 + 1e-12);
-    for (int k = 0; k < d; k++) {
-        int piv = k;
-        double mx = fabs(a[k * d + k]);
-        for (int i = k + 1; i < d; i++) {
-            const double v = fabs(a[i * d + k]);
-            if (v > mx) { mx = v; piv = i; }
-        }
-        if (mx < 1e-18) {
-            memcpy(out, xs[cnt - 1], (size_t)n * sizeof(double));
-            return;
-        }
-        if (piv != k) {
-            for (int j = k; j < d; j++) {
-                const double t = a[k * d + j]; a[k * d + j] = a[piv * d + j]; a[piv * d + j] = t;
-            }
-            const double t = b[k]; b[k] = b[piv]; b[piv] = t;
-        }
-        const double inv = 1.0 / a[k * d + k];
-        for (int i = k + 1; i < d; i++) {
-            const double f = a[i * d + k] * inv;
-            for (int j = k + 1; j < d; j++)
-                a[i * d + j] -= f * a[k * d + j];
-            b[i] -= f * b[k];
-        }
-    }
-    double c[9] = { 0 };
-    for (int i = d - 1; i >= 0; i--) {
-        double s = b[i];
-        for (int j = i + 1; j < d; j++) s -= a[i * d + j] * c[j];
-        c[i] = s / a[i * d + i];
-    }
-    for (int i = 0; i < cnt; i++) {
-        if (!isfinite(c[i]) || fabs(c[i]) > 1e3) {
-            memcpy(out, xs[cnt - 1], (size_t)n * sizeof(double));
-            return;
-        }
-    }
-    {
-        const int64_t blk = 4096;
-        const int64_t nblk = (n + blk - 1) / blk;
-#pragma omp parallel for schedule(static)
-        for (int64_t b0 = 0; b0 < nblk; b0++) {
-            const int64_t k0 = b0 * blk;
-            const int64_t len = (n - k0 < blk) ? (n - k0) : blk;
-            double *restrict op = out + k0;
-            const double c0 = c[0];
-            const double *restrict x0 = xs[0] + k0;
-#pragma omp simd
-            for (int64_t k = 0; k < len; k++)
-                op[k] = c0 * x0[k];
-            for (int i = 1; i < cnt; i++) {
-                const double ci = c[i];
-                const double *restrict xi = xs[i] + k0;
-#pragma omp simd
-                for (int64_t k = 0; k < len; k++)
-                    op[k] += ci * xi[k];
-            }
-        }
-    }
+    memcpy(out, xs[cnt - 1], (size_t)n * sizeof(double));
 }
 
 static void cc_slice_bpq(int nth, int64_t nfit, int64_t o, int64_t v, const double *bpq,

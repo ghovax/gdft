@@ -9,6 +9,7 @@
 #endif
 #include "gdft_arena.h"
 #include "gdft_blas.h"
+#include "gdft_linalg.h"
 
 /* Shared geometry of the polarizable-continuum kernels. Points and centers are row-major (n, 3); atomic units.
  * Everything the kernels exchange and accumulate is single precision. */
@@ -1550,67 +1551,6 @@ void gdft_ddcosmo_apply_L(const gdft_ddcosmo_t *ctx, const double *x, int trans,
     }
 }
 
-/* Solve tiny (m+1) x (m+1) Pulay DIIS system B c = [0..0, -1]^T via Gaussian elimination with partial pivoting. */
-static int _ddc_diis_coeffs(const double *B, int m, double *c) {
-    const int n = m + 1;
-    double A[(_DDC_DIIS_MAX + 1) * (_DDC_DIIS_MAX + 1)];
-    double rhs[_DDC_DIIS_MAX + 1];
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++)
-            A[i * n + j] = B[i * n + j];
-        rhs[i] = (i == m) ? -1.0 : 0.0;
-    }
-    /* Diagonal ridge for numerical stability near convergence. */
-    double dmax = 0.0;
-    for (int i = 0; i < m; i++)
-        if (fabs(A[i * n + i]) > dmax)
-            dmax = fabs(A[i * n + i]);
-    const double ridge = dmax > 0.0 ? 1e-14 * dmax : 1e-30;
-    for (int i = 0; i < m; i++)
-        A[i * n + i] += ridge;
-
-    for (int k = 0; k < n; k++) {
-        int piv = k;
-        double vmax = fabs(A[k * n + k]);
-        for (int i = k + 1; i < n; i++) {
-            const double v = fabs(A[i * n + k]);
-            if (v > vmax)
-                vmax = v, piv = i;
-        }
-        if (vmax < 1e-30)
-            return -1;
-        if (piv != k) {
-            for (int j = k; j < n; j++) {
-                const double tmp = A[k * n + j];
-                A[k * n + j] = A[piv * n + j];
-                A[piv * n + j] = tmp;
-            }
-            const double tr = rhs[k];
-            rhs[k] = rhs[piv];
-            rhs[piv] = tr;
-        }
-        const double inv = 1.0 / A[k * n + k];
-        for (int i = k + 1; i < n; i++) {
-            const double f = A[i * n + k] * inv;
-            for (int j = k + 1; j < n; j++)
-                A[i * n + j] -= f * A[k * n + j];
-            rhs[i] -= f * rhs[k];
-        }
-    }
-    for (int i = n - 1; i >= 0; i--) {
-        double s = rhs[i];
-        for (int j = i + 1; j < n; j++)
-            s -= A[i * n + j] * rhs[j];
-        rhs[i] = s / A[i * n + i];
-    }
-    for (int i = 0; i < m; i++) {
-        if (!isfinite(rhs[i]))
-            return -1;
-        c[i] = rhs[i];
-    }
-    return 0;
-}
-
 int gdft_ddcosmo_fmm_apply_L(const gdft_ddcosmo_t *ctx, const double *x, int trans, double *y);
 
 int gdft_ddcosmo_solve(const gdft_ddcosmo_t *ctx, const double *rhs, double *x, int trans, double tol,
@@ -1672,34 +1612,13 @@ int gdft_ddcosmo_solve(const gdft_ddcosmo_t *ctx, const double *rhs, double *x, 
         slot = (slot + 1) % _DDC_DIIS_MAX;
 
         if (m_hist >= 2) {
-            const int n = m_hist + 1;
-            double B[(_DDC_DIIS_MAX + 1) * (_DDC_DIIS_MAX + 1)];
-            double c[_DDC_DIIS_MAX];
+            const double *x_ptrs[_DDC_DIIS_MAX], *e_ptrs[_DDC_DIIS_MAX];
             for (int a = 0; a < m_hist; a++) {
-                const double *ea = e_hist + (size_t)a * (size_t)ndim;
-                for (int b = a; b < m_hist; b++) {
-                    const double *eb = e_hist + (size_t)b * (size_t)ndim;
-                    double dot = 0.0;
-                    for (int64_t i = 0; i < ndim; i++)
-                        dot += ea[i] * eb[i];
-                    B[a * n + b] = dot;
-                    B[b * n + a] = dot;
-                }
-                B[a * n + m_hist] = -1.0;
-                B[m_hist * n + a] = -1.0;
+                x_ptrs[a] = x_hist + (size_t)a * (size_t)ndim;
+                e_ptrs[a] = e_hist + (size_t)a * (size_t)ndim;
             }
-            B[m_hist * n + m_hist] = 0.0;
-            if (_ddc_diis_coeffs(B, m_hist, c) == 0) {
-                memset(x, 0, (size_t)ndim * sizeof(double));
-                for (int a = 0; a < m_hist; a++) {
-                    const double ca = c[a];
-                    const double *xa = x_hist + (size_t)a * (size_t)ndim;
-                    for (int64_t i = 0; i < ndim; i++)
-                        x[i] += ca * xa[i];
-                }
-            } else {
+            if (gdft_diis_extrap(NULL, m_hist, ndim, x_ptrs, NULL, e_ptrs, NULL, 0.0, 1e-14, x, NULL) != 0)
                 memcpy(x, xs, (size_t)ndim * sizeof(double));
-            }
         } else {
             memcpy(x, xs, (size_t)ndim * sizeof(double));
         }
@@ -1846,34 +1765,13 @@ int gdft_ddpcm_apply_A_ratio(const gdft_ddcosmo_t *ctx, double eps, const double
             m_hist++;
         slot = (slot + 1) % _DDC_DIIS_MAX;
         if (m_hist >= 2) {
-            const int n = m_hist + 1;
-            double B[(_DDC_DIIS_MAX + 1) * (_DDC_DIIS_MAX + 1)];
-            double c[_DDC_DIIS_MAX];
+            const double *x_ptrs[_DDC_DIIS_MAX], *e_ptrs[_DDC_DIIS_MAX];
             for (int a = 0; a < m_hist; a++) {
-                const double *ea = e_hist + (size_t)a * (size_t)ndim;
-                for (int bb = a; bb < m_hist; bb++) {
-                    const double *eb = e_hist + (size_t)bb * (size_t)ndim;
-                    double dot = 0.0;
-                    for (int64_t i = 0; i < ndim; i++)
-                        dot += ea[i] * eb[i];
-                    B[a * n + bb] = dot;
-                    B[bb * n + a] = dot;
-                }
-                B[a * n + m_hist] = -1.0;
-                B[m_hist * n + a] = -1.0;
+                x_ptrs[a] = x_hist + (size_t)a * (size_t)ndim;
+                e_ptrs[a] = e_hist + (size_t)a * (size_t)ndim;
             }
-            B[m_hist * n + m_hist] = 0.0;
-            if (_ddc_diis_coeffs(B, m_hist, c) == 0) {
-                memset(out, 0, (size_t)ndim * sizeof(double));
-                for (int a = 0; a < m_hist; a++) {
-                    const double ca = c[a];
-                    const double *xa = x_hist + (size_t)a * (size_t)ndim;
-                    for (int64_t i = 0; i < ndim; i++)
-                        out[i] += ca * xa[i];
-                }
-            } else {
+            if (gdft_diis_extrap(NULL, m_hist, ndim, x_ptrs, NULL, e_ptrs, NULL, 0.0, 1e-14, out, NULL) != 0)
                 memcpy(out, xs, (size_t)ndim * sizeof(double));
-            }
         } else {
             memcpy(out, xs, (size_t)ndim * sizeof(double));
         }
@@ -2543,6 +2441,7 @@ static double _ddc_oct_eval_pot(const _ddc_oct_node *nodes, int root, const doub
 /* Public O(N) octree FMM nuclear/cavity electrostatic potential on arbitrary grid points. */
 int gdft_ddcosmo_fmm_pot(const double *ctrs, const double *chgs, int64_t natm,
     const double *pts, int64_t npt, int nthreads, double *out) {
+    (void)nthreads;
     if (!ctrs || !chgs || !pts || !out || natm <= 0 || npt <= 0)
         return -1;
     const gdft_mark mark = gdft_arena_mark();
@@ -2561,7 +2460,7 @@ int gdft_ddcosmo_fmm_pot(const double *ctrs, const double *chgs, int64_t natm,
         gdft_arena_free(mark);
         return -1;
     }
-#pragma omp parallel for num_threads(nthreads) schedule(static) if (nthreads > 1 && npt >= 64)
+#pragma omp parallel for num_threads((nthreads) > 0 ? (nthreads) : 1) schedule(static)
     for (int64_t p = 0; p < npt; p++)
         out[p] = _ddc_oct_eval_pot(nodes, root, ctrs, chgs, perm, pts + 3 * p, _DDC_FMM_THETA);
     gdft_arena_free(mark);
@@ -2593,7 +2492,7 @@ int gdft_ddcosmo_fmm_apply_L(const gdft_ddcosmo_t *ctx, const double *x, int tra
     }
     /* Apply diagonal + octree-ordered sparse neighbor L_off blocks in O(N) time. */
     if (!trans) {
-#pragma omp parallel for num_threads(ctx->nthreads) schedule(static) if (ctx->nthreads > 1)
+#pragma omp parallel for num_threads((ctx->nthreads) > 0 ? (ctx->nthreads) : 1) schedule(static)
         for (int64_t idx = 0; idx < natm; idx++) {
             const int64_t j = perm[idx];
             double *restrict yj = y + j * nlm;
@@ -2652,6 +2551,7 @@ int gdft_ddlpb_apply_L(const gdft_ddcosmo_t *ctx, double eps, double kappa,
      * For sphere j of radius R_j and angular momentum l, the screened LPB operator scales the diagonal
      * by f_l^{-1}(eps, kappa * R_j) where f_l = (eps * gamma_l - l) / (eps * gamma_l + l + 1). */
     const int nthr = ctx->nthreads > 0 ? ctx->nthreads : 1;
+    (void)nthr;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
@@ -2688,6 +2588,7 @@ int gdft_ddlpb_solve(const gdft_ddcosmo_t *ctx, double eps, double kappa,
     double *ap = gdft_take((size_t)n * sizeof(double));
     double *inv_d = gdft_take((size_t)n * sizeof(double));
     const int nthr = ctx->nthreads > 0 ? ctx->nthreads : 1;
+    (void)nthr;
 
     /* Precompute exact LPB Jacobi diagonal preconditioner in O(N) */
 #ifdef _OPENMP
@@ -2762,6 +2663,7 @@ int gdft_ddlpb_pot(const double *ctrs, const double *chgs, int64_t natm,
     if (!ctrs || !chgs || !pts || !out || natm <= 0 || npt <= 0)
         return -1;
     const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth)
 #endif
@@ -2834,6 +2736,7 @@ int gdft_fmm_ddlpb_solve(gdft_ddlpb_ctx *ctx, const double *restrict q_src,
     const int nlm = ctx->cosmo.nlm;
     const int ngrid = ctx->cosmo.ngrid;
     const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
     const double f_eps = (ctx->eps_solv - 1.0) / ctx->eps_solv;
     const gdft_mark mark = gdft_arena_mark();
 
@@ -2849,7 +2752,7 @@ int gdft_fmm_ddlpb_solve(gdft_ddlpb_ctx *ctx, const double *restrict q_src,
         memcpy(X, ctx->X_prev, (size_t)natm * (size_t)nlm * sizeof(double));
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 2) num_threads(nth) if (nth > 1)
+#pragma omp parallel for schedule(dynamic, 2) num_threads((nth) > 0 ? (nth) : 1)
 #endif
     for (int64_t i = 0; i < natm; i++) {
         if (delta_mode && !ctx->dirty_sph[i]) continue;
@@ -3113,7 +3016,7 @@ static void _pcm_s_matvec_tree(const _pcm_oct_node *nodes, int root, const int *
     const double *x, double *y) {
     const double diag = sqrt(2.0 / (double)M_PI);
     const int threads __attribute__((unused)) = fork_thrs(n * 64, nthreads);
-#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && n >= 64)
+#pragma omp parallel for num_threads((threads) > 0 ? (threads) : 1) schedule(static)
     for (int64_t i = 0; i < n; i++) {
         const double px = pts[3 * i + 0], py = pts[3 * i + 1], pz = pts[3 * i + 2];
         const double ei = expn[i], ei2 = ei * ei;
@@ -3165,7 +3068,7 @@ static void _pcm_d_matvec_tree(const _pcm_oct_node *nodes, int root, const int *
     int64_t trans, int nthreads, const double *x, double *y) {
     const double diag = sqrt(2.0 / (double)M_PI);
     const int threads __attribute__((unused)) = fork_thrs(n * 64, nthreads);
-#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && n >= 64)
+#pragma omp parallel for num_threads((threads) > 0 ? (threads) : 1) schedule(static)
     for (int64_t i = 0; i < n; i++) {
         const double px = pts[3 * i + 0], py = pts[3 * i + 1], pz = pts[3 * i + 2];
         const double nx = nrms[3 * i + 0], ny = nrms[3 * i + 1], nz = nrms[3 * i + 2];
@@ -3515,7 +3418,7 @@ int gdft_pcm_solve_mf(const double *pts, const double *nrms, const double *expn,
     return status;
 }
 
-/* --- 3D spatial-hash O(N_tess) CSR switching functions and gradients --- */
+/* 3D spatial-hash O(N_tess) CSR switching functions and gradients. */
 
 #define _SW_HASH_SZ 4096
 #define _SW_HASH_MASK (_SW_HASH_SZ - 1)
@@ -3568,7 +3471,7 @@ int gdft_swig_sw_count(const double *pts, const int64_t *own, const double *ctrs
     _sw_grid_build(ctrs, nsrc, cell_h, orig, head, next);
     off[0] = 0;
     const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
-#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+#pragma omp parallel for num_threads((threads) > 0 ? (threads) : 1) schedule(static)
     for (int64_t p = 0; p < npt; p++) {
         const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
         const int64_t owner = own[p];
@@ -3623,7 +3526,7 @@ int gdft_swig_sw_fill(const double *pts, const int64_t *own, const double *ctrs,
     double orig[3];
     _sw_grid_build(ctrs, nsrc, cell_h, orig, head, next);
     const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
-#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+#pragma omp parallel for num_threads((threads) > 0 ? (threads) : 1) schedule(static)
     for (int64_t p = 0; p < npt; p++) {
         if (off[p] == off[p + 1]) continue;
         const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
@@ -3685,7 +3588,7 @@ int gdft_iswig_sw_count(const double *pts, const int64_t *own, const double *ctr
     off[0] = 0;
     const double inv_spi = 1.0 / sqrt((double)M_PI);
     const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
-#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+#pragma omp parallel for num_threads((threads) > 0 ? (threads) : 1) schedule(static)
     for (int64_t p = 0; p < npt; p++) {
         const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
         const int64_t owner = own[p];
@@ -3751,7 +3654,7 @@ int gdft_iswig_sw_fill(const double *pts, const int64_t *own, const double *ctrs
     _sw_grid_build(ctrs, nsrc, cell_h, orig, head, next);
     const double inv_spi = 1.0 / sqrt((double)M_PI);
     const int threads __attribute__((unused)) = fork_thrs(npt * 32, nthreads);
-#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+#pragma omp parallel for num_threads((threads) > 0 ? (threads) : 1) schedule(static)
     for (int64_t p = 0; p < npt; p++) {
         if (off[p] == off[p + 1]) continue;
         const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
@@ -3828,7 +3731,7 @@ void gdft_switch_deriv_sparse(const double *pts, const int64_t *own, const doubl
     GDFT_SPAN_N("npt", npt);
     memset(out, 0, (size_t)(3 * natom * npt) * sizeof(double));
     const int threads __attribute__((unused)) = fork_thrs(npt * 16, nthreads);
-#pragma omp parallel for num_threads(threads) schedule(static) if (threads > 1 && npt >= 64)
+#pragma omp parallel for num_threads((threads) > 0 ? (threads) : 1) schedule(static)
     for (int64_t p = 0; p < npt; p++) {
         const int64_t owner = own[p];
         const double swp = sw[p];

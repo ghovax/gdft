@@ -17,7 +17,6 @@ static const double _AMU_TO_ME = 1822.888486209;
 static const double _VPT2_DQ = 0.05;
 static const double _VPT2_WMIN_CM = 10.0;
 static const double _VPT2_SYM_TOL = 1e-4;
-static const double _GVPT2_DEF_K11 = 200.0;
 static const double _GVPT2_DEF_K22 = 100.0;
 
 /* Membership mask of the RedDim active set allocated on the caller's active arena; NULL job, non-positive count
@@ -241,60 +240,6 @@ int gdft_vpt2_run(const gdft_job *job, const double *hess, const double *modes, 
  * rediagonalizes the resonant 2x2 block with W = phi_iij / 4, the dimensionless cubic constant over the four
  * equivalent q_i^2 q_j permutations (<2|q^2|0><1|q|0> = 1/2). The overtone side enters deperturbed as twice the
  * fundamental plus 2*chi_ii; modes shared by two flagged pairs keep deperturbed values. */
-/* Small symmetric matrix eigensolver (Jacobi) for GVPT2 polyads when job->bl is NULL. */
-static void vpt2_jacobi_sym(int n, double *A, double *w) {
-    const gdft_mark mark = gdft_arena_mark();
-    double *V = gdft_take_zeros((size_t)(n * n) * sizeof(double));
-    if (!V) {
-        for (int i = 0; i < n; i++)
-            w[i] = A[i * n + i];
-        gdft_arena_free(mark);
-        return;
-    }
-    for (int i = 0; i < n; i++)
-        V[i * n + i] = 1.0;
-    for (int sw = 0; sw < 50; sw++) {
-        double off = 0.0;
-        for (int p = 0; p < n; p++)
-            for (int q = p + 1; q < n; q++)
-                off += A[p * n + q] * A[p * n + q];
-        if (off < 1e-24)
-            break;
-        for (int p = 0; p < n; p++) {
-            for (int q = p + 1; q < n; q++) {
-                const double apq = A[p * n + q];
-                if (fabs(apq) < 1e-15)
-                    continue;
-                const double tau = (A[q * n + q] - A[p * n + p]) / (2.0 * apq);
-                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
-                const double c = 1.0 / sqrt(1.0 + t * t), s = t * c;
-                A[p * n + p] -= t * apq;
-                A[q * n + q] += t * apq;
-                A[p * n + q] = A[q * n + p] = 0.0;
-                for (int r = 0; r < n; r++) {
-                    if (r == p || r == q)
-                        continue;
-                    const double arp = A[r * n + p], arq = A[r * n + q];
-                    A[r * n + p] = A[p * n + r] = c * arp - s * arq;
-                    A[r * n + q] = A[q * n + r] = s * arp + c * arq;
-                }
-                for (int r = 0; r < n; r++) {
-                    const double vrp = V[r * n + p], vrq = V[r * n + q];
-                    V[r * n + p] = c * vrp - s * vrq;
-                    V[r * n + q] = s * vrp + c * vrq;
-                }
-            }
-        }
-    }
-    for (int i = 0; i < n; i++)
-        w[i] = A[i * n + i];
-    /* Store eigenvectors row-wise in A (matching gdft_eigh convention). */
-    for (int i = 0; i < n; i++)
-        for (int j = 0; j < n; j++)
-            A[i * n + j] = V[j * n + i];
-    gdft_arena_free(mark);
-}
-
 /* Generalized multi-state GVPT2 polyad diagonalization:
  * detects Type-I Fermi (w_j ~ 2 w_i), Type-II Fermi (w_q ~ w_i + w_j), and
  * Darling-Dennison 2-2 (2 w_i ~ 2 w_j) resonances, builds connected polyad
@@ -468,11 +413,8 @@ static int vpt2_gvpt2_polyads(const gdft_job *job, int nmode, const double *wnum
                 for (int r = 0; r < tail; r++)
                     for (int c = 0; c < tail; c++)
                         Hp[r * tail + c] = H[queue[r] * nst + queue[c]];
-                if (job && job->bl)
-                    gdft_eigh(job->bl, tail, Hp, ep);
-                else
-                    vpt2_jacobi_sym(tail, Hp, ep);
-                /* Assign each fundamental in this polyad to the eigenstate with max overlap |U_{k, r}|^2. */
+                gdft_eigh_cols(job ? job->bl : NULL, tail, Hp, ep, Hp);
+                /* Assign each fundamental in this polyad to the eigenstate with max overlap |U_{r, k}|^2. */
                 for (int r = 0; r < tail; r++) {
                     if (st[queue[r]].kind != 0)
                         continue;
@@ -481,7 +423,7 @@ static int vpt2_gvpt2_polyads(const gdft_job *job, int nmode, const double *wnum
                     for (int k = 0; k < tail; k++) {
                         if (used_ev[k])
                             continue;
-                        const double ov = Hp[k * tail + r] * Hp[k * tail + r];
+                        const double ov = Hp[r * tail + k] * Hp[r * tail + k];
                         if (ov > best_ov) {
                             best_ov = ov;
                             best_k = k;

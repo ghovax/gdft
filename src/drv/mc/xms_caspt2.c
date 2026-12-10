@@ -12,8 +12,7 @@ enum {
     _XMS_MAXORB = 14,
     _XMS_MAXSTR = 1 << _XMS_MAXORB,
     _XMS_MAXDET = 16384,
-    _XMS_CI_MAXIT = 128,
-    _XMS_EIGH_MAXIT = 64
+    _XMS_CI_MAXIT = 128
 };
 
 static const double _XMS_CI_TOL_DEF = 1e-12;
@@ -77,10 +76,6 @@ static int xms_str_index(const uint32_t *strs, int nstr, uint32_t val) {
     }
     return -1;
 }
-
-/* Symmetric eigensolver (Householder tridiagonalization + implicit QL shift).
- * Overwrites `a` (n x n, row-major) with eigenvectors stored as columns (`a[i*n + k]` is component i of mode k),
- * and writes ascending eigenvalues to `w`. */
 
 static inline double xms_eri_df(const double *b_mo, int nfit, int nmo, int p, int q, int r, int s) {
     const int64_t pq = (int64_t)p * nmo + q;

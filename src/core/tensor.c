@@ -1,6 +1,7 @@
 /* Cache-blocked transpose-free strided tensor contractions (TBLIS-style) and randomized SVD. */
 #include "../../include/gdft/gdft_bcsr.h"
 #include "../../include/gdft/gdft_arena.h"
+#include "../../include/gdft/gdft_linalg.h"
 #include "../../include/gdft/gdft_parallel.h"
 #ifdef _OPENMP
 #include <omp.h>
@@ -248,16 +249,7 @@ int gdft_tensor_rsvd(const gdft_blas *blas, int64_t m, int64_t n, const double *
     blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, l, n, m, 1.0, Y, l, A, n, 0.0, B, n);
     blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, l, l, n, 1.0, B, n, B, n, 0.0, G, l);
 
-    /* LAPACK dsyevd on G (symmetric, row-major == col-major) */
-    int64_t info = 0, lwork = -1, liwork = -1, lw_i = 0;
-    double wk_q = 0.0;
-    blas->dsyevd("V", "U", &l, G, &l, evals, &wk_q, &lwork, &lw_i, &liwork, &info, 1, 1);
-    lwork = (int64_t)wk_q + 1;
-    liwork = lw_i + 1;
-    double *work = gdft_take((size_t)lwork * sizeof(double));
-    int64_t *iwork = gdft_take((size_t)liwork * sizeof(int64_t));
-    blas->dsyevd("V", "U", &l, G, &l, evals, work, &lwork, iwork, &liwork, &info, 1, 1);
-    if (info != 0) {
+    if (gdft_eigh(blas, l, G, evals) != 0) {
         gdft_arena_free(mark);
         return -1;
     }

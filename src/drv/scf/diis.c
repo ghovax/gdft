@@ -1,7 +1,7 @@
 #include "priv.h"
+#include "gdft_linalg.h"
 
 static const double _SCF_DIIS_CMAX = 10.0;
-static const double _SCF_DIIS_PIV = 1e-12;
 static const double _SCF_ADIIS_LO = 0.1;
 static const double _SCF_ADIIS_HI = 0.25;
 
@@ -117,7 +117,7 @@ static void lincomb(int cnt, int start, int64_t nf, double *const *fs, const dou
     }
 }
 
-/* Solve symmetrically equilibrated Pulay CDIIS weights c[0..cnt-1] (leading zeros if truncated). */
+/* Solve Pulay CDIIS weights c[0..cnt-1] via shared gdft_diis_extrap over the Gram eigenspace (leading zeros if truncated). */
 static int pulay_weights(const scf_diis_t *st, double c_out[SCF_DIIS_MAX]) {
     const int cnt = st->cnt;
     memset(c_out, 0, (size_t)cnt * sizeof(double));
@@ -126,10 +126,16 @@ static int pulay_weights(const scf_diis_t *st, double c_out[SCF_DIIS_MAX]) {
             c_out[0] = 1.0;
         return 0;
     }
+    double gmat[SCF_DIIS_MAX * SCF_DIIS_MAX];
+    double evecs[SCF_DIIS_MAX * SCF_DIIS_MAX];
+    double evals[SCF_DIIS_MAX];
+    double e_syn[SCF_DIIS_MAX * SCF_DIIS_MAX];
+    double eye[SCF_DIIS_MAX * SCF_DIIS_MAX];
+    double c_sub[SCF_DIIS_MAX];
+    const double *x_ptrs[SCF_DIIS_MAX];
+    const double *e_ptrs[SCF_DIIS_MAX];
     for (int start = 0; start < cnt - 1; start++) {
-        const int m = cnt - start, dim = m + 1;
-        double scl[SCF_DIIS_MAX];
-        double smin = 1e300;
+        const int m = cnt - start;
         int ok = 1;
         for (int i = 0; i < m; i++) {
             const double d = st->gram[start + i][start + i];
@@ -137,76 +143,37 @@ static int pulay_weights(const scf_diis_t *st, double c_out[SCF_DIIS_MAX]) {
                 ok = 0;
                 break;
             }
-            scl[i] = sqrt(d);
-            if (scl[i] < smin)
-                smin = scl[i];
-        }
-        if (!ok || !(smin > 0.0))
-            continue;
-        double a[SCF_DIIS_MAX + 1][SCF_DIIS_MAX + 1], rhs[SCF_DIIS_MAX + 1];
-        for (int i = 0; i < m; i++) {
             for (int j = 0; j < m; j++)
-                a[i][j] = st->gram[start + i][start + j] / (scl[i] * scl[j]);
-            const double wi = smin / scl[i];
-            a[i][m] = a[m][i] = -wi;
-            rhs[i] = 0.0;
+                gmat[i * m + j] = st->gram[start + i][start + j];
         }
-        a[m][m] = 0.0;
-        rhs[m] = -smin;
-        for (int k = 0; k < dim; k++) {
-            int piv = k;
-            double best = fabs(a[k][k]);
-            for (int r = k + 1; r < dim; r++)
-                if (fabs(a[r][k]) > best) {
-                    best = fabs(a[r][k]);
-                    piv = r;
-                }
-            if (!(best > _SCF_DIIS_PIV)) {
-                ok = 0;
-                break;
-            }
-            if (piv != k) {
-                for (int c = k; c < dim; c++) {
-                    const double t = a[k][c];
-                    a[k][c] = a[piv][c];
-                    a[piv][c] = t;
-                }
-                const double t = rhs[k];
-                rhs[k] = rhs[piv];
-                rhs[piv] = t;
-            }
-            const double inv = 1.0 / a[k][k];
-            for (int r = k + 1; r < dim; r++) {
-                const double f = a[r][k] * inv;
-                for (int c = k + 1; c < dim; c++)
-                    a[r][c] -= f * a[k][c];
-                rhs[r] -= f * rhs[k];
-            }
-        }
-        if (!ok)
+        if (!ok || gdft_eigh_cols(NULL, m, gmat, evals, evecs) != 0)
             continue;
-        double x[SCF_DIIS_MAX + 1];
-        for (int k = dim - 1; k >= 0; k--) {
-            double s = rhs[k];
-            for (int c = k + 1; c < dim; c++)
-                s -= a[k][c] * x[c];
-            x[k] = s / a[k][k];
+        memset(eye, 0, (size_t)(m * m) * sizeof(double));
+        for (int i = 0; i < m; i++) {
+            eye[i * m + i] = 1.0;
+            x_ptrs[i] = eye + i * m;
+            e_ptrs[i] = e_syn + i * m;
+            for (int k = 0; k < m; k++) {
+                const double s = (evals[k] > 0.0) ? sqrt(evals[k]) : 0.0;
+                e_syn[i * m + k] = s * evecs[i * m + k];
+            }
         }
+        if (gdft_diis_extrap(NULL, m, m, x_ptrs, NULL, e_ptrs, NULL, 0.0, 0.0, c_sub, NULL) != 0)
+            continue;
         double cmax = 0.0;
         for (int i = 0; i < m; i++) {
-            const double ci = x[i] / scl[i];
-            if (!isfinite(ci)) {
+            if (!isfinite(c_sub[i])) {
                 ok = 0;
                 break;
             }
-            if (fabs(ci) > cmax)
-                cmax = fabs(ci);
+            if (fabs(c_sub[i]) > cmax)
+                cmax = fabs(c_sub[i]);
         }
         if (!ok || cmax > _SCF_DIIS_CMAX)
             continue;
         memset(c_out, 0, (size_t)cnt * sizeof(double));
         for (int i = 0; i < m; i++)
-            c_out[start + i] = x[i] / scl[i];
+            c_out[start + i] = c_sub[i];
         return 0;
     }
     return -1;

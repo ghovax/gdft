@@ -2,6 +2,7 @@
  * (Richardson, JCP 144, 114106, 2016; Int. Rev. Phys. Chem. 37, 171, 2018). */
 #include "../../../include/gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"
+#include "gdft_linalg.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -13,148 +14,6 @@ static const double _INST_PI = 3.14159265358979323846;
 static const double _INST_KB_HA = 3.1668115634556e-6; /* Boltzmann constant in Ha/K */
 static const double _INST_AU_S = 2.4188843265857e-17; /* 1 atomic unit of time in seconds */
 static const double _INST_HA_CM = 219474.63136320;
-
-/* Householder tridiagonalization + implicit QL with Wilkinson shift (ascending eigenvalues, eigenvector columns). */
-static int inst_tridiag_ql(int n, const double *a_in, double *evals, double *evecs) {
-    const gdft_mark am = gdft_arena_mark();
-    double *e = gdft_take_zeros((size_t)n * sizeof(double));
-    if (!e) {
-        gdft_arena_free(am);
-        return -1;
-    }
-    for (int i = 0; i < n; i++)
-        for (int j = 0; j < n; j++)
-            evecs[i * n + j] = 0.5 * (a_in[i * n + j] + a_in[j * n + i]);
-    for (int i = n - 1; i > 0; i--) {
-        const int l = i - 1;
-        double h = 0.0, scale = 0.0;
-        if (l > 0) {
-            for (int k = 0; k <= l; k++)
-                scale += fabs(evecs[i * n + k]);
-            if (scale == 0.0) {
-                e[i] = evecs[i * n + l];
-            } else {
-                for (int k = 0; k <= l; k++) {
-                    evecs[i * n + k] /= scale;
-                    h += evecs[i * n + k] * evecs[i * n + k];
-                }
-                double f = evecs[i * n + l];
-                double g = (f >= 0.0) ? -sqrt(h) : sqrt(h);
-                e[i] = scale * g;
-                h -= f * g;
-                evecs[i * n + l] = f - g;
-                f = 0.0;
-                for (int j = 0; j <= l; j++) {
-                    evecs[j * n + i] = evecs[i * n + j] / h;
-                    g = 0.0;
-                    for (int k = 0; k <= j; k++)
-                        g += evecs[j * n + k] * evecs[i * n + k];
-                    for (int k = j + 1; k <= l; k++)
-                        g += evecs[k * n + j] * evecs[i * n + k];
-                    e[j] = g / h;
-                    f += e[j] * evecs[i * n + j];
-                }
-                const double hh = f / (h + h);
-                for (int j = 0; j <= l; j++) {
-                    f = evecs[i * n + j];
-                    e[j] = g = e[j] - hh * f;
-                    for (int k = 0; k <= j; k++)
-                        evecs[j * n + k] -= (f * e[k] + g * evecs[i * n + k]);
-                }
-            }
-        } else {
-            e[i] = evecs[i * n + l];
-        }
-        evals[i] = h;
-    }
-    evals[0] = 0.0;
-    e[0] = 0.0;
-    for (int i = 0; i < n; i++) {
-        if (evals[i] != 0.0) {
-            for (int j = 0; j < i; j++) {
-                double g = 0.0;
-                for (int k = 0; k < i; k++)
-                    g += evecs[i * n + k] * evecs[k * n + j];
-                for (int k = 0; k < i; k++)
-                    evecs[k * n + j] -= g * evecs[k * n + i];
-            }
-        }
-        evals[i] = evecs[i * n + i];
-        evecs[i * n + i] = 1.0;
-        for (int j = 0; j < i; j++)
-            evecs[j * n + i] = evecs[i * n + j] = 0.0;
-    }
-    for (int i = 1; i < n; i++)
-        e[i - 1] = e[i];
-    e[n - 1] = 0.0;
-    for (int l = 0; l < n; l++) {
-        int iter = 0;
-        for (;;) {
-            int m = l;
-            for (; m < n - 1; m++) {
-                const double dd = fabs(evals[m]) + fabs(evals[m + 1]);
-                if (fabs(e[m]) + dd == dd)
-                    break;
-            }
-            if (m == l)
-                break;
-            if (++iter > 60) {
-                gdft_arena_free(am);
-                return -1;
-            }
-            double g = (evals[l + 1] - evals[l]) / (2.0 * e[l]);
-            double r = hypot(g, 1.0);
-            g = evals[m] - evals[l] + e[l] / (g + (g >= 0.0 ? fabs(r) : -fabs(r)));
-            double s = 1.0, c = 1.0, p = 0.0;
-            for (int i = m - 1; i >= l; i--) {
-                const double f = s * e[i];
-                const double b = c * e[i];
-                r = hypot(f, g);
-                e[i + 1] = r;
-                if (r == 0.0) {
-                    evals[i + 1] -= p;
-                    e[m] = 0.0;
-                    break;
-                }
-                s = f / r;
-                c = g / r;
-                g = evals[i + 1] - p;
-                r = (evals[i] - g) * s + 2.0 * c * b;
-                p = s * r;
-                evals[i + 1] = g + p;
-                g = c * r - b;
-                for (int k = 0; k < n; k++) {
-                    const double fv = evecs[k * n + (i + 1)];
-                    evecs[k * n + (i + 1)] = s * evecs[k * n + i] + c * fv;
-                    evecs[k * n + i] = c * evecs[k * n + i] - s * fv;
-                }
-            }
-            if (r == 0.0 && l < m)
-                continue;
-            evals[l] -= p;
-            e[l] = g;
-            e[m] = 0.0;
-        }
-    }
-    for (int i = 0; i < n - 1; i++) {
-        int best = i;
-        for (int j = i + 1; j < n; j++)
-            if (evals[j] < evals[best])
-                best = j;
-        if (best != i) {
-            const double te = evals[i];
-            evals[i] = evals[best];
-            evals[best] = te;
-            for (int r = 0; r < n; r++) {
-                const double tv = evecs[r * n + i];
-                evecs[r * n + i] = evecs[r * n + best];
-                evecs[r * n + best] = tv;
-            }
-        }
-    }
-    gdft_arena_free(am);
-    return 0;
-}
 
 void gdft_inst_res_free(gdft_inst_res *res) {
     if (!res)
@@ -174,6 +33,7 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
     const int N = P * d;
     const int max_iter = cfg->max_iter > 0 ? cfg->max_iter : 120;
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
+    (void)nth;
     const double tol = cfg->tol > 0.0 ? cfg->tol : 1e-8;
     const double beta = 1.0 / (_INST_KB_HA * cfg->temp_k);
     const double beta_p = beta / (double)P;
@@ -201,7 +61,7 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
     for (int i = 0; i < d; i++)
         for (int j = 0; j < d; j++)
             h_mw[i * d + j] = h_ts[i * d + j] * inv_sm[i] * inv_sm[j];
-    inst_tridiag_ql(d, h_mw, ev_ts, vec_ts);
+    gdft_eigh_cols(NULL, d, h_mw, ev_ts, vec_ts);
     const double w_ts = ev_ts[0] < 0.0 ? sqrt(-ev_ts[0]) : 1e-4;
     const double t_cross = w_ts / (2.0 * _INST_PI * _INST_KB_HA);
 
@@ -303,7 +163,7 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
                 gmax = a;
         }
 
-        if (inst_tridiag_ql(N, hess_u, evals, evecs) != 0) {
+        if (gdft_eigh_cols(NULL, N, hess_u, evals, evecs) != 0) {
             status = -1;
             break;
         }
@@ -441,7 +301,6 @@ int gdft_instanton_run(const gdft_inst_cfg *cfg, gdft_inst_pes_fn pes_fn, void *
 /* Ring-Polymer Contraction (RPC) & Banded O(P) Instanton: Banded Cyclic Block-Tridiagonal O(P) RP-Instanton Fluctuation Determinant
  * Reference: Richardson JCP 144, 114106 (2016); Int. Rev. Phys. Chem. 37, 171 (2018). */
 #include "../../../include/gdft/gdft_mat.h"
-#include "gdft_linalg.h"
 
 /* Invert symmetric (possibly indefinite) d x d block via eigendecomposition with zero-mode guard,
  * accumulating log|det'| and negative eigenvalue count. */
