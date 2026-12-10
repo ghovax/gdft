@@ -531,6 +531,90 @@ static int gic_atom(gjf_rd *rd, const char *w, const gjf_job *job, int *idx) {
     return 0;
 }
 
+static int read_gic_def(gjf_rd *rd, gjf_job *job, char *line, char *eq,
+    char labs[][64], int *nlab, char words[][TOK_CAP]) {
+    *eq = 0;
+    char *lhs = gjf_trim(line), *rhs = gjf_trim(eq + 1);
+    if (!*lhs)
+        return gjf_fail(rd, "bad GIC entry: missing label");
+    if (!*rhs)
+        return gjf_fail(rd, "bad GIC entry: missing expression");
+    char *lp = strchr(lhs, '(');
+    int skip = 0;
+    if (lp) {
+        char *rp = strrchr(lp, ')');
+        if (!rp || rp[1])
+            return gjf_fail(rd, "bad GIC label options");
+        *rp = 0;
+        *lp = 0;
+        lhs = gjf_trim(lhs);
+        const int nw = gjf_split(lp + 1, " \t,", words);
+        if (nw < 0)
+            return gjf_fail(rd, "bad GIC label options");
+        for (int i = 0; i < nw; i++) {
+            if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen"))
+                continue;
+            else if (!strcasecmp(words[i], "unfreeze"))
+                skip = 1;
+            else
+                return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
+        }
+    }
+    if (!*lhs || strchr(lhs, ' ') || strchr(lhs, '\t') || strlen(lhs) >= sizeof(labs[0]))
+        return gjf_fail(rd, "bad GIC label: %s", lhs);
+    if (skip)
+        return 0;
+    if (job->nmods >= GJF_MAXMOD)
+        return gjf_fail(rd, "too many GIC coordinates");
+    for (int i = 0; i < (*nlab); i++)
+        if (!strcasecmp(labs[i], lhs))
+            return gjf_fail(rd, "duplicate GIC label: %s", lhs);
+    gdft_mexop x[GDFT_MEXPR_OPS];
+    int nx = 0;
+    const char *end = NULL;
+    if (mex_compile(rd, job, labs, (*nlab), rhs, x, &nx, &end))
+        return -1;
+    gjf_mod m = { .kind = 'X' };
+    if (nx == 1 && x[0].op == MEX_PRIM) {
+        m.kind = x[0].kind;
+        memcpy(m.atm, x[0].atm, sizeof(m.atm));
+    } else {
+        memcpy(m.x, x, (size_t)nx * sizeof(*x));
+        m.nx = nx;
+    }
+    const int nw = gjf_split(end, " \t,", words);
+    if (nw < 0)
+        return gjf_fail(rd, "bad GIC trailing options");
+    for (int i = 0; i < nw; i++) {
+        if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen"))
+            continue;
+        else if (!strcasecmp(words[i], "unfreeze"))
+            skip = 1;
+        else if (!strcasecmp(words[i], "s") || !strcasecmp(words[i], "scan")) {
+            int ns = 0;
+            double st = 0.0;
+            if (i + 2 >= nw || !gjf_int(words[i + 1], &ns) || ns < 1 || !gjf_num(words[i + 2], &st))
+                return gjf_fail(rd, "GIC scan needs nsteps and stepsize");
+            m.nsteps = ns;
+            m.step = st;
+            if (m.kind == 'B')
+                m.step = st * BOHR_ANG;
+            else if (m.kind != 'X')
+                m.step = st * (3.14159265358979323846 / 180.0);
+            i += 2;
+        } else if (!strcasecmp(words[i], "value") || !strncasecmp(words[i], "deriv", 5))
+            return gjf_fail(rd, "GIC Value/Derivative targets are not supported");
+        else
+            return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
+    }
+    if (skip)
+        return 0;
+    snprintf(labs[(*nlab)], sizeof(labs[0]), "%s", lhs);
+    (*nlab)++;
+    job->mods[job->nmods++] = m;
+    return 0;
+}
+
 static int read_gic(gjf_rd *rd, gjf_job *job) {
     char line[LINE_CAP], tok[MAXTOK][TOK_CAP], words[MAXTOK][TOK_CAP];
     char labs[GJF_MAXMOD][64];
@@ -549,85 +633,8 @@ static int read_gic(gjf_rd *rd, gjf_job *job) {
         }
         char *eq = strchr(line, '=');
         if (eq) { /* LABEL[(opts)] = expression */
-            *eq = 0;
-            char *lhs = gjf_trim(line), *rhs = gjf_trim(eq + 1);
-            if (!*lhs)
-                return gjf_fail(rd, "bad GIC entry: missing label");
-            if (!*rhs)
-                return gjf_fail(rd, "bad GIC entry: missing expression");
-            char *lp = strchr(lhs, '(');
-            int skip = 0;
-            if (lp) {
-                char *rp = strrchr(lp, ')');
-                if (!rp || rp[1])
-                    return gjf_fail(rd, "bad GIC label options");
-                *rp = 0;
-                *lp = 0;
-                lhs = gjf_trim(lhs);
-                const int nw = gjf_split(lp + 1, " \t,", words);
-                if (nw < 0)
-                    return gjf_fail(rd, "bad GIC label options");
-                for (int i = 0; i < nw; i++) {
-                    if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen"))
-                        continue;
-                    else if (!strcasecmp(words[i], "unfreeze"))
-                        skip = 1;
-                    else
-                        return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
-                }
-            }
-            if (!*lhs || strchr(lhs, ' ') || strchr(lhs, '\t') || strlen(lhs) >= sizeof(labs[0]))
-                return gjf_fail(rd, "bad GIC label: %s", lhs);
-            if (skip)
-                continue;
-            if (job->nmods >= GJF_MAXMOD)
-                return gjf_fail(rd, "too many GIC coordinates");
-            for (int i = 0; i < nlab; i++)
-                if (!strcasecmp(labs[i], lhs))
-                    return gjf_fail(rd, "duplicate GIC label: %s", lhs);
-            gdft_mexop x[GDFT_MEXPR_OPS];
-            int nx = 0;
-            const char *end = NULL;
-            if (mex_compile(rd, job, labs, nlab, rhs, x, &nx, &end))
+            if (read_gic_def(rd, job, line, eq, labs, &nlab, words))
                 return -1;
-            gjf_mod m = { .kind = 'X' };
-            if (nx == 1 && x[0].op == MEX_PRIM) {
-                m.kind = x[0].kind;
-                memcpy(m.atm, x[0].atm, sizeof(m.atm));
-            } else {
-                memcpy(m.x, x, (size_t)nx * sizeof(*x));
-                m.nx = nx;
-            }
-            const int nw = gjf_split(end, " \t,", words);
-            if (nw < 0)
-                return gjf_fail(rd, "bad GIC trailing options");
-            for (int i = 0; i < nw; i++) {
-                if (!strcasecmp(words[i], "freeze") || !strcasecmp(words[i], "frozen"))
-                    continue;
-                else if (!strcasecmp(words[i], "unfreeze"))
-                    skip = 1;
-                else if (!strcasecmp(words[i], "s") || !strcasecmp(words[i], "scan")) {
-                    int ns = 0;
-                    double st = 0.0;
-                    if (i + 2 >= nw || !gjf_int(words[i + 1], &ns) || ns < 1 || !gjf_num(words[i + 2], &st))
-                        return gjf_fail(rd, "GIC scan needs nsteps and stepsize");
-                    m.nsteps = ns;
-                    m.step = st;
-                    if (m.kind == 'B')
-                        m.step = st * BOHR_ANG;
-                    else if (m.kind != 'X')
-                        m.step = st * (3.14159265358979323846 / 180.0);
-                    i += 2;
-                } else if (!strcasecmp(words[i], "value") || !strncasecmp(words[i], "deriv", 5))
-                    return gjf_fail(rd, "GIC Value/Derivative targets are not supported");
-                else
-                    return gjf_fail(rd, "unsupported GIC option: %s", words[i]);
-            }
-            if (skip)
-                continue;
-            snprintf(labs[nlab], sizeof(labs[0]), "%s", lhs);
-            nlab++;
-            job->mods[job->nmods++] = m;
             continue;
         }
         char *t = gjf_trim(line);

@@ -34,15 +34,5 @@ const char *gjf_key(const char *opt, char *buf, size_t cap);
 
 /* interprets job->route */
 int gjf_route(gjf_rd *rd, gjf_job *job);
-typedef struct {
-    int frag_idx;
-    double iso_mass;
-    int frozen;
-} gjf_ameta;
-
-/* element of an atom label; 0 is a dummy atom, -1 an error */
-int gjf_elem_meta(gjf_rd *rd, gjf_job *job, const char *tok, gjf_ameta *meta);
-int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok);
-int gjf_addat(gjf_rd *rd, gjf_job *job, int z, const double *r_ang);
 /* unified Cartesian / Z-matrix / mixed geometry block; line holds its first row */
 int gjf_cart(gjf_rd *rd, gjf_job *job, char *line);

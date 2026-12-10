@@ -165,7 +165,7 @@ def _build_mf(job: G16Job, mol: Mole) -> _scf._SCFBase:
     return mf
 
 
-def _run_counterpoise(job: G16Job, mol: Mole) -> tuple[float, float, list[str]]:
+def _run_counterpoise(job: G16Job, mol: Mole) -> tuple[float, float, list[str], bool]:
     """Run Boys-Bernardi counterpoise correction across fragments using ghost basis functions."""
     frags = job.fragments
     if len(frags) != job.natm or len({f for f in frags if f > 0}) < 2:
@@ -176,6 +176,7 @@ def _run_counterpoise(job: G16Job, mol: Mole) -> tuple[float, float, list[str]]:
     unique_frags = sorted({f for f in frags if f > 0})
     mf_ab = _build_mf(job, mol).run()
     e_ab = float(mf_ab.e_tot)
+    converged = bool(mf_ab.converged)
     coords_ang = np.asarray(mol.atom_coords(unit="Angstrom"), dtype=np.float64)
     z = np.asarray(mol.atom_charges(), dtype=np.int32)
     bsse_sum = 0.0
@@ -209,14 +210,17 @@ def _run_counterpoise(job: G16Job, mol: Mole) -> tuple[float, float, list[str]]:
             unit="Angstrom",
             cart=job.cart,
         ).build()
-        e_gh = float(_build_mf(job, mol_gh).kernel())
-        e_mo = float(_build_mf(job, mol_mo).kernel())
+        mf_gh = _build_mf(job, mol_gh)
+        e_gh = float(mf_gh.kernel())
+        mf_mo = _build_mf(job, mol_mo)
+        e_mo = float(mf_mo.kernel())
+        converged = converged and bool(mf_gh.converged) and bool(mf_mo.converged)
         bsse_sum += e_mo - e_gh
         frag_lines.append(f" Fragment {fid}: E(monomer) = {e_mo:16.10f}  E(ghost) = {e_gh:16.10f}")
     e_cp = e_ab + bsse_sum
     frag_lines.append(f" Counterpoise: corrected energy = {e_cp:18.12f}")
     frag_lines.append(f" Counterpoise: BSSE energy =      {bsse_sum:18.12f}")
-    return e_cp, bsse_sum, frag_lines
+    return e_cp, bsse_sum, frag_lines, converged
 
 
 def _eckart_modes(mol: Mole, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -425,14 +429,14 @@ def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | N
         return "\n".join(lines) + "\n", e_tot, converged, freqs_cm, mol
 
     if job.counterpoise >= 2:
-        e_cp, _, cp_lines = _run_counterpoise(job, mol)
+        e_cp, _, cp_lines, converged = _run_counterpoise(job, mol)
         e_tot = e_cp
-        converged = True
         lines.append(f" SCF Done:  E({method_label}) =  {e_cp:18.12f}     A.U. after    1 cycles")
         lines.extend(cp_lines)
         elapsed = time.perf_counter() - t0
         lines.append(f" Job cpu time:       0 days  0 hours  0 minutes {elapsed:5.2f} seconds.")
-        lines.append(" Normal termination of Gaussian 16.")
+        if converged:
+            lines.append(" Normal termination of Gaussian 16.")
         return "\n".join(lines) + "\n", e_tot, converged, freqs_cm, mol
 
     mf = _build_mf(job, mol)

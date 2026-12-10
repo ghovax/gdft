@@ -284,69 +284,69 @@ typedef struct {
 } libset;
 
 static libset SETS[] = {
-    { "sto2g", "sto-2g.gbs", NULL }, { "sto3g", "sto-3g.gbs", NULL }, { "sto3gs", "sto-3gs.gbs", NULL },
-    { "sto4g", "sto-4g.gbs", NULL }, { "sto6g", "sto-6g.gbs", NULL },
-    { "321g", "3-21g.gbs", NULL }, { "431g", "4-31g.gbs", NULL }, { "621g", "6-21g.gbs", NULL },
-    { "631g", "6-31g.gbs", NULL }, { "631pg", "6-31pg.gbs", NULL }, { "631ppg", "6-31ppg.gbs", NULL },
-    { "631gs", "6-31gss.gbs", NULL }, { "631gss", "6-31gss.gbs", NULL },
-    { "631pgs", "6-31pgs.gbs", NULL }, { "631pgss", "6-31pgss.gbs", NULL },
-    { "631ppgs", "6-31ppgs.gbs", NULL }, { "631ppgss", "6-31ppgss.gbs", NULL },
-    { "631gdp", "6-31gdp.gbs", NULL }, { "631gdpp", "6-31gdpp.gbs", NULL },
-    { "631g2dfp", "6-31g2dfp.gbs", NULL }, { "631g3df3pd", "6-31g3df3pd.gbs", NULL },
-    { "6311g", "6-311g.gbs", NULL }, { "6311pg", "6-311pg.gbs", NULL }, { "6311ppg", "6-311ppg.gbs", NULL },
-    { "6311gs", "6-311gs.gbs", NULL }, { "6311gss", "6-311gss.gbs", NULL },
-    { "6311pgs", "6-311pgs.gbs", NULL }, { "6311pgss", "6-311pgss.gbs", NULL },
-    { "6311ppgs", "6-311ppgs.gbs", NULL }, { "6311ppgss", "6-311ppgss.gbs", NULL },
-    { "6311pg2dp", "6-311pg2dp.gbs", NULL }, { "6311g2df2pd", "6-311g2df2pd.gbs", NULL },
-    { "6311ppg2d2p", "6-311ppg2d2p.gbs", NULL }, { "6311ppg3df3pd", "6-311ppg3df3pd.gbs", NULL },
-    { "cbsb7", "cbsb7.gbs", NULL },
-    { "sv", "sv.gbs", NULL }, { "svp", "svp.gbs", NULL }, { "tzv", "tzv.gbs", NULL }, { "tzvp", "tzvp.gbs", NULL },
-    { "def2sv", "def2sv.gbs", "def2.ecp" }, { "def2svp", "def2svp.gbs", "def2.ecp" }, { "def2svpp", "def2svpp.gbs", "def2.ecp" }, { "def2svpd", "def2svpd.gbs", "def2.ecp" },
-    { "def2tzv", "def2tzv.gbs", "def2.ecp" }, { "def2tzvp", "def2tzvp.gbs", "def2.ecp" }, { "def2tzvpd", "def2tzvpd.gbs", "def2.ecp" },
-    { "def2tzvpp", "def2tzvpp.gbs", "def2.ecp" }, { "def2tzvppd", "def2tzvppd.gbs", "def2.ecp" },
-    { "def2qzv", "def2qzv.gbs", "def2.ecp" }, { "def2qzvp", "def2qzvp.gbs", "def2.ecp" }, { "def2qzvpp", "def2qzvpp.gbs", "def2.ecp" },
-    { "def2qzvpd", "def2qzvpd.gbs", "def2.ecp" }, { "def2qzvppd", "def2qzvppd.gbs", "def2.ecp" },
-    { "ccpvdz", "cc-pvdz.gbs", NULL }, { "ccpvtz", "cc-pvtz.gbs", NULL }, { "ccpvqz", "cc-pvqz.gbs", NULL },
-    { "ccpv5z", "cc-pv5z.gbs", NULL }, { "ccpv6z", "cc-pv6z.gbs", NULL },
-    { "augccpvdz", "aug-cc-pvdz.gbs", NULL }, { "augccpvtz", "aug-cc-pvtz.gbs", NULL }, { "augccpvqz", "aug-cc-pvqz.gbs", NULL },
-    { "augccpv5z", "aug-cc-pv5z.gbs", NULL }, { "augccpv6z", "aug-cc-pv6z.gbs", NULL },
-    { "spaugccpvdz", "spaug-cc-pvdz.gbs", NULL }, { "spaugccpvtz", "spaug-cc-pvtz.gbs", NULL }, { "spaugccpvqz", "spaug-cc-pvqz.gbs", NULL },
-    { "daugccpvdz", "daug-cc-pvdz.gbs", NULL }, { "daugccpvtz", "daug-cc-pvtz.gbs", NULL }, { "daugccpvqz", "daug-cc-pvqz.gbs", NULL },
-    { "julccpvdz", "jul-cc-pvdz.gbs", NULL }, { "julccpvtz", "jul-cc-pvtz.gbs", NULL }, { "julccpvqz", "jul-cc-pvqz.gbs", NULL },
-    { "junccpvdz", "jun-cc-pvdz.gbs", NULL }, { "junccpvtz", "jun-cc-pvtz.gbs", NULL }, { "junccpvqz", "jun-cc-pvqz.gbs", NULL },
-    { "mayccpvdz", "may-cc-pvdz.gbs", NULL }, { "mayccpvtz", "may-cc-pvtz.gbs", NULL }, { "mayccpvqz", "may-cc-pvqz.gbs", NULL },
-    { "aprccpvdz", "apr-cc-pvdz.gbs", NULL }, { "aprccpvtz", "apr-cc-pvtz.gbs", NULL }, { "aprccpvqz", "apr-cc-pvqz.gbs", NULL },
-    { "tjulccpvdz", "tjul-cc-pvdz.gbs", NULL }, { "tjulccpvtz", "tjul-cc-pvtz.gbs", NULL }, { "tjulccpvqz", "tjul-cc-pvqz.gbs", NULL },
-    { "tjunccpvdz", "tjun-cc-pvdz.gbs", NULL }, { "tjunccpvtz", "tjun-cc-pvtz.gbs", NULL }, { "tjunccpvqz", "tjun-cc-pvqz.gbs", NULL },
-    { "tmayccpvdz", "tmay-cc-pvdz.gbs", NULL }, { "tmayccpvtz", "tmay-cc-pvtz.gbs", NULL }, { "tmayccpvqz", "tmay-cc-pvqz.gbs", NULL },
-    { "taprccpvdz", "tapr-cc-pvdz.gbs", NULL }, { "taprccpvtz", "tapr-cc-pvtz.gbs", NULL }, { "taprccpvqz", "tapr-cc-pvqz.gbs", NULL },
-    { "d95", "d95.gbs", NULL }, { "d95v", "d95v.gbs", NULL },
-    { "shc", "shc.gbs", "shc.ecp" },
-    { "cep4g", "cep-4g.gbs", "cep-31g.ecp" }, { "cep31g", "cep-31g.gbs", "cep-31g.ecp" }, { "cep121g", "cep-121g.gbs", "cep-31g.ecp" },
-    { "sdd", "sdd.gbs", "sdd.ecp" }, { "sddall", "sddall.gbs", "sddall.ecp" },
-    { "lanl2dz", "lanl2dz.gbs", "lanl2dz.ecp" }, { "lanl2mb", "lanl2mb.gbs", "lanl2dz.ecp" },
-    { "midix", "midix.gbs", NULL },
-    { "eprii", "epr-ii.gbs", NULL }, { "epriii", "epr-iii.gbs", NULL },
-    { "ugbs", "ugbs.gbs", NULL },
-    { "mtsmall", "mtsmall.gbs", NULL },
-    { "dgdzvp", "dgdzvp.gbs", NULL }, { "dgdzvp2", "dgdzvp2.gbs", NULL }, { "dgtzvp", "dgtzvp.gbs", NULL },
-    { "jkfit", "def2-universal-jkfit.gbs", NULL },
-    { "jfit", "def2-universal-jfit.gbs", NULL },
-    { "ccpvdzjkfit", "cc-pvdz-jkfit.gbs", NULL },
-    { "ccpvtzjkfit", "cc-pvtz-jkfit.gbs", NULL },
-    { "ccpvqzjkfit", "cc-pvqz-jkfit.gbs", NULL },
-    { "augccpvdzjkfit", "aug-cc-pvdz-jkfit.gbs", NULL },
-    { "augccpvtzjkfit", "aug-cc-pvtz-jkfit.gbs", NULL },
-    { "augccpvqzjkfit", "aug-cc-pvqz-jkfit.gbs", NULL },
-    { "ccpvdzri", "cc-pvdz-ri.gbs", NULL },
-    { "ccpvtzri", "cc-pvtz-ri.gbs", NULL },
-    { "ccpvqzri", "cc-pvqz-ri.gbs", NULL },
-    { "ccpv5zri", "cc-pv5z-ri.gbs", NULL },
-    { "augccpvdzri", "aug-cc-pvdz-ri.gbs", NULL },
-    { "augccpvtzri", "aug-cc-pvtz-ri.gbs", NULL },
-    { "def2svpri", "def2-svp-ri.gbs", NULL },
-    { "def2tzvpri", "def2-tzvp-ri.gbs", NULL },
-    { "def2qzvpri", "def2-qzvp-ri.gbs", NULL }
+    { .key = "sto2g", .file = "sto-2g.gbs", .ecp_file = NULL }, { .key = "sto3g", .file = "sto-3g.gbs", .ecp_file = NULL }, { .key = "sto3gs", .file = "sto-3gs.gbs", .ecp_file = NULL },
+    { .key = "sto4g", .file = "sto-4g.gbs", .ecp_file = NULL }, { .key = "sto6g", .file = "sto-6g.gbs", .ecp_file = NULL },
+    { .key = "321g", .file = "3-21g.gbs", .ecp_file = NULL }, { .key = "431g", .file = "4-31g.gbs", .ecp_file = NULL }, { .key = "621g", .file = "6-21g.gbs", .ecp_file = NULL },
+    { .key = "631g", .file = "6-31g.gbs", .ecp_file = NULL }, { .key = "631pg", .file = "6-31pg.gbs", .ecp_file = NULL }, { .key = "631ppg", .file = "6-31ppg.gbs", .ecp_file = NULL },
+    { .key = "631gs", .file = "6-31gss.gbs", .ecp_file = NULL }, { .key = "631gss", .file = "6-31gss.gbs", .ecp_file = NULL },
+    { .key = "631pgs", .file = "6-31pgs.gbs", .ecp_file = NULL }, { .key = "631pgss", .file = "6-31pgss.gbs", .ecp_file = NULL },
+    { .key = "631ppgs", .file = "6-31ppgs.gbs", .ecp_file = NULL }, { .key = "631ppgss", .file = "6-31ppgss.gbs", .ecp_file = NULL },
+    { .key = "631gdp", .file = "6-31gdp.gbs", .ecp_file = NULL }, { .key = "631gdpp", .file = "6-31gdpp.gbs", .ecp_file = NULL },
+    { .key = "631g2dfp", .file = "6-31g2dfp.gbs", .ecp_file = NULL }, { .key = "631g3df3pd", .file = "6-31g3df3pd.gbs", .ecp_file = NULL },
+    { .key = "6311g", .file = "6-311g.gbs", .ecp_file = NULL }, { .key = "6311pg", .file = "6-311pg.gbs", .ecp_file = NULL }, { .key = "6311ppg", .file = "6-311ppg.gbs", .ecp_file = NULL },
+    { .key = "6311gs", .file = "6-311gs.gbs", .ecp_file = NULL }, { .key = "6311gss", .file = "6-311gss.gbs", .ecp_file = NULL },
+    { .key = "6311pgs", .file = "6-311pgs.gbs", .ecp_file = NULL }, { .key = "6311pgss", .file = "6-311pgss.gbs", .ecp_file = NULL },
+    { .key = "6311ppgs", .file = "6-311ppgs.gbs", .ecp_file = NULL }, { .key = "6311ppgss", .file = "6-311ppgss.gbs", .ecp_file = NULL },
+    { .key = "6311pg2dp", .file = "6-311pg2dp.gbs", .ecp_file = NULL }, { .key = "6311g2df2pd", .file = "6-311g2df2pd.gbs", .ecp_file = NULL },
+    { .key = "6311ppg2d2p", .file = "6-311ppg2d2p.gbs", .ecp_file = NULL }, { .key = "6311ppg3df3pd", .file = "6-311ppg3df3pd.gbs", .ecp_file = NULL },
+    { .key = "cbsb7", .file = "cbsb7.gbs", .ecp_file = NULL },
+    { .key = "sv", .file = "sv.gbs", .ecp_file = NULL }, { .key = "svp", .file = "svp.gbs", .ecp_file = NULL }, { .key = "tzv", .file = "tzv.gbs", .ecp_file = NULL }, { .key = "tzvp", .file = "tzvp.gbs", .ecp_file = NULL },
+    { .key = "def2sv", .file = "def2sv.gbs", .ecp_file = "def2.ecp" }, { .key = "def2svp", .file = "def2svp.gbs", .ecp_file = "def2.ecp" }, { .key = "def2svpp", .file = "def2svpp.gbs", .ecp_file = "def2.ecp" }, { .key = "def2svpd", .file = "def2svpd.gbs", .ecp_file = "def2.ecp" },
+    { .key = "def2tzv", .file = "def2tzv.gbs", .ecp_file = "def2.ecp" }, { .key = "def2tzvp", .file = "def2tzvp.gbs", .ecp_file = "def2.ecp" }, { .key = "def2tzvpd", .file = "def2tzvpd.gbs", .ecp_file = "def2.ecp" },
+    { .key = "def2tzvpp", .file = "def2tzvpp.gbs", .ecp_file = "def2.ecp" }, { .key = "def2tzvppd", .file = "def2tzvppd.gbs", .ecp_file = "def2.ecp" },
+    { .key = "def2qzv", .file = "def2qzv.gbs", .ecp_file = "def2.ecp" }, { .key = "def2qzvp", .file = "def2qzvp.gbs", .ecp_file = "def2.ecp" }, { .key = "def2qzvpp", .file = "def2qzvpp.gbs", .ecp_file = "def2.ecp" },
+    { .key = "def2qzvpd", .file = "def2qzvpd.gbs", .ecp_file = "def2.ecp" }, { .key = "def2qzvppd", .file = "def2qzvppd.gbs", .ecp_file = "def2.ecp" },
+    { .key = "ccpvdz", .file = "cc-pvdz.gbs", .ecp_file = NULL }, { .key = "ccpvtz", .file = "cc-pvtz.gbs", .ecp_file = NULL }, { .key = "ccpvqz", .file = "cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "ccpv5z", .file = "cc-pv5z.gbs", .ecp_file = NULL }, { .key = "ccpv6z", .file = "cc-pv6z.gbs", .ecp_file = NULL },
+    { .key = "augccpvdz", .file = "aug-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "augccpvtz", .file = "aug-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "augccpvqz", .file = "aug-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "augccpv5z", .file = "aug-cc-pv5z.gbs", .ecp_file = NULL }, { .key = "augccpv6z", .file = "aug-cc-pv6z.gbs", .ecp_file = NULL },
+    { .key = "spaugccpvdz", .file = "spaug-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "spaugccpvtz", .file = "spaug-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "spaugccpvqz", .file = "spaug-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "daugccpvdz", .file = "daug-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "daugccpvtz", .file = "daug-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "daugccpvqz", .file = "daug-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "julccpvdz", .file = "jul-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "julccpvtz", .file = "jul-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "julccpvqz", .file = "jul-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "junccpvdz", .file = "jun-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "junccpvtz", .file = "jun-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "junccpvqz", .file = "jun-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "mayccpvdz", .file = "may-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "mayccpvtz", .file = "may-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "mayccpvqz", .file = "may-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "aprccpvdz", .file = "apr-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "aprccpvtz", .file = "apr-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "aprccpvqz", .file = "apr-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "tjulccpvdz", .file = "tjul-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "tjulccpvtz", .file = "tjul-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "tjulccpvqz", .file = "tjul-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "tjunccpvdz", .file = "tjun-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "tjunccpvtz", .file = "tjun-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "tjunccpvqz", .file = "tjun-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "tmayccpvdz", .file = "tmay-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "tmayccpvtz", .file = "tmay-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "tmayccpvqz", .file = "tmay-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "taprccpvdz", .file = "tapr-cc-pvdz.gbs", .ecp_file = NULL }, { .key = "taprccpvtz", .file = "tapr-cc-pvtz.gbs", .ecp_file = NULL }, { .key = "taprccpvqz", .file = "tapr-cc-pvqz.gbs", .ecp_file = NULL },
+    { .key = "d95", .file = "d95.gbs", .ecp_file = NULL }, { .key = "d95v", .file = "d95v.gbs", .ecp_file = NULL },
+    { .key = "shc", .file = "shc.gbs", .ecp_file = "shc.ecp" },
+    { .key = "cep4g", .file = "cep-4g.gbs", .ecp_file = "cep-31g.ecp" }, { .key = "cep31g", .file = "cep-31g.gbs", .ecp_file = "cep-31g.ecp" }, { .key = "cep121g", .file = "cep-121g.gbs", .ecp_file = "cep-31g.ecp" },
+    { .key = "sdd", .file = "sdd.gbs", .ecp_file = "sdd.ecp" }, { .key = "sddall", .file = "sddall.gbs", .ecp_file = "sddall.ecp" },
+    { .key = "lanl2dz", .file = "lanl2dz.gbs", .ecp_file = "lanl2dz.ecp" }, { .key = "lanl2mb", .file = "lanl2mb.gbs", .ecp_file = "lanl2dz.ecp" },
+    { .key = "midix", .file = "midix.gbs", .ecp_file = NULL },
+    { .key = "eprii", .file = "epr-ii.gbs", .ecp_file = NULL }, { .key = "epriii", .file = "epr-iii.gbs", .ecp_file = NULL },
+    { .key = "ugbs", .file = "ugbs.gbs", .ecp_file = NULL },
+    { .key = "mtsmall", .file = "mtsmall.gbs", .ecp_file = NULL },
+    { .key = "dgdzvp", .file = "dgdzvp.gbs", .ecp_file = NULL }, { .key = "dgdzvp2", .file = "dgdzvp2.gbs", .ecp_file = NULL }, { .key = "dgtzvp", .file = "dgtzvp.gbs", .ecp_file = NULL },
+    { .key = "jkfit", .file = "def2-universal-jkfit.gbs", .ecp_file = NULL },
+    { .key = "jfit", .file = "def2-universal-jfit.gbs", .ecp_file = NULL },
+    { .key = "ccpvdzjkfit", .file = "cc-pvdz-jkfit.gbs", .ecp_file = NULL },
+    { .key = "ccpvtzjkfit", .file = "cc-pvtz-jkfit.gbs", .ecp_file = NULL },
+    { .key = "ccpvqzjkfit", .file = "cc-pvqz-jkfit.gbs", .ecp_file = NULL },
+    { .key = "augccpvdzjkfit", .file = "aug-cc-pvdz-jkfit.gbs", .ecp_file = NULL },
+    { .key = "augccpvtzjkfit", .file = "aug-cc-pvtz-jkfit.gbs", .ecp_file = NULL },
+    { .key = "augccpvqzjkfit", .file = "aug-cc-pvqz-jkfit.gbs", .ecp_file = NULL },
+    { .key = "ccpvdzri", .file = "cc-pvdz-ri.gbs", .ecp_file = NULL },
+    { .key = "ccpvtzri", .file = "cc-pvtz-ri.gbs", .ecp_file = NULL },
+    { .key = "ccpvqzri", .file = "cc-pvqz-ri.gbs", .ecp_file = NULL },
+    { .key = "ccpv5zri", .file = "cc-pv5z-ri.gbs", .ecp_file = NULL },
+    { .key = "augccpvdzri", .file = "aug-cc-pvdz-ri.gbs", .ecp_file = NULL },
+    { .key = "augccpvtzri", .file = "aug-cc-pvtz-ri.gbs", .ecp_file = NULL },
+    { .key = "def2svpri", .file = "def2-svp-ri.gbs", .ecp_file = NULL },
+    { .key = "def2tzvpri", .file = "def2-tzvp-ri.gbs", .ecp_file = NULL },
+    { .key = "def2qzvpri", .file = "def2-qzvp-ri.gbs", .ecp_file = NULL }
 };
 
 /* Select a matched correlation-consistent JKFIT auxiliary basis for Dunning orbital sets
@@ -656,9 +656,7 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
         return compose_dynamic_set(key, err, cap);
     if (set->nelem)
         return set;
-    const char *bdir = getenv("GDFT_BASIS_DIR");
-    if (!bdir || !bdir[0])
-        bdir = G16_BASIS_DIR;
+    const char *bdir = G16_BASIS_DIR;
     char path[G16_PATH];
     snprintf(path, sizeof(path), "%s/%s", bdir, set->file);
     char *text = file_text(path);
@@ -672,7 +670,7 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
         if (!strcmp(set->key, "631gs") && blk.ctr[0] <= 2)
             while (blk.nshell > 0 && blk.shs[blk.nshell - 1].l == 1)
                 blk.nshell--;
-        set->elems[set->nelem++] = (gdft_elem) { blk.ctr[0], set->key, blk.nshell, blk.shs };
+        set->elems[set->nelem++] = (gdft_elem) { blk.ctr[0], set->key, blk.nshell, blk.shs, NULL };
     }
     free(text);
     if (got)
@@ -1023,268 +1021,275 @@ int g16_core_orbs(int z) {
     return orbs[row];
 }
 
+static void d3_bj_params(gjf_func f, double *s6, double *s8, double *a1, double *a2) {
+    switch (f) {
+    case GJF_PBE:
+        *s8 = 0.7875;
+        *a1 = 0.4289;
+        *a2 = 4.4407;
+        return;
+    case GJF_PBE0:
+        *s8 = 1.2177;
+        *a1 = 0.4145;
+        *a2 = 4.8593;
+        return;
+    case GJF_BLYP:
+        *s8 = 2.6996;
+        *a1 = 0.4298;
+        *a2 = 4.2359;
+        return;
+    case GJF_BP86:
+        *s8 = 3.2822;
+        *a1 = 0.3946;
+        *a2 = 4.8516;
+        return;
+    case GJF_TPSS:
+        *s8 = 1.9435;
+        *a1 = 0.4535;
+        *a2 = 4.4752;
+        return;
+    case GJF_TPSSH:
+        *s8 = 2.2382;
+        *a1 = 0.4529;
+        *a2 = 4.6550;
+        return;
+    case GJF_B3PW91:
+        *s8 = 2.8524;
+        *a1 = 0.4312;
+        *a2 = 4.4693;
+        return;
+    case GJF_OLYP:
+        *s8 = 2.6205;
+        *a1 = 0.5299;
+        *a2 = 2.8065;
+        return;
+    case GJF_O3LYP:
+        *s8 = 1.0000;
+        *a1 = 0.4500;
+        *a2 = 4.0000;
+        return;
+    case GJF_BHANDHLYP:
+        *s8 = 1.0354;
+        *a1 = 0.2793;
+        *a2 = 4.9615;
+        return;
+    case GJF_CAM_B3LYP:
+        *s8 = 2.0674;
+        *a1 = 0.3708;
+        *a2 = 5.4743;
+        return;
+    case GJF_B2PLYP:
+    case GJF_B2PLYPD3:
+        *s6 = 0.64;
+        *s8 = 0.9147;
+        *a1 = 0.3065;
+        *a2 = 5.0570;
+        return;
+    case GJF_MPW2PLYP:
+        *s6 = 0.75;
+        *s8 = 0.7200;
+        *a1 = 0.3500;
+        *a2 = 4.8000;
+        return;
+    case GJF_PBE0DH:
+        *s6 = 0.875;
+        *s8 = 0.8500;
+        *a1 = 0.4100;
+        *a2 = 4.8500;
+        return;
+    case GJF_HF:
+        *s8 = 0.9171;
+        *a1 = 0.3385;
+        *a2 = 2.8830;
+        return;
+    case GJF_SCAN:
+        *s8 = 0.0000;
+        *a1 = 0.5380;
+        *a2 = 5.4200;
+        return;
+    case GJF_R2SCAN:
+        *s8 = 0.6019;
+        *a1 = 0.4948;
+        *a2 = 5.7308;
+        return;
+    case GJF_B97D:
+    case GJF_B97D3:
+        *s8 = 2.2609;
+        *a1 = 0.5545;
+        *a2 = 3.2297;
+        return;
+    case GJF_LC_WPBE:
+    case GJF_LC_WHPBE:
+        *s8 = 1.8541;
+        *a1 = 0.3919;
+        *a2 = 5.0897;
+        return;
+    case GJF_HSE06:
+        *s8 = 2.3100;
+        *a1 = 0.3830;
+        *a2 = 5.6850;
+        return;
+    case GJF_MPW1PW91:
+    case GJF_MPW1PBE:
+        *s8 = 1.2177;
+        *a1 = 0.4145;
+        *a2 = 4.8593;
+        return;
+    case GJF_BMK:
+        *s8 = 2.0860;
+        *a1 = 0.1940;
+        *a2 = 5.9197;
+        return;
+    case GJF_X3LYP:
+        *s8 = 1.9889;
+        *a1 = 0.3981;
+        *a2 = 4.4211;
+        return;
+    case GJF_PW91:
+        *s8 = 0.7875;
+        *a1 = 0.4289;
+        *a2 = 4.4407;
+        return;
+    case GJF_M06:
+        *s8 = 0.0000;
+        *a1 = 0.3908;
+        *a2 = 4.9090;
+        return;
+    case GJF_M062X:
+        *s8 = 0.0000;
+        *a1 = 0.3720;
+        *a2 = 5.2000;
+        return;
+    case GJF_M06L:
+        *s8 = 0.0000;
+        *a1 = 0.4500;
+        *a2 = 5.0000;
+        return;
+    default:
+        *s8 = 1.9889;
+        *a1 = 0.3981;
+        *a2 = 4.4211;
+        return; /* B3LYP */
+    }
+}
+
+static void d3_zero_params(gjf_func f, double *s6, double *s8, double *a1, double *a2) {
+    *a2 = 0.0;
+    switch (f) {
+    case GJF_PBE:
+        *s8 = 0.722;
+        *a1 = 1.217;
+        return;
+    case GJF_PBE0:
+        *s8 = 0.928;
+        *a1 = 1.287;
+        return;
+    case GJF_BLYP:
+        *s8 = 1.682;
+        *a1 = 1.094;
+        return;
+    case GJF_BP86:
+        *s8 = 1.683;
+        *a1 = 1.139;
+        return;
+    case GJF_TPSS:
+        *s8 = 1.105;
+        *a1 = 1.166;
+        return;
+    case GJF_TPSSH:
+        *s8 = 1.252;
+        *a1 = 1.223;
+        return;
+    case GJF_B3PW91:
+        *s8 = 1.775;
+        *a1 = 1.176;
+        return;
+    case GJF_OLYP:
+        *s8 = 1.764;
+        *a1 = 0.806;
+        return;
+    case GJF_BHANDHLYP:
+        *s8 = 1.461;
+        *a1 = 1.261;
+        return;
+    case GJF_CAM_B3LYP:
+        *s8 = 1.217;
+        *a1 = 1.378;
+        return;
+    case GJF_B2PLYP:
+    case GJF_B2PLYPD3:
+        *s6 = 0.64;
+        *s8 = 1.022;
+        *a1 = 1.427;
+        return;
+    case GJF_HF:
+        *s8 = 1.746;
+        *a1 = 1.158;
+        return;
+    case GJF_SCAN:
+        *s8 = 0.000;
+        *a1 = 1.324;
+        return;
+    case GJF_M06:
+        *s8 = 0.000;
+        *a1 = 1.325;
+        return;
+    case GJF_M062X:
+        *s8 = 0.000;
+        *a1 = 1.619;
+        return;
+    case GJF_M06L:
+        *s8 = 0.000;
+        *a1 = 1.581;
+        return;
+    case GJF_M05:
+        *s8 = 0.000;
+        *a1 = 1.373;
+        return;
+    case GJF_M052X:
+        *s8 = 0.000;
+        *a1 = 1.417;
+        return;
+    case GJF_M06HF:
+        *s8 = 0.000;
+        *a1 = 1.446;
+        return;
+    case GJF_B97D:
+    case GJF_B97D3:
+        *s8 = 0.909;
+        *a1 = 0.892;
+        return;
+    case GJF_LC_WPBE:
+    case GJF_LC_WHPBE:
+        *s8 = 1.279;
+        *a1 = 1.355;
+        return;
+    case GJF_HSE06:
+        *s8 = 0.722;
+        *a1 = 1.229;
+        return;
+    case GJF_WB97XD:
+        *s8 = 0.000;
+        *a1 = 1.281;
+        return;
+    case GJF_BMK:
+        *s8 = 2.168;
+        *a1 = 1.325;
+        return;
+    default:
+        *s8 = 1.703;
+        *a1 = 1.261;
+        return; /* B3LYP */
+    }
+}
+
 static void d3_params(gjf_func f, int disp, double *s6, double *s8, double *a1, double *a2) {
     /* Official Grimme D3(0) (disp==1) and D3(BJ) (disp==2) damping parameters per functional */
     *s6 = 1.0;
-    if (disp == 2) {
-        switch (f) {
-        case GJF_PBE:
-            *s8 = 0.7875;
-            *a1 = 0.4289;
-            *a2 = 4.4407;
-            return;
-        case GJF_PBE0:
-            *s8 = 1.2177;
-            *a1 = 0.4145;
-            *a2 = 4.8593;
-            return;
-        case GJF_BLYP:
-            *s8 = 2.6996;
-            *a1 = 0.4298;
-            *a2 = 4.2359;
-            return;
-        case GJF_BP86:
-            *s8 = 3.2822;
-            *a1 = 0.3946;
-            *a2 = 4.8516;
-            return;
-        case GJF_TPSS:
-            *s8 = 1.9435;
-            *a1 = 0.4535;
-            *a2 = 4.4752;
-            return;
-        case GJF_TPSSH:
-            *s8 = 2.2382;
-            *a1 = 0.4529;
-            *a2 = 4.6550;
-            return;
-        case GJF_B3PW91:
-            *s8 = 2.8524;
-            *a1 = 0.4312;
-            *a2 = 4.4693;
-            return;
-        case GJF_OLYP:
-            *s8 = 2.6205;
-            *a1 = 0.5299;
-            *a2 = 2.8065;
-            return;
-        case GJF_O3LYP:
-            *s8 = 1.0000;
-            *a1 = 0.4500;
-            *a2 = 4.0000;
-            return;
-        case GJF_BHANDHLYP:
-            *s8 = 1.0354;
-            *a1 = 0.2793;
-            *a2 = 4.9615;
-            return;
-        case GJF_CAM_B3LYP:
-            *s8 = 2.0674;
-            *a1 = 0.3708;
-            *a2 = 5.4743;
-            return;
-        case GJF_B2PLYP:
-        case GJF_B2PLYPD3:
-            *s6 = 0.64;
-            *s8 = 0.9147;
-            *a1 = 0.3065;
-            *a2 = 5.0570;
-            return;
-        case GJF_MPW2PLYP:
-            *s6 = 0.75;
-            *s8 = 0.7200;
-            *a1 = 0.3500;
-            *a2 = 4.8000;
-            return;
-        case GJF_PBE0DH:
-            *s6 = 0.875;
-            *s8 = 0.8500;
-            *a1 = 0.4100;
-            *a2 = 4.8500;
-            return;
-        case GJF_HF:
-            *s8 = 0.9171;
-            *a1 = 0.3385;
-            *a2 = 2.8830;
-            return;
-        case GJF_SCAN:
-            *s8 = 0.0000;
-            *a1 = 0.5380;
-            *a2 = 5.4200;
-            return;
-        case GJF_R2SCAN:
-            *s8 = 0.6019;
-            *a1 = 0.4948;
-            *a2 = 5.7308;
-            return;
-        case GJF_B97D:
-        case GJF_B97D3:
-            *s8 = 2.2609;
-            *a1 = 0.5545;
-            *a2 = 3.2297;
-            return;
-        case GJF_LC_WPBE:
-        case GJF_LC_WHPBE:
-            *s8 = 1.8541;
-            *a1 = 0.3919;
-            *a2 = 5.0897;
-            return;
-        case GJF_HSE06:
-            *s8 = 2.3100;
-            *a1 = 0.3830;
-            *a2 = 5.6850;
-            return;
-        case GJF_MPW1PW91:
-        case GJF_MPW1PBE:
-            *s8 = 1.2177;
-            *a1 = 0.4145;
-            *a2 = 4.8593;
-            return;
-        case GJF_BMK:
-            *s8 = 2.0860;
-            *a1 = 0.1940;
-            *a2 = 5.9197;
-            return;
-        case GJF_X3LYP:
-            *s8 = 1.9889;
-            *a1 = 0.3981;
-            *a2 = 4.4211;
-            return;
-        case GJF_PW91:
-            *s8 = 0.7875;
-            *a1 = 0.4289;
-            *a2 = 4.4407;
-            return;
-        case GJF_M06:
-            *s8 = 0.0000;
-            *a1 = 0.3908;
-            *a2 = 4.9090;
-            return;
-        case GJF_M062X:
-            *s8 = 0.0000;
-            *a1 = 0.3720;
-            *a2 = 5.2000;
-            return;
-        case GJF_M06L:
-            *s8 = 0.0000;
-            *a1 = 0.4500;
-            *a2 = 5.0000;
-            return;
-        default:
-            *s8 = 1.9889;
-            *a1 = 0.3981;
-            *a2 = 4.4211;
-            return; /* B3LYP */
-        }
-    } else {
-        *a2 = 0.0;
-        switch (f) {
-        case GJF_PBE:
-            *s8 = 0.722;
-            *a1 = 1.217;
-            return;
-        case GJF_PBE0:
-            *s8 = 0.928;
-            *a1 = 1.287;
-            return;
-        case GJF_BLYP:
-            *s8 = 1.682;
-            *a1 = 1.094;
-            return;
-        case GJF_BP86:
-            *s8 = 1.683;
-            *a1 = 1.139;
-            return;
-        case GJF_TPSS:
-            *s8 = 1.105;
-            *a1 = 1.166;
-            return;
-        case GJF_TPSSH:
-            *s8 = 1.252;
-            *a1 = 1.223;
-            return;
-        case GJF_B3PW91:
-            *s8 = 1.775;
-            *a1 = 1.176;
-            return;
-        case GJF_OLYP:
-            *s8 = 1.764;
-            *a1 = 0.806;
-            return;
-        case GJF_BHANDHLYP:
-            *s8 = 1.461;
-            *a1 = 1.261;
-            return;
-        case GJF_CAM_B3LYP:
-            *s8 = 1.217;
-            *a1 = 1.378;
-            return;
-        case GJF_B2PLYP:
-        case GJF_B2PLYPD3:
-            *s6 = 0.64;
-            *s8 = 1.022;
-            *a1 = 1.427;
-            return;
-        case GJF_HF:
-            *s8 = 1.746;
-            *a1 = 1.158;
-            return;
-        case GJF_SCAN:
-            *s8 = 0.000;
-            *a1 = 1.324;
-            return;
-        case GJF_M06:
-            *s8 = 0.000;
-            *a1 = 1.325;
-            return;
-        case GJF_M062X:
-            *s8 = 0.000;
-            *a1 = 1.619;
-            return;
-        case GJF_M06L:
-            *s8 = 0.000;
-            *a1 = 1.581;
-            return;
-        case GJF_M05:
-            *s8 = 0.000;
-            *a1 = 1.373;
-            return;
-        case GJF_M052X:
-            *s8 = 0.000;
-            *a1 = 1.417;
-            return;
-        case GJF_M06HF:
-            *s8 = 0.000;
-            *a1 = 1.446;
-            return;
-        case GJF_B97D:
-        case GJF_B97D3:
-            *s8 = 0.909;
-            *a1 = 0.892;
-            return;
-        case GJF_LC_WPBE:
-        case GJF_LC_WHPBE:
-            *s8 = 1.279;
-            *a1 = 1.355;
-            return;
-        case GJF_HSE06:
-            *s8 = 0.722;
-            *a1 = 1.229;
-            return;
-        case GJF_WB97XD:
-            *s8 = 0.000;
-            *a1 = 1.281;
-            return;
-        case GJF_BMK:
-            *s8 = 2.168;
-            *a1 = 1.325;
-            return;
-        default:
-            *s8 = 1.703;
-            *a1 = 1.261;
-            return; /* B3LYP */
-        }
-    }
+    if (disp == 2)
+        d3_bj_params(f, s6, s8, a1, a2);
+    else
+        d3_zero_params(f, s6, s8, a1, a2);
 }
 
 int g16_aux_load(const char *name, const gdft_elem **elems, int *nelem, char *err, size_t cap) {
@@ -1313,29 +1318,8 @@ int g16_aux_load(const char *name, const gdft_elem **elems, int *nelem, char *er
     return 0;
 }
 
-int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
-    static gdft_blas bl;
-    static gdft_cint ci;
-    /* Backstop: the route parser rejects every NDDO method past PM7 (single PM7 table in
-     * nddo_tbl.h); a direct API caller reaching here with one would silently run PM7 numbers. */
-    if (in->func >= GJF_PM6 && in->func <= GJF_DFTB) {
-        static const char *const NDDONAME[] = { "PM6", "AM1", "MNDO", "PM3", "ZINDO", "INDO", "CNDO",
-            "DFTB" };
-        const char *nm = NDDONAME[in->func - GJF_PM6];
-        if (in->func == GJF_ZINDO)
-            return snprintf(err, cap, "unsupported NDDO method ZINDO (only PM7 is parameterized; ZINDO/S excited states are not run here)"), -1;
-        return snprintf(err, cap, "unsupported NDDO method %s (only PM7 is parameterized)", nm), -1;
-    }
-    bl = test_blas();
-    ci = in->cartd ? (gdft_cint)CINT_TBL(cart) : (gdft_cint)CINT_TBL(sph);
-    if (in->cartd) {
-        ci.eri2c = (int64_t)g16_eri2c_mixed, ci.eri3c = (int64_t)g16_eri3c_mixed;
-        ci.iperi2c = (int64_t)g16_iperi2c_mixed, ci.iperi3c = (int64_t)g16_iperi3c_mixed;
-        ci.eri3c_ipip = (int64_t)g16_eri3c_ipip_mixed, ci.eri3c_ipvip = (int64_t)g16_eri3c_ipvip_mixed;
-        ci.eri2c_ipip = (int64_t)g16_eri2c_ipip_mixed, ci.eri2c_ipvip = (int64_t)g16_eri2c_ipvip_mixed;
-    }
-    if (in->exc && f->func.is_dft && !f->func.fxc.cnt)
-        return snprintf(err, cap, "excited states are not supported for meta-GGA functionals"), -1;
+static int job_load_sets(gjf_job *in, const gdft_elem **out_elems, int *out_nelem,
+    const libset **out_fit, const libset **out_fit_ri, char *err, size_t cap) {
     const int need_ri = (in->func == GJF_MP2 || (in->func >= GJF_B2PLYP && in->func <= GJF_W1U) || in->iop_pt2 > 0.0);
     const char *fit_key = fit_key_basis(in->basis);
     const libset *fit = load_set(fit_key, err, cap), *orb = NULL;
@@ -1443,6 +1427,41 @@ int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, ch
      * is redundant-safe for them and the only natm guard for the inline path. Valid lists pass
      * through untouched: the engine stays all-atom and the selection remains an output filter. */
     if (gjf_nmr_check(in, err, cap))
+        return -1;
+    *out_elems = elems;
+    *out_nelem = nelem;
+    *out_fit = fit;
+    *out_fit_ri = fit_ri;
+    return 0;
+}
+
+int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
+    static gdft_blas bl;
+    static gdft_cint ci;
+    /* Backstop: the route parser rejects every NDDO method past PM7 (single PM7 table in
+     * nddo_tbl.h); a direct API caller reaching here with one would silently run PM7 numbers. */
+    if (in->func >= GJF_PM6 && in->func <= GJF_DFTB) {
+        static const char *const NDDONAME[] = { "PM6", "AM1", "MNDO", "PM3", "ZINDO", "INDO", "CNDO",
+            "DFTB" };
+        const char *nm = NDDONAME[in->func - GJF_PM6];
+        if (in->func == GJF_ZINDO)
+            return snprintf(err, cap, "unsupported NDDO method ZINDO (only PM7 is parameterized; ZINDO/S excited states are not run here)"), -1;
+        return snprintf(err, cap, "unsupported NDDO method %s (only PM7 is parameterized)", nm), -1;
+    }
+    bl = test_blas();
+    ci = in->cartd ? (gdft_cint)CINT_TBL(cart) : (gdft_cint)CINT_TBL(sph);
+    if (in->cartd) {
+        ci.eri2c = (int64_t)g16_eri2c_mixed, ci.eri3c = (int64_t)g16_eri3c_mixed;
+        ci.iperi2c = (int64_t)g16_iperi2c_mixed, ci.iperi3c = (int64_t)g16_iperi3c_mixed;
+        ci.eri3c_ipip = (int64_t)g16_eri3c_ipip_mixed, ci.eri3c_ipvip = (int64_t)g16_eri3c_ipvip_mixed;
+        ci.eri2c_ipip = (int64_t)g16_eri2c_ipip_mixed, ci.eri2c_ipvip = (int64_t)g16_eri2c_ipvip_mixed;
+    }
+    if (in->exc && f->func.is_dft && !f->func.fxc.cnt)
+        return snprintf(err, cap, "excited states are not supported for meta-GGA functionals"), -1;
+    const gdft_elem *elems = NULL;
+    int nelem = 0;
+    const libset *fit = NULL, *fit_ri = NULL;
+    if (job_load_sets(in, &elems, &nelem, &fit, &fit_ri, err, cap))
         return -1;
     gdft_job dflt;
     gdft_job_init(&dflt);

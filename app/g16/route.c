@@ -862,7 +862,8 @@ static int exc_opts(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, 
     return 0;
 }
 
-static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
+static int kw_basis_method(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r, int *handled) {
+    *handled = 1;
     for (size_t i = 0; i < sizeof(BASES) / sizeof(BASES[0]); i++)
         if (!strcasecmp(tok, BASES[i].name)) {
             if (r->basis >= 0)
@@ -895,22 +896,12 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
                 return 0;
             }
 
-    /* key, key=value, key=(a,b) or key(a,b) */
-    const size_t klen = strcspn(tok, "=(");
-    /* one keyword's options may run long (SCF lists do): only single options stay capped */
-    char key[TOK_CAP], val[4 * TOK_CAP] = "", opt[MAXTOK][TOK_CAP];
-    snprintf(key, sizeof(key), "%.*s", (int)klen, tok);
-    const char *rest = tok + klen + (tok[klen] == '=');
-    snprintf(val, sizeof(val), "%s", rest);
-    size_t vlen = strlen(val);
-    if (val[0] == '(' && vlen > 1 && val[vlen - 1] == ')') {
-        val[vlen - 1] = '\0';
-        memmove(val, val + 1, vlen - 1);
-    }
-    const int nopt = gjf_split(val, ", ", opt);
-    if (nopt < 0)
-        return gjf_fail(rd, "malformed options: %s", tok);
+    *handled = 0;
+    return 0;
+}
 
+static int kw_posthf_dyn(gjf_rd *rd, const char *key, const char *tok, size_t klen, char opt[][TOK_CAP], int nopt, gjf_job *job, route_t *r, int *handled) {
+    *handled = 1;
     if (!strcasecmp(key, "mp2") && nopt) {
         /* Ground-state frozen-core default (Gaussian parity): MP2=Full correlates every
          * electron, MP2=FC keeps the noble-gas core frozen. */
@@ -1075,6 +1066,12 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             return gjf_fail(rd, "MD NTraj>1 needs no ReadVelocity");
         return 0;
     }
+    *handled = 0;
+    return 0;
+}
+
+static int kw_multiscale_cc(gjf_rd *rd, const char *key, const char *tok, const char *val, char opt[][TOK_CAP], int nopt, gjf_job *job, int *handled) {
+    *handled = 1;
     if (!strcasecmp(key, "nac") || !strcasecmp(key, "nonadiabaticcoupling"))
         return gjf_fail(rd, "unsupported keyword %s: nonadiabatic coupling is not supported", key);
     if (!strcasecmp(key, "counterpoise")) {
@@ -1192,6 +1189,12 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         }
         return 0;
     }
+    *handled = 0;
+    return 0;
+}
+
+static int kw_task_ctrl(gjf_rd *rd, const char *key, const char *tok, const char *val, char opt[][TOK_CAP], int nopt, gjf_job *job, route_t *r, int *handled) {
+    *handled = 1;
     if (!strcasecmp(key, "opt"))
         return r->opt = 1, opt_opts(rd, job, opt, nopt);
     if (!nopt && !strcasecmp(key, "scan"))
@@ -1317,6 +1320,12 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
         }
         return 0;
     }
+    *handled = 0;
+    return 0;
+}
+
+static int kw_prop_out(gjf_rd *rd, const char *key, char opt[][TOK_CAP], int nopt, gjf_job *job, int *handled) {
+    *handled = 1;
     /* optional output and resource keywords */
     if (!strcasecmp(key, "nmr")) {
         for (int i = 0; i < nopt; i++) {
@@ -1489,6 +1498,12 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
             job->cube_kind = 1;
         return 0;
     }
+    *handled = 0;
+    return 0;
+}
+
+static int kw_misc_flags(gjf_rd *rd, const char *key, const char *tok, char opt[][TOK_CAP], int nopt,
+    gjf_job *job, route_t *r) {
     static const char *const EXTRA[] = { "pop", "maxdisk", "test", "notest", NULL };
     if (gjf_listed(key, EXTRA))
         return 0;
@@ -1609,6 +1624,38 @@ static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
     if (!strcasecmp(key, "gd3bj"))
         return job->disp = 2, 0;
     return gjf_fail(rd, "unsupported keyword: %s", tok);
+}
+
+static int keyword(gjf_rd *rd, const char *tok, gjf_job *job, route_t *r) {
+    int handled = 0, rc = 0;
+    if ((rc = kw_basis_method(rd, tok, job, r, &handled)), handled)
+        return rc;
+    /* key, key=value, key=(a,b) or key(a,b) */
+    const size_t klen = strcspn(tok, "=(");
+    /* one keyword's options may run long (SCF lists do): only single options stay capped */
+    char key[TOK_CAP], val[4 * TOK_CAP] = "", opt[MAXTOK][TOK_CAP];
+    snprintf(key, sizeof(key), "%.*s", (int)klen, tok);
+    const char *rest = tok + klen + (tok[klen] == '=');
+    snprintf(val, sizeof(val), "%s", rest);
+    size_t vlen = strlen(val);
+    if (val[0] == '(' && vlen > 1 && val[vlen - 1] == ')') {
+        val[vlen - 1] = '\0';
+        memmove(val, val + 1, vlen - 1);
+    }
+    const int nopt = gjf_split(val, ", ", opt);
+    if (nopt < 0)
+        return gjf_fail(rd, "malformed options: %s", tok);
+
+
+    if ((rc = kw_posthf_dyn(rd, key, tok, klen, opt, nopt, job, r, &handled)), handled)
+        return rc;
+    if ((rc = kw_multiscale_cc(rd, key, tok, val, opt, nopt, job, &handled)), handled)
+        return rc;
+    if ((rc = kw_task_ctrl(rd, key, tok, val, opt, nopt, job, r, &handled)), handled)
+        return rc;
+    if ((rc = kw_prop_out(rd, key, opt, nopt, job, &handled)), handled)
+        return rc;
+    return kw_misc_flags(rd, key, tok, opt, nopt, job, r);
 }
 
 int gjf_route(gjf_rd *rd, gjf_job *job) {

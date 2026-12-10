@@ -11,6 +11,12 @@
 const char *g16_symbol(int z) { return *gdft_pg_symbol(z) ? gdft_pg_symbol(z) : "X"; }
 
 /* Parses and strips "(Fragment=1,Iso=13,Spin=...,Freeze,...)" from an atom label. */
+typedef struct {
+    int frag_idx;
+    double iso_mass;
+    int frozen;
+} gjf_ameta;
+
 static int atom_params(gjf_rd *rd, gjf_job *job, char *head, gjf_ameta *meta) {
     static const char *const INERT[] = { "fragment", "pdbname", "pdbatom", "resname", "resnum", NULL };
     char *open = strchr(head, '('), *close = open ? strrchr(open, ')') : NULL;
@@ -59,7 +65,7 @@ static int atom_params(gjf_rd *rd, gjf_job *job, char *head, gjf_ameta *meta) {
 }
 
 /* Element of a label such as "C", "6", "C12", "X", "XX", or "C-CT--0.1". */
-int gjf_elem_meta(gjf_rd *rd, gjf_job *job, const char *tok, gjf_ameta *meta) {
+static int gjf_elem_meta(gjf_rd *rd, gjf_job *job, const char *tok, gjf_ameta *meta) {
     if (meta)
         memset(meta, 0, sizeof(*meta));
     char head[TOK_CAP];
@@ -95,7 +101,7 @@ int gjf_elem_meta(gjf_rd *rd, gjf_job *job, const char *tok, gjf_ameta *meta) {
     return z;
 }
 
-int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
+static int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
     gjf_ameta meta;
     const int z = gjf_elem_meta(rd, job, tok, &meta);
     if (z > 0 && job->natm < GJF_MAXATM) {
@@ -107,7 +113,7 @@ int gjf_elem(gjf_rd *rd, gjf_job *job, const char *tok) {
     return z;
 }
 
-int gjf_addat(gjf_rd *rd, gjf_job *job, int z, const double *r_ang) {
+static int gjf_addat(gjf_rd *rd, gjf_job *job, int z, const double *r_ang) {
     if (z == 0)
         return 0;
     if (job->natm == GJF_MAXATM)
