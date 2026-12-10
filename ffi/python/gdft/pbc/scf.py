@@ -14,6 +14,7 @@ from ..errors import GDFTError, GDFTValidationError
 from ..interop import _c_job_mf
 from ..scf import RHF as _MolRHF
 from ..scf import UHF as _MolUHF
+from ..scf import _resolve_nthreads
 from .gto import Cell
 
 
@@ -108,7 +109,7 @@ def relax_cell(
     stress_tol: float = 1e-4,
     step_size: float = 0.5,
     max_strain: float = 0.08,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> tuple[Cell, list[dict[str, Any]]]:
     """Relax periodic cell lattice vectors to zero stress via C11 Cauchy stress and Barzilai-Borwein backtracking.
 
@@ -132,9 +133,11 @@ def relax_cell(
             pbc_nk=cell.pbc_nk,
         ).build()
 
+    nth = _resolve_nthreads(nthreads)
+
     def _eval(c_obj: Cell) -> dict[str, Any]:
-        mf: Any = RHF(c_obj, nthreads=nthreads) if xc is None else RKS(c_obj, xc=xc, nthreads=nthreads)
-        return pbc_stress(mf, nthreads=nthreads)
+        mf: Any = RHF(c_obj, nthreads=nth) if xc is None else RKS(c_obj, xc=xc, nthreads=nth)
+        return pbc_stress(mf, nthreads=nth)
 
     c_cur = _make_cell(a_cur, x_cur)
     info = _eval(c_cur)

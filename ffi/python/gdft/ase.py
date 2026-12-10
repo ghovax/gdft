@@ -6,7 +6,7 @@ from typing import Any, ClassVar
 
 from .dft import RKS, UKS
 from .gto import Mole
-from .scf import RHF, UHF, _SCFBase
+from .scf import RHF, UHF, _resolve_nthreads, _SCFBase
 from .units import AU_DEBYE as DEBYE_PER_AU
 from .units import BOHR as ANG_PER_BOHR
 from .units import HARTREE_EV as HARTREE_TO_EV
@@ -16,13 +16,17 @@ try:
 except ImportError:  # pragma: no cover - optional dependency
 
     class Calculator:  # type: ignore[no-redef]
+        """Minimal fallback base class when ASE is not installed."""
+
         implemented_properties: ClassVar[list[str]] = []
 
         def __init__(self, **kwargs: Any) -> None:
+            """Initialize calculator results and parameter dictionaries."""
             self.results: dict[str, Any] = {}
             self.parameters: dict[str, Any] = kwargs
 
         def calculate(self, atoms: Any = None, properties: list[str] | None = None, system_changes: Any = None) -> None:
+            """Store the target atoms object prior to property evaluation."""
             self.atoms = atoms
 
     all_changes = ["positions", "numbers", "cell", "pbc", "initial_charges", "initial_magmoms"]
@@ -124,7 +128,7 @@ class GFN2XTBCalculator(Calculator):
         etol: float = 1e-11,
         qtol: float = 1e-10,
         temp_k: float = 0.0,
-        nthreads: int = 1,
+        nthreads: int = 0,
         **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -134,7 +138,7 @@ class GFN2XTBCalculator(Calculator):
             etol=etol,
             qtol=qtol,
             temp_k=temp_k,
-            nthreads=nthreads,
+            nthreads=_resolve_nthreads(nthreads),
             **kwargs,
         )
 
@@ -165,7 +169,7 @@ class GFN2XTBCalculator(Calculator):
             etol=float(p["etol"]),
             qtol=float(p["qtol"]),
             temp_k=float(p["temp_k"]),
-            nthreads=int(p["nthreads"]),
+            nthreads=_resolve_nthreads(int(p["nthreads"])),
         )
         need_forces = "forces" in props
         xtb._run_c(need_grad=need_forces)

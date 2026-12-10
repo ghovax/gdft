@@ -102,6 +102,7 @@ int gdft_expand_occ(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, c
 int gdft_proj_d(const gdft_blas *blas, int64_t npert, int64_t n, int64_t o, int64_t v, int nthreads,
     const double *occ, const double *virt, const double *ovlp, const double *fock,
     double *ovlp_oo, double *ovlp_ov, double *fock_oo, double *fock_ov) {
+    (void)nthreads;
     GDFT_SPAN_FN("geom");
     GDFT_SPAN_N("n", n);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
@@ -214,6 +215,7 @@ int gdft_krylov_orth(const gdft_blas *blas, int64_t m, int64_t k, int64_t dim, d
 int gdft_krylov_res(const gdft_blas *blas, int64_t cnt, int64_t size, int64_t dim, int nthreads,
     const double *proj, const double *coeff, const double *prod, const double *wt,
     double *res, double *norms) {
+    (void)nthreads;
     GDFT_SPAN_FN("geom");
     GDFT_SPAN_N("dim", dim);
     memcpy(res, proj, (size_t)(cnt * dim) * sizeof(double));
@@ -321,7 +323,8 @@ static void dav_build_residuals(int64_t ntrack, int64_t dim, int use_max_norm, i
     const double *ritz_vals, const double *ritz_x, const double *ritz_ax,
     double *resid, double *deltas, double *l2_norms) {
     const int nth = nthreads > 1 ? nthreads : 1;
-#pragma omp parallel for num_threads(nth) schedule(static) if (nth > 1 && ntrack > 1 && dim > 1024)
+    (void)nth;
+#pragma omp parallel for num_threads(nth) schedule(static)
     for (int64_t s = 0; s < ntrack; s++) {
         const double ev = ritz_vals[s];
         const double *restrict xs = ritz_x + s * dim;
@@ -348,6 +351,7 @@ static int64_t dav_precond_corr(int64_t ntrack, int64_t dim, double precond_flr,
     double *corr) {
     int64_t ncorr = 0;
     const int nth = nthreads > 1 ? nthreads : 1;
+    (void)nth;
     for (int64_t s = 0; s < ntrack; s++) {
         if (!pending[s])
             continue;
@@ -355,7 +359,7 @@ static int64_t dav_precond_corr(int64_t ntrack, int64_t dim, double precond_flr,
         const double *restrict rs = resid + s * dim;
         double *restrict cs = corr + ncorr * dim;
         double sq = 0.0;
-#pragma omp parallel for num_threads(nth) schedule(static) reduction(+ : sq) if (nth > 1 && dim > 4096)
+#pragma omp parallel for num_threads(nth) schedule(static) reduction(+ : sq)
         for (int64_t j = 0; j < dim; j++) {
             const double sh = diag[j] - ev;
             const double denom = fabs(sh) > precond_flr ? sh : copysign(precond_flr, sh);

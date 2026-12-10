@@ -278,7 +278,8 @@ class XMSCASPT2:
         ref_rot: np.ndarray | None = None,
     ) -> np.ndarray:
         """Run XMS-CASPT2 and return total state energies in Hartree."""
-        if h1_mo is None or b_mo is None:
+        used_scf = h1_mo is None or b_mo is None
+        if used_scf:
             if getattr(self._scf, "mo_coeff", None) is None:
                 self._scf.kernel()
             c_mo = np.ascontiguousarray(self._scf.mo_coeff, dtype=np.float64)
@@ -338,7 +339,8 @@ class XMSCASPT2:
             self.h_eff = np.ctypeslib.as_array(res.h_eff, shape=(ns, ns)).copy()
             self.xms_rot = np.ctypeslib.as_array(res.xms_rot, shape=(ns, ns)).copy()
             self.f_sa = np.ctypeslib.as_array(res.f_sa, shape=(nmo, nmo)).copy()
-            self.converged = True
+            base_conv = bool(getattr(self._scf, "converged", True)) if used_scf else True
+            self.converged = bool(rc == 0 and base_conv and self.e_tot.size > 0 and np.all(np.isfinite(self.e_tot)))
         finally:
             lib.gdft_xms_caspt2_res_free(ctypes.byref(res))
         return self.e_tot

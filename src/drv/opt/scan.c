@@ -138,6 +138,7 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
                 j_all[step] = *job;
                 j_all[step].xyz = x_all + (size_t)step * (size_t)dof;
             }
+            int all_conv = 1;
             if (!status) {
                 const int tot_thr = job->nthreads > 0 ? job->nthreads : 1;
                 if (gdft_api_batch_run(j_all, npts, GDFT_SP, tot_thr, r_all) != GDFT_OK)
@@ -146,16 +147,27 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
                     e_out[step] = r_all[step].energy;
                     res->energy = r_all[step].energy;
                     res->iters += r_all[step].iters;
+                    if (r_all[step].scf_unconv)
+                        all_conv = 0;
                 }
             }
+            if (!all_conv)
+                res->scf_unconv = 1;
+            if (xyz_out)
+                memcpy(xyz_out, x, (size_t)dof * sizeof(double));
+            res->steps = npts;
+            res->converged = (status == 0 && all_conv);
+            free(warm.dens);
+            { gdft_arena_free(_am); return status; }
         }
         if (xyz_out)
             memcpy(xyz_out, x, (size_t)dof * sizeof(double));
         res->steps = npts;
-        res->converged = (status == 0);
+        res->converged = 0;
         free(warm.dens);
         { gdft_arena_free(_am); return status; }
     }
+    int all_conv = 1;
     for (int step = 0; step < npts; step++) {
         const double q_tgt = q0 + (double)step * job->mods[0].step;
         targets[0] = q_tgt;
@@ -165,6 +177,9 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
             pt.xyz = x;
             gdft_res one = { .states = res->states, .state_cap = res->state_cap, .prop = res->prop };
             if (gdft_job_run(&pt, GDFT_SP, &warm, &one) != 0 || one.scf_unconv) {
+                if (one.scf_unconv)
+                    res->scf_unconv = 1;
+                all_conv = 0;
                 status = -1;
                 break;
             }
@@ -194,6 +209,7 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
             int reset_h = 1;
             const int scan_maxit = job->scan_maxit > 0 ? job->scan_maxit : 32;
             const double scan_gtol = job->scan_gtol > 0.0 ? job->scan_gtol : 5e-4;
+            int pt_conv = 0;
             for (int it = 0; it < scan_maxit; it++) {
                 /* Enforce exact constraint manifold before every energy/gradient evaluation */
                 for (int proj_it = 0; proj_it < 4; proj_it++)
@@ -203,6 +219,8 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
                 pt.xyz = x;
                 gdft_res one = { .grad = g, .states = res->states, .state_cap = res->state_cap, .prop = res->prop };
                 if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv) {
+                    if (one.scf_unconv)
+                        res->scf_unconv = 1;
                     status = -1;
                     break;
                 }
@@ -264,11 +282,15 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
                 for (int i = 0; i < dof; i++)
                     if (fabs(g[i]) > gmax)
                         gmax = fabs(g[i]);
-                if (gmax < scan_gtol)
+                if (gmax < scan_gtol) {
+                    pt_conv = 1;
                     break;
+                }
                 gdft_bfgs_step(dof, reset_h, x, xp, g, gp, hinv, 0.15);
                 reset_h = 0;
             }
+            if (!pt_conv)
+                all_conv = 0;
             if (status)
                 break;
             if (e_best < e_true) {
@@ -287,7 +309,7 @@ int gdft_scan_run(const gdft_job *job, double *coords_out, double *e_out, double
     if (xyz_out)
         memcpy(xyz_out, x, (size_t)dof * sizeof(double));
     res->steps = npts;
-    res->converged = (status == 0);
+    res->converged = (status == 0 && all_conv);
     free(warm.dens);
     { gdft_arena_free(_am); return status; }
 }

@@ -214,8 +214,14 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     pt.xyz = x;
     pt.ck = NULL, pt.ck_path = NULL, pt.on_scf = NULL, pt.on_td = NULL;
     gdft_res one = { .grad = g, .states = res->states, .state_cap = res->state_cap, .prop = res->prop };
-    if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv)
+    int scf_ok = 1;
+    if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv) {
+        if (one.scf_unconv) {
+            scf_ok = 0;
+            res->scf_unconv = 1;
+        }
         status = -1;
+    }
     iters += one.iters;
 
     /* Niklasson XL-BOMD (PRL 100, 123004, 2008; JCP 147, 054103, 2017) dissipative
@@ -311,6 +317,10 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
         }
 
         if (gdft_job_run(&pt, GDFT_FORCE, &warm, &one) != 0 || one.scf_unconv) {
+            if (one.scf_unconv) {
+                scf_ok = 0;
+                res->scf_unconv = 1;
+            }
             status = -1;
             break;
         }
@@ -354,7 +364,7 @@ int gdft_md_run(const gdft_job *job, int admp, int nvt, int maxpoints, double st
     res->energy = ep;
     res->iters = iters;
     res->steps = nsteps;
-    res->converged = (status == 0);
+    res->converged = (status == 0 && scf_ok);
     free(warm.dens);
     { gdft_arena_free(_am); return status; }
 }
@@ -406,7 +416,9 @@ int gdft_md_sample(const gdft_job *job, int admp, int nvt, int maxpoints, double
         const int st = gdft_md_run(job, admp, nvt, maxpoints, stepsize_fs, tk, v0, trace, ctx,
             xyz_out ? xyz_out + (size_t)tr * dof : NULL, &one);
         iters += one.iters;
-        if (st != 0 || !one.converged) {
+        if (one.scf_unconv)
+            res->scf_unconv = 1;
+        if (st != 0 || !one.converged || one.scf_unconv) {
             status = -1;
             break;
         }
@@ -416,7 +428,7 @@ int gdft_md_sample(const gdft_job *job, int admp, int nvt, int maxpoints, double
     res->energy = e_last;
     res->iters = iters;
     res->steps = steps_last;
-    res->converged = (status == 0);
+    res->converged = (status == 0 && !res->scf_unconv);
     { gdft_arena_free(_am); return status; }
 }
 
@@ -736,11 +748,16 @@ static int rpmd_eval_beads(const gdft_job *job, const gdft_rpmd_cfg *cfg, int P,
             r_all[j].grad = g + (size_t)j * (size_t)dof;
         }
         const int rc = gdft_api_batch_run(j_all, P, GDFT_FORCE, tot_thr, r_all);
-        for (int j = 0; j < P; j++)
+        int scf_ok = (rc == GDFT_OK);
+        for (int j = 0; j < P; j++) {
             ep[j] = r_all[j].energy;
-        { gdft_arena_free(_am); return rc == GDFT_OK ? 0 : -1; }
+            if (r_all[j].scf_unconv)
+                scf_ok = 0;
+        }
+        { gdft_arena_free(_am); return scf_ok ? 0 : -1; }
     }
     const int n_teams = P < tot_thr ? P : tot_thr;
+    (void)n_teams;
     int fail = 0;
 #pragma omp parallel for schedule(dynamic, 1) num_threads(n_teams) reduction(| : fail)
     for (int j = 0; j < P; j++) {
@@ -1032,6 +1049,7 @@ int gdft_mash_run(const gdft_mash_cfg *cfg, gdft_na_pes_fn pes_fn, void *pes_ctx
     const int ntraj = cfg->n_traj > 0 ? cfg->n_traj : 1;
     const int init_st = (cfg->init_state >= 0 && cfg->init_state < nst) ? cfg->init_state : 0;
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
+    (void)nth;
     const double dt = cfg->dt;
     const double dt_sub = dt / (double)nsub;
 
@@ -1369,6 +1387,7 @@ int gdft_wtmetad_run(const gdft_wtmetad_cfg *cfg, gdft_opt_pes_fn pes_fn, void *
     const int stride = cfg->deposit_stride > 0 ? cfg->deposit_stride : 20;
     const int max_hills = nsteps / stride + 2;
     const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
+    (void)nth;
     const double dt = cfg->dt;
     const double kbt = _KB_HA * (cfg->temp_k > 1e-6 ? cfg->temp_k : 300.0);
     const double kb_dt = _KB_HA * (cfg->delta_t_k > 1e-6 ? cfg->delta_t_k : 1200.0);
@@ -1578,6 +1597,7 @@ int gdft_rpc_force_eval(gdft_rpc_pes_fn dft_fn, void *dft_ctx, gdft_rpc_pes_fn r
     const int Pp = rpc->n_contract;
     const int dof = 3 * rpc->natm;
     const int nth = (nthreads > 1) ? nthreads : 1;
+    (void)nth;
     const gdft_mark am = gdft_arena_mark();
 
     /* Evaluate fast reference potential on all P beads in parallel */

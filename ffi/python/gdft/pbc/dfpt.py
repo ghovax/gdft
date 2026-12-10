@@ -10,6 +10,7 @@ import numpy as np
 from .. import _ffi as ffi
 from .._bridge import require_lib_g16
 from ..errors import GDFTError
+from ..scf import _resolve_nthreads
 from .gto import Cell
 from .mp import _init_pbc_c_job
 
@@ -23,13 +24,13 @@ class DFPT:
         *,
         disp_bohr: float = 5.0e-4,
         loto_dir: tuple[float, float, float] = (1.0, 0.0, 0.0),
-        nthreads: int = 1,
+        nthreads: int = 0,
     ) -> None:
         """Initialize periodic DFPT phonon solver on a built Cell."""
         self.cell = cell
         self.disp_bohr = float(disp_bohr)
         self.loto_dir = (float(loto_dir[0]), float(loto_dir[1]), float(loto_dir[2]))
-        self.nthreads = int(nthreads)
+        self.nthreads = _resolve_nthreads(nthreads)
         self.freqs_cm: np.ndarray | None = None
         self.dyn: np.ndarray | None = None
         self.z_born: np.ndarray | None = None

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import ctypes
+import math
 
 from .. import _ffi as ffi
 from .._bridge import require_lib_g16
 from ..errors import GDFTError
+from ..scf import _resolve_nthreads
 from .gto import Cell
 from .mp import _init_pbc_c_job
 
@@ -23,7 +25,7 @@ class KGW:
         do_mp2: bool = False,
         do_rpa: bool = True,
         do_gw: bool = True,
-        nthreads: int = 1,
+        nthreads: int = 0,
     ) -> None:
         """Configure a periodic G0W0 / BSE / dRPA calculation on a built Cell."""
         self.cell = cell
@@ -32,7 +34,7 @@ class KGW:
         self.do_mp2 = bool(do_mp2)
         self.do_rpa = bool(do_rpa)
         self.do_gw = bool(do_gw)
-        self.nthreads = int(nthreads)
+        self.nthreads = _resolve_nthreads(nthreads)
 
         self.nk: int = 1
         self.e_hf: float = 0.0
@@ -78,7 +80,14 @@ class KGW:
             self.eps_macro = self.eps_head
             self.eps_inv_00 = 1.0 / self.eps_macro if self.eps_macro > 0.0 else 1.0
             self.exciton_binding = self.gw_gap - self.bse_e1
-            self.converged = True
+            base_conv = bool(getattr(getattr(self, "_scf", None), "converged", True))
+            self.converged = bool(
+                rc == 0
+                and base_conv
+                and math.isfinite(self.e_hf)
+                and math.isfinite(self.gw_gap)
+                and math.isfinite(self.bse_e1)
+            )
         finally:
             lib16.g16_func_close(fn_handle)
         return self.gw_gap, self.bse_e1

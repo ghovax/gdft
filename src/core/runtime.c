@@ -538,7 +538,7 @@ void gdft_ssyrk(int upper, int trans, int64_t n, int64_t k, float alpha, const f
     if (n <= 0)
         return;
     enum { BLK = 64 };
-#pragma omp parallel if (!omp_in_parallel() && (double)n * (double)n * (double)k > 2.0 * THREAD_FLOPS)
+#pragma omp parallel
     {
         GDFT_SPAN_WORK("runtime");
 #pragma omp for schedule(guided) nowait

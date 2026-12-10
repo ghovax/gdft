@@ -9,6 +9,7 @@ import numpy as np
 
 from .. import _ffi as ffi
 from ..errors import GDFTError, GDFTValidationError
+from ..scf import _resolve_nthreads
 
 _XC_MAP = {
     "none": 0,
@@ -463,7 +464,7 @@ class PWDFT:
         diis_dim: int = 8,
         calc_force: bool = False,
         calc_stress: bool = False,
-        nthreads: int = 1,
+        nthreads: int = 0,
     ) -> None:
         """Configure a plane-wave DFT calculation (all lengths in Bohr, energies in Hartree)."""
         lat = np.asarray(lattice, dtype=np.float64)
@@ -505,7 +506,7 @@ class PWDFT:
         self.diis_dim = int(diis_dim)
         self.calc_force = bool(calc_force)
         self.calc_stress = bool(calc_stress)
-        self.nthreads = int(nthreads)
+        self.nthreads = _resolve_nthreads(nthreads)
 
         self.converged: bool = False
         self.iters: int = 0

@@ -9,7 +9,6 @@
 
 static const double _FFT_PI = 3.14159265358979323846;
 static const double _FFT_2PI = 6.28318530717958647692;
-enum { _FFT_OMP_MIN_LINES = 16 };
 
 static int64_t fft_next_pow2(int64_t n) {
     int64_t m = 1;
@@ -219,10 +218,11 @@ int gdft_fft3d(int64_t nx, int64_t ny, int64_t nz, double *re, double *im, int s
     if (nx <= 0 || ny <= 0 || nz <= 0 || !re || !im)
         return -1;
     const int nt = nthreads > 1 ? nthreads : 1;
+    (void)nt;
     int err = 0;
     if (nz > 1) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) if (nt > 1 && nx * ny >= _FFT_OMP_MIN_LINES) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
 #endif
         for (int64_t xy = 0; xy < nx * ny; xy++) {
             const int64_t off = xy * nz;
@@ -232,7 +232,7 @@ int gdft_fft3d(int64_t nx, int64_t ny, int64_t nz, double *re, double *im, int s
     }
     if (!err && ny > 1) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) if (nt > 1 && nx >= 4) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
 #endif
         for (int64_t x = 0; x < nx; x++) {
             const gdft_mark mk = gdft_arena_mark();
@@ -263,7 +263,7 @@ int gdft_fft3d(int64_t nx, int64_t ny, int64_t nz, double *re, double *im, int s
     if (!err && nx > 1) {
         const int64_t yz = ny * nz;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) if (nt > 1 && ny >= 4) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
 #endif
         for (int64_t y = 0; y < ny; y++) {
             const gdft_mark mk = gdft_arena_mark();
@@ -297,10 +297,11 @@ int gdft_fft3d_z(int64_t nx, int64_t ny, int64_t nz, double *z, int sign, int no
     if (nx <= 0 || ny <= 0 || nz <= 0 || !z)
         return -1;
     const int nt = nthreads > 1 ? nthreads : 1;
+    (void)nt;
     int err = 0;
     if (nz > 1) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) if (nt > 1 && nx * ny >= _FFT_OMP_MIN_LINES) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
 #endif
         for (int64_t xy = 0; xy < nx * ny; xy++) {
             if (gdft_fft1d_z(nz, z + 2 * xy * nz, sign, normalize) != 0)
@@ -309,7 +310,7 @@ int gdft_fft3d_z(int64_t nx, int64_t ny, int64_t nz, double *z, int sign, int no
     }
     if (!err && ny > 1) {
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) if (nt > 1 && nx >= 4) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
 #endif
         for (int64_t x = 0; x < nx; x++) {
             const gdft_mark mk = gdft_arena_mark();
@@ -339,7 +340,7 @@ int gdft_fft3d_z(int64_t nx, int64_t ny, int64_t nz, double *z, int sign, int no
     if (!err && nx > 1) {
         const int64_t yz = ny * nz;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nt) if (nt > 1 && ny >= 4) reduction(| : err)
+#pragma omp parallel for schedule(static) num_threads(nt) reduction(| : err)
 #endif
         for (int64_t y = 0; y < ny; y++) {
             const gdft_mark mk = gdft_arena_mark();

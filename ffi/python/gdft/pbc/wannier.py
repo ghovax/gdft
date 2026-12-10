@@ -14,6 +14,7 @@ import numpy as np
 from .. import _ffi as ffi
 from .._bridge import require_lib_gdft
 from ..errors import GDFTValidationError, check_rc
+from ..scf import _resolve_nthreads
 from .gto import Cell
 from .mp import _init_pbc_c_job
 
@@ -112,7 +113,7 @@ class WannierConfig:
     fd_disp: float = 1e-3
     fd_strain: float = 1e-3
     use_cg: bool = True
-    nthreads: int = 1
+    nthreads: int = 0
     dis_win_min: float = -1e30
     dis_win_max: float = 1e30
     dis_froz_min: float = 1e30
@@ -144,7 +145,7 @@ class WannierConfig:
         c_cfg.fd_disp = float(self.fd_disp)
         c_cfg.fd_strain = float(self.fd_strain)
         c_cfg.use_cg = 1 if self.use_cg else 0
-        c_cfg.nthreads = int(self.nthreads)
+        c_cfg.nthreads = _resolve_nthreads(self.nthreads)
         c_cfg.dis_win_min = float(self.dis_win_min)
         c_cfg.dis_win_max = float(self.dis_win_max)
         c_cfg.dis_froz_min = float(self.dis_froz_min)
@@ -247,7 +248,7 @@ class WannierHam:
         kpts_frac: Any,
         *,
         return_vecs: bool = False,
-        nthreads: int = 1,
+        nthreads: int = 0,
     ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
         """Interpolate Wannier bands at fractional k-points ``kpts_frac``.
 
@@ -437,7 +438,7 @@ def overlaps(
     nn_g: Any = None,
     orb_pos: Any = None,
     gauge: int = GAUGE_PERIODIC,
-    nthreads: int = 1,
+    nthreads: int = 0,
     cfg: WannierConfig | None = None,
 ) -> np.ndarray:
     """Compute Bloch overlap matrices ``M^{(k,b)}_{mn} = <u_{mk} | u_{n,k+b}>``.
@@ -487,7 +488,7 @@ def overlaps(
         None if nng_arr is None else _i32_ptr(nng_arr),
         None if pos_arr is None else _f64_ptr(pos_arr),
         int(gauge),
-        int(nthreads),
+        _resolve_nthreads(nthreads),
         _c128_ptr(m_kb),
     )
     check_rc(rc, "gdft_wann_overlaps")
@@ -688,7 +689,7 @@ def interp(
     kpts_frac: Any,
     *,
     return_vecs: bool = False,
-    nthreads: int = 1,
+    nthreads: int = 0,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Interpolate Wannier band eigenvalues (and optionally eigenvectors) at arbitrary k-points.
 
@@ -720,7 +721,7 @@ def interp(
         _c128_ptr(hr),
         nk_q,
         _f64_ptr(k_arr),
-        int(nthreads),
+        _resolve_nthreads(nthreads),
         _f64_ptr(eig_out),
         None if vec_out is None else _c128_ptr(vec_out),
     )
@@ -1024,7 +1025,7 @@ def pbc_bloch(
     *,
     need_overlaps: bool = True,
     need_pol: bool = True,
-    nthreads: int = 1,
+    nthreads: int = 0,
     cfg: WannierConfig | None = None,
 ) -> PBCBlochResult:
     """Extract periodic Bloch eigenstates, overlaps, and Berry polarization from a ``Cell``.
@@ -1047,7 +1048,7 @@ def pbc_bloch(
     wcfg = cfg or WannierConfig()
     c_cfg = wcfg.as_c()
     sh = shells(a_lat, nk, cfg=wcfg)
-    job, _in_job, _fn_handle = _init_pbc_c_job(cell, nthreads=nthreads)
+    job, _in_job, _fn_handle = _init_pbc_c_job(cell, nthreads=_resolve_nthreads(nthreads))
 
     nao = int(cell.nao)
     nocc = int(cell.nelectron // 2)

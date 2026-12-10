@@ -17,7 +17,8 @@ enum { FXC_CHUNK = 512,
     NSEC = 6 };
 /* total densities below this carry no weight in the quadrature, and their derivatives overflow single precision */
 static const double DENS_CUT = 1e-8;
-/* floor of one spin density, which the powers of the inverse density still hold in single precision */
+static const double _XC_RHO_MIN = 1e-12;
+/* floor of one spin density for well-conditioned inverse density powers */
 static const double SPIN_FLR = 1e-12;
 
 typedef struct {
@@ -397,7 +398,7 @@ static inline void fxc_pack_chunk(const fxc_t *io, int64_t first, int64_t last, 
     const int64_t st = io->stride;
     const double *restrict da_in = io->rho, *restrict db_in = io->rho + st;
     const double *restrict aa_in = io->sigma, *restrict ab_in = io->sigma + st, *restrict bb_in = io->sigma + 2 * st;
-    const double cut = io->dens_cut;
+    const double cut = io->dens_cut > _XC_RHO_MIN ? io->dens_cut : _XC_RHO_MIN;
     int64_t nact = 0;
     int unpol = 1;
     for (int64_t p = first; p < last; p++) {
@@ -405,7 +406,9 @@ static inline void fxc_pack_chunk(const fxc_t *io, int64_t first, int64_t last, 
         if (da + db >= cut) {
             const double ra = da > SPIN_FLR ? da : SPIN_FLR;
             const double rb = db > SPIN_FLR ? db : SPIN_FLR;
-            const double aa = aa_in[p], ab = ab_in[p], bb = bb_in[p];
+            const double aa = aa_in[p] > 0.0 ? aa_in[p] : 0.0;
+            const double ab = ab_in[p];
+            const double bb = bb_in[p] > 0.0 ? bb_in[p] : 0.0;
             pk->idx[nact] = p;
             pk->da[nact] = ra;
             pk->db[nact] = rb;
@@ -436,11 +439,11 @@ static inline void fxc_pack_chunk(const fxc_t *io, int64_t first, int64_t last, 
             const double sigma[3] = { aa_a[q], ab_a[q], bb_a[q] };                                             \
             point_t o = { { 0 }, { 0 }, { 0 }, { 0 }, { 0 } };                                                 \
             BODY;                                                                                              \
-            UNROLL for (int c = 0; c < 2; c++) vo[c][q] = isfinite(o.v[c]) ? o.v[c] : 0.0;                     \
-            UNROLL for (int c = 0; c < 3; c++) so[c][q] = isfinite(o.s[c]) ? o.s[c] : 0.0;                     \
-            UNROLL for (int c = 0; c < 3; c++) rro[c][q] = isfinite(o.rr[c]) ? o.rr[c] : 0.0;                  \
-            UNROLL for (int c = 0; c < 6; c++) rso[c][q] = isfinite(o.rs[c]) ? o.rs[c] : 0.0;                  \
-            UNROLL for (int c = 0; c < 6; c++) sso[c][q] = isfinite(o.ss[c]) ? o.ss[c] : 0.0;                  \
+            UNROLL for (int c = 0; c < 2; c++) vo[c][q] = o.v[c];                                              \
+            UNROLL for (int c = 0; c < 3; c++) so[c][q] = o.s[c];                                              \
+            UNROLL for (int c = 0; c < 3; c++) rro[c][q] = o.rr[c];                                            \
+            UNROLL for (int c = 0; c < 6; c++) rso[c][q] = o.rs[c];                                            \
+            UNROLL for (int c = 0; c < 6; c++) sso[c][q] = o.ss[c];                                            \
         }                                                                                                      \
         for (int64_t q = 0; q < nact; q++) {                                                                   \
             const int64_t p = idx[q];                                                                          \

@@ -2324,7 +2324,7 @@ class IPIClient:
         port: int = 31415,
         unix_path: str | None = None,
         plumed: PlumedHook | None = None,
-        nthreads: int = 1,
+        nthreads: int = 0,
         need_init: bool = False,
         extra_fn: Callable[[dict[str, Any]], str] | None = None,
     ) -> None:
@@ -2338,8 +2338,10 @@ class IPIClient:
         self.host = host
         self.port = int(port)
         self.unix_path = unix_path
+        from .scf import _resolve_nthreads
+
         self.plumed = plumed
-        self.nthreads = int(nthreads)
+        self.nthreads = _resolve_nthreads(nthreads)
         self._need_init = bool(need_init)
         self.extra_fn = extra_fn
 

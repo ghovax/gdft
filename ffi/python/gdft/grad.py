@@ -167,7 +167,9 @@ class MP2Gradients:
         self.e_tot = float(getattr(self.base, "e_tot", 0.0))
         nth = max(_resolve_nthreads(getattr(self._scf, "nthreads", 0)), 1)
         self.de = mp2_vjp(self._scf, dL_dE=1.0, nthreads=nth)
-        self.converged = True
+        base_conv = bool(getattr(self.base, "converged", True))
+        scf_conv = bool(getattr(self._scf, "converged", True))
+        self.converged = bool(base_conv and scf_conv and self.de is not None and np.all(np.isfinite(self.de)))
         return self.de
 
     grad = kernel

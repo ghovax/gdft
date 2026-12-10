@@ -150,7 +150,14 @@ class MP2:
             self.e_hf = float(res.e_hf)
             self.e_corr = float(res.e_kmp2)
             self.e_tot = self.e_hf + self.e_corr
-            self.converged = True
+            base_conv = bool(getattr(self._scf, "converged", True))
+            self.converged = bool(
+                rc == 0
+                and base_conv
+                and np.isfinite(self.e_hf)
+                and np.isfinite(self.e_corr)
+                and np.isfinite(self.e_tot)
+            )
         finally:
             lib16.g16_func_close(fn_handle)
         return self.e_corr, None

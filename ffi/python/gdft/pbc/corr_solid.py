@@ -15,6 +15,7 @@ from .._intor import get_blas_ptr
 from ..ad import _mf_gjf
 from ..errors import GDFTError, GDFTValidationError
 from ..gto import Mole
+from ..scf import _resolve_nthreads
 
 SCF_TOL: float = 1e-10
 MAX_ITER: int = 128
@@ -93,7 +94,7 @@ class CorrSolidConfig:
     diis_space: int = DIIS_SPACE
     diis_reg: float = DIIS_REG
     eig_cut: float = EIG_CUT
-    nthreads: int = 1
+    nthreads: int = 0
     boltz_cut: float = BOLTZ_CUT
     exp_cut: float = EXP_CUT
     lr_neutral_tol: float = LR_NEUTRAL_TOL
@@ -125,7 +126,7 @@ class CorrSolidConfig:
         c_cfg.diis_space = int(self.diis_space)
         c_cfg.diis_reg = float(self.diis_reg)
         c_cfg.eig_cut = float(self.eig_cut)
-        c_cfg.nthreads = int(self.nthreads)
+        c_cfg.nthreads = _resolve_nthreads(self.nthreads)
         c_cfg.boltz_cut = float(self.boltz_cut)
         c_cfg.exp_cut = float(self.exp_cut)
         c_cfg.lr_neutral_tol = float(self.lr_neutral_tol)
@@ -525,7 +526,7 @@ def _get_lr_job_fn() -> Any:
     return _LR_JOB_FN
 
 
-def _lr_c_job(mf: Any, nthreads: int = 1) -> tuple[ffi.gdft_job, Any, Any, Any]:
+def _lr_c_job(mf: Any, nthreads: int = 0) -> tuple[ffi.gdft_job, Any, Any, Any]:
     """Build a C11 gdft_job for linear-response U, preserving Cartesian shells and spin polarization."""
     lib_g16 = require_lib_g16()
     mol = getattr(mf, "cell", getattr(mf, "mol", None))
@@ -545,7 +546,7 @@ def _lr_c_job(mf: Any, nthreads: int = 1) -> tuple[ffi.gdft_job, Any, Any, Any]:
     if not func:
         raise GDFTValidationError("failed to open XC/HF functional handle", field="xc")
     job = ffi.gdft_job()
-    rc2 = lib_g16.g16_job_init(ctypes.byref(job), ctypes.byref(inp), func, int(nthreads), err, 256)
+    rc2 = lib_g16.g16_job_init(ctypes.byref(job), ctypes.byref(inp), func, _resolve_nthreads(nthreads), err, 256)
     if rc2 != 0:
         lib_g16.g16_func_close(func)
         raise GDFTValidationError(f"g16_job_init failed: {err.value.decode()}", field="mf")

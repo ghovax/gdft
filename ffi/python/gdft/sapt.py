@@ -780,18 +780,21 @@ class FSAPT(SAPT):
         for fj, grp in enumerate(self.fragments_b):
             vb_frag[fj] = _build_frag_nuc(mol_ab, [natm_a + i for i in grp])
 
-        coords = mol_ab.atom_coords(unit="Bohr")
-        charges = mol_ab.atom_charges()
-        enuc_frag = np.zeros((nfa, nfb), dtype=np.float64)
+        coords = np.asarray(mol_ab.atom_coords(unit="Bohr"), dtype=np.float64)
+        charges = np.asarray(mol_ab.atom_charges(), dtype=np.float64)
+        natm_b = int(mol_ab.natm) - natm_a
+        coords_a, coords_b = coords[:natm_a], coords[natm_a:]
+        charges_a, charges_b = charges[:natm_a], charges[natm_a:]
+        dist = np.linalg.norm(coords_a[:, None, :] - coords_b[None, :, :], axis=-1)
+        inv_r = np.divide(1.0, dist, out=np.zeros_like(dist), where=dist > 0.0)
+        pair_enuc = (charges_a[:, None] * charges_b[None, :]) * inv_r
+        ma = np.zeros((nfa, natm_a), dtype=np.float64)
         for fi, grp_a in enumerate(self.fragments_a):
-            for fj, grp_b in enumerate(self.fragments_b):
-                acc = 0.0
-                for ia in grp_a:
-                    for ib in grp_b:
-                        r = float(np.linalg.norm(coords[ia] - coords[natm_a + ib]))
-                        if r > 0.0:
-                            acc += float(charges[ia] * charges[natm_a + ib]) / r
-                enuc_frag[fi, fj] = acc
+            np.add.at(ma[fi], grp_a, 1.0)
+        mb = np.zeros((nfb, natm_b), dtype=np.float64)
+        for fj, grp_b in enumerate(self.fragments_b):
+            np.add.at(mb[fj], grp_b, 1.0)
+        enuc_frag = ma @ pair_enuc @ mb.T
 
         va_frag = np.ascontiguousarray(va_frag, dtype=np.float64)
         vb_frag = np.ascontiguousarray(vb_frag, dtype=np.float64)

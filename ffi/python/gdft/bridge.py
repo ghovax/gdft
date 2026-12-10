@@ -21,6 +21,7 @@ from ._bridge import require_lib_gdft
 from .ase import GDFTCalculator
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
+from .scf import _resolve_nthreads
 
 ABI_VERSION: int = 1
 UNIT_AU: int = int(ffi.GDFT_BRIDGE_UNIT_AU)
@@ -95,7 +96,7 @@ class BridgeConfig:
         dist_tol: Minimum interatomic distance threshold for CV gradients (default ``1e-12``).
         asr_tol: Acoustic sum rule convergence tolerance (default ``1e-12``).
         asr_max_iter: Maximum alternating-projection iterations for ``fc2``/``fc3`` ASR (default ``64``).
-        nthreads: OpenMP thread count (default ``1``).
+        nthreads: OpenMP thread count (default ``0``, resolved to available cores).
         angle_floor: Minimum ``sin^2(theta)`` floor in angle CV gradients (default ``1e-30``).
         rat_cut: ``|x - 1|`` Taylor cutoff in coordination switching CV (default ``1e-5``).
     """
@@ -104,7 +105,7 @@ class BridgeConfig:
     dist_tol: float = 1e-12
     asr_tol: float = 1e-12
     asr_max_iter: int = 64
-    nthreads: int = 1
+    nthreads: int = 0
     angle_floor: float = 1e-30
     rat_cut: float = 1e-5
 
@@ -121,7 +122,7 @@ class BridgeConfig:
         c_cfg.dist_tol = float(self.dist_tol)
         c_cfg.asr_tol = float(self.asr_tol)
         c_cfg.asr_max_iter = int(self.asr_max_iter)
-        c_cfg.nthreads = int(self.nthreads)
+        c_cfg.nthreads = _resolve_nthreads(self.nthreads)
         c_cfg.angle_floor = float(self.angle_floor)
         c_cfg.rat_cut = float(self.rat_cut)
         return c_cfg
@@ -398,7 +399,7 @@ class _ForceVirialBridge:
         mol: Mole | None = None,
         *,
         xc: str | None = "pbe",
-        nthreads: int = 1,
+        nthreads: int = 0,
         density_fit: bool = False,
         solvent: str | None = None,
         scrf: str = "iefpcm",
@@ -425,7 +426,7 @@ class _ForceVirialBridge:
             raise GDFTValidationError("either mol or eval_fn must be provided", code=ffi.GDFT_ERR_PARAM, field="mol")
         self.mol = mol
         self.xc = xc
-        self.nthreads = int(nthreads)
+        self.nthreads = _resolve_nthreads(nthreads)
         self.density_fit = bool(density_fit)
         self.solvent = solvent
         self.scrf = scrf

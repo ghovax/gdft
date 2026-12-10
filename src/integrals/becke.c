@@ -17,7 +17,7 @@ static const double _SSF_INV_A = 1.5625; /* 1.0 / 0.64 */
 
 /* Multiply the two cell products of one atom pair over a batch using SSF compact-support weights
  * (exact 0/1 outside |nu| >= 0.64, C^2 smooth across boundaries). */
-__attribute__((always_inline)) static inline void bpair(const double *restrict ra, const double *restrict rb,
+__attribute__((always_inline, unused)) static inline void bpair(const double *restrict ra, const double *restrict rb,
     double *restrict ca, double *restrict cb, double inv,
     double adjust, const int64_t niter, double *ta,
     double *tb) {
@@ -140,7 +140,8 @@ static void becke_eval_cells(const double *pts, const int64_t *own, int64_t npt,
     becke_cell_list cl;
     becke_cells_build(&cl, atoms, natom, 10.0);
     const int nth = nthreads > 0 ? (int)nthreads : 1;
-    #pragma omp parallel num_threads(nth) if (nth > 1 && npt >= 64)
+    (void)nth;
+    #pragma omp parallel num_threads(nth)
     {
         const gdft_mark tmark = gdft_arena_mark();
         int64_t *cand = gdft_take((size_t)natom * sizeof(int64_t));
