@@ -4,17 +4,18 @@ Tests ``INCAR``, ``POSCAR``/``CONTCAR``, ``KPOINTS``, synthetic multi-species ``
 live C11 ``gdft.pbc.pw`` SCF/forces/stress finite-difference verification, ionic/cell relaxation
 with ``Selective dynamics``, AIMD (``IBRION=0``), finite-difference phonons (``IBRION=5``),
 in-memory output formatters (``OUTCAR``, ``OSZICAR``, ``CONTCAR``, ``vasprun.xml``, ``EIGENVAL``),
-and real ``ase.Atoms`` interoperability without writing any temporary files to disk.
+and real ``ase.io.read`` / ``ase.Atoms`` interoperability without writing any temporary files to disk.
 """
 
 from __future__ import annotations
 
+import io
 import pathlib
 from xml.etree import ElementTree as ET
 
 import numpy as np
 import pytest
-from gdft import _units
+from gdft import GDFTValidationError, _units
 from gdft.vasp import (
     VaspJob,
     format_contcar,
@@ -30,6 +31,14 @@ from gdft.vasp import (
     run_vasp,
     write_poscar,
 )
+
+
+class _NamedStringIO(io.StringIO):
+    """In-memory text stream carrying a virtual filename for ``ase.io.read(..., format='vasp-out')``."""
+
+    def __init__(self, text: str, name: str = "OUTCAR") -> None:
+        super().__init__(text)
+        self.name = name
 
 
 def _make_synthetic_potcar_species(
@@ -54,87 +63,86 @@ def _make_synthetic_potcar_species(
     pswave = " ".join(f"{0.5 * np.exp(-0.2 * i):.8E}" for i in range(6))
     aewave = " ".join(f"{0.6 * np.exp(-0.2 * i):.8E}" for i in range(6))
     sym = variant.split("_", 1)[0]
-    return (
-        f"  PAW_PBE {variant} 01Jan2000\n"
-        f"   {zval:.14f}\n"
-        " parameters from PSCTR are:\n"
-        f"   VRHFIN ={sym}: s2p2\n"
-        f"   LEXCH  = {lexch}\n"
-        "   EATOM  =   100.2500 eV,    7.3682 Ry\n"
-        f"   TITEL  = PAW_PBE {variant} 01Jan2000\n"
-        "   LULTRA =        F    use ultrasoft PP ?\n"
-        "   LPAW   =        T    paw PP\n"
-        f"   POMASS =  {pomass:.3f}; ZVAL   =    {zval:.3f}    mass and valenz\n"
-        f"   RCORE  =    1.900    outmost cutoff radius\n"
-        "   RWIGS  =    2.480; RWIGS  =    1.312    wigner-seitz radius (au A)\n"
-        f"   ENMAX  =  {enmax:.3f}; ENMIN  =  {0.75 * enmax:.3f} eV\n"
-        "   EAUG   =  322.069\n"
-        "   DEXC   =    0.000\n"
-        "   RMAX   =    2.300    core radius for proj-oper\n"
-        "   RAUG   =    1.300    factor for augmentation sphere\n"
-        "   RDEP   =    1.950    radius for radial grids\n"
-        "   RDEPT  =    1.850    core radius for aug-charge\n"
-        "   RCLOC  =    1.500    cutoff for local pot\n"
-        "   Atomic configuration\n"
-        "    2 entries\n"
-        "     n  l   j            E        occ.\n"
-        "     3  0  0.50       -10.8000   2.0000\n"
-        "     3  1  0.50        -4.1000   2.0000\n"
-        "   Description\n"
-        "     l       E           TYP  RCUT    TYP  RCUT\n"
-        "     0     -0.5000000     23  1.900\n"
-        "     1     -0.2000000     23  1.900\n"
-        "   END of PSCTR-controll parameters\n"
-        " local part\n"
-        "   25.00000000000000\n"
-        f"  {v_loc}\n"
-        " gradient corrections used for XC\n"
-        "    2\n"
-        " core charge-density (partial)\n"
-        f"  {core_q}\n"
-        " kinetic energy density (partial)\n"
-        f"  {tau_q}\n"
-        " Non local Part\n"
-        "    0   2  2.3000000000\n"
-        "    1.2500000000   0.1000000000\n"
-        "    0.1000000000  -0.7500000000\n"
-        " Reciprocal Space Part\n"
-        f"  {bq0}\n"
-        " Real Space Part\n"
-        f"  {br0}\n"
-        " Reciprocal Space Part\n"
-        f"  {bq1}\n"
-        " Real Space Part\n"
-        f"  {br1}\n"
-        " Non local Part\n"
-        "    1   1  2.1000000000\n"
-        "    0.5500000000\n"
-        " Reciprocal Space Part\n"
-        f"  {bq1}\n"
-        " Real Space Part\n"
-        f"  {br1}\n"
-        " PAW radial sets\n"
-        "    6  1.9500000000  0.1000000000\n"
-        " augmentation charges (non spherical)\n"
-        "   0.12000000E+00  -0.34000000E-01   0.56000000E-01\n"
-        " grid\n"
-        f"  {rgrid}\n"
-        " aepotential\n"
-        f"  {aepot}\n"
-        " core charge-density\n"
-        f"  {crho}\n"
-        " kinetic energy-density\n"
-        f"  {tau_q}\n"
-        " pspotential valence only\n"
-        f"  {pspot}\n"
-        " core charge-density (pseudized)\n"
-        f"  {core_q}\n"
-        " pseudo wavefunction\n"
-        f"  {pswave}\n"
-        " ae wavefunction\n"
-        f"  {aewave}\n"
-        " End of Dataset\n"
-    )
+    return f"""  PAW_PBE {variant} 01Jan2000
+   {zval:.14f}
+ parameters from PSCTR are:
+   VRHFIN ={sym}: s2p2
+   LEXCH  = {lexch}
+   EATOM  =   100.2500 eV,    7.3682 Ry
+   TITEL  = PAW_PBE {variant} 01Jan2000
+   LULTRA =        F    use ultrasoft PP ?
+   LPAW   =        T    paw PP
+   POMASS =  {pomass:.3f}; ZVAL   =    {zval:.3f}    mass and valenz
+   RCORE  =    1.900    outmost cutoff radius
+   RWIGS  =    2.480; RWIGS  =    1.312    wigner-seitz radius (au A)
+   ENMAX  =  {enmax:.3f}; ENMIN  =  {0.75 * enmax:.3f} eV
+   EAUG   =  322.069
+   DEXC   =    0.000
+   RMAX   =    2.300    core radius for proj-oper
+   RAUG   =    1.300    factor for augmentation sphere
+   RDEP   =    1.950    radius for radial grids
+   RDEPT  =    1.850    core radius for aug-charge
+   RCLOC  =    1.500    cutoff for local pot
+   Atomic configuration
+    2 entries
+     n  l   j            E        occ.
+     3  0  0.50       -10.8000   2.0000
+     3  1  0.50        -4.1000   2.0000
+   Description
+     l       E           TYP  RCUT    TYP  RCUT
+     0     -0.5000000     23  1.900
+     1     -0.2000000     23  1.900
+   END of PSCTR-controll parameters
+ local part
+   25.00000000000000
+  {v_loc}
+ gradient corrections used for XC
+    2
+ core charge-density (partial)
+  {core_q}
+ kinetic energy density (partial)
+  {tau_q}
+ Non local Part
+    0   2  2.3000000000
+    1.2500000000   0.1000000000
+    0.1000000000  -0.7500000000
+ Reciprocal Space Part
+  {bq0}
+ Real Space Part
+  {br0}
+ Reciprocal Space Part
+  {bq1}
+ Real Space Part
+  {br1}
+ Non local Part
+    1   1  2.1000000000
+    0.5500000000
+ Reciprocal Space Part
+  {bq1}
+ Real Space Part
+  {br1}
+ PAW radial sets
+    6  1.9500000000  0.1000000000
+ augmentation charges (non spherical)
+   0.12000000E+00  -0.34000000E-01   0.56000000E-01
+ grid
+  {rgrid}
+ aepotential
+  {aepot}
+ core charge-density
+  {crho}
+ kinetic energy-density
+  {tau_q}
+ pspotential valence only
+  {pspot}
+ core charge-density (pseudized)
+  {core_q}
+ pseudo wavefunction
+  {pswave}
+ ae wavefunction
+  {aewave}
+ End of Dataset
+"""
 
 
 def _si_diamond_poscar(
@@ -241,29 +249,47 @@ def test_incar_aimd_and_syntax() -> None:
 
 def test_kpoints_modes() -> None:
     """Verify Automatic, Gamma, Monkhorst-Pack, Line-mode, and Explicit KPOINTS parsing."""
-    kp_auto = parse_kpoints("Auto\n0\nAutomatic\n25.0\n")
+    kp_auto = parse_kpoints("""Auto
+0
+Automatic
+25.0
+""")
     assert kp_auto.mode == "automatic" and kp_auto.length == 25.0
 
     # Pymatgen-style Gamma KPOINTS without shift line
-    kp_g = parse_kpoints("pymatgen Gamma\n0\nGamma\n4 4 4\n")
+    kp_g = parse_kpoints("""pymatgen Gamma
+0
+Gamma
+4 4 4
+""")
     assert (
         kp_g.mode == "gamma"
         and kp_g.mesh == (4, 4, 4)
         and kp_g.shift == (0.0, 0.0, 0.0)
     )
 
-    kp_mp = parse_kpoints("MP mesh\n0\nMonkhorst-Pack\n3 3 3\n0.5 0.0 0.5\n")
+    kp_mp = parse_kpoints("""MP mesh
+0
+Monkhorst-Pack
+3 3 3
+0.5 0.0 0.5
+""")
     assert (
         kp_mp.mode == "monkhorst-pack"
         and kp_mp.mesh == (3, 3, 3)
         and kp_mp.shift == (0.5, 0.0, 0.5)
     )
 
-    kp_line = parse_kpoints(
-        "Band path\n5\nLine-mode\nReciprocal\n"
-        "0.0 0.0 0.0 ! Gamma\n0.5 0.0 0.5 ! X\n\n"
-        "0.5 0.0 0.5 ! X\n0.5 0.5 0.5 ! L\n"
-    )
+    kp_line = parse_kpoints("""Band path
+5
+Line-mode
+Reciprocal
+0.0 0.0 0.0 ! Gamma
+0.5 0.0 0.5 ! X
+
+0.5 0.0 0.5 ! X
+0.5 0.5 0.5 ! L
+""")
     assert (
         kp_line.mode == "line"
         and kp_line.kpts is not None
@@ -272,9 +298,12 @@ def test_kpoints_modes() -> None:
     assert kp_line.line_segments is not None and len(kp_line.line_segments) == 2
     assert kp_line.line_segments[0][2] == "Gamma" and kp_line.line_segments[0][3] == "X"
 
-    kp_exp = parse_kpoints(
-        "Explicit\n2\nReciprocal\n0.0 0.0 0.0 1.0\n0.5 0.5 0.5 3.0\n"
-    )
+    kp_exp = parse_kpoints("""Explicit
+2
+Reciprocal
+0.0 0.0 0.0 1.0
+0.5 0.5 0.5 3.0
+""")
     assert (
         kp_exp.mode == "explicit"
         and kp_exp.kpts is not None
@@ -285,22 +314,21 @@ def test_kpoints_modes() -> None:
 
 def test_poscar_roundtrip_sd_vel() -> None:
     """Verify VASP5/VASP4 POSCAR, negative volume scaling, Selective dynamics, and velocities round-trip."""
-    poscar_neg = (
-        "Negative volume LiF\n"
-        "-16.0\n"
-        " 1.0 0.0 0.0\n"
-        " 0.0 1.0 0.0\n"
-        " 0.0 0.0 1.0\n"
-        " Li F\n"
-        " 1 1\n"
-        "Selective dynamics\n"
-        "Direct\n"
-        " 0.0 0.0 0.0 F F F\n"
-        " 0.5 0.5 0.5 T T F\n"
-        "Cartesian\n"
-        " 0.001 -0.002 0.003\n"
-        " -0.001 0.002 -0.003\n"
-    )
+    poscar_neg = """Negative volume LiF
+-16.0
+ 1.0 0.0 0.0
+ 0.0 1.0 0.0
+ 0.0 0.0 1.0
+ Li F
+ 1 1
+Selective dynamics
+Direct
+ 0.0 0.0 0.0 F F F
+ 0.5 0.5 0.5 T T F
+Cartesian
+ 0.001 -0.002 0.003
+ -0.001 0.002 -0.003
+"""
     p = parse_poscar(poscar_neg)
     assert abs(p.volume - 16.0) < 1.0e-12
     assert p.symbols == ["Li", "F"] and p.counts == [1, 1]
@@ -324,17 +352,16 @@ def test_poscar_roundtrip_sd_vel() -> None:
     )
 
     # VASP4 without element line
-    poscar_v4 = (
-        "VASP4 Si\n"
-        "5.43\n"
-        " 0.0 0.5 0.5\n"
-        " 0.5 0.0 0.5\n"
-        " 0.5 0.5 0.0\n"
-        " 2\n"
-        "Direct\n"
-        " 0.0 0.0 0.0\n"
-        " 0.25 0.25 0.25\n"
-    )
+    poscar_v4 = """VASP4 Si
+5.43
+ 0.0 0.5 0.5
+ 0.5 0.0 0.5
+ 0.5 0.5 0.0
+ 2
+Direct
+ 0.0 0.0 0.0
+ 0.25 0.25 0.25
+"""
     p4 = parse_poscar(poscar_v4, species=["Si"])
     assert p4.atom_symbols == ["Si", "Si"] and abs(p4.volume - 0.25 * 5.43**3) < 1.0e-10
 
@@ -392,10 +419,18 @@ def test_pw_scf_forces_stress_fd() -> None:
     """Verify live C11 PW-DFT SCF, analytic forces, and Cauchy stress vs central FD (< 1e-6)."""
     # Displaced diamond Si cell for non-zero analytic forces
     poscar_d = _si_diamond_poscar(a_ang=5.43, disp_ang=(0.04, -0.03, 0.02))
-    incar = (
-        "ENCUT = 163.268\nEDIFF = 1E-10\nISMEAR = 0\nSIGMA = 0.05\nGGA = CA\nISIF = 2\n"
-    )
-    kpts = "Gamma\n0\nGamma\n2 2 2\n"
+    incar = """ENCUT = 163.268
+EDIFF = 1E-10
+ISMEAR = 0
+SIGMA = 0.05
+GGA = CA
+ISIF = 2
+"""
+    kpts = """Gamma
+0
+Gamma
+2 2 2
+"""
     pot_si = _make_synthetic_potcar_species(
         "Si", zval=4.0, pomass=28.085, enmax=245.345, lexch="CA"
     )
@@ -495,7 +530,16 @@ def test_relax_selective_dynamics_and_cell() -> None:
     """Verify IBRION=2 ionic relaxation honors Selective dynamics and ISIF=3 relaxes cell volume."""
     sd = np.array([[False, False, False], [True, True, True]], dtype=bool)
     poscar = _h2_box_poscar(box_ang=3.6, bond_ang=0.95, sd=sd)
-    incar = "ENCUT = 180.0\nEDIFF = 1E-8\nEDIFFG = -0.05\nIBRION = 2\nISIF = 2\nNSW = 6\nGGA = CA\nISMEAR = 0\nSIGMA = 0.05\n"
+    incar = """ENCUT = 180.0
+EDIFF = 1E-8
+EDIFFG = -0.05
+IBRION = 2
+ISIF = 2
+NSW = 6
+GGA = CA
+ISMEAR = 0
+SIGMA = 0.05
+"""
     res = run_vasp(poscar=poscar, incar=incar, nfft=(12, 12, 12), nthreads=2)
     assert res.converged and len(res.steps) >= 2
     # Atom 0 is frozen via Selective dynamics
@@ -504,7 +548,15 @@ def test_relax_selective_dynamics_and_cell() -> None:
     assert res.steps[-1].energy_free <= res.steps[0].energy_free + 1.0e-8
 
     # Cell+ion relaxation (ISIF=3)
-    incar_cell = "ENCUT = 180.0\nEDIFF = 1E-8\nIBRION = 2\nISIF = 3\nNSW = 3\nGGA = CA\nISMEAR = 0\nSIGMA = 0.05\n"
+    incar_cell = """ENCUT = 180.0
+EDIFF = 1E-8
+IBRION = 2
+ISIF = 3
+NSW = 3
+GGA = CA
+ISMEAR = 0
+SIGMA = 0.05
+"""
     res_c = run_vasp(
         poscar=_h2_box_poscar(box_ang=3.2, bond_ang=0.80),
         incar=incar_cell,
@@ -519,10 +571,18 @@ def test_aimd_nve_nvt() -> None:
     """Verify IBRION=0 AIMD (NVE and NVT) with Selective dynamics and OSZICAR MD formatting."""
     sd = np.array([[False, False, False], [True, True, True]], dtype=bool)
     poscar = _h2_box_poscar(box_ang=3.6, bond_ang=0.80, sd=sd)
-    incar_nvt = (
-        "ENCUT = 160.0\nEDIFF = 1E-7\nIBRION = 0\nNSW = 4\nPOTIM = 0.5\n"
-        "TEBEG = 300.0\nTEEND = 300.0\nSMASS = 0.5\nGGA = CA\nISMEAR = 0\nSIGMA = 0.05\n"
-    )
+    incar_nvt = """ENCUT = 160.0
+EDIFF = 1E-7
+IBRION = 0
+NSW = 4
+POTIM = 0.5
+TEBEG = 300.0
+TEEND = 300.0
+SMASS = 0.5
+GGA = CA
+ISMEAR = 0
+SIGMA = 0.05
+"""
     res = run_vasp(
         poscar=poscar, incar=incar_nvt, nfft=(12, 12, 12), nthreads=2, seed=42
     )
@@ -534,14 +594,25 @@ def test_aimd_nve_nvt() -> None:
     )
     assert all(st.temperature > 0.0 and st.energy_kin_ion > 0.0 for st in res.steps)
     oszi = res.oszicar()
-    assert "T=" in oszi and "EK=" in oszi and len(oszi.strip().splitlines()) == 4
+    md_lines = [ln for ln in oszi.splitlines() if "T=" in ln and "EK=" in ln]
+    elec_lines = [ln for ln in oszi.splitlines() if ln.startswith("DAV:")]
+    assert len(md_lines) == 4
+    assert len(elec_lines) >= 4
 
 
 def test_phonons_ibrion5() -> None:
     """Verify IBRION=5 finite-difference phonons with Selective dynamics."""
     sd = np.array([[False, False, False], [True, True, True]], dtype=bool)
     poscar = _h2_box_poscar(box_ang=3.6, bond_ang=0.76, sd=sd)
-    incar = "ENCUT = 160.0\nEDIFF = 1E-9\nIBRION = 5\nNFREE = 2\nPOTIM = 0.02\nGGA = CA\nISMEAR = 0\nSIGMA = 0.05\n"
+    incar = """ENCUT = 160.0
+EDIFF = 1E-9
+IBRION = 5
+NFREE = 2
+POTIM = 0.02
+GGA = CA
+ISMEAR = 0
+SIGMA = 0.05
+"""
     res = run_vasp(poscar=poscar, incar=incar, nfft=(12, 12, 12), nthreads=2)
     assert res.converged
     assert res.phonon_freqs_cm1 is not None and res.phonon_freqs_cm1.shape == (3,)
@@ -554,10 +625,15 @@ def test_phonons_ibrion5() -> None:
 
 
 def test_outfmt_in_memory() -> None:
-    """Verify OUTCAR, OSZICAR, CONTCAR, EIGENVAL, and XML-valid vasprun.xml formatters."""
+    """Verify authentic VASP OUTCAR, OSZICAR, CONTCAR, EIGENVAL, and vasprun.xml with zero custom banners."""
     res = run_vasp(
         poscar=_h2_box_poscar(box_ang=3.6, bond_ang=0.76),
-        incar="SYSTEM = H2_test\nENCUT = 160.0\nEDIFF = 1E-8\nGGA = CA\nISIF = 2\n",
+        incar="""SYSTEM = H2_test
+ENCUT = 160.0
+EDIFF = 1E-8
+GGA = CA
+ISIF = 2
+""",
         nfft=(12, 12, 12),
         nthreads=2,
     )
@@ -567,19 +643,313 @@ def test_outfmt_in_memory() -> None:
     vasprun = format_vasprun_xml(res)
     eigenval = format_eigenval(res)
 
-    assert "FREE ENERGIE OF THE ION-ELECTRON SYSTEM" in outcar
-    assert "TOTAL-FORCE (eV/Angst)" in outcar
-    assert "in kB" in outcar
-    assert "F=" in oszicar and "E0=" in oszicar
+    for label, text in (
+        ("OUTCAR", outcar),
+        ("OSZICAR", oszicar),
+        ("CONTCAR", contcar),
+        ("vasprun.xml", vasprun),
+        ("EIGENVAL", eigenval),
+    ):
+        assert "gdft" not in text.lower(), f"non-standard gdft string found in {label}"
+
+    # Authentic VASP 6.4.2 OUTCAR sections
+    for required in (
+        "vasp.6.4.2",
+        "executed on",
+        "running",
+        "INCAR:",
+        "POTCAR:",
+        "ions per type",
+        "direct lattice vectors",
+        "FREE ENERGIE OF THE ION-ELECTRON SYSTEM (eV)",
+        "TOTAL-FORCE (eV/Angst)",
+        "in kB",
+        "General timing and accounting informations for this job:",
+    ):
+        assert required in outcar, f"missing OUTCAR section: {required}"
+
+    # OSZICAR electronic + ionic sections
+    assert "DAV:" in oszicar and "F=" in oszicar and "E0=" in oszicar
     assert parse_poscar(contcar).natm == 2
     assert "CAR" in eigenval
 
     root = ET.fromstring(vasprun)
     assert root.tag == "modeling"
-    assert root.find("./generator/i[@name='program']") is not None
+    prog = root.find("./generator/i[@name='program']")
+    ver = root.find("./generator/i[@name='version']")
+    assert prog is not None and prog.text == "vasp"
+    assert ver is not None and ver.text == "6.4.2"
+    assert root.find("./parameters") is not None
+    assert root.find("./atominfo/array[@name='atomtypes']") is not None
     assert root.find("./structure[@name='initialpos']") is not None
     assert root.find("./structure[@name='finalpos']") is not None
-    assert len(root.findall("./calculation")) == 1
+    calcs = root.findall("./calculation")
+    assert len(calcs) == 1
+    assert calcs[0].find("./scstep/energy") is not None
+    assert calcs[0].find("./dos/i[@name='efermi']") is not None
+
+
+def test_outfmt_ase_roundtrip_static_and_stress() -> None:
+    """Verify real ase.io.read parses OUTCAR, vasprun.xml, and CONTCAR accurately in memory."""
+    ase_io = pytest.importorskip("ase.io")
+    from ase.constraints import FixAtoms, FixScaled
+
+    sd = np.array([[False, False, False], [True, False, True]], dtype=bool)
+    res = run_vasp(
+        poscar=_h2_box_poscar(box_ang=3.6, bond_ang=0.82, sd=sd),
+        incar="""SYSTEM = H2_ase_rt
+ENCUT = 160.0
+EDIFF = 1E-8
+GGA = CA
+ISIF = 2
+""",
+        nfft=(12, 12, 12),
+        nthreads=2,
+    )
+    outcar_text = format_outcar(res)
+    xml_text = format_vasprun_xml(res)
+    contcar_text = format_contcar(res)
+    ref_ase = res.to_ase()
+
+    atoms_out = ase_io.read(_NamedStringIO(outcar_text, "OUTCAR"), format="vasp-out")
+    atoms_xml = ase_io.read(io.StringIO(xml_text), format="vasp-xml")
+    atoms_cnt = ase_io.read(io.StringIO(contcar_text), format="vasp")
+
+    for atoms in (atoms_out, atoms_xml):
+        assert atoms.get_chemical_symbols() == ["H", "H"]
+        assert abs(atoms.get_potential_energy() - res.energy_ev) < 1.0e-7
+        assert (
+            abs(atoms.get_potential_energy(force_consistent=True) - res.energy_free_ev)
+            < 1.0e-7
+        )
+        assert np.allclose(atoms.cell.array, res.final_poscar.lattice, atol=1.0e-7)
+        assert np.allclose(
+            atoms.get_positions(), res.final_poscar.positions, atol=1.0e-5
+        )
+        assert np.allclose(
+            atoms.get_forces(apply_constraint=False), res.forces_ev_ang, atol=1.0e-5
+        )
+        assert np.allclose(
+            atoms.get_stress(voigt=True), ref_ase.get_stress(voigt=True), atol=1.0e-5
+        )
+        assert abs(atoms.calc.get_fermi_level() - res.e_fermi_ev) < 1.0e-3
+
+    # Selective dynamics constraints round-trip through both vasprun.xml and CONTCAR
+    for atoms_sd in (atoms_xml, atoms_cnt):
+        assert any(isinstance(c, FixAtoms) for c in atoms_sd.constraints)
+        assert any(isinstance(c, FixScaled) for c in atoms_sd.constraints)
+    assert np.allclose(
+        atoms_cnt.get_positions(), res.final_poscar.positions, atol=1.0e-12
+    )
+
+
+def test_outfmt_spin_polarized_ispin2() -> None:
+    """Verify ISPIN=2 formatting across OUTCAR, vasprun.xml, and EIGENVAL with ASE parsing."""
+    ase_io = pytest.importorskip("ase.io")
+
+    res = run_vasp(
+        poscar=_h2_box_poscar(box_ang=3.6, bond_ang=0.78),
+        incar="""SYSTEM = H2_spin
+ENCUT = 160.0
+EDIFF = 1E-8
+ISPIN = 2
+GGA = CA
+ISIF = 2
+""",
+        nfft=(12, 12, 12),
+        nthreads=2,
+    )
+    outcar = format_outcar(res)
+    vasprun = format_vasprun_xml(res)
+    eigenval = format_eigenval(res)
+
+    assert "ISPIN  =      2" in outcar
+    assert "spin component 1" in outcar and "spin component 2" in outcar
+
+    atoms_out = ase_io.read(_NamedStringIO(outcar, "OUTCAR"), format="vasp-out")
+    atoms_xml = ase_io.read(io.StringIO(vasprun), format="vasp-xml")
+    assert atoms_out.calc.get_number_of_spins() == 2
+    assert atoms_xml.calc.get_number_of_spins() == 2
+    assert abs(atoms_out.get_potential_energy() - res.energy_ev) < 1.0e-7
+    assert abs(atoms_xml.get_potential_energy() - res.energy_ev) < 1.0e-7
+
+    # EIGENVAL ISPIN=2 header and 5-column band lines (index, e_up, e_dn, occ_up, occ_dn)
+    eig_lines = eigenval.splitlines()
+    assert eig_lines[0].split()[-1] == "2"
+    nk, nb = res.eigvals_ev.shape
+    assert int(eig_lines[5].split()[1]) == nk
+    assert int(eig_lines[5].split()[2]) == nb
+    first_band_cols = eig_lines[8].split()
+    assert len(first_band_cols) == 5 and first_band_cols[0] == "1"
+
+
+def test_outfmt_multistep_relax_and_aimd_ase() -> None:
+    """Verify multi-step ISIF=3 relaxation and IBRION=0 AIMD trajectories parse via ase.io.read(..., index=':')."""
+    ase_io = pytest.importorskip("ase.io")
+
+    # Multi-step ISIF=3 cell+ion relaxation
+    res_rel = run_vasp(
+        poscar=_h2_box_poscar(box_ang=3.3, bond_ang=0.82),
+        incar="""SYSTEM = H2_isif3
+ENCUT = 160.0
+EDIFF = 1E-8
+IBRION = 2
+ISIF = 3
+NSW = 3
+GGA = CA
+ISMEAR = 0
+SIGMA = 0.05
+""",
+        nfft=(12, 12, 12),
+        nthreads=2,
+    )
+    n_rel = len(res_rel.steps)
+    assert n_rel >= 2
+
+    traj_out = ase_io.read(
+        _NamedStringIO(format_outcar(res_rel), "OUTCAR"), format="vasp-out", index=":"
+    )
+    traj_xml = ase_io.read(
+        io.StringIO(format_vasprun_xml(res_rel)), format="vasp-xml", index=":"
+    )
+    assert len(traj_out) == n_rel and len(traj_xml) == n_rel
+    for idx, st in enumerate(res_rel.steps):
+        for frame in (traj_out[idx], traj_xml[idx]):
+            assert abs(frame.get_potential_energy() - st.energy_tot) < 1.0e-7
+            assert np.allclose(frame.cell.array, st.lattice, atol=1.0e-6)
+            assert np.allclose(frame.get_positions(), st.positions, atol=1.0e-5)
+            assert np.allclose(
+                frame.get_forces(apply_constraint=False), st.forces, atol=1.0e-5
+            )
+            assert frame.get_stress(voigt=True).shape == (6,)
+
+    # Multi-step IBRION=0 AIMD trajectory
+    res_md = run_vasp(
+        poscar=_h2_box_poscar(box_ang=3.6, bond_ang=0.80),
+        incar="""SYSTEM = H2_aimd
+ENCUT = 160.0
+EDIFF = 1E-7
+IBRION = 0
+NSW = 4
+POTIM = 0.5
+TEBEG = 300.0
+TEEND = 300.0
+SMASS = 0.5
+GGA = CA
+ISMEAR = 0
+SIGMA = 0.05
+""",
+        nfft=(12, 12, 12),
+        nthreads=2,
+        seed=7,
+    )
+    md_out = ase_io.read(
+        _NamedStringIO(format_outcar(res_md), "OUTCAR"), format="vasp-out", index=":"
+    )
+    md_xml = ase_io.read(
+        io.StringIO(format_vasprun_xml(res_md)), format="vasp-xml", index=":"
+    )
+    assert len(md_out) == 4 and len(md_xml) == 4
+    for idx, st in enumerate(res_md.steps):
+        assert abs(md_out[idx].get_potential_energy() - st.energy_tot) < 1.0e-7
+        assert abs(md_xml[idx].get_potential_energy() - st.energy_tot) < 1.0e-7
+        assert np.allclose(md_out[idx].get_positions(), st.positions, atol=1.0e-5)
+        assert np.allclose(md_xml[idx].get_positions(), st.positions, atol=1.0e-5)
+
+
+def test_eigenval_kpoints_and_parser_edge_cases() -> None:
+    """Verify multi-k-point EIGENVAL blocks, multi-species OUTCAR POTCAR parsing, and parser edge cases."""
+    ase_io = pytest.importorskip("ase.io")
+
+    # Multi-k-point diamond Si with synthetic POTCAR
+    pot_si = _make_synthetic_potcar_species(
+        "Si", zval=4.0, pomass=28.085, enmax=245.345, lexch="CA"
+    )
+    res_si = run_vasp(
+        poscar=_si_diamond_poscar(a_ang=5.43),
+        incar="""SYSTEM = Si_kpts
+ENCUT = 160.0
+EDIFF = 1E-8
+GGA = CA
+ISIF = 2
+""",
+        kpoints="""Gamma 2x2x2
+0
+Gamma
+2 2 2
+""",
+        potcar=pot_si,
+        nfft=(12, 12, 12),
+        nthreads=2,
+    )
+    eig_txt = format_eigenval(res_si)
+    eig_lines = eig_txt.splitlines()
+    nelec_i, nk_i, nb_i = (int(x) for x in eig_lines[5].split())
+    assert nelec_i == round(res_si.nelec)
+    assert nk_i == res_si.kpts_frac.shape[0] and nk_i >= 2
+    assert nb_i == res_si.eigvals_ev.shape[1]
+    assert "Si_kpts" in eig_lines[4]
+    # Verify every k-point block has header + nb band lines
+    cursor = 6
+    for ik in range(nk_i):
+        assert eig_lines[cursor] == ""
+        kp_vals = [float(x) for x in eig_lines[cursor + 1].split()]
+        assert len(kp_vals) == 4
+        assert np.allclose(kp_vals[:3], res_si.kpts_frac[ik], atol=1.0e-6)
+        assert abs(kp_vals[3] - res_si.kpts_wgt[ik]) < 1.0e-6
+        for ib in range(nb_i):
+            b_cols = eig_lines[cursor + 2 + ib].split()
+            assert int(b_cols[0]) == ib + 1
+            assert len(b_cols) == 3
+        cursor += 2 + nb_i
+
+    # Verify OUTCAR two-pass POTCAR and k-point/eigenvalue parsing by ASE, plus vasprun.xml IBZ k-points
+    atoms_si = ase_io.read(
+        _NamedStringIO(format_outcar(res_si), "OUTCAR"), format="vasp-out"
+    )
+    atoms_si_xml = ase_io.read(
+        io.StringIO(format_vasprun_xml(res_si)), format="vasp-xml"
+    )
+    assert atoms_si.get_chemical_symbols() == ["Si", "Si"]
+    assert len(atoms_si.calc.kpts) == nk_i
+    assert np.allclose(
+        atoms_si.calc.get_eigenvalues(kpt=0), res_si.eigvals_ev[0], atol=1.0e-3
+    )
+    assert atoms_si_xml.calc.get_ibz_k_points().shape == (nk_i, 3)
+    assert np.allclose(
+        atoms_si_xml.calc.get_eigenvalues(kpt=0), res_si.eigvals_ev[0], atol=1.0e-3
+    )
+
+    # INCAR edge cases: empty/comments-only, Fortran D exponents, inline # and ! comments
+    assert (
+        parse_incar("""
+    # comment only
+    ! bang comment only
+    """)
+        == {}
+    )
+    edge_tags = parse_incar("""
+    ENCUT = 400.0 # hash comment
+    EDIFF = 1.0d-7 ! bang comment
+    ISMEAR = -5 ; SIGMA = 0.05
+    MAGMOM = 2*1.5 2*-1.5
+    """)
+    assert edge_tags["ENCUT"] == 400.0
+    assert abs(edge_tags["EDIFF"] - 1.0e-7) < 1.0e-18
+    assert edge_tags["ISMEAR"] == -5 and edge_tags["MAGMOM"] == [1.5, 1.5, -1.5, -1.5]
+
+    # KPOINTS edge case: Gamma with non-zero shift
+    kp_shift = parse_kpoints("""Shifted Gamma
+0
+Gamma
+2 2 2
+0.25 0.25 0.25
+""")
+    assert kp_shift.mode == "gamma" and kp_shift.shift == (0.25, 0.25, 0.25)
+
+    # POTCAR edge case: empty string fails loud with GDFTValidationError
+    with pytest.raises(GDFTValidationError):
+        parse_potcar("")
 
 
 def test_ase_atoms_roundtrip() -> None:
