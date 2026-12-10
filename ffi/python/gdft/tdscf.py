@@ -7,12 +7,13 @@ from __future__ import annotations
 
 import ctypes
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Self
 
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import copy_double_ptr, copy_int_ptr, require_lib_gdft
+from ._bridge import HARTREE_TO_EV, copy_double_ptr, copy_int_ptr, require_lib_gdft
+from ._units import SPEED_LIGHT_AU
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
@@ -57,6 +58,23 @@ def _bind_td_xy() -> Any:
     return lib
 
 
+class _ConvergedArray(np.ndarray):
+    """Boolean 1D ``ndarray`` of per-state convergence flags supporting scalar truthiness."""
+
+    def __new__(cls, values: Any) -> Self:
+        return np.asarray(values, dtype=np.bool_).view(cls)
+
+    def __bool__(self) -> bool:
+        return bool(self.size > 0 and np.all(np.asarray(self)))
+
+
+def _charge_center(mol: Mole) -> np.ndarray:
+    """Return the nuclear charge center in Bohr matching PySCF ``_charge_center``."""
+    charges = mol.atom_charges().astype(np.float64)
+    coords = mol.atom_coords()
+    return np.einsum("z,zr->r", charges, coords) / float(np.sum(charges))
+
+
 class _TDBase:
     _is_tda: bool = False
 
@@ -91,7 +109,7 @@ class _TDBase:
         self.trans_dip: np.ndarray = np.empty((0, 3), dtype=np.float64)
         self.mult: np.ndarray = np.empty(0, dtype=np.int32)
         self.xy: list[Any] = []
-        self.converged: bool = False
+        self.converged: np.ndarray = _ConvergedArray([])
 
     def RIS(self, enabled: bool = True) -> _TDBase:
         """Enable or disable explicit TDDFT-ris semi-empirical RI screening on a cloned TD solver."""
@@ -117,7 +135,7 @@ class _TDBase:
         """
         job.td_ris = 1 if self.with_ris else 0
 
-    def kernel(self, nstates: int | None = None) -> tuple[np.ndarray, list[Any]]:
+    def kernel(self, nstates: int | None = None, x0: Any = None) -> tuple[np.ndarray, list[Any]]:
         r"""Solve linear-response excited states and return ``(excitation_energies_ha, xy)``.
 
         Populates ``self.xy`` as a PySCF-compatible list of ``(X, Y)`` transition amplitudes
@@ -158,9 +176,9 @@ class _TDBase:
         )
         try:
             check_rc(rc, diag)
-            self.converged = bool(out.converged)
             self.e_gs = float(out.e_gs)
             n = int(out.nstates)
+            self.converged = _ConvergedArray(np.full(n, bool(out.converged), dtype=np.bool_))
             self.e = copy_double_ptr(out.exc_ha, (n,)) if n > 0 else np.empty(0, dtype=np.float64)
             assert self.e is not None
             self.e_tot = self.e_gs + self.e
@@ -201,13 +219,165 @@ class _TDBase:
         self.kernel(*args, **kwargs)
         return self
 
-    def oscillator_strength(self) -> np.ndarray:
-        """Return dimensionless dipole oscillator strengths for the solved excited states."""
-        return self.osc.copy()
+    def _contract_multipole(self, ints: np.ndarray, *, hermi: bool = True, xy: Any = None) -> np.ndarray:
+        """Contract AO-basis spin-independent multipole integrals with ``(X, Y)`` transition amplitudes."""
+        xy_list = self.xy if xy is None else xy
+        nstates = len(xy_list)
+        pol_shape = ints.shape[:-2]
+        nao = int(ints.shape[-1])
+        if nstates == 0:
+            return np.empty((0,) + pol_shape, dtype=np.float64)
+        if self._scf.mo_coeff is None or self._scf.mo_occ is None:
+            raise GDFTValidationError("Underlying SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+        mo_c = self._scf.mo_coeff
+        mo_o = self._scf.mo_occ
+        ints_2d = ints.reshape(-1, nao, nao)
+        if isinstance(xy_list[0][0], tuple):
+            orbo_a = mo_c[0][:, mo_o[0] > 0]
+            orbv_a = mo_c[0][:, mo_o[0] == 0]
+            orbo_b = mo_c[1][:, mo_o[1] > 0]
+            orbv_b = mo_c[1][:, mo_o[1] == 0]
+            no_a = int(xy_list[0][0][0].shape[0])
+            no_b = int(xy_list[0][0][1].shape[0])
+            if no_a < orbo_a.shape[1]:
+                orbo_a = orbo_a[:, orbo_a.shape[1] - no_a :]
+            if no_b < orbo_b.shape[1]:
+                orbo_b = orbo_b[:, orbo_b.shape[1] - no_b :]
+            ints_a = np.einsum("xpq,pi,qj->xij", ints_2d, orbo_a, orbv_a)
+            ints_b = np.einsum("xpq,pi,qj->xij", ints_2d, orbo_b, orbv_b)
+            pol = np.array(
+                [np.einsum("xij,ij->x", ints_a, x[0]) + np.einsum("xij,ij->x", ints_b, x[1]) for x, _y in xy_list],
+                dtype=np.float64,
+            )
+            if isinstance(xy_list[0][1], tuple) and isinstance(xy_list[0][1][0], np.ndarray):
+                pol_y = np.array(
+                    [np.einsum("xij,ij->x", ints_a, y[0]) + np.einsum("xij,ij->x", ints_b, y[1]) for _x, y in xy_list],
+                    dtype=np.float64,
+                )
+                pol = pol + pol_y if hermi else pol - pol_y
+            return pol.reshape((nstates,) + pol_shape)
+        if not self.singlet:
+            return np.zeros((nstates,) + pol_shape, dtype=np.float64)
+        orbo = mo_c[:, mo_o > 0]
+        orbv = mo_c[:, mo_o == 0]
+        no = int(xy_list[0][0].shape[0])
+        if no < orbo.shape[1]:
+            orbo = orbo[:, orbo.shape[1] - no :]
+        ints_ov = np.einsum("xpq,pi,qj->xij", ints_2d, orbo, orbv)
+        pol = np.array([2.0 * np.einsum("xij,ij->x", ints_ov, x) for x, _y in xy_list], dtype=np.float64)
+        if isinstance(xy_list[0][1], np.ndarray):
+            pol_y = np.array([2.0 * np.einsum("xij,ij->x", ints_ov, y) for _x, y in xy_list], dtype=np.float64)
+            pol = pol + pol_y if hermi else pol - pol_y
+        return pol.reshape((nstates,) + pol_shape)
 
-    def transition_dipole(self) -> np.ndarray:
-        """Return transition dipole vectors in atomic units with shape ``(nstates, 3)``."""
-        return self.trans_dip.copy()
+    def transition_dipole(self, xy: Any = None) -> np.ndarray:
+        r"""Return electric transition dipole vectors in the length gauge (atomic units, shape ``(nstates, 3)``)."""
+        if xy is None and self.trans_dip.size > 0:
+            return self.trans_dip.copy()
+        orig = _charge_center(self.mol)
+        r_int = self.mol.intor("int1e_r")
+        s_int = self.mol.intor("int1e_ovlp")
+        ints = r_int - orig[:, None, None] * s_int[None, :, :]
+        return self._contract_multipole(ints, hermi=True, xy=xy)
+
+    def transition_velocity_dipole(self, xy: Any = None) -> np.ndarray:
+        r"""Return imaginary part of electric transition dipole moments in the velocity gauge (atomic units, shape ``(nstates, 3)``)."""
+        ints_p = self.mol.intor("int1e_ipovlp")
+        return -self._contract_multipole(ints_p, hermi=False, xy=xy)
+
+    def transition_magnetic_dipole(self, xy: Any = None) -> np.ndarray:
+        r"""Return imaginary part of magnetic transition dipole moments about the nuclear charge center (atomic units, shape ``(nstates, 3)``)."""
+        orig = _charge_center(self.mol)
+        rxp = self.mol.intor("int1e_rxp")
+        ip = self.mol.intor("int1e_ipovlp")
+        oxp = np.stack(
+            [
+                orig[1] * ip[2] - orig[2] * ip[1],
+                orig[2] * ip[0] - orig[0] * ip[2],
+                orig[0] * ip[1] - orig[1] * ip[0],
+            ],
+            axis=0,
+        )
+        return -self._contract_multipole(rxp + oxp, hermi=False, xy=xy)
+
+    def transition_quadrupole(self, xy: Any = None) -> np.ndarray:
+        r"""Return electric transition quadrupole tensors in the length gauge about the nuclear charge center (atomic units, shape ``(nstates, 3, 3)``)."""
+        nao = int(self.mol.nao)
+        orig = _charge_center(self.mol)
+        rr = self.mol.intor("int1e_rr").reshape(3, 3, nao, nao)
+        r_int = self.mol.intor("int1e_r").reshape(3, nao, nao)
+        s_int = self.mol.intor("int1e_ovlp")
+        rr_shifted = (
+            rr
+            - orig[:, None, None, None] * r_int[None, :, :, :]
+            - orig[None, :, None, None] * r_int[:, None, :, :]
+            + np.outer(orig, orig)[:, :, None, None] * s_int[None, None, :, :]
+        )
+        return self._contract_multipole(rr_shifted, hermi=True, xy=xy)
+
+    def oscillator_strength(
+        self,
+        e: Any = None,
+        xy: Any = None,
+        gauge: str = "length",
+        order: int = 0,
+    ) -> np.ndarray:
+        r"""Return dimensionless oscillator strengths in the length or velocity gauge.
+
+        In the length gauge :math:`f_n = \frac{2}{3} \omega_n |\boldsymbol{\mu}_n|^2`;
+        in the velocity gauge :math:`f_n = \frac{2}{3} \omega_n^{-1} |\mathbf{p}_n|^2`.
+        """
+        g = gauge.strip().lower()
+        if e is None and xy is None and g == "length" and order == 0 and self.osc.size > 0:
+            return self.osc.copy()
+        e_arr = np.asarray(self.e if e is None else e, dtype=np.float64)
+        if g == "length":
+            tdip = self.transition_dipole(xy=xy)
+            return (2.0 / 3.0) * np.einsum("s,sx,sx->s", e_arr, tdip, tdip)
+        if g == "velocity":
+            tdip = self.transition_velocity_dipole(xy=xy)
+            f = (2.0 / 3.0) * np.einsum("s,sx,sx->s", 1.0 / e_arr, tdip, tdip)
+            if order > 0:
+                alpha = 1.0 / SPEED_LIGHT_AU
+                m_dip = 0.5 * self.transition_magnetic_dipole(xy=xy)
+                f = f + (alpha**2 / 6.0) * np.einsum("s,sx,sx->s", e_arr, m_dip, m_dip)
+            return f
+        raise GDFTValidationError(
+            f"unknown oscillator strength gauge '{gauge}'", code=ffi.GDFT_ERR_PARAM, field="gauge"
+        )
+
+    def analyze(self, verbose: int | None = None) -> _TDBase:
+        r"""Analyze excited states (energies, oscillator strengths, dominant :math:`i \to a` amplitudes) and return ``self``."""
+        del verbose
+        if self.e.size == 0 and self.nstates > 0:
+            self.kernel()
+        e_ev = self.e * HARTREE_TO_EV
+        f_osc = self.oscillator_strength()
+        summary: list[dict[str, Any]] = []
+        for s_idx in range(len(self.e)):
+            dom: list[tuple[int, int, float]] = []
+            if s_idx < len(self.xy):
+                x_amp = self.xy[s_idx][0]
+                if isinstance(x_amp, tuple):
+                    for spin_arr in x_amp:
+                        occ_i, vir_a = np.where(np.abs(spin_arr) > 0.1)
+                        for oi, va in zip(occ_i, vir_a, strict=True):
+                            dom.append((int(oi), int(va), float(spin_arr[oi, va])))
+                else:
+                    occ_i, vir_a = np.where(np.abs(x_amp) > 0.1)
+                    for oi, va in zip(occ_i, vir_a, strict=True):
+                        dom.append((int(oi), int(va), float(x_amp[oi, va])))
+            summary.append(
+                {
+                    "state": s_idx + 1,
+                    "e_ha": float(self.e[s_idx]),
+                    "e_ev": float(e_ev[s_idx]),
+                    "f_osc": float(f_osc[s_idx]),
+                    "transitions": dom,
+                }
+            )
+        self._analysis = summary
+        return self
 
     def get_nto(
         self,
@@ -306,11 +476,21 @@ class _TDBase:
         """Instantiate a downstream method ``cls`` bound to this excited-state object."""
         return cls(self, *args, **kwargs)
 
-    def nuc_grad_method(self, state: int = 1) -> Any:
+    def nuc_grad_method(self, *args: Any, state: int = 1, **kwargs: Any) -> Any:
         """Return an analytic nuclear gradient driver for 1-based excited state ``state``."""
+        del args, kwargs
         from . import grad
 
-        return grad.Gradients(self._scf, root=int(state), root_tda=self._is_tda, td_noneq=self.noneq_solv)
+        class _TDGradients(grad.Gradients):
+            @property
+            def state(self) -> int:
+                return self.root
+
+            @state.setter
+            def state(self, value: int) -> None:
+                self.root = int(value)
+
+        return _TDGradients(self._scf, root=int(state), root_tda=self._is_tda, td_noneq=self.noneq_solv)
 
     Gradients = nuc_grad_method
 

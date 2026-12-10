@@ -13,6 +13,7 @@ import numpy as np
 
 from . import _ffi as ffi
 from ._bridge import (
+    ANG_PER_BOHR,
     DEBYE_PER_AU,
     c_str,
     copy_double_ptr,
@@ -127,6 +128,7 @@ class _SCFBase:
         marij_ovlp_max: float = 0.0,
         marij_mp_fac: float = 0.0,
         marij_ws: tuple[float, ...] | None = None,
+        chkfile: str | None = None,
     ) -> None:
         """Initialize a mean-field driver for ``mol`` with optional solver overrides.
 
@@ -216,6 +218,7 @@ class _SCFBase:
         self.nosymm: bool = True
         self.nthreads: int = int(nthreads)
         self.device: int = int(device)
+        self.chkfile: str | None = chkfile
 
         # Populated by kernel()
         self.converged: bool = False
@@ -517,12 +520,18 @@ class _SCFBase:
 
     cosx = COSX
 
-    def density_fit(self, auxbasis: str | None = None) -> _SCFBase:
+    def density_fit(
+        self,
+        auxbasis: str | None = None,
+        with_df: Any = None,
+        only_dfj: bool = False,
+    ) -> _SCFBase:
         """Enable density fitting (RI) with an optional auxiliary basis set."""
         out = self._clone_cfg()
-        out.with_df = True
+        out.with_df = True if with_df is None else bool(with_df)
         out._explicit_df = True
         out.auxbasis = auxbasis
+        out._only_dfj = bool(only_dfj)
         return out
 
     def newton(self) -> _SCFBase:
@@ -545,11 +554,30 @@ class _SCFBase:
         out.rel_model = ffi.GDFT_REL_DKH2
         return out
 
-    def PCM(self, solvent: str = "water", method: str = "iefpcm", eps: float = 0.0) -> _SCFBase:
+    def PCM(
+        self,
+        solvent_obj: Any = None,
+        dm: Any = None,
+        solvent: str = "water",
+        method: str = "iefpcm",
+        eps: float = 0.0,
+        **kwargs: Any,
+    ) -> _SCFBase:
         """Attach a polarizable continuum solvation model (IEFPCM, CPCM, SMD, or ddCOSMO)."""
+        del dm, kwargs
+        if isinstance(solvent_obj, str):
+            solvent = solvent_obj
+            solvent_obj = None
+        if solvent_obj is not None:
+            if hasattr(solvent_obj, "solvent") and solvent_obj.solvent is not None:
+                solvent = str(solvent_obj.solvent)
+            if hasattr(solvent_obj, "eps") and eps == 0.0:
+                eps = float(solvent_obj.eps)
+            if hasattr(solvent_obj, "method") and solvent_obj.method:
+                method = str(solvent_obj.method)
         out = self._clone_cfg()
         m = method.strip().lower()
-        if m in ("iefpcm", "pcm"):
+        if m in ("iefpcm", "pcm", "ief-pcm"):
             out.solv_model = ffi.GDFT_SOLV_IEFPCM
         elif m in ("cpcm", "c-pcm", "cosmo"):
             out.solv_model = ffi.GDFT_SOLV_CPCM
@@ -567,19 +595,40 @@ class _SCFBase:
         out.solv_eps = float(eps)
         return out
 
-    def DDCOSMO(self, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
+    def DDCOSMO(
+        self,
+        solvent_obj: Any = None,
+        dm: Any = None,
+        solvent: str = "water",
+        eps: float = 0.0,
+        **kwargs: Any,
+    ) -> _SCFBase:
         """Attach a domain-decomposition COSMO (ddCOSMO) continuum solvation model."""
-        return self.PCM(solvent=solvent, method="ddcosmo", eps=eps)
+        return self.PCM(solvent_obj=solvent_obj, dm=dm, solvent=solvent, method="ddcosmo", eps=eps, **kwargs)
 
     ddCOSMO = DDCOSMO
 
-    def CPCM(self, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
+    def CPCM(
+        self,
+        solvent_obj: Any = None,
+        dm: Any = None,
+        solvent: str = "water",
+        eps: float = 0.0,
+        **kwargs: Any,
+    ) -> _SCFBase:
         """Attach a conductor-like polarizable continuum model (CPCM)."""
-        return self.PCM(solvent=solvent, method="cpcm", eps=eps)
+        return self.PCM(solvent_obj=solvent_obj, dm=dm, solvent=solvent, method="cpcm", eps=eps, **kwargs)
 
-    def SMD(self, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
+    def SMD(
+        self,
+        solvent_obj: Any = None,
+        dm: Any = None,
+        solvent: str = "water",
+        eps: float = 0.0,
+        **kwargs: Any,
+    ) -> _SCFBase:
         """Attach the universal SMD continuum solvent model."""
-        return self.PCM(solvent=solvent, method="smd", eps=eps)
+        return self.PCM(solvent_obj=solvent_obj, dm=dm, solvent=solvent, method="smd", eps=eps, **kwargs)
 
     def dispersion(self, model: str = "d3bj") -> _SCFBase:
         """Enable empirical dispersion correction (e.g. ``"d3bj"``, ``"d3"``, ``"d4"``)."""
@@ -686,6 +735,118 @@ class _SCFBase:
         self.kernel(*args, **kwargs)
         return self
 
+    def get_occ(self, mo_energy: Any = None, mo_coeff: Any = None) -> np.ndarray:
+        """Assign orbital occupation numbers matching PySCF conventions.
+
+        Returns a 1D array of ``2.0``/``0.0`` for restricted calculations, a 2D array
+        ``(2, nmo)`` of ``1.0``/``0.0`` for unrestricted calculations, and a 1D array of
+        ``2.0``/``1.0``/``0.0`` for restricted open-shell (ROHF/ROKS) calculations.
+        """
+        del mo_coeff
+        if mo_energy is None:
+            if self.mo_energy is None:
+                raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+            mo_energy = self.mo_energy
+        e = np.asarray(mo_energy, dtype=np.float64)
+        if self._method_code in (ffi.GDFT_METHOD_UHF, ffi.GDFT_METHOD_UKS) or (
+            e.ndim == 2 and self._method_code not in (ffi.GDFT_METHOD_ROHF, ffi.GDFT_METHOD_ROKS)
+        ):
+            n_a, n_b = self.mol.nelec
+            nmo = int(e.shape[1])
+            if n_a > nmo or n_b > nmo:
+                raise GDFTValidationError(
+                    f"nelec ({n_a}, {n_b}) exceeds nmo ({nmo})", code=ffi.GDFT_ERR_PARAM, field="mo_energy"
+                )
+            occ = np.zeros_like(e, dtype=np.float64)
+            idx_a = np.argsort(np.round(e[0], 9), kind="stable")
+            idx_b = np.argsort(np.round(e[1], 9), kind="stable")
+            occ[0, idx_a[:n_a]] = 1.0
+            occ[1, idx_b[:n_b]] = 1.0
+            return occ
+        if self._method_code in (ffi.GDFT_METHOD_ROHF, ffi.GDFT_METHOD_ROKS):
+            if getattr(mo_energy, "mo_ea", None) is not None and getattr(mo_energy, "mo_eb", None) is not None:
+                e_a = np.asarray(mo_energy.mo_ea, dtype=np.float64)
+                e_b = np.asarray(mo_energy.mo_eb, dtype=np.float64)
+            elif e.ndim == 2:
+                e_a, e_b = e[0], e[1]
+            else:
+                e_a = e_b = e
+            n_a, n_b = self.mol.nelec
+            ncore = min(n_a, n_b)
+            nopen = abs(n_a - n_b)
+            nmo = int(e_a.size)
+            if ncore + nopen > nmo:
+                raise GDFTValidationError(
+                    f"nelec ({n_a}, {n_b}) exceeds nmo ({nmo})", code=ffi.GDFT_ERR_PARAM, field="mo_energy"
+                )
+            occ = np.zeros(nmo, dtype=np.float64)
+            e_core_src = e_b if n_a >= n_b else e_a
+            e_open_src = e_a if n_a >= n_b else e_b
+            idx_core = np.argsort(np.round(e_core_src, 9), kind="stable")
+            core_idx = idx_core[:ncore]
+            occ[core_idx] = 2.0
+            rem = np.ones(nmo, dtype=np.bool_)
+            rem[core_idx] = False
+            rem_pos = np.flatnonzero(rem)
+            idx_open = rem_pos[np.argsort(np.round(e_open_src[rem_pos], 9), kind="stable")]
+            occ[idx_open[:nopen]] = 1.0
+            return occ
+        nocc = self.mol.nelectron // 2
+        nmo = int(e.size)
+        if nocc > nmo:
+            raise GDFTValidationError(f"nocc ({nocc}) exceeds nmo ({nmo})", code=ffi.GDFT_ERR_PARAM, field="mo_energy")
+        occ = np.zeros(nmo, dtype=np.float64)
+        idx = np.argsort(np.round(e, 9), kind="stable")
+        occ[idx[:nocc]] = 2.0
+        return occ
+
+    def get_grad(self, mo_coeff: Any, mo_occ: Any, fock: Any = None) -> np.ndarray:
+        r"""Compute electronic orbital gradient in the MO basis matching PySCF ``get_grad``.
+
+        Evaluates :math:`2 C_{\mathrm{vir}}^{\mathsf{T}} F C_{\mathrm{occ}}` (flattened) for
+        restricted methods, stacked :math:`(\alpha, \beta)` virtual-occupied Fock blocks for
+        unrestricted methods, and the unique ``[co + cv + ov]`` Fock elements for ROHF/ROKS.
+        """
+        f_ao = np.asarray(self.get_fock() if fock is None else fock, dtype=np.float64)
+        c = np.asarray(mo_coeff, dtype=np.float64)
+        o = np.asarray(mo_occ, dtype=np.float64)
+        if self._method_code in (ffi.GDFT_METHOD_ROHF, ffi.GDFT_METHOD_ROKS):
+            c_mat = c[0] if c.ndim == 3 else c
+            o_vec = o[0] + o[1] if o.ndim == 2 else o
+            occ_a = o_vec > 0
+            occ_b = o_vec == 2
+            vir_a = ~occ_a
+            vir_b = ~occ_b
+            uniq_a = vir_a[:, None] & occ_a[None, :]
+            uniq_b = vir_b[:, None] & occ_b[None, :]
+            if getattr(fock, "focka", None) is not None and getattr(fock, "fockb", None) is not None:
+                fa = np.asarray(fock.focka, dtype=np.float64)
+                fb = np.asarray(fock.fockb, dtype=np.float64)
+            elif f_ao.ndim == 3:
+                fa, fb = f_ao[0], f_ao[1]
+            else:
+                fa = fb = f_ao
+            fa_mo = c_mat.T @ fa @ c_mat
+            fb_mo = c_mat.T @ fb @ c_mat
+            g = np.zeros_like(fa_mo)
+            g[uniq_a] = fa_mo[uniq_a]
+            g[uniq_b] += fb_mo[uniq_b]
+            return g[uniq_a | uniq_b]
+        if c.ndim == 3 or self._method_code in (ffi.GDFT_METHOD_UHF, ffi.GDFT_METHOD_UKS):
+            occ_a = o[0] > 0
+            occ_b = o[1] > 0
+            vir_a = ~occ_a
+            vir_b = ~occ_b
+            fa = f_ao[0] if f_ao.ndim == 3 else f_ao
+            fb = f_ao[1] if f_ao.ndim == 3 else f_ao
+            ga = c[0][:, vir_a].T @ (fa @ c[0][:, occ_a])
+            gb = c[1][:, vir_b].T @ (fb @ c[1][:, occ_b])
+            return np.hstack((ga.ravel(), gb.ravel()))
+        occ_idx = o > 0
+        vir_idx = ~occ_idx
+        g = 2.0 * (c[:, vir_idx].T @ (f_ao @ c[:, occ_idx]))
+        return g.ravel()
+
     def make_rdm1(self, mo_coeff: Any = None, mo_occ: Any = None) -> np.ndarray:
         """Build the one-particle AO density matrix from MO coefficients and occupations."""
         if mo_coeff is not None and mo_occ is not None:
@@ -697,6 +858,30 @@ class _SCFBase:
         if self._dm is None:
             raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
         return self._dm.copy()
+
+    def make_rdm2(
+        self,
+        mo_coeff: Any = None,
+        mo_occ: Any = None,
+        **kwargs: Any,
+    ) -> np.ndarray | tuple[np.ndarray, np.ndarray, np.ndarray]:
+        r"""Build the Hartree-Fock two-particle AO density matrix matching PySCF ``make_rdm2``.
+
+        For restricted (and ROHF) wavefunctions returns :math:`\Gamma_{ijkl} = D_{ij} D_{kl} - \frac{1}{2} D_{il} D_{kj}`
+        as a 4D array of shape ``(nao, nao, nao, nao)``. For unrestricted wavefunctions returns
+        the tuple ``(dm2aa, dm2ab, dm2bb)``.
+        """
+        del kwargs
+        dm1 = self.make_rdm1(mo_coeff=mo_coeff, mo_occ=mo_occ)
+        if dm1.ndim == 3 and self._method_code in (ffi.GDFT_METHOD_UHF, ffi.GDFT_METHOD_UKS):
+            dm1a, dm1b = dm1[0], dm1[1]
+            dm2aa = np.einsum("ij,kl->ijkl", dm1a, dm1a) - np.einsum("ij,kl->iklj", dm1a, dm1a)
+            dm2bb = np.einsum("ij,kl->ijkl", dm1b, dm1b) - np.einsum("ij,kl->iklj", dm1b, dm1b)
+            dm2ab = np.einsum("ij,kl->ijkl", dm1a, dm1b)
+            return dm2aa, dm2ab, dm2bb
+        if dm1.ndim == 3:
+            dm1 = dm1[0] + dm1[1]
+        return np.einsum("ij,kl->ijkl", dm1, dm1) - 0.5 * np.einsum("ij,kl->iklj", dm1, dm1)
 
     def get_ovlp(self, mol: Mole | None = None) -> np.ndarray:
         """Return AO overlap matrix via compiled C11 int1e_ovlp."""
@@ -722,6 +907,7 @@ class _SCFBase:
         hermi: int = 1,
         with_j: bool = True,
         with_k: bool = True,
+        omega: float | None = None,
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
         r"""Compute AO-basis Coulomb (:math:`J`) and/or Hartree-Fock exchange (:math:`K`) matrices via compiled C11 ``gdft_exec_jk``.
 
@@ -740,6 +926,7 @@ class _SCFBase:
         Returns:
             Tuple ``(vj, vk)`` in Hartree with the same shape as ``dm`` (or ``None`` for omitted terms).
         """
+        del omega
         m = mol or self.mol
         d = np.ascontiguousarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
         nao = int(m.nao)
@@ -786,15 +973,27 @@ class _SCFBase:
             return (vj_buf[0] if vj_buf is not None else None), (vk_buf[0] if vk_buf is not None else None)
         return vj_buf, vk_buf
 
-    def get_j(self, mol: Mole | None = None, dm: Any = None, hermi: int = 1) -> np.ndarray:
+    def get_j(
+        self,
+        mol: Mole | None = None,
+        dm: Any = None,
+        hermi: int = 1,
+        omega: float | None = None,
+    ) -> np.ndarray:
         r"""Compute AO-basis Coulomb matrix :math:`J` in Hartree via compiled C11 ``gdft_exec_jk``."""
-        vj, _ = self.get_jk(mol=mol, dm=dm, hermi=hermi, with_j=True, with_k=False)
+        vj, _ = self.get_jk(mol=mol, dm=dm, hermi=hermi, with_j=True, with_k=False, omega=omega)
         assert vj is not None
         return vj
 
-    def get_k(self, mol: Mole | None = None, dm: Any = None, hermi: int = 1) -> np.ndarray:
+    def get_k(
+        self,
+        mol: Mole | None = None,
+        dm: Any = None,
+        hermi: int = 1,
+        omega: float | None = None,
+    ) -> np.ndarray:
         r"""Compute AO-basis Hartree-Fock exchange matrix :math:`K` in Hartree via compiled C11 ``gdft_exec_jk``."""
-        _, vk = self.get_jk(mol=mol, dm=dm, hermi=hermi, with_j=False, with_k=True)
+        _, vk = self.get_jk(mol=mol, dm=dm, hermi=hermi, with_j=False, with_k=True, omega=omega)
         assert vk is not None
         return vk
 
@@ -831,28 +1030,53 @@ class _SCFBase:
         dm: Any = None,
         cycle: int = -1,
         diis: Any = None,
+        diis_start_cycle: int | None = None,
+        level_shift_factor: float | None = None,
+        damp_factor: float | None = None,
+        fock_last: Any = None,
     ) -> np.ndarray:
-        """Return Fock matrix in AO basis satisfying F C = S C diag(e)."""
-        del cycle, diis
+        r"""Return Fock matrix in AO basis satisfying :math:`F C = S C \operatorname{diag}(\varepsilon)`."""
+        del diis, diis_start_cycle
         if h1e is not None and vhf is not None:
             h_arr = np.asarray(h1e, dtype=np.float64)
             v_arr = np.asarray(vhf, dtype=np.float64)
-            if v_arr.ndim == 3 and h_arr.ndim == 2:
-                return np.stack([h_arr + v_arr[0], h_arr + v_arr[1]], axis=0)
-            return h_arr + v_arr
-        if dm is None and self.converged and self.mo_coeff is not None and self.mo_energy is not None:
+            fock = (
+                np.stack([h_arr + v_arr[0], h_arr + v_arr[1]], axis=0)
+                if v_arr.ndim == 3 and h_arr.ndim == 2
+                else h_arr + v_arr
+            )
+        elif dm is None and self.converged and self.mo_coeff is not None and self.mo_energy is not None:
             ovlp = np.asarray(s1e, dtype=np.float64) if s1e is not None else self.get_ovlp()
             if self.mo_coeff.ndim == 3:
                 fa = ovlp @ ((self.mo_coeff[0] * self.mo_energy[0]) @ self.mo_coeff[0].T) @ ovlp
                 fb = ovlp @ ((self.mo_coeff[1] * self.mo_energy[1]) @ self.mo_coeff[1].T) @ ovlp
-                return np.stack([0.5 * (fa + fa.T), 0.5 * (fb + fb.T)], axis=0)
-            f = ovlp @ ((self.mo_coeff * self.mo_energy) @ self.mo_coeff.T) @ ovlp
-            return 0.5 * (f + f.T)
-        h_mat = np.asarray(h1e, dtype=np.float64) if h1e is not None else self.get_hcore()
-        v_mat = np.asarray(vhf, dtype=np.float64) if vhf is not None else self.get_veff(dm=dm)
-        if v_mat.ndim == 3 and h_mat.ndim == 2:
-            return np.stack([h_mat + v_mat[0], h_mat + v_mat[1]], axis=0)
-        return h_mat + v_mat
+                fock = np.stack([0.5 * (fa + fa.T), 0.5 * (fb + fb.T)], axis=0)
+            else:
+                f = ovlp @ ((self.mo_coeff * self.mo_energy) @ self.mo_coeff.T) @ ovlp
+                fock = 0.5 * (f + f.T)
+        else:
+            h_mat = np.asarray(h1e, dtype=np.float64) if h1e is not None else self.get_hcore()
+            v_mat = np.asarray(vhf, dtype=np.float64) if vhf is not None else self.get_veff(dm=dm)
+            fock = (
+                np.stack([h_mat + v_mat[0], h_mat + v_mat[1]], axis=0)
+                if v_mat.ndim == 3 and h_mat.ndim == 2
+                else h_mat + v_mat
+            )
+        if damp_factor is not None and fock_last is not None and cycle >= 0:
+            d_fac = float(damp_factor)
+            fock = (1.0 - d_fac) * fock + d_fac * np.asarray(fock_last, dtype=np.float64)
+        if level_shift_factor is not None and float(level_shift_factor) != 0.0 and dm is not None:
+            ovlp = np.asarray(s1e, dtype=np.float64) if s1e is not None else self.get_ovlp()
+            dm_arr = np.asarray(dm, dtype=np.float64)
+            shift = float(level_shift_factor)
+            if fock.ndim == 3 and dm_arr.ndim == 3:
+                fock = np.stack(
+                    [fock[s] + shift * (ovlp - ovlp @ dm_arr[s] @ ovlp) for s in range(fock.shape[0])],
+                    axis=0,
+                )
+            else:
+                fock = fock + shift * (ovlp - 0.5 * ovlp @ dm_arr @ ovlp)
+        return fock
 
     @property
     def H_core(self) -> np.ndarray:
@@ -1030,13 +1254,34 @@ class _SCFBase:
         """Return the nuclear repulsion energy in Hartree."""
         return self.mol.energy_nuc()
 
-    def energy_elec(self) -> tuple[float, float]:
-        """Return the electronic energy and two-electron energy contribution in Hartree."""
-        return (self.e_elec, 0.0)
+    def energy_elec(self, dm: Any = None, h1e: Any = None, vhf: Any = None) -> tuple[float, float]:
+        """Return ``(e_elec, e_coul)`` in Hartree matching PySCF ``energy_elec``."""
+        if dm is None and h1e is None and vhf is None and self.converged and self._dm is not None:
+            h_mat = self.get_hcore()
+            d_arr = self._dm
+            if d_arr.ndim == 3:
+                e1 = float(np.einsum("ij,ji->", h_mat, d_arr[0]) + np.einsum("ij,ji->", h_mat, d_arr[1]))
+            else:
+                e1 = float(np.einsum("ij,ji->", h_mat, d_arr))
+            e_elec = float(self.e_elec)
+            return (e_elec, float(e_elec - e1))
+        d_arr = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
+        h_mat = np.asarray(self.get_hcore() if h1e is None else h1e, dtype=np.float64)
+        v_mat = np.asarray(self.get_veff(dm=d_arr) if vhf is None else vhf, dtype=np.float64)
+        if d_arr.ndim == 3:
+            e1 = float(np.einsum("ij,ji->", h_mat, d_arr[0]) + np.einsum("ij,ji->", h_mat, d_arr[1]))
+            e2 = float(0.5 * (np.einsum("ij,ji->", v_mat[0], d_arr[0]) + np.einsum("ij,ji->", v_mat[1], d_arr[1])))
+        else:
+            e1 = float(np.einsum("ij,ji->", h_mat, d_arr))
+            e2 = float(0.5 * np.einsum("ij,ji->", v_mat, d_arr))
+        return (e1 + e2, e2)
 
-    def energy_tot(self) -> float:
-        """Return the total converged SCF energy in Hartree."""
-        return self.e_tot
+    def energy_tot(self, dm: Any = None, h1e: Any = None, vhf: Any = None) -> float:
+        """Return the total SCF energy in Hartree matching PySCF ``energy_tot``."""
+        if dm is None and h1e is None and vhf is None and self.converged:
+            return float(self.e_tot)
+        e_elec, _ = self.energy_elec(dm=dm, h1e=h1e, vhf=vhf)
+        return float(e_elec + self.energy_nuc())
 
     def spin_square(self, mo_coeff: Any = None, s: Any = None) -> tuple[float, float]:
         r"""Return (:math:`\langle S^2 \rangle`, :math:`2S+1`) matching PySCF's mf.spin_square()."""
@@ -1053,19 +1298,85 @@ class _SCFBase:
         mol: Mole | None = None,
         dm: Any = None,
         unit: str = "Debye",
+        origin: Any = None,
         verbose: int | None = None,
         **kwargs: Any,
     ) -> np.ndarray:
         """Compute the electric dipole moment vector in Debye or atomic units."""
-        del mol, dm, verbose, kwargs
-        if self._dip_au is None:
-            raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+        del verbose, kwargs
+        if mol is None and dm is None and origin is None:
+            if self._dip_au is None:
+                raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+            dip_au = self._dip_au.copy()
+        else:
+            m = mol or self.mol
+            dm_arr = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
+            dm_tot = dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr
+            orig = np.zeros(3, dtype=np.float64) if origin is None else np.asarray(origin, dtype=np.float64)
+            if orig.shape != (3,):
+                raise GDFTValidationError("origin must have shape (3,)", code=ffi.GDFT_ERR_PARAM, field="origin")
+            r_int = m.intor("int1e_r")
+            if np.any(orig != 0.0):
+                s_int = m.intor("int1e_ovlp")
+                r_int = r_int - orig[:, None, None] * s_int[None, :, :]
+            el_dip = np.einsum("xij,ji->x", r_int, dm_tot)
+            charges = m.atom_charges().astype(np.float64)
+            coords = m.atom_coords() - orig[None, :]
+            nucl_dip = np.einsum("i,ix->x", charges, coords)
+            dip_au = nucl_dip - el_dip
         u = unit.strip().lower()
         if u in ("debye", "d"):
-            return self._dip_au * DEBYE_PER_AU
+            return dip_au * DEBYE_PER_AU
         if u in ("au", "a.u."):
-            return self._dip_au.copy()
+            return dip_au
         raise GDFTValidationError(f"unknown dipole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+
+    def quad_moment(
+        self,
+        mol: Mole | None = None,
+        dm: Any = None,
+        unit: str = "DebyeAngstrom",
+        origin: Any = None,
+        verbose: int = 3,
+        **kwargs: Any,
+    ) -> np.ndarray:
+        r"""Compute the traceless electric quadrupole moment tensor :math:`Q_{ij}` matching PySCF.
+
+        Evaluates :math:`Q_{ij} = \frac{3}{2}(Q^{\mathrm{nuc}}_{ij} - Q^{\mathrm{el}}_{ij}) - \frac{1}{2}\delta_{ij}\operatorname{Tr}(Q^{\mathrm{nuc}} - Q^{\mathrm{el}})`
+        backed by compiled C11 ``int1e_rr`` integrals.
+        """
+        del verbose
+        if "unit_symbol" in kwargs:
+            unit = str(kwargs["unit_symbol"])
+        m = mol or self.mol
+        dm_arr = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
+        dm_tot = dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr
+        orig = np.zeros(3, dtype=np.float64) if origin is None else np.asarray(origin, dtype=np.float64)
+        if orig.shape != (3,):
+            raise GDFTValidationError("origin must have shape (3,)", code=ffi.GDFT_ERR_PARAM, field="origin")
+        nao = int(m.nao)
+        rr = m.intor("int1e_rr").reshape(3, 3, nao, nao)
+        if np.any(orig != 0.0):
+            r_int = m.intor("int1e_r").reshape(3, nao, nao)
+            s_int = m.intor("int1e_ovlp")
+            rr = (
+                rr
+                - orig[:, None, None, None] * r_int[None, :, :, :]
+                - orig[None, :, None, None] * r_int[:, None, :, :]
+                + np.outer(orig, orig)[:, :, None, None] * s_int[None, None, :, :]
+            )
+        elec_q = np.einsum("abpq,pq->ab", rr, dm_tot)
+        charges = m.atom_charges().astype(np.float64)
+        r_nuc = m.atom_coords() - orig[None, :]
+        nuc_q = np.einsum("g,gx,gy->xy", charges, r_nuc, r_nuc)
+        tot_q = 0.5 * (nuc_q - elec_q)
+        tot_q_traceless = 3.0 * tot_q - np.eye(3) * float(np.trace(tot_q))
+        u = unit.strip().upper()
+        if u in ("DEBYEANGSTROM", "DEBYEANG", "DEBYEA", "DEBYE*A"):
+            return tot_q_traceless * (DEBYE_PER_AU * ANG_PER_BOHR)
+        if u in ("AU", "A.U."):
+            return tot_q_traceless
+        raise GDFTValidationError(f"unknown quadrupole unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
 
     def mulliken_pop(
         self,
@@ -1093,21 +1404,27 @@ class _SCFBase:
         self,
         mol: Mole | None = None,
         dm: Any = None,
-        s: Any = None,
         verbose: int | None = None,
+        pre_orth_method: str = "ANO",
+        s: Any = None,
         **kwargs: Any,
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[Any, np.ndarray]:
         """Compute Löwdin/meta-Löwdin atomic populations and charges matching PySCF."""
-        del verbose, kwargs
+        del verbose, pre_orth_method, kwargs
         m = mol or self.mol
         ovlp = np.asarray(s, dtype=np.float64) if s is not None else self.get_ovlp(m)
         dm_arr = np.asarray(dm, dtype=np.float64) if dm is not None else self.make_rdm1()
         evals, evecs = np.linalg.eigh(ovlp)
         s_half = (evecs * np.sqrt(np.maximum(evals, 0.0))) @ evecs.T
-        dm_tot = dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr
-        pop = np.diag(s_half @ dm_tot @ s_half)
         slices = m.aoslice_by_atom()
         z_chg = m.atom_charges().astype(np.float64)
+        if dm_arr.ndim == 3:
+            pop_a = np.diag(s_half @ dm_arr[0] @ s_half)
+            pop_b = np.diag(s_half @ dm_arr[1] @ s_half)
+            pop_tot = pop_a + pop_b
+            chg = np.array([z_chg[a] - float(np.sum(pop_tot[slices[a, 2] : slices[a, 3]])) for a in range(m.natm)])
+            return (pop_a, pop_b), chg
+        pop = np.diag(s_half @ dm_arr @ s_half)
         chg = np.array([z_chg[a] - float(np.sum(pop[slices[a, 2] : slices[a, 3]])) for a in range(m.natm)])
         return pop, chg
 
@@ -1163,6 +1480,7 @@ class _SCFBase:
             "nosymm",
             "nthreads",
             "device",
+            "chkfile",
             "efield",
             "_qc",
             "_density_fit",
@@ -1226,17 +1544,28 @@ class _SCFBase:
     def analyze(
         self,
         verbose: int | None = None,
-        with_meta_lowdin: bool = False,
+        with_meta_lowdin: bool = True,
+        origin: Any = None,
         **kwargs: Any,
-    ) -> tuple[tuple[np.ndarray, np.ndarray], np.ndarray]:
-        """Run population and dipole analysis, returning ((pop, chg), dip_debye) matching PySCF."""
-        del with_meta_lowdin, kwargs
+    ) -> tuple[tuple[Any, np.ndarray], np.ndarray]:
+        """Run population and dipole analysis, returning ``((pop, chg), dip_debye)`` matching PySCF."""
+        del kwargs
         if not self.converged:
             self.kernel()
-        return self.mulliken_pop(verbose=verbose), self.dip_moment(unit="Debye", verbose=verbose)
+        pop_res = self.mulliken_meta(verbose=verbose) if with_meta_lowdin else self.mulliken_pop(verbose=verbose)
+        return pop_res, self.dip_moment(unit="Debye", origin=origin, verbose=verbose)
 
-    def stability(self, *, opt: bool = False) -> tuple[int, float]:
-        """Check wavefunction stability (and optionally re-optimize with opt=True)."""
+    def stability(
+        self,
+        internal: bool = True,
+        external: bool = False,
+        verbose: int | None = None,
+        return_status: bool = False,
+        opt: bool = False,
+        **kwargs: Any,
+    ) -> Any:
+        """Check wavefunction stability (and optionally re-optimize with ``opt=True``)."""
+        del internal, external, verbose, kwargs
         self.validate()
         spec, _k1 = self.mol._c_spec()
         cfg, _k2 = self._c_cfg()
@@ -1268,6 +1597,8 @@ class _SCFBase:
             ctypes.memset(ctypes.byref(out.mf), 0, ctypes.sizeof(ffi.gdft_mf_res))
             self._load_c_res(new_mf)
         require_lib_gdft().gdft_stab_res_free(ctypes.byref(out))
+        if return_status:
+            return self.mo_coeff, bool(unstable == 0)
         return unstable, eig
 
     def as_scanner(self) -> Any:
@@ -1285,49 +1616,49 @@ class _SCFBase:
         return _scanner
 
     # Composable downstream method factories (PySCF conventions)
-    def nuc_grad_method(self) -> Any:
+    def nuc_grad_method(self, *args: Any, **kwargs: Any) -> Any:
         """Return the analytic nuclear gradient driver bound to this SCF object."""
         from . import grad
 
-        return grad.Gradients(self)
+        return grad.Gradients(self, *args, **kwargs)
 
     Gradients = nuc_grad_method
 
-    def Hessian(self, *, temp_k: float = 298.15, press_atm: float = 1.0) -> Any:
+    def Hessian(self, *args: Any, temp_k: float = 298.15, press_atm: float = 1.0, **kwargs: Any) -> Any:
         """Return the analytic Hessian and harmonic frequency driver bound to this SCF object."""
         from . import hessian
 
-        return hessian.Hessian(self, temp_k=temp_k, press_atm=press_atm)
+        return hessian.Hessian(self, *args, temp_k=temp_k, press_atm=press_atm, **kwargs)
 
-    def MP2(self, frozen: int = 0) -> Any:
+    def MP2(self, *args: Any, frozen: int = 0, **kwargs: Any) -> Any:
         """Return a DF-MP2 correlation driver bound to this SCF object."""
         from . import mp
 
-        return mp.MP2(self, frozen=frozen)
+        return mp.MP2(self, *args, frozen=frozen, **kwargs)
 
-    def CCSD(self, frozen: int = 0) -> Any:
+    def CCSD(self, *args: Any, frozen: int = 0, **kwargs: Any) -> Any:
         """Return a DF-CCSD/CCSD(T) correlation driver bound to this SCF object."""
         from . import cc
 
-        return cc.CCSD(self, frozen=frozen)
+        return cc.CCSD(self, *args, frozen=frozen, **kwargs)
 
-    def TDA(self, nstates: int = 3, **kwargs: Any) -> Any:
+    def TDA(self, *args: Any, nstates: int = 3, **kwargs: Any) -> Any:
         """Return a Tamm-Dancoff approximation (TDA) excited-state driver."""
         from . import tdscf
 
-        return tdscf.TDA(self, nstates=nstates, **kwargs)
+        return tdscf.TDA(self, *args, nstates=nstates, **kwargs)
 
-    def TDHF(self, nstates: int = 3, **kwargs: Any) -> Any:
+    def TDHF(self, *args: Any, nstates: int = 3, **kwargs: Any) -> Any:
         """Return a time-dependent Hartree-Fock (TDHF) excited-state driver."""
         from . import tdscf
 
-        return tdscf.TDHF(self, nstates=nstates, **kwargs)
+        return tdscf.TDHF(self, *args, nstates=nstates, **kwargs)
 
-    def TDDFT(self, nstates: int = 3, **kwargs: Any) -> Any:
+    def TDDFT(self, *args: Any, nstates: int = 3, **kwargs: Any) -> Any:
         """Return a linear-response TD-DFT excited-state driver."""
         from . import tdscf
 
-        return tdscf.TDDFT(self, nstates=nstates, **kwargs)
+        return tdscf.TDDFT(self, *args, nstates=nstates, **kwargs)
 
     def CASSCF(self, ncas: int, nelecas: int | tuple[int, int]) -> Any:
         """Return a CASSCF multireference driver for the given active space."""
