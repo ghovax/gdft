@@ -486,16 +486,46 @@ class Mole:
             )
         return int(_build_cint_tables(self).ncore[idx])
 
-    def intor(self, intor_name: str, comp: int | None = None, hermi: int = 0) -> np.ndarray:
+    def intor(
+        self,
+        intor: str | None = None,
+        comp: int | None = None,
+        hermi: int = 0,
+        aosym: str = "s1",
+        out: np.ndarray | None = None,
+        shls_slice: tuple[int, ...] | None = None,
+        grids: np.ndarray | None = None,
+        *,
+        intor_name: str | None = None,
+    ) -> np.ndarray:
         """Evaluate AO integrals via compiled C11 kernels (zero Python loops)."""
         from ._intor import eval_intor
 
         self._ensure_built()
-        return eval_intor(self, intor_name, comp=comp, hermi=hermi)
+        name = intor if intor is not None else intor_name
+        if not name:
+            raise GDFTValidationError("intor name must be provided", code=ffi.GDFT_ERR_PARAM, field="intor")
+        return eval_intor(
+            self,
+            name,
+            comp=comp,
+            hermi=hermi,
+            aosym=aosym,
+            out=out,
+            shls_slice=shls_slice,
+            grids=grids,
+        )
 
-    def intor_symmetric(self, intor_name: str, comp: int | None = None) -> np.ndarray:
+    def intor_symmetric(
+        self,
+        intor: str | None = None,
+        comp: int | None = None,
+        *,
+        intor_name: str | None = None,
+        **kwargs: Any,
+    ) -> np.ndarray:
         """Evaluate a symmetric 1-electron AO integral matrix via compiled C11 kernels."""
-        return self.intor(intor_name, comp=comp, hermi=1)
+        return self.intor(intor, comp=comp, hermi=1, intor_name=intor_name, **kwargs)
 
     def get_ovlp(self) -> np.ndarray:
         """Return cached contiguous float64 AO overlap matrix S (zero-copy view on repeat calls)."""
@@ -538,16 +568,49 @@ class Mole:
         return c.view(), w.view()
 
     def ao_values(self, coords: np.ndarray, deriv: int = 0) -> np.ndarray:
-        """Evaluate AO basis values (and derivatives for deriv=1) at grid coordinates."""
-        from .dft import NumInt
+        """Evaluate AO basis values (and analytical derivatives up to order 2) at grid coordinates via C11."""
+        from ._intor import eval_gto_c11
 
         self._ensure_built()
-        return np.ascontiguousarray(NumInt().eval_ao(self, coords, deriv=int(deriv)), dtype=np.float64)
+        return eval_gto_c11(self, coords, deriv=int(deriv))
 
-    def eval_gto(self, eval_name: str, coords: np.ndarray) -> np.ndarray:
-        """PySCF-compatible AO evaluator ('GTOval_sph', 'GTOval_sph_deriv1', etc.)."""
-        deriv = 1 if "deriv1" in eval_name.lower() else 0
-        return self.ao_values(coords, deriv=deriv)
+    def eval_gto(
+        self,
+        eval_name: str,
+        coords: np.ndarray,
+        comp: int | None = None,
+        shls_slice: tuple[int, int] | None = None,
+        non0tab: Any = None,
+        ao_loc: Any = None,
+        cutoff: float | None = None,
+        out: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """PySCF-compatible C11 AO evaluator (``GTOval``, ``GTOval_ip``, ``GTOval_sph_deriv1/2``, etc.)."""
+        from ._intor import eval_gto_c11
+
+        del comp, non0tab, ao_loc, cutoff
+        self._ensure_built()
+        low = eval_name.strip().lower()
+        cart_override: bool | None = None
+        if "_cart" in low:
+            cart_override = True
+        elif "_sph" in low:
+            cart_override = False
+        if "deriv2" in low:
+            res = eval_gto_c11(self, coords, deriv=2, cart=cart_override, shls_slice=shls_slice)
+        elif "deriv1" in low:
+            res = eval_gto_c11(self, coords, deriv=1, cart=cart_override, shls_slice=shls_slice)
+        elif "_ip" in low:
+            res = np.ascontiguousarray(
+                eval_gto_c11(self, coords, deriv=1, cart=cart_override, shls_slice=shls_slice)[1:4],
+                dtype=np.float64,
+            )
+        else:
+            res = eval_gto_c11(self, coords, deriv=0, cart=cart_override, shls_slice=shls_slice)
+        if out is not None:
+            out[...] = res
+            return out
+        return res
 
     @staticmethod
     def as_dlpack(arr: np.ndarray) -> Any:
@@ -566,30 +629,207 @@ class Mole:
         return xp.from_dlpack(as_dlpack(arr))
 
     def intor_by_shell(
-        self, intor_name: str, shells: tuple[int, ...] | list[int], comp: int | None = None
+        self,
+        intor: str | None = None,
+        shells: tuple[int, ...] | list[int] = (),
+        comp: int | None = None,
+        grids: np.ndarray | None = None,
+        *,
+        intor_name: str | None = None,
     ) -> np.ndarray:
         """Evaluate a shell block of an AO integral via compiled C11 kernels."""
         from ._intor import eval_intor_by_shell
 
         self._ensure_built()
-        return eval_intor_by_shell(self, intor_name, shells, comp=comp)
+        name = intor if intor is not None else intor_name
+        if not name:
+            raise GDFTValidationError("intor name must be provided", code=ffi.GDFT_ERR_PARAM, field="intor")
+        return eval_intor_by_shell(self, name, shells, comp=comp, grids=grids)
 
-    def aoslice_by_atom(self) -> np.ndarray:
-        """Return (natm, 4) integer array of [sh0, sh1, ao0, ao1] ranges per atom."""
+    def ao_loc_nr(self, cart: bool | None = None) -> np.ndarray:
+        """Return ``(nbas + 1,)`` int32 array of AO offsets per shell (PySCF convention)."""
+        from ._intor import _build_cint_tables
+
+        self._ensure_built()
+        return np.asarray(_build_cint_tables(self, cart=cart).ao_offs, dtype=np.int32).copy()
+
+    def aoslice_by_atom(self, ao_loc: np.ndarray | None = None) -> np.ndarray:
+        """Return ``(natm, 4)`` integer array of ``[sh0, sh1, ao0, ao1]`` ranges per atom."""
         from ._intor import _build_cint_tables
 
         self._ensure_built()
         tbl = _build_cint_tables(self)
+        loc = tbl.ao_offs if ao_loc is None else np.asarray(ao_loc, dtype=np.int64)
         out = np.zeros((self.natm, 4), dtype=np.int64)
         for a in range(self.natm):
             mask = np.nonzero(tbl.sh_atom == a)[0]
             if len(mask) > 0:
                 sh0 = int(mask[0])
                 sh1 = int(mask[-1]) + 1
-                out[a] = [sh0, sh1, int(tbl.ao_offs[sh0]), int(tbl.ao_offs[sh1])]
+                out[a] = [sh0, sh1, int(loc[sh0]), int(loc[sh1])]
         return out
 
-    def ao_labels(self, fmt: bool = True) -> list[Any]:
+    def offset_ao_by_atom(self, ao_loc: np.ndarray | None = None) -> np.ndarray:
+        """Alias for :meth:`aoslice_by_atom` matching ``pyscf.gto.Mole.offset_ao_by_atom``."""
+        return self.aoslice_by_atom(ao_loc=ao_loc)
+
+    def _validate_bas_id(self, bas_id: int, nbas: int) -> int:
+        idx = int(bas_id)
+        if idx < 0:
+            idx += nbas
+        if idx < 0 or idx >= nbas:
+            raise GDFTValidationError(
+                f"basis shell index {bas_id} out of range [0, {nbas})",
+                code=ffi.GDFT_ERR_PARAM,
+                field="bas_id",
+            )
+        return idx
+
+    def bas_atom(self, bas_id: int) -> int:
+        """Return 0-based atom index owning basis shell ``bas_id``."""
+        from ._intor import _build_cint_tables
+
+        self._ensure_built()
+        tbl = _build_cint_tables(self)
+        return int(tbl.sh_atom[self._validate_bas_id(bas_id, tbl.nbas)])
+
+    def bas_angular(self, bas_id: int) -> int:
+        """Return angular momentum quantum number :math:`l` of basis shell ``bas_id``."""
+        from ._intor import _build_cint_tables
+
+        self._ensure_built()
+        tbl = _build_cint_tables(self)
+        return int(tbl.sh_l[self._validate_bas_id(bas_id, tbl.nbas)])
+
+    def bas_nctr(self, bas_id: int) -> int:
+        """Return number of contracted functions in basis shell ``bas_id``."""
+        from ._intor import _build_cint_tables
+
+        self._ensure_built()
+        tbl = _build_cint_tables(self)
+        return int(tbl.sh_nctr[self._validate_bas_id(bas_id, tbl.nbas)])
+
+    def bas_nprim(self, bas_id: int) -> int:
+        """Return number of primitive Gaussians in basis shell ``bas_id``."""
+        from ._intor import _BAS_SLOTS, _NPRIM_OF, _build_cint_tables
+
+        self._ensure_built()
+        tbl = _build_cint_tables(self)
+        idx = self._validate_bas_id(bas_id, tbl.nbas)
+        return int(tbl.bas[idx * _BAS_SLOTS + _NPRIM_OF])
+
+    def bas_exp(self, bas_id: int) -> np.ndarray:
+        """Return 1D float64 array of primitive Gaussian exponents for shell ``bas_id``."""
+        from ._intor import _BAS_SLOTS, _NPRIM_OF, _PTR_EXP, _build_cint_tables
+
+        self._ensure_built()
+        tbl = _build_cint_tables(self)
+        idx = self._validate_bas_id(bas_id, tbl.nbas)
+        npr = int(tbl.bas[idx * _BAS_SLOTS + _NPRIM_OF])
+        p_exp = int(tbl.bas[idx * _BAS_SLOTS + _PTR_EXP])
+        return tbl.env[p_exp : p_exp + npr].copy()
+
+    def bas_ctr_coeff(self, bas_id: int) -> np.ndarray:
+        r"""Return ``(nprim, nctr)`` float64 contraction coefficients for shell ``bas_id`` matching PySCF."""
+        import math
+
+        from ._intor import _BAS_SLOTS, _NCTR_OF, _NPRIM_OF, _PTR_COEFF, _PTR_EXP, _build_cint_tables
+
+        self._ensure_built()
+        tbl = _build_cint_tables(self)
+        idx = self._validate_bas_id(bas_id, tbl.nbas)
+        ang = int(tbl.sh_l[idx])
+        npr = int(tbl.bas[idx * _BAS_SLOTS + _NPRIM_OF])
+        nct = int(tbl.bas[idx * _BAS_SLOTS + _NCTR_OF])
+        p_exp = int(tbl.bas[idx * _BAS_SLOTS + _PTR_EXP])
+        p_cof = int(tbl.bas[idx * _BAS_SLOTS + _PTR_COEFF])
+        exps = tbl.env[p_exp : p_exp + npr]
+        c_cint = tbl.env[p_cof : p_cof + npr * nct].reshape(nct, npr).T
+        # Remove radial GTO norm matching pyscf.gto.Mole.bas_ctr_coeff
+        g_int = math.gamma(ang + 1.5) / (2.0 * (2.0 * exps) ** (ang + 1.5))
+        g_norm = 1.0 / np.sqrt(g_int)
+        return np.ascontiguousarray(c_cint / g_norm[:, None], dtype=np.float64)
+
+    def _symm_info(self) -> dict[str, Any]:
+        """Compute and cache C11 point-group and SOAO symmetry metadata."""
+        cache = getattr(self, "_cache_symm_info", None)
+        if cache is not None:
+            return cache
+        from .symm import _pg_find_raw, symm_adapted_basis
+
+        self._ensure_built()
+        if not self.symmetry:
+            nao = self.nao
+            info: dict[str, Any] = {
+                "topgroup": "C1",
+                "groupname": "C1",
+                "symm_orb": [np.eye(nao, dtype=np.float64)],
+                "irrep_id": [0],
+                "irrep_name": ["A"],
+            }
+            self._cache_symm_info = info
+            return info
+
+        pg = _pg_find_raw(self)
+        topgroup = pg.name.decode("utf-8").strip() or "C1"
+        groupname = pg.abel.decode("utf-8").strip() or "C1"
+        so_orbs, so_ids = symm_adapted_basis(self)
+        id_to_name_map: dict[str, dict[int, str]] = {
+            "C1": {0: "A"},
+            "Ci": {0: "Ag", 1: "Au"},
+            "C2": {0: "A", 1: "B"},
+            "Cs": {0: "A'", 1: 'A"'},
+            "D2": {0: "A", 1: "B1", 2: "B2", 3: "B3"},
+            "C2v": {0: "A1", 1: "A2", 2: "B1", 3: "B2"},
+            "C2h": {0: "Ag", 1: "Bg", 2: "Au", 3: "Bu"},
+            "D2h": {0: "Ag", 1: "B1g", 2: "B2g", 3: "B3g", 4: "Au", 5: "B1u", 6: "B2u", 7: "B3u"},
+        }
+        name_tbl = id_to_name_map.get(groupname, {})
+        symm_orb: list[np.ndarray] = []
+        irrep_id: list[int] = []
+        irrep_name: list[str] = []
+        for ir_id, blk in zip(so_ids, so_orbs, strict=True):
+            if blk.shape[1] > 0:
+                iid = int(ir_id)
+                symm_orb.append(blk)
+                irrep_id.append(iid)
+                irrep_name.append(name_tbl.get(iid, str(iid)))
+        info = {
+            "topgroup": topgroup,
+            "groupname": groupname,
+            "symm_orb": symm_orb,
+            "irrep_id": irrep_id,
+            "irrep_name": irrep_name,
+        }
+        self._cache_symm_info = info
+        return info
+
+    @property
+    def topgroup(self) -> str:
+        """Full molecular point-group Schoenflies symbol from C11 ``gdft_pg_find``."""
+        return str(self._symm_info()["topgroup"])
+
+    @property
+    def groupname(self) -> str:
+        """Abelian subgroup Schoenflies symbol from C11 ``gdft_pg_find``."""
+        return str(self._symm_info()["groupname"])
+
+    @property
+    def symm_orb(self) -> list[np.ndarray]:
+        """Symmetry-adapted AO basis blocks per populated irrep from C11 ``gdft_pg_soao_build``."""
+        return list(self._symm_info()["symm_orb"])
+
+    @property
+    def irrep_id(self) -> list[int]:
+        """PySCF-compatible integer irrep identifiers for populated irreps."""
+        return list(self._symm_info()["irrep_id"])
+
+    @property
+    def irrep_name(self) -> list[str]:
+        """Irrep label strings for populated irreps."""
+        return list(self._symm_info()["irrep_name"])
+
+    def ao_labels(self, fmt: bool = True, base: int = 0) -> list[Any]:
         """Return AO labels matching pyscf.gto.Mole.ao_labels(fmt=...)."""
         from ._intor import _build_cint_tables
 
@@ -623,10 +863,10 @@ class Mole:
                 comps = tuple(str(m) for m in range(nfn))
             key = (a, ang)
             base_n = n_count.get(key, ang + 1)
-            entries = [(a, sym, f"{base_n + c}{lsym}", comp) for c in range(nctr) for comp in comps]
+            entries = [(a + int(base), sym, f"{base_n + c}{lsym}", comp) for c in range(nctr) for comp in comps]
             n_count[key] = base_n + nctr
             if fmt:
-                labels.extend(f"{ia} {isym} {ish}{ic:<4s}".rstrip() for ia, isym, ish, ic in entries)
+                labels.extend(f"{ia} {isym} {ish}{ic:<4s}" for ia, isym, ish, ic in entries)
             else:
                 labels.extend(entries)
         return labels
@@ -740,29 +980,35 @@ class Mole:
         self._ensure_built()
         return ELEMENTS[int(self._z[atm_id])]
 
-    def atom_mass_list(self) -> np.ndarray:
-        """Return standard atomic masses in amu as a ``float64`` array of shape ``(natm,)``."""
+    def atom_mass_list(self, isotope_avg: bool = False, mass_table: Any = None) -> np.ndarray:
+        """Return array of atomic masses in Daltons (matching ``pyscf.gto.Mole.atom_mass_list``)."""
+        del isotope_avg
         self._ensure_built()
-        masses = []
-        for zi in self._z:
-            z = int(zi)
-            masses.append(STANDARD_MASSES[z] if z < len(STANDARD_MASSES) else float(2 * z))
+        masses: list[float] = []
+        for i in range(self.natm):
+            if self._ghost[i]:
+                masses.append(0.0)
+            else:
+                zi = int(self._z[i])
+                if mass_table is not None:
+                    masses.append(float(mass_table[zi]))
+                else:
+                    masses.append(STANDARD_MASSES[zi] if zi < len(STANDARD_MASSES) else float(2 * zi))
         return np.array(masses, dtype=np.float64)
 
-    def energy_nuc(self) -> float:
-        """Return the classical nuclear-nuclear repulsion energy in Hartree."""
+    def energy_nuc(self, charges: np.ndarray | None = None, coords: np.ndarray | None = None) -> float:
+        """Return the classical nuclear repulsion energy in Hartree."""
         self._ensure_built()
-        xyz = self._xyz_bohr
-        q = self.atom_charges().astype(np.float64)
-        n = len(q)
-        enuc = 0.0
-        for i in range(n):
-            for j in range(i + 1, n):
-                if q[i] == 0.0 or q[j] == 0.0:
-                    continue
-                d = float(np.linalg.norm(xyz[i] - xyz[j]))
-                enuc += (q[i] * q[j]) / d
-        return enuc
+        z = self.atom_charges().astype(np.float64) if charges is None else np.asarray(charges, dtype=np.float64)
+        xyz = self._xyz_bohr if coords is None else np.asarray(coords, dtype=np.float64)
+        if len(z) < 2:
+            return 0.0
+        diff = xyz[:, None, :] - xyz[None, :, :]
+        dist = np.linalg.norm(diff, axis=-1)
+        iu = np.triu_indices(len(z), k=1)
+        r = dist[iu]
+        mask = r > 0.0
+        return float(np.sum((z[iu[0][mask]] * z[iu[1][mask]]) / r[mask]))
 
     def set_geom_(self, atoms_or_coords: Any, unit: str | None = None, inplace: bool = True) -> Mole:
         """Update nuclear geometry from ``atoms_or_coords`` in ``unit`` (in place if ``inplace=True``) and rebuild."""
@@ -799,9 +1045,9 @@ class Mole:
                 delattr(target, attr)
         return target.build()
 
-    def copy(self) -> Mole:
-        """Return a deep copy of this ``Mole`` instance."""
-        return copy.deepcopy(self)
+    def copy(self, deep: bool = True) -> Mole:
+        """Return a copy of this ``Mole`` instance (deep copy when ``deep=True``)."""
+        return copy.deepcopy(self) if deep else copy.copy(self)
 
     # PySCF-style convenience method constructors on Mole
     def RHF(self, **kwargs: Any) -> Any:

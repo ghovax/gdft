@@ -444,10 +444,11 @@ def label_orb_symm(
 def symmetrize_orb(
     mol: Mole,
     mo: np.ndarray,
-    orb_sym: list[str] | None = None,
+    orbsym: list[str] | None = None,
     s: np.ndarray | None = None,
     check: bool = False,
     *,
+    orb_sym: list[str] | None = None,
     tol: float = 2e-4,
 ) -> np.ndarray:
     r"""Project molecular orbitals onto their dominant Abelian irrep subspaces via C11 ``gdft_pg_soao_build``.
@@ -476,7 +477,8 @@ def symmetrize_orb(
     mo_arr = np.asarray(mo, dtype=np.float64)
     ovlp = np.asarray(s, dtype=np.float64) if s is not None else eval_intor(mol, "int1e_ovlp")
     _, names, blocks = _build_soao_info(mol, s=ovlp, tol=tol)
-    labels = orb_sym if orb_sym is not None else label_orb_symm(mol, names, blocks, mo_arr, s=ovlp, check=False)
+    target_sym = orbsym if orbsym is not None else orb_sym
+    labels = target_sym if target_sym is not None else label_orb_symm(mol, names, blocks, mo_arr, s=ovlp, check=False)
     name_to_blk = dict(zip(names, blocks))
     out = np.zeros_like(mo_arr)
     for j, lbl in enumerate(labels):
@@ -490,6 +492,70 @@ def symmetrize_orb(
         nrm = float(np.sqrt(max(float(v @ ovlp @ v), 1e-30)))
         out[:, j] = v / nrm
     return out
+
+
+def symmetrize_space(
+    mol: Mole,
+    mo: np.ndarray,
+    s: np.ndarray | None = None,
+    check: bool = True,
+    tol: float = 1e-9,
+    clean: bool = False,
+) -> np.ndarray:
+    r"""Symmetrize an orbital space ``mo`` into symmetry-adapted irreps via C11 ``gdft_pg_soao_build``."""
+    from .lo import lowdin
+
+    mo_arr = np.asarray(mo, dtype=np.float64)
+    if mo_arr.ndim != 2:
+        raise GDFTValidationError("mo must be a 2D array (nao, nmo)", code=ffi.GDFT_ERR_PARAM, field="mo")
+    ovlp = np.asarray(s, dtype=np.float64) if s is not None else eval_intor(mol, "int1e_ovlp")
+    nmo = mo_arr.shape[1]
+    if check:
+        moso = mo_arr.T @ ovlp @ mo_arr
+        if float(np.max(np.abs(moso - np.eye(nmo)))) > float(tol):
+            mo_arr = mo_arr @ lowdin(moso)
+    _, _, blocks = _build_soao_info(mol, s=ovlp)
+    s_mo = ovlp @ mo_arr
+    mo_out_list: list[np.ndarray] = []
+    for csym in blocks:
+        if csym.shape[1] == 0:
+            continue
+        ovlp_so = csym.T @ ovlp @ csym
+        moso = csym.T @ s_mo
+        dm = moso @ moso.T
+        if float(np.trace(dm)) <= 1e-8:
+            continue
+        # Generalized eigendecomposition dm * u = e * ovlp_so * u
+        x_so = lowdin(ovlp_so)
+        evals, evecs = np.linalg.eigh(x_so.T @ dm @ x_so)
+        keep = np.abs(1.0 - evals) < 1e-6
+        if not np.any(keep):
+            continue
+        u = x_so @ evecs[:, keep]
+        orb_irrep = csym @ u
+        if clean:
+            orb_irrep = csym @ (csym.T @ orb_irrep)
+        ov_ir = orb_irrep.T @ ovlp @ orb_irrep
+        if float(np.max(np.abs(ov_ir - np.eye(ov_ir.shape[0])))) > float(tol):
+            orb_irrep = orb_irrep @ lowdin(ov_ir)
+        mo_out_list.append(orb_irrep)
+    if not mo_out_list:
+        return mo_arr.copy()
+    mo1 = np.hstack(mo_out_list)
+    if mo1.shape[1] != nmo:
+        raise GDFTError(
+            f"symmetrize_space produced {mo1.shape[1]} orbitals, expected {nmo}",
+            code=ffi.GDFT_ERR_RUNTIME,
+        )
+    # Reorder columns to best match original orbital order
+    ov_orig = np.abs(mo_arr.T @ ovlp @ mo1)
+    order: list[int] = []
+    used: set[int] = set()
+    for i in range(nmo):
+        cand = int(np.argmax([ov_orig[i, j] if j not in used else -1.0 for j in range(nmo)]))
+        order.append(cand)
+        used.add(cand)
+    return np.ascontiguousarray(mo1[:, order], dtype=np.float64)
 
 
 geom = SimpleNamespace(
@@ -512,4 +578,5 @@ __all__ = [
     "symm_adapted_basis",
     "symm_orb",
     "symmetrize_orb",
+    "symmetrize_space",
 ]

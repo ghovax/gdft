@@ -42,7 +42,9 @@ class CCSD:
     def __init__(
         self,
         mf: _SCFBase,
-        frozen: int | list[int] | tuple[int, ...] | None = 0,
+        frozen: int | list[int] | tuple[int, ...] | None = None,
+        mo_coeff: np.ndarray | None = None,
+        mo_occ: np.ndarray | None = None,
         *,
         conv_tol: float = 0.0,
         max_cycle: int = 0,
@@ -64,6 +66,10 @@ class CCSD:
         self.schwarz_tol = float(schwarz_tol)
         self.with_dlpno = bool(dlpno)
         self.pno_preset = _normalize_pno_preset(pno_preset)
+        self.mo_coeff: Any = mf.mo_coeff if mo_coeff is None else mo_coeff
+        self.mo_occ: Any = mf.mo_occ if mo_occ is None else mo_occ
+        self.t1: Any = None
+        self.t2: Any = None
         self.e_hf: float = 0.0
         self.e_corr: float = 0.0
         self.e_tot: float = 0.0
@@ -137,8 +143,9 @@ class CCSD:
         finally:
             require_lib_gdft().gdft_cc_res_free(ctypes.byref(out))
 
-    def kernel(self) -> tuple[float, Any, Any]:
+    def kernel(self, t1: Any = None, t2: Any = None, eris: Any = None) -> tuple[float, Any, Any]:
         """Run the C11 coupled-cluster or CI calculation and return ``(e_corr, t1, t2)`` in Hartree."""
+        del t1, t2, eris
         self.e_hf, self.e_corr, self.e_tot, self.converged, self.exc_ha = self._exec_kind(self._cc_kind)
         return self.e_corr, None, None
 
@@ -211,15 +218,36 @@ class CCSD:
         e_t, _ = td.kernel()
         return np.asarray(e_t, dtype=np.float64), None
 
-    def eomip_ccsd(self, nroots: int = 1) -> tuple[np.ndarray, None]:
+    def eomip_ccsd(
+        self,
+        nroots: int = 1,
+        left: bool = False,
+        koopmans: bool = False,
+        guess: Any = None,
+        partition: Any = None,
+        eris: Any = None,
+    ) -> tuple[np.ndarray, None]:
         """Compute vertical ionization potentials (IP-EOM-CCSD) in Hartree."""
+        del left, koopmans, guess, partition, eris
         _, _, _, _, exc = self._exec_kind(ffi.GDFT_CC_EOM_IP, nstates=int(nroots))
         return (exc if exc is not None else np.empty(0, dtype=np.float64)), None
 
-    def eomea_ccsd(self, nroots: int = 1) -> tuple[np.ndarray, None]:
+    def eomea_ccsd(
+        self,
+        nroots: int = 1,
+        left: bool = False,
+        koopmans: bool = False,
+        guess: Any = None,
+        partition: Any = None,
+        eris: Any = None,
+    ) -> tuple[np.ndarray, None]:
         """Compute vertical electron affinities (EA-EOM-CCSD) in Hartree."""
+        del left, koopmans, guess, partition, eris
         _, _, _, _, exc = self._exec_kind(ffi.GDFT_CC_EOM_EA, nstates=int(nroots))
         return (exc if exc is not None else np.empty(0, dtype=np.float64)), None
+
+    ipccsd = eomip_ccsd
+    eaccsd = eomea_ccsd
 
 
 class CCSDT(CCSD):

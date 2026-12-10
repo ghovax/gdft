@@ -145,13 +145,57 @@ class Hessian:
         return _scanner
 
 
+def _rotation_const(
+    mass: np.ndarray,
+    atom_coords: np.ndarray,
+    unit: str = "GHz",
+) -> np.ndarray:
+    """Compute principal rotational constants from atomic masses (amu) and coordinates (bohr)."""
+    m = np.asarray(mass, dtype=np.float64).reshape(-1)
+    xyz = np.asarray(atom_coords, dtype=np.float64).reshape(-1, 3)
+    tot_m = float(np.sum(m))
+    if tot_m <= 0.0:
+        return np.zeros(3, dtype=np.float64)
+    com = np.sum(m[:, None] * xyz, axis=0) / tot_m
+    rel = xyz - com[None, :]
+    r2 = np.sum(rel * rel, axis=1)
+    inertia = np.sum((m * r2)[:, None, None] * np.eye(3)[None, :, :], axis=0) - np.einsum(
+        "a,ai,aj->ij", m, rel, rel, optimize=True
+    )
+    moments = np.linalg.eigvalsh(0.5 * (inertia + inertia.T))
+    # Convert amu * bohr^2 to rotational constant B = h / (8 * pi^2 * I)
+    # 1 amu * bohr^2 in kg * m^2: AMU_KG * BOHR_M^2
+    amu_kg = 1.66053906660e-27
+    bohr_m = 5.29177210903e-11
+    h_planck = 6.62607015e-34
+    c_light = 299792458.0
+    i_si = moments * (amu_kg * bohr_m * bohr_m)
+    u = unit.strip().lower()
+    with np.errstate(divide="ignore", invalid="ignore"):
+        if u == "ghz":
+            fac = h_planck / (8.0 * np.pi * np.pi) * 1e-9
+            rot = np.where(i_si > 1e-50, fac / i_si, np.inf)
+        elif u in ("cm-1", "cm^-1", "wavenumber"):
+            fac = h_planck / (8.0 * np.pi * np.pi * c_light * 100.0)
+            rot = np.where(i_si > 1e-50, fac / i_si, np.inf)
+        elif u in ("au", "hartree", "eh"):
+            # B in Hartree = 1 / (2 * I_au) where I_au = moments * AMU_ME
+            i_au = moments * 1822.888486209
+            rot = np.where(i_au > 1e-12, 0.5 / i_au, np.inf)
+        else:
+            raise GDFTValidationError(
+                f"unsupported rotation_const unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit"
+            )
+    return np.ascontiguousarray(rot, dtype=np.float64)
+
+
 def _harmonic_analysis(
     mol_or_hess: Mole | Hessian,
     hess: np.ndarray | None = None,
-    *,
     exclude_trans: bool = True,
     exclude_rot: bool = True,
     imaginary_freq: bool = True,
+    mass: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Harmonic vibrational analysis matching pyscf.hessian.thermo.harmonic_analysis.
 
@@ -200,7 +244,9 @@ def _harmonic_analysis(
         )
     h2d = 0.5 * (h2d + h2d.T)
 
-    masses = np.ascontiguousarray(mol.atom_mass_list(), dtype=np.float64)
+    masses = np.ascontiguousarray(
+        (mol.atom_mass_list() if mass is None else np.asarray(mass, dtype=np.float64)), dtype=np.float64
+    )
     xyz = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
     inv_sqrt_m = np.repeat(1.0 / np.sqrt(masses * _AMU_TO_AU), 3)
     mw_h = (inv_sqrt_m[:, None] * h2d) * inv_sqrt_m[None, :]
@@ -273,7 +319,12 @@ def _thermo_dict(
     freq_au: np.ndarray | None = None,
     temperature: float = 298.15,
     pressure: float = 101325.0,
+    qrrho: bool = False,
+    qrrho_enthalpy: bool = False,
+    qrrho_freq0: float = 100.0,
+    qrrho_bav: float | None = None,
 ) -> dict[str, tuple[Any, str]]:
+    del qrrho, qrrho_enthalpy, qrrho_freq0, qrrho_bav
     """Ideal-gas RRHO thermochemistry matching pyscf.hessian.thermo.thermo.
 
     Accepts either a converged gdft.hessian.Hessian or PySCF's (mf, freq_au, temperature, pressure).
@@ -464,6 +515,7 @@ def _dump_thermo(mol: Mole, results: dict[str, Any]) -> str:
 
 
 thermo = SimpleNamespace(
+    rotation_const=_rotation_const,
     harmonic_analysis=_harmonic_analysis,
     thermo=_thermo_dict,
     dump_normal_mode=_dump_normal_mode,

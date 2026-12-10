@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 
@@ -124,22 +125,66 @@ def schmidt(s: np.ndarray) -> np.ndarray:
     return np.linalg.inv(chol).T
 
 
-def orth_ao(mol: Mole, method: str = "meta_lowdin", s: np.ndarray | None = None) -> np.ndarray:
-    """Construct orthogonalized AO basis transformation matrix mirroring pyscf.lo.orth_ao."""
+def canonical(s: np.ndarray, tol: float = 1e-7) -> np.ndarray:
+    r"""Canonical orthogonalization :math:`X = U s^{-1/2}` dropping eigenvalues below ``tol``."""
+    s_arr = np.asarray(s, dtype=np.float64)
+    evals, evecs = np.linalg.eigh(0.5 * (s_arr + s_arr.T))
+    keep = evals > float(tol)
+    return np.ascontiguousarray(evecs[:, keep] / np.sqrt(evals[keep])[None, :], dtype=np.float64)
+
+
+def cholesky_mos(mo_coeff: np.ndarray) -> np.ndarray:
+    r"""Localize orbitals via pivoted Cholesky factorization of :math:`D = C C^\dagger` (mirrors ``pyscf.lo.cholesky_mos``)."""
+    from scipy.linalg.lapack import dpstrf
+
+    c = np.asarray(mo_coeff, dtype=np.float64)
+    if c.ndim != 2:
+        raise GDFTValidationError("mo_coeff must be a 2D array (nao, nmo)", code=ffi.GDFT_ERR_PARAM, field="mo_coeff")
+    _nao, nmo = c.shape
+    dens = np.asfortranarray(c @ c.T, dtype=np.float64)
+    fac, piv, rank, info = dpstrf(dens, lower=1)
+    if info < 0:
+        raise GDFTError(f"dpstrf failed with info={info}", code=ffi.GDFT_ERR_RUNTIME)
+    if int(rank) < nmo:
+        raise GDFTError(f"rank {rank} lower than nmo {nmo}", code=ffi.GDFT_ERR_RUNTIME)
+    low = np.tril(fac)[:, :nmo]
+    inv_piv = np.argsort(piv - 1)
+    return np.ascontiguousarray(low[inv_piv, :], dtype=np.float64)
+
+
+def orth_ao(
+    mf_or_mol: Any,
+    method: str = "meta_lowdin",
+    pre_orth_ao: Any = "ANO",
+    s: np.ndarray | None = None,
+    adjust_phase: bool = True,
+    tol: float = 1e-7,
+) -> np.ndarray:
+    """Construct orthogonalized AO basis transformation matrix mirroring ``pyscf.lo.orth_ao``."""
+    del pre_orth_ao
+    mol = mf_or_mol if isinstance(mf_or_mol, Mole) else getattr(mf_or_mol, "mol", None)
     if not isinstance(mol, Mole):
         raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
     mol._ensure_built()
     ovlp = np.asarray(s, dtype=np.float64) if s is not None else eval_intor(mol, "int1e_ovlp")
     m = method.strip().lower()
     if m in ("lowdin", "meta_lowdin", "meta-lowdin", "nao"):
-        return lowdin(ovlp)
-    if m == "schmidt":
-        return schmidt(ovlp)
-    raise GDFTValidationError(
-        f"unsupported orth_ao method '{method}'",
-        code=ffi.GDFT_ERR_PARAM,
-        field="method",
-    )
+        c_orth = lowdin(ovlp)
+    elif m == "schmidt":
+        c_orth = schmidt(ovlp)
+    elif m in ("canonical", "canon"):
+        c_orth = canonical(ovlp, tol=tol)
+    else:
+        raise GDFTValidationError(
+            f"unsupported orth_ao method '{method}'",
+            code=ffi.GDFT_ERR_PARAM,
+            field="method",
+        )
+    if adjust_phase and c_orth.shape[0] == c_orth.shape[1]:
+        diag = np.diag(c_orth)
+        signs = np.where(diag < 0.0, -1.0, 1.0)
+        c_orth = c_orth * signs[None, :]
+    return np.ascontiguousarray(c_orth, dtype=np.float64)
 
 
 orth = SimpleNamespace(
@@ -147,8 +192,10 @@ orth = SimpleNamespace(
     lowdin=lowdin,
     vec_lowdin=vec_lowdin,
     schmidt=schmidt,
+    canonical=canonical,
     pre_orth_ao=orth_ao,
 )
+cholesky = SimpleNamespace(cholesky_mos=cholesky_mos)
 
 
 def _cayley_step(u: np.ndarray, g_skew: np.ndarray, step: float) -> np.ndarray:
@@ -424,6 +471,7 @@ def _ibo_localize(
 ibo = SimpleNamespace(ibo=_ibo_localize, IBO=IBO)
 boys = SimpleNamespace(Boys=Boys)
 pm = SimpleNamespace(PM=PipekMezey, PipekMezey=PipekMezey)
+pipek = SimpleNamespace(PM=PipekMezey, Pipek=PipekMezey, PipekMezey=PipekMezey)
 edmiston = SimpleNamespace(ER=ER)
 
 __all__ = [
@@ -433,11 +481,15 @@ __all__ = [
     "Boys",
     "PipekMezey",
     "boys",
+    "canonical",
+    "cholesky",
+    "cholesky_mos",
     "edmiston",
     "ibo",
     "lowdin",
     "orth",
     "orth_ao",
+    "pipek",
     "pm",
     "schmidt",
     "vec_lowdin",

@@ -104,12 +104,146 @@ def _parse_xc(xc_code: str) -> tuple[tuple[float, float, float], list[tuple[str,
     return hyb, [(info["xc"], 1.0)]
 
 
-def _eval_xc_slater_vwn(rho: np.ndarray, spin: int = 0) -> tuple[np.ndarray, tuple[np.ndarray], None, None]:
-    r = np.maximum(np.asarray(rho, dtype=np.float64), 1e-30)
-    cx = -0.75 * (3.0 / np.pi) ** (1.0 / 3.0)
-    exc = cx * np.cbrt(r)
-    vrho = (4.0 / 3.0) * exc
-    return exc, (vrho,), None, None
+def _normalize_xc_alias(xc_code: str) -> str:
+    raw = str(xc_code).strip()
+    low = raw.lower()
+    return {
+        "lda,vwn": "svwn5",
+        "lda,vwn5": "svwn5",
+        "lda": "svwn5",
+        "slater,vwn": "svwn5",
+        "pbe,pbe": "pbe",
+        "b88,lyp": "blyp",
+        "b3lypg": "b3lyp",
+    }.get(low, raw)
+
+
+def _bind_xc_eval_fn(lib: Any) -> Any:
+    fn = lib.gdft_xc_eval
+    if not getattr(lib, "_gdft_xc_eval_bound", False):
+        fn.argtypes = [
+            ctypes.POINTER(ffi.gdft_xcfun),
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int,
+        ]
+        fn.restype = None
+        lib._gdft_xc_eval_bound = True
+    return fn
+
+
+def _eval_xc_c11(
+    xc_code: str,
+    rho: np.ndarray | tuple[np.ndarray, np.ndarray],
+    spin: int = 0,
+    relativity: int = 0,
+    deriv: int = 1,
+    omega: float | None = None,
+    verbose: Any = None,
+) -> tuple[np.ndarray, tuple[np.ndarray | None, ...], None, None]:
+    """Evaluate XC energy density and first derivatives via C11 ``gdft_xc_eval``."""
+    del relativity, deriv, omega, verbose
+    alias = _normalize_xc_alias(xc_code)
+    lib = require_lib_gdft()
+    fn_handle = lib.gdft_func_open_name(alias.encode("utf-8"))
+    if not fn_handle:
+        raise GDFTValidationError(f"unknown XC functional '{xc_code}'", code=ffi.GDFT_ERR_FUNC, field="xc")
+    try:
+        fp = lib.gdft_func_get(fn_handle, 1 if int(spin) else 0)
+        if not fp:
+            raise GDFTError(f"gdft_func_get failed for '{xc_code}'", code=ffi.GDFT_ERR_RUNTIME)
+        f = fp.contents
+        lvl = int(f.level)
+        xc_fn = _bind_xc_eval_fn(lib)
+
+        if int(spin) == 0:
+            arr = np.asarray(rho, dtype=np.float64)
+            if arr.ndim == 1:
+                npt = arr.shape[0]
+                rho_c = np.ascontiguousarray(arr, dtype=np.float64)
+                sig_c = np.zeros(npt, dtype=np.float64)
+                tau_c = np.zeros(npt, dtype=np.float64)
+            else:
+                npt = arr.shape[1]
+                rho_c = np.ascontiguousarray(arr[0], dtype=np.float64)
+                if lvl >= 1:
+                    g = arr[1:4]
+                    sig_c = np.ascontiguousarray(np.einsum("kp,kp->p", g, g), dtype=np.float64)
+                else:
+                    sig_c = np.zeros(npt, dtype=np.float64)
+                if lvl >= 2:
+                    tau_c = np.ascontiguousarray(arr[-1], dtype=np.float64)
+                else:
+                    tau_c = np.zeros(npt, dtype=np.float64)
+            exc_c = np.zeros(npt, dtype=np.float64)
+            vr_c = np.zeros(npt, dtype=np.float64)
+            vs_c = np.zeros(npt, dtype=np.float64)
+            vt_c = np.zeros(npt, dtype=np.float64)
+            xc_fn(
+                ctypes.byref(f.xc),
+                1,
+                npt,
+                rho_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                sig_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if sig_c is not None else None,
+                tau_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if tau_c is not None else None,
+                exc_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                vr_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                vs_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vs_c is not None else None,
+                vt_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vt_c is not None else None,
+                0,
+            )
+            return exc_c, (vr_c, vs_c if lvl >= 1 else None, None, vt_c if lvl >= 2 else None), None, None
+
+        # Spin-polarized (spin != 0)
+        ra = np.asarray(rho[0], dtype=np.float64)
+        rb = np.asarray(rho[1], dtype=np.float64)
+        if ra.ndim == 1:
+            npt = ra.shape[0]
+            rho_c = np.ascontiguousarray(np.stack([ra, rb], axis=1), dtype=np.float64)
+            sig_c = np.zeros((npt, 3), dtype=np.float64)
+            tau_c = np.zeros((npt, 2), dtype=np.float64)
+        else:
+            npt = ra.shape[1]
+            rho_c = np.ascontiguousarray(np.stack([ra[0], rb[0]], axis=1), dtype=np.float64)
+            if lvl >= 1:
+                ga, gb = ra[1:4], rb[1:4]
+                saa = np.einsum("kp,kp->p", ga, ga)
+                sab = np.einsum("kp,kp->p", ga, gb)
+                sbb = np.einsum("kp,kp->p", gb, gb)
+                sig_c = np.ascontiguousarray(np.stack([saa, sab, sbb], axis=1), dtype=np.float64)
+            else:
+                sig_c = np.zeros((npt, 3), dtype=np.float64)
+            if lvl >= 2:
+                tau_c = np.ascontiguousarray(np.stack([ra[-1], rb[-1]], axis=1), dtype=np.float64)
+            else:
+                tau_c = np.zeros((npt, 2), dtype=np.float64)
+        exc_c = np.zeros(npt, dtype=np.float64)
+        vr_c = np.zeros((npt, 2), dtype=np.float64)
+        vs_c = np.zeros((npt, 3), dtype=np.float64)
+        vt_c = np.zeros((npt, 2), dtype=np.float64)
+        xc_fn(
+            ctypes.byref(f.xc),
+            2,
+            npt,
+            rho_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            sig_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if sig_c is not None else None,
+            tau_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if tau_c is not None else None,
+            exc_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            vr_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            vs_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vs_c is not None else None,
+            vt_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vt_c is not None else None,
+            0,
+        )
+        return exc_c, (vr_c, vs_c if lvl >= 1 else None, None, vt_c if lvl >= 2 else None), None, None
+    finally:
+        lib.gdft_func_close(fn_handle)
 
 
 libxc = SimpleNamespace(
@@ -121,9 +255,7 @@ libxc = SimpleNamespace(
     is_gga=_is_gga,
     is_meta_gga=_is_meta_gga,
     parse_xc=_parse_xc,
-    eval_xc=lambda xc_code, rho, spin=0, relativity=0, deriv=1, omega=None, verbose=None: _eval_xc_slater_vwn(
-        rho, spin=spin
-    ),
+    eval_xc=_eval_xc_c11,
 )
 
 
@@ -176,68 +308,111 @@ def _solid_harmonics(ang: int, dx: np.ndarray, dy: np.ndarray, dz: np.ndarray, c
 
 
 class NumInt:
-    """Numerical integration driver mirroring pyscf.dft.numint.NumInt."""
+    """Numerical integration driver mirroring ``pyscf.dft.numint.NumInt`` (C11-backed)."""
 
-    def eval_ao(self, mol: Mole, coords: np.ndarray, deriv: int = 0) -> np.ndarray:
-        """Evaluate AO basis functions (and optional 1st derivatives) at grid coordinates (ngrid, 3) in bohr."""
-        from ._intor import _BAS_SLOTS, _NCTR_OF, _NPRIM_OF, _PTR_COEFF, _PTR_EXP, _build_cint_tables
+    def eval_ao(
+        self,
+        mol: Mole,
+        coords: np.ndarray,
+        deriv: int = 0,
+        shls_slice: tuple[int, int] | None = None,
+        non0tab: Any = None,
+        cutoff: float | None = None,
+        out: np.ndarray | None = None,
+        verbose: Any = None,
+    ) -> np.ndarray:
+        """Evaluate AO basis functions and analytical derivatives up to order 2 via C11 ``gdft_xc_bas_eval``."""
+        from ._intor import eval_gto_c11
 
+        del non0tab, cutoff, verbose
         mol._ensure_built()
-        pts = np.ascontiguousarray(np.asarray(coords, dtype=np.float64).reshape(-1, 3))
-        npts = pts.shape[0]
-        tbl = _build_cint_tables(mol)
-        atom_xyz = mol.atom_coords(unit="Bohr")
-        out = np.zeros((npts, tbl.nao), dtype=np.float64)
-
-        for sh in range(tbl.nbas):
-            a = int(tbl.sh_atom[sh])
-            ang = int(tbl.sh_l[sh])
-            npr = int(tbl.bas[sh * _BAS_SLOTS + _NPRIM_OF])
-            nct = int(tbl.bas[sh * _BAS_SLOTS + _NCTR_OF])
-            p_exp = int(tbl.bas[sh * _BAS_SLOTS + _PTR_EXP])
-            p_cof = int(tbl.bas[sh * _BAS_SLOTS + _PTR_COEFF])
-
-            exps = tbl.env[p_exp : p_exp + npr]
-            cofs = tbl.env[p_cof : p_cof + npr * nct].reshape(nct, npr)
-
-            dr = pts - atom_xyz[a]
-            dx, dy, dz = dr[:, 0], dr[:, 1], dr[:, 2]
-            r2 = dx * dx + dy * dy + dz * dz
-            # Radial part: (nct, npts)
-            rad = cofs @ np.exp(-exps[:, None] * r2[None, :])
-            # Angular part: (nfn, npts)
-            ang_vals = _solid_harmonics(ang, dx, dy, dz, tbl.use_cart)
-            # Combine (nct, nfn, npts) -> (npts, nct * nfn)
-            blk = (rad[:, None, :] * ang_vals[None, :, :]).reshape(nct * ang_vals.shape[0], npts).T
-            ao0 = int(tbl.ao_offs[sh])
-            ao1 = int(tbl.ao_offs[sh + 1])
-            out[:, ao0:ao1] = blk
-
-        if deriv == 0:
+        res = eval_gto_c11(mol, coords, deriv=int(deriv), shls_slice=shls_slice)
+        if out is not None:
+            out[...] = res
             return out
-        # Finite-difference Cartesian gradients for deriv == 1
-        h = 1e-6
-        grads = [out]
-        for axis in range(3):
-            p_plus = pts.copy()
-            p_minus = pts.copy()
-            p_plus[:, axis] += h
-            p_minus[:, axis] -= h
-            grads.append((self.eval_ao(mol, p_plus, deriv=0) - self.eval_ao(mol, p_minus, deriv=0)) / (2.0 * h))
-        return np.stack(grads, axis=0)
+        return res
 
-    def eval_rho(self, mol: Mole, ao: np.ndarray, dm: np.ndarray, xctype: str = "LDA") -> np.ndarray:
-        """Evaluate electron density rho(r) (and grad rho for GGA) from AO values and density matrix."""
-        del mol
+    def eval_rho(
+        self,
+        mol: Mole,
+        ao: np.ndarray,
+        dm: np.ndarray,
+        non0tab: Any = None,
+        xctype: str = "LDA",
+        hermi: int = 0,
+        with_lapl: bool = True,
+        verbose: Any = None,
+    ) -> np.ndarray:
+        r"""Evaluate electron density :math:`\rho(\mathbf{r})` (and gradient / kinetic energy density) from AO and DM."""
+        del mol, non0tab, hermi, verbose
         ao_arr = np.asarray(ao, dtype=np.float64)
         dm_arr = np.asarray(dm, dtype=np.float64)
-        if xctype.upper() == "LDA" or ao_arr.ndim == 2:
-            c = ao_arr @ dm_arr
-            return np.einsum("pi,pi->p", c, ao_arr, optimize=True)
+        xct = xctype.strip().upper()
+        if xct == "LDA" or ao_arr.ndim == 2:
+            ao0 = ao_arr if ao_arr.ndim == 2 else ao_arr[0]
+            c = ao0 @ dm_arr
+            return np.einsum("pi,pi->p", c, ao0, optimize=True)
         c0 = ao_arr[0] @ dm_arr
         rho0 = np.einsum("pi,pi->p", c0, ao_arr[0], optimize=True)
         rho1 = 2.0 * np.einsum("pi,kpi->kp", c0, ao_arr[1:4], optimize=True)
-        return np.vstack([rho0[None, :], rho1])
+        if xct == "GGA":
+            return np.vstack([rho0[None, :], rho1])
+        # MGGA
+        tau = 0.5 * sum(np.einsum("pi,pi->p", ao_arr[k] @ dm_arr, ao_arr[k], optimize=True) for k in (1, 2, 3))
+        if with_lapl:
+            if ao_arr.shape[0] >= 10:
+                lapl_ao = ao_arr[4] + ao_arr[7] + ao_arr[9]
+                lapl = 2.0 * np.einsum("pi,pi->p", c0, lapl_ao, optimize=True) + 4.0 * tau
+            else:
+                lapl = np.zeros_like(rho0)
+            return np.vstack([rho0[None, :], rho1, lapl[None, :], tau[None, :]])
+        return np.vstack([rho0[None, :], rho1, tau[None, :]])
+
+    def eval_rho2(
+        self,
+        mol: Mole,
+        ao: np.ndarray,
+        mo_coeff: np.ndarray,
+        mo_occ: np.ndarray,
+        non0tab: Any = None,
+        xctype: str = "LDA",
+        with_lapl: bool = True,
+        verbose: Any = None,
+    ) -> np.ndarray:
+        r"""Evaluate electron density :math:`\rho(\mathbf{r})` from MO coefficients and occupations."""
+        del mol, non0tab, verbose
+        ao_arr = np.asarray(ao, dtype=np.float64)
+        mo_c = np.asarray(mo_coeff, dtype=np.float64)
+        occ = np.asarray(mo_occ, dtype=np.float64)
+        pos = occ > 0.0
+        xct = xctype.strip().upper()
+        npt = ao_arr.shape[0] if ao_arr.ndim == 2 else ao_arr.shape[1]
+        if not np.any(pos):
+            if xct == "LDA":
+                return np.zeros(npt, dtype=np.float64)
+            if xct == "GGA":
+                return np.zeros((4, npt), dtype=np.float64)
+            return np.zeros((6 if with_lapl else 5, npt), dtype=np.float64)
+        cpos = mo_c[:, pos] * np.sqrt(occ[pos])[None, :]
+        if xct == "LDA" or ao_arr.ndim == 2:
+            ao0 = ao_arr if ao_arr.ndim == 2 else ao_arr[0]
+            psi = ao0 @ cpos
+            return np.einsum("pi,pi->p", psi, psi, optimize=True)
+        psi0 = ao_arr[0] @ cpos
+        rho0 = np.einsum("pi,pi->p", psi0, psi0, optimize=True)
+        dpsi = np.einsum("kpi,ij->kpj", ao_arr[1:4], cpos, optimize=True)
+        rho1 = 2.0 * np.einsum("pi,kpi->kp", psi0, dpsi, optimize=True)
+        if xct == "GGA":
+            return np.vstack([rho0[None, :], rho1])
+        tau = 0.5 * np.einsum("kpi,kpi->p", dpsi, dpsi, optimize=True)
+        if with_lapl:
+            if ao_arr.shape[0] >= 10:
+                lapl_psi = (ao_arr[4] + ao_arr[7] + ao_arr[9]) @ cpos
+                lapl = 2.0 * np.einsum("pi,pi->p", psi0, lapl_psi, optimize=True) + 4.0 * tau
+            else:
+                lapl = np.zeros_like(rho0)
+            return np.vstack([rho0[None, :], rho1, lapl[None, :], tau[None, :]])
+        return np.vstack([rho0[None, :], rho1, tau[None, :]])
 
     def get_rho(self, mol: Mole, dm: np.ndarray, grids: Any) -> np.ndarray:
         """Evaluate electron density on grid coordinates."""
@@ -246,8 +421,154 @@ class NumInt:
         return self.eval_rho(mol, ao, dm, xctype="LDA")
 
     def eval_xc(self, xc_code: str, rho: np.ndarray, spin: int = 0, **kwargs: Any) -> Any:
-        """Evaluate XC energy density and potential derivatives for ``xc_code`` and ``rho`` via C11 libxc."""
+        """Evaluate XC energy density and potential derivatives for ``xc_code`` and ``rho`` via C11 ``gdft_xc_eval``."""
         return libxc.eval_xc(xc_code, rho, spin=spin, **kwargs)
+
+    def nr_rks(
+        self,
+        mol: Mole,
+        grids: Any,
+        xc_code: str,
+        dms: np.ndarray,
+        relativity: int = 0,
+        hermi: int = 1,
+        max_memory: int = 2000,
+        verbose: Any = None,
+    ) -> tuple[float | np.ndarray, float | np.ndarray, np.ndarray]:
+        """Integrate restricted Kohn-Sham XC energy and potential matrix via C11 ``gdft_xc_bas_eval`` and ``gdft_xc_eval``."""
+        del relativity, max_memory, verbose
+        mol._ensure_built()
+        if getattr(grids, "coords", None) is None or getattr(grids, "weights", None) is None:
+            grids.build(mol)
+        coords = np.asarray(grids.coords, dtype=np.float64)
+        weights = np.asarray(grids.weights, dtype=np.float64)
+        dm_arr = np.asarray(dms, dtype=np.float64)
+        single = dm_arr.ndim == 2
+        dm_list = dm_arr[None, :, :] if single else dm_arr
+        nset, nao, _ = dm_list.shape
+
+        xct = _xc_type(xc_code)
+        deriv = 0 if xct == "LDA" else 1
+        ao = self.eval_ao(mol, coords, deriv=deriv)
+        ao0 = ao if deriv == 0 else ao[0]
+
+        nelec = np.zeros(nset, dtype=np.float64)
+        excsum = np.zeros(nset, dtype=np.float64)
+        vmat = np.zeros((nset, nao, nao), dtype=np.float64)
+
+        for i in range(nset):
+            rho = self.eval_rho(mol, ao, dm_list[i], xctype=xct, hermi=hermi, with_lapl=False)
+            rho0 = rho if rho.ndim == 1 else rho[0]
+            exc, vxc, _, _ = self.eval_xc(xc_code, rho, spin=0)
+            vrho, vsigma, _, vtau = vxc
+            den = rho0 * weights
+            nelec[i] = float(np.sum(den))
+            excsum[i] = float(np.dot(den, exc))
+            if xct == "LDA":
+                wv = weights * vrho
+                vmat[i] = (ao0 * wv[:, None]).T @ ao0
+            elif xct == "GGA":
+                wv0 = 0.5 * weights * vrho
+                wvg = 2.0 * weights * vsigma
+                aow = ao0 * wv0[:, None]
+                for k in range(3):
+                    aow += ao[k + 1] * (wvg * rho[k + 1])[:, None]
+                v = ao0.T @ aow
+                vmat[i] = v + v.T
+            else:
+                wv0 = 0.5 * weights * vrho
+                wvg = 2.0 * weights * vsigma
+                aow = ao0 * wv0[:, None]
+                for k in range(3):
+                    aow += ao[k + 1] * (wvg * rho[k + 1])[:, None]
+                v = ao0.T @ aow
+                v = v + v.T
+                if vtau is not None:
+                    wvt = 0.5 * weights * vtau
+                    for k in range(1, 4):
+                        v += (ao[k] * wvt[:, None]).T @ ao[k]
+                vmat[i] = v
+
+        if single:
+            return float(nelec[0]), float(excsum[0]), vmat[0]
+        return nelec, excsum, vmat
+
+    def nr_uks(
+        self,
+        mol: Mole,
+        grids: Any,
+        xc_code: str,
+        dms: Any,
+        relativity: int = 0,
+        hermi: int = 1,
+        max_memory: int = 2000,
+        verbose: Any = None,
+    ) -> tuple[np.ndarray, float | np.ndarray, np.ndarray]:
+        """Integrate unrestricted Kohn-Sham XC energy and spin-resolved potential matrices via C11 kernels."""
+        del relativity, max_memory, verbose
+        mol._ensure_built()
+        if getattr(grids, "coords", None) is None or getattr(grids, "weights", None) is None:
+            grids.build(mol)
+        coords = np.asarray(grids.coords, dtype=np.float64)
+        weights = np.asarray(grids.weights, dtype=np.float64)
+        dm_arr = np.asarray(dms, dtype=np.float64)
+        single = dm_arr.ndim == 3
+        if single:
+            dma_list = dm_arr[0:1]
+            dmb_list = dm_arr[1:2]
+        else:
+            dma_list = dm_arr[0]
+            dmb_list = dm_arr[1]
+        nset, nao, _ = dma_list.shape
+
+        xct = _xc_type(xc_code)
+        deriv = 0 if xct == "LDA" else 1
+        ao = self.eval_ao(mol, coords, deriv=deriv)
+        ao0 = ao if deriv == 0 else ao[0]
+
+        nelec = np.zeros((2, nset), dtype=np.float64)
+        excsum = np.zeros(nset, dtype=np.float64)
+        vmat = np.zeros((2, nset, nao, nao), dtype=np.float64)
+
+        for i in range(nset):
+            rhoa = self.eval_rho(mol, ao, dma_list[i], xctype=xct, hermi=hermi, with_lapl=False)
+            rhob = self.eval_rho(mol, ao, dmb_list[i], xctype=xct, hermi=hermi, with_lapl=False)
+            ra0 = rhoa if rhoa.ndim == 1 else rhoa[0]
+            rb0 = rhob if rhob.ndim == 1 else rhob[0]
+            exc, vxc, _, _ = self.eval_xc(xc_code, (rhoa, rhob), spin=1)
+            vrho, vsigma, _, vtau = vxc
+            dena = ra0 * weights
+            denb = rb0 * weights
+            nelec[0, i] = float(np.sum(dena))
+            nelec[1, i] = float(np.sum(denb))
+            excsum[i] = float(np.dot(dena + denb, exc))
+            if xct == "LDA":
+                vmat[0, i] = (ao0 * (weights * vrho[:, 0])[:, None]).T @ ao0
+                vmat[1, i] = (ao0 * (weights * vrho[:, 1])[:, None]).T @ ao0
+            else:
+                aowa = ao0 * (0.5 * weights * vrho[:, 0])[:, None]
+                aowb = ao0 * (0.5 * weights * vrho[:, 1])[:, None]
+                for k in range(3):
+                    wa = weights * (2.0 * vsigma[:, 0] * rhoa[k + 1] + vsigma[:, 1] * rhob[k + 1])
+                    wb = weights * (2.0 * vsigma[:, 2] * rhob[k + 1] + vsigma[:, 1] * rhoa[k + 1])
+                    aowa += ao[k + 1] * wa[:, None]
+                    aowb += ao[k + 1] * wb[:, None]
+                va = ao0.T @ aowa
+                vb = ao0.T @ aowb
+                va = va + va.T
+                vb = vb + vb.T
+                if xct != "GGA" and vtau is not None:
+                    wta = 0.5 * weights * vtau[:, 0]
+                    wtb = 0.5 * weights * vtau[:, 1]
+                    for k in range(1, 4):
+                        va += (ao[k] * wta[:, None]).T @ ao[k]
+                        vb += (ao[k] * wtb[:, None]).T @ ao[k]
+                vmat[0, i] = va
+                vmat[1, i] = vb
+
+        if single:
+            return nelec[:, 0], float(excsum[0]), vmat[:, 0]
+        return nelec, excsum, vmat
 
 
 _default_ni = NumInt()
@@ -255,8 +576,11 @@ numint = SimpleNamespace(
     NumInt=NumInt,
     eval_ao=_default_ni.eval_ao,
     eval_rho=_default_ni.eval_rho,
+    eval_rho2=_default_ni.eval_rho2,
     get_rho=_default_ni.get_rho,
     eval_xc=_default_ni.eval_xc,
+    nr_rks=_default_ni.nr_rks,
+    nr_uks=_default_ni.nr_uks,
 )
 
 
@@ -287,11 +611,20 @@ class Grids:
     prune_tol: float = 0.0
     ao_cut: float = 0.0
     becke_cut: float = 0.0
+    radi_method: Any = "treutler_ahlrichs"
+    becke_scheme: Any = "original_becke"
     coords: np.ndarray | None = None
     weights: np.ndarray | None = None
 
-    def build(self, mol: Mole | None = None) -> Grids:
-        """Populate grid coordinates and Becke weights in memory."""
+    def build(
+        self,
+        mol: Mole | None = None,
+        with_non0tab: bool = False,
+        sort_grids: bool = True,
+        **kwargs: Any,
+    ) -> Grids:
+        """Populate grid coordinates and Becke weights in memory (PySCF ``Grids.build`` compatible)."""
+        del with_non0tab, sort_grids, kwargs
         if mol is not None:
             self.coords, self.weights = build_molecular_grid(mol, level=self.level or 3)
         return self

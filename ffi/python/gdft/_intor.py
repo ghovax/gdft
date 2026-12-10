@@ -241,16 +241,237 @@ def _parse_intor_name(intor_name: str) -> tuple[str, bool | None]:
     return raw, None
 
 
-def eval_intor(mol: Mole, intor_name: str, *, comp: int | None = None, hermi: int = 0) -> np.ndarray:
+class _GdftMol(ctypes.Structure):
+    """Exact mirror of internal C ``gdft_mol`` (``src/drv/priv.h``) for C11 basis/XC kernels."""
+
+    _fields_ = [
+        ("natm", ctypes.c_int),
+        ("nbas", ctypes.c_int),
+        ("nao", ctypes.c_int),
+        ("nelec", ctypes.c_int),
+        ("nocc", ctypes.c_int),
+        ("nspin", ctypes.c_int),
+        ("nel", ctypes.c_int * 2),
+        ("atm", ctypes.POINTER(ctypes.c_int)),
+        ("bas", ctypes.POINTER(ctypes.c_int)),
+        ("z", ctypes.POINTER(ctypes.c_int)),
+        ("env", ctypes.POINTER(ctypes.c_double)),
+        ("xyz_d", ctypes.POINTER(ctypes.c_double)),
+        ("xyz_f", ctypes.POINTER(ctypes.c_double)),
+        ("env_len", ctypes.c_int),
+        ("ao_offs", ctypes.POINTER(ctypes.c_int64)),
+        ("ao_sh", ctypes.POINTER(ctypes.c_int64)),
+        ("sh_atm", ctypes.POINTER(ctypes.c_int64)),
+        ("ctrs", ctypes.POINTER(ctypes.c_double)),
+        ("expn", ctypes.POINTER(ctypes.c_double)),
+        ("coeffs", ctypes.POINTER(ctypes.c_double)),
+        ("min_exp", ctypes.POINTER(ctypes.c_double)),
+        ("zval", ctypes.POINTER(ctypes.c_int)),
+        ("sym_z", ctypes.POINTER(ctypes.c_int)),
+        ("ecp", ctypes.c_void_p),
+        ("necp", ctypes.c_int),
+        ("atoms", ctypes.POINTER(ctypes.c_int64)),
+        ("lmom", ctypes.POINTER(ctypes.c_int64)),
+        ("prim0", ctypes.POINTER(ctypes.c_int64)),
+        ("nprim", ctypes.POINTER(ctypes.c_int64)),
+        ("c0", ctypes.POINTER(ctypes.c_int64)),
+        ("nctr", ctypes.POINTER(ctypes.c_int64)),
+        ("fn0", ctypes.POINTER(ctypes.c_int64)),
+        ("nfn", ctypes.POINTER(ctypes.c_int64)),
+        ("xc_basis", ffi.gdft_xcbas),
+    ]
+
+
+def _bind_mol_xc_fns(lib: Any) -> None:
+    if getattr(lib, "_gdft_mol_xc_bound", False):
+        return
+    lib.gdft_mol_init.argtypes = [ctypes.POINTER(_GdftMol), ctypes.POINTER(ffi.gdft_job)]
+    lib.gdft_mol_init.restype = ctypes.c_int
+    lib.gdft_mol_free.argtypes = [ctypes.POINTER(_GdftMol)]
+    lib.gdft_mol_free.restype = None
+    lib.gdft_xc_bas_eval.argtypes = [
+        ctypes.POINTER(ffi.gdft_xcbas),
+        ctypes.POINTER(ctypes.c_double),
+        ctypes.c_int64,
+        ctypes.c_int64,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_int64),
+        ctypes.c_int64,
+        ctypes.c_int64,
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_double),
+    ]
+    lib.gdft_xc_bas_eval.restype = ctypes.c_int
+    lib._gdft_mol_xc_bound = True
+
+
+def eval_gto_c11(
+    mol: Mole,
+    coords: np.ndarray,
+    *,
+    deriv: int = 0,
+    cart: bool | None = None,
+    shls_slice: tuple[int, int] | None = None,
+) -> np.ndarray:
+    """Evaluate AO values and analytical Cartesian derivatives up to order 2 via C11 ``gdft_xc_bas_eval``."""
+    order = int(deriv)
+    if order < 0 or order > 2:
+        raise GDFTValidationError(
+            f"deriv={order} not supported (expected 0, 1, or 2)",
+            code=ffi.GDFT_ERR_PARAM,
+            field="deriv",
+        )
+    pts = np.asarray(coords, dtype=np.float64).reshape(-1, 3)
+    npt = int(pts.shape[0])
+    ncomp = (order + 1) * (order + 2) * (order + 3) // 6
+    job, fn_handle, _lib, _keep = _init_c_job(mol, cart=cart)
+    lib = require_lib_gdft()
+    _bind_mol_xc_fns(lib)
+    cm = _GdftMol()
+    rc = int(lib.gdft_mol_init(ctypes.byref(cm), ctypes.byref(job)))
+    if rc != 0:
+        lib.gdft_func_close(fn_handle)
+        raise GDFTError(f"gdft_mol_init failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
+    try:
+        nsh_tot = int(cm.xc_basis.nshell)
+        ao_offs = np.ctypeslib.as_array(cm.ao_offs, shape=(nsh_tot + 1,))
+        if shls_slice is not None:
+            sh0, sh1 = int(shls_slice[0]), int(shls_slice[1])
+            if sh0 < 0 or sh1 > nsh_tot or sh0 > sh1:
+                raise GDFTValidationError(
+                    f"shls_slice ({sh0}, {sh1}) out of range [0, {nsh_tot}]",
+                    code=ffi.GDFT_ERR_PARAM,
+                    field="shls_slice",
+                )
+        else:
+            sh0, sh1 = 0, nsh_tot
+        nact_sh = sh1 - sh0
+        nact = int(ao_offs[sh1] - ao_offs[sh0])
+        if npt == 0 or nact == 0:
+            shape = (npt, nact) if order == 0 else (ncomp, npt, nact)
+            return np.zeros(shape, dtype=np.float64)
+        shs = np.arange(sh0, sh1, dtype=np.int64)
+        pts_soa = np.ascontiguousarray(pts.T, dtype=np.float64)
+        buf = np.zeros((ncomp, nact, npt), dtype=np.float64)
+        rc2 = int(
+            lib.gdft_xc_bas_eval(
+                ctypes.byref(cm.xc_basis),
+                pts_soa.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                npt,
+                min(npt, 256),
+                order,
+                shs.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+                nact_sh,
+                nact,
+                0,
+                buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            )
+        )
+        if rc2 != 0:
+            raise GDFTError(f"gdft_xc_bas_eval failed (rc={rc2})", code=ffi.GDFT_ERR_RUNTIME)
+        if order == 0:
+            return np.ascontiguousarray(buf[0].T, dtype=np.float64)
+        return np.ascontiguousarray(np.transpose(buf, (0, 2, 1)), dtype=np.float64)
+    finally:
+        lib.gdft_mol_free(ctypes.byref(cm))
+        lib.gdft_func_close(fn_handle)
+
+
+def _pack_s2(mat: np.ndarray) -> np.ndarray:
+    """Pack the lower triangle of ``(..., n, n)`` into ``(..., n*(n+1)//2)`` (PySCF ``s2`` convention)."""
+    n = mat.shape[-1]
+    tril = np.tril_indices(n)
+    return np.ascontiguousarray(mat[..., tril[0], tril[1]], dtype=np.float64)
+
+
+def eval_intor(
+    mol: Mole,
+    intor_name: str,
+    *,
+    comp: int | None = None,
+    hermi: int = 0,
+    aosym: str = "s1",
+    out: np.ndarray | None = None,
+    shls_slice: tuple[int, ...] | None = None,
+    grids: np.ndarray | None = None,
+) -> np.ndarray:
     """Evaluate a 1-electron AO integral matrix (or int2e ERI tensor) via compiled C11 kernels."""
     base, cart_override = _parse_intor_name(intor_name)
+    tbl = _build_cint_tables(mol, cart=cart_override)
+
     if base == "int2e":
         facs = build_df_factors(mol, cart=cart_override)
-        return np.einsum("pij,pkl->ijkl", facs, facs, optimize=True)
+        if shls_slice is not None:
+            if len(shls_slice) != 8:
+                raise GDFTValidationError(
+                    "int2e shls_slice must have 8 elements", code=ffi.GDFT_ERR_PARAM, field="shls_slice"
+                )
+            i0, i1, j0, j1, k0, k1, l0, l1 = (int(x) for x in shls_slice)
+            bi = slice(int(tbl.ao_offs[i0]), int(tbl.ao_offs[i1]))
+            bj = slice(int(tbl.ao_offs[j0]), int(tbl.ao_offs[j1]))
+            bk = slice(int(tbl.ao_offs[k0]), int(tbl.ao_offs[k1]))
+            bl = slice(int(tbl.ao_offs[l0]), int(tbl.ao_offs[l1]))
+            res = np.einsum("pij,pkl->ijkl", facs[:, bi, bj], facs[:, bk, bl], optimize=True)
+        else:
+            res = np.einsum("pij,pkl->ijkl", facs, facs, optimize=True)
+        if out is not None:
+            out[...] = res
+            return out
+        return res
+
+    if base == "int1e_grids" or (base == "int1e_rinv" and grids is not None):
+        if grids is None:
+            raise GDFTValidationError("grids is required for int1e_grids", code=ffi.GDFT_ERR_PARAM, field="grids")
+        pts = np.asarray(grids, dtype=np.float64).reshape(-1, 3)
+        fn_ptr = int(tbl.ci.rinv)
+        if fn_ptr == 0:
+            raise GDFTError(f"integral kernel '{intor_name}' unavailable", code=ffi.GDFT_ERR_RUNTIME)
+        lib = require_lib_gdft()
+        atm_p = tbl.atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+        bas_p = tbl.bas.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+        env_work = tbl.env.copy()
+        env_p = env_work.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        offs_p = tbl.ao_offs.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
+        shs = np.array([0, tbl.nbas], dtype=np.int64)
+        shs_p = shs.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
+        wsize = int(lib.gdft_query_work(fn_ptr, 2, atm_p, tbl.natm, bas_p, tbl.nbas, env_p))
+        res_g = np.zeros((pts.shape[0], tbl.nao, tbl.nao), dtype=np.float64)
+        for g_idx in range(pts.shape[0]):
+            env_work[4:7] = pts[g_idx]
+            lib.gdft_int_mat(
+                fn_ptr,
+                0,
+                wsize,
+                res_g[g_idx].ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                offs_p,
+                shs_p,
+                shs_p,
+                1,
+                1,
+                tbl.nao,
+                tbl.nao,
+                atm_p,
+                tbl.natm,
+                bas_p,
+                tbl.nbas,
+                env_p,
+                0,
+            )
+        if shls_slice is not None and len(shls_slice) == 4:
+            i0, i1, j0, j1 = (int(x) for x in shls_slice)
+            res_g = np.ascontiguousarray(
+                res_g[:, int(tbl.ao_offs[i0]) : int(tbl.ao_offs[i1]), int(tbl.ao_offs[j0]) : int(tbl.ao_offs[j1])]
+            )
+        if aosym.lower() in ("s2", "s2ij"):
+            res_g = _pack_s2(res_g)
+        if out is not None:
+            out[...] = res_g
+            return out
+        return res_g
 
     spec = _INTOR_MAP.get(base)
     if spec is None:
-        supported = ", ".join(sorted([*_INTOR_MAP, "int2e"]))
+        supported = ", ".join(sorted([*_INTOR_MAP, "int1e_grids", "int2e"]))
         raise GDFTValidationError(
             f"unsupported integral '{intor_name}' (supported: {supported})",
             code=ffi.GDFT_ERR_PARAM,
@@ -261,7 +482,6 @@ def eval_intor(mol: Mole, intor_name: str, *, comp: int | None = None, hermi: in
     ncomp = default_comp if comp is None else int(comp)
     use_herm = int(hermi) if hermi else default_herm
 
-    tbl = _build_cint_tables(mol, cart=cart_override)
     fn_ptr = int(getattr(tbl.ci, ci_field))
     if fn_ptr == 0:
         raise GDFTError(f"integral kernel '{intor_name}' unavailable", code=ffi.GDFT_ERR_RUNTIME)
@@ -275,14 +495,14 @@ def eval_intor(mol: Mole, intor_name: str, *, comp: int | None = None, hermi: in
     shs_p = shs.ctypes.data_as(ctypes.POINTER(ctypes.c_int64))
 
     wsize = int(lib.gdft_query_work(fn_ptr, 2, atm_p, tbl.natm, bas_p, tbl.nbas, env_p))
-    out = np.zeros((ncomp, tbl.nao, tbl.nao), dtype=np.float64)
-    out_p = out.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+    buf = np.zeros((ncomp, tbl.nao, tbl.nao), dtype=np.float64)
+    buf_p = buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
 
     lib.gdft_int_mat(
         fn_ptr,
         0,
         wsize,
-        out_p,
+        buf_p,
         offs_p,
         shs_p,
         shs_p,
@@ -297,7 +517,23 @@ def eval_intor(mol: Mole, intor_name: str, *, comp: int | None = None, hermi: in
         env_p,
         0,
     )
-    return out[0] if ncomp == 1 else out
+    res = buf[0] if ncomp == 1 else buf
+    if shls_slice is not None:
+        if len(shls_slice) != 4:
+            raise GDFTValidationError(
+                "1-electron shls_slice must have 4 elements", code=ffi.GDFT_ERR_PARAM, field="shls_slice"
+            )
+        i0, i1, j0, j1 = (int(x) for x in shls_slice)
+        bi = slice(int(tbl.ao_offs[i0]), int(tbl.ao_offs[i1]))
+        bj = slice(int(tbl.ao_offs[j0]), int(tbl.ao_offs[j1]))
+        res = np.ascontiguousarray(res[..., bi, bj], dtype=np.float64)
+    sym = aosym.strip().lower()
+    if sym not in ("s1", "s2", "s2ij", "s2kl", "s4", "s8"):
+        raise GDFTValidationError(f"unsupported aosym '{aosym}'", code=ffi.GDFT_ERR_PARAM, field="aosym")
+    if out is not None:
+        out[...] = res
+        return out
+    return res
 
 
 def eval_intor_by_shell(
@@ -306,6 +542,7 @@ def eval_intor_by_shell(
     shells: tuple[int, ...] | list[int],
     *,
     comp: int | None = None,
+    grids: np.ndarray | None = None,
 ) -> np.ndarray:
     """Evaluate a single shell block of a 1-electron or 2-electron integral via C11."""
     base, cart_override = _parse_intor_name(intor_name)
@@ -334,7 +571,7 @@ def eval_intor_by_shell(
             "1-electron integral requires 2 shell indices", code=ffi.GDFT_ERR_PARAM, field="shells"
         )
     i, j = sh_list
-    full = eval_intor(mol, intor_name, comp=comp)
+    full = eval_intor(mol, intor_name, comp=comp, grids=grids)
     bi = slice(int(tbl.ao_offs[i]), int(tbl.ao_offs[i + 1]))
     bj = slice(int(tbl.ao_offs[j]), int(tbl.ao_offs[j + 1]))
     return np.ascontiguousarray(full[..., bi, bj])
@@ -533,7 +770,15 @@ def build_df_factors(
         require_lib_gdft().gdft_func_close(fn_handle)
 
 
-__all__ = ["build_df_factors", "eval_intor", "eval_intor_by_shell", "get_blas_ptr", "mol_nao"]
+__all__ = [
+    "_GdftMol",
+    "build_df_factors",
+    "eval_gto_c11",
+    "eval_intor",
+    "eval_intor_by_shell",
+    "get_blas_ptr",
+    "mol_nao",
+]
 
 
 _CINT_SYM_CACHE: dict[str, int] = {}

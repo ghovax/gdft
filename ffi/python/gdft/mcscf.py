@@ -41,6 +41,8 @@ class CASSCF:
         mf: _SCFBase,
         ncas: int,
         nelecas: int | tuple[int, int],
+        ncore: int | None = None,
+        frozen: int | list[int] | tuple[int, ...] | None = None,
         *,
         max_cycle_macro: int = 0,
         conv_tol: float = 0.0,
@@ -56,6 +58,12 @@ class CASSCF:
         self.max_cycle_macro = int(max_cycle_macro)
         self.conv_tol = float(conv_tol)
         self.fcisolver = _normalize_fcisolver(fcisolver)
+        self.ncore = ncore
+        self.frozen = frozen
+        self.mo_coeff: Any = getattr(mf, "mo_coeff", None)
+        self.ci: Any = None
+        self.weights: tuple[float, ...] | None = None
+        self.wfnsym: Any = None
         self.e_hf: float = 0.0
         self.e_cas: float = 0.0
         self.e_tot: float = 0.0
@@ -78,10 +86,33 @@ class CASSCF:
             self._scf,
             self.ncas,
             self.nelecas,
+            ncore=self.ncore,
+            frozen=self.frozen,
             max_cycle_macro=self.max_cycle_macro,
             conv_tol=self.conv_tol,
             fcisolver="shci",
         )
+
+    def state_average_(self, weights: tuple[float, ...] | list[float] = (0.5, 0.5), wfnsym: Any = None) -> CASSCF:
+        """Configure state-averaged CASSCF weights in place and return ``self``."""
+        w = tuple(float(x) for x in weights)
+        self.weights = w
+        self.wfnsym = wfnsym
+        return self
+
+    def state_average(self, weights: tuple[float, ...] | list[float] = (0.5, 0.5), wfnsym: Any = None) -> CASSCF:
+        """Return a cloned CASSCF object configured with state-averaged ``weights``."""
+        clone = type(self)(
+            self._scf,
+            self.ncas,
+            self.nelecas,
+            ncore=self.ncore,
+            frozen=self.frozen,
+            max_cycle_macro=self.max_cycle_macro,
+            conv_tol=self.conv_tol,
+            fcisolver=self.fcisolver,
+        )
+        return clone.state_average_(weights=weights, wfnsym=wfnsym)
 
     def apply_job_config(self, job: ffi.gdft_job) -> None:
         """Populate explicit active-space solver selection onto a C ``gdft_job`` struct.
@@ -92,8 +123,11 @@ class CASSCF:
         solver_codes = {"fci": 0, "dmrg": 1, "shci": 2}
         job.cas_solver = solver_codes.get(self.fcisolver, 0)
 
-    def kernel(self) -> tuple[float, float, Any, Any, Any]:
+    def kernel(self, mo_coeff: np.ndarray | None = None, ci0: Any = None) -> tuple[float, float, Any, Any, Any]:
         """Run C11 CASSCF/CASCI and return ``(e_tot, e_cas, ci, mo_coeff, mo_energy)`` in Hartree."""
+        if mo_coeff is not None:
+            self.mo_coeff = mo_coeff
+        del ci0
         self._scf.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self._scf._c_cfg()
@@ -354,4 +388,32 @@ class XMSCASPT2:
         return self
 
 
-__all__ = ["CASCI", "CASSCF", "MRCI", "UCASSCF", "XMSCASPT2", "casci", "casscf"]
+def state_average(
+    casscf: CASSCF,
+    weights: tuple[float, ...] | list[float] = (0.5, 0.5),
+    wfnsym: Any = None,
+) -> CASSCF:
+    """Return a state-averaged clone of ``casscf`` (mirrors ``pyscf.mcscf.state_average``)."""
+    return casscf.state_average(weights=weights, wfnsym=wfnsym)
+
+
+def state_average_(
+    casscf: CASSCF,
+    weights: tuple[float, ...] | list[float] = (0.5, 0.5),
+    wfnsym: Any = None,
+) -> CASSCF:
+    """Configure state-averaged weights on ``casscf`` in place (mirrors ``pyscf.mcscf.state_average_``)."""
+    return casscf.state_average_(weights=weights, wfnsym=wfnsym)
+
+
+__all__ = [
+    "CASCI",
+    "CASSCF",
+    "MRCI",
+    "UCASSCF",
+    "XMSCASPT2",
+    "casci",
+    "casscf",
+    "state_average",
+    "state_average_",
+]

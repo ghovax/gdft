@@ -65,7 +65,9 @@ class MP2:
     def __init__(
         self,
         mf: _SCFBase,
-        frozen: int | list[int] | tuple[int, ...] | None = 0,
+        frozen: int | list[int] | tuple[int, ...] | None = None,
+        mo_coeff: np.ndarray | None = None,
+        mo_occ: np.ndarray | None = None,
         *,
         density_fit: bool = True,
         auxbasis: str | None = None,
@@ -92,6 +94,9 @@ class MP2:
         self.dlpno = bool(dlpno)
         self.tcut_pno = float(tcut_pno)
         self.tcut_pairs = float(tcut_pairs)
+        self.mo_coeff: Any = mf.mo_coeff if mo_coeff is None else mo_coeff
+        self.mo_occ: Any = mf.mo_occ if mo_occ is None else mo_occ
+        self.t2: Any = None
         self.e_hf: float = 0.0
         self.e_corr: float = 0.0
         self.e_tot: float = 0.0
@@ -128,7 +133,14 @@ class MP2:
             job: Initialized ``gdft_job`` structure updated in place.
         """
 
-    def kernel(self) -> tuple[float, Any]:
+    def kernel(
+        self,
+        mo_energy: np.ndarray | None = None,
+        mo_coeff: np.ndarray | None = None,
+        eris: Any = None,
+        with_t2: bool = True,
+    ) -> tuple[float, Any]:
+        del mo_energy, mo_coeff, eris, with_t2
         """Run C11 MP2/DF-MP2/DLPNO-MP2 and return ``(e_corr, t2)`` in Hartree."""
         self._scf.validate()
         spec, _k1 = self.mol._c_spec()

@@ -6,6 +6,7 @@ All internal coordinates, energies, gradients, and reaction-path steps are retur
 from __future__ import annotations
 
 import ctypes
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -362,13 +363,24 @@ def as_pyscf_solver(mf: _SCFBase) -> Any:
     return _solver
 
 
+geometric_solver = SimpleNamespace(
+    optimize=optimize,
+    as_pyscf_solver=as_pyscf_solver,
+)
+berny_solver = SimpleNamespace(
+    optimize=optimize,
+    as_pyscf_solver=as_pyscf_solver,
+)
+
 __all__ = [
     "IRC",
     "Optimizer",
     "Scan",
     "angle_scan_mod",
     "as_pyscf_solver",
+    "berny_solver",
     "bond_scan_mod",
     "dihedral_scan_mod",
+    "geometric_solver",
     "optimize",
 ]
