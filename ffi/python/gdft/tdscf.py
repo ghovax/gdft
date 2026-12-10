@@ -837,6 +837,8 @@ def td_xy(
 
     job, _kj, _kb, _ka = _init_c_job(mol)
     job.nthreads = max(_resolve_nthreads(getattr(mf, "nthreads", 0)), 1)
+    if job.td_tol <= 0.0 or job.td_tol > 1e-12:
+        job.td_tol = 1e-12
     nocc = mol.nelectron // 2
     nmo = int(mf.mo_coeff.shape[1]) if mf.mo_coeff is not None else int(mol.nao)
     o_act = nocc - int(frozen)
@@ -904,16 +906,40 @@ def soc_matrix(
         x = np.ascontiguousarray(obj, dtype=np.float64)
         return x, None, int(frozen), None
 
+    def _align_mo_xy(
+        x: np.ndarray,
+        y: np.ndarray | None,
+        c_src: np.ndarray,
+        c_dst: np.ndarray,
+        ovlp: np.ndarray,
+        frz: int,
+    ) -> tuple[np.ndarray, np.ndarray | None]:
+        u_o = c_dst[:, frz:nocc].T @ ovlp @ c_src[:, frz:nocc]
+        u_v = c_dst[:, nocc:].T @ ovlp @ c_src[:, nocc:]
+        x_3d = x.reshape(-1, nocc - frz, nvirt)
+        x_rot = np.ascontiguousarray(np.matmul(np.matmul(u_o, x_3d), u_v.T), dtype=np.float64)
+        y_rot = None
+        if y is not None:
+            y_3d = y.reshape(-1, nocc - frz, nvirt)
+            y_rot = np.ascontiguousarray(np.matmul(np.matmul(u_o, y_3d), u_v.T), dtype=np.float64)
+        return x_rot, y_rot
+
     x_s, y_s, frz_s, c_s = _extract_xy(singlet_td, False)
     x_t, y_t, frz_t, c_t = _extract_xy(triplet_td, True)
-    if c_s is not None:
-        c_mo = c_s
-    elif c_t is not None:
-        c_mo = c_t
     if frz_s != frz_t:
         raise GDFTValidationError(
             "singlet and triplet frozen core counts must match", code=ffi.GDFT_ERR_STATE, field="frozen"
         )
+    if c_s is not None and c_t is not None:
+        c_mo = c_s
+        ovlp = np.ascontiguousarray(mf.mol.intor("int1e_ovlp"), dtype=np.float64)
+        x_t, y_t = _align_mo_xy(x_t, y_t, c_t, c_s, ovlp, frz_t)
+    elif c_s is not None:
+        ovlp = np.ascontiguousarray(mf.mol.intor("int1e_ovlp"), dtype=np.float64)
+        x_s, y_s = _align_mo_xy(x_s, y_s, c_s, c_mo, ovlp, frz_s)
+    elif c_t is not None:
+        ovlp = np.ascontiguousarray(mf.mol.intor("int1e_ovlp"), dtype=np.float64)
+        x_t, y_t = _align_mo_xy(x_t, y_t, c_t, c_mo, ovlp, frz_t)
     o_act = nocc - frz_s
     x_s = np.ascontiguousarray(x_s.reshape(-1, o_act * nvirt), dtype=np.float64)
     x_t = np.ascontiguousarray(x_t.reshape(-1, o_act * nvirt), dtype=np.float64)

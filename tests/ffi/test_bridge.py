@@ -6,7 +6,8 @@ import ctypes
 
 import numpy as np
 import pytest
-from gdft import bridge, dft, gto, units
+from gdft import _units as units
+from gdft import bridge, dft, gto
 from gdft.ase import GDFTCalculator
 from gdft.errors import GDFTValidationError
 
