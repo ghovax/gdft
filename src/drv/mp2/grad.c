@@ -791,7 +791,7 @@ static int mp2_grad_finish_rhf(const gdft_wfn *w, const gdft_job *job, const gdf
 /* Analytic DLPNO-MP2 nuclear gradient (Pinski & Neese, JCP 148, 031101 (2018))
  * computing genuine PNO amplitudes via SparseMap, assembling the PNO 1-PDM and 3-index 2-PDM,
  * and solving the CPHF Z-vector Lagrangian (zero calls to canonical gdft_mp2_grad!). */
-static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
+static int dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
     const gdft_smap *smap, int64_t o, int64_t v, int64_t npao,
     const double *l_occ, const double *f_oo, const double *pao_ao, const double *v_pao,
     const double *s_pao, const double *f_pao, double tcut_pno, double tcut_pairs,
@@ -802,9 +802,10 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
         for (int64_t j = i; j < o; j++) {
             const gdft_mark pm = gdft_arena_mark();
             uint8_t *up = gdft_take_zeros((size_t)npao);
+            int64_t *dom = gdft_take((size_t)npao * sizeof(int64_t));
+            if (!up || !dom) { gdft_arena_free(pm); return -1; }
             for (int64_t k = smap->pao_off[i]; k < smap->pao_off[i + 1]; k++) up[smap->pao_idx[k]] = 1;
             for (int64_t k = smap->pao_off[j]; k < smap->pao_off[j + 1]; k++) up[smap->pao_idx[k]] = 1;
-            int64_t *dom = gdft_take((size_t)npao * sizeof(int64_t));
             int64_t m_ij = 0;
             for (int64_t p = 0; p < npao; p++) if (up[p]) dom[m_ij++] = p;
             if (m_ij <= 0) { gdft_arena_free(pm); continue; }
@@ -812,6 +813,7 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
             double *sl = gdft_take((size_t)(m_ij * m_ij) * sizeof(double));
             double *fl = gdft_take((size_t)(m_ij * m_ij) * sizeof(double));
             double *ws = gdft_take((size_t)m_ij * sizeof(double));
+            if (!sl || !fl || !ws) { gdft_arena_free(pm); return -1; }
             for (int64_t r = 0; r < m_ij; r++)
                 for (int64_t c = 0; c < m_ij; c++) {
                     sl[r * m_ij + c] = s_pao[dom[r] * npao + dom[c]];
@@ -822,6 +824,7 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
             for (int64_t k = 0; k < m_ij; k++) if (ws[k] >= 1.0e-6) mc++;
             if (mc <= 0) { gdft_arena_free(pm); continue; }
             double *xm = gdft_take((size_t)(m_ij * mc) * sizeof(double));
+            if (!xm) { gdft_arena_free(pm); return -1; }
             int64_t col = 0;
             for (int64_t k = 0; k < m_ij; k++) {
                 if (ws[k] < 1.0e-6) continue;
@@ -832,6 +835,7 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
             double *tf = gdft_take((size_t)(m_ij * mc) * sizeof(double));
             double *fc = gdft_take((size_t)(mc * mc) * sizeof(double));
             double *ec = gdft_take((size_t)mc * sizeof(double));
+            if (!tf || !fc || !ec) { gdft_arena_free(pm); return -1; }
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m_ij, mc, m_ij, 1.0, fl, m_ij, xm, mc, 0.0, tf, mc);
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mc, mc, m_ij, 1.0, xm, mc, tf, mc, 0.0, fc, mc);
             for (int64_t r = 0; r < mc; r++)
@@ -839,17 +843,21 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
                     fc[r * mc + c] = fc[c * mc + r] = 0.5 * (fc[r * mc + c] + fc[c * mc + r]);
             if (gdft_eigh(bl, mc, fc, ec) != 0) { gdft_arena_free(pm); continue; }
             double *uij = gdft_take((size_t)(m_ij * mc) * sizeof(double));
+            if (!uij) { gdft_arena_free(pm); return -1; }
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m_ij, mc, mc, 1.0, xm, mc, fc, mc, 0.0, uij, mc);
 
             /* Local AO virtuals and SparseMap 3c integrals */
             double *pao_sub = gdft_take((size_t)(n * m_ij) * sizeof(double));
+            if (!pao_sub) { gdft_arena_free(pm); return -1; }
             for (int64_t mu = 0; mu < n; mu++)
                 for (int64_t r = 0; r < m_ij; r++)
                     pao_sub[mu * m_ij + r] = pao_ao[mu * npao + dom[r]];
             double *c_can_ao = gdft_take((size_t)(n * mc) * sizeof(double));
+            if (!c_can_ao) { gdft_arena_free(pm); return -1; }
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, mc, m_ij, 1.0, pao_sub, m_ij, uij, mc, 0.0, c_can_ao, mc);
             double *li = gdft_take((size_t)n * sizeof(double));
             double *lj = gdft_take((size_t)n * sizeof(double));
+            if (!li || !lj) { gdft_arena_free(pm); return -1; }
             for (int64_t mu = 0; mu < n; mu++) { li[mu] = l_occ[mu * o + i]; lj[mu] = l_occ[mu * o + j]; }
             int64_t nfit_ij = 0, n_aux_sh = 0, n_aux_fn = 0;
             gdft_smap_pair_b_ov(smap, w, job, m, i, j, li, lj, c_can_ao, mc,
@@ -858,17 +866,20 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
             double *rm12 = gdft_take((size_t)(n_aux_fn * n_aux_fn) * sizeof(double));
             double *bi = gdft_take((size_t)(n_aux_fn * mc) * sizeof(double));
             double *bj = (i == j) ? bi : gdft_take((size_t)(n_aux_fn * mc) * sizeof(double));
+            if (!aux_sh || !rm12 || !bi || !bj) { gdft_arena_free(pm); return -1; }
             if (gdft_smap_pair_b_ov(smap, w, job, m, i, j, li, lj, c_can_ao, mc,
                     &nfit_ij, bi, (i == j) ? NULL : bj, aux_sh, &n_aux_sh, rm12, &n_aux_fn) != 0) {
                 gdft_arena_free(pm);
                 continue;
             }
             double *k_can = gdft_take((size_t)(mc * mc) * sizeof(double));
+            if (!k_can) { gdft_arena_free(pm); return -1; }
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mc, mc, nfit_ij, 1.0, bi, mc, bj, mc, 0.0, k_can, mc);
 
             const double fij = f_oo[i * o + i] + f_oo[j * o + j];
             double *t_can = gdft_take((size_t)(mc * mc) * sizeof(double));
             double *tt_can = gdft_take((size_t)(mc * mc) * sizeof(double));
+            if (!t_can || !tt_can) { gdft_arena_free(pm); return -1; }
             double ep_sc = 0.0;
             for (int64_t a = 0; a < mc; a++)
                 for (int64_t b = 0; b < mc; b++)
@@ -889,6 +900,7 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
             const double dfac = (i == j) ? 1.0 : 2.0;
             double *dmat = gdft_take((size_t)(mc * mc) * sizeof(double));
             double *occ = gdft_take((size_t)mc * sizeof(double));
+            if (!dmat || !occ) { gdft_arena_free(pm); return -1; }
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mc, mc, mc, dfac, tt_can, mc, t_can, mc, 0.0, dmat, mc);
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, mc, mc, mc, dfac, tt_can, mc, t_can, mc, 1.0, dmat, mc);
             for (int64_t r = 0; r < mc; r++)
@@ -902,25 +914,30 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
                 if (np < 1) np = 1;
             }
             double *dp = gdft_take((size_t)(mc * np) * sizeof(double));
+            if (!dp) { gdft_arena_free(pm); return -1; }
             for (int64_t c = 0; c < np; c++)
                 for (int64_t r = 0; r < mc; r++)
                     dp[r * np + c] = dmat[(mc - 1 - c) * mc + r];
             /* Canonical virtual -> PNO transform: vp(v, np) = v_pao[:, dom] * uij * dp */
             double *v_sub = gdft_take((size_t)(v * m_ij) * sizeof(double));
+            if (!v_sub) { gdft_arena_free(pm); return -1; }
             for (int64_t a = 0; a < v; a++)
                 for (int64_t r = 0; r < m_ij; r++)
                     v_sub[a * m_ij + r] = v_pao[a * npao + dom[r]];
             double *v_can = gdft_take((size_t)(v * mc) * sizeof(double));
             double *v_pno_ij = gdft_take((size_t)(v * np) * sizeof(double));
+            if (!v_can || !v_pno_ij) { gdft_arena_free(pm); return -1; }
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, mc, m_ij, 1.0, v_sub, m_ij, uij, mc, 0.0, v_can, mc);
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, np, mc, 1.0, v_can, mc, dp, np, 0.0, v_pno_ij, np);
 
             /* Project K_can into PNO basis and back to canonical virtual basis P_ij = V_pno V_pno^T */
             double *t1 = gdft_take((size_t)(mc * np) * sizeof(double));
             double *kp = gdft_take((size_t)(np * np) * sizeof(double));
+            if (!t1 || !kp) { gdft_arena_free(pm); return -1; }
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, mc, np, mc, 1.0, k_can, mc, dp, np, 0.0, t1, np);
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, np, mc, 1.0, dp, np, t1, np, 0.0, kp, np);
             double *kv1 = gdft_take((size_t)(v * np) * sizeof(double));
+            if (!kv1) { gdft_arena_free(pm); return -1; }
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, np, np, 1.0, v_pno_ij, np, kp, np, 0.0, kv1, np);
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, np, 1.0, kv1, np, v_pno_ij, np, 0.0,
                 k_lmo + (i * o + j) * v2, v);
@@ -934,6 +951,7 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
             np_pair[j * o + i] = np;
             gdft_arena_free(pm);
             d_proj[i * o + j] = gdft_take((size_t)v2 * sizeof(double));
+            if (!d_proj[i * o + j]) return -1;
             {
                 const gdft_mark qm = gdft_arena_mark();
                 /* Re-store projector on arena outside pm */
@@ -946,10 +964,10 @@ static void dlpno_grad_pair_k(const gdft_wfn *w, const gdft_job *job, const gdft
             d_proj[j * o + i] = d_proj[i * o + j];
         }
     }
-
+    return 0;
 }
 
-static void dlpno_grad_assemble_pdm(const gdft_wfn *w, const gdft_job *job, int64_t core,
+static int dlpno_grad_assemble_pdm(const gdft_wfn *w, const gdft_job *job, int64_t core,
     int64_t o, int64_t v, int64_t nfit, const double *c_vir, const double *t2_can,
     double *b_ov_slice, double *b_tmp_ao, double *p_oo, double *p_vv, double *gamma_can, double *m_fit) {
     const gdft_blas *bl = job->bl;
@@ -957,6 +975,7 @@ static void dlpno_grad_assemble_pdm(const gdft_wfn *w, const gdft_job *job, int6
     /* Assemble unrelaxed 1-PDM (p_oo, p_vv) and 3-index 2-PDM (gamma_can, m_fit) streaming B^P_j per MO (no global b_ov_can). */
     double *tt_ij = gdft_take((size_t)v2 * sizeof(double));
     double *c_occ_j = gdft_take((size_t)n * sizeof(double));
+    if (!tt_ij || !c_occ_j) return -1;
     for (int64_t j = 0; j < o; j++) {
         /* Build single-MO slice B^P_{jb} (nfit, v) on the fly via 2 BLAS calls (no global b_ov_can) */
         for (int64_t mu = 0; mu < n; mu++)
@@ -964,7 +983,8 @@ static void dlpno_grad_assemble_pdm(const gdft_wfn *w, const gdft_job *job, int6
         if (gdft_df_store_is_pk(w->dfb)) {
             const gdft_mark bmk = gdft_arena_mark();
             double *bfull = gdft_take((size_t)(n * n) * sizeof(double));
-            for (int64_t p = 0; bfull && p < nfit; p++) {
+            if (!bfull) { gdft_arena_free(bmk); return -1; }
+            for (int64_t p = 0; p < nfit; p++) {
                 gdft_df_pk_unpack_one(w->dfb, p, bfull);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, 1, n, 1.0, bfull, n, c_occ_j, 1, 0.0, b_tmp_ao + p * n, 1);
             }
@@ -995,7 +1015,8 @@ static void dlpno_grad_assemble_pdm(const gdft_wfn *w, const gdft_job *job, int6
         if (gdft_df_store_is_pk(w->dfb)) {
             const gdft_mark bmk = gdft_arena_mark();
             double *bfull = gdft_take((size_t)(n * n) * sizeof(double));
-            for (int64_t p = 0; bfull && p < nfit; p++) {
+            if (!bfull) { gdft_arena_free(bmk); return -1; }
+            for (int64_t p = 0; p < nfit; p++) {
                 gdft_df_pk_unpack_one(w->dfb, p, bfull);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, 1, n, 1.0, bfull, n, c_occ_j, 1, 0.0, b_tmp_ao + p * n, 1);
             }
@@ -1016,10 +1037,8 @@ static void dlpno_grad_assemble_pdm(const gdft_wfn *w, const gdft_job *job, int6
     for (int64_t p = 0; p < nfit; p++)
         for (int64_t q = p + 1; q < nfit; q++)
             m_fit[p * nfit + q] = m_fit[q * nfit + p] = 0.5 * (m_fit[p * nfit + q] + m_fit[q * nfit + p]);
-
-
+    return 0;
 }
-
 int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     double tcut_pno, double tcut_pairs, double *e_corr_out, double *grad) {
     GDFT_SPAN_FN("drv");
@@ -1047,12 +1066,14 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     const gdft_mark top = gdft_arena_mark();
     double *c_occ = gdft_take((size_t)(n * o) * sizeof(double));
     double *c_vir = gdft_take((size_t)(n * v) * sizeof(double));
+    if (!c_occ || !c_vir) goto oom;
     for (int64_t mu = 0; mu < n; mu++) {
         memcpy(c_occ + mu * o, w->C_f + mu * nmo + core, (size_t)o * sizeof(double));
         memcpy(c_vir + mu * v, w->C_f + mu * nmo + core + o, (size_t)v * sizeof(double));
     }
     double *l_occ = gdft_take((size_t)(n * o) * sizeof(double));
     double *u_occ = gdft_take((size_t)(o * o) * sizeof(double));
+    if (!l_occ || !u_occ) goto oom;
     if (o == 1) {
         memcpy(l_occ, c_occ, (size_t)n * sizeof(double));
         u_occ[0] = 1.0;
@@ -1066,6 +1087,7 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
         }
     }
     double *f_oo = gdft_take_zeros((size_t)(o * o) * sizeof(double));
+    if (!f_oo) goto oom;
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++) {
             double s = 0.0;
@@ -1076,6 +1098,7 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
 
     /* Build PAOs and SparseMap */
     int *ao_atm = gdft_take((size_t)n * sizeof(int));
+    if (!ao_atm) goto oom;
     for (int64_t s = 0; s < m->nbas; s++)
         for (int64_t mu = m->ao_offs[s]; mu < m->ao_offs[s + 1]; mu++)
             ao_atm[mu] = (int)m->sh_atm[s];
@@ -1084,6 +1107,7 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     int64_t *pao_src = gdft_take((size_t)n * sizeof(int64_t));
     double *pao_invn = gdft_take((size_t)n * sizeof(double));
     int *pao_atm = gdft_take((size_t)n * sizeof(int));
+    if (!v_raw || !pao_src || !pao_invn || !pao_atm) goto oom;
     int64_t npao = 0;
     for (int64_t mu = 0; mu < n; mu++) {
         double n2 = 0.0;
@@ -1096,21 +1120,25 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
         }
     }
     double *v_pao = gdft_take((size_t)(v * npao) * sizeof(double));
+    if (!v_pao) goto oom;
     for (int64_t a = 0; a < v; a++)
         for (int64_t p = 0; p < npao; p++)
             v_pao[a * npao + p] = v_raw[a * n + pao_src[p]] * pao_invn[p];
     double *pao_ao = gdft_take((size_t)(n * npao) * sizeof(double));
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, npao, v, 1.0, c_vir, v, v_pao, npao, 0.0, pao_ao, npao);
     double *s_pao = gdft_take_zeros((size_t)(npao * npao) * sizeof(double));
+    if (!pao_ao || !s_pao) goto oom;
     bl->dsyrk(ROW_MAJOR, UPPER, TRANS, npao, v, 1.0, v_pao, npao, 0.0, s_pao, npao);
     for (int64_t p = 0; p < npao; p++)
         for (int64_t q = p + 1; q < npao; q++)
             s_pao[q * npao + p] = s_pao[p * npao + q];
     double *ev_v = gdft_take((size_t)(v * npao) * sizeof(double));
+    if (!ev_v) goto oom;
     for (int64_t a = 0; a < v; a++)
         for (int64_t p = 0; p < npao; p++)
             ev_v[a * npao + p] = w->eps[core + o + a] * v_pao[a * npao + p];
     double *f_pao = gdft_take((size_t)(npao * npao) * sizeof(double));
+    if (!f_pao) goto oom;
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npao, npao, v, 1.0, v_pao, npao, ev_v, npao, 0.0, f_pao, npao);
 
     gdft_smap smap;
@@ -1135,15 +1163,20 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     double *k_lmo = gdft_take_zeros((size_t)(o * o * v2) * sizeof(double));
     double **d_proj = gdft_take_zeros((size_t)(o * o) * sizeof(double *));
     int64_t *np_pair = gdft_take_zeros((size_t)(o * o) * sizeof(int64_t));
+    if (!p_oo_lmo || !p_vv || !gamma_can || !b_ov_slice || !b_tmp_ao || !t2_lmo || !k_lmo || !d_proj || !np_pair) {
+        gdft_smap_free(&smap, job); goto oom;
+    }
 
     double e_corr = 0.0;
-    dlpno_grad_pair_k(w, job, m, &smap, o, v, npao, l_occ, f_oo, pao_ao, v_pao,
+    const int prc = dlpno_grad_pair_k(w, job, m, &smap, o, v, npao, l_occ, f_oo, pao_ao, v_pao,
         s_pao, f_pao, tcut_pno, tcut_pairs, k_lmo, d_proj, np_pair);
     gdft_smap_free(&smap, job);
+    if (prc != 0) goto oom;
 
     /* Solve LMP2 amplitude equations in canonical-projected PNO space:
      * R_ij = K_ij + (eps_a + eps_b) T_ij - sum_k (F_ik T_kj + T_ik F_kj) = 0 */
     double *t2_new = gdft_take((size_t)(o * o * v2) * sizeof(double));
+    if (!t2_new) goto oom;
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++) {
             const double fij = f_oo[i * o + i] + f_oo[j * o + j];
@@ -1205,6 +1238,7 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     /* Rotate T2 from LMO to canonical occupied basis: T_can(p, q, a, b) = sum_{i,j} U_pi U_qj T_lmo(i, j, a, b) */
     double *t2_can = gdft_take_zeros((size_t)(o * o * v2) * sizeof(double));
     double *t2_half = gdft_take_zeros((size_t)(o * o * v2) * sizeof(double));
+    if (!t2_can || !t2_half) goto oom;
     for (int64_t p = 0; p < o; p++)
         for (int64_t i = 0; i < o; i++) {
             const double upi = u_occ[p * o + i];
@@ -1227,12 +1261,16 @@ int gdft_dlpno_mp2_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
 
     double *p_oo = gdft_take_zeros((size_t)(o * o) * sizeof(double));
     double *m_fit = gdft_take_zeros((size_t)(nfit * nfit) * sizeof(double));
-    dlpno_grad_assemble_pdm(w, job, core, o, v, nfit, c_vir, t2_can, b_ov_slice, b_tmp_ao, p_oo, p_vv, gamma_can, m_fit);
+    if (!p_oo || !m_fit || dlpno_grad_assemble_pdm(w, job, core, o, v, nfit, c_vir, t2_can, b_ov_slice, b_tmp_ao, p_oo, p_vv, gamma_can, m_fit) != 0) goto oom;
     const int st = mp2_grad_finish_rhf(w, job, m, grid, core, o, v, p_oo, p_vv, gamma_can, m_fit, grad);
     (void)p_oo_lmo;
     gdft_arena_free(top);
     free(dip), free(ovlp);
     return st;
+oom:
+    gdft_arena_free(top);
+    free(dip), free(ovlp);
+    return -1;
 }
 
 /* Analytic Minimax Laplace-Transformed MP2 gradient (Schweizer-Doser-Ochsenfeld 2008).
