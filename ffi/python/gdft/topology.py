@@ -1,4 +1,7 @@
-"""Native C11 real-space topology analysis: QTAIM (Bader), ELF, and NCI."""
+r"""Native C11 real-space topology analysis: QTAIM (Bader), ELF, and NCI.
+
+All real-space electron densities, gradients, Laplacians, local energy densities, and Bader volumes/charges are returned in atomic units (bohr, :math:`\mathrm{bohr}^{-3}`, :math:`\mathrm{Hartree}/\mathrm{bohr}^3`).
+"""
 
 from __future__ import annotations
 
@@ -111,7 +114,7 @@ class TopoConfig:
 
 @dataclass
 class DensityProps:
-    """Real-space electron density and derivative fields in atomic units.
+    r"""Real-space electron density and derivative fields in atomic units.
 
     Attributes:
         rho: Total electron density, shape ``(npt,)``.
@@ -119,9 +122,9 @@ class DensityProps:
         hess: Full symmetric 3x3 density Hessian, shape ``(npt, 3, 3)``.
         lap: Density Laplacian, shape ``(npt,)``.
         tau: Positive-definite kinetic energy density, shape ``(npt,)``.
-        g_kin: Local kinetic energy density G(r) = tau(r), shape ``(npt,)``.
-        v_pot: Local virial potential energy density V(r) = 0.25 lap - 2 G, shape ``(npt,)``.
-        h_tot: Total local energy density H(r) = G(r) + V(r), shape ``(npt,)``.
+        g_kin: Local kinetic energy density :math:`G(\mathbf{r}) = \tau(\mathbf{r})`, shape ``(npt,)``.
+        v_pot: Local virial potential energy density :math:`V(\mathbf{r}) = \tfrac{1}{4}\nabla^2 \rho(\mathbf{r}) - 2 G(\mathbf{r})`, shape ``(npt,)``.
+        h_tot: Total local energy density :math:`H(\mathbf{r}) = G(\mathbf{r}) + V(\mathbf{r})`, shape ``(npt,)``.
     """
 
     rho: np.ndarray
@@ -136,10 +139,10 @@ class DensityProps:
 
 @dataclass
 class NCIResult:
-    """Non-Covalent Interaction (NCI) descriptors at 3D points in atomic units.
+    r"""Non-Covalent Interaction (NCI) descriptors at 3D points in atomic units.
 
     Attributes:
-        rdg: Reduced density gradient s(r), shape ``(npt,)``.
+        rdg: Reduced density gradient :math:`s(\mathbf{r})`, shape ``(npt,)``.
         sign_l2_rho: Signed second Hessian eigenvalue times density, shape ``(npt,)``.
     """
 
@@ -149,7 +152,7 @@ class NCIResult:
 
 @dataclass
 class CriticalPoint:
-    """QTAIM critical point record in atomic units.
+    r"""QTAIM critical point record in atomic units.
 
     Attributes:
         xyz: Cartesian coordinates in bohr, shape ``(3,)``.
@@ -157,9 +160,9 @@ class CriticalPoint:
         lap: Laplacian of the density in a.u.
         eig: Sorted Hessian eigenvalues ``(lambda_1 <= lambda_2 <= lambda_3)`` in a.u., shape ``(3,)``.
         ellipticity: Bond ellipticity ``lambda_1 / lambda_2 - 1`` (0 for non-BCPs).
-        g_kin: Local kinetic energy density G(r) in Hartree / bohr^3.
-        v_pot: Local potential energy density V(r) in Hartree / bohr^3.
-        h_tot: Total local energy density H(r) = G(r) + V(r) in Hartree / bohr^3.
+        g_kin: Local kinetic energy density :math:`G(\mathbf{r})` in :math:`\mathrm{Hartree}/\mathrm{bohr}^3`.
+        v_pot: Local potential energy density :math:`V(\mathbf{r})` in :math:`\mathrm{Hartree}/\mathrm{bohr}^3`.
+        h_tot: Total local energy density :math:`H(\mathbf{r}) = G(\mathbf{r}) + V(\mathbf{r})` in Hartree / :math:`\mathrm{bohr}^3`.
         rank: Hessian rank (number of nonzero eigenvalues).
         sig: Hessian signature (-3, -1, +1, or +3).
         kind: Integer CP classification constant (``GDFT_CP_*``).
@@ -291,7 +294,7 @@ def eval_density(
     cfg: TopoConfig | None = None,
     nthreads: int = 0,
 ) -> DensityProps:
-    """Evaluate real-space electron density, gradient, Hessian, Laplacian, tau, and local energy densities.
+    r"""Evaluate real-space electron density, gradient, Hessian, Laplacian, :math:`\tau`, and local energy densities.
 
     Args:
         mol_or_mf: ``Mole`` instance or converged SCF object providing ``mol`` and ``make_rdm1()``.

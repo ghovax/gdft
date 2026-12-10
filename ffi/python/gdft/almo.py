@@ -1,4 +1,7 @@
-"""Native C11 ALMO-EDA (Khaliullin-Head-Gordon) and ETS-NOCV energy decomposition."""
+"""Native C11 ALMO-EDA (Khaliullin-Head-Gordon) and ETS-NOCV energy decomposition.
+
+All ALMO-EDA and ETS-NOCV energy decomposition components are returned in atomic units (Hartree).
+"""
 
 from __future__ import annotations
 
@@ -70,7 +73,7 @@ def _parse_frags(natm: int, frags: Sequence[Any]) -> tuple[int, np.ndarray]:
 
 @dataclass
 class ALMOEDAResult:
-    """Energy decomposition, COV directional CT, and ETS-NOCV results in atomic units.
+    r"""Energy decomposition, COV directional CT, and ETS-NOCV results in atomic units.
 
     Attributes:
         e_iso: Sum of isolated fragment SCF energies in Hartree.
@@ -81,7 +84,7 @@ class ALMOEDAResult:
         e_frz: Frozen-orbital interaction energy ``e_frz_tot - e_iso`` in Hartree.
         e_pol: Polarization energy ``e_mi_tot - e_frz_tot`` in Hartree.
         e_ct: Total charge-transfer energy ``e_full - e_mi_tot`` in Hartree.
-        e_ct_ho: Higher-order charge-transfer residual ``e_ct - sum_{x != y} ct_mat[x, y]`` in Hartree.
+        e_ct_ho: Higher-order charge-transfer residual :math:`E_{\mathrm{CT}} - \sum_{x \neq y} E^{\mathrm{CT}}_{xy}` in Hartree.
         e_orb: ETS-NOCV orbital interaction energy ``e_full - e_frz_tot`` in Hartree.
         e_orb_sum: Sum of all ETS-NOCV pair interaction energies in Hartree.
         nocv_trace: Trace sum ``sum_k nu_k`` of all NOCV eigenvalues in electrons.

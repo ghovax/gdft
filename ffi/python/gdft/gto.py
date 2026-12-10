@@ -1,4 +1,7 @@
-"""Molecular geometry and basis specification mirroring pyscf.gto."""
+"""Molecular geometry and basis specification mirroring pyscf.gto.
+
+All internal molecular coordinates, basis exponents, overlap/kinetic/nuclear matrices, and electron integrals use atomic units (bohr, Hartree).
+"""
 
 from __future__ import annotations
 
@@ -637,7 +640,7 @@ class Mole:
         return np.array(hits, dtype=np.int64)
 
     def spinor_labels(self, fmt: bool = True) -> list[Any]:
-        """Return 2-component spinor AO labels (alpha/beta doubled)."""
+        r"""Return 2-component spinor AO labels (:math:`\alpha/\beta` doubled)."""
         base = self.ao_labels(fmt=False)
         out: list[Any] = []
         for ia, isym, ish, ic in base:

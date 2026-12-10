@@ -1,4 +1,7 @@
-"""Molecular properties (NMR, Polarizability, EPR, VCD, ROA, Magnetizability) mirroring pyscf.prop."""
+r"""Molecular properties (NMR, Polarizability, EPR, VCD, ROA, Magnetizability) mirroring pyscf.prop.
+
+All molecular response properties are returned in atomic units (Hartree, bohr, :math:`e\,a_0`) unless a standard spectroscopic unit is explicitly noted (NMR shieldings in ppm, EPR hyperfine couplings in MHz).
+"""
 
 from __future__ import annotations
 

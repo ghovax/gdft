@@ -1,4 +1,7 @@
-"""Magnetic susceptibility / magnetizability driver mirroring pyscf.prop.magnetizability."""
+"""Magnetic susceptibility / magnetizability driver mirroring pyscf.prop.magnetizability.
+
+All magnetizability tensors are returned in atomic units.
+"""
 
 from __future__ import annotations
 

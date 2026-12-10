@@ -1,4 +1,7 @@
-"""Kohn-Sham DFT classes, numerical integration, and libxc metadata mirroring pyscf.dft."""
+r"""Kohn-Sham DFT classes, numerical integration, and libxc metadata mirroring pyscf.dft.
+
+All numerical outputs (total energies, XC energies, orbital eigenvalues, and grid potentials) are returned in atomic units (Hartree, bohr, :math:`\mathrm{bohr}^{-3}`).
+"""
 
 from __future__ import annotations
 

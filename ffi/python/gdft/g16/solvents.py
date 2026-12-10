@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class SolventParams:
-    """Physical continuum-solvation parameters for a single Gaussian 16 solvent.
+    r"""Physical continuum-solvation parameters for a single Gaussian 16 solvent.
 
     Attributes:
         name: Canonical lowercase Gaussian 16 solvent name.
@@ -15,7 +15,7 @@ class SolventParams:
         index: Optical refractive index n (optical dielectric eps_inf = index**2).
         alpha: Abraham hydrogen-bond acidity.
         beta: Abraham hydrogen-bond basicity.
-        gamma: Macroscopic surface tension (cal mol^-1 A^-2).
+        gamma: Macroscopic surface tension (:math:`\mathrm{cal}\,\mathrm{mol}^{-1}\,\text{\AA}^{-2}`).
         phi: Aromaticity (fraction of non-H atoms that are aromatic carbons).
         psi: Electronegative halogenicity (fraction of non-H atoms that are F, Cl, or Br).
     """

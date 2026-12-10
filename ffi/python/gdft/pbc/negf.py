@@ -85,7 +85,7 @@ class NEGFConfig:
         eta_dev: Device Green's function broadening in Hartree (default ``1e-12``).
         temp_k: Electronic temperature in Kelvin for Fermi-Dirac smearing (default ``300.0``).
         n_quad: Number of Gauss-Legendre quadrature nodes for I-V integration (default ``64``).
-        fermi_cut: Fermi-Dirac tail cutoff in units of ``k_B T_e`` (default ``32.0``).
+        fermi_cut: Fermi-Dirac tail cutoff in units of :math:`k_B T_e` (default ``32.0``).
         spin_deg: Spin degeneracy factor ``g_s`` (default ``2.0``).
         gl_tol: Newton root tolerance for Gauss-Legendre I-V quadrature (default ``1e-15``).
         gl_max_iter: Maximum Newton iterations for Gauss-Legendre quadrature (default ``64``).
@@ -135,11 +135,11 @@ class NEGFConfig:
 
 @dataclass
 class TransPointResult:
-    """Single-energy Landauer-Buttiker transmission, DOS, and eigenchannels.
+    r"""Single-energy Landauer-Buttiker transmission, DOS, and eigenchannels.
 
     Attributes:
-        trans: Total dimensionless Landauer-Buttiker transmission ``T(E)``.
-        dos: Projected device density of states ``DOS(E)`` in Hartree^-1.
+        trans: Total dimensionless Landauer-Buttiker transmission :math:`T(E)`.
+        dos: Projected device density of states :math:`\mathrm{DOS}(E)` in :math:`\mathrm{Hartree}^{-1}`.
         channels: Optional descending eigenchannel transmissions of shape ``(nd,)``.
     """
 
@@ -150,12 +150,12 @@ class TransPointResult:
 
 @dataclass
 class SpectrumResult:
-    """Energy-resolved transmission, projected DOS, and eigenchannel spectrum.
+    r"""Energy-resolved transmission, projected DOS, and eigenchannel spectrum.
 
     Attributes:
         energies: Energy grid in Hartree, shape ``(n_e,)``.
-        trans: Transmission ``T(E)``, shape ``(n_e,)``.
-        dos: Projected device DOS ``DOS(E)`` in Hartree^-1, shape ``(n_e,)``.
+        trans: Transmission :math:`T(E)`, shape ``(n_e,)``.
+        dos: Projected device DOS :math:`\mathrm{DOS}(E)` in :math:`\mathrm{Hartree}^{-1}`, shape ``(n_e,)``.
         channels: Optional eigenchannel transmissions, shape ``(n_e, nd)``.
     """
 
@@ -167,13 +167,13 @@ class SpectrumResult:
 
 @dataclass
 class LOEResult:
-    """Lowest-Order Expansion (LOE) inelastic conductance and IETS spectrum.
+    r"""Lowest-Order Expansion (LOE) inelastic conductance and IETS spectrum.
 
     Attributes:
         gamma_sym: Dimensionless symmetric LOE step amplitudes per mode, shape ``(n_modes,)``.
         gamma_asym: Dimensionless asymmetric LOE amplitudes per mode, shape ``(n_modes,)``.
         dg_inel: Optional inelastic differential conductance ``dG_inel(V)`` in a.u., shape ``(n_bias,)``.
-        iets: Optional IETS signal ``d^2 I_inel / dV^2`` in a.u., shape ``(n_bias,)``.
+        iets: Optional IETS signal :math:`\mathrm{d}^2 I_{\mathrm{inel}} / \mathrm{d}V^2` in a.u., shape ``(n_bias,)``.
     """
 
     gamma_sym: np.ndarray
@@ -189,10 +189,10 @@ def _cfg_ref(cfg: NEGFConfig | None) -> Any:
 
 
 def conductance(trans_ef: float, spin_deg: float = 2.0) -> float:
-    """Compute ballistic linear-response conductance ``G = (g_s / 2pi) T(E_F)`` in atomic units.
+    r"""Compute ballistic linear-response conductance :math:`G = (g_s / 2\pi) T(E_F)` in atomic units.
 
     Args:
-        trans_ef: Dimensionless transmission ``T(E_F)`` at the Fermi level.
+        trans_ef: Dimensionless transmission :math:`T(E_F)` at the Fermi level.
         spin_deg: Spin degeneracy factor ``g_s`` (default ``2.0``).
 
     Returns:
@@ -213,7 +213,7 @@ def surface_gf(
     """Compute semi-infinite lead surface Green's function via Sancho-Rubio decimation.
 
     Args:
-        h0: Onsite principal-layer Hamiltonian ``H_0`` in Hartree, shape ``(nb, nb)``.
+        h0: Onsite principal-layer Hamiltonian :math:`H_0` in Hartree, shape ``(nb, nb)``.
         h1: Inter-layer hopping Hamiltonian ``H_1`` (+x direction) in Hartree, shape ``(nb, nb)``.
         energy: Real energy ``E`` in Hartree.
         s0: Optional onsite overlap ``S_0``, shape ``(nb, nb)`` (``None`` implies identity).
@@ -260,11 +260,11 @@ def self_energy(
     cfg: NEGFConfig | None = None,
     return_gamma: bool = True,
 ) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
-    """Compute lead self-energy ``Sigma^r(E)`` and optional broadening ``Gamma(E)``.
+    r"""Compute lead self-energy :math:`\Sigma^r(E)` and optional broadening :math:`\Gamma(E)`.
 
     Args:
         v_dl: Device-to-lead coupling Hamiltonian ``V_DL`` in Hartree, shape ``(nd, nb)``.
-        g_surf: Retarded lead surface Green's function ``g_s^r(E)``, shape ``(nb, nb)``.
+        g_surf: Retarded lead surface Green's function :math:`g_s^r(E)`, shape ``(nb, nb)``.
         energy: Real energy ``E`` in Hartree.
         s_dl: Optional device-to-lead overlap ``S_DL``, shape ``(nd, nb)``.
         cfg: Optional ``NEGFConfig`` solver settings.
@@ -307,18 +307,18 @@ def device_gf(
     sigma_r: Any | None = None,
     cfg: NEGFConfig | None = None,
 ) -> np.ndarray:
-    """Compute the retarded device Green's function ``G^r(E)``.
+    r"""Compute the retarded device Green's function :math:`G^r(E)`.
 
     Args:
         h_d: Device Hamiltonian ``H_D`` in Hartree, shape ``(nd, nd)``.
         energy: Real energy ``E`` in Hartree.
         s_d: Optional device overlap ``S_D``, shape ``(nd, nd)`` (``None`` implies identity).
-        sigma_l: Optional left lead self-energy ``Sigma_L^r(E)``, shape ``(nd, nd)``.
-        sigma_r: Optional right lead self-energy ``Sigma_R^r(E)``, shape ``(nd, nd)``.
+        sigma_l: Optional left lead self-energy :math:`\Sigma_L^r(E)`, shape ``(nd, nd)``.
+        sigma_r: Optional right lead self-energy :math:`\Sigma_R^r(E)`, shape ``(nd, nd)``.
         cfg: Optional ``NEGFConfig`` solver settings.
 
     Returns:
-        Retarded device Green's function ``G^r(E)`` of shape ``(nd, nd)`` (``complex128``).
+        Retarded device Green's function :math:`G^r(E)` of shape ``(nd, nd)`` (``complex128``).
     """
     lib = require_lib_gdft()
     h_c = _as_c128_mat(h_d, "h_d")
@@ -351,10 +351,10 @@ def trans_point(
     s_d: Any | None = None,
     return_channels: bool = False,
 ) -> TransPointResult:
-    """Evaluate transmission ``T(E)``, projected ``DOS(E)``, and optional eigenchannels.
+    r"""Evaluate transmission :math:`T(E)`, projected :math:`\mathrm{DOS}(E)`, and optional eigenchannels.
 
     Args:
-        g_r: Retarded device Green's function ``G^r(E)``, shape ``(nd, nd)``.
+        g_r: Retarded device Green's function :math:`G^r(E)`, shape ``(nd, nd)``.
         gamma_l: Left lead broadening ``Gamma_L(E)``, shape ``(nd, nd)``.
         gamma_r: Right lead broadening ``Gamma_R(E)``, shape ``(nd, nd)``.
         s_d: Optional device overlap ``S_D``, shape ``(nd, nd)`` (``None`` implies identity).
@@ -533,7 +533,7 @@ def iv_curve(
     s_dr: Any | None = None,
     cfg: NEGFConfig | None = None,
 ) -> np.ndarray:
-    """Compute non-equilibrium Landauer-Buttiker ``I(V)`` via Gauss-Legendre quadrature.
+    r"""Compute non-equilibrium Landauer-Buttiker :math:`I(V)` via Gauss-Legendre quadrature.
 
     Args:
         h_d: Device Hamiltonian ``H_D`` in Hartree, shape ``(nd, nd)``.
@@ -543,7 +543,7 @@ def iv_curve(
         hr0: Right lead onsite Hamiltonian ``H_R0`` in Hartree, shape ``(nr, nr)``.
         hr1: Right lead hopping ``H_R1`` (+x direction) in Hartree, shape ``(nr, nr)``.
         v_dr: Device-to-right-lead coupling ``V_DR`` in Hartree, shape ``(nd, nr)``.
-        e_fermi: Fermi energy ``E_F`` in Hartree.
+        e_fermi: Fermi energy :math:`E_F` in Hartree.
         biases: Bias voltages ``V`` in Hartree, shape ``(n_bias,)``.
         s_d: Optional device overlap ``S_D``, shape ``(nd, nd)``.
         sl0: Optional left lead onsite overlap ``S_L0``, shape ``(nl, nl)``.
@@ -555,7 +555,7 @@ def iv_curve(
         cfg: Optional ``NEGFConfig`` solver settings.
 
     Returns:
-        Currents ``I(V)`` in atomic units (``e E_h / hbar``), shape ``(n_bias,)``.
+        Currents :math:`I(V)` in atomic units (:math:`e E_h / \hbar`), shape ``(n_bias,)``.
     """
     lib = require_lib_gdft()
     nd, nl, nr, hd_c, sd_c, hl0_c, sl0_c, hl1_c, sl1_c, vdl_c, sdl_c, hr0_c, sr0_c, hr1_c, sr1_c, vdr_c, sdr_c = (
@@ -602,13 +602,13 @@ def loe_iets(
     biases: Any | None = None,
     cfg: NEGFConfig | None = None,
 ) -> LOEResult:
-    """Compute LOE inelastic conductance steps and IETS signal ``d^2 I / dV^2``.
+    r"""Compute LOE inelastic conductance steps and IETS signal :math:`\mathrm{d}^2 I / \mathrm{d}V^2`.
 
     Args:
-        g_r: Retarded device Green's function ``G^r(E_F)``, shape ``(nd, nd)``.
-        gamma_l: Left lead broadening ``Gamma_L(E_F)``, shape ``(nd, nd)``.
-        gamma_r: Right lead broadening ``Gamma_R(E_F)``, shape ``(nd, nd)``.
-        omega: Vibrational energies ``hbar * omega_lambda > 0`` in Hartree, shape ``(n_modes,)``.
+        g_r: Retarded device Green's function :math:`G^r(E_F)`, shape ``(nd, nd)``.
+        gamma_l: Left lead broadening :math:`\Gamma_L(E_F)`, shape ``(nd, nd)``.
+        gamma_r: Right lead broadening :math:`\Gamma_R(E_F)`, shape ``(nd, nd)``.
+        omega: Vibrational energies :math:`\hbar\omega_\lambda > 0` in Hartree, shape ``(n_modes,)``.
         ep_mats: Electron-phonon coupling matrices ``M^lambda``, shape ``(n_modes, nd, nd)``
             (or ``(nd, nd)`` for a single mode).
         biases: Optional bias voltages ``V`` in Hartree, shape ``(n_bias,)``.
@@ -819,7 +819,7 @@ class NEGF:
         )
 
     def spectrum(self, energies: Any, return_channels: bool = False) -> SpectrumResult:
-        """Compute transmission ``T(E)``, projected ``DOS(E)``, and optional eigenchannels.
+        r"""Compute transmission :math:`T(E)`, projected :math:`\mathrm{DOS}(E)`, and optional eigenchannels.
 
         Args:
             energies: Real energy grid in Hartree, shape ``(n_e,)``.
@@ -849,14 +849,14 @@ class NEGF:
         )
 
     def iv(self, e_fermi: float, biases: Any) -> np.ndarray:
-        """Compute non-equilibrium Landauer-Buttiker ``I(V)`` in atomic units.
+        """Compute non-equilibrium Landauer-Buttiker :math:`I(V)` in atomic units.
 
         Args:
-            e_fermi: Fermi energy ``E_F`` in Hartree.
+            e_fermi: Fermi energy :math:`E_F` in Hartree.
             biases: Bias voltages ``V`` in Hartree, shape ``(n_bias,)``.
 
         Returns:
-            Currents ``I(V)`` in atomic units, shape ``(n_bias,)``.
+            Currents :math:`I(V)` in atomic units, shape ``(n_bias,)``.
         """
         return iv_curve(
             self.h_d,
@@ -879,10 +879,10 @@ class NEGF:
         )
 
     def conductance(self, e_fermi: float) -> float:
-        """Evaluate linear-response ballistic conductance ``G = (g_s / 2pi) T(E_F)`` in atomic units.
+        r"""Evaluate linear-response ballistic conductance :math:`G = (g_s / 2\pi) T(E_F)` in atomic units.
 
         Args:
-            e_fermi: Fermi energy ``E_F`` in Hartree.
+            e_fermi: Fermi energy :math:`E_F` in Hartree.
 
         Returns:
             Ballistic conductance in atomic units.
@@ -913,11 +913,11 @@ class NEGF:
         ep_mats: Any,
         biases: Any | None = None,
     ) -> LOEResult:
-        """Evaluate LOE inelastic conductance steps and IETS signal ``d^2 I / dV^2`` at ``E_F``.
+        r"""Evaluate LOE inelastic conductance steps and IETS signal :math:`\mathrm{d}^2 I / \mathrm{d}V^2` at :math:`E_F`.
 
         Args:
-            e_fermi: Fermi energy ``E_F`` in Hartree.
-            omega: Vibrational energies ``hbar * omega_lambda > 0`` in Hartree, shape ``(n_modes,)``.
+            e_fermi: Fermi energy :math:`E_F` in Hartree.
+            omega: Vibrational energies :math:`\hbar\omega_\lambda > 0` in Hartree, shape ``(n_modes,)``.
             ep_mats: Electron-phonon coupling matrices ``M^lambda``, shape ``(n_modes, nd, nd)``.
             biases: Optional bias voltages ``V`` in Hartree, shape ``(n_bias,)``.
 

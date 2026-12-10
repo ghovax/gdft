@@ -1,4 +1,7 @@
-"""Shimazaki dielectric-dependent hybrids (DDH/DD-DFT), RPA dielectric, DIPRO coupling, and GMO kernels."""
+"""Shimazaki dielectric-dependent hybrids (DDH/DD-DFT), RPA dielectric, DIPRO coupling, and GMO kernels.
+
+All energies, dielectric-dependent hybrid parameters, electronic couplings, and response quantities are returned in atomic units (Hartree, bohr) unless noted otherwise.
+"""
 
 from __future__ import annotations
 

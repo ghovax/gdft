@@ -1,4 +1,7 @@
-"""Density fitting (RI / Cholesky) mirroring pyscf.df, backed by compiled C11 gdft_df_make."""
+"""Density fitting (RI / Cholesky) mirroring pyscf.df, backed by compiled C11 gdft_df_make.
+
+All density-fitting three-center and two-center integral tensors are returned in atomic units (Hartree, bohr).
+"""
 
 from __future__ import annotations
 

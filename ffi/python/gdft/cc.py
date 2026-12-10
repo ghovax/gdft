@@ -1,4 +1,7 @@
-"""Coupled-cluster (CCSD, CCSD(T), EOM-CCSD) and CI/PT classes mirroring pyscf.cc."""
+r"""Coupled-cluster (CCSD, CCSD(T), EOM-CCSD) and CI/PT classes mirroring pyscf.cc.
+
+All coupled-cluster and CI energies, amplitudes, excitation energies, and nuclear gradients are returned in atomic units (Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`).
+"""
 
 from __future__ import annotations
 

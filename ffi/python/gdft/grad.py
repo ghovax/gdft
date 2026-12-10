@@ -1,4 +1,7 @@
-"""Analytic nuclear gradients mirroring pyscf.grad."""
+r"""Analytic nuclear gradients mirroring pyscf.grad.
+
+All nuclear gradients are returned in atomic units (:math:`\mathrm{Hartree}/\mathrm{bohr}`).
+"""
 
 from __future__ import annotations
 

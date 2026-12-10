@@ -1,4 +1,7 @@
-"""Geometry optimization, transition states, IRC, and PES scans mirroring pyscf.geomopt + Gaussian extensions."""
+r"""Geometry optimization, transition states, IRC, and PES scans mirroring pyscf.geomopt + Gaussian extensions.
+
+All internal coordinates, energies, gradients, and reaction-path steps are returned in atomic units (bohr, Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`).
+"""
 
 from __future__ import annotations
 

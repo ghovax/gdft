@@ -1,11 +1,11 @@
-"""Native C11 float64 sparse O(N) anharmonic phonons, SSCHA, and Wannier EPW / Migdal-Eliashberg.
+r"""Native C11 float64 sparse :math:`O(N)` anharmonic phonons, SSCHA, and Wannier EPW / Migdal-Eliashberg.
 
 Provides sparse triplet/quadruplet 3rd/4th-order anharmonic force-constant Acoustic Sum Rule
 (ASR) projection, mode Gruneisen parameters, 3-phonon scattering linewidths, Relaxation-Time
 Approximation (RTA) lattice thermal conductivity, Stochastic Self-Consistent Harmonic
 Approximation (SSCHA) ensemble sampling, variational free energy, analytical gradients, and
 self-consistent solver, plus sparse double-Fourier Wannier electron-phonon interpolation,
-Eliashberg spectral function alpha^2 F(omega), Allen-Dynes / McMillan T_c, and isotropic
+Eliashberg spectral function :math:`\alpha^2 F(\omega)`, Allen-Dynes / McMillan :math:`T_c`, and isotropic
 Matsubara Migdal-Eliashberg superconductivity gap solver.
 All energies, frequencies, forces, and force constants use atomic units (Hartree, bohr, m_e);
 temperatures use Kelvin.
@@ -111,7 +111,7 @@ def _c128_ptr(arr: np.ndarray | None) -> Any:
 
 @dataclass
 class AnharmConfig:
-    """Configurable tolerances and solver limits mirroring C11 ``gdft_anharm_cfg``.
+    r"""Configurable tolerances and solver limits mirroring C11 ``gdft_anharm_cfg``.
 
     Attributes:
         temp_k: Temperature in Kelvin (default ``300.0``).
@@ -134,7 +134,7 @@ class AnharmConfig:
         exp_clamp: Exponential argument clamp for Bose/Gaussian kernels (default ``512.0``).
         delta_init: Default initial Migdal-Eliashberg gap guess in Hartree (default ``1e-3``).
         taylor_cut: Small-argument Taylor cutoff for mode heat capacity (default ``1e-4``).
-        deg_cut: Relative frequency degeneracy cutoff in SSCHA Lambda (default ``1e-10``).
+        deg_cut: Relative frequency degeneracy cutoff in SSCHA :math:`\Lambda` (default ``1e-10``).
         diag_floor: Diagonal curvature floor for SSCHA centroid step (default ``1e-6``).
     """
 
@@ -197,11 +197,11 @@ class AnharmConfig:
 
 @dataclass
 class SSCHAResult:
-    """Result container for self-consistent SSCHA optimization.
+    r"""Result container for self-consistent SSCHA optimization.
 
     Attributes:
         centroid: Converged centroid coordinates in bohr, shape ``(n_dof,)``.
-        phi_aux: Converged auxiliary force-constant matrix in Ha/bohr^2, shape ``(n_dof, n_dof)``.
+        phi_aux: Converged auxiliary force-constant matrix in :math:`\mathrm{Ha}/\mathrm{bohr}^2`, shape ``(n_dof, n_dof)``.
         omega: Converged renormalized anharmonic frequencies in Hartree, shape ``(n_dof,)``.
         free_energy: Converged SSCHA variational free energy in Hartree.
         iters: Number of self-consistent iterations performed.
@@ -237,12 +237,12 @@ class TCResult:
 
 @dataclass
 class EliashbergResult:
-    """Result container for isotropic Matsubara Migdal-Eliashberg gap solver.
+    r"""Result container for isotropic Matsubara Migdal-Eliashberg gap solver.
 
     Attributes:
         omega_n: Positive fermionic Matsubara frequencies in Hartree, shape ``(n_matsubara,)``.
         z_n: Mass renormalization function ``Z(i*omega_n)``, shape ``(n_matsubara,)``.
-        delta_n: Superconducting gap function ``Delta(i*omega_n)`` in Hartree, shape ``(n_matsubara,)``.
+        delta_n: Superconducting gap function :math:`\Delta(i\omega_n)` in Hartree, shape ``(n_matsubara,)``.
         iters: Number of fixed-point iterations performed.
         converged: True if gap and Z converged within ``me_tol``.
     """
@@ -269,13 +269,13 @@ def fc3_asr(
     sym: bool = False,
     cfg: AnharmConfig | None = None,
 ) -> tuple[np.ndarray, float]:
-    """Project sparse 3rd-order force constants onto the translational ASR subspace.
+    r"""Project sparse 3rd-order force constants onto the translational ASR subspace.
 
     Args:
         idx_i: First atom index per triplet, shape ``(nnz,)``.
         idx_j: Second atom index per triplet, shape ``(nnz,)``.
         idx_k: Third atom index per triplet, shape ``(nnz,)``.
-        val: Input FC3 tensors in Ha/bohr^3, shape ``(nnz, 3, 3, 3)`` or ``(nnz, 27)``.
+        val: Input FC3 tensors in :math:`\mathrm{Ha}/\mathrm{bohr}^3`, shape ``(nnz, 3, 3, 3)`` or ``(nnz, 27)``.
         sym: Apply iterative symmetric ASR across all three atom indices when True.
         cfg: Optional ``AnharmConfig`` instance.
 
@@ -317,14 +317,14 @@ def fc4_asr(
     val: Any,
     cfg: AnharmConfig | None = None,
 ) -> tuple[np.ndarray, float]:
-    """Project sparse 4th-order force constants onto the translational ASR subspace.
+    r"""Project sparse 4th-order force constants onto the translational ASR subspace.
 
     Args:
         idx_i: First atom index per quadruplet, shape ``(nnz,)``.
         idx_j: Second atom index per quadruplet, shape ``(nnz,)``.
         idx_k: Third atom index per quadruplet, shape ``(nnz,)``.
         idx_l: Fourth atom index per quadruplet, shape ``(nnz,)``.
-        val: Input FC4 tensors in Ha/bohr^4, shape ``(nnz, 3, 3, 3, 3)`` or ``(nnz, 81)``.
+        val: Input FC4 tensors in :math:`\mathrm{Ha}/\mathrm{bohr}^4`, shape ``(nnz, 3, 3, 3, 3)`` or ``(nnz, 81)``.
         cfg: Optional ``AnharmConfig`` instance.
 
     Returns:
@@ -370,7 +370,7 @@ def gruneisen(
     evec: Any,
     cfg: AnharmConfig | None = None,
 ) -> np.ndarray:
-    """Compute mode Gruneisen parameters from sparse 3rd-order force constants.
+    r"""Compute mode Gruneisen parameters from sparse 3rd-order force constants.
 
     Args:
         masses: Primitive-cell atomic masses in electron masses m_e, shape ``(n_atom,)``.
@@ -378,7 +378,7 @@ def gruneisen(
         idx_j: Primitive atom index j per triplet, shape ``(nnz,)``.
         r_j: Relative lattice/position vector R_j - R_i in bohr, shape ``(nnz, 3)``.
         r_k: Relative position vector r_k - r_i in bohr, shape ``(nnz, 3)``.
-        fc3: Sparse FC3 tensors in Ha/bohr^3, shape ``(nnz, 3, 3, 3)`` or ``(nnz, 27)``.
+        fc3: Sparse FC3 tensors in :math:`\mathrm{Ha}/\mathrm{bohr}^3`, shape ``(nnz, 3, 3, 3)`` or ``(nnz, 27)``.
         qpts: Cartesian q-points in inverse bohr, shape ``(n_q, 3)``.
         omega: Phonon frequencies in Hartree, shape ``(n_q, 3*n_atom)``.
         evec: Complex phonon eigenvectors, shape ``(n_q, 3*n_atom, 3*n_atom)``.
@@ -440,7 +440,7 @@ def linewidth(
     evec: Any,
     cfg: AnharmConfig | None = None,
 ) -> np.ndarray:
-    """Compute 3-phonon scattering linewidths ``Gamma_{q,nu}(T)`` in Hartree.
+    r"""Compute 3-phonon scattering linewidths :math:`\Gamma_{\mathbf{q},\nu}(T)` in Hartree.
 
     Args:
         masses: Primitive-cell atomic masses in electron masses m_e, shape ``(n_atom,)``.
@@ -449,7 +449,7 @@ def linewidth(
         idx_k: Primitive atom index k per triplet, shape ``(nnz,)``.
         r_j: Relative lattice/position vector R_j - R_i in bohr, shape ``(nnz, 3)``.
         r_k: Relative lattice/position vector R_k - R_i in bohr, shape ``(nnz, 3)``.
-        fc3: Sparse FC3 tensors in Ha/bohr^3, shape ``(nnz, 3, 3, 3)`` or ``(nnz, 27)``.
+        fc3: Sparse FC3 tensors in :math:`\mathrm{Ha}/\mathrm{bohr}^3`, shape ``(nnz, 3, 3, 3)`` or ``(nnz, 27)``.
         qpts: Cartesian q-points in inverse bohr, shape ``(n_q, 3)``.
         q_sub: Commensurate index table for ``(q - q') mod G``, shape ``(n_q, n_q)``.
         q_add: Commensurate index table for ``(q + q') mod G``, shape ``(n_q, n_q)``.
@@ -510,13 +510,13 @@ def kappa_rta(
     cfg: AnharmConfig | None = None,
     si: bool = False,
 ) -> np.ndarray:
-    """Compute RTA lattice thermal conductivity tensor ``kappa_L(T)``.
+    r"""Compute RTA lattice thermal conductivity tensor ``kappa_L(T)``.
 
     Args:
-        cell_vol: Primitive cell volume in bohr^3.
+        cell_vol: Primitive cell volume in :math:`\mathrm{bohr}^3`.
         omega: Phonon frequencies in Hartree, shape ``(n_q, n_mode)``.
-        vel: Phonon group velocities in atomic units (bohr * Ha / hbar), shape ``(n_q, n_mode, 3)``.
-        gamma_lw: Phonon linewidths ``Gamma_{q,nu}(T)`` in Hartree, shape ``(n_q, n_mode)``.
+        vel: Phonon group velocities in atomic units (:math:`\mathrm{bohr}\cdot\mathrm{Ha}/\hbar`), shape ``(n_q, n_mode, 3)``.
+        gamma_lw: Phonon linewidths :math:`\Gamma_{\mathbf{q},\nu}(T)` in Hartree, shape ``(n_q, n_mode)``.
         cfg: Optional ``AnharmConfig`` instance.
         si: Return thermal conductivity in W/(m*K) when True, otherwise atomic units.
 
@@ -553,12 +553,12 @@ def sscha_sample(
     n_samples: int | None = None,
     cfg: AnharmConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Generate deterministic antithetic Gaussian SSCHA displacement ensemble.
+    r"""Generate deterministic antithetic Gaussian SSCHA displacement ensemble.
 
     Args:
         masses: Masses per degree of freedom in electron masses m_e, shape ``(n_dof,)``.
         centroid: Centroid coordinates in bohr, shape ``(n_dof,)``.
-        phi_aux: Symmetric auxiliary force-constant matrix in Ha/bohr^2, shape ``(n_dof, n_dof)``.
+        phi_aux: Symmetric auxiliary force-constant matrix in :math:`\mathrm{Ha}/\mathrm{bohr}^2`, shape ``(n_dof, n_dof)``.
         n_samples: Number of configurations (defaults to ``cfg.sscha_samples``).
         cfg: Optional ``AnharmConfig`` instance.
 
@@ -600,14 +600,14 @@ def sscha_eval(
     forces: Any,
     cfg: AnharmConfig | None = None,
 ) -> tuple[float, np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate SSCHA variational free energy and analytical stochastic gradients.
+    r"""Evaluate SSCHA variational free energy and analytical stochastic gradients.
 
     Args:
         masses: Masses per degree of freedom in electron masses m_e, shape ``(n_dof,)``.
-        phi_aux: Symmetric auxiliary force-constant matrix in Ha/bohr^2, shape ``(n_dof, n_dof)``.
+        phi_aux: Symmetric auxiliary force-constant matrix in :math:`\mathrm{Ha}/\mathrm{bohr}^2`, shape ``(n_dof, n_dof)``.
         disp: Ensemble displacements in bohr, shape ``(n_samples, n_dof)``.
         energies: Potential energies in Hartree, shape ``(n_samples,)``.
-        forces: Cartesian forces ``-dV/dR`` in Ha/bohr, shape ``(n_samples, n_dof)``.
+        forces: Cartesian forces :math:`-\mathrm{d}V/\mathrm{d}\mathbf{R}` in :math:`\mathrm{Ha}/\mathrm{bohr}`, shape ``(n_samples, n_dof)``.
         cfg: Optional ``AnharmConfig`` instance.
 
     Returns:
@@ -657,13 +657,13 @@ def sscha_solve(
     fix_centroid: bool = False,
     cfg: AnharmConfig | None = None,
 ) -> SSCHAResult:
-    """Run self-consistent SSCHA optimization for renormalized anharmonic frequencies.
+    r"""Run self-consistent SSCHA optimization for renormalized anharmonic frequencies.
 
     Args:
         masses: Masses per degree of freedom in electron masses m_e, shape ``(n_dof,)``.
         centroid: Initial centroid coordinates in bohr, shape ``(n_dof,)``.
-        phi_aux: Initial symmetric auxiliary force-constant matrix in Ha/bohr^2, shape ``(n_dof, n_dof)``.
-        force_fn: Callable ``(pos) -> (energy, force)`` returning energy (Ha) and force (Ha/bohr).
+        phi_aux: Initial symmetric auxiliary force-constant matrix in :math:`\mathrm{Ha}/\mathrm{bohr}^2`, shape ``(n_dof, n_dof)``.
+        force_fn: Callable ``(pos) -> (energy, force)`` returning energy (Ha) and force (:math:`\mathrm{Ha}/\mathrm{bohr}`).
         fix_centroid: Keep centroids fixed while optimizing ``phi_aux`` when True.
         cfg: Optional ``AnharmConfig`` instance.
 
@@ -744,7 +744,7 @@ def epw_interp(
     u_q: Any | None = None,
     cfg: AnharmConfig | None = None,
 ) -> np.ndarray:
-    """Perform sparse O(nnz) double-Fourier Wannier interpolation of ``g_{mn,nu}(k, q)``.
+    r"""Perform sparse :math:`O(\mathrm{nnz})` double-Fourier Wannier interpolation of :math:`g_{mn,\nu}(\mathbf{k}, \mathbf{q})`.
 
     Args:
         n_w: Number of Wannier / electronic bands.
@@ -757,13 +757,13 @@ def epw_interp(
         g_r: Complex real-space couplings ``g(R_e, R_p)``, shape ``(nnz,)``.
         kpts: Fractional k-points, shape ``(n_kq, 3)``.
         qpts: Fractional q-points, shape ``(n_kq, 3)``.
-        u_k: Optional unitary rotation ``U(k)``, shape ``(n_kq, n_w, n_w)``.
+        u_k: Optional unitary rotation :math:`U(\mathbf{k})`, shape ``(n_kq, n_w, n_w)``.
         u_kq: Optional unitary rotation ``U(k+q)``, shape ``(n_kq, n_w, n_w)``.
-        u_q: Optional phonon eigenvectors ``e(q)``, shape ``(n_kq, n_p, n_p)``.
+        u_q: Optional phonon eigenvectors :math:`\mathbf{e}(\mathbf{q})`, shape ``(n_kq, n_p, n_p)``.
         cfg: Optional ``AnharmConfig`` instance.
 
     Returns:
-        Interpolated complex couplings ``g_{mn,nu}(k, q)``, shape ``(n_kq, n_w, n_w, n_p)``.
+        Interpolated complex couplings :math:`g_{mn,\nu}(\mathbf{k}, \mathbf{q})`, shape ``(n_kq, n_w, n_w, n_p)``.
     """
     lib = require_lib_gdft()
     re_a = _as_f64(re_vec, "re_vec", ndim=2)
@@ -820,22 +820,22 @@ def eliashberg_a2f(
     smear_el: float = 0.0,
     cfg: AnharmConfig | None = None,
 ) -> np.ndarray:
-    """Compute isotropic Eliashberg spectral function ``alpha^2 F(omega)``.
+    r"""Compute isotropic Eliashberg spectral function :math:`\alpha^2 F(\omega)`.
 
     Args:
         eig_k: Electronic eigenvalues ``e_{n,k}`` in Hartree, shape ``(n_kq, n_b)``.
         eig_kq: Electronic eigenvalues ``e_{m,k+q}`` in Hartree, shape ``(n_kq, n_b)``.
         omega_q: Phonon frequencies ``omega_{q,nu}`` in Hartree, shape ``(n_kq, n_p)``.
-        g_kq: Complex couplings ``g_{mn,nu}(k, q)``, shape ``(n_kq, n_b, n_b, n_p)``.
+        g_kq: Complex couplings :math:`g_{mn,\nu}(\mathbf{k}, \mathbf{q})`, shape ``(n_kq, n_b, n_b, n_p)``.
         e_fermi: Fermi energy in Hartree.
-        dos_ef: Electronic density of states at E_F per spin in 1/Hartree.
+        dos_ef: Electronic density of states at :math:`E_F` per spin in :math:`\mathrm{Hartree}^{-1}`.
         w_grid: Strictly increasing phonon frequency grid in Hartree, shape ``(n_w,)``.
         weights: Optional joint ``(k, q)`` integration weights, shape ``(n_kq,)``.
         smear_el: Electronic smearing width in Hartree (``<= 0`` uses ``cfg.smear``).
         cfg: Optional ``AnharmConfig`` instance.
 
     Returns:
-        Eliashberg spectral function ``alpha^2 F(omega)``, shape ``(n_w,)``.
+        Eliashberg spectral function :math:`\alpha^2 F(\omega)`, shape ``(n_w,)``.
     """
     lib = require_lib_gdft()
     ek = _as_f64(eig_k, "eig_k", ndim=2)
@@ -877,11 +877,11 @@ def tc_allen_dynes(
     a2f: Any,
     cfg: AnharmConfig | None = None,
 ) -> TCResult:
-    """Compute coupling constant lambda, omega_log, omega_2, and McMillan / Allen-Dynes T_c.
+    r"""Compute coupling constant lambda, omega_log, omega_2, and McMillan / Allen-Dynes T_c.
 
     Args:
         w_grid: Strictly increasing phonon frequency grid in Hartree, shape ``(n_w,)``.
-        a2f: Eliashberg spectral function ``alpha^2 F(omega)``, shape ``(n_w,)``.
+        a2f: Eliashberg spectral function :math:`\alpha^2 F(\omega)`, shape ``(n_w,)``.
         cfg: Optional ``AnharmConfig`` instance.
 
     Returns:
@@ -924,11 +924,11 @@ def eliashberg_solve(
     delta_init: float = 1e-3,
     cfg: AnharmConfig | None = None,
 ) -> EliashbergResult:
-    """Solve isotropic Matsubara Migdal-Eliashberg gap equations.
+    r"""Solve isotropic Matsubara Migdal-Eliashberg gap equations.
 
     Args:
         w_grid: Strictly increasing phonon frequency grid in Hartree, shape ``(n_w,)``.
-        a2f: Eliashberg spectral function ``alpha^2 F(omega)``, shape ``(n_w,)``.
+        a2f: Eliashberg spectral function :math:`\alpha^2 F(\omega)`, shape ``(n_w,)``.
         delta_init: Initial superconducting gap seed in Hartree (default ``1e-3``).
         cfg: Optional ``AnharmConfig`` instance (uses ``temp_k``, ``mu_star``, ``n_matsubara``).
 

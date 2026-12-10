@@ -1,4 +1,7 @@
-"""Periodic DFT drivers (RKS, UKS, KRKS, KUKS, KS, KKS, Grids) mirroring pyscf.pbc.dft."""
+r"""Periodic DFT drivers (RKS, UKS, KRKS, KUKS, KS, KKS, Grids) mirroring pyscf.pbc.dft.
+
+All periodic Kohn-Sham energies, eigenvalues, and stresses are returned in atomic units (Hartree, :math:`\mathrm{Ha}/\mathrm{bohr}^3`).
+"""
 
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ from .scf import KRKS, RKS, _infer_nk
 
 
 class UKS(_MolUKS):
-    """Gamma-point periodic UKS mirroring pyscf.pbc.dft.UKS."""
+    r""":math:`\Gamma`-point periodic UKS mirroring pyscf.pbc.dft.UKS."""
 
     def __init__(self, cell: Cell, xc: str = "pbe", kpt: Any = None, **kwargs: Any) -> None:
         del kpt
@@ -24,7 +27,7 @@ class UKS(_MolUKS):
 
 
 class ROKS(_MolROKS):
-    """Gamma-point periodic ROKS mirroring pyscf.pbc.dft.ROKS."""
+    r""":math:`\Gamma`-point periodic ROKS mirroring pyscf.pbc.dft.ROKS."""
 
     def __init__(self, cell: Cell, xc: str = "pbe", kpt: Any = None, **kwargs: Any) -> None:
         del kpt
@@ -53,7 +56,7 @@ class KROKS(_MolROKS):
 
 
 def KS(cell: Cell, xc: str = "pbe", kpt: Any = None, **kwargs: Any) -> RKS | UKS:
-    """Select Gamma-point periodic RKS (spin==0) or UKS (spin!=0) mirroring pyscf.pbc.dft.KS."""
+    r"""Select :math:`\Gamma`-point periodic RKS (spin==0) or UKS (spin!=0) mirroring pyscf.pbc.dft.KS."""
     cell._ensure_built()
     return RKS(cell, xc=xc, kpt=kpt, **kwargs) if cell.spin == 0 else UKS(cell, xc=xc, kpt=kpt, **kwargs)
 

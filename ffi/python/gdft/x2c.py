@@ -1,4 +1,7 @@
-"""Scalar-relativistic X2C and DKH2 Hamiltonians mirroring pyscf.x2c (C11 gdft_x2c_ham / gdft_dkh2_ham)."""
+"""Scalar-relativistic X2C and DKH2 Hamiltonians mirroring pyscf.x2c (C11 gdft_x2c_ham / gdft_dkh2_ham).
+
+All relativistic energies, spinor orbitals, and picture-change-transformed operators are returned in atomic units (Hartree, bohr); EPR hyperfine coupling tensors are returned in MHz.
+"""
 
 from __future__ import annotations
 

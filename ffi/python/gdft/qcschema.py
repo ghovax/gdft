@@ -1,4 +1,7 @@
-"""MolSSI QCSchema v1 adapter (AtomicInput / AtomicResult) for QCEngine, QCArchive, QuAcc, and Jobflow."""
+r"""MolSSI QCSchema v1 adapter (AtomicInput / AtomicResult) for QCEngine, QCArchive, QuAcc, and Jobflow.
+
+All QCSchema ``AtomicResult`` energies, gradients, Hessians, and properties follow QCSchema atomic units (Hartree, bohr, :math:`\mathrm{Hartree}/\mathrm{bohr}`, :math:`\mathrm{Hartree}/\mathrm{bohr}^2`).
+"""
 
 from __future__ import annotations
 

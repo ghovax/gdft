@@ -1,4 +1,7 @@
-"""Multiconfigurational SCF (CASSCF, CASCI, MRCI) mirroring pyscf.mcscf."""
+r"""Multiconfigurational SCF (CASSCF, CASCI, MRCI) mirroring pyscf.mcscf.
+
+All multiconfigurational energies, state-averaged energies, reduced density matrices, and nuclear gradients are returned in atomic units (Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`).
+"""
 
 from __future__ import annotations
 

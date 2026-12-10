@@ -1,4 +1,7 @@
-"""Native C11 DFT+U/DFT+U+V, linear-response U, periodic DMET, and DMFT ED impurity solver."""
+r"""Native C11 DFT+U/DFT+U+V, linear-response U, periodic DMET, and DMFT ED impurity solver.
+
+All DFT+U/DFT+U+V energies, linear-response :math:`U` parameters, DMET energies, and DMFT self-energies/Green's functions are returned in atomic units (Hartree, :math:`\mathrm{Hartree}^{-1}`).
+"""
 
 from __future__ import annotations
 
@@ -54,14 +57,14 @@ def _f64_ptr(arr: np.ndarray) -> ctypes.POINTER(ctypes.c_double):
 
 @dataclass
 class CorrSolidConfig:
-    """Configuration parameters for DFT+U, linear-response U, DMET, and DMFT solvers.
+    r"""Configuration parameters for DFT+U, linear-response U, DMET, and DMFT solvers.
 
     Attributes:
         scf_tol: Self-consistency convergence tolerance in Hartree (default ``1e-10``).
         max_iter: Maximum self-consistency iterations (default ``128``).
         mix: Mixing factor in ``(0, 1]`` (default ``0.5``).
         mu_tol: Chemical-potential electron-count matching tolerance (default ``1e-8``).
-        beta: Inverse temperature ``1 / (k_B T)`` in Hartree^-1 (default ``32.0``).
+        beta: Inverse temperature ``1 / (k_B T)`` in :math:`\mathrm{Hartree}^{-1}` (default ``32.0``).
         n_matsubara: Number of positive fermionic Matsubara frequencies (default ``128``).
         n_bath: Number of Anderson bath orbitals for DMFT ED (default ``4``).
         bath_tol: Bath-discretization residual tolerance (default ``1e-8``).
@@ -167,7 +170,7 @@ class DMETResult:
 
 @dataclass
 class DMFTResult:
-    """Result container for a single-site DMFT calculation.
+    r"""Result container for a single-site DMFT calculation.
 
     Attributes:
         z_qp: Quasiparticle renormalization factor ``Z = [1 - Im Sigma(i w_0) / w_0]^-1``.
@@ -180,7 +183,7 @@ class DMFTResult:
         converged: Whether self-energy converged within ``scf_tol``.
         omega: Positive fermionic Matsubara frequencies in Hartree.
         sigma: Complex self-energy ``Sigma(i w_n)`` in Hartree.
-        gloc: Complex local lattice Green's function ``G_loc(i w_n)`` in Hartree^-1.
+        gloc: Complex local lattice Green's function ``G_loc(i w_n)`` in :math:`\mathrm{Hartree}^{-1}`.
     """
 
     z_qp: float
@@ -201,11 +204,11 @@ def _resolve_cfg(cfg: CorrSolidConfig | None) -> CorrSolidConfig:
 
 
 def dftu_dudarev(occ: np.ndarray, u_eff: float) -> tuple[float, np.ndarray]:
-    """Evaluate Dudarev rotationally invariant DFT+U energy and orbital potential.
+    r"""Evaluate Dudarev rotationally invariant DFT+U energy and orbital potential.
 
     Args:
         occ: Occupation matrix of shape ``(m, m)`` (restricted single-spin) or ``(2, m, m)`` (unrestricted).
-        u_eff: Effective Hubbard parameter ``U_eff = U - J`` in Hartree.
+        u_eff: Effective Hubbard parameter :math:`U_{\mathrm{eff}}` = U - J`` in Hartree.
 
     Returns:
         Tuple ``(e_u, v_u)`` where ``e_u`` is the Hubbard energy in Hartree and ``v_u`` has
@@ -438,7 +441,7 @@ def lr_invert(
 def lr_hubbard(
     h0: np.ndarray, u_in: np.ndarray | float, n_occ: int, *, cfg: CorrSolidConfig | None = None
 ) -> dict[str, np.ndarray]:
-    """Compute linear-response Hubbard U directly on a mean-field lattice Hamiltonian.
+    r"""Compute linear-response Hubbard U directly on a mean-field lattice Hamiltonian.
 
     Args:
         h0: One-body lattice Hamiltonian of shape ``(n_site, n_site)`` in Hartree.
@@ -447,7 +450,7 @@ def lr_hubbard(
         cfg: Optional ``CorrSolidConfig`` instance.
 
     Returns:
-        Dictionary with keys ``chi0``, ``chi``, ``u_mat``, and ``u_site`` (Hartree).
+        Dictionary with keys ``chi0``, :math:`\chi`, ``u_mat``, and ``u_site`` (Hartree).
     """
     h_arr = np.ascontiguousarray(h0, dtype=np.float64)
     if h_arr.ndim != 2 or h_arr.shape[0] != h_arr.shape[1]:
@@ -485,7 +488,7 @@ def lr_hubbard(
 
 
 def lowdin_projectors(ovlp: np.ndarray, ao_slices: Sequence[tuple[int, int]]) -> list[np.ndarray]:
-    """Construct symmetric Lowdin ``S^{1/2}`` projectors for a list of correlated AO slices.
+    """Construct symmetric Lowdin :math:`S^{1/2}` projectors for a list of correlated AO slices.
 
     Args:
         ovlp: Symmetric AO overlap matrix of shape ``(nao, nao)``.
@@ -563,7 +566,7 @@ def _lr_c_job(mf: Any, nthreads: int = 0) -> tuple[ffi.gdft_job, Any, Any, Any]:
 def lr_dft(
     mf: Any, sites: Sequence[int] | Sequence[tuple[int, int]], *, cfg: CorrSolidConfig | None = None
 ) -> dict[str, np.ndarray]:
-    """Compute Cococcioni-de Gironcoli linear-response Hubbard U on a ``gdft.dft`` or ``gdft.pbc.dft`` object.
+    r"""Compute Cococcioni-de Gironcoli linear-response Hubbard U on a ``gdft.dft`` or ``gdft.pbc.dft`` object.
 
     Executes the unified compiled C11 ``gdft_dftu_lr_job`` driver (analytic CPKS/CPHF linear
     response on the exact molecular or periodic supercell Hamiltonian, preserving lattice vectors,
@@ -576,7 +579,7 @@ def lr_dft(
         cfg: Optional ``CorrSolidConfig`` instance (uses ``scf_tol``, ``eig_cut``, and ``nthreads``).
 
     Returns:
-        Dictionary with keys ``chi0``, ``chi``, ``u_mat``, and ``u_site`` (Hartree).
+        Dictionary with keys ``chi0``, :math:`\chi`, ``u_mat``, and ``u_site`` (Hartree).
     """
     c = _resolve_cfg(cfg)
     mol = getattr(mf, "cell", getattr(mf, "mol", None))
@@ -814,10 +817,10 @@ class DMET:
 
 
 def dmft_matsubara_grid(beta: float = BETA, n_matsubara: int = N_MATSUBARA) -> np.ndarray:
-    """Generate positive fermionic Matsubara frequencies ``(2n + 1) * pi / beta``.
+    r"""Generate positive fermionic Matsubara frequencies ``(2n + 1) * pi / beta``.
 
     Args:
-        beta: Inverse temperature in Hartree^-1 (default ``32.0``).
+        beta: Inverse temperature in :math:`\mathrm{Hartree}^{-1}` (default ``32.0``).
         n_matsubara: Number of frequencies (default ``128``).
 
     Returns:
@@ -832,7 +835,7 @@ def dmft_matsubara_grid(beta: float = BETA, n_matsubara: int = N_MATSUBARA) -> n
 
 
 def dmft_gloc(eps_k: np.ndarray, weights: np.ndarray, mu: float, omega: np.ndarray, sigma: np.ndarray) -> np.ndarray:
-    """Compute the local lattice Matsubara Green's function ``G_loc(i w_n)``.
+    r"""Compute the local lattice Matsubara Green's function ``G_loc(i w_n)``.
 
     Args:
         eps_k: Band dispersion energies of shape ``(nk,)`` in Hartree.
@@ -842,7 +845,7 @@ def dmft_gloc(eps_k: np.ndarray, weights: np.ndarray, mu: float, omega: np.ndarr
         sigma: Complex self-energy of shape ``(n_matsubara,)`` in Hartree.
 
     Returns:
-        Complex local Green's function of shape ``(n_matsubara,)`` in Hartree^-1.
+        Complex local Green's function of shape ``(n_matsubara,)`` in :math:`\mathrm{Hartree}^{-1}`.
     """
     ek = np.ascontiguousarray(eps_k, dtype=np.float64)
     wk = np.ascontiguousarray(weights, dtype=np.float64)
@@ -882,7 +885,7 @@ def dmft_aim_ed(
     *,
     cfg: CorrSolidConfig | None = None,
 ) -> dict[str, Any]:
-    """Solve the Anderson Impurity Model via C11 exact diagonalization and Lehmann Green's function.
+    r"""Solve the Anderson Impurity Model via C11 exact diagonalization and Lehmann Green's function.
 
     Args:
         eps_imp: Impurity orbital energy in Hartree.
@@ -890,7 +893,7 @@ def dmft_aim_ed(
         u: On-site Hubbard interaction ``U`` in Hartree.
         eps_bath: Bath energies of shape ``(n_bath,)`` in Hartree.
         v_bath: Impurity-bath hybridization hoppings of shape ``(n_bath,)`` in Hartree.
-        beta: Inverse temperature in Hartree^-1.
+        beta: Inverse temperature in :math:`\mathrm{Hartree}^{-1}`.
         omega: Positive Matsubara frequencies of shape ``(n_matsubara,)`` in Hartree.
         cfg: Optional ``CorrSolidConfig`` tolerances.
 
@@ -1053,14 +1056,14 @@ def dmft_solve(
 
 
 def bethe_dispersion(t: float = 1.0, nk: int = 64) -> tuple[np.ndarray, np.ndarray]:
-    """Build Gauss-Chebyshev quadrature nodes and weights for the Bethe lattice semicircular DOS.
+    r"""Build Gauss-Chebyshev quadrature nodes and weights for the Bethe lattice semicircular DOS.
 
     Args:
         t: Hopping amplitude ``t`` (half-bandwidth ``D = 2t``) in Hartree (default ``1.0``).
         nk: Number of quadrature nodes (default ``64``).
 
     Returns:
-        Tuple ``(eps_k, weights)`` representing the semicircular DOS ``rho(e) = 2/(pi D^2) sqrt(D^2 - e^2)``.
+        Tuple ``(eps_k, weights)`` representing the semicircular DOS :math:`\rho(\varepsilon) = \frac{2}{\pi D^2}\sqrt{D^2 - \varepsilon^2}`.
     """
     n = int(nk)
     idx = np.arange(1, n + 1, dtype=np.float64)

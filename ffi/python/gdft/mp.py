@@ -1,4 +1,7 @@
-"""MP2 and DF-MP2 classes mirroring pyscf.mp."""
+r"""MP2 and DF-MP2 classes mirroring pyscf.mp.
+
+All correlation energies, total energies, nuclear gradients, and Hessians are returned in atomic units (Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`, :math:`\mathrm{Hartree}/\mathrm{bohr}^2`).
+"""
 
 from __future__ import annotations
 
@@ -327,7 +330,7 @@ class MP2Hessian:
         return f"<gdft.mp.MP2Hessian natm={self.mol.natm} nmode={nmode} converged={self.converged}>"
 
     def kernel(self) -> np.ndarray:
-        """Evaluate the analytic DF-MP2 nuclear Hessian (natm, natm, 3, 3) in Hartree/bohr^2 and harmonic frequencies."""
+        r"""Evaluate the analytic DF-MP2 nuclear Hessian (natm, natm, 3, 3) in :math:`\mathrm{Hartree}/\mathrm{bohr}^2` and harmonic frequencies."""
         self._scf.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self._scf._c_cfg()

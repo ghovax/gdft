@@ -1,9 +1,11 @@
-"""Tier-2 zero-copy O(N) C-ABI and ecosystem bridges for libgdft.
+r"""Tier-2 zero-copy :math:`O(N)` C-ABI and ecosystem bridges for libgdft.
 
 Exposes compiled C11 float64 electronic-structure primitives (energies, forces,
 stresses, virials, partial charges, force constants, and Wannier Hamiltonians) to
 OpenMM, LAMMPS, Phono3py/ShengBTE, i-PI, PLUMED, ASE, and Wannier90/TREXIO without
 reimplementing external force fields or post-processors.
+
+Internal ``libgdft`` arrays use atomic units (bohr, Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`, :math:`\mathrm{Hartree}/\mathrm{bohr}^3`); bridge methods explicitly document any external physical units.
 """
 
 from __future__ import annotations
@@ -90,15 +92,15 @@ def _as_i32(arr: Any, name: str, shape: tuple[int, ...] | None = None) -> np.nda
 
 @dataclass
 class BridgeConfig:
-    """Configurable tolerances and threading limits mirroring C11 ``gdft_bridge_cfg``.
+    r"""Configurable tolerances and threading limits mirroring C11 ``gdft_bridge_cfg``.
 
     Attributes:
-        vol_tol: Minimum ``|det(cell)|`` threshold for virial/stress conversion (default ``1e-12``).
+        vol_tol: Minimum :math:`|\det(\mathbf{h})|` threshold for virial/stress conversion (default ``1e-12``).
         dist_tol: Minimum interatomic distance threshold for CV gradients (default ``1e-12``).
         asr_tol: Acoustic sum rule convergence tolerance (default ``1e-12``).
         asr_max_iter: Maximum alternating-projection iterations for ``fc2``/``fc3`` ASR (default ``64``).
         nthreads: OpenMP thread count (default ``0``, resolved to available cores).
-        angle_floor: Minimum ``sin^2(theta)`` floor in angle CV gradients (default ``1e-30``).
+        angle_floor: Minimum :math:`\sin^2(\theta)` floor in angle CV gradients (default ``1e-30``).
         rat_cut: ``|x - 1|`` Taylor cutoff in coordination switching CV (default ``1e-5``).
     """
 
@@ -180,10 +182,10 @@ def virial_stress(
     invert: bool = False,
     cfg: BridgeConfig | None = None,
 ) -> np.ndarray:
-    """Convert between 3x3 virial tensor ``W`` and Cauchy stress tensor ``sigma``.
+    r"""Convert between 3x3 virial tensor ``W`` and Cauchy stress tensor ``sigma``.
 
-    Computes ``sigma = -W / Omega`` when ``invert=False`` or ``W = -Omega * sigma`` when
-    ``invert=True``, where ``Omega = |det(cell)|``.
+    Computes :math:`\sigma = -W / \Omega` when ``invert=False`` or :math:`W = -\Omega \sigma` when
+    ``invert=True``, where :math:`\Omega = |\det(\mathbf{h})|`.
 
     Args:
         cell: Row-major 3x3 lattice matrix.
@@ -218,7 +220,7 @@ def scale_forces(
     in_place: bool = False,
     cfg: BridgeConfig | None = None,
 ) -> np.ndarray:
-    """Scale an ``(natm, 3)`` force or coordinate array in compiled C11 O(N) code.
+    """Scale an ``(natm, 3)`` force or coordinate array in compiled C11 :math:`O(N)` code.
 
     Args:
         forces: Array of shape ``(natm, 3)``.
@@ -339,7 +341,7 @@ class BridgeFrame:
         in_place: bool = False,
         cfg: BridgeConfig | None = None,
     ) -> BridgeFrame:
-        """Convert this frame into ``target_unit`` using the C11 O(N) conversion kernel.
+        """Convert this frame into ``target_unit`` using the C11 :math:`O(N)` conversion kernel.
 
         Args:
             target_unit: Destination unit system enum (e.g. ``UNIT_LAMMPS``, ``UNIT_OPENMM``).
@@ -512,7 +514,7 @@ class _ForceVirialBridge:
 
 
 class LAMMPSBridge(_ForceVirialBridge):
-    """LAMMPS metal-unit force-virial bridge (``eV``, ``Angstrom``, ``eV/Angstrom``, ``eV/Angstrom^3``)."""
+    r"""LAMMPS metal-unit force-virial bridge (``eV``, ``Angstrom``, :math:`\mathrm{eV}/\text{\AA}`, :math:`\mathrm{eV}/\text{\AA}^3`)."""
 
     _unit_sys: int = UNIT_LAMMPS
 
@@ -538,16 +540,16 @@ class LAMMPSBridge(_ForceVirialBridge):
 
 
 class OpenMMBridge(_ForceVirialBridge):
-    """OpenMM external force-virial bridge (``kJ/mol``, ``nm``, ``kJ/(mol*nm)``, ``kJ/(mol*nm^3)``)."""
+    r"""OpenMM external force-virial bridge (``kJ/mol``, ``nm``, :math:`\mathrm{kJ}/(\mathrm{mol}\cdot\mathrm{nm})`, :math:`\mathrm{kJ}/(\mathrm{mol}\cdot\mathrm{nm}^3)`)."""
 
     _unit_sys: int = UNIT_OPENMM
 
 
 class Phono3pyBridge:
-    """Phono3py and ShengBTE force-set and anharmonic force-constant bridge.
+    r"""Phono3py and ShengBTE force-set and anharmonic force-constant bridge.
 
     Converts atomic-unit supercell forces, 2nd-order ``fc2`` tensors, and sparse 3rd-order
-    ``fc3`` tensors into ``eV/Angstrom^n`` using exact CODATA 2018 factors and compiled C11
+    ``fc3`` tensors into :math:`\mathrm{eV}/\text{\AA}^n` using exact CODATA 2018 factors and compiled C11
     acoustic sum rule (ASR) projection kernels.
     """
 
@@ -563,14 +565,14 @@ class Phono3pyBridge:
         self._f3_scale: float = units.HARTREE_EV / (units.BOHR**3)
 
     def export_forces(self, forces_au: Any, *, zero_net: bool = True) -> np.ndarray:
-        """Convert atomic-unit supercell forces (``Hartree/bohr``) to ``eV/Angstrom``.
+        r"""Convert atomic-unit supercell forces (:math:`\mathrm{Hartree}/\mathrm{bohr}`) to :math:`\mathrm{eV}/\text{\AA}`.
 
         Args:
-            forces_au: Forces of shape ``(natm, 3)`` or ``(n_disp, natm, 3)`` in Hartree/bohr.
+            forces_au: Forces of shape ``(natm, 3)`` or ``(n_disp, natm, 3)`` in :math:`\mathrm{Hartree}/\mathrm{bohr}`.
             zero_net: Enforce zero translational net force on each displacement when ``True``.
 
         Returns:
-            Contiguous float64 array in ``eV/Angstrom`` with the same shape as ``forces_au``.
+            Contiguous float64 array in :math:`\mathrm{eV}/\text{\AA}` with the same shape as ``forces_au``.
         """
         arr = _as_f64(forces_au, "forces_au")
         if arr.ndim == 2 and arr.shape[1] == 3:
@@ -587,7 +589,7 @@ class Phono3pyBridge:
         )
 
     def export_fc2(self, fc2_au: Any, *, enforce_asr: bool = True) -> tuple[np.ndarray, float]:
-        """Convert a 2nd-order force-constant tensor from ``Hartree/bohr^2`` to ``eV/Angstrom^2``.
+        r"""Convert a 2nd-order force-constant tensor from :math:`\mathrm{Hartree}/\mathrm{bohr}^2` to :math:`\mathrm{eV}/\text{\AA}^2`.
 
         Args:
             fc2_au: Force-constant array of shape ``(natm, natm, 3, 3)`` in atomic units.
@@ -595,7 +597,7 @@ class Phono3pyBridge:
 
         Returns:
             Tuple ``(fc2_ev_a2, asr_residual)`` where ``fc2_ev_a2`` has shape ``(natm, natm, 3, 3)``
-            in ``eV/Angstrom^2`` and ``asr_residual`` is the maximum residual in ``eV/Angstrom^2``.
+            in :math:`\mathrm{eV}/\text{\AA}^2` and ``asr_residual`` is the maximum residual in :math:`\mathrm{eV}/\text{\AA}^2`.
         """
         arr = _as_f64(fc2_au, "fc2_au")
         if arr.ndim != 4 or arr.shape[0] != arr.shape[1] or arr.shape[2:] != (3, 3):
@@ -615,13 +617,13 @@ class Phono3pyBridge:
         return out, float(res.value)
 
     def import_fc2(self, fc2_ev_a2: Any) -> np.ndarray:
-        """Convert a 2nd-order force-constant tensor from ``eV/Angstrom^2`` back to atomic units.
+        r"""Convert a 2nd-order force-constant tensor from :math:`\mathrm{eV}/\text{\AA}^2` back to atomic units.
 
         Args:
-            fc2_ev_a2: Force-constant array of shape ``(natm, natm, 3, 3)`` in ``eV/Angstrom^2``.
+            fc2_ev_a2: Force-constant array of shape ``(natm, natm, 3, 3)`` in :math:`\mathrm{eV}/\text{\AA}^2`.
 
         Returns:
-            Contiguous float64 array of shape ``(natm, natm, 3, 3)`` in ``Hartree/bohr^2``.
+            Contiguous float64 array of shape ``(natm, natm, 3, 3)`` in :math:`\mathrm{Hartree}/\mathrm{bohr}^2`.
         """
         arr = _as_f64(fc2_ev_a2, "fc2_ev_a2")
         if arr.ndim != 4 or arr.shape[0] != arr.shape[1] or arr.shape[2:] != (3, 3):
@@ -638,16 +640,16 @@ class Phono3pyBridge:
         *,
         enforce_asr: bool = True,
     ) -> dict[str, Any]:
-        """Convert sparse 3rd-order force-constant triplets from ``Hartree/bohr^3`` to ``eV/Angstrom^3``.
+        r"""Convert sparse 3rd-order force-constant triplets from :math:`\mathrm{Hartree}/\mathrm{bohr}^3` to :math:`\mathrm{eV}/\text{\AA}^3`.
 
         Args:
             fc3_au: Sparse 3rd-order force constants of shape ``(n_triplets, 3, 3, 3)`` in atomic units.
             triplets: Integer atom triplets ``(i, j, k)`` of shape ``(n_triplets, 3)``.
             natm: Total number of atoms in the supercell.
-            enforce_asr: Enforce O(n_triplets) translational ASR via C11 ``gdft_bridge_fc3_asr``.
+            enforce_asr: Enforce :math:`O(n_{\text{triplets}})` translational ASR via C11 ``gdft_bridge_fc3_asr``.
 
         Returns:
-            Dictionary containing ``fc3`` (``(n_triplets, 3, 3, 3)`` in ``eV/Angstrom^3``),
+            Dictionary containing ``fc3`` (``(n_triplets, 3, 3, 3)`` in :math:`\mathrm{eV}/\text{\AA}^3`),
             ``triplets`` (``(n_triplets, 3)`` int32), ``natm``, ``units``, and ``asr_residual``.
         """
         arr = _as_f64(fc3_au, "fc3_au")
@@ -680,13 +682,13 @@ class Phono3pyBridge:
         }
 
     def import_fc3(self, fc3_ev_a3: Any) -> np.ndarray:
-        """Convert sparse 3rd-order force constants from ``eV/Angstrom^3`` back to atomic units.
+        r"""Convert sparse 3rd-order force constants from :math:`\mathrm{eV}/\text{\AA}^3` back to atomic units.
 
         Args:
-            fc3_ev_a3: Sparse 3rd-order array of shape ``(n_triplets, 3, 3, 3)`` in ``eV/Angstrom^3``.
+            fc3_ev_a3: Sparse 3rd-order array of shape ``(n_triplets, 3, 3, 3)`` in :math:`\mathrm{eV}/\text{\AA}^3`.
 
         Returns:
-            Contiguous float64 array of shape ``(n_triplets, 3, 3, 3)`` in ``Hartree/bohr^3``.
+            Contiguous float64 array of shape ``(n_triplets, 3, 3, 3)`` in :math:`\mathrm{Hartree}/\mathrm{bohr}^3`.
         """
         arr = _as_f64(fc3_ev_a3, "fc3_ev_a3")
         if arr.ndim != 4 or arr.shape[1:] != (3, 3, 3):
@@ -809,11 +811,11 @@ class IPIBridge:
         virial_au: Any,
         extra: bytes = b"",
     ) -> bytes:
-        """Serialize energy, forces, virial, and extra metadata into an i-PI ``FORCEREADY`` frame.
+        r"""Serialize energy, forces, virial, and extra metadata into an i-PI ``FORCEREADY`` frame.
 
         Args:
             energy_ha: Total energy in Hartree.
-            forces_au: Row-major ``(natm, 3)`` forces in Hartree/bohr.
+            forces_au: Row-major ``(natm, 3)`` forces in :math:`\mathrm{Hartree}/\mathrm{bohr}`.
             virial_au: Row-major 3x3 virial tensor in Hartree.
             extra: Optional extra metadata bytes.
 

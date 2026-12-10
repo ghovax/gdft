@@ -29,7 +29,7 @@ def _fmt_orientation(mol: Mole) -> list[str]:
 
 
 def _fmt_forces(mol: Mole, grad_ha_bohr: np.ndarray) -> list[str]:
-    """Format a Gaussian Forces (Hartrees/Bohr) table (Force = -dE/dR)."""
+    r"""Format a Gaussian Forces (Hartrees/Bohr) table (:math:`\mathbf{F} = -\mathrm{d}E/\mathrm{d}\mathbf{R}`)."""
     z = np.asarray(mol.atom_charges(), dtype=np.int32)
     frc = -np.asarray(grad_ha_bohr, dtype=np.float64)
     out = [

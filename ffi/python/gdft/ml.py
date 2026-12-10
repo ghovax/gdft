@@ -1,4 +1,7 @@
-"""On-the-fly Delta-ML / equivariant MLIP active learning driver backed by C11 gdft_api_batch_run + DLPack."""
+r"""On-the-fly :math:`\Delta`-ML / equivariant MLIP active learning driver backed by C11 gdft_api_batch_run + DLPack.
+
+All internal training energies, nuclear forces, and XC densities use atomic units (Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`, :math:`\mathrm{bohr}^{-3}`).
+"""
 
 from __future__ import annotations
 
@@ -17,7 +20,7 @@ _HA_BOHR_TO_MEV_ANG = (_HA_TO_EV * 1000.0) / _BOHR_TO_ANG
 
 
 def _pair_features_jac(coords: np.ndarray, r_centers: np.ndarray, width: float) -> tuple[np.ndarray, np.ndarray]:
-    """Rotationally/translationally invariant radial pair-basis features phi(R) and exact dphi/dR."""
+    r"""Rotationally/translationally invariant radial pair-basis features :math:`\phi(\mathbf{R})` and exact :math:`\mathrm{d}\phi/\mathrm{d}\mathbf{R}`."""
     natm = coords.shape[0]
     n_rbf = r_centers.shape[0]
     i_idx, j_idx = np.triu_indices(natm, k=1)
@@ -50,7 +53,7 @@ def _pair_features_jac(coords: np.ndarray, r_centers: np.ndarray, width: float) 
 
 @dataclass
 class ActiveLearningStats:
-    """Summary metrics from an on-the-fly Delta-ML active-learning trajectory."""
+    r"""Summary metrics from an on-the-fly :math:`\Delta`-ML active-learning trajectory."""
 
     n_steps: int = 0
     n_qm_calls: int = 0
@@ -67,7 +70,7 @@ class ActiveLearningStats:
 
 
 class DeltaMLCommittee:
-    """Bootstrapped committee of invariant radial-basis force-trained Delta-ML surrogates."""
+    r"""Bootstrapped committee of invariant radial-basis force-trained :math:`\Delta`-ML surrogates."""
 
     def __init__(
         self,
@@ -203,7 +206,7 @@ class ActiveLearningDriver:
 
 
 class GapGatedDeltaMLDriver:
-    """Gap-gated + uncertainty-gated Delta-ML driver for non-adiabatic MASH/AIMS/WT-MetaD.
+    r"""Gap-gated + uncertainty-gated :math:`\Delta`-ML driver for non-adiabatic MASH/AIMS/WT-MetaD.
 
     Triggers exact C11 QM/NACV evaluation whenever either the committee force uncertainty exceeds
     sigma_thresh_mev_ang OR the adiabatic energy gap drops below gap_thresh_ev (conical intersection gate).

@@ -1,4 +1,7 @@
-"""Periodic SCF drivers (RHF, UHF, RKS, KRHF, KUHF, KRKS) and variable-cell stress tensor."""
+r"""Periodic SCF drivers (RHF, UHF, RKS, KRHF, KUHF, KRKS) and variable-cell stress tensor.
+
+All periodic HF/KS energies, eigenvalues, and Cauchy stress tensors are returned in atomic units (Hartree, :math:`\mathrm{Ha}/\mathrm{bohr}^3`).
+"""
 
 from __future__ import annotations
 
@@ -55,11 +58,11 @@ def _infer_nk(kpts: Any) -> int:
 
 
 def pbc_stress(mf: Any, *, nthreads: int | None = None) -> dict[str, Any]:
-    """Compute the 3x3 symmetric periodic Cauchy stress tensor via C11 gdft_pbc_stress.
+    r"""Compute the 3x3 symmetric periodic Cauchy stress tensor via C11 gdft_pbc_stress.
 
-    Returns a dictionary containing `stress`, `stress_nuc`, `stress_elec` (3x3 Ha/bohr^3),
+    Returns a dictionary containing `stress`, `stress_nuc`, `stress_elec` (3x3 :math:`\mathrm{Ha}/\mathrm{bohr}^3`),
     `voigt` (`[xx, yy, zz, yz, xz, xy]`), `energy` (Ha), `volume` (bohr^d),
-    `pressure` (Ha/bohr^3), `iters`, and `converged`.
+    `pressure` (:math:`\mathrm{Ha}/\mathrm{bohr}^3`), `iters`, and `converged`.
     """
     cell = getattr(mf, "cell", getattr(mf, "mol", None))
     if not isinstance(cell, Cell):
@@ -204,14 +207,14 @@ def relax_cell(
 
 class _PBCStressMixin:
     def stress(self, *, nthreads: int | None = None) -> np.ndarray:
-        """Compute and return the 3x3 symmetric periodic Cauchy stress tensor in Ha/bohr^3."""
+        r"""Compute and return the 3x3 symmetric periodic Cauchy stress tensor in :math:`\mathrm{Ha}/\mathrm{bohr}^3`."""
         info = pbc_stress(self, nthreads=nthreads)
         self.stress_info = info
         return info["stress"]
 
 
 class RHF(_PBCStressMixin, _MolRHF):
-    """Gamma-point periodic RHF mirroring pyscf.pbc.scf.RHF."""
+    r""":math:`\Gamma`-point periodic RHF mirroring pyscf.pbc.scf.RHF."""
 
     def __init__(self, cell: Cell, kpt: Any = None, **kwargs: Any) -> None:
         del kpt
@@ -220,7 +223,7 @@ class RHF(_PBCStressMixin, _MolRHF):
 
 
 class UHF(_PBCStressMixin, _MolUHF):
-    """Gamma-point periodic UHF mirroring pyscf.pbc.scf.UHF."""
+    r""":math:`\Gamma`-point periodic UHF mirroring pyscf.pbc.scf.UHF."""
 
     def __init__(self, cell: Cell, kpt: Any = None, **kwargs: Any) -> None:
         del kpt
@@ -229,7 +232,7 @@ class UHF(_PBCStressMixin, _MolUHF):
 
 
 class RKS(_PBCStressMixin, _MolRKS):
-    """Gamma-point periodic RKS mirroring pyscf.pbc.scf.RKS."""
+    r""":math:`\Gamma`-point periodic RKS mirroring pyscf.pbc.scf.RKS."""
 
     def __init__(self, cell: Cell, xc: str = "pbe", kpt: Any = None, **kwargs: Any) -> None:
         del kpt
@@ -268,7 +271,7 @@ class KRKS(_PBCStressMixin, _MolRKS):
 
 
 def HF(cell: Cell, *args: Any, **kwargs: Any) -> RHF | UHF:
-    """Return a Gamma-point periodic ``RHF`` (spin == 0) or ``UHF`` (spin != 0) solver for ``cell``."""
+    r"""Return a :math:`\Gamma`-point periodic ``RHF`` (spin == 0) or ``UHF`` (spin != 0) solver for ``cell``."""
     cell._ensure_built()
     return RHF(cell, *args, **kwargs) if cell.spin == 0 else UHF(cell, *args, **kwargs)
 

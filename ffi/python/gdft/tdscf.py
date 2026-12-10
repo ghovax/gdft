@@ -1,4 +1,7 @@
-"""Linear-response excited-state solvers (TDA/CIS, TDHF, TDDFT) mirroring pyscf.tdscf."""
+r"""Linear-response excited-state solvers (TDA/CIS, TDHF, TDDFT) mirroring pyscf.tdscf.
+
+All excitation energies, transition dipoles, and excited-state nuclear gradients are returned in atomic units (Hartree, :math:`e\,a_0`, :math:`\mathrm{Hartree}/\mathrm{bohr}`); spin-orbit coupling RMS values are additionally reported in :math:`\mathrm{cm}^{-1}`.
+"""
 
 from __future__ import annotations
 
@@ -530,7 +533,7 @@ def soc_matrix(
     tda: bool = True,
     frozen: int = 0,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute complex <S_i | H_SO | T_j(m_s)> (m_s = -1, 0, +1) in Ha and RMS SOC in cm^-1."""
+    r"""Compute complex :math:`\langle S_i | H_{\mathrm{SO}} | T_j(m_s) \rangle` (:math:`m_s = -1, 0, +1`) in Ha and RMS SOC in :math:`\mathrm{cm}^{-1}`."""
     from ._intor import _init_c_job
 
     if not mf.converged or mf.mo_coeff is None:

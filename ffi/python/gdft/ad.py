@@ -1,4 +1,7 @@
-"""First-class automatic differentiation, implicit SCF response, and ML framework primitives."""
+r"""First-class automatic differentiation, implicit SCF response, and ML framework primitives.
+
+All energies, nuclear forces, field derivatives, basis-parameter gradients, and implicit adjoint sensitivities are returned in atomic units (Hartree, bohr, :math:`\mathrm{Hartree}/\mathrm{bohr}`, :math:`e\,a_0`).
+"""
 
 from __future__ import annotations
 
@@ -184,7 +187,7 @@ def _cc_grad(
     max_cycle: int = 0,
     nthreads: int = 0,
 ) -> tuple[float, np.ndarray]:
-    """Compute CCSD analytic nuclear gradient or CCSD(T) Richardson gradient (Ha, Ha/bohr)."""
+    r"""Compute CCSD analytic nuclear gradient or CCSD(T) Richardson gradient (Ha, :math:`\mathrm{Ha}/\mathrm{bohr}`)."""
     if method not in ("ccsd(t)", "ccsdt"):
         mf.validate()
         lib = require_lib_gdft()
@@ -262,7 +265,7 @@ def _run_forward(
     rsh: tuple[float, float, float] = (0.0, 0.0, 0.0),
     raw_sigma: bool = False,
 ) -> tuple[float, np.ndarray, _SCFBase]:
-    """Execute forward energy and compiled C11 analytic nuclear gradient (Ha, Ha/bohr)."""
+    r"""Execute forward energy and compiled C11 analytic nuclear gradient (Ha, :math:`\mathrm{Ha}/\mathrm{bohr}`)."""
     m = method.strip().lower()
     if m in ("rhf", "hf"):
         mf: _SCFBase = scf.RHF(mol, nthreads=nthreads)
@@ -1016,10 +1019,10 @@ def xc_param_grad(
     hyb_param_index: int | None = None,
     fd_eps: float = 1e-6,
 ) -> np.ndarray:
-    """Compute dE_tot/d(params) for a parameterized XC functional via the Hellmann-Feynman theorem.
+    r"""Compute dE_tot/d(params) for a parameterized XC functional via the Hellmann-Feynman theorem.
 
     Uses the converged SCF density and quadrature grid weights in a single pass with zero
-    additional SCF iterations: ``dE/dtheta = sum_g w_g rho_g (d eps_xc / d theta)`` plus the
+    additional SCF iterations: :math:`\mathrm{d}E/\mathrm{d}\theta = \sum_g w_g \rho_g (\partial \varepsilon_{\mathrm{xc}} / \partial \theta)` plus the
     exact-exchange energy ``E_K(D*)`` when ``hyb_param_index`` specifies an exact-exchange mixing
     parameter.
     """
@@ -1109,7 +1112,7 @@ def torch_energy(
 
         @classmethod
         def eval_forces(cls, coords: Any) -> tuple[Any, Any]:
-            """Evaluate scalar energy and forces (-dE/dR) for a coordinate tensor."""
+            r"""Evaluate scalar energy and forces (:math:`-\mathrm{d}E/\mathrm{d}\mathbf{R}`) for a coordinate tensor."""
             c = coords if getattr(coords, "requires_grad", False) else coords.detach().clone().requires_grad_(True)
             energy = cls.apply(c)
             (grad_c,) = torch.autograd.grad(energy, c, create_graph=False)
@@ -1292,11 +1295,11 @@ def field_grad(
     dL_ddip: np.ndarray | None = None,
     polarizability: bool = False,
 ) -> tuple[float, np.ndarray, np.ndarray] | tuple[float, np.ndarray, np.ndarray, np.ndarray]:
-    """Differentiate scalar loss L(E, D, mu) with respect to external electric field F = (Fx, Fy, Fz).
+    r"""Differentiate scalar loss :math:`L(E, D, \mu)` with respect to external electric field :math:`\mathbf{F} = (F_x, F_y, F_z)`.
 
     Uses exact implicit SCF/CPHF/CPKS differentiation (zero field finite differences). When
     ``polarizability=True``, also returns the exact static 3x3 dipole polarizability tensor
-    ``alpha[a, b] = d(mu_a)/d(F_b) = -d^2E / (dF_a dF_b)``.
+    :math:`\alpha_{ab} = \partial \mu_a / \partial F_b = -\partial^2 E / (\partial F_a \partial F_b)`.
     """
     f_arr = np.asarray(field, dtype=np.float64).reshape(3)
     m_key = method.strip().lower()
@@ -1481,7 +1484,7 @@ def basis_grad(
     dL_ddip: np.ndarray | None = None,
     fd_eps: float = 1e-6,
 ) -> dict[str, Any]:
-    """Differentiate scalar loss L(E, D, mu) w.r.t. Gaussian basis exponents and contraction coefficients.
+    r"""Differentiate scalar loss :math:`L(E, D, \mu)` w.r.t. Gaussian basis exponents and contraction coefficients.
 
     Uses Pulay Hellmann-Feynman + implicit CPHF adjoint differentiation in a single SCF solve
     (zero extra SCF iterations per basis parameter).
@@ -1705,7 +1708,7 @@ def loss_grad(
     nthreads: int = 0,
     fd_eps: float = 1e-6,
 ) -> tuple[float, Any]:
-    """Unified reverse-mode implicit AD for arbitrary scalar loss L(E, D, mu).
+    r"""Unified reverse-mode implicit AD for arbitrary scalar loss :math:`L(E, D, \mu)`.
 
     Differentiates ``loss_fn(e_tot, dm, dip)`` with respect to ``wrt`` in
     ``{"efield", "basis", "coords", "hcore", "xc_params"}`` through converged SCF/CPHF/CPKS.
@@ -2219,7 +2222,7 @@ def jax_ad_dft(
 
 
 def revolve_schedule(n_steps: int, n_ckpts: int = 0) -> dict[str, Any]:
-    """Run Griewank-Walther O(log N_t) Revolve binomial checkpointing schedule via C11 gdft_revolve_*."""
+    r"""Run Griewank-Walther :math:`O(\log N_t)` Revolve binomial checkpointing schedule via C11 gdft_revolve_*."""
     import ctypes as _ct
 
     from . import _ffi as _f
@@ -2259,7 +2262,7 @@ def ad_implicit_vjp(
     dL_dD: np.ndarray | None = None,
     nthreads: int = 0,
 ) -> tuple[np.ndarray, float]:
-    """Checkpoint-free O(1)-memory implicit AD-DFT VJP returning (dL/dxyz, E_sens)."""
+    r"""Checkpoint-free :math:`O(1)`-memory implicit AD-DFT VJP returning (:math:`\mathrm{d}L/\mathrm{d}\mathbf{R}`, ``E_sens``)."""
     import ctypes as _ct
 
     natm = mol.natm

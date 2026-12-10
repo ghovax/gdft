@@ -1,4 +1,7 @@
-"""Native C11 Slater-Jastrow Variational and Fixed-Node Diffusion Monte Carlo."""
+r"""Native C11 Slater-Jastrow Variational and Fixed-Node Diffusion Monte Carlo.
+
+All VMC/DMC energies, variances, drift velocities, Laplacian ratios, and Jastrow parameters are returned in atomic units (Hartree, :math:`\mathrm{Hartree}^2`, :math:`\mathrm{bohr}^{-1}`, :math:`\mathrm{bohr}^{-2}`).
+"""
 
 from __future__ import annotations
 
@@ -16,7 +19,7 @@ from .errors import GDFTError, GDFTValidationError
 
 @dataclass
 class QMCConfig:
-    """Configurable parameters and tolerances for Slater-Jastrow VMC and Fixed-Node DMC.
+    r"""Configurable parameters and tolerances for Slater-Jastrow VMC and Fixed-Node DMC.
 
     All lengths are in bohr, energies in Hartree, and time steps in inverse Hartree.
 
@@ -25,14 +28,14 @@ class QMCConfig:
         n_blocks: Number of production statistical blocks (default 64).
         n_steps_block: Number of Monte Carlo sweeps per block (default 16).
         n_equil_blocks: Number of equilibration blocks before production (default 16).
-        vmc_step: VMC drift-diffusion proposal time step in Ha^-1 (default 0.5).
-        dmc_dt: DMC imaginary-time step in Ha^-1 (default 0.015625).
+        vmc_step: VMC drift-diffusion proposal time step in :math:`\mathrm{Ha}^{-1}` (default 0.5).
+        dmc_dt: DMC imaginary-time step in :math:`\mathrm{Ha}^{-1}` (default 0.015625).
         seed: Deterministic PRNG seed (default 42).
         use_jastrow: Enable Pade Kato-cusp Jastrow factor when True; pure Slater when False.
-        jastrow_b_ud: Opposite-spin e-e Pade denominator parameter b_ud in bohr^-1 (default 1.0).
-        jastrow_b_uu: Same-spin e-e Pade denominator parameter b_uu in bohr^-1 (default 1.0).
-        jastrow_c_en: Electron-nucleus Pade numerator parameter c_en in bohr^-1 (default 0.0).
-        jastrow_d_en: Electron-nucleus Pade denominator parameter d_en in bohr^-1 (default 1.0).
+        jastrow_b_ud: Opposite-spin e-e Pade denominator parameter b_ud in :math:`\mathrm{bohr}^{-1}` (default 1.0).
+        jastrow_b_uu: Same-spin e-e Pade denominator parameter b_uu in :math:`\mathrm{bohr}^{-1}` (default 1.0).
+        jastrow_c_en: Electron-nucleus Pade numerator parameter c_en in :math:`\mathrm{bohr}^{-1}` (default 0.0).
+        jastrow_d_en: Electron-nucleus Pade denominator parameter d_en in :math:`\mathrm{bohr}^{-1}` (default 1.0).
         jastrow_sr_step: Maximum Stochastic Reconfiguration parameter step (default 0.25).
         jastrow_sr_reg: Diagonal Tikhonov regularization for SR overlap matrix (default 1e-2).
         jastrow_sr_iter: Number of Stochastic Reconfiguration iterations (default 8).
@@ -41,9 +44,9 @@ class QMCConfig:
         r_min: Interparticle distance floor in bohr for Coulomb and Jastrow terms (default 1e-12).
         det_min: Minimum determinant and LU pivot magnitude cutoff (default 1e-300).
         init_retries: Maximum walker initialization retry attempts (default 64).
-        jastrow_b_min: Lower bound on optimized e-e Jastrow parameters b_ud/b_uu in bohr^-1 (default 0.125).
-        jastrow_b_max: Upper bound on optimized e-e Jastrow parameters b_ud/b_uu in bohr^-1 (default 16.0).
-        jastrow_c_max: Symmetric bound on optimized e-n Jastrow parameter |c_en| in bohr^-1 (default 2.0).
+        jastrow_b_min: Lower bound on optimized e-e Jastrow parameters :math:`b_{ud}/b_{uu}` in :math:`\mathrm{bohr}^{-1}` (default 0.125).
+        jastrow_b_max: Upper bound on optimized e-e Jastrow parameters :math:`b_{ud}/b_{uu}` in :math:`\mathrm{bohr}^{-1}` (default 16.0).
+        jastrow_c_max: Symmetric bound on optimized e-n Jastrow parameter :math:`|c_{en}|` in :math:`\mathrm{bohr}^{-1}` (default 2.0).
         sr_pivot_cut: Pivot singularity cutoff for the 3x3 SR linear solve (default 1e-18).
         sr_ess_min: Minimum effective sample size fraction for SR correlated sampling (default 0.25).
         sr_diag_shift: Additive diagonal shift factor multiplying jastrow_sr_reg in SR (default 1e-6).
@@ -130,13 +133,13 @@ class QMCConfig:
 
 @dataclass
 class WfnEval:
-    """Slater-Jastrow trial wavefunction values and derivatives at one electron configuration.
+    r"""Slater-Jastrow trial wavefunction values and derivatives at one electron configuration.
 
     Attributes:
         log_psi: Natural logarithm of ``|Psi_T(R)|``.
         sign_psi: Sign of ``Psi_T(R)`` (+1 or -1).
-        grad: Drift velocity ``nabla_i ln|Psi_T|`` in bohr^-1, shape ``(n_elec, 3)``.
-        lap: Laplacian ratio ``nabla_i^2 Psi_T / Psi_T`` in bohr^-2, shape ``(n_elec,)``.
+        grad: Drift velocity :math:`\nabla_i \ln|\Psi_T|` in :math:`\mathrm{bohr}^{-1}`, shape ``(n_elec, 3)``.
+        lap: Laplacian ratio :math:`\nabla_i^2 \Psi_T / \Psi_T` in :math:`\mathrm{bohr}^{-2}`, shape ``(n_elec,)``.
         e_loc: Local energy ``E_L(R)`` in Hartree.
     """
 
@@ -149,17 +152,17 @@ class WfnEval:
 
 @dataclass
 class QMCResult:
-    """Summary statistics from a VMC, Jastrow fit, or Fixed-Node DMC calculation.
+    r"""Summary statistics from a VMC, Jastrow fit, or Fixed-Node DMC calculation.
 
     Attributes:
         energy: Block-averaged total energy in Hartree.
         stderr: Standard error of the block mean in Hartree.
-        var_e: Local energy variance ``sigma_E^2`` in Hartree^2.
+        var_e: Local energy variance :math:`\sigma_E^2` in :math:`\mathrm{Hartree}^2`.
         accept_rate: Metropolis single-electron acceptance ratio in ``[0, 1]``.
         e_trial: Final DMC trial energy ``E_T`` (or VMC energy) in Hartree.
-        jastrow_b_ud: Final opposite-spin Pade parameter ``b_ud`` in bohr^-1.
-        jastrow_b_uu: Final same-spin Pade parameter ``b_uu`` in bohr^-1.
-        jastrow_c_en: Final electron-nucleus Pade parameter ``c_en`` in bohr^-1.
+        jastrow_b_ud: Final opposite-spin Pade parameter :math:`b_{ud}` in :math:`\mathrm{bohr}^{-1}`.
+        jastrow_b_uu: Final same-spin Pade parameter :math:`b_{uu}` in :math:`\mathrm{bohr}^{-1}`.
+        jastrow_c_en: Final electron-nucleus Pade parameter :math:`c_{en}` in :math:`\mathrm{bohr}^{-1}`.
         n_samples: Total production walker-step samples accumulated.
     """
 

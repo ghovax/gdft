@@ -1,4 +1,7 @@
-"""Periodic k-point G0W0 quasiparticle band gap, dRPA, and BSE optical excitations."""
+"""Periodic k-point :math:`G_0W_0` quasiparticle band gap, dRPA, and BSE optical excitations.
+
+All :math:`G_0W_0` quasiparticle energies, band gaps, dRPA correlation energies, and BSE excitation energies are returned in atomic units (Hartree).
+"""
 
 from __future__ import annotations
 
@@ -14,7 +17,7 @@ from .mp import _init_pbc_c_job
 
 
 class KGW:
-    """Periodic k-G0W0 / dRPA / BSE solver backed by C11 gdft_pbc_posthf_run."""
+    """Periodic :math:`k`-point :math:`G_0W_0` / dRPA / BSE solver backed by C11 gdft_pbc_posthf_run."""
 
     def __init__(
         self,
@@ -27,7 +30,7 @@ class KGW:
         do_gw: bool = True,
         nthreads: int = 0,
     ) -> None:
-        """Configure a periodic G0W0 / BSE / dRPA calculation on a built Cell."""
+        """Configure a periodic :math:`G_0W_0` / BSE / dRPA calculation on a built Cell."""
         self.cell = cell
         self.nk_mesh = (int(nk[0]), int(nk[1]), int(nk[2]))
         self.n_omega = int(n_omega)
@@ -93,7 +96,7 @@ class KGW:
         return self.gw_gap, self.bse_e1
 
     def run(self) -> KGW:
-        """Run periodic G0W0 / BSE and return self."""
+        """Run periodic :math:`G_0W_0` / BSE and return self."""
         self.kernel()
         return self
 

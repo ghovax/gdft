@@ -1,4 +1,18 @@
-"""libgdft Python API: PySCF-compatible interface, Shimazaki dielectric/DDH and fragment kernels, MolSSI QCSchema, G16, and ASE."""
+r"""libgdft Python API: PySCF-compatible interface, Shimazaki dielectric/DDH and fragment kernels,
+MolSSI QCSchema, G16, and ASE.
+
+Units:
+    All numerical outputs across ``gdft`` are returned in atomic units unless explicitly
+    documented otherwise: energies in Hartree (:math:`E_h`), lengths in bohr (:math:`a_0`),
+    nuclear gradients in :math:`\mathrm{Hartree}/\mathrm{bohr}`, Hessians in
+    :math:`\mathrm{Hartree}/\mathrm{bohr}^2`, dipole moments in :math:`e\,a_0`, polarizabilities
+    in :math:`e^2 a_0^2 / E_h`, stresses in :math:`\mathrm{Hartree}/\mathrm{bohr}^3`, and time
+    in :math:`\hbar / E_h`. Explicit physical-unit exceptions are documented at the call site
+    (for example, harmonic vibrational frequencies and SOC constants in :math:`\mathrm{cm}^{-1}`,
+    NMR shielding constants in ppm, EPR hyperfine couplings in MHz, ORD specific rotation in
+    :math:`\mathrm{deg}\,\mathrm{dm}^{-1}\,(\mathrm{g}/\mathrm{mL})^{-1}`, and ASE/ecosystem
+    adapters).
+"""
 
 from __future__ import annotations
 

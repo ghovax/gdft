@@ -1,11 +1,11 @@
-"""Linear-scaling O(N) spatial-hash ACE MLIP and online O(d^2) Bayesian active-learning AIMD.
+r"""Linear-scaling :math:`O(N)` spatial-hash ACE MLIP and online :math:`O(d^2)` Bayesian active-learning AIMD.
 
 Wraps the compiled C11 float64 kernels in ``src/drv/opt/mlip.c`` (``gdft_mlip_*``) for
-smooth C^2 radial+angular Atomic Cluster Expansion (ACE) descriptors, exact analytical
+smooth :math:`C^2` radial+angular Atomic Cluster Expansion (ACE) descriptors, exact analytical
 forces and periodic Cauchy virial stress, online Sherman-Morrison Bayesian linear
 regression, predictive force uncertainties, and on-the-fly active-learning BO-AIMD or
-delta-ML molecular dynamics. All internal quantities use atomic units (bohr, Hartree,
-Hartree/bohr, Hartree/bohr^3, m_e, hbar/E_h).
+:math:`\Delta`-ML molecular dynamics. All internal quantities use atomic units (bohr, Hartree,
+:math:`\mathrm{Hartree}/\mathrm{bohr}`, :math:`\mathrm{Hartree}/\mathrm{bohr}^3`, :math:`m_e`, :math:`\hbar/E_h`).
 """
 
 from __future__ import annotations
@@ -76,24 +76,24 @@ def _i32_ptr(arr: np.ndarray | None) -> Any:
 
 @dataclass
 class MLIPConfig:
-    """Configuration parameters mirroring C11 ``gdft_mlip_cfg``.
+    r"""Configuration parameters mirroring C11 ``gdft_mlip_cfg``.
 
     Attributes:
         r_cut: Radial cutoff radius in bohr (default ``8.0``).
         n_rad: Number of Chebyshev radial basis functions (default ``8``).
         l_max: Maximum angular momentum order in ``[0, 3]`` (default ``2``).
         n_species: Number of distinct chemical species indexed ``0..n_species-1`` (default ``1``).
-        prior_alpha: Bayesian ridge prior precision alpha (default ``1e-4``).
-        noise_beta: Observation noise precision beta (default ``1e4``).
+        prior_alpha: Bayesian ridge prior precision :math:`\alpha` (default ``1e-4``).
+        noise_beta: Observation noise precision :math:`\beta` (default ``1e4``).
         force_weight: Relative precision weight for force observations (default ``1.0``).
-        unc_thresh: Per-atom force uncertainty trigger in Ha/bohr (default ``1e-2``).
+        unc_thresh: Per-atom force uncertainty trigger in :math:`\mathrm{Ha}/\mathrm{bohr}` (default ``1e-2``).
         dt_au: Molecular dynamics timestep in atomic units (default ``16.0``).
         diag_jitter: Diagonal stabilization floor for Cholesky/variance (default ``1e-12``).
         friction_au: Langevin friction in inverse atomic time units (``0.0`` for NVE).
         temp_k: Target temperature in Kelvin for Langevin dynamics (default ``300.0``).
         nthreads: OpenMP thread count (``<= 0`` uses runtime default).
         rng_seed: Deterministic PRNG seed for Langevin thermostat (default ``1``).
-        det_tol: Minimum ``|det(cell)|`` threshold in bohr^3 (default ``1e-12``).
+        det_tol: Minimum :math:`|\det(\mathbf{h})|` threshold in :math:`\mathrm{bohr}^3` (default ``1e-12``).
         hash_cap: Maximum spatial-hash table capacity, ``>= 64`` (default ``1 << 24``).
     """
 
@@ -170,7 +170,7 @@ class MLIPConfig:
 
 
 class ACEModel:
-    """Linear-scaling O(N) ACE interatomic potential with online O(d^2) Bayesian learning.
+    """Linear-scaling :math:`O(N)` ACE interatomic potential with online :math:`O(d^2)` Bayesian learning.
 
     Attributes:
         cfg: Active ``MLIPConfig`` controlling basis, cutoff, and Bayesian hyperparameters.
@@ -263,7 +263,7 @@ class ACEModel:
         want_phi_e: bool = True,
         want_phi_f: bool = False,
     ) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
-        """Compute O(N) spatial-hash ACE descriptors and optional force design matrix.
+        """Compute :math:`O(N)` spatial-hash ACE descriptors and optional force design matrix.
 
         Args:
             species: Per-atom species indices or atomic numbers, length ``natm``.
@@ -315,14 +315,14 @@ class ACEModel:
         want_forces: bool = True,
         want_stress: bool = False,
     ) -> tuple[float, np.ndarray | None, np.ndarray | None]:
-        """Evaluate O(N) ACE energy, analytical forces, and optional virial stress.
+        r"""Evaluate :math:`O(N)` ACE energy, analytical forces, and optional virial stress.
 
         Args:
             species: Per-atom species indices or atomic numbers, length ``natm``.
             xyz: Atomic Cartesian coordinates in bohr, shape ``(natm, 3)``.
             cell: Optional 3x3 row-major lattice matrix in bohr (``None`` for open BC).
-            want_forces: Whether to compute analytical forces ``-dE/dR`` in Ha/bohr.
-            want_stress: Whether to compute Cauchy virial stress in Ha/bohr^3 (periodic)
+            want_forces: Whether to compute analytical forces :math:`-\mathrm{d}E/\mathrm{d}\mathbf{R}` in :math:`\mathrm{Ha}/\mathrm{bohr}`.
+            want_stress: Whether to compute Cauchy virial stress in :math:`\mathrm{Ha}/\mathrm{bohr}^3` (periodic)
                 or raw virial tensor (open BC).
 
         Returns:
@@ -366,7 +366,7 @@ class ACEModel:
         *,
         blas_ptr: Any = None,
     ) -> None:
-        """Apply online O(n_obs * d^2) Sherman-Morrison Bayesian ridge updates in place.
+        r"""Apply online :math:`O(n_{\text{obs}}\,d^2)` Sherman-Morrison Bayesian ridge updates in place.
 
         Args:
             phi_rows: Observation feature matrix of shape ``(n_obs, d)``.
@@ -409,13 +409,13 @@ class ACEModel:
         *,
         blas_ptr: Any = None,
     ) -> None:
-        """Incorporate one atomic frame (energy and optional forces) via O(d^2) online update.
+        r"""Incorporate one atomic frame (energy and optional forces) via :math:`O(d^2)` online update.
 
         Args:
             species: Per-atom species indices or atomic numbers, length ``natm``.
             xyz: Atomic Cartesian coordinates in bohr, shape ``(natm, 3)``.
-            energy: Reference total energy (or delta-ML energy) in Hartree.
-            forces: Optional reference atomic forces in Ha/bohr, shape ``(natm, 3)``.
+            energy: Reference total energy (or :math:`\Delta`-ML energy) in Hartree.
+            forces: Optional reference atomic forces in :math:`\mathrm{Ha}/\mathrm{bohr}`, shape ``(natm, 3)``.
             cell: Optional 3x3 row-major lattice matrix in bohr (``None`` for open BC).
             blas_ptr: Optional C ``gdft_blas *`` dispatch pointer.
         """
@@ -506,14 +506,14 @@ class ACEModel:
         want_force_unc: bool = True,
         blas_ptr: Any = None,
     ) -> tuple[float | None, np.ndarray | None]:
-        """Compute Bayesian predictive energy variance and per-atom force uncertainty.
+        r"""Compute Bayesian predictive energy variance and per-atom force uncertainty.
 
         Args:
             species: Per-atom species indices or atomic numbers, length ``natm``.
             xyz: Atomic Cartesian coordinates in bohr, shape ``(natm, 3)``.
             cell: Optional 3x3 row-major lattice matrix in bohr (``None`` for open BC).
-            want_energy_var: Whether to return predictive energy variance in Ha^2.
-            want_force_unc: Whether to return per-atom force std dev in Ha/bohr.
+            want_energy_var: Whether to return predictive energy variance in :math:`\mathrm{Ha}^2`.
+            want_force_unc: Whether to return per-atom force std dev in :math:`\mathrm{Ha}/\mathrm{bohr}`.
             blas_ptr: Optional C ``gdft_blas *`` dispatch pointer.
 
         Returns:
@@ -552,7 +552,7 @@ class ACEModel:
 
 @dataclass
 class ActiveMDResult:
-    """In-memory trajectory output from ``ActiveLearningMD.run``.
+    r"""In-memory trajectory output from ``ActiveLearningMD.run``.
 
     Attributes:
         positions: Atomic coordinates in bohr, shape ``(n_steps + 1, natm, 3)``.
@@ -560,7 +560,7 @@ class ActiveMDResult:
         energies_pot: Potential energies in Hartree, shape ``(n_steps + 1,)``.
         energies_kin: Kinetic energies in Hartree, shape ``(n_steps + 1,)``.
         energies_tot: Total energies ``e_pot + e_kin`` in Hartree, shape ``(n_steps + 1,)``.
-        max_unc: Maximum per-atom force uncertainty in Ha/bohr, shape ``(n_steps + 1,)``.
+        max_unc: Maximum per-atom force uncertainty in :math:`\mathrm{Ha}/\mathrm{bohr}`, shape ``(n_steps + 1,)``.
         dft_mask: Boolean mask indicating steps where the exact oracle was invoked.
         dft_calls: Total number of exact oracle evaluations.
         mlip_calls: Total number of pure MLIP steps (without oracle evaluation).
@@ -622,7 +622,7 @@ def make_xtb_baseline(
     *,
     nthreads: int = 0,
 ) -> Callable[[np.ndarray], tuple[float, np.ndarray]]:
-    """Build a fast GFN2-xTB baseline energy and force callable for delta-ML AIMD.
+    r"""Build a fast GFN2-xTB baseline energy and force callable for :math:`\Delta`-ML AIMD.
 
     Args:
         mol: Reference ``gdft.gto.Mole`` defining atoms, charge, and spin.
@@ -653,9 +653,9 @@ def make_xtb_baseline(
 
 
 class ActiveLearningMD:
-    """On-the-fly active-learning BO-AIMD and delta-ML molecular dynamics driver.
+    r"""On-the-fly active-learning BO-AIMD and :math:`\Delta`-ML molecular dynamics driver.
 
-    Steps atomic coordinates on the fast C11 O(N) ACE MLIP (or delta-ML = baseline + ACE)
+    Steps atomic coordinates on the fast C11 :math:`O(N)` ACE MLIP (or :math:`\Delta`-ML = baseline + ACE)
     using C11 Velocity-Verlet / BAOAB Langevin integration, invoking the exact quantum
     oracle and updating the Bayesian posterior online only when ``max(sigma_F) > unc_thresh``.
     """
@@ -669,12 +669,12 @@ class ActiveLearningMD:
         cell: np.ndarray | None = None,
         mol_blas: Mole | None = None,
     ) -> None:
-        """Initialize an active-learning MD driver.
+        r"""Initialize an active-learning MD driver.
 
         Args:
             model: ``ACEModel`` instance used for fast prediction and uncertainty estimation.
             oracle: Exact reference callable returning ``(energy_ha, forces_ha_bohr)``.
-            baseline: Optional fast baseline callable (e.g. GFN2-xTB) for delta-ML mode.
+            baseline: Optional fast baseline callable (e.g. GFN2-xTB) for :math:`\Delta`-ML mode.
             cell: Optional 3x3 lattice matrix in bohr (``None`` for open molecular BC).
             mol_blas: Optional ``Mole`` used to acquire a BLAS dispatch pointer.
         """
@@ -730,7 +730,7 @@ class ActiveLearningMD:
         temp_k: float | None = None,
         init_frames: int = 1,
     ) -> ActiveMDResult:
-        """Execute an in-memory active-learning BO-AIMD or delta-ML trajectory.
+        r"""Execute an in-memory active-learning BO-AIMD or :math:`\Delta`-ML trajectory.
 
         Args:
             species: Per-atom species indices or atomic numbers, length ``natm``.

@@ -1,4 +1,7 @@
-"""Continuum solvation wrappers (PCM, ddCOSMO, CPCM, SMD) mirroring pyscf.solvent."""
+r"""Continuum solvation wrappers (PCM, ddCOSMO, CPCM, SMD) mirroring pyscf.solvent.
+
+All continuum solvation energies, surface potentials, and gradients are returned in atomic units (Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`).
+"""
 
 from __future__ import annotations
 

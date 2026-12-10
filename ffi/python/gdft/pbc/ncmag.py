@@ -1,6 +1,9 @@
-"""Native C11 float64 periodic non-collinear spin DFT, spin-orbit coupling,
+r"""Native C11 float64 periodic non-collinear spin DFT, spin-orbit coupling,
 Generalized Bloch Theorem spin-spirals, magnetocrystalline anisotropy energy (MAE),
-and Magnetic Force Theorem (LKAG) exchange tensor and DMI extraction."""
+and Magnetic Force Theorem (LKAG) exchange tensor and DMI extraction.
+
+All non-collinear magnetic energies, spin-spiral dispersions, MAE values, and LKAG exchange tensors are returned in atomic units (Hartree, :math:`\mathrm{bohr}^{-3}`).
+"""
 
 from __future__ import annotations
 
@@ -69,7 +72,7 @@ def _norm_wk(wk: Any | None, nk: int) -> np.ndarray:
 
 @dataclass
 class NcmagConfig:
-    """Configurable tolerances and solver limits mirroring C11 ``gdft_ncmag_cfg``.
+    r"""Configurable tolerances and solver limits mirroring C11 ``gdft_ncmag_cfg``.
 
     Attributes:
         scf_tol: SCF density and magnetization L2 residual tolerance (default 1e-10).
@@ -84,7 +87,7 @@ class NcmagConfig:
         eps: Numerical zero guard for densities, occupations, and norms (default 1e-14).
         s_min: Minimum overlap eigenvalue for Lowdin orthogonalization (default 1e-12).
         mu_tol: Bisection convergence tolerance for chemical potential mu in Hartree (default 1e-13).
-        mu_maxit: Maximum bisection iterations for chemical potential mu (default 128).
+        mu_maxit: Maximum bisection iterations for chemical potential :math:`\mu` (default 128).
         fd_clip: Dimensionless Fermi-Dirac exponent clip threshold (default 64.0).
         gl_tol: Newton tolerance for Gauss-Legendre contour quadrature nodes (default 1e-14).
         gl_maxit: Maximum Newton iterations for Gauss-Legendre contour quadrature nodes (default 64).
@@ -214,7 +217,7 @@ class LkagResult:
 
     Attributes:
         j_iso: Transverse isotropic Heisenberg exchange 0.5*(J_xx + J_yy) in Hartree.
-        j_tensor: Full 3x3 relativistic exchange tensor J_ij^{ab} in Hartree.
+        j_tensor: Full 3x3 relativistic exchange tensor :math:`J_{ij}^{ab}` in Hartree.
         j_sym: Traceless symmetric anisotropic exchange tensor (3, 3) in Hartree.
         dmi: Antisymmetric Dzyaloshinskii-Moriya vector (Dx, Dy, Dz) in Hartree.
     """
@@ -255,15 +258,15 @@ def vxc_grid(
     m_pts: Any,
     cfg: NcmagConfig | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Evaluate spin-rotationally invariant non-collinear LSDA energy and magnetic field.
+    r"""Evaluate spin-rotationally invariant non-collinear LSDA energy and magnetic field.
 
     Args:
-        n_pts: Electron density array ``(n_grid,)`` in bohr^-3.
-        m_pts: Magnetization vector array ``(n_grid, 3)`` in bohr^-3.
+        n_pts: Electron density array ``(n_grid,)`` in :math:`\mathrm{bohr}^{-3}`.
+        m_pts: Magnetization vector array ``(n_grid, 3)`` in :math:`\mathrm{bohr}^{-3}`.
         cfg: Optional ``NcmagConfig`` solver parameters.
 
     Returns:
-        Tuple ``(e_xc, v_n, b_xc)`` with XC energy density ``(n_grid,)`` in Ha/bohr^3,
+        Tuple ``(e_xc, v_n, b_xc)`` with XC energy density ``(n_grid,)`` in :math:`\mathrm{Ha}/\mathrm{bohr}^3`,
         scalar potential ``(n_grid,)`` in Hartree, and XC magnetic field ``(n_grid, 3)`` in Hartree.
     """
     lib = require_lib_gdft()
@@ -439,7 +442,7 @@ def spin_spiral(
     mode: int = SPIRAL_SCF,
     cfg: NcmagConfig | None = None,
 ) -> SpiralResult:
-    """Evaluate Generalized Bloch Theorem spin-spiral energy ``E(q, theta)`` without supercells.
+    r"""Evaluate Generalized Bloch Theorem spin-spiral energy :math:`E(\mathbf{q}, \theta)` without supercells.
 
     Args:
         h0_r: Real-space lattice Hamiltonians ``(n_r, n_orb, n_orb)`` in Hartree.

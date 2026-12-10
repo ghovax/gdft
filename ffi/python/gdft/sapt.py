@@ -1,4 +1,7 @@
-"""Density-fitted SAPT0, SAPT2+(3), and F-SAPT0 intermolecular energy decomposition."""
+"""Density-fitted SAPT0, SAPT2+(3), and F-SAPT0 intermolecular energy decomposition.
+
+All SAPT and F-SAPT interaction energy components are returned in atomic units (Hartree).
+"""
 
 from __future__ import annotations
 

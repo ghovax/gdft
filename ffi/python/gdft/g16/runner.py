@@ -1,4 +1,7 @@
-"""Thin PySCF-style gdft dispatcher and CLI runner for parsed Gaussian 16 jobs."""
+r"""Thin PySCF-style gdft dispatcher and CLI runner for parsed Gaussian 16 jobs.
+
+Internal ``libgdft`` calculations run in atomic units (Hartree, bohr, :math:`\mathrm{Hartree}/\mathrm{bohr}`), while formatted Gaussian log tables report standard Gaussian conventions (e.g., frequencies in :math:`\mathrm{cm}^{-1}`).
+"""
 
 from __future__ import annotations
 
@@ -224,7 +227,7 @@ def _run_counterpoise(job: G16Job, mol: Mole) -> tuple[float, float, list[str], 
 
 
 def _eckart_modes(mol: Mole, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute Eckart-projected mass-weighted normal modes (nmode, 3*natm), frequencies (cm^-1), and masses (amu)."""
+    r"""Compute Eckart-projected mass-weighted normal modes (nmode, 3*natm), frequencies (:math:`\mathrm{cm}^{-1}`), and masses (amu)."""
     natm = mol.natm
     nx = 3 * natm
     masses = np.asarray(mol.atom_mass_list(), dtype=np.float64)
@@ -272,7 +275,7 @@ def _eckart_modes(mol: Mole, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarra
 
 
 def _run_vpt2(mf: _scf._SCFBase, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, float] | None:
-    """Compute semi-diagonal VPT2 anharmonic frequencies and ZPE (cm^-1) via libgdft gdft_vpt2_finalize."""
+    r"""Compute semi-diagonal VPT2 anharmonic frequencies and ZPE (:math:`\mathrm{cm}^{-1}`) via libgdft gdft_vpt2_finalize."""
 
     modes, wnum, masses = _eckart_modes(mf.mol, hess_2d)
     nmode = len(wnum)

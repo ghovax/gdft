@@ -1,4 +1,7 @@
-"""Semiempirical NDDO methods (PM7 backed by compiled C11 kernels; strict fail-loud for unparameterized NDDO)."""
+r"""Semiempirical NDDO methods (PM7 backed by compiled C11 kernels; strict fail-loud for unparameterized NDDO).
+
+All semiempirical energies, nuclear gradients, and dipole moments are returned in atomic units (Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`, :math:`e\,a_0`).
+"""
 
 from __future__ import annotations
 
@@ -46,7 +49,7 @@ class _PM7Gradients:
         return f"<gdft.semiempirical._PM7Gradients natm={self.mol.natm} converged={self.converged}>"
 
     def kernel(self) -> np.ndarray:
-        """Compute the PM7 analytic nuclear gradient in Hartree/bohr."""
+        r"""Compute the PM7 analytic nuclear gradient in :math:`\mathrm{Hartree}/\mathrm{bohr}`."""
         self.base._run_c(need_grad=True)
         assert self.base._grad is not None
         self.converged = self.base.converged
@@ -254,7 +257,7 @@ class _GFN2XTBGradients:
         self.de: np.ndarray | None = None
 
     def kernel(self) -> np.ndarray:
-        """Compute the GFN2-xTB analytic nuclear gradient in Hartree/bohr."""
+        r"""Compute the GFN2-xTB analytic nuclear gradient in :math:`\mathrm{Hartree}/\mathrm{bohr}`."""
         self.base._run_c(need_grad=True)
         assert self.base._grad is not None
         self.de = self.base._grad.copy()
@@ -307,7 +310,7 @@ class GFN2XTB:
         ovlp_cut: float = 64.0,
         rep_cut: float = 64.0,
     ) -> None:
-        """Initialize a native C11 GFN2-xTB calculation on ``mol``.
+        r"""Initialize a native C11 GFN2-xTB calculation on ``mol``.
 
         Parameters
         ----------
@@ -344,7 +347,7 @@ class GFN2XTB:
         hash_cap : int, default 64
             Minimum hash-table capacity for 3D spatial neighbor grids.
         r_tol : float, default 1e-12
-            Minimum squared internuclear distance cutoff in bohr^2.
+            Minimum squared internuclear distance cutoff in :math:`\mathrm{bohr}^2`.
         diis_reg : float, default 1e-12
             Diagonal regularization added to the DIIS linear system.
         bcsr_tau : float, default 1e-11

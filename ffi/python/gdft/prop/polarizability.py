@@ -1,4 +1,7 @@
-"""Static electric dipole polarizability tensor mirroring pyscf.prop.polarizability."""
+"""Static electric dipole polarizability tensor mirroring pyscf.prop.polarizability.
+
+All static and dynamic electric dipole polarizability tensors are returned in atomic units (:math:`e^2 a_0^2 / E_h`).
+"""
 
 from __future__ import annotations
 

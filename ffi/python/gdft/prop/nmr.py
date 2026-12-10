@@ -1,4 +1,7 @@
-"""GIAO NMR chemical shielding solver mirroring pyscf.prop.nmr."""
+"""GIAO NMR chemical shielding solver mirroring pyscf.prop.nmr.
+
+All GIAO NMR nuclear magnetic shielding tensors are returned in ppm.
+"""
 
 from __future__ import annotations
 

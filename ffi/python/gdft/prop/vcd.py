@@ -1,4 +1,7 @@
-"""Vibrational Circular Dichroism (VCD) property driver mirroring pyscf.prop.vcd."""
+"""Vibrational Circular Dichroism (VCD) property driver mirroring pyscf.prop.vcd.
+
+All vibrational circular dichroism atomic axial tensors and rotational strengths are returned in atomic units.
+"""
 
 from __future__ import annotations
 

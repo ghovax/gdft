@@ -1,6 +1,9 @@
-"""Native C11 float64 GIPAW solid-state NMR chemical shielding tensors, periodic
+r"""Native C11 float64 GIPAW solid-state NMR chemical shielding tensors, periodic
 Ewald EFG/NQR tensors, periodic RPA EELS spectra, and X-ray/neutron scattering
-structure factors S(Q) and reduced pair distribution functions G(r)."""
+structure factors S(Q) and reduced pair distribution functions :math:`G(r)`.
+
+All GIPAW NMR/EFG tensors, EELS loss functions, and scattering factors use atomic units (Hartree, bohr, :math:`\mathrm{bohr}^{-1}`, :math:`\mathrm{bohr}^{-3}`) unless physical units (e.g., ppm, :math:`\mathrm{m}^2`) are explicitly documented.
+"""
 
 from __future__ import annotations
 
@@ -98,27 +101,27 @@ def _cell_lat3(cell: Cell) -> np.ndarray:
 
 @dataclass
 class GipawConfig:
-    """Configurable tolerances, cutoffs, and grids mirroring C11 ``gdft_gipaw_cfg``.
+    r"""Configurable tolerances, cutoffs, and grids mirroring C11 ``gdft_gipaw_cfg``.
 
     Attributes:
-        q_fd: Finite-difference wavevector step in bohr^-1 (default ``1e-4``).
+        q_fd: Finite-difference wavevector step in :math:`\mathrm{bohr}^{-1}` (default ``1e-4``).
         eta: Lorentzian broadening width in Hartree for EELS (default ``1e-2``).
-        ewald_alpha: Ewald splitting parameter alpha in bohr^-1 (default ``0.5``).
+        ewald_alpha: Ewald splitting parameter alpha in :math:`\mathrm{bohr}^{-1}` (default ``0.5``).
         ewald_rmax: Dimensionless Ewald real-space cutoff ``alpha * R_max`` (default ``8.0``).
         ewald_gmax: Dimensionless Ewald reciprocal-space cutoff ``G_max / (2 * alpha)`` (default ``8.0``).
         n_omega: Default number of EELS frequency grid points (default ``128``).
         n_q: Default number of scattering Q grid points (default ``256``).
         n_r: Default number of pair distribution r grid points (default ``256``).
         omega_max: Default maximum EELS frequency in Hartree (default ``2.0``).
-        q_max: Default maximum scattering momentum transfer Q in bohr^-1 (default ``16.0``).
+        q_max: Default maximum scattering momentum transfer Q in :math:`\mathrm{bohr}^{-1}` (default ``16.0``).
         r_max: Default maximum pair distribution radius r in bohr (default ``16.0``).
-        sigma_q: Optional Gaussian thermal damping width in bohr for ``S(Q)`` (default ``0.0``).
+        sigma_q: Optional Gaussian thermal damping width in bohr for :math:`S(Q)` (default ``0.0``).
         deg_tol: Energy denominator degeneracy cutoff in Hartree (default ``1e-10``).
         zero_tol: Numerical zero guard for overlap, traceless, and isotropy ratios (default ``1e-12``).
         eps: Numerical zero guard for cell volumes, distances, and denominators (default ``1e-14``).
         mic_tol: Fractional zone-boundary tolerance for minimum-image convention (default ``1e-9``).
-        sinc_cut_lo: Small-argument Taylor cutoff for ``sin(qr)/(qr)`` in ``S(Q)`` (default ``1e-8``).
-        sinc_cut_hi: Small-argument Taylor cutoff for spherical Bessel term in ``S(Q)`` (default ``1e-4``).
+        sinc_cut_lo: Small-argument Taylor cutoff for ``sin(qr)/(qr)`` in :math:`S(Q)` (default ``1e-8``).
+        sinc_cut_hi: Small-argument Taylor cutoff for spherical Bessel term in :math:`S(Q)` (default ``1e-4``).
         nthreads: OpenMP thread count (0 uses runtime default, default ``0``).
     """
 
@@ -206,7 +209,7 @@ class EFGResult:
 
 @dataclass
 class NMRResult:
-    """GIPAW solid-state NMR chemical shielding tensor results in ppm.
+    r"""GIPAW solid-state NMR chemical shielding tensor results in ppm.
 
     Attributes:
         sigma: Total 3x3 shielding tensors in ppm, shape ``(natm, 3, 3)``.
@@ -219,7 +222,7 @@ class NMRResult:
         eta: Haeberlen asymmetry ``eta`` in ``[0, 1]``, shape ``(natm,)``.
         span: Herzfeld-Berger span ``Omega >= 0`` in ppm, shape ``(natm,)``.
         skew: Herzfeld-Berger skew ``kappa`` in ``[-1, 1]``, shape ``(natm,)``.
-        chi0: Macroscopic magnetic susceptibility tensor ``chi_0`` in au, shape ``(3, 3)``.
+        chi0: Macroscopic magnetic susceptibility tensor :math:`\chi_0` in au, shape ``(3, 3)``.
     """
 
     sigma: np.ndarray
@@ -237,18 +240,18 @@ class NMRResult:
 
 @dataclass
 class EELSResult:
-    """Periodic RPA EELS polarizability, dielectric function, and loss spectrum.
+    r"""Periodic RPA EELS polarizability, dielectric function, and loss spectrum.
 
     Attributes:
         omega: Frequency grid in Hartree, shape ``(n_omega,)``.
         chi0: Complex independent-particle polarizability ``chi_0(q, omega)`` in au, shape ``(n_omega,)``.
         eps: Complex RPA dielectric function ``eps(q, omega)``, shape ``(n_omega,)``.
-        loss: EELS loss function ``L(q, omega) = -Im[eps^-1(q, omega)] >= 0``, shape ``(n_omega,)``.
-        q_norm: Momentum transfer magnitude ``|q|`` in bohr^-1.
+        loss: EELS loss function ``L(q, omega) = -Im[ep:math:`\mathrm{s}^{-1}`(q, omega)] >= 0``, shape ``(n_omega,)``.
+        q_norm: Momentum transfer magnitude :math:`|\mathbf{q}|` in :math:`\mathrm{bohr}^{-1}`.
         omega_peak: Frequency of maximum EELS loss in Hartree.
         loss_peak: Peak EELS loss value.
-        f_sum_loss: Quadrature f-sum integral of ``omega * L(q, omega)`` in Ha^2.
-        f_sum_eps: Quadrature f-sum integral of ``omega * Im[eps(q, omega)]`` in Ha^2.
+        f_sum_loss: Quadrature f-sum integral of :math:`\omega L(\mathbf{q}, \omega)` in :math:`\mathrm{Ha}^2`.
+        f_sum_eps: Quadrature f-sum integral of :math:`\omega\,\mathrm{Im}[\varepsilon(\mathbf{q}, \omega)]` in :math:`\mathrm{Ha}^2`.
         omega_p_eff: Effective plasmon frequency ``sqrt((2 / pi) * f_sum_loss)`` in Hartree.
     """
 
@@ -266,14 +269,14 @@ class EELSResult:
 
 @dataclass
 class ScatResult:
-    """X-ray or neutron scattering structure factor ``S(Q)`` and PDF ``G(r)``.
+    r"""X-ray or neutron scattering structure factor :math:`S(Q)` and PDF :math:`:math:`G(r)``.
 
     Attributes:
-        q: Momentum transfer grid in bohr^-1, shape ``(n_q,)``.
-        s_q: Total scattering structure factor ``S(Q)``, shape ``(n_q,)``.
+        q: Momentum transfer grid in :math:`\mathrm{bohr}^{-1}`, shape ``(n_q,)``.
+        s_q: Total scattering structure factor :math:`S(Q)`, shape ``(n_q,)``.
         r: Pair distance grid in bohr, shape ``(n_r,)``.
-        g_r: Reduced pair distribution function ``G(r)`` in bohr^-2, shape ``(n_r,)``.
-        q_ang_inv: Momentum transfer grid in Angstrom^-1, shape ``(n_q,)``.
+        g_r: Reduced pair distribution function :math:`:math:`G(r)`` in :math:`\mathrm{bohr}^{-2}`, shape ``(n_r,)``.
+        q_ang_inv: Momentum transfer grid in Angstro:math:`\mathrm{m}^{-1}`, shape ``(n_q,)``.
         r_ang: Pair distance grid in Angstrom, shape ``(n_r,)``.
     """
 
@@ -295,14 +298,14 @@ def efg(
     v_paw: Any = None,
     cfg: GipawConfig | None = None,
 ) -> EFGResult:
-    """Compute exact periodic Ewald Electric Field Gradient (EFG) and NQR tensors.
+    r"""Compute exact periodic Ewald Electric Field Gradient (EFG) and NQR tensors.
 
     Args:
         a_lat: Row-major direct lattice vectors in bohr, shape ``(3, 3)``.
         xyz: Cartesian atomic coordinates in bohr, shape ``(natm, 3)``.
         z_ion: Ionic charges in elementary charges, shape ``(natm,)``.
-        q_nuc_barn: Optional nuclear quadrupole moments in barns (``10^-28 m^2``), shape ``(natm,)``.
-        rho_val: Optional 3D real-space valence electron density grid ``n(r)`` in ``e/bohr^3``, shape ``(nx, ny, nz)``.
+        q_nuc_barn: Optional nuclear quadrupole moments in barns (:math:`10^{-28}\,\mathrm{m}^2`), shape ``(natm,)``.
+        rho_val: Optional 3D real-space valence electron density grid :math:`n(\mathbf{r})` in ``e/:math:`\mathrm{bohr}^3`, shape ``(nx, ny, nz)``.
         v_paw: Optional per-atom PAW core augmentation EFG tensors in au, shape ``(natm, 3, 3)``.
         cfg: Optional ``GipawConfig`` controlling Ewald cutoffs, tolerances, and threads.
 
@@ -412,7 +415,7 @@ def nmr(
     chi0_macro: Any = None,
     cfg: GipawConfig | None = None,
 ) -> NMRResult:
-    """Compute GIPAW solid-state NMR chemical shielding tensors from Bloch eigenstates.
+    r"""Compute GIPAW solid-state NMR chemical shielding tensors from Bloch eigenstates.
 
     Args:
         a_lat: Row-major direct lattice vectors in bohr, shape ``(3, 3)``.
@@ -425,7 +428,7 @@ def nmr(
         sigma_dia: Optional bare+valence diamagnetic shielding tensors in ppm, shape ``(natm, 3, 3)``.
         sigma_aug_dia: Optional GIPAW diamagnetic core augmentation tensors in ppm, shape ``(natm, 3, 3)``.
         sigma_aug_para: Optional GIPAW paramagnetic core augmentation tensors in ppm, shape ``(natm, 3, 3)``.
-        chi0_macro: Optional macroscopic susceptibility tensor ``chi_0`` in au, shape ``(3, 3)``.
+        chi0_macro: Optional macroscopic susceptibility tensor :math:`\chi_0` in au, shape ``(3, 3)``.
         cfg: Optional ``GipawConfig``.
 
     Returns:
@@ -530,14 +533,14 @@ def eels(
     omega: Any = None,
     cfg: GipawConfig | None = None,
 ) -> EELSResult:
-    """Compute periodic Adler-Wiser RPA dielectric function and EELS loss spectrum.
+    r"""Compute periodic Adler-Wiser RPA dielectric function and EELS loss spectrum.
 
     Args:
-        volume: Unit-cell volume in bohr^3.
-        q_vec: Momentum transfer vector ``q`` in bohr^-1, shape ``(3,)``.
+        volume: Unit-cell volume in :math:`\mathrm{bohr}^3`.
+        q_vec: Momentum transfer vector ``q`` in :math:`\mathrm{bohr}^{-1}`, shape ``(3,)``.
         kpts_wgt: Normalized k-point weights summing to 1, shape ``(nk,)``.
-        eig_k: Eigenvalues ``eps_{n,k}`` in Hartree, shape ``(nk, nb)``.
-        eig_kq: Eigenvalues ``eps_{m,k+q}`` in Hartree, shape ``(nk, nb)``.
+        eig_k: Eigenvalues :math:`\varepsilon_{n,\mathbf{k}}` in Hartree, shape ``(nk, nb)``.
+        eig_kq: Eigenvalues :math:`\varepsilon_{m,\mathbf{k}+\mathbf{q}}` in Hartree, shape ``(nk, nb)``.
         occ_k: Occupations ``f_{n,k}`` (including spin degeneracy), shape ``(nk, nb)``.
         occ_kq: Occupations ``f_{m,k+q}`` (including spin degeneracy), shape ``(nk, nb)``.
         m_kq: Complex transition matrix elements ``<u_{n,k}|exp(-i q.r)|u_{m,k+q}>``, shape ``(nk, nb, nb)``.
@@ -619,11 +622,11 @@ def eels_lindhard(
     omega: Any = None,
     cfg: GipawConfig | None = None,
 ) -> EELSResult:
-    """Compute exact 3D homogeneous electron gas Lindhard RPA EELS spectrum.
+    r"""Compute exact 3D homogeneous electron gas Lindhard RPA EELS spectrum.
 
     Args:
-        n_elec_dens: Homogeneous electron density ``n_0`` in bohr^-3 (``> 0``).
-        q_norm: Momentum transfer magnitude ``|q|`` in bohr^-1 (``> 0``).
+        n_elec_dens: Homogeneous electron density :math:`n_0` in :math:`\mathrm{bohr}^{-3}` (``> 0``).
+        q_norm: Momentum transfer magnitude :math:`|\mathbf{q}|` in :math:`\mathrm{bohr}^{-1}` (``> 0``).
         omega: Optional frequency grid in Hartree (default uniform grid from ``cfg``).
         cfg: Optional ``GipawConfig`` controlling ``eta``, ``n_omega``, and ``omega_max``.
 
@@ -671,11 +674,11 @@ def eels_lindhard(
 
 
 def xray_ff(z: int, q_bohr: float) -> float:
-    """Evaluate the Cromer-Mann X-ray atomic form factor ``f_Z(Q)``.
+    r"""Evaluate the Cromer-Mann X-ray atomic form factor ``f_Z(Q)``.
 
     Args:
         z: Atomic number ``Z >= 1``.
-        q_bohr: Momentum transfer magnitude ``Q`` in bohr^-1 (``>= 0``).
+        q_bohr: Momentum transfer magnitude ``Q`` in :math:`\mathrm{bohr}^{-1}` (``>= 0``).
 
     Returns:
         Atomic form factor ``f_Z(Q)`` (equals ``Z`` at ``Q = 0``).
@@ -707,14 +710,14 @@ def scat(
     r_grid: Any = None,
     cfg: GipawConfig | None = None,
 ) -> ScatResult:
-    """Compute X-ray or neutron scattering structure factor ``S(Q)`` and PDF ``G(r)``.
+    r"""Compute X-ray or neutron scattering structure factor :math:`S(Q)` and PDF :math:`:math:`G(r)``.
 
     Args:
         z: Atomic numbers, shape ``(natm,)``.
         xyz: Cartesian atomic coordinates in bohr, shape ``(natm, 3)``.
         a_lat: Optional row-major 3x3 lattice vectors in bohr (``None`` for isolated molecule).
         mode: Radiation mode (``"xray"``, ``"neutron"``, ``SCAT_XRAY``, or ``SCAT_NEUTRON``).
-        q_grid: Optional uniform Q grid in bohr^-1 (default from ``cfg.n_q`` and ``cfg.q_max``).
+        q_grid: Optional uniform Q grid in :math:`\mathrm{bohr}^{-1}` (default from ``cfg.n_q`` and ``cfg.q_max``).
         r_grid: Optional pair distance grid in bohr (default from ``cfg.n_r`` and ``cfg.r_max``).
         cfg: Optional ``GipawConfig`` controlling ``n_q``, ``n_r``, ``q_max``, ``r_max``, ``sigma_q``, and ``nthreads``.
 

@@ -1,4 +1,7 @@
-"""Orbital localization (Foster-Boys) backed by compiled C11 gdft_boys_localize, mirroring pyscf.lo."""
+r"""Orbital localization (Foster-Boys) backed by compiled C11 gdft_boys_localize, mirroring pyscf.lo.
+
+All orbital localization matrices and spreads are returned in atomic units (bohr, :math:`\mathrm{bohr}^2`).
+"""
 
 from __future__ import annotations
 
@@ -100,7 +103,7 @@ class Boys:
 
 
 def lowdin(s: np.ndarray, tol: float = 1e-14) -> np.ndarray:
-    """Symmetric Löwdin orthogonalization S^{-1/2} mirroring pyscf.lo.orth.lowdin."""
+    """Symmetric Löwdin orthogonalization :math:`S^{-1/2}` mirroring pyscf.lo.orth.lowdin."""
     s_arr = np.asarray(s, dtype=np.float64)
     evals, evecs = np.linalg.eigh(0.5 * (s_arr + s_arr.T))
     inv_sqrt = np.where(evals > tol, 1.0 / np.sqrt(np.maximum(evals, tol)), 0.0)
@@ -115,7 +118,7 @@ def vec_lowdin(c: np.ndarray, s: np.ndarray | None = None) -> np.ndarray:
 
 
 def schmidt(s: np.ndarray) -> np.ndarray:
-    """Gram-Schmidt (Cholesky L^{-T}) orthogonalization mirroring pyscf.lo.orth.schmidt."""
+    """Gram-Schmidt (Cholesky :math:`L^{-T}`) orthogonalization mirroring pyscf.lo.orth.schmidt."""
     s_arr = np.asarray(s, dtype=np.float64)
     chol = np.linalg.cholesky(0.5 * (s_arr + s_arr.T))
     return np.linalg.inv(chol).T

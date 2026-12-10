@@ -2086,13 +2086,13 @@ def _cv_coordination(
 
 
 class PlumedHook:
-    """PLUMED C-ABI ctypes bridge and analytic atomic-unit CV/bias hook.
+    r"""PLUMED C-ABI ctypes bridge and analytic atomic-unit CV/bias hook.
 
     Loads ``libplumedKernel`` via C-ABI when ``lib_path`` is supplied (failing loud if
     the shared library cannot be opened). When ``lib_path`` is ``None``, evaluates
     user-configured collective variables (``distance``, ``angle``, ``coordination``, or
     custom ``cv_fn``) with harmonic restraints, metadynamics Gaussian hills, or custom
-    ``bias_fn`` strictly in atomic units (bohr, Hartree, Hartree/bohr).
+    ``bias_fn`` strictly in atomic units (bohr, Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`).
     """
 
     def __init__(
@@ -2183,7 +2183,7 @@ class PlumedHook:
         return self._lib is not None and self._handle is not None
 
     def deposit_hill(self, center: float, height: float, sigma: float) -> None:
-        """Deposit a Gaussian metadynamics hill ``h * exp(-0.5 * ((s - c) / sigma)^2)``."""
+        r"""Deposit a Gaussian metadynamics hill :math:`h \exp\!\left(-\tfrac{1}{2}((s - c)/\sigma)^2\right)`."""
         if sigma <= 0.0:
             raise GDFTValidationError("metadynamics hill sigma must be positive", field="sigma")
         self.hills.append((float(center), float(height), float(sigma)))
@@ -2211,7 +2211,7 @@ class PlumedHook:
         raise GDFTValidationError(f"unsupported CV specification: {self.cv!r}", field="cv")
 
     def bias(self, coords_bohr: np.ndarray, *, step: int = 0) -> tuple[float, np.ndarray]:
-        """Compute bias potential energy (Hartree) and bias force ``-dV_bias/dR`` (Hartree/bohr)."""
+        r"""Compute bias potential energy (Hartree) and bias force :math:`-\mathrm{d}V_{\mathrm{bias}}/\mathrm{d}\mathbf{R}` (:math:`\mathrm{Hartree}/\mathrm{bohr}`)."""
         xyz = np.ascontiguousarray(coords_bohr, dtype=np.float64)
         if self.has_c_abi:
             forces = np.zeros_like(xyz, dtype=np.float64)
@@ -2307,11 +2307,11 @@ def _recv_exact(sock: socket.socket, nbytes: int) -> bytes:
 
 
 class IPIClient:
-    """Zero-overhead i-PI socket protocol driver for PIMD/RPMD and external MD engines.
+    r"""Zero-overhead i-PI socket protocol driver for PIMD/RPMD and external MD engines.
 
     Implements the exact 12-byte ASCII header binary wire protocol (``STATUS``,
     ``INIT``, ``POSDATA``, ``GETFORCE``, ``FORCEREADY``, ``EXIT``) strictly in
-    atomic units (bohr, Hartree, Hartree/bohr, Hartree virial).
+    atomic units (bohr, Hartree, :math:`\mathrm{Hartree}/\mathrm{bohr}`, Hartree virial).
     """
 
     def __init__(

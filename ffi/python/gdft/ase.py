@@ -1,4 +1,7 @@
-"""ASE Calculator interface backed by libgdft C11 kernels."""
+r"""ASE Calculator interface backed by libgdft C11 kernels.
+
+Internal ``libgdft`` calculations run in atomic units and are converted at the ASE boundary to eV, :math:`\mathrm{eV}/\text{\AA}`, and :math:`e\,\text{\AA}`.
+"""
 
 from __future__ import annotations
 
@@ -33,7 +36,7 @@ except ImportError:  # pragma: no cover - optional dependency
 
 
 class GDFTCalculator(Calculator):
-    """ASE Calculator for libgdft (energy in eV, forces in eV/Angstrom, dipole in e*Angstrom)."""
+    r"""ASE Calculator for libgdft (energy in eV, forces in :math:`\mathrm{eV}/\text{\AA}`, dipole in :math:`e\,\text{\AA}`)."""
 
     implemented_properties: ClassVar[list[str]] = ["energy", "forces", "dipole", "charges"]
 
@@ -94,7 +97,7 @@ class GDFTCalculator(Calculator):
     def calculate(
         self, atoms: Any = None, properties: list[str] | None = None, system_changes: Any = all_changes
     ) -> None:
-        """Evaluate energy (eV), forces (eV/Angstrom), dipole (e*Angstrom), and charges for ASE ``atoms``."""
+        r"""Evaluate energy (eV), forces (:math:`\mathrm{eV}/\text{\AA}`), dipole (:math:`e\,\text{\AA}`), and charges for ASE ``atoms``."""
         super().calculate(atoms, properties or ["energy"], system_changes)
         props = set(properties or ["energy"])
         mf = self._build_mf(atoms)
@@ -115,7 +118,7 @@ GdftCalculator = GDFTCalculator
 
 
 class GFN2XTBCalculator(Calculator):
-    """ASE Calculator backed by native C11 GFN2-xTB (energy in eV, forces in eV/Angstrom, dipole in e*Angstrom)."""
+    r"""ASE Calculator backed by native C11 GFN2-xTB (energy in eV, forces in :math:`\mathrm{eV}/\text{\AA}`, dipole in :math:`e\,\text{\AA}`)."""
 
     implemented_properties: ClassVar[list[str]] = ["energy", "forces", "dipole", "charges"]
 
@@ -148,7 +151,7 @@ class GFN2XTBCalculator(Calculator):
         properties: list[str] | None = None,
         system_changes: Any = all_changes,
     ) -> None:
-        """Evaluate GFN2-xTB energy (eV), forces (eV/Ang), dipole (e*Ang), and charges for ASE ``atoms``."""
+        r"""Evaluate GFN2-xTB energy (eV), forces (:math:`\mathrm{eV}/\text{\AA}`), dipole (:math:`e\,\text{\AA}`), and charges for ASE ``atoms``."""
         from .semiempirical import GFN2XTB
 
         super().calculate(atoms, properties or ["energy"], system_changes)

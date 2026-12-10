@@ -1,4 +1,7 @@
-"""Analytic nuclear Hessians, harmonic vibrational analysis, and thermochemistry mirroring pyscf.hessian."""
+r"""Analytic nuclear Hessians, harmonic vibrational analysis, and thermochemistry mirroring pyscf.hessian.
+
+All nuclear Hessians are returned in atomic units (:math:`\mathrm{Hartree}/\mathrm{bohr}^2`); harmonic vibrational frequencies are returned in :math:`\mathrm{cm}^{-1}` and thermochemical energies in Hartree.
+"""
 
 from __future__ import annotations
 
@@ -74,7 +77,7 @@ class Hessian:
         return f"<gdft.hessian.Hessian natm={self.mol.natm} nmode={nmode} converged={self.converged}>"
 
     def kernel(self) -> np.ndarray:
-        """Compute and return the analytic nuclear Hessian ``(natm, natm, 3, 3)`` in Hartree/Bohr^2."""
+        r"""Compute and return the analytic nuclear Hessian ``(natm, natm, 3, 3)`` in :math:`\mathrm{Hartree}/\mathrm{bohr}^2`."""
         self.base.validate()
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self.base._c_cfg()
@@ -130,7 +133,7 @@ class Hessian:
         return cls(self, *args, **kwargs)
 
     def as_scanner(self) -> Any:
-        """Return a callable scanner mapping a ``Mole`` or coordinates to the nuclear Hessian in Hartree/Bohr^2."""
+        r"""Return a callable scanner mapping a ``Mole`` or coordinates to the nuclear Hessian in :math:`\mathrm{Hartree}/\mathrm{bohr}^2`."""
 
         def _scanner(mol_or_geom: Mole | Any) -> np.ndarray:
             m = mol_or_geom if isinstance(mol_or_geom, Mole) else self.mol.set_geom_(mol_or_geom, inplace=False)

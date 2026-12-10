@@ -1,4 +1,7 @@
-"""Native C11 Real-Time TDDFT (RT-TDDFT) and Velocity-Verlet Ehrenfest dynamics."""
+r"""Native C11 Real-Time TDDFT (RT-TDDFT) and Velocity-Verlet Ehrenfest dynamics.
+
+All real-time TDDFT energies, dipole trajectories, fields, cross-sections, and strength functions are returned in atomic units (Hartree, :math:`\hbar / E_h`, :math:`e\,a_0`, :math:`\mathrm{Hartree}^{-1}`).
+"""
 
 from __future__ import annotations
 
@@ -82,7 +85,7 @@ def _as_pol3(pol: Sequence[float] | np.ndarray) -> tuple[float, float, float]:
 
 @dataclass
 class RTTDDFTResult:
-    """Real-Time TDDFT and Ehrenfest propagation results in atomic units.
+    r"""Real-Time TDDFT and Ehrenfest propagation results in atomic units.
 
     Attributes:
         nao: Number of atomic orbitals.
@@ -91,8 +94,8 @@ class RTTDDFTResult:
         n_freq: Number of non-negative frequency bins ``(n_steps + 1) // 2 + 1``.
         e_init: Initial total energy at ``t = 0`` in Hartree.
         e_final: Final total energy at ``t = n_steps * dt`` in Hartree.
-        max_energy_drift: Maximum ``|E_tot(t) - E_tot(0)|`` across trajectory in Hartree.
-        max_trace_err: Maximum ``|Tr(P(t) S) - N_e|`` across trajectory in electrons.
+        max_energy_drift: Maximum :math:`|E_{\mathrm{tot}}(t) - E_{\mathrm{tot}}(0)|` across trajectory in Hartree.
+        max_trace_err: Maximum :math:`|\mathrm{Tr}(P(t) S) - N_e|` across trajectory in electrons.
         max_herm_err: Maximum ``||P'(t) - P'(t)^dagger||_F`` across trajectory.
         max_idemp_err: Maximum ``||(P'(t)/2)^2 - P'(t)/2||_F`` across trajectory.
         pc_unconv_steps: Number of steps where predictor-corrector reached ``pc_max_iter``.
@@ -102,8 +105,8 @@ class RTTDDFTResult:
         kin_energy: Nuclear kinetic energy trajectory of shape ``(n_steps + 1,)`` in Hartree.
         field: Applied external electric field of shape ``(n_steps + 1, 3)`` in atomic units.
         freq: Angular frequency grid of shape ``(n_freq,)`` in Hartree.
-        sigma: Absorption cross-section ``sigma(omega)`` of shape ``(n_freq,)`` in atomic units.
-        strength: Dipole strength function ``S(omega)`` of shape ``(n_freq,)`` in Hartree^-1.
+        sigma: Absorption cross-section :math:`\sigma(\omega)` of shape ``(n_freq,)`` in atomic units.
+        strength: Dipole strength function :math:`S(\omega)` of shape ``(n_freq,)`` in :math:`\mathrm{Hartree}^{-1}`.
         hhg: HHG dipole acceleration power spectrum of shape ``(n_freq,)`` in atomic units.
         dm_re: Final real AO density matrix of shape ``(nao, nao)``.
         dm_im: Final imaginary AO density matrix of shape ``(nao, nao)``.
@@ -137,9 +140,9 @@ class RTTDDFTResult:
     vel_traj: np.ndarray | None = None
 
     def peak_energies(self, n_peaks: int = 5, min_freq: float = 0.05) -> np.ndarray:
-        """Return the strongest absorption peak frequencies in Hartree.
+        r"""Return the strongest absorption peak frequencies in Hartree.
 
-        Identifies local maxima of the dipole strength function ``S(omega)`` above
+        Identifies local maxima of the dipole strength function :math:`S(\omega)` above
         ``min_freq`` and returns up to ``n_peaks`` peak positions sorted by ascending
         energy.
 
@@ -175,7 +178,7 @@ def field_eval(
     field_phase: float = 0.0,
     norm_cut: float = 1e-15,
 ) -> np.ndarray:
-    """Evaluate the external electric field vector ``E(t)`` via C11 ``gdft_rt_field_eval``.
+    r"""Evaluate the external electric field vector :math:`\mathbf{E}(t)` via C11 ``gdft_rt_field_eval``.
 
     Args:
         t: Evaluation time in atomic units.
@@ -185,7 +188,7 @@ def field_eval(
         field_omega: Carrier angular frequency in Hartree.
         field_t0: Gaussian pulse center time in atomic units.
         field_sigma: Gaussian pulse width in atomic units.
-        field_chirp: Linear chirp rate in atomic units ``time^-2``.
+        field_chirp: Linear chirp rate in atomic units :math:`\mathrm{time}^{-2}`.
         field_phase: Carrier-envelope phase in radians.
         norm_cut: Polarization vector norm floor (default ``1e-15``).
 
@@ -218,13 +221,13 @@ def spectrum(
     field_amp: float = 1e-4,
     damp_gamma: float = 0.0,
 ) -> dict[str, np.ndarray]:
-    """Compute broadband absorption and HHG spectra from a dipole trajectory via ``gdft_fft1d``.
+    r"""Compute broadband absorption and HHG spectra from a dipole trajectory via ``gdft_fft1d``.
 
     Args:
         dipole: Dipole moment trajectory of shape ``(n_pts, 3)`` in atomic units.
         dt: Uniform time step in atomic units.
         pol: Polarization direction vector (normalized internally).
-        field_amp: Delta-kick amplitude in atomic units.
+        field_amp: :math:`\delta`-kick amplitude in atomic units.
         damp_gamma: Exponential damping rate in atomic units.
 
     Returns:
@@ -262,7 +265,7 @@ def spectrum(
 
 
 class RTTDDFT:
-    """Real-Time TDDFT and Ehrenfest dynamics driver over a closed-shell SCF object.
+    r"""Real-Time TDDFT and Ehrenfest dynamics driver over a closed-shell SCF object.
 
     Args:
         mf: Closed-shell ``RHF`` or ``RKS`` mean-field driver object.
@@ -272,12 +275,12 @@ class RTTDDFT:
         pc_max_iter: Maximum predictor-corrector iterations per step (default ``8``).
         propagator: Unitary propagator (``'magnus2'`` or ``'etrs'``, default ``'magnus2'``).
         field_type: External electric field envelope (``'delta'``, ``'gauss'``, or ``'cw'``).
-        field_amp: Electric field amplitude or delta-kick strength in atomic units (default ``1e-4``).
+        field_amp: Electric field amplitude or :math:`\delta`-kick strength in atomic units (default ``1e-4``).
         field_pol: Three-component polarization direction vector (default ``(1, 0, 0)``).
         field_omega: Carrier angular frequency in Hartree for Gaussian or CW fields.
         field_t0: Pulse center time in atomic units for Gaussian fields.
         field_sigma: Gaussian envelope width in atomic units.
-        field_chirp: Linear chirp rate in atomic units ``time^-2`` for Gaussian fields.
+        field_chirp: Linear chirp rate in atomic units :math:`\mathrm{time}^{-2}` for Gaussian fields.
         field_phase: Carrier-envelope phase in radians for Gaussian or CW fields.
         damp_gamma: Exponential damping rate in atomic units for FFT spectrum (default ``0.0``).
         ehrenfest: Enable Velocity-Verlet Ehrenfest nuclear dynamics (default ``False``).
@@ -491,17 +494,17 @@ def isotropic_spectrum(
     propagator: str | int = "magnus2",
     **kwargs: Any,
 ) -> dict[str, np.ndarray]:
-    """Compute the orientation-averaged absorption spectrum from three orthogonal delta kicks.
+    r"""Compute the orientation-averaged absorption spectrum from three orthogonal delta kicks.
 
     Propagates independent delta kicks along the ``x``, ``y``, and ``z`` axes and
-    returns the isotropic average ``(1/3)(S_x + S_y + S_z)`` and cross-section
+    returns the isotropic average :math:`\tfrac{1}{3}(S_x + S_y + S_z)` and cross-section
     ``(1/3)(sigma_x + sigma_y + sigma_z)``.
 
     Args:
         mf: Closed-shell ``RHF`` or ``RKS`` mean-field driver object.
         dt: Electronic time step in atomic units.
         n_steps: Number of propagation steps.
-        field_amp: Delta-kick amplitude in atomic units.
+        field_amp: :math:`\delta`-kick amplitude in atomic units.
         damp_gamma: Exponential damping rate in atomic units.
         propagator: Unitary propagator (``'magnus2'`` or ``'etrs'``).
         **kwargs: Additional keyword arguments forwarded to :class:`RTTDDFT`.

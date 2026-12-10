@@ -1,4 +1,7 @@
-"""Periodic unit cell specification mirroring pyscf.pbc.gto."""
+r"""Periodic unit cell specification mirroring pyscf.pbc.gto.
+
+All periodic lattice vectors, atomic coordinates, and reciprocal lattice vectors use atomic units (bohr, :math:`\mathrm{bohr}^{-1}`).
+"""
 
 from __future__ import annotations
 
@@ -99,7 +102,7 @@ class Cell(Mole):
         return float(np.linalg.norm(self._a_bohr[0]))
 
     def reciprocal_vectors(self) -> np.ndarray:
-        """Return reciprocal lattice vectors b = 2*pi * (a^{-1})^T in Bohr^{-1}."""
+        r"""Return reciprocal lattice vectors :math:`\mathbf{b} = 2\pi(\mathbf{a}^{-1})^T` in :math:`\mathrm{bohr}^{-1}`."""
         self._ensure_built()
         if self._n_tv == 3:
             return 2.0 * np.pi * np.linalg.inv(self._a_bohr).T
@@ -107,7 +110,7 @@ class Cell(Mole):
         return 2.0 * np.pi * (np.linalg.inv(gram) @ self._a_bohr)
 
     def make_kpts(self, nks: tuple[int, ...] | list[int]) -> np.ndarray:
-        """Build a uniform Gamma-centered k-point mesh in Cartesian reciprocal coordinates (Bohr^-1)."""
+        r"""Build a uniform :math:`\Gamma`-centered k-point mesh in Cartesian reciprocal coordinates (:math:`\mathrm{bohr}^{-1}`)."""
         self._ensure_built()
         counts = [int(n) for n in nks]
         if len(counts) != self._n_tv:

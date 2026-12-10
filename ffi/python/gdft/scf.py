@@ -746,7 +746,7 @@ class _SCFBase:
         vhf_last: Any = 0,
         hermi: int = 1,
     ) -> np.ndarray:
-        """Return effective potential matrix V_eff (V_HF or V_J + V_XC) in AO basis."""
+        r"""Return effective potential matrix :math:`V_{\mathrm{eff}}` (:math:`V_{\mathrm{HF}}` or :math:`V_J + V_{\mathrm{xc}}`) in AO basis."""
         del dm_last, vhf_last
         m = mol or self.mol
         if dm is None and self.converged and self.mo_coeff is not None and self.mo_energy is not None:
@@ -796,7 +796,7 @@ class _SCFBase:
 
     @property
     def H_core(self) -> np.ndarray:
-        """Zero-copy contiguous float64 view of the core Hamiltonian H_core = T + V_nuc."""
+        r"""Zero-copy contiguous float64 view of the core Hamiltonian :math:`H_{\mathrm{core}} = T + V_{\mathrm{nuc}}`."""
         if self._cache_hcore is None:
             self._cache_hcore = np.ascontiguousarray(self.get_hcore(), dtype=np.float64)
         return self._cache_hcore.view()
@@ -944,7 +944,7 @@ class _SCFBase:
         dL_dE: float = 0.0,
         nthreads: int = 0,
     ) -> np.ndarray:
-        """Exact CPHF adjoint response Tr(dL/dD * dD/dR) (+ optional dL_dE * dE/dR) in Hartree/bohr."""
+        r"""Exact CPHF adjoint response :math:`\mathrm{Tr}(\partial L / \partial D \cdot \mathrm{d}D / \mathrm{d}\mathbf{R})` (+ optional :math:`(\partial L / \partial E)\,(\mathrm{d}E / \mathrm{d}\mathbf{R})`) in :math:`\mathrm{Hartree}/\mathrm{bohr}`."""
         return self.vjp(dL_dE=float(dL_dE), dL_dD=dL_dD, nthreads=int(nthreads))
 
     def as_ase_calculator(self, **kwargs: Any) -> Any:
@@ -979,7 +979,7 @@ class _SCFBase:
         return self.e_tot
 
     def spin_square(self, mo_coeff: Any = None, s: Any = None) -> tuple[float, float]:
-        """Return (<S^2>, 2S+1) matching PySCF's mf.spin_square()."""
+        r"""Return (:math:`\langle S^2 \rangle`, :math:`2S+1`) matching PySCF's mf.spin_square()."""
         if self._c_res is None:
             raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
         if self._method_code in (ffi.GDFT_METHOD_RHF, ffi.GDFT_METHOD_RKS):

@@ -1,4 +1,7 @@
-"""Electron Paramagnetic Resonance (EPR) property driver mirroring pyscf.prop.gtensor / epr."""
+"""Electron Paramagnetic Resonance (EPR) property driver mirroring pyscf.prop.gtensor / epr.
+
+All g-tensor shifts and zero-field splitting tensors are returned in atomic units (or dimensionless g-shifts); hyperfine coupling tensors are returned in MHz.
+"""
 
 from __future__ import annotations
 

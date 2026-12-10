@@ -1,4 +1,7 @@
-"""Phaseless Auxiliary-Field Quantum Monte Carlo (AFQMC) backed by compiled C11 kernels."""
+r"""Phaseless Auxiliary-Field Quantum Monte Carlo (AFQMC) backed by compiled C11 kernels.
+
+All AFQMC total energies, statistical errors, and imaginary-time steps are in atomic units (Hartree, :math:`\mathrm{Hartree}^{-1}`).
+"""
 
 from __future__ import annotations
 
@@ -33,7 +36,7 @@ def _as_f64_2d(arr: Any, rows: int, cols: int, name: str) -> np.ndarray:
 
 
 class AFQMC:
-    """Phaseless Auxiliary-Field Quantum Monte Carlo solver mirroring PySCF correlation drivers.
+    r"""Phaseless Auxiliary-Field Quantum Monte Carlo solver mirroring PySCF correlation drivers.
 
     Supports closed-shell RHF, open-shell UHF, and multi-determinant CI/CASSCF trial
     wavefunctions over 3-index density-fitting or Cholesky integrals in compiled C11 float64.
@@ -63,7 +66,7 @@ class AFQMC:
     n_equil_blocks : int, optional
         Number of equilibration blocks discarded before measurement (default ``16``).
     dt : float, optional
-        Imaginary-time step in Ha^-1 (default ``0.0078125``).
+        Imaginary-time step in :math:`\mathrm{Ha}^{-1}` (default ``0.0078125``).
     reorth_steps : int, optional
         Steps between walker MGS/QR re-orthogonalizations (default ``4``).
     pop_ctrl_steps : int, optional

@@ -1,4 +1,7 @@
-"""Raman Optical Activity (ROA) property driver mirroring pyscf.prop.roa."""
+"""Raman Optical Activity (ROA) property driver mirroring pyscf.prop.roa.
+
+All Raman optical activity invariants and tensors are returned in atomic units.
+"""
 
 from __future__ import annotations
 

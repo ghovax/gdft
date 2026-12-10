@@ -1,4 +1,7 @@
-"""Periodic DFPT phonon dispersion, Born effective charges, and LO-TO splitting."""
+r"""Periodic DFPT phonon dispersion, Born effective charges, and LO-TO splitting.
+
+All force constants and dynamical matrices are computed in atomic units; harmonic phonon frequencies are returned in :math:`\mathrm{cm}^{-1}`.
+"""
 
 from __future__ import annotations
 
@@ -38,7 +41,7 @@ class DFPT:
         self.loto_freqs_cm: np.ndarray | None = None
 
     def kernel(self, qpts_frac: Any, masses_amu: Any) -> np.ndarray:
-        """Evaluate dynamical matrices and phonon frequencies (cm^-1) at fractional q-points."""
+        r"""Evaluate dynamical matrices and phonon frequencies (:math:`\mathrm{cm}^{-1}`) at fractional q-points."""
         lib = ffi.LIB_GDFT
         if lib is None or not hasattr(lib, "gdft_pbc_dfpt_run"):
             raise GDFTError("libgdft does not export gdft_pbc_dfpt_run", code=ffi.GDFT_ERR_RUNTIME)
@@ -105,7 +108,7 @@ class DFPT:
         z_born: Any | None = None,
         eps_inf: Any | None = None,
     ) -> np.ndarray:
-        """Interpolate phonon frequencies (cm^-1) along arbitrary 3D q-points via C11 Wigner-Seitz IFCs."""
+        r"""Interpolate phonon frequencies (:math:`\mathrm{cm}^{-1}`) along arbitrary 3D q-points via C11 Wigner-Seitz IFCs."""
         lib = ffi.LIB_GDFT
         if lib is None or not hasattr(lib, "gdft_pbc_ifc_build"):
             raise GDFTError("libgdft does not export gdft_pbc_ifc_build", code=ffi.GDFT_ERR_RUNTIME)

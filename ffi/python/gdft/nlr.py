@@ -1,4 +1,7 @@
-"""Native C11 quadratic and cubic optical response (beta, gamma, SHG, EOPE, TPA, ORD, ECD, MCD)."""
+r"""Native C11 quadratic and cubic optical response (:math:`\beta`, :math:`\gamma`, SHG, EOPE, TPA, ORD, ECD, MCD).
+
+All dynamic polarizabilities, hyperpolarizabilities (:math:`\beta`, :math:`\gamma`), TPA tensors, and optical response quantities are returned in atomic units; ORD specific optical rotation is additionally reported in :math:`\mathrm{deg}\,\mathrm{dm}^{-1}\,(\mathrm{g}/\mathrm{mL})^{-1}`.
+"""
 
 from __future__ import annotations
 
@@ -172,15 +175,15 @@ def default_config() -> NLRConfig:
 
 @dataclass
 class BetaResult:
-    """First hyperpolarizability and dynamic polarizability result in atomic units.
+    r"""First hyperpolarizability and dynamic polarizability result in atomic units.
 
     Attributes:
         omega1: First incident optical frequency in Hartree.
         omega2: Second incident optical frequency in Hartree.
-        alpha_w1: Dynamic polarizability ``alpha(-omega1; omega1)``, shape ``(3, 3)`` in a.u.
-        alpha_w2: Dynamic polarizability ``alpha(-omega2; omega2)``, shape ``(3, 3)`` in a.u.
-        alpha_ws: Dynamic polarizability ``alpha(-omega_sigma; omega_sigma)``, shape ``(3, 3)`` in a.u.
-        beta: First hyperpolarizability ``beta_{ijk}(-omega_sigma; omega1, omega2)``, shape ``(3, 3, 3)`` in a.u.
+        alpha_w1: Dynamic polarizability :math:`\alpha(-\omega_1; \omega_1)`, shape ``(3, 3)`` in a.u.
+        alpha_w2: Dynamic polarizability :math:`\alpha(-\omega_2; \omega_2)`, shape ``(3, 3)`` in a.u.
+        alpha_ws: Dynamic polarizability :math:`\alpha(-\omega_\sigma; \omega_\sigma)`, shape ``(3, 3)`` in a.u.
+        beta: First hyperpolarizability :math:`\beta_{ijk}(-\omega_\sigma; \omega_1, \omega_2)`, shape ``(3, 3, 3)`` in a.u.
         beta_vec: Vector projection ``beta_i`` of shape ``(3,)`` in a.u.
         beta_tot: Euclidean norm ``||beta_vec||_2`` in a.u.
     """
@@ -197,12 +200,12 @@ class BetaResult:
 
 @dataclass
 class GammaResult:
-    """Static second hyperpolarizability result in atomic units.
+    r"""Static second hyperpolarizability result in atomic units.
 
     Attributes:
-        alpha: Static polarizability ``alpha_{ij}(0; 0)``, shape ``(3, 3)`` in a.u.
-        beta: Static first hyperpolarizability ``beta_{ijk}(0; 0, 0)``, shape ``(3, 3, 3)`` in a.u.
-        gamma: Static second hyperpolarizability ``gamma_{ijkl}(0; 0, 0, 0)``, shape ``(3, 3, 3, 3)`` in a.u.
+        alpha: Static polarizability :math:`\alpha_{ij}(0; 0)`, shape ``(3, 3)`` in a.u.
+        beta: Static first hyperpolarizability :math:`\beta_{ijk}(0; 0, 0)`, shape ``(3, 3, 3)`` in a.u.
+        gamma: Static second hyperpolarizability :math:`\gamma_{ijkl}(0; 0, 0, 0)`, shape ``(3, 3, 3, 3)`` in a.u.
         gamma_iso: Isotropic average ``gamma_bar`` in a.u.
     """
 
@@ -214,14 +217,14 @@ class GammaResult:
 
 @dataclass
 class ORDResult:
-    """Frequency-dependent optical rotation dispersion (ORD) result.
+    r"""Frequency-dependent optical rotation dispersion (ORD) result.
 
     Attributes:
         omega: Incident optical frequency in Hartree.
-        g_prime: Electric-dipole magnetic-dipole Rosenfeld tensor ``G'_{ij}(omega)``, shape ``(3, 3)`` in a.u.
-        beta_opt: Isotropic optical rotation parameter ``-Tr(G') / (3 omega)`` in a.u.
-        alpha_iso: Isotropic dynamic polarizability ``Tr(alpha(-omega; omega)) / 3`` in a.u.
-        specific_rotation: Specific optical rotation ``[alpha]_omega`` in ``deg dm^-1 (g/mL)^-1``.
+        g_prime: Electric-dipole magnetic-dipole Rosenfeld tensor :math:`G'_{ij}(\omega)`, shape ``(3, 3)`` in a.u.
+        beta_opt: Isotropic optical rotation parameter :math:`-\mathrm{Tr}(G') / (3\omega)` in a.u.
+        alpha_iso: Isotropic dynamic polarizability :math:`\mathrm{Tr}(\alpha(-\omega; \omega)) / 3` in a.u.
+        specific_rotation: Specific optical rotation :math:`[\alpha]_\omega` in :math:`\mathrm{deg}\,\mathrm{dm}^{-1}\,(\mathrm{g}/\mathrm{mL})^{-1}`.
     """
 
     omega: float
@@ -233,7 +236,7 @@ class ORDResult:
 
 @dataclass
 class TPACDResult:
-    """Excited-state TPA, ECD, and MCD nonlinear optical properties in atomic units.
+    r"""Excited-state TPA, ECD, and MCD nonlinear optical properties in atomic units.
 
     Attributes:
         n_states: Number of solved singlet excited states.
@@ -241,7 +244,7 @@ class TPACDResult:
         osc: Dipole oscillator strengths (dimensionless), shape ``(n_states,)``.
         rot_len: ECD rotatory strengths in length gauge in a.u., shape ``(n_states,)``.
         rot_vel: ECD rotatory strengths in velocity gauge in a.u., shape ``(n_states,)``.
-        tpa_tensor: Symmetric TPA transition tensors ``S_{ab}^{0->n}`` in a.u., shape ``(n_states, 3, 3)``.
+        tpa_tensor: Symmetric TPA transition tensors :math:`S_{ab}^{0 \to n}` in a.u., shape ``(n_states, 3, 3)``.
         tpa_lin: Linearly polarized TPA strengths ``delta_TPA^lin`` in a.u., shape ``(n_states,)``.
         tpa_circ: Circularly polarized TPA strengths ``delta_TPA^circ`` in a.u., shape ``(n_states,)``.
         mcd_b: MCD Faraday B-terms in a.u., shape ``(n_states,)``.
@@ -296,7 +299,7 @@ class NLR:
         self.cfg = default_config() if cfg is None else cfg
 
     def beta(self, omega1: float = 0.0, omega2: float = 0.0) -> BetaResult:
-        """Compute first hyperpolarizability ``beta(-omega_sigma; omega1, omega2)`` in a.u.
+        r"""Compute first hyperpolarizability :math:`\beta(-\omega_\sigma; \omega_1, \omega_2)` in a.u.
 
         Args:
             omega1: First incident frequency in Hartree (default ``0.0``).
@@ -334,7 +337,7 @@ class NLR:
                 lib.gdft_func_close(func)
 
     def shg(self, omega: float) -> BetaResult:
-        """Compute Second Harmonic Generation ``beta(-2 omega; omega, omega)`` in a.u.
+        r"""Compute Second Harmonic Generation :math:`\beta(-2\omega; \omega, \omega)` in a.u.
 
         Args:
             omega: Incident optical frequency in Hartree.
@@ -345,18 +348,18 @@ class NLR:
         return self.beta(omega, omega)
 
     def eope(self, omega: float) -> BetaResult:
-        """Compute Electro-Optic Pockels Effect ``beta(-omega; omega, 0)`` in a.u.
+        r"""Compute Electro-Optic Pockels Effect :math:`\beta(-\omega; \omega, 0)` in a.u.
 
         Args:
             omega: Incident optical frequency in Hartree.
 
         Returns:
-            ``BetaResult`` evaluated at ``omega1 = omega, omega2 = 0.0``.
+            ``BetaResult`` evaluated at :math:`\omega_1 = \omega, \omega_2 = 0`.
         """
         return self.beta(omega, 0.0)
 
     def gamma(self) -> GammaResult:
-        """Compute static second hyperpolarizability ``gamma(0; 0, 0, 0)`` in a.u.
+        r"""Compute static second hyperpolarizability :math:`\gamma(0; 0, 0, 0)` in a.u.
 
         Returns:
             ``GammaResult`` containing static ``alpha`` (3, 3), ``beta`` (3, 3, 3),
@@ -380,7 +383,7 @@ class NLR:
                 lib.gdft_func_close(func)
 
     def ord(self, omega: float, *, gauge: str | None = None) -> ORDResult:
-        """Compute frequency-dependent Optical Rotation Dispersion (ORD) tensor ``G'(omega)``.
+        r"""Compute frequency-dependent Optical Rotation Dispersion (ORD) tensor :math:`G'(\omega)`.
 
         Args:
             omega: Non-zero incident optical frequency in Hartree.
@@ -389,7 +392,7 @@ class NLR:
         Returns:
             ``ORDResult`` containing Rosenfeld tensor ``g_prime`` (3, 3) in a.u.,
             ``beta_opt`` in a.u., ``alpha_iso`` in a.u., and ``specific_rotation`` in
-            ``deg dm^-1 (g/mL)^-1``.
+            :math:`\mathrm{deg}\,\mathrm{dm}^{-1}\,(\mathrm{g}/\mathrm{mL})^{-1}`.
         """
         if abs(float(omega)) < 1e-12:
             raise GDFTValidationError("ORD frequency omega must be non-zero", code=ffi.GDFT_ERR_PARAM, field="omega")
@@ -486,7 +489,7 @@ def hyperpolar_beta(
     *,
     cfg: NLRConfig | None = None,
 ) -> BetaResult:
-    """Compute first hyperpolarizability ``beta(-omega_sigma; omega1, omega2)`` in atomic units.
+    r"""Compute first hyperpolarizability :math:`\beta(-\omega_\sigma; \omega_1, \omega_2)` in atomic units.
 
     Args:
         mf: Closed-shell ``RHF`` or ``RKS`` mean-field object.
@@ -501,7 +504,7 @@ def hyperpolar_beta(
 
 
 def hyperpolar_gamma(mf: _SCFBase, *, cfg: NLRConfig | None = None) -> GammaResult:
-    """Compute static second hyperpolarizability ``gamma(0; 0, 0, 0)`` in atomic units.
+    r"""Compute static second hyperpolarizability :math:`\gamma(0; 0, 0, 0)` in atomic units.
 
     Args:
         mf: Closed-shell ``RHF`` or ``RKS`` mean-field object.

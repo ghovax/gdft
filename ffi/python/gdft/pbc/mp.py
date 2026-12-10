@@ -1,4 +1,7 @@
-"""Periodic MP2 and k-point DF-MP2 (MP2, KMP2) backed by C11 gdft_pbc_posthf_run, mirroring pyscf.pbc.mp."""
+"""Periodic MP2 and k-point DF-MP2 (MP2, KMP2) backed by C11 gdft_pbc_posthf_run, mirroring pyscf.pbc.mp.
+
+All periodic MP2 correlation and total energies are returned in atomic units (Hartree).
+"""
 
 from __future__ import annotations
 
@@ -69,7 +72,7 @@ def _init_pbc_c_job(cell: Cell, *, nthreads: int = 0) -> tuple[ffi.gdft_job, Any
 
 
 class MP2:
-    """Gamma-point periodic DF-MP2 solver backed by C11 gdft_pbc_posthf_run, mirroring pyscf.pbc.mp.MP2."""
+    r""":math:`\Gamma`-point periodic DF-MP2 solver backed by C11 gdft_pbc_posthf_run, mirroring pyscf.pbc.mp.MP2."""
 
     _gamma_only: bool = True
 

@@ -1,4 +1,7 @@
-"""Plane-wave / FFT Kohn-Sham DFT front end backed by C11 gdft_pw_run."""
+r"""Plane-wave / FFT Kohn-Sham DFT front end backed by C11 gdft_pw_run.
+
+All plane-wave energies, kinetic cutoffs, nuclear gradients, and Cauchy stress tensors are returned in atomic units (Hartree, :math:`\mathrm{Ha}/\mathrm{bohr}`, :math:`\mathrm{Ha}/\mathrm{bohr}^3`).
+"""
 
 from __future__ import annotations
 
@@ -681,14 +684,14 @@ class PWDFT:
         return self
 
     def grad(self) -> np.ndarray:
-        """Return nuclear energy gradient dF/dR = -forces in Ha/bohr, shape (natm, 3)."""
+        r"""Return nuclear energy gradient :math:`\mathrm{d}E/\mathrm{d}\mathbf{R} = -\mathbf{F}` in :math:`\mathrm{Ha}/\mathrm{bohr}`, shape (natm, 3)."""
         if self.forces is None:
             self.kernel(calc_force=True, calc_stress=False)
         assert self.forces is not None
         return -self.forces.copy()
 
     def stress(self) -> np.ndarray:
-        """Return analytic 3x3 symmetric Cauchy stress tensor in Ha/bohr^3."""
+        r"""Return analytic 3x3 symmetric Cauchy stress tensor in :math:`\mathrm{Ha}/\mathrm{bohr}^3`."""
         if self.stress_tensor is None:
             self.kernel(calc_force=False, calc_stress=True)
         assert self.stress_tensor is not None

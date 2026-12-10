@@ -1,6 +1,9 @@
-"""Native C11 float64 Maximally Localized Wannier Functions (MLWFs), Berry-phase
+r"""Native C11 float64 Maximally Localized Wannier Functions (MLWFs), Berry-phase
 polarization, Born effective charges, piezoelectric tensors, Berry curvature,
-anomalous Hall conductivity, and Chern / Z2 topological invariants."""
+anomalous Hall conductivity, and Chern / :math:`\mathbb{Z}_2` topological invariants.
+
+All Wannier spreads, Berry polarizations, Berry curvatures, piezoelectric tensors, and anomalous Hall conductivities are returned in atomic units (bohr, :math:`\mathrm{bohr}^2`, :math:`e/\mathrm{bohr}^2`, :math:`e^2/(\hbar\,\mathrm{bohr})`), with 2D Hall conductance additionally reported in :math:`e^2/h`.
+"""
 
 from __future__ import annotations
 
@@ -76,11 +79,11 @@ def _blas_ptr() -> Any:
 
 @dataclass
 class WannierConfig:
-    """Configurable tolerances and limits mirroring C11 ``gdft_wann_cfg``.
+    r"""Configurable tolerances and limits mirroring C11 ``gdft_wann_cfg``.
 
     Attributes:
-        conv_tol: Spread convergence tolerance ``|dOmega|`` in bohr^2 (default ``1e-10``).
-        dis_tol: SMV disentanglement tolerance ``|dOmega_I|`` in bohr^2 (default ``1e-10``).
+        conv_tol: Spread convergence tolerance :math:`|\Delta\Omega|` in :math:`\mathrm{bohr}^2` (default ``1e-10``).
+        dis_tol: SMV disentanglement tolerance :math:`|\Delta\Omega_I|` in :math:`\mathrm{bohr}^2` (default ``1e-10``).
         max_iter: Maximum Marzari-Vanderbilt localization iterations (default ``256``).
         dis_max_iter: Maximum SMV disentanglement iterations (default ``128``).
         step: Initial unitary steepest-descent / CG step factor (default ``0.25``).
@@ -100,7 +103,7 @@ class WannierConfig:
         zero_tol: Zero-pivot and CG quadratic-step denominator threshold (default ``1e-18``).
         shell_sv_tol: Relative eigenvalue cutoff in B1 shell solver (default ``1e-12``).
         shell_res_tol: B1 completeness residual tolerance (default ``1e-8``).
-        grad_tol: Spread-minimization gradient-norm convergence tolerance in bohr^2 (default ``1e-13``).
+        grad_tol: Spread-minimization gradient-norm convergence tolerance in :math:`\mathrm{bohr}^2` (default ``1e-13``).
     """
 
     conv_tol: float = 1e-10
@@ -162,13 +165,13 @@ class WannierConfig:
 
 @dataclass
 class ShellResult:
-    """Marzari-Vanderbilt B1 finite-difference neighbor shell data.
+    r"""Marzari-Vanderbilt B1 finite-difference neighbor shell data.
 
     Attributes:
-        b_lat: Row-major reciprocal lattice vectors in bohr^-1, shape ``(3, 3)``.
+        b_lat: Row-major reciprocal lattice vectors in :math:`\mathrm{bohr}^{-1}`, shape ``(3, 3)``.
         nb: Number of neighbor vectors in the shell.
-        b_cart: Cartesian neighbor vectors in bohr^-1, shape ``(nb, 3)``.
-        wb: Shell weights in bohr^2, shape ``(nb,)``.
+        b_cart: Cartesian neighbor vectors in :math:`\mathrm{bohr}^{-1}`, shape ``(nb, 3)``.
+        wb: Shell weights in :math:`\mathrm{bohr}^2`, shape ``(nb,)``.
         nn_k: Wrapped neighbor k-point indices, shape ``(nk_tot, nb)``.
         nn_g: Integer reciprocal-lattice shift vectors, shape ``(nk_tot, nb, 3)``.
     """
@@ -183,12 +186,12 @@ class ShellResult:
 
 @dataclass
 class DisentangleResult:
-    """Output of SMV subspace disentanglement.
+    r"""Output of SMV subspace disentanglement.
 
     Attributes:
         u_dis: Orthonormal subspace matrices ``U_dis(k)``, shape ``(nk_tot, n_bands, n_wann)``.
         m_sub: Disentangled overlap matrices, shape ``(nk_tot, nb, n_wann, n_wann)``.
-        omega_i: Final gauge-invariant spread in bohr^2.
+        omega_i: Final gauge-invariant spread in :math:`\mathrm{bohr}^2`.
         iters: Number of SMV iterations executed.
         converged: Whether ``|dOmega_I| < dis_tol`` was reached.
     """
@@ -202,16 +205,16 @@ class DisentangleResult:
 
 @dataclass
 class WannierResult:
-    """Output of Marzari-Vanderbilt MLWF gauge optimization.
+    r"""Output of Marzari-Vanderbilt MLWF gauge optimization.
 
     Attributes:
-        u: Unitary gauge matrices ``U(k)``, shape ``(nk_tot, n_wann, n_wann)``.
+        u: Unitary gauge matrices :math:`U(\mathbf{k})`, shape ``(nk_tot, n_wann, n_wann)``.
         centers: Wannier function centers in bohr, shape ``(n_wann, 3)``.
-        spreads: Individual Wannier spreads in bohr^2, shape ``(n_wann,)``.
-        omega_total: Total spread ``Omega_I + Omega_D + Omega_OD`` in bohr^2.
-        omega_i: Gauge-invariant spread in bohr^2.
-        omega_d: Diagonal spread in bohr^2.
-        omega_od: Off-diagonal spread in bohr^2.
+        spreads: Individual Wannier spreads in :math:`\mathrm{bohr}^2`, shape ``(n_wann,)``.
+        omega_total: Total spread :math:`\Omega_I + \Omega_D + \Omega_{\mathrm{OD}}` in :math:`\mathrm{bohr}^2`.
+        omega_i: Gauge-invariant spread in :math:`\mathrm{bohr}^2`.
+        omega_d: Diagonal spread in :math:`\mathrm{bohr}^2`.
+        omega_od: Off-diagonal spread in :math:`\mathrm{bohr}^2`.
         grad_norm: Final gradient Frobenius norm.
         iters: Number of localization iterations executed.
         converged: Whether ``|dOmega| < conv_tol`` was reached.
@@ -281,22 +284,22 @@ class WannierHam:
             cfg: Optional ``WannierConfig`` controlling broadening ``smear`` and threads.
 
         Returns:
-            ``AHCResult`` containing conductivity tensors in atomic units and ``e^2/h``.
+            ``AHCResult`` containing conductivity tensors in atomic units and :math:`e^2/h`.
         """
         return ahc(a_lat, self, nk_interp, e_fermi, temp_ha=temp_ha, cfg=cfg)
 
 
 @dataclass
 class BerryPolResult:
-    """King-Smith-Vanderbilt Berry-phase electric polarization result.
+    r"""King-Smith-Vanderbilt Berry-phase electric polarization result.
 
     Attributes:
         berry_phase: String-averaged Berry phase per lattice axis in ``(-pi, pi]``, shape ``(3,)``.
-        pol_el: Electronic polarization in atomic units (``e / bohr^2``), shape ``(3,)``.
-        pol_ion: Ionic polarization in atomic units (``e / bohr^2``), shape ``(3,)``.
+        pol_el: Electronic polarization in atomic units (:math:`e / \mathrm{bohr}^2`), shape ``(3,)``.
+        pol_ion: Ionic polarization in atomic units (:math:`e / \mathrm{bohr}^2`), shape ``(3,)``.
         pol_tot: Total polarization wrapped modulo polarization quantum, shape ``(3,)``.
         pol_quant: Polarization quantum vectors, shape ``(3, 3)``.
-        volume: Unit-cell volume in bohr^3.
+        volume: Unit-cell volume in :math:`\mathrm{bohr}^3`.
     """
 
     berry_phase: np.ndarray
@@ -309,14 +312,14 @@ class BerryPolResult:
 
 @dataclass
 class ChernResult:
-    """Fukui-Hatsugai-Suzuki (FHS) discrete Berry curvature and Chern number result.
+    r"""Fukui-Hatsugai-Suzuki (FHS) discrete Berry curvature and Chern number result.
 
     Attributes:
         chern: Exact floating-point Chern number ``(1/2pi) sum F_12``.
         chern_int: Nearest integer Chern number.
         max_plaq: Maximum absolute plaquette flux ``|F_12|`` in radians.
-        area_bz: 2D Brillouin-zone slice area in bohr^-2.
-        curv: Optional discrete Berry curvature grid in bohr^2, shape ``(nk[ax1], nk[ax2])``.
+        area_bz: 2D Brillouin-zone slice area in :math:`\mathrm{bohr}^{-2}`.
+        curv: Optional discrete Berry curvature grid in :math:`\mathrm{bohr}^2`, shape ``(nk[ax1], nk[ax2])``.
     """
 
     chern: float
@@ -328,10 +331,10 @@ class ChernResult:
 
 @dataclass
 class WilsonZ2Result:
-    """Wilson-loop hybrid Wannier Charge Centers (WCCs) and Z2 topological invariant result.
+    r"""Wilson-loop hybrid Wannier Charge Centers (WCCs) and :math:`\mathbb{Z}_2` topological invariant result.
 
     Attributes:
-        z2: Z2 topological invariant (``0`` trivial, ``1`` topological).
+        z2: :math:`\mathbb{Z}_2` topological invariant (``0`` trivial, ``1`` topological).
         winding: Full-BZ Wilson-loop phase winding number.
         max_gap: Minimum over ``k_perp`` of the largest circular WCC gap in radians.
         wcc: Optional sorted WCC phases in ``[-pi, pi)``, shape ``(nk[ax2], n_occ)``.
@@ -345,12 +348,12 @@ class WilsonZ2Result:
 
 @dataclass
 class AHCResult:
-    """Kubo Anomalous Hall Conductivity result.
+    r"""Kubo Anomalous Hall Conductivity result.
 
     Attributes:
-        sigma: 3x3 conductivity tensor in atomic units (``e^2/(hbar*bohr)`` in 3D, ``e^2/hbar`` in 2D).
-        sigma_e2h: 3x3 2D Hall conductance in units of ``e^2/h``.
-        omega_int: 3x3 BZ-averaged Berry curvature tensor in bohr^2.
+        sigma: 3x3 conductivity tensor in atomic units (:math:`e^2/(\hbar\,\mathrm{bohr})` in 3D, :math:`e^2/\hbar` in 2D).
+        sigma_e2h: 3x3 2D Hall conductance in units of :math:`e^2/h`.
+        omega_int: 3x3 BZ-averaged Berry curvature tensor in :math:`\mathrm{bohr}^2`.
     """
 
     sigma: np.ndarray
@@ -360,13 +363,13 @@ class AHCResult:
 
 @dataclass
 class PBCBlochResult:
-    """Periodic Bloch states, overlaps, and Berry polarization extracted from a ``gdft.pbc.gto.Cell``.
+    r"""Periodic Bloch states, overlaps, and Berry polarization extracted from a ``gdft.pbc.gto.Cell``.
 
     Attributes:
         nao: Number of unit-cell atomic orbitals.
         nocc: Number of occupied bands per k-point.
         eigvals: Bloch eigenvalues in Hartree, shape ``(nk_tot, nao)``.
-        u: Bloch eigenvectors ``C(k)``, shape ``(nk_tot, nao, nao)``.
+        u: Bloch eigenvectors :math:`C(\mathbf{k})`, shape ``(nk_tot, nao, nao)``.
         m_kb: Optional occupied overlap matrices ``M(k,b)``, shape ``(nk_tot, nb, nocc, nocc)``.
         pol: Optional equilibrium ``BerryPolResult``.
         shells: ``ShellResult`` for the k-mesh.
@@ -382,7 +385,7 @@ class PBCBlochResult:
 
 
 def shells(a_lat: Any, nk: Sequence[int], *, cfg: WannierConfig | None = None) -> ShellResult:
-    """Construct Marzari-Vanderbilt B1 finite-difference neighbor shells for a uniform k-mesh.
+    r"""Construct Marzari-Vanderbilt B1 finite-difference neighbor shells for a uniform k-mesh.
 
     Args:
         a_lat: Row-major direct lattice vectors in bohr, shape ``(3, 3)``.
@@ -390,7 +393,7 @@ def shells(a_lat: Any, nk: Sequence[int], *, cfg: WannierConfig | None = None) -
         cfg: Optional ``WannierConfig`` tolerances.
 
     Returns:
-        ``ShellResult`` satisfying ``sum_s w_s b_{s,a} b_{s,b} = delta_{ab}`` on active axes.
+        ``ShellResult`` satisfying :math:`\sum_s w_s b_{s,a} b_{s,b} = \delta_{ab}` on active axes.
     """
     lib = require_lib_gdft()
     lat = _as_lat3(a_lat)
@@ -441,12 +444,12 @@ def overlaps(
     nthreads: int = 0,
     cfg: WannierConfig | None = None,
 ) -> np.ndarray:
-    """Compute Bloch overlap matrices ``M^{(k,b)}_{mn} = <u_{mk} | u_{n,k+b}>``.
+    r"""Compute Bloch overlap matrices :math:`M^{(\mathbf{k},\mathbf{b})}_{mn} = \langle u_{m\mathbf{k}} | u_{n,\mathbf{k}+\mathbf{b}} \rangle`.
 
     Args:
         u: Complex Bloch eigenvectors, shape ``(nk_tot, n_orb, n_bands)``.
-        b_cart: Cartesian neighbor vectors in bohr^-1, shape ``(nb, 3)``.
-        b_lat: Reciprocal lattice vectors in bohr^-1, shape ``(3, 3)``.
+        b_cart: Cartesian neighbor vectors in :math:`\mathrm{bohr}^{-1}`, shape ``(nb, 3)``.
+        b_lat: Reciprocal lattice vectors in :math:`\mathrm{bohr}^{-1}`, shape ``(3, 3)``.
         nn_k: Neighbor k-point indices, shape ``(nk_tot, nb)``.
         s_kb: Optional complex AO overlap metric, shape ``(nk_tot, nb, n_orb, n_orb)``.
         nn_g: Optional integer reciprocal-lattice shift vectors, shape ``(nk_tot, nb, 3)``.
@@ -505,11 +508,11 @@ def disentangle(
     proj: Any = None,
     cfg: WannierConfig | None = None,
 ) -> DisentangleResult:
-    """Run Souza-Marzari-Vanderbilt (SMV) disentanglement for entangled bands.
+    r"""Run Souza-Marzari-Vanderbilt (SMV) disentanglement for entangled bands.
 
     Args:
         m_kb: Complex overlap matrices, shape ``(nk_tot, nb, n_bands, n_bands)``.
-        wb: Shell weights in bohr^2, shape ``(nb,)``.
+        wb: Shell weights in :math:`\mathrm{bohr}^2`, shape ``(nb,)``.
         nn_k: Neighbor k-point indices, shape ``(nk_tot, nb)``.
         n_wann: Target number of Wannier functions (``<= n_bands``).
         eigvals: Optional Bloch eigenvalues in Hartree, shape ``(nk_tot, n_bands)``.
@@ -574,12 +577,12 @@ def localize(
     u_init: Any = None,
     cfg: WannierConfig | None = None,
 ) -> WannierResult:
-    """Run Marzari-Vanderbilt MLWF gauge optimization minimizing total spread ``Omega``.
+    r"""Run Marzari-Vanderbilt MLWF gauge optimization minimizing total spread ``Omega``.
 
     Args:
         m_kb: Complex overlap matrices, shape ``(nk_tot, nb, n_wann, n_wann)``.
-        b_cart: Neighbor vectors in bohr^-1, shape ``(nb, 3)``.
-        wb: Shell weights in bohr^2, shape ``(nb,)``.
+        b_cart: Neighbor vectors in :math:`\mathrm{bohr}^{-1}`, shape ``(nb, 3)``.
+        wb: Shell weights in :math:`\mathrm{bohr}^2`, shape ``(nb,)``.
         nn_k: Neighbor k-point indices, shape ``(nk_tot, nb)``.
         u_init: Optional initial unitary gauge matrices, shape ``(nk_tot, n_wann, n_wann)``.
         cfg: Optional ``WannierConfig``.
@@ -642,13 +645,13 @@ def localize(
 
 
 def ham_r(a_lat: Any, nk: Sequence[int], eigvals: Any, u_tot: Any) -> WannierHam:
-    """Construct the real-space Wannier Hamiltonian ``H(R)``.
+    r"""Construct the real-space Wannier Hamiltonian ``H(R)``.
 
     Args:
         a_lat: Row-major direct lattice vectors in bohr, shape ``(3, 3)``.
         nk: Uniform k-mesh dimensions ``(nk1, nk2, nk3)``.
         eigvals: Bloch eigenvalues in Hartree, shape ``(nk_tot, n_bands)``.
-        u_tot: Combined gauge matrices ``U_dis(k) @ U(k)``, shape ``(nk_tot, n_bands, n_wann)``.
+        u_tot: Combined gauge matrices :math:`U_{\mathrm{dis}}(\mathbf{k})\,U(\mathbf{k})`, shape ``(nk_tot, n_bands, n_wann)``.
 
     Returns:
         ``WannierHam`` holding real-space lattice vectors and ``H(R)`` in Hartree.
@@ -890,11 +893,11 @@ def wilson_z2(
     return_wcc: bool = True,
     cfg: WannierConfig | None = None,
 ) -> WilsonZ2Result:
-    """Compute Wilson-loop hybrid Wannier Charge Centers (WCCs) and Z2 topological invariant.
+    r"""Compute Wilson-loop hybrid Wannier Charge Centers (WCCs) and :math:`\mathbb{Z}_2` topological invariant.
 
     Args:
         a_lat: Row-major direct lattice vectors in bohr, shape ``(3, 3)``.
-        nk: Uniform k-mesh dimensions ``(nk1, nk2, nk3)`` (``nk[ax2]`` even for Z2).
+        nk: Uniform k-mesh dimensions ``(nk1, nk2, nk3)`` (``nk[ax2]`` even for :math:`\mathbb{Z}_2`).
         u: Occupied Bloch eigenvectors, shape ``(nk_tot, n_orb, n_occ)``.
         ax1: Wilson-loop integration axis in ``{0, 1, 2}``.
         ax2: Parameter axis ``k_perp`` in ``{0, 1, 2}``.
@@ -905,7 +908,7 @@ def wilson_z2(
         cfg: Optional ``WannierConfig`` tolerances.
 
     Returns:
-        ``WilsonZ2Result`` with Z2 invariant (0 or 1), winding number, and WCCs.
+        ``WilsonZ2Result`` with :math:`\mathbb{Z}_2` invariant (0 or 1), winding number, and WCCs.
     """
     lib = require_lib_gdft()
     c_cfg = (cfg or WannierConfig()).as_c()
@@ -964,7 +967,7 @@ def ahc(
         cfg: Optional ``WannierConfig`` controlling ``smear`` and ``nthreads``.
 
     Returns:
-        ``AHCResult`` containing conductivity tensors in atomic units and ``e^2/h``.
+        ``AHCResult`` containing conductivity tensors in atomic units and :math:`e^2/h`.
     """
     lib = require_lib_gdft()
     lat = _as_lat3(a_lat)
@@ -1124,7 +1127,7 @@ def piezo_tensor(
     *,
     cfg: WannierConfig | None = None,
 ) -> np.ndarray:
-    """Compute clamped-ion piezoelectric tensor ``e_{a,v}`` for a periodic ``Cell``.
+    r"""Compute clamped-ion piezoelectric tensor :math:`e_{a,v}` for a periodic ``Cell``.
 
     Args:
         cell: Built ``gdft.pbc.gto.Cell`` object.
@@ -1132,7 +1135,7 @@ def piezo_tensor(
         cfg: Optional ``WannierConfig`` controlling ``fd_strain`` and ``nthreads``.
 
     Returns:
-        Piezoelectric tensor in atomic units (``e / bohr^2``), shape ``(3, 6)`` in Voigt order
+        Piezoelectric tensor in atomic units (:math:`e / \mathrm{bohr}^2`), shape ``(3, 6)`` in Voigt order
         ``(xx, yy, zz, yz, xz, xy)``.
     """
     lib = require_lib_gdft()
