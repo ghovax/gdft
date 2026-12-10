@@ -895,6 +895,9 @@ static int _adc2_alloc_ctx(_adc2_ctx *ctx, const gdft_blas *bl, int64_t naux, in
     const int64_t scr_blk = (2 * o * vv > 4 * vv) ? (2 * o * vv) : (4 * vv);
     ctx->vv_scr = gdft_take((size_t)(par_thr * scr_blk) * sizeof(double));
     ctx->ov_thr = gdft_take((size_t)(par_thr * max_nvec * dim) * sizeof(double));
+    if (!ctx->cp_buf || !ctx->jy_buf || !ctx->s1_buf || !ctx->xkc_buf || !ctx->by_buf || !ctx->w_naux
+        || !ctx->w_t || !ctx->z_t || !ctx->z_naux || !ctx->vv_scr || !ctx->ov_thr)
+        return -1;
     return 0;
 }
 

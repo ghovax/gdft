@@ -930,9 +930,11 @@ static int hess_build_raman_polard(cphf_t *c, const gdft_wfn *w, const gdft_job 
         if (o > 0) {
             double *pab = gdft_take((size_t)(nmo * nmo) * sizeof(double));
             double *wab = gdft_take((size_t)(nmo * nmo) * sizeof(double));
-            if (pab && wab) {
-                for (int a = 0; a < 3; a++)
-                    for (int b = a; b < 3; b++) {
+            if (!pab || !wab)
+                status = -1;
+            else {
+                for (int a = 0; a < 3 && !status; a++)
+                    for (int b = a; b < 3 && !status; b++) {
                         const double *ua = ue_mo + (s * 3 + a) * nmo * nmo;
                         const double *ub = ue_mo + (s * 3 + b) * nmo * nmo;
                         const double *fa = fe_mo + (s * 3 + a) * nmo * nmo;
@@ -977,6 +979,11 @@ static int hess_build_raman_polard(cphf_t *c, const gdft_wfn *w, const gdft_job 
                         double *fs_b = gdft_take((size_t)(nmo * nmo) * sizeof(double));
                         double *fs_a = gdft_take((size_t)(nmo * nmo) * sizeof(double));
                         double *m_ab = gdft_take((size_t)(nmo * o) * sizeof(double));
+                        if (!fs_b || !fs_a || !m_ab) {
+                            gdft_arena_free(rbm);
+                            status = -1;
+                            break;
+                        }
                         for (int64_t p = 0; p < nmo; p++)
                             for (int64_t q = 0; q < nmo; q++) {
                                 fs_b[p * nmo + q] = fb[p * nmo + q] + fb[q * nmo + p];
