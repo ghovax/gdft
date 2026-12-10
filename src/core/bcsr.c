@@ -1912,8 +1912,14 @@ int gdft_bcsr_sinvhalf_slot(const gdft_blas *bl, const gdft_bcsr *S, const gdft_
             }
             gdft_arena_free(mk);
         }
-        if (gdft_bcsr_gemm_slot(bl, Z_out, &T, NULL, 1.0, tau, 1, slot_z, cfg->slot_u, cfg->slot_panel, Z_out) != 0
-            || gdft_bcsr_syrk_slot(bl, &T, 1.0, tau, slot_t, cfg->slot_u, cfg->slot_panel, &TY, 0) != 0
+        if (it == 0) {
+            if (bcsr_axpy_diag_slot(sqrt(alpha), &T, 0.0, &T, 0.0, tau, slot_z, cfg->slot_u, Z_out) != 0)
+                return -2;
+        } else {
+            if (gdft_bcsr_gemm_slot(bl, Z_out, &T, NULL, 1.0, tau, 1, slot_z, cfg->slot_u, cfg->slot_panel, Z_out) != 0)
+                return -2;
+        }
+        if (gdft_bcsr_syrk_slot(bl, &T, 1.0, tau, slot_t, cfg->slot_u, cfg->slot_panel, &TY, 0) != 0
             || gdft_bcsr_gemm_slot(bl, &Y, &TY, NULL, 1.0, tau, 1, slot_y, cfg->slot_u, cfg->slot_panel, &Y) != 0)
             return -2;
     }
