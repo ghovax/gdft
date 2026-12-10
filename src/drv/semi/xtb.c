@@ -8,6 +8,11 @@
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -688,14 +693,54 @@ static int xtb_build_sh0_bcsr(int natm, const int *z, const double *xyz, int nsh
 }
 
 /* Matrix-free shell Coulomb potential v_coul[sa] = sum_sb gamma_{sa, sb} * q[sb]. */
-static void xtb_coul_pot(int nsh, const double *sh_x, const double *sh_y, const double *sh_z,
-    const double *sh_ieta, const double *q_sh, double *v_coul, int nthreads) {
+static void xtb_coul_pot(int nsh, const double *restrict sh_x, const double *restrict sh_y,
+    const double *restrict sh_z, const double *restrict sh_ieta, const double *restrict q_sh,
+    double *restrict v_coul, int nthreads) {
     const int nth = nthreads > 0 ? nthreads : 1; (void)nth;
     #pragma omp parallel for schedule(static) num_threads(nth)
     for (int sa = 0; sa < nsh; sa++) {
         const double xa = sh_x[sa], ya = sh_y[sa], za = sh_z[sa], iea = sh_ieta[sa];
         double v = 0.0;
-        for (int sb = 0; sb < nsh; sb++) {
+        int sb = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+        const float64x2_t vxa = vdupq_n_f64(xa), vya = vdupq_n_f64(ya);
+        const float64x2_t vza = vdupq_n_f64(za), viea = vdupq_n_f64(iea);
+        const float64x2_t vhalf = vdupq_n_f64(0.5);
+        float64x2_t vacc = vdupq_n_f64(0.0);
+        for (; sb + 2 <= nsh; sb += 2) {
+            const float64x2_t dx = vsubq_f64(vxa, vld1q_f64(sh_x + sb));
+            const float64x2_t dy = vsubq_f64(vya, vld1q_f64(sh_y + sb));
+            const float64x2_t dz = vsubq_f64(vza, vld1q_f64(sh_z + sb));
+            const float64x2_t ie = vmulq_f64(vhalf, vaddq_f64(viea, vld1q_f64(sh_ieta + sb)));
+            float64x2_t r2 = vmulq_f64(dx, dx);
+            r2 = vfmaq_f64(r2, dy, dy);
+            r2 = vfmaq_f64(r2, dz, dz);
+            r2 = vfmaq_f64(r2, ie, ie);
+            vacc = vaddq_f64(vacc, vdivq_f64(vld1q_f64(q_sh + sb), vsqrtq_f64(r2)));
+        }
+        v = vgetq_lane_f64(vacc, 0) + vgetq_lane_f64(vacc, 1);
+#elif defined(__AVX2__) && defined(__FMA__)
+        const __m256d vxa = _mm256_set1_pd(xa), vya = _mm256_set1_pd(ya);
+        const __m256d vza = _mm256_set1_pd(za), viea = _mm256_set1_pd(iea);
+        const __m256d vhalf = _mm256_set1_pd(0.5);
+        __m256d vacc = _mm256_setzero_pd();
+        for (; sb + 4 <= nsh; sb += 4) {
+            const __m256d dx = _mm256_sub_pd(vxa, _mm256_loadu_pd(sh_x + sb));
+            const __m256d dy = _mm256_sub_pd(vya, _mm256_loadu_pd(sh_y + sb));
+            const __m256d dz = _mm256_sub_pd(vza, _mm256_loadu_pd(sh_z + sb));
+            const __m256d ie = _mm256_mul_pd(vhalf, _mm256_add_pd(viea, _mm256_loadu_pd(sh_ieta + sb)));
+            __m256d r2 = _mm256_mul_pd(dx, dx);
+            r2 = _mm256_fmadd_pd(dy, dy, r2);
+            r2 = _mm256_fmadd_pd(dz, dz, r2);
+            r2 = _mm256_fmadd_pd(ie, ie, r2);
+            vacc = _mm256_add_pd(vacc, _mm256_div_pd(_mm256_loadu_pd(q_sh + sb), _mm256_sqrt_pd(r2)));
+        }
+        const __m128d lo = _mm256_castpd256_pd128(vacc);
+        const __m128d hi = _mm256_extractf128_pd(vacc, 1);
+        const __m128d s2 = _mm_add_pd(lo, hi);
+        v = _mm_cvtsd_f64(s2) + _mm_cvtsd_f64(_mm_unpackhi_pd(s2, s2));
+#endif
+        for (; sb < nsh; sb++) {
             const double dx = xa - sh_x[sb];
             const double dy = ya - sh_y[sb];
             const double dz = za - sh_z[sb];
@@ -824,10 +869,10 @@ static int xtb_scc_grad_mats(const gdft_blas *bl, const _xtb_ctx *c, const gdft_
         gdft_bcsr XP, PF, XPF;
         if (xtb_build_forth(bl, H0_orth, X, S_half, v_ao, tau, _XTB_SCR_TMP1, &F_orth) != 0
             || gdft_bcsr_gemm_slot(bl, X, &P_orth[0], NULL, 2.0, tau, 0, _XTB_SCR_TMP0, _XTB_SCR_U, _XTB_SCR_PANEL, &XP) != 0
-            || gdft_bcsr_gemm_slot(bl, &XP, X, NULL, 1.0, tau, 0, _XTB_SCR_P, _XTB_SCR_U, _XTB_SCR_PANEL, P_out) != 0
+            || gdft_bcsr_gemm_slot(bl, &XP, X, NULL, 1.0, tau, 1, _XTB_SCR_P, _XTB_SCR_U, _XTB_SCR_PANEL, P_out) != 0
             || gdft_bcsr_gemm_slot(bl, &P_orth[0], &F_orth, NULL, 2.0, tau, 0, _XTB_SCR_TMP0, _XTB_SCR_U, _XTB_SCR_PANEL, &PF) != 0
             || gdft_bcsr_gemm_slot(bl, X, &PF, NULL, 1.0, tau, 0, _XTB_SCR_TMP1, _XTB_SCR_U, _XTB_SCR_PANEL, &XPF) != 0
-            || gdft_bcsr_gemm_slot(bl, &XPF, X, NULL, 1.0, tau, 0, _XTB_SCR_W, _XTB_SCR_U, _XTB_SCR_PANEL, W_out) != 0)
+            || gdft_bcsr_gemm_slot(bl, &XPF, X, NULL, 1.0, tau, 1, _XTB_SCR_W, _XTB_SCR_U, _XTB_SCR_PANEL, W_out) != 0)
             return -2;
         return 0;
     }
@@ -948,7 +993,7 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const gdft_bcsr *S, g
                 v_ao[i] = v;
             }
             const int po_slot = (sp == 0) ? _XTB_SCR_PO0 : _XTB_SCR_PO1;
-            const int need_hl = (temp_k <= 0.0 && (it == 1 || it == 3));
+            const int need_hl = (temp_k <= 0.0 && (it == 1 || it == 3 || !have_gap[sp] || e_hi_sp[sp] >= e_lo_sp[sp]));
             const int f_slot = need_hl ? _XTB_SCR_FO_GRAD : po_slot;
             if (xtb_build_forth(bl, &H0_orth, &X, &S_half, v_ao, tau, f_slot, &F_orth) != 0)
                 return -2;

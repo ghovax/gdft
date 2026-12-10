@@ -296,17 +296,40 @@ static double kp_eval_rpa(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_
                         chi_sum[i * v + a] += (4.0 * de / (de * de + om2)) * inv_nk;
                     }
             }
-            for (int64_t P = 0; P < nfit; P++) {
-                const double *bo = b_ov + P * ov;
-                double *bs = b_sc + P * ov;
-                for (int64_t ia = 0; ia < ov; ia++) bs[ia] = chi_sum[ia] * bo[ia];
-            }
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, b_sc, ov, b_ov, ov, 0.0, Q, nfit);
-            for (int64_t P = 0; P < nfit; P++)
-                for (int64_t R = P + 1; R < nfit; R++) {
-                    const double avg = 0.5 * (Q[P * nfit + R] + Q[R * nfit + P]);
-                    Q[P * nfit + R] = avg; Q[R * nfit + P] = avg;
+            if (bl->dsyrk) {
+                double *chi_sq = gdft_take((size_t)ov * sizeof(double));
+                if (chi_sq) {
+                    for (int64_t ia = 0; ia < ov; ia++)
+                        chi_sq[ia] = (chi_sum[ia] > 0.0) ? sqrt(chi_sum[ia]) : 0.0;
+                    for (int64_t P = 0; P < nfit; P++) {
+                        const double *bo = b_ov + P * ov;
+                        double *bs = b_sc + P * ov;
+                        for (int64_t ia = 0; ia < ov; ia++) bs[ia] = chi_sq[ia] * bo[ia];
+                    }
+                    bl->dsyrk(ROW_MAJOR, UPPER, NO_TRANS, nfit, ov, 1.0, b_sc, ov, 0.0, Q, nfit);
+                    for (int64_t P = 0; P < nfit; P++)
+                        for (int64_t R = P + 1; R < nfit; R++)
+                            Q[R * nfit + P] = Q[P * nfit + R];
+                    if (has_dip) {
+                        for (int64_t P = 0; P < nfit; P++) {
+                            double *bs = b_sc + P * ov;
+                            for (int64_t ia = 0; ia < ov; ia++) bs[ia] *= chi_sq[ia];
+                        }
+                    }
                 }
+            } else {
+                for (int64_t P = 0; P < nfit; P++) {
+                    const double *bo = b_ov + P * ov;
+                    double *bs = b_sc + P * ov;
+                    for (int64_t ia = 0; ia < ov; ia++) bs[ia] = chi_sum[ia] * bo[ia];
+                }
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, ov, 1.0, b_sc, ov, b_ov, ov, 0.0, Q, nfit);
+                for (int64_t P = 0; P < nfit; P++)
+                    for (int64_t R = P + 1; R < nfit; R++) {
+                        const double avg = 0.5 * (Q[P * nfit + R] + Q[R * nfit + P]);
+                        Q[P * nfit + R] = avg; Q[R * nfit + P] = avg;
+                    }
+            }
             double tr_rpa = 0.0;
             if (kp_spd_inv_logdet(bl, nfit, Q, b_inv, &tr_rpa) == 0) {
                 double *wc_iw = wc_all + (int64_t)iw * nfit * nfit;
@@ -351,20 +374,43 @@ static void kp_eval_static_screen(const gdft_blas *bl, int64_t nfit, int64_t nmo
         for (int64_t P = 0; P < nfit; P++) {
             const double *bP = b_mo + P * m2;
             double *bo = b_ov_out + P * dim;
-            double *bs = b_sc + P * dim;
             for (int64_t i = 0; i < o; i++)
-                for (int64_t a = 0; a < v; a++) {
-                    const double val = bP[i * nmo + (o + a)];
-                    bo[i * v + a] = val;
-                    bs[i * v + a] = chi_sum[i * v + a] * val;
+                memcpy(bo + i * v, bP + i * nmo + o, (size_t)v * sizeof(double));
+        }
+        if (bl->dsyrk) {
+            double *chi_sq = gdft_take((size_t)dim * sizeof(double));
+            if (chi_sq) {
+                for (int64_t ia = 0; ia < dim; ia++)
+                    chi_sq[ia] = (chi_sum[ia] > 0.0) ? sqrt(chi_sum[ia]) : 0.0;
+                for (int64_t P = 0; P < nfit; P++) {
+                    const double *bo = b_ov_out + P * dim;
+                    double *bs = b_sc + P * dim;
+                    for (int64_t ia = 0; ia < dim; ia++) bs[ia] = chi_sq[ia] * bo[ia];
+                }
+                bl->dsyrk(ROW_MAJOR, UPPER, NO_TRANS, nfit, dim, 1.0, b_sc, dim, 0.0, Q0, nfit);
+                for (int64_t P = 0; P < nfit; P++)
+                    for (int64_t R = P + 1; R < nfit; R++)
+                        Q0[R * nfit + P] = Q0[P * nfit + R];
+                if (has_dip) {
+                    for (int64_t P = 0; P < nfit; P++) {
+                        double *bs = b_sc + P * dim;
+                        for (int64_t ia = 0; ia < dim; ia++) bs[ia] *= chi_sq[ia];
+                    }
+                }
+            }
+        } else {
+            for (int64_t P = 0; P < nfit; P++) {
+                const double *bo = b_ov_out + P * dim;
+                double *bs = b_sc + P * dim;
+                for (int64_t ia = 0; ia < dim; ia++) bs[ia] = chi_sum[ia] * bo[ia];
+            }
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, dim, 1.0, b_sc, dim, b_ov_out, dim, 0.0, Q0, nfit);
+            for (int64_t P = 0; P < nfit; P++)
+                for (int64_t R = P + 1; R < nfit; R++) {
+                    const double avg = 0.5 * (Q0[P * nfit + R] + Q0[R * nfit + P]);
+                    Q0[P * nfit + R] = avg; Q0[R * nfit + P] = avg;
                 }
         }
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nfit, nfit, dim, 1.0, b_sc, dim, b_ov_out, dim, 0.0, Q0, nfit);
-        for (int64_t P = 0; P < nfit; P++)
-            for (int64_t R = P + 1; R < nfit; R++) {
-                const double avg = 0.5 * (Q0[P * nfit + R] + Q0[R * nfit + P]);
-                Q0[P * nfit + R] = avg; Q0[R * nfit + P] = avg;
-            }
         if (kp_spd_inv_logdet(bl, nfit, Q0, b_inv, NULL) == 0) {
             memcpy(W0_out, b_inv, (size_t)(nfit * nfit) * sizeof(double));
             if (has_dip)
@@ -502,9 +548,18 @@ static double kp_eval_bse(const gdft_blas *bl, int64_t nfit, int64_t nmo, int64_
                         avs[i * v + a] = ((eps_avg[o + a] - eps_avg[i]) + qp_shift - head_eh) * vs[i * v + a];
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, dim, 2.0, b_ov, dim, vs, 1, 0.0, p_tmp, 1);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, dim, 1, nfit, 1.0, b_ov, dim, p_tmp, 1, 1.0, avs, 1);
-                for (int64_t P = 0; P < nfit; P++) {
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, 1.0, b_oo + P * o * o, o, vs, v, 0.0, tmp_b, v);
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, v, v, -1.0, tmp_b, v, w_bvv + P * v * v, v, 1.0, avs, v);
+                {
+                    const gdft_mark bmk = gdft_arena_mark();
+                    double *t_pob = gdft_take((size_t)(nfit * o * v) * sizeof(double));
+                    double *t_opb = gdft_take((size_t)(o * nfit * v) * sizeof(double));
+                    if (t_pob && t_opb) {
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * o, v, o, 1.0, b_oo, o, vs, v, 0.0, t_pob, v);
+                        for (int64_t P = 0; P < nfit; P++)
+                            for (int64_t i = 0; i < o; i++)
+                                memcpy(t_opb + (i * nfit + P) * v, t_pob + (P * o + i) * v, (size_t)v * sizeof(double));
+                        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, nfit * v, -1.0, t_opb, nfit * v, w_bvv, v, 1.0, avs, v);
+                    }
+                    gdft_arena_free(bmk);
                 }
             }
             ndone = nsub;

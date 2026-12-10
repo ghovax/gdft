@@ -20,6 +20,11 @@ static inline int _bcsr_max_thr(void) { return 1; }
 #include "../../include/gdft/gdft_trc.h"
 #include <math.h>
 #include <string.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
 
 static void bcsr_make_part(int64_t n, int64_t blk_sz, int64_t *nblk_out, int64_t **off_out, int64_t **dim_out) {
     const int64_t bs = blk_sz > 0 ? blk_sz : 16;
@@ -982,11 +987,21 @@ static void bcsr_pack_row_panel(const gdft_bcsr *M, const double *rscale, int64_
             if (p < pe && M->col_idx[p] == bk) {
                 const double *src = M->data + M->val_off[p];
                 if (rscale) {
-                    const double *sc = rscale + M->blk_off[bk];
+                    const double *restrict sc = rscale + M->blk_off[bk];
                     for (int64_t r = 0; r < rm; r++) {
-                        const double *sr = src + r * km;
-                        double *dr = dst_row + r * k_act + ko;
-                        for (int64_t k = 0; k < km; k++)
+                        const double *restrict sr = src + r * km;
+                        double *restrict dr = dst_row + r * k_act + ko;
+                        int64_t k = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+                        for (; k + 4 <= km; k += 4) {
+                            vst1q_f64(dr + k, vmulq_f64(vld1q_f64(sr + k), vld1q_f64(sc + k)));
+                            vst1q_f64(dr + k + 2, vmulq_f64(vld1q_f64(sr + k + 2), vld1q_f64(sc + k + 2)));
+                        }
+#elif defined(__AVX2__) && defined(__FMA__)
+                        for (; k + 4 <= km; k += 4)
+                            _mm256_storeu_pd(dr + k, _mm256_mul_pd(_mm256_loadu_pd(sr + k), _mm256_loadu_pd(sc + k)));
+#endif
+                        for (; k < km; k++)
                             dr[k] = sr[k] * sc[k];
                     }
                 } else {
@@ -1029,10 +1044,46 @@ static void bcsr_pack_col_panel(const gdft_bcsr *B, int64_t kc, const int64_t *k
     }
 }
 
+static inline double bcsr_copy_frob2(const double *restrict src, double *restrict dst, int64_t cm) {
+    double s2 = 0.0;
+    int64_t c = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    float64x2_t acc0 = vdupq_n_f64(0.0), acc1 = vdupq_n_f64(0.0);
+    for (; c + 4 <= cm; c += 4) {
+        const float64x2_t v0 = vld1q_f64(src + c);
+        const float64x2_t v1 = vld1q_f64(src + c + 2);
+        vst1q_f64(dst + c, v0);
+        vst1q_f64(dst + c + 2, v1);
+        acc0 = vfmaq_f64(acc0, v0, v0);
+        acc1 = vfmaq_f64(acc1, v1, v1);
+    }
+    acc0 = vaddq_f64(acc0, acc1);
+    s2 = vgetq_lane_f64(acc0, 0) + vgetq_lane_f64(acc0, 1);
+#elif defined(__AVX2__) && defined(__FMA__)
+    __m256d acc = _mm256_setzero_pd();
+    for (; c + 4 <= cm; c += 4) {
+        const __m256d v = _mm256_loadu_pd(src + c);
+        _mm256_storeu_pd(dst + c, v);
+        acc = _mm256_fmadd_pd(v, v, acc);
+    }
+    const __m128d lo = _mm256_castpd256_pd128(acc);
+    const __m128d hi = _mm256_extractf128_pd(acc, 1);
+    const __m128d sum2 = _mm_add_pd(lo, hi);
+    s2 = _mm_cvtsd_f64(sum2) + _mm_cvtsd_f64(_mm_unpackhi_pd(sum2, sum2));
+#endif
+    for (; c < cm; c++) {
+        const double v = src[c];
+        dst[c] = v;
+        s2 += v * v;
+    }
+    return s2;
+}
+
 static void bcsr_extract_tile_blocks(const gdft_bcsr *A, const double *restrict c_tile, int64_t n_act,
     int64_t nr, const int64_t *r_bi, const int64_t *r_off, int64_t nc, const int64_t *c_bj, const int64_t *c_off,
     int diag_sym, int used_dsyrk, double tau_blk, int64_t b0, int64_t v0,
     int64_t *u_bi, int64_t *u_bj, double *u_frob, int64_t *u_voff, double *restrict u_data, int64_t *cnt_out) {
+    const double tau2 = tau_blk * tau_blk;
     int64_t w = 0, vo = 0;
     for (int64_t ri = 0; ri < nr; ri++) {
         const int64_t bi = r_bi[ri];
@@ -1060,18 +1111,13 @@ static void bcsr_extract_tile_blocks(const gdft_bcsr *A, const double *restrict 
                 for (int64_t r = 0; r < rm; r++) {
                     const double *restrict sr = c_tile + (r_off[ri] + r) * n_act + c_off[ci];
                     double *restrict dr = dst + r * cm;
-                    for (int64_t c = 0; c < cm; c++) {
-                        const double v = sr[c];
-                        dr[c] = v;
-                        s2 += v * v;
-                    }
+                    s2 += bcsr_copy_frob2(sr, dr, cm);
                 }
             }
-            const double fn = sqrt(s2);
-            if (fn >= tau_blk) {
+            if (s2 >= tau2) {
                 u_bi[b0 + w] = bi;
                 u_bj[b0 + w] = bj;
-                u_frob[b0 + w] = fn;
+                u_frob[b0 + w] = sqrt(s2);
                 u_voff[b0 + w] = v0 + vo;
                 vo += rm * cm;
                 w++;
@@ -2192,12 +2238,12 @@ int gdft_bcsr_sp2_acc_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr *F
         const int acc_sq = (tr_x > target);
         double a = 0.0, sc = 1.0;
         if (can_acc && bcsr_has_diag(P_out)) {
-            if (acc_sq && bL > 1e-2) {
-                a = 0.45 * bL;
+            if (acc_sq && bL > 1e-3) {
+                a = 0.5 * bL;
                 sc = 1.0 / (1.0 - a);
                 do_acc = 1;
-            } else if (!acc_sq && (1.0 - bH) > 1e-2) {
-                a = 0.45 * (1.0 - bH);
+            } else if (!acc_sq && (1.0 - bH) > 1e-3) {
+                a = 0.5 * (1.0 - bH);
                 sc = 1.0 / (1.0 - a);
                 do_acc = 1;
             }
@@ -2229,8 +2275,8 @@ int gdft_bcsr_sp2_acc_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr *F
                 bH = 1.0 - uH * uH;
                 bL = 1.0 - uL * uL;
             }
-            if (bL < 1e-2) bL = 0.0;
-            if (1.0 - bH < 1e-2) bH = 1.0;
+            if (bL < 1e-3) bL = 0.0;
+            if (1.0 - bH < 1e-3) bH = 1.0;
             if (bL == 0.0 && bH == 1.0) can_acc = 0;
             prev_br = -1;
             prev1_tr = -1e30;
