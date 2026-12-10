@@ -1226,7 +1226,7 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
     double complex *hpsi = gdft_take((size_t)nb * npw * sizeof(double complex));
     double complex *grid_buf = gdft_take((size_t)kb->ngrid * sizeof(double complex));
     double complex *proj_buf = (kb->nchan > 0) ? gdft_take((size_t)(2 * kb->nchan) * sizeof(double complex)) : NULL;
-    if (!V || !HV || !Hcache || !Hsub || !esub || !hpsi || !grid_buf) {
+    if (!V || !HV || !Hcache || !Hsub || !esub || !hpsi || !grid_buf || (kb->nchan > 0 && !proj_buf)) {
         gdft_arena_free(mk);
         return -1;
     }
@@ -1238,6 +1238,7 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
         nsub++;
     }
     int ndone = 0;
+    int rc = 0;
     for (int it = 0; it < 64; it++) {
         for (int s = ndone; s < nsub; s++)
             pw_apply_hk(kb, nl, v_eff_r, V + (size_t)s * npw, HV + (size_t)s * npw, grid_buf, proj_buf);
@@ -1261,7 +1262,10 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
         ndone = nsub;
         for (int r = 0; r < nsub; r++)
             memcpy(Hsub + r * nsub, Hcache + r * max_sub, (size_t)nsub * sizeof(double complex));
-        if (gdft_zheev_z(NULL, nsub, (const double *)Hsub, esub, (double *)Hsub, 1) != 0) break;
+        if (gdft_zheev_z(NULL, nsub, (const double *)Hsub, esub, (double *)Hsub, 1) != 0) {
+            rc = -1;
+            break;
+        }
 
         double max_rnrm = 0.0;
         int nadd = 0;
@@ -1318,7 +1322,7 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
         }
     }
     gdft_arena_free(mk);
-    return 0;
+    return rc;
 }
 
 /* Pulay / DIIS Mixing with Kerker Preconditioning in Reciprocal Space */
@@ -2255,11 +2259,19 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
         if (dav_tol < 1.0e-11 || nelec <= 0.0) dav_tol = 1.0e-11;
         {
             GDFT_SPAN_STAGE(sp_diag, "pw", "diag");
+            int diag_err = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(|:diag_err)
 #endif
-            for (int ik = 0; ik < nk; ik++)
-                pw_davidson_k(&kbas[ik], &nl, nb, v_eff_r, psi_k[ik], out->eigvals + (size_t)ik * nb, dav_tol);
+            for (int ik = 0; ik < nk; ik++) {
+                if (pw_davidson_k(&kbas[ik], &nl, nb, v_eff_r, psi_k[ik],
+                        out->eigvals + (size_t)ik * nb, dav_tol) != 0)
+                    diag_err = 1;
+            }
+            if (diag_err) {
+                gdft_arena_free(am);
+                return -1;
+            }
         }
         if (nelec > 0.0) {
             if (cfg->use_tetra && !explicit_k) {

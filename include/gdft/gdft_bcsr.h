@@ -201,6 +201,52 @@ int gdft_bcsr_sp2_slot(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_o
 int gdft_bcsr_sp2_bounds_slot(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tol,
     const gdft_bcsr_solv_cfg *cfg, int slot_p, int slot_x2, gdft_bcsr *P_out,
     double *emin_io, double *emax_io);
+/**
+ * @brief Estimate HOMO and LUMO interior bounds of orthonormal-basis Fock matrix @p F_orth via projected Lanczos.
+ *
+ * Runs projected Lanczos iterations on @f$ P (F - e_{\min} I) P @f$ (occupied subspace) and
+ * @f$ (I - P) (e_{\max} I - F) (I - P) @f$ (virtual subspace) to produce conservative interior bounds
+ * for Rubensson accelerated SP2 purification.
+ *
+ * @param blas        BLAS/LAPACK dispatch table (must be non-NULL).
+ * @param F_orth      Symmetric orthonormal-basis Fock matrix in BCSR format (Ha).
+ * @param P           Orthonormal-basis idempotent density matrix in BCSR format.
+ * @param emin        Lower spectral bound of @p F_orth (Ha).
+ * @param emax        Upper spectral bound of @p F_orth (Ha).
+ * @param kmax        Maximum Lanczos steps per subspace (clamped to [1, 16]).
+ * @param ltol        Lanczos breakdown tolerance.
+ * @param e_lumo_out  Output LUMO interior estimate (Ha); written when @p *have_hl_out == 1.
+ * @param e_homo_out  Output HOMO interior estimate (Ha); written when @p *have_hl_out == 1.
+ * @param have_hl_out Output flag set to 1 when valid @c emin < e_homo < e_lumo < emax bounds are found, else 0.
+ */
+void gdft_bcsr_hl_bounds(const gdft_blas *blas, const gdft_bcsr *F_orth, const gdft_bcsr *P,
+    double emin, double emax, int kmax, double ltol,
+    double *e_lumo_out, double *e_homo_out, int *have_hl_out);
+/**
+ * @brief Compute orthonormal-basis density matrix @p P_out via Weyl-bounded Rubensson accelerated SP2 purification.
+ *
+ * Reuses and updates optional spectral bounds @p [emin_io, emax_io] and, when @p have_hl is non-zero,
+ * applies conservative Rubensson acceleration steps bounded by @p e_homo and @p e_lumo before finishing
+ * with standard SP2 purification and degeneracy projection.
+ *
+ * @param blas     BLAS/LAPACK dispatch table (must be non-NULL).
+ * @param nocc     Number of occupied orbitals (0 <= nocc <= F_orth->n).
+ * @param F_orth   Symmetric orthonormal-basis Fock matrix in BCSR format (Ha).
+ * @param tol      Idempotency convergence tolerance (<= 0 uses @c cfg->sp2_tol).
+ * @param cfg      BCSR solver configuration (NULL uses defaults from gdft_bcsr_solv_cfg_init()).
+ * @param slot_p   Persistent scratch slot index for @p P_out.
+ * @param slot_x2  Persistent scratch slot index for @f$ X^2 @f$ workspace.
+ * @param P_out    Output BCSR density matrix (may alias @p F_orth on entry for in-place scaling).
+ * @param emin_io  Optional in/out lower spectral bound (Ha); computed via Lanczos when NULL or *emax_io <= *emin_io.
+ * @param emax_io  Optional in/out upper spectral bound (Ha).
+ * @param e_lumo   LUMO interior estimate (Ha), used when @p have_hl != 0.
+ * @param e_homo   HOMO interior estimate (Ha), used when @p have_hl != 0.
+ * @param have_hl  Non-zero when @p e_homo and @p e_lumo are valid interior bounds.
+ * @return 0 on success, negative error code on failure.
+ */
+int gdft_bcsr_sp2_acc_slot(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double tol,
+    const gdft_bcsr_solv_cfg *cfg, int slot_p, int slot_x2, gdft_bcsr *P_out,
+    double *emin_io, double *emax_io, double e_lumo, double e_homo, int have_hl);
 /* Compute finite-temperature Fermi-Dirac density matrix `P_out` at inverse temperature `beta_ha` (Ha^-1) via recursive BCSR expansion. */
 int gdft_bcsr_fermi_slot(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, double beta_ha,
     const gdft_bcsr_solv_cfg *cfg, int slot_p, gdft_bcsr *P_out, int nthreads);

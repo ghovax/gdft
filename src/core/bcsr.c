@@ -316,27 +316,31 @@ int gdft_bcsr_gemm(const gdft_blas *blas, const gdft_bcsr *A, const gdft_bcsr *B
     C->blk_off = gdft_take((size_t)(nb + 1) * sizeof(int64_t));
     C->blk_dim = gdft_take((size_t)nb * sizeof(int64_t));
     C->row_ptr = gdft_take((size_t)(nb + 1) * sizeof(int64_t));
+    if (!C->blk_off || !C->blk_dim || !C->row_ptr)
+        return -1;
     memcpy(C->blk_off, A->blk_off, (size_t)(nb + 1) * sizeof(int64_t));
     memcpy(C->blk_dim, A->blk_dim, (size_t)nb * sizeof(int64_t));
 
     /* Symbolic pass: count surviving output blocks per row using Cauchy-Schwarz Frobenius screening */
-    const gdft_mark m_sym = gdft_arena_mark();
-    int64_t *row_cnt = gdft_take_zeros((size_t)nb * sizeof(int64_t));
-    int64_t *row_vals = gdft_take_zeros((size_t)nb * sizeof(int64_t));
     const int nt = nthreads > 1 ? nthreads : 1;
     const int use_nt = (nb >= 8 && nt > 1) ? nt : 1;
-
-    /* Per-thread scratch for symbolic marker + numeric dense row accumulation */
+    const gdft_mark m_sym = gdft_arena_mark();
+    int64_t *row_cnt = gdft_take_zeros((size_t)nb * sizeof(int64_t));
     int64_t *t_mark = gdft_take((size_t)use_nt * (size_t)nb * sizeof(int64_t));
+    if (!row_cnt || !t_mark) {
+        gdft_arena_free(m_sym);
+        return -1;
+    }
     for (int64_t i = 0; i < (int64_t)use_nt * nb; i++)
         t_mark[i] = -1;
 
+#ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) num_threads(use_nt)
+#endif
     for (int64_t bi = 0; bi < nb; bi++) {
         const int tid = _bcsr_tid();
         int64_t *mk = t_mark + (int64_t)tid * nb;
-        const int64_t rm = A->blk_dim[bi];
-        int64_t cnt = 0, vcnt = 0;
+        int64_t cnt = 0;
         for (int64_t pa = A->row_ptr[bi]; pa < A->row_ptr[bi + 1]; pa++) {
             const int64_t bk = A->col_idx[pa];
             const double fa = abs_a * A->frob[pa];
@@ -349,53 +353,67 @@ int gdft_bcsr_gemm(const gdft_blas *blas, const gdft_bcsr *A, const gdft_bcsr *B
                 if (mk[bj] != bi) {
                     mk[bj] = bi;
                     cnt++;
-                    vcnt += rm * B->blk_dim[bj];
                 }
             }
         }
         row_cnt[bi] = cnt;
-        row_vals[bi] = vcnt;
     }
 
     int64_t total_nnz = 0, total_vals = 0;
     for (int64_t bi = 0; bi < nb; bi++) {
         C->row_ptr[bi] = total_nnz;
         total_nnz += row_cnt[bi];
-        total_vals += row_vals[bi];
+        total_vals += row_cnt[bi] * A->blk_dim[bi] * bs;
     }
     C->row_ptr[nb] = total_nnz;
     C->nnz_blk = total_nnz;
+    gdft_arena_free(m_sym);
 
-    /* Allocate upper-bound output buffers before releasing symbolic scratch */
+    /* Allocate output arrays on caller arena, then use a balanced inner mark for numeric scratch */
+    int64_t *fin_col = gdft_take((size_t)(total_nnz > 0 ? total_nnz : 1) * sizeof(int64_t));
+    int64_t *fin_voff = gdft_take((size_t)(total_nnz + 1) * sizeof(int64_t));
+    double *fin_frob = gdft_take((size_t)(total_nnz > 0 ? total_nnz : 1) * sizeof(double));
+    double *fin_data = gdft_take((size_t)(total_vals > 0 ? total_vals : 1) * sizeof(double));
+    if (!fin_col || !fin_voff || !fin_frob || !fin_data)
+        return -1;
+
+    const gdft_mark m_num = gdft_arena_mark();
     int64_t *row_ptr_ub = gdft_take((size_t)(nb + 1) * sizeof(int64_t));
     int64_t *row_voff_ub = gdft_take((size_t)(nb + 1) * sizeof(int64_t));
+    int64_t *actual_cnt = gdft_take_zeros((size_t)nb * sizeof(int64_t));
+    if (!row_ptr_ub || !row_voff_ub || !actual_cnt) {
+        gdft_arena_free(m_num);
+        return -1;
+    }
     memcpy(row_ptr_ub, C->row_ptr, (size_t)(nb + 1) * sizeof(int64_t));
     int64_t vo = 0;
     for (int64_t bi = 0; bi < nb; bi++) {
         row_voff_ub[bi] = vo;
-        vo += row_vals[bi];
+        vo += (row_ptr_ub[bi + 1] - row_ptr_ub[bi]) * A->blk_dim[bi] * bs;
     }
     row_voff_ub[nb] = vo;
-
-    int64_t *tmp_col = gdft_take((size_t)(total_nnz > 0 ? total_nnz : 1) * sizeof(int64_t));
-    double *tmp_frob = gdft_take((size_t)(total_nnz > 0 ? total_nnz : 1) * sizeof(double));
-    double *tmp_data = gdft_take((size_t)(total_vals > 0 ? total_vals : 1) * sizeof(double));
-    int64_t *actual_cnt = gdft_take_zeros((size_t)nb * sizeof(int64_t));
 
     /* Per-thread row accumulator buffer (nb * bs * bs doubles) + col list */
     double *t_acc = gdft_take((size_t)use_nt * (size_t)nb * (size_t)(bs * bs) * sizeof(double));
     int64_t *t_cols = gdft_take((size_t)use_nt * (size_t)nb * sizeof(int64_t));
+    int64_t *t_mark_num = gdft_take((size_t)use_nt * (size_t)nb * sizeof(int64_t));
+    if (!row_ptr_ub || !row_voff_ub || !actual_cnt || !t_acc || !t_cols || !t_mark_num) {
+        gdft_arena_free(m_num);
+        return -1;
+    }
     for (int64_t i = 0; i < (int64_t)use_nt * nb; i++)
-        t_mark[i] = -1;
+        t_mark_num[i] = -1;
 
     const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
     if (use_nt > 1 && blas->set_threads)
         blas->set_threads(1);
 
+#ifdef _OPENMP
     #pragma omp parallel for schedule(dynamic, 1) num_threads(use_nt)
+#endif
     for (int64_t bi = 0; bi < nb; bi++) {
         const int tid = _bcsr_tid();
-        int64_t *mk = t_mark + (int64_t)tid * nb;
+        int64_t *mk = t_mark_num + (int64_t)tid * nb;
         int64_t *cols = t_cols + (int64_t)tid * nb;
         double *acc = t_acc + (int64_t)tid * nb * (bs * bs);
         const int64_t rm = A->blk_dim[bi];
@@ -442,9 +460,9 @@ int gdft_bcsr_gemm(const gdft_blas *blas, const gdft_bcsr *A, const gdft_bcsr *B
             const double *Cb = acc + bj * (bs * bs);
             const double fn = blk_frob(Cb, rm * cm);
             if (fn >= tau_blk) {
-                tmp_col[w + kept] = bj;
-                tmp_frob[w + kept] = fn;
-                memcpy(tmp_data + dv, Cb, (size_t)(rm * cm) * sizeof(double));
+                fin_col[w + kept] = bj;
+                fin_frob[w + kept] = fn;
+                memcpy(fin_data + dv, Cb, (size_t)(rm * cm) * sizeof(double));
                 dv += rm * cm;
                 kept++;
             }
@@ -455,20 +473,7 @@ int gdft_bcsr_gemm(const gdft_blas *blas, const gdft_bcsr *A, const gdft_bcsr *B
     if (use_nt > 1 && blas->set_threads)
         blas->set_threads(prev_bt);
 
-    /* Compact surviving blocks into final C arrays */
-    int64_t fin_nnz = 0, fin_vals = 0;
-    for (int64_t bi = 0; bi < nb; bi++) {
-        fin_nnz += actual_cnt[bi];
-        const int64_t rm = A->blk_dim[bi];
-        const int64_t w = row_ptr_ub[bi];
-        for (int64_t k = 0; k < actual_cnt[bi]; k++)
-            fin_vals += rm * B->blk_dim[tmp_col[w + k]];
-    }
-    int64_t *fin_col = gdft_take((size_t)(fin_nnz > 0 ? fin_nnz : 1) * sizeof(int64_t));
-    int64_t *fin_voff = gdft_take((size_t)(fin_nnz + 1) * sizeof(int64_t));
-    double *fin_frob = gdft_take((size_t)(fin_nnz > 0 ? fin_nnz : 1) * sizeof(double));
-    double *fin_data = gdft_take((size_t)(fin_vals > 0 ? fin_vals : 1) * sizeof(double));
-
+    /* Compact surviving blocks in-place (dst_idx <= w + k and dst_v <= src_v always) */
     int64_t dst_idx = 0, dst_v = 0;
     for (int64_t bi = 0; bi < nb; bi++) {
         C->row_ptr[bi] = dst_idx;
@@ -476,12 +481,13 @@ int gdft_bcsr_gemm(const gdft_blas *blas, const gdft_bcsr *A, const gdft_bcsr *B
         const int64_t w = row_ptr_ub[bi];
         int64_t src_v = row_voff_ub[bi];
         for (int64_t k = 0; k < actual_cnt[bi]; k++) {
-            const int64_t bj = tmp_col[w + k];
+            const int64_t bj = fin_col[w + k];
             const int64_t cm = B->blk_dim[bj];
             fin_col[dst_idx] = bj;
-            fin_frob[dst_idx] = tmp_frob[w + k];
+            fin_frob[dst_idx] = fin_frob[w + k];
             fin_voff[dst_idx] = dst_v;
-            memcpy(fin_data + dst_v, tmp_data + src_v, (size_t)(rm * cm) * sizeof(double));
+            if (dst_v != src_v)
+                memmove(fin_data + dst_v, fin_data + src_v, (size_t)(rm * cm) * sizeof(double));
             src_v += rm * cm;
             dst_v += rm * cm;
             dst_idx++;
@@ -494,7 +500,7 @@ int gdft_bcsr_gemm(const gdft_blas *blas, const gdft_bcsr *A, const gdft_bcsr *B
     C->val_off = fin_voff;
     C->frob = fin_frob;
     C->data = fin_data;
-    (void)m_sym;
+    gdft_arena_free(m_num);
     return 0;
 }
 
@@ -1303,12 +1309,18 @@ static int bcsr_gemm_pack_tiles(int64_t n, int64_t nb, int64_t bs, const int64_t
     return 0;
 }
 
+typedef enum {
+    BCSR_GEMM_GENERAL = 0,
+    BCSR_GEMM_SYM_SQ = 1
+} bcsr_gemm_mode;
+
 static int bcsr_gemm_slot_run(const gdft_blas *bl, const gdft_bcsr *A, const gdft_bcsr *B, const double *b_rscale,
-    double alpha, double tau_blk, int sym_sq, int out_slot, int scratch_u_slot, int scratch_panel_slot,
+    double alpha, double tau_blk, bcsr_gemm_mode mode, int out_slot, int scratch_u_slot, int scratch_panel_slot,
     gdft_bcsr *C_out, int nthreads) {
     GDFT_SPAN_STAGE(sp_bg, "bcsr", "gemm_slot");
     if (!bl || !bl->dgemm || !A || !B || !C_out)
         return -1;
+    const int sym_sq = (mode == BCSR_GEMM_SYM_SQ);
     const int64_t nb = A->nblk, bs = A->blk_sz;
     const int64_t nsb = (nb + _BCSR_TILE_BLK - 1) / _BCSR_TILE_BLK;
     const int sym_aa = (sym_sq && A == B && !b_rscale);
@@ -1399,13 +1411,14 @@ static int bcsr_gemm_slot_run(const gdft_blas *bl, const gdft_bcsr *A, const gdf
 int gdft_bcsr_gemm_slot(const gdft_blas *bl, const gdft_bcsr *A, const gdft_bcsr *B, const double *b_rscale,
     double alpha, double tau_blk, int sym_sq, int out_slot, int scratch_u_slot, int scratch_panel_slot,
     gdft_bcsr *C_out) {
-    return bcsr_gemm_slot_run(bl, A, B, b_rscale, alpha, tau_blk, sym_sq, out_slot, scratch_u_slot,
+    return bcsr_gemm_slot_run(bl, A, B, b_rscale, alpha, tau_blk,
+        sym_sq ? BCSR_GEMM_SYM_SQ : BCSR_GEMM_GENERAL, out_slot, scratch_u_slot,
         scratch_panel_slot, C_out, _bcsr_max_thr());
 }
 
 int gdft_bcsr_syrk_slot(const gdft_blas *bl, const gdft_bcsr *A, double alpha, double tau_blk,
     int out_slot, int scratch_u_slot, int scratch_panel_slot, gdft_bcsr *C_out, int nthreads) {
-    return bcsr_gemm_slot_run(bl, A, A, NULL, alpha, tau_blk, 1, out_slot, scratch_u_slot,
+    return bcsr_gemm_slot_run(bl, A, A, NULL, alpha, tau_blk, BCSR_GEMM_SYM_SQ, out_slot, scratch_u_slot,
         scratch_panel_slot, C_out, nthreads);
 }
 
@@ -1962,9 +1975,152 @@ static double bcsr_max_diff(const gdft_bcsr *A, const gdft_bcsr *B) {
     return mx;
 }
 
-int gdft_bcsr_sp2_bounds_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr *F_orth, double tol,
+static int bcsr_has_diag(const gdft_bcsr *A) {
+    for (int64_t bi = 0; bi < A->nblk; bi++) {
+        int found = 0;
+        for (int64_t p = A->row_ptr[bi]; p < A->row_ptr[bi + 1]; p++) {
+            if (A->col_idx[p] == bi) {
+                found = 1;
+                break;
+            }
+        }
+        if (!found)
+            return 0;
+    }
+    return 1;
+}
+
+static void bcsr_scale_diag(gdft_bcsr *A, double scale, double diag_add) {
+    const double abs_s = fabs(scale);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 1)
+#endif
+    for (int64_t bi = 0; bi < A->nblk; bi++) {
+        const int64_t rm = A->blk_dim[bi];
+        for (int64_t p = A->row_ptr[bi]; p < A->row_ptr[bi + 1]; p++) {
+            const int64_t bj = A->col_idx[p];
+            const int64_t cm = A->blk_dim[bj];
+            double *d = A->data + A->val_off[p];
+            if (bi == bj) {
+                double s2 = 0.0;
+                for (int64_t r = 0; r < rm; r++) {
+                    double *dr = d + r * cm;
+                    for (int64_t c = 0; c < cm; c++) {
+                        const double v = dr[c] * scale + ((r == c) ? diag_add : 0.0);
+                        dr[c] = v;
+                        s2 += v * v;
+                    }
+                }
+                A->frob[p] = sqrt(s2);
+            } else {
+                const int64_t cnt = rm * cm;
+                for (int64_t k = 0; k < cnt; k++)
+                    d[k] *= scale;
+                A->frob[p] *= abs_s;
+            }
+        }
+    }
+}
+
+static double bcsr_proj_lanczos_max(const gdft_blas *bl, const gdft_bcsr *F_orth, const gdft_bcsr *P,
+    double shift_e, double sign_f, int occ_proj, int kmax, double ltol, double *buf) {
+    const int64_t n = P->n;
+    double *q0 = buf, *q1 = buf + n, *w = buf + 2 * n, *px = buf + 3 * n;
+    for (int64_t i = 0; i < n; i++)
+        w[i] = sin(0.731 * (double)(i + 1) + (occ_proj ? 0.37 : 1.19));
+    gdft_bcsr_matvec(P, w, q1);
+    if (!occ_proj) {
+        for (int64_t i = 0; i < n; i++)
+            q1[i] = w[i] - q1[i];
+    }
+    double nrm = 0.0;
+    for (int64_t i = 0; i < n; i++)
+        nrm += q1[i] * q1[i];
+    nrm = sqrt(nrm);
+    if (nrm < ltol)
+        return 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        q1[i] /= nrm;
+        q0[i] = 0.0;
+    }
+    double alpha[16], beta[16];
+    if (kmax < 1) kmax = 1;
+    if (kmax > 16) kmax = 16;
+    int m = 0;
+    double b_prev = 0.0;
+    for (int j = 0; j < kmax; j++) {
+        gdft_bcsr_matvec(F_orth, q1, px);
+        for (int64_t i = 0; i < n; i++)
+            px[i] = sign_f * (px[i] - shift_e * q1[i]);
+        gdft_bcsr_matvec(P, px, w);
+        if (!occ_proj) {
+            for (int64_t i = 0; i < n; i++)
+                w[i] = px[i] - w[i];
+        }
+        double aj = 0.0;
+        for (int64_t i = 0; i < n; i++)
+            aj += q1[i] * w[i];
+        alpha[j] = aj;
+        for (int64_t i = 0; i < n; i++)
+            w[i] -= aj * q1[i] + b_prev * q0[i];
+        double bj = 0.0;
+        for (int64_t i = 0; i < n; i++)
+            bj += w[i] * w[i];
+        bj = sqrt(bj);
+        beta[j] = bj;
+        m = j + 1;
+        if (bj < ltol)
+            break;
+        for (int64_t i = 0; i < n; i++) {
+            q0[i] = q1[i];
+            q1[i] = w[i] / bj;
+        }
+        b_prev = bj;
+    }
+    double T[16 * 16], ev[16];
+    memset(T, 0, (size_t)(m * m) * sizeof(double));
+    for (int j = 0; j < m; j++) {
+        T[j * m + j] = alpha[j];
+        if (j + 1 < m) {
+            T[j * m + (j + 1)] = beta[j];
+            T[(j + 1) * m + j] = beta[j];
+        }
+    }
+    if (gdft_eigh(bl, m, T, ev) != 0)
+        return 0.0;
+    return ev[m - 1];
+}
+
+void gdft_bcsr_hl_bounds(const gdft_blas *bl, const gdft_bcsr *F_orth, const gdft_bcsr *P,
+    double emin, double emax, int kmax, double ltol,
+    double *e_lumo_out, double *e_homo_out, int *have_hl_out) {
+    if (!have_hl_out)
+        return;
+    *have_hl_out = 0;
+    if (!bl || !F_orth || !P || !e_lumo_out || !e_homo_out || P->n <= 0 || emax <= emin)
+        return;
+    const int64_t n = P->n;
+    const gdft_mark mk = gdft_arena_mark();
+    double *buf = gdft_take((size_t)(4 * n) * sizeof(double));
+    if (!buf) {
+        gdft_arena_free(mk);
+        return;
+    }
+    const double l_occ = bcsr_proj_lanczos_max(bl, F_orth, P, emin, 1.0, 1, kmax, ltol, buf);
+    const double l_vir = bcsr_proj_lanczos_max(bl, F_orth, P, emax, -1.0, 0, kmax, ltol, buf);
+    gdft_arena_free(mk);
+    const double eh = emin + l_occ;
+    const double el = emax - l_vir;
+    if (eh > emin && el < emax && eh < el) {
+        *e_homo_out = eh;
+        *e_lumo_out = el;
+        *have_hl_out = 1;
+    }
+}
+
+int gdft_bcsr_sp2_acc_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr *F_orth, double tol,
     const gdft_bcsr_solv_cfg *cfg, int slot_p, int slot_x2, gdft_bcsr *P_out,
-    double *emin_io, double *emax_io) {
+    double *emin_io, double *emax_io, double e_lumo, double e_homo, int have_hl) {
     GDFT_SPAN_STAGE(sp_sp2, "bcsr", "sp2_slot");
     if (!bl || !F_orth || !P_out || F_orth->n <= 0)
         return -1;
@@ -2000,20 +2156,91 @@ int gdft_bcsr_sp2_bounds_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr
         if (emax_io) *emax_io = emax;
     }
     const double span = (emax - emin) > cfg->lanczos_tol ? (emax - emin) : 1.0;
-    if (bcsr_axpy_diag_slot(-1.0 / span, F_orth, 0.0, F_orth, emax / span, tau, slot_p, cfg->slot_u, P_out) != 0)
+
+    if (F_orth->data != P_out->data) {
+        if (gdft_bcsr_save(F_orth, slot_p, P_out) != 0)
+            return -2;
+    }
+    if (bcsr_has_diag(P_out)) {
+        bcsr_scale_diag(P_out, -1.0 / span, emax / span);
+    } else if (bcsr_axpy_diag_slot(-1.0 / span, F_orth, 0.0, F_orth, emax / span, tau, slot_p, cfg->slot_u, P_out) != 0) {
         return -2;
+    }
+
+    double bL = 0.0, bH = 1.0;
+    int can_acc = 0;
+    if (have_hl && e_homo < e_lumo) {
+        bL = (emax - e_lumo) / span;
+        bH = (emax - e_homo) / span;
+        if (bL < 0.0) bL = 0.0;
+        if (bL > 1.0) bL = 1.0;
+        if (bH < 0.0) bH = 0.0;
+        if (bH > 1.0) bH = 1.0;
+        if (bL < bH && (bL > 1e-2 || bH < 1.0 - 1e-2))
+            can_acc = 1;
+    }
 
     const double target = (double)nocc;
-    double prev1_tr = -1e30, prev2_tr = -1e30;
-    double prev_td = 1e30;
+    double prev1_tr = -1e30, prev2_tr = -1e30, prev_td = 1e30;
     int prev_br = -1;
     const double q_lim = sqrt(0.1 * use_tol);
     int cur_p = slot_p, cur_x2 = slot_x2;
+
     for (int it = 0; it < max_iter; it++) {
+        const double tr_x = gdft_bcsr_trace(P_out);
+        int do_acc = 0;
+        const int acc_sq = (tr_x > target);
+        double a = 0.0, sc = 1.0;
+        if (can_acc && bcsr_has_diag(P_out)) {
+            if (acc_sq && bL > 1e-2) {
+                a = 0.45 * bL;
+                sc = 1.0 / (1.0 - a);
+                do_acc = 1;
+            } else if (!acc_sq && (1.0 - bH) > 1e-2) {
+                a = 0.45 * (1.0 - bH);
+                sc = 1.0 / (1.0 - a);
+                do_acc = 1;
+            }
+        }
+        if (do_acc) {
+            if (acc_sq) {
+                bcsr_scale_diag(P_out, sc, -a * sc);
+                gdft_bcsr X2;
+                if (gdft_bcsr_syrk_slot(bl, P_out, 1.0, tau, cur_x2, cfg->slot_u, cfg->slot_panel, &X2, 0) != 0)
+                    return -2;
+                *P_out = X2;
+                const int tmp_s = cur_p; cur_p = cur_x2; cur_x2 = tmp_s;
+                bL = (bL - a) * sc; bL *= bL;
+                bH = (bH - a) * sc; bH *= bH;
+            } else {
+                bcsr_scale_diag(P_out, -sc, (1.0 - a) * sc);
+                gdft_bcsr Y2;
+                if (gdft_bcsr_syrk_slot(bl, P_out, 1.0, tau, cur_x2, cfg->slot_u, cfg->slot_panel, &Y2, 0) != 0)
+                    return -2;
+                if (bcsr_has_diag(&Y2)) {
+                    bcsr_scale_diag(&Y2, -1.0, 1.0);
+                    *P_out = Y2;
+                    const int tmp_s = cur_p; cur_p = cur_x2; cur_x2 = tmp_s;
+                } else if (bcsr_axpy_diag_slot(-1.0, &Y2, 0.0, &Y2, 1.0, tau, cur_p, cfg->slot_u, P_out) != 0) {
+                    return -2;
+                }
+                const double uH = ((1.0 - bH) - a) * sc;
+                const double uL = ((1.0 - bL) - a) * sc;
+                bH = 1.0 - uH * uH;
+                bL = 1.0 - uL * uL;
+            }
+            if (bL < 1e-2) bL = 0.0;
+            if (1.0 - bH < 1e-2) bH = 1.0;
+            if (bL == 0.0 && bH == 1.0) can_acc = 0;
+            prev_br = -1;
+            prev1_tr = -1e30;
+            prev2_tr = -1e30;
+            continue;
+        }
+
         gdft_bcsr X2;
         if (gdft_bcsr_syrk_slot(bl, P_out, 1.0, tau, cur_x2, cfg->slot_u, cfg->slot_panel, &X2, 0) != 0)
             return -2;
-        const double tr_x = gdft_bcsr_trace(P_out);
         const double tr_x2 = gdft_bcsr_trace(&X2);
         const double tr_diff = fabs(tr_x - tr_x2);
         if (tr_diff < use_tol * (double)n && fabs(tr_x - target) < tr_tol * (double)n) {
@@ -2043,9 +2270,7 @@ int gdft_bcsr_sp2_bounds_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr
         const double tr_nxt = take_sq ? tr_x2 : (2.0 * tr_x - tr_x2);
         if (take_sq) {
             *P_out = X2;
-            const int tmp_s = cur_p;
-            cur_p = cur_x2;
-            cur_x2 = tmp_s;
+            const int tmp_s = cur_p; cur_p = cur_x2; cur_x2 = tmp_s;
         } else {
             if (bcsr_axpy_diag_slot(2.0, P_out, -1.0, &X2, 0.0, tau, cur_p, cfg->slot_u, P_out) != 0)
                 return -2;
@@ -2064,9 +2289,15 @@ int gdft_bcsr_sp2_bounds_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr
     return 0;
 }
 
+int gdft_bcsr_sp2_bounds_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr *F_orth, double tol,
+    const gdft_bcsr_solv_cfg *cfg, int slot_p, int slot_x2, gdft_bcsr *P_out,
+    double *emin_io, double *emax_io) {
+    return gdft_bcsr_sp2_acc_slot(bl, nocc, F_orth, tol, cfg, slot_p, slot_x2, P_out, emin_io, emax_io, 0.0, 0.0, 0);
+}
+
 int gdft_bcsr_sp2_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr *F_orth, double tol,
     const gdft_bcsr_solv_cfg *cfg, int slot_p, int slot_x2, gdft_bcsr *P_out) {
-    return gdft_bcsr_sp2_bounds_slot(bl, nocc, F_orth, tol, cfg, slot_p, slot_x2, P_out, NULL, NULL);
+    return gdft_bcsr_sp2_acc_slot(bl, nocc, F_orth, tol, cfg, slot_p, slot_x2, P_out, NULL, NULL, 0.0, 0.0, 0);
 }
 
 int gdft_bcsr_fermi_slot(const gdft_blas *bl, int64_t nocc, const gdft_bcsr *F_orth, double beta_ha,

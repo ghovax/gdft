@@ -1,6 +1,7 @@
 #include "gdft/gdft_trc.h"
 /* Semistochastic / Heat-Bath Configuration Interaction (SHCI) active-space solver with Epstein-Nesbet PT2. */
 #include "../priv.h"
+#include "gdft/gdft_la.h"
 #include "gdft/gdft_posthf.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
@@ -252,6 +253,7 @@ static int shci_extract_active_ints(const gdft_wfn *w, const gdft_job *job, cons
 
     const int nth = (job->nthreads > 0) ? job->nthreads : 1;
     /* Active 1e integrals h1_eff(p, q) */
+    (void)nth;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth) if (ncas >= 4 && nth > 1)
 #endif
@@ -286,6 +288,48 @@ static int shci_extract_active_ints(const gdft_wfn *w, const gdft_job *job, cons
     return 0;
 }
 
+typedef struct {
+    int64_t ndet;
+    const shci_det *dets;
+    int norb;
+    const double *h1;
+    const double *g2;
+    const double *diag;
+    int nth;
+} shci_mv_ctx;
+
+static int shci_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    const shci_mv_ctx *c = (const shci_mv_ctx *)vctx;
+    const int64_t ndet = c->ndet;
+    const shci_det *dets = c->dets;
+    const int norb = c->norb;
+    const double *h1 = c->h1;
+    const double *g2 = c->g2;
+    const double *diag = c->diag;
+    const int nth = c->nth;
+    (void)nth;
+    for (int64_t k = 0; k < nvec; k++) {
+        const double *bk = x + (size_t)k * (size_t)ndet;
+        double *sk = ax + (size_t)k * (size_t)ndet;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nth)
+#endif
+        for (int64_t i = 0; i < ndet; i++) {
+            double acc = diag[i] * bk[i];
+            const uint64_t ia = dets[i].a, ib = dets[i].b;
+            for (int64_t j = 0; j < ndet; j++) {
+                if (i == j || fabs(bk[j]) < 1e-14)
+                    continue;
+                if (popcnt64(ia ^ dets[j].a) + popcnt64(ib ^ dets[j].b) > 4)
+                    continue;
+                acc += shci_h_elem(ia, ib, dets[j].a, dets[j].b, norb, h1, g2) * bk[j];
+            }
+            sk[i] = acc;
+        }
+    }
+    return 0;
+}
+
 static int shci_davidson(const gdft_blas *bl, int64_t ndet, const shci_det *dets, int norb,
     const double *h1, const double *g2, int nth, double *eval_out, double *evec_out) {
     if (nth < 1) nth = 1;
@@ -297,123 +341,39 @@ static int shci_davidson(const gdft_blas *bl, int64_t ndet, const shci_det *dets
         return 0;
     }
     const gdft_mark mark = gdft_arena_mark();
-    const int max_sub = ndet < 32 ? (int)ndet : 32;
-    const int max_it = 64;
     double *diag = gdft_take((size_t)ndet * sizeof(double));
-    int64_t best = 0;
-    for (int64_t i = 0; i < ndet; i++) {
-        diag[i] = shci_h_elem(dets[i].a, dets[i].b, dets[i].a, dets[i].b, norb, h1, g2);
-        if (diag[i] < diag[best])
-            best = i;
+    if (!diag) {
+        gdft_arena_free(mark);
+        return -1;
     }
-    double *B = gdft_take_zeros((size_t)(max_sub * ndet) * sizeof(double));
-    double *S = gdft_take_zeros((size_t)(max_sub * ndet) * sizeof(double));
-    double *rvec = gdft_take((size_t)ndet * sizeof(double));
-    double *cvec = gdft_take((size_t)ndet * sizeof(double));
-    double hsub[32 * 32], wsub[32];
+    for (int64_t i = 0; i < ndet; i++)
+        diag[i] = shci_h_elem(dets[i].a, dets[i].b, dets[i].a, dets[i].b, norb, h1, g2);
 
-    /* Seed initial vector from existing evec_out if non-zero, else lowest diagonal determinant */
     double nrm0 = 0.0;
     for (int64_t i = 0; i < ndet; i++)
         nrm0 += evec_out[i] * evec_out[i];
-    if (nrm0 > 1e-12) {
-        const double inv = 1.0 / sqrt(nrm0);
-        for (int64_t i = 0; i < ndet; i++)
-            B[i] = evec_out[i] * inv;
-    } else {
-        B[best] = 1.0;
-    }
+    const double *init_vecs = (nrm0 > 1e-12) ? evec_out : NULL;
+    const int64_t ninit = (nrm0 > 1e-12) ? 1 : 0;
 
-    int ncur = 1, ndone = 0;
-    double eval = diag[best];
-    for (int it = 0; it < max_it; it++) {
-        for (int k = ndone; k < ncur; k++) {
-            const double *bk = B + (size_t)k * (size_t)ndet;
-            double *sk = S + (size_t)k * (size_t)ndet;
-            memset(sk, 0, (size_t)ndet * sizeof(double));
-#ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (nth > 1)
-#endif
-            for (int64_t i = 0; i < ndet; i++) {
-                double acc = diag[i] * bk[i];
-                const uint64_t ia = dets[i].a, ib = dets[i].b;
-                for (int64_t j = 0; j < ndet; j++) {
-                    if (i == j || fabs(bk[j]) < 1e-14)
-                        continue;
-                    if (popcnt64(ia ^ dets[j].a) + popcnt64(ib ^ dets[j].b) > 4)
-                        continue;
-                    acc += shci_h_elem(ia, ib, dets[j].a, dets[j].b, norb, h1, g2) * bk[j];
-                }
-                sk[i] = acc;
-            }
-        }
-        ndone = ncur;
-        for (int i = 0; i < ncur; i++)
-            for (int j = i; j < ncur; j++) {
-                double d = 0.0;
-                const double *bi = B + (size_t)i * (size_t)ndet;
-                const double *sj = S + (size_t)j * (size_t)ndet;
-                for (int64_t q = 0; q < ndet; q++)
-                    d += bi[q] * sj[q];
-                hsub[i * ncur + j] = d;
-                hsub[j * ncur + i] = d;
-            }
-        if (gdft_eigh(bl, ncur, hsub, wsub) != 0)
-            break;
-        eval = wsub[0];
-        memset(cvec, 0, (size_t)ndet * sizeof(double));
-        memset(rvec, 0, (size_t)ndet * sizeof(double));
-        for (int k = 0; k < ncur; k++) {
-            const double ck = hsub[k];
-            const double *bk = B + (size_t)k * (size_t)ndet;
-            const double *sk = S + (size_t)k * (size_t)ndet;
-            for (int64_t q = 0; q < ndet; q++) {
-                cvec[q] += ck * bk[q];
-                rvec[q] += ck * sk[q];
-            }
-        }
-        double rnorm2 = 0.0;
-        for (int64_t q = 0; q < ndet; q++) {
-            rvec[q] -= eval * cvec[q];
-            rnorm2 += rvec[q] * rvec[q];
-        }
-        if (sqrt(rnorm2) < 1e-9)
-            break;
-        if (ncur >= max_sub) {
-            memcpy(B, cvec, (size_t)ndet * sizeof(double));
-            ncur = 1;
-            ndone = 0;
-            continue;
-        }
-        double *bnew = B + (size_t)ncur * (size_t)ndet;
-        for (int64_t q = 0; q < ndet; q++) {
-            double den = diag[q] - eval;
-            if (fabs(den) < 1e-4)
-                den = (den >= 0.0) ? 1e-4 : -1e-4;
-            bnew[q] = -rvec[q] / den;
-        }
-        for (int k = 0; k < ncur; k++) {
-            const double *bk = B + (size_t)k * (size_t)ndet;
-            double d = 0.0;
-            for (int64_t q = 0; q < ndet; q++)
-                d += bk[q] * bnew[q];
-            for (int64_t q = 0; q < ndet; q++)
-                bnew[q] -= d * bk[q];
-        }
-        double nrm = 0.0;
-        for (int64_t q = 0; q < ndet; q++)
-            nrm += bnew[q] * bnew[q];
-        if (nrm < 1e-18)
-            break;
-        const double inv = 1.0 / sqrt(nrm);
-        for (int64_t q = 0; q < ndet; q++)
-            bnew[q] *= inv;
-        ncur++;
-    }
-    *eval_out = eval;
-    memcpy(evec_out, cvec, (size_t)ndet * sizeof(double));
+    shci_mv_ctx mv = { ndet, dets, norb, h1, g2, diag, nth };
+    gdft_dav_cfg cfg = {
+        .nroots = 1,
+        .ntrack = 1,
+        .maxsub = (ndet < 32) ? ndet : 32,
+        .maxit = 64,
+        .tol = 1e-9,
+        .precond_flr = 1e-4,
+        .orth_tol = 1e-12,
+        .probe_tol = 0.0,
+        .use_max_norm = 0,
+        .nthreads = nth,
+        .on_iter = NULL,
+        .on_iter_ctx = NULL,
+    };
+    const int rc = gdft_krylov_davidson(bl, ndet, shci_matvec, &mv, diag,
+        init_vecs, ninit, &cfg, eval_out, evec_out, NULL, NULL);
     gdft_arena_free(mark);
-    return 0;
+    return rc;
 }
 
 static void shci_compute_rdms(int64_t ndet, const shci_det *dets, int norb, const double *c,
