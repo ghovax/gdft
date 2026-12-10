@@ -188,7 +188,8 @@ static int64_t hess_run_end(const int64_t *atoms, int64_t begin, int64_t cnt) {
 }
 
 static void hess_trans_blk(const double *restrict src, double *restrict dst, int64_t rows, int64_t cols, int nthreads) {
-#pragma omp parallel for schedule(static) num_threads(nthreads) if (nthreads > 1)
+    (void)nthreads;
+#pragma omp parallel for schedule(static) num_threads(nthreads)
     for (int64_t j0 = 0; j0 < cols; j0 += 16) {
         const int64_t j1 = j0 + 16 < cols ? j0 + 16 : cols;
         for (int64_t i0 = 0; i0 < rows; i0 += 16) {
@@ -318,7 +319,7 @@ static int df_chacc_stream(const gdft_blas *restrict blas, int64_t n, int64_t o,
         }
     }
     gdft_arena_free(mark);
-    if (blas->set_threads)
+    if (blas->set_threads && saved > 0)
         blas->set_threads(saved);
     return 0;
 }
@@ -335,8 +336,9 @@ static int df_chd_stream(const gdft_blas *restrict blas, int64_t naux, int64_t n
     const int64_t p_nblk = (naux + p_tile - 1) / p_tile;
     if (blas->set_threads)
         blas->set_threads(1);
+    (void)nthreads;
     for (int64_t axis = 0; axis < 3; axis++) {
-#pragma omp parallel for num_threads(nthreads) schedule(guided) if (nthreads > 1)
+#pragma omp parallel for num_threads(nthreads) schedule(guided)
         for (int64_t bp = 0; bp < p_nblk; bp++) {
             const int64_t p0 = bp * p_tile;
             const int64_t np_blk = naux - p0 < p_tile ? naux - p0 : p_tile;
@@ -377,7 +379,7 @@ static int df_chd_stream(const gdft_blas *restrict blas, int64_t naux, int64_t n
         }
     }
     gdft_arena_free(mark);
-    if (blas->set_threads)
+    if (blas->set_threads && saved > 0)
         blas->set_threads(saved);
     return 0;
 }
@@ -560,7 +562,7 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
     const int64_t n = w->n, nb = d->offs[k1] - d->offs[k0], ao[2] = { 0, m->nbas }, aux[2] = { k0, k1 };
     const int64_t wsize = gdft_query_work(fn, 3, m->atm, m->natm, d->bas, d->nsh, d->env);
     const int64_t plane = n * n * nb;
-#pragma omp parallel for num_threads(job->nthreads) schedule(static) if (job->nthreads > 1 && comp * plane >= 65536)
+#pragma omp parallel for num_threads(job->nthreads) schedule(static)
     for (int64_t c = 0; c < comp; c++)
         memset(out + c * plane, 0, (size_t)plane * sizeof(double));
     if (d->env[8] == 0.0) {
@@ -619,6 +621,7 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
 /* Build wts-weighted symmetric shell-pair Schwarz bounds keep_w (nbas*nbas) from wts (n, n, nb). */
 static void wts_pair_bounds(const double *restrict keep, const double *restrict wts, const int64_t *restrict offs,
     int64_t nbas, int64_t n, int64_t nb, int nthreads, double *restrict keep_w) {
+    (void)nthreads;
 #pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static)
     for (int64_t i = 0; i < nbas; i++) {
         for (int64_t j = 0; j < nbas; j++) {
@@ -651,9 +654,10 @@ static void three_weights(const fit_t *f, const gdft_blas *bl, const double *den
     if (n <= 0 || nn <= 0 || nb <= 0)
         return;
     const int saved = bl->get_threads ? bl->get_threads() : 0;
-    if (bl->set_threads && nthreads > 1 && nb > 1)
+    (void)nthreads;
+    if (bl->set_threads)
         bl->set_threads(1);
-#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && nb > 1)
+#pragma omp parallel num_threads(nthreads)
     {
         const gdft_mark am = gdft_arena_mark();
         double *one = gdft_take((size_t)(nn + 1) * sizeof(double));
@@ -675,7 +679,7 @@ static void three_weights(const fit_t *f, const gdft_blas *bl, const double *den
         }
         gdft_arena_free(am);
     }
-    if (bl->set_threads && saved > 0 && nthreads > 1 && nb > 1)
+    if (bl->set_threads && saved > 0)
         bl->set_threads(saved);
 }
 
@@ -708,7 +712,7 @@ static int two_elec(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const 
     }
     const int64_t naux = status ? 0 : f.nax;
     /* fitting blocks of whole shells */
-    const int64_t ibytes = (int64_t)(nth > 8 ? 512 : 64) << 20;
+    const int64_t ibytes = (int64_t)16 << 20;
     int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(double)), widest = 0;
     int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
     status |= !cut;
@@ -942,7 +946,7 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
         used++;
     }
     const int64_t naux = status ? 0 : f.nax;
-    const int64_t ibytes = (int64_t)(nth > 8 ? 512 : 64) << 20;
+    const int64_t ibytes = (int64_t)16 << 20;
     int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(double)), widest = 0;
     int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0;
     status |= !cut;
@@ -1145,7 +1149,7 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
             const double *rad_wts = grid->wts + np, *inv_dist = grid->wts + 2 * np, *adj = inv_dist + nn_atm;
             const int nsig = ns == 1 ? 1 : 3;
             const gdft_mark bmk = gdft_arena_mark();
-            double *fld = gdft_take((size_t)(ns * 5 * np) * sizeof(double));
+            double *fld = level == 2 ? gdft_take((size_t)(ns * 5 * np) * sizeof(double)) : NULL;
             double *erho = gdft_take((size_t)(ns * np) * sizeof(double));
             double *esig = gdft_take_zeros((size_t)(nsig * np) * sizeof(double));
             double *etau = gdft_take_zeros((size_t)(ns * np) * sizeof(double));
@@ -1153,25 +1157,34 @@ static int xc_part(gdft_skel *s, const gdft_wfn *w, const gdft_job *job, const g
             double *vr = gdft_take_zeros((size_t)(ns * np) * sizeof(double));
             double *vs = gdft_take_zeros((size_t)(nsig * np) * sizeof(double));
             double *vt = gdft_take_zeros((size_t)(ns * np) * sizeof(double));
-            status = !fld || !erho || !esig || !etau || !exc || !vr || !vs || !vt
-                || gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level, ns == 1 ? w->D_f : w->Ds_f, job->nthreads, fld);
+            status = (level == 2 && !fld) || !erho || !esig || !etau || !exc || !vr || !vs || !vt
+                || (level == 2 && gdft_xc_dens(&m->xc_basis, &grid->xc_grid, job->bl, ns, level,
+                    ns == 1 ? w->D_f : w->Ds_f, job->nthreads, fld));
             if (!status) {
                 for (int64_t p = 0; p < np; p++) {
                     if (ns == 1) {
-                        erho[p] = fld[p] > 0.0 ? fld[p] : 0.0;
+                        const double rv = level == 2 ? fld[p] : 2.0 * rho[p];
+                        erho[p] = rv > 0.0 ? rv : 0.0;
                         if (level) {
-                            const double gx = fld[np + p], gy = fld[2 * np + p], gz = fld[3 * np + p];
+                            const double gx = level == 2 ? fld[np + p] : 2.0 * grad[p];
+                            const double gy = level == 2 ? fld[2 * np + p] : 2.0 * grad[np + p];
+                            const double gz = level == 2 ? fld[3 * np + p] : 2.0 * grad[2 * np + p];
                             esig[p] = gx * gx + gy * gy + gz * gz;
                         }
                         if (level == 2)
                             etau[p] = fld[4 * np + p] > 0.0 ? fld[4 * np + p] : 0.0;
                     } else {
-                        const double ra = fld[p] > 0.0 ? fld[p] : 0.0;
-                        const double rb = fld[5 * np + p] > 0.0 ? fld[5 * np + p] : 0.0;
-                        erho[2 * p] = ra, erho[2 * p + 1] = rb;
+                        const double ra_raw = level == 2 ? fld[p] : rho[p];
+                        const double rb_raw = level == 2 ? fld[5 * np + p] : rho[np + p];
+                        erho[2 * p] = ra_raw > 0.0 ? ra_raw : 0.0;
+                        erho[2 * p + 1] = rb_raw > 0.0 ? rb_raw : 0.0;
                         if (level) {
-                            const double gax = fld[np + p], gay = fld[2 * np + p], gaz = fld[3 * np + p];
-                            const double gbx = fld[6 * np + p], gby = fld[7 * np + p], gbz = fld[8 * np + p];
+                            const double gax = level == 2 ? fld[np + p] : grad[p];
+                            const double gay = level == 2 ? fld[2 * np + p] : grad[np + p];
+                            const double gaz = level == 2 ? fld[3 * np + p] : grad[2 * np + p];
+                            const double gbx = level == 2 ? fld[6 * np + p] : grad[3 * np + p];
+                            const double gby = level == 2 ? fld[7 * np + p] : grad[4 * np + p];
+                            const double gbz = level == 2 ? fld[8 * np + p] : grad[5 * np + p];
                             esig[3 * p] = gax * gax + gay * gay + gaz * gaz;
                             esig[3 * p + 1] = gax * gbx + gay * gby + gaz * gbz;
                             esig[3 * p + 2] = gbx * gbx + gby * gby + gbz * gbz;

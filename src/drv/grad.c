@@ -3,26 +3,535 @@
 #include "gdft_hint.h"
 #include "gdft_trc.h"
 #include "priv.h"
+#include <stdlib.h>
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__AVX2__) && defined(__FMA__)
+#include <immintrin.h>
+#endif
+
+typedef int (*grad_cint_fn)(double *, const int *, const int *, const int *, int, const int *, int, const double *,
+    void *, double *);
+
+typedef struct {
+    int64_t nk;
+    int64_t k;
+} grad_ax_ord;
+
+static int grad_ax_cmp(const void *a, const void *b) {
+    const grad_ax_ord *xa = (const grad_ax_ord *)a, *xb = (const grad_ax_ord *)b;
+    return (xb->nk > xa->nk) - (xb->nk < xa->nk);
+}
+
+static inline int grad_tid(void) {
+#ifdef _OPENMP
+    return omp_get_thread_num();
+#else
+    return 0;
+#endif
+}
+
+static inline void grad_dot3_simd(const double *restrict blk, const double *restrict loc, int64_t size,
+    double *restrict orb, double *restrict aux_acc) {
+    const double *restrict v0 = blk;
+    const double *restrict v1 = blk + size;
+    const double *restrict v2 = blk + 2 * size;
+    double t0 = 0.0, t1 = 0.0, t2 = 0.0;
+    int64_t t = 0;
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    float64x2_t a0 = vdupq_n_f64(0.0), a1 = vdupq_n_f64(0.0), a2 = vdupq_n_f64(0.0);
+    for (; t + 2 <= size; t += 2) {
+        const float64x2_t lv = vld1q_f64(loc + t);
+        a0 = vfmaq_f64(a0, vld1q_f64(v0 + t), lv);
+        a1 = vfmaq_f64(a1, vld1q_f64(v1 + t), lv);
+        a2 = vfmaq_f64(a2, vld1q_f64(v2 + t), lv);
+    }
+    t0 = vaddvq_f64(a0);
+    t1 = vaddvq_f64(a1);
+    t2 = vaddvq_f64(a2);
+#elif defined(__AVX2__) && defined(__FMA__)
+    __m256d a0 = _mm256_setzero_pd(), a1 = _mm256_setzero_pd(), a2 = _mm256_setzero_pd();
+    for (; t + 4 <= size; t += 4) {
+        const __m256d lv = _mm256_loadu_pd(loc + t);
+        a0 = _mm256_fmadd_pd(_mm256_loadu_pd(v0 + t), lv, a0);
+        a1 = _mm256_fmadd_pd(_mm256_loadu_pd(v1 + t), lv, a1);
+        a2 = _mm256_fmadd_pd(_mm256_loadu_pd(v2 + t), lv, a2);
+    }
+    double b0[4], b1[4], b2[4];
+    _mm256_storeu_pd(b0, a0);
+    _mm256_storeu_pd(b1, a1);
+    _mm256_storeu_pd(b2, a2);
+    t0 = (b0[0] + b0[1]) + (b0[2] + b0[3]);
+    t1 = (b1[0] + b1[1]) + (b1[2] + b1[3]);
+    t2 = (b2[0] + b2[1]) + (b2[2] + b2[3]);
+#else
+#pragma omp simd reduction(+ : t0, t1, t2)
+    for (int64_t i = 0; i < size; i++) {
+        const double lv = loc[i];
+        t0 += v0[i] * lv;
+        t1 += v1[i] * lv;
+        t2 += v2[i] * lv;
+    }
+    t = size;
+#endif
+    for (; t < size; t++) {
+        const double lv = loc[t];
+        t0 += v0[t] * lv;
+        t1 += v1[t] * lv;
+        t2 += v2[t] * lv;
+    }
+    orb[0] += t0;
+    orb[1] += t1;
+    orb[2] += t2;
+    aux_acc[0] -= 2.0 * t0;
+    aux_acc[1] -= 2.0 * t1;
+    aux_acc[2] -= 2.0 * t2;
+}
+
+static int grad_df_coul_metric(const gdft_blas *bl, const gdft_dfit *d, int64_t n, const double *dens, int has_coul,
+    int nth, double *coeff, double *metric) {
+    const gdft_metfac *mf = &d->mf;
+    const int64_t naux = mf->naux, nfit = mf->nfit;
+    if (!has_coul) {
+        memset(coeff, 0, (size_t)naux * sizeof(double));
+        memset(metric, 0, (size_t)(naux * naux) * sizeof(double));
+        return 0;
+    }
+    if (d->pack) {
+        gdft_df_coul_store(bl, d->store, mf, n, d->pack, dens, 1, coeff, NULL, nth);
+    } else {
+        const gdft_mark mk = gdft_arena_mark();
+        double *g = gdft_take((size_t)(nfit > 0 ? nfit : 1) * sizeof(double));
+        if (!g || gdft_df_proj_mat(bl, d->store, nfit, n, dens, g, nth) != 0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        if (mf->low) {
+            memcpy(coeff, g, (size_t)naux * sizeof(double));
+            gdft_metfac_coeff(bl, mf, coeff, 1);
+        } else {
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, 1, nfit, 1.0, mf->rm12, nfit, g, 1, 0.0, coeff, 1);
+        }
+        gdft_arena_free(mk);
+    }
+#pragma omp parallel for schedule(static) num_threads(nth)
+    for (int64_t p = 0; p < naux; p++) {
+        const double cp = coeff[p];
+        double *restrict row = metric + p * naux;
+#pragma omp simd
+        for (int64_t q = 0; q < naux; q++)
+            row[q] = cp * coeff[q];
+    }
+    return 0;
+}
+
+static int grad_df_ex_gamma(const gdft_blas *bl, const gdft_dfit *d, int64_t n, const double *occ, int64_t no,
+    double hyb_x, int nth, double *gamma_out, double *metric) {
+    GDFT_SPAN_FN("drv");
+    const gdft_metfac *mf = &d->mf;
+    const int64_t naux = mf->naux, nfit = mf->nfit, nn = n * n, oo = no * no;
+    const int is_pk = gdft_df_store_is_pk(d->store);
+    const double *facs = gdft_df_store_dense(d->store);
+    const gdft_mark mk = gdft_arena_mark();
+    double *x = mf->low ? gamma_out : gdft_take((size_t)(nfit * oo) * sizeof(double));
+    int *fail_pad = gdft_take_zeros((size_t)(nth * 16) * sizeof(int));
+    if (!x || !fail_pad) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    const int saved = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads)
+        bl->set_threads(1);
+#pragma omp parallel num_threads(nth)
+    {
+        GDFT_SPAN_WORK("drv");
+        const gdft_mark tm = gdft_arena_mark();
+        double *half = gdft_take((size_t)(n * no) * sizeof(double));
+        double *bfull = is_pk ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
+        const int bad = !half || (is_pk && !bfull);
+        if (bad)
+            fail_pad[grad_tid() * 16] = 1;
+#pragma omp for schedule(static)
+        for (int64_t q = 0; q < nfit; q++) {
+            if (bad)
+                continue;
+            const double *bq = is_pk ? bfull : (facs + q * nn);
+            if (is_pk)
+                gdft_df_pk_unpack_nz(d->store, q, bfull);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, no, n, 1.0, bq, n, occ, no, 0.0, half, no);
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, no, no, n, 1.0, occ, no, half, no, 0.0, x + q * oo, no);
+        }
+        gdft_arena_free(tm);
+    }
+    if (bl->set_threads && saved > 0)
+        bl->set_threads(saved);
+    int failed = 0;
+    for (int t = 0; t < nth; t++)
+        failed |= fail_pad[t * 16];
+    if (!failed) {
+        if (mf->low)
+            gdft_metfac_rx(bl, mf, oo, gamma_out, nth);
+        else
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, naux, oo, nfit, 1.0, mf->rm12, nfit, x, oo, 0.0, gamma_out, oo);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, naux, naux, oo, -0.5 * hyb_x, gamma_out, oo, gamma_out, oo, 1.0, metric,
+            naux);
+    }
+    gdft_arena_free(mk);
+    return failed ? -1 : 0;
+}
+
+static void grad_df_scan_wmax(const double *restrict w_sk, const int64_t *restrict offs, int64_t norb, int64_t n,
+    int64_t nk, double *restrict wmax) {
+    const int64_t nn = n * n, npairs = norb * (norb + 1) / 2;
+    memset(wmax, 0, (size_t)npairs * sizeof(double));
+    for (int64_t c = 0; c < nk; c++) {
+        const double *restrict wc = w_sk + c * nn;
+        for (int64_t i = 0; i < norb; i++) {
+            const int64_t i0 = offs[i], i1 = offs[i + 1];
+            double *restrict wrow = wmax + i * (i + 1) / 2;
+            for (int64_t a = i0; a < i1; a++) {
+                const double *restrict row = wc + a * n;
+                for (int64_t j = 0; j <= i; j++) {
+                    const int64_t j0 = offs[j], j1 = offs[j + 1];
+                    double pk = wrow[j];
+                    GDFT_SIMD_GCC(omp simd reduction(max : pk))
+                    for (int64_t b = j0; b < j1; b++) {
+                        const double av = fabs(row[b]);
+                        pk = av > pk ? av : pk;
+                    }
+                    wrow[j] = pk;
+                }
+            }
+        }
+    }
+}
+
+static int grad_df_3c_stream(const gdft_blas *bl, const gdft_dfit *d, const gdft_job *job, const gdft_mol *m,
+    const double *schwarz, const double *dens, int has_coul, const double *coeff, const double *const *occ,
+    const double *const *gamma, const int64_t *no, int nset, double hyb_x, double gtol, int nth, double *orb_rows,
+    double *aux_rows) {
+    GDFT_SPAN_FN("drv");
+    const gdft_cint *ci = job->ci;
+    const int64_t norb = m->nbas, naxsh = d->nsh - norb, n = d->offs[norb], nn = n * n;
+    const int64_t npairs = norb * (norb + 1) / 2;
+    int64_t max_sh = 1, max_ax = 1, most_o = 0;
+    for (int64_t s = 0; s < d->nsh; s++) {
+        const int64_t w = d->offs[s + 1] - d->offs[s];
+        if (w > max_sh)
+            max_sh = w;
+        if (s >= norb && w > max_ax)
+            max_ax = w;
+    }
+    for (int s = 0; hyb_x != 0.0 && s < nset; s++)
+        if (no[s] > most_o)
+            most_o = no[s];
+    double max_schw = 0.0;
+    for (int64_t i = 0; i < norb; i++)
+        for (int64_t j = 0; j <= i; j++)
+            if (schwarz[i * norb + j] > max_schw)
+                max_schw = schwarz[i * norb + j];
+
+    void *opt = NULL;
+    ci->opt_iperi3c(&opt, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const int64_t w3 = gdft_query_work(ci->iperi3c, 3, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const grad_cint_fn fn3 = (grad_cint_fn)(uintptr_t)ci->iperi3c;
+
+    const gdft_mark mk = gdft_arena_mark();
+    grad_ax_ord *ord = gdft_take((size_t)(naxsh > 0 ? naxsh : 1) * sizeof(grad_ax_ord));
+    const int64_t wid = 3 * norb, wid_pad = ((wid + 7) & ~(int64_t)7);
+    double *parts = gdft_take_zeros((size_t)nth * (size_t)wid_pad * sizeof(double));
+    int *fail_pad = gdft_take_zeros((size_t)(nth * 16) * sizeof(int));
+    if (!ord || !parts || !fail_pad) {
+        ci->opt_del(&opt);
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t k = 0; k < naxsh; k++)
+        ord[k] = (grad_ax_ord) { d->offs[norb + k + 1] - d->offs[norb + k], k };
+    qsort(ord, (size_t)naxsh, sizeof(grad_ax_ord), grad_ax_cmp);
+
+    const int saved = bl->get_threads ? bl->get_threads() : 0;
+    if (bl->set_threads)
+        bl->set_threads(1);
+#pragma omp parallel num_threads(nth)
+    {
+        GDFT_SPAN_WORK("drv");
+        const gdft_mark tm = gdft_arena_mark();
+        const int tid = grad_tid();
+        double *mine = parts + (size_t)tid * (size_t)wid_pad;
+        double *w_sk = gdft_take((size_t)(max_ax * nn) * sizeof(double));
+        double *half = most_o ? gdft_take((size_t)(n * most_o) * sizeof(double)) : NULL;
+        double *blk = gdft_take((size_t)(3 * max_sh * max_sh * max_sh) * sizeof(double));
+        double *loc_ji = gdft_take((size_t)(max_sh * max_sh * max_sh) * sizeof(double));
+        double *loc_ij = gdft_take((size_t)(max_sh * max_sh * max_sh) * sizeof(double));
+        double *work = gdft_take((size_t)(w3 > 0 ? w3 : 1) * sizeof(double));
+        double *wmax = gdft_take((size_t)(npairs > 0 ? npairs : 1) * sizeof(double));
+        const int bad = !w_sk || (most_o && !half) || !blk || !loc_ji || !loc_ij || !work || !wmax;
+        if (bad)
+            fail_pad[tid * 16] = 1;
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t ak = 0; ak < naxsh; ak++) {
+            if (bad)
+                continue;
+            const int64_t k = ord[ak].k, sk = norb + k;
+            const int64_t k0 = d->offs[sk] - n, nk = d->offs[sk + 1] - d->offs[sk];
+            for (int64_t c = 0; c < nk; c++) {
+                double *restrict wc = w_sk + c * nn;
+                if (has_coul) {
+                    const double cp = coeff[k0 + c];
+#pragma omp simd
+                    for (int64_t e = 0; e < nn; e++)
+                        wc[e] = cp * dens[e];
+                } else {
+                    memset(wc, 0, (size_t)nn * sizeof(double));
+                }
+                for (int s = 0; hyb_x != 0.0 && s < nset; s++) {
+                    const int64_t o = no[s];
+                    if (!o)
+                        continue;
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, o, 1.0, occ[s], o, gamma[s] + (k0 + c) * o * o, o,
+                        0.0, half, o);
+                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, o, -0.5 * hyb_x, half, o, occ[s], o, 1.0, wc, n);
+                }
+            }
+            grad_df_scan_wmax(w_sk, d->offs, norb, n, nk, wmax);
+            double k_peak = 0.0;
+            for (int64_t p = 0; p < npairs; p++)
+                if (wmax[p] > k_peak)
+                    k_peak = wmax[p];
+            double aux_acc[3] = { 0.0, 0.0, 0.0 };
+            if (k_peak * max_schw < gtol) {
+                for (int ax = 0; ax < 3; ax++)
+                    aux_rows[3 * k + ax] = 0.0;
+                continue;
+            }
+            for (int64_t i = 0; i < norb; i++) {
+                const int64_t i0 = d->offs[i], ni = d->offs[i + 1] - i0;
+                const double *restrict wrow = wmax + i * (i + 1) / 2;
+                const double *restrict srow = schwarz + i * norb;
+                for (int64_t j = 0; j <= i; j++) {
+                    if (srow[j] * wrow[j] < gtol)
+                        continue;
+                    const int64_t j0 = d->offs[j], nj = d->offs[j + 1] - j0;
+                    const int64_t nij = ni * nj, size = nij * nk;
+                    if (i == j) {
+                        int shs[3] = { (int)i, (int)i, (int)sk };
+                        if (fn3(blk, NULL, shs, m->atm, m->natm, d->bas, d->nsh, d->env, opt, work)) {
+                            for (int64_t c = 0; c < nk; c++) {
+                                const double *restrict wc = w_sk + c * nn;
+                                double *restrict dst_c = loc_ji + c * nij;
+                                for (int64_t a = 0; a < ni; a++)
+                                    memcpy(dst_c + a * ni, wc + (i0 + a) * n + i0, (size_t)ni * sizeof(double));
+                            }
+                            grad_dot3_simd(blk, loc_ji, size, mine + 3 * i, aux_acc);
+                        }
+                    } else {
+                        int gathered = 0;
+                        int shs_ji[3] = { (int)j, (int)i, (int)sk };
+                        if (fn3(blk, NULL, shs_ji, m->atm, m->natm, d->bas, d->nsh, d->env, opt, work)) {
+                            for (int64_t c = 0; c < nk; c++) {
+                                const double *restrict wc = w_sk + c * nn;
+                                double *restrict dst_c = loc_ji + c * nij;
+                                for (int64_t a = 0; a < ni; a++)
+                                    memcpy(dst_c + a * nj, wc + (i0 + a) * n + j0, (size_t)nj * sizeof(double));
+                            }
+                            gathered = 1;
+                            grad_dot3_simd(blk, loc_ji, size, mine + 3 * j, aux_acc);
+                        }
+                        int shs_ij[3] = { (int)i, (int)j, (int)sk };
+                        if (fn3(blk, NULL, shs_ij, m->atm, m->natm, d->bas, d->nsh, d->env, opt, work)) {
+                            const double *use_ij = loc_ij;
+                            if (gathered) {
+                                if (ni == 1 || nj == 1) {
+                                    use_ij = loc_ji;
+                                } else {
+                                    for (int64_t c = 0; c < nk; c++) {
+                                        const double *restrict sc = loc_ji + c * nij;
+                                        double *restrict dc = loc_ij + c * nij;
+                                        for (int64_t a = 0; a < ni; a++)
+                                            for (int64_t b = 0; b < nj; b++)
+                                                dc[b * ni + a] = sc[a * nj + b];
+                                    }
+                                }
+                            } else {
+                                for (int64_t c = 0; c < nk; c++) {
+                                    const double *restrict wc = w_sk + c * nn;
+                                    double *restrict dc = loc_ij + c * nij;
+                                    for (int64_t b = 0; b < nj; b++)
+                                        for (int64_t a = 0; a < ni; a++)
+                                            dc[b * ni + a] = wc[(i0 + a) * n + j0 + b];
+                                }
+                            }
+                            grad_dot3_simd(blk, use_ij, size, mine + 3 * i, aux_acc);
+                        }
+                    }
+                }
+            }
+            for (int ax = 0; ax < 3; ax++)
+                aux_rows[3 * k + ax] = aux_acc[ax];
+        }
+        gdft_arena_free(tm);
+    }
+    if (bl->set_threads && saved > 0)
+        bl->set_threads(saved);
+    ci->opt_del(&opt);
+    int failed = 0;
+    for (int t = 0; t < nth; t++)
+        failed |= fail_pad[t * 16];
+    if (!failed) {
+        for (int64_t t = 0; t < wid; t++) {
+            double tot = 0.0;
+            for (int thr = 0; thr < nth; thr++)
+                tot += parts[(size_t)thr * (size_t)wid_pad + t];
+            orb_rows[t] = tot;
+        }
+    }
+    gdft_arena_free(mk);
+    return failed ? -1 : 0;
+}
+
+static int grad_df_2c_stream(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *metric, int nth,
+    double *rows) {
+    GDFT_SPAN_FN("drv");
+    const gdft_cint *ci = job->ci;
+    const int64_t norb = m->nbas, naxsh = d->nsh - norb, n = d->offs[norb], naux = d->offs[d->nsh] - n;
+    int64_t max_ax = 1;
+    for (int64_t s = norb; s < d->nsh; s++) {
+        const int64_t w = d->offs[s + 1] - d->offs[s];
+        if (w > max_ax)
+            max_ax = w;
+    }
+    const int64_t w2 = gdft_query_work(ci->iperi2c, 2, (int *)m->atm, m->natm, d->bas, d->nsh, d->env);
+    const grad_cint_fn fn2 = (grad_cint_fn)(uintptr_t)ci->iperi2c;
+    const gdft_mark mk = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)(nth * 16) * sizeof(int));
+    if (!fail_pad) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    memset(rows, 0, (size_t)(3 * naux) * sizeof(double));
+#pragma omp parallel num_threads(nth)
+    {
+        GDFT_SPAN_WORK("drv");
+        const gdft_mark tm = gdft_arena_mark();
+        double *blk = gdft_take((size_t)(3 * max_ax * max_ax) * sizeof(double));
+        double *work = gdft_take((size_t)(w2 > 0 ? w2 : 1) * sizeof(double));
+        const int bad = !blk || !work;
+        if (bad)
+            fail_pad[grad_tid() * 16] = 1;
+#pragma omp for schedule(dynamic, 1)
+        for (int64_t si = 0; si < naxsh; si++) {
+            if (bad)
+                continue;
+            const int64_t p0 = d->offs[norb + si] - n, ni = d->offs[norb + si + 1] - d->offs[norb + si];
+            for (int64_t sj = 0; sj < naxsh; sj++) {
+                const int64_t q0 = d->offs[norb + sj] - n, nj = d->offs[norb + sj + 1] - d->offs[norb + sj];
+                int shs[2] = { (int)(norb + si), (int)(norb + sj) };
+                if (!fn2(blk, NULL, shs, m->atm, m->natm, d->bas, d->nsh, d->env, NULL, work))
+                    continue;
+                const int64_t nij = ni * nj;
+                for (int ax = 0; ax < 3; ax++) {
+                    const double *restrict ba = blk + ax * nij;
+                    for (int64_t a = 0; a < ni; a++) {
+                        const double *restrict mrow = metric + (p0 + a) * naux + q0;
+                        double acc = 0.0;
+                        for (int64_t b = 0; b < nj; b++)
+                            acc += ba[b * ni + a] * mrow[b];
+                        rows[3 * (p0 + a) + ax] += acc;
+                    }
+                }
+            }
+        }
+        gdft_arena_free(tm);
+    }
+    int failed = 0;
+    for (int t = 0; t < nth; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(mk);
+    return failed ? -1 : 0;
+}
+
+static int grad_df_stream(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
+    const double *dens, int has_coul, const double *const *occ, const int64_t *no, int nset, double hyb_in,
+    double *grad) {
+    GDFT_SPAN_FN("drv");
+    const gdft_blas *bl = job->bl;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    const double hyb_x = (double)nset * hyb_in;
+    const double gtol = job->dfit_grad_tol > 0.0 ? job->dfit_grad_tol : 1e-11;
+    if (d->pack && hyb_x != 0.0)
+        return -1;
+    if (gdft_df_store_is_lazy_pk(d->store) && gdft_df_store_ensure(d->store) != 0)
+        return -1;
+    const int64_t norb = m->nbas, n = d->offs[norb], naux = d->offs[d->nsh] - n, nax = d->nsh - norb;
+    const gdft_mark mk = gdft_arena_mark();
+    double *coeff = gdft_take((size_t)naux * sizeof(double));
+    double *metric = gdft_take((size_t)(naux * naux) * sizeof(double));
+    double *orb = gdft_take_zeros((size_t)(3 * norb) * sizeof(double));
+    double *aux = gdft_take_zeros((size_t)(3 * nax) * sizeof(double));
+    double *rows = gdft_take((size_t)(3 * naux) * sizeof(double));
+    double *gamma[2] = { NULL, NULL };
+    int bad = !coeff || !metric || !orb || !aux || !rows;
+    if (!bad)
+        bad = grad_df_coul_metric(bl, d, n, dens, has_coul, nth, coeff, metric);
+    for (int s = 0; !bad && hyb_x != 0.0 && s < nset; s++) {
+        if (!no[s])
+            continue;
+        gamma[s] = gdft_take((size_t)(naux * no[s] * no[s]) * sizeof(double));
+        if (!gamma[s] || grad_df_ex_gamma(bl, d, n, occ[s], no[s], hyb_x, nth, gamma[s], metric) != 0)
+            bad = 1;
+    }
+    if (!bad) {
+        const double *g_ptrs[2] = { gamma[0], gamma[1] };
+        bad = grad_df_3c_stream(bl, d, job, m, schwarz, dens, has_coul, coeff, occ, g_ptrs, no, nset, hyb_x, gtol, nth,
+            orb, aux);
+    }
+    if (!bad)
+        bad = grad_df_2c_stream(d, job, m, metric, nth, rows);
+    if (!bad) {
+        for (int64_t s = 0; s < d->nsh; s++) {
+            const int64_t a = d->bas[s * BAS_SLOTS + ATOM_OF];
+            for (int k = 0; k < 3; k++) {
+                if (s < norb) {
+                    grad[3 * a + k] -= 2.0 * orb[3 * s + k];
+                    continue;
+                }
+                grad[3 * a + k] -= aux[3 * (s - norb) + k];
+                for (int64_t p = d->offs[s] - n; p < d->offs[s + 1] - n; p++)
+                    grad[3 * a + k] += rows[3 * p + k];
+            }
+        }
+    }
+    gdft_arena_free(mk);
+    return bad ? -1 : 0;
+}
 
 int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const double *dens, const double *wdens, int nthreads,
     double *grad) {
     GDFT_SPAN_FN("drv");
     const gdft_mark mark = gdft_arena_mark();
     const gdft_cint *ci = job->ci;
-    const int64_t n = m->nao, nn = n * n, shs[2] = { 0, m->nbas }, fns[3] = { ci->ipovlp, ci->ipkin, ci->ipnuc };
-    double *wide = gdft_take_zeros((size_t)(9 * nn) * sizeof(double));
-    double *core = gdft_take_zeros((size_t)(6 * nn) * sizeof(double));
+    const int64_t n = m->nao, nn = n * n, shs[2] = { 0, m->nbas };
+    double *ovlp = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+    double *core = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
+    double *tmp = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
     double *part = gdft_take_zeros((size_t)(3 * m->natm) * sizeof(double));
     int64_t *atom = gdft_take((size_t)n * sizeof(int64_t));
-    double *ovlp = core + 3 * nn;
-
-    for (int t = 0; t < 3; t++)
-        gdft_int_mat(fns[t], 0, gdft_query_work(fns[t], 2, m->atm, m->natm, m->bas, m->nbas, m->env),
-            wide + t * 3 * nn, m->ao_offs, shs, shs, 0, 3, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, nthreads);
-    for (int64_t e = 0; e < 3 * nn; e++) {
-        ovlp[e] = wide[e];
-        core[e] = wide[3 * nn + e] + wide[6 * nn + e];
+    if (!ovlp || !core || !tmp || !part || !atom) {
+        gdft_arena_free(mark);
+        return -1;
     }
+
+    gdft_int_mat(ci->ipovlp, 0, gdft_query_work(ci->ipovlp, 2, m->atm, m->natm, m->bas, m->nbas, m->env), ovlp,
+        m->ao_offs, shs, shs, 0, 3, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, nthreads);
+    gdft_int_mat(ci->ipkin, 0, gdft_query_work(ci->ipkin, 2, m->atm, m->natm, m->bas, m->nbas, m->env), core,
+        m->ao_offs, shs, shs, 0, 3, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, nthreads);
+    gdft_int_mat(ci->ipnuc, 0, gdft_query_work(ci->ipnuc, 2, m->atm, m->natm, m->bas, m->nbas, m->env), tmp,
+        m->ao_offs, shs, shs, 0, 3, n, n, m->atm, m->natm, m->bas, m->nbas, m->env, nthreads);
+#pragma omp simd
+    for (int64_t e = 0; e < 3 * nn; e++)
+        core[e] += tmp[e];
+
     const int64_t *restrict ao_sh = m->ao_sh, *restrict sh_atm = m->sh_atm;
     int64_t *restrict at = atom;
 #pragma omp simd
@@ -110,9 +619,9 @@ static int grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, co
     if (w->dfb) {
         const gdft_mark mark = gdft_arena_mark();
         double *two = gdft_take_zeros((size_t)(3 * m->natm) * sizeof(double));
-        status |= gdft_dfit_grad(&w->df, job, m, w->schwarz, w->D, occ_ptrs, nel, ns, two);
+        status |= grad_df_stream(&w->df, job, m, w->schwarz, w->D, 1, occ_ptrs, nel, ns, fs.hyb_x, two);
         if (w->df_lr.store && fs.hyb_lr != 0.0)
-            status |= gdft_dfit_grad_lr(&w->df_lr, job, m, w->schwarz, occ_ptrs, nel, ns, fs.hyb_lr, two);
+            status |= grad_df_stream(&w->df_lr, job, m, w->schwarz, w->D, 0, occ_ptrs, nel, ns, fs.hyb_lr, two);
         if (job->chk) {
             double *ref = gdft_take_zeros((size_t)(3 * m->natm) * sizeof(double));
             double worst = 0.0;

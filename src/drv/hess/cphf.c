@@ -223,7 +223,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                 {
                     const gdft_mark pm = gdft_arena_mark();
                     double *half = gdft_take((size_t)(qb * n * o) * sizeof(double));
-                    double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+                    double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
                     for (int64_t q0 = 0; q0 < nfit; q0 += qb) {
                         const int64_t qn = (nfit - q0) < qb ? (nfit - q0) : qb;
@@ -1136,6 +1136,151 @@ static int hess_build_nuc_raman(cphf_t *c, const gdft_wfn *w, const gdft_job *jo
 }
 
 
+static void hess_eckart_proj(int natm, int64_t nx, double *hess_out) {
+    for (int A = 0; A < natm; A++) {
+        double block[9];
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++) {
+                double sum = 0.0;
+                for (int B = 0; B < natm; B++)
+                    if (B != A)
+                        sum += hess_out[(3 * A + a) * nx + 3 * B + b];
+                block[3 * a + b] = -sum;
+            }
+        for (int a = 0; a < 3; a++)
+            for (int b = 0; b < 3; b++)
+                hess_out[(3 * A + a) * nx + 3 * A + b] = 0.5 * (block[3 * a + b] + block[3 * b + a]);
+    }
+    if (natm <= 1)
+        return;
+    const double inv_n = 1.0 / (double)natm;
+    double tot_m[3][3];
+    memset(tot_m, 0, sizeof(tot_m));
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 3; b++) {
+            double tsum = 0.0;
+            for (int A = 0; A < natm; A++)
+                for (int B = 0; B < natm; B++)
+                    tsum += hess_out[(3 * A + a) * nx + 3 * B + b];
+            tot_m[a][b] = tsum * inv_n * inv_n;
+        }
+    const gdft_mark pm = gdft_arena_mark();
+    double *rm = gdft_take((size_t)(natm * 9) * sizeof(double));
+    if (rm) {
+        for (int A = 0; A < natm; A++)
+            for (int a = 0; a < 3; a++)
+                for (int b = 0; b < 3; b++) {
+                    double s = 0.0;
+                    for (int B = 0; B < natm; B++)
+                        s += hess_out[(3 * A + a) * nx + 3 * B + b];
+                    rm[(A * 3 + a) * 3 + b] = s * inv_n;
+                }
+        for (int A = 0; A < natm; A++)
+            for (int B = 0; B < natm; B++)
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++)
+                        hess_out[(3 * A + a) * nx + 3 * B + b] += -rm[(A * 3 + a) * 3 + b]
+                            - rm[(B * 3 + b) * 3 + a] + tot_m[a][b];
+    }
+    gdft_arena_free(pm);
+}
+
+static int hess_dip_polar(cphf_t *c, const gdft_wfn *w, const gdft_mol *m, const gdft_skel *sk,
+    const gdft_pg_orb *pgo, int use_sym, int64_t nxu, double wgt, const double *rhs, const double *sol,
+    const double *res, const double *dip, const double *irp, double *rots[2], double *over, gdft_freq *out) {
+    const gdft_blas *bl = c->job->bl;
+    const int64_t n = w->n, nmo = w->nmo, nn = n * n, nx = sk->nx, dim = c->dim;
+    const int ns = m->nspin;
+    int status = 0;
+    memset(out->dipd, 0, (size_t)(3 * nx) * sizeof(double));
+    for (int64_t x = 0; x < nx; x++)
+        out->dipd[3 * x + x % 3] = (double)m->zval[x / 3];
+    for (int a = 0; a < 3; a++)
+        for (int b = 0; b < 3; b++) {
+            double *restrict acc = c->tmp;
+            memset(acc, 0, (size_t)n * sizeof(double));
+            for (int64_t nu = 0; nu < n; nu++) {
+                const double *restrict row = irp + (3 * b + a) * nn + nu * n, *restrict d = w->D_f + nu * n;
+                for (int64_t mu = 0; mu < n; mu++)
+                    acc[mu] += d[mu] * row[mu];
+            }
+            for (int64_t mu = 0; mu < n; mu++)
+                out->dipd[3 * (3 * sk->fn_atm[mu] + a) + b] += 2.0 * acc[mu];
+        }
+    for (int a = 0; a < 9; a++)
+        out->polar[a] = 0.0;
+    for (int s = 0; s < ns && !status; s++) {
+        const int64_t o = c->no[s], v = c->nv[s];
+        double *mo = gdft_take((size_t)(3 * o * nmo + 1) * sizeof(double));
+        if (!mo)
+            return -1;
+        to_mo(c, s, 3, dip, c->all[s], nmo, mo);
+        for (int64_t x = 0; x < nx; x++)
+            for (int64_t i = 0; i < o; i++)
+                memcpy(rots[s] + (x * o + i) * nmo + o, sol + x * dim + c->off[s] + i * v, (size_t)v * sizeof(double));
+        if (o) {
+            if (use_sym) {
+                double *rot_u = gdft_take((size_t)(nxu * o * nmo + 1) * sizeof(double));
+                double *ov_u = gdft_take((size_t)(3 * nxu + 1) * sizeof(double));
+                if (!rot_u || !ov_u)
+                    return -1;
+                for (int64_t xu = 0; xu < nxu; xu++)
+                    memcpy(rot_u + xu * o * nmo, rots[s] + pgo->u_map[xu] * o * nmo, (size_t)(o * nmo) * sizeof(double));
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, 3, o * nmo, 1.0, rot_u, o * nmo, mo, o * nmo, 0.0, ov_u, 3);
+                for (int A = 0; A < m->natm; A++) {
+                    const int u = pgo->atm_orbit[A], g = pgo->atm_g[A];
+                    const double *Rm = pgo->r_mat + g * 9;
+                    for (int a = 0; a < 3; a++)
+                        for (int b = 0; b < 3; b++) {
+                            double sum = 0.0;
+                            for (int c2 = 0; c2 < 3; c2++)
+                                for (int d2 = 0; d2 < 3; d2++)
+                                    sum += Rm[a * 3 + c2] * ov_u[(3 * u + c2) * 3 + d2] * Rm[b * 3 + d2];
+                            out->dipd[3 * (3 * A + a) + b] -= 2.0 * wgt * sum;
+                        }
+                }
+            } else {
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 3, o * nmo, 1.0, rots[s], o * nmo, mo, o * nmo, 0.0, over, 3);
+                for (int64_t e = 0; e < 3 * nx; e++)
+                    out->dipd[e] -= 2.0 * wgt * over[e];
+            }
+        }
+    }
+    if (!status && dim) {
+        const double *field = sol + nx * dim;
+        if (use_sym) {
+            double *res_u = gdft_take((size_t)(nxu * dim + 1) * sizeof(double));
+            double *ov_u = gdft_take((size_t)(3 * nxu + 1) * sizeof(double));
+            if (!res_u || !ov_u)
+                return -1;
+            for (int64_t xu = 0; xu < nxu; xu++)
+                memcpy(res_u + xu * dim, res + pgo->u_map[xu] * dim, (size_t)dim * sizeof(double));
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, 3, dim, 1.0, res_u, dim, field, dim, 0.0, ov_u, 3);
+            for (int A = 0; A < m->natm; A++) {
+                const int u = pgo->atm_orbit[A], g = pgo->atm_g[A];
+                const double *Rm = pgo->r_mat + g * 9;
+                for (int a = 0; a < 3; a++)
+                    for (int b = 0; b < 3; b++) {
+                        double sum = 0.0;
+                        for (int c2 = 0; c2 < 3; c2++)
+                            for (int d2 = 0; d2 < 3; d2++)
+                                sum += Rm[a * 3 + c2] * ov_u[(3 * u + c2) * 3 + d2] * Rm[b * 3 + d2];
+                        out->dipd[3 * (3 * A + a) + b] -= 2.0 * wgt * sum;
+                    }
+            }
+        } else {
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 3, dim, 1.0, res, dim, field, dim, 0.0, over, 3);
+            for (int64_t e = 0; e < 3 * nx; e++)
+                out->dipd[e] -= 2.0 * wgt * over[e];
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0, rhs + nx * dim, dim, field, dim, 0.0, over, 3);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0, field, dim, res + nx * dim, dim, 1.0, over, 3);
+        for (int e = 0; e < 9; e++)
+            out->polar[e] = 2.0 * wgt * over[e];
+    }
+    return status;
+}
+
 int gdft_hess_run_nuc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_freq *out,
     gdft_cphf_nuc *nuc_out) {
     GDFT_SPAN_FN("drv");
@@ -1338,153 +1483,13 @@ int gdft_hess_run_nuc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         for (int64_t x = 0; x < nx; x++)
             for (int64_t y = 0; y < nx; y++)
                 out->hess[x * nx + y] = 0.5 * (hess[x * nx + y] + hess[y * nx + x]);
-        /* translational invariance fixes the blocks of one atom: the quadrature does not move its points with the
-         * nuclei, and these blocks carry nearly all of that error */
-        for (int A = 0; A < m->natm; A++) {
-            double block[9];
-            for (int a = 0; a < 3; a++)
-                for (int b = 0; b < 3; b++) {
-                    double sum = 0.0;
-                    for (int B = 0; B < m->natm; B++)
-                        if (B != A)
-                            sum += out->hess[(3 * A + a) * nx + 3 * B + b];
-                    block[3 * a + b] = -sum;
-                }
-            for (int a = 0; a < 3; a++)
-                for (int b = 0; b < 3; b++)
-                    out->hess[(3 * A + a) * nx + 3 * A + b] = 0.5 * (block[3 * a + b] + block[3 * b + a]);
-        }
-        /* Exact symmetric Eckart translational projection H <- P_T H P_T (eliminates antisymmetric
-         * quadrature residual from H_AA symmetrization so sum_A H_AB == 0 identically). */
-        if (m->natm > 1) {
-            const double inv_n = 1.0 / (double)m->natm;
-            double tot_m[3][3];
-            memset(tot_m, 0, sizeof(tot_m));
-            for (int a = 0; a < 3; a++)
-                for (int b = 0; b < 3; b++) {
-                    double tsum = 0.0;
-                    for (int A = 0; A < m->natm; A++)
-                        for (int B = 0; B < m->natm; B++)
-                            tsum += out->hess[(3 * A + a) * nx + 3 * B + b];
-                    tot_m[a][b] = tsum * inv_n * inv_n;
-                }
-            const gdft_mark pm = gdft_arena_mark();
-            double *rm = gdft_take((size_t)(m->natm * 9) * sizeof(double));
-            if (rm) {
-                for (int A = 0; A < m->natm; A++)
-                    for (int a = 0; a < 3; a++)
-                        for (int b = 0; b < 3; b++) {
-                            double s = 0.0;
-                            for (int B = 0; B < m->natm; B++)
-                                s += out->hess[(3 * A + a) * nx + 3 * B + b];
-                            rm[(A * 3 + a) * 3 + b] = s * inv_n;
-                        }
-                for (int A = 0; A < m->natm; A++)
-                    for (int B = 0; B < m->natm; B++)
-                        for (int a = 0; a < 3; a++)
-                            for (int b = 0; b < 3; b++)
-                                out->hess[(3 * A + a) * nx + 3 * B + b] += -rm[(A * 3 + a) * 3 + b]
-                                    - rm[(B * 3 + b) * 3 + a] + tot_m[a][b];
-            }
-            gdft_arena_free(pm);
-        }
+        hess_eckart_proj(m->natm, nx, out->hess);
     }
-    /* dipole derivatives: nuclei, moving basis functions, then orbital rotations */
     double *irp = status ? NULL : gdft_vec_ints(job->ci->irp, m, m->env, 9, job->nthreads);
     status |= !irp;
     if (!status) {
-        memset(out->dipd, 0, (size_t)(3 * nx) * sizeof(double));
-        for (int64_t x = 0; x < nx; x++)
-            out->dipd[3 * x + x % 3] = (double)m->zval[x / 3];
-        /* the density is symmetric, so its rows run along the rows of the integrals */
-        for (int a = 0; a < 3; a++)
-            for (int b = 0; b < 3; b++) {
-                double *restrict acc = c.tmp;
-                memset(acc, 0, (size_t)n * sizeof(double));
-                for (int64_t nu = 0; nu < n; nu++) {
-                    const double *restrict row = irp + (3 * b + a) * nn + nu * n, *restrict d = w->D_f + nu * n;
-                    for (int64_t mu = 0; mu < n; mu++)
-                        acc[mu] += d[mu] * row[mu];
-                }
-                for (int64_t mu = 0; mu < n; mu++)
-                    out->dipd[3 * (3 * sk.fn_atm[mu] + a) + b] += 2.0 * (double)acc[mu];
-            }
-        for (int a = 0; a < 9; a++)
-            out->polar[a] = 0.0;
-    }
-    for (int s = 0; s < ns && !status; s++) {
-        const int64_t o = c.no[s], v = c.nv[s];
-        double *mo = gdft_take((size_t)(3 * o * nmo + 1) * sizeof(double));
-        status = !mo;
-        if (status)
-            break;
-        to_mo(&c, s, 3, dip, c.all[s], nmo, mo);
-        for (int64_t x = 0; x < nx; x++)
-            for (int64_t i = 0; i < o; i++)
-                memcpy(part[s].rot + (x * o + i) * nmo + o, sol + x * dim + c.off[s] + i * v, (size_t)v * sizeof(double));
-        if (o) {
-            if (use_sym) {
-                double *rot_u = gdft_take((size_t)(nxu * o * nmo + 1) * sizeof(double));
-                double *ov_u = gdft_take((size_t)(3 * nxu + 1) * sizeof(double));
-                if (!rot_u || !ov_u)
-                    status = -1;
-                else {
-                    for (int64_t xu = 0; xu < nxu; xu++)
-                        memcpy(rot_u + xu * o * nmo, part[s].rot + pgo.u_map[xu] * o * nmo, (size_t)(o * nmo) * sizeof(double));
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, 3, o * nmo, 1.0, rot_u, o * nmo, mo, o * nmo, 0.0, ov_u, 3);
-                    for (int A = 0; A < m->natm; A++) {
-                        const int u = pgo.atm_orbit[A], g = pgo.atm_g[A];
-                        const double *R = pgo.r_mat + g * 9;
-                        for (int a = 0; a < 3; a++)
-                            for (int b = 0; b < 3; b++) {
-                                double sum = 0.0;
-                                for (int c2 = 0; c2 < 3; c2++)
-                                    for (int d2 = 0; d2 < 3; d2++)
-                                        sum += (double)R[a * 3 + c2] * (double)ov_u[(3 * u + c2) * 3 + d2] * (double)R[b * 3 + d2];
-                                out->dipd[3 * (3 * A + a) + b] -= 2.0 * wgt * sum;
-                            }
-                    }
-                }
-            } else {
-                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 3, o * nmo, 1.0, part[s].rot, o * nmo, mo, o * nmo, 0.0, over, 3);
-                for (int64_t e = 0; e < 3 * nx; e++)
-                    out->dipd[e] -= 2.0 * wgt * (double)over[e];
-            }
-        }
-    }
-    if (!status && dim) {
-        const double *field = sol + nx * dim;
-        if (use_sym) {
-            double *res_u = gdft_take((size_t)(nxu * dim + 1) * sizeof(double));
-            double *ov_u = gdft_take((size_t)(3 * nxu + 1) * sizeof(double));
-            if (!res_u || !ov_u)
-                status = -1;
-            else {
-                for (int64_t xu = 0; xu < nxu; xu++)
-                    memcpy(res_u + xu * dim, res + pgo.u_map[xu] * dim, (size_t)dim * sizeof(double));
-                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nxu, 3, dim, 1.0, res_u, dim, field, dim, 0.0, ov_u, 3);
-                for (int A = 0; A < m->natm; A++) {
-                    const int u = pgo.atm_orbit[A], g = pgo.atm_g[A];
-                    const double *R = pgo.r_mat + g * 9;
-                    for (int a = 0; a < 3; a++)
-                        for (int b = 0; b < 3; b++) {
-                            double sum = 0.0;
-                            for (int c2 = 0; c2 < 3; c2++)
-                                for (int d2 = 0; d2 < 3; d2++)
-                                    sum += (double)R[a * 3 + c2] * (double)ov_u[(3 * u + c2) * 3 + d2] * (double)R[b * 3 + d2];
-                            out->dipd[3 * (3 * A + a) + b] -= 2.0 * wgt * sum;
-                        }
-                }
-            }
-        } else {
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nx, 3, dim, 1.0, res, dim, field, dim, 0.0, over, 3);
-            for (int64_t e = 0; e < 3 * nx; e++)
-                out->dipd[e] -= 2.0 * wgt * (double)over[e];
-        }
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0, rhs + nx * dim, dim, field, dim, 0.0, over, 3);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, 3, 3, dim, 1.0, field, dim, res + nx * dim, dim, 1.0, over, 3);
-        for (int e = 0; e < 9; e++)
-            out->polar[e] = 2.0 * wgt * (double)over[e];
+        double *rots_dp[2] = { part[0].rot, part[1].rot };
+        status = hess_dip_polar(&c, w, m, &sk, &pgo, use_sym, nxu, wgt, rhs, sol, res, dip, irp, rots_dp, over, out);
     }
     if (!status && (nuc_out || out->polard)) {
         double *rots_in[2] = { part[0].rot, part[1].rot };
