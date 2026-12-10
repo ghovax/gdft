@@ -10,6 +10,7 @@
 #include <time.h>
 
 /* libcint table layout (cint.h), which the library does not include */
+#ifndef ATM_SLOTS
 enum { ATM_SLOTS = 6,
     BAS_SLOTS = 8,
     PTR_ENV_START = 20 };
@@ -21,6 +22,7 @@ enum { ATOM_OF = 0,
     NCTR_OF = 3,
     PTR_EXP = 5,
     PTR_COEFF = 6 };
+#endif
 
 #define BOHR_ANG 1.8897261246257702
 
@@ -321,7 +323,6 @@ int gdft_nbo_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
 int gdft_pop_ext_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
 int gdft_diel_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, gdft_spec *spec);
 int gdft_boys_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec);
-int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr);
 int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr,
     double *grad);
 /* irreps of the first cnt orbitals of c (nao, nmo) into prop */
@@ -351,8 +352,6 @@ int gdft_mp2_hess_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     const gdft_cphf_nuc *nuc, double wt, double *hess, double *dipd, double *grad);
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
     gdft_res *res);
-int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    gdft_freq *freq);
 
 typedef struct {
     int64_t n, npair;
@@ -387,4 +386,8 @@ int gdft_cosx_hess_skel(const gdft_cosx *cx, const gdft_blas *bl, const gdft_cin
     const int64_t *ao_atm, const int64_t *grid_own, const double *rad_wts, const double *inv_dist, const double *adj,
     const double *S_d, const double *D_s, int nspin, double hyb_x, int nthreads, double *hess_out);
 
-
+/* Mixed Cartesian orbital / spherical fitting libcint bridges (src/drv/mixed.c). */
+typedef int gdft_intg_fn(double *out, int *dims, int *shls, int *atm, int natm, int *bas, int nbas, double *env,
+    void *opt, double *cache);
+gdft_intg_fn gdft_eri2c_mixed, gdft_eri3c_mixed, gdft_iperi2c_mixed, gdft_iperi3c_mixed;
+gdft_intg_fn gdft_eri3c_ipip_mixed, gdft_eri3c_ipvip_mixed, gdft_eri2c_ipip_mixed, gdft_eri2c_ipvip_mixed;

@@ -10,11 +10,11 @@ from typing import Any
 
 import numpy as np
 
-from .. import pgauss as _pgauss
 from .. import units as _units
 from .._bridge import ELEMENTS
 from ..errors import GDFTValidationError
 from ..gto import Mole
+from . import pgauss as _pgauss
 from .zmat import (
     _SYM_TO_Z,
     _is_cartesian_row,
@@ -834,7 +834,7 @@ class G16Result:
     _parsed: dict[str, Any] | None = field(default=None, repr=False)
 
     def parse(self) -> dict[str, Any]:
-        """Parse the Gaussian output log with compiled C11 gdft.pgauss.parse_log."""
+        """Parse the Gaussian output log with pure-Python gdft.g16.pgauss.parse_log."""
         if self._parsed is None:
             self._parsed = _pgauss.parse_log(self.log)
         return self._parsed

@@ -118,6 +118,8 @@ typedef struct {
     const char *solvent; /* solvent name when solv_model != NONE */
     double solv_eps; /* optional static dielectric override (> 1.0) */
     double solv_eps_inf; /* optional optical dielectric override (> 1.0) */
+    int smd_aq; /* 1 for aqueous SMD parameters */
+    double smd_a, smd_b, smd_g, smd_phi, smd_psi; /* SMD solvent descriptors */
     double efield[3]; /* external electric field in atomic units */
     int guess_mix; /* mix HOMO/LUMO for UHF symmetry breaking */
     int nosymm; /* disable point-group symmetry */
@@ -916,6 +918,74 @@ int gdft_ad_basis_eri_fd(int64_t cint2e_fn, const int *atm, int natm, const int 
     const double *env, int env_len, const int64_t *ao_offs, int64_t nao, const double *q_sym,
     const double *dm_sym, const int64_t *env_indices, int n_idx, double fd_eps, int nthreads,
     double *out_2e);
+
+
+/** @brief Populate a `gdft_job` from molecular spec `mol`, optional SCF config `scf`, and functional handle `f`; returns 0 on success. */
+int gdft_job_setup(gdft_job *job, const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_func_handle *f,
+    int nthreads, int *ncore_out, char *err, size_t cap);
+
+/** @brief Execute an SCF/DFT single-point energy calculation into `out`, writing diagnostics to `diag`; returns 0 on success. */
+int gdft_exec_scf(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_ckpt *guess, gdft_mf_res *out,
+    gdft_diag *diag);
+
+/** @brief Execute an analytical nuclear gradient calculation into `out`, writing diagnostics to `diag`; returns 0 on success. */
+int gdft_exec_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_grad_cfg *cfg, gdft_grad_res *out, gdft_diag *diag);
+
+/** @brief Execute an analytical nuclear Hessian and harmonic frequency calculation into `out`; returns 0 on success. */
+int gdft_exec_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_hess_cfg *cfg, gdft_hess_res *out, gdft_diag *diag);
+
+/** @brief Execute an analytical DF-MP2 nuclear Hessian and harmonic frequency calculation into `out`; returns 0 on success. */
+int gdft_exec_mp2_hess(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_mp2_cfg *mcfg, const gdft_hess_cfg *hcfg, gdft_hess_res *out, gdft_diag *diag);
+
+/** @brief Execute an MP2 correlation energy calculation into `out`, writing diagnostics to `diag`; returns 0 on success. */
+int gdft_exec_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_mp2_cfg *cfg,
+    gdft_mp2_res *out, gdft_diag *diag);
+
+/** @brief Execute a DLPNO-MP2 local correlation energy calculation into `out`; returns 0 on success. */
+int gdft_exec_dlpno_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_mp2_cfg *cfg, double tcut_pno, double tcut_pairs, gdft_mp2_res *out, gdft_diag *diag);
+
+/** @brief Execute an analytical DLPNO-MP2 nuclear gradient calculation into `out`; returns 0 on success. */
+int gdft_exec_dlpno_mp2_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
+    const gdft_mp2_cfg *cfg, double tcut_pno, double tcut_pairs, gdft_grad_res *out, gdft_diag *diag);
+
+/** @brief Execute a coupled-cluster (CCSD / CCSD(T) / EOM-CCSD) calculation into `out`; returns 0 on success. */
+int gdft_exec_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_cc_cfg *cfg,
+    gdft_cc_res *out, gdft_diag *diag);
+
+/** @brief Execute a TD-DFT / TDA / CIS excited-state calculation into `out`; returns 0 on success. */
+int gdft_exec_td(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_td_cfg *cfg,
+    gdft_td_res *out, gdft_diag *diag);
+
+/** @brief Execute a multireference CASSCF / MRCI calculation into `out`; returns 0 on success. */
+int gdft_exec_cas(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_cas_cfg *cfg,
+    gdft_cas_res *out, gdft_diag *diag);
+
+/** @brief Execute a geometry optimization or transition-state search into `out`; returns 0 on success. */
+int gdft_exec_opt(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_ckpt *guess,
+    const gdft_opt_cfg *cfg, gdft_opt_res *out, gdft_diag *diag);
+
+/** @brief Execute an intrinsic reaction coordinate (IRC) path calculation into `out`; returns 0 on success. */
+int gdft_exec_irc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_irc_cfg *cfg, int has_ts_or_hess,
+    gdft_irc_res *out, gdft_diag *diag);
+
+/** @brief Execute a relaxed potential energy surface scan into `out`; returns 0 on success. */
+int gdft_exec_scan(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_scan_cfg *cfg, gdft_scan_res *out,
+    gdft_diag *diag);
+
+/** @brief Execute a wavefunction stability analysis into `out`; returns 0 on success. */
+int gdft_exec_stab(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_stab_cfg *cfg,
+    gdft_stab_res *out, gdft_diag *diag);
+
+/** @brief Execute molecular properties (NMR, EPR, polarizability, NBO, population) into `out`; returns 0 on success. */
+int gdft_exec_prop(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_prop_cfg *cfg,
+    gdft_prop_res *out, gdft_diag *diag);
+
+/** @brief Execute a multi-step composable workflow DAG `plan` into `out`; returns 0 on success. */
+int gdft_exec_workflow(const gdft_wf_plan *plan, gdft_wf_res *out, gdft_diag *diag);
 
 #ifdef __cplusplus
 }

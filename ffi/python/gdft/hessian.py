@@ -11,7 +11,6 @@ import numpy as np
 from . import _ffi as ffi
 from ._bridge import (
     copy_double_ptr,
-    require_lib_g16,
     require_lib_gdft,
 )
 from ._intor import get_blas_ptr
@@ -87,7 +86,7 @@ class Hessian:
         mf_ptr = ctypes.byref(self.base._c_res) if self.base._c_res is not None else None
         out = ffi.gdft_hess_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_hess(
+        rc = require_lib_gdft().gdft_exec_hess(
             ctypes.byref(spec),
             ctypes.byref(scfg),
             mf_ptr,

@@ -189,13 +189,6 @@ def require_lib_gdft() -> Any:
     return ffi.LIB_GDFT
 
 
-def require_lib_g16() -> Any:
-    """Return the loaded ``libgdft_g16`` ctypes library handle, raising ``GDFTError`` if unavailable."""
-    if ffi.LIB_G16 is None:
-        raise GDFTError("libgdft_g16 shared library not found in build/")
-    return ffi.LIB_G16
-
-
 def copy_double_ptr(ptr: Any, shape: tuple[int, ...]) -> np.ndarray | None:
     """Copy a C ``double *`` buffer of ``shape`` into a new ``float64`` NumPy array, or ``None`` if null."""
     if not ptr:

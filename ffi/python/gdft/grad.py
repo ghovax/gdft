@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import copy_double_ptr, require_lib_g16, require_lib_gdft
+from ._bridge import copy_double_ptr, require_lib_gdft
 from .errors import check_rc
 from .scf import _SCFBase
 
@@ -47,7 +47,7 @@ class Gradients:
         mf_ptr = ctypes.byref(self.base._c_res) if self.base._c_res is not None else None
         out = ffi.gdft_grad_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_grad(
+        rc = require_lib_gdft().gdft_exec_grad(
             ctypes.byref(spec),
             ctypes.byref(scfg),
             mf_ptr,
@@ -92,7 +92,7 @@ class Gradients:
 
 
 def _dlpno_mp2_grad_fn() -> Any:
-    lib = require_lib_g16()
+    lib = require_lib_gdft()
     fn = lib.gdft_exec_dlpno_mp2_grad
     fn.argtypes = [
         ctypes.POINTER(ffi.gdft_mol_spec),

@@ -7,7 +7,7 @@ import ctypes
 import numpy as np
 import pytest
 from gdft import _ffi as ffi
-from gdft._bridge import require_lib_g16
+from gdft._bridge import require_lib_gdft
 from gdft.pbc.dfpt import DFPT, bz_path_3d
 from gdft.pbc.gto import Cell
 from gdft.pbc.gw import KGW
@@ -29,7 +29,7 @@ def _pbc_force(cell: Cell, xyz_bohr: np.ndarray, nthreads: int = 2) -> np.ndarra
     ).build()
     job, _in_job, fn_handle = _init_pbc_c_job(c2, nthreads=nthreads)
     lib = ffi.LIB_GDFT
-    lib16 = require_lib_g16()
+    lib = require_lib_gdft()
     try:
         g = np.zeros(3 * c2.natm, dtype=np.float64)
         res = ffi.gdft_res()
@@ -38,7 +38,7 @@ def _pbc_force(cell: Cell, xyz_bohr: np.ndarray, nthreads: int = 2) -> np.ndarra
         assert rc == 0, f"gdft_pbc_run failed with rc={rc}"
         return g
     finally:
-        lib16.g16_func_close(fn_handle)
+        lib.gdft_func_close(fn_handle)
 
 
 def _cell_eps00_bare(cell: Cell) -> float:

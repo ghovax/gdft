@@ -20,7 +20,6 @@ from ._bridge import (
     c_str,
     ptr_double,
     ptr_int,
-    require_lib_g16,
     require_lib_gdft,
 )
 from .errors import GDFTValidationError, check_rc
@@ -167,7 +166,7 @@ def _normalize_elem_map(
 
 
 def _validate_basis_name(name: str, field: str) -> None:
-    """Validate that a single named basis or ECP set exists in libgdft_g16."""
+    """Validate that a single named basis or ECP set exists in libgdft."""
     low = name.strip().lower()
     if low in ("gen", "genecp"):
         raise GDFTValidationError(
@@ -175,7 +174,7 @@ def _validate_basis_name(name: str, field: str) -> None:
             code=ffi.GDFT_ERR_BASIS,
             field=field,
         )
-    if not require_lib_g16().gdft_basis_exists(c_str(name)):
+    if not require_lib_gdft().gdft_basis_exists(c_str(name)):
         raise GDFTValidationError(
             f"unknown {field} set '{name}'",
             code=ffi.GDFT_ERR_BASIS,
@@ -240,7 +239,7 @@ class Mole:
         return self
 
     def _validate_basis_ecp(self) -> None:
-        """Validate string or per-element dict basis and ECP specifications against libgdft_g16."""
+        """Validate string or per-element dict basis and ECP specifications against libgdft."""
         unique_z = list(dict.fromkeys(int(z) for z in self._z))
         if isinstance(self.basis, str):
             _validate_basis_name(self.basis, "basis")
@@ -286,7 +285,7 @@ class Mole:
             )
 
     def _resolve_basis_ecp(self) -> tuple[str, str | None, str | None]:
-        """Resolve basis and ECP into ``(basis_wire, gen_text, ecp_text)`` for C libgdft_g16."""
+        """Resolve basis and ECP into ``(basis_wire, gen_text, ecp_text)`` for C libgdft."""
         if isinstance(self.basis, str):
             b_clean = self.basis.strip()
             if self.ecp is None or (isinstance(self.ecp, str) and not self.ecp.strip()):

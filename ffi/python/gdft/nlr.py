@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import require_lib_g16, require_lib_gdft
+from ._bridge import require_lib_gdft
 from .ad import _c_job_mf
 from .errors import GDFTValidationError, check_rc
 from .scf import _resolve_nthreads, _SCFBase
@@ -307,7 +307,7 @@ class NLR:
             and dynamic polarizabilities ``alpha_w1``, ``alpha_w2``, ``alpha_ws``.
         """
         lib = require_lib_gdft()
-        lib_g16 = require_lib_g16()
+        lib = require_lib_gdft()
         job, _inp, func, _buf, nth = _prep_job(self.mf, self.cfg)
         try:
             c_cfg = self.cfg.to_c(nthreads=nth)
@@ -332,7 +332,7 @@ class NLR:
             )
         finally:
             if func:
-                lib_g16.g16_func_close(func)
+                lib.gdft_func_close(func)
 
     def shg(self, omega: float) -> BetaResult:
         """Compute Second Harmonic Generation ``beta(-2 omega; omega, omega)`` in a.u.
@@ -364,7 +364,7 @@ class NLR:
             ``gamma`` (3, 3, 3, 3), and isotropic ``gamma_iso`` in atomic units.
         """
         lib = require_lib_gdft()
-        lib_g16 = require_lib_g16()
+        lib = require_lib_gdft()
         job, _inp, func, _buf, nth = _prep_job(self.mf, self.cfg)
         try:
             c_cfg = self.cfg.to_c(nthreads=nth)
@@ -379,7 +379,7 @@ class NLR:
             )
         finally:
             if func:
-                lib_g16.g16_func_close(func)
+                lib.gdft_func_close(func)
 
     def ord(self, omega: float, *, gauge: str | None = None) -> ORDResult:
         """Compute frequency-dependent Optical Rotation Dispersion (ORD) tensor ``G'(omega)``.
@@ -396,7 +396,7 @@ class NLR:
         if abs(float(omega)) < 1e-12:
             raise GDFTValidationError("ORD frequency omega must be non-zero", code=ffi.GDFT_ERR_PARAM, field="omega")
         lib = require_lib_gdft()
-        lib_g16 = require_lib_g16()
+        lib = require_lib_gdft()
         job, _inp, func, _buf, nth = _prep_job(self.mf, self.cfg)
         try:
             c_cfg = self.cfg.to_c(nthreads=nth)
@@ -422,7 +422,7 @@ class NLR:
             )
         finally:
             if func:
-                lib_g16.g16_func_close(func)
+                lib.gdft_func_close(func)
 
     def tpa_cd(self, *, n_states: int | None = None) -> TPACDResult:
         """Compute excited-state TPA tensors, ECD rotatory strengths, and MCD Faraday B-terms.
@@ -436,7 +436,7 @@ class NLR:
             circular TPA strengths, and MCD Faraday B-terms in atomic units.
         """
         lib = require_lib_gdft()
-        lib_g16 = require_lib_g16()
+        lib = require_lib_gdft()
         job, _inp, func, _buf, nth = _prep_job(self.mf, self.cfg)
         try:
             c_cfg = self.cfg.to_c(nthreads=nth)
@@ -480,7 +480,7 @@ class NLR:
             )
         finally:
             if func:
-                lib_g16.g16_func_close(func)
+                lib.gdft_func_close(func)
 
 
 def hyperpolar_beta(

@@ -1,7 +1,9 @@
 /* libcint, libxc, BLAS and basis tables of a molecular job. */
 #include "cint.h"
 #include "cint_funcs.h"
-#include "g16.h"
+#include "gdft/gdft_api.h"
+#include "priv.h"
+#include <stdio.h>
 #include "gdft/gdft_gbs.h"
 #include "test_blas.h"
 #include "xc.h"
@@ -20,130 +22,125 @@ extern void int3c2e_optimizer(CINTOpt **opt, int *atm, int natm, int *bas, int n
 
 _Static_assert(ATM_SLOTS == 6 && BAS_SLOTS == 8 && PTR_ENV_START == 20 && PTR_EXP == 5 && PTR_COEFF == 6,
     "libcint layout differs from src/drv/priv.h");
-_Static_assert(sizeof(gjf_mod) == sizeof(gdft_mod) && offsetof(gjf_mod, x) == offsetof(gdft_mod, x),
-    "gjf_mod must mirror gdft_mod: setup.c casts one to the other");
 
-static const double SCF_TIGHT_ERR = 1e-7;
-/* correlated energies and their derivatives are not variational in the orbitals: first order in the SCF error */
-static const double SCF_CORR_ERR = 1e-8;
 /* the all-electron range of the fitting sets, and the smallest core of a potential beyond it */
 enum { FIT_ZMAX = 36,
     FIT_NCORE = 28 };
 
 typedef void cint_opt_fn(CINTOpt **, int *, int, int *, int, double *);
 
-enum { G16_MAX_XC = 4 };
+enum { GDFT_MAX_XC = 4 };
 
-struct g16_func {
+struct gdft_func_handle {
     int nxc;
-    xc_func_type xc[G16_MAX_XC];
-    int64_t kinds[G16_MAX_XC];
-    double wts[G16_MAX_XC];
-    void *handles[G16_MAX_XC], *fns[G16_MAX_XC];
+    xc_func_type xc[GDFT_MAX_XC];
+    int64_t kinds[GDFT_MAX_XC];
+    double wts[GDFT_MAX_XC];
+    void *handles[GDFT_MAX_XC], *fns[GDFT_MAX_XC];
     /* spin-polarized objects for the second derivatives of excited states */
     int npol;
-    xc_func_type pol[G16_MAX_XC];
-    double pol_wts[G16_MAX_XC];
-    void *pol_handles[G16_MAX_XC], *vxc[G16_MAX_XC], *fxc[G16_MAX_XC], *kxc[G16_MAX_XC];
-    int fxc_kind[G16_MAX_XC];
+    xc_func_type pol[GDFT_MAX_XC];
+    double pol_wts[GDFT_MAX_XC];
+    void *pol_handles[GDFT_MAX_XC], *vxc[GDFT_MAX_XC], *fxc[GDFT_MAX_XC], *kxc[GDFT_MAX_XC];
+    int fxc_kind[GDFT_MAX_XC];
     gdft_func func;
     /* the same functional over spin densities: spin-polarized libxc objects where libxc evaluates it */
     int nup;
-    xc_func_type up[G16_MAX_XC];
-    void *up_handles[G16_MAX_XC];
+    xc_func_type up[GDFT_MAX_XC];
+    void *up_handles[GDFT_MAX_XC];
     gdft_func ufunc;
 };
 
 typedef struct {
     const char *name;
     int level, cnt, builtin;
-    int xc_id[G16_MAX_XC], kind[G16_MAX_XC];
-    double wt[G16_MAX_XC];
+    int xc_id[GDFT_MAX_XC], kind[GDFT_MAX_XC];
+    double wt[GDFT_MAX_XC];
     double hyb_x;
 } func_spec_t;
 
-static const func_spec_t FUNC_SPECS[GJF_FUNC_COUNT] = {
-    [GJF_HF] = { "HF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_SVWN5] = { "SVWN5", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_PBE] = { "PBEPBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 1.0, 1.0 }, 0.0 },
-    [GJF_BLYP] = { "BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_BP86] = { "BP86", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_P86 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_OLYP] = { "OLYP", 1, 2, 0, { XC_GGA_X_OPTX, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_PW91] = { "PW91PW91", 1, 2, 0, { XC_GGA_X_PW91, XC_GGA_C_PW91 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_B3LYP] = { "B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_B3LYP, 0 }, { GDFT_XC_B3LYP, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_PBE0] = { "PBE1PBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 0.75, 1.0 }, 0.25 },
-    [GJF_B3PW91] = { "B3PW91", 1, 1, 0, { XC_HYB_GGA_XC_B3PW91, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_B3P86] = { "B3P86", 1, 1, 0, { XC_HYB_GGA_XC_B3P86, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_O3LYP] = { "O3LYP", 1, 1, 0, { XC_HYB_GGA_XC_O3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_BHANDHLYP] = { "BHandHLYP", 1, 1, 0, { XC_HYB_GGA_XC_BHANDHLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_CAM_B3LYP] = { "CAM-B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_CAM_B3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_WB97XD] = { "wB97XD", 1, 1, 0, { XC_HYB_GGA_XC_WB97X_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_B2PLYP] = { "B2PLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47, 0.73 }, 0.53 },
-    [GJF_B2PLYPD3] = { "B2PLYPD3", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47, 0.73 }, 0.53 },
-    [GJF_MP2] = { "MP2", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_CCSD] = { "CCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_CCSDT] = { "CCSD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_CASSCF] = { "CASSCF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_MRCI] = { "MRCI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_MP3] = { "MP3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_MP4] = { "MP4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_MP4SDQ] = { "MP4(SDQ)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_CISD] = { "CISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_QCISD] = { "QCISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_QCISDT] = { "QCISD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_EOMCCSD] = { "EOMCCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_SACCI] = { "SAC-CI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_G3] = { "G3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_G4] = { "G4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_CBSQB3] = { "CBS-QB3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_W1U] = { "W1U", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
-    [GJF_TPSS] = { "TPSS", 2, 2, 0, { XC_MGGA_X_TPSS, XC_MGGA_C_TPSS }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_SCAN] = { "SCAN", 2, 2, 0, { XC_MGGA_X_SCAN, XC_MGGA_C_SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_M06L] = { "M06L", 2, 2, 0, { XC_MGGA_X_M06_L, XC_MGGA_C_M06_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_TPSSH] = { "TPSSh", 2, 1, 0, { XC_HYB_MGGA_XC_TPSSH, 0 }, { GDFT_XC_MGGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_M06] = { "M06", 2, 2, 0, { XC_HYB_MGGA_X_M06, XC_MGGA_C_M06 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_M062X] = { "M062X", 2, 2, 0, { XC_HYB_MGGA_X_M06_2X, XC_MGGA_C_M06_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_LC_WPBE] = { "LC-wPBE", 1, 1, 0, { XC_HYB_GGA_XC_LC_WPBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_LC_WHPBE] = { "LC-wHPBE", 1, 1, 0, { XC_HYB_GGA_XC_LRC_WPBEH, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_LC_BLYP] = { "LC-BLYP", 1, 1, 0, { XC_HYB_GGA_XC_LC_BLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_HSE06] = { "HSEH1PBE", 1, 1, 0, { XC_HYB_GGA_XC_HSE06, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_B97D] = { "B97D", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_B97D3] = { "B97D3", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_MPW1PW91] = { "mPW1PW91", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PW, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_MPW1PBE] = { "mPW1PBE", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_MPW1LYP] = { "mPW1LYP", 1, 1, 0, { XC_HYB_GGA_XC_MPW1LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_MPW1K] = { "mPW1K", 1, 1, 0, { XC_HYB_GGA_XC_MPW1K, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_R2SCAN] = { "r2SCAN", 2, 2, 0, { XC_MGGA_X_R2SCAN, XC_MGGA_C_R2SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_BMK] = { "BMK", 2, 2, 0, { XC_HYB_MGGA_X_BMK, XC_GGA_C_BMK }, { GDFT_XC_MGGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_MN15] = { "MN15", 2, 2, 0, { XC_HYB_MGGA_X_MN15, XC_MGGA_C_MN15 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_MN15L] = { "MN15L", 2, 2, 0, { XC_MGGA_X_MN15_L, XC_MGGA_C_MN15_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_M11] = { "M11", 2, 2, 0, { XC_HYB_MGGA_X_M11, XC_MGGA_C_M11 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_M11L] = { "M11L", 2, 2, 0, { XC_MGGA_X_M11_L, XC_MGGA_C_M11_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_M06HF] = { "M06HF", 2, 2, 0, { XC_HYB_MGGA_X_M06_HF, XC_MGGA_C_M06_HF }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_M05] = { "M05", 2, 2, 0, { XC_HYB_MGGA_X_M05, XC_MGGA_C_M05 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_M052X] = { "M052X", 2, 2, 0, { XC_HYB_MGGA_X_M05_2X, XC_MGGA_C_M05_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_WB97X] = { "wB97X", 1, 1, 0, { XC_HYB_GGA_XC_WB97X, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_WB97] = { "wB97", 1, 1, 0, { XC_HYB_GGA_XC_WB97, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_X3LYP] = { "X3LYP", 1, 1, 0, { XC_HYB_GGA_XC_X3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
-    [GJF_SOGGA11] = { "SOGGA11", 1, 2, 0, { XC_GGA_X_SOGGA11, XC_GGA_C_SOGGA11 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_SOGGA11X] = { "SOGGA11X", 1, 2, 0, { XC_HYB_GGA_X_SOGGA11_X, XC_GGA_C_SOGGA11_X }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
-    [GJF_PBE0DH] = { "PBE0-DH", 1, 2, 0, { XC_GGA_X_PBE, XC_GGA_C_PBE }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.50, 0.875 }, 0.50 },
-    [GJF_MPW2PLYP] = { "mPW2PLYP", 1, 2, 0, { XC_GGA_X_MPW91, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.45, 0.75 }, 0.55 },
-    [GJF_PM7] = { "PM7", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
-    [GJF_PM6] = { "PM6", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
-    [GJF_AM1] = { "AM1", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
-    [GJF_MNDO] = { "MNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
-    [GJF_PM3] = { "PM3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
-    [GJF_ZINDO] = { "ZINDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
-    [GJF_INDO] = { "INDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
-    [GJF_CNDO] = { "CNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
-    [GJF_DFTB] = { "DFTB", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
-    [GJF_DD_SVWN] = { "DD-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5, 0.7071 }, 0.5 },
-    [GJF_DD_BLYP] = { "DD-BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.5, 0.7071 }, 0.5 },
-    [GJF_DS_SVWN] = { "DS-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5, 0.7071 }, 0.5 },
-    [GJF_DS_EX_VWN] = { "DS-EX-VWN", 0, 1, 0, { XC_LDA_C_VWN, 0 }, { GDFT_XC_LDA, 0 }, { 0.7071, 0.0 }, 1.0 },
-    [GJF_DS_EX_LYP] = { "DS-EX-LYP", 1, 1, 0, { XC_GGA_C_LYP, 0 }, { GDFT_XC_GGA, 0 }, { 0.7071, 0.0 }, 1.0 },
-    [GJF_DDFT_VWN] = { "DDFT-VWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.1, 0.7071 }, 0.9 },
+static const func_spec_t FUNC_SPECS[GDFT_FUNC_FUNC_COUNT] = {
+    [GDFT_FUNC_HF] = { "HF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_SVWN5] = { "SVWN5", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_PBE] = { "PBEPBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_BLYP] = { "BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_BP86] = { "BP86", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_P86 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_OLYP] = { "OLYP", 1, 2, 0, { XC_GGA_X_OPTX, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_PW91] = { "PW91PW91", 1, 2, 0, { XC_GGA_X_PW91, XC_GGA_C_PW91 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_B3LYP] = { "B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_B3LYP, 0 }, { GDFT_XC_B3LYP, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_PBE0] = { "PBE1PBE", 1, 2, 1, { 0, 0 }, { GDFT_XC_PBE_X, GDFT_XC_PBE_C }, { 0.75, 1.0 }, 0.25 },
+    [GDFT_FUNC_B3PW91] = { "B3PW91", 1, 1, 0, { XC_HYB_GGA_XC_B3PW91, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_B3P86] = { "B3P86", 1, 1, 0, { XC_HYB_GGA_XC_B3P86, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_O3LYP] = { "O3LYP", 1, 1, 0, { XC_HYB_GGA_XC_O3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_BHANDHLYP] = { "BHandHLYP", 1, 1, 0, { XC_HYB_GGA_XC_BHANDHLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_CAM_B3LYP] = { "CAM-B3LYP", 1, 1, 0, { XC_HYB_GGA_XC_CAM_B3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_WB97XD] = { "wB97XD", 1, 1, 0, { XC_HYB_GGA_XC_WB97X_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_B2PLYP] = { "B2PLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47, 0.73 }, 0.53 },
+    [GDFT_FUNC_B2PLYPD3] = { "B2PLYPD3", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.47, 0.73 }, 0.53 },
+    [GDFT_FUNC_MP2] = { "MP2", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_CCSD] = { "CCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_CCSDT] = { "CCSD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_CASSCF] = { "CASSCF", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_MRCI] = { "MRCI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_MP3] = { "MP3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_MP4] = { "MP4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_MP4SDQ] = { "MP4(SDQ)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_CISD] = { "CISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_QCISD] = { "QCISD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_QCISDT] = { "QCISD(T)", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_EOMCCSD] = { "EOMCCSD", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_SACCI] = { "SAC-CI", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_G3] = { "G3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_G4] = { "G4", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_CBSQB3] = { "CBS-QB3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_W1U] = { "W1U", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 1.0 },
+    [GDFT_FUNC_TPSS] = { "TPSS", 2, 2, 0, { XC_MGGA_X_TPSS, XC_MGGA_C_TPSS }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_SCAN] = { "SCAN", 2, 2, 0, { XC_MGGA_X_SCAN, XC_MGGA_C_SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_M06L] = { "M06L", 2, 2, 0, { XC_MGGA_X_M06_L, XC_MGGA_C_M06_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_TPSSH] = { "TPSSh", 2, 1, 0, { XC_HYB_MGGA_XC_TPSSH, 0 }, { GDFT_XC_MGGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_M06] = { "M06", 2, 2, 0, { XC_HYB_MGGA_X_M06, XC_MGGA_C_M06 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_M062X] = { "M062X", 2, 2, 0, { XC_HYB_MGGA_X_M06_2X, XC_MGGA_C_M06_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_LC_WPBE] = { "LC-wPBE", 1, 1, 0, { XC_HYB_GGA_XC_LC_WPBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_LC_WHPBE] = { "LC-wHPBE", 1, 1, 0, { XC_HYB_GGA_XC_LRC_WPBEH, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_LC_BLYP] = { "LC-BLYP", 1, 1, 0, { XC_HYB_GGA_XC_LC_BLYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_HSE06] = { "HSEH1PBE", 1, 1, 0, { XC_HYB_GGA_XC_HSE06, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_B97D] = { "B97D", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_B97D3] = { "B97D3", 1, 1, 0, { XC_GGA_XC_B97_D, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_MPW1PW91] = { "mPW1PW91", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PW, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_MPW1PBE] = { "mPW1PBE", 1, 1, 0, { XC_HYB_GGA_XC_MPW1PBE, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_MPW1LYP] = { "mPW1LYP", 1, 1, 0, { XC_HYB_GGA_XC_MPW1LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_MPW1K] = { "mPW1K", 1, 1, 0, { XC_HYB_GGA_XC_MPW1K, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_R2SCAN] = { "r2SCAN", 2, 2, 0, { XC_MGGA_X_R2SCAN, XC_MGGA_C_R2SCAN }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_BMK] = { "BMK", 2, 2, 0, { XC_HYB_MGGA_X_BMK, XC_GGA_C_BMK }, { GDFT_XC_MGGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_MN15] = { "MN15", 2, 2, 0, { XC_HYB_MGGA_X_MN15, XC_MGGA_C_MN15 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_MN15L] = { "MN15L", 2, 2, 0, { XC_MGGA_X_MN15_L, XC_MGGA_C_MN15_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_M11] = { "M11", 2, 2, 0, { XC_HYB_MGGA_X_M11, XC_MGGA_C_M11 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_M11L] = { "M11L", 2, 2, 0, { XC_MGGA_X_M11_L, XC_MGGA_C_M11_L }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_M06HF] = { "M06HF", 2, 2, 0, { XC_HYB_MGGA_X_M06_HF, XC_MGGA_C_M06_HF }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_M05] = { "M05", 2, 2, 0, { XC_HYB_MGGA_X_M05, XC_MGGA_C_M05 }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_M052X] = { "M052X", 2, 2, 0, { XC_HYB_MGGA_X_M05_2X, XC_MGGA_C_M05_2X }, { GDFT_XC_MGGA, GDFT_XC_MGGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_WB97X] = { "wB97X", 1, 1, 0, { XC_HYB_GGA_XC_WB97X, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_WB97] = { "wB97", 1, 1, 0, { XC_HYB_GGA_XC_WB97, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_X3LYP] = { "X3LYP", 1, 1, 0, { XC_HYB_GGA_XC_X3LYP, 0 }, { GDFT_XC_GGA, 0 }, { 1.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_SOGGA11] = { "SOGGA11", 1, 2, 0, { XC_GGA_X_SOGGA11, XC_GGA_C_SOGGA11 }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_SOGGA11X] = { "SOGGA11X", 1, 2, 0, { XC_HYB_GGA_X_SOGGA11_X, XC_GGA_C_SOGGA11_X }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 1.0, 1.0 }, 0.0 },
+    [GDFT_FUNC_PBE0DH] = { "PBE0-DH", 1, 2, 0, { XC_GGA_X_PBE, XC_GGA_C_PBE }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.50, 0.875 }, 0.50 },
+    [GDFT_FUNC_MPW2PLYP] = { "mPW2PLYP", 1, 2, 0, { XC_GGA_X_MPW91, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.45, 0.75 }, 0.55 },
+    [GDFT_FUNC_PM7] = { "PM7", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_PM6] = { "PM6", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_AM1] = { "AM1", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_MNDO] = { "MNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_PM3] = { "PM3", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_ZINDO] = { "ZINDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_INDO] = { "INDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_CNDO] = { "CNDO", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_DFTB] = { "DFTB", 0, 0, 1, { 0, 0 }, { 0, 0 }, { 0.0, 0.0 }, 0.0 },
+    [GDFT_FUNC_DD_SVWN] = { "DD-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5, 0.7071 }, 0.5 },
+    [GDFT_FUNC_DD_BLYP] = { "DD-BLYP", 1, 2, 0, { XC_GGA_X_B88, XC_GGA_C_LYP }, { GDFT_XC_GGA, GDFT_XC_GGA }, { 0.5, 0.7071 }, 0.5 },
+    [GDFT_FUNC_DS_SVWN] = { "DS-SVWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.5, 0.7071 }, 0.5 },
+    [GDFT_FUNC_DS_EX_VWN] = { "DS-EX-VWN", 0, 1, 0, { XC_LDA_C_VWN, 0 }, { GDFT_XC_LDA, 0 }, { 0.7071, 0.0 }, 1.0 },
+    [GDFT_FUNC_DS_EX_LYP] = { "DS-EX-LYP", 1, 1, 0, { XC_GGA_C_LYP, 0 }, { GDFT_XC_GGA, 0 }, { 0.7071, 0.0 }, 1.0 },
+    [GDFT_FUNC_DDFT_VWN] = { "DDFT-VWN", 0, 2, 0, { XC_LDA_X, XC_LDA_C_VWN }, { GDFT_XC_LDA, GDFT_XC_LDA }, { 0.1, 0.7071 }, 0.9 },
 };
 
 static int xc_kind_lvl(int kind, int fallback) {
@@ -157,7 +154,7 @@ static void *xc_eval_fn(int level) {
 }
 
 /* second derivatives follow the first: built-in kernels where gdft has the functional, libxc otherwise */
-static int open_unres(g16_func *f, const func_spec_t *sp) {
+static int open_unres(gdft_func_handle *f, const func_spec_t *sp) {
     if (!sp->builtin) {
         for (int i = 0; i < sp->cnt; i++) {
             if (xc_func_init(&f->up[i], sp->xc_id[i], XC_POLARIZED))
@@ -172,11 +169,11 @@ static int open_unres(g16_func *f, const func_spec_t *sp) {
     return 0;
 }
 
-static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
+static int open_resp(gdft_func_handle *f, gdft_func_id id, const func_spec_t *sp) {
     int cnt = sp->cnt;
     for (int i = 0; i < cnt; i++)
         f->pol_wts[i] = sp->wt[i];
-    if (id == GJF_B3LYP && sp->kind[0] == GDFT_XC_B3LYP) {
+    if (id == GDFT_FUNC_B3LYP && sp->kind[0] == GDFT_XC_B3LYP) {
         cnt = 1, f->fxc_kind[0] = GDFT_XC_B3LYP;
     } else if (sp->builtin) {
         f->fxc_kind[0] = GDFT_XC_PBE_X, f->fxc_kind[1] = GDFT_XC_PBE_C;
@@ -195,8 +192,8 @@ static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
         }
     }
     /* the built-in kernels stop at second derivatives: third derivatives come from the libxc twin of each component */
-    for (int i = 0; (sp->builtin || (id == GJF_B3LYP && sp->kind[0] == GDFT_XC_B3LYP)) && i < cnt; i++) {
-        const int xc_id = id == GJF_B3LYP ? XC_HYB_GGA_XC_B3LYP : (i ? XC_GGA_C_PBE : XC_GGA_X_PBE);
+    for (int i = 0; (sp->builtin || (id == GDFT_FUNC_B3LYP && sp->kind[0] == GDFT_XC_B3LYP)) && i < cnt; i++) {
+        const int xc_id = id == GDFT_FUNC_B3LYP ? XC_HYB_GGA_XC_B3LYP : (i ? XC_GGA_C_PBE : XC_GGA_X_PBE);
         if (xc_func_init(&f->pol[i], xc_id, XC_POLARIZED))
             return -1;
         f->npol = i + 1;
@@ -209,25 +206,25 @@ static int open_resp(g16_func *f, gjf_func id, const func_spec_t *sp) {
 }
 
 /* the same functional definitions the molecular benchmark validates */
-static g16_func *func_open_sp(gjf_func id, const func_spec_t *sp) {
-    g16_func *f = calloc(1, sizeof(*f));
+static gdft_func_handle *func_open_sp(gdft_func_id id, const func_spec_t *sp) {
+    gdft_func_handle *f = calloc(1, sizeof(*f));
     if (!f)
         return NULL;
     f->func.is_dft = 1;
     f->func.level = sp->level;
     f->func.hyb_x = sp->hyb_x;
-    if (id == GJF_B2PLYP || id == GJF_B2PLYPD3)
+    if (id == GDFT_FUNC_B2PLYP || id == GDFT_FUNC_B2PLYPD3)
         f->func.mp2_wt = 0.27;
-    else if (id == GJF_PBE0DH)
+    else if (id == GDFT_FUNC_PBE0DH)
         f->func.mp2_wt = 0.125;
-    else if (id == GJF_MPW2PLYP)
+    else if (id == GDFT_FUNC_MPW2PLYP)
         f->func.mp2_wt = 0.25;
     for (int i = 0; i < sp->cnt; i++) {
         f->kinds[i] = sp->kind[i];
         f->wts[i] = sp->wt[i];
         if (!sp->builtin) {
             if (xc_func_init(&f->xc[i], sp->xc_id[i], XC_UNPOLARIZED))
-                return g16_func_close(f), NULL;
+                return gdft_func_close(f), NULL;
             f->nxc = i + 1;
             f->handles[i] = &f->xc[i];
             f->fns[i] = xc_eval_fn(xc_kind_lvl(sp->kind[i], sp->level));
@@ -243,22 +240,22 @@ static g16_func *func_open_sp(gjf_func id, const func_spec_t *sp) {
     }
     f->func.xc = (gdft_xcfun) { sp->cnt, f->kinds, f->wts, f->handles, f->fns };
     if (open_resp(f, id, sp) || open_unres(f, sp))
-        return g16_func_close(f), NULL;
+        return gdft_func_close(f), NULL;
     return f;
 }
 
-g16_func *g16_func_open(gjf_func id) {
-    if (id == GJF_HF || (id >= GJF_MP2 && id <= GJF_W1U) || (id >= GJF_PM7 && id <= GJF_DFTB)) {
-        g16_func *f = calloc(1, sizeof(*f));
+gdft_func_handle *gdft_func_open(gdft_func_id id) {
+    if (id == GDFT_FUNC_HF || (id >= GDFT_FUNC_MP2 && id <= GDFT_FUNC_W1U) || (id >= GDFT_FUNC_PM7 && id <= GDFT_FUNC_DFTB)) {
+        gdft_func_handle *f = calloc(1, sizeof(*f));
         if (!f)
             return NULL;
-        f->func.hyb_x = ((id >= GJF_PM7 && id <= GJF_DFTB)) ? 0.0 : 1.0, f->ufunc = f->func;
+        f->func.hyb_x = ((id >= GDFT_FUNC_PM7 && id <= GDFT_FUNC_DFTB)) ? 0.0 : 1.0, f->ufunc = f->func;
         return f;
     }
     return func_open_sp(id, &FUNC_SPECS[id]);
 }
 
-void g16_func_close(g16_func *f) {
+void gdft_func_close(gdft_func_handle *f) {
     if (!f)
         return;
     for (int i = 0; i < f->nxc; i++)
@@ -270,8 +267,435 @@ void g16_func_close(g16_func *f) {
     free(f);
 }
 
-const gdft_func *g16_func_get(const g16_func *f, int unres) {
+const gdft_func *gdft_func_get(const gdft_func_handle *f, int unres) {
     return unres ? &f->ufunc : &f->func;
+}
+
+enum { GDFT_PATH = 4096 };
+static char GDFT_CUSTOM_BASIS_DIR[GDFT_PATH];
+
+void gdft_basis_set_dir(const char *dir) {
+    if (!dir || !dir[0]) {
+        GDFT_CUSTOM_BASIS_DIR[0] = '\0';
+        return;
+    }
+    snprintf(GDFT_CUSTOM_BASIS_DIR, sizeof(GDFT_CUSTOM_BASIS_DIR), "%s", dir);
+}
+
+static const char *gdft_basis_dir(void) {
+    if (GDFT_CUSTOM_BASIS_DIR[0])
+        return GDFT_CUSTOM_BASIS_DIR;
+#ifdef GDFT_BASIS_DIR
+    return GDFT_BASIS_DIR;
+#else
+    return "basis";
+#endif
+}
+
+static const struct {
+    const char *name, *basis, *label;
+} BASES[] = {
+    { "sto-3g", "sto3g", "STO-3G" },
+    { "sto3g", "sto3g", "STO-3G" },
+    { "sto-3g*", "sto3gs", "STO-3G*" },
+    { "sto3g*", "sto3gs", "STO-3G*" },
+    { "def2svp", "def2svp", "def2SVP" },
+    { "def2-svp", "def2svp", "Def2SVP" },
+    { "6-31g*", "631gs", "6-31G(d)" },
+    { "6-31g(d)", "631gs", "6-31G(d)" },
+    { "6-31g**", "631gss", "6-31G(d,p)" },
+    { "6-31g(d,p)", "631gss", "6-31G(d,p)" },
+    { "sto-2g", "sto2g", "STO-2G" },
+    { "sto2g", "sto2g", "STO-2G" },
+    { "sto-4g", "sto4g", "STO-4G" },
+    { "sto4g", "sto4g", "STO-4G" },
+    { "sto-6g", "sto6g", "STO-6G" },
+    { "sto6g", "sto6g", "STO-6G" },
+    { "3-21g", "321g", "3-21G" },
+    { "321g", "321g", "3-21G" },
+    { "3-21g*", "321gs", "3-21G*" },
+    { "3-21+g", "321pg", "3-21+G" },
+    { "3-21+g*", "321pgs", "3-21+G*" },
+    { "3-21++g", "321ppg", "3-21++G" },
+    { "3-21++g*", "321ppgs", "3-21++G*" },
+    { "4-31g", "431g", "4-31G" },
+    { "431g", "431g", "4-31G" },
+    { "6-21g", "621g", "6-21G" },
+    { "621g", "621g", "6-21G" },
+    { "6-31g", "631g", "6-31G" },
+    { "631g", "631g", "6-31G" },
+    { "6-31+g", "631pg", "6-31+G" },
+    { "6-31++g", "631ppg", "6-31++G" },
+    { "6-31+g*", "631pgs", "6-31+G(d)" },
+    { "6-31+g(d)", "631pgs", "6-31+G(d)" },
+    { "6-31++g*", "631ppgs", "6-31++G(d)" },
+    { "6-31++g(d)", "631ppgs", "6-31++G(d)" },
+    { "6-31+g**", "631pgss", "6-31+G(d,p)" },
+    { "6-31+g(d,p)", "631pgss", "6-31+G(d,p)" },
+    { "6-31++g**", "631ppgss", "6-31++G(d,p)" },
+    { "6-31++g(d,p)", "631ppgss", "6-31++G(d,p)" },
+    { "6-31g(d')", "631gdp", "6-31G(d')" },
+    { "6-31g\xe2\x80\xa0", "631gdp", "6-31G(d')" },
+    { "6-31g(d',p')", "631gdpp", "6-31G(d',p')" },
+    { "6-31g\xe2\x80\xa1", "631gdpp", "6-31G(d',p')" },
+    { "6-31g(2df,p)", "631g2dfp", "6-31G(2df,p)" },
+    { "6-31g(3df,3pd)", "631g3df3pd", "6-31G(3df,3pd)" },
+    { "6-31g(2d)", "pople:631:0:2d:0", "6-31G(2d)" },
+    { "6-31g(2d,p)", "pople:631:0:2d:1p", "6-31G(2d,p)" },
+    { "6-31g(2d,2p)", "pople:631:0:2d:2p", "6-31G(2d,2p)" },
+    { "6-31g(2df,2p)", "pople:631:0:2df:2p", "6-31G(2df,2p)" },
+    { "6-31g(2df,2pd)", "pople:631:0:2df:2pd", "6-31G(2df,2pd)" },
+    { "6-31g(3df,2p)", "pople:631:0:3df:2p", "6-31G(3df,2p)" },
+    { "6-31+g(2d)", "pople:631:1:2d:0", "6-31+G(2d)" },
+    { "6-31+g(2d,p)", "pople:631:1:2d:1p", "6-31+G(2d,p)" },
+    { "6-31+g(2d,2p)", "pople:631:1:2d:2p", "6-31+G(2d,2p)" },
+    { "6-31+g(2df,p)", "pople:631:1:2df:1p", "6-31+G(2df,p)" },
+    { "6-31+g(2df,2p)", "pople:631:1:2df:2p", "6-31+G(2df,2p)" },
+    { "6-31+g(2df,2pd)", "pople:631:1:2df:2pd", "6-31+G(2df,2pd)" },
+    { "6-31+g(3df,2p)", "pople:631:1:3df:2p", "6-31+G(3df,2p)" },
+    { "6-31+g(3df,3pd)", "pople:631:1:3df:3pd", "6-31+G(3df,3pd)" },
+    { "6-31++g(2d,p)", "pople:631:2:2d:1p", "6-31++G(2d,p)" },
+    { "6-31++g(2d,2p)", "pople:631:2:2d:2p", "6-31++G(2d,2p)" },
+    { "6-31++g(2df,p)", "pople:631:2:2df:1p", "6-31++G(2df,p)" },
+    { "6-31++g(2df,2pd)", "pople:631:2:2df:2pd", "6-31++G(2df,2pd)" },
+    { "6-31++g(3df,2p)", "pople:631:2:3df:2p", "6-31++G(3df,2p)" },
+    { "6-31++g(3df,3pd)", "pople:631:2:3df:3pd", "6-31++G(3df,3pd)" },
+    { "6-311g", "6311g", "6-311G" },
+    { "mc-311g", "6311g", "MC-311G" },
+    { "mc-311g*", "6311gs", "MC-311G(d)" },
+    { "mc-311g**", "6311gss", "MC-311G(d,p)" },
+    { "mc-311+g*", "6311pgs", "MC-311+G(d)" },
+    { "mc-311+g**", "6311pgss", "MC-311+G(d,p)" },
+    { "mc-311++g**", "6311ppgss", "MC-311++G(d,p)" },
+    { "cbsb7", "cbsb7", "CBSB7" },
+    { "6-311g(2d,d,p)", "cbsb7", "CBSB7" },
+    { "6-311+g", "6311pg", "6-311+G" },
+    { "6-311++g", "6311ppg", "6-311++G" },
+    { "6-311g*", "6311gs", "6-311G(d)" },
+    { "6-311g(d)", "6311gs", "6-311G(d)" },
+    { "6-311g**", "6311gss", "6-311G(d,p)" },
+    { "6-311g(d,p)", "6311gss", "6-311G(d,p)" },
+    { "6-311+g*", "6311pgs", "6-311+G(d)" },
+    { "6-311+g(d)", "6311pgs", "6-311+G(d)" },
+    { "6-311++g*", "6311ppgs", "6-311++G(d)" },
+    { "6-311++g(d)", "6311ppgs", "6-311++G(d)" },
+    { "6-311+g**", "6311pgss", "6-311+G(d,p)" },
+    { "6-311+g(d,p)", "6311pgss", "6-311+G(d,p)" },
+    { "6-311++g**", "6311ppgss", "6-311++G(d,p)" },
+    { "6-311++g(d,p)", "6311ppgss", "6-311++G(d,p)" },
+    { "6-311+g(2d,p)", "6311pg2dp", "6-311+G(2d,p)" },
+    { "6-311g(2df,2pd)", "6311g2df2pd", "6-311G(2df,2pd)" },
+    { "6-311++g(2d,2p)", "6311ppg2d2p", "6-311++G(2d,2p)" },
+    { "6-311++g(3df,3pd)", "6311ppg3df3pd", "6-311++G(3df,3pd)" },
+    { "6-311g(2d)", "pople:6311:0:2d:0", "6-311G(2d)" },
+    { "6-311g(2d,p)", "pople:6311:0:2d:1p", "6-311G(2d,p)" },
+    { "6-311g(2d,2p)", "pople:6311:0:2d:2p", "6-311G(2d,2p)" },
+    { "6-311g(2df,p)", "pople:6311:0:2df:1p", "6-311G(2df,p)" },
+    { "6-311g(2df,2p)", "pople:6311:0:2df:2p", "6-311G(2df,2p)" },
+    { "6-311g(3df,2p)", "pople:6311:0:3df:2p", "6-311G(3df,2p)" },
+    { "6-311g(3df,3pd)", "pople:6311:0:3df:3pd", "6-311G(3df,3pd)" },
+    { "6-311+g(2d)", "pople:6311:1:2d:0", "6-311+G(2d)" },
+    { "6-311+g(2d,2p)", "pople:6311:1:2d:2p", "6-311+G(2d,2p)" },
+    { "6-311+g(2df,p)", "pople:6311:1:2df:1p", "6-311+G(2df,p)" },
+    { "6-311+g(2df,2p)", "pople:6311:1:2df:2p", "6-311+G(2df,2p)" },
+    { "6-311+g(2df,2pd)", "pople:6311:1:2df:2pd", "6-311+G(2df,2pd)" },
+    { "6-311+g(3df,2p)", "pople:6311:1:3df:2p", "6-311+G(3df,2p)" },
+    { "6-311+g(3df,3pd)", "pople:6311:1:3df:3pd", "6-311+G(3df,3pd)" },
+    { "6-311++g(2d,p)", "pople:6311:2:2d:1p", "6-311++G(2d,p)" },
+    { "6-311++g(2df,p)", "pople:6311:2:2df:1p", "6-311++G(2df,p)" },
+    { "6-311++g(2df,2p)", "pople:6311:2:2df:2p", "6-311++G(2df,2p)" },
+    { "6-311++g(2df,2pd)", "pople:6311:2:2df:2pd", "6-311++G(2df,2pd)" },
+    { "6-311++g(3df,2p)", "pople:6311:2:3df:2p", "6-311++G(3df,2p)" },
+    { "sv", "sv", "SV" },
+    { "svp", "svp", "SVP" },
+    { "tzv", "tzv", "TZV" },
+    { "tzvp", "tzvp", "TZVP" },
+    { "qzvp", "def2qzvp", "QZVP" },
+    { "def2-sv", "def2sv", "Def2SV" },
+    { "def2sv", "def2sv", "Def2SV" },
+    { "def2-sv(p)", "def2svpp", "Def2SVPP" },
+    { "def2sv(p)", "def2svpp", "Def2SVPP" },
+    { "def2-svpp", "def2svpp", "Def2SVPP" },
+    { "def2svpp", "def2svpp", "Def2SVPP" },
+    { "def2-svpd", "def2svpd", "Def2SVPD" },
+    { "def2svpd", "def2svpd", "Def2SVPD" },
+    { "def2-tzv", "def2tzv", "Def2TZV" },
+    { "def2tzv", "def2tzv", "Def2TZV" },
+    { "def2-tzvp", "def2tzvp", "Def2TZVP" },
+    { "def2tzvp", "def2tzvp", "Def2TZVP" },
+    { "def2-tzvpd", "def2tzvpd", "Def2TZVPD" },
+    { "def2tzvpd", "def2tzvpd", "Def2TZVPD" },
+    { "def2-tzvpp", "def2tzvpp", "Def2TZVPP" },
+    { "def2tzvpp", "def2tzvpp", "Def2TZVPP" },
+    { "def2-tzvppd", "def2tzvppd", "Def2TZVPPD" },
+    { "def2tzvppd", "def2tzvppd", "Def2TZVPPD" },
+    { "def2-qzv", "def2qzv", "Def2QZV" },
+    { "def2qzv", "def2qzv", "Def2QZV" },
+    { "def2-qzvp", "def2qzvp", "Def2QZVP" },
+    { "def2qzvp", "def2qzvp", "Def2QZVP" },
+    { "def2-qzvpp", "def2qzvpp", "Def2QZVPP" },
+    { "def2qzvpp", "def2qzvpp", "Def2QZVPP" },
+    { "def2-qzvpd", "def2qzvpd", "Def2QZVPD" },
+    { "def2qzvpd", "def2qzvpd", "Def2QZVPD" },
+    { "def2-qzvppd", "def2qzvppd", "Def2QZVPPD" },
+    { "def2qzvppd", "def2qzvppd", "Def2QZVPPD" },
+    { "cc-pvdz", "ccpvdz", "cc-pVDZ" },
+    { "ccpvdz", "ccpvdz", "cc-pVDZ" },
+    { "cc-pvtz", "ccpvtz", "cc-pVTZ" },
+    { "ccpvtz", "ccpvtz", "cc-pVTZ" },
+    { "cc-pvqz", "ccpvqz", "cc-pVQZ" },
+    { "ccpvqz", "ccpvqz", "cc-pVQZ" },
+    { "cc-pv5z", "ccpv5z", "cc-pV5Z" },
+    { "ccpv5z", "ccpv5z", "cc-pV5Z" },
+    { "cc-pv6z", "ccpv6z", "cc-pV6Z" },
+    { "ccpv6z", "ccpv6z", "cc-pV6Z" },
+    { "aug-cc-pvdz", "augccpvdz", "aug-cc-pVDZ" },
+    { "augccpvdz", "augccpvdz", "aug-cc-pVDZ" },
+    { "aug-cc-pvtz", "augccpvtz", "aug-cc-pVTZ" },
+    { "augccpvtz", "augccpvtz", "aug-cc-pVTZ" },
+    { "aug-cc-pvqz", "augccpvqz", "aug-cc-pVQZ" },
+    { "augccpvqz", "augccpvqz", "aug-cc-pVQZ" },
+    { "aug-cc-pv5z", "augccpv5z", "aug-cc-pV5Z" },
+    { "augccpv5z", "augccpv5z", "aug-cc-pV5Z" },
+    { "aug-cc-pv6z", "augccpv6z", "aug-cc-pV6Z" },
+    { "augccpv6z", "augccpv6z", "aug-cc-pV6Z" },
+    { "spaug-cc-pvdz", "spaugccpvdz", "spAug-cc-pVDZ" },
+    { "spaug-cc-pvtz", "spaugccpvtz", "spAug-cc-pVTZ" },
+    { "spaug-cc-pvqz", "spaugccpvqz", "spAug-cc-pVQZ" },
+    { "daug-cc-pvdz", "daugccpvdz", "dAug-cc-pVDZ" },
+    { "d-aug-cc-pvdz", "daugccpvdz", "dAug-cc-pVDZ" },
+    { "daug-cc-pvtz", "daugccpvtz", "dAug-cc-pVTZ" },
+    { "d-aug-cc-pvtz", "daugccpvtz", "dAug-cc-pVTZ" },
+    { "daug-cc-pvqz", "daugccpvqz", "dAug-cc-pVQZ" },
+    { "d-aug-cc-pvqz", "daugccpvqz", "dAug-cc-pVQZ" },
+    { "jul-cc-pvdz", "julccpvdz", "Jul-cc-pVDZ" },
+    { "jul-cc-pvtz", "julccpvtz", "Jul-cc-pVTZ" },
+    { "jul-cc-pvqz", "julccpvqz", "Jul-cc-pVQZ" },
+    { "jun-cc-pvdz", "junccpvdz", "Jun-cc-pVDZ" },
+    { "jun-cc-pvtz", "junccpvtz", "Jun-cc-pVTZ" },
+    { "jun-cc-pvqz", "junccpvqz", "Jun-cc-pVQZ" },
+    { "may-cc-pvdz", "mayccpvdz", "May-cc-pVDZ" },
+    { "may-cc-pvtz", "mayccpvtz", "May-cc-pVTZ" },
+    { "may-cc-pvqz", "mayccpvqz", "May-cc-pVQZ" },
+    { "apr-cc-pvdz", "aprccpvdz", "Apr-cc-pVDZ" },
+    { "apr-cc-pvtz", "aprccpvtz", "Apr-cc-pVTZ" },
+    { "apr-cc-pvqz", "aprccpvqz", "Apr-cc-pVQZ" },
+    { "tjul-cc-pvdz", "tjulccpvdz", "TJul-cc-pVDZ" },
+    { "tjul-cc-pvtz", "tjulccpvtz", "TJul-cc-pVTZ" },
+    { "tjul-cc-pvqz", "tjulccpvqz", "TJul-cc-pVQZ" },
+    { "tjun-cc-pvdz", "tjunccpvdz", "TJun-cc-pVDZ" },
+    { "tjun-cc-pvtz", "tjunccpvtz", "TJun-cc-pVTZ" },
+    { "tjun-cc-pvqz", "tjunccpvqz", "TJun-cc-pVQZ" },
+    { "tmay-cc-pvdz", "tmayccpvdz", "TMay-cc-pVDZ" },
+    { "tmay-cc-pvtz", "tmayccpvtz", "TMay-cc-pVTZ" },
+    { "tmay-cc-pvqz", "tmayccpvqz", "TMay-cc-pVQZ" },
+    { "tapr-cc-pvdz", "taprccpvdz", "TApr-cc-pVDZ" },
+    { "tapr-cc-pvtz", "taprccpvtz", "TApr-cc-pVTZ" },
+    { "tapr-cc-pvqz", "taprccpvqz", "TApr-cc-pVQZ" },
+    { "d95", "d95", "D95" },
+    { "d95v", "d95v", "D95V" },
+    { "shc", "shc", "SHC" },
+    { "sec", "shc", "SEC" },
+    { "cep-4g", "cep4g", "CEP-4G" },
+    { "cep4g", "cep4g", "CEP-4G" },
+    { "cep-31g", "cep31g", "CEP-31G" },
+    { "cep31g", "cep31g", "CEP-31G" },
+    { "cep-121g", "cep121g", "CEP-121G" },
+    { "cep121g", "cep121g", "CEP-121G" },
+    { "lanl2dz", "lanl2dz", "LANL2DZ" },
+    { "lanl2mb", "lanl2mb", "LANL2MB" },
+    { "sdd", "sdd", "SDD" },
+    { "oldsdd", "sdd", "OldSDD" },
+    { "sddall", "sddall", "SDDAll" },
+    { "midix", "midix", "MidiX" },
+    { "midi!", "midix", "MIDI!" },
+    { "midi", "midix", "MIDI!" },
+    { "epr-ii", "eprii", "EPR-II" },
+    { "eprii", "eprii", "EPR-II" },
+    { "epr-iii", "epriii", "EPR-III" },
+    { "epriii", "epriii", "EPR-III" },
+    { "mtsmall", "mtsmall", "MTSmall" },
+    { "dgdzvp", "dgdzvp", "DGDZVP" },
+    { "dgdzvp2", "dgdzvp2", "DGDZVP2" },
+    { "dgtzvp", "dgtzvp", "DGTZVP" },
+    { "ugbs", "ugbs", "UGBS" },
+    { "ugbs+", "ugbs:0:0:1", "UGBS+" },
+    { "ugbs++", "ugbs:0:0:2", "UGBS++" },
+    { "ugbs2+", "ugbs:0:0:3", "UGBS2+" },
+    { "ugbs2++", "ugbs:0:0:4", "UGBS2++" },
+    { "ugbs1p", "ugbs:1:P:0", "UGBS1P" },
+    { "ugbs1p+", "ugbs:1:P:1", "UGBS1P+" },
+    { "ugbs1p++", "ugbs:1:P:2", "UGBS1P++" },
+    { "ugbs1p2+", "ugbs:1:P:3", "UGBS1P2+" },
+    { "ugbs1p2++", "ugbs:1:P:4", "UGBS1P2++" },
+    { "ugbs1v", "ugbs:1:V:0", "UGBS1V" },
+    { "ugbs1v+", "ugbs:1:V:1", "UGBS1V+" },
+    { "ugbs1v++", "ugbs:1:V:2", "UGBS1V++" },
+    { "ugbs1v2+", "ugbs:1:V:3", "UGBS1V2+" },
+    { "ugbs1v2++", "ugbs:1:V:4", "UGBS1V2++" },
+    { "ugbs1o", "ugbs:1:O:0", "UGBS1O" },
+    { "ugbs1o+", "ugbs:1:O:1", "UGBS1O+" },
+    { "ugbs1o++", "ugbs:1:O:2", "UGBS1O++" },
+    { "ugbs1o2+", "ugbs:1:O:3", "UGBS1O2+" },
+    { "ugbs1o2++", "ugbs:1:O:4", "UGBS1O2++" },
+    { "ugbs2p", "ugbs:2:P:0", "UGBS2P" },
+    { "ugbs2p+", "ugbs:2:P:1", "UGBS2P+" },
+    { "ugbs2p++", "ugbs:2:P:2", "UGBS2P++" },
+    { "ugbs2p2+", "ugbs:2:P:3", "UGBS2P2+" },
+    { "ugbs2p2++", "ugbs:2:P:4", "UGBS2P2++" },
+    { "ugbs2v", "ugbs:2:V:0", "UGBS2V" },
+    { "ugbs2v+", "ugbs:2:V:1", "UGBS2V+" },
+    { "ugbs2v++", "ugbs:2:V:2", "UGBS2V++" },
+    { "ugbs2v2+", "ugbs:2:V:3", "UGBS2V2+" },
+    { "ugbs2v2++", "ugbs:2:V:4", "UGBS2V2++" },
+    { "ugbs2o", "ugbs:2:O:0", "UGBS2O" },
+    { "ugbs2o+", "ugbs:2:O:1", "UGBS2O+" },
+    { "ugbs2o++", "ugbs:2:O:2", "UGBS2O++" },
+    { "ugbs2o2+", "ugbs:2:O:3", "UGBS2O2+" },
+    { "ugbs2o2++", "ugbs:2:O:4", "UGBS2O2++" },
+    { "ugbs3p", "ugbs:3:P:0", "UGBS3P" },
+    { "ugbs3p+", "ugbs:3:P:1", "UGBS3P+" },
+    { "ugbs3p++", "ugbs:3:P:2", "UGBS3P++" },
+    { "ugbs3p2+", "ugbs:3:P:3", "UGBS3P2+" },
+    { "ugbs3p2++", "ugbs:3:P:4", "UGBS3P2++" },
+    { "ugbs3v", "ugbs:3:V:0", "UGBS3V" },
+    { "ugbs3v+", "ugbs:3:V:1", "UGBS3V+" },
+    { "ugbs3v++", "ugbs:3:V:2", "UGBS3V++" },
+    { "ugbs3v2+", "ugbs:3:V:3", "UGBS3V2+" },
+    { "ugbs3v2++", "ugbs:3:V:4", "UGBS3V2++" },
+    { "ugbs3o", "ugbs:3:O:0", "UGBS3O" },
+    { "ugbs3o+", "ugbs:3:O:1", "UGBS3O+" },
+    { "ugbs3o++", "ugbs:3:O:2", "UGBS3O++" },
+    { "ugbs3o2+", "ugbs:3:O:3", "UGBS3O2+" },
+    { "ugbs3o2++", "ugbs:3:O:4", "UGBS3O2++" },
+    { "gen", "gen", "Gen" },
+    { "genecp", "gen", "GenECP" },
+};
+
+const char *gdft_basis_key(const char *name) {
+    if (!name || !name[0])
+        return NULL;
+    for (size_t i = 0; i < sizeof(BASES) / sizeof(BASES[0]); i++)
+        if (!strcasecmp(name, BASES[i].name))
+            return BASES[i].basis;
+    return NULL;
+}
+
+int gdft_basis_exists(const char *name) {
+    return gdft_basis_key(name) != NULL ? 1 : 0;
+}
+
+static int norm_eq(const char *a, const char *b) {
+    if (!a || !b)
+        return 0;
+    while (*a || *b) {
+        while (*a == '-' || *a == '_' || *a == ' ')
+            a++;
+        while (*b == '-' || *b == '_' || *b == ' ')
+            b++;
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
+            return 0;
+        if (*a)
+            a++;
+        if (*b)
+            b++;
+    }
+    return 1;
+}
+
+int gdft_func_resolve(const char *name, gdft_func_id *out) {
+    static const struct {
+        const char *alias;
+        gdft_func_id id;
+    } TBL[] = {
+        { "hf", GDFT_FUNC_HF },
+        { "lda", GDFT_FUNC_SVWN5 },
+        { "lsda", GDFT_FUNC_SVWN5 },
+        { "svwn", GDFT_FUNC_SVWN5 },
+        { "svwn5", GDFT_FUNC_SVWN5 },
+        { "svwn3", GDFT_FUNC_SVWN5 },
+        { "lda,vwn", GDFT_FUNC_SVWN5 },
+        { "slater,vwn", GDFT_FUNC_SVWN5 },
+        { "pbe", GDFT_FUNC_PBE },
+        { "pbepbe", GDFT_FUNC_PBE },
+        { "pbe,pbe", GDFT_FUNC_PBE },
+        { "blyp", GDFT_FUNC_BLYP },
+        { "b88,lyp", GDFT_FUNC_BLYP },
+        { "bp86", GDFT_FUNC_BP86 },
+        { "b88,p86", GDFT_FUNC_BP86 },
+        { "olyp", GDFT_FUNC_OLYP },
+        { "pw91", GDFT_FUNC_PW91 },
+        { "pw91pw91", GDFT_FUNC_PW91 },
+        { "b3lyp", GDFT_FUNC_B3LYP },
+        { "b3lypg", GDFT_FUNC_B3LYP },
+        { "pbe0", GDFT_FUNC_PBE0 },
+        { "pbe1pbe", GDFT_FUNC_PBE0 },
+        { "pbeh1pbe", GDFT_FUNC_PBE0 },
+        { "b3pw91", GDFT_FUNC_B3PW91 },
+        { "b3p86", GDFT_FUNC_B3P86 },
+        { "o3lyp", GDFT_FUNC_O3LYP },
+        { "bhandhlyp", GDFT_FUNC_BHANDHLYP },
+        { "bhahlyp", GDFT_FUNC_BHANDHLYP },
+        { "camb3lyp", GDFT_FUNC_CAM_B3LYP },
+        { "wb97xd", GDFT_FUNC_WB97XD },
+        { "b2plyp", GDFT_FUNC_B2PLYP },
+        { "b2plypd3", GDFT_FUNC_B2PLYPD3 },
+        { "tpss", GDFT_FUNC_TPSS },
+        { "tpsstpss", GDFT_FUNC_TPSS },
+        { "scan", GDFT_FUNC_SCAN },
+        { "r2scan", GDFT_FUNC_R2SCAN },
+        { "m06l", GDFT_FUNC_M06L },
+        { "tpssh", GDFT_FUNC_TPSSH },
+        { "m06", GDFT_FUNC_M06 },
+        { "m062x", GDFT_FUNC_M062X },
+        { "lcwpbe", GDFT_FUNC_LC_WPBE },
+        { "lcwhpbe", GDFT_FUNC_LC_WHPBE },
+        { "lcblyp", GDFT_FUNC_LC_BLYP },
+        { "hse06", GDFT_FUNC_HSE06 },
+        { "hseh1pbe", GDFT_FUNC_HSE06 },
+        { "b97d", GDFT_FUNC_B97D },
+        { "b97d3", GDFT_FUNC_B97D3 },
+        { "mpw1pw91", GDFT_FUNC_MPW1PW91 },
+        { "mpw1pbe", GDFT_FUNC_MPW1PBE },
+        { "mpw1lyp", GDFT_FUNC_MPW1LYP },
+        { "mpw1k", GDFT_FUNC_MPW1K },
+        { "bmk", GDFT_FUNC_BMK },
+        { "mn15", GDFT_FUNC_MN15 },
+        { "mn15l", GDFT_FUNC_MN15L },
+        { "m11", GDFT_FUNC_M11 },
+        { "m11l", GDFT_FUNC_M11L },
+        { "m06hf", GDFT_FUNC_M06HF },
+        { "m05", GDFT_FUNC_M05 },
+        { "m052x", GDFT_FUNC_M052X },
+        { "wb97x", GDFT_FUNC_WB97X },
+        { "wb97", GDFT_FUNC_WB97 },
+        { "x3lyp", GDFT_FUNC_X3LYP },
+        { "sogga11", GDFT_FUNC_SOGGA11 },
+        { "sogga11x", GDFT_FUNC_SOGGA11X },
+        { "pbe0dh", GDFT_FUNC_PBE0DH },
+        { "mpw2plyp", GDFT_FUNC_MPW2PLYP },
+    };
+    if (!name || !name[0])
+        return 0;
+    for (size_t i = 0; i < sizeof(TBL) / sizeof(TBL[0]); i++) {
+        if (norm_eq(name, TBL[i].alias)) {
+            if (out)
+                *out = TBL[i].id;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int gdft_func_exists(const char *name) {
+    return gdft_func_resolve(name, NULL);
+}
+
+gdft_func_handle *gdft_func_open_name(const char *name) {
+    gdft_func_id id = GDFT_FUNC_HF;
+    if (!gdft_func_resolve(name, &id))
+        return NULL;
+    return gdft_func_open(id);
 }
 
 /* a shipped basis set, every element of its file read once per process */
@@ -656,8 +1080,8 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
         return compose_dynamic_set(key, err, cap);
     if (set->nelem)
         return set;
-    const char *bdir = G16_BASIS_DIR;
-    char path[G16_PATH];
+    const char *bdir = gdft_basis_dir();
+    char path[GDFT_PATH];
     snprintf(path, sizeof(path), "%s/%s", bdir, set->file);
     char *text = file_text(path);
     if (!text)
@@ -720,13 +1144,13 @@ static void gen_free(void) {
 }
 
 /* Marks with block b the atoms its centers name; owner holds one block per atom, -1 for none. */
-static int claim_atoms(const gjf_job *in, int b, int nctr, const int *ctrs, int *owner, char *err, size_t cap) {
+static int claim_atoms(const gdft_mol_spec *mol, int b, int nctr, const int *ctrs, int *owner, char *err, size_t cap) {
     for (int c = 0; c < nctr; c++) {
         const int ctr = ctrs[c];
-        if (ctr < 0 && -ctr > in->natm)
-            return snprintf(err, cap, "Gen names atom %d of %d", -ctr, in->natm), -1;
-        for (int a = 0; a < in->natm; a++) {
-            if (ctr > 0 ? in->z[a] != ctr : a != -ctr - 1)
+        if (ctr < 0 && -ctr > mol->natm)
+            return snprintf(err, cap, "Gen names atom %d of %d", -ctr, mol->natm), -1;
+        for (int a = 0; a < mol->natm; a++) {
+            if (ctr > 0 ? mol->z[a] != ctr : a != -ctr - 1)
                 continue;
             if (owner[a] >= 0)
                 return snprintf(err, cap, "Gen names atom %d twice", a + 1), -1;
@@ -794,7 +1218,7 @@ static int ecp_parse_center(const char *s) {
         return !*end && n > 0 ? -(int)n : 0;
     }
     for (int z = 1; z <= SET_MAXZ; z++) {
-        const char *sym = g16_symbol(z);
+        const char *sym = gdft_pg_symbol(z);
         if (sym && *sym && ecp_strieq(s, sym))
             return z;
     }
@@ -845,10 +1269,12 @@ static int ecp_peek_named(const char **cur, int *nctr, int *ctrs, char *setname,
 }
 
 /* The potential blocks after Gen; ecps receives the resolved ECP pointer per atom (NULL for none). */
-static int ecp_load(const gjf_job *in, const gdft_ecp **ecps, char *err, size_t cap) {
-    const char *cur = in->ecp;
-    int owner[GJF_MAXATM];
-    for (int a = 0; a < in->natm; a++) {
+static int ecp_load(const gdft_mol_spec *mol, const gdft_ecp **ecps, char *err, size_t cap) {
+    int rc = -1;
+    const char *cur = mol->ecp;
+    int *owner = malloc((size_t)(mol->natm > 0 ? mol->natm : 1) * sizeof(int));
+    if (!owner) return snprintf(err, cap, "out of memory"), -1;
+    for (int a = 0; a < mol->natm; a++) {
         owner[a] = -1;
         ecps[a] = NULL;
     }
@@ -858,112 +1284,121 @@ static int ecp_load(const gjf_job *in, const gdft_ecp **ecps, char *err, size_t 
         char setname[64];
         const int kind = ecp_peek_named(&cur, &nctr, ctrs, setname, sizeof(setname), err, cap);
         if (kind < 0)
-            return -1;
+        { rc = -1; goto done; }
         if (kind == 0)
             break;
         if (kind == 1) {
-            const char *key = gjf_basis_key(setname);
+            const char *key = gdft_basis_key(setname);
             if (!key || !strcmp(key, "gen"))
-                return snprintf(err, cap, "unknown ECP set in GenECP: %s", setname), -1;
+        { snprintf(err, cap, "unknown ECP set in GenECP: %s", setname); rc = -1; goto done; }
             const libset *set = load_set(key, err, cap);
             if (!set)
-                return -1;
+        { rc = -1; goto done; }
             const int id = blk_id++;
-            if (claim_atoms(in, id, nctr, ctrs, owner, err, cap))
-                return -1;
-            for (int a = 0; a < in->natm; a++) {
+            if (claim_atoms(mol, id, nctr, ctrs, owner, err, cap))
+        { rc = -1; goto done; }
+            for (int a = 0; a < mol->natm; a++) {
                 if (owner[a] != id)
                     continue;
-                const gdft_elem *found = set_elem(set->elems, set->nelem, in->z[a]);
+                const gdft_elem *found = set_elem(set->elems, set->nelem, mol->z[a]);
                 if (!found)
-                    return snprintf(err, cap, "Atomic number out of range for %s ECP.", setname), -1;
+        { snprintf(err, cap, "Atomic number out of range for %s ECP.", setname); rc = -1; goto done; }
                 ecps[a] = found->ecp;
             }
         } else {
             if (GEN.neblk >= GEN_MAXBLK)
-                return snprintf(err, cap, "GenECP has more than %d potentials", GEN_MAXBLK), -1;
+        { snprintf(err, cap, "GenECP has more than %d potentials", GEN_MAXBLK); rc = -1; goto done; }
             const int got = gdft_gbs_enext(&cur, &GEN.eblks[GEN.neblk], err, cap);
             if (got < 0)
-                return -1;
+        { rc = -1; goto done; }
             if (got == 0)
                 break;
             const gdft_gbs_eblock *blk = &GEN.eblks[GEN.neblk];
             const int id = blk_id++;
-            if (claim_atoms(in, id, blk->nctr, blk->ctr, owner, err, cap))
-                return -1;
-            for (int a = 0; a < in->natm; a++)
+            if (claim_atoms(mol, id, blk->nctr, blk->ctr, owner, err, cap))
+        { rc = -1; goto done; }
+            for (int a = 0; a < mol->natm; a++)
                 if (owner[a] == id)
                     ecps[a] = &GEN.eblks[GEN.neblk].ecp;
             GEN.neblk++;
         }
     }
-    for (int a = 0; a < in->natm; a++) {
+    for (int a = 0; a < mol->natm; a++) {
         int first = 0;
-        while (in->z[first] != in->z[a])
+        while (mol->z[first] != mol->z[a])
             first++;
         if (owner[first] != owner[a])
-            return snprintf(err, cap, "different potentials for atoms of one element are not supported"), -1;
+        { snprintf(err, cap, "different potentials for atoms of one element are not supported"); rc = -1; goto done; }
         if (ecps[a]) {
             const int ncore = ecps[a]->ncore;
-            if (ncore > in->z[a] || ncore % 2)
-                return snprintf(err, cap, "a potential cannot replace %d electrons of atom %d", ncore, a + 1), -1;
+            if (ncore > mol->z[a] || ncore % 2)
+        { snprintf(err, cap, "a potential cannot replace %d electrons of atom %d", ncore, a + 1); rc = -1; goto done; }
         }
     }
-    return 0;
+    rc = 0; goto done;
+done:
+    free(owner);
+    return rc;
 }
 
 /* The elements of the Gen section of in, named "gen"; 0 or -1 with a message. */
-static int gen_load(const gjf_job *in, char *err, size_t cap) {
+static int gen_load(const gdft_mol_spec *mol, char *err, size_t cap) {
+    int rc = -1;
+    const char *gen_txt = (mol->basis && !strncmp(mol->basis, "gen\n", 4)) ? mol->basis + 4 : NULL;
     gen_free();
-    int owner[GJF_MAXATM];
-    const gdft_ecp *ecps[GJF_MAXATM];
-    for (int a = 0; a < in->natm; a++) {
+    int *owner = malloc((size_t)(mol->natm > 0 ? mol->natm : 1) * sizeof(int));
+    const gdft_ecp **ecps = calloc((size_t)(mol->natm > 0 ? mol->natm : 1), sizeof(*ecps));
+    if (!owner || !ecps) { free(owner); free(ecps); return snprintf(err, cap, "out of memory"), -1; }
+    for (int a = 0; a < mol->natm; a++) {
         owner[a] = -1;
         ecps[a] = NULL;
     }
-    if (ecp_load(in, ecps, err, cap))
-        return -1;
-    const char *cur = in->gen;
+    if (ecp_load(mol, ecps, err, cap))
+        { rc = -1; goto done; }
+    const char *cur = gen_txt;
     int got = 0;
     while (cur && GEN.nblk < GEN_MAXBLK && (got = gdft_gbs_next(&cur, &GEN.blks[GEN.nblk], err, cap)) == 1) {
         const gdft_gbs_block *blk = &GEN.blks[GEN.nblk];
-        if (claim_atoms(in, GEN.nblk++, blk->nctr, blk->ctr, owner, err, cap))
-            return -1;
+        if (claim_atoms(mol, GEN.nblk++, blk->nctr, blk->ctr, owner, err, cap))
+        { rc = -1; goto done; }
     }
     if (got)
         return got < 0 ? -1 : (snprintf(err, cap, "Gen has more than %d blocks", GEN_MAXBLK), -1);
-    for (int a = 0; a < in->natm; a++) {
-        const int z = in->z[a], b = owner[a];
+    for (int a = 0; a < mol->natm; a++) {
+        const int z = mol->z[a], b = owner[a];
         if (b < 0)
-            return snprintf(err, cap, "Gen gives atom %d no basis set", a + 1), -1;
+        { snprintf(err, cap, "Gen gives atom %d no basis set", a + 1); rc = -1; goto done; }
         int first = 0;
-        while (in->z[first] != z)
+        while (mol->z[first] != z)
             first++;
         if (owner[first] != b)
-            return snprintf(err, cap, "different basis sets for atoms of one element are not supported"), -1;
+        { snprintf(err, cap, "different basis sets for atoms of one element are not supported"); rc = -1; goto done; }
         if (first != a)
             continue;
         const gdft_gbs_block *blk = &GEN.blks[b];
         gdft_elem elem = { z, "gen", blk->nshell, blk->shs, ecps[a] };
         if (blk->set[0]) {
-            const char *key = gjf_basis_key(blk->set);
+            const char *key = gdft_basis_key(blk->set);
             if (!key || !strcmp(key, "gen"))
-                return snprintf(err, cap, "unknown basis set in Gen: %s", blk->set), -1;
+        { snprintf(err, cap, "unknown basis set in Gen: %s", blk->set); rc = -1; goto done; }
             const libset *set = load_set(key, err, cap);
             if (!set)
-                return -1;
+        { rc = -1; goto done; }
             const gdft_elem *found = set_elem(set->elems, set->nelem, z);
             if (!found)
-                return snprintf(err, cap, "Atomic number out of range for %s basis set.", blk->set), -1;
+        { snprintf(err, cap, "Atomic number out of range for %s basis set.", blk->set); rc = -1; goto done; }
             elem.nshell = found->nshell, elem.shs = found->shs;
-            if (!in->pseudo && !elem.ecp && found->ecp)
+            if (!(mol->ecp && mol->ecp[0]) && !elem.ecp && found->ecp)
                 elem.ecp = found->ecp;
         }
         if (GEN.nelem == SET_MAXZ)
-            return snprintf(err, cap, "Gen covers too many elements"), -1;
+        { snprintf(err, cap, "Gen covers too many elements"); rc = -1; goto done; }
         GEN.elems[GEN.nelem++] = elem;
     }
-    return 0;
+    rc = 0; goto done;
+done:
+    free(owner); free(ecps);
+    return rc;
 }
 
 /* libcint's integrals over spherical or Cartesian functions; the optimizers serve both */
@@ -1013,7 +1448,7 @@ static int gen_load(const gjf_job *in, char *err, size_t cap) {
     }
 
 /* orbitals of the noble-gas core that Gaussian's frozen-core default leaves out for element z */
-int g16_core_orbs(int z) {
+int gdft_core_orbs(int z) {
     static const int last[] = { 2, 10, 18, 36, 54, 86 }, orbs[] = { 0, 1, 5, 9, 18, 27 };
     size_t row = 0;
     while (row + 1 < sizeof(last) / sizeof(last[0]) && z > last[row])
@@ -1021,146 +1456,146 @@ int g16_core_orbs(int z) {
     return orbs[row];
 }
 
-static void d3_bj_params(gjf_func f, double *s6, double *s8, double *a1, double *a2) {
+static void d3_bj_params(gdft_func_id f, double *s6, double *s8, double *a1, double *a2) {
     switch (f) {
-    case GJF_PBE:
+    case GDFT_FUNC_PBE:
         *s8 = 0.7875;
         *a1 = 0.4289;
         *a2 = 4.4407;
         return;
-    case GJF_PBE0:
+    case GDFT_FUNC_PBE0:
         *s8 = 1.2177;
         *a1 = 0.4145;
         *a2 = 4.8593;
         return;
-    case GJF_BLYP:
+    case GDFT_FUNC_BLYP:
         *s8 = 2.6996;
         *a1 = 0.4298;
         *a2 = 4.2359;
         return;
-    case GJF_BP86:
+    case GDFT_FUNC_BP86:
         *s8 = 3.2822;
         *a1 = 0.3946;
         *a2 = 4.8516;
         return;
-    case GJF_TPSS:
+    case GDFT_FUNC_TPSS:
         *s8 = 1.9435;
         *a1 = 0.4535;
         *a2 = 4.4752;
         return;
-    case GJF_TPSSH:
+    case GDFT_FUNC_TPSSH:
         *s8 = 2.2382;
         *a1 = 0.4529;
         *a2 = 4.6550;
         return;
-    case GJF_B3PW91:
+    case GDFT_FUNC_B3PW91:
         *s8 = 2.8524;
         *a1 = 0.4312;
         *a2 = 4.4693;
         return;
-    case GJF_OLYP:
+    case GDFT_FUNC_OLYP:
         *s8 = 2.6205;
         *a1 = 0.5299;
         *a2 = 2.8065;
         return;
-    case GJF_O3LYP:
+    case GDFT_FUNC_O3LYP:
         *s8 = 1.0000;
         *a1 = 0.4500;
         *a2 = 4.0000;
         return;
-    case GJF_BHANDHLYP:
+    case GDFT_FUNC_BHANDHLYP:
         *s8 = 1.0354;
         *a1 = 0.2793;
         *a2 = 4.9615;
         return;
-    case GJF_CAM_B3LYP:
+    case GDFT_FUNC_CAM_B3LYP:
         *s8 = 2.0674;
         *a1 = 0.3708;
         *a2 = 5.4743;
         return;
-    case GJF_B2PLYP:
-    case GJF_B2PLYPD3:
+    case GDFT_FUNC_B2PLYP:
+    case GDFT_FUNC_B2PLYPD3:
         *s6 = 0.64;
         *s8 = 0.9147;
         *a1 = 0.3065;
         *a2 = 5.0570;
         return;
-    case GJF_MPW2PLYP:
+    case GDFT_FUNC_MPW2PLYP:
         *s6 = 0.75;
         *s8 = 0.7200;
         *a1 = 0.3500;
         *a2 = 4.8000;
         return;
-    case GJF_PBE0DH:
+    case GDFT_FUNC_PBE0DH:
         *s6 = 0.875;
         *s8 = 0.8500;
         *a1 = 0.4100;
         *a2 = 4.8500;
         return;
-    case GJF_HF:
+    case GDFT_FUNC_HF:
         *s8 = 0.9171;
         *a1 = 0.3385;
         *a2 = 2.8830;
         return;
-    case GJF_SCAN:
+    case GDFT_FUNC_SCAN:
         *s8 = 0.0000;
         *a1 = 0.5380;
         *a2 = 5.4200;
         return;
-    case GJF_R2SCAN:
+    case GDFT_FUNC_R2SCAN:
         *s8 = 0.6019;
         *a1 = 0.4948;
         *a2 = 5.7308;
         return;
-    case GJF_B97D:
-    case GJF_B97D3:
+    case GDFT_FUNC_B97D:
+    case GDFT_FUNC_B97D3:
         *s8 = 2.2609;
         *a1 = 0.5545;
         *a2 = 3.2297;
         return;
-    case GJF_LC_WPBE:
-    case GJF_LC_WHPBE:
+    case GDFT_FUNC_LC_WPBE:
+    case GDFT_FUNC_LC_WHPBE:
         *s8 = 1.8541;
         *a1 = 0.3919;
         *a2 = 5.0897;
         return;
-    case GJF_HSE06:
+    case GDFT_FUNC_HSE06:
         *s8 = 2.3100;
         *a1 = 0.3830;
         *a2 = 5.6850;
         return;
-    case GJF_MPW1PW91:
-    case GJF_MPW1PBE:
+    case GDFT_FUNC_MPW1PW91:
+    case GDFT_FUNC_MPW1PBE:
         *s8 = 1.2177;
         *a1 = 0.4145;
         *a2 = 4.8593;
         return;
-    case GJF_BMK:
+    case GDFT_FUNC_BMK:
         *s8 = 2.0860;
         *a1 = 0.1940;
         *a2 = 5.9197;
         return;
-    case GJF_X3LYP:
+    case GDFT_FUNC_X3LYP:
         *s8 = 1.9889;
         *a1 = 0.3981;
         *a2 = 4.4211;
         return;
-    case GJF_PW91:
+    case GDFT_FUNC_PW91:
         *s8 = 0.7875;
         *a1 = 0.4289;
         *a2 = 4.4407;
         return;
-    case GJF_M06:
+    case GDFT_FUNC_M06:
         *s8 = 0.0000;
         *a1 = 0.3908;
         *a2 = 4.9090;
         return;
-    case GJF_M062X:
+    case GDFT_FUNC_M062X:
         *s8 = 0.0000;
         *a1 = 0.3720;
         *a2 = 5.2000;
         return;
-    case GJF_M06L:
+    case GDFT_FUNC_M06L:
         *s8 = 0.0000;
         *a1 = 0.4500;
         *a2 = 5.0000;
@@ -1173,106 +1608,106 @@ static void d3_bj_params(gjf_func f, double *s6, double *s8, double *a1, double 
     }
 }
 
-static void d3_zero_params(gjf_func f, double *s6, double *s8, double *a1, double *a2) {
+static void d3_zero_params(gdft_func_id f, double *s6, double *s8, double *a1, double *a2) {
     *a2 = 0.0;
     switch (f) {
-    case GJF_PBE:
+    case GDFT_FUNC_PBE:
         *s8 = 0.722;
         *a1 = 1.217;
         return;
-    case GJF_PBE0:
+    case GDFT_FUNC_PBE0:
         *s8 = 0.928;
         *a1 = 1.287;
         return;
-    case GJF_BLYP:
+    case GDFT_FUNC_BLYP:
         *s8 = 1.682;
         *a1 = 1.094;
         return;
-    case GJF_BP86:
+    case GDFT_FUNC_BP86:
         *s8 = 1.683;
         *a1 = 1.139;
         return;
-    case GJF_TPSS:
+    case GDFT_FUNC_TPSS:
         *s8 = 1.105;
         *a1 = 1.166;
         return;
-    case GJF_TPSSH:
+    case GDFT_FUNC_TPSSH:
         *s8 = 1.252;
         *a1 = 1.223;
         return;
-    case GJF_B3PW91:
+    case GDFT_FUNC_B3PW91:
         *s8 = 1.775;
         *a1 = 1.176;
         return;
-    case GJF_OLYP:
+    case GDFT_FUNC_OLYP:
         *s8 = 1.764;
         *a1 = 0.806;
         return;
-    case GJF_BHANDHLYP:
+    case GDFT_FUNC_BHANDHLYP:
         *s8 = 1.461;
         *a1 = 1.261;
         return;
-    case GJF_CAM_B3LYP:
+    case GDFT_FUNC_CAM_B3LYP:
         *s8 = 1.217;
         *a1 = 1.378;
         return;
-    case GJF_B2PLYP:
-    case GJF_B2PLYPD3:
+    case GDFT_FUNC_B2PLYP:
+    case GDFT_FUNC_B2PLYPD3:
         *s6 = 0.64;
         *s8 = 1.022;
         *a1 = 1.427;
         return;
-    case GJF_HF:
+    case GDFT_FUNC_HF:
         *s8 = 1.746;
         *a1 = 1.158;
         return;
-    case GJF_SCAN:
+    case GDFT_FUNC_SCAN:
         *s8 = 0.000;
         *a1 = 1.324;
         return;
-    case GJF_M06:
+    case GDFT_FUNC_M06:
         *s8 = 0.000;
         *a1 = 1.325;
         return;
-    case GJF_M062X:
+    case GDFT_FUNC_M062X:
         *s8 = 0.000;
         *a1 = 1.619;
         return;
-    case GJF_M06L:
+    case GDFT_FUNC_M06L:
         *s8 = 0.000;
         *a1 = 1.581;
         return;
-    case GJF_M05:
+    case GDFT_FUNC_M05:
         *s8 = 0.000;
         *a1 = 1.373;
         return;
-    case GJF_M052X:
+    case GDFT_FUNC_M052X:
         *s8 = 0.000;
         *a1 = 1.417;
         return;
-    case GJF_M06HF:
+    case GDFT_FUNC_M06HF:
         *s8 = 0.000;
         *a1 = 1.446;
         return;
-    case GJF_B97D:
-    case GJF_B97D3:
+    case GDFT_FUNC_B97D:
+    case GDFT_FUNC_B97D3:
         *s8 = 0.909;
         *a1 = 0.892;
         return;
-    case GJF_LC_WPBE:
-    case GJF_LC_WHPBE:
+    case GDFT_FUNC_LC_WPBE:
+    case GDFT_FUNC_LC_WHPBE:
         *s8 = 1.279;
         *a1 = 1.355;
         return;
-    case GJF_HSE06:
+    case GDFT_FUNC_HSE06:
         *s8 = 0.722;
         *a1 = 1.229;
         return;
-    case GJF_WB97XD:
+    case GDFT_FUNC_WB97XD:
         *s8 = 0.000;
         *a1 = 1.281;
         return;
-    case GJF_BMK:
+    case GDFT_FUNC_BMK:
         *s8 = 2.168;
         *a1 = 1.325;
         return;
@@ -1283,7 +1718,7 @@ static void d3_zero_params(gjf_func f, double *s6, double *s8, double *a1, doubl
     }
 }
 
-static void d3_params(gjf_func f, int disp, double *s6, double *s8, double *a1, double *a2) {
+static void d3_params(gdft_func_id f, int disp, double *s6, double *s8, double *a1, double *a2) {
     /* Official Grimme D3(0) (disp==1) and D3(BJ) (disp==2) damping parameters per functional */
     *s6 = 1.0;
     if (disp == 2)
@@ -1292,7 +1727,7 @@ static void d3_params(gjf_func f, int disp, double *s6, double *s8, double *a1, 
         d3_zero_params(f, s6, s8, a1, a2);
 }
 
-int g16_aux_load(const char *name, const gdft_elem **elems, int *nelem, char *err, size_t cap) {
+int gdft_aux_load(const char *name, const gdft_elem **elems, int *nelem, char *err, size_t cap) {
     if (!name || !name[0] || !elems || !nelem)
         return -1;
     char norm[64];
@@ -1318,14 +1753,16 @@ int g16_aux_load(const char *name, const gdft_elem **elems, int *nelem, char *er
     return 0;
 }
 
-static int job_load_sets(gjf_job *in, const gdft_elem **out_elems, int *out_nelem,
-    const libset **out_fit, const libset **out_fit_ri, char *err, size_t cap) {
-    const int need_ri = (in->func == GJF_MP2 || (in->func >= GJF_B2PLYP && in->func <= GJF_W1U) || in->iop_pt2 > 0.0);
-    const char *fit_key = fit_key_basis(in->basis);
+
+static int job_load_sets(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, gdft_func_id fid, const char *bkey,
+    const gdft_elem **out_elems, int *out_nelem, const libset **out_fit, const libset **out_fit_ri, int *ncore_out,
+    int *nfrozen_out, char *err, size_t cap) {
+    const int need_ri = (fid == GDFT_FUNC_MP2 || (fid >= GDFT_FUNC_B2PLYP && fid <= GDFT_FUNC_W1U));
+    const char *fit_key = fit_key_basis(bkey);
     const libset *fit = load_set(fit_key, err, cap), *orb = NULL;
     if (fit && strcmp(fit_key, "jkfit") != 0) {
-        for (int a = 0; a < in->natm; a++) {
-            if (!set_elem(fit->elems, fit->nelem, in->z[a])) {
+        for (int a = 0; a < mol->natm; a++) {
+            if (!set_elem(fit->elems, fit->nelem, mol->z[a])) {
                 fit = load_set("jkfit", err, cap);
                 break;
             }
@@ -1335,13 +1772,13 @@ static int job_load_sets(gjf_job *in, const gdft_elem **out_elems, int *out_nele
         fit = load_set("jkfit", err, cap);
     const libset *fit_ri = NULL;
     if (need_ri) {
-        const char *ri_key = ri_key_basis(in->basis);
+        const char *ri_key = ri_key_basis(bkey);
         if (ri_key) {
             const libset *cand = load_set(ri_key, err, cap);
             if (cand) {
                 int ok_ri = 1;
-                for (int a = 0; a < in->natm; a++)
-                    if (!set_elem(cand->elems, cand->nelem, in->z[a])) {
+                for (int a = 0; a < mol->natm; a++)
+                    if (!set_elem(cand->elems, cand->nelem, mol->z[a])) {
                         ok_ri = 0;
                         break;
                     }
@@ -1352,8 +1789,8 @@ static int job_load_sets(gjf_job *in, const gdft_elem **out_elems, int *out_nele
                 const libset *fb = load_set("ccpvqzri", err, cap);
                 if (fb) {
                     int ok_ri = 1;
-                    for (int a = 0; a < in->natm; a++)
-                        if (!set_elem(fb->elems, fb->nelem, in->z[a])) {
+                    for (int a = 0; a < mol->natm; a++)
+                        if (!set_elem(fb->elems, fb->nelem, mol->z[a])) {
                             ok_ri = 0;
                             break;
                         }
@@ -1361,73 +1798,57 @@ static int job_load_sets(gjf_job *in, const gdft_elem **out_elems, int *out_nele
                         fit_ri = fb;
                 }
             }
-            err[0] = 0;
+            if (cap > 0)
+                err[0] = 0;
         }
     }
     const gdft_elem *elems = GEN.elems;
     int nelem = 0;
     if (!fit)
         return -1;
-    if (!strcmp(in->basis, "gen")) {
-        if (gen_load(in, err, cap))
+    if (!strcmp(bkey, "gen")) {
+        if (gen_load(mol, err, cap))
             return -1;
         nelem = GEN.nelem;
     } else {
-        if (!(orb = load_set(in->basis, err, cap)))
+        if (!(orb = load_set(bkey, err, cap)))
             return -1;
         elems = orb->elems, nelem = orb->nelem;
     }
-    int nelec = -in->charge;
-    for (int a = 0; a < in->natm; a++) {
-        const gdft_elem *el = set_elem(elems, nelem, in->z[a]);
-        in->ncore[a] = (!in->ghost[a] && el && el->ecp) ? el->ecp->ncore : 0;
-        /* beyond krypton the fitting sets cover the valence left by a potential of at least FIT_NCORE electrons */
-        if (!el || !set_elem(fit->elems, fit->nelem, in->z[a]) || (!in->ghost[a] && in->z[a] > FIT_ZMAX && in->ncore[a] < FIT_NCORE))
-            return snprintf(err, cap, "Atomic number out of range for %s basis set.", in->label), -1;
-        for (int s = 0; in->cartd && s < el->nshell; s++)
+    int nelec = -mol->charge;
+    for (int a = 0; a < mol->natm; a++) {
+        const int is_ghost = (mol->ghost && mol->ghost[a]) ? 1 : 0;
+        const gdft_elem *el = set_elem(elems, nelem, mol->z[a]);
+        const int nc = (!is_ghost && el && el->ecp) ? el->ecp->ncore : 0;
+        if (ncore_out)
+            ncore_out[a] = nc;
+        if (!el || !set_elem(fit->elems, fit->nelem, mol->z[a]) || (!is_ghost && mol->z[a] > FIT_ZMAX && nc < FIT_NCORE))
+            return snprintf(err, cap, "Atomic number out of range for %s basis set.", mol->basis ? mol->basis : bkey), -1;
+        for (int s = 0; mol->cart && s < el->nshell; s++)
             if (el->shs[s].l > 3)
-                return snprintf(err, cap, "Cartesian basis functions above f are not available: add 5D"), -1;
-        if (!in->ghost[a])
-            nelec += in->z[a] - in->ncore[a];
+                return snprintf(err, cap, "Cartesian basis functions above f are not available: use spherical (cart=0)"), -1;
+        if (!is_ghost)
+            nelec += mol->z[a] - nc;
     }
-
-    in->nfrozen = 0;
-    /* Gaussian freezes the noble-gas core of every atom by default in the single-reference
-     * correlated methods; Full correlates every electron. */
-    const int fc_post = !in->full
-        && ((in->func >= GJF_MP2 && in->func <= GJF_SACCI) || (in->func >= GJF_CCSD && in->func <= GJF_CCSDT));
-    for (int a = 0; (in->exc || fc_post) && !in->full && a < in->natm; a++) {
-        if (in->ghost[a])
+    int nfrozen = 0;
+    const int fc_post = (fid >= GDFT_FUNC_MP2 && fid <= GDFT_FUNC_SACCI) || (fid >= GDFT_FUNC_CCSD && fid <= GDFT_FUNC_CCSDT);
+    for (int a = 0; fc_post && a < mol->natm; a++) {
+        if (mol->ghost && mol->ghost[a])
             continue;
-        /* a potential has already taken part of the core, or more */
-        const int left = g16_core_orbs(in->z[a]) - in->ncore[a] / 2;
-        in->nfrozen += left > 0 ? left : 0;
+        const int nc = ncore_out ? ncore_out[a] : 0;
+        const int left = gdft_core_orbs(mol->z[a]) - nc / 2;
+        nfrozen += left > 0 ? left : 0;
     }
-    {
-        const int n_occ_a = (nelec + (in->mult - 1)) / 2;
-        const int n_occ_b = (nelec - (in->mult - 1)) / 2;
-        const int bad_fc = (in->unres || in->rohf)
-            ? (in->nfrozen >= n_occ_a || in->nfrozen > n_occ_b)
-            : (in->nfrozen >= n_occ_b);
-        if ((in->exc || fc_post) && bad_fc)
-            return snprintf(err, cap, "The frozen core leaves no occupied orbital: use Full."), -1;
-    }
-    /* the potentials may leave a different parity than the nuclei did */
-    const int unpaired = in->mult - 1;
-    if (nelec < 1 || unpaired > nelec || (nelec - unpaired) % 2)
-        return snprintf(err, cap, "The combination of multiplicity %d and %5d electrons is impossible.", in->mult,
-                   nelec),
-               -1;
-    /* the UFF cavity radii end at krypton */
-    for (int a = 0; in->solvent && !in->smd && a < in->natm; a++)
-        if (in->z[a] > 36)
-            return snprintf(err, cap, "Atomic number out of range for UFF radii."), -1;
-    /* Inline NMR(Atoms=/NotAtoms=) lists are staged by the route parser against GJF_MAXATM, before the
-     * molecule is read; ModRedundant section lines are already range-checked in gjf.c, so this call
-     * is redundant-safe for them and the only natm guard for the inline path. Valid lists pass
-     * through untouched: the engine stays all-atom and the selection remains an output filter. */
-    if (gjf_nmr_check(in, err, cap))
-        return -1;
+    const int unres = scf && (scf->method == GDFT_METHOD_UHF || scf->method == GDFT_METHOD_UKS);
+    const int rohf = scf && (scf->method == GDFT_METHOD_ROHF || scf->method == GDFT_METHOD_ROKS);
+    const int mult = mol->spin + 1;
+    const int n_occ_a = (nelec + (mult - 1)) / 2;
+    const int n_occ_b = (nelec - (mult - 1)) / 2;
+    const int bad_fc = (unres || rohf) ? (nfrozen >= n_occ_a || nfrozen > n_occ_b) : (2 * nfrozen >= nelec);
+    if (bad_fc)
+        nfrozen = 0;
+    if (nfrozen_out)
+        *nfrozen_out = nfrozen;
     *out_elems = elems;
     *out_nelem = nelem;
     *out_fit = fit;
@@ -1435,210 +1856,168 @@ static int job_load_sets(gjf_job *in, const gdft_elem **out_elems, int *out_nele
     return 0;
 }
 
-int g16_job_init(gdft_job *job, gjf_job *in, const g16_func *f, int nthreads, char *err, size_t cap) {
-    static gdft_blas bl;
-    static gdft_cint ci;
-    /* Backstop: the route parser rejects every NDDO method past PM7 (single PM7 table in
-     * nddo_tbl.h); a direct API caller reaching here with one would silently run PM7 numbers. */
-    if (in->func >= GJF_PM6 && in->func <= GJF_DFTB) {
-        static const char *const NDDONAME[] = { "PM6", "AM1", "MNDO", "PM3", "ZINDO", "INDO", "CNDO",
-            "DFTB" };
-        const char *nm = NDDONAME[in->func - GJF_PM6];
-        if (in->func == GJF_ZINDO)
-            return snprintf(err, cap, "unsupported NDDO method ZINDO (only PM7 is parameterized; ZINDO/S excited states are not run here)"), -1;
-        return snprintf(err, cap, "unsupported NDDO method %s (only PM7 is parameterized)", nm), -1;
-    }
-    bl = test_blas();
-    ci = in->cartd ? (gdft_cint)CINT_TBL(cart) : (gdft_cint)CINT_TBL(sph);
-    if (in->cartd) {
-        ci.eri2c = (int64_t)g16_eri2c_mixed, ci.eri3c = (int64_t)g16_eri3c_mixed;
-        ci.iperi2c = (int64_t)g16_iperi2c_mixed, ci.iperi3c = (int64_t)g16_iperi3c_mixed;
-        ci.eri3c_ipip = (int64_t)g16_eri3c_ipip_mixed, ci.eri3c_ipvip = (int64_t)g16_eri3c_ipvip_mixed;
-        ci.eri2c_ipip = (int64_t)g16_eri2c_ipip_mixed, ci.eri2c_ipvip = (int64_t)g16_eri2c_ipvip_mixed;
-    }
-    if (in->exc && f->func.is_dft && !f->func.fxc.cnt)
-        return snprintf(err, cap, "excited states are not supported for meta-GGA functionals"), -1;
-    const gdft_elem *elems = NULL;
-    int nelem = 0;
-    const libset *fit = NULL, *fit_ri = NULL;
-    if (job_load_sets(in, &elems, &nelem, &fit, &fit_ri, err, cap))
-        return -1;
-    gdft_job dflt;
-    gdft_job_init(&dflt);
-    /* copy tv after designated initializer */
-    *job = (gdft_job) {
-        .bl = &bl,
-        .ci = &ci,
-        .func = (in->unres || in->rohf) ? &f->ufunc : &f->func,
-        .smult = in->mult,
-        .unres = in->unres,
-        .rohf = in->rohf,
-        .natm = in->natm,
-        .z = in->z,
-        .xyz = in->xyz,
-        .charge = in->charge,
-        .cartd = in->cartd,
-        .basis = in->basis,
-        .elems = elems,
-        .nelem = nelem,
-        .aux = fit->elems,
-        .naux = fit->nelem,
-        .aux_ri = fit_ri ? fit_ri->elems : NULL,
-        .naux_ri = fit_ri ? fit_ri->nelem : 0,
-        /* a gradient or second derivative needs a tighter density than an energy */
-        .scf_err = in->scf_conv > 0.0                                   ? in->scf_conv
-            : (in->func >= GJF_B2PLYP && in->func <= GJF_W1U) || in->iop_pt2 > 0.0 ? SCF_CORR_ERR
-            : in->tight || in->work == GJF_FORCE || in->freq || in->exc ? SCF_TIGHT_ERR
-                                                                        : 0.0,
-        .nthreads = nthreads,
-        .scf_maxit = in->scf_maxit,
-        .scf_qc = in->scf_qc,
-        .scf_fermi = in->scf_fermi,
-        .grid_lvl = in->grid_lvl,
-        .opt_maxit = in->opt_maxit,
-        .opt_conv = in->opt_conv > 0.0 ? (double)(in->opt_conv / 3e-4) : (in->freq ? (1.0 / 30.0) : 1.0),
-        .opt_maxstep = (double)in->opt_maxstep,
-        .opt_ts = in->opt_ts,
-        .opt_conical = in->opt_conical,
-        .nac = in->nac,
-        .opt_calcfc = in->opt_calcfc,
-        .qst_xyz2 = in->opt_ts >= 2 ? in->xyz2 : NULL,
-        .qst_xyz3 = in->opt_ts == 3 ? in->xyz3 : NULL,
-        .mods = in->nmods > 0 ? (const gdft_mod *)in->mods : NULL,
-        .nmods = in->nmods,
-        .scan_mode = in->scan_mode,
-        .prop_flags = in->prop_flags,
-        .nchg = in->nchg,
-        .chg_xyz = in->nchg ? in->chg_xyz : NULL,
-        .chg_q = in->nchg ? in->chg_q : NULL,
-        .n_tv = in->n_tv,
-        .pbc_nk = in->pbc_nk > 0 ? in->pbc_nk : 1,
-        .guess_mix = in->guess_mix,
-        .guess_alter = in->n_alter ? &in->alter[0][0] : NULL,
-        .n_alter = in->n_alter,
-        .nstates = in->nstates,
-        .mult = (gdft_mult)in->spin,
-        .nfrozen = in->nfrozen,
-        .root = (in->work == GJF_FORCE || in->work == GJF_OPT || in->freq) && in->exc ? in->root : 0,
-        .root_tda = in->exc == 2,
-        .td_noneq = !in->td_eq,
-        .nosymm = in->nosymm,
-        .rel = in->rel,
-        .nddo = (in->func >= GJF_PM7 && in->func <= GJF_DFTB) ? (int)(in->func - GJF_PM7 + 1) : 0,
-        .comp = (in->func >= GJF_G3 && in->func <= GJF_W1U) ? (int)(in->func - GJF_G3 + 1) : 0,
-        .post_hf = (in->func >= GJF_MP2 && in->func <= GJF_MRCI) ? (int)(in->func - GJF_MP2 + 1) : (in->func >= GJF_MP3 && in->func <= GJF_SACCI) ? (int)(in->func - GJF_MP3 + 6)
-                                                                                                                                                  : 0,
-        .cas_elec = in->cas_elec,
-        .cas_orb = in->cas_orb,
-        .cc_maxcyc = in->cc_maxcyc,
-        .nzcore = in->nzcore,
-        .eom_maxcyc = in->eom_maxcyc,
-        .cas_maxcyc = in->cas_maxcyc,
-        .cas_nroot = in->cas_nroot,
-        .cas_conv = (double)in->cas_conv,
-        .cc_tol = (double)in->cc_tol,
-        .eom_conv = (double)in->eom_conv,
-        .cphf_maxit = in->cphf_maxit > 0 ? in->cphf_maxit : dflt.cphf_maxit,
-        .dfit_tol = in->dfit_tol,
-        .dfit_metric_tol = in->dfit_metric_tol,
-        .admp_mass = in->admp_mass,
-        .md_dke = in->md_dke,
-        .md_ntraj = in->md_ntraj,
-        .md_rtemp = in->md_rtemp,
-        .int_acc2e = in->int_acc2e,
-        .int_ecpacc = in->int_ecpacc,
-        .int_basistransform = in->int_basistransform,
-        .vpt2_k11min = in->vpt2_k11min,
-        .vpt2_k11mini = in->vpt2_k11mini,
-        .vpt2_k12min = in->vpt2_k12min,
-        .vpt2_k13min = in->vpt2_k13min,
-        .vpt2_k13mini = in->vpt2_k13mini,
-        .scf_vshift = in->scf_vshift,
-        .scf_diis_max = in->scf_diis_max,
-        .scf_diis_mode = in->scf_diis_mode,
-        .td_print_cut = (double)in->td_print_cut,
-        .td_conv = (double)in->td_conv,
-        .td_maxit = in->td_maxit,
-        .opt_hess_upd = in->opt_hess_upd,
-        .opt_cart = in->opt_cart,
-        .vpt2_k22min = in->vpt2_k22min,
-        .vpt2_reddim_n = in->vpt2_reddim_n,
-        .vpt2_reddim_idx = in->vpt2_reddim_n > 0 ? in->vpt2_reddim_idx : NULL,
-        .polar_step = in->polar_step,
-        .pop_mo = in->pop_mo,
-        .solv_surface = in->solv_surface,
-        .solv_radii_model = in->solv_radii_model,
-        .solv_radii_scale = in->solv_radii_scale,
-        .solv_maxextit = in->solv_maxextit,
-        .solv_qconv = in->solv_qconv,
-        .solv_pdens = in->solv_pdens,
-        .solv_a0 = in->solv_a0,
-        .solv_rsolv = in->solv_rsolv,
-        .solv_rmin = in->solv_rmin,
-        .solv_nsph = in->solv_nsph,
-        .solv_sphere_on_h = in->solv_sphere_on_h,
-        .solv_nextra = in->scrf_extra ? in->solv_nextra : 0,
-        .solv_extra_xyz = in->scrf_extra && in->solv_nextra > 0 ? in->solv_extra_xyz : NULL,
-        .solv_extra_rad = in->scrf_extra && in->solv_nextra > 0 ? in->solv_extra_rad : NULL,
-        .cphf_conv = (double)in->cphf_conv,
-        .pbc_ncell_dft = in->pbc_ncell_dft,
-        .pbc_ncell_max = in->pbc_ncell_max,
-        .pbc_ncell_min = in->pbc_ncell_min,
-        .pbc_cell_range = in->pbc_cell_range,
-        .disp = in->disp ? in->disp : (in->func == GJF_WB97XD || in->func == GJF_B97D ? 1 : (in->func == GJF_B2PLYPD3 || in->func == GJF_B97D3) ? 2
-                                                                                                                                                : 0),
-        .disp_s6 = 1.0,
-        .disp_s8 = 0.0,
-        .disp_a1 = 0.0,
-        .disp_a2 = 0.0,
-        .eps = in->eps_ovr > 0.0 ? in->eps_ovr : (in->solvent ? in->solvent->eps : 0.0),
-        .eps_inf = in->eps_inf_ovr > 0.0 ? in->eps_inf_ovr : (in->solvent ? in->solvent->index * in->solvent->index : 0.0),
-        .cpcm = in->cpcm,
-        .scrf_mode = in->scrf_mode,
-        .out_wfn = in->out_wfn,
-        .cube_kind = in->cube_kind,
-        .smd = in->smd,
-        .smd_aq = in->solvent && !strcmp(in->solvent->name, "water"),
-        .smd_a = (in->smd_ovr_mask & 1) ? in->smd_a_ovr : (in->solvent ? in->solvent->alpha : 0.0),
-        .smd_b = (in->smd_ovr_mask & 2) ? in->smd_b_ovr : (in->solvent ? in->solvent->beta : 0.0),
-        .smd_g = (in->smd_ovr_mask & 4) ? in->smd_g_ovr : (in->solvent ? in->solvent->gamma : 0.0),
-        .smd_phi = (in->smd_ovr_mask & 8) ? in->smd_phi_ovr : (in->solvent ? in->solvent->phi : 0.0),
-        .smd_psi = (in->smd_ovr_mask & 16) ? in->smd_psi_ovr : (in->solvent ? in->solvent->psi : 0.0),
-        .oniom_scale = in->oniom_scale,
-        .grid_prune_tol = dflt.grid_prune_tol,
-        .xc_ao_cut = dflt.xc_ao_cut,
-        .xc_dens_cut = dflt.xc_dens_cut,
-        .xc_fxc_cut = dflt.xc_fxc_cut,
-        .scf_e_tol = dflt.scf_e_tol,
-        .scf_diis_cmax = dflt.scf_diis_cmax,
-        .scf_inc_max = dflt.scf_inc_max,
-        .dfit_grad_tol = dflt.dfit_grad_tol,
-        .cosx_screen_tol = dflt.cosx_screen_tol,
-        .becke_cut = dflt.becke_cut,
-        .cc_diis_max = dflt.cc_diis_max,
-        .cc_schwarz_tol = dflt.cc_schwarz_tol,
-        .cphf_tol = in->cphf_conv > 0.0 ? (double)in->cphf_conv : dflt.cphf_tol,
-        .td_tol = in->td_conv > 0.0 ? in->td_conv : dflt.td_tol,
-        .nmr_tol = dflt.nmr_tol,
-        .cas_maxit = in->cas_maxcyc > 0 ? in->cas_maxcyc : dflt.cas_maxit,
-        .scan_maxit = dflt.scan_maxit,
-        .scan_gtol = dflt.scan_gtol,
-    };
-    if (in->disp_ovr_mask & 16)
-        job->disp = in->disp;
-    if (job->disp)
-        d3_params(in->func, job->disp, &job->disp_s6, &job->disp_s8, &job->disp_a1, &job->disp_a2);
-    if (in->disp_ovr_mask & 1)
-        job->disp_s6 = in->disp_s6;
-    if (in->disp_ovr_mask & 2)
-        job->disp_s8 = in->disp_s8;
-    if (in->disp_ovr_mask & 4)
-        job->disp_a1 = in->disp_a1;
-    if (in->disp_ovr_mask & 8)
-        job->disp_a2 = in->disp_a2;
+static gdft_blas GDFT_DFLT_BLAS;
+static int GDFT_DFLT_BLAS_INIT;
 
-    memcpy(job->tv, in->tv, sizeof(in->tv));
-    memcpy(job->efield, in->efield, sizeof(in->efield));
-    return 0;
+const gdft_blas *gdft_default_blas(void) {
+    if (!GDFT_DFLT_BLAS_INIT) {
+        GDFT_DFLT_BLAS = test_blas();
+        GDFT_DFLT_BLAS_INIT = 1;
+    }
+    return &GDFT_DFLT_BLAS;
 }
 
+static void init_cint_tables(gdft_cint *sph, gdft_cint *cart) {
+    static int inited;
+    static gdft_cint s_sph, s_cart;
+    if (!inited) {
+        s_sph = (gdft_cint)CINT_TBL(sph);
+        s_cart = (gdft_cint)CINT_TBL(cart);
+        s_cart.eri2c = (int64_t)gdft_eri2c_mixed;
+        s_cart.eri3c = (int64_t)gdft_eri3c_mixed;
+        s_cart.iperi2c = (int64_t)gdft_iperi2c_mixed;
+        s_cart.iperi3c = (int64_t)gdft_iperi3c_mixed;
+        s_cart.eri3c_ipip = (int64_t)gdft_eri3c_ipip_mixed;
+        s_cart.eri3c_ipvip = (int64_t)gdft_eri3c_ipvip_mixed;
+        s_cart.eri2c_ipip = (int64_t)gdft_eri2c_ipip_mixed;
+        s_cart.eri2c_ipvip = (int64_t)gdft_eri2c_ipvip_mixed;
+        inited = 1;
+    }
+    *sph = s_sph;
+    *cart = s_cart;
+}
+
+int gdft_job_setup(gdft_job *job, const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_func_handle *f,
+    int nthreads, int *ncore_out, char *err, size_t cap) {
+    static gdft_cint sph, cart;
+    init_cint_tables(&sph, &cart);
+    const gdft_blas *bl = gdft_default_blas();
+    if (!job || !mol || !f)
+        return snprintf(err, cap, "null job, mol, or functional handle"), -1;
+
+    const int is_gen = (mol->basis && !strncmp(mol->basis, "gen\n", 4)) ? 1 : 0;
+    const char *bkey = is_gen ? "gen" : gdft_basis_key(mol->basis);
+    if (!bkey)
+        return snprintf(err, cap, "unknown basis set '%s'", mol->basis ? mol->basis : ""), -1;
+
+    gdft_func_id fid = GDFT_FUNC_HF;
+    if (scf && (scf->method == GDFT_METHOD_RKS || scf->method == GDFT_METHOD_UKS || scf->method == GDFT_METHOD_ROKS))
+        gdft_func_resolve(scf->xc, &fid);
+
+    const gdft_elem *elems = NULL;
+    const libset *fit = NULL, *fit_ri = NULL;
+    int nelem = 0, nfrozen = 0;
+    if (job_load_sets(mol, scf, fid, bkey, &elems, &nelem, &fit, &fit_ri, ncore_out, &nfrozen, err, cap))
+        return -1;
+
+    gdft_job_init(job);
+    const int unres = scf && (scf->method == GDFT_METHOD_UHF || scf->method == GDFT_METHOD_UKS);
+    const int rohf = scf && (scf->method == GDFT_METHOD_ROHF || scf->method == GDFT_METHOD_ROKS);
+    job->natm = mol->natm;
+    job->z = mol->z;
+    job->xyz = mol->xyz;
+    job->ghost = mol->ghost;
+    job->nchg = mol->nchg;
+    job->chg_xyz = mol->chg_xyz;
+    job->chg_q = mol->chg_q;
+    job->n_tv = mol->n_tv;
+    job->pbc_nk = mol->pbc_nk;
+    memcpy(job->tv, mol->tv, sizeof(job->tv));
+    job->charge = mol->charge;
+    job->smult = mol->spin + 1;
+    job->unres = unres;
+    job->rohf = rohf;
+    job->cartd = mol->cart ? 1 : 0;
+    job->basis = bkey;
+    job->elems = elems;
+    job->nelem = nelem;
+    job->aux = fit->elems;
+    job->naux = fit->nelem;
+    job->aux_ri = fit_ri ? fit_ri->elems : NULL;
+    job->naux_ri = fit_ri ? fit_ri->nelem : 0;
+    job->bl = bl;
+    job->ci = mol->cart ? &cart : &sph;
+    job->func = gdft_func_get(f, unres || rohf);
+    job->nfrozen = nfrozen;
+    job->nthreads = nthreads > 0 ? nthreads : 1;
+
+    if (scf) {
+        job->grid_lvl = scf->grid_level;
+        job->scf_qc = scf->qc ? 2 : 0;
+        job->scf_fermi = scf->fermi;
+        if (scf->max_cycle > 0)
+            job->scf_maxit = scf->max_cycle;
+        job->scf_vshift = scf->level_shift;
+        if (scf->conv_tol > 0.0)
+            job->scf_err = scf->conv_tol;
+        job->guess_mix = scf->guess_mix;
+        job->nosymm = scf->nosymm;
+        job->rel = (scf->rel == GDFT_REL_X2C) ? 1 : (scf->rel == GDFT_REL_DKH2) ? 2 : 0;
+        job->disp = scf->disp ? scf->disp
+                              : (fid == GDFT_FUNC_WB97XD || fid == GDFT_FUNC_B97D) ? 1
+                              : (fid == GDFT_FUNC_B2PLYPD3 || fid == GDFT_FUNC_B97D3) ? 2 : 0;
+        if (job->disp)
+            d3_params(fid, job->disp, &job->disp_s6, &job->disp_s8, &job->disp_a1, &job->disp_a2);
+        if (scf->disp_s6 > 0.0)
+            job->disp_s6 = scf->disp_s6;
+        if (scf->disp_s8 > 0.0)
+            job->disp_s8 = scf->disp_s8;
+        if (scf->disp_a1 > 0.0)
+            job->disp_a1 = scf->disp_a1;
+        if (scf->disp_a2 > 0.0)
+            job->disp_a2 = scf->disp_a2;
+        if (scf->solv_model != GDFT_SOLV_NONE) {
+            job->eps = scf->solv_eps;
+            job->eps_inf = scf->solv_eps_inf > 0.0 ? scf->solv_eps_inf : scf->solv_eps;
+            job->cpcm = (scf->solv_model == GDFT_SOLV_CPCM || scf->solv_model == GDFT_SOLV_DDCOSMO) ? 1 : 0;
+            job->smd = (scf->solv_model == GDFT_SOLV_SMD) ? 1 : 0;
+            job->smd_aq = scf->smd_aq;
+            job->smd_a = scf->smd_a;
+            job->smd_b = scf->smd_b;
+            job->smd_g = scf->smd_g;
+            job->smd_phi = scf->smd_phi;
+            job->smd_psi = scf->smd_psi;
+        }
+        memcpy(job->efield, scf->efield, sizeof(job->efield));
+        if (scf->grid_prune_tol > 0.0)
+            job->grid_prune_tol = scf->grid_prune_tol;
+        if (scf->xc_ao_cut > 0.0)
+            job->xc_ao_cut = scf->xc_ao_cut;
+        if (scf->xc_dens_cut > 0.0)
+            job->xc_dens_cut = scf->xc_dens_cut;
+        if (scf->xc_fxc_cut > 0.0)
+            job->xc_fxc_cut = scf->xc_fxc_cut;
+        if (scf->scf_e_tol > 0.0)
+            job->scf_e_tol = scf->scf_e_tol;
+        if (scf->diis_space > 0)
+            job->scf_diis_max = scf->diis_space;
+        if (scf->diis_cmax > 0.0)
+            job->scf_diis_cmax = scf->diis_cmax;
+        if (scf->scf_inc_max > 0)
+            job->scf_inc_max = scf->scf_inc_max;
+        if (scf->cosx != 0)
+            job->cosx = scf->cosx;
+        if (scf->dfit_tol > 0.0)
+            job->dfit_tol = scf->dfit_tol;
+        if (scf->dfit_metric_tol > 0.0)
+            job->dfit_metric_tol = scf->dfit_metric_tol;
+        if (scf->dfit_grad_tol > 0.0)
+            job->dfit_grad_tol = scf->dfit_grad_tol;
+        if (scf->cosx_screen_tol > 0.0)
+            job->cosx_screen_tol = scf->cosx_screen_tol;
+        if (scf->becke_cut > 0.0)
+            job->becke_cut = scf->becke_cut;
+        if (scf->density_fit == 0) {
+            job->aux = NULL;
+            job->naux = 0;
+        } else if (scf->aux_basis && scf->aux_basis[0]) {
+            const gdft_elem *ae = NULL;
+            int an = 0;
+            if (gdft_aux_load(scf->aux_basis, &ae, &an, err, cap) != 0)
+                return -1;
+            job->aux = ae;
+            job->naux = an;
+        }
+    }
+    return 0;
+}

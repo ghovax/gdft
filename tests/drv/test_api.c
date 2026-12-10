@@ -1,5 +1,4 @@
 /* Tests for the orthogonal C API, composable workflow engine, and upfront validation. */
-#include "g16.h"
 #include "gdft/gdft_api.h"
 #include "test.h"
 #include <math.h>
@@ -33,11 +32,7 @@ static void t_lookup_tables(void) {
     ASSERT_TRUE(gdft_func_exists("b3lyp") == 1);
     ASSERT_TRUE(gdft_func_exists("pbe0") == 1);
     ASSERT_TRUE(gdft_func_exists("hf") == 1);
-    ASSERT_TRUE(gdft_func_exists("fake_xc_xyz") == 0);
-    ASSERT_TRUE(gdft_solvent_exists("water") == 1);
-    ASSERT_TRUE(gdft_solvent_exists("acetonitrile") == 1);
-    ASSERT_TRUE(gdft_solvent_exists("fake_solv_xyz") == 0);
-}
+    ASSERT_TRUE(gdft_func_exists("fake_xc_xyz") == 0);}
 
 static void t_validate_adversarial(void) {
     gdft_diag d = { 0 };
@@ -277,24 +272,8 @@ static void t_exec_composable_workflow(void) {
 }
 
 
-static void t_g16_api_reuse(void) {
-    /* Valid in-memory G16 parse and execution */
-    const char *gjf = "#P HF/STO-3G SP\n\nh2\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n";
-    gjf_job parsed = { 0 };
+static void t_ckpt_reuse(void) {
     gdft_diag d = { 0 };
-    ASSERT_TRUE(g16_parse_mem(gjf, &parsed, &d) == GDFT_OK);
-    ASSERT_TRUE(parsed.natm == 2 && parsed.charge == 0 && parsed.mult == 1);
-
-    char *log = NULL;
-    size_t len = 0;
-    ASSERT_TRUE(g16_run_gjf_mem(gjf, &log, &len, &d) == GDFT_OK);
-    ASSERT_TRUE(log != NULL && len > 0 && strstr(log, "Normal termination") != NULL);
-    free(log);
-
-    /* Adversarial malformed GJF rejected cleanly */
-    ASSERT_TRUE(g16_parse_mem("", &parsed, &d) == GDFT_ERR_NULL);
-    ASSERT_TRUE(g16_parse_mem("#P NOT_A_METHOD/STO-3G\n\nbad\n\n0 1\nH 0 0 0\n\n", &parsed, &d) == GDFT_ERR_WORKFLOW);
-
     /* Zero-waste wavefunction checkpoint reuse across consecutive scan geometries */
     double xyz1[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 1.40 };
     double xyz2[6] = { 0.0, 0.0, 0.0, 0.0, 0.0, 1.42 };
@@ -358,6 +337,6 @@ int main(void) {
     t_validate_adversarial();
     t_exec_orthogonal_methods();
     t_exec_composable_workflow();
-    t_g16_api_reuse();
+    t_ckpt_reuse();
     return _gdft_nfail != 0;
 }

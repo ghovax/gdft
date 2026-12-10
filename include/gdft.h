@@ -46,4 +46,3 @@
 #include "gdft/gdft_bridge.h"
 #include "gdft_drv.h"
 #include "gdft/gdft_api.h"
-#include "pgauss.h"

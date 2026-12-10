@@ -2589,13 +2589,13 @@ def calc_cvs_rixs(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf = gdft.scf.RHF(mol, nthreads=2).density_fit()
     mf.conv_tol = 1e-10
     mf.validate()
     lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     fn = lib.gdft_cvs_eomcc_rixs
     c_dbl_p = ctypes.POINTER(ctypes.c_double)
     fn.argtypes = [
@@ -2664,7 +2664,7 @@ def calc_cvs_rixs(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "rixs_peak": float(np.max(sigma)),
         }
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 @register_calc(
@@ -2754,7 +2754,7 @@ def calc_qmmm_pol(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     class _PolCfg(ctypes.Structure):
         _fields_ = [
@@ -2792,7 +2792,7 @@ def calc_qmmm_pol(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
     mf = gdft.scf.RHF(mol).density_fit()
     lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     fn = lib.gdft_qmmm_pol_run
     c_dbl_p = ctypes.POINTER(ctypes.c_double)
     fn.argtypes = [
@@ -2836,7 +2836,7 @@ def calc_qmmm_pol(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "grad_qm_rms": float(np.sqrt(np.mean(gqm * gqm))),
         }
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 @register_calc(
@@ -2857,7 +2857,7 @@ def calc_wf_in_dft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     class _EmbCfg(ctypes.Structure):
         _fields_ = [
@@ -2889,7 +2889,7 @@ def calc_wf_in_dft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
     mf = gdft.dft.RKS(mol, xc="pbe").density_fit()
     lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     fn = lib.gdft_proj_embed_run
     fn.argtypes = [
         ctypes.POINTER(ffi.gdft_job),
@@ -2927,7 +2927,7 @@ def calc_wf_in_dft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "nocc_a": int(res.nocc_a),
         }
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 @register_calc(
@@ -2942,11 +2942,11 @@ def calc_aimd_nve(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf = gdft.scf.RHF(mol).density_fit()
     lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     cb_type = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.POINTER(ffi.gdft_md_pt))
     c_dbl_p = ctypes.POINTER(ctypes.c_double)
     lib.gdft_md_run.argtypes = [
@@ -3003,7 +3003,7 @@ def calc_aimd_nve(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "temp_k": float(pts[-1][1]),
         }
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 @register_calc(
@@ -3020,11 +3020,11 @@ def calc_fssh_ci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf = gdft.scf.RHF(mol).density_fit()
     lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     c_dbl_p = ctypes.POINTER(ctypes.c_double)
     lib.gdft_td_nacv.argtypes = [
         ctypes.POINTER(ffi.gdft_job),
@@ -3056,7 +3056,7 @@ def calc_fssh_ci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             raise RuntimeError(f"gdft_td_nacv failed rc={rc_nac}")
         e_ref = float(mf.run().e_tot)
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
     nac_norm = float(np.linalg.norm(nac))
     de_val = abs(float(de_ij.value))
@@ -3795,11 +3795,11 @@ def calc_neo_dft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
-    lib16 = require_lib_g16()
+    lib16 = require_lib_gdft()
     job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
     try:
         qidx = (ctypes.c_int * 1)(_first_hydrogen_idx(mol))
@@ -3831,7 +3831,7 @@ def calc_neo_dft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         finally:
             lib.gdft_neo_res_free(ctypes.byref(out))
     finally:
-        lib16.g16_func_close(func)
+        lib16.gdft_func_close(func)
 
 
 @register_calc(
@@ -3965,11 +3965,11 @@ def calc_gcdft_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
-    lib16 = require_lib_g16()
+    lib16 = require_lib_gdft()
     job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
     try:
         cfg = ffi.gdft_gcdft_cfg()
@@ -3999,7 +3999,7 @@ def calc_gcdft_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "iters": int(out.iters),
         }
     finally:
-        lib16.g16_func_close(func)
+        lib16.gdft_func_close(func)
 
 
 @register_calc(
@@ -4020,11 +4020,11 @@ def calc_fmo_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
-    lib16 = require_lib_g16()
+    lib16 = require_lib_gdft()
     job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
     try:
         nfrag, labels = _frag_labels(spec, mol.natm)
@@ -4066,7 +4066,7 @@ def calc_fmo_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "n_frag": nfrag,
         }
     finally:
-        lib16.g16_func_close(func)
+        lib16.gdft_func_close(func)
 
 
 @register_calc(
@@ -4087,12 +4087,12 @@ def calc_oniom_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf_hi = _make_mf(mol, "pbe")
     mf_lo = _make_mf(mol, None)
     lib = require_lib_gdft()
-    lib16 = require_lib_g16()
+    lib16 = require_lib_gdft()
     job, _inp, func_hi, _b1 = gdft.interop._c_job_mf(mf_hi, nthreads=2)
     job_lo, _inp_lo, func_lo, _b2 = gdft.interop._c_job_mf(mf_lo, nthreads=2)
     try:
@@ -4138,8 +4138,8 @@ def calc_oniom_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "nlayers": 2,
         }
     finally:
-        lib16.g16_func_close(func_hi)
-        lib16.g16_func_close(func_lo)
+        lib16.gdft_func_close(func_hi)
+        lib16.gdft_func_close(func_lo)
 
 
 @register_calc(
@@ -4236,11 +4236,11 @@ def calc_neb_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
-    lib16 = require_lib_g16()
+    lib16 = require_lib_gdft()
     job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
     try:
         x0 = np.ascontiguousarray(
@@ -4287,7 +4287,7 @@ def calc_neb_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "max_force": float(out.max_force),
         }
     finally:
-        lib16.g16_func_close(func)
+        lib16.gdft_func_close(func)
 
 
 @register_calc(
@@ -4392,11 +4392,11 @@ def calc_mode_track_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
-    lib16 = require_lib_g16()
+    lib16 = require_lib_gdft()
     job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
     try:
         mass = _atom_masses(mol)
@@ -4445,7 +4445,7 @@ def calc_mode_track_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "freq_cm": float(out.freq_cm),
         }
     finally:
-        lib16.g16_func_close(func)
+        lib16.gdft_func_close(func)
 
 
 @register_calc(
@@ -4462,11 +4462,11 @@ def calc_aimd_nvt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     import ctypes
 
     from gdft import _ffi as ffi
-    from gdft._bridge import require_lib_g16, require_lib_gdft
+    from gdft._bridge import require_lib_gdft
 
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
-    lib16 = require_lib_g16()
+    lib16 = require_lib_gdft()
     cb_t = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.POINTER(ffi.gdft_md_pt))
     lib.gdft_md_run.argtypes = [
         ctypes.POINTER(ffi.gdft_job),
@@ -4514,7 +4514,7 @@ def calc_aimd_nvt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             "temp_final_k": float(pts[-1][1]) if pts else 0.0,
         }
     finally:
-        lib16.g16_func_close(func)
+        lib16.gdft_func_close(func)
 
 
 @register_calc(

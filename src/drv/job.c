@@ -2,9 +2,11 @@
 #include "../../include/gdft/gdft_pg.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "priv.h"
+#include "gdft/gdft_resp.h"
 #include "gdft_arena.h"
 #include "gdft/gdft_corr_qed.h"
 #include "gdft/gdft_api.h"
+#include <stdio.h>
 
 void gdft_job_init(gdft_job *job) {
     if (!job)
@@ -150,7 +152,7 @@ static int job_run_freq(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
     } else {
         status = gdft_hess_run(w, job, m, fs->is_dft ? grid : NULL, res->freq);
         if (!status && job->root > 0)
-            status = gdft_td_hess(w, job, m, fs->is_dft ? grid : NULL, res->freq);
+            status = gdft_td_hess_analytic(w, job, m, fs->is_dft ? grid : NULL, res->freq);
     }
     if (!status && job->disp > 0)
         status = gdft_disp_d3_hess(job, m, res->freq->hess);
@@ -215,7 +217,7 @@ static int job_run_posthf(const gdft_wfn *w, const gdft_job *job, const gdft_mol
             if (!status)
                 status = gdft_cas_run_grad(w, job, m, job->post_hf == 5, &e_post, &e_corr, res->grad);
         } else
-            status = gdft_cas_run(w, job, m, job->post_hf == 5, &e_post, &e_corr);
+            status = gdft_cas_run_grad(w, job, m, job->post_hf == 5, &e_post, &e_corr, NULL);
         res->e_corr = e_post - e_hf;
     } else if (job->post_hf >= 6 && job->post_hf <= 11) {
         static const int MAP[6] = { 5, 7, 6, 4, 2, 3 }; /* MP3, MP4, MP4SDQ, CISD, QCISD, QCISD(T) */

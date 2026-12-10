@@ -1,3 +1,4 @@
+#include <stdio.h>
 /* Block Davidson for singlet and triplet TDA and TD roots of a closed-shell wave function, their transition moments,
  * oscillator strengths and leading orbital pairs. */
 #include "gdft_arena.h"
@@ -1622,13 +1623,6 @@ int gdft_td_ris_run(const gdft_job *job, int paired, gdft_res *res) {
         gdft_grid_free(&grid);
     gdft_mol_free(&m);
     return status;
-}
-
-/* Excited-state Hessian for GDFT_FREQ with job->root > 0: analytic ground-state Hessian + excitation-energy
- * Hessian from analytic td_grad differentiation. */
-int gdft_td_hess(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    gdft_freq *freq) {
-    return gdft_td_hess_analytic(w, job, m, grid, freq);
 }
 
 void gdft_cvs_res_free(gdft_cvs_res *res) {

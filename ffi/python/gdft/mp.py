@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import c_str, copy_double_ptr, require_lib_g16, require_lib_gdft
+from ._bridge import c_str, copy_double_ptr, require_lib_gdft
 from .errors import check_rc
 from .gto import Mole
 from .scf import _SCFBase
@@ -24,7 +24,7 @@ def _normalize_frozen(frozen: int | list[int] | tuple[int, ...] | np.ndarray | N
 
 
 def _dlpno_mp2_fn() -> Any:
-    lib = require_lib_g16()
+    lib = require_lib_gdft()
     fn = lib.gdft_exec_dlpno_mp2
     fn.argtypes = [
         ctypes.POINTER(ffi.gdft_mol_spec),
@@ -41,7 +41,7 @@ def _dlpno_mp2_fn() -> Any:
 
 
 def _mp2_hess_fn() -> Any:
-    lib = require_lib_g16()
+    lib = require_lib_gdft()
     fn = lib.gdft_exec_mp2_hess
     fn.argtypes = [
         ctypes.POINTER(ffi.gdft_mol_spec),
@@ -150,7 +150,7 @@ class MP2:
                 ctypes.byref(diag),
             )
         else:
-            rc = require_lib_g16().gdft_exec_mp2(
+            rc = require_lib_gdft().gdft_exec_mp2(
                 ctypes.byref(spec),
                 ctypes.byref(scfg),
                 mf_ptr,

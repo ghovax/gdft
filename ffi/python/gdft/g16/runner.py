@@ -16,14 +16,14 @@ from .. import dft as _dft
 from .. import geomopt as _geomopt
 from .. import lo as _lo
 from .. import mp as _mp
-from .. import pgauss as _pgauss
 from .. import scf as _scf
 from .. import tdscf as _tdscf
 from .. import units as _units
-from .._bridge import ELEMENTS
+from .._bridge import ELEMENTS, require_lib_gdft
 from ..errors import GDFTError, GDFTValidationError
 from ..gto import Mole
 from ..prop._base import Properties
+from . import pgauss as _pgauss
 from .logfmt import _fmt_forces, _fmt_freqs, _fmt_orientation, _fmt_td
 from .parser import (
     _DDH_METHODS,
@@ -273,7 +273,6 @@ def _eckart_modes(mol: Mole, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarra
 
 def _run_vpt2(mf: _scf._SCFBase, hess_2d: np.ndarray) -> tuple[np.ndarray, np.ndarray, float] | None:
     """Compute semi-diagonal VPT2 anharmonic frequencies and ZPE (cm^-1) via libgdft gdft_vpt2_finalize."""
-    from .._bridge import require_lib_gdft
 
     modes, wnum, masses = _eckart_modes(mf.mol, hess_2d)
     nmode = len(wnum)
@@ -332,9 +331,8 @@ def _run_vpt2(mf: _scf._SCFBase, hess_2d: np.ndarray) -> tuple[np.ndarray, np.nd
 
 
 def _run_pm7(job: G16Job, mol: Mole) -> tuple[float, bool, int, np.ndarray | None, np.ndarray | None]:
-    """Run compiled C11 PM7 via libgdft gdft_nddo_run without libgdft_g16 orchestration."""
+    """Run compiled C11 PM7 via libgdft gdft_nddo_run without libgdft orchestration."""
     from .. import _ffi as ffi
-    from .._bridge import require_lib_gdft
     from .._intor import get_blas_ptr
 
     natm = mol.natm

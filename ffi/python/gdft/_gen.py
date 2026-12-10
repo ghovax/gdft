@@ -1,4 +1,4 @@
-"""Automatic C-header to ctypes FFI generator for libgdft and libgdft_g16."""
+"""Automatic C-header to ctypes FFI generator for libgdft."""
 
 from __future__ import annotations
 
@@ -165,13 +165,12 @@ def parse_fields(
 
 def generate() -> str:
     """Generate the complete ``ffi/python/gdft/_ffi.py`` bindings source from C headers."""
-    includes = [ROOT / "include", ROOT / "include/gdft", ROOT / "app/g16"]
+    includes = [ROOT / "include", ROOT / "include/gdft"]
     pp_gdft = preprocess(ROOT / "include/gdft.h", includes)
     pp_posthf = preprocess(ROOT / "include/gdft/gdft_posthf.h", includes)
-    pp_g16 = preprocess(ROOT / "app/g16/g16.h", includes)
-    decls = split_top_decls(pp_gdft) + split_top_decls(pp_posthf) + split_top_decls(pp_g16)
+    decls = split_top_decls(pp_gdft) + split_top_decls(pp_posthf)
 
-    consts = parse_enums(pp_gdft + pp_posthf + pp_g16)
+    consts = parse_enums(pp_gdft + pp_posthf)
     enums: set[str] = set()
     structs: set[str] = set()
     fnptrs: set[str] = set()
@@ -219,7 +218,7 @@ def generate() -> str:
         if d.startswith(("typedef ", "struct ", "enum ")):
             continue
         # Function prototype
-        pm = re.match(r"^(?:extern\s+)?(.*?)(\b(?:gdft|g16|gjf|pg)_\w+)\s*\((.*)\)\s*;$", d, re.DOTALL)
+        pm = re.match(r"^(?:extern\s+)?(.*?)(\bgdft_\w+)\s*\((.*)\)\s*;$", d, re.DOTALL)
         if not pm:
             continue
         ret_t = clean_type(pm.group(1))
@@ -244,26 +243,16 @@ def generate() -> str:
         funcs[fname] = (ctype_for(ret_t, enums, structs, fnptrs), arg_types)
 
     lines = [
-        '"""Auto-generated ctypes FFI bindings for libgdft and libgdft_g16. Do not edit by hand."""',
+        '"""Auto-generated ctypes FFI bindings for libgdft. Do not edit by hand."""',
         "from __future__ import annotations",
         "import ctypes",
-        "import os",
         "import pathlib as P",
         "import sys",
         "",
-        "def _load_libs():",
+        "def _load_lib():",
         '    ext = ".dylib" if sys.platform == "darwin" else ".so"',
         "    pkg = P.Path(__file__).resolve().parent",
-        '    if not os.environ.get("GDFT_BASIS_DIR"):',
-        '        for cand_b in (pkg / "basis", pkg.parents[2] / "basis" if len(pkg.parents) > 2 else pkg / "basis"):',
-        "            if cand_b.is_dir():",
-        '                os.environ["GDFT_BASIS_DIR"] = str(cand_b)',
-        "                break",
-        "    dirs = []",
-        '    env_dir = os.environ.get("GDFT_LIB_DIR")',
-        "    if env_dir:",
-        "        dirs.append(P.Path(env_dir))",
-        '    dirs.extend([pkg / "_libs", pkg])',
+        '    dirs = [pkg / "_libs", pkg]',
         "    if len(pkg.parents) > 2:",
         '        dirs.append(pkg.parents[2] / "build")',
         "    bdir = None",
@@ -274,11 +263,16 @@ def generate() -> str:
         "    if bdir is None:",
         '        raise OSError(f"libgdft{ext} not found in {[str(d) for d in dirs]}")',
         '    lib_gdft = ctypes.CDLL(str(bdir / f"libgdft{ext}"))',
-        '    lib_g16_path = bdir / f"libgdft_g16{ext}"',
-        "    lib_g16 = ctypes.CDLL(str(lib_g16_path)) if lib_g16_path.exists() else None",
-        "    return lib_gdft, lib_g16",
+        '    if hasattr(lib_gdft, "gdft_basis_set_dir"):',
+        "        lib_gdft.gdft_basis_set_dir.argtypes = [ctypes.c_char_p]",
+        "        lib_gdft.gdft_basis_set_dir.restype = None",
+        '        for cand_b in (pkg / "basis", pkg.parents[2] / "basis" if len(pkg.parents) > 2 else pkg / "basis"):',
+        "            if cand_b.is_dir():",
+        '                lib_gdft.gdft_basis_set_dir(str(cand_b).encode("utf-8"))',
+        "                break",
+        "    return lib_gdft",
         "",
-        "LIB_GDFT, LIB_G16 = _load_libs()",
+        "LIB_GDFT = _load_lib()",
         "",
     ]
     for k, v in consts.items():
@@ -320,9 +314,8 @@ def generate() -> str:
     lines.append("")
     lines.append("def _bind():")
     for fname, (rt, ats) in sorted(funcs.items()):
-        lib = "LIB_G16" if fname.startswith(("g16_", "gjf_")) else "LIB_GDFT"
-        lines.append(f'    if {lib} is not None and hasattr({lib}, "{fname}"):')
-        lines.append(f'        fn = getattr({lib}, "{fname}")')
+        lines.append(f'    if hasattr(LIB_GDFT, "{fname}"):')
+        lines.append(f'        fn = getattr(LIB_GDFT, "{fname}")')
         lines.append(f"        fn.restype = {rt}")
         lines.append(f"        fn.argtypes = [{', '.join(ats)}]")
     lines.append("_bind()")

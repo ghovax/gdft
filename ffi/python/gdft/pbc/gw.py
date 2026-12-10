@@ -6,7 +6,7 @@ import ctypes
 import math
 
 from .. import _ffi as ffi
-from .._bridge import require_lib_g16
+from .._bridge import require_lib_gdft
 from ..errors import GDFTError
 from ..scf import _resolve_nthreads
 from .gto import Cell
@@ -56,7 +56,7 @@ class KGW:
         if lib is None or not hasattr(lib, "gdft_pbc_posthf_run"):
             raise GDFTError("libgdft does not export gdft_pbc_posthf_run", code=ffi.GDFT_ERR_RUNTIME)
         job, _in_job, fn_handle = _init_pbc_c_job(self.cell, nthreads=self.nthreads)
-        lib16 = require_lib_g16()
+        lib = require_lib_gdft()
         try:
             cfg = ffi.gdft_pbc_posthf_cfg()
             cfg.nk[0], cfg.nk[1], cfg.nk[2] = self.nk_mesh
@@ -89,7 +89,7 @@ class KGW:
                 and math.isfinite(self.bse_e1)
             )
         finally:
-            lib16.g16_func_close(fn_handle)
+            lib.gdft_func_close(fn_handle)
         return self.gw_gap, self.bse_e1
 
     def run(self) -> KGW:

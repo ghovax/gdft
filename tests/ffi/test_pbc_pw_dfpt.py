@@ -7,7 +7,7 @@ import ctypes
 import numpy as np
 import pytest
 from gdft import _ffi as ffi
-from gdft._bridge import require_lib_g16
+from gdft._bridge import require_lib_gdft
 from gdft.pbc.dfpt import DFPT
 from gdft.pbc.gto import Cell
 from gdft.pbc.gw import KGW
@@ -205,7 +205,7 @@ def _pbc_force(cell: Cell, xyz_bohr: np.ndarray) -> np.ndarray:
     """Evaluate C11 periodic analytic force gradient on displaced coordinates."""
     job, _in_job, fn_handle = _init_pbc_c_job(cell, nthreads=2)
     lib = ffi.LIB_GDFT
-    lib16 = require_lib_g16()
+    lib = require_lib_gdft()
     assert lib is not None
     try:
         xyz_c = np.ascontiguousarray(xyz_bohr, dtype=np.float64).reshape(-1)
@@ -217,7 +217,7 @@ def _pbc_force(cell: Cell, xyz_bohr: np.ndarray) -> np.ndarray:
         assert rc == 0
         return grad
     finally:
-        lib16.g16_func_close(fn_handle)
+        lib.gdft_func_close(fn_handle)
 
 
 def test_dfpt_phonons_h2_chain() -> None:

@@ -313,7 +313,7 @@ def eval_wfn(
     grad = np.empty((n_elec, 3), dtype=np.float64)
     lap = np.empty(n_elec, dtype=np.float64)
 
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     if nthreads > 0:
         job.nthreads = int(nthreads)
     try:
@@ -334,7 +334,7 @@ def eval_wfn(
         if rc != 0:
             raise GDFTError(f"gdft_qmc_eval_wfn failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
     return WfnEval(
         log_psi=float(log_psi.value),
         sign_psi=int(sign_psi.value),
@@ -413,7 +413,7 @@ class VMC(_QMCBase):
         mol, n_up, n_dn, c_up, c_dn = _extract_occ_mo(self._scf)
         c_cfg = self.cfg.to_c()
         c_res = ffi.gdft_qmc_res()
-        job, fh, lib16, _keep = _init_c_job(mol)
+        job, fh, lib, _keep = _init_c_job(mol)
         if self.nthreads > 0:
             job.nthreads = self.nthreads
         try:
@@ -429,7 +429,7 @@ class VMC(_QMCBase):
             if rc != 0:
                 raise GDFTError(f"gdft_qmc_jastrow_fit failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
         finally:
-            lib16.g16_func_close(fh)
+            lib.gdft_func_close(fh)
         self.cfg.use_jastrow = True
         res = _res_py(c_res)
         self._store_res(res)
@@ -444,7 +444,7 @@ class VMC(_QMCBase):
         mol, n_up, n_dn, c_up, c_dn = _extract_occ_mo(self._scf)
         c_cfg = self.cfg.to_c()
         c_res = ffi.gdft_qmc_res()
-        job, fh, lib16, _keep = _init_c_job(mol)
+        job, fh, lib, _keep = _init_c_job(mol)
         if self.nthreads > 0:
             job.nthreads = self.nthreads
         try:
@@ -460,7 +460,7 @@ class VMC(_QMCBase):
             if rc != 0:
                 raise GDFTError(f"gdft_qmc_vmc failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
         finally:
-            lib16.g16_func_close(fh)
+            lib.gdft_func_close(fh)
         return self._store_res(_res_py(c_res))
 
 
@@ -484,7 +484,7 @@ class DMC(_QMCBase):
         mol, n_up, n_dn, c_up, c_dn = _extract_occ_mo(self._scf)
         c_cfg = self.cfg.to_c()
         c_res = ffi.gdft_qmc_res()
-        job, fh, lib16, _keep = _init_c_job(mol)
+        job, fh, lib, _keep = _init_c_job(mol)
         if self.nthreads > 0:
             job.nthreads = self.nthreads
         try:
@@ -500,7 +500,7 @@ class DMC(_QMCBase):
             if rc != 0:
                 raise GDFTError(f"gdft_qmc_dmc failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
         finally:
-            lib16.g16_func_close(fh)
+            lib.gdft_func_close(fh)
         return self._store_res(_res_py(c_res))
 
 

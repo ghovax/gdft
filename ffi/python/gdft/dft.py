@@ -10,14 +10,14 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import require_lib_g16, require_lib_gdft
+from ._bridge import require_lib_gdft
 from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
 from .scf import _SCFBase
 
 
 def _resolve_xc_info(xc_code: str) -> dict[str, Any]:
-    """Query libgdft_g16 / libxc for exact functional metadata (level, hyb_x, hyb_lr, omega)."""
+    """Query libgdft / libxc for exact functional metadata (level, hyb_x, hyb_lr, omega)."""
     raw = str(xc_code).strip()
     low = raw.lower()
     if low in ("hf", "rhf", "uhf"):
@@ -32,21 +32,14 @@ def _resolve_xc_info(xc_code: str) -> dict[str, Any]:
         "b88,lyp": "blyp",
         "b3lypg": "b3lyp",
     }.get(low, raw)
-    lib16 = require_lib_g16()
-    gjf_text = f"# {alias}/sto-3g\n\nt\n\n0 1\nH 0 0 0\nH 0 0 0.74\n\n"
-    buf = gjf_text.encode("utf-8")
-    in_job = ffi.gjf_job()
-    diag = ffi.gdft_diag()
-    rc = lib16.g16_parse_mem(buf, ctypes.byref(in_job), ctypes.byref(diag))
-    if rc != ffi.GDFT_OK:
-        raise GDFTValidationError(f"unknown XC functional '{xc_code}'", code=ffi.GDFT_ERR_FUNC, field="xc")
-    fn_handle = lib16.g16_func_open(int(in_job.func))
+    lib = require_lib_gdft()
+    fn_handle = lib.gdft_func_open_name(alias.encode("utf-8"))
     if not fn_handle:
-        raise GDFTValidationError(f"failed to open XC functional '{xc_code}'", code=ffi.GDFT_ERR_FUNC, field="xc")
+        raise GDFTValidationError(f"unknown XC functional '{xc_code}'", code=ffi.GDFT_ERR_FUNC, field="xc")
     try:
-        fp = lib16.g16_func_get(fn_handle, 0)
+        fp = lib.gdft_func_get(fn_handle, 0)
         if not fp:
-            raise GDFTError(f"g16_func_get failed for '{xc_code}'", code=ffi.GDFT_ERR_RUNTIME)
+            raise GDFTError(f"gdft_func_get failed for '{xc_code}'", code=ffi.GDFT_ERR_RUNTIME)
         f = fp.contents
         return {
             "is_dft": bool(f.is_dft),
@@ -57,7 +50,7 @@ def _resolve_xc_info(xc_code: str) -> dict[str, Any]:
             "xc": raw,
         }
     finally:
-        lib16.g16_func_close(fn_handle)
+        lib.gdft_func_close(fn_handle)
 
 
 def _xc_type(xc_code: str) -> str:
@@ -636,7 +629,7 @@ def _run_custom_xc_job(
     mf: _SCFBase, *, work: int = ffi.GDFT_SP
 ) -> tuple[ffi.gdft_res, np.ndarray | None, ffi.gdft_ckpt]:
     """Execute C11 gdft_job_run with a Python/ML custom XC functional callback (strictly in memory)."""
-    from ._bridge import require_lib_g16
+    from ._bridge import require_lib_gdft
     from .interop import _c_job_mf
 
     cfg: _CustomXCConfig = mf._custom_xc  # type: ignore[assignment]
@@ -687,7 +680,7 @@ def _run_custom_xc_job(
     try:
         rc = require_lib_gdft().gdft_job_run(ctypes.byref(job), int(work), None, ctypes.byref(res))
     finally:
-        require_lib_g16().g16_func_close(func)
+        require_lib_gdft().gdft_func_close(func)
 
     if err_box[0] is not None:
         require_lib_gdft().gdft_ckpt_free(ctypes.byref(ck))

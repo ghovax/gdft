@@ -6,6 +6,7 @@
 #include "gdft/gdft_x2c.h"
 #include "gdft_boys.h"
 #include "gdft_linalg.h"
+#include <stdio.h>
 
 /* Hessenberg reduction + Francis QR (EISPACK elmhes/hqr2) for small real non-symmetric matrices (n <= 32).
  * Returns 0 on convergence, writing eigenvalues (wr, wi) and right eigenvectors in columns of z[n*n]. */

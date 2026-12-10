@@ -9,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import copy_double_ptr, require_lib_g16, require_lib_gdft
+from ._bridge import copy_double_ptr, require_lib_gdft
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
@@ -113,7 +113,7 @@ class CCSD:
         mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
         out = ffi.gdft_cc_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_cc(
+        rc = require_lib_gdft().gdft_exec_cc(
             ctypes.byref(spec),
             ctypes.byref(scfg),
             mf_ptr,

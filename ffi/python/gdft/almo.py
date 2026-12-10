@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import require_lib_g16, require_lib_gdft
+from ._bridge import require_lib_gdft
 from ._intor import get_blas_ptr
 from .ad import _c_job_mf
 from .errors import GDFTValidationError, check_rc
@@ -313,7 +313,7 @@ class ALMOEDA:
             ETS-NOCV eigenpairs, and AO density matrices.
         """
         lib = require_lib_gdft()
-        lib_g16 = require_lib_g16()
+        lib = require_lib_gdft()
         nth = _resolve_nthreads(self.nthreads)
         job, _inp, func, _buf = _c_job_mf(self.mf, nthreads=nth)
         try:
@@ -418,7 +418,7 @@ class ALMOEDA:
             self.e_orb = res.e_orb
             return res
         finally:
-            lib_g16.g16_func_close(func)
+            lib.gdft_func_close(func)
 
 
 class ETSNOCV:

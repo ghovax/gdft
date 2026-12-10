@@ -701,7 +701,7 @@ def test_io_formats_mem() -> None:
     mol_f1 = interop.from_xyz(multi_xyz, basis="sto-3g", frame=1)
     assert mol_f1.natm == 2
 
-    # SDF via compiled C11 gdft.pgauss.parse_sdf
+    # SDF via pure-Python gdft.g16.pgauss.parse_sdf
     sdf_txt = (
         "water\n"
         "  gdft\n"
@@ -723,7 +723,7 @@ def test_io_formats_mem() -> None:
         atol=1e-4,
     )
 
-    # FCHK via compiled C11 gdft.pgauss.parse_fchk
+    # FCHK via pure-Python gdft.g16.pgauss.parse_fchk
     fchk_txt = interop.to_fchk(mf)
     mol_fchk = interop.from_fchk(fchk_txt)
     assert mol_fchk.natm == 3

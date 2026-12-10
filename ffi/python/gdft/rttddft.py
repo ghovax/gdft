@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import require_lib_g16, require_lib_gdft
+from ._bridge import require_lib_gdft
 from .ad import _c_job_mf
 from .errors import GDFTValidationError, check_rc
 from .scf import _resolve_nthreads, _SCFBase
@@ -441,7 +441,7 @@ class RTTDDFT:
             rc = lib.gdft_rt_run(ctypes.byref(job), ctypes.byref(cfg), ctypes.byref(res))
         finally:
             if func is not None:
-                require_lib_g16().g16_func_close(func)
+                require_lib_gdft().gdft_func_close(func)
             del _inp, _buf
         check_rc(rc, "gdft_rt_run")
 

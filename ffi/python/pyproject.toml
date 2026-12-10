@@ -46,7 +46,9 @@ Documentation = "https://github.com/ghovax/gdft/tree/main/docs"
 Issues = "https://github.com/ghovax/gdft/issues"
 
 [project.scripts]
-gdft-gen-ffi = "gdft._gen:main"
+g16 = "gdft.g16.__main__:main"
+pgauss = "gdft.g16.pgauss:main"
+formchk = "gdft.g16.formchk:main"
 
 [tool.setuptools.packages.find]
 where = ["."]

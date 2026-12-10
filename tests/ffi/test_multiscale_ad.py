@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 from gdft import _ffi as ffi
 from gdft import ad, dft, interop, scf
-from gdft._bridge import require_lib_g16, require_lib_gdft
+from gdft._bridge import require_lib_gdft
 
 
 class _QmmmPolCfg(ctypes.Structure):
@@ -118,7 +118,7 @@ def _run_pol(
     mf = (scf.RHF(mol) if xc is None else dft.RKS(mol, xc=xc)).density_fit()
     if grid_level > 0:
         mf.grids.level = grid_level
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     job, _inp, func, _buf = interop._c_job_mf(mf, nthreads=2)
     try:
         cfg = _QmmmPolCfg(2.1304, 1e-11, 1e-11, 64, 64, 8, 1 if grad else 0)
@@ -143,7 +143,7 @@ def _run_pol(
         assert rc == 0 and res.converged == 1
         return float(res.e_tot), float(res.e_pol), float(res.pol_res), mu, gqm, gmm
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 def t_qmmm_pol_hf_fd() -> None:
@@ -246,7 +246,7 @@ def _water_dimer(basis: str = "def2-svp") -> tuple[gdft.Mole, np.ndarray]:
 def t_proj_dft_self_embed() -> None:
     """Verify exact DFT-in-DFT self-embedding consistency (< 1e-6 Ha) and orthogonality (< 1e-10) on (H2O)2."""
     mol, part = _water_dimer("def2-svp")
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     for xc, proj_mode in [("pbe", 0), ("pbe", 1), ("b3lyp", 0)]:
         mf = dft.RKS(mol, xc=xc).density_fit()
         job, _inp, func, _buf = interop._c_job_mf(mf, nthreads=2)
@@ -264,13 +264,13 @@ def t_proj_dft_self_embed() -> None:
             assert abs(res.e_emb - res.e_sup) < 1e-6
             assert res.orth_err < 1e-10
         finally:
-            lib_g16.g16_func_close(func)
+            lib.gdft_func_close(func)
 
 
 def t_proj_wf_in_dft() -> None:
     """Verify projection-based HF-, MP2-, CCSD-, and CCSD(T)-in-PBE embedding on (H2O)2."""
     mol, part = _water_dimer("def2-svp")
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     mf = dft.RKS(mol, xc="pbe").density_fit()
     job, _inp, func, _buf = interop._c_job_mf(mf, nthreads=2)
     try:
@@ -294,7 +294,7 @@ def t_proj_wf_in_dft() -> None:
         assert corrs[3] < -0.15
         assert corrs[4] < corrs[3]
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 def _fd_grad(mol: gdft.Mole, x0: np.ndarray, method: str, **kwargs: Any) -> np.ndarray:

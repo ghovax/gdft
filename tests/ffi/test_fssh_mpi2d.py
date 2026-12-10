@@ -11,7 +11,6 @@ import numpy as np
 import pytest
 from gdft import _ffi as ffi
 from gdft import gto, mp, scf
-from gdft._bridge import c_str, require_lib_g16
 from gdft.units import AMU_ME, BOHR
 
 _C_DBL_P = ctypes.POINTER(ctypes.c_double)
@@ -360,30 +359,29 @@ def test_fssh_conical_intersection_2d_edc() -> None:
 def test_fssh_ab_initio_lih_tddft_avoided_crossing() -> None:
     """Verify ab-initio LiH TD-DFT FSSH trajectory near stretched avoided crossing."""
     lib = _lib()
-    lib16 = require_lib_g16()
-    bkey = lib16.gjf_basis_key(c_str("sto-3g"))
-    fn_handle = lib16.g16_func_open(0)
+    fn_handle = lib.gdft_func_open(0)
 
     def _lih_td_eval(z_li: float, z_h: float) -> tuple[np.ndarray, np.ndarray]:
-        in_job = ffi.gjf_job()
-        in_job.func = 0
-        in_job.basis = bkey
-        in_job.label = bkey
-        in_job.charge = 0
-        in_job.mult = 1
-        in_job.unres = 0
-        in_job.natm = 2
         z_arr = np.array([3, 1], dtype=np.int32)
         xyz_arr = np.array([0.0, 0.0, z_li, 0.0, 0.0, z_h], dtype=np.float64)
-        ghost_arr = np.zeros(2, dtype=np.int32)
-        ctypes.memmove(in_job.z, z_arr.ctypes.data, z_arr.nbytes)
-        ctypes.memmove(in_job.xyz, xyz_arr.ctypes.data, xyz_arr.nbytes)
-        ctypes.memmove(in_job.ghost, ghost_arr.ctypes.data, ghost_arr.nbytes)
+        spec = ffi.gdft_mol_spec()
+        spec.natm = 2
+        spec.z = z_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+        spec.xyz = xyz_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        spec.basis = b"sto-3g"
+        ncore = np.zeros(2, dtype=np.int32)
         job = ffi.gdft_job()
         err_buf = ctypes.create_string_buffer(512)
         assert (
-            lib16.g16_job_init(
-                ctypes.byref(job), ctypes.byref(in_job), fn_handle, 1, err_buf, 512
+            lib.gdft_job_setup(
+                ctypes.byref(job),
+                ctypes.byref(spec),
+                None,
+                fn_handle,
+                1,
+                ncore.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+                err_buf,
+                512,
             )
             == 0
         )
@@ -466,7 +464,7 @@ def test_fssh_ab_initio_lih_tddft_avoided_crossing() -> None:
         assert abs(float(np.sum(pops)) - 1.0) < 1e-12
         assert res.max_edrift < 1e-5, f"LiH FSSH drift {res.max_edrift:.3e}"
     finally:
-        lib16.g16_func_close(fn_handle)
+        lib.gdft_func_close(fn_handle)
 
 
 def test_aims_conical_intersection_spawning() -> None:

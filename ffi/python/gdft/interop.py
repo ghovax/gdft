@@ -21,8 +21,8 @@ from typing import Any, Self
 import numpy as np
 
 from . import _ffi as ffi
-from . import dft, g16, geomopt, pgauss, qcschema, scf, tools, units
-from ._bridge import ANG_PER_BOHR, BOHR_PER_ANG, ELEMENTS, HARTREE_TO_EV, require_lib_g16, require_lib_gdft
+from . import dft, g16, geomopt, qcschema, scf, tools, units
+from ._bridge import ANG_PER_BOHR, BOHR_PER_ANG, ELEMENTS, HARTREE_TO_EV, require_lib_gdft
 from ._intor import _build_cint_tables
 from .ase import GDFTCalculator
 from .errors import GDFTError, GDFTValidationError
@@ -1171,8 +1171,8 @@ def from_sdf(
     spin: int = 0,
     record: int = 0,
 ) -> Mole:
-    """Parse SDF/Molfile text in memory via compiled C11 ``gdft.pgauss.parse_sdf`` into ``gdft.gto.Mole``."""
-    records = pgauss.parse_sdf(sdf_text)
+    """Parse SDF/Molfile text in memory via compiled C11 ``gdft.g16.pgauss.parse_sdf`` into ``gdft.gto.Mole``."""
+    records = g16.pgauss.parse_sdf(sdf_text)
     if not records or record < -len(records) or record >= len(records):
         raise GDFTValidationError(
             f"SDF record index {record} out of range (found {len(records)} record(s))",
@@ -1201,8 +1201,8 @@ def from_fchk(
     charge: int | None = None,
     spin: int | None = None,
 ) -> Mole:
-    """Parse Gaussian ``.fchk`` text in memory via compiled C11 ``gdft.pgauss.parse_fchk`` into ``gdft.gto.Mole``."""
-    parsed = pgauss.parse_fchk(fchk_text)
+    """Parse Gaussian ``.fchk`` text in memory via compiled C11 ``gdft.g16.pgauss.parse_fchk`` into ``gdft.gto.Mole``."""
+    parsed = g16.pgauss.parse_fchk(fchk_text)
     numbers = parsed.get("Atomic numbers")
     coords_flat = parsed.get("Current cartesian coordinates")
     if not numbers or coords_flat is None or len(coords_flat) != 3 * len(numbers):
@@ -1990,7 +1990,7 @@ def batch_run(
         return []
     task_code = 0 if task == "sp" else 1  # GDFT_SP=0, GDFT_FORCE=1
     lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     n = len(mfs)
     jobs = (ffi.gdft_job * n)()
     results = (ffi.gdft_res * n)()
@@ -2020,7 +2020,7 @@ def batch_run(
         return out
     finally:
         for _inp, func, _buf in keepers:
-            lib_g16.g16_func_close(func)
+            lib.gdft_func_close(func)
 
 
 class _PlumedHandle(ctypes.Structure):

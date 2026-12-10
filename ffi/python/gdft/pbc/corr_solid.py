@@ -10,9 +10,8 @@ from typing import Any
 import numpy as np
 
 from .. import _ffi as ffi
-from .._bridge import require_lib_g16, require_lib_gdft
+from .._bridge import require_lib_gdft
 from .._intor import get_blas_ptr
-from ..ad import _mf_gjf
 from ..errors import GDFTError, GDFTValidationError
 from ..gto import Mole
 from ..scf import _resolve_nthreads
@@ -528,31 +527,37 @@ def _get_lr_job_fn() -> Any:
 
 def _lr_c_job(mf: Any, nthreads: int = 0) -> tuple[ffi.gdft_job, Any, Any, Any]:
     """Build a C11 gdft_job for linear-response U, preserving Cartesian shells and spin polarization."""
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     mol = getattr(mf, "cell", getattr(mf, "mol", None))
-    first, sep, rest = _mf_gjf(mf).partition("\n")
-    cart_kw = " 6D 10F" if getattr(mol, "cart", False) else " 5D 7F"
-    text = f"{first}{cart_kw}{sep}{rest}".encode()
-    buf = ctypes.create_string_buffer(text)
-    cur = ctypes.c_char_p(ctypes.addressof(buf))
-    inp = ffi.gjf_job()
-    err = ctypes.create_string_buffer(256)
-    rc = lib_g16.gjf_next(ctypes.byref(cur), ctypes.byref(inp), err, 256)
-    if rc != 1:
-        raise GDFTValidationError(f"failed to build in-memory job: {err.value.decode()}", field="mf")
+    mol._ensure_built()
+    spec, keep_m = mol._c_spec()
+    cfg, keep_s = mf._c_cfg()
     if "U" in type(mf).__name__ or int(getattr(mol, "spin", 0)) != 0:
-        inp.unres = 1
-    func = lib_g16.g16_func_open(inp.func)
+        if cfg.method == ffi.GDFT_METHOD_RHF:
+            cfg.method = ffi.GDFT_METHOD_UHF
+        elif cfg.method == ffi.GDFT_METHOD_RKS:
+            cfg.method = ffi.GDFT_METHOD_UKS
+    xc_name = (getattr(mf, "xc", None) or "hf") if cfg.method >= ffi.GDFT_METHOD_RKS else "hf"
+    func = lib.gdft_func_open_name(str(xc_name).encode("utf-8"))
     if not func:
-        raise GDFTValidationError("failed to open XC/HF functional handle", field="xc")
+        raise GDFTValidationError(f"failed to open XC/HF functional '{xc_name}'", field="xc")
+    ncore = np.zeros(max(1, mol.natm), dtype=np.int32)
     job = ffi.gdft_job()
-    rc2 = lib_g16.g16_job_init(ctypes.byref(job), ctypes.byref(inp), func, _resolve_nthreads(nthreads), err, 256)
-    if rc2 != 0:
-        lib_g16.g16_func_close(func)
-        raise GDFTValidationError(f"g16_job_init failed: {err.value.decode()}", field="mf")
-    if inp.unres:
-        job.unres = 1
-    return job, inp, func, buf
+    err = ctypes.create_string_buffer(256)
+    rc = lib.gdft_job_setup(
+        ctypes.byref(job),
+        ctypes.byref(spec),
+        ctypes.byref(cfg),
+        func,
+        _resolve_nthreads(nthreads),
+        ncore.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        err,
+        256,
+    )
+    if rc != 0:
+        lib.gdft_func_close(func)
+        raise GDFTValidationError(f"gdft_job_setup failed: {err.value.decode()}", field="mf")
+    return job, (spec, cfg), func, (keep_m, keep_s, ncore)
 
 
 def lr_dft(
@@ -602,7 +607,7 @@ def lr_dft(
     u_site = np.empty(n_site, dtype=np.float64)
     c_cfg = c.to_c()
 
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     job, _inp, func, _buf = _lr_c_job(mf, nthreads=max(1, int(c.nthreads)))
     try:
         if hasattr(mol, "lattice_vectors"):
@@ -627,7 +632,7 @@ def lr_dft(
         if rc != 0:
             raise GDFTError(f"gdft_dftu_lr_job failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
     return {"chi0": chi0, "chi": chi, "u_mat": u_mat, "u_site": u_site}
 

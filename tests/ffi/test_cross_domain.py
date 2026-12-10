@@ -17,8 +17,6 @@ from gdft import _ffi as ffi
 from gdft import ad, dft, gto, interop, mp, scf, units
 from gdft._bridge import (
     HARTREE_TO_EV,
-    c_str,
-    require_lib_g16,
     require_lib_gdft,
 )
 from gdft._intor import _build_cint_tables, _init_c_job
@@ -155,7 +153,7 @@ def _call_rixs(
     mf.conv_tol = conv_tol
     mf.validate()
     lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     fn = lib.gdft_cvs_eomcc_rixs
     fn.argtypes = [
         ctypes.POINTER(ffi.gdft_job),
@@ -210,7 +208,7 @@ def _call_rixs(
         assert rc == 0
         return core_exc, core_osc, val_exc[:n_val], f_re, f_im, sigma
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 def _tully_eval(
@@ -247,7 +245,7 @@ def _md_run(
     seed: int = 42,
 ) -> tuple[int, list[dict[str, float]]]:
     lib = require_lib_gdft()
-    lib16 = require_lib_g16()
+    lib = require_lib_gdft()
     lib.gdft_md_run.argtypes = [
         ctypes.POINTER(ffi.gdft_job),
         ctypes.c_int,
@@ -264,27 +262,21 @@ def _md_run(
     lib.gdft_md_run.restype = ctypes.c_int
     mol = gdft.M(atom=atom_str, basis=basis)
     mol._ensure_built()
-    bkey = lib16.gjf_basis_key(c_str(mol.basis))
-    in_job = ffi.gjf_job()
-    in_job.func = 0
-    in_job.basis = bkey
-    in_job.label = bkey
-    in_job.charge = int(mol.charge)
-    in_job.mult = int(mol.spin) + 1
-    in_job.unres = 1 if mol.spin != 0 else 0
-    in_job.natm = int(mol.natm)
-    z_arr = np.ascontiguousarray(mol._z, dtype=np.int32)
-    xyz_arr = np.ascontiguousarray(mol._xyz_bohr, dtype=np.float64).reshape(-1)
-    ghost_arr = np.ascontiguousarray(mol._ghost, dtype=np.int32)
-    ctypes.memmove(in_job.z, z_arr.ctypes.data, z_arr.nbytes)
-    ctypes.memmove(in_job.xyz, xyz_arr.ctypes.data, xyz_arr.nbytes)
-    ctypes.memmove(in_job.ghost, ghost_arr.ctypes.data, ghost_arr.nbytes)
-    fn_handle = lib16.g16_func_open(0)
+    spec, _keep_m = mol._c_spec()
+    fn_handle = lib.gdft_func_open(0)
+    ncore = np.zeros(max(1, mol.natm), dtype=np.int32)
     job = ffi.gdft_job()
     err_buf = ctypes.create_string_buffer(512)
     assert (
-        lib16.g16_job_init(
-            ctypes.byref(job), ctypes.byref(in_job), fn_handle, 1, err_buf, 512
+        lib.gdft_job_setup(
+            ctypes.byref(job),
+            ctypes.byref(spec),
+            None,
+            fn_handle,
+            1,
+            ncore.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            err_buf,
+            512,
         )
         == 0
     )
@@ -323,7 +315,7 @@ def _md_run(
             ctypes.byref(res),
         )
     finally:
-        lib16.g16_func_close(fn_handle)
+        lib.gdft_func_close(fn_handle)
     return int(rc), pts
 
 
@@ -491,7 +483,7 @@ def _recv_exact(sock: socket.socket, n: int) -> bytes:
 def t_embed_dlpno_corr() -> None:
     """Verify Manby-Miller/Huzinaga WF-in-DFT embedding combined with DLPNO-MP2 on (H2O)2."""
     mol, part = _water_dimer("def2-svp")
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     mf_dft = dft.RKS(mol, xc="pbe").density_fit()
     job, _inp, func, _buf = interop._c_job_mf(mf_dft, nthreads=2)
     try:
@@ -531,7 +523,7 @@ def t_embed_dlpno_corr() -> None:
         assert abs((embs[2] - embs[1]) - corrs[2]) < 1e-10
         assert abs((embs[3] - embs[1]) - corrs[3]) < 1e-10
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
     mf_rhf = scf.RHF(mol, nthreads=2).density_fit().run()
     assert mf_rhf.converged

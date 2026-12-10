@@ -254,7 +254,7 @@ def test_no_bespoke_workflow_dsl() -> None:
 
 
 def test_pgauss_roundtrip() -> None:
-    """Verify compiled C11 gdft.pgauss parsers and G16Result.parse() end-to-end roundtrip."""
+    """Verify pure-Python gdft.g16.pgauss parsers and G16Result.parse() end-to-end roundtrip."""
     h2o_gjf = (
         "#p hf/sto-3g sp\n\n"
         "water\n\n"
@@ -263,7 +263,7 @@ def test_pgauss_roundtrip() -> None:
         "H 0.0000 0.7572 -0.4692\n"
         "H 0.0000 -0.7572 -0.4692\n\n"
     )
-    # End-to-end g16.run() into G16Result.parse() and gdft.pgauss.parse_log()
+    # End-to-end g16.run() into G16Result.parse() and gdft.g16.pgauss.parse_log()
     res = g16.run(h2o_gjf)
     assert res.converged is True
     assert res.e_tot is not None
@@ -275,7 +275,7 @@ def test_pgauss_roundtrip() -> None:
         res.e_tot, abs=1e-12
     )
 
-    direct = gdft.pgauss.parse_log(res.log)
+    direct = gdft.g16.pgauss.parse_log(res.log)
     assert direct["status"]["state"] == "complete"
     assert direct["jobs"][0]["energies"][-1]["energy"] == pytest.approx(
         res.e_tot, abs=1e-12
@@ -292,7 +292,7 @@ def test_pgauss_roundtrip() -> None:
     )
 
     # Route parser
-    route = gdft.pgauss.parse_route(
+    route = gdft.g16.pgauss.parse_route(
         "#p b3lyp/def2-svp opt freq scrf=(smd,solvent=water)"
     )
     assert "jobs" in route and "keywords" in route and "sections" in route
@@ -300,7 +300,7 @@ def test_pgauss_roundtrip() -> None:
     assert "opt" in kw_names and "freq" in kw_names
 
     # GJF parser
-    gjf_parsed = gdft.pgauss.parse_gjf(h2o_gjf)
+    gjf_parsed = gdft.g16.pgauss.parse_gjf(h2o_gjf)
     assert len(gjf_parsed["jobs"]) == 1
     assert gjf_parsed["jobs"][0]["charge"] == 0
     assert gjf_parsed["jobs"][0]["multiplicity"] == 1
@@ -316,7 +316,7 @@ def test_pgauss_roundtrip() -> None:
         "Atomic numbers                             I   N=           3\n"
         "           8           1           1\n"
     )
-    fchk = gdft.pgauss.parse_fchk(fchk_text)
+    fchk = gdft.g16.pgauss.parse_fchk(fchk_text)
     assert fchk["Type"] == "SP"
     assert fchk["Method"] == "RHF"
     assert fchk["Basis"] == "STO-3G"
@@ -336,7 +336,7 @@ def test_pgauss_roundtrip() -> None:
         " 1.0 2.0 3.0 4.0 5.0 6.0\n"
         " 7.0 8.0\n"
     )
-    cube = gdft.pgauss.parse_cube(cube_text)
+    cube = gdft.g16.pgauss.parse_cube(cube_text)
     assert cube["atomic_numbers"] == [1]
     assert cube["dimensions"] == [2, 2, 2]
     assert cube["statistics"]["minimum"] == pytest.approx(1.0)
@@ -867,7 +867,7 @@ def test_gdft_job_config_fields_exposed() -> None:
             assert job_c.cas_maxcyc == 64
             assert abs(job_c.polar_step - 1e-3) < 1e-12
         finally:
-            lib16.g16_func_close(fn_h)
+            lib16.gdft_func_close(fn_h)
 
     gj = g16.G16Job.from_mol(mol, method="PBE", basis="sto-3g", **cfg_g16)
     gj.mem = "512MB"
@@ -879,7 +879,7 @@ def test_gdft_job_config_fields_exposed() -> None:
     try:
         assert abs(job_gj.scf_vshift - 0.25) < 1e-12
     finally:
-        lib16.g16_func_close(fn_h)
+        lib16.gdft_func_close(fn_h)
 
 
 def test_dynamic_atom_counts_no_caps() -> None:
@@ -892,7 +892,7 @@ def test_dynamic_atom_counts_no_caps() -> None:
     try:
         assert int(job.natm) == 600
     finally:
-        lib16.g16_func_close(fn_handle)
+        lib16.gdft_func_close(fn_handle)
 
     n_big = 2100
     xyz_big = np.zeros((n_big, 3), dtype=np.float64)
@@ -951,3 +951,17 @@ def test_plumed_fail_loud_solid_harmonics() -> None:
         assert np.linalg.matrix_rank(crt) == (ang + 1) * (ang + 2) // 2
         sph_2x = _solid_harmonics(ang, 2.0 * dx, 2.0 * dy, 2.0 * dz, cart=False)
         assert np.allclose(sph_2x, (2.0**ang) * sph, atol=1e-12, rtol=1e-12)
+
+
+def test_g16_solvents_and_formchk() -> None:
+    """Verify pure-Python g16.solvents database and g16.formchk module exports."""
+    assert g16.solvents.solvent_exists("water") is True
+    assert g16.solvents.solvent_exists("Acetonitrile") is True
+    assert g16.solvents.solvent_exists("t-butanol") is True
+    assert g16.solvents.solvent_exists("liquid_unobtainium") is False
+    w = g16.solvents.find_solvent("water")
+    assert w is not None and w.is_water is True
+    assert w.eps == pytest.approx(78.3553, abs=1e-4)
+    assert w.eps_inf == pytest.approx(1.33336 * 1.33336, abs=1e-6)
+    assert callable(g16.formchk.convert)
+    assert callable(g16.formchk.main)

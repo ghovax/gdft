@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import ANG_PER_BOHR, copy_double_ptr, require_lib_g16, require_lib_gdft
+from ._bridge import ANG_PER_BOHR, copy_double_ptr, require_lib_gdft
 from .errors import GDFTError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
@@ -66,7 +66,7 @@ class Optimizer:
             from .interop import _c_job_mf
 
             lib = require_lib_gdft()
-            lib_g16 = require_lib_g16()
+            lib = require_lib_gdft()
             job, _inp, func, _buf = _c_job_mf(self.mf, nthreads=max(1, int(self.mf.nthreads or 1)))
             try:
                 natm = self.mol.natm
@@ -130,7 +130,7 @@ class Optimizer:
                 self.mol_eq = self.mol.set_geom_(self.xyz_bohr * ANG_PER_BOHR, unit="Angstrom", inplace=False)
                 return self.mol_eq
             finally:
-                lib_g16.g16_func_close(func)
+                lib.gdft_func_close(func)
         spec, _k1 = self.mol._c_spec()
         scfg, _k2 = self.mf._c_cfg()
         ocfg = ffi.gdft_opt_cfg()
@@ -155,7 +155,7 @@ class Optimizer:
         out = ffi.gdft_opt_res()
         diag = ffi.gdft_diag()
         guess_ptr = ctypes.byref(guess._c_res.ckpt) if (guess is not None and guess._c_res is not None) else None
-        rc = require_lib_g16().gdft_exec_opt(
+        rc = require_lib_gdft().gdft_exec_opt(
             ctypes.byref(spec),
             ctypes.byref(scfg),
             guess_ptr,
@@ -228,7 +228,7 @@ class IRC:
         icfg.step_size = self.step_size
         out = ffi.gdft_irc_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_irc(
+        rc = require_lib_gdft().gdft_exec_irc(
             ctypes.byref(spec),
             ctypes.byref(scfg),
             ctypes.byref(icfg),
@@ -285,7 +285,7 @@ class Scan:
         sc.gtol = float(self.gtol)
         out = ffi.gdft_scan_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_scan(
+        rc = require_lib_gdft().gdft_exec_scan(
             ctypes.byref(spec),
             ctypes.byref(scfg),
             ctypes.byref(sc),

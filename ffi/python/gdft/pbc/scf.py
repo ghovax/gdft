@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from .. import _ffi as ffi
-from .._bridge import require_lib_g16, require_lib_gdft
+from .._bridge import require_lib_gdft
 from ..dft import RKS as _MolRKS
 from ..errors import GDFTError, GDFTValidationError
 from ..interop import _c_job_mf
@@ -69,7 +69,7 @@ def pbc_stress(mf: Any, *, nthreads: int | None = None) -> dict[str, Any]:
     if nth <= 0:
         nth = 1
     fn = _get_pbc_stress_fn()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     job, _inp, func, _buf = _c_job_mf(mf, nthreads=nth)
     try:
         a_bohr = np.asarray(cell.lattice_vectors(), dtype=np.float64)
@@ -98,7 +98,7 @@ def pbc_stress(mf: Any, *, nthreads: int | None = None) -> dict[str, Any]:
             "converged": bool(sres.converged),
         }
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 def relax_cell(

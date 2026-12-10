@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from .. import _ffi as ffi
-from .._bridge import require_lib_g16
+from .._bridge import require_lib_gdft
 from ..errors import GDFTError
 from ..scf import _resolve_nthreads
 from .gto import Cell
@@ -48,7 +48,7 @@ class DFPT:
         dof = 3 * int(m_arr.shape[0])
 
         job, _in_job, fn_handle = _init_pbc_c_job(self.cell, nthreads=self.nthreads)
-        lib16 = require_lib_g16()
+        lib = require_lib_gdft()
         try:
             cfg = ffi.gdft_pbc_dfpt_cfg()
             cfg.disp_bohr = self.disp_bohr
@@ -75,7 +75,7 @@ class DFPT:
             finally:
                 lib.gdft_pbc_dfpt_res_free(ctypes.byref(res))
         finally:
-            lib16.g16_func_close(fn_handle)
+            lib.gdft_func_close(fn_handle)
         assert self.freqs_cm is not None
         return self.freqs_cm
 
@@ -121,7 +121,7 @@ class DFPT:
         fc_im = np.ascontiguousarray(fc_arr.imag, dtype=np.float64)
 
         job, _in_job, fn_handle = _init_pbc_c_job(self.cell, nthreads=self.nthreads)
-        lib16 = require_lib_g16()
+        lib = require_lib_gdft()
         try:
             coarse = ffi.gdft_pbc_dfpt_coarse()
             coarse.natm_uc = nat
@@ -171,7 +171,7 @@ class DFPT:
             finally:
                 lib.gdft_pbc_ifc_free(ctypes.byref(ifc))
         finally:
-            lib16.g16_func_close(fn_handle)
+            lib.gdft_func_close(fn_handle)
 
 
 _BZ_HIGH_SYM_3D: dict[str, tuple[float, float, float]] = {

@@ -7,7 +7,7 @@ import ctypes
 import numpy as np
 import pytest
 from gdft import _ffi as ffi
-from gdft._bridge import require_lib_g16, require_lib_gdft
+from gdft._bridge import require_lib_gdft
 from gdft.gto import Mole
 from gdft.interop import _c_job_mf
 from gdft.pbc.gto import Cell
@@ -189,7 +189,7 @@ def test_xtb_ase_calculator() -> None:
 def _eval_pbc_energy(cell: Cell, xc: str | None) -> float:
     mf = PBCRHF(cell, nthreads=2) if xc is None else PBCRKS(cell, xc=xc, nthreads=2)
     lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     job, _inp, func, _buf = _c_job_mf(mf, nthreads=2)
     try:
         a_bohr = np.asarray(cell.lattice_vectors(), dtype=np.float64)
@@ -203,7 +203,7 @@ def _eval_pbc_energy(cell: Cell, xc: str | None) -> float:
         assert rc == 0
         return float(cres.energy)
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 @pytest.mark.parametrize(

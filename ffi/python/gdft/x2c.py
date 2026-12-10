@@ -163,12 +163,12 @@ x2c = _X2CNamespace()
 
 def _load_cint_spinor_table() -> ffi.gdft_dcb_cint:
     """Resolve libcint spinor integral addresses from the loaded libcint shared library."""
-    from ._bridge import require_lib_g16
+    from ._bridge import require_lib_gdft
 
-    lib16 = require_lib_g16()
+    lib = require_lib_gdft()
 
     def _addr(sym: str) -> int:
-        fn = getattr(lib16, sym, None)
+        fn = getattr(lib, sym, None)
         if fn is None:
             return 0
         return int(ctypes.cast(fn, ctypes.c_void_p).value or 0)
@@ -226,7 +226,7 @@ def dcb_scf_cint(
         Dictionary containing `e_tot`, `e_elec`, `e_1e`, `e_2e`, `n2c`, `n4c`,
         `niter`, `converged`, `mo_energy`, and complex `dm`.
     """
-    from ._bridge import require_lib_g16
+    from ._bridge import require_lib_gdft
 
     ci = _load_cint_spinor_table()
     if ci.cgto_spinor == 0 or ci.ovlp_spinor == 0:
@@ -255,8 +255,8 @@ def dcb_scf_cint(
     nbas = int(bas_c.size // 8)
     mode = 2 if with_breit else (1 if with_gaunt else 0)
 
-    lib16 = require_lib_g16()
-    cgto_fn = lib16.CINTcgto_spinor
+    lib = require_lib_gdft()
+    cgto_fn = lib.CINTcgto_spinor
     cgto_fn.restype = ctypes.c_int
     cgto_fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
     bas_ptr = bas_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
@@ -415,7 +415,7 @@ def epr_gtensor(mol: Mole) -> dict[str, Any]:
     from ._intor import _init_c_job
 
     mol._ensure_built()
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     try:
         lib = require_lib_gdft()
         fn = lib.gdft_epr_gtensor_run
@@ -435,7 +435,7 @@ def epr_gtensor(mol: Mole) -> dict[str, Any]:
             "dg_iso_ppm": float(res.dg_iso_ppm),
         }
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
 
 
 def epr_zfs(mol: Mole, *, use_cp_neese: bool = False) -> dict[str, Any]:
@@ -443,7 +443,7 @@ def epr_zfs(mol: Mole, *, use_cp_neese: bool = False) -> dict[str, Any]:
     from ._intor import _init_c_job
 
     mol._ensure_built()
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     try:
         lib = require_lib_gdft()
         fn = lib.gdft_epr_zfs_run
@@ -463,7 +463,7 @@ def epr_zfs(mol: Mole, *, use_cp_neese: bool = False) -> dict[str, Any]:
             "e_over_d": float(res.e_over_d),
         }
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
 
 
 def epr_hyperfine(mol: Mole, *, x2c: bool = False) -> dict[str, np.ndarray]:
@@ -475,7 +475,7 @@ def epr_hyperfine(mol: Mole, *, x2c: bool = False) -> dict[str, np.ndarray]:
     from ._intor import _init_c_job
 
     mol._ensure_built()
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     if x2c:
         job.rel = ffi.GDFT_REL_X2C
     try:
@@ -504,7 +504,7 @@ def epr_hyperfine(mol: Mole, *, x2c: bool = False) -> dict[str, np.ndarray]:
             )
         return {"a_iso_mhz": a_iso, "a_dip_mhz": a_dip, "a_princ_mhz": a_princ}
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
 
 
 def cvs_eom_ccsd(mol: Mole, *, cvs_ncore: int = 1, nroots: int = 4) -> tuple[np.ndarray, np.ndarray]:
@@ -521,7 +521,7 @@ def cvs_eom_ccsd(mol: Mole, *, cvs_ncore: int = 1, nroots: int = 4) -> tuple[np.
     from ._intor import _init_c_job
 
     mol._ensure_built()
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     try:
         lib = require_lib_gdft()
         fn = lib.gdft_cvs_eomcc_run
@@ -548,7 +548,7 @@ def cvs_eom_ccsd(mol: Mole, *, cvs_ncore: int = 1, nroots: int = 4) -> tuple[np.
             )
         return exc, osc
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
 
 
 def x2c_decouple(
@@ -667,16 +667,16 @@ def x2c_pce_transform(
 
 def _eval_spinor_1e(mol: Mole, sym: str, comp: int = 1, rinv_origin: np.ndarray | None = None) -> np.ndarray:
     """Evaluate a 1-electron complex spinor integral matrix of shape `(n2c, n2c)` or `(comp, n2c, n2c)`."""
-    from ._bridge import require_lib_g16
+    from ._bridge import require_lib_gdft
     from ._intor import _build_cint_tables
 
     mol._ensure_built()
     tbl = _build_cint_tables(mol, cart=False)
-    lib16 = require_lib_g16()
-    cgto_fn = lib16.CINTcgto_spinor
+    lib = require_lib_gdft()
+    cgto_fn = lib.CINTcgto_spinor
     cgto_fn.restype = ctypes.c_int
     cgto_fn.argtypes = [ctypes.c_int, ctypes.POINTER(ctypes.c_int)]
-    int_fn = getattr(lib16, sym)
+    int_fn = getattr(lib, sym)
     int_fn.restype = ctypes.c_ssize_t
     int_fn.argtypes = [
         ctypes.POINTER(ctypes.c_double),

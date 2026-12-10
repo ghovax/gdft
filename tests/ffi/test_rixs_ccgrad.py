@@ -9,7 +9,7 @@ import gdft._ffi as ffi
 import numpy as np
 import pytest
 from gdft import ad, gto, scf
-from gdft._bridge import require_lib_g16, require_lib_gdft
+from gdft._bridge import require_lib_gdft
 from gdft.interop import _c_job_mf
 from gdft.x2c import cvs_eom_ccsd
 
@@ -32,7 +32,7 @@ def _call_rixs(
     mf.conv_tol = conv_tol
     mf.validate()
     lib = require_lib_gdft()
-    lib_g16 = require_lib_g16()
+    lib = require_lib_gdft()
     fn = lib.gdft_cvs_eomcc_rixs
     fn.argtypes = [
         ctypes.POINTER(ffi.gdft_job),
@@ -87,7 +87,7 @@ def _call_rixs(
         assert rc == 0, f"gdft_cvs_eomcc_rixs failed with rc={rc}"
         return core_exc, core_osc, val_exc[:n_val], f_re, f_im, sigma
     finally:
-        lib_g16.g16_func_close(func)
+        lib.gdft_func_close(func)
 
 
 @pytest.mark.parametrize(

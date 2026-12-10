@@ -16,7 +16,6 @@ from ._bridge import (
     DEBYE_PER_AU,
     c_str,
     copy_double_ptr,
-    require_lib_g16,
     require_lib_gdft,
 )
 from .errors import GDFTValidationError, check_rc
@@ -261,8 +260,28 @@ class _SCFBase:
         cfg.disp_s6, cfg.disp_s8, cfg.disp_a1, cfg.disp_a2 = (float(x) for x in self.disp_params)
         cfg.solv_model = int(self.solv_model)
         cfg.solvent = solv_b
-        cfg.solv_eps = float(self.solv_eps)
-        cfg.solv_eps_inf = float(self.solv_eps_inf)
+        if self.solv_model != ffi.GDFT_SOLV_NONE:
+            from .g16 import solvents as _solvents
+
+            sp = _solvents.find_solvent(self.solvent) if self.solvent else None
+            if sp is None and self.solv_eps <= 0.0:
+                sp = _solvents.find_solvent("water")
+            cfg.solv_eps = float(self.solv_eps) if self.solv_eps >= 1.0 else (sp.eps if sp is not None else 0.0)
+            cfg.solv_eps_inf = (
+                float(self.solv_eps_inf)
+                if self.solv_eps_inf >= 1.0
+                else (sp.eps_inf if sp is not None else cfg.solv_eps)
+            )
+            if sp is not None:
+                cfg.smd_aq = 1 if sp.is_water else 0
+                cfg.smd_a = sp.alpha
+                cfg.smd_b = sp.beta
+                cfg.smd_g = sp.gamma
+                cfg.smd_phi = sp.phi
+                cfg.smd_psi = sp.psi
+        else:
+            cfg.solv_eps = float(self.solv_eps)
+            cfg.solv_eps_inf = float(self.solv_eps_inf)
         for i in range(3):
             cfg.efield[i] = float(self.efield[i])
         cfg.guess_mix = 1 if self.guess_mix else 0
@@ -438,18 +457,16 @@ class _SCFBase:
                 ffi.GDFT_METHOD_UKS,
                 ffi.GDFT_METHOD_ROKS,
             )
-            and not require_lib_g16().gdft_func_exists(c_str(self.xc))
+            and not require_lib_gdft().gdft_func_exists(c_str(self.xc))
         ):
             raise GDFTValidationError(
                 f"unknown xc functional '{self.xc}'",
                 code=ffi.GDFT_ERR_FUNC,
                 field="xc",
             )
-        if (
-            self.solv_model != ffi.GDFT_SOLV_NONE
-            and self.solvent
-            and not require_lib_g16().gdft_solvent_exists(c_str(self.solvent))
-        ):
+        from .g16 import solvents as _solvents
+
+        if self.solv_model != ffi.GDFT_SOLV_NONE and self.solvent and not _solvents.solvent_exists(self.solvent):
             raise GDFTValidationError(
                 f"unknown solvent '{self.solvent}'",
                 code=ffi.GDFT_ERR_SOLVENT,
@@ -627,7 +644,7 @@ class _SCFBase:
         guess_ptr = ctypes.byref(guess._c_res.ckpt) if (guess is not None and guess._c_res is not None) else None
         c_res = ffi.gdft_mf_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_scf(
+        rc = require_lib_gdft().gdft_exec_scf(
             ctypes.byref(spec),
             ctypes.byref(cfg),
             guess_ptr,
@@ -1168,7 +1185,7 @@ class _SCFBase:
         mf_ptr = ctypes.byref(self._c_res) if self._c_res is not None else None
         out = ffi.gdft_stab_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_stab(
+        rc = require_lib_gdft().gdft_exec_stab(
             ctypes.byref(spec),
             ctypes.byref(cfg),
             mf_ptr,

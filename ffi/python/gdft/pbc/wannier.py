@@ -68,7 +68,7 @@ def _as_nk_c3(arr: np.ndarray) -> Any:
 
 def _blas_ptr() -> Any:
     lib = require_lib_gdft()
-    if hasattr(ffi, "LIB_G16") and ffi.LIB_G16 is not None and hasattr(ffi.LIB_G16, "gdft_default_blas"):
+    if hasattr(ffi.LIB_GDFT, "gdft_default_blas"):
         return None
     del lib
     return None

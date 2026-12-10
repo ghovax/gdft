@@ -61,8 +61,9 @@ Documentation = "https://github.com/ghovax/gdft/tree/main/docs"
 Issues = "https://github.com/ghovax/gdft/issues"
 
 [project.scripts]
-g16 = "gdft.g16:main"
-gdft-gen-ffi = "gdft._gen:main"
+g16 = "gdft.g16.__main__:main"
+pgauss = "gdft.g16.pgauss:main"
+formchk = "gdft.g16.formchk:main"
 
 [tool.scikit-build]
 cmake.build-type = "Release"

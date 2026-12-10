@@ -771,6 +771,132 @@ typedef struct {
 /** Run a dielectric-dependent hybrid (DDH) self-consistent calculation with options `opt`, writing `dres` and `res`; returns 0 on success. */
 int gdft_ddh_run(const gdft_job *job, const gdft_ddh_opt *opt, gdft_ddh_res *dres, gdft_res *res);
 
+
+/** @brief Built-in exchange-correlation functional and correlation method identifiers. */
+typedef enum {
+    GDFT_FUNC_HF = 0,
+    GDFT_FUNC_SVWN5,
+    GDFT_FUNC_PBE,
+    GDFT_FUNC_BLYP,
+    GDFT_FUNC_BP86,
+    GDFT_FUNC_OLYP,
+    GDFT_FUNC_PW91,
+    GDFT_FUNC_B3LYP,
+    GDFT_FUNC_PBE0,
+    GDFT_FUNC_B3PW91,
+    GDFT_FUNC_B3P86,
+    GDFT_FUNC_O3LYP,
+    GDFT_FUNC_BHANDHLYP,
+    GDFT_FUNC_CAM_B3LYP,
+    GDFT_FUNC_WB97XD,
+    GDFT_FUNC_B2PLYP,
+    GDFT_FUNC_B2PLYPD3,
+    GDFT_FUNC_MP2,
+    GDFT_FUNC_CCSD,
+    GDFT_FUNC_CCSDT,
+    GDFT_FUNC_CASSCF,
+    GDFT_FUNC_MRCI,
+    GDFT_FUNC_MP3,
+    GDFT_FUNC_MP4,
+    GDFT_FUNC_MP4SDQ,
+    GDFT_FUNC_CISD,
+    GDFT_FUNC_QCISD,
+    GDFT_FUNC_QCISDT,
+    GDFT_FUNC_EOMCCSD,
+    GDFT_FUNC_SACCI,
+    GDFT_FUNC_G3,
+    GDFT_FUNC_G4,
+    GDFT_FUNC_CBSQB3,
+    GDFT_FUNC_W1U,
+    GDFT_FUNC_TPSS,
+    GDFT_FUNC_SCAN,
+    GDFT_FUNC_M06L,
+    GDFT_FUNC_TPSSH,
+    GDFT_FUNC_M06,
+    GDFT_FUNC_M062X,
+    GDFT_FUNC_LC_WPBE,
+    GDFT_FUNC_LC_WHPBE,
+    GDFT_FUNC_LC_BLYP,
+    GDFT_FUNC_HSE06,
+    GDFT_FUNC_B97D,
+    GDFT_FUNC_B97D3,
+    GDFT_FUNC_MPW1PW91,
+    GDFT_FUNC_MPW1PBE,
+    GDFT_FUNC_MPW1LYP,
+    GDFT_FUNC_MPW1K,
+    GDFT_FUNC_R2SCAN,
+    GDFT_FUNC_BMK,
+    GDFT_FUNC_MN15,
+    GDFT_FUNC_MN15L,
+    GDFT_FUNC_M11,
+    GDFT_FUNC_M11L,
+    GDFT_FUNC_M06HF,
+    GDFT_FUNC_M05,
+    GDFT_FUNC_M052X,
+    GDFT_FUNC_WB97X,
+    GDFT_FUNC_WB97,
+    GDFT_FUNC_X3LYP,
+    GDFT_FUNC_SOGGA11,
+    GDFT_FUNC_SOGGA11X,
+    GDFT_FUNC_PBE0DH,
+    GDFT_FUNC_MPW2PLYP,
+    GDFT_FUNC_PM7,
+    GDFT_FUNC_PM6,
+    GDFT_FUNC_AM1,
+    GDFT_FUNC_MNDO,
+    GDFT_FUNC_PM3,
+    GDFT_FUNC_ZINDO,
+    GDFT_FUNC_INDO,
+    GDFT_FUNC_CNDO,
+    GDFT_FUNC_DFTB,
+    GDFT_FUNC_DD_SVWN,
+    GDFT_FUNC_DD_BLYP,
+    GDFT_FUNC_DS_SVWN,
+    GDFT_FUNC_DS_EX_VWN,
+    GDFT_FUNC_DS_EX_LYP,
+    GDFT_FUNC_DDFT_VWN,
+    GDFT_FUNC_FUNC_COUNT
+} gdft_func_id;
+
+/** @brief Opaque libxc functional handle owning spin-restricted, spin-polarized, and response evaluators. */
+typedef struct gdft_func_handle gdft_func_handle;
+
+/** @brief Open a libxc functional handle for functional identifier `id`; returns NULL on failure. */
+gdft_func_handle *gdft_func_open(gdft_func_id id);
+
+/** @brief Open a libxc functional handle by case-insensitive name `name`; returns NULL if unknown. */
+gdft_func_handle *gdft_func_open_name(const char *name);
+
+/** @brief Release all libxc resources owned by functional handle `f`. */
+void gdft_func_close(gdft_func_handle *f);
+
+/** @brief Return the restricted (`unres == 0`) or unrestricted (`unres != 0`) `gdft_func` table from handle `f`. */
+const gdft_func *gdft_func_get(const gdft_func_handle *f, int unres);
+
+/** @brief Resolve a case-insensitive functional name `name` into `out`; returns 1 if recognized, else 0. */
+int gdft_func_resolve(const char *name, gdft_func_id *out);
+
+/** @brief Return 1 if `name` is a supported exchange-correlation functional alias, else 0. */
+int gdft_func_exists(const char *name);
+
+/** @brief Map a case-insensitive basis set name `name` to its canonical library key, or NULL if unknown. */
+const char *gdft_basis_key(const char *name);
+
+/** @brief Return 1 if `name` is a recognized built-in basis set name, else 0. */
+int gdft_basis_exists(const char *name);
+
+/** @brief Override the directory searched for `.gbs` and `.ecp` basis files; pass NULL or empty string to reset. */
+void gdft_basis_set_dir(const char *dir);
+
+/** @brief Return the number of noble-gas frozen core orbitals for atomic number `z`. */
+int gdft_core_orbs(int z);
+
+/** @brief Load auxiliary density-fitting basis set `name` into `elems` and `nelem`; returns 0 on success. */
+int gdft_aux_load(const char *name, const gdft_elem **elems, int *nelem, char *err, size_t cap);
+
+/** @brief Return the default compiled BLAS/LAPACK dispatch table for CPU linear algebra. */
+const gdft_blas *gdft_default_blas(void);
+
 #ifdef __cplusplus
 }
 #endif

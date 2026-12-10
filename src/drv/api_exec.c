@@ -1,10 +1,9 @@
 /* Orthogonal, batteries-included C execution and composable workflow engine built on libgdft. */
-#include "g16.h"
 #include "gdft/gdft_analysis.h"
 #include "gdft/gdft_api.h"
 #include "gdft/gdft_common.h"
-#include "../../src/drv/priv.h"
-#include "../../src/drv/mp2/priv.h"
+#include "priv.h"
+#include "mp2/priv.h"
 #include "gdft/gdft_posthf.h"
 #include <ctype.h>
 #include <math.h>
@@ -19,124 +18,6 @@ static int set_diag(gdft_diag *d, int code, const char *field, const char *msg) 
         snprintf(d->msg, sizeof(d->msg), "%s", msg ? msg : "");
     }
     return code;
-}
-
-static int norm_eq(const char *a, const char *b) {
-    if (!a || !b)
-        return 0;
-    while (*a || *b) {
-        while (*a == '-' || *a == '_' || *a == ' ')
-            a++;
-        while (*b == '-' || *b == '_' || *b == ' ')
-            b++;
-        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
-            return 0;
-        if (*a)
-            a++;
-        if (*b)
-            b++;
-    }
-    return 1;
-}
-
-static int resolve_func(const char *name, gjf_func *out) {
-    static const struct {
-        const char *alias;
-        gjf_func id;
-    } TBL[] = {
-        { "hf", GJF_HF },
-        { "lda", GJF_SVWN5 },
-        { "lsda", GJF_SVWN5 },
-        { "svwn", GJF_SVWN5 },
-        { "svwn5", GJF_SVWN5 },
-        { "svwn3", GJF_SVWN5 },
-        { "lda,vwn", GJF_SVWN5 },
-        { "slater,vwn", GJF_SVWN5 },
-        { "pbe", GJF_PBE },
-        { "pbepbe", GJF_PBE },
-        { "pbe,pbe", GJF_PBE },
-        { "blyp", GJF_BLYP },
-        { "b88,lyp", GJF_BLYP },
-        { "bp86", GJF_BP86 },
-        { "b88,p86", GJF_BP86 },
-        { "olyp", GJF_OLYP },
-        { "pw91", GJF_PW91 },
-        { "pw91pw91", GJF_PW91 },
-        { "b3lyp", GJF_B3LYP },
-        { "b3lypg", GJF_B3LYP },
-        { "pbe0", GJF_PBE0 },
-        { "pbe1pbe", GJF_PBE0 },
-        { "pbeh1pbe", GJF_PBE0 },
-        { "b3pw91", GJF_B3PW91 },
-        { "b3p86", GJF_B3P86 },
-        { "o3lyp", GJF_O3LYP },
-        { "bhandhlyp", GJF_BHANDHLYP },
-        { "bhahlyp", GJF_BHANDHLYP },
-        { "camb3lyp", GJF_CAM_B3LYP },
-        { "wb97xd", GJF_WB97XD },
-        { "b2plyp", GJF_B2PLYP },
-        { "b2plypd3", GJF_B2PLYPD3 },
-        { "tpss", GJF_TPSS },
-        { "tpsstpss", GJF_TPSS },
-        { "scan", GJF_SCAN },
-        { "r2scan", GJF_R2SCAN },
-        { "m06l", GJF_M06L },
-        { "tpssh", GJF_TPSSH },
-        { "m06", GJF_M06 },
-        { "m062x", GJF_M062X },
-        { "lcwpbe", GJF_LC_WPBE },
-        { "lcwhpbe", GJF_LC_WHPBE },
-        { "lcblyp", GJF_LC_BLYP },
-        { "hse06", GJF_HSE06 },
-        { "hseh1pbe", GJF_HSE06 },
-        { "b97d", GJF_B97D },
-        { "b97d3", GJF_B97D3 },
-        { "mpw1pw91", GJF_MPW1PW91 },
-        { "mpw1pbe", GJF_MPW1PBE },
-        { "mpw1lyp", GJF_MPW1LYP },
-        { "mpw1k", GJF_MPW1K },
-        { "bmk", GJF_BMK },
-        { "mn15", GJF_MN15 },
-        { "mn15l", GJF_MN15L },
-        { "m11", GJF_M11 },
-        { "m11l", GJF_M11L },
-        { "m06hf", GJF_M06HF },
-        { "m05", GJF_M05 },
-        { "m052x", GJF_M052X },
-        { "wb97x", GJF_WB97X },
-        { "wb97", GJF_WB97 },
-        { "x3lyp", GJF_X3LYP },
-        { "sogga11", GJF_SOGGA11 },
-        { "sogga11x", GJF_SOGGA11X },
-        { "pbe0dh", GJF_PBE0DH },
-        { "mpw2plyp", GJF_MPW2PLYP },
-    };
-    if (!name || !name[0])
-        return 0;
-    for (size_t i = 0; i < sizeof(TBL) / sizeof(TBL[0]); i++) {
-        if (norm_eq(name, TBL[i].alias)) {
-            if (out)
-                *out = TBL[i].id;
-            return 1;
-        }
-    }
-    return 0;
-}
-
-int gdft_basis_exists(const char *name) {
-    if (!name || !name[0])
-        return 0;
-    return gjf_basis_key(name) != NULL ? 1 : 0;
-}
-
-int gdft_func_exists(const char *name) {
-    return resolve_func(name, NULL);
-}
-
-int gdft_solvent_exists(const char *name) {
-    if (!name || !name[0])
-        return 0;
-    return gjf_solvent_find(name) != NULL ? 1 : 0;
 }
 
 static double calc_enuc(const gdft_mol_spec *mol) {
@@ -157,223 +38,81 @@ static double calc_enuc(const gdft_mol_spec *mol) {
 }
 
 typedef struct {
-    gjf_job in;
-    g16_func *func;
+    gdft_func_handle *func;
+    int *ncore;
     gdft_job job;
 } exec_ctx;
-
-int g16_aux_load(const char *name, const gdft_elem **elems, int *nelem, char *err, size_t cap);
 
 static void exec_ctx_free(exec_ctx *c) {
     if (!c)
         return;
     if (c->func)
-        g16_func_close(c->func);
+        gdft_func_close(c->func);
+    free(c->ncore);
     memset(c, 0, sizeof(*c));
 }
 
 static int exec_ctx_build(exec_ctx *c, const gdft_mol_spec *mol, const gdft_scf_cfg *scf, int post_hf,
     gdft_diag *diag) {
     memset(c, 0, sizeof(*c));
-    if (mol->natm > GJF_MAXATM)
-        return set_diag(diag, GDFT_ERR_PARAM, "natm", "atom count exceeds GJF_MAXATM");
-
     const int is_gen = (mol->basis && !strncmp(mol->basis, "gen\n", 4)) ? 1 : 0;
-    const char *bkey = is_gen ? "gen" : gjf_basis_key(mol->basis);
+    const char *bkey = is_gen ? "gen" : gdft_basis_key(mol->basis);
     if (!bkey) {
         char buf[256];
         snprintf(buf, sizeof(buf), "unknown basis set '%s'", mol->basis ? mol->basis : "");
         return set_diag(diag, GDFT_ERR_BASIS, "basis", buf);
     }
-
-    gjf_func fid = GJF_HF;
+    gdft_func_id fid = GDFT_FUNC_HF;
     if (scf->method == GDFT_METHOD_RKS || scf->method == GDFT_METHOD_UKS || scf->method == GDFT_METHOD_ROKS) {
-        if (!resolve_func(scf->xc, &fid) || fid == GJF_HF) {
+        if (!gdft_func_resolve(scf->xc, &fid) || fid == GDFT_FUNC_HF) {
             char buf[256];
             snprintf(buf, sizeof(buf), "unknown or non-DFT xc functional '%s'", scf->xc ? scf->xc : "");
             return set_diag(diag, GDFT_ERR_FUNC, "xc", buf);
         }
-    } else {
-        fid = GJF_HF;
     }
-
     if (post_hf == 1)
-        fid = GJF_MP2;
+        fid = GDFT_FUNC_MP2;
     else if (post_hf == 2)
-        fid = GJF_CCSD;
+        fid = GDFT_FUNC_CCSD;
     else if (post_hf == 3)
-        fid = GJF_CCSDT;
+        fid = GDFT_FUNC_CCSDT;
     else if (post_hf == 4)
-        fid = GJF_CASSCF;
+        fid = GDFT_FUNC_CASSCF;
     else if (post_hf == 5)
-        fid = GJF_MRCI;
+        fid = GDFT_FUNC_MRCI;
     else if (post_hf == 6)
-        fid = GJF_MP3;
+        fid = GDFT_FUNC_MP3;
     else if (post_hf == 7)
-        fid = GJF_MP4;
+        fid = GDFT_FUNC_MP4;
     else if (post_hf == 8)
-        fid = GJF_MP4SDQ;
+        fid = GDFT_FUNC_MP4SDQ;
     else if (post_hf == 9)
-        fid = GJF_CISD;
+        fid = GDFT_FUNC_CISD;
     else if (post_hf == 10)
-        fid = GJF_QCISD;
+        fid = GDFT_FUNC_QCISD;
     else if (post_hf == 11)
-        fid = GJF_QCISDT;
-    else if (post_hf == 12 || post_hf == 14 || post_hf == 15)
-        fid = GJF_EOMCCSD;
+        fid = GDFT_FUNC_QCISDT;
+    else if (post_hf == 12)
+        fid = GDFT_FUNC_EOMCCSD;
 
-    c->in.natm = mol->natm;
-    c->in.charge = mol->charge;
-    c->in.mult = mol->spin + 1;
-    c->in.func = fid;
-    c->in.basis = bkey;
-    c->in.label = is_gen ? ((mol->ecp && mol->ecp[0]) ? "GenECP" : "Gen") : mol->basis;
-    if (is_gen) {
-        c->in.gen = mol->basis + 4;
-        if (mol->ecp && mol->ecp[0]) {
-            c->in.ecp = mol->ecp;
-            c->in.pseudo = 1;
-        }
-    }
-    c->in.nosymm = 1; /* preserve exact caller coordinate frame (PySCF convention) */
-    c->in.unres = (scf->method == GDFT_METHOD_UHF || scf->method == GDFT_METHOD_UKS) ? 1 : 0;
-    c->in.rohf = (scf->method == GDFT_METHOD_ROHF || scf->method == GDFT_METHOD_ROKS) ? 1 : 0;
-    c->in.cartd = mol->cart ? 1 : 0;
-    c->in.scf_qc = scf->qc ? 1 : 0;
-    c->in.scf_maxit = scf->max_cycle;
-    c->in.scf_fermi = scf->fermi;
-    c->in.scf_vshift = scf->level_shift;
-    c->in.guess_mix = scf->guess_mix ? 1 : 0;
-    c->in.disp = scf->disp;
-    if (scf->disp_s6 > 0.0) {
-        c->in.disp_s6 = scf->disp_s6;
-        c->in.disp_ovr_mask |= 1;
-    }
-    if (scf->disp_s8 > 0.0) {
-        c->in.disp_s8 = scf->disp_s8;
-        c->in.disp_ovr_mask |= 2;
-    }
-    if (scf->disp_a1 > 0.0) {
-        c->in.disp_a1 = scf->disp_a1;
-        c->in.disp_ovr_mask |= 4;
-    }
-    if (scf->disp_a2 > 0.0) {
-        c->in.disp_a2 = scf->disp_a2;
-        c->in.disp_ovr_mask |= 8;
-    }
-    c->in.rel = scf->rel;
-    if (scf->grid_level > 0)
-        c->in.grid_lvl = scf->grid_level;
-    for (int i = 0; i < 3; i++)
-        c->in.efield[i] = scf->efield[i];
-
-    if (scf->solv_model != GDFT_SOLV_NONE) {
-        const gjf_solvent *sv = (scf->solvent && scf->solvent[0]) ? gjf_solvent_find(scf->solvent) : NULL;
-        if (scf->solvent && scf->solvent[0] && !sv) {
-            char buf[256];
-            snprintf(buf, sizeof(buf), "unknown solvent '%s'", scf->solvent);
-            return set_diag(diag, GDFT_ERR_SOLVENT, "solvent", buf);
-        }
-        if (!sv)
-            sv = gjf_solvent_find("water");
-        c->in.solvent = sv;
-        c->in.cpcm = (scf->solv_model == GDFT_SOLV_CPCM || scf->solv_model == GDFT_SOLV_DDCOSMO) ? 1 : 0;
-        c->in.smd = (scf->solv_model == GDFT_SOLV_SMD) ? 1 : 0;
-        if (scf->solv_eps >= 1.0)
-            c->in.eps_ovr = scf->solv_eps;
-        if (scf->solv_eps_inf >= 1.0)
-            c->in.eps_inf_ovr = scf->solv_eps_inf;
-    }
-
-    for (int i = 0; i < mol->natm; i++) {
-        c->in.z[i] = mol->z[i];
-        c->in.ghost[i] = (mol->ghost && mol->ghost[i]) ? 1 : 0;
-        c->in.xyz[3 * i + 0] = mol->xyz[3 * i + 0];
-        c->in.xyz[3 * i + 1] = mol->xyz[3 * i + 1];
-        c->in.xyz[3 * i + 2] = mol->xyz[3 * i + 2];
-
-    }
-    if (mol->nchg > 0) {
-        if (mol->nchg > GJF_MAXCHG)
-            return set_diag(diag, GDFT_ERR_PARAM, "nchg", "external charge count exceeds GJF_MAXCHG");
-        c->in.nchg = mol->nchg;
-        for (int i = 0; i < mol->nchg; i++) {
-            c->in.chg_xyz[3 * i + 0] = mol->chg_xyz[3 * i + 0];
-            c->in.chg_xyz[3 * i + 1] = mol->chg_xyz[3 * i + 1];
-            c->in.chg_xyz[3 * i + 2] = mol->chg_xyz[3 * i + 2];
-            c->in.chg_q[i] = mol->chg_q[i];
-        }
-    }
-    if (mol->n_tv > 0) {
-        c->in.n_tv = mol->n_tv;
-        c->in.pbc_nk = mol->pbc_nk;
-        for (int i = 0; i < 3 * mol->n_tv; i++)
-            c->in.tv[i] = mol->tv[i];
-    }
-
-    c->func = g16_func_open(fid);
+    c->func = gdft_func_open(fid);
     if (!c->func) {
         char buf[256];
         snprintf(buf, sizeof(buf), "failed to initialize functional '%s'", scf->xc ? scf->xc : "hf");
         return set_diag(diag, GDFT_ERR_FUNC, "xc", buf);
     }
-
+    c->ncore = calloc((size_t)(mol->natm > 0 ? mol->natm : 1), sizeof(int));
+    if (!c->ncore) {
+        exec_ctx_free(c);
+        return set_diag(diag, GDFT_ERR_ALLOC, "ncore", "out of memory");
+    }
     char ebuf[256] = "";
     const int nthr = scf->nthreads > 0 ? scf->nthreads : 4;
-    if (g16_job_init(&c->job, &c->in, c->func, nthr, ebuf, sizeof(ebuf)) != 0) {
+    if (gdft_job_setup(&c->job, mol, scf, c->func, nthr, c->ncore, ebuf, sizeof(ebuf)) != 0) {
         exec_ctx_free(c);
         return set_diag(diag, GDFT_ERR_BASIS, "basis", ebuf[0] ? ebuf : "failed to initialize basis/job");
     }
-
-    if (scf->conv_tol > 0.0)
-        c->job.scf_err = scf->conv_tol;
-    if (scf->max_cycle > 0)
-        c->job.scf_maxit = scf->max_cycle;
-    if (scf->grid_prune_tol > 0.0)
-        c->job.grid_prune_tol = scf->grid_prune_tol;
-    if (scf->xc_ao_cut > 0.0)
-        c->job.xc_ao_cut = scf->xc_ao_cut;
-    if (scf->xc_dens_cut > 0.0)
-        c->job.xc_dens_cut = scf->xc_dens_cut;
-    if (scf->xc_fxc_cut > 0.0)
-        c->job.xc_fxc_cut = scf->xc_fxc_cut;
-    if (scf->scf_e_tol > 0.0)
-        c->job.scf_e_tol = scf->scf_e_tol;
-    if (scf->diis_space > 0)
-        c->job.scf_diis_max = scf->diis_space;
-    if (scf->diis_cmax > 0.0)
-        c->job.scf_diis_cmax = scf->diis_cmax;
-    if (scf->scf_inc_max > 0)
-        c->job.scf_inc_max = scf->scf_inc_max;
-    if (scf->cosx != 0)
-        c->job.cosx = scf->cosx;
-    if (scf->dfit_tol > 0.0)
-        c->job.dfit_tol = scf->dfit_tol;
-    if (scf->dfit_metric_tol > 0.0)
-        c->job.dfit_metric_tol = scf->dfit_metric_tol;
-    if (scf->dfit_grad_tol > 0.0)
-        c->job.dfit_grad_tol = scf->dfit_grad_tol;
-    if (scf->cosx_screen_tol > 0.0)
-        c->job.cosx_screen_tol = scf->cosx_screen_tol;
-    if (scf->becke_cut > 0.0)
-        c->job.becke_cut = scf->becke_cut;
-    if (mol->ghost)
-        c->job.ghost = mol->ghost;
-    if (scf->density_fit == 0) {
-        c->job.aux = NULL;
-        c->job.naux = 0;
-    } else if (scf->aux_basis && scf->aux_basis[0]) {
-        const gdft_elem *ae = NULL;
-        int an = 0;
-        if (g16_aux_load(scf->aux_basis, &ae, &an, ebuf, sizeof(ebuf)) != 0) {
-            exec_ctx_free(c);
-            return set_diag(diag, GDFT_ERR_BASIS, "aux_basis", ebuf[0] ? ebuf : "failed to load auxiliary basis");
-        }
-        c->job.aux = ae;
-        c->job.naux = an;
-    }
     c->job.post_hf = post_hf;
-
     return set_diag(diag, GDFT_OK, "", "");
 }
 
@@ -1599,53 +1338,5 @@ int gdft_exec_workflow(const gdft_wf_plan *plan, gdft_wf_res *out, gdft_diag *di
             return set_diag(diag, GDFT_ERR_WORKFLOW, "depends_on", "workflow scheduling deadlock");
     }
 
-    return set_diag(diag, GDFT_OK, "", "");
-}
-
-int g16_parse_mem(const char *gjf_text, gjf_job *out, gdft_diag *diag) {
-    if (!gjf_text || !gjf_text[0])
-        return set_diag(diag, GDFT_ERR_NULL, "gjf_text", "Gaussian input text is empty or NULL");
-    if (!out)
-        return set_diag(diag, GDFT_ERR_NULL, "out", "output gjf_job pointer is NULL");
-    memset(out, 0, sizeof(*out));
-    const char *cur = gjf_text;
-    char err[256] = "";
-    int rc = gjf_next(&cur, out, err, sizeof(err));
-    if (rc <= 0)
-        return set_diag(diag, GDFT_ERR_WORKFLOW, "gjf", err[0] ? err : "failed to parse Gaussian input");
-    if (out->natm > 0 && gjf_check(out, err, sizeof(err)) != 0)
-        return set_diag(diag, GDFT_ERR_GEOM_OVERLAP, "gjf", err[0] ? err : "Gaussian molecule check failed");
-    return set_diag(diag, GDFT_OK, "", "");
-}
-
-int g16_run_gjf_mem(const char *gjf_text, char **out_log, size_t *out_len, gdft_diag *diag) {
-    gjf_job parsed;
-    int rc = g16_parse_mem(gjf_text, &parsed, diag);
-    if (rc != GDFT_OK)
-        return rc;
-    g16_func *fn = g16_func_open(parsed.func);
-    if (!fn)
-        return set_diag(diag, GDFT_ERR_RUNTIME, "func", "failed to initialize functional");
-    gdft_job job;
-    char err[256] = "";
-    if (g16_job_init(&job, &parsed, fn, 1, err, sizeof(err)) != 0) {
-        g16_func_close(fn);
-        return set_diag(diag, GDFT_ERR_RUNTIME, "g16", err[0] ? err : "job initialization failed");
-    }
-    gdft_res res = { 0 };
-    const int erc = gdft_job_run(&job, GDFT_SP, NULL, &res);
-    g16_func_close(fn);
-    if (erc != 0 || res.scf_unconv)
-        return set_diag(diag, GDFT_ERR_RUNTIME, "g16", "Gaussian in-memory job execution failed");
-    char *buf = (char *)malloc(256);
-    if (!buf)
-        return set_diag(diag, GDFT_ERR_ALLOC, "out_log", "out of memory formatting summary log");
-    const int n = snprintf(buf, 256, "SCF Done:  E = %.10f A.U.\nNormal termination\n", res.energy);
-    if (out_log)
-        *out_log = buf;
-    else
-        free(buf);
-    if (out_len)
-        *out_len = (n > 0) ? (size_t)n : 0;
     return set_diag(diag, GDFT_OK, "", "");
 }

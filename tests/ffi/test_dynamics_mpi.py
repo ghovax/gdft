@@ -9,7 +9,7 @@ from typing import Any
 import gdft
 import numpy as np
 from gdft import _ffi as ffi
-from gdft._bridge import c_str, require_lib_g16, require_lib_gdft
+from gdft._bridge import require_lib_gdft
 from gdft._intor import _init_c_job
 from gdft.tdscf import td_xy
 from gdft.units import AMU_ME, BOHR
@@ -154,28 +154,22 @@ def _run_md(
     lib = _lib()
     mol = gdft.M(atom=atom_str, basis=basis)
     mol._ensure_built()
-    lib16 = require_lib_g16()
-    bkey = lib16.gjf_basis_key(c_str(mol.basis))
-    in_job = ffi.gjf_job()
-    in_job.func = 0
-    in_job.basis = bkey
-    in_job.label = bkey
-    in_job.charge = int(mol.charge)
-    in_job.mult = int(mol.spin) + 1
-    in_job.unres = 1 if mol.spin != 0 else 0
-    in_job.natm = int(mol.natm)
-    z_arr = np.ascontiguousarray(mol._z, dtype=np.int32)
-    xyz_arr = np.ascontiguousarray(mol._xyz_bohr, dtype=np.float64).reshape(-1)
-    ghost_arr = np.ascontiguousarray(mol._ghost, dtype=np.int32)
-    ctypes.memmove(in_job.z, z_arr.ctypes.data, z_arr.nbytes)
-    ctypes.memmove(in_job.xyz, xyz_arr.ctypes.data, xyz_arr.nbytes)
-    ctypes.memmove(in_job.ghost, ghost_arr.ctypes.data, ghost_arr.nbytes)
-    fn_handle = lib16.g16_func_open(0)
+    lib = require_lib_gdft()
+    spec, _keep_m = mol._c_spec()
+    fn_handle = lib.gdft_func_open(0)
+    ncore = np.zeros(max(1, mol.natm), dtype=np.int32)
     job = ffi.gdft_job()
     err_buf = ctypes.create_string_buffer(512)
     assert (
-        lib16.g16_job_init(
-            ctypes.byref(job), ctypes.byref(in_job), fn_handle, 1, err_buf, 512
+        lib.gdft_job_setup(
+            ctypes.byref(job),
+            ctypes.byref(spec),
+            None,
+            fn_handle,
+            1,
+            ncore.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+            err_buf,
+            512,
         )
         == 0
     )
@@ -221,7 +215,7 @@ def _run_md(
         xyz_out.ctypes.data_as(_C_DBL_P),
         ctypes.byref(res),
     )
-    lib16.g16_func_close(fn_handle)
+    lib.gdft_func_close(fn_handle)
     return int(rc), pts, xyz_out.reshape(-1, 3)
 
 

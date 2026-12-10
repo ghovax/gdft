@@ -1351,10 +1351,6 @@ static void cas_build_hcore(const gdft_cint *ci, const gdft_mol *m, int64_t n, i
         H_ao[i] = T_d[i] + V_d[i];
 }
 
-int gdft_cas_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr) {
-    return gdft_cas_run_grad(w, job, m, mrci, e_tot, e_corr, NULL);
-}
-
 int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int mrci, double *e_tot, double *e_corr,
     double *grad) {
     if (!w->dfb || w->df.pack || m->nspin != 1)

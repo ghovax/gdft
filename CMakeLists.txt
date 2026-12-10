@@ -23,24 +23,6 @@ if(GDFT_TSAN)
     add_link_options(-fsanitize=thread)
 endif()
 
-# pgauss line and message catalogues compiled to C tables at build time
-add_executable(pg_gentbl app/gentbl/main.c)
-if(EMSCRIPTEN)
-    target_link_options(pg_gentbl PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
-endif()
-set(PG_TBL "${CMAKE_CURRENT_BINARY_DIR}/gen/pg_tbl.c")
-file(GLOB PG_LINES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/lines/*.toml")
-list(SORT PG_LINES)
-set(PG_CORE "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/lines/core.toml")
-set(PG_GENERIC "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/lines/generic.toml")
-list(REMOVE_ITEM PG_LINES "${PG_CORE}" "${PG_GENERIC}")
-set(PG_LINES "${PG_CORE}" ${PG_LINES} "${PG_GENERIC}")
-add_custom_command(OUTPUT "${PG_TBL}"
-    COMMAND ${CMAKE_COMMAND} -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/gen"
-    COMMAND pg_gentbl "${PG_TBL}" "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/catalogue.toml" ${PG_LINES}
-    DEPENDS pg_gentbl "${CMAKE_CURRENT_SOURCE_DIR}/data/pgauss/catalogue.toml" ${PG_LINES}
-    VERBATIM)
-file(GLOB_RECURSE PG_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/pgauss/*.c")
 file(GLOB_RECURSE GDFT_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.c")
 if(EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "WASI")
     option(GDFT_SHARED "Build shared library" OFF)
@@ -55,9 +37,9 @@ if(EMSCRIPTEN)
     set_source_files_properties(src/core/runtime.c src/integrals/cint3c.c src/integrals/contract.c PROPERTIES COMPILE_OPTIONS "-mrelaxed-simd")
 endif()
 if(GDFT_SHARED)
-add_library(gdft SHARED ${GDFT_SOURCES} "${PG_TBL}")
+add_library(gdft SHARED ${GDFT_SOURCES})
 else()
-    add_library(gdft STATIC ${GDFT_SOURCES} "${PG_TBL}")
+    add_library(gdft STATIC ${GDFT_SOURCES})
 endif()
 
 target_include_directories(gdft
@@ -145,10 +127,6 @@ endif()
 # the metric factorization and the optimizer need the written order of operations
 set_source_files_properties(src/integrals/metric.c src/drv/opt/opt.c src/drv/opt/hess.c src/drv/opt/ic.c
     PROPERTIES COMPILE_OPTIONS "-fno-associative-math;-fsigned-zeros;-ftrapping-math")
-set_source_files_properties(${PG_SOURCES} "${PG_TBL}"
-    PROPERTIES
-        COMPILE_OPTIONS "-Wall;-Wextra;-fno-associative-math;-fsigned-zeros"
-        COMPILE_DEFINITIONS "_GNU_SOURCE;_DEFAULT_SOURCE;_DARWIN_C_SOURCE")
 
 # Direct binding inside the shared library: no interposition, no procedure-linkage calls between its own functions.
 include(CheckCCompilerFlag)
@@ -224,14 +202,6 @@ else()
 endif()
 target_link_libraries(gdft PRIVATE m ${CMAKE_DL_LIBS})
 
-add_executable(pgauss_cli app/pgauss/main.c)
-set_target_properties(pgauss_cli PROPERTIES OUTPUT_NAME pgauss)
-target_compile_definitions(pgauss_cli PRIVATE _GNU_SOURCE _DEFAULT_SOURCE _DARWIN_C_SOURCE)
-target_compile_options(pgauss_cli PRIVATE -Wall -Wextra)
-target_link_libraries(pgauss_cli PRIVATE gdft m)
-if(EMSCRIPTEN)
-    target_link_options(pgauss_cli PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
-endif()
 
 if(EMSCRIPTEN)
     set(GDFT_BLAS_LIBS "")
@@ -304,16 +274,6 @@ foreach(_tpath ${_gdft_unit_tests})
 endforeach()
 endif()
 
-# Gaussian input reader of the g16 front end; its test needs neither libcint nor libxc
-add_library(gdft_gjf STATIC app/g16/gjf.c app/g16/lex.c app/g16/route.c app/g16/mol.c app/g16/solvent.c)
-target_include_directories(gdft_gjf PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/app/g16")
-target_link_libraries(gdft_gjf PUBLIC gdft m)
-add_executable(formchk "app/formchk/main.c")
-target_include_directories(formchk PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
-target_link_libraries(formchk PRIVATE gdft)
-if(EMSCRIPTEN)
-    target_link_options(formchk PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sMAXIMUM_MEMORY=16GB -sSTACK_SIZE=4194304)
-endif()
 if(GDFT_BUILD_TESTS)
 set(_gdft_aux_tests
     trc/test_trc
@@ -335,33 +295,6 @@ target_link_libraries(test_ckpt PRIVATE m)
 target_link_libraries(test_gbs PRIVATE m)
 target_compile_definitions(test_gbs PRIVATE GDFT_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
 
-set(_pg_unit_tests
-    test_chem
-    test_ckpt
-    test_cli
-    test_core
-    test_inp
-    test_log
-    test_re
-    test_route
-    test_sym
-)
-foreach(_pgt ${_pg_unit_tests})
-    string(REPLACE "test_" "test_pg_" _pgt_target "${_pgt}")
-    add_executable(${_pgt_target} "tests/pgauss/${_pgt}.c")
-    target_include_directories(${_pgt_target} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/pgauss")
-    target_compile_definitions(${_pgt_target} PRIVATE _GNU_SOURCE _DEFAULT_SOURCE _DARWIN_C_SOURCE)
-    target_compile_options(${_pgt_target} PRIVATE -Wall -Wextra)
-    target_link_libraries(${_pgt_target} PRIVATE gdft m)
-    if(EMSCRIPTEN)
-        target_link_options(${_pgt_target} PRIVATE -sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1)
-    endif()
-    if(_pgt STREQUAL "test_cli")
-        add_test(NAME ${_pgt_target} COMMAND ${_pgt_target} $<TARGET_FILE:pgauss_cli>)
-    else()
-        add_test(NAME ${_pgt_target} COMMAND ${_pgt_target})
-    endif()
-endforeach()
 endif()
 
 if(EMSCRIPTEN)
@@ -415,83 +348,46 @@ if(NOT EMSCRIPTEN AND GDFT_FETCH_KERNELS AND (NOT CINT_INC OR NOT CINT_LIB OR NO
     find_library(XC_LIB xc HINTS "${CMAKE_BINARY_DIR}/kernels/lib" NO_DEFAULT_PATH)
 endif()
 if(CINT_INC AND CINT_LIB AND XC_INC AND XC_LIB)
-    # minimal basis setup and execution API shared by libgdft_g16 and driver tests
-    add_library(gdft_app_obj OBJECT app/g16/setup.c app/g16/mixed.c app/g16/api_exec.c)
-    set_target_properties(gdft_app_obj PROPERTIES POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(gdft_app_obj PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16"
-        "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft"
-        "${CMAKE_CURRENT_SOURCE_DIR}/tests/common" "${CINT_INC}" "${XC_INC}")
+    target_include_directories(gdft PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/tests/common"
+        "${CINT_INC}"
+        "${XC_INC}")
     if(EMSCRIPTEN)
-        target_compile_definitions(gdft_app_obj PRIVATE G16_BASIS_DIR="/basis")
+        target_compile_definitions(gdft PRIVATE GDFT_BASIS_DIR="/basis")
     else()
-        target_compile_definitions(gdft_app_obj PRIVATE G16_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
+        target_compile_definitions(gdft PRIVATE GDFT_BASIS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/basis")
     endif()
-    target_compile_options(gdft_app_obj PRIVATE ${GDFT_KERNEL_FLAGS})
-    add_library(gdft_app STATIC $<TARGET_OBJECTS:gdft_app_obj>)
-    target_include_directories(gdft_app PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CINT_INC}" "${XC_INC}")
-    target_link_libraries(gdft_app PUBLIC gdft_gjf gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
-    if(EMSCRIPTEN)
-        add_executable(gdft_g16_wasm "app/g16/wasm_main.c")
-        set_target_properties(gdft_g16_wasm PROPERTIES OUTPUT_NAME gdft_g16 SUFFIX ".mjs")
-        set_property(TARGET gdft_g16_wasm APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/webgpu_pre.js")
-        target_link_libraries(gdft_g16_wasm PRIVATE gdft_app m)
-        target_link_options(gdft_g16_wasm PRIVATE
-            -O3 -msimd128 -mrelaxed-simd
-            -sMODULARIZE=1 -sEXPORT_ES6=1 -sINVOKE_RUN=0
-            -sALLOW_MEMORY_GROWTH=1 -sINITIAL_MEMORY=134217728 -sSTACK_SIZE=4194304
-            -sMAXIMUM_MEMORY=16GB
-            # one web worker per logical core, started before the calculation blocks its thread
-            -pthread -sPTHREAD_POOL_SIZE=navigator.hardwareConcurrency -sENVIRONMENT=web,worker,node
-            # a refused allocation is reported by size (wasm_main.c)
-            -Wl,--wrap=malloc,--wrap=calloc,--wrap=realloc,--wrap=aligned_alloc,--wrap=posix_memalign
-            "-sEXPORTED_FUNCTIONS=['_rw_g16_start','_rw_g16_step','_rw_g16_free','_rw_g16_set_device','_rw_g16_gpu_selftest']"
-            "-sEXPORTED_RUNTIME_METHODS=['FS','ccall','cwrap']"
-            --pre-js "${CMAKE_CURRENT_SOURCE_DIR}/src/gpu/webgpu_pre.js"
-            --embed-file "${CMAKE_CURRENT_SOURCE_DIR}/basis@/basis"
-        )
-    else()
-    add_library(gdft_g16_lib SHARED $<TARGET_OBJECTS:gdft_app_obj>)
-    set_target_properties(gdft_g16_lib PROPERTIES OUTPUT_NAME gdft_g16)
-    target_link_libraries(gdft_g16_lib PUBLIC gdft_gjf gdft m ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
-    file(GLOB PG_HEADERS CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/include/pgauss/*.h")
+    target_link_libraries(gdft PRIVATE ${GDFT_BLAS_LIBS} "${CINT_LIB}" "${XC_LIB}")
     find_program(GDFT_PYTHON python3)
     if(GDFT_PYTHON)
-      add_custom_command(
-        OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_ffi.py"
-        COMMAND "${GDFT_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_gen.py"
-        DEPENDS
-          "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft/gdft_api.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft/gdft_mat.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/include/pgauss.h"
-          ${PG_HEADERS}
-          "${CMAKE_CURRENT_SOURCE_DIR}/app/g16/g16.h"
-          "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_gen.py"
-        COMMENT "Generating Python FFI bindings (ffi/python/gdft/_ffi.py)"
-      )
-      add_custom_target(gdft_python_ffi ALL DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_ffi.py")
+        add_custom_command(
+            OUTPUT "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_ffi.py"
+            COMMAND "${GDFT_PYTHON}" "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_gen.py"
+            DEPENDS
+                "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft_drv.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft/gdft_api.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/include/gdft/gdft_mat.h"
+                "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_gen.py"
+            COMMENT "Generating Python FFI bindings (ffi/python/gdft/_ffi.py)"
+        )
+        add_custom_target(gdft_python_ffi ALL DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/ffi/python/gdft/_ffi.py")
     endif()
     if(GDFT_BUILD_TESTS)
-    add_executable(test_api "tests/drv/test_api.c")
-    target_include_directories(test_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/app/g16" "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-    target_link_libraries(test_api PRIVATE gdft_app)
-    add_test(NAME test_api COMMAND test_api)
-    set_tests_properties(test_api PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
-    set(_gdft_drv_tests
-        drv/test_drv_fail
-    )
-    foreach(_tpath ${_gdft_drv_tests})
-        get_filename_component(tname "${_tpath}" NAME)
-        add_executable(${tname} "tests/${_tpath}.c")
-        target_include_directories(${tname} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
-        target_link_libraries(${tname} PRIVATE gdft_app)
-        add_test(NAME ${tname} COMMAND ${tname})
-    endforeach()
+        add_executable(test_api "tests/drv/test_api.c")
+        target_include_directories(test_api PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
+        target_link_libraries(test_api PRIVATE gdft m)
+        add_test(NAME test_api COMMAND test_api)
+        set_tests_properties(test_api PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
 
-    endif()
+        add_executable(test_drv_fail "tests/drv/test_drv_fail.c")
+        target_include_directories(test_drv_fail PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include" "${CMAKE_CURRENT_SOURCE_DIR}/tests/common")
+        target_link_libraries(test_drv_fail PRIVATE gdft m)
+        add_test(NAME test_drv_fail COMMAND test_drv_fail)
+        set_tests_properties(test_drv_fail PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}")
     endif()
 else()
-    message(STATUS "libcint or libxc not found: g16 is not built")
+    message(FATAL_ERROR "libcint and libxc are required to build libgdft")
 endif()
 
 if(SKBUILD)
@@ -502,9 +398,7 @@ if(SKBUILD)
     endif()
     set_target_properties(gdft PROPERTIES INSTALL_RPATH "${_gdft_rpath}" BUILD_WITH_INSTALL_RPATH ON)
     install(TARGETS gdft LIBRARY DESTINATION gdft/_libs RUNTIME DESTINATION gdft/_libs)
-    if(TARGET gdft_g16_lib)
-        set_target_properties(gdft_g16_lib PROPERTIES INSTALL_RPATH "${_gdft_rpath}" BUILD_WITH_INSTALL_RPATH ON)
-        install(TARGETS gdft_g16_lib LIBRARY DESTINATION gdft/_libs RUNTIME DESTINATION gdft/_libs)
+    if(CINT_LIB AND XC_LIB)
         get_filename_component(_cint_dir "${CINT_LIB}" DIRECTORY)
         get_filename_component(_xc_dir "${XC_LIB}" DIRECTORY)
         file(GLOB _cint_libs "${_cint_dir}/libcint*.dylib" "${_cint_dir}/libcint.so*")

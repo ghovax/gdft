@@ -9,7 +9,7 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 
 from . import _ffi as ffi
-from ._bridge import c_str, require_lib_g16, require_lib_gdft
+from ._bridge import require_lib_gdft
 from .errors import GDFTError, GDFTValidationError
 
 if TYPE_CHECKING:
@@ -51,105 +51,38 @@ class _CintTables:
 
 
 def _init_c_job(mol: Mole, *, cart: bool | None = None) -> tuple[ffi.gdft_job, Any, Any, list[Any]]:
-    """Initialize a C gdft_job via g16_job_init to obtain basis tables, libcint pointers, and BLAS table."""
+    """Initialize a C gdft_job via gdft_job_setup to obtain basis tables, libcint pointers, and BLAS table."""
     mol._ensure_built()
-    lib16 = require_lib_g16()
-    basis_wire, gen_text, ecp_text = mol._resolve_basis_ecp()
-    keep_extra: list[Any] = []
+    lib = require_lib_gdft()
+    spec, keep = mol._c_spec()
     use_cart = mol.cart if cart is None else bool(cart)
-    in_job = ffi.gjf_job()
-    in_job.func = 0  # GJF_HF
-    if gen_text is not None:
-        bkey = b"gen"
-        lbl = b"GenECP" if ecp_text else b"Gen"
-        gen_b = c_str(gen_text)
-        in_job.basis = bkey
-        in_job.label = lbl
-        in_job.gen = gen_b
-        keep_extra.extend([bkey, lbl, gen_b])
-        if ecp_text:
-            ecp_b = c_str(ecp_text)
-            in_job.ecp = ecp_b
-            in_job.pseudo = 1
-            keep_extra.append(ecp_b)
-    else:
-        bkey = lib16.gjf_basis_key(c_str(basis_wire))
-        if not bkey:
-            raise GDFTValidationError(f"unknown basis set '{mol.basis}'", code=ffi.GDFT_ERR_BASIS, field="basis")
-        in_job.basis = bkey
-        in_job.label = bkey
-        keep_extra.append(bkey)
-    z_arr = np.ascontiguousarray(mol._z, dtype=np.int32)
-    xyz_arr = np.ascontiguousarray(mol._xyz_bohr, dtype=np.float64).reshape(-1)
-    ghost_arr = np.ascontiguousarray(mol._ghost, dtype=np.int32)
-
-    seen_pairs: dict[tuple[int, int], int] = {}
-    probe_z: list[int] = []
-    probe_ghost: list[int] = []
-    for idx in range(len(z_arr)):
-        pair = (int(z_arr[idx]), int(ghost_arr[idx]))
-        if pair not in seen_pairs:
-            seen_pairs[pair] = len(probe_z)
-            probe_z.append(pair[0])
-            probe_ghost.append(pair[1])
-    probe_nelec = sum(z for z, g in zip(probe_z, probe_ghost, strict=True) if not g)
-    probe_z_arr = np.ascontiguousarray(probe_z, dtype=np.int32)
-    probe_ghost_arr = np.ascontiguousarray(probe_ghost, dtype=np.int32)
-    probe_xyz_arr = np.zeros(3 * len(probe_z), dtype=np.float64)
-    for idx in range(len(probe_z)):
-        probe_xyz_arr[3 * idx] = 2.0 * float(idx)
-
-    in_job.charge = 0
-    in_job.mult = 1 if (probe_nelec % 2 == 0) else 2
-    in_job.unres = 1 if in_job.mult != 1 else 0
-    in_job.cartd = 1 if use_cart else 0
-    in_job.natm = len(probe_z)
-    ctypes.memmove(in_job.z, probe_z_arr.ctypes.data, probe_z_arr.nbytes)
-    ctypes.memmove(in_job.xyz, probe_xyz_arr.ctypes.data, probe_xyz_arr.nbytes)
-    ctypes.memmove(in_job.ghost, probe_ghost_arr.ctypes.data, probe_ghost_arr.nbytes)
-
-    fn_handle = lib16.g16_func_open(0)
+    spec.cart = 1 if use_cart else 0
+    fn_handle = lib.gdft_func_open(0)
     if not fn_handle:
-        raise GDFTError("g16_func_open(HF) failed", code=ffi.GDFT_ERR_RUNTIME)
-
+        raise GDFTError("gdft_func_open(HF) failed", code=ffi.GDFT_ERR_RUNTIME)
+    ncore = np.zeros(max(1, mol.natm), dtype=np.int32)
     job = ffi.gdft_job()
     err_buf = ctypes.create_string_buffer(512)
-    rc = lib16.g16_job_init(ctypes.byref(job), ctypes.byref(in_job), fn_handle, 0, err_buf, 512)
+    rc = lib.gdft_job_setup(
+        ctypes.byref(job),
+        ctypes.byref(spec),
+        None,
+        fn_handle,
+        1,
+        ncore.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
+        err_buf,
+        512,
+    )
     if rc != 0:
-        lib16.g16_func_close(fn_handle)
-        msg = err_buf.value.decode("utf-8", errors="replace") or "g16_job_init failed"
+        lib.gdft_func_close(fn_handle)
+        msg = err_buf.value.decode("utf-8", errors="replace") or "gdft_job_setup failed"
         raise GDFTValidationError(msg, code=ffi.GDFT_ERR_BASIS, field="basis")
-
-    job.natm = int(mol.natm)
-    job.z = z_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-    job.xyz = xyz_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
-    job.ghost = ghost_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
-    job.charge = int(mol.charge)
-    job.smult = int(mol.spin) + 1
-    job.unres = 1 if mol.spin != 0 else 0
-
-    keep: list[Any] = [in_job, z_arr, xyz_arr, ghost_arr, probe_z_arr, probe_xyz_arr, probe_ghost_arr, *keep_extra]
-    return job, fn_handle, lib16, keep
-
-
-def _ecp_ncore_total(mol: Mole) -> int:
-    """Return total ECP core electrons replaced across non-ghost atoms."""
-    job, fn_handle, lib16, _keep = _init_c_job(mol)
-    try:
-        basis_name = job.basis
-        ncore_by_z: dict[int, int] = {}
-        for i in range(int(job.nelem)):
-            eb = job.elems[i]
-            if eb.basis == basis_name:
-                ncore_by_z[int(eb.z)] = int(eb.ecp.contents.ncore) if bool(eb.ecp) else 0
-        return sum(ncore_by_z.get(int(mol._z[a]), 0) for a in range(int(mol.natm)) if not mol._ghost[a])
-    finally:
-        lib16.g16_func_close(fn_handle)
+    return job, fn_handle, lib, [spec, keep, ncore]
 
 
 def _build_cint_tables(mol: Mole, *, cart: bool | None = None) -> _CintTables:
     """Construct libcint atm/bas/env/ao_offs tables matching src/drv/mol.c."""
-    job, fn_handle, lib16, _keep = _init_c_job(mol, cart=cart)
+    job, fn_handle, _lib, _keep = _init_c_job(mol, cart=cart)
     try:
         use_cart = bool(job.cartd)
         elem_map: dict[int, ffi.gdft_elem] = {}
@@ -251,7 +184,7 @@ def _build_cint_tables(mol: Mole, *, cart: bool | None = None) -> _CintTables:
             bl=bl_ptr,
         )
     finally:
-        lib16.g16_func_close(fn_handle)
+        require_lib_gdft().gdft_func_close(fn_handle)
 
 
 def mol_nao(mol: Mole, *, cart: bool | None = None) -> int:
@@ -260,7 +193,7 @@ def mol_nao(mol: Mole, *, cart: bool | None = None) -> int:
 
 
 def get_blas_ptr(mol: Mole) -> Any:
-    """Return the static C gdft_blas* table pointer initialized by libgdft_g16."""
+    """Return the static C gdft_blas* table pointer initialized by libgdft."""
     return _build_cint_tables(mol).bl
 
 
@@ -398,7 +331,7 @@ def build_df_factors(
     metric_tol: float = 1e-10,
 ) -> np.ndarray:
     """Build Cholesky density-fitting 3-center factors (nfit, nao, nao) via C11 gdft_df_make."""
-    job, fn_handle, lib16, _keep = _init_c_job(mol, cart=cart)
+    job, fn_handle, _lib, _keep = _init_c_job(mol, cart=cart)
     lib = require_lib_gdft()
     auto_elems: list[ffi.gdft_elem] = []
     try:
@@ -579,7 +512,7 @@ def build_df_factors(
     finally:
         for aeb in auto_elems:
             lib.gdft_autoaux_free(ctypes.byref(aeb))
-        lib16.g16_func_close(fn_handle)
+        require_lib_gdft().gdft_func_close(fn_handle)
 
 
 __all__ = ["build_df_factors", "eval_intor", "eval_intor_by_shell", "get_blas_ptr", "mol_nao"]
@@ -589,11 +522,11 @@ _CINT_SYM_CACHE: dict[str, int] = {}
 
 
 def lookup_cint_symbol(sym: str) -> int:
-    """Resolve a libcint symbol address through libgdft_g16, libgdft, or bundled libcint."""
+    """Resolve a libcint symbol address through libgdft, libgdft, or bundled libcint."""
     if sym in _CINT_SYM_CACHE:
         return _CINT_SYM_CACHE[sym]
     addr = 0
-    for loader in (require_lib_g16, require_lib_gdft):
+    for loader in require_lib_gdft:
         try:
             lib = loader()
             if hasattr(lib, sym):

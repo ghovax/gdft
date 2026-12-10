@@ -316,7 +316,7 @@ def eval_density(
     h_tot = np.empty(npt, dtype=np.float64)
 
     c_cfg = _cfg_c(cfg)
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     if nthreads > 0:
         job.nthreads = int(nthreads)
     try:
@@ -339,7 +339,7 @@ def eval_density(
         if rc != 0:
             raise GDFTError(f"gdft_topo_eval failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
     return DensityProps(rho=rho, grad=grad, hess=hess, lap=lap, tau=tau, g_kin=g_kin, v_pot=v_pot, h_tot=h_tot)
 
 
@@ -369,7 +369,7 @@ def eval_elf(
     elf = np.empty(npt, dtype=np.float64)
 
     c_cfg = _cfg_c(cfg)
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     if nthreads > 0:
         job.nthreads = int(nthreads)
     try:
@@ -385,7 +385,7 @@ def eval_elf(
         if rc != 0:
             raise GDFTError(f"gdft_topo_elf failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
     return elf
 
 
@@ -416,7 +416,7 @@ def eval_nci(
     sign_l2 = np.empty(npt, dtype=np.float64)
 
     c_cfg = _cfg_c(cfg)
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     if nthreads > 0:
         job.nthreads = int(nthreads)
     try:
@@ -433,7 +433,7 @@ def eval_nci(
         if rc != 0:
             raise GDFTError(f"gdft_topo_nci failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
     return NCIResult(rdg=rdg, sign_l2_rho=sign_l2)
 
 
@@ -463,7 +463,7 @@ def find_cps(
     ncp = ctypes.c_int(0)
 
     c_cfg = _cfg_c(cfg)
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     if nthreads > 0:
         job.nthreads = int(nthreads)
     try:
@@ -479,7 +479,7 @@ def find_cps(
         if rc != 0:
             raise GDFTError(f"gdft_topo_cp_find failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
     out: list[CriticalPoint] = []
     for i in range(int(ncp.value)):
         c = buf[i]
@@ -551,7 +551,7 @@ def bader_charges(
     c_cfg = _cfg_c(cfg)
     if grid_lvl is not None:
         c_cfg.grid_lvl = int(grid_lvl)
-    job, fh, lib16, _keep = _init_c_job(mol)
+    job, fh, lib, _keep = _init_c_job(mol)
     if nthreads > 0:
         job.nthreads = int(nthreads)
     try:
@@ -567,7 +567,7 @@ def bader_charges(
         if rc != 0:
             raise GDFTError(f"gdft_topo_bader failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
     finally:
-        lib16.g16_func_close(fh)
+        lib.gdft_func_close(fh)
     return BaderResult(pop=pop, charges=charges, dipoles=dipoles, total_electrons=float(np.sum(pop)))
 
 

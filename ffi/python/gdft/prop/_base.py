@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from .. import _ffi as ffi
-from .._bridge import copy_double_ptr, require_lib_g16, require_lib_gdft
+from .._bridge import copy_double_ptr, require_lib_gdft
 from ..errors import check_rc
 from ..scf import _SCFBase
 
@@ -42,7 +42,7 @@ class Properties:
         mf_ptr = ctypes.byref(self.mf._c_res) if self.mf._c_res is not None else None
         out = ffi.gdft_prop_res()
         diag = ffi.gdft_diag()
-        rc = require_lib_g16().gdft_exec_prop(
+        rc = require_lib_gdft().gdft_exec_prop(
             ctypes.byref(spec),
             ctypes.byref(scfg),
             mf_ptr,

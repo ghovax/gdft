@@ -22,7 +22,8 @@ from pyscf.hessian import thermo as pthermo
 
 sys.path.insert(0, str(P.Path(__file__).resolve().parents[2] / "ffi" / "python"))
 
-from gdft import GDFTValidationError, g16, gto, pgauss, scf
+from gdft import GDFTValidationError, g16, gto, scf
+from gdft.g16 import pgauss
 
 HA_TO_EV = 27.211386245988
 BOHR_TO_ANG = 0.529177210903
