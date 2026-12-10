@@ -1049,19 +1049,20 @@ static int jk_exec_df(const gdft_job *job, const gdft_mol *m, const double *schw
     if (with_k) {
         memset(vk_out, 0, (size_t)ndm * (size_t)nn * sizeof(double));
         const int64_t nfit = df.nfit;
-        const int par = (nth > 1 && nfit >= 4);
-        const int pthr = par ? (nth < (int)nfit ? nth : (int)nfit) : 1;
-        double *k_parts = par ? gdft_take_zeros((size_t)pthr * (size_t)ndm * (size_t)nn * sizeof(double)) : vk_out;
+        int pthr = nth < (int)nfit ? nth : (int)nfit;
+        if (pthr < 1)
+            pthr = 1;
+        double *k_parts = (pthr > 1) ? gdft_take_zeros((size_t)pthr * (size_t)ndm * (size_t)nn * sizeof(double)) : vk_out;
         if (!k_parts) {
             status = -1;
         } else {
             const int saved = bl->get_threads ? bl->get_threads() : 0;
             if (bl->set_threads)
-                bl->set_threads(par ? 1 : nth);
-#pragma omp parallel num_threads(pthr) if (par)
+                bl->set_threads(pthr > 1 ? 1 : nth);
+#pragma omp parallel num_threads(pthr)
             {
 #ifdef _OPENMP
-                const int tid = par ? omp_get_thread_num() : 0;
+                const int tid = (pthr > 1) ? omp_get_thread_num() : 0;
 #else
                 const int tid = 0;
 #endif
@@ -1069,27 +1070,29 @@ static int jk_exec_df(const gdft_job *job, const gdft_mol *m, const double *schw
                 double *bfull = gdft_take((size_t)nn * sizeof(double));
                 double *tmp = gdft_take((size_t)nn * sizeof(double));
                 double *kloc = k_parts + (size_t)tid * (size_t)ndm * (size_t)nn;
-                if (bfull && tmp) {
-#pragma omp for schedule(static)
-                    for (int64_t q = 0; q < nfit; q++) {
-                        const double *bq = gdft_df_slice_ptr(dfb, q, n, bfull);
-                        if (!bq)
-                            continue;
-                        for (int d = 0; d < ndm; d++) {
-                            const double *dd = dm + (size_t)d * (size_t)nn;
-                            bl->dgemm(101, 111, 111, n, n, n, 1.0, bq, n, dd, n, 0.0, tmp, n);
-                            bl->dgemm(101, 111, 111, n, n, n, 1.0, tmp, n, bq, n, 1.0, kloc + (size_t)d * (size_t)nn, n);
-                        }
-                    }
-                } else {
+                const int ok = (bfull != NULL && tmp != NULL);
+                if (!ok) {
 #pragma omp atomic write
                     status = -1;
+                }
+#pragma omp for schedule(static)
+                for (int64_t q = 0; q < nfit; q++) {
+                    if (!ok)
+                        continue;
+                    const double *bq = gdft_df_slice_ptr(dfb, q, n, bfull);
+                    if (!bq)
+                        continue;
+                    for (int d = 0; d < ndm; d++) {
+                        const double *dd = dm + (size_t)d * (size_t)nn;
+                        bl->dgemm(101, 111, 111, n, n, n, 1.0, bq, n, dd, n, 0.0, tmp, n);
+                        bl->dgemm(101, 111, 111, n, n, n, 1.0, tmp, n, bq, n, 1.0, kloc + (size_t)d * (size_t)nn, n);
+                    }
                 }
                 gdft_arena_free(tm);
             }
             if (bl->set_threads && saved > 0)
                 bl->set_threads(saved);
-            if (par && !status) {
+            if (pthr > 1 && !status) {
                 const size_t tot = (size_t)ndm * (size_t)nn;
                 for (int t = 0; t < pthr; t++) {
                     const double *src = k_parts + (size_t)t * tot;
@@ -1168,7 +1171,7 @@ static int jk_exec_direct(const gdft_job *job, const gdft_mol *m, const double *
         }
 
     int status = 0;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+#pragma omp parallel num_threads(nth)
     {
 #ifdef _OPENMP
         const int tid = (nth > 1) ? omp_get_thread_num() : 0;
@@ -1180,13 +1183,16 @@ static int jk_exec_direct(const gdft_job *job, const gdft_mol *m, const double *
         double *cache = gdft_take((size_t)wsize * sizeof(double));
         double *jloc = with_j ? (j_parts + (size_t)tid * mat_tot) : NULL;
         double *kloc = with_k ? (k_parts + (size_t)tid * mat_tot) : NULL;
-        if (!buf || !cache) {
+        const int ok = (buf != NULL && cache != NULL);
+        if (!ok) {
 #pragma omp atomic write
             status = -1;
-        } else {
+        }
 #pragma omp for schedule(dynamic, 4)
-            for (int64_t p = 0; p < p_cnt; p++) {
-                const int si = sp_i[p], sj = sp_j[p];
+        for (int64_t p = 0; p < p_cnt; p++) {
+            if (!ok)
+                continue;
+            const int si = sp_i[p], sj = sp_j[p];
                 const int64_t i0 = m->ao_offs[si], ni = m->ao_offs[si + 1] - i0;
                 const int64_t j0 = m->ao_offs[sj], nj = m->ao_offs[sj + 1] - j0;
                 const double qi = sp_q[p];
@@ -1243,7 +1249,6 @@ static int jk_exec_direct(const gdft_job *job, const gdft_mol *m, const double *
                     }
                 }
             }
-        }
         gdft_arena_free(tm);
     }
 
