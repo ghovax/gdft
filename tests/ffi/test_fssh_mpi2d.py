@@ -291,7 +291,7 @@ def _ci2d_eval(x: float, y: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
 
 def test_fssh_conical_intersection_2d_edc() -> None:
-    """Verify S1->S0 FSSH across a 2D conical intersection with EDC decoherence, norm < 1e-12, drift < 1e-5 Ha."""
+    """Verify S1 to S0 FSSH across a 2D conical intersection with EDC decoherence, norm < 1e-12, drift < 1e-5 Ha."""
     lib = _lib()
 
     @_FSSH_EVAL_CB

@@ -7106,9 +7106,11 @@ def calc_mlip_delta_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 )
 def calc_pbc_anharm_sscha(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """Sparse FC3/FC4 ASR, mode Gruneisen, RTA thermal conductivity, and antithetic SSCHA."""
-    from gdft import _units as units
+    import pint
     from gdft.pbc import anharm
 
+    ureg = pint.UnitRegistry()
+    amu_me = float(ureg.Quantity(1.0, "amu").to("electron_mass").magnitude)
     cfg = anharm.AnharmConfig(
         temp_k=300.0,
         smear=1e-3,
@@ -7122,7 +7124,7 @@ def calc_pbc_anharm_sscha(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     a_lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
     cell_vol = abs(float(np.linalg.det(a_lat)))
     masses_amu = np.asarray(spec.extra["mass_amu"], dtype=np.float64)
-    masses_au = masses_amu * units.AMU_ME
+    masses_au = masses_amu * amu_me
     n_atom = int(masses_au.size)
     n_mode = 3 * n_atom
 
@@ -7355,7 +7357,11 @@ def calc_tier2_bridge_rt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """Zero-copy BridgeFrame and LAMMPS, OpenMM, Phono3py, i-PI, PLUMED, and Wannier roundtrip."""
     import ctypes
 
-    from gdft import bridge, units
+    import pint
+    from gdft import bridge
+
+    ureg = pint.UnitRegistry()
+    bohr_ang = float(ureg.Quantity(1.0, "bohr").to("angstrom").magnitude)
 
     m_run = gdft.M(
         atom=spec.atoms,
@@ -7411,15 +7417,12 @@ def calc_tier2_bridge_rt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         float(np.max(np.abs(fr_rt.stress - stress_au))),
     )
 
-    eval_cb = lambda _c, _cell: (float(mf.e_tot), forces_au, virial_au)
-    lb = bridge.LAMMPSBridge(eval_fn=eval_cb, zero_net=False)
-    ob = bridge.OpenMMBridge(eval_fn=eval_cb, zero_net=False)
-    lf = lb.evaluate(coords_au * units.BOHR, cell=cell_au * units.BOHR).convert(
-        bridge.UNIT_AU
-    )
-    of = ob.evaluate(
-        coords_au * (units.BOHR * 0.1), cell=cell_au * (units.BOHR * 0.1)
-    ).convert(bridge.UNIT_AU)
+    _, l_lam, _, _ = bridge.unit_factors(bridge.UNIT_LAMMPS)
+    _, l_omm, _, _ = bridge.unit_factors(bridge.UNIT_OPENMM)
+    assert abs(l_lam - bohr_ang) < 1e-8
+    assert abs(l_omm - bohr_ang * 0.1) < 1e-9
+    lf = fr_au.convert(bridge.UNIT_LAMMPS).convert(bridge.UNIT_AU)
+    of = fr_au.convert(bridge.UNIT_OPENMM).convert(bridge.UNIT_AU)
     assert lf.forces is not None and of.forces is not None
     lammps_openmm_err = max(
         abs(lf.energy - float(mf.e_tot)),
@@ -7474,7 +7477,9 @@ def calc_tier2_bridge_rt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         float(np.linalg.norm(np.sum(fb_a, axis=0))),
     )
 
-    wb = bridge.WannierBridge()
+    from gdft.pbc.wannier import WannierBridge
+
+    wb = WannierBridge()
     hr = np.array([[[0.12, 0.03 + 0.01j], [0.03 - 0.01j, -0.08]]], dtype=np.complex128)
     ri = np.array([[0, 0, 0]], dtype=np.int32)
     hr_rt = wb.load_hr(wb.dump_hr(hr, ri))

@@ -245,7 +245,7 @@ def test_mlwf_spread_interp() -> None:
 
 
 def test_smv_disentangle() -> None:
-    """Verify SMV disentanglement converges on an entangled 4-band -> 2-Wannier model."""
+    """Verify SMV disentanglement converges on an entangled 4-band to 2-Wannier model."""
     a_lat = np.diag([3.0, 3.0, 10.0])
     nk = (8, 8, 1)
     nk_tot = nk[0] * nk[1]

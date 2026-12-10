@@ -552,7 +552,7 @@ def test_fsapt_sum_rule() -> None:
 
 
 def test_ab_symmetry() -> None:
-    """Verify A <-> B monomer swap invariance to 1e-10 Ha for SAPT0, SAPT2+(3), and F-SAPT0."""
+    """Verify A and B monomer swap invariance to 1e-10 Ha for SAPT0, SAPT2+(3), and F-SAPT0."""
     atom_a = "O 0.10 -0.20 0.05\nH 1.52 0.89 0.31\nH -1.18 0.94 -0.42"
     atom_b = "N 0.35 0.45 5.40\nH 1.88 0.12 6.25\nH -0.82 1.75 6.18\nH 0.15 -0.85 6.55"
     mol_a = gdft.M(atom=atom_a, basis="cc-pvdz", unit="Bohr")

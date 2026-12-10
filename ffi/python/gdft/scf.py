@@ -6,6 +6,7 @@ import copy
 import ctypes
 import json
 import os
+from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
 
@@ -23,11 +24,12 @@ from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 
 
-def _resolve_nthreads(nthreads: int = 0) -> int:
+def _resolve_nthreads(nthreads: int = 0, env: Mapping[str, str] | None = None) -> int:
     """Resolve thread count: explicit positive value, else OMP_NUM_THREADS, else os.cpu_count()."""
     if int(nthreads) > 0:
         return int(nthreads)
-    raw = os.environ.get("OMP_NUM_THREADS", "").strip()
+    src = os.environ if env is None else env
+    raw = src.get("OMP_NUM_THREADS", "").strip()
     if raw.isdigit() and int(raw) > 0:
         return int(raw)
     return max(int(os.cpu_count() or 1), 1)

@@ -29,6 +29,8 @@ _RE_EXC = re.compile(
     r"([-+]?\d+(?:\.\d+)?)\s+nm\s+f=([-+]?\d+(?:\.\d+)?)"
 )
 _RE_DIP = re.compile(r"X=\s*([-+]?\d+\.\d+)\s+Y=\s*([-+]?\d+\.\d+)\s+Z=\s*([-+]?\d+\.\d+)\s+Tot=\s*([-+]?\d+\.\d+)")
+_RE_NMR_ISO = re.compile(r"^\s*(\d+)\s+([A-Za-z]{1,2})\s+Isotropic\s*=\s*([-+]?\d+\.\d+(?:[EeDd][-+]?\d+)?)")
+_RE_DIEL = re.compile(r"Static RPA dielectric constant\s*=\s*([-+]?\d+\.\d+(?:[EeDd][-+]?\d+)?)")
 _RE_FCHK_SCALAR = re.compile(r"^(.{40,43}?)\s+([IRCL])\s+(.+)$")
 _RE_FCHK_ARR = re.compile(r"^(.{40,43}?)\s+([IRCL])\s+N=\s*(\d+)\s*$")
 
@@ -80,6 +82,8 @@ def _parse_single_log_job(
     excitations: list[dict[str, Any]] = []
     forces: list[dict[str, Any]] = []
     populations: list[dict[str, Any]] = []
+    nmr: list[dict[str, Any]] | None = None
+    dielectric: float | None = None
     errors: list[str] = []
     warnings: list[str] = []
     normal_term = False
@@ -146,6 +150,36 @@ def _parse_single_log_job(
                     {"dipole": [float(md.group(1)), float(md.group(2)), float(md.group(3)), float(md.group(4))]}
                 )
 
+        mdiel = _RE_DIEL.search(ln)
+        if mdiel:
+            dielectric = _to_float(mdiel.group(1))
+
+        if "SCF GIAO Magnetic shielding tensor (ppm):" in ln:
+            nmr_rows: list[dict[str, Any]] = []
+            j = i + 1
+            while j < n:
+                rln = lines[j]
+                mn = _RE_NMR_ISO.match(rln)
+                if mn:
+                    nmr_rows.append(
+                        {
+                            "atom_index": int(mn.group(1)),
+                            "symbol": mn.group(2),
+                            "isotropic_ppm": _to_float(mn.group(3)),
+                        }
+                    )
+                    j += 1
+                    continue
+                s_rln = rln.strip()
+                if s_rln.startswith(("XX=", "YX=", "ZX=", "Eigenvalues:")):
+                    j += 1
+                    continue
+                break
+            if nmr_rows:
+                nmr = nmr_rows
+            i = j
+            continue
+
         if "Forces (Hartrees/Bohr)" in ln:
             j = i + 1
             while j < n and not lines[j].strip().startswith("---"):
@@ -191,6 +225,8 @@ def _parse_single_log_job(
         "excitations": excitations,
         "forces": forces,
         "populations": populations,
+        "nmr": nmr,
+        "dielectric": dielectric,
     }
 
 

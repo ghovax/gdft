@@ -7057,7 +7057,6 @@ H    -0.64513   -3.09776   -2.97064
                 "heavy",
                 "open_shell",
                 "fermi",
-                "intermediate_scale",
             )
         ),
         description="66-atom bilayer g-C3N4 + PtCl doublet single-atom catalyst with 58 frozen support atoms and 8 active N6+PtCl atoms",
@@ -7090,7 +7089,6 @@ H    -0.64513   -3.09776   -2.97064
                 "heavy",
                 "closed_shell",
                 "fermi",
-                "intermediate_scale",
             )
         ),
         description="65-atom bilayer g-C3N4 + bare Pt open-shell singlet single-atom catalyst for UB3LYP-D3 Fermi and nstates=30 TDA-ris",
@@ -7122,7 +7120,6 @@ H    -0.64513   -3.09776   -2.97064
                 "heavy",
                 "closed_shell",
                 "cation",
-                "intermediate_scale",
             )
         ),
         description="66-atom oxidized closed-shell cationic bilayer g-C3N4 + PtCl+ single-atom catalyst",
@@ -7155,7 +7152,6 @@ H    -0.64513   -3.09776   -2.97064
                 "heavy",
                 "open_shell",
                 "fermi",
-                "intermediate_scale",
             )
         ),
         description="50-atom monolayer g-C3N4 + PtCl doublet single-atom catalyst for frozen-support optimization and aqueous CPCM",
@@ -7187,7 +7183,6 @@ H    -0.64513   -3.09776   -2.97064
                 "tm",
                 "heavy",
                 "closed_shell",
-                "intermediate_scale",
             )
         ),
         description="49-atom monolayer g-C3N4 + bare Pt singlet single-atom catalyst for TDDFT-ris nstates=30 and Root=1 TD gradient",
@@ -7217,7 +7212,6 @@ H    -0.64513   -3.09776   -2.97064
                 "ecp",
                 "tm",
                 "open_shell",
-                "intermediate_scale",
             )
         ),
         description="50-atom monolayer g-C3N4 + PdCl doublet single-atom catalyst with def2-svp ECP",
@@ -7239,7 +7233,6 @@ H    -0.64513   -3.09776   -2.97064
                 "tm",
                 "open_shell",
                 "fermi",
-                "intermediate_scale",
             )
         ),
         description="50-atom monolayer g-C3N4 + RuCl doublet single-atom catalyst with def2-svp ECP for UTPSSh-D3BJ Fermi",
@@ -7261,7 +7254,6 @@ H    -0.64513   -3.09776   -2.97064
                 "tm",
                 "heavy",
                 "closed_shell",
-                "intermediate_scale",
             )
         ),
         description="50-atom monolayer g-C3N4 + AuCl closed-shell singlet single-atom catalyst with lanl2dz ECP",
@@ -7290,7 +7282,6 @@ H    -0.64513   -3.09776   -2.97064
                 "tm",
                 "open_shell",
                 "fermi",
-                "intermediate_scale",
             )
         ),
         description="50-atom monolayer g-C3N4 + FeCl high-spin sextet all-electron def2-svp single-atom catalyst",
@@ -7317,7 +7308,6 @@ H    -0.64513   -3.09776   -2.97064
                 "tm",
                 "heavy",
                 "closed_shell",
-                "intermediate_scale",
             )
         ),
         description="51-atom monolayer g-C3N4 + Pt-CO adsorbed intermediate for closed-shell B3LYP-D3 genECP gradient",
@@ -7354,7 +7344,6 @@ H    -0.64513   -3.09776   -2.97064
                 "tm",
                 "heavy",
                 "closed_shell",
-                "intermediate_scale",
             )
         ),
         description="51-atom monolayer g-C3N4 + Pt-H2 oxidative-addition intermediate for wB97X-D genECP",
@@ -7391,7 +7380,6 @@ H    -0.64513   -3.09776   -2.97064
                 "heavy",
                 "open_shell",
                 "fermi",
-                "intermediate_scale",
             )
         ),
         description="51-atom monolayer g-C3N4 + Pt-OH doublet intermediate for aqueous CPCM UB3LYP-D3 Fermi genECP",
@@ -7422,7 +7410,6 @@ H    -0.64513   -3.09776   -2.97064
                 "tm",
                 "open_shell",
                 "fermi",
-                "intermediate_scale",
             )
         ),
         description="50-atom monolayer g-C3N4 + RhCl triplet single-atom catalyst with lanl2dz ECP for UM06-D3 Fermi",
@@ -7451,7 +7438,6 @@ H    -0.64513   -3.09776   -2.97064
                 "genecp",
                 "tm",
                 "closed_shell",
-                "intermediate_scale",
             )
         ),
         description="37-atom Ni-N4 porphyrinoid single-atom catalyst with mixed def2-tzvp (Ni) and 6-31g* (C/N/H) basis",

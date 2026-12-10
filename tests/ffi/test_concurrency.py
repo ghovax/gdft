@@ -8,7 +8,6 @@ from concurrent.futures import ThreadPoolExecutor
 
 import gdft
 import numpy as np
-import pytest
 from gdft import _ffi as ffi
 from gdft import ad, cc, dft, gto, mcscf, ml, mp, scf, tdscf
 from gdft._bridge import require_lib_gdft
@@ -39,16 +38,14 @@ def _h2(basis: str = "sto-3g") -> gto.Mole:
     return gto.M(atom=_H2_ATOM, basis=basis, unit="Angstrom")
 
 
-def test_thread_resolver_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_thread_resolver_defaults() -> None:
     """Verify unified full-core thread resolution and zero stray nthreads=1 defaults."""
-    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     expected = max(int(os.cpu_count() or 1), 1)
-    assert _resolve_nthreads(0) == expected
-    assert _resolve_nthreads(3) == 3
+    assert _resolve_nthreads(0, env={}) == expected
+    assert _resolve_nthreads(3, env={}) == 3
 
-    monkeypatch.setenv("OMP_NUM_THREADS", "2")
-    assert _resolve_nthreads(0) == 2
-    assert _resolve_nthreads(4) == 4
+    assert _resolve_nthreads(0, env={"OMP_NUM_THREADS": "2"}) == 2
+    assert _resolve_nthreads(4, env={"OMP_NUM_THREADS": "2"}) == 4
 
     assert inspect.signature(scf._SCFBase.vjp).parameters["nthreads"].default == 0
     assert (

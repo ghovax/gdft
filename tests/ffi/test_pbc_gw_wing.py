@@ -148,7 +148,7 @@ def test_gw_bse_nk_convergence_3d() -> None:
 
 
 def test_dfpt_3d_disp_asr() -> None:
-    """Verify 3D DFPT along G -> X -> L: ASR < 1e-14, Hermiticity < 1e-12, time-reversal < 1e-12, FD at Gamma."""
+    """Verify 3D DFPT along G to X to L: ASR < 1e-14, Hermiticity < 1e-12, time-reversal < 1e-12, FD at Gamma."""
     a = 6.0
     cell = Cell(
         atom=[("H", (0.0, 0.0, 0.0)), ("H", (1.4, 0.0, 0.0))],

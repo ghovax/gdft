@@ -229,7 +229,7 @@ def test_rijcosx_rhf_vs_exact_4c_oracle() -> None:
 def test_dlpno_mp2_canonical(
     name: str, geom: str, tcuts: tuple[float, ...], final_tol: float
 ) -> None:
-    """Verify DLPNO-MP2 converges monotonically to canonical DF-MP2 as T_CutPNO -> 0."""
+    """Verify DLPNO-MP2 converges monotonically to canonical DF-MP2 as T_CutPNO approaches 0."""
     mol = gto.M(atom=geom, basis="def2-svp", verbose=0)
     mf = scf.RHF(mol).density_fit().run()
     e_can = mp.MP2(mf).run().e_corr
@@ -273,7 +273,7 @@ def test_dlpno_mp2_aspirin_anthracene() -> None:
 
 @pytest.mark.parametrize(("name", "geom"), [("h2o", _H2O), ("c2h4", _C2H4)])
 def test_dlpno_ccsd_t_pyscf(name: str, geom: str) -> None:
-    """Verify C11 DLPNO-CCSD and DLPNO-CCSD(T) converge to canonical PySCF DF-CCSD(T) as T_CutPNO -> 0."""
+    """Verify C11 DLPNO-CCSD and DLPNO-CCSD(T) converge to canonical PySCF DF-CCSD(T) as T_CutPNO approaches 0."""
     o, v, nfit, b_oo, b_ov, b_vv, u_mat, eo, ev, e_sd_ref, e_sdt_ref = _pyscf_df_mo(
         geom
     )

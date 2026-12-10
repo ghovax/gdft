@@ -17,6 +17,7 @@ Units:
 from __future__ import annotations
 
 import ctypes as _ctypes
+import importlib as _importlib
 
 from . import _ffi as ffi
 from . import (
@@ -54,6 +55,7 @@ from . import (
     tools,
     topology,
     trace,
+    vasp,
     x2c,
 )
 from ._bridge import require_lib_gdft as _require_lib_gdft
@@ -76,17 +78,11 @@ from .ml import batch_run
 
 def __getattr__(name: str) -> object:
     if name == "calculator":
-        from . import calculator
-
-        return calculator
+        return _importlib.import_module(".calculator", __name__)
     if name == "GDFTCalculator":
-        from .calculator import GDFTCalculator
-
-        return GDFTCalculator
+        return _importlib.import_module(".calculator", __name__).GDFTCalculator
     if name == "GFN2XTBCalculator":
-        from .calculator import GFN2XTBCalculator
-
-        return GFN2XTBCalculator
+        return _importlib.import_module(".calculator", __name__).GFN2XTBCalculator
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -180,5 +176,6 @@ __all__ = [
     "tools",
     "topology",
     "trace",
+    "vasp",
     "x2c",
 ]
