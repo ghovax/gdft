@@ -2007,129 +2007,140 @@ typedef struct {
     uint8_t strong;
 } dlpno_cc_pair;
 
-static int dlpno_cc_build_pnos(const gdft_blas *bl, int64_t o, int64_t v, int64_t nfit,
+static int dlpno_cc_build_pnos(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t nfit,
     const double *b_ov, const double *f_oo, const double *eps_v,
     double t_cut_pno, double t_cut_pairs,
     dlpno_cc_pair *pairs, double *q_slab, double *e_weak_out, double *e_pno_out,
     int64_t *n_str_out, int64_t *n_weak_out, double *avg_pno_out) {
-    const int64_t v2 = v * v;
+    GDFT_SPAN_STAGE(sp_pno, "cc", "dlpno_pno");
+    const int64_t v2 = v * v, npair = o * (o + 1) / 2;
+    const int pthr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? (nth > 1 ? nth : 1) : 1;
     const gdft_mark pm = gdft_arena_mark();
-    double *kij = gdft_take((size_t)v2 * sizeof(double));
-    double *tij = gdft_take((size_t)v2 * sizeof(double));
-    double *ttij = gdft_take((size_t)v2 * sizeof(double));
-    double *dij = gdft_take((size_t)v2 * sizeof(double));
-    double *occ = gdft_take((size_t)v * sizeof(double));
-    double *tmp = gdft_take((size_t)v2 * sizeof(double));
-    double *kp = gdft_take((size_t)v2 * sizeof(double));
-    double *fp = gdft_take((size_t)v2 * sizeof(double));
-    double *ep = gdft_take((size_t)v * sizeof(double));
-    double *bi = gdft_take((size_t)(nfit * v) * sizeof(double));
-    double *bj = gdft_take((size_t)(nfit * v) * sizeof(double));
-    if (!kij || !tij || !ttij || !dij || !occ || !tmp || !kp || !fp || !ep || !bi || !bj) {
+    double *b_ov_t = gdft_take((size_t)(o * nfit * v) * sizeof(double));
+    const size_t t_stride = (size_t)(8 * v2 + 2 * v);
+    double *t_scr = gdft_take((size_t)pthr * t_stride * sizeof(double));
+    if (!b_ov_t || !t_scr) {
         gdft_arena_free(pm);
         return -1;
     }
-    double e_weak = 0.0, e_pno = 0.0, sum_pno = 0.0;
-    int64_t n_str = 0, n_weak = 0;
-    size_t q_pos = 0;
+#pragma omp parallel for num_threads(nth) schedule(static)
     for (int64_t i = 0; i < o; i++) {
+        double *bi = b_ov_t + i * nfit * v;
         for (int64_t p = 0; p < nfit; p++)
             memcpy(bi + p * v, b_ov + (p * o + i) * v, (size_t)v * sizeof(double));
-        for (int64_t j = i; j < o; j++) {
-            const double sym_wt = (i == j) ? 1.0 : 2.0;
-            if (i == j) {
-                bl->dsyrk(ROW_MAJOR, UPPER, TRANS, v, nfit, 1.0, bi, v, 0.0, kij, v);
-                for (int64_t a = 0; a < v; a++)
-                    for (int64_t b = a + 1; b < v; b++)
-                        kij[b * v + a] = kij[a * v + b];
-            } else {
-                for (int64_t p = 0; p < nfit; p++)
-                    memcpy(bj + p * v, b_ov + (p * o + j) * v, (size_t)v * sizeof(double));
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit, 1.0, bi, v, bj, v, 0.0, kij, v);
-            }
-            const double fij = f_oo[i * o + i] + f_oo[j * o + j];
-            double e_full = 0.0;
-            for (int64_t a = 0; a < v; a++) {
-                const double da = eps_v[a] - fij;
-                for (int64_t b = 0; b < v; b++)
-                    tij[a * v + b] = -kij[a * v + b] / (da + eps_v[b]);
-            }
-            for (int64_t a = 0; a < v; a++) {
-                for (int64_t b = 0; b < v; b++) {
-                    const double tt = 2.0 * tij[a * v + b] - tij[b * v + a];
-                    ttij[a * v + b] = tt;
-                    e_full += tt * kij[a * v + b];
-                }
-            }
-            if (i != j && fabs(sym_wt * e_full) < t_cut_pairs && fabs(f_oo[i * o + j]) < 1.0e-4) {
-                e_weak += sym_wt * e_full;
-                n_weak++;
-                pairs[i * o + j] = (dlpno_cc_pair) { 0, 0, 0 };
-                pairs[j * o + i] = (dlpno_cc_pair) { 0, 0, 0 };
-                continue;
-            }
-            const double dfac = (i == j) ? 1.0 : 2.0;
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, v, dfac, ttij, v, tij, v, 0.0, dij, v);
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, v, dfac, ttij, v, tij, v, 1.0, dij, v);
-            for (int64_t a = 0; a < v; a++)
-                for (int64_t b = a + 1; b < v; b++) {
-                    const double avg = 0.5 * (dij[a * v + b] + dij[b * v + a]);
-                    dij[a * v + b] = dij[b * v + a] = avg;
-                }
-            if (gdft_eigh(bl, v, dij, occ) != 0) {
-                gdft_arena_free(pm);
-                return -1;
-            }
-            int64_t npno = 0;
-            if (t_cut_pno <= 0.0) {
-                npno = v;
-            } else {
-                for (int64_t k = 0; k < v; k++)
-                    if (occ[k] >= t_cut_pno)
-                        npno++;
-                if (npno <= 0)
-                    npno = 1;
-            }
-            double *qij = q_slab + q_pos;
-            for (int64_t c = 0; c < npno; c++) {
-                const int64_t k = v - 1 - c;
-                for (int64_t a = 0; a < v; a++)
-                    qij[a * npno + c] = dij[k * v + a];
-            }
-            if (npno < v) {
-                for (int64_t a = 0; a < v; a++)
-                    for (int64_t c = 0; c < npno; c++)
-                        tmp[a * npno + c] = eps_v[a] * qij[a * npno + c];
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npno, npno, v, 1.0, qij, npno, tmp, npno, 0.0, fp, npno);
-                for (int64_t r = 0; r < npno; r++)
-                    for (int64_t c = r + 1; c < npno; c++) {
-                        const double avg = 0.5 * (fp[r * npno + c] + fp[c * npno + r]);
-                        fp[r * npno + c] = fp[c * npno + r] = avg;
-                    }
-                if (gdft_eigh(bl, npno, fp, ep) == 0) {
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, npno, npno, 1.0, qij, npno, fp, npno, 0.0, tmp, npno);
-                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npno, v, v, 1.0, tmp, npno, kij, v, 0.0, fp, v);
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, npno, npno, v, 1.0, fp, v, tmp, npno, 0.0, kp, npno);
-                    double e_sub = 0.0;
-                    for (int64_t r = 0; r < npno; r++) {
-                        const double dr = ep[r] - fij;
-                        for (int64_t c = 0; c < npno; c++) {
-                            const double t_rc = -kp[r * npno + c] / (dr + ep[c]);
-                            const double t_cr = -kp[c * npno + r] / (ep[c] - fij + ep[r]);
-                            e_sub += (2.0 * t_rc - t_cr) * kp[r * npno + c];
-                        }
-                    }
-                    e_pno += sym_wt * (e_full - e_sub);
-                }
-            }
-            pairs[i * o + j] = (dlpno_cc_pair) { npno, q_pos, 1 };
-            pairs[j * o + i] = (dlpno_cc_pair) { npno, q_pos, 1 };
-            q_pos += (size_t)(v * npno);
-            n_str++;
-            sum_pno += (double)npno;
-        }
     }
+    double e_weak = 0.0, e_pno = 0.0, sum_pno = 0.0;
+    int64_t n_str = 0, n_weak = 0;
+    int err = 0;
+    const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (pthr > 1 && bl->set_threads) bl->set_threads(1);
+#pragma omp parallel for num_threads(pthr) schedule(dynamic, 1) \
+    reduction(+ : e_weak, e_pno, sum_pno, n_str, n_weak) reduction(| : err)
+    for (int64_t ij = 0; ij < npair; ij++) {
+        if (err) continue;
+        int64_t j = (int64_t)(0.5 * (sqrt(1.0 + 8.0 * (double)ij) - 1.0));
+        while (j * (j + 1) / 2 > ij) j--;
+        while ((j + 1) * (j + 2) / 2 <= ij) j++;
+        const int64_t i = ij - j * (j + 1) / 2;
+        const int tid = gdft_tid();
+        double *base = t_scr + (size_t)tid * t_stride;
+        double *kij = base, *tij = kij + v2, *ttij = tij + v2, *dij = ttij + v2;
+        double *tmp = dij + v2, *kp = tmp + v2, *fp = kp + v2;
+        double *occ = fp + v2 + v2, *ep = occ + v;
+        const double *bi = b_ov_t + i * nfit * v;
+        const double *bj = b_ov_t + j * nfit * v;
+        const double sym_wt = (i == j) ? 1.0 : 2.0;
+        if (i == j) {
+            bl->dsyrk(ROW_MAJOR, UPPER, TRANS, v, nfit, 1.0, bi, v, 0.0, kij, v);
+            for (int64_t a = 0; a < v; a++)
+                for (int64_t b = a + 1; b < v; b++)
+                    kij[b * v + a] = kij[a * v + b];
+        } else {
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, nfit, 1.0, bi, v, bj, v, 0.0, kij, v);
+        }
+        const double fij = f_oo[i * o + i] + f_oo[j * o + j];
+        double e_full = 0.0;
+        for (int64_t a = 0; a < v; a++) {
+            const double da = eps_v[a] - fij;
+            for (int64_t b = 0; b < v; b++)
+                tij[a * v + b] = -kij[a * v + b] / (da + eps_v[b]);
+        }
+        for (int64_t a = 0; a < v; a++)
+            for (int64_t b = 0; b < v; b++) {
+                const double tt = 2.0 * tij[a * v + b] - tij[b * v + a];
+                ttij[a * v + b] = tt;
+                e_full += tt * kij[a * v + b];
+            }
+        if (i != j && fabs(sym_wt * e_full) < t_cut_pairs && fabs(f_oo[i * o + j]) < 1.0e-4) {
+            e_weak += sym_wt * e_full;
+            n_weak++;
+            pairs[i * o + j] = (dlpno_cc_pair) { 0, 0, 0 };
+            pairs[j * o + i] = (dlpno_cc_pair) { 0, 0, 0 };
+            continue;
+        }
+        const double dfac = (i == j) ? 1.0 : 2.0;
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, v, dfac, ttij, v, tij, v, 0.0, dij, v);
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, v, dfac, ttij, v, tij, v, 1.0, dij, v);
+        for (int64_t a = 0; a < v; a++)
+            for (int64_t b = a + 1; b < v; b++) {
+                const double avg = 0.5 * (dij[a * v + b] + dij[b * v + a]);
+                dij[a * v + b] = dij[b * v + a] = avg;
+            }
+        if (gdft_eigh(bl, v, dij, occ) != 0) {
+            err = 1;
+            continue;
+        }
+        int64_t npno = 0;
+        if (t_cut_pno <= 0.0) {
+            npno = v;
+        } else {
+            for (int64_t k = 0; k < v; k++)
+                if (occ[k] >= t_cut_pno)
+                    npno++;
+            if (npno <= 0)
+                npno = 1;
+        }
+        const size_t q_off = (size_t)ij * (size_t)v2;
+        double *qij = q_slab + q_off;
+        for (int64_t c = 0; c < npno; c++) {
+            const int64_t k = v - 1 - c;
+            for (int64_t a = 0; a < v; a++)
+                qij[a * npno + c] = dij[k * v + a];
+        }
+        if (npno < v) {
+            for (int64_t a = 0; a < v; a++)
+                for (int64_t c = 0; c < npno; c++)
+                    tmp[a * npno + c] = eps_v[a] * qij[a * npno + c];
+            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npno, npno, v, 1.0, qij, npno, tmp, npno, 0.0, fp, npno);
+            for (int64_t r = 0; r < npno; r++)
+                for (int64_t c = r + 1; c < npno; c++) {
+                    const double avg = 0.5 * (fp[r * npno + c] + fp[c * npno + r]);
+                    fp[r * npno + c] = fp[c * npno + r] = avg;
+                }
+            if (gdft_eigh(bl, npno, fp, ep) == 0) {
+                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, npno, npno, 1.0, qij, npno, fp, npno, 0.0, tmp, npno);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, npno, v, v, 1.0, tmp, npno, kij, v, 0.0, fp, v);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, npno, npno, v, 1.0, fp, v, tmp, npno, 0.0, kp, npno);
+                double e_sub = 0.0;
+                for (int64_t r = 0; r < npno; r++) {
+                    const double dr = ep[r] - fij;
+                    for (int64_t c = 0; c < npno; c++) {
+                        const double t_rc = -kp[r * npno + c] / (dr + ep[c]);
+                        const double t_cr = -kp[c * npno + r] / (ep[c] - fij + ep[r]);
+                        e_sub += (2.0 * t_rc - t_cr) * kp[r * npno + c];
+                    }
+                }
+                e_pno += sym_wt * (e_full - e_sub);
+            }
+        }
+        pairs[i * o + j] = (dlpno_cc_pair) { npno, q_off, 1 };
+        pairs[j * o + i] = (dlpno_cc_pair) { npno, q_off, 1 };
+        n_str++;
+        sum_pno += (double)npno;
+    }
+    if (pthr > 1 && bl->set_threads && sv > 0) bl->set_threads(sv);
     gdft_arena_free(pm);
+    if (err) return -1;
     *e_weak_out = e_weak;
     *e_pno_out = e_pno;
     *n_str_out = n_str;
@@ -2138,35 +2149,53 @@ static int dlpno_cc_build_pnos(const gdft_blas *bl, int64_t o, int64_t v, int64_
     return 0;
 }
 
-static void dlpno_cc_project_t2(const gdft_blas *bl, int64_t o, int64_t v,
-    const dlpno_cc_pair *pairs, const double *q_slab, double *t2, double *scr1, double *scr2) {
-    const int64_t v2 = v * v;
-    for (int64_t i = 0; i < o; i++) {
-        for (int64_t j = 0; j < o; j++) {
-            const dlpno_cc_pair *pr = &pairs[i * o + j];
-            double *tij = t2 + (i * o + j) * v2;
-            if (!pr->strong) {
-                memset(tij, 0, (size_t)v2 * sizeof(double));
-                continue;
-            }
-            const int64_t np = pr->npno;
-            if (np >= v)
-                continue;
+static void dlpno_cc_project_t2(const gdft_blas *bl, int nth, int64_t o, int64_t v,
+    const dlpno_cc_pair *pairs, const double *q_slab, double *t2, double *t_scr) {
+    const int64_t v2 = v * v, npair = o * (o + 1) / 2;
+    const int pthr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? (nth > 1 ? nth : 1) : 1;
+    const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (pthr > 1 && bl->set_threads) bl->set_threads(1);
+#pragma omp parallel for num_threads(pthr) schedule(dynamic, 1)
+    for (int64_t ij = 0; ij < npair; ij++) {
+        int64_t j = (int64_t)(0.5 * (sqrt(1.0 + 8.0 * (double)ij) - 1.0));
+        while (j * (j + 1) / 2 > ij) j--;
+        while ((j + 1) * (j + 2) / 2 <= ij) j++;
+        const int64_t i = ij - j * (j + 1) / 2;
+        const dlpno_cc_pair *pr = &pairs[i * o + j];
+        double *tij = t2 + (i * o + j) * v2;
+        double *tji = t2 + (j * o + i) * v2;
+        if (!pr->strong) {
+            memset(tij, 0, (size_t)v2 * sizeof(double));
+            if (j > i) memset(tji, 0, (size_t)v2 * sizeof(double));
+            continue;
+        }
+        const int64_t np = pr->npno;
+        if (np < v) {
+            const int tid = gdft_tid();
+            double *scr1 = t_scr + (size_t)tid * (size_t)(2 * v2);
+            double *scr2 = scr1 + v2;
             const double *q = q_slab + pr->q_off;
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, np, v, v, 1.0, q, np, tij, v, 0.0, scr1, v);
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, np, np, v, 1.0, scr1, v, q, np, 0.0, scr2, np);
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, np, np, 1.0, q, np, scr2, np, 0.0, scr1, np);
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, np, 1.0, scr1, np, q, np, 0.0, tij, v);
+            if (j > i) {
+                for (int64_t a = 0; a < v; a++)
+                    for (int64_t b = 0; b < v; b++)
+                        tji[b * v + a] = tij[a * v + b];
+            }
         }
     }
+    if (pthr > 1 && bl->set_threads && sv > 0) bl->set_threads(sv);
 }
 
-static double dlpno_cc_update_diis(const gdft_blas *bl, int64_t o, int64_t v,
+static double dlpno_cc_update_diis(const gdft_blas *bl, int nth, int64_t o, int64_t v,
     const double *f_oo, const double *eps_v, const dlpno_cc_pair *pairs, const double *q_slab,
     const double *r1, const double *r2, double *t1, double *t2, double *tmp_x,
-    double *scr1, double *scr2, double **d_x, double **d_e, int n_diis, int it,
+    double *t_scr, double **d_x, double **d_e, int n_diis, int it,
     int *diis_cnt, double *prev_r) {
-    const int64_t o2 = o * o, v2 = v * v, ov = o * v, o2v2 = o2 * v2, namp = ov + o2v2;
+    const int64_t v2 = v * v, ov = o * v, op = o * (o + 1) / 2, namp_sym = ov + op * v2;
+    const double sqrt2 = 1.4142135623730950488;
     double rmax = 0.0;
     for (int64_t i = 0; i < o; i++)
         for (int64_t a = 0; a < v; a++) {
@@ -2177,49 +2206,47 @@ static double dlpno_cc_update_diis(const gdft_blas *bl, int64_t o, int64_t v,
             tmp_x[ia] = dt;
             t1[ia] = t1n;
         }
-    memcpy(tmp_x + ov, t2, (size_t)o2v2 * sizeof(double));
+#pragma omp parallel for num_threads(nth) schedule(dynamic, 1)
     for (int64_t i = 0; i < o; i++)
-        for (int64_t j = 0; j < o; j++) {
-            const int64_t ij_off = (i * o + j) * v2;
-            double *t2ij = t2 + ij_off;
+        for (int64_t j = i; j < o; j++) {
+            const int64_t ij_p = i * o - i * (i - 1) / 2 + (j - i);
+            double *old_ij = tmp_x + ov + ij_p * v2;
+            double *t2ij = t2 + (i * o + j) * v2;
+            double *t2ji = t2 + (j * o + i) * v2;
+            memcpy(old_ij, t2ij, (size_t)v2 * sizeof(double));
             if (!pairs[i * o + j].strong) {
                 memset(t2ij, 0, (size_t)v2 * sizeof(double));
+                if (j > i) memset(t2ji, 0, (size_t)v2 * sizeof(double));
                 continue;
             }
             const double eij = f_oo[i * o + i] + f_oo[j * o + j];
-            const double *r2ij = r2 + ij_off;
+            const double *r2ij = r2 + (i * o + j) * v2;
             for (int64_t a = 0; a < v; a++) {
                 const double eija = eij - eps_v[a];
-                for (int64_t b = 0; b < v; b++)
-                    t2ij[a * v + b] = r2ij[a * v + b] / (eija - eps_v[b]);
+                for (int64_t b = 0; b < v; b++) {
+                    const double val = r2ij[a * v + b] / (eija - eps_v[b]);
+                    t2ij[a * v + b] = val;
+                    if (j > i) t2ji[b * v + a] = val;
+                }
             }
         }
-    dlpno_cc_project_t2(bl, o, v, pairs, q_slab, t2, scr1, scr2);
-    for (int64_t idx = 0; idx < o2v2; idx++) {
-        const double dt = t2[idx] - tmp_x[ov + idx];
-        if (fabs(dt) > rmax) rmax = fabs(dt);
-        tmp_x[ov + idx] = dt;
-    }
+    dlpno_cc_project_t2(bl, nth, o, v, pairs, q_slab, t2, t_scr);
+#pragma omp parallel for reduction(max : rmax) num_threads(nth) schedule(dynamic, 1)
+    for (int64_t i = 0; i < o; i++)
+        for (int64_t j = i; j < o; j++) {
+            const int64_t ij_p = i * o - i * (i - 1) / 2 + (j - i);
+            const double wt_e = (j > i) ? sqrt2 : 1.0;
+            const double *t2ij = t2 + (i * o + j) * v2;
+            double *dtij = tmp_x + ov + ij_p * v2;
+            for (int64_t ab = 0; ab < v2; ab++) {
+                const double dt = t2ij[ab] - dtij[ab];
+                if (fabs(dt) > rmax) rmax = fabs(dt);
+                dtij[ab] = wt_e * dt;
+            }
+        }
     if (rmax > 5.0 * (*prev_r) && it > 2) *diis_cnt = 0;
     *prev_r = rmax;
-    int slot;
-    if (*diis_cnt < n_diis) {
-        slot = (*diis_cnt)++;
-    } else {
-        double *tx = d_x[0], *te = d_e[0];
-        for (int k = 0; k < n_diis - 1; k++) { d_x[k] = d_x[k + 1]; d_e[k] = d_e[k + 1]; }
-        d_x[n_diis - 1] = tx; d_e[n_diis - 1] = te;
-        slot = n_diis - 1;
-    }
-    memcpy(d_x[slot], t1, (size_t)ov * sizeof(double));
-    memcpy(d_x[slot] + ov, t2, (size_t)o2v2 * sizeof(double));
-    memcpy(d_e[slot], tmp_x, (size_t)namp * sizeof(double));
-    if (*diis_cnt >= 2) {
-        cc_diis(*diis_cnt, namp, d_x, d_e, tmp_x);
-        memcpy(t1, tmp_x, (size_t)ov * sizeof(double));
-        memcpy(t2, tmp_x + ov, (size_t)o2v2 * sizeof(double));
-        dlpno_cc_project_t2(bl, o, v, pairs, q_slab, t2, scr1, scr2);
-    }
+    rhf_diis_step(nth, o, v, namp_sym, n_diis, diis_cnt, d_x, d_e, tmp_x, t1, t2);
     return rmax;
 }
 
@@ -2227,10 +2254,13 @@ static int dlpno_cc_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, in
     const double *b_oo, const double *b_ov, const double *b_vv,
     const double *f_oo, const double *eps_v, const dlpno_cc_pair *pairs, const double *q_slab,
     int maxit, int diis_max, double tol, double *t1, double *t2, double *e_ccsd_str, int *iters_out) {
+    GDFT_SPAN_STAGE(sp_sol, "cc", "dlpno_solve");
     const int n_diis = (diis_max > 0 && diis_max <= CC_DIIS_CAP) ? diis_max : CC_DIIS;
-    const int64_t o2 = o * o, v2 = v * v, ov = o * v, o2v2 = o2 * v2, namp = ov + o2v2;
+    const int64_t o2 = o * o, v2 = v * v, ov = o * v, o2v2 = o2 * v2;
     const int64_t op = o * (o + 1) / 2, om = o * (o - 1) / 2;
     const int64_t vp = v * (v + 1) / 2, vm = v * (v - 1) / 2;
+    const int64_t namp_sym = ov + op * v2;
+    const int pthr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? (nth > 1 ? nth : 1) : 1;
     const gdft_mark am = gdft_arena_mark();
     rhf_ctx c = {
         .bl = bl, .nth = nth, .use_exact = 0, .cisd = 0,
@@ -2241,7 +2271,7 @@ static int dlpno_cc_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, in
         .e_ooov = gdft_take((size_t)(o2 * ov) * sizeof(double)),
         .e_ovov = gdft_take((size_t)(ov * ov) * sizeof(double)),
         .e_oovv_c = gdft_take((size_t)o2v2 * sizeof(double)),
-        .e_vvov = gdft_big_alloc((size_t)(v2 * ov) * sizeof(double)),
+        .e_vvov = NULL,
         .e_ovov_k = gdft_take((size_t)(ov * ov) * sizeof(double)),
         .e_oovv_cd = gdft_take((size_t)o2v2 * sizeof(double)),
         .l_oovv_cd = gdft_take((size_t)o2v2 * sizeof(double)),
@@ -2259,33 +2289,23 @@ static int dlpno_cc_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, in
     double *foo = gdft_take((size_t)o2 * sizeof(double));
     double *fvv = gdft_take((size_t)v2 * sizeof(double));
     double *woo = gdft_take((size_t)(o2 * o2) * sizeof(double));
-    double *w1 = gdft_take((size_t)(2 * ov * ov) * sizeof(double));
-    double *w2 = w1 ? (w1 + ov * ov) : NULL;
-    double *a1 = gdft_take((size_t)(ov * ov) * sizeof(double));
-    double *a2 = gdft_take((size_t)(2 * ov * ov) * sizeof(double));
-    double *a3 = a2 ? (a2 + ov * ov) : NULL;
-    double *tmp_o4 = gdft_take((size_t)(o2 * o2) * sizeof(double));
-    double *tmp_ov = gdft_take((size_t)(o2v2 > ov * ov ? o2v2 : ov * ov) * sizeof(double));
-    double *tmp_x = gdft_take((size_t)namp * sizeof(double));
+    double *tmp_x = gdft_take((size_t)namp_sym * sizeof(double));
     double *tau_p = gdft_take((size_t)(op * vp) * sizeof(double));
     double *tau_m = (om > 0 && vm > 0) ? gdft_take((size_t)(om * vm) * sizeof(double)) : NULL;
     double *f_off = gdft_take((size_t)o2 * sizeof(double));
-    double *scr1 = gdft_take((size_t)v2 * sizeof(double));
-    double *scr2 = gdft_take((size_t)v2 * sizeof(double));
+    double *t_scr = gdft_take((size_t)pthr * (size_t)(2 * v2) * sizeof(double));
     double *d_x[CC_DIIS_CAP], *d_e[CC_DIIS_CAP];
     int diis_ok = 1;
     for (int i = 0; i < n_diis; i++) {
-        d_x[i] = gdft_take((size_t)namp * sizeof(double));
-        d_e[i] = gdft_take((size_t)namp * sizeof(double));
+        d_x[i] = gdft_take((size_t)namp_sym * sizeof(double));
+        d_e[i] = gdft_take((size_t)namp_sym * sizeof(double));
         if (!d_x[i] || !d_e[i]) diis_ok = 0;
     }
-    if (!c.e_oooo || !c.e_ooov || !c.e_ovov || !c.e_oovv_c || !c.e_vvov
+    if (!c.e_oooo || !c.e_ooov || !c.e_ovov || !c.e_oovv_c
         || !c.e_ovov_k || !c.e_oovv_cd || !c.l_oovv_cd || !c.l_ooov
         || !c.e_ooov_mi || !c.e_ooov_lc || !c.e_ooov_ki
         || !c.m_r1 || !r1 || !r2 || !tau || !ltau || !fov || !foo || !fvv || !woo
-        || !w1 || !w2 || !a1 || !a2 || !tmp_o4 || !tmp_ov || !tmp_x || !tau_p
-        || (om > 0 && vm > 0 && !tau_m) || !f_off || !scr1 || !scr2 || !diis_ok) {
-        gdft_big_free(c.e_vvov);
+        || !tmp_x || !tau_p || (om > 0 && vm > 0 && !tau_m) || !f_off || !t_scr || !diis_ok) {
         gdft_arena_free(am);
         return -1;
     }
@@ -2295,6 +2315,7 @@ static int dlpno_cc_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, in
             f_off[i * o + j] = (i == j) ? 0.0 : f_oo[i * o + j];
 
     memset(t1, 0, (size_t)ov * sizeof(double));
+#pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
     for (int64_t i = 0; i < o; i++)
         for (int64_t j = 0; j < o; j++) {
             const double eij = f_oo[i * o + i] + f_oo[j * o + j];
@@ -2305,35 +2326,44 @@ static int dlpno_cc_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, in
                     tij[a * v + b] = c.e_ovov[(i * v + a) * ov + j * v + b] / (eija - eps_v[b]);
             }
         }
-    dlpno_cc_project_t2(bl, o, v, pairs, q_slab, t2, scr1, scr2);
+    dlpno_cc_project_t2(bl, nth, o, v, pairs, q_slab, t2, t_scr);
 
     int diis_cnt = 0, it = 0;
     double ec = 0.0, prev_r = 1e9;
     for (it = 0; it < maxit; it++) {
         rhf_pack_tau(&c, t1, t2, tau, ltau, tau_p, tau_m);
-        if (rhf_build_intermediates(&c, t1, t2, tau, fov, foo, fvv, woo, w1, w2, a1, a2, a3, tmp_o4, tmp_ov) != 0) {
-            gdft_big_free(c.e_vvov);
+        const gdft_mark wm = gdft_arena_mark();
+        double *w1 = gdft_take((size_t)(2 * ov * ov) * sizeof(double));
+        double *w2 = w1 ? (w1 + ov * ov) : NULL;
+        double *a1 = gdft_take((size_t)(ov * ov) * sizeof(double));
+        double *a2 = gdft_take((size_t)(2 * ov * ov) * sizeof(double));
+        double *a3 = a2 ? (a2 + ov * ov) : NULL;
+        double *tmp_o4 = gdft_take((size_t)(o2 * o2) * sizeof(double));
+        double *tmp_ov = gdft_take((size_t)(o2v2 > ov * ov ? o2v2 : ov * ov) * sizeof(double));
+        int step_err = (!w1 || !w2 || !a1 || !a2 || !tmp_o4 || !tmp_ov) ? -1 : 0;
+        if (!step_err)
+            step_err = rhf_build_intermediates(&c, t1, t2, tau, fov, foo, fvv, woo, w1, w2, a1, a2, a3, tmp_o4, tmp_ov);
+        if (!step_err) {
+            for (int64_t k = 0; k < o2; k++)
+                foo[k] += f_off[k];
+            step_err = rhf_build_r1(&c, t1, t2, ltau, fov, foo, fvv, tmp_ov, r1);
+        }
+        if (!step_err)
+            step_err = rhf_build_r2(&c, t1, t2, tau, tau_p, tau_m, fov, foo, fvv, woo, w1, w2, a1, a2, a3, tmp_ov, r2);
+        gdft_arena_free(wm);
+        if (!step_err)
+            step_err = rhf_vvvv_ladder(&c, tau_p, tau_m, r2);
+        if (step_err != 0) {
             gdft_arena_free(am);
             return -1;
         }
-        for (int64_t k = 0; k < o2; k++)
-            foo[k] += f_off[k];
-        if (rhf_build_r1(&c, t1, t2, ltau, fov, foo, fvv, tmp_ov, r1) != 0) {
-            gdft_big_free(c.e_vvov);
-            gdft_arena_free(am);
-            return -1;
-        }
-        if (rhf_build_r2(&c, t1, t2, tau, tau_p, tau_m, fov, foo, fvv, woo, w1, w2, a1, a2, a3, tmp_ov, r2) != 0) {
-            gdft_big_free(c.e_vvov);
-            gdft_arena_free(am);
-            return -1;
-        }
-        dlpno_cc_project_t2(bl, o, v, pairs, q_slab, r2, scr1, scr2);
+        dlpno_cc_project_t2(bl, nth, o, v, pairs, q_slab, r2, t_scr);
 
-        const double rmax = dlpno_cc_update_diis(bl, o, v, f_oo, eps_v, pairs, q_slab, r1, r2, t1, t2, tmp_x,
-            scr1, scr2, d_x, d_e, n_diis, it, &diis_cnt, &prev_r);
+        const double rmax = dlpno_cc_update_diis(bl, nth, o, v, f_oo, eps_v, pairs, q_slab, r1, r2, t1, t2, tmp_x,
+            t_scr, d_x, d_e, n_diis, it, &diis_cnt, &prev_r);
 
         ec = 0.0;
+#pragma omp parallel for collapse(2) reduction(+ : ec) num_threads(nth) schedule(static)
         for (int64_t i = 0; i < o; i++)
             for (int64_t j = 0; j < o; j++) {
                 if (!pairs[i * o + j].strong) continue;
@@ -2348,7 +2378,6 @@ static int dlpno_cc_solve(const gdft_blas *bl, int nth, int64_t o, int64_t v, in
         if (rmax < tol) { it++; break; }
     }
 
-    gdft_big_free(c.e_vvov);
     gdft_arena_free(am);
     *e_ccsd_str = ec;
     if (iters_out) *iters_out = it;
@@ -2359,6 +2388,7 @@ static int dlpno_cc_eval_triples(const gdft_blas *bl, int nth, int64_t o, int64_
     const double *b_oo_can, const double *b_ov_can, const double *b_vv,
     const double *u_occ, const double *t1_lmo, const double *t2_lmo,
     const double *eps_o, const double *eps_v, double *et_out) {
+    GDFT_SPAN_STAGE(sp_tri, "cc", "dlpno_triples");
     const int64_t o2 = o * o, v2 = v * v, ov = o * v, o2v2 = o2 * v2;
     const gdft_mark tm = gdft_arena_mark();
     double *t1_c = gdft_take((size_t)ov * sizeof(double));
@@ -2370,25 +2400,22 @@ static int dlpno_cc_eval_triples(const gdft_blas *bl, int nth, int64_t o, int64_
         .b_ov = b_ov_can, .b_vv = b_vv,
         .e_ooov = gdft_take((size_t)(o2 * ov) * sizeof(double)),
         .e_ovov = gdft_take((size_t)(ov * ov) * sizeof(double)),
-        .e_vvov = gdft_big_alloc((size_t)(v2 * ov) * sizeof(double)),
+        .e_vvov = NULL,
     };
     *et_out = 0.0;
-    if (!t1_c || !t2_tmp || !t2_c || !c.e_ooov || !c.e_ovov || !c.e_vvov) {
-        gdft_big_free(c.e_vvov);
+    if (!t1_c || !t2_tmp || !t2_c || !c.e_ooov || !c.e_ovov) {
         gdft_arena_free(tm);
         return -1;
     }
-    /* Rotate amplitudes from LMO back to canonical occupied basis: t1_c = U * t1_lmo, t2_c = U * t2_lmo * U^T */
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, 1.0, u_occ, o, t1_lmo, v, 0.0, t1_c, v);
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, o * v2, o, 1.0, u_occ, o, t2_lmo, o * v2, 0.0, t2_tmp, o * v2);
+    /* Rotate amplitudes from LMO back to canonical occupied basis: t1_c = U * t1_lmo, t2_c = U * t2_lmo * U^T. */
+    cc_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, o, v, o, 1.0, u_occ, o, t1_lmo, v, 0.0, t1_c, v);
+    cc_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, o, o * v2, o, 1.0, u_occ, o, t2_lmo, o * v2, 0.0, t2_tmp, o * v2);
     for (int64_t i = 0; i < o; i++)
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v2, o, 1.0, u_occ, o, t2_tmp + i * o * v2, v2, 0.0,
+        cc_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, o, v2, o, 1.0, u_occ, o, t2_tmp + i * o * v2, v2, 0.0,
             t2_c + i * o * v2, v2);
-    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o2, ov, nfit, 1.0, b_oo_can, o2, b_ov_can, ov, 0.0, c.e_ooov, ov);
-    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ov, ov, nfit, 1.0, b_ov_can, ov, b_ov_can, ov, 0.0, c.e_ovov, ov);
-    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v2, ov, nfit, 1.0, b_vv, v2, b_ov_can, ov, 0.0, c.e_vvov, ov);
+    cc_dgemm_mt(bl, nth, TRANS, NO_TRANS, o2, ov, nfit, 1.0, b_oo_can, o2, b_ov_can, ov, 0.0, c.e_ooov, ov);
+    cc_dgemm_mt(bl, nth, TRANS, NO_TRANS, ov, ov, nfit, 1.0, b_ov_can, ov, b_ov_can, ov, 0.0, c.e_ovov, ov);
     const int rc = rhf_triples_t(&c, t1_c, t2_c, eps_o, eps_v, et_out);
-    gdft_big_free(c.e_vvov);
     gdft_arena_free(tm);
     return rc;
 }
@@ -2405,6 +2432,8 @@ int gdft_dlpno_cc_mo(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t
         if (stats) memset(stats, 0, sizeof(*stats));
         return 0;
     }
+    const int nthr = nth > 1 ? nth : 1;
+    const int pthr = (bl->set_threads || nthr <= 1 || gdft_blas_single_thr()) ? nthr : 1;
     const double t_cut_pno = (opts && opts->t_cut_pno >= 0.0) ? opts->t_cut_pno : 3.33e-7;
     const double t_cut_pairs = (opts && opts->t_cut_pairs >= 0.0) ? opts->t_cut_pairs : 1.0e-4;
     const int maxit = (opts && opts->max_iter > 0) ? opts->max_iter : CC_MAXIT;
@@ -2416,7 +2445,7 @@ int gdft_dlpno_cc_mo(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t
     double *f_oo = gdft_take_zeros((size_t)o2 * sizeof(double));
     double *b_oo = gdft_take((size_t)(nfit * o2) * sizeof(double));
     double *b_ov = gdft_take((size_t)(nfit * ov) * sizeof(double));
-    double *tmp_oo = gdft_take((size_t)o2 * sizeof(double));
+    double *tmp_oo = gdft_take((size_t)pthr * (size_t)o2 * sizeof(double));
     dlpno_cc_pair *pairs = gdft_take_zeros((size_t)o2 * sizeof(dlpno_cc_pair));
     double *q_slab = gdft_big_alloc((size_t)((o * (o + 1) / 2) * v2) * sizeof(double));
     double *t1 = gdft_take((size_t)ov * sizeof(double));
@@ -2438,22 +2467,27 @@ int gdft_dlpno_cc_mo(const gdft_blas *bl, int nth, int64_t o, int64_t v, int64_t
                 s += u_loc[k * o + i] * eps_o[k] * u_loc[k * o + j];
             f_oo[i * o + j] = f_oo[j * o + i] = s;
         }
+    const int sv = (pthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
+    if (pthr > 1 && bl->set_threads) bl->set_threads(1);
+#pragma omp parallel for num_threads(pthr) schedule(static)
     for (int64_t p = 0; p < nfit; p++) {
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, o, 1.0, u_loc, o, b_oo_can + p * o2, o, 0.0, tmp_oo, o);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, o, o, 1.0, tmp_oo, o, u_loc, o, 0.0, b_oo + p * o2, o);
+        double *tp = tmp_oo + (size_t)gdft_tid() * (size_t)o2;
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, o, 1.0, u_loc, o, b_oo_can + p * o2, o, 0.0, tp, o);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, o, o, 1.0, tp, o, u_loc, o, 0.0, b_oo + p * o2, o);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, o, 1.0, u_loc, o, b_ov_can + p * ov, v, 0.0, b_ov + p * ov, v);
     }
+    if (pthr > 1 && bl->set_threads && sv > 0) bl->set_threads(sv);
 
     double e_weak = 0.0, e_pno = 0.0, avg_pno = 0.0, e_ccsd_str = 0.0, e_triples = 0.0;
     int64_t n_str = 0, n_weak = 0;
     int iters = 0;
-    int st = dlpno_cc_build_pnos(bl, o, v, nfit, b_ov, f_oo, eps_v,
+    int st = dlpno_cc_build_pnos(bl, nthr, o, v, nfit, b_ov, f_oo, eps_v,
         t_cut_pno, t_cut_pairs, pairs, q_slab, &e_weak, &e_pno, &n_str, &n_weak, &avg_pno);
     if (st == 0)
-        st = dlpno_cc_solve(bl, nth > 1 ? nth : 1, o, v, nfit, b_oo, b_ov, b_vv, f_oo, eps_v,
+        st = dlpno_cc_solve(bl, nthr, o, v, nfit, b_oo, b_ov, b_vv, f_oo, eps_v,
             pairs, q_slab, maxit, CC_DIIS, tol, t1, t2, &e_ccsd_str, &iters);
     if (st == 0 && triples && o >= 1 && v >= 1)
-        st = dlpno_cc_eval_triples(bl, nth > 1 ? nth : 1, o, v, nfit, b_oo_can, b_ov_can, b_vv,
+        st = dlpno_cc_eval_triples(bl, nthr, o, v, nfit, b_oo_can, b_ov_can, b_vv,
             u_loc, t1, t2, eps_o, eps_v, &e_triples);
     gdft_big_free(q_slab);
     gdft_arena_free(am);

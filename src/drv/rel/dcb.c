@@ -9,6 +9,7 @@
 #include "gdft/gdft_trc.h"
 #include <math.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 
 #ifdef _OPENMP
@@ -22,9 +23,10 @@ enum { _DCB_MAX_DIIS = 8, _DCB_DEFAULT_MAXIT = 80, _DCB_INC_REFRESH = 8,
        _DCB_REC_CHUNK = 4096, _DCB_DAT_CHUNK = 131072 };
 
 typedef struct {
-    int ish, jsh, ksh, lsh;
+    uint16_t ish, jsh, ksh, lsh;
     int chunk_id;
     int off;
+    int nnz;
 } dcb_qrec;
 
 typedef struct {
@@ -33,6 +35,7 @@ typedef struct {
     int r_cap;
     int64_t nq;
     double **d_chunks;
+    uint32_t **i_chunks;
     int n_dchk;
     int d_cap;
     int d_cur_len;
@@ -306,6 +309,30 @@ static void dcb_add_herm(int n2c, const double *sr, const double *si, double *dr
 }
 
 /* Contract symmetric 2e spinor integral (LLLL or SSSS) using exact 4-fold symmetry + OpenMP. */
+static void dcb_kramers_init(int nbas, const int *bas, const int *sh_off, const int *sh_dim,
+    int *kbar, int *sh_ang) {
+    for (int i = 0; i < nbas; i++) {
+        const int l = bas[i * 8 + 1];
+        const int nctr = bas[i * 8 + 3] > 0 ? bas[i * 8 + 3] : 1;
+        const int kap = bas[i * 8 + 4];
+        const int d = sh_dim[i], oi = sh_off[i], unit = d / nctr;
+        sh_ang[i] = l;
+        for (int c = 0; c < nctr; c++) {
+            const int base = oi + c * unit;
+            if (kap != 0 || l == 0) {
+                for (int p = 0; p < unit; p++)
+                    kbar[base + p] = base + (unit - 1 - p);
+            } else {
+                const int d1 = 2 * l;
+                for (int p = 0; p < d1; p++)
+                    kbar[base + p] = base + (d1 - 1 - p);
+                for (int p = d1; p < unit; p++)
+                    kbar[base + p] = base + (unit + d1 - 1 - p);
+            }
+        }
+    }
+}
+
 static void dcb_qcache_free(dcb_qcache *qc) {
     if (!qc) return;
     if (qc->slabs) {
@@ -313,8 +340,12 @@ static void dcb_qcache_free(dcb_qcache *qc) {
             dcb_qslab *sl = &qc->slabs[t];
             for (int c = 0; c < sl->n_rchk; c++) free(sl->r_chunks[c]);
             free(sl->r_chunks);
-            for (int c = 0; c < sl->n_dchk; c++) free(sl->d_chunks[c]);
+            for (int c = 0; c < sl->n_dchk; c++) {
+                free(sl->d_chunks[c]);
+                free(sl->i_chunks[c]);
+            }
             free(sl->d_chunks);
+            free(sl->i_chunks);
         }
         free(qc->slabs);
     }
@@ -322,8 +353,25 @@ static void dcb_qcache_free(dcb_qcache *qc) {
     memset(qc, 0, sizeof(*qc));
 }
 
-static inline int dcb_qslab_push(dcb_qslab *sl, int ish, int jsh, int ksh, int lsh,
-    const double *buf, int64_t nelem) {
+static inline int dcb_qslab_push_nz(dcb_qslab *sl, int ish, int jsh, int ksh, int lsh,
+    int oi, int di, int dj, int dk, int dl, const int *kbar, int kramers_half,
+    const double *restrict buf, double thr_sq) {
+    int nnz = 0;
+    for (int s = 0; s < dl; s++) {
+        for (int r = 0; r < dk; r++) {
+            const int64_t sr = (int64_t)(s * dk + r) * dj;
+            for (int q = 0; q < dj; q++) {
+                const int64_t base = (sr + q) * di;
+                for (int p = 0; p < di; p++) {
+                    if (kramers_half && kbar[oi + p] < oi + p) continue;
+                    const double vr = buf[2 * (base + p)], vi = buf[2 * (base + p) + 1];
+                    if (vr * vr + vi * vi >= thr_sq) nnz++;
+                }
+            }
+        }
+    }
+    if (nnz == 0)
+        return 0;
     const int r_ci = (int)(sl->nq / _DCB_REC_CHUNK);
     const int r_lo = (int)(sl->nq % _DCB_REC_CHUNK);
     if (r_ci >= sl->n_rchk) {
@@ -338,40 +386,65 @@ static inline int dcb_qslab_push(dcb_qslab *sl, int ish, int jsh, int ksh, int l
         if (!chk) return -1;
         sl->r_chunks[sl->n_rchk++] = chk;
     }
-    if (sl->n_dchk == 0 || sl->d_cur_len + nelem > _DCB_DAT_CHUNK) {
+    if (sl->n_dchk == 0 || sl->d_cur_len + nnz > _DCB_DAT_CHUNK) {
         if (sl->n_dchk == sl->d_cap) {
             const int ncap = sl->d_cap ? sl->d_cap * 2 : 16;
             double **nd = (double **)realloc(sl->d_chunks, (size_t)ncap * sizeof(double *));
             if (!nd) return -1;
             sl->d_chunks = nd;
+            uint32_t **ni = (uint32_t **)realloc(sl->i_chunks, (size_t)ncap * sizeof(uint32_t *));
+            if (!ni) return -1;
+            sl->i_chunks = ni;
             sl->d_cap = ncap;
         }
-        const int64_t alloc_len = (nelem > _DCB_DAT_CHUNK) ? nelem : _DCB_DAT_CHUNK;
-        double *chk = (double *)malloc((size_t)alloc_len * sizeof(double));
-        if (!chk) return -1;
-        sl->d_chunks[sl->n_dchk++] = chk;
+        const int64_t alloc_len = (nnz > _DCB_DAT_CHUNK) ? nnz : _DCB_DAT_CHUNK;
+        double *dchk = (double *)malloc((size_t)(2 * alloc_len) * sizeof(double));
+        uint32_t *ichk = (uint32_t *)malloc((size_t)alloc_len * sizeof(uint32_t));
+        if (!dchk || !ichk) {
+            free(dchk);
+            free(ichk);
+            return -1;
+        }
+        sl->d_chunks[sl->n_dchk] = dchk;
+        sl->i_chunks[sl->n_dchk] = ichk;
+        sl->n_dchk++;
         sl->d_cur_len = 0;
     }
     const int d_ci = sl->n_dchk - 1;
     const int d_lo = sl->d_cur_len;
-    memcpy(sl->d_chunks[d_ci] + d_lo, buf, (size_t)nelem * sizeof(double));
-    sl->d_cur_len += (int)nelem;
+    double *restrict dst_v = sl->d_chunks[d_ci] + 2 * (int64_t)d_lo;
+    uint32_t *restrict dst_i = sl->i_chunks[d_ci] + d_lo;
+    int m = 0;
+    for (int s = 0; s < dl; s++) {
+        for (int r = 0; r < dk; r++) {
+            const int64_t sr = (int64_t)(s * dk + r) * dj;
+            const uint32_t rs_bits = ((uint32_t)r << 8) | (uint32_t)s;
+            for (int q = 0; q < dj; q++) {
+                const int64_t base = (sr + q) * di;
+                const uint32_t qrs_bits = ((uint32_t)q << 16) | rs_bits;
+                for (int p = 0; p < di; p++) {
+                    if (kramers_half && kbar[oi + p] < oi + p) continue;
+                    const double vr = buf[2 * (base + p)], vi = buf[2 * (base + p) + 1];
+                    if (vr * vr + vi * vi >= thr_sq) {
+                        dst_i[m] = ((uint32_t)p << 24) | qrs_bits;
+                        dst_v[2 * m] = vr;
+                        dst_v[2 * m + 1] = vi;
+                        m++;
+                    }
+                }
+            }
+        }
+    }
+    sl->d_cur_len += nnz;
     dcb_qrec *rec = &sl->r_chunks[r_ci][r_lo];
-    rec->ish = ish;
-    rec->jsh = jsh;
-    rec->ksh = ksh;
-    rec->lsh = lsh;
+    rec->ish = (uint16_t)ish;
+    rec->jsh = (uint16_t)jsh;
+    rec->ksh = (uint16_t)ksh;
+    rec->lsh = (uint16_t)lsh;
     rec->chunk_id = d_ci;
     rec->off = d_lo;
+    rec->nnz = nnz;
     sl->nq++;
-    return 0;
-}
-
-static inline int dcb_buf_sig(const double *buf, int64_t nval, double thr_sq) {
-    for (int64_t k = 0; k < nval; k++) {
-        const double re = buf[2 * k], im = buf[2 * k + 1];
-        if (re * re + im * im >= thr_sq) return 1;
-    }
     return 0;
 }
 
@@ -380,45 +453,52 @@ static void dcb_qslabs_destroy(dcb_qslab *slabs, int nth) {
     for (int t = 0; t < nth; t++) {
         for (int c = 0; c < slabs[t].n_rchk; c++) free(slabs[t].r_chunks[c]);
         free(slabs[t].r_chunks);
-        for (int c = 0; c < slabs[t].n_dchk; c++) free(slabs[t].d_chunks[c]);
+        for (int c = 0; c < slabs[t].n_dchk; c++) {
+            free(slabs[t].d_chunks[c]);
+            free(slabs[t].i_chunks[c]);
+        }
         free(slabs[t].d_chunks);
+        free(slabs[t].i_chunks);
     }
     free(slabs);
 }
 
 static int dcb_qcache_finalize(dcb_qcache *qc, dcb_qslab *slabs, int nth) {
-    int64_t *pref = (int64_t *)calloc((size_t)(nth + 1), sizeof(int64_t));
-    if (!pref) {
+    int64_t *prefix = (int64_t *)malloc((size_t)(nth + 1) * sizeof(int64_t));
+    if (!prefix) {
         dcb_qslabs_destroy(slabs, nth);
         return -4;
     }
+    prefix[0] = 0;
     size_t bytes = 0;
     for (int t = 0; t < nth; t++) {
-        bytes += (size_t)slabs[t].n_rchk * (size_t)_DCB_REC_CHUNK * sizeof(dcb_qrec);
-        bytes += (size_t)slabs[t].n_dchk * (size_t)_DCB_DAT_CHUNK * sizeof(double);
-        pref[t + 1] = pref[t] + slabs[t].nq;
+        prefix[t + 1] = prefix[t] + slabs[t].nq;
+        bytes += (size_t)slabs[t].n_rchk * _DCB_REC_CHUNK * sizeof(dcb_qrec);
+        bytes += (size_t)slabs[t].n_dchk * _DCB_DAT_CHUNK * (2 * sizeof(double) + sizeof(uint32_t));
     }
     qc->slabs = slabs;
-    qc->prefix = pref;
+    qc->prefix = prefix;
     qc->nslab = nth;
-    qc->nq = pref[nth];
+    qc->nq = prefix[nth];
     qc->bytes = bytes;
     return 0;
 }
 
-static inline void dcb_qcache_loc(const dcb_qcache *qc, int64_t q, const dcb_qrec **rec_out, const double **dat_out) {
-    int t = 0;
-    while (t + 1 < qc->nslab && q >= qc->prefix[t + 1]) t++;
-    const int64_t lq = q - qc->prefix[t];
-    const dcb_qslab *sl = &qc->slabs[t];
-    const dcb_qrec *rc = &sl->r_chunks[lq / _DCB_REC_CHUNK][lq % _DCB_REC_CHUNK];
+static inline void dcb_qcache_loc(const dcb_qcache *qc, int64_t q, const dcb_qrec **rec_out,
+    const double **dat_out, const uint32_t **idx_out) {
+    int s = 0;
+    while (s + 1 < qc->nslab && q >= qc->prefix[s + 1]) s++;
+    const int64_t loc = q - qc->prefix[s];
+    const dcb_qslab *sl = &qc->slabs[s];
+    const dcb_qrec *rc = &sl->r_chunks[loc / _DCB_REC_CHUNK][loc % _DCB_REC_CHUNK];
     *rec_out = rc;
-    *dat_out = sl->d_chunks[rc->chunk_id] + rc->off;
+    *dat_out = sl->d_chunks[rc->chunk_id] + 2 * (int64_t)rc->off;
+    *idx_out = sl->i_chunks[rc->chunk_id] + rc->off;
 }
 
-/* Build a compact non-zero shell-quartet table for sym2 (LLLL). */
+/* Build a compact sparse non-zero shell-quartet table for symmetric spinor 2e integrals (LLLL or SSSS). */
 static int dcb_qcache_build_sym2(dcb_intor_fn fn, int natm, int nbas, const int *atm, const int *bas,
-    const double *env, const int *sh_dim, int maxd, double scale, const double *q_mat,
+    const double *env, const int *sh_off, const int *sh_dim, const int *kbar, int maxd, double scale, const double *q_mat,
     int nth, double *tl_buf, double *tl_cache, size_t cache_len, dcb_qcache *qc) {
     GDFT_SPAN_STAGE(sp_qb, "rel", "dcb_qbuild_sym2");
     memset(qc, 0, sizeof(*qc));
@@ -460,9 +540,8 @@ static int dcb_qcache_build_sym2(dcb_intor_fn fn, int natm, int nbas, const int 
                 int shls[4] = { ish, jsh, ksh, lsh };
                 if (!fn(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache))
                     continue;
-                const int64_t nval = (int64_t)di * dj * dk * sh_dim[lsh];
-                if (!dcb_buf_sig(buf, nval, v_thr_sq)) continue;
-                if (dcb_qslab_push(sl, ish, jsh, ksh, lsh, buf, 2 * nval) != 0) err = 1;
+                if (dcb_qslab_push_nz(sl, ish, jsh, ksh, lsh, sh_off[ish], di, dj, dk, sh_dim[lsh], kbar, 1, buf, v_thr_sq) != 0)
+                    err = 1;
             }
         }
     }
@@ -473,9 +552,9 @@ static int dcb_qcache_build_sym2(dcb_intor_fn fn, int natm, int nbas, const int 
     return dcb_qcache_finalize(qc, slabs, nth);
 }
 
-/* Build a compact non-zero shell-quartet table for SSLL. */
+/* Build a compact sparse non-zero shell-quartet table for SSLL. */
 static int dcb_qcache_build_ssll(dcb_intor_fn fn, int natm, int nbas, const int *atm, const int *bas,
-    const double *env, const int *sh_dim, int maxd, double c1_sq, const double *q_ll, const double *q_ss,
+    const double *env, const int *sh_off, const int *sh_dim, const int *kbar, int maxd, double c1_sq, const double *q_ll, const double *q_ss,
     int nth, double *tl_buf, double *tl_cache, size_t cache_len, dcb_qcache *qc) {
     GDFT_SPAN_STAGE(sp_qb, "rel", "dcb_qbuild_ssll");
     memset(qc, 0, sizeof(*qc));
@@ -508,15 +587,13 @@ static int dcb_qcache_build_ssll(dcb_intor_fn fn, int natm, int nbas, const int 
         dcb_qslab *sl = &slabs[tid];
         for (int ksh = 0; ksh < nbas; ksh++) {
             const int dk = sh_dim[ksh];
-            const int l_start = (ish == jsh) ? ksh : 0;
-            for (int lsh = l_start; lsh < nbas; lsh++) {
+            for (int lsh = ksh; lsh < nbas; lsh++) {
                 if (qss * q_ll[ksh * nbas + lsh] < q_thr) continue;
                 int shls[4] = { ish, jsh, ksh, lsh };
                 if (!fn(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache))
                     continue;
-                const int64_t nval = (int64_t)di * dj * dk * sh_dim[lsh];
-                if (!dcb_buf_sig(buf, nval, v_thr_sq)) continue;
-                if (dcb_qslab_push(sl, ish, jsh, ksh, lsh, buf, 2 * nval) != 0) err = 1;
+                if (dcb_qslab_push_nz(sl, ish, jsh, ksh, lsh, sh_off[ish], di, dj, dk, sh_dim[lsh], kbar, 1, buf, v_thr_sq) != 0)
+                    err = 1;
             }
         }
     }
@@ -527,7 +604,7 @@ static int dcb_qcache_build_ssll(dcb_intor_fn fn, int natm, int nbas, const int 
     return dcb_qcache_finalize(qc, slabs, nth);
 }
 
-/* Build a compact non-zero shell-quartet table for Gaunt/Breit LSLS or LSSL. */
+/* Build a compact sparse non-zero shell-quartet table for Gaunt/Breit (LSLS or LSSL). */
 static int dcb_qcache_build_gb(dcb_intor_fn fn, int is_lssl, int natm, int nbas, const int *atm, const int *bas,
     const double *env, const int *sh_dim, int maxd, double pref, const double *q_ls,
     int nth, double *tl_buf, double *tl_cache, size_t cache_len, dcb_qcache *qc) {
@@ -551,25 +628,22 @@ static int dcb_qcache_build_gb(dcb_intor_fn fn, int is_lssl, int natm, int nbas,
         const int tid = 0;
 #endif
         const int ish = ij / nbas, jsh = ij % nbas;
-        const double qij = q_ls[ij];
+        const double qij = q_ls[ish * nbas + jsh];
         if (qij == 0.0) continue;
         const int di = sh_dim[ish], dj = sh_dim[jsh];
         double *buf = tl_buf + (size_t)tid * bsz;
         double *cache = tl_cache ? (tl_cache + (size_t)tid * cache_len) : NULL;
         dcb_qslab *sl = &slabs[tid];
-        for (int ksh = 0; ksh < nbas; ksh++) {
-            const int dk = sh_dim[ksh];
-            for (int lsh = 0; lsh < nbas; lsh++) {
-                const int p_kl = is_lssl ? (lsh * nbas + ksh) : (ksh * nbas + lsh);
-                if (p_kl < ij) continue;
-                if (qij * q_ls[p_kl] < q_thr) continue;
-                int shls[4] = { ish, jsh, ksh, lsh };
-                if (!fn(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache))
-                    continue;
-                const int64_t nval = (int64_t)di * dj * dk * sh_dim[lsh];
-                if (!dcb_buf_sig(buf, nval, v_thr_sq)) continue;
-                if (dcb_qslab_push(sl, ish, jsh, ksh, lsh, buf, 2 * nval) != 0) err = 1;
-            }
+        for (int p2 = ij; p2 < npair; p2++) {
+            const int ksh = is_lssl ? (p2 % nbas) : (p2 / nbas);
+            const int lsh = is_lssl ? (p2 / nbas) : (p2 % nbas);
+            const double q2 = is_lssl ? q_ls[lsh * nbas + ksh] : q_ls[ksh * nbas + lsh];
+            if (qij * q2 < q_thr) continue;
+            int shls[4] = { ish, jsh, ksh, lsh };
+            if (!fn(buf, NULL, shls, (int *)atm, natm, (int *)bas, nbas, (double *)env, NULL, cache))
+                continue;
+            if (dcb_qslab_push_nz(sl, ish, jsh, ksh, lsh, 0, di, dj, sh_dim[ksh], sh_dim[lsh], NULL, 0, buf, v_thr_sq) != 0)
+                err = 1;
         }
     }
     if (err) {
@@ -579,73 +653,61 @@ static int dcb_qcache_build_gb(dcb_intor_fn fn, int is_lssl, int natm, int nbas,
     return dcb_qcache_finalize(qc, slabs, nth);
 }
 
-static inline void dcb_contract_sym2_block(int n2c, int oi, int di, int oj, int dj, int ok, int dk, int ol, int dl,
-    int has_swap, double w, const double *restrict buf,
+static inline void dcb_acc_sym2_one(int n2c, int64_t ip, int64_t jq, int64_t kr, int64_t ls,
+    int has_swap, double vr, double vi,
     const double *restrict dr, const double *restrict di_m,
     double *restrict tjr, double *restrict tji, double *restrict tkr, double *restrict tki) {
-    for (int s = 0; s < dl; s++) {
-        const int64_t ls = ol + s;
-        for (int r = 0; r < dk; r++) {
-            const int64_t kr_idx = ok + r;
-            const int64_t kl_idx = kr_idx * n2c + ls;
-            const double dlk_r = dr[ls * n2c + kr_idx], dlk_i = di_m[ls * n2c + kr_idx];
-            double jkl_r = 0.0, jkl_i = 0.0;
-            for (int q = 0; q < dj; q++) {
-                const int64_t jq = oj + q;
-                const double djk_r = dr[jq * n2c + kr_idx], djk_i = di_m[jq * n2c + kr_idx];
-                const int64_t base = ((int64_t)(s * dk + r) * dj + q) * di;
-                const double *restrict dji_r_p = dr + jq * n2c + oi;
-                const double *restrict dji_i_p = di_m + jq * n2c + oi;
-                const double *restrict dli_r_p = dr + ls * n2c + oi;
-                const double *restrict dli_i_p = di_m + ls * n2c + oi;
-                double kkj_r = 0.0, kkj_i = 0.0;
-                for (int p = 0; p < di; p++) {
-                    const int64_t ip = oi + p;
-                    const double vr = w * buf[2 * (base + p)];
-                    const double vi = w * buf[2 * (base + p) + 1];
-                    jkl_r += vr * dji_r_p[p] - vi * dji_i_p[p];
-                    jkl_i += vr * dji_i_p[p] + vi * dji_r_p[p];
-                    const int64_t il_idx = ip * n2c + ls;
-                    tkr[il_idx] += vr * djk_r - vi * djk_i;
-                    tki[il_idx] += vr * djk_i + vi * djk_r;
-                    if (has_swap) {
-                        const int64_t ij_idx = ip * n2c + jq;
-                        tjr[ij_idx] += vr * dlk_r - vi * dlk_i;
-                        tji[ij_idx] += vr * dlk_i + vi * dlk_r;
-                        kkj_r += vr * dli_r_p[p] - vi * dli_i_p[p];
-                        kkj_i += vr * dli_i_p[p] + vi * dli_r_p[p];
-                    }
-                }
-                if (has_swap) {
-                    const int64_t kj_idx = kr_idx * n2c + jq;
-                    tkr[kj_idx] += kkj_r;
-                    tki[kj_idx] += kkj_i;
-                }
-            }
-            tjr[kl_idx] += jkl_r;
-            tji[kl_idx] += jkl_i;
-        }
+    const int64_t kl = kr * n2c + ls, ji = jq * n2c + ip;
+    const int64_t il = ip * n2c + ls, jk = jq * n2c + kr;
+    tjr[kl] += vr * dr[ji] - vi * di_m[ji];
+    tji[kl] += vr * di_m[ji] + vi * dr[ji];
+    tkr[il] += vr * dr[jk] - vi * di_m[jk];
+    tki[il] += vr * di_m[jk] + vi * dr[jk];
+    if (has_swap) {
+        const int64_t ij = ip * n2c + jq, lk = ls * n2c + kr;
+        const int64_t kj = kr * n2c + jq, li = ls * n2c + ip;
+        tjr[ij] += vr * dr[lk] - vi * di_m[lk];
+        tji[ij] += vr * di_m[lk] + vi * dr[lk];
+        tkr[kj] += vr * dr[li] - vi * di_m[li];
+        tki[kj] += vr * di_m[li] + vi * dr[li];
     }
 }
 
-/* Contract symmetric 2-electron integral (LLLL or SSSS) from screened quartet table using OpenMP. */
-static void dcb_jk_sym2(int nbas, const int *sh_off, const int *sh_dim, int n2c, double scale,
+static inline void dcb_contract_sym2_block(int n2c, int oi, int oj, int ok, int ol,
+    int has_swap, int ang_ijkl, double w, int nnz, const double *restrict val, const uint32_t *restrict idx,
+    const int *restrict kbar, const double *restrict dr, const double *restrict di_m,
+    double *restrict tjr, double *restrict tji, double *restrict tkr, double *restrict tki) {
+    for (int m = 0; m < nnz; m++) {
+        const uint32_t pk = idx[m];
+        const int p = (int)(pk >> 24), q = (int)((pk >> 16) & 0xFFu);
+        const int r = (int)((pk >> 8) & 0xFFu), s = (int)(pk & 0xFFu);
+        const int64_t ip = oi + p, jq = oj + q, kr = ok + r, ls = ol + s;
+        const double vr = w * val[2 * m], vi = w * val[2 * m + 1];
+        dcb_acc_sym2_one(n2c, ip, jq, kr, ls, has_swap, vr, vi, dr, di_m, tjr, tji, tkr, tki);
+        const double sgn = ((ang_ijkl + p + q + r + s) & 1) ? -1.0 : 1.0;
+        dcb_acc_sym2_one(n2c, kbar[ip], kbar[jq], kbar[kr], kbar[ls], has_swap,
+            sgn * vr, -sgn * vi, dr, di_m, tjr, tji, tkr, tki);
+    }
+}
+
+/* Contract symmetric 2-electron integral (LLLL or SSSS) from Kramers-reduced sparse quartet table. */
+static void dcb_jk_sym2(int nbas, const int *sh_off, const int *sh_dim, const int *kbar, const int *sh_ang, int n2c, double scale,
     const double *q_mat, const double *dmax, const double *dr, const double *di_m,
     int nth, double *tl_acc, const dcb_qcache *qc,
     double *jr, double *ji, double *kr, double *ki) {
+    (void)sh_dim;
     if (!qc || !qc->slabs || qc->nq <= 0 || scale == 0.0)
         return;
     const int64_t n22 = (int64_t)n2c * n2c;
     const double q_thr = _DCB_SCHWARZ_TOL / fabs(scale);
     memset(tl_acc, 0, (size_t)nth * 4 * (size_t)n22 * sizeof(double));
 
-#ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 32) num_threads(nth)
-#endif
     for (int64_t q = 0; q < qc->nq; q++) {
         const dcb_qrec *rc = NULL;
         const double *dat = NULL;
-        dcb_qcache_loc(qc, q, &rc, &dat);
+        const uint32_t *idx = NULL;
+        dcb_qcache_loc(qc, q, &rc, &dat, &idx);
         const int ish = rc->ish, jsh = rc->jsh, ksh = rc->ksh, lsh = rc->lsh;
         const double qij = q_mat[ish * nbas + jsh];
         const double qkl = q_mat[ksh * nbas + lsh];
@@ -670,9 +732,8 @@ static void dcb_jk_sym2(int nbas, const int *sh_off, const int *sh_dim, int n2c,
         const int has_swap = (ish != ksh || jsh != lsh);
         const int self_conj = (ish == jsh && ksh == lsh) || (ish == lsh && jsh == ksh);
         const double w = self_conj ? 0.5 * scale : scale;
-        dcb_contract_sym2_block(n2c, sh_off[ish], sh_dim[ish], sh_off[jsh], sh_dim[jsh],
-            sh_off[ksh], sh_dim[ksh], sh_off[lsh], sh_dim[lsh], has_swap, w,
-            dat, dr, di_m,
+        dcb_contract_sym2_block(n2c, sh_off[ish], sh_off[jsh], sh_off[ksh], sh_off[lsh],
+            has_swap, sh_ang[ish] + sh_ang[jsh] + sh_ang[ksh] + sh_ang[lsh], w, rc->nnz, dat, idx, kbar, dr, di_m,
             acc + 0 * n22, acc + 1 * n22, acc + 2 * n22, acc + 3 * n22);
     }
     for (int t = 0; t < nth; t++) {
@@ -682,82 +743,85 @@ static void dcb_jk_sym2(int nbas, const int *sh_off, const int *sh_dim, int n2c,
     }
 }
 
-static inline void dcb_contract_ssll_block(int n2c, int oi, int di, int oj, int dj, int ok, int dk, int ol, int dl,
-    int conj_dist, double c1_sq, double wj, const double *restrict buf,
+static inline void dcb_acc_ssll_one(int n2c, int64_t ip, int64_t jq, int64_t kr, int64_t ls,
+    int conj_dist, double c1_sq, double wj, double br, double bi,
     const double *restrict d_ll_r, const double *restrict d_ll_i,
     const double *restrict d_ss_r, const double *restrict d_ss_i,
     const double *restrict d_sl_r, const double *restrict d_sl_i,
     double *restrict tjlr, double *restrict tjli,
     double *restrict tjsr, double *restrict tjsi,
     double *restrict tksr, double *restrict tksi) {
-    for (int s = 0; s < dl; s++) {
-        const int64_t ls = ol + s;
-        for (int r = 0; r < dk; r++) {
-            const int64_t kr_idx = ok + r;
-            const int64_t kl_idx = kr_idx * n2c + ls;
-            const double dlk_r = d_ll_r[ls * n2c + kr_idx], dlk_i = d_ll_i[ls * n2c + kr_idx];
-            double jkl_r = 0.0, jkl_i = 0.0;
-            for (int q = 0; q < dj; q++) {
-                const int64_t jq = oj + q;
-                const double dsl_jk_r = d_sl_r[jq * n2c + kr_idx], dsl_jk_i = d_sl_i[jq * n2c + kr_idx];
-                const int64_t base = ((int64_t)(s * dk + r) * dj + q) * di;
-                const double *restrict dss_r_p = d_ss_r + jq * n2c + oi;
-                const double *restrict dss_i_p = d_ss_i + jq * n2c + oi;
-                double kjk_r = 0.0, kjk_i = 0.0;
-                for (int p = 0; p < di; p++) {
-                    const int64_t ip = oi + p;
-                    const double b_r = buf[2 * (base + p)], b_i = buf[2 * (base + p) + 1];
-                    const double vr_j = wj * b_r, vi_j = wj * b_i;
-                    const int64_t ij_idx = ip * n2c + jq;
-                    tjsr[ij_idx] += vr_j * dlk_r - vi_j * dlk_i;
-                    tjsi[ij_idx] += vr_j * dlk_i + vi_j * dlk_r;
-                    jkl_r += vr_j * dss_r_p[p] - vi_j * dss_i_p[p];
-                    jkl_i += vr_j * dss_i_p[p] + vi_j * dss_r_p[p];
+    const double vr_j = wj * br, vi_j = wj * bi;
+    const double vr = c1_sq * br, vi = c1_sq * bi;
+    const int64_t ij = ip * n2c + jq, ji = jq * n2c + ip;
+    const int64_t kl = kr * n2c + ls, lk = ls * n2c + kr;
+    const int64_t il = ip * n2c + ls, jk = jq * n2c + kr;
+    tjsr[ij] += vr_j * d_ll_r[lk] - vi_j * d_ll_i[lk];
+    tjsi[ij] += vr_j * d_ll_i[lk] + vi_j * d_ll_r[lk];
+    tjlr[kl] += vr_j * d_ss_r[ji] - vi_j * d_ss_i[ji];
+    tjli[kl] += vr_j * d_ss_i[ji] + vi_j * d_ss_r[ji];
+    tksr[il] += vr * d_sl_r[jk] - vi * d_sl_i[jk];
+    tksi[il] += vr * d_sl_i[jk] + vi * d_sl_r[jk];
+    if (conj_dist) {
+        tksr[jk] += vr * d_sl_r[il] + vi * d_sl_i[il];
+        tksi[jk] += vr * d_sl_i[il] - vi * d_sl_r[il];
+    }
+}
 
-                    const double vr = c1_sq * b_r, vi = c1_sq * b_i;
-                    const int64_t il_idx = ip * n2c + ls;
-                    tksr[il_idx] += vr * dsl_jk_r - vi * dsl_jk_i;
-                    tksi[il_idx] += vr * dsl_jk_i + vi * dsl_jk_r;
-                    if (conj_dist) {
-                        const double dsl_il_r = d_sl_r[il_idx], dsl_il_i = d_sl_i[il_idx];
-                        kjk_r += vr * dsl_il_r + vi * dsl_il_i;
-                        kjk_i += vr * dsl_il_i - vi * dsl_il_r;
-                    }
-                }
-                if (conj_dist) {
-                    const int64_t jk_idx = jq * n2c + kr_idx;
-                    tksr[jk_idx] += kjk_r;
-                    tksi[jk_idx] += kjk_i;
-                }
-            }
-            tjlr[kl_idx] += jkl_r;
-            tjli[kl_idx] += jkl_i;
+static inline void dcb_contract_ssll_block(int n2c, int oi, int oj, int ok, int ol,
+    int conj_dist, int has_ket_swap, int ang_ij, int ang_kl, double c1_sq, double wj, int nnz,
+    const double *restrict val, const uint32_t *restrict idx, const int *restrict kbar,
+    const double *restrict d_ll_r, const double *restrict d_ll_i,
+    const double *restrict d_ss_r, const double *restrict d_ss_i,
+    const double *restrict d_sl_r, const double *restrict d_sl_i,
+    double *restrict tjlr, double *restrict tjli,
+    double *restrict tjsr, double *restrict tjsi,
+    double *restrict tksr, double *restrict tksi) {
+    for (int m = 0; m < nnz; m++) {
+        const uint32_t pk = idx[m];
+        const int p = (int)(pk >> 24), q = (int)((pk >> 16) & 0xFFu);
+        const int r = (int)((pk >> 8) & 0xFFu), s = (int)(pk & 0xFFu);
+        const int64_t ip = oi + p, jq = oj + q, kr = ok + r, ls = ol + s;
+        const int64_t ipb = kbar[ip], jqb = kbar[jq], krb = kbar[kr], lsb = kbar[ls];
+        const double br = val[2 * m], bi = val[2 * m + 1];
+        const double sgn4 = ((ang_ij + ang_kl + p + q + r + s) & 1) ? -1.0 : 1.0;
+        dcb_acc_ssll_one(n2c, ip, jq, kr, ls, conj_dist, c1_sq, wj, br, bi,
+            d_ll_r, d_ll_i, d_ss_r, d_ss_i, d_sl_r, d_sl_i, tjlr, tjli, tjsr, tjsi, tksr, tksi);
+        dcb_acc_ssll_one(n2c, ipb, jqb, krb, lsb, conj_dist, c1_sq, wj, sgn4 * br, -sgn4 * bi,
+            d_ll_r, d_ll_i, d_ss_r, d_ss_i, d_sl_r, d_sl_i, tjlr, tjli, tjsr, tjsi, tksr, tksi);
+        if (has_ket_swap) {
+            const double sk = ((ang_kl + r + s) & 1) ? -1.0 : 1.0;
+            dcb_acc_ssll_one(n2c, ip, jq, lsb, krb, conj_dist, c1_sq, wj, sk * br, sk * bi,
+                d_ll_r, d_ll_i, d_ss_r, d_ss_i, d_sl_r, d_sl_i, tjlr, tjli, tjsr, tjsi, tksr, tksi);
+            dcb_acc_ssll_one(n2c, ipb, jqb, ls, kr, conj_dist, c1_sq, wj, sk * sgn4 * br, -sk * sgn4 * bi,
+                d_ll_r, d_ll_i, d_ss_r, d_ss_i, d_sl_r, d_sl_i, tjlr, tjli, tjsr, tjsi, tksr, tksi);
         }
     }
 }
 
-/* Contract (SS|LL) int2e_spsp1_spinor from screened quartet table using OpenMP. */
-static void dcb_jk_ssll(int nbas, const int *sh_off, const int *sh_dim, int n2c, double c1_sq,
-    const double *q_ll, const double *q_ss, const double *dmax_ll, const double *dmax_ss,
+/* Contract (SS|LL) int2e_spsp1_spinor from 4x Kramers-reduced sparse quartet table. */
+static void dcb_jk_ssll(int nbas, const int *sh_off, const int *sh_dim, const int *kbar, const int *sh_ang,
+    int n2c, double c1_sq, const double *q_ll, const double *q_ss, const double *dmax_ll, const double *dmax_ss,
     const double *dmax_sl, const double *d_ll_r, const double *d_ll_i,
     const double *d_ss_r, const double *d_ss_i, const double *d_sl_r, const double *d_sl_i,
     int nth, double *tl_acc, const dcb_qcache *qc,
     double *j_ll_r, double *j_ll_i, double *j_ss_r, double *j_ss_i,
     double *k_sl_r, double *k_sl_i, double *k_ls_r, double *k_ls_i) {
+    (void)sh_dim;
     if (!qc || !qc->slabs || qc->nq <= 0 || c1_sq == 0.0)
         return;
     const int64_t n22 = (int64_t)n2c * n2c;
     const double q_thr = _DCB_SCHWARZ_TOL / fabs(c1_sq);
     memset(tl_acc, 0, (size_t)nth * 6 * (size_t)n22 * sizeof(double));
 
-#ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 32) num_threads(nth)
-#endif
     for (int64_t q = 0; q < qc->nq; q++) {
         const dcb_qrec *rc = NULL;
         const double *dat = NULL;
-        dcb_qcache_loc(qc, q, &rc, &dat);
+        const uint32_t *idx = NULL;
+        dcb_qcache_loc(qc, q, &rc, &dat, &idx);
         const int ish = rc->ish, jsh = rc->jsh, ksh = rc->ksh, lsh = rc->lsh;
+        const int has_ket_swap = (ish < jsh && ksh < lsh);
         const double qss = q_ss[ish * nbas + jsh];
         const double qll = q_ll[ksh * nbas + lsh];
         double dm = dmax_ss[ish * nbas + jsh];
@@ -767,6 +831,12 @@ static void dcb_jk_ssll(int nbas, const int *sh_off, const int *sh_dim, int n2c,
         if (d1 > dm) dm = d1;
         if (d2 > dm) dm = d2;
         if (d3 > dm) dm = d3;
+        if (has_ket_swap) {
+            const double d4 = dmax_sl[jsh * nbas + lsh];
+            const double d5 = dmax_sl[ish * nbas + ksh];
+            if (d4 > dm) dm = d4;
+            if (d5 > dm) dm = d5;
+        }
         if (qss * qll * dm < q_thr) continue;
 #ifdef _OPENMP
         const int tid = omp_get_thread_num();
@@ -775,20 +845,19 @@ static void dcb_jk_ssll(int nbas, const int *sh_off, const int *sh_dim, int n2c,
 #endif
         double *acc = tl_acc + (size_t)tid * 6 * (size_t)n22;
         const int conj_dist = (ish != jsh || ksh != lsh);
-        const double wj = conj_dist ? c1_sq : 0.5 * c1_sq;
-        dcb_contract_ssll_block(n2c, sh_off[ish], sh_dim[ish], sh_off[jsh], sh_dim[jsh],
-            sh_off[ksh], sh_dim[ksh], sh_off[lsh], sh_dim[lsh], conj_dist, c1_sq, wj,
-            dat, d_ll_r, d_ll_i, d_ss_r, d_ss_i, d_sl_r, d_sl_i,
+        const double wj = (ish == jsh && ksh == lsh) ? 0.5 * c1_sq : c1_sq;
+        dcb_contract_ssll_block(n2c, sh_off[ish], sh_off[jsh], sh_off[ksh], sh_off[lsh],
+            conj_dist, has_ket_swap, sh_ang[ish] + sh_ang[jsh], sh_ang[ksh] + sh_ang[lsh], c1_sq, wj, rc->nnz, dat, idx, kbar,
+            d_ll_r, d_ll_i, d_ss_r, d_ss_i, d_sl_r, d_sl_i,
             acc + 0 * n22, acc + 1 * n22, acc + 2 * n22, acc + 3 * n22, acc + 4 * n22, acc + 5 * n22);
     }
     for (int t = 0; t < nth; t++) {
         const double *acc = tl_acc + (size_t)t * 6 * (size_t)n22;
         dcb_add_herm(n2c, acc + 0 * n22, acc + 1 * n22, j_ll_r, j_ll_i);
         dcb_add_herm(n2c, acc + 2 * n22, acc + 3 * n22, j_ss_r, j_ss_i);
-        const double *tksr = acc + 4 * n22, *tksi = acc + 5 * n22;
         for (int64_t k = 0; k < n22; k++) {
-            k_sl_r[k] += tksr[k];
-            k_sl_i[k] += tksi[k];
+            k_sl_r[k] += acc[4 * n22 + k];
+            k_sl_i[k] += acc[5 * n22 + k];
         }
     }
     for (int64_t p = 0; p < n2c; p++) {
@@ -799,53 +868,45 @@ static void dcb_jk_ssll(int nbas, const int *sh_off, const int *sh_dim, int n2c,
     }
 }
 
-static inline void dcb_contract_gb_lsls_block(int n2c, int oi, int di, int oj, int dj, int ok, int dk, int ol, int dl,
-    int sym_swap, double pref, const double *restrict buf,
+static inline void dcb_contract_gb_lsls_block(int n2c, int oi, int oj, int ok, int ol,
+    int sym_swap, double pref, int nnz, const double *restrict val, const uint32_t *restrict idx,
     const double *restrict d_sl_r, const double *restrict d_sl_i,
     double *restrict ljr, double *restrict lji, double *restrict lkr, double *restrict lki) {
-    for (int s = 0; s < dl; s++) {
-        const int64_t ls = ol + s;
-        const double *restrict dli_r_p = d_sl_r + ls * n2c + oi;
-        const double *restrict dli_i_p = d_sl_i + ls * n2c + oi;
-        for (int r = 0; r < dk; r++) {
-            const int64_t kr_idx = ok + r;
-            const int64_t kl_idx = kr_idx * n2c + ls;
-            const double dlk_r = d_sl_r[ls * n2c + kr_idx], dlk_i = d_sl_i[ls * n2c + kr_idx];
-            double jkl_r = 0.0, jkl_i = 0.0;
-            for (int q = 0; q < dj; q++) {
-                const int64_t jq = oj + q;
-                const double djk_r = d_sl_r[jq * n2c + kr_idx], djk_i = d_sl_i[jq * n2c + kr_idx];
-                const int64_t base = ((int64_t)(s * dk + r) * dj + q) * di;
-                const double *restrict dji_r_p = d_sl_r + jq * n2c + oi;
-                const double *restrict dji_i_p = d_sl_i + jq * n2c + oi;
-                double kkj_r = 0.0, kkj_i = 0.0;
-                for (int p = 0; p < di; p++) {
-                    const int64_t ip = oi + p;
-                    const double vr = pref * buf[2 * (base + p)];
-                    const double vi = pref * buf[2 * (base + p) + 1];
-                    const int64_t ij_idx = ip * n2c + jq;
-                    ljr[ij_idx] += vr * dlk_r - vi * dlk_i;
-                    lji[ij_idx] += vr * dlk_i + vi * dlk_r;
-                    const int64_t il_idx = ip * n2c + ls;
-                    lkr[il_idx] += vr * djk_r - vi * djk_i;
-                    lki[il_idx] += vr * djk_i + vi * djk_r;
-                    if (sym_swap) {
-                        jkl_r += vr * dji_r_p[p] - vi * dji_i_p[p];
-                        jkl_i += vr * dji_i_p[p] + vi * dji_r_p[p];
-                        kkj_r += vr * dli_r_p[p] - vi * dli_i_p[p];
-                        kkj_i += vr * dli_i_p[p] + vi * dli_r_p[p];
-                    }
-                }
-                if (sym_swap) {
-                    const int64_t kj_idx = kr_idx * n2c + jq;
-                    lkr[kj_idx] += kkj_r;
-                    lki[kj_idx] += kkj_i;
-                }
-            }
-            if (sym_swap) {
-                ljr[kl_idx] += jkl_r;
-                lji[kl_idx] += jkl_i;
-            }
+    if (sym_swap) {
+        for (int m = 0; m < nnz; m++) {
+            const uint32_t pk = idx[m];
+            const int64_t ip = oi + (int)(pk >> 24);
+            const int64_t jq = oj + (int)((pk >> 16) & 0xFFu);
+            const int64_t kr = ok + (int)((pk >> 8) & 0xFFu);
+            const int64_t ls = ol + (int)(pk & 0xFFu);
+            const double vr = pref * val[2 * m], vi = pref * val[2 * m + 1];
+            const int64_t ij = ip * n2c + jq, ji = jq * n2c + ip;
+            const int64_t kl = kr * n2c + ls, lk = ls * n2c + kr;
+            const int64_t il = ip * n2c + ls, jk = jq * n2c + kr;
+            const int64_t kj = kr * n2c + jq, li = ls * n2c + ip;
+            ljr[ij] += vr * d_sl_r[lk] - vi * d_sl_i[lk];
+            lji[ij] += vr * d_sl_i[lk] + vi * d_sl_r[lk];
+            lkr[il] += vr * d_sl_r[jk] - vi * d_sl_i[jk];
+            lki[il] += vr * d_sl_i[jk] + vi * d_sl_r[jk];
+            ljr[kl] += vr * d_sl_r[ji] - vi * d_sl_i[ji];
+            lji[kl] += vr * d_sl_i[ji] + vi * d_sl_r[ji];
+            lkr[kj] += vr * d_sl_r[li] - vi * d_sl_i[li];
+            lki[kj] += vr * d_sl_i[li] + vi * d_sl_r[li];
+        }
+    } else {
+        for (int m = 0; m < nnz; m++) {
+            const uint32_t pk = idx[m];
+            const int64_t ip = oi + (int)(pk >> 24);
+            const int64_t jq = oj + (int)((pk >> 16) & 0xFFu);
+            const int64_t kr = ok + (int)((pk >> 8) & 0xFFu);
+            const int64_t ls = ol + (int)(pk & 0xFFu);
+            const double vr = pref * val[2 * m], vi = pref * val[2 * m + 1];
+            const int64_t ij = ip * n2c + jq, lk = ls * n2c + kr;
+            const int64_t il = ip * n2c + ls, jk = jq * n2c + kr;
+            ljr[ij] += vr * d_sl_r[lk] - vi * d_sl_i[lk];
+            lji[ij] += vr * d_sl_i[lk] + vi * d_sl_r[lk];
+            lkr[il] += vr * d_sl_r[jk] - vi * d_sl_i[jk];
+            lki[il] += vr * d_sl_i[jk] + vi * d_sl_r[jk];
         }
     }
 }
@@ -854,19 +915,19 @@ static void dcb_jk_gb_lsls(int nbas, const int *sh_off, const int *sh_dim, int n
     const double *q_ls, const double *dmax_sl, const double *d_sl_r, const double *d_sl_i,
     int nth, double *tl_acc, const dcb_qcache *qc,
     double *tj_r, double *tj_i, double *tk_r, double *tk_i) {
+    (void)sh_dim;
     if (!qc || !qc->slabs || qc->nq <= 0 || pref == 0.0)
         return;
     const int64_t n22 = (int64_t)n2c * n2c;
     const double q_thr = _DCB_SCHWARZ_TOL / fabs(pref);
     memset(tl_acc, 0, (size_t)nth * 4 * (size_t)n22 * sizeof(double));
 
-#ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 32) num_threads(nth)
-#endif
     for (int64_t q = 0; q < qc->nq; q++) {
         const dcb_qrec *rc = NULL;
         const double *dat = NULL;
-        dcb_qcache_loc(qc, q, &rc, &dat);
+        const uint32_t *idx = NULL;
+        dcb_qcache_loc(qc, q, &rc, &dat, &idx);
         const int ish = rc->ish, jsh = rc->jsh, ksh = rc->ksh, lsh = rc->lsh;
         const double qij = q_ls[ish * nbas + jsh];
         const double qkl = q_ls[ksh * nbas + lsh];
@@ -885,9 +946,8 @@ static void dcb_jk_gb_lsls(int nbas, const int *sh_off, const int *sh_dim, int n
 #endif
         double *acc = tl_acc + (size_t)tid * 4 * (size_t)n22;
         const int sym_swap = (ish != ksh || jsh != lsh);
-        dcb_contract_gb_lsls_block(n2c, sh_off[ish], sh_dim[ish], sh_off[jsh], sh_dim[jsh],
-            sh_off[ksh], sh_dim[ksh], sh_off[lsh], sh_dim[lsh], sym_swap, pref,
-            dat, d_sl_r, d_sl_i,
+        dcb_contract_gb_lsls_block(n2c, sh_off[ish], sh_off[jsh], sh_off[ksh], sh_off[lsh],
+            sym_swap, pref, rc->nnz, dat, idx, d_sl_r, d_sl_i,
             acc + 0 * n22, acc + 1 * n22, acc + 2 * n22, acc + 3 * n22);
     }
     for (int t = 0; t < nth; t++) {
@@ -901,79 +961,78 @@ static void dcb_jk_gb_lsls(int nbas, const int *sh_off, const int *sh_dim, int n
     }
 }
 
-static inline void dcb_contract_gb_lssl_block(int n2c, int oi, int di, int oj, int dj, int ok, int dk, int ol, int dl,
-    int sym_conj, double pref, double wk, const double *restrict buf,
+static inline void dcb_contract_gb_lssl_block(int n2c, int oi, int oj, int ok, int ol,
+    int sym_conj, double pref, double wk, int nnz, const double *restrict val, const uint32_t *restrict idx,
     const double *restrict d_ll_r, const double *restrict d_ll_i,
     const double *restrict d_ss_r, const double *restrict d_ss_i,
     const double *restrict d_ls_r, const double *restrict d_ls_i,
     double *restrict ljr, double *restrict lji,
     double *restrict kllr, double *restrict klli,
     double *restrict kssr, double *restrict kssi) {
-    for (int s = 0; s < dl; s++) {
-        const int64_t ls = ol + s;
-        const double *restrict dli_r_p = d_ll_r + ls * n2c + oi;
-        const double *restrict dli_i_p = d_ll_i + ls * n2c + oi;
-        for (int r = 0; r < dk; r++) {
-            const int64_t kr_idx = ok + r;
-            const int64_t lk_idx = ls * n2c + kr_idx;
-            const double dlk_r = d_ls_r[lk_idx], dlk_i = d_ls_i[lk_idx];
-            double jlk_r = 0.0, jlk_i = 0.0;
-            for (int q = 0; q < dj; q++) {
-                const int64_t jq = oj + q;
-                const double djk_r = d_ss_r[jq * n2c + kr_idx], djk_i = d_ss_i[jq * n2c + kr_idx];
-                const int64_t base = ((int64_t)(s * dk + r) * dj + q) * di;
-                double kkj_r = 0.0, kkj_i = 0.0;
-                for (int p = 0; p < di; p++) {
-                    const int64_t ip = oi + p;
-                    const double br = buf[2 * (base + p)], bi = buf[2 * (base + p) + 1];
-                    const double vr = pref * br, vi = pref * bi;
-                    const int64_t ij_idx = ip * n2c + jq;
-                    ljr[ij_idx] += vr * dlk_r - vi * dlk_i;
-                    lji[ij_idx] += vr * dlk_i + vi * dlk_r;
-                    if (sym_conj) {
-                        const double dij_r = d_ls_r[ij_idx], dij_i = d_ls_i[ij_idx];
-                        jlk_r += vr * dij_r + vi * dij_i;
-                        jlk_i += vr * dij_i - vi * dij_r;
-                    }
-                    const double vkr = wk * br, vki = wk * bi;
-                    kkj_r += vkr * dli_r_p[p] - vki * dli_i_p[p];
-                    kkj_i += vkr * dli_i_p[p] + vki * dli_r_p[p];
-                    const int64_t il_idx = ip * n2c + ls;
-                    kllr[il_idx] += vkr * djk_r - vki * djk_i;
-                    klli[il_idx] += vkr * djk_i + vki * djk_r;
-                }
-                const int64_t kj_idx = kr_idx * n2c + jq;
-                kssr[kj_idx] += kkj_r;
-                kssi[kj_idx] += kkj_i;
-            }
-            if (sym_conj) {
-                ljr[lk_idx] += jlk_r;
-                lji[lk_idx] += jlk_i;
-            }
+    if (sym_conj) {
+        for (int m = 0; m < nnz; m++) {
+            const uint32_t pk = idx[m];
+            const int64_t ip = oi + (int)(pk >> 24);
+            const int64_t jq = oj + (int)((pk >> 16) & 0xFFu);
+            const int64_t kr = ok + (int)((pk >> 8) & 0xFFu);
+            const int64_t ls = ol + (int)(pk & 0xFFu);
+            const double br = val[2 * m], bi = val[2 * m + 1];
+            const double vr = pref * br, vi = pref * bi;
+            const double vkr = wk * br, vki = wk * bi;
+            const int64_t ij = ip * n2c + jq, lk = ls * n2c + kr;
+            const int64_t il = ip * n2c + ls, li = ls * n2c + ip;
+            const int64_t jk = jq * n2c + kr, kj = kr * n2c + jq;
+            ljr[ij] += vr * d_ls_r[lk] - vi * d_ls_i[lk];
+            lji[ij] += vr * d_ls_i[lk] + vi * d_ls_r[lk];
+            ljr[lk] += vr * d_ls_r[ij] + vi * d_ls_i[ij];
+            lji[lk] += vr * d_ls_i[ij] - vi * d_ls_r[ij];
+            kllr[il] += vkr * d_ss_r[jk] - vki * d_ss_i[jk];
+            klli[il] += vkr * d_ss_i[jk] + vki * d_ss_r[jk];
+            kssr[kj] += vkr * d_ll_r[li] - vki * d_ll_i[li];
+            kssi[kj] += vkr * d_ll_i[li] + vki * d_ll_r[li];
+        }
+    } else {
+        for (int m = 0; m < nnz; m++) {
+            const uint32_t pk = idx[m];
+            const int64_t ip = oi + (int)(pk >> 24);
+            const int64_t jq = oj + (int)((pk >> 16) & 0xFFu);
+            const int64_t kr = ok + (int)((pk >> 8) & 0xFFu);
+            const int64_t ls = ol + (int)(pk & 0xFFu);
+            const double br = val[2 * m], bi = val[2 * m + 1];
+            const double vr = pref * br, vi = pref * bi;
+            const double vkr = wk * br, vki = wk * bi;
+            const int64_t ij = ip * n2c + jq, lk = ls * n2c + kr;
+            const int64_t il = ip * n2c + ls, li = ls * n2c + ip;
+            const int64_t jk = jq * n2c + kr, kj = kr * n2c + jq;
+            ljr[ij] += vr * d_ls_r[lk] - vi * d_ls_i[lk];
+            lji[ij] += vr * d_ls_i[lk] + vi * d_ls_r[lk];
+            kllr[il] += vkr * d_ss_r[jk] - vki * d_ss_i[jk];
+            klli[il] += vkr * d_ss_i[jk] + vki * d_ss_r[jk];
+            kssr[kj] += vkr * d_ll_r[li] - vki * d_ll_i[li];
+            kssi[kj] += vkr * d_ll_i[li] + vki * d_ll_r[li];
         }
     }
 }
 
-/* Contract Gaunt/Breit LSSL integral from screened quartet table using OpenMP. */
 static void dcb_jk_gb_lssl(int nbas, const int *sh_off, const int *sh_dim, int n2c, double pref,
     const double *q_ls, const double *dmax_ll, const double *dmax_ss, const double *dmax_ls,
     const double *d_ll_r, const double *d_ll_i, const double *d_ss_r, const double *d_ss_i,
     const double *d_ls_r, const double *d_ls_i,
     int nth, double *tl_acc, const dcb_qcache *qc,
     double *tj_r, double *tj_i, double *k_ll_r, double *k_ll_i, double *k_ss_r, double *k_ss_i) {
+    (void)sh_dim;
     if (!qc || !qc->slabs || qc->nq <= 0 || pref == 0.0)
         return;
     const int64_t n22 = (int64_t)n2c * n2c;
     const double q_thr = _DCB_SCHWARZ_TOL / fabs(pref);
     memset(tl_acc, 0, (size_t)nth * 6 * (size_t)n22 * sizeof(double));
 
-#ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 32) num_threads(nth)
-#endif
     for (int64_t q = 0; q < qc->nq; q++) {
         const dcb_qrec *rc = NULL;
         const double *dat = NULL;
-        dcb_qcache_loc(qc, q, &rc, &dat);
+        const uint32_t *idx = NULL;
+        dcb_qcache_loc(qc, q, &rc, &dat, &idx);
         const int ish = rc->ish, jsh = rc->jsh, ksh = rc->ksh, lsh = rc->lsh;
         const double qij = q_ls[ish * nbas + jsh];
         const double qlk = q_ls[lsh * nbas + ksh];
@@ -993,9 +1052,8 @@ static void dcb_jk_gb_lssl(int nbas, const int *sh_off, const int *sh_dim, int n
         double *acc = tl_acc + (size_t)tid * 6 * (size_t)n22;
         const int sym_conj = (ish != lsh || jsh != ksh);
         const double wk = sym_conj ? pref : 0.5 * pref;
-        dcb_contract_gb_lssl_block(n2c, sh_off[ish], sh_dim[ish], sh_off[jsh], sh_dim[jsh],
-            sh_off[ksh], sh_dim[ksh], sh_off[lsh], sh_dim[lsh], sym_conj, pref, wk,
-            dat, d_ll_r, d_ll_i, d_ss_r, d_ss_i, d_ls_r, d_ls_i,
+        dcb_contract_gb_lssl_block(n2c, sh_off[ish], sh_off[jsh], sh_off[ksh], sh_off[lsh],
+            sym_conj, pref, wk, rc->nnz, dat, idx, d_ll_r, d_ll_i, d_ss_r, d_ss_i, d_ls_r, d_ls_i,
             acc + 0 * n22, acc + 1 * n22, acc + 2 * n22, acc + 3 * n22, acc + 4 * n22, acc + 5 * n22);
     }
     for (int t = 0; t < nth; t++) {
@@ -1135,7 +1193,7 @@ static int dcb_build_1e_metric(const gdft_blas *bl, const gdft_dcb_cint *ci, int
 
 /* Build 4c two-electron matrix G = J - K from density (or Delta-D) via screened quartet tables. */
 static void dcb_build_g(const gdft_dcb_cfg *cfg,
-    const int *sh_off, const int *sh_dim, int n2c, double c1_sq, double c1_q4,
+    const int *sh_off, const int *sh_dim, const int *kbar, const int *sh_ang, int n2c, double c1_sq, double c1_q4,
     const double *q_ll, const double *q_ss, const double *q_ls,
     const dcb_qcache *qc_ll, const dcb_qcache *qc_ssll, const dcb_qcache *qc_ss,
     const dcb_qcache *qc_gb_lsls, const dcb_qcache *qc_gb_lssl,
@@ -1171,12 +1229,12 @@ static void dcb_build_g(const gdft_dcb_cfg *cfg,
     dcb_dmax_block(nbas, sh_off, sh_dim, n2c, d_sl_r, d_sl_i, dm_sl);
 
     memset(j_ll_r, 0, (size_t)(16 * n22) * sizeof(double));
-    dcb_jk_sym2(nbas, sh_off, sh_dim, n2c, 1.0, q_ll, dm_ll, d_ll_r, d_ll_i, nth, tl_acc, qc_ll,
+    dcb_jk_sym2(nbas, sh_off, sh_dim, kbar, sh_ang, n2c, 1.0, q_ll, dm_ll, d_ll_r, d_ll_i, nth, tl_acc, qc_ll,
         j_ll_r, j_ll_i, k_ll_r, k_ll_i);
-    dcb_jk_ssll(nbas, sh_off, sh_dim, n2c, c1_sq, q_ll, q_ss, dm_ll, dm_ss, dm_sl,
+    dcb_jk_ssll(nbas, sh_off, sh_dim, kbar, sh_ang, n2c, c1_sq, q_ll, q_ss, dm_ll, dm_ss, dm_sl,
         d_ll_r, d_ll_i, d_ss_r, d_ss_i, d_sl_r, d_sl_i, nth, tl_acc, qc_ssll,
         j_ll_r, j_ll_i, j_ss_r, j_ss_i, k_sl_r, k_sl_i, k_ls_r, k_ls_i);
-    dcb_jk_sym2(nbas, sh_off, sh_dim, n2c, c1_q4, q_ss, dm_ss, d_ss_r, d_ss_i, nth, tl_acc, qc_ss,
+    dcb_jk_sym2(nbas, sh_off, sh_dim, kbar, sh_ang, n2c, c1_q4, q_ss, dm_ss, d_ss_r, d_ss_i, nth, tl_acc, qc_ss,
         j_ss_r, j_ss_i, k_ss_r, k_ss_i);
     if (cfg->mode == GDFT_DCB_GAUNT || cfg->mode == GDFT_DCB_BREIT) {
         const double gb_pref = (cfg->mode == GDFT_DCB_GAUNT) ? -c1_sq : c1_sq;
@@ -1298,6 +1356,8 @@ int gdft_dcb_scf(const void *blas_v, const gdft_dcb_cint *ci, const int *atm, co
     double *q_ll = gdft_take((size_t)nb2 * sizeof(double));
     double *q_ss = gdft_take((size_t)nb2 * sizeof(double));
     double *q_ls = gdft_take((size_t)nb2 * sizeof(double));
+    int *kbar = gdft_take((size_t)n2c * sizeof(int));
+    int *sh_ang = gdft_take((size_t)nbas * sizeof(int));
     double *dmax_buf = gdft_take((size_t)(4 * nb2) * sizeof(double));
     double *tl_buf = gdft_take((size_t)nth * bsz * sizeof(double));
     double *tl_cache = gdft_take((size_t)nth * cache_len * sizeof(double));
@@ -1317,13 +1377,14 @@ int gdft_dcb_scf(const void *blas_v, const gdft_dcb_cint *ci, const int *atm, co
     double *e_hr = gdft_take((size_t)_DCB_MAX_DIIS * (size_t)n42 * sizeof(double));
     double *e_hi = gdft_take((size_t)_DCB_MAX_DIIS * (size_t)n42 * sizeof(double));
     double *b_buf = gdft_take((size_t)(24 * n22) * sizeof(double));
-    if (!q_ll || !q_ss || !q_ls || !dmax_buf || !tl_buf || !tl_cache || !tl_acc || !f4_r || !f4_i || !g4_r || !g4_i
+    if (!kbar || !sh_ang || !q_ll || !q_ss || !q_ls || !dmax_buf || !tl_buf || !tl_cache || !tl_acc || !f4_r || !f4_i || !g4_r || !g4_i
         || !fo_r || !fo_i || !tmp_r || !tmp_i || !c4_r || !c4_i || !d4_r || !d4_i
         || !dp_r || !dp_i || !ev || !f_hr || !f_hi || !e_hr || !e_hi || !b_buf) {
         gdft_arena_free(mk);
         return -4;
     }
 
+    dcb_kramers_init(nbas, bas, sh_off, sh_dim, kbar, sh_ang);
     dcb_schwarz_pair(fn_llll, 0, natm, nbas, atm, bas, env, sh_dim, maxd, nth, tl_buf, tl_cache, cache_len, q_ll);
     dcb_schwarz_pair(fn_ssss, 0, natm, nbas, atm, bas, env, sh_dim, maxd, nth, tl_buf, tl_cache, cache_len, q_ss);
     if (fn_gb_lssl)
@@ -1350,9 +1411,9 @@ int gdft_dcb_scf(const void *blas_v, const gdft_dcb_cint *ci, const int *atm, co
         qrc |= dcb_qcache_build_gb(fn_gb_lsls, 0, natm, nbas, atm, bas, env, sh_dim, maxd, gb_pref, q_ls, nth, tl_buf, tl_cache, cache_len, &qc_gb_lsls);
         qrc |= dcb_qcache_build_gb(fn_gb_lssl, 1, natm, nbas, atm, bas, env, sh_dim, maxd, gb_pref, q_ls, nth, tl_buf, tl_cache, cache_len, &qc_gb_lssl);
     }
-    qrc |= dcb_qcache_build_sym2(fn_ssss, natm, nbas, atm, bas, env, sh_dim, maxd, c1_q4 * d_ss_bound, q_ss, nth, tl_buf, tl_cache, cache_len, &qc_ss);
-    qrc |= dcb_qcache_build_ssll(fn_ssll, natm, nbas, atm, bas, env, sh_dim, maxd, c1_sq, q_ll, q_ss, nth, tl_buf, tl_cache, cache_len, &qc_ssll);
-    qrc |= dcb_qcache_build_sym2(fn_llll, natm, nbas, atm, bas, env, sh_dim, maxd, 1.0, q_ll, nth, tl_buf, tl_cache, cache_len, &qc_ll);
+    qrc |= dcb_qcache_build_sym2(fn_ssss, natm, nbas, atm, bas, env, sh_off, sh_dim, kbar, maxd, c1_q4 * d_ss_bound, q_ss, nth, tl_buf, tl_cache, cache_len, &qc_ss);
+    qrc |= dcb_qcache_build_ssll(fn_ssll, natm, nbas, atm, bas, env, sh_off, sh_dim, kbar, maxd, c1_sq, q_ll, q_ss, nth, tl_buf, tl_cache, cache_len, &qc_ssll);
+    qrc |= dcb_qcache_build_sym2(fn_llll, natm, nbas, atm, bas, env, sh_off, sh_dim, kbar, maxd, 1.0, q_ll, nth, tl_buf, tl_cache, cache_len, &qc_ll);
     if (qrc != 0) {
         dcb_qcache_free(&qc_gb_lssl); dcb_qcache_free(&qc_gb_lsls);
         dcb_qcache_free(&qc_ll); dcb_qcache_free(&qc_ssll); dcb_qcache_free(&qc_ss);
@@ -1376,12 +1437,12 @@ int gdft_dcb_scf(const void *blas_v, const gdft_dcb_cint *ci, const int *atm, co
             if (dd_max > 0.5) do_full = 1;
         }
         if (do_full) {
-            dcb_build_g(cfg, sh_off, sh_dim, n2c, c1_sq, c1_q4,
+            dcb_build_g(cfg, sh_off, sh_dim, kbar, sh_ang, n2c, c1_sq, c1_q4,
                 q_ll, q_ss, q_ls, &qc_ll, &qc_ssll, &qc_ss, &qc_gb_lsls, &qc_gb_lssl,
                 d4_r, d4_i, nth, b_buf, dmax_buf, tl_acc, g4_r, g4_i);
             has_prev_g = 1;
         } else {
-            dcb_build_g(cfg, sh_off, sh_dim, n2c, c1_sq, c1_q4,
+            dcb_build_g(cfg, sh_off, sh_dim, kbar, sh_ang, n2c, c1_sq, c1_q4,
                 q_ll, q_ss, q_ls, &qc_ll, &qc_ssll, &qc_ss, &qc_gb_lsls, &qc_gb_lssl,
                 dd_r, dd_i, nth, b_buf, dmax_buf, tl_acc, dg_r, dg_i);
             for (int64_t k = 0; k < n42; k++) { g4_r[k] += dg_r[k]; g4_i[k] += dg_i[k]; }
