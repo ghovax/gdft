@@ -1042,7 +1042,7 @@ def calc_opt_ase_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             symbols.append(parts[0])
             positions.append([float(parts[1]), float(parts[2]), float(parts[3])])
     atoms = Atoms(symbols=symbols, positions=positions)
-    atoms.calc = gdft.ase.GDFTCalculator(
+    atoms.calc = gdft.GDFTCalculator(
         xc="pbe", basis=mol.basis, charge=mol.charge, spin=mol.spin, nthreads=0
     )
     dyn = BFGS(atoms, logfile=None, trajectory=None)
@@ -2682,7 +2682,7 @@ def calc_cvs_rixs(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     )
     wloss = np.ascontiguousarray(np.linspace(0.0, 0.5, 16), dtype=np.float64)
     n_core, n_val = 2, 2
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         job.scf_err = 1e-10
         job.cc_tol = 1e-10
@@ -2863,7 +2863,7 @@ def calc_qmmm_pol(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     ]
     fn.restype = ctypes.c_int
 
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         cfg = _PolCfg(2.1304, 1e-10, 1e-10, 64, 64, 8, 1)
         res = _PolRes()
@@ -2961,7 +2961,7 @@ def calc_wf_in_dft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     nocc_tot = int(mol.nelectron) // 2
     nocc_a = max(1, nocc_tot // 2)
 
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         cfg = _EmbCfg(1, 1, nocc_a, 0, 1.0e6, 1e-10, 64, 8, 200, 1e-10)
         res = _EmbRes()
@@ -3028,7 +3028,7 @@ def calc_aimd_nve(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         mp = mp_p.contents
         pts.append((float(mp.e_tot), float(mp.temp_k)))
 
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         job.tol_e = 1e-10
         job.tol_g = 1e-8
@@ -3093,7 +3093,7 @@ def calc_fssh_ci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     ]
     lib.gdft_td_nacv.restype = ctypes.c_int
 
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         job.td_nstates = 3
         job.td_tda = 1
@@ -3330,10 +3330,10 @@ def calc_trexio_roundtrip(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     e_ev = float((e_ha * _u.hartree).to("eV").magnitude)
     e_rt = float((e_ev * _u.eV).to("hartree").magnitude)
 
-    tx_txt = gdft.interop.to_trexio(mf)
-    tx_res = gdft.interop.from_trexio(tx_txt)
-    md_txt = gdft.interop.to_molden(mf)
-    md_res = gdft.interop.from_molden(md_txt)
+    tx_txt = gdft.tools.to_trexio(mf)
+    tx_res = gdft.tools.from_trexio(tx_txt)
+    md_txt = gdft.tools.to_molden(mf)
+    md_res = gdft.tools.from_molden(md_txt)
 
     mo_orig = np.asarray(mf.mo_energy, dtype=np.float64)
     mo_tx = np.asarray(tx_res["mo_energy"], dtype=np.float64)
@@ -3860,7 +3860,7 @@ def calc_neo_dft(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
     lib16 = require_lib_gdft()
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         qidx = (ctypes.c_int * 1)(_first_hydrogen_idx(mol))
         cfg = ffi.gdft_neo_cfg()
@@ -4030,7 +4030,7 @@ def calc_gcdft_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
     lib16 = require_lib_gdft()
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         cfg = ffi.gdft_gcdft_cfg()
         cfg.u_she_v = 0.0
@@ -4085,7 +4085,7 @@ def calc_fmo_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
     lib16 = require_lib_gdft()
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         nfrag, labels = _frag_labels(spec, mol.natm)
         af = (ctypes.c_int * mol.natm)(*labels)
@@ -4153,8 +4153,8 @@ def calc_oniom_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf_lo = _make_mf(mol, None)
     lib = require_lib_gdft()
     lib16 = require_lib_gdft()
-    job, _inp, func_hi, _b1 = gdft.interop._c_job_mf(mf_hi, nthreads=2)
-    job_lo, _inp_lo, func_lo, _b2 = gdft.interop._c_job_mf(mf_lo, nthreads=2)
+    job, _inp, func_hi, _b1 = gdft.ad._c_job_mf(mf_hi, nthreads=2)
+    job_lo, _inp_lo, func_lo, _b2 = gdft.ad._c_job_mf(mf_lo, nthreads=2)
     try:
         _, labels = _frag_labels(spec, mol.natm)
         lay = (ctypes.c_int * mol.natm)(*[0 if v == 0 else 1 for v in labels])
@@ -4301,7 +4301,7 @@ def calc_neb_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
     lib16 = require_lib_gdft()
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         x0 = np.ascontiguousarray(
             mol.atom_coords(unit="Bohr").reshape(-1), dtype=np.float64
@@ -4457,7 +4457,7 @@ def calc_mode_track_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe")
     lib = require_lib_gdft()
     lib16 = require_lib_gdft()
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         mass = _atom_masses(mol)
         dof = 3 * mol.natm
@@ -4549,7 +4549,7 @@ def calc_aimd_nvt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         mp = mp_p.contents
         pts.append((float(mp.e_tot), float(mp.temp_k)))
 
-    job, _inp, func, _buf = gdft.interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = gdft.ad._c_job_mf(mf, nthreads=2)
     try:
         xyz_out = np.zeros(3 * mol.natm, dtype=np.float64)
         res = ffi.gdft_res()
@@ -8271,4 +8271,515 @@ def calc_qmmm_b3lyp_tzvp_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, An
         "qm_natm": qm_natm,
         "nao_qm": int(mol_qm.nao),
         "converged": bool(xtb_real.converged and xtb_qm.converged and mf_qm.converged),
+    }
+
+
+_SAC_FERMI_SIGMA = 0.005
+
+
+def _sac_mol(spec: MoleculeSpec) -> gdft.Mole:
+    """Build mixed-basis / ECP Mole for a single-atom catalyst specification."""
+    basis_spec = spec.extra.get("basis_map", spec.basis)
+    ecp_spec = spec.extra.get("ecp")
+    return gdft.M(
+        atom=spec.atoms,
+        basis=basis_spec,
+        ecp=ecp_spec,
+        charge=spec.charge,
+        spin=spec.spin,
+        unit="Angstrom",
+    )
+
+
+_SAC_PURE_XCS = frozenset(("pbe", "r2scan", "lda", "svwn"))
+
+
+def _sac_uks(
+    mol: gdft.Mole,
+    xc: str,
+    *,
+    disp: str | None = None,
+    fermi: bool = False,
+    solvent: str | None = None,
+) -> Any:
+    """Construct RIJCOSX/RI-J UKS mean-field solver with optional dispersion, Fermi smearing, and CPCM."""
+    mf = gdft.dft.UKS(mol, xc=xc).density_fit(auxbasis="def2-universal-jfit")
+    if xc.lower() not in _SAC_PURE_XCS:
+        mf = mf.COSX(True)
+    if disp is not None:
+        mf = mf.dispersion(disp)
+    if solvent is not None:
+        mf = gdft.solvent.SMD(mf, solvent=solvent)
+    if fermi:
+        mf.fermi = _SAC_FERMI_SIGMA
+    return mf
+
+
+def _sac_rks(
+    mol: gdft.Mole,
+    xc: str,
+    *,
+    disp: str | None = None,
+) -> Any:
+    """Construct RIJCOSX/RI-J RKS mean-field solver with optional empirical dispersion."""
+    mf = gdft.dft.RKS(mol, xc=xc).density_fit(auxbasis="def2-universal-jfit")
+    if xc.lower() not in _SAC_PURE_XCS:
+        mf = mf.COSX(True)
+    if disp is not None:
+        mf = mf.dispersion(disp)
+    return mf
+
+
+@register_calc(
+    "sp_ub3lyp_d3_fermi_genecp",
+    category="scf",
+    tags=("sac", "genecp", "fermi", "intermediate_scale"),
+    applies=lambda m: m.name in {"gcn_ptcl_2l_c1", "gcn_pt_2l_c1"},
+    default_timeout=600.0,
+    cost_rank=72,
+)
+def calc_sp_ub3lyp_d3_fermi_genecp(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Unrestricted B3LYP-D3 single point with Fermi smearing and mixed GenECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_uks(mol_g, "b3lyp", disp="d3", fermi=True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "grad_ub3lyp_d3_fermi_genecp",
+    category="grad",
+    tags=("sac", "genecp", "fermi", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_ptcl_2l_c1",
+    default_timeout=600.0,
+    cost_rank=76,
+)
+def calc_grad_ub3lyp_d3_fermi_genecp(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Unrestricted B3LYP-D3 analytic nuclear gradient with Fermi smearing and GenECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_uks(mol_g, "b3lyp", disp="d3", fermi=True).run()
+    grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+        "grad_norm": float(np.linalg.norm(grad)),
+        "grad_max": float(np.max(np.abs(grad))),
+    }
+
+
+@register_calc(
+    "sp_upbe_d3bj_fermi_genecp",
+    category="scf",
+    tags=("sac", "genecp", "fermi", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_ptcl_2l_c1",
+    default_timeout=600.0,
+    cost_rank=68,
+)
+def calc_sp_upbe_d3bj_fermi_genecp(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Unrestricted PBE-D3BJ single point with Fermi smearing and mixed GenECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_uks(mol_g, "pbe", disp="d3bj", fermi=True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "tda_ris_ub3lyp_d3_n30_genecp",
+    category="td",
+    tags=("sac", "genecp", "td", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_pt_2l_c1",
+    default_timeout=600.0,
+    cost_rank=78,
+)
+def calc_tda_ris_ub3lyp_d3_n30_genecp(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Unrestricted B3LYP-D3 Fermi GenECP with 30-root TDA-ris excited states."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_uks(mol_g, "b3lyp", disp="d3", fermi=True).run()
+    td = gdft.tdscf.TDA(mf, nstates=30, ris=True).run()
+    e_ha = td.e
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and td.converged),
+        "nstates": len(e_ev) if e_ev is not None else 0,
+        "exc_ev_0": float(e_ev[0]) if e_ev is not None and len(e_ev) > 0 else None,
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "opt_frozen_ub3lyp_d3_genecp",
+    category="opt",
+    tags=("sac", "genecp", "opt", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_ptcl_1l_c1",
+    default_timeout=600.0,
+    cost_rank=80,
+)
+def calc_opt_frozen_ub3lyp_d3_genecp(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Partial frozen-support optimization relaxing the active N6+PtCl pocket via ASE FixAtoms."""
+    del mol
+    from ase import Atoms
+    from ase.calculators.calculator import Calculator, all_changes
+    from ase.constraints import FixAtoms
+    from ase.optimize import LBFGS
+
+    lines = [ln.strip().split() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+    syms = [p[0] for p in lines]
+    pos0 = np.array([[float(x) for x in p[1:4]] for p in lines], dtype=np.float64)
+    frozen = list(spec.extra.get("frozen_atoms", ()))
+    basis_spec = spec.extra.get("basis_map", spec.basis)
+    ecp_spec = spec.extra.get("ecp")
+    ha_to_ev = gdft._units.HARTREE_EV
+    ang_per_bohr = gdft._units.BOHR
+
+    class _SacCalc(Calculator):
+        implemented_properties: ClassVar[list[str]] = ["energy", "forces"]
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.last_e_ha: float = 0.0
+            self.all_conv: bool = True
+
+        def calculate(
+            self,
+            atoms: Any = None,
+            properties: list[str] | None = None,
+            system_changes: Any = all_changes,
+        ) -> None:
+            super().calculate(atoms, properties or ["energy"], system_changes)
+            coords = atoms.get_positions()
+            atom_str = "\n".join(
+                f"{s} {c[0]:.8f} {c[1]:.8f} {c[2]:.8f}"
+                for s, c in zip(atoms.get_chemical_symbols(), coords, strict=True)
+            )
+            m_cur = gdft.M(
+                atom=atom_str,
+                basis=basis_spec,
+                ecp=ecp_spec,
+                charge=spec.charge,
+                spin=spec.spin,
+                unit="Angstrom",
+            )
+            mf_cur = _sac_uks(m_cur, "b3lyp", disp="d3", fermi=True).run()
+            self.last_e_ha = float(mf_cur.e_tot)
+            self.all_conv = self.all_conv and bool(mf_cur.converged)
+            self.results["energy"] = self.last_e_ha * ha_to_ev
+            if "forces" in (properties or ["energy"]):
+                g_au = np.asarray(mf_cur.nuc_grad_method().kernel(), dtype=np.float64)
+                self.results["forces"] = -g_au * (ha_to_ev / ang_per_bohr)
+
+    calc = _SacCalc()
+    atoms = Atoms(symbols=syms, positions=pos0.copy())
+    atoms.set_constraint(FixAtoms(indices=frozen))
+    atoms.calc = calc
+    opt = LBFGS(atoms, logfile=None, trajectory=None)
+    opt.run(fmax=0.05, steps=1)
+    pos1 = atoms.get_positions()
+    frozen_disp = float(np.max(np.abs(pos1[frozen] - pos0[frozen]))) if frozen else 0.0
+    active_mask = np.ones(len(syms), dtype=bool)
+    active_mask[frozen] = False
+    active_disp = float(
+        np.max(np.linalg.norm(pos1[active_mask] - pos0[active_mask], axis=1))
+    )
+    return {
+        "energy_ha": float(calc.last_e_ha),
+        "converged": bool(calc.all_conv and frozen_disp < 1e-12 and active_disp > 0.0),
+        "frozen_max_disp_ang": frozen_disp,
+        "active_max_disp_ang": active_disp,
+        "n_frozen": len(frozen),
+    }
+
+
+@register_calc(
+    "smd_ub3lyp_d3_fermi_genecp",
+    category="solv",
+    tags=("sac", "genecp", "fermi", "solv", "intermediate_scale"),
+    applies=lambda m: m.name in {"gcn_ptcl_1l_c1", "gcn_pt_oh_1l_c1"},
+    default_timeout=600.0,
+    cost_rank=74,
+)
+def calc_smd_ub3lyp_d3_fermi_genecp(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Aqueous SMD unrestricted B3LYP-D3 with Fermi smearing and GenECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_uks(mol_g, "b3lyp", disp="d3", fermi=True, solvent="water").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "tddft_ris_b3lyp_n30_genecp",
+    category="td",
+    tags=("sac", "genecp", "td", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_pt_1l_c1",
+    default_timeout=600.0,
+    cost_rank=77,
+)
+def calc_tddft_ris_b3lyp_n30_genecp(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Closed-shell B3LYP-D3 GenECP with 30-root TDDFT-ris excited states."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_rks(mol_g, "b3lyp", disp="d3").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=30, ris=True).run()
+    e_ha = td.e
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and td.converged),
+        "nstates": len(e_ev) if e_ev is not None else 0,
+        "exc_ev_0": float(e_ev[0]) if e_ev is not None and len(e_ev) > 0 else None,
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "td_grad_b3lyp_genecp",
+    category="td",
+    tags=("sac", "genecp", "td", "grad", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_pt_1l_c1",
+    default_timeout=600.0,
+    cost_rank=79,
+)
+def calc_td_grad_b3lyp_genecp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Excited-state Root=1 analytic nuclear gradient on B3LYP-D3 GenECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_rks(mol_g, "b3lyp", disp="d3").run()
+    td = gdft.tdscf.TDA(mf, nstates=3, ris=True).run()
+    grad = np.asarray(td.nuc_grad_method(state=1).kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and td.converged and np.all(np.isfinite(grad))),
+        "grad_norm": float(np.linalg.norm(grad)),
+        "grad_max": float(np.max(np.abs(grad))),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "sp_b3lyp_d3_genecp",
+    category="scf",
+    tags=("sac", "genecp", "intermediate_scale"),
+    applies=lambda m: m.name in {"gcn_ptcl_2l_cat_c1", "gcn_aucl_1l_c1"},
+    default_timeout=600.0,
+    cost_rank=70,
+)
+def calc_sp_b3lyp_d3_genecp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Closed-shell B3LYP-D3 single point with mixed GenECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_rks(mol_g, "b3lyp", disp="d3").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "tda_ris_b3lyp_genecp",
+    category="td",
+    tags=("sac", "genecp", "td", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_aucl_1l_c1",
+    default_timeout=600.0,
+    cost_rank=74,
+)
+def calc_tda_ris_b3lyp_genecp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Closed-shell B3LYP-D3 GenECP with 5-root TDA-ris excited states."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_rks(mol_g, "b3lyp", disp="d3").run()
+    td = gdft.tdscf.TDA(mf, nstates=5, ris=True).run()
+    e_ha = td.e
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and td.converged),
+        "nstates": len(e_ev) if e_ev is not None else 0,
+        "exc_ev_0": float(e_ev[0]) if e_ev is not None and len(e_ev) > 0 else None,
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "sp_upbe0_d3bj_genecp",
+    category="scf",
+    tags=("sac", "genecp", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_pdcl_1l_c1",
+    default_timeout=600.0,
+    cost_rank=71,
+)
+def calc_sp_upbe0_d3bj_genecp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Unrestricted PBE0-D3BJ single point with def2-svp ECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_uks(mol_g, "pbe0", disp="d3bj", fermi=True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "sp_utpssh_d3bj_fermi_genecp",
+    category="scf",
+    tags=("sac", "genecp", "fermi", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_rucl_1l_c1",
+    default_timeout=600.0,
+    cost_rank=73,
+)
+def calc_sp_utpssh_d3bj_fermi_genecp(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Unrestricted TPSSh-D3BJ single point with Fermi smearing and def2-svp ECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_uks(mol_g, "tpssh", disp="d3bj", fermi=True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "sp_ub3lyp_d3bj_fermi",
+    category="scf",
+    tags=("sac", "fermi", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_fecl_1l_c1",
+    default_timeout=600.0,
+    cost_rank=72,
+)
+def calc_sp_ub3lyp_d3bj_fermi(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """All-electron def2-svp high-spin unrestricted B3LYP-D3BJ with Fermi smearing."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_uks(mol_g, "b3lyp", disp="d3bj", fermi=True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "grad_b3lyp_d3_genecp",
+    category="grad",
+    tags=("sac", "genecp", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_pt_co_1l_c1",
+    default_timeout=600.0,
+    cost_rank=74,
+)
+def calc_grad_b3lyp_d3_genecp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Closed-shell B3LYP-D3 GenECP analytic nuclear gradient."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_rks(mol_g, "b3lyp", disp="d3").run()
+    grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "grad_norm": float(np.linalg.norm(grad)),
+        "grad_max": float(np.max(np.abs(grad))),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "sp_wb97xd_genecp",
+    category="scf",
+    tags=("sac", "genecp", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_pt_h2_1l_c1",
+    default_timeout=600.0,
+    cost_rank=72,
+)
+def calc_sp_wb97xd_genecp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Closed-shell range-separated hybrid wB97X-D single point with GenECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_rks(mol_g, "wb97xd").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "sp_r2scan_d3bj_genecp",
+    category="scf",
+    tags=("sac", "genecp", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_ni_n4_c1",
+    default_timeout=600.0,
+    cost_rank=68,
+)
+def calc_sp_r2scan_d3bj_genecp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Closed-shell meta-GGA r2SCAN-D3BJ single point with mixed def2-tzvp/6-31g* basis."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = gdft.dft.RKS(mol_g, xc="r2scan").dispersion("d3bj").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
+    }
+
+
+@register_calc(
+    "sp_um06_d3_fermi_genecp",
+    category="scf",
+    tags=("sac", "genecp", "fermi", "intermediate_scale"),
+    applies=lambda m: m.name == "gcn_rhcl_1l_c1",
+    default_timeout=600.0,
+    cost_rank=74,
+)
+def calc_sp_um06_d3_fermi_genecp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Unrestricted hybrid meta-GGA M06-D3 single point with Fermi smearing and lanl2dz ECP."""
+    del mol
+    mol_g = _sac_mol(spec)
+    mf = _sac_uks(mol_g, "m06", disp="d3", fermi=True).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "e_disp_ha": float(mf.e_disp),
+        "converged": bool(mf.converged),
+        "nao": int(mol_g.nao),
     }

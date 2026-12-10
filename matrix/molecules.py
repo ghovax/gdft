@@ -48,6 +48,155 @@ def _fmt_xyz(atoms: list[tuple[str, float, float, float]]) -> str:
     return "\n".join(f"{s:2s} {x:10.5f} {y:10.5f} {z:10.5f}" for s, x, y, z in atoms)
 
 
+_GCN_PTCL_2L_RAW: tuple[tuple[str, int, float, float, float], ...] = (
+    ("C", -1, -1.082062, 6.663735, -0.238759),
+    ("C", -1, -1.958268, 4.551117, -0.230532),
+    ("C", -1, -2.701257, 2.394564, -0.247541),
+    ("C", -1, 0.417802, 4.937080, -0.238145),
+    ("C", -1, -0.436245, 2.687222, -0.241264),
+    ("C", -1, -3.611132, -0.004255, -0.251584),
+    ("C", -1, -2.443770, 0.920576, 3.006915),
+    ("C", -1, 1.803427, 3.128440, -0.260833),
+    ("C", -1, -4.484774, -2.108919, -0.237917),
+    ("C", -1, -0.197667, 1.352096, 2.999894),
+    ("C", -1, -5.230252, -4.271149, -0.250931),
+    ("C", -1, -2.110459, -1.724168, -0.245555),
+    ("C", -1, -1.050113, -0.892299, 2.997386),
+    ("C", -1, 2.068812, 1.654387, 2.992535),
+    ("C", -1, 1.320692, -0.507493, 2.989837),
+    ("C", -1, -2.962502, -3.973720, -0.248103),
+    ("C", -1, 3.431079, 1.134031, -0.275169),
+    ("C", -1, 0.447115, -2.620216, 2.987763),
+    ("C", -1, -0.724136, -3.538839, -0.269282),
+    ("C", -1, 2.547543, -0.966535, -0.261328),
+    ("C", -1, 1.800808, -3.129164, -0.273395),
+    ("C", -1, 4.922340, -0.580870, -0.267956),
+    ("C", -1, 4.068541, -2.831635, -0.270566),
+    ("C", -1, 6.313781, -2.395989, -0.287813),
+    ("N", -1, -2.150540, 5.866633, -0.233822),
+    ("N", -1, -2.974706, 3.694091, -0.236939),
+    ("N", -1, 0.183780, 6.245801, -0.241279),
+    ("N", -1, -3.844734, 1.457525, -0.242040),
+    ("N", -1, -0.658798, 4.058138, -0.231058),
+    ("N", -1, 1.653191, 4.445827, -0.252911),
+    ("N", 0, -1.467133, 1.872536, -0.256176),
+    ("N", -1, -4.677037, -0.793425, -0.242175),
+    ("N", -1, -1.447516, 1.807092, 3.005512),
+    ("N", 0, 0.801402, 2.241710, -0.259836),
+    ("N", -1, -5.501229, -2.965954, -0.243631),
+    ("N", -1, 0.841717, 2.178850, 2.998206),
+    ("N", 0, -2.363003, -0.431437, -0.248650),
+    ("N", -1, -2.286232, -0.403853, 3.003099),
+    ("N", -1, 0.024029, -0.015492, 2.995770),
+    ("N", -1, -3.185281, -2.601930, -0.239318),
+    ("N", -1, 3.186263, 2.599547, -0.263427),
+    ("N", -1, -0.817857, -2.201670, 2.993323),
+    ("N", 0, -0.902937, -2.196162, -0.269236),
+    ("N", -1, 2.338308, 0.348518, 2.988264),
+    ("N", -1, -4.005697, -4.797954, -0.253652),
+    ("N", 0, 2.380442, 0.340081, -0.269090),
+    ("N", -1, 1.514577, -1.822802, 2.985870),
+    ("N", -1, -1.712109, -4.425400, -0.261768),
+    ("N", 0, 1.550180, -1.796155, -0.277000),
+    ("N", -1, 4.688302, 0.727814, -0.274383),
+    ("N", -1, 0.659791, -4.060215, -0.273436),
+    ("N", -1, 3.845716, -1.459870, -0.260883),
+    ("N", -1, 6.157752, -1.072129, -0.280880),
+    ("N", -1, 3.025354, -3.655856, -0.276123),
+    ("N", -1, 5.318936, -3.283307, -0.283443),
+    ("H", -1, -1.256293, 7.736318, -0.241897),
+    ("H", -1, -3.459244, 1.305663, 3.005205),
+    ("H", -1, -4.788263, 1.815477, -0.267211),
+    ("H", -1, 2.909960, 2.340344, 2.984737),
+    ("H", -1, -6.072035, -4.958303, -0.256026),
+    ("H", -1, 3.967831, 3.237725, -0.295458),
+    ("H", -1, 0.621292, -3.692714, 2.978027),
+    ("H", -1, 0.821448, -5.056129, -0.304033),
+    ("H", -1, 7.329730, -2.781382, -0.298838),
+    ("Pt", 0, 0.035031, -0.212096, -0.319981),
+    ("Cl", 0, 0.035031, -0.212096, -2.599981),
+)
+_GCN_2L_FROZEN: tuple[int, ...] = tuple(
+    i for i, row in enumerate(_GCN_PTCL_2L_RAW) if row[1] == -1
+)
+_GCN_1L_RAW: tuple[tuple[str, int, float, float, float], ...] = tuple(
+    row for row in _GCN_PTCL_2L_RAW if row[4] < 1.0
+)
+_GCN_1L_FROZEN: tuple[int, ...] = tuple(
+    i for i, row in enumerate(_GCN_1L_RAW) if row[1] == -1
+)
+_GCN_PT_POS: tuple[float, float, float] = (0.035031, -0.212096, -0.319981)
+_GCN_CL_POS: tuple[float, float, float] = (0.035031, -0.212096, -2.599981)
+
+
+def _fmt_gcn(rows: tuple[tuple[str, int, float, float, float], ...]) -> str:
+    return "\n".join(
+        f"{sym:2s} {x:11.6f} {y:11.6f} {z:11.6f}" for sym, _, x, y, z in rows
+    )
+
+
+_GCN_HEP_RAW: tuple[tuple[str, float, float, float], ...] = tuple(
+    (sym, x, y, z - 3.0) for sym, _, x, y, z in _GCN_PTCL_2L_RAW if z > 1.0
+)
+_GCN_HEP_M_POS: tuple[float, float, float] = (-0.369883, 3.743835, 0.000000)
+_GCN_HEP_OUT: tuple[float, float, float] = (-0.037748, 0.999287, 0.000000)
+
+
+def _build_gcn_hep_site(
+    metal: str,
+    adsorbate: tuple[tuple[str, float, float, float], ...] = (),
+) -> str:
+    """Compact 16-atom heptazine (tri-s-triazine) N,N-bay pocket coordinated to metal + adsorbate."""
+    base = list(_GCN_HEP_RAW)
+    base.append((metal, *_GCN_HEP_M_POS))
+    base.extend(adsorbate)
+    return "\n".join(f"{s:2s} {x:11.6f} {y:11.6f} {z:11.6f}" for s, x, y, z in base)
+
+
+def _build_ni_n4_porphine() -> str:
+    """Square-planar Ni-N4 porphyrinoid single-atom catalyst model."""
+    rows: list[tuple[str, float, float, float]] = [
+        ("Ni", 0.000000, 0.000000, 0.020000),
+        ("N", 2.050000, 0.000000, 0.000000),
+        ("N", -2.050000, 0.000000, 0.000000),
+        ("N", 0.000000, 2.050000, 0.000000),
+        ("N", 0.000000, -2.050000, 0.000000),
+        ("C", 2.860000, 1.090000, 0.000000),
+        ("C", 2.860000, -1.090000, 0.000000),
+        ("C", -2.860000, 1.090000, 0.000000),
+        ("C", -2.860000, -1.090000, 0.000000),
+        ("C", 1.090000, 2.860000, 0.000000),
+        ("C", -1.090000, 2.860000, 0.000000),
+        ("C", 1.090000, -2.860000, 0.000000),
+        ("C", -1.090000, -2.860000, 0.000000),
+        ("C", 4.210000, 0.680000, 0.000000),
+        ("C", 4.210000, -0.680000, 0.000000),
+        ("C", -4.210000, 0.680000, 0.000000),
+        ("C", -4.210000, -0.680000, 0.000000),
+        ("C", 0.680000, 4.210000, 0.000000),
+        ("C", -0.680000, 4.210000, 0.000000),
+        ("C", 0.680000, -4.210000, 0.000000),
+        ("C", -0.680000, -4.210000, 0.000000),
+        ("C", 2.420000, 2.420000, 0.000000),
+        ("C", -2.420000, 2.420000, 0.000000),
+        ("C", 2.420000, -2.420000, 0.000000),
+        ("C", -2.420000, -2.420000, 0.000000),
+        ("H", 5.050000, 1.360000, 0.000000),
+        ("H", 5.050000, -1.360000, 0.000000),
+        ("H", -5.050000, 1.360000, 0.000000),
+        ("H", -5.050000, -1.360000, 0.000000),
+        ("H", 1.360000, 5.050000, 0.000000),
+        ("H", -1.360000, 5.050000, 0.000000),
+        ("H", 1.360000, -5.050000, 0.000000),
+        ("H", -1.360000, -5.050000, 0.000000),
+        ("H", 3.180000, 3.180000, 0.000000),
+        ("H", -3.180000, 3.180000, 0.000000),
+        ("H", 3.180000, -3.180000, 0.000000),
+        ("H", -3.180000, -3.180000, 0.000000),
+    ]
+    return "\n".join(f"{s:2s} {x:11.6f} {y:11.6f} {z:11.6f}" for s, x, y, z in rows)
+
+
 def _build_c70() -> str:
     """Deterministic D5h C70 fullerene cage built from 5-fold ring layers."""
     upper = (
@@ -6890,5 +7039,429 @@ H    -0.64513   -3.09776   -2.97064
             ("aromatic", "c1_asym", "chiral", "closed_shell", "organic", "polar")
         ),
         description="Chiral 21-atom C1 (S)-2-phenylpropanoic acid for full opt_freq_b3lyp and opt_freq_pcm_b3lyp workflows",
+    ),
+    MoleculeSpec(
+        name="gcn_ptcl_2l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=1,
+        atoms=_fmt_gcn(_GCN_PTCL_2L_RAW),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "heavy",
+                "open_shell",
+                "fermi",
+                "intermediate_scale",
+            )
+        ),
+        description="66-atom bilayer g-C3N4 + PtCl doublet single-atom catalyst with 58 frozen support atoms and 8 active N6+PtCl atoms",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "Cl": "6-31g*",
+                "Pt": "lanl2dz",
+            },
+            "ecp": {"Pt": "lanl2dz"},
+            "frozen_atoms": _GCN_2L_FROZEN,
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_pt_2l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=0,
+        atoms=_fmt_gcn(tuple(row for row in _GCN_PTCL_2L_RAW if row[0] != "Cl")),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "heavy",
+                "closed_shell",
+                "fermi",
+                "intermediate_scale",
+            )
+        ),
+        description="65-atom bilayer g-C3N4 + bare Pt open-shell singlet single-atom catalyst for UB3LYP-D3 Fermi and nstates=30 TDA-ris",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "Pt": "lanl2dz",
+            },
+            "ecp": {"Pt": "lanl2dz"},
+            "frozen_atoms": _GCN_2L_FROZEN,
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_ptcl_2l_cat_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=1,
+        spin=0,
+        atoms=_fmt_gcn(_GCN_PTCL_2L_RAW),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "heavy",
+                "closed_shell",
+                "cation",
+                "intermediate_scale",
+            )
+        ),
+        description="66-atom oxidized closed-shell cationic bilayer g-C3N4 + PtCl+ single-atom catalyst",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "Cl": "6-31g*",
+                "Pt": "lanl2dz",
+            },
+            "ecp": {"Pt": "lanl2dz"},
+            "frozen_atoms": _GCN_2L_FROZEN,
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_ptcl_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=1,
+        atoms=_fmt_gcn(_GCN_1L_RAW),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "heavy",
+                "open_shell",
+                "fermi",
+                "intermediate_scale",
+            )
+        ),
+        description="50-atom monolayer g-C3N4 + PtCl doublet single-atom catalyst for frozen-support optimization and aqueous CPCM",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "Cl": "6-31g*",
+                "Pt": "lanl2dz",
+            },
+            "ecp": {"Pt": "lanl2dz"},
+            "frozen_atoms": _GCN_1L_FROZEN,
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_pt_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=0,
+        atoms=_fmt_gcn(tuple(row for row in _GCN_1L_RAW if row[0] != "Cl")),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "heavy",
+                "closed_shell",
+                "intermediate_scale",
+            )
+        ),
+        description="49-atom monolayer g-C3N4 + bare Pt singlet single-atom catalyst for TDDFT-ris nstates=30 and Root=1 TD gradient",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "Pt": "lanl2dz",
+            },
+            "ecp": {"Pt": "lanl2dz"},
+            "frozen_atoms": _GCN_1L_FROZEN,
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_pdcl_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=1,
+        atoms=_build_gcn_hep_site("Pd", (("Cl", -0.455948, 6.022209, -0.350000),)),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "open_shell",
+                "intermediate_scale",
+            )
+        ),
+        description="50-atom monolayer g-C3N4 + PdCl doublet single-atom catalyst with def2-svp ECP",
+        extra={"ecp": {"Pd": "def2-svp"}},
+    ),
+    MoleculeSpec(
+        name="gcn_rucl_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=1,
+        atoms=_build_gcn_hep_site("Ru", (("Cl", -0.455948, 6.022209, -0.350000),)),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "open_shell",
+                "fermi",
+                "intermediate_scale",
+            )
+        ),
+        description="50-atom monolayer g-C3N4 + RuCl doublet single-atom catalyst with def2-svp ECP for UTPSSh-D3BJ Fermi",
+        extra={"ecp": {"Ru": "def2-svp"}},
+    ),
+    MoleculeSpec(
+        name="gcn_aucl_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=0,
+        atoms=_build_gcn_hep_site("Au", (("Cl", -0.455948, 6.022209, -0.350000),)),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "heavy",
+                "closed_shell",
+                "intermediate_scale",
+            )
+        ),
+        description="50-atom monolayer g-C3N4 + AuCl closed-shell singlet single-atom catalyst with lanl2dz ECP",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "Cl": "6-31g*",
+                "Au": "lanl2dz",
+            },
+            "ecp": {"Au": "lanl2dz"},
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_fecl_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=5,
+        atoms=_build_gcn_hep_site("Fe", (("Cl", -0.455948, 6.022209, -0.350000),)),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "tm",
+                "open_shell",
+                "fermi",
+                "intermediate_scale",
+            )
+        ),
+        description="50-atom monolayer g-C3N4 + FeCl high-spin sextet all-electron def2-svp single-atom catalyst",
+    ),
+    MoleculeSpec(
+        name="gcn_pt_co_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=0,
+        atoms=_build_gcn_hep_site(
+            "Pt",
+            (
+                ("C", -0.441604, 5.642480, -0.150000),
+                ("O", -0.485014, 6.791660, -0.250000),
+            ),
+        ),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "heavy",
+                "closed_shell",
+                "intermediate_scale",
+            )
+        ),
+        description="51-atom monolayer g-C3N4 + Pt-CO adsorbed intermediate for closed-shell B3LYP-D3 genECP gradient",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "O": "6-31g*",
+                "Pt": "lanl2dz",
+            },
+            "ecp": {"Pt": "lanl2dz"},
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_pt_h2_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=0,
+        atoms=_build_gcn_hep_site(
+            "Pt",
+            (
+                ("H", -1.207836, 5.263286, -0.150000),
+                ("H", 0.351051, 5.322173, -0.150000),
+            ),
+        ),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "heavy",
+                "closed_shell",
+                "intermediate_scale",
+            )
+        ),
+        description="51-atom monolayer g-C3N4 + Pt-H2 oxidative-addition intermediate for wB97X-D genECP",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "Pt": "lanl2dz",
+            },
+            "ecp": {"Pt": "lanl2dz"},
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_pt_oh_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=1,
+        atoms=_build_gcn_hep_site(
+            "Pt",
+            (
+                ("O", -0.445379, 5.742409, -0.200000),
+                ("H", 0.440768, 6.126133, -0.250000),
+            ),
+        ),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "heavy",
+                "open_shell",
+                "fermi",
+                "intermediate_scale",
+            )
+        ),
+        description="51-atom monolayer g-C3N4 + Pt-OH doublet intermediate for aqueous CPCM UB3LYP-D3 Fermi genECP",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "O": "6-31g*",
+                "Pt": "lanl2dz",
+            },
+            "ecp": {"Pt": "lanl2dz"},
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_rhcl_1l_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=2,
+        atoms=_build_gcn_hep_site("Rh", (("Cl", -0.455948, 6.022209, -0.350000),)),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "ecp",
+                "tm",
+                "open_shell",
+                "fermi",
+                "intermediate_scale",
+            )
+        ),
+        description="50-atom monolayer g-C3N4 + RhCl triplet single-atom catalyst with lanl2dz ECP for UM06-D3 Fermi",
+        extra={
+            "basis_map": {
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+                "Cl": "6-31g*",
+                "Rh": "lanl2dz",
+            },
+            "ecp": {"Rh": "lanl2dz"},
+        },
+    ),
+    MoleculeSpec(
+        name="gcn_ni_n4_c1",
+        tier="large",
+        basis="def2-svp",
+        charge=0,
+        spin=0,
+        atoms=_build_ni_n4_porphine(),
+        tags=frozenset(
+            (
+                "sac",
+                "gcn",
+                "genecp",
+                "tm",
+                "closed_shell",
+                "intermediate_scale",
+            )
+        ),
+        description="37-atom Ni-N4 porphyrinoid single-atom catalyst with mixed def2-tzvp (Ni) and 6-31g* (C/N/H) basis",
+        extra={
+            "basis_map": {
+                "Ni": "def2-tzvp",
+                "C": "6-31g*",
+                "N": "6-31g*",
+                "H": "6-31g*",
+            },
+        },
     ),
 )
