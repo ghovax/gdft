@@ -4,6 +4,7 @@
 #include "gdft_fft.h"
 #include "gdft/gdft_arena.h"
 #include "gdft/gdft_trc.h"
+#include "gdft_drv.h"
 #include <complex.h>
 #include <math.h>
 #include <stdlib.h>
@@ -1160,6 +1161,8 @@ typedef struct {
     pw_fft1d_plan_t px, py, pz;
     int nchan;      /* Total nonlocal KB projector channels (0 if local-only) */
     double complex *beta; /* Precomputed <k+G | beta_{I,p,m}>, shape (nchan, npw) */
+    double *beta_re; /* Real part of beta, shape (nchan, npw) */
+    double *beta_im; /* Imag part of beta, shape (nchan, npw) */
 } pw_kbasis_t;
 
 static int pw_fft1d_plan_init(int n, pw_fft1d_plan_t *pl) {
@@ -1448,99 +1451,36 @@ static void pw_fft3d_full(const pw_fft1d_plan_t *px, const pw_fft1d_plan_t *py, 
 
 
 /* Complex inner product <a|b> = sum_k conj(a[k]) * b[k] with SIMD vectorization. */
-static inline double complex pw_zdotc(int n, const double complex *restrict a, const double complex *restrict b) {
-    const double *restrict ad = (const double *)a;
-    const double *restrict bd = (const double *)b;
-    double re = 0.0, im = 0.0;
-    int i = 0;
-#if defined(__aarch64__) && defined(__ARM_NEON)
-    float64x2_t vre = vdupq_n_f64(0.0), vim = vdupq_n_f64(0.0);
-    for (; i + 2 <= n; i += 2) {
-        const float64x2x2_t av = vld2q_f64(ad + 2 * i);
-        const float64x2x2_t bv = vld2q_f64(bd + 2 * i);
-        vre = vfmaq_f64(vre, av.val[0], bv.val[0]);
-        vre = vfmaq_f64(vre, av.val[1], bv.val[1]);
-        vim = vfmaq_f64(vim, av.val[0], bv.val[1]);
-        vim = vfmsq_f64(vim, av.val[1], bv.val[0]);
-    }
-    re = vgetq_lane_f64(vre, 0) + vgetq_lane_f64(vre, 1);
-    im = vgetq_lane_f64(vim, 0) + vgetq_lane_f64(vim, 1);
-#elif defined(__AVX2__) && defined(__FMA__)
-    __m256d vre = _mm256_setzero_pd(), vim = _mm256_setzero_pd();
-    for (; i + 2 <= n; i += 2) {
-        const __m256d a0 = _mm256_loadu_pd(ad + 2 * i);
-        const __m256d b0 = _mm256_loadu_pd(bd + 2 * i);
-        const __m256d ar = _mm256_unpacklo_pd(a0, a0);
-        const __m256d ai = _mm256_unpackhi_pd(a0, a0);
-        const __m256d bs = _mm256_permute_pd(b0, 0x5);
-        vre = _mm256_fmadd_pd(ar, b0, vre);
-        vim = _mm256_fmadd_pd(ai, bs, vim);
-    }
-    double tr[4], ti[4];
-    _mm256_storeu_pd(tr, vre);
-    _mm256_storeu_pd(ti, vim);
-    re = (tr[0] + tr[2]) + (ti[0] + ti[2]);
-    im = (tr[1] + tr[3]) - (ti[1] + ti[3]);
-#endif
-    for (; i < n; i++) {
-        const double ar = ad[2 * i], ai = ad[2 * i + 1];
-        const double br = bd[2 * i], bi = bd[2 * i + 1];
-        re += ar * br + ai * bi;
-        im += ar * bi - ai * br;
-    }
-    return re + im * I;
+
+/* Complex BLAS-3 GEMM on split real/imag matrices: C = beta*C + op(A)*op(B).
+ * conj_a != 0 conjugates A; conj_b != 0 conjugates B. */
+static void pw_zgemm_split(const gdft_blas *bl, int ta, int tb, int conj_a, int conj_b,
+    int64_t m, int64_t n, int64_t k,
+    const double *ar, const double *ai, int64_t lda,
+    const double *br, const double *bi, int64_t ldb,
+    double beta_c, double *cr, double *ci, int64_t ldc) {
+    if (m <= 0 || n <= 0 || k <= 0) return;
+    const double sa = conj_a ? -1.0 : 1.0;
+    const double sb = conj_b ? -1.0 : 1.0;
+    bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, 1.0, ar, lda, br, ldb, beta_c, cr, ldc);
+    bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, -sa * sb, ai, lda, bi, ldb, 1.0, cr, ldc);
+    bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, sb, ar, lda, bi, ldb, beta_c, ci, ldc);
+    bl->dgemm(ROW_MAJOR, ta, tb, m, n, k, sa, ai, lda, br, ldb, 1.0, ci, ldc);
 }
 
-/* Complex AXPY y += alpha * x with SIMD vectorization. */
-static inline void pw_zaxpy(int n, double complex alpha, const double complex *restrict x, double complex *restrict y) {
-    const double ar = creal(alpha), ai = cimag(alpha);
-    if (ar == 0.0 && ai == 0.0) return;
-    const double *restrict xd = (const double *)x;
-    double *restrict yd = (double *)y;
-    int i = 0;
-#if defined(__aarch64__) && defined(__ARM_NEON)
-    const float64x2_t var = vdupq_n_f64(ar), vai = vdupq_n_f64(ai);
-    for (; i + 2 <= n; i += 2) {
-        const float64x2x2_t xv = vld2q_f64(xd + 2 * i);
-        float64x2x2_t yv = vld2q_f64(yd + 2 * i);
-        yv.val[0] = vfmaq_f64(yv.val[0], var, xv.val[0]);
-        yv.val[0] = vfmsq_f64(yv.val[0], vai, xv.val[1]);
-        yv.val[1] = vfmaq_f64(yv.val[1], var, xv.val[1]);
-        yv.val[1] = vfmaq_f64(yv.val[1], vai, xv.val[0]);
-        vst2q_f64(yd + 2 * i, yv);
-    }
-#elif defined(__AVX2__) && defined(__FMA__)
-    const __m256d var = _mm256_set1_pd(ar);
-    const __m256d vai = _mm256_set_pd(ai, -ai, ai, -ai);
-    for (; i + 2 <= n; i += 2) {
-        const __m256d xv = _mm256_loadu_pd(xd + 2 * i);
-        const __m256d xs = _mm256_permute_pd(xv, 0x5);
-        __m256d yv = _mm256_loadu_pd(yd + 2 * i);
-        yv = _mm256_fmadd_pd(var, xv, yv);
-        yv = _mm256_fmadd_pd(vai, xs, yv);
-        _mm256_storeu_pd(yd + 2 * i, yv);
-    }
-#endif
-    for (; i < n; i++) {
-        const double xr = xd[2 * i], xi = xd[2 * i + 1];
-        yd[2 * i] += ar * xr - ai * xi;
-        yd[2 * i + 1] += ar * xi + ai * xr;
-    }
-}
-
-/* Batched nonlocal Kleinman-Bylander operator over nvec bands simultaneously. */
-static void pw_apply_vnl_batch(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nvec,
-    const double complex *C_in, double complex *HC_out, double complex *proj_buf) {
+/* BLAS-3 nonlocal Kleinman-Bylander operator on split real/imag band blocks. */
+static void pw_apply_vnl_split(const gdft_blas *bl, const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nvec,
+    const double *cr, const double *ci, double *hcr, double *hci, double *proj_buf) {
     if (!nl || kb->nchan <= 0 || nvec <= 0) return;
     const int npw = kb->npw, nchan = kb->nchan;
-    double complex *P = proj_buf;
-    double complex *DP = proj_buf + (size_t)nchan * nvec;
-    for (int c = 0; c < nchan; c++) {
-        const double complex *bc = kb->beta + (size_t)c * npw;
-        for (int v = 0; v < nvec; v++)
-            P[(size_t)c * nvec + v] = pw_zdotc(npw, bc, C_in + (size_t)v * npw);
-    }
-    memset(DP, 0, (size_t)nchan * nvec * sizeof(double complex));
+    const size_t cn = (size_t)nchan * (size_t)nvec;
+    double *pr = proj_buf, *pi = proj_buf + cn;
+    double *dpr = proj_buf + 2 * cn, *dpi = proj_buf + 3 * cn;
+    /* P (nchan, nvec) = conj(beta) (nchan, npw) * C^T (npw, nvec) */
+    pw_zgemm_split(bl, NO_TRANS, TRANS, 1, 0, nchan, nvec, npw,
+        kb->beta_re, kb->beta_im, npw, cr, ci, npw, 0.0, pr, pi, nvec);
+    memset(dpr, 0, cn * sizeof(double));
+    memset(dpi, 0, cn * sizeof(double));
     for (int i = 0; i < nl->natm; i++) {
         const gdft_upf_t *u = nl->upf[i];
         if (!u || u->nproj <= 0) continue;
@@ -1554,9 +1494,14 @@ static void pw_apply_vnl_batch(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, in
                 const double d12 = u->dij[(size_t)p1 * (size_t)u->nproj + p2];
                 if (l1 == l2 && fabs(d12) > 1.0e-15) {
                     for (int m = 0; m < nm1; m++) {
-                        double complex *dp_row = DP + (size_t)(c1 + m) * nvec;
-                        const double complex *p_row = P + (size_t)(c2 + m) * nvec;
-                        for (int v = 0; v < nvec; v++) dp_row[v] += d12 * p_row[v];
+                        double *dpr_row = dpr + (size_t)(c1 + m) * nvec;
+                        double *dpi_row = dpi + (size_t)(c1 + m) * nvec;
+                        const double *pr_row = pr + (size_t)(c2 + m) * nvec;
+                        const double *pi_row = pi + (size_t)(c2 + m) * nvec;
+                        for (int v = 0; v < nvec; v++) {
+                            dpr_row[v] += d12 * pr_row[v];
+                            dpi_row[v] += d12 * pi_row[v];
+                        }
                     }
                 }
                 c2 += nm2;
@@ -1564,155 +1509,310 @@ static void pw_apply_vnl_batch(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, in
             c1 += nm1;
         }
     }
-    for (int v = 0; v < nvec; v++) {
-        double complex *hcv = HC_out + (size_t)v * npw;
-        for (int c = 0; c < nchan; c++) {
-            const double complex dpc = DP[(size_t)c * nvec + v];
-            if (creal(dpc) == 0.0 && cimag(dpc) == 0.0) continue;
-            pw_zaxpy(npw, dpc, kb->beta + (size_t)c * npw, hcv);
-        }
-    }
+    /* HC (nvec, npw) += DP^T (nvec, nchan) * beta (nchan, npw) */
+    pw_zgemm_split(bl, TRANS, NO_TRANS, 0, 0, nvec, npw, nchan,
+        dpr, dpi, nvec, kb->beta_re, kb->beta_im, npw, 1.0, hcr, hci, npw);
 }
 
-static void pw_apply_hk_batch(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, const double *v_eff_r,
-    int nvec, const double complex *C_in, double complex *HC_out,
-    double complex *grid_buf, double complex *line_buf, double complex *proj_buf) {
+static void pw_apply_hk_split(const gdft_blas *bl, const pw_kbasis_t *kb, const pw_nl_spec_t *nl,
+    const double *v_eff_r, int nvec, int inner_nth,
+    const double *cr, const double *ci, double *hcr, double *hci,
+    double complex *grid_all, double complex *line_all, double *proj_buf) {
     const int ng = kb->ngrid, npw = kb->npw;
+    const int nth = inner_nth > 1 ? inner_nth : 1;
+    (void)nth;
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) num_threads(nth)
+#endif
     for (int v = 0; v < nvec; v++) {
-        const double complex *cv = C_in + (size_t)v * npw;
-        double complex *hcv = HC_out + (size_t)v * npw;
-        pw_fft3d_g2r(kb, cv, grid_buf, line_buf);
-        for (int r = 0; r < ng; r++) grid_buf[r] *= v_eff_r[r];
-        pw_fft3d_r2g(kb, grid_buf, cv, hcv, line_buf);
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        double complex *gbuf = grid_all + (size_t)tid * (size_t)ng;
+        double complex *lbuf = line_all + (size_t)tid * (size_t)(ng + 2 * npw);
+        const double *cvr = cr + (size_t)v * npw;
+        const double *cvi = ci + (size_t)v * npw;
+        double *hvr = hcr + (size_t)v * npw;
+        double *hvi = hci + (size_t)v * npw;
+        double complex *cz = lbuf + (size_t)ng;
+        double complex *hz = cz + (size_t)npw;
+        for (int ig = 0; ig < npw; ig++) cz[ig] = cvr[ig] + I * cvi[ig];
+        pw_fft3d_g2r(kb, cz, gbuf, lbuf);
+        for (int r = 0; r < ng; r++) gbuf[r] *= v_eff_r[r];
+        pw_fft3d_r2g(kb, gbuf, cz, hz, lbuf);
+        for (int ig = 0; ig < npw; ig++) { hvr[ig] = creal(hz[ig]); hvi[ig] = cimag(hz[ig]); }
     }
-    if (kb->nchan > 0) pw_apply_vnl_batch(kb, nl, nvec, C_in, HC_out, proj_buf);
+    if (kb->nchan > 0) pw_apply_vnl_split(bl, kb, nl, nvec, cr, ci, hcr, hci, proj_buf);
 }
 
-static void pw_ortho_append(int npw, int ncur, double complex *V, double complex *w) {
-    for (int pass = 0; pass < 2; pass++) {
-        for (int j = 0; j < ncur; j++) {
-            const double complex *vj = V + (size_t)j * npw;
-            const double complex dot = pw_zdotc(npw, vj, w);
-            pw_zaxpy(npw, -dot, vj, w);
+/* Normalize each row of W (ncand, npw) to unit norm; compact non-zero rows in place. */
+static int pw_normalize_rows(int npw, int ncand, double *wr, double *wi, double tol) {
+    int nout = 0;
+    for (int a = 0; a < ncand; a++) {
+        const double *ar = wr + (size_t)a * npw, *ai = wi + (size_t)a * npw;
+        double n2 = 0.0;
+        for (int ig = 0; ig < npw; ig++) n2 += ar[ig] * ar[ig] + ai[ig] * ai[ig];
+        if (n2 <= tol * tol) continue;
+        const double inv = 1.0 / sqrt(n2);
+        double *dr = wr + (size_t)nout * npw, *di = wi + (size_t)nout * npw;
+        for (int ig = 0; ig < npw; ig++) { dr[ig] = ar[ig] * inv; di[ig] = ai[ig] * inv; }
+        nout++;
+    }
+    return nout;
+}
+
+/* BLAS-3 Block Classical Gram-Schmidt (2-pass) + Hermitian Cholesky-QR orthonormalization.
+ * Returns number of orthonormal vectors appended (<= ncand). */
+static int pw_ortho_block(const gdft_blas *bl, int npw, int ncur, int ncand,
+    double *vr, double *vi, double *wr, double *wi) {
+    ncand = pw_normalize_rows(npw, ncand, wr, wi, 1.0e-14);
+    if (ncand <= 0) return 0;
+    const gdft_mark mk = gdft_arena_mark();
+    if (ncur > 0) {
+        double *sr = gdft_take((size_t)ncur * (size_t)ncand * sizeof(double));
+        double *si = gdft_take((size_t)ncur * (size_t)ncand * sizeof(double));
+        if (!sr || !si) { gdft_arena_free(mk); return 0; }
+        for (int pass = 0; pass < 2; pass++) {
+            pw_zgemm_split(bl, NO_TRANS, TRANS, 1, 0, ncur, ncand, npw,
+                vr, vi, npw, wr, wi, npw, 0.0, sr, si, ncand);
+            for (size_t k = 0; k < (size_t)ncur * (size_t)ncand; k++) { sr[k] = -sr[k]; si[k] = -si[k]; }
+            pw_zgemm_split(bl, TRANS, NO_TRANS, 0, 0, ncand, npw, ncur,
+                sr, si, ncand, vr, vi, npw, 1.0, wr, wi, npw);
+        }
+        ncand = pw_normalize_rows(npw, ncand, wr, wi, 1.0e-7);
+        if (ncand <= 0) { gdft_arena_free(mk); return 0; }
+    }
+    /* Gram matrix G (ncand, ncand) = conj(W) * W^T; try Hermitian Cholesky G = L * L^H */
+    double *gr = gdft_take((size_t)ncand * (size_t)ncand * sizeof(double));
+    double *gi = gdft_take((size_t)ncand * (size_t)ncand * sizeof(double));
+    double *lr = gdft_take_zeros((size_t)ncand * (size_t)ncand * sizeof(double));
+    double *li = gdft_take_zeros((size_t)ncand * (size_t)ncand * sizeof(double));
+    double *ir = gdft_take_zeros((size_t)ncand * (size_t)ncand * sizeof(double));
+    double *ii = gdft_take_zeros((size_t)ncand * (size_t)ncand * sizeof(double));
+    if (!gr || !gi || !lr || !li || !ir || !ii) { gdft_arena_free(mk); return 0; }
+    pw_zgemm_split(bl, NO_TRANS, TRANS, 1, 0, ncand, ncand, npw, wr, wi, npw, wr, wi, npw, 0.0, gr, gi, ncand);
+    int chol_ok = 1;
+    for (int j = 0; j < ncand; j++) {
+        double diag = gr[(size_t)j * ncand + j];
+        for (int k = 0; k < j; k++) {
+            const double ljk_r = lr[(size_t)j * ncand + k], ljk_i = li[(size_t)j * ncand + k];
+            diag -= ljk_r * ljk_r + ljk_i * ljk_i;
+        }
+        if (diag <= 1.0e-10) { chol_ok = 0; break; }
+        const double ljj = sqrt(diag), inv_ljj = 1.0 / ljj;
+        lr[(size_t)j * ncand + j] = ljj;
+        for (int i = j + 1; i < ncand; i++) {
+            double sr = gr[(size_t)i * ncand + j], si = gi[(size_t)i * ncand + j];
+            for (int k = 0; k < j; k++) {
+                const double lik_r = lr[(size_t)i * ncand + k], lik_i = li[(size_t)i * ncand + k];
+                const double ljk_r = lr[(size_t)j * ncand + k], ljk_i = li[(size_t)j * ncand + k];
+                sr -= lik_r * ljk_r + lik_i * ljk_i;
+                si -= lik_i * ljk_r - lik_r * ljk_i;
+            }
+            lr[(size_t)i * ncand + j] = sr * inv_ljj;
+            li[(size_t)i * ncand + j] = si * inv_ljj;
         }
     }
-    const double nrm = sqrt(creal(pw_zdotc(npw, w, w)));
-    if (nrm > 1.0e-12) {
-        const double inv = 1.0 / nrm;
-        for (int ig = 0; ig < npw; ig++) w[ig] *= inv;
+    int nkeep = 0;
+    if (chol_ok) {
+        /* Compute X = (L^{-1})^T so that W_orth = X * W satisfies W_orth^* W_orth^T = I */
+        for (int i = 0; i < ncand; i++) {
+            ir[(size_t)i * ncand + i] = 1.0 / lr[(size_t)i * ncand + i];
+            for (int j = 0; j < i; j++) {
+                double sr = 0.0, si = 0.0;
+                for (int k = j; k < i; k++) {
+                    const double lik_r = lr[(size_t)i * ncand + k], lik_i = li[(size_t)i * ncand + k];
+                    const double xkj_r = ir[(size_t)k * ncand + j], xkj_i = ii[(size_t)k * ncand + j];
+                    sr += lik_r * xkj_r - lik_i * xkj_i;
+                    si += lik_r * xkj_i + lik_i * xkj_r;
+                }
+                const double inv = -1.0 / lr[(size_t)i * ncand + i];
+                ir[(size_t)i * ncand + j] = sr * inv;
+                ii[(size_t)i * ncand + j] = si * inv;
+            }
+        }
+        /* W_orth = conj(L^{-1}) * W: (conj(L^{-1}) * W)^* (conj(L^{-1}) * W)^T = L^{-1} G (L^{-1})^H = I */
+        pw_zgemm_split(bl, NO_TRANS, NO_TRANS, 1, 0, ncand, npw, ncand,
+            ir, ii, ncand, wr, wi, npw, 0.0, vr + (size_t)ncur * npw, vi + (size_t)ncur * npw, npw);
+        nkeep = ncand;
     } else {
-        memset(w, 0, (size_t)npw * sizeof(double complex));
+        /* Rank-deficient block: eigendecomposition of G */
+        double *ur = lr, *ui = li;
+        double *eval = gdft_take((size_t)ncand * sizeof(double));
+        if (!eval) { gdft_arena_free(mk); return 0; }
+        for (int i = 0; i < ncand; i++) gi[(size_t)i * ncand + i] = 0.0;
+        if (gdft_zheev(bl, ncand, gr, gi, eval, ur, ui) != 0) { gdft_arena_free(mk); return 0; }
+        for (int j = 0; j < ncand; j++) {
+            if (eval[j] <= 1.0e-10) continue;
+            const double inv_s = 1.0 / sqrt(eval[j]);
+            for (int i = 0; i < ncand; i++) {
+                ir[(size_t)nkeep * ncand + i] = ur[(size_t)i * ncand + j] * inv_s;
+                ii[(size_t)nkeep * ncand + i] = ui[(size_t)i * ncand + j] * inv_s;
+            }
+            nkeep++;
+        }
+        if (nkeep > 0)
+            pw_zgemm_split(bl, NO_TRANS, NO_TRANS, 0, 0, nkeep, npw, ncand,
+                ir, ii, ncand, wr, wi, npw, 0.0, vr + (size_t)ncur * npw, vi + (size_t)ncur * npw, npw);
     }
+    gdft_arena_free(mk);
+    return nkeep;
 }
 
-static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, const double *v_eff_r,
-    double complex *psi, double *eigvals, double tol_res) {
+static int pw_davidson_k(const gdft_blas *bl, const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb,
+    int inner_nth, const double *v_eff_r, double complex *psi, double *eigvals, double tol_res) {
     const int npw = kb->npw;
     if (nb > npw) nb = npw;
     const int max_sub = (4 * nb < npw) ? (4 * nb) : npw;
+    const int nth = inner_nth > 1 ? inner_nth : 1;
     const gdft_mark mk = gdft_arena_mark();
-    double complex *V = gdft_take_zeros((size_t)max_sub * npw * sizeof(double complex));
-    double complex *HV = gdft_take_zeros((size_t)max_sub * npw * sizeof(double complex));
-    double complex *Hcache = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double complex));
-    double complex *Hsub = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double complex));
+    double *vr = gdft_take_zeros((size_t)max_sub * npw * sizeof(double));
+    double *vi = gdft_take_zeros((size_t)max_sub * npw * sizeof(double));
+    double *hvr = gdft_take_zeros((size_t)max_sub * npw * sizeof(double));
+    double *hvi = gdft_take_zeros((size_t)max_sub * npw * sizeof(double));
+    double *hcr = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double));
+    double *hci = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double));
+    double *hsr = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double));
+    double *hsi = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double));
+    double *zr = gdft_take((size_t)max_sub * max_sub * sizeof(double));
+    double *zi = gdft_take((size_t)max_sub * max_sub * sizeof(double));
+    double *ztr = gdft_take((size_t)nb * max_sub * sizeof(double));
+    double *zti = gdft_take((size_t)nb * max_sub * sizeof(double));
     double *esub = gdft_take((size_t)max_sub * sizeof(double));
-    double complex *hpsi = gdft_take((size_t)nb * npw * sizeof(double complex));
-    double complex *grid_buf = gdft_take((size_t)kb->ngrid * sizeof(double complex));
-    double complex *line_buf = gdft_take((size_t)kb->ngrid * sizeof(double complex));
-    double complex *proj_buf = (kb->nchan > 0)
-        ? gdft_take((size_t)(2 * kb->nchan) * (size_t)max_sub * sizeof(double complex)) : NULL;
-    if (!V || !HV || !Hcache || !Hsub || !esub || !hpsi || !grid_buf || !line_buf || (kb->nchan > 0 && !proj_buf)) {
+    double *pr = gdft_take((size_t)nb * npw * sizeof(double));
+    double *pi = gdft_take((size_t)nb * npw * sizeof(double));
+    double *hpr = gdft_take((size_t)nb * npw * sizeof(double));
+    double *hpi = gdft_take((size_t)nb * npw * sizeof(double));
+    double *wr = gdft_take((size_t)nb * npw * sizeof(double));
+    double *wi = gdft_take((size_t)nb * npw * sizeof(double));
+    double complex *grid_all = gdft_take((size_t)nth * (size_t)kb->ngrid * sizeof(double complex));
+    double complex *line_all = gdft_take((size_t)nth * (size_t)(kb->ngrid + 2 * npw) * sizeof(double complex));
+    double *proj_buf = (kb->nchan > 0)
+        ? gdft_take((size_t)(4 * kb->nchan) * (size_t)max_sub * sizeof(double)) : NULL;
+    if (!vr || !vi || !hvr || !hvi || !hcr || !hci || !hsr || !hsi || !zr || !zi || !ztr || !zti
+        || !esub || !pr || !pi || !hpr || !hpi || !wr || !wi || !grid_all || !line_all
+        || (kb->nchan > 0 && !proj_buf)) {
         gdft_arena_free(mk);
         return -1;
     }
 
-    int nsub = 0;
     for (int ib = 0; ib < nb; ib++) {
-        memcpy(V + (size_t)nsub * npw, psi + (size_t)ib * npw, (size_t)npw * sizeof(double complex));
-        pw_ortho_append(npw, nsub, V, V + (size_t)nsub * npw);
-        nsub++;
+        const double complex *p = psi + (size_t)ib * npw;
+        double *wri = wr + (size_t)ib * npw, *wii = wi + (size_t)ib * npw;
+        for (int ig = 0; ig < npw; ig++) { wri[ig] = creal(p[ig]); wii[ig] = cimag(p[ig]); }
     }
-    int ndone = 0;
-    int rc = 0;
+    int nsub = pw_ortho_block(bl, npw, 0, nb, vr, vi, wr, wi);
+    int ndone = 0, rc = 0;
     for (int it = 0; it < 64; it++) {
         if (nsub > ndone) {
-            pw_apply_hk_batch(kb, nl, v_eff_r, nsub - ndone,
-                V + (size_t)ndone * npw, HV + (size_t)ndone * npw, grid_buf, line_buf, proj_buf);
-            for (int c = ndone; c < nsub; c++) {
-                const double complex *hvc = HV + (size_t)c * npw;
-                for (int r = 0; r <= c; r++) {
-                    const double complex dot = pw_zdotc(npw, V + (size_t)r * npw, hvc);
-                    const double complex val = (r == c) ? (creal(dot) + 0.0 * I) : dot;
-                    Hcache[r * max_sub + c] = val;
-                    Hcache[c * max_sub + r] = conj(val);
+            const int nnew = nsub - ndone;
+            pw_apply_hk_split(bl, kb, nl, v_eff_r, nnew, nth,
+                vr + (size_t)ndone * npw, vi + (size_t)ndone * npw,
+                hvr + (size_t)ndone * npw, hvi + (size_t)ndone * npw,
+                grid_all, line_all, proj_buf);
+            /* H_block (nsub, nnew) = conj(V[0:nsub]) * HV[ndone:nsub]^T */
+            pw_zgemm_split(bl, NO_TRANS, TRANS, 1, 0, nsub, nnew, npw,
+                vr, vi, npw, hvr + (size_t)ndone * npw, hvi + (size_t)ndone * npw, npw,
+                0.0, hsr, hsi, nnew);
+            for (int r = 0; r < nsub; r++) {
+                for (int c = 0; c < nnew; c++) {
+                    const int col = ndone + c;
+                    if (r > col) continue;
+                    const double re = hsr[(size_t)r * nnew + c];
+                    const double im = (r == col) ? 0.0 : hsi[(size_t)r * nnew + c];
+                    hcr[(size_t)r * max_sub + col] = re;
+                    hci[(size_t)r * max_sub + col] = im;
+                    hcr[(size_t)col * max_sub + r] = re;
+                    hci[(size_t)col * max_sub + r] = -im;
                 }
             }
             ndone = nsub;
         }
-        for (int r = 0; r < nsub; r++)
-            memcpy(Hsub + r * nsub, Hcache + r * max_sub, (size_t)nsub * sizeof(double complex));
-        if (gdft_zheev_z(NULL, nsub, (const double *)Hsub, esub, (double *)Hsub, 1) != 0) {
-            rc = -1;
-            break;
+        for (int r = 0; r < nsub; r++) {
+            memcpy(hsr + (size_t)r * nsub, hcr + (size_t)r * max_sub, (size_t)nsub * sizeof(double));
+            memcpy(hsi + (size_t)r * nsub, hci + (size_t)r * max_sub, (size_t)nsub * sizeof(double));
         }
-
-        double max_rnrm = 0.0;
-        int nadd = 0;
+        double max_im = 0.0;
+        for (size_t k = 0; k < (size_t)nsub * (size_t)nsub; k++) {
+            const double a = fabs(hsi[k]);
+            if (a > max_im) max_im = a;
+        }
+        if (max_im <= 1.0e-13) {
+            if (gdft_eigh_cols(bl, nsub, hsr, esub, zr) != 0) { rc = -1; break; }
+            memset(zi, 0, (size_t)nsub * (size_t)nsub * sizeof(double));
+        } else {
+            if (gdft_zheev(bl, nsub, hsr, hsi, esub, zr, zi) != 0) { rc = -1; break; }
+        }
+        /* Z_T (nb, nsub): row ib = col ib of Z (eigenvector ib) */
         for (int ib = 0; ib < nb; ib++) {
             eigvals[ib] = esub[ib];
-            double complex *p_ib = psi + (size_t)ib * npw;
-            double complex *hp_ib = hpsi + (size_t)ib * npw;
-            memset(p_ib, 0, (size_t)npw * sizeof(double complex));
-            memset(hp_ib, 0, (size_t)npw * sizeof(double complex));
             for (int j = 0; j < nsub; j++) {
-                const double complex zji = Hsub[j * nsub + ib];
-                pw_zaxpy(npw, zji, V + (size_t)j * npw, p_ib);
-                pw_zaxpy(npw, zji, HV + (size_t)j * npw, hp_ib);
+                ztr[(size_t)ib * nsub + j] = zr[(size_t)j * nsub + ib];
+                zti[(size_t)ib * nsub + j] = zi[(size_t)j * nsub + ib];
             }
+        }
+        /* psi = Z_T * V, hpsi = Z_T * HV via BLAS-3 */
+        pw_zgemm_split(bl, NO_TRANS, NO_TRANS, 0, 0, nb, npw, nsub, ztr, zti, nsub, vr, vi, npw, 0.0, pr, pi, npw);
+        pw_zgemm_split(bl, NO_TRANS, NO_TRANS, 0, 0, nb, npw, nsub, ztr, zti, nsub, hvr, hvi, npw, 0.0, hpr, hpi, npw);
+
+        double max_rnrm = 0.0;
+        int ncand = 0;
+        for (int ib = 0; ib < nb; ib++) {
+            const double *p_r = pr + (size_t)ib * npw, *p_i = pi + (size_t)ib * npw;
+            const double *hp_r = hpr + (size_t)ib * npw, *hp_i = hpi + (size_t)ib * npw;
+            const double ev = esub[ib];
             double rn2 = 0.0, ek_band = 0.0;
             for (int ig = 0; ig < npw; ig++) {
-                const double complex ri = hp_ib[ig] - esub[ib] * p_ib[ig];
-                rn2 += creal(ri) * creal(ri) + cimag(ri) * cimag(ri);
-                const double p2 = creal(p_ib[ig]) * creal(p_ib[ig]) + cimag(p_ib[ig]) * cimag(p_ib[ig]);
-                ek_band += kb->ekin[ig] * p2;
+                const double rr = hp_r[ig] - ev * p_r[ig], ri = hp_i[ig] - ev * p_i[ig];
+                rn2 += rr * rr + ri * ri;
+                ek_band += kb->ekin[ig] * (p_r[ig] * p_r[ig] + p_i[ig] * p_i[ig]);
             }
             const double rn = sqrt(rn2);
             if (rn > max_rnrm) max_rnrm = rn;
-            if (rn > tol_res && nsub + nadd < max_sub) {
-                double complex *wn = V + (size_t)(nsub + nadd) * npw;
+            if (rn > tol_res && nsub + ncand < max_sub) {
+                double *wnr = wr + (size_t)ncand * npw, *wni = wi + (size_t)ncand * npw;
                 const double inv_ek = 1.0 / (ek_band > 1.0 ? ek_band : 1.0);
                 for (int ig = 0; ig < npw; ig++) {
                     const double x = kb->ekin[ig] * inv_ek;
                     const double x2 = x * x;
                     const double poly = 27.0 + x * (18.0 + x * (12.0 + 8.0 * x));
                     const double k_tpa = poly / (poly + 16.0 * x2 * x2);
-                    wn[ig] = k_tpa * (hp_ib[ig] - esub[ib] * p_ib[ig]);
+                    wnr[ig] = k_tpa * (hp_r[ig] - ev * p_r[ig]);
+                    wni[ig] = k_tpa * (hp_i[ig] - ev * p_i[ig]);
                 }
-                pw_ortho_append(npw, nsub + nadd, V, wn);
-                if (creal(pw_zdotc(npw, wn, wn)) > 0.5) nadd++;
+                ncand++;
             }
         }
         if (max_rnrm <= tol_res) break;
+        const int nadd = (ncand > 0) ? pw_ortho_block(bl, npw, nsub, ncand, vr, vi, wr, wi) : 0;
         if (nadd > 0) {
             nsub += nadd;
         } else if (nsub > nb) {
-            for (int ib = 0; ib < nb; ib++) {
-                memcpy(V + (size_t)ib * npw, psi + (size_t)ib * npw, (size_t)npw * sizeof(double complex));
-                memcpy(HV + (size_t)ib * npw, hpsi + (size_t)ib * npw, (size_t)npw * sizeof(double complex));
-                for (int jb = 0; jb < nb; jb++)
-                    Hcache[ib * max_sub + jb] = (ib == jb) ? (esub[ib] + 0.0 * I) : 0.0;
-            }
+            memcpy(vr, pr, (size_t)nb * npw * sizeof(double));
+            memcpy(vi, pi, (size_t)nb * npw * sizeof(double));
+            memcpy(hvr, hpr, (size_t)nb * npw * sizeof(double));
+            memcpy(hvi, hpi, (size_t)nb * npw * sizeof(double));
+            for (int ib = 0; ib < nb; ib++)
+                for (int jb = 0; jb < nb; jb++) {
+                    hcr[(size_t)ib * max_sub + jb] = (ib == jb) ? esub[ib] : 0.0;
+                    hci[(size_t)ib * max_sub + jb] = 0.0;
+                }
             nsub = nb;
             ndone = nb;
         } else {
             break;
         }
     }
+    for (int ib = 0; ib < nb; ib++) {
+        double complex *p = psi + (size_t)ib * npw;
+        const double *p_r = pr + (size_t)ib * npw, *p_i = pi + (size_t)ib * npw;
+        for (int ig = 0; ig < npw; ig++) p[ig] = p_r[ig] + I * p_i[ig];
+    }
     gdft_arena_free(mk);
     return rc;
 }
-
-/* Pulay / DIIS Mixing with Kerker Preconditioning in Reciprocal Space */
 
 static int pw_solve_linear(int n, double *A, double *b) {
     for (int i = 0; i < n; i++) {
@@ -2018,9 +2118,14 @@ static int pw_build_kbasis(int nx, int ny, int nz, const double *gvec, const dou
 static void pw_build_kbeta(pw_kbasis_t *kb, const pw_nl_spec_t *nl, double vol) {
     kb->nchan = nl ? nl->nchan : 0;
     kb->beta = NULL;
+    kb->beta_re = NULL;
+    kb->beta_im = NULL;
     if (kb->nchan <= 0) return;
     const int npw = kb->npw;
     kb->beta = gdft_take((size_t)kb->nchan * (size_t)npw * sizeof(double complex));
+    kb->beta_re = gdft_take((size_t)kb->nchan * (size_t)npw * sizeof(double));
+    kb->beta_im = gdft_take((size_t)kb->nchan * (size_t)npw * sizeof(double));
+    if (!kb->beta || !kb->beta_re || !kb->beta_im) return;
     const double pref = 4.0 * _PW_PI / sqrt(vol);
     for (int i = 0; i < nl->natm; i++) {
         const gdft_upf_t *u = nl->upf[i];
@@ -2040,7 +2145,11 @@ static void pw_build_kbeta(pw_kbasis_t *kb, const pw_nl_spec_t *nl, double vol) 
                 for (int m = 0; m < nm; m++) {
                     double rlm = 0.0;
                     pw_solid_harm_grad(l, m, qv, &rlm, NULL);
-                    kb->beta[(size_t)(c + m) * (size_t)npw + ig] = sf * rlm;
+                    const double complex bval = sf * rlm;
+                    const size_t bidx = (size_t)(c + m) * (size_t)npw + ig;
+                    kb->beta[bidx] = bval;
+                    kb->beta_re[bidx] = creal(bval);
+                    kb->beta_im[bidx] = cimag(bval);
                 }
             }
             c += nm;
@@ -2705,15 +2814,20 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
         if (dav_tol < 1.0e-11 || nelec <= 0.0) dav_tol = 1.0e-11;
         {
             GDFT_SPAN_STAGE(sp_diag, "pw", "diag");
+            const gdft_blas *bl = gdft_default_blas();
+            const int k_nth = (nk < nth) ? nk : nth;
+            const int inner_nth = (k_nth > 0 && nth > k_nth) ? (nth / k_nth) : 1;
+            if (k_nth > 1) gdft_blas_clamp_enter(bl);
             int diag_err = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) reduction(|:diag_err)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(k_nth) reduction(|:diag_err)
 #endif
             for (int ik = 0; ik < nk; ik++) {
-                if (pw_davidson_k(&kbas[ik], &nl, nb, v_eff_r, psi_k[ik],
+                if (pw_davidson_k(bl, &kbas[ik], &nl, nb, inner_nth, v_eff_r, psi_k[ik],
                         out->eigvals + (size_t)ik * nb, dav_tol) != 0)
                     diag_err = 1;
             }
+            if (k_nth > 1) gdft_blas_clamp_leave(bl);
             if (diag_err) {
                 gdft_arena_free(am);
                 return -1;

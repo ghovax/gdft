@@ -30,6 +30,9 @@ typedef struct {
     int multi_det;
     int spin_sym;
     int has_chol_im;
+    int chol_sym;
+    int psi_a_eye;
+    int psi_b_eye;
     double e0;
     double e_trial;
     double sqrt_dt;
@@ -44,6 +47,7 @@ typedef struct {
     double *l_b_im;
     double *psi_a_buf;
     double *psi_b_buf;
+    double *chol_pack_re;
 } afqmc_ctx;
 
 static inline afqmc_c128 c_make(double re, double im) { return (afqmc_c128) { re, im }; }
@@ -395,10 +399,16 @@ static int afqmc_init_ham(afqmc_ctx *ctx, int need_prop) {
             ctx->psi_a_buf = gdft_take((size_t)(m * ctx->na) * sizeof(double));
             if (in->psi_a) {
                 memcpy(ctx->psi_a_buf, in->psi_a, (size_t)(m * ctx->na) * sizeof(double));
+                int eye = 1;
+                for (int64_t p = 0; p < m && eye; p++)
+                    for (int64_t i = 0; i < ctx->na; i++)
+                        if (fabs(ctx->psi_a_buf[p * ctx->na + i] - (p == i ? 1.0 : 0.0)) > 1e-14) { eye = 0; break; }
+                ctx->psi_a_eye = eye;
             } else {
                 memset(ctx->psi_a_buf, 0, (size_t)(m * ctx->na) * sizeof(double));
                 for (int64_t i = 0; i < ctx->na; i++)
                     ctx->psi_a_buf[i * ctx->na + i] = 1.0;
+                ctx->psi_a_eye = 1;
             }
             ctx->h1_a = gdft_take((size_t)(ctx->na * m) * sizeof(double));
             ctx->blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ctx->na, m, m, 1.0, ctx->psi_a_buf, ctx->na, in->h1, m, 0.0,
@@ -419,6 +429,7 @@ static int afqmc_init_ham(afqmc_ctx *ctx, int need_prop) {
         if (ctx->nb > 0) {
             if (ctx->spin_sym) {
                 ctx->psi_b_buf = ctx->psi_a_buf;
+                ctx->psi_b_eye = ctx->psi_a_eye;
                 ctx->h1_b = ctx->h1_a;
                 ctx->l_b_re = ctx->l_a_re;
                 ctx->l_b_im = ctx->l_a_im;
@@ -426,10 +437,16 @@ static int afqmc_init_ham(afqmc_ctx *ctx, int need_prop) {
                 ctx->psi_b_buf = gdft_take((size_t)(m * ctx->nb) * sizeof(double));
                 if (in->psi_b) {
                     memcpy(ctx->psi_b_buf, in->psi_b, (size_t)(m * ctx->nb) * sizeof(double));
+                    int eye = 1;
+                    for (int64_t p = 0; p < m && eye; p++)
+                        for (int64_t i = 0; i < ctx->nb; i++)
+                            if (fabs(ctx->psi_b_buf[p * ctx->nb + i] - (p == i ? 1.0 : 0.0)) > 1e-14) { eye = 0; break; }
+                    ctx->psi_b_eye = eye;
                 } else {
                     memset(ctx->psi_b_buf, 0, (size_t)(m * ctx->nb) * sizeof(double));
                     for (int64_t i = 0; i < ctx->nb; i++)
                         ctx->psi_b_buf[i * ctx->nb + i] = 1.0;
+                    ctx->psi_b_eye = 1;
                 }
                 ctx->h1_b = gdft_take((size_t)(ctx->nb * m) * sizeof(double));
                 ctx->blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ctx->nb, m, m, 1.0, ctx->psi_b_buf, ctx->nb, in->h1, m,
@@ -452,6 +469,30 @@ static int afqmc_init_ham(afqmc_ctx *ctx, int need_prop) {
 
     if (!need_prop)
         return GDFT_OK;
+
+    int is_sym = !ctx->has_chol_im;
+    for (int64_t g = 0; g < nchol && is_sym; g++) {
+        const double *lg = in->chol_re + g * m2;
+        for (int64_t p = 0; p < m && is_sym; p++)
+            for (int64_t q = p + 1; q < m; q++)
+                if (fabs(lg[p * m + q] - lg[q * m + p]) > 1e-13) { is_sym = 0; break; }
+    }
+    ctx->chol_sym = is_sym;
+    if (is_sym) {
+        const int64_t mp = (m * (m + 1)) / 2;
+        ctx->chol_pack_re = gdft_take((size_t)(nchol * mp) * sizeof(double));
+        if (!ctx->chol_pack_re)
+            return -1;
+        for (int64_t g = 0; g < nchol; g++) {
+            const double *lg = in->chol_re + g * m2;
+            double *dst = ctx->chol_pack_re + g * mp;
+            int64_t idx = 0;
+            for (int64_t p = 0; p < m; p++) {
+                memcpy(dst + idx, lg + p * m + p, (size_t)(m - p) * sizeof(double));
+                idx += m - p;
+            }
+        }
+    }
 
     ctx->v_bar = gdft_take((size_t)nchol * sizeof(double));
     ctx->p1 = gdft_take((size_t)m2 * sizeof(double));
@@ -1140,6 +1181,21 @@ static int afqmc_eval_walker(const afqmc_ctx *ctx, const double *pa_re, const do
 }
 
 /* Apply P1 * exp(V) * P1 jointly to alpha (and beta if unrestricted) orbitals using packed [re | im] GEMM. */
+static void afqmc_unpack_sym(int64_t m, const double *pack, double *full) {
+    int64_t idx = 0;
+    for (int64_t p = 0; p < m; p++) {
+        const double *src = pack + idx;
+        double *row = full + p * m;
+        row[p] = src[0];
+        for (int64_t q = p + 1; q < m; q++) {
+            const double v = src[q - p];
+            row[q] = v;
+            full[q * m + p] = v;
+        }
+        idx += m - p;
+    }
+}
+
 static void afqmc_apply_prop_ab(const afqmc_ctx *ctx, const double *v_re, const double *v_im,
     double *pa_re, double *pa_im, double *pb_re, double *pb_im) {
     const int64_t m = ctx->nmo;
@@ -1148,10 +1204,18 @@ static void afqmc_apply_prop_ab(const afqmc_ctx *ctx, const double *v_re, const 
     const int64_t n = na + nb;
     if (n <= 0)
         return;
-    const int64_t n2 = 2 * n;
-    const int64_t mn2 = m * n2;
+    const int64_t n2 = 2 * n, mn2 = m * n2, m2 = m * m;
     const int order = ctx->cfg->taylor_order;
     const gdft_mark mk = gdft_arena_mark();
+    double *vr_loc = ctx->chol_sym ? gdft_take((size_t)m2 * sizeof(double)) : NULL;
+    double *vi_loc = ctx->chol_sym ? gdft_take((size_t)m2 * sizeof(double)) : NULL;
+    const double *vr = v_re, *vi = v_im;
+    if (ctx->chol_sym) {
+        afqmc_unpack_sym(m, v_re, vr_loc);
+        afqmc_unpack_sym(m, v_im, vi_loc);
+        vr = vr_loc;
+        vi = vi_loc;
+    }
     double *phi = gdft_take((size_t)mn2 * sizeof(double));
     double *cur = gdft_take((size_t)mn2 * sizeof(double));
     double *swp = gdft_take((size_t)mn2 * sizeof(double));
@@ -1172,9 +1236,14 @@ static void afqmc_apply_prop_ab(const afqmc_ctx *ctx, const double *v_re, const 
 
     ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, ctx->p1, m, phi, n2, 0.0, cur, n2);
     memcpy(acc, cur, (size_t)mn2 * sizeof(double));
+    double acc_max = 0.0;
+    for (int64_t i = 0; i < mn2; i++) {
+        const double a = fabs(acc[i]);
+        if (a > acc_max) acc_max = a;
+    }
 
     for (int k = 1; k <= order; k++) {
-        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, v_re, m, cur, n2, 0.0, nxt, n2);
+        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, vr, m, cur, n2, 0.0, nxt, n2);
         for (int64_t q = 0; q < m; q++) {
             const double *cr = cur + q * n2;
             const double *ci = cr + n;
@@ -1185,13 +1254,18 @@ static void afqmc_apply_prop_ab(const afqmc_ctx *ctx, const double *v_re, const 
                 si[j] = cr[j];
             }
         }
-        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, v_im, m, swp, n2, 1.0, nxt, n2);
+        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, vi, m, swp, n2, 1.0, nxt, n2);
         const double inv_k = 1.0 / (double)k;
+        double step_max = 0.0;
         for (int64_t i = 0; i < mn2; i++) {
             const double v = nxt[i] * inv_k;
             cur[i] = v;
             acc[i] += v;
+            const double a = fabs(v);
+            if (a > step_max) step_max = a;
         }
+        if (step_max <= 1e-15 * acc_max)
+            break;
     }
 
     ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n2, m, 1.0, ctx->p1, m, acc, n2, 0.0, phi, n2);
@@ -1249,8 +1323,13 @@ static void afqmc_batch_greens(const afqmc_ctx *ctx, int nw, int nthreads, const
         if (na > 0) {
             double *ma_re = gdft_take((size_t)(na * na) * sizeof(double));
             double *ma_im = gdft_take((size_t)(na * na) * sizeof(double));
-            afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, na, na, m, ctx->psi_a_buf, NULL, na, par, pai, na, ma_re, ma_im,
-                na);
+            if (ctx->psi_a_eye) {
+                memcpy(ma_re, par, (size_t)(na * na) * sizeof(double));
+                memcpy(ma_im, pai, (size_t)(na * na) * sizeof(double));
+            } else {
+                afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, na, na, m, ctx->psi_a_buf, NULL, na, par, pai, na, ma_re, ma_im,
+                    na);
+            }
             sga = afqmc_clu_inv(na, ma_re, ma_im, cut, &da, ia_re, ia_im);
         }
         double *ib_re = NULL, *ib_im = NULL;
@@ -1263,8 +1342,13 @@ static void afqmc_batch_greens(const afqmc_ctx *ctx, int nw, int nthreads, const
                 double *mb_im = gdft_take((size_t)(nb * nb) * sizeof(double));
                 ib_re = gdft_take((size_t)(nb * nb) * sizeof(double));
                 ib_im = gdft_take((size_t)(nb * nb) * sizeof(double));
-                afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, nb, nb, m, ctx->psi_b_buf, NULL, nb, pbr, pbi, nb, mb_re,
-                    mb_im, nb);
+                if (ctx->psi_b_eye) {
+                    memcpy(mb_re, pbr, (size_t)(nb * nb) * sizeof(double));
+                    memcpy(mb_im, pbi, (size_t)(nb * nb) * sizeof(double));
+                } else {
+                    afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, nb, nb, m, ctx->psi_b_buf, NULL, nb, pbr, pbi, nb, mb_re,
+                        mb_im, nb);
+                }
                 sgb = afqmc_clu_inv(nb, mb_re, mb_im, cut, &db, ib_re, ib_im);
             }
         }
@@ -1328,14 +1412,15 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
     afqmc_c128 *fb_exp = gdft_take((size_t)nw * sizeof(afqmc_c128));
     double *vm_all = gdft_take((size_t)(nchol * nw2) * sizeof(double));
     double *c_all = gdft_take((size_t)(nw2 * nchol) * sizeof(double));
-    double *v_all = gdft_take((size_t)(nw2 * m2) * sizeof(double));
+    const int64_t v_stride = ctx->chol_sym ? (m * (m + 1)) / 2 : m2;
+    double *v_all = gdft_take((size_t)(nw2 * v_stride) * sizeof(double));
 
     if (!ctx->multi_det) {
         double *wta = na > 0 ? gdft_take((size_t)(sa * nw2) * sizeof(double)) : NULL;
         double *wtb = sb > 0 ? gdft_take((size_t)(sb * nw2) * sizeof(double)) : NULL;
         afqmc_batch_greens(ctx, nw, nthreads, weights, wa_re, wa_im, wb_re, wb_im, alive, ov_old, wta, wtb);
         const double sc = (ctx->spin_sym && nb == na) ? 2.0 : 1.0;
-        const int64_t g_blk = 16;
+        const int64_t g_blk = (nchol + nthreads - 1) / nthreads;
         const int64_t n_gc = (nchol + g_blk - 1) / g_blk;
 #pragma omp parallel for schedule(static) num_threads(nthreads)
         for (int64_t gc = 0; gc < n_gc; gc++) {
@@ -1429,23 +1514,29 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
         gdft_arena_free(wmk);
     }
 
-    const int64_t j_blk = 128;
-    const int64_t n_jc = (m2 + j_blk - 1) / j_blk;
+    {
+        
+        const int64_t j_blk = (v_stride + nthreads - 1) / nthreads;
+        const int64_t n_jc = (v_stride + j_blk - 1) / j_blk;
+        const double *chol_src = ctx->chol_sym ? ctx->chol_pack_re : ctx->in->chol_re;
 #pragma omp parallel for schedule(static) num_threads(nthreads)
-    for (int64_t jc = 0; jc < n_jc; jc++) {
-        const int64_t j0 = jc * j_blk;
-        const int64_t j1 = j0 + j_blk < m2 ? j0 + j_blk : m2;
-        const int64_t jn = j1 - j0;
-        ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nw2, jn, nchol, 1.0, c_all, nchol, ctx->in->chol_re + j0, m2,
-            0.0, v_all + j0, m2);
-        if (ctx->has_chol_im) {
-            ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nw, jn, nchol, -1.0, c_all + (int64_t)nw * nchol, nchol,
-                ctx->in->chol_im + j0, m2, 1.0, v_all + j0, m2);
-            ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nw, jn, nchol, 1.0, c_all, nchol, ctx->in->chol_im + j0,
-                m2, 1.0, v_all + (int64_t)nw * m2 + j0, m2);
+        for (int64_t jc = 0; jc < n_jc; jc++) {
+            const int64_t j0 = jc * j_blk;
+            const int64_t j1 = j0 + j_blk < v_stride ? j0 + j_blk : v_stride;
+            const int64_t jn = j1 - j0;
+            ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nw2, jn, nchol, 1.0, c_all, nchol, chol_src + j0, v_stride,
+                0.0, v_all + j0, v_stride);
+            if (ctx->has_chol_im) {
+                ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nw, jn, nchol, -1.0, c_all + (int64_t)nw * nchol, nchol,
+                    ctx->in->chol_im + j0, v_stride, 1.0, v_all + j0, v_stride);
+                ctx->blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nw, jn, nchol, 1.0, c_all, nchol, ctx->in->chol_im + j0,
+                    v_stride, 1.0, v_all + (int64_t)nw * v_stride + j0, v_stride);
+            }
         }
     }
 
+    {
+    
 #pragma omp parallel for schedule(static) num_threads(nthreads)
     for (int w = 0; w < nw; w++) {
         if (!alive[w])
@@ -1454,8 +1545,8 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
         double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
         double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
         double *pbi = sb > 0 ? wb_im + (int64_t)w * sb : pai;
-        const double *vr = v_all + (int64_t)w * m2;
-        const double *vi = v_all + (int64_t)(nw + w) * m2;
+        const double *vr = v_all + (int64_t)w * v_stride;
+        const double *vi = v_all + (int64_t)(nw + w) * v_stride;
         afqmc_apply_prop_ab(ctx, vr, vi, par, pai, pbr, pbi);
         afqmc_c128 ov_new = c_make(0.0, 0.0);
         if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 0, 0, &ov_new, NULL, NULL, NULL) != 0) {
@@ -1489,6 +1580,7 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
             wt = ctx->cfg->w_min;
         weights[w] = wt;
         w_killed[w] = 0;
+    }
     }
     gdft_arena_free(mk);
 }
@@ -1729,6 +1821,7 @@ static void afqmc_reorth_all(const afqmc_ctx *ctx, int nw, int nthreads, double 
 /* Batched single-det local energy across active walkers using g-tiled BLAS-3 contractions. */
 static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const double *weights, const double *wa_re,
     const double *wa_im, const double *wb_re, const double *wb_im, double *w_el_re, double *w_el_im) {
+    
     const int64_t m = ctx->nmo, na = ctx->na, nb = ctx->nb, nchol = ctx->nchol;
     const int64_t sa = m * na, sb = ctx->spin_sym ? 0 : m * nb;
     const int sym_ab = (ctx->spin_sym && nb == na && na > 0);
@@ -1868,41 +1961,63 @@ static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const do
                 afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, bg * nb, ncb, m, ctx->l_b_re + g0 * sb, lbi, m, pb_r, pb_i,
                     ncb, xb_r, xb_i, ncb);
             }
+            const int64_t nmax = na > nb ? na : nb;
+            double *br = nmax > 0 ? gdft_take((size_t)(nmax * nmax) * sizeof(double)) : NULL;
+            double *bi = nmax > 0 ? gdft_take((size_t)(nmax * nmax) * sizeof(double)) : NULL;
             for (int64_t gl = 0; gl < bg; gl++) {
                 for (int a = 0; a < n_act; a++) {
                     afqmc_c128 tr_a = c_make(0.0, 0.0), tr_b = c_make(0.0, 0.0), ek = c_make(0.0, 0.0);
                     if (na > 0) {
                         const double *xr = xa_r + gl * na * nca + (int64_t)a * na;
                         const double *xi = xa_i + gl * na * nca + (int64_t)a * na;
-                        afqmc_c128 ek_a = c_make(0.0, 0.0);
                         for (int64_t i = 0; i < na; i++) {
-                            tr_a.re += xr[i * nca + i];
-                            tr_a.im += xi[i * nca + i];
-                            for (int64_t j = 0; j < na; j++) {
-                                const afqmc_c128 u = c_make(xr[i * nca + j], xi[i * nca + j]);
-                                const afqmc_c128 v = c_make(xr[j * nca + i], xi[j * nca + i]);
-                                ek_a = c_sub(ek_a, c_mul(u, v));
+                            memcpy(br + i * na, xr + i * nca, (size_t)na * sizeof(double));
+                            memcpy(bi + i * na, xi + i * nca, (size_t)na * sizeof(double));
+                        }
+                        double ekr = 0.0, eki = 0.0;
+                        for (int64_t i = 0; i < na; i++) {
+                            const double dr = br[i * na + i], di = bi[i * na + i];
+                            tr_a.re += dr;
+                            tr_a.im += di;
+                            ekr -= dr * dr - di * di;
+                            eki -= 2.0 * dr * di;
+                            for (int64_t j = i + 1; j < na; j++) {
+                                const double ur = br[i * na + j], ui = bi[i * na + j];
+                                const double vr = br[j * na + i], vi = bi[j * na + i];
+                                ekr -= 2.0 * (ur * vr - ui * vi);
+                                eki -= 2.0 * (ur * vi + ui * vr);
                             }
                         }
                         if (sym_ab) {
                             tr_b = tr_a;
-                            ek = c_make(2.0 * ek_a.re, 2.0 * ek_a.im);
+                            ek = c_make(2.0 * ekr, 2.0 * eki);
                         } else {
-                            ek = ek_a;
+                            ek = c_make(ekr, eki);
                         }
                     }
                     if (ncb > 0) {
                         const double *xr = xb_r + gl * nb * ncb + (int64_t)a * nb;
                         const double *xi = xb_i + gl * nb * ncb + (int64_t)a * nb;
                         for (int64_t i = 0; i < nb; i++) {
-                            tr_b.re += xr[i * ncb + i];
-                            tr_b.im += xi[i * ncb + i];
-                            for (int64_t j = 0; j < nb; j++) {
-                                const afqmc_c128 u = c_make(xr[i * ncb + j], xi[i * ncb + j]);
-                                const afqmc_c128 v = c_make(xr[j * ncb + i], xi[j * ncb + i]);
-                                ek = c_sub(ek, c_mul(u, v));
+                            memcpy(br + i * nb, xr + i * ncb, (size_t)nb * sizeof(double));
+                            memcpy(bi + i * nb, xi + i * ncb, (size_t)nb * sizeof(double));
+                        }
+                        double ekr = 0.0, eki = 0.0;
+                        for (int64_t i = 0; i < nb; i++) {
+                            const double dr = br[i * nb + i], di = bi[i * nb + i];
+                            tr_b.re += dr;
+                            tr_b.im += di;
+                            ekr -= dr * dr - di * di;
+                            eki -= 2.0 * dr * di;
+                            for (int64_t j = i + 1; j < nb; j++) {
+                                const double ur = br[i * nb + j], ui = bi[i * nb + j];
+                                const double vr = br[j * nb + i], vi = bi[j * nb + i];
+                                ekr -= 2.0 * (ur * vr - ui * vi);
+                                eki -= 2.0 * (ur * vi + ui * vr);
                             }
                         }
+                        ek.re += ekr;
+                        ek.im += eki;
                     }
                     const afqmc_c128 tr_tot = c_add(tr_a, tr_b);
                     const afqmc_c128 ej = c_mul(tr_tot, tr_tot);

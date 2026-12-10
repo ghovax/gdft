@@ -6,6 +6,7 @@
 #include "gdft/gdft_rng.h"
 #include "gdft/gdft_trc.h"
 #include "gdft/gdft_xc.h"
+#include "gdft_drv.h"
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -15,9 +16,12 @@
 #include <omp.h>
 #endif
 
+enum { _QMC_WBLK = 64, _QMC_REINV_STRIDE = 64 };
+
 typedef struct {
     const gdft_mol *mol;
     const gdft_xcbas *bas;
+    const gdft_blas *bl;
     const int64_t *shs;
     int nao;
     int natm;
@@ -26,9 +30,32 @@ typedef struct {
     int n_elec;
     const double *c_up;
     const double *c_dn;
+    double *c_up_t;
+    double *c_dn_t;
     double enuc;
     gdft_qmc_cfg cfg;
 } qmc_ctx;
+
+typedef struct {
+    double *phi;
+    double *pts_3xb;
+    double *mo_buf;
+    double *r_new;
+    double *veff_old;
+    double *j_old;
+    double *dr2;
+    double *dr2_prop;
+    double *dr2_acc;
+    double *lu_buf;
+    int *piv;
+    double *sm_u;
+    double *sm_col;
+    double *row_tmp;
+    double *grad_j;
+    double *lap_j;
+    double *grad_s;
+    double *lap_s;
+} qmc_bws;
 
 typedef struct {
     double *phi;
@@ -808,6 +835,256 @@ static int qmc_sweep(const qmc_ctx *ctx, qmc_ws *ws, gdft_rng *rng, double *pos,
     return 0;
 }
 
+static size_t wstate_doubles(const qmc_ctx *ctx) {
+    const size_t uu = (size_t)ctx->n_up * (size_t)ctx->n_up;
+    const size_t dd = (size_t)ctx->n_dn * (size_t)ctx->n_dn;
+    return 6 * (uu + dd);
+}
+
+static void wstate_ptrs(const qmc_ctx *ctx, double *slab, int spin,
+    double **d_m, double **dinv, double **gx, double **gy, double **gz, double **lap) {
+    const size_t uu = (size_t)ctx->n_up * (size_t)ctx->n_up;
+    const size_t dd = (size_t)ctx->n_dn * (size_t)ctx->n_dn;
+    double *base = spin == 0 ? slab : (slab + 6 * uu);
+    const size_t n2 = spin == 0 ? uu : dd;
+    *d_m = base;
+    *dinv = base + n2;
+    *gx = base + 2 * n2;
+    *gy = base + 3 * n2;
+    *gz = base + 4 * n2;
+    *lap = base + 5 * n2;
+}
+
+static int bws_alloc(qmc_bws *bws, const qmc_ctx *ctx, int bmax) {
+    const int nao = ctx->nao, ne = ctx->n_elec;
+    const int nm = ctx->n_up > ctx->n_dn ? ctx->n_up : (ctx->n_dn > 0 ? ctx->n_dn : 1);
+    const int pmax = bmax > ne ? bmax : ne;
+    bws->phi = gdft_take((size_t)(10 * nao * pmax) * sizeof(double));
+    bws->pts_3xb = gdft_take((size_t)(3 * pmax) * sizeof(double));
+    bws->mo_buf = gdft_take((size_t)(5 * nm * bmax) * sizeof(double));
+    bws->r_new = gdft_take((size_t)(3 * bmax) * sizeof(double));
+    bws->veff_old = gdft_take((size_t)(3 * bmax) * sizeof(double));
+    bws->j_old = gdft_take((size_t)bmax * sizeof(double));
+    bws->dr2 = gdft_take((size_t)bmax * sizeof(double));
+    bws->dr2_prop = gdft_take((size_t)bmax * sizeof(double));
+    bws->dr2_acc = gdft_take((size_t)bmax * sizeof(double));
+    bws->lu_buf = gdft_take((size_t)(nm * nm) * sizeof(double));
+    bws->piv = gdft_take((size_t)nm * sizeof(int));
+    bws->sm_u = gdft_take((size_t)nm * sizeof(double));
+    bws->sm_col = gdft_take((size_t)nm * sizeof(double));
+    bws->row_tmp = gdft_take((size_t)nm * sizeof(double));
+    bws->grad_j = gdft_take((size_t)(3 * ne) * sizeof(double));
+    bws->lap_j = gdft_take((size_t)ne * sizeof(double));
+    bws->grad_s = gdft_take((size_t)(3 * ne) * sizeof(double));
+    bws->lap_s = gdft_take((size_t)ne * sizeof(double));
+    if (!bws->phi || !bws->pts_3xb || !bws->mo_buf || !bws->r_new || !bws->veff_old || !bws->j_old
+        || !bws->dr2 || !bws->dr2_prop || !bws->dr2_acc || !bws->lu_buf || !bws->piv || !bws->sm_u
+        || !bws->sm_col || !bws->row_tmp || !bws->grad_j || !bws->lap_j || !bws->grad_s || !bws->lap_s)
+        return -1;
+    return 0;
+}
+
+static int wstate_init_one(const qmc_ctx *ctx, qmc_bws *bws, const double *pos, double *slab) {
+    const int ne = ctx->n_elec, nao = ctx->nao;
+    for (int i = 0; i < ne; i++) {
+        bws->pts_3xb[i] = pos[3 * i + 0];
+        bws->pts_3xb[ne + i] = pos[3 * i + 1];
+        bws->pts_3xb[2 * ne + i] = pos[3 * i + 2];
+    }
+    if (gdft_xc_bas_eval(ctx->bas, bws->pts_3xb, ne, ne, 2, ctx->shs, ctx->bas->nshell, nao, 1, bws->phi) != 0)
+        return -1;
+    double *d_m, *dinv, *gx, *gy, *gz, *lap;
+    double ld = 0.0;
+    int sg = 1;
+    if (ctx->n_up > 0) {
+        wstate_ptrs(ctx, slab, 0, &d_m, &dinv, &gx, &gy, &gz, &lap);
+        fill_spin_mats(nao, ne, 0, ctx->n_up, bws->phi, ctx->c_up, d_m, gx, gy, gz, lap);
+        if (mat_inv_det(ctx->n_up, d_m, ctx->cfg.det_min, bws->lu_buf, bws->piv, dinv, &ld, &sg) != 0)
+            return -1;
+    }
+    if (ctx->n_dn > 0) {
+        wstate_ptrs(ctx, slab, 1, &d_m, &dinv, &gx, &gy, &gz, &lap);
+        fill_spin_mats(nao, ne, ctx->n_up, ctx->n_dn, bws->phi, ctx->c_dn, d_m, gx, gy, gz, lap);
+        if (mat_inv_det(ctx->n_dn, d_m, ctx->cfg.det_min, bws->lu_buf, bws->piv, dinv, &ld, &sg) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int wstate_reinv_one(const qmc_ctx *ctx, qmc_bws *bws, double *slab) {
+    double *d_m, *dinv, *gx, *gy, *gz, *lap;
+    double ld = 0.0;
+    int sg = 1;
+    if (ctx->n_up > 0) {
+        wstate_ptrs(ctx, slab, 0, &d_m, &dinv, &gx, &gy, &gz, &lap);
+        if (mat_inv_det(ctx->n_up, d_m, ctx->cfg.det_min, bws->lu_buf, bws->piv, dinv, &ld, &sg) != 0)
+            return -1;
+    }
+    if (ctx->n_dn > 0) {
+        wstate_ptrs(ctx, slab, 1, &d_m, &dinv, &gx, &gy, &gz, &lap);
+        if (mat_inv_det(ctx->n_dn, d_m, ctx->cfg.det_min, bws->lu_buf, bws->piv, dinv, &ld, &sg) != 0)
+            return -1;
+    }
+    return 0;
+}
+
+static double wstate_eval_eloc(const qmc_ctx *ctx, qmc_bws *bws, const double *pos, double *slab) {
+    const int ne = ctx->n_elec;
+    double *d_m, *dinv, *gx, *gy, *gz, *lap;
+    if (ctx->n_up > 0) {
+        wstate_ptrs(ctx, slab, 0, &d_m, &dinv, &gx, &gy, &gz, &lap);
+        slater_derivs(ctx->n_up, 0, dinv, gx, gy, gz, lap, bws->grad_s, bws->lap_s);
+    }
+    if (ctx->n_dn > 0) {
+        wstate_ptrs(ctx, slab, 1, &d_m, &dinv, &gx, &gy, &gz, &lap);
+        slater_derivs(ctx->n_dn, ctx->n_up, dinv, gx, gy, gz, lap, bws->grad_s, bws->lap_s);
+    }
+    double jv = 0.0;
+    eval_jastrow_full(ctx, pos, &jv, bws->grad_j, bws->lap_j);
+    double lap_sum = 0.0;
+    for (int i = 0; i < ne; i++) {
+        const double gsx = bws->grad_s[3 * i + 0], gsy = bws->grad_s[3 * i + 1], gsz = bws->grad_s[3 * i + 2];
+        const double gjx = bws->grad_j[3 * i + 0], gjy = bws->grad_j[3 * i + 1], gjz = bws->grad_j[3 * i + 2];
+        lap_sum += bws->lap_s[i] + 2.0 * (gsx * gjx + gsy * gjy + gsz * gjz)
+            + bws->lap_j[i] + (gjx * gjx + gjy * gjy + gjz * gjz);
+    }
+    return -0.5 * lap_sum + eval_coulomb(ctx, pos);
+}
+
+static int qmc_sweep_batch(const qmc_ctx *ctx, qmc_bws *bws, int nw_blk, gdft_rng *rngs,
+    double *pos_blk, double *st_blk, double dt, int fixed_node,
+    double *eloc_out, int *acc_out, double *dt_eff_out) {
+    const int ne = ctx->n_elec, nao = ctx->nao;
+    const size_t st_stride = wstate_doubles(ctx);
+    const size_t p_stride = (size_t)(3 * ne);
+    const double sqrt_dt = sqrt(dt);
+    for (int w = 0; w < nw_blk; w++) {
+        bws->dr2_prop[w] = 0.0;
+        bws->dr2_acc[w] = 0.0;
+        if (acc_out)
+            acc_out[w] = 0;
+    }
+    for (int ei = 0; ei < ne; ei++) {
+        const int spin = ei < ctx->n_up ? 0 : 1;
+        const int ns = spin == 0 ? ctx->n_up : ctx->n_dn;
+        const int row_i = spin == 0 ? ei : (ei - ctx->n_up);
+        const double *c_t = spin == 0 ? ctx->c_up_t : ctx->c_dn_t;
+        for (int w = 0; w < nw_blk; w++) {
+            const double *pos = pos_blk + (size_t)w * p_stride;
+            double *d_m, *dinv, *gx, *gy, *gz, *lap;
+            wstate_ptrs(ctx, st_blk + (size_t)w * st_stride, spin, &d_m, &dinv, &gx, &gy, &gz, &lap);
+            double gs_old[3] = { 0.0, 0.0, 0.0 };
+            const double *gxi = gx + (size_t)row_i * (size_t)ns;
+            const double *gyi = gy + (size_t)row_i * (size_t)ns;
+            const double *gzi = gz + (size_t)row_i * (size_t)ns;
+            for (int k = 0; k < ns; k++) {
+                const double inv_ki = dinv[(size_t)k * (size_t)ns + (size_t)row_i];
+                gs_old[0] += gxi[k] * inv_ki;
+                gs_old[1] += gyi[k] * inv_ki;
+                gs_old[2] += gzi[k] * inv_ki;
+            }
+            const double r_old[3] = { pos[3 * ei + 0], pos[3 * ei + 1], pos[3 * ei + 2] };
+            double j_old = 0.0, gj_old[3];
+            eval_jastrow_single(ctx, pos, ei, r_old, &j_old, gj_old);
+            bws->j_old[w] = j_old;
+            const double v_old[3] = { gs_old[0] + gj_old[0], gs_old[1] + gj_old[1], gs_old[2] + gj_old[2] };
+            double *veo = bws->veff_old + 3 * w;
+            scale_drift(v_old, dt, veo);
+            double *rn = bws->r_new + 3 * w;
+            rn[0] = r_old[0] + veo[0] * dt + sqrt_dt * gdft_rng_gauss(&rngs[w]);
+            rn[1] = r_old[1] + veo[1] * dt + sqrt_dt * gdft_rng_gauss(&rngs[w]);
+            rn[2] = r_old[2] + veo[2] * dt + sqrt_dt * gdft_rng_gauss(&rngs[w]);
+            const double dr[3] = { rn[0] - r_old[0], rn[1] - r_old[1], rn[2] - r_old[2] };
+            const double d2 = dot3(dr, dr);
+            bws->dr2[w] = d2;
+            bws->dr2_prop[w] += d2;
+            bws->pts_3xb[w] = rn[0];
+            bws->pts_3xb[nw_blk + w] = rn[1];
+            bws->pts_3xb[2 * nw_blk + w] = rn[2];
+        }
+        if (gdft_xc_bas_eval(ctx->bas, bws->pts_3xb, nw_blk, nw_blk, 2, ctx->shs, ctx->bas->nshell, nao, 1, bws->phi) != 0)
+            return -1;
+        const size_t blk = (size_t)nao * (size_t)nw_blk;
+        double *plap = bws->phi + 4 * blk;
+        const double *pyy = bws->phi + 7 * blk;
+        const double *pzz = bws->phi + 9 * blk;
+        for (size_t idx = 0; idx < blk; idx++)
+            plap[idx] += pyy[idx] + pzz[idx];
+        const size_t mblk = (size_t)ns * (size_t)nw_blk;
+        for (int comp = 0; comp < 5; comp++) {
+            ctx->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ns, nw_blk, nao, 1.0, c_t, nao,
+                bws->phi + (size_t)comp * blk, nw_blk, 0.0, bws->mo_buf + (size_t)comp * mblk, nw_blk);
+        }
+        const double *m0 = bws->mo_buf;
+        const double *mx = bws->mo_buf + mblk;
+        const double *my = bws->mo_buf + 2 * mblk;
+        const double *mz = bws->mo_buf + 3 * mblk;
+        const double *ml = bws->mo_buf + 4 * mblk;
+        for (int w = 0; w < nw_blk; w++) {
+            double *pos = pos_blk + (size_t)w * p_stride;
+            double *d_m, *dinv, *gx, *gy, *gz, *lap;
+            wstate_ptrs(ctx, st_blk + (size_t)w * st_stride, spin, &d_m, &dinv, &gx, &gy, &gz, &lap);
+            double r_slater = 0.0, gx_sum = 0.0, gy_sum = 0.0, gz_sum = 0.0;
+            for (int k = 0; k < ns; k++) {
+                const double inv_ki = dinv[(size_t)k * (size_t)ns + (size_t)row_i];
+                const size_t kw = (size_t)k * (size_t)nw_blk + (size_t)w;
+                r_slater += m0[kw] * inv_ki;
+                gx_sum += mx[kw] * inv_ki;
+                gy_sum += my[kw] * inv_ki;
+                gz_sum += mz[kw] * inv_ki;
+            }
+            if (fixed_node && r_slater <= 0.0)
+                continue;
+            if (fabs(r_slater) < ctx->cfg.det_min)
+                continue;
+            const double inv_rs = 1.0 / r_slater;
+            const double gs_new[3] = { gx_sum * inv_rs, gy_sum * inv_rs, gz_sum * inv_rs };
+            const double *rn = bws->r_new + 3 * w;
+            double j_new = 0.0, gj_new[3];
+            eval_jastrow_single(ctx, pos, ei, rn, &j_new, gj_new);
+            const double v_new[3] = { gs_new[0] + gj_new[0], gs_new[1] + gj_new[1], gs_new[2] + gj_new[2] };
+            double veff_new[3];
+            scale_drift(v_new, dt, veff_new);
+            const double r_old[3] = { pos[3 * ei + 0], pos[3 * ei + 1], pos[3 * ei + 2] };
+            const double *veo = bws->veff_old + 3 * w;
+            const double df[3] = { rn[0] - r_old[0] - veo[0] * dt, rn[1] - r_old[1] - veo[1] * dt,
+                rn[2] - r_old[2] - veo[2] * dt };
+            const double db[3] = { r_old[0] - rn[0] - veff_new[0] * dt, r_old[1] - rn[1] - veff_new[1] * dt,
+                r_old[2] - rn[2] - veff_new[2] * dt };
+            const double log_g = -(dot3(db, db) - dot3(df, df)) / (2.0 * dt);
+            const double log_acc = 2.0 * log(fabs(r_slater)) + 2.0 * (j_new - bws->j_old[w]) + log_g;
+            const int accept = (log_acc >= 0.0) ? 1 : (gdft_rng_u01(&rngs[w]) < exp(log_acc));
+            if (accept) {
+                if (acc_out)
+                    acc_out[w]++;
+                bws->dr2_acc[w] += bws->dr2[w];
+                pos[3 * ei + 0] = rn[0];
+                pos[3 * ei + 1] = rn[1];
+                pos[3 * ei + 2] = rn[2];
+                const size_t roff = (size_t)row_i * (size_t)ns;
+                for (int k = 0; k < ns; k++) {
+                    const size_t kw = (size_t)k * (size_t)nw_blk + (size_t)w;
+                    bws->row_tmp[k] = m0[kw];
+                    d_m[roff + (size_t)k] = m0[kw];
+                    gx[roff + (size_t)k] = mx[kw];
+                    gy[roff + (size_t)k] = my[kw];
+                    gz[roff + (size_t)k] = mz[kw];
+                    lap[roff + (size_t)k] = ml[kw];
+                }
+                sm_row_update(ns, row_i, bws->row_tmp, r_slater, dinv, bws->sm_u, bws->sm_col);
+            }
+        }
+    }
+    for (int w = 0; w < nw_blk; w++) {
+        const double *pos = pos_blk + (size_t)w * p_stride;
+        if (eloc_out)
+            eloc_out[w] = wstate_eval_eloc(ctx, bws, pos, st_blk + (size_t)w * st_stride);
+        if (dt_eff_out)
+            dt_eff_out[w] = (bws->dr2_prop[w] > 1e-30) ? dt * (bws->dr2_acc[w] / bws->dr2_prop[w]) : dt;
+    }
+    return 0;
+}
+
 static int setup_ctx(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int n_dn,
     const double *c_up, const double *c_dn, gdft_mol *mol_out, qmc_ctx *ctx) {
     if (!job || !c_up || n_up < 1 || n_dn < 0)
@@ -832,6 +1109,30 @@ static int setup_ctx(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, 
     for (int64_t s = 0; s < ctx->bas->nshell; s++)
         shs[s] = s;
     ctx->shs = shs;
+    ctx->bl = (job->bl && job->bl->dgemm) ? job->bl : gdft_default_blas();
+    if (!ctx->bl || !ctx->bl->dgemm)
+        return -1;
+    ctx->c_up_t = gdft_take((size_t)(n_up * ctx->nao) * sizeof(double));
+    if (!ctx->c_up_t)
+        return -1;
+    for (int mu = 0; mu < ctx->nao; mu++)
+        for (int k = 0; k < n_up; k++)
+            ctx->c_up_t[(size_t)k * (size_t)ctx->nao + (size_t)mu] = ctx->c_up[(size_t)mu * (size_t)n_up + (size_t)k];
+    if (n_dn > 0) {
+        if (ctx->c_dn == ctx->c_up && n_dn == n_up) {
+            ctx->c_dn_t = ctx->c_up_t;
+        } else {
+            ctx->c_dn_t = gdft_take((size_t)(n_dn * ctx->nao) * sizeof(double));
+            if (!ctx->c_dn_t)
+                return -1;
+            for (int mu = 0; mu < ctx->nao; mu++)
+                for (int k = 0; k < n_dn; k++)
+                    ctx->c_dn_t[(size_t)k * (size_t)ctx->nao + (size_t)mu] =
+                        ctx->c_dn[(size_t)mu * (size_t)n_dn + (size_t)k];
+        }
+    } else {
+        ctx->c_dn_t = NULL;
+    }
     return 0;
 }
 
@@ -1291,9 +1592,9 @@ int gdft_qmc_jastrow_fit(const gdft_job *job, gdft_qmc_cfg *cfg_io, int n_up, in
 }
 
 /* Stochastic comb resampling keeping population fixed at nw with zero dynamic allocation. */
-static void comb_resample(int nw, int ne, const double *weights, double w_tot,
-    const double *pos_src, const double *eloc_src, double *pos_dst, double *eloc_dst,
-    gdft_rng *master_rng) {
+static void comb_resample(int nw, int ne, size_t st_stride, const double *weights, double w_tot,
+    const double *pos_src, const double *eloc_src, const double *st_src,
+    double *pos_dst, double *eloc_dst, double *st_dst, gdft_rng *master_rng) {
     const double u0 = gdft_rng_u01(master_rng);
     const double step = w_tot / (double)nw;
     double cum = weights[0];
@@ -1306,6 +1607,7 @@ static void comb_resample(int nw, int ne, const double *weights, double w_tot,
             cum += weights[src];
         }
         memcpy(pos_dst + (size_t)m * stride, pos_src + (size_t)src * stride, stride * sizeof(double));
+        memcpy(st_dst + (size_t)m * st_stride, st_src + (size_t)src * st_stride, st_stride * sizeof(double));
         eloc_dst[m] = eloc_src[src];
     }
 }
@@ -1330,46 +1632,83 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
     const double dt = ctx.cfg.dmc_dt;
     const double e_cut = fmax(ctx.cfg.dmc_ecut_min, ctx.cfg.dmc_ecut_scale / sqrt(dt));
     const int nthr = qmc_nthreads(job);
+    const size_t st_stride = wstate_doubles(&ctx);
+    const int bmax = nw < _QMC_WBLK ? nw : _QMC_WBLK;
 
     qmc_ws *ws_arr = gdft_take((size_t)nthr * sizeof(qmc_ws));
-    for (int t = 0; t < nthr; t++)
-        ws_alloc(&ws_arr[t], &ctx);
+    qmc_bws *bws_arr = gdft_take((size_t)nthr * sizeof(qmc_bws));
     double *pos_a = gdft_take((size_t)(nw * 3 * ne) * sizeof(double));
     double *pos_b = gdft_take((size_t)(nw * 3 * ne) * sizeof(double));
+    double *st_a = gdft_take((size_t)nw * st_stride * sizeof(double));
+    double *st_b = gdft_take((size_t)nw * st_stride * sizeof(double));
     double *eloc_a = gdft_take((size_t)nw * sizeof(double));
     double *eloc_b = gdft_take((size_t)nw * sizeof(double));
+    double *dt_eff_arr = gdft_take((size_t)nw * sizeof(double));
     double *weights = gdft_take((size_t)nw * sizeof(double));
     int *w_acc = gdft_take((size_t)nw * sizeof(int));
     gdft_rng *w_rng = gdft_take((size_t)nw * sizeof(gdft_rng));
     double *blk_e = gdft_take((size_t)nb * sizeof(double));
+    if (!ws_arr || !bws_arr || !pos_a || !pos_b || !st_a || !st_b || !eloc_a || !eloc_b
+        || !dt_eff_arr || !weights || !w_acc || !w_rng || !blk_e) {
+        gdft_arena_free(mark);
+        gdft_mol_free(&mol);
+        return -1;
+    }
+    int alloc_err = 0;
+    for (int t = 0; t < nthr; t++) {
+        ws_alloc(&ws_arr[t], &ctx);
+        if (bws_alloc(&bws_arr[t], &ctx, bmax) != 0)
+            alloc_err = 1;
+    }
+    if (alloc_err) {
+        gdft_arena_free(mark);
+        gdft_mol_free(&mol);
+        return -1;
+    }
     gdft_rng master_rng;
     gdft_rng_seed_stream(&master_rng, ctx.cfg.seed, 0ULL);
 
+    gdft_blas_clamp_enter(ctx.bl);
     int err = 0;
-#ifdef _OPENMP
+    const int n_chunks = (nw + bmax - 1) / bmax;
+    const int eq_vmc = (n_eq > 0 ? n_eq : 4) * ns_blk;
 #pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : err)
-#endif
-    for (int w = 0; w < nw; w++) {
+    for (int ch = 0; ch < n_chunks; ch++) {
 #ifdef _OPENMP
         const int tid = omp_get_thread_num();
 #else
         const int tid = 0;
 #endif
+        const int w0 = ch * bmax;
+        const int nw_c = (w0 + bmax < nw) ? bmax : (nw - w0);
         qmc_ws *ws = &ws_arr[tid];
-        double *pos = pos_a + (size_t)w * (size_t)(3 * ne);
-        gdft_rng_seed_stream(&w_rng[w], ctx.cfg.seed, (uint64_t)(w + 1));
-        if (init_walker_pos(&ctx, ws, &w_rng[w], pos) != 0) {
-            err = 1;
-            continue;
-        }
-        double eloc = 0.0;
-        const int eq_vmc = (n_eq > 0 ? n_eq : 4) * ns_blk;
-        for (int s = 0; s < eq_vmc; s++) {
-            if (qmc_sweep(&ctx, ws, &w_rng[w], pos, ctx.cfg.vmc_step, 0, &eloc, NULL, NULL) != 0)
+        qmc_bws *bws = &bws_arr[tid];
+        for (int k = 0; k < nw_c; k++) {
+            const int w = w0 + k;
+            double *pos = pos_a + (size_t)w * (size_t)(3 * ne);
+            gdft_rng_seed_stream(&w_rng[w], ctx.cfg.seed, (uint64_t)(w + 1));
+            if (init_walker_pos(&ctx, ws, &w_rng[w], pos) != 0
+                || wstate_init_one(&ctx, bws, pos, st_a + (size_t)w * st_stride) != 0) {
                 err = 1;
+            }
+            weights[w] = 1.0;
         }
-        eloc_a[w] = eloc;
-        weights[w] = 1.0;
+        if (err)
+            continue;
+        for (int s = 0; s < eq_vmc; s++) {
+            if (qmc_sweep_batch(&ctx, bws, nw_c, &w_rng[w0], pos_a + (size_t)w0 * (size_t)(3 * ne),
+                st_a + (size_t)w0 * st_stride, ctx.cfg.vmc_step, 0,
+                (s == eq_vmc - 1) ? &eloc_a[w0] : NULL, NULL, NULL) != 0) {
+                err = 1;
+                break;
+            }
+            if (((s + 1) % _QMC_REINV_STRIDE) == 0) {
+                for (int k = 0; k < nw_c; k++) {
+                    if (wstate_reinv_one(&ctx, bws, st_a + (size_t)(w0 + k) * st_stride) != 0)
+                        err = 1;
+                }
+            }
+        }
     }
 
     double e_ref = 0.0;
@@ -1382,35 +1721,39 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
     double esum_tot = 0.0, e2sum_tot = 0.0;
     int64_t acc_tot = 0;
     const int tot_blocks = n_eq + nb;
+    int64_t step_idx = 0;
 
     for (int b = 0; b < tot_blocks && !err; b++) {
         double blk_num = 0.0, blk_den = 0.0;
         for (int s = 0; s < ns_blk && !err; s++) {
-#ifdef _OPENMP
+            step_idx++;
+            const int do_reinv = ((step_idx % _QMC_REINV_STRIDE) == 0);
 #pragma omp parallel for schedule(static) num_threads(nthr) reduction(| : err)
-#endif
-            for (int w = 0; w < nw; w++) {
+            for (int ch = 0; ch < n_chunks; ch++) {
 #ifdef _OPENMP
                 const int tid = omp_get_thread_num();
 #else
                 const int tid = 0;
 #endif
-                qmc_ws *ws = &ws_arr[tid];
-                double *pos = pos_a + (size_t)w * (size_t)(3 * ne);
-                const double e_old = eloc_a[w];
-                double e_new = e_old, dt_eff = dt;
-                int acc = 0;
-                if (qmc_sweep(&ctx, ws, &w_rng[w], pos, dt, 1, &e_new, &acc, &dt_eff) != 0) {
+                const int w0 = ch * bmax;
+                const int nw_c = (w0 + bmax < nw) ? bmax : (nw - w0);
+                qmc_bws *bws = &bws_arr[tid];
+                if (qmc_sweep_batch(&ctx, bws, nw_c, &w_rng[w0], pos_a + (size_t)w0 * (size_t)(3 * ne),
+                    st_a + (size_t)w0 * st_stride, dt, 1, &eloc_b[w0], &w_acc[w0], &dt_eff_arr[w0]) != 0) {
                     err = 1;
                     continue;
                 }
-                const double de_old = clamp_val(e_old - e_trial, -e_cut, e_cut);
-                const double de_new = clamp_val(e_new - e_trial, -e_cut, e_cut);
-                const double expo = clamp_val(-0.5 * dt_eff * (de_old + de_new),
-                    -ctx.cfg.dmc_exp_clamp, ctx.cfg.dmc_exp_clamp);
-                weights[w] = exp(expo);
-                eloc_a[w] = e_new;
-                w_acc[w] = acc;
+                for (int k = 0; k < nw_c; k++) {
+                    const int w = w0 + k;
+                    const double de_old = clamp_val(eloc_a[w] - e_trial, -e_cut, e_cut);
+                    const double de_new = clamp_val(eloc_b[w] - e_trial, -e_cut, e_cut);
+                    const double expo = clamp_val(-0.5 * dt_eff_arr[w] * (de_old + de_new),
+                        -ctx.cfg.dmc_exp_clamp, ctx.cfg.dmc_exp_clamp);
+                    weights[w] = exp(expo);
+                    eloc_a[w] = eloc_b[w];
+                    if (do_reinv && wstate_reinv_one(&ctx, bws, st_a + (size_t)w * st_stride) != 0)
+                        err = 1;
+                }
             }
             if (err)
                 break;
@@ -1433,17 +1776,16 @@ int gdft_qmc_dmc(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, int 
             e_ref = (1.0 - ctx.cfg.dmc_et_damp) * e_ref + ctx.cfg.dmc_et_damp * e_step;
             e_trial = e_ref - (ctx.cfg.dmc_et_damp / dt) * log(w_tot / (double)nw);
 
-            comb_resample(nw, ne, weights, w_tot, pos_a, eloc_a, pos_b, eloc_b, &master_rng);
-            double *tp = pos_a;
-            pos_a = pos_b;
-            pos_b = tp;
-            double *te = eloc_a;
-            eloc_a = eloc_b;
-            eloc_b = te;
+            comb_resample(nw, ne, st_stride, weights, w_tot, pos_a, eloc_a, st_a,
+                pos_b, eloc_b, st_b, &master_rng);
+            double *tp = pos_a; pos_a = pos_b; pos_b = tp;
+            double *ts = st_a; st_a = st_b; st_b = ts;
+            double *te = eloc_a; eloc_a = eloc_b; eloc_b = te;
         }
         if (b >= n_eq && blk_den > 0.0)
             blk_e[b - n_eq] = blk_num / blk_den;
     }
+    gdft_blas_clamp_leave(ctx.bl);
 
     if (!err) {
         const int n_samp = nw * nb * ns_blk;

@@ -5,6 +5,8 @@
 #include "gdft/gdft_la.h"
 #include "gdft/gdft_parallel.h"
 #include "gdft/gdft_trc.h"
+#include "gdft_drv.h"
+#include "gdft/gdft_linalg.h"
 #include <math.h>
 #include <stdint.h>
 #include <string.h>
@@ -220,31 +222,34 @@ static double _adc2_r2_norm2(const _adc2_ctx *c, const double *y, double omega) 
 }
 
 /* Apply doubles-folded ADC(2) term -M_12 (D_2 - omega)^-1 M_21 Y to nvec vectors. */
-static void _adc2_doubles_fold(const _adc2_ctx *c, int64_t nvec, const double *x, double *ax) {
+/* Doubles-folded term: -M_12 (D_2 - omega)^-1 M_21 Y using wide BLAS-3 i-batched contractions.
+ * When r2_out != NULL, computes exact ||r_2||^2 in the same pass. */
+static void _adc2_doubles_fold_ex(const _adc2_ctx *c, int64_t nvec, const double *x, double *ax, double *r2_out) {
     const gdft_blas *bl = c->bl;
     const int64_t naux = c->naux, o = c->o, v = c->v, vv = v * v, dim = c->dim;
     const int par_thr = c->par_thr;
-    /* Doubles-folded term: -M_12 (D_2 - omega)^-1 M_21 Y using wide BLAS-3 i-batched contractions. */
     const int64_t scr_blk = (2 * o * vv > 4 * vv) ? (2 * o * vv) : (4 * vv);
+    const double *restrict ev = c->eps_v;
+    const int trip = c->triplet;
+
     for (int64_t iv = 0; iv < nvec; iv++) {
         const double *yv = x + iv * dim;
         double *ov = ax + iv * dim;
 
         _adc2_build_w(c, yv);
         memset(c->z_t, 0, (size_t)(par_thr * dim * naux) * sizeof(double));
+        double r2_sum = 0.0;
 
-        const int sv = (par_thr > 1 && bl->get_threads) ? bl->get_threads() : 0;
-        if (par_thr > 1 && bl->set_threads)
-            bl->set_threads(1);
-#pragma omp parallel num_threads(par_thr)
+        gdft_blas_clamp_enter(bl);
+#pragma omp parallel num_threads(par_thr) reduction(+ : r2_sum)
         {
             const int tid = gdft_tid();
             double *loc_z = c->z_t + (int64_t)tid * dim * naux;
             double *base = c->vv_scr + (int64_t)tid * scr_blk;
-            double *u_all = base;               /* (v, len * v) */
-            double *v_all = u_all + o * vv;     /* (len * v, v) */
-            double *rt_i = u_all;               /* in-place over u_all */
-            double *rt_j = v_all;               /* in-place over v_all */
+            double *u_all = base;
+            double *v_all = u_all + o * vv;
+            double *rt_i = u_all;
+            double *rt_j = v_all;
 #pragma omp for schedule(dynamic, 1)
             for (int64_t i = 0; i < o; i++) {
                 const int64_t len = o - i;
@@ -254,131 +259,149 @@ static void _adc2_doubles_fold(const _adc2_ctx *c, int64_t nvec, const double *x
                 const double *b_tail = c->b_ov_t + i * v * naux;
                 const double *w_tail = c->w_t + i * v * naux;
 
-                /* U(a, j, b) = W_i(a, P) * B_j(b, P)^T for all j = i..o-1 in one wide GEMM. */
                 bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, lv, naux, 1.0, wi, naux, b_tail, naux, 0.0, u_all, lv);
                 if (len > 1) {
-                    /* V(j, a, b) = W_j(a, P) * B_i(b, P)^T for all j = i+1..o-1 in one wide GEMM. */
                     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, (len - 1) * v, v, naux, 1.0,
                         w_tail + v * naux, naux, bi, naux, 0.0, v_all, v);
                 }
 
+                double loc_r2 = 0.0;
                 for (int64_t dj = 0; dj < len; dj++) {
                     const int64_t j = i + dj;
                     const double eij = c->eps_o[i] + c->eps_o[j] + c->omega;
                     const int64_t joff = dj * v;
                     if (dj == 0) {
-                        for (int64_t a = 0; a < v; a++) {
-                            const double ea = c->eps_v[a];
-                            for (int64_t b = a; b < v; b++) {
-                                const double inv_d = 1.0 / _safe_denom(ea + c->eps_v[b] - eij);
-                                const double u0 = u_all[a * lv + b];
-                                const double u1 = u_all[b * lv + a];
-                                if (!c->triplet) {
-                                    const double r_ab = (2.0 * u0 + 2.0 * u1 - u1 - u0) * inv_d;
-                                    rt_i[a * lv + b] = r_ab;
-                                    rt_i[b * lv + a] = r_ab;
-                                } else {
-                                    rt_i[a * lv + b] = (u0 - u1) * inv_d;
-                                    rt_i[b * lv + a] = (u1 - u0) * inv_d;
+                        for (int64_t a0 = 0; a0 < v; a0 += 16) {
+                            const int64_t a1 = (a0 + 16 < v) ? (a0 + 16) : v;
+                            for (int64_t b0 = a0; b0 < v; b0 += 16) {
+                                const int64_t b1 = (b0 + 16 < v) ? (b0 + 16) : v;
+                                for (int64_t a = a0; a < a1; a++) {
+                                    const double ea = ev[a] - eij;
+                                    const int64_t bs = (b0 > a) ? b0 : a;
+                                    for (int64_t b = bs; b < b1; b++) {
+                                        const double inv_d = 1.0 / _safe_denom(ea + ev[b]);
+                                        const double u0 = u_all[a * lv + b], u1 = u_all[b * lv + a];
+                                        if (!trip) {
+                                            const double r_ab = (u0 + u1) * inv_d;
+                                            rt_i[a * lv + b] = r_ab;
+                                            rt_i[b * lv + a] = r_ab;
+                                            if (r2_out) loc_r2 += ((b == a) ? 0.5 : 1.0) * r_ab * r_ab;
+                                        } else {
+                                            const double r_ab = (u0 - u1) * inv_d;
+                                            rt_i[a * lv + b] = r_ab;
+                                            rt_i[b * lv + a] = -r_ab;
+                                            if (r2_out && b != a) loc_r2 += r_ab * r_ab;
+                                        }
+                                    }
                                 }
                             }
                         }
                     } else {
                         const double *vj = v_all + (dj - 1) * vv;
                         double *rtj = rt_j + (dj - 1) * vv;
-                        if (!c->triplet) {
-                            for (int64_t a = 0; a < v; a++) {
-                                const double ea = c->eps_v[a];
-                                for (int64_t b = a; b < v; b++) {
-                                    const double inv_d = 1.0 / _safe_denom(ea + c->eps_v[b] - eij);
-                                    const double u0 = u_all[a * lv + joff + b];
-                                    const double u1 = u_all[b * lv + joff + a];
-                                    const double u2 = vj[a * v + b];
-                                    const double u3 = vj[b * v + a];
-                                    rt_i[a * lv + joff + b] = (2.0 * u0 + 2.0 * u3 - u1 - u2) * inv_d;
-                                    rtj[a * v + b] = (2.0 * u2 + 2.0 * u1 - u3 - u0) * inv_d;
-                                    if (b != a) {
-                                        rt_i[b * lv + joff + a] = (2.0 * u1 + 2.0 * u2 - u0 - u3) * inv_d;
-                                        rtj[b * v + a] = (2.0 * u3 + 2.0 * u0 - u2 - u1) * inv_d;
-                                    }
-                                }
-                            }
-                        } else {
-                            for (int64_t a = 0; a < v; a++) {
-                                const double ea = c->eps_v[a];
-                                for (int64_t b = a; b < v; b++) {
-                                    const double inv_d = 1.0 / _safe_denom(ea + c->eps_v[b] - eij);
-                                    const double u0 = u_all[a * lv + joff + b];
-                                    const double u1 = u_all[b * lv + joff + a];
-                                    const double u2 = vj[a * v + b];
-                                    const double u3 = vj[b * v + a];
-                                    rt_i[a * lv + joff + b] = (2.0 * u0 - u1 - u2) * inv_d;
-                                    rtj[a * v + b] = (2.0 * u2 - u3 - u0) * inv_d;
-                                    if (b != a) {
-                                        rt_i[b * lv + joff + a] = (2.0 * u1 - u0 - u3) * inv_d;
-                                        rtj[b * v + a] = (2.0 * u3 - u2 - u1) * inv_d;
+                        for (int64_t a0 = 0; a0 < v; a0 += 16) {
+                            const int64_t a1 = (a0 + 16 < v) ? (a0 + 16) : v;
+                            for (int64_t b0 = a0; b0 < v; b0 += 16) {
+                                const int64_t b1 = (b0 + 16 < v) ? (b0 + 16) : v;
+                                for (int64_t a = a0; a < a1; a++) {
+                                    const double ea = ev[a] - eij;
+                                    const int64_t bs = (b0 > a) ? b0 : a;
+                                    for (int64_t b = bs; b < b1; b++) {
+                                        const double inv_d = 1.0 / _safe_denom(ea + ev[b]);
+                                        const double u0 = u_all[a * lv + joff + b];
+                                        const double u1 = u_all[b * lv + joff + a];
+                                        const double u2 = vj[a * v + b];
+                                        const double u3 = vj[b * v + a];
+                                        if (!trip) {
+                                            const double s0 = u0 + u3, s1 = u1 + u2;
+                                            const double riab = (2.0 * s0 - s1) * inv_d;
+                                            const double rjab = (2.0 * s1 - s0) * inv_d;
+                                            rt_i[a * lv + joff + b] = riab;
+                                            rtj[a * v + b] = rjab;
+                                            if (b != a) {
+                                                rt_i[b * lv + joff + a] = rjab;
+                                                rtj[b * v + a] = riab;
+                                            }
+                                            if (r2_out) {
+                                                const double t0 = s0 * inv_d, t1 = s1 * inv_d;
+                                                loc_r2 += (b == a) ? (t0 * t0)
+                                                    : (t0 * (2.0 * t0 - t1) + t1 * (2.0 * t1 - t0));
+                                            }
+                                        } else {
+                                            rt_i[a * lv + joff + b] = (2.0 * u0 - u1 - u2) * inv_d;
+                                            rtj[a * v + b] = (2.0 * u2 - u3 - u0) * inv_d;
+                                            if (b != a) {
+                                                rt_i[b * lv + joff + a] = (2.0 * u1 - u0 - u3) * inv_d;
+                                                rtj[b * v + a] = (2.0 * u3 - u2 - u1) * inv_d;
+                                            }
+                                            if (r2_out) {
+                                                const double d0 = (u0 - u3) * inv_d, d1 = (u1 - u2) * inv_d;
+                                                const double s0 = (u0 + u3 - u1 - u2) * inv_d;
+                                                loc_r2 += ((b == a) ? 0.5 : 1.0) * (0.5 * (d0 * d0 + d1 * d1) + 0.5 * s0 * s0);
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
                 }
+                r2_sum += loc_r2;
 
-                /* Accumulate loc_z[i] += sum_{j>=i} RT_ij * B_j in one wide GEMM. */
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, naux, lv, 1.0, rt_i, lv, b_tail, naux,
                     1.0, loc_z + i * v * naux, naux);
                 if (len > 1) {
-                    /* Accumulate loc_z[j] += RT_ji * B_i for all j = i+1..o-1 in one wide GEMM. */
                     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, (len - 1) * v, naux, v, 1.0, rt_j, v, bi, naux,
                         1.0, loc_z + (i + 1) * v * naux, naux);
                 }
             }
         }
-        if (par_thr > 1 && bl->set_threads && sv > 0)
-            bl->set_threads(sv);
+        gdft_blas_clamp_leave(bl);
+        if (r2_out) r2_out[iv] = r2_sum;
 
-        /* Reduce z_t across threads and transpose (dim, naux) -> z_naux (naux, dim). */
+        /* Reduce z_t across threads into z_t[0] contiguously, then transpose (dim, naux) -> (naux, dim). */
+        if (par_thr > 1) {
 #pragma omp parallel for schedule(static) num_threads(c->nthreads)
-        for (int64_t p = 0; p < naux; p++) {
-            double *zp = c->z_naux + p * dim;
-            for (int64_t ia = 0; ia < dim; ia++) {
-                double acc = 0.0;
-                for (int t = 0; t < par_thr; t++)
-                    acc += c->z_t[((int64_t)t * dim + ia) * naux + p];
-                zp[ia] = acc;
+            for (int64_t idx = 0; idx < dim * naux; idx++) {
+                double sum = c->z_t[idx];
+                for (int t = 1; t < par_thr; t++)
+                    sum += c->z_t[(int64_t)t * dim * naux + idx];
+                c->z_t[idx] = sum;
             }
         }
+#pragma omp parallel for schedule(static) num_threads(c->nthreads)
+        for (int64_t p = 0; p < naux; p++) {
+            double *dst = c->z_naux + p * dim;
+            for (int64_t ia = 0; ia < dim; ia++)
+                dst[ia] = c->z_t[ia * naux + p];
+        }
 
-        /* Back-contract: ov(i, a) -= sum_{P,c} Z(P, i, c) B_vv(P, a, c) - sum_{P,k} B_oo(P, k, i) Z(P, k, a). */
-        memset(c->ov_thr, 0, (size_t)(par_thr * dim) * sizeof(double));
-        const int sv2 = (par_thr > 1 && bl->get_threads) ? bl->get_threads() : 0;
-        if (par_thr > 1 && bl->set_threads)
-            bl->set_threads(1);
+        double *ov_thr = c->ov_thr;
+        memset(ov_thr, 0, (size_t)(par_thr * dim) * sizeof(double));
+        gdft_blas_clamp_enter(bl);
 #pragma omp parallel num_threads(par_thr)
         {
             const int tid = gdft_tid();
-            double *loc_ov = c->ov_thr + (int64_t)tid * dim;
+            double *loc_ov = ov_thr + (int64_t)tid * dim;
 #pragma omp for schedule(static)
             for (int64_t p = 0; p < naux; p++) {
                 const double *zp = c->z_naux + p * dim;
-                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, v, v, -1.0, zp, v, c->b_vv + p * v * v, v, 1.0, loc_ov, v);
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, o, 1.0, c->b_oo + p * o * o, o, zp, v, 1.0, loc_ov, v);
+                const double *bvv_p = c->b_vv + p * vv;
+                const double *boo_p = c->b_oo + p * o * o;
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, v, -1.0, zp, v, bvv_p, v, 1.0, loc_ov, v);
+                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, v, o, 1.0, boo_p, o, zp, v, 1.0, loc_ov, v);
             }
         }
-        if (par_thr > 1 && bl->set_threads && sv2 > 0)
-            bl->set_threads(sv2);
-
+        gdft_blas_clamp_leave(bl);
         for (int t = 0; t < par_thr; t++) {
-            const double *loc = c->ov_thr + (int64_t)t * dim;
+            const double *loc = ov_thr + (int64_t)t * dim;
             for (int64_t k = 0; k < dim; k++)
                 ov[k] += loc[k];
         }
     }
 }
 
-/* Matrix-free exact strict ADC(2) doubles-folded matvec M_eff(omega) * X. */
-static int _adc2_eff_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
-    _adc2_ctx *c = (_adc2_ctx *)vctx;
+static int _adc2_m11_matvec(_adc2_ctx *c, int64_t nvec, const double *x, double *ax) {
     const gdft_blas *bl = c->bl;
     const int64_t naux = c->naux, o = c->o, v = c->v, dim = c->dim, vv = v * v;
     const int par_thr = c->par_thr;
@@ -617,7 +640,14 @@ static int _adc2_eff_matvec(void *vctx, int64_t nvec, const double *x, double *a
             ax[k] += loc[k];
     }
 
-    _adc2_doubles_fold(c, nvec, x, ax);
+    return 0;
+}
+
+static int _adc2_eff_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    _adc2_ctx *c = (_adc2_ctx *)vctx;
+    if (_adc2_m11_matvec(c, nvec, x, ax) != 0)
+        return -1;
+    _adc2_doubles_fold_ex(c, nvec, x, ax, NULL);
     return 0;
 }
 
@@ -766,7 +796,7 @@ static int _adc2_block_dav(_adc2_ctx *ctx, const double *diag, int64_t nstates, 
         .ntrack = nblk,
         .maxsub = maxsub,
         .maxit = maxit,
-        .tol = (conv_tol * 100.0 < 1e-4) ? 1e-4 : conv_tol * 100.0,
+        .tol = (conv_tol * 5e3 < 5e-3) ? 5e-3 : conv_tol * 5e3,
         .precond_flr = _ADC_PRECOND_FLR,
         .orth_tol = _ADC_ORTH_TOL,
         .probe_tol = 0.0,
@@ -781,14 +811,50 @@ static int _adc2_block_dav(_adc2_ctx *ctx, const double *diag, int64_t nstates, 
         evals, evecs, NULL, &nconv_blk);
 }
 
+static int _adc2_ortho_one(int64_t dim, int64_t nsub, const double *V, double *w) {
+    for (int pass = 0; pass < 2; pass++) {
+        for (int64_t j = 0; j < nsub; j++) {
+            const double *vj = V + j * dim;
+            double dot = 0.0;
+            for (int64_t i = 0; i < dim; i++) dot += vj[i] * w[i];
+            for (int64_t i = 0; i < dim; i++) w[i] -= dot * vj[i];
+        }
+    }
+    double n2 = 0.0;
+    for (int64_t i = 0; i < dim; i++) n2 += w[i] * w[i];
+    if (n2 <= _ADC_ORTH_TOL * _ADC_ORTH_TOL) return 0;
+    const double inv = 1.0 / sqrt(n2);
+    for (int64_t i = 0; i < dim; i++) w[i] *= inv;
+    return 1;
+}
+
 static int _adc2_newton_roots(_adc2_ctx *ctx, const double *diag, int64_t nstates, int64_t nblk,
     int maxit, int max_macro, double conv_tol, const double *evals, const double *evecs,
     double *init_g, double *cur_evals, double *cur_evecs, double *exc_out,
     double *final_vecs, double *final_r2, int *all_conv) {
+    (void)init_g;
+    const gdft_blas *bl = ctx->bl;
     const int64_t dim = ctx->dim;
+    const int64_t max_sub = (nblk + 24 < dim) ? (nblk + 24) : dim;
+    const gdft_mark mk = gdft_arena_mark();
+    double *V = gdft_take((size_t)(max_sub * dim) * sizeof(double));
+    double *MV = gdft_take((size_t)(max_sub * dim) * sizeof(double));
+    double *FV = gdft_take((size_t)(max_sub * dim) * sizeof(double));
+    double *Hsub = gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
+    double *Zsub = gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
+    double *esub = gdft_take((size_t)max_sub * sizeof(double));
+    double *tmp_v = gdft_take((size_t)(nblk * dim) * sizeof(double));
+    double *tmp_mv = gdft_take((size_t)(nblk * dim) * sizeof(double));
+    double *yk = gdft_take((size_t)dim * sizeof(double));
+    double *ayk = gdft_take((size_t)dim * sizeof(double));
+    double *rk = gdft_take((size_t)dim * sizeof(double));
+    if (!V || !MV || !FV || !Hsub || !Zsub || !esub || !tmp_v || !tmp_mv || !yk || !ayk || !rk) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+
     *all_conv = 1;
     for (int64_t k = 0; k < nstates; k++) {
-        /* Reuse converged omega and vector directly when root k is degenerate with root k-1. */
         if (k > 0 && fabs(evals[k] - evals[k - 1]) < _ADC_DEG_TOL &&
             fabs(cur_evals[k] - exc_out[k - 1]) < conv_tol * 10.0) {
             exc_out[k] = cur_evals[k];
@@ -796,66 +862,140 @@ static int _adc2_newton_roots(_adc2_ctx *ctx, const double *diag, int64_t nstate
             final_r2[k] = _adc2_r2_norm2(ctx, final_vecs + k * dim, exc_out[k]);
             continue;
         }
-        double wk = evals[k];
         const int64_t k_roots = (k + 1 <= nblk) ? (k + 1) : nblk;
-        int64_t k_sub = k_roots * 12;
-        if (k_sub > dim)
-            k_sub = dim;
-        if (k_sub < nblk)
-            k_sub = nblk;
+        int64_t nsub = 0;
+        for (int64_t j = 0; j < k_roots; j++) {
+            const double *src = (j < k) ? (final_vecs + j * dim) : (evecs + j * dim);
+            memcpy(V + nsub * dim, src, (size_t)dim * sizeof(double));
+            if (_adc2_ortho_one(dim, nsub, V, V + nsub * dim)) nsub++;
+        }
+        if (_adc2_m11_matvec(ctx, nsub, V, MV) != 0) { gdft_arena_free(mk); return -1; }
 
+        double wk = evals[k];
         int root_conv = 0;
-        double r2n = 0.0, prev_dw = 1.0;
-        memcpy(init_g, evecs, (size_t)(k_roots * dim) * sizeof(double));
-        for (int mac = 0; mac < max_macro; mac++) {
+        double r2n = 0.0;
+        int64_t ndone_f = 0;
+
+        for (int mac = 0; mac < max_macro && !root_conv; mac++) {
             ctx->omega = wk;
-            double inner_tol = 0.1 * prev_dw;
-            if (inner_tol > 1e-2)
-                inner_tol = 1e-2;
-            if (inner_tol < conv_tol)
-                inner_tol = conv_tol;
-            gdft_dav_cfg rcfg = {
-                .nroots = k_roots,
-                .ntrack = k_roots,
-                .maxsub = k_sub,
-                .maxit = maxit,
-                .tol = inner_tol,
-                .precond_flr = _ADC_PRECOND_FLR,
-                .orth_tol = _ADC_ORTH_TOL,
-                .probe_tol = 0.0,
-                .use_max_norm = 0,
-                .nthreads = ctx->nthreads,
-                .on_iter = NULL,
-                .on_iter_ctx = NULL,
-            };
-            int ncv = 0;
-            int status = gdft_krylov_davidson(ctx->bl, dim, _adc2_eff_matvec, ctx, diag, init_g,
-                k_roots, &rcfg, cur_evals, cur_evecs, NULL, &ncv);
-            if (status != 0)
-                return status;
-            memcpy(init_g, cur_evecs, (size_t)(k_roots * dim) * sizeof(double));
-            const double lam = cur_evals[k];
+            double lam = wk, rn = 1.0;
+            int inner_ok = 0;
+            for (int it = 0; it < maxit; it++) {
+                if (nsub > ndone_f) {
+                    const int64_t nnew = nsub - ndone_f;
+                    memset(FV + ndone_f * dim, 0, (size_t)(nnew * dim) * sizeof(double));
+                    double *r2_ptr = (it == 0 && nnew == k_roots) ? NULL : NULL;
+                    _adc2_doubles_fold_ex(ctx, nnew, V + ndone_f * dim, FV + ndone_f * dim, r2_ptr);
+                    ndone_f = nsub;
+                }
+                /* Hsub = V * (MV + FV)^T */
+                for (int64_t j = 0; j < nsub; j++) {
+                    for (int64_t i = 0; i < dim; i++)
+                        rk[i] = MV[j * dim + i] + FV[j * dim + i];
+                    for (int64_t r = 0; r <= j; r++) {
+                        double dot = 0.0;
+                        const double *vr = V + r * dim;
+                        for (int64_t i = 0; i < dim; i++) dot += vr[i] * rk[i];
+                        Hsub[r * nsub + j] = dot;
+                        Hsub[j * nsub + r] = dot;
+                    }
+                }
+                if (gdft_eigh_cols(bl, nsub, Hsub, esub, Zsub) != 0) { gdft_arena_free(mk); return -1; }
+                lam = esub[k];
+                /* Form Ritz vector yk = V^T * Zsub[:, k] and ayk = (MV + FV)^T * Zsub[:, k] */
+                memset(yk, 0, (size_t)dim * sizeof(double));
+                memset(ayk, 0, (size_t)dim * sizeof(double));
+                for (int64_t j = 0; j < nsub; j++) {
+                    const double zjk = Zsub[j * nsub + k];
+                    const double *vj = V + j * dim, *mvj = MV + j * dim, *fvj = FV + j * dim;
+                    for (int64_t i = 0; i < dim; i++) {
+                        yk[i] += zjk * vj[i];
+                        ayk[i] += zjk * (mvj[i] + fvj[i]);
+                    }
+                }
+                double rn2 = 0.0;
+                for (int64_t i = 0; i < dim; i++) {
+                    const double ri = ayk[i] - lam * yk[i];
+                    rk[i] = ri;
+                    rn2 += ri * ri;
+                }
+                rn = sqrt(rn2);
+                const double dw_cur = fabs(lam - wk);
+                const double tgt_tol = (0.15 * dw_cur > conv_tol) ? (0.15 * dw_cur < 1e-3 ? 0.15 * dw_cur : 1e-3) : conv_tol;
+                if (rn <= tgt_tol) {
+                    inner_ok = (rn <= conv_tol) ? 1 : 0;
+                    break;
+                }
+                if (nsub >= max_sub) {
+                    /* Collapse subspace to k_roots Ritz vectors preserving MV! */
+                    for (int64_t r = 0; r < k_roots; r++) {
+                        memset(tmp_v + r * dim, 0, (size_t)dim * sizeof(double));
+                        memset(tmp_mv + r * dim, 0, (size_t)dim * sizeof(double));
+                        for (int64_t j = 0; j < nsub; j++) {
+                            const double zjr = Zsub[j * nsub + r];
+                            const double *vj = V + j * dim, *mvj = MV + j * dim;
+                            for (int64_t i = 0; i < dim; i++) {
+                                tmp_v[r * dim + i] += zjr * vj[i];
+                                tmp_mv[r * dim + i] += zjr * mvj[i];
+                            }
+                        }
+                    }
+                    memcpy(V, tmp_v, (size_t)(k_roots * dim) * sizeof(double));
+                    memcpy(MV, tmp_mv, (size_t)(k_roots * dim) * sizeof(double));
+                    nsub = k_roots;
+                    ndone_f = 0;
+                    continue;
+                }
+                /* Precondition residual of root k ONLY and append 1 vector! */
+                double *wn = V + nsub * dim;
+                for (int64_t i = 0; i < dim; i++) {
+                    double den = diag[i] - lam;
+                    if (fabs(den) < _ADC_PRECOND_FLR) den = (den >= 0.0) ? _ADC_PRECOND_FLR : -_ADC_PRECOND_FLR;
+                    wn[i] = rk[i] / den;
+                }
+                if (!_adc2_ortho_one(dim, nsub, V, wn)) break;
+                if (_adc2_m11_matvec(ctx, 1, wn, MV + nsub * dim) != 0) { gdft_arena_free(mk); return -1; }
+                nsub++;
+            }
+
+            /* Collapse to k_roots Ritz vectors (preserving MV for FREE!) */
+            for (int64_t r = 0; r < k_roots; r++) {
+                cur_evals[r] = esub[r];
+                memset(tmp_v + r * dim, 0, (size_t)dim * sizeof(double));
+                memset(tmp_mv + r * dim, 0, (size_t)dim * sizeof(double));
+                for (int64_t j = 0; j < nsub; j++) {
+                    const double zjr = Zsub[j * nsub + r];
+                    const double *vj = V + j * dim, *mvj = MV + j * dim;
+                    for (int64_t i = 0; i < dim; i++) {
+                        tmp_v[r * dim + i] += zjr * vj[i];
+                        tmp_mv[r * dim + i] += zjr * mvj[i];
+                    }
+                }
+                memcpy(cur_evecs + r * dim, tmp_v + r * dim, (size_t)dim * sizeof(double));
+            }
             const double dw = lam - wk;
-            r2n = _adc2_r2_norm2(ctx, cur_evecs + k * dim, wk);
-            if (fabs(dw) <= conv_tol && inner_tol <= conv_tol) {
+            /* Compute exact r2n (needed for Newton step & final oscillator strength). */
+            r2n = _adc2_r2_norm2(ctx, yk, wk);
+            if (fabs(dw) <= conv_tol && inner_ok) {
                 wk = lam;
-                root_conv = (ncv >= k_roots) ? 1 : 0;
+                root_conv = 1;
                 break;
             }
-            prev_dw = (fabs(dw) <= conv_tol) ? 0.0 : fabs(dw);
             double step = dw / (1.0 + r2n);
-            if (step > _ADC_STEP_CAP)
-                step = _ADC_STEP_CAP;
-            else if (step < -_ADC_STEP_CAP)
-                step = -_ADC_STEP_CAP;
+            if (step > _ADC_STEP_CAP) step = _ADC_STEP_CAP;
+            else if (step < -_ADC_STEP_CAP) step = -_ADC_STEP_CAP;
             wk += step;
+            memcpy(V, tmp_v, (size_t)(k_roots * dim) * sizeof(double));
+            memcpy(MV, tmp_mv, (size_t)(k_roots * dim) * sizeof(double));
+            nsub = k_roots;
+            ndone_f = 0;
         }
-        if (!root_conv)
-            *all_conv = 0;
+        if (!root_conv) *all_conv = 0;
         exc_out[k] = wk;
-        memcpy(final_vecs + k * dim, cur_evecs + k * dim, (size_t)dim * sizeof(double));
+        memcpy(final_vecs + k * dim, yk, (size_t)dim * sizeof(double));
         final_r2[k] = r2n;
     }
+    gdft_arena_free(mk);
     return 0;
 }
 
