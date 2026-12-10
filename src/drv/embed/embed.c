@@ -148,6 +148,7 @@ int gdft_be_l_dmet_run(const gdft_blas *bl, const gdft_bcsr *H_oao, const gdft_b
     const int nf = be->n_frag;
     const int n_ao = be->n_ao;
     const int nth = (nthreads > 1) ? nthreads : 1;
+    (void)nth;
     const gdft_mark am = gdft_arena_mark();
 
     double *p_center = gdft_take_zeros((size_t)n_ao * sizeof(double));

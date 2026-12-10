@@ -1239,7 +1239,7 @@ static void sella_bofill_update(int d, double *B, const double *dx, const double
     const double phi = (ys * ys) / (y2 * s2);
     const double inv_s2 = 1.0 / s2;
     const double inv_ys = fabs(ys) > 1e-16 ? (1.0 / ys) : 0.0;
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && d > 16)
+#pragma omp parallel for schedule(static) num_threads(nth)
     for (int i = 0; i < d; i++) {
         for (int j = 0; j < d; j++) {
             const double psb = (y[i] * dx[j] + dx[i] * y[j]) * inv_s2 - (ys * inv_s2 * inv_s2) * dx[i] * dx[j];
@@ -1671,7 +1671,7 @@ int gdft_gpr_sparse_fit(const gdft_blas *bl, gdft_gpr_sparse *gp, int nthreads) 
     /* Build K_XU (n_tot x m) and exact FITC diagonal diag_fitc in O(n_obs * dim * m) parallel! */
     const double k_gg_diag = (5.0 / (3.0 * gp->ell * gp->ell)) * gp->sf2;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nobs > 2 && nth > 1)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int i = 0; i < nobs; i++) {
         const gdft_mark tm = gdft_arena_mark();

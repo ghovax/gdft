@@ -157,6 +157,7 @@ int td_kern_make_mgga(const gdft_xcfxc *f, int64_t np, const double *rho, const 
 
 int td_kern_dir(const gdft_xcfxc *f, int64_t np, const double *rho, const double *grad, const double *drho,
     const double *dgrad, int nthreads, const td_kern *k, td_kern *dk) {
+    (void)nthreads;
     for (int c = 0; c < f->cnt; c++) {
         if (f->kind[c] == GDFT_XC_MGGA)
             return -1;

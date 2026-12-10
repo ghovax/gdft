@@ -108,8 +108,6 @@ def find_libgdft(build_dir: Path | None = None) -> Path:
         "libgdft.dylib",
         "libgdft.so",
         "libgdft.dll",
-        "libgdft_g16.dylib",
-        "libgdft_g16.so",
     ):
         cand = bdir / name
         if cand.is_file():

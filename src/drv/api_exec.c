@@ -413,21 +413,27 @@ static int exec_hess_core(exec_ctx *ctx, const gdft_mol_spec *mol, const gdft_mf
             && gdft_harm(ctx->job.bl, natm, mass, out->hess, rigid, rank, out->dipd, wfac, w_ha, ir_fac, wnum, modes,
                    &zpe, ir)
                 == 0) {
-            out->nmode = nmode;
-            out->zpe = zpe;
             out->freq_cm = malloc((size_t)nmode * sizeof(double));
             out->ir_int = malloc((size_t)nmode * sizeof(double));
             out->modes = malloc((size_t)(nmode * nx) * sizeof(double));
-            if (out->freq_cm && out->ir_int && out->modes) {
-                memcpy(out->freq_cm, wnum, (size_t)nmode * sizeof(double));
-                memcpy(out->ir_int, ir, (size_t)nmode * sizeof(double));
-                memcpy(out->modes, modes, (size_t)(nmode * nx) * sizeof(double));
-                int nimag = 0;
-                for (int k = 0; k < nmode; k++)
-                    if (wnum[k] < 0.0)
-                        nimag++;
-                out->nimag = nimag;
+            if (!out->freq_cm || !out->ir_int || !out->modes) {
+                free(out->freq_cm), free(out->ir_int), free(out->modes);
+                out->freq_cm = NULL, out->ir_int = NULL, out->modes = NULL;
+                free(mass), free(rigid), free(wnum), free(modes), free(ir);
+                gdft_hess_res_free(out);
+                exec_ctx_free(ctx);
+                return set_diag(diag, GDFT_ERR_ALLOC, "hess", "out of memory allocating harmonic mode outputs");
             }
+            out->nmode = nmode;
+            out->zpe = zpe;
+            memcpy(out->freq_cm, wnum, (size_t)nmode * sizeof(double));
+            memcpy(out->ir_int, ir, (size_t)nmode * sizeof(double));
+            memcpy(out->modes, modes, (size_t)(nmode * nx) * sizeof(double));
+            int nimag = 0;
+            for (int k = 0; k < nmode; k++)
+                if (wnum[k] < 0.0)
+                    nimag++;
+            out->nimag = nimag;
             const double temp = (cfg && cfg->temp_k > 0.0) ? cfg->temp_k : 298.15;
             const double press_pa = ((cfg && cfg->press_atm > 0.0) ? cfg->press_atm : 1.0) * GDFT_ATM_PA;
             const double kb_ha = GDFT_BOLTZMANN_JK / GDFT_HARTREE_J;

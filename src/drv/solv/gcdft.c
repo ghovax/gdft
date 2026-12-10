@@ -26,8 +26,6 @@ static int gc_1e_mat(const gdft_job *job, const gdft_mol *m, int64_t fn, double 
     return 0;
 }
 
-static const double _GC_PI = 3.14159265358979323846;
-
 /* Fermi-Dirac occupation f(e; mu, sigma) and exact entropy contribution sigma * [f ln f + (1-f) ln(1-f)]. */
 static inline double gc_fermi(double eps, double mu, double sigma) {
     const double x = (eps - mu) / sigma;
@@ -170,6 +168,7 @@ static void gc_lpb_elec(const gdft_mol *m, const double *S, const double *D,
     double *phi_atm = gdft_take_zeros((size_t)natm * sizeof(double));
     double e_lpb = 0.0;
     const int nth = nthreads > 0 ? nthreads : 1;
+    (void)nth;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth) reduction(+ : e_lpb)
 #endif

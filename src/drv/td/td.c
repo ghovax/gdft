@@ -37,7 +37,7 @@ static void list_pairs(int64_t core, int64_t o, int64_t v, const double *sum, co
             const double amp = !diff ? sum[k] : 0.5 * (deexc ? sum[k] - diff[k] : sum[k] + diff[k]);
             const double c = amp * (double)M_SQRT1_2;
             if (fabs(c) > cut)
-                state->cont[state->ncont++] = (gdft_excont) { (int32_t)(core + k / v), (int32_t)(core + o + k % v), deexc, c };
+                state->cont[state->ncont++] = (gdft_excont) { (int32_t)(core + k / v), (int32_t)(core + o + k % v), c };
         }
 }
 
@@ -1841,7 +1841,7 @@ int gdft_cvs_tddft_run(const gdft_job *job, const gdft_cvs_cfg *cfg, gdft_cvs_re
                     const double dw_grid = n_out > 1 ? (wmax - wmin) / (double)(n_out - 1) : 0.0;
                     const int nth = job->nthreads > 0 ? job->nthreads : 1;
                     (void)nth;
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && n_out > 8)
+#pragma omp parallel for schedule(static) num_threads(nth)
                     for (int g = 0; g < n_out; g++) {
                         const double w_loss = wmin + (double)g * dw_grid;
                         out->rixs_w_out[g] = w_in - w_loss;

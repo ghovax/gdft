@@ -232,6 +232,7 @@ static void td_metric_grad_stream(int64_t fn, int64_t w2, const int64_t *offs, i
         if (ns > max_sh) max_sh = ns;
     }
     const int nth = nthreads > 1 ? nthreads : 1;
+    (void)nth;
     const td_grad_intg_fn cfn = (td_grad_intg_fn)fn;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(nth) if (nth > 1 && nsh - norb >= 2)

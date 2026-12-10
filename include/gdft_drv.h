@@ -453,7 +453,6 @@ enum {
 /** one orbital pair of an excited state; coefficients are normalized so that sum(X^2) - sum(Y^2) = 1/2 */
 typedef struct {
     int32_t occ, virt; /* 0-based molecular orbitals */
-    int32_t deexc; /* 0 for X, 1 for Y */
     double coeff;
 } gdft_excont;
 

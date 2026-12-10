@@ -1210,9 +1210,10 @@ static int mp2_hess_exp_3c_jk_blk(mp2_exp_st *ep, int64_t b0, int64_t nb, const 
                 const int64_t pt_v_raw = (nthreads > nxu && nxu > 0) ? (nthreads + nxu - 1) / nxu : 1;
                 const int64_t pt_v = pt_v_raw > nb ? (nb > 0 ? nb : 1) : pt_v_raw;
                 const int nth_v = (nthreads > 1 && nxu * pt_v > 1) ? nthreads : 1;
-                const int64_t nv_lk = nxu * ns;
+                (void)nth_v;
                 const gdft_mark vmark = gdft_arena_mark();
 #ifdef _OPENMP
+                const int64_t nv_lk = nxu * ns;
                 omp_lock_t *v_locks = (nth_v > 1 && pt_v > 1) ? gdft_take((size_t)nv_lk * sizeof(omp_lock_t)) : NULL;
                 if (v_locks)
                     for (int64_t lk = 0; lk < nv_lk; lk++) omp_init_lock(&v_locks[lk]);
@@ -2274,7 +2275,6 @@ static int mp2_hess_exp_xc(mp2_exp_st *ep) {
 
 static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
     GDFT_SPAN_FN("mp2h");
-    const gdft_wfn *w = ctx->w;
     const gdft_mol *m = ctx->m;
     const gdft_grid *grid = ctx->grid;
     const gdft_cphf_nuc *nuc = ctx->nuc;
@@ -2307,7 +2307,6 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
     (void)off;
     double *const *b_ov = ctx->b_ov, *const *gamma = ctx->gamma;
     double *const *p_tot = ctx->p_tot;
-    const double *p_tot_sum = ctx->p_tot_sum, *w_mp2 = ctx->w_mp2;
     const double *wts = ctx->wts, *metric_f = ctx->metric_f;
     double *metric_d = ctx->metric_d;
     (void)b_ov;
@@ -3251,6 +3250,7 @@ static int mp2_hess_resp_pdm_full(mp2_resp_st *rs) {
         { GDFT_SPAN(sp_nsm, "mp2h", "mp2h_ns_mfit"); GDFT_SPAN_ARG(sp_nsm, "sec", gdft_trc_now() - ns_m0); }
         gdft_trc_flush();
     }
+    mp2_blas_restore(bl, sv_hr1);
 
     return status;
 }
@@ -3588,8 +3588,6 @@ static int mp2_hess_resp_zvec(mp2_resp_st *rs) {
 static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     GDFT_SPAN_FN("mp2h");
     const gdft_wfn *w = ctx->w;
-    const gdft_job *job = ctx->job;
-    const gdft_mol *m = ctx->m;
     const gdft_grid *grid = ctx->grid;
     const gdft_cphf_nuc *nuc = ctx->nuc;
     const gdft_blas *bl = ctx->bl;
@@ -3619,12 +3617,6 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     (void)o;
     (void)v;
     (void)off;
-    double *const *b_ov = ctx->b_ov, *const *gamma = ctx->gamma;
-    double *const *p_oo_full = ctx->p_oo_full, *const *p_vv = ctx->p_vv;
-    double *const *y_pi = ctx->y_pi;
-    double *const *v_tot = ctx->v_tot;
-    double *const *b_ov_exp = ctx->b_ov_exp, *const *x_occ_exp = ctx->x_occ_exp, *const *x_vrt_exp = ctx->x_vrt_exp;
-    const double *z_sol = ctx->z_sol, *xc_map = ctx->xc_map;
     int status = 0;
     /* Loop over x in [0, nx): compute B^{Q,x}_{ia}, gamma_x, p_oo_x, p_vv_x, p_unrel_x, and Z-vector RHS_Z^x. */
     double *rhs_z = gdft_take_zeros(((size_t)(nxu * dim + 1)) * (sizeof(double)));
@@ -3703,8 +3695,6 @@ static int mp2_hess_resp(mp2_hess_ctx *ctx) {
     double *vunrx_all = status ? NULL : gdft_take_zeros(((size_t)(nxu * ns * nn)) * (sizeof(double)));
     double *lx_all = status ? NULL : gdft_take_zeros(((size_t)(nxu * (dim + 1))) * (sizeof(double)));
     status |= !poox_all || !vunrx_all || !lx_all;
-
-    const double hr_t0 = gdft_trc_now();
     mp2_resp_st rs = {
         .ctx = ctx, .o_max = o_max, .v_max = v_max, .oa_max = oa_max,
         .rhs_z = rhs_z, .z_d = z_d, .p_tot_x_sum = p_tot_x_sum, .p_tot_x_s = p_tot_x_s, .w_mp2_x = w_mp2_x,

@@ -1269,7 +1269,6 @@ gdft_epr_zfs_res._fields_ = [
 gdft_excont._fields_ = [
     ("occ", ctypes.c_int32),
     ("virt", ctypes.c_int32),
-    ("deexc", ctypes.c_int32),
     ("coeff", ctypes.c_double),
 ]
 gdft_fmo_graph._fields_ = [

@@ -46,7 +46,6 @@ int gdft_finufft_3d_t2(const gdft_finufft_plan *plan, int64_t npt, const double 
 typedef struct {
     int kind;
     int nterms;
-    double param;
     double r_min;
     double r_max;
     double eps;

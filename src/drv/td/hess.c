@@ -30,10 +30,11 @@ static int tdh_shifted_apply(td_op *op, int triplet, int paired, double omega,
     const double *dp, const double *dm, double *out_p, double *out_m) {
     const int64_t dim = op->o * op->v;
     const int nth = op->nthreads > 0 ? op->nthreads : 1;
+    (void)nth;
     if (!paired) {
         if (td_apply(op, 1, dp, triplet, 0, out_p, NULL))
             return -1;
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && dim > 256)
+#pragma omp parallel for schedule(static) num_threads(nth)
         for (int64_t e = 0; e < dim; e++)
             out_p[e] -= omega * dp[e];
         return 0;
@@ -49,7 +50,7 @@ static int tdh_shifted_apply(td_op *op, int triplet, int paired, double omega,
     if (!status)
         status = td_apply(op, 1, dm, triplet, 1, out_m, ab_m);
     if (!status) {
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && dim > 256)
+#pragma omp parallel for schedule(static) num_threads(nth)
         for (int64_t e = 0; e < dim; e++) {
             out_p[e] = ab_p[e] - omega * dm[e];
             out_m[e] = ab_m[e] - omega * dp[e];
@@ -525,6 +526,7 @@ int gdft_td_hess_analytic(const void *wfn_ptr, const gdft_job *job, const void *
 
     if (!status && use_sym) {
         const int nth = job->nthreads > 0 ? job->nthreads : 1;
+        (void)nth;
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1)
         for (int A = 0; A < natm; A++) {
             const int u = pgo.atm_orbit[A], g = pgo.atm_g[A];

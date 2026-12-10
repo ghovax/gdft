@@ -225,6 +225,7 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
                 for (int64_t u = 0; u < ctx->nu; u++)
                     atm_to_u[ctx->rep_atm[u]] = (int)u;
                 int tuse_c = nthreads > 1 ? nthreads : 1;
+                (void)tuse_c;
 #pragma omp parallel for num_threads(tuse_c) schedule(static) if (tuse_c > 1)
                 for (int64_t gp = 0; gp < naux; gp++) {
                     const int A_p = (int)aux_atm[gp];
@@ -598,7 +599,8 @@ static void mp2_hess_df_3c_precomp(mp2_df3c_st *st) {
     const gdft_wfn *w = ctx->w;
     const gdft_blas *bl = ctx->bl;
     const int nthreads = ctx->nthreads, ns = ctx->ns, natm = ctx->natm;
-    const int64_t n = ctx->n, nmo = ctx->nmo, nn = ctx->nn, nfit = d->nfit, naux = d->mf.naux, core = ctx->core;
+    (void)nthreads;
+    const int64_t n = ctx->n, nmo = ctx->nmo, nn = ctx->nn, nfit = d->nfit, naux = d->mf.naux;
     const int64_t *O = ctx->O, *o = ctx->o, *v = ctx->v;
     double *const *gamma = ctx->gamma, *const *p_tot = ctx->p_tot;
     const double *wts_0_fit = st->wts_0_fit;

@@ -104,6 +104,7 @@ static int dmrg_extract_active_ints(const gdft_wfn *w, const gdft_job *job, cons
     *e_core_out = e_core;
 
     const int nthr = job->nthreads > 0 ? job->nthreads : 1;
+    (void)nthr;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nthr)
 #endif
@@ -1068,6 +1069,7 @@ int gdft_dmrg_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             if (mps.bond_l[s] > max_d)
                 max_d = mps.bond_l[s];
         const int nthr = job->nthreads > 0 ? job->nthreads : 1;
+        (void)nthr;
         const int64_t npq = (int64_t)ncas * (int64_t)ncas;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(dynamic, 1) num_threads(nthr)

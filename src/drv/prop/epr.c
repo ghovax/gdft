@@ -259,6 +259,7 @@ static int epr_gtensor_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mo
     if (h_sf && h_so && l_ao && gdft_x2c_so_amfi(job, h_sf, h_so) == 0) {
         const int nsp = m->nspin == 2 ? 2 : 1;
         const int nth = job->nthreads > 0 ? job->nthreads : 1;
+        (void)nth;
         for (int sp = 0; sp < nsp; sp++) {
             const int64_t nocc = sp == 0 ? n_alpha : n_beta;
             const int64_t nvirt = nmo - nocc;
@@ -408,6 +409,7 @@ int gdft_epr_zfs_run(const gdft_job *job, int use_cp_neese, gdft_epr_zfs_res *ou
         }
 
         const int nth = job->nthreads > 0 ? job->nthreads : 1;
+        (void)nth;
 #pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1)
         for (int idx = 0; idx < 9; idx++) {
             const int mu = idx / 3;
@@ -577,7 +579,8 @@ int gdft_mcd_run(const gdft_job *job, int nstates, int paired, gdft_mcd_res *out
     /* Evaluate Faraday A-terms (degenerate excited states) and B-terms (sum-over-states magnetic mixing).
      * For each pair (J, K), compute cross product mu_{0J} x mu_{K0} and contract with magnetic transition moment. */
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && ns > 4)
+    (void)nth;
+#pragma omp parallel for schedule(static) num_threads(nth)
     for (int j = 0; j < ns; j++) {
         const double *mj = res.states[j].dip;
         const double *lj = res.states[j].mag;

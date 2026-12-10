@@ -114,7 +114,7 @@ int gdft_df_jblk(const gdft_blas *restrict blas, int64_t n, int64_t nb, int64_t 
         }
     }
     gdft_arena_free(mark);
-    if (blas->set_threads)
+    if (blas->set_threads && saved > 0)
         blas->set_threads(saved);
     return 0;
 }
@@ -243,7 +243,7 @@ int gdft_df_chacc(const gdft_blas *restrict blas, int64_t n, int64_t o, int64_t 
         }
     }
     gdft_arena_free(mark);
-    if (blas->set_threads)
+    if (blas->set_threads && saved > 0)
         blas->set_threads(saved);
     return 0;
 }
@@ -321,7 +321,7 @@ int gdft_df_chd(const gdft_blas *restrict blas, int64_t naux, int64_t n, int64_t
         }
     }
     gdft_arena_free(mark);
-    if (blas->set_threads)
+    if (blas->set_threads && saved > 0)
         blas->set_threads(saved);
     return 0;
 }
@@ -460,7 +460,7 @@ int gdft_df_jd(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int64
         }
 
     gdft_arena_free(mark);
-    if (blas->set_threads)
+    if (blas->set_threads && saved > 0)
         blas->set_threads(saved);
     return 0;
 }
@@ -519,7 +519,7 @@ int gdft_df_mresp(const gdft_blas *restrict blas, int64_t naux, int64_t k, int64
         }
     }
     gdft_arena_free(mark);
-    if (blas->set_threads)
+    if (blas->set_threads && saved > 0)
         blas->set_threads(saved);
     return 0;
 }
@@ -612,7 +612,7 @@ int gdft_df_gram(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int
                     }
                 }
             }
-            if (blas->set_threads)
+            if (blas->set_threads && saved > 0)
                 blas->set_threads(saved);
             if (failed || gdft_metfac_rtx_d(blas, mf, wide, u, f, nthreads)) {
                 failed = 1;
@@ -647,7 +647,7 @@ int gdft_df_gram(const gdft_blas *restrict blas, int64_t naux, int64_t nfit, int
                         gram[i * nx + j] += gl[i * nx + j];
             }
             gdft_arena_free(gmark);
-            if (blas->set_threads)
+            if (blas->set_threads && saved > 0)
                 blas->set_threads(saved);
         }
         for (int64_t i = 0; i < nx; i++)

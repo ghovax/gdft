@@ -109,6 +109,7 @@ int gdft_dav_tda(const gdft_blas *blas, int64_t size, int64_t dim, int64_t blk, 
     const double *basis, const double *image, double *energies, double *coeff, double *vecs,
     double *res) {
     GDFT_SPAN_FN("excited");
+    (void)nthreads;
     GDFT_SPAN_N("dim", dim);
     const gdft_mark mark = gdft_arena_mark();
     double *red = gdft_take((size_t)(size * size) * sizeof(double));
@@ -261,6 +262,7 @@ int gdft_dav_rpa(const gdft_blas *blas, int64_t size, int64_t dim, int64_t blk, 
     double *e, double *plus_coeff, double *minus_coeff,
     double *plus, double *minus, double *res_plus, double *res_minus) {
     GDFT_SPAN_FN("excited");
+    (void)nthreads;
     GDFT_SPAN_N("dim", dim);
     const gdft_mark mark = gdft_arena_mark();
     double *rsum_f = gdft_take((size_t)(size * size) * sizeof(double));
@@ -571,6 +573,8 @@ int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nt
     const double *vpot_sym, const double *vpot_asym,
     double *half_occ, double *half_virt, double *rhs) {
     GDFT_SPAN_FN("excited");
+    (void)p_oo;
+    (void)p_vv;
     GDFT_SPAN_N("n", n);
     if (o == 0 || v == 0)
         return 0;
@@ -784,6 +788,7 @@ int gdft_exg_1e(int64_t n, int64_t natoms, int nthreads,
 void gdft_exg_jwts(int64_t naux, int64_t n, int nthreads, const double *c_g, const double *c_d, const double *c_t,
     const double *dens, const double *diff, const double *sym_trans, double *three_ctr, double *metric) {
     GDFT_SPAN_FN("excited");
+    (void)nthreads;
     const int64_t n2 = n * n;
 #pragma omp parallel num_threads(nthreads)
     {
@@ -1335,6 +1340,7 @@ int gdft_mo_facs(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, int6
     const double *stor, const double *occ, const double *virt,
     double *b_oo, double *b_ov, double *b_vv) {
     GDFT_SPAN_FN("excited");
+    (void)nthreads;
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
     if (naux <= 0 || n <= 0)
@@ -1440,6 +1446,7 @@ int gdft_mo_comb(int64_t cnt, int64_t dim, int nthreads, const double *gaps, con
     double cw, const double *coul, double dw, const double *dir, double tw, const double *tr,
     double xw, const double *xc, double *out) {
     GDFT_SPAN_FN("excited");
+    (void)nthreads;
     GDFT_SPAN_N("dim", dim);
 #pragma omp parallel num_threads(nthreads)
     {

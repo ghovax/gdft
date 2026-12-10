@@ -44,6 +44,7 @@ static void cc_metric_grad_stream(int64_t fn, int64_t w2, const int64_t *offs, i
         if (ns > max_sh) max_sh = ns;
     }
     const int nth = nthreads > 1 ? nthreads : 1;
+    (void)nth;
     const cc_grad_intg_fn cfn = (cc_grad_intg_fn)fn;
 #ifdef _OPENMP
 #pragma omp parallel num_threads(nth) if (nth > 1 && nsh - norb >= 2)
@@ -1905,6 +1906,7 @@ int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, in
     }
     /* Ring blocks: ov-ov ((kc|jb)) and oo-vv ((kj|ab)) from L2 * T2 */
     const int nth_cc = job->nthreads > 0 ? job->nthreads : 1;
+    (void)nth_cc;
     double *g_ovov_r = gdft_take_zeros((size_t)(o * o * v * v) * sizeof(double));
     double *g_oovv_r = gdft_take_zeros((size_t)(o * o * v * v) * sizeof(double));
 #ifdef _OPENMP
