@@ -106,12 +106,13 @@ static int xms_nthreads(void) {
 #endif
 }
 
-static void xms_pack_rot_blocks(const gdft_blas *bl, int nmo, int ncore, int ncas, int nvirt, int nfit,
+static int xms_pack_rot_blocks(const gdft_blas *bl, int nmo, int ncore, int ncas, int nvirt, int nfit,
     const double *b_mo, const double *Uc, const double *Ua, const double *Uv, xms_bblk *bk) {
     const int voff = ncore + ncas;
     const int64_t mm = (int64_t)nmo * nmo;
     const int nth = bk->nthreads;
     (void)nth;
+    int oom = 0;
     gdft_blas_clamp_enter(bl);
 #pragma omp parallel num_threads(nth)
     {
@@ -121,8 +122,14 @@ static void xms_pack_rot_blocks(const gdft_blas *bl, int nmo, int ncore, int nca
         double *src = gdft_take((size_t)(max1 > 0 ? max1 : 1) * (size_t)(max2 > 0 ? max2 : 1) * sizeof(double));
         double *tmp = gdft_take((size_t)(max1 > 0 ? max1 : 1) * (size_t)(max2 > 0 ? max2 : 1) * sizeof(double));
         double *dst = gdft_take((size_t)(max1 > 0 ? max1 : 1) * (size_t)(max2 > 0 ? max2 : 1) * sizeof(double));
+        const int ok = (src && tmp && dst);
+        if (!ok) {
+#pragma omp atomic write
+            oom = 1;
+        }
 #pragma omp for schedule(static)
         for (int P = 0; P < nfit; P++) {
+            if (!ok) continue;
             const double *bp = b_mo + (int64_t)P * mm;
             if (ncore > 0 && nvirt > 0) {
                 for (int i = 0; i < ncore; i++)
@@ -164,6 +171,7 @@ static void xms_pack_rot_blocks(const gdft_blas *bl, int nmo, int ncore, int nca
         gdft_arena_free(tmk);
     }
     gdft_blas_clamp_leave(bl);
+    return oom ? -1 : 0;
 }
 
 static double xms_det_h(uint32_t ai, uint32_t bi, uint32_t aj, uint32_t bj, int norb,
@@ -275,6 +283,7 @@ static void xms_build_fcore(const gdft_blas *bl, int nmo, int ncore, int nfit, d
         const gdft_mark mk = gdft_arena_mark();
         double *tr_c = gdft_take((size_t)nfit * sizeof(double));
         double *b_pc = gdft_take((size_t)nmo * (size_t)nfit * (size_t)ncore * sizeof(double));
+        if (!tr_c || !b_pc) { gdft_arena_free(mk); return; }
         for (int P = 0; P < nfit; P++) {
             const double *bp = b_mo + (int64_t)P * mm;
             double sv = 0.0;
@@ -376,6 +385,7 @@ static void xms_build_fsa(const gdft_blas *bl, int nmo, int ncore, int ncas, int
     double *tr_a = gdft_take((size_t)nfit * sizeof(double));
     double *b_pa = gdft_take((size_t)nmo * (size_t)nfit * (size_t)ncas * sizeof(double));
     double *wd = gdft_take((size_t)nmo * (size_t)nfit * (size_t)ncas * sizeof(double));
+    if (!tr_a || !b_pa || !wd) { gdft_arena_free(mk); return; }
     for (int P = 0; P < nfit; P++) {
         const double *bp = b_mo + (int64_t)P * mm;
         double tr = 0.0;
@@ -397,6 +407,7 @@ static void xms_build_fsa(const gdft_blas *bl, int nmo, int ncore, int ncas, int
 static void xms_rot_mat(const gdft_blas *bl, int nmo, const double *U, double *M) {
     const gdft_mark mk = gdft_arena_mark();
     double *tmp = gdft_take((size_t)nmo * nmo * sizeof(double));
+    if (!tmp) { gdft_arena_free(mk); return; }
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nmo, nmo, 1.0, M, nmo, U, nmo, 0.0, tmp, nmo);
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, nmo, 1.0, U, nmo, tmp, nmo, 0.0, M, nmo);
     gdft_arena_free(mk);
@@ -497,6 +508,7 @@ static void xms_class_h(const xms_bblk *bk, int nstates, const double *eps,
         double *kab = gdft_take((size_t)nvirt * nvirt * sizeof(double));
 #pragma omp for schedule(dynamic, 1)
         for (int p = 0; p < npair; p++) {
+            if (!kab) continue;
             int i = 0, rem = p;
             while (rem >= ncore - i) { rem -= (ncore - i); i++; }
             const int j = i + rem;
@@ -536,6 +548,7 @@ static void xms_class_g(const xms_bblk *bk, int nstates,
     const gdft_mark mk = gdft_arena_mark();
     uint32_t *s_m = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
     double *h2_thr = gdft_take_zeros((size_t)bk->nthreads * (size_t)nstates * nstates * sizeof(double));
+    if (!s_m || !h2_thr) { gdft_arena_free(mk); return; }
     for (int spin = 0; spin < 2; spin++) {
         const int nk = (spin == 0) ? (na - 1) : (nb - 1);
         if (nk < 0)
@@ -549,6 +562,7 @@ static void xms_class_g(const xms_bblk *bk, int nstates,
         const gdft_mark mk2 = gdft_arena_mark();
         double *ann1 = gdft_take((size_t)nstates * ndet_m * ncas * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_m * sizeof(double));
+        if (!ann1 || !fdet) { gdft_arena_free(mk2); continue; }
         xms_build_ann1(ncas, nsa, nsb, astr, bstr, nsa_m, nsb_m, am, bm, spin, nstates, ci_rot, ann1);
         for (int ia = 0; ia < nsa_m; ia++)
             for (int ib = 0; ib < nsb_m; ib++)
@@ -566,8 +580,10 @@ static void xms_class_g(const xms_bblk *bk, int nstates,
             double *git = gdft_take((size_t)ncas * nvirt * nvirt * sizeof(double));
             double *vm = gdft_take((size_t)nstates * sizeof(double));
             double *dn = gdft_take((size_t)nstates * sizeof(double));
+            const int ok = (git && vm && dn);
 #pragma omp for schedule(static)
             for (int i = 0; i < ncore; i++) {
+                if (!ok) continue;
                 const double *bi = bk->cv + (int64_t)i * nvirt * nfit;
                 /* git[(t*nvirt + b)*nvirt + a] = (a, i | b, t) */
                 bk->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, (int64_t)ncas * nvirt, nvirt, nfit,
@@ -631,6 +647,7 @@ static void xms_class_f(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
     uint32_t *s_p = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
     double *vm = gdft_take((size_t)nstates * sizeof(double));
     double *dn = gdft_take((size_t)nstates * sizeof(double));
+    if (!s_p || !vm || !dn) { gdft_arena_free(mk); return; }
     for (int spin = 0; spin < 2; spin++) {
         const int nk = (spin == 0) ? (na + 1) : (nb + 1);
         if (nk > ncas)
@@ -644,6 +661,7 @@ static void xms_class_f(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
         const gdft_mark mk2 = gdft_arena_mark();
         double *cre1 = gdft_take((size_t)nstates * ndet_p * ncas * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_p * sizeof(double));
+        if (!cre1 || !fdet) { gdft_arena_free(mk2); continue; }
         xms_build_cre1(ncas, nsa, nsb, astr, bstr, nsa_p, nsb_p, ap, bp, spin, nstates, ci_rot, cre1);
         for (int ia = 0; ia < nsa_p; ia++)
             for (int ib = 0; ib < nsb_p; ib++)
@@ -706,6 +724,7 @@ static void xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
     uint32_t *s2 = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
     double *vm = gdft_take((size_t)nstates * sizeof(double));
     double *dn = gdft_take((size_t)nstates * sizeof(double));
+    if (!s1 || !s2 || !vm || !dn) { gdft_arena_free(mk); return; }
     /* Opposite-spin alpha-beta sector */
     if (na >= 1 && nb >= 1) {
         const int nsa_m = xms_gen_strings(ncas, na - 1, s1, _XMS_MAXSTR);
@@ -714,6 +733,7 @@ static void xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
         const gdft_mark mk2 = gdft_arena_mark();
         double *ann2 = gdft_take_zeros((size_t)nstates * ndet_m * nc2 * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_m * sizeof(double));
+        if (!ann2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
         for (int ia = 0; ia < nsa_m; ia++)
             for (int ib = 0; ib < nsb_m; ib++)
                 fdet[ia * nsb_m + ib] = xms_det_fock(s1[ia], s2[ib], eps + ncore);
@@ -738,6 +758,7 @@ static void xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
             }
         }
         double *g_ab = gdft_take((size_t)nc2 * sizeof(double));
+        if (!g_ab) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
         for (int a = 0; a < nvirt; a++) {
             for (int b = 0; b < nvirt; b++) {
                 for (int t = 0; t < ncas; t++)
@@ -774,6 +795,7 @@ static void xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
         const gdft_mark mk2 = gdft_arena_mark();
         double *ann2 = gdft_take_zeros((size_t)nstates * ndet_m * nc2 * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_m * sizeof(double));
+        if (!ann2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
         for (int ia = 0; ia < nsa_m; ia++)
             for (int ib = 0; ib < nsb_m; ib++)
                 fdet[ia * nsb_m + ib] = xms_det_fock(am[ia], bm[ib], eps + ncore);
@@ -798,6 +820,7 @@ static void xms_class_e(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
             }
         }
         double *g_ab = gdft_take((size_t)nc2 * sizeof(double));
+        if (!g_ab) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
         for (int a = 0; a < nvirt; a++) {
             for (int b = a + 1; b < nvirt; b++) {
                 memset(g_ab, 0, (size_t)nc2 * sizeof(double));
@@ -840,6 +863,7 @@ static void xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
     uint32_t *s2 = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
     double *vm = gdft_take((size_t)nstates * sizeof(double));
     double *dn = gdft_take((size_t)nstates * sizeof(double));
+    if (!s1 || !s2 || !vm || !dn) { gdft_arena_free(mk); return; }
     if (na + 1 <= ncas && nb + 1 <= ncas) {
         const int nsa_p = xms_gen_strings(ncas, na + 1, s1, _XMS_MAXSTR);
         const int nsb_p = xms_gen_strings(ncas, nb + 1, s2, _XMS_MAXSTR);
@@ -847,6 +871,7 @@ static void xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
         const gdft_mark mk2 = gdft_arena_mark();
         double *cre2 = gdft_take_zeros((size_t)nstates * ndet_p * nc2 * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_p * sizeof(double));
+        if (!cre2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
         for (int ia = 0; ia < nsa_p; ia++)
             for (int ib = 0; ib < nsb_p; ib++)
                 fdet[ia * nsb_p + ib] = xms_det_fock(s1[ia], s2[ib], eps + ncore);
@@ -873,6 +898,7 @@ static void xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
             }
         }
         double *g_ij = gdft_take((size_t)nc2 * sizeof(double));
+        if (!g_ij) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
         for (int i = 0; i < ncore; i++) {
             for (int j = 0; j < ncore; j++) {
                 for (int t = 0; t < ncas; t++)
@@ -908,6 +934,7 @@ static void xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
         const gdft_mark mk2 = gdft_arena_mark();
         double *cre2 = gdft_take_zeros((size_t)nstates * ndet_p * nc2 * sizeof(double));
         double *fdet = gdft_take((size_t)ndet_p * sizeof(double));
+        if (!cre2 || !fdet) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
         for (int ia = 0; ia < nsa_p; ia++)
             for (int ib = 0; ib < nsb_p; ib++)
                 fdet[ia * nsb_p + ib] = xms_det_fock(ap[ia], bp[ib], eps + ncore);
@@ -934,6 +961,7 @@ static void xms_class_a(int nmo, int ncore, int ncas, int nfit, int nstates,
             }
         }
         double *g_ij = gdft_take((size_t)nc2 * sizeof(double));
+        if (!g_ij) { gdft_arena_free(mk2); gdft_arena_free(mk); return; }
         for (int i = 0; i < ncore; i++) {
             for (int j = i + 1; j < ncore; j++) {
                 memset(g_ij, 0, (size_t)nc2 * sizeof(double));
@@ -976,6 +1004,7 @@ static void xms_class_c(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
     double *vm = gdft_take((size_t)nstates * sizeof(double));
     double *dn = gdft_take((size_t)nstates * sizeof(double));
     double *g_atuv = gdft_take((size_t)nc3 * sizeof(double));
+    if (!s_m || !vm || !dn || !g_atuv) { gdft_arena_free(mk); return; }
     for (int spin = 0; spin < 2; spin++) {
         const int nk = (spin == 0) ? (na - 1) : (nb - 1);
         if (nk < 0)
@@ -988,6 +1017,7 @@ static void xms_class_c(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
         const int ndet_m = nsa_m * nsb_m;
         const gdft_mark mk2 = gdft_arena_mark();
         double *fdet = gdft_take((size_t)ndet_m * sizeof(double));
+        if (!fdet) { gdft_arena_free(mk2); continue; }
         for (int ia = 0; ia < nsa_m; ia++)
             for (int ib = 0; ib < nsb_m; ib++)
                 fdet[ia * nsb_m + ib] = xms_det_fock(am[ia], bm[ib], eps + ncore);
@@ -1076,6 +1106,7 @@ static void xms_class_b(int nmo, int ncore, int ncas, int nfit, int nstates,
     double *vm = gdft_take((size_t)nstates * sizeof(double));
     double *dn = gdft_take((size_t)nstates * sizeof(double));
     double *g_tiuv = gdft_take((size_t)nc3 * sizeof(double));
+    if (!s_p || !vm || !dn || !g_tiuv) { gdft_arena_free(mk); return; }
     for (int spin = 0; spin < 2; spin++) {
         const int nk = (spin == 0) ? (na + 1) : (nb + 1);
         if (nk > ncas)
@@ -1088,6 +1119,7 @@ static void xms_class_b(int nmo, int ncore, int ncas, int nfit, int nstates,
         const int ndet_p = nsa_p * nsb_p;
         const gdft_mark mk2 = gdft_arena_mark();
         double *fdet = gdft_take((size_t)ndet_p * sizeof(double));
+        if (!fdet) { gdft_arena_free(mk2); continue; }
         for (int ia = 0; ia < nsa_p; ia++)
             for (int ib = 0; ib < nsb_p; ib++)
                 fdet[ia * nsb_p + ib] = xms_det_fock(ap[ia], bp[ib], eps + ncore);
@@ -1179,6 +1211,7 @@ static void xms_class_d(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
     double *fdet = gdft_take((size_t)ndet * sizeof(double));
     double *j_tu = gdft_take((size_t)(nc2 > 0 ? nc2 : 1) * sizeof(double));
     double *k_tu = gdft_take((size_t)(nc2 > 0 ? nc2 : 1) * sizeof(double));
+    if (!vm || !dn || !fdet || !j_tu || !k_tu) { gdft_arena_free(mk); return; }
     for (int ia = 0; ia < nsa; ia++)
         for (int ib = 0; ib < nsb; ib++)
             fdet[ia * nsb + ib] = xms_det_fock(astr[ia], bstr[ib], eps + ncore);
@@ -1256,6 +1289,7 @@ static void xms_class_d(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
     /* Spin-flip core i_beta -> virt a_alpha (active: na-1, nb+1) and i_alpha -> a_beta (active: na+1, nb-1) */
     uint32_t *sa_sf = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
     uint32_t *sb_sf = gdft_take((size_t)_XMS_MAXSTR * sizeof(uint32_t));
+    if (!sa_sf || !sb_sf) { gdft_arena_free(mk); return; }
     for (int sf = 0; sf < 2; sf++) {
         const int na_new = (sf == 0) ? (na - 1) : (na + 1);
         const int nb_new = (sf == 0) ? (nb + 1) : (nb - 1);
@@ -1267,6 +1301,7 @@ static void xms_class_d(int nmo, int ncore, int ncas, int nvirt, int nfit, int n
         const gdft_mark mk2 = gdft_arena_mark();
         double *sf_tens = gdft_take_zeros((size_t)nstates * ndet_s * nc2 * sizeof(double));
         double *fdet_s = gdft_take((size_t)ndet_s * sizeof(double));
+        if (!sf_tens || !fdet_s) { gdft_arena_free(mk2); continue; }
         for (int ia = 0; ia < nsa_s; ia++)
             for (int ib = 0; ib < nsb_s; ib++)
                 fdet_s[ia * nsb_s + ib] = xms_det_fock(sa_sf[ia], sb_sf[ib], eps + ncore);
@@ -1390,9 +1425,9 @@ static int xms_canonicalize_blocks(const gdft_blas *bl, int nmo, int ncore, int 
     xms_rot_mat(bl, nmo, U, h1_work);
     xms_rot_mat(bl, nmo, U, f_sa);
     xms_rot_mat(bl, nmo, U, f_core);
-    xms_pack_rot_blocks(bl, nmo, ncore, ncas, nvirt, nfit, b_mo, Uc, Ua, Uv, bk);
+    const int prc = xms_pack_rot_blocks(bl, nmo, ncore, ncas, nvirt, nfit, b_mo, Uc, Ua, Uv, bk);
     gdft_arena_free(mk);
-    return 0;
+    return prc;
 }
 
 static void xms_extract_act_raw(int nmo, int ncore, int ncas, int nfit,

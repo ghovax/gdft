@@ -1106,6 +1106,8 @@ static int setup_ctx(const gdft_job *job, const gdft_qmc_cfg *cfg_in, int n_up, 
     ctx->c_dn = (n_dn > 0) ? (c_dn ? c_dn : c_up) : NULL;
     ctx->enuc = gdft_enuc(mol_out->natm, mol_out->zval, mol_out->xyz_d);
     int64_t *shs = gdft_take((size_t)ctx->bas->nshell * sizeof(int64_t));
+    if (!shs)
+        return -1;
     for (int64_t s = 0; s < ctx->bas->nshell; s++)
         shs[s] = s;
     ctx->shs = shs;

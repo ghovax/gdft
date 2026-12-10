@@ -502,6 +502,7 @@ static int afqmc_init_ham(afqmc_ctx *ctx, int need_prop) {
     double *evals = gdft_take((size_t)m * sizeof(double));
     double *evecs = gdft_take((size_t)m2 * sizeof(double));
     double *tmp = gdft_take((size_t)m2 * sizeof(double));
+    if (!ctx->v_bar || !ctx->p1 || !g_tot || !h_mf || !evals || !evecs || !tmp) { gdft_arena_free(mk2); return -1; }
     afqmc_trial_rdm(ctx, g_tot);
 
     /* h_mf = h1 - 0.5 * sum_g (L^g)^2 + sum_g v_bar_g L^g */
@@ -1221,6 +1222,7 @@ static void afqmc_apply_prop_ab(const afqmc_ctx *ctx, const double *v_re, const 
     double *swp = gdft_take((size_t)mn2 * sizeof(double));
     double *nxt = gdft_take((size_t)mn2 * sizeof(double));
     double *acc = gdft_take((size_t)mn2 * sizeof(double));
+    if ((ctx->chol_sym && (!vr_loc || !vi_loc)) || !phi || !cur || !swp || !nxt || !acc) { gdft_arena_free(mk); return; }
 
     for (int64_t q = 0; q < m; q++) {
         double *row = phi + q * n2;
@@ -1320,9 +1322,11 @@ static void afqmc_batch_greens(const afqmc_ctx *ctx, int nw, int nthreads, const
         int sga = 0, sgb = 0;
         double *ia_re = na > 0 ? gdft_take((size_t)(na * na) * sizeof(double)) : NULL;
         double *ia_im = na > 0 ? gdft_take((size_t)(na * na) * sizeof(double)) : NULL;
+        if (na > 0 && (!ia_re || !ia_im)) { gdft_arena_free(mk); continue; }
         if (na > 0) {
             double *ma_re = gdft_take((size_t)(na * na) * sizeof(double));
             double *ma_im = gdft_take((size_t)(na * na) * sizeof(double));
+            if (!ma_re || !ma_im) { gdft_arena_free(mk); continue; }
             if (ctx->psi_a_eye) {
                 memcpy(ma_re, par, (size_t)(na * na) * sizeof(double));
                 memcpy(ma_im, pai, (size_t)(na * na) * sizeof(double));
@@ -1342,6 +1346,7 @@ static void afqmc_batch_greens(const afqmc_ctx *ctx, int nw, int nthreads, const
                 double *mb_im = gdft_take((size_t)(nb * nb) * sizeof(double));
                 ib_re = gdft_take((size_t)(nb * nb) * sizeof(double));
                 ib_im = gdft_take((size_t)(nb * nb) * sizeof(double));
+                if (!mb_re || !mb_im || !ib_re || !ib_im) { gdft_arena_free(mk); continue; }
                 if (ctx->psi_b_eye) {
                     memcpy(mb_re, pbr, (size_t)(nb * nb) * sizeof(double));
                     memcpy(mb_im, pbi, (size_t)(nb * nb) * sizeof(double));
@@ -1373,6 +1378,7 @@ static void afqmc_batch_greens(const afqmc_ctx *ctx, int nw, int nthreads, const
         if (wta && na > 0) {
             double *wr = gdft_take((size_t)sa * sizeof(double));
             double *wi = gdft_take((size_t)sa * sizeof(double));
+            if (!wr || !wi) { gdft_arena_free(mk); continue; }
             afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, m, na, na, par, pai, na, ia_re, ia_im, na, wr, wi, na);
             for (int64_t q = 0; q < m; q++)
                 for (int64_t i = 0; i < na; i++) {
@@ -1384,6 +1390,7 @@ static void afqmc_batch_greens(const afqmc_ctx *ctx, int nw, int nthreads, const
         if (wtb && nb > 0) {
             double *wr = gdft_take((size_t)sb * sizeof(double));
             double *wi = gdft_take((size_t)sb * sizeof(double));
+            if (!wr || !wi) { gdft_arena_free(mk); continue; }
             afqmc_cgemm(ctx->blas, NO_TRANS, NO_TRANS, m, nb, nb, pbr, pbi, nb, ib_re, ib_im, nb, wr, wi, nb);
             for (int64_t q = 0; q < m; q++)
                 for (int64_t i = 0; i < nb; i++) {
@@ -1414,10 +1421,12 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
     double *c_all = gdft_take((size_t)(nw2 * nchol) * sizeof(double));
     const int64_t v_stride = ctx->chol_sym ? (m * (m + 1)) / 2 : m2;
     double *v_all = gdft_take((size_t)(nw2 * v_stride) * sizeof(double));
+    if (!alive || !ov_old || !fb_exp || !vm_all || !c_all || !v_all) { gdft_arena_free(mk); return; }
 
     if (!ctx->multi_det) {
         double *wta = na > 0 ? gdft_take((size_t)(sa * nw2) * sizeof(double)) : NULL;
         double *wtb = sb > 0 ? gdft_take((size_t)(sb * nw2) * sizeof(double)) : NULL;
+        if ((na > 0 && !wta) || (sb > 0 && !wtb)) { gdft_arena_free(mk); return; }
         afqmc_batch_greens(ctx, nw, nthreads, weights, wa_re, wa_im, wb_re, wb_im, alive, ov_old, wta, wtb);
         const double sc = (ctx->spin_sym && nb == na) ? 2.0 : 1.0;
         const int64_t g_blk = (nchol + nthreads - 1) / nthreads;
@@ -1460,6 +1469,7 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
             const gdft_mark wmk = gdft_arena_mark();
             double *vr = gdft_take((size_t)nchol * sizeof(double));
             double *vi = gdft_take((size_t)nchol * sizeof(double));
+            if (!vr || !vi) { gdft_arena_free(wmk); continue; }
             const double *par = sa > 0 ? wa_re + (int64_t)w * sa : NULL;
             const double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
             const double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
@@ -1489,6 +1499,7 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
         }
         const gdft_mark wmk = gdft_arena_mark();
         double *x_g = gdft_take((size_t)nchol * sizeof(double));
+        if (!x_g) { gdft_arena_free(wmk); continue; }
         gdft_rng_gauss_vec(&rngs[w], nchol, x_g);
         afqmc_c128 fbe = c_make(0.0, 0.0);
         for (int64_t g = 0; g < nchol; g++) {
@@ -1834,6 +1845,7 @@ static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const do
     double *wb_all_r = (nb > 0 && !sym_ab) ? gdft_take((size_t)((int64_t)nw * sb) * sizeof(double)) : NULL;
     double *wb_all_i = (nb > 0 && !sym_ab) ? gdft_take((size_t)((int64_t)nw * sb) * sizeof(double)) : NULL;
     afqmc_c128 *e1_all = gdft_take((size_t)nw * sizeof(afqmc_c128));
+    if (!act_map || (na > 0 && (!wa_all_r || !wa_all_i)) || (nb > 0 && !sym_ab && (!wb_all_r || !wb_all_i)) || !e1_all) { gdft_arena_free(mk); return; }
 
 #pragma omp parallel for schedule(static) num_threads(nthreads)
     for (int w = 0; w < nw; w++) {
@@ -1852,9 +1864,11 @@ static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const do
         int sga = 0, sgb = 0;
         double *ia_r = na > 0 ? gdft_take((size_t)(na * na) * sizeof(double)) : NULL;
         double *ia_i = na > 0 ? gdft_take((size_t)(na * na) * sizeof(double)) : NULL;
+        if (na > 0 && (!ia_r || !ia_i)) { gdft_arena_free(wmk); continue; }
         if (na > 0) {
             double *ma_r = gdft_take((size_t)(na * na) * sizeof(double));
             double *ma_i = gdft_take((size_t)(na * na) * sizeof(double));
+            if (!ma_r || !ma_i) { gdft_arena_free(wmk); continue; }
             afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, na, na, m, ctx->psi_a_buf, NULL, na, par, pai, na, ma_r, ma_i, na);
             sga = afqmc_clu_inv(na, ma_r, ma_i, cut, &da, ia_r, ia_i);
         }
@@ -1864,6 +1878,7 @@ static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const do
             double *mb_i = gdft_take((size_t)(nb * nb) * sizeof(double));
             ib_r = gdft_take((size_t)(nb * nb) * sizeof(double));
             ib_i = gdft_take((size_t)(nb * nb) * sizeof(double));
+            if (!mb_r || !mb_i || !ib_r || !ib_i) { gdft_arena_free(wmk); continue; }
             afqmc_cgemm(ctx->blas, TRANS, NO_TRANS, nb, nb, m, ctx->psi_b_buf, NULL, nb, pbr, pbi, nb, mb_r, mb_i, nb);
             sgb = afqmc_clu_inv(nb, mb_r, mb_i, cut, &db, ib_r, ib_i);
         }
@@ -1899,6 +1914,7 @@ static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const do
     }
 
     int *act_idx = gdft_take((size_t)nw * sizeof(int));
+    if (!act_idx) { gdft_arena_free(mk); return; }
     int n_act = 0;
     for (int w = 0; w < nw; w++)
         if (act_map[w])
@@ -1914,6 +1930,7 @@ static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const do
     double *pa_i = na > 0 ? gdft_take((size_t)(m * nca) * sizeof(double)) : NULL;
     double *pb_r = ncb > 0 ? gdft_take((size_t)(m * ncb) * sizeof(double)) : NULL;
     double *pb_i = ncb > 0 ? gdft_take((size_t)(m * ncb) * sizeof(double)) : NULL;
+    if ((na > 0 && (!pa_r || !pa_i)) || (ncb > 0 && (!pb_r || !pb_i))) { gdft_arena_free(mk); return; }
     for (int a = 0; a < n_act; a++) {
         const int w = act_idx[a];
         if (na > 0) {
@@ -1939,6 +1956,7 @@ static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const do
     const int64_t g_tile = 16;
     const int64_t n_gc = (nchol + g_tile - 1) / g_tile;
     afqmc_c128 *gc_e2 = gdft_take_zeros((size_t)(n_gc * n_act) * sizeof(afqmc_c128));
+    if (!gc_e2) { gdft_arena_free(mk); return; }
 
 #pragma omp parallel for schedule(static) num_threads(nth)
     for (int64_t gc = 0; gc < n_gc; gc++) {
@@ -1950,6 +1968,7 @@ static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const do
         double *xa_i = na > 0 ? gdft_take((size_t)(bg * na * nca) * sizeof(double)) : NULL;
         double *xb_r = ncb > 0 ? gdft_take((size_t)(bg * nb * ncb) * sizeof(double)) : NULL;
         double *xb_i = ncb > 0 ? gdft_take((size_t)(bg * nb * ncb) * sizeof(double)) : NULL;
+        if ((na > 0 && (!xa_r || !xa_i)) || (ncb > 0 && (!xb_r || !xb_i))) { gdft_arena_free(tmk); continue; }
         {
             if (na > 0) {
                 const double *lai = ctx->l_a_im ? ctx->l_a_im + g0 * sa : NULL;
@@ -1964,6 +1983,7 @@ static void afqmc_meas_sdet(const afqmc_ctx *ctx, int nw, int nthreads, const do
             const int64_t nmax = na > nb ? na : nb;
             double *br = nmax > 0 ? gdft_take((size_t)(nmax * nmax) * sizeof(double)) : NULL;
             double *bi = nmax > 0 ? gdft_take((size_t)(nmax * nmax) * sizeof(double)) : NULL;
+            if (nmax > 0 && (!br || !bi)) { gdft_arena_free(tmk); continue; }
             for (int64_t gl = 0; gl < bg; gl++) {
                 for (int a = 0; a < n_act; a++) {
                     afqmc_c128 tr_a = c_make(0.0, 0.0), tr_b = c_make(0.0, 0.0), ek = c_make(0.0, 0.0);
