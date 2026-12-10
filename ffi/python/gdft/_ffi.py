@@ -572,6 +572,7 @@ class gdft_tbls(ctypes.Structure): pass
 class gdft_td_cfg(ctypes.Structure): pass
 class gdft_td_iter(ctypes.Structure): pass
 class gdft_td_res(ctypes.Structure): pass
+class gdft_td_xy_res(ctypes.Structure): pass
 class gdft_topo_cfg(ctypes.Structure): pass
 class gdft_topo_cp(ctypes.Structure): pass
 class gdft_trc_ev(ctypes.Structure): pass
@@ -3029,6 +3030,23 @@ gdft_td_res._fields_ = [
     ("trans_dip", ctypes.POINTER(ctypes.c_double)),
     ("mult", ctypes.POINTER(ctypes.c_int)),
 ]
+gdft_td_xy_res._fields_ = [
+    ("converged", ctypes.c_int),
+    ("nstates", ctypes.c_int),
+    ("has_osc", ctypes.c_int),
+    ("unres", ctypes.c_int),
+    ("nocc_a", ctypes.c_int),
+    ("nvir_a", ctypes.c_int),
+    ("nocc_b", ctypes.c_int),
+    ("nvir_b", ctypes.c_int),
+    ("e_gs", ctypes.c_double),
+    ("exc_ha", ctypes.POINTER(ctypes.c_double)),
+    ("osc", ctypes.POINTER(ctypes.c_double)),
+    ("trans_dip", ctypes.POINTER(ctypes.c_double)),
+    ("mult", ctypes.POINTER(ctypes.c_int)),
+    ("x", ctypes.POINTER(ctypes.c_double)),
+    ("y", ctypes.POINTER(ctypes.c_double)),
+]
 gdft_topo_cfg._fields_ = [
     ("cp_grad_tol", ctypes.c_double),
     ("cp_max_iter", ctypes.c_int),
@@ -4565,6 +4583,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_exec_irc")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.POINTER(gdft_mol_spec), ctypes.POINTER(gdft_scf_cfg), ctypes.POINTER(gdft_irc_cfg), ctypes.c_int, ctypes.POINTER(gdft_irc_res), ctypes.POINTER(gdft_diag)]
+    if hasattr(LIB_GDFT, "gdft_exec_jk"):
+        fn = getattr(LIB_GDFT, "gdft_exec_jk")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_mol_spec), ctypes.POINTER(gdft_scf_cfg), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(gdft_diag)]
     if hasattr(LIB_GDFT, "gdft_exec_mp2"):
         fn = getattr(LIB_GDFT, "gdft_exec_mp2")
         fn.restype = ctypes.c_int
@@ -4597,6 +4619,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_exec_td")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.POINTER(gdft_mol_spec), ctypes.POINTER(gdft_scf_cfg), ctypes.POINTER(gdft_mf_res), ctypes.POINTER(gdft_td_cfg), ctypes.POINTER(gdft_td_res), ctypes.POINTER(gdft_diag)]
+    if hasattr(LIB_GDFT, "gdft_exec_td_xy"):
+        fn = getattr(LIB_GDFT, "gdft_exec_td_xy")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_mol_spec), ctypes.POINTER(gdft_scf_cfg), ctypes.POINTER(gdft_mf_res), ctypes.POINTER(gdft_td_cfg), ctypes.c_int, ctypes.POINTER(gdft_td_xy_res), ctypes.POINTER(gdft_diag)]
     if hasattr(LIB_GDFT, "gdft_exec_workflow"):
         fn = getattr(LIB_GDFT, "gdft_exec_workflow")
         fn.restype = ctypes.c_int
@@ -6385,6 +6411,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_td_ris_run")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.POINTER(gdft_job), ctypes.c_int, ctypes.POINTER(gdft_res)]
+    if hasattr(LIB_GDFT, "gdft_td_xy_res_free"):
+        fn = getattr(LIB_GDFT, "gdft_td_xy_res_free")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_td_xy_res)]
     if hasattr(LIB_GDFT, "gdft_td_xy_run"):
         fn = getattr(LIB_GDFT, "gdft_td_xy_run")
         fn.restype = ctypes.c_int
