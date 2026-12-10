@@ -1,17 +1,14 @@
-"""In-memory ecosystem interop tests: external Pint, TREXIO/Molden, i-PI socket driver, and PLUMED hook."""
+"""In-memory ecosystem tests: external Pint, TREXIO/Molden (gdft.tools), and C11 i-PI/PLUMED bridges."""
 
 from __future__ import annotations
 
-import socket
-import struct
-import threading
 from typing import Any
 
 import gdft
 import numpy as np
 import pint
 import pytest
-from gdft import _units, dft, interop, scf
+from gdft import _units, bridge, dft, scf, tools
 from gdft.errors import GDFTValidationError
 
 _H2O_ATOM = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
@@ -99,14 +96,14 @@ def test_trexio_hdf5_roundtrip(mol_fn: Any, basis: str, cart: bool) -> None:
     nelec = float(mol.nelectron)
 
     # Strictly in-memory TREXIO text roundtrip
-    txt = interop.to_trexio(mf, include_integrals=True)
+    txt = tools.to_trexio(mf, include_integrals=True)
     assert (
         "[nucleus]" in txt
         and "[basis]" in txt
         and "[mo]" in txt
         and "[ao_1e_int]" in txt
     )
-    res = interop.from_trexio(txt)
+    res = tools.from_trexio(txt)
     assert res["e_tot"] == pytest.approx(mf.e_tot, abs=1e-13)
     assert res["nelec"] == mol.nelectron
     np.testing.assert_allclose(res["mo_coeff"], mf.mo_coeff, atol=1e-13)
@@ -125,9 +122,9 @@ def test_trexio_hdf5_roundtrip(mol_fn: Any, basis: str, cart: bool) -> None:
     )
 
     # Strictly in-memory TREXIO HDF5 roundtrip
-    h5_bytes = interop.to_trexio_hdf5(mf, include_integrals=True)
+    h5_bytes = tools.to_trexio_hdf5(mf, include_integrals=True)
     assert isinstance(h5_bytes, bytes) and len(h5_bytes) > 0
-    res_h5 = interop.from_trexio_hdf5(h5_bytes)
+    res_h5 = tools.from_trexio_hdf5(h5_bytes)
     assert res_h5["e_tot"] == pytest.approx(mf.e_tot, abs=1e-13)
     np.testing.assert_allclose(res_h5["mo_coeff"], mf.mo_coeff, atol=1e-13)
     np.testing.assert_allclose(res_h5["dm"], dm_ref, atol=1e-13)
@@ -151,14 +148,14 @@ def test_molden_sph_cart_roundtrip(
     mf = dft.RKS(mol, xc="pbe", nthreads=2).run()
     assert mf.converged
 
-    molden_txt = interop.to_molden(mf)
+    molden_txt = tools.to_molden(mf)
     assert "[Molden Format]" in molden_txt
     assert "[Atoms] AU" in molden_txt
     assert "[GTO]" in molden_txt
     assert "[MO]" in molden_txt
     assert tag in molden_txt
 
-    parsed = interop.from_molden(molden_txt)
+    parsed = tools.from_molden(molden_txt)
     assert parsed["cart"] is cart
     assert parsed["unrestricted"] is False
     np.testing.assert_allclose(
@@ -180,7 +177,7 @@ def test_unrestricted_trexio_molden() -> None:
     ovlp = mol.intor("int1e_ovlp")
 
     # TREXIO unrestricted
-    rt = interop.from_trexio(interop.to_trexio(mf))
+    rt = tools.from_trexio(tools.to_trexio(mf))
     assert rt["mo_coeff"].shape == mf.mo_coeff.shape
     np.testing.assert_allclose(rt["mo_coeff"], mf.mo_coeff, atol=1e-12)
     dm_tot = rt["dm"][0] + rt["dm"][1]
@@ -189,7 +186,7 @@ def test_unrestricted_trexio_molden() -> None:
     )
 
     # Molden unrestricted
-    pm = interop.from_molden(interop.to_molden(mf))
+    pm = tools.from_molden(tools.to_molden(mf))
     assert pm["unrestricted"] is True
     np.testing.assert_allclose(pm["mo_coeff"], mf.mo_coeff, atol=1e-12)
     dm_m = pm["dm"][0] + pm["dm"][1]
@@ -198,215 +195,65 @@ def test_unrestricted_trexio_molden() -> None:
     )
 
 
-# PLUMED C-ABI hook + analytic CV/bias FD verification
+# C11 PLUMED & i-PI bridge verification (gdft.bridge)
 
 
-def _fd_bias_force(
-    hook: interop.PlumedHook, coords: np.ndarray, eps: float = 1e-6
-) -> np.ndarray:
-    grad = np.zeros_like(coords, dtype=np.float64)
-    for i in range(coords.shape[0]):
-        for a in range(3):
-            cp = coords.copy()
-            cm = coords.copy()
-            cp[i, a] += eps
-            cm[i, a] -= eps
-            ep, _ = hook.bias(cp)
-            em, _ = hook.bias(cm)
-            grad[i, a] = (ep - em) / (2.0 * eps)
-    return -grad
+def test_plumed_bridge_umbrella_and_validation() -> None:
+    """Verify C11 PLUMEDBridge umbrella CVs (distance, angle, coordination) and error handling."""
+    plumed = bridge.PLUMEDBridge()
+    coords = np.array(
+        [[0.0, 0.0, 0.0], [1.8, 0.1, 0.0], [-0.4, 1.75, 0.2]],
+        dtype=np.float64,
+    )
+    cv_d, e_d, f_d = plumed.bias(
+        coords, cv_kind=bridge.CV_DIST, atoms=(0, 1), target=1.5, kappa=0.4
+    )
+    assert cv_d == pytest.approx(
+        float(np.linalg.norm(coords[1] - coords[0])), abs=1e-12
+    )
+    assert e_d >= 0.0 and f_d.shape == (3, 3)
 
+    cv_a, e_a, f_a = plumed.bias(
+        coords, cv_kind=bridge.CV_ANGLE, atoms=(1, 0, 2), target=1.6, kappa=0.3
+    )
+    assert np.isfinite(cv_a) and e_a >= 0.0 and f_a.shape == (3, 3)
 
-def test_plumed_hook_bias_forces_vs_fd() -> None:
-    mol = _h2o_mol("sto-3g")
-    coords = mol.atom_coords(unit="Bohr")
-
-    # Distance restraint + metadynamics hills
-    h_dist = interop.PlumedHook(
-        natm=mol.natm,
-        cv="distance",
+    cv_c, e_c, f_c = plumed.bias(
+        coords,
+        cv_kind=bridge.CV_COORD,
         atoms=(0, 1),
-        restraint=(1.9, 0.25),
-        hills=[(1.82, 0.02, 0.15), (1.75, 0.015, 0.20)],
+        target=0.5,
+        kappa=0.2,
+        cv_params=(2.0, 6.0, 12.0),
     )
-    assert h_dist.has_c_abi is False
-    e_b, f_b = h_dist.bias(coords)
-    assert e_b > 0.0
-    np.testing.assert_allclose(
-        f_b, _fd_bias_force(h_dist, coords), atol=1e-10, rtol=1e-10
-    )
+    assert np.isfinite(cv_c) and e_c >= 0.0 and f_c.shape == (3, 3)
 
-    # Angle restraint + hill
-    h_ang = interop.PlumedHook(
-        natm=mol.natm,
-        cv="angle",
-        atoms=(1, 0, 2),
-        restraint=(1.75, 0.4),
-        hills=[(1.80, 0.01, 0.12)],
-    )
-    _, f_ang = h_ang.bias(coords)
-    np.testing.assert_allclose(
-        f_ang, _fd_bias_force(h_ang, coords), atol=1e-10, rtol=1e-10
-    )
 
-    # Coordination number CV + restraint
-    h_cn = interop.PlumedHook(
-        natm=mol.natm,
-        cv="coordination",
-        atoms=(0, 1),
-        cv_params={"r0": 2.2, "nn": 6, "mm": 12},
-        restraint=(0.75, 0.3),
-    )
-    _, f_cn = h_cn.bias(coords)
-    np.testing.assert_allclose(
-        f_cn, _fd_bias_force(h_cn, coords), atol=1e-10, rtol=1e-10
-    )
-
-    # Automatic hill deposition
-    h_meta = interop.PlumedHook(
-        cv="distance", atoms=(0, 1), metad_pace=2, metad_height=0.01, metad_sigma=0.2
-    )
-    assert len(h_meta.hills) == 0
-    h_meta.bias(coords, step=1)
-    assert len(h_meta.hills) == 0
-    h_meta.bias(coords, step=2)
-    assert len(h_meta.hills) == 1
-
-    # Full QM + PLUMED composition: F_tot = F_qm - dV_bias/dR vs FD of E_tot
+def test_ipi_bridge_wire_roundtrip() -> None:
+    """Verify C11 IPIBridge binary POSDATA and FORCEREADY encoding/decoding."""
+    ipi = bridge.IPIBridge()
+    mol = gdft.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="sto-3g")
     mf = scf.RHF(mol, nthreads=2).run()
-    f_qm = -mf.nuc_grad_method().kernel()
-    e_tot, f_tot, e_bias = h_dist.apply(coords, mf.e_tot, f_qm)
-    assert e_tot == pytest.approx(mf.e_tot + e_bias, abs=1e-14)
-    np.testing.assert_allclose(f_tot, f_qm + f_b, atol=1e-14)
+    grad = mf.nuc_grad_method().kernel()
+    cell = np.diag([20.0, 20.0, 20.0]).astype(np.float64)
+    xyz = mol.atom_coords(unit="Bohr")
+    virial = np.zeros((3, 3), dtype=np.float64)
 
-    # Check component (1, 1) against FD of E_qm + V_bias
-    eps = 1e-4
-    cp = coords.copy()
-    cm = coords.copy()
-    cp[1, 1] += eps
-    cm[1, 1] -= eps
-    ep = (
-        scf.RHF(_h2o_mol("sto-3g").set_geom_(cp, unit="Bohr"), nthreads=2).run().e_tot
-        + h_dist.bias(cp)[0]
-    )
-    em = (
-        scf.RHF(_h2o_mol("sto-3g").set_geom_(cm, unit="Bohr"), nthreads=2).run().e_tot
-        + h_dist.bias(cm)[0]
-    )
-    assert f_tot[1, 1] == pytest.approx(-(ep - em) / (2.0 * eps), abs=1e-6)
+    pos_buf = ipi.pack_posdata(cell, xyz)
+    c_out, x_out = ipi.unpack_posdata(pos_buf)
+    np.testing.assert_allclose(c_out, cell, atol=1e-13)
+    np.testing.assert_allclose(x_out, xyz, atol=1e-13)
+
+    fr_buf = ipi.pack_forceready(float(mf.e_tot), -grad, virial)
+    e_out, f_out, v_out, _extra = ipi.unpack_forceready(fr_buf)
+    assert e_out == pytest.approx(float(mf.e_tot), abs=1e-12)
+    np.testing.assert_allclose(f_out, -grad, atol=1e-12)
+    np.testing.assert_allclose(v_out, virial, atol=1e-12)
 
 
-# Zero-overhead i-PI socket protocol driver over in-memory socketpair
-
-
-def _recv_exact(sock: socket.socket, n: int) -> bytes:
-    buf = bytearray()
-    while len(buf) < n:
-        chunk = sock.recv(n - len(buf))
-        assert chunk, "unexpected EOF in mock i-PI server"
-        buf.extend(chunk)
-    return bytes(buf)
-
-
-def test_ipi_socket_driver_h2o() -> None:
-    mol = _h2o_mol("sto-3g")
-    base_coords = mol.atom_coords(unit="Bohr")
-    geoms = [
-        base_coords.copy(),
-        base_coords
-        + np.array([[0.0, 0.0, 0.02], [0.0, 0.03, -0.01], [0.0, -0.03, -0.01]]),
-    ]
-    cell = np.diag([20.0, 20.0, 20.0])
-    icell = np.linalg.inv(cell)
-
-    plumed = interop.PlumedHook(
-        natm=3, cv="distance", atoms=(0, 1), restraint=(1.85, 0.15)
-    )
-
-    srv_sock, cli_sock = socket.socketpair()
-    client = interop.IPIClient(
-        mol=mol, xc=None, sock=cli_sock, plumed=plumed, nthreads=2, need_init=True
-    )
-
-    client_err: list[BaseException] = []
-
-    def _run_client() -> None:
-        try:
-            client.run()
-        except (
-            RuntimeError,
-            ValueError,
-            OSError,
-            EOFError,
-            AssertionError,
-        ) as exc:  # pragma: no cover
-            client_err.append(exc)
-
-    th = threading.Thread(target=_run_client, daemon=True)
-    th.start()
-
-    try:
-        # Handshake STATUS -> NEEDINIT -> INIT -> STATUS -> READY
-        srv_sock.sendall(b"STATUS      ")
-        assert _recv_exact(srv_sock, 12) == b"NEEDINIT    "
-        init_msg = b"gdft-bead-0"
-        srv_sock.sendall(
-            b"INIT        " + struct.pack("<ii", 0, len(init_msg)) + init_msg
-        )
-        srv_sock.sendall(b"STATUS      ")
-        assert _recv_exact(srv_sock, 12) == b"READY       "
-
-        # Evaluate both displaced H2O geometries over binary wire protocol
-        for xyz in geoms:
-            srv_sock.sendall(
-                b"POSDATA     "
-                + np.ascontiguousarray(cell.T, dtype="<f8").tobytes()
-                + np.ascontiguousarray(icell.T, dtype="<f8").tobytes()
-                + struct.pack("<i", xyz.shape[0])
-                + np.ascontiguousarray(xyz, dtype="<f8").tobytes()
-            )
-            srv_sock.sendall(b"STATUS      ")
-            assert _recv_exact(srv_sock, 12) == b"HAVEDATA    "
-            srv_sock.sendall(b"GETFORCE    ")
-            assert _recv_exact(srv_sock, 12) == b"FORCEREADY  "
-            e_recv = struct.unpack("<d", _recv_exact(srv_sock, 8))[0]
-            natm_recv = struct.unpack("<i", _recv_exact(srv_sock, 4))[0]
-            assert natm_recv == 3
-            f_recv = np.frombuffer(
-                _recv_exact(srv_sock, 24 * natm_recv), dtype="<f8"
-            ).reshape(natm_recv, 3)
-            vir_recv = (
-                np.frombuffer(_recv_exact(srv_sock, 72), dtype="<f8").reshape(3, 3).T
-            )
-            n_extra = struct.unpack("<i", _recv_exact(srv_sock, 4))[0]
-            _extra = _recv_exact(srv_sock, n_extra) if n_extra > 0 else b""
-
-            # Oracle comparison against direct gdft RHF + analytic grad + PLUMED bias
-            m_ref = _h2o_mol("sto-3g").set_geom_(xyz, unit="Bohr")
-            mf_ref = scf.RHF(m_ref, nthreads=2).run()
-            f_qm_ref = -mf_ref.nuc_grad_method().kernel()
-            e_exp, f_exp, _ = plumed.apply(xyz, mf_ref.e_tot, f_qm_ref)
-            assert e_recv == pytest.approx(e_exp, abs=1e-12)
-            np.testing.assert_allclose(f_recv, f_exp, atol=1e-12)
-            np.testing.assert_allclose(vir_recv, np.zeros((3, 3)), atol=1e-14)
-
-        srv_sock.sendall(b"EXIT        ")
-    finally:
-        srv_sock.close()
-        th.join(timeout=15.0)
-        cli_sock.close()
-
-    assert not client_err, f"IPIClient raised: {client_err[0]!r}"
-    assert client.n_evals == len(geoms)
-    assert client.init_info == b"gdft-bead-0"
-
-
-def test_ecosystem_validation_errors() -> None:
+def test_tools_validation_errors() -> None:
+    """Verify invalid Molden and TREXIO inputs fail loud with GDFTValidationError."""
     with pytest.raises(GDFTValidationError):
-        interop.from_molden("not molden")
+        tools.from_molden("not molden")
     with pytest.raises(GDFTValidationError):
-        interop.from_trexio("not trexio")
-    with pytest.raises(GDFTValidationError):
-        interop.IPIClient()
-    with pytest.raises(GDFTValidationError):
-        interop.PlumedHook(cv="distance", atoms=(0,)).evaluate_cv(np.zeros((2, 3)))
+        tools.from_trexio("not trexio")

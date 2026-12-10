@@ -61,6 +61,7 @@ Self-contained, runnable Python scripts covering the full `gdft` library. Every 
 ## Periodic Materials and Solids
 
 - [`pbc_pw_stress.py`](pbc_pw_stress.py): Periodic plane-wave DFT (`pbe`), atomic forces, and cell stress tensor ($\mathrm{GPa}$) on diamond silicon.
+- [`vasp_pw_relax.py`](vasp_pw_relax.py): In-memory VASP `INCAR`/`POSCAR`/`KPOINTS` ionic relaxation (`OUTCAR`, `CONTCAR`, `vasprun.xml`) and periodic ASE `GDFTCalculator` verification on diamond silicon.
 - [`pbc_gw_bse.py`](pbc_gw_bse.py): Periodic $k$-point $G_0W_0$ quasiparticle band gaps, BSE optical excitons, MP2, and RPA correlation on crystalline $\mathrm{LiH}$.
 - [`pbc_wannier_gipaw.py`](pbc_wannier_gipaw.py): Maximally localized Wannier functions, QWZ Chern topological invariant, and solid-state GIPAW NMR ($\mathrm{ppm}$) and EFG.
 - [`pbc_negf_transport.py`](pbc_negf_transport.py): Ballistic NEGF transmission $T(E)$, Landauer conductance $G(E_F)$, and $I(V)$ curve alongside Dudarev $\mathrm{DFT}+U$ and linear-response $U$.
@@ -73,7 +74,7 @@ Self-contained, runnable Python scripts covering the full `gdft` library. Every 
 - [`aimd_mlip.py`](aimd_mlip.py): Active-learning ab initio molecular dynamics with an $O(N)$ ACE delta-ML potential over GFN2-xTB and PBE.
 - [`dmet_dmft_embed.py`](dmet_dmft_embed.py): Quantum embedding via 2-site DMET on the 1D Hubbard ring and exact-diagonalization DMFT on the Bethe lattice.
 
-## Gaussian 16 and Ecosystem Interop
+## Gaussian 16, Autodiff, and Data Pipelines
 
 - [`g16_gjf_route.py`](g16_gjf_route.py): Gaussian 16 `.gjf` route parsing, immutable `G16Job` configuration, in-memory execution, `.log` parsing, and `.fchk` round-trip.
 - [`g16_link1_formchk.py`](g16_link1_formchk.py): Multi-step `--Link1--` compound Gaussian 16 job with Z-matrix geometry parsing, `Geom=Check` chaining, and in-memory `.log` parsing.

@@ -67,7 +67,7 @@ class Optimizer:
         """Run geometry or transition-state optimization and return the converged ``Mole``."""
         self.mf.validate()
         if self.use_gpr or self.mlip_fn is not None:
-            from .interop import _c_job_mf
+            from .ad import _c_job_mf
 
             lib = require_lib_gdft()
             lib = require_lib_gdft()

@@ -379,7 +379,7 @@ def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | N
     _, base_m = _strip_spin_prefix(job.method)
     method_label = job.method.upper() or "HF"
     lines: list[str] = [
-        " Entering Gaussian System (gdft thin Python wrapper)",
+        " Entering Gaussian System, Link 0=g16",
         " ******************************************",
         f" {job.route or job._build_route()}",
         " ----------------------------------------------------------------------",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from gdft import dft, g16, interop
+from gdft import dft, g16, tools
 
 _GJF_INPUT = """#p b3lyp/def2-svp sp
 
@@ -35,7 +35,7 @@ def main() -> None:
 
     mol = g16.to_mol(job_pbe0)
     mf = dft.RKS(mol, xc="pbe0").run()
-    fchk_text = interop.to_fchk(mf, title="formamide pbe0")
+    fchk_text = tools.fchk_string(mf, title="formamide pbe0")
     parsed_fchk = g16.logparse.parse_fchk(fchk_text)
     assert parsed_fchk["Number of atoms"] == mol.natm
 

@@ -162,7 +162,7 @@ class MP2Gradients:
             assert self.de is not None
             return self.de
 
-        from .interop import mp2_vjp
+        from .ad import mp2_vjp
         from .scf import _resolve_nthreads
 
         if not getattr(self.base, "converged", False) and hasattr(self.base, "kernel"):

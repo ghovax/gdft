@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import json
 from pathlib import Path
 
 import gdft
@@ -21,10 +20,7 @@ from matrix import (
     host_id,
     hotspots,
     load_pyscf_refs,
-    load_results,
-    record_pyscf_refs,
     run_cell,
-    run_matrix,
     select_calcs,
     select_molecules,
 )
@@ -126,74 +122,28 @@ def test_cli_flags() -> None:
     assert args.out == Path("/tmp/gdft_matrix_test")
 
 
-def test_stream_saves_traces(tmp_path: Path, capsys: object) -> None:
-    cells = build_matrix(
-        select_molecules(["h2"]), select_calcs(["sp_pbe"]), order="row"
-    )
-    out_dir = tmp_path / "stream_out"
-    results = run_matrix(
-        cells, RunnerConfig(out_dir=out_dir, workers=1, timeout_s=30.0, basis="sto-3g")
-    )
-    assert len(results) == 1
-    assert results[0].status == "ok"
-    assert results[0].trace_file == "traces/h2__sp_pbe.json"
-    assert (out_dir / "traces" / "h2__sp_pbe.json").exists()
-    assert (out_dir / "results.jsonl").exists()
-    assert len(results[0].spans) > 0
-    lines = [ln for ln in capsys.readouterr().out.splitlines() if ln.strip()]  # type: ignore[attr-defined]
-    assert len(lines) == 1
-    assert json.loads(lines[0])["molecule"] == "h2"
-
-
-def test_bucket_runner_jsonl(tmp_path: Path) -> None:
+def test_mem_cell_hotspots() -> None:
+    """Verify matrix cell execution, trace span capture, and hotspot aggregation strictly in memory."""
     mols = select_molecules(["h2", "h2o"])
     calcs = select_calcs(["sp_pbe"])
     cells = build_matrix(mols, calcs, order="row")
+    assert len(cells) == 2
 
-    out_dir = tmp_path / "run1"
-    cfg = RunnerConfig(
-        out_dir=out_dir,
-        workers=2,
-        timeout_s=30.0,
-        threads_per_worker=1,
-        basis="sto-3g",
-        quiet=True,
-    )
-    results = run_matrix(cells, cfg)
-
-    assert len(results) == 2
-    assert all(r.status == "ok" for r in results)
-    assert all(len(r.spans) > 0 for r in results)
-
-    assert sorted(p.name for p in out_dir.iterdir()) == ["results.jsonl", "traces"]
+    records: list[dict[str, object]] = []
     for cell in cells:
-        assert (out_dir / "traces" / f"{cell.cell_id}.json").exists()
+        res = run_cell(cell.mol.name, cell.calc.name, basis_override="sto-3g")
+        assert res.status == "ok"
+        assert len(res.spans) > 0
+        records.append(
+            {
+                "molecule": cell.mol.name,
+                "calc": cell.calc.name,
+                "status": res.status,
+                "spans": res.spans,
+            }
+        )
 
-    records = load_results(out_dir)
-    assert len(records) == 2
     assert len(hotspots(records)) > 0
-
-
-def test_worker_timeout(tmp_path: Path) -> None:
-    mols = select_molecules(["h2"])
-    calcs = select_calcs(["ccsd_t"])
-    cells = build_matrix(mols, calcs, order="row")
-    out_dir = tmp_path / "timeout_run"
-    cfg = RunnerConfig(
-        out_dir=out_dir,
-        workers=1,
-        timeout_s=0.001,
-        threads_per_worker=1,
-        basis="sto-3g",
-        quiet=True,
-        user_set_timeout=True,
-    )
-    results = run_matrix(cells, cfg)
-    assert len(results) == 1
-    assert results[0].status == "timeout"
-    rows = load_results(out_dir)
-    assert len(rows) == 1
-    assert rows[0]["status"] == "timeout"
 
 
 def test_git_tag_format() -> None:
@@ -202,30 +152,20 @@ def test_git_tag_format() -> None:
     assert tag != "unknown"
 
 
-def test_pyscf_ref_baked_in(tmp_path: Path) -> None:
+def test_pyscf_ref_baked_in() -> None:
+    """Verify baked-in PySCF reference lookup and live in-memory energy parity."""
     assert host_id()
     refs = load_pyscf_refs()
     assert "h2__sto-3g__sp_pbe" in refs
     assert "h2__sto-3g__sp_pbe" in load_pyscf_refs(host="epyc-7443")
-    cells = build_matrix(
+    cell = build_matrix(
         select_molecules(["h2"]), select_calcs(["sp_pbe"]), order="row"
-    )
-    results = run_matrix(
-        cells,
-        RunnerConfig(
-            out_dir=tmp_path / "ref_run",
-            workers=1,
-            timeout_s=30.0,
-            basis="sto-3g",
-            quiet=True,
-        ),
-    )
-    r = results[0]
-    assert r.status == "ok"
-    assert r.ref_energy_ha is not None
-    assert r.ref_wall_s is not None and r.ref_wall_s > 0.0
-    assert r.err_ha is not None and r.err_ha < 1e-4
-    assert r.speedup is not None and r.speedup > 0.0
+    )[0]
+    res = run_cell(cell.mol.name, cell.calc.name, basis_override="sto-3g")
+    assert res.status == "ok"
+    ref_e = float(refs["h2__sto-3g__sp_pbe"]["energy_ha"])
+    assert res.energy_ha is not None
+    assert abs(float(res.energy_ha) - ref_e) < 1e-4
 
 
 def test_default_threading() -> None:
@@ -234,26 +174,6 @@ def test_default_threading() -> None:
     assert w >= 1 and t >= 1
     cfg = RunnerConfig(out_dir=Path("/tmp/unused"))
     assert cfg.threads_per_worker >= 1
-
-
-def test_record_pyscf_refs(tmp_path: Path) -> None:
-    ref_file = tmp_path / "pyscf_refs.json"
-    cells = build_matrix(
-        select_molecules(["h2"]), select_calcs(["sp_pbe"]), order="row"
-    )
-    refs = record_pyscf_refs(
-        cells, basis="sto-3g", threads=1, out_path=ref_file, merge=False
-    )
-    assert "h2__sto-3g__sp_pbe" in refs
-    assert refs["h2__sto-3g__sp_pbe"]["wall_s"] > 0.0
-    ext = build_matrix(
-        select_molecules(["h2"]), select_calcs(["sp_b3lyp"]), order="row"
-    )
-    refs2 = record_pyscf_refs(
-        ext, basis="sto-3g", threads=1, out_path=ref_file, merge=True
-    )
-    assert "h2__sto-3g__sp_pbe" in refs2
-    assert "h2__sto-3g__sp_b3lyp" in refs2
 
 
 def test_expanded_chemical_coverage() -> None:

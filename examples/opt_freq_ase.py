@@ -5,11 +5,11 @@ from __future__ import annotations
 import gdft
 import numpy as np
 import pint
-from gdft import ase as gdft_ase
+from ase import Atoms
+from gdft import dft, geomopt
 
 _UREG = pint.UnitRegistry()
 _UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
-from gdft import dft, geomopt, interop
 
 
 def main() -> None:
@@ -45,8 +45,11 @@ def main() -> None:
     vib_freqs = np.sort(freqs[freqs > 50.0])
     assert len(vib_freqs) == 3
 
-    atoms = interop.to_ase(mol_opt)
-    atoms.calc = gdft_ase.GDFTCalculator(xc="pbe", basis="6-311++g**")
+    atoms = Atoms(
+        symbols=[mol_opt.atom_symbol(i) for i in range(mol_opt.natm)],
+        positions=mol_opt.atom_coords(unit="Angstrom"),
+    )
+    atoms.calc = gdft.GDFTCalculator(xc="pbe", basis="6-311++g**")
     e_ase_ev = float(atoms.get_potential_energy())
     forces_ev_ang = np.asarray(atoms.get_forces(), dtype=np.float64)
     fmax_ev_ang = float(np.max(np.abs(forces_ev_ang)))

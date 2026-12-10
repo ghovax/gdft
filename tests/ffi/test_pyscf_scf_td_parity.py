@@ -180,10 +180,10 @@ def test_scf_quad_and_dip_moment_parity() -> None:
     )
 
 
-def test_scf_mulliken_meta_analyze_chkfile_and_energy_parity() -> None:
+def test_scf_mulliken_meta_analyze_and_energy_parity() -> None:
     gm, pm = _pair_mols(_H2O_ATOM)
     gmf = scf.RHF(gm, nthreads=2)
-    assert gmf.chkfile is None
+    assert not hasattr(gmf, "chkfile")
     gmf.run()
     pmf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
 

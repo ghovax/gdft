@@ -11,7 +11,7 @@ import gdft
 import numpy as np
 import pytest
 from gdft import _ffi as ffi
-from gdft import ad, dft, interop, scf
+from gdft import ad, dft, scf
 from gdft._bridge import require_lib_gdft
 
 
@@ -119,7 +119,7 @@ def _run_pol(
     if grid_level > 0:
         mf.grids.level = grid_level
     lib = require_lib_gdft()
-    job, _inp, func, _buf = interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = ad._c_job_mf(mf, nthreads=2)
     try:
         cfg = _QmmmPolCfg(2.1304, 1e-11, 1e-11, 64, 64, 8, 1 if grad else 0)
         res = _QmmmPolRes()
@@ -249,7 +249,7 @@ def t_proj_dft_self_embed() -> None:
     lib = require_lib_gdft()
     for xc, proj_mode in [("pbe", 0), ("pbe", 1), ("b3lyp", 0)]:
         mf = dft.RKS(mol, xc=xc).density_fit()
-        job, _inp, func, _buf = interop._c_job_mf(mf, nthreads=2)
+        job, _inp, func, _buf = ad._c_job_mf(mf, nthreads=2)
         try:
             cfg = _ProjEmbedCfg(proj_mode, 0, 0, 0, 1e4, 1e-10, 64, 8, 128, 1e-10)
             res = _ProjEmbedRes()
@@ -272,7 +272,7 @@ def t_proj_wf_in_dft() -> None:
     mol, part = _water_dimer("def2-svp")
     lib = require_lib_gdft()
     mf = dft.RKS(mol, xc="pbe").density_fit()
-    job, _inp, func, _buf = interop._c_job_mf(mf, nthreads=2)
+    job, _inp, func, _buf = ad._c_job_mf(mf, nthreads=2)
     try:
         corrs: dict[int, float] = {}
         for high_method in (1, 2, 3, 4):

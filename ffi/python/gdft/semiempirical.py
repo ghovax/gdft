@@ -6,7 +6,7 @@ All semiempirical energies, nuclear gradients, and dipole moments are returned i
 from __future__ import annotations
 
 import ctypes
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -539,8 +539,10 @@ class GFN2XTB:
 
     Gradients = nuc_grad_method
 
-    def as_ase_calculator(self) -> GFN2XTBCalculator:
+    def as_ase_calculator(self) -> Any:
         """Wrap this GFN2-xTB configuration as an ASE ``Calculator``."""
+        from .calculator import GFN2XTBCalculator
+
         return GFN2XTBCalculator(
             charge=int(self.mol.charge),
             spin=int(self.mol.spin),
@@ -555,7 +557,18 @@ class GFN2XTB:
 XTB = GFN2XTB
 
 
-from .ase import GFN2XTBCalculator
 from .scf import _resolve_nthreads
+
+if TYPE_CHECKING:
+    from .calculator import GFN2XTBCalculator
+
+
+def __getattr__(name: str) -> Any:
+    if name == "GFN2XTBCalculator":
+        from .calculator import GFN2XTBCalculator
+
+        return GFN2XTBCalculator
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 __all__ = ["AM1", "GFN2XTB", "MNDO", "PM6", "PM7", "XTB", "GFN2XTBCalculator"]

@@ -170,13 +170,9 @@ class AFQMC:
         self.avg_weight: float = 0.0
         self.n_killed: int = 0
         self.e_blocks: np.ndarray | None = None
-        self._mo_cache: dict[str, Any] | None = None
 
     def _build_integrals(self) -> dict[str, Any]:
         """Construct MO-basis h1, 3-index Cholesky vectors, and trial orbital matrices."""
-        if self._mo_cache is not None:
-            return self._mo_cache
-
         mf = self._scf
         if mf.mo_coeff is None:
             mf.kernel()
@@ -224,7 +220,7 @@ class AFQMC:
             chol_re = np.ascontiguousarray(np.matmul(c_ref.T[None, :, :], tmp), dtype=np.float64)
 
         chol_im = self._chol_im_override
-        self._mo_cache = {
+        return {
             "nmo": nmo,
             "nchol": int(chol_re.shape[0]),
             "na": na,
@@ -236,7 +232,6 @@ class AFQMC:
             "psi_a": np.ascontiguousarray(psi_a, dtype=np.float64),
             "psi_b": None if psi_b is None else np.ascontiguousarray(psi_b, dtype=np.float64),
         }
-        return self._mo_cache
 
     def _make_c_in(self, cache: dict[str, Any]) -> tuple[ffi.gdft_afqmc_in, list[Any]]:
         """Populate ``gdft_afqmc_in`` and return keep-alive references for C pointers."""

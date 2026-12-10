@@ -10,8 +10,8 @@ from gdft import _ffi as ffi
 from gdft._bridge import require_lib_gdft
 from gdft._units import BOHR as ANG_PER_BOHR
 from gdft._units import HARTREE_EV as HARTREE_TO_EV
+from gdft.ad import _c_job_mf
 from gdft.gto import Mole
-from gdft.interop import _c_job_mf
 from gdft.pbc.gto import Cell
 from gdft.pbc.scf import RHF as PBCRHF
 from gdft.pbc.scf import RKS as PBCRKS

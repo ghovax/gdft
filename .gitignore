@@ -21,3 +21,4 @@ build_asan/
 build_release/
 build_wasm*/
 matrix_results/
+uv.lock

@@ -5,8 +5,6 @@ from __future__ import annotations
 import ctypes
 import math
 import socket
-import struct
-import threading
 from typing import Any
 
 import gdft
@@ -15,7 +13,7 @@ import pint
 import pytest
 import scipy.linalg as la
 from gdft import _ffi as ffi
-from gdft import ad, dft, gto, interop, mp, scf
+from gdft import ad, bridge, dft, gto, mp, scf, tools
 from gdft._bridge import (
     HARTREE_TO_EV,
     require_lib_gdft,
@@ -175,7 +173,7 @@ def _call_rixs(
         _C_DBL_P,
     ]
     fn.restype = ctypes.c_int
-    job, _inp, func, _buf = interop._c_job_mf(mf, nthreads=nthreads)
+    job, _inp, func, _buf = ad._c_job_mf(mf, nthreads=nthreads)
     try:
         job.scf_err = conv_tol
         job.cc_tol = conv_tol
@@ -486,7 +484,7 @@ def t_embed_dlpno_corr() -> None:
     mol, part = _water_dimer("def2-svp")
     lib = require_lib_gdft()
     mf_dft = dft.RKS(mol, xc="pbe").density_fit()
-    job, _inp, func, _buf = interop._c_job_mf(mf_dft, nthreads=2)
+    job, _inp, func, _buf = ad._c_job_mf(mf_dft, nthreads=2)
     try:
         for proj_mode in (0, 1):
             cfg = _ProjEmbedCfg(proj_mode, 0, 0, 0, 1e4, 1e-11, 64, 8, 128, 1e-11)
@@ -1035,12 +1033,12 @@ def t_interop_units_gpu_mpi_chain() -> None:
     ovlp = mol.intor("int1e_ovlp")
     nelec = float(mol.nelectron)
 
-    trex = interop.from_trexio(interop.to_trexio(mf, include_integrals=True))
+    trex = tools.from_trexio(tools.to_trexio(mf, include_integrals=True))
     assert abs(float(np.einsum("ij,ji->", trex["dm"], trex["overlap"])) - nelec) < 1e-12
     assert abs(float(np.einsum("ij,ji->", trex["dm"], ovlp)) - nelec) < 1e-12
 
     mf_ks = dft.RKS(mol, xc="pbe", nthreads=2).run()
-    mld = interop.from_molden(interop.to_molden(mf_ks))
+    mld = tools.from_molden(tools.to_molden(mf_ks))
     dm_mld = (mld["mo_coeff"] * mld["mo_occ"]) @ mld["mo_coeff"].T
     assert abs(float(np.einsum("ij,ji->", dm_mld, ovlp)) - nelec) < 1e-12
 
@@ -1059,66 +1057,32 @@ def t_interop_units_gpu_mpi_chain() -> None:
         y_val = (x_val * ureg(src)).to(dst).to(src).magnitude
         assert abs(y_val - x_val) / abs(x_val) < 1e-14
 
-    plumed = interop.PlumedHook(
-        natm=3, cv="distance", atoms=(0, 1), restraint=(1.85, 0.15)
+    plumed = bridge.PLUMEDBridge()
+    xyz = mol.atom_coords(unit="Bohr").copy()
+    cv_val, e_bias, f_bias = plumed.bias(
+        xyz,
+        cv_kind=bridge.CV_DIST,
+        atoms=(0, 1),
+        target=1.85,
+        kappa=0.15,
     )
-    srv_sock, cli_sock = socket.socketpair()
-    client = interop.IPIClient(
-        mol=mol, xc=None, sock=cli_sock, plumed=plumed, nthreads=2, need_init=True
+    assert np.isfinite(cv_val) and np.isfinite(e_bias) and f_bias.shape == (3, 3)
+
+    ipi = bridge.IPIBridge()
+    cell = np.diag([20.0, 20.0, 20.0]).astype(np.float64)
+    pos_wire = ipi.pack_posdata(cell, xyz)
+    dec_cell, dec_xyz = ipi.unpack_posdata(pos_wire)
+    np.testing.assert_allclose(dec_cell, cell, atol=1e-13)
+    np.testing.assert_allclose(dec_xyz, xyz, atol=1e-13)
+    g_ref = mf.nuc_grad_method().kernel()
+    fr_wire = ipi.pack_forceready(
+        float(mf.e_tot + e_bias),
+        -g_ref + f_bias,
+        np.zeros((3, 3), dtype=np.float64),
     )
-    client_err: list[BaseException] = []
-
-    def _run_client() -> None:
-        try:
-            client.run()
-        except (RuntimeError, ValueError, OSError, EOFError, AssertionError) as exc:
-            client_err.append(exc)
-
-    th = threading.Thread(target=_run_client, daemon=True)
-    th.start()
-    try:
-        srv_sock.sendall(b"STATUS      ")
-        assert _recv_exact(srv_sock, 12) == b"NEEDINIT    "
-        init_msg = b"gdft-cross"
-        srv_sock.sendall(
-            b"INIT        " + struct.pack("<ii", 0, len(init_msg)) + init_msg
-        )
-        srv_sock.sendall(b"STATUS      ")
-        assert _recv_exact(srv_sock, 12) == b"READY       "
-        cell = np.diag([20.0, 20.0, 20.0]).astype(np.float64)
-        inv_cell = np.linalg.inv(cell)
-        xyz = mol.atom_coords(unit="Bohr").copy()
-        srv_sock.sendall(
-            b"POSDATA     "
-            + np.ascontiguousarray(cell.T, dtype="<f8").tobytes()
-            + np.ascontiguousarray(inv_cell.T, dtype="<f8").tobytes()
-            + struct.pack("<i", 3)
-            + np.ascontiguousarray(xyz, dtype="<f8").tobytes()
-        )
-        srv_sock.sendall(b"STATUS      ")
-        assert _recv_exact(srv_sock, 12) == b"HAVEDATA    "
-        srv_sock.sendall(b"GETFORCE    ")
-        assert _recv_exact(srv_sock, 12) == b"FORCEREADY  "
-        e_recv = struct.unpack("<d", _recv_exact(srv_sock, 8))[0]
-        natm_recv = struct.unpack("<i", _recv_exact(srv_sock, 4))[0]
-        assert natm_recv == 3
-        f_recv = np.frombuffer(
-            _recv_exact(srv_sock, 24 * natm_recv), dtype="<f8"
-        ).reshape(natm_recv, 3)
-        _ = _recv_exact(srv_sock, 72)
-        n_extra = struct.unpack("<i", _recv_exact(srv_sock, 4))[0]
-        if n_extra > 0:
-            _ = _recv_exact(srv_sock, n_extra)
-        e_bias, f_bias = plumed.bias(xyz)
-        g_ref = mf.nuc_grad_method().kernel()
-        assert abs(e_recv - (mf.e_tot + e_bias)) < 1e-10
-        assert np.max(np.abs(f_recv - (-g_ref + f_bias))) < 1e-10
-        srv_sock.sendall(b"EXIT        ")
-    finally:
-        srv_sock.close()
-        th.join(timeout=5.0)
-        cli_sock.close()
-    assert not client_err
+    e_recv, f_recv, _vir_recv, _extra = ipi.unpack_forceready(fr_wire)
+    assert abs(e_recv - (mf.e_tot + e_bias)) < 1e-12
+    assert np.max(np.abs(f_recv - (-g_ref + f_bias))) < 1e-12
 
     ase = pytest.importorskip("ase")
     pos = np.array(

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import io
+
 import gdft
 import numpy as np
-from gdft import ad, dft, interop
+from ase import Atoms
+from gdft import ad, dft, tools
 
 
 def main() -> None:
@@ -48,14 +51,33 @@ def main() -> None:
 
     mf = dft.RKS(mol, xc="pbe").run()
     assert mf.converged
-    atoms = interop.to_ase(mol)
-    mol_ase = interop.from_ase(atoms, basis="6-31g")
-    xyz_text = interop.to_xyz(mol)
-    npz_bytes = interop.to_npz_bytes(mf)
-    npz_data = interop.from_npz_bytes(npz_bytes)
-    molden_text = interop.to_molden(mf)
-    fchk_text = interop.to_fchk(mf)
-    dl_mo = interop.as_dlpack(np.ascontiguousarray(mf.mo_coeff))
+    atoms = Atoms(
+        symbols=[mol.atom_symbol(i) for i in range(mol.natm)],
+        positions=mol.atom_coords(unit="Angstrom"),
+    )
+    mol_ase = gdft.M(
+        atom=list(
+            zip(atoms.get_chemical_symbols(), atoms.get_positions(), strict=True)
+        ),
+        basis="6-31g",
+        unit="Angstrom",
+    )
+    xyz_text = tools.xyz_string(mol)
+    mol_xyz = tools.from_xyz(xyz_text, basis="6-31g")
+    assert mol_xyz.natm == mol.natm
+    npz_buf = io.BytesIO()
+    np.savez(
+        npz_buf,
+        e_tot=np.asarray(mf.e_tot),
+        mo_coeff=mf.mo_coeff,
+        mo_energy=mf.mo_energy,
+    )
+    npz_bytes = npz_buf.getvalue()
+    with np.load(io.BytesIO(npz_bytes)) as npz_arc:
+        npz_data = {k: npz_arc[k] for k in npz_arc.files}
+    molden_text = tools.to_molden(mf)
+    fchk_text = tools.fchk_string(mf)
+    dl_mo = ad.GDFTDLPackTensor.from_array(np.ascontiguousarray(mf.mo_coeff))
     mo_zc = np.from_dlpack(dl_mo)
     assert np.allclose(mo_zc, mf.mo_coeff)
 

@@ -155,11 +155,12 @@ import json
 from ase import Atoms
 from ase.optimize import BFGS
 import gdft
-from gdft import ase as gdft_ase, g16, qcschema
+import gdft
+from gdft import g16, qcschema
 
 # 1. ASE calculator for ASE optimizers, NEB, MD, and Vibrations
 atoms = Atoms("H2", positions=[[0, 0, 0], [0, 0, 0.85]])
-atoms.calc = gdft_ase.GDFTCalculator(xc="b3lyp", basis="def2-svp")
+atoms.calc = gdft.GDFTCalculator(xc="b3lyp", basis="def2-svp")
 BFGS(atoms, logfile=None).run(fmax=1e-3)
 
 # 2. MolSSI QCSchema AtomicInput / AtomicResult (QCEngine, QCArchive, QuAcc, Jobflow)

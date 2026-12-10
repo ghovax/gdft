@@ -931,13 +931,9 @@ def test_dynamic_atom_counts_no_caps() -> None:
         bad_job.validate()
 
 
-def test_plumed_fail_loud_solid_harmonics() -> None:
-    """Verify PlumedHook fails loud on invalid lib_path and _solid_harmonics is exact for f/g shells."""
-    from gdft import GDFTError, interop
+def test_solid_harmonics_fg_shells() -> None:
+    """Verify _solid_harmonics is exact and full-rank for f and g shells."""
     from gdft.dft import _solid_harmonics
-
-    with pytest.raises(GDFTError):
-        interop.PlumedHook(lib_path="/nonexistent/libplumedKernel_missing.so")
 
     rng = np.random.default_rng(42)
     pts = rng.normal(size=(32, 3))

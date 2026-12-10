@@ -128,7 +128,6 @@ class _SCFBase:
         marij_ovlp_max: float = 0.0,
         marij_mp_fac: float = 0.0,
         marij_ws: tuple[float, ...] | None = None,
-        chkfile: str | None = None,
     ) -> None:
         """Initialize a mean-field driver for ``mol`` with optional solver overrides.
 
@@ -219,7 +218,6 @@ class _SCFBase:
         self.nosymm: bool = True
         self.nthreads: int = int(nthreads)
         self.device: int = int(device)
-        self.chkfile: str | None = chkfile
 
         # Populated by kernel()
         self.converged: bool = False
@@ -240,9 +238,6 @@ class _SCFBase:
         self._dip_au: np.ndarray | None = None
         self._mulliken: np.ndarray | None = None
         self._custom_xc: Any = None
-        self._cache_hcore: np.ndarray | None = None
-        self._cache_ovlp: np.ndarray | None = None
-        self._cache_ao: dict[int, np.ndarray] = {}
         self._c_res: ffi.gdft_mf_res | None = None
 
     def __repr__(self) -> str:
@@ -502,9 +497,6 @@ class _SCFBase:
         out = copy.copy(self)
         out._c_res = None
         out.converged = False
-        out._cache_hcore = None
-        out._cache_ovlp = None
-        out._cache_ao = {}
         return out
 
     # PySCF-style fluent modifiers
@@ -1091,16 +1083,12 @@ class _SCFBase:
     @property
     def H_core(self) -> np.ndarray:
         r"""Zero-copy contiguous float64 view of the core Hamiltonian :math:`H_{\mathrm{core}} = T + V_{\mathrm{nuc}}`."""
-        if self._cache_hcore is None:
-            self._cache_hcore = np.ascontiguousarray(self.get_hcore(), dtype=np.float64)
-        return self._cache_hcore.view()
+        return np.ascontiguousarray(self.get_hcore(), dtype=np.float64)
 
     @property
     def S(self) -> np.ndarray:
         """Zero-copy contiguous float64 view of the AO overlap matrix S."""
-        if self._cache_ovlp is None:
-            self._cache_ovlp = np.ascontiguousarray(self.get_ovlp(), dtype=np.float64)
-        return self._cache_ovlp.view()
+        return np.ascontiguousarray(self.get_ovlp(), dtype=np.float64)
 
     @property
     def dm(self) -> np.ndarray:
@@ -1140,9 +1128,7 @@ class _SCFBase:
         d = int(deriv)
         if coords is not None:
             return self.mol.ao_values(coords, deriv=d)
-        if d not in self._cache_ao:
-            self._cache_ao[d] = self.mol.ao_values(self.grid_coords, deriv=d)
-        return self._cache_ao[d].view()
+        return self.mol.ao_values(self.grid_coords, deriv=d)
 
     def export_tensors(
         self,
@@ -1226,7 +1212,7 @@ class _SCFBase:
                 )
             grad = self.nuc_grad_method().kernel()
             return float(dL_dE) * grad
-        from .interop import scf_vjp
+        from .ad import scf_vjp
 
         nth = _resolve_nthreads(nthreads if int(nthreads) > 0 else self.nthreads)
         return scf_vjp(self, dL_dE=float(dL_dE), dL_dD=dL_dD, nthreads=nth)
@@ -1243,7 +1229,7 @@ class _SCFBase:
 
     def as_ase_calculator(self, **kwargs: Any) -> Any:
         """Create an ASE GDFTCalculator pre-configured from this mean-field object."""
-        from .ase import GDFTCalculator
+        from .calculator import GDFTCalculator
 
         xc_val: str | None = (
             self.xc if self._method_code in (ffi.GDFT_METHOD_RKS, ffi.GDFT_METHOD_UKS, ffi.GDFT_METHOD_ROKS) else "hf"
@@ -1490,7 +1476,6 @@ class _SCFBase:
             "nosymm",
             "nthreads",
             "device",
-            "chkfile",
             "efield",
             "_qc",
             "_density_fit",

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import numpy as np
-from gdft import g16, interop, scf
+from gdft import g16, scf, tools
 
 _LINK1_GJF = """%NProcShared=1
 %Mem=1GB
@@ -41,7 +41,7 @@ def main() -> None:
 
     mol = g16.to_mol(g16.parse(_LINK1_GJF))
     mf = scf.RHF(mol).run()
-    fchk_text = interop.to_fchk(mf, title="h2 link1")
+    fchk_text = tools.fchk_string(mf, title="h2 link1")
     parsed_fchk = g16.logparse.parse_fchk(fchk_text)
     assert parsed_fchk["Number of atoms"] == 2
 

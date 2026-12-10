@@ -1,118 +1,80 @@
-# Python Scientific Ecosystem Interoperability
+# Ecosystem Interoperability
 
-`gdft.interop` connects compiled C11 `libgdft` kernels directly to the wider Python scientific computing ecosystem with `numpy` as the sole hard runtime dependency. Optional libraries are imported lazily or accepted through standard duck-typed protocols.
+`gdft` connects compiled C11 `libgdft` kernels directly to the Python scientific computing ecosystem with `numpy` as the sole hard runtime dependency. Optional third-party packages (`ase`, `torch`, `jax`, `h5py`, `pint`, `pandas`, `polars`) are used directly by callers rather than wrapped behind thin adapter layers.
 
-## Interoperability Matrix
+## Native Ecosystem Interfaces
 
-| Ecosystem Package | Entry Points | Units and Notes |
-| --- | --- | --- |
-| ASE | `from_ase`, `to_ase`, `ase_calculator` | Positions in Angstrom; preserves charges, magnetic moments, cell, and periodic boundary conditions; `GDFTCalculator` returns energy in eV and forces in eV per Angstrom. |
-| PySCF | `from_pyscf`, `to_pyscf` | Bidirectional conversion of geometry, basis, charge, spin, unit, Cartesian flag, symmetry, and ECP; unwraps PySCF mean-field objects automatically. |
-| MolSSI QCSchema / QCElemental / QCEngine | `from_qcel`, `to_qcel`, `QCEngineHarness` | Coordinates in Bohr; supports `qcelemental.models.Molecule`, dicts, `AtomicInput` (`energy`, `gradient`, `hessian`), and `OptimizationInput` producing strict JSON-serializable QCSchema outputs. |
-| RDKit | `from_rdkit`, `to_rdkit` | Extracts 3D conformer coordinates in Angstrom, atomic numbers, total formal charge, and total radical electron spin. |
-| Pymatgen | `from_pymatgen`, `to_pymatgen` | Handles `Molecule` and periodic `Structure` objects via `sites`, `species`, Cartesian coordinates, charge, spin multiplicity, and lattice matrices. |
-| MDTraj / MDAnalysis / OpenMM | `from_mdtraj`, `from_mdanalysis`, `from_openmm` | Converts MDTraj nanometers and OpenMM `Quantity` units to Angstrom automatically; preserves MDTraj unit cell vectors and MDAnalysis total charge. |
-| cclib | `to_cclib` | Produces `cclib.parser.data.ccData` when `cclib` is installed or a JSON-serializable `ccData`-compatible dict from converged SCF objects or `G16Result` (energies in eV, MO coefficients transposed to `(nmo, nbasis)`). |
-| SciPy | `scipy_objective` | Returns an energy-and-gradient callable compatible with `scipy.optimize.minimize(..., jac=True)` with warm wavefunction reuse (`guess=prev_mf`). |
-| PyTorch, JAX, and DLPack / Array API | `gdft.ad` (`grad`, `vjp`, `cphf_response`, `xc_param_grad`, `torch_energy`, `jax_energy`), `torch_energy_and_forces`, `jax_grad`, `as_dlpack`, `GDFTDLPackTensor`, `scf_vjp`, `mp2_vjp`, `tddft_vjp`, `opt_vjp`, `ddcosmo_vjp`, `ad_implicit_vjp`, `define_xc_` | First-class reverse-mode AD, CPHF implicit adjoints (`coords`, `hcore`, `efield`), single-pass Hellmann-Feynman ML-XC parameter gradients, lazy-imported PyTorch and JAX custom-VJP primitives, zero-copy DLPack/Array-API views, and custom ML-XC callbacks (`define_xc_`). |
-| Tables, Binary, and Chemistry Formats | `to_table`, `to_pandas`, `to_polars`, `to_npz_bytes`, `from_npz_bytes`, `to_hdf5_bytes`, `from_hdf5_bytes`, `from_xyz`, `to_xyz`, `from_sdf`, `from_fchk`, `to_fchk`, `to_molden` | Strictly in-memory serialization (`io.BytesIO` for NPZ and HDF5); SDF and FCHK parsing run through pure-Python `gdft.g16.logparse`. |
+| Domain | Module & Entry Points | Behavior |
+|---|---|---|
+| ASE | `gdft.calculator` (`gdft.GDFTCalculator`, `gdft.GFN2XTBCalculator`) | Real `ase.calculators.calculator.Calculator` subclasses supporting molecular (`Mole`) and periodic plane-wave (`PWDFT`) `ase.Atoms` with energy in eV, forces in eV per Angstrom, stress in eV per Angstrom cubed, and dipole in e Angstrom. |
+| MolSSI QCSchema | `gdft.qcschema` (`compute`, `qcschema_mol`, `qcschema_load_mol`) | Coordinates in bohr; accepts standard QCSchema `AtomicInput` (`energy`, `gradient`, `hessian`) and returns JSON-serializable `AtomicResult` dictionaries. |
+| Gaussian 16 | `gdft.g16` (`parse`, `run`, `G16Job`, `logparse`, `formchk`) | Pure-Python `.gjf`, `.log`, `.fchk`, `.cube`, and `.sdf` parsing and in-memory execution backed by `libgdft`. |
+| VASP | `gdft.vasp` (`run_vasp`, `VaspJob`, `parse_poscar`, `parse_incar`, `format_outcar`, `format_vasprun_xml`) | Pure-Python `INCAR`/`POSCAR`/`KPOINTS`/`POTCAR` front end backed by C11 `gdft.pbc.pw`. |
+| Automatic Differentiation & DLPack | `gdft.ad` (`grad`, `vjp`, `cphf_response`, `xc_param_grad`, `torch_energy`, `jax_energy`, `GDFTDLPackTensor`, `scf_vjp`, `mp2_vjp`, `tddft_vjp`, `opt_vjp`, `ddcosmo_vjp`, `ad_implicit_vjp`, `define_xc_`) | First-class reverse-mode AD, CPHF implicit adjoints, single-pass Hellmann-Feynman ML-XC parameter gradients, lazy PyTorch and JAX custom-VJP primitives, and zero-copy DLPack views (`GDFTDLPackTensor.from_array`). |
+| Batched C11 Execution | `gdft.ml` (`batch_run`, `ActiveLearningDriver`, `DeltaMLCommittee`) | Concurrent OpenMP-team SCF and force evaluation via `gdft_api_batch_run`. |
+| C-ABI Dynamics & Phonon Bridges | `gdft.bridge` (`BridgeConfig`, `BridgeFrame`, `Phono3pyBridge`, `IPIBridge`, `PLUMEDBridge`, `unit_factors`, `virial_stress`, `scale_forces`) | Thin bindings over `src/drv/bridge.c` (`include/gdft/gdft_bridge.h`) for CODATA 2018 unit conversion, virial/stress mapping, i-PI binary wire codecs, PLUMED CV biases, and FC2/FC3 acoustic sum rules. |
+| Chemistry Formats | `gdft.tools` (`xyz_string`, `from_xyz`, `to_molden`, `from_molden`, `fchk_string`, `to_trexio`, `from_trexio`, `to_trexio_hdf5`, `from_trexio_hdf5`, `cubegen`) | Strictly in-memory molecular and wavefunction serialization using vectorized NumPy parsing. |
 
-## Quick Examples
+## Usage Examples
 
-### ASE and PySCF
+### ASE Molecular and Periodic Calculators
+
+```python
+from ase import Atoms
+import gdft
+
+atoms = Atoms("OH2", positions=[[0.0, 0.0, 0.0], [0.0, 0.757, 0.587], [0.0, -0.757, 0.587]])
+atoms.calc = gdft.GDFTCalculator(xc="b3lyp", basis="def2-svp")
+e_ev = atoms.get_potential_energy()
+forces_ev_ang = atoms.get_forces()
+```
+
+### MolSSI QCSchema
 
 ```python
 import gdft
-from gdft import interop
+from gdft import qcschema
 
-mol = gdft.M(atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692", basis="def2-svp")
-
-# ASE Atoms and Calculator
-atoms = interop.to_ase(mol)
-atoms.calc = interop.ase_calculator(xc="b3lyp", basis="def2-svp")
-energy_ev = atoms.get_potential_energy()
-forces_ev_ang = atoms.get_forces()
-
-# Bidirectional PySCF conversion
-pmol = interop.to_pyscf(mol)
-mol_back = interop.from_pyscf(pmol)
-```
-
-### MolSSI QCSchema and QCEngineHarness
-
-```python
-from gdft import interop
-
-harness = interop.QCEngineHarness()
-res = harness.compute(
+mol = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="def2-svp")
+res = qcschema.compute(
     {
-        "schema_name": "qcschema_optimization_input",
-        "schema_version": 1,
-        "initial_molecule": interop.to_qcel(mol, as_dict=True),
-        "input_specification": {
-            "schema_name": "qcschema_input",
-            "schema_version": 1,
-            "driver": "gradient",
-            "model": {"method": "b3lyp", "basis": "def2-svp"},
-        },
-        "keywords": {"maxsteps": 50},
+        "driver": "energy",
+        "model": {"method": "pbe", "basis": "def2-svp"},
+        "molecule": qcschema.qcschema_mol(mol),
     }
 )
 ```
 
-### SciPy Optimization with Warm Wavefunction Reuse
+### Differentiable Physics and Zero-Copy DLPack
 
 ```python
-from scipy.optimize import minimize
-from gdft import dft, interop
+import numpy as np
+import gdft
+from gdft import ad, dft
 
-mf = dft.RKS(mol, xc="pbe").density_fit().run()
-obj = interop.scipy_objective(mf, unit="Bohr")
-opt = minimize(obj, mol.atom_coords(unit="Bohr").reshape(-1), method="L-BFGS-B", jac=True)
+mol = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="def2-svp")
+mf = dft.RKS(mol, xc="pbe").run()
+dl_mo = ad.GDFTDLPackTensor.from_array(np.ascontiguousarray(mf.mo_coeff))
+mo_view = np.from_dlpack(dl_mo)
 ```
 
-### PyTorch, JAX, and First-Class Automatic Differentiation (`gdft.ad`)
+### In-Memory Chemistry Formats (XYZ, Molden, FCHK, TREXIO)
 
 ```python
-from gdft import ad
+from gdft import dft, tools
 
-# Pure NumPy energy, analytic gradient, reverse-mode VJP, and CPHF adjoints
-e_tot, grad = ad.grad(mol, coords_bohr, method="rks", xc="b3lyp", unit="Bohr")
-e_val, vjp_fn = ad.vjp(mol, coords_bohr, method="rks", xc="b3lyp", unit="Bohr")
-grad_coords = vjp_fn(1.0)
+mol = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="def2-svp")
+mf = dft.RKS(mol, xc="pbe").run()
 
-# Lazy PyTorch autograd primitive backed by C11 analytic nuclear gradients
-torch_fn = ad.torch_energy(mol, method="rks", xc="b3lyp", unit="Bohr")
-energy = torch_fn(coords_tensor)
-energy.backward()
-
-# Lazy JAX custom_vjp primitive backed by C11 analytic nuclear gradients
-jax_fn = ad.jax_energy(mol, method="rks", xc="b3lyp", unit="Bohr")
-val, grad = jax.value_and_grad(jax_fn)(coords_array)
+xyz_text = tools.xyz_string(mol)
+mol_roundtrip = tools.from_xyz(xyz_text, basis="def2-svp")
+molden_text = tools.to_molden(mf)
+parsed_molden = tools.from_molden(molden_text)
+trexio_text = tools.to_trexio(mf)
+parsed_trexio = tools.from_trexio(trexio_text)
 ```
 
-### Tabular, cclib, and In-Memory Binary/Chemistry Formats
+## Notes
 
-```python
-from gdft import interop
-
-# cclib ccData or JSON-safe dict
-cc = interop.to_cclib(mf)
-
-# Tabular export (list of dicts, Pandas, or Polars)
-orbitals = interop.to_table(mf, kind="orbitals")
-mulliken = interop.to_table(mf, kind="mulliken")
-
-# Strictly in-memory NPZ and HDF5 roundtrips
-npz_bytes = interop.to_npz_bytes(mf)
-restored = interop.from_npz_bytes(npz_bytes)
-
-# Compiled C11 SDF and FCHK parsing in memory
-mol_from_fchk = interop.from_fchk(interop.to_fchk(mf))
-```
-
-## Design Guarantees
-
-- All electronic-structure numerics, nuclear gradients, geometry optimizations, and SDF/FCHK parsers execute in compiled double-precision C11 kernels.
-- All serialization helpers (`to_npz_bytes`, `to_hdf5_bytes`, `to_xyz`, `to_fchk`, `to_molden`) operate strictly in memory without writing temporary files.
-- Missing optional packages raise an informative `ImportError` only when an adapter that constructs that package's native object is called.
+- Internal calculations run strictly in atomic units (Hartree, bohr, elementary charge times bohr); conversions occur only at explicit external boundaries (ASE, QCSchema, VASP, `gdft.bridge`, and `pint.Quantity` inputs).
+- All formatters and parsers in `gdft.tools` operate strictly in memory without writing temporary files to disk.

@@ -169,5 +169,5 @@ jax_fn = ad.jax_energy(mol, method="rks", xc="b3lyp")
   - `GDFT_NTHREADS`, `OMP_NUM_THREADS`, `SLURM_CPUS_PER_TASK`: control OpenMP thread count (if unset, `g16` uses available hardware concurrency).
   - `GAUSS_SCRDIR` or `TMPDIR`: directory for temporary unnamed scratch checkpoints (unlinked automatically on exit).
 - **Perfetto span tracing:** pass `--trace=out.json` to `g16` (or call `gdft_trc_start` / `gdft_trc_file` from C) to export per-stage and per-thread Chrome trace-event JSON loadable directly in Perfetto.
-- **Python API, AD, QCSchema, and ASE:** `ffi/python/gdft/` provides the PySCF-compatible Python API, `gdft.ad`, `gdft.diel`, `gdft.qcschema`, `gdft.g16`, and `gdft.ase.GDFTCalculator`.
+- **Python API, AD, QCSchema, and ASE:** `ffi/python/gdft/` provides the PySCF-compatible Python API, `gdft.ad`, `gdft.diel`, `gdft.qcschema`, `gdft.g16`, `gdft.vasp`, and `gdft.GDFTCalculator`.
 - **SCF acceleration and custom ML-XC:** `src/drv/scf/diis.c` combines Barzilai-Borwein SPG-ADIIS on the probability simplex with symmetrically equilibrated Pulay CDIIS, damping, and level-shifting to converge difficult open-shell and transition-metal systems; in Python, `gdft.define_xc_` attaches custom Python or ML-XC functionals directly inside C11 SCF and analytic gradient loops.

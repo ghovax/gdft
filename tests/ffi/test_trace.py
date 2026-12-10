@@ -1,18 +1,14 @@
-"""Unit tests for gdft.trace Python FFI wrapper."""
+"""Unit tests for gdft.trace Python FFI wrapper (strictly in memory)."""
 
 from __future__ import annotations
-
-import json
-from pathlib import Path
 
 import gdft
 
 
-def test_trace_session(tmp_path: Path) -> None:
+def test_trace_session() -> None:
     mol = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
-    trace_file = tmp_path / "h2_sp.trace.json"
 
-    with gdft.trace.TraceSession(trace_path=trace_file) as ts:
+    with gdft.trace.TraceSession() as ts:
         mf = gdft.dft.RKS(mol, xc="pbe").run()
 
     assert mf.converged
@@ -23,8 +19,3 @@ def test_trace_session(tmp_path: Path) -> None:
     assert all(
         sp.count >= 1 and sp.total_s >= 0.0 and sp.self_s >= 0.0 for sp in ts.spans
     )
-
-    assert trace_file.exists()
-    payload = json.loads(trace_file.read_text(encoding="utf-8"))
-    events = payload if isinstance(payload, list) else payload.get("traceEvents", [])
-    assert len(events) > 0

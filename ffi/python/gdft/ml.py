@@ -5,16 +5,20 @@ All internal training energies, nuclear forces, and XC densities use atomic unit
 
 from __future__ import annotations
 
+import ctypes
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
 
+from . import _ffi as ffi
+from ._bridge import require_lib_gdft
 from ._units import BOHR as _BOHR_TO_ANG
 from ._units import HARTREE_EV as _HA_TO_EV
-from .interop import GDFTDLPackTensor, as_dlpack, batch_run
-from .scf import _resolve_nthreads
+from .ad import GDFTDLPackTensor, _c_job_mf
+from .errors import GDFTValidationError
+from .scf import _resolve_nthreads, _SCFBase
 
 _HA_BOHR_TO_MEV_ANG = (_HA_TO_EV * 1000.0) / _BOHR_TO_ANG
 
@@ -135,7 +139,7 @@ class DeltaMLCommittee:
         """Predict (mean_energy_ha, mean_grad_ha_bohr, max_force_std_mev_ang, dlpack_grad)."""
         if not self._weights:
             g0 = np.zeros_like(coords, dtype=np.float64)
-            return 0.0, g0, float("inf"), as_dlpack(g0)
+            return 0.0, g0, float("inf"), GDFTDLPackTensor.from_array(g0)
         phi, dphi = _pair_features_jac(coords, self.r_centers, self.width)
         es = np.array([float(phi @ w) for w in self._weights], dtype=np.float64)
         gs = np.array([np.tensordot(w, dphi, axes=(0, 0)) for w in self._weights], dtype=np.float64)
@@ -143,7 +147,7 @@ class DeltaMLCommittee:
         g_mean = np.ascontiguousarray(np.mean(gs, axis=0), dtype=np.float64)
         g_std = np.sqrt(np.mean(np.sum((gs - g_mean[None, :, :]) ** 2, axis=2), axis=0))
         sigma_mev_ang = float(np.max(g_std) * _HA_BOHR_TO_MEV_ANG)
-        return e_mean, g_mean, sigma_mev_ang, as_dlpack(g_mean)
+        return e_mean, g_mean, sigma_mev_ang, GDFTDLPackTensor.from_array(g_mean)
 
 
 class ActiveLearningDriver:
@@ -713,12 +717,56 @@ class LocalHybridMLXC:
         return self.e_tot
 
 
+def batch_run(
+    mfs: list[_SCFBase],
+    *,
+    task: str = "sp",
+    total_threads: int = 4,
+) -> list[dict[str, Any]]:
+    """Run a batch of SCF/DFT jobs concurrently via C11 gdft_api_batch_run OpenMP teams."""
+    if not mfs:
+        return []
+    task_code = 0 if task == "sp" else 1
+    lib = require_lib_gdft()
+    n = len(mfs)
+    jobs = (ffi.gdft_job * n)()
+    results = (ffi.gdft_res * n)()
+    grads = [np.zeros((m.mol.natm, 3), dtype=np.float64) for m in mfs]
+    keepers: list[tuple[Any, Any, Any]] = []
+    try:
+        for i, mf in enumerate(mfs):
+            mf.validate()
+            j, inp, func, buf = _c_job_mf(mf, nthreads=1)
+            jobs[i] = j
+            if task_code == 1:
+                results[i].grad = grads[i].ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            keepers.append((inp, func, buf))
+        rc = lib.gdft_api_batch_run(jobs, n, int(task_code), int(total_threads), results)
+        if rc != 0:
+            raise GDFTValidationError(f"gdft_api_batch_run failed (rc={rc})", field="batch_run")
+        out: list[dict[str, Any]] = []
+        for i in range(n):
+            item: dict[str, Any] = {
+                "e_tot": float(results[i].energy),
+                "iters": int(results[i].iters),
+                "converged": not bool(results[i].scf_unconv),
+            }
+            if task_code == 1:
+                item["grad"] = grads[i].copy()
+            out.append(item)
+        return out
+    finally:
+        for _inp, func, _buf in keepers:
+            lib.gdft_func_close(func)
+
+
 __all__ = [
     "ActiveLearningDriver",
     "ActiveLearningStats",
     "DeltaMLCommittee",
     "GapGatedDeltaMLDriver",
     "LocalHybridMLXC",
+    "batch_run",
     "eval_ex_hf",
     "mlxc_eval",
 ]

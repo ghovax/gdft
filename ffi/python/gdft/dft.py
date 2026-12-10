@@ -966,7 +966,7 @@ def _run_custom_xc_job(
 ) -> tuple[ffi.gdft_res, np.ndarray | None, ffi.gdft_ckpt]:
     """Execute C11 gdft_job_run with a Python/ML custom XC functional callback (strictly in memory)."""
     from ._bridge import require_lib_gdft
-    from .interop import _c_job_mf
+    from .ad import _c_job_mf
 
     cfg: _CustomXCConfig = mf._custom_xc  # type: ignore[assignment]
     # Build a template C11 job using built-in PBE route, then swap in GDFT_XC_CUSTOM

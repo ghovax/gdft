@@ -55,7 +55,7 @@ boys_mo = lo.Boys(mol, mf.mo_coeff[:, mf.mo_occ > 0]).kernel()
 
 ### Zero-Waste PES Scans, Ecosystem Integration, and Dielectric/Fragment Kernels
 
-Compose multi-step calculations in plain Python by passing converged `Mole` and `mf` objects (`guess=prev_mf`), or plug `gdft` into standard ecosystem tools via **ASE** (`gdft.ase.GDFTCalculator`) and **MolSSI QCSchema** (`gdft.qcschema.compute`):
+Compose multi-step calculations in plain Python by passing converged `Mole` and `mf` objects (`guess=prev_mf`), or plug `gdft` into standard ecosystem tools via **ASE** (`gdft.GDFTCalculator`) and **MolSSI QCSchema** (`gdft.qcschema.compute`):
 
 ```python
 import numpy as np
@@ -90,7 +90,7 @@ qc_res = qcschema.compute(
 
 - **Strict validation:** Malformed geometries, spin-parity mismatches, or unknown bases/functionals raise `GDFTValidationError` (a `ValueError` subclass) immediately before any kernel runs.
 - **Full serialization:** `Mole`, mean-field objects (`RHF`, `RKS`, `UHF`, `UKS`), `G16Job`, `G16Result`, and `diel` results support `.to_dict()`, `.to_json()`, and `pickle`.
-- **ASE calculator:** Attach `gdft.ase.GDFTCalculator` to any ASE `Atoms` object for ASE `BFGS`/`LBFGS` optimizations, NEB, vibrations, and MD.
+- **ASE calculator:** Attach `gdft.GDFTCalculator` to any ASE `Atoms` object for ASE `BFGS`/`LBFGS` optimizations, NEB, vibrations, and MD.
 
 ## Gaussian 16 (`g16`) Interface
 

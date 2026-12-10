@@ -15,6 +15,7 @@ from typing import Any
 import numpy as np
 
 from .. import _ffi as ffi
+from .. import _units
 from .._bridge import require_lib_gdft
 from ..errors import GDFTValidationError, check_rc
 from ..scf import _resolve_nthreads
@@ -1261,6 +1262,207 @@ class Wannier:
         return drv, bloch
 
 
+def _wb_as_f64(arr: Any, name: str, *, shape: tuple[int, ...] | None = None) -> np.ndarray:
+    out = np.ascontiguousarray(arr, dtype=np.float64)
+    if shape is not None and out.shape != shape:
+        raise GDFTValidationError(
+            f"{name} must have shape {shape}, got {out.shape}", code=ffi.GDFT_ERR_PARAM, field=name
+        )
+    return out
+
+
+def _wb_as_i32(arr: Any, name: str, *, shape: tuple[int, ...] | None = None) -> np.ndarray:
+    out = np.ascontiguousarray(arr, dtype=np.int32)
+    if shape is not None and out.shape != shape:
+        raise GDFTValidationError(
+            f"{name} must have shape {shape}, got {out.shape}", code=ffi.GDFT_ERR_PARAM, field=name
+        )
+    return out
+
+
+class WannierBridge:
+    """In-memory Wannier90 ``_hr.dat`` and TREXIO real-space Hamiltonian ``H(R)`` bridge."""
+
+    def dump_hr(
+        self,
+        ham_r: Any,
+        r_int: Any,
+        *,
+        degeneracies: Any = None,
+        header: str = "gdft Wannier90 H(R)",
+        unit: str = "eV",
+    ) -> str:
+        """Serialize a real-space Wannier Hamiltonian ``H(R)`` to a Wannier90 ``_hr.dat`` string.
+
+        Args:
+            ham_r: Complex Hermitian array of shape ``(nrpts, num_wann, num_wann)`` in Hartree.
+            r_int: Integer lattice translation vectors ``R`` of shape ``(nrpts, 3)``.
+            degeneracies: Optional integer Wigner-Seitz degeneracies of shape ``(nrpts,)`` (default all 1s).
+            header: First-line comment header for the ``_hr.dat`` file.
+            unit: Output energy unit: ``"eV"`` (Wannier90 standard) or ``"au"`` (Hartree).
+
+        Returns:
+            In-memory Wannier90 ``_hr.dat`` text string with full float64 precision.
+        """
+        hr = np.ascontiguousarray(ham_r, dtype=np.complex128)
+        if hr.ndim != 3 or hr.shape[1] != hr.shape[2]:
+            raise GDFTValidationError(
+                "ham_r must have shape (nrpts, num_wann, num_wann)", code=ffi.GDFT_ERR_PARAM, field="ham_r"
+            )
+        nrpts, nw, _ = hr.shape
+        rv = _wb_as_i32(r_int, "r_int", shape=(nrpts, 3))
+        if degeneracies is None:
+            deg = np.ones(nrpts, dtype=np.int32)
+        else:
+            deg = _wb_as_i32(degeneracies, "degeneracies", shape=(nrpts,))
+        scale = _units.HARTREE_EV if unit.strip().lower() == "ev" else 1.0
+        scaled = hr * scale
+        lines: list[str] = [str(header).splitlines()[0], f"{nw:12d}", f"{nrpts:12d}"]
+        for start in range(0, nrpts, 15):
+            lines.append("".join(f"{int(d):5d}" for d in deg[start : start + 15]))
+        for ir in range(nrpts):
+            rx, ry, rz = int(rv[ir, 0]), int(rv[ir, 1]), int(rv[ir, 2])
+            blk = scaled[ir]
+            for n in range(nw):
+                for m in range(nw):
+                    val = blk[m, n]
+                    lines.append(f"{rx:5d}{ry:5d}{rz:5d}{m + 1:5d}{n + 1:5d} {val.real:24.16e} {val.imag:24.16e}")
+        return "\n".join(lines) + "\n"
+
+    def load_hr(self, text: str, *, unit: str = "eV") -> dict[str, Any]:
+        """Parse an in-memory Wannier90 ``_hr.dat`` string into atomic-unit NumPy arrays.
+
+        Args:
+            text: Wannier90 ``_hr.dat`` file contents.
+            unit: Energy unit stored in ``text``: ``"eV"`` (default) or ``"au"``.
+
+        Returns:
+            Dictionary with keys ``header``, ``num_wann``, ``nrpts``, ``r_int`` (``(nrpts, 3)`` int32),
+            ``degeneracies`` (``(nrpts,)`` int32), and ``ham_r`` (``(nrpts, num_wann, num_wann)``
+            complex128 in Hartree).
+        """
+        raw_lines = [ln for ln in text.splitlines() if ln.strip()]
+        if len(raw_lines) < 4:
+            raise GDFTValidationError("malformed Wannier90 _hr.dat text", code=ffi.GDFT_ERR_PARAM, field="text")
+        header = raw_lines[0]
+        nw = int(raw_lines[1].strip())
+        nrpts = int(raw_lines[2].strip())
+        deg_vals: list[int] = []
+        idx = 3
+        while len(deg_vals) < nrpts and idx < len(raw_lines):
+            deg_vals.extend(int(tok) for tok in raw_lines[idx].split())
+            idx += 1
+        if len(deg_vals) != nrpts:
+            raise GDFTValidationError("incomplete degeneracy table in _hr.dat", code=ffi.GDFT_ERR_PARAM, field="text")
+        expected = nrpts * nw * nw
+        data_lines = raw_lines[idx : idx + expected]
+        if len(data_lines) != expected:
+            raise GDFTValidationError("truncated Hamiltonian entries in _hr.dat", code=ffi.GDFT_ERR_PARAM, field="text")
+        inv_scale = (1.0 / _units.HARTREE_EV) if unit.strip().lower() == "ev" else 1.0
+        r_int = np.empty((nrpts, 3), dtype=np.int32)
+        ham_r = np.zeros((nrpts, nw, nw), dtype=np.complex128)
+        cursor = 0
+        for ir in range(nrpts):
+            for _ in range(nw * nw):
+                parts = data_lines[cursor].split()
+                cursor += 1
+                rx, ry, rz = int(parts[0]), int(parts[1]), int(parts[2])
+                m = int(parts[3]) - 1
+                n = int(parts[4]) - 1
+                r_int[ir, 0] = rx
+                r_int[ir, 1] = ry
+                r_int[ir, 2] = rz
+                ham_r[ir, m, n] = complex(float(parts[5]), float(parts[6])) * inv_scale
+        return {
+            "header": header,
+            "num_wann": nw,
+            "nrpts": nrpts,
+            "r_int": r_int,
+            "degeneracies": np.asarray(deg_vals, dtype=np.int32),
+            "ham_r": ham_r,
+        }
+
+    def dump_trexio(
+        self,
+        ham_r: Any,
+        r_int: Any,
+        *,
+        r_cart: Any = None,
+        degeneracies: Any = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Export a real-space Wannier Hamiltonian ``H(R)`` into a TREXIO-compatible dictionary.
+
+        Args:
+            ham_r: Complex array of shape ``(nrpts, num_wann, num_wann)`` in Hartree.
+            r_int: Integer lattice translation vectors of shape ``(nrpts, 3)``.
+            r_cart: Optional Cartesian lattice vectors in bohr of shape ``(nrpts, 3)``.
+            degeneracies: Optional Wigner-Seitz degeneracies of shape ``(nrpts,)``.
+            metadata: Optional metadata dictionary attached under ``metadata``.
+
+        Returns:
+            TREXIO-structured dictionary suitable for in-memory interchange or serialization.
+        """
+        hr = np.ascontiguousarray(ham_r, dtype=np.complex128)
+        if hr.ndim != 3 or hr.shape[1] != hr.shape[2]:
+            raise GDFTValidationError(
+                "ham_r must have shape (nrpts, num_wann, num_wann)", code=ffi.GDFT_ERR_PARAM, field="ham_r"
+            )
+        nrpts, nw, _ = hr.shape
+        rv = _wb_as_i32(r_int, "r_int", shape=(nrpts, 3))
+        deg = (
+            np.ones(nrpts, dtype=np.int32)
+            if degeneracies is None
+            else _wb_as_i32(degeneracies, "degeneracies", shape=(nrpts,))
+        )
+        rc_arr = _wb_as_f64(r_cart, "r_cart", shape=(nrpts, 3)) if r_cart is not None else None
+        payload: dict[str, Any] = {
+            "metadata": dict(metadata or {"code": "gdft", "format": "trexio-wannier"}),
+            "wannier": {
+                "num_wann": nw,
+                "nrpts": nrpts,
+                "units": "Hartree",
+                "r_int": rv.copy(),
+                "degeneracies": deg.copy(),
+                "ham_r_real": np.ascontiguousarray(hr.real, dtype=np.float64),
+                "ham_r_imag": np.ascontiguousarray(hr.imag, dtype=np.float64),
+            },
+        }
+        if rc_arr is not None:
+            payload["wannier"]["r_cart"] = rc_arr.copy()
+        return payload
+
+    def load_trexio(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Reconstruct a real-space Wannier Hamiltonian ``H(R)`` from a TREXIO dictionary.
+
+        Args:
+            payload: Dictionary produced by ``dump_trexio()``.
+
+        Returns:
+            Dictionary with keys ``num_wann``, ``nrpts``, ``r_int``, ``degeneracies``, ``ham_r``,
+            and optionally ``r_cart``.
+        """
+        if "wannier" not in payload:
+            raise GDFTValidationError(
+                "missing 'wannier' group in TREXIO payload", code=ffi.GDFT_ERR_PARAM, field="payload"
+            )
+        wg = payload["wannier"]
+        hr_re = _wb_as_f64(wg["ham_r_real"], "ham_r_real")
+        hr_im = _wb_as_f64(wg["ham_r_imag"], "ham_r_imag", shape=hr_re.shape)
+        ham_r = np.ascontiguousarray(hr_re + 1j * hr_im, dtype=np.complex128)
+        nrpts, nw, _ = ham_r.shape
+        out: dict[str, Any] = {
+            "num_wann": int(nw),
+            "nrpts": int(nrpts),
+            "r_int": _wb_as_i32(wg["r_int"], "r_int", shape=(nrpts, 3)),
+            "degeneracies": _wb_as_i32(wg["degeneracies"], "degeneracies", shape=(nrpts,)),
+            "ham_r": ham_r,
+        }
+        if "r_cart" in wg:
+            out["r_cart"] = _wb_as_f64(wg["r_cart"], "r_cart", shape=(nrpts, 3))
+        return out
+
+
 __all__ = [
     "GAUGE_LATTICE",
     "GAUGE_PERIODIC",
@@ -1272,6 +1474,7 @@ __all__ = [
     "PBCBlochResult",
     "ShellResult",
     "Wannier",
+    "WannierBridge",
     "WannierConfig",
     "WannierHam",
     "WannierResult",

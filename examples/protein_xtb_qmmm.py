@@ -5,11 +5,11 @@ from __future__ import annotations
 import gdft
 import numpy as np
 import pint
-from gdft import ase as gdft_ase
+from ase import Atoms
+from gdft import dft, semiempirical, solvent
 
 _UREG = pint.UnitRegistry()
 _UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
-from gdft import dft, interop, semiempirical, solvent
 
 _PEPTIDE_CORE = [
     ("C", (0.00, 0.42, 0.00)),
@@ -65,8 +65,11 @@ def main() -> None:
         .magnitude
     )
 
-    atoms_ase = interop.to_ase(mol_full)
-    atoms_ase.calc = gdft_ase.GFN2XTBCalculator()
+    atoms_ase = Atoms(
+        symbols=[mol_full.atom_symbol(i) for i in range(mol_full.natm)],
+        positions=mol_full.atom_coords(unit="Angstrom"),
+    )
+    atoms_ase.calc = gdft.GFN2XTBCalculator()
     e_ase_ev = float(atoms_ase.get_potential_energy())
     assert np.isclose(
         e_ase_ev, ((xtb_full.e_tot) * _UREG.hartree).to("eV").magnitude, atol=1e-4

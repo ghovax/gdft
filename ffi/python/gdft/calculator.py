@@ -1,11 +1,14 @@
 r"""ASE Calculator interface backed by libgdft C11 kernels.
 
-Internal ``libgdft`` calculations run in atomic units and are converted at the ASE boundary to eV, :math:`\mathrm{eV}/\text{\AA}`, and :math:`e\,\text{\AA}`.
+Internal ``libgdft`` calculations run in atomic units and are converted at the ASE boundary to eV, :math:`\mathrm{eV}/\text{\AA}`, :math:`\mathrm{eV}/\text{\AA}^3`, and :math:`e\,\text{\AA}`.
 """
 
 from __future__ import annotations
 
 from typing import Any, ClassVar
+
+import numpy as np
+from ase.calculators.calculator import Calculator, all_changes
 
 from ._units import AU_DEBYE as DEBYE_PER_AU
 from ._units import BOHR as ANG_PER_BOHR
@@ -14,31 +17,13 @@ from .dft import RKS, UKS
 from .gto import Mole
 from .scf import RHF, UHF, _resolve_nthreads, _SCFBase
 
-try:
-    from ase.calculators.calculator import Calculator, all_changes
-except ImportError:  # pragma: no cover - optional dependency
-
-    class Calculator:  # type: ignore[no-redef]
-        """Minimal fallback base class when ASE is not installed."""
-
-        implemented_properties: ClassVar[list[str]] = []
-
-        def __init__(self, **kwargs: Any) -> None:
-            """Initialize calculator results and parameter dictionaries."""
-            self.results: dict[str, Any] = {}
-            self.parameters: dict[str, Any] = kwargs
-
-        def calculate(self, atoms: Any = None, properties: list[str] | None = None, system_changes: Any = None) -> None:
-            """Store the target atoms object prior to property evaluation."""
-            self.atoms = atoms
-
-    all_changes = ["positions", "numbers", "cell", "pbc", "initial_charges", "initial_magmoms"]
+_STRESS_AU_TO_EV_ANG3 = HARTREE_TO_EV / (ANG_PER_BOHR**3)
 
 
 class GDFTCalculator(Calculator):
-    r"""ASE Calculator for libgdft (energy in eV, forces in :math:`\mathrm{eV}/\text{\AA}`, dipole in :math:`e\,\text{\AA}`)."""
+    r"""ASE Calculator for libgdft molecular and periodic plane-wave DFT (energy in eV, forces in :math:`\mathrm{eV}/\text{\AA}`, stress in :math:`\mathrm{eV}/\text{\AA}^3`, dipole in :math:`e\,\text{\AA}`)."""
 
-    implemented_properties: ClassVar[list[str]] = ["energy", "forces", "dipole", "charges"]
+    implemented_properties: ClassVar[list[str]] = ["energy", "forces", "stress", "dipole", "charges"]
 
     def __init__(
         self,
@@ -51,6 +36,14 @@ class GDFTCalculator(Calculator):
         solvent: str | None = None,
         solv_model: str = "IEFPCM",
         dispersion: str | None = None,
+        ecut: float = 10.0,
+        kpts: tuple[int, int, int] = (1, 1, 1),
+        smear: str = "fd",
+        sigma: float = 1.0e-3,
+        upf: Any = None,
+        z_val: Any = None,
+        r_loc: Any = None,
+        c_loc: Any = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(
@@ -62,6 +55,14 @@ class GDFTCalculator(Calculator):
             solvent=solvent,
             solv_model=solv_model,
             dispersion=dispersion,
+            ecut=ecut,
+            kpts=kpts,
+            smear=smear,
+            sigma=sigma,
+            upf=upf,
+            z_val=z_val,
+            r_loc=r_loc,
+            c_loc=c_loc,
             **kwargs,
         )
 
@@ -94,27 +95,65 @@ class GDFTCalculator(Calculator):
             mf = mf.dispersion(str(p["dispersion"]))
         return mf
 
+    def _calculate_periodic(self, atoms: Any, props: set[str]) -> None:
+        from .pbc.pw import PWDFT
+
+        p = self.parameters
+        cell_bohr = np.asarray(atoms.cell.array, dtype=np.float64) / ANG_PER_BOHR
+        pos_bohr = np.asarray(atoms.get_positions(), dtype=np.float64) / ANG_PER_BOHR
+        syms = atoms.get_chemical_symbols()
+        pw_atoms = [(s, (float(xyz[0]), float(xyz[1]), float(xyz[2]))) for s, xyz in zip(syms, pos_bohr, strict=True)]
+        xc_str = str(p.get("xc") or "lda").strip().lower()
+        kpts_raw = p.get("kpts", (1, 1, 1))
+        nk = (int(kpts_raw[0]), int(kpts_raw[1]), int(kpts_raw[2]))
+        need_forces = "forces" in props
+        need_stress = "stress" in props
+        pw = PWDFT(
+            cell_bohr,
+            pw_atoms,
+            ecut=float(p.get("ecut", 10.0)),
+            xc=xc_str,
+            smear=str(p.get("smear", "fd")),
+            sigma=float(p.get("sigma", 1.0e-3)),
+            nk=nk,
+            z_val=p.get("z_val"),
+            r_loc=p.get("r_loc"),
+            c_loc=p.get("c_loc"),
+            upf=p.get("upf"),
+            calc_force=need_forces,
+            calc_stress=need_stress,
+            nthreads=_resolve_nthreads(int(p.get("nthreads", 4))),
+        )
+        pw.kernel(calc_force=need_forces, calc_stress=need_stress)
+        self.results["energy"] = float(pw.e_free) * HARTREE_TO_EV
+        if need_forces and pw.forces is not None:
+            self.results["forces"] = pw.forces * (HARTREE_TO_EV / ANG_PER_BOHR)
+        if need_stress and pw.stress_tensor is not None:
+            s = pw.stress_tensor * _STRESS_AU_TO_EV_ANG3
+            self.results["stress"] = np.array(
+                [s[0, 0], s[1, 1], s[2, 2], s[1, 2], s[0, 2], s[0, 1]],
+                dtype=np.float64,
+            )
+
     def calculate(
         self, atoms: Any = None, properties: list[str] | None = None, system_changes: Any = all_changes
     ) -> None:
-        r"""Evaluate energy (eV), forces (:math:`\mathrm{eV}/\text{\AA}`), dipole (:math:`e\,\text{\AA}`), and charges for ASE ``atoms``."""
+        r"""Evaluate energy (eV), forces (:math:`\mathrm{eV}/\text{\AA}`), stress (:math:`\mathrm{eV}/\text{\AA}^3`), dipole (:math:`e\,\text{\AA}`), and charges for ASE ``atoms``."""
         super().calculate(atoms, properties or ["energy"], system_changes)
         props = set(properties or ["energy"])
-        mf = self._build_mf(atoms)
-        mf.kernel()
-        self.results["energy"] = float(mf.e_tot) * HARTREE_TO_EV
+        if hasattr(self.atoms, "pbc") and bool(np.any(self.atoms.pbc)):
+            self._calculate_periodic(self.atoms, props)
+            return
+        mf = self._build_mf(self.atoms)
+        e_ha = mf.kernel()
+        self.results["energy"] = float(e_ha) * HARTREE_TO_EV
         self.results["dipole"] = mf.dip_moment(unit="AU") * ANG_PER_BOHR
         _, chg = mf.mulliken_pop()
         self.results["charges"] = chg
         if "forces" in props:
             grad_au = mf.nuc_grad_method().kernel()
-            # Force = -dE/dR; convert Hartree/bohr -> eV/Angstrom
+            # Force = -dE/dR; convert Hartree/bohr to eV/Angstrom
             self.results["forces"] = -grad_au * (HARTREE_TO_EV / ANG_PER_BOHR)
-
-
-__all__ = ["DEBYE_PER_AU", "GDFTCalculator"]
-
-GdftCalculator = GDFTCalculator
 
 
 class GFN2XTBCalculator(Calculator):
@@ -183,4 +222,4 @@ class GFN2XTBCalculator(Calculator):
             self.results["forces"] = -xtb._grad * (HARTREE_TO_EV / ANG_PER_BOHR)
 
 
-__all__ = ["GDFTCalculator", "GFN2XTBCalculator"]
+__all__ = ["DEBYE_PER_AU", "GDFTCalculator", "GFN2XTBCalculator"]

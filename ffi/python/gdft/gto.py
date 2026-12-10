@@ -528,22 +528,14 @@ class Mole:
         return self.intor(intor, comp=comp, hermi=1, intor_name=intor_name, **kwargs)
 
     def get_ovlp(self) -> np.ndarray:
-        """Return cached contiguous float64 AO overlap matrix S (zero-copy view on repeat calls)."""
+        """Return contiguous float64 AO overlap matrix S computed on demand by C11 kernels."""
         self._ensure_built()
-        cache = getattr(self, "_cache_ovlp", None)
-        if cache is None:
-            cache = np.ascontiguousarray(self.intor("int1e_ovlp"), dtype=np.float64)
-            self._cache_ovlp = cache
-        return cache.view()
+        return np.ascontiguousarray(self.intor("int1e_ovlp"), dtype=np.float64)
 
     def get_hcore(self) -> np.ndarray:
-        """Return cached contiguous float64 core Hamiltonian T + V_nuc (zero-copy view on repeat calls)."""
+        """Return contiguous float64 core Hamiltonian T + V_nuc computed on demand by C11 kernels."""
         self._ensure_built()
-        cache = getattr(self, "_cache_hcore", None)
-        if cache is None:
-            cache = np.ascontiguousarray(self.intor("int1e_kin") + self.intor("int1e_nuc"), dtype=np.float64)
-            self._cache_hcore = cache
-        return cache.view()
+        return np.ascontiguousarray(self.intor("int1e_kin") + self.intor("int1e_nuc"), dtype=np.float64)
 
     @property
     def S(self) -> np.ndarray:
@@ -559,13 +551,7 @@ class Mole:
         """Build and cache molecular quadrature grid (coords, weights) via C11 Becke partitioning."""
         from .dft import build_molecular_grid
 
-        lvl = int(level)
-        cache: dict[int, tuple[np.ndarray, np.ndarray]] = getattr(self, "_cache_grids", {})
-        if lvl not in cache:
-            cache[lvl] = build_molecular_grid(self, level=lvl)
-            self._cache_grids = cache
-        c, w = cache[lvl]
-        return c.view(), w.view()
+        return build_molecular_grid(self, level=int(level))
 
     def ao_values(self, coords: np.ndarray, deriv: int = 0) -> np.ndarray:
         """Evaluate AO basis values (and analytical derivatives up to order 2) at grid coordinates via C11."""
@@ -615,18 +601,18 @@ class Mole:
     @staticmethod
     def as_dlpack(arr: np.ndarray) -> Any:
         """Wrap a contiguous float64 array as a zero-copy DLPack tensor."""
-        from .interop import as_dlpack
+        from .ad import GDFTDLPackTensor
 
-        return as_dlpack(arr)
+        return GDFTDLPackTensor.from_array(arr)
 
     @staticmethod
     def to_array_api(arr: np.ndarray, xp: Any = None) -> Any:
         """Export a tensor to any Python Array API namespace (NumPy, PyTorch, JAX) via zero-copy DLPack."""
         if xp is None:
             return np.asarray(arr, dtype=np.float64)
-        from .interop import as_dlpack
+        from .ad import GDFTDLPackTensor
 
-        return xp.from_dlpack(as_dlpack(arr))
+        return xp.from_dlpack(GDFTDLPackTensor.from_array(arr))
 
     def intor_by_shell(
         self,
@@ -751,10 +737,7 @@ class Mole:
         return np.ascontiguousarray(c_cint / g_norm[:, None], dtype=np.float64)
 
     def _symm_info(self) -> dict[str, Any]:
-        """Compute and cache C11 point-group and SOAO symmetry metadata."""
-        cache = getattr(self, "_cache_symm_info", None)
-        if cache is not None:
-            return cache
+        """Compute C11 point-group and SOAO symmetry metadata on demand."""
         from .symm import _pg_find_raw, symm_adapted_basis
 
         self._ensure_built()
@@ -767,7 +750,6 @@ class Mole:
                 "irrep_id": [0],
                 "irrep_name": ["A"],
             }
-            self._cache_symm_info = info
             return info
 
         pg = _pg_find_raw(self)
@@ -801,7 +783,6 @@ class Mole:
             "irrep_id": irrep_id,
             "irrep_name": irrep_name,
         }
-        self._cache_symm_info = info
         return info
 
     @property
@@ -1040,9 +1021,6 @@ class Mole:
             target.atom = atoms_or_coords
             target.unit = u
         target._built = False
-        for attr in ("_cache_ovlp", "_cache_hcore", "_cache_grids"):
-            if hasattr(target, attr):
-                delattr(target, attr)
         return target.build()
 
     def copy(self, deep: bool = True) -> Mole:

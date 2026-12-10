@@ -11,7 +11,8 @@ import time
 import gdft
 import numpy as np
 import pint
-from gdft import dft, interop, qcschema, solvent
+from ase import Atoms
+from gdft import ad, dft, qcschema, solvent, tools
 
 _UREG = pint.UnitRegistry()
 _UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
@@ -129,7 +130,10 @@ def main() -> None:
 
     qcs_dict = qcschema.qcschema_mol(last_mol)
     json_payload = json.dumps({"series": rows, "qcschema": qcs_dict}, indent=2)
-    orb_rows = interop.to_table(last_mf)
+    orb_rows = [
+        {"mo_index": i, "energy_ha": float(e), "occ": float(o)}
+        for i, (e, o) in enumerate(zip(last_mf.mo_energy, last_mf.mo_occ, strict=True))
+    ]
     assert len(orb_rows) == last_mf.mo_energy.shape[0]
 
     df_backends: list[str] = []
@@ -146,9 +150,12 @@ def main() -> None:
         assert df_pl.shape == (len(_SERIES), 7)
         df_backends.append(f"polars{df_pl.shape}")
 
-    atoms = interop.to_ase(last_mol)
-    molden_text = interop.to_molden(last_mf)
-    dl_mo = interop.as_dlpack(np.ascontiguousarray(last_mf.mo_coeff))
+    atoms = Atoms(
+        symbols=[last_mol.atom_symbol(i) for i in range(last_mol.natm)],
+        positions=last_mol.atom_coords(unit="Angstrom"),
+    )
+    molden_text = tools.to_molden(last_mf)
+    dl_mo = ad.GDFTDLPackTensor.from_array(np.ascontiguousarray(last_mf.mo_coeff))
     mo_zc = np.from_dlpack(dl_mo)
     assert atoms is not None and np.allclose(mo_zc, last_mf.mo_coeff)
 

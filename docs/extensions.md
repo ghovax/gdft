@@ -20,10 +20,10 @@
 
 ## Zero-Copy DLPack, Array API, ASE, QCSchema, and C-ABI Bridges
 
-- **Zero-copy tensor and grid exchange:** `gdft.interop` exports `GDFTDLPackTensor` and `as_dlpack` for zero-copy DLPack and Python Array API interoperability alongside converters for ASE, PySCF, Pymatgen, OpenMM, MDTraj, MDAnalysis, Molden, TREXIO, QCEngine, i-PI, and PLUMED.
-- **Unified ASE calculator:** `gdft.ase.GDFTCalculator` implements the full ASE calculator protocol for single-point energies, forces, stresses, geometry optimization, NEB, and molecular dynamics over any `gdft` method.
+- **Zero-copy tensor exchange and chemistry formats:** `gdft.ad.GDFTDLPackTensor` (re-exported at top level) provides zero-copy DLPack and Python Array API views, `gdft.ml.batch_run` runs batched C11 SCF/force evaluations concurrently, and `gdft.tools` handles in-memory XYZ, Molden, FCHK, Cube, and TREXIO serialization.
+- **Unified ASE calculators:** `gdft.GDFTCalculator` and `gdft.GFN2XTBCalculator` (`gdft.calculator`) subclass `ase.calculators.calculator.Calculator` directly for molecular and periodic plane-wave single points, forces, stresses, geometry optimization, NEB, and molecular dynamics.
 - **MolSSI QCSchema v1:** `gdft.qcschema` dispatches `AtomicInput` payloads and returns schema-compliant `AtomicResult` objects for workflow engines such as QCEngine, QuAcc, and Jobflow.
-- **Tier-2 zero-copy $O(N)$ C-ABI bridges (`gdft.bridge`):** `LAMMPSBridge`, `OpenMMBridge`, `Phono3pyBridge`, `IPIBridge`, `PLUMEDBridge`, and `WannierBridge` (`src/drv/bridge.c`, `include/gdft/gdft_bridge.h`) provide versioned frame views, CODATA unit conversions, virial/stress mapping, i-PI wire codecs, PLUMED collective-variable biases, and FC2/FC3 acoustic sum rules.
+- **Tier-2 zero-copy $O(N)$ C-ABI bridges (`gdft.bridge`):** `BridgeConfig`, `BridgeFrame`, `Phono3pyBridge`, `IPIBridge`, and `PLUMEDBridge` (`src/drv/bridge.c`, `include/gdft/gdft_bridge.h`) provide versioned frame views, CODATA unit conversions, virial/stress mapping, i-PI wire codecs, PLUMED collective-variable biases, and FC2/FC3 acoustic sum rules, while `WannierBridge` lives in `gdft.pbc.wannier`.
 
 ## Linear-Scaling $O(N)$ Semiempirical, QM/MM, and Embedding
 

@@ -23,7 +23,6 @@ from . import (
     ad,
     afqmc,
     almo,
-    ase,
     bridge,
     cc,
     df,
@@ -35,7 +34,6 @@ from . import (
     grad,
     gto,
     hessian,
-    interop,
     lo,
     mcscf,
     ml,
@@ -59,15 +57,10 @@ from . import (
     x2c,
 )
 from ._bridge import require_lib_gdft as _require_lib_gdft
-from .dft import define_xc_
-from .errors import GDFTConvergenceError, GDFTError, GDFTValidationError
-from .gto import M, Mole
-from .interop import (
+from .ad import (
     GDFTDLPackTensor,
     ad_dft_vjp,
     ad_implicit_vjp,
-    as_dlpack,
-    batch_run,
     ddcosmo_vjp,
     mp2_vjp,
     opt_vjp,
@@ -75,6 +68,26 @@ from .interop import (
     scf_vjp,
     tddft_vjp,
 )
+from .dft import define_xc_
+from .errors import GDFTConvergenceError, GDFTError, GDFTValidationError
+from .gto import M, Mole
+from .ml import batch_run
+
+
+def __getattr__(name: str) -> object:
+    if name == "calculator":
+        from . import calculator
+
+        return calculator
+    if name == "GDFTCalculator":
+        from .calculator import GDFTCalculator
+
+        return GDFTCalculator
+    if name == "GFN2XTBCalculator":
+        from .calculator import GFN2XTBCalculator
+
+        return GFN2XTBCalculator
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def defaults() -> dict[str, int | float]:
@@ -112,10 +125,12 @@ def defaults() -> dict[str, int | float]:
 
 
 __all__ = [
+    "GDFTCalculator",
     "GDFTConvergenceError",
     "GDFTDLPackTensor",
     "GDFTError",
     "GDFTValidationError",
+    "GFN2XTBCalculator",
     "M",
     "Mole",
     "ad",
@@ -123,10 +138,9 @@ __all__ = [
     "ad_implicit_vjp",
     "afqmc",
     "almo",
-    "as_dlpack",
-    "ase",
     "batch_run",
     "bridge",
+    "calculator",
     "cc",
     "ddcosmo_vjp",
     "defaults",
@@ -141,7 +155,6 @@ __all__ = [
     "grad",
     "gto",
     "hessian",
-    "interop",
     "lo",
     "mcscf",
     "ml",

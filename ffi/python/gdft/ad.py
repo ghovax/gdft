@@ -8,7 +8,7 @@ from __future__ import annotations
 import ctypes
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
 import numpy as np
 
@@ -19,8 +19,144 @@ from .errors import GDFTValidationError
 from .gto import Mole
 from .scf import _resolve_nthreads, _SCFBase
 
-if TYPE_CHECKING:
-    from .interop import GDFTDLPackTensor
+
+class _DLDevice(ctypes.Structure):
+    _fields_ = [("device_type", ctypes.c_int32), ("device_id", ctypes.c_int32)]
+
+
+class _DLDataType(ctypes.Structure):
+    _fields_ = [
+        ("code", ctypes.c_uint8),
+        ("bits", ctypes.c_uint8),
+        ("lanes", ctypes.c_uint16),
+    ]
+
+
+class _DLTensor(ctypes.Structure):
+    _fields_ = [
+        ("data", ctypes.c_void_p),
+        ("device", _DLDevice),
+        ("ndim", ctypes.c_int32),
+        ("dtype", _DLDataType),
+        ("shape", ctypes.POINTER(ctypes.c_int64)),
+        ("strides", ctypes.POINTER(ctypes.c_int64)),
+        ("byte_offset", ctypes.c_uint64),
+    ]
+
+
+class _DLManagedTensor(ctypes.Structure):
+    pass
+
+
+_DL_DELETER = ctypes.CFUNCTYPE(None, ctypes.POINTER(_DLManagedTensor))
+_DLManagedTensor._fields_ = [
+    ("dl_tensor", _DLTensor),
+    ("manager_ctx", ctypes.c_void_p),
+    ("deleter", _DL_DELETER),
+]
+
+_PYCAPSULE_NEW = ctypes.pythonapi.PyCapsule_New
+_PYCAPSULE_NEW.argtypes = [ctypes.c_void_p, ctypes.c_char_p, ctypes.c_void_p]
+_PYCAPSULE_NEW.restype = ctypes.py_object
+
+_DLPACK_LIVE: dict[int, tuple[Any, ...]] = {}
+
+
+def _dlpack_deleter(ptr: Any) -> None:
+    if ptr:
+        ctx_id = ptr.contents.manager_ctx
+        if ctx_id is not None:
+            _DLPACK_LIVE.pop(int(ctx_id), None)
+
+
+_DL_DELETER_CB = _DL_DELETER(_dlpack_deleter)
+
+
+class GDFTDLPackTensor:
+    """Zero-copy DLPack view over a contiguous C11 CPU or GPU float64 buffer."""
+
+    def __init__(
+        self,
+        owner: Any,
+        data_ptr: int,
+        shape: tuple[int, ...],
+        *,
+        device_type: int = 1,
+        device_id: int = 0,
+    ) -> None:
+        if len(shape) < 1 or len(shape) > 4:
+            raise GDFTValidationError("DLPack tensor ndim must be in 1..4", field="shape")
+        c_shape = (ctypes.c_int64 * len(shape))(*shape)
+        view = ffi.gdft_dlpack_view()
+        rc = require_lib_gdft().gdft_api_dlpack_view(
+            ctypes.c_void_p(int(data_ptr)),
+            int(device_type),
+            int(device_id),
+            len(shape),
+            c_shape,
+            ctypes.byref(view),
+        )
+        if rc != 0:
+            raise GDFTValidationError(f"gdft_api_dlpack_view failed (rc={rc})", field="dlpack")
+        self._owner = owner
+        self._view = view
+        self.shape = tuple(int(view.shape[i]) for i in range(view.ndim))
+        self.strides = tuple(int(view.strides[i]) for i in range(view.ndim))
+        self.data_ptr = int(data_ptr)
+        self.device_type = int(view.device_type)
+        self.device_id = int(view.device_id)
+
+    @classmethod
+    def from_array(
+        cls,
+        array_or_ptr: np.ndarray | int,
+        *,
+        device_type: int = 1,
+        device_id: int = 0,
+        shape: tuple[int, ...] | None = None,
+    ) -> GDFTDLPackTensor:
+        """Wrap a C-contiguous float64 NumPy array or raw CPU/GPU pointer as a zero-copy DLPack tensor."""
+        if isinstance(array_or_ptr, np.ndarray):
+            arr = np.ascontiguousarray(array_or_ptr, dtype=np.float64)
+            return cls(
+                arr,
+                int(arr.__array_interface__["data"][0]),
+                tuple(arr.shape),
+                device_type=device_type,
+                device_id=device_id,
+            )
+        if shape is None:
+            raise GDFTValidationError("shape is required when wrapping a raw pointer", field="shape")
+        return cls(
+            None,
+            int(array_or_ptr),
+            tuple(shape),
+            device_type=device_type,
+            device_id=device_id,
+        )
+
+    def __dlpack_device__(self) -> tuple[int, int]:
+        return (self.device_type, self.device_id)
+
+    def __dlpack__(self, *, stream: Any = None) -> Any:
+        del stream
+        ndim = len(self.shape)
+        c_shape = (ctypes.c_int64 * ndim)(*self.shape)
+        c_strides = (ctypes.c_int64 * ndim)(*self.strides)
+        managed = _DLManagedTensor()
+        managed.dl_tensor.data = ctypes.c_void_p(self.data_ptr)
+        managed.dl_tensor.device = _DLDevice(self.device_type, self.device_id)
+        managed.dl_tensor.ndim = ndim
+        managed.dl_tensor.dtype = _DLDataType(2, 64, 1)
+        managed.dl_tensor.shape = c_shape
+        managed.dl_tensor.strides = c_strides
+        managed.dl_tensor.byte_offset = 0
+        ctx_id = id(managed)
+        managed.manager_ctx = ctypes.c_void_p(ctx_id)
+        managed.deleter = _DL_DELETER_CB
+        _DLPACK_LIVE[ctx_id] = (self._owner, managed, c_shape, c_strides)
+        return _PYCAPSULE_NEW(ctypes.byref(managed), b"dltensor", None)
+
 
 _SCF_METHODS = frozenset({"rhf", "hf", "uhf", "rohf", "rks", "ks", "uks", "roks"})
 _TD_METHODS = frozenset({"tddft", "tdhf", "tda"})
@@ -2146,9 +2282,7 @@ def ad_dft_vjp(
         g = tddft_vjp(mf, root=root, triplet=triplet, dL_dE_gs=0.0, dL_dE_ex=1.0, nthreads=nthreads)
     else:
         raise GDFTValidationError(f"unsupported AD-DFT method {method!r}", field="method")
-    from .interop import as_dlpack
-
-    return e, g, as_dlpack(g)
+    return e, g, GDFTDLPackTensor.from_array(g)
 
 
 def torch_ad_dft(
@@ -2282,6 +2416,7 @@ def ad_implicit_vjp(
 
 __all__ = [
     "ADForwardState",
+    "GDFTDLPackTensor",
     "ad_dft_vjp",
     "ad_implicit_vjp",
     "basis_grad",

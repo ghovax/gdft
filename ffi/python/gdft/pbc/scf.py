@@ -12,9 +12,9 @@ import numpy as np
 
 from .. import _ffi as ffi
 from .._bridge import require_lib_gdft
+from ..ad import _c_job_mf
 from ..dft import RKS as _MolRKS
 from ..errors import GDFTError, GDFTValidationError
-from ..interop import _c_job_mf
 from ..scf import RHF as _MolRHF
 from ..scf import UHF as _MolUHF
 from ..scf import _resolve_nthreads

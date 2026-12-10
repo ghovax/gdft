@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from gdft import ad, gto, scf
 from gdft._bridge import require_lib_gdft
-from gdft.interop import _c_job_mf
+from gdft.ad import _c_job_mf
 from gdft.x2c import cvs_eom_ccsd
 
 

@@ -11,7 +11,6 @@ Internal ``libgdft`` arrays use atomic units (bohr, Hartree, :math:`\mathrm{Hart
 from __future__ import annotations
 
 import ctypes
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -19,11 +18,8 @@ import numpy as np
 
 from . import _ffi as ffi
 from . import _units as units
-from . import interop
 from ._bridge import require_lib_gdft
-from .ase import GDFTCalculator
 from .errors import GDFTValidationError, check_rc
-from .gto import Mole
 from .scf import _resolve_nthreads
 
 ABI_VERSION: int = 1
@@ -390,159 +386,6 @@ class BridgeFrame:
         check_rc(rc)
         dst.energy = float(dst_c.energy)
         return dst
-
-
-class _ForceVirialBridge:
-    """Shared vertical evaluator backing LAMMPS and OpenMM force/virial bridges."""
-
-    _unit_sys: int = UNIT_AU
-
-    def __init__(
-        self,
-        mol: Mole | None = None,
-        *,
-        xc: str | None = "pbe",
-        nthreads: int = 0,
-        density_fit: bool = False,
-        solvent: str | None = None,
-        scrf: str = "iefpcm",
-        dispersion: str | None = None,
-        zero_net: bool = True,
-        eval_fn: Callable[[np.ndarray, np.ndarray | None], tuple[float, np.ndarray, np.ndarray | None]] | None = None,
-        cfg: BridgeConfig | None = None,
-    ) -> None:
-        """Initialize an external force-virial bridge backed by ``libgdft`` or a custom evaluator.
-
-        Args:
-            mol: Built ``gdft.gto.Mole`` template used when ``eval_fn`` is ``None``.
-            xc: Exchange-correlation functional name (default ``"pbe"``).
-            nthreads: OpenMP thread count for electronic-structure evaluations.
-            density_fit: Enable density fitting when ``True``.
-            solvent: Optional implicit solvent name.
-            scrf: Implicit solvation model name (default ``"iefpcm"``).
-            dispersion: Optional empirical dispersion correction.
-            zero_net: Enforce exact zero net force via Newton's 3rd law when ``True``.
-            eval_fn: Optional callback ``(coords_bohr, cell_bohr) -> (energy_ha, forces_au, virial_au)``.
-            cfg: Optional ``BridgeConfig`` for C11 bridge kernels.
-        """
-        if mol is None and eval_fn is None:
-            raise GDFTValidationError("either mol or eval_fn must be provided", code=ffi.GDFT_ERR_PARAM, field="mol")
-        self.mol = mol
-        self.xc = xc
-        self.nthreads = _resolve_nthreads(nthreads)
-        self.density_fit = bool(density_fit)
-        self.solvent = solvent
-        self.scrf = scrf
-        self.dispersion = dispersion
-        self.zero_net = bool(zero_net)
-        self.eval_fn = eval_fn
-        self.cfg = cfg or BridgeConfig(nthreads=self.nthreads)
-
-    def evaluate(self, coords: Any, *, cell: Any = None) -> BridgeFrame:
-        """Evaluate energy, forces, virial, and stress in this bridge's ecosystem units.
-
-        Args:
-            coords: Atomic Cartesian coordinates in this bridge's length units, shape ``(natm, 3)``.
-            cell: Optional row-major 3x3 lattice matrix in this bridge's length units.
-
-        Returns:
-            Zero-copy ``BridgeFrame`` in ``self._unit_sys`` units with consistent energy,
-            forces, virial, and stress (when ``cell`` is supplied).
-        """
-        coords_ext = _as_f64(coords, "coords")
-        if coords_ext.ndim != 2 or coords_ext.shape[1] != 3:
-            raise GDFTValidationError("coords must have shape (natm, 3)", code=ffi.GDFT_ERR_PARAM, field="coords")
-        natm = int(coords_ext.shape[0])
-        cell_ext = _as_f64(cell, "cell", shape=(3, 3)) if cell is not None else None
-        in_frame = BridgeFrame(
-            natm,
-            unit_sys=self._unit_sys,
-            periodic=cell_ext is not None,
-            coords=coords_ext,
-            cell=cell_ext,
-        )
-        au_in = in_frame.convert(UNIT_AU, cfg=self.cfg)
-        assert au_in.coords is not None
-        coords_bohr = au_in.coords
-        cell_bohr = au_in.cell
-
-        charges_au: np.ndarray | None = None
-        z_nums: np.ndarray | None = None
-        if self.eval_fn is not None:
-            energy_ha, forces_au, virial_au = self.eval_fn(coords_bohr, cell_bohr)
-            energy_ha = float(energy_ha)
-            forces_au = _as_f64(forces_au, "forces", shape=(natm, 3))
-            virial_arr = (
-                _as_f64(virial_au, "virial", shape=(3, 3))
-                if virial_au is not None
-                else np.zeros((3, 3), dtype=np.float64)
-            )
-        else:
-            assert self.mol is not None
-            self.mol.set_geom_(coords_bohr, unit="Bohr", inplace=True)
-            mf = interop._mf_spec(
-                self.mol,
-                xc=self.xc,
-                nthreads=self.nthreads,
-                density_fit=self.density_fit,
-                solvent=self.solvent,
-                scrf=self.scrf,
-                dispersion=self.dispersion,
-            )
-            mf.run()
-            grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
-            energy_ha = float(mf.e_tot)
-            forces_au = np.ascontiguousarray(-grad, dtype=np.float64)
-            virial_arr = np.zeros((3, 3), dtype=np.float64)
-            z_nums = np.ascontiguousarray(self.mol.atom_charges(), dtype=np.int32)
-
-        stress_arr = virial_stress(cell_bohr, virial_arr, invert=False, cfg=self.cfg) if cell_bohr is not None else None
-        au_out = BridgeFrame(
-            natm,
-            unit_sys=UNIT_AU,
-            periodic=cell_bohr is not None,
-            energy=energy_ha,
-            coords=coords_bohr,
-            cell=cell_bohr,
-            forces=forces_au,
-            stress=stress_arr,
-            virial=virial_arr,
-            charges=charges_au,
-            z_nums=z_nums,
-        )
-        return au_out.convert(self._unit_sys, zero_net=self.zero_net, cfg=self.cfg)
-
-
-class LAMMPSBridge(_ForceVirialBridge):
-    r"""LAMMPS metal-unit force-virial bridge (``eV``, ``Angstrom``, :math:`\mathrm{eV}/\text{\AA}`, :math:`\mathrm{eV}/\text{\AA}^3`)."""
-
-    _unit_sys: int = UNIT_LAMMPS
-
-    def ase_calculator(self) -> GDFTCalculator:
-        """Return a configured ``gdft.ase.GDFTCalculator`` matching this bridge's method settings.
-
-        Returns:
-            ``GDFTCalculator`` instance sharing ``xc``, ``nthreads``, ``density_fit``, and ``solvent``.
-        """
-        if self.mol is None:
-            raise GDFTValidationError("ase_calculator requires a Mole template", code=ffi.GDFT_ERR_PARAM, field="mol")
-        return GDFTCalculator(
-            basis=self.mol.basis,
-            xc=self.xc,
-            charge=int(self.mol.charge),
-            spin=int(self.mol.spin),
-            nthreads=self.nthreads,
-            density_fit=self.density_fit,
-            solvent=self.solvent,
-            scrf=self.scrf,
-            dispersion=self.dispersion,
-        )
-
-
-class OpenMMBridge(_ForceVirialBridge):
-    r"""OpenMM external force-virial bridge (``kJ/mol``, ``nm``, :math:`\mathrm{kJ}/(\mathrm{mol}\cdot\mathrm{nm})`, :math:`\mathrm{kJ}/(\mathrm{mol}\cdot\mathrm{nm}^3)`)."""
-
-    _unit_sys: int = UNIT_OPENMM
 
 
 class Phono3pyBridge:
@@ -917,17 +760,6 @@ class IPIBridge:
         extra_out = bytes(extra_buf[:elen]) if extra_buf is not None else b""
         return float(energy.value), forces, virial, extra_out
 
-    def client(self, **kwargs: Any) -> interop.IPIClient:
-        """Construct a socket-connected ``gdft.interop.IPIClient`` for live i-PI runs.
-
-        Args:
-            **kwargs: Forwarded directly to ``gdft.interop.IPIClient``.
-
-        Returns:
-            Configured ``gdft.interop.IPIClient`` instance.
-        """
-        return interop.IPIClient(**kwargs)
-
 
 class PLUMEDBridge:
     """PLUMED collective-variable umbrella bias bridge backed by C11 ``gdft_bridge_plumed_bias``."""
@@ -1002,200 +834,6 @@ class PLUMEDBridge:
         check_rc(rc)
         return float(cv_c.value), float(eb_c.value), f_out
 
-    def hook(self, **kwargs: Any) -> interop.PlumedHook:
-        """Construct a ``gdft.interop.PlumedHook`` for metadynamics or ``libplumedKernel`` C-ABI runs.
-
-        Args:
-            **kwargs: Forwarded directly to ``gdft.interop.PlumedHook``.
-
-        Returns:
-            Configured ``gdft.interop.PlumedHook`` instance.
-        """
-        return interop.PlumedHook(**kwargs)
-
-
-class WannierBridge:
-    """In-memory Wannier90 ``_hr.dat`` and TREXIO real-space Hamiltonian ``H(R)`` bridge."""
-
-    def dump_hr(
-        self,
-        ham_r: Any,
-        r_int: Any,
-        *,
-        degeneracies: Any = None,
-        header: str = "gdft Wannier90 H(R)",
-        unit: str = "eV",
-    ) -> str:
-        """Serialize a real-space Wannier Hamiltonian ``H(R)`` to a Wannier90 ``_hr.dat`` string.
-
-        Args:
-            ham_r: Complex Hermitian array of shape ``(nrpts, num_wann, num_wann)`` in Hartree.
-            r_int: Integer lattice translation vectors ``R`` of shape ``(nrpts, 3)``.
-            degeneracies: Optional integer Wigner-Seitz degeneracies of shape ``(nrpts,)`` (default all 1s).
-            header: First-line comment header for the ``_hr.dat`` file.
-            unit: Output energy unit: ``"eV"`` (Wannier90 standard) or ``"au"`` (Hartree).
-
-        Returns:
-            In-memory Wannier90 ``_hr.dat`` text string with full float64 precision.
-        """
-        hr = np.ascontiguousarray(ham_r, dtype=np.complex128)
-        if hr.ndim != 3 or hr.shape[1] != hr.shape[2]:
-            raise GDFTValidationError(
-                "ham_r must have shape (nrpts, num_wann, num_wann)", code=ffi.GDFT_ERR_PARAM, field="ham_r"
-            )
-        nrpts, nw, _ = hr.shape
-        rv = _as_i32(r_int, "r_int", shape=(nrpts, 3))
-        if degeneracies is None:
-            deg = np.ones(nrpts, dtype=np.int32)
-        else:
-            deg = _as_i32(degeneracies, "degeneracies", shape=(nrpts,))
-        scale = units.HARTREE_EV if unit.strip().lower() == "ev" else 1.0
-        scaled = hr * scale
-        lines: list[str] = [str(header).splitlines()[0], f"{nw:12d}", f"{nrpts:12d}"]
-        for start in range(0, nrpts, 15):
-            lines.append("".join(f"{int(d):5d}" for d in deg[start : start + 15]))
-        for ir in range(nrpts):
-            rx, ry, rz = int(rv[ir, 0]), int(rv[ir, 1]), int(rv[ir, 2])
-            blk = scaled[ir]
-            for n in range(nw):
-                for m in range(nw):
-                    val = blk[m, n]
-                    lines.append(f"{rx:5d}{ry:5d}{rz:5d}{m + 1:5d}{n + 1:5d} {val.real:24.16e} {val.imag:24.16e}")
-        return "\n".join(lines) + "\n"
-
-    def load_hr(self, text: str, *, unit: str = "eV") -> dict[str, Any]:
-        """Parse an in-memory Wannier90 ``_hr.dat`` string into atomic-unit NumPy arrays.
-
-        Args:
-            text: Wannier90 ``_hr.dat`` file contents.
-            unit: Energy unit stored in ``text``: ``"eV"`` (default) or ``"au"``.
-
-        Returns:
-            Dictionary with keys ``header``, ``num_wann``, ``nrpts``, ``r_int`` (``(nrpts, 3)`` int32),
-            ``degeneracies`` (``(nrpts,)`` int32), and ``ham_r`` (``(nrpts, num_wann, num_wann)``
-            complex128 in Hartree).
-        """
-        raw_lines = [ln for ln in text.splitlines() if ln.strip()]
-        if len(raw_lines) < 4:
-            raise GDFTValidationError("malformed Wannier90 _hr.dat text", code=ffi.GDFT_ERR_PARAM, field="text")
-        header = raw_lines[0]
-        nw = int(raw_lines[1].strip())
-        nrpts = int(raw_lines[2].strip())
-        deg_vals: list[int] = []
-        idx = 3
-        while len(deg_vals) < nrpts and idx < len(raw_lines):
-            deg_vals.extend(int(tok) for tok in raw_lines[idx].split())
-            idx += 1
-        if len(deg_vals) != nrpts:
-            raise GDFTValidationError("incomplete degeneracy table in _hr.dat", code=ffi.GDFT_ERR_PARAM, field="text")
-        expected = nrpts * nw * nw
-        data_lines = raw_lines[idx : idx + expected]
-        if len(data_lines) != expected:
-            raise GDFTValidationError("truncated Hamiltonian entries in _hr.dat", code=ffi.GDFT_ERR_PARAM, field="text")
-        inv_scale = (1.0 / units.HARTREE_EV) if unit.strip().lower() == "ev" else 1.0
-        r_int = np.empty((nrpts, 3), dtype=np.int32)
-        ham_r = np.zeros((nrpts, nw, nw), dtype=np.complex128)
-        cursor = 0
-        for ir in range(nrpts):
-            for _ in range(nw * nw):
-                parts = data_lines[cursor].split()
-                cursor += 1
-                rx, ry, rz = int(parts[0]), int(parts[1]), int(parts[2])
-                m = int(parts[3]) - 1
-                n = int(parts[4]) - 1
-                r_int[ir, 0] = rx
-                r_int[ir, 1] = ry
-                r_int[ir, 2] = rz
-                ham_r[ir, m, n] = complex(float(parts[5]), float(parts[6])) * inv_scale
-        return {
-            "header": header,
-            "num_wann": nw,
-            "nrpts": nrpts,
-            "r_int": r_int,
-            "degeneracies": np.asarray(deg_vals, dtype=np.int32),
-            "ham_r": ham_r,
-        }
-
-    def dump_trexio(
-        self,
-        ham_r: Any,
-        r_int: Any,
-        *,
-        r_cart: Any = None,
-        degeneracies: Any = None,
-        metadata: dict[str, Any] | None = None,
-    ) -> dict[str, Any]:
-        """Export a real-space Wannier Hamiltonian ``H(R)`` into a TREXIO-compatible dictionary.
-
-        Args:
-            ham_r: Complex array of shape ``(nrpts, num_wann, num_wann)`` in Hartree.
-            r_int: Integer lattice translation vectors of shape ``(nrpts, 3)``.
-            r_cart: Optional Cartesian lattice vectors in bohr of shape ``(nrpts, 3)``.
-            degeneracies: Optional Wigner-Seitz degeneracies of shape ``(nrpts,)``.
-            metadata: Optional metadata dictionary attached under ``metadata``.
-
-        Returns:
-            TREXIO-structured dictionary suitable for in-memory interchange or serialization.
-        """
-        hr = np.ascontiguousarray(ham_r, dtype=np.complex128)
-        if hr.ndim != 3 or hr.shape[1] != hr.shape[2]:
-            raise GDFTValidationError(
-                "ham_r must have shape (nrpts, num_wann, num_wann)", code=ffi.GDFT_ERR_PARAM, field="ham_r"
-            )
-        nrpts, nw, _ = hr.shape
-        rv = _as_i32(r_int, "r_int", shape=(nrpts, 3))
-        deg = (
-            np.ones(nrpts, dtype=np.int32)
-            if degeneracies is None
-            else _as_i32(degeneracies, "degeneracies", shape=(nrpts,))
-        )
-        rc_arr = _as_f64(r_cart, "r_cart", shape=(nrpts, 3)) if r_cart is not None else None
-        payload: dict[str, Any] = {
-            "metadata": dict(metadata or {"code": "gdft", "format": "trexio-wannier"}),
-            "wannier": {
-                "num_wann": nw,
-                "nrpts": nrpts,
-                "units": "Hartree",
-                "r_int": rv.copy(),
-                "degeneracies": deg.copy(),
-                "ham_r_real": np.ascontiguousarray(hr.real, dtype=np.float64),
-                "ham_r_imag": np.ascontiguousarray(hr.imag, dtype=np.float64),
-            },
-        }
-        if rc_arr is not None:
-            payload["wannier"]["r_cart"] = rc_arr.copy()
-        return payload
-
-    def load_trexio(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Reconstruct a real-space Wannier Hamiltonian ``H(R)`` from a TREXIO dictionary.
-
-        Args:
-            payload: Dictionary produced by ``dump_trexio()``.
-
-        Returns:
-            Dictionary with keys ``num_wann``, ``nrpts``, ``r_int``, ``degeneracies``, ``ham_r``,
-            and optionally ``r_cart``.
-        """
-        if "wannier" not in payload:
-            raise GDFTValidationError(
-                "missing 'wannier' group in TREXIO payload", code=ffi.GDFT_ERR_PARAM, field="payload"
-            )
-        wg = payload["wannier"]
-        hr_re = _as_f64(wg["ham_r_real"], "ham_r_real")
-        hr_im = _as_f64(wg["ham_r_imag"], "ham_r_imag", shape=hr_re.shape)
-        ham_r = np.ascontiguousarray(hr_re + 1j * hr_im, dtype=np.complex128)
-        nrpts, nw, _ = ham_r.shape
-        out: dict[str, Any] = {
-            "num_wann": int(nw),
-            "nrpts": int(nrpts),
-            "r_int": _as_i32(wg["r_int"], "r_int", shape=(nrpts, 3)),
-            "degeneracies": _as_i32(wg["degeneracies"], "degeneracies", shape=(nrpts,)),
-            "ham_r": ham_r,
-        }
-        if "r_cart" in wg:
-            out["r_cart"] = _as_f64(wg["r_cart"], "r_cart", shape=(nrpts, 3))
-        return out
-
 
 __all__ = [
     "ABI_VERSION",
@@ -1213,11 +851,8 @@ __all__ = [
     "BridgeConfig",
     "BridgeFrame",
     "IPIBridge",
-    "LAMMPSBridge",
-    "OpenMMBridge",
     "PLUMEDBridge",
     "Phono3pyBridge",
-    "WannierBridge",
     "abi_version",
     "scale_forces",
     "unit_factors",
