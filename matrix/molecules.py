@@ -1953,12 +1953,16 @@ def _build_helix_protein(
         atoms = lig_atoms + atoms
 
     if n_water > 0:
-        pts = [np.array([x, y, z]) for _, x, y, z in atoms]
-        arr = np.array(pts)
+        arr = np.array([[x, y, z] for _, x, y, z in atoms], dtype=float)
         ctr = arr.mean(axis=0)
         rad_max = float(np.max(np.linalg.norm(arr - ctr, axis=1)))
         ga = math.pi * (3.0 - math.sqrt(5.0))
-        placed = list(pts)
+        n_placed = len(arr)
+        placed = np.empty((n_placed + 3 * n_water, 3), dtype=float)
+        placed[:n_placed] = arr
+        cos_w = math.cos(math.radians(104.5))
+        sin_w = math.sin(math.radians(104.5))
+        ref_v = np.array([0.31, 0.73, 0.61])
         k = 0
         attempt = 0
         while k < n_water:
@@ -1979,7 +1983,9 @@ def _build_helix_protein(
                 )
             )
             attempt += 1
-            if min(float(np.linalg.norm(pos - q)) for q in placed) < 2.65:
+            cur = placed[:n_placed]
+            d_o = cur - pos
+            if float(np.min(np.einsum("ij,ij->i", d_o, d_o))) < 2.65 * 2.65:
                 continue
             u1 = _unit_vec(
                 (
@@ -1988,20 +1994,22 @@ def _build_helix_protein(
                     math.sin(k * 0.9 + 1.1),
                 )
             )
-            u2 = _unit_vec(np.cross(u1, np.array([0.31, 0.73, 0.61])))
+            u2 = _unit_vec(np.cross(u1, ref_v))
             h1 = pos + 0.96 * u1
-            h2 = pos + 0.96 * (
-                math.cos(math.radians(104.5)) * u1 + math.sin(math.radians(104.5)) * u2
-            )
-            if (
-                min(float(np.linalg.norm(h1 - q)) for q in placed) < 1.8
-                or min(float(np.linalg.norm(h2 - q)) for q in placed) < 1.8
-            ):
+            h2 = pos + 0.96 * (cos_w * u1 + sin_w * u2)
+            d_h1 = cur - h1
+            if float(np.min(np.einsum("ij,ij->i", d_h1, d_h1))) < 1.8 * 1.8:
+                continue
+            d_h2 = cur - h2
+            if float(np.min(np.einsum("ij,ij->i", d_h2, d_h2))) < 1.8 * 1.8:
                 continue
             atoms.append(("O", float(pos[0]), float(pos[1]), float(pos[2])))
             atoms.append(("H", float(h1[0]), float(h1[1]), float(h1[2])))
             atoms.append(("H", float(h2[0]), float(h2[1]), float(h2[2])))
-            placed.extend([pos, h1, h2])
+            placed[n_placed] = pos
+            placed[n_placed + 1] = h1
+            placed[n_placed + 2] = h2
+            n_placed += 3
             k += 1
     return _fmt_xyz(atoms)
 
@@ -2151,7 +2159,7 @@ _LIF16_XYZ, _LIF16_LAT, _LIF16_ATOMS, _LIF16_MASS = _build_p1_supercell(
     2,
     1,
     1,
-    (0.06, 0.05, 0.04),
+    (0.38, 0.34, 0.31),
     {"Li": 6.941, "F": 18.998},
     ((0.0, 0.22, -0.16), (0.18, 0.0, 0.23), (-0.20, 0.15, 0.0)),
 )

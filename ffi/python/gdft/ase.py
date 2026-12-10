@@ -86,7 +86,7 @@ class GDFTCalculator(Calculator):
                 else UKS(mol, xc=str(xc), nthreads=int(p["nthreads"]))
             )
         if p.get("solvent"):
-            mf = mf.PCM(solvent=str(p["solvent"]), method=str(p.get("solv_model", "IEFPCM")))
+            mf = mf.PCM(solvent=str(p["solvent"]), method=str(p.get("solv_model", "iefpcm")))
         if p.get("dispersion"):
             mf = mf.dispersion(str(p["dispersion"]))
         return mf

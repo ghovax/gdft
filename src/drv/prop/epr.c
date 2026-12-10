@@ -745,10 +745,12 @@ int gdft_epr_hyperfine_run(const gdft_job *job, double *a_iso_mhz, double *a_dip
     }
     gdft_job sjob = *job;
     if (!sjob.func->is_dft) {
-        if (sjob.scf_err <= 0.0 || sjob.scf_err > 1e-13)
-            sjob.scf_err = 1e-13;
-        if (sjob.scf_e_tol <= 0.0 || sjob.scf_e_tol > 1e-13)
-            sjob.scf_e_tol = 1e-13;
+        if (sjob.scf_err <= 0.0 || sjob.scf_err > 5e-13)
+            sjob.scf_err = 5e-13;
+        if (sjob.scf_e_tol <= 0.0 || sjob.scf_e_tol > 1e-12)
+            sjob.scf_e_tol = 1e-12;
+        if (sjob.scf_maxit < 200)
+            sjob.scf_maxit = 200;
     }
     gdft_grid grid = { 0 };
     if (sjob.func->is_dft)

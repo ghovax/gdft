@@ -70,6 +70,8 @@ build.targets = ["gdft"]
 wheel.packages = ["ffi/python/gdft"]
 sdist.include = [
     "CMakeLists.txt",
+    "LICENSE",
+    "NOTICE",
     "README.md",
     "include/**",
     "src/**",

@@ -119,7 +119,7 @@ class GipawConfig:
         mic_tol: Fractional zone-boundary tolerance for minimum-image convention (default ``1e-9``).
         sinc_cut_lo: Small-argument Taylor cutoff for ``sin(qr)/(qr)`` in ``S(Q)`` (default ``1e-8``).
         sinc_cut_hi: Small-argument Taylor cutoff for spherical Bessel term in ``S(Q)`` (default ``1e-4``).
-        nthreads: OpenMP thread count (default ``1``).
+        nthreads: OpenMP thread count (0 uses runtime default, default ``0``).
     """
 
     q_fd: float = 1e-4
@@ -140,7 +140,7 @@ class GipawConfig:
     mic_tol: float = 1e-9
     sinc_cut_lo: float = 1e-8
     sinc_cut_hi: float = 1e-4
-    nthreads: int = 1
+    nthreads: int = 0
 
     def as_c(self) -> ffi.gdft_gipaw_cfg:
         """Convert this configuration into a C11 ``gdft_gipaw_cfg`` struct.

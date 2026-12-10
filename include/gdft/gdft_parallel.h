@@ -157,7 +157,10 @@ typedef struct {
 
 /** @brief Shared persistent pthread pool merged weakly across translation units. */
 __attribute__((weak, visibility("hidden"))) gdft_pool_state gdft_pool = {
-    PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER, PTHREAD_COND_INITIALIZER
+    .lock = PTHREAD_MUTEX_INITIALIZER,
+    .busy = PTHREAD_MUTEX_INITIALIZER,
+    .start = PTHREAD_COND_INITIALIZER,
+    .done = PTHREAD_COND_INITIALIZER,
 };
 
 /**
@@ -205,8 +208,12 @@ static void *gdft_serve(void *arg) {
 static inline void parallel_run(int nthreads, wrk_fn wrk, void *ctx) {
     gdft_pool_state *pool = &gdft_pool;
     if (pool->owner && pool->owner != getpid()) { /* a forked child has none of the threads */
-        *pool = (gdft_pool_state) { PTHREAD_MUTEX_INITIALIZER, PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER,
-            PTHREAD_COND_INITIALIZER };
+        *pool = (gdft_pool_state) {
+            .lock = PTHREAD_MUTEX_INITIALIZER,
+            .busy = PTHREAD_MUTEX_INITIALIZER,
+            .start = PTHREAD_COND_INITIALIZER,
+            .done = PTHREAD_COND_INITIALIZER,
+        };
     }
     const int req = nthreads > 1 ? nthreads : 1;
     if (nthreads > GDFT_MAXPOOL)

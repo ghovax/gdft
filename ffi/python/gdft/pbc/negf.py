@@ -91,7 +91,7 @@ class NEGFConfig:
         gl_max_iter: Maximum Newton iterations for Gauss-Legendre quadrature (default ``64``).
         bose_taylor: Small-argument Taylor cutoff for LOE Bose derivatives (default ``1e-4``).
         exp_clamp: Exponential clamp threshold for Fermi-Dirac and Bose factors (default ``64.0``).
-        nthreads: OpenMP thread count (default ``1``).
+        nthreads: OpenMP thread count (0 uses runtime default, default ``0``).
     """
 
     sr_tol: float = 1e-12
@@ -106,7 +106,7 @@ class NEGFConfig:
     gl_max_iter: int = 64
     bose_taylor: float = 1e-4
     exp_clamp: float = 64.0
-    nthreads: int = 1
+    nthreads: int = 0
 
     def as_c(self) -> Any:
         """Convert this configuration to a populated C ``gdft_negf_cfg`` struct.

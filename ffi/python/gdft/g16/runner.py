@@ -153,7 +153,7 @@ def _build_mf(job: G16Job, mol: Mole) -> _scf._SCFBase:
         elif model == "ddcosmo":
             mf = mf.DDCOSMO(solvent=solv)
         else:
-            mf = mf.PCM(solvent=solv, method="IEFPCM")
+            mf = mf.PCM(solvent=solv, method="iefpcm")
     if job.dispersion:
         dl = job.dispersion.lower()
         if dl in ("gd3bj", "d3bj"):

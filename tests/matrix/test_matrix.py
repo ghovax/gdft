@@ -1041,9 +1041,13 @@ def test_c1_asym_tier_matrix() -> None:
         "mp2_tzvp",
         "pbc_pw_pbe_stress",
         "qmmm_b3lyp_xtb",
+        "qmmm_b3lyp_tzvp_xtb",
         "rijcosx_b3lyp_tzvp",
         "rttddft_b3lyp",
         "sp_pbe0_tzvp",
+        "sp_pbe_qzvp",
+        "opt_freq_b3lyp",
+        "afqmc_prod",
     }
     assert c1_calcs == expected_c1_calcs
 

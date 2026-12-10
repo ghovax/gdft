@@ -89,7 +89,7 @@ class NcmagConfig:
         gl_tol: Newton tolerance for Gauss-Legendre contour quadrature nodes (default 1e-14).
         gl_maxit: Maximum Newton iterations for Gauss-Legendre contour quadrature nodes (default 64).
         m_norm_cut: Relative magnetization norm cutoff ``|m|/n`` for LSDA ``|m| -> 0`` limit (default 1e-12).
-        nthreads: OpenMP thread count (<= 0 uses runtime default, default 1).
+        nthreads: OpenMP thread count (<= 0 uses runtime default, default 0).
     """
 
     scf_tol: float = 1e-10
@@ -109,7 +109,7 @@ class NcmagConfig:
     gl_tol: float = 1e-14
     gl_maxit: int = 64
     m_norm_cut: float = 1e-12
-    nthreads: int = 1
+    nthreads: int = 0
 
     def c_struct(self) -> ffi.gdft_ncmag_cfg:
         """Convert this configuration into a C ``gdft_ncmag_cfg`` struct.

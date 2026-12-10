@@ -523,7 +523,7 @@ class _SCFBase:
         out.rel_model = ffi.GDFT_REL_DKH2
         return out
 
-    def PCM(self, solvent: str = "water", method: str = "IEFPCM", eps: float = 0.0) -> _SCFBase:
+    def PCM(self, solvent: str = "water", method: str = "iefpcm", eps: float = 0.0) -> _SCFBase:
         """Attach a polarizable continuum solvation model (IEFPCM, CPCM, SMD, or ddCOSMO)."""
         out = self._clone_cfg()
         m = method.strip().lower()
@@ -547,17 +547,17 @@ class _SCFBase:
 
     def DDCOSMO(self, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
         """Attach a domain-decomposition COSMO (ddCOSMO) continuum solvation model."""
-        return self.PCM(solvent=solvent, method="DDCOSMO", eps=eps)
+        return self.PCM(solvent=solvent, method="ddcosmo", eps=eps)
 
     ddCOSMO = DDCOSMO
 
     def CPCM(self, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
         """Attach a conductor-like polarizable continuum model (CPCM)."""
-        return self.PCM(solvent=solvent, method="CPCM", eps=eps)
+        return self.PCM(solvent=solvent, method="cpcm", eps=eps)
 
     def SMD(self, solvent: str = "water", eps: float = 0.0) -> _SCFBase:
-        """Attach the universal SMD continuum solvation model."""
-        return self.PCM(solvent=solvent, method="SMD", eps=eps)
+        """Attach the universal SMD continuum solvent model."""
+        return self.PCM(solvent=solvent, method="smd", eps=eps)
 
     def dispersion(self, model: str = "d3bj") -> _SCFBase:
         """Enable empirical dispersion correction (e.g. ``"d3bj"``, ``"d3"``, ``"d4"``)."""
