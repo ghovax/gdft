@@ -153,7 +153,7 @@ The high-level composable C API avoids monolithic configuration objects by split
 - Molecular specification: `gdft_mol_spec` mirrors `pyscf.gto.Mole` (atomic numbers, bohr coordinates, charge, `spin = 2S`, spherical or Cartesian shells, basis set, optional ECP, ghost atoms, point charges, and periodic lattice vectors).
 - Mean-field configuration and state: `gdft_scf_cfg` configures `RHF`, `UHF`, `ROHF`, `RKS`, `UKS`, or `ROKS` with optional density fitting, COSX, X2C or DKH2, D3 or D3BJ dispersion, and IEFPCM, CPCM, ddCOSMO, or SMD solvation; `gdft_mf_res` returns orbital energies, MO coefficients, occupations, densities, Mulliken charges, dipole moments, and an in-memory `gdft_ckpt` handle for zero-disk handoff.
 - Downstream methods: `gdft_grad_cfg` and `gdft_grad_res`, `gdft_hess_cfg` and `gdft_hess_res` (including pure C11 harmonic frequencies, IR intensities, normal modes, ZPE, and thermochemistry), `gdft_mp2_cfg` and `gdft_mp2_res`, `gdft_cc_cfg` and `gdft_cc_res` (CCSD, CCSD(T), EOM-CCSD, CISD, QCISD, MP3, MP4), `gdft_td_cfg` and `gdft_td_res` (TDA and TDDFT), `gdft_cas_cfg` and `gdft_cas_res` (CASSCF and MRCI), `gdft_opt_cfg` and `gdft_opt_res` (minimum and transition state), `gdft_irc_cfg` and `gdft_irc_res`, `gdft_scan_cfg` and `gdft_scan_res`, `gdft_stab_cfg` and `gdft_stab_res`, and `gdft_prop_cfg` and `gdft_prop_res`.
-- Batteries-included execution: `app/g16/api_exec.c` (declared in `app/g16/g16.h`) provides `gdft_exec_scf`, `gdft_exec_grad`, `gdft_exec_hess`, `gdft_exec_mp2`, `gdft_exec_mp2_hess`, `gdft_exec_cc`, `gdft_exec_td`, `gdft_exec_cas`, `gdft_exec_opt`, `gdft_exec_irc`, `gdft_exec_scan`, `gdft_exec_stab`, `gdft_exec_prop`, and `gdft_exec_workflow`, together with deterministic table queries `gdft_basis_exists`, `gdft_func_exists`, and `gdft_solvent_exists`.
+- Batteries-included execution: `src/drv/api_exec.c` (declared in `include/gdft/gdft_exec.h`) provides `gdft_exec_scf`, `gdft_exec_grad`, `gdft_exec_hess`, `gdft_exec_mp2`, `gdft_exec_mp2_hess`, `gdft_exec_cc`, `gdft_exec_td`, `gdft_exec_cas`, `gdft_exec_opt`, `gdft_exec_irc`, `gdft_exec_scan`, `gdft_exec_stab`, `gdft_exec_prop`, and `gdft_exec_workflow`, together with deterministic table queries `gdft_basis_exists`, `gdft_func_exists`, and `gdft_solvent_exists`.
 - Resource lifecycle: every result struct has a dedicated cleanup function (`gdft_mf_res_free`, `gdft_hess_res_free`, `gdft_wf_res_free`, and peers in `src/drv/api.c`).
 
 ```c
@@ -228,8 +228,8 @@ mf_opt = dft.RKS(mol_opt, xc="b3lyp").PCM(solvent="water").run(guess=ks)
 harm = hessian.thermo.harmonic_analysis(mol_opt, mf_opt.Hessian().kernel())
 
 # Structured G16Job, Shimazaki dielectric/DDH, and MolSSI QCSchema
-job = g16.G16Job.from_mol(mol_opt, method="B3LYP", freq=True)
-diel_res = diel.dielectric(mol_opt, method="B3LYP")
+job = g16.G16Job.from_mol(mol_opt, method="b3lyp", freq=True)
+diel_res = diel.dielectric(mol_opt, method="b3lyp")
 qc_res = qcschema.compute(
     {"driver": "energy", "model": {"method": "b3lyp", "basis": "def2-svp"}, "molecule": qcschema.qcschema_mol(mol_opt)}
 )

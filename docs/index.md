@@ -4,7 +4,7 @@
 
 ## Installation
 
-- Install pre-built wheels with `uv add gdft` (or `pip install gdft`), bundling `libgdft`, `libgdft_g16`, `libcint`, `libxc`, and all 130 Gaussian 16 Rev. C.01 built-in basis and ECP files.
+- Install pre-built wheels with `uv add gdft` (or `pip install gdft`), bundling `libgdft`, `libcint`, `libxc`, and all 130 Gaussian 16 Rev. C.01 built-in basis and ECP files.
 - Add optional ASE interoperability with `uv add "gdft[ase]"` (or `pip install "gdft[ase]"`).
 - Every built-in Gaussian 16 basis set (275 route aliases, dynamic Pople and UGBS composers, and `Gen`/`GenECP`) is available identically from the C11 API, the PySCF-compatible Python API, and the `g16` front end.
 
@@ -55,7 +55,7 @@ from gdft import g16
 job = g16.parse(
     """\
 %NProcShared=8
-#P B3LYP/def2-SVP Opt
+#p b3lyp/def2-svp Opt
 
 Water optimization
 
@@ -75,7 +75,7 @@ print(res.e_tot, res.converged, res.frequencies)
 ```gjf
 %NProcShared=8
 %Chk=water.chk
-#P B3LYP/def2-SVP Opt Freq
+#p b3lyp/def2-svp Opt Freq
 
 Water geometry optimization and harmonic frequencies
 
@@ -109,10 +109,12 @@ guides/advanced-methods
 :caption: Technical Reference
 
 api
+reference
 g16
 custom
 building
 architecture
 performance
+benchmarks
 gpu
 ```

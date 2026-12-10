@@ -73,8 +73,8 @@ for r in np.linspace(0.85, 1.25, 9):
 
 # Shimazaki DD-DFT, static RPA dielectric, DIPRO coupling, and GMO kernels
 mol = gdft.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
-diel_res = diel.dielectric(mol, method="B3LYP")
-dd = diel.dd_dft(mol, method="DD-SVWN")
+diel_res = diel.dielectric(mol, method="b3lyp")
+dd = diel.dd_dft(mol, method="dd-svwn")
 
 # MolSSI QCSchema AtomicInput/AtomicResult (JSON-serializable)
 qc_res = qcschema.compute(
@@ -106,7 +106,7 @@ from gdft import g16
 job = g16.parse(
     """\
 %NProcShared=8
-#P B3LYP/def2-SVP Opt
+#p b3lyp/def2-svp Opt
 
 Water optimization
 
@@ -133,7 +133,7 @@ import gdft
 from gdft import g16
 
 mol = gdft.M(atom="O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587", basis="def2-svp")
-job = g16.G16Job.from_mol(mol, method="B3LYP", opt=True, freq=True, nproc=8)
+job = g16.G16Job.from_mol(mol, method="b3lyp", opt=True, freq=True, nproc=8)
 res = job.run()
 ```
 
@@ -142,7 +142,7 @@ res = job.run()
 ```gjf
 %NProcShared=8
 %Chk=water.chk
-#P B3LYP/def2-TZVP EmpiricalDispersion=GD3BJ SCRF=(SMD,Solvent=Water) Opt Freq
+#p b3lyp/def2-tzvp EmpiricalDispersion=GD3BJ SCRF=(SMD,Solvent=water) Opt Freq
 
 Water in aqueous SMD continuum with D3(BJ) dispersion
 

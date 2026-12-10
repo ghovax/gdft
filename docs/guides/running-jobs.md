@@ -174,7 +174,7 @@ qc_res = qcschema.compute(
 payload = json.dumps(qc_res)
 
 # 3. Structured, mutable, JSON-serializable G16Job
-job = g16.G16Job.from_mol(mol, method="B3LYP", opt=True, freq=True, solvent="water", scrf="smd")
+job = g16.G16Job.from_mol(mol, method="b3lyp", opt=True, freq=True, solvent="water", scrf="smd")
 job.configure(dispersion="gd3bj", nproc=8)
 res = job.run()
 saved_json = res.to_json()

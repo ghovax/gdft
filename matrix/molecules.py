@@ -2006,6 +2006,176 @@ def _build_helix_protein(
     return _fmt_xyz(atoms)
 
 
+def _build_p1_supercell(
+    a_bohr: float,
+    base_atoms: list[tuple[str, tuple[float, float, float]]],
+    nx: int,
+    ny: int,
+    nz: int,
+    jitter: tuple[float, float, float],
+    masses_map: dict[str, float],
+    shear: tuple[
+        tuple[float, float, float],
+        tuple[float, float, float],
+        tuple[float, float, float],
+    ],
+) -> tuple[
+    str, list[list[float]], list[tuple[str, tuple[float, float, float]]], list[float]
+]:
+    """Build a distorted triclinic P1 periodic supercell with zero point symmetry."""
+    bohr_ang = 0.529177210903
+    lat = [
+        [nx * a_bohr + shear[0][0], shear[0][1], shear[0][2]],
+        [shear[1][0], ny * a_bohr + shear[1][1], shear[1][2]],
+        [shear[2][0], shear[2][1], nz * a_bohr + shear[2][2]],
+    ]
+    atoms_bohr: list[tuple[str, tuple[float, float, float]]] = []
+    masses: list[float] = []
+    xyz_lines: list[str] = []
+    k = 0
+    for ix in range(nx):
+        for iy in range(ny):
+            for iz in range(nz):
+                for el, (fx, fy, fz) in base_atoms:
+                    k += 1
+                    u = (ix + fx) / nx
+                    v = (iy + fy) / ny
+                    w = (iz + fz) / nz
+                    px = (
+                        u * lat[0][0]
+                        + v * lat[1][0]
+                        + w * lat[2][0]
+                        + jitter[0] * math.sin(k * 1.3)
+                    )
+                    py = (
+                        u * lat[0][1]
+                        + v * lat[1][1]
+                        + w * lat[2][1]
+                        + jitter[1] * math.cos(k * 1.7)
+                    )
+                    pz = (
+                        u * lat[0][2]
+                        + v * lat[1][2]
+                        + w * lat[2][2]
+                        + jitter[2] * math.sin(k * 2.1)
+                    )
+                    atoms_bohr.append((el, (round(px, 5), round(py, 5), round(pz, 5))))
+                    masses.append(masses_map[el])
+                    xyz_lines.append(
+                        f"{el:2s} {px * bohr_ang:10.5f} {py * bohr_ang:10.5f} {pz * bohr_ang:10.5f}"
+                    )
+    return "\n".join(xyz_lines), lat, atoms_bohr, masses
+
+
+def _build_mg_kinase_solv() -> str:
+    """Build a C1 solvated Mg(II) kinase active-site metalloprotein (292 atoms)."""
+    qm_core = [
+        ("Mg", 0.000, 0.000, 0.000),
+        ("O", 1.920, 0.120, 0.080),
+        ("H", 2.550, 0.820, 0.220),
+        ("O", -1.910, -0.100, 0.090),
+        ("H", -2.540, -0.800, 0.250),
+        ("N", 0.080, 2.140, -0.120),
+        ("H", 0.920, 2.550, -0.520),
+        ("H", -0.700, 2.580, -0.580),
+        ("H", 0.060, 2.440, 0.840),
+        ("N", -0.090, -2.120, -0.140),
+        ("H", -0.930, -2.530, -0.540),
+        ("H", 0.690, -2.560, -0.600),
+        ("H", -0.070, -2.420, 0.820),
+        ("O", 0.120, 0.180, 2.160),
+        ("H", 0.860, 0.520, 2.680),
+        ("H", -0.640, 0.480, 2.660),
+    ]
+    helix = _build_helix_protein(
+        "AVLGSDFAVGSL", n_water=38, seed=13.0, prepend_ligand=False
+    )
+    lines = [f"{el:2s} {x:10.5f} {y:10.5f} {z:10.5f}" for el, x, y, z in qm_core]
+    for ln in helix.strip().splitlines():
+        parts = ln.split()
+        x, y, z = float(parts[1]) + 7.5, float(parts[2]) + 1.2, float(parts[3]) - 0.8
+        lines.append(f"{parts[0]:2s} {x:10.5f} {y:10.5f} {z:10.5f}")
+    return "\n".join(lines)
+
+
+_SI16_XYZ, _SI16_LAT, _SI16_ATOMS, _SI16_MASS = _build_p1_supercell(
+    10.26,
+    [
+        ("Si", (0.0, 0.0, 0.0)),
+        ("Si", (0.25, 0.25, 0.25)),
+        ("Si", (0.0, 0.5, 0.5)),
+        ("Si", (0.25, 0.75, 0.75)),
+        ("Si", (0.5, 0.0, 0.5)),
+        ("Si", (0.75, 0.25, 0.75)),
+        ("Si", (0.5, 0.5, 0.0)),
+        ("Si", (0.75, 0.75, 0.25)),
+    ],
+    2,
+    1,
+    1,
+    (0.07, 0.06, 0.05),
+    {"Si": 28.085},
+    ((0.0, 0.25, -0.18), (0.19, 0.0, 0.22), (-0.21, 0.16, 0.0)),
+)
+_SI32_XYZ, _SI32_LAT, _SI32_ATOMS, _SI32_MASS = _build_p1_supercell(
+    10.26,
+    [
+        ("Si", (0.0, 0.0, 0.0)),
+        ("Si", (0.25, 0.25, 0.25)),
+        ("Si", (0.0, 0.5, 0.5)),
+        ("Si", (0.25, 0.75, 0.75)),
+        ("Si", (0.5, 0.0, 0.5)),
+        ("Si", (0.75, 0.25, 0.75)),
+        ("Si", (0.5, 0.5, 0.0)),
+        ("Si", (0.75, 0.75, 0.25)),
+    ],
+    2,
+    2,
+    1,
+    (0.06, 0.05, 0.04),
+    {"Si": 28.085},
+    ((0.0, 0.25, -0.18), (0.19, 0.0, 0.22), (-0.21, 0.16, 0.0)),
+)
+_LIF16_XYZ, _LIF16_LAT, _LIF16_ATOMS, _LIF16_MASS = _build_p1_supercell(
+    7.60,
+    [
+        ("Li", (0.0, 0.0, 0.0)),
+        ("Li", (0.0, 0.5, 0.5)),
+        ("Li", (0.5, 0.0, 0.5)),
+        ("Li", (0.5, 0.5, 0.0)),
+        ("F", (0.5, 0.0, 0.0)),
+        ("F", (0.0, 0.5, 0.0)),
+        ("F", (0.0, 0.0, 0.5)),
+        ("F", (0.5, 0.5, 0.5)),
+    ],
+    2,
+    1,
+    1,
+    (0.06, 0.05, 0.04),
+    {"Li": 6.941, "F": 18.998},
+    ((0.0, 0.22, -0.16), (0.18, 0.0, 0.23), (-0.20, 0.15, 0.0)),
+)
+_ALP16_XYZ, _ALP16_LAT, _ALP16_ATOMS, _ALP16_MASS = _build_p1_supercell(
+    10.30,
+    [
+        ("Al", (0.0, 0.0, 0.0)),
+        ("Al", (0.0, 0.5, 0.5)),
+        ("Al", (0.5, 0.0, 0.5)),
+        ("Al", (0.5, 0.5, 0.0)),
+        ("P", (0.25, 0.25, 0.25)),
+        ("P", (0.25, 0.75, 0.75)),
+        ("P", (0.75, 0.25, 0.75)),
+        ("P", (0.75, 0.75, 0.25)),
+    ],
+    2,
+    1,
+    1,
+    (0.07, 0.06, 0.05),
+    {"Al": 26.982, "P": 30.974},
+    ((0.0, 0.24, -0.18), (0.19, 0.0, 0.26), (-0.22, 0.17, 0.0)),
+)
+
+
 MOLECULES: tuple[MoleculeSpec, ...] = (
     MoleculeSpec(
         name="h2",
@@ -6271,5 +6441,384 @@ F      0.92077    2.89989    2.70939
                 ("F", (1.74, 5.48, 5.12)),
             ],
         },
+    ),
+    MoleculeSpec(
+        name="s_2_f_3_mefuran_c1",
+        tier="small",
+        basis="6-31g",
+        atoms="""
+O   0.00000    0.00000    0.00000
+C   1.34000    0.06000    0.04000
+C   1.82000    1.34000   -0.05000
+C   0.68000    2.21000    0.08000
+C  -0.39000    1.33000    0.02000
+F   2.09000   -1.04000    0.19000
+C   3.27000    1.72000   -0.18000
+H   0.65000    3.28000    0.19000
+H  -1.44000    1.54000   -0.05000
+H   3.86000    0.91000   -0.61000
+H   3.69000    1.94000    0.80000
+H   3.41000    2.61000   -0.80000
+""",
+        tags=frozenset(("c1_asym", "chiral", "closed_shell", "heterocycle", "organic")),
+        description="Twisted 12-atom C1 2-fluoro-3-methylfuran heterocycle chromophore for large EOM-CCSD",
+    ),
+    MoleculeSpec(
+        name="s_2_f_butyl_rad_c1",
+        tier="small",
+        basis="6-31g",
+        spin=1,
+        atoms="""
+C   0.00000    0.00000    0.00000
+C   1.50000    0.05000    0.04000
+C   2.10000    1.43000   -0.22000
+C   3.62000    1.46000   -0.14000
+F   1.99000   -0.85000   -0.92000
+H  -0.54000    0.92000   -0.14000
+H  -0.52000   -0.92000    0.19000
+H   1.83000   -0.33000    1.01000
+H   1.76000    2.14000    0.54000
+H   1.72000    1.78000   -1.18000
+H   4.03000    2.46000   -0.30000
+H   4.04000    0.80000   -0.91000
+H   3.99000    1.12000    0.83000
+""",
+        tags=frozenset(("c1_asym", "chiral", "open_shell", "organic", "radical")),
+        description="Chiral 13-atom C1 (S)-2-fluorobut-1-yl doublet radical for large UCCSD",
+    ),
+    MoleculeSpec(
+        name="s_2_f_butanol_c1",
+        tier="small",
+        basis="6-31g",
+        atoms="""
+C   0.00000    0.00000    0.00000
+C   1.52000    0.04000    0.05000
+C   2.12000    1.43000   -0.21000
+C   3.64000    1.45000   -0.11000
+F   1.99000   -0.86000   -0.91000
+O  -0.52000    1.31000    0.18000
+H  -0.36000   -0.45000   -0.93000
+H  -0.37000   -0.64000    0.80000
+H  -1.48000    1.28000    0.12000
+H   1.86000   -0.33000    1.02000
+H   1.77000    2.14000    0.55000
+H   1.75000    1.79000   -1.17000
+H   4.05000    2.45000   -0.27000
+H   4.07000    0.79000   -0.88000
+H   4.01000    1.10000    0.86000
+""",
+        tags=frozenset(("c1_asym", "chiral", "closed_shell", "organic", "polar")),
+        description="Chiral 15-atom C1 (S)-2-fluorobutan-1-ol for large CCSD(T)",
+    ),
+    MoleculeSpec(
+        name="l_ala_val_dipep_c1",
+        tier="medium",
+        basis="sto-3g",
+        atoms=_build_helix_protein("AV", n_water=0, seed=7.0, prepend_ligand=False),
+        tags=frozenset(
+            ("c1_asym", "chiral", "closed_shell", "organic", "peptide", "polar")
+        ),
+        description="29-atom C1 capped L-alanyl-L-valine dipeptide for large DLPNO-CCSD(T)",
+    ),
+    MoleculeSpec(
+        name="s_2_f_ethanol_c1",
+        tier="small",
+        basis="sto-3g",
+        atoms="""
+C   0.00000    0.00000    0.00000
+C   1.51500    0.04000    0.03000
+F  -0.49000    1.29000   -0.14000
+O   2.03000   -1.24000    0.34000
+H  -0.37000   -0.62000   -0.82000
+H  -0.41000   -0.41000    0.93000
+H   1.87000    0.76000    0.77000
+H   1.91000    0.37000   -0.94000
+H   2.96000   -1.18000    0.54000
+""",
+        tags=frozenset(
+            ("c1_asym", "chiral", "closed_shell", "organic", "polar", "qmc")
+        ),
+        description="9-atom C1 gauche-2-fluoroethanol for production-scale AFQMC",
+    ),
+    MoleculeSpec(
+        name="si16_p1_supercell",
+        tier="medium",
+        basis="sto-3g",
+        atoms=_SI16_XYZ,
+        tags=frozenset(("c1_asym", "closed_shell", "pbc", "semiconductor", "solid")),
+        description="16-atom distorted P1 silicon diamond supercell for periodic pw-pbe stress",
+        extra={
+            "pbc": True,
+            "pw_pbe_stress": True,
+            "elements": ["Si"],
+            "a_bohr": _SI16_LAT,
+            "atoms_bohr": _SI16_ATOMS,
+            "mass_amu": _SI16_MASS,
+            "pw_ecut": 7.0,
+            "pw_nk": (2, 2, 1),
+            "pw_nfft": (16, 12, 12),
+            "pw_nbands": 36,
+            "pw_tol_e": 1.0e-8,
+            "pw_tol_rho": 1.0e-6,
+        },
+    ),
+    MoleculeSpec(
+        name="lif16_p1_supercell",
+        tier="medium",
+        basis="sto-3g",
+        atoms=_LIF16_XYZ,
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "multispecies",
+                "pbc",
+                "polar",
+                "semiconductor",
+                "solid",
+            )
+        ),
+        description="16-atom distorted P1 lithium fluoride supercell for dense-k pw-pbe stress",
+        extra={
+            "pbc": True,
+            "pw_pbe_stress": True,
+            "elements": ["Li", "F"],
+            "a_bohr": _LIF16_LAT,
+            "atoms_bohr": _LIF16_ATOMS,
+            "mass_amu": _LIF16_MASS,
+            "pw_ecut": 8.0,
+            "pw_nk": (2, 2, 2),
+            "pw_nfft": (16, 12, 12),
+            "pw_nbands": 36,
+            "pw_tol_e": 1.0e-8,
+            "pw_tol_rho": 1.0e-6,
+        },
+    ),
+    MoleculeSpec(
+        name="alp16_p1_supercell",
+        tier="medium",
+        basis="sto-3g",
+        atoms=_ALP16_XYZ,
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "multispecies",
+                "pbc",
+                "polar",
+                "semiconductor",
+                "solid",
+            )
+        ),
+        description="16-atom distorted P1 aluminum phosphide supercell for periodic gw-bse",
+        extra={
+            "pbc": True,
+            "elements": ["Al", "P"],
+            "a_bohr": _ALP16_LAT,
+            "atoms_bohr": _ALP16_ATOMS,
+            "mass_amu": _ALP16_MASS,
+        },
+    ),
+    MoleculeSpec(
+        name="si32_p1_supercell",
+        tier="medium",
+        basis="sto-3g",
+        atoms=_SI32_XYZ,
+        tags=frozenset(("c1_asym", "closed_shell", "pbc", "semiconductor", "solid")),
+        description="32-atom distorted P1 silicon supercell for large periodic pw-pbe stress",
+        extra={
+            "pbc": True,
+            "pw_pbe_stress": True,
+            "elements": ["Si"],
+            "a_bohr": _SI32_LAT,
+            "atoms_bohr": _SI32_ATOMS,
+            "mass_amu": _SI32_MASS,
+            "pw_ecut": 4.5,
+            "pw_nk": (1, 1, 1),
+            "pw_nfft": (12, 12, 12),
+            "pw_nbands": 66,
+            "pw_tol_e": 1.0e-7,
+            "pw_tol_rho": 1.0e-5,
+        },
+    ),
+    MoleculeSpec(
+        name="mg_kinase_solv_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_mg_kinase_solv(),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "intermediate_scale",
+                "organic",
+                "peptide",
+                "polar",
+                "protein",
+                "qmmm",
+                "solvation",
+                "tm",
+            )
+        ),
+        description="292-atom C1 solvated Mg(II) kinase active-site metalloprotein for def2-tzvp qmmm and gfn2-xtb",
+        extra={"qm_natm": 16},
+    ),
+    MoleculeSpec(
+        name="helix_bundle_310_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_helix_protein(
+            "AVLGSDFAVGSLADFVGSAVLG", n_water=15, seed=19.0, prepend_ligand=True
+        ),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "intermediate_scale",
+                "organic",
+                "peptide",
+                "polar",
+                "protein",
+                "qmmm",
+                "solvation",
+            )
+        ),
+        description="348-atom C1 solvated 22-residue helical bundle with active site for def2-tzvp qmmm and gfn2-xtb",
+        extra={"qm_natm": 12},
+    ),
+    MoleculeSpec(
+        name="prot_ligand_460_c1",
+        tier="huge",
+        basis="def2-svp",
+        atoms=_build_helix_protein(
+            "AVLGSDFAVGSLADFVGSAVLGSD", n_water=72, seed=23.0, prepend_ligand=True
+        ),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "organic",
+                "peptide",
+                "polar",
+                "protein",
+                "qmmm",
+                "solvation",
+            )
+        ),
+        description="543-atom C1 solvated protein-ligand binding complex for def2-tzvp qmmm, pm7, and gfn2-xtb",
+        extra={"qm_natm": 12},
+    ),
+    MoleculeSpec(
+        name="solv_crambin_c1",
+        tier="huge",
+        basis="def2-svp",
+        atoms=_build_helix_protein(
+            "AVLGSDFAVGSLADFVGSAVLGSDFAVG", n_water=212, seed=29.0, prepend_ligand=True
+        ),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "frontier_scale",
+                "organic",
+                "peptide",
+                "polar",
+                "protein",
+                "qmmm",
+                "solvation",
+            )
+        ),
+        description="1016-atom C1 crambin-scale solvated protein-water box for gfn2-xtb and qmmm",
+        extra={"qm_natm": 12},
+    ),
+    MoleculeSpec(
+        name="solv_ubiquitin_c1",
+        tier="huge",
+        basis="def2-svp",
+        atoms=_build_helix_protein(
+            "AVLGSDFAVGSLADFVGSAVLGSDFAVGSLADFVGSAV",
+            n_water=316,
+            seed=31.0,
+            prepend_ligand=True,
+        ),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "frontier_scale",
+                "organic",
+                "peptide",
+                "polar",
+                "protein",
+                "qmmm",
+                "solvation",
+            )
+        ),
+        description="1461-atom C1 ubiquitin-scale solvated protein-water box for gfn2-xtb and qmmm",
+        extra={"qm_natm": 12},
+    ),
+    MoleculeSpec(
+        name="solv_bpti_2k_c1",
+        tier="huge",
+        basis="def2-svp",
+        atoms=_build_helix_protein(
+            "AVLGSDFAVGSLADFVGSAVLGSDFAVGSLADFVGSAVLGSDFAVGSLADFVGS",
+            n_water=480,
+            seed=17.0,
+            prepend_ligand=True,
+        ),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "frontier_scale",
+                "organic",
+                "peptide",
+                "polar",
+                "protein",
+                "qmmm",
+                "solvation",
+            )
+        ),
+        description="2163-atom C1 BPTI-scale solvated protein-water box for linear-scaling gfn2-xtb and qmmm",
+        extra={"qm_natm": 12},
+    ),
+    MoleculeSpec(
+        name="s_2_ph_propanoic_c1",
+        tier="medium",
+        basis="sto-3g",
+        atoms="""
+C     0.14491   -0.02083   -0.05504
+C     1.29143    0.16182    0.73887
+C     1.89130    1.43941    0.83754
+C     1.35157    2.53142    0.10798
+C     0.21021    2.33410   -0.68853
+C    -0.39176    1.07403   -0.78488
+H     1.70961   -0.67174    1.30965
+H     2.78851    1.56999    1.45472
+H     1.83431    3.51284    0.18560
+H    -0.20141    3.19192   -1.26528
+H    -1.27401    0.90589   -1.41968
+C    -0.55535   -1.41634   -0.12453
+H     0.16498   -2.17706    0.22470
+C    -1.81675   -1.45258    0.79146
+H    -2.26805   -2.46151    0.78496
+H    -1.55511   -1.18699    1.82849
+H    -2.58014   -0.72689    0.43237
+C    -0.96236   -1.77789   -1.59825
+O    -1.73034   -1.13622   -2.35950
+O    -0.29871   -2.97089   -1.99932
+H    -0.64513   -3.09776   -2.97064
+""",
+        tags=frozenset(
+            ("aromatic", "c1_asym", "chiral", "closed_shell", "organic", "polar")
+        ),
+        description="Chiral 21-atom C1 (S)-2-phenylpropanoic acid for full opt_freq_b3lyp and opt_freq_pcm_b3lyp workflows",
     ),
 )

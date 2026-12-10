@@ -21,7 +21,7 @@ bash tools/fetch_kernels.sh --prefix ~/.cache/gdft/kernels
 
 Build outputs:
 
-- Shared libraries: `build/libgdft.*` and `build/libgdft_g16.*`
+- Shared library: `build/libgdft.*`
 - Gaussian 16 CLI front end: `g16` console entry point (`ffi/python/gdft/g16/`, invoked via `uv run g16`)
 - Formatted checkpoint converter: `build/formchk`
 

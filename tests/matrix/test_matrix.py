@@ -747,8 +747,16 @@ def test_scale_tiers_matrix() -> None:
         "gfn2_xtb",
         "pm7_sp",
         "mlip_delta_xtb",
+        "qmmm_b3lyp_tzvp_xtb",
     }
-    front_allowed = {"gfn2_xtb", "pm7_sp", "qmmm_pbe_xtb", "mlip_delta_xtb"}
+    front_allowed = {
+        "gfn2_xtb",
+        "pm7_sp",
+        "qmmm_pbe_xtb",
+        "qmmm_b3lyp_xtb",
+        "qmmm_b3lyp_tzvp_xtb",
+        "mlip_delta_xtb",
+    }
     cells = build_matrix()
     inter_calcs = {c.calc.name for c in cells if "intermediate_scale" in c.mol.tags}
     front_calcs = {c.calc.name for c in cells if "frontier_scale" in c.mol.tags}
@@ -2104,3 +2112,85 @@ def test_c38_wide_matrix() -> None:
         assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
         assert res.energy_ha is not None and np.isfinite(res.energy_ha)
         assert res.peak_rss_mb > 0.0
+
+
+def test_scale_canonical_matrix() -> None:
+    """Verify production-grade C1/P1 scale-up, giant proteins, and canonical lowercase strings."""
+    import re
+
+    import numpy as np
+    from gdft.pbc.pw import ibz_reduce
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+
+    required_mols = (
+        "s_2_f_3_mefuran_c1",
+        "s_2_f_butyl_rad_c1",
+        "s_2_f_butanol_c1",
+        "l_ala_val_dipep_c1",
+        "s_2_f_ethanol_c1",
+        "si16_p1_supercell",
+        "lif16_p1_supercell",
+        "alp16_p1_supercell",
+        "si32_p1_supercell",
+        "mg_kinase_solv_c1",
+        "helix_bundle_310_c1",
+        "prot_ligand_460_c1",
+        "solv_crambin_c1",
+        "solv_ubiquitin_c1",
+        "solv_bpti_2k_c1",
+        "s_2_ph_propanoic_c1",
+    )
+    for nm in required_mols:
+        assert nm in mol_by_name, f"missing scaled-up molecule: {nm}"
+        assert "c1_asym" in mol_by_name[nm].tags
+
+    assert mol_by_name["solv_crambin_c1"].natm >= 1000
+    assert mol_by_name["solv_bpti_2k_c1"].natm >= 2000
+    assert "afqmc_prod" in calc_by_name
+    assert "qmmm_b3lyp_tzvp_xtb" in calc_by_name
+
+    for pbc_nm in (
+        "si16_p1_supercell",
+        "lif16_p1_supercell",
+        "alp16_p1_supercell",
+        "si32_p1_supercell",
+    ):
+        sp = mol_by_name[pbc_nm]
+        lat = np.asarray(sp.extra["a_bohr"], dtype=np.float64)
+        nsym, _, _, _ = ibz_reduce(lat, sp.extra["atoms_bohr"], (1, 1, 1))
+        assert nsym == 1, f"{pbc_nm} must be strictly P1 (nsym={nsym})"
+
+    pairs = {(c.mol.name, c.calc.name) for c in build_matrix()}
+    for pair in (
+        ("s_2_f_3_mefuran_c1", "eom_ccsd"),
+        ("s_2_f_butyl_rad_c1", "uccsd"),
+        ("s_2_f_butanol_c1", "ccsd_t"),
+        ("l_ala_val_dipep_c1", "dlpno_ccsdt"),
+        ("ibuprofen_c1", "mp2_tzvp"),
+        ("s_2_f_ethanol_c1", "afqmc_prod"),
+        ("si16_p1_supercell", "pbc_pw_pbe_stress"),
+        ("lif16_p1_supercell", "pbc_pw_pbe_stress"),
+        ("alp16_p1_supercell", "pbc_gw_bse"),
+        ("si32_p1_supercell", "pbc_pw_pbe_stress"),
+        ("coronene", "sp_pbe_tzvp"),
+        ("s_2_fluoropropanal_c1", "rijcosx_b3lyp_qzvp"),
+        ("mg_kinase_solv_c1", "qmmm_b3lyp_tzvp_xtb"),
+        ("helix_bundle_310_c1", "qmmm_b3lyp_tzvp_xtb"),
+        ("solv_crambin_c1", "qmmm_b3lyp_xtb"),
+        ("solv_bpti_2k_c1", "gfn2_xtb"),
+        ("solv_bpti_2k_c1", "qmmm_pbe_xtb"),
+        ("s_2_ph_propanoic_c1", "opt_freq_b3lyp"),
+    ):
+        assert pair in pairs, f"missing scaled-up matrix cell: {pair}"
+
+    root = Path(__file__).resolve().parents[2]
+    calc_src = (root / "matrix" / "calculations.py").read_text()
+    arg_re = re.compile(r'(?:method|xc|basis|solvent)=["\x27]([^"\x27]+)["\x27]')
+    bad_args = [
+        m.group(0)
+        for m in arg_re.finditer(calc_src)
+        if m.group(1) != m.group(1).lower()
+    ]
+    assert not bad_args, f"non-lowercase canonical args in calculations.py: {bad_args}"

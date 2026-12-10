@@ -996,7 +996,10 @@ def calc_opt_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 @register_calc(
     "opt_freq_b3lyp",
     category="opt",
-    applies=lambda m: m.natm >= 2,
+    tags=("c1_asym",),
+    applies=lambda m: (
+        m.natm >= 2 and ("c1_asym" not in m.tags or m.name == "s_2_ph_propanoic_c1")
+    ),
     cost_rank=65,
     pyscf_fn=_pyscf_opt_freq_b3lyp_oracle,
 )
@@ -1366,7 +1369,9 @@ def calc_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     "ccsd_t",
     category="posthf",
     tags=("c1_asym",),
-    applies=lambda m: "c1_asym" not in m.tags or m.name == "chfcl_oh_c1",
+    applies=lambda m: (
+        "c1_asym" not in m.tags or m.name in ("chfcl_oh_c1", "s_2_f_butanol_c1")
+    ),
     cost_rank=75,
     pyscf_fn=_pyscf_ccsd_t_oracle,
 )
@@ -1397,8 +1402,12 @@ def calc_dlpno_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     tags=("c1_asym",),
     applies=lambda m: (
         m.spin == 0
-        and not (
-            "c1_asym" in m.tags and (m.natm > 6 or "ecp" in m.tags or "pbc" in m.tags)
+        and (
+            m.name == "s_2_f_3_mefuran_c1"
+            or not (
+                "c1_asym" in m.tags
+                and (m.natm > 6 or "ecp" in m.tags or "pbc" in m.tags)
+            )
         )
     ),
     cost_rank=78,
@@ -1645,7 +1654,12 @@ def calc_dkh2_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     "pm7_sp",
     category="semi",
     tags=("semi", "nddo", "intermediate_scale", "frontier_scale", "c1_asym"),
-    applies=lambda m: m.natm <= 768 and "tm" not in m.tags and "ecp" not in m.tags,
+    applies=lambda m: (
+        m.natm <= 768
+        and "tm" not in m.tags
+        and "ecp" not in m.tags
+        and m.name != "prot_ligand_460_c1"
+    ),
     cost_rank=5,
 )
 def calc_pm7_sp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
@@ -2324,7 +2338,7 @@ def calc_pw_dfpt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         and "metal" not in m.tags
         and (
             "c1_asym" not in m.tags
-            or m.name in ("alp_p1_distorted", "lif_p1_distorted")
+            or m.name in ("alp_p1_distorted", "lif_p1_distorted", "alp16_p1_supercell")
         )
     ),
     cost_rank=72,
@@ -2697,10 +2711,10 @@ def calc_rijcosx_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     tags=("c1_asym", "multiscale"),
     applies=lambda m: (
         m.spin == 0
-        and m.natm <= 24
+        and m.natm <= 40
         and "pbc" not in m.tags
         and "ecp" not in m.tags
-        and ("c1_asym" not in m.tags or m.name == "chfcl_oh_c1")
+        and ("c1_asym" not in m.tags or m.name in ("chfcl_oh_c1", "l_ala_val_dipep_c1"))
     ),
     cost_rank=76,
 )
@@ -3350,7 +3364,7 @@ def calc_grad_pbe0_d3bj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 )
 def calc_cpcm_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """CPCM continuum-solvated hybrid PBE0 single point in water."""
-    mf = _make_mf(mol, "pbe0").PCM(method="CPCM", eps=78.3553).run()
+    mf = _make_mf(mol, "pbe0").PCM(method="cpcm", eps=78.3553).run()
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(mf.converged),
@@ -3427,7 +3441,7 @@ def calc_grad_pbe_d3bj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 )
 def calc_pcm_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """IEF-PCM continuum-solvated hybrid PBE0 single point in water."""
-    mf = _make_mf(mol, "pbe0").PCM(method="IEFPCM", eps=78.3553).run()
+    mf = _make_mf(mol, "pbe0").PCM(method="iefpcm", eps=78.3553).run()
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(mf.converged),
@@ -3617,7 +3631,7 @@ def calc_td_hess_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     coords = np.asarray(mol.atom_coords(unit="Angstrom"), dtype=np.float64)
     lines = [
         "%nprocshared=2",
-        f"#p B3LYP/{mol.basis} TD=(NStates=2,Root=1) Freq",
+        f"#p b3lyp/{mol.basis} TD=(NStates=2,Root=1) Freq",
         "",
         "td_hess",
         "",
@@ -3649,7 +3663,7 @@ def calc_td_hess_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 )
 def calc_diel_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """Static RPA dielectric constant and molecular volume at B3LYP."""
-    res = gdft.diel.dielectric(mol, method="B3LYP", basis=mol.basis, nproc=2)
+    res = gdft.diel.dielectric(mol, method="b3lyp", basis=mol.basis, nproc=2)
     return {
         "energy_ha": float(res.e_tot),
         "converged": bool(res.converged),
@@ -5679,7 +5693,7 @@ def calc_g16_wrapper_opt_freq(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, A
     from gdft import g16
 
     gjf = (
-        "#P B3LYP/def2-SVP EmpiricalDispersion=GD3BJ "
+        "#p b3lyp/def2-svp EmpiricalDispersion=GD3BJ "
         "SCRF=(CPCM,Solvent=Water) Opt Freq\n\n"
         f"{spec.name} g16 wrapper opt freq\n\n"
         f"{spec.charge} {spec.spin + 1}\n"
@@ -5712,12 +5726,12 @@ def calc_g16_wrapper_genecp_5d(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, 
     lights = sorted(elems - _ECP_5D_ELEMS)
     basis_blocks = []
     if lights:
-        basis_blocks.append(f"{' '.join(lights)} 0\ndef2-SVP\n****")
+        basis_blocks.append(f"{' '.join(lights)} 0\ndef2-svp\n****")
     for m in metals:
-        basis_blocks.append(f"{m} 0\nSDD\n****")
-    ecp_blocks = [f"{m} 0\nSDD" for m in metals]
+        basis_blocks.append(f"{m} 0\nsdd\n****")
+    ecp_blocks = [f"{m} 0\nsdd" for m in metals]
     gjf = (
-        "#P B3LYP/GenECP SP\n\n"
+        "#p b3lyp/genecp SP\n\n"
         f"{spec.name} g16 wrapper genecp\n\n"
         f"{spec.charge} {spec.spin + 1}\n"
         f"{spec.atoms.strip()}\n\n"
@@ -7453,15 +7467,34 @@ def calc_tier2_bridge_rt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 
 
 _TZVP_DFT_MOLS = frozenset(
-    ("c6h6", "uracil", "aspirin", "caffeine", "ibuprofen_c1", "naproxen_c1", "binol_c1")
+    (
+        "c6h6",
+        "uracil",
+        "aspirin",
+        "caffeine",
+        "ibuprofen_c1",
+        "naproxen_c1",
+        "binol_c1",
+        "coronene",
+    )
 )
 _TZVP_RIJCOSX_MOLS = frozenset(
     ("c6h6", "uracil", "aspirin", "caffeine", "s_2_fluoropropanal_c1")
 )
 _TZVP_MP2_MOLS = frozenset(
-    ("c6h6", "uracil", "aspirin", "c2h4", "h2co", "s_4_f_mandelate_et_c1")
+    (
+        "c6h6",
+        "uracil",
+        "aspirin",
+        "c2h4",
+        "h2co",
+        "s_4_f_mandelate_et_c1",
+        "ibuprofen_c1",
+    )
 )
-_QZVP_DFT_MOLS = frozenset(("c6h6", "uracil", "c2h4", "h2co", "h2o"))
+_QZVP_DFT_MOLS = frozenset(
+    ("c6h6", "uracil", "c2h4", "h2co", "h2o", "s_2_fluoropropanal_c1")
+)
 
 
 def _build_basis_mol(spec: MoleculeSpec, basis: str) -> gdft.Mole:
@@ -7672,9 +7705,11 @@ _TZVP_B3LYP_MOLS = frozenset(
 _UMP2_MOLS = frozenset(
     ("chf_oh_rad_c1", "oh_rad", "no_rad", "o2_trip", "bh_nh2_rad_c1")
 )
-_UCCSD_MOLS = frozenset(("chf_oh_rad_c1", "oh_rad", "no_rad", "bh_nh2_rad_c1"))
+_UCCSD_MOLS = frozenset(
+    ("chf_oh_rad_c1", "oh_rad", "no_rad", "bh_nh2_rad_c1", "s_2_f_butyl_rad_c1")
+)
 _QZVP_RIJCOSX_B3LYP_MOLS = frozenset(
-    ("h2o2_skew_c1", "s_fluorooxirane", "h2s2_skew_c1", "h2o")
+    ("h2o2_skew_c1", "s_fluorooxirane", "h2s2_skew_c1", "h2o", "s_2_fluoropropanal_c1")
 )
 _QZVP_MP2_MOLS = frozenset(("h2o2_skew_c1", "s_fluorooxirane", "h2s2_skew_c1", "h2o"))
 
@@ -7880,7 +7915,9 @@ _ADC2_TZVP_MOLS = frozenset(("chf_noh_c1",))
 _CPCM_PBE_D3BJ_MOLS = frozenset(
     ("l_tryptophan", "s_4_f_mandelate_et_c1", "glycine_4h2o_c1")
 )
-_QMMM_B3LYP_MOLS = frozenset(("solv_miniprotein_c1",))
+_QMMM_B3LYP_MOLS = frozenset(
+    ("solv_miniprotein_c1", "solv_crambin_c1", "solv_ubiquitin_c1")
+)
 
 
 @register_calc(
@@ -8008,21 +8045,26 @@ def calc_pbc_pw_pbe_stress(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]
     }
     elems = list(spec.extra.get("elements", []))
     upf = {el: _analytic_upf(el, *upf_params[el]) for el in elems}
-    nk = (2, 2, 2)
+    nk = tuple(spec.extra.get("pw_nk", (2, 2, 2)))
+    ecut = float(spec.extra.get("pw_ecut", 6.0))
+    nfft = tuple(spec.extra.get("pw_nfft", (12, 12, 12)))
+    nbands = int(spec.extra.get("pw_nbands", 10))
+    tol_e = float(spec.extra.get("pw_tol_e", 1.0e-10))
+    tol_rho = float(spec.extra.get("pw_tol_rho", 1.0e-8))
     nsym, ibz_k, _ibz_w, _kmap = ibz_reduce(lat, atoms, nk)
     pw = PWDFT(
         lat,
         atoms,
-        ecut=6.0,
-        nfft=(12, 12, 12),
+        ecut=ecut,
+        nfft=nfft,
         nk=nk,
-        nbands=10,
+        nbands=nbands,
         xc="pbe",
         sigma=1.0e-3,
         upf=upf,
         use_sym=True,
-        tol_e=1.0e-10,
-        tol_rho=1.0e-8,
+        tol_e=tol_e,
+        tol_rho=tol_rho,
         calc_force=True,
         calc_stress=True,
         nthreads=2,
@@ -8091,5 +8133,96 @@ def calc_qmmm_b3lyp_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "e_qm_b3lyp_ha": float(mf_qm.e_tot),
         "e_qm_xtb_ha": float(xtb_qm.e_tot),
         "qm_natm": qm_natm,
+        "converged": bool(xtb_real.converged and xtb_qm.converged and mf_qm.converged),
+    }
+
+
+_AFQMC_PROD_MOLS = frozenset(("s_2_f_ethanol_c1",))
+_QMMM_TZVP_MOLS = frozenset(
+    (
+        "mg_kinase_solv_c1",
+        "helix_bundle_310_c1",
+        "prot_ligand_460_c1",
+        "solv_crambin_c1",
+    )
+)
+
+
+@register_calc(
+    "afqmc_prod",
+    category="qmc",
+    tags=("qmc", "afqmc", "c1_asym"),
+    applies=lambda m: m.name in _AFQMC_PROD_MOLS and "pbc" not in m.tags,
+    cost_rank=72,
+)
+def calc_afqmc_prod(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Production-scale phaseless AFQMC with 128 walkers and 48x24 sampling steps."""
+    mf = _make_mf(mol)
+    mf.kernel()
+    af = gdft.afqmc.AFQMC(
+        mf,
+        n_walkers=128,
+        n_blocks=48,
+        n_steps_block=24,
+        n_equil_blocks=12,
+        seed=42,
+    ).run()
+    conv = bool(
+        mf.converged
+        and np.isfinite(af.e_tot)
+        and np.isfinite(af.e_err)
+        and af.e_err > 0.0
+    )
+    return {
+        "energy_ha": float(af.e_tot),
+        "converged": conv,
+        "stderr_ha": float(af.e_err),
+        "e_hf_ha": float(mf.e_tot),
+        "e_corr_ha": float(af.e_corr),
+        "e_imag_ha": float(af.e_imag),
+    }
+
+
+@register_calc(
+    "qmmm_b3lyp_tzvp_xtb",
+    category="multiscale",
+    tags=(
+        "c1_asym",
+        "frontier_scale",
+        "intermediate_scale",
+        "multiscale",
+        "protein",
+        "qmmm",
+    ),
+    applies=lambda m: (
+        m.name in _QMMM_TZVP_MOLS
+        and bool(m.extra.get("qm_natm"))
+        and "pbc" not in m.tags
+    ),
+    cost_rank=39,
+)
+def calc_qmmm_b3lyp_tzvp_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Subtractive QM/MM with def2-tzvp hybrid b3lyp active site in GFN2-xTB protein."""
+    qm_natm = int(spec.extra["qm_natm"])
+    atom_lines = [ln for ln in spec.atoms.strip().splitlines() if ln.strip()]
+    qm_atoms = "\n".join(atom_lines[:qm_natm])
+    mol_qm = gdft.M(
+        atom=qm_atoms,
+        basis="def2-tzvp",
+        charge=0,
+        spin=0,
+        unit="Angstrom",
+    )
+    xtb_real = gdft.semiempirical.GFN2XTB(mol).run()
+    xtb_qm = gdft.semiempirical.GFN2XTB(mol_qm).run()
+    mf_qm = _make_mf(mol_qm, "b3lyp").run()
+    e_qmmm = float(xtb_real.e_tot) + float(mf_qm.e_tot) - float(xtb_qm.e_tot)
+    return {
+        "energy_ha": e_qmmm,
+        "e_real_xtb_ha": float(xtb_real.e_tot),
+        "e_qm_b3lyp_ha": float(mf_qm.e_tot),
+        "e_qm_xtb_ha": float(xtb_qm.e_tot),
+        "qm_natm": qm_natm,
+        "nao_qm": int(mol_qm.nao),
         "converged": bool(xtb_real.converged and xtb_qm.converged and mf_qm.converged),
     }

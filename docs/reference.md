@@ -1,0 +1,49 @@
+# Reference Catalog
+
+This page enumerates all basis sets, effective core potentials, exchange-correlation functionals, solvation models and solvents, and computational methods shipped in `gdft`. All string identifiers use canonical lowercase matching `basis/`, `libxc`, and Basis Set Exchange conventions while user input boundaries normalize case-insensitively.
+
+## Basis Sets (`basis/*.gbs`)
+
+- **Total shipped `.gbs` files:** 127 (covering spherical `5d/7f` and Cartesian `6d/10f` conventions, plus dynamic Pople polarization/diffuse composers and `gen`/`genecp` per-element dicts).
+- **Auxiliary density-fitting basis:** `def2-universal-jkfit` (covering `Z=1..86`, `H..Rn`).
+- **Complete shipped `.gbs` catalog:** `3-21g`, `4-31g`, `6-21g`, `6-311g`, `6-311g2df2pd`, `6-311gs`, `6-311gss`, `6-311pg`, `6-311pg2dp`, `6-311pgs`, `6-311pgss`, `6-311ppg`, `6-311ppg2d2p`, `6-311ppg3df3pd`, `6-311ppgs`, `6-311ppgss`, `6-31g`, `6-31g2dfp`, `6-31g3df3pd`, `6-31gdp`, `6-31gdpp`, `6-31gss`, `6-31pg`, `6-31pgs`, `6-31pgss`, `6-31ppg`, `6-31ppgs`, `6-31ppgss`, `apr-cc-pvdz`, `apr-cc-pvqz`, `apr-cc-pvtz`, `aug-cc-pv5z`, `aug-cc-pv6z`, `aug-cc-pvdz`, `aug-cc-pvdz-jkfit`, `aug-cc-pvdz-ri`, `aug-cc-pvqz`, `aug-cc-pvqz-jkfit`, `aug-cc-pvtz`, `aug-cc-pvtz-jkfit`, `aug-cc-pvtz-ri`, `cbsb7`, `cc-pv5z`, `cc-pv5z-ri`, `cc-pv6z`, `cc-pvdz`, `cc-pvdz-jkfit`, `cc-pvdz-ri`, `cc-pvqz`, `cc-pvqz-jkfit`, `cc-pvqz-ri`, `cc-pvtz`, `cc-pvtz-jkfit`, `cc-pvtz-ri`, `cep-121g`, `cep-31g`, `cep-4g`, `d95`, `d95v`, `daug-cc-pvdz`, `daug-cc-pvqz`, `daug-cc-pvtz`, `def2-qzvp-ri`, `def2-svp-ri`, `def2-tzvp-ri`, `def2-universal-jfit`, `def2-universal-jkfit`, `def2qzv`, `def2qzvp`, `def2qzvpd`, `def2qzvpp`, `def2qzvppd`, `def2sv`, `def2svp`, `def2svpd`, `def2svpp`, `def2tzv`, `def2tzvp`, `def2tzvpd`, `def2tzvpp`, `def2tzvppd`, `dgdzvp`, `dgdzvp2`, `dgtzvp`, `epr-ii`, `epr-iii`, `jul-cc-pvdz`, `jul-cc-pvqz`, `jul-cc-pvtz`, `jun-cc-pvdz`, `jun-cc-pvqz`, `jun-cc-pvtz`, `lanl2dz`, `lanl2mb`, `may-cc-pvdz`, `may-cc-pvqz`, `may-cc-pvtz`, `midix`, `mtsmall`, `sdd`, `sddall`, `shc`, `spaug-cc-pvdz`, `spaug-cc-pvqz`, `spaug-cc-pvtz`, `sto-2g`, `sto-3g`, `sto-3gs`, `sto-4g`, `sto-6g`, `sv`, `svp`, `tapr-cc-pvdz`, `tapr-cc-pvqz`, `tapr-cc-pvtz`, `tjul-cc-pvdz`, `tjul-cc-pvqz`, `tjul-cc-pvtz`, `tjun-cc-pvdz`, `tjun-cc-pvqz`, `tjun-cc-pvtz`, `tmay-cc-pvdz`, `tmay-cc-pvqz`, `tmay-cc-pvtz`, `tzv`, `tzvp`, `ugbs`
+
+## Effective Core Potentials and Pseudopotentials
+
+- **Shipped Gaussian `.ecp` files (6):** `cep-31g`, `def2`, `lanl2dz`, `sdd`, `sddall`, `shc`
+- **Periodic pseudopotentials:** Analytic norm-conserving GTH/Goedecker-Teter-Hutter potentials, multi-species UPF Kleinman-Bylander nonlocal projectors, and PAW augmentation operators (`gdft.pbc.pw`).
+- **Per-element mixed basis/ECP (`genecp`):** Pass Python dicts to `gdft.M(basis=..., ecp=...)` (for example `{"ir": "sdd", "p": "def2-svp", "h": "def2-svp"}`).
+
+## Exchange-Correlation Functionals
+
+- **Built-in SIMD and `libxc` functional families:**
+  - **Hartree-Fock:** `hf`
+  - **LDA:** `lda`, `lda,vwn`, `svwn`, `svwn5`, `slater`, `pw92`
+  - **GGA:** `pbe`, `blyp`, `bp86`, `olyp`, `pw91`, `revpbe`, `rpbe`, `b97-d`
+  - **meta-GGA:** `tpss`, `scan`, `r2scan`, `m06-l`, `mn15-l`
+  - **Global hybrids:** `b3lyp`, `pbe0`, `b3pw91`, `b3p86`, `bhlyp`, `tpssh`, `m06`, `m06-2x`, `scan0`, `r2scan0`
+  - **Range-separated hybrids:** `cam-b3lyp`, `wb97x`, `wb97x-d`, `wb97x-d3`, `wb97m-v`, `lc-wpbe`, `hse06`
+  - **Double hybrids:** `b2plyp`, `b2plypd3`, `mpw2plyp`
+  - **Dielectric-dependent hybrids (Shimazaki DDH):** `dd-svwn`, `dd-blyp`, `ds-svwn`, `ds-ex-vwn`, `ds-ex-lyp`, `ddft-vwn`
+  - **Dispersion corrections:** Grimme `d3`, `d3bj`, `d4`, and nonlocal `vv10`
+  - **Custom Python and ML-XC callbacks:** `gdft.define_xc_` and `gdft.ad.xc_param_grad`
+- **Full `libxc` pass-through:** Any `libxc` functional name or comma-separated `x,c` expression (for example `"gga_x_pbe,gga_c_pbe"`).
+
+## Solvation Models and Solvents
+
+- **Continuum and integral-equation models:** `iefpcm`, `cpcm`, `smd`, `ddcosmo`, `ddpcm`, `3d-rism`, `cosmo-rs`, and grand-canonical `gc-dft`.
+- **Canonical solvent names (194 built-in solvents):** `111trichloroethane`, `112trichloroethane`, `124trimethylbenzene`, `12dibromoethane`, `12dichloroethane`, `12ethanediol`, `14dioxane`, `1bromo2methylpropane`, `1bromooctane`, `1bromopentane`, `1bromopropane`, `1butanol`, `1chlorobutane`, `1chlorohexane`, `1chloropentane`, `1chloropropane`, `1decanol`, `1fluorooctane`, `1heptanol`, `1hexanol`, `1hexene`, `1hexyne`, `1iodobutane`, `1iodohexadecane`, `1iodopentane`, `1iodopropane`, `1nitropropane`, `1nonanol`, `1octanol`, `1pentanol`, `1pentene`, `1propanol`, `222trifluoroethanol`, `224trimethylpentane`, `24dimethylpentane`, `24dimethylpyridine`, `26dimethylpyridine`, `2bromopropane`, `2butanol`, `2chlorobutane`, `2heptanone`, `2hexanone`, `2methoxyethanol`, `2methyl1propanol`, `2methyl2propanol`, `2methylpentane`, `2methylpyridine`, `2nitropropane`, `2octanone`, `2pentanone`, `2propanol`, `2propen1ol`, `3methylpyridine`, `3pentanone`, `4heptanone`, `4methyl2pentanone`, `4methylpyridine`, `5nonanone`, `aceticacid`, `acetone`, `acetonitrile`, `acetophenone`, `achlorotoluene`, `aniline`, `anisole`, `argon`, `benzaldehyde`, `benzene`, `benzonitrile`, `benzylalcohol`, `bromobenzene`, `bromoethane`, `bromoform`, `butanal`, `butanoicacid`, `butanone`, `butanonitrile`, `butylamine`, `butylethanoate`, `butylether`, `carbondisulfide`, `carbontetrachloride`, `chlorobenzene`, `chloroform`, `cis12dimethylcyclohexane`, `cisdecalin`, `cyclohexane`, `cyclohexanone`, `cyclopentane`, `cyclopentanol`, `cyclopentanone`, `decalin`, `decalincis/transmixture`, `dibromomethane`, `dichloromethane`, `diethylamine`, `diethylether`, `diethylsulfide`, `diiodomethane`, `diisopropylether`, `dimethylcarbonate`, `dimethyldisulfide`, `dimethylsulfoxide`, `diphenylether`, `dipropylamine`, `e12dichloroethene`, `e2pentene`, `ethanethiol`, `ethanol`, `ethylbenzene`, `ethylethanoate`, `ethylmethanoate`, `ethylphenylether`, `fluorobenzene`, `formamide`, `formicacid`, `generic`, `glycerol`, `hexanoicacid`, `iodobenzene`, `iodoethane`, `iodomethane`, `isopropylbenzene`, `krypton`, `mcresol`, `mesitylene`, `methanol`, `methylbenzoate`, `methylbutanoate`, `methylcyclohexane`, `methylethanoate`, `methylmethanoate`, `methylpropanoate`, `mxylene`, `nbutylbenzene`, `ndecane`, `ndodecane`, `nheptane`, `nhexadecane`, `nhexane`, `nitrobenzene`, `nitroethane`, `nitromethane`, `nmethylaniline`, `nmethylformamide`, `nmethylformamidee/zmixture`, `nmp`, `nndimethylacetamide`, `nndimethylformamide`, `nnonane`, `noctane`, `npentadecane`, `npentane`, `nundecane`, `ochlorotoluene`, `ocresol`, `odichlorobenzene`, `onitrotoluene`, `oxylene`, `pcresol`, `pentanal`, `pentanoicacid`, `pentylamine`, `pentylethanoate`, `perfluorobenzene`, `phenol`, `pisopropyltoluene`, `propanal`, `propanoicacid`, `propanonitrile`, `propylamine`, `propylenecarbonate`, `propylethanoate`, `pxylene`, `pyridine`, `quinoline`, `secbutylbenzene`, `sulfolane`, `tertbutylbenzene`, `tetrachloroethene`, `tetrahydrofuran`, `tetrahydrothiophenessdioxide`, `tetralin`, `thiophene`, `thiophenol`, `toluene`, `transdecalin`, `tributylphosphate`, `trichloroethene`, `triethylamine`, `water`, `xenon`, `xylenemixture`, `z12dichloroethene`
+
+## Methods and Properties
+
+- **Mean-field and DFT:** `rhf`, `uhf`, `rohf`, `ghf`, `rks`, `uks`, `roks`, `gks`, density fitting (`ri-j`, `df-k`, `occ-ri-k`), `mari-j` FMM, `rijcosx`, `d3`/`d3bj`/`d4`, wavefunction stability, and broken-symmetry SCF.
+- **Correlated wavefunctions:** `df-mp2` (energy, analytic gradient, analytic Hessian), `ump2`, `dlpno-mp2`, `ccsd`, `ccsd(t)`, `uccsd`, `dlpno-ccsd(t)`, `eom-ee-ccsd`, `eom-ip-ccsd`, `eom-ea-ccsd`, and `df-adc(2)`.
+- **Multireference and strong correlation:** `casscf`, `casci`, `dmrg-scf`, `shci-scf`, `nevpt2`, `xms-caspt2`, and `neo-dft`.
+- **Excited states, real-time, and nonlinear response:** `tda`, `tddft` (singlet/triplet, analytic gradients, analytic Hessians, vibronic Franck-Condon, `cvs-xas`, `cvs-rixs`), `rt-tddft`, Ehrenfest dynamics, quadratic/cubic NLR (`beta`, `gamma`, `shg`, `tpa`, `ecd`, `mcd`), and `vcd`/`roa`.
+- **Geometry, reactivity, and anharmonicity:** `tric`/`gediis` optimization, `p-rfo`/`qst2`/`qst3` transition-state search, `neb`, `hpc` IRC, analytic Hessian and RRHO thermochemistry, `gvpt2`, `vscf`/`vci`, `sscha`, and ring-polymer instanton tunneling.
+- **Properties, EDA, and topology:** `giao-nmr`, `epr` g-tensor and hyperfine coupling, dipole/quadrupole/polarizability, `nbo`, `hirshfeld`, `cm5`, `ibo`, Foster-Boys localization, `almo-eda`, `ets-nocv`, `df-sapt0`, `sapt2+(3)`, `f-sapt0`, counterpoise BSSE, `qtaim`, `elf`, and `nci`.
+- **Biomolecular, semiempirical, and multiscale:** linear-scaling `gfn2-xtb` (BCSR SP2/TRS2/Chebyshev), `pm7`, subtractive and electrostatic `qm/mm`, `fmo2`, `oniom`, and Huzinaga `wf-in-dft` embedding.
+- **Relativistic chemistry:** scalar `x2c`/`dkh2`, `somf` spin-orbit coupling, and 4-component Dirac-Coulomb-Breit (`4c-dcb`).
+- **Periodic solids (PBC):** plane-wave `pw-dft` with forces and Cauchy stress, `rsdf`/`ibz` periodic GTOs, `dfpt` phonons, `g0w0` and `bse` excitons, `dft+u+v`, `dmet`/`dmft`, Maximally Localized Wannier Functions (Berry/Chern/Z2/AHC), `gipaw` solid-state NMR/EFG/EELS, non-collinear magnetism, `epw`, and `negf` quantum transport.
+- **Quantum Monte Carlo and dynamics:** phaseless `afqmc` (single- and multi-determinant), `vmc`/`dmc`, `bo-aimd`, `xl-bomd`, `fssh` nonadiabatic dynamics, and `ace` machine-learning interatomic potentials (`mlip`).
+- **Autodiff, units, and ecosystem:** `gdft.ad` (`grad`, `vjp`, `cphf_response`, `xc_param_grad`, PyTorch/JAX hooks), `gdft.units` (`pint.Quantity` CODATA conversions), `gdft.ase` (`GDFTCalculator`), `gdft.qcschema`, `gdft.g16`, `gdft.interop` (XYZ/SDF/FCHK/Molden/Cube/DLPack/TREXIO).

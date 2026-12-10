@@ -21,14 +21,14 @@ mol = gdft.M(
     atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
     basis="def2-svp",
 )
-res = diel.dd_dft(mol, method="DD-SVWN")
+res = diel.dd_dft(mol, method="dd-svwn")
 print("DD-SVWN energy (Ha):", res.e_tot)
 ```
 
 Or via `g16` (`DD-SVWN`, `DD-BLYP`, `DS-SVWN`, `DS-EX-VWN`, `DS-EX-LYP`, `DDFT-VWN`):
 
 ```gjf
-#P DD-SVWN/def2-SVP SP
+#p dd-svwn/def2-svp SP
 
 Water self-consistent Shimazaki DD-SVWN
 
@@ -41,7 +41,7 @@ H  0.000000 -0.757200 -0.469200
 You can also set custom screened-exchange weights and range-separation $\omega$ directly in `G16Job(iops=[...])` or a `.gjf` route via Gaussian `IOp` overlays (`3/76`, `3/78`, `3/107`, `3/119`):
 
 ```gjf
-#P SVWN/6-31G(d) IOp(3/76=0500005000,3/78=1000010000,3/107=0330000000) SP
+#p svwn/6-31g(d) IOp(3/76=0500005000,3/78=1000010000,3/107=0330000000) SP
 
 Custom screened-exchange SVWN via IOp
 
@@ -63,14 +63,14 @@ mol = gdft.M(
     atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
     basis="def2-svp",
 )
-res = diel.dielectric(mol, method="B3LYP")
+res = diel.dielectric(mol, method="b3lyp")
 print("Static RPA dielectric:", res.eps_rpa, "Volume (bohr^3):", res.volume_bohr3)
 ```
 
 Or via `g16` with `Pop=Dielectric`:
 
 ```gjf
-#P B3LYP/def2-SVP Pop=Dielectric
+#p b3lyp/def2-svp Pop=Dielectric
 
 Water static RPA dielectric function and atomic decomposition
 
@@ -100,7 +100,7 @@ c_boys = lo.Boys(mol, c_occ).kernel()
 Or via `g16` with `Pop=Boys`:
 
 ```gjf
-#P HF/6-31G(d) Pop=Boys
+#p hf/6-31g(d) Pop=Boys
 
 Water Foster-Boys localized orbitals and bond assignment
 
