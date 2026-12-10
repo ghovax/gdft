@@ -73,7 +73,7 @@ static int dfpt_build_fc0(const gdft_job *job, double dh, int nth, double *fc0) 
     if (wthr > 1 && job->bl->set_threads) job->bl->set_threads(1);
     int pfail = 0;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(wthr) if (wthr > 1) reduction(| : pfail)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(wthr) reduction(| : pfail)
 #endif
     for (int idx = 0; idx < ndisp; idx++) {
         const int col = idx >> 1;
@@ -262,9 +262,10 @@ static void dfpt_eval_qpts(const gdft_job *job, const double *mass_amu, const do
     int nr, const double *rvecs, const double *fc_R, const double *qpts_frac, int nq,
     int wthr, gdft_pbc_dfpt_res *out) {
     GDFT_SPAN_STAGE(sp_dyn, "dfpt", "dyn");
+    (void)wthr;
     const int natm = job->natm, dof = 3 * natm;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(wthr) if (wthr > 1 && nq > 1)
+#pragma omp parallel for schedule(static) num_threads(wthr)
 #endif
     for (int iq = 0; iq < nq; iq++) {
         const gdft_mark tm = gdft_arena_mark();
@@ -275,18 +276,24 @@ static void dfpt_eval_qpts(const gdft_job *job, const double *mass_amu, const do
             qf[0] * bvec[2] + qf[1] * bvec[5] + qf[2] * bvec[8]
         };
         double complex *Dq = gdft_take_zeros((size_t)(dof * dof) * sizeof(double complex));
-        for (int r = 0; r < nr; r++) {
-            const double phase = qcart[0] * rvecs[3 * r + 0] + qcart[1] * rvecs[3 * r + 1] + qcart[2] * rvecs[3 * r + 2];
-            const double complex eip = cos(phase) + I * sin(phase);
+        double *inv_sm = gdft_take((size_t)natm * sizeof(double));
+        if (Dq && inv_sm) {
+            for (int a = 0; a < natm; a++) inv_sm[a] = 1.0 / sqrt(mass_amu[a] * _DFPT_AMU_ME);
+            for (int r = 0; r < nr; r++) {
+                const double phase = qcart[0] * rvecs[3 * r + 0] + qcart[1] * rvecs[3 * r + 1] + qcart[2] * rvecs[3 * r + 2];
+                const double complex eip = cos(phase) + I * sin(phase);
+                const double *fcr = fc_R + (size_t)r * (size_t)(dof * dof);
+                for (int row = 0; row < dof; row++)
+                    for (int col = 0; col < dof; col++)
+                        Dq[row * dof + col] += fcr[row * dof + col] * eip;
+            }
             for (int a = 0; a < natm; a++) {
-                const double ima = 1.0 / sqrt(mass_amu[a] * _DFPT_AMU_ME);
+                const double ima = inv_sm[a];
                 for (int b = 0; b < natm; b++) {
-                    const double mfac = ima / sqrt(mass_amu[b] * _DFPT_AMU_ME);
+                    const double mfac = ima * inv_sm[b];
                     for (int ax = 0; ax < 3; ax++)
-                        for (int bx = 0; bx < 3; bx++) {
-                            const int row = 3 * a + ax, col = 3 * b + bx;
-                            Dq[row * dof + col] += mfac * fc_R[(r * dof + row) * dof + col] * eip;
-                        }
+                        for (int bx = 0; bx < 3; bx++)
+                            Dq[(3 * a + ax) * dof + (3 * b + bx)] *= mfac;
                 }
             }
         }
@@ -688,10 +695,10 @@ int gdft_pbc_ifc_eval_batch(const gdft_blas *bl, const gdft_pbc_ifc *ifc,
     GDFT_SPAN_STAGE(sp_ifcb, "dfpt", "ifc_eval");
     if (!bl || !ifc || !q_frac_list || !omega_cm_out || nq < 1) return -1;
     const int dof = 3 * ifc->natm_uc;
-    const int nth = (nthreads > 1) ? nthreads : 1;
+    const int nth = (nthreads > 1) ? nthreads : 1; (void)nth;
     int err = 0;
     #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : err) if (nq > 1 && nth > 1)
+#pragma omp parallel for schedule(static) num_threads(nth) reduction(| : err)
 #endif
     for (int iq = 0; iq < nq; iq++) {
         if (gdft_pbc_ifc_eval_q(bl, ifc, q_frac_list + (size_t)iq * 3,

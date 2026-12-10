@@ -716,9 +716,14 @@ int gdft_dftu_lr_job(const gdft_job *job, int64_t n_site, const int64_t *ao_star
     j_sup.smult = 1 + nr * (sm - 1);
     j_sup.n_tv = 0;
     j_sup.nthreads = c.nthreads;
+    if (c.max_iter > 0 && (j_sup.scf_maxit <= 0 || c.max_iter < j_sup.scf_maxit))
+        j_sup.scf_maxit = (int)c.max_iter;
     if (c.scf_tol > 0.0) {
-        if (j_sup.scf_err <= 0.0 || c.scf_tol < j_sup.scf_err)
-            j_sup.scf_err = c.scf_tol;
+        if (j_sup.scf_e_tol <= 0.0 || c.scf_tol < j_sup.scf_e_tol)
+            j_sup.scf_e_tol = c.scf_tol;
+        const double gtol = (sqrt(c.scf_tol) > 1.0e-5) ? sqrt(c.scf_tol) : 1.0e-5;
+        if (j_sup.scf_err <= 0.0 || gtol < j_sup.scf_err)
+            j_sup.scf_err = gtol;
         if (j_sup.cphf_conv <= 0.0 || c.scf_tol < j_sup.cphf_conv)
             j_sup.cphf_conv = c.scf_tol;
     }

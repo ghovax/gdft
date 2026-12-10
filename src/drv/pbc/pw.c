@@ -1220,12 +1220,13 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
     const gdft_mark mk = gdft_arena_mark();
     double complex *V = gdft_take_zeros((size_t)max_sub * npw * sizeof(double complex));
     double complex *HV = gdft_take_zeros((size_t)max_sub * npw * sizeof(double complex));
+    double complex *Hcache = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double complex));
     double complex *Hsub = gdft_take_zeros((size_t)max_sub * max_sub * sizeof(double complex));
     double *esub = gdft_take((size_t)max_sub * sizeof(double));
-    double complex *res = gdft_take((size_t)npw * sizeof(double complex));
+    double complex *hpsi = gdft_take((size_t)nb * npw * sizeof(double complex));
     double complex *grid_buf = gdft_take((size_t)kb->ngrid * sizeof(double complex));
     double complex *proj_buf = (kb->nchan > 0) ? gdft_take((size_t)(2 * kb->nchan) * sizeof(double complex)) : NULL;
-    if (!V || !HV || !Hsub || !esub || !res || !grid_buf) {
+    if (!V || !HV || !Hcache || !Hsub || !esub || !hpsi || !grid_buf) {
         gdft_arena_free(mk);
         return -1;
     }
@@ -1240,40 +1241,49 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
     for (int it = 0; it < 64; it++) {
         for (int s = ndone; s < nsub; s++)
             pw_apply_hk(kb, nl, v_eff_r, V + (size_t)s * npw, HV + (size_t)s * npw, grid_buf, proj_buf);
-        ndone = nsub;
-        for (int r = 0; r < nsub; r++) {
-            for (int c = r; c < nsub; c++) {
-                double complex dot = 0.0;
+        /* Incrementally fill only the newly added columns [ndone, nsub) of Hcache. */
+        for (int c = ndone; c < nsub; c++) {
+            const double complex *hvc = HV + (size_t)c * npw;
+            for (int r = 0; r <= c; r++) {
                 const double complex *vr = V + (size_t)r * npw;
-                const double complex *hvc = HV + (size_t)c * npw;
-                for (int ig = 0; ig < npw; ig++) dot += conj(vr[ig]) * hvc[ig];
-                Hsub[r * nsub + c] = dot;
-                Hsub[c * nsub + r] = conj(dot);
+                double dr = 0.0, di = 0.0;
+                for (int ig = 0; ig < npw; ig++) {
+                    const double ar = creal(vr[ig]), ai = cimag(vr[ig]);
+                    const double br = creal(hvc[ig]), bi = cimag(hvc[ig]);
+                    dr += ar * br + ai * bi;
+                    di += ar * bi - ai * br;
+                }
+                const double complex dot = (r == c) ? (dr + 0.0 * I) : (dr + di * I);
+                Hcache[r * max_sub + c] = dot;
+                Hcache[c * max_sub + r] = conj(dot);
             }
-            Hsub[r * nsub + r] = creal(Hsub[r * nsub + r]);
         }
-        gdft_zheev_z(NULL, nsub, (const double *)Hsub, esub, (double *)Hsub, 1);
+        ndone = nsub;
+        for (int r = 0; r < nsub; r++)
+            memcpy(Hsub + r * nsub, Hcache + r * max_sub, (size_t)nsub * sizeof(double complex));
+        if (gdft_zheev_z(NULL, nsub, (const double *)Hsub, esub, (double *)Hsub, 1) != 0) break;
 
         double max_rnrm = 0.0;
         int nadd = 0;
         for (int ib = 0; ib < nb; ib++) {
             eigvals[ib] = esub[ib];
             double complex *p_ib = psi + (size_t)ib * npw;
+            double complex *hp_ib = hpsi + (size_t)ib * npw;
             memset(p_ib, 0, (size_t)npw * sizeof(double complex));
-            memset(res, 0, (size_t)npw * sizeof(double complex));
+            memset(hp_ib, 0, (size_t)npw * sizeof(double complex));
             for (int j = 0; j < nsub; j++) {
                 const double complex zji = Hsub[j * nsub + ib];
                 const double complex *vj = V + (size_t)j * npw;
                 const double complex *hvj = HV + (size_t)j * npw;
                 for (int ig = 0; ig < npw; ig++) {
                     p_ib[ig] += zji * vj[ig];
-                    res[ig] += zji * hvj[ig];
+                    hp_ib[ig] += zji * hvj[ig];
                 }
             }
             double rn2 = 0.0;
             for (int ig = 0; ig < npw; ig++) {
-                res[ig] -= esub[ib] * p_ib[ig];
-                rn2 += creal(res[ig]) * creal(res[ig]) + cimag(res[ig]) * cimag(res[ig]);
+                const double complex ri = hp_ib[ig] - esub[ib] * p_ib[ig];
+                rn2 += creal(ri) * creal(ri) + cimag(ri) * cimag(ri);
             }
             const double rn = sqrt(rn2);
             if (rn > max_rnrm) max_rnrm = rn;
@@ -1282,7 +1292,7 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
                 for (int ig = 0; ig < npw; ig++) {
                     double d = kb->ekin[ig] - esub[ib];
                     if (fabs(d) < 0.5) d = (d >= 0.0) ? 0.5 : -0.5;
-                    wn[ig] = res[ig] / d;
+                    wn[ig] = (hp_ib[ig] - esub[ib] * p_ib[ig]) / d;
                 }
                 pw_ortho_append(npw, nsub + nadd, V, wn);
                 double wn2 = 0.0;
@@ -1294,11 +1304,15 @@ static int pw_davidson_k(const pw_kbasis_t *kb, const pw_nl_spec_t *nl, int nb, 
         if (nadd > 0) {
             nsub += nadd;
         } else if (nsub > nb) {
-            /* Subspace full: restart from converged Ritz vectors */
-            for (int ib = 0; ib < nb; ib++)
+            /* Subspace full: restart from Ritz vectors and reuse H*psi to avoid redundant FFTs. */
+            for (int ib = 0; ib < nb; ib++) {
                 memcpy(V + (size_t)ib * npw, psi + (size_t)ib * npw, (size_t)npw * sizeof(double complex));
+                memcpy(HV + (size_t)ib * npw, hpsi + (size_t)ib * npw, (size_t)npw * sizeof(double complex));
+                for (int jb = 0; jb < nb; jb++)
+                    Hcache[ib * max_sub + jb] = (ib == jb) ? (esub[ib] + 0.0 * I) : 0.0;
+            }
             nsub = nb;
-            ndone = 0;
+            ndone = nb;
         } else {
             break;
         }
@@ -2146,7 +2160,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
     };
     const int explicit_k = (cfg->nk_explicit > 0 && cfg->kpts_frac != NULL);
     const int nk_full = explicit_k ? cfg->nk_explicit : (nk_mesh[0] * nk_mesh[1] * nk_mesh[2]);
-    const int nth = (cfg->nthreads > 0) ? cfg->nthreads : 1;
+    const int nth = (cfg->nthreads > 0) ? cfg->nthreads : 1; (void)nth;
 
     const gdft_mark am = gdft_arena_mark();
     pw_gth_t *gth = natm > 0 ? gdft_take((size_t)natm * sizeof(pw_gth_t)) : NULL;
@@ -2242,7 +2256,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
         {
             GDFT_SPAN_STAGE(sp_diag, "pw", "diag");
 #ifdef _OPENMP
-#pragma omp parallel for schedule(dynamic, 1) num_threads(nth) if (nth > 1 && nk > 1)
+#pragma omp parallel for schedule(dynamic, 1) num_threads(nth)
 #endif
             for (int ik = 0; ik < nk; ik++)
                 pw_davidson_k(&kbas[ik], &nl, nb, v_eff_r, psi_k[ik], out->eigvals + (size_t)ik * nb, dav_tol);
