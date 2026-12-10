@@ -17,7 +17,7 @@ Absolute benchmark measurements for the curated verification matrix recorded fro
 
 - **Total matrix cells:** 425
 - **Completed without error:** 425 / 425
-- **Converged:** 425 / 425
+- **Converged:** 423 / 425
 - **Cumulative compute wall time:** 863.9 s
 - **Median per-cell wall time:** 0.38 s
 - **Maximum peak RSS across all cells:** 2330.7 MB
@@ -108,10 +108,8 @@ Absolute benchmark measurements for the curated verification matrix recorded fro
 | `water_334` | 1002 | `gfn2_xtb` | `def2-svp` | 7.91 | 369.4 |
 | `alkane_c340` | 1022 | `gfn2_xtb` | `def2-svp` | 0.61 | 233.8 |
 
-## Full Matrix Results
-
 <details>
-<summary>All 425 benchmark cells (click to expand)</summary>
+<summary><strong>Full Matrix Results (425 cells)</strong></summary>
 
 | Molecule | Atoms | Calculation | Basis | Wall Time (s) | Peak RSS (MB) |
 | --- | ---: | --- | --- | ---: | ---: |
