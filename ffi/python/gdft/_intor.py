@@ -384,6 +384,64 @@ def _pack_s2(mat: np.ndarray) -> np.ndarray:
     return np.ascontiguousarray(mat[..., tril[0], tril[1]], dtype=np.float64)
 
 
+def _df_reconstruct_c11(
+    mol: Mole,
+    facs: np.ndarray,
+    nfit: int,
+    nao: int,
+    i0: int,
+    ni: int,
+    j0: int,
+    nj: int,
+    k0: int,
+    nk: int,
+    l0: int,
+    nl: int,
+) -> np.ndarray:
+    """Reconstruct a 4-index ERI tensor block from DF factors via compiled C11 BLAS-3 ``gdft_eri_df_reconstruct``."""
+    lib = require_lib_gdft()
+    fn = lib.gdft_eri_df_reconstruct
+    if not getattr(lib, "_gdft_eri_df_reconstruct_bound", False):
+        fn.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn.restype = ctypes.c_int
+        lib._gdft_eri_df_reconstruct_bound = True
+    out = np.empty((ni, nj, nk, nl), dtype=np.float64)
+    rc = int(
+        fn(
+            get_blas_ptr(mol),
+            facs.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            nfit,
+            nao,
+            i0,
+            ni,
+            j0,
+            nj,
+            k0,
+            nk,
+            l0,
+            nl,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+    )
+    if rc != 0:
+        raise GDFTError(f"gdft_eri_df_reconstruct failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+    return out
+
+
 def eval_intor(
     mol: Mole,
     intor_name: str,
@@ -400,20 +458,21 @@ def eval_intor(
     tbl = _build_cint_tables(mol, cart=cart_override)
 
     if base == "int2e":
-        facs = build_df_factors(mol, cart=cart_override)
+        facs = np.ascontiguousarray(build_df_factors(mol, cart=cart_override), dtype=np.float64)
+        nfit, nao = int(facs.shape[0]), int(facs.shape[1])
         if shls_slice is not None:
             if len(shls_slice) != 8:
                 raise GDFTValidationError(
                     "int2e shls_slice must have 8 elements", code=ffi.GDFT_ERR_PARAM, field="shls_slice"
                 )
             i0, i1, j0, j1, k0, k1, l0, l1 = (int(x) for x in shls_slice)
-            bi = slice(int(tbl.ao_offs[i0]), int(tbl.ao_offs[i1]))
-            bj = slice(int(tbl.ao_offs[j0]), int(tbl.ao_offs[j1]))
-            bk = slice(int(tbl.ao_offs[k0]), int(tbl.ao_offs[k1]))
-            bl = slice(int(tbl.ao_offs[l0]), int(tbl.ao_offs[l1]))
-            res = np.einsum("pij,pkl->ijkl", facs[:, bi, bj], facs[:, bk, bl], optimize=True)
+            ai0, ani = int(tbl.ao_offs[i0]), int(tbl.ao_offs[i1] - tbl.ao_offs[i0])
+            aj0, anj = int(tbl.ao_offs[j0]), int(tbl.ao_offs[j1] - tbl.ao_offs[j0])
+            ak0, ank = int(tbl.ao_offs[k0]), int(tbl.ao_offs[k1] - tbl.ao_offs[k0])
+            al0, anl = int(tbl.ao_offs[l0]), int(tbl.ao_offs[l1] - tbl.ao_offs[l0])
         else:
-            res = np.einsum("pij,pkl->ijkl", facs, facs, optimize=True)
+            ai0, ani, aj0, anj, ak0, ank, al0, anl = 0, nao, 0, nao, 0, nao, 0, nao
+        res = _df_reconstruct_c11(mol, facs, nfit, nao, ai0, ani, aj0, anj, ak0, ank, al0, anl)
         if out is not None:
             out[...] = res
             return out
@@ -445,7 +504,7 @@ def eval_intor(
                 ctypes.c_int64,
                 ctypes.c_int64,
             ]
-            lib.gdft_int_mat_grids.restype = None
+            lib.gdft_int_mat_grids.restype = ctypes.c_int
             lib._gdft_int_mat_grids_bound = True
         atm_p = tbl.atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
         bas_p = tbl.bas.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
@@ -455,23 +514,27 @@ def eval_intor(
         wsize = int(lib.gdft_query_work(fn_ptr, 2, atm_p, tbl.natm, bas_p, tbl.nbas, env_p))
         res_g = np.zeros((pts.shape[0], tbl.nao, tbl.nao), dtype=np.float64)
         if pts.shape[0] > 0:
-            lib.gdft_int_mat_grids(
-                fn_ptr,
-                0,
-                wsize,
-                res_g.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-                pts.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-                int(pts.shape[0]),
-                offs_p,
-                tbl.nao,
-                atm_p,
-                tbl.natm,
-                bas_p,
-                tbl.nbas,
-                env_p,
-                int(env_work.size),
-                0,
+            rc = int(
+                lib.gdft_int_mat_grids(
+                    fn_ptr,
+                    0,
+                    wsize,
+                    res_g.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    pts.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    int(pts.shape[0]),
+                    offs_p,
+                    tbl.nao,
+                    atm_p,
+                    tbl.natm,
+                    bas_p,
+                    tbl.nbas,
+                    env_p,
+                    int(env_work.size),
+                    0,
+                )
             )
+            if rc != 0:
+                raise GDFTError(f"gdft_int_mat_grids failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
         if shls_slice is not None and len(shls_slice) == 4:
             i0, i1, j0, j1 = (int(x) for x in shls_slice)
             res_g = np.ascontiguousarray(
@@ -574,12 +637,13 @@ def eval_intor_by_shell(
         if len(sh_list) != 4:
             raise GDFTValidationError("int2e requires 4 shell indices", code=ffi.GDFT_ERR_PARAM, field="shells")
         i, j, k, l_idx = sh_list
-        facs = build_df_factors(mol, cart=cart_override)
-        bi = slice(int(tbl.ao_offs[i]), int(tbl.ao_offs[i + 1]))
-        bj = slice(int(tbl.ao_offs[j]), int(tbl.ao_offs[j + 1]))
-        bk = slice(int(tbl.ao_offs[k]), int(tbl.ao_offs[k + 1]))
-        bl = slice(int(tbl.ao_offs[l_idx]), int(tbl.ao_offs[l_idx + 1]))
-        return np.einsum("pij,pkl->ijkl", facs[:, bi, bj], facs[:, bk, bl], optimize=True)
+        facs = np.ascontiguousarray(build_df_factors(mol, cart=cart_override), dtype=np.float64)
+        nfit, nao = int(facs.shape[0]), int(facs.shape[1])
+        ai0, ani = int(tbl.ao_offs[i]), int(tbl.ao_offs[i + 1] - tbl.ao_offs[i])
+        aj0, anj = int(tbl.ao_offs[j]), int(tbl.ao_offs[j + 1] - tbl.ao_offs[j])
+        ak0, ank = int(tbl.ao_offs[k]), int(tbl.ao_offs[k + 1] - tbl.ao_offs[k])
+        al0, anl = int(tbl.ao_offs[l_idx]), int(tbl.ao_offs[l_idx + 1] - tbl.ao_offs[l_idx])
+        return _df_reconstruct_c11(mol, facs, nfit, nao, ai0, ani, aj0, anj, ak0, ank, al0, anl)
 
     if len(sh_list) != 2:
         raise GDFTValidationError(

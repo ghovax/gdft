@@ -451,6 +451,64 @@ int gdft_xc_mlxc_eval(const void *blas, int64_t rinv_fn, const int *atm, int nat
     int64_t batch_size, gdft_mlxc_cb cb, void *ctx, int nthreads,
     double *exc_tot, double *vxc, double *ex_hf_out);
 
+/**
+ * @brief Compute contracted density gradients @f$ \sigma @f$ on a grid for spin-unpolarized or spin-polarized DFT.
+ * @param[in] npt Number of grid points.
+ * @param[in] nspin Number of spin channels (1 for RKS, 2 for UKS).
+ * @param[in] ga Spin-alpha (or total) density gradient `(gx, gy, gz)`, shape `(3, npt)` row-major.
+ * @param[in] gb Spin-beta density gradient `(gx, gy, gz)`, shape `(3, npt)` row-major (required when `nspin == 2`).
+ * @param[in] nthreads Number of OpenMP worker threads.
+ * @param[out] sigma_out Output contracted gradients, shape `(npt,)` for `nspin == 1` or `(npt, 3)` for `nspin == 2`.
+ * @return 0 on success, or non-zero on invalid arguments.
+ */
+int gdft_xc_sigma_grid(int64_t npt, int nspin, const double *ga, const double *gb, int nthreads, double *sigma_out);
+
+/**
+ * @brief Evaluate electron density @f$ \rho @f$ (and optionally gradient, Laplacian, and kinetic energy density @f$ \tau @f$) on a grid.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
+ * @param[in] npt Number of grid points.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] ncomp Number of AO derivative components provided in `ao` (1 for LDA, >= 4 for GGA/MGGA, >= 10 for Laplacian).
+ * @param[in] level XC derivative level (0=LDA, 1=GGA, 2=MGGA).
+ * @param[in] with_lapl Non-zero to include the Laplacian row in MGGA output (6 rows vs 5 rows).
+ * @param[in] ao Evaluated AO values and derivatives, shape `(ncomp, npt, nao)` row-major.
+ * @param[in] dm AO density matrix, shape `(nao, nao)` row-major (used when `cpos == NULL`).
+ * @param[in] cpos Optional weighted occupied MO matrix `C * sqrt(occ)`, shape `(nao, nocc)` row-major.
+ * @param[in] nocc Number of occupied MOs (columns of `cpos`, ignored when `cpos == NULL`).
+ * @param[in] nthreads Number of OpenMP worker threads.
+ * @param[out] rho_out Output grid density array: `(npt,)` for LDA, `(4, npt)` for GGA, `(5 or 6, npt)` for MGGA.
+ * @return 0 on success, or non-zero on invalid arguments or allocation failure.
+ */
+int gdft_xc_rho_grid(const void *blas, int64_t npt, int64_t nao, int64_t ncomp, int level, int with_lapl,
+    const double *ao, const double *dm, const double *cpos, int64_t nocc, int nthreads, double *rho_out);
+
+/**
+ * @brief Assemble integrated electron count, XC energy, and AO XC potential matrix on a grid via BLAS-3 DGEMM.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
+ * @param[in] npt Number of grid points.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] ncomp Number of AO derivative components provided in `ao` (1 for LDA, >= 4 for GGA/MGGA).
+ * @param[in] nspin Number of spin channels (1 for RKS, 2 for UKS).
+ * @param[in] level XC derivative level (0=LDA, 1=GGA, 2=MGGA).
+ * @param[in] ao Evaluated AO values and derivatives, shape `(ncomp, npt, nao)` row-major.
+ * @param[in] weights Quadrature weights, length `npt`.
+ * @param[in] rho_a Spin-alpha (or total) density array: `(npt,)` for LDA or `(>= 4, npt)` for GGA/MGGA.
+ * @param[in] rho_b Spin-beta density array (required when `nspin == 2`, else `NULL`).
+ * @param[in] exc XC energy density per electron, length `npt`.
+ * @param[in] vrho First density derivative, shape `(npt,)` for `nspin == 1` or `(npt, 2)` for `nspin == 2`.
+ * @param[in] vsigma First gradient derivative, shape `(npt,)` or `(npt, 3)` (required when `level >= 1`).
+ * @param[in] vtau Optional kinetic energy derivative, shape `(npt,)` or `(npt, 2)` (for `level >= 2`).
+ * @param[in] nthreads Number of OpenMP worker threads.
+ * @param[out] nelec_out Integrated electron count per spin channel, length `nspin`.
+ * @param[out] exc_out Total integrated XC energy in Hartree, length 1.
+ * @param[out] vmat_out Output AO XC potential matrices, shape `(nspin, nao, nao)` row-major.
+ * @return 0 on success, or non-zero on invalid arguments or allocation failure.
+ */
+int gdft_xc_vxc_grid(const void *blas, int64_t npt, int64_t nao, int64_t ncomp, int nspin, int level,
+    const double *ao, const double *weights, const double *rho_a, const double *rho_b, const double *exc,
+    const double *vrho, const double *vsigma, const double *vtau, int nthreads, double *nelec_out,
+    double *exc_out, double *vmat_out);
+
 #ifdef __cplusplus
 }
 #endif

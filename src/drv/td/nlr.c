@@ -419,7 +419,9 @@ static void nlr_krylov_cfg(const nlr_ctx *ctx, int symmetric, int64_t dim, gdft_
     lcfg->maxsub = cap < dim ? cap : dim;
     if (lcfg->maxsub < 8)
         lcfg->maxsub = dim < 8 ? dim : 8;
-    lcfg->tol = ctx->cfg.resp_tol;
+    lcfg->tol = ctx->cfg.resp_tol > 1e-13 ? (ctx->cfg.resp_tol * 1e-3) : ctx->cfg.resp_tol;
+    if (lcfg->tol < 1e-13)
+        lcfg->tol = 1e-13;
     lcfg->res_slop = ctx->cfg.res_slop;
     lcfg->diag_flr = ctx->cfg.diag_flr;
     lcfg->dir_flr = ctx->cfg.dir_flr;
@@ -1282,6 +1284,7 @@ int gdft_nlr_beta(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega1, d
         const int neg_a = (omega1 + omega2) > 0.0;
         const int neg_b = omega1 < 0.0;
         const int neg_c = omega2 < 0.0;
+        const int sym_ab = (same_s1 && same_21 && !neg_a && !neg_b && !neg_c);
         const double *fb_ptrs[3] = { pb[0].rho, pb[1].rho, pb[2].rho };
         double *pot_ptrs[3] = {
             is_dft ? xc_pot : NULL,
@@ -1289,14 +1292,17 @@ int gdft_nlr_beta(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega1, d
             is_dft ? xc_pot + 10 * ctx.op.np : NULL
         };
         for (int a = 0; a < 3 && !rc; a++) {
+            const int b0 = sym_ab ? a : 0;
             if (is_dft)
-                rc = nlr_xc3_batch(&ctx, pa[a].rho, 3, fb_ptrs, pot_ptrs);
-            for (int b = 0; b < 3 && !rc; b++) {
+                rc = nlr_xc3_batch(&ctx, pa[a].rho, 3 - b0, fb_ptrs + b0, pot_ptrs + b0);
+            for (int b = b0; b < 3 && !rc; b++) {
                 for (int c = 0; c < 3 && !rc; c++) {
                     double val = nlr_beta_2n1_elem(&ctx, &pa[a], neg_a, &pb[b], neg_b, &pc[c], neg_c);
                     if (is_dft)
                         val -= nlr_xc_dot(&ctx, pot_ptrs[b], pc[c].rho);
                     out->beta[9 * a + 3 * b + c] = val;
+                    if (sym_ab && a != b)
+                        out->beta[9 * b + 3 * a + c] = val;
                 }
             }
         }

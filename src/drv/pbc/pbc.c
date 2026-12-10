@@ -991,13 +991,13 @@ static int pbc_scf_loop(const pbc_scf_ctx_t *c, double *F_R, double *D_R, double
 }
 
 /* Weight unit-cell quadrature points by their supercell Becke partition fraction so the integral covers one unit cell. */
-static void pbc_becke_uc_mask(int natm, int n_sup, const double *xyz_sup, gdft_grid *uc_grid, int nth) {
-    if (!uc_grid || uc_grid->nblk <= 0 || natm <= 0 || n_sup <= natm) return;
+static int pbc_becke_uc_mask(int natm, int n_sup, const double *xyz_sup, gdft_grid *uc_grid, int nth) {
+    if (!uc_grid || uc_grid->nblk <= 0 || natm <= 0 || n_sup <= natm) return 0;
     const int64_t npts = uc_grid->blks[uc_grid->nblk];
-    if (npts <= 0) return;
+    if (npts <= 0) return 0;
     const gdft_mark bmk = gdft_arena_mark();
     double *inv_r = gdft_take_zeros((size_t)(n_sup * n_sup) * sizeof(double));
-    if (!inv_r) { gdft_arena_free(bmk); return; }
+    if (!inv_r) { gdft_arena_free(bmk); return -1; }
     for (int a = 0; a < n_sup; a++)
         for (int b = a + 1; b < n_sup; b++) {
             const double dx = xyz_sup[3 * a + 0] - xyz_sup[3 * b + 0];
@@ -1007,12 +1007,14 @@ static void pbc_becke_uc_mask(int natm, int n_sup, const double *xyz_sup, gdft_g
             if (d > 1.0e-12) inv_r[a * n_sup + b] = inv_r[b * n_sup + a] = 1.0 / d;
         }
     (void)nth;
+    int alloc_err = 0;
 #ifdef _OPENMP
-#pragma omp parallel num_threads(nth)
+#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
 #endif
     {
         const gdft_mark tmk = gdft_arena_mark();
         double *ra = gdft_take((size_t)n_sup * sizeof(double));
+        if (!ra) alloc_err = 1;
 #ifdef _OPENMP
 #pragma omp for schedule(static)
 #endif
@@ -1050,13 +1052,14 @@ static void pbc_becke_uc_mask(int natm, int n_sup, const double *xyz_sup, gdft_g
         gdft_arena_free(tmk);
     }
     gdft_arena_free(bmk);
+    return alloc_err ? -1 : 0;
 }
 
 static int pbc_init_uc_grid(const gdft_job *job, const gdft_mol *m_uc, const gdft_mol *msup,
     int natm, int n_sup, const double *xyz_sup, int cache_ord, int nth, gdft_grid *uc_grid) {
     gdft_grid_init(uc_grid, m_uc, cache_ord, nth);
     if (uc_grid->nblk <= 0) return 0;
-    pbc_becke_uc_mask(natm, n_sup, xyz_sup, uc_grid, nth);
+    if (pbc_becke_uc_mask(natm, n_sup, xyz_sup, uc_grid, nth) != 0) return -1;
     free(uc_grid->fns);
     free(uc_grid->cache);
     uc_grid->fns = calloc((size_t)(uc_grid->nblk * msup->nao), sizeof(int64_t));

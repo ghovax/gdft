@@ -7,7 +7,7 @@
 #include "../tbls.h"
 #include "gdft/gdft_arena.h"
 #include "gdft_hint.h"
-#if defined(__aarch64__) || defined(_M_ARM64)
+#if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
 #elif defined(__AVX2__) && defined(__FMA__)
 #include <immintrin.h>
@@ -2217,8 +2217,8 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
         return -1;
     }
 
-    const int prev_thr = (s->bl->get_threads && s->nthreads > 1) ? s->bl->get_threads() : 0;
-    if (prev_thr > 0)
+    const int prev_thr = (s->bl->get_threads && s->bl->set_threads && s->nthreads > 1) ? s->bl->get_threads() : 0;
+    if (prev_thr > 0 && s->bl->set_threads)
         s->bl->set_threads(s->nthreads);
 
     /* 1) Surface electrostatic potential at exposed points: V = V_nuc - V_elec. */
@@ -2228,7 +2228,7 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
     else
         memset(s->volt, 0, (size_t)np * sizeof(double));
     if (solv_vpot(s, m, dens, -1.0, s->volt)) {
-        if (prev_thr > 0)
+        if (prev_thr > 0 && s->bl->set_threads)
             s->bl->set_threads(prev_thr);
         gdft_arena_free(dm);
         return -1;
@@ -2363,7 +2363,7 @@ static int dd_fock_core(struct gdft_solv *s, const gdft_mol *m, const double *de
         }
     }
 
-    if (prev_thr > 0)
+    if (prev_thr > 0 && s->bl->set_threads)
         s->bl->set_threads(prev_thr);
     gdft_arena_free(dm);
     return status ? -1 : 0;
@@ -2575,8 +2575,8 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
     if (s->is_dd)
         return dd_fock_core(s, m, dens, 1, s->eps, s->scl, fock, energy, 0);
     const int64_t np = s->np;
-    const int prev_thr = (s->bl->get_threads && s->nthreads > 1) ? s->bl->get_threads() : 0;
-    if (prev_thr > 0)
+    const int prev_thr = (s->bl->get_threads && s->bl->set_threads && s->nthreads > 1) ? s->bl->get_threads() : 0;
+    if (prev_thr > 0 && s->bl->set_threads)
         s->bl->set_threads(s->nthreads);
     const int64_t rows = s->rows;
     solv_pack_dens(s, dens, s->d_pack);
@@ -2618,7 +2618,7 @@ int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, d
         if (!status)
             solv_scatter_sym(s, s->f_prev, 0.0, fock);
     }
-    if (prev_thr > 0)
+    if (prev_thr > 0 && s->bl->set_threads)
         s->bl->set_threads(prev_thr);
     return status ? -1 : 0;
 }

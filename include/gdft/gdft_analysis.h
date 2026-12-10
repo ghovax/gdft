@@ -326,6 +326,18 @@ int gdft_quad_moment(int natm, int nao, const int *z, const double *xyz_bohr,
 int gdft_dip_origin(int natm, int nao, const int *z, const double *xyz_bohr,
     const double *origin, const double *r_ao, const double *dm_tot, double dip_out[3]);
 
+/**
+ * @brief Transform a 4-index AO electron-repulsion integral tensor to the MO basis via 4-quarter BLAS-3 DGEMM.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] nmo Number of MO orbitals.
+ * @param[in] eri_ao AO ERI tensor `(pq|rs)`, shape `(nao, nao, nao, nao)` row-major.
+ * @param[in] mo_c MO coefficient matrix, shape `(nao, nmo)` row-major.
+ * @param[out] eri_mo Output MO ERI tensor `(ij|kl)`, shape `(nmo, nmo, nmo, nmo)` row-major.
+ * @return 0 on success, or non-zero on invalid arguments or allocation failure.
+ */
+int gdft_eri_ao2mo_4q(const void *blas, int64_t nao, int64_t nmo, const double *eri_ao, const double *mo_c, double *eri_mo);
+
 #ifdef __cplusplus
 }
 #endif

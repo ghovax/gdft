@@ -2278,17 +2278,20 @@ static int pw_build_kbasis(int nx, int ny, int nz, const double *gvec, const dou
 
 /* Analytic Hellmann-Feynman Forces & Local Pseudopotential Stress */
 
-static void pw_build_kbeta(pw_kbasis_t *kb, const pw_nl_spec_t *nl, double vol) {
+static int pw_build_kbeta(pw_kbasis_t *kb, const pw_nl_spec_t *nl, double vol) {
     kb->nchan = nl ? nl->nchan : 0;
     kb->beta = NULL;
     kb->beta_re = NULL;
     kb->beta_im = NULL;
-    if (kb->nchan <= 0) return;
+    if (kb->nchan <= 0) return 0;
     const int npw = kb->npw;
     kb->beta = gdft_take((size_t)kb->nchan * (size_t)npw * sizeof(double complex));
     kb->beta_re = gdft_take((size_t)kb->nchan * (size_t)npw * sizeof(double));
     kb->beta_im = gdft_take((size_t)kb->nchan * (size_t)npw * sizeof(double));
-    if (!kb->beta || !kb->beta_re || !kb->beta_im) return;
+    if (!kb->beta || !kb->beta_re || !kb->beta_im) {
+        kb->nchan = 0;
+        return -1;
+    }
     const double inv_sqrt_vol = 1.0 / sqrt(vol);
     for (int i = 0; i < nl->natm; i++) {
         int np = 0, is_tab = 0;
@@ -2321,6 +2324,7 @@ static void pw_build_kbeta(pw_kbasis_t *kb, const pw_nl_spec_t *nl, double vol) 
             c += nm;
         }
     }
+    return 0;
 }
 
 static double pw_eval_nl_energy(int nk, int nb, const pw_kbasis_t *kbas, const pw_nl_spec_t *nl,
@@ -3033,7 +3037,10 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
             gdft_arena_free(am);
             return -1;
         }
-        pw_build_kbeta(&kbas[ik], &nl, vol);
+        if (pw_build_kbeta(&kbas[ik], &nl, vol) != 0) {
+            gdft_arena_free(am);
+            return -1;
+        }
         if (kbas[ik].npw < min_npw) min_npw = kbas[ik].npw;
     }
     if (nb > min_npw) nb = min_npw;

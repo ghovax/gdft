@@ -232,8 +232,9 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
  * @param[in] env libcint `env` buffer template (at least `env_len` doubles, `env_len >= 7`).
  * @param[in] env_len Number of doubles in `env`.
  * @param[in] nthreads Number of OpenMP worker threads.
+ * @return 0 on success, or non-zero on invalid arguments or allocation failure.
  */
-void gdft_int_mat_grids(int64_t fn, int64_t opt, int64_t wsize, double *out, const double *grids, int64_t ngrids, const int64_t *offs, int64_t nao, int *atm, int64_t natm, int *bas, int64_t nbas, const double *env, int64_t env_len, int64_t nthreads);
+int gdft_int_mat_grids(int64_t fn, int64_t opt, int64_t wsize, double *out, const double *grids, int64_t ngrids, const int64_t *offs, int64_t nao, int *atm, int64_t natm, int *bas, int64_t nbas, const double *env, int64_t env_len, int64_t nthreads);
 /**
  * @brief Contract auxiliary metric derivative matrices with fitting coefficients for nuclear gradients.
  * @param[in] deriv 2-center auxiliary metric derivative matrices, shape `(3, naux, naux)`.
@@ -627,6 +628,25 @@ static inline double gdft_qqr_bound(double q_ij, double q_kl, double dist, doubl
 /* LinK integral-direct Schwarz/QQR-screened exchange matrix build K[mu,nu] = sum_{la,si} (mu la|nu si) D[la,si]. */
 int gdft_link_k(int64_t n, int64_t nsh, const int64_t *sh_off, const double *schwarz,
     const double *eri_4c, const double *D, double tol, int nthreads, double *K_out, int64_t *n_eval_out);
+
+/**
+ * @brief Reconstruct a 4-index ERI tensor block `(ij|kl) = sum_p B[p,i,j] * B[p,k,l]` from DF 3-center factors via BLAS-3 DGEMM.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`).
+ * @param[in] facs Density-fitting 3-center factors, shape `(nfit, nao, nao)` row-major.
+ * @param[in] nfit Number of auxiliary fitting functions.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] i0 Starting AO index for index `i`.
+ * @param[in] ni Number of AO indices for index `i`.
+ * @param[in] j0 Starting AO index for index `j`.
+ * @param[in] nj Number of AO indices for index `j`.
+ * @param[in] k0 Starting AO index for index `k`.
+ * @param[in] nk Number of AO indices for index `k`.
+ * @param[in] l0 Starting AO index for index `l`.
+ * @param[in] nl Number of AO indices for index `l`.
+ * @param[out] out Output 4-index ERI block, shape `(ni, nj, nk, nl)` row-major.
+ * @return 0 on success, or non-zero on invalid arguments or allocation failure.
+ */
+int gdft_eri_df_reconstruct(const void *blas, const double *facs, int64_t nfit, int64_t nao, int64_t i0, int64_t ni, int64_t j0, int64_t nj, int64_t k0, int64_t nk, int64_t l0, int64_t nl, double *out);
 
 #ifdef __cplusplus
 }

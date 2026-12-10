@@ -326,3 +326,41 @@ int gdft_dip_origin(int natm, int nao, const int *z, const double *xyz_bohr,
     }
     return 0;
 }
+
+int gdft_eri_ao2mo_4q(const void *blas, int64_t nao, int64_t nmo, const double *eri_ao, const double *mo_c,
+    double *eri_mo) {
+    GDFT_SPAN_FN("analysis");
+    if (!blas || nao < 0 || nmo < 0)
+        return -1;
+    if (nao == 0 || nmo == 0)
+        return 0;
+    if (!eri_ao || !mo_c || !eri_mo)
+        return -1;
+    const gdft_blas *bl = (const gdft_blas *)blas;
+    if (!bl->dgemm)
+        return -1;
+    const int64_t n2 = nao * nao;
+    const int64_t n3 = n2 * nao;
+    const int64_t m2 = nmo * nmo;
+    const int64_t m3 = m2 * nmo;
+    const gdft_mark mk = gdft_arena_mark();
+    double *t1 = gdft_take((size_t)n3 * (size_t)nmo * sizeof(double));
+    double *t2 = gdft_take((size_t)n2 * (size_t)m2 * sizeof(double));
+    double *t3 = gdft_take((size_t)nmo * (size_t)nao * (size_t)m2 * sizeof(double));
+    if (!t1 || !t2 || !t3) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n3, nmo, nao, 1.0, eri_ao, nao, mo_c, nmo, 0.0, t1, nmo);
+    for (int64_t pq = 0; pq < n2; pq++) {
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, nao, 1.0, mo_c, nmo,
+            t1 + (size_t)pq * (size_t)nao * (size_t)nmo, nmo, 0.0, t2 + (size_t)pq * (size_t)m2, nmo);
+    }
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nao * m2, nao, 1.0, mo_c, nmo, t2, nao * m2, 0.0, t3, nao * m2);
+    for (int64_t i = 0; i < nmo; i++) {
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, m2, nao, 1.0, mo_c, nmo,
+            t3 + (size_t)i * (size_t)nao * (size_t)m2, m2, 0.0, eri_mo + (size_t)i * (size_t)m3, m2);
+    }
+    gdft_arena_free(mk);
+    return 0;
+}

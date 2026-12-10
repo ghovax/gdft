@@ -632,12 +632,14 @@ void gdft_nuc_grad(int64_t fn, int64_t opt, int64_t wsize, double *out, const in
             out[3 * atom + c] *= -2.0 * (double)atm[atom * 6];
 }
 
-void gdft_int_mat_grids(int64_t fn, int64_t opt, int64_t wsize, double *out, const double *grids, int64_t ngrids,
+int gdft_int_mat_grids(int64_t fn, int64_t opt, int64_t wsize, double *out, const double *grids, int64_t ngrids,
     const int64_t *offs, int64_t nao, int *atm, int64_t natm, int *bas, int64_t nbas, const double *env,
     int64_t env_len, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
-    if (!out || !grids || ngrids <= 0 || !offs || nao <= 0 || nbas <= 0 || !env || env_len < 7)
-        return;
+    if (ngrids == 0)
+        return 0;
+    if (!out || !grids || ngrids < 0 || !offs || nao <= 0 || nbas <= 0 || !env || env_len < 7)
+        return -1;
     const int64_t max = max_sh(offs, nbas);
     const int64_t nn = nao * nao;
     int64_t nth = nthreads > 0 ? nthreads : 1;
@@ -648,13 +650,16 @@ void gdft_int_mat_grids(int64_t fn, int64_t opt, int64_t wsize, double *out, con
     if (nth < 1)
         nth = 1;
     (void)nth;
-#pragma omp parallel num_threads(nth)
+    int alloc_err = 0;
+#pragma omp parallel num_threads(nth) reduction(| : alloc_err)
     {
         GDFT_SPAN_WORK("ints");
         const gdft_mark tmk = gdft_arena_mark();
         double *env_loc = gdft_take((size_t)env_len * sizeof(double));
         double *blk = scr(0, max * max), *work = scr(1, wsize);
-        if (env_loc)
+        if (!env_loc)
+            alloc_err = 1;
+        else
             memcpy(env_loc, env, (size_t)env_len * sizeof(double));
 #pragma omp for schedule(static)
         for (int64_t g = 0; g < ngrids; g++) {
@@ -696,6 +701,7 @@ void gdft_int_mat_grids(int64_t fn, int64_t opt, int64_t wsize, double *out, con
         }
         gdft_arena_free(tmk);
     }
+    return alloc_err ? -1 : 0;
 }
 
 /* Four-center derivative integrals contracted with densities. */
@@ -7232,4 +7238,51 @@ void gdft_shell_extents(const int *atm, int64_t natm, const int *bas, int64_t nb
             }
         }
     }
+}
+
+int gdft_eri_df_reconstruct(const void *blas, const double *facs, int64_t nfit, int64_t nao, int64_t i0, int64_t ni,
+    int64_t j0, int64_t nj, int64_t k0, int64_t nk, int64_t l0, int64_t nl, double *out) {
+    GDFT_SPAN_FN("ints");
+    if (!blas || !facs || !out || nfit < 0 || nao <= 0)
+        return -1;
+    if (i0 < 0 || ni < 0 || i0 + ni > nao || j0 < 0 || nj < 0 || j0 + nj > nao
+        || k0 < 0 || nk < 0 || k0 + nk > nao || l0 < 0 || nl < 0 || l0 + nl > nao)
+        return -1;
+    const int64_t m_ij = ni * nj;
+    const int64_t n_kl = nk * nl;
+    if (m_ij == 0 || n_kl == 0)
+        return 0;
+    if (nfit == 0) {
+        memset(out, 0, (size_t)m_ij * (size_t)n_kl * sizeof(double));
+        return 0;
+    }
+    const gdft_blas *bl = (const gdft_blas *)blas;
+    if (!bl->dgemm)
+        return -1;
+    const int64_t nn = nao * nao;
+    if (i0 == 0 && ni == nao && j0 == 0 && nj == nao && k0 == 0 && nk == nao && l0 == 0 && nl == nao) {
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nn, nn, nfit, 1.0, facs, nn, facs, nn, 0.0, out, nn);
+        return 0;
+    }
+    const gdft_mark mk = gdft_arena_mark();
+    double *a = gdft_take((size_t)nfit * (size_t)m_ij * sizeof(double));
+    double *b = gdft_take((size_t)nfit * (size_t)n_kl * sizeof(double));
+    if (!a || !b) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t p = 0; p < nfit; p++) {
+        const double *fp = facs + (size_t)p * (size_t)nn;
+        double *ap = a + (size_t)p * (size_t)m_ij;
+        for (int64_t i = 0; i < ni; i++)
+            memcpy(ap + (size_t)i * (size_t)nj, fp + (size_t)(i0 + i) * (size_t)nao + (size_t)j0,
+                (size_t)nj * sizeof(double));
+        double *bp = b + (size_t)p * (size_t)n_kl;
+        for (int64_t k = 0; k < nk; k++)
+            memcpy(bp + (size_t)k * (size_t)nl, fp + (size_t)(k0 + k) * (size_t)nao + (size_t)l0,
+                (size_t)nl * sizeof(double));
+    }
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m_ij, n_kl, nfit, 1.0, a, m_ij, b, n_kl, 0.0, out, n_kl);
+    gdft_arena_free(mk);
+    return 0;
 }

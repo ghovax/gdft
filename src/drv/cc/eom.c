@@ -10,9 +10,9 @@
 
 /* Hessenberg reduction + Francis QR (EISPACK elmhes/hqr2) for small real non-symmetric matrices (n <= 32).
  * Returns 0 on convergence, writing eigenvalues (wr, wi) and right eigenvectors in columns of z[n*n]. */
-static void eom_hqr2_backsub(int n, double *a, const double *wr, const double *wi, double norm, double *z) {
+static int eom_hqr2_backsub(int n, double *a, const double *wr, const double *wi, double norm, double *z) {
     if (norm == 0.0)
-        return;
+        return 0;
     for (int en = n - 1; en >= 0; en--) {
         double p = wr[en], q = wi[en];
         if (q == 0.0) {
@@ -46,6 +46,10 @@ static void eom_hqr2_backsub(int n, double *a, const double *wr, const double *w
     }
     const gdft_mark tmark = gdft_arena_mark();
     double *tmp = gdft_take((size_t)n * sizeof(double));
+    if (!tmp) {
+        gdft_arena_free(tmark);
+        return -1;
+    }
     for (int j = n - 1; j >= 0; j--) {
         if (wi[j] != 0.0)
             continue;
@@ -63,6 +67,7 @@ static void eom_hqr2_backsub(int n, double *a, const double *wr, const double *w
             z[i * n + j] = tmp[i] / nrm;
     }
     gdft_arena_free(tmark);
+    return 0;
 }
 
 static int eom_hqr2(int n, double *a, double *wr, double *wi, double *z) {
@@ -274,8 +279,7 @@ static int eom_hqr2(int n, double *a, double *wr, double *wi, double *z) {
             }
         } while (l + 1 < nn);
     }
-    eom_hqr2_backsub(n, a, wr, wi, norm, z);
-    return 0;
+    return eom_hqr2_backsub(n, a, wr, wi, norm, z);
 }
 
 /* Exact EOM-CCSD (Hbar - E_CC) * R matrix-vector product (analytic linearization of CCSD residual). */

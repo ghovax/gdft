@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import io
 import json
 from types import SimpleNamespace
@@ -10,8 +11,9 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
+from ._bridge import require_lib_gdft
 from ._intor import _build_cint_tables
-from .errors import GDFTValidationError
+from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
 from .scf import _SCFBase
 
@@ -317,7 +319,7 @@ def _cubegen_mep(
         vnuc = np.sum(np.where(dist > 1e-12, charges[None, :] / dist, 0.0), axis=1)
     # Electronic potential -Tr(P * <mu | 1/|r - R_g| | nu>) via C11 int1e_grids
     v_g = mol.intor("int1e_grids", grids=pts)
-    velec = np.einsum("gij,ij->g", v_g, dm_tot, optimize=True)
+    velec = v_g.reshape(v_g.shape[0], -1) @ dm_tot.ravel()
     mep = (vnuc - velec).reshape(cc.nx, cc.ny, cc.nz)
     if outfile is not None:
         cc.write(mep, outfile, comment="Molecular electrostatic potential in real space")
@@ -499,27 +501,69 @@ def _fcidump_from_integrals(
         "&END",
     ]
     eri = np.asarray(h2e, dtype=np.float64)
-    if eri.ndim == 4:
-        for i in range(n):
-            for j in range(i + 1):
-                ij = i * (i + 1) // 2 + j
-                for k in range(n):
-                    for l_idx in range(k + 1):
-                        kl = k * (k + 1) // 2 + l_idx
-                        if ij >= kl:
-                            v = float(eri[i, j, k, l_idx])
-                            if abs(v) > float(tol):
-                                lines.append(f"{float_format % v} {i + 1:4d} {j + 1:4d} {k + 1:4d} {l_idx + 1:4d}")
+    tol_f = float(tol)
+    if eri.ndim == 4 and n > 0:
+        tril_i, tril_j = np.tril_indices(n)
+        p_idx, q_idx = np.tril_indices(len(tril_i))
+        ii, jj = tril_i[p_idx], tril_j[p_idx]
+        kk, ll = tril_i[q_idx], tril_j[q_idx]
+        vals = eri[ii, jj, kk, ll]
+        mask = np.abs(vals) > tol_f
+        if np.any(mask):
+            lines.extend(
+                f"{float_format % float(v)} {int(i) + 1:4d} {int(j) + 1:4d} {int(k) + 1:4d} {int(l_) + 1:4d}"
+                for v, i, j, k, l_ in zip(vals[mask], ii[mask], jj[mask], kk[mask], ll[mask], strict=True)
+            )
     h1 = np.asarray(h1e, dtype=np.float64)
-    for i in range(n):
-        for j in range(i + 1):
-            v = float(h1[i, j])
-            if abs(v) > float(tol):
-                lines.append(f"{float_format % v} {i + 1:4d} {j + 1:4d}    0    0")
+    if n > 0:
+        hi, hj = np.tril_indices(n)
+        hvals = h1[hi, hj]
+        hmask = np.abs(hvals) > tol_f
+        if np.any(hmask):
+            lines.extend(
+                f"{float_format % float(v)} {int(i) + 1:4d} {int(j) + 1:4d}    0    0"
+                for v, i, j in zip(hvals[hmask], hi[hmask], hj[hmask], strict=True)
+            )
     lines.append(f"{float_format % float(nuc)}    0    0    0    0")
     text = "\n".join(lines) + "\n"
     _write_text_target(filename, text)
     return text
+
+
+def _eri_ao2mo_4q_c11(mol: Mole, eri_ao: np.ndarray, mo_c: np.ndarray) -> np.ndarray:
+    """Transform a 4-index AO ERI tensor to the MO basis via compiled C11 BLAS-3 ``gdft_eri_ao2mo_4q``."""
+    from ._intor import get_blas_ptr
+
+    eri_c = np.ascontiguousarray(eri_ao, dtype=np.float64)
+    c_arr = np.ascontiguousarray(mo_c, dtype=np.float64)
+    nao, nmo = int(c_arr.shape[0]), int(c_arr.shape[1])
+    eri_mo = np.empty((nmo, nmo, nmo, nmo), dtype=np.float64)
+    lib = require_lib_gdft()
+    fn = lib.gdft_eri_ao2mo_4q
+    if not getattr(lib, "_gdft_eri_ao2mo_4q_bound", False):
+        fn.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn.restype = ctypes.c_int
+        lib._gdft_eri_ao2mo_4q_bound = True
+    rc = int(
+        fn(
+            get_blas_ptr(mol),
+            nao,
+            nmo,
+            eri_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            c_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            eri_mo.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+    )
+    if rc != 0:
+        raise GDFTError(f"gdft_eri_ao2mo_4q failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+    return eri_mo
 
 
 def _fcidump_from_scf(
@@ -537,7 +581,7 @@ def _fcidump_from_scf(
     h1_ao = mf.mol.get_hcore()
     h1_mo = c.T @ h1_ao @ c
     eri_ao = mf.mol.intor("int2e")
-    eri_mo = np.einsum("pi,qj,pqrs,rk,sl->ijkl", c, c, eri_ao, c, c, optimize=True)
+    eri_mo = _eri_ao2mo_4q_c11(mf.mol, eri_ao, c)
     return _fcidump_from_integrals(
         filename,
         h1_mo,

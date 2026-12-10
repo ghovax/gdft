@@ -139,6 +139,86 @@ def _bind_xc_eval_fn(lib: Any) -> Any:
     return fn
 
 
+def _bind_xc_sigma_grid_fn(lib: Any) -> Any:
+    fn = lib.gdft_xc_sigma_grid
+    if not getattr(lib, "_gdft_xc_sigma_grid_bound", False):
+        fn.argtypes = [
+            ctypes.c_int64,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn.restype = ctypes.c_int
+        lib._gdft_xc_sigma_grid_bound = True
+    return fn
+
+
+def _bind_xc_rho_grid_fn(lib: Any) -> Any:
+    fn = lib.gdft_xc_rho_grid
+    if not getattr(lib, "_gdft_xc_rho_grid_bound", False):
+        fn.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int64,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn.restype = ctypes.c_int
+        lib._gdft_xc_rho_grid_bound = True
+    return fn
+
+
+def _bind_xc_vxc_grid_fn(lib: Any) -> Any:
+    fn = lib.gdft_xc_vxc_grid
+    if not getattr(lib, "_gdft_xc_vxc_grid_bound", False):
+        fn.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int64,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+        ]
+        fn.restype = ctypes.c_int
+        lib._gdft_xc_vxc_grid_bound = True
+    return fn
+
+
+_DFT_BLAS_CACHE: Any = None
+
+
+def _dft_blas_ptr(mol: Mole | None) -> Any:
+    global _DFT_BLAS_CACHE
+    from ._intor import get_blas_ptr
+
+    if mol is not None:
+        return get_blas_ptr(mol)
+    if _DFT_BLAS_CACHE is None:
+        _DFT_BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
+    return _DFT_BLAS_CACHE
+
+
 def _eval_xc_c11(
     xc_code: str,
     rho: np.ndarray | tuple[np.ndarray, np.ndarray],
@@ -174,8 +254,20 @@ def _eval_xc_c11(
                 npt = arr.shape[1]
                 rho_c = np.ascontiguousarray(arr[0], dtype=np.float64)
                 if lvl >= 1:
-                    g = arr[1:4]
-                    sig_c = np.ascontiguousarray(np.einsum("kp,kp->p", g, g), dtype=np.float64)
+                    g = np.ascontiguousarray(arr[1:4], dtype=np.float64)
+                    sig_c = np.zeros(npt, dtype=np.float64)
+                    rc = int(
+                        _bind_xc_sigma_grid_fn(lib)(
+                            npt,
+                            1,
+                            g.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                            None,
+                            0,
+                            sig_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                        )
+                    )
+                    if rc != 0:
+                        raise GDFTError(f"gdft_xc_sigma_grid failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
                 else:
                     sig_c = np.zeros(npt, dtype=np.float64)
                 if lvl >= 2:
@@ -213,11 +305,21 @@ def _eval_xc_c11(
             npt = ra.shape[1]
             rho_c = np.ascontiguousarray(np.stack([ra[0], rb[0]], axis=1), dtype=np.float64)
             if lvl >= 1:
-                ga, gb = ra[1:4], rb[1:4]
-                saa = np.einsum("kp,kp->p", ga, ga)
-                sab = np.einsum("kp,kp->p", ga, gb)
-                sbb = np.einsum("kp,kp->p", gb, gb)
-                sig_c = np.ascontiguousarray(np.stack([saa, sab, sbb], axis=1), dtype=np.float64)
+                ga = np.ascontiguousarray(ra[1:4], dtype=np.float64)
+                gb = np.ascontiguousarray(rb[1:4], dtype=np.float64)
+                sig_c = np.zeros((npt, 3), dtype=np.float64)
+                rc = int(
+                    _bind_xc_sigma_grid_fn(lib)(
+                        npt,
+                        2,
+                        ga.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                        gb.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                        0,
+                        sig_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    )
+                )
+                if rc != 0:
+                    raise GDFTError(f"gdft_xc_sigma_grid failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
             else:
                 sig_c = np.zeros((npt, 3), dtype=np.float64)
             if lvl >= 2:
@@ -343,30 +445,41 @@ class NumInt:
         with_lapl: bool = True,
         verbose: Any = None,
     ) -> np.ndarray:
-        r"""Evaluate electron density :math:`\rho(\mathbf{r})` (and gradient / kinetic energy density) from AO and DM."""
-        del mol, non0tab, hermi, verbose
-        ao_arr = np.asarray(ao, dtype=np.float64)
-        dm_arr = np.asarray(dm, dtype=np.float64)
+        r"""Evaluate electron density :math:`\rho(\mathbf{r})` (and gradient / kinetic energy density) via C11."""
+        del non0tab, hermi, verbose
+        ao_arr = np.ascontiguousarray(ao, dtype=np.float64)
+        dm_arr = np.ascontiguousarray(dm, dtype=np.float64)
         xct = xctype.strip().upper()
-        if xct == "LDA" or ao_arr.ndim == 2:
-            ao0 = ao_arr if ao_arr.ndim == 2 else ao_arr[0]
-            c = ao0 @ dm_arr
-            return np.einsum("pi,pi->p", c, ao0, optimize=True)
-        c0 = ao_arr[0] @ dm_arr
-        rho0 = np.einsum("pi,pi->p", c0, ao_arr[0], optimize=True)
-        rho1 = 2.0 * np.einsum("pi,kpi->kp", c0, ao_arr[1:4], optimize=True)
-        if xct == "GGA":
-            return np.vstack([rho0[None, :], rho1])
-        # MGGA
-        tau = 0.5 * sum(np.einsum("pi,pi->p", ao_arr[k] @ dm_arr, ao_arr[k], optimize=True) for k in (1, 2, 3))
-        if with_lapl:
-            if ao_arr.shape[0] >= 10:
-                lapl_ao = ao_arr[4] + ao_arr[7] + ao_arr[9]
-                lapl = 2.0 * np.einsum("pi,pi->p", c0, lapl_ao, optimize=True) + 4.0 * tau
-            else:
-                lapl = np.zeros_like(rho0)
-            return np.vstack([rho0[None, :], rho1, lapl[None, :], tau[None, :]])
-        return np.vstack([rho0[None, :], rho1, tau[None, :]])
+        if ao_arr.ndim == 2:
+            ncomp, npt, nao = 1, int(ao_arr.shape[0]), int(ao_arr.shape[1])
+            level = 0
+        else:
+            ncomp, npt, nao = int(ao_arr.shape[0]), int(ao_arr.shape[1]), int(ao_arr.shape[2])
+            level = 0 if xct == "LDA" else (1 if xct == "GGA" else 2)
+        out_shape: tuple[int, ...] = (
+            (npt,) if level == 0 else ((4, npt) if level == 1 else (6 if with_lapl else 5, npt))
+        )
+        rho_out = np.zeros(out_shape, dtype=np.float64)
+        lib = require_lib_gdft()
+        rc = int(
+            _bind_xc_rho_grid_fn(lib)(
+                _dft_blas_ptr(mol),
+                npt,
+                nao,
+                ncomp,
+                level,
+                1 if with_lapl else 0,
+                ao_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                dm_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                None,
+                0,
+                0,
+                rho_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            )
+        )
+        if rc != 0:
+            raise GDFTError(f"gdft_xc_rho_grid failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+        return rho_out
 
     def eval_rho2(
         self,
@@ -379,40 +492,46 @@ class NumInt:
         with_lapl: bool = True,
         verbose: Any = None,
     ) -> np.ndarray:
-        r"""Evaluate electron density :math:`\rho(\mathbf{r})` from MO coefficients and occupations."""
-        del mol, non0tab, verbose
-        ao_arr = np.asarray(ao, dtype=np.float64)
+        r"""Evaluate electron density :math:`\rho(\mathbf{r})` from MO coefficients and occupations via C11."""
+        del non0tab, verbose
+        ao_arr = np.ascontiguousarray(ao, dtype=np.float64)
         mo_c = np.asarray(mo_coeff, dtype=np.float64)
         occ = np.asarray(mo_occ, dtype=np.float64)
         pos = occ > 0.0
         xct = xctype.strip().upper()
-        npt = ao_arr.shape[0] if ao_arr.ndim == 2 else ao_arr.shape[1]
+        if ao_arr.ndim == 2:
+            ncomp, npt, nao = 1, int(ao_arr.shape[0]), int(ao_arr.shape[1])
+            level = 0
+        else:
+            ncomp, npt, nao = int(ao_arr.shape[0]), int(ao_arr.shape[1]), int(ao_arr.shape[2])
+            level = 0 if xct == "LDA" else (1 if xct == "GGA" else 2)
+        out_shape: tuple[int, ...] = (
+            (npt,) if level == 0 else ((4, npt) if level == 1 else (6 if with_lapl else 5, npt))
+        )
         if not np.any(pos):
-            if xct == "LDA":
-                return np.zeros(npt, dtype=np.float64)
-            if xct == "GGA":
-                return np.zeros((4, npt), dtype=np.float64)
-            return np.zeros((6 if with_lapl else 5, npt), dtype=np.float64)
-        cpos = mo_c[:, pos] * np.sqrt(occ[pos])[None, :]
-        if xct == "LDA" or ao_arr.ndim == 2:
-            ao0 = ao_arr if ao_arr.ndim == 2 else ao_arr[0]
-            psi = ao0 @ cpos
-            return np.einsum("pi,pi->p", psi, psi, optimize=True)
-        psi0 = ao_arr[0] @ cpos
-        rho0 = np.einsum("pi,pi->p", psi0, psi0, optimize=True)
-        dpsi = np.einsum("kpi,ij->kpj", ao_arr[1:4], cpos, optimize=True)
-        rho1 = 2.0 * np.einsum("pi,kpi->kp", psi0, dpsi, optimize=True)
-        if xct == "GGA":
-            return np.vstack([rho0[None, :], rho1])
-        tau = 0.5 * np.einsum("kpi,kpi->p", dpsi, dpsi, optimize=True)
-        if with_lapl:
-            if ao_arr.shape[0] >= 10:
-                lapl_psi = (ao_arr[4] + ao_arr[7] + ao_arr[9]) @ cpos
-                lapl = 2.0 * np.einsum("pi,pi->p", psi0, lapl_psi, optimize=True) + 4.0 * tau
-            else:
-                lapl = np.zeros_like(rho0)
-            return np.vstack([rho0[None, :], rho1, lapl[None, :], tau[None, :]])
-        return np.vstack([rho0[None, :], rho1, tau[None, :]])
+            return np.zeros(out_shape, dtype=np.float64)
+        cpos = np.ascontiguousarray(mo_c[:, pos] * np.sqrt(occ[pos])[None, :], dtype=np.float64)
+        rho_out = np.zeros(out_shape, dtype=np.float64)
+        lib = require_lib_gdft()
+        rc = int(
+            _bind_xc_rho_grid_fn(lib)(
+                _dft_blas_ptr(mol),
+                npt,
+                nao,
+                ncomp,
+                level,
+                1 if with_lapl else 0,
+                ao_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                None,
+                cpos.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                int(cpos.shape[1]),
+                0,
+                rho_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            )
+        )
+        if rc != 0:
+            raise GDFTError(f"gdft_xc_rho_grid failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+        return rho_out
 
     def get_rho(self, mol: Mole, dm: np.ndarray, grids: Any) -> np.ndarray:
         """Evaluate electron density on grid coordinates."""
@@ -448,46 +567,60 @@ class NumInt:
         nset, nao, _ = dm_list.shape
 
         xct = _xc_type(xc_code)
-        deriv = 0 if xct == "LDA" else 1
-        ao = self.eval_ao(mol, coords, deriv=deriv)
-        ao0 = ao if deriv == 0 else ao[0]
+        level = 0 if xct == "LDA" else (1 if xct == "GGA" else 2)
+        deriv = 0 if level == 0 else 1
+        ao = np.ascontiguousarray(self.eval_ao(mol, coords, deriv=deriv), dtype=np.float64)
+        ncomp = 1 if ao.ndim == 2 else int(ao.shape[0])
+        npt = int(coords.shape[0])
+        wts_c = np.ascontiguousarray(weights, dtype=np.float64)
+        lib = require_lib_gdft()
+        vxc_fn = _bind_xc_vxc_grid_fn(lib)
+        blas_p = _dft_blas_ptr(mol)
 
         nelec = np.zeros(nset, dtype=np.float64)
         excsum = np.zeros(nset, dtype=np.float64)
         vmat = np.zeros((nset, nao, nao), dtype=np.float64)
 
         for i in range(nset):
-            rho = self.eval_rho(mol, ao, dm_list[i], xctype=xct, hermi=hermi, with_lapl=False)
-            rho0 = rho if rho.ndim == 1 else rho[0]
+            rho = np.ascontiguousarray(
+                self.eval_rho(mol, ao, dm_list[i], xctype=xct, hermi=hermi, with_lapl=False), dtype=np.float64
+            )
             exc, vxc, _, _ = self.eval_xc(xc_code, rho, spin=0)
             vrho, vsigma, _, vtau = vxc
-            den = rho0 * weights
-            nelec[i] = float(np.sum(den))
-            excsum[i] = float(np.dot(den, exc))
-            if xct == "LDA":
-                wv = weights * vrho
-                vmat[i] = (ao0 * wv[:, None]).T @ ao0
-            elif xct == "GGA":
-                wv0 = 0.5 * weights * vrho
-                wvg = 2.0 * weights * vsigma
-                aow = ao0 * wv0[:, None]
-                for k in range(3):
-                    aow += ao[k + 1] * (wvg * rho[k + 1])[:, None]
-                v = ao0.T @ aow
-                vmat[i] = v + v.T
-            else:
-                wv0 = 0.5 * weights * vrho
-                wvg = 2.0 * weights * vsigma
-                aow = ao0 * wv0[:, None]
-                for k in range(3):
-                    aow += ao[k + 1] * (wvg * rho[k + 1])[:, None]
-                v = ao0.T @ aow
-                v = v + v.T
-                if vtau is not None:
-                    wvt = 0.5 * weights * vtau
-                    for k in range(1, 4):
-                        v += (ao[k] * wvt[:, None]).T @ ao[k]
-                vmat[i] = v
+            exc_c = np.ascontiguousarray(exc, dtype=np.float64)
+            vrho_c = np.ascontiguousarray(vrho, dtype=np.float64)
+            vsig_c = np.ascontiguousarray(vsigma, dtype=np.float64) if vsigma is not None else None
+            vtau_c = np.ascontiguousarray(vtau, dtype=np.float64) if vtau is not None else None
+            ne_i = np.zeros(1, dtype=np.float64)
+            ex_i = np.zeros(1, dtype=np.float64)
+            vm_i = np.zeros((nao, nao), dtype=np.float64)
+            rc = int(
+                vxc_fn(
+                    blas_p,
+                    npt,
+                    nao,
+                    ncomp,
+                    1,
+                    level,
+                    ao.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    wts_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    rho.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    None,
+                    exc_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    vrho_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    vsig_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vsig_c is not None else None,
+                    vtau_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vtau_c is not None else None,
+                    0,
+                    ne_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    ex_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    vm_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                )
+            )
+            if rc != 0:
+                raise GDFTError(f"gdft_xc_vxc_grid failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+            nelec[i] = float(ne_i[0])
+            excsum[i] = float(ex_i[0])
+            vmat[i] = vm_i
 
         if single:
             return float(nelec[0]), float(excsum[0]), vmat[0]
@@ -522,49 +655,65 @@ class NumInt:
         nset, nao, _ = dma_list.shape
 
         xct = _xc_type(xc_code)
-        deriv = 0 if xct == "LDA" else 1
-        ao = self.eval_ao(mol, coords, deriv=deriv)
-        ao0 = ao if deriv == 0 else ao[0]
+        level = 0 if xct == "LDA" else (1 if xct == "GGA" else 2)
+        deriv = 0 if level == 0 else 1
+        ao = np.ascontiguousarray(self.eval_ao(mol, coords, deriv=deriv), dtype=np.float64)
+        ncomp = 1 if ao.ndim == 2 else int(ao.shape[0])
+        npt = int(coords.shape[0])
+        wts_c = np.ascontiguousarray(weights, dtype=np.float64)
+        lib = require_lib_gdft()
+        vxc_fn = _bind_xc_vxc_grid_fn(lib)
+        blas_p = _dft_blas_ptr(mol)
 
         nelec = np.zeros((2, nset), dtype=np.float64)
         excsum = np.zeros(nset, dtype=np.float64)
         vmat = np.zeros((2, nset, nao, nao), dtype=np.float64)
 
         for i in range(nset):
-            rhoa = self.eval_rho(mol, ao, dma_list[i], xctype=xct, hermi=hermi, with_lapl=False)
-            rhob = self.eval_rho(mol, ao, dmb_list[i], xctype=xct, hermi=hermi, with_lapl=False)
-            ra0 = rhoa if rhoa.ndim == 1 else rhoa[0]
-            rb0 = rhob if rhob.ndim == 1 else rhob[0]
+            rhoa = np.ascontiguousarray(
+                self.eval_rho(mol, ao, dma_list[i], xctype=xct, hermi=hermi, with_lapl=False), dtype=np.float64
+            )
+            rhob = np.ascontiguousarray(
+                self.eval_rho(mol, ao, dmb_list[i], xctype=xct, hermi=hermi, with_lapl=False), dtype=np.float64
+            )
             exc, vxc, _, _ = self.eval_xc(xc_code, (rhoa, rhob), spin=1)
             vrho, vsigma, _, vtau = vxc
-            dena = ra0 * weights
-            denb = rb0 * weights
-            nelec[0, i] = float(np.sum(dena))
-            nelec[1, i] = float(np.sum(denb))
-            excsum[i] = float(np.dot(dena + denb, exc))
-            if xct == "LDA":
-                vmat[0, i] = (ao0 * (weights * vrho[:, 0])[:, None]).T @ ao0
-                vmat[1, i] = (ao0 * (weights * vrho[:, 1])[:, None]).T @ ao0
-            else:
-                aowa = ao0 * (0.5 * weights * vrho[:, 0])[:, None]
-                aowb = ao0 * (0.5 * weights * vrho[:, 1])[:, None]
-                for k in range(3):
-                    wa = weights * (2.0 * vsigma[:, 0] * rhoa[k + 1] + vsigma[:, 1] * rhob[k + 1])
-                    wb = weights * (2.0 * vsigma[:, 2] * rhob[k + 1] + vsigma[:, 1] * rhoa[k + 1])
-                    aowa += ao[k + 1] * wa[:, None]
-                    aowb += ao[k + 1] * wb[:, None]
-                va = ao0.T @ aowa
-                vb = ao0.T @ aowb
-                va = va + va.T
-                vb = vb + vb.T
-                if xct != "GGA" and vtau is not None:
-                    wta = 0.5 * weights * vtau[:, 0]
-                    wtb = 0.5 * weights * vtau[:, 1]
-                    for k in range(1, 4):
-                        va += (ao[k] * wta[:, None]).T @ ao[k]
-                        vb += (ao[k] * wtb[:, None]).T @ ao[k]
-                vmat[0, i] = va
-                vmat[1, i] = vb
+            exc_c = np.ascontiguousarray(exc, dtype=np.float64)
+            vrho_c = np.ascontiguousarray(vrho, dtype=np.float64)
+            vsig_c = np.ascontiguousarray(vsigma, dtype=np.float64) if vsigma is not None else None
+            vtau_c = np.ascontiguousarray(vtau, dtype=np.float64) if vtau is not None else None
+            ne_i = np.zeros(2, dtype=np.float64)
+            ex_i = np.zeros(1, dtype=np.float64)
+            vm_i = np.zeros((2, nao, nao), dtype=np.float64)
+            rc = int(
+                vxc_fn(
+                    blas_p,
+                    npt,
+                    nao,
+                    ncomp,
+                    2,
+                    level,
+                    ao.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    wts_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    rhoa.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    rhob.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    exc_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    vrho_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    vsig_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vsig_c is not None else None,
+                    vtau_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vtau_c is not None else None,
+                    0,
+                    ne_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    ex_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    vm_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                )
+            )
+            if rc != 0:
+                raise GDFTError(f"gdft_xc_vxc_grid failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+            nelec[0, i] = float(ne_i[0])
+            nelec[1, i] = float(ne_i[1])
+            excsum[i] = float(ex_i[0])
+            vmat[0, i] = vm_i[0]
+            vmat[1, i] = vm_i[1]
 
         if single:
             return nelec[:, 0], float(excsum[0]), vmat[:, 0]
