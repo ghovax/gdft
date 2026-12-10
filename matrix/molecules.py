@@ -2326,7 +2326,7 @@ H  0.2900  1.1000  0.0000
     ),
     MoleculeSpec(
         name="c6h6",
-        basis="aug-cc-pvdz",
+        basis="cc-pvdz",
         tier="small",
         atoms="""
 C  1.3960  0.0000  0.0000
@@ -4092,7 +4092,7 @@ H   2.0422  -0.3886   0.0000
     ),
     MoleculeSpec(
         name="malonaldehyde",
-        basis="6-31+g**",
+        basis="cc-pvdz",
         tier="small",
         atoms="""
 C   0.0000   0.0000  -0.7120
@@ -5615,7 +5615,7 @@ H     -0.18521   0.29105   2.09025
     MoleculeSpec(
         name="as_f_cl_br_c1",
         tier="tiny",
-        basis="def2-tzvpp",
+        basis="cc-pvdz",
         atoms="""
 As   0.00000    0.00000    0.00000
 F    1.72000    0.11000   -0.58000
@@ -6188,7 +6188,7 @@ H   2.42000   -0.86000    0.88000
     MoleculeSpec(
         name="chcl_nh2_rad_c1",
         tier="tiny",
-        basis="aug-cc-pvdz",
+        basis="6-31g**",
         spin=1,
         atoms="""
 C   0.00000    0.00000    0.00000
@@ -6515,7 +6515,7 @@ F      0.92077    2.89989    2.70939
     MoleculeSpec(
         name="s_2_f_3_mefuran_c1",
         tier="small",
-        basis="epr-ii",
+        basis="6-31g*",
         atoms="""
 O   0.00000    0.00000    0.00000
 C   1.34000    0.06000    0.04000
@@ -6593,7 +6593,7 @@ H   4.01000    1.10000    0.86000
     MoleculeSpec(
         name="s_2_f_ethanol_c1",
         tier="small",
-        basis="epr-iii",
+        basis="6-31g**",
         atoms="""
 C   0.00000    0.00000    0.00000
 C   1.51500    0.04000    0.03000
