@@ -273,3 +273,44 @@ def test_sac_frozen_atom_opt_in_memory() -> None:
     assert calc.all_conv is True
     assert float(np.max(np.abs(pos1[frozen] - pos0[frozen]))) < 1e-12
     assert float(np.max(np.linalg.norm(pos1[8:] - pos0[8:], axis=1))) > 1e-3
+
+
+def test_smearing_hartree_units() -> None:
+    """Verify scf.addons.smearing_ sets Hartree sigma directly (not Kelvin) and converges."""
+    mol = gdft.M(
+        atom="Pt 0.0 0.0 0.0; H 0.0 1.05 1.13; H 0.0 -1.05 1.13",
+        basis={"Pt": "lanl2dz", "H": "6-31g*"},
+        ecp={"Pt": "lanl2dz"},
+        unit="Angstrom",
+    )
+    sigma = 0.005
+    mf = gdft.scf.addons.smearing_(gdft.dft.RKS(mol, xc="pbe", nthreads=2), sigma=sigma)
+    assert np.isclose(mf.fermi, sigma, rtol=0.0, atol=1e-15)
+    mf.run()
+    assert mf.converged is True
+    assert np.isfinite(mf.e_tot)
+
+    mf_ref = gdft.dft.RKS(mol, xc="pbe", nthreads=2)
+    mf_ref.fermi = sigma
+    mf_ref.run()
+    assert mf_ref.converged is True
+    assert np.isclose(mf.e_tot, mf_ref.e_tot, rtol=0.0, atol=1e-10)
+
+
+def test_pt_solvation_cpcm_pcm_ddcosmo() -> None:
+    """Verify CPCM, PCM, and ddCOSMO succeed cleanly on Pt (Z=78) complexes."""
+    mol = gdft.M(
+        atom="Pt 0.0 0.0 0.0; H 0.0 1.05 1.13; H 0.0 -1.05 1.13",
+        basis={"Pt": "lanl2dz", "H": "6-31g*"},
+        ecp={"Pt": "lanl2dz"},
+        unit="Angstrom",
+    )
+    mf_gas = gdft.dft.RKS(mol, xc="pbe", nthreads=2).run()
+    assert mf_gas.converged is True
+    assert np.isfinite(mf_gas.e_tot)
+
+    for wrapper in (gdft.solvent.CPCM, gdft.solvent.PCM, gdft.solvent.ddCOSMO):
+        mf = wrapper(gdft.dft.RKS(mol, xc="pbe", nthreads=2), solvent="water").run()
+        assert mf.converged is True
+        assert np.isfinite(mf.e_tot)
+        assert float(mf.e_tot) < float(mf_gas.e_tot)

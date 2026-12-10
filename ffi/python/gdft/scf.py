@@ -19,7 +19,6 @@ from ._bridge import (
     copy_double_ptr,
     require_lib_gdft,
 )
-from ._units import AU_KELVIN
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 
@@ -1933,10 +1932,10 @@ HF = SCF
 
 
 def _smearing_(mf: _SCFBase, sigma: float = 0.005, method: str = "fermi") -> _SCFBase:
-    """Enable Fermi-Dirac electronic smearing on mf (sigma in Hartree -> Kelvin)."""
+    """Enable Fermi-Dirac electronic smearing on mf (sigma in Hartree)."""
     del method
     clone = mf._clone_cfg()
-    clone.fermi = float(sigma) * AU_KELVIN
+    clone.fermi = float(sigma)
     return clone
 
 

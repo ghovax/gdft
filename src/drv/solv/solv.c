@@ -26,12 +26,13 @@ static inline int gdft_tid(void) {
 }
 #endif
 
-/* UFF van der Waals radii in angstrom, from hydrogen to krypton, and their scale in the cavity.
+/* UFF van der Waals radii in angstrom, from hydrogen to nobelium (Z = 1..102), and their scale in the cavity.
  * PySCF-harness mirror note (tests/solv_pyscf.py): pyscf/solvent/pcm.py PCM.build passes
  * radii_table straight to gen_surface, which indexes rad[atomic_number] with coords in bohr --
  * so the harness table must be keyed by int Z with values in bohr (angstrom / BOHR). The engine
  * table here correctly stays in angstrom (BOHR_ANG applied at the cavity build below). */
-static const double UFF_RADII[102] = {
+#define _SOLV_MAX_Z 102
+static const double UFF_RADII[_SOLV_MAX_Z] = {
     1.4430, 1.1810, 1.2255, 1.3725, 2.0415, 1.9255, 1.8300, 1.7500, 1.6820, 1.6215,
     1.4915, 1.5105, 2.2495, 2.1475, 2.0735, 2.0175, 1.9735, 1.9340, 1.9060, 1.6995,
     1.6475, 1.5875, 1.5720, 1.5115, 1.4805, 1.4560, 1.4360, 1.4170, 1.7475, 1.3815,
@@ -57,14 +58,14 @@ static const int64_t _SOLV_DERIV_BLK = 64;
 static const double _SOLV_PAIR_TOL = 1e-13;
 static const double _SOLV_DERIV_TOL = 1e-15;
 
-double gdft_solv_radius(int z) { return z >= 1 && z <= 102 ? (double)UFF_RADII[z - 1] : 0.0; }
+double gdft_solv_radius(int z) { return z >= 1 && z <= _SOLV_MAX_Z ? (double)UFF_RADII[z - 1] : 0.0; }
 
 /* SCRF epsilon floor: a static permittivity below vacuum is unphysical and rejected loudly in gdft_solv_open
  * (eps == 0 means gas phase, which never opens a continuum); eps_inf <= 0 falls back to eps. */
 static const double _solv_eps_min = 1.0;
 
-/* Bondi (1964) van der Waals radii in angstrom, hydrogen to krypton, as in the SMD table of smd.c. */
-static const double _solv_bondi[102] = {
+/* Bondi (1964) van der Waals radii in angstrom, hydrogen to nobelium (Z = 1..102), as in the SMD table of smd.c. */
+static const double _solv_bondi[_SOLV_MAX_Z] = {
     1.20, 1.40, 1.82, 1.53, 1.92, 1.70, 1.55, 1.52, 1.47, 1.54,
     2.27, 1.73, 1.84, 2.10, 1.80, 1.80, 1.75, 1.88, 2.75, 2.31,
     2.16, 1.87, 1.79, 1.89, 1.97, 1.94, 1.92, 1.84, 1.86, 2.10,
@@ -81,7 +82,7 @@ static const double _solv_bondi[102] = {
 /* Unscaled cavity radius in angstrom for element z: UFF by default, Bondi, or the SMD Coulomb radius;
  * unknown elements and models fall back to UFF and 0.0 respectively; the caller applies the Alpha/OFac scale. */
 double gdft_solv_radius_model(int model, int z, double alpha) {
-    if (z < 1 || z > 102)
+    if (z < 1 || z > _SOLV_MAX_Z)
         return 0.0;
     if (model == GDFT_SOLV_RADII_BONDI)
         return (double)_solv_bondi[z - 1];
@@ -255,7 +256,7 @@ static int cavity(struct gdft_solv *s, const gdft_mol *m) {
     int64_t npt = 0;
     for (int a = 0; a < natm && !status; a++) {
         const int z = m->z[a];
-        if (!s->smd && (z < 1 || z > 36)) {
+        if (!s->smd && (z < 1 || z > _SOLV_MAX_Z)) {
             status = 1;
             break;
         }
@@ -1965,7 +1966,7 @@ static int dd_open(struct gdft_solv *s, const gdft_job *job, const gdft_mol *m) 
     const int radii_dflt = !s->radii_model && !(s->radii_scale > 0.0) && !(s->a0 != 0.0);
     for (int a = 0; a < natm; a++) {
         const int z = m->z[a];
-        if (z < 1 || z > 102) {
+        if (z < 1 || z > _SOLV_MAX_Z) {
             gdft_arena_free(dom);
             return -1;
         }
