@@ -44,6 +44,26 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork_child)
 
 
+def _bind_jk() -> Any:
+    lib = require_lib_gdft()
+    if not getattr(lib, "_gdft_exec_jk_bound", False):
+        lib.gdft_exec_jk.argtypes = [
+            ctypes.POINTER(ffi.gdft_mol_spec),
+            ctypes.POINTER(ffi.gdft_scf_cfg),
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ffi.gdft_diag),
+        ]
+        lib.gdft_exec_jk.restype = ctypes.c_int
+        lib._gdft_exec_jk_bound = True
+    return lib
+
+
 class _SCFBase:
     """Shared mean-field interface for RHF/UHF/ROHF/RKS/UKS/ROKS (zero God class)."""
 
@@ -181,6 +201,7 @@ class _SCFBase:
         self.marij_ws: tuple[float, ...] | None = tuple(float(v) for v in marij_ws) if marij_ws is not None else None
         self.grid_level: int = 0
         self.with_df: bool = True
+        self._explicit_df: bool = False
         self.auxbasis: str | None = None
         self._cosx: bool | None = None
         self.rel_model: int = ffi.GDFT_REL_NONE
@@ -500,6 +521,7 @@ class _SCFBase:
         """Enable density fitting (RI) with an optional auxiliary basis set."""
         out = self._clone_cfg()
         out.with_df = True
+        out._explicit_df = True
         out.auxbasis = auxbasis
         return out
 
@@ -701,39 +723,77 @@ class _SCFBase:
         with_j: bool = True,
         with_k: bool = True,
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
-        """Compute Coulomb (J) and/or exchange (K) matrices via C11 density-fitting factors."""
-        del hermi
-        from ._intor import build_df_factors
+        r"""Compute AO-basis Coulomb (:math:`J`) and/or Hartree-Fock exchange (:math:`K`) matrices via compiled C11 ``gdft_exec_jk``.
 
+        Computes exact Schwarz-screened 4-center direct ERIs when density fitting is disabled and
+        density-fitted :math:`J`/`K` when ``density_fit()`` is enabled, supporting both symmetric
+        (``hermi=1``) and general non-symmetric (``hermi=0``) single ``(nao, nao)`` or batched
+        ``(ndm, nao, nao)`` density matrices in atomic units (Hartree).
+
+        Args:
+            mol: Optional :class:`Mole` instance; defaults to ``self.mol``.
+            dm: Density matrix of shape ``(nao, nao)`` or ``(ndm, nao, nao)``; defaults to ``self.make_rdm1()``.
+            hermi: ``1`` for symmetric density matrices, ``0`` for general non-symmetric densities.
+            with_j: Compute Coulomb matrix :math:`J` when ``True``.
+            with_k: Compute exchange matrix :math:`K` when ``True``.
+
+        Returns:
+            Tuple ``(vj, vk)`` in Hartree with the same shape as ``dm`` (or ``None`` for omitted terms).
+        """
         m = mol or self.mol
-        d = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
-        facs = build_df_factors(m, auxbasis=getattr(self, "_aux_basis", None) or None)
+        d = np.ascontiguousarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
+        nao = int(m.nao)
         if d.ndim == 2:
-            vj = np.einsum("pij,pkl,kl->ij", facs, facs, d, optimize=True) if with_j else None
-            vk = np.einsum("pik,pjl,kl->ij", facs, facs, d, optimize=True) if with_k else None
-            return vj, vk
-        if d.ndim == 3:
-            vj = (
-                np.stack([np.einsum("pij,pkl,kl->ij", facs, facs, d[s], optimize=True) for s in range(d.shape[0])])
-                if with_j
-                else None
-            )
-            vk = (
-                np.stack([np.einsum("pik,pjl,kl->ij", facs, facs, d[s], optimize=True) for s in range(d.shape[0])])
-                if with_k
-                else None
-            )
-            return vj, vk
-        raise GDFTValidationError("dm must have 2 or 3 dimensions", code=ffi.GDFT_ERR_PARAM, field="dm")
+            if d.shape != (nao, nao):
+                raise GDFTValidationError(
+                    f"dm shape {d.shape} does not match ({nao}, {nao})", code=ffi.GDFT_ERR_PARAM, field="dm"
+                )
+            ndm = 1
+            d_batch = d.reshape(1, nao, nao)
+        elif d.ndim == 3:
+            if d.shape[1:] != (nao, nao) or d.shape[0] <= 0:
+                raise GDFTValidationError(
+                    f"dm shape {d.shape} does not match (ndm, {nao}, {nao})", code=ffi.GDFT_ERR_PARAM, field="dm"
+                )
+            ndm = int(d.shape[0])
+            d_batch = d
+        else:
+            raise GDFTValidationError("dm must have 2 or 3 dimensions", code=ffi.GDFT_ERR_PARAM, field="dm")
+
+        if not with_j and not with_k:
+            return None, None
+        vj_buf = np.zeros((ndm, nao, nao), dtype=np.float64) if with_j else None
+        vk_buf = np.zeros((ndm, nao, nao), dtype=np.float64) if with_k else None
+        spec, _k1 = m._c_spec()
+        scfg, _k2 = self._c_cfg()
+        scfg.density_fit = 1 if getattr(self, "_explicit_df", False) else 0
+        diag = ffi.gdft_diag()
+        lib = _bind_jk()
+        rc = lib.gdft_exec_jk(
+            ctypes.byref(spec),
+            ctypes.byref(scfg),
+            ndm,
+            d_batch.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            int(hermi),
+            1 if with_j else 0,
+            1 if with_k else 0,
+            vj_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vj_buf is not None else None,
+            vk_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vk_buf is not None else None,
+            ctypes.byref(diag),
+        )
+        check_rc(rc, diag)
+        if d.ndim == 2:
+            return (vj_buf[0] if vj_buf is not None else None), (vk_buf[0] if vk_buf is not None else None)
+        return vj_buf, vk_buf
 
     def get_j(self, mol: Mole | None = None, dm: Any = None, hermi: int = 1) -> np.ndarray:
-        """Compute Coulomb matrix J via C11 density-fitting factors."""
+        r"""Compute AO-basis Coulomb matrix :math:`J` in Hartree via compiled C11 ``gdft_exec_jk``."""
         vj, _ = self.get_jk(mol=mol, dm=dm, hermi=hermi, with_j=True, with_k=False)
         assert vj is not None
         return vj
 
     def get_k(self, mol: Mole | None = None, dm: Any = None, hermi: int = 1) -> np.ndarray:
-        """Compute Hartree-Fock exchange matrix K via C11 density-fitting factors."""
+        r"""Compute AO-basis Hartree-Fock exchange matrix :math:`K` in Hartree via compiled C11 ``gdft_exec_jk``."""
         _, vk = self.get_jk(mol=mol, dm=dm, hermi=hermi, with_j=False, with_k=True)
         assert vk is not None
         return vk
@@ -1251,23 +1311,23 @@ class _SCFBase:
 
         return cc.CCSD(self, frozen=frozen)
 
-    def TDA(self, nstates: int = 3) -> Any:
+    def TDA(self, nstates: int = 3, **kwargs: Any) -> Any:
         """Return a Tamm-Dancoff approximation (TDA) excited-state driver."""
         from . import tdscf
 
-        return tdscf.TDA(self, nstates=nstates)
+        return tdscf.TDA(self, nstates=nstates, **kwargs)
 
-    def TDHF(self, nstates: int = 3) -> Any:
+    def TDHF(self, nstates: int = 3, **kwargs: Any) -> Any:
         """Return a time-dependent Hartree-Fock (TDHF) excited-state driver."""
         from . import tdscf
 
-        return tdscf.TDHF(self, nstates=nstates)
+        return tdscf.TDHF(self, nstates=nstates, **kwargs)
 
-    def TDDFT(self, nstates: int = 3) -> Any:
+    def TDDFT(self, nstates: int = 3, **kwargs: Any) -> Any:
         """Return a linear-response TD-DFT excited-state driver."""
         from . import tdscf
 
-        return tdscf.TDDFT(self, nstates=nstates)
+        return tdscf.TDDFT(self, nstates=nstates, **kwargs)
 
     def CASSCF(self, ncas: int, nelecas: int | tuple[int, int]) -> Any:
         """Return a CASSCF multireference driver for the given active space."""

@@ -996,7 +996,8 @@ static int root_grad(td_op *op, int paired, const td_roots *r, int64_t at, int t
     return status;
 }
 
-static int td_solve_op(td_op *op, const gdft_job *job, int64_t core, int paired, gdft_res *res) {
+static int td_solve_op(td_op *op, const gdft_job *job, int64_t core, int paired, gdft_res *res, double *x_out,
+    double *y_out) {
     const int64_t o = op->o, v = op->v, dim = o * v;
     int64_t want = job->nstates > 0 ? job->nstates : GDFT_NSTATES;
     if (job->root > want)
@@ -1030,7 +1031,21 @@ static int td_solve_op(td_op *op, const gdft_job *job, int64_t core, int paired,
             st->mult = mult ? 3 : 1;
             slot[mult * total + r] = st;
             const double cut = job->td_print_cut > 0.0 ? job->td_print_cut : GDFT_EXC_CUT;
-            list_pairs(core, o, v, roots[mult].plus + r * dim, paired ? roots[mult].minus + r * dim : NULL, cut, st);
+            const double *vp = roots[mult].plus + r * dim;
+            const double *vm = paired && roots[mult].minus ? roots[mult].minus + r * dim : vp;
+            list_pairs(core, o, v, vp, paired ? roots[mult].minus + r * dim : NULL, cut, st);
+            if (x_out || y_out) {
+                const double inv_s2 = 0.70710678118654752440;
+                const int64_t slot_idx = kept - 1;
+                double *xk = x_out ? x_out + slot_idx * dim : NULL;
+                double *yk = y_out ? y_out + slot_idx * dim : NULL;
+                for (int64_t e = 0; e < dim; e++) {
+                    if (xk)
+                        xk[e] = inv_s2 * 0.5 * (vp[e] + vm[e]);
+                    if (yk)
+                        yk[e] = paired ? inv_s2 * 0.5 * (vp[e] - vm[e]) : 0.0;
+                }
+            }
         }
         if (!status) {
             res->n_ex = (int)kept;
@@ -1362,7 +1377,7 @@ static int utd_tda_matvec(void *vctx, int64_t nvec, const double *x, double *ax)
 }
 
 static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
-    gdft_res *res) {
+    gdft_res *res, double *x_out, double *y_out) {
     GDFT_SPAN_FN("excited");
     const int64_t core = job->nfrozen;
     utd_op u;
@@ -1551,6 +1566,17 @@ static int gdft_utd_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
         st->mult = (m->nel[0] - m->nel[1]) + 1;
         st->ha = energy[idx];
         const double *vp = plus + idx * dim;
+        const double *vm = paired && minus ? minus + idx * dim : vp;
+        if (x_out || y_out) {
+            double *xk = x_out ? x_out + s * dim : NULL;
+            double *yk = y_out ? y_out + s * dim : NULL;
+            for (int64_t e = 0; e < dim; e++) {
+                if (xk)
+                    xk[e] = 0.5 * (vp[e] + vm[e]);
+                if (yk)
+                    yk[e] = paired ? 0.5 * (vp[e] - vm[e]) : 0.0;
+            }
+        }
         if (dip_ao && dip_mo) {
             double d2 = 0.0;
             for (int k = 0; k < 3; k++) {
@@ -1574,21 +1600,28 @@ done:
     return status;
 }
 
+int gdft_td_solve_xy(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
+    gdft_res *res, double *x_out, double *y_out) {
+    GDFT_SPAN_FN("drv");
+    if (!w || !job || !m || !res)
+        return -1;
+    if (m->nspin == 2)
+        return gdft_utd_run(w, job, m, grid, paired, res, x_out, y_out);
+    const int64_t core = job->nfrozen, o = m->nocc - core, v = w->nmo - m->nocc;
+    if (core < 0 || o <= 0 || v <= 0)
+        return -1;
+    td_op op;
+    int status = job->td_ris != 0 ? td_op_init_ris(&op, w, job, m, _TD_OPCAP, core)
+                                  : td_op_init(&op, w, job, m, grid, _TD_OPCAP, core);
+    if (!status)
+        status = td_solve_op(&op, job, core, paired, res, x_out, y_out);
+    td_op_free(&op);
+    return status;
+}
+
 int gdft_td_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
     gdft_res *res) {
-    GDFT_SPAN_FN("drv");
-    if (m->nspin == 2)
-        return gdft_utd_run(w, job, m, grid, paired, res);
-    if (job->td_ris != 0)
-        return gdft_td_ris_wfn(w, job, m, paired, res);
-    const int64_t core = job->nfrozen, o = m->nocc - core, v = w->nmo - m->nocc;
-    td_op op;
-    int status = core >= 0 && o > 0 && v > 0 ? td_op_init(&op, w, job, m, grid, _TD_OPCAP, core) : -1;
-    if (!status)
-        status = td_solve_op(&op, job, core, paired, res);
-    if (core >= 0 && o > 0 && v > 0)
-        td_op_free(&op);
-    return status;
+    return gdft_td_solve_xy(w, job, m, grid, paired, res, NULL, NULL);
 }
 
 int gdft_td_ris_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int paired, gdft_res *res) {
@@ -1597,7 +1630,7 @@ int gdft_td_ris_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, i
     td_op op;
     int status = core >= 0 && o > 0 && v > 0 ? td_op_init_ris(&op, w, job, m, _TD_OPCAP, core) : -1;
     if (!status)
-        status = td_solve_op(&op, job, core, paired, res);
+        status = td_solve_op(&op, job, core, paired, res, NULL, NULL);
     if (core >= 0 && o > 0 && v > 0)
         td_op_free(&op);
     return status;

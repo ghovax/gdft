@@ -18,6 +18,45 @@ from .gto import Mole
 from .scf import _SCFBase
 
 
+class _TdXyRes(ctypes.Structure):
+    _fields_ = [
+        ("converged", ctypes.c_int),
+        ("nstates", ctypes.c_int),
+        ("has_osc", ctypes.c_int),
+        ("unres", ctypes.c_int),
+        ("nocc_a", ctypes.c_int),
+        ("nvir_a", ctypes.c_int),
+        ("nocc_b", ctypes.c_int),
+        ("nvir_b", ctypes.c_int),
+        ("e_gs", ctypes.c_double),
+        ("exc_ha", ctypes.POINTER(ctypes.c_double)),
+        ("osc", ctypes.POINTER(ctypes.c_double)),
+        ("trans_dip", ctypes.POINTER(ctypes.c_double)),
+        ("mult", ctypes.POINTER(ctypes.c_int)),
+        ("x", ctypes.POINTER(ctypes.c_double)),
+        ("y", ctypes.POINTER(ctypes.c_double)),
+    ]
+
+
+def _bind_td_xy() -> Any:
+    lib = require_lib_gdft()
+    if not getattr(lib, "_gdft_td_xy_bound", False):
+        lib.gdft_exec_td_xy.argtypes = [
+            ctypes.POINTER(ffi.gdft_mol_spec),
+            ctypes.POINTER(ffi.gdft_scf_cfg),
+            ctypes.POINTER(ffi.gdft_mf_res),
+            ctypes.POINTER(ffi.gdft_td_cfg),
+            ctypes.c_int,
+            ctypes.POINTER(_TdXyRes),
+            ctypes.POINTER(ffi.gdft_diag),
+        ]
+        lib.gdft_exec_td_xy.restype = ctypes.c_int
+        lib.gdft_td_xy_res_free.argtypes = [ctypes.POINTER(_TdXyRes)]
+        lib.gdft_td_xy_res_free.restype = None
+        lib._gdft_td_xy_bound = True
+    return lib
+
+
 class _TDBase:
     _is_tda: bool = False
 
@@ -51,6 +90,7 @@ class _TDBase:
         self.osc: np.ndarray = np.empty(0, dtype=np.float64)
         self.trans_dip: np.ndarray = np.empty((0, 3), dtype=np.float64)
         self.mult: np.ndarray = np.empty(0, dtype=np.int32)
+        self.xy: list[Any] = []
         self.converged: bool = False
 
     def RIS(self, enabled: bool = True) -> _TDBase:
@@ -77,8 +117,13 @@ class _TDBase:
         """
         job.td_ris = 1 if self.with_ris else 0
 
-    def kernel(self, nstates: int | None = None) -> tuple[np.ndarray, None]:
-        """Solve linear-response excited states and return ``(excitation_energies_ha, None)``."""
+    def kernel(self, nstates: int | None = None) -> tuple[np.ndarray, list[Any]]:
+        r"""Solve linear-response excited states and return ``(excitation_energies_ha, xy)``.
+
+        Populates ``self.xy`` as a PySCF-compatible list of ``(X, Y)`` transition amplitudes
+        normalized so that :math:`\sum (X^2 - Y^2) = 0.5` for restricted references (``1.0``
+        for unrestricted references), with :math:`Y = 0` for TDA.
+        """
         if nstates is not None:
             self.nstates = int(nstates)
         self._scf.validate()
@@ -99,13 +144,15 @@ class _TDBase:
         tcfg.noneq_solv = 1 if self.noneq_solv else 0
 
         mf_ptr = ctypes.byref(self._scf._c_res) if self._scf._c_res is not None else None
-        out = ffi.gdft_td_res()
+        out = _TdXyRes()
         diag = ffi.gdft_diag()
-        rc = require_lib_gdft().gdft_exec_td(
+        lib = _bind_td_xy()
+        rc = lib.gdft_exec_td_xy(
             ctypes.byref(spec),
             ctypes.byref(scfg),
             mf_ptr,
             ctypes.byref(tcfg),
+            1 if self.with_ris else 0,
             ctypes.byref(out),
             ctypes.byref(diag),
         )
@@ -120,9 +167,31 @@ class _TDBase:
             self.osc = copy_double_ptr(out.osc, (n,)) if n > 0 else np.empty(0, dtype=np.float64)
             self.trans_dip = copy_double_ptr(out.trans_dip, (n, 3)) if n > 0 else np.empty((0, 3), dtype=np.float64)
             self.mult = copy_int_ptr(out.mult, (n,)) if n > 0 else np.empty(0, dtype=np.int32)
+            no_a, nv_a = int(out.nocc_a), int(out.nvir_a)
+            no_b, nv_b = int(out.nocc_b), int(out.nvir_b)
+            dim_a, dim_b = no_a * nv_a, no_b * nv_b
+            dim = dim_a + dim_b
+            if n > 0 and dim > 0 and out.x and out.y:
+                x_all = copy_double_ptr(out.x, (n, dim))
+                y_all = copy_double_ptr(out.y, (n, dim))
+                assert x_all is not None and y_all is not None
+                if int(out.unres):
+                    self.xy = [
+                        (
+                            (x_all[s, :dim_a].reshape(no_a, nv_a).copy(), x_all[s, dim_a:].reshape(no_b, nv_b).copy()),
+                            (y_all[s, :dim_a].reshape(no_a, nv_a).copy(), y_all[s, dim_a:].reshape(no_b, nv_b).copy()),
+                        )
+                        for s in range(n)
+                    ]
+                else:
+                    self.xy = [
+                        (x_all[s].reshape(no_a, nv_a).copy(), y_all[s].reshape(no_a, nv_a).copy()) for s in range(n)
+                    ]
+            else:
+                self.xy = []
         finally:
-            require_lib_gdft().gdft_td_res_free(ctypes.byref(out))
-        return self.e, None
+            lib.gdft_td_xy_res_free(ctypes.byref(out))
+        return self.e, self.xy
 
     def __repr__(self) -> str:
         return f"<gdft.tdscf.{type(self).__name__} nstates={self.nstates} converged={self.converged}>"
@@ -139,6 +208,99 @@ class _TDBase:
     def transition_dipole(self) -> np.ndarray:
         """Return transition dipole vectors in atomic units with shape ``(nstates, 3)``."""
         return self.trans_dip.copy()
+
+    def get_nto(
+        self,
+        state: int = 1,
+        threshold: float = 0.3,
+    ) -> tuple[np.ndarray | tuple[np.ndarray, np.ndarray], np.ndarray | tuple[np.ndarray, np.ndarray]]:
+        r"""Compute Natural Transition Orbitals (NTOs) for an excited state via SVD of :math:`X`.
+
+        Follows the PySCF/Martin convention: the excitation amplitude matrix :math:`X_{ia}` is
+        normalized to unit Frobenius norm and decomposed as :math:`X = O \sqrt{\lambda} V^T`,
+        returning eigenvalues :math:`\lambda` (weights summing to 1) and AO-basis NTO coefficients
+        ``[C_occ @ O, C_vir @ V]`` in atomic units.
+
+        Args:
+            state: 1-based excited state index (``state=1`` is the lowest excited state; negative
+                indices count from the end).
+            threshold: Retained for PySCF signature compatibility.
+
+        Returns:
+            Tuple ``(weights, nto_coeff)`` where ``weights`` has shape ``(min(nocc, nvir),)`` and
+            ``nto_coeff`` has shape ``(nao, nocc_act + nvir)`` for restricted references, or pairs
+            ``((weights_a, weights_b), (nto_a, nto_b))`` for unrestricted references.
+        """
+        del threshold
+        if not self.xy:
+            raise GDFTValidationError(
+                "td.xy is empty; call kernel() before get_nto()",
+                code=ffi.GDFT_ERR_STATE,
+                field="xy",
+            )
+        if state == 0:
+            state_id = 0
+        elif state < 0:
+            state_id = state
+        else:
+            state_id = state - 1
+        if state_id < -len(self.xy) or state_id >= len(self.xy):
+            raise GDFTValidationError(
+                f"state={state} out of range for {len(self.xy)} solved states",
+                code=ffi.GDFT_ERR_PARAM,
+                field="state",
+            )
+        if self._scf.mo_coeff is None or self._scf.mo_occ is None:
+            raise GDFTValidationError(
+                "Reference SCF orbitals are unavailable; run SCF before get_nto()",
+                code=ffi.GDFT_ERR_STATE,
+                field="mo_coeff",
+            )
+
+        def _phase(mat: np.ndarray) -> np.ndarray:
+            if mat.size == 0:
+                return mat
+            idx = np.argmax(np.abs(mat), axis=0)
+            flip = mat[idx, np.arange(mat.shape[1])] < 0.0
+            mat[:, flip] *= -1.0
+            return mat
+
+        x_state = self.xy[state_id][0]
+        if isinstance(x_state, tuple):
+            xa, xb = np.asarray(x_state[0], dtype=np.float64), np.asarray(x_state[1], dtype=np.float64)
+            norm = float(np.sqrt(np.sum(xa * xa) + np.sum(xb * xb)))
+            t1a = xa / norm if norm > 0.0 else xa.copy()
+            t1b = xb / norm if norm > 0.0 else xb.copy()
+            ua, sa, vta = np.linalg.svd(t1a)
+            ub, sb, vtb = np.linalg.svd(t1b)
+            nto_oa, nto_va = _phase(ua), _phase(vta.T)
+            nto_ob, nto_vb = _phase(ub), _phase(vtb.T)
+            mo_a, mo_b = (
+                np.asarray(self._scf.mo_coeff[0], dtype=np.float64),
+                np.asarray(self._scf.mo_coeff[1], dtype=np.float64),
+            )
+            occ_a, occ_b = (
+                np.asarray(self._scf.mo_occ[0], dtype=np.float64),
+                np.asarray(self._scf.mo_occ[1], dtype=np.float64),
+            )
+            na_occ = int(np.sum(occ_a > 0.5))
+            nb_occ = int(np.sum(occ_b > 0.5))
+            ca = np.hstack((mo_a[:, self.frozen : na_occ] @ nto_oa, mo_a[:, na_occ:] @ nto_va))
+            cb = np.hstack((mo_b[:, self.frozen : nb_occ] @ nto_ob, mo_b[:, nb_occ:] @ nto_vb))
+            return (sa * sa, sb * sb), (ca, cb)
+
+        t1 = np.asarray(x_state, dtype=np.float64)
+        norm = float(np.linalg.norm(t1))
+        t1 = t1 / norm if norm > 0.0 else t1.copy()
+        u, s, vt = np.linalg.svd(t1)
+        nto_o, nto_v = _phase(u), _phase(vt.T)
+        mo = np.asarray(self._scf.mo_coeff, dtype=np.float64)
+        occ = np.asarray(self._scf.mo_occ, dtype=np.float64)
+        nocc = int(np.sum(occ > 0.5))
+        orbo = mo[:, self.frozen : nocc]
+        orbv = mo[:, nocc:]
+        nto_coeff = np.hstack((orbo @ nto_o, orbv @ nto_v))
+        return s * s, nto_coeff
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
         """Instantiate a downstream method ``cls`` bound to this excited-state object."""
@@ -175,6 +337,7 @@ class _TDBase:
                 conv_tol=self.conv_tol,
                 max_cycle=self.max_cycle,
                 noneq_solv=self.noneq_solv,
+                ris=self.with_ris,
             )
             td_obj.kernel()
             self.e_gs = td_obj.e_gs
@@ -183,6 +346,7 @@ class _TDBase:
             self.osc = td_obj.osc
             self.trans_dip = td_obj.trans_dip
             self.mult = td_obj.mult
+            self.xy = td_obj.xy
             self.converged = td_obj.converged
             return td_obj.e_tot
 

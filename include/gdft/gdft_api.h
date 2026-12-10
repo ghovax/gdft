@@ -281,6 +281,25 @@ typedef struct {
     int *mult; /* (nstates) 1 or 3 */
 } gdft_td_res;
 
+/** @brief Excited-state result including PySCF-normalized (X, Y) transition amplitudes. */
+typedef struct {
+    int converged;     /**< 1 if SCF and TD both converged, 0 otherwise. */
+    int nstates;       /**< Number of solved excited states. */
+    int has_osc;       /**< 1 if transition dipoles and oscillator strengths were computed. */
+    int unres;         /**< 0 for restricted (RHF/RKS), 1 for unrestricted (UHF/UKS). */
+    int nocc_a;        /**< Active (non-frozen) occupied alpha orbitals. */
+    int nvir_a;        /**< Virtual alpha orbitals. */
+    int nocc_b;        /**< Active occupied beta orbitals (0 when restricted). */
+    int nvir_b;        /**< Virtual beta orbitals (0 when restricted). */
+    double e_gs;       /**< Ground-state energy in Hartree. */
+    double *exc_ha;    /**< Excitation energies in Hartree, shape (nstates). */
+    double *osc;       /**< Dimensionless oscillator strengths, shape (nstates). */
+    double *trans_dip; /**< Transition dipoles in atomic units, shape (nstates, 3). */
+    int *mult;         /**< Spin multiplicity (1 or 3; 2S+1 for UKS/UHF), shape (nstates). */
+    double *x;         /**< Excitation amplitudes X, shape (nstates, dim), PySCF-normalized. */
+    double *y;         /**< De-excitation amplitudes Y, shape (nstates, dim), zeros for TDA. */
+} gdft_td_xy_res;
+
 typedef struct {
     int nelecas; /* active electrons */
     int ncas; /* active spatial orbitals */
@@ -511,6 +530,9 @@ void gdft_mp2_res_free(gdft_mp2_res *res);
 void gdft_cc_res_free(gdft_cc_res *res);
 /* Release heap buffers owned by TD-DFT excited-state result `res`. */
 void gdft_td_res_free(gdft_td_res *res);
+
+/** @brief Free all heap buffers owned by a gdft_td_xy_res result. */
+void gdft_td_xy_res_free(gdft_td_xy_res *res);
 /* Release heap buffers owned by CASSCF result `res`. */
 void gdft_cas_res_free(gdft_cas_res *res);
 /* Release heap buffers owned by geometry optimization result `res`. */
@@ -959,6 +981,24 @@ int gdft_exec_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_m
 /** @brief Execute a TD-DFT / TDA / CIS excited-state calculation into `out`; returns 0 on success. */
 int gdft_exec_td(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_td_cfg *cfg,
     gdft_td_res *out, gdft_diag *diag);
+
+/** @brief Execute TDA/TDDFT (standard or minimal-aux TDDFT-ris) returning (X, Y) transition amplitudes.
+ *
+ * When @p ris is non-zero and @p mf is already converged (restricted), runs the minimal s-only auxiliary-basis
+ * TDDFT-ris solver directly on the converged reference orbitals without re-running SCF, full-aux DF, or grid XC.
+ * Amplitudes follow PySCF normalization: sum(X^2 - Y^2) = 0.5 (restricted) or 1.0 (unrestricted), with Y = 0 for TDA.
+ */
+int gdft_exec_td_xy(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_td_cfg *cfg,
+    int ris, gdft_td_xy_res *out, gdft_diag *diag);
+
+/** @brief Compute AO-basis Coulomb (J) and/or Hartree-Fock exchange (K) matrices for one or more density matrices.
+ *
+ * Uses exact Schwarz-screened 4-center direct ERIs when @c scf->density_fit is 0 and density fitting when non-zero.
+ * Supports both symmetric (@p hermi != 0) and general non-symmetric (@p hermi == 0) density matrices of shape
+ * (ndm, nao, nao) in atomic units (Hartree).
+ */
+int gdft_exec_jk(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, int ndm, const double *dm, int hermi, int with_j,
+    int with_k, double *vj_out, double *vk_out, gdft_diag *diag);
 
 /** @brief Execute a multireference CASSCF / MRCI calculation into `out`; returns 0 on success. */
 int gdft_exec_cas(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_cas_cfg *cfg,

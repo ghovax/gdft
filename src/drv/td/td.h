@@ -61,4 +61,6 @@ void td_sym_free(td_sym_blk *sb);
 int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired, double *sum, double *diff);
 int td_grad(td_op *op, const double *x, const double *y, int triplet, int paired, double *grad);
 int gdft_td_ris_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int paired, gdft_res *res);
+int gdft_td_solve_xy(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, int paired,
+    gdft_res *res, double *x_out, double *y_out);
 int td_solve_roots(td_op *op, int64_t want, int triplet, int paired, double *energy, double *x_out, double *y_out);

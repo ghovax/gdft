@@ -4,7 +4,11 @@
 #include "gdft/gdft_common.h"
 #include "priv.h"
 #include "mp2/priv.h"
+#include "td/td.h"
 #include "gdft/gdft_posthf.h"
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include <ctype.h>
 #include <math.h>
 #include <stdio.h>
@@ -813,6 +817,501 @@ int gdft_exec_td(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_m
         }
     }
     free(states);
+    return set_diag(diag, GDFT_OK, "", "");
+}
+
+/* Compute shell-pair Schwarz upper bounds (nbas, nbas) for direct/DF/TD-ris screening. */
+static int api_compute_schwarz(const gdft_job *job, const gdft_mol *m, double *schwarz) {
+    if (!job || !job->ci || !job->ci->eri || !m || !schwarz)
+        return -1;
+    const int nbas = m->nbas;
+    const int64_t npairs = (int64_t)nbas * (nbas + 1) / 2;
+    const gdft_mark am = gdft_arena_mark();
+    int64_t *sh0 = gdft_take((size_t)npairs * sizeof(int64_t));
+    int64_t *sh1 = gdft_take((size_t)npairs * sizeof(int64_t));
+    if (!sh0 || !sh1) {
+        gdft_arena_free(am);
+        return -1;
+    }
+    int64_t idx = 0;
+    for (int i = 0; i < nbas; i++)
+        for (int j = 0; j <= i; j++, idx++) {
+            sh0[idx] = i;
+            sh1[idx] = j;
+        }
+    const int64_t w2 = gdft_query_work(job->ci->eri, 4, (int *)m->atm, m->natm, (int *)m->bas, nbas, (double *)m->env);
+    gdft_schwarz(job->ci->eri, 0, w2, schwarz, m->ao_offs, sh0, sh1, npairs, nbas, (int *)m->atm, m->natm,
+        (int *)m->bas, nbas, (double *)m->env, job->nthreads);
+    gdft_arena_free(am);
+    return 0;
+}
+
+void gdft_td_xy_res_free(gdft_td_xy_res *res) {
+    if (!res)
+        return;
+    free(res->exc_ha);
+    free(res->osc);
+    free(res->trans_dip);
+    free(res->mult);
+    free(res->x);
+    free(res->y);
+    memset(res, 0, sizeof(*res));
+}
+
+int gdft_exec_td_xy(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_td_cfg *cfg,
+    int ris, gdft_td_xy_res *out, gdft_diag *diag) {
+    if (!out)
+        return set_diag(diag, GDFT_ERR_NULL, "out", "output gdft_td_xy_res is NULL");
+    memset(out, 0, sizeof(*out));
+    int rc = gdft_validate_td(mol, scf, cfg, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    rc = validate_parent_mf(mol, mf, diag);
+    if (rc != GDFT_OK)
+        return rc;
+
+    exec_ctx ctx;
+    rc = exec_ctx_build(&ctx, mol, scf, 0, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    if (mf && mf->ckpt.dens)
+        ctx.job.guess = &mf->ckpt;
+    ctx.job.nstates = cfg->nstates;
+    ctx.job.mult = (gdft_mult)cfg->mult;
+    ctx.job.nfrozen = cfg->frozen;
+    ctx.job.td_noneq = cfg->noneq_solv;
+    ctx.job.td_ris = ris ? 1 : 0;
+    if (cfg->conv_tol > 0.0) {
+        ctx.job.td_conv = cfg->conv_tol;
+        ctx.job.td_tol = cfg->conv_tol;
+    }
+    if (cfg->max_cycle > 0)
+        ctx.job.td_maxit = cfg->max_cycle;
+
+    const gdft_blas *bl_saved = ctx.job.bl;
+    gdft_blas_clamp_enter(bl_saved);
+    gdft_pin_threads(ctx.job.nthreads);
+
+    gdft_mol m;
+    if (gdft_mol_init(&m, &ctx.job) != 0) {
+        gdft_mol_free(&m);
+        gdft_blas_clamp_leave(bl_saved);
+        exec_ctx_free(&ctx);
+        return set_diag(diag, GDFT_ERR_BASIS, "mol", "failed to initialize molecular basis");
+    }
+
+    const int use_ris_reuse = (ris != 0 && m.nspin == 1 && mf && mf->converged && mf->mo_coeff && mf->mo_energy
+        && !mf->unres && mf->nao == (int)m.nao && mf->nmo > 0);
+    gdft_grid grid = { 0 };
+    int grid_live = 0;
+    gdft_wfn w = { 0 };
+    double *ris_schwarz = NULL;
+    gdft_res res = { 0 };
+    int jrc = 0;
+
+    if (use_ris_reuse) {
+        ris_schwarz = calloc((size_t)((int64_t)m.nbas * m.nbas), sizeof(double));
+        if (!ris_schwarz || api_compute_schwarz(&ctx.job, &m, ris_schwarz) != 0)
+            jrc = -1;
+        if (!jrc) {
+            w.n = mf->nao;
+            w.nmo = mf->nmo;
+            w.C_f = mf->mo_coeff;
+            w.eps = mf->mo_energy;
+            w.schwarz = ris_schwarz;
+            res.energy = mf->e_tot;
+            res.scf_unconv = 0;
+        }
+    } else {
+        if (ctx.job.func->is_dft) {
+            gdft_grid_init_job(&grid, &m, &ctx.job, ctx.job.func->level > 0 ? 1 : 0, ctx.job.nthreads);
+            grid_live = 1;
+        }
+        double mark = 0.0;
+        jrc = gdft_scf_run(&w, &ctx.job, &m, grid_live ? &grid : NULL, NULL, 0, &res, &mark);
+        if (!jrc && res.scf_unconv)
+            jrc = -1;
+    }
+
+    const int unres = (m.nspin == 2) ? 1 : 0;
+    const int nocc_a = unres ? (int)(m.nel[0] - cfg->frozen) : (int)(m.nocc - cfg->frozen);
+    const int nvir_a = unres ? (int)(w.nmo - m.nel[0]) : (int)(w.nmo - m.nocc);
+    const int nocc_b = unres ? (int)(m.nel[1] - cfg->frozen) : 0;
+    const int nvir_b = unres ? (int)(w.nmo - m.nel[1]) : 0;
+    const int64_t dim = (int64_t)nocc_a * nvir_a + (int64_t)nocc_b * nvir_b;
+    const int cap = (!unres && cfg->mult == GDFT_BOTH) ? (2 * cfg->nstates) : cfg->nstates;
+
+    gdft_state *states = (!jrc && dim > 0) ? calloc((size_t)cap, sizeof(gdft_state)) : NULL;
+    double *x_buf = (!jrc && dim > 0) ? calloc((size_t)cap * (size_t)dim, sizeof(double)) : NULL;
+    double *y_buf = (!jrc && dim > 0) ? calloc((size_t)cap * (size_t)dim, sizeof(double)) : NULL;
+    if (!jrc && (!states || !x_buf || !y_buf))
+        jrc = -2;
+
+    if (!jrc) {
+        res.states = states;
+        res.state_cap = cap;
+        jrc = gdft_td_solve_xy(&w, &ctx.job, &m, grid_live ? &grid : NULL, cfg->tda ? 0 : 1, &res, x_buf, y_buf);
+    }
+
+    if (use_ris_reuse)
+        free(ris_schwarz);
+    else
+        gdft_wfn_free(&w, &ctx.job);
+    if (grid_live)
+        gdft_grid_free(&grid);
+    gdft_mol_free(&m);
+    gdft_blas_clamp_leave(bl_saved);
+    exec_ctx_free(&ctx);
+
+    if (jrc != 0) {
+        free(states);
+        free(x_buf);
+        free(y_buf);
+        return set_diag(diag, jrc == -2 ? GDFT_ERR_ALLOC : GDFT_ERR_RUNTIME, "td", "TDDFT/TDA execution failed");
+    }
+
+    out->converged = (res.scf_unconv == 0 && res.td_unconv == 0) ? 1 : 0;
+    out->e_gs = res.energy;
+    out->has_osc = res.has_osc;
+    out->nstates = res.n_ex;
+    out->unres = unres;
+    out->nocc_a = nocc_a;
+    out->nvir_a = nvir_a;
+    out->nocc_b = nocc_b;
+    out->nvir_b = nvir_b;
+    if (res.n_ex > 0) {
+        out->exc_ha = calloc((size_t)res.n_ex, sizeof(double));
+        out->osc = calloc((size_t)res.n_ex, sizeof(double));
+        out->trans_dip = calloc((size_t)(3 * res.n_ex), sizeof(double));
+        out->mult = calloc((size_t)res.n_ex, sizeof(int));
+        out->x = calloc((size_t)res.n_ex * (size_t)dim, sizeof(double));
+        out->y = calloc((size_t)res.n_ex * (size_t)dim, sizeof(double));
+        if (!out->exc_ha || !out->osc || !out->trans_dip || !out->mult || !out->x || !out->y) {
+            free(states);
+            free(x_buf);
+            free(y_buf);
+            gdft_td_xy_res_free(out);
+            return set_diag(diag, GDFT_ERR_ALLOC, "td", "out of memory allocating TD xy results");
+        }
+        for (int i = 0; i < res.n_ex; i++) {
+            out->exc_ha[i] = states[i].ha;
+            out->osc[i] = states[i].osc;
+            out->mult[i] = states[i].mult;
+            out->trans_dip[3 * i + 0] = states[i].dip[0];
+            out->trans_dip[3 * i + 1] = states[i].dip[1];
+            out->trans_dip[3 * i + 2] = states[i].dip[2];
+        }
+        memcpy(out->x, x_buf, (size_t)res.n_ex * (size_t)dim * sizeof(double));
+        memcpy(out->y, y_buf, (size_t)res.n_ex * (size_t)dim * sizeof(double));
+    }
+    free(states);
+    free(x_buf);
+    free(y_buf);
+    return set_diag(diag, GDFT_OK, "", "");
+}
+
+typedef int (*jk_cint_eri_fn)(double *out, const int *dims, const int *shls, const int *atm, int natm, const int *bas,
+    int nbas, const double *env, const void *opt, double *cache);
+
+static int jk_exec_df(const gdft_job *job, const gdft_mol *m, const double *schwarz, int ndm, const double *dm,
+    int hermi, int with_j, int with_k, double *vj_out, double *vk_out) {
+    const int64_t n = m->nao, nn = n * n;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    const gdft_blas *bl = job->bl;
+    gdft_dfit df = { 0 };
+    gdft_df_store *dfb = gdft_dfit_init(&df, job, m, schwarz, NULL);
+    if (!dfb)
+        return -1;
+
+    const gdft_mark am = gdft_arena_mark();
+    if (with_j) {
+        const double *d_use = dm;
+        if (!hermi) {
+            double *dsym = gdft_take((size_t)ndm * (size_t)nn * sizeof(double));
+            if (!dsym) {
+                gdft_arena_free(am);
+                gdft_dfit_free(&df);
+                return -1;
+            }
+            for (int d = 0; d < ndm; d++) {
+                const double *src = dm + (size_t)d * (size_t)nn;
+                double *dst = dsym + (size_t)d * (size_t)nn;
+                for (int64_t i = 0; i < n; i++)
+                    for (int64_t j = 0; j < n; j++)
+                        dst[i * n + j] = 0.5 * (src[i * n + j] + src[j * n + i]);
+            }
+            d_use = dsym;
+        }
+        gdft_df_coul_store(bl, dfb, &df.mf, n, df.pack, d_use, ndm, NULL, vj_out, nth);
+    }
+
+    int status = 0;
+    if (with_k) {
+        memset(vk_out, 0, (size_t)ndm * (size_t)nn * sizeof(double));
+        const int64_t nfit = df.nfit;
+        const int par = (nth > 1 && nfit >= 4);
+        const int pthr = par ? (nth < (int)nfit ? nth : (int)nfit) : 1;
+        double *k_parts = par ? gdft_take_zeros((size_t)pthr * (size_t)ndm * (size_t)nn * sizeof(double)) : vk_out;
+        if (!k_parts) {
+            status = -1;
+        } else {
+            const int saved = bl->get_threads ? bl->get_threads() : 0;
+            if (bl->set_threads)
+                bl->set_threads(par ? 1 : nth);
+#pragma omp parallel num_threads(pthr) if (par)
+            {
+#ifdef _OPENMP
+                const int tid = par ? omp_get_thread_num() : 0;
+#else
+                const int tid = 0;
+#endif
+                const gdft_mark tm = gdft_arena_mark();
+                double *bfull = gdft_take((size_t)nn * sizeof(double));
+                double *tmp = gdft_take((size_t)nn * sizeof(double));
+                double *kloc = k_parts + (size_t)tid * (size_t)ndm * (size_t)nn;
+                if (bfull && tmp) {
+#pragma omp for schedule(static)
+                    for (int64_t q = 0; q < nfit; q++) {
+                        const double *bq = gdft_df_slice_ptr(dfb, q, n, bfull);
+                        if (!bq)
+                            continue;
+                        for (int d = 0; d < ndm; d++) {
+                            const double *dd = dm + (size_t)d * (size_t)nn;
+                            bl->dgemm(101, 111, 111, n, n, n, 1.0, bq, n, dd, n, 0.0, tmp, n);
+                            bl->dgemm(101, 111, 111, n, n, n, 1.0, tmp, n, bq, n, 1.0, kloc + (size_t)d * (size_t)nn, n);
+                        }
+                    }
+                } else {
+#pragma omp atomic write
+                    status = -1;
+                }
+                gdft_arena_free(tm);
+            }
+            if (bl->set_threads && saved > 0)
+                bl->set_threads(saved);
+            if (par && !status) {
+                const size_t tot = (size_t)ndm * (size_t)nn;
+                for (int t = 0; t < pthr; t++) {
+                    const double *src = k_parts + (size_t)t * tot;
+                    for (size_t e = 0; e < tot; e++)
+                        vk_out[e] += src[e];
+                }
+            }
+        }
+    }
+    gdft_arena_free(am);
+    gdft_dfit_free(&df);
+    return status;
+}
+
+static int jk_exec_direct(const gdft_job *job, const gdft_mol *m, const double *schwarz, int ndm, const double *dm,
+    int with_j, int with_k, double *vj_out, double *vk_out) {
+    if (!job->ci || !job->ci->eri)
+        return -1;
+    const jk_cint_eri_fn fn_eri = (jk_cint_eri_fn)(intptr_t)job->ci->eri;
+    const int nbas = m->nbas, natm = m->natm;
+    const int64_t n = m->nao, nn = n * n;
+    const int nth = job->nthreads > 1 ? job->nthreads : 1;
+    const double tol = 1e-13;
+
+    double dm_max = 0.0;
+    for (int64_t e = 0; e < (int64_t)ndm * nn; e++) {
+        const double av = fabs(dm[e]);
+        if (av > dm_max)
+            dm_max = av;
+    }
+    if (with_j)
+        memset(vj_out, 0, (size_t)ndm * (size_t)nn * sizeof(double));
+    if (with_k)
+        memset(vk_out, 0, (size_t)ndm * (size_t)nn * sizeof(double));
+    if (dm_max == 0.0)
+        return 0;
+
+    void *opt = NULL;
+    if (job->ci->opt_eri)
+        job->ci->opt_eri(&opt, (int *)m->atm, natm, (int *)m->bas, nbas, (double *)m->env);
+    int64_t wsize = gdft_query_work(job->ci->eri, 4, (int *)m->atm, natm, (int *)m->bas, nbas, (double *)m->env);
+    if (wsize < 4096)
+        wsize = 4096;
+    int64_t max_sh = 1;
+    for (int s = 0; s < nbas; s++) {
+        const int64_t d0 = m->ao_offs[s + 1] - m->ao_offs[s];
+        if (d0 > max_sh)
+            max_sh = d0;
+    }
+    const int64_t buf_len = max_sh * max_sh * max_sh * max_sh;
+    const int64_t nsp = (int64_t)nbas * (nbas + 1) / 2;
+
+    const gdft_mark am = gdft_arena_mark();
+    int *sp_i = gdft_take((size_t)nsp * sizeof(int));
+    int *sp_j = gdft_take((size_t)nsp * sizeof(int));
+    double *sp_q = gdft_take((size_t)nsp * sizeof(double));
+    const size_t mat_tot = (size_t)ndm * (size_t)nn;
+    double *j_parts = (with_j && nth > 1) ? gdft_take_zeros((size_t)nth * mat_tot * sizeof(double)) : vj_out;
+    double *k_parts = (with_k && nth > 1) ? gdft_take_zeros((size_t)nth * mat_tot * sizeof(double)) : vk_out;
+    if (!sp_i || !sp_j || !sp_q || (with_j && !j_parts) || (with_k && !k_parts)) {
+        if (opt && job->ci->opt_del)
+            job->ci->opt_del(&opt);
+        gdft_arena_free(am);
+        return -1;
+    }
+    int64_t p_cnt = 0;
+    for (int i = 0; i < nbas; i++)
+        for (int j = 0; j <= i; j++) {
+            const double q = schwarz[i * nbas + j];
+            if (q > 0.0) {
+                sp_i[p_cnt] = i;
+                sp_j[p_cnt] = j;
+                sp_q[p_cnt] = q;
+                p_cnt++;
+            }
+        }
+
+    int status = 0;
+#pragma omp parallel num_threads(nth) if (nth > 1)
+    {
+#ifdef _OPENMP
+        const int tid = (nth > 1) ? omp_get_thread_num() : 0;
+#else
+        const int tid = 0;
+#endif
+        const gdft_mark tm = gdft_arena_mark();
+        double *buf = gdft_take((size_t)buf_len * sizeof(double));
+        double *cache = gdft_take((size_t)wsize * sizeof(double));
+        double *jloc = with_j ? (j_parts + (size_t)tid * mat_tot) : NULL;
+        double *kloc = with_k ? (k_parts + (size_t)tid * mat_tot) : NULL;
+        if (!buf || !cache) {
+#pragma omp atomic write
+            status = -1;
+        } else {
+#pragma omp for schedule(dynamic, 4)
+            for (int64_t p = 0; p < p_cnt; p++) {
+                const int si = sp_i[p], sj = sp_j[p];
+                const int64_t i0 = m->ao_offs[si], ni = m->ao_offs[si + 1] - i0;
+                const int64_t j0 = m->ao_offs[sj], nj = m->ao_offs[sj + 1] - j0;
+                const double qi = sp_q[p];
+                const double fij = (si == sj) ? 0.5 : 1.0;
+                for (int64_t q = 0; q <= p; q++) {
+                    if (qi * sp_q[q] * dm_max < tol)
+                        continue;
+                    const int sk = sp_i[q], sl = sp_j[q];
+                    const int64_t k0 = m->ao_offs[sk], nk = m->ao_offs[sk + 1] - k0;
+                    const int64_t l0 = m->ao_offs[sl], nl = m->ao_offs[sl + 1] - l0;
+                    const int shls[4] = { si, sj, sk, sl };
+                    if (!fn_eri(buf, NULL, shls, m->atm, natm, m->bas, nbas, m->env, opt, cache))
+                        continue;
+                    const double scale = fij * ((sk == sl) ? 0.5 : 1.0) * ((p == q) ? 0.5 : 1.0);
+                    for (int64_t ll = 0; ll < nl; ll++) {
+                        const int64_t d_idx = l0 + ll;
+                        for (int64_t kk = 0; kk < nk; kk++) {
+                            const int64_t c_idx = k0 + kk;
+                            for (int64_t jj = 0; jj < nj; jj++) {
+                                const int64_t b_idx = j0 + jj;
+                                const double *bptr = buf + ((ll * nk + kk) * nj + jj) * ni;
+                                for (int64_t ii = 0; ii < ni; ii++) {
+                                    const double val = bptr[ii];
+                                    if (fabs(val) <= 1e-16)
+                                        continue;
+                                    const double sv = scale * val;
+                                    const int64_t a_idx = i0 + ii;
+                                    for (int m_i = 0; m_i < ndm; m_i++) {
+                                        const double *D = dm + (size_t)m_i * (size_t)nn;
+                                        if (jloc) {
+                                            double *J = jloc + (size_t)m_i * (size_t)nn;
+                                            const double dcd = sv * (D[c_idx * n + d_idx] + D[d_idx * n + c_idx]);
+                                            const double dab = sv * (D[a_idx * n + b_idx] + D[b_idx * n + a_idx]);
+                                            J[a_idx * n + b_idx] += dcd;
+                                            J[b_idx * n + a_idx] += dcd;
+                                            J[c_idx * n + d_idx] += dab;
+                                            J[d_idx * n + c_idx] += dab;
+                                        }
+                                        if (kloc) {
+                                            double *K = kloc + (size_t)m_i * (size_t)nn;
+                                            K[a_idx * n + d_idx] += sv * D[b_idx * n + c_idx];
+                                            K[b_idx * n + d_idx] += sv * D[a_idx * n + c_idx];
+                                            K[a_idx * n + c_idx] += sv * D[b_idx * n + d_idx];
+                                            K[b_idx * n + c_idx] += sv * D[a_idx * n + d_idx];
+                                            K[c_idx * n + b_idx] += sv * D[d_idx * n + a_idx];
+                                            K[d_idx * n + b_idx] += sv * D[c_idx * n + a_idx];
+                                            K[c_idx * n + a_idx] += sv * D[d_idx * n + b_idx];
+                                            K[d_idx * n + a_idx] += sv * D[c_idx * n + b_idx];
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        gdft_arena_free(tm);
+    }
+
+    if (nth > 1 && !status) {
+        for (int t = 0; t < nth; t++) {
+            if (with_j) {
+                const double *src = j_parts + (size_t)t * mat_tot;
+                for (size_t e = 0; e < mat_tot; e++)
+                    vj_out[e] += src[e];
+            }
+            if (with_k) {
+                const double *src = k_parts + (size_t)t * mat_tot;
+                for (size_t e = 0; e < mat_tot; e++)
+                    vk_out[e] += src[e];
+            }
+        }
+    }
+    if (opt && job->ci->opt_del)
+        job->ci->opt_del(&opt);
+    gdft_arena_free(am);
+    return status;
+}
+
+int gdft_exec_jk(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, int ndm, const double *dm, int hermi, int with_j,
+    int with_k, double *vj_out, double *vk_out, gdft_diag *diag) {
+    if (!mol || !scf || !dm)
+        return set_diag(diag, GDFT_ERR_NULL, "dm", "mol, scf, or dm is NULL");
+    if (ndm <= 0)
+        return set_diag(diag, GDFT_ERR_PARAM, "ndm", "ndm must be >= 1");
+    if (with_j && !vj_out)
+        return set_diag(diag, GDFT_ERR_NULL, "vj_out", "vj_out is NULL when with_j is set");
+    if (with_k && !vk_out)
+        return set_diag(diag, GDFT_ERR_NULL, "vk_out", "vk_out is NULL when with_k is set");
+    int rc = gdft_validate_scf(mol, scf, diag);
+    if (rc != GDFT_OK)
+        return rc;
+    if (!with_j && !with_k)
+        return set_diag(diag, GDFT_OK, "", "");
+
+    exec_ctx ctx;
+    rc = exec_ctx_build(&ctx, mol, scf, 0, diag);
+    if (rc != GDFT_OK)
+        return rc;
+
+    const gdft_blas *bl_saved = ctx.job.bl;
+    gdft_blas_clamp_enter(bl_saved);
+    gdft_pin_threads(ctx.job.nthreads);
+
+    gdft_mol m;
+    if (gdft_mol_init(&m, &ctx.job) != 0) {
+        gdft_mol_free(&m);
+        gdft_blas_clamp_leave(bl_saved);
+        exec_ctx_free(&ctx);
+        return set_diag(diag, GDFT_ERR_BASIS, "mol", "failed to initialize molecular basis");
+    }
+
+    double *schwarz = calloc((size_t)((int64_t)m.nbas * m.nbas), sizeof(double));
+    int jrc = (!schwarz || api_compute_schwarz(&ctx.job, &m, schwarz) != 0) ? -1 : 0;
+    if (!jrc) {
+        jrc = scf->density_fit ? jk_exec_df(&ctx.job, &m, schwarz, ndm, dm, hermi, with_j, with_k, vj_out, vk_out)
+                               : jk_exec_direct(&ctx.job, &m, schwarz, ndm, dm, with_j, with_k, vj_out, vk_out);
+    }
+    free(schwarz);
+    gdft_mol_free(&m);
+    gdft_blas_clamp_leave(bl_saved);
+    exec_ctx_free(&ctx);
+    if (jrc != 0)
+        return set_diag(diag, GDFT_ERR_RUNTIME, "jk", "J/K matrix build failed");
     return set_diag(diag, GDFT_OK, "", "");
 }
 
