@@ -11,10 +11,11 @@ from typing import Any
 
 import gdft
 import numpy as np
+import pint
 import pytest
 import scipy.linalg as la
 from gdft import _ffi as ffi
-from gdft import ad, dft, gto, interop, mp, scf, units
+from gdft import ad, dft, gto, interop, mp, scf
 from gdft._bridge import (
     HARTREE_TO_EV,
     require_lib_gdft,
@@ -38,7 +39,7 @@ from pyscf import gto as pyscf_gto
 
 _C_DBL_P = ctypes.POINTER(ctypes.c_double)
 _C_INT_P = ctypes.POINTER(ctypes.c_int)
-from gdft.units import AMU_ME, AU_FS, SPEED_LIGHT_AU
+from gdft._units import AMU_ME, AU_FS, SPEED_LIGHT_AU
 
 _FS_AU = 1.0 / AU_FS
 _C_LIGHT = SPEED_LIGHT_AU
@@ -1044,16 +1045,19 @@ def t_interop_units_gpu_mpi_chain() -> None:
     assert abs(float(np.einsum("ij,ji->", dm_mld, ovlp)) - nelec) < 1e-12
 
     x_val = 1.7320508075688772
-    for u in ("eV", "kcal/mol", "angstrom", "GPa", "debye", "fs", "K", "amu"):
-        y_val = units.to_au(units.from_au(x_val, u), u)
+    ureg = pint.UnitRegistry()
+    ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
+    for src, dst in (
+        ("hartree", "eV"),
+        ("hartree", "kcal/mol"),
+        ("bohr", "angstrom"),
+        ("hartree/bohr^3", "GPa"),
+        ("elementary_charge * bohr", "debye"),
+        ("hartree", "kelvin"),
+        ("electron_mass", "amu"),
+    ):
+        y_val = (x_val * ureg(src)).to(dst).to(src).magnitude
         assert abs(y_val - x_val) / abs(x_val) < 1e-14
-    try:
-        import pint  # noqa: F401
-
-        q_ev = units.from_au(x_val, "eV", as_pint=True)
-        assert abs(units.to_au(q_ev) - x_val) / abs(x_val) < 1e-14
-    except (ImportError, TypeError):
-        pass
 
     plumed = interop.PlumedHook(
         natm=3, cv="distance", atoms=(0, 1), restraint=(1.85, 0.15)

@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 from gdft import _ffi as ffi
 from gdft import gto, mp, scf
-from gdft.units import AMU_ME, BOHR
+from gdft._units import AMU_ME, BOHR
 
 _C_DBL_P = ctypes.POINTER(ctypes.c_double)
 _C_INT_P = ctypes.POINTER(ctypes.c_int)

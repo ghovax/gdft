@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 import pytest
-from gdft import units
+from gdft import _units as units
 from gdft.errors import GDFTValidationError
 from gdft.pbc import anharm
 

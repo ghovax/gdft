@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import scipy.linalg as la
 from gdft._intor import eval_intor
-from gdft.units import HARTREE_EV, SPEED_LIGHT_AU
+from gdft._units import HARTREE_EV, SPEED_LIGHT_AU
 from gdft.x2c import (
     _eval_spinor_1e,
     dcb_scf,

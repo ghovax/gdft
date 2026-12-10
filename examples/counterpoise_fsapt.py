@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, sapt, units
+import pint
+from gdft import dft, sapt
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _DONOR_H2O = """
     O   0.000000   0.000000   0.000000
@@ -32,7 +36,11 @@ def main() -> None:
     mf_a = dft.RKS(mol_a, xc="pbe").run()
     mf_b = dft.RKS(mol_b, xc="pbe").run()
     assert mf_ab.converged and mf_a.converged and mf_b.converged
-    e_raw_kcal = units.from_au(float(mf_ab.e_tot - mf_a.e_tot - mf_b.e_tot), "kcal/mol")
+    e_raw_kcal = (
+        ((float(mf_ab.e_tot - mf_a.e_tot - mf_b.e_tot)) * _UREG.hartree)
+        .to("kcal/mol")
+        .magnitude
+    )
 
     f_res = sapt.FSAPT(
         mol_a,
@@ -43,11 +51,11 @@ def main() -> None:
     ).kernel()
     assert abs(float(np.sum(f_res.total)) - float(f_res.tot.e_tot)) < 1e-10
 
-    f_kcal = units.from_au(f_res.total, "kcal/mol")
+    f_kcal = ((f_res.total) * _UREG.hartree).to("kcal/mol").magnitude
     print("H2O-NH3 interaction and functional-group F-SAPT0 (def2-svp)")
     print(f"  PBE raw E_int   : {e_raw_kcal:+.3f} kcal/mol")
     print(
-        f"  F-SAPT0 total   : {units.from_au(f_res.tot.e_tot, 'kcal/mol'):+.3f} kcal/mol"
+        f"  F-SAPT0 total   : {((f_res.tot.e_tot) * _UREG.hartree).to('kcal/mol').magnitude:+.3f} kcal/mol"
     )
     print(f"  O-H(donor)...N  : {float(f_kcal[0, 0]):+.3f} kcal/mol")
     print(f"  O-H(donor)...H3 : {float(f_kcal[0, 1]):+.3f} kcal/mol")

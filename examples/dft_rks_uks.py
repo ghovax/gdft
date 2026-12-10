@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, units
+import pint
+from gdft import dft
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _FORMAMIDE = """
     C   0.000000   0.421000   0.000000
@@ -33,7 +37,7 @@ def main() -> None:
     for mf in (mf_pbe, mf_b3lyp, mf_disp, mf_wb97xd):
         assert mf.converged and np.isfinite(mf.e_tot)
 
-    e_disp_kcal = units.from_au(mf_disp.e_disp, "kcal/mol")
+    e_disp_kcal = ((mf_disp.e_disp) * _UREG.hartree).to("kcal/mol").magnitude
     dip_debye = float(np.linalg.norm(mf_disp.dip_moment(unit="Debye")))
 
     mol_rad = gdft.M(atom=_OH_RADICAL, basis="def2-svp", spin=1, unit="Angstrom")

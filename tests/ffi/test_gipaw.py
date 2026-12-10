@@ -6,10 +6,10 @@ import math
 
 import numpy as np
 import pytest
+from gdft._units import AU_MHZ, BOHR
 from gdft.errors import GDFTValidationError
 from gdft.pbc import gipaw
 from gdft.pbc.gto import Cell
-from gdft.units import AU_MHZ, BOHR
 
 
 def _peak_near(

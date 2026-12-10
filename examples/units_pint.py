@@ -1,60 +1,65 @@
-"""CODATA atomic-unit conversions and Pint dimensional analysis."""
+"""Standard Pint UnitRegistry conversions and native Pint Quantity boundaries."""
 
 from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, units
+import pint
+from gdft import dft
 
 
 def main() -> None:
     """Compute HCN isomerization energetics and convert across chemical unit systems."""
+    ureg = pint.UnitRegistry()
+    ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
+
     mol_hcn = gdft.M(
-        atom="H 0 0 -1.066; C 0 0 0.0; N 0 0 1.153",
+        atom=[
+            ("H", np.array([0.0, 0.0, -1.066]) * ureg.angstrom),
+            ("C", np.array([0.0, 0.0, 0.0]) * ureg.angstrom),
+            ("N", np.array([0.0, 0.0, 1.153]) * ureg.angstrom),
+        ],
         basis="def2-svp",
-        unit="Angstrom",
     )
     mol_hnc = gdft.M(
         atom="H 0 0 2.165; C 0 0 0.0; N 0 0 1.170",
         basis="def2-svp",
-        unit="Angstrom",
+        unit=ureg.angstrom,
     )
     mf_hcn = dft.RKS(mol_hcn, xc="pbe").run()
     mf_hnc = dft.RKS(mol_hnc, xc="pbe").run()
     assert mf_hcn.converged and mf_hnc.converged
 
-    de_ha = float(mf_hnc.e_tot - mf_hcn.e_tot)
-    de_ev = units.from_au(de_ha, "eV")
-    de_kcal = units.from_au(de_ha, "kcal/mol")
-    de_kj = units.from_au(de_ha, "kJ/mol")
-    de_cm = units.from_au(de_ha, "cm^-1")
+    de = float(mf_hnc.e_tot - mf_hcn.e_tot) * ureg.hartree
+    de_ev = de.to("eV")
+    de_kcal = de.to("kcal/mol")
+    de_kj = de.to("kJ/mol")
+    de_cm = de.to("cm^-1")
 
-    r_cn_ang = 1.153
-    r_cn_bohr = units.to_au(r_cn_ang, "Angstrom")
-    dip_au = float(np.linalg.norm(mf_hcn.dip_moment(unit="au")))
-    dip_debye = units.from_au(dip_au, "Debye")
-    kt_ha = units.to_au(298.15, "K")
+    r_cn = 1.153 * ureg.angstrom
+    r_cn_bohr = r_cn.to("bohr")
+    dip = (
+        float(np.linalg.norm(mf_hcn.dip_moment(unit="au")))
+        * ureg.elementary_charge
+        * ureg.bohr
+    )
+    dip_debye = dip.to("debye")
+    kt_ha = (298.15 * ureg.kelvin).to("hartree")
 
-    q_de = units.quantity(de_ha, "hartree")
-    q_r = units.quantity(r_cn_ang, "angstrom")
-    assert np.isfinite(de_ha) and de_ha > 0.0
-    assert np.isclose(r_cn_bohr, r_cn_ang * units.BOHR_PER_ANG, rtol=1e-12)
+    assert np.isfinite(de.magnitude) and de.magnitude > 0.0
+    assert np.isclose(r_cn_bohr.magnitude, 1.153 / 0.529177210903, rtol=1e-8)
 
     print("HCN/HNC isomerization energetics (pbe / def2-svp)")
-    print(f"  dE (Ha)       : {de_ha:+.8f} Ha")
-    print(f"  dE (eV)       : {de_ev:+.6f} eV")
-    print(f"  dE (kcal/mol) : {de_kcal:+.4f} kcal/mol")
-    print(f"  dE (kJ/mol)   : {de_kj:+.4f} kJ/mol")
-    print(f"  dE (cm^-1)    : {de_cm:+.2f} cm^-1")
+    print(f"  dE (Ha)       : {de.magnitude:+.8f} Ha")
+    print(f"  dE (eV)       : {de_ev.magnitude:+.6f} eV")
+    print(f"  dE (kcal/mol) : {de_kcal.magnitude:+.4f} kcal/mol")
+    print(f"  dE (kJ/mol)   : {de_kj.magnitude:+.4f} kJ/mol")
+    print(f"  dE (cm^-1)    : {de_cm.magnitude:+.2f} cm^-1")
     print("Dimensional conversions")
-    print(f"  r(C-N)        : {r_cn_ang:.4f} Angstrom = {r_cn_bohr:.6f} bohr")
-    print(f"  HCN dipole    : {dip_au:.4f} a.u. = {dip_debye:.4f} Debye")
-    print(f"  kT (298.15 K) : {kt_ha:.6e} Ha")
-    print(f"  Pint active   : {units.has_pint()}")
-    print(
-        f"  Quantity dE   : {q_de.to('eV')} ({units.quantity(de_kcal, 'kcal/mol').to('kJ/mol')})"
-    )
-    print(f"  Quantity r    : {q_r.to('bohr')}")
+    print(f"  r(C-N)        : {r_cn:.4f} = {r_cn_bohr:.6f}")
+    print(f"  HCN dipole    : {dip.magnitude:.4f} e*bohr = {dip_debye:.4f}")
+    print(f"  kT (298.15 K) : {kt_ha.magnitude:.6e} Ha")
+    print(f"  Quantity dE   : {de_ev:.6f} ({de_kcal.to('kJ/mol'):.4f})")
 
 
 if __name__ == "__main__":

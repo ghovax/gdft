@@ -6,7 +6,11 @@ import math
 
 import gdft
 import numpy as np
-from gdft import dft, geomopt, units
+import pint
+from gdft import dft, geomopt
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -34,10 +38,10 @@ def main() -> None:
     assert freqs[0] < -50.0
 
     barrier_ha = float(ts_res.e_tot - mf_r.e_tot)
-    barrier_kcal = units.from_au(barrier_ha, "kcal/mol")
-    omega_au = units.to_au(omega_imag_cm, "cm^-1")
-    t_cross_k = units.from_au(omega_au / (2.0 * math.pi), "K")
-    kt_300 = units.to_au(300.0, "K")
+    barrier_kcal = ((barrier_ha) * _UREG.hartree).to("kcal/mol").magnitude
+    omega_au = ((omega_imag_cm) * _UREG("cm^-1")).to("hartree").magnitude
+    t_cross_k = ((omega_au / (2.0 * math.pi)) * _UREG.hartree).to("K").magnitude
+    kt_300 = ((300.0) * _UREG.kelvin).to("hartree").magnitude
     kappa_wigner = 1.0 + (omega_au / kt_300) ** 2 / 24.0
     assert np.isfinite(t_cross_k) and kappa_wigner > 1.0
 

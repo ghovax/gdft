@@ -41,13 +41,16 @@ qc_res = qcschema.compute(
 )
 ```
 
-## Units of Measurement (`gdft.units` and `pint`)
+## Units of Measurement (`pint`)
 
-`gdft` computes in atomic units internally (Hartree, bohr, elementary charge times bohr) and provides CODATA conversions with native `pint.Quantity` interoperability through `gdft.units`:
+`gdft` computes in atomic units internally (Hartree, bohr, elementary charge times bohr) and interoperates directly with any user-created `pint.UnitRegistry()` and native `pint.Quantity` objects:
 
 ```python
 import gdft
-from gdft import units
+import pint
+
+ureg = pint.UnitRegistry()
+ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 mol = gdft.M(
     atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
@@ -55,10 +58,9 @@ mol = gdft.M(
 )
 mf = mol.RKS(xc="b3lyp").run()
 
-e_ha = units.quantity(mf.e_tot, "hartree")
-e_kcal = e_ha.to("kcal/mol")
-e_ev = units.from_au(mf.e_tot, "ev")
-bond_bohr = units.to_au(0.957, "angstrom")
+e_kcal = (mf.e_tot * ureg.hartree).to("kcal/mol")
+e_ev = (mf.e_tot * ureg.hartree).to("eV")
+bond_bohr = (0.957 * ureg.angstrom).to("bohr").magnitude
 ```
 
 See the self-contained runnable walkthroughs in [examples/README.md](examples/README.md) (including `examples/dft_rks_uks.py`, `examples/units_pint.py`, `examples/protein_xtb_qmmm.py`, and 21 additional domain walkthroughs).
@@ -69,7 +71,7 @@ See the self-contained runnable walkthroughs in [examples/README.md](examples/RE
 - **Unified Krylov, Post-HF, and Excited States ([MP2 & CCSD](examples/mp2_ccsd_t.py), [TD-DFT](examples/tddft_excited.py), [API Reference](docs/api.md)):** Shared matrix-free Krylov engine (`gdft_krylov_davidson`, `gdft_krylov_bpcg`, `gdft_krylov_lin`) across stability, [GIAO-NMR](examples/eda_sapt_almo.py), CPHF, and [TD-DFT](examples/tddft_excited.py); pure BLAS-3 [DF-MP2](examples/mp2_ccsd_t.py) energy, analytic gradients, and analytic Hessians (`MP2.Hessian()`, `gdft_exec_mp2_hess`); direct BLAS-3 `DF-CCSD(T)`, [`DLPNO-CCSD(T)`](examples/dlpno_ccsd_t.py), and [`EOM-CCSD`](examples/eom_adc2.py); Knowles-Handy string CI and BLAS-3 [DF-CASSCF / CASPT2](examples/casscf_caspt2.py); and `TDA`/`TDDFT` with analytic excited-state gradients and Hessians.
 - **Proteins and Biomolecular Workflows ([xTB & QM/MM](examples/protein_xtb_qmmm.py), [Solvation & EDA](examples/eda_sapt_almo.py)):** Linear-scaling $O(N)$ `GFN2-xTB` and `GBSA` on large solvated proteins (up to 2,000+ atoms), subtractive and electrostatic QM/MM (`pbe`, `b3lyp`, `def2-tzvp`) for enzyme active sites, dispersion-corrected [`CPCM`/`SMD`](examples/solvation_cpcm_smd.py) DFT, and protein-ligand interaction analysis (`ALMO-EDA`, `DF-SAPT0`, counterpoise BSSE).
 - **Solvation, Spectroscopy, Geometry, Biomolecular, and PBC ([Opt & Freq](examples/opt_freq_ase.py), [TS & IRC](examples/ts_irc.py), [Solvation & EDA](examples/eda_sapt_almo.py), [xTB & QM/MM](examples/protein_xtb_qmmm.py), [PBC Solids](examples/pbc_pw_stress.py)):** Arena-backed `grad`, `hess`, `td`, `opt`, `solv`, `mc`, `prop`, and `pbc` drivers covering `ddCOSMO`/`ddPCM`/`IEFPCM`/`CPCM`/`SMD`, [`GIAO-NMR`](examples/nmr_epr_props.py), `ALMO-EDA`/`SAPT`, analytic `VCD`/`ROA`, Wigner `2n+1` hyperpolarizabilities, `GVPT2`, `TRIC`/`GEDIIS`/`P-RFO`/`QST2`/`QST3`, `HPC` IRC, `XL-BOMD`, linear-scaling `GFN2-xTB` and QM/MM, [`PW-DFT`/stress](examples/pbc_pw_stress.py)/[`GW-BSE`](examples/pbc_gw_bse.py)/`RSDF`/`IBZ` periodic solids, `G4`/`CBS-QB3` composite thermochemistry, and [Shimazaki DDH/dielectric, Foster-Boys, DIPRO, and GMO kernels](docs/guides/advanced-methods.md).
-- **Strict Numerical Provenance, Automatic Differentiation, and Composable Python FFI ([Autodiff & Interop](examples/autodiff_interop.py), [DataFrame Pipelines](examples/dataframe_interop.py), [G16 Input & Log Execution](examples/g16_gjf_route.py), [Ecosystem Guide](docs/guides/ecosystem.md)):** Centralized solver defaults in `gdft_job_init` exposed via `gdft.defaults()`, CODATA `pint.Quantity` conversions in [`gdft.units`](examples/units_pint.py), custom Python and ML-XC callbacks inside C11 SCF and gradients via `gdft.define_xc_`, first-class automatic differentiation in [`gdft.ad`](examples/autodiff_interop.py) (`grad`, `vjp`, `cphf_response`, `xc_param_grad`, and lazy-imported `torch_energy` and `jax_energy` custom-VJP primitives), zero-copy tensor/grid/DLPack/Array-API views (`GDFTDLPackTensor`, `as_dlpack`), [`GDFTCalculator` for ASE](examples/opt_freq_ase.py), pure-Python [`gdft.g16`](docs/g16.md), and `.to_dict()`, `.to_json()`, and `pickle` serialization.
+- **Strict Numerical Provenance, Automatic Differentiation, and Composable Python FFI ([Autodiff & Interop](examples/autodiff_interop.py), [DataFrame Pipelines](examples/dataframe_interop.py), [G16 Input & Log Execution](examples/g16_gjf_route.py), [Ecosystem Guide](docs/guides/ecosystem.md)):** Centralized solver defaults in `gdft_job_init` exposed via `gdft.defaults()`, external [`pint`](examples/units_pint.py) unit interoperability with duck-typed `pint.Quantity` boundaries, custom Python and ML-XC callbacks inside C11 SCF and gradients via `gdft.define_xc_`, first-class automatic differentiation in [`gdft.ad`](examples/autodiff_interop.py) (`grad`, `vjp`, `cphf_response`, `xc_param_grad`, and lazy-imported `torch_energy` and `jax_energy` custom-VJP primitives), zero-copy tensor/grid/DLPack/Array-API views (`GDFTDLPackTensor`, `as_dlpack`), [`GDFTCalculator` for ASE](examples/opt_freq_ase.py), pure-Python [`gdft.g16`](docs/g16.md), and `.to_dict()`, `.to_json()`, and `pickle` serialization.
 - **Unified GPU Backend Vtable ([GPU Reference](docs/gpu.md)):** `gdft_gpu_ops` and `GPU_BACKENDS[]` in `src/gpu/gpu.c` dispatch Metal, CUDA, HIP, WebGPU, and CPU backends through one C11 ABI with adaptive K-blocked Ozaki FP64 `gdft_gpu_ozaki_dgemm` and `gdft_gpu_dsyrk_ozaki` plus opt-in device registration via `gdft_gpu_default_dev` and `gdft_gpu_set_default_dev`.
 
 ## Repository Layout

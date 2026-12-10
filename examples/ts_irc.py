@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, geomopt, units
+import pint
+from gdft import dft, geomopt
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -34,7 +38,11 @@ def main() -> None:
     ).kernel()
     energies = np.asarray(e_pts, dtype=np.float64)
     assert len(energies) >= 3 and np.all(np.isfinite(energies))
-    drop_kcal = units.from_au(float(ts_res.e_tot - np.min(energies)), "kcal/mol")
+    drop_kcal = (
+        ((float(ts_res.e_tot - np.min(energies))) * _UREG.hartree)
+        .to("kcal/mol")
+        .magnitude
+    )
 
     print("HCN/HNC transition state (pbe / sto-3g)")
     print(f"  TS converged : {ts_res.converged} ({ts_res.nsteps} steps)")

@@ -8,11 +8,11 @@ import numpy as np
 import pytest
 from gdft import _ffi as ffi
 from gdft._bridge import require_lib_gdft
+from gdft._units import AMU_ME, HARTREE_CM
 from gdft.pbc.dfpt import DFPT, bz_path_3d
 from gdft.pbc.gto import Cell
 from gdft.pbc.gw import KGW
 from gdft.pbc.mp import _init_pbc_c_job
-from gdft.units import AMU_ME, HARTREE_CM
 
 _AMU_ME = AMU_ME
 _HA_CM = HARTREE_CM

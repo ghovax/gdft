@@ -22,6 +22,8 @@ from ._bridge import (
     ptr_int,
     require_lib_gdft,
 )
+from ._units import bohr_value as _bohr_value
+from ._units import is_pint_quantity as _is_pint_quantity
 from .errors import GDFTValidationError, check_rc
 
 
@@ -55,15 +57,25 @@ def _parse_symbol(raw: str | int) -> tuple[int, int]:
     return z, ghost
 
 
-def _parse_atoms(atom: Any, unit: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Parse PySCF-format atom specification into (z, xyz_bohr, ghost)."""
-    u = unit.strip().lower()
+def _unit_scale_bohr(unit: Any) -> float:
+    """Resolve a coordinate unit string or ``pint.Unit`` into a multiplicative scale to bohr."""
+    if not isinstance(unit, str) and hasattr(unit, "dimensionality"):
+        return float((1.0 * unit).to("bohr").magnitude)
+    u = str(unit).strip().lower()
     if u in ("a", "ang", "angstrom", "angstroms"):
-        scale = BOHR_PER_ANG
-    elif u in ("b", "bohr", "au", "a.u."):
-        scale = 1.0
-    else:
-        raise GDFTValidationError(f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+        return BOHR_PER_ANG
+    if u in ("b", "bohr", "au", "a.u."):
+        return 1.0
+    raise GDFTValidationError(f"unknown coordinate unit '{unit}'", code=ffi.GDFT_ERR_PARAM, field="unit")
+
+
+def _parse_atoms(atom: Any, unit: Any) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Parse PySCF-format atom specification into (z, xyz_bohr, ghost).
+
+    Accepts plain coordinates in ``unit`` (string or ``pint.Unit``) as well as native
+    ``pint.Quantity`` coordinate vectors or scalar components.
+    """
+    scale = _unit_scale_bohr(unit)
 
     entries: list[tuple[int, float, float, float, int]] = []
     if isinstance(atom, str):
@@ -104,16 +116,44 @@ def _parse_atoms(atom: Any, unit: str) -> tuple[np.ndarray, np.ndarray, np.ndarr
             elif isinstance(item, (list, tuple)) and len(item) == 2:
                 z, gh = _parse_symbol(item[0])
                 coords = item[1]
+                if _is_pint_quantity(coords):
+                    c_bohr = np.asarray(coords.to("bohr").magnitude, dtype=np.float64).reshape(-1)
+                    if c_bohr.size != 3:
+                        raise GDFTValidationError(
+                            "atom coordinate tuple must have length 3",
+                            code=ffi.GDFT_ERR_GEOM_NONFINITE,
+                            field="atom",
+                        )
+                    entries.append((z, float(c_bohr[0]), float(c_bohr[1]), float(c_bohr[2]), gh))
+                    continue
                 if len(coords) != 3:
                     raise GDFTValidationError(
                         "atom coordinate tuple must have length 3",
                         code=ffi.GDFT_ERR_GEOM_NONFINITE,
                         field="atom",
                     )
-                x, y, zc = float(coords[0]), float(coords[1]), float(coords[2])
+                entries.append(
+                    (
+                        z,
+                        float(_bohr_value(coords[0], scale)),
+                        float(_bohr_value(coords[1], scale)),
+                        float(_bohr_value(coords[2], scale)),
+                        gh,
+                    )
+                )
+                continue
             elif isinstance(item, (list, tuple)) and len(item) == 4:
                 z, gh = _parse_symbol(item[0])
-                x, y, zc = float(item[1]), float(item[2]), float(item[3])
+                entries.append(
+                    (
+                        z,
+                        float(_bohr_value(item[1], scale)),
+                        float(_bohr_value(item[2], scale)),
+                        float(_bohr_value(item[3], scale)),
+                        gh,
+                    )
+                )
+                continue
             else:
                 raise GDFTValidationError(
                     f"unsupported atom entry format: {item!r}",
@@ -725,7 +765,15 @@ class Mole:
         """Update nuclear geometry from ``atoms_or_coords`` in ``unit`` (in place if ``inplace=True``) and rebuild."""
         target = self if inplace else self.copy()
         u = unit if unit is not None else target.unit
-        if isinstance(atoms_or_coords, np.ndarray) or (
+        if _is_pint_quantity(atoms_or_coords):
+            target._xyz_bohr = np.asarray(atoms_or_coords.to("bohr").magnitude, dtype=np.float64).reshape(
+                target.natm, 3
+            )
+            target.atom = [
+                (target.atom_symbol(i), tuple(target._xyz_bohr[i] * ANG_PER_BOHR)) for i in range(target.natm)
+            ]
+            target.unit = "Angstrom"
+        elif isinstance(atoms_or_coords, np.ndarray) or (
             isinstance(atoms_or_coords, (list, tuple))
             and len(atoms_or_coords) == target.natm
             and isinstance(atoms_or_coords[0], (list, tuple, np.ndarray))
@@ -733,7 +781,7 @@ class Mole:
             and isinstance(atoms_or_coords[0][0], (int, float, np.floating, np.integer))
         ):
             arr = np.asarray(atoms_or_coords, dtype=np.float64).reshape(target.natm, 3)
-            scale = BOHR_PER_ANG if u.strip().lower().startswith("a") else 1.0
+            scale = _unit_scale_bohr(u)
             target._xyz_bohr = arr * scale
             target.atom = [
                 (target.atom_symbol(i), tuple(target._xyz_bohr[i] * ANG_PER_BOHR)) for i in range(target.natm)

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, geomopt, units
+import pint
+from gdft import dft, geomopt
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -30,7 +34,7 @@ def main() -> None:
     e_arr = np.asarray(energies, dtype=np.float64)
     assert len(e_arr) >= 4 and np.all(np.isfinite(e_arr)) and coords is not None
 
-    rel_kcal = units.from_au(e_arr - float(np.min(e_arr)), "kcal/mol")
+    rel_kcal = ((e_arr - float(np.min(e_arr))) * _UREG.hartree).to("kcal/mol").magnitude
     print("Water O-H relaxed PES scan and stability (pbe / sto-3g)")
     print(f"  stability  : stable={bool(stable)}, lowest_eig={eig_min:+.5f} Ha")
     print(f"  scan steps : {len(e_arr)}")

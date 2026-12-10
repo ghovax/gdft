@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import scf, units, x2c
+import pint
+from gdft import scf, x2c
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -37,7 +41,7 @@ def main() -> None:
     print("Heavy-element scalar relativity on HBr (def2-svp)")
     print(
         f"  X2C shift   : {rel_shift_hbr:+.6f} Ha "
-        f"({units.from_au(rel_shift_hbr, 'eV'):+.2f} eV)"
+        f"({((rel_shift_hbr) * _UREG.hartree).to('eV').magnitude:+.2f} eV)"
     )
     print(f"  DLU-X2C err : {dlu_err_mha:+.4f} mHa")
 

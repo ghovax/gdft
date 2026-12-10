@@ -9,7 +9,7 @@ from typing import Any
 import gdft
 import numpy as np
 import pytest
-from gdft import ad
+from gdft import _units, ad
 from gdft._bridge import BOHR_PER_ANG
 
 _H2O_ATOM = "O 0 0 0; H 0 0.757 0.587; H 0 -0.757 0.587"
@@ -432,7 +432,7 @@ def t_dft_grad_fd() -> None:
         mol = gdft.gto.M(atom=[(s, c) for s, c in zip(syms, coords)], basis="def2-svp")
         mf = gdft.dft.RKS(mol, xc=xc).run()
         g_ana = mf.nuc_grad_method().kernel()
-        c_bohr = coords * gdft.units.BOHR_PER_ANG
+        c_bohr = coords * _units.BOHR_PER_ANG
         g_fd = np.zeros_like(g_ana)
         for ia in range(len(syms)):
             for ax in range(3):

@@ -161,7 +161,7 @@ def _pyscf_td_oracle(
         if triplet and spec.spin == 0:
             td.singlet = False
         e_ha, _ = td.kernel()
-        e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
+        e_ev = np.asarray(e_ha, dtype=np.float64) * gdft._units.HARTREE_EV
         return {
             "energy_ha": float(mf.e_tot),
             "exc_ev_0": float(e_ev[0]) if len(e_ev) > 0 else 0.0,
@@ -663,7 +663,7 @@ def _pyscf_eom_ccsd_oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
     mf = scf.RHF(m).run()
     my = cc.CCSD(mf).run()
     e_ha, _ = my.eomee_ccsd_singlet(nroots=2)
-    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
+    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft._units.HARTREE_EV
     return {
         "energy_ha": float(my.e_tot),
         "exc_ev_0": float(e_ev[0]) if len(e_ev) > 0 else 0.0,
@@ -1173,7 +1173,7 @@ def calc_tda_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp").run()
     td = gdft.tdscf.TDA(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1193,7 +1193,7 @@ def calc_tda_triplet_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]
     mf = _make_mf(mol, "b3lyp").run()
     td = gdft.tdscf.TDA(mf, nstates=3, singlet=False, triplet=True).run()
     e_ha = td.e
-    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1212,7 +1212,7 @@ def calc_tddft_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp").run()
     td = gdft.tdscf.TDDFT(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1231,7 +1231,7 @@ def calc_tddft_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe0").run()
     td = gdft.tdscf.TDDFT(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1251,7 +1251,7 @@ def calc_tddft_triplet_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, An
     mf = _make_mf(mol, "b3lyp").run()
     td = gdft.tdscf.TDDFT(mf, nstates=3, singlet=False, triplet=True).run()
     e_ha = td.e
-    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1270,7 +1270,7 @@ def calc_tddft_cam_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "cam-b3lyp").run()
     td = gdft.tdscf.TDDFT(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -1417,7 +1417,7 @@ def calc_eom_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, None).run()
     cc = gdft.cc.CCSD(mf).run()
     e_ha, _ = cc.eomee_ccsd_singlet(nroots=2)
-    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
+    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft._units.HARTREE_EV
     return {
         "energy_ha": float(cc.e_tot),
         "converged": bool(cc.converged),
@@ -2277,7 +2277,7 @@ def calc_pw_kb_ibz(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     if raw_stress is not None:
         st = np.asarray(raw_stress, dtype=np.float64)
         tr = float(np.trace(st)) if st.ndim == 2 else float(st[0] + st[1] + st[2])
-        pressure_gpa = -tr / 3.0 * gdft.units.AU_GPA
+        pressure_gpa = -tr / 3.0 * gdft._units.AU_GPA
     else:
         pressure_gpa = 0.0
     return {
@@ -2321,7 +2321,7 @@ def calc_pw_dfpt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             asr_err = max(asr_err, abs(s))
     return {
         "energy_ha": float(
-            gdft.units.to_au(float(np.sum(np.maximum(freqs[0], 0.0)) * 0.5), "cm^-1")
+            float(np.sum(np.maximum(freqs[0], 0.0)) * 0.5) / gdft._units.HARTREE_CM
         ),
         "freq_max_cm": float(np.max(freqs)),
         "asr_err": float(asr_err),
@@ -2353,9 +2353,9 @@ def calc_pbc_gw_bse(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "energy_ha": float(gw.e_krpa),
         "converged": bool(gw.converged),
         "eps_macro": float(gw.eps_macro),
-        "gw_gap_ev": float(gw.gw_gap * gdft.units.HARTREE_EV),
-        "bse_e1_ev": float(gw.bse_e1 * gdft.units.HARTREE_EV),
-        "exciton_binding_ev": float(gw.exciton_binding * gdft.units.HARTREE_EV),
+        "gw_gap_ev": float(gw.gw_gap * gdft._units.HARTREE_EV),
+        "bse_e1_ev": float(gw.bse_e1 * gdft._units.HARTREE_EV),
+        "exciton_binding_ev": float(gw.exciton_binding * gdft._units.HARTREE_EV),
     }
 
 
@@ -2379,7 +2379,7 @@ def calc_pbc_stress(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     return {
         "energy_ha": float(info["energy"]),
         "converged": bool(info["converged"]),
-        "pressure_gpa": float(-np.trace(sig) / 3.0 * gdft.units.AU_GPA),
+        "pressure_gpa": float(-np.trace(sig) / 3.0 * gdft._units.AU_GPA),
         "volume_bohr3": float(info["volume"]),
         "stress_asym": float(np.max(np.abs(sig - sig.T))),
     }
@@ -2398,7 +2398,7 @@ def calc_adc2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """Density-fitted ADC(2) singlet excitation energies and oscillator strengths."""
     mf = gdft.scf.RHF(mol).run()
     adc = gdft.tdscf.ADC2(mf, nstates=3, singlet=True).run()
-    e_ev = np.asarray(adc.e, dtype=np.float64) * gdft.units.HARTREE_EV
+    e_ev = np.asarray(adc.e, dtype=np.float64) * gdft._units.HARTREE_EV
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(adc.converged),
@@ -2449,7 +2449,7 @@ def calc_xms_caspt2(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     xms = gdft.mcscf.XMSCASPT2(mf, ncas=ncas, nelecas=nelecas, nstates=nstates)
     e_states = np.asarray(xms.kernel(), dtype=np.float64)
     gap_ev = (
-        float((e_states[1] - e_states[0]) * gdft.units.HARTREE_EV)
+        float((e_states[1] - e_states[0]) * gdft._units.HARTREE_EV)
         if len(e_states) >= 2
         else 0.0
     )
@@ -2512,7 +2512,7 @@ def calc_vibronic_fc(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     freqs_cm = np.asarray(hess.freq_cm, dtype=np.float64)
     pos = freqs_cm[freqs_cm > 50.0]
     w_ha = (
-        np.asarray(gdft.units.to_au(pos[:2], "cm^-1"), dtype=np.float64)
+        np.asarray(pos[:2] / gdft._units.HARTREE_CM, dtype=np.float64)
         if len(pos) > 0
         else np.array([0.005], dtype=np.float64)
     )
@@ -2576,7 +2576,7 @@ def calc_vibronic_fc(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 def calc_cvs_xas(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """Core-valence-separated EOM-CCSD K-edge X-ray absorption spectrum."""
     exc, osc = gdft.x2c.cvs_eom_ccsd(mol, cvs_ncore=1, nroots=3)
-    ev = np.asarray(exc, dtype=np.float64) * gdft.units.HARTREE_EV
+    ev = np.asarray(exc, dtype=np.float64) * gdft._units.HARTREE_EV
     return {
         "energy_ha": float(exc[0]),
         "edge_ev": float(ev[0]),
@@ -2674,7 +2674,7 @@ def calc_cvs_rixs(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
             raise RuntimeError(f"gdft_cvs_eomcc_rixs failed rc={rc}")
         return {
             "energy_ha": float(core_exc[0]),
-            "core_e1_ev": float(core_exc[0] * gdft.units.HARTREE_EV),
+            "core_e1_ev": float(core_exc[0] * gdft._units.HARTREE_EV),
             "rixs_peak": float(np.max(sigma)),
         }
     finally:
@@ -2991,7 +2991,7 @@ def calc_aimd_nve(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         job.tol_g = 1e-8
         xyz_out = np.zeros(3 * mol.natm, dtype=np.float64)
         res = ffi.gdft_res()
-        dt_fs = 10.0 * gdft.units.AU_FS
+        dt_fs = 10.0 * gdft._units.AU_FS
         rc = int(
             lib.gdft_md_run(
                 ctypes.byref(job),
@@ -3132,7 +3132,7 @@ def calc_fssh_ci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         init_state=1,
         nsteps=20,
         elec_substeps=10,
-        dt_fs=2.0 * gdft.units.AU_FS,
+        dt_fs=2.0 * gdft._units.AU_FS,
         edc_c=0.1,
         rng_seed=42,
         eval=ctypes.cast(_eval_cb, ffi.gdft_fssh_cb),
@@ -3156,7 +3156,7 @@ def calc_fssh_ci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     return {
         "energy_ha": e_ref,
         "nacv_norm": nac_norm,
-        "de_ev": float(de_val * gdft.units.HARTREE_EV),
+        "de_ev": float(de_val * gdft._units.HARTREE_EV),
         "norm_err": float(abs(np.sum(pops) - 1.0)),
     }
 
@@ -3281,8 +3281,11 @@ def calc_trexio_roundtrip(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """In-memory TREXIO and Molden round-trip with CODATA unit verification."""
     mf = _make_mf(mol, "pbe").run()
     e_ha = float(mf.e_tot)
-    e_ev = float(gdft.units.from_au(e_ha, "eV"))
-    e_rt = float(gdft.units.to_au(e_ev, "eV"))
+    import pint
+
+    _u = pint.UnitRegistry()
+    e_ev = float((e_ha * _u.hartree).to("eV").magnitude)
+    e_rt = float((e_ev * _u.eV).to("hartree").magnitude)
 
     tx_txt = gdft.interop.to_trexio(mf)
     tx_res = gdft.interop.from_trexio(tx_txt)
@@ -3382,7 +3385,7 @@ def calc_tda_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "pbe0").run()
     td = gdft.tdscf.TDA(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(td.converged),
@@ -3567,7 +3570,7 @@ def calc_vscf_vci(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     if len(pos) == 0:
         pos = np.array([1500.0], dtype=np.float64)
     pos = pos[: min(3, len(pos))]
-    omega = np.ascontiguousarray(pos / gdft.units.HARTREE_CM, dtype=np.float64)
+    omega = np.ascontiguousarray(pos / gdft._units.HARTREE_CM, dtype=np.float64)
     nmodes = len(omega)
 
     cfg = ffi.gdft_vscf_cfg()
@@ -3711,7 +3714,7 @@ def calc_eom_ip_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, None).run()
     cc = gdft.cc.CCSD(mf).run()
     e_ha, _ = cc.eomip_ccsd(nroots=2)
-    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
+    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft._units.HARTREE_EV
     return {
         "energy_ha": float(cc.e_tot),
         "converged": bool(cc.converged),
@@ -3734,7 +3737,7 @@ def calc_eom_ea_ccsd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, None).run()
     cc = gdft.cc.CCSD(mf).run()
     e_ha, _ = cc.eomea_ccsd(nroots=2)
-    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft.units.HARTREE_EV
+    e_ev = np.asarray(e_ha, dtype=np.float64) * gdft._units.HARTREE_EV
     return {
         "energy_ha": float(cc.e_tot),
         "converged": bool(cc.converged),
@@ -5617,7 +5620,7 @@ def calc_pw_upf_multispecies_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str
         if pw.stress_tensor is not None
         else np.zeros((3, 3))
     )
-    pressure_gpa = -float(np.trace(st)) / 3.0 * gdft.units.AU_GPA
+    pressure_gpa = -float(np.trace(st)) / 3.0 * gdft._units.AU_GPA
     return {
         "energy_ha": float(pw.e_tot),
         "converged": bool(pw.converged),
@@ -7060,7 +7063,7 @@ def calc_mlip_delta_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 )
 def calc_pbc_anharm_sscha(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     """Sparse FC3/FC4 ASR, mode Gruneisen, RTA thermal conductivity, and antithetic SSCHA."""
-    from gdft import units
+    from gdft import _units as units
     from gdft.pbc import anharm
 
     cfg = anharm.AnharmConfig(
@@ -7825,7 +7828,7 @@ def calc_td_uks_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mf = _make_mf(mol, "b3lyp").run()
     td = gdft.tdscf.TDDFT(mf, nstates=3).run()
     e_ha = td.e
-    e_ev = e_ha * gdft.units.HARTREE_EV if e_ha is not None else None
+    e_ev = e_ha * gdft._units.HARTREE_EV if e_ha is not None else None
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(mf.converged and td.converged),
@@ -8007,7 +8010,7 @@ def calc_adc2_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     mol_b = _build_basis_mol(spec, "def2-tzvp")
     mf = gdft.scf.RHF(mol_b).run()
     adc = gdft.tdscf.ADC2(mf, nstates=3, singlet=True).run()
-    e_ev = np.asarray(adc.e, dtype=np.float64) * gdft.units.HARTREE_EV
+    e_ev = np.asarray(adc.e, dtype=np.float64) * gdft._units.HARTREE_EV
     return {
         "energy_ha": float(mf.e_tot),
         "converged": bool(mf.converged and adc.converged),
@@ -8076,7 +8079,7 @@ def calc_pbc_pw_pbe_stress(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]
         "converged": bool(pw.converged),
         "nsym": int(nsym),
         "nibz": len(ibz_k),
-        "pressure_gpa": float(-np.trace(sig) / 3.0 * gdft.units.AU_GPA),
+        "pressure_gpa": float(-np.trace(sig) / 3.0 * gdft._units.AU_GPA),
         "stress_asym": float(np.max(np.abs(sig - sig.T))),
     }
 

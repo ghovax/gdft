@@ -11,6 +11,7 @@ from typing import Any
 
 import numpy as np
 
+from .. import _units
 from .. import cc as _cc
 from .. import dft as _dft
 from .. import geomopt as _geomopt
@@ -18,7 +19,6 @@ from .. import lo as _lo
 from .. import mp as _mp
 from .. import scf as _scf
 from .. import tdscf as _tdscf
-from .. import units as _units
 from .._bridge import ELEMENTS, require_lib_gdft
 from ..errors import GDFTError, GDFTValidationError
 from ..gto import Mole

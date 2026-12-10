@@ -21,7 +21,8 @@ from typing import Any, Self
 import numpy as np
 
 from . import _ffi as ffi
-from . import dft, g16, geomopt, qcschema, scf, tools, units
+from . import _units as units
+from . import dft, g16, geomopt, qcschema, scf, tools
 from ._bridge import ANG_PER_BOHR, BOHR_PER_ANG, ELEMENTS, HARTREE_TO_EV, require_lib_gdft
 from ._intor import _build_cint_tables
 from .ase import GDFTCalculator

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import cc, scf, units
+import pint
+from gdft import cc, scf
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -34,7 +38,7 @@ def main() -> None:
     print(f"  UHF     : {mf_uhf.e_tot:.8f} Ha")
     print(
         f"  UCCSD   : {ucc.e_tot:.8f} Ha "
-        f"(E_corr = {units.from_au(ucc.e_corr, 'kcal/mol'):+.2f} kcal/mol)"
+        f"(E_corr = {((ucc.e_corr) * _UREG.hartree).to('kcal/mol').magnitude:+.2f} kcal/mol)"
     )
     print("Closed-shell CCSD analytic nuclear gradient on H2O (sto-3g)")
     print(f"  CCSD    : {rcc.e_tot:.8f} Ha")

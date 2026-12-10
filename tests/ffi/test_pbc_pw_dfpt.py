@@ -8,12 +8,12 @@ import numpy as np
 import pytest
 from gdft import _ffi as ffi
 from gdft._bridge import require_lib_gdft
+from gdft._units import AMU_ME, HARTREE_CM
 from gdft.pbc.dfpt import DFPT
 from gdft.pbc.gto import Cell
 from gdft.pbc.gw import KGW
 from gdft.pbc.mp import _init_pbc_c_job
 from gdft.pbc.pw import PWDFT
-from gdft.units import AMU_ME, HARTREE_CM
 
 
 @pytest.mark.parametrize("nfft", [(0, 0, 0), (12, 12, 12)])

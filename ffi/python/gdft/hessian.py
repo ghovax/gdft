@@ -14,14 +14,14 @@ from ._bridge import (
     require_lib_gdft,
 )
 from ._intor import get_blas_ptr
+from ._units import AMU_ME as _AMU_TO_AU
+from ._units import AU_KELVIN as _AU_KELVIN
+from ._units import BOHR as _BOHR_ANG
+from ._units import HARTREE_CM as CM_PER_HARTREE
+from ._units import HARTREE_J as _HARTREE_TO_J
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
-from .units import AMU_ME as _AMU_TO_AU
-from .units import AU_KELVIN as _AU_KELVIN
-from .units import BOHR as _BOHR_ANG
-from .units import HARTREE_CM as CM_PER_HARTREE
-from .units import HARTREE_J as _HARTREE_TO_J
 
 _KB_AU = 1.0 / _AU_KELVIN
 _BOHR_TO_M = _BOHR_ANG * 1e-10

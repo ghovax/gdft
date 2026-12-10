@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
+import pint
 from gdft import ase as gdft_ase
-from gdft import dft, geomopt, interop, units
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
+from gdft import dft, geomopt, interop
 
 
 def main() -> None:
@@ -46,7 +50,9 @@ def main() -> None:
     e_ase_ev = float(atoms.get_potential_energy())
     forces_ev_ang = np.asarray(atoms.get_forces(), dtype=np.float64)
     fmax_ev_ang = float(np.max(np.abs(forces_ev_ang)))
-    assert np.isclose(e_ase_ev, units.from_au(mf_opt.e_tot, "eV"), atol=1e-4)
+    assert np.isclose(
+        e_ase_ev, ((mf_opt.e_tot) * _UREG.hartree).to("eV").magnitude, atol=1e-4
+    )
 
     print("Geometry optimization (pbe / def2-svp)")
     print(f"  converged : {opt_res.converged} ({opt_res.nsteps} steps)")
@@ -54,7 +60,9 @@ def main() -> None:
     print(f"  r(O-H)    : {r_oh:.4f} Angstrom, angle(H-O-H) = {angle_deg:.2f} deg")
     print("Harmonic frequencies and thermochemistry (298.15 K)")
     print(f"  modes     : {np.round(vib_freqs, 1).tolist()} cm^-1")
-    print(f"  ZPE       : {units.from_au(hess.zpe, 'kcal/mol'):.3f} kcal/mol")
+    print(
+        f"  ZPE       : {((hess.zpe) * _UREG.hartree).to('kcal/mol').magnitude:.3f} kcal/mol"
+    )
     print(f"  G(298 K)  : {hess.e_tot + hess.g_thermal:.8f} Ha")
     print("ASE GDFTCalculator verification")
     print(f"  E(ASE)    : {e_ase_ev:.6f} eV, max|F| = {fmax_ev_ang:.2e} eV/Ang")

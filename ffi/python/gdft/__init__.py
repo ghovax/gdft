@@ -42,7 +42,6 @@ from . import (
     tools,
     topology,
     trace,
-    units,
     x2c,
 )
 from ._bridge import require_lib_gdft as _require_lib_gdft
@@ -154,6 +153,5 @@ __all__ = [
     "tools",
     "topology",
     "trace",
-    "units",
     "x2c",
 ]

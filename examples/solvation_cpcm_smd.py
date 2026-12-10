@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, solvent, units
+import pint
+from gdft import dft, solvent
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _ETHANOL = """
     C  -0.750000  -0.210000   0.000000
@@ -30,10 +34,14 @@ def main() -> None:
     for mf in (mf_gas, mf_cpcm, mf_smd_w, mf_smd_e):
         assert mf.converged and np.isfinite(mf.e_tot)
 
-    dg_cpcm = units.from_au(mf_cpcm.e_tot - mf_gas.e_tot, "kcal/mol")
-    dg_smd_w = units.from_au(mf_smd_w.e_tot - mf_gas.e_tot, "kcal/mol")
-    dg_smd_e = units.from_au(mf_smd_e.e_tot - mf_gas.e_tot, "kcal/mol")
-    dg_smd_kj = units.from_au(mf_smd_w.e_tot - mf_gas.e_tot, "kJ/mol")
+    dg_cpcm = ((mf_cpcm.e_tot - mf_gas.e_tot) * _UREG.hartree).to("kcal/mol").magnitude
+    dg_smd_w = (
+        ((mf_smd_w.e_tot - mf_gas.e_tot) * _UREG.hartree).to("kcal/mol").magnitude
+    )
+    dg_smd_e = (
+        ((mf_smd_e.e_tot - mf_gas.e_tot) * _UREG.hartree).to("kcal/mol").magnitude
+    )
+    dg_smd_kj = ((mf_smd_w.e_tot - mf_gas.e_tot) * _UREG.hartree).to("kJ/mol").magnitude
 
     print("Ethanol continuum solvation (b3lyp / def2-svp)")
     print(f"  gas phase     : {mf_gas.e_tot:.8f} Ha")

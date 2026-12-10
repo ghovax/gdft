@@ -10,9 +10,9 @@ import numpy as np
 from . import _ffi as ffi
 from ._bridge import require_lib_gdft
 from ._intor import get_blas_ptr
+from ._units import AU_DEBYE as DEBYE_PER_AU
 from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
-from .units import AU_DEBYE as DEBYE_PER_AU
 
 _NDDO_FN: Any = None
 

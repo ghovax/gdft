@@ -10,7 +10,7 @@ from typing import Any
 
 import numpy as np
 
-from .. import units as _units
+from .. import _units
 from .._bridge import ELEMENTS, require_lib_gdft
 from ..errors import GDFTValidationError
 from ..gto import Mole

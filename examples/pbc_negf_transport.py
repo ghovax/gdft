@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, units
+import pint
+from gdft import dft
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 from gdft.pbc import corr_solid, negf
 
 
@@ -41,7 +45,7 @@ def main() -> None:
     print("Correlated solids DFT+U (Dudarev and linear-response U)")
     print(
         f"  E(DFT+U)     : {e_u:+.6f} Ha "
-        f"({units.from_au(e_u, 'eV'):+.3f} eV, max|V_U| = {float(np.max(np.abs(v_u))):.4f} Ha)"
+        f"({((e_u) * _UREG.hartree).to('eV').magnitude:+.3f} eV, max|V_U| = {float(np.max(np.abs(v_u))):.4f} Ha)"
     )
     print(f"  LR-U value   : {float(np.asarray(lr_res['u_site']).ravel()[0]):.4f} Ha")
 

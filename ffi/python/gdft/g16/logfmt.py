@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .. import units as _units
+from .. import _units
 from ..gto import Mole
 
 

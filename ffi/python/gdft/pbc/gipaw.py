@@ -13,8 +13,8 @@ import numpy as np
 
 from .. import _ffi as ffi
 from .._bridge import require_lib_gdft
+from .._units import AU_MHZ, BOHR
 from ..errors import GDFTValidationError, check_rc
-from ..units import AU_MHZ, BOHR
 from .gto import Cell
 from .mp import _init_pbc_c_job
 

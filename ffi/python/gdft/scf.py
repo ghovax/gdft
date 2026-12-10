@@ -18,9 +18,9 @@ from ._bridge import (
     copy_double_ptr,
     require_lib_gdft,
 )
+from ._units import AU_KELVIN
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
-from .units import AU_KELVIN
 
 
 def _resolve_nthreads(nthreads: int = 0) -> int:

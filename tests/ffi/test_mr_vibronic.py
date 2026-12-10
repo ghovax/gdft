@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from gdft import gto, mcscf, scf
 from gdft._bridge import require_lib_gdft
-from gdft.units import AU_FS as _AU_FS
-from gdft.units import HARTREE_CM as _AU_TO_CM
+from gdft._units import AU_FS as _AU_FS
+from gdft._units import HARTREE_CM as _AU_TO_CM
 from pyscf import fci as pfci
 from pyscf import gto as pgto
 from pyscf import mcscf as pmcscf

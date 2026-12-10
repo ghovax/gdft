@@ -10,7 +10,11 @@ import time
 
 import gdft
 import numpy as np
-from gdft import dft, interop, qcschema, solvent, units
+import pint
+from gdft import dft, interop, qcschema, solvent
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _SERIES: list[tuple[str, str]] = [
     (
@@ -70,9 +74,15 @@ def _screen_mol(
     mo_occ = np.asarray(mf_gas.mo_occ, dtype=np.float64)
     occ_idx = np.where(mo_occ > 0.5)[0]
     virt_idx = np.where(mo_occ <= 0.5)[0]
-    gap_ev = units.from_au(float(mo_e[virt_idx[0]] - mo_e[occ_idx[-1]]), "eV")
+    gap_ev = (
+        ((float(mo_e[virt_idx[0]] - mo_e[occ_idx[-1]])) * _UREG.hartree)
+        .to("eV")
+        .magnitude
+    )
     dip_debye = float(np.linalg.norm(mf_gas.dip_moment(unit="Debye")))
-    dg_solv_kcal = units.from_au(float(mf_aq.e_tot - mf_gas.e_tot), "kcal/mol")
+    dg_solv_kcal = (
+        ((float(mf_aq.e_tot - mf_gas.e_tot)) * _UREG.hartree).to("kcal/mol").magnitude
+    )
 
     row: dict[str, float | int | str] = {
         "name": name,

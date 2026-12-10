@@ -4,8 +4,12 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
+import pint
 from gdft import ase as gdft_ase
-from gdft import dft, interop, semiempirical, solvent, units
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
+from gdft import dft, interop, semiempirical, solvent
 
 _PEPTIDE_CORE = [
     ("C", (0.00, 0.42, 0.00)),
@@ -55,12 +59,18 @@ def main() -> None:
     assert qm_core.converged
 
     e_qmmm = float(qm_core.e_tot) + float(xtb_full.e_tot) - float(xtb_core.e_tot)
-    e_env_kcal = units.from_au(float(xtb_full.e_tot - xtb_core.e_tot), "kcal/mol")
+    e_env_kcal = (
+        ((float(xtb_full.e_tot - xtb_core.e_tot)) * _UREG.hartree)
+        .to("kcal/mol")
+        .magnitude
+    )
 
     atoms_ase = interop.to_ase(mol_full)
     atoms_ase.calc = gdft_ase.GFN2XTBCalculator()
     e_ase_ev = float(atoms_ase.get_potential_energy())
-    assert np.isclose(e_ase_ev, units.from_au(xtb_full.e_tot, "eV"), atol=1e-4)
+    assert np.isclose(
+        e_ase_ev, ((xtb_full.e_tot) * _UREG.hartree).to("eV").magnitude, atol=1e-4
+    )
 
     print(f"Biomolecular GFN2-xTB ({mol_full.natm} atoms)")
     print(f"  E(GFN2-xTB)   : {xtb_full.e_tot:.8f} Ha")

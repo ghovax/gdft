@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, units
+import pint
+from gdft import dft
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _CH2 = """
     C   0.000000   0.000000   0.000000
@@ -33,7 +37,9 @@ def main() -> None:
         mf_s.run()
         mf_t.run()
         assert mf_s.converged and mf_t.converged
-        gap_kcal = units.from_au(float(mf_s.e_tot - mf_t.e_tot), "kcal/mol")
+        gap_kcal = (
+            ((float(mf_s.e_tot - mf_t.e_tot)) * _UREG.hartree).to("kcal/mol").magnitude
+        )
         assert np.isfinite(gap_kcal)
         print(
             f"  {label:<12s}: E(S)={mf_s.e_tot:.6f} Ha, "

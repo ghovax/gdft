@@ -11,8 +11,8 @@ import numpy as np
 from gdft import _ffi as ffi
 from gdft._bridge import require_lib_gdft
 from gdft._intor import _init_c_job
+from gdft._units import AMU_ME, BOHR
 from gdft.tdscf import td_xy
-from gdft.units import AMU_ME, BOHR
 from pyscf import gto
 
 _FS_AU = 41.341373335

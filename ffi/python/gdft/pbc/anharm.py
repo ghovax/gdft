@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 
 from .. import _ffi as ffi
-from .. import units as _units
+from .. import _units
 from .._bridge import require_lib_gdft
 from .._intor import get_blas_ptr
 from ..errors import GDFTValidationError, check_rc

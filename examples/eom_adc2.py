@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import cc, scf, tdscf, units
+import pint
+from gdft import cc, scf, tdscf
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -34,15 +38,21 @@ def main() -> None:
     assert np.all(np.isfinite(adc_s.e)) and np.all(np.isfinite(adc_t.e))
 
     print("Correlated excited states on H2O (def2-svp, frozen=1)")
-    print(f"  EOM-EE-CCSD S1-S3 : {np.round(units.from_au(e_ee, 'eV'), 4).tolist()} eV")
-    print(f"  IP-EOM-CCSD       : {float(units.from_au(e_ip[0], 'eV')):.4f} eV")
-    print(f"  EA-EOM-CCSD       : {float(units.from_au(e_ea[0], 'eV')):.4f} eV")
     print(
-        f"  DF-ADC(2) S1-S3   : {np.round(units.from_au(adc_s.e, 'eV'), 4).tolist()} eV"
+        f"  EOM-EE-CCSD S1-S3 : {np.round(((e_ee) * _UREG.hartree).to('eV').magnitude, 4).tolist()} eV"
+    )
+    print(
+        f"  IP-EOM-CCSD       : {float(((e_ip[0]) * _UREG.hartree).to('eV').magnitude):.4f} eV"
+    )
+    print(
+        f"  EA-EOM-CCSD       : {float(((e_ea[0]) * _UREG.hartree).to('eV').magnitude):.4f} eV"
+    )
+    print(
+        f"  DF-ADC(2) S1-S3   : {np.round(((adc_s.e) * _UREG.hartree).to('eV').magnitude, 4).tolist()} eV"
     )
     print(f"  DF-ADC(2) f_osc   : {np.round(osc_s[:3], 4).tolist()}")
     print(
-        f"  DF-ADC(2) T1-T2   : {np.round(units.from_au(adc_t.e, 'eV'), 4).tolist()} eV"
+        f"  DF-ADC(2) T1-T2   : {np.round(((adc_t.e) * _UREG.hartree).to('eV').magnitude, 4).tolist()} eV"
     )
 
 

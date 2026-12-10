@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import mlip, units
+import pint
+from gdft import mlip
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -43,7 +47,7 @@ def main() -> None:
     print(f"  E_0, E_end  : {energies[0]:.6f} Ha, {energies[-1]:.6f} Ha")
     print(f"  ACE |F|_max   : {float(np.max(np.abs(f_ace))):.6f} Ha/bohr")
     print(
-        f"  E spread      : {units.from_au(float(np.ptp(energies)), 'kcal/mol'):.3f} kcal/mol"
+        f"  E spread      : {((float(np.ptp(energies))) * _UREG.hartree).to('kcal/mol').magnitude:.3f} kcal/mol"
     )
 
 

@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import cc, mp, scf, units
+import pint
+from gdft import cc, mp, scf
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _GLYCOLAMIDE = """
     C  -0.610000   0.210000   0.000000
@@ -42,7 +46,7 @@ def main() -> None:
     )
     print(
         f"  DLPNO-CCSD(T)  : {dlpno_ccsdt.e_tot:.8f} Ha "
-        f"(E_corr = {units.from_au(dlpno_ccsdt.e_tot - mf.e_tot, 'kcal/mol'):+.2f} kcal/mol)"
+        f"(E_corr = {((dlpno_ccsdt.e_tot - mf.e_tot) * _UREG.hartree).to('kcal/mol').magnitude:+.2f} kcal/mol)"
     )
 
 

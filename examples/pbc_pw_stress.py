@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import numpy as np
-from gdft import units
+import pint
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 from gdft.pbc.pw import PWDFT
 
 
@@ -35,7 +38,7 @@ def main() -> None:
 
     forces = np.asarray(pw.grad(), dtype=np.float64)
     stress_au = np.asarray(pw.stress(), dtype=np.float64)
-    stress_gpa = stress_au * units.AU_GPA
+    stress_gpa = (stress_au * _UREG.hartree / _UREG.bohr**3).to("GPa").magnitude
     pressure_gpa = float(-np.trace(stress_gpa) / 3.0)
     assert np.all(np.isfinite(forces)) and np.all(np.isfinite(stress_gpa))
 

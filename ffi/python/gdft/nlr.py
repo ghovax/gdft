@@ -11,10 +11,10 @@ import numpy as np
 
 from . import _ffi as ffi
 from ._bridge import require_lib_gdft
+from ._units import BOHR, HARTREE_CM
 from .ad import _c_job_mf
 from .errors import GDFTValidationError, check_rc
 from .scf import _resolve_nthreads, _SCFBase
-from .units import BOHR, HARTREE_CM
 
 _GAUGE_MAP: dict[str, int] = {
     "len": ffi.GDFT_NLR_LEN,

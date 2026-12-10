@@ -1,4 +1,4 @@
-"""In-memory ecosystem interop tests: gdft.units, TREXIO/Molden, i-PI socket driver, and PLUMED hook."""
+"""In-memory ecosystem interop tests: external Pint, TREXIO/Molden, i-PI socket driver, and PLUMED hook."""
 
 from __future__ import annotations
 
@@ -9,8 +9,9 @@ from typing import Any
 
 import gdft
 import numpy as np
+import pint
 import pytest
-from gdft import dft, interop, scf, units
+from gdft import _units, dft, interop, scf
 from gdft.errors import GDFTValidationError
 
 _H2O_ATOM = "O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692"
@@ -40,112 +41,41 @@ def _c6h6_mol(basis: str = "sto-3g") -> gdft.gto.Mole:
     return gdft.M(atom=_C6H6_ATOM, basis=basis)
 
 
-# gdft.units: CODATA constants + pint & fallback round-trip < 1e-14
+# External pint.UnitRegistry + private CODATA constants round-trip < 1e-14
 
 
 def test_units_codata_roundtrip() -> None:
-    # Consistency with internal C-bridge constants
-    assert units.BOHR == pytest.approx(1.0 / units.BOHR_PER_ANG, rel=1e-15)
-    assert units.HARTREE_EV == pytest.approx(27.211386245988, rel=1e-14)
-    assert units.SPEED_LIGHT_AU == pytest.approx(137.035999084, rel=1e-12)
-    assert units.AU_FS > 0.0 and units.AU_GPA > 0.0 and units.AU_DEBYE > 0.0
-    assert units.AU_KELVIN > 0.0 and units.AU_MHZ > 0.0
+    ureg = pint.UnitRegistry()
+    ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
+    assert _units.BOHR == pytest.approx(1.0 / _units.BOHR_PER_ANG, rel=1e-15)
+    assert _units.HARTREE_EV == pytest.approx(27.211386245988, rel=1e-14)
+    assert _units.SPEED_LIGHT_AU == pytest.approx(137.035999084, rel=1e-12)
+    assert _units.AU_FS > 0.0 and _units.AU_GPA > 0.0 and _units.AU_DEBYE > 0.0
+    assert _units.AU_KELVIN > 0.0 and _units.AU_MHZ > 0.0
 
-    all_units = (
-        # Length
-        "bohr",
-        "angstrom",
-        "nm",
-        "pm",
-        "m",
-        # Energy
-        "hartree",
-        "eV",
-        "kcal/mol",
-        "kJ/mol",
-        "cm^-1",
-        "J",
-        # Force
-        "hartree/bohr",
-        "eV/angstrom",
-        "kcal/(mol*angstrom)",
-        "kJ/(mol*nm)",
-        "N",
-        "nN",
-        # Stress / pressure
-        "hartree/bohr^3",
-        "GPa",
-        "Pa",
-        "bar",
-        "atm",
-        "eV/angstrom^3",
-        # Frequency / hyperfine
-        "MHz",
-        "GHz",
-        "THz",
-        "Hz",
-        # Dipole
-        "au_dipole",
-        "debye",
-        "C*m",
-        # Time
-        "au_time",
-        "fs",
-        "ps",
-        "s",
-        # Temperature
-        "au_temp",
-        "K",
-        "kelvin",
-        # Mass
-        "me",
-        "amu",
-        "Da",
+    pairs = (
+        ("bohr", "angstrom"),
+        ("bohr", "nm"),
+        ("hartree", "eV"),
+        ("hartree", "kcal/mol"),
+        ("hartree", "kJ/mol"),
+        ("hartree", "cm^-1"),
+        ("hartree", "kelvin"),
+        ("hartree/bohr", "eV/angstrom"),
+        ("hartree/bohr^3", "GPa"),
+        ("elementary_charge * bohr", "debye"),
+        ("electron_mass", "amu"),
     )
     x = 1.7320508075688772
     arr = np.array([-2.5, 0.125, 4.75], dtype=np.float64)
-    for u in all_units:
-        y = units.to_au(units.from_au(x, u), u)
-        assert abs(y - x) / abs(x) < 1e-14, f"scalar roundtrip failed for {u}"
-        arr_rt = units.to_au(units.from_au(arr, u), u)
+    for src, dst in pairs:
+        y = (x * ureg(src)).to(dst).to(src).magnitude
+        assert abs(y - x) / abs(x) < 1e-14, (
+            f"scalar roundtrip failed for {src} -> {dst}"
+        )
+        arr_rt = (arr * ureg(src)).to(dst).to(src).magnitude
         assert isinstance(arr_rt, np.ndarray)
         np.testing.assert_allclose(arr_rt, arr, rtol=1e-14, atol=1e-15)
-
-
-def test_units_pint_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
-    if units.has_pint():
-        for u in (
-            "angstrom",
-            "eV",
-            "kcal/mol",
-            "cm^-1",
-            "eV/angstrom",
-            "GPa",
-            "MHz",
-            "debye",
-            "fs",
-            "K",
-        ):
-            q = units.from_au(2.5, u, as_quantity=True)
-            assert hasattr(q, "magnitude") and hasattr(q, "units")
-            back = units.to_au(q)
-            assert abs(back - 2.5) / 2.5 < 1e-14, f"pint roundtrip failed for {u}"
-        q_arr = units.quantity(np.array([1.0, 2.0]), "angstrom")
-        np.testing.assert_allclose(
-            units.to_au(q_arr), np.array([1.0, 2.0]) / units.BOHR, rtol=1e-14
-        )
-
-    # Verify clean fallback when pint is unavailable
-    monkeypatch.setattr(units, "_PINT_CHECKED", True)
-    monkeypatch.setattr(units, "_PINT_UREG", None)
-    assert units.has_pint() is False
-    q_fb = units.quantity(1.0, "angstrom")
-    assert isinstance(q_fb, units.Quantity)
-    assert units.to_au(q_fb) == pytest.approx(units.BOHR_PER_ANG, rel=1e-14)
-    q_nm = q_fb.to("nm")
-    assert q_nm.magnitude == pytest.approx(0.1, rel=1e-14)
-    with pytest.raises(ValueError):
-        units.to_au(1.0, "not_a_real_unit_xyz")
 
 
 # TREXIO (text & HDF5) and Molden export/import on H2O and C6H6

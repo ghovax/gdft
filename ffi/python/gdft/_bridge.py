@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from . import units as _units
+from . import _units
 from .errors import GDFTError
 
 BOHR_PER_ANG = _units.BOHR_PER_ANG

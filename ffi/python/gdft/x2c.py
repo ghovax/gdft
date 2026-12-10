@@ -12,9 +12,9 @@ import numpy as np
 from . import _ffi as ffi
 from ._bridge import require_lib_gdft
 from ._intor import eval_intor, get_blas_ptr
+from ._units import SPEED_LIGHT_AU as LIGHT_SPEED_AU
 from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
-from .units import SPEED_LIGHT_AU as LIGHT_SPEED_AU
 
 
 def _bind_rel_fn(name: str) -> Any:

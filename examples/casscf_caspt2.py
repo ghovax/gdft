@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import mcscf, scf, units
+import pint
+from gdft import mcscf, scf
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -25,7 +29,7 @@ def main() -> None:
     xms = mcscf.XMSCASPT2(mf_lif, ncas=2, nelecas=2, nstates=2, shift_imag=0.15).run()
     e_states = np.asarray(xms.e_tot, dtype=np.float64)
     assert len(e_states) == 2 and np.all(np.isfinite(e_states))
-    gap_ev = units.from_au(float(e_states[1] - e_states[0]), "eV")
+    gap_ev = ((float(e_states[1] - e_states[0])) * _UREG.hartree).to("eV").magnitude
 
     print("Stretched H2 multireference (r = 2.0 Angstrom, cc-pvdz)")
     print(f"  RHF         : {mf_h2.e_tot:.8f} Ha")

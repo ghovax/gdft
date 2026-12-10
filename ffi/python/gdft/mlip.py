@@ -20,11 +20,11 @@ import numpy as np
 from . import _ffi as ffi
 from ._bridge import require_lib_gdft
 from ._intor import get_blas_ptr
+from ._units import AMU_ME, AU_KELVIN
 from .dft import RKS
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .semiempirical import GFN2XTB
-from .units import AMU_ME, AU_KELVIN
 
 _F64_PTR = ctypes.POINTER(ctypes.c_double)
 _I32_PTR = ctypes.POINTER(ctypes.c_int)

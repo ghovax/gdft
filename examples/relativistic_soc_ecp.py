@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, scf, tdscf, units
+import pint
+from gdft import dft, scf, tdscf
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _FORMALDEHYDE = """
     C   0.000000   0.000000  -0.528800
@@ -40,7 +44,7 @@ def main() -> None:
     print(f"  BP1E <S1|H_SO|T2> : {float(rms_bp1e[1, 1]):.3f} cm^-1")
     print("5d heavy-element ECP complex AuH (pbe0 / def2-svp + def2-ecp)")
     print(
-        f"  E(AuH)            : {mf_auh.e_tot:.8f} Ha ({units.from_au(mf_auh.e_tot, 'eV'):.2f} eV)"
+        f"  E(AuH)            : {mf_auh.e_tot:.8f} Ha ({((mf_auh.e_tot) * _UREG.hartree).to('eV').magnitude:.2f} eV)"
     )
     print(f"  dipole norm       : {dip_auh:.4f} Debye")
 

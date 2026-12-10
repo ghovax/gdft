@@ -8,6 +8,8 @@ import numpy as np
 import pytest
 from gdft import _ffi as ffi
 from gdft._bridge import require_lib_gdft
+from gdft._units import BOHR as ANG_PER_BOHR
+from gdft._units import HARTREE_EV as HARTREE_TO_EV
 from gdft.gto import Mole
 from gdft.interop import _c_job_mf
 from gdft.pbc.gto import Cell
@@ -15,8 +17,6 @@ from gdft.pbc.scf import RHF as PBCRHF
 from gdft.pbc.scf import RKS as PBCRKS
 from gdft.pbc.scf import pbc_stress, relax_cell
 from gdft.semiempirical import GFN2XTB, GFN2XTBCalculator
-from gdft.units import BOHR as ANG_PER_BOHR
-from gdft.units import HARTREE_EV as HARTREE_TO_EV
 
 _XTB_MOLECULES: dict[
     str, tuple[list[tuple[str, tuple[float, float, float]]], int, int]

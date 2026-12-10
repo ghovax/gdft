@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, nlr, units
+import pint
+from gdft import dft, nlr
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _H2O2_CHIRAL = """
     O   0.000000   0.716000  -0.056000
@@ -30,7 +34,7 @@ def main() -> None:
     )
     assert np.all(np.isfinite(spec.exc_e)) and np.all(np.isfinite(spec.rot_len))
 
-    exc_ev = units.from_au(spec.exc_e, "eV")
+    exc_ev = ((spec.exc_e) * _UREG.hartree).to("eV").magnitude
     print("Chiroptical response on chiral H2O2 (pbe / def2-svp)")
     print(
         f"  ORD [alpha]_D  : length={ord_len.specific_rotation:+.2f}, "

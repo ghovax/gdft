@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import almo, dft, sapt, units
+import pint
+from gdft import almo, dft, sapt
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _DONOR_H2O = """
     O   0.000000   0.000000   0.000000
@@ -39,17 +43,37 @@ def main() -> None:
     assert np.isfinite(eda.e_int) and np.isfinite(sapt_res.e_tot)
 
     print("ALMO-EDA on H2O-NH3 complex (pbe / def2-svp, kcal/mol)")
-    print(f"  frozen (frz)    : {units.from_au(eda.e_frz, 'kcal/mol'):+8.3f}")
-    print(f"  polarization    : {units.from_au(eda.e_pol, 'kcal/mol'):+8.3f}")
-    print(f"  charge transfer : {units.from_au(eda.e_ct, 'kcal/mol'):+8.3f}")
-    print(f"  total E_int     : {units.from_au(eda.e_int, 'kcal/mol'):+8.3f}")
-    print(f"  ETS-NOCV E_orb  : {units.from_au(nocv.e_orb_sum, 'kcal/mol'):+8.3f}")
+    print(
+        f"  frozen (frz)    : {((eda.e_frz) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
+    print(
+        f"  polarization    : {((eda.e_pol) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
+    print(
+        f"  charge transfer : {((eda.e_ct) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
+    print(
+        f"  total E_int     : {((eda.e_int) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
+    print(
+        f"  ETS-NOCV E_orb  : {((nocv.e_orb_sum) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
     print("DF-SAPT0 on H2O-NH3 complex (def2-svp, kcal/mol)")
-    print(f"  electrostatics  : {units.from_au(sapt_res.e_elst, 'kcal/mol'):+8.3f}")
-    print(f"  exchange        : {units.from_au(sapt_res.e_exch, 'kcal/mol'):+8.3f}")
-    print(f"  induction       : {units.from_au(sapt_res.e_ind, 'kcal/mol'):+8.3f}")
-    print(f"  dispersion      : {units.from_au(sapt_res.e_disp, 'kcal/mol'):+8.3f}")
-    print(f"  total SAPT0     : {units.from_au(sapt_res.e_tot, 'kcal/mol'):+8.3f}")
+    print(
+        f"  electrostatics  : {((sapt_res.e_elst) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
+    print(
+        f"  exchange        : {((sapt_res.e_exch) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
+    print(
+        f"  induction       : {((sapt_res.e_ind) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
+    print(
+        f"  dispersion      : {((sapt_res.e_disp) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
+    print(
+        f"  total SAPT0     : {((sapt_res.e_tot) * _UREG.hartree).to('kcal/mol').magnitude:+8.3f}"
+    )
 
 
 if __name__ == "__main__":

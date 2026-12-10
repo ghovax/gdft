@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import dft, nlr, rttddft, units
+import pint
+from gdft import dft, nlr, rttddft
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 _H2O2_CHIRAL = """
     O   0.000000   0.716000  -0.056000
@@ -31,7 +35,11 @@ def main() -> None:
     ).run()
     assert np.all(np.isfinite(rt_res.dipole))
     peaks_ha = rt_res.peak_energies(n_peaks=3, min_freq=0.1)
-    peaks_ev = units.from_au(peaks_ha, "eV") if len(peaks_ha) else np.empty(0)
+    peaks_ev = (
+        ((peaks_ha) * _UREG.hartree).to("eV").magnitude
+        if len(peaks_ha)
+        else np.empty(0)
+    )
 
     drv = nlr.NLR(mf)
     beta_static = drv.beta(0.0, 0.0)

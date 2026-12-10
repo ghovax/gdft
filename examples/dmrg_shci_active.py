@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import mcscf, scf, units
+import pint
+from gdft import mcscf, scf
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -19,7 +23,9 @@ def main() -> None:
     for val in (mc_cas.e_tot, mc_dmrg.e_tot, mc_shci.e_tot):
         assert np.isfinite(val)
 
-    e_static_kcal = units.from_au(float(mc_cas.e_tot - mf.e_tot), "kcal/mol")
+    e_static_kcal = (
+        ((float(mc_cas.e_tot - mf.e_tot)) * _UREG.hartree).to("kcal/mol").magnitude
+    )
     print("Stretched N2 triple-bond dissociation (r = 1.80 Angstrom, sto-3g, CAS(6,6))")
     print(f"  RHF         : {mf.e_tot:.8f} Ha")
     print(

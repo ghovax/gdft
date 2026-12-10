@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import numpy as np
-from gdft import units
+import pint
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 from gdft.pbc.gto import Cell
 from gdft.pbc.gw import KGW
 
@@ -21,9 +24,9 @@ def main() -> None:
     gw = KGW(cell, nk=(2, 1, 1), n_omega=8, do_mp2=True, do_rpa=True, do_gw=True).run()
     assert gw.converged and np.isfinite(gw.e_krpa)
 
-    gap_gw_ev = units.from_au(float(gw.gw_gap), "eV")
-    bse_e1_ev = units.from_au(float(gw.bse_e1), "eV")
-    ebind_ev = units.from_au(float(gw.exciton_binding), "eV")
+    gap_gw_ev = ((float(gw.gw_gap)) * _UREG.hartree).to("eV").magnitude
+    bse_e1_ev = ((float(gw.bse_e1)) * _UREG.hartree).to("eV").magnitude
+    ebind_ev = ((float(gw.exciton_binding)) * _UREG.hartree).to("eV").magnitude
 
     print("Periodic k-point G0W0 and BSE on LiH crystal (sto-3g, 2x1x1)")
     print(f"  E(HF)           : {gw.e_hf:.8f} Ha")

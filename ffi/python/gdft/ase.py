@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from typing import Any, ClassVar
 
+from ._units import AU_DEBYE as DEBYE_PER_AU
+from ._units import BOHR as ANG_PER_BOHR
+from ._units import HARTREE_EV as HARTREE_TO_EV
 from .dft import RKS, UKS
 from .gto import Mole
 from .scf import RHF, UHF, _resolve_nthreads, _SCFBase
-from .units import AU_DEBYE as DEBYE_PER_AU
-from .units import BOHR as ANG_PER_BOHR
-from .units import HARTREE_EV as HARTREE_TO_EV
 
 try:
     from ase.calculators.calculator import Calculator, all_changes

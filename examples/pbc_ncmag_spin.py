@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import numpy as np
-from gdft import units
+import pint
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 from gdft.pbc import ncmag
 
 
@@ -45,7 +48,7 @@ def main() -> None:
     print(f"  m_tot     : {np.round(scf_res.m_tot, 4).tolist()} mu_B")
     print(
         f"  MAE(z-x)  : {mae_res.mae:+.6e} Ha "
-        f"({units.from_au(mae_res.mae, 'eV') * 1e3:+.4f} meV)"
+        f"({((mae_res.mae) * _UREG.hartree).to('eV').magnitude * 1e3:+.4f} meV)"
     )
 
 

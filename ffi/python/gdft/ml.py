@@ -8,10 +8,10 @@ from typing import Any
 
 import numpy as np
 
+from ._units import BOHR as _BOHR_TO_ANG
+from ._units import HARTREE_EV as _HA_TO_EV
 from .interop import GDFTDLPackTensor, as_dlpack, batch_run
 from .scf import _resolve_nthreads
-from .units import BOHR as _BOHR_TO_ANG
-from .units import HARTREE_EV as _HA_TO_EV
 
 _HA_BOHR_TO_MEV_ANG = (_HA_TO_EV * 1000.0) / _BOHR_TO_ANG
 

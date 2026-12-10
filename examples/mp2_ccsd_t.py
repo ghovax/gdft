@@ -4,7 +4,11 @@ from __future__ import annotations
 
 import gdft
 import numpy as np
-from gdft import cc, mp, scf, units
+import pint
+from gdft import cc, mp, scf
+
+_UREG = pint.UnitRegistry()
+_UREG.enable_contexts("energy", "spectroscopy", "boltzmann")
 
 
 def main() -> None:
@@ -34,15 +38,15 @@ def main() -> None:
     print(f"  RHF     : {mf.e_tot:.8f} Ha")
     print(
         f"  DF-MP2  : {my_mp2.e_tot:.8f} Ha "
-        f"(E_corr = {units.from_au(my_mp2.e_corr, 'kcal/mol'):+.3f} kcal/mol)"
+        f"(E_corr = {((my_mp2.e_corr) * _UREG.hartree).to('kcal/mol').magnitude:+.3f} kcal/mol)"
     )
     print(
         f"  CCSD    : {my_cc.e_tot:.8f} Ha "
-        f"(E_corr = {units.from_au(my_cc.e_corr, 'kcal/mol'):+.3f} kcal/mol)"
+        f"(E_corr = {((my_cc.e_corr) * _UREG.hartree).to('kcal/mol').magnitude:+.3f} kcal/mol)"
     )
     print(
         f"  CCSD(T) : {e_ccsdt:.8f} Ha "
-        f"((T) = {units.from_au(e_t, 'kcal/mol'):+.3f} kcal/mol)"
+        f"((T) = {((e_t) * _UREG.hartree).to('kcal/mol').magnitude:+.3f} kcal/mol)"
     )
 
 

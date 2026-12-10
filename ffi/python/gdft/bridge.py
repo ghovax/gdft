@@ -16,7 +16,8 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
-from . import interop, units
+from . import _units as units
+from . import interop
 from ._bridge import require_lib_gdft
 from .ase import GDFTCalculator
 from .errors import GDFTValidationError, check_rc
