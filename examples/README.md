@@ -63,3 +63,4 @@ Self-contained, runnable Python scripts covering the full `gdft` library. Every 
 
 - [`g16_wrapper.py`](g16_wrapper.py): Pure-Python `gdft.g16` front end for `.gjf` parsing, immutable `G16Job` configuration, in-memory execution, `.log` parsing, and `.fchk` round-trip.
 - [`autodiff_interop.py`](autodiff_interop.py): Differentiable quantum chemistry (`gdft.ad` gradients, VJP, electric-field and loss differentiation) plus in-memory ASE, XYZ, NPZ, Molden, FCHK, and DLPack interoperability.
+- [`dataframe_interop.py`](dataframe_interop.py): Structured screening pipelines into NumPy structured arrays, DataFrames (`pandas` and `polars`), in-memory CSV, JSON, QCSchema, ASE, Molden, and DLPack.
