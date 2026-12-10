@@ -1027,6 +1027,15 @@ def test_c1_asym_tier_matrix() -> None:
         "x2c_b3lyp_tzvp",
         "x2c_pce_prop",
         "xms_caspt2",
+        "adc2_tzvp",
+        "cpcm_pbe_d3bj",
+        "grad_pbe0_tzvp",
+        "mp2_tzvp",
+        "pbc_pw_pbe_stress",
+        "qmmm_b3lyp_xtb",
+        "rijcosx_b3lyp_tzvp",
+        "rttddft_b3lyp",
+        "sp_pbe0_tzvp",
     }
     assert c1_calcs == expected_c1_calcs
 
@@ -1984,6 +1993,107 @@ def test_c37_wide_matrix() -> None:
         ("ala7_45h2o_c1", "gfn2_xtb"),
         ("acetonitrile_105_c1", "gfn2_xtb"),
         ("acetonitrile_105_c1", "qmmm_pbe_xtb"),
+    )
+    for mname, cname in live_cells:
+        assert calc_by_name[cname].matches(mol_by_name[mname]), (
+            f"{mname}/{cname} mismatch"
+        )
+        res = run_cell(mname, cname)
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True, f"{mname}/{cname} not converged"
+        assert res.energy_ha is not None and np.isfinite(res.energy_ha)
+        assert res.peak_rss_mb > 0.0
+
+
+def test_c38_wide_matrix() -> None:
+    """Verify non-redundant C1/P1 expansion across proteins, TZVP/CC/ADC(2), heavy 5d, EDA, RT-TDDFT, and PBC."""
+    import gdft
+    import numpy as np
+    from gdft.pbc.pw import ibz_reduce
+
+    mol_by_name = {m.name: m for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+    assert len(MOLECULES) >= 202
+    assert len(CALCULATIONS) >= 224
+    assert len(build_matrix()) >= 400
+
+    new_mols = (
+        "s_4_f_mandelate_et_c1",
+        "chf_noh_c1",
+        "ser_asp_motif_c1",
+        "alpha_helix_14mer_c1",
+        "solv_miniprotein_c1",
+        "ir_br_co_nh3_ph3_c1",
+        "hcooh_hf_dimer_c1",
+        "s_2_fluoropropanal_c1",
+        "lif_p1_distorted",
+    )
+    for mname in new_mols:
+        assert mname in mol_by_name, f"missing wide-matrix molecule: {mname}"
+        spec = mol_by_name[mname]
+        assert "c1_asym" in spec.tags
+        lines = [ln.strip() for ln in spec.atoms.strip().splitlines() if ln.strip()]
+        coords = np.array(
+            [[float(p) for p in ln.split()[1:4]] for ln in lines], dtype=np.float64
+        )
+        diff = coords[:, None, :] - coords[None, :, :]
+        dist = np.sqrt(np.sum(diff * diff, axis=-1))
+        np.fill_diagonal(dist, np.inf)
+        assert float(np.min(dist)) >= 0.90, f"{mname} clash: min_d={np.min(dist):.3f}"
+        if "pbc" in spec.tags:
+            lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+            nsym, ibz_k, _, _ = ibz_reduce(lat, spec.extra["atoms_bohr"], (2, 2, 2))
+            assert nsym == 1, f"{mname} expected P1 (nsym=1), got {nsym}"
+            assert len(ibz_k) == 8
+        else:
+            mol = gdft.M(
+                atom=spec.atoms,
+                basis="sto-3g" if spec.natm > 100 else spec.basis,
+                ecp=spec.extra.get("ecp"),
+                charge=spec.charge,
+                spin=spec.spin,
+                unit="Angstrom",
+            )
+            gp, _, _ = gdft.symm.detect_symm(mol, tol=0.15)
+            assert gp == "C1", f"{mname} expected C1, got {gp}"
+
+    assert 80 <= mol_by_name["ser_asp_motif_c1"].natm <= 120
+    assert 150 <= mol_by_name["alpha_helix_14mer_c1"].natm <= 220
+    assert 500 <= mol_by_name["solv_miniprotein_c1"].natm <= 750
+
+    new_calcs = (
+        "sp_pbe0_tzvp",
+        "grad_pbe0_tzvp",
+        "rttddft_b3lyp",
+        "adc2_tzvp",
+        "pbc_pw_pbe_stress",
+        "cpcm_pbe_d3bj",
+        "qmmm_b3lyp_xtb",
+    )
+    for cname in new_calcs:
+        assert cname in calc_by_name, f"missing wide-matrix calculation: {cname}"
+
+    live_cells = (
+        ("s_4_f_mandelate_et_c1", "sp_pbe0_tzvp"),
+        ("s_4_f_mandelate_et_c1", "mp2_tzvp"),
+        ("s_4_f_mandelate_et_c1", "cpcm_pbe_d3bj"),
+        ("chf_noh_c1", "eom_ccsd"),
+        ("chf_noh_c1", "adc2_tzvp"),
+        ("s_2_fluoropropanal_c1", "grad_pbe0_tzvp"),
+        ("s_2_fluoropropanal_c1", "rttddft_b3lyp"),
+        ("s_2_fluoropropanal_c1", "nlr_shg_pbe"),
+        ("ir_br_co_nh3_ph3_c1", "sp_genecp_5d_b3lyp"),
+        ("hcooh_hf_dimer_c1", "sapt2p3"),
+        ("hcooh_hf_dimer_c1", "almo_eda_pbe"),
+        ("lif_p1_distorted", "pbc_pw_pbe_stress"),
+        ("lif_p1_distorted", "pbc_gw_bse"),
+        ("lif_p1_distorted", "mlip_aimd_pbe"),
+        ("ser_asp_motif_c1", "gfn2_xtb"),
+        ("alpha_helix_14mer_c1", "gfn2_xtb"),
+        ("solv_miniprotein_c1", "gfn2_xtb"),
+        ("solv_miniprotein_c1", "qmmm_pbe_xtb"),
+        ("solv_miniprotein_c1", "qmmm_b3lyp_xtb"),
+        ("l_tryptophan", "cpcm_pbe_d3bj"),
     )
     for mname, cname in live_cells:
         assert calc_by_name[cname].matches(mol_by_name[mname]), (

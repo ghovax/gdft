@@ -2322,7 +2322,10 @@ def calc_pw_dfpt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     applies=lambda m: (
         "pbc" in m.tags
         and "metal" not in m.tags
-        and ("c1_asym" not in m.tags or m.name == "alp_p1_distorted")
+        and (
+            "c1_asym" not in m.tags
+            or m.name in ("alp_p1_distorted", "lif_p1_distorted")
+        )
     ),
     cost_rank=72,
 )
@@ -5782,7 +5785,7 @@ def calc_sapt0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     res = gdft.sapt.SAPT(mol_a, mol_b, basis_type="dcbs", level="sapt0").kernel()
     return {
         "energy_ha": float(res.e_tot),
-        "converged": True,
+        "converged": bool(np.isfinite(res.e_tot) and np.isfinite(res.e_disp)),
         "e_elst_ha": float(res.e_elst),
         "e_exch_ha": float(res.e_exch),
         "e_ind_ha": float(res.e_ind),
@@ -5812,7 +5815,7 @@ def calc_sapt2p3(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     res = gdft.sapt.SAPT(mol_a, mol_b, basis_type="dcbs", level="sapt2+(3)").kernel()
     return {
         "energy_ha": float(res.e_tot),
-        "converged": True,
+        "converged": bool(np.isfinite(res.e_tot) and np.isfinite(res.e_disp)),
         "e_elst_ha": float(res.e_elst),
         "e_exch_ha": float(res.e_exch),
         "e_ind_ha": float(res.e_ind),
@@ -5843,7 +5846,7 @@ def calc_fsapt0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         raise RuntimeError(f"F-SAPT0 sum rule violated: err={sum_err:.3e}")
     return {
         "energy_ha": float(res.tot.e_tot),
-        "converged": True,
+        "converged": bool(np.isfinite(res.tot.e_tot) and sum_err < 1e-8),
         "sum_rule_err_ha": sum_err,
         "n_frag_a": len(res.fragments_a),
         "n_frag_b": len(res.fragments_b),
@@ -5899,7 +5902,7 @@ def calc_ets_nocv_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
     res = gdft.almo.ETSNOCV(mf, _frag_indices(spec)).kernel()
     return {
         "energy_ha": float(res.e_orb_sum),
-        "converged": True,
+        "converged": bool(np.isfinite(res.e_orb_sum) and res.n_pairs > 0),
         "nocv_trace": float(res.nocv_trace),
         "n_pairs": int(res.n_pairs),
         "max_pair_nu": float(np.max(res.pair_nu)) if res.pair_nu.size else 0.0,
@@ -7452,8 +7455,12 @@ def calc_tier2_bridge_rt(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
 _TZVP_DFT_MOLS = frozenset(
     ("c6h6", "uracil", "aspirin", "caffeine", "ibuprofen_c1", "naproxen_c1", "binol_c1")
 )
-_TZVP_RIJCOSX_MOLS = frozenset(("c6h6", "uracil", "aspirin", "caffeine"))
-_TZVP_MP2_MOLS = frozenset(("c6h6", "uracil", "aspirin", "c2h4", "h2co"))
+_TZVP_RIJCOSX_MOLS = frozenset(
+    ("c6h6", "uracil", "aspirin", "caffeine", "s_2_fluoropropanal_c1")
+)
+_TZVP_MP2_MOLS = frozenset(
+    ("c6h6", "uracil", "aspirin", "c2h4", "h2co", "s_4_f_mandelate_et_c1")
+)
 _QZVP_DFT_MOLS = frozenset(("c6h6", "uracil", "c2h4", "h2co", "h2o"))
 
 
@@ -7863,4 +7870,226 @@ def calc_nmr_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
         "energy_ha": float(mf.e_tot),
         "converged": bool(mf.converged),
         "nmr_iso_mean": float(np.mean(iso)) if len(iso) else None,
+    }
+
+
+_TZVP_PBE0_MOLS = frozenset(("s_4_f_mandelate_et_c1", "s_2_fluoropropanal_c1"))
+_GRAD_PBE0_TZVP_MOLS = frozenset(("s_2_fluoropropanal_c1", "chf_noh_c1"))
+_RT_B3LYP_MOLS = frozenset(("s_2_fluoropropanal_c1",))
+_ADC2_TZVP_MOLS = frozenset(("chf_noh_c1",))
+_CPCM_PBE_D3BJ_MOLS = frozenset(
+    ("l_tryptophan", "s_4_f_mandelate_et_c1", "glycine_4h2o_c1")
+)
+_QMMM_B3LYP_MOLS = frozenset(("solv_miniprotein_c1",))
+
+
+@register_calc(
+    "sp_pbe0_tzvp",
+    category="scf",
+    tags=("basis_stress", "c1_asym"),
+    applies=lambda m: m.name in _TZVP_PBE0_MOLS and "pbc" not in m.tags,
+    cost_rank=38,
+)
+def calc_sp_pbe0_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Large-basis def2-TZVP hybrid PBE0 single-point energy on chiral C1 molecules."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = _make_mf(mol_b, "pbe0").run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "grad_pbe0_tzvp",
+    category="grad",
+    tags=("basis_stress", "c1_asym", "grad"),
+    applies=lambda m: m.name in _GRAD_PBE0_TZVP_MOLS and "pbc" not in m.tags,
+    cost_rank=44,
+)
+def calc_grad_pbe0_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Large-basis def2-TZVP hybrid PBE0 analytic nuclear gradient on chiral C1 molecules."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = _make_mf(mol_b, "pbe0").run()
+    g = mf.Gradients().kernel()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "grad_rms": float(np.sqrt(np.mean(g * g))),
+        "grad_max": float(np.max(np.abs(g))),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "rttddft_b3lyp",
+    category="td",
+    tags=("c1_asym", "rttddft", "td"),
+    applies=lambda m: m.name in _RT_B3LYP_MOLS and m.spin == 0 and "pbc" not in m.tags,
+    cost_rank=54,
+)
+def calc_rttddft_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Real-time TDDFT hybrid B3LYP delta-kick Magnus2 propagation on C1 chromophores."""
+    mf = _make_mf(mol, "b3lyp")
+    mf.kernel()
+    res = gdft.rttddft.RTTDDFT(
+        mf,
+        dt=0.0625,
+        n_steps=24,
+        propagator="magnus2",
+        field_type="delta",
+        field_amp=1e-4,
+        field_pol=(1.0, 0.0, 0.0),
+        damp_gamma=0.01,
+    ).kernel()
+    conv = bool(
+        mf.converged
+        and res.pc_unconv_steps == 0
+        and res.max_trace_err < 1e-8
+        and res.max_energy_drift < 1e-6
+    )
+    return {
+        "energy_ha": float(res.e_final),
+        "converged": conv,
+        "n_steps": int(res.n_steps),
+        "max_energy_drift": float(res.max_energy_drift),
+        "max_trace_err": float(res.max_trace_err),
+    }
+
+
+@register_calc(
+    "adc2_tzvp",
+    category="spec",
+    tags=("basis_stress", "c1_asym", "spec"),
+    applies=lambda m: m.name in _ADC2_TZVP_MOLS and m.spin == 0 and "pbc" not in m.tags,
+    cost_rank=64,
+)
+def calc_adc2_tzvp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Large-basis def2-TZVP DF-ADC(2) singlet excitation energies on C1 molecules."""
+    mol_b = _build_basis_mol(spec, "def2-tzvp")
+    mf = gdft.scf.RHF(mol_b).run()
+    adc = gdft.tdscf.ADC2(mf, nstates=3, singlet=True).run()
+    e_ev = np.asarray(adc.e, dtype=np.float64) * gdft.units.HARTREE_EV
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and adc.converged),
+        "e1_ev": float(e_ev[0]),
+        "osc1": float(adc.osc[0]),
+        "nao": int(mol_b.nao),
+    }
+
+
+@register_calc(
+    "pbc_pw_pbe_stress",
+    category="pbc",
+    tags=("c1_asym", "pbc"),
+    applies=lambda m: "pbc" in m.tags and bool(m.extra.get("pw_pbe_stress")),
+    cost_rank=66,
+)
+def calc_pbc_pw_pbe_stress(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Multi-species UPF plane-wave PBE DFT with IBZ reduction, forces, and Cauchy stress."""
+    from gdft.pbc.pw import PWDFT, ibz_reduce
+
+    lat = np.asarray(spec.extra["a_bohr"], dtype=np.float64)
+    atoms = spec.extra["atoms_bohr"]
+    upf_params = {
+        "Li": (1.0, 0.68, 0.65, 0.72, 0.45, 0.75, 0.20),
+        "F": (7.0, 0.46, 1.15, 0.50, 0.80, 0.55, 0.30),
+        "Mg": (2.0, 0.72, 0.80, 0.78, 0.55, 0.82, 0.25),
+        "S": (6.0, 0.58, 1.15, 0.64, 0.80, 0.68, 0.35),
+        "Be": (2.0, 0.55, 0.70, 0.60, 0.45, 0.65, 0.20),
+        "O": (6.0, 0.48, 1.10, 0.52, 0.75, 0.58, 0.30),
+        "B": (3.0, 0.52, 0.85, 0.56, 0.55, 0.62, 0.25),
+        "P": (5.0, 0.62, 1.15, 0.68, 0.75, 0.72, 0.35),
+        "Al": (3.0, 0.70, 0.90, 0.75, 0.60, 0.80, 0.30),
+        "Si": (4.0, 0.65, 1.20, 0.70, 0.80, 0.75, 0.40),
+        "C": (4.0, 0.50, 1.00, 0.55, 0.70, 0.60, 0.30),
+    }
+    elems = list(spec.extra.get("elements", []))
+    upf = {el: _analytic_upf(el, *upf_params[el]) for el in elems}
+    nk = (2, 2, 2)
+    nsym, ibz_k, _ibz_w, _kmap = ibz_reduce(lat, atoms, nk)
+    pw = PWDFT(
+        lat,
+        atoms,
+        ecut=6.0,
+        nfft=(12, 12, 12),
+        nk=nk,
+        nbands=10,
+        xc="pbe",
+        sigma=1.0e-3,
+        upf=upf,
+        use_sym=True,
+        tol_e=1.0e-10,
+        tol_rho=1.0e-8,
+        calc_force=True,
+        calc_stress=True,
+        nthreads=2,
+    )
+    e_tot = float(pw.kernel())
+    sig = pw.stress()
+    return {
+        "energy_ha": e_tot,
+        "converged": bool(pw.converged),
+        "nsym": int(nsym),
+        "nibz": len(ibz_k),
+        "pressure_gpa": float(-np.trace(sig) / 3.0 * gdft.units.AU_GPA),
+        "stress_asym": float(np.max(np.abs(sig - sig.T))),
+    }
+
+
+@register_calc(
+    "cpcm_pbe_d3bj",
+    category="solv",
+    tags=("c1_asym", "protein", "solv"),
+    applies=lambda m: m.name in _CPCM_PBE_D3BJ_MOLS and "pbc" not in m.tags,
+    cost_rank=30,
+)
+def calc_cpcm_pbe_d3bj(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Aqueous CPCM dispersion-corrected PBE-D3BJ single point for biomolecules."""
+    mf = gdft.solvent.CPCM(
+        _make_mf(mol, "pbe").dispersion("d3bj"), solvent="water"
+    ).run()
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "nao": int(mol.nao),
+    }
+
+
+@register_calc(
+    "qmmm_b3lyp_xtb",
+    category="multiscale",
+    tags=("c1_asym", "frontier_scale", "multiscale", "protein", "qmmm"),
+    applies=lambda m: (
+        m.name in _QMMM_B3LYP_MOLS
+        and bool(m.extra.get("qm_natm"))
+        and "pbc" not in m.tags
+    ),
+    cost_rank=36,
+)
+def calc_qmmm_b3lyp_xtb(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Subtractive QM/MM with hybrid B3LYP active-site core in GFN2-xTB protein environment."""
+    qm_natm = int(spec.extra["qm_natm"])
+    atom_lines = [ln for ln in spec.atoms.strip().splitlines() if ln.strip()]
+    qm_atoms = "\n".join(atom_lines[:qm_natm])
+    mol_qm = gdft.M(
+        atom=qm_atoms,
+        basis=spec.basis,
+        charge=0,
+        spin=0,
+        unit="Angstrom",
+    )
+    xtb_real = gdft.semiempirical.GFN2XTB(mol).run()
+    xtb_qm = gdft.semiempirical.GFN2XTB(mol_qm).run()
+    mf_qm = _make_mf(mol_qm, "b3lyp").run()
+    e_qmmm = float(xtb_real.e_tot) + float(mf_qm.e_tot) - float(xtb_qm.e_tot)
+    return {
+        "energy_ha": e_qmmm,
+        "e_real_xtb_ha": float(xtb_real.e_tot),
+        "e_qm_b3lyp_ha": float(mf_qm.e_tot),
+        "e_qm_xtb_ha": float(xtb_qm.e_tot),
+        "qm_natm": qm_natm,
+        "converged": bool(xtb_real.converged and xtb_qm.converged and mf_qm.converged),
     }

@@ -1751,6 +1751,261 @@ def _build_ethanol_80_c1() -> str:
     return _fmt_xyz(atoms)
 
 
+def _build_s_4_f_mandelate_et_c1() -> str:
+    """Build 25-atom chiral C1 ethyl (S)-4-fluoromandelate (C10H11FO3)."""
+    atoms: list[tuple[str, float, float, float]] = []
+    ca = np.array([0.0, 0.0, 0.0])
+    atoms.append(("C", float(ca[0]), float(ca[1]), float(ca[2])))
+    d_ph = _unit_vec((1.0, 0.12, -0.08))
+    d_co = _unit_vec((-0.38, 0.92, 0.14))
+    d_oh = _unit_vec((-0.34, -0.52, 0.78))
+    d_h = _unit_vec((-0.32, -0.54, -0.77))
+    h_pos = ca + 1.09 * d_h
+    atoms.append(("H", float(h_pos[0]), float(h_pos[1]), float(h_pos[2])))
+    o_h = ca + 1.43 * d_oh
+    atoms.append(("O", float(o_h[0]), float(o_h[1]), float(o_h[2])))
+    h_oh = o_h + 0.97 * _unit_vec((0.25, -0.78, 0.57))
+    atoms.append(("H", float(h_oh[0]), float(h_oh[1]), float(h_oh[2])))
+    u = d_ph
+    v = _unit_vec(np.cross(u, np.array([0.15, 0.22, 0.96])))
+    c1 = ca + 1.52 * u
+    r_cc = 1.395
+    center = c1 + r_cc * u
+    for k in range(6):
+        ang = math.radians(180 + k * 60)
+        p = center + r_cc * (math.cos(ang) * u + math.sin(ang) * v)
+        atoms.append(("C", float(p[0]), float(p[1]), float(p[2])))
+        radial = _unit_vec(p - center)
+        if k == 3:
+            fp = p + 1.35 * radial
+            atoms.append(("F", float(fp[0]), float(fp[1]), float(fp[2])))
+        elif k != 0:
+            hp = p + 1.08 * radial
+            atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+    c_carb = ca + 1.52 * d_co
+    atoms.append(("C", float(c_carb[0]), float(c_carb[1]), float(c_carb[2])))
+    u2 = d_co
+    v2 = _unit_vec(np.cross(u2, np.array([0.05, -0.18, 0.98])))
+    w2 = np.cross(u2, v2)
+    o_dbl = c_carb + 1.21 * _unit_vec(0.5 * u2 + 0.866 * v2)
+    atoms.append(("O", float(o_dbl[0]), float(o_dbl[1]), float(o_dbl[2])))
+    d_oest = _unit_vec(0.5 * u2 - 0.866 * v2 + 0.12 * w2)
+    o_est = c_carb + 1.35 * d_oest
+    atoms.append(("O", float(o_est[0]), float(o_est[1]), float(o_est[2])))
+    d_et1 = _unit_vec(0.75 * d_oest + 0.55 * u2 - 0.36 * w2)
+    c_et1 = o_est + 1.44 * d_et1
+    atoms.append(("C", float(c_et1[0]), float(c_et1[1]), float(c_et1[2])))
+    t1, t2, t3 = _tet_dirs(-d_et1)
+    h1 = c_et1 + 1.09 * t1
+    h2 = c_et1 + 1.09 * t2
+    atoms.append(("H", float(h1[0]), float(h1[1]), float(h1[2])))
+    atoms.append(("H", float(h2[0]), float(h2[1]), float(h2[2])))
+    _add_methyl(atoms, c_et1, t3)
+    return _fmt_xyz(atoms)
+
+
+def _build_helix_protein(
+    seq: str,
+    n_water: int = 0,
+    seed: float = 1.0,
+    prepend_ligand: bool = False,
+) -> str:
+    """Build rotamer-packed C1 alpha-helical polypeptide with optional bound active-site ligand and waters."""
+    phi_deg = -57.0
+    psi_deg = -47.0
+    atoms: list[tuple[str, float, float, float]] = []
+    n_pos = np.array([0.0, 0.0, 0.0])
+    ca_prev = np.array([-2.20, 1.25, 0.0])
+    c_prev = np.array([-1.33, 0.0, 0.0])
+    o_prev = np.array([-1.95, -1.05, 0.0])
+    for idx, res in enumerate(seq):
+        if idx == 0:
+            ca_pos = np.array([1.46, 0.0, 0.0])
+            c_pos = np.array([2.01, 1.42, 0.0])
+            h1, h2, _ = _tet_dirs(_unit_vec(ca_pos - n_pos))
+            atoms.append(("N", float(n_pos[0]), float(n_pos[1]), float(n_pos[2])))
+            p1 = n_pos + 1.01 * h1
+            p2 = n_pos + 1.01 * h2
+            atoms.append(("H", float(p1[0]), float(p1[1]), float(p1[2])))
+            atoms.append(("H", float(p2[0]), float(p2[1]), float(p2[2])))
+        else:
+            n_pos = np.array(
+                _nerf_pos(ca_prev, c_prev, o_prev, 1.33, 116.2, psi_deg + 180.0)
+            )
+            ca_pos = np.array(_nerf_pos(c_prev, o_prev, n_pos, 1.46, 121.7, 180.0))
+            c_pos = np.array(_nerf_pos(o_prev, n_pos, ca_pos, 1.52, 111.2, phi_deg))
+            atoms.append(("N", float(n_pos[0]), float(n_pos[1]), float(n_pos[2])))
+            h_dir = _unit_vec(-_unit_vec(c_prev - n_pos) - _unit_vec(ca_pos - n_pos))
+            hp = n_pos + 1.01 * h_dir
+            atoms.append(("H", float(hp[0]), float(hp[1]), float(hp[2])))
+        o_pos = np.array(_nerf_pos(n_pos, ca_pos, c_pos, 1.23, 120.8, psi_deg))
+        atoms.append(("C", float(ca_pos[0]), float(ca_pos[1]), float(ca_pos[2])))
+        d1 = _unit_vec(n_pos - ca_pos)
+        d2 = _unit_vec(c_pos - ca_pos)
+        s1, s2 = _tet_dirs(d1, d2)
+        if float(np.dot(np.cross(d1, d2), s1)) < 0.0:
+            s1, s2 = s2, s1
+        ha = ca_pos + 1.09 * s2
+        atoms.append(("H", float(ha[0]), float(ha[1]), float(ha[2])))
+        if res == "G":
+            hg = ca_pos + 1.09 * s1
+            atoms.append(("H", float(hg[0]), float(hg[1]), float(hg[2])))
+        elif res == "A":
+            _add_methyl(atoms, ca_pos, s1)
+        else:
+            cb = ca_pos + 1.53 * s1
+            sc_base: list[tuple[str, float, float, float]] = []
+            t1, t2, t3 = _tet_dirs(-s1)
+            if res == "S":
+                hb1 = cb + 1.09 * t1
+                hb2 = cb + 1.09 * t2
+                sc_base.append(("H", float(hb1[0]), float(hb1[1]), float(hb1[2])))
+                sc_base.append(("H", float(hb2[0]), float(hb2[1]), float(hb2[2])))
+                _add_hydroxyl(sc_base, cb, t3)
+            elif res == "V":
+                hb1 = cb + 1.09 * t1
+                sc_base.append(("H", float(hb1[0]), float(hb1[1]), float(hb1[2])))
+                _add_methyl(sc_base, cb, t2)
+                _add_methyl(sc_base, cb, t3)
+            elif res == "L":
+                hb1 = cb + 1.09 * t1
+                hb2 = cb + 1.09 * t2
+                sc_base.append(("H", float(hb1[0]), float(hb1[1]), float(hb1[2])))
+                sc_base.append(("H", float(hb2[0]), float(hb2[1]), float(hb2[2])))
+                cg = cb + 1.53 * t3
+                sc_base.append(("C", float(cg[0]), float(cg[1]), float(cg[2])))
+                u1, u2, u3 = _tet_dirs(-t3)
+                hg1 = cg + 1.09 * u1
+                sc_base.append(("H", float(hg1[0]), float(hg1[1]), float(hg1[2])))
+                _add_methyl(sc_base, cg, u2)
+                _add_methyl(sc_base, cg, u3)
+            elif res == "D":
+                hb1 = cb + 1.09 * t1
+                hb2 = cb + 1.09 * t2
+                sc_base.append(("H", float(hb1[0]), float(hb1[1]), float(hb1[2])))
+                sc_base.append(("H", float(hb2[0]), float(hb2[1]), float(hb2[2])))
+                _add_carboxyl(sc_base, cb, t3)
+            elif res == "F":
+                hb1 = cb + 1.09 * t1
+                hb2 = cb + 1.09 * t2
+                sc_base.append(("H", float(hb1[0]), float(hb1[1]), float(hb1[2])))
+                sc_base.append(("H", float(hb2[0]), float(hb2[1]), float(hb2[2])))
+                _add_phenyl(sc_base, cb, t3)
+            existing = np.array(
+                [[x, y, z] for _, x, y, z in atoms] + [list(c_pos), list(o_pos)]
+            )
+            best_sc = sc_base
+            best_d = -1.0
+            for deg in range(0, 360, 30):
+                rmat = _rot_mat(s1, float(deg))
+                rot_sc: list[tuple[str, float, float, float]] = []
+                for el, x, y, z in sc_base:
+                    rp = cb + rmat @ (np.array([x, y, z]) - cb)
+                    rot_sc.append((el, float(rp[0]), float(rp[1]), float(rp[2])))
+                pts_sc = np.array([[x, y, z] for _, x, y, z in rot_sc])
+                dmin = float(
+                    np.min(
+                        np.linalg.norm(
+                            pts_sc[:, None, :] - existing[None, :, :], axis=-1
+                        )
+                    )
+                )
+                if dmin > best_d:
+                    best_d = dmin
+                    best_sc = rot_sc
+            atoms.append(("C", float(cb[0]), float(cb[1]), float(cb[2])))
+            atoms.extend(best_sc)
+        atoms.append(("C", float(c_pos[0]), float(c_pos[1]), float(c_pos[2])))
+        atoms.append(("O", float(o_pos[0]), float(o_pos[1]), float(o_pos[2])))
+        if idx == len(seq) - 1:
+            d_oh = _unit_vec(-_unit_vec(ca_pos - c_pos) - _unit_vec(o_pos - c_pos))
+            _add_hydroxyl(atoms, c_pos, d_oh)
+        ca_prev, c_prev, o_prev = ca_pos, c_pos, o_pos
+
+    if prepend_ligand:
+        pts_prot = np.array([[x, y, z] for _, x, y, z in atoms])
+        ctr = pts_prot.mean(axis=0)
+        rad_max = float(np.max(np.linalg.norm(pts_prot - ctr, axis=1)))
+        lig_origin = ctr + np.array([rad_max + 3.4, 0.8, -0.6])
+        lig_tmpl = [
+            ("C", 0.00, 0.00, 0.00),
+            ("O", 1.22, 0.08, 0.04),
+            ("N", -0.69, 1.16, -0.08),
+            ("H", -0.14, 2.01, -0.11),
+            ("H", -1.69, 1.15, -0.06),
+            ("C", -0.78, -1.30, 0.08),
+            ("H", -1.85, -1.14, 0.16),
+            ("H", -0.46, -1.86, 0.96),
+            ("H", -0.58, -1.91, -0.80),
+            ("O", 3.12, 1.15, 0.55),
+            ("H", 2.48, 0.65, 0.05),
+            ("H", 3.86, 0.56, 0.68),
+        ]
+        lig_atoms = [
+            (
+                el,
+                float(lig_origin[0] + x),
+                float(lig_origin[1] + y),
+                float(lig_origin[2] + z),
+            )
+            for el, x, y, z in lig_tmpl
+        ]
+        atoms = lig_atoms + atoms
+
+    if n_water > 0:
+        pts = [np.array([x, y, z]) for _, x, y, z in atoms]
+        arr = np.array(pts)
+        ctr = arr.mean(axis=0)
+        rad_max = float(np.max(np.linalg.norm(arr - ctr, axis=1)))
+        ga = math.pi * (3.0 - math.sqrt(5.0))
+        placed = list(pts)
+        k = 0
+        attempt = 0
+        while k < n_water:
+            r = rad_max + 2.6 + 2.95 * (attempt // 48)
+            j = attempt % 48
+            z = 1.0 - 2.0 * (j + 0.5) / 48.0
+            rr = math.sqrt(max(0.0, 1.0 - z * z))
+            th = ga * (attempt + 1) + 0.41 * seed
+            pos = (
+                ctr
+                + r * np.array([rr * math.cos(th), rr * math.sin(th), z])
+                + np.array(
+                    [
+                        0.18 * math.sin(attempt * 1.7),
+                        0.22 * math.cos(attempt * 2.3),
+                        0.16 * math.sin(attempt * 3.1),
+                    ]
+                )
+            )
+            attempt += 1
+            if min(float(np.linalg.norm(pos - q)) for q in placed) < 2.65:
+                continue
+            u1 = _unit_vec(
+                (
+                    math.sin(k * 1.3 + 0.4),
+                    math.cos(k * 2.1 + 0.7),
+                    math.sin(k * 0.9 + 1.1),
+                )
+            )
+            u2 = _unit_vec(np.cross(u1, np.array([0.31, 0.73, 0.61])))
+            h1 = pos + 0.96 * u1
+            h2 = pos + 0.96 * (
+                math.cos(math.radians(104.5)) * u1 + math.sin(math.radians(104.5)) * u2
+            )
+            if (
+                min(float(np.linalg.norm(h1 - q)) for q in placed) < 1.8
+                or min(float(np.linalg.norm(h2 - q)) for q in placed) < 1.8
+            ):
+                continue
+            atoms.append(("O", float(pos[0]), float(pos[1]), float(pos[2])))
+            atoms.append(("H", float(h1[0]), float(h1[1]), float(h1[2])))
+            atoms.append(("H", float(h2[0]), float(h2[1]), float(h2[2])))
+            placed.extend([pos, h1, h2])
+            k += 1
+    return _fmt_xyz(atoms)
+
+
 MOLECULES: tuple[MoleculeSpec, ...] = (
     MoleculeSpec(
         name="h2",
@@ -5797,5 +6052,224 @@ P    1.03190    3.25444    3.04277
         ),
         description="630-atom C1 disordered acetonitrile frontier solvent shell for GFN2-xTB, PM7, and QM/MM PBE/xTB",
         extra={"qm_natm": 12},
+    ),
+    MoleculeSpec(
+        name="s_4_f_mandelate_et_c1",
+        tier="medium",
+        basis="def2-svp",
+        atoms=_build_s_4_f_mandelate_et_c1(),
+        tags=frozenset(
+            (
+                "basis_stress",
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "organic",
+                "polar",
+                "solvation",
+            )
+        ),
+        description="25-atom chiral C1 ethyl (S)-4-fluoromandelate drug ester for TZVP MP2, PBE0, and CPCM-PBE-D3BJ",
+    ),
+    MoleculeSpec(
+        name="chf_noh_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+C   0.00000    0.00000    0.00000
+N   1.28000    0.05000    0.04000
+O   2.18000    1.04000   -0.28000
+H   2.84000    0.82000    0.39000
+F  -0.68000    1.16000    0.26000
+H  -0.54000   -0.93000   -0.19000
+""",
+        tags=frozenset(("c1_asym", "closed_shell", "organic", "polar", "spec")),
+        description="Twisted 6-atom C1 fluoroxime for EOM-CCSD, TZVP ADC(2), and TZVP PBE0 analytic gradient",
+    ),
+    MoleculeSpec(
+        name="ser_asp_motif_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_helix_protein("SDAVGS", n_water=4, seed=1.0),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "intermediate_scale",
+                "organic",
+                "peptide",
+                "polar",
+                "protein",
+                "solvation",
+            )
+        ),
+        description="83-atom C1 Ser-Asp-Ala-Val-Gly-Ser catalytic-motif alpha-helix with 4 active-site waters",
+    ),
+    MoleculeSpec(
+        name="alpha_helix_14mer_c1",
+        tier="large",
+        basis="def2-svp",
+        atoms=_build_helix_protein("AVLGSDFAVGSLAD", n_water=0, seed=2.0),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "intermediate_scale",
+                "organic",
+                "peptide",
+                "polar",
+                "protein",
+            )
+        ),
+        description="185-atom C1 heterogeneous 14-residue alpha-helical miniprotein for intermediate GFN2-xTB and DFT stress",
+    ),
+    MoleculeSpec(
+        name="solv_miniprotein_c1",
+        tier="huge",
+        basis="def2-svp",
+        atoms=_build_helix_protein(
+            "AVLGSDFAVGSLADFVGS", n_water=125, seed=3.0, prepend_ligand=True
+        ),
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "closed_shell",
+                "frontier_scale",
+                "organic",
+                "peptide",
+                "polar",
+                "protein",
+                "qmmm",
+                "solvation",
+            )
+        ),
+        description="626-atom C1 solvated 18-residue miniprotein with bound acetamide-water active site for GFN2-xTB and QM/MM",
+        extra={"qm_natm": 12},
+    ),
+    MoleculeSpec(
+        name="ir_br_co_nh3_ph3_c1",
+        tier="small",
+        basis="def2-svp",
+        atoms="""
+Ir  0.00000    0.00000    0.00000
+Br  2.50000    0.08000    0.11000
+C  -1.85000    0.04000   -0.09000
+O  -2.99000    0.11000   -0.18000
+N   0.06000    2.12000   -0.14000
+H   0.92000    2.51000    0.24000
+H  -0.71000    2.56000    0.36000
+H   0.02000    2.42000   -1.11000
+P  -0.09000   -2.29000    0.16000
+H   0.98000   -2.98000   -0.44000
+H  -1.18000   -2.96000   -0.46000
+H  -0.12000   -2.82000    1.48000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "coordination",
+                "ecp",
+                "ecp_5d",
+                "heavy",
+                "organometallic",
+                "rel",
+                "tm",
+            )
+        ),
+        description="Asymmetric C1 5d Ir(I) bromo-carbonyl-ammine-phosphane complex for GenECP B3LYP and PBE gradient",
+        extra={"ecp": "def2-svp"},
+    ),
+    MoleculeSpec(
+        name="hcooh_hf_dimer_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+C   0.00000    0.00000    0.00000
+O   1.20000    0.06000    0.04000
+O  -0.68000    1.15000   -0.09000
+H  -0.04000    1.88000   -0.02000
+H  -0.62000   -0.90000    0.05000
+H   2.68000   -0.44000    0.58000
+F   3.54000   -0.78000    0.84000
+""",
+        tags=frozenset(
+            ("c1_asym", "closed_shell", "dimer", "eda", "hbond", "nci", "polar", "sapt")
+        ),
+        description="Twisted C1 H-bonded formic acid-HF dimer for SAPT2+(3), F-SAPT0, and ALMO-EDA",
+        extra={"frags": [5, 2]},
+    ),
+    MoleculeSpec(
+        name="s_2_fluoropropanal_c1",
+        tier="tiny",
+        basis="def2-svp",
+        atoms="""
+C   0.00000    0.00000    0.00000
+C   1.51000    0.08000    0.05000
+O   2.22000    1.03000   -0.19000
+H   1.96000   -0.89000    0.34000
+F  -0.48000    1.26000   -0.38000
+H  -0.34000   -0.18000    1.03000
+C  -0.62000   -1.08000   -0.88000
+H  -0.25000   -2.06000   -0.57000
+H  -1.71000   -1.05000   -0.82000
+H  -0.34000   -0.91000   -1.92000
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "chiral",
+                "chromophore",
+                "closed_shell",
+                "nlo",
+                "organic",
+                "polar",
+                "rttddft",
+            )
+        ),
+        description="Chiral C1 (S)-2-fluoropropanal carbonyl chromophore for hybrid RT-TDDFT, SHG NLO, and TZVP PBE0 gradient",
+    ),
+    MoleculeSpec(
+        name="lif_p1_distorted",
+        tier="tiny",
+        basis="sto-3g",
+        atoms="""
+Li     0.05821    0.08996    0.07408
+F      1.51345    1.02660    0.88902
+Li     2.28605    2.41305    1.78862
+F      0.92077    2.89989    2.70939
+""",
+        tags=frozenset(
+            (
+                "c1_asym",
+                "closed_shell",
+                "multispecies",
+                "pbc",
+                "polar",
+                "semiconductor",
+                "solid",
+            )
+        ),
+        description="Distorted P1 lithium fluoride 3D ionic insulator solid for PW-PBE stress, G0W0/BSE, and MLIP AIMD",
+        extra={
+            "pbc": True,
+            "mlip_aimd": True,
+            "pw_pbe_stress": True,
+            "elements": ["Li", "F"],
+            "a_bohr": [
+                [7.68, 0.22, -0.16],
+                [0.18, 7.54, 0.23],
+                [-0.20, 0.15, 7.42],
+            ],
+            "atoms_bohr": [
+                ("Li", (0.11, 0.17, 0.14)),
+                ("F", (2.86, 1.94, 1.68)),
+                ("Li", (4.32, 4.56, 3.38)),
+                ("F", (1.74, 5.48, 5.12)),
+            ],
+        },
     ),
 )
