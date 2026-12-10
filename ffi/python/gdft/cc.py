@@ -47,7 +47,6 @@ class CCSD:
         schwarz_tol: float = 0.0,
         dlpno: bool = False,
         pno_preset: str = "tight",
-        steom: bool = False,
     ) -> None:
         """Initialize a coupled-cluster solver for converged mean-field ``mf``."""
         self._scf = mf
@@ -62,7 +61,6 @@ class CCSD:
         self.schwarz_tol = float(schwarz_tol)
         self.with_dlpno = bool(dlpno)
         self.pno_preset = _normalize_pno_preset(pno_preset)
-        self.steom = bool(steom)
         self.e_hf: float = 0.0
         self.e_corr: float = 0.0
         self.e_tot: float = 0.0
@@ -74,9 +72,8 @@ class CCSD:
         enabled: bool = True,
         *,
         preset: str | None = None,
-        steom: bool | None = None,
     ) -> CCSD:
-        """Enable or disable explicit DLPNO-CCSD / DLPNO-CCSD(T) / STEOM on a cloned solver."""
+        """Enable or disable explicit DLPNO-CCSD / DLPNO-CCSD(T) on a cloned solver."""
         return type(self)(
             self._scf,
             frozen=self.frozen,
@@ -84,7 +81,6 @@ class CCSD:
             max_cycle=self.max_cycle,
             dlpno=bool(enabled),
             pno_preset=self.pno_preset if preset is None else _normalize_pno_preset(preset),
-            steom=self.steom if steom is None else bool(steom),
         )
 
     def apply_job_config(self, job: ffi.gdft_job) -> None:
@@ -95,7 +91,6 @@ class CCSD:
         """
         job.cc_dlpno = 1 if self.with_dlpno else 0
         job.cc_pno_preset = _PNO_PRESET_CODES.get(self.pno_preset, 0)
-        job.cc_steom = 1 if self.steom else 0
         if self.diis_space > 0:
             job.cc_diis_max = int(self.diis_space)
         if self.schwarz_tol > 0.0:
@@ -129,7 +124,13 @@ class CCSD:
         try:
             check_rc(rc, diag)
             exc = copy_double_ptr(out.exc_ha, (out.nstates,)) if out.nstates > 0 else None
-            return float(out.e_hf), float(out.e_corr), float(out.e_tot), bool(out.converged), exc
+            return (
+                float(out.e_hf),
+                float(out.e_corr),
+                float(out.e_tot),
+                bool(out.converged),
+                exc,
+            )
         finally:
             require_lib_gdft().gdft_cc_res_free(ctypes.byref(out))
 
@@ -178,7 +179,6 @@ class CCSD:
                 max_cycle=self.max_cycle,
                 dlpno=self.with_dlpno,
                 pno_preset=self.pno_preset,
-                steom=self.steom,
             )
             cc_obj.kernel()
             self.e_hf = cc_obj.e_hf
@@ -277,7 +277,14 @@ def DFCCSD(
 ) -> CCSD:
     """Density-fitted CCSD mirroring pyscf.cc.DFCCSD."""
     df_mf = mf.density_fit(auxbasis=auxbasis)
-    return CCSD(df_mf, frozen=frozen, conv_tol=conv_tol, max_cycle=max_cycle, dlpno=dlpno, pno_preset=pno_preset)
+    return CCSD(
+        df_mf,
+        frozen=frozen,
+        conv_tol=conv_tol,
+        max_cycle=max_cycle,
+        dlpno=dlpno,
+        pno_preset=pno_preset,
+    )
 
 
 def DLPNOCCSD(
@@ -288,7 +295,6 @@ def DLPNOCCSD(
     max_cycle: int = 0,
     auxbasis: str | None = None,
     preset: str = "tight",
-    steom: bool = False,
 ) -> CCSD:
     """Explicit opt-in DLPNO-CCSD solver."""
     df_mf = mf.density_fit(auxbasis=auxbasis)
@@ -299,7 +305,6 @@ def DLPNOCCSD(
         max_cycle=max_cycle,
         dlpno=True,
         pno_preset=preset,
-        steom=steom,
     )
 
 
@@ -314,7 +319,14 @@ def DLPNOCCSDT(
 ) -> CCSDT:
     """Explicit opt-in DLPNO-CCSD(T) solver."""
     df_mf = mf.density_fit(auxbasis=auxbasis)
-    return CCSDT(df_mf, frozen=frozen, conv_tol=conv_tol, max_cycle=max_cycle, dlpno=True, pno_preset=preset)
+    return CCSDT(
+        df_mf,
+        frozen=frozen,
+        conv_tol=conv_tol,
+        max_cycle=max_cycle,
+        dlpno=True,
+        pno_preset=preset,
+    )
 
 
 ccsd = SimpleNamespace(CCSD=CCSD, RCCSD=RCCSD, DLPNOCCSD=DLPNOCCSD, DLPNOCCSDT=DLPNOCCSDT)

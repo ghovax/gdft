@@ -11,9 +11,13 @@
 extern "C" {
 #endif
 
+/** @brief Maximum spreading kernel width for 3D FINUFFT. */
 #define GDFT_FINUFFT_MAX_W 12
+/** @brief Polynomial interpolation degree for 3D FINUFFT spreading kernel. */
 #define GDFT_FINUFFT_POLY_DEG 7
+/** @brief Maximum exponential-sum terms in a separable radial kernel. */
 #define GDFT_MRA_MAX_TERMS 256
+/** @brief Callback applying the two-electron response operator G[X] in BCSR format. */
 typedef int (*gdft_dcpscf_bcsr_g_fn)(const gdft_bcsr *X, gdft_bcsr *GX, void *ctx, int nthreads);
 
 /** @brief Plan and precomputed tables for nonuniform fast Fourier transforms. */
@@ -30,11 +34,11 @@ typedef struct {
     size_t mem_bytes;
 } gdft_finufft_plan;
 
-/* Execute a 3D type-1 nonuniform FFT mapping `npt` source strengths `c` at `xyz` to uniform Fourier modes `fk`; returns 0 on success. */
+/** Execute a 3D type-1 nonuniform FFT mapping `npt` source strengths `c` at `xyz` to uniform Fourier modes `fk`; returns 0 on success. */
 int gdft_finufft_3d_t1(const gdft_finufft_plan *plan, int64_t npt, const double *restrict xyz,
     const double *restrict c, double _Complex *restrict fk, int nthreads);
 
-/* Execute a 3D type-2 nonuniform FFT evaluating uniform Fourier modes `fk` at `npt` target points `xyz` into `c_out`; returns 0 on success. */
+/** Execute a 3D type-2 nonuniform FFT evaluating uniform Fourier modes `fk` at `npt` target points `xyz` into `c_out`; returns 0 on success. */
 int gdft_finufft_3d_t2(const gdft_finufft_plan *plan, int64_t npt, const double *restrict xyz,
     const double _Complex *restrict fk, double _Complex *restrict c_out, int nthreads);
 
@@ -50,19 +54,17 @@ typedef struct {
     double alpha[GDFT_MRA_MAX_TERMS];
 } gdft_sep_kernel;
 
-/* Evaluate separable exponential-sum radial kernel `kern` at distance `r` (bohr). */
+/** Evaluate separable exponential-sum radial kernel `kern` at distance `r` (bohr). */
 double gdft_sep_kernel_eval(const gdft_sep_kernel *kern, double r);
 
+/** @brief Configuration for sparse BCSR density-matrix coupled-perturbed SCF. */
 typedef struct {
-    double tau_blk;
-    double tol;
-    int max_iter;
-    int active_o1_mode;
-    double r_act_bohr;
-    int64_t center_blk;
+    double tau_blk; /**< Block Frobenius screening threshold (default 1e-9). */
+    double tol; /**< Response density residual convergence tolerance (default 1e-10). */
+    int max_iter; /**< Maximum fixed-point/Krylov iterations (default 60). */
 } gdft_dcpscf_cfg;
 
-/* Solve sparse BCSR density-matrix coupled-perturbed SCF for response density `Dx_out`; returns 0 on success. */
+/** Solve sparse BCSR density-matrix coupled-perturbed SCF for response density `Dx_out`; returns 0 on success. */
 int gdft_dcpscf_solve_bcsr(const gdft_blas *blas, const gdft_bcsr *F, const gdft_bcsr *D,
     const gdft_bcsr *S, const gdft_bcsr *Fx, const gdft_bcsr *Sx,
     gdft_dcpscf_bcsr_g_fn g_fn, void *g_ctx, const gdft_dcpscf_cfg *cfg,
@@ -71,23 +73,23 @@ int gdft_dcpscf_solve_bcsr(const gdft_blas *blas, const gdft_bcsr *F, const gdft
 /** @brief Opaque context for domain-decomposition linearized Poisson-Boltzmann solvation. */
 typedef struct gdft_ddlpb_ctx gdft_ddlpb_ctx;
 
-/* Mark `n_dirty` moved atoms with updated centers `new_ctrs` (bohr) for incremental ddLPB cavity updates; returns 0 on success. */
+/** Mark `n_dirty` moved atoms with updated centers `new_ctrs` (bohr) for incremental ddLPB cavity updates; returns 0 on success. */
 int gdft_ddlpb_mark_dirty(gdft_ddlpb_ctx *ctx, const int64_t *dirty_atoms, int64_t n_dirty,
     const double *restrict new_ctrs);
 
-/* Solve FMM-accelerated ddLPB solvation equations for `nsrc` charges, writing solvation energy `e_solv_out` (Ha) and gradient `grad_solv_out`; returns 0 on success. */
+/** Solve FMM-accelerated ddLPB solvation equations for `nsrc` charges, writing solvation energy `e_solv_out` (Ha) and gradient `grad_solv_out`; returns 0 on success. */
 int gdft_fmm_ddlpb_solve(gdft_ddlpb_ctx *ctx, const double *restrict q_src,
     const double *restrict src_xyz, int64_t nsrc, double *e_solv_out,
     double *restrict grad_solv_out, int *iters_out, int nthreads);
 
-/* Return total memory footprint in bytes currently allocated by ddLPB context `ctx`. */
+/** Return total memory footprint in bytes currently allocated by ddLPB context `ctx`. */
 size_t gdft_ddlpb_mem_bytes(const gdft_ddlpb_ctx *ctx);
 
 
-/* Matrix-free operator callback: applies A to nvec row-major vectors x (nvec, dim) into ax (nvec, dim). */
+/** Matrix-free operator callback: applies A to nvec row-major vectors x (nvec, dim) into ax (nvec, dim). */
 typedef int (*gdft_matvec_fn)(void *ctx, int64_t nvec, const double *x, double *ax);
 
-/* Explicit configuration for block-Davidson Hermitian eigensolver (no silent defaults). */
+/** Explicit configuration for block-Davidson Hermitian eigensolver (no silent defaults). */
 typedef struct {
     int64_t nroots;     /* number of lowest eigenpairs requested (> 0) */
     int64_t ntrack;     /* number of tracked Ritz pairs (>= nroots) */
@@ -104,12 +106,12 @@ typedef struct {
     void *on_iter_ctx;
 } gdft_dav_cfg;
 
-/* Solve symmetric eigenproblem via matrix-free block Davidson using `matvec` and diagonal `diag` into `evals_out` and `evecs_out`; returns 0 on success. */
+/** Solve symmetric eigenproblem via matrix-free block Davidson using `matvec` and diagonal `diag` into `evals_out` and `evecs_out`; returns 0 on success. */
 int gdft_krylov_davidson(const gdft_blas *blas, int64_t dim, gdft_matvec_fn matvec, void *ctx,
     const double *diag, const double *init_vecs, int64_t ninit, const gdft_dav_cfg *cfg,
     double *evals_out, double *evecs_out, int *iters_out, int *nconv_out);
 
-/* Explicit configuration for block-PCG symmetric positive-definite linear solver. */
+/** Explicit configuration for block-PCG symmetric positive-definite linear solver. */
 typedef struct {
     int maxit;        /* maximum PCG iterations (> 0) */
     double tol;       /* residual convergence tolerance (> 0) */
@@ -119,12 +121,12 @@ typedef struct {
     int nthreads;     /* OpenMP thread count */
 } gdft_bpcg_cfg;
 
-/* Solve symmetric positive-definite linear system A * X = rhs for `nrhs` vectors via block preconditioned conjugate gradient into `sol_out`; returns 0 on success. */
+/** Solve symmetric positive-definite linear system A * X = rhs for `nrhs` vectors via block preconditioned conjugate gradient into `sol_out`; returns 0 on success. */
 int gdft_krylov_bpcg(const gdft_blas *blas, int64_t dim, int64_t nrhs,
     gdft_matvec_fn matvec, void *ctx, const double *precond, const double *rhs,
     const gdft_bpcg_cfg *cfg, double *sol_out, int *iters_out);
 
-/* Optional persistent subspace recycled across sequential solves on the same linear operator. */
+/** Optional persistent subspace recycled across sequential solves on the same linear operator. */
 typedef struct {
     int64_t size;
     int64_t cap;
@@ -133,7 +135,7 @@ typedef struct {
     double *red;   /* (cap, cap) packed as (size, size) */
 } gdft_krylov_recycle;
 
-/* Explicit configuration for block-Krylov / GMRES linear response solver. */
+/** Explicit configuration for block-Krylov / GMRES linear response solver. */
 typedef struct {
     int maxit;       /* maximum Krylov iterations (> 0) */
     int64_t maxsub;  /* maximum Krylov subspace dimension (> 0) */
@@ -148,7 +150,7 @@ typedef struct {
     void *on_iter_ctx;
 } gdft_krylov_lin_cfg;
 
-/* Solve general linear system A * X = rhs for `nrhs` vectors via matrix-free Krylov solver with optional subspace recycling `rec`; returns 0 on success. */
+/** Solve general linear system A * X = rhs for `nrhs` vectors via matrix-free Krylov solver with optional subspace recycling `rec`; returns 0 on success. */
 int gdft_krylov_lin(const gdft_blas *blas, int64_t dim, int64_t nrhs,
     gdft_matvec_fn matvec, void *ctx, const double *diag, const double *rhs,
     const gdft_krylov_lin_cfg *cfg, gdft_krylov_recycle *rec,

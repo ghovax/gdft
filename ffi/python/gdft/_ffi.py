@@ -604,7 +604,6 @@ class gdft_sella_res(ctypes.Structure): pass
 class gdft_sh(ctypes.Structure): pass
 class gdft_shci_opts(ctypes.Structure): pass
 class gdft_shci_res(ctypes.Structure): pass
-class gdft_smap_opts(ctypes.Structure): pass
 class gdft_soao(ctypes.Structure): pass
 class gdft_spatial_grid(ctypes.Structure): pass
 class gdft_spec(ctypes.Structure): pass
@@ -1968,8 +1967,6 @@ gdft_job._fields_ = [
     ("scf_ctx", ctypes.c_void_p),
     ("on_td", gdft_td_hook),
     ("td_ctx", ctypes.c_void_p),
-    ("on_freq", ctypes.c_void_p),
-    ("freq_ctx", ctypes.c_void_p),
     ("on_cphf", gdft_cphf_hook),
     ("cphf_ctx", ctypes.c_void_p),
     ("opt_conv", ctypes.c_double),
@@ -2018,7 +2015,6 @@ gdft_job._fields_ = [
     ("marij_ws", (ctypes.c_double * 5)),
     ("cc_dlpno", ctypes.c_int),
     ("cc_pno_preset", ctypes.c_int),
-    ("cc_steom", ctypes.c_int),
     ("cas_solver", ctypes.c_int),
     ("td_ris", ctypes.c_int),
 ]
@@ -2391,16 +2387,12 @@ gdft_nmr_pes._fields_ = [
     ("n_modes", ctypes.c_int),
     ("n_gh", ctypes.c_int),
     ("n_pairs", ctypes.c_int),
-    ("n_triples", ctypes.c_int),
     ("pair_ij", ctypes.POINTER(ctypes.c_int)),
-    ("triple_ijk", ctypes.POINTER(ctypes.c_int)),
     ("wnum_cm", ctypes.POINTER(ctypes.c_double)),
     ("gh_x", ctypes.POINTER(ctypes.c_double)),
     ("gh_w", ctypes.POINTER(ctypes.c_double)),
     ("v1_grid", ctypes.POINTER(ctypes.c_double)),
     ("v2_grid", ctypes.POINTER(ctypes.c_double)),
-    ("v3_grid", ctypes.POINTER(ctypes.c_double)),
-    ("dip_coupling", ctypes.POINTER(ctypes.c_double)),
 ]
 gdft_oniom_spec._fields_ = [
     ("nlayers", ctypes.c_int),
@@ -2956,7 +2948,6 @@ gdft_sella_cfg._fields_ = [
 gdft_sella_ctx._fields_ = [
     ("dim_ic", ctypes.c_int),
     ("max_ritz", ctypes.c_int),
-    ("n_ritz", ctypes.c_int),
     ("trust_r", ctypes.c_double),
     ("use_nddo_precond", ctypes.c_int),
     ("h_approx", ctypes.POINTER(ctypes.c_double)),
@@ -2999,13 +2990,6 @@ gdft_shci_res._fields_ = [
     ("e_tot", ctypes.c_double),
     ("n_dets", ctypes.c_int64),
     ("n_pt2_dets", ctypes.c_int64),
-]
-gdft_smap_opts._fields_ = [
-    ("tcut_do", ctypes.c_double),
-    ("tcut_mkn", ctypes.c_double),
-    ("tcut_pairs", ctypes.c_double),
-    ("tcut_pno", ctypes.c_double),
-    ("tcut_cabs", ctypes.c_double),
 ]
 gdft_soao._fields_ = [
     ("nirr", ctypes.c_int),
@@ -3202,7 +3186,6 @@ gdft_tt_vib_cfg._fields_ = [
     ("max_rank", ctypes.c_int),
     ("n_sweeps", ctypes.c_int),
     ("n_states", ctypes.c_int),
-    ("svd_tol", ctypes.c_double),
     ("target_cm", ctypes.c_double),
 ]
 gdft_vibronic_cfg._fields_ = [

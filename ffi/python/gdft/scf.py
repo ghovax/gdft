@@ -21,6 +21,7 @@ from ._bridge import (
 )
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
+from .units import AU_KELVIN
 
 
 def _resolve_nthreads(nthreads: int = 0) -> int:
@@ -118,7 +119,11 @@ class _SCFBase:
         mirror the corresponding fields on ``gdft_job``.
         """
         if not isinstance(mol, Mole):
-            raise GDFTValidationError("mol must be a gdft.gto.Mole instance", code=ffi.GDFT_ERR_NULL, field="mol")
+            raise GDFTValidationError(
+                "mol must be a gdft.gto.Mole instance",
+                code=ffi.GDFT_ERR_NULL,
+                field="mol",
+            )
         mol._ensure_built()
         self.mol = mol
         self.xc: str | None = xc
@@ -514,7 +519,11 @@ class _SCFBase:
         elif m == "smd":
             out.solv_model = ffi.GDFT_SOLV_SMD
         else:
-            raise GDFTValidationError(f"unknown PCM method '{method}'", code=ffi.GDFT_ERR_SOLVENT, field="method")
+            raise GDFTValidationError(
+                f"unknown PCM method '{method}'",
+                code=ffi.GDFT_ERR_SOLVENT,
+                field="method",
+            )
         out.solvent = solvent
         out.solv_eps = float(eps)
         return out
@@ -545,7 +554,9 @@ class _SCFBase:
             out.disp_model = ffi.GDFT_DISP_NONE
         else:
             raise GDFTValidationError(
-                f"unknown dispersion model '{model}'", code=ffi.GDFT_ERR_METHOD_COMPAT, field="disp"
+                f"unknown dispersion model '{model}'",
+                code=ffi.GDFT_ERR_METHOD_COMPAT,
+                field="disp",
             )
         return out
 
@@ -832,7 +843,16 @@ class _SCFBase:
         selected = (
             names
             if names
-            else ("H_core", "S", "dm", "mo_coeff", "mo_energy", "grid_coords", "grid_weights", "ao_values")
+            else (
+                "H_core",
+                "S",
+                "dm",
+                "mo_coeff",
+                "mo_energy",
+                "grid_coords",
+                "grid_weights",
+                "ao_values",
+            )
         )
         out: dict[str, Any] = {}
         for name in selected:
@@ -844,11 +864,19 @@ class _SCFBase:
                 arr = self.dm
             elif name == "mo_coeff":
                 if self.mo_coeff is None:
-                    raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mo_coeff")
+                    raise GDFTValidationError(
+                        "SCF has not been run yet",
+                        code=ffi.GDFT_ERR_STATE,
+                        field="mo_coeff",
+                    )
                 arr = np.ascontiguousarray(self.mo_coeff, dtype=np.float64).view()
             elif name == "mo_energy":
                 if self.mo_energy is None:
-                    raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mo_energy")
+                    raise GDFTValidationError(
+                        "SCF has not been run yet",
+                        code=ffi.GDFT_ERR_STATE,
+                        field="mo_energy",
+                    )
                 arr = np.ascontiguousarray(self.mo_energy, dtype=np.float64).view()
             elif name == "grid_coords":
                 arr = self.grid_coords
@@ -857,7 +885,11 @@ class _SCFBase:
             elif name == "ao_values":
                 arr = self.ao_values(deriv=0)
             else:
-                raise GDFTValidationError(f"unknown tensor name '{name}'", code=ffi.GDFT_ERR_PARAM, field="names")
+                raise GDFTValidationError(
+                    f"unknown tensor name '{name}'",
+                    code=ffi.GDFT_ERR_PARAM,
+                    field="names",
+                )
             if xp is not None:
                 out[name] = self.mol.to_array_api(arr, xp=xp)
             elif dlpack:
@@ -1151,7 +1183,11 @@ class _SCFBase:
         eig = float(out.lowest_eig)
         if opt:
             new_mf = ffi.gdft_mf_res()
-            ctypes.memmove(ctypes.byref(new_mf), ctypes.byref(out.mf), ctypes.sizeof(ffi.gdft_mf_res))
+            ctypes.memmove(
+                ctypes.byref(new_mf),
+                ctypes.byref(out.mf),
+                ctypes.sizeof(ffi.gdft_mf_res),
+            )
             ctypes.memset(ctypes.byref(out.mf), 0, ctypes.sizeof(ffi.gdft_mf_res))
             self._load_c_res(new_mf)
         require_lib_gdft().gdft_stab_res_free(ctypes.byref(out))
@@ -1351,8 +1387,7 @@ def _smearing_(mf: _SCFBase, sigma: float = 0.005, method: str = "fermi") -> _SC
     """Enable Fermi-Dirac electronic smearing on mf (sigma in Hartree -> Kelvin)."""
     del method
     clone = mf._clone_cfg()
-    # 1 Hartree / k_B = 315775.0248 K
-    clone.fermi = float(sigma) * 315775.0248
+    clone.fermi = float(sigma) * AU_KELVIN
     return clone
 
 

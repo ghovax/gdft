@@ -316,7 +316,44 @@ static void t_g16_api_reuse(void) {
     gdft_mf_res_free(&mf2_warm);
 }
 
+static void t_job_init_defaults(void) {
+    gdft_job j;
+    gdft_job_init(&j);
+    ASSERT_TRUE(j.grid_prune_tol == 1e-12);
+    ASSERT_TRUE(j.xc_ao_cut == 1e-10);
+    ASSERT_TRUE(j.xc_dens_cut == 1e-12);
+    ASSERT_TRUE(j.xc_fxc_cut == 1e-8);
+    ASSERT_TRUE(j.scf_err == 1e-7);
+    ASSERT_TRUE(j.scf_e_tol == 1e-10);
+    ASSERT_TRUE(j.scf_maxit == 128);
+    ASSERT_TRUE(j.scf_diis_max == 16);
+    ASSERT_TRUE(j.scf_diis_cmax == 10.0);
+    ASSERT_TRUE(j.scf_inc_max == 16);
+    ASSERT_TRUE(j.dfit_tol == 1e-11);
+    ASSERT_TRUE(j.dfit_metric_tol == 1e-10);
+    ASSERT_TRUE(j.dfit_grad_tol == 1e-11);
+    ASSERT_TRUE(j.cosx_screen_tol == 1e-8);
+    ASSERT_TRUE(j.becke_cut == 1e-14);
+    ASSERT_TRUE(j.int_basistransform == 1e-7);
+    ASSERT_TRUE(j.cc_diis_max == 8);
+    ASSERT_TRUE(j.cc_schwarz_tol == 1e-12);
+    ASSERT_TRUE(j.cphf_maxit == 64);
+    ASSERT_TRUE(j.cphf_tol == 1e-9);
+    ASSERT_TRUE(j.td_tol == 1e-7);
+    ASSERT_TRUE(j.td_conv == 1e-7);
+    ASSERT_TRUE(j.td_maxit == 64);
+    ASSERT_TRUE(j.nmr_tol == 1e-9);
+    ASSERT_TRUE(j.cas_maxit == 64);
+    ASSERT_TRUE(j.scan_maxit == 32);
+    ASSERT_TRUE(j.scan_gtol == 1e-4);
+    ASSERT_TRUE(j.opt_conv == 1.0);
+    ASSERT_TRUE(j.pbc_nk == 1);
+    ASSERT_TRUE(j.marij_cell_h == 2.0);
+    ASSERT_TRUE(j.marij_ws[0] == 2.50 && j.marij_ws[4] == 4.75);
+}
+
 int main(void) {
+    t_job_init_defaults();
     t_lookup_tables();
     t_validate_adversarial();
     t_exec_orthogonal_methods();

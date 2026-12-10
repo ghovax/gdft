@@ -7,18 +7,6 @@
 extern "C" {
 #endif
 
-/** @brief Screening and domain-construction options for local sparse maps. */
-typedef struct {
-    double tcut_do;
-    double tcut_mkn;
-    double tcut_pairs;
-    double tcut_pno;
-    double tcut_cabs;
-} gdft_smap_opts;
-
-
-
-
 /** @brief Configuration for semistochastic heat-bath configuration interaction (SHCI). */
 typedef struct {
     int n_act_e;
@@ -30,6 +18,7 @@ typedef struct {
     int n_roots;     /* number of states (default 1) */
 } gdft_shci_opts;
 
+/** @brief Energy and determinant counts returned by SHCI active-space evaluation. */
 typedef struct {
     double e_var;
     double e_pt2;
@@ -48,6 +37,7 @@ typedef struct {
     double svd_cut;  /* singular value cutoff (default 1e-10) */
 } gdft_dmrg_opts;
 
+/** @brief Energy and truncation diagnostics returned by DMRG active-space sweeps. */
 typedef struct {
     double e_dmrg;
     double e_tot;
@@ -142,18 +132,6 @@ int gdft_smap_pair_b_ov(const gdft_smap *sm, const gdft_wfn *w, const gdft_job *
     int64_t *aux_sh_buf, int64_t *n_aux_sh_out, double *rm12_out, int64_t *n_aux_fn_out);
 
 
-
-
-/* CVT-ISDF / THC context and builder (src/drv/local/isdf.c). */
-typedef struct {
-    int64_t n_ip;
-    int64_t n_ao;
-    int64_t n_mo;
-    double *pts;    /* (n_ip, 3) interpolation points */
-    double *x_ao;   /* (n_ao, n_ip) AO collocation values */
-    double *x_mo;   /* (n_mo, n_ip) MO collocation values */
-    double *z_mat;  /* (n_ip, n_ip) THC Coulomb core tensor */
-} gdft_isdf_ctx;
 
 
 /* Analytic DLPNO-MP2 gradient (src/drv/mp2/grad.c). */

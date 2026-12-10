@@ -85,11 +85,10 @@ def test_explicit_job_fields_and_zero_env_side_channels() -> None:
     mf_nocosx.apply_job_config(job)
     assert job.cosx == -1
 
-    cc_obj = cc.CCSD(mf_cosx).DLPNO(True, preset="tight", steom=True)
+    cc_obj = cc.CCSD(mf_cosx).DLPNO(True, preset="tight")
     cc_obj.apply_job_config(job)
     assert job.cc_dlpno == 1
     assert job.cc_pno_preset == 2
-    assert job.cc_steom == 1
 
     cas_dmrg = mcscf.CASSCF(mf_cosx, 2, 2).DMRG()
     cas_dmrg.apply_job_config(job)
