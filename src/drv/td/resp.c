@@ -510,7 +510,7 @@ int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, const g
             {
                 const gdft_mark pm = gdft_arena_mark();
                 double *half = gdft_take((size_t)(n * o) * sizeof(double));
-                double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+                double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
                 for (int64_t q = 0; q < nfit; q++) {
                     const double *bq = gdft_df_slice_ptr(w->dfb, q, n, bfull);
@@ -563,7 +563,7 @@ static int td_ex_mo(const td_op *op, int64_t len, const double *x, int paired, d
         const gdft_mark tm = gdft_arena_mark();
         double *w_blk = gdft_take((size_t)lon * sizeof(double));
         double *m_blk = paired ? gdft_take((size_t)(o * lo) * sizeof(double)) : NULL;
-        double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+        double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         double *v_loc = v_parts + (size_t)tid * (size_t)lon;
         double *t2_loc = paired ? t2_parts + (size_t)tid * (size_t)lod : NULL;
 #pragma omp for schedule(static)
@@ -645,14 +645,14 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
         return 0;
     }
     if (with_j)
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, op->sym, cnt, NULL, op->coul, op->nthreads);
+        gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, op->sym, cnt, NULL, op->coul, op->nthreads);
     if (with_j && w->solv && gdft_solv_resp(w->solv, op->m, cnt, op->sym, op->coul, op->noneq && !op->static_resp))
         return -1;
     if (with_k) {
         const int has_lr = op->hyb_lr != 0.0 && w->df_lr.store != NULL;
         const int use_mo_k = op->hyb != 0.0 && op->b_oo != NULL && op->b_ov != NULL;
         if (op->hyb != 0.0 && !use_mo_k) {
-            if (gdft_df_tk(bl, w->dfb, w->df.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, op->ex, op->nthreads))
+            if (gdft_df_tk_store(bl, w->dfb, w->df.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, op->ex, op->nthreads))
                 return -1;
             for (int64_t e = 0; e < cnt * nn; e++)
                 op->ex[e] *= (double)op->hyb;
@@ -662,7 +662,7 @@ static int two_elec(td_op *op, int64_t cnt, int with_j, int with_k) {
         if (has_lr) {
             const gdft_mark lrm = gdft_arena_mark();
             double *ex_lr = gdft_take((size_t)(cnt * nn) * sizeof(double));
-            if (!ex_lr || gdft_df_tk(bl, w->df_lr.store, w->df_lr.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, ex_lr, op->nthreads)) {
+            if (!ex_lr || gdft_df_tk_store(bl, w->df_lr.store, w->df_lr.nfit, n, op->occ, o, op->right, cnt, TK_BATCH, ex_lr, op->nthreads)) {
                 gdft_arena_free(lrm);
                 return -1;
             }

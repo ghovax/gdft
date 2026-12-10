@@ -177,9 +177,7 @@ typedef struct {
 } mp2_hess_ctx;
 
 int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o_tot,
-    int64_t i0, int64_t ni, int64_t v, const double *store, const double *C, double *b_ov, int nthreads);
-int build_bov(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o, int64_t v,
-    const double *store, const double *C, double *b_ov, int nthreads);
+    int64_t i0, int64_t ni, int64_t v, const gdft_df_store *store, const double *C, double *b_ov, int nthreads);
 int mp2_fock_resp(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
     const double *const *p_ao, const double *xc_map, double *const *v_out);
 int mp2_fock_resp_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
@@ -188,8 +186,6 @@ int mp2_metric_aux(const gdft_blas *bl, const gdft_metfac *mf, const double *m_f
     double *metric, int nthreads);
 int mp2_pdm_rmp2_scs(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, int64_t vv, const double *eps,
     const double *b_ov, double c_os, double c_ss, double *p_oo, double *p_vv, double *gamma, int nthreads);
-int mp2_pdm_rmp2(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, int64_t vv, const double *eps,
-    const double *b_ov, double *p_oo, double *p_vv, double *gamma, int nthreads);
 int mp2_pdm_ump2(const gdft_blas *bl, int64_t n, int64_t nfit, int64_t core, const int64_t *o, const int64_t *v,
     const double *eps, const double *const *b_ov, double *const *p_oo, double *const *p_vv, double *const *gamma,
     int nthreads);

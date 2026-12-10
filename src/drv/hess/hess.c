@@ -477,11 +477,11 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
             status = gdft_metfac_facs(bl, &d->mf, raw, n, f->facs, job->nthreads);
         }
         gdft_arena_free(rmk);
-    } else if (!status && gdft_df_is_pk(d->store)) {
+    } else if (!status && gdft_df_store_is_pk(d->store)) {
         for (int64_t q = 0; q < nfit; q++)
             gdft_df_pk_unpack_one(d->store, q, f->facs + q * nn);
     } else if (!status) {
-        memcpy(f->facs, d->store, (size_t)(nfit * nn) * sizeof(double));
+        memcpy(f->facs, gdft_df_store_dense(d->store), (size_t)(nfit * nn) * sizeof(double));
     }
     if (!status) {
         if (d->mf.low) {
@@ -495,7 +495,7 @@ static int fit_make(fit_t *f, const gdft_wfn *w, const gdft_dfit *d, const gdft_
             memcpy(f->root, d->mf.rm12, (size_t)(naux * nfit) * sizeof(double));
         }
         if (with_coul) {
-            gdft_df_coul(bl, d->store, &d->mf, n, d->pack, w->D, 1, fitc, NULL, job->nthreads);
+            gdft_df_coul_store(bl, d->store, &d->mf, n, d->pack, w->D, 1, fitc, NULL, job->nthreads);
 
             for (int64_t p = 0; p < naux; p++)
                 f->coul[p] = (double)fitc[p];
@@ -532,12 +532,11 @@ static int chan_make(chan_t *c, const fit_t *f, const gdft_blas *bl, const doubl
     c->fitpair = pair;
     const gdft_mark cmk = gdft_arena_mark();
     double *half = gdft_take((size_t)(nfit * n * o) * sizeof(double));
-    double *bfull = gdft_df_is_pk(f->facs) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
-    const int status = (!half || (gdft_df_is_pk(f->facs) && !bfull)) ? -1 : 0;
+    const int status = !half ? -1 : 0;
     if (!status) {
         memcpy(c->occ, occ, (size_t)(n * o) * sizeof(double));
         for (int64_t q = 0; q < nfit; q++) {
-            const double *fq = gdft_df_slice_ptr(f->facs, q, n, bfull);
+            const double *fq = f->facs + q * nn;
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, fq, n, occ, o, 0.0,
                 half + q * n * o, o);
             bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o, o, n, 1.0, occ, o, half + q * n * o, o, 0.0, pair + q * o * o,
@@ -620,7 +619,7 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
 /* Build wts-weighted symmetric shell-pair Schwarz bounds keep_w (nbas*nbas) from wts (n, n, nb). */
 static void wts_pair_bounds(const double *restrict keep, const double *restrict wts, const int64_t *restrict offs,
     int64_t nbas, int64_t n, int64_t nb, int nthreads, double *restrict keep_w) {
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1 && nbas >= 16)
+#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static)
     for (int64_t i = 0; i < nbas; i++) {
         for (int64_t j = 0; j < nbas; j++) {
             const int64_t i0 = offs[i], i1 = offs[i + 1], j0 = offs[j], j1 = offs[j + 1];
@@ -877,6 +876,7 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
     const gdft_mark amark = gdft_arena_mark();
     static const double _LR_INV_EIG_MAX = 1.0e15;
     gdft_dfit d_trim = *d_in;
+    gdft_df_store trim_df_store = { 0 };
     double *trim_rm12 = NULL, *trim_store = NULL;
     if (!d_in->mf.low && d_in->mf.rm12 && !d_in->pack) {
         const int64_t naux = d_in->naux, nfit = d_in->mf.nfit, nn = s->n * s->n;
@@ -900,15 +900,17 @@ static int two_elec_ex(gdft_skel *s, const gdft_wfn *w, const gdft_dfit *d_in, d
                         for (int64_t j = 0; j < nkeep; j++)
                             trim_rm12[p * nkeep + j] = d_in->mf.rm12[p * nfit + keep_col[j]];
                     for (int64_t j = 0; j < nkeep; j++) {
-                        if (gdft_df_is_pk(d_in->store))
+                        if (gdft_df_store_is_pk(d_in->store))
                             gdft_df_pk_unpack_one(d_in->store, keep_col[j], trim_store + j * nn);
                         else
-                            memcpy(trim_store + j * nn, d_in->store + keep_col[j] * nn, (size_t)nn * sizeof(double));
+                            memcpy(trim_store + j * nn, gdft_df_store_dense(d_in->store) + keep_col[j] * nn, (size_t)nn * sizeof(double));
                     }
+                    trim_df_store.kind = GDFT_DF_STORE_DENSE;
+                    trim_df_store.u.dense = trim_store;
                     d_trim.mf.rm12 = trim_rm12;
                     d_trim.mf.nfit = nkeep;
                     d_trim.nfit = nkeep;
-                    d_trim.store = trim_store;
+                    d_trim.store = &trim_df_store;
                 } else {
                     
                     trim_rm12 = trim_store = NULL;

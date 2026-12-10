@@ -377,7 +377,7 @@ static int embed_build_hcore(const gdft_job *job, const gdft_mol *m, double *S, 
 }
 
 static int embed_build_gmat(const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    const gdft_func *fs, const gdft_dfit *df, const double *dfb, const gdft_dfit *df_lr, const double *dfb_lr,
+    const gdft_func *fs, const gdft_dfit *df, const gdft_df_store *dfb, const gdft_dfit *df_lr, const gdft_df_store *dfb_lr,
     const double *D, const double *C_occ, int64_t nocc, double *G_out, double *e2_out) {
     const int64_t n = m->nao, nn = n * n;
     const gdft_blas *bl = job->bl;
@@ -391,7 +391,7 @@ static int embed_build_gmat(const gdft_job *job, const gdft_mol *m, const gdft_g
         ? gdft_take((size_t)(n * nocc) * sizeof(double)) : NULL;
     if (!J || !K || (fs->is_dft && grid && !Vxc)) { gdft_arena_free(am); return -1; }
 
-    gdft_df_coul(bl, dfb, &df->mf, n, df->pack, D, 1, NULL, J, nth);
+    gdft_df_coul_store(bl, dfb, &df->mf, n, df->pack, D, 1, NULL, J, nth);
 
     int st = 0;
     if (L_occ && C_occ) {
@@ -400,9 +400,9 @@ static int embed_build_gmat(const gdft_job *job, const gdft_mol *m, const gdft_g
             for (int64_t k = 0; k < nocc; k++)
                 L_occ[mu * nocc + k] = s2 * C_occ[mu * nocc + k];
         if (fs->hyb_x != 0.0)
-            st |= gdft_df_ex_f(bl, df->nfit, n, nocc, dfb, L_occ, 32, nth, K);
+            st |= gdft_df_ex_f_store(bl, df->nfit, n, nocc, dfb, L_occ, 32, nth, K);
         if (K_lr)
-            st |= gdft_df_ex_f(bl, df_lr->nfit, n, nocc, dfb_lr, L_occ, 32, nth, K_lr);
+            st |= gdft_df_ex_f_store(bl, df_lr->nfit, n, nocc, dfb_lr, L_occ, 32, nth, K_lr);
     }
 
     double tot_xc[2] = { 0.0, 0.0 };
@@ -875,7 +875,7 @@ static double pol_static_field(const gdft_mol *m, int n_mm, const double *mm_xyz
 }
 
 static int pol_scf_loop(const gdft_job *jloc, const gdft_mol *m, const gdft_grid *grid,
-    const gdft_func *fs, const gdft_dfit *df, const double *dfb, const gdft_dfit *df_lr, const double *dfb_lr,
+    const gdft_func *fs, const gdft_dfit *df, const gdft_df_store *dfb, const gdft_dfit *df_lr, const gdft_df_store *dfb_lr,
     int n_mm, const double *mm_xyz, const double *mm_alpha, double thole_a,
     const double *S, const double *H, const double *X, int64_t nmo, double enuc, double e_mm_perm,
     const double *ef_ao, const double *E_stat, double pol_tol, double scf_tol,
@@ -1059,9 +1059,9 @@ int gdft_qmmm_pol_run(const gdft_job *job, int n_mm, const double *mm_xyz, const
     }
 
     gdft_dfit df = { 0 }, df_lr = { 0 };
-    double *dfb = (!st) ? gdft_dfit_init(&df, &jloc, &m, schwarz) : NULL;
-    double *dfb_lr = (!st && dfb && fs->hyb_lr != 0.0 && fs->omega > 0.0)
-        ? gdft_dfit_init_omega(&df_lr, &jloc, &m, schwarz, fs->omega) : NULL;
+    gdft_df_store *dfb = (!st) ? gdft_dfit_init(&df, &jloc, &m, schwarz, NULL) : NULL;
+    gdft_df_store *dfb_lr = (!st && dfb && fs->hyb_lr != 0.0 && fs->omega > 0.0)
+        ? gdft_dfit_init(&df_lr, &jloc, &m, schwarz, &(gdft_dfit_opts) { .omega = fs->omega }) : NULL;
     if (!dfb) st = -1;
 
     double edge[2] = { 0.0, 0.0 };
@@ -1270,7 +1270,7 @@ static int proj_partition_occ(const gdft_blas *bl, const gdft_mol *m, const doub
 
 /* Run embedded subsystem-A SCF with Manby-Miller or Huzinaga projection operator. */
 static int proj_run_subsys_scf(const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    const gdft_func *fs_high, const gdft_dfit *df, const double *dfb, const gdft_dfit *df_lr, const double *dfb_lr,
+    const gdft_func *fs_high, const gdft_dfit *df, const gdft_df_store *dfb, const gdft_dfit *df_lr, const gdft_df_store *dfb_lr,
     const double *S, const double *X, int64_t nmo, const double *H, const double *v_emb,
     const double *P_b, const double *SPbS, int64_t nocc_a, const gdft_proj_embed_cfg *cfg,
     double enuc, double *C_a_occ, double *D_a, double *C_full, double *eps_full,
@@ -1596,13 +1596,13 @@ int gdft_proj_embed_run(const gdft_job *job, const int *atom_subsys, const gdft_
     hf_fn.hyb_x = 1.0;
     const gdft_func *fs_high = (cfg.high_method == GDFT_PROJ_HIGH_SAME) ? fs_low : &hf_fn;
     gdft_dfit df_unp = { 0 };
-    double *dfb_unp = NULL;
+    gdft_df_store *dfb_unp = NULL;
     const gdft_dfit *df_hi = &w_sup.df;
-    const double *dfb_hi = w_sup.dfb;
+    const gdft_df_store *dfb_hi = w_sup.dfb;
     if (!st && cfg.high_method != GDFT_PROJ_HIGH_SAME && w_sup.df.pack != 0) {
         gdft_job j_hi = jsup;
         j_hi.func = &hf_fn;
-        dfb_unp = gdft_dfit_init(&df_unp, &j_hi, &m, w_sup.schwarz);
+        dfb_unp = gdft_dfit_init(&df_unp, &j_hi, &m, w_sup.schwarz, NULL);
         if (!dfb_unp) st = -1;
         else { df_hi = &df_unp; dfb_hi = dfb_unp; }
     }
@@ -1626,7 +1626,7 @@ int gdft_proj_embed_run(const gdft_job *job, const int *atom_subsys, const gdft_
         if (cfg.high_method >= GDFT_PROJ_HIGH_MP2) {
             gdft_wfn w_post = w_sup;
             w_post.df = *df_hi;
-            w_post.dfb = (double *)dfb_hi;
+            w_post.dfb = (gdft_df_store *)dfb_hi;
             st = proj_run_posthf(&jsup, &m, &w_post, SPbS, C_full, eps_full, nmo_orth,
                 nocc_a, nocc_b, cfg.high_method, cfg.frozen, &e_corr);
         }

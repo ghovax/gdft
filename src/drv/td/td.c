@@ -1260,7 +1260,7 @@ static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, double *s
                         sc[p * n + q] += 0.5 * (tmp[p * n + q] + tmp[q * n + p]);
             }
         }
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, sym, len, NULL, coul, u->nthreads);
+        gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, sym, len, NULL, coul, u->nthreads);
         if (with_k) {
             for (int s = 0; s < 2 && !st; s++) {
                 const int64_t os = u->o[s], ds = u->dim_s[s];
@@ -1270,13 +1270,13 @@ static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, double *s
                     continue;
                 memset(exs, 0, (size_t)(len * nn) * sizeof(double));
                 if (u->hyb != 0.0) {
-                    st = gdft_df_tk(bl, w->dfb, w->df.nfit, n, u->occ[s], os, rs, len, 32, exs, u->nthreads);
+                    st = gdft_df_tk_store(bl, w->dfb, w->df.nfit, n, u->occ[s], os, rs, len, 32, exs, u->nthreads);
                     if (!st)
                         for (int64_t e = 0; e < len * nn; e++)
                             exs[e] *= u->hyb;
                 }
                 if (!st && u->hyb_lr != 0.0 && w->df_lr.store) {
-                    st = gdft_df_tk(bl, w->df_lr.store, w->df_lr.nfit, n, u->occ[s], os, rs, len, 32, ex_lr, u->nthreads);
+                    st = gdft_df_tk_store(bl, w->df_lr.store, w->df_lr.nfit, n, u->occ[s], os, rs, len, 32, ex_lr, u->nthreads);
                     if (!st)
                         for (int64_t e = 0; e < len * nn; e++)
                             exs[e] += u->hyb_lr * ex_lr[e];

@@ -223,18 +223,18 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                 {
                     const gdft_mark pm = gdft_arena_mark();
                     double *half = gdft_take((size_t)(qb * n * o) * sizeof(double));
-                    double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+                    double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
                     for (int64_t q0 = 0; q0 < nfit; q0 += qb) {
                         const int64_t qn = (nfit - q0) < qb ? (nfit - q0) : qb;
-                        if (gdft_df_is_pk(w->dfb)) {
+                        if (gdft_df_store_is_pk(w->dfb)) {
                             for (int64_t k = 0; k < qn; k++) {
                                 gdft_df_pk_unpack_one(w->dfb, q0 + k, bfull);
                                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, bfull, n, c->occ[s], o,
                                     0.0, half + k * n * o, o);
                             }
                         } else {
-                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, qn * n, o, n, 1.0, w->dfb + q0 * nn, n, c->occ[s], o,
+                            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, qn * n, o, n, 1.0, gdft_df_store_dense(w->dfb) + q0 * nn, n, c->occ[s], o,
                                 0.0, half, o);
                         }
                         for (int64_t k = 0; k < qn; k++) {
@@ -311,8 +311,6 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
  * Subtracts hyb * (C_o^T (K[D_k] + K[D_k]^T) C_all) directly into out_s (len, o, nmo) using
  * precomputed b_oo (nfit, o, o) and b_oa (nfit, o, nmo), avoiding repeated AO half-transforms of C_occ
  * and forming full (n, n) AO exchange matrices. */
-int gdft_df_pk_ensure(const double *store);
-void gdft_df_pk_unpack_nz(const double *store, int64_t p, double *restrict full);
 
 static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, const double *left_s, double *out_s) {
     const gdft_blas *bl = c->job->bl;
@@ -321,8 +319,8 @@ static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, 
     const int64_t nfit = w->df.mf.nfit;
     const int nth = c->job->nthreads > 1 ? c->job->nthreads : 1;
     const int64_t lo = len * o, lon = lo * n, lom = lo * nmo;
-    const int is_pk = gdft_df_is_pk(w->dfb);
-    if (is_pk && gdft_df_pk_ensure(w->dfb) != 0)
+    const int is_pk = gdft_df_store_is_pk(w->dfb);
+    if (is_pk && gdft_df_store_ensure(w->dfb) != 0)
         return -1;
     const gdft_mark am = gdft_arena_mark();
     double *v_parts = gdft_take_zeros((size_t)nth * (size_t)lon * sizeof(double));
@@ -369,7 +367,7 @@ static int cphf_ex_mo(const cphf_t *c, int s, int64_t len, const double *rot_s, 
             for (int64_t k = 0; k < len; k++)
                 for (int64_t i = 0; i < o; i++)
                     memcpy(w_blk + (k * o + i) * n, w_p + (i * len + k) * n, (size_t)n * sizeof(double));
-            const double *bq = is_pk ? bfull : (w->dfb + q * nn);
+            const double *bq = is_pk ? bfull : (gdft_df_store_dense(w->dfb) + q * nn);
             if (is_pk)
                 gdft_df_pk_unpack_nz(w->dfb, q, bfull);
             bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, lo, n, n, 1.0, w_blk, n, bq, n, 1.0, v_loc, n);
@@ -467,7 +465,7 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
             if (has_k && (!use_mo_k || has_lr)) {
                 double *exs = c->ex + s * c->batch * nn;
                 if (c->hyb != 0.0 && !use_mo_k) {
-                    if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, exs, nth))
+                    if (gdft_df_tk_store(bl, w->dfb, w->df.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, exs, nth))
                         return -1;
                     for (int64_t e = 0; e < len * nn; e++)
                         exs[e] *= c->hyb;
@@ -477,7 +475,7 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
                 if (has_lr) {
                     const gdft_mark lrm = gdft_arena_mark();
                     double *ex_lr = gdft_take((size_t)(len * nn) * sizeof(double));
-                    if (!ex_lr || gdft_df_tk(bl, w->df_lr.store, w->df_lr.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, ex_lr, nth)) {
+                    if (!ex_lr || gdft_df_tk_store(bl, w->df_lr.store, w->df_lr.mf.nfit, n, c->occ[s], o, c->right[s], len, CPHF_TK, ex_lr, nth)) {
                         gdft_arena_free(lrm);
                         return -1;
                     }
@@ -488,7 +486,7 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
             }
         }
         if (!c->xc_only) {
-            gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, c->sym, len, NULL, c->coul, nth);
+            gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, c->sym, len, NULL, c->coul, nth);
             if (w->solv && gdft_solv_resp(w->solv, c->m, len, c->sym, c->coul, 0))
                 return -1;
         }
@@ -577,10 +575,6 @@ static int potential_ao(cphf_t *c, int64_t cnt, const double *const *rot, double
     return 0;
 }
 
-static int potential(cphf_t *c, int64_t cnt, const double *const *rot, double *const *out) {
-    return potential_ao(c, cnt, rot, out, NULL);
-}
-
 /* Double-precision squared norm for accurate CPHF Krylov residual convergence checks. */
 static double norm2(const double *restrict x, int64_t n) {
     double sum = 0.0;
@@ -609,7 +603,7 @@ static int cphf_apply(void *vctx, int64_t cnt, const double *x, double *out) {
                 memcpy(rot[s] + (k * o + i) * c->nmo + o, x + k * c->dim + c->off[s] + i * v, (size_t)v * sizeof(double));
     }
     if (!status)
-        status = potential(c, cnt, (const double *const *)rot, pot);
+        status = potential_ao(c, cnt, (const double *const *)rot, pot, NULL);
     for (int s = 0; s < c->ns && !status; s++) {
         const int64_t o = c->no[s], v = c->nv[s];
         for (int64_t k = 0; k < cnt; k++)
@@ -1199,7 +1193,7 @@ int gdft_hess_run_nuc(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
         status = !pot[s];
     }
     if (!status)
-        status = potential(&c, nx, (const double *const *)rots, pot);
+        status = potential_ao(&c, nx, (const double *const *)rots, pot, NULL);
     for (int s = 0; s < ns && !status; s++) {
         part_t *p = &part[s];
         const int64_t o = c.no[s], v = c.nv[s];
@@ -1571,7 +1565,3 @@ int gdft_cphf_zvec_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     return status ? -1 : 0;
 }
 
-int gdft_cphf_zvec(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    const double *rhs, double *sol) {
-    return gdft_cphf_zvec_batch(w, job, m, grid, 1, rhs, sol);
-}

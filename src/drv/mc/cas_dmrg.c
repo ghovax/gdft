@@ -1213,7 +1213,7 @@ static int exact_rdm_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol
     double *b_full = gdft_take((size_t)(nfit * nmo * nact) * sizeof(double));
     double *b_act = gdft_take((size_t)(nfit * na2) * sizeof(double));
     double *tmp_mn = gdft_take((size_t)(nmo * n) * sizeof(double));
-    double *bfull_m = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+    double *bfull_m = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
     for (int64_t P = 0; P < nfit; P++) {
         const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull_m);
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C, nmo, bp, n, 0.0, tmp_mn, n);
@@ -1315,7 +1315,7 @@ static int exact_rdm_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol
             rhs[e] -= 2.0 * gov[e];
     }
     if (!st && dim > 0)
-        st = gdft_cphf_zvec(w, job, m, NULL, rhs, z_sol);
+        st = gdft_cphf_zvec_batch(w, job, m, NULL, 1, rhs, z_sol);
 
     double *p_tot = gdft_take((size_t)nn * sizeof(double));
     double *v_tot = gdft_take_zeros((size_t)nn * sizeof(double));
@@ -1380,7 +1380,7 @@ static int exact_rdm_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol
         /* HF exchange cross term: -0.5 * (D_HF * K[p_tot] + p_tot * K[D_HF]) */
         double *xk = gdft_take((size_t)(nfit * n * (O > 0 ? O : 1)) * sizeof(double));
         double *yk = gdft_take((size_t)(nfit * n * (O > 0 ? O : 1)) * sizeof(double));
-        double *bfull_k = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+        double *bfull_k = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         if (O > 0) {
             for (int64_t P = 0; P < nfit; P++) {
                 const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull_k);

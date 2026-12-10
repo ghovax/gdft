@@ -80,7 +80,7 @@ static inline int gdft_df_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         return -1;
     const int64_t n = m->nao, nfit = w->df.nfit, nn = n * n;
     const gdft_blas *bl = job->bl;
-    const int is_pk = gdft_df_is_pk(w->dfb);
+    const int is_pk = gdft_df_store_is_pk(w->dfb);
     double *tmp = (double *)malloc((size_t)(n * m2) * sizeof(double));
     double *bfull = is_pk ? (double *)malloc((size_t)nn * sizeof(double)) : NULL;
     if (!tmp || (is_pk && !bfull)) {

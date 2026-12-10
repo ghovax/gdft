@@ -585,7 +585,7 @@ int gdft_exg_zrhs(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int nt
     double *tmp_no = gdft_take((size_t)(n * o) * sizeof(double));
     double *tmp_nv = gdft_take((size_t)(n * v) * sizeof(double));
 
-#pragma omp parallel num_threads(nthreads) if (nthreads > 1 && (ov >= 4096 || n2 >= 4096))
+#pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("excited");
 #pragma omp for schedule(static) nowait
@@ -811,14 +811,19 @@ void gdft_exg_jwts(int64_t naux, int64_t n, int nthreads, const double *c_g, con
     }
 }
 
+#include "../integrals/df_pk.h"
+
 static void exg_df_dot(const gdft_blas *blas, int64_t nfit, int64_t n, int nthreads,
-    const double *facs, const double *mat, double *out) {
+    const gdft_df_store *store, const double *mat, double *out) {
     (void)nthreads;
     const int64_t n2 = n * n;
-    if (!gdft_df_is_pk(facs)) {
+    if (!gdft_df_store_is_pk(store)) {
+        const double *facs = gdft_df_store_dense(store);
         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, n2, 1.0, facs, n2, mat, 1, 0.0, out, 1);
         return;
     }
+    if (gdft_df_store_is_lazy_pk(store) && gdft_df_store_ensure(store) != 0)
+        return;
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("excited");
@@ -826,7 +831,7 @@ static void exg_df_dot(const gdft_blas *blas, int64_t nfit, int64_t n, int nthre
         double *bfull = gdft_take((size_t)n2 * sizeof(double));
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < nfit; p++) {
-            gdft_df_pk_unpack_one(facs, p, bfull);
+            gdft_df_pk_unpack_one(store, p, bfull);
             double acc = 0.0;
             for (int64_t e = 0; e < n2; e++)
                 acc += bfull[e] * mat[e];
@@ -837,13 +842,19 @@ static void exg_df_dot(const gdft_blas *blas, int64_t nfit, int64_t n, int nthre
 }
 
 static void exg_df_half(const gdft_blas *blas, int64_t nfit, int64_t n, int64_t ncol, int nthreads,
-    const double *facs, const double *mat, double *half) {
-    if (!gdft_df_is_pk(facs)) {
+    const gdft_df_store *store, const double *mat, double *half) {
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (!gdft_df_store_is_pk(store)) {
+        const double *facs = gdft_df_store_dense(store);
         if (blas->set_threads)
             blas->set_threads(nthreads);
         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, ncol, n, 1.0, facs, n, mat, ncol, 0.0, half, ncol);
+        if (blas->set_threads && saved > 0)
+            blas->set_threads(saved);
         return;
     }
+    if (gdft_df_store_is_lazy_pk(store) && gdft_df_store_ensure(store) != 0)
+        return;
     const int64_t n2 = n * n;
     if (blas->set_threads)
         blas->set_threads(1);
@@ -854,16 +865,18 @@ static void exg_df_half(const gdft_blas *blas, int64_t nfit, int64_t n, int64_t 
         double *bfull = gdft_take((size_t)n2 * sizeof(double));
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < nfit; p++) {
-            gdft_df_pk_unpack_one(facs, p, bfull);
+            gdft_df_pk_unpack_one(store, p, bfull);
             blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncol, n, 1.0, bfull, n, mat, ncol, 0.0,
                 half + p * n * ncol, ncol);
         }
         gdft_arena_free(tmark);
     }
+    if (blas->set_threads && saved > 0)
+        blas->set_threads(saved);
 }
 
-int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
-    const double *facs, const double *inv_root,
+int gdft_exg_dfjw_store(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
+    const gdft_df_store *facs, const double *inv_root,
     const double *dens, const double *diff, const double *sym_trans,
     double *three_ctr, double *metric) {
     GDFT_SPAN_FN("excited");
@@ -898,7 +911,7 @@ int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, 
 }
 
 static void exg_dfk_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
-    const double *facs, const double *inv_root,
+    const gdft_df_store *facs, const double *inv_root,
     const double *b0, int64_t wb0, const double *k0, int64_t wk0,
     const double *b1, int64_t wb1, const double *k1, int64_t wk1,
     double coeff, double *three_ctr, double *metric) {
@@ -984,9 +997,17 @@ static void exg_dfk_pair(const gdft_blas *blas, int64_t nfit, int64_t naux, int6
 
 /* Accumulate (+=) density-fitted exact-exchange weights for one spin channel. The like-amplitude terms contract the
  * occupied-occupied block against the block of the back-transformed amplitudes, (ij|ab) X_ia X_jb. */
-int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int64_t o, int64_t v,
-    int nthreads, double xfrac,
+int gdft_exg_dfjw(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
     const double *facs, const double *inv_root,
+    const double *dens, const double *diff, const double *sym_trans,
+    double *three_ctr, double *metric) {
+    gdft_df_store s = { .kind = facs ? GDFT_DF_STORE_DENSE : GDFT_DF_STORE_NONE, .u.dense = (double *)facs };
+    return gdft_exg_dfjw_store(blas, nfit, naux, n, nthreads, &s, inv_root, dens, diff, sym_trans, three_ctr, metric);
+}
+
+int gdft_exg_dfk_store(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int64_t o, int64_t v,
+    int nthreads, double xfrac,
+    const gdft_df_store *facs, const double *inv_root,
     const double *occ, const double *virt, const double *diff,
     const double *exc, const double *deexc, int has_deexc,
     double *three_ctr, double *metric) {
@@ -1168,9 +1189,20 @@ int gdft_exg_sfconv(const gdft_blas *blas, int64_t n, int64_t o_a, int64_t v_b, 
     return info;
 }
 
+int gdft_exg_dfk(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int64_t o, int64_t v,
+    int nthreads, double xfrac,
+    const double *facs, const double *inv_root,
+    const double *occ, const double *virt, const double *diff,
+    const double *exc, const double *deexc, int has_deexc,
+    double *three_ctr, double *metric) {
+    gdft_df_store s = { .kind = facs ? GDFT_DF_STORE_DENSE : GDFT_DF_STORE_NONE, .u.dense = (double *)facs };
+    return gdft_exg_dfk_store(blas, nfit, naux, n, o, v, nthreads, xfrac, &s, inv_root, occ, virt, diff,
+        exc, deexc, has_deexc, three_ctr, metric);
+}
+
 /* Spin-flip Tamm-Dancoff excitations from density-fitted 3-center factors. */
-int gdft_exg_sfdf(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt,
-    int nthreads, double xfrac, const double *facs,
+int gdft_exg_sfdf_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt,
+    int nthreads, double xfrac, const gdft_df_store *store,
     const double *alpha_occ, const double *beta_virt,
     const double *alpha_e, const double *beta_e,
     double *out_e, double *out_amps) {
@@ -1190,17 +1222,16 @@ int gdft_exg_sfdf(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, i
     {
         GDFT_SPAN_WORK("excited");
         const gdft_mark tmark = gdft_arena_mark();
-        const int is_pk = gdft_df_is_pk(facs);
+        const int is_pk = gdft_df_store_is_pk(store);
+        const double *facs = gdft_df_store_dense(store);
         double *bfull = is_pk ? gdft_take((size_t)n2 * sizeof(double)) : NULL;
         double *tmp_on = gdft_take((size_t)(o_a * n) * sizeof(double));
         double *tmp_vn = gdft_take((size_t)(v_b * n) * sizeof(double));
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < naux; p++) {
-            const double *fp = facs + p * n2;
-            if (is_pk) {
-                gdft_df_pk_unpack_one(facs, p, bfull);
-                fp = bfull;
-            }
+            const double *fp = is_pk ? bfull : (facs + p * n2);
+            if (is_pk)
+                gdft_df_pk_unpack_one(store, p, bfull);
             blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, o_a, n, n, 1.0, alpha_occ, o_a, fp, n, 0.0, tmp_on, n);
             blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o_a, o_a, n, 1.0, tmp_on, n, alpha_occ, o_a, 0.0,
                 alpha_blk + p * oo, o_a);
@@ -1219,6 +1250,16 @@ int gdft_exg_sfdf(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, i
     if (blas->set_threads)
         blas->set_threads(saved);
     return info;
+}
+
+int gdft_exg_sfdf(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt,
+    int nthreads, double xfrac, const double *facs,
+    const double *alpha_occ, const double *beta_virt,
+    const double *alpha_e, const double *beta_e,
+    double *out_e, double *out_amps) {
+    gdft_df_store s = { .kind = facs ? GDFT_DF_STORE_DENSE : GDFT_DF_STORE_NONE, .u.dense = (double *)facs };
+    return gdft_exg_sfdf_store(blas, naux, n, o_a, v_b, cnt, nthreads, xfrac, &s, alpha_occ, beta_virt,
+        alpha_e, beta_e, out_e, out_amps);
 }
 
 /* Accumulate (+=) symmetrized state-to-state transition density for one spin channel. */
@@ -1497,7 +1538,7 @@ int gdft_ris_apply(const void *blas_p, int64_t naux, int64_t o, int64_t v, int64
         }
         if (blas->set_threads)
             blas->set_threads(par ? 1 : nth);
-#pragma omp parallel num_threads(pthr) if (par)
+#pragma omp parallel num_threads(pthr)
         {
 #ifdef _OPENMP
             const int tid = par ? omp_get_thread_num() : 0;
@@ -1530,7 +1571,7 @@ int gdft_ris_apply(const void *blas_p, int64_t naux, int64_t o, int64_t v, int64
             gdft_arena_free(tm);
         }
         if (par) {
-#pragma omp parallel for num_threads(nth) schedule(static) if (lod >= 4096)
+#pragma omp parallel for num_threads(nth) schedule(static)
             for (int64_t e = 0; e < lod; e++) {
                 double acc = dir_parts[e];
                 for (int t = 1; t < pthr; t++)
@@ -1538,7 +1579,7 @@ int gdft_ris_apply(const void *blas_p, int64_t naux, int64_t o, int64_t v, int64
                 dir[e] = acc;
             }
             if (paired) {
-#pragma omp parallel for num_threads(nth) schedule(static) if (lod >= 4096)
+#pragma omp parallel for num_threads(nth) schedule(static)
                 for (int64_t e = 0; e < lod; e++) {
                     double acc = tr_parts[e];
                     for (int t = 1; t < pthr; t++)

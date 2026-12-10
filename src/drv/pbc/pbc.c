@@ -313,7 +313,7 @@ static void pbc_schwarz_bounds(const gdft_mol *m, double *schw) {
 }
 
 /* Range-separated short-range (erfc(omega r)/r) DF builder on supercell (env[8] = -omega). */
-static double *pbc_rsdf_sr_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
+static gdft_df_store *pbc_rsdf_sr_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega) {
     memset(ctx, 0, sizeof(*ctx));
     const gdft_cint *ci = job->ci;
     const gdft_blas *bl = job->bl;
@@ -390,12 +390,13 @@ static double *pbc_rsdf_sr_init(gdft_dfit *ctx, const gdft_job *job, const gdft_
     const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, (int)nsh, env);
     const int64_t w3 = gdft_query_work(ci->eri3c, 3, (int *)m->atm, m->natm, bas, (int)nsh, env);
     gdft_metfac mf = { 0 };
-    double *store = NULL;
-    const int64_t kept = gdft_df_make(bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
-        schwarz, tol, mtol, (int *)m->atm, m->natm, bas, (int)nsh, env, 0, &mf, &store, nth);
+    gdft_df_store *store = calloc(1, sizeof(*store));
+    const int64_t kept = store ? gdft_df_make_store(bl, ci->eri2c, w2, ci->eri3c, (int64_t)opt, w3, offs, m->nbas,
+        schwarz, tol, mtol, (int *)m->atm, m->natm, bas, (int)nsh, env, GDFT_DF_STORE_DENSE, 0, &mf, store, nth) : 0;
     ci->opt_del(&opt);
-    if (!store || kept <= 0) {
-        gdft_big_free(store);
+    if (!store || !gdft_df_store_valid(store) || kept <= 0) {
+        gdft_df_store_free_raw(store);
+        free(store);
         gdft_metfac_free(&mf);
         free(env), free(bas), free(offs);
         return NULL;
@@ -501,8 +502,8 @@ static void pbc_eval_k_density(const gdft_blas *bl, const pbc_ibz_t *ibz, int nr
 /* Evaluate exact HF exchange K_sup from Born-von Karman Wigner-Seitz masked supercell density via DF-K. */
 static void pbc_eval_exchange(const gdft_blas *bl, const gdft_mol *msup, int nr, int64_t n, int n_tv,
     int nk1, int nk2, int nk3, const double *xyz_uc, const double *rvecs, const double *bvec,
-    const double *D_sup, int use_rsdf, const gdft_dfit *df_sr, const double *dfb_sr,
-    const gdft_dfit *df_lr, const double *dfb_lr, const gdft_dfit *df_full, const double *dfb_full,
+    const double *D_sup, int use_rsdf, const gdft_dfit *df_sr, const gdft_df_store *dfb_sr,
+    const gdft_dfit *df_lr, const gdft_df_store *dfb_lr, const gdft_dfit *df_full, const gdft_df_store *dfb_full,
     int nth, double *K_sup) {
     const int64_t nsup = msup->nao;
     const gdft_mark mk = gdft_arena_mark();
@@ -574,12 +575,12 @@ static void pbc_eval_exchange(const gdft_blas *bl, const gdft_mol *msup, int nr,
                     col++;
                 }
             if (use_rsdf && K_lr_sup) {
-                gdft_df_ex_f(bl, df_sr->nfit, nsup, npos, dfb_sr, occ_c, 32, nth, K_sup);
-                gdft_df_ex_f(bl, df_lr->nfit, nsup, npos, dfb_lr, occ_c, 32, nth, K_lr_sup);
+                gdft_df_ex_f_store(bl, df_sr->nfit, nsup, npos, dfb_sr, occ_c, 32, nth, K_sup);
+                gdft_df_ex_f_store(bl, df_lr->nfit, nsup, npos, dfb_lr, occ_c, 32, nth, K_lr_sup);
                 for (int64_t i = 0; i < nsup * nsup; i++)
                     K_sup[i] += K_lr_sup[i];
             } else {
-                gdft_df_ex_f(bl, df_full->nfit, nsup, npos, dfb_full, occ_c, 32, nth, K_sup);
+                gdft_df_ex_f_store(bl, df_full->nfit, nsup, npos, dfb_full, occ_c, 32, nth, K_sup);
             }
         }
     }
@@ -596,12 +597,12 @@ static void pbc_eval_exchange(const gdft_blas *bl, const gdft_mol *msup, int nr,
                     col++;
                 }
             if (use_rsdf && K_lr_sup) {
-                gdft_df_ex_f(bl, df_sr->nfit, nsup, nneg, dfb_sr, neg_c, 32, nth, k_neg);
-                gdft_df_ex_f(bl, df_lr->nfit, nsup, nneg, dfb_lr, neg_c, 32, nth, K_lr_sup);
+                gdft_df_ex_f_store(bl, df_sr->nfit, nsup, nneg, dfb_sr, neg_c, 32, nth, k_neg);
+                gdft_df_ex_f_store(bl, df_lr->nfit, nsup, nneg, dfb_lr, neg_c, 32, nth, K_lr_sup);
                 for (int64_t i = 0; i < nsup * nsup; i++)
                     K_sup[i] -= (k_neg[i] + K_lr_sup[i]);
             } else {
-                gdft_df_ex_f(bl, df_full->nfit, nsup, nneg, dfb_full, neg_c, 32, nth, k_neg);
+                gdft_df_ex_f_store(bl, df_full->nfit, nsup, nneg, dfb_full, neg_c, 32, nth, k_neg);
                 for (int64_t i = 0; i < nsup * nsup; i++)
                     K_sup[i] -= k_neg[i];
             }
@@ -831,7 +832,7 @@ typedef struct {
     const gdft_func *fs;
     const pbc_ibz_t *ibz;
     const gdft_dfit *df_sr, *df_lr, *df_full;
-    const double *dfb_sr, *dfb_lr, *dfb_full;
+    const gdft_df_store *dfb_sr, *dfb_lr, *dfb_full;
     const double *xyz_uc, *rvecs, *bvec, *gvecs, *vg_lr, *S_R, *H_R;
     const int *rdiff;
     int nr, n_tv, natm, nocc, nk1, nk2, nk3, ng_lr, use_rsdf, nth;
@@ -854,7 +855,7 @@ static int pbc_scf_loop(const pbc_scf_ctx_t *c, double *F_R, double *D_R, double
     const double hyb = c->hyb, vol = c->vol, omega_rs = c->omega_rs, enuc = c->enuc, scf_tol = c->scf_tol;
     const double *xyz_uc = c->xyz_uc, *rvecs = c->rvecs, *bvec = c->bvec;
     const double *gvecs = c->gvecs, *vg_lr = c->vg_lr, *S_R = c->S_R, *H_R = c->H_R;
-    const double *dfb_sr = c->dfb_sr, *dfb_lr = c->dfb_lr, *dfb_full = c->dfb_full;
+    const gdft_df_store *dfb_sr = c->dfb_sr, *dfb_lr = c->dfb_lr, *dfb_full = c->dfb_full;
     const int *rdiff = c->rdiff;
     (void)occ_sup;
     const gdft_mark lmk = gdft_arena_mark();
@@ -880,12 +881,12 @@ static int pbc_scf_loop(const pbc_scf_ctx_t *c, double *F_R, double *D_R, double
             }
 
         if (use_rsdf) {
-            gdft_df_coul(bl, dfb_sr, &c->df_sr->mf, nsup, c->df_sr->pack, D_sup, 1, NULL, JK_sup, nth);
-            gdft_df_coul(bl, dfb_lr, &c->df_lr->mf, nsup, c->df_lr->pack, D_sup, 1, NULL, J_lr_sup, nth);
+            gdft_df_coul_store(bl, dfb_sr, &c->df_sr->mf, nsup, c->df_sr->pack, D_sup, 1, NULL, JK_sup, nth);
+            gdft_df_coul_store(bl, dfb_lr, &c->df_lr->mf, nsup, c->df_lr->pack, D_sup, 1, NULL, J_lr_sup, nth);
             for (int64_t i = 0; i < nsup * nsup; i++)
                 JK_sup[i] += J_lr_sup[i];
         } else {
-            gdft_df_coul(bl, dfb_full, &c->df_full->mf, nsup, c->df_full->pack, D_sup, 1, NULL, JK_sup, nth);
+            gdft_df_coul_store(bl, dfb_full, &c->df_full->mf, nsup, c->df_full->pack, D_sup, 1, NULL, JK_sup, nth);
         }
 
         memset(JK_sup + nsup * nsup, 0, (size_t)(nsup * nsup) * sizeof(double));
@@ -1007,40 +1008,45 @@ static void pbc_becke_uc_mask(int natm, int n_sup, const double *xyz_sup, gdft_g
         }
     (void)nth;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth)
+#pragma omp parallel num_threads(nth)
 #endif
-    for (int64_t ip = 0; ip < npts; ip++) {
-        const double px = uc_grid->pts[3 * ip + 0];
-        const double py = uc_grid->pts[3 * ip + 1];
-        const double pz = uc_grid->pts[3 * ip + 2];
+    {
         const gdft_mark tmk = gdft_arena_mark();
         double *ra = gdft_take((size_t)n_sup * sizeof(double));
         if (ra) {
-            for (int a = 0; a < n_sup; a++) {
-                const double dx = px - xyz_sup[3 * a + 0];
-                const double dy = py - xyz_sup[3 * a + 1];
-                const double dz = pz - xyz_sup[3 * a + 2];
-                ra[a] = sqrt(dx * dx + dy * dy + dz * dz);
-            }
-            double w_uc = 0.0, w_tot = 0.0;
-            for (int a = 0; a < n_sup; a++) {
-                double pa = 1.0;
-                const double ra_i = ra[a];
-                for (int b = 0; b < n_sup; b++) {
-                    if (b == a) continue;
-                    double mu = (ra_i - ra[b]) * inv_r[a * n_sup + b];
-                    if (mu > 1.0) mu = 1.0;
-                    else if (mu < -1.0) mu = -1.0;
-                    double f = 1.5 * mu - 0.5 * mu * mu * mu;
-                    f = 1.5 * f - 0.5 * f * f * f;
-                    f = 1.5 * f - 0.5 * f * f * f;
-                    pa *= 0.5 * (1.0 - f);
-                    if (pa < 1.0e-16) { pa = 0.0; break; }
+#ifdef _OPENMP
+#pragma omp for schedule(static)
+#endif
+            for (int64_t ip = 0; ip < npts; ip++) {
+                const double px = uc_grid->pts[3 * ip + 0];
+                const double py = uc_grid->pts[3 * ip + 1];
+                const double pz = uc_grid->pts[3 * ip + 2];
+                for (int a = 0; a < n_sup; a++) {
+                    const double dx = px - xyz_sup[3 * a + 0];
+                    const double dy = py - xyz_sup[3 * a + 1];
+                    const double dz = pz - xyz_sup[3 * a + 2];
+                    ra[a] = sqrt(dx * dx + dy * dy + dz * dz);
                 }
-                w_tot += pa;
-                if (a < natm) w_uc += pa;
+                double w_uc = 0.0, w_tot = 0.0;
+                for (int a = 0; a < n_sup; a++) {
+                    double pa = 1.0;
+                    const double ra_i = ra[a];
+                    for (int b = 0; b < n_sup; b++) {
+                        if (b == a) continue;
+                        double mu = (ra_i - ra[b]) * inv_r[a * n_sup + b];
+                        if (mu > 1.0) mu = 1.0;
+                        else if (mu < -1.0) mu = -1.0;
+                        double f = 1.5 * mu - 0.5 * mu * mu * mu;
+                        f = 1.5 * f - 0.5 * f * f * f;
+                        f = 1.5 * f - 0.5 * f * f * f;
+                        pa *= 0.5 * (1.0 - f);
+                        if (pa < 1.0e-16) { pa = 0.0; break; }
+                    }
+                    w_tot += pa;
+                    if (a < natm) w_uc += pa;
+                }
+                if (w_tot > 0.0) uc_grid->wts[ip] *= (w_uc / w_tot);
             }
-            if (w_tot > 0.0) uc_grid->wts[ip] *= (w_uc / w_tot);
         }
         gdft_arena_free(tmk);
     }
@@ -1239,15 +1245,15 @@ static int pbc_scf_eval(const gdft_job *job, const double *xyz_uc, double scf_to
     if (schw)
         pbc_schwarz_bounds(&msup, schw);
     gdft_dfit df_sr = { 0 }, df_lr = { 0 }, df_full = { 0 };
-    double *dfb_sr = schw ? pbc_rsdf_sr_init(&df_sr, &j_sup, &msup, schw, omega_rs) : NULL;
-    double *dfb_lr = (dfb_sr && schw) ? gdft_dfit_init_omega(&df_lr, &j_sup, &msup, schw, omega_rs) : NULL;
+    gdft_df_store *dfb_sr = schw ? pbc_rsdf_sr_init(&df_sr, &j_sup, &msup, schw, omega_rs) : NULL;
+    gdft_df_store *dfb_lr = (dfb_sr && schw) ? gdft_dfit_init(&df_lr, &j_sup, &msup, schw, &(gdft_dfit_opts) { .omega = omega_rs }) : NULL;
     const int use_rsdf = (dfb_sr != NULL && dfb_lr != NULL);
-    double *dfb_full = NULL;
+    gdft_df_store *dfb_full = NULL;
     if (!use_rsdf) {
         if (dfb_sr) gdft_dfit_free(&df_sr);
         if (dfb_lr) gdft_dfit_free(&df_lr);
         dfb_sr = dfb_lr = NULL;
-        dfb_full = schw ? gdft_dfit_init(&df_full, &j_sup, &msup, schw) : NULL;
+        dfb_full = schw ? gdft_dfit_init(&df_full, &j_sup, &msup, schw, NULL) : NULL;
     }
 
     double *D_sup = gdft_take_zeros((size_t)(nsup * nsup) * sizeof(double));

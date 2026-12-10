@@ -346,7 +346,7 @@ static double rt_frob_diff(int64_t nn, const double *a_re, const double *a_im,
 
 /* Exact DF exchange K[D] = sum_Q B_Q D B_Q for symmetric or skew-symmetric real matrix D. */
 static int rt_df_ex_mat(const gdft_blas *bl, int64_t nfit, int64_t n, int chunk,
-    const double *dfb, const double *D, int antisym, int nthreads, double *K) {
+    const gdft_df_store *dfb, const double *D, int antisym, int nthreads, double *K) {
     GDFT_SPAN_FN("rttddft");
     const int64_t nn = n * n;
     memset(K, 0, (size_t)nn * sizeof(double));
@@ -362,7 +362,7 @@ static int rt_df_ex_mat(const gdft_blas *bl, int64_t nfit, int64_t n, int chunk,
     }
 
     const int nt = nthreads > 1 ? nthreads : 1;
-    const int is_pk = gdft_df_is_pk(dfb);
+    const int is_pk = gdft_df_store_is_pk(dfb);
     double *k_tls = gdft_take_zeros((size_t)((int64_t)nt * nn) * sizeof(double));
     double *bq_buf = is_pk ? gdft_take((size_t)(qb_max * nn) * sizeof(double)) : NULL;
     if (!k_tls || (is_pk && !bq_buf)) {
@@ -372,7 +372,7 @@ static int rt_df_ex_mat(const gdft_blas *bl, int64_t nfit, int64_t n, int chunk,
 
     for (int64_t q0 = 0; q0 < nfit; q0 += qb_max) {
         const int64_t qb = (nfit - q0 < qb_max) ? (nfit - q0) : qb_max;
-        const double *Bq = dfb + q0 * nn;
+        const double *Bq = is_pk ? bq_buf : (gdft_df_store_dense(dfb) + q0 * nn);
         if (is_pk) {
             for (int64_t q = 0; q < qb; q++)
                 gdft_df_pk_unpack_one(dfb, q0 + q, bq_buf + q * nn);
@@ -466,7 +466,7 @@ static int rt_eval_fock(const rt_ctx *ctx, const double *P_re, const double *P_i
     const int has_im = (P_im != NULL && rt_frob_norm(nn, P_im, NULL) > ctx->im_cut);
 
     if (wf->dfb) {
-        gdft_df_coul(bl, wf->dfb, &wf->df.mf, n, wf->df.pack, P_re, 1, NULL, J, ctx->nthreads);
+        gdft_df_coul_store(bl, wf->dfb, &wf->df.mf, n, wf->df.pack, P_re, 1, NULL, J, ctx->nthreads);
         if (has_hyb) {
             if (fs->hyb_x != 0.0) {
                 if (wf->df.pack) {
@@ -1164,15 +1164,15 @@ static int rt_rebuild_geom(const gdft_job *sjob, const double *xyz_new, int is_d
 
     if (!njob.ref && njob.aux && njob.naux > 0) {
         if (has_hyb)
-            wf->dfb = gdft_dfit_init(&wf->df, &njob, m, schwarz_buf);
+            wf->dfb = gdft_dfit_init(&wf->df, &njob, m, schwarz_buf, NULL);
         else
-            wf->dfb = gdft_dfit_init_pack(&wf->df, &njob, m, schwarz_buf);
+            wf->dfb = gdft_dfit_init(&wf->df, &njob, m, schwarz_buf, &(gdft_dfit_opts) { .mode = GDFT_DFIT_PACK });
         if (!wf->dfb) {
             wf->schwarz = NULL;
             return GDFT_ERR_RUNTIME;
         }
         if (njob.func->hyb_lr != 0.0 && njob.func->omega > 0.0) {
-            if (!gdft_dfit_init_omega(&wf->df_lr, &njob, m, schwarz_buf, njob.func->omega)) {
+            if (!gdft_dfit_init(&wf->df_lr, &njob, m, schwarz_buf, &(gdft_dfit_opts) { .omega = njob.func->omega })) {
                 wf->schwarz = NULL;
                 return GDFT_ERR_RUNTIME;
             }
@@ -1349,7 +1349,7 @@ static int rt_df_pk_init(gdft_wfn *wf, const gdft_job *sjob, const gdft_mol *m) 
     pk_func.hyb_x = 1.0;
     pk_job.func = &pk_func;
     gdft_dfit_free(&wf->df);
-    wf->dfb = gdft_dfit_init(&wf->df, &pk_job, m, wf->schwarz);
+    wf->dfb = gdft_dfit_init(&wf->df, &pk_job, m, wf->schwarz, NULL);
     return wf->dfb ? GDFT_OK : GDFT_ERR_ALLOC;
 }
 

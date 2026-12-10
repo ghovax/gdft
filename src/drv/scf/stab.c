@@ -236,7 +236,7 @@ static int stab_hvp(stab_t *s, const double *x, double *hx) {
                             exs[e] *= 0.5 * (double)s->hyb;
                     }
                 } else {
-                    if (gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, exs, nth))
+                    if (gdft_df_tk_store(bl, w->dfb, w->df.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, exs, nth))
                         return gdft_arena_free(amark), -1;
                     for (int64_t e = 0; e < nn; e++)
                         exs[e] *= (double)s->hyb;
@@ -246,7 +246,7 @@ static int stab_hvp(stab_t *s, const double *x, double *hx) {
             }
             if (s->hyb_lr != 0.0 && w->df_lr.store) {
                 double *ex_lr = gdft_take((size_t)nn * sizeof(double));
-                if (!ex_lr || gdft_df_tk(bl, w->df_lr.store, w->df_lr.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, ex_lr, nth))
+                if (!ex_lr || gdft_df_tk_store(bl, w->df_lr.store, w->df_lr.mf.nfit, n, s->occ[sp], o, s->right + sp * max_o * n, 1, 32, ex_lr, nth))
                     return gdft_arena_free(amark), -1;
                 for (int64_t e = 0; e < nn; e++)
                     exs[e] += (double)s->hyb_lr * ex_lr[e];
@@ -255,7 +255,7 @@ static int stab_hvp(stab_t *s, const double *x, double *hx) {
         off += o * v;
     }
     if (!s->triplet) {
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, s->sym, 1, NULL, s->coul, nth);
+        gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, s->sym, 1, NULL, s->coul, nth);
         if (w->solv && gdft_solv_resp(w->solv, s->m, 1, s->sym, s->coul, 0))
             return gdft_arena_free(amark), -1;
     }

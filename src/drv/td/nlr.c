@@ -162,7 +162,7 @@ static int nlr_ctx_init(nlr_ctx *ctx, const gdft_job *job, const gdft_nlr_cfg *c
         pk_func.hyb_x = 1.0;
         pk_job.func = &pk_func;
         gdft_dfit_free(&ctx->w.df);
-        ctx->w.dfb = gdft_dfit_init(&ctx->w.df, &pk_job, &ctx->m, ctx->w.schwarz);
+        ctx->w.dfb = gdft_dfit_init(&ctx->w.df, &pk_job, &ctx->m, ctx->w.schwarz, NULL);
         if (!ctx->w.dfb) {
             nlr_ctx_free(ctx);
             return -1;
@@ -629,7 +629,7 @@ static int nlr_fock_ov_ao_batch(nlr_ctx *ctx, int64_t cnt, const double *x_all, 
                 g_ao[e] = jk[e] - (with_k ? 0.5 * ctx->op.hyb * jk[nn + e] : 0.0);
         }
     } else {
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, d_sym_all, cnt, NULL, g_ao_all, ctx->nth);
+        gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, d_sym_all, cnt, NULL, g_ao_all, ctx->nth);
         if (w->solv && gdft_solv_resp(w->solv, &ctx->m, cnt, d_sym_all, g_ao_all, 0) != 0) {
             gdft_arena_free(mk);
             return -1;
@@ -649,12 +649,12 @@ static int nlr_fock_ov_ao_batch(nlr_ctx *ctx, int64_t cnt, const double *x_all, 
             }
             const int nfac = (ctx->op.hyb_lr != 0.0 && w->df_lr.store != NULL) ? 2 : 1;
             for (int fi = 0; fi < nfac; fi++) {
-                const double *facs = fi == 0 ? w->dfb : w->df_lr.store;
+                const gdft_df_store *facs = fi == 0 ? w->dfb : w->df_lr.store;
                 const int64_t nfit = fi == 0 ? w->df.nfit : w->df_lr.nfit;
                 const double cx = fi == 0 ? ctx->op.hyb : ctx->op.hyb_lr;
                 if (cx == 0.0 || !facs)
                     continue;
-                if (gdft_df_tk(bl, facs, nfit, n, ctx->op.occ, o, rx, 2 * cnt, ctx->cfg.tk_blk, kx, ctx->nth) != 0) {
+                if (gdft_df_tk_store(bl, facs, nfit, n, ctx->op.occ, o, rx, 2 * cnt, ctx->cfg.tk_blk, kx, ctx->nth) != 0) {
                     gdft_arena_free(mk);
                     return -1;
                 }
@@ -711,7 +711,7 @@ static int nlr_fock_sym_ao_batch(nlr_ctx *ctx, int64_t cnt, const double *d_sym_
                 g_ao[e] = jk[e] - (with_k ? 0.5 * ctx->op.hyb * jk[nn + e] : 0.0);
         }
     } else {
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, d_sym_all, cnt, NULL, g_ao_all, ctx->nth);
+        gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, d_sym_all, cnt, NULL, g_ao_all, ctx->nth);
         if (w->solv && gdft_solv_resp(w->solv, &ctx->m, cnt, d_sym_all, g_ao_all, 0) != 0) {
             gdft_arena_free(mk);
             return -1;
@@ -726,7 +726,7 @@ static int nlr_fock_sym_ao_batch(nlr_ctx *ctx, int64_t cnt, const double *d_sym_
             }
             const int nfac = (ctx->op.hyb_lr != 0.0 && w->df_lr.store != NULL) ? 2 : 1;
             for (int fi = 0; fi < nfac; fi++) {
-                const double *facs = fi == 0 ? w->dfb : w->df_lr.store;
+                const gdft_df_store *facs = fi == 0 ? w->dfb : w->df_lr.store;
                 const int64_t nfit = fi == 0 ? w->df.nfit : w->df_lr.nfit;
                 const double cx = fi == 0 ? ctx->op.hyb : ctx->op.hyb_lr;
                 if (cx == 0.0 || !facs)
@@ -735,7 +735,7 @@ static int nlr_fock_sym_ao_batch(nlr_ctx *ctx, int64_t cnt, const double *d_sym_
                     for (int64_t c = 0; c < cnt; c++)
                         bl->dgemm(_ROW, _NT, _TR, n, o, o, 1.0, ctx->op.occ, o, p_oo_all + c * o * o, o, 0.0,
                             rmat + c * n * o, o);
-                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.occ, o, rmat, cnt, ctx->cfg.tk_blk, ktmp, ctx->nth) != 0) {
+                    if (gdft_df_tk_store(bl, facs, nfit, n, ctx->op.occ, o, rmat, cnt, ctx->cfg.tk_blk, ktmp, ctx->nth) != 0) {
                         gdft_arena_free(mk);
                         return -1;
                     }
@@ -746,7 +746,7 @@ static int nlr_fock_sym_ao_batch(nlr_ctx *ctx, int64_t cnt, const double *d_sym_
                     for (int64_t c = 0; c < cnt; c++)
                         bl->dgemm(_ROW, _NT, _TR, n, v, v, 1.0, ctx->op.virt, v, p_vv_all + c * v * v, v, 0.0,
                             rmat + c * n * v, v);
-                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.virt, v, rmat, cnt, ctx->cfg.tk_blk, ktmp, ctx->nth) != 0) {
+                    if (gdft_df_tk_store(bl, facs, nfit, n, ctx->op.virt, v, rmat, cnt, ctx->cfg.tk_blk, ktmp, ctx->nth) != 0) {
                         gdft_arena_free(mk);
                         return -1;
                     }
@@ -757,7 +757,7 @@ static int nlr_fock_sym_ao_batch(nlr_ctx *ctx, int64_t cnt, const double *d_sym_
                     for (int64_t c = 0; c < cnt; c++)
                         bl->dgemm(_ROW, _NT, _TR, n, o, v, 1.0, ctx->op.virt, v, u_ov_all + c * ov, v, 0.0,
                             rmat + c * n * o, o);
-                    if (gdft_df_tk(bl, facs, nfit, n, ctx->op.occ, o, rmat, cnt, ctx->cfg.tk_blk, ktmp, ctx->nth) != 0) {
+                    if (gdft_df_tk_store(bl, facs, nfit, n, ctx->op.occ, o, rmat, cnt, ctx->cfg.tk_blk, ktmp, ctx->nth) != 0) {
                         gdft_arena_free(mk);
                         return -1;
                     }

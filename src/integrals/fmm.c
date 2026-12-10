@@ -1446,16 +1446,15 @@ static inline uint64_t fmm_cell_hash(int64_t cx, int64_t cy, int64_t cz, uint64_
     return h & mask;
 }
 
-int gdft_df_is_pk(const double *store);
-const double *gdft_df_slice_ptr(const double *store, int64_t p, int64_t n, double *restrict tmp);
+#include "df_pk.h"
 
 static int marij_coul_proj(int use_sparse, int64_t natm, int64_t n, int64_t nfit, int nth,
-    const double *dfb, const double *D, const int64_t *near_atm_ptr, const int64_t *near_atm_idx,
+    const gdft_df_store *dfb, const double *D, const int64_t *near_atm_ptr, const int64_t *near_atm_idx,
     const int64_t *atm_ao_ptr, const int64_t *atm_ao_idx, const int64_t *atm_aux_ptr,
     const int64_t *atm_aux_idx, double *c_aux) {
     (void)nth;
     const int64_t nn = n * n;
-    const int is_pk = gdft_df_is_pk(dfb);
+    const int is_pk = gdft_df_store_is_pk(dfb);
     int alloc_err = 0;
     if (use_sparse) {
         #pragma omp parallel num_threads(nth) reduction(| : alloc_err)
@@ -1519,12 +1518,12 @@ static int marij_coul_proj(int use_sparse, int64_t natm, int64_t n, int64_t nfit
 }
 
 static int marij_coul_acc(int use_sparse, int64_t natm, int64_t n, int64_t nfit, int nth,
-    const double *dfb, const double *c_aux, const int64_t *near_atm_ptr, const int64_t *near_atm_idx,
+    const gdft_df_store *dfb, const double *c_aux, const int64_t *near_atm_ptr, const int64_t *near_atm_idx,
     const int64_t *atm_ao_ptr, const int64_t *atm_ao_idx, const int64_t *atm_aux_ptr,
     const int64_t *atm_aux_idx, double *J_out) {
     (void)nth;
     const int64_t nn = n * n;
-    const int is_pk = gdft_df_is_pk(dfb);
+    const int is_pk = gdft_df_store_is_pk(dfb);
     int alloc_err = 0;
     memset(J_out, 0, (size_t)nn * sizeof(double));
     if (use_sparse) {
@@ -1754,9 +1753,10 @@ int gdft_fmm_marij_coul_apply(const gdft_marij *mj, const void *blas, int64_t n,
         gdft_arena_free(mark);
         return -1;
     }
-    if (marij_coul_proj(use_sparse, natm, n, nfit, nth, dfb, D, near_atm_ptr, near_atm_idx,
+    const gdft_df_store dfb_s = { .kind = GDFT_DF_STORE_DENSE, .u.dense = (double *)dfb };
+    if (marij_coul_proj(use_sparse, natm, n, nfit, nth, &dfb_s, D, near_atm_ptr, near_atm_idx,
             atm_ao_ptr, atm_ao_idx, atm_aux_ptr, atm_aux_idx, c_aux) != 0
-        || marij_coul_acc(use_sparse, natm, n, nfit, nth, dfb, c_aux, near_atm_ptr, near_atm_idx,
+        || marij_coul_acc(use_sparse, natm, n, nfit, nth, &dfb_s, c_aux, near_atm_ptr, near_atm_idx,
             atm_ao_ptr, atm_ao_idx, atm_aux_ptr, atm_aux_idx, J_out) != 0) {
         gdft_arena_free(mark);
         return -1;
@@ -1909,7 +1909,7 @@ int gdft_finufft_3d_t1(const gdft_finufft_plan *plan, int64_t npt, const double 
 
     gdft_fft3d_z(nx, ny, nz, (double *)fk, -1, 0, nth);
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx * ny >= 32)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int64_t x = 0; x < nx; x++) {
         const double dx = plan->deconv_x[x];
@@ -1936,7 +1936,7 @@ int gdft_finufft_3d_t2(const gdft_finufft_plan *plan, int64_t npt, const double 
     const double inv_n = 1.0 / (double)ntot;
 
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && nx * ny >= 32)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int64_t x = 0; x < nx; x++) {
         const double dx = plan->deconv_x[x] * inv_n;
@@ -1954,7 +1954,7 @@ int gdft_finufft_3d_t2(const gdft_finufft_plan *plan, int64_t npt, const double 
     const double sy = (double)ny / plan->box[1];
     const double sz = (double)nz / plan->box[2];
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1 && npt >= 64)
+#pragma omp parallel for schedule(static) num_threads(nth)
 #endif
     for (int64_t p = 0; p < npt; p++) {
         const double gx = (xyz[3 * p + 0] - plan->origin[0]) * sx;

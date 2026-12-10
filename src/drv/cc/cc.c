@@ -55,7 +55,7 @@ int posthf_cc_capped(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol
     if (mol->nspin != 1)
         return -1;
     const gdft_dfit *df_cc = (w->df_ri.store && !w->df_ri.pack && w->df_ri.nfit > 0) ? &w->df_ri : &w->df;
-    const double *dfb_cc = df_cc->store ? df_cc->store : w->dfb;
+    const gdft_df_store *dfb_cc = df_cc->store ? df_cc->store : w->dfb;
     if (!dfb_cc || df_cc->pack || df_cc->nfit <= 0)
         return -1;
     const gdft_blas *bl = job->bl;

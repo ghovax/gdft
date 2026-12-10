@@ -46,7 +46,7 @@ static void gemm(const td_op *op, int ta, int tb, int64_t m, int64_t n, int64_t 
 static int add_ex(const td_op *op, const double *left, const double *right, double scale, double mirror,
     double *work, double *out) {
     const int64_t n = op->n;
-    if (gdft_df_tk(op->job->bl, op->w->dfb, op->w->df.nfit, n, left, op->o, right, 1, 1, work, op->nthreads))
+    if (gdft_df_tk_store(op->job->bl, op->w->dfb, op->w->df.nfit, n, left, op->o, right, 1, 1, work, op->nthreads))
         return -1;
     for (int64_t e = 0; e < n * n; e++)
         op->tmp[e] = (double)work[e];
@@ -60,7 +60,7 @@ static int add_ex_lr(const td_op *op, const double *left, const double *right, d
     const int64_t n = op->n;
     if (!op->w->df_lr.store || op->w->df_lr.nfit <= 0)
         return 0;
-    if (gdft_df_tk(op->job->bl, op->w->df_lr.store, op->w->df_lr.nfit, n, left, op->o, right, 1, 1, work, op->nthreads))
+    if (gdft_df_tk_store(op->job->bl, op->w->df_lr.store, op->w->df_lr.nfit, n, left, op->o, right, 1, 1, work, op->nthreads))
         return -1;
     for (int64_t e = 0; e < n * n; e++)
         op->tmp[e] = (double)work[e];
@@ -169,7 +169,7 @@ static int third_fields(td_op *op, const double *f_sym, double sign, double *pot
 
 /* Coulomb part of response potentials: out += scale J(dens) for cnt matrices, with optional fit coefficients */
 static void coulomb(const td_op *op, int64_t cnt, const double *dens, double *coeff, double *coul) {
-    gdft_df_coul(op->job->bl, op->w->dfb, &op->w->df.mf, op->n, op->w->df.pack, dens, cnt, coeff, coul, op->nthreads);
+    gdft_df_coul_store(op->job->bl, op->w->dfb, &op->w->df.mf, op->n, op->w->df.pack, dens, cnt, coeff, coul, op->nthreads);
 }
 
 static void add_scaled(double *out, double scale, const double *in, int64_t cnt) {
@@ -298,7 +298,7 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
             triplet ? NULL : b->sym, wts, met);
         if (op->hyb != 0.0) {
             const double *root = dense_root_mf(op, &d->mf, &owned);
-            status = !root || gdft_exg_dfk(op->job->bl, d->nfit, naux, n, op->o, op->v, nthreads, op->hyb, op->w->dfb, root, op->occ, op->virt, b->diff, x, y, paired, wts, met);
+            status = !root || gdft_exg_dfk_store(op->job->bl, d->nfit, naux, n, op->o, op->v, nthreads, op->hyb, op->w->dfb, root, op->occ, op->virt, b->diff, x, y, paired, wts, met);
         }
     }
     if (!status) {
@@ -347,7 +347,7 @@ static int two_elec_grad(td_op *op, const zbuf *b, const double *x, const double
         if (!status) {
             memset(wts_l, 0, (size_t)(naux_l * nn) * sizeof(double));
             const double *root_l = dense_root_mf(op, &dl->mf, &owned_l);
-            status = !root_l || gdft_exg_dfk(op->job->bl, dl->nfit, naux_l, n, op->o, op->v, nthreads, op->hyb_lr,
+            status = !root_l || gdft_exg_dfk_store(op->job->bl, dl->nfit, naux_l, n, op->o, op->v, nthreads, op->hyb_lr,
                 dl->store, root_l, op->occ, op->virt, b->diff, x, y, paired, wts_l, met_l);
         }
         if (!status) {
@@ -797,7 +797,7 @@ static int td_nacv_df_pair_wts(td_op *op, const double *x, const double *y, int 
         memset(w_loc, 0, (size_t)(naux * nn) * sizeof(double));
         gdft_exg_jwts(naux, n, op->nthreads, zero_aux, zero_aux, ct, zero_nn, zero_nn, sym, w_loc, m_loc);
         if (op->hyb != 0.0)
-            status = gdft_exg_dfk(op->job->bl, d->nfit, naux, n, o, v, op->nthreads, op->hyb, op->w->dfb, root,
+            status = gdft_exg_dfk_store(op->job->bl, d->nfit, naux, n, o, v, op->nthreads, op->hyb, op->w->dfb, root,
                 op->occ, op->virt, zero_nn, x, y, paired, w_loc, m_loc);
         if (!status) {
             const int64_t nwn = naux * nn, naa = naux * naux;

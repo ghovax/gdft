@@ -566,7 +566,7 @@ static int scf_init_guess(const gdft_mol *m, const gdft_job *job, const gdft_bla
 
 /* Build incremental DF-J and exact DF-K / RIJCOSX exchange (or external reference callback). */
 static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol *m, const gdft_func *fs,
-    const gdft_dfit *dctx, const gdft_dfit *dctx_lr, const double *dfb, const double *dfb_lr,
+    const gdft_dfit *dctx, const gdft_dfit *dctx_lr, const gdft_df_store *dfb, const gdft_df_store *dfb_lr,
     const gdft_grid *cosx_grid, const gdft_cosx *cosx,
     void *ref, int it, int ns, int64_t n, int64_t nmo, const int64_t nel[2], double occ,
     int used_damp, int used_fermi, const double *X_d, const double *SX_d, const double *C_d, const double *D_d, const double *Dt_d,
@@ -593,7 +593,7 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
     const int do_inc = (can_inc && inc->steps < inc_max && dd_max <= 0.5);
     if (do_inc) {
         if (dd_max > job->scf_inc_k_dd_min) {
-            gdft_df_coul(bl, dfb, &dctx->mf, n, dctx->pack, inc->dD, 1, NULL, inc->dJ, nthreads);
+            gdft_df_coul_store(bl, dfb, &dctx->mf, n, dctx->pack, inc->dD, 1, NULL, inc->dJ, nthreads);
 #pragma omp simd
             for (int64_t i = 0; i < nn; i++)
                 jk_d[i] = inc->J[i] + inc->dJ[i];
@@ -604,7 +604,7 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
         memcpy(inc->J, jk_d, (size_t)nn * sizeof(double));
         inc->steps++;
     } else {
-        gdft_df_coul(bl, dfb, &dctx->mf, n, dctx->pack, Dt_d, 1, NULL, jk_d, nthreads);
+        gdft_df_coul_store(bl, dfb, &dctx->mf, n, dctx->pack, Dt_d, 1, NULL, jk_d, nthreads);
         if (inc->Dt && inc->J) {
             memcpy(inc->Dt, Dt_d, (size_t)nn * sizeof(double));
             memcpy(inc->J, jk_d, (size_t)nn * sizeof(double));
@@ -728,22 +728,22 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
         const int64_t df_chunk = 32;
         if (ns == 2) {
             if (fs->hyb_x != 0.0)
-                status |= gdft_df_ex_pair(bl, dctx->nfit, n, df_no[0], df_no[1], dfb, df_occ, df_occ + nn,
+                status |= gdft_df_ex_pair_store(bl, dctx->nfit, n, df_no[0], df_no[1], dfb, df_occ, df_occ + nn,
                     df_chunk, nthreads, jk_d + nn, jk_d + 2 * nn);
             else
                 memset(jk_d + nn, 0, (size_t)(2 * nn) * sizeof(double));
             if (has_lr)
-                status |= gdft_df_ex_pair(bl, dctx_lr->nfit, n, df_no[0], df_no[1], dfb_lr, df_occ, df_occ + nn,
+                status |= gdft_df_ex_pair_store(bl, dctx_lr->nfit, n, df_no[0], df_no[1], dfb_lr, df_occ, df_occ + nn,
                     df_chunk, nthreads, jk_lr, jk_lr + nn);
         } else {
             double *ex = jk_d + nn;
             if (df_no[0] && fs->hyb_x != 0.0)
-                status |= gdft_df_ex_f(bl, dctx->nfit, n, df_no[0], dfb, df_occ, df_chunk, nthreads, ex);
+                status |= gdft_df_ex_f_store(bl, dctx->nfit, n, df_no[0], dfb, df_occ, df_chunk, nthreads, ex);
             else
                 memset(ex, 0, (size_t)nn * sizeof(double));
             if (has_lr) {
                 if (df_no[0])
-                    status |= gdft_df_ex_f(bl, dctx_lr->nfit, n, df_no[0], dfb_lr, df_occ, df_chunk, nthreads, jk_lr);
+                    status |= gdft_df_ex_f_store(bl, dctx_lr->nfit, n, df_no[0], dfb_lr, df_occ, df_chunk, nthreads, jk_lr);
                 else
                     memset(jk_lr, 0, (size_t)nn * sizeof(double));
             }
@@ -994,7 +994,8 @@ typedef struct {
     gdft_dfit dctx, dctx_lr, dctx_ri;
     gdft_grid *cosx_grid;
     gdft_cosx *cosx;
-    double *dfb, *dfb_lr, *jk_lr, *df_occ;
+    gdft_df_store *dfb, *dfb_lr;
+    double *jk_lr, *df_occ;
     void *ref;
     struct gdft_solv *solv;
     double *v_solv, *v_prev;
@@ -1030,9 +1031,9 @@ static int scf_setup_jk(const gdft_mol *mp, const gdft_job *job, const gdft_blas
         }
     }
     const int pack_df = (e->cosx != NULL) && !job->post_hf && fs->mp2_wt == 0.0;
-    e->dfb = !job->ref ? (pack_df ? gdft_dfit_init_pack(&e->dctx, job, mp, schwarz) : gdft_dfit_init(&e->dctx, job, mp, schwarz)) : NULL;
+    e->dfb = !job->ref ? (pack_df ? gdft_dfit_init(&e->dctx, job, mp, schwarz, &(gdft_dfit_opts) { .mode = GDFT_DFIT_PACK }) : gdft_dfit_init(&e->dctx, job, mp, schwarz, NULL)) : NULL;
     e->dfb_lr = (!job->ref && !e->cosx && fs->hyb_lr != 0.0 && fs->omega > 0.0)
-        ? gdft_dfit_init_omega(&e->dctx_lr, job, mp, schwarz, fs->omega) : NULL;
+        ? gdft_dfit_init(&e->dctx_lr, job, mp, schwarz, &(gdft_dfit_opts) { .omega = fs->omega }) : NULL;
     e->tbls = (gdft_tbls) { mp->natm, mp->nbas, n, mp->atm, mp->bas, mp->env, mp->ao_offs, mp->sh_atm };
     e->ref = job->ref ? job->ref->open(&e->tbls, job->ci, schwarz, fs->is_dft, nthreads) : NULL;
     if (!e->dfb && !e->ref)
@@ -1277,7 +1278,7 @@ static int scf_finalize_wfn(gdft_wfn *w, const gdft_mol *m, const gdft_job *job,
             memset(&jk->dctx, 0, sizeof(jk->dctx));
             jk->dfb = NULL;
         }
-        if (!gdft_dfit_init_aux(&jk->dctx_ri, job, m, schwarz, job->aux_ri, job->naux_ri))
+        if (!gdft_dfit_init(&jk->dctx_ri, job, m, schwarz, &(gdft_dfit_opts) { .mode = GDFT_DFIT_LAZY_RI, .aux = job->aux_ri, .naux = job->naux_ri }))
             status = -1;
         else if (!jk->dfb)
             jk->dfb = jk->dctx_ri.store;

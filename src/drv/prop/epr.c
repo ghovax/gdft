@@ -153,7 +153,7 @@ static void epr_solve_mag_cpks(const gdft_wfn *w, const gdft_job *job, int64_t n
             }
         memset(k_ao, 0, (size_t)nn * sizeof(double));
         const gdft_mark qmk = gdft_arena_mark();
-        double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+        double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         for (int64_t Q = 0; Q < nfit; Q++) {
             const double *B = gdft_df_slice_ptr(w->dfb, Q, n, bfull);
             bl->dgemm(101, 111, 111, n, n, n, 1.0, B, n, p_ao, n, 0.0, bp, n);

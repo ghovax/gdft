@@ -275,19 +275,19 @@ static int tdh_first_order_rhs(td_op *op, const gdft_cphf_nuc *nuc, int x, int t
     /* Two-electron Coulomb + Exchange response of perturbed transition density. */
     if (op->w->dfb) {
         if (!triplet) {
-            gdft_df_coul(bl, op->w->dfb, &op->w->df.mf, n, op->w->df.pack, dt_sym, 1, NULL, g_dt, op->nthreads);
-            gdft_df_coul(bl, op->w->dfb, &op->w->df.mf, n, op->w->df.pack, t_sym, 1, NULL, g_t, op->nthreads);
+            gdft_df_coul_store(bl, op->w->dfb, &op->w->df.mf, n, op->w->df.pack, dt_sym, 1, NULL, g_dt, op->nthreads);
+            gdft_df_coul_store(bl, op->w->dfb, &op->w->df.mf, n, op->w->df.pack, t_sym, 1, NULL, g_t, op->nthreads);
             for (int64_t e = 0; e < nn; e++) {
                 g_dt[e] *= 2.0;
                 g_t[e] *= 2.0;
             }
         }
         if (op->hyb != 0.0) {
-            if (gdft_df_tk(bl, op->w->dfb, op->w->df.nfit, n, lx, o, op->occ, 1, 1, ex_w, op->nthreads) == 0)
+            if (gdft_df_tk_store(bl, op->w->dfb, op->w->df.nfit, n, lx, o, op->occ, 1, 1, ex_w, op->nthreads) == 0)
                 gdft_symz(n, ex_w, -op->hyb, 1.0, 1, g_t, op->nthreads);
-            if (gdft_df_tk(bl, op->w->dfb, op->w->df.nfit, n, tmp, o, op->occ, 1, 1, ex_w, op->nthreads) == 0)
+            if (gdft_df_tk_store(bl, op->w->dfb, op->w->df.nfit, n, tmp, o, op->occ, 1, 1, ex_w, op->nthreads) == 0)
                 gdft_symz(n, ex_w, -op->hyb, 1.0, 1, g_dt, op->nthreads);
-            if (gdft_df_tk(bl, op->w->dfb, op->w->df.nfit, n, lx, o, c_ox, 1, 1, ex_w, op->nthreads) == 0)
+            if (gdft_df_tk_store(bl, op->w->dfb, op->w->df.nfit, n, lx, o, c_ox, 1, 1, ex_w, op->nthreads) == 0)
                 gdft_symz(n, ex_w, -op->hyb, 1.0, 1, g_dt, op->nthreads);
         }
     }

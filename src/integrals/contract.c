@@ -291,7 +291,6 @@ static inline void axpy1_simd(double *restrict dst, int64_t len, double g, const
 static const double _DF_PROJ_SKIP_TOL = 1e-14;
 
 #include "df_pk.h"
-void gdft_df_pk_unpack_nz(const double *store, int64_t p, double *restrict full);
 
 static void df_coul_pk_one(const gdft_df_pk *restrict pk, const double *restrict dens,
     double *restrict proj, double *restrict coul, int64_t nthreads) {
@@ -620,33 +619,42 @@ static void df_coul_pack_acc(const double *restrict stor, int64_t naux, int64_t 
 }
 
 /* Fitting coefficients and, when coul is not null, J (cnt, n, n) of every density. */
-void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft_metfac *restrict mf, int64_t n, int64_t pack,
-    const double *dens, int64_t cnt, double *coeffs_out, double *coul, int64_t nthreads) {
+void gdft_df_coul_store(const gdft_blas *restrict blas, const gdft_df_store *store, const gdft_metfac *restrict mf,
+    int64_t n, int64_t pack, const double *dens, int64_t cnt, double *coeffs_out, double *coul, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     const int64_t naux = mf->naux, nfit = mf->nfit;
-    const int64_t rows = pack ? naux : nfit, pairs = n * (n + 1) / 2;
+    const int is_stream = gdft_df_store_is_stream(store);
+    const int use_pack = (pack != 0 || is_stream);
+    const int64_t rows = use_pack ? naux : nfit, pairs = n * (n + 1) / 2;
     double *proj = scr(7, cnt * rows);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(nthreads > 1 ? (int)nthreads : 1);
-    if (!pack && gdft_df_is_pk(stor)) {
-        const gdft_df_pk *pk = (const gdft_df_pk *)stor;
+    if (!use_pack && gdft_df_store_is_pk(store)) {
+        if (gdft_df_store_is_lazy_pk(store) && gdft_df_store_ensure(store) != 0) {
+            if (blas->set_threads)
+                blas->set_threads(saved);
+            return;
+        }
+        const gdft_df_pk *pk = gdft_df_store_pk_ptr(store);
         if (cnt == 1)
             df_coul_pk_one(pk, dens, proj, coul, nthreads);
         else
             df_coul_pk_many(blas, pk, dens, cnt, proj, coul);
-    } else if (!pack && cnt == 1) {
-        df_coul_full_one(stor, nfit, n, dens, proj, coul, nthreads);
-    } else if (!pack) {
+    } else if (!use_pack && cnt == 1) {
+        df_coul_full_one(store->u.dense, nfit, n, dens, proj, coul, nthreads);
+    } else if (!use_pack) {
         const int64_t nn = n * n;
+        const double *stor = store->u.dense;
         blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, nfit, nn, 1.0, dens, nn, stor, nn, 0.0, proj, nfit);
         if (coul)
             blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, nn, nfit, 1.0, proj, nfit, stor, nn, 0.0, coul, nn);
     } else {
-        if (pack == 2) {
-            gdft_3c_stream_proj(blas, (const void *)stor, dens, cnt, proj, nthreads);
+        if (is_stream) {
+            gdft_3c_stream_proj(blas, store->u.stream, dens, cnt, proj, nthreads);
         } else {
+            const double *stor = store->u.dense;
             double *compact = scr(12, cnt * pairs);
             if (cnt == 1) {
                 df_coul_pack_proj(stor, naux, n, dens, compact, proj, nthreads);
@@ -660,11 +668,12 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
         else
             apply_imet(blas, mf->rm12, naux, nfit, cnt, proj);
         if (coul) {
-            if (pack == 2) {
-                gdft_3c_stream_acc(blas, (const void *)stor, proj, cnt, coul, nthreads);
+            if (is_stream) {
+                gdft_3c_stream_acc(blas, store->u.stream, proj, cnt, coul, nthreads);
             } else if (cnt == 1) {
-                df_coul_pack_acc(stor, naux, n, proj, coul, nthreads);
+                df_coul_pack_acc(store->u.dense, naux, n, proj, coul, nthreads);
             } else {
+                const double *stor = store->u.dense;
                 double *cpack = scr(13, cnt * pairs);
                 blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, pairs, naux, 1.0, proj, naux, stor, pairs, 0.0, cpack, pairs);
                 gdft_unpack_df(cpack, cnt, n, coul, nthreads);
@@ -672,7 +681,7 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
         }
     }
     if (coeffs_out) {
-        if (pack) {
+        if (use_pack) {
             memcpy(coeffs_out, proj, (size_t)(cnt * rows) * sizeof(double));
         } else if (mf->h2_ulv) {
             memcpy(coeffs_out, proj, (size_t)(cnt * naux) * sizeof(double));
@@ -689,6 +698,21 @@ void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft
     }
     if (blas->set_threads && saved > 0)
         blas->set_threads(saved);
+}
+
+void gdft_df_coul(const gdft_blas *restrict blas, const double *stor, const gdft_metfac *restrict mf, int64_t n, int64_t pack,
+    const double *dens, int64_t cnt, double *coeffs_out, double *coul, int64_t nthreads) {
+    gdft_df_store s = { 0 };
+    if (stor) {
+        if (pack == 2) {
+            s.kind = GDFT_DF_STORE_STREAM;
+            s.u.stream = (void *)stor;
+        } else {
+            s.kind = GDFT_DF_STORE_DENSE;
+            s.u.dense = (double *)stor;
+        }
+    }
+    gdft_df_coul_store(blas, &s, mf, n, pack, dens, cnt, coeffs_out, coul, nthreads);
 }
 
 /* factors (nfit, n, n) = R^T storage of packed storage (naux, pairs). The product runs in double because R has entries
@@ -1141,11 +1165,13 @@ static void blk_half(const gdft_blas *restrict blas, const double *facs, int64_t
 
 /* K_c = sum_P (B_P L)(B_P R_c)^T. Each thread owns blocks of auxiliaries: B_P L is written once per block and shared by
  * every state; products and running sums are float32 and the output is widened for the double Davidson stacks. */
-int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit, int64_t n, const double *left, int64_t k,
-    const double *right, int64_t cnt, int64_t blk, double *out, int64_t nthreads) {
+int gdft_df_tk_store(const gdft_blas *restrict blas, const gdft_df_store *store, int64_t nfit, int64_t n,
+    const double *left, int64_t k, const double *right, int64_t cnt, int64_t blk, double *out, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("nfit", nfit);
+    if (gdft_df_store_is_lazy_pk(store) && gdft_df_store_ensure(store) != 0)
+        return 1;
     const int64_t nn = n * n, wid = cnt * nn;
     const int par_thr = (blas->set_threads || nthreads <= 1 || gdft_blas_single_thr()) ? (int)nthreads : 1;
     const int nth_f = par_thr > 1 ? par_thr : 1;
@@ -1156,7 +1182,8 @@ int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit,
     if (nth_f > 1 && blas->set_threads)
         blas->set_threads(1);
     int failed = 0;
-    const int is_pk = gdft_df_is_pk(facs);
+    const int is_pk = gdft_df_store_is_pk(store);
+    const double *facs = gdft_df_store_dense(store);
     const int64_t cb = cnt > 8 ? 8 : cnt;
     const gdft_mark fmark = gdft_arena_mark();
     int *fail_pad = gdft_take_zeros((size_t)(nth_f * GDFT_PAD_I32) * sizeof(int));
@@ -1189,7 +1216,7 @@ int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit,
             const double *fsrc = facs + start * nn;
             if (is_pk) {
                 for (int64_t p = 0; p < size; p++)
-                    gdft_df_pk_unpack_nz(facs, start + p, bfull + p * nn);
+                    gdft_df_pk_unpack_nz(store, start + p, bfull + p * nn);
                 fsrc = bfull;
             }
             blk_half(blas, fsrc, size, n, left, k, flat, shr);
@@ -1238,11 +1265,17 @@ int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit,
     return failed;
 }
 
+int gdft_df_tk(const gdft_blas *restrict blas, const double *facs, int64_t nfit, int64_t n, const double *left, int64_t k,
+    const double *right, int64_t cnt, int64_t blk, double *out, int64_t nthreads) {
+    gdft_df_store s = { .kind = facs ? GDFT_DF_STORE_DENSE : GDFT_DF_STORE_NONE, .u.dense = (double *)facs };
+    return gdft_df_tk_store(blas, &s, nfit, n, left, k, right, cnt, blk, out, nthreads);
+}
+
 enum { WTS_NB = 32 }; /* fitting functions half-transformed by one product */
 
 /* exchange of one orbital set, D_s = occ occ^T: M loses hyb_x / 2 d d^T and W_P loses hyb_x / 2 occ d_P occ^T; the
  * first set also writes the Coulomb part c_P D of the weights */
-static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdft_metfac *restrict mf, int64_t n, const double *dens,
+static int set_wts(const gdft_blas *restrict blas, const gdft_df_store *store, const gdft_metfac *restrict mf, int64_t n, const double *dens,
     const double *occ, int64_t no, double hyb_x, int64_t first, const double *coeff, double *wts,
     double *metric, int64_t nthreads) {
     const int64_t naux = mf->naux, nfit = mf->nfit, nn = n * n, oo = no * no;
@@ -1258,7 +1291,8 @@ static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdf
         blas->set_threads(1);
     int failed = 0;
 
-    const int is_pk = gdft_df_is_pk(facs);
+    const int is_pk = gdft_df_store_is_pk(store);
+    const double *facs = gdft_df_store_dense(store);
     const int nth_f0 = nthreads > 1 ? nthreads : 1;
     const gdft_mark fmark0 = gdft_arena_mark();
     int *fail_pad0 = gdft_take_zeros((size_t)(nth_f0 * GDFT_PAD_I32) * sizeof(int));
@@ -1277,7 +1311,7 @@ static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdf
             const int64_t size = nfit - start < WTS_NB ? nfit - start : WTS_NB;
             if (is_pk) {
                 for (int64_t k = 0; k < size; k++) {
-                    gdft_df_pk_unpack_nz(facs, start + k, bfull);
+                    gdft_df_pk_unpack_nz(store, start + k, bfull);
                     mul_f(blas, 0, 0, n, no, n, bfull, n, occ, no, 0.0, half, no);
                     mul_f(blas, 1, 0, no, no, n, occ, no, half, no, 0.0, x + (start + k) * oo, no);
                 }
@@ -1344,11 +1378,13 @@ static int set_wts(const gdft_blas *restrict blas, const double *facs, const gdf
 
 /* fitted derivative weights: dE = sum_P W_P . d(P|..) - 1/2 sum_PQ M_PQ dV_PQ */
 
-int gdft_df_gwts(const gdft_blas *restrict blas, const double *facs, const gdft_metfac *restrict mf, int64_t n, const double *dens,
-    const double *const *occ, const int64_t *restrict no, int64_t nset, double hyb_x, double *coeff, double *wts,
-    double *metric, int64_t nthreads) {
+int gdft_df_gwts_store(const gdft_blas *restrict blas, const gdft_df_store *store, const gdft_metfac *restrict mf,
+    int64_t n, const double *dens, const double *const *occ, const int64_t *restrict no, int64_t nset,
+    double hyb_x, double *coeff, double *wts, double *metric, int64_t nthreads) {
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
+    if (gdft_df_store_is_lazy_pk(store) && gdft_df_store_ensure(store) != 0)
+        return 1;
     const int64_t naux = mf->naux, nfit = mf->nfit;
     const double *rm12 = mf->rm12;
     const int64_t nn = n * n;
@@ -1358,11 +1394,12 @@ int gdft_df_gwts(const gdft_blas *restrict blas, const double *facs, const gdft_
     double *g = gdft_scr(9, (size_t)nfit * sizeof(double));
     if (!g)
         return 1;
-    const int is_pk = gdft_df_is_pk(facs);
+    const int is_pk = gdft_df_store_is_pk(store);
+    const gdft_df_pk *pk = gdft_df_store_pk_ptr(store);
+    const double *facs = gdft_df_store_dense(store);
     const gdft_mark gmk = gdft_arena_mark();
     double *d_sig = NULL;
     if (is_pk) {
-        const gdft_df_pk *pk = (const gdft_df_pk *)facs;
         d_sig = gdft_take((size_t)(pk->nsig > 0 ? pk->nsig : 1) * sizeof(double));
         if (!d_sig) {
             gdft_arena_free(gmk);
@@ -1378,7 +1415,6 @@ int gdft_df_gwts(const gdft_blas *restrict blas, const double *facs, const gdft_
         {
             GDFT_SPAN_WORK("ints");
             if (is_pk) {
-                const gdft_df_pk *pk = (const gdft_df_pk *)facs;
 #pragma omp for schedule(static) nowait
                 for (int64_t k = 0; k < nfit; k++)
                     g[k] = dot1_simd(pk->data + k * pk->nsig, d_sig, pk->nsig);
@@ -1413,7 +1449,6 @@ int gdft_df_gwts(const gdft_blas *restrict blas, const double *facs, const gdft_
         {
             GDFT_SPAN_WORK("ints");
             if (is_pk) {
-                const gdft_df_pk *pk = (const gdft_df_pk *)facs;
 #pragma omp for schedule(static)
                 for (int64_t k = 0; k < nfit; k++)
                     g[k] = dot1_simd(pk->data + k * pk->nsig, d_sig, pk->nsig);
@@ -1450,9 +1485,91 @@ int gdft_df_gwts(const gdft_blas *restrict blas, const double *facs, const gdft_
     for (int64_t s = 0, first = 1; most && s < nset; s++) {
         if (!no[s])
             continue;
-        if (set_wts(blas, facs, mf, n, dens, occ[s], no[s], hyb_x, first, coeff, wts, metric, nthreads))
+        if (set_wts(blas, store, mf, n, dens, occ[s], no[s], hyb_x, first, coeff, wts, metric, nthreads))
             return 1;
         first = 0;
     }
+    return 0;
+}
+
+int gdft_df_gwts(const gdft_blas *restrict blas, const double *facs, const gdft_metfac *restrict mf, int64_t n, const double *dens,
+    const double *const *occ, const int64_t *restrict no, int64_t nset, double hyb_x, double *coeff, double *wts,
+    double *metric, int64_t nthreads) {
+    gdft_df_store s = { .kind = facs ? GDFT_DF_STORE_DENSE : GDFT_DF_STORE_NONE, .u.dense = (double *)facs };
+    return gdft_df_gwts_store(blas, &s, mf, n, dens, occ, no, nset, hyb_x, coeff, wts, metric, nthreads);
+}
+
+int gdft_df_proj_mat(const void *vblas, const gdft_df_store *store, int64_t nfit, int64_t n,
+    const double *mat, double *out, int nthreads) {
+    if (!store || !mat || !out || nfit <= 0 || n <= 0)
+        return 0;
+    if (gdft_df_store_is_lazy_pk(store) && gdft_df_store_ensure(store) != 0)
+        return -1;
+    const gdft_blas *blas = (const gdft_blas *)vblas;
+    if (gdft_df_store_is_pk(store)) {
+        const gdft_df_pk *pk = gdft_df_store_pk_ptr(store);
+        const gdft_mark mk = gdft_arena_mark();
+        double *m_sig = gdft_take((size_t)(pk->nsig > 0 ? pk->nsig : 1) * sizeof(double));
+        if (!m_sig) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+        for (int64_t s = 0; s < pk->nsig; s++) {
+            const int64_t i = pk->pair_i[s], j = pk->pair_j[s];
+            m_sig[s] = (i == j) ? mat[i * n + i] : (mat[i * n + j] + mat[j * n + i]);
+        }
+        const int nth = nthreads > 1 ? nthreads : 1;
+        (void)nth;
+#pragma omp parallel for schedule(static) num_threads(nth)
+        for (int64_t p = 0; p < nfit; p++)
+            out[p] = dot1_simd(pk->data + p * pk->nsig, m_sig, pk->nsig);
+        gdft_arena_free(mk);
+        return 0;
+    }
+    const double *facs = gdft_df_store_dense(store);
+    if (!facs)
+        return -1;
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, n * n, 1.0, facs, n * n, mat, 1, 0.0, out, 1);
+    return 0;
+}
+
+int gdft_df_half_mat(const void *vblas, const gdft_df_store *store, int64_t nfit, int64_t n, int64_t ncol,
+    const double *mat, double *out, int nthreads) {
+    if (!store || !mat || !out || nfit <= 0 || n <= 0 || ncol <= 0)
+        return 0;
+    if (gdft_df_store_is_lazy_pk(store) && gdft_df_store_ensure(store) != 0)
+        return -1;
+    const gdft_blas *blas = (const gdft_blas *)vblas;
+    if (gdft_df_store_is_pk(store)) {
+        const int nth = nthreads > 1 ? nthreads : 1;
+        (void)nth;
+        const int saved = blas->get_threads ? blas->get_threads() : 0;
+        if (blas->set_threads)
+            blas->set_threads(1);
+        int err = 0;
+#pragma omp parallel num_threads(nth) reduction(| : err)
+        {
+            const gdft_mark tm = gdft_arena_mark();
+            double *bfull = gdft_take_zeros((size_t)(n * n) * sizeof(double));
+            if (!bfull) {
+                err = 1;
+            } else {
+#pragma omp for schedule(static)
+                for (int64_t p = 0; p < nfit; p++) {
+                    gdft_df_pk_unpack_nz(store, p, bfull);
+                    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, ncol, n, 1.0, bfull, n, mat, ncol, 0.0,
+                        out + p * n * ncol, ncol);
+                }
+            }
+            gdft_arena_free(tm);
+        }
+        if (blas->set_threads)
+            blas->set_threads(saved);
+        return err ? -1 : 0;
+    }
+    const double *facs = gdft_df_store_dense(store);
+    if (!facs)
+        return -1;
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, ncol, n, 1.0, facs, n, mat, ncol, 0.0, out, ncol);
     return 0;
 }

@@ -70,7 +70,7 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
     df_env[2] = env[2];
     df_env[3] = env[3];
 
-    gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, w->D_f, 1, cj, NULL, nthreads);
+    gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, w->D_f, 1, cj, NULL, nthreads);
 
     const _cint_fn fn3 = (_cint_fn)(uintptr_t)fn_3c_ig1;
     void *cint_opt = NULL;
@@ -116,7 +116,7 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
             gdft_arena_free(smk);
             return -1;
         }
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, o, n, 1.0, w->dfb, n, occ, o, 0.0, bo, o);
+        gdft_df_half_mat(bl, w->dfb, nfit, n, o, occ, bo, nthreads);
         if (mf->lowf && nfit == naux) {
             memcpy(t_mat, bo, (size_t)(naux * n * o) * sizeof(double));
             bl->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, naux, n * o, 1.0, mf->lowf, naux, t_mat, n * o);
@@ -454,10 +454,10 @@ static int nmr_cphf_matvec(void *vctx, int64_t nvec, const double *x, double *ax
             ctx->right + b * n * o, o);
     memset(ctx->ex_d, 0, (size_t)(nvec * nn) * sizeof(double));
     if (ctx->hyb_x != 0.0 && w->dfb && !w->df.pack)
-        gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, ctx->occ, o, ctx->right, nvec, _NMR_TK_BLK, ctx->ex_d, ctx->nth);
+        gdft_df_tk_store(bl, w->dfb, w->df.mf.nfit, n, ctx->occ, o, ctx->right, nvec, _NMR_TK_BLK, ctx->ex_d, ctx->nth);
     if (ctx->ex_lr) {
         memset(ctx->ex_lr, 0, (size_t)(nvec * nn) * sizeof(double));
-        gdft_df_tk(bl, w->df_lr.store, w->df_lr.mf.nfit, n, ctx->occ, o, ctx->right, nvec, _NMR_TK_BLK, ctx->ex_lr, ctx->nth);
+        gdft_df_tk_store(bl, w->df_lr.store, w->df_lr.mf.nfit, n, ctx->occ, o, ctx->right, nvec, _NMR_TK_BLK, ctx->ex_lr, ctx->nth);
     }
     for (int64_t b = 0; b < nvec; b++) {
         for (int64_t i = 0; i < n; i++)
@@ -521,10 +521,10 @@ static int nmr_solve_bpcg(const gdft_wfn *w, const gdft_job *job, const gdft_mol
             right + b * n * o, o);
     memset(ex_d, 0, (size_t)(3 * nn) * sizeof(double));
     if (hyb_x != 0.0 && w->dfb && !w->df.pack)
-        gdft_df_tk(bl, w->dfb, w->df.mf.nfit, n, occ, o, right, 3, _NMR_TK_BLK, ex_d, nth);
+        gdft_df_tk_store(bl, w->dfb, w->df.mf.nfit, n, occ, o, right, 3, _NMR_TK_BLK, ex_d, nth);
     if (ex_lr) {
         memset(ex_lr, 0, (size_t)(3 * nn) * sizeof(double));
-        gdft_df_tk(bl, w->df_lr.store, w->df_lr.mf.nfit, n, occ, o, right, 3, _NMR_TK_BLK, ex_lr, nth);
+        gdft_df_tk_store(bl, w->df_lr.store, w->df_lr.mf.nfit, n, occ, o, right, 3, _NMR_TK_BLK, ex_lr, nth);
     }
     for (int b = 0; b < 3; b++) {
         for (int64_t k = 0; k < nn; k++) {

@@ -2526,7 +2526,7 @@ int cc_uhf_df_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, i
     int maxit, double tol, double *e_corr) {
     GDFT_SPAN_FN("cc");
     const gdft_dfit *df_cc = (w->df_ri.store && !w->df_ri.pack && w->df_ri.nfit > 0) ? &w->df_ri : &w->df;
-    const double *dfb_cc = df_cc->store ? df_cc->store : w->dfb;
+    const gdft_df_store *dfb_cc = df_cc->store ? df_cc->store : w->dfb;
     if (!dfb_cc || df_cc->pack || df_cc->nfit <= 0)
         return cc_uhf_exact_run(w, job, mol, triples, maxit, tol, e_corr);
     const gdft_blas *bl = job->bl;

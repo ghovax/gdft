@@ -657,14 +657,14 @@ static int cs_lr_cphf_solve(gdft_wfn *wfn, const gdft_job *j_sup, const gdft_mol
     gdft_dfit df_pk;
     memset(&df_pk, 0, sizeof(df_pk));
     int has_df_pk = 0;
-    double *saved_dfb = wfn->dfb;
+    gdft_df_store *saved_dfb = wfn->dfb;
     gdft_dfit saved_df = wfn->df;
     if (wfn->dfb && wfn->df.pack == 2 && wfn->schwarz && j_sup->func) {
         gdft_func pk_func = *j_sup->func;
         pk_func.hyb_x = 1.0;
         gdft_job pk_job = *j_sup;
         pk_job.func = &pk_func;
-        if (gdft_dfit_init(&df_pk, &pk_job, msup, wfn->schwarz) != NULL && df_pk.pack == 0) {
+        if (gdft_dfit_init(&df_pk, &pk_job, msup, wfn->schwarz, NULL) != NULL && df_pk.pack == 0) {
             wfn->dfb = df_pk.store;
             wfn->df = df_pk;
             has_df_pk = 1;

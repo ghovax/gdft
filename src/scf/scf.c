@@ -141,9 +141,7 @@ static int df_ex_lplan_init(int64_t n, int64_t o, int64_t kblk, const double *c,
 }
 
 /* Contract ct (o, n) with symmetric auxiliary slice bp (n, n) into fp (o, n) for localized orbitals. */
-int gdft_df_is_pk(const double *store);
-int gdft_df_pk_ensure(const double *store);
-void gdft_df_pk_unpack_nz(const double *store, int64_t p, double *restrict full);
+#include "../integrals/df_pk.h"
 
 static void df_ex_ct_times_one(const gdft_blas *blas, int64_t n, int64_t o,
     const double *bp, const double *ct, const df_ex_lplan *pl, double *fp, double *bsub) {
@@ -193,7 +191,7 @@ static void df_ex_mirror_upper(double *restrict ex, int64_t n, int64_t i0, int64
 }
 
 /* factors (naux, n, n), c (n, o), exchange (n, n) overwritten. */
-int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
+int gdft_df_ex_f_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const gdft_df_store *store,
     const double *c, int64_t chunk, int nthreads, double *ex) {
     if (n <= 0 || o <= 0 || naux <= 0) {
         if (n > 0)
@@ -201,9 +199,10 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
         return 0;
     }
     GDFT_SPAN_FN("scf");
-    const int is_pk = gdft_df_is_pk(facs);
-    if (is_pk && gdft_df_pk_ensure(facs) != 0)
+    const int is_pk = gdft_df_store_is_pk(store);
+    if (is_pk && gdft_df_store_ensure(store) != 0)
         return 1;
+    const double *facs = gdft_df_store_dense(store);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
@@ -264,7 +263,7 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
             for (int64_t p = 0; p < nb; p++) {
                 const double *bp = is_pk ? bfull : (facs + (start + p) * nn);
                 if (is_pk)
-                    gdft_df_pk_unpack_nz(facs, start + p, bfull);
+                    gdft_df_pk_unpack_nz(store, start + p, bfull);
                 df_ex_ct_times_one(blas, n, o, bp, ct, &lplan, flat + p * o * n, bsub);
             }
             blas->dsyrk(ROW_MAJOR, LOWER, TRANS, n, nb * o, 1.0, flat, n, has_work ? 1.0 : 0.0, part, n);
@@ -307,9 +306,16 @@ int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, cons
     return failed;
 }
 
+int gdft_df_ex_f(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
+    const double *c, int64_t chunk, int nthreads, double *ex) {
+    gdft_df_store s = { .kind = facs ? GDFT_DF_STORE_DENSE : GDFT_DF_STORE_NONE, .u.dense = (double *)facs };
+    return gdft_df_ex_f_store(blas, naux, n, o, &s, c, chunk, nthreads, ex);
+}
+
 /* Fused two-spin DF exchange: unpacks each auxiliary slice once and fuses both spins into a single GEMM. */
-int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1, const double *facs,
-    const double *c0, const double *c1, int64_t chunk, int nthreads, double *ex0, double *ex1) {
+int gdft_df_ex_pair_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1,
+    const gdft_df_store *store, const double *c0, const double *c1, int64_t chunk, int nthreads,
+    double *ex0, double *ex1) {
     if (n <= 0 || naux <= 0 || (o0 <= 0 && o1 <= 0)) {
         if (n > 0) {
             memset(ex0, 0, (size_t)(n * n) * sizeof(double));
@@ -319,16 +325,17 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
     }
     if (o1 <= 0) {
         memset(ex1, 0, (size_t)(n * n) * sizeof(double));
-        return gdft_df_ex_f(blas, naux, n, o0, facs, c0, chunk, nthreads, ex0);
+        return gdft_df_ex_f_store(blas, naux, n, o0, store, c0, chunk, nthreads, ex0);
     }
     if (o0 <= 0) {
         memset(ex0, 0, (size_t)(n * n) * sizeof(double));
-        return gdft_df_ex_f(blas, naux, n, o1, facs, c1, chunk, nthreads, ex1);
+        return gdft_df_ex_f_store(blas, naux, n, o1, store, c1, chunk, nthreads, ex1);
     }
     GDFT_SPAN_FN("scf");
-    const int is_pk = gdft_df_is_pk(facs);
-    if (is_pk && gdft_df_pk_ensure(facs) != 0)
+    const int is_pk = gdft_df_store_is_pk(store);
+    if (is_pk && gdft_df_store_ensure(store) != 0)
         return 1;
+    const double *facs = gdft_df_store_dense(store);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
         blas->set_threads(1);
@@ -398,7 +405,7 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
             for (int64_t p = 0; p < nb; p++) {
                 const double *bp = is_pk ? bfull : (facs + (start + p) * nn);
                 if (is_pk)
-                    gdft_df_pk_unpack_nz(facs, start + p, bfull);
+                    gdft_df_pk_unpack_nz(store, start + p, bfull);
                 if (fuse_spins) {
                     blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o01, n, n, 1.0, c01_t, n, bp, n, 0.0, y01, n);
                     memcpy(flat0 + p * o0 * n, y01, (size_t)(o0 * n) * sizeof(double));
@@ -462,7 +469,13 @@ int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, 
  * instead of O(naux * n^2 * o) dsyrk, then reconstructs the symmetric effective AO exchange:
  *   K_eff = Q (S L)^T + (S L) Q^T,  Q = (1/alpha) K_L - (1/(2 alpha^2)) (S L) (L^T K_L)
  * where L = sqrt(alpha) C_occ satisfies L^T S L = alpha I_o and K_L = K L. */
-int gdft_df_occ_rik_d(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
+int gdft_df_ex_pair(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1, const double *facs,
+    const double *c0, const double *c1, int64_t chunk, int nthreads, double *ex0, double *ex1) {
+    gdft_df_store s = { .kind = facs ? GDFT_DF_STORE_DENSE : GDFT_DF_STORE_NONE, .u.dense = (double *)facs };
+    return gdft_df_ex_pair_store(blas, naux, n, o0, o1, &s, c0, c1, chunk, nthreads, ex0, ex1);
+}
+
+int gdft_df_occ_rik_d_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const gdft_df_store *store,
     const double *c, const double *ovlp, double occ_scale, int64_t chunk, int nthreads, double *ex) {
     if (n <= 0 || o <= 0 || naux <= 0 || occ_scale <= 0.0) {
         if (n > 0)
@@ -470,7 +483,7 @@ int gdft_df_occ_rik_d(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o,
         return 0;
     }
     if (2 * o >= n)
-        return gdft_df_ex_f(blas, naux, n, o, facs, c, chunk, nthreads, ex);
+        return gdft_df_ex_f_store(blas, naux, n, o, store, c, chunk, nthreads, ex);
     GDFT_SPAN_FN("scf");
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     if (blas->set_threads)
@@ -492,7 +505,14 @@ int gdft_df_occ_rik_d(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o,
     double *sl = gdft_take((size_t)(n * o) * sizeof(double));
     double *moo = gdft_take((size_t)(o * o) * sizeof(double));
     double *qmat = gdft_take((size_t)(n * o) * sizeof(double));
-    const int is_pk = gdft_df_is_pk(facs);
+    const int is_pk = gdft_df_store_is_pk(store);
+    if (is_pk && gdft_df_store_ensure(store) != 0) {
+        gdft_arena_free(fmark);
+        if (blas->set_threads)
+            blas->set_threads(saved);
+        return 1;
+    }
+    const double *facs = gdft_df_store_dense(store);
     int failed = !fail_pad || !kl || !sl || !moo || !qmat;
     int nact = 1;
     if (!failed) {
@@ -519,7 +539,7 @@ int gdft_df_occ_rik_d(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o,
                 const int64_t nb = naux - start < eff_chunk ? naux - start : eff_chunk;
                 if (is_pk) {
                     for (int64_t p = 0; p < nb; p++) {
-                        gdft_df_pk_unpack_nz(facs, start + p, bfull);
+                        gdft_df_pk_unpack_nz(store, start + p, bfull);
                         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, o, n, 1.0, bfull, n, c, o, 0.0, flat + p * n * o, o);
                     }
                 } else {
@@ -563,6 +583,12 @@ int gdft_df_occ_rik_d(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o,
     }
     gdft_arena_free(fmark);
     return failed;
+}
+
+int gdft_df_occ_rik_d(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const double *facs,
+    const double *c, const double *ovlp, double occ_scale, int64_t chunk, int nthreads, double *ex) {
+    gdft_df_store s = { .kind = facs ? GDFT_DF_STORE_DENSE : GDFT_DF_STORE_NONE, .u.dense = (double *)facs };
+    return gdft_df_occ_rik_d_store(blas, naux, n, o, &s, c, ovlp, occ_scale, chunk, nthreads, ex);
 }
 
 /* In-place X <- R^T X for upper-triangular R (column-blocked OpenMP). */
@@ -976,7 +1002,7 @@ double gdft_scf_max_f(int64_t cnt, const double *a) {
         nth = 1;
 #endif
     double part_pad[GDFT_MAX_TEAM * 16] = { 0.0 };
-#pragma omp parallel if (cnt > 4096) num_threads(nth)
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("scf");
         double mine = 0.0;
@@ -1005,7 +1031,7 @@ double gdft_scf_tr_f(int64_t cnt, const double *a, const double *b) {
         nth = 1;
 #endif
     double sum_pad[GDFT_MAX_TEAM * 8] = { 0.0 };
-#pragma omp parallel if (cnt > 4096) num_threads(nth)
+#pragma omp parallel num_threads(nth)
     {
         GDFT_SPAN_WORK("scf");
         double mine = 0.0;

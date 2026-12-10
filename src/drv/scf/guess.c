@@ -119,7 +119,7 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
             const gdft_mol am = { .natm = 1, .nbas = nsh_a, .nao = (int)na, .atm = atm_1, .bas = bas_1,
                 .z = &zloc, .env = m->env, .env_len = m->env_len, .ao_offs = offs_1 };
             gdft_dfit fit = { 0 };
-            if (!status && !gdft_dfit_init(&fit, &atom_job, &am, sch_a))
+            if (!status && !gdft_dfit_init(&fit, &atom_job, &am, sch_a, NULL))
                 status = -1;
             double occ[128] = { 0 };
             for (int it = 0; !status && it < 8; it++) {
@@ -170,9 +170,9 @@ int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d) {
                     if (dd_max < 1e-3)
                         break;
                 }
-                gdft_df_coul(bl, fit.store, &fit.mf, na, fit.pack, Da, 1, NULL, jk_a, 1);
+                gdft_df_coul_store(bl, fit.store, &fit.mf, na, fit.pack, Da, 1, NULL, jk_a, 1);
                 if (no > 0)
-                    gdft_df_ex_f(bl, fit.nfit, na, no, fit.store, occ_f, 32, 1, k_new);
+                    gdft_df_ex_f_store(bl, fit.nfit, na, no, fit.store, occ_f, 32, 1, k_new);
                 else
                     memset(k_new, 0, (size_t)na2 * sizeof(double));
 #pragma omp simd

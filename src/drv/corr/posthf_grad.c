@@ -157,7 +157,7 @@ int gdft_posthf_grad_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
         const gdft_mark am = gdft_arena_mark();
         double *c_act = gdft_take((size_t)(n * nact) * sizeof(double));
         double *tmp = gdft_take((size_t)(nmo * n) * sizeof(double));
-        double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+        double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         for (int64_t mu = 0; mu < n; mu++)
             memcpy(c_act + mu * nact, w->C_f + mu * nmo + core, (size_t)nact * sizeof(double));
         for (int64_t P = 0; P < nfit; P++) {
@@ -234,7 +234,7 @@ int gdft_posthf_grad_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
                 rhs[e] -= gov[e];
         }
         if (!status && dim > 0)
-            status = gdft_cphf_zvec(w, job, m, NULL, rhs, z_sol);
+            status = gdft_cphf_zvec_batch(w, job, m, NULL, 1, rhs, z_sol);
         if (!status) {
             memcpy(p_tot, p_unrel, (size_t)nn * sizeof(double));
             if (O > 0 && vv > 0) {
@@ -307,7 +307,7 @@ int gdft_posthf_grad_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
             double *c_out = gdft_take((size_t)(2 * w->df.mf.naux) * sizeof(double));
             for (int64_t e = 0; e < nn; e++)
                 d_in[e] = (double)p_tot[e], d_in[nn + e] = w->D[e];
-            gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, d_in, 2, c_out, NULL, nthreads);
+            gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, d_in, 2, c_out, NULL, nthreads);
             const int64_t naux = w->df.mf.naux;
             double *wts = naux == nfit ? wts_fit : gdft_take((size_t)(naux * nn) * sizeof(double));
             if (!wts)
@@ -318,8 +318,8 @@ int gdft_posthf_grad_rdm(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
                 double *co_f = gdft_take((size_t)(n * O) * sizeof(double));
                 double *xk = gdft_take((size_t)(nfit * n * O) * sizeof(double));
                 double *yk = gdft_take((size_t)(nfit * n * O) * sizeof(double));
-                double *bfull_k = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
-                if (co_f && xk && yk && (!gdft_df_is_pk(w->dfb) || bfull_k) && O > 0) {
+                double *bfull_k = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+                if (co_f && xk && yk && (!gdft_df_store_is_pk(w->dfb) || bfull_k) && O > 0) {
                     for (int64_t mu = 0; mu < n; mu++)
                         memcpy(co_f + mu * O, w->C_f + mu * nmo, (size_t)O * sizeof(double));
                     for (int64_t P = 0; P < nfit; P++) {

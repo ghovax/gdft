@@ -124,10 +124,10 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         {
             const gdft_mark tm = gdft_arena_mark();
             double *tmp = gdft_take((size_t)(nmo * n) * sizeof(double));
-            double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+            double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
             for (int64_t P = 0; P < nfit; P++) {
-                if (!tmp || (gdft_df_is_pk(w->dfb) && !bfull)) continue;
+                if (!tmp || (gdft_df_store_is_pk(w->dfb) && !bfull)) continue;
                 const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, n, n, 1.0, w->C_f, nmo, bp, n, 0.0, tmp, n);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nmo, nact, n, 1.0, tmp, n, c_act, nact, 0.0,
@@ -237,7 +237,7 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
                 rhs[e] -= 2.0 * gov[e];
         }
         if (!status && dim > 0)
-            status = gdft_cphf_zvec(w, job, m, NULL, rhs, z_sol);
+            status = gdft_cphf_zvec_batch(w, job, m, NULL, 1, rhs, z_sol);
         if (!status) {
             memcpy(p_tot, p_unrel, (size_t)nn * sizeof(double));
             if (O > 0 && vv > 0) {
@@ -320,7 +320,7 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
         double *c_out = gdft_take((size_t)(2 * naux) * sizeof(double));
         for (int64_t e = 0; e < nn; e++)
             d_in[e] = p_tot[e], d_in[nn + e] = w->D[e];
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, d_in, 2, c_out, NULL, nthreads);
+        gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, d_in, 2, c_out, NULL, nthreads);
 
         if (O > 0) {
             double *co_f = gdft_take((size_t)(n * O) * sizeof(double));
@@ -337,10 +337,10 @@ static int cc_grad_finish_3idx(const gdft_wfn *w, const gdft_job *job, const gdf
                 {
                     const gdft_mark tm = gdft_arena_mark();
                     double *ao = gdft_take((size_t)nn * sizeof(double));
-                    double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+                    double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
                     for (int64_t P = 0; P < nfit; P++) {
-                        if (!ao || (gdft_df_is_pk(w->dfb) && !bfull)) continue;
+                        if (!ao || (gdft_df_store_is_pk(w->dfb) && !bfull)) continue;
                         const double *bp = gdft_df_slice_ptr(w->dfb, P, n, bfull);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, bp, n, co_f, O, 0.0, xk + P * n * O, O);
                         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, O, n, 1.0, p_tot, n, xk + P * n * O, O, 0.0, yk + P * n * O, O);
@@ -453,10 +453,10 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
         {
             const gdft_mark tm = gdft_arena_mark();
             double *tmp = gdft_take((size_t)(m * n) * sizeof(double));
-            double *bfull = gdft_df_is_pk(w->dfb) ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
+            double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
 #pragma omp for schedule(static)
             for (int64_t P = 0; P < nfit; P++) {
-                if (!tmp || (gdft_df_is_pk(w->dfb) && !bfull)) continue;
+                if (!tmp || (gdft_df_store_is_pk(w->dfb) && !bfull)) continue;
                 const double *bpf = gdft_df_slice_ptr(w->dfb, P, n, bfull);
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, n, n, 1.0, c_act, m, bpf, n, 0.0, tmp, n);
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, m, n, 1.0, tmp, n, c_act, m, 0.0, b_act + P * m2, m);
@@ -1385,20 +1385,32 @@ static int cc_grad_ccsd_exact(const gdft_wfn *w, const gdft_job *job, const gdft
     return st;
 }
 
-int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind, int64_t core,
+typedef enum cc_grad_kind {
+    CC_GRAD_CCSD = 0,
+    CC_GRAD_CCSD_T = 1,
+    CC_GRAD_QCISD = 2,
+    CC_GRAD_QCISD_T = 3,
+    CC_GRAD_CISD = 4,
+    CC_GRAD_MP3 = 5,
+    CC_GRAD_MP4_SDQ = 6,
+    CC_GRAD_MP4_SDTQ = 7
+} cc_grad_kind;
+
+int cc_grad_core(const gdft_wfn *w, const gdft_job *job, const gdft_mol *mol, int kind_i, int64_t core,
     int64_t o, int64_t v, const double *t1, const double *t2, const double *eri_unused, double *grad) {
     (void)eri_unused;
+    const cc_grad_kind kind = (cc_grad_kind)kind_i;
     if (!w || !job || !mol || !w->dfb || w->df.pack || !grad)
         return -1;
-    if (kind == 0)
+    if (kind == CC_GRAD_CCSD)
         return cc_grad_ccsd_exact(w, job, mol, core, o, v, t1, t2, grad);
     const gdft_blas *bl = job->bl;
     const int64_t n = w->n, nmo = w->nmo, nfit = w->df.nfit;
     const int64_t m = o + v, m2 = m * m, o2 = o * o, v2 = v * v, ov = o * v, o2v2 = o2 * v2;
-    const int linear = (kind >= 2);
-    const int cisd = (kind == 4);
-    const int triples = (kind == 1 || kind == 3 || kind == 7);
-    const int is_mp = (kind >= 5);
+    const int linear = (kind >= CC_GRAD_QCISD);
+    const int cisd = (kind == CC_GRAD_CISD);
+    const int triples = (kind == CC_GRAD_CCSD_T || kind == CC_GRAD_QCISD_T || kind == CC_GRAD_MP4_SDTQ);
+    const int is_mp = (kind >= CC_GRAD_MP3);
     const double tol = job->cc_tol > 0.0 ? job->cc_tol : CC_TOL;
     const int maxit = cisd ? 0 : (is_mp ? 2 : (job->cc_maxcyc > 0 ? job->cc_maxcyc : CC_MAXIT));
 

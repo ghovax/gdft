@@ -2,6 +2,7 @@
 #pragma once
 #include "../../include/gdft.h"
 #include "../../include/gdft/gdft_trc.h"
+#include "../integrals/df_pk.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -50,7 +51,7 @@ typedef struct {
 
 /* fitting data the gradient needs after the SCF */
 typedef struct {
-    double *store; /* (nfit, n, n) factors, or raw (naux, pairs) when pack is set */
+    gdft_df_store *store;
     int pack;
     gdft_metfac mf;
     double *env;
@@ -64,7 +65,8 @@ typedef struct {
 typedef struct {
     int64_t n, nmo;
     double *C, *eps, *D, *schwarz;
-    double *C_f, *D_f, *C_occ, *dfb;
+    double *C_f, *D_f, *C_occ;
+    gdft_df_store *dfb;
     double *Ds;
     double *Ds_f;
     void *ref; /* backend state, when the job carries one */
@@ -181,10 +183,60 @@ int gdft_ecp_add(const gdft_mol *m, const gdft_blas *bl, int nthreads, double *m
 int gdft_ecp_force(const gdft_mol *m, const gdft_blas *bl, const double *dens, int nthreads, double *grad);
 int gdft_ecp_hess(const gdft_mol *m, const gdft_blas *bl, const double *dens, int nthreads, double *hess, double *core_derivs);
 int gdft_sad_guess(const gdft_mol *m, const gdft_job *job, double *D_d);
-double *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
-double *gdft_dfit_init_aux(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, const gdft_elem *aux, int naux);
-double *gdft_dfit_init_pack(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz);
-double *gdft_dfit_init_omega(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz, double omega);
+typedef enum gdft_dfit_mode {
+    GDFT_DFIT_AUTO = 0,
+    GDFT_DFIT_PACK,
+    GDFT_DFIT_LAZY_RI
+} gdft_dfit_mode;
+
+typedef struct gdft_dfit_opts {
+    double omega;
+    gdft_dfit_mode mode;
+    const gdft_elem *aux;
+    int naux;
+} gdft_dfit_opts;
+
+gdft_df_store *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz,
+    const gdft_dfit_opts *opts);
+
+int64_t gdft_df_make_store(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t opt3, int64_t w3,
+    const int64_t *offs, int64_t norb, const double *schwarz, double tol, double metric_tol, int *atm,
+    int64_t natm, int *bas, int64_t nbas, double *env, gdft_df_store_kind req_kind, int pack_dense,
+    gdft_metfac *mf, gdft_df_store *out, int64_t nthreads);
+int64_t gdft_df_make_lazy_store(const void *blas, int64_t fn2, int64_t w2, int64_t fn3, int64_t w3,
+    void (*opt_new)(void **, int *, int, int *, int, double *), void (*opt_del)(void **),
+    const int64_t *offs, int64_t norb, const double *schwarz, double tol, double metric_tol,
+    int *atm, int64_t natm, int *bas, int64_t nbas, double *env, int64_t env_len,
+    gdft_metfac *mf, gdft_df_store *out, int64_t nthreads);
+int gdft_df_grad_store(const void *blas, int64_t fn3, int64_t opt3, int64_t w3, int64_t fn2, int64_t w2,
+    const gdft_df_store *store, const gdft_metfac *mf, int64_t pack, const int64_t *offs, int64_t norb,
+    const double *schwarz, const double *dens, const double *const *occ, const int64_t *no, int64_t nset,
+    double hyb_x, double tol, int *atm, int64_t natm, int *bas, int64_t nbas, double *env, double *grad,
+    int64_t nthreads);
+void gdft_df_coul_store(const gdft_blas *restrict blas, const gdft_df_store *store, const gdft_metfac *restrict mf,
+    int64_t n, int64_t pack, const double *dens, int64_t cnt, double *coeffs_out, double *coul, int64_t nthreads);
+int gdft_df_tk_store(const gdft_blas *restrict blas, const gdft_df_store *store, int64_t nfit, int64_t n,
+    const double *left, int64_t k, const double *right, int64_t cnt, int64_t blk, double *out, int64_t nthreads);
+int gdft_df_gwts_store(const gdft_blas *restrict blas, const gdft_df_store *store, const gdft_metfac *restrict mf,
+    int64_t n, const double *dens, const double *const *occ, const int64_t *restrict no, int64_t nset,
+    double hyb_x, double *coeff, double *wts, double *metric, int64_t nthreads);
+int gdft_df_ex_f_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const gdft_df_store *store,
+    const double *c, int64_t chunk, int nthreads, double *ex);
+int gdft_df_ex_pair_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o0, int64_t o1,
+    const gdft_df_store *store, const double *c0, const double *c1, int64_t chunk, int nthreads,
+    double *ex0, double *ex1);
+int gdft_df_occ_rik_d_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o, const gdft_df_store *store,
+    const double *c, const double *ovlp, double occ_scale, int64_t chunk, int nthreads, double *ex);
+int gdft_exg_dfjw_store(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int nthreads,
+    const gdft_df_store *facs, const double *inv_root, const double *dens, const double *diff,
+    const double *sym_trans, double *three_ctr, double *metric);
+int gdft_exg_dfk_store(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_t n, int64_t o, int64_t v,
+    int nthreads, double xfrac, const gdft_df_store *facs, const double *inv_root, const double *occ,
+    const double *virt, const double *diff, const double *exc, const double *deexc, int has_deexc,
+    double *three_ctr, double *metric);
+int gdft_exg_sfdf_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o_a, int64_t v_b, int64_t cnt,
+    int nthreads, double xfrac, const gdft_df_store *store, const double *alpha_occ, const double *beta_virt,
+    const double *alpha_e, const double *beta_e, double *out_e, double *out_amps);
 int gdft_dfit_grad_lr(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
     const double *const *occ, const int64_t *no, int nset, double hyb_lr, double *grad);
 int gdft_dfit_grad(const gdft_dfit *d, const gdft_job *job, const gdft_mol *m, const double *schwarz,
@@ -200,8 +252,6 @@ struct gdft_solv *gdft_solv_open(const gdft_job *job, const gdft_mol *m);
 int gdft_solv_fock(struct gdft_solv *s, const gdft_mol *m, const double *dens, double *fock, double *energy);
 int gdft_solv_resp(struct gdft_solv *s, const gdft_mol *m, int64_t cnt, const double *dens, double *pot, int noneq);
 int gdft_cphf_polar(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid, double *polar);
-int gdft_cphf_zvec(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *grid,
-    const double *rhs, double *sol);
 int gdft_solv_grad(struct gdft_solv *s, const gdft_mol *m, const double *dens, double *grad);
 int gdft_solv_hess(const gdft_job *job, const gdft_mol *m, const double *dens, int ns, double *hess, double *fock);
 int gdft_solv_grad_resp(struct gdft_solv *s, const gdft_mol *m, const double *d0, const double *diff, const double *sym, int triplet, double *grad);
@@ -250,11 +300,8 @@ int gdft_nddo_run(const gdft_job *job, gdft_work work, gdft_warm *warm, gdft_res
 int gdft_disp_d3(const gdft_job *job, const gdft_mol *m, double *energy, double *grad);
 int gdft_disp_d3_hess(const gdft_job *job, const gdft_mol *m, double *hess);
 
-int gdft_df_is_pk(const double *store);
-void gdft_df_pk_unpack_one(const double *store, int64_t p, double *restrict full);
-const double *gdft_df_slice_ptr(const double *store, int64_t p, int64_t n, double *restrict tmp);
 int gdft_df_bpq(const gdft_blas *bl, const gdft_job *job, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t m,
-    const double *store, const double *C, double *bpq);
+    const gdft_df_store *store, const double *C, double *bpq);
 int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, double *e_corr);
 int gdft_df_grad_2e_raw(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const double *wts_fit,
     const double *m_fit, double scale_m, double *grad);

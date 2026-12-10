@@ -44,7 +44,7 @@ static inline double gc_entropy_term(double f, double sigma) {
 }
 
 /* Factorized DF exact exchange K_alpha = sum_P (B_P * C_sc) (B_P * C_sc)^T where D = 2 * C_sc * C_sc^T. */
-static void gc_df_exch_csc(const gdft_blas *bl, const double *dfb, int64_t nfit, int64_t n, int64_t n_act,
+static void gc_df_exch_csc(const gdft_blas *bl, const gdft_df_store *dfb, int64_t nfit, int64_t n, int64_t n_act,
     const double *c_sc, double *K, int nth) {
     const int64_t nn = n * n;
     memset(K, 0, (size_t)nn * sizeof(double));
@@ -67,7 +67,7 @@ static void gc_df_exch_csc(const gdft_blas *bl, const double *dfb, int64_t nfit,
 #endif
         double *kloc = k_parts + (size_t)tid * k_stride;
         const gdft_mark tm = gdft_arena_mark();
-        double *bfull = gdft_df_is_pk(dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+        double *bfull = gdft_df_store_is_pk(dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
         double *t1 = gdft_take((size_t)(n * n_act) * sizeof(double));
 #ifdef _OPENMP
 #pragma omp for schedule(static)
@@ -333,7 +333,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
 
     for (it = 0; it < max_iter; it++) {
         /* 2e Coulomb J[D] via DF; K[D] is maintained exactly via linear mixing of factorized K_new */
-        gdft_df_coul(bl, w.dfb, &w.df.mf, n, w.df.pack, D, 1, c_aux, J, nth);
+        gdft_df_coul_store(bl, w.dfb, &w.df.mf, n, w.df.pack, D, 1, c_aux, J, nth);
 
         /* LPB electrolyte screening energy and Fock potential */
         e_lpb = 0.0;
@@ -431,7 +431,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     }
 
     /* Final exact energy evaluation at converged D (K is already exact for D) */
-    gdft_df_coul(bl, w.dfb, &w.df.mf, n, w.df.pack, D, 1, c_aux, J, nth);
+    gdft_df_coul_store(bl, w.dfb, &w.df.mf, n, w.df.pack, D, 1, c_aux, J, nth);
     e_lpb = 0.0;
     if (eps_s > 1.0)
         gc_lpb_elec(&m, S, D, eps_s, kappa, nth, &e_lpb, V_lpb, NULL);

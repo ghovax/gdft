@@ -985,8 +985,8 @@ static double cas_build_core_fock(const gdft_wfn *w, const gdft_blas *bl, int64_
             for (int i = 0; i < ncore; i++)
                 occ_c[mu * ncore + i] = C[mu * nmo + i];
         bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncore, 2.0, occ_c, ncore, occ_c, ncore, 0.0, D_core_ao, n);
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_core_ao, 1, NULL, jk, nth);
-        gdft_df_ex_f(bl, nfit, n, ncore, w->dfb, occ_c, 32, nth, jk + nn);
+        gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, D_core_ao, 1, NULL, jk, nth);
+        gdft_df_ex_f_store(bl, nfit, n, ncore, w->dfb, occ_c, 32, nth, jk + nn);
         for (int64_t i = 0; i < nn; i++) {
             const double fval = H_ao[i] + jk[i] - jk[nn + i];
             F_ao[i] = fval;
@@ -1029,7 +1029,7 @@ static int cas_build_fgen(const gdft_wfn *w, const gdft_blas *bl, int64_t n, int
     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, ncas, 1.0, ct, ncas, ca, ncas, 0.0, D_act_ao, n);
 
     if (ncore > 0) {
-        gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, D_act_ao, 1, NULL, jk, nth);
+        gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, D_act_ao, 1, NULL, jk, nth);
         memcpy(no_vec, rdm1, (size_t)nc2 * sizeof(double));
         if (gdft_eigh(bl, ncas, no_vec, no_occ))
             return gdft_arena_free(mk), -1;
@@ -1042,7 +1042,7 @@ static int cas_build_fgen(const gdft_wfn *w, const gdft_blas *bl, int64_t n, int
                 occ_a[mu * ncas + t] = wt * s;
             }
         }
-        gdft_df_ex_f(bl, nfit, n, ncas, w->dfb, occ_a, 32, nth, jk + nn);
+        gdft_df_ex_f_store(bl, nfit, n, ncas, w->dfb, occ_a, 32, nth, jk + nn);
         for (int64_t i = 0; i < nn; i++)
             fa_ao[i] = jk[i] - 0.5 * jk[nn + i];
         bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nmo, n, 1.0, fa_ao, n, C, nmo, 0.0, tmp, nmo);
@@ -1244,8 +1244,8 @@ static int cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
         memset(c_core, 0, (size_t)nfit * sizeof(double));
         memset(c_act, 0, (size_t)nfit * sizeof(double));
         if (ncore > 0) {
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, nn, 1.0, w->dfb, nn, D_core, 1, 0.0, c_core, 1);
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit, 1, nn, 1.0, w->dfb, nn, D_act, 1, 0.0, c_act, 1);
+            gdft_df_proj_mat(bl, w->dfb, nfit, n, D_core, c_core, nth);
+            gdft_df_proj_mat(bl, w->dfb, nfit, n, D_act, c_act, nth);
             for (int64_t P = 0; P < nfit; P++)
                 for (int64_t Q = 0; Q < nfit; Q++)
                     m_fit[P * nfit + Q] += c_core[P] * (c_core[Q] + c_act[Q]) + c_act[P] * c_core[Q];
@@ -1267,7 +1267,7 @@ static int cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                         occ_c[mu * ncore + i] = C[mu * nmo + i];
                 for (int64_t e = 0; e < nn; e++)
                     p_sum[e] = 0.5 * D_core[e] + D_act[e];
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nfit * n, ncore, n, 1.0, w->dfb, n, occ_c, ncore, 0.0, xk, ncore);
+                gdft_df_half_mat(bl, w->dfb, nfit, n, ncore, occ_c, xk, nth);
             }
             for (int64_t P = 0; P < nfit; P++) {
                 bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, ncas, n, ncas, 1.0, g_cas + P * nc2, ncas, ca, ncas, 0.0, gn, n);

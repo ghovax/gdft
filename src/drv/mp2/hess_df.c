@@ -101,7 +101,7 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
         return gdft_arena_free(fn_mark), -1;
     for (int64_t e = 0; e < nxu * nn; e++)
         dens_in[e] = (double)p_tot_x_sum[e], dens_in[nxu * nn + e] = (double)d_scf_x_all[e];
-    gdft_df_coul(bl, d->store, &d->mf, n, d->pack, dens_in, 2 * nxu, c_out, NULL, nthreads);
+    gdft_df_coul_store(bl, d->store, &d->mf, n, d->pack, dens_in, 2 * nxu, c_out, NULL, nthreads);
     (void)0;
     /* Complete c_mp2_x and c_scf_x with explicit integral derivatives: V^-1 ( (P|D)^(x) - V^(x) c ) */
     {
@@ -501,7 +501,7 @@ static void mp2_hess_wts0_fit(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
             const gdft_mark am = gdft_arena_mark();
             double *co = gdft_take((size_t)(n * Os) * sizeof(double)), *xp = gdft_take((size_t)(n * Os) * sizeof(double));
             double *yp = gdft_take((size_t)(n * Os) * sizeof(double)), *ao = gdft_take((size_t)nn * sizeof(double));
-            double *bfull = gdft_df_is_pk(d->store) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
+            double *bfull = gdft_df_store_is_pk(d->store) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
             for (int64_t mu = 0; mu < n; mu++)
                 memcpy(co + mu * Os, Cs + mu * nmo, (size_t)Os * sizeof(double));
             for (int64_t p = 0; p < nfit; p++) {
@@ -707,7 +707,7 @@ static void mp2_hess_df_3c_precomp(mp2_df3c_st *st) {
                     double *co = gdft_take((size_t)(n * Os) * sizeof(double));
                     for (int64_t mu = 0; mu < n; mu++)
                         memcpy(co + mu * Os, Cs + mu * nmo, (size_t)Os * sizeof(double));
-                    const int is_pk = gdft_df_is_pk(d->store);
+                    const int is_pk = gdft_df_store_is_pk(d->store);
 #pragma omp parallel num_threads(nthreads)
                     {
                         const gdft_mark tm = gdft_arena_mark();
@@ -957,13 +957,13 @@ static void mp2_hess_df_3c_batch_xk(mp2_df3c_st *st, int64_t x0, int64_t xw) {
             }
 }
 
-static void mp2_hess_df_wtsx_hyb(const gdft_blas *bl, const double *store, const double *co, const double *cxo,
+static void mp2_hess_df_wtsx_hyb(const gdft_blas *bl, const gdft_df_store *store, const double *co, const double *cxo,
     const double *p_tot, const double *pxs, const double *xk0, const double *yk0, const double *xk_exp_s,
     int64_t n, int64_t Os, int64_t nfit, int64_t xl, int nthreads, double hyb_s,
     double *xkx, double *ykx, double *wts_x_fit, double *m_x_d) {
     (void)nthreads;
     const int64_t nn = n * n;
-    const int is_pk = gdft_df_is_pk(store);
+    const int is_pk = gdft_df_store_is_pk(store);
     const int saved_hyb = bl->get_threads ? bl->get_threads() : 0;
     if (bl->set_threads)
         bl->set_threads(1);
@@ -1645,7 +1645,7 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                         const int sv_mx = mp2_blas_single(bl, nthreads > 1);
                         for (int64_t mu = 0; mu < n; mu++)
                             memcpy(co + mu * Os, Cs + mu * nmo, (size_t)Os * sizeof(double));
-                        const int is_pk = gdft_df_is_pk(d->store);
+                        const int is_pk = gdft_df_store_is_pk(d->store);
 #pragma omp parallel num_threads(nthreads)
                         {
                             const gdft_mark tm = gdft_arena_mark();

@@ -310,7 +310,7 @@ static int almo_eval_fock(const almo_ctx *ctx, const gdft_grid *grid_use, const 
     const int has_hyb = (fs->hyb_x != 0.0 || fs->hyb_lr != 0.0);
     int status = 0;
     if (wf->dfb) {
-        const double *j_store = (ctx->df_pk && ctx->df_pk->store) ? ctx->df_pk->store : wf->dfb;
+        const gdft_df_store *j_store = (ctx->df_pk && ctx->df_pk->store) ? ctx->df_pk->store : wf->dfb;
         const gdft_metfac *j_mf = (ctx->df_pk && ctx->df_pk->store) ? &ctx->df_pk->mf : &wf->df.mf;
         const int j_pack = (ctx->df_pk && ctx->df_pk->store) ? ctx->df_pk->pack : wf->df.pack;
         if (D_ref_j && J_ref) {
@@ -321,11 +321,11 @@ static int almo_eval_fock(const almo_ctx *ctx, const gdft_grid *grid_use, const 
             }
             for (int64_t i = 0; i < nn; i++)
                 dD[i] = D_d[i] - D_ref_j[i];
-            gdft_df_coul(bl, j_store, j_mf, n, j_pack, dD, 1, NULL, J, ctx->nthreads);
+            gdft_df_coul_store(bl, j_store, j_mf, n, j_pack, dD, 1, NULL, J, ctx->nthreads);
             for (int64_t i = 0; i < nn; i++)
                 J[i] += J_ref[i];
         } else {
-            gdft_df_coul(bl, j_store, j_mf, n, j_pack, D_d, 1, NULL, J, ctx->nthreads);
+            gdft_df_coul_store(bl, j_store, j_mf, n, j_pack, D_d, 1, NULL, J, ctx->nthreads);
         }
         if (has_hyb && L_occ && nocc > 0) {
             if (fs->hyb_x != 0.0) {
@@ -333,14 +333,14 @@ static int almo_eval_fock(const almo_ctx *ctx, const gdft_grid *grid_use, const 
                     gdft_arena_free(mark);
                     return GDFT_ERR_RUNTIME;
                 }
-                status |= gdft_df_ex_f(bl, wf->df.nfit, n, nocc, wf->dfb, L_occ, ctx->cfg->df_chunk, ctx->nthreads, K);
+                status |= gdft_df_ex_f_store(bl, wf->df.nfit, n, nocc, wf->dfb, L_occ, ctx->cfg->df_chunk, ctx->nthreads, K);
             }
             if (fs->hyb_lr != 0.0) {
                 if (!Klr || !wf->df_lr.store || wf->df_lr.pack) {
                     gdft_arena_free(mark);
                     return GDFT_ERR_RUNTIME;
                 }
-                status |= gdft_df_ex_f(bl, wf->df_lr.nfit, n, nocc, wf->df_lr.store, L_occ, ctx->cfg->df_chunk, ctx->nthreads, Klr);
+                status |= gdft_df_ex_f_store(bl, wf->df_lr.nfit, n, nocc, wf->df_lr.store, L_occ, ctx->cfg->df_chunk, ctx->nthreads, Klr);
             }
         }
     } else if (wf->ref && ctx->job->ref) {
@@ -1257,7 +1257,7 @@ static int almo_init_df_pk(const gdft_wfn *w_full, const gdft_job *sjob, const g
     pk_func.hyb_x = 1.0;
     gdft_job pk_job = *sjob;
     pk_job.func = &pk_func;
-    if (gdft_dfit_init(df_pk, &pk_job, m, w_full->schwarz) != NULL && df_pk->pack == 0)
+    if (gdft_dfit_init(df_pk, &pk_job, m, w_full->schwarz, NULL) != NULL && df_pk->pack == 0)
         return 1;
     gdft_dfit_free(df_pk);
     return 0;

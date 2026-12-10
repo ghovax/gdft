@@ -609,7 +609,7 @@ int gdft_pbc_posthf_run(const gdft_job *job, const gdft_pbc_posthf_cfg *cfg, gdf
         gdft_mol_free(&m);
         return -1;
     }
-    const int is_pk = gdft_df_is_pk(w.dfb);
+    const int is_pk = gdft_df_store_is_pk(w.dfb);
     const int bthr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
     const int sv_bl_mo = (bthr > 1 && bl->get_threads) ? bl->get_threads() : 0;
     if (bthr > 1 && bl->set_threads) bl->set_threads(1);

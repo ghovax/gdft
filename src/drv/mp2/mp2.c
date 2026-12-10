@@ -1,10 +1,5 @@
 #include "priv.h"
 
-int gdft_df_is_pk(const double *store);
-void gdft_df_pk_unpack_one(const double *store, int64_t p, double *restrict full);
-int gdft_df_is_lazy_pk(const double *store);
-int gdft_df_pk_ensure(const double *store);
-const double *gdft_df_lazy_aux_q(const double *store);
 int gdft_df_ortho_chol(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t nsig, int nth);
 int gdft_metfac_facs_pk(const gdft_blas *blas, const gdft_metfac *mf, double *raw, int64_t nsig,
     double **out_ptr, int64_t nthreads);
@@ -33,7 +28,7 @@ static inline int gdft_tid(void) {
 #endif
 
 int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o_tot,
-    int64_t i0, int64_t ni, int64_t v, const double *store, const double *C, double *b_ov, int nthreads) {
+    int64_t i0, int64_t ni, int64_t v, const gdft_df_store *store, const double *C, double *b_ov, int nthreads) {
     if (ni <= 0 || v <= 0)
         return 0;
     const gdft_mark amark = gdft_arena_mark();
@@ -62,7 +57,7 @@ int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, i
         pb = 1;
     if (pb > nfit)
         pb = nfit;
-    const int is_pk = gdft_df_is_pk(store);
+    const int is_pk = gdft_df_store_is_pk(store);
     const int64_t nn = n * n;
     int oom = 0;
 #pragma omp parallel num_threads(pthr) reduction(| : oom)
@@ -88,7 +83,7 @@ int build_bov_slice(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, i
                         memcpy(b_ov + (i * nfit + p0 + q) * v, bv + i * v, (size_t)v * sizeof(double));
                 }
             } else {
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * n, ni, n, 1.0, store + p0 * nn, n, co, ni, 0.0, tp, ni);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * n, ni, n, 1.0, gdft_df_store_dense(store) + p0 * nn, n, co, ni, 0.0, tp, ni);
                 for (int64_t q = 0; q < pn; q++) {
                     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ni, v, n, 1.0,
                         tp + q * n * ni, ni, cv, v, 0.0, bv + q * ni * v, v);
@@ -521,11 +516,6 @@ static int mp2_exact_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol 
     }
 }
 
-int build_bov(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core, int64_t o, int64_t v,
-    const double *store, const double *C, double *b_ov, int nthreads) {
-    return build_bov_slice(bl, nfit, n, nmo, core, o, 0, o, v, store, C, b_ov, nthreads);
-}
-
 static void mp2_reclaim_arenas(int nth) {
     const int pthr = nth > 1 ? nth : 1;
     (void)pthr;
@@ -537,14 +527,14 @@ static void mp2_reclaim_arenas(int nth) {
 }
 
 static int mp2_build_bov_ovp(const gdft_blas *bl, int64_t nfit, int64_t n, int64_t nmo, int64_t core,
-    int64_t o_tot, int64_t i0, int64_t ni, int64_t v, const double *store, const double *C, double *b_ov,
+    int64_t o_tot, int64_t i0, int64_t ni, int64_t v, const gdft_df_store *store, const double *C, double *b_ov,
     int nthreads) {
     GDFT_SPAN_STAGE(sp_bov, "mp2", "bov");
     if (ni <= 0 || v <= 0 || nfit <= 0)
         return 0;
-    if (gdft_df_is_lazy_pk(store) && gdft_df_pk_ensure(store) != 0)
+    if (gdft_df_store_is_lazy_pk(store) && gdft_df_store_ensure(store) != 0)
         return -1;
-    const int is_pk = gdft_df_is_pk(store);
+    const int is_pk = gdft_df_store_is_pk(store);
     const gdft_mark amark = gdft_arena_mark();
     double *co = gdft_take((size_t)(n * ni) * sizeof(double));
     double *cv = gdft_take((size_t)(n * v) * sizeof(double));
@@ -603,7 +593,7 @@ static int mp2_build_bov_ovp(const gdft_blas *bl, int64_t nfit, int64_t n, int64
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * ni, v, n, 1.0, tp, n, cv, v, 0.0, bv, v);
             } else {
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, pn * n, ni, n, 1.0,
-                    store + p0 * nn, n, co, ni, 0.0, tp, ni);
+                    gdft_df_store_dense(store) + p0 * nn, n, co, ni, 0.0, tp, ni);
                 for (int64_t q = 0; q < pn; q++) {
                     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ni, v, n, 1.0,
                         tp + q * n * ni, ni, cv, v, 0.0, bv + q * ni * v, v);
@@ -939,7 +929,7 @@ static inline double mp2_tile_eval(const gdft_blas *bl, gdft_gpu_dev *gpu, int64
 }
 
 static int mp2_sym_spin_run(const gdft_blas *bl, gdft_gpu_dev *gpu, int64_t nfit, int64_t n, int64_t nmo,
-    int64_t core, int64_t o, int64_t v, const double *dfb_ri, const double *C, const double *es, int rmp2_mode,
+    int64_t core, int64_t o, int64_t v, const gdft_df_store *dfb_ri, const double *C, const double *es, int rmp2_mode,
     size_t batch_bytes, int nthreads, double *ec_out) {
     if ((rmp2_mode && o <= 0) || (!rmp2_mode && o < 2) || v <= 0)
         return 0;
@@ -1061,7 +1051,7 @@ static int mp2_sym_spin_run(const gdft_blas *bl, gdft_gpu_dev *gpu, int64_t nfit
 }
 
 static int mp2_ump2_ab_run(const gdft_blas *bl, gdft_gpu_dev *gpu, int64_t nfit, int64_t n, int64_t nmo,
-    int64_t core, int64_t oa, int64_t va, int64_t ob, int64_t vb, const double *dfb_ri, const double *ca,
+    int64_t core, int64_t oa, int64_t va, int64_t ob, int64_t vb, const gdft_df_store *dfb_ri, const double *ca,
     const double *cb, const double *ea, const double *eb, size_t batch_bytes, int nthreads, double *ec_out) {
     if (oa <= 0 || va <= 0 || ob <= 0 || vb <= 0)
         return 0;
@@ -1505,13 +1495,13 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
     }
     const gdft_dfit *df_jk = NULL, *df_ri = NULL;
     mp2_select_aux_roles(w, &df_jk, &df_ri);
-    const double *dfb_ri = df_ri->store;
+    const gdft_df_store *dfb_ri = df_ri->store;
     const gdft_blas *bl = job->bl;
     const int nthreads = job->nthreads;
     const int64_t n = w->n, nmo = w->nmo, nfit = df_ri->nfit;
     int rc = 0;
     double ec = 0.0;
-    if (gdft_df_is_lazy_pk(dfb_ri) && job->ci && job->ci->eri3c && df_ri->bas && df_ri->env && df_ri->offs) {
+    if (gdft_df_store_is_lazy_pk(dfb_ri) && job->ci && job->ci->eri3c && df_ri->bas && df_ri->env && df_ri->offs) {
         if (ns == 1) {
             const int64_t o = m->nel[0] - core, v = nmo - m->nel[0];
             double *b_pov = mp2_build_bov_direct(w, job, m, df_ri, core, o, v, w->C_f, nthreads);
@@ -1567,7 +1557,7 @@ int gdft_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, doub
 /* Compute Fock response potential V[P] = J(P_tot) - cx_s * K(P_s) + V_xc(P) for one or two spin channels. */
 /* Compute K[P] = sum_q B_q P B_q for symmetric P via spectral split P = L_p L_p^T - L_n L_n^T
  * and BLAS-3 dgemm + dsyrk (2x faster even at full rank, 5x-15x faster on low-rank MP2/Z-vector densities). */
-static int mp2_df_k_sym(const gdft_blas *bl, int64_t nfit, int64_t n, const double *dfb,
+static int mp2_df_k_sym(const gdft_blas *bl, int64_t nfit, int64_t n, const gdft_df_store *dfb,
     const double *p_ao, int nthreads, double *k_out) {
     const int64_t nn = n * n;
     memset(k_out, 0, (size_t)nn * sizeof(double));
@@ -1632,7 +1622,7 @@ static int mp2_df_k_sym(const gdft_blas *bl, int64_t nfit, int64_t n, const doub
     const int sv = (nth_k > 1 && bl->get_threads) ? bl->get_threads() : 0;
     if (nth_k > 1 && bl->set_threads)
         bl->set_threads(1);
-    const int is_pk = gdft_df_is_pk(dfb);
+    const int is_pk = gdft_df_store_is_pk(dfb);
 #pragma omp parallel num_threads(nth_k)
     {
         const gdft_mark tm = gdft_arena_mark();
@@ -1643,7 +1633,7 @@ static int mp2_df_k_sym(const gdft_blas *bl, int64_t nfit, int64_t n, const doub
         if (tmp && (!is_pk || bfull)) {
 #pragma omp for schedule(static) nowait
             for (int64_t p = 0; p < nfit; p++) {
-                const double *bp = dfb + p * nn;
+                const double *bp = gdft_df_store_dense(dfb) + p * nn;
                 if (is_pk) {
                     gdft_df_pk_unpack_one(dfb, p, bfull);
                     bp = bfull;
@@ -1694,7 +1684,7 @@ int mp2_fock_resp(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, con
         return gdft_arena_free(fmark), -1;
     for (int64_t e = 0; e < nn; e++)
         p_tot[e] = (double)p_ao[0][e] + (ns == 2 ? (double)p_ao[1][e] : 0.0);
-    gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, p_tot, 1, NULL, coul, nthreads);
+    gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, p_tot, 1, NULL, coul, nthreads);
     for (int s = 0; s < ns; s++)
         for (int64_t e = 0; e < nn; e++)
             v_out[s][e] = (double)coul[e];
@@ -1792,7 +1782,7 @@ int mp2_fock_resp_batch(const gdft_wfn *w, const gdft_job *job, const gdft_mol *
                 dst[e] = (double)p0[e];
         }
     }
-    gdft_df_coul(bl, w->dfb, &w->df.mf, n, w->df.pack, p_tot, nx, NULL, coul, nthreads);
+    gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, p_tot, nx, NULL, coul, nthreads);
     for (int64_t x = 0; x < nx; x++)
         for (int s = 0; s < ns; s++) {
             double *dst = v_out_xs + (x * ns + s) * nn;
@@ -2077,11 +2067,6 @@ for (int64_t b = 0; b < vv; b++)
     gdft_arena_free(pmark);
     gdft_big_free(t_buf), gdft_big_free(tt_buf);
     return 0;
-}
-
-int mp2_pdm_rmp2(const gdft_blas *bl, int64_t nfit, int64_t core, int64_t oo, int64_t vv, const double *eps,
-    const double *b_ov, double *p_oo, double *p_vv, double *gamma, int nthreads) {
-    return mp2_pdm_rmp2_scs(bl, nfit, core, oo, vv, eps, b_ov, 1.0, 1.0, p_oo, p_vv, gamma, nthreads);
 }
 
 /* Unrelaxed 1-PDM (p_oo, p_vv) and 3-index 2-PDM (gamma) for unrestricted MP2. */
@@ -2839,12 +2824,12 @@ static int dlpno_mp2_uhf_run(const gdft_wfn *w, const gdft_job *job, const gdft_
                 const int64_t nfit_g = w->df.nfit;
                 double *bi = gdft_take((size_t)(nfit_g * mca) * sizeof(double));
                 double *bj = gdft_take((size_t)(nfit_g * mcb) * sizeof(double));
-                const int is_pk_g = gdft_df_is_pk(w->dfb);
+                const int is_pk_g = gdft_df_store_is_pk(w->dfb);
                 double *bfull_g = is_pk_g ? gdft_take((size_t)(n * n) * sizeof(double)) : NULL;
                 double *tmp_i = gdft_take((size_t)n * sizeof(double));
                 double *tmp_j = gdft_take((size_t)n * sizeof(double));
                 for (int64_t p = 0; p < nfit_g; p++) {
-                    const double *bp = w->dfb + p * n * n;
+                    const double *bp = is_pk_g ? bfull_g : (gdft_df_store_dense(w->dfb) + p * n * n);
                     if (is_pk_g && bfull_g) {
                         gdft_df_pk_unpack_one(w->dfb, p, bfull_g);
                         bp = bfull_g;
@@ -3038,7 +3023,7 @@ static void dlpno_slab_free(dlpno_slab_pool *sp) {
 }
 
 static int dlpno_build_b_lmo_pao(const gdft_blas *bl, int nthreads, int64_t n, int64_t o, int64_t npao,
-    int64_t nfit, const double *dfb, const double *l_occ, const double *pao_ao, double *b_lmo_pao) {
+    int64_t nfit, const gdft_df_store *dfb, const double *l_occ, const double *pao_ao, double *b_lmo_pao) {
     GDFT_SPAN_STAGE(_sp_blp, "dlpno", "b_lmo_pao");
     const int64_t nn = n * n, PB = 32;
     const int64_t nblk = (nfit + PB - 1) / PB;
@@ -3056,11 +3041,11 @@ static int dlpno_build_b_lmo_pao(const gdft_blas *bl, int nthreads, int64_t n, i
             for (int64_t bi = 0; bi < nblk; bi++) {
                 const int64_t p0 = bi * PB;
                 const int64_t pb = (p0 + PB <= nfit) ? PB : (nfit - p0);
-                const int is_pk_d = gdft_df_is_pk(dfb);
+                const int is_pk_d = gdft_df_store_is_pk(dfb);
                 double *bfull_d = is_pk_d ? gdft_take((size_t)nn * sizeof(double)) : NULL;
                 for (int64_t dp = 0; dp < pb; dp++) {
                     const int64_t p = p0 + dp;
-                    const double *bp_d = dfb + p * nn;
+                    const double *bp_d = is_pk_d ? bfull_d : (gdft_df_store_dense(dfb) + p * nn);
                     if (is_pk_d && bfull_d) {
                         gdft_df_pk_unpack_one(dfb, p, bfull_d);
                         bp_d = bfull_d;
@@ -3764,7 +3749,7 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
 
     const gdft_dfit *df_use = (w->df_ri.store && !w->df_ri.pack && w->df_ri.nfit > 0) ? &w->df_ri
         : ((w->dfb && !w->df.pack && w->df.nfit > 0) ? &w->df : NULL);
-    const double *dfb_use = df_use ? (df_use->store ? df_use->store : w->dfb) : NULL;
+    const gdft_df_store *dfb_use = df_use ? (df_use->store ? df_use->store : w->dfb) : NULL;
     const int64_t nfit_use = df_use ? df_use->nfit : 0;
 
     int *pao_atm_i = gdft_take((size_t)npao * sizeof(int));
