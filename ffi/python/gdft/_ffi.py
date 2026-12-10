@@ -4243,6 +4243,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_bcsr_get")
         fn.restype = ctypes.c_double
         fn.argtypes = [ctypes.POINTER(gdft_bcsr), ctypes.c_int64, ctypes.c_int64]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bcsr_hl_bounds"):
+        fn = getattr(LIB_GDFT, "gdft_bcsr_hl_bounds")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.POINTER(gdft_bcsr), ctypes.POINTER(gdft_bcsr), ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_int)]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bcsr_matvec"):
         fn = getattr(LIB_GDFT, "gdft_bcsr_matvec")
         fn.restype = None
@@ -4271,6 +4275,10 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_bcsr_sp2")
         fn.restype = ctypes.c_int
         fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.c_int64, ctypes.POINTER(gdft_bcsr), ctypes.c_double, ctypes.c_double, ctypes.c_int, ctypes.POINTER(gdft_bcsr), ctypes.POINTER(ctypes.c_int), ctypes.c_int]
+    if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bcsr_sp2_acc_slot"):
+        fn = getattr(LIB_GDFT, "gdft_bcsr_sp2_acc_slot")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_blas), ctypes.c_int64, ctypes.POINTER(gdft_bcsr), ctypes.c_double, ctypes.POINTER(gdft_bcsr_solv_cfg), ctypes.c_int, ctypes.c_int, ctypes.POINTER(gdft_bcsr), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.c_double, ctypes.c_double, ctypes.c_int]
     if LIB_GDFT is not None and hasattr(LIB_GDFT, "gdft_bcsr_sp2_bounds_slot"):
         fn = getattr(LIB_GDFT, "gdft_bcsr_sp2_bounds_slot")
         fn.restype = ctypes.c_int
