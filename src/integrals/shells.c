@@ -200,6 +200,7 @@ void gdft_chg_vpot(int64_t fn, int64_t opt, double *out, int64_t cbeg, int64_t c
     const int64_t *row_off, const int64_t *offs, const int64_t *sh0,
     const int64_t *sh1, int64_t npairs, const int64_t *blks, int64_t nblk,
     double *grp, int64_t len, TABLES, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     const int64_t max = max_sh(offs, nbas), widest = maxblk(blks, nblk);
     const int64_t wsize = grid_work(fn, widest, grp, atm, natm, bas, nbas, env);
@@ -319,6 +320,7 @@ void gdft_sum_mats(const double *mats, int64_t cnt, int64_t n, double *tot) {
 /* T_c = L R_c^T with left (n, k) and right (count, n, k), plus its transpose. */
 void gdft_trans_dens(const double *left, const double *right, int64_t cnt, int64_t n, int64_t k,
     double *tden, double *trans, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -343,6 +345,7 @@ void gdft_trans_dens(const double *left, const double *right, int64_t cnt, int64
 void gdft_grid_vpot(int64_t fn, int64_t opt, double *out, const int64_t *offs,
     const int64_t *sh0, const int64_t *sh1, int64_t npairs, int64_t n,
     int64_t pts, TABLES, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     const int64_t max = max_sh(offs, nbas);
@@ -416,6 +419,7 @@ void gdft_grid_ctr(int64_t fn, int64_t opt, double *out, const int64_t *offs,
 void gdft_grid_grad(int64_t fn, int64_t opt, double *out, const int64_t *offs,
     const int64_t *ao_sh, const double *left, const double *right, const double *wts,
     const int8_t *mask, int64_t pts, TABLES, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     const int64_t max = max_sh(offs, nbas), origin = ao_sh[0];
     const int64_t cnt = ao_sh[1] - origin;
@@ -463,6 +467,7 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     const int64_t max = max_sh(offs, nbas);
     const int64_t bra0 = offs[brash[0]], ket0 = offs[ketsh[0]];
     const int64_t nth = nthreads > 1 ? nthreads : 1;
+    (void)nth;
     const int sym1 = herm && comp == 1 && rows == cols;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
@@ -543,6 +548,7 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
 /* output (naux, 3): sum_Q derivative[axis][P][Q] c_P c_Q, the metric weights of one coefficient vector. */
 void gdft_metric_gcoeff(const double *deriv, const double *coeff, int64_t naux,
     double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("naux", naux);
 #pragma omp parallel num_threads(nthreads)
@@ -563,6 +569,7 @@ void gdft_metric_gcoeff(const double *deriv, const double *coeff, int64_t naux,
 /* output (naux, 3): sum_Q derivative[axis][P][Q] weights[P][Q] */
 void gdft_metric_grad(const double *deriv, const double *wts, int64_t naux, double *out,
     int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("naux", naux);
 #pragma omp parallel num_threads(nthreads)
@@ -636,6 +643,7 @@ void gdft_schwarz(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     GDFT_SPAN_N("nshell", nshell);
     const int64_t max = max_sh(offs, nbas);
     const int64_t nth = (nthreads > 1 && npairs >= 64) ? nthreads : 1;
+    (void)nth;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
@@ -753,6 +761,7 @@ void gdft_row_fns(const int64_t *offs, const int64_t *h0, const int64_t *h1, int
 int64_t gdft_act_pairs(const double *dens, const int64_t *offs, int64_t n, const int64_t *h0,
     const int64_t *h1, int64_t npairs, double tol, int64_t *keep1,
     int64_t *keep2, int64_t *row_off, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     const int64_t cnt = npairs;
@@ -793,6 +802,7 @@ int64_t gdft_act_pairs(const double *dens, const int64_t *offs, int64_t n, const
 void gdft_pack_rows(const double *mats, int64_t cnt, int64_t n, const int64_t *ao0,
     const int64_t *ao1, const double *off_diag, int64_t rows, double *pack,
     int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -833,6 +843,7 @@ void gdft_surf_rows(const gdft_blas *blas, const double *wts, int64_t cnt, int64
 /* Symmetric matrices (count, n, n) from packed rows; elements of screened pairs are zero. */
 void gdft_scatter_rows(const double *pack, int64_t cnt, int64_t rows, const int64_t *ao0,
     const int64_t *ao1, int64_t n, double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -858,6 +869,7 @@ void gdft_3c_blks(int64_t fn, int64_t opt, int64_t wsize, double *out,
     const int64_t *blk0, const int64_t *bnds, int64_t ngrp,
     const int64_t *sh0, const int64_t *sh1,
     const int64_t *aux_sh, TABLES, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
 #pragma omp parallel num_threads(nthreads)
     {
@@ -878,6 +890,7 @@ void gdft_3c_blk_grad(int64_t fn, int64_t opt, int64_t wsize, double *out,
     const int64_t *sh1, const int64_t *aux_sh,
     const int64_t *offs, int64_t axao, const double *coeff,
     const double *dens, int64_t n, TABLES, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     const int64_t max = max_sh(offs, nbas);
@@ -918,6 +931,7 @@ void gdft_3c_wts(int64_t fn, int64_t opt, int64_t wsize, double *out,
     const int64_t *offs, const int64_t *sh0, const int64_t *sh1,
     int64_t npairs, const int64_t *aux_sh, const double *wts, int64_t n,
     TABLES, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     const int64_t max = max_sh(offs, nbas), origin = offs[aux_sh[0]];
@@ -956,6 +970,7 @@ void gdft_3c_wts(int64_t fn, int64_t opt, int64_t wsize, double *out,
 void gdft_3c_full(int64_t fn, int64_t opt, int64_t wsize, double *out, const int64_t *offs,
     const int64_t *sh0, const int64_t *sh1, const int64_t *aux_sh,
     int64_t npairs, int64_t comp, int64_t n, int64_t naux, TABLES, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
@@ -1001,6 +1016,7 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, double *out,
     const int64_t *aux_sh, int64_t comp, int64_t n, int64_t naux,
     int64_t psym, const double *schwarz, const double *qaux,
     double tol, TABLES, int64_t nthreads, int64_t ipmode) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
@@ -1071,6 +1087,7 @@ void gdft_3c_deriv(int64_t fn, int64_t opt, int64_t wsize, double *out,
  * one-derivative-per-center integrals require. */
 void gdft_3c_mirror(double *out, int64_t comp, int64_t n, int64_t naux, int64_t taxis,
     int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
     GDFT_SPAN_N("naux", naux);
@@ -1157,6 +1174,7 @@ static void pack_3c(int64_t fn, int64_t opt, int64_t wsize, double *out,
     }
     qsort(ord, (size_t)nact, sizeof(pair3c_t), cmp_pair3c_off);
     const int64_t nth = nthreads > 1 ? nthreads : 1;
+    (void)nth;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
@@ -1362,6 +1380,9 @@ typedef struct {
     int32_t *md_atm_lc_bnds; /* (natm * 5 + 1) CSR offsets into md_ap */
     int32_t *md_atm_ord;     /* (natm) atoms sorted by descending aux prim count */
     double *md_atm_max_qk;   /* (natm) max qk per atom */
+    double *md_atm_max_mpq;  /* (natm) max mp_q per atom */
+    double *md_atm_max_ext;  /* (natm) max extent per atom */
+    uint8_t *md_atm_bmask;   /* (natm) bitmask of MARIJ bins on atom */
     double *md_lc_max_qk;    /* (natm * 5) max qk per (atom, lc) */
     int32_t *md_cint_ak;     /* (md_ncint) ineligible aux shell indices */
     int32_t *md_c_off;       /* (naxsh) compact Cartesian offset per aux shell */
@@ -2654,9 +2675,12 @@ static int stream_md_init_aux(gdft_df_stream *s) {
     int32_t *bnds = calloc((size_t)(natm * _MD_NLC + 1), sizeof(int32_t));
     int32_t *ord = malloc((size_t)(natm > 0 ? natm : 1) * sizeof(int32_t));
     double *atm_mq = calloc((size_t)(natm > 0 ? natm : 1), sizeof(double));
+    double *atm_mmp = calloc((size_t)(natm > 0 ? natm : 1), sizeof(double));
+    double *atm_mext = calloc((size_t)(natm > 0 ? natm : 1), sizeof(double));
+    uint8_t *atm_bm = calloc((size_t)(natm > 0 ? natm : 1), sizeof(uint8_t));
     double *lc_mq = calloc((size_t)(natm * _MD_NLC > 0 ? natm * _MD_NLC : 1), sizeof(double));
-    if (!bnds || !ord || !atm_mq || !lc_mq) {
-        free(bnds); free(ord); free(atm_mq); free(lc_mq);
+    if (!bnds || !ord || !atm_mq || !atm_mmp || !atm_mext || !atm_bm || !lc_mq) {
+        free(bnds); free(ord); free(atm_mq); free(atm_mmp); free(atm_mext); free(atm_bm); free(lc_mq);
         return 0;
     }
     int64_t ncint = 0;
@@ -2668,6 +2692,10 @@ static int stream_md_init_aux(gdft_df_stream *s) {
             bnds[a * _MD_NLC + at + 1] += npr;
             const double qk = s->aux[ak].qk;
             if (qk > atm_mq[a]) atm_mq[a] = qk;
+            if (s->aux[ak].mp_q > atm_mmp[a]) atm_mmp[a] = s->aux[ak].mp_q;
+            if (s->aux[ak].ext > atm_mext[a]) atm_mext[a] = s->aux[ak].ext;
+            if (s->aux[ak].bin < _MARIJ_NBINS)
+                atm_bm[a] |= (uint8_t)(1u << s->aux[ak].bin);
             if (qk > lc_mq[a * _MD_NLC + at]) lc_mq[a * _MD_NLC + at] = qk;
         } else {
             ncint++;
@@ -2681,7 +2709,7 @@ static int stream_md_init_aux(gdft_df_stream *s) {
     int32_t *cur = malloc((size_t)(natm * _MD_NLC > 0 ? natm * _MD_NLC : 1) * sizeof(int32_t));
     md_atm_cnt_t *ac = malloc((size_t)(natm > 0 ? natm : 1) * sizeof(md_atm_cnt_t));
     if (!ap || !cint_ak || !cur || !ac) {
-        free(bnds); free(ord); free(atm_mq); free(lc_mq);
+        free(bnds); free(ord); free(atm_mq); free(atm_mmp); free(atm_mext); free(atm_bm); free(lc_mq);
         free(ap); free(cint_ak); free(cur); free(ac);
         return 0;
     }
@@ -2715,7 +2743,7 @@ static int stream_md_init_aux(gdft_df_stream *s) {
     }
     int32_t *c_off = calloc((size_t)(naxsh > 0 ? naxsh : 1), sizeof(int32_t));
     if (!c_off) {
-        free(bnds); free(ord); free(atm_mq); free(lc_mq);
+        free(bnds); free(ord); free(atm_mq); free(atm_mmp); free(atm_mext); free(atm_bm); free(lc_mq);
         free(ap); free(cint_ak); free(cur); free(ac);
         return 0;
     }
@@ -2742,6 +2770,9 @@ static int stream_md_init_aux(gdft_df_stream *s) {
     s->md_atm_lc_bnds = bnds;
     s->md_atm_ord = ord;
     s->md_atm_max_qk = atm_mq;
+    s->md_atm_max_mpq = atm_mmp;
+    s->md_atm_max_ext = atm_mext;
+    s->md_atm_bmask = atm_bm;
     s->md_lc_max_qk = lc_mq;
     s->md_cint_ak = cint_ak;
     s->md_c_off = c_off;
@@ -2769,6 +2800,9 @@ static void stream_md_clear(gdft_df_stream *s) {
     free(s->md_atm_lc_bnds); s->md_atm_lc_bnds = NULL;
     free(s->md_atm_ord); s->md_atm_ord = NULL;
     free(s->md_atm_max_qk); s->md_atm_max_qk = NULL;
+    free(s->md_atm_max_mpq); s->md_atm_max_mpq = NULL;
+    free(s->md_atm_max_ext); s->md_atm_max_ext = NULL;
+    free(s->md_atm_bmask); s->md_atm_bmask = NULL;
     free(s->md_lc_max_qk); s->md_lc_max_qk = NULL;
     free(s->md_cint_ak); s->md_cint_ak = NULL;
     free(s->md_c_off); s->md_c_off = NULL;
@@ -5570,6 +5604,28 @@ static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
             double dq = -1.0;
             const double pext = pord[r].ext;
             const int32_t patm = pord[r].atm, pbin = pord[r].bin;
+            if (far_base && pbin < _MARIJ_NBINS && s->md_atm_bmask) {
+                uint8_t bm = s->md_atm_bmask[atm_id];
+                if (bm) {
+                    int all_far = 1;
+                    for (int kb = 0; kb < _MARIJ_NBINS; kb++) {
+                        if ((bm & (uint8_t)(1u << kb)) && !((far_base[(int64_t)kb * ncells + patm] >> pbin) & 1u)) {
+                            all_far = 0;
+                            break;
+                        }
+                    }
+                    if (all_far)
+                        continue;
+                }
+            }
+            if (s->md_atm_max_mpq && s->md_atm_max_ext) {
+                const double ext_sum = pext + s->md_atm_max_ext[atm_id];
+                if (d2q > ext_sum * ext_sum) {
+                    dq = sqrt(d2q);
+                    if (stream_qqr_skip_d(qd, s->md_atm_max_mpq[atm_id], 0, dq, ext_sum, d_tol))
+                        continue;
+                }
+            }
             double s_al[_MD_NLC][128], s_fac[_MD_NLC][128], s_fas[_MD_NLC][128];
             double lc_mp[_MD_NLC] = { 0 }, lc_rad[_MD_NLC] = { 0 };
             int32_t s_loc[_MD_NLC][128];
@@ -6300,6 +6356,11 @@ static void stream_md_acc_pair(const gdft_df_stream *s, int64_t r, uint8_t pt,
                 const double d2q = dxq * dxq + dyq * dyq + dzq * dzq;
                 double dq = -1.0;
                 const uint64_t fmask = far_row ? far_row[atm_id] : 0ULL;
+                if (far_row && s->md_atm_bmask) {
+                    const uint8_t bm = s->md_atm_bmask[atm_id];
+                    if (bm && (((uint8_t)(fmask >> bp_sh) & bm) == bm))
+                        continue;
+                }
                 const int32_t *bnds = s->md_atm_lc_bnds + atm_id * _MD_NLC;
                 const double *lmq = lc_max_qc + atm_id * _MD_NLC;
 
@@ -6653,6 +6714,7 @@ void gdft_3c_stream_acc(const gdft_blas *blas, const void *stream, const double 
 
 static void dens_pair_max(const double *dens, const int64_t *offs, int64_t nshell, int64_t n, double *out,
     int64_t nthreads) {
+    (void)nthreads;
 #pragma omp parallel num_threads(nthreads)
     {
         GDFT_SPAN_WORK("ints");

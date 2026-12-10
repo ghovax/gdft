@@ -755,6 +755,50 @@ static int scf_build_jk(const gdft_blas *bl, const gdft_job *job, const gdft_mol
 int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc,
     const gdft_blas *restrict blas, int64_t nspin, int level, const double *dens, const double *const *occ_ptrs,
     const int64_t *restrict nocc, double dens_cut, int nthreads, double *vpot, double *tot);
+typedef struct gdft_xc_inc {
+    int valid;
+    int steps;
+    int nspin;
+    int level;
+    int64_t n;
+    int64_t npt;
+    int64_t nblk;
+    double *d_prev;
+    double *v_prev;
+    double *wv0_prev;
+    double *wvg_prev;
+    double *wvt_prev;
+    double *blk_exc;
+    double *blk_nel;
+    double *blk_pmax;
+} gdft_xc_inc;
+int gdft_xc_vpot_inc_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid,
+    const gdft_xcfun *restrict xc, const gdft_blas *restrict blas, int64_t nspin, int level,
+    const double *dens, const double *const *occ_ptrs, const int64_t *restrict nocc, double dens_cut,
+    int inc_max, gdft_xc_inc *inc, int nthreads, double *vpot, double *tot);
+
+static void scf_xc_inc_bind(gdft_xc_inc *inc, int ns, int level, int64_t n, const gdft_grid *g) {
+    memset(inc, 0, sizeof(*inc));
+    if (!g || g->xc_grid.nblk <= 0)
+        return;
+    const int64_t nblk = g->xc_grid.nblk;
+    const int64_t npt = g->xc_grid.blks[nblk];
+    if (npt <= 0)
+        return;
+    inc->d_prev = gdft_take((size_t)(ns * n * n) * sizeof(double));
+    inc->v_prev = gdft_take((size_t)(ns * n * n) * sizeof(double));
+    inc->wv0_prev = gdft_take((size_t)(ns * npt) * sizeof(double));
+    inc->blk_exc = gdft_take((size_t)nblk * sizeof(double));
+    inc->blk_nel = gdft_take((size_t)nblk * sizeof(double));
+    inc->blk_pmax = gdft_take((size_t)nblk * sizeof(double));
+    if (level >= 1)
+        inc->wvg_prev = gdft_take((size_t)(ns * 3 * npt) * sizeof(double));
+    if (level == 2)
+        inc->wvt_prev = gdft_take((size_t)(ns * npt) * sizeof(double));
+    if (!inc->d_prev || !inc->v_prev || !inc->wv0_prev || !inc->blk_exc || !inc->blk_nel || !inc->blk_pmax
+        || (level >= 1 && !inc->wvg_prev) || (level == 2 && !inc->wvt_prev))
+        memset(inc, 0, sizeof(*inc));
+}
 int gdft_xc_vpot_sym_cut(const void *restrict basis_v, const void *restrict grid_v, const void *restrict xc_v,
     const void *restrict blas_v, int64_t nspin, int level, const double *restrict dens, const double *const *restrict occ,
     const int64_t *restrict nocc, double dens_cut, int nirr, const int *restrict atm_orbit, const int *restrict rep_atm,
@@ -765,7 +809,8 @@ int gdft_xc_vpot_sym_cut(const void *restrict basis_v, const void *restrict grid
 static int scf_build_vxc(const gdft_mol *m, const gdft_grid *grid, const gdft_func *fs,
     const gdft_blas *bl, const gdft_soao *soao, int it, int ns, int64_t n, int64_t nmo,
     const int64_t nel[2], double occ, double dens_cut, int used_fermi, int used_damp, int nthreads,
-    const double *C_d, const double *D_d, double *C_occ, double *vxc_d, double *exc_out) {
+    const double *C_d, const double *D_d, double *C_occ, gdft_xc_inc *xc_inc, int inc_max,
+    double *vxc_d, double *exc_out) {
     const int64_t nn = n * n;
     *exc_out = 0.0;
     if (!fs->is_dft) {
@@ -793,6 +838,9 @@ static int scf_build_vxc(const gdft_mol *m, const gdft_grid *grid, const gdft_fu
         rc = gdft_xc_vpot_sym_cut(&m->xc_basis, &grid->xc_grid, &fs->xc, bl, ns, fs->level, D_d,
             by_occ ? occ_ptrs : NULL, nel, dens_cut, soao->nirr, soao->atm_orbit, soao->rep_atm, soao->orb_mult,
             soao->ao_perm, soao->ao_sign, nthreads, vxc_d, tot);
+    } else if (xc_inc) {
+        rc = gdft_xc_vpot_inc_cut(&m->xc_basis, &grid->xc_grid, &fs->xc, bl, ns, fs->level, D_d,
+            by_occ ? occ_ptrs : NULL, nel, dens_cut, inc_max, xc_inc, nthreads, vxc_d, tot);
     } else {
         rc = gdft_xc_vpot_cut(&m->xc_basis, &grid->xc_grid, &fs->xc, bl, ns, fs->level, D_d,
             by_occ ? occ_ptrs : NULL, nel, dens_cut, nthreads, vxc_d, tot);
@@ -1100,7 +1148,7 @@ static int scf_promote_grid(const gdft_mol *m, const gdft_grid *grid, gdft_grid 
     gdft_grid_free(cgrid);
     lap_stage(res->stage_ms, GDFT_ST_LINALG, mark);
     const int st = scf_build_vxc(m, grid, fs, bl, soao, it, ns, n, nmo, nel, occ, job->xc_dens_cut,
-        used_fermi, used_damp, job->nthreads, C_d, D_d, C_occ, vxc_d, exc_val);
+        used_fermi, used_damp, job->nthreads, C_d, D_d, C_occ, NULL, 0, vxc_d, exc_val);
     lap_stage(res->stage_ms, GDFT_ST_XC, mark);
     *max_err = scf_assemble_fock(bl, fs, it, ns, rohf, n, nmo, nel, occ, used_fermi, used_damp,
         *exc_val, enuc, e_solv, H_d, S_d, X_d, SX_d, C_d, D_d, jk_d, jk_lr, vxc_d, v_solv,
@@ -1392,6 +1440,10 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
             gdft_grid_free(&cgrid);
     }
     lap_stage(res->stage_ms, GDFT_ST_GRID, mark);
+    gdft_xc_inc xc_inc = { 0 };
+    const gdft_mark xc_inc_mark = gdft_arena_mark();
+    if (fs.is_dft)
+        scf_xc_inc_bind(&xc_inc, ns, fs.level, n, use_coarse ? &cgrid : &grid);
 
     for (it = 0; !status && it < scf_lim; it++) {
         const double iter0 = *mark;
@@ -1406,7 +1458,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
         lap_stage(res->stage_ms, GDFT_ST_JK, mark);
         double exc_val = 0.0, e_solv = 0.0;
         status |= scf_build_vxc(&m, use_coarse ? &cgrid : &grid, &fs, &bl, &soao, it, ns, n, nmo, nel, occ,
-            job->xc_dens_cut, used_fermi, used_damp, nthreads, C_d, D_d, C_occ, vxc_d, &exc_val);
+            job->xc_dens_cut, used_fermi, used_damp, nthreads, C_d, D_d, C_occ, &xc_inc, job->scf_inc_max, vxc_d, &exc_val);
         lap_stage(res->stage_ms, GDFT_ST_XC, mark);
         status |= scf_eval_solv(&m, job, &jk, it, Dt_d, &e_solv);
 
@@ -1424,10 +1476,14 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
             && max_err >= job->scf_floor_err_ratio * err_prev);
         if (use_coarse && ((it >= 2 && max_err < coarse_grad && fabs(e_tot - e_prev) < coarse_de) || coarse_floor || it >= fine_cutoff)) {
             use_coarse = 0;
+            gdft_arena_free(xc_inc_mark);
+            memset(&xc_inc, 0, sizeof(xc_inc));
             status |= scf_promote_grid(&m, &grid, &cgrid, job, &fs, &bl, &soao, it, ns, rohf, ns_fock, n, nmo, nel,
                 occ, used_fermi, used_damp, enuc, e_solv, H_d, S_d, X_d, SX_d, C_d, D_d, jk_d, jk.jk_lr,
                 jk.solv ? jk.v_solv : NULL, C_occ, vxc_d, F_d, eps_d, T1_d, T2_d, M_d, A_d, B_d, err_d, &diis,
                 res, mark, &exc_val, &e_tot, &max_err, &e_prev, &err_prev);
+            if (fs.is_dft)
+                scf_xc_inc_bind(&xc_inc, ns, fs.level, n, &grid);
         }
         GDFT_COUNTER("scf_e", e_tot);
         GDFT_COUNTER("scf_err", max_err);

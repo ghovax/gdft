@@ -107,8 +107,8 @@ enum { OWN_BYTES = 1 << 20,
 /* Lower triangle in tril order with off-diagonal elements doubled, so packed dot products equal full ones. */
 static void pack_dens(const double *restrict dens, int64_t cnt, int64_t n, double *restrict pack, int64_t nthreads) {
     const int64_t pairs = n * (n + 1) / 2;
-    const int64_t nth = nthreads > 1 ? nthreads : 1;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+    (void)nthreads;
+#pragma omp parallel num_threads(nthreads > 1 ? (int)nthreads : 1)
     {
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(guided) collapse(2) nowait
@@ -508,9 +508,9 @@ static void df_coul_full_one(const double *restrict stor, int64_t nfit, int64_t 
 static void df_coul_pack_proj(const double *restrict stor, int64_t naux, int64_t n,
     const double *restrict dens, double *restrict compact, double *restrict proj, int64_t nthreads) {
     const int64_t pairs = n * (n + 1) / 2;
-    const int64_t nth = nthreads > 1 ? nthreads : 1;
     const int64_t nblk4 = naux / 4;
-#pragma omp parallel num_threads(nth) if (nth > 1)
+    (void)nthreads;
+#pragma omp parallel num_threads(nthreads > 1 ? (int)nthreads : 1)
     {
         GDFT_SPAN_WORK("ints");
 #pragma omp for schedule(guided)
@@ -912,6 +912,7 @@ enum { TILE = 32 };
     /* y_r = sum_c M_rc v_c */                                                                                                     \
     void gdft_mv_##SUFFIX(const T *mat, const double *vec, int64_t rows, int64_t cols, double *out,                                \
         int64_t nthreads) {                                                                                                        \
+        (void)nthreads; \
         _Pragma("omp parallel num_threads(nthreads)") {                                                                            \
             GDFT_SPAN_WORK("ints");                                                                                                \
             _Pragma("omp for schedule(static) nowait") for (int64_t r = 0; r < rows; r++) {                                        \
@@ -925,6 +926,7 @@ enum { TILE = 32 };
     /* y_c = sum_r M_rc v_r, private column blocks, four rows per pass */                                                          \
     void gdft_trans_mv_##SUFFIX(const T *mat, const double *vec, int64_t rows, int64_t cols,                                       \
         int64_t blk, double *output, int64_t nthreads) {                                                                           \
+        (void)nthreads; \
         _Pragma("omp parallel num_threads(nthreads)") {                                                                            \
             GDFT_SPAN_WORK("ints");                                                                                                \
             _Pragma("omp for schedule(dynamic, 1) nowait") for (int64_t h0 = 0; h0 < cols; h0 += blk) {                            \
@@ -950,6 +952,7 @@ enum { TILE = 32 };
     }                                                                                                                              \
     /* Row-major lower triangles (tril order) to full symmetric matrices, mirrored tile by tile. */                                \
     void gdft_unpack_##SUFFIX(const double *pack, int64_t cnt, int64_t size, T *out, int64_t nthreads) {                           \
+        (void)nthreads; \
         GDFT_SPAN_FN("ints");                                                                                                      \
         const int64_t pairs = size * (size + 1) / 2;                                                                               \
         _Pragma("omp parallel num_threads(nthreads)") {                                                                            \
@@ -972,6 +975,7 @@ enum { TILE = 32 };
     }                                                                                                                              \
     /* (a, b, c) -> (b, a, c) */                                                                                                   \
     void gdft_trans_ld_##SUFFIX(const T *vals, int64_t a, int64_t b, int64_t c, T *out, int64_t nthreads) {                        \
+        (void)nthreads;                                                                                                            \
         _Pragma("omp parallel num_threads(nthreads)") {                                                                            \
             GDFT_SPAN_WORK("ints");                                                                                                \
             _Pragma("omp for schedule(static) collapse(2) nowait") for (int64_t j = 0; j < b; j++) for (int64_t i = 0; i < a; i++) \
@@ -988,6 +992,7 @@ void gdft_unpack_df(const double *restrict pack, int64_t cnt, int64_t size, doub
     GDFT_SPAN_FN("ints");
     const int64_t pairs = size * (size + 1) / 2;
     const int64_t nth = nthreads > 1 ? nthreads : 1;
+    (void)nth;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
@@ -1015,6 +1020,7 @@ void gdft_unpack_ff(const double *restrict pack, int64_t cnt, int64_t size, doub
     GDFT_SPAN_FN("ints");
     const int64_t pairs = size * (size + 1) / 2;
     const int64_t nth = nthreads > 1 ? nthreads : 1;
+    (void)nth;
 #pragma omp parallel num_threads(nth) if (nth > 1)
     {
         GDFT_SPAN_WORK("ints");
@@ -1078,6 +1084,7 @@ static inline void symz_tile(int64_t n, const double *a, double alpha, double be
 }
 
 static void symz_inplace(int64_t n, double *out, double alpha, double beta, int add, int nthreads) {
+    (void)nthreads;
     const int64_t whole = n - n % 4;
 #pragma omp parallel num_threads(nthreads)
     {
@@ -1131,6 +1138,7 @@ void gdft_symz(int64_t n, const double *restrict a, double alpha, double beta, i
 
 /* K_ij = sum_kl (ik|jl) D_kl */
 void gdft_ex_tensor(const double *restrict eri, const double *restrict dens, int64_t n, double *restrict out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)

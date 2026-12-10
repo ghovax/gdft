@@ -4086,6 +4086,7 @@ void b3lyp(const const_t *k, int64_t np, double wt, const double *rho, const dou
     const xc_vd vwn_a = vd_set1(VWN_A), vwn_b = vd_set1(VWN_B), vwn_c = vd_set1(VWN_C);
     const xc_vd vwn_qq = vd_set1(VWN_QQ), vwn_x0 = vd_set1(VWN_X0), vmx = vd_set1(mx), vbx = vd_set1(bx);
     const xc_vd vlyp_a = vd_set1(LYP_A), vlyp_ab = vd_set1(LYP_A * LYP_B);
+    (void)vlyp_a;
     const xc_vd vlyp_c = vd_set1(LYP_C), vlyp_d = vd_set1(LYP_D), vlyp_cf = vd_set1(LYP_CF);
     int64_t p = 0;
     for (; p + XC_VLEN <= np; p += XC_VLEN) {
@@ -4205,6 +4206,7 @@ void b3lyp_spin(const const_t *k, int64_t np, double wt, const double *rho, cons
     const xc_vd vcap = vd_set1(B88_CAP), vb_beta = vd_set1(B88_BETA), vb_6beta = vd_set1(6.0 * B88_BETA), vb_lda = vd_set1(B88_LDA);
     const xc_vd vcbrt2 = vd_set1(cbrt2), vfz_den = vd_set1(fz_den), vwig = vd_set1(wigner);
     const xc_vd vlyp_a = vd_set1(LYP_A), vlyp_c = vd_set1(LYP_C), vlyp_d = vd_set1(LYP_D);
+    (void)vlyp_a;
     const xc_vd vpre = vd_set1(-LYP_A * LYP_B), vckin = vd_set1(c_kin), v19 = vd_set1(1.0 / 9.0);
 
     int64_t p = 0;
@@ -5483,6 +5485,7 @@ static void nuc_wrk(void *ctx, int thr) {
 
 /* Assemble the Hessian (natom, natom, 3, 3) and the potential derivatives (nspin, 3 natom, n, n) from the sums. */
 static void finish(const nuc_job_t *restrict job, const double *tot, int nthreads, double *hess, double *vpot) {
+    (void)nthreads;
     const int64_t n = job->pass.basis->nao, natom = job->natom, nspin = job->nspin, count = 3 * natom;
     const gdft_mark fmark = gdft_arena_mark();
     /* Double-precision reduction of pair + resp + 2*diag before casting cancelled O(1) Hessian to float. */
@@ -6489,6 +6492,7 @@ int gdft_xc_wt_hess(const gdft_xcbas *restrict basis, const gdft_xcgrid *restric
         if (grid->act[blk] > max_na) max_na = grid->act[blk];
     const size_t h_stride = ((size_t)(nx * nx) + 7u) & ~(size_t)7u;
     const int64_t nv_locks = nspin * nx;
+    (void)nv_locks;
     const gdft_mark wmark = gdft_arena_mark();
     double *h_parts = gdft_take((size_t)nth * h_stride * sizeof(double));
 #ifdef _OPENMP
@@ -6891,6 +6895,557 @@ int gdft_xc_vpot_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restri
     }
     gdft_arena_free(lmark);
     return job.failed;
+}
+
+
+typedef struct gdft_xc_inc {
+    int valid;
+    int steps;
+    int nspin;
+    int level;
+    int64_t n;
+    int64_t npt;
+    int64_t nblk;
+    double *d_prev;
+    double *v_prev;
+    double *wv0_prev;
+    double *wvg_prev;
+    double *wvt_prev;
+    double *blk_exc;
+    double *blk_nel;
+    double *blk_pmax;
+} gdft_xc_inc;
+
+typedef struct {
+    pass_t base;
+    gdft_xc_inc *inc;
+    const double *dd_row_max;
+    int inc_mode;
+} pass_inc_t;
+
+static double blk_phi_absmax(const double *restrict phi, int64_t na, int64_t np, int level) {
+    (void)level;
+    const int64_t total = na * np;
+    double mx = 0.0;
+    for (int64_t i = 0; i < total; i++) {
+        const double av = fabs(phi[i]);
+        if (av > mx) mx = av;
+    }
+    return mx;
+}
+
+static void vpot_inc_accum_blk(const pass_t *job, eval_t *e, dens_t *s, double *zmax_buf,
+    const double *phi, int64_t n, int64_t na, int64_t np, int nspin, int level, int sym_lower,
+    const wtd_t wuse[2], double *z, double *vsub, double *mine) {
+    const int64_t n2 = n * n;
+    if (nspin == 1) {
+        if (level != MGGA && sym_lower) {
+            const double *phi_use = phi;
+            const int64_t *fns_use = e->fns;
+            int64_t n_use = na;
+            double *pmax = s->cmax, *zmax = zmax_buf;
+            vpot_z_scan(phi, na, np, level, &wuse[0], z, pmax, zmax);
+            double ptop = 0.0, ztop = 0.0;
+            for (int64_t i = 0; i < na; i++) {
+                if (pmax[i] > ptop) ptop = pmax[i];
+                if (zmax[i] > ztop) ztop = zmax[i];
+            }
+            int64_t na_act = 0;
+            int64_t *idx = s->cols;
+            for (int64_t i = 0; i < na; i++)
+                if (pmax[i] * ztop + zmax[i] * ptop >= _XC_VPOT_ROW_CUT)
+                    idx[na_act++] = i;
+            if (na_act == 0)
+                return;
+            if (na_act * 16 < na * 15) {
+                double *phi_c = s->x;
+                int64_t *fns_c = e->geom;
+                for (int64_t k = 0; k < na_act; k++) {
+                    const int64_t i = idx[k];
+                    fns_c[k] = e->fns[i];
+                    memcpy(phi_c + k * np, phi + i * np, (size_t)np * sizeof(double));
+                    if (k != i)
+                        memmove(z + k * np, z + i * np, (size_t)np * sizeof(double));
+                }
+                phi_use = phi_c;
+                fns_use = fns_c;
+                n_use = na_act;
+            }
+            job->blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n_use, n_use, np, 1.0, phi_use, np, z, np, 0.0, vsub, n_use);
+            if (n_use == n)
+                scatter_sym_lower_full(n, vsub, mine);
+            else
+                scatter_sym_lower(fns_use, n_use, n, vsub, mine);
+        } else if (level == MGGA && sym_lower) {
+            vpot_mgga_blk(job->blas, e, s, phi, n, na, np, &wuse[0], z, vsub, mine);
+        } else {
+            vpot_z_build(phi, na, np, level, &wuse[0], z);
+            vpot_accum(job->blas, e, phi, n, na, np, level, sym_lower, &wuse[0], z, vsub, mine);
+        }
+    } else {
+        if (level != MGGA && sym_lower) {
+            double *z1 = z + na * np;
+            const double *phi_use = phi;
+            const int64_t *fns_use = e->fns;
+            int64_t n_use = na;
+            double *pmax = s->cmax, *zmax = zmax_buf;
+            vpot_z_pair_scan(phi, na, np, level, &wuse[0], &wuse[1], z, z1, pmax, zmax);
+            double ptop = 0.0, ztop = 0.0;
+            for (int64_t i = 0; i < na; i++) {
+                if (pmax[i] > ptop) ptop = pmax[i];
+                if (zmax[i] > ztop) ztop = zmax[i];
+            }
+            int64_t na_act = 0;
+            int64_t *idx = s->cols;
+            for (int64_t i = 0; i < na; i++)
+                if (pmax[i] * ztop + zmax[i] * ptop >= _XC_VPOT_ROW_CUT)
+                    idx[na_act++] = i;
+            if (na_act == 0)
+                return;
+            if (na_act * 16 < na * 15) {
+                double *phi_c = s->x;
+                int64_t *fns_c = e->geom;
+                for (int64_t k = 0; k < na_act; k++) {
+                    const int64_t i = idx[k];
+                    fns_c[k] = e->fns[i];
+                    memcpy(phi_c + k * np, phi + i * np, (size_t)np * sizeof(double));
+                    if (k != i)
+                        memmove(z + k * np, z + i * np, (size_t)np * sizeof(double));
+                }
+                double *z1_dst = z + na_act * np;
+                for (int64_t k = 0; k < na_act; k++)
+                    memmove(z1_dst + k * np, z1 + idx[k] * np, (size_t)np * sizeof(double));
+                phi_use = phi_c;
+                fns_use = fns_c;
+                n_use = na_act;
+            }
+            job->blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, 2 * n_use, n_use, np, 1.0, z, np, phi_use, np, 0.0, vsub, n_use);
+            for (int sp = 0; sp < 2; sp++) {
+                const double *vb = vsub + (int64_t)sp * n_use * n_use;
+                double *tgt = mine + (int64_t)sp * n2;
+                if (n_use == n)
+                    scatter_sym_lower_full(n, vb, tgt);
+                else
+                    scatter_sym_lower(fns_use, n_use, n, vb, tgt);
+            }
+        } else {
+            double *z1 = z + (level == MGGA ? 3 : 1) * job->max_na * job->max_np;
+            vpot_z_pair(phi, na, np, level, &wuse[0], &wuse[1], z, z1);
+            vpot_accum(job->blas, e, phi, n, na, np, level, sym_lower, &wuse[0], z, vsub, mine);
+            vpot_accum(job->blas, e, phi, n, na, np, level, sym_lower, &wuse[1], z1, vsub, mine + n2);
+        }
+    }
+}
+
+static void vpot_inc_wrk(void *ctx, int thr) {
+    pass_inc_t *ijob = ctx;
+    pass_t *job = &ijob->base;
+    gdft_xc_inc *inc = ijob->inc;
+    const int inc_mode = ijob->inc_mode;
+    const gdft_xcgrid *grid = job->grid;
+    const int64_t n = job->basis->nao, nspin = job->nmat, npt = inc->npt;
+    const int level = job->level, order = level ? 1 : 0;
+    GDFT_ASSUME(nspin >= 1 && nspin <= 2);
+    double *mine = job->parts + (size_t)thr * job->stride;
+    memset(mine, 0, (size_t)job->stride * sizeof(double));
+    pair_sum energy = { .count = 0 }, electrons = { .count = 0 };
+    eval_t e;
+    dens_t s;
+    const int sym_lower = job->blas->dsyrk != NULL;
+    const int64_t max_na = job->max_na > 0 ? job->max_na : n;
+    const int64_t max_np = job->max_np > 0 ? job->max_np : CHUNK;
+    int64_t max_no = 0;
+    if (job->nocc)
+        for (int64_t sp = 0; sp < nspin; sp++)
+            if (job->nocc[sp] > max_no) max_no = job->nocc[sp];
+    const int64_t zcap = (level == MGGA ? 3 : 1) * nspin;
+    const int64_t zlen = zcap * max_na * max_np;
+    const int64_t vlen = nspin * max_na * max_na;
+    const int64_t wneed = zlen + vlen + max_na + eval_scr_need(job->basis, order, max_na, max_np, job->any_uncached)
+        + dens_scr_need(max_na, max_np, max_no, nspin, level);
+    double *wbuf = fscr(0, wneed);
+    if (!wbuf) {
+        job->failed = 1;
+        return;
+    }
+    double *z = wbuf;
+    double *vsub = z + zlen;
+    double *zmax_buf = vsub + vlen;
+    double *cur = eval_scr_bind(&e, zmax_buf + max_na, job->basis, order, max_na, max_np, job->any_uncached);
+    dens_scr_bind(&s, cur, max_na, max_np, max_no, nspin, level);
+    const double dcut = job->dens_cut > 0.0 ? job->dens_cut : _XC_DENS_CUT;
+    FOR_EACH(blk, job->next, grid->nblk) {
+        const int64_t p0 = grid->blks[blk];
+        const int64_t np_blk = grid->blks[blk + 1] - p0;
+        const int64_t na_blk = grid->act[blk];
+        if (na_blk == 0 || np_blk == 0)
+            continue;
+        if (inc_mode) {
+            const int64_t *bfns = grid->fns + grid->starts[blk];
+            double bdd = 0.0;
+            for (int64_t i = 0; i < na_blk; i++) {
+                const double rv = ijob->dd_row_max[bfns[i]];
+                if (rv > bdd) bdd = rv;
+            }
+            const double pm = inc->blk_pmax[blk];
+            if (bdd * (double)na_blk * pm * pm < 1.0e-15) {
+                pair_add(&energy, inc->blk_exc[blk]);
+                pair_add(&electrons, inc->blk_nel[blk]);
+                continue;
+            }
+        }
+        int64_t na, np;
+        const double *phi = blk_bas(job->basis, grid, &e, blk, order, &na, &np);
+        if (!phi)
+            continue;
+        const double *w = grid->wts + p0;
+        const double pmax = inc_mode ? inc->blk_pmax[blk] : blk_phi_absmax(phi, na, np, level);
+        if (!inc_mode)
+            inc->blk_pmax[blk] = pmax;
+        vals_t v[2];
+        if (nspin == 1)
+            blk_dens(job->blas, &e, &s, phi, n, na, np, level, job->dens,
+                job->d_row_max, job->d_max,
+                job->occ ? job->occ[0] : NULL, job->occ ? job->nocc[0] : 0,
+                job->occ_mask[0], job->occ_nwords[0], &v[0]);
+        else
+            blk_dens_pair(job->blas, &e, &s, phi, n, na, np, level, job->dens,
+                job->d_row_max, job->d_max,
+                job->occ, job->nocc, job->occ_mask, job->occ_nwords, z, v);
+        double rmax = 0.0, rmin = _XC_DIST_INF;
+        const double *restrict r0 = v[0].rho;
+        const double *restrict r1 = nspin == 2 ? v[1].rho : NULL;
+        for (int64_t p = 0; p < np; p++) {
+            const double t = r0[p] + (r1 ? r1[p] : 0.0);
+            if (t > rmax) rmax = t;
+            if (t < rmin) rmin = t;
+        }
+        wtd_t wnew[2], wuse[2];
+        double blk_e = 0.0, blk_n = 0.0;
+        if (rmax >= dcut) {
+            int64_t pidx[CHUNK];
+            int64_t np_act = np;
+            int compacted = 0;
+            if (rmin < dcut) {
+                np_act = 0;
+                for (int64_t p = 0; p < np; p++)
+                    if (r0[p] + (r1 ? r1[p] : 0.0) >= dcut)
+                        pidx[np_act++] = p;
+                if (np_act > 0 && np_act * 4 < np * 3)
+                    compacted = 1;
+            }
+            if (compacted) {
+                vals_t vc[2];
+                double wc[CHUNK] _XC_ALIGN;
+                for (int64_t q = 0; q < np_act; q++)
+                    wc[q] = w[pidx[q]];
+                for (int64_t sp = 0; sp < nspin; sp++) {
+                    for (int64_t q = 0; q < np_act; q++)
+                        vc[sp].rho[q] = v[sp].rho[pidx[q]];
+                    if (level >= GGA)
+                        for (int a = 0; a < 3; a++)
+                            for (int64_t q = 0; q < np_act; q++)
+                                vc[sp].grad[a][q] = v[sp].grad[a][pidx[q]];
+                    if (level == MGGA)
+                        for (int64_t q = 0; q < np_act; q++)
+                            vc[sp].tau[q] = v[sp].tau[pidx[q]];
+                }
+                deriv_t d;
+                blk_xcfun(job->xc, &job->k, nspin, level, np_act, vc, &d);
+                for (int64_t q = 0; q < np_act; q++) {
+                    const double t = vc[0].rho[q] + (nspin == 2 ? vc[1].rho[q] : 0.0);
+                    const double wt = wc[q] * t;
+                    blk_e += wt * d.exc[q];
+                    blk_n += wt;
+                }
+                for (int64_t sp = 0; sp < nspin; sp++) {
+                    wtd_t wtmp;
+                    blk_wts(nspin, sp, level, np_act, wc, &d, vc, &wtmp);
+                    memset(wnew[sp].v0, 0, (size_t)np * sizeof(double));
+                    for (int64_t q = 0; q < np_act; q++)
+                        wnew[sp].v0[pidx[q]] = wtmp.v0[q];
+                    if (level >= GGA) {
+                        for (int a = 0; a < 3; a++) {
+                            memset(wnew[sp].vg[a], 0, (size_t)np * sizeof(double));
+                            for (int64_t q = 0; q < np_act; q++)
+                                wnew[sp].vg[a][pidx[q]] = wtmp.vg[a][q];
+                        }
+                    }
+                    if (level == MGGA) {
+                        memset(wnew[sp].vt, 0, (size_t)np * sizeof(double));
+                        for (int64_t q = 0; q < np_act; q++)
+                            wnew[sp].vt[pidx[q]] = wtmp.vt[q];
+                    }
+                }
+            } else {
+                deriv_t d;
+                blk_xcfun(job->xc, &job->k, nspin, level, np, v, &d);
+                const double *restrict exc = d.exc;
+                for (int64_t p = 0; p < np; p++) {
+                    const double t = r0[p] + (r1 ? r1[p] : 0.0);
+                    if (t >= dcut) {
+                        const double wt = w[p] * t;
+                        blk_e += wt * exc[p];
+                        blk_n += wt;
+                    }
+                }
+                for (int64_t sp = 0; sp < nspin; sp++) {
+                    blk_wts(nspin, sp, level, np, w, &d, v, &wnew[sp]);
+                    if (rmin < dcut) {
+                        for (int64_t p = 0; p < np; p++) {
+                            if (r0[p] + (r1 ? r1[p] : 0.0) < dcut) {
+                                wnew[sp].v0[p] = 0.0;
+                                if (level >= GGA)
+                                    wnew[sp].vg[0][p] = wnew[sp].vg[1][p] = wnew[sp].vg[2][p] = 0.0;
+                                if (level == MGGA)
+                                    wnew[sp].vt[p] = 0.0;
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            for (int64_t sp = 0; sp < nspin; sp++) {
+                memset(wnew[sp].v0, 0, (size_t)np * sizeof(double));
+                if (level >= GGA)
+                    for (int a = 0; a < 3; a++) memset(wnew[sp].vg[a], 0, (size_t)np * sizeof(double));
+                if (level == MGGA)
+                    memset(wnew[sp].vt, 0, (size_t)np * sizeof(double));
+            }
+        }
+        inc->blk_exc[blk] = blk_e;
+        inc->blk_nel[blk] = blk_n;
+        pair_add(&energy, blk_e);
+        pair_add(&electrons, blk_n);
+        if (!inc_mode) {
+            for (int64_t sp = 0; sp < nspin; sp++) {
+                memcpy(inc->wv0_prev + sp * npt + p0, wnew[sp].v0, (size_t)np * sizeof(double));
+                wuse[sp] = wnew[sp];
+                if (level >= GGA)
+                    for (int a = 0; a < 3; a++)
+                        memcpy(inc->wvg_prev + (sp * 3 + a) * npt + p0, wnew[sp].vg[a], (size_t)np * sizeof(double));
+                if (level == MGGA)
+                    memcpy(inc->wvt_prev + sp * npt + p0, wnew[sp].vt, (size_t)np * sizeof(double));
+            }
+            if (rmax < dcut)
+                continue;
+        } else {
+            double dw_max = 0.0;
+            for (int64_t sp = 0; sp < nspin; sp++) {
+                const double *p0v = inc->wv0_prev + sp * npt + p0;
+                for (int64_t p = 0; p < np; p++) {
+                    const double dv0 = wnew[sp].v0[p] - p0v[p];
+                    wuse[sp].v0[p] = dv0;
+                    const double av = fabs(dv0);
+                    if (av > dw_max) dw_max = av;
+                }
+                if (level >= GGA) {
+                    for (int a = 0; a < 3; a++) {
+                        const double *pgv = inc->wvg_prev + (sp * 3 + a) * npt + p0;
+                        for (int64_t p = 0; p < np; p++) {
+                            const double dvg = wnew[sp].vg[a][p] - pgv[p];
+                            wuse[sp].vg[a][p] = dvg;
+                            const double av = fabs(dvg);
+                            if (av > dw_max) dw_max = av;
+                        }
+                    }
+                }
+                if (level == MGGA) {
+                    const double *ptv = inc->wvt_prev + sp * npt + p0;
+                    for (int64_t p = 0; p < np; p++) {
+                        const double dvt = wnew[sp].vt[p] - ptv[p];
+                        wuse[sp].vt[p] = dvt;
+                        const double av = fabs(dvt);
+                        if (av > dw_max) dw_max = av;
+                    }
+                }
+            }
+            if (dw_max * pmax * pmax * (double)na < 1.0e-13)
+                continue;
+            for (int64_t sp = 0; sp < nspin; sp++) {
+                memcpy(inc->wv0_prev + sp * npt + p0, wnew[sp].v0, (size_t)np * sizeof(double));
+                if (level >= GGA)
+                    for (int a = 0; a < 3; a++)
+                        memcpy(inc->wvg_prev + (sp * 3 + a) * npt + p0, wnew[sp].vg[a], (size_t)np * sizeof(double));
+                if (level == MGGA)
+                    memcpy(inc->wvt_prev + sp * npt + p0, wnew[sp].vt, (size_t)np * sizeof(double));
+            }
+        }
+        vpot_inc_accum_blk(job, &e, &s, zmax_buf, phi, n, na, np, (int)nspin, level, sym_lower, wuse, z, vsub, mine);
+    }
+    job->sums[GDFT_PAD_DBL * thr] = pair_total(&energy);
+    job->sums[GDFT_PAD_DBL * thr + 1] = pair_total(&electrons);
+}
+
+int gdft_xc_vpot_inc_cut(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid,
+    const gdft_xcfun *restrict xc, const gdft_blas *restrict blas, int64_t nspin, int level,
+    const double *dens, const double *const *occ_ptrs, const int64_t *restrict nocc, double dens_cut,
+    int inc_max, gdft_xc_inc *inc, int nthreads, double *vpot, double *tot) {
+    if (!inc || !inc->d_prev || !inc->v_prev || !inc->wv0_prev
+        || !inc->blk_exc || !inc->blk_nel || !inc->blk_pmax)
+        return gdft_xc_vpot_cut(basis, grid, xc, blas, nspin, level, dens, occ_ptrs, nocc, dens_cut, nthreads, vpot, tot);
+    GDFT_SPAN_FN("xc");
+    const int64_t n = basis->nao, n2 = n * n, npt = grid->nblk > 0 ? grid->blks[grid->nblk] : 0;
+    const int64_t stride = gdft_pad_dbl(nspin * n2);
+    const int order = level ? 1 : 0;
+    int64_t max_na = 0, max_np = 0;
+    int any_uncached = 0;
+    for (int64_t blk = 0; blk < grid->nblk; blk++) {
+        const int64_t na = grid->act[blk];
+        const int64_t np = grid->blks[blk + 1] - grid->blks[blk];
+        if (na > max_na) max_na = na;
+        if (np > max_np) max_np = np;
+        if (na > 0 && (!grid->cache || order > grid->cache_ord || grid->offs[blk] < 0))
+            any_uncached = 1;
+    }
+    if (n == 0 || max_na == 0 || max_np == 0 || npt == 0) {
+        if (n > 0)
+            memset(vpot, 0, (size_t)(nspin * n2) * sizeof(double));
+        tot[0] = tot[1] = 0.0;
+        return 0;
+    }
+    const gdft_mark lmark = gdft_arena_mark();
+    const int lim = inc_max > 0 ? inc_max : 16;
+    int inc_mode = (inc->valid && inc->n == n && inc->nspin == (int)nspin && inc->level == level
+        && inc->npt == npt && inc->nblk == grid->nblk && inc->steps < lim);
+    double *dd_row_max = NULL;
+    if (inc_mode) {
+        dd_row_max = gdft_take_zeros((size_t)n * sizeof(double));
+        if (!dd_row_max) {
+            gdft_arena_free(lmark);
+            return 1;
+        }
+        double dd_max = 0.0;
+        for (int64_t sp = 0; sp < nspin; sp++) {
+            const double *ds = dens + sp * n2, *dp = inc->d_prev + sp * n2;
+            for (int64_t i = 0; i < n; i++) {
+                double mx = dd_row_max[i];
+                for (int64_t j = 0; j < n; j++) {
+                    const double av = fabs(ds[i * n + j] - dp[i * n + j]);
+                    if (av > mx) mx = av;
+                }
+                dd_row_max[i] = mx;
+                if (mx > dd_max) dd_max = mx;
+            }
+        }
+        if (dd_max > 0.25)
+            inc_mode = 0;
+    }
+    double *parts = gdft_take((size_t)nthreads * (size_t)stride * sizeof(double));
+    double sums_stk[GDFT_PAD_DBL * _XC_THR_CAP];
+    const int64_t nsum = (int64_t)GDFT_PAD_DBL * nthreads;
+    double *sums = nthreads <= _XC_THR_CAP ? sums_stk : (double *)gdft_take((size_t)nsum * sizeof(double));
+    double *d_row_max = gdft_take((size_t)n * sizeof(double));
+    if (!parts || !sums || !d_row_max) {
+        gdft_arena_free(lmark);
+        return 1;
+    }
+    memset(sums, 0, (size_t)nsum * sizeof(double));
+    double d_max = xc_row_absmax(dens, n, n, d_row_max);
+    if (nspin == 2) {
+        for (int64_t i = 0; i < n; i++) {
+            const double *restrict row = dens + n2 + i * n;
+            double mx = d_row_max[i];
+            for (int64_t j = 0; j < n; j++) {
+                const double av = fabs(row[j]);
+                if (av > mx) mx = av;
+            }
+            d_row_max[i] = mx;
+            if (mx > d_max) d_max = mx;
+        }
+    }
+    const double *loc_ptrs[2] = { NULL, NULL };
+    int64_t loc_nocc[2] = { 0, 0 };
+    const double *const *use_occ = occ_ptrs;
+    const int64_t *use_nocc = nocc;
+    if (n > 0) {
+        const int64_t max_dr = (n * _XC_PAIR_OCC_NUM) / _XC_PAIR_OCC_DEN;
+        int64_t tot_loc = 0;
+        for (int64_t sp = 0; sp < nspin; sp++) {
+            if (occ_ptrs && nocc && occ_ptrs[sp] && nocc[sp] > 0 && nocc[sp] <= n)
+                tot_loc += n * nocc[sp];
+            else if (dens && max_dr > 0)
+                tot_loc += n * max_dr;
+        }
+        double *lbuf = tot_loc > 0 ? gdft_take((size_t)tot_loc * sizeof(double)) : NULL;
+        if (lbuf) {
+            int64_t off = 0, any_loc = 0;
+            for (int64_t sp = 0; sp < nspin; sp++) {
+                if (occ_ptrs && nocc && occ_ptrs[sp] && nocc[sp] > 0 && nocc[sp] <= n) {
+                    const int64_t r = localize_occ_chol(blas, n, nocc[sp], occ_ptrs[sp], lbuf + off);
+                    loc_ptrs[sp] = r > 0 ? (lbuf + off) : occ_ptrs[sp];
+                    loc_nocc[sp] = r > 0 ? r : nocc[sp];
+                    any_loc = 1;
+                    off += n * nocc[sp];
+                } else if (dens && max_dr > 0) {
+                    const int64_t r = localize_dens_chol(n, dens + sp * n2, max_dr, lbuf + off);
+                    if (r > 0) { loc_ptrs[sp] = lbuf + off; loc_nocc[sp] = r; any_loc = 1; }
+                    off += n * max_dr;
+                }
+            }
+            if (any_loc) { use_occ = loc_ptrs; use_nocc = loc_nocc; }
+        }
+    }
+    pass_inc_t ijob = {
+        .base = { .basis = basis, .grid = grid, .xc = xc, .blas = blas, .k = consts(), .nmat = nspin,
+            .level = level, .dens = dens, .d_row_max = d_row_max, .d_max = d_max, .occ = use_occ,
+            .nocc = use_nocc, .parts = parts, .sums = sums, .stride = stride, .max_na = max_na,
+            .max_np = max_np, .dens_cut = dens_cut > 0.0 ? dens_cut : _XC_DENS_CUT,
+            .any_uncached = any_uncached, .failed = 0 },
+        .inc = inc,
+        .dd_row_max = dd_row_max,
+        .inc_mode = inc_mode
+    };
+    if (use_occ && use_nocc && n > 0) {
+        int64_t tot_w = 0, nw[2] = { 0, 0 };
+        for (int64_t sp = 0; sp < nspin; sp++) {
+            if (use_occ[sp] && use_nocc[sp] > 0) {
+                nw[sp] = (use_nocc[sp] + 63) >> 6;
+                tot_w += n * nw[sp];
+            }
+        }
+        uint64_t *mbuf = tot_w > 0 ? gdft_take((size_t)tot_w * sizeof(uint64_t)) : NULL;
+        if (mbuf) {
+            int64_t moff = 0;
+            for (int64_t sp = 0; sp < nspin; sp++) {
+                if (nw[sp] > 0) {
+                    occ_build_mask(n, use_nocc[sp], use_occ[sp], _XC_OCC_CUT, mbuf + moff);
+                    ijob.base.occ_mask[sp] = mbuf + moff;
+                    ijob.base.occ_nwords[sp] = nw[sp];
+                    moff += n * nw[sp];
+                }
+            }
+        }
+    }
+    inc->npt = npt;
+    inc->nblk = grid->nblk;
+    run_pass(&ijob.base, nthreads, vpot_inc_wrk);
+    if (!ijob.base.failed) {
+        vpot_reduce_sym(vpot, parts, nspin, n, stride, blas->dsyrk != NULL, nthreads);
+        if (inc_mode) {
+#pragma omp simd
+            for (int64_t i = 0; i < nspin * n2; i++)
+                vpot[i] += inc->v_prev[i];
+            inc->steps++;
+        } else {
+            inc->valid = 1;
+            inc->steps = 0;
+            inc->n = n;
+            inc->nspin = (int)nspin;
+            inc->level = level;
+            inc->npt = npt;
+            inc->nblk = grid->nblk;
+        }
+        memcpy(inc->d_prev, dens, (size_t)(nspin * n2) * sizeof(double));
+        memcpy(inc->v_prev, vpot, (size_t)(nspin * n2) * sizeof(double));
+        tot[0] = tot[1] = 0.0;
+        for (int t = 0; t < nthreads; t++) {
+            tot[0] += sums[GDFT_PAD_DBL * t];
+            tot[1] += sums[GDFT_PAD_DBL * t + 1];
+        }
+    }
+    gdft_arena_free(lmark);
+    return ijob.base.failed;
 }
 
 int gdft_xc_vpot(const gdft_xcbas *restrict basis, const gdft_xcgrid *restrict grid, const gdft_xcfun *restrict xc, const gdft_blas *restrict blas, int64_t nspin,

@@ -129,6 +129,26 @@ static int64_t becke_cells_query(const becke_cell_list *cl, const double *atoms,
     return cnt;
 }
 
+static inline double ssf_step(double nu) {
+    if (nu <= -_SSF_A)
+        return -1.0;
+    if (nu >= _SSF_A)
+        return 1.0;
+    const double u = nu * _SSF_INV_A;
+    const double u2 = u * u;
+    return 0.0625 * u * (35.0 + u2 * (-35.0 + u2 * (21.0 - 5.0 * u2)));
+}
+
+static inline double atom_inv_dist(const double *atoms, const double *inv_dist, int64_t natom, int64_t a, int64_t b) {
+    if (inv_dist)
+        return inv_dist[a * natom + b];
+    const double rx = atoms[3 * a + 0] - atoms[3 * b + 0];
+    const double ry = atoms[3 * a + 1] - atoms[3 * b + 1];
+    const double rz = atoms[3 * a + 2] - atoms[3 * b + 2];
+    const double d = sqrt(rx * rx + ry * ry + rz * rz);
+    return d > 1e-12 ? 1.0 / d : 0.0;
+}
+
 static void becke_eval_cells(const double *pts, const int64_t *own, int64_t npt, const double *atoms, int64_t natom,
     const double *inv_dist, const double *adj, double becke_cut, double *out, int64_t nthreads) {
     if (natom <= 1) {
@@ -139,6 +159,32 @@ static void becke_eval_cells(const double *pts, const int64_t *own, int64_t npt,
     const gdft_mark gmark = gdft_arena_mark();
     becke_cell_list cl;
     becke_cells_build(&cl, atoms, natom, 10.0);
+    double *r_safe_sq = gdft_take((size_t)natom * sizeof(double));
+    if (!r_safe_sq) {
+        gdft_arena_free(gmark);
+        return;
+    }
+    for (int64_t a = 0; a < natom; a++) {
+        double rmin = 1e30;
+        const double xa = atoms[3 * a + 0], ya = atoms[3 * a + 1], za = atoms[3 * a + 2];
+        for (int64_t b = 0; b < natom; b++) {
+            if (b == a)
+                continue;
+            const double dx = xa - atoms[3 * b + 0], dy = ya - atoms[3 * b + 1], dz = za - atoms[3 * b + 2];
+            const double rab = sqrt(dx * dx + dy * dy + dz * dz);
+            const double ab = adj ? adj[a * natom + b] : 0.0;
+            double t0 = -_SSF_A;
+            if (fabs(ab) > 1e-12) {
+                const double disc = 1.0 + 4.0 * ab * (ab + _SSF_A);
+                t0 = (1.0 - sqrt(disc > 0.0 ? disc : 0.0)) / (2.0 * ab);
+            }
+            const double rs = 0.5 * (1.0 + t0) * rab;
+            if (rs < rmin)
+                rmin = rs;
+        }
+        r_safe_sq[a] = rmin > 0.0 ? (0.999999 * rmin * rmin) : 0.0;
+    }
+    const double w1 = 1.0 >= becke_cut ? 1.0 : 0.0;
     const int nth = nthreads > 0 ? (int)nthreads : 1;
     (void)nth;
     #pragma omp parallel num_threads(nth)
@@ -146,64 +192,86 @@ static void becke_eval_cells(const double *pts, const int64_t *own, int64_t npt,
         const gdft_mark tmark = gdft_arena_mark();
         int64_t *cand = gdft_take((size_t)natom * sizeof(int64_t));
         uint8_t *seen = gdft_take_zeros((size_t)natom);
-        double *r_loc = gdft_take((size_t)natom * sizeof(double));
-        double *c_loc = gdft_take((size_t)natom * sizeof(double));
+        double *r_all = gdft_take((size_t)natom * sizeof(double));
+        int64_t *act = gdft_take((size_t)natom * sizeof(int64_t));
+        double *c_act = gdft_take((size_t)natom * sizeof(double));
+        const int lok = (cand && seen && r_all && act && c_act);
         #pragma omp for schedule(guided)
         for (int64_t p = 0; p < npt; p++) {
+            if (!lok) {
+                out[p] = 0.0;
+                continue;
+            }
             const double px = pts[3 * p + 0], py = pts[3 * p + 1], pz = pts[3 * p + 2];
             const int64_t oa = own[p];
             const double dx0 = px - atoms[3 * oa + 0], dy0 = py - atoms[3 * oa + 1], dz0 = pz - atoms[3 * oa + 2];
-            const double r_min = sqrt(dx0 * dx0 + dy0 * dy0 + dz0 * dz0);
+            const double r0_sq = dx0 * dx0 + dy0 * dy0 + dz0 * dz0;
+            if (r0_sq <= r_safe_sq[oa]) {
+                out[p] = w1;
+                continue;
+            }
+            const double r_min = sqrt(r0_sq);
             const double rad = (adj ? 13.0 : 5.0) * r_min + 20.0;
-            int64_t nc = becke_cells_query(&cl, atoms, px, py, pz, rad, cand, seen);
-            int has_oa = 0;
-            for (int64_t k = 0; k < nc; k++)
-                if (cand[k] == oa) {
-                    has_oa = 1;
+            const int64_t nc = becke_cells_query(&cl, atoms, px, py, pz, rad, cand, seen);
+            double c_own = 1.0;
+            int64_t na = 0;
+            int killed = 0;
+            for (int64_t k = 0; k < nc; k++) {
+                const int64_t b = cand[k];
+                if (b == oa) {
+                    r_all[k] = r_min;
+                    continue;
+                }
+                const double dx = px - atoms[3 * b + 0], dy = py - atoms[3 * b + 1], dz = pz - atoms[3 * b + 2];
+                const double rb = sqrt(dx * dx + dy * dy + dz * dz);
+                r_all[k] = rb;
+                const double inv_r = atom_inv_dist(atoms, inv_dist, natom, oa, b);
+                const double mu = (r_min - rb) * inv_r;
+                const double nu = mu + (adj ? adj[oa * natom + b] : 0.0) * (1.0 - mu * mu);
+                if (nu >= _SSF_A) {
+                    killed = 1;
                     break;
                 }
-            if (!has_oa)
-                cand[nc++] = oa;
-            for (int64_t i = 0; i < nc; i++) {
-                const int64_t a = cand[i];
-                const double dx = px - atoms[3 * a + 0], dy = py - atoms[3 * a + 1], dz = pz - atoms[3 * a + 2];
-                r_loc[i] = sqrt(dx * dx + dy * dy + dz * dz);
-                c_loc[i] = 1.0;
-            }
-            for (int64_t i = 0; i < nc; i++) {
-                const int64_t a = cand[i];
-                for (int64_t j = i + 1; j < nc; j++) {
-                    const int64_t b = cand[j];
-                    double inv_r;
-                    if (inv_dist) {
-                        inv_r = inv_dist[a * natom + b];
-                    } else {
-                        const double rx = atoms[3 * a + 0] - atoms[3 * b + 0];
-                        const double ry = atoms[3 * a + 1] - atoms[3 * b + 1];
-                        const double rz = atoms[3 * a + 2] - atoms[3 * b + 2];
-                        const double d = sqrt(rx * rx + ry * ry + rz * rz);
-                        inv_r = d > 1e-12 ? 1.0 / d : 0.0;
+                if (nu > -_SSF_A) {
+                    const double m = ssf_step(nu);
+                    c_own *= 0.5 - 0.5 * m;
+                    const double cb = 0.5 + 0.5 * m;
+                    if (cb > 0.0) {
+                        act[na] = k;
+                        c_act[na] = cb;
+                        na++;
                     }
-                    const double mu = (r_loc[i] - r_loc[j]) * inv_r;
-                    const double nu = mu + (adj ? adj[a * natom + b] : 0.0) * (1.0 - mu * mu);
-                    double m;
-                    if (nu <= -_SSF_A)
-                        m = -1.0;
-                    else if (nu >= _SSF_A)
-                        m = 1.0;
-                    else {
-                        const double u = nu * _SSF_INV_A, u2 = u * u;
-                        m = 0.0625 * u * (35.0 + u2 * (-35.0 + u2 * (21.0 - 5.0 * u2)));
-                    }
-                    c_loc[i] *= 0.5 - 0.5 * m;
-                    c_loc[j] *= 0.5 + 0.5 * m;
                 }
             }
-            double sum = 0.0, c_own = 0.0;
-            for (int64_t i = 0; i < nc; i++) {
-                sum += c_loc[i];
-                if (cand[i] == oa)
-                    c_own = c_loc[i];
+            if (killed || c_own == 0.0) {
+                out[p] = 0.0;
+                continue;
+            }
+            if (na == 0) {
+                out[p] = w1;
+                continue;
+            }
+            double sum = c_own;
+            for (int64_t i = 0; i < na; i++) {
+                const int64_t ki = act[i];
+                const int64_t a = cand[ki];
+                const double ra = r_all[ki];
+                double ca = c_act[i];
+                for (int64_t j = 0; j < nc; j++) {
+                    const int64_t b = cand[j];
+                    if (b == a || b == oa)
+                        continue;
+                    const double inv_r = atom_inv_dist(atoms, inv_dist, natom, a, b);
+                    const double mu = (ra - r_all[j]) * inv_r;
+                    const double nu = mu + (adj ? adj[a * natom + b] : 0.0) * (1.0 - mu * mu);
+                    if (nu >= _SSF_A) {
+                        ca = 0.0;
+                        break;
+                    }
+                    if (nu > -_SSF_A)
+                        ca *= 0.5 - 0.5 * ssf_step(nu);
+                }
+                sum += ca;
             }
             const double wp = sum > 1e-30 ? (c_own / sum) : 0.0;
             out[p] = wp >= becke_cut ? wp : 0.0;
