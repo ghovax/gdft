@@ -5528,7 +5528,7 @@ O      0.60855   1.87858   2.56651
     MoleculeSpec(
         name="h6_wire",
         tier="tiny",
-        basis="aug-cc-pvdz",
+        basis="sto-3g",
         atoms="""
 H      0.00000   0.00000   0.00000
 H      0.95000   0.00000   0.00000
@@ -5552,7 +5552,7 @@ H      4.80000   0.00000   0.00000
     MoleculeSpec(
         name="li6_wire",
         tier="tiny",
-        basis="6-311g**",
+        basis="sto-3g",
         atoms="""
 Li     0.00000   0.00000   0.00000
 Li     2.80000   0.00000   0.00000
@@ -5958,7 +5958,7 @@ N     0.85727    2.93164    2.78347
     MoleculeSpec(
         name="li4h2_wire_c1",
         tier="tiny",
-        basis="tzvp",
+        basis="sto-3g",
         atoms="""
 Li   0.00000    0.18000    0.09000
 Li   2.55000    0.62000    0.45000

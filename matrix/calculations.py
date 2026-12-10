@@ -6916,14 +6916,27 @@ def calc_negf_ballistic_iv(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]
 
     mf = gdft.scf.RHF(mol)
     mf.kernel()
+    aos = mol.aoslice_by_atom()
+
+    def _atom_aos(atom_ids: list[int]) -> list[int]:
+        out: list[int] = []
+        for aid in atom_ids:
+            out.extend(range(int(aos[aid, 2]), int(aos[aid, 3])))
+        return out
+
+    left_bulk_ao = _atom_aos(spec.extra.get("left_bulk_atoms", [0]))
+    left_ao = _atom_aos(spec.extra.get("left_atoms", [1]))
+    dev_ao = _atom_aos(spec.extra.get("dev_atoms", list(range(2, mol.natm - 2))))
+    right_ao = _atom_aos(spec.extra.get("right_atoms", [mol.natm - 2]))
+    right_bulk_ao = _atom_aos(spec.extra.get("right_bulk_atoms", [mol.natm - 1]))
     cfg = negf.NEGFConfig(sr_tol=1e-12, eta=1e-5, temp_k=300.0, n_quad=64, nthreads=2)
     junc = negf.NEGF.partition_scf(
         mf,
-        left_ao=spec.extra["left_ao"],
-        dev_ao=spec.extra["dev_ao"],
-        right_ao=spec.extra["right_ao"],
-        left_bulk_ao=spec.extra["left_bulk_ao"],
-        right_bulk_ao=spec.extra["right_bulk_ao"],
+        left_ao=left_ao,
+        dev_ao=dev_ao,
+        right_ao=right_ao,
+        left_bulk_ao=left_bulk_ao,
+        right_bulk_ao=right_bulk_ao,
         cfg=cfg,
     )
     nocc = int(mol.nelectron // 2)
@@ -6935,7 +6948,7 @@ def calc_negf_ballistic_iv(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]
     g_ef = float(junc.conductance(e_fermi))
     biases = np.linspace(-0.2, 0.2, 9)
     iv = junc.iv(e_fermi, biases)
-    nd = len(spec.extra["dev_ao"])
+    nd = len(dev_ao)
     i0, i1 = spec.extra.get("ep_pair", [0, min(1, nd - 1)])
     ep_mats = np.zeros((1, nd, nd), dtype=np.complex128)
     ep_mats[0, i0, i1] = 0.04
