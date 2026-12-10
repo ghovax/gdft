@@ -120,11 +120,12 @@ def _parse_single_log_job(
 
         mf = _RE_FREQ.match(ln)
         if mf:
-            for tok in mf.group(1).split():
-                try:
-                    frequencies.append(_to_float(tok))
-                except ValueError:
-                    pass
+            raw_f = mf.group(1)
+            if "D" in raw_f or "d" in raw_f:
+                raw_f = raw_f.replace("D", "E").replace("d", "e")
+            f_arr = np.fromstring(raw_f, sep=" ", dtype=np.float64)
+            if f_arr.size > 0:
+                frequencies.extend(f_arr.tolist())
 
         me = _RE_EXC.search(ln)
         if me:
@@ -146,26 +147,36 @@ def _parse_single_log_job(
                 )
 
         if "Forces (Hartrees/Bohr)" in ln:
-            vecs: list[list[float]] = []
             j = i + 1
             while j < n and not lines[j].strip().startswith("---"):
                 j += 1
             j += 1
+            j0 = j
             while j < n:
                 row = lines[j].strip()
                 if row.startswith("---") or not row:
                     break
-                parts = row.split()
-                if len(parts) >= 5:
-                    try:
-                        int(parts[0])
-                        int(parts[1])
-                        vecs.append([_to_float(parts[2]), _to_float(parts[3]), _to_float(parts[4])])
-                    except ValueError:
-                        break
                 j += 1
-            if vecs:
-                forces.append({"vectors": vecs})
+            if j > j0:
+                chunk = " ".join(lines[j0:j])
+                if "D" in chunk or "d" in chunk:
+                    chunk = chunk.replace("D", "E").replace("d", "e")
+                raw_arr = np.fromstring(chunk, sep=" ", dtype=np.float64)
+                if raw_arr.size > 0 and raw_arr.size % 5 == 0:
+                    forces.append({"vectors": raw_arr.reshape(-1, 5)[:, 2:5].tolist()})
+                else:
+                    vecs: list[list[float]] = []
+                    for rln in lines[j0:j]:
+                        parts = rln.split()
+                        if len(parts) >= 5:
+                            try:
+                                int(parts[0])
+                                int(parts[1])
+                                vecs.append([_to_float(parts[2]), _to_float(parts[3]), _to_float(parts[4])])
+                            except ValueError:
+                                break
+                    if vecs:
+                        forces.append({"vectors": vecs})
             i = j
             continue
         i += 1
@@ -442,17 +453,26 @@ def parse_fchk(text: str) -> dict[str, Any]:
                     i += 1
                 joined = "".join(raw)
                 out[key] = [joined[k : k + 12].strip() for k in range(0, min(len(joined), count * 12), 12)]
+            elif kind in ("R", "I"):
+                i0 = i
+                tok_count = 0
+                while i < n and tok_count < count:
+                    tok_count += len(lines[i].split())
+                    i += 1
+                chunk = " ".join(lines[i0:i])
+                if kind == "R":
+                    if "D" in chunk or "d" in chunk:
+                        chunk = chunk.replace("D", "E").replace("d", "e")
+                    arr = np.fromstring(chunk, sep=" ", dtype=np.float64)[:count]
+                else:
+                    arr = np.fromstring(chunk, sep=" ", dtype=np.int64)[:count]
+                out[key] = arr.tolist()
             else:
                 while i < n and len(vals) < count:
                     for tok in lines[i].split():
                         if len(vals) >= count:
                             break
-                        if kind == "I":
-                            vals.append(int(tok))
-                        elif kind == "R":
-                            vals.append(_to_float(tok))
-                        else:
-                            vals.append(tok.upper() == "T")
+                        vals.append(tok.upper() == "T")
                     i += 1
                 out[key] = vals
             continue

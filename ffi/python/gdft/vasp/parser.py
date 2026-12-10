@@ -364,11 +364,33 @@ def parse_incar(text: str) -> dict[str, Any]:
     return tags
 
 
+_NUM_START = frozenset("0123456789+-.")
+
+
+def _fromstring_fortran(chunk: str) -> np.ndarray:
+    """Parse whitespace-separated Fortran/C float block via C-backed ``np.fromstring``."""
+    if not chunk:
+        return np.zeros(0, dtype=np.float64)
+    if "D" in chunk or "d" in chunk:
+        chunk = chunk.replace("D", "E").replace("d", "e")
+    return np.fromstring(chunk, sep=" ", dtype=np.float64)
+
+
 def _parse_floats_from_lines(lines: Sequence[str], start: int, count: int) -> tuple[np.ndarray, int]:
     """Read ``count`` float64 numbers across consecutive lines starting at ``start``."""
-    vals: list[float] = []
+    if count <= 0:
+        return np.zeros(0, dtype=np.float64), start
     idx = start
     nlines = len(lines)
+    tok_count = 0
+    while idx < nlines and tok_count < count:
+        tok_count += len(lines[idx].split())
+        idx += 1
+    arr = _fromstring_fortran(" ".join(lines[start:idx]))
+    if arr.size >= count:
+        return np.ascontiguousarray(arr[:count], dtype=np.float64), idx
+    vals: list[float] = []
+    idx = start
     while idx < nlines and len(vals) < count:
         for tok in _FLOAT_TOKEN_RE.findall(lines[idx]):
             vals.append(float(tok.replace("D", "E").replace("d", "e")))
@@ -511,28 +533,40 @@ def parse_poscar(text: str, *, species: Sequence[str] | None = None) -> Poscar:
         )
     idx += 1
 
-    coords = np.zeros((natm, 3), dtype=np.float64)
+    if idx + natm > len(lines):
+        raise GDFTValidationError(
+            f"POSCAR truncated at atom {len(lines) - idx + 1} of {natm}",
+            code=ffi.GDFT_ERR_PARAM,
+            field="poscar",
+        )
+    atom_slice = lines[idx : idx + natm]
     sd_mask = np.ones((natm, 3), dtype=bool) if has_sd else None
-    for i in range(natm):
-        if idx + i >= len(lines):
-            raise GDFTValidationError(
-                f"POSCAR truncated at atom {i + 1} of {natm}",
-                code=ffi.GDFT_ERR_PARAM,
-                field="poscar",
-            )
-        parts = lines[idx + i].split()
-        if len(parts) < 3:
-            raise GDFTValidationError(
-                f"POSCAR atom {i + 1} has fewer than 3 coordinates",
-                code=ffi.GDFT_ERR_PARAM,
-                field="poscar",
-            )
-        coords[i] = [float(p.replace("D", "E").replace("d", "e")) for p in parts[:3]]
-        if has_sd and sd_mask is not None:
-            if len(parts) >= 6:
-                sd_mask[i] = [parts[3 + d].upper().startswith("T") for d in range(3)]
-            else:
-                sd_mask[i] = [True, True, True]
+    coords: np.ndarray | None = None
+    if not has_sd and natm > 0:
+        cand_flat = _fromstring_fortran(" ".join(atom_slice))
+        if cand_flat.size == 3 * natm:
+            coords = cand_flat.reshape(natm, 3)
+    if coords is None:
+        tok_rows: list[list[str]] = []
+        for i, ln in enumerate(atom_slice):
+            parts = ln.split()
+            if len(parts) < 3:
+                raise GDFTValidationError(
+                    f"POSCAR atom {i + 1} has fewer than 3 coordinates",
+                    code=ffi.GDFT_ERR_PARAM,
+                    field="poscar",
+                )
+            tok_rows.append(parts)
+            if has_sd and sd_mask is not None:
+                if len(parts) >= 6:
+                    sd_mask[i] = [parts[3 + d].upper().startswith("T") for d in range(3)]
+                else:
+                    sd_mask[i] = [True, True, True]
+        coords = (
+            _fromstring_fortran(" ".join(f"{r[0]} {r[1]} {r[2]}" for r in tok_rows)).reshape(natm, 3)
+            if natm > 0
+            else np.zeros((0, 3), dtype=np.float64)
+        )
     idx += natm
 
     if direct:
@@ -553,17 +587,12 @@ def parse_poscar(text: str, *, species: Sequence[str] | None = None) -> Poscar:
             velocities_direct = vel_header[0].lower() == "d"
             idx += 1
         # Check if next natm lines contain 3 floats each
-        if idx + natm <= len(lines):
-            cand = np.zeros((natm, 3), dtype=np.float64)
-            ok = True
-            for i in range(natm):
-                parts = lines[idx + i].split()
-                if len(parts) < 3 or not all(_FORTRAN_FLOAT_RE.match(p) for p in parts[:3]):
-                    ok = False
-                    break
-                cand[i] = [float(p.replace("D", "E").replace("d", "e")) for p in parts[:3]]
-            if ok:
-                velocities = cand
+        if idx + natm <= len(lines) and natm > 0:
+            vel_slice = lines[idx : idx + natm]
+            if all(ln.lstrip() and ln.lstrip()[0] in _NUM_START for ln in vel_slice):
+                cand_flat = _fromstring_fortran(" ".join(vel_slice))
+                if cand_flat.size == 3 * natm:
+                    velocities = cand_flat.reshape(natm, 3)
 
     return Poscar(
         comment=comment,
@@ -918,38 +947,60 @@ def _parse_psctr_params(lines: Sequence[str], sp: PotcarSpecies) -> None:
 
 
 def _collect_floats_until(lines: Sequence[str], start: int, stop_markers: Sequence[str]) -> tuple[np.ndarray, int]:
-    """Read float64 numbers from ``lines[start:]`` until a line matches any marker or non-numeric text."""
-    vals: list[float] = []
+    """Collect all float lines from ``lines[start:]`` until a non-numeric line or stop marker."""
+    _ = stop_markers
     idx = start
-    nlines = len(lines)
-    while idx < nlines:
-        s = lines[idx].strip()
+    n = len(lines)
+    num_start = _NUM_START
+    while idx < n:
+        s = lines[idx].lstrip()
         if not s:
             idx += 1
             continue
-        low = s.lower()
-        if any(m in low for m in stop_markers):
+        if s[0] not in num_start:
             break
-        toks = s.split()
-        if not all(_FORTRAN_FLOAT_RE.match(t) for t in toks):
-            break
-        for t in toks:
-            vals.append(float(t.replace("D", "E").replace("d", "e")))
         idx += 1
-    return np.asarray(vals, dtype=np.float64), idx
+    if idx <= start:
+        return np.zeros(0, dtype=np.float64), idx
+    arr = _fromstring_fortran(" ".join(lines[start:idx]))
+    return arr, idx
+
+
+_POTCAR_ALPHA_LINE_RE = re.compile(r"^[ \t]*[A-Za-z]", re.MULTILINE)
+
+
+def _slice_floats_until_alpha(block: str, pos: int) -> tuple[np.ndarray, int]:
+    """Parse all consecutive numeric lines starting at byte offset ``pos`` via C-regex + ``np.fromstring``."""
+    m = _POTCAR_ALPHA_LINE_RE.search(block, pos)
+    end = m.start() if m else len(block)
+    chunk = block[pos:end]
+    if not chunk or not chunk.strip():
+        return np.zeros(0, dtype=np.float64), end
+    return _fromstring_fortran(chunk), end
+
+
+def _next_line(block: str, pos: int) -> tuple[str, int]:
+    """Return ``(line, next_pos)`` starting at ``pos`` without splitting the whole document."""
+    nl = block.find("\n", pos)
+    if nl < 0:
+        return block[pos:], len(block)
+    return block[pos:nl], nl + 1
 
 
 def _parse_single_potcar(block: str) -> PotcarSpecies:
     """Parse one species block (between ``End of Dataset`` markers) from a VASP ``POTCAR``."""
-    lines = [ln for ln in block.splitlines()]
-    # Skip leading blank lines
-    first_idx = 0
-    while first_idx < len(lines) and not lines[first_idx].strip():
-        first_idx += 1
-    if first_idx >= len(lines):
+    n = len(block)
+    pos = 0
+    header = ""
+    while pos < n:
+        ln, pos = _next_line(block, pos)
+        st = ln.strip()
+        if st:
+            header = st
+            break
+    if not header:
         raise GDFTValidationError("empty POTCAR species block", code=ffi.GDFT_ERR_PARAM, field="potcar")
 
-    header = lines[first_idx].strip()
     sp = PotcarSpecies(header=header)
     htoks = header.split()
     if len(htoks) >= 2:
@@ -960,58 +1011,60 @@ def _parse_single_potcar(block: str) -> PotcarSpecies:
         sp.element = _canonical_element(htoks[0])
 
     # Line after header is zval in standard VASP POTCAR
-    if first_idx + 1 < len(lines):
-        m = _FLOAT_TOKEN_RE.search(lines[first_idx + 1])
+    if pos < n:
+        ln2, pos2 = _next_line(block, pos)
+        m = _FLOAT_TOKEN_RE.search(ln2)
         if m:
             sp.zval = float(m.group(0))
+            pos = pos2
 
-    # Locate PSCTR header block
+    # Parse PSCTR header block (only a few dozen lines at the top of each species)
+    low_head_end = block.find("local part", pos)
+    if low_head_end < 0:
+        low_head_end = block.lower().find("local part", pos)
+    head_slice = block[pos:low_head_end] if low_head_end >= 0 else block[pos:]
+    head_lines = head_slice.splitlines()
     psctr_start = -1
     psctr_end = -1
-    for i in range(first_idx, len(lines)):
-        low = lines[i].strip().lower()
-        if "parameters from psctr" in low:
-            psctr_start = i + 1
-        elif "end of psctr-controll" in low or "end of psctr-control" in low:
-            psctr_end = i
+    for idx_h, hln in enumerate(head_lines):
+        low_h = hln.strip().lower()
+        if "parameters from psctr" in low_h:
+            psctr_start = idx_h + 1
+        elif "end of psctr-controll" in low_h or "end of psctr-control" in low_h:
+            psctr_end = idx_h
             break
     if psctr_start >= 0:
-        end_i = psctr_end if psctr_end > psctr_start else len(lines)
-        _parse_psctr_params(lines[psctr_start:end_i], sp)
+        end_i = psctr_end if psctr_end > psctr_start else len(head_lines)
+        _parse_psctr_params(head_lines[psctr_start:end_i], sp)
 
-    # Parse Description and Atomic configuration inside or right after PSCTR
-    i = first_idx
-    nlines = len(lines)
-    while i < nlines:
-        s = lines[i].strip()
-        low = s.lower()
-
-        if low.startswith("atomic configuration"):
-            i += 1
-            if i < nlines and lines[i].split() and _INT_RE.match(lines[i].split()[0]):
-                n_cfg = int(lines[i].split()[0])
-                i += 1
-                # Skip column header if present ("n l j E occ.")
-                if i < nlines and not _INT_RE.match(lines[i].strip().split()[0]):
-                    i += 1
+    # Parse Atomic configuration and Description from header lines
+    ih = 0
+    nh = len(head_lines)
+    while ih < nh:
+        low_h = head_lines[ih].strip().lower()
+        if low_h.startswith("atomic configuration"):
+            ih += 1
+            if ih < nh and head_lines[ih].split() and _INT_RE.match(head_lines[ih].split()[0]):
+                n_cfg = int(head_lines[ih].split()[0])
+                ih += 1
+                if ih < nh and head_lines[ih].split() and not _INT_RE.match(head_lines[ih].split()[0]):
+                    ih += 1
                 for _ in range(n_cfg):
-                    if i >= nlines:
+                    if ih >= nh:
                         break
-                    toks = lines[i].split()
+                    toks = head_lines[ih].split()
                     if len(toks) >= 5 and _INT_RE.match(toks[0]) and _INT_RE.match(toks[1]):
                         sp.atomic_config.append((int(toks[0]), int(toks[1]), float(toks[4]), float(toks[3])))
                     elif len(toks) >= 4 and _INT_RE.match(toks[0]) and _INT_RE.match(toks[1]):
                         sp.atomic_config.append((int(toks[0]), int(toks[1]), float(toks[3]), float(toks[2])))
-                    i += 1
+                    ih += 1
                 continue
-
-        if low == "description":
-            i += 1
-            # Skip header line ("l E TYP RCUT TYP RCUT")
-            if i < nlines and ("rcut" in lines[i].lower() or "typ" in lines[i].lower()):
-                i += 1
-            while i < nlines:
-                toks = lines[i].split()
+        if low_h == "description":
+            ih += 1
+            if ih < nh and ("rcut" in head_lines[ih].lower() or "typ" in head_lines[ih].lower()):
+                ih += 1
+            while ih < nh:
+                toks = head_lines[ih].split()
                 if not toks or not _INT_RE.match(toks[0]):
                     break
                 if len(toks) >= 4:
@@ -1022,109 +1075,94 @@ def _parse_single_potcar(block: str) -> PotcarSpecies:
                     typ2 = int(toks[4]) if len(toks) >= 6 and _INT_RE.match(toks[4]) else None
                     rcut2 = float(toks[5]) if len(toks) >= 6 else None
                     sp.channels.append(PotcarChannel(l=l_val, e_ref=e_ref, typ=typ, rcut=rcut, typ2=typ2, rcut2=rcut2))
-                i += 1
+                ih += 1
             continue
+        ih += 1
+
+    # Fast C-regex scan of large numeric sections from raw string (zero splitlines on data!)
+    pos = low_head_end if low_head_end >= 0 else n
+    while pos < n:
+        ln, next_p = _next_line(block, pos)
+        s = ln.strip()
+        if not s:
+            pos = next_p
+            continue
+        low = s.lower()
 
         if low == "local part":
-            i += 1
-            if i < nlines and _FORTRAN_FLOAT_RE.match(lines[i].strip()):
-                sp.v_loc_qmax = float(lines[i].strip().replace("D", "E").replace("d", "e"))
-                i += 1
-            arr, i = _collect_floats_until(
-                lines,
-                i,
-                (
-                    "gradient corrections",
-                    "core charge-density",
-                    "kinetic energy",
-                    "atomic pseudo",
-                    "non local part",
-                    "paw radial sets",
-                ),
-            )
-            sp.v_loc_q = arr
+            pos = next_p
+            if pos < n:
+                qln, qnext = _next_line(block, pos)
+                qs = qln.strip()
+                if _FORTRAN_FLOAT_RE.match(qs):
+                    sp.v_loc_qmax = float(qs.replace("D", "E").replace("d", "e"))
+                    pos = qnext
+            sp.v_loc_q, pos = _slice_floats_until_alpha(block, pos)
             continue
 
         if low.startswith("core charge-density (partial)"):
-            i += 1
-            arr, i = _collect_floats_until(
-                lines,
-                i,
-                ("kinetic energy", "atomic pseudo", "non local part", "paw radial sets"),
-            )
-            sp.core_charge_q = arr
+            sp.core_charge_q, pos = _slice_floats_until_alpha(block, next_p)
             continue
 
         if low.startswith("kinetic energy density (partial)"):
-            i += 1
-            arr, i = _collect_floats_until(
-                lines,
-                i,
-                ("atomic pseudo", "non local part", "paw radial sets"),
-            )
-            sp.tau_core_q = arr
+            sp.tau_core_q, pos = _slice_floats_until_alpha(block, next_p)
             continue
 
         if low.startswith("atomic pseudo charge-density"):
-            i += 1
-            arr, i = _collect_floats_until(
-                lines,
-                i,
-                ("non local part", "paw radial sets"),
-            )
-            sp.atomic_ps_rho_q = arr
+            sp.atomic_ps_rho_q, pos = _slice_floats_until_alpha(block, next_p)
             continue
 
         if low == "non local part":
-            i += 1
-            while i < nlines:
-                s_nl = lines[i].strip()
-                low_nl = s_nl.lower()
+            pos = next_p
+            while pos < n:
+                nln, nnext = _next_line(block, pos)
+                s_nl = nln.strip()
                 if not s_nl:
-                    i += 1
+                    pos = nnext
                     continue
+                low_nl = s_nl.lower()
                 if low_nl.startswith(("paw radial sets", "end of dataset")):
                     break
                 if low_nl == "non local part":
-                    i += 1
+                    pos = nnext
                     continue
                 toks = s_nl.split()
-                # Channel header: "l  nproj  rmax_proj"
                 if len(toks) >= 3 and _INT_RE.match(toks[0]) and _INT_RE.match(toks[1]):
                     l_ch = int(toks[0])
                     nproj = int(toks[1])
                     rmax_proj = float(toks[2].replace("D", "E").replace("d", "e"))
-                    i += 1
-                    dij_flat, i = _parse_floats_from_lines(lines, i, nproj * nproj)
+                    pos = nnext
+                    dij_flat, pos = _slice_floats_until_alpha(block, pos)
                     dij0 = (
-                        dij_flat.reshape(nproj, nproj)
-                        if dij_flat.size == nproj * nproj
+                        dij_flat[: nproj * nproj].reshape(nproj, nproj)
+                        if dij_flat.size >= nproj * nproj
                         else np.zeros((nproj, nproj), dtype=np.float64)
                     )
                     beta_q_list: list[np.ndarray] = []
                     beta_r_list: list[np.ndarray] = []
                     for _ in range(nproj):
-                        # Advance to Reciprocal Space Part
-                        while i < nlines and "reciprocal space part" not in lines[i].lower():
-                            if "paw radial sets" in lines[i].lower() or "non local part" in lines[i].lower():
+                        while pos < n:
+                            bln, bnext = _next_line(block, pos)
+                            blow = bln.strip().lower()
+                            if "reciprocal space part" in blow:
+                                bq, pos = _slice_floats_until_alpha(block, bnext)
+                                beta_q_list.append(bq)
                                 break
-                            i += 1
-                        if i < nlines and "reciprocal space part" in lines[i].lower():
-                            i += 1
-                            bq, i = _collect_floats_until(
-                                lines,
-                                i,
-                                ("real space part", "reciprocal space part", "non local part", "paw radial sets"),
-                            )
-                            beta_q_list.append(bq)
-                        if i < nlines and "real space part" in lines[i].lower():
-                            i += 1
-                            br, i = _collect_floats_until(
-                                lines,
-                                i,
-                                ("reciprocal space part", "non local part", "paw radial sets"),
-                            )
-                            beta_r_list.append(br)
+                            if blow.startswith(("paw radial sets", "non local part", "end of dataset")):
+                                break
+                            pos = bnext
+                        while pos < n:
+                            bln, bnext = _next_line(block, pos)
+                            blow = bln.strip().lower()
+                            if "real space part" in blow:
+                                br, pos = _slice_floats_until_alpha(block, bnext)
+                                beta_r_list.append(br)
+                                break
+                            if blow.startswith(
+                                ("reciprocal space part", "non local part", "paw radial sets", "end of dataset")
+                            ):
+                                break
+                            pos = bnext
                     nq_len = max((len(x) for x in beta_q_list), default=0)
                     nr_len = max((len(x) for x in beta_r_list), default=0)
                     beta_q = np.zeros((nproj, nq_len), dtype=np.float64)
@@ -1144,79 +1182,60 @@ def _parse_single_potcar(block: str) -> PotcarSpecies:
                         )
                     )
                     continue
-                i += 1
+                pos = nnext
             continue
 
         if low.startswith("paw radial sets"):
             paw = PotcarPawRadial()
-            i += 1
-            if i < nlines:
-                toks = lines[i].split()
+            pos = next_p
+            if pos < n:
+                pln, pnext = _next_line(block, pos)
+                toks = pln.split()
                 if len(toks) >= 3 and _INT_RE.match(toks[0]):
                     paw.nmax = int(toks[0])
                     paw.rmax = float(toks[1].replace("D", "E").replace("d", "e"))
                     paw.step_h = float(toks[2].replace("D", "E").replace("d", "e"))
-                    i += 1
-            paw_stop = (
-                "augmentation charges",
-                "grid",
-                "aepotential",
-                "core charge-density",
-                "kinetic energy-density",
-                "mkinetic energy-density",
-                "pspotential valence only",
-                "pseudo wavefunction",
-                "ae wavefunction",
-                "end of dataset",
-            )
-            while i < nlines:
-                s_p = lines[i].strip()
-                low_p = s_p.lower()
+                    pos = pnext
+            while pos < n:
+                pln, pnext = _next_line(block, pos)
+                low_p = pln.strip().lower()
                 if low_p.startswith("end of dataset"):
+                    pos = pnext
                     break
                 if low_p.startswith("augmentation charges"):
-                    i += 1
-                    paw.aug_charges, i = _collect_floats_until(lines, i, paw_stop)
+                    paw.aug_charges, pos = _slice_floats_until_alpha(block, pnext)
                     continue
                 if low_p == "grid":
-                    i += 1
-                    paw.rgrid, i = _collect_floats_until(lines, i, paw_stop)
+                    paw.rgrid, pos = _slice_floats_until_alpha(block, pnext)
                     continue
                 if low_p.startswith("aepotential"):
-                    i += 1
-                    paw.ae_pot, i = _collect_floats_until(lines, i, paw_stop)
+                    paw.ae_pot, pos = _slice_floats_until_alpha(block, pnext)
                     continue
                 if low_p.startswith("core charge-density (pseudized)"):
-                    i += 1
-                    paw.ps_core_rho, i = _collect_floats_until(lines, i, paw_stop)
+                    paw.ps_core_rho, pos = _slice_floats_until_alpha(block, pnext)
                     continue
                 if low_p.startswith("core charge-density"):
-                    i += 1
-                    paw.core_rho, i = _collect_floats_until(lines, i, paw_stop)
+                    paw.core_rho, pos = _slice_floats_until_alpha(block, pnext)
                     continue
                 if low_p.startswith(("kinetic energy-density", "mkinetic energy-density")):
-                    i += 1
-                    paw.tau_core, i = _collect_floats_until(lines, i, paw_stop)
+                    paw.tau_core, pos = _slice_floats_until_alpha(block, pnext)
                     continue
                 if low_p.startswith("pspotential valence only"):
-                    i += 1
-                    paw.ps_pot_val, i = _collect_floats_until(lines, i, paw_stop)
+                    paw.ps_pot_val, pos = _slice_floats_until_alpha(block, pnext)
                     continue
                 if low_p.startswith("pseudo wavefunction"):
-                    i += 1
-                    arr, i = _collect_floats_until(lines, i, paw_stop)
+                    arr, pos = _slice_floats_until_alpha(block, pnext)
                     paw.ps_waves.append(arr)
                     continue
                 if low_p.startswith("ae wavefunction"):
-                    i += 1
-                    arr, i = _collect_floats_until(lines, i, paw_stop)
+                    arr, pos = _slice_floats_until_alpha(block, pnext)
                     paw.ae_waves.append(arr)
                     continue
-                i += 1
+                pos = pnext
             sp.paw_radial = paw
             continue
 
-        i += 1
+        pos = next_p
 
     return sp
 

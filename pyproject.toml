@@ -63,6 +63,7 @@ Issues = "https://github.com/ghovax/gdft/issues"
 [project.scripts]
 g16 = "gdft.g16.__main__:main"
 formchk = "gdft.g16.formchk:main"
+gdft-vasp = "gdft.vasp.__main__:main"
 
 [tool.scikit-build]
 cmake.build-type = "Release"

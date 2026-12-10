@@ -147,6 +147,100 @@ class _UPFStruct(ctypes.Structure):
     ]
 
 
+class _TabPPStruct(ctypes.Structure):
+    _fields_ = [
+        ("z_valence", ctypes.c_double),
+        ("nq_loc", ctypes.c_int),
+        ("dq_loc", ctypes.c_double),
+        ("v_loc_q", ctypes.POINTER(ctypes.c_double)),
+        ("r_loc_lr", ctypes.c_double),
+        ("nq_nl", ctypes.c_int),
+        ("dq_nl", ctypes.c_double),
+        ("nproj", ctypes.c_int),
+        ("proj_l", ctypes.POINTER(ctypes.c_int)),
+        ("dij0", ctypes.POINTER(ctypes.c_double)),
+        ("beta_q", ctypes.POINTER(ctypes.c_double)),
+        ("nq_core", ctypes.c_int),
+        ("dq_core", ctypes.c_double),
+        ("rho_core_q", ctypes.POINTER(ctypes.c_double)),
+    ]
+
+
+class TabulatedPP:
+    """Tabulated reciprocal-space POTCAR/PAW potential in Hartree atomic units.
+
+    Holds contiguous NumPy buffers backing a C11 ``gdft_pw_tab_pp`` struct so
+    the plane-wave DFT engine evaluates user-supplied ``POTCAR`` potentials
+    natively in C11.
+    """
+
+    def __init__(
+        self,
+        *,
+        z_valence: float,
+        v_loc_q: Any = None,
+        dq_loc: float = 0.0,
+        r_loc_lr: float = 0.0,
+        proj_l: Any = None,
+        dij0: Any = None,
+        beta_q: Any = None,
+        dq_nl: float = 0.0,
+        rho_core_q: Any = None,
+        dq_core: float = 0.0,
+    ) -> None:
+        """Create a C11-ready tabulated reciprocal-space pseudopotential."""
+        self.z_valence = float(z_valence)
+        self.r_loc_lr = float(r_loc_lr)
+        self.dq_loc = float(dq_loc)
+        self.dq_nl = float(dq_nl)
+        self.dq_core = float(dq_core)
+
+        self.v_loc_q = (
+            np.ascontiguousarray(v_loc_q, dtype=np.float64).ravel()
+            if v_loc_q is not None and np.asarray(v_loc_q).size > 0
+            else np.zeros(0, dtype=np.float64)
+        )
+        self.proj_l = (
+            np.ascontiguousarray(proj_l, dtype=np.int32).ravel()
+            if proj_l is not None and np.asarray(proj_l).size > 0
+            else np.zeros(0, dtype=np.int32)
+        )
+        nproj = int(self.proj_l.size)
+        if nproj > 0 and dij0 is not None and beta_q is not None:
+            self.dij0 = np.ascontiguousarray(dij0, dtype=np.float64).reshape(nproj, nproj)
+            self.beta_q = np.ascontiguousarray(beta_q, dtype=np.float64).reshape(nproj, -1)
+        else:
+            nproj = 0
+            self.proj_l = np.zeros(0, dtype=np.int32)
+            self.dij0 = np.zeros((0, 0), dtype=np.float64)
+            self.beta_q = np.zeros((0, 0), dtype=np.float64)
+        self.rho_core_q = (
+            np.ascontiguousarray(rho_core_q, dtype=np.float64).ravel()
+            if rho_core_q is not None and np.asarray(rho_core_q).size > 0
+            else np.zeros(0, dtype=np.float64)
+        )
+
+        st = _TabPPStruct()
+        st.z_valence = self.z_valence
+        st.r_loc_lr = self.r_loc_lr
+        if self.v_loc_q.size >= 2 and self.dq_loc > 0.0:
+            st.nq_loc = int(self.v_loc_q.size)
+            st.dq_loc = self.dq_loc
+            st.v_loc_q = self.v_loc_q.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        if nproj > 0 and self.beta_q.shape[1] >= 2 and self.dq_nl > 0.0:
+            st.nq_nl = int(self.beta_q.shape[1])
+            st.dq_nl = self.dq_nl
+            st.nproj = nproj
+            st.proj_l = self.proj_l.ctypes.data_as(ctypes.POINTER(ctypes.c_int))
+            st.dij0 = self.dij0.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            st.beta_q = self.beta_q.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        if self.rho_core_q.size >= 2 and self.dq_core > 0.0:
+            st.nq_core = int(self.rho_core_q.size)
+            st.dq_core = self.dq_core
+            st.rho_core_q = self.rho_core_q.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+        self._struct = st
+
+
 class _PWConfig(ctypes.Structure):
     _fields_ = [
         ("lattice", ctypes.c_double * 9),
@@ -182,6 +276,7 @@ class _PWConfig(ctypes.Structure):
         ("n_dos", ctypes.c_int),
         ("dos_emin", ctypes.c_double),
         ("dos_emax", ctypes.c_double),
+        ("tab_pp", ctypes.POINTER(ctypes.POINTER(_TabPPStruct))),
     ]
 
 
@@ -454,6 +549,7 @@ class PWDFT:
         r_loc: Any = None,
         c_loc: Any = None,
         upf: Any = None,
+        tab_pp: Any = None,
         use_sym: bool = False,
         use_tetra: bool = False,
         n_dos: int = 0,
@@ -496,6 +592,7 @@ class PWDFT:
         self.r_loc = None if r_loc is None else np.ascontiguousarray(r_loc, dtype=np.float64)
         self.c_loc = None if c_loc is None else np.ascontiguousarray(c_loc, dtype=np.float64)
         self.upf = upf
+        self.tab_pp = tab_pp
         self.use_sym = bool(use_sym)
         self.use_tetra = bool(use_tetra)
         self.n_dos = int(n_dos)
@@ -577,6 +674,34 @@ class PWDFT:
                     ptr_arr[i] = ctypes.pointer(cache[key]._struct)
         return owned, ptr_arr
 
+    def _resolve_tab_pp(self) -> tuple[list[TabulatedPP], Any]:
+        """Resolve per-species dict or per-atom list of TabulatedPP objects to C pointer array."""
+        if self.tab_pp is None or self.natm == 0:
+            return [], None
+        kept: list[TabulatedPP] = []
+        ptr_arr = (ctypes.POINTER(_TabPPStruct) * self.natm)()
+        if isinstance(self.tab_pp, dict):
+            by_z: dict[int, TabulatedPP] = {}
+            for k, v in self.tab_pp.items():
+                if v is None:
+                    continue
+                z_key = int(k) if isinstance(k, (int, np.integer)) else _SYM_Z[str(k).strip().capitalize()]
+                by_z[z_key] = v
+                kept.append(v)
+            for i in range(self.natm):
+                zi = int(self.z[i])
+                ptr_arr[i] = ctypes.pointer(by_z[zi]._struct) if zi in by_z else None
+        else:
+            if len(self.tab_pp) != self.natm:
+                raise GDFTValidationError("tab_pp list length must equal natm", code=ffi.GDFT_ERR_PARAM, field="tab_pp")
+            for i, entry in enumerate(self.tab_pp):
+                if entry is None:
+                    ptr_arr[i] = None
+                else:
+                    kept.append(entry)
+                    ptr_arr[i] = ctypes.pointer(entry._struct)
+        return kept, ptr_arr
+
     def kernel(self, *, calc_force: bool | None = None, calc_stress: bool | None = None) -> float:
         """Execute the C11 plane-wave Kohn-Sham SCF calculation and return variational free energy."""
         if calc_force is not None:
@@ -601,6 +726,9 @@ class PWDFT:
         owned_upfs, upf_ptrs = self._resolve_upf()
         if upf_ptrs is not None:
             cfg.upf = upf_ptrs
+        _kept_tab, tab_ptrs = self._resolve_tab_pp()
+        if tab_ptrs is not None:
+            cfg.tab_pp = tab_ptrs
         cfg.ecut = self.ecut
         for d in range(3):
             cfg.nfft[d] = self.nfft[d]
@@ -700,4 +828,4 @@ class PWDFT:
 
 PWSCF = PWDFT
 
-__all__ = ["PWDFT", "PWSCF", "UPF", "ibz_reduce", "tetra_dos"]
+__all__ = ["PWDFT", "PWSCF", "UPF", "TabulatedPP", "ibz_reduce", "tetra_dos"]

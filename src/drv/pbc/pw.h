@@ -41,6 +41,31 @@ typedef struct {
     double *dij;           /* Kleinman-Bylander coupling matrix D_ij in Hartree, row-major (nproj, nproj) */
 } gdft_upf_t;
 
+/**
+ * @brief Tabulated reciprocal-space pseudopotential / PAW dataset in Hartree atomic units.
+ *
+ * Provides uniform-|q| tables for the local ionic potential, multi-channel
+ * Kleinman-Bylander / PAW nonlocal projectors beta_{p,l}(q) with bare strength
+ * matrix D_ij^0, and optional nonlinear core-correction (NLCC) partial core
+ * charge density rho_core(q).
+ */
+typedef struct {
+    double z_valence;         /**< Valence electron count Z_val */
+    int nq_loc;               /**< Number of uniform q-grid points for v_loc_q (0 = fallback to GTH) */
+    double dq_loc;            /**< Uniform q-grid spacing in Bohr^-1 for v_loc_q (q_k = k * dq_loc) */
+    const double *v_loc_q;    /**< Short-range local potential V_loc^{sr}(q) in Ha*bohr^3 (length nq_loc) */
+    double r_loc_lr;          /**< Optional Coulomb screening radius r_c in Bohr (<= 0 uses pure -4*pi*Z/q^2) */
+    int nq_nl;                /**< Number of uniform q-grid points for nonlocal beta_q (0 = no nonlocal) */
+    double dq_nl;             /**< Uniform q-grid spacing in Bohr^-1 for beta_q (q_k = k * dq_nl) */
+    int nproj;                /**< Total number of radial nonlocal projectors */
+    const int *proj_l;        /**< Angular momentum l of each projector (length nproj) */
+    const double *dij0;       /**< Bare nonlocal strength matrix D_ij^0 in Hartree, row-major (nproj, nproj) */
+    const double *beta_q;     /**< Reciprocal-space projectors beta_p(q) in Ha*bohr^(3/2), row-major (nproj, nq_nl) */
+    int nq_core;              /**< Number of uniform q-grid points for NLCC rho_core_q (0 = no NLCC) */
+    double dq_core;           /**< Uniform q-grid spacing in Bohr^-1 for rho_core_q */
+    const double *rho_core_q; /**< Tabulated partial core charge density rho_core(q) (length nq_core, or NULL) */
+} gdft_pw_tab_pp;
+
 /** Configuration for a plane-wave Kohn-Sham DFT calculation. */
 typedef struct {
     double lattice[9];     /* Row-major lattice vectors a0, a1, a2 in Bohr */
@@ -76,6 +101,7 @@ typedef struct {
     int n_dos;             /* Number of DOS energy grid points to compute (0 = skip DOS) */
     double dos_emin;       /* Minimum energy for DOS grid in Hartree */
     double dos_emax;       /* Maximum energy for DOS grid in Hartree */
+    const gdft_pw_tab_pp *const *tab_pp; /**< Optional per-atom tabulated POTCAR/PAW potentials (length natm; NULL uses UPF/GTH) */
 } gdft_pw_cfg;
 
 /** Result container owned by the caller and released via gdft_pw_res_free. */

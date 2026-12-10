@@ -341,9 +341,122 @@ static double pw_upf_vloc_g(const gdft_upf_t *upf, double vol, double g2, double
     return v_vol / vol;
 }
 
-static double pw_vloc_atom_g(const pw_gth_t *gth, const gdft_upf_t *upf, double vol, double g2, double *dv_dg2_vol) {
+static void pw_tab_interp(const double *f, int n, double dq, double q, int even_origin,
+    double *val_out, double *df_dq_out) {
+    if (!f || n < 2 || dq <= 0.0) {
+        if (val_out) *val_out = 0.0;
+        if (df_dq_out) *df_dq_out = 0.0;
+        return;
+    }
+    const double qmax = (double)(n - 1) * dq;
+    if (q <= 0.0) {
+        if (val_out) *val_out = f[0];
+        if (df_dq_out) {
+            if (even_origin) {
+                *df_dq_out = 0.0;
+            } else if (n >= 3) {
+                *df_dq_out = (-1.5 * f[0] + 2.0 * f[1] - 0.5 * f[2]) / dq;
+            } else {
+                *df_dq_out = (f[1] - f[0]) / dq;
+            }
+        }
+        return;
+    }
+    if (q >= qmax) {
+        if (val_out) *val_out = 0.0;
+        if (df_dq_out) *df_dq_out = 0.0;
+        return;
+    }
+    const double u = q / dq;
+    int k = (int)floor(u);
+    if (k < 0) k = 0;
+    if (k >= n - 1) k = n - 2;
+    const double t = u - (double)k;
+    const double t2 = t * t, t3 = t2 * t;
+    const double fk = f[k], fk1 = f[k + 1];
+    double mk, mk1;
+    if (k == 0) {
+        mk = even_origin ? 0.0 : ((n >= 3) ? (-1.5 * f[0] + 2.0 * f[1] - 0.5 * f[2]) : (f[1] - f[0]));
+    } else {
+        mk = 0.5 * (f[k + 1] - f[k - 1]);
+    }
+    if (k + 1 == n - 1) {
+        mk1 = 0.0;
+    } else {
+        mk1 = 0.5 * (f[k + 2] - f[k]);
+    }
+    if (val_out) {
+        const double h00 = 2.0 * t3 - 3.0 * t2 + 1.0;
+        const double h10 = t3 - 2.0 * t2 + t;
+        const double h01 = -2.0 * t3 + 3.0 * t2;
+        const double h11 = t3 - t2;
+        *val_out = h00 * fk + h10 * mk + h01 * fk1 + h11 * mk1;
+    }
+    if (df_dq_out) {
+        const double dh00 = 6.0 * t2 - 6.0 * t;
+        const double dh10 = 3.0 * t2 - 4.0 * t + 1.0;
+        const double dh01 = -6.0 * t2 + 6.0 * t;
+        const double dh11 = 3.0 * t2 - 2.0 * t;
+        *df_dq_out = (dh00 * fk + dh10 * mk + dh01 * fk1 + dh11 * mk1) / dq;
+    }
+}
+
+static double pw_tab_vloc_g(const gdft_pw_tab_pp *tab, double vol, double g2, double *dv_dg2_vol) {
+    const double zv = tab->z_valence;
+    const double rc = tab->r_loc_lr;
+    if (g2 < 1.0e-14) {
+        if (dv_dg2_vol) *dv_dg2_vol = 0.0;
+        double v0 = 0.0;
+        pw_tab_interp(tab->v_loc_q, tab->nq_loc, tab->dq_loc, 0.0, 1, &v0, NULL);
+        const double lr0 = (rc > 0.0) ? (_PW_PI * zv * rc * rc) : 0.0;
+        return (lr0 + v0) / vol;
+    }
+    const double g = sqrt(g2);
+    double vsr = 0.0, dvsr_dg = 0.0;
+    pw_tab_interp(tab->v_loc_q, tab->nq_loc, tab->dq_loc, g, 1, &vsr, dv_dg2_vol ? &dvsr_dg : NULL);
+    if (rc > 0.0) {
+        const double rc2 = rc * rc;
+        const double e = exp(-0.25 * g2 * rc2);
+        const double v_vol = -4.0 * _PW_PI * zv * e / g2 + vsr;
+        if (dv_dg2_vol) {
+            const double df_lr = 4.0 * _PW_PI * zv * e * (1.0 / (g2 * g2) + 0.25 * rc2 / g2);
+            *dv_dg2_vol = df_lr + dvsr_dg / (2.0 * g);
+        }
+        return v_vol / vol;
+    }
+    const double v_vol = -4.0 * _PW_PI * zv / g2 + vsr;
+    if (dv_dg2_vol) *dv_dg2_vol = 4.0 * _PW_PI * zv / (g2 * g2) + dvsr_dg / (2.0 * g);
+    return v_vol / vol;
+}
+
+static double pw_vloc_atom_g(const pw_gth_t *gth, const gdft_upf_t *upf,
+    const gdft_pw_tab_pp *tab, double vol, double g2, double *dv_dg2_vol) {
+    if (tab && tab->nq_loc > 1 && tab->dq_loc > 0.0 && tab->v_loc_q)
+        return pw_tab_vloc_g(tab, vol, g2, dv_dg2_vol);
     if (upf) return pw_upf_vloc_g(upf, vol, g2, dv_dg2_vol);
     return pw_vloc_g(gth, vol, g2, dv_dg2_vol);
+}
+
+static void pw_tab_beta_radial(const gdft_pw_tab_pp *tab, int p, double q, double *h_val, double *g_val) {
+    const int l = tab->proj_l[p];
+    const double *bq = tab->beta_q + (size_t)p * (size_t)tab->nq_nl;
+    const int even_origin = (l == 0) ? 1 : 0;
+    double b = 0.0, db_dq = 0.0;
+    pw_tab_interp(bq, tab->nq_nl, tab->dq_nl, q, even_origin, &b, (g_val || (l == 1 && q <= 1.0e-10)) ? &db_dq : NULL);
+    if (l == 0) {
+        *h_val = b;
+        if (g_val) *g_val = (q > 1.0e-10) ? (db_dq / q) : 0.0;
+        return;
+    }
+    if (q <= 1.0e-10) {
+        *h_val = (l == 1) ? db_dq : 0.0;
+        if (g_val) *g_val = 0.0;
+        return;
+    }
+    double ql = q;
+    for (int k = 1; k < l; k++) ql *= q;
+    *h_val = b / ql;
+    if (g_val) *g_val = (q * db_dq - (double)l * b) / (ql * q * q);
 }
 
 static void pw_upf_beta_radial(const gdft_upf_t *upf, int p, double q, double *h_val, double *g_val) {
@@ -369,6 +482,7 @@ typedef struct {
     int natm;
     int nchan;
     const gdft_upf_t *const *upf;
+    const gdft_pw_tab_pp *const *tab_pp;
     const double *xyz;
     int *atom_off; /* Length natm + 1 */
     int *chan_atom;
@@ -377,30 +491,64 @@ typedef struct {
     int *chan_m;
 } pw_nl_spec_t;
 
-static void pw_nl_spec_init(int natm, const gdft_upf_t *const *upf, const double *xyz, pw_nl_spec_t *sp) {
+static int pw_nl_atom_info(const pw_nl_spec_t *sp, int i,
+    int *nproj_out, const int **proj_l_out, const double **dij_out, int *is_tab_out) {
+    if (sp->tab_pp && sp->tab_pp[i]) {
+        const gdft_pw_tab_pp *t = sp->tab_pp[i];
+        if (t->nproj > 0 && t->nq_nl > 1 && t->dq_nl > 0.0 && t->proj_l && t->dij0 && t->beta_q) {
+            if (nproj_out) *nproj_out = t->nproj;
+            if (proj_l_out) *proj_l_out = t->proj_l;
+            if (dij_out) *dij_out = t->dij0;
+            if (is_tab_out) *is_tab_out = 1;
+            return 1;
+        }
+        return 0;
+    }
+    if (sp->upf && sp->upf[i] && sp->upf[i]->nproj > 0) {
+        const gdft_upf_t *u = sp->upf[i];
+        if (nproj_out) *nproj_out = u->nproj;
+        if (proj_l_out) *proj_l_out = u->proj_l;
+        if (dij_out) *dij_out = u->dij;
+        if (is_tab_out) *is_tab_out = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static int pw_nl_spec_init(int natm, const gdft_upf_t *const *upf,
+    const gdft_pw_tab_pp *const *tab_pp, const double *xyz, pw_nl_spec_t *sp) {
     memset(sp, 0, sizeof(*sp));
     sp->natm = natm;
     sp->upf = upf;
+    sp->tab_pp = tab_pp;
     sp->xyz = xyz;
-    if (!upf || natm <= 0) return;
+    if ((!upf && !tab_pp) || natm <= 0) return 0;
     int nchan = 0;
     for (int i = 0; i < natm; i++) {
-        if (!upf[i]) continue;
-        for (int p = 0; p < upf[i]->nproj; p++) nchan += 2 * upf[i]->proj_l[p] + 1;
+        int np = 0;
+        const int *pl = NULL;
+        if (!pw_nl_atom_info(sp, i, &np, &pl, NULL, NULL)) continue;
+        for (int p = 0; p < np; p++) nchan += 2 * pl[p] + 1;
     }
     sp->nchan = nchan;
-    if (nchan == 0) return;
+    if (nchan == 0) return 0;
     sp->atom_off = gdft_take((size_t)(natm + 1) * sizeof(int));
     sp->chan_atom = gdft_take((size_t)nchan * sizeof(int));
     sp->chan_proj = gdft_take((size_t)nchan * sizeof(int));
     sp->chan_l = gdft_take((size_t)nchan * sizeof(int));
     sp->chan_m = gdft_take((size_t)nchan * sizeof(int));
+    if (!sp->atom_off || !sp->chan_atom || !sp->chan_proj || !sp->chan_l || !sp->chan_m) {
+        sp->nchan = 0;
+        return -1;
+    }
     int c = 0;
     for (int i = 0; i < natm; i++) {
         sp->atom_off[i] = c;
-        if (!upf[i]) continue;
-        for (int p = 0; p < upf[i]->nproj; p++) {
-            const int l = upf[i]->proj_l[p];
+        int np = 0;
+        const int *pl = NULL;
+        if (!pw_nl_atom_info(sp, i, &np, &pl, NULL, NULL)) continue;
+        for (int p = 0; p < np; p++) {
+            const int l = pl[p];
             for (int m = 0; m < 2 * l + 1; m++, c++) {
                 sp->chan_atom[c] = i;
                 sp->chan_proj[c] = p;
@@ -410,6 +558,7 @@ static void pw_nl_spec_init(int natm, const gdft_upf_t *const *upf, const double
         }
     }
     sp->atom_off[natm] = c;
+    return 0;
 }
 
 static double complex pw_neg_i_pow(int l) {
@@ -513,7 +662,8 @@ static int pw_find_lattice_pg(const double a[9], int ops[48][9]) {
 }
 
 static void pw_detect_symmetry(const double a[9], const double b[9], int natm, const int *z,
-    const double *xyz, const gdft_upf_t *const *upf, const int *nfft_best, pw_sym_t *sym, int *atom_map_buf) {
+    const double *xyz, const gdft_upf_t *const *upf, const gdft_pw_tab_pp *const *tab_pp,
+    const int *nfft_best, pw_sym_t *sym, int *atom_map_buf) {
     memset(sym, 0, sizeof(*sym));
     sym->atom_map = atom_map_buf;
     int pg[48][9];
@@ -549,6 +699,7 @@ static void pw_detect_symmetry(const double a[9], const double b[9], int natm, c
             if (natm > 0) {
                 if (z && z[j0] != z[0]) continue;
                 if (upf && upf[j0] != upf[0]) continue;
+                if (tab_pp && tab_pp[j0] != tab_pp[0]) continue;
             }
             double t[3] = { 0.0, 0.0, 0.0 };
             if (natm > 0) {
@@ -580,6 +731,7 @@ static void pw_detect_symmetry(const double a[9], const double b[9], int natm, c
                 for (int j = 0; j < n_chk; j++) {
                     if (z && z[j] != z[i]) continue;
                     if (upf && upf[j] != upf[i]) continue;
+                    if (tab_pp && tab_pp[j] != tab_pp[i]) continue;
                     const double d0 = pw_wrap_diff(xp[0], xfrac[3 * j + 0]);
                     const double d1 = pw_wrap_diff(xp[1], xfrac[3 * j + 1]);
                     const double d2 = pw_wrap_diff(xp[2], xfrac[3 * j + 2]);
@@ -631,7 +783,7 @@ int gdft_pw_ibz_reduce(const double lattice[9], int natm, const int *z, const do
     if (pw_recip_lattice(lattice, b) <= 1.0e-12) return -1;
 
     pw_sym_t sym;
-    pw_detect_symmetry(lattice, b, natm, z, xyz, NULL, NULL, &sym, NULL);
+    pw_detect_symmetry(lattice, b, natm, z, xyz, NULL, NULL, NULL, &sym, NULL);
     if (nsym_out) *nsym_out = sym.nsym;
 
     const int n0 = nk[0], n1 = nk[1], n2 = nk[2], nfull = n0 * n1 * n2;
@@ -1482,16 +1634,18 @@ static void pw_apply_vnl_split(const gdft_blas *bl, const pw_kbasis_t *kb, const
     memset(dpr, 0, cn * sizeof(double));
     memset(dpi, 0, cn * sizeof(double));
     for (int i = 0; i < nl->natm; i++) {
-        const gdft_upf_t *u = nl->upf[i];
-        if (!u || u->nproj <= 0) continue;
+        int np = 0;
+        const int *pl = NULL;
+        const double *dij = NULL;
+        if (!pw_nl_atom_info(nl, i, &np, &pl, &dij, NULL)) continue;
         const int off = nl->atom_off[i];
         int c1 = off;
-        for (int p1 = 0; p1 < u->nproj; p1++) {
-            const int l1 = u->proj_l[p1], nm1 = 2 * l1 + 1;
+        for (int p1 = 0; p1 < np; p1++) {
+            const int l1 = pl[p1], nm1 = 2 * l1 + 1;
             int c2 = off;
-            for (int p2 = 0; p2 < u->nproj; p2++) {
-                const int l2 = u->proj_l[p2], nm2 = 2 * l2 + 1;
-                const double d12 = u->dij[(size_t)p1 * (size_t)u->nproj + p2];
+            for (int p2 = 0; p2 < np; p2++) {
+                const int l2 = pl[p2], nm2 = 2 * l2 + 1;
+                const double d12 = dij[(size_t)p1 * (size_t)np + p2];
                 if (l1 == l2 && fabs(d12) > 1.0e-15) {
                     for (int m = 0; m < nm1; m++) {
                         double *dpr_row = dpr + (size_t)(c1 + m) * nvec;
@@ -1906,7 +2060,8 @@ static void pw_eval_pot_xc(const pw_fft1d_plan_t *px, const pw_fft1d_plan_t *py,
     double vol, int xc_kind,
     const double *gvec_grid, const double *g2_grid, const int *nyq_mask,
     const double *v_ion_r, const double *rho_r, const double complex *rho_g,
-    double *v_eff_r, double *e_h_out, double *e_xc_out, double *e_loc_out,
+    const double *rho_core_r, const double complex *rho_core_g,
+    double *v_eff_r, double *v_xc_r_out, double *e_h_out, double *e_xc_out, double *e_loc_out,
     double stress_h[9], double stress_xc[9], double complex *cbuf, double complex *wbuf) {
     const int nx = px->n, ny = py->n, nz = pz->n;
     GDFT_SPAN_STAGE(sp_xc, "pw", "xc");
@@ -1943,17 +2098,19 @@ static void pw_eval_pot_xc(const pw_fft1d_plan_t *px, const pw_fft1d_plan_t *py,
     *e_h_out = e_h;
     *e_loc_out = e_loc;
 
-    /* Exchange-correlation */
+    /* Exchange-correlation (with optional NLCC partial core density) */
+    if (v_xc_r_out) memcpy(v_xc_r_out, v_eff_r, (size_t)ng * sizeof(double));
     double e_xc = 0.0;
     if (stress_xc) memset(stress_xc, 0, 9 * sizeof(double));
     if (xc_kind == GDFT_PW_XC_LDA) {
         double s_iso = 0.0;
         for (int r = 0; r < ng; r++) {
+            const double rt = rho_r[r] + (rho_core_r ? rho_core_r[r] : 0.0);
             double eps_pt = 0.0, v_pt = 0.0;
-            pw_lda_pw92_pt(rho_r[r], &eps_pt, &v_pt);
-            e_xc += dvol * rho_r[r] * eps_pt;
+            pw_lda_pw92_pt(rt, &eps_pt, &v_pt);
+            e_xc += dvol * rt * eps_pt;
             v_eff_r[r] += v_pt;
-            s_iso += (eps_pt - v_pt) * rho_r[r];
+            s_iso += (eps_pt - v_pt) * rt;
         }
         if (stress_xc) {
             const double sv = s_iso / (double)ng;
@@ -1965,21 +2122,24 @@ static void pw_eval_pot_xc(const pw_fft1d_plan_t *px, const pw_fft1d_plan_t *py,
         double *vsig_r = gdft_take((size_t)ng * sizeof(double));
         if (!gr_r || !vsig_r) { gdft_arena_free(mk); return; }
         for (int d = 0; d < 3; d++) {
-            for (int g = 0; g < ng; g++)
-                cbuf[g] = nyq_mask[g] ? 0.0 : (I * gvec_grid[3 * g + d] * rho_g[g]);
+            for (int g = 0; g < ng; g++) {
+                const double complex rtg = rho_g[g] + (rho_core_g ? rho_core_g[g] : 0.0);
+                cbuf[g] = nyq_mask[g] ? 0.0 : (I * gvec_grid[3 * g + d] * rtg);
+            }
             pw_fft3d_full(px, py, pz, cbuf, wbuf, +1, 1);
             for (int r = 0; r < ng; r++) gr_r[3 * r + d] = (double)ng * creal(cbuf[r]);
         }
         double s_iso = 0.0;
         for (int r = 0; r < ng; r++) {
+            const double rt = rho_r[r] + (rho_core_r ? rho_core_r[r] : 0.0);
             const double gx = gr_r[3 * r + 0], gy = gr_r[3 * r + 1], gz = gr_r[3 * r + 2];
             const double sig = gx * gx + gy * gy + gz * gz;
             double eps_pt = 0.0, vr_pt = 0.0, vs_pt = 0.0;
-            pw_pbe_pt(rho_r[r], sig, &eps_pt, &vr_pt, &vs_pt);
-            e_xc += dvol * rho_r[r] * eps_pt;
+            pw_pbe_pt(rt, sig, &eps_pt, &vr_pt, &vs_pt);
+            e_xc += dvol * rt * eps_pt;
             v_eff_r[r] += vr_pt;
             vsig_r[r] = vs_pt;
-            s_iso += (eps_pt - vr_pt) * rho_r[r] - 2.0 * vs_pt * sig;
+            s_iso += (eps_pt - vr_pt) * rt - 2.0 * vs_pt * sig;
             if (stress_xc) {
                 const double gv[3] = { gx, gy, gz };
                 const double fac = -2.0 * vs_pt / (double)ng;
@@ -2006,6 +2166,9 @@ static void pw_eval_pot_xc(const pw_fft1d_plan_t *px, const pw_fft1d_plan_t *py,
         pw_fft3d_full(px, py, pz, div_g, wbuf, +1, 1);
         for (int r = 0; r < ng; r++) v_eff_r[r] -= creal(div_g[r]);
         gdft_arena_free(mk);
+    }
+    if (v_xc_r_out) {
+        for (int r = 0; r < ng; r++) v_xc_r_out[r] = v_eff_r[r] - v_xc_r_out[r];
     }
     *e_xc_out = e_xc;
 }
@@ -2126,20 +2289,23 @@ static void pw_build_kbeta(pw_kbasis_t *kb, const pw_nl_spec_t *nl, double vol) 
     kb->beta_re = gdft_take((size_t)kb->nchan * (size_t)npw * sizeof(double));
     kb->beta_im = gdft_take((size_t)kb->nchan * (size_t)npw * sizeof(double));
     if (!kb->beta || !kb->beta_re || !kb->beta_im) return;
-    const double pref = 4.0 * _PW_PI / sqrt(vol);
+    const double inv_sqrt_vol = 1.0 / sqrt(vol);
     for (int i = 0; i < nl->natm; i++) {
-        const gdft_upf_t *u = nl->upf[i];
-        if (!u || u->nproj <= 0) continue;
+        int np = 0, is_tab = 0;
+        const int *pl = NULL;
+        if (!pw_nl_atom_info(nl, i, &np, &pl, NULL, &is_tab)) continue;
+        const double pref = is_tab ? inv_sqrt_vol : (4.0 * _PW_PI * inv_sqrt_vol);
         const double rx = nl->xyz[3 * i + 0], ry = nl->xyz[3 * i + 1], rz = nl->xyz[3 * i + 2];
         int c = nl->atom_off[i];
-        for (int p = 0; p < u->nproj; p++) {
-            const int l = u->proj_l[p], nm = 2 * l + 1;
+        for (int p = 0; p < np; p++) {
+            const int l = pl[p], nm = 2 * l + 1;
             const double complex il = pw_neg_i_pow(l) * pref;
             for (int ig = 0; ig < npw; ig++) {
                 const double *qv = kb->kpg + 3 * ig;
                 const double q = sqrt(qv[0] * qv[0] + qv[1] * qv[1] + qv[2] * qv[2]);
                 double h_val = 0.0;
-                pw_upf_beta_radial(u, p, q, &h_val, NULL);
+                if (is_tab) pw_tab_beta_radial(nl->tab_pp[i], p, q, &h_val, NULL);
+                else pw_upf_beta_radial(nl->upf[i], p, q, &h_val, NULL);
                 const double qr = qv[0] * rx + qv[1] * ry + qv[2] * rz;
                 const double complex sf = (cos(qr) - I * sin(qr)) * il * h_val;
                 for (int m = 0; m < nm; m++) {
@@ -2180,16 +2346,18 @@ static double pw_eval_nl_energy(int nk, int nb, const pw_kbasis_t *kbas, const p
             }
             double e_kb = 0.0;
             for (int i = 0; i < nl->natm; i++) {
-                const gdft_upf_t *u = nl->upf[i];
-                if (!u || u->nproj <= 0) continue;
+                int np = 0;
+                const int *pl = NULL;
+                const double *dij = NULL;
+                if (!pw_nl_atom_info(nl, i, &np, &pl, &dij, NULL)) continue;
                 const int off = nl->atom_off[i];
                 int c1 = off;
-                for (int p1 = 0; p1 < u->nproj; p1++) {
-                    const int l1 = u->proj_l[p1], nm1 = 2 * l1 + 1;
+                for (int p1 = 0; p1 < np; p1++) {
+                    const int l1 = pl[p1], nm1 = 2 * l1 + 1;
                     int c2 = off;
-                    for (int p2 = 0; p2 < u->nproj; p2++) {
-                        const int l2 = u->proj_l[p2], nm2 = 2 * l2 + 1;
-                        const double d12 = u->dij[(size_t)p1 * (size_t)u->nproj + p2];
+                    for (int p2 = 0; p2 < np; p2++) {
+                        const int l2 = pl[p2], nm2 = 2 * l2 + 1;
+                        const double d12 = dij[(size_t)p1 * (size_t)np + p2];
                         if (l1 == l2 && fabs(d12) > 1.0e-15) {
                             for (int m = 0; m < nm1; m++) e_kb += d12 * creal(conj(P[c1 + m]) * P[c2 + m]);
                         }
@@ -2215,7 +2383,8 @@ static void pw_eval_nl_force_stress(int nk, int nb, double vol, const pw_kbasis_
     double complex *P = gdft_take((size_t)nchan * sizeof(double complex));
     double complex *Q = forces ? gdft_take((size_t)(3 * nchan) * sizeof(double complex)) : NULL;
     double complex *S = stress_nl ? gdft_take((size_t)(9 * nchan) * sizeof(double complex)) : NULL;
-    const double pref = 4.0 * _PW_PI / sqrt(vol);
+    const double inv_sqrt_vol = 1.0 / sqrt(vol);
+    if (!P || (forces && !Q) || (stress_nl && !S)) { gdft_arena_free(mk); return; }
 
     for (int ik = 0; ik < nk; ik++) {
         const pw_kbasis_t *kb = &kbas[ik];
@@ -2224,19 +2393,23 @@ static void pw_eval_nl_force_stress(int nk, int nb, double vol, const pw_kbasis_
         double complex *dbeta_dq = NULL;
         if (stress_nl) {
             dbeta_dq = gdft_take((size_t)(3 * nchan) * (size_t)npw * sizeof(double complex));
+            if (!dbeta_dq) { gdft_arena_free(mk); return; }
             for (int i = 0; i < nl->natm; i++) {
-                const gdft_upf_t *u = nl->upf[i];
-                if (!u || u->nproj <= 0) continue;
+                int np = 0, is_tab = 0;
+                const int *pl = NULL;
+                if (!pw_nl_atom_info(nl, i, &np, &pl, NULL, &is_tab)) continue;
+                const double pref = is_tab ? inv_sqrt_vol : (4.0 * _PW_PI * inv_sqrt_vol);
                 const double rx = nl->xyz[3 * i + 0], ry = nl->xyz[3 * i + 1], rz = nl->xyz[3 * i + 2];
                 int c = nl->atom_off[i];
-                for (int p = 0; p < u->nproj; p++) {
-                    const int l = u->proj_l[p], nm = 2 * l + 1;
+                for (int p = 0; p < np; p++) {
+                    const int l = pl[p], nm = 2 * l + 1;
                     const double complex il = pw_neg_i_pow(l) * pref;
                     for (int ig = 0; ig < npw; ig++) {
                         const double *qv = kb->kpg + 3 * ig;
                         const double q = sqrt(qv[0] * qv[0] + qv[1] * qv[1] + qv[2] * qv[2]);
                         double h_val = 0.0, g_val = 0.0;
-                        pw_upf_beta_radial(u, p, q, &h_val, &g_val);
+                        if (is_tab) pw_tab_beta_radial(nl->tab_pp[i], p, q, &h_val, &g_val);
+                        else pw_upf_beta_radial(nl->upf[i], p, q, &h_val, &g_val);
                         const double qr = qv[0] * rx + qv[1] * ry + qv[2] * rz;
                         const double complex sf = (cos(qr) - I * sin(qr)) * il;
                         for (int m = 0; m < nm; m++) {
@@ -2294,16 +2467,18 @@ static void pw_eval_nl_force_stress(int nk, int nb, double vol, const pw_kbasis_
                 }
             }
             for (int i = 0; i < nl->natm; i++) {
-                const gdft_upf_t *u = nl->upf[i];
-                if (!u || u->nproj <= 0) continue;
+                int np = 0;
+                const int *pl = NULL;
+                const double *dij = NULL;
+                if (!pw_nl_atom_info(nl, i, &np, &pl, &dij, NULL)) continue;
                 const int off = nl->atom_off[i];
                 int c1 = off;
-                for (int p1 = 0; p1 < u->nproj; p1++) {
-                    const int l1 = u->proj_l[p1], nm1 = 2 * l1 + 1;
+                for (int p1 = 0; p1 < np; p1++) {
+                    const int l1 = pl[p1], nm1 = 2 * l1 + 1;
                     int c2 = off;
-                    for (int p2 = 0; p2 < u->nproj; p2++) {
-                        const int l2 = u->proj_l[p2], nm2 = 2 * l2 + 1;
-                        const double d12 = u->dij[(size_t)p1 * (size_t)u->nproj + p2];
+                    for (int p2 = 0; p2 < np; p2++) {
+                        const int l2 = pl[p2], nm2 = 2 * l2 + 1;
+                        const double d12 = dij[(size_t)p1 * (size_t)np + p2];
                         if (l1 == l2 && fabs(d12) > 1.0e-15) {
                             for (int m = 0; m < nm1; m++) {
                                 const double complex pc1 = conj(P[c1 + m]);
@@ -2333,7 +2508,8 @@ static void pw_eval_nl_force_stress(int nk, int nb, double vol, const pw_kbasis_
 }
 
 static void pw_eval_loc_force_stress(int natm, int ng, double vol, const double *xyz,
-    const pw_gth_t *gth, const gdft_upf_t *const *upf, const double *gvec, const double *g2,
+    const pw_gth_t *gth, const gdft_upf_t *const *upf, const gdft_pw_tab_pp *const *tab_pp,
+    const double *gvec, const double *g2,
     const double complex *rho_g, double *forces, double stress_loc[9]) {
     if (natm <= 0) return;
     if (forces) {
@@ -2342,7 +2518,7 @@ static void pw_eval_loc_force_stress(int natm, int ng, double vol, const double 
             double fx = 0.0, fy = 0.0, fz = 0.0;
             const double rx = xyz[3 * i + 0], ry = xyz[3 * i + 1], rz = xyz[3 * i + 2];
             for (int g = 1; g < ng; g++) {
-                const double vl = pw_vloc_atom_g(&gth[i], upf ? upf[i] : NULL, vol, g2[g], NULL);
+                const double vl = pw_vloc_atom_g(&gth[i], upf ? upf[i] : NULL, tab_pp ? tab_pp[i] : NULL, vol, g2[g], NULL);
                 const double gr = gvec[3 * g + 0] * rx + gvec[3 * g + 1] * ry + gvec[3 * g + 2] * rz;
                 const double complex prod = conj(rho_g[g]) * (cos(gr) - I * sin(gr));
                 const double im_p = cimag(prod);
@@ -2365,7 +2541,7 @@ static void pw_eval_loc_force_stress(int natm, int ng, double vol, const double 
             double re_v = 0.0, re_dv = 0.0;
             for (int i = 0; i < natm; i++) {
                 double dv_vol = 0.0;
-                const double vl = pw_vloc_atom_g(&gth[i], upf ? upf[i] : NULL, vol, g2[g], &dv_vol);
+                const double vl = pw_vloc_atom_g(&gth[i], upf ? upf[i] : NULL, tab_pp ? tab_pp[i] : NULL, vol, g2[g], &dv_vol);
                 const double gr = gx * xyz[3 * i + 0] + gy * xyz[3 * i + 1] + gz * xyz[3 * i + 2];
                 const double re_p = creal(conj(rho_g[g]) * (cos(gr) - I * sin(gr)));
                 re_v += re_p * vl;
@@ -2410,8 +2586,8 @@ static void pw_setup_kpts(const gdft_pw_cfg *cfg, const double b[9], int nk, dou
 }
 
 static void pw_build_vion(int natm, int nx, int ny, int nz, double vol, const double *xyz,
-    const pw_gth_t *gth, const gdft_upf_t *const *upf, const double *gvec, const double *g2,
-    double *v_ion_r, double complex *cbuf) {
+    const pw_gth_t *gth, const gdft_upf_t *const *upf, const gdft_pw_tab_pp *const *tab_pp,
+    const double *gvec, const double *g2, double *v_ion_r, double complex *cbuf) {
     const int ng = nx * ny * nz;
     memset(v_ion_r, 0, (size_t)ng * sizeof(double));
     if (natm <= 0) return;
@@ -2421,12 +2597,107 @@ static void pw_build_vion(int natm, int nx, int ny, int nz, double vol, const do
             const double gr = gvec[3 * g + 0] * xyz[3 * i + 0]
                             + gvec[3 * g + 1] * xyz[3 * i + 1]
                             + gvec[3 * g + 2] * xyz[3 * i + 2];
-            vg += (cos(gr) - I * sin(gr)) * pw_vloc_atom_g(&gth[i], upf ? upf[i] : NULL, vol, g2[g], NULL);
+            vg += (cos(gr) - I * sin(gr)) * pw_vloc_atom_g(&gth[i], upf ? upf[i] : NULL,
+                tab_pp ? tab_pp[i] : NULL, vol, g2[g], NULL);
         }
         cbuf[g] = vg;
     }
     gdft_fft3d_z(nx, ny, nz, (double *)(cbuf), +1, 1, 1);
     for (int r = 0; r < ng; r++) v_ion_r[r] = (double)ng * creal(cbuf[r]);
+}
+
+static int pw_build_rho_core(int natm, int nx, int ny, int nz, double vol, const double *xyz,
+    const gdft_pw_tab_pp *const *tab_pp, const double *gvec, const double *g2,
+    double **rho_core_r_out, double complex **rho_core_g_out, double complex *cbuf) {
+    *rho_core_r_out = NULL;
+    *rho_core_g_out = NULL;
+    if (!tab_pp || natm <= 0) return 0;
+    int has_core = 0;
+    for (int i = 0; i < natm; i++) {
+        if (tab_pp[i] && tab_pp[i]->nq_core > 1 && tab_pp[i]->dq_core > 0.0 && tab_pp[i]->rho_core_q) {
+            has_core = 1;
+            break;
+        }
+    }
+    if (!has_core) return 0;
+    const int ng = nx * ny * nz;
+    double *rc_r = gdft_take((size_t)ng * sizeof(double));
+    double complex *rc_g = gdft_take((size_t)ng * sizeof(double complex));
+    if (!rc_r || !rc_g) return -1;
+    const double inv_vol = 1.0 / vol;
+    for (int g = 0; g < ng; g++) {
+        const double q = sqrt(g2[g]);
+        double complex rg = 0.0;
+        for (int i = 0; i < natm; i++) {
+            const gdft_pw_tab_pp *t = tab_pp[i];
+            if (!t || t->nq_core <= 1 || t->dq_core <= 0.0 || !t->rho_core_q) continue;
+            double rval = 0.0;
+            pw_tab_interp(t->rho_core_q, t->nq_core, t->dq_core, q, 1, &rval, NULL);
+            const double gr = gvec[3 * g + 0] * xyz[3 * i + 0]
+                            + gvec[3 * g + 1] * xyz[3 * i + 1]
+                            + gvec[3 * g + 2] * xyz[3 * i + 2];
+            rg += (cos(gr) - I * sin(gr)) * (rval * inv_vol);
+        }
+        rc_g[g] = rg;
+        cbuf[g] = rg;
+    }
+    gdft_fft3d_z(nx, ny, nz, (double *)(cbuf), +1, 1, 1);
+    for (int r = 0; r < ng; r++) rc_r[r] = (double)ng * creal(cbuf[r]);
+    *rho_core_r_out = rc_r;
+    *rho_core_g_out = rc_g;
+    return 1;
+}
+
+static void pw_eval_nlcc_force_stress(int natm, int ng, double vol, const double *xyz,
+    const gdft_pw_tab_pp *const *tab_pp, const double *gvec, const double *g2,
+    const double complex *v_xc_g, double *forces, double stress_nlcc[9]) {
+    if (stress_nlcc) memset(stress_nlcc, 0, 9 * sizeof(double));
+    if (!tab_pp || !v_xc_g || natm <= 0) return;
+    if (forces) {
+        for (int i = 0; i < natm; i++) {
+            const gdft_pw_tab_pp *t = tab_pp[i];
+            if (!t || t->nq_core <= 1 || t->dq_core <= 0.0 || !t->rho_core_q) continue;
+            double fx = 0.0, fy = 0.0, fz = 0.0;
+            const double rx = xyz[3 * i + 0], ry = xyz[3 * i + 1], rz = xyz[3 * i + 2];
+            for (int g = 1; g < ng; g++) {
+                const double q = sqrt(g2[g]);
+                double rval = 0.0;
+                pw_tab_interp(t->rho_core_q, t->nq_core, t->dq_core, q, 1, &rval, NULL);
+                const double gr = gvec[3 * g + 0] * rx + gvec[3 * g + 1] * ry + gvec[3 * g + 2] * rz;
+                const double im_p = cimag(conj(v_xc_g[g]) * (cos(gr) - I * sin(gr)));
+                const double fac = -rval * im_p;
+                fx += fac * gvec[3 * g + 0];
+                fy += fac * gvec[3 * g + 1];
+                fz += fac * gvec[3 * g + 2];
+            }
+            forces[3 * i + 0] += fx;
+            forces[3 * i + 1] += fy;
+            forces[3 * i + 2] += fz;
+        }
+    }
+    if (stress_nlcc) {
+        const double inv_vol = 1.0 / vol;
+        for (int g = 1; g < ng; g++) {
+            if (g2[g] < 1.0e-14) continue;
+            const double q = sqrt(g2[g]);
+            const double gx = gvec[3 * g + 0], gy = gvec[3 * g + 1], gz = gvec[3 * g + 2];
+            const double gv[3] = { gx, gy, gz };
+            double re_dr = 0.0;
+            for (int i = 0; i < natm; i++) {
+                const gdft_pw_tab_pp *t = tab_pp[i];
+                if (!t || t->nq_core <= 1 || t->dq_core <= 0.0 || !t->rho_core_q) continue;
+                double dr_dq = 0.0;
+                pw_tab_interp(t->rho_core_q, t->nq_core, t->dq_core, q, 1, NULL, &dr_dq);
+                const double gr = gx * xyz[3 * i + 0] + gy * xyz[3 * i + 1] + gz * xyz[3 * i + 2];
+                const double re_p = creal(conj(v_xc_g[g]) * (cos(gr) - I * sin(gr)));
+                re_dr += re_p * dr_dq;
+            }
+            const double fac = -re_dr * inv_vol / q;
+            for (int al = 0; al < 3; al++)
+                for (int be = 0; be < 3; be++)
+                    stress_nlcc[3 * al + be] += fac * gv[al] * gv[be];
+        }
+    }
 }
 
 static double pw_accum_density(int nk, int nb, int nx, int ny, int nz, double vol,
@@ -2613,21 +2884,27 @@ static void pw_eval_dos_post(const gdft_pw_cfg *cfg, const int nk_mesh[3], int n
 
 static void pw_finalize_force_stress(const gdft_pw_cfg *cfg, int natm, int ng, int nk, int nb,
     double vol, const pw_gth_t *gth, const double *gvec, const double *g2, const double complex *rho_g,
+    const double complex *v_xc_g,
     const pw_kbasis_t *kbas, const pw_nl_spec_t *nl, const pw_sym_t *sym, const double *kwgt,
     double complex *const *psi_k, double e_nl, const double stress_h[9], const double stress_xc[9],
     const double stress_ew[9], gdft_pw_res *out) {
-    double stress_loc[9] = { 0 }, stress_nl[9] = { 0 };
+    double stress_loc[9] = { 0 }, stress_nl[9] = { 0 }, stress_nlcc[9] = { 0 };
     if (cfg->calc_force || cfg->calc_stress) {
-        pw_eval_loc_force_stress(natm, ng, vol, cfg->xyz, gth, cfg->upf, gvec, g2, rho_g,
+        pw_eval_loc_force_stress(natm, ng, vol, cfg->xyz, gth, cfg->upf, cfg->tab_pp, gvec, g2, rho_g,
             cfg->calc_force ? out->forces : NULL, cfg->calc_stress ? stress_loc : NULL);
         pw_eval_nl_force_stress(nk, nb, vol, kbas, nl, kwgt, out->occ, psi_k, e_nl,
             cfg->calc_force ? out->forces : NULL, cfg->calc_stress ? stress_nl : NULL);
+        if (v_xc_g) {
+            pw_eval_nlcc_force_stress(natm, ng, vol, cfg->xyz, cfg->tab_pp, gvec, g2, v_xc_g,
+                cfg->calc_force ? out->forces : NULL, cfg->calc_stress ? stress_nlcc : NULL);
+        }
     }
     if (cfg->calc_stress) {
         double stress_kin[9];
         pw_eval_kin_stress(nk, nb, vol, kbas, kwgt, out->occ, psi_k, stress_kin);
         for (int i = 0; i < 9; i++)
-            out->stress[i] = stress_kin[i] + stress_h[i] + stress_xc[i] + stress_loc[i] + stress_nl[i] + stress_ew[i];
+            out->stress[i] = stress_kin[i] + stress_h[i] + stress_xc[i] + stress_loc[i]
+                + stress_nl[i] + stress_nlcc[i] + stress_ew[i];
     }
     if (sym->nsym > 1 && (cfg->calc_force || cfg->calc_stress))
         pw_symmetrize_force_stress(natm, sym, cfg->calc_force ? out->forces : NULL,
@@ -2645,7 +2922,10 @@ static double pw_init_atoms(const gdft_pw_cfg *cfg, int natm, pw_gth_t *gth, dou
     double zsum = 0.0;
     for (int i = 0; i < natm; i++) {
         gth[i] = pw_gth_default(cfg->z ? cfg->z[i] : 1);
-        if (cfg->upf && cfg->upf[i]) gth[i].zv = cfg->upf[i]->z_valence;
+        if (cfg->tab_pp && cfg->tab_pp[i] && cfg->tab_pp[i]->z_valence > 0.0)
+            gth[i].zv = cfg->tab_pp[i]->z_valence;
+        else if (cfg->upf && cfg->upf[i])
+            gth[i].zv = cfg->upf[i]->z_valence;
         if (cfg->z_val) gth[i].zv = cfg->z_val[i];
         if (cfg->r_loc) gth[i].rl = cfg->r_loc[i];
         if (cfg->c_loc) memcpy(gth[i].c, cfg->c_loc + 4 * i, 4 * sizeof(double));
@@ -2725,7 +3005,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
     int *atom_map_buf = (cfg->use_sym && !explicit_k && natm > 0) ? gdft_take((size_t)(48 * natm) * sizeof(int)) : NULL;
     if (cfg->use_sym && !explicit_k && natm > 0 && !atom_map_buf) { gdft_arena_free(am); return -1; }
     if (cfg->use_sym && !explicit_k) {
-        pw_detect_symmetry(cfg->lattice, b, natm, cfg->z, cfg->xyz, cfg->upf, nfft, &sym, atom_map_buf);
+        pw_detect_symmetry(cfg->lattice, b, natm, cfg->z, cfg->xyz, cfg->upf, cfg->tab_pp, nfft, &sym, atom_map_buf);
     } else {
         memset(&sym, 0, sizeof(sym));
         sym.nsym = 1;
@@ -2743,7 +3023,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
     pw_build_ggrid(nx, ny, nz, b, gvec, g2, nyq);
 
     pw_nl_spec_t nl;
-    pw_nl_spec_init(natm, cfg->upf, cfg->xyz, &nl);
+    if (pw_nl_spec_init(natm, cfg->upf, cfg->tab_pp, cfg->xyz, &nl) != 0) { gdft_arena_free(am); return -1; }
 
     pw_kbasis_t *kbas = gdft_take((size_t)nk * sizeof(pw_kbasis_t));
     if (!kbas) { gdft_arena_free(am); return -1; }
@@ -2766,7 +3046,11 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
     double complex *cbuf = gdft_take((size_t)ng * sizeof(double complex));
     double *v_ion_r = gdft_take_zeros((size_t)ng * sizeof(double));
     if (!cbuf || !v_ion_r) { gdft_arena_free(am); return -1; }
-    pw_build_vion(natm, nx, ny, nz, vol, cfg->xyz, gth, cfg->upf, gvec, g2, v_ion_r, cbuf);
+    pw_build_vion(natm, nx, ny, nz, vol, cfg->xyz, gth, cfg->upf, cfg->tab_pp, gvec, g2, v_ion_r, cbuf);
+    double *rho_core_r = NULL;
+    double complex *rho_core_g = NULL;
+    const int has_nlcc = pw_build_rho_core(natm, nx, ny, nz, vol, cfg->xyz, cfg->tab_pp, gvec, g2, &rho_core_r, &rho_core_g, cbuf);
+    if (has_nlcc < 0) { gdft_arena_free(am); return -1; }
 
     double stress_ew[9] = { 0 };
     out->e_ewald = pw_ewald_3d(natm, zv, cfg->xyz, cfg->lattice, b, vol,
@@ -2808,7 +3092,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
 
     for (it = 0; it < max_it; it++) {
         pw_eval_pot_xc(&kbas[0].px, &kbas[0].py, &kbas[0].pz, vol, cfg->xc, gvec, g2, nyq, v_ion_r, rho_r, rho_g,
-            v_eff_r, &e_h, &e_xc, &e_loc, NULL, NULL, cbuf, wbuf);
+            rho_core_r, rho_core_g, v_eff_r, NULL, &e_h, &e_xc, &e_loc, NULL, NULL, cbuf, wbuf);
         double dav_tol = (it == 0) ? 1.0e-5 : (0.05 * rho_res);
         if (dav_tol > 1.0e-3) dav_tol = 1.0e-3;
         if (dav_tol < 1.0e-11 || nelec <= 0.0) dav_tol = 1.0e-11;
@@ -2863,7 +3147,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
         rho_res = sqrt(vol * dr2);
 
         pw_eval_pot_xc(&kbas[0].px, &kbas[0].py, &kbas[0].pz, vol, cfg->xc, gvec, g2, nyq, v_ion_r, rho_new_r, rho_new_g,
-            v_eff_r, &e_h, &e_xc, &e_loc, NULL, NULL, cbuf, wbuf);
+            rho_core_r, rho_core_g, v_eff_r, NULL, &e_h, &e_xc, &e_loc, NULL, NULL, cbuf, wbuf);
         const double e_free = e_kin + e_h + e_xc + e_loc + e_nl + out->e_ewald + e_ent;
         const double de = fabs(e_free - e_free_prev);
         e_free_prev = e_free;
@@ -2877,10 +3161,19 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
         pw_mix_step(&kbas[0].px, &kbas[0].py, &kbas[0].pz, diis_cap, beta, q0, g2, rho_new_g, &hist_len, rho_hist, res_hist, rho_g, rho_r, cbuf, wbuf);
     }
 
+    double *v_xc_r = (has_nlcc && (cfg->calc_force || cfg->calc_stress)) ? gdft_take((size_t)ng * sizeof(double)) : NULL;
+    double complex *v_xc_g = v_xc_r ? gdft_take((size_t)ng * sizeof(double complex)) : NULL;
+    if (has_nlcc && (cfg->calc_force || cfg->calc_stress) && (!v_xc_r || !v_xc_g)) { gdft_arena_free(am); return -1; }
     pw_eval_pot_xc(&kbas[0].px, &kbas[0].py, &kbas[0].pz, vol, cfg->xc, gvec, g2, nyq, v_ion_r, rho_r, rho_g,
-        v_eff_r, &e_h, &e_xc, &e_loc, cfg->calc_stress ? stress_h : NULL,
+        rho_core_r, rho_core_g, v_eff_r, v_xc_r, &e_h, &e_xc, &e_loc, cfg->calc_stress ? stress_h : NULL,
         cfg->calc_stress ? stress_xc : NULL, cbuf, wbuf);
-    pw_finalize_force_stress(cfg, natm, ng, nk, nb, vol, gth, gvec, g2, rho_g,
+    if (v_xc_g) {
+        const double inv_ng = 1.0 / (double)ng;
+        for (int r = 0; r < ng; r++) cbuf[r] = v_xc_r[r];
+        pw_fft3d_full(&kbas[0].px, &kbas[0].py, &kbas[0].pz, cbuf, wbuf, -1, 0);
+        for (int g = 0; g < ng; g++) v_xc_g[g] = cbuf[g] * inv_ng;
+    }
+    pw_finalize_force_stress(cfg, natm, ng, nk, nb, vol, gth, gvec, g2, rho_g, v_xc_g,
         kbas, &nl, &sym, kwgt, psi_k, e_nl, stress_h, stress_xc, stress_ew, out);
 
     if (cfg->n_dos > 0 && !explicit_k)

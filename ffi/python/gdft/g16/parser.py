@@ -1306,12 +1306,10 @@ def _parse_single_step(step_text: str, prev: G16Job | None) -> G16Job:
                 isotopes.append(iso)
             all_cart = all(_is_cartesian_row(r) for r in rows)
             if all_cart:
-                coords_ang = np.zeros((len(rows), 3), dtype=np.float64)
-                for i, r in enumerate(rows):
-                    off = 2 if len(r) == 5 else 1
-                    coords_ang[i, 0] = float(r[off])
-                    coords_ang[i, 1] = float(r[off + 1])
-                    coords_ang[i, 2] = float(r[off + 2])
+                coord_chunk = " ".join(
+                    f"{r[2]} {r[3]} {r[4]}" if len(r) == 5 else f"{r[1]} {r[2]} {r[3]}" for r in rows
+                )
+                coords_ang = np.fromstring(coord_chunk, sep=" ", dtype=np.float64).reshape(len(rows), 3)
             else:
                 variables: dict[str, float] = {}
                 while sec_i < len(sections) and _looks_like_var_section(sections[sec_i]):

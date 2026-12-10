@@ -19,7 +19,7 @@ import numpy as np
 from .. import _ffi as ffi
 from .. import _units
 from ..errors import GDFTValidationError
-from ..pbc.pw import PWDFT
+from ..pbc.pw import PWDFT, TabulatedPP
 from ..scf import _resolve_nthreads
 from .parser import (
     Kpoints,
@@ -491,6 +491,65 @@ def _resolve_kpoints(
     return (1, 1, 1), None, None, True
 
 
+def _potcar_to_tab_pp(sp: PotcarSpecies) -> TabulatedPP | None:
+    """Convert a parsed :class:`PotcarSpecies` into a C11 :class:`TabulatedPP` in Hartree a.u."""
+    has_loc = sp.v_loc_q.size >= 2 and sp.v_loc_qmax > 0.0
+    nl_parts = [p for p in sp.nonlocal_parts if p.nproj > 0 and p.beta_q.ndim == 2 and p.beta_q.shape[1] >= 2]
+    has_nl = len(nl_parts) > 0 and sp.v_loc_qmax > 0.0
+    has_core = sp.core_charge_q.size >= 2 and sp.v_loc_qmax > 0.0
+    if not (has_loc or has_nl or has_core):
+        return None
+    bohr_ang = float(_units.BOHR)
+    ha_ev = float(_units.HARTREE_EV)
+    qmax_au = float(sp.v_loc_qmax) * bohr_ang
+
+    v_loc_au: np.ndarray | None = None
+    dq_loc = 0.0
+    if has_loc:
+        dq_loc = qmax_au / float(sp.v_loc_q.size - 1)
+        v_loc_au = np.ascontiguousarray(sp.v_loc_q / (ha_ev * (bohr_ang**3)), dtype=np.float64)
+
+    proj_l: np.ndarray | None = None
+    dij0: np.ndarray | None = None
+    beta_q: np.ndarray | None = None
+    dq_nl = 0.0
+    if has_nl:
+        total_p = sum(int(p.nproj) for p in nl_parts)
+        nq_nl = max(int(p.beta_q.shape[1]) for p in nl_parts)
+        proj_l = np.zeros(total_p, dtype=np.int32)
+        dij0 = np.zeros((total_p, total_p), dtype=np.float64)
+        beta_q = np.zeros((total_p, nq_nl), dtype=np.float64)
+        beta_scale = 1.0 / (ha_ev * (bohr_ang**1.5))
+        off = 0
+        for p in nl_parts:
+            np_i = int(p.nproj)
+            proj_l[off : off + np_i] = int(p.l)
+            dij0[off : off + np_i, off : off + np_i] = p.dij0[:np_i, :np_i] / ha_ev
+            nq_i = int(p.beta_q.shape[1])
+            beta_q[off : off + np_i, :nq_i] = p.beta_q[:np_i, :nq_i] * beta_scale
+            off += np_i
+        dq_nl = qmax_au / float(nq_nl - 1)
+
+    rho_core_au: np.ndarray | None = None
+    dq_core = 0.0
+    if has_core:
+        dq_core = (0.5 * qmax_au) / float(sp.core_charge_q.size - 1)
+        rho_core_au = np.ascontiguousarray(sp.core_charge_q, dtype=np.float64)
+
+    return TabulatedPP(
+        z_valence=sp.zval,
+        v_loc_q=v_loc_au,
+        dq_loc=dq_loc,
+        r_loc_lr=0.0,
+        proj_l=proj_l,
+        dij0=dij0,
+        beta_q=beta_q,
+        dq_nl=dq_nl,
+        rho_core_q=rho_core_au,
+        dq_core=dq_core,
+    )
+
+
 def _atom_masses_amu(poscar: Poscar, potcar: Sequence[PotcarSpecies] | None) -> np.ndarray:
     """Resolve per-atom masses in amu from ``POTCAR`` ``POMASS`` or standard IUPAC weights."""
     pot_mass: dict[str, float] = {}
@@ -670,12 +729,20 @@ class VaspJob:
         isym = int(self.incar.get("ISYM", 2))
         use_sym = bool(isym > 0 and allow_sym and kpts_frac is None and (nk[0] * nk[1] * nk[2] > 1))
 
-        # Per-atom z_val from POTCAR if supplied and no explicit UPF override
+        # Per-atom tabulated POTCAR potential (and z_val) if supplied and no explicit UPF override
         z_val_arr: np.ndarray | None = None
+        tab_pp_map: dict[str, TabulatedPP] | None = None
         if self.potcar_species and self.upf is None:
             sp_map = {sp.element: sp for sp in self.potcar_species if sp.element}
             if all(sym in sp_map and sp_map[sym].zval > 0.0 for sym in self.poscar.atom_symbols):
                 z_val_arr = np.array([sp_map[sym].zval for sym in self.poscar.atom_symbols], dtype=np.float64)
+            built_tab: dict[str, TabulatedPP] = {}
+            for sym, sp in sp_map.items():
+                tpp = _potcar_to_tab_pp(sp)
+                if tpp is not None:
+                    built_tab[sym] = tpp
+            if built_tab:
+                tab_pp_map = built_tab
 
         pw = PWDFT(
             lat_bohr,
@@ -692,6 +759,7 @@ class VaspJob:
             nelec=nelec,
             z_val=z_val_arr,
             upf=self.upf,
+            tab_pp=tab_pp_map,
             use_sym=use_sym,
             use_tetra=use_tetra,
             max_iter=max_iter,
