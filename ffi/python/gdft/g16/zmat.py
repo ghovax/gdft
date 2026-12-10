@@ -150,7 +150,10 @@ def _parse_zmatrix_coords(
         elif idx == 1:
             if len(parts) < 3:
                 raise GDFTValidationError("Malformed Z-matrix line 2", field="zmatrix")
-            i1 = int(parts[1]) - 1
+            try:
+                i1 = int(parts[1]) - 1
+            except ValueError as exc:
+                raise GDFTValidationError(f"Invalid Z-matrix atom index {parts[1]!r}", field="zmatrix") from exc
             r = _resolve_zmat_val(parts[2], variables)
             if i1 != 0:
                 raise GDFTValidationError("Z-matrix atom 2 must reference atom 1", field="zmatrix")
@@ -158,9 +161,12 @@ def _parse_zmatrix_coords(
         elif idx == 2:
             if len(parts) < 5:
                 raise GDFTValidationError("Malformed Z-matrix line 3", field="zmatrix")
-            i1 = int(parts[1]) - 1
+            try:
+                i1 = int(parts[1]) - 1
+                i2 = int(parts[3]) - 1
+            except ValueError as exc:
+                raise GDFTValidationError("Invalid Z-matrix atom index on line 3", field="zmatrix") from exc
             r = _resolve_zmat_val(parts[2], variables)
-            i2 = int(parts[3]) - 1
             ang = math.radians(_resolve_zmat_val(parts[4], variables))
             if not (0 <= i1 < idx and 0 <= i2 < idx and i1 != i2):
                 raise GDFTValidationError("Invalid Z-matrix reference on atom 3", field="zmatrix")
@@ -176,11 +182,14 @@ def _parse_zmatrix_coords(
         else:
             if len(parts) < 7:
                 raise GDFTValidationError(f"Malformed Z-matrix line {idx + 1}", field="zmatrix")
-            i1 = int(parts[1]) - 1
+            try:
+                i1 = int(parts[1]) - 1
+                i2 = int(parts[3]) - 1
+                i3 = int(parts[5]) - 1
+            except ValueError as exc:
+                raise GDFTValidationError(f"Invalid Z-matrix atom index on line {idx + 1}", field="zmatrix") from exc
             r = _resolve_zmat_val(parts[2], variables)
-            i2 = int(parts[3]) - 1
             ang = _resolve_zmat_val(parts[4], variables)
-            i3 = int(parts[5]) - 1
             dih = _resolve_zmat_val(parts[6], variables)
             if not (0 <= i1 < idx and 0 <= i2 < idx and 0 <= i3 < idx) or len({i1, i2, i3}) < 3:
                 raise GDFTValidationError(f"Invalid Z-matrix references on atom {idx + 1}", field="zmatrix")

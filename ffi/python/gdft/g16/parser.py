@@ -11,10 +11,11 @@ from typing import Any
 import numpy as np
 
 from .. import units as _units
-from .._bridge import ELEMENTS
+from .._bridge import ELEMENTS, require_lib_gdft
 from ..errors import GDFTValidationError
 from ..gto import Mole
 from . import logparse as _logparse
+from . import solvents as _solvents
 from .zmat import (
     _SYM_TO_Z,
     _is_cartesian_row,
@@ -27,6 +28,22 @@ from .zmat import (
 
 _RE_LINK1 = re.compile(r"^\s*--link1--\s*$", re.IGNORECASE)
 _RE_LINK0 = re.compile(r"^\s*%([A-Za-z0-9_]+)\s*(?:=\s*(.*))?$")
+_RE_MEM = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*(gb|mb|kb|gw|mw|kw|b|w)?\s*$", re.IGNORECASE)
+_RE_CPU = re.compile(r"^\s*\d+(?:-\d+)?(?:,\d+(?:-\d+)?)*\s*$")
+_RE_IOP = re.compile(r"^(\d+)/(\d+)=(-?\d+)$")
+_KNOWN_LINK0 = {
+    "nprocshared",
+    "nproc",
+    "mem",
+    "chk",
+    "oldchk",
+    "rwf",
+    "nosave",
+    "lindaworkers",
+    "cpu",
+    "gpucpu",
+    "kjob",
+}
 _RE_ATOM_TAG = re.compile(r"^([A-Za-z0-9_-]+)(?:\(([^)]*)\))?$")
 
 _HF_METHODS = {"hf", "rhf", "uhf", "rohf"}
@@ -216,7 +233,9 @@ def _tokenize_route(route: str) -> list[str]:
             depth += 1
             cur.append(ch)
         elif ch == ")":
-            depth = max(0, depth - 1)
+            if depth == 0:
+                raise GDFTValidationError("Unbalanced closing parenthesis in Gaussian route", field="route")
+            depth -= 1
             cur.append(ch)
         elif ch.isspace() and depth == 0:
             if cur:
@@ -224,6 +243,8 @@ def _tokenize_route(route: str) -> list[str]:
                 cur = []
         else:
             cur.append(ch)
+    if depth != 0:
+        raise GDFTValidationError("Unclosed parenthesis in Gaussian route", field="route")
     if cur:
         tokens.append("".join(cur))
     return tokens
@@ -389,7 +410,7 @@ class G16Job:
         cls,
         mol: Mole,
         *,
-        method: str = "B3LYP",
+        method: str = "b3lyp",
         basis: str | None = None,
         title: str = "gdft calculation",
         nproc: int = 0,
@@ -896,11 +917,24 @@ def _validate_job(job: G16Job) -> None:
             f"Negative electron count ({nelec}) for charge {job.charge}",
             field="charge",
         )
+    if job.mult - 1 > nelec:
+        raise GDFTValidationError(
+            f"Spin multiplicity ({job.mult}) exceeds available electrons ({nelec})",
+            field="mult",
+        )
     if (nelec % 2) != ((job.mult - 1) % 2):
         raise GDFTValidationError(
             f"Incompatible electron count ({nelec}) and multiplicity ({job.mult})",
             field="mult",
         )
+    if (
+        job.basis
+        and job.basis.lower() not in ("gen", "genecp")
+        and not require_lib_gdft().gdft_basis_key(job.basis.encode("utf-8"))
+    ):
+        raise GDFTValidationError(f"Unknown or unsupported basis set: {job.basis!r}", field="basis")
+    if job.solvent and not _solvents.solvent_exists(job.solvent):
+        raise GDFTValidationError(f"Unknown SCRF solvent: {job.solvent!r}", field="solvent")
     xyz = np.asarray(job.xyz_bohr, dtype=np.float64)
     if xyz.shape != (job.natm, 3) or not np.all(np.isfinite(xyz)):
         raise GDFTValidationError("Non-finite or malformed atomic coordinates", field="xyz")
@@ -911,7 +945,7 @@ def _validate_job(job: G16Job) -> None:
     real_xyz = xyz[real_mask]
     n_real = len(real_xyz)
     if n_real >= 2:
-        cut2 = 0.05**2
+        cut2 = 0.1**2
         block = 256
         for i0 in range(0, n_real, block):
             bi = real_xyz[i0 : i0 + block]
@@ -926,6 +960,8 @@ def _validate_job(job: G16Job) -> None:
 
 def _parse_single_step(step_text: str, prev: G16Job | None) -> G16Job:
     """Parse a single Link1 step from a Gaussian .gjf string into a G16Job."""
+    if any(ord(c) < 32 and c not in "\t\n\r" for c in step_text):
+        raise GDFTValidationError("Control character in Gaussian input", field="route")
     raw_lines = step_text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     nproc = 0
     mem = ""
@@ -945,20 +981,34 @@ def _parse_single_step(step_text: str, prev: G16Job | None) -> G16Job:
             continue
         if not route_lines and s.startswith("%"):
             m = _RE_LINK0.match(s)
-            if m:
-                k = m.group(1).lower()
-                v = (m.group(2) or "").strip()
-                if k in ("nprocshared", "nproc"):
-                    try:
-                        nproc = int(v)
-                    except ValueError as exc:
-                        raise GDFTValidationError(f"Invalid %nproc value: {v!r}", field="nproc") from exc
-                elif k == "mem":
-                    mem = v
-                elif k == "chk":
-                    chk = v
-                elif k == "oldchk":
-                    oldchk = v
+            if not m:
+                raise GDFTValidationError(f"Malformed Link 0 directive: {s!r}", field="link0")
+            k = m.group(1).lower()
+            v = (m.group(2) or "").strip()
+            if k not in _KNOWN_LINK0:
+                raise GDFTValidationError(f"Unknown Link 0 directive: %{m.group(1)}", field="link0")
+            if k in ("nprocshared", "nproc"):
+                try:
+                    nproc = int(v)
+                except ValueError as exc:
+                    raise GDFTValidationError(f"Invalid %nproc value: {v!r}", field="nproc") from exc
+                if nproc <= 0:
+                    raise GDFTValidationError(f"%nproc must be positive, got {nproc}", field="nproc")
+            elif k == "mem":
+                mm = _RE_MEM.match(v)
+                if not mm or float(mm.group(1)) <= 0.0:
+                    raise GDFTValidationError(f"Invalid %Mem specification: {v!r}", field="mem")
+                mem = v
+            elif k == "chk":
+                if not v:
+                    raise GDFTValidationError("Empty %Chk filename", field="chk")
+                chk = v
+            elif k == "oldchk":
+                if not v:
+                    raise GDFTValidationError("Empty %OldChk filename", field="oldchk")
+                oldchk = v
+            elif k == "cpu" and not _RE_CPU.match(v):
+                raise GDFTValidationError(f"Invalid %CPU specification: {v!r}", field="cpu")
             idx += 1
             continue
         if s.startswith("#") or route_lines:
@@ -970,6 +1020,8 @@ def _parse_single_step(step_text: str, prev: G16Job | None) -> G16Job:
     if not route_lines:
         raise GDFTValidationError("Missing Gaussian route section ('# ...')", field="route")
     route_str = " ".join(route_lines).strip()
+    if len(route_str) > 2048:
+        raise GDFTValidationError(f"Gaussian route exceeds 2048 characters ({len(route_str)})", field="route")
     toks = _tokenize_route(route_str)
     if toks and toks[0].startswith("#"):
         first = toks[0].lstrip("#")
@@ -993,6 +1045,7 @@ def _parse_single_step(step_text: str, prev: G16Job | None) -> G16Job:
     raman = False
     freq_anharm = False
     force = False
+    explicit_sp = False
     nstates = 0
     td_root = 0
     td_triplets = False
@@ -1027,6 +1080,10 @@ def _parse_single_step(step_text: str, prev: G16Job | None) -> G16Job:
 
     for tok in toks:
         if "/" in tok and not tok.lower().startswith("iop("):
+            if method:
+                raise GDFTValidationError(
+                    f"Multiple methods specified in route: {method!r} and {tok!r}", field="method"
+                )
             m_part, b_part = tok.split("/", 1)
             method = m_part.strip()
             basis = b_part.strip()
@@ -1038,6 +1095,7 @@ def _parse_single_step(step_text: str, prev: G16Job | None) -> G16Job:
             continue
         key, opts = _parse_keyword_options(tok)
         if key == "sp":
+            explicit_sp = True
             continue
         if key == "opt":
             opt = True
@@ -1160,8 +1218,18 @@ def _parse_single_step(step_text: str, prev: G16Job | None) -> G16Job:
             freq_scale = float(opts[0])
         elif not method and (_is_known_method(tok) or key not in _ROUTE_CONTROL_KEYWORDS):
             method = tok
+        elif _is_known_method(tok):
+            raise GDFTValidationError(f"Multiple methods specified in route: {method!r} and {tok!r}", field="method")
         else:
             extra_keywords.append(tok)
+    if opt and explicit_sp:
+        raise GDFTValidationError("Conflicting job types: Opt and SP cannot be combined", field="route")
+    if opt and force:
+        raise GDFTValidationError("Conflicting job types: Opt and Force cannot be combined", field="route")
+    for iop_item in iops:
+        im = _RE_IOP.match(iop_item.strip())
+        if not im or not (1 <= int(im.group(1)) <= 11):
+            raise GDFTValidationError(f"Invalid IOp specification: {iop_item!r}", field="iop")
 
     prefix, _base_m = _strip_spin_prefix(method)
     if prefix == "u":

@@ -199,6 +199,7 @@ def generate() -> str:
             continue
 
     def split_args(s: str) -> list[str]:
+        """Split a C parameter list on top-level commas outside nested parentheses."""
         out, cur, depth = [], [], 0
         for ch in s:
             if ch == "(":
@@ -291,6 +292,7 @@ def generate() -> str:
     visited: set[str] = set()
 
     def visit_struct(sname: str) -> None:
+        """Topologically emit struct definitions before dependents."""
         if sname in visited or sname in visiting or sname not in parsed_fields:
             return
         visiting.add(sname)

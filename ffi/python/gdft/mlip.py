@@ -579,7 +579,7 @@ class ActiveMDResult:
 
 def make_dft_oracle(
     mol: Mole,
-    xc: str = "PBE",
+    xc: str = "pbe",
     *,
     nthreads: int = 0,
 ) -> Callable[[np.ndarray], tuple[float, np.ndarray]]:
@@ -587,7 +587,7 @@ def make_dft_oracle(
 
     Args:
         mol: Reference ``gdft.gto.Mole`` defining atoms, basis, charge, and spin.
-        xc: Exchange-correlation functional name (default ``"PBE"``).
+        xc: Exchange-correlation functional name (default ``"pbe"``).
         nthreads: OpenMP thread count (``0`` uses runtime default).
 
     Returns:

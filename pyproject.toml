@@ -66,14 +66,13 @@ formchk = "gdft.g16.formchk:main"
 
 [tool.scikit-build]
 cmake.build-type = "Release"
-build.targets = ["gdft", "gdft_g16_lib"]
+build.targets = ["gdft"]
 wheel.packages = ["ffi/python/gdft"]
 sdist.include = [
     "CMakeLists.txt",
     "README.md",
     "include/**",
     "src/**",
-    "app/**",
     "basis/**",
     "data/g16/**",
     "tests/common/**",

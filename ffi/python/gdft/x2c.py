@@ -476,6 +476,7 @@ def epr_hyperfine(mol: Mole, *, x2c: bool = False) -> dict[str, np.ndarray]:
 
     mol._ensure_built()
     job, fh, lib, _keep = _init_c_job(mol)
+    job.scf_err = 1e-10
     if x2c:
         job.rel = ffi.GDFT_REL_X2C
     try:

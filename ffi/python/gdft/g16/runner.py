@@ -111,8 +111,8 @@ def _build_mf(job: G16Job, mol: Mole) -> _scf._SCFBase:
         mf = mf.newton()
     if job.scf_maxit > 0:
         mf.max_cycle = job.scf_maxit
-    if job.scf_tight:
-        mf.conv_tol = 1e-9
+    if job.scf_tight and job.scf_maxit == 0:
+        mf.max_cycle = 256
     if job.scf_vshift != 0.0:
         mf.scf_vshift = float(job.scf_vshift)
     if job.scf_diis_mode != 0:
@@ -479,45 +479,66 @@ def _run_step(job: G16Job, prev_mol: Mole | None = None) -> tuple[str, float | N
         if job.stable_opt:
             e_tot = float(mf.e_tot)
 
+    def _n_core_fc() -> int:
+        nc = 0
+        for zi, gh in zip(mol.atom_charges(), mol._ghost, strict=True):
+            if gh:
+                continue
+            z_i = int(zi)
+            if z_i > 86:
+                nc += 43
+            elif z_i > 54:
+                nc += 27
+            elif z_i > 36:
+                nc += 18
+            elif z_i > 18:
+                nc += 9
+            elif z_i > 10:
+                nc += 5
+            elif z_i > 2:
+                nc += 1
+        return nc
+
+    ncore = 0 if any(k.lower() == "full" for k in job.extra_keywords) else _n_core_fc()
     mp_obj: _mp.MP2 | None = None
     if base_m == "mp2":
-        mp_obj = _mp.MP2(mf).run()
+        mp_obj = _mp.MP2(mf, frozen=ncore).run()
         e_tot = float(mp_obj.e_tot)
         lines.append(f" E2 = {float(mp_obj.e_corr):18.10E} EUMP2 = {e_tot:18.12f}")
     elif base_m == "ccsd":
-        cc_obj = _cc.CCSD(mf).run()
+        cc_obj = _cc.CCSD(mf, frozen=ncore).run()
         e_tot = float(cc_obj.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
+        lines.append(f" E(Corr) = {e_tot:18.12f}")
     elif base_m in ("ccsd(t)", "ccsdt"):
-        cc_obj = _cc.CCSD(mf).run()
+        cc_obj = _cc.CCSD(mf, frozen=ncore).run()
         e_t = float(cc_obj.ccsd_t())
         e_tot = float(cc_obj.e_tot) + e_t
-        lines.append(f" E(CORR) = {float(cc_obj.e_tot):18.12f}")
+        lines.append(f" E(Corr) = {float(cc_obj.e_tot):18.12f}")
         lines.append(f" CCSD(T)= {e_tot:18.12f}")
     elif base_m == "mp3":
-        post = _cc.MP3(mf).run()
+        post = _cc.MP3(mf, frozen=ncore).run()
         e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
+        lines.append(f" E(Corr) = {e_tot:18.12f}")
     elif base_m == "mp4":
-        post = _cc.MP4(mf).run()
+        post = _cc.MP4(mf, frozen=ncore).run()
         e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
+        lines.append(f" E(Corr) = {e_tot:18.12f}")
     elif base_m in ("mp4(sdq)", "mp4sdq"):
-        post = _cc.MP4SDQ(mf).run()
+        post = _cc.MP4SDQ(mf, frozen=ncore).run()
         e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
+        lines.append(f" E(Corr) = {e_tot:18.12f}")
     elif base_m == "cisd":
-        post = _cc.CISD(mf).run()
+        post = _cc.CISD(mf, frozen=ncore).run()
         e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
+        lines.append(f" E(Corr) = {e_tot:18.12f}")
     elif base_m == "qcisd":
-        post = _cc.QCISD(mf).run()
+        post = _cc.QCISD(mf, frozen=ncore).run()
         e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
+        lines.append(f" E(Corr) = {e_tot:18.12f}")
     elif base_m in ("qcisd(t)", "qcisdt"):
-        post = _cc.QCISDT(mf).run()
+        post = _cc.QCISDT(mf, frozen=ncore).run()
         e_tot = float(post.e_tot)
-        lines.append(f" E(CORR) = {e_tot:18.12f}")
+        lines.append(f" E(Corr) = {e_tot:18.12f}")
 
     dip = mf.dip_moment(unit="Debye", verbose=0)
     tot_d = float(np.linalg.norm(dip))

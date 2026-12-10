@@ -313,7 +313,6 @@ class ALMOEDA:
             ETS-NOCV eigenpairs, and AO density matrices.
         """
         lib = require_lib_gdft()
-        lib = require_lib_gdft()
         nth = _resolve_nthreads(self.nthreads)
         job, _inp, func, _buf = _c_job_mf(self.mf, nthreads=nth)
         try:

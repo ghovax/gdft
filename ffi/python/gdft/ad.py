@@ -156,7 +156,6 @@ def _cc_energy(
 
     mf.validate()
     lib = require_lib_gdft()
-    lib = require_lib_gdft()
     nth = _resolve_nthreads(nthreads if int(nthreads) > 0 else getattr(mf, "nthreads", 0))
     job, _inp, func, _buf = _c_job_mf(mf, nthreads=nth)
     try:
@@ -188,7 +187,6 @@ def _cc_grad(
     """Compute CCSD analytic nuclear gradient or CCSD(T) Richardson gradient (Ha, Ha/bohr)."""
     if method not in ("ccsd(t)", "ccsdt"):
         mf.validate()
-        lib = require_lib_gdft()
         lib = require_lib_gdft()
         nth = _resolve_nthreads(nthreads if int(nthreads) > 0 else getattr(mf, "nthreads", 0))
         job, _inp, func, _buf = _c_job_mf(mf, nthreads=nth)
@@ -273,11 +271,20 @@ def _run_forward(
     elif m == "rohf":
         mf = scf.ROHF(mol, nthreads=nthreads)
     elif m in ("rks", "ks"):
-        mf = dft.RKS(mol, xc=xc or "pbe", nthreads=nthreads)
+        if xc is not None and xc.strip().lower() in ("hf", "rhf"):
+            mf = scf.RHF(mol, nthreads=nthreads)
+        else:
+            mf = dft.RKS(mol, xc=xc or "pbe", nthreads=nthreads)
     elif m == "uks":
-        mf = dft.UKS(mol, xc=xc or "pbe", nthreads=nthreads)
+        if xc is not None and xc.strip().lower() in ("hf", "uhf"):
+            mf = scf.UHF(mol, nthreads=nthreads)
+        else:
+            mf = dft.UKS(mol, xc=xc or "pbe", nthreads=nthreads)
     elif m == "roks":
-        mf = dft.ROKS(mol, xc=xc or "pbe", nthreads=nthreads)
+        if xc is not None and xc.strip().lower() in ("hf", "rohf"):
+            mf = scf.ROHF(mol, nthreads=nthreads)
+        else:
+            mf = dft.ROKS(mol, xc=xc or "pbe", nthreads=nthreads)
     elif m == "mp2":
         mf = scf.RHF(mol, nthreads=nthreads)
     elif m in _TD_METHODS:
@@ -611,7 +618,7 @@ def _build_ks_fxc_op(mf: _SCFBase) -> tuple[Callable[[np.ndarray], np.ndarray], 
             _, vmat = _eval_vxc_matrix(ao, weights, dm, lvl_name, _eval_c11)
             return vmat
 
-        _vxc_fn._c_keep = (job, _inp, c_func, _keep())  # type: ignore[attr-defined]
+        _vxc_fn._c_keep = (job, _inp, c_func, _keep)  # type: ignore[attr-defined]
 
     def _fxc(d_dm: np.ndarray) -> np.ndarray:
         nrm = float(np.linalg.norm(d_dm))
@@ -1917,7 +1924,7 @@ def _mf_gjf(mf: _SCFBase) -> str:
     mol = mf.mol
     xc = getattr(mf, "xc", None)
     method = xc if xc else "hf"
-    if getattr(mf, "_method_kind", 0) in (1, 4):
+    if getattr(mf, "_method_code", 0) in (ffi.GDFT_METHOD_UHF, ffi.GDFT_METHOD_UKS):
         method = f"u{method}"
     basis = mol.basis if isinstance(mol.basis, str) else "sto-3g"
     scf_kw = " scf=verytight" if getattr(mf, "conv_tol", 0.0) and float(mf.conv_tol) <= 1e-10 else ""
@@ -1938,7 +1945,7 @@ def _c_job_mf(mf: _SCFBase, nthreads: int = 0) -> tuple[ffi.gdft_job, Any, Any, 
     mol._ensure_built()
     spec, keep_m = mol._c_spec()
     cfg, keep_s = mf._c_cfg()
-    xc_name = (getattr(mf, "xc", None) or "hf") if getattr(mf, "_method_kind", 0) >= ffi.GDFT_METHOD_RKS else "hf"
+    xc_name = (getattr(mf, "xc", None) or "hf") if getattr(mf, "_method_code", 0) >= ffi.GDFT_METHOD_RKS else "hf"
     func = lib.gdft_func_open_name(str(xc_name).encode("utf-8"))
     if not func:
         raise GDFTValidationError(f"failed to open XC/HF functional '{xc_name}'", field="xc")
@@ -1972,7 +1979,6 @@ def scf_vjp(
     """Exact CPHF-adjoint vector-Jacobian product dL/dR (natm, 3) via C11 gdft_api_scf_vjp."""
     mf.validate()
     lib = require_lib_gdft()
-    lib = require_lib_gdft()
     job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
         natm = mf.mol.natm
@@ -1998,7 +2004,6 @@ def scf_vjp(
 def mp2_vjp(mf: _SCFBase, *, dL_dE: float = 1.0, nthreads: int = 0) -> np.ndarray:
     """Exact C11 Z-vector VJP dL/dR (natm, 3) through DF-MP2 via gdft_api_mp2_vjp."""
     mf.validate()
-    lib = require_lib_gdft()
     lib = require_lib_gdft()
     job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
@@ -2027,7 +2032,6 @@ def tddft_vjp(
     """Exact C11 implicit-differentiation VJP dL/dR (natm, 3) through TDDFT via gdft_api_tddft_vjp."""
     mf.validate()
     lib = require_lib_gdft()
-    lib = require_lib_gdft()
     job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
         out = np.zeros((mf.mol.natm, 3), dtype=np.float64)
@@ -2049,7 +2053,6 @@ def tddft_vjp(
 def opt_vjp(mf: _SCFBase, dL_dR_star: np.ndarray, *, nthreads: int = 0) -> np.ndarray:
     """Exact implicit-function-theorem VJP H^+ (dL/dR*) through relaxed geometry optimization."""
     mf.validate()
-    lib = require_lib_gdft()
     lib = require_lib_gdft()
     job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:
@@ -2078,7 +2081,6 @@ def ddcosmo_vjp(
 ) -> np.ndarray:
     """Exact C11 implicit-differentiation VJP through ddCOSMO-solvated SCF via gdft_api_ddcosmo_vjp."""
     mf.validate()
-    lib = require_lib_gdft()
     lib = require_lib_gdft()
     job, _inp, func, _buf = _c_job_mf(mf, nthreads=nthreads)
     try:

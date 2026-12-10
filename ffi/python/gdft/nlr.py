@@ -307,7 +307,6 @@ class NLR:
             and dynamic polarizabilities ``alpha_w1``, ``alpha_w2``, ``alpha_ws``.
         """
         lib = require_lib_gdft()
-        lib = require_lib_gdft()
         job, _inp, func, _buf, nth = _prep_job(self.mf, self.cfg)
         try:
             c_cfg = self.cfg.to_c(nthreads=nth)
@@ -364,7 +363,6 @@ class NLR:
             ``gamma`` (3, 3, 3, 3), and isotropic ``gamma_iso`` in atomic units.
         """
         lib = require_lib_gdft()
-        lib = require_lib_gdft()
         job, _inp, func, _buf, nth = _prep_job(self.mf, self.cfg)
         try:
             c_cfg = self.cfg.to_c(nthreads=nth)
@@ -395,7 +393,6 @@ class NLR:
         """
         if abs(float(omega)) < 1e-12:
             raise GDFTValidationError("ORD frequency omega must be non-zero", code=ffi.GDFT_ERR_PARAM, field="omega")
-        lib = require_lib_gdft()
         lib = require_lib_gdft()
         job, _inp, func, _buf, nth = _prep_job(self.mf, self.cfg)
         try:
@@ -435,7 +432,6 @@ class NLR:
             velocity ECD rotatory strengths, symmetric TPA transition tensors, linear and
             circular TPA strengths, and MCD Faraday B-terms in atomic units.
         """
-        lib = require_lib_gdft()
         lib = require_lib_gdft()
         job, _inp, func, _buf, nth = _prep_job(self.mf, self.cfg)
         try:

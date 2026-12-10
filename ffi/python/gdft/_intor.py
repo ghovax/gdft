@@ -60,13 +60,16 @@ def _init_c_job(mol: Mole, *, cart: bool | None = None) -> tuple[ffi.gdft_job, A
     fn_handle = lib.gdft_func_open(0)
     if not fn_handle:
         raise GDFTError("gdft_func_open(HF) failed", code=ffi.GDFT_ERR_RUNTIME)
+    scf_cfg = ffi.gdft_scf_cfg()
+    scf_cfg.method = ffi.GDFT_METHOD_UHF if mol.spin != 0 else ffi.GDFT_METHOD_RHF
+    scf_cfg.density_fit = 1
     ncore = np.zeros(max(1, mol.natm), dtype=np.int32)
     job = ffi.gdft_job()
     err_buf = ctypes.create_string_buffer(512)
     rc = lib.gdft_job_setup(
         ctypes.byref(job),
         ctypes.byref(spec),
-        None,
+        ctypes.byref(scf_cfg),
         fn_handle,
         1,
         ncore.ctypes.data_as(ctypes.POINTER(ctypes.c_int)),
@@ -77,7 +80,22 @@ def _init_c_job(mol: Mole, *, cart: bool | None = None) -> tuple[ffi.gdft_job, A
         lib.gdft_func_close(fn_handle)
         msg = err_buf.value.decode("utf-8", errors="replace") or "gdft_job_setup failed"
         raise GDFTValidationError(msg, code=ffi.GDFT_ERR_BASIS, field="basis")
-    return job, fn_handle, lib, [spec, keep, ncore]
+    return job, fn_handle, lib, [spec, scf_cfg, keep, ncore]
+
+
+def _ecp_ncore_total(mol: Mole) -> int:
+    """Return total ECP core electrons replaced across non-ghost atoms."""
+    job, fn_handle, lib, _keep = _init_c_job(mol)
+    try:
+        basis_name = job.basis
+        ncore_by_z: dict[int, int] = {}
+        for i in range(int(job.nelem)):
+            eb = job.elems[i]
+            if eb.basis == basis_name:
+                ncore_by_z[int(eb.z)] = int(eb.ecp.contents.ncore) if bool(eb.ecp) else 0
+        return sum(ncore_by_z.get(int(mol._z[a]), 0) for a in range(int(mol.natm)) if not mol._ghost[a])
+    finally:
+        lib.gdft_func_close(fn_handle)
 
 
 def _build_cint_tables(mol: Mole, *, cart: bool | None = None) -> _CintTables:
@@ -522,30 +540,28 @@ _CINT_SYM_CACHE: dict[str, int] = {}
 
 
 def lookup_cint_symbol(sym: str) -> int:
-    """Resolve a libcint symbol address through libgdft, libgdft, or bundled libcint."""
+    """Resolve a libcint symbol address through libgdft or bundled libcint."""
     if sym in _CINT_SYM_CACHE:
         return _CINT_SYM_CACHE[sym]
     addr = 0
-    for loader in require_lib_gdft:
-        try:
-            lib = loader()
-            if hasattr(lib, sym):
-                addr = int(ctypes.cast(getattr(lib, sym), ctypes.c_void_p).value or 0)
-                if addr:
-                    break
-        except (AttributeError, OSError):
-            continue
+    try:
+        lib = require_lib_gdft()
+        if hasattr(lib, sym):
+            addr = int(ctypes.cast(getattr(lib, sym), ctypes.c_void_p).value or 0)
+    except (AttributeError, OSError):
+        addr = 0
     if not addr:
-        import os
         import pathlib
         import sys
 
         ext = ".dylib" if sys.platform == "darwin" else ".so"
+        pkg = pathlib.Path(__file__).resolve().parent
         cands = [
             pathlib.Path.home() / ".cache/gdft/kernels/lib" / f"libcint{ext}",
-            pathlib.Path(os.environ.get("GDFT_LIB_DIR", "")) / f"libcint{ext}",
-            pathlib.Path(__file__).resolve().parent / "_libs" / f"libcint{ext}",
+            pkg / "_libs" / f"libcint{ext}",
         ]
+        if len(pkg.parents) > 2:
+            cands.append(pkg.parents[2] / "build" / f"libcint{ext}")
         for cand in cands:
             if cand.is_file():
                 try:

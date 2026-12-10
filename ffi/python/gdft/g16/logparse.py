@@ -20,7 +20,7 @@ _SYM_TO_Z: dict[str, int] = {sym.lower(): z for z, sym in enumerate(ELEMENTS) if
 
 _RE_SCF = re.compile(r"SCF Done:\s+E\(([^)]+)\)\s*=\s*([-+]?\d+\.\d+(?:[EeDd][-+]?\d+)?)")
 _RE_MP2 = re.compile(r"EUMP2\s*=\s*([-+]?\d+\.\d+(?:[EeDd][-+]?\d+)?)")
-_RE_CCSD = re.compile(r"E\(Corr\)\s*=\s*([-+]?\d+\.\d+(?:[EeDd][-+]?\d+)?)")
+_RE_CCSD = re.compile(r"E\(Corr\)\s*=\s*([-+]?\d+\.\d+(?:[EeDd][-+]?\d+)?)", re.IGNORECASE)
 _RE_CCSDT = re.compile(r"CCSD\(T\)\s*=\s*([-+]?\d+\.\d+(?:[EeDd][-+]?\d+)?)")
 _RE_FREQ = re.compile(r"^\s*Frequencies\s*--\s*(.+)$")
 _RE_EXC = re.compile(
@@ -122,7 +122,7 @@ def _parse_single_log_job(
             energies.append({"label": "EUMP2", "energy": _to_float(m.group(1))})
         m = _RE_CCSD.search(ln)
         if m:
-            energies.append({"label": "E(Corr)", "energy": _to_float(m.group(1))})
+            energies.append({"label": "RCCSD", "energy": _to_float(m.group(1))})
         m = _RE_CCSDT.search(ln)
         if m:
             energies.append({"label": "CCSD(T)", "energy": _to_float(m.group(1))})

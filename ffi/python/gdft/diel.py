@@ -173,7 +173,7 @@ def ddh_params(
 def dielectric(
     mol: Mole,
     *,
-    method: str = "B3LYP",
+    method: str = "b3lyp",
     basis: str | None = None,
     nproc: int = 0,
 ) -> DielectricResult:

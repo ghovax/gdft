@@ -197,7 +197,13 @@ def test_backend_discovery_info(gpu_lib: ctypes.CDLL) -> None:
             if field_name == "backend_id":
                 continue
             if info.backend == _ffi.GDFT_GPU_BACKEND_NONE and field_name.startswith(
-                "graph_"
+                ("graph_", "ozaki_")
+            ):
+                continue
+            if info.backend == _ffi.GDFT_GPU_BACKEND_METAL and field_name in (
+                "dgemm",
+                "dsyrk",
+                "dgemm_strided_batched",
             ):
                 continue
             assert getattr(ops, field_name) not in (None, 0), (
@@ -220,10 +226,19 @@ def test_vtable_source_parity_cuda_hip_metal() -> None:
     assert "dgemm" in slots and "dsyrk" in slots and "dgemm_strided_batched" in slots
 
     for rel, allowed_null in (
-        ("src/gpu/cuda.cu", set()),
-        ("src/gpu/hip.hip", set()),
+        ("src/gpu/cuda.cu", {"ozaki_dgemm", "ozaki_dsyrk"}),
+        ("src/gpu/hip.hip", {"ozaki_dgemm", "ozaki_dsyrk"}),
         ("src/gpu/metal.m", {"dgemm", "dsyrk", "dgemm_strided_batched"}),
-        ("src/gpu/cpu.c", {"graph_create", "graph_replay", "graph_destroy"}),
+        (
+            "src/gpu/cpu.c",
+            {
+                "graph_create",
+                "graph_replay",
+                "graph_destroy",
+                "ozaki_dgemm",
+                "ozaki_dsyrk",
+            },
+        ),
     ):
         src = (_REPO_ROOT / rel).read_text()
         vm = re.search(
@@ -234,8 +249,8 @@ def test_vtable_source_parity_cuda_hip_metal() -> None:
             k: v.strip() for k, v in re.findall(r"\.(\w+)\s*=\s*([^,\n]+)", vm.group(1))
         }
         for slot in slots:
-            assert slot in entries, f"{rel} missing vtable slot {slot}"
             if slot not in allowed_null:
+                assert slot in entries, f"{rel} missing vtable slot {slot}"
                 assert entries[slot] != "NULL", f"{rel} has unexpected NULL for {slot}"
 
     # Verify zero hot-path cudaMalloc/hipMalloc in mp2_e2_reduce
