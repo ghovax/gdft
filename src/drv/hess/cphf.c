@@ -219,13 +219,17 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                 if (bl->set_threads)
                     bl->set_threads(1);
                 const int64_t qb = 8;
-#pragma omp parallel num_threads(nth)
+                int oom = 0;
+#pragma omp parallel num_threads(nth) reduction(| : oom)
                 {
                     const gdft_mark pm = gdft_arena_mark();
                     double *half = gdft_take((size_t)(qb * n * o) * sizeof(double));
                     double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take_zeros((size_t)nn * sizeof(double)) : NULL;
+                    const int bad = !half || (gdft_df_store_is_pk(w->dfb) && !bfull);
+                    if (bad) oom = 1;
 #pragma omp for schedule(static)
                     for (int64_t q0 = 0; q0 < nfit; q0 += qb) {
+                        if (bad) continue;
                         const int64_t qn = (nfit - q0) < qb ? (nfit - q0) : qb;
                         if (gdft_df_store_is_pk(w->dfb)) {
                             for (int64_t k = 0; k < qn; k++) {
@@ -251,6 +255,7 @@ static int cphf_init(cphf_t *c, const gdft_wfn *w, const gdft_job *job, const gd
                 }
                 if (bl->set_threads && sv > 0)
                     bl->set_threads(sv);
+                if (oom) { cphf_free(c); return -1; }
             } else {
                 gdft_big_free(c->b_oo[s]), gdft_big_free(c->b_oa[s]);
                 c->b_oo[s] = NULL, c->b_oa[s] = NULL;

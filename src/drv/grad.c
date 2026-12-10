@@ -550,6 +550,10 @@ int gdft_grad_1e(const gdft_job *job, const gdft_mol *m, const double *dens, con
     if (!status && job->nchg > 0 && ci->iprinv) {
         double *cenv = gdft_take((size_t)m->env_len * sizeof(double));
         double *cw = gdft_take((size_t)(3 * nn) * sizeof(double));
+        if (!cenv || !cw) {
+            gdft_arena_free(mark);
+            return -1;
+        }
         memcpy(cenv, m->env, (size_t)m->env_len * sizeof(double));
         const int64_t wi = gdft_query_work(ci->iprinv, 2, m->atm, m->natm, m->bas, m->nbas, cenv);
         for (int k = 0; k < job->nchg; k++) {
@@ -619,11 +623,19 @@ static int grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, co
     if (w->dfb) {
         const gdft_mark mark = gdft_arena_mark();
         double *two = gdft_take_zeros((size_t)(3 * m->natm) * sizeof(double));
+        if (!two) {
+            gdft_arena_free(mark);
+            return -1;
+        }
         status |= grad_df_stream(&w->df, job, m, w->schwarz, w->D, 1, occ_ptrs, nel, ns, fs.hyb_x, two);
         if (w->df_lr.store && fs.hyb_lr != 0.0)
             status |= grad_df_stream(&w->df_lr, job, m, w->schwarz, w->D, 0, occ_ptrs, nel, ns, fs.hyb_lr, two);
-        if (job->chk) {
+        if (!status && job->chk) {
             double *ref = gdft_take_zeros((size_t)(3 * m->natm) * sizeof(double));
+            if (!ref) {
+                gdft_arena_free(mark);
+                return -1;
+            }
             double worst = 0.0;
             void *state = job->chk->open(&w->tbls, job->ci, w->schwarz, fs.is_dft, job->nthreads);
             job->chk->grad(state, w->D, fs.hyb_x, 1, ref);
