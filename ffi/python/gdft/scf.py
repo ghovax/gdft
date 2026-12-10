@@ -806,6 +806,40 @@ class _SCFBase:
         f_ao = np.asarray(self.get_fock() if fock is None else fock, dtype=np.float64)
         c = np.asarray(mo_coeff, dtype=np.float64)
         o = np.asarray(mo_occ, dtype=np.float64)
+        from ._intor import get_blas_ptr
+
+        lib = require_lib_gdft()
+        bl_ptr = ctypes.cast(get_blas_ptr(self.mol), ctypes.POINTER(ffi.gdft_blas))
+        dbl_p = ctypes.POINTER(ctypes.c_double)
+
+        def _orb_grad_c11(
+            c_occ: np.ndarray, c_virt: np.ndarray, f_mat: np.ndarray, *, half: bool = False
+        ) -> np.ndarray:
+            co = np.ascontiguousarray(c_occ, dtype=np.float64)
+            cv = np.ascontiguousarray(c_virt, dtype=np.float64)
+            fm = np.ascontiguousarray(f_mat, dtype=np.float64)
+            nao_i = int(fm.shape[0])
+            nocc_i = int(co.shape[1])
+            nvirt_i = int(cv.shape[1])
+            out = np.empty((nvirt_i, nocc_i), dtype=np.float64)
+            if nocc_i == 0 or nvirt_i == 0:
+                return out
+            rc = lib.gdft_scf_orb_grad(
+                nao_i,
+                nocc_i,
+                nvirt_i,
+                co.ctypes.data_as(dbl_p),
+                cv.ctypes.data_as(dbl_p),
+                fm.ctypes.data_as(dbl_p),
+                bl_ptr,
+                out.ctypes.data_as(dbl_p),
+            )
+            if rc != 0:
+                check_rc(rc)
+            if half:
+                out *= 0.5
+            return out
+
         if self._method_code in (ffi.GDFT_METHOD_ROHF, ffi.GDFT_METHOD_ROKS):
             c_mat = c[0] if c.ndim == 3 else c
             o_vec = o[0] + o[1] if o.ndim == 2 else o
@@ -822,8 +856,8 @@ class _SCFBase:
                 fa, fb = f_ao[0], f_ao[1]
             else:
                 fa = fb = f_ao
-            fa_mo = c_mat.T @ fa @ c_mat
-            fb_mo = c_mat.T @ fb @ c_mat
+            fa_mo = _orb_grad_c11(c_mat, c_mat, fa, half=True)
+            fb_mo = _orb_grad_c11(c_mat, c_mat, fb, half=True)
             g = np.zeros_like(fa_mo)
             g[uniq_a] = fa_mo[uniq_a]
             g[uniq_b] += fb_mo[uniq_b]
@@ -835,12 +869,12 @@ class _SCFBase:
             vir_b = ~occ_b
             fa = f_ao[0] if f_ao.ndim == 3 else f_ao
             fb = f_ao[1] if f_ao.ndim == 3 else f_ao
-            ga = c[0][:, vir_a].T @ (fa @ c[0][:, occ_a])
-            gb = c[1][:, vir_b].T @ (fb @ c[1][:, occ_b])
+            ga = _orb_grad_c11(c[0][:, occ_a], c[0][:, vir_a], fa, half=True)
+            gb = _orb_grad_c11(c[1][:, occ_b], c[1][:, vir_b], fb, half=True)
             return np.hstack((ga.ravel(), gb.ravel()))
         occ_idx = o > 0
         vir_idx = ~occ_idx
-        g = 2.0 * (c[:, vir_idx].T @ (f_ao @ c[:, occ_idx]))
+        g = _orb_grad_c11(c[:, occ_idx], c[:, vir_idx], f_ao, half=False)
         return g.ravel()
 
     def make_rdm1(self, mo_coeff: Any = None, mo_occ: Any = None) -> np.ndarray:
@@ -869,15 +903,42 @@ class _SCFBase:
         """
         del kwargs
         dm1 = self.make_rdm1(mo_coeff=mo_coeff, mo_occ=mo_occ)
+        lib = require_lib_gdft()
+        dbl_p = ctypes.POINTER(ctypes.c_double)
+        nthreads = _resolve_nthreads(self.nthreads)
         if dm1.ndim == 3 and self._method_code in (ffi.GDFT_METHOD_UHF, ffi.GDFT_METHOD_UKS):
-            dm1a, dm1b = dm1[0], dm1[1]
-            dm2aa = np.einsum("ij,kl->ijkl", dm1a, dm1a) - np.einsum("ij,kl->iklj", dm1a, dm1a)
-            dm2bb = np.einsum("ij,kl->ijkl", dm1b, dm1b) - np.einsum("ij,kl->iklj", dm1b, dm1b)
-            dm2ab = np.einsum("ij,kl->ijkl", dm1a, dm1b)
+            dm1a = np.ascontiguousarray(dm1[0], dtype=np.float64)
+            dm1b = np.ascontiguousarray(dm1[1], dtype=np.float64)
+            nao = int(dm1a.shape[0])
+            dm2aa = np.empty((nao, nao, nao, nao), dtype=np.float64)
+            dm2ab = np.empty((nao, nao, nao, nao), dtype=np.float64)
+            dm2bb = np.empty((nao, nao, nao, nao), dtype=np.float64)
+            rc = lib.gdft_scf_rdm2_uhf(
+                nao,
+                dm1a.ctypes.data_as(dbl_p),
+                dm1b.ctypes.data_as(dbl_p),
+                dm2aa.ctypes.data_as(dbl_p),
+                dm2ab.ctypes.data_as(dbl_p),
+                dm2bb.ctypes.data_as(dbl_p),
+                nthreads,
+            )
+            if rc != 0:
+                check_rc(rc)
             return dm2aa, dm2ab, dm2bb
         if dm1.ndim == 3:
             dm1 = dm1[0] + dm1[1]
-        return np.einsum("ij,kl->ijkl", dm1, dm1) - 0.5 * np.einsum("ij,kl->iklj", dm1, dm1)
+        dm1_c = np.ascontiguousarray(dm1, dtype=np.float64)
+        nao = int(dm1_c.shape[0])
+        dm2 = np.empty((nao, nao, nao, nao), dtype=np.float64)
+        rc = lib.gdft_scf_rdm2_rhf(
+            nao,
+            dm1_c.ctypes.data_as(dbl_p),
+            dm2.ctypes.data_as(dbl_p),
+            nthreads,
+        )
+        if rc != 0:
+            check_rc(rc)
+        return dm2
 
     def get_ovlp(self, mol: Mole | None = None) -> np.ndarray:
         """Return AO overlap matrix via compiled C11 int1e_ovlp."""
@@ -1252,25 +1313,83 @@ class _SCFBase:
 
     def energy_elec(self, dm: Any = None, h1e: Any = None, vhf: Any = None) -> tuple[float, float]:
         """Return ``(e_elec, e_coul)`` in Hartree matching PySCF ``energy_elec``."""
+        lib = require_lib_gdft()
+        dbl_p = ctypes.POINTER(ctypes.c_double)
+        null_p = ctypes.cast(0, dbl_p)
+        e1_c = ctypes.c_double(0.0)
+        e2_c = ctypes.c_double(0.0)
         if dm is None and h1e is None and vhf is None and self.converged and self._dm is not None:
-            h_mat = self.get_hcore()
+            h_mat = np.ascontiguousarray(self.get_hcore(), dtype=np.float64)
             d_arr = self._dm
+            nao = int(h_mat.shape[0])
             if d_arr.ndim == 3:
-                e1 = float(np.einsum("ij,ji->", h_mat, d_arr[0]) + np.einsum("ij,ji->", h_mat, d_arr[1]))
+                da = np.ascontiguousarray(d_arr[0], dtype=np.float64)
+                db = np.ascontiguousarray(d_arr[1], dtype=np.float64)
+                rc = lib.gdft_scf_energy_elec(
+                    nao,
+                    1,
+                    da.ctypes.data_as(dbl_p),
+                    db.ctypes.data_as(dbl_p),
+                    h_mat.ctypes.data_as(dbl_p),
+                    null_p,
+                    null_p,
+                    ctypes.byref(e1_c),
+                    ctypes.byref(e2_c),
+                )
             else:
-                e1 = float(np.einsum("ij,ji->", h_mat, d_arr))
+                da = np.ascontiguousarray(d_arr, dtype=np.float64)
+                rc = lib.gdft_scf_energy_elec(
+                    nao,
+                    0,
+                    da.ctypes.data_as(dbl_p),
+                    null_p,
+                    h_mat.ctypes.data_as(dbl_p),
+                    null_p,
+                    null_p,
+                    ctypes.byref(e1_c),
+                    ctypes.byref(e2_c),
+                )
+            if rc != 0:
+                check_rc(rc)
             e_elec = float(self.e_elec)
-            return (e_elec, float(e_elec - e1))
+            return (e_elec, float(e_elec - e1_c.value))
         d_arr = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
-        h_mat = np.asarray(self.get_hcore() if h1e is None else h1e, dtype=np.float64)
+        h_mat = np.ascontiguousarray(self.get_hcore() if h1e is None else h1e, dtype=np.float64)
         v_mat = np.asarray(self.get_veff(dm=d_arr) if vhf is None else vhf, dtype=np.float64)
+        nao = int(h_mat.shape[0])
         if d_arr.ndim == 3:
-            e1 = float(np.einsum("ij,ji->", h_mat, d_arr[0]) + np.einsum("ij,ji->", h_mat, d_arr[1]))
-            e2 = float(0.5 * (np.einsum("ij,ji->", v_mat[0], d_arr[0]) + np.einsum("ij,ji->", v_mat[1], d_arr[1])))
+            da = np.ascontiguousarray(d_arr[0], dtype=np.float64)
+            db = np.ascontiguousarray(d_arr[1], dtype=np.float64)
+            va = np.ascontiguousarray(v_mat[0] if v_mat.ndim == 3 else v_mat, dtype=np.float64)
+            vb = np.ascontiguousarray(v_mat[1] if v_mat.ndim == 3 else v_mat, dtype=np.float64)
+            rc = lib.gdft_scf_energy_elec(
+                nao,
+                1,
+                da.ctypes.data_as(dbl_p),
+                db.ctypes.data_as(dbl_p),
+                h_mat.ctypes.data_as(dbl_p),
+                va.ctypes.data_as(dbl_p),
+                vb.ctypes.data_as(dbl_p),
+                ctypes.byref(e1_c),
+                ctypes.byref(e2_c),
+            )
         else:
-            e1 = float(np.einsum("ij,ji->", h_mat, d_arr))
-            e2 = float(0.5 * np.einsum("ij,ji->", v_mat, d_arr))
-        return (e1 + e2, e2)
+            da = np.ascontiguousarray(d_arr, dtype=np.float64)
+            va = np.ascontiguousarray(v_mat, dtype=np.float64)
+            rc = lib.gdft_scf_energy_elec(
+                nao,
+                0,
+                da.ctypes.data_as(dbl_p),
+                null_p,
+                h_mat.ctypes.data_as(dbl_p),
+                va.ctypes.data_as(dbl_p),
+                null_p,
+                ctypes.byref(e1_c),
+                ctypes.byref(e2_c),
+            )
+        if rc != 0:
+            check_rc(rc)
+        return (float(e1_c.value + e2_c.value), float(e2_c.value))
 
     def energy_tot(self, dm: Any = None, h1e: Any = None, vhf: Any = None) -> float:
         """Return the total SCF energy in Hartree matching PySCF ``energy_tot``."""
@@ -1307,19 +1426,32 @@ class _SCFBase:
         else:
             m = mol or self.mol
             dm_arr = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
-            dm_tot = dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr
-            orig = np.zeros(3, dtype=np.float64) if origin is None else np.asarray(origin, dtype=np.float64)
+            dm_tot = np.ascontiguousarray(dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr, dtype=np.float64)
+            orig = np.zeros(3, dtype=np.float64) if origin is None else np.ascontiguousarray(origin, dtype=np.float64)
             if orig.shape != (3,):
                 raise GDFTValidationError("origin must have shape (3,)", code=ffi.GDFT_ERR_PARAM, field="origin")
             r_int = m.intor("int1e_r")
             if np.any(orig != 0.0):
                 s_int = m.intor("int1e_ovlp")
                 r_int = r_int - orig[:, None, None] * s_int[None, :, :]
-            el_dip = np.einsum("xij,ji->x", r_int, dm_tot)
-            charges = m.atom_charges().astype(np.float64)
-            coords = m.atom_coords() - orig[None, :]
-            nucl_dip = np.einsum("i,ix->x", charges, coords)
-            dip_au = nucl_dip - el_dip
+            r_int = np.ascontiguousarray(r_int, dtype=np.float64)
+            charges = np.ascontiguousarray(m.atom_charges(), dtype=np.int32)
+            coords = np.ascontiguousarray(m.atom_coords(), dtype=np.float64)
+            dip_au = np.empty(3, dtype=np.float64)
+            dbl_p = ctypes.POINTER(ctypes.c_double)
+            int_p = ctypes.POINTER(ctypes.c_int)
+            rc = require_lib_gdft().gdft_dip_origin(
+                int(m.natm),
+                int(m.nao),
+                charges.ctypes.data_as(int_p),
+                coords.ctypes.data_as(dbl_p),
+                orig.ctypes.data_as(dbl_p),
+                r_int.ctypes.data_as(dbl_p),
+                dm_tot.ctypes.data_as(dbl_p),
+                dip_au.ctypes.data_as(dbl_p),
+            )
+            if rc != 0:
+                check_rc(rc)
         u = unit.strip().lower()
         if u in ("debye", "d"):
             return dip_au * DEBYE_PER_AU
@@ -1346,8 +1478,8 @@ class _SCFBase:
             unit = str(kwargs["unit_symbol"])
         m = mol or self.mol
         dm_arr = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
-        dm_tot = dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr
-        orig = np.zeros(3, dtype=np.float64) if origin is None else np.asarray(origin, dtype=np.float64)
+        dm_tot = np.ascontiguousarray(dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr, dtype=np.float64)
+        orig = np.zeros(3, dtype=np.float64) if origin is None else np.ascontiguousarray(origin, dtype=np.float64)
         if orig.shape != (3,):
             raise GDFTValidationError("origin must have shape (3,)", code=ffi.GDFT_ERR_PARAM, field="origin")
         nao = int(m.nao)
@@ -1361,11 +1493,25 @@ class _SCFBase:
                 - orig[None, :, None, None] * r_int[:, None, :, :]
                 + np.outer(orig, orig)[:, :, None, None] * s_int[None, None, :, :]
             )
-        elec_q = np.einsum("abpq,pq->ab", rr, dm_tot)
-        charges = m.atom_charges().astype(np.float64)
-        r_nuc = m.atom_coords() - orig[None, :]
-        nuc_q = np.einsum("g,gx,gy->xy", charges, r_nuc, r_nuc)
-        tot_q = 0.5 * (nuc_q - elec_q)
+        rr = np.ascontiguousarray(rr, dtype=np.float64)
+        charges = np.ascontiguousarray(m.atom_charges(), dtype=np.int32)
+        coords = np.ascontiguousarray(m.atom_coords(), dtype=np.float64)
+        quad_raw = np.empty(9, dtype=np.float64)
+        dbl_p = ctypes.POINTER(ctypes.c_double)
+        int_p = ctypes.POINTER(ctypes.c_int)
+        rc = require_lib_gdft().gdft_quad_moment(
+            int(m.natm),
+            nao,
+            charges.ctypes.data_as(int_p),
+            coords.ctypes.data_as(dbl_p),
+            orig.ctypes.data_as(dbl_p),
+            rr.ctypes.data_as(dbl_p),
+            dm_tot.ctypes.data_as(dbl_p),
+            quad_raw.ctypes.data_as(dbl_p),
+        )
+        if rc != 0:
+            check_rc(rc)
+        tot_q = 0.5 * quad_raw.reshape(3, 3)
         tot_q_traceless = 3.0 * tot_q - np.eye(3) * float(np.trace(tot_q))
         u = unit.strip().upper()
         if u in ("DEBYEANGSTROM", "DEBYEANG", "DEBYEA", "DEBYE*A"):
@@ -1390,10 +1536,10 @@ class _SCFBase:
         ovlp = np.asarray(s, dtype=np.float64) if s is not None else self.get_ovlp(mol)
         dm_arr = np.asarray(dm, dtype=np.float64) if dm is not None else self._dm
         if dm_arr.ndim == 3:
-            pop_a = np.einsum("ij,ji->i", dm_arr[0], ovlp)
-            pop_b = np.einsum("ij,ji->i", dm_arr[1], ovlp)
+            pop_a = np.sum(dm_arr[0] * ovlp.T, axis=1)
+            pop_b = np.sum(dm_arr[1] * ovlp.T, axis=1)
             return (pop_a, pop_b), chg
-        pop = np.einsum("ij,ji->i", dm_arr, ovlp)
+        pop = np.sum(dm_arr * ovlp.T, axis=1)
         return pop, chg
 
     def mulliken_meta(

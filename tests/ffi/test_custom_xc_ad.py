@@ -179,14 +179,22 @@ def t_zero_copy_views_dlpack_ad() -> None:
     mol = gdft.M(atom=_H2O_ATOM, basis="sto-3g")
     mf = gdft.dft.RKS(mol, xc="pbe").run()
 
-    # Zero-copy views share underlying memory
-    assert np.shares_memory(mol.H_core, mol._cache_hcore)
-    assert np.shares_memory(mol.S, mol._cache_ovlp)
-    assert np.shares_memory(mf.H_core, mf._cache_hcore)
-    assert np.shares_memory(mf.S, mf._cache_ovlp)
+    # On-demand C11 matrices/AO values (no Python matrix caches) and zero-copy state views
+    for obj, attr in (
+        (mol, "_cache_hcore"),
+        (mol, "_cache_ovlp"),
+        (mf, "_cache_hcore"),
+        (mf, "_cache_ovlp"),
+        (mf, "_cache_ao"),
+    ):
+        assert not hasattr(obj, attr)
+    assert np.allclose(mol.H_core, mol.get_hcore())
+    assert np.allclose(mol.S, mol.get_ovlp())
+    assert np.allclose(mf.H_core, mol.H_core)
+    assert np.allclose(mf.S, mol.S)
+    assert np.allclose(mf.ao_values(), mol.ao_values(mf.grid_coords))
     assert np.shares_memory(mf.dm, mf._dm)
     assert np.shares_memory(mf.grid_coords, mf.grids.coords)
-    assert np.shares_memory(mf.ao_values(), mf._cache_ao[0])
 
     # Electron count integrated on C11 Becke grid
     ao = mf.ao_values()
@@ -210,7 +218,8 @@ def t_zero_copy_views_dlpack_ad() -> None:
     assert np.allclose(np.from_dlpack(t_dl["H_core"]), mf.H_core)
     assert np.allclose(np.from_dlpack(t_dl["dm"]), mf.dm)
     t_xp = mf.export_tensors("S", "mo_energy", xp=np)
-    assert np.shares_memory(t_xp["S"], mf.S)
+    assert np.allclose(t_xp["S"], mf.S)
+    assert np.shares_memory(t_xp["mo_energy"], mf.mo_energy)
 
     # Implicit-differentiation / Hellmann-Feynman / CPHF response hooks
     g_grad = mf.nuc_grad_method().kernel()
