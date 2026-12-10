@@ -48,7 +48,7 @@ def _fmt_forces(mol: Mole, grad_ha_bohr: np.ndarray) -> list[str]:
 
 
 def _fmt_freqs(freqs_cm: np.ndarray, ir_int: np.ndarray | None, zpe: float) -> list[str]:
-    """Format Gaussian Harmonic frequencies (cm**-1) blocks parsed by pgauss."""
+    """Format Gaussian Harmonic frequencies (cm**-1) blocks parsed by ``gdft.g16.logparse``."""
     out = [" Harmonic frequencies (cm**-1), IR intensities (KM/Mole):"]
     n = len(freqs_cm)
     ir = ir_int if ir_int is not None and len(ir_int) == n else np.zeros(n, dtype=np.float64)

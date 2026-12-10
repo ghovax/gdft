@@ -23,7 +23,7 @@ from pyscf.hessian import thermo as pthermo
 sys.path.insert(0, str(P.Path(__file__).resolve().parents[2] / "ffi" / "python"))
 
 from gdft import GDFTValidationError, g16, gto, scf
-from gdft.g16 import pgauss
+from gdft.g16 import logparse
 
 HA_TO_EV = 27.211386245988
 BOHR_TO_ANG = 0.529177210903
@@ -355,8 +355,8 @@ def _pyscf_scf(
     return mf
 
 
-def _assert_pgauss_roundtrip(res: g16.G16Result) -> dict[str, Any]:
-    """Verify g16.run() result parses cleanly through compiled C11 pgauss."""
+def _assert_logparse_roundtrip(res: g16.G16Result) -> dict[str, Any]:
+    """Verify g16.run() result parses cleanly through pure-Python gdft.g16.logparse."""
     assert res.converged is True
     assert res.e_tot is not None and math.isfinite(res.e_tot)
     parsed = res.parse()
@@ -400,9 +400,9 @@ def test_fuzz_scf_dft(
     assert job.charge == charge
     assert job.mult == mult
 
-    # In-memory g16.run() + pgauss roundtrip
+    # In-memory g16.run() + logparse roundtrip
     res = g16.run(gjf)
-    parsed = _assert_pgauss_roundtrip(res)
+    parsed = _assert_logparse_roundtrip(res)
 
     # Differential oracle comparison against PySCF DF
     pmf = _pyscf_scf(atoms, charge, mult, method, basis)
@@ -471,7 +471,7 @@ def test_fuzz_rigid_invariance(
         r = g16.run(
             _format_gjf(f"#P {method}/{basis} SP NoSymm SCF=Tight", charge, mult, at)
         )
-        _assert_pgauss_roundtrip(r)
+        _assert_logparse_roundtrip(r)
         assert r.e_tot is not None
         return r.e_tot
 
@@ -508,7 +508,7 @@ def test_fuzz_grad_hess_freq(
     res_f = g16.run(
         _format_gjf(f"#P {method}/{basis} Force NoSymm", charge, mult, atoms)
     )
-    parsed_f = _assert_pgauss_roundtrip(res_f)
+    parsed_f = _assert_logparse_roundtrip(res_f)
     forces_list = parsed_f["jobs"][-1].get("forces") or []
     assert len(forces_list) >= 1
     grad_g16 = -np.asarray(forces_list[-1]["vectors"], dtype=np.float64)
@@ -533,7 +533,7 @@ def test_fuzz_grad_hess_freq(
         res_fr = g16.run(
             _format_gjf(f"#P {method}/{basis} Freq NoSymm", charge, mult, atoms)
         )
-        _assert_pgauss_roundtrip(res_fr)
+        _assert_logparse_roundtrip(res_fr)
         ha_p = pthermo.harmonic_analysis(pmf.mol, h_p)
         freqs_p = np.sort(np.real(ha_p["freq_wavenumber"]))
         freqs_g = np.sort(np.asarray(res_fr.frequencies, dtype=np.float64))
@@ -571,7 +571,7 @@ def test_fuzz_posthf_td(
         res = g16.run(
             _format_gjf(f"#P {method}/{basis} SP NoSymm", charge, mult, atoms)
         )
-        parsed = _assert_pgauss_roundtrip(res)
+        parsed = _assert_logparse_roundtrip(res)
         energies = parsed["jobs"][-1]["energies"]
         ncore = _n_core_gaussian(atoms)
 
@@ -604,7 +604,7 @@ def test_fuzz_posthf_td(
                 f"#P HF/{basis} {method}=(NStates=2) NoSymm", charge, mult, atoms
             )
         )
-        parsed = _assert_pgauss_roundtrip(res)
+        parsed = _assert_logparse_roundtrip(res)
         excs = parsed["jobs"][-1].get("excitations") or []
         assert len(excs) >= 2
         e_g_ev = sorted(float(x["energy"]) for x in excs[:2])
@@ -683,7 +683,7 @@ def test_fuzz_route_options(
     job = g16.parse(gjf)
     assert job.natm == len(atoms)
     res = g16.run(gjf)
-    parsed = _assert_pgauss_roundtrip(res)
+    parsed = _assert_logparse_roundtrip(res)
     j0 = parsed["jobs"][-1]
 
     if feature in ("disp_gd3", "disp_gd3bj"):
@@ -715,7 +715,7 @@ _VALID_H2_GJF = "#P HF/STO-3G SP\n\nh2\n\n0 1\nH 0.0 0.0 0.0\nH 0.0 0.0 0.74\n\n
 @_SETTINGS_ADV
 @given(raw=st.text(min_size=0, max_size=400))
 def test_fuzz_malformed_text(raw: str) -> None:
-    """Arbitrary UTF-8 text fed to g16.parse and all C11 pgauss parsers must never crash or hang."""
+    """Arbitrary UTF-8 text fed to g16.parse and all logparse parsers must never crash or hang."""
     # Avoid NUL bytes in ctypes c_char_p strings (tested separately in C harness)
     clean = raw.replace("\x00", "")
     try:
@@ -723,12 +723,12 @@ def test_fuzz_malformed_text(raw: str) -> None:
     except GDFTValidationError:
         pass
 
-    # C11 pgauss parsers must also handle arbitrary input safely without crashing
+    # Pure-Python logparse parsers must also handle arbitrary input safely without crashing
     for fn in (
-        pgauss.parse_gjf,
-        pgauss.parse_route,
-        pgauss.parse_log,
-        pgauss.parse_fchk,
+        logparse.parse_gjf,
+        logparse.parse_route,
+        logparse.parse_log,
+        logparse.parse_fchk,
     ):
         try:
             fn(clean)

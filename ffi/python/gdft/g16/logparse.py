@@ -38,10 +38,10 @@ def _to_float(tok: str) -> float:
 
 
 def _catalogue_path() -> P.Path | None:
-    """Locate ``data/pgauss/catalogue.toml`` relative to the package or repository root."""
+    """Locate ``data/g16/catalogue.toml`` relative to the package or repository root."""
     here = P.Path(__file__).resolve()
     for anc in here.parents:
-        cand = anc / "data" / "pgauss" / "catalogue.toml"
+        cand = anc / "data" / "g16" / "catalogue.toml"
         if cand.is_file():
             return cand
     return None
@@ -49,7 +49,7 @@ def _catalogue_path() -> P.Path | None:
 
 @functools.lru_cache(maxsize=1)
 def load_catalogue() -> dict[str, Any]:
-    """Load Gaussian log message/section patterns from ``data/pgauss/catalogue.toml`` via ``tomllib``."""
+    """Load Gaussian log message/section patterns from ``data/g16/catalogue.toml`` via ``tomllib``."""
     path = _catalogue_path()
     if path is None:
         return {"sections": [], "errors": {}, "warnings": {}}
@@ -619,8 +619,8 @@ def read_npz(path: str | os.PathLike[str]) -> dict[str, Any]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Command-line entry point for ``pgauss`` (parses `.log`, `.gjf`, `.fchk`, `.cube`, `.sdf`, `.npz`)."""
-    ap = argparse.ArgumentParser(prog="pgauss", description="Parse Gaussian 16 files to JSON.")
+    """Command-line entry point for ``python -m gdft.g16.logparse`` (parses `.log`, `.gjf`, `.fchk`, `.cube`, `.sdf`, `.npz`)."""
+    ap = argparse.ArgumentParser(prog="gdft.g16.logparse", description="Parse Gaussian 16 files to JSON.")
     ap.add_argument("path", help="Path to .log, .gjf, .com, .fchk, .cube, .sdf, .mol, or .npz file")
     ap.add_argument("--indent", type=int, default=2, help="JSON indentation level (default: 2)")
     args = ap.parse_args(argv)

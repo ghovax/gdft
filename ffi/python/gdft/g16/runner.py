@@ -23,7 +23,7 @@ from .._bridge import ELEMENTS, require_lib_gdft
 from ..errors import GDFTError, GDFTValidationError
 from ..gto import Mole
 from ..prop._base import Properties
-from . import pgauss as _pgauss
+from . import logparse as _logparse
 from .logfmt import _fmt_forces, _fmt_freqs, _fmt_orientation, _fmt_td
 from .parser import (
     _DDH_METHODS,
@@ -652,7 +652,7 @@ def _execute_jobs(jobs: list[G16Job]) -> G16Result:
         if freqs.size > 0:
             last_freqs = freqs
     full_log = "".join(log_parts)
-    parsed = _pgauss.parse_log(full_log)
+    parsed = _logparse.parse_log(full_log)
     return G16Result(
         job=jobs[-1],
         log=full_log,

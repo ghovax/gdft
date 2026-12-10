@@ -14,7 +14,7 @@ from .. import units as _units
 from .._bridge import ELEMENTS
 from ..errors import GDFTValidationError
 from ..gto import Mole
-from . import pgauss as _pgauss
+from . import logparse as _logparse
 from .zmat import (
     _SYM_TO_Z,
     _is_cartesian_row,
@@ -834,9 +834,9 @@ class G16Result:
     _parsed: dict[str, Any] | None = field(default=None, repr=False)
 
     def parse(self) -> dict[str, Any]:
-        """Parse the Gaussian output log with pure-Python gdft.g16.pgauss.parse_log."""
+        """Parse the Gaussian output log with pure-Python ``gdft.g16.logparse.parse_log``."""
         if self._parsed is None:
-            self._parsed = _pgauss.parse_log(self.log)
+            self._parsed = _logparse.parse_log(self.log)
         return self._parsed
 
     def to_dict(self) -> dict[str, Any]:

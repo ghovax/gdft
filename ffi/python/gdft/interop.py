@@ -1171,8 +1171,8 @@ def from_sdf(
     spin: int = 0,
     record: int = 0,
 ) -> Mole:
-    """Parse SDF/Molfile text in memory via compiled C11 ``gdft.g16.pgauss.parse_sdf`` into ``gdft.gto.Mole``."""
-    records = g16.pgauss.parse_sdf(sdf_text)
+    """Parse SDF/Molfile text in memory via pure-Python ``gdft.g16.logparse.parse_sdf`` into ``gdft.gto.Mole``."""
+    records = g16.logparse.parse_sdf(sdf_text)
     if not records or record < -len(records) or record >= len(records):
         raise GDFTValidationError(
             f"SDF record index {record} out of range (found {len(records)} record(s))",
@@ -1201,8 +1201,8 @@ def from_fchk(
     charge: int | None = None,
     spin: int | None = None,
 ) -> Mole:
-    """Parse Gaussian ``.fchk`` text in memory via compiled C11 ``gdft.g16.pgauss.parse_fchk`` into ``gdft.gto.Mole``."""
-    parsed = g16.pgauss.parse_fchk(fchk_text)
+    """Parse Gaussian ``.fchk`` text in memory via pure-Python ``gdft.g16.logparse.parse_fchk`` into ``gdft.gto.Mole``."""
+    parsed = g16.logparse.parse_fchk(fchk_text)
     numbers = parsed.get("Atomic numbers")
     coords_flat = parsed.get("Current cartesian coordinates")
     if not numbers or coords_flat is None or len(coords_flat) != 3 * len(numbers):

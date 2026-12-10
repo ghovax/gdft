@@ -46,7 +46,6 @@
 | `gpu/` | Unified GPU backend vtable (`gdft_gpu_ops` and `GPU_BACKENDS[]` in `src/gpu/gpu.c`) supporting Metal, CUDA, HIP, WebGPU, and CPU with adaptive K-blocked Ozaki FP64 (`gdft_gpu_ozaki_dgemm`, `gdft_gpu_dsyrk_ozaki`) and opt-in device registry (`gdft_gpu_default_dev`, `gdft_gpu_set_default_dev`) |
 | `trc/` | Opt-in span and counter tracer with Perfetto Chrome trace-event JSON export |
 | `ckpt/` | Binary checkpoint and Gaussian formatted checkpoint I/O |
-| `pgauss/` | Native arena-backed C11 parsers (`core/`, `chem/`, `ckpt/`, `inp/`, `log/`, `sym/`) for Gaussian logs, formatted checkpoints, cubes, `.npz` archives, `.gjf` inputs, route lines, GIC formulas, Molfiles/SDFs, and symmetry |
 
 ## Numerics, Provenance, and Memory Model
 

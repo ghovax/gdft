@@ -253,8 +253,8 @@ def test_no_bespoke_workflow_dsl() -> None:
     assert not hasattr(gdft, "workflow")
 
 
-def test_pgauss_roundtrip() -> None:
-    """Verify pure-Python gdft.g16.pgauss parsers and G16Result.parse() end-to-end roundtrip."""
+def test_g16_logparse_roundtrip() -> None:
+    """Verify pure-Python gdft.g16.logparse parsers and G16Result.parse() end-to-end roundtrip."""
     h2o_gjf = (
         "#p hf/sto-3g sp\n\n"
         "water\n\n"
@@ -263,7 +263,7 @@ def test_pgauss_roundtrip() -> None:
         "H 0.0000 0.7572 -0.4692\n"
         "H 0.0000 -0.7572 -0.4692\n\n"
     )
-    # End-to-end g16.run() into G16Result.parse() and gdft.g16.pgauss.parse_log()
+    # End-to-end g16.run() into G16Result.parse() and gdft.g16.logparse.parse_log()
     res = g16.run(h2o_gjf)
     assert res.converged is True
     assert res.e_tot is not None
@@ -275,7 +275,7 @@ def test_pgauss_roundtrip() -> None:
         res.e_tot, abs=1e-12
     )
 
-    direct = gdft.g16.pgauss.parse_log(res.log)
+    direct = gdft.g16.logparse.parse_log(res.log)
     assert direct["status"]["state"] == "complete"
     assert direct["jobs"][0]["energies"][-1]["energy"] == pytest.approx(
         res.e_tot, abs=1e-12
@@ -292,7 +292,7 @@ def test_pgauss_roundtrip() -> None:
     )
 
     # Route parser
-    route = gdft.g16.pgauss.parse_route(
+    route = gdft.g16.logparse.parse_route(
         "#p b3lyp/def2-svp opt freq scrf=(smd,solvent=water)"
     )
     assert "jobs" in route and "keywords" in route and "sections" in route
@@ -300,7 +300,7 @@ def test_pgauss_roundtrip() -> None:
     assert "opt" in kw_names and "freq" in kw_names
 
     # GJF parser
-    gjf_parsed = gdft.g16.pgauss.parse_gjf(h2o_gjf)
+    gjf_parsed = gdft.g16.logparse.parse_gjf(h2o_gjf)
     assert len(gjf_parsed["jobs"]) == 1
     assert gjf_parsed["jobs"][0]["charge"] == 0
     assert gjf_parsed["jobs"][0]["multiplicity"] == 1
@@ -316,7 +316,7 @@ def test_pgauss_roundtrip() -> None:
         "Atomic numbers                             I   N=           3\n"
         "           8           1           1\n"
     )
-    fchk = gdft.g16.pgauss.parse_fchk(fchk_text)
+    fchk = gdft.g16.logparse.parse_fchk(fchk_text)
     assert fchk["Type"] == "SP"
     assert fchk["Method"] == "RHF"
     assert fchk["Basis"] == "STO-3G"
@@ -336,7 +336,7 @@ def test_pgauss_roundtrip() -> None:
         " 1.0 2.0 3.0 4.0 5.0 6.0\n"
         " 7.0 8.0\n"
     )
-    cube = gdft.g16.pgauss.parse_cube(cube_text)
+    cube = gdft.g16.logparse.parse_cube(cube_text)
     assert cube["atomic_numbers"] == [1]
     assert cube["dimensions"] == [2, 2, 2]
     assert cube["statistics"]["minimum"] == pytest.approx(1.0)

@@ -62,7 +62,6 @@ Issues = "https://github.com/ghovax/gdft/issues"
 
 [project.scripts]
 g16 = "gdft.g16.__main__:main"
-pgauss = "gdft.g16.pgauss:main"
 formchk = "gdft.g16.formchk:main"
 
 [tool.scikit-build]
@@ -76,7 +75,7 @@ sdist.include = [
     "src/**",
     "app/**",
     "basis/**",
-    "data/pgauss/**",
+    "data/g16/**",
     "tests/common/**",
     "cmake/**",
     "ffi/python/**",
@@ -95,7 +94,6 @@ sdist.exclude = [
     "tests/geom",
     "tests/gpu",
     "tests/integrals",
-    "tests/pgauss",
     "tests/scf",
     "tests/trc",
     "tests/xc",
