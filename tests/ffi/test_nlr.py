@@ -33,6 +33,7 @@ def _pyscf_cphf_alpha(
         mf.grids.level = 5
     mf.conv_tol = 1e-14
     mf.conv_tol_grad = 1e-12
+    mf.max_cycle = 200
     h0 = mf.get_hcore()
     with mol.with_common_orig([0.0, 0.0, 0.0]):
         r_ao = mol.intor("int1e_r")
