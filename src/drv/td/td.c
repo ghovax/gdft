@@ -1921,9 +1921,18 @@ int gdft_td_xy_run(const gdft_job *job, int nstates, int triplet, int paired, in
         gdft_mol_free(&m);
         return -1;
     }
-    if (job->func->is_dft)
-        gdft_grid_init_job(&grid, &m, job, 1, job->nthreads);
-    status = gdft_scf_run(&w, job, &m, job->func->is_dft ? &grid : NULL, NULL, 0, &scf_res, &mark);
+    gdft_job sjob = *job;
+    if (!sjob.func->is_dft) {
+        if (sjob.scf_err <= 0.0 || sjob.scf_err > 1e-12)
+            sjob.scf_err = 1e-12;
+        if (sjob.scf_e_tol <= 0.0 || sjob.scf_e_tol > 1e-12)
+            sjob.scf_e_tol = 1e-12;
+    }
+    if (sjob.td_tol <= 0.0 || sjob.td_tol > 1e-10)
+        sjob.td_tol = 1e-10;
+    if (sjob.func->is_dft)
+        gdft_grid_init_job(&grid, &m, &sjob, 1, sjob.nthreads);
+    status = gdft_scf_run(&w, &sjob, &m, sjob.func->is_dft ? &grid : NULL, NULL, 0, &scf_res, &mark);
     if (status)
         goto cleanup;
 
@@ -1939,7 +1948,7 @@ int gdft_td_xy_run(const gdft_job *job, int nstates, int triplet, int paired, in
     const int64_t want = nstates <= dim ? nstates : dim;
 
     td_op op;
-    status = td_op_init_window(&op, &w, job, &m, job->func->is_dft ? &grid : NULL, _TD_OPCAP, core_lo, nocc);
+    status = td_op_init_window(&op, &w, &sjob, &m, sjob.func->is_dft ? &grid : NULL, _TD_OPCAP, core_lo, nocc);
     if (status)
         goto cleanup;
 

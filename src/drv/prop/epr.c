@@ -743,13 +743,20 @@ int gdft_epr_hyperfine_run(const gdft_job *job, double *a_iso_mhz, double *a_dip
         gdft_mol_free(&m);
         return 0;
     }
+    gdft_job sjob = *job;
+    if (!sjob.func->is_dft) {
+        if (sjob.scf_err <= 0.0 || sjob.scf_err > 1e-13)
+            sjob.scf_err = 1e-13;
+        if (sjob.scf_e_tol <= 0.0 || sjob.scf_e_tol > 1e-13)
+            sjob.scf_e_tol = 1e-13;
+    }
     gdft_grid grid = { 0 };
-    if (job->func->is_dft)
-        gdft_grid_init_job(&grid, &m, job, 1, job->nthreads);
+    if (sjob.func->is_dft)
+        gdft_grid_init_job(&grid, &m, &sjob, 1, sjob.nthreads);
     gdft_wfn w = { 0 };
     gdft_res res = { 0 };
     double mark = now_sec();
-    if (gdft_scf_run(&w, job, &m, job->func->is_dft ? &grid : NULL, NULL, 1, &res, &mark) != 0 || res.scf_unconv) {
+    if (gdft_scf_run(&w, &sjob, &m, sjob.func->is_dft ? &grid : NULL, NULL, 1, &res, &mark) != 0 || res.scf_unconv) {
         if (job->func->is_dft)
             gdft_grid_free(&grid);
         gdft_mol_free(&m);

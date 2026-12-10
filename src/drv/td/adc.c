@@ -278,8 +278,8 @@ static void _adc2_doubles_fold(const _adc2_ctx *c, int64_t nvec, const double *x
                                     rt_i[a * lv + b] = r_ab;
                                     rt_i[b * lv + a] = r_ab;
                                 } else {
-                                    rt_i[a * lv + b] = (2.0 * u0 - 2.0 * u1) * inv_d;
-                                    rt_i[b * lv + a] = (2.0 * u1 - 2.0 * u0) * inv_d;
+                                    rt_i[a * lv + b] = (u0 - u1) * inv_d;
+                                    rt_i[b * lv + a] = (u1 - u0) * inv_d;
                                 }
                             }
                         }
