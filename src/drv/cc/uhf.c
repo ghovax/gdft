@@ -1234,12 +1234,35 @@ static int uhf_vvvv_same(const gdft_blas *bl, int nth, int64_t o, int64_t v, int
             const int64_t ld = na * v;
 #pragma omp parallel for num_threads(nth) schedule(static)
             for (int64_t k = 0; k < nm; k++) {
-                const double *vmat = va_buf + (p_br[k] * v) * ld + p_ai[k] * v;
-                double *dst = vm_row + k * vm;
-                int64_t ef = 0;
-                for (int64_t e = 0; e < v; e++)
-                    for (int64_t f = e + 1; f < v; f++)
-                        dst[ef++] = vmat[f * ld + e] - vmat[e * ld + f];
+                const double *restrict vmat = va_buf + (p_br[k] * v) * ld + p_ai[k] * v;
+                double *restrict dst = vm_row + k * vm;
+                for (int64_t e0 = 0; e0 < v; e0 += 8) {
+                    const int64_t e1 = (e0 + 8 < v) ? (e0 + 8) : v;
+                    for (int64_t e = e0; e < e1; e++) {
+                        const int64_t ef0 = e * (v - 1) - e * (e - 1) / 2;
+                        const double *restrict row_e = vmat + e * ld;
+                        for (int64_t f = e + 1; f < e1; f++)
+                            dst[ef0 + (f - e - 1)] = vmat[f * ld + e] - row_e[f];
+                    }
+                    for (int64_t f0 = e1; f0 < v; f0 += 8) {
+                        const int64_t f1 = (f0 + 8 < v) ? (f0 + 8) : v;
+                        double tr[8][8];
+                        for (int64_t f = f0; f < f1; f++) {
+                            const double *restrict row_f = vmat + f * ld + e0;
+                            for (int64_t de = 0; de < e1 - e0; de++)
+                                tr[de][f - f0] = row_f[de];
+                        }
+                        for (int64_t e = e0; e < e1; e++) {
+                            const int64_t ef0 = e * (v - 1) - e * (e - 1) / 2 + (f0 - e - 1);
+                            const double *restrict row_e = vmat + e * ld + f0;
+                            const double *restrict tr_e = tr[e - e0];
+                            double *restrict dm_e = dst + ef0;
+#pragma omp simd
+                            for (int64_t df = 0; df < f1 - f0; df++)
+                                dm_e[df] = tr_e[df] - row_e[df];
+                        }
+                    }
+                }
             }
         } else {
 #pragma omp parallel for num_threads(nth) schedule(static)
@@ -1302,11 +1325,21 @@ static int uhf_vvvv_ab(const uhf_ctx *c, const double *tau_ab, double *r2_ab) {
 #pragma omp parallel for collapse(2) num_threads(nth) schedule(static)
             for (int64_t ai = 0; ai < na; ai++)
                 for (int64_t b = 0; b < vb; b++) {
-                    double *dst = v_pack + (ai * vb + b) * vab;
-                    const double *base = v_raw + (b * vb) * ld + ai * va;
-                    for (int64_t e = 0; e < va; e++)
-                        for (int64_t f = 0; f < vb; f++)
-                            dst[e * vb + f] = base[f * ld + e];
+                    double *restrict dst = v_pack + (ai * vb + b) * vab;
+                    const double *restrict base = v_raw + (b * vb) * ld + ai * va;
+                    for (int64_t e0 = 0; e0 < va; e0 += 8) {
+                        const int64_t ne = (e0 + 8 < va) ? 8 : (va - e0);
+                        for (int64_t f0 = 0; f0 < vb; f0 += 8) {
+                            const int64_t nfb = (f0 + 8 < vb) ? 8 : (vb - f0);
+                            double tr[8][8];
+                            for (int64_t df = 0; df < nfb; df++) {
+                                const double *restrict sf = base + (f0 + df) * ld + e0;
+                                for (int64_t de = 0; de < ne; de++) tr[de][df] = sf[de];
+                            }
+                            for (int64_t de = 0; de < ne; de++)
+                                memcpy(dst + (e0 + de) * vb + f0, tr[de], (size_t)nfb * sizeof(double));
+                        }
+                    }
                 }
         } else {
             const double *mab = c->mo_ab;

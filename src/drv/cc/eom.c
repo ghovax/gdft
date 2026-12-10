@@ -322,15 +322,51 @@ static void eom_vvvv_sym_pack(int nth, int64_t v, int64_t na, int64_t vp, int64_
         const double *restrict vb = va_buf + brel * v * ld + ai * v;
         double *restrict dp = vp_row + p * vp;
         double *restrict dm = (cm >= 0 && vm_row) ? (vm_row + cm * vm) : NULL;
-        int64_t cd_p = 0, cd_m = 0;
-        for (int64_t c = 0; c < v; c++) {
-            dp[cd_p++] = vb[c * ld + c];
-            const double *restrict vc_row = vb + c * ld;
-            for (int64_t d = c + 1; d < v; d++) {
-                const double v1 = vb[d * ld + c];
-                const double v2 = vc_row[d];
-                dp[cd_p++] = 0.5 * (v1 + v2);
-                if (dm) dm[cd_m++] = 0.5 * (v1 - v2);
+        for (int64_t c0 = 0; c0 < v; c0 += 8) {
+            const int64_t c1 = (c0 + 8 < v) ? (c0 + 8) : v;
+            for (int64_t ci = c0; ci < c1; ci++) {
+                const int64_t cd0_p = ci * v - ci * (ci - 1) / 2;
+                const int64_t cd0_m = ci * (v - 1) - ci * (ci - 1) / 2;
+                const double *restrict row_c = vb + ci * ld;
+                dp[cd0_p] = row_c[ci];
+                if (dm) {
+                    for (int64_t d = ci + 1; d < c1; d++) {
+                        const double x1 = vb[d * ld + ci], x2 = row_c[d];
+                        dp[cd0_p + (d - ci)] = 0.5 * (x1 + x2);
+                        dm[cd0_m + (d - ci - 1)] = 0.5 * (x1 - x2);
+                    }
+                } else {
+                    for (int64_t d = ci + 1; d < c1; d++)
+                        dp[cd0_p + (d - ci)] = 0.5 * (row_c[d] + vb[d * ld + ci]);
+                }
+            }
+            for (int64_t d0 = c1; d0 < v; d0 += 8) {
+                const int64_t d1 = (d0 + 8 < v) ? (d0 + 8) : v;
+                double tr[8][8];
+                for (int64_t d = d0; d < d1; d++) {
+                    const double *restrict row_d = vb + d * ld + c0;
+                    for (int64_t dc = 0; dc < c1 - c0; dc++) tr[dc][d - d0] = row_d[dc];
+                }
+                for (int64_t ci = c0; ci < c1; ci++) {
+                    const int64_t cd0_p = ci * v - ci * (ci - 1) / 2 + (d0 - ci);
+                    const double *restrict row_c = vb + ci * ld + d0;
+                    const double *restrict tr_c = tr[ci - c0];
+                    double *restrict dp_c = dp + cd0_p;
+                    if (dm) {
+                        const int64_t cd0_m = ci * (v - 1) - ci * (ci - 1) / 2 + (d0 - ci - 1);
+                        double *restrict dm_c = dm + cd0_m;
+#pragma omp simd
+                        for (int64_t dd = 0; dd < d1 - d0; dd++) {
+                            const double x1 = tr_c[dd], x2 = row_c[dd];
+                            dp_c[dd] = 0.5 * (x1 + x2);
+                            dm_c[dd] = 0.5 * (x1 - x2);
+                        }
+                    } else {
+#pragma omp simd
+                        for (int64_t dd = 0; dd < d1 - d0; dd++)
+                            dp_c[dd] = 0.5 * (tr_c[dd] + row_c[dd]);
+                    }
+                }
             }
         }
     }

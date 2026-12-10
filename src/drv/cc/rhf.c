@@ -1329,33 +1329,12 @@ static void rhf_t_build_w3_deg(const gdft_blas *bl, int64_t o, int64_t v,
     }
 }
 
-static void rhf_t_add_trans_vv(int64_t v, double *restrict dst, const double *restrict src) {
-    for (int64_t q0 = 0; q0 < v; q0 += 8) {
-        const int64_t dq_n = (q0 + 8 <= v) ? 8 : (v - q0);
-        for (int64_t r0 = 0; r0 < v; r0 += 8) {
-            const int64_t dr_n = (r0 + 8 <= v) ? 8 : (v - r0);
-            double blk[8][8];
-            if (dq_n == 8 && dr_n == 8) {
-                for (int64_t dq = 0; dq < 8; dq++) {
-                    const double *restrict s = src + (q0 + dq) * v + r0;
-                    for (int64_t dr = 0; dr < 8; dr++) blk[dr][dq] = s[dr];
-                }
-                for (int64_t dr = 0; dr < 8; dr++) {
-                    double *restrict d = dst + (r0 + dr) * v + q0;
-#pragma omp simd
-                    for (int64_t dq = 0; dq < 8; dq++) d[dq] += blk[dr][dq];
-                }
-            } else {
-                for (int64_t dq = 0; dq < dq_n; dq++) {
-                    const double *restrict s = src + (q0 + dq) * v + r0;
-                    for (int64_t dr = 0; dr < dr_n; dr++) blk[dr][dq] = s[dr];
-                }
-                for (int64_t dr = 0; dr < dr_n; dr++) {
-                    double *restrict d = dst + (r0 + dr) * v + q0;
-                    for (int64_t dq = 0; dq < dq_n; dq++) d[dq] += blk[dr][dq];
-                }
-            }
-        }
+static void rhf_t_pack_pair(int64_t rows, int64_t v, const double *restrict a, const double *restrict b,
+    double *restrict dst) {
+    const int64_t v2 = 2 * v;
+    for (int64_t r = 0; r < rows; r++) {
+        memcpy(dst + r * v2, a + r * v, (size_t)v * sizeof(double));
+        memcpy(dst + r * v2 + v, b + r * v, (size_t)v * sizeof(double));
     }
 }
 
@@ -1363,10 +1342,11 @@ static void rhf_t_build_w3(const gdft_blas *bl, int64_t o, int64_t v,
     int64_t i, int64_t j, int64_t k,
     const double *g_k, const double *t2, const double *t2_abm, const double *ooov_jk,
     double *restrict w, double *restrict out) {
-    const int64_t v2 = v * v, v3 = v2 * v, ov = o * v, v2o = v2 * o;
+    const int64_t v2 = v * v, v3 = v2 * v, ov = o * v, v2o = v2 * o, two_v = 2 * v;
+    const int64_t na_cap = (v < _CC_T_ABLK) ? v : _CC_T_ABLK;
+    double *t_pair = out + (size_t)(na_cap * v * two_v);
     const double *gi = g_k + i * v3, *gj = g_k + j * v3, *gk = g_k + k * v3;
     const double *m_i = t2_abm + i * v2o, *m_j = t2_abm + j * v2o, *m_k = t2_abm + k * v2o;
-    const double *t_jm = t2 + j * v2o, *t_km = t2 + k * v2o;
     const double *t_ik = t2 + (i * o + k) * v2, *t_ki = t2 + (k * o + i) * v2;
     const double *t_jk = t2 + (j * o + k) * v2, *t_kj = t2 + (k * o + j) * v2;
     const double *t_ij = t2 + (i * o + j) * v2, *t_ji = t2 + (j * o + i) * v2;
@@ -1374,105 +1354,107 @@ static void rhf_t_build_w3(const gdft_blas *bl, int64_t o, int64_t v,
     const double *h_ik = ooov_jk + (i * o + k) * ov, *h_ij = ooov_jk + (i * o + j) * ov;
     const double *h_kj = ooov_jk + (k * o + j) * ov, *h_ki = ooov_jk + (k * o + i) * ov;
 
-    /* Direct accumulation into W(a,b,c) for (a,b,c) and transposed (c,a,b) without intermediate scatter */
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v2, v, v, 1.0, gj, v, t_ik, v, 0.0, w, v);
-    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v2, v, o, -1.0, m_i, o, h_jk, v, 1.0, w, v);
-    bl->dgemm(ROW_MAJOR, TRANS, TRANS, v, v2, v, 1.0, t_ji, v, gk, v, 1.0, w, v2);
-    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v2, o, -1.0, h_ki, v, t_jm, v2, 1.0, w, v2);
+    double *t_ik_ki = t_pair;
+    double *t_jk_kj = t_ik_ki + 2 * v2;
+    double *t_ij_ji = t_jk_kj + 2 * v2;
+    rhf_t_pack_pair(v, v, t_ik, t_ki, t_ik_ki);
+    rhf_t_pack_pair(v, v, t_jk, t_kj, t_jk_kj);
+    rhf_t_pack_pair(v, v, t_ij, t_ji, t_ij_ji);
 
-    /* c0-tiled (c,b,a) via L1-resident v x v transpose */
-    for (int64_t c0 = 0; c0 < v; c0 += _CC_T_ABLK) {
-        const int64_t nc = (v - c0 < _CC_T_ABLK) ? (v - c0) : _CC_T_ABLK;
-        bl->dgemm(ROW_MAJOR, TRANS, TRANS, nc, v2, v, 1.0, t_ki + c0, v, gj, v, 0.0, out, v2);
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nc, v2, o, -1.0, h_ji + c0, v, t_km, v2, 1.0, out, v2);
-        for (int64_t ci = 0; ci < nc; ci++)
-            rhf_t_add_trans_vv(v, w + (c0 + ci) * v2, out + ci * v2);
-    }
-
-    /* a0-tiled (b,a,c), (a,c,b), and (b,c,a) */
+    memset(w, 0, (size_t)v3 * sizeof(double));
     for (int64_t a0 = 0; a0 < v; a0 += _CC_T_ABLK) {
         const int64_t na = (v - a0 < _CC_T_ABLK) ? (v - a0) : _CC_T_ABLK;
         const int64_t m = na * v;
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, v, 1.0, gi + a0 * v2, v, t_jk, v, 0.0, out, v);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, o, -1.0, m_j + a0 * v * o, o, h_ik, v, 1.0, out, v);
-        rhf_t_accum_tile(v, a0, na, 1, w, out, v);
+        const int64_t m_off = a0 * v * o;
 
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, v, 1.0, gk + a0 * v2, v, t_ij, v, 0.0, out, v);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, o, -1.0, m_i + a0 * v * o, o, h_kj, v, 1.0, out, v);
-        for (int64_t ai = 0; ai < na; ai++)
-            rhf_t_add_trans_vv(v, w + (a0 + ai) * v2, out + ai * v2);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, two_v, v, 1.0, gj + a0 * v2, v, t_ik_ki, two_v, 0.0, out, two_v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, o, -1.0, m_i + m_off, o, h_jk, v, 1.0, out, two_v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, o, -1.0, m_k + m_off, o, h_ji, v, 1.0, out + v, two_v);
+        rhf_t_accum_tile(v, a0, na, 0, w, out, two_v);
+        rhf_t_accum_tile(v, a0, na, 5, w, out + v, two_v);
 
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, v, 1.0, gi + a0 * v2, v, t_kj, v, 0.0, out, v);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, o, -1.0, m_k + a0 * v * o, o, h_ij, v, 1.0, out, v);
-        rhf_t_accum_tile(v, a0, na, 3, w, out, v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, two_v, v, 1.0, gi + a0 * v2, v, t_jk_kj, two_v, 0.0, out, two_v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, o, -1.0, m_j + m_off, o, h_ik, v, 1.0, out, two_v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, o, -1.0, m_k + m_off, o, h_ij, v, 1.0, out + v, two_v);
+        rhf_t_accum_tile(v, a0, na, 1, w, out, two_v);
+        rhf_t_accum_tile(v, a0, na, 3, w, out + v, two_v);
+
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, two_v, v, 1.0, gk + a0 * v2, v, t_ij_ji, two_v, 0.0, out, two_v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, o, -1.0, m_i + m_off, o, h_kj, v, 1.0, out, two_v);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, v, o, -1.0, m_j + m_off, o, h_ki, v, 1.0, out + v, two_v);
+        rhf_t_accum_tile(v, a0, na, 2, w, out, two_v);
+        rhf_t_accum_tile(v, a0, na, 4, w, out + v, two_v);
     }
 }
 
-static inline double rhf_t_contract_ijk(int64_t v, double eijk, const double *restrict eps_v,
+static double rhf_t_contract_cube(int64_t v, double eijk, const double *restrict eps_v,
     const double *restrict t1_i, const double *restrict t1_j, const double *restrict t1_k,
     const double *restrict g_ij, const double *restrict g_ji,
     const double *restrict g_ik, const double *restrict g_ki,
     const double *restrict g_jk, const double *restrict g_kj,
-    const double *restrict w3) {
+    const double *restrict w3, int64_t a0, int64_t b0, int64_t c0, int64_t na, int64_t nb, int64_t nc) {
+    enum { _B = 8 };
     const int64_t v2 = v * v;
+    double p1[_B][_B][_B], p3[_B][_B][_B], p4[_B][_B][_B], p5[_B][_B][_B];
+    for (int64_t da = 0; da < na; da++) {
+        const double *restrict wa = w3 + (a0 + da) * v2;
+        for (int64_t dc = 0; dc < nc; dc++) {
+            const double *restrict wac = wa + (c0 + dc) * v + b0;
+            for (int64_t db = 0; db < nb; db++) p1[da][db][dc] = wac[db];
+        }
+    }
+    for (int64_t db = 0; db < nb; db++) {
+        const double *restrict wb = w3 + (b0 + db) * v2;
+        for (int64_t dc = 0; dc < nc; dc++) {
+            const double *restrict wbc = wb + (c0 + dc) * v + a0;
+            for (int64_t da = 0; da < na; da++) p3[da][db][dc] = wbc[da];
+        }
+    }
+    for (int64_t dc = 0; dc < nc; dc++) {
+        const double *restrict wc = w3 + (c0 + dc) * v2;
+        for (int64_t da = 0; da < na; da++) {
+            const double *restrict wca = wc + (a0 + da) * v + b0;
+            for (int64_t db = 0; db < nb; db++) p4[da][db][dc] = wca[db];
+        }
+        for (int64_t db = 0; db < nb; db++) {
+            const double *restrict wcb = wc + (b0 + db) * v + a0;
+            for (int64_t da = 0; da < na; da++) p5[da][db][dc] = wcb[da];
+        }
+    }
     double loc_e = 0.0;
-    for (int64_t a = 0; a < v; a++) {
+    for (int64_t da = 0; da < na; da++) {
+        const int64_t a = a0 + da;
         const double ea = eijk - eps_v[a];
         const double tia = t1_i[a], tja = t1_j[a], tka = t1_k[a];
-        const double *restrict g_ij_a = g_ij + a * v;
-        const double *restrict g_ji_a = g_ji + a * v;
-        const double *restrict g_ik_a = g_ik + a * v;
-        const double *restrict g_ki_a = g_ki + a * v;
-        const double *restrict g_jk_a = g_jk + a * v;
-        const double *restrict g_kj_a = g_kj + a * v;
+        const double *restrict g_ij_a = g_ij + a * v + c0;
+        const double *restrict g_ji_a = g_ji + a * v + c0;
+        const double *restrict g_ik_a = g_ik + a * v + c0;
+        const double *restrict g_ki_a = g_ki + a * v + c0;
+        const double *restrict g_jk_a = g_jk + a * v + c0;
+        const double *restrict g_kj_a = g_kj + a * v + c0;
         const double *restrict w_a = w3 + a * v2;
-        {
-            const double eaa = ea - eps_v[a];
-            const double gij_aa = g_ij_a[a], gik_aa = g_ik_a[a], gjk_aa = g_jk_a[a];
-            const double *restrict w_aa = w_a + a * v;
-            for (int64_t c = a + 1; c < v; c++) {
-                const double inv_d = 1.0 / (eaa - eps_v[c]);
-                const double w0 = w_aa[c];
-                const double w1 = w_a[c * v + a];
-                const double w4 = w3[(c * v + a) * v + a];
-                const double c_ev = -(w0 + w1 + w4);
-                const double v0 = w0 + tia * g_jk_a[c] + tja * g_ik_a[c] + t1_k[c] * gij_aa;
-                const double v1 = w1 + tia * g_kj_a[c] + t1_j[c] * gik_aa + tka * g_ij_a[c];
-                const double v4 = w4 + t1_i[c] * gjk_aa + tja * g_ki_a[c] + tka * g_ji_a[c];
-                loc_e += ((3.0 * w0 + c_ev) * v0 + (3.0 * w1 + c_ev) * v1 + (3.0 * w4 + c_ev) * v4) * inv_d;
-            }
-        }
-        for (int64_t b = a + 1; b < v; b++) {
+        for (int64_t db = 0; db < nb; db++) {
+            const int64_t b = b0 + db;
             const double eab = ea - eps_v[b];
             const double tib = t1_i[b], tjb = t1_j[b], tkb = t1_k[b];
-            const double gij_ab = g_ij_a[b], gij_ba = g_ij[b * v + a];
-            const double gik_ab = g_ik_a[b], gik_ba = g_ik[b * v + a];
-            const double gjk_ab = g_jk_a[b], gkj_ab = g_kj_a[b];
-            const double *restrict g_ij_b = g_ij + b * v;
-            const double *restrict g_ji_b = g_ji + b * v;
-            const double *restrict g_ik_b = g_ik + b * v;
-            const double *restrict g_ki_b = g_ki + b * v;
-            const double *restrict g_jk_b = g_jk + b * v;
-            const double *restrict g_kj_b = g_kj + b * v;
-            const double *restrict w_ab = w_a + b * v;
-            const double *restrict w_b = w3 + b * v2;
-            const double *restrict w_ba = w_b + a * v;
-            {
-                const double inv_d = 1.0 / (eab - eps_v[b]);
-                const double w0 = w_ab[b];
-                const double w2 = w_ba[b];
-                const double w3v = w_b[b * v + a];
-                const double c_ev = -(w0 + w2 + w3v);
-                const double v0 = w0 + tia * g_jk_b[b] + tjb * gik_ab + tkb * gij_ab;
-                const double v2 = w2 + tib * gjk_ab + tja * g_ik_b[b] + tkb * gij_ba;
-                const double v3 = w3v + tib * gkj_ab + tjb * g_ki_a[b] + tka * g_ij_b[b];
-                loc_e += ((3.0 * w0 + c_ev) * v0 + (3.0 * w2 + c_ev) * v2 + (3.0 * w3v + c_ev) * v3) * inv_d;
-            }
-            const double *restrict w_ac_b = w_a + b;
-            const double *restrict w_bc_a = w_b + a;
-            const double *restrict w_cab = w3 + a * v + b;
-            const double *restrict w_cba = w3 + b * v + a;
-            int64_t c = b + 1;
+            const double gij_ab = g_ij[a * v + b], gij_ba = g_ij[b * v + a];
+            const double gik_ab = g_ik[a * v + b], gik_ba = g_ik[b * v + a];
+            const double gjk_ab = g_jk[a * v + b], gkj_ab = g_kj[a * v + b];
+            const double *restrict g_ij_b = g_ij + b * v + c0;
+            const double *restrict g_ji_b = g_ji + b * v + c0;
+            const double *restrict g_ik_b = g_ik + b * v + c0;
+            const double *restrict g_ki_b = g_ki + b * v + c0;
+            const double *restrict g_jk_b = g_jk + b * v + c0;
+            const double *restrict g_kj_b = g_kj + b * v + c0;
+            const double *restrict r0 = w_a + b * v + c0;
+            const double *restrict r2 = w3 + (b * v + a) * v + c0;
+            const double *restrict r1 = p1[da][db];
+            const double *restrict r3 = p3[da][db];
+            const double *restrict r4 = p4[da][db];
+            const double *restrict r5 = p5[da][db];
+            const double *restrict evc = eps_v + c0;
+            const double *restrict ti_c = t1_i + c0, *restrict tj_c = t1_j + c0, *restrict tk_c = t1_k + c0;
+            int64_t dc = 0;
 #if defined(__aarch64__) && defined(__ARM_NEON)
             float64x2_t v_acc = vdupq_n_f64(0.0);
             const float64x2_t v_eab = vdupq_n_f64(eab);
@@ -1483,27 +1465,22 @@ static inline double rhf_t_contract_ijk(int64_t v, double eijk, const double *re
             const float64x2_t v_gik_ab = vdupq_n_f64(gik_ab), v_gik_ba = vdupq_n_f64(gik_ba);
             const float64x2_t v_gjk_ab = vdupq_n_f64(gjk_ab), v_gkj_ab = vdupq_n_f64(gkj_ab);
             const float64x2_t v_two = vdupq_n_f64(2.0), v_three = vdupq_n_f64(3.0);
-            for (; c + 1 < v; c += 2) {
-                const float64x2_t den = vsubq_f64(v_eab, vld1q_f64(eps_v + c));
-                const float64x2_t tic = vld1q_f64(t1_i + c);
-                const float64x2_t tjc = vld1q_f64(t1_j + c);
-                const float64x2_t tkc = vld1q_f64(t1_k + c);
-                const float64x2_t w0 = vld1q_f64(w_ab + c);
-                const float64x2_t w2 = vld1q_f64(w_ba + c);
-                const float64x2_t w1 = vcombine_f64(vld1_f64(w_ac_b + c * v), vld1_f64(w_ac_b + (c + 1) * v));
-                const float64x2_t w3v = vcombine_f64(vld1_f64(w_bc_a + c * v), vld1_f64(w_bc_a + (c + 1) * v));
-                const float64x2_t w4 = vcombine_f64(vld1_f64(w_cab + c * v2), vld1_f64(w_cab + (c + 1) * v2));
-                const float64x2_t w5 = vcombine_f64(vld1_f64(w_cba + c * v2), vld1_f64(w_cba + (c + 1) * v2));
+            for (; dc + 1 < nc; dc += 2) {
+                const float64x2_t den = vsubq_f64(v_eab, vld1q_f64(evc + dc));
+                const float64x2_t tic = vld1q_f64(ti_c + dc), tjc = vld1q_f64(tj_c + dc), tkc = vld1q_f64(tk_c + dc);
+                const float64x2_t w0 = vld1q_f64(r0 + dc), w1 = vld1q_f64(r1 + dc);
+                const float64x2_t w2 = vld1q_f64(r2 + dc), w3v = vld1q_f64(r3 + dc);
+                const float64x2_t w4 = vld1q_f64(r4 + dc), w5 = vld1q_f64(r5 + dc);
                 const float64x2_t s_ev = vaddq_f64(vaddq_f64(w0, w3v), w4);
                 const float64x2_t s_od = vaddq_f64(vaddq_f64(w1, w2), w5);
                 const float64x2_t c_ev = vfmsq_f64(s_ev, v_two, s_od);
                 const float64x2_t c_od = vfmsq_f64(s_od, v_two, s_ev);
-                const float64x2_t v0 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w0, v_tia, vld1q_f64(g_jk_b + c)), v_tjb, vld1q_f64(g_ik_a + c)), tkc, v_gij_ab);
-                const float64x2_t v1 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w1, v_tia, vld1q_f64(g_kj_b + c)), tjc, v_gik_ab), v_tkb, vld1q_f64(g_ij_a + c));
-                const float64x2_t v2 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w2, v_tib, vld1q_f64(g_jk_a + c)), v_tja, vld1q_f64(g_ik_b + c)), tkc, v_gij_ba);
-                const float64x2_t v3 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w3v, v_tib, vld1q_f64(g_kj_a + c)), tjc, v_gik_ba), v_tka, vld1q_f64(g_ij_b + c));
-                const float64x2_t v4 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w4, tic, v_gjk_ab), v_tja, vld1q_f64(g_ki_b + c)), v_tkb, vld1q_f64(g_ji_a + c));
-                const float64x2_t v5 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w5, tic, v_gkj_ab), v_tjb, vld1q_f64(g_ki_a + c)), v_tka, vld1q_f64(g_ji_b + c));
+                const float64x2_t v0 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w0, v_tia, vld1q_f64(g_jk_b + dc)), v_tjb, vld1q_f64(g_ik_a + dc)), tkc, v_gij_ab);
+                const float64x2_t v1 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w1, v_tia, vld1q_f64(g_kj_b + dc)), tjc, v_gik_ab), v_tkb, vld1q_f64(g_ij_a + dc));
+                const float64x2_t v2 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w2, v_tib, vld1q_f64(g_jk_a + dc)), v_tja, vld1q_f64(g_ik_b + dc)), tkc, v_gij_ba);
+                const float64x2_t v3 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w3v, v_tib, vld1q_f64(g_kj_a + dc)), tjc, v_gik_ba), v_tka, vld1q_f64(g_ij_b + dc));
+                const float64x2_t v4 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w4, tic, v_gjk_ab), v_tja, vld1q_f64(g_ki_b + dc)), v_tkb, vld1q_f64(g_ji_a + dc));
+                const float64x2_t v5 = vfmaq_f64(vfmaq_f64(vfmaq_f64(w5, tic, v_gkj_ab), v_tjb, vld1q_f64(g_ki_a + dc)), v_tka, vld1q_f64(g_ji_b + dc));
                 float64x2_t num = vmulq_f64(vfmaq_f64(c_ev, v_three, w0), v0);
                 num = vfmaq_f64(num, vfmaq_f64(c_od, v_three, w1), v1);
                 num = vfmaq_f64(num, vfmaq_f64(c_od, v_three, w2), v2);
@@ -1523,27 +1500,22 @@ static inline double rhf_t_contract_ijk(int64_t v, double eijk, const double *re
             const __m256d v_gik_ab = _mm256_set1_pd(gik_ab), v_gik_ba = _mm256_set1_pd(gik_ba);
             const __m256d v_gjk_ab = _mm256_set1_pd(gjk_ab), v_gkj_ab = _mm256_set1_pd(gkj_ab);
             const __m256d v_two = _mm256_set1_pd(2.0), v_three = _mm256_set1_pd(3.0);
-            for (; c + 3 < v; c += 4) {
-                const __m256d den = _mm256_sub_pd(v_eab, _mm256_loadu_pd(eps_v + c));
-                const __m256d tic = _mm256_loadu_pd(t1_i + c);
-                const __m256d tjc = _mm256_loadu_pd(t1_j + c);
-                const __m256d tkc = _mm256_loadu_pd(t1_k + c);
-                const __m256d w0 = _mm256_loadu_pd(w_ab + c);
-                const __m256d w2 = _mm256_loadu_pd(w_ba + c);
-                const __m256d w1 = _mm256_set_pd(w_ac_b[(c + 3) * v], w_ac_b[(c + 2) * v], w_ac_b[(c + 1) * v], w_ac_b[c * v]);
-                const __m256d w3v = _mm256_set_pd(w_bc_a[(c + 3) * v], w_bc_a[(c + 2) * v], w_bc_a[(c + 1) * v], w_bc_a[c * v]);
-                const __m256d w4 = _mm256_set_pd(w_cab[(c + 3) * v2], w_cab[(c + 2) * v2], w_cab[(c + 1) * v2], w_cab[c * v2]);
-                const __m256d w5 = _mm256_set_pd(w_cba[(c + 3) * v2], w_cba[(c + 2) * v2], w_cba[(c + 1) * v2], w_cba[c * v2]);
+            for (; dc + 3 < nc; dc += 4) {
+                const __m256d den = _mm256_sub_pd(v_eab, _mm256_loadu_pd(evc + dc));
+                const __m256d tic = _mm256_loadu_pd(ti_c + dc), tjc = _mm256_loadu_pd(tj_c + dc), tkc = _mm256_loadu_pd(tk_c + dc);
+                const __m256d w0 = _mm256_loadu_pd(r0 + dc), w1 = _mm256_loadu_pd(r1 + dc);
+                const __m256d w2 = _mm256_loadu_pd(r2 + dc), w3v = _mm256_loadu_pd(r3 + dc);
+                const __m256d w4 = _mm256_loadu_pd(r4 + dc), w5 = _mm256_loadu_pd(r5 + dc);
                 const __m256d s_ev = _mm256_add_pd(_mm256_add_pd(w0, w3v), w4);
                 const __m256d s_od = _mm256_add_pd(_mm256_add_pd(w1, w2), w5);
                 const __m256d c_ev = _mm256_fnmadd_pd(v_two, s_od, s_ev);
                 const __m256d c_od = _mm256_fnmadd_pd(v_two, s_ev, s_od);
-                const __m256d v0 = _mm256_fmadd_pd(tkc, v_gij_ab, _mm256_fmadd_pd(v_tjb, _mm256_loadu_pd(g_ik_a + c), _mm256_fmadd_pd(v_tia, _mm256_loadu_pd(g_jk_b + c), w0)));
-                const __m256d v1 = _mm256_fmadd_pd(v_tkb, _mm256_loadu_pd(g_ij_a + c), _mm256_fmadd_pd(tjc, v_gik_ab, _mm256_fmadd_pd(v_tia, _mm256_loadu_pd(g_kj_b + c), w1)));
-                const __m256d v2 = _mm256_fmadd_pd(tkc, v_gij_ba, _mm256_fmadd_pd(v_tja, _mm256_loadu_pd(g_ik_b + c), _mm256_fmadd_pd(v_tib, _mm256_loadu_pd(g_jk_a + c), w2)));
-                const __m256d v3 = _mm256_fmadd_pd(v_tka, _mm256_loadu_pd(g_ij_b + c), _mm256_fmadd_pd(tjc, v_gik_ba, _mm256_fmadd_pd(v_tib, _mm256_loadu_pd(g_kj_a + c), w3v)));
-                const __m256d v4 = _mm256_fmadd_pd(v_tkb, _mm256_loadu_pd(g_ji_a + c), _mm256_fmadd_pd(v_tja, _mm256_loadu_pd(g_ki_b + c), _mm256_fmadd_pd(tic, v_gjk_ab, w4)));
-                const __m256d v5 = _mm256_fmadd_pd(v_tka, _mm256_loadu_pd(g_ji_b + c), _mm256_fmadd_pd(v_tjb, _mm256_loadu_pd(g_ki_a + c), _mm256_fmadd_pd(tic, v_gkj_ab, w5)));
+                const __m256d v0 = _mm256_fmadd_pd(tkc, v_gij_ab, _mm256_fmadd_pd(v_tjb, _mm256_loadu_pd(g_ik_a + dc), _mm256_fmadd_pd(v_tia, _mm256_loadu_pd(g_jk_b + dc), w0)));
+                const __m256d v1 = _mm256_fmadd_pd(v_tkb, _mm256_loadu_pd(g_ij_a + dc), _mm256_fmadd_pd(tjc, v_gik_ab, _mm256_fmadd_pd(v_tia, _mm256_loadu_pd(g_kj_b + dc), w1)));
+                const __m256d v2 = _mm256_fmadd_pd(tkc, v_gij_ba, _mm256_fmadd_pd(v_tja, _mm256_loadu_pd(g_ik_b + dc), _mm256_fmadd_pd(v_tib, _mm256_loadu_pd(g_jk_a + dc), w2)));
+                const __m256d v3 = _mm256_fmadd_pd(v_tka, _mm256_loadu_pd(g_ij_b + dc), _mm256_fmadd_pd(tjc, v_gik_ba, _mm256_fmadd_pd(v_tib, _mm256_loadu_pd(g_kj_a + dc), w3v)));
+                const __m256d v4 = _mm256_fmadd_pd(v_tkb, _mm256_loadu_pd(g_ji_a + dc), _mm256_fmadd_pd(v_tja, _mm256_loadu_pd(g_ki_b + dc), _mm256_fmadd_pd(tic, v_gjk_ab, w4)));
+                const __m256d v5 = _mm256_fmadd_pd(v_tka, _mm256_loadu_pd(g_ji_b + dc), _mm256_fmadd_pd(v_tjb, _mm256_loadu_pd(g_ki_a + dc), _mm256_fmadd_pd(tic, v_gkj_ab, w5)));
                 __m256d num = _mm256_mul_pd(_mm256_fmadd_pd(v_three, w0, c_ev), v0);
                 num = _mm256_fmadd_pd(_mm256_fmadd_pd(v_three, w1, c_od), v1, num);
                 num = _mm256_fmadd_pd(_mm256_fmadd_pd(v_three, w2, c_od), v2, num);
@@ -1556,25 +1528,18 @@ static inline double rhf_t_contract_ijk(int64_t v, double eijk, const double *re
             _mm256_storeu_pd(lane, v_acc);
             loc_e += (lane[0] + lane[1]) + (lane[2] + lane[3]);
 #endif
-            for (; c < v; c++) {
-                const double inv_d = 1.0 / (eab - eps_v[c]);
-                const double tic = t1_i[c], tjc = t1_j[c], tkc = t1_k[c];
-                const double w0 = w_ab[c];
-                const double w1 = w_ac_b[c * v];
-                const double w2 = w_ba[c];
-                const double w3v = w_bc_a[c * v];
-                const double w4 = w_cab[c * v2];
-                const double w5 = w_cba[c * v2];
-                const double s_ev = w0 + w3v + w4;
-                const double s_od = w1 + w2 + w5;
-                const double c_ev = s_ev - 2.0 * s_od;
-                const double c_od = s_od - 2.0 * s_ev;
-                const double v0 = w0 + tia * g_jk_b[c] + tjb * g_ik_a[c] + tkc * gij_ab;
-                const double v1 = w1 + tia * g_kj_b[c] + tjc * gik_ab + tkb * g_ij_a[c];
-                const double v2 = w2 + tib * g_jk_a[c] + tja * g_ik_b[c] + tkc * gij_ba;
-                const double v3 = w3v + tib * g_kj_a[c] + tjc * gik_ba + tka * g_ij_b[c];
-                const double v4 = w4 + tic * gjk_ab + tja * g_ki_b[c] + tkb * g_ji_a[c];
-                const double v5 = w5 + tic * gkj_ab + tjb * g_ki_a[c] + tka * g_ji_b[c];
+            for (; dc < nc; dc++) {
+                const double inv_d = 1.0 / (eab - evc[dc]);
+                const double tic = ti_c[dc], tjc = tj_c[dc], tkc = tk_c[dc];
+                const double w0 = r0[dc], w1 = r1[dc], w2 = r2[dc], w3v = r3[dc], w4 = r4[dc], w5 = r5[dc];
+                const double s_ev = w0 + w3v + w4, s_od = w1 + w2 + w5;
+                const double c_ev = s_ev - 2.0 * s_od, c_od = s_od - 2.0 * s_ev;
+                const double v0 = w0 + tia * g_jk_b[dc] + tjb * g_ik_a[dc] + tkc * gij_ab;
+                const double v1 = w1 + tia * g_kj_b[dc] + tjc * gik_ab + tkb * g_ij_a[dc];
+                const double v2 = w2 + tib * g_jk_a[dc] + tja * g_ik_b[dc] + tkc * gij_ba;
+                const double v3 = w3v + tib * g_kj_a[dc] + tjc * gik_ba + tka * g_ij_b[dc];
+                const double v4 = w4 + tic * gjk_ab + tja * g_ki_b[dc] + tkb * g_ji_a[dc];
+                const double v5 = w5 + tic * gkj_ab + tjb * g_ki_a[dc] + tka * g_ji_b[dc];
                 loc_e += ((3.0 * w0 + c_ev) * v0 + (3.0 * w1 + c_od) * v1 + (3.0 * w2 + c_od) * v2
                         + (3.0 * w3v + c_ev) * v3 + (3.0 * w4 + c_ev) * v4 + (3.0 * w5 + c_od) * v5) * inv_d;
             }
@@ -1583,6 +1548,94 @@ static inline double rhf_t_contract_ijk(int64_t v, double eijk, const double *re
     return loc_e;
 }
 
+static inline double rhf_t_contract_ijk(int64_t v, double eijk, const double *restrict eps_v,
+    const double *restrict t1_i, const double *restrict t1_j, const double *restrict t1_k,
+    const double *restrict g_ij, const double *restrict g_ji,
+    const double *restrict g_ik, const double *restrict g_ki,
+    const double *restrict g_jk, const double *restrict g_kj,
+    const double *restrict w3) {
+    enum { _B = 8 };
+    const int64_t v2 = v * v;
+    double loc_e = 0.0;
+    for (int64_t a0 = 0; a0 < v; a0 += _B) {
+        const int64_t na = (a0 + _B <= v) ? _B : (v - a0);
+        for (int64_t b0 = a0; b0 < v; b0 += _B) {
+            const int64_t nb = (b0 + _B <= v) ? _B : (v - b0);
+            for (int64_t c0 = b0; c0 < v; c0 += _B) {
+                const int64_t nc = (c0 + _B <= v) ? _B : (v - c0);
+                if (a0 < b0 && b0 < c0) {
+                    loc_e += rhf_t_contract_cube(v, eijk, eps_v, t1_i, t1_j, t1_k,
+                        g_ij, g_ji, g_ik, g_ki, g_jk, g_kj, w3, a0, b0, c0, na, nb, nc);
+                    continue;
+                }
+                for (int64_t a = a0; a < a0 + na; a++) {
+                    const double ea = eijk - eps_v[a];
+                    const double tia = t1_i[a], tja = t1_j[a], tka = t1_k[a];
+                    const double *restrict g_ij_a = g_ij + a * v, *restrict g_ji_a = g_ji + a * v;
+                    const double *restrict g_ik_a = g_ik + a * v, *restrict g_ki_a = g_ki + a * v;
+                    const double *restrict g_jk_a = g_jk + a * v, *restrict g_kj_a = g_kj + a * v;
+                    const double *restrict w_a = w3 + a * v2;
+                    const int64_t b_start = (b0 > a) ? b0 : a;
+                    for (int64_t b = b_start; b < b0 + nb; b++) {
+                        const double eab = ea - eps_v[b];
+                        const double tib = t1_i[b], tjb = t1_j[b], tkb = t1_k[b];
+                        const double gij_ab = g_ij_a[b], gij_ba = g_ij[b * v + a];
+                        const double gik_ab = g_ik_a[b], gik_ba = g_ik[b * v + a];
+                        const double gjk_ab = g_jk_a[b], gkj_ab = g_kj_a[b];
+                        const double *restrict g_ij_b = g_ij + b * v, *restrict g_ji_b = g_ji + b * v;
+                        const double *restrict g_ik_b = g_ik + b * v, *restrict g_ki_b = g_ki + b * v;
+                        const double *restrict g_jk_b = g_jk + b * v, *restrict g_kj_b = g_kj + b * v;
+                        const double *restrict w_ab = w_a + b * v;
+                        const double *restrict w_ba = w3 + (b * v + a) * v;
+                        const int64_t c_start = (c0 > b) ? c0 : b;
+                        for (int64_t c = c_start; c < c0 + nc; c++) {
+                            if (a == b && b == c) continue;
+                            const double inv_d = 1.0 / (eab - eps_v[c]);
+                            const double tic = t1_i[c], tjc = t1_j[c], tkc = t1_k[c];
+                            if (a == b) {
+                                const double w0 = w_ab[c];
+                                const double w1 = w_a[c * v + a];
+                                const double w4 = w3[(c * v + a) * v + a];
+                                const double c_ev = (w0 + w1 + w4) * (-1.0);
+                                const double v0 = w0 + tia * g_jk_a[c] + tja * g_ik_a[c] + tkc * gij_ab;
+                                const double v1 = w1 + tia * g_kj_a[c] + tjc * gik_ab + tka * g_ij_a[c];
+                                const double v4 = w4 + tic * gjk_ab + tja * g_ki_a[c] + tka * g_ji_a[c];
+                                loc_e += ((3.0 * w0 + c_ev) * v0 + (3.0 * w1 + c_ev) * v1 + (3.0 * w4 + c_ev) * v4) * inv_d;
+                            } else if (b == c) {
+                                const double w0 = w_ab[b];
+                                const double w2 = w_ba[b];
+                                const double w3v = w3[(b * v + b) * v + a];
+                                const double c_ev = (w0 + w2 + w3v) * (-1.0);
+                                const double v0 = w0 + tia * g_jk_b[b] + tjb * g_ik_a[b] + tkb * gij_ab;
+                                const double v2 = w2 + tib * g_jk_a[b] + tja * g_ik_b[b] + tkb * gij_ba;
+                                const double v3 = w3v + tib * g_kj_a[b] + tjb * gik_ba + tka * g_ij_b[b];
+                                loc_e += ((3.0 * w0 + c_ev) * v0 + (3.0 * w2 + c_ev) * v2 + (3.0 * w3v + c_ev) * v3) * inv_d;
+                            } else {
+                                const double w0 = w_ab[c];
+                                const double w1 = w_a[c * v + b];
+                                const double w2 = w_ba[c];
+                                const double w3v = w3[(b * v + c) * v + a];
+                                const double w4 = w3[(c * v + a) * v + b];
+                                const double w5 = w3[(c * v + b) * v + a];
+                                const double s_ev = w0 + w3v + w4, s_od = w1 + w2 + w5;
+                                const double c_ev = s_ev - 2.0 * s_od, c_od = s_od - 2.0 * s_ev;
+                                const double v0 = w0 + tia * g_jk_b[c] + tjb * g_ik_a[c] + tkc * gij_ab;
+                                const double v1 = w1 + tia * g_kj_b[c] + tjc * gik_ab + tkb * g_ij_a[c];
+                                const double v2 = w2 + tib * g_jk_a[c] + tja * g_ik_b[c] + tkc * gij_ba;
+                                const double v3 = w3v + tib * g_kj_a[c] + tjc * gik_ba + tka * g_ij_b[c];
+                                const double v4 = w4 + tic * gjk_ab + tja * g_ki_b[c] + tkb * g_ji_a[c];
+                                const double v5 = w5 + tic * gkj_ab + tjb * g_ki_a[c] + tka * g_ji_b[c];
+                                loc_e += ((3.0 * w0 + c_ev) * v0 + (3.0 * w1 + c_od) * v1 + (3.0 * w2 + c_od) * v2
+                                        + (3.0 * w3v + c_ev) * v3 + (3.0 * w4 + c_ev) * v4 + (3.0 * w5 + c_od) * v5) * inv_d;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    return loc_e;
+}
 static int rhf_triples_prep(rhf_ctx *c, const double *t2, int pthr,
     double *g_k, double *t2_abm, double *ooov_jk, double *ovov_ij,
     double *ws_all, size_t ws_stride, double *bk_all) {
@@ -1670,7 +1723,7 @@ static int rhf_triples_t(rhf_ctx *c, const double *t1, const double *t2,
     const int pthr = (bl->set_threads || nth <= 1 || gdft_blas_single_thr()) ? nth : 1;
     const int64_t ntask_max = o * (o + 1) * (o + 2) / 6;
     const int64_t na_cap = (v < _CC_T_ABLK) ? v : _CC_T_ABLK;
-    const size_t out_n = (size_t)(na_cap * v2);
+    const size_t out_n = (size_t)(2 * na_cap * v2 + 6 * v2);
     const size_t ws_stride = (size_t)v3 + out_n;
     const gdft_mark tm = gdft_arena_mark();
     int64_t *ti_a = gdft_take((size_t)(3 * ntask_max) * sizeof(int64_t));
