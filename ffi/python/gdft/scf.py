@@ -6,6 +6,7 @@ import copy
 import ctypes
 import json
 import os
+import weakref
 from collections.abc import Mapping
 from types import SimpleNamespace
 from typing import Any
@@ -46,24 +47,29 @@ if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_after_fork_child)
 
 
-def _bind_jk() -> Any:
-    lib = require_lib_gdft()
-    if not getattr(lib, "_gdft_exec_jk_bound", False):
-        lib.gdft_exec_jk.argtypes = [
-            ctypes.POINTER(ffi.gdft_mol_spec),
-            ctypes.POINTER(ffi.gdft_scf_cfg),
-            ctypes.c_int,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.c_int,
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ctypes.c_double),
-            ctypes.POINTER(ffi.gdft_diag),
-        ]
-        lib.gdft_exec_jk.restype = ctypes.c_int
-        lib._gdft_exec_jk_bound = True
-    return lib
+class _TaggedArray(np.ndarray):
+    """NumPy array subclass carrying attached energy and component metadata (PySCF ``tag_array`` compatible)."""
+
+    def __array_finalize__(self, obj: Any) -> None:
+        if obj is None:
+            return
+        for attr in ("ecoul", "exc", "vj", "vk", "vxc", "nelec", "focka", "fockb"):
+            if hasattr(obj, attr):
+                setattr(self, attr, getattr(obj, attr))
+
+
+def _tag_array(arr: np.ndarray, **tags: Any) -> _TaggedArray:
+    """Return a view of ``arr`` carrying attached attributes (PySCF ``lib.tag_array`` compatible)."""
+    out = np.asarray(arr, dtype=np.float64).view(_TaggedArray)
+    for key, val in tags.items():
+        setattr(out, key, val)
+    return out
+
+
+def _finalize_fock_op(lib: Any, op_ptr: Any) -> None:
+    """Release an opaque C11 ``gdft_fock_op`` handle when its owning mean-field object is garbage-collected."""
+    if op_ptr and lib is not None:
+        lib.gdft_fock_op_free(op_ptr)
 
 
 class _SCFBase:
@@ -203,8 +209,10 @@ class _SCFBase:
         self.marij_ws: tuple[float, ...] | None = tuple(float(v) for v in marij_ws) if marij_ws is not None else None
         self.grid_level: int = 0
         self.with_df: bool = True
-        self._explicit_df: bool = False
         self._c_scf_ran: bool = False
+        self._fock_op_ptr: Any = None
+        self._fock_op_fin: weakref.finalize | None = None
+        self._fock_op_key: tuple[Any, ...] | None = None
         self.auxbasis: str | None = None
         self._cosx: bool | None = None
         self.rel_model: int = ffi.GDFT_REL_NONE
@@ -256,6 +264,58 @@ class _SCFBase:
         if res is not None and ffi.LIB_GDFT is not None:
             ffi.LIB_GDFT.gdft_mf_res_free(ctypes.byref(res))
             self._c_res = None
+
+    def _free_fock_op(self) -> None:
+        fin = getattr(self, "_fock_op_fin", None)
+        if fin is not None:
+            fin()
+            self._fock_op_fin = None
+        self._fock_op_ptr = None
+        self._fock_op_key = None
+
+    def _ensure_fock_op(self, mol: Mole, *, df_mode: int | None = None) -> Any:
+        """Return the persistent compiled C11 ``gdft_fock_op`` handle for ``mol`` and current config."""
+        mol._ensure_built()
+        eff_df = (1 if self.with_df else 0) if df_mode is None else int(df_mode)
+        eff_grid = int(self.grids.level) if hasattr(self, "grids") and self.grids.level > 0 else int(self.grid_level)
+        key = (
+            mol.basis,
+            mol.ecp,
+            int(mol.charge),
+            int(mol.spin),
+            bool(mol.cart),
+            mol.atom_charges().tobytes(),
+            mol.atom_coords(unit="Bohr").tobytes(),
+            int(self._method_code),
+            self.xc,
+            eff_grid,
+            eff_df,
+            self.auxbasis,
+            self._cosx,
+            _resolve_nthreads(self.nthreads),
+            float(self.dfit_tol),
+            float(self.dfit_metric_tol),
+            float(self.cosx_screen_tol),
+            float(self.xc_ao_cut),
+            float(self.xc_dens_cut),
+            float(self.grid_prune_tol),
+            float(self.becke_cut),
+        )
+        if self._fock_op_ptr is not None and self._fock_op_key == key:
+            return self._fock_op_ptr
+        self._free_fock_op()
+        spec, _k1 = mol._c_spec()
+        scfg, _k2 = self._c_cfg()
+        scfg.density_fit = eff_df
+        lib = require_lib_gdft()
+        op_ptr = ctypes.POINTER(ffi.gdft_fock_op)()
+        rc = lib.gdft_fock_op_new(ctypes.byref(spec), ctypes.byref(scfg), ctypes.byref(op_ptr))
+        if rc != ffi.GDFT_OK:
+            check_rc(rc)
+        self._fock_op_ptr = op_ptr
+        self._fock_op_key = key
+        self._fock_op_fin = weakref.finalize(self, _finalize_fock_op, lib, op_ptr)
+        return op_ptr
 
     def _c_cfg(self) -> tuple[ffi.gdft_scf_cfg, list[Any]]:
         cfg = ffi.gdft_scf_cfg()
@@ -497,6 +557,9 @@ class _SCFBase:
     def _clone_cfg(self) -> _SCFBase:
         out = copy.copy(self)
         out._c_res = None
+        out._fock_op_ptr = None
+        out._fock_op_fin = None
+        out._fock_op_key = None
         out.converged = False
         return out
 
@@ -523,7 +586,6 @@ class _SCFBase:
         """Enable density fitting (RI) with an optional auxiliary basis set."""
         out = self._clone_cfg()
         out.with_df = True if with_df is None else bool(with_df)
-        out._explicit_df = True
         out.auxbasis = auxbasis
         out._only_dfj = bool(only_dfj)
         return out
@@ -708,7 +770,34 @@ class _SCFBase:
         self.validate()
         spec, _k1 = self.mol._c_spec()
         cfg, _k2 = self._c_cfg()
-        guess_ptr = ctypes.byref(guess._c_res.ckpt) if (guess is not None and guess._c_res is not None) else None
+        guess_ckpt: ffi.gdft_ckpt | None = None
+        _dm0_keep: list[np.ndarray] = []
+        if guess is not None and guess._c_res is not None:
+            guess_ptr: Any = ctypes.byref(guess._c_res.ckpt)
+        elif dm0 is not None and not isinstance(dm0, _SCFBase):
+            d0 = np.asarray(dm0, dtype=np.float64)
+            nao = int(self.mol.nao)
+            guess_ckpt = ffi.gdft_ckpt()
+            guess_ckpt.nao = nao
+            if d0.ndim == 3 and d0.shape == (2, nao, nao):
+                dtot = np.ascontiguousarray(d0[0] + d0[1], dtype=np.float64)
+                dspin = np.ascontiguousarray(d0[0] - d0[1], dtype=np.float64)
+                _dm0_keep.extend([dtot, dspin])
+                guess_ckpt.dens = dtot.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+                guess_ckpt.spin_dens = dspin.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            elif d0.ndim == 2 and d0.shape == (nao, nao):
+                dtot = np.ascontiguousarray(d0, dtype=np.float64)
+                _dm0_keep.append(dtot)
+                guess_ckpt.dens = dtot.ctypes.data_as(ctypes.POINTER(ctypes.c_double))
+            else:
+                raise GDFTValidationError(
+                    f"dm0 shape {d0.shape} does not match ({nao}, {nao}) or (2, {nao}, {nao})",
+                    code=ffi.GDFT_ERR_PARAM,
+                    field="dm0",
+                )
+            guess_ptr = ctypes.byref(guess_ckpt)
+        else:
+            guess_ptr = None
         c_res = ffi.gdft_mf_res()
         diag = ffi.gdft_diag()
         rc = require_lib_gdft().gdft_exec_scf(
@@ -804,7 +893,9 @@ class _SCFBase:
         restricted methods, stacked :math:`(\alpha, \beta)` virtual-occupied Fock blocks for
         unrestricted methods, and the unique ``[co + cv + ov]`` Fock elements for ROHF/ROKS.
         """
-        f_ao = np.asarray(self.get_fock() if fock is None else fock, dtype=np.float64)
+        f_ao = np.asarray(
+            self.get_fock(dm=self.make_rdm1(mo_coeff, mo_occ)) if fock is None else fock, dtype=np.float64
+        )
         c = np.asarray(mo_coeff, dtype=np.float64)
         o = np.asarray(mo_occ, dtype=np.float64)
         from ._intor import get_blas_ptr
@@ -880,9 +971,13 @@ class _SCFBase:
 
     def make_rdm1(self, mo_coeff: Any = None, mo_occ: Any = None) -> np.ndarray:
         """Build the one-particle AO density matrix from MO coefficients and occupations."""
-        if mo_coeff is not None and mo_occ is not None:
-            c = np.asarray(mo_coeff, dtype=np.float64)
-            o = np.asarray(mo_occ, dtype=np.float64)
+        if mo_coeff is not None or mo_occ is not None:
+            c_src = self.mo_coeff if mo_coeff is None else mo_coeff
+            o_src = self.mo_occ if mo_occ is None else mo_occ
+            if c_src is None or o_src is None:
+                raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+            c = np.asarray(c_src, dtype=np.float64)
+            o = np.asarray(o_src, dtype=np.float64)
             if c.ndim == 3:
                 return np.stack([(c[s] * o[s]) @ c[s].T for s in range(c.shape[0])], axis=0)
             return (c * o) @ c.T
@@ -968,12 +1063,11 @@ class _SCFBase:
         omega: float | None = None,
         _df_mode: int | None = None,
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
-        r"""Compute AO-basis Coulomb (:math:`J`) and/or Hartree-Fock exchange (:math:`K`) matrices via compiled C11 ``gdft_exec_jk``.
+        r"""Compute AO-basis Coulomb (:math:`J`) and/or Hartree-Fock exchange (:math:`K`) matrices via persistent C11 ``gdft_fock_op``.
 
-        Computes exact Schwarz-screened 4-center direct ERIs when density fitting is disabled and
-        density-fitted :math:`J`/`K` when ``density_fit()`` is enabled, supporting both symmetric
-        (``hermi=1``) and general non-symmetric (``hermi=0``) single ``(nao, nao)`` or batched
-        ``(ndm, nao, nao)`` density matrices in atomic units (Hartree).
+        Matches the density-fitting / RIJCOSX / 4-center ERI configuration of :meth:`run`, supporting
+        both symmetric (``hermi=1``) and general non-symmetric (``hermi=0``) single ``(nao, nao)`` or
+        batched ``(ndm, nao, nao)`` density matrices and optional range-separation ``omega`` (in inverse bohr).
 
         Args:
             mol: Optional :class:`Mole` instance; defaults to ``self.mol``.
@@ -981,11 +1075,12 @@ class _SCFBase:
             hermi: ``1`` for symmetric density matrices, ``0`` for general non-symmetric densities.
             with_j: Compute Coulomb matrix :math:`J` when ``True``.
             with_k: Compute exchange matrix :math:`K` when ``True``.
+            omega: Optional range-separation parameter :math:`\omega` in inverse bohr (``None`` or ``0.0`` for full :math:`1/r_{12}`).
 
         Returns:
             Tuple ``(vj, vk)`` in Hartree with the same shape as ``dm`` (or ``None`` for omitted terms).
         """
-        del omega
+        del hermi
         m = mol or self.mol
         d = np.ascontiguousarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
         nao = int(m.nao)
@@ -1008,31 +1103,21 @@ class _SCFBase:
 
         if not with_j and not with_k:
             return None, None
+        flags = (ffi.GDFT_JK_J if with_j else 0) | (ffi.GDFT_JK_K if with_k else 0)
         vj_buf = np.zeros((ndm, nao, nao), dtype=np.float64) if with_j else None
         vk_buf = np.zeros((ndm, nao, nao), dtype=np.float64) if with_k else None
-        spec, _k1 = m._c_spec()
-        scfg, _k2 = self._c_cfg()
-        scfg.method = int(ffi.GDFT_METHOD_UHF if int(m.spin) != 0 else ffi.GDFT_METHOD_RHF)
-        scfg.xc = None
-        if _df_mode is not None:
-            scfg.density_fit = int(_df_mode)
+        op_ptr = self._ensure_fock_op(m, df_mode=_df_mode)
+        lib = require_lib_gdft()
+        dbl_p = ctypes.POINTER(ctypes.c_double)
+        vj_ptr = vj_buf.ctypes.data_as(dbl_p) if vj_buf is not None else None
+        vk_ptr = vk_buf.ctypes.data_as(dbl_p) if vk_buf is not None else None
+        w_val = 0.0 if omega is None else float(omega)
+        if w_val != 0.0:
+            rc = lib.gdft_fock_op_jk_omega(op_ptr, d_batch.ctypes.data_as(dbl_p), ndm, flags, w_val, vj_ptr, vk_ptr)
         else:
-            scfg.density_fit = 1 if getattr(self, "_explicit_df", False) else 0
-        diag = ffi.gdft_diag()
-        lib = _bind_jk()
-        rc = lib.gdft_exec_jk(
-            ctypes.byref(spec),
-            ctypes.byref(scfg),
-            ndm,
-            d_batch.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            int(hermi),
-            1 if with_j else 0,
-            1 if with_k else 0,
-            vj_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vj_buf is not None else None,
-            vk_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vk_buf is not None else None,
-            ctypes.byref(diag),
-        )
-        check_rc(rc, diag)
+            rc = lib.gdft_fock_op_jk(op_ptr, d_batch.ctypes.data_as(dbl_p), ndm, flags, vj_ptr, vk_ptr)
+        if rc != ffi.GDFT_OK:
+            check_rc(rc)
         if d.ndim == 2:
             return (vj_buf[0] if vj_buf is not None else None), (vk_buf[0] if vk_buf is not None else None)
         return vj_buf, vk_buf
@@ -1068,23 +1153,66 @@ class _SCFBase:
         dm_last: Any = 0,
         vhf_last: Any = 0,
         hermi: int = 1,
-    ) -> np.ndarray:
-        r"""Return effective potential matrix :math:`V_{\mathrm{eff}}` (:math:`V_{\mathrm{HF}}` or :math:`V_J + V_{\mathrm{xc}}`) in AO basis."""
-        del dm_last, vhf_last
+    ) -> _TaggedArray:
+        r"""Compute effective potential matrix :math:`V_{\mathrm{eff}}` in AO basis via compiled C11 ``gdft_fock_op_veff``.
+
+        Returns a PySCF-compatible tagged ``ndarray`` carrying ``.ecoul``, ``.exc``, ``.vj``,
+        ``.vk``, and ``.nelec`` attributes in atomic units (Hartree).
+        """
+        del dm_last, vhf_last, hermi
         m = mol or self.mol
-        if dm is None and self.converged and self.mo_coeff is not None and self.mo_energy is not None:
-            h1e = self.get_hcore(m)
-            fock = self.get_fock(s1e=self.get_ovlp(m))
-            if fock.ndim == 3:
-                return np.stack([fock[0] - h1e, fock[1] - h1e], axis=0)
-            return fock - h1e
-        d = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
-        vj, vk = self.get_jk(m, d, hermi=hermi)
-        assert vj is not None and vk is not None
-        if d.ndim == 3:
-            j_tot = vj[0] + vj[1]
-            return np.stack([j_tot - vk[0], j_tot - vk[1]], axis=0)
-        return vj - 0.5 * vk
+        d = np.ascontiguousarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
+        nao = int(m.nao)
+        if d.ndim == 2:
+            if d.shape != (nao, nao):
+                raise GDFTValidationError(
+                    f"dm shape {d.shape} does not match ({nao}, {nao})", code=ffi.GDFT_ERR_PARAM, field="dm"
+                )
+            ndm = 1
+            d_batch = d.reshape(1, nao, nao)
+        elif d.ndim == 3 and d.shape == (2, nao, nao):
+            ndm = 2
+            d_batch = d
+        else:
+            raise GDFTValidationError(
+                f"dm shape {d.shape} does not match ({nao}, {nao}) or (2, {nao}, {nao})",
+                code=ffi.GDFT_ERR_PARAM,
+                field="dm",
+            )
+        op_ptr = self._ensure_fock_op(m)
+        lib = require_lib_gdft()
+        dbl_p = ctypes.POINTER(ctypes.c_double)
+        veff_buf = np.zeros((ndm, nao, nao), dtype=np.float64)
+        vj_buf = np.zeros((ndm, nao, nao), dtype=np.float64)
+        vk_buf = np.zeros((ndm, nao, nao), dtype=np.float64)
+        ecoul_c = ctypes.c_double(0.0)
+        exc_c = ctypes.c_double(0.0)
+        nelec_c = ctypes.c_double(0.0)
+        rc = lib.gdft_fock_op_veff(
+            op_ptr,
+            d_batch.ctypes.data_as(dbl_p),
+            ndm,
+            veff_buf.ctypes.data_as(dbl_p),
+            vj_buf.ctypes.data_as(dbl_p),
+            vk_buf.ctypes.data_as(dbl_p),
+            None,
+            ctypes.byref(ecoul_c),
+            ctypes.byref(exc_c),
+            ctypes.byref(nelec_c),
+        )
+        if rc != ffi.GDFT_OK:
+            check_rc(rc)
+        veff_out = veff_buf[0] if d.ndim == 2 else veff_buf
+        vj_out = vj_buf[0] if d.ndim == 2 else vj_buf
+        vk_out = vk_buf[0] if d.ndim == 2 else vk_buf
+        return _tag_array(
+            veff_out,
+            ecoul=float(ecoul_c.value),
+            exc=float(exc_c.value),
+            vj=vj_out,
+            vk=vk_out,
+            nelec=float(nelec_c.value),
+        )
 
     def get_fock(
         self,
@@ -1109,7 +1237,14 @@ class _SCFBase:
                 if v_arr.ndim == 3 and h_arr.ndim == 2
                 else h_arr + v_arr
             )
-        elif dm is None and self.converged and self.mo_coeff is not None and self.mo_energy is not None:
+        elif (
+            h1e is None
+            and vhf is None
+            and dm is None
+            and self.converged
+            and self.mo_coeff is not None
+            and self.mo_energy is not None
+        ):
             ovlp = np.asarray(s1e, dtype=np.float64) if s1e is not None else self.get_ovlp()
             if self.mo_coeff.ndim == 3:
                 fa = ovlp @ ((self.mo_coeff[0] * self.mo_energy[0]) @ self.mo_coeff[0].T) @ ovlp
@@ -1354,28 +1489,30 @@ class _SCFBase:
                 check_rc(rc)
             e_elec = float(self.e_elec)
             return (e_elec, float(e_elec - e1_c.value))
-        d_arr = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
+        d_mat = np.asarray(self.make_rdm1() if dm is None else dm, dtype=np.float64)
         h_mat = np.ascontiguousarray(self.get_hcore() if h1e is None else h1e, dtype=np.float64)
-        v_mat = np.asarray(self.get_veff(dm=d_arr) if vhf is None else vhf, dtype=np.float64)
+        v_obj = self.get_veff(self.mol, d_mat) if vhf is None else vhf
+        has_tags = hasattr(v_obj, "ecoul") and hasattr(v_obj, "exc")
+        v_mat = np.asarray(v_obj, dtype=np.float64)
         nao = int(h_mat.shape[0])
-        if d_arr.ndim == 3:
-            da = np.ascontiguousarray(d_arr[0], dtype=np.float64)
-            db = np.ascontiguousarray(d_arr[1], dtype=np.float64)
-            va = np.ascontiguousarray(v_mat[0] if v_mat.ndim == 3 else v_mat, dtype=np.float64)
-            vb = np.ascontiguousarray(v_mat[1] if v_mat.ndim == 3 else v_mat, dtype=np.float64)
+        if d_mat.ndim == 3:
+            da = np.ascontiguousarray(d_mat[0], dtype=np.float64)
+            db = np.ascontiguousarray(d_mat[1], dtype=np.float64)
+            va = np.ascontiguousarray(v_mat[0], dtype=np.float64)
+            vb = np.ascontiguousarray(v_mat[1], dtype=np.float64)
             rc = lib.gdft_scf_energy_elec(
                 nao,
                 1,
                 da.ctypes.data_as(dbl_p),
                 db.ctypes.data_as(dbl_p),
                 h_mat.ctypes.data_as(dbl_p),
-                va.ctypes.data_as(dbl_p),
-                vb.ctypes.data_as(dbl_p),
+                null_p if has_tags else va.ctypes.data_as(dbl_p),
+                null_p if has_tags else vb.ctypes.data_as(dbl_p),
                 ctypes.byref(e1_c),
                 ctypes.byref(e2_c),
             )
         else:
-            da = np.ascontiguousarray(d_arr, dtype=np.float64)
+            da = np.ascontiguousarray(d_mat, dtype=np.float64)
             va = np.ascontiguousarray(v_mat, dtype=np.float64)
             rc = lib.gdft_scf_energy_elec(
                 nao,
@@ -1383,13 +1520,16 @@ class _SCFBase:
                 da.ctypes.data_as(dbl_p),
                 null_p,
                 h_mat.ctypes.data_as(dbl_p),
-                va.ctypes.data_as(dbl_p),
+                null_p if has_tags else va.ctypes.data_as(dbl_p),
                 null_p,
                 ctypes.byref(e1_c),
                 ctypes.byref(e2_c),
             )
         if rc != 0:
             check_rc(rc)
+        if has_tags:
+            e_coul = float(v_obj.ecoul) + float(v_obj.exc)
+            return (float(e1_c.value + e_coul), e_coul)
         return (float(e1_c.value + e2_c.value), float(e2_c.value))
 
     def energy_tot(self, dm: Any = None, h1e: Any = None, vhf: Any = None) -> float:
@@ -1401,13 +1541,34 @@ class _SCFBase:
 
     def spin_square(self, mo_coeff: Any = None, s: Any = None) -> tuple[float, float]:
         r"""Return (:math:`\langle S^2 \rangle`, :math:`2S+1`) matching PySCF's mf.spin_square()."""
-        if self._c_res is None:
-            raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+        if mo_coeff is None and s is None:
+            if self._c_res is None:
+                raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+            if self._method_code in (ffi.GDFT_METHOD_RHF, ffi.GDFT_METHOD_RKS):
+                return (0.0, 1.0)
+            s2 = float(self.s2)
+            return (s2, float(np.sqrt(max(0.0, 1.0 + 4.0 * s2))))
         if self._method_code in (ffi.GDFT_METHOD_RHF, ffi.GDFT_METHOD_RKS):
             return (0.0, 1.0)
-        s2 = float(self.s2)
-        mult = float(np.sqrt(max(0.0, 1.0 + 4.0 * s2)))
-        return (s2, mult)
+        c_src = self.mo_coeff if mo_coeff is None else mo_coeff
+        if c_src is None:
+            raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+        ovlp = np.asarray(self.get_ovlp() if s is None else s, dtype=np.float64)
+        if isinstance(c_src, (tuple, list)) or np.asarray(c_src).ndim == 3:
+            mo_a = np.asarray(c_src[0], dtype=np.float64)
+            mo_b = np.asarray(c_src[1], dtype=np.float64)
+            if self.mo_occ is not None and np.asarray(self.mo_occ).ndim == 2:
+                mo_a = mo_a[:, np.asarray(self.mo_occ[0]) > 0]
+                mo_b = mo_b[:, np.asarray(self.mo_occ[1]) > 0]
+            else:
+                na, nb = self.mol.nelec
+                mo_a = mo_a[:, :na]
+                mo_b = mo_b[:, :nb]
+            na_i, nb_i = int(mo_a.shape[1]), int(mo_b.shape[1])
+            s_ab = mo_a.T @ ovlp @ mo_b
+            ss = ((na_i - nb_i) * 0.5) ** 2 + (na_i + nb_i) * 0.5 - float(np.sum(s_ab * s_ab))
+            return (float(ss), float(np.sqrt(max(0.0, 1.0 + 4.0 * ss))))
+        return (0.0, 1.0)
 
     def dip_moment(
         self,
@@ -1528,20 +1689,33 @@ class _SCFBase:
         s: Any = None,
         verbose: int | None = None,
         **kwargs: Any,
-    ) -> tuple[np.ndarray, np.ndarray]:
+    ) -> tuple[Any, np.ndarray]:
         """Compute Mulliken atomic orbital populations and partial atomic charges."""
         del verbose, kwargs
-        if self._mulliken is None or self._dm is None:
-            raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
-        chg = self._mulliken.copy()
-        ovlp = np.asarray(s, dtype=np.float64) if s is not None else self.get_ovlp(mol)
-        dm_arr = np.asarray(dm, dtype=np.float64) if dm is not None else self._dm
+        m = mol or self.mol
+        if mol is None and dm is None and s is None:
+            if self._mulliken is None or self._dm is None:
+                raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
+            ovlp = self.get_ovlp(m)
+            dm_arr = self._dm
+            chg = self._mulliken.copy()
+            if dm_arr.ndim == 3:
+                return (np.sum(dm_arr[0] * ovlp.T, axis=1), np.sum(dm_arr[1] * ovlp.T, axis=1)), chg
+            return np.sum(dm_arr * ovlp.T, axis=1), chg
+        ovlp = np.asarray(s, dtype=np.float64) if s is not None else self.get_ovlp(m)
+        dm_arr = np.asarray(dm if dm is not None else self.make_rdm1(), dtype=np.float64)
         if dm_arr.ndim == 3:
             pop_a = np.sum(dm_arr[0] * ovlp.T, axis=1)
             pop_b = np.sum(dm_arr[1] * ovlp.T, axis=1)
-            return (pop_a, pop_b), chg
-        pop = np.sum(dm_arr * ovlp.T, axis=1)
-        return pop, chg
+            pop_tot = pop_a + pop_b
+            pop_ret: Any = (pop_a, pop_b)
+        else:
+            pop_tot = np.sum(dm_arr * ovlp.T, axis=1)
+            pop_ret = pop_tot
+        chg = np.array(m.atom_charges(), dtype=np.float64)
+        for atm_idx, (_, _, p0, p1) in enumerate(m.aoslice_by_atom()):
+            chg[atm_idx] -= float(np.sum(pop_tot[p0:p1]))
+        return pop_ret, chg
 
     def mulliken_meta(
         self,

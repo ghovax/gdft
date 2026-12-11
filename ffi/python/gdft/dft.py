@@ -16,7 +16,7 @@ from . import _ffi as ffi
 from ._bridge import require_lib_gdft
 from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
-from .scf import _SCFBase
+from .scf import _resolve_nthreads, _SCFBase
 
 
 def _resolve_xc_info(xc_code: str) -> dict[str, Any]:
@@ -425,7 +425,7 @@ class NumInt:
                 dm_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
                 None,
                 0,
-                0,
+                _resolve_nthreads(0),
                 rho_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             )
         )
@@ -477,7 +477,7 @@ class NumInt:
                 None,
                 cpos.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
                 int(cpos.shape[1]),
-                0,
+                _resolve_nthreads(0),
                 rho_out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
             )
         )
@@ -561,7 +561,7 @@ class NumInt:
                     vrho_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
                     vsig_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vsig_c is not None else None,
                     vtau_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vtau_c is not None else None,
-                    0,
+                    _resolve_nthreads(0),
                     ne_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
                     ex_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
                     vm_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
@@ -651,7 +651,7 @@ class NumInt:
                     vrho_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
                     vsig_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vsig_c is not None else None,
                     vtau_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if vtau_c is not None else None,
-                    0,
+                    _resolve_nthreads(0),
                     ne_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
                     ex_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
                     vm_i.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
@@ -714,6 +714,7 @@ class Grids:
     becke_scheme: Any = "original_becke"
     coords: np.ndarray | None = None
     weights: np.ndarray | None = None
+    mol: Mole | None = None
 
     def build(
         self,
@@ -724,15 +725,19 @@ class Grids:
     ) -> Grids:
         """Populate grid coordinates and Becke weights in memory (PySCF ``Grids.build`` compatible)."""
         del with_non0tab, sort_grids, kwargs
-        if mol is not None:
-            self.coords, self.weights = build_molecular_grid(mol, level=self.level or 3)
+        target = self.mol if mol is None else mol
+        if target is not None:
+            self.mol = target
+            self.coords, self.weights = build_molecular_grid(target, level=self.level or 3)
         return self
 
 
 class _KSBase(_SCFBase):
+    """Base Kohn-Sham DFT driver backed by persistent C11 ``gdft_fock_op`` evaluation."""
+
     def __init__(self, mol: Mole, xc: str = "lda,vwn", **kwargs: Any) -> None:
         super().__init__(mol, xc=xc, **kwargs)
-        self.grids = Grids(level=0)
+        self.grids = Grids(level=0, mol=mol)
         self._numint = NumInt()
 
     def define_xc_(

@@ -365,6 +365,9 @@ GDFT_DL_CPU = 1
 GDFT_DL_CUDA = 2
 GDFT_DL_METAL = 8
 GDFT_DL_ROCM = 10
+GDFT_JK_J = 1
+GDFT_JK_K = 2
+GDFT_JK_JK = 3
 
 gdft_anharm_force_fn = ctypes.c_void_p
 gdft_cphf_hook = ctypes.c_void_p
@@ -447,6 +450,7 @@ class gdft_epr_zfs_res(ctypes.Structure): pass
 class gdft_excont(ctypes.Structure): pass
 class gdft_fmo_graph(ctypes.Structure): pass
 class gdft_fmo_opts(ctypes.Structure): pass
+class gdft_fock_op(ctypes.Structure): pass
 class gdft_freq(ctypes.Structure): pass
 class gdft_fsapt_in(ctypes.Structure): pass
 class gdft_fsapt_res(ctypes.Structure): pass
@@ -4767,6 +4771,26 @@ def _bind():
         fn = getattr(LIB_GDFT, "gdft_fmo_graph_free")
         fn.restype = None
         fn.argtypes = [ctypes.POINTER(gdft_fmo_graph)]
+    if hasattr(LIB_GDFT, "gdft_fock_op_free"):
+        fn = getattr(LIB_GDFT, "gdft_fock_op_free")
+        fn.restype = None
+        fn.argtypes = [ctypes.POINTER(gdft_fock_op)]
+    if hasattr(LIB_GDFT, "gdft_fock_op_jk"):
+        fn = getattr(LIB_GDFT, "gdft_fock_op_jk")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_fock_op), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if hasattr(LIB_GDFT, "gdft_fock_op_jk_omega"):
+        fn = getattr(LIB_GDFT, "gdft_fock_op_jk_omega")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_fock_op), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.c_int, ctypes.c_double, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
+    if hasattr(LIB_GDFT, "gdft_fock_op_new"):
+        fn = getattr(LIB_GDFT, "gdft_fock_op_new")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_mol_spec), ctypes.POINTER(gdft_scf_cfg), ctypes.POINTER(ctypes.POINTER(gdft_fock_op))]
+    if hasattr(LIB_GDFT, "gdft_fock_op_veff"):
+        fn = getattr(LIB_GDFT, "gdft_fock_op_veff")
+        fn.restype = ctypes.c_int
+        fn.argtypes = [ctypes.POINTER(gdft_fock_op), ctypes.POINTER(ctypes.c_double), ctypes.c_int, ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double), ctypes.POINTER(ctypes.c_double)]
     if hasattr(LIB_GDFT, "gdft_fsapt_run"):
         fn = getattr(LIB_GDFT, "gdft_fsapt_run")
         fn.restype = ctypes.c_int

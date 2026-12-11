@@ -224,19 +224,28 @@ def test_scf_mulliken_meta_analyze_and_energy_parity() -> None:
     assert abs(e_coul_g - e_coul_p) < 1e-6
     assert abs(gmf.energy_tot() - pmf.energy_tot()) < 1e-8
 
+    dm_df = pmf.make_rdm1()
+    e_el_df_p, e_coul_df_p = pmf.energy_elec(dm=dm_df)
+    e_el_dm_g, e_coul_dm_g = gmf.energy_elec(dm=dm_df)
+    assert abs(e_el_dm_g - e_el_df_p) < 1e-8
+    assert abs(e_coul_dm_g - e_coul_df_p) < 1e-8
+    assert abs(gmf.energy_tot(dm=dm_df) - pmf.energy_tot(dm=dm_df)) < 1e-8
+
     pmf_4c = pscf.RHF(pm).run()
     dm_p = pmf_4c.make_rdm1()
+    gmf_4c = scf.RHF(gm, nthreads=2)
+    gmf_4c.with_df = False
     e_el_4c, e_coul_4c = pmf_4c.energy_elec(dm=dm_p)
-    e_el_dm_g, e_coul_dm_g = gmf.energy_elec(dm=dm_p)
-    assert abs(e_el_dm_g - e_el_4c) < 1e-8
-    assert abs(e_coul_dm_g - e_coul_4c) < 1e-8
-    assert abs(gmf.energy_tot(dm=dm_p) - pmf_4c.energy_tot(dm=dm_p)) < 1e-8
+    e_el_4c_g, e_coul_4c_g = gmf_4c.energy_elec(dm=dm_p)
+    assert abs(e_el_4c_g - e_el_4c) < 1e-8
+    assert abs(e_coul_4c_g - e_coul_4c) < 1e-8
+    assert abs(gmf_4c.energy_tot(dm=dm_p) - pmf_4c.energy_tot(dm=dm_p)) < 1e-8
 
 
 def test_scf_signatures_fock_jk_solv_stab_df_factories() -> None:
     gm, pm = _pair_mols(_H2O_ATOM)
     gmf = scf.RHF(gm, nthreads=2).run()
-    pmf = pscf.RHF(pm).run()
+    pmf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
     dm = pmf.make_rdm1()
 
     # get_fock kwargs

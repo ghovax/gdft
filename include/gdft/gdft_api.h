@@ -1000,6 +1000,81 @@ int gdft_exec_td_xy(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdf
 int gdft_exec_jk(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, int ndm, const double *dm, int hermi, int with_j,
     int with_k, double *vj_out, double *vk_out, gdft_diag *diag);
 
+/** @brief Bitmask selecting Coulomb (J) and/or Hartree-Fock exchange (K) components in `gdft_fock_op_jk`. */
+typedef enum {
+    GDFT_JK_J = 1,
+    GDFT_JK_K = 2,
+    GDFT_JK_JK = 3
+} gdft_jk_flags;
+
+/** @brief Opaque compiled Fock and effective-potential operator holding molecular basis, DF/COSX, and XC grid state. */
+typedef struct gdft_fock_op gdft_fock_op;
+
+/** @brief Construct an opaque Fock/Veff operator for `mol` and `cfg`, initializing basis, Schwarz bounds, DF/COSX, and XC grid once.
+ *
+ * @param mol Molecular specification (coordinates in bohr).
+ * @param cfg SCF/DFT configuration (method, XC functional, grid level, density fitting, COSX, thread count).
+ * @param out Output pointer receiving the newly allocated operator handle.
+ * @return GDFT_OK (0) on success, or a non-zero gdft_err_code on validation or runtime failure.
+ */
+int gdft_fock_op_new(const gdft_mol_spec *mol, const gdft_scf_cfg *cfg, gdft_fock_op **out);
+
+/** @brief Release all memory and C11 engine resources owned by Fock operator `op`. */
+void gdft_fock_op_free(gdft_fock_op *op);
+
+/** @brief Evaluate AO-basis Coulomb (J) and/or Hartree-Fock exchange (K) matrices for `ndm` density matrices.
+ *
+ * Supports symmetric and non-symmetric density matrices of shape `(ndm, nao, nao)` in atomic units (Hartree).
+ *
+ * @param op     Fock operator created by `gdft_fock_op_new`.
+ * @param dm     Input AO density matrices, shape `(ndm, nao, nao)`.
+ * @param ndm    Number of density matrices (>= 1).
+ * @param flags  Bitmask (`GDFT_JK_J`, `GDFT_JK_K`, or `GDFT_JK_JK`).
+ * @param vj_out Output buffer `(ndm, nao, nao)` in Hartree when `GDFT_JK_J` is set, else may be NULL.
+ * @param vk_out Output buffer `(ndm, nao, nao)` in Hartree when `GDFT_JK_K` is set, else may be NULL.
+ * @return GDFT_OK (0) on success, or a non-zero gdft_err_code on failure.
+ */
+int gdft_fock_op_jk(gdft_fock_op *op, const double *dm, int ndm, gdft_jk_flags flags, double *vj_out, double *vk_out);
+
+/** @brief Evaluate AO-basis Coulomb (J) and/or range-separated exchange (K) matrices with attenuation parameter `omega` (1/bohr).
+ *
+ * When `omega == 0.0`, evaluates standard unattenuated 1/r12 Coulomb and exchange matrices.
+ * When `omega > 0.0`, evaluates long-range erf(omega * r12) / r12 integrals.
+ *
+ * @param op     Fock operator created by `gdft_fock_op_new`.
+ * @param dm     Input AO density matrices, shape `(ndm, nao, nao)`.
+ * @param ndm    Number of density matrices (>= 1).
+ * @param flags  Bitmask (`GDFT_JK_J`, `GDFT_JK_K`, or `GDFT_JK_JK`).
+ * @param omega  Range-separation attenuation parameter in inverse bohr (>= 0.0).
+ * @param vj_out Output buffer `(ndm, nao, nao)` in Hartree when `GDFT_JK_J` is set, else may be NULL.
+ * @param vk_out Output buffer `(ndm, nao, nao)` in Hartree when `GDFT_JK_K` is set, else may be NULL.
+ * @return GDFT_OK (0) on success, or a non-zero gdft_err_code on failure.
+ */
+int gdft_fock_op_jk_omega(gdft_fock_op *op, const double *dm, int ndm, gdft_jk_flags flags, double omega,
+    double *vj_out, double *vk_out);
+
+/** @brief Evaluate AO-basis effective potential `veff`, component matrices, and two-electron/XC energies.
+ *
+ * For restricted (`ndm == 1`): `veff = J - 0.5 * hyb_x * K - 0.5 * hyb_lr * K_lr + V_xc`.
+ * For unrestricted (`ndm == 2`): `veff[s] = J_tot - hyb_x * K[s] - hyb_lr * K_lr[s] + V_xc[s]`.
+ * Matches PySCF energy partitioning: for DFT, `ecoul = 0.5 * Tr(D_tot * J)` and `exc = E_xc - E_x_exact`;
+ * for Hartree-Fock, `ecoul = 0.5 * Tr(D_tot * J) - E_x_exact` and `exc = 0.0`.
+ *
+ * @param op        Fock operator created by `gdft_fock_op_new`.
+ * @param dm        Input AO density matrix `(nao, nao)` for `ndm == 1` or `(2, nao, nao)` for `ndm == 2`.
+ * @param ndm       Number of spin density matrices (1 for restricted, 2 for unrestricted).
+ * @param veff_out  Output effective potential `(ndm, nao, nao)` in Hartree.
+ * @param vj_out    Optional output Coulomb matrix `(ndm, nao, nao)` in Hartree (may be NULL).
+ * @param vk_out    Optional output exchange matrix `(ndm, nao, nao)` in Hartree (may be NULL).
+ * @param vxc_out   Optional output XC potential `(ndm, nao, nao)` in Hartree (may be NULL).
+ * @param ecoul_out Optional output Coulomb + exact-exchange energy in Hartree (may be NULL).
+ * @param exc_out   Optional output DFT exchange-correlation energy in Hartree (may be NULL).
+ * @param nelec_out Optional output integrated electron count from DFT quadrature (may be NULL).
+ * @return GDFT_OK (0) on success, or a non-zero gdft_err_code on failure.
+ */
+int gdft_fock_op_veff(gdft_fock_op *op, const double *dm, int ndm, double *veff_out, double *vj_out, double *vk_out,
+    double *vxc_out, double *ecoul_out, double *exc_out, double *nelec_out);
+
 /** @brief Execute a multireference CASSCF / MRCI calculation into `out`; returns 0 on success. */
 int gdft_exec_cas(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf, const gdft_cas_cfg *cfg,
     gdft_cas_res *out, gdft_diag *diag);

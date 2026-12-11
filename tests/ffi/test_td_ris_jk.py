@@ -34,6 +34,7 @@ def test_get_jk_exact_parity_single_and_batched(basis: str) -> None:
     """Verify compiled C11 mf.get_jk/get_j/get_k matches PySCF to < 1e-8 for hermi=1 and hermi=0."""
     gmol = gto.M(atom=_H2O, basis=basis)
     gmf = scf.RHF(gmol, nthreads=2)
+    gmf.with_df = False
     nao = gmol.nao
     rng = np.random.default_rng(77)
     d_asym = rng.normal(size=(nao, nao))
@@ -86,6 +87,11 @@ def test_get_jk_density_fit_and_validation() -> None:
     assert vj is not None and vk is not None
     assert vj.shape == (nao, nao) and vk.shape == (nao, nao)
     np.testing.assert_allclose(vj, vj.T, atol=1e-12)
+    gdef = scf.RHF(gmol, nthreads=2)
+    vj_def, vk_def = gdef.get_jk(gmol, d_asym, hermi=0)
+    assert vj_def is not None and vk_def is not None
+    np.testing.assert_allclose(vj_def, vj, atol=1e-12)
+    np.testing.assert_allclose(vk_def, vk, atol=1e-12)
     assert gdf.get_jk(gmol, d_asym, with_j=False, with_k=False) == (None, None)
     with pytest.raises(GDFTValidationError):
         gdf.get_jk(gmol, np.zeros((2, 2)))
