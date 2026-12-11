@@ -376,7 +376,7 @@ def _fromstring_fortran(chunk: str) -> np.ndarray:
     return np.fromstring(chunk, sep=" ", dtype=np.float64)
 
 
-def _parse_floats_from_lines(lines: Sequence[str], start: int, count: int) -> tuple[np.ndarray, int]:
+def _parse_line_floats(lines: Sequence[str], start: int, count: int) -> tuple[np.ndarray, int]:
     """Read ``count`` float64 numbers across consecutive lines starting at ``start``."""
     if count <= 0:
         return np.zeros(0, dtype=np.float64), start

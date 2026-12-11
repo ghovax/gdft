@@ -551,11 +551,10 @@ class NumInt:
         dms: np.ndarray,
         relativity: int = 0,
         hermi: int = 1,
-        max_memory: int = 2000,
         verbose: Any = None,
     ) -> tuple[float | np.ndarray, float | np.ndarray, np.ndarray]:
         """Integrate restricted Kohn-Sham XC energy and potential matrix via C11 ``gdft_xc_bas_eval`` and ``gdft_xc_eval``."""
-        del relativity, max_memory, verbose
+        del relativity, verbose
         mol._ensure_built()
         if getattr(grids, "coords", None) is None or getattr(grids, "weights", None) is None:
             grids.build(mol)
@@ -634,11 +633,10 @@ class NumInt:
         dms: Any,
         relativity: int = 0,
         hermi: int = 1,
-        max_memory: int = 2000,
         verbose: Any = None,
     ) -> tuple[np.ndarray, float | np.ndarray, np.ndarray]:
         """Integrate unrestricted Kohn-Sham XC energy and spin-resolved potential matrices via C11 kernels."""
-        del relativity, max_memory, verbose
+        del relativity, verbose
         mol._ensure_built()
         if getattr(grids, "coords", None) is None or getattr(grids, "weights", None) is None:
             grids.build(mol)

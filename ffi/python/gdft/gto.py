@@ -330,11 +330,11 @@ class Mole:
     def _resolve_basis_ecp(self) -> tuple[str, str | None, str | None]:
         """Resolve basis and ECP into ``(basis_wire, gen_text, ecp_text)`` for C libgdft."""
         if isinstance(self.basis, str):
-            b_clean = self.basis.strip()
+            b_norm = self.basis.strip()
             if self.ecp is None or (isinstance(self.ecp, str) and not self.ecp.strip()):
-                return b_clean, None, None
-            if isinstance(self.ecp, str) and self.ecp.strip().lower() == b_clean.lower():
-                return b_clean, None, self.ecp.strip()
+                return b_norm, None, None
+            if isinstance(self.ecp, str) and self.ecp.strip().lower() == b_norm.lower():
+                return b_norm, None, self.ecp.strip()
 
         unique_z = list(dict.fromkeys(int(z) for z in self._z))
         if isinstance(self.basis, str):

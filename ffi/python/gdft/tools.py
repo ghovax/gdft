@@ -365,7 +365,7 @@ def _molden_orbital_coeff(
     return txt
 
 
-def _molden_from_mo(
+def _molden_mo(
     mol: Mole,
     filename: Any,
     mo_coeff: np.ndarray,
@@ -478,7 +478,7 @@ def _dump_mo(
     return _dump_rec(stdout, c, label=lbl, ncol=ncol, digits=digits, start=start)
 
 
-def _fcidump_from_integrals(
+def _fcidump_int(
     filename: Any,
     h1e: np.ndarray,
     h2e: np.ndarray,
@@ -566,7 +566,7 @@ def _eri_ao2mo_4q_c11(mol: Mole, eri_ao: np.ndarray, mo_c: np.ndarray) -> np.nda
     return eri_mo
 
 
-def _fcidump_from_scf(
+def _fcidump_scf(
     mf: _SCFBase,
     filename: Any,
     tol: float = 1e-15,
@@ -582,7 +582,7 @@ def _fcidump_from_scf(
     h1_mo = c.T @ h1_ao @ c
     eri_ao = mf.mol.intor("int2e")
     eri_mo = _eri_ao2mo_4q_c11(mf.mol, eri_ao, c)
-    return _fcidump_from_integrals(
+    return _fcidump_int(
         filename,
         h1_mo,
         eri_mo,
@@ -604,7 +604,7 @@ def _scf_fchk(mf: _SCFBase, filename: Any = None, title: str = "gdft formatted c
 molden = SimpleNamespace(
     from_scf=_scf_molden,
     dump_scf=_scf_molden,
-    from_mo=_molden_from_mo,
+    from_mo=_molden_mo,
     header=_molden_header,
     orbital_coeff=_molden_orbital_coeff,
     load=_molden_load,
@@ -625,8 +625,8 @@ dump_mat = SimpleNamespace(
 )
 
 fcidump = SimpleNamespace(
-    from_scf=_fcidump_from_scf,
-    from_integrals=_fcidump_from_integrals,
+    from_scf=_fcidump_scf,
+    from_integrals=_fcidump_int,
 )
 
 fchk = SimpleNamespace(

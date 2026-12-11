@@ -176,9 +176,7 @@ def _rotation_const(
     com = np.sum(m[:, None] * xyz, axis=0) / tot_m
     rel = xyz - com[None, :]
     r2 = np.sum(rel * rel, axis=1)
-    inertia = np.sum((m * r2)[:, None, None] * np.eye(3)[None, :, :], axis=0) - np.einsum(
-        "a,ai,aj->ij", m, rel, rel, optimize=True
-    )
+    inertia = np.sum(m * r2) * np.eye(3) - (m[:, None] * rel).T @ rel
     moments = np.linalg.eigvalsh(0.5 * (inertia + inertia.T))
     # Convert amu * bohr^2 to rotational constant B = h / (8 * pi^2 * I)
     # 1 amu * bohr^2 in kg * m^2: AMU_KG * BOHR_M^2

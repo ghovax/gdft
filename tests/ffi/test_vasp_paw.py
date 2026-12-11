@@ -423,7 +423,7 @@ def test_vectorized_potcar_1mb_speed_and_accuracy() -> None:
 
 def test_vectorized_poscar_fchk_log_and_gjf_parsers() -> None:
     """Verify vectorized np.fromstring paths in POSCAR, .fchk, .log, and .gjf parsers."""
-    # 1. POSCAR with 500 atoms
+    # POSCAR with 500 atoms
     natm = 500
     rng = np.random.default_rng(42)
     frac = rng.random((natm, 3))
@@ -442,7 +442,7 @@ Direct
     assert pos.natm == natm
     np.testing.assert_allclose(pos.frac_positions, frac, atol=1.0e-10)
 
-    # 2. .fchk with large R and I arrays
+    # .fchk with large R and I arrays
     r_vals = np.linspace(-5.0, 5.0, 10000)
     i_vals = np.arange(2000, dtype=np.int64)
     r_lines = "\n".join(
@@ -471,7 +471,7 @@ Shell types                                I   N=       2000
     )
     assert fchk["Shell types"] == i_vals.tolist()
 
-    # 3. .log Forces & Frequencies
+    # .log Forces & Frequencies
     log_text = """ Entering Gaussian System
  Frequencies --    1595.1234              3657.5678              3755.9012
  Center     Atomic                   Forces (Hartrees/Bohr)
@@ -494,7 +494,7 @@ Shell types                                I   N=       2000
         atol=1.0e-9,
     )
 
-    # 4. .gjf Cartesian parsing
+    # .gjf Cartesian parsing
     gjf_text = """#p HF/STO-3G
 
 Water

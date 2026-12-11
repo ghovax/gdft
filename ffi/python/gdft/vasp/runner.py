@@ -253,7 +253,7 @@ class VaspResult:
         """
         from ase.calculators.singlepoint import SinglePointCalculator
 
-        atoms = _poscar_to_ase(self.final_poscar)
+        atoms = _poscar_atoms(self.final_poscar)
         res_dict: dict[str, Any] = {
             "energy": float(self.energy_ev),
             "free_energy": float(self.energy_free_ev),
@@ -299,7 +299,7 @@ class VaspResult:
         return format_eigenval(self)
 
 
-def _poscar_to_ase(poscar: Poscar) -> Any:
+def _poscar_atoms(poscar: Poscar) -> Any:
     """Construct a real ``ase.Atoms`` instance from a :class:`Poscar` (fails loud if ``ase`` missing)."""
     from ase import Atoms
     from ase.constraints import FixAtoms, FixScaled
@@ -327,7 +327,7 @@ def _poscar_to_ase(poscar: Poscar) -> Any:
     return atoms
 
 
-def _ase_to_poscar(atoms: Any, *, comment: str = "Converted from ASE Atoms") -> Poscar:
+def _atoms_poscar(atoms: Any, *, comment: str = "Converted from ASE Atoms") -> Poscar:
     """Convert a real ``ase.Atoms`` instance to a :class:`Poscar` (fails loud if ``ase`` missing)."""
     from ase import Atoms
     from ase.constraints import FixAtoms, FixScaled
@@ -491,7 +491,7 @@ def _resolve_kpoints(
     return (1, 1, 1), None, None, True
 
 
-def _potcar_to_tab_pp(sp: PotcarSpecies) -> TabulatedPP | None:
+def _potcar_tab_pp(sp: PotcarSpecies) -> TabulatedPP | None:
     """Convert a parsed :class:`PotcarSpecies` into a C11 :class:`TabulatedPP` in Hartree a.u."""
     has_loc = sp.v_loc_q.size >= 2 and sp.v_loc_qmax > 0.0
     nl_parts = [p for p in sp.nonlocal_parts if p.nproj > 0 and p.beta_q.ndim == 2 and p.beta_q.shape[1] >= 2]
@@ -674,7 +674,7 @@ class VaspJob:
         seed: int | None = None,
     ) -> VaspJob:
         """Build a :class:`VaspJob` from a real :class:`ase.Atoms` object (fails loud if ``ase`` missing)."""
-        poscar = _ase_to_poscar(atoms)
+        poscar = _atoms_poscar(atoms)
         return cls(
             poscar=poscar,
             incar=incar,
@@ -690,7 +690,7 @@ class VaspJob:
 
     def to_ase(self) -> Any:
         """Convert this job's structure and constraints to a real :class:`ase.Atoms` object."""
-        return _poscar_to_ase(self.poscar)
+        return _poscar_atoms(self.poscar)
 
     def _build_pw(
         self,
@@ -738,7 +738,7 @@ class VaspJob:
                 z_val_arr = np.array([sp_map[sym].zval for sym in self.poscar.atom_symbols], dtype=np.float64)
             built_tab: dict[str, TabulatedPP] = {}
             for sym, sp in sp_map.items():
-                tpp = _potcar_to_tab_pp(sp)
+                tpp = _potcar_tab_pp(sp)
                 if tpp is not None:
                     built_tab[sym] = tpp
             if built_tab:
