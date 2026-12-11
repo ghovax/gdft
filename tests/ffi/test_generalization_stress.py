@@ -112,6 +112,23 @@ def test_gen_stress_registry_geometry() -> None:
         assert min_sym >= 0.15, f"{name} not strictly C1 asymmetric: {min_sym:.3f} A"
 
 
+def _run_stable_pyscf_df_rhf(
+    pm: pgto.Mole, auxbasis: str, conv_tol: float = 1e-10
+) -> pscf.hf.RHF:
+    """Run PySCF DF-RHF and follow internal instabilities off higher-energy saddle points."""
+    pmf = pscf.RHF(pm).density_fit(auxbasis=auxbasis)
+    pmf.conv_tol = conv_tol
+    pmf.run()
+    for _ in range(3):
+        mo_i, _, stable_i, _ = pmf.stability(
+            internal=True, external=False, return_status=True
+        )
+        if stable_i:
+            break
+        pmf.kernel(dm0=pmf.make_rdm1(mo_i, pmf.mo_occ))
+    return pmf
+
+
 @pytest.mark.parametrize(
     "name",
     (
@@ -131,9 +148,7 @@ def test_gen_stress_df_hf_pyscf_parity(name: str) -> None:
     gmf.conv_tol = 1e-10
     gmf.run()
 
-    pmf = pscf.RHF(pm).density_fit(auxbasis=_matched_auxbasis(gm.basis))
-    pmf.conv_tol = 1e-10
-    pmf.run()
+    pmf = _run_stable_pyscf_df_rhf(pm, _matched_auxbasis(gm.basis), conv_tol=1e-10)
 
     assert gmf.converged, f"gdft DF-HF failed to converge on {name}"
     assert pmf.converged, f"PySCF DF-HF failed to converge on {name}"
@@ -157,9 +172,7 @@ def test_gen_stress_grad_pyscf_parity(name: str) -> None:
     gmf.run()
     g_grad = np.asarray(gmf.nuc_grad_method().kernel(), dtype=np.float64)
 
-    pmf = pscf.RHF(pm).density_fit(auxbasis=_matched_auxbasis(gm.basis))
-    pmf.conv_tol = 1e-10
-    pmf.run()
+    pmf = _run_stable_pyscf_df_rhf(pm, _matched_auxbasis(gm.basis), conv_tol=1e-10)
     p_grad = np.asarray(pmf.nuc_grad_method().kernel(), dtype=np.float64)
 
     assert gmf.converged and pmf.converged

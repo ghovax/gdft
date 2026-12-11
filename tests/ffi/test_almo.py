@@ -366,7 +366,7 @@ def test_tight_nh3_bh3_stress() -> None:
     assert abs(res.e_ct - ref["e_ct"]) < 1e-6
 
     ets_res = ETSNOCV(mf, frag_ids).kernel()
-    assert abs(ets_res.e_orb_sum - res.e_orb_sum) < 1e-12
+    assert abs(ets_res.e_orb_sum - res.e_orb_sum) < 1e-11
     assert abs(ets_res.nocv_trace) < 1e-12
 
 

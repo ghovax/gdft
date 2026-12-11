@@ -1329,12 +1329,39 @@ static void eom_pack_vec(int nth, int64_t o, int64_t v, const double *restrict r
 #pragma omp parallel for num_threads(nth) schedule(static)
     for (int64_t i = 0; i < o; i++) {
         const int64_t row0 = i * o - i * (i - 1) / 2;
-        memcpy(d2 + row0 * v2, r2 + (i * o + i) * v2, (size_t)v2 * sizeof(double));
+        const double *restrict src_ii = r2 + (i * o + i) * v2;
+        double *restrict dst_ii = d2 + row0 * v2;
+        for (int64_t a = 0; a < v; a++) {
+            dst_ii[a * v + a] = src_ii[a * v + a];
+            for (int64_t b = a + 1; b < v; b++) {
+                const double sym = 0.5 * (src_ii[a * v + b] + src_ii[b * v + a]);
+                dst_ii[a * v + b] = sym;
+                dst_ii[b * v + a] = sym;
+            }
+        }
         for (int64_t j = i + 1; j < o; j++) {
             const double *restrict src = r2 + (i * o + j) * v2;
             double *restrict dp = d2 + (row0 + (j - i)) * v2;
 #pragma omp simd
             for (int64_t k = 0; k < v2; k++) dp[k] = s2 * src[k];
+        }
+    }
+}
+
+static void eom_sym_ii_packed(int nth, int64_t o, int64_t v, double *restrict vec) {
+    (void)nth;
+    const int64_t v2 = v * v;
+    double *restrict d2 = vec + o * v;
+#pragma omp parallel for num_threads(nth) schedule(static)
+    for (int64_t i = 0; i < o; i++) {
+        const int64_t row0 = i * o - i * (i - 1) / 2;
+        double *restrict blk = d2 + row0 * v2;
+        for (int64_t a = 0; a < v; a++) {
+            for (int64_t b = a + 1; b < v; b++) {
+                const double sym = 0.5 * (blk[a * v + b] + blk[b * v + a]);
+                blk[a * v + b] = sym;
+                blk[b * v + a] = sym;
+            }
         }
     }
 }
@@ -1348,7 +1375,16 @@ static void eom_unpack_vec(int nth, int64_t o, int64_t v, const double *restrict
 #pragma omp parallel for num_threads(nth) schedule(static)
     for (int64_t i = 0; i < o; i++) {
         const int64_t row0 = i * o - i * (i - 1) / 2;
-        memcpy(r2 + (i * o + i) * v2, s2 + row0 * v2, (size_t)v2 * sizeof(double));
+        const double *restrict sp_ii = s2 + row0 * v2;
+        double *restrict dst_ii = r2 + (i * o + i) * v2;
+        for (int64_t a = 0; a < v; a++) {
+            dst_ii[a * v + a] = sp_ii[a * v + a];
+            for (int64_t b = a + 1; b < v; b++) {
+                const double sym = 0.5 * (sp_ii[a * v + b] + sp_ii[b * v + a]);
+                dst_ii[a * v + b] = sym;
+                dst_ii[b * v + a] = sym;
+            }
+        }
         for (int64_t j = i + 1; j < o; j++) {
             const double *restrict sp = s2 + (row0 + (j - i)) * v2;
             double *restrict dij = r2 + (i * o + j) * v2;
@@ -1496,6 +1532,8 @@ static int eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job
                             eom_unpack_vec(nth, o, v, bn, s1_tmp, s2_tmp);
                             eom_cvs_project(o, v, cvs_ncore, s1_tmp, s2_tmp);
                             eom_pack_vec(nth, o, v, s1_tmp, s2_tmp, bn);
+                        } else {
+                            eom_sym_ii_packed(nth, o, v, bn);
                         }
                         double pre_nrm = 0.0;
 #pragma omp simd reduction(+ : pre_nrm)

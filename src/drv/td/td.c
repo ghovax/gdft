@@ -753,7 +753,8 @@ static int64_t td_ris_seed_op(const td_op *op, int64_t want, int64_t cap, int tr
     gdft_job *rjob_out, td_op *rop_out, double *basis) {
     memset(rop_out, 0, sizeof(*rop_out));
     const int64_t dim = op->o * op->v;
-    if (op->is_ris || op->job->ref || !op->w->schwarz || dim <= 4 || (triplet && op->hyb == 0.0))
+    if (op->is_ris || op->job->ref || !op->w->schwarz || dim <= 4 || (triplet && op->hyb == 0.0)
+        || op->core + op->o != op->m->nocc)
         return 0;
     *rjob_out = *op->job;
     rjob_out->td_tol = 1e-3;

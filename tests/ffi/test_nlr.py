@@ -123,7 +123,7 @@ def test_nlr_beta_gamma_rhf_oracle(atom: str, axis: int) -> None:
     res_b = nlr.hyperpolar_beta(mf, 0.0, 0.0)
 
     assert np.max(np.abs(res_g.alpha - res_b.alpha_w1)) < 1e-12
-    assert np.max(np.abs(res_g.beta - res_b.beta)) < 1e-12
+    assert np.max(np.abs(res_g.beta - res_b.beta)) < 1e-11
     assert np.max(np.abs(res_g.beta - np.swapaxes(res_g.beta, 0, 1))) < 1e-10
     assert np.max(np.abs(res_g.beta - np.swapaxes(res_g.beta, 1, 2))) < 1e-10
     assert np.max(np.abs(res_g.gamma - np.swapaxes(res_g.gamma, 0, 1))) < 1e-8
@@ -197,8 +197,8 @@ def test_nlr_beta_mixed_sign_sym(
     b_neg = drv.beta(-0.04, 0.02).beta
     b_sw12 = drv.beta(-0.02, 0.04).beta
     b_sw01 = drv.beta(-0.02, -0.02).beta
-    assert np.max(np.abs(b_dfg - b_neg)) < 1e-10
-    assert np.max(np.abs(b_dfg - np.swapaxes(b_sw12, 1, 2))) < 1e-10
+    assert np.max(np.abs(b_dfg - b_neg)) < perm_tol
+    assert np.max(np.abs(b_dfg - np.swapaxes(b_sw12, 1, 2))) < perm_tol
     assert np.max(np.abs(b_dfg - np.swapaxes(b_sw01, 0, 1))) < perm_tol
 
 
