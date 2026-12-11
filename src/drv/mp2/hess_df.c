@@ -72,7 +72,8 @@ static int mp2_hess_df_resp_low(const mp2_hess_ctx *restrict ctx, const gdft_dfi
                 const int64_t i0 = d->offs[ish], ni = d->offs[ish + 1] - i0;
                 const int64_t Ai = d->bas[ish * BAS_SLOTS + ATOM_OF];
                 for (int64_t jsh = 0; jsh < m->nbas; jsh++) {
-                    if (w->schwarz && w->schwarz[ish * m->nbas + jsh] < 1e-12)
+                    const double sch_tol = ctx->job->cc_schwarz_tol > 0.0 ? ctx->job->cc_schwarz_tol : 1e-12;
+                    if (w->schwarz && w->schwarz[ish * m->nbas + jsh] < sch_tol)
                         continue;
                     const int64_t j0 = d->offs[jsh], nj = d->offs[jsh + 1] - j0;
                     const int64_t Aj = d->bas[jsh * BAS_SLOTS + ATOM_OF];
@@ -255,7 +256,7 @@ static int mp2_hess_df_resp_direct(const mp2_hess_ctx *restrict ctx, const gdft_
         }
         keep_c[n2s_c + (sh - m->nbas)] = qk;
     }
-    const double tol3c_c = w->schwarz ? 1e-11 : 0.0;
+    const double tol3c_c = w->schwarz ? (ctx->job->dfit_tol > 0.0 ? ctx->job->dfit_tol : 1e-11) : 0.0;
     const double *qaux_c = keep_c + n2s_c;
     void *opt_c = NULL;
     ci->opt_iperi3c(&opt_c, m->atm, m->natm, d->bas, d->nsh, d->env);
@@ -1477,7 +1478,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
             (void)0;
         } else
             status = -1;
-        const double tol3c = w->schwarz ? 1e-11 : 0.0;
+        const double tol3c = w->schwarz ? (job->dfit_tol > 0.0 ? job->dfit_tol : 1e-11) : 0.0;
         const double *qaux_keep = keep + n2s;
         ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);
         /* Stream B^(x) * C_o per perturbation batch [x0, x0 + xw) inside the x0 loop when hyb != 0. */
@@ -1906,7 +1907,7 @@ int mp2_hess_contract_gammax_batch(mp2_hess_ctx *restrict ctx, int64_t x0, int64
         }
         keep[n2s + sh - m->nbas] = qk;
     }
-    const double tol3c = w->schwarz ? 1e-11 : 0.0;
+    const double tol3c = w->schwarz ? (ctx->job->dfit_tol > 0.0 ? ctx->job->dfit_tol : 1e-11) : 0.0;
     const double *qaux_keep = keep + n2s;
     void *opt = NULL;
     ci->opt_iperi3c(&opt, m->atm, m->natm, d->bas, d->nsh, d->env);

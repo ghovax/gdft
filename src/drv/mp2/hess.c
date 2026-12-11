@@ -2081,7 +2081,7 @@ static int mp2_hess_exp_3c_pass(mp2_exp_st *ep) {
                 status = -1;
         } else
             status = -1;
-        const double tol3c = w->schwarz ? 1e-11 : 0.0;
+        const double tol3c = w->schwarz ? (ctx->job->dfit_tol > 0.0 ? ctx->job->dfit_tol : 1e-11) : 0.0;
         const double *qaux_keep = keep + (int64_t)m->nbas * m->nbas;
         ft_save = NULL;
         if (!status && !d->pack) {
@@ -2541,7 +2541,7 @@ static int mp2_build_bov_exp_batch(const mp2_hess_ctx *ctx, int64_t x0, int64_t 
     if (!status) {
         const int64_t n2s = (int64_t)m->nbas * m->nbas;
 
-        const double tol3c = w->schwarz ? 1e-11 : 0.0;
+        const double tol3c = w->schwarz ? (ctx->job->dfit_tol > 0.0 ? ctx->job->dfit_tol : 1e-11) : 0.0;
         const double *qaux_keep = keep + n2s;
         const double *ft_ri = ctx->first_t_ri;
         if (!ft_ri)

@@ -566,7 +566,7 @@ static void three_center(const gdft_wfn *w, const gdft_dfit *d, const gdft_job *
     for (int64_t c = 0; c < comp; c++)
         memset(out + c * plane, 0, (size_t)plane * sizeof(double));
     if (d->env[8] == 0.0) {
-        const double tol3c = w->schwarz ? 1e-11 : 0.0;
+        const double tol3c = w->schwarz ? (job->dfit_tol > 0.0 ? job->dfit_tol : 1e-11) : 0.0;
         const int64_t psym = (ipmode == 2 && comp == 9) ? 1 : 0;
         const double *qaux = keep + (int64_t)m->nbas * m->nbas + (k0 - m->nbas);
         gdft_3c_deriv(fn, opt, wsize, out, d->offs, ao, aux, comp, n, nb, psym, keep, qaux, tol3c,

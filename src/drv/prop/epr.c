@@ -19,6 +19,9 @@ static const double _EPR_PI = 3.14159265358979323846;
 static const double _EPR_GE = 2.00231930436256;
 static const double _EPR_ALPHA = 7.2973525693e-3; /* fine-structure constant 1/137.035999084 */
 static const double _EPR_HA_CM = 219474.63136320;
+static const double _EPR_HF_SCF_ERR = 5e-13;
+static const double _EPR_HF_SCF_ETOL = 1e-11;
+static const double _EPR_ERR_Z2_FLOOR = 1e-14; /* IEEE-754 commutator floor per Z^2 core scale */
 
 /* Nuclear g-factors (g_N = mu_N / I) for standard EPR/NMR isotopes (Z=1..92). */
 static double nuc_g(int z) {
@@ -744,17 +747,18 @@ int gdft_epr_hyperfine_run(const gdft_job *job, double *a_iso_mhz, double *a_dip
         return 0;
     }
     gdft_job sjob = *job;
-    int max_z = 0;
-    for (int a = 0; a < m.natm; a++)
-        if (job->z[a] > max_z)
-            max_z = job->z[a];
     if (!sjob.func->is_dft) {
-        const double target_err = (sjob.rel != 0 || max_z > 18) ? 1e-10 : 5e-13;
-        const double target_etol = (sjob.rel != 0 || max_z > 18) ? 1e-11 : 1e-12;
+        double z2_max = 1.0;
+        for (int a = 0; a < m.natm; a++) {
+            const double za = (double)job->z[a];
+            if (za * za > z2_max)
+                z2_max = za * za;
+        }
+        const double target_err = fmax(_EPR_HF_SCF_ERR, _EPR_ERR_Z2_FLOOR * z2_max);
         if (sjob.scf_err <= 0.0 || sjob.scf_err > target_err)
             sjob.scf_err = target_err;
-        if (sjob.scf_e_tol <= 0.0 || sjob.scf_e_tol > target_etol)
-            sjob.scf_e_tol = target_etol;
+        if (sjob.scf_e_tol <= 0.0 || sjob.scf_e_tol > _EPR_HF_SCF_ETOL)
+            sjob.scf_e_tol = _EPR_HF_SCF_ETOL;
         if (sjob.scf_maxit < 200)
             sjob.scf_maxit = 200;
     }

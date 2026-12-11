@@ -16,6 +16,8 @@
 static const double _GC_KB_HA = 3.166811563e-6; /* Boltzmann constant in Ha / K */
 static const double _GC_HA_EV = 27.211386245988; /* Hartree to eV */
 static const double _GC_SHE_ABS_V = 4.44; /* Absolute SHE potential in V */
+enum { _GC_DIIS_MAX = 8 };
+static const double _GC_ANDERSON_BETA = 0.5;
 
 static int gc_1e_mat(const gdft_job *job, const gdft_mol *m, int64_t fn, double *out) {
     const int64_t sh[2] = { 0, m->nbas };
@@ -334,6 +336,42 @@ static int gc_grad_eval(const gdft_job *job, const gdft_mol *m, const gdft_wfn *
     return 0;
 }
 
+/* Anderson-accelerated density (and linear exact-exchange) fixed-point update via Pulay DIIS. */
+static void gc_anderson_step(const gdft_blas *bl, int64_t nn, int do_exch,
+    double *x_hist, double *e_hist, double *x_out, int *n_hist, int *slot,
+    double *D, const double *D_new, double *K, const double *K_new) {
+    const int64_t vec_len = do_exch ? 2 * nn : nn;
+    const int s = *slot;
+    double *xs = x_hist + (size_t)s * (size_t)vec_len;
+    double *es = e_hist + (size_t)s * (size_t)nn;
+    for (int64_t e = 0; e < nn; e++) {
+        const double r = D_new[e] - D[e];
+        es[e] = r;
+        xs[e] = D[e] + _GC_ANDERSON_BETA * r;
+    }
+    if (do_exch) {
+        double *ks = xs + nn;
+        for (int64_t e = 0; e < nn; e++)
+            ks[e] = K[e] + _GC_ANDERSON_BETA * (K_new[e] - K[e]);
+    }
+    if (*n_hist < _GC_DIIS_MAX)
+        (*n_hist)++;
+    *slot = (s + 1) % _GC_DIIS_MAX;
+    const double *src = xs;
+    if (*n_hist >= 2) {
+        const double *x_ptrs[_GC_DIIS_MAX], *e_ptrs[_GC_DIIS_MAX];
+        for (int a = 0; a < *n_hist; a++) {
+            x_ptrs[a] = x_hist + (size_t)a * (size_t)vec_len;
+            e_ptrs[a] = e_hist + (size_t)a * (size_t)nn;
+        }
+        if (gdft_scf_diis_d(bl, *n_hist, vec_len, nn, x_ptrs, e_ptrs, x_out) == 0)
+            src = x_out;
+    }
+    memcpy(D, src, (size_t)nn * sizeof(double));
+    if (do_exch)
+        memcpy(K, src + nn, (size_t)nn * sizeof(double));
+}
+
 int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_res *out, double *grad_out) {
     if (!job || !out)
         return -1;
@@ -376,7 +414,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     double *H = gdft_take_zeros((size_t)nn * sizeof(double));
     double *T = gdft_take_zeros((size_t)nn * sizeof(double));
     double *V = gdft_take_zeros((size_t)nn * sizeof(double));
-    if (gc_1e_mat(job, &m, job->ci->ovlp, S) != 0
+    if (!S || !H || !T || !V || gc_1e_mat(job, &m, job->ci->ovlp, S) != 0
         || gc_1e_mat(job, &m, job->ci->kin, T) != 0
         || gc_1e_mat(job, &m, job->ci->nuc, V) != 0) {
         gdft_arena_free(am);
@@ -392,6 +430,13 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     double *svec = gdft_take((size_t)nn * sizeof(double));
     double *svec_s = gdft_take((size_t)nn * sizeof(double));
     double *seig = gdft_take((size_t)n * sizeof(double));
+    if (!X || !svec || !svec_s || !seig) {
+        gdft_arena_free(am);
+        gdft_wfn_free(&w, job);
+        if (is_dft) gdft_grid_free(&grid);
+        gdft_mol_free(&m);
+        return -1;
+    }
     memcpy(svec, S, (size_t)nn * sizeof(double));
     gdft_eigh(bl, n, svec, seig);
     for (int64_t k = 0; k < n; k++) {
@@ -415,11 +460,23 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     double *V_lpb = gdft_take_zeros((size_t)nn * sizeof(double));
     double *c_aux = gdft_take_zeros((size_t)w.df.mf.naux * sizeof(double));
     double *c_sc = gdft_take((size_t)nn * sizeof(double));
-    memcpy(D, w.D, (size_t)nn * sizeof(double));
-
     const double e_nuc = gdft_enuc(m.natm, m.zval, m.xyz_d);
     const double hyb = (job->func && job->func->is_dft) ? job->func->hyb_x : 1.0;
     const int do_exch = (hyb > 0.0 && w.dfb && !w.df.pack);
+    const int64_t diis_vlen = do_exch ? 2 * nn : nn;
+    double *diis_x = gdft_take((size_t)(_GC_DIIS_MAX * diis_vlen) * sizeof(double));
+    double *diis_e = gdft_take((size_t)(_GC_DIIS_MAX * nn) * sizeof(double));
+    double *diis_out = gdft_take((size_t)diis_vlen * sizeof(double));
+    if (!D || !D_new || !F || !F_orth || !tmp || !C || !eps || !occ || !J || !K || !K_new
+        || !V_lpb || !c_aux || !c_sc || !diis_x || !diis_e || !diis_out) {
+        gdft_arena_free(am);
+        gdft_wfn_free(&w, job);
+        if (is_dft) gdft_grid_free(&grid);
+        gdft_mol_free(&m);
+        return -1;
+    }
+    memcpy(D, w.D, (size_t)nn * sizeof(double));
+    int diis_nh = 0, diis_slot = 0;
     if (do_exch) {
         int64_t n_act = 0;
         if (m.nspin == 1 && w.C_f && m.nocc > 0 && m.nocc <= nmo) {
@@ -524,14 +581,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
                 memcpy(K, K_new, (size_t)nn * sizeof(double));
             break;
         }
-        /* Damped density mixing (adaptive Anderson-like stability) + exact linear K mixing */
-        const double mix = (dnorm > 0.2) ? 0.35 : 0.6;
-        for (int64_t e = 0; e < nn; e++)
-            D[e] = (1.0 - mix) * D[e] + mix * D_new[e];
-        if (do_exch) {
-            for (int64_t e = 0; e < nn; e++)
-                K[e] = (1.0 - mix) * K[e] + mix * K_new[e];
-        }
+        gc_anderson_step(bl, nn, do_exch, diis_x, diis_e, diis_out, &diis_nh, &diis_slot, D, D_new, K, K_new);
         prev_omega = omega;
     }
 

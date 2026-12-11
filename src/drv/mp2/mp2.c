@@ -130,7 +130,7 @@ static int mp2_half_transform(const gdft_wfn *w, const gdft_job *job, const gdft
     const int64_t ova = oa * va, ovb = ob * vb;
     const int nth = job->nthreads > 1 ? job->nthreads : 1;
     (void)nth;
-    const double tol = 1e-11;
+    const double tol = job->cc_schwarz_tol > 0.0 ? job->cc_schwarz_tol : 1e-12;
 
     const gdft_mark am = gdft_arena_mark();
     void *opt = NULL;

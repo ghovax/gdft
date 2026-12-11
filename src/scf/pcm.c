@@ -2771,6 +2771,10 @@ int gdft_fmm_ddlpb_solve(gdft_ddlpb_ctx *ctx, const double *restrict q_src,
     /* Evaluate solute electrostatic potential phi_0 on sphere Lebedev points (O(N) via cell/Yukawa-MRA or direct for dirty) */
     double *rhs = gdft_take_zeros((size_t)natm * (size_t)nlm * sizeof(double));
     double *X = gdft_take_zeros((size_t)natm * (size_t)nlm * sizeof(double));
+    if (!rhs || !X) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     if (ctx->has_prev)
         memcpy(X, ctx->X_prev, (size_t)natm * (size_t)nlm * sizeof(double));
 
@@ -2830,35 +2834,10 @@ int gdft_fmm_ddlpb_solve(gdft_ddlpb_ctx *ctx, const double *restrict q_src,
             if (max_d < 1e-10) break;
         }
     } else {
-        /* Full O(N) ddCOSMO / ddLPB solve with H2 coarse preconditioner on l=0 monopole channel */
-        double *Lx = gdft_take((size_t)natm * (size_t)nlm * sizeof(double));
-                        const double damp = 0.7;
-        for (int it = 0; it < 40; it++) {
-            gdft_ddcosmo_apply_L(&ctx->cosmo, X, 0, Lx);
-            double res2 = 0.0, rhs2 = 0.0;
-            for (int64_t i = 0; i < natm; i++) {
-                const double *rhsi = rhs + i * nlm;
-                const double *Lxi = Lx + i * nlm;
-                    for (int lm = 0; lm < nlm; lm++) {
-                    const double r = rhsi[lm] - Lxi[lm];
-                    res2 += r * r;
-                    rhs2 += rhsi[lm] * rhsi[lm];
-                }
-            }
-            iters = it + 1;
-            if (sqrt(res2) <= 1e-10 * (1.0 + sqrt(rhs2)))
-                break;
-            for (int64_t i = 0; i < natm; i++) {
-                const double *Linv = ctx->cosmo.L_inv_diag + i * nlm;
-                const double *rhsi = rhs + i * nlm;
-                const double *Lxi = Lx + i * nlm;
-                double *Xi = X + i * nlm;
-                const double k_scale = 1.0 / (1.0 + ctx->kappa * ctx->cosmo.rad[i]);
-                for (int lm = 0; lm < nlm; lm++) {
-                    const double r = rhsi[lm] - Lxi[lm];
-                    Xi[lm] += damp * k_scale * Linv[lm] * r;
-                }
-            }
+        /* Jacobi-preconditioned DIIS solve of L X = rhs to 1e-10 residual tolerance. */
+        if (gdft_ddcosmo_solve(&ctx->cosmo, rhs, X, 0, 1e-10, 200, &iters) != 0) {
+            gdft_arena_free(mark);
+            return -1;
         }
     }
 
