@@ -260,54 +260,57 @@ static void smd_cot(int zi, int zj, double rij, double *val, double *deriv) {
     }
 }
 
-/* 3D spatial cell list for O(A) SMD covalent neighbor lookup. */
+/* Unbounded 3D spatial hash for O(A) SMD covalent and SASA neighbor lookup. */
 typedef struct {
-    int nx, ny, nz, ncells;
-    double x0, y0, z0, inv_h;
+    int nbucket;
+    uint64_t mask;
+    double inv_h;
     int *head;
     int *next;
+    int64_t *cx;
+    int64_t *cy;
+    int64_t *cz;
 } smd_cell_list_t;
 
+static inline int smd_cell_bucket(const smd_cell_list_t *cl, int64_t ix, int64_t iy, int64_t iz) {
+    uint64_t h = (uint64_t)ix * 0x9e3779b97f4a7c15ULL;
+    h ^= (uint64_t)iy * 0xbf58476d1ce4e5b9ULL;
+    h ^= (uint64_t)iz * 0x94d049bb133111ebULL;
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    return (int)(h & cl->mask);
+}
+
 static int smd_cells_build(smd_cell_list_t *cl, const double *c, int natm, double h) {
-    double xmin = c[0], xmax = c[0], ymin = c[1], ymax = c[1], zmin = c[2], zmax = c[2];
-    for (int a = 1; a < natm; a++) {
-        const double x = c[3 * a], y = c[3 * a + 1], z = c[3 * a + 2];
-        if (x < xmin) xmin = x;
-        if (x > xmax) xmax = x;
-        if (y < ymin) ymin = y;
-        if (y > ymax) ymax = y;
-        if (z < zmin) zmin = z;
-        if (z > zmax) zmax = z;
-    }
-    cl->x0 = xmin - 1e-3;
-    cl->y0 = ymin - 1e-3;
-    cl->z0 = zmin - 1e-3;
     cl->inv_h = 1.0 / h;
-    cl->nx = (int)((xmax - cl->x0) * cl->inv_h) + 1;
-    cl->ny = (int)((ymax - cl->y0) * cl->inv_h) + 1;
-    cl->nz = (int)((zmax - cl->z0) * cl->inv_h) + 1;
-    if (cl->nx > 64) cl->nx = 64;
-    if (cl->ny > 64) cl->ny = 64;
-    if (cl->nz > 64) cl->nz = 64;
-    cl->ncells = cl->nx * cl->ny * cl->nz;
-    cl->head = gdft_take((size_t)cl->ncells * sizeof(int));
+    int cap = 64;
+    while (cap < 4 * natm && cap < (1 << 28))
+        cap <<= 1;
+    cl->nbucket = cap;
+    cl->mask = (uint64_t)(cap - 1);
+    cl->head = gdft_take((size_t)cap * sizeof(int));
     cl->next = gdft_take((size_t)natm * sizeof(int));
-    if (!cl->head || !cl->next) {
+    cl->cx = gdft_take((size_t)natm * sizeof(int64_t));
+    cl->cy = gdft_take((size_t)natm * sizeof(int64_t));
+    cl->cz = gdft_take((size_t)natm * sizeof(int64_t));
+    if (!cl->head || !cl->next || !cl->cx || !cl->cy || !cl->cz) {
         cl->head = cl->next = NULL;
+        cl->cx = cl->cy = cl->cz = NULL;
         return -1;
     }
-    for (int k = 0; k < cl->ncells; k++)
+    for (int k = 0; k < cap; k++)
         cl->head[k] = -1;
     for (int a = 0; a < natm; a++) {
-        int ix = (int)((c[3 * a + 0] - cl->x0) * cl->inv_h);
-        int iy = (int)((c[3 * a + 1] - cl->y0) * cl->inv_h);
-        int iz = (int)((c[3 * a + 2] - cl->z0) * cl->inv_h);
-        if (ix < 0) ix = 0; else if (ix >= cl->nx) ix = cl->nx - 1;
-        if (iy < 0) iy = 0; else if (iy >= cl->ny) iy = cl->ny - 1;
-        if (iz < 0) iz = 0; else if (iz >= cl->nz) iz = cl->nz - 1;
-        const int cid = (ix * cl->ny + iy) * cl->nz + iz;
-        cl->next[a] = cl->head[cid];
-        cl->head[cid] = a;
+        const int64_t ix = (int64_t)floor(c[3 * a + 0] * cl->inv_h);
+        const int64_t iy = (int64_t)floor(c[3 * a + 1] * cl->inv_h);
+        const int64_t iz = (int64_t)floor(c[3 * a + 2] * cl->inv_h);
+        cl->cx[a] = ix;
+        cl->cy[a] = iy;
+        cl->cz[a] = iz;
+        const int b = smd_cell_bucket(cl, ix, iy, iz);
+        cl->next[a] = cl->head[b];
+        cl->head[b] = a;
     }
     return 0;
 }
@@ -345,24 +348,19 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
     }
     /* Pass 1: count neighbors within rcut per atom (O(A)) */
     for (int i = 0; i < natm; i++) {
-        int ix0 = (int)((c[3 * i + 0] - cl.x0) * cl.inv_h);
-        int iy0 = (int)((c[3 * i + 1] - cl.y0) * cl.inv_h);
-        int iz0 = (int)((c[3 * i + 2] - cl.z0) * cl.inv_h);
-        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl.nx) ix0 = cl.nx - 1;
-        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl.ny) iy0 = cl.ny - 1;
-        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl.nz) iz0 = cl.nz - 1;
+        const int64_t ix0 = cl.cx[i];
+        const int64_t iy0 = cl.cy[i];
+        const int64_t iz0 = cl.cz[i];
         int cnt = 0;
         for (int dx = -1; dx <= 1; dx++) {
-            const int ix = ix0 + dx;
-            if (ix < 0 || ix >= cl.nx) continue;
+            const int64_t ix = ix0 + dx;
             for (int dy = -1; dy <= 1; dy++) {
-                const int iy = iy0 + dy;
-                if (iy < 0 || iy >= cl.ny) continue;
+                const int64_t iy = iy0 + dy;
                 for (int dz = -1; dz <= 1; dz++) {
-                    const int iz = iz0 + dz;
-                    if (iz < 0 || iz >= cl.nz) continue;
-                    const int cid = (ix * cl.ny + iy) * cl.nz + iz;
-                    for (int j = cl.head[cid]; j >= 0; j = cl.next[j]) {
+                    const int64_t iz = iz0 + dz;
+                    const int b = smd_cell_bucket(&cl, ix, iy, iz);
+                    for (int j = cl.head[b]; j >= 0; j = cl.next[j]) {
+                        if (cl.cx[j] != ix || cl.cy[j] != iy || cl.cz[j] != iz) continue;
                         if (j == i) continue;
                         const double rx = c[3 * j + 0] - c[3 * i + 0];
                         const double ry = c[3 * j + 1] - c[3 * i + 1];
@@ -388,24 +386,19 @@ static void smd_sts(int natm, const int *z, const double *c, const double sigma[
     }
     /* Pass 2: populate CSR neighbor list with distances, unit vectors, cot, dcot */
     for (int i = 0; i < natm; i++) {
-        int ix0 = (int)((c[3 * i + 0] - cl.x0) * cl.inv_h);
-        int iy0 = (int)((c[3 * i + 1] - cl.y0) * cl.inv_h);
-        int iz0 = (int)((c[3 * i + 2] - cl.z0) * cl.inv_h);
-        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl.nx) ix0 = cl.nx - 1;
-        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl.ny) iy0 = cl.ny - 1;
-        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl.nz) iz0 = cl.nz - 1;
+        const int64_t ix0 = cl.cx[i];
+        const int64_t iy0 = cl.cy[i];
+        const int64_t iz0 = cl.cz[i];
         int pos = nb_off[i];
         for (int dx = -1; dx <= 1; dx++) {
-            const int ix = ix0 + dx;
-            if (ix < 0 || ix >= cl.nx) continue;
+            const int64_t ix = ix0 + dx;
             for (int dy = -1; dy <= 1; dy++) {
-                const int iy = iy0 + dy;
-                if (iy < 0 || iy >= cl.ny) continue;
+                const int64_t iy = iy0 + dy;
                 for (int dz = -1; dz <= 1; dz++) {
-                    const int iz = iz0 + dz;
-                    if (iz < 0 || iz >= cl.nz) continue;
-                    const int cid = (ix * cl.ny + iy) * cl.nz + iz;
-                    for (int j = cl.head[cid]; j >= 0; j = cl.next[j]) {
+                    const int64_t iz = iz0 + dz;
+                    const int b = smd_cell_bucket(&cl, ix, iy, iz);
+                    for (int j = cl.head[b]; j >= 0; j = cl.next[j]) {
+                        if (cl.cx[j] != ix || cl.cy[j] != iy || cl.cz[j] != iz) continue;
                         if (j == i) continue;
                         const double rx = c[3 * j + 0] - c[3 * i + 0];
                         const double ry = c[3 * j + 1] - c[3 * i + 1];
@@ -611,45 +604,34 @@ static int clip_segs(seg_t *segs, int nseg, double a, double b) {
 
 /* Analytical SASA (Angstrom^2) and its nuclear derivatives via Gauss-Bonnet.
  * Uses O(1) spatial cell-list lookup when cl != NULL and arena scratch (zero heap malloc). */
-static void sasa_sph(int i, int natm, const double *c, const double *rad, const smd_cell_list_t *cl,
-    double *area_i, double wt_i, double *grad_loc, double *datar) {
+/* Collect overlapping neighbor spheres for sphere i (-1 if buried, -2 on OOM, else neighbor count). */
+static int sasa_sph_collect_ov(int i, int natm, const double *c, const double *rad, const smd_cell_list_t *cl,
+    int **ov_out) {
     const double ri = rad[i];
-    if (ri <= 0.0) {
-        *area_i = 0.0;
-        return;
-    }
-    int ix0 = 0, iy0 = 0, iz0 = 0;
+    int64_t ix0 = 0, iy0 = 0, iz0 = 0;
     if (cl) {
-        ix0 = (int)((c[3 * i + 0] - cl->x0) * cl->inv_h);
-        iy0 = (int)((c[3 * i + 1] - cl->y0) * cl->inv_h);
-        iz0 = (int)((c[3 * i + 2] - cl->z0) * cl->inv_h);
-        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl->nx) ix0 = cl->nx - 1;
-        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl->ny) iy0 = cl->ny - 1;
-        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl->nz) iz0 = cl->nz - 1;
+        ix0 = cl->cx[i];
+        iy0 = cl->cy[i];
+        iz0 = cl->cz[i];
     }
     int nov = 0;
     if (cl) {
         for (int dx = -1; dx <= 1; dx++) {
-            const int ix = ix0 + dx;
-            if (ix < 0 || ix >= cl->nx) continue;
+            const int64_t ix = ix0 + dx;
             for (int dy = -1; dy <= 1; dy++) {
-                const int iy = iy0 + dy;
-                if (iy < 0 || iy >= cl->ny) continue;
+                const int64_t iy = iy0 + dy;
                 for (int dz = -1; dz <= 1; dz++) {
-                    const int iz = iz0 + dz;
-                    if (iz < 0 || iz >= cl->nz) continue;
-                    const int cid = (ix * cl->ny + iy) * cl->nz + iz;
-                    for (int j = cl->head[cid]; j >= 0; j = cl->next[j]) {
-                        if (j == i) continue;
+                    const int64_t iz = iz0 + dz;
+                    const int b = smd_cell_bucket(cl, ix, iy, iz);
+                    for (int j = cl->head[b]; j >= 0; j = cl->next[j]) {
+                        if (cl->cx[j] != ix || cl->cy[j] != iy || cl->cz[j] != iz || j == i) continue;
                         const double rx = c[3 * j + 0] - c[3 * i + 0];
                         const double ry = c[3 * j + 1] - c[3 * i + 1];
                         const double rz = c[3 * j + 2] - c[3 * i + 2];
                         const double d = sqrt(rx * rx + ry * ry + rz * rz);
                         const double rj = rad[j];
-                        if (d + ri <= rj + 1e-10) {
-                            *area_i = 0.0;
-                            return;
-                        }
+                        if (d + ri <= rj + 1e-10)
+                            return -1;
                         if (d < ri + rj - 1e-10 && d > fabs(ri - rj) + 1e-10)
                             nov++;
                     }
@@ -664,38 +646,28 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, const 
             const double rz = c[3 * j + 2] - c[3 * i + 2];
             const double d = sqrt(rx * rx + ry * ry + rz * rz);
             const double rj = rad[j];
-            if (d + ri <= rj + 1e-10) {
-                *area_i = 0.0;
-                return;
-            }
+            if (d + ri <= rj + 1e-10)
+                return -1;
             if (d < ri + rj - 1e-10 && d > fabs(ri - rj) + 1e-10)
                 nov++;
         }
     }
-    if (nov == 0) {
-        *area_i = 4.0 * M_PI * ri * ri;
-        return;
-    }
-    const gdft_mark sm = gdft_arena_mark();
+    if (nov == 0)
+        return 0;
     int *ov = gdft_take((size_t)nov * sizeof(int));
-    if (!ov) {
-        gdft_arena_free(sm);
-        return;
-    }
+    if (!ov)
+        return -2;
     int pos = 0;
     if (cl) {
         for (int dx = -1; dx <= 1; dx++) {
-            const int ix = ix0 + dx;
-            if (ix < 0 || ix >= cl->nx) continue;
+            const int64_t ix = ix0 + dx;
             for (int dy = -1; dy <= 1; dy++) {
-                const int iy = iy0 + dy;
-                if (iy < 0 || iy >= cl->ny) continue;
+                const int64_t iy = iy0 + dy;
                 for (int dz = -1; dz <= 1; dz++) {
-                    const int iz = iz0 + dz;
-                    if (iz < 0 || iz >= cl->nz) continue;
-                    const int cid = (ix * cl->ny + iy) * cl->nz + iz;
-                    for (int j = cl->head[cid]; j >= 0; j = cl->next[j]) {
-                        if (j == i) continue;
+                    const int64_t iz = iz0 + dz;
+                    const int b = smd_cell_bucket(cl, ix, iy, iz);
+                    for (int j = cl->head[b]; j >= 0; j = cl->next[j]) {
+                        if (cl->cx[j] != ix || cl->cy[j] != iy || cl->cz[j] != iz || j == i) continue;
                         const double rx = c[3 * j + 0] - c[3 * i + 0];
                         const double ry = c[3 * j + 1] - c[3 * i + 1];
                         const double rz = c[3 * j + 2] - c[3 * i + 2];
@@ -719,7 +691,31 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, const 
                 ov[pos++] = j;
         }
     }
-    nov = pos;
+    *ov_out = ov;
+    return pos;
+}
+
+static void sasa_sph(int i, int natm, const double *c, const double *rad, const smd_cell_list_t *cl,
+    double *area_i, double wt_i, double *grad_loc, double *datar) {
+    const double ri = rad[i];
+    if (ri <= 0.0) {
+        *area_i = 0.0;
+        return;
+    }
+    const gdft_mark sm = gdft_arena_mark();
+    int *ov = NULL;
+    int nov = sasa_sph_collect_ov(i, natm, c, rad, cl, &ov);
+    if (nov < 0) {
+        if (nov == -1)
+            *area_i = 0.0;
+        gdft_arena_free(sm);
+        return;
+    }
+    if (nov == 0) {
+        *area_i = 4.0 * M_PI * ri * ri;
+        gdft_arena_free(sm);
+        return;
+    }
     if (nov == 1) {
         const int j = ov[0];
         const double rj = rad[j];
@@ -869,7 +865,6 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, const 
         if (omega < 0.0)
             omega = 0.0;
     } else {
-        int nloop = 0;
         for (int a = 0; a < narc; a++) {
             if (arcs[a].used)
                 continue;
@@ -900,7 +895,6 @@ static void sasa_sph(int i, int natm, const double *c, const double *rad, const 
                     break;
             }
             omega += 2.0 * M_PI - sum_g - sum_t;
-            nloop++;
         }
         /* Each loop (p0->p1 CCW around +u) bounds a buried cap union on its left;
          * exposed solid angle is 4*pi minus total buried solid angle (mod 4*pi). */
@@ -1043,41 +1037,35 @@ static int smd_act_add(int *act, int *nact, int cap, int a) {
 
 /* Accumulate sum_i area[i] * d2(sts[i]) / (dC_Aa dC_Bb) into H[((A * natm + B) * 3 + a) * 3 + b] (in Angstrom units).
  * Uses O(N) spatial cell-list CSR neighbor table (rcut = 3.10 A) and O(1) active-atom outer products. */
-static void smd_sts_hess(int natm, const int *z, const double *c, const double sigma[151],
-    const double hsigma[151], const double *area, double *H) {
-    if (natm <= 0)
-        return;
-    const double rcut = 3.10;
-    const double rcut2 = rcut * rcut;
+typedef struct {
+    int *off;
+    int *j;
+    double *d;
+    double *u;
+    double *cot;
+    double *dcot;
+    double *d2cot;
+} smd_hess_csr_t;
+
+static int smd_sts_hess_csr(int natm, const int *z, const double *c, double rcut2, smd_hess_csr_t *csr) {
     smd_cell_list_t cl = { 0 };
     if (smd_cells_build(&cl, c, natm, 3.20) != 0)
-        return;
-    const gdft_mark hm = gdft_arena_mark();
+        return -1;
     int *nb_off = gdft_take_zeros((size_t)(natm + 1) * sizeof(int));
-    if (!nb_off) {
-        gdft_arena_free(hm);
-        return;
-    }
+    if (!nb_off)
+        return -1;
     for (int i = 0; i < natm; i++) {
-        int ix0 = (int)((c[3 * i + 0] - cl.x0) * cl.inv_h);
-        int iy0 = (int)((c[3 * i + 1] - cl.y0) * cl.inv_h);
-        int iz0 = (int)((c[3 * i + 2] - cl.z0) * cl.inv_h);
-        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl.nx) ix0 = cl.nx - 1;
-        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl.ny) iy0 = cl.ny - 1;
-        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl.nz) iz0 = cl.nz - 1;
+        const int64_t ix0 = cl.cx[i], iy0 = cl.cy[i], iz0 = cl.cz[i];
         int cnt = 0;
         for (int dx = -1; dx <= 1; dx++) {
-            const int ix = ix0 + dx;
-            if (ix < 0 || ix >= cl.nx) continue;
+            const int64_t ix = ix0 + dx;
             for (int dy = -1; dy <= 1; dy++) {
-                const int iy = iy0 + dy;
-                if (iy < 0 || iy >= cl.ny) continue;
+                const int64_t iy = iy0 + dy;
                 for (int dz = -1; dz <= 1; dz++) {
-                    const int iz = iz0 + dz;
-                    if (iz < 0 || iz >= cl.nz) continue;
-                    const int cid = (ix * cl.ny + iy) * cl.nz + iz;
-                    for (int j = cl.head[cid]; j >= 0; j = cl.next[j]) {
-                        if (j == i) continue;
+                    const int64_t iz = iz0 + dz;
+                    const int b = smd_cell_bucket(&cl, ix, iy, iz);
+                    for (int j = cl.head[b]; j >= 0; j = cl.next[j]) {
+                        if (cl.cx[j] != ix || cl.cy[j] != iy || cl.cz[j] != iz || j == i) continue;
                         const double rx = c[3 * j + 0] - c[3 * i + 0];
                         const double ry = c[3 * j + 1] - c[3 * i + 1];
                         const double rz = c[3 * j + 2] - c[3 * i + 2];
@@ -1097,30 +1085,20 @@ static void smd_sts_hess(int natm, const int *z, const double *c, const double s
     double *nb_cot = gdft_take(nalloc * sizeof(double));
     double *nb_dcot = gdft_take(nalloc * sizeof(double));
     double *nb_d2cot = gdft_take(nalloc * sizeof(double));
-    if (!nb_j || !nb_d || !nb_u || !nb_cot || !nb_dcot || !nb_d2cot) {
-        gdft_arena_free(hm);
-        return;
-    }
+    if (!nb_j || !nb_d || !nb_u || !nb_cot || !nb_dcot || !nb_d2cot)
+        return -1;
     for (int i = 0; i < natm; i++) {
-        int ix0 = (int)((c[3 * i + 0] - cl.x0) * cl.inv_h);
-        int iy0 = (int)((c[3 * i + 1] - cl.y0) * cl.inv_h);
-        int iz0 = (int)((c[3 * i + 2] - cl.z0) * cl.inv_h);
-        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl.nx) ix0 = cl.nx - 1;
-        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl.ny) iy0 = cl.ny - 1;
-        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl.nz) iz0 = cl.nz - 1;
+        const int64_t ix0 = cl.cx[i], iy0 = cl.cy[i], iz0 = cl.cz[i];
         int pos = nb_off[i];
         for (int dx = -1; dx <= 1; dx++) {
-            const int ix = ix0 + dx;
-            if (ix < 0 || ix >= cl.nx) continue;
+            const int64_t ix = ix0 + dx;
             for (int dy = -1; dy <= 1; dy++) {
-                const int iy = iy0 + dy;
-                if (iy < 0 || iy >= cl.ny) continue;
+                const int64_t iy = iy0 + dy;
                 for (int dz = -1; dz <= 1; dz++) {
-                    const int iz = iz0 + dz;
-                    if (iz < 0 || iz >= cl.nz) continue;
-                    const int cid = (ix * cl.ny + iy) * cl.nz + iz;
-                    for (int j = cl.head[cid]; j >= 0; j = cl.next[j]) {
-                        if (j == i) continue;
+                    const int64_t iz = iz0 + dz;
+                    const int b = smd_cell_bucket(&cl, ix, iy, iz);
+                    for (int j = cl.head[b]; j >= 0; j = cl.next[j]) {
+                        if (cl.cx[j] != ix || cl.cy[j] != iy || cl.cz[j] != iz || j == i) continue;
                         const double rx = c[3 * j + 0] - c[3 * i + 0];
                         const double ry = c[3 * j + 1] - c[3 * i + 1];
                         const double rz = c[3 * j + 2] - c[3 * i + 2];
@@ -1143,6 +1121,34 @@ static void smd_sts_hess(int natm, const int *z, const double *c, const double s
             }
         }
     }
+    csr->off = nb_off;
+    csr->j = nb_j;
+    csr->d = nb_d;
+    csr->u = nb_u;
+    csr->cot = nb_cot;
+    csr->dcot = nb_dcot;
+    csr->d2cot = nb_d2cot;
+    return 0;
+}
+
+static void smd_sts_hess(int natm, const int *z, const double *c, const double sigma[151],
+    const double hsigma[151], const double *area, double *H) {
+    if (natm <= 0)
+        return;
+    const double rcut = 3.10;
+    const gdft_mark hm = gdft_arena_mark();
+    smd_hess_csr_t csr = { 0 };
+    if (smd_sts_hess_csr(natm, z, c, rcut * rcut, &csr) != 0) {
+        gdft_arena_free(hm);
+        return;
+    }
+    const int *nb_off = csr.off;
+    const int *nb_j = csr.j;
+    const double *nb_d = csr.d;
+    const double *nb_u = csr.u;
+    const double *nb_cot = csr.cot;
+    const double *nb_dcot = csr.dcot;
+    const double *nb_d2cot = csr.d2cot;
 
     enum { ACT_CAP = 256 };
     int act_t[ACT_CAP], act_s[ACT_CAP];
@@ -1357,23 +1363,18 @@ static void sasa_sph_hess(int i, int natm, double *c, const double *rad, const s
     int nnbr = 0;
     nbr[nnbr++] = i;
     if (cl) {
-        int ix0 = (int)((c[3 * i + 0] - cl->x0) * cl->inv_h);
-        int iy0 = (int)((c[3 * i + 1] - cl->y0) * cl->inv_h);
-        int iz0 = (int)((c[3 * i + 2] - cl->z0) * cl->inv_h);
-        if (ix0 < 0) ix0 = 0; else if (ix0 >= cl->nx) ix0 = cl->nx - 1;
-        if (iy0 < 0) iy0 = 0; else if (iy0 >= cl->ny) iy0 = cl->ny - 1;
-        if (iz0 < 0) iz0 = 0; else if (iz0 >= cl->nz) iz0 = cl->nz - 1;
+        const int64_t ix0 = cl->cx[i];
+        const int64_t iy0 = cl->cy[i];
+        const int64_t iz0 = cl->cz[i];
         for (int dx = -1; dx <= 1; dx++) {
-            const int ix = ix0 + dx;
-            if (ix < 0 || ix >= cl->nx) continue;
+            const int64_t ix = ix0 + dx;
             for (int dy = -1; dy <= 1; dy++) {
-                const int iy = iy0 + dy;
-                if (iy < 0 || iy >= cl->ny) continue;
+                const int64_t iy = iy0 + dy;
                 for (int dz = -1; dz <= 1; dz++) {
-                    const int iz = iz0 + dz;
-                    if (iz < 0 || iz >= cl->nz) continue;
-                    const int cid = (ix * cl->ny + iy) * cl->nz + iz;
-                    for (int j = cl->head[cid]; j >= 0; j = cl->next[j]) {
+                    const int64_t iz = iz0 + dz;
+                    const int b = smd_cell_bucket(cl, ix, iy, iz);
+                    for (int j = cl->head[b]; j >= 0; j = cl->next[j]) {
+                        if (cl->cx[j] != ix || cl->cy[j] != iy || cl->cz[j] != iz) continue;
                         if (j == i) continue;
                         const double rx = c[3 * j + 0] - c[3 * i + 0];
                         const double ry = c[3 * j + 1] - c[3 * i + 1];
@@ -1477,15 +1478,16 @@ int gdft_smd_cds_hess(const gdft_job *job, const gdft_mol *m, double *hess) {
         area[i] = 0.0;
         sasa_sph(i, natm, c, rad, have_cl ? &sasa_cl : NULL, &area[i], 0.0, NULL, datar);
     }
-    /* 1) sum_i area[i] * d2(sts[i]) */
+    /* Atomic surface tension second-derivative term. */
     smd_sts_hess(natm, m->z, c, sigma, hsigma, area, H_ang);
-    /* 2) sum_i (sts[i] + cssigm) * d2(area[i]) */
+    /* Solvent-accessible surface area second-derivative term. */
     for (int i = 0; i < natm; i++)
         sasa_sph_hess(i, natm, c, rad, have_cl ? &sasa_cl : NULL, sts[i] + cssigm, H_ang);
-    /* 3) Cross terms: sum_i [ d(sts[i])/dC_Aa * d(area[i])/dC_Bb + (Aa <-> Bb) ] */
+    /* Cross terms between surface tension and area first derivatives. */
     const int nth_h = job->nthreads > 1 ? job->nthreads : 1;
+    (void)nth_h;
 #ifdef _OPENMP
-#pragma omp parallel for schedule(static) num_threads(nth_h) if (nth_h > 1)
+#pragma omp parallel for schedule(static) num_threads(nth_h)
 #endif
     for (int a = 0; a < natm; a++)
         for (int b = 0; b < natm; b++)

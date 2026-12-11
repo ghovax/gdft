@@ -228,6 +228,112 @@ static void gc_lpb_elec(const gdft_mol *m, const double *S, const double *D,
 }
 
 /* Solve Grand-Canonical SCF minimizing Omega = E[D] - T*S_el[f] - mu_e*N_e at fixed mu_e. */
+static int gc_grad_eval(const gdft_job *job, const gdft_mol *m, const gdft_wfn *w, const gdft_blas *bl,
+    const double *S, const double *D, const double *C, const double *eps, const double *occ,
+    double eps_s, double kappa, int nth, double *grad_out) {
+    const int64_t n = m->nao, nn = n * n;
+    const int64_t dof = 3 * m->natm;
+    memset(grad_out, 0, (size_t)dof * sizeof(double));
+    const gdft_mark gm = gdft_arena_mark();
+    double *W = gdft_take_zeros((size_t)nn * sizeof(double));
+    if (!W)
+        return gdft_arena_free(gm), -1;
+    int64_t nw = 0;
+    for (int64_t i = 0; i < n; i++)
+        if (fabs(2.0 * occ[i] * eps[i]) >= 1.0e-18) nw++;
+    if (nw > 0) {
+        double *cw = gdft_take((size_t)(n * nw) * sizeof(double));
+        double *ce = gdft_take((size_t)(n * nw) * sizeof(double));
+        if (!cw || !ce)
+            return gdft_arena_free(gm), -1;
+        int64_t k = 0;
+        for (int64_t i = 0; i < n; i++) {
+            const double wi = 2.0 * occ[i] * eps[i];
+            if (fabs(wi) < 1.0e-18) continue;
+            for (int64_t a = 0; a < n; a++) {
+                cw[a * nw + k] = wi * C[a * n + i];
+                ce[a * nw + k] = C[a * n + i];
+            }
+            k++;
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nw, 1.0, cw, nw, ce, nw, 0.0, W, n);
+    }
+    if (eps_s > 1.0) {
+        double *q_atm = gdft_take_zeros((size_t)m->natm * sizeof(double));
+        double *rad = gdft_take((size_t)m->natm * sizeof(double));
+        int *ao_atm = gdft_take((size_t)n * sizeof(int));
+        double *phi_atm = gdft_take_zeros((size_t)m->natm * sizeof(double));
+        if (!q_atm || !rad || !ao_atm || !phi_atm)
+            return gdft_arena_free(gm), -1;
+        for (int a = 0; a < m->natm; a++) {
+            q_atm[a] = m->zval[a];
+            rad[a] = gdft_smd_radius(m->z[a], 1.0);
+            if (rad[a] < 2.0) rad[a] = 2.5;
+        }
+        for (int64_t s_idx = 0; s_idx < m->nbas; s_idx++) {
+            const int a = m->bas[s_idx * BAS_SLOTS + ATOM_OF];
+            for (int64_t mu = m->ao_offs[s_idx]; mu < m->ao_offs[s_idx + 1]; mu++) ao_atm[mu] = a;
+        }
+        for (int64_t mu = 0; mu < n; mu++) {
+            double psum = 0.0;
+            for (int64_t nu = 0; nu < n; nu++) psum += D[mu * n + nu] * S[mu * n + nu];
+            q_atm[ao_atm[mu]] -= psum;
+        }
+        for (int a = 0; a < m->natm; a++) {
+            const double fa = 1.0 - 1.0 / (eps_s * (1.0 + kappa * rad[a]));
+            double pa = -fa * q_atm[a] / rad[a];
+            for (int b = 0; b < m->natm; b++) {
+                if (b == a) continue;
+                const double dx = m->xyz_d[3 * a + 0] - m->xyz_d[3 * b + 0];
+                const double dy = m->xyz_d[3 * a + 1] - m->xyz_d[3 * b + 1];
+                const double dz = m->xyz_d[3 * a + 2] - m->xyz_d[3 * b + 2];
+                const double r = sqrt(dx * dx + dy * dy + dz * dz);
+                const double rab = sqrt(dx * dx + dy * dy + dz * dz + rad[a] * rad[b]);
+                pa -= (1.0 - exp(-kappa * r) / eps_s) * q_atm[b] / rab;
+            }
+            phi_atm[a] = pa;
+        }
+        for (int64_t mu = 0; mu < n; mu++)
+            for (int64_t nu = 0; nu < n; nu++)
+                W[mu * n + nu] += 0.5 * (phi_atm[ao_atm[mu]] + phi_atm[ao_atm[nu]]) * D[mu * n + nu];
+        gc_lpb_elec(m, S, D, eps_s, kappa, nth, NULL, NULL, grad_out);
+    }
+    gdft_grad_1e(job, m, D, W, nth, grad_out);
+    for (int a = 0; a < m->natm; a++)
+        for (int b = a + 1; b < m->natm; b++) {
+            const double dx = m->xyz_d[3 * a + 0] - m->xyz_d[3 * b + 0];
+            const double dy = m->xyz_d[3 * a + 1] - m->xyz_d[3 * b + 1];
+            const double dz = m->xyz_d[3 * a + 2] - m->xyz_d[3 * b + 2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double f = -m->zval[a] * m->zval[b] / (r2 * sqrt(r2));
+            grad_out[3 * a + 0] += f * dx; grad_out[3 * b + 0] -= f * dx;
+            grad_out[3 * a + 1] += f * dy; grad_out[3 * b + 1] -= f * dy;
+            grad_out[3 * a + 2] += f * dz; grad_out[3 * b + 2] -= f * dz;
+        }
+    int64_t n_act_occ = 0;
+    for (int64_t i = 0; i < n; i++)
+        if (occ[i] > 1.0e-14)
+            n_act_occ++;
+    double *c_packed = gdft_take((size_t)(n * (n_act_occ > 0 ? n_act_occ : 1)) * sizeof(double));
+    double *schw = gdft_take((size_t)(m->nbas * m->nbas) * sizeof(double));
+    if (!c_packed || !schw)
+        return gdft_arena_free(gm), -1;
+    int64_t k = 0;
+    for (int64_t i = 0; i < n; i++) {
+        if (occ[i] <= 1.0e-14) continue;
+        const double sw = sqrt(2.0 * occ[i]);
+        for (int64_t mu = 0; mu < n; mu++)
+            c_packed[mu * n_act_occ + k] = sw * C[mu * n + i];
+        k++;
+    }
+    const double *occ_ptrs[1] = { c_packed };
+    const int64_t no_arr[1] = { n_act_occ };
+    for (int64_t e = 0; e < m->nbas * m->nbas; e++) schw[e] = (double)w->schwarz[e];
+    gdft_dfit_grad(&w->df, job, m, schw, D, occ_ptrs, no_arr, 1, grad_out);
+    gdft_arena_free(gm);
+    return 0;
+}
+
 int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_res *out, double *grad_out) {
     if (!job || !out)
         return -1;
@@ -255,7 +361,7 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     memset(&grid, 0, sizeof(grid));
     const int is_dft = job->func && job->func->is_dft;
     if (is_dft)
-        gdft_grid_init(&grid, &m, 0, nth);
+        gdft_grid_init_job(&grid, &m, job, 0, nth);
     if (gdft_scf_run(&w, job, &m, is_dft ? &grid : NULL, NULL, 0, &sres, &mark_t) != 0 || sres.scf_unconv) {
         gdft_wfn_free(&w, job);
         if (is_dft) gdft_grid_free(&grid);
@@ -452,117 +558,14 @@ int gdft_gcdft_run(const gdft_job *job, const gdft_gcdft_cfg *cfg, gdft_gcdft_re
     out->omega = omega;
     out->capacitance = dne_dmu;
 
-    /* Exact Grand-Canonical Analytic Nuclear Gradient -dOmega/dR_A (variational in C and f_i!) */
-    if (grad_out) {
-        const int64_t dof = 3 * m.natm;
-        memset(grad_out, 0, (size_t)dof * sizeof(double));
-        /* Energy-weighted density W = 2 * sum_i occ[i] * eps[i] * C[:,i] C[:,i]^T + V_lpb Mulliken S-deriv */
-        double *W = gdft_take_zeros((size_t)nn * sizeof(double));
-        {
-            int64_t nw = 0;
-            for (int64_t i = 0; i < n; i++)
-                if (fabs(2.0 * occ[i] * eps[i]) >= 1.0e-18) nw++;
-            if (nw > 0) {
-                double *cw = gdft_take((size_t)(n * nw) * sizeof(double));
-                double *ce = gdft_take((size_t)(n * nw) * sizeof(double));
-                int64_t k = 0;
-                for (int64_t i = 0; i < n; i++) {
-                    const double wi = 2.0 * occ[i] * eps[i];
-                    if (fabs(wi) < 1.0e-18) continue;
-                    for (int64_t a = 0; a < n; a++) {
-                        cw[a * nw + k] = wi * C[a * n + i];
-                        ce[a * nw + k] = C[a * n + i];
-                    }
-                    k++;
-                }
-                bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nw, 1.0, cw, nw, ce, nw, 0.0, W, n);
-            }
-        }
-        /* Include Mulliken overlap-derivative term from E_lpb(q_A(D, S)):
-         * dE_lpb/dS_{mu,nu} = -0.5 * (phi_{A(mu)} + phi_{A(nu)}) * D_{mu,nu}.
-         * Since gdft_grad_1e adds -Tr[W * dS/dR], subtracting dE_lpb/dS from W adds +Tr[(dE_lpb/dS)*dS/dR]! */
-        if (eps_s > 1.0) {
-            double *q_atm = gdft_take_zeros((size_t)m.natm * sizeof(double));
-            double *rad = gdft_take((size_t)m.natm * sizeof(double));
-            int *ao_atm = gdft_take((size_t)n * sizeof(int));
-            for (int a = 0; a < m.natm; a++) {
-                q_atm[a] = m.zval[a];
-                rad[a] = gdft_smd_radius(m.z[a], 1.0);
-                if (rad[a] < 2.0) rad[a] = 2.5;
-            }
-            for (int64_t s = 0; s < m.nbas; s++) {
-                const int a = m.bas[s * BAS_SLOTS + ATOM_OF];
-                for (int64_t mu = m.ao_offs[s]; mu < m.ao_offs[s + 1]; mu++) ao_atm[mu] = a;
-            }
-            for (int64_t mu = 0; mu < n; mu++) {
-                double p = 0.0;
-                for (int64_t nu = 0; nu < n; nu++) p += D[mu * n + nu] * S[mu * n + nu];
-                q_atm[ao_atm[mu]] -= p;
-            }
-            double *phi_atm = gdft_take_zeros((size_t)m.natm * sizeof(double));
-            for (int a = 0; a < m.natm; a++) {
-                const double fa = 1.0 - 1.0 / (eps_s * (1.0 + kappa * rad[a]));
-                double pa = -fa * q_atm[a] / rad[a];
-                for (int b = 0; b < m.natm; b++) {
-                    if (b == a) continue;
-                    const double dx = m.xyz_d[3 * a + 0] - m.xyz_d[3 * b + 0];
-                    const double dy = m.xyz_d[3 * a + 1] - m.xyz_d[3 * b + 1];
-                    const double dz = m.xyz_d[3 * a + 2] - m.xyz_d[3 * b + 2];
-                    const double r = sqrt(dx * dx + dy * dy + dz * dz);
-                    const double rab = sqrt(dx * dx + dy * dy + dz * dz + rad[a] * rad[b]);
-                    pa -= (1.0 - exp(-kappa * r) / eps_s) * q_atm[b] / rab;
-                }
-                phi_atm[a] = pa;
-            }
-            for (int64_t mu = 0; mu < n; mu++)
-                for (int64_t nu = 0; nu < n; nu++)
-                    W[mu * n + nu] += 0.5 * (phi_atm[ao_atm[mu]] + phi_atm[ao_atm[nu]]) * D[mu * n + nu];
-            gc_lpb_elec(&m, S, D, eps_s, kappa, nth, NULL, NULL, grad_out);
-        }
-
-        /* Nuclear repulsion + 1e kinetic/nuclear/overlap Pulay gradient */
-        gdft_grad_1e(job, &m, D, W, nth, grad_out);
-        /* Add nuclear-nuclear repulsion gradient */
-        for (int a = 0; a < m.natm; a++)
-            for (int b = a + 1; b < m.natm; b++) {
-                const double dx = m.xyz_d[3 * a + 0] - m.xyz_d[3 * b + 0];
-                const double dy = m.xyz_d[3 * a + 1] - m.xyz_d[3 * b + 1];
-                const double dz = m.xyz_d[3 * a + 2] - m.xyz_d[3 * b + 2];
-                const double r2 = dx * dx + dy * dy + dz * dz;
-                const double f = -m.zval[a] * m.zval[b] / (r2 * sqrt(r2));
-                grad_out[3 * a + 0] += f * dx; grad_out[3 * b + 0] -= f * dx;
-                grad_out[3 * a + 1] += f * dy; grad_out[3 * b + 1] -= f * dy;
-                grad_out[3 * a + 2] += f * dz; grad_out[3 * b + 2] -= f * dz;
-            }
-
-        /* 2e DF Coulomb + fractional-occupation HF exchange gradient */
-        int64_t n_act_occ = 0;
-        double *c_packed = NULL;
-        {
-            for (int64_t i = 0; i < n; i++)
-                if (occ[i] > 1.0e-14)
-                    n_act_occ++;
-            c_packed = gdft_take((size_t)(n * (n_act_occ > 0 ? n_act_occ : 1)) * sizeof(double));
-            int64_t k = 0;
-            for (int64_t i = 0; i < n; i++) {
-                if (occ[i] <= 1.0e-14) continue;
-                const double sw = sqrt(2.0 * occ[i]);
-                for (int64_t mu = 0; mu < n; mu++)
-                    c_packed[mu * n_act_occ + k] = sw * C[mu * n + i];
-                k++;
-            }
-        }
-        const double *occ_ptrs[1] = { c_packed };
-        const int64_t no_arr[1] = { n_act_occ };
-        double *schw = gdft_take((size_t)(m.nbas * m.nbas) * sizeof(double));
-        for (int64_t e = 0; e < m.nbas * m.nbas; e++) schw[e] = (double)w.schwarz[e];
-        gdft_dfit_grad(&w.df, job, &m, schw, D, occ_ptrs, no_arr, 1, grad_out);
-    }
+    int grad_rc = 0;
+    if (grad_out)
+        grad_rc = gc_grad_eval(job, &m, &w, bl, S, D, C, eps, occ, eps_s, kappa, nth, grad_out);
 
     (void)nmo;
     gdft_arena_free(am);
     gdft_wfn_free(&w, job);
     if (is_dft) gdft_grid_free(&grid);
     gdft_mol_free(&m);
-    return 0;
+    return grad_rc;
 }
