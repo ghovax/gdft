@@ -1,5 +1,9 @@
 #include "priv.h"
 #include "gdft/gdft_posthf.h"
+
+static const int64_t _MP2_3C_TILE_BYTES = (int64_t)64 << 20;
+static const size_t _MP2_X_PANEL_BYTES = (size_t)1u << 30;
+static const size_t _MP2_FIRST_T_PANEL_BYTES = (size_t)1u << 30;
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -216,7 +220,7 @@ static int mp2_hess_df_resp_direct(const mp2_hess_ctx *restrict ctx, const gdft_
     const int64_t n = ctx->n, nn = ctx->nn, nfit = d->nfit, naux = d->mf.naux, nxu = ctx->nx_u;
     const double *p_tot_sum = ctx->p_tot_sum, *c_mp2 = ctx->c_mp2, *c_scf = ctx->c_scf;
     (void)nth_c;
-    const int64_t ibytes_c = (int64_t)(nthreads > 8 ? 512 : 64) << 20;
+    const int64_t ibytes_c = _MP2_3C_TILE_BYTES;
     const int64_t limit_c = ibytes_c / (3 * nn * (int64_t)sizeof(double));
     const int64_t blk_c = limit_c > 0 ? limit_c : 1;
     int64_t *cut_c = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut_c = 0, widest_c = 0;
@@ -1406,7 +1410,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
     (void)y_pi_x_all;
     (void)y_pa_x_all;
     /* Precompute (mu nu | P)^(y) in AO basis per fitting block and contract with wts_x */
-    const int64_t ibytes = (int64_t)(nthreads > 8 ? 512 : 64) << 20;
+    const int64_t ibytes = _MP2_3C_TILE_BYTES;
     const int64_t limit = ibytes / (3 * nn * (int64_t)sizeof(double));
     const int64_t blk_lim = limit > 0 ? limit : 1;
     int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0, widest = 0;
@@ -1425,7 +1429,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
         O_sum += O[s];
     const size_t xk_one_bytes = (hyb_f_cap != 0.0) ? (size_t)(2 * naux * n * O_sum) * sizeof(double) : 0;
     const size_t wts_one_bytes = (size_t)(naux * nn) * sizeof(double) + xk_one_bytes;
-    const size_t wts_cap_bytes = (nthreads > 8 ? (size_t)4u : (size_t)1u) << 30;
+    const size_t wts_cap_bytes = _MP2_X_PANEL_BYTES;
     int64_t x_blk = (wts_one_bytes > 0 && wts_one_bytes < wts_cap_bytes) ? (int64_t)(wts_cap_bytes / wts_one_bytes) : 1;
     if (x_blk < 1)
         x_blk = 1;
@@ -1853,7 +1857,7 @@ int mp2_hess_contract_gammax_batch(mp2_hess_ctx *restrict ctx, int64_t x0, int64
         return 0;
 
     const gdft_mark fn_mark = gdft_arena_mark();
-    const int64_t ibytes = (int64_t)(nthreads > 8 ? 512 : 64) << 20;
+    const int64_t ibytes = _MP2_3C_TILE_BYTES;
     const int64_t limit = ibytes / (3 * nn * (int64_t)sizeof(double));
     const int64_t blk_lim = limit > 0 ? limit : 1;
     int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0, widest = 0;
@@ -1869,7 +1873,7 @@ int mp2_hess_contract_gammax_batch(mp2_hess_ctx *restrict ctx, int64_t x0, int64
             widest = nb;
     }
     const size_t wts_one_b = (size_t)(naux * nn) * sizeof(double);
-    const size_t gx_cap_b = (nthreads > 8 ? (size_t)4u : (size_t)1u) << 30;
+    const size_t gx_cap_b = _MP2_X_PANEL_BYTES;
     int64_t xb_blk = (wts_one_b > 0 && wts_one_b < gx_cap_b) ? (int64_t)(gx_cap_b / wts_one_b) : 1;
     if (xb_blk < 1) xb_blk = 1;
     if (xb_blk > xw) xb_blk = xw;
@@ -2102,7 +2106,7 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
                 : ((dp == ctx->df_jk && ctx->first_t_jk) ? ctx->first_t_jk : NULL);
             const int owns_ft = (first_t_cache == NULL);
             const size_t fcache_bytes = (size_t)(3 * naux * nn) * sizeof(double);
-            const size_t fcache_lim = (ctx->nthreads > 8 ? (size_t)18u : (size_t)1u) << 30;
+            const size_t fcache_lim = _MP2_FIRST_T_PANEL_BYTES;
             if (!first_t_cache && !dp->pack && fcache_bytes <= fcache_lim) {
                 first_t_cache = gdft_big_alloc(fcache_bytes);
                 if (first_t_cache) {
@@ -2112,7 +2116,7 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
                     const gdft_cint *ci = ctx->ci;
                     const int nth = ctx->nthreads;
                     const int64_t n2s = (int64_t)m->nbas * m->nbas;
-                    const int64_t c_ibytes = (int64_t)(nth > 8 ? 512 : 64) << 20;
+                    const int64_t c_ibytes = _MP2_3C_TILE_BYTES;
                     const int64_t c_lim = c_ibytes / (3 * nn * (int64_t)sizeof(double));
                     const int64_t c_blk = c_lim > 0 ? c_lim : 1;
                     int64_t *c_cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t));

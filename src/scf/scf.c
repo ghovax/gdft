@@ -418,25 +418,23 @@ int gdft_df_ex_f_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t o
         int any_fail = 0;
         for (int t = 0; t < nact; t++)
             any_fail |= fail_pad[t * 16];
-        if (!any_fail) {
-            if (nact > 1) {
+        const int64_t red_n = (!any_fail && nact > 1) ? n : 0;
 #pragma omp for schedule(static)
-                for (int64_t i = 0; i < n; i++) {
-                    double *restrict row = ex + i * n;
-                    for (int t = 1; t < nact; t++) {
-                        if (!has_arr[t])
-                            continue;
-                        const double *restrict pt = part_ptrs[t] + i * n;
+        for (int64_t i = 0; i < red_n; i++) {
+            double *restrict row = ex + i * n;
+            for (int t = 1; t < nact; t++) {
+                if (!has_arr[t])
+                    continue;
+                const double *restrict pt = part_ptrs[t] + i * n;
 #pragma omp simd
-                        for (int64_t j = 0; j <= i; j++)
-                            row[j] += pt[j];
-                    }
-                }
+                for (int64_t j = 0; j <= i; j++)
+                    row[j] += pt[j];
             }
-#pragma omp for schedule(static) nowait
-            for (int64_t i0 = 0; i0 < n; i0 += _DF_EX_TILE)
-                df_ex_mirror_upper(ex, n, i0, _DF_EX_TILE);
         }
+        const int64_t mir_n = !any_fail ? n : 0;
+#pragma omp for schedule(static) nowait
+        for (int64_t i0 = 0; i0 < mir_n; i0 += _DF_EX_TILE)
+            df_ex_mirror_upper(ex, n, i0, _DF_EX_TILE);
         gdft_arena_free(tmark);
     }
     for (int t = 0; t < nact; t++)
@@ -608,30 +606,28 @@ int gdft_df_ex_pair_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_
         int any_fail = 0;
         for (int t = 0; t < nact; t++)
             any_fail |= fail_pad[t * 16];
-        if (!any_fail) {
-            if (nact > 1) {
+        const int64_t red_n = (!any_fail && nact > 1) ? n : 0;
 #pragma omp for schedule(static)
-                for (int64_t i = 0; i < n; i++) {
-                    double *restrict r0 = ex0 + i * n;
-                    double *restrict r1 = ex1 + i * n;
-                    for (int t = 1; t < nact; t++) {
-                        if (!has_arr[t])
-                            continue;
-                        const double *restrict a0 = part0_ptrs[t] + i * n;
-                        const double *restrict a1 = part1_ptrs[t] + i * n;
+        for (int64_t i = 0; i < red_n; i++) {
+            double *restrict r0 = ex0 + i * n;
+            double *restrict r1 = ex1 + i * n;
+            for (int t = 1; t < nact; t++) {
+                if (!has_arr[t])
+                    continue;
+                const double *restrict a0 = part0_ptrs[t] + i * n;
+                const double *restrict a1 = part1_ptrs[t] + i * n;
 #pragma omp simd
-                        for (int64_t j = 0; j <= i; j++) {
-                            r0[j] += a0[j];
-                            r1[j] += a1[j];
-                        }
-                    }
+                for (int64_t j = 0; j <= i; j++) {
+                    r0[j] += a0[j];
+                    r1[j] += a1[j];
                 }
             }
+        }
+        const int64_t mir_n = !any_fail ? n : 0;
 #pragma omp for schedule(static) nowait
-            for (int64_t i0 = 0; i0 < n; i0 += _DF_EX_TILE) {
-                df_ex_mirror_upper(ex0, n, i0, _DF_EX_TILE);
-                df_ex_mirror_upper(ex1, n, i0, _DF_EX_TILE);
-            }
+        for (int64_t i0 = 0; i0 < mir_n; i0 += _DF_EX_TILE) {
+            df_ex_mirror_upper(ex0, n, i0, _DF_EX_TILE);
+            df_ex_mirror_upper(ex1, n, i0, _DF_EX_TILE);
         }
         gdft_arena_free(tmark);
     }

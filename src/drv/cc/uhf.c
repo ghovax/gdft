@@ -2450,7 +2450,7 @@ static double uhf_t_mixed_spin(const gdft_blas *bl, int nth, int64_t o1, int64_t
     const double *g_oovv_11, const double *g_oovv_12,
     const double *g_ooov_11, const double *g_ooov_12, const double *g_ooov_21,
     const double *g_ovvv_11, const double *g_ovvv_12, const double *g_ovvv_21,
-    const double *eps_o1, const double *eps_o2, const double *eps_v1, const double *eps_v2) {
+    const double *eps_o1, const double *eps_o2, const double *eps_v1, const double *eps_virt_b) {
     if (o1 < 2 || o2 < 1 || v1 < 2 || v2 < 1) return 0.0;
     const int64_t v1_2 = v1 * v1, v2_2 = v2 * v2, v12 = v1 * v2;
     const int64_t ntrip = (o1 * (o1 - 1) / 2) * o2;
@@ -2541,7 +2541,7 @@ static double uhf_t_mixed_spin(const gdft_blas *bl, int nth, int64_t o1, int64_t
                                 t1i[a] * gjk[b * v2 + ci] - t1i[b] * gjk[a * v2 + ci]
                                 - t1j[a] * gik[b * v2 + ci] + t1j[b] * gik[a * v2 + ci]
                                 + t1k[ci] * gij_ab;
-                            loc += tc * (tc + td) / (eab - eps_v2[ci]);
+                            loc += tc * (tc + td) / (eab - eps_virt_b[ci]);
                         }
                     }
                 }

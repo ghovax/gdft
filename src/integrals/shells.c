@@ -469,11 +469,11 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
     const int64_t nth = nthreads > 1 ? nthreads : 1;
     (void)nth;
     const int sym1 = herm && comp == 1 && rows == cols;
+if (sym1) {
 #pragma omp parallel num_threads(nth)
-    {
-        GDFT_SPAN_WORK("ints");
-        double *blk = scr(0, comp * max * max), *work = scr(1, wsize);
-        if (sym1) {
+        {
+            GDFT_SPAN_WORK("ints");
+            double *blk = scr(0, max * max), *work = scr(1, wsize);
 #pragma omp for schedule(dynamic, 1)
             for (int64_t i = brash[1] - 1; i >= brash[0]; i--) {
                 const int64_t ni = offs[i + 1] - offs[i], i0 = offs[i] - bra0;
@@ -510,7 +510,12 @@ void gdft_int_mat(int64_t fn, int64_t opt, int64_t wsize, double *out, const int
                     }
                 }
             }
-        } else {
+        }
+    } else {
+#pragma omp parallel num_threads(nth)
+        {
+            GDFT_SPAN_WORK("ints");
+            double *blk = scr(0, comp * max * max), *work = scr(1, wsize);
 #pragma omp for schedule(guided)
             for (int64_t i = brash[1] - 1; i >= brash[0]; i--) {
                 const int64_t ni = offs[i + 1] - offs[i], i0 = offs[i] - bra0;

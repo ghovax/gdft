@@ -1,4 +1,8 @@
 #include "priv.h"
+
+static const int64_t _MP2_3C_TILE_BYTES = (int64_t)64 << 20;
+static const size_t _MP2_FIRST_T_PANEL_BYTES = (size_t)1u << 30;
+static const size_t _MP2_OV_PANEL_BYTES = (size_t)1u << 30;
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -1984,7 +1988,7 @@ static int mp2_hess_exp_3c_pass(mp2_exp_st *ep) {
     if (!status) {
     /* 3c 2nd derivatives + 3c 1st derivatives -> B^{Q,(x)}_{ia} (before metric correction). */
 
-        const int64_t ibytes = (int64_t)(nthreads > 8 ? 512 : 64) << 20;
+        const int64_t ibytes = _MP2_3C_TILE_BYTES;
         const int64_t limit = ibytes / (9 * nn * (int64_t)sizeof(double));
         const int64_t blk_lim = limit > 0 ? limit : 1;
         int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0, widest = 0;
@@ -2082,8 +2086,7 @@ static int mp2_hess_exp_3c_pass(mp2_exp_st *ep) {
         ft_save = NULL;
         if (!status && !d->pack) {
             const size_t ft_bytes = (size_t)(3 * naux * nn) * sizeof(double);
-            const size_t ft_lim = (nthreads > 8 ? (size_t)18u : (size_t)1u) << 30;
-            const size_t ft_cap = (!do_ri && ctx->first_t_ri) ? ((nthreads > 8 ? (size_t)10u : (size_t)1u) << 30) : ft_lim;
+            const size_t ft_cap = _MP2_FIRST_T_PANEL_BYTES;
             if (ft_bytes <= ft_cap)
                 ft_save = gdft_big_alloc(ft_bytes);
         }
@@ -2441,6 +2444,55 @@ static int mp2_hess_explicit(mp2_hess_ctx *ctx) {
 }
 
 /* Build explicit B^{Q,(x)}_{ia} for a bounded perturbation batch x in [x0, x0 + xw). */
+static int mp2_bov_prep_tables(const mp2_hess_ctx *ctx, int64_t blk_lim, int64_t *cut, int64_t *ncut_out,
+    int64_t *widest_out, double *keep, int64_t *atm_ao_off, int64_t *atm_ao_idx, int64_t *max_na_out) {
+    const gdft_wfn *w = ctx->w;
+    const gdft_mol *m = ctx->m;
+    const gdft_cphf_nuc *nuc = ctx->nuc;
+    const gdft_dfit *d = ctx->df_ri;
+    const int natm = ctx->natm;
+    const int64_t n = ctx->n, n2s = (int64_t)m->nbas * m->nbas;
+    int64_t ncut = 0, widest = 0, max_na = 1;
+    cut[0] = m->nbas;
+    for (int64_t sh = m->nbas + 1; sh <= d->nsh; sh++)
+        if (sh == d->nsh || d->offs[sh + 1] - d->offs[cut[ncut]] > blk_lim)
+            cut[++ncut] = sh;
+    for (int64_t b = 0; b < ncut; b++) {
+        const int64_t nb = d->offs[cut[b + 1]] - d->offs[cut[b]];
+        if (nb > widest) widest = nb;
+    }
+    for (int64_t e = 0; e < n2s; e++)
+        keep[e] = w->schwarz ? (double)w->schwarz[e] : 1.0;
+    for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
+        double qk = 1.0;
+        if (d->mf.scl) {
+            qk = 0.0;
+            const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
+            for (int64_t p = p0; p < p1; p++) {
+                const double vp = d->mf.scl[p] > 0.0 ? (double)(1.0 / d->mf.scl[p]) : 1.0;
+                if (vp > qk) qk = vp;
+            }
+        }
+        keep[n2s + sh - m->nbas] = qk;
+    }
+    for (int64_t mu = 0; mu < n; mu++)
+        atm_ao_off[nuc->fn_atm[mu] + 1]++;
+    for (int a = 0; a < natm; a++) {
+        if (atm_ao_off[a + 1] > max_na) max_na = atm_ao_off[a + 1];
+        atm_ao_off[a + 1] += atm_ao_off[a];
+    }
+    int64_t *acur = gdft_take((size_t)natm * sizeof(int64_t));
+    if (!acur)
+        return -1;
+    memcpy(acur, atm_ao_off, (size_t)natm * sizeof(int64_t));
+    for (int64_t mu = 0; mu < n; mu++)
+        atm_ao_idx[acur[nuc->fn_atm[mu]]++] = mu;
+    *ncut_out = ncut;
+    *widest_out = widest;
+    *max_na_out = max_na;
+    return 0;
+}
+
 static int mp2_build_bov_exp_batch(const mp2_hess_ctx *ctx, int64_t x0, int64_t xw, double *const *b_ov_b) {
     GDFT_SPAN_FN("mp2h");
     const gdft_wfn *w = ctx->w;
@@ -2471,59 +2523,23 @@ static int mp2_build_bov_exp_batch(const mp2_hess_ctx *ctx, int64_t x0, int64_t 
                 memset(b_aux_b[s], 0, (size_t)(xw * o[s] * naux * v[s]) * sizeof(double));
         }
 
-    const int64_t ibytes = (int64_t)(nthreads > 8 ? 512 : 64) << 20;
+    const int64_t ibytes = _MP2_3C_TILE_BYTES;
     const int64_t limit = ibytes / (3 * nn * (int64_t)sizeof(double));
     const int64_t blk_lim = limit > 0 ? limit : 1;
-    int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0, widest = 0;
-    if (!cut)
-        status = -1;
-    if (!status) {
-        cut[0] = m->nbas;
-        for (int64_t sh = m->nbas + 1; sh <= d->nsh; sh++)
-            if (sh == d->nsh || d->offs[sh + 1] - d->offs[cut[ncut]] > blk_lim)
-                cut[++ncut] = sh;
-        for (int64_t b = 0; b < ncut; b++) {
-            const int64_t nb = d->offs[cut[b + 1]] - d->offs[cut[b]];
-            if (nb > widest)
-                widest = nb;
-        }
-    }
-    double *first = !status ? gdft_take((size_t)(3 * nn * widest) * sizeof(double)) : NULL;
+    int64_t *cut = gdft_take((size_t)(d->nsh + 1) * sizeof(int64_t)), ncut = 0, widest = 0, max_na = 1;
     double *keep = !status ? gdft_take((size_t)(m->nbas * m->nbas + d->nsh) * sizeof(double)) : NULL;
     int64_t *atm_ao_off = !status ? gdft_take_zeros((size_t)(natm + 1) * sizeof(int64_t)) : NULL;
     int64_t *atm_ao_idx = !status ? gdft_take((size_t)(n + 1) * sizeof(int64_t)) : NULL;
-    int64_t max_na = 1;
-    if (!first || !keep || !atm_ao_off || !atm_ao_idx)
+    if (!cut || !keep || !atm_ao_off || !atm_ao_idx)
+        status = -1;
+    if (!status && mp2_bov_prep_tables(ctx, blk_lim, cut, &ncut, &widest, keep, atm_ao_off, atm_ao_idx, &max_na) != 0)
+        status = -1;
+    double *first = !status ? gdft_take((size_t)(3 * nn * widest) * sizeof(double)) : NULL;
+    if (!first)
         status = -1;
     void *opt = NULL;
     if (!status) {
         const int64_t n2s = (int64_t)m->nbas * m->nbas;
-        for (int64_t e = 0; e < n2s; e++)
-            keep[e] = w->schwarz ? (double)w->schwarz[e] : 1.0;
-        for (int64_t sh = m->nbas; sh < d->nsh; sh++) {
-            double qk = 1.0;
-            if (d->mf.scl) {
-                qk = 0.0;
-                const int64_t p0 = d->offs[sh] - n, p1 = d->offs[sh + 1] - n;
-                for (int64_t p = p0; p < p1; p++) {
-                    const double vp = d->mf.scl[p] > 0.0 ? (double)(1.0 / d->mf.scl[p]) : 1.0;
-                    if (vp > qk)
-                        qk = vp;
-                }
-            }
-            keep[n2s + sh - m->nbas] = qk;
-        }
-        for (int64_t mu = 0; mu < n; mu++)
-            atm_ao_off[nuc->fn_atm[mu] + 1]++;
-        for (int a = 0; a < natm; a++) {
-            if (atm_ao_off[a + 1] > max_na)
-                max_na = atm_ao_off[a + 1];
-            atm_ao_off[a + 1] += atm_ao_off[a];
-        }
-        int64_t *acur = gdft_take((size_t)natm * sizeof(int64_t));
-        memcpy(acur, atm_ao_off, (size_t)natm * sizeof(int64_t));
-        for (int64_t mu = 0; mu < n; mu++)
-            atm_ao_idx[acur[nuc->fn_atm[mu]]++] = mu;
 
         const double tol3c = w->schwarz ? 1e-11 : 0.0;
         const double *qaux_keep = keep + n2s;
@@ -4121,7 +4137,7 @@ int gdft_mp2_hess_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
         for (int s = 0; s < m->nspin; s++)
             if (ctx.o[s] > 0 && ctx.v[s] > 0)
                 per_x_ov += (size_t)(ctx.o[s] * ctx.df_ri->mf.naux * ctx.v[s]) * sizeof(double);
-        const size_t ov_cap = (ctx.nthreads > 8 ? (size_t)8u : (size_t)1u) << 30;
+        const size_t ov_cap = _MP2_OV_PANEL_BYTES;
         int64_t ov_blk = (per_x_ov > 0 && per_x_ov < ov_cap) ? (int64_t)(ov_cap / per_x_ov) : (per_x_ov > 0 ? 1 : ctx.nx_u);
         if (ov_blk < 1)
             ov_blk = 1;

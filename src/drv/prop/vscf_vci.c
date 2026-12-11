@@ -104,107 +104,17 @@ void gdft_vscf_res_free(gdft_vscf_res *res) {
     memset(res, 0, sizeof(*res));
 }
 
-int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *pes_ctx, gdft_vscf_res *out) {
-    GDFT_SPAN_STAGE(_sp_vscf, "prop", "vscf_vci");
-    if (!cfg || !pes_fn || !out || cfg->nmodes <= 0 || !cfg->omega)
-        return -1;
-    memset(out, 0, sizeof(*out));
-    const int M = cfg->nmodes;
-    const int ng = cfg->n_grid >= 5 ? cfg->n_grid : 11;
-    const int nm = (cfg->n_modals >= 2 && cfg->n_modals <= ng) ? cfg->n_modals : (ng < 6 ? ng : 6);
-    const int max_exc = cfg->max_exc >= 1 ? (cfg->max_exc > M ? M : cfg->max_exc) : (M < 2 ? M : 2);
-    const int max_sum = cfg->max_sum >= 1 ? cfg->max_sum : 4;
-    const int mr = cfg->mr_order >= 1 ? cfg->mr_order : 2;
-    const int max_iter = cfg->max_iter > 0 ? cfg->max_iter : 64;
-    const double tol = cfg->tol > 0.0 ? cfg->tol : 1e-10;
-    const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
-
+static int vscf_solve_modals(int M, int ng, int max_iter, double tol, int nth, double v0,
+    const double *t_dvr, const double *v1, const double *v2, double *modals, double *meps,
+    double *e_vscf_out, int *vscf_it_out) {
+    (void)nth;
     const size_t ng2 = (size_t)ng * (size_t)ng;
-    const size_t nm2 = (size_t)nm * (size_t)nm;
-    const int n_pairs = M * (M - 1) / 2;
-
-    double *q_nodes = calloc((size_t)M * (size_t)ng, sizeof(double));
-    double *t_dvr = calloc((size_t)M * ng2, sizeof(double));
-    double *v1 = calloc((size_t)M * (size_t)ng, sizeof(double));
-    double *v2 = n_pairs > 0 && mr >= 2 ? calloc((size_t)n_pairs * ng2, sizeof(double)) : NULL;
-    double *modals = calloc((size_t)M * ng2, sizeof(double)); /* (M, ng, ng) columns are eigenstates */
-    double *meps = calloc((size_t)M * (size_t)ng, sizeof(double));
-    if (!q_nodes || !t_dvr || !v1 || (n_pairs > 0 && mr >= 2 && !v2) || !modals || !meps) {
-        free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
-        return -1;
-    }
-
-    double zpe_harm = 0.0;
-    for (int i = 0; i < M; i++) {
-        zpe_harm += 0.5 * cfg->omega[i];
-        if (vscf_build_dvr(ng, cfg->omega[i], q_nodes + (size_t)i * (size_t)ng, t_dvr + (size_t)i * ng2) != 0) {
-            free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
-            return -1;
-        }
-    }
-
-    /* Evaluate reference V0 and 1-mode potential cuts V_i^(1)(Q_i). */
-    double *q_zero = calloc((size_t)M, sizeof(double));
-    const double v0 = pes_fn(M, q_zero, pes_ctx);
-    free(q_zero);
-
-#pragma omp parallel num_threads(nth) if (nth > 1 && M * ng > 8)
-    {
-        const gdft_mark pm = gdft_arena_mark();
-        double *q = gdft_take_zeros((size_t)M * sizeof(double));
-#pragma omp for schedule(static)
-        for (int idx = 0; idx < M * ng; idx++) {
-            const int i = idx / ng;
-            const int a = idx % ng;
-            q[i] = q_nodes[(size_t)i * (size_t)ng + (size_t)a];
-            v1[(size_t)i * (size_t)ng + (size_t)a] = pes_fn(M, q, pes_ctx) - v0;
-            q[i] = 0.0;
-        }
-        gdft_arena_free(pm);
-    }
-
-    /* Evaluate 2-mode coupling cuts V_ij^(2)(Q_i, Q_j) when mr >= 2. */
-    if (v2 && n_pairs > 0) {
-        int *pair_i = calloc((size_t)n_pairs, sizeof(int));
-        int *pair_j = calloc((size_t)n_pairs, sizeof(int));
-        int p = 0;
-        for (int i = 0; i < M; i++)
-            for (int j = i + 1; j < M; j++) {
-                pair_i[p] = i;
-                pair_j[p] = j;
-                p++;
-            }
-#pragma omp parallel num_threads(nth) if (nth > 1 && n_pairs * (int)ng2 > 16)
-        {
-            const gdft_mark pm = gdft_arena_mark();
-            double *q = gdft_take_zeros((size_t)M * sizeof(double));
-#pragma omp for schedule(static)
-            for (int pidx = 0; pidx < n_pairs * ng * ng; pidx++) {
-                const int pr = pidx / (ng * ng);
-                const int rem = pidx % (ng * ng);
-                const int a = rem / ng;
-                const int b = rem % ng;
-                const int i = pair_i[pr];
-                const int j = pair_j[pr];
-                q[i] = q_nodes[(size_t)i * (size_t)ng + (size_t)a];
-                q[j] = q_nodes[(size_t)j * (size_t)ng + (size_t)b];
-                const double val = pes_fn(M, q, pes_ctx) - v0
-                    - v1[(size_t)i * (size_t)ng + (size_t)a]
-                    - v1[(size_t)j * (size_t)ng + (size_t)b];
-                v2[(size_t)pr * ng2 + (size_t)a * (size_t)ng + (size_t)b] = val;
-                q[i] = 0.0;
-                q[j] = 0.0;
-            }
-            gdft_arena_free(pm);
-        }
-        free(pair_i), free(pair_j);
-    }
-
-    /* Helper: pair index for i < j. */
+    const gdft_mark sm = gdft_arena_mark();
     /* Initial 1-mode VSCF modals (zero coupling). */
     for (int i = 0; i < M; i++) {
         const gdft_mark hm = gdft_arena_mark();
         double *h1 = gdft_take(ng2 * sizeof(double));
+        if (!h1) { gdft_arena_free(hm); gdft_arena_free(sm); return -1; }
         memcpy(h1, t_dvr + (size_t)i * ng2, ng2 * sizeof(double));
         for (int a = 0; a < ng; a++)
             h1[a * ng + a] += v1[(size_t)i * (size_t)ng + (size_t)a];
@@ -214,17 +124,22 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
 
     /* Self-consistent VSCF loop (race-free Jacobi update into modals_new). */
     double *modals_new = gdft_take((size_t)M * ng2 * sizeof(double));
+    if (!modals_new) { gdft_arena_free(sm); return -1; }
+    const int nt_mod = (nth > 1 && M > 1) ? nth : 1;
+    (void)nt_mod;
     double e_vscf = 0.0, e_prev = 1e30;
     int vscf_it = 0;
     for (int it = 0; it < max_iter; it++) {
         vscf_it = it + 1;
-        /* Update each mode's effective mean-field Hamiltonian in parallel. */
-#pragma omp parallel num_threads(nth) if (nth > 1 && M > 1)
+        int oom = 0;
+#pragma omp parallel num_threads(nt_mod) reduction(| : oom)
         {
             const gdft_mark hm = gdft_arena_mark();
             double *h1 = gdft_take(ng2 * sizeof(double));
+            if (!h1) oom = 1;
 #pragma omp for schedule(static)
             for (int i = 0; i < M; i++) {
+                if (!h1) continue;
                 memcpy(h1, t_dvr + (size_t)i * ng2, ng2 * sizeof(double));
                 for (int a = 0; a < ng; a++) {
                     double veff = v1[(size_t)i * (size_t)ng + (size_t)a];
@@ -258,10 +173,11 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
             }
             gdft_arena_free(hm);
         }
+        if (oom) { gdft_arena_free(sm); return -1; }
         memcpy(modals, modals_new, (size_t)M * ng2 * sizeof(double));
 
         /* Compute total VSCF ground-state energy (avoiding double counting of 2-mode terms). */
-        double sum_eps = 0.0, sum_v2 = 0.0;
+        double sum_eps = 0.0, sum_q2 = 0.0;
         for (int i = 0; i < M; i++)
             sum_eps += meps[(size_t)i * (size_t)ng];
         if (v2) {
@@ -277,121 +193,34 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
                         for (int b = 0; b < ng; b++)
                             acc += wi * phij[b * ng + 0] * phij[b * ng + 0] * v2p[a * ng + b];
                     }
-                    sum_v2 += acc;
+                    sum_q2 += acc;
                 }
             }
         }
-        e_vscf = v0 + sum_eps - sum_v2;
+        e_vscf = v0 + sum_eps - sum_q2;
         if (fabs(e_vscf - e_prev) < tol)
             break;
         e_prev = e_vscf;
     }
+    *e_vscf_out = e_vscf;
+    *vscf_it_out = vscf_it;
+    gdft_arena_free(sm);
+    return 0;
+}
 
-    /* Transform 1-mode H_i = T_i + V_i^(1) and 2-mode V_ij^(2) into the VSCF modal basis (nm modals/mode). */
-    double *h1_mo = calloc((size_t)M * nm2, sizeof(double));
-    double *v2_mo = n_pairs > 0 && v2 ? calloc((size_t)n_pairs * nm2 * nm2, sizeof(double)) : NULL;
-    if (!h1_mo || (n_pairs > 0 && v2 && !v2_mo)) {
-        free(h1_mo), free(v2_mo), free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
-        return -1;
-    }
-    for (int i = 0; i < M; i++) {
-        const double *phii = modals + (size_t)i * ng2;
-        const double *ti = t_dvr + (size_t)i * ng2;
-        const double *v1i = v1 + (size_t)i * (size_t)ng;
-        double *hm = h1_mo + (size_t)i * nm2;
-        for (int a = 0; a < nm; a++) {
-            for (int b = a; b < nm; b++) {
-                double s = 0.0;
-                for (int g1 = 0; g1 < ng; g1++) {
-                    const double ca = phii[g1 * ng + a];
-                    s += ca * v1i[g1] * phii[g1 * ng + b];
-                    for (int g2 = 0; g2 < ng; g2++)
-                        s += ca * ti[g1 * ng + g2] * phii[g2 * ng + b];
-                }
-                hm[a * nm + b] = hm[b * nm + a] = s;
-            }
-        }
-    }
-    if (v2_mo && n_pairs > 0) {
-        int pr = 0;
-        for (int i = 0; i < M; i++) {
-            const double *phii = modals + (size_t)i * ng2;
-            for (int j = i + 1; j < M; j++, pr++) {
-                const double *phij = modals + (size_t)j * ng2;
-                const double *v2p = v2 + (size_t)pr * ng2;
-                double *wm = v2_mo + (size_t)pr * nm2 * nm2;
-                /* First contract over grid point g2: tmp[g1, c, d] = sum_{g2} V2(g1, g2) phi_j(g2,c) phi_j(g2,d). */
-                const gdft_mark wm_mark = gdft_arena_mark();
-                double *half = gdft_take((size_t)ng * nm2 * sizeof(double));
-                for (int g1 = 0; g1 < ng; g1++) {
-                    for (int c = 0; c < nm; c++) {
-                        for (int d = c; d < nm; d++) {
-                            double s = 0.0;
-                            for (int g2 = 0; g2 < ng; g2++)
-                                s += v2p[g1 * ng + g2] * phij[g2 * ng + c] * phij[g2 * ng + d];
-                            half[((size_t)g1 * (size_t)nm + (size_t)c) * (size_t)nm + (size_t)d] = s;
-                            half[((size_t)g1 * (size_t)nm + (size_t)d) * (size_t)nm + (size_t)c] = s;
-                        }
-                    }
-                }
-                for (int a = 0; a < nm; a++) {
-                    for (int b = a; b < nm; b++) {
-                        for (int c = 0; c < nm; c++) {
-                            for (int d = c; d < nm; d++) {
-                                double s = 0.0;
-                                for (int g1 = 0; g1 < ng; g1++)
-                                    s += phii[g1 * ng + a] * phii[g1 * ng + b]
-                                        * half[((size_t)g1 * (size_t)nm + (size_t)c) * (size_t)nm + (size_t)d];
-                                wm[(((size_t)a * (size_t)nm + (size_t)b) * (size_t)nm + (size_t)c) * (size_t)nm + (size_t)d] = s;
-                                wm[(((size_t)b * (size_t)nm + (size_t)a) * (size_t)nm + (size_t)c) * (size_t)nm + (size_t)d] = s;
-                                wm[(((size_t)a * (size_t)nm + (size_t)b) * (size_t)nm + (size_t)d) * (size_t)nm + (size_t)c] = s;
-                                wm[(((size_t)b * (size_t)nm + (size_t)a) * (size_t)nm + (size_t)d) * (size_t)nm + (size_t)c] = s;
-                            }
-                        }
-                    }
-                }
-                gdft_arena_free(wm_mark);
-            }
-        }
-    }
-
-    /* VMP2 ground-state correlation energy (doubles over all pairs i < j). */
-    double e_vmp2_corr = 0.0;
-    if (v2_mo && n_pairs > 0) {
-#pragma omp parallel for schedule(static) reduction(+ : e_vmp2_corr) num_threads(nth) if (nth > 1 && n_pairs > 2)
-        for (int pr = 0; pr < n_pairs; pr++) {
-            /* Recover (i, j) from pr. */
-            int i = 0, rem = pr;
-            while (rem >= M - 1 - i) {
-                rem -= (M - 1 - i);
-                i++;
-            }
-            const int j = i + 1 + rem;
-            const double *wm = v2_mo + (size_t)pr * nm2 * nm2;
-            double acc = 0.0;
-            for (int a = 1; a < nm; a++) {
-                const double dea = meps[(size_t)i * (size_t)ng + (size_t)a] - meps[(size_t)i * (size_t)ng];
-                for (int b = 1; b < nm; b++) {
-                    const double deb = meps[(size_t)j * (size_t)ng + (size_t)b] - meps[(size_t)j * (size_t)ng];
-                    const double den = dea + deb;
-                    if (fabs(den) > 1e-12) {
-                        const double v = wm[(((size_t)0 * (size_t)nm + (size_t)a) * (size_t)nm + (size_t)0) * (size_t)nm + (size_t)b];
-                        acc -= (v * v) / den;
-                    }
-                }
-            }
-            e_vmp2_corr += acc;
-        }
-    }
-    const double zpe_vmp2 = e_vscf + e_vmp2_corr;
-
+static int vscf_run_vci(const gdft_vscf_cfg *cfg, int M, int ng, int nm, int max_exc, int max_sum, int nth,
+    double v0, double zpe_harm, const double *h1_mo, const double *v2_mo, const double *meps, double e_vscf, double zpe_vmp2,
+    int vscf_it, gdft_vscf_res *out) {
+    (void)nth;
+    const size_t nm2 = (size_t)nm * (size_t)nm;
     /* Enumerate VCI basis configurations. */
     int *cur = calloc((size_t)M, sizeof(int));
+    if (!cur) return -1;
     int vci_dim = 0;
     vci_enum_rec(M, nm, max_exc, max_sum, 0, 0, 0, cur, NULL, &vci_dim, 0);
-    if (vci_dim > 512)
-        vci_dim = 512;
+    if (vci_dim > 512) vci_dim = 512;
     int *configs = calloc((size_t)vci_dim * (size_t)M, sizeof(int));
+    if (!configs) { free(cur); return -1; }
     int filled = 0;
     vci_enum_rec(M, nm, max_exc, max_sum, 0, 0, 0, cur, configs, &filled, vci_dim);
     free(cur);
@@ -402,12 +231,13 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
     double *c_vci = calloc((size_t)vci_dim * (size_t)vci_dim, sizeof(double));
     if (!h_vci || !e_vci || !c_vci) {
         free(configs), free(h_vci), free(e_vci), free(c_vci);
-        free(h1_mo), free(v2_mo), free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
         return -1;
     }
 
     /* Assemble exact VCI Hamiltonian matrix in parallel. */
-#pragma omp parallel for schedule(dynamic, 4) num_threads(nth) if (nth > 1 && vci_dim > 8)
+    const int nt_vci = (nth > 1 && vci_dim > 8) ? nth : 1;
+    (void)nt_vci;
+#pragma omp parallel for schedule(dynamic, 4) num_threads(nt_vci)
     for (int I = 0; I < vci_dim; I++) {
         const int *ci = configs + (size_t)I * (size_t)M;
         for (int J = I; J < vci_dim; J++) {
@@ -552,6 +382,240 @@ int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *p
     }
 
     free(configs), free(h_vci), free(e_vci), free(c_vci);
+    return status;
+}
+
+int gdft_vscf_vci_run(const gdft_vscf_cfg *cfg, gdft_vscf_pes_fn pes_fn, void *pes_ctx, gdft_vscf_res *out) {
+    GDFT_SPAN_STAGE(_sp_vscf, "prop", "vscf_vci");
+    if (!cfg || !pes_fn || !out || cfg->nmodes <= 0 || !cfg->omega)
+        return -1;
+    memset(out, 0, sizeof(*out));
+    const int M = cfg->nmodes;
+    const int ng = cfg->n_grid >= 5 ? cfg->n_grid : 11;
+    const int nm = (cfg->n_modals >= 2 && cfg->n_modals <= ng) ? cfg->n_modals : (ng < 6 ? ng : 6);
+    const int max_exc = cfg->max_exc >= 1 ? (cfg->max_exc > M ? M : cfg->max_exc) : (M < 2 ? M : 2);
+    const int max_sum = cfg->max_sum >= 1 ? cfg->max_sum : 4;
+    const int mr = cfg->mr_order >= 1 ? cfg->mr_order : 2;
+    const int max_iter = cfg->max_iter > 0 ? cfg->max_iter : 64;
+    const double tol = cfg->tol > 0.0 ? cfg->tol : 1e-10;
+    const int nth = cfg->nthreads > 0 ? cfg->nthreads : 1;
+
+    const size_t ng2 = (size_t)ng * (size_t)ng;
+    const size_t nm2 = (size_t)nm * (size_t)nm;
+    const int n_pairs = M * (M - 1) / 2;
+
+    double *q_nodes = calloc((size_t)M * (size_t)ng, sizeof(double));
+    double *t_dvr = calloc((size_t)M * ng2, sizeof(double));
+    double *v1 = calloc((size_t)M * (size_t)ng, sizeof(double));
+    double *v2 = n_pairs > 0 && mr >= 2 ? calloc((size_t)n_pairs * ng2, sizeof(double)) : NULL;
+    double *modals = calloc((size_t)M * ng2, sizeof(double)); /* (M, ng, ng) columns are eigenstates */
+    double *meps = calloc((size_t)M * (size_t)ng, sizeof(double));
+    if (!q_nodes || !t_dvr || !v1 || (n_pairs > 0 && mr >= 2 && !v2) || !modals || !meps) {
+        free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
+        return -1;
+    }
+
+    double zpe_harm = 0.0;
+    for (int i = 0; i < M; i++) {
+        zpe_harm += 0.5 * cfg->omega[i];
+        if (vscf_build_dvr(ng, cfg->omega[i], q_nodes + (size_t)i * (size_t)ng, t_dvr + (size_t)i * ng2) != 0) {
+            free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
+            return -1;
+        }
+    }
+
+    /* Evaluate reference V0 and 1-mode potential cuts V_i^(1)(Q_i). */
+    double *q_zero = calloc((size_t)M, sizeof(double));
+    if (!q_zero) {
+        free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
+        return -1;
+    }
+    const double v0 = pes_fn(M, q_zero, pes_ctx);
+    free(q_zero);
+    int oom1 = 0;
+    const int nt1 = (nth > 1 && M * ng > 8) ? nth : 1;
+    (void)nt1;
+#pragma omp parallel num_threads(nt1) reduction(| : oom1)
+    {
+        const gdft_mark pm = gdft_arena_mark();
+        double *q = gdft_take_zeros((size_t)M * sizeof(double));
+        if (!q) oom1 = 1;
+#pragma omp for schedule(static)
+        for (int idx = 0; idx < M * ng; idx++) {
+            if (!q) continue;
+            const int i = idx / ng;
+            const int a = idx % ng;
+            q[i] = q_nodes[(size_t)i * (size_t)ng + (size_t)a];
+            v1[(size_t)i * (size_t)ng + (size_t)a] = pes_fn(M, q, pes_ctx) - v0;
+            q[i] = 0.0;
+        }
+        gdft_arena_free(pm);
+    }
+    if (oom1) {
+        free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
+        return -1;
+    }
+
+    /* Evaluate 2-mode coupling cuts V_ij^(2)(Q_i, Q_j) when mr >= 2. */
+    if (v2 && n_pairs > 0) {
+        int *pair_i = calloc((size_t)n_pairs, sizeof(int));
+        int *pair_j = calloc((size_t)n_pairs, sizeof(int));
+        if (!pair_i || !pair_j) {
+            free(pair_i), free(pair_j), free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
+            return -1;
+        }
+        int p = 0;
+        for (int i = 0; i < M; i++)
+            for (int j = i + 1; j < M; j++) { pair_i[p] = i; pair_j[p] = j; p++; }
+        int oom2 = 0;
+        const int nt2 = (nth > 1 && n_pairs * (int)ng2 > 16) ? nth : 1;
+        (void)nt2;
+#pragma omp parallel num_threads(nt2) reduction(| : oom2)
+        {
+            const gdft_mark pm = gdft_arena_mark();
+            double *q = gdft_take_zeros((size_t)M * sizeof(double));
+            if (!q) oom2 = 1;
+#pragma omp for schedule(static)
+            for (int pidx = 0; pidx < n_pairs * ng * ng; pidx++) {
+                if (!q) continue;
+                const int pr = pidx / (ng * ng);
+                const int rem = pidx % (ng * ng);
+                const int a = rem / ng;
+                const int b = rem % ng;
+                const int i = pair_i[pr];
+                const int j = pair_j[pr];
+                q[i] = q_nodes[(size_t)i * (size_t)ng + (size_t)a];
+                q[j] = q_nodes[(size_t)j * (size_t)ng + (size_t)b];
+                const double val = pes_fn(M, q, pes_ctx) - v0
+                    - v1[(size_t)i * (size_t)ng + (size_t)a]
+                    - v1[(size_t)j * (size_t)ng + (size_t)b];
+                v2[(size_t)pr * ng2 + (size_t)a * (size_t)ng + (size_t)b] = val;
+                q[i] = 0.0;
+                q[j] = 0.0;
+            }
+            gdft_arena_free(pm);
+        }
+        free(pair_i), free(pair_j);
+        if (oom2) {
+            free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
+            return -1;
+        }
+    }
+
+    double e_vscf = 0.0;
+    int vscf_it = 0;
+    if (vscf_solve_modals(M, ng, max_iter, tol, nth, v0, t_dvr, v1, v2, modals, meps, &e_vscf, &vscf_it) != 0) {
+        free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
+        return -1;
+    }
+
+    /* Transform 1-mode H_i = T_i + V_i^(1) and 2-mode V_ij^(2) into the VSCF modal basis (nm modals/mode). */
+    double *h1_mo = calloc((size_t)M * nm2, sizeof(double));
+    double *v2_mo = n_pairs > 0 && v2 ? calloc((size_t)n_pairs * nm2 * nm2, sizeof(double)) : NULL;
+    if (!h1_mo || (n_pairs > 0 && v2 && !v2_mo)) {
+        free(h1_mo), free(v2_mo), free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
+        return -1;
+    }
+    for (int i = 0; i < M; i++) {
+        const double *phii = modals + (size_t)i * ng2;
+        const double *ti = t_dvr + (size_t)i * ng2;
+        const double *v1i = v1 + (size_t)i * (size_t)ng;
+        double *hm = h1_mo + (size_t)i * nm2;
+        for (int a = 0; a < nm; a++) {
+            for (int b = a; b < nm; b++) {
+                double s = 0.0;
+                for (int g1 = 0; g1 < ng; g1++) {
+                    const double ca = phii[g1 * ng + a];
+                    s += ca * v1i[g1] * phii[g1 * ng + b];
+                    for (int g2 = 0; g2 < ng; g2++)
+                        s += ca * ti[g1 * ng + g2] * phii[g2 * ng + b];
+                }
+                hm[a * nm + b] = hm[b * nm + a] = s;
+            }
+        }
+    }
+    if (v2_mo && n_pairs > 0) {
+        int pr = 0;
+        for (int i = 0; i < M; i++) {
+            const double *phii = modals + (size_t)i * ng2;
+            for (int j = i + 1; j < M; j++, pr++) {
+                const double *phij = modals + (size_t)j * ng2;
+                const double *v2p = v2 + (size_t)pr * ng2;
+                double *wm = v2_mo + (size_t)pr * nm2 * nm2;
+                /* First contract over grid point g2: tmp[g1, c, d] = sum_{g2} V2(g1, g2) phi_j(g2,c) phi_j(g2,d). */
+                const gdft_mark wm_mark = gdft_arena_mark();
+                double *half = gdft_take((size_t)ng * nm2 * sizeof(double));
+                if (!half) {
+                    gdft_arena_free(wm_mark);
+                    free(h1_mo), free(v2_mo), free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
+                    return -1;
+                }
+                for (int g1 = 0; g1 < ng; g1++) {
+                    for (int c = 0; c < nm; c++) {
+                        for (int d = c; d < nm; d++) {
+                            double s = 0.0;
+                            for (int g2 = 0; g2 < ng; g2++)
+                                s += v2p[g1 * ng + g2] * phij[g2 * ng + c] * phij[g2 * ng + d];
+                            half[((size_t)g1 * (size_t)nm + (size_t)c) * (size_t)nm + (size_t)d] = s;
+                            half[((size_t)g1 * (size_t)nm + (size_t)d) * (size_t)nm + (size_t)c] = s;
+                        }
+                    }
+                }
+                for (int a = 0; a < nm; a++) {
+                    for (int b = a; b < nm; b++) {
+                        for (int c = 0; c < nm; c++) {
+                            for (int d = c; d < nm; d++) {
+                                double s = 0.0;
+                                for (int g1 = 0; g1 < ng; g1++)
+                                    s += phii[g1 * ng + a] * phii[g1 * ng + b]
+                                        * half[((size_t)g1 * (size_t)nm + (size_t)c) * (size_t)nm + (size_t)d];
+                                wm[(((size_t)a * (size_t)nm + (size_t)b) * (size_t)nm + (size_t)c) * (size_t)nm + (size_t)d] = s;
+                                wm[(((size_t)b * (size_t)nm + (size_t)a) * (size_t)nm + (size_t)c) * (size_t)nm + (size_t)d] = s;
+                                wm[(((size_t)a * (size_t)nm + (size_t)b) * (size_t)nm + (size_t)d) * (size_t)nm + (size_t)c] = s;
+                                wm[(((size_t)b * (size_t)nm + (size_t)a) * (size_t)nm + (size_t)d) * (size_t)nm + (size_t)c] = s;
+                            }
+                        }
+                    }
+                }
+                gdft_arena_free(wm_mark);
+            }
+        }
+    }
+
+    /* VMP2 ground-state correlation energy (doubles over all pairs i < j). */
+    double e_vmp2_corr = 0.0;
+    if (v2_mo && n_pairs > 0) {
+        const int nt_mp2 = (nth > 1 && n_pairs > 2) ? nth : 1;
+        (void)nt_mp2;
+#pragma omp parallel for schedule(static) reduction(+ : e_vmp2_corr) num_threads(nt_mp2)
+        for (int pr = 0; pr < n_pairs; pr++) {
+            /* Recover (i, j) from pr. */
+            int i = 0, rem = pr;
+            while (rem >= M - 1 - i) {
+                rem -= (M - 1 - i);
+                i++;
+            }
+            const int j = i + 1 + rem;
+            const double *wm = v2_mo + (size_t)pr * nm2 * nm2;
+            double acc = 0.0;
+            for (int a = 1; a < nm; a++) {
+                const double dea = meps[(size_t)i * (size_t)ng + (size_t)a] - meps[(size_t)i * (size_t)ng];
+                for (int b = 1; b < nm; b++) {
+                    const double deb = meps[(size_t)j * (size_t)ng + (size_t)b] - meps[(size_t)j * (size_t)ng];
+                    const double den = dea + deb;
+                    if (fabs(den) > 1e-12) {
+                        const double v = wm[(((size_t)0 * (size_t)nm + (size_t)a) * (size_t)nm + (size_t)0) * (size_t)nm + (size_t)b];
+                        acc -= (v * v) / den;
+                    }
+                }
+            }
+            e_vmp2_corr += acc;
+        }
+    }
+    const double zpe_vmp2 = e_vscf + e_vmp2_corr;
+
+    const int status = vscf_run_vci(cfg, M, ng, nm, max_exc, max_sum, nth, v0, zpe_harm, h1_mo, v2_mo, meps, e_vscf, zpe_vmp2, vscf_it, out);
+
     free(h1_mo), free(v2_mo), free(q_nodes), free(t_dvr), free(v1), free(v2), free(modals), free(meps);
     return status;
 }
@@ -636,6 +700,7 @@ int gdft_tt_vci_solve(const gdft_blas *bl, const gdft_nmr_pes *pes,
     const int nsweeps = (cfg->n_sweeps > 0) ? cfg->n_sweeps : 4;
     const int nst = (cfg->n_states > 0) ? cfg->n_states : 1;
     const int nth = (nthreads > 1) ? nthreads : 1;
+    (void)nth;
     const gdft_mark am = gdft_arena_mark();
 
     /* Build 1-mode DVR -> modal Hamiltonian H1[k] (d x d) in parallel: O(N_m * d^2 * n_gh) */
