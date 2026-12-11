@@ -4,7 +4,7 @@
 #include "td.h"
 
 enum { XC_CHUNK = 4096,
-    RESP_BATCH = 4,
+    RESP_BATCH = 32,
     TK_BATCH = 32 };
 /* densities below this carry no weight in the quadrature, and their derivatives overflow single precision */
 static const double KERN_CUT = 1e-12;
@@ -720,8 +720,7 @@ int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired
         }
         if ((with_j || with_k) && two_elec(op, len, with_j, with_k))
             return -1;
-        const int ao_xc = with_xc && with_j && !triplet;
-        if (with_xc && !ao_xc) {
+        if (with_xc) {
             const double *occ[1] = { op->occ }, *left[1] = { op->left };
             double *out[1] = { op->xcout };
             const int64_t no[1] = { o };
@@ -729,17 +728,6 @@ int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired
                     op->map[triplet], op->nthreads, RESP_BATCH, out))
                 return -1;
             bl->dgemm(101, 111, 111, len * o, v, n, 1.0, op->xcout, n, op->virt, v, 0.0, xc, v);
-        } else if (ao_xc) {
-            const gdft_mark tmark = gdft_arena_mark();
-            double *xcao = gdft_take((size_t)(len * nn) * sizeof(double));
-            if (gdft_xc_resp_ao(&op->m->xc_basis, &op->grid->xc_grid, bl, op->job->func->level, 1, len, op->sym,
-                    op->map[triplet], op->nthreads, RESP_BATCH, xcao)) {
-                gdft_arena_free(tmark);
-                return -1;
-            }
-            for (int64_t e = 0; e < len * nn; e++)
-                op->coul[e] += 0.5 * xcao[e];
-            gdft_arena_free(tmark);
         }
         const int use_mo_k = with_k && op->w->dfb && op->hyb != 0.0 && op->b_oo != NULL && op->b_ov != NULL;
         const int has_lr_k = with_k && op->w->dfb && op->hyb_lr != 0.0 && op->w->df_lr.store != NULL;
@@ -760,7 +748,7 @@ int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired
         if (use_mo_k && td_ex_mo(op, len, x, paired, dir, tr))
             return -1;
         const double cx = with_k ? 1.0 : 0.0, *j = with_j ? coul : NULL, *k = with_k ? dir : NULL, *kt = with_k ? tr : NULL;
-        const double *f = (with_xc && !ao_xc) ? xc : NULL;
+        const double *f = with_xc ? xc : NULL;
         if (!paired) {
             gdft_mo_comb(len, dim, op->nthreads, op->gaps, x, 2.0, j, -cx, k, 0.0, NULL, 1.0, f, sum + first * dim);
         } else {

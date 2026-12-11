@@ -303,29 +303,6 @@ static int nlr_mv_static_amb(void *vctx, int64_t nvec, const double *x, double *
     return nlr_apply_amb(mc->ctx, nvec, x, ax);
 }
 
-/* Pure-DFT reduced ov-dimensional symmetric operator: [(A + B) - w^2 (A - B)^-1] u+. */
-static int nlr_mv_dyn_pure(void *vctx, int64_t nvec, const double *x, double *ax) {
-    nlr_mv_ctx *mc = (nlr_mv_ctx *)vctx;
-    nlr_ctx *ctx = mc->ctx;
-    const int64_t ov = ctx->ov;
-    const double w2 = mc->omega * mc->omega;
-    const double flr = ctx->cfg.diag_flr;
-    const int rc = td_apply(&ctx->op, nvec, x, 0, 1, ax, NULL);
-    if (!rc) {
-        const double *gaps = ctx->op.gaps;
-        for (int64_t c = 0; c < nvec; c++) {
-            const double *xc = x + c * ov;
-            double *oc = ax + c * ov;
-            for (int64_t k = 0; k < ov; k++) {
-                const double g = gaps[k];
-                if (fabs(g) > flr)
-                    oc[k] -= (w2 / g) * xc[k];
-            }
-        }
-    }
-    return rc;
-}
-
 /* Coupled 2*ov real symmetric operator: [A+B, -w I; -w I, A-B] [u+; u-]. */
 static int nlr_mv_dyn(void *vctx, int64_t nvec, const double *x, double *ax) {
     nlr_mv_ctx *mc = (nlr_mv_ctx *)vctx;
@@ -430,6 +407,490 @@ static void nlr_krylov_cfg(const nlr_ctx *ctx, int symmetric, int64_t dim, gdft_
     lcfg->nthreads = ctx->nth;
 }
 
+/* Matrix-free Hartree/RPA operator: [(gaps - w^2 / gaps) + 4 K_J] x (no XC grid sweep). */
+static int nlr_mv_coul_only(void *vctx, int64_t nvec, const double *x, double *ax) {
+    nlr_mv_ctx *mc = (nlr_mv_ctx *)vctx;
+    nlr_ctx *ctx = mc->ctx;
+    td_op *op = &ctx->op;
+    const gdft_blas *bl = ctx->sjob.bl;
+    const gdft_wfn *w = &ctx->w;
+    const int64_t n = op->n, o = op->o, v = op->v, nn = n * n, dim = o * v;
+    const double w2 = mc->omega * mc->omega, flr = ctx->cfg.diag_flr;
+    const double *gaps = op->gaps;
+    const gdft_mark mk = gdft_arena_mark();
+    double *mo_tmp = gdft_take((size_t)(n * o) * sizeof(double));
+    double *coul_ov = gdft_take((size_t)(op->cap * dim) * sizeof(double));
+    if (!mo_tmp || !coul_ov) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t first = 0; first < nvec; first += op->cap) {
+        const int64_t len = nvec - first < op->cap ? nvec - first : op->cap;
+        const double *xc = x + first * dim;
+        bl->dgemm(_ROW, _NT, _TR, len * o, n, v, 1.0, xc, v, op->virt, v, 0.0, op->left, n);
+        for (int64_t c = 0; c < len; c++) {
+            bl->dgemm(_ROW, _NT, _NT, n, n, o, 1.0, op->occ, o, op->left + c * o * n, n, 0.0, op->tmp, n);
+            double *restrict sc = op->sym + c * nn;
+            for (int64_t a = 0; a < n; a++)
+                for (int64_t b = 0; b < n; b++)
+                    sc[a * n + b] = 0.5 * (op->tmp[a * n + b] + op->tmp[b * n + a]);
+        }
+        if (!w->dfb) {
+            double *jk = gdft_take((size_t)(3 * len * nn) * sizeof(double));
+            if (!jk) {
+                gdft_arena_free(mk);
+                return -1;
+            }
+            ctx->sjob.ref->resp(w->ref, op->sym, op->sym, op->sym, len, 0, jk);
+            memcpy(op->coul, jk, (size_t)(len * nn) * sizeof(double));
+        } else {
+            gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, op->sym, len, NULL, op->coul, op->nthreads);
+            if (w->solv && gdft_solv_resp(w->solv, op->m, len, op->sym, op->coul, op->noneq && !op->static_resp)) {
+                gdft_arena_free(mk);
+                return -1;
+            }
+        }
+        for (int64_t c = 0; c < len; c++) {
+            bl->dgemm(_ROW, _NT, _NT, n, o, n, 1.0, op->coul + c * nn, n, op->occ, o, 0.0, mo_tmp, o);
+            bl->dgemm(_ROW, _TR, _NT, o, v, n, 1.0, mo_tmp, o, op->virt, v, 0.0, coul_ov + c * dim, v);
+        }
+        for (int64_t c = 0; c < len; c++) {
+            const double *xin = xc + c * dim;
+            const double *jov = coul_ov + c * dim;
+            double *out = ax + (first + c) * dim;
+            for (int64_t k = 0; k < dim; k++) {
+                const double g = gaps[k];
+                const double d = (w2 != 0.0 && fabs(g) > flr) ? (g - w2 / g) : g;
+                out[k] = d * xin[k] + 4.0 * jov[k];
+            }
+        }
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* Solve m x m dense linear system A * X = B (A is m x m row-major, B is nrhs x m row-major) with partial pivoting. */
+static int nlr_lu_solve(int64_t m, int64_t nrhs, double *a, double *b) {
+    for (int64_t k = 0; k < m; k++) {
+        int64_t piv = k;
+        double best = fabs(a[k * m + k]);
+        for (int64_t i = k + 1; i < m; i++) {
+            const double v = fabs(a[i * m + k]);
+            if (v > best) {
+                best = v;
+                piv = i;
+            }
+        }
+        if (best < 1e-15)
+            return -1;
+        if (piv != k) {
+            for (int64_t j = k; j < m; j++) {
+                const double t = a[k * m + j];
+                a[k * m + j] = a[piv * m + j];
+                a[piv * m + j] = t;
+            }
+            for (int64_t r = 0; r < nrhs; r++) {
+                const double t = b[r * m + k];
+                b[r * m + k] = b[r * m + piv];
+                b[r * m + piv] = t;
+            }
+        }
+        const double inv = 1.0 / a[k * m + k];
+        for (int64_t i = k + 1; i < m; i++) {
+            const double fac = a[i * m + k] * inv;
+            if (fac == 0.0)
+                continue;
+            for (int64_t j = k + 1; j < m; j++)
+                a[i * m + j] -= fac * a[k * m + j];
+            for (int64_t r = 0; r < nrhs; r++)
+                b[r * m + i] -= fac * b[r * m + k];
+        }
+    }
+    for (int64_t k = m - 1; k >= 0; k--) {
+        const double inv = 1.0 / a[k * m + k];
+        for (int64_t r = 0; r < nrhs; r++) {
+            double s = b[r * m + k];
+            for (int64_t j = k + 1; j < m; j++)
+                s -= a[k * m + j] * b[r * m + j];
+            b[r * m + k] = s * inv;
+        }
+    }
+    return 0;
+}
+
+/* Precondition nact_f residuals r_act via matrix-free Hartree/RPA inner Krylov (D(w) + 4 K_J) z = r. */
+static void nlr_precond_rpa(nlr_ctx *ctx, double omega, int64_t nact_f, const double *diag_f,
+    const double *r_act, gdft_krylov_recycle *coul_rec, double *z_act) {
+    const int64_t ov = ctx->ov;
+    nlr_mv_ctx mc = { ctx, omega, 0.0, 0 };
+    gdft_krylov_lin_cfg pcfg;
+    memset(&pcfg, 0, sizeof(pcfg));
+    pcfg.maxit = 5;
+    pcfg.maxsub = 32 < ov ? 32 : ov;
+    if (pcfg.maxsub < 4)
+        pcfg.maxsub = ov < 4 ? ov : 4;
+    pcfg.tol = 2e-2;
+    pcfg.res_slop = 1e12;
+    pcfg.diag_flr = ctx->cfg.diag_flr;
+    pcfg.dir_flr = ctx->cfg.dir_flr;
+    pcfg.rank_flr = ctx->cfg.rank_flr;
+    pcfg.symmetric = 1;
+    pcfg.nthreads = ctx->nth;
+    const int rc = gdft_krylov_lin(ctx->sjob.bl, ov, nact_f, nlr_mv_coul_only, &mc, diag_f, r_act, &pcfg,
+        coul_rec, z_act, NULL, NULL);
+    int ok = (rc == 0);
+    if (ok) {
+        for (int64_t k = 0; k < nact_f * ov; k++) {
+            if (!isfinite(z_act[k])) {
+                ok = 0;
+                break;
+            }
+        }
+    }
+    if (!ok) {
+        const double flr = ctx->cfg.diag_flr;
+        for (int64_t c = 0; c < nact_f; c++) {
+            for (int64_t k = 0; k < ov; k++) {
+                const double d = diag_f[k];
+                z_act[c * ov + k] = fabs(d) > flr ? r_act[c * ov + k] / d : r_act[c * ov + k];
+            }
+        }
+    }
+}
+
+/* Seed orthonormal S0-scaled subspace (v_bas, w_bas, z_bas, g_ab, g_d) from rec or (seed_v, seed_w). */
+static int64_t nlr_seed_pure_subspace(const gdft_blas *bl, int64_t ov, int64_t cap, double dir_flr,
+    const double *scl0, const double *inv_g2, const gdft_krylov_recycle *rec, int64_t nseed,
+    const double *seed_v, const double *seed_w, double *v_bas, double *w_bas, double *z_bas,
+    double *g_ab, double *g_d, double *h_red) {
+    int64_t m = 0;
+    if (rec && rec->size > 0 && rec->size < cap && rec->basis && rec->prod && rec->red) {
+        m = rec->size;
+        memcpy(v_bas, rec->basis, (size_t)(m * ov) * sizeof(double));
+        memcpy(w_bas, rec->prod, (size_t)(m * ov) * sizeof(double));
+        for (int64_t i = 0; i < m; i++) {
+            const double *vi = v_bas + i * ov;
+            double *zi = z_bas + i * ov;
+            for (int64_t k = 0; k < ov; k++)
+                zi[k] = vi[k] * inv_g2[k];
+            memcpy(g_ab + i * cap, rec->red + i * m, (size_t)m * sizeof(double));
+        }
+        bl->dgemm(_ROW, _NT, _TR, m, m, ov, 1.0, v_bas, ov, z_bas, ov, 0.0, h_red, m);
+        for (int64_t i = 0; i < m; i++)
+            for (int64_t j = 0; j < m; j++)
+                g_d[i * cap + j] = 0.5 * (h_red[i * m + j] + h_red[j * m + i]);
+        return m;
+    }
+    for (int64_t s = 0; s < nseed && m < cap; s++) {
+        double *vs = v_bas + m * ov, *ws = w_bas + m * ov;
+        for (int64_t k = 0; k < ov; k++) {
+            vs[k] = seed_v[s * ov + k] * scl0[k];
+            ws[k] = seed_w[s * ov + k] / scl0[k];
+        }
+        for (int pass = 0; pass < 2; pass++) {
+            for (int64_t j = 0; j < m; j++) {
+                const double *vj = v_bas + j * ov, *wj = w_bas + j * ov;
+                double dot = 0.0;
+                for (int64_t k = 0; k < ov; k++)
+                    dot += vj[k] * vs[k];
+                for (int64_t k = 0; k < ov; k++) {
+                    vs[k] -= dot * vj[k];
+                    ws[k] -= dot * wj[k];
+                }
+            }
+        }
+        double n2 = 0.0;
+        for (int64_t k = 0; k < ov; k++)
+            n2 += vs[k] * vs[k];
+        const double nrm = sqrt(n2);
+        if (nrm > dir_flr) {
+            const double inv = 1.0 / nrm;
+            double *zs = z_bas + m * ov;
+            for (int64_t k = 0; k < ov; k++) {
+                vs[k] *= inv;
+                ws[k] *= inv;
+                zs[k] = vs[k] * inv_g2[k];
+            }
+            m++;
+        }
+    }
+    if (m > 0) {
+        bl->dgemm(_ROW, _NT, _TR, m, m, ov, 1.0, v_bas, ov, w_bas, ov, 0.0, h_red, m);
+        for (int64_t i = 0; i < m; i++)
+            for (int64_t j = 0; j < m; j++)
+                g_ab[i * cap + j] = h_red[i * m + j];
+        bl->dgemm(_ROW, _NT, _TR, m, m, ov, 1.0, v_bas, ov, z_bas, ov, 0.0, h_red, m);
+        for (int64_t i = 0; i < m; i++)
+            for (int64_t j = 0; j < m; j++)
+                g_d[i * cap + j] = 0.5 * (h_red[i * m + j] + h_red[j * m + i]);
+    }
+    return m;
+}
+
+/* Update projected Gram matrices g_ab = V^T W (exact unsymmetrized) and g_d = V^T Z for got new basis vectors. */
+static void nlr_pure_update_gram(const gdft_blas *bl, int64_t ov, int64_t cap, int64_t m, int64_t got,
+    const double *v_bas, const double *w_bas, const double *z_bas, double *blk_g, double *g_ab, double *g_d) {
+    const int64_t tot = m + got;
+    bl->dgemm(_ROW, _NT, _TR, tot, got, ov, 1.0, v_bas, ov, w_bas + m * ov, ov, 0.0, blk_g, got);
+    for (int64_t i = 0; i < tot; i++)
+        for (int64_t j = 0; j < got; j++)
+            g_ab[i * cap + (m + j)] = blk_g[i * got + j];
+    if (m > 0) {
+        bl->dgemm(_ROW, _NT, _TR, got, m, ov, 1.0, v_bas + m * ov, ov, w_bas, ov, 0.0, blk_g, m);
+        for (int64_t j = 0; j < got; j++)
+            for (int64_t i = 0; i < m; i++)
+                g_ab[(m + j) * cap + i] = blk_g[j * m + i];
+    }
+    bl->dgemm(_ROW, _NT, _TR, tot, got, ov, 1.0, v_bas, ov, z_bas + m * ov, ov, 0.0, blk_g, got);
+    for (int64_t i = 0; i < tot; i++)
+        for (int64_t j = 0; j < got; j++) {
+            const double val = blk_g[i * got + j];
+            g_d[i * cap + (m + j)] = val;
+            if (i < m)
+                g_d[(m + j) * cap + i] = val;
+        }
+}
+
+/* Unified Hartree/RPA-preconditioned shared-operator multi-frequency Krylov solver for pure DFT.
+ * Works in S = sqrt(gaps) scaled coordinates so S^-1 (A+B) S^-1 has unit orbital-gap diagonal.
+ * Solves [(A + B) - freqs[f]^2 * D^-1] u_p[f] = rhs_f[f] for all f = 0..nfreq-1 simultaneously. */
+static int nlr_solve_pure_multi(nlr_ctx *ctx, int nfreq, const double *freqs, const int64_t *nrhs_f,
+    const double *const *rhs_f, gdft_krylov_recycle *rec, int64_t nseed, const double *seed_v,
+    const double *seed_w, double **u_p_out) {
+    GDFT_SPAN_FN("excited");
+    const gdft_blas *bl = ctx->sjob.bl;
+    const int64_t ov = ctx->ov;
+    const double flr = ctx->cfg.diag_flr;
+    const double *gaps = ctx->op.gaps;
+    gdft_krylov_lin_cfg lcfg;
+    nlr_krylov_cfg(ctx, 1, ov, &lcfg);
+    int64_t tot_rhs = 0;
+    for (int f = 0; f < nfreq; f++)
+        tot_rhs += nrhs_f[f];
+    int64_t cap = lcfg.maxsub + nseed + tot_rhs * 4;
+    if (cap > ov)
+        cap = ov;
+    if (cap < 8)
+        cap = ov < 8 ? ov : 8;
+    const int64_t max_batch = ctx->cfg.op_cap > 0 ? ctx->cfg.op_cap : 16;
+    const int64_t crec_cap = ov < 32 ? ov : 32;
+
+    const gdft_mark mk = gdft_arena_mark();
+    double *scl0 = gdft_take((size_t)ov * sizeof(double));
+    double *inv_g2 = gdft_take((size_t)ov * sizeof(double));
+    double *b_scl = gdft_take((size_t)(tot_rhs * ov) * sizeof(double));
+    double *v_bas = gdft_take((size_t)(cap * ov) * sizeof(double));
+    double *w_bas = gdft_take((size_t)(cap * ov) * sizeof(double));
+    double *z_bas = gdft_take((size_t)(cap * ov) * sizeof(double));
+    double *g_ab = gdft_take_zeros((size_t)(cap * cap) * sizeof(double));
+    double *g_d = gdft_take_zeros((size_t)(cap * cap) * sizeof(double));
+    double *h_red = gdft_take((size_t)(cap * cap) * sizeof(double));
+    double *blk_g = gdft_take((size_t)(cap * max_batch) * sizeof(double));
+    double *c_all = gdft_take_zeros((size_t)(tot_rhs * cap) * sizeof(double));
+    double *r_all = gdft_take((size_t)(tot_rhs * ov) * sizeof(double));
+    double *diag_all = gdft_take((size_t)(nfreq * ov) * sizeof(double));
+    double *scl_rat = gdft_take((size_t)(nfreq * ov) * sizeof(double));
+    double *rhs_nrm = gdft_take((size_t)tot_rhs * sizeof(double));
+    double *cand = gdft_take((size_t)(tot_rhs * ov) * sizeof(double));
+    double *dirs = gdft_take((size_t)(tot_rhs * ov) * sizeof(double));
+    double *x_mv = gdft_take((size_t)(max_batch * ov) * sizeof(double));
+    double *r_act = gdft_take((size_t)(tot_rhs * ov) * sizeof(double));
+    double *z_act = gdft_take((size_t)(tot_rhs * ov) * sizeof(double));
+    gdft_krylov_recycle *crec = gdft_take_zeros((size_t)nfreq * sizeof(gdft_krylov_recycle));
+    double *crec_b = gdft_take((size_t)((int64_t)nfreq * crec_cap * ov) * sizeof(double));
+    double *crec_p = gdft_take((size_t)((int64_t)nfreq * crec_cap * ov) * sizeof(double));
+    double *crec_r = gdft_take((size_t)((int64_t)nfreq * crec_cap * crec_cap) * sizeof(double));
+    if (!scl0 || !inv_g2 || !b_scl || !v_bas || !w_bas || !z_bas || !g_ab || !g_d || !h_red || !blk_g || !c_all
+        || !r_all || !diag_all || !scl_rat || !rhs_nrm || !cand || !dirs || !x_mv || !r_act || !z_act || !crec
+        || !crec_b || !crec_p || !crec_r) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+
+    for (int64_t k = 0; k < ov; k++) {
+        const double ag = fabs(gaps[k]);
+        const double sg = ag > flr ? ag : flr;
+        scl0[k] = sqrt(sg);
+        inv_g2[k] = ag > flr ? (1.0 / (gaps[k] * sg)) : 0.0;
+    }
+
+    int64_t roff = 0;
+    for (int f = 0; f < nfreq; f++) {
+        crec[f].cap = crec_cap;
+        crec[f].basis = crec_b + (int64_t)f * crec_cap * ov;
+        crec[f].prod = crec_p + (int64_t)f * crec_cap * ov;
+        crec[f].red = crec_r + (int64_t)f * crec_cap * crec_cap;
+        const double w2 = freqs[f] * freqs[f];
+        double *df = diag_all + (int64_t)f * ov, *sr = scl_rat + (int64_t)f * ov;
+        for (int64_t k = 0; k < ov; k++) {
+            const double g = gaps[k];
+            const double d = (w2 != 0.0 && fabs(g) > flr) ? (g - w2 / g) : g;
+            df[k] = d;
+            const double ad = fabs(d);
+            sr[k] = scl0[k] / sqrt(ad > flr ? ad : flr);
+        }
+        for (int64_t c = 0; c < nrhs_f[f]; c++) {
+            const double *bc = rhs_f[f] + c * ov;
+            double *bs = b_scl + (roff + c) * ov;
+            double n2 = 0.0;
+            for (int64_t k = 0; k < ov; k++) {
+                bs[k] = bc[k] / scl0[k];
+                const double t = bs[k] * sr[k];
+                n2 += t * t;
+            }
+            rhs_nrm[roff + c] = 1.0 + sqrt(n2);
+            memcpy(r_all + (roff + c) * ov, bs, (size_t)ov * sizeof(double));
+        }
+        roff += nrhs_f[f];
+    }
+
+    int64_t m = nlr_seed_pure_subspace(bl, ov, cap, lcfg.dir_flr, scl0, inv_g2, rec, nseed, seed_v, seed_w,
+        v_bas, w_bas, z_bas, g_ab, g_d, h_red);
+
+    int status = 0, stag = 0;
+    double best_res = 1e30;
+    for (int it = 0; it <= lcfg.maxit && !status; it++) {
+        if (m > 0) {
+            roff = 0;
+            for (int f = 0; f < nfreq; f++) {
+                const int64_t nf = nrhs_f[f];
+                const double w2 = freqs[f] * freqs[f];
+                double *cf = c_all + roff * cap;
+                for (int64_t i = 0; i < m; i++)
+                    for (int64_t j = 0; j < m; j++)
+                        h_red[i * m + j] = g_ab[i * cap + j] - w2 * g_d[i * cap + j];
+                const double *bf = b_scl + roff * ov;
+                bl->dgemm(_ROW, _NT, _TR, nf, m, ov, 1.0, bf, ov, v_bas, ov, 0.0, cf, m);
+                if (nlr_lu_solve(m, nf, h_red, cf) != 0) {
+                    status = -1;
+                    break;
+                }
+                double *rf = r_all + roff * ov;
+                memcpy(rf, bf, (size_t)(nf * ov) * sizeof(double));
+                bl->dgemm(_ROW, _NT, _NT, nf, ov, m, -1.0, cf, m, w_bas, ov, 1.0, rf, ov);
+                if (w2 != 0.0)
+                    bl->dgemm(_ROW, _NT, _NT, nf, ov, m, w2, cf, m, z_bas, ov, 1.0, rf, ov);
+                roff += nf;
+            }
+            if (status)
+                break;
+        }
+        if (it == lcfg.maxit)
+            break;
+
+        int64_t ncand = 0;
+        double max_rel = 0.0;
+        roff = 0;
+        for (int f = 0; f < nfreq; f++) {
+            const int64_t nf = nrhs_f[f];
+            const double *sr = scl_rat + (int64_t)f * ov, *df = diag_all + (int64_t)f * ov;
+            int64_t nact_f = 0;
+            for (int64_t c = 0; c < nf; c++) {
+                const double *rc_v = r_all + (roff + c) * ov;
+                double n2 = 0.0;
+                for (int64_t k = 0; k < ov; k++) {
+                    const double t = rc_v[k] * sr[k];
+                    n2 += t * t;
+                }
+                const double rk = sqrt(n2);
+                const double rel = rk / rhs_nrm[roff + c];
+                if (rel > max_rel)
+                    max_rel = rel;
+                if (rk <= lcfg.tol * rhs_nrm[roff + c])
+                    continue;
+                const double inv = 1.0 / rk;
+                double *dst = r_act + nact_f * ov;
+                for (int64_t k = 0; k < ov; k++)
+                    dst[k] = rc_v[k] * scl0[k] * inv;
+                nact_f++;
+            }
+            if (nact_f > 0) {
+                nlr_precond_rpa(ctx, freqs[f], nact_f, df, r_act, &crec[f], z_act);
+                for (int64_t c = 0; c < nact_f && ncand < max_batch; c++) {
+                    double *dst = cand + ncand * ov;
+                    const double *src = z_act + c * ov;
+                    for (int64_t k = 0; k < ov; k++)
+                        dst[k] = src[k] * scl0[k];
+                    ncand++;
+                }
+            }
+            roff += nf;
+        }
+        if (ncand == 0)
+            break;
+        if (max_rel < best_res * 0.99) {
+            best_res = max_rel;
+            stag = 0;
+        } else if (max_rel <= lcfg.res_slop * lcfg.tol && ++stag >= 3) {
+            break;
+        }
+        int64_t got = 0;
+        status = gdft_krylov_orth(bl, ncand, m, ov, lcfg.dir_flr, lcfg.rank_flr, cand, v_bas, dirs, &got);
+        if (status || got == 0)
+            break;
+        if (m + got > cap)
+            got = cap - m;
+        if (got <= 0)
+            break;
+        memcpy(v_bas + m * ov, dirs, (size_t)(got * ov) * sizeof(double));
+        for (int64_t c = 0; c < got; c++) {
+            const double *vc = dirs + c * ov;
+            double *xc = x_mv + c * ov;
+            for (int64_t k = 0; k < ov; k++)
+                xc[k] = vc[k] / scl0[k];
+        }
+        status = td_apply(&ctx->op, got, x_mv, 0, 1, w_bas + m * ov, NULL);
+        if (status)
+            break;
+        for (int64_t c = 0; c < got; c++) {
+            const double *vc = v_bas + (m + c) * ov;
+            double *wc = w_bas + (m + c) * ov, *zc = z_bas + (m + c) * ov;
+            for (int64_t k = 0; k < ov; k++) {
+                wc[k] /= scl0[k];
+                zc[k] = vc[k] * inv_g2[k];
+            }
+        }
+        nlr_pure_update_gram(bl, ov, cap, m, got, v_bas, w_bas, z_bas, blk_g, g_ab, g_d);
+        m += got;
+    }
+
+    if (!status && m > 0) {
+        roff = 0;
+        for (int f = 0; f < nfreq; f++) {
+            const int64_t nf = nrhs_f[f];
+            const double *sr = scl_rat + (int64_t)f * ov, *cf = c_all + roff * cap;
+            bl->dgemm(_ROW, _NT, _NT, nf, ov, m, 1.0, cf, m, v_bas, ov, 0.0, u_p_out[f], ov);
+            for (int64_t c = 0; c < nf; c++) {
+                double *uc = u_p_out[f] + c * ov;
+                for (int64_t k = 0; k < ov; k++)
+                    uc[k] /= scl0[k];
+                const double *rc_v = r_all + (roff + c) * ov;
+                double n2 = 0.0;
+                for (int64_t k = 0; k < ov; k++) {
+                    const double t = rc_v[k] * sr[k];
+                    n2 += t * t;
+                }
+                if (sqrt(n2) > lcfg.res_slop * lcfg.tol * rhs_nrm[roff + c])
+                    status = -1;
+            }
+            roff += nf;
+        }
+        if (!status && rec && rec->basis && rec->prod && rec->red && rec->cap > 0) {
+            const int64_t keep = m < rec->cap ? m : rec->cap;
+            memcpy(rec->basis, v_bas, (size_t)(keep * ov) * sizeof(double));
+            memcpy(rec->prod, w_bas, (size_t)(keep * ov) * sizeof(double));
+            for (int64_t i = 0; i < keep; i++)
+                memcpy(rec->red + i * keep, g_ab + i * cap, (size_t)keep * sizeof(double));
+            rec->size = keep;
+        }
+    } else if (!status) {
+        for (int f = 0; f < nfreq; f++)
+            memset(u_p_out[f], 0, (size_t)(nrhs_f[f] * ov) * sizeof(double));
+    }
+    gdft_arena_free(mk);
+    return status;
+}
+
 /* Solve TD-CPHF for nrhs perturbations h_ov (nrhs, ov) at frequency omega.
  * antisym == 0: real symmetric operator (RHS = (-h_ov, 0)).
  * antisym == 1: real antisymmetric operator (RHS = (0, -h_ov)).
@@ -470,6 +931,14 @@ static int nlr_solve_tdcphf(nlr_ctx *ctx, int64_t nrhs, const double *h_ov, doub
             return rc;
         }
         memset(u_m, 0, (size_t)(nrhs * ov) * sizeof(double));
+        if (!nlr_has_ex(ctx)) {
+            const double f0 = 0.0;
+            const double *r0 = rhs;
+            double *u0 = u_p;
+            const int rc = nlr_solve_pure_multi(ctx, 1, &f0, &nrhs, &r0, rec, 0, NULL, NULL, &u0);
+            gdft_arena_free(mk);
+            return rc;
+        }
         nlr_mv_ctx mc = { ctx, 0.0, 0.0, 0 };
         gdft_krylov_lin_cfg lcfg;
         nlr_krylov_cfg(ctx, 1, ov, &lcfg);
@@ -499,11 +968,9 @@ static int nlr_solve_tdcphf(nlr_ctx *ctx, int64_t nrhs, const double *h_ov, doub
                     rhs[c * ov + k] = antisym ? (fabs(g) > flr ? (-omega * h / g) : 0.0) : -h;
                 }
             }
-            nlr_mv_ctx mc = { ctx, omega, 0.0, antisym };
-            gdft_krylov_lin_cfg lcfg;
-            nlr_krylov_cfg(ctx, 1, ov, &lcfg);
-            const int rc = gdft_krylov_lin(ctx->sjob.bl, ov, nrhs, nlr_mv_dyn_pure, &mc, diag, rhs, &lcfg, rec, u_p,
-                NULL, NULL);
+            const double *r0 = rhs;
+            double *u0 = u_p;
+            const int rc = nlr_solve_pure_multi(ctx, 1, &omega, &nrhs, &r0, rec, 0, NULL, NULL, &u0);
             if (!rc) {
                 for (int64_t c = 0; c < nrhs; c++) {
                     for (int64_t k = 0; k < ov; k++) {
@@ -1052,6 +1519,84 @@ static int nlr_xc4_table(nlr_ctx *ctx, const nlr_pert p1[3], double xc4_tbl[6][6
 }
 
 /* Prepare all 3 Cartesian electric-dipole first-order perturbations at frequency omega. */
+/* Populate nf sets of Cartesian dipole responses p_list[f][0..2] with ONE batched nlr_fock_ov_ao_batch sweep. */
+static int nlr_finish_dipole_batch(nlr_ctx *ctx, int nf, const double *r_oo, const double *r_vv, const double *r_ov,
+    int need_fov, const double *const *up_list, const double *const *um_list, nlr_pert *const *p_list,
+    double *const *alpha_list) {
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v, ov = ctx->ov, nn = n * n, cnt = (int64_t)nf * 3;
+    const int is_dft = ctx->sjob.func->is_dft;
+    const gdft_mark tmk = gdft_arena_mark();
+    double *x_all = gdft_take((size_t)(cnt * ov) * sizeof(double));
+    double *y_all = gdft_take((size_t)(cnt * ov) * sizeof(double));
+    double *d_all = gdft_take((size_t)(cnt * nn) * sizeof(double));
+    double *g_all = gdft_take((size_t)(cnt * nn) * sizeof(double));
+    if (!x_all || !y_all || !d_all || !g_all) {
+        gdft_arena_free(tmk);
+        return -1;
+    }
+    for (int f = 0; f < nf; f++) {
+        const double *u_p_all = up_list[f], *u_m_all = um_list[f];
+        nlr_pert *p = p_list[f];
+        double *alpha_out = alpha_list ? alpha_list[f] : NULL;
+        if (alpha_out) {
+            for (int a = 0; a < 3; a++) {
+                for (int b = 0; b < 3; b++) {
+                    double dot = 0.0;
+                    const double *ra = r_ov + a * ov, *ub = u_p_all + b * ov;
+                    for (int64_t k = 0; k < ov; k++)
+                        dot += ra[k] * ub[k];
+                    alpha_out[3 * a + b] = -4.0 * dot;
+                }
+            }
+        }
+        for (int a = 0; a < 3; a++) {
+            const int64_t idx = (int64_t)f * 3 + a;
+            const double *up = u_p_all + a * ov, *um = u_m_all + a * ov;
+            memcpy(p[a].u_p, up, (size_t)ov * sizeof(double));
+            memcpy(p[a].u_m, um, (size_t)ov * sizeof(double));
+            for (int64_t k = 0; k < ov; k++) {
+                p[a].x[k] = x_all[idx * ov + k] = up[k] + um[k];
+                p[a].y[k] = y_all[idx * ov + k] = up[k] - um[k];
+            }
+            if (nlr_dens_sym_ov(ctx, p[a].u_p, p[a].d_sym) != 0) {
+                gdft_arena_free(tmk);
+                return -1;
+            }
+            memcpy(d_all + idx * nn, p[a].d_sym, (size_t)nn * sizeof(double));
+        }
+    }
+    if (nlr_fock_ov_ao_batch(ctx, cnt, x_all, y_all, d_all, g_all) != 0) {
+        gdft_arena_free(tmk);
+        return -1;
+    }
+    for (int f = 0; f < nf; f++) {
+        nlr_pert *p = p_list[f];
+        for (int a = 0; a < 3; a++) {
+            const int64_t idx = (int64_t)f * 3 + a;
+            if (nlr_ao_mo(ctx, g_all + idx * nn, 0, p[a].f_oo, p[a].f_vv, need_fov ? p[a].f_ov : NULL) != 0) {
+                gdft_arena_free(tmk);
+                return -1;
+            }
+            for (int64_t k = 0; k < o * o; k++)
+                p[a].f_oo[k] += r_oo[a * o * o + k];
+            for (int64_t k = 0; k < v * v; k++)
+                p[a].f_vv[k] += r_vv[a * v * v + k];
+            if (need_fov && p[a].f_ov) {
+                for (int64_t k = 0; k < ov; k++)
+                    p[a].f_ov[k] += r_ov[a * ov + k];
+            }
+            if (is_dft && p[a].rho) {
+                if (nlr_xc_grid_dens(ctx, p[a].d_sym, p[a].rho) != 0) {
+                    gdft_arena_free(tmk);
+                    return -1;
+                }
+            }
+        }
+    }
+    gdft_arena_free(tmk);
+    return 0;
+}
+
 static int nlr_prep_dipole_resp(nlr_ctx *ctx, const double *r_ao, const double *r_oo, const double *r_vv,
     const double *r_ov, double omega, int need_fov, gdft_krylov_recycle *rec, nlr_pert p[3], double alpha_out[9]) {
     const int64_t n = ctx->n, o = ctx->o, v = ctx->v, ov = ctx->ov, nn = n * n;
@@ -1249,26 +1794,79 @@ int gdft_nlr_beta(const gdft_job *job, const gdft_nlr_cfg *cfg, double omega1, d
     const int same_s2 = fabs(ws - w2) < ctx.cfg.freq_eq;
 
     int rc = nlr_alloc_pert(&ctx, 0, p_w1);
-    if (!rc)
-        rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, w1, 0, NULL, p_w1, out->alpha_w1);
-    if (!rc) {
-        if (same_21) {
-            memcpy(out->alpha_w2, out->alpha_w1, 9 * sizeof(double));
-        } else {
-            rc = nlr_alloc_pert(&ctx, 0, p_w2);
+    if (!rc && !same_21)
+        rc = nlr_alloc_pert(&ctx, 0, p_w2);
+    if (!rc && !same_s1 && !same_s2)
+        rc = nlr_alloc_pert(&ctx, 0, p_ws);
+    if (!rc && !nlr_has_ex(&ctx) && ctx.cfg.damping == 0.0 && (!same_21 || !same_s1)) {
+        double freqs[3];
+        int64_t nrhs_f[3];
+        const double *rhs_f[3];
+        double *up_f[3], *um_f[3];
+        nlr_pert *p_f[3];
+        double *alp_f[3];
+        int nf = 0;
+        double *neg_r = gdft_take((size_t)(3 * ov) * sizeof(double));
+        if (!neg_r)
+            rc = -1;
+        for (int64_t k = 0; k < 3 * ov && !rc; k++)
+            neg_r[k] = -r_ov[k];
+        if (!rc) {
+            freqs[nf] = w1; nrhs_f[nf] = 3; rhs_f[nf] = neg_r; p_f[nf] = p_w1; alp_f[nf] = out->alpha_w1; nf++;
+            if (!same_21) {
+                freqs[nf] = w2; nrhs_f[nf] = 3; rhs_f[nf] = neg_r; p_f[nf] = p_w2; alp_f[nf] = out->alpha_w2; nf++;
+            }
+            if (!same_s1 && !same_s2) {
+                freqs[nf] = ws; nrhs_f[nf] = 3; rhs_f[nf] = neg_r; p_f[nf] = p_ws; alp_f[nf] = out->alpha_ws; nf++;
+            }
+            double *up_buf = gdft_take((size_t)(nf * 3 * ov) * sizeof(double));
+            double *um_buf = gdft_take((size_t)(nf * 3 * ov) * sizeof(double));
+            if (!up_buf || !um_buf)
+                rc = -1;
+            for (int f = 0; f < nf && !rc; f++) {
+                up_f[f] = up_buf + (int64_t)f * 3 * ov;
+                um_f[f] = um_buf + (int64_t)f * 3 * ov;
+            }
+            if (!rc) {
+                ctx.op.static_resp = 0;
+                rc = nlr_solve_pure_multi(&ctx, nf, freqs, nrhs_f, rhs_f, NULL, 0, NULL, NULL, up_f);
+            }
+            for (int f = 0; f < nf && !rc; f++) {
+                const double wf = freqs[f], flr = ctx.cfg.diag_flr;
+                for (int c = 0; c < 3; c++)
+                    for (int64_t k = 0; k < ov; k++) {
+                        const double g = ctx.op.gaps[k];
+                        um_f[f][c * ov + k] = (wf != 0.0 && fabs(g) > flr) ? (wf * up_f[f][c * ov + k] / g) : 0.0;
+                    }
+            }
             if (!rc)
-                rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, w2, 0, NULL, p_w2, out->alpha_w2);
+                rc = nlr_finish_dipole_batch(&ctx, nf, r_oo, r_vv, r_ov, 0, (const double *const *)up_f,
+                    (const double *const *)um_f, p_f, alp_f);
+            if (!rc && same_21)
+                memcpy(out->alpha_w2, out->alpha_w1, 9 * sizeof(double));
+            if (!rc && same_s1)
+                memcpy(out->alpha_ws, out->alpha_w1, 9 * sizeof(double));
+            else if (!rc && same_s2)
+                memcpy(out->alpha_ws, out->alpha_w2, 9 * sizeof(double));
         }
-    }
-    if (!rc) {
-        if (same_s1) {
-            memcpy(out->alpha_ws, out->alpha_w1, 9 * sizeof(double));
-        } else if (same_s2) {
-            memcpy(out->alpha_ws, out->alpha_w2, 9 * sizeof(double));
-        } else {
-            rc = nlr_alloc_pert(&ctx, 0, p_ws);
-            if (!rc)
+    } else {
+        if (!rc)
+            rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, w1, 0, NULL, p_w1, out->alpha_w1);
+        if (!rc) {
+            if (same_21) {
+                memcpy(out->alpha_w2, out->alpha_w1, 9 * sizeof(double));
+            } else {
+                rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, w2, 0, NULL, p_w2, out->alpha_w2);
+            }
+        }
+        if (!rc) {
+            if (same_s1) {
+                memcpy(out->alpha_ws, out->alpha_w1, 9 * sizeof(double));
+            } else if (same_s2) {
+                memcpy(out->alpha_ws, out->alpha_w2, 9 * sizeof(double));
+            } else {
                 rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, ws, 0, NULL, p_ws, out->alpha_ws);
+            }
         }
     }
 
@@ -1724,6 +2322,137 @@ static double nlr_ex_ex_dip(const nlr_ctx *ctx, const double *xk, const double *
     return (oo_x - vv_x) + (oo_y - vv_y);
 }
 
+/* Evaluate Two-Photon Absorption (TPA) tensors and cross sections for want singlet excited states. */
+static int nlr_tpa_eval(nlr_ctx *ctx, int64_t want, const double *energy, const double *x_all, const double *y_all,
+    const double *r_ao, const double *r_oo, const double *r_vv, const double *r_ov, gdft_nlr_spec_res *out) {
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v, ov = ctx->ov, nn = n * n;
+    const int is_dft = ctx->sjob.func->is_dft;
+    const gdft_mark mk = gdft_arena_mark();
+    nlr_pert pf;
+    memset(&pf, 0, sizeof(pf));
+    pf.x = gdft_take((size_t)ov * sizeof(double));
+    pf.y = gdft_take((size_t)ov * sizeof(double));
+    pf.u_p = gdft_take((size_t)ov * sizeof(double));
+    pf.u_m = gdft_take((size_t)ov * sizeof(double));
+    pf.f_oo = gdft_take((size_t)(o * o) * sizeof(double));
+    pf.f_vv = gdft_take((size_t)(v * v) * sizeof(double));
+    pf.d_sym = gdft_take((size_t)nn * sizeof(double));
+    pf.rho = is_dft ? gdft_take_zeros((size_t)(5 * ctx->op.np) * sizeof(double)) : NULL;
+    double *pf_d_all = gdft_take((size_t)(want * nn) * sizeof(double));
+    double *pf_g_all = gdft_take((size_t)(want * nn) * sizeof(double));
+    double *xc_pot = is_dft ? gdft_take_zeros((size_t)(3 * 5 * ctx->op.np) * sizeof(double)) : NULL;
+    nlr_pert pw[3];
+    int rc = 0;
+    if (!pf.x || !pf.y || !pf.u_p || !pf.u_m || !pf.f_oo || !pf.f_vv || !pf.d_sym || !pf_d_all || !pf_g_all
+        || (is_dft && (!pf.rho || !xc_pot)) || nlr_alloc_pert(ctx, 0, pw) != 0)
+        rc = -1;
+
+    for (int64_t s = 0; s < want && !rc; s++) {
+        const double *xs = x_all + s * ov, *ys = y_all + s * ov;
+        for (int64_t k = 0; k < ov; k++)
+            pf.u_p[k] = 0.5 * (xs[k] + ys[k]);
+        rc = nlr_dens_sym_ov(ctx, pf.u_p, pf_d_all + s * nn);
+    }
+    if (!rc)
+        rc = nlr_fock_ov_ao_batch(ctx, want, x_all, y_all, pf_d_all, pf_g_all);
+
+    double *tpa_up = NULL, *tpa_um = NULL;
+    const int batch_tpa = !nlr_has_ex(ctx) && ctx->cfg.damping == 0.0 && want > 0;
+    if (!rc && batch_tpa) {
+        tpa_up = gdft_take((size_t)(want * 3 * ov) * sizeof(double));
+        tpa_um = gdft_take((size_t)(want * 3 * ov) * sizeof(double));
+        double *freqs = gdft_take((size_t)want * sizeof(double));
+        int64_t *nrhs_f = gdft_take((size_t)want * sizeof(int64_t));
+        const double **rhs_f = gdft_take((size_t)want * sizeof(double *));
+        double **up_ptrs = gdft_take((size_t)want * sizeof(double *));
+        double *neg_r = gdft_take((size_t)(3 * ov) * sizeof(double));
+        double *seed_v = gdft_take((size_t)(want * ov) * sizeof(double));
+        double *seed_w = gdft_take((size_t)(want * ov) * sizeof(double));
+        if (!tpa_up || !tpa_um || !freqs || !nrhs_f || !rhs_f || !up_ptrs || !neg_r || !seed_v || !seed_w) {
+            rc = -1;
+        } else {
+            for (int64_t k = 0; k < 3 * ov; k++)
+                neg_r[k] = -r_ov[k];
+            for (int64_t s = 0; s < want; s++) {
+                freqs[s] = 0.5 * energy[s];
+                nrhs_f[s] = 3;
+                rhs_f[s] = neg_r;
+                up_ptrs[s] = tpa_up + s * 3 * ov;
+                const double *xs = x_all + s * ov, *ys = y_all + s * ov;
+                const double ws = energy[s];
+                for (int64_t k = 0; k < ov; k++) {
+                    seed_v[s * ov + k] = xs[k] + ys[k];
+                    seed_w[s * ov + k] = ws * ctx->op.gaps[k] * (xs[k] - ys[k]);
+                }
+            }
+            ctx->op.static_resp = 0;
+            rc = nlr_solve_pure_multi(ctx, (int)want, freqs, nrhs_f, rhs_f, NULL, want, seed_v, seed_w, up_ptrs);
+            for (int64_t s = 0; s < want && !rc; s++) {
+                const double wh = freqs[s], flr = ctx->cfg.diag_flr;
+                for (int c = 0; c < 3; c++)
+                    for (int64_t k = 0; k < ov; k++) {
+                        const double g = ctx->op.gaps[k];
+                        tpa_um[(s * 3 + c) * ov + k] = fabs(g) > flr ? (wh * tpa_up[(s * 3 + c) * ov + k] / g) : 0.0;
+                    }
+            }
+        }
+    }
+
+    for (int64_t s = 0; s < want && !rc; s++) {
+        const double w_half = 0.5 * energy[s];
+        const double *xs = x_all + s * ov, *ys = y_all + s * ov;
+        for (int64_t k = 0; k < ov; k++) {
+            pf.x[k] = xs[k];
+            pf.y[k] = ys[k];
+            pf.u_p[k] = 0.5 * (xs[k] + ys[k]);
+            pf.u_m[k] = 0.5 * (xs[k] - ys[k]);
+        }
+        memcpy(pf.d_sym, pf_d_all + s * nn, (size_t)nn * sizeof(double));
+        rc = nlr_ao_mo(ctx, pf_g_all + s * nn, 0, pf.f_oo, pf.f_vv, NULL);
+        if (!rc && is_dft)
+            rc = nlr_xc_grid_dens(ctx, pf.d_sym, pf.rho);
+        if (!rc) {
+            if (batch_tpa) {
+                const double *up1[1] = { tpa_up + s * 3 * ov }, *um1[1] = { tpa_um + s * 3 * ov };
+                nlr_pert *p1_arr[1] = { pw };
+                rc = nlr_finish_dipole_batch(ctx, 1, r_oo, r_vv, r_ov, 0, up1, um1, p1_arr, NULL);
+            } else {
+                rc = nlr_prep_dipole_resp(ctx, r_ao, r_oo, r_vv, r_ov, w_half, 0, NULL, pw, NULL);
+            }
+        }
+        double s_mat[9] = { 0.0 };
+        if (!rc && is_dft) {
+            const double *fb3[3] = { pw[0].rho, pw[1].rho, pw[2].rho };
+            double *pt3[3] = { xc_pot, xc_pot + 5 * ctx->op.np, xc_pot + 10 * ctx->op.np };
+            rc = nlr_xc3_batch(ctx, pf.rho, 3, fb3, pt3);
+        }
+        for (int a = 0; a < 3 && !rc; a++) {
+            const double *pa_pot = is_dft ? xc_pot + a * 5 * ctx->op.np : NULL;
+            for (int b = a; b < 3 && !rc; b++) {
+                double val = (0.5 * _NLR_SQRT2) * nlr_beta_2n1_elem(ctx, &pf, 1, &pw[a], 0, &pw[b], 0);
+                if (is_dft)
+                    val -= (0.5 * _NLR_SQRT2) * nlr_xc_dot(ctx, pa_pot, pw[b].rho);
+                s_mat[3 * a + b] = val;
+                s_mat[3 * b + a] = val;
+            }
+        }
+        if (!rc) {
+            if (out->tpa_tensor)
+                memcpy(out->tpa_tensor + 9 * s, s_mat, 9 * sizeof(double));
+            const double tr_s = s_mat[0] + s_mat[4] + s_mat[8];
+            double s2 = 0.0;
+            for (int e = 0; e < 9; e++)
+                s2 += s_mat[e] * s_mat[e];
+            if (out->tpa_lin)
+                out->tpa_lin[s] = (tr_s * tr_s + 2.0 * s2) / 15.0;
+            if (out->tpa_circ)
+                out->tpa_circ[s] = (3.0 * s2 - tr_s * tr_s) / 15.0;
+        }
+    }
+    gdft_arena_free(mk);
+    return rc;
+}
+
 int gdft_nlr_tpa_cd(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_spec_res *out) {
     GDFT_SPAN_FN("excited");
     if (!job || !out)
@@ -1825,76 +2554,8 @@ int gdft_nlr_tpa_cd(const gdft_job *job, const gdft_nlr_cfg *cfg, gdft_nlr_spec_
             out->rot_vel[s] = r_v;
     }
 
-    /* Two-Photon Absorption (TPA) via quadratic-response single residue at omega = omega_f / 2. */
-    const int want_tpa = out->tpa_tensor || out->tpa_lin || out->tpa_circ;
-    if (!rc && want_tpa) {
-        const int is_dft = ctx.sjob.func->is_dft;
-        nlr_pert pf;
-        memset(&pf, 0, sizeof(pf));
-        pf.x = gdft_take((size_t)ov * sizeof(double));
-        pf.y = gdft_take((size_t)ov * sizeof(double));
-        pf.u_p = gdft_take((size_t)ov * sizeof(double));
-        pf.u_m = gdft_take((size_t)ov * sizeof(double));
-        pf.f_oo = gdft_take((size_t)(o * o) * sizeof(double));
-        pf.f_vv = gdft_take((size_t)(v * v) * sizeof(double));
-        pf.d_sym = gdft_take((size_t)nn * sizeof(double));
-        pf.rho = is_dft ? gdft_take_zeros((size_t)(5 * ctx.op.np) * sizeof(double)) : NULL;
-        double *g_ao = gdft_take((size_t)nn * sizeof(double));
-        double *xc_pot = is_dft ? gdft_take_zeros((size_t)(5 * ctx.op.np) * sizeof(double)) : NULL;
-        nlr_pert pw[3];
-        if (!pf.x || !pf.y || !pf.u_p || !pf.u_m || !pf.f_oo || !pf.f_vv || !pf.d_sym || !g_ao
-            || (is_dft && (!pf.rho || !xc_pot)) || nlr_alloc_pert(&ctx, 0, pw) != 0)
-            rc = -1;
-
-        for (int64_t s = 0; s < want && !rc; s++) {
-            const double w_half = 0.5 * energy[s];
-            const double *xs = x_all + s * ov;
-            const double *ys = y_all + s * ov;
-            for (int64_t k = 0; k < ov; k++) {
-                pf.x[k] = xs[k];
-                pf.y[k] = ys[k];
-                pf.u_p[k] = 0.5 * (xs[k] + ys[k]);
-                pf.u_m[k] = 0.5 * (xs[k] - ys[k]);
-            }
-            rc = nlr_dens_sym_ov(&ctx, pf.u_p, pf.d_sym);
-            if (!rc)
-                rc = nlr_fock_ov_ao_batch(&ctx, 1, pf.x, pf.y, pf.d_sym, g_ao);
-            if (!rc)
-                rc = nlr_ao_mo(&ctx, g_ao, 0, pf.f_oo, pf.f_vv, NULL);
-            if (!rc && is_dft)
-                rc = nlr_xc_grid_dens(&ctx, pf.d_sym, pf.rho);
-            if (!rc)
-                rc = nlr_prep_dipole_resp(&ctx, r_ao, r_oo, r_vv, r_ov, w_half, 0, NULL, pw, NULL);
-
-            double s_mat[9] = { 0.0 };
-            for (int a = 0; a < 3 && !rc; a++) {
-                if (is_dft)
-                if (!rc) {
-                    const double *fb1[1] = { pw[a].rho }; double *pt1[1] = { xc_pot };
-                    rc = nlr_xc3_batch(&ctx, pf.rho, 1, fb1, pt1);
-                }
-                for (int b = a; b < 3 && !rc; b++) {
-                    double val = (0.5 * _NLR_SQRT2) * nlr_beta_2n1_elem(&ctx, &pf, 1, &pw[a], 0, &pw[b], 0);
-                    if (is_dft)
-                        val -= (0.5 * _NLR_SQRT2) * nlr_xc_dot(&ctx, xc_pot, pw[b].rho);
-                    s_mat[3 * a + b] = val;
-                    s_mat[3 * b + a] = val;
-                }
-            }
-            if (!rc) {
-                if (out->tpa_tensor)
-                    memcpy(out->tpa_tensor + 9 * s, s_mat, 9 * sizeof(double));
-                const double tr_s = s_mat[0] + s_mat[4] + s_mat[8];
-                double s2 = 0.0;
-                for (int e = 0; e < 9; e++)
-                    s2 += s_mat[e] * s_mat[e];
-                if (out->tpa_lin)
-                    out->tpa_lin[s] = (tr_s * tr_s + 2.0 * s2) / 15.0;
-                if (out->tpa_circ)
-                    out->tpa_circ[s] = (3.0 * s2 - tr_s * tr_s) / 15.0;
-            }
-        }
-    }
+    if (!rc && (out->tpa_tensor || out->tpa_lin || out->tpa_circ))
+        rc = nlr_tpa_eval(&ctx, want, energy, x_all, y_all, r_ao, r_oo, r_vv, r_ov, out);
 
     /* MCD Faraday B-terms: static magnetic-dipole response (ground-state mixing) + excited-state manifold mixing. */
     if (!rc && out->mcd_b) {
