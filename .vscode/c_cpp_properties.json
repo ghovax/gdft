@@ -7,7 +7,7 @@
                 "${workspaceFolder}/include/gdft",
                 "${workspaceFolder}/tests",
                 "${workspaceFolder}/app/g16",
-                "$HOME/.cache/gdft/kernels/include"
+                "${env:HOME}/.cache/gdft/kernels/include"
             ],
             "defines": [
                 "G16_BASIS_DIR=\"${workspaceFolder}/basis\""
