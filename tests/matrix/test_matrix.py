@@ -2215,3 +2215,64 @@ def test_td_ris_matrix() -> None:
         )
         exc0 = res.metrics.get("exc_ev_0")
         assert exc0 is not None and np.isfinite(exc0) and exc0 > 0.0
+
+
+def test_veff_loop_cpcm_acn() -> None:
+    """Verify persistent fock_op veff loop and acetonitrile CPCM chelate registration."""
+    mol_by_name = {m.name for m in MOLECULES}
+    calc_by_name = {c.name: c for c in CALCULATIONS}
+    mol_map = {m.name: m for m in MOLECULES}
+    for cname in (
+        "veff_loop_b3lyp",
+        "veff_loop_pbe0",
+        "veff_loop_wb97xd",
+        "veff_loop_m062x",
+        "veff_loop_pbe",
+        "cpcm_acn_b3lyp",
+    ):
+        assert cname in calc_by_name, f"missing calculation: {cname}"
+        assert calc_by_name[cname].pyscf_fn is not None
+
+    expected_pairs = (
+        ("bf2_diket_nh2_no2_0_c1", "veff_loop_b3lyp"),
+        ("malonaldehyde", "veff_loop_b3lyp"),
+        ("bf2_diket_ome_cn_45_c1", "veff_loop_pbe0"),
+        ("uracil", "veff_loop_pbe0"),
+        ("bf2_diket_nh2_cn_45_c1", "veff_loop_wb97xd"),
+        ("glycine_zwit", "veff_loop_wb97xd"),
+        ("bf2_diket_h_no2_90_c1", "veff_loop_m062x"),
+        ("phosphorine", "veff_loop_m062x"),
+        ("bf2_diket_ome_h_90_c1", "veff_loop_pbe"),
+        ("c6h6", "veff_loop_pbe"),
+        ("bf2_diket_nh2_no2_0_c1", "cpcm_acn_b3lyp"),
+        ("bf2_diket_ome_cn_45_c1", "cpcm_acn_b3lyp"),
+        ("bf2_diket_nh2_cn_45_c1", "cpcm_acn_b3lyp"),
+        ("bf2_diket_h_no2_90_c1", "cpcm_acn_b3lyp"),
+        ("bf2_diket_ome_h_90_c1", "cpcm_acn_b3lyp"),
+    )
+    for mname, cname in expected_pairs:
+        assert mname in mol_by_name, f"missing molecule: {mname}"
+        assert calc_by_name[cname].matches(mol_map[mname]), (
+            f"{cname} does not match {mname}"
+        )
+
+    for mname, cname in (
+        ("malonaldehyde", "veff_loop_b3lyp"),
+        ("uracil", "veff_loop_pbe0"),
+        ("glycine_zwit", "veff_loop_wb97xd"),
+        ("phosphorine", "veff_loop_m062x"),
+        ("c6h6", "veff_loop_pbe"),
+    ):
+        res = run_cell(mname, cname, basis_override="sto-3g")
+        assert res.status == "ok", f"{mname}/{cname} failed: {res.error}"
+        assert res.metrics.get("converged") is True
+        assert float(res.metrics.get("veff_err_ha", 1.0)) < 1e-6
+        assert float(res.metrics.get("ecoul_err_ha", 1.0)) < 1e-6
+        assert res.metrics.get("n_evals") == 4
+
+    res_acn = run_cell(
+        "bf2_diket_nh2_no2_0_c1", "cpcm_acn_b3lyp", basis_override="sto-3g"
+    )
+    assert res_acn.status == "ok", f"cpcm_acn_b3lyp failed: {res_acn.error}"
+    assert res_acn.metrics.get("converged") is True
+    assert res_acn.energy_ha is not None

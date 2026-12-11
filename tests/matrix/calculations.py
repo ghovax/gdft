@@ -9003,3 +9003,195 @@ def calc_tddft_wb97xd_chromophore(mol: gdft.Mole, spec: MoleculeSpec) -> dict[st
         "nstates": len(e_ev),
         "s1_ev": float(e_ev[0]),
     }
+
+
+def _rot_trial_dm(mo_coeff: np.ndarray, mo_occ: np.ndarray, angle: float) -> np.ndarray:
+    """Build an idempotent perturbed closed-shell trial density via HOMO-LUMO rotation."""
+    c_mat = np.asarray(mo_coeff, dtype=np.float64)
+    nocc = int(np.sum(np.asarray(mo_occ, dtype=np.float64) > 0.0))
+    c_rot = c_mat.copy()
+    if nocc > 0 and c_mat.shape[1] > nocc:
+        cos_a = float(np.cos(angle))
+        sin_a = float(np.sin(angle))
+        i_occ = nocc - 1
+        i_vir = nocc
+        v_occ = c_mat[:, i_occ].copy()
+        v_vir = c_mat[:, i_vir].copy()
+        c_rot[:, i_occ] = cos_a * v_occ + sin_a * v_vir
+        c_rot[:, i_vir] = -sin_a * v_occ + cos_a * v_vir
+    c_occ = c_rot[:, :nocc]
+    return 2.0 * (c_occ @ c_occ.T)
+
+
+def _pyscf_veff_loop_oracle(xc: str) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        py_xc = "hyb_gga_xc_wb97x_d" if xc == "wb97x-d" else xc
+        mf = _pyscf_mf(m, spec, py_xc, df=True).run()
+        dm0 = mf.make_rdm1()
+        e0 = float(mf.energy_tot(dm=dm0))
+        dmt = _rot_trial_dm(mf.mo_coeff, mf.mo_occ, 0.08)
+        et = float(mf.energy_tot(dm=dmt))
+        return {"energy_ha": e0, "e_trial_ha": et}
+
+    return _oracle
+
+
+def _pyscf_cpcm_acn_oracle(xc: str) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        from pyscf import solvent
+
+        mf = _pyscf_mf(m, spec, xc, df=True).PCM()
+        mf.with_solvent = solvent.PCM(m)
+        mf.with_solvent.method = "C-PCM"
+        mf.with_solvent.eps = 35.69
+        mf = mf.run()
+        return {"energy_ha": float(mf.e_tot)}
+
+    return _oracle
+
+
+def _run_veff_loop(mol: gdft.Mole, xc: str) -> dict[str, Any]:
+    """Run repeated persistent C11 gdft_fock_op get_veff, energy_tot, and get_jk checks."""
+    mf = _make_mf(mol, xc).run()
+    dm0 = mf.make_rdm1()
+    vhf0 = mf.get_veff(mol, dm0)
+    e_tot_dm0 = float(mf.energy_tot(dm=dm0, vhf=vhf0))
+    e_disp = float(mf._c_res.e_disp) if getattr(mf, "_c_res", None) is not None else 0.0
+    veff_err = abs((e_tot_dm0 + e_disp) - float(mf.e_tot))
+    need_k = xc != "pbe"
+    vj0, vk0 = mf.get_jk(mol, dm0, with_j=True, with_k=need_k)
+    ecoul_jk = 0.5 * float(np.sum(dm0 * vj0))
+    ecoul_err = abs(ecoul_jk - float(vhf0.ecoul))
+    if not mf.converged:
+        raise AssertionError(f"SCF failed to converge for {xc}")
+    if veff_err >= 1e-6:
+        raise AssertionError(f"energy_tot mismatch for {xc}: {veff_err:.3e} Ha")
+    if ecoul_err >= 1e-6:
+        raise AssertionError(f"get_jk ecoul mismatch for {xc}: {ecoul_err:.3e} Ha")
+    if need_k and (vk0 is None or not np.all(np.isfinite(vk0))):
+        raise AssertionError(f"non-finite vk from get_jk for {xc}")
+    trial_energies: list[float] = []
+    for angle in (0.04, 0.08, 0.12):
+        dm_k = _rot_trial_dm(mf.mo_coeff, mf.mo_occ, angle)
+        vhf_k = mf.get_veff(mol, dm_k)
+        e_k = float(mf.energy_tot(dm=dm_k, vhf=vhf_k))
+        vj_k, vk_k = mf.get_jk(mol, dm_k, with_j=True, with_k=need_k)
+        if not np.isfinite(e_k) or not np.all(np.isfinite(vhf_k)):
+            raise AssertionError(f"non-finite get_veff trial result for {xc}")
+        if not np.all(np.isfinite(vj_k)):
+            raise AssertionError(f"non-finite vj trial result for {xc}")
+        if need_k and (vk_k is None or not np.all(np.isfinite(vk_k))):
+            raise AssertionError(f"non-finite vk trial result for {xc}")
+        if e_k < e_tot_dm0 - 1e-6:
+            raise AssertionError(
+                f"variational bound violated for {xc}: {e_k:.8f} < {e_tot_dm0:.8f}"
+            )
+        trial_energies.append(e_k)
+    return {
+        "energy_ha": e_tot_dm0,
+        "converged": bool(mf.converged),
+        "veff_err_ha": float(veff_err),
+        "ecoul_err_ha": float(ecoul_err),
+        "e_trial_ha": float(trial_energies[1]),
+        "n_evals": len(trial_energies) + 1,
+    }
+
+
+@register_calc(
+    "veff_loop_b3lyp",
+    category="scf",
+    tags=("gen_stress", "chromophore"),
+    applies=lambda m: m.name in ("bf2_diket_nh2_no2_0_c1", "malonaldehyde"),
+    default_timeout=300.0,
+    cost_rank=24,
+    pyscf_fn=_pyscf_veff_loop_oracle("b3lyp"),
+)
+def calc_veff_loop_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Variational repeated get_veff, energy_tot, and get_jk loop at B3LYP."""
+    del spec
+    return _run_veff_loop(mol, "b3lyp")
+
+
+@register_calc(
+    "veff_loop_pbe0",
+    category="scf",
+    tags=("gen_stress", "chromophore"),
+    applies=lambda m: m.name in ("bf2_diket_ome_cn_45_c1", "uracil"),
+    default_timeout=300.0,
+    cost_rank=25,
+    pyscf_fn=_pyscf_veff_loop_oracle("pbe0"),
+)
+def calc_veff_loop_pbe0(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Variational repeated get_veff, energy_tot, and get_jk loop at PBE0."""
+    del spec
+    return _run_veff_loop(mol, "pbe0")
+
+
+@register_calc(
+    "veff_loop_wb97xd",
+    category="scf",
+    tags=("gen_stress", "chromophore"),
+    applies=lambda m: m.name in ("bf2_diket_nh2_cn_45_c1", "glycine_zwit"),
+    default_timeout=300.0,
+    cost_rank=26,
+    pyscf_fn=_pyscf_veff_loop_oracle("wb97x-d"),
+)
+def calc_veff_loop_wb97xd(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Variational repeated get_veff, energy_tot, and get_jk loop at wB97X-D."""
+    del spec
+    return _run_veff_loop(mol, "wb97x-d")
+
+
+@register_calc(
+    "veff_loop_m062x",
+    category="scf",
+    tags=("gen_stress", "chromophore"),
+    applies=lambda m: m.name in ("bf2_diket_h_no2_90_c1", "phosphorine"),
+    default_timeout=300.0,
+    cost_rank=27,
+    pyscf_fn=_pyscf_veff_loop_oracle("m06-2x"),
+)
+def calc_veff_loop_m062x(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Variational repeated get_veff, energy_tot, and get_jk loop at M06-2X."""
+    del spec
+    return _run_veff_loop(mol, "m06-2x")
+
+
+@register_calc(
+    "veff_loop_pbe",
+    category="scf",
+    tags=("gen_stress", "chromophore"),
+    applies=lambda m: m.name in ("bf2_diket_ome_h_90_c1", "c6h6"),
+    default_timeout=300.0,
+    cost_rank=23,
+    pyscf_fn=_pyscf_veff_loop_oracle("pbe"),
+)
+def calc_veff_loop_pbe(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Variational repeated get_veff, energy_tot, and get_jk loop at PBE."""
+    del spec
+    return _run_veff_loop(mol, "pbe")
+
+
+@register_calc(
+    "cpcm_acn_b3lyp",
+    category="solv",
+    tags=("gen_stress", "chromophore"),
+    applies=lambda m: (
+        m.name
+        in (
+            "bf2_diket_nh2_no2_0_c1",
+            "bf2_diket_ome_cn_45_c1",
+            "bf2_diket_nh2_cn_45_c1",
+            "bf2_diket_h_no2_90_c1",
+            "bf2_diket_ome_h_90_c1",
+        )
+    ),
+    default_timeout=300.0,
+    cost_rank=35,
+    pyscf_fn=_pyscf_cpcm_acn_oracle("b3lyp"),
+)
+def calc_cpcm_acn_b3lyp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Acetonitrile CPCM (eps=35.69) B3LYP single point on BF2-diketonate chelates."""
+    del spec
+    mf = _make_mf(mol, "b3lyp").CPCM(eps=35.69).run()
+    return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
