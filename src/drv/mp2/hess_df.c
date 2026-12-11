@@ -355,7 +355,8 @@ static int mp2_hess_df_resp_c(const mp2_hess_ctx *restrict ctx, const gdft_dfit 
 }
 
 static void mp2_hess_wts0_fit(const mp2_hess_ctx *restrict ctx, const gdft_dfit *d, const double *v2_d,
-    const int64_t *aux_atm, int do_ri, int do_jk, double *wts_0_fit, double *wts_0_aux) {
+    const int64_t *aux_atm, unsigned role, double *wts_0_fit, double *wts_0_aux) {
+    const int do_ri = (role & MP2_DF_RI) != 0, do_jk = (role & MP2_DF_JK) != 0;
     const gdft_wfn *w = ctx->w;
     const gdft_job *job = ctx->job;
     const gdft_grid *grid = ctx->grid;
@@ -517,7 +518,7 @@ typedef struct {
     double *wts_x_fit, *wts_x_aux, *wts_x_all, *first, *keep, *h_resp;
     const double *qaux_keep;
     void *opt;
-    int do_ri, do_jk;
+    unsigned role;
     int64_t ncut, max_na, npair;
     double hyb_f, tol3c;
     double *gn0_all[2], *xk0_pre[2], *yk0_pre[2], *xk_exp[2];
@@ -553,7 +554,7 @@ typedef struct {
     double *wts_x_all = (st)->wts_x_all, *first = (st)->first, *keep = (st)->keep, *h_resp = (st)->h_resp; \
     const double *qaux_keep = (st)->qaux_keep; \
     void *opt = (st)->opt; \
-    const int do_ri = (st)->do_ri, do_jk = (st)->do_jk; \
+    const int do_ri = ((st)->role & MP2_DF_RI) != 0, do_jk = ((st)->role & MP2_DF_JK) != 0; \
     const int64_t ncut = (st)->ncut, max_na = (st)->max_na, npair = (st)->npair; \
     const double hyb_f = (st)->hyb_f, tol3c = (st)->tol3c; \
     double **gn0_all = (st)->gn0_all, **xk0_pre = (st)->xk0_pre, **yk0_pre = (st)->yk0_pre, **xk_exp = (st)->xk_exp; \
@@ -586,7 +587,7 @@ static void mp2_hess_df_3c_precomp(mp2_df3c_st *st) {
     double *const *gamma = ctx->gamma, *const *p_tot = ctx->p_tot;
     const double *wts_0_fit = st->wts_0_fit;
     const int64_t *aux_atm = st->aux_atm;
-    const int do_ri = st->do_ri;
+    const int do_ri = (st->role & MP2_DF_RI) != 0;
     const double hyb_f = st->hyb_f;
         /* Precompute gn0[s] (nfit, os, n) = gamma0[s] * C_v^T once before the x loop */
         double *gn0_all[2] = { NULL, NULL };
@@ -612,7 +613,6 @@ static void mp2_hess_df_3c_precomp(mp2_df3c_st *st) {
                     }
                 }
                 gdft_big_free(gn0_t);
-                (void)0;
             }
         }
         /* Assemble wts_x_all (nx, naux, nn) */
@@ -639,7 +639,6 @@ static void mp2_hess_df_3c_precomp(mp2_df3c_st *st) {
                             atm_contig[B] = 0;
             }
         } else {
-            (void)0;
             atm_p0 = atm_p1 = NULL, atm_contig = NULL;
         }
         /* Pre-pack symmetric upper triangle (mu <= nu) of wts_0_fit for 3.6x faster G^T * wts_0_fit */
@@ -1154,7 +1153,6 @@ static void mp2_hess_df_3c_batch_wtsx(mp2_df3c_st *st, int64_t x0, int64_t xw) {
                 mp2_df_mfitx_hess_add(bl, d, v2_d, aux_atm, atm_p0, atm_p1, atm_contig,
                     natm, nx, m_x_d, -2.0 * hyb_s, nthreads, h_resp + x * nx);
             }
-            (void)0;
             const int64_t e_tile = 1024;
             const int64_t e_nblk = (nn + e_tile - 1) / e_tile;
             if (d->mf.low) { /* the transform of the unperturbed weights moves with the coordinate too: G^T wts_0 */
@@ -1362,8 +1360,9 @@ static void mp2_hess_df_3c_contract(mp2_df3c_st *st, int64_t x0, int64_t xw) {
 #undef MP2_DF3C_UNPACK
 
 static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit *d, const double *v2_d,
-    const int64_t *aux_atm, int do_ri, int do_jk, const double *first_t_cache, const double *c_out,
+    const int64_t *aux_atm, unsigned role, const double *first_t_cache, const double *c_out,
     const double *wts_0_fit, const double *wts_0_aux, double *wts_x_fit, double *wts_x_aux) {
+    const int do_jk = (role & MP2_DF_JK) != 0;
     const gdft_mark fn_mark = gdft_arena_mark();
     int status = 0;
     const gdft_wfn *w = ctx->w;
@@ -1502,7 +1501,6 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                 const int A = (int)nuc->fn_atm[mu];
                 atm_ao_idx[atm_ao_off[A] + cur_pos[A]++] = mu;
             }
-            (void)0;
         } else
             status = -1;
         const double tol3c = w->schwarz ? (job->dfit_tol > 0.0 ? job->dfit_tol : 1e-11) : 0.0;
@@ -1516,7 +1514,7 @@ static int mp2_hess_df_3c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
             .atm_ao_off = atm_ao_off, .atm_ao_idx = atm_ao_idx,
             .wts_x_fit = wts_x_fit, .wts_x_aux = wts_x_aux, .wts_x_all = wts_x_all,
             .first = first, .keep = keep, .h_resp = h_resp, .qaux_keep = qaux_keep,
-            .opt = opt, .do_ri = do_ri, .do_jk = do_jk, .ncut = ncut, .max_na = max_na,
+            .opt = opt, .role = role, .ncut = ncut, .max_na = max_na,
             .hyb_f = hyb_f, .tol3c = tol3c
         };
         mp2_hess_df_3c_precomp(&st);
@@ -1572,7 +1570,7 @@ static void mp2_hess_df_out(const mp2_hess_ctx *restrict ctx, double wt, double 
             }
         }
     }
-    mp2_hess_finalize(natm, nx, wt, h_mp2, hess);
+    mp2_hess_symmetrize(natm, nx, wt, h_mp2, hess);
     if (dipd) {
         double *dip = gdft_vec_ints(ci->r, m, m->env, 3, nthreads);
         double *irp = gdft_vec_ints(ci->irp, m, m->env, 9, nthreads);
@@ -1610,8 +1608,8 @@ static void mp2_hess_df_out(const mp2_hess_ctx *restrict ctx, double wt, double 
 }
 
 static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit *d, const double *v2_d,
-    const int64_t *aux_atm, int do_ri, int do_jk, int do_finalize,
-    const double *c_out, double wt, double *hess, double *dipd) {
+    const int64_t *aux_atm, unsigned role, const double *c_out) {
+    const int do_ri = (role & MP2_DF_RI) != 0, do_jk = (role & MP2_DF_JK) != 0;
     const gdft_mark fn_mark = gdft_arena_mark();
     GDFT_SPAN_FN("mp2h");
     const gdft_wfn *w = ctx->w;
@@ -1676,7 +1674,6 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                 for (int64_t e = 0; m_fit_0 && e < nfit * nfit; e++)
                     m_fit_0[e] -= 2.0 * hyb0 * mx0[e];
                 mp2_metric_aux(bl, &d->mf, mx0, -2.0 * (double)hyb0, m_aux_0, nthreads);
-                (void)0;
             }
         }
         double *v_inv_shared = NULL;
@@ -1689,7 +1686,6 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                 for (int64_t e = 0; e < naux * naux; e++)
                     v_inv_shared[e] = (double)vi_f[e];
             }
-            (void)0;
         }
         int64_t *a2_p0 = gdft_take((size_t)natm * sizeof(int64_t));
         int64_t *a2_p1 = gdft_take((size_t)natm * sizeof(int64_t));
@@ -1712,7 +1708,6 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
                             a2_ctg[B] = 0;
             }
         } else {
-            (void)0;
             a2_p0 = a2_p1 = NULL, a2_ctg = NULL;
         }
         const int saved_2c = bl->get_threads ? bl->get_threads() : 0;
@@ -1796,12 +1791,8 @@ static int mp2_hess_df_2c_resp(const mp2_hess_ctx *restrict ctx, const gdft_dfit
         }
         if (bl->set_threads && saved_2c > 0)
             bl->set_threads(saved_2c);
-        (void)0;
     } else
         status = -1;
-    (void)0;
-    if (do_finalize)
-        mp2_hess_df_out(ctx, wt, hess, dipd);
     gdft_arena_free(fn_mark);
     return status ? -1 : 0;
 }
@@ -2052,7 +2043,7 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
         GDFT_MP2_PROBE("weights", ctx);
     for (int pass = 0; pass < (dual_aux ? 2 : 1) && !status; pass++) {
         const int do_ri = (!dual_aux || pass == 0), do_jk = (!dual_aux || pass == 1);
-        const int do_store = (!dual_aux || pass == 1);
+        const unsigned role = (do_ri ? MP2_DF_RI : 0u) | (do_jk ? MP2_DF_JK : 0u);
         const gdft_dfit *dp = do_ri ? ctx->df_ri : ctx->df_jk;
         const double *v2_p = do_ri ? ctx->v2_d : ctx->v2_d_jk;
         const int64_t *aa_p = do_ri ? ctx->aux_atm : ctx->aux_atm_jk;
@@ -2144,8 +2135,8 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
                 status = mp2_hess_df_resp_c(ctx, dp, v2_p, aa_p, first_t_cache, c_out);
             gdft_trc_flush();
             if (!status) {
-                mp2_hess_wts0_fit(ctx, dp, v2_p, aa_p, do_ri, do_jk, wts_0_fit, wts_0_aux);
-                status = mp2_hess_df_3c_resp(ctx, dp, v2_p, aa_p, do_ri, do_jk, first_t_cache, c_out, wts_0_fit, wts_0_aux, wts_x_fit, wts_x_aux);
+                mp2_hess_wts0_fit(ctx, dp, v2_p, aa_p, role, wts_0_fit, wts_0_aux);
+                status = mp2_hess_df_3c_resp(ctx, dp, v2_p, aa_p, role, first_t_cache, c_out, wts_0_fit, wts_0_aux, wts_x_fit, wts_x_aux);
             }
             if (owns_ft) {
                 gdft_big_free(first_t_cache);
@@ -2158,7 +2149,7 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
             }
             if (!status) {
                 gdft_trc_flush();
-                status = mp2_hess_df_2c_resp(ctx, dp, v2_p, aa_p, do_ri, do_jk, do_store, c_out, wt, hess, dipd);
+                status = mp2_hess_df_2c_resp(ctx, dp, v2_p, aa_p, role, c_out);
                 gdft_trc_flush();
             }
         }
@@ -2170,6 +2161,8 @@ int mp2_hess_contract(mp2_hess_ctx *restrict ctx, double wt, double *hess, doubl
             gdft_big_free(wts_x_aux);
         gdft_arena_free(pmark);
     }
+    if (!status)
+        mp2_hess_df_out(ctx, wt, hess, dipd);
     gdft_arena_free(fn_mark);
     return status ? -1 : 0;
 }

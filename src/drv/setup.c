@@ -818,6 +818,10 @@ static void _dgetrf(const int64_t *m, const int64_t *n, double *a, const int64_t
     BLAS_INT mi = (BLAS_INT)*m, ni = (BLAS_INT)*n, ldai = (BLAS_INT)*lda, inf = 0;
     const int64_t mn = *m < *n ? *m : *n;
     BLAS_INT *ip = malloc((size_t)(mn + 1) * sizeof(BLAS_INT));
+    if (!ip) {
+        *info = -1;
+        return;
+    }
     dgetrf_(&mi, &ni, a, &ldai, ip, &inf);
     for (int64_t i = 0; i < mn; i++) ipiv[i] = (int64_t)ip[i];
     free(ip);
@@ -828,6 +832,10 @@ static void _dgetrs(const char *trans, const int64_t *n, const int64_t *nrhs, co
     (void)tlen;
     BLAS_INT ni = (BLAS_INT)*n, nr = (BLAS_INT)*nrhs, ldai = (BLAS_INT)*lda, ldbi = (BLAS_INT)*ldb, inf = 0;
     BLAS_INT *ip = malloc((size_t)(*n + 1) * sizeof(BLAS_INT));
+    if (!ip) {
+        *info = -1;
+        return;
+    }
     for (int64_t i = 0; i < *n; i++) ip[i] = (BLAS_INT)ipiv[i];
     dgetrs_(trans, &ni, &nr, (double *)a, &ldai, ip, b, &ldbi, &inf);
     free(ip);
@@ -837,6 +845,10 @@ static void _sgetrf(const int64_t *m, const int64_t *n, float *a, const int64_t 
     BLAS_INT mi = (BLAS_INT)*m, ni = (BLAS_INT)*n, ldai = (BLAS_INT)*lda, inf = 0;
     BLAS_INT k = mi < ni ? mi : ni;
     BLAS_INT *ip = malloc((size_t)(k > 0 ? k : 1) * sizeof(BLAS_INT));
+    if (!ip) {
+        *info = -1;
+        return;
+    }
     sgetrf_(&mi, &ni, a, &ldai, ip, &inf);
     for (BLAS_INT i = 0; i < k; i++)
         ipiv[i] = ip[i];
@@ -848,6 +860,10 @@ static void _sgetrs(const char *trans, const int64_t *n, const int64_t *nrhs, co
     (void)tlen;
     BLAS_INT ni = (BLAS_INT)*n, nr = (BLAS_INT)*nrhs, ldai = (BLAS_INT)*lda, ldbi = (BLAS_INT)*ldb, inf = 0;
     BLAS_INT *ip = malloc((size_t)(ni > 0 ? ni : 1) * sizeof(BLAS_INT));
+    if (!ip) {
+        *info = -1;
+        return;
+    }
     for (BLAS_INT i = 0; i < ni; i++)
         ip[i] = (BLAS_INT)ipiv[i];
     sgetrs_(trans, &ni, &nr, (float *)a, &ldai, ip, b, &ldbi, &inf);

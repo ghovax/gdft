@@ -548,11 +548,17 @@ static int afqmc_init_ham(afqmc_ctx *ctx, int need_prop) {
     return GDFT_OK;
 }
 
+enum {
+    AFQMC_EVAL_FB = 1u,
+    AFQMC_EVAL_E = 2u,
+};
+
 /* Compute exact <D_d | H | Phi> and <D_d | v_g | Phi> for a nonsingular determinant block. */
 static void afqmc_det_nonsing(const afqmc_ctx *ctx, int64_t na, int64_t nb, const double *h1_a, const double *h1_b,
     const double *la_re, const double *la_im, const double *lb_re, const double *lb_im, const double *wa_re,
-    const double *wa_im, const double *wb_re, const double *wb_im, afqmc_c128 ovlp, int want_fb, int want_e,
+    const double *wa_im, const double *wb_re, const double *wb_im, afqmc_c128 ovlp, unsigned eval_flags,
     double *fb_re, double *fb_im, afqmc_c128 *he_out) {
+    const int want_fb = (eval_flags & AFQMC_EVAL_FB) != 0, want_e = (eval_flags & AFQMC_EVAL_E) != 0;
     const int64_t m = ctx->nmo;
     const int64_t nchol = ctx->nchol;
     const gdft_mark mk = gdft_arena_mark();
@@ -788,8 +794,9 @@ static void afqmc_sing_mode(int64_t m, int64_t n, int64_t kz, const int64_t *idx
 static void afqmc_det_sing1(const afqmc_ctx *ctx, int spin_z, int64_t kz, const int64_t *idx_a, const int64_t *idx_b,
     const double *ua_re, const double *ua_im, const double *sa, const double *va_re, const double *va_im,
     const double *ub_re, const double *ub_im, const double *sb, const double *vb_re, const double *vb_im,
-    const double *pa_re, const double *pa_im, const double *pb_re, const double *pb_im, afqmc_c128 pref, int want_fb,
-    int want_e, double *fb_re, double *fb_im, afqmc_c128 *he_out) {
+    const double *pa_re, const double *pa_im, const double *pb_re, const double *pb_im, afqmc_c128 pref,
+    unsigned eval_flags, double *fb_re, double *fb_im, afqmc_c128 *he_out) {
+    const int want_fb = (eval_flags & AFQMC_EVAL_FB) != 0, want_e = (eval_flags & AFQMC_EVAL_E) != 0;
     const int64_t m = ctx->nmo, na = ctx->na, nb = ctx->nb, nchol = ctx->nchol, m2 = m * m;
     const double cut = ctx->cfg->ovlp_cut;
     const gdft_mark mk = gdft_arena_mark();
@@ -925,7 +932,7 @@ static void afqmc_det_sing2(const afqmc_ctx *ctx, int za_cnt, int zb_cnt, const 
 /* Exact singular-overlap <D_d | H | Phi> and <D_d | v_g | Phi> for nullity 1 or 2 via SVD + Wick's theorem. */
 static void afqmc_det_sing(const afqmc_ctx *ctx, const int64_t *idx_a, const int64_t *idx_b, const double *ma_re,
     const double *ma_im, const double *mb_re, const double *mb_im, const double *pa_re, const double *pa_im,
-    const double *pb_re, const double *pb_im, double cd, int want_fb, int want_e, double *fb_re, double *fb_im,
+    const double *pb_re, const double *pb_im, double cd, unsigned eval_flags, double *fb_re, double *fb_im,
     afqmc_c128 *he_out) {
     const int64_t na = ctx->na, nb = ctx->nb;
     const double cut = ctx->cfg->ovlp_cut;
@@ -980,8 +987,8 @@ static void afqmc_det_sing(const afqmc_ctx *ctx, const int64_t *idx_a, const int
     if (za_cnt + zb_cnt == 1) {
         const int sz = (za_cnt == 1) ? 0 : 1;
         afqmc_det_sing1(ctx, sz, sz == 0 ? za_idx[0] : zb_idx[0], idx_a, idx_b, ua_re, ua_im, sa, va_re, va_im, ub_re,
-            ub_im, sb, vb_re, vb_im, pa_re, pa_im, pb_re, pb_im, pref, want_fb, want_e, fb_re, fb_im, he_out);
-    } else if (want_e) {
+            ub_im, sb, vb_re, vb_im, pa_re, pa_im, pb_re, pb_im, pref, eval_flags, fb_re, fb_im, he_out);
+    } else if (eval_flags & AFQMC_EVAL_E) {
         afqmc_det_sing2(ctx, za_cnt, zb_cnt, za_idx, zb_idx, idx_a, idx_b, ua_re, ua_im, va_re, va_im, ub_re, ub_im,
             vb_re, vb_im, pa_re, pa_im, pb_re, pb_im, pref, he_out);
     }
@@ -990,8 +997,9 @@ static void afqmc_det_sing(const afqmc_ctx *ctx, const int64_t *idx_a, const int
 
 /* Evaluate overlap, optional force bias v_mix, and optional mixed local energy E_L for one walker. */
 static int afqmc_eval_walker(const afqmc_ctx *ctx, const double *pa_re, const double *pa_im, const double *pb_re,
-    const double *pb_im, int want_fb, int want_e, afqmc_c128 *ovlp_out, double *fb_re, double *fb_im,
+    const double *pb_im, unsigned eval_flags, afqmc_c128 *ovlp_out, double *fb_re, double *fb_im,
     afqmc_c128 *e_out) {
+    const int want_fb = (eval_flags & AFQMC_EVAL_FB) != 0, want_e = (eval_flags & AFQMC_EVAL_E) != 0;
     const int64_t m = ctx->nmo, na = ctx->na, nb = ctx->nb, nchol = ctx->nchol;
     const double cut = ctx->cfg->ovlp_cut;
     const gdft_mark mk = gdft_arena_mark();
@@ -1059,7 +1067,7 @@ static int afqmc_eval_walker(const afqmc_ctx *ctx, const double *pa_re, const do
                 }
             }
             afqmc_det_nonsing(ctx, na, nb, ctx->h1_a, ctx->h1_b, ctx->l_a_re, ctx->l_a_im, ctx->l_b_re, ctx->l_b_im,
-                wa_re, wa_im, wb_re, wb_im, ovlp_tot, want_fb, want_e, fb_re, fb_im, &he_tot);
+                wa_re, wa_im, wb_re, wb_im, ovlp_tot, eval_flags, fb_re, fb_im, &he_tot);
         }
     } else {
         const gdft_afqmc_in *in = ctx->in;
@@ -1154,11 +1162,11 @@ static int afqmc_eval_walker(const afqmc_ctx *ctx, const double *pa_re, const do
                             }
                     }
                     afqmc_det_nonsing(ctx, na, nb, h1a, h1b, lar, lai, lbr, lbi, wa_re, wa_im, wb_re, wb_im, od,
-                        want_fb, want_e, fb_re, fb_im, &he_tot);
+                        eval_flags, fb_re, fb_im, &he_tot);
                 }
             } else if (want_fb || want_e) {
-                afqmc_det_sing(ctx, idx_a, idx_b, ma_re, ma_im, mb_re, mb_im, pa_re, pa_im, pb_re, pb_im, cd, want_fb,
-                    want_e, fb_re, fb_im, &he_tot);
+                afqmc_det_sing(ctx, idx_a, idx_b, ma_re, ma_im, mb_re, mb_im, pa_re, pa_im, pb_re, pb_im, cd,
+                    eval_flags, fb_re, fb_im, &he_tot);
             }
         }
     }
@@ -1474,7 +1482,7 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
             const double *pai = sa > 0 ? wa_im + (int64_t)w * sa : NULL;
             const double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
             const double *pbi = sb > 0 ? wb_im + (int64_t)w * sb : pai;
-            if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 1, 0, &ov_old[w], vr, vi, NULL) == 0) {
+            if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, AFQMC_EVAL_FB, &ov_old[w], vr, vi, NULL) == 0) {
                 alive[w] = 1;
                 for (int64_t g = 0; g < nchol; g++) {
                     vm_all[g * nw2 + w] = vr[g];
@@ -1560,7 +1568,7 @@ static void afqmc_prop_batch(const afqmc_ctx *ctx, int nw, int nthreads, double 
         const double *vi = v_all + (int64_t)(nw + w) * v_stride;
         afqmc_apply_prop_ab(ctx, vr, vi, par, pai, pbr, pbi);
         afqmc_c128 ov_new = c_make(0.0, 0.0);
-        if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 0, 0, &ov_new, NULL, NULL, NULL) != 0) {
+        if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 0u, &ov_new, NULL, NULL, NULL) != 0) {
             weights[w] = 0.0;
             ovlps[w] = c_make(0.0, 0.0);
             w_killed[w] = 1;
@@ -1757,7 +1765,7 @@ int gdft_afqmc_local_energy(const gdft_blas *blas, const gdft_afqmc_in *in, cons
     }
 
     afqmc_c128 ov = c_make(0.0, 0.0), el = c_make(0.0, 0.0);
-    const int erc = afqmc_eval_walker(&ctx, phi_a_re, phi_a_im, phi_b_re, phi_b_im, 0, 1, &ov, NULL, NULL, &el);
+    const int erc = afqmc_eval_walker(&ctx, phi_a_re, phi_a_im, phi_b_re, phi_b_im, AFQMC_EVAL_E, &ov, NULL, NULL, &el);
     gdft_arena_free(mk);
     if (erc != 0)
         return GDFT_ERR_STATE;
@@ -1822,7 +1830,7 @@ static void afqmc_reorth_all(const afqmc_ctx *ctx, int nw, int nthreads, double 
         if (sb > 0)
             afqmc_cmgs(m, nb, pbr, pbi, ctx->cfg->ovlp_cut);
         afqmc_c128 ov_r = c_make(0.0, 0.0);
-        if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 0, 0, &ov_r, NULL, NULL, NULL) == 0)
+        if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 0u, &ov_r, NULL, NULL, NULL) == 0)
             ovlps[w] = ov_r;
         else
             weights[w] = 0.0;
@@ -2090,7 +2098,7 @@ static void afqmc_meas_all(const afqmc_ctx *ctx, int nw, int nthreads, const dou
             const double *pbr = sb > 0 ? wb_re + (int64_t)w * sb : par;
             const double *pbi = sb > 0 ? wb_im + (int64_t)w * sb : pai;
             afqmc_c128 ov_m = c_make(0.0, 0.0), el_m = c_make(0.0, 0.0);
-            if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, 0, 1, &ov_m, NULL, NULL, &el_m) == 0 && isfinite(el_m.re)) {
+            if (afqmc_eval_walker(ctx, par, pai, pbr, pbi, AFQMC_EVAL_E, &ov_m, NULL, NULL, &el_m) == 0 && isfinite(el_m.re)) {
                 double er = el_m.re;
                 if (er > ctx->e_trial + ctx->e_cap)
                     er = ctx->e_trial + ctx->e_cap;
@@ -2157,7 +2165,7 @@ int gdft_afqmc_run(const gdft_blas *blas, const gdft_afqmc_in *in, const gdft_af
     afqmc_init_ref(&ctx, init_a, init_b);
 
     afqmc_c128 ov0 = c_make(0.0, 0.0), el0 = c_make(0.0, 0.0);
-    if (afqmc_eval_walker(&ctx, init_a, NULL, ctx.spin_sym ? init_a : init_b, NULL, 0, 1, &ov0, NULL, NULL, &el0) !=
+    if (afqmc_eval_walker(&ctx, init_a, NULL, ctx.spin_sym ? init_a : init_b, NULL, AFQMC_EVAL_E, &ov0, NULL, NULL, &el0) !=
         0) {
         gdft_arena_free(mk);
         return GDFT_ERR_STATE;

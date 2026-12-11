@@ -805,17 +805,10 @@ int gdft_rcb_order(int natm, const double *xyz, int *perm) {
     return 0;
 }
 static inline void *bcsr_scr_alloc(int slot, size_t needed, size_t max_cap) {
-    size_t sz = needed;
-    if (sz < 4096) {
-        sz = 4096;
-    } else if (sz < (2u << 20)) {
-        size_t p = 4096;
-        while (p < sz)
-            p <<= 1;
-        sz = p;
-    } else {
-        sz = ((needed + (needed >> 2) + ((1u << 20) - 1u)) & ~((size_t)(1u << 20) - 1u));
-    }
+    size_t sz = needed < 4096u ? 4096u : needed + (needed >> 2);
+    sz = (sz + 4095u) & ~(size_t)4095u;
+    if (sz < needed)
+        sz = needed;
     if (sz > max_cap && needed <= max_cap)
         sz = max_cap;
     return gdft_scr(slot, sz);

@@ -2007,7 +2007,7 @@ static int scf_advance_iter(const gdft_mol *m, const gdft_job *job, const gdft_b
     return status;
 }
 
-static int scf_finalize_wfn(gdft_wfn *w, const gdft_mol *m, const gdft_job *job, const gdft_blas *bl,
+static int scf_store_wfn(gdft_wfn *w, const gdft_mol *m, const gdft_job *job, const gdft_blas *bl,
     const gdft_func *fs, scf_jk_env_t *jk, gdft_scf_state *state, gdft_res *res, int status, int done, int it,
     int64_t nmo, double e_tot, double rmsd, double e_tol, const double edge[2], const double *S_d,
     double *schwarz, double *C_d, double *eps_d, double *C_f, double *D_f, double *Ds_f, double *C_occ,
@@ -2371,7 +2371,7 @@ int gdft_scf_run(gdft_wfn *w, const gdft_job *job_in, const gdft_mol *mp, const 
     }
     if (use_coarse)
         gdft_grid_free(&cgrid);
-    status = scf_finalize_wfn(w, &m, job, &bl, &fs, &jk, state, res, status, done, it, nmo, e_tot, rmsd, e_tol,
+    status = scf_store_wfn(w, &m, job, &bl, &fs, &jk, state, res, status, done, it, nmo, e_tot, rmsd, e_tol,
         edge, S_d, schwarz, C_d, eps_d, C_f, D_f, Ds_f, C_occ, D_d, Dt_d, &soao, scf_mark);
     GDFT_INTERVAL("drv", "gdft_scf_run", run0, *mark);
     return status;

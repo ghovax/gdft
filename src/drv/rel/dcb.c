@@ -1249,7 +1249,7 @@ static void dcb_qslabs_destroy(dcb_qslab *slabs, int nth) {
     free(slabs);
 }
 
-static int dcb_qcache_finalize(dcb_qcache *qc, dcb_qslab *slabs, int nth) {
+static int dcb_qcache_pack(dcb_qcache *qc, dcb_qslab *slabs, int nth) {
     int64_t *pref = (int64_t *)malloc((size_t)(nth + 1) * sizeof(int64_t));
     if (!pref) { dcb_qslabs_destroy(slabs, nth); return -4; }
     int64_t tot = 0;
@@ -1318,7 +1318,7 @@ static int dcb_qcache_build_gb(dcb_intor_fn fn, void *opt, int is_lssl, int natm
         }
     }
     if (err) { dcb_qslabs_destroy(slabs, nth); return -4; }
-    return dcb_qcache_finalize(qc, slabs, nth);
+    return dcb_qcache_pack(qc, slabs, nth);
 }
 
 static inline void dcb_contract_gb_lsls_block(int n2c, int oi, int oj, int ok, int ol,

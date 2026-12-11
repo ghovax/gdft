@@ -200,7 +200,12 @@ int mp2_weighted_dens(const gdft_wfn *w, const gdft_job *job, int ns, int64_t co
     double *const *y_pi, double *const *y_pa, const double *z_sol, double *const *v_tot, double *w_mp2);
 void mp2_chol_gauge(const gdft_blas *bl, const gdft_metfac *mf, const double *vx, double *work, double *out);
 void mp2_chol_gauge_atm(const gdft_blas *bl, const gdft_metfac *mf, const double *vx, int64_t p0, int64_t p1, double *work, double *out);
-void mp2_hess_finalize(int natm, int64_t nx, double wt, double *h_mp2, double *hess);
+enum {
+    MP2_DF_RI = 1u,
+    MP2_DF_JK = 2u,
+};
+
+void mp2_hess_symmetrize(int natm, int64_t nx, double wt, double *h_mp2, double *hess);
 int mp2_select_aux_roles(const gdft_wfn *w, const gdft_dfit **df_jk, const gdft_dfit **df_ri);
 int mp2_hess_contract(mp2_hess_ctx *ctx, double wt, double *hess, double *dipd);
 int mp2_hess_contract_gammax_batch(mp2_hess_ctx *restrict ctx, int64_t x0, int64_t xw, double *const *restrict gx_b);

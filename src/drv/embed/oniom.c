@@ -9,6 +9,11 @@ static const int _ONIOM_OPT_MAXIT = 64;
 static const double _ONIOM_OPT_FMAX = 4.5e-4;
 static const double _ONIOM_OPT_STEP = 0.1;
 
+enum {
+    ONIOM_EVAL_GRAD = 1u,
+    ONIOM_EVAL_PROP = 2u,
+};
+
 typedef struct {
     gdft_scf_state slot[5]; /* 0: real_low, 1: mod_low, 2: mod_high, 3: mid_low, 4: mid_med */
 } oniom_cache_t;
@@ -21,8 +26,10 @@ static void oniom_cache_free(oniom_cache_t *c) {
 }
 
 static int eval_layer(const gdft_job *base, const gdft_oniom_spec *sp, int lay, int n_at, const int *z,
-    const double *xyz, int nchg, const double *chg_xyz, const double *chg_q, int want_grad,
-    int want_prop, gdft_scf_state *scf_st, double *e_out, double *g_out, double *q_out, int *iters_out) {
+    const double *xyz, int nchg, const double *chg_xyz, const double *chg_q, unsigned eval_flags,
+    gdft_scf_state *scf_st, double *e_out, double *g_out, double *q_out, int *iters_out) {
+    const int want_grad = (eval_flags & ONIOM_EVAL_GRAD) != 0;
+    const int want_prop = (eval_flags & ONIOM_EVAL_PROP) != 0;
     gdft_job pt = *base;
     pt.func = sp->funcs[lay];
     pt.basis = sp->bases[lay];
@@ -112,7 +119,8 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
 
     const int low_lay = sp->nlayers == 3 ? 2 : 1;
     double e_real_low = 0.0;
-    if (eval_layer(job, sp, low_lay, n, job->z, xyz, 0, NULL, NULL, want_grad, sp->embed, cache ? &cache->slot[0] : NULL, &e_real_low, g_real,
+    const unsigned grad_flag = want_grad ? ONIOM_EVAL_GRAD : 0u;
+    if (eval_layer(job, sp, low_lay, n, job->z, xyz, 0, NULL, NULL, grad_flag | (sp->embed ? ONIOM_EVAL_PROP : 0u), cache ? &cache->slot[0] : NULL, &e_real_low, g_real,
             q_real, iters_out)) {
         gdft_arena_free(omk);
         return -1;
@@ -155,14 +163,14 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
     }
 
     double e_m0_high = 0.0, e_m0_next = 0.0;
-    if (eval_layer(job, sp, 0, nm0, mz, mxyz, nchg, cxyz, cq, want_grad, 0, cache ? &cache->slot[1] : NULL, &e_m0_high, g_mod, NULL, iters_out)) {
+    if (eval_layer(job, sp, 0, nm0, mz, mxyz, nchg, cxyz, cq, grad_flag, cache ? &cache->slot[1] : NULL, &e_m0_high, g_mod, NULL, iters_out)) {
         gdft_arena_free(omk);
         return -1;
     }
     if (want_grad && g_out)
         proj_grad(sp, n, 0, g_mod, 1.0, g_out);
 
-    if (eval_layer(job, sp, 1, nm0, mz, mxyz, 0, NULL, NULL, want_grad, 0, cache ? &cache->slot[2] : NULL, &e_m0_next, g_mod, NULL, iters_out)) {
+    if (eval_layer(job, sp, 1, nm0, mz, mxyz, 0, NULL, NULL, grad_flag, cache ? &cache->slot[2] : NULL, &e_m0_next, g_mod, NULL, iters_out)) {
         gdft_arena_free(omk);
         return -1;
     }
@@ -192,13 +200,13 @@ static int eval_oniom_pt(const gdft_job *job, const gdft_oniom_spec *sp, const d
             }
         }
         double e_m1_med = 0.0, e_m1_low = 0.0;
-        if (eval_layer(job, sp, 1, nm1, mz, mxyz, 0, NULL, NULL, want_grad, 0, cache ? &cache->slot[3] : NULL, &e_m1_med, g_mod, NULL, iters_out)) {
+        if (eval_layer(job, sp, 1, nm1, mz, mxyz, 0, NULL, NULL, grad_flag, cache ? &cache->slot[3] : NULL, &e_m1_med, g_mod, NULL, iters_out)) {
             gdft_arena_free(omk);
             return -1;
         }
         if (want_grad && g_out)
             proj_grad(sp, n, 1, g_mod, 1.0, g_out);
-        if (eval_layer(job, sp, 2, nm1, mz, mxyz, 0, NULL, NULL, want_grad, 0, cache ? &cache->slot[4] : NULL, &e_m1_low, g_mod, NULL, iters_out)) {
+        if (eval_layer(job, sp, 2, nm1, mz, mxyz, 0, NULL, NULL, grad_flag, cache ? &cache->slot[4] : NULL, &e_m1_low, g_mod, NULL, iters_out)) {
             gdft_arena_free(omk);
             return -1;
         }
@@ -235,6 +243,12 @@ int gdft_oniom_run(const gdft_job *job, const gdft_oniom_spec *sp, gdft_work wor
         double *hinv = calloc((size_t)(dof * dof), sizeof(double));
         double *xp = calloc((size_t)dof, sizeof(double));
         double *gp = calloc((size_t)dof, sizeof(double));
+        if (!hinv || !xp || !gp) {
+            free(hinv), free(xp), free(gp);
+            oniom_cache_free(&cache);
+            free(x), free(g);
+            return -1;
+        }
         for (int i = 0; i < dof; i++)
             hinv[i * dof + i] = 1.0;
         const int maxit = job->opt_maxit > 0 ? job->opt_maxit : _ONIOM_OPT_MAXIT;

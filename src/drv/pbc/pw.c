@@ -2887,7 +2887,7 @@ static void pw_eval_dos_post(const gdft_pw_cfg *cfg, const int nk_mesh[3], int n
     gdft_pw_tetra_dos(nk_mesh, nb, k_map, out->eigvals, cfg->n_dos, out->dos_e, out->dos, NULL);
 }
 
-static void pw_finalize_force_stress(const gdft_pw_cfg *cfg, int natm, int ng, int nk, int nb,
+static void pw_pack_force_stress(const gdft_pw_cfg *cfg, int natm, int ng, int nk, int nb,
     double vol, const pw_gth_t *gth, const double *gvec, const double *g2, const double complex *rho_g,
     const double complex *v_xc_g,
     const pw_kbasis_t *kbas, const pw_nl_spec_t *nl, const pw_sym_t *sym, const double *kwgt,
@@ -3181,7 +3181,7 @@ int gdft_pw_run(const gdft_pw_cfg *cfg, gdft_pw_res *out) {
         pw_fft3d_full(&kbas[0].px, &kbas[0].py, &kbas[0].pz, cbuf, wbuf, -1, 0);
         for (int g = 0; g < ng; g++) v_xc_g[g] = cbuf[g] * inv_ng;
     }
-    pw_finalize_force_stress(cfg, natm, ng, nk, nb, vol, gth, gvec, g2, rho_g, v_xc_g,
+    pw_pack_force_stress(cfg, natm, ng, nk, nb, vol, gth, gvec, g2, rho_g, v_xc_g,
         kbas, &nl, &sym, kwgt, psi_k, e_nl, stress_h, stress_xc, stress_ew, out);
 
     if (cfg->n_dos > 0 && !explicit_k)

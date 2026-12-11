@@ -3537,21 +3537,8 @@ static int dlpno_solve_lmp2(const gdft_blas *bl, int nthreads, int64_t o, int64_
     return 0;
 }
 
-static const double _DLPNO_PNO_REF = 3.33e-8;
-static const double _DLPNO_DO_REF = 1.0e-2;
-static const double _DLPNO_MKN_RATIO = 0.1;
-static const double _DLPNO_DOM_EXP = 0.6;
-
-static void dlpno_domain_tols(double t_cut_pno, double *def_do, double *def_mkn) {
-    if (t_cut_pno <= 0.0) {
-        *def_do = 0.0;
-        *def_mkn = 0.0;
-        return;
-    }
-    const double d = _DLPNO_DO_REF * pow(t_cut_pno / _DLPNO_PNO_REF, _DLPNO_DOM_EXP);
-    *def_do = d;
-    *def_mkn = _DLPNO_MKN_RATIO * d;
-}
+static const double _DLPNO_DEF_DO = 1.0e-2;
+static const double _DLPNO_DEF_MKN = 1.0e-3;
 
 static int dlpno_prescreen_pairs(const gdft_blas *bl, int natm, int64_t n, int64_t o, int64_t npao,
     const double *dip, const double *l_occ, const double *pao_ao, const double *s_pao, const double *f_pao,
@@ -3780,10 +3767,8 @@ int gdft_dlpno_mp2_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     const double t_cut_pairs = (opts && opts->t_cut_pairs > 0.0) ? opts->t_cut_pairs : 1.0e-4;
     const double t_cut_pno_in = (opts && opts->t_cut_pno > 0.0) ? opts->t_cut_pno : 3.33e-7;
     const double t_cut_pno = 0.1 * t_cut_pno_in;
-    double def_do = 0.0, def_mkn = 0.0;
-    dlpno_domain_tols(t_cut_pno, &def_do, &def_mkn);
-    const double t_cut_do = (opts && opts->t_cut_do > 0.0) ? opts->t_cut_do : def_do;
-    const double t_cut_mkn = (opts && opts->t_cut_mkn > 0.0) ? opts->t_cut_mkn : def_mkn;
+    const double t_cut_do = (opts && opts->t_cut_do > 0.0) ? opts->t_cut_do : _DLPNO_DEF_DO;
+    const double t_cut_mkn = (opts && opts->t_cut_mkn > 0.0) ? opts->t_cut_mkn : _DLPNO_DEF_MKN;
     const int max_iter = (opts && opts->max_iter > 0) ? opts->max_iter : 40;
     const double conv = (opts && opts->conv > 0.0) ? opts->conv : 1.0e-8;
 

@@ -157,9 +157,10 @@ enum { MAX_HARM_L = 20 };
 /* output (count, 2 l + 1) with m = -l, ..., +l, scaled by angular_weights when it is not NULL. */
 void gdft_ecp_harm(int64_t l, const double *dirs, int64_t cnt, const double *ang_wt,
     double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
-    if (l < 0 || l > MAX_HARM_L)
-        abort();
+    if (l < 0 || l > MAX_HARM_L || !dirs || !out || cnt <= 0)
+        return;
     double norms[MAX_HARM_L + 1];
     const int64_t cols = 2 * l + 1;
     if (l == 0) {
@@ -430,6 +431,7 @@ void gdft_ecp_cmat(const gdft_blas *blas, const double *vals, const double *ang_
 
 /* matrix (n, n) = its symmetric part. */
 void gdft_ecp_sym(double *mat, int64_t n, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)
@@ -451,6 +453,7 @@ void gdft_ecp_sym(double *mat, int64_t n, int64_t nthreads) {
 void gdft_ecp_radial(const int64_t *ang, const int64_t *powers, const double *expn, const double *coeff,
     int64_t nterm, const double *rad, int64_t npts, int64_t loc_ang,
     const int64_t *chs, int64_t nch, double *loc, double *proj, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("npts", npts);
 #pragma omp parallel num_threads(nthreads)
@@ -524,6 +527,7 @@ int64_t gdft_ecp_act(const double *rad, const double *rad_wt, int64_t npts,
 /* output (3, nsh * nang) = center + radii[shell] * directions[point], the layout of the basis evaluation */
 void gdft_ecp_pts(const double *ctr, const double *rad, const double *dirs, int64_t nsh,
     int64_t nang, double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("nsh", nsh);
 #pragma omp parallel num_threads(nthreads)
@@ -540,6 +544,7 @@ void gdft_ecp_pts(const double *ctr, const double *rad, const double *dirs, int6
 /* output[order][index[row]][point] = values[order][row][point] */
 void gdft_ecp_scatter(const double *vals, const int64_t *idx, int64_t ord_cnt, int64_t sel, int64_t n,
     int64_t pts, double *out, int64_t nthreads) {
+    (void)nthreads;
     GDFT_SPAN_FN("ints");
     GDFT_SPAN_N("n", n);
 #pragma omp parallel num_threads(nthreads)

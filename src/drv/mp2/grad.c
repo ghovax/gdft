@@ -216,8 +216,9 @@ int mp2_weighted_dens(const gdft_wfn *w, const gdft_job *job, int ns, int64_t co
 
 /* Two-electron DF gradient of MP2 2-PDM + cross Coulomb + cross HF exchange. */
 static int mp2_grad_2e_pass(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_dfit *d,
-    int do_ri, int do_jk, int ns, int64_t core, const int64_t *O, const int64_t *o, const int64_t *v,
+    unsigned role, int ns, int64_t core, const int64_t *O, const int64_t *o, const int64_t *v,
     double *const *gamma, const double *m_fit, double *const *p_tot, const double *p_tot_sum, double *part) {
+    const int do_ri = (role & MP2_DF_RI) != 0, do_jk = (role & MP2_DF_JK) != 0;
     const gdft_blas *bl = job->bl;
     const gdft_cint *ci = job->ci;
     const int nthreads = job->nthreads;
@@ -450,10 +451,10 @@ static int mp2_grad_2e(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
     const gdft_dfit *df_jk = NULL, *df_ri = NULL;
     mp2_select_aux_roles(w, &df_jk, &df_ri);
     if (df_ri == df_jk)
-        return mp2_grad_2e_pass(w, job, m, df_jk, 1, 1, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
-    int st = mp2_grad_2e_pass(w, job, m, df_ri, 1, 0, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
+        return mp2_grad_2e_pass(w, job, m, df_jk, MP2_DF_RI | MP2_DF_JK, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
+    int st = mp2_grad_2e_pass(w, job, m, df_ri, MP2_DF_RI, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
     if (!st)
-        st = mp2_grad_2e_pass(w, job, m, df_jk, 0, 1, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
+        st = mp2_grad_2e_pass(w, job, m, df_jk, MP2_DF_JK, ns, core, O, o, v, gamma, m_fit, p_tot, p_tot_sum, part);
     return st;
 }
 

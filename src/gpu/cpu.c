@@ -73,7 +73,6 @@ static int none_init(int device_index, void **out_ctx, gdft_gpu_info *info, char
         memcpy(info->name, nm, len);
         info->name[len] = '\0';
     }
-    (void)0;
     *out_ctx = c;
     return GDFT_GPU_OK;
 }

@@ -521,7 +521,7 @@ void mp2_chol_gauge_atm(const gdft_blas *bl, const gdft_metfac *mf, const double
 }
 
 /* Symmetrize, complete on-atom diagonal blocks via translational invariance, and accumulate weighted MP2 Hessian. */
-void mp2_hess_finalize(int natm, int64_t nx, double wt, double *h_mp2, double *hess) {
+void mp2_hess_symmetrize(int natm, int64_t nx, double wt, double *h_mp2, double *hess) {
     for (int64_t x = 0; x < nx; x++)
         for (int64_t y = x + 1; y < nx; y++) {
             const double avg = 0.5 * (h_mp2[x * nx + y] + h_mp2[y * nx + x]);
