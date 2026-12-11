@@ -19,10 +19,10 @@ _FORMAMIDE = """
     H   1.142000  -1.320000   0.000000
 """
 
-_OH_RADICAL = """
-    O   0.000000   0.000000   0.000000
-    H   0.000000   0.000000   0.970000
-"""
+_OH_RADICAL = [
+    ("O", (0.0, 0.0, 0.0) * _UREG.angstrom),
+    ("H", (0.0, 0.0, 0.97) * _UREG.angstrom),
+]
 
 
 def main() -> None:
@@ -40,7 +40,7 @@ def main() -> None:
     e_disp_kcal = ((mf_disp.e_disp) * _UREG.hartree).to("kcal/mol").magnitude
     dip_debye = float(np.linalg.norm(mf_disp.dip_moment(unit="Debye")))
 
-    mol_rad = gdft.M(atom=_OH_RADICAL, basis="def2-svpd", spin=1, unit="Angstrom")
+    mol_rad = gdft.M(atom=_OH_RADICAL, basis="def2-svpd", spin=1)
     mf_uks = dft.UKS(mol_rad, xc="b3lyp").run()
     assert mf_uks.converged and np.isfinite(mf_uks.e_tot)
 

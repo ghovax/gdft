@@ -50,20 +50,38 @@ All `gdft` numerical outputs are returned in **atomic units** (energies in Hartr
 
 ```python
 import gdft
+import numpy as np
 import pint
 
 ureg = pint.UnitRegistry()
 ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
 
+# Pass duck-typed pint.Quantity coordinates directly into gdft.M
 mol = gdft.M(
-    atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+    atom=[
+        ("O", (0.0, 0.0, 0.1173) * ureg.angstrom),
+        ("H", (0.0, 0.7572, -0.4692) * ureg.angstrom),
+        ("H", (0.0, -0.7572, -0.4692) * ureg.angstrom),
+    ],
     basis="def2-svp",
 )
 mf = mol.RKS(xc="b3lyp").run()
 
+# Pass duck-typed temperature and pressure quantities directly into Hessian
+hess = mf.Hessian(
+    temp_k=ureg.Quantity(25.0, "degC"),
+    press_atm=1.01325 * ureg.bar,
+).run()
+
+# Convert atomic-unit outputs using the same user-owned UnitRegistry
 e_kcal = (mf.e_tot * ureg.hartree).to("kcal/mol")
 e_ev = (mf.e_tot * ureg.hartree).to("eV")
-bond_bohr = (0.957 * ureg.angstrom).to("bohr").magnitude
+zpe_kj = (hess.zpe * ureg.hartree).to("kJ/mol")
+dip_debye = (
+    float(np.linalg.norm(mf.dip_moment(unit="au")))
+    * ureg.elementary_charge
+    * ureg.bohr
+).to("debye")
 ```
 
 See the 41 self-contained runnable walkthroughs in [`examples/README.md`](examples/README.md) (including `examples/dft_rks_uks.py`, `examples/units_pint.py`, `examples/protein_xtb_qmmm.py`, and 38 additional domain walkthroughs).

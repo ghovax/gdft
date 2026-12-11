@@ -22,6 +22,9 @@ from ._units import AU_KELVIN as _AU_KELVIN
 from ._units import BOHR as _BOHR_ANG
 from ._units import HARTREE_CM as CM_PER_HARTREE
 from ._units import HARTREE_J as _HARTREE_TO_J
+from ._units import bohr_value as _bohr_value
+from ._units import is_pint_quantity as _is_pint_quantity
+from ._units import kelvin_value as _kelvin_value
 from .errors import GDFTValidationError, check_rc
 from .gto import Mole
 from .scf import _SCFBase
@@ -36,6 +39,20 @@ _DYNE_PER_AU = (_HARTREE_TO_J / (_BOHR_TO_M * _BOHR_TO_M)) * 1e-2  # mDyne / Ang
 _GHZ_PER_AU_ROT = _HZ_PER_HARTREE * 1e-9
 
 
+def _atm_value(val: Any) -> float:
+    """Convert a scalar or duck-typed ``pint.Quantity`` pressure into float64 atm."""
+    if _is_pint_quantity(val):
+        return float(val.to("atm").magnitude)
+    return float(val)
+
+
+def _pascal_value(val: Any) -> float:
+    """Convert a scalar or duck-typed ``pint.Quantity`` pressure into float64 Pa."""
+    if _is_pint_quantity(val):
+        return float(val.to("pascal").magnitude)
+    return float(val)
+
+
 class Hessian:
     """Analytic nuclear Hessian and harmonic frequency solver backed by C11 gdft_exec_hess."""
 
@@ -43,15 +60,15 @@ class Hessian:
         self,
         base: _SCFBase,
         *,
-        temp_k: float = 298.15,
-        press_atm: float = 1.0,
+        temp_k: Any = 298.15,
+        press_atm: Any = 1.0,
         cphf_maxit: int = 0,
         cphf_tol: float = 0.0,
     ) -> None:
         self.base = base
         self.mol = base.mol
-        self.temp_k = float(temp_k)
-        self.press_atm = float(press_atm)
+        self.temp_k = _kelvin_value(temp_k)
+        self.press_atm = _atm_value(press_atm)
         self.cphf_maxit = int(cphf_maxit)
         self.cphf_tol = float(cphf_tol)
 
@@ -147,12 +164,12 @@ class Hessian:
 
 def _rotation_const(
     mass: np.ndarray,
-    atom_coords: np.ndarray,
+    atom_coords: Any,
     unit: str = "GHz",
 ) -> np.ndarray:
-    """Compute principal rotational constants from atomic masses (amu) and coordinates (bohr)."""
+    """Compute principal rotational constants from atomic masses (amu) and coordinates (bohr or ``pint.Quantity``)."""
     m = np.asarray(mass, dtype=np.float64).reshape(-1)
-    xyz = np.asarray(atom_coords, dtype=np.float64).reshape(-1, 3)
+    xyz = np.asarray(_bohr_value(atom_coords, 1.0), dtype=np.float64).reshape(-1, 3)
     tot_m = float(np.sum(m))
     if tot_m <= 0.0:
         return np.zeros(3, dtype=np.float64)
@@ -317,8 +334,8 @@ def _harmonic_analysis(
 def _thermo_dict(
     model: Hessian | _SCFBase,
     freq_au: np.ndarray | None = None,
-    temperature: float = 298.15,
-    pressure: float = 101325.0,
+    temperature: Any = 298.15,
+    pressure: Any = 101325.0,
     qrrho: bool = False,
     qrrho_enthalpy: bool = False,
     qrrho_freq0: float = 100.0,
@@ -344,8 +361,8 @@ def _thermo_dict(
 
     mol = model.mol
     mol._ensure_built()
-    t_k = float(temperature)
-    p_pa = float(pressure)
+    t_k = _kelvin_value(temperature)
+    p_pa = _pascal_value(pressure)
     e0 = float(model.e_tot)
     kt = _KB_AU * t_k
 

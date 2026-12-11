@@ -14,7 +14,7 @@ Self-contained, runnable Python scripts covering the full `gdft` library. Every 
 
 - [`dft_rks_uks.py`](dft_rks_uks.py): Restricted and unrestricted DFT (`pbe`, `b3lyp`, `wb97x-d`) with `d3bj` dispersion on formamide and the hydroxyl radical.
 - [`dft_rsh_dispersion.py`](dft_rsh_dispersion.py): Range-separated hybrid (`wb97x-d`), meta-GGA (`r2scan`), and hybrid (`pbe0`) DFT with `d3bj` dispersion for methylene singlet-triplet spin-state gaps.
-- [`units_pint.py`](units_pint.py): External `pint.UnitRegistry` conversions and duck-typed `pint.Quantity` coordinate boundaries across Hartree, $\mathrm{eV}$, $\mathrm{kcal\,mol}^{-1}$, $\mathrm{kJ\,mol}^{-1}$, $\mathrm{cm}^{-1}$, bohr, Debye, and Kelvin.
+- [`units_pint.py`](units_pint.py): Duck-typed `pint.Quantity` inputs (coordinates in angstrom and nm, geometry updates, and Hessian/RRHO temperature and pressure) alongside external `pint.UnitRegistry` output conversions across Hartree, $\mathrm{eV}$, $\mathrm{kcal\,mol}^{-1}$, $\mathrm{kJ\,mol}^{-1}$, $\mathrm{cm}^{-1}$, bohr, Debye, and Kelvin.
 
 ## Optimization and Reactivity
 

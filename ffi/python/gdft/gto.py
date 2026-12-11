@@ -408,7 +408,7 @@ class Mole:
 
         if self.point_charges is not None:
             c_xyz, c_q = self.point_charges
-            c_xyz_arr = np.ascontiguousarray(c_xyz, dtype=np.float64).reshape(-1, 3)
+            c_xyz_arr = np.ascontiguousarray(_bohr_value(c_xyz, 1.0), dtype=np.float64).reshape(-1, 3)
             c_q_arr = np.ascontiguousarray(c_q, dtype=np.float64).reshape(-1)
             if len(c_xyz_arr) != len(c_q_arr):
                 raise GDFTValidationError(
@@ -422,7 +422,7 @@ class Mole:
             spec.chg_q = ptr_double(c_q_arr)
 
         if self.lattice is not None:
-            lat = np.ascontiguousarray(self.lattice, dtype=np.float64).reshape(-1, 3)
+            lat = np.ascontiguousarray(_bohr_value(self.lattice, 1.0), dtype=np.float64).reshape(-1, 3)
             spec.n_tv = len(lat)
             spec.pbc_nk = int(self.kmesh)
             for i in range(min(3, len(lat))):
@@ -920,10 +920,12 @@ class Mole:
         nb = (ne - self.spin) // 2
         return (na, nb)
 
-    def atom_coords(self, unit: str = "Bohr") -> np.ndarray:
-        """Return nuclear coordinates of shape ``(natm, 3)`` in ``unit`` (``"Bohr"`` default or ``"Angstrom"``)."""
+    def atom_coords(self, unit: Any = "Bohr") -> np.ndarray:
+        """Return nuclear coordinates of shape ``(natm, 3)`` in ``unit`` (string or ``pint.Unit``)."""
         self._ensure_built()
-        u = unit.strip().lower()
+        if not isinstance(unit, str) and hasattr(unit, "dimensionality"):
+            return self._xyz_bohr / _unit_scale_bohr(unit)
+        u = str(unit).strip().lower()
         if u in ("b", "bohr", "au", "a.u."):
             return self._xyz_bohr.copy()
         if u in ("a", "ang", "angstrom", "angstroms"):
@@ -977,11 +979,11 @@ class Mole:
                     masses.append(STANDARD_MASSES[zi] if zi < len(STANDARD_MASSES) else float(2 * zi))
         return np.array(masses, dtype=np.float64)
 
-    def energy_nuc(self, charges: np.ndarray | None = None, coords: np.ndarray | None = None) -> float:
+    def energy_nuc(self, charges: np.ndarray | None = None, coords: Any = None) -> float:
         """Return the classical nuclear repulsion energy in Hartree."""
         self._ensure_built()
         z = self.atom_charges().astype(np.float64) if charges is None else np.asarray(charges, dtype=np.float64)
-        xyz = self._xyz_bohr if coords is None else np.asarray(coords, dtype=np.float64)
+        xyz = self._xyz_bohr if coords is None else np.asarray(_bohr_value(coords, 1.0), dtype=np.float64)
         if len(z) < 2:
             return 0.0
         diff = xyz[:, None, :] - xyz[None, :, :]

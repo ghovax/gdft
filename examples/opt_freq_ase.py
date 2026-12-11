@@ -21,7 +21,7 @@ def main() -> None:
             H  0.000000 -0.840000 -0.490000
         """,
         basis="6-311++g**",
-        unit="Angstrom",
+        unit=_UREG.angstrom,
     )
 
     mf_init = dft.RKS(mol_init, xc="pbe")
@@ -40,7 +40,10 @@ def main() -> None:
     )
 
     mf_opt = dft.RKS(mol_opt, xc="pbe").run()
-    hess = mf_opt.Hessian(temp_k=298.15, press_atm=1.0).run()
+    hess = mf_opt.Hessian(
+        temp_k=298.15 * _UREG.kelvin,
+        press_atm=1.0 * _UREG.atm,
+    ).run()
     freqs = np.asarray(hess.freq_cm, dtype=np.float64)
     vib_freqs = np.sort(freqs[freqs > 50.0])
     assert len(vib_freqs) == 3
