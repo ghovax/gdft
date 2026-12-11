@@ -215,6 +215,279 @@ typedef struct {
     int n, cap;
 } iclist_t;
 
+typedef struct {
+    int left, right, start, count, comp;
+    double bmin[3], bmax[3];
+} ic_kd_node;
+
+typedef struct {
+    double d2;
+    int a, b;
+} ic_bridge_cand;
+
+static double ic_box_dist2(const double *p, const double *bmin, const double *bmax) {
+    double d2 = 0.0;
+    for (int k = 0; k < 3; k++) {
+        const double v = p[k];
+        if (v < bmin[k]) {
+            const double t = bmin[k] - v;
+            d2 += t * t;
+        } else if (v > bmax[k]) {
+            const double t = v - bmax[k];
+            d2 += t * t;
+        }
+    }
+    return d2;
+}
+
+static int ic_kd_partition(int *perm, int start, int count, int axis, const double *x) {
+    int lo = start, hi = start + count - 1;
+    const int mid = start + count / 2;
+    while (lo < hi) {
+        const int piv_idx = perm[(lo + hi) / 2];
+        const double piv = x[3 * piv_idx + axis];
+        int i = lo, j = hi;
+        while (i <= j) {
+            while (x[3 * perm[i] + axis] < piv)
+                i++;
+            while (x[3 * perm[j] + axis] > piv)
+                j--;
+            if (i <= j) {
+                const int tmp = perm[i];
+                perm[i] = perm[j];
+                perm[j] = tmp;
+                i++;
+                j--;
+            }
+        }
+        if (mid <= j)
+            hi = j;
+        else if (mid >= i)
+            lo = i;
+        else
+            break;
+    }
+    return count / 2;
+}
+
+static int ic_kd_build(ic_kd_node *nodes, int *n_nodes, int *perm, int start, int count, const double *x) {
+    const int id = (*n_nodes)++;
+    ic_kd_node *nd = &nodes[id];
+    nd->start = start;
+    nd->count = count;
+    nd->left = -1;
+    nd->right = -1;
+    nd->comp = -1;
+    const int a0 = perm[start];
+    for (int k = 0; k < 3; k++)
+        nd->bmin[k] = nd->bmax[k] = x[3 * a0 + k];
+    for (int i = 1; i < count; i++) {
+        const double *xi = x + 3 * perm[start + i];
+        for (int k = 0; k < 3; k++) {
+            if (xi[k] < nd->bmin[k])
+                nd->bmin[k] = xi[k];
+            if (xi[k] > nd->bmax[k])
+                nd->bmax[k] = xi[k];
+        }
+    }
+    if (count <= 16)
+        return id;
+    int axis = 0;
+    double span = nd->bmax[0] - nd->bmin[0];
+    for (int k = 1; k < 3; k++) {
+        const double sp = nd->bmax[k] - nd->bmin[k];
+        if (sp > span) {
+            span = sp;
+            axis = k;
+        }
+    }
+    if (span <= 0.0)
+        return id;
+    const int left_cnt = ic_kd_partition(perm, start, count, axis, x);
+    const int lid = ic_kd_build(nodes, n_nodes, perm, start, left_cnt, x);
+    const int rid = ic_kd_build(nodes, n_nodes, perm, start + left_cnt, count - left_cnt, x);
+    nodes[id].left = lid;
+    nodes[id].right = rid;
+    return id;
+}
+
+static int ic_kd_sync_comp(ic_kd_node *nodes, int id, const int *perm, int *parent) {
+    ic_kd_node *nd = &nodes[id];
+    if (nd->left < 0) {
+        int c = find_root(parent, perm[nd->start]);
+        for (int i = 1; i < nd->count; i++) {
+            if (find_root(parent, perm[nd->start + i]) != c) {
+                c = -1;
+                break;
+            }
+        }
+        nd->comp = c;
+        return c;
+    }
+    const int cl = ic_kd_sync_comp(nodes, nd->left, perm, parent);
+    const int cr = ic_kd_sync_comp(nodes, nd->right, perm, parent);
+    nd->comp = (cl >= 0 && cl == cr) ? cl : -1;
+    return nd->comp;
+}
+
+static void ic_kd_nearest_other(const ic_kd_node *nodes, int id, const int *perm, const double *x,
+    int *parent, const double *xa, int ca, double *best_d2, int *best_b) {
+    const ic_kd_node *nd = &nodes[id];
+    if (nd->comp == ca)
+        return;
+    if (ic_box_dist2(xa, nd->bmin, nd->bmax) >= *best_d2)
+        return;
+    if (nd->left < 0) {
+        for (int i = 0; i < nd->count; i++) {
+            const int b = perm[nd->start + i];
+            if (find_root(parent, b) == ca)
+                continue;
+            double d[3];
+            sub3(xa, x + 3 * b, d);
+            const double d2 = dot3(d, d);
+            if (d2 < *best_d2) {
+                *best_d2 = d2;
+                *best_b = b;
+            }
+        }
+        return;
+    }
+    const double dl = ic_box_dist2(xa, nodes[nd->left].bmin, nodes[nd->left].bmax);
+    const double dr = ic_box_dist2(xa, nodes[nd->right].bmin, nodes[nd->right].bmax);
+    if (dl <= dr) {
+        if (dl < *best_d2)
+            ic_kd_nearest_other(nodes, nd->left, perm, x, parent, xa, ca, best_d2, best_b);
+        if (dr < *best_d2)
+            ic_kd_nearest_other(nodes, nd->right, perm, x, parent, xa, ca, best_d2, best_b);
+    } else {
+        if (dr < *best_d2)
+            ic_kd_nearest_other(nodes, nd->right, perm, x, parent, xa, ca, best_d2, best_b);
+        if (dl < *best_d2)
+            ic_kd_nearest_other(nodes, nd->left, perm, x, parent, xa, ca, best_d2, best_b);
+    }
+}
+
+static int ic_kd_range_comp(const ic_kd_node *nodes, int id, const int *perm, const double *x,
+    int *parent, int a, const double *xa, int target_comp, double r2_lim, edge_list_t *el) {
+    const ic_kd_node *nd = &nodes[id];
+    if (nd->comp >= 0 && find_root(parent, nd->comp) != target_comp)
+        return 0;
+    if (ic_box_dist2(xa, nd->bmin, nd->bmax) > r2_lim)
+        return 0;
+    if (nd->left < 0) {
+        int bad = 0;
+        for (int i = 0; !bad && i < nd->count; i++) {
+            const int b = perm[nd->start + i];
+            if (find_root(parent, b) != target_comp)
+                continue;
+            double d[3];
+            sub3(xa, x + 3 * b, d);
+            if (dot3(d, d) <= r2_lim) {
+                const int lo = a < b ? a : b, hi = a < b ? b : a;
+                bad |= edge_push(el, lo, hi, 2);
+            }
+        }
+        return bad;
+    }
+    int bad = ic_kd_range_comp(nodes, nd->left, perm, x, parent, a, xa, target_comp, r2_lim, el);
+    if (!bad)
+        bad = ic_kd_range_comp(nodes, nd->right, perm, x, parent, a, xa, target_comp, r2_lim, el);
+    return bad;
+}
+
+static int ic_cand_cmp(const void *pa, const void *pb) {
+    const ic_bridge_cand *a = (const ic_bridge_cand *)pa;
+    const ic_bridge_cand *b = (const ic_bridge_cand *)pb;
+    if (a->d2 < b->d2)
+        return -1;
+    if (a->d2 > b->d2)
+        return 1;
+    return (a->a != b->a) ? (a->a - b->a) : (a->b - b->b);
+}
+
+static int ic_bridge_frags(int natm, const double *x, int *parent, int nfrag, edge_list_t *el) {
+    const gdft_mark bm = gdft_arena_mark();
+    int *perm = gdft_take((size_t)natm * sizeof(int));
+    ic_kd_node *nodes = gdft_take((size_t)(2 * natm + 1) * sizeof(ic_kd_node));
+    int *comp_head = gdft_take((size_t)natm * sizeof(int));
+    int *comp_tail = gdft_take((size_t)natm * sizeof(int));
+    int *comp_next = gdft_take((size_t)natm * sizeof(int));
+    int *comp_sz = gdft_take_zeros((size_t)natm * sizeof(int));
+    double *best_d2 = gdft_take((size_t)natm * sizeof(double));
+    int *best_a = gdft_take((size_t)natm * sizeof(int));
+    int *best_b = gdft_take((size_t)natm * sizeof(int));
+    ic_bridge_cand *cands = gdft_take((size_t)natm * sizeof(ic_bridge_cand));
+    if (!perm || !nodes || !comp_head || !comp_tail || !comp_next || !comp_sz
+        || !best_d2 || !best_a || !best_b || !cands) {
+        gdft_arena_free(bm);
+        return 1;
+    }
+    for (int a = 0; a < natm; a++) {
+        perm[a] = a;
+        comp_head[a] = -1;
+        comp_tail[a] = -1;
+        comp_next[a] = -1;
+    }
+    for (int a = 0; a < natm; a++) {
+        const int r = find_root(parent, a);
+        if (comp_head[r] < 0)
+            comp_head[r] = comp_tail[r] = a;
+        else {
+            comp_next[comp_tail[r]] = a;
+            comp_tail[r] = a;
+        }
+        comp_sz[r]++;
+    }
+    int n_nodes = 0;
+    const int root = ic_kd_build(nodes, &n_nodes, perm, 0, natm, x);
+    int rem = nfrag;
+    int bad = 0;
+    while (!bad && rem > 1) {
+        ic_kd_sync_comp(nodes, root, perm, parent);
+        for (int a = 0; a < natm; a++) {
+            best_d2[a] = 1e30;
+            best_a[a] = -1;
+            best_b[a] = -1;
+        }
+        for (int a = 0; a < natm; a++) {
+            const int ca = find_root(parent, a);
+            double d2 = best_d2[ca];
+            int nb = -1;
+            ic_kd_nearest_other(nodes, root, perm, x, parent, x + 3 * a, ca, &d2, &nb);
+            if (nb >= 0 && d2 < best_d2[ca]) {
+                best_d2[ca] = d2;
+                best_a[ca] = a;
+                best_b[ca] = nb;
+            }
+        }
+        int ncand = 0;
+        for (int a = 0; a < natm; a++)
+            if (best_a[a] >= 0)
+                cands[ncand++] = (ic_bridge_cand) { best_d2[a], best_a[a], best_b[a] };
+        if (ncand == 0)
+            break;
+        qsort(cands, (size_t)ncand, sizeof(ic_bridge_cand), ic_cand_cmp);
+        for (int i = 0; !bad && i < ncand && rem > 1; i++) {
+            const int fa = find_root(parent, cands[i].a);
+            const int fb = find_root(parent, cands[i].b);
+            if (fa == fb)
+                continue;
+            const double r2_lim = JOIN_SCL * JOIN_SCL * cands[i].d2;
+            const int src = comp_sz[fa] <= comp_sz[fb] ? fa : fb;
+            const int dst = (src == fa) ? fb : fa;
+            for (int u = comp_head[src]; !bad && u >= 0; u = comp_next[u])
+                bad |= ic_kd_range_comp(nodes, root, perm, x, parent, u, x + 3 * u, dst, r2_lim, el);
+            parent[src] = dst;
+            comp_next[comp_tail[dst]] = comp_head[src];
+            comp_tail[dst] = comp_tail[src];
+            comp_sz[dst] += comp_sz[src];
+            rem--;
+        }
+    }
+    gdft_arena_free(bm);
+    return bad;
+}
+
 static int push(iclist_t *l, int kind, int a, int b, int c, int d, int weak, const double *e) {
     if (l->n == l->cap) {
         const int cap = l->cap ? 2 * l->cap : 64;
@@ -255,29 +528,7 @@ int gdft_ic_init_tric(int natm, const int *z, const double *x, gdft_ic **out, gd
         if (gdft_tric_init_ref(tr, natm, z, x) < 0)
             bad = 1;
     } else if (!bad && nfrag > 1) {
-        while (!bad) {
-            double best = 1e30;
-            int fa = -1, fb = -1;
-            for (int a = 0; a < natm; a++)
-                for (int b = 0; b < a; b++) {
-                    double d[3];
-                    sub3(x + 3 * a, x + 3 * b, d);
-                    if (find_root(parent, a) != find_root(parent, b) && dot3(d, d) < best)
-                        best = dot3(d, d), fa = find_root(parent, a), fb = find_root(parent, b);
-                }
-            if (fa < 0)
-                break;
-            for (int a = 0; !bad && a < natm; a++)
-                for (int b = 0; !bad && b < natm; b++) {
-                    double d[3];
-                    sub3(x + 3 * a, x + 3 * b, d);
-                    if (find_root(parent, a) == fa && find_root(parent, b) == fb && dot3(d, d) <= JOIN_SCL * JOIN_SCL * best) {
-                        const int lo = a < b ? a : b, hi = a < b ? b : a;
-                        bad |= edge_push(&el, lo, hi, 2);
-                    }
-                }
-            parent[fa] = fb;
-        }
+        bad |= ic_bridge_frags(natm, x, parent, nfrag, &el);
     }
     /* Build symmetric CSR adjacency (adj_off, adj_nbr, adj_w) from edge list in O(N + E) */
     int *adj_off = !bad ? gdft_take_zeros((size_t)(natm + 1) * sizeof(int)) : NULL;

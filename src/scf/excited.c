@@ -11,6 +11,7 @@
 #include "gdft_blas.h"
 #include "gdft_common.h"
 #include "gdft_contract.h"
+#include "gdft_la.h"
 #include "gdft_linalg.h"
 #include "gdft_scratch.h"
 #include "../integrals/df_pk.h"
@@ -1103,40 +1104,158 @@ int gdft_exg_dfk_store(const gdft_blas *blas, int64_t nfit, int64_t naux, int64_
     return 0;
 }
 
+typedef struct {
+    const gdft_blas *blas;
+    int64_t o_a, v_b;
+    int nthreads;
+    double xfrac;
+    const double *t4;
+    const double *alpha_e, *beta_e;
+} exg_sfconv_ctx;
+
+static int exg_sfconv_mv(void *vctx, int64_t nvec, const double *x, double *ax) {
+    const exg_sfconv_ctx *ctx = (const exg_sfconv_ctx *)vctx;
+    const int64_t o_a = ctx->o_a, v_b = ctx->v_b, dim = o_a * v_b, vv = v_b * v_b;
+    const double xfrac = ctx->xfrac;
+    const double *t4 = ctx->t4, *ae = ctx->alpha_e, *be = ctx->beta_e;
+#pragma omp parallel num_threads(ctx->nthreads)
+    {
+        GDFT_SPAN_WORK("excited");
+#pragma omp for schedule(static)
+        for (int64_t kv = 0; kv < nvec * dim; kv++) {
+            const int64_t k = kv / dim;
+            const int64_t row = kv - k * dim;
+            const int64_t i = row / v_b, a = row - i * v_b;
+            const double *xk = x + k * dim;
+            double acc = (be[a] - ae[i]) * xk[row];
+            for (int64_t j = 0; j < o_a; j++) {
+                const double *t_ij = t4 + (i * o_a + j) * vv;
+                const double *t_ji = t4 + (j * o_a + i) * vv;
+                const double *xj = xk + j * v_b;
+                double s = 0.0;
+                for (int64_t b = 0; b < v_b; b++)
+                    s += 0.5 * (t_ij[b * v_b + a] + t_ji[a * v_b + b]) * xj[b];
+                acc -= xfrac * s;
+            }
+            ax[kv] = acc;
+        }
+    }
+    return 0;
+}
+
+typedef struct {
+    const gdft_blas *blas;
+    int64_t naux, o_a, v_b;
+    int nthreads;
+    double xfrac;
+    const double *alpha_blk, *beta_blk;
+    const double *alpha_e, *beta_e;
+} exg_sfdf_ctx;
+
+static int exg_sfdf_mv(void *vctx, int64_t nvec, const double *x, double *ax) {
+    const exg_sfdf_ctx *ctx = (const exg_sfdf_ctx *)vctx;
+    const gdft_blas *blas = ctx->blas;
+    const int64_t naux = ctx->naux, o_a = ctx->o_a, v_b = ctx->v_b;
+    const int64_t dim = o_a * v_b, oo = o_a * o_a, vv = v_b * v_b;
+    const double xfrac = ctx->xfrac;
+    const double *ae = ctx->alpha_e, *be = ctx->beta_e;
+
+    for (int64_t k = 0; k < nvec; k++) {
+        const double *xk = x + k * dim;
+        double *yk = ax + k * dim;
+        for (int64_t i = 0; i < o_a; i++) {
+            const double ei = ae[i];
+            for (int64_t a = 0; a < v_b; a++)
+                yk[i * v_b + a] = (be[a] - ei) * xk[i * v_b + a];
+        }
+    }
+    if (xfrac == 0.0 || naux <= 0)
+        return 0;
+
+    const int saved = blas->get_threads ? blas->get_threads() : 0;
+    if (blas->set_threads)
+        blas->set_threads(1);
+    int bad = 0;
+#pragma omp parallel num_threads(ctx->nthreads) reduction(| : bad)
+    {
+        GDFT_SPAN_WORK("excited");
+        const gdft_mark tm = gdft_arena_mark();
+        double *tmp_ov = gdft_take((size_t)dim * sizeof(double));
+        double *y_loc = gdft_take_zeros((size_t)(nvec * dim) * sizeof(double));
+        const int ok = (tmp_ov != NULL && y_loc != NULL);
+        if (!ok)
+            bad = 1;
+#pragma omp for schedule(static)
+        for (int64_t p = 0; p < naux; p++) {
+            if (!ok)
+                continue;
+            const double *bp_oo = ctx->alpha_blk + p * oo;
+            const double *bp_vv = ctx->beta_blk + p * vv;
+            for (int64_t k = 0; k < nvec; k++) {
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o_a, v_b, o_a, 1.0,
+                    bp_oo, o_a, x + k * dim, v_b, 0.0, tmp_ov, v_b);
+                blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o_a, v_b, v_b, -xfrac,
+                    tmp_ov, v_b, bp_vv, v_b, 1.0, y_loc + k * dim, v_b);
+            }
+        }
+        if (ok) {
+#pragma omp critical
+            {
+                for (int64_t idx = 0; idx < nvec * dim; idx++)
+                    ax[idx] += y_loc[idx];
+            }
+        }
+        gdft_arena_free(tm);
+    }
+    if (blas->set_threads && saved > 0)
+        blas->set_threads(saved);
+    return bad ? -1 : 0;
+}
+
+static int exg_sf_dav_run(const gdft_blas *blas, int64_t dim, int64_t cnt, int nthreads,
+    gdft_matvec_fn mv, void *ctx, const double *diag, double *out_e, double *out_amps) {
+    const int64_t ns = cnt < dim ? cnt : dim;
+    int64_t nt = ns + 4 < dim ? ns + 4 : dim;
+    int64_t maxsub = ns * 16 > 64 ? ns * 16 : 64;
+    if (maxsub > dim)
+        maxsub = dim;
+    if (maxsub < nt)
+        maxsub = nt;
+    const gdft_dav_cfg cfg = {
+        .nroots = ns,
+        .ntrack = nt,
+        .maxsub = maxsub,
+        .maxit = 128,
+        .tol = 1e-10,
+        .precond_flr = 1e-4,
+        .orth_tol = 1e-12,
+        .probe_tol = 0.0,
+        .use_max_norm = 0,
+        .nthreads = nthreads > 0 ? nthreads : 1,
+        .on_iter = NULL,
+        .on_iter_ctx = NULL,
+    };
+    int nconv = 0;
+    const int rc = gdft_krylov_davidson(blas, dim, mv, ctx, diag, NULL, 0, &cfg, out_e, out_amps, NULL, &nconv);
+    return (rc == 0 && nconv >= ns) ? 0 : -1;
+}
+
 static int exg_sf_solve(const gdft_blas *blas, int64_t o_a, int64_t v_b, int64_t cnt, int nthreads,
     double xfrac, const double *t4, const double *alpha_e, const double *beta_e,
     double *out_e, double *out_amps) {
     const int64_t dim = o_a * v_b;
     const int64_t vv = v_b * v_b;
     const gdft_mark mark = gdft_arena_mark();
-    double *mat = gdft_take((size_t)(dim * dim) * sizeof(double));
-    double *evals = gdft_take((size_t)dim * sizeof(double));
-
-#pragma omp parallel num_threads(nthreads)
-    {
-        GDFT_SPAN_WORK("excited");
-#pragma omp for schedule(static) nowait
-        for (int64_t i = 0; i < o_a; i++) {
-            for (int64_t a = 0; a < v_b; a++) {
-                const int64_t row = i * v_b + a;
-                for (int64_t j = 0; j < o_a; j++) {
-                    for (int64_t b = 0; b < v_b; b++) {
-                        const int64_t col = j * v_b + b;
-                        double val = -xfrac * t4[(i * o_a + j) * vv + b * v_b + a];
-                        if (row == col)
-                            val += beta_e[a] - alpha_e[i];
-                        mat[row * dim + col] = val;
-                    }
-                }
-            }
-        }
+    double *diag = gdft_take((size_t)dim * sizeof(double));
+    if (!diag) {
+        gdft_arena_free(mark);
+        return -1;
     }
-    gdft_symz(dim, mat, 0.5, 1.0, 0, mat, nthreads);
-    const int info = gdft_eigh(blas, dim, mat, evals);
-    if (info == 0) {
-        memcpy(out_e, evals, (size_t)cnt * sizeof(double));
-        memcpy(out_amps, mat, (size_t)(cnt * dim) * sizeof(double));
-    }
+    for (int64_t i = 0; i < o_a; i++)
+        for (int64_t a = 0; a < v_b; a++)
+            diag[i * v_b + a] = beta_e[a] - alpha_e[i] - xfrac * t4[(i * o_a + i) * vv + a * v_b + a];
+    exg_sfconv_ctx ctx = { blas, o_a, v_b, nthreads > 0 ? nthreads : 1, xfrac, t4, alpha_e, beta_e };
+    const int info = exg_sf_dav_run(blas, dim, cnt, nthreads, exg_sfconv_mv, &ctx, diag, out_e, out_amps);
     gdft_arena_free(mark);
     return info;
 }
@@ -1216,14 +1335,19 @@ int gdft_exg_sfdf_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t 
     GDFT_SPAN_N("naux", naux);
     const int saved = blas->get_threads ? blas->get_threads() : 0;
     const gdft_mark mark = gdft_arena_mark();
-    const int64_t n2 = n * n, oo = o_a * o_a, vv = v_b * v_b;
+    const int64_t n2 = n * n, oo = o_a * o_a, vv = v_b * v_b, dim = o_a * v_b;
     double *alpha_blk = gdft_take((size_t)(naux * oo) * sizeof(double));
     double *beta_blk = gdft_take((size_t)(naux * vv) * sizeof(double));
-    double *t4 = gdft_take((size_t)(oo * vv) * sizeof(double));
+    double *diag = gdft_take((size_t)dim * sizeof(double));
+    if (!alpha_blk || !beta_blk || !diag) {
+        gdft_arena_free(mark);
+        return -1;
+    }
 
     if (blas->set_threads)
         blas->set_threads(1);
-#pragma omp parallel num_threads(nthreads)
+    int bad = 0;
+#pragma omp parallel num_threads(nthreads) reduction(| : bad)
     {
         GDFT_SPAN_WORK("excited");
         const gdft_mark tmark = gdft_arena_mark();
@@ -1232,8 +1356,13 @@ int gdft_exg_sfdf_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t 
         double *bfull = is_pk ? gdft_take((size_t)n2 * sizeof(double)) : NULL;
         double *tmp_on = gdft_take((size_t)(o_a * n) * sizeof(double));
         double *tmp_vn = gdft_take((size_t)(v_b * n) * sizeof(double));
+        const int ok = ((!is_pk || bfull != NULL) && tmp_on != NULL && tmp_vn != NULL);
+        if (!ok)
+            bad = 1;
 #pragma omp for schedule(static)
         for (int64_t p = 0; p < naux; p++) {
+            if (!ok)
+                continue;
             const double *fp = is_pk ? bfull : (facs + p * n2);
             if (is_pk)
                 gdft_df_pk_unpack_one(store, p, bfull);
@@ -1246,11 +1375,22 @@ int gdft_exg_sfdf_store(const gdft_blas *blas, int64_t naux, int64_t n, int64_t 
         }
         gdft_arena_free(tmark);
     }
-    if (blas->set_threads)
-        blas->set_threads(nthreads);
-    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, oo, vv, naux, 1.0, alpha_blk, oo, beta_blk, vv, 0.0, t4, vv);
-    const int info = exg_sf_solve(blas, o_a, v_b, cnt, nthreads, xfrac, t4, alpha_e, beta_e,
-        out_e, out_amps);
+    if (blas->set_threads && saved > 0)
+        blas->set_threads(saved);
+    if (bad) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+
+    for (int64_t i = 0; i < o_a; i++)
+        for (int64_t a = 0; a < v_b; a++) {
+            double ex = 0.0;
+            for (int64_t p = 0; p < naux; p++)
+                ex += alpha_blk[p * oo + i * o_a + i] * beta_blk[p * vv + a * v_b + a];
+            diag[i * v_b + a] = beta_e[a] - alpha_e[i] - xfrac * ex;
+        }
+    exg_sfdf_ctx ctx = { blas, naux, o_a, v_b, nthreads > 0 ? nthreads : 1, xfrac, alpha_blk, beta_blk, alpha_e, beta_e };
+    const int info = exg_sf_dav_run(blas, dim, cnt, nthreads, exg_sfdf_mv, &ctx, diag, out_e, out_amps);
     gdft_arena_free(mark);
     if (blas->set_threads)
         blas->set_threads(saved);

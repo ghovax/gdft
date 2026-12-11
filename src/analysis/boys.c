@@ -413,6 +413,69 @@ int gdft_boys_localize_sparse(const gdft_blas *blas, int64_t nao, int64_t norb, 
 }
 
 /* Pipek-Mezey / IBO orbital localization maximizing sum_i sum_A (Q_ii^A)^2. */
+static inline int ibo_ctz64(uint64_t x) {
+#if defined(__GNUC__) || defined(__clang__)
+    return __builtin_ctzll(x);
+#else
+    int n = 0;
+    while ((x & 1ULL) == 0ULL) {
+        x >>= 1;
+        n++;
+    }
+    return n;
+#endif
+}
+
+static void ibo_rot_pair(int64_t nao, int natm, int nwords, const int64_t *atm_off,
+    double c, double s, double *ci, double *sci, double *cj, double *scj,
+    double *qi, double *qj, double *sum_i2, double *sum_j2, uint64_t *mi, uint64_t *mj) {
+    const double sup_cut = 1e-28;
+    const double q_cut = 1e-14;
+    for (int w = 0; w < nwords; w++) {
+        uint64_t u = mi[w] | mj[w];
+        while (u) {
+            const int bit = ibo_ctz64(u);
+            u &= u - 1ULL;
+            const int a = (w << 6) + bit;
+            if (a >= natm)
+                break;
+            const int64_t p0 = atm_off[a], p1 = atm_off[a + 1];
+            double qii = 0.0, qjj = 0.0, ni = 0.0, nj = 0.0;
+            for (int64_t p = p0; p < p1; p++) {
+                const double cip = ci[p], cjp = cj[p];
+                const double sip = sci[p], sjp = scj[p];
+                const double nci = c * cip + s * cjp;
+                const double ncj = -s * cip + c * cjp;
+                const double nsi = c * sip + s * sjp;
+                const double nsj = -s * sip + c * sjp;
+                ci[p] = nci;
+                cj[p] = ncj;
+                sci[p] = nsi;
+                scj[p] = nsj;
+                qii += nci * nsi;
+                qjj += ncj * nsj;
+                ni += nci * nci + nsi * nsi;
+                nj += ncj * ncj + nsj * nsj;
+            }
+            const double old_i = qi[a], old_j = qj[a];
+            qi[a] = qii;
+            qj[a] = qjj;
+            *sum_i2 += qii * qii - old_i * old_i;
+            *sum_j2 += qjj * qjj - old_j * old_j;
+            const uint64_t mask = 1ULL << bit;
+            if (ni > sup_cut || fabs(qii) > q_cut)
+                mi[w] |= mask;
+            else
+                mi[w] &= ~mask;
+            if (nj > sup_cut || fabs(qjj) > q_cut)
+                mj[w] |= mask;
+            else
+                mj[w] &= ~mask;
+        }
+    }
+    (void)nao;
+}
+
 int gdft_ibo_localize(const gdft_blas *blas, int64_t nao, int64_t norb, int natm, const int64_t *restrict ao_atm,
     const double *restrict cmo_in, const double *restrict ovlp, int maxiter, double tol, double *restrict lmo_out,
     double *restrict u_out, double *restrict spread_out, int *restrict iters_out) {
@@ -423,43 +486,105 @@ int gdft_ibo_localize(const gdft_blas *blas, int64_t nao, int64_t norb, int natm
     const double eps = tol > 0.0 ? tol : 1.0e-7;
     const gdft_mark mark = gdft_arena_mark();
     const size_t mm = (size_t)(norb * norb);
+    const int nwords = (natm + 63) / 64;
 
-    /* Symmetric Mulliken atomic overlap matrices Q^A_{ij} = 0.5 * sum_{mu in A} (C_{mu i} (SC)_{mu j} + (SC)_{mu i} C_{mu j}) */
     double *sc = gdft_take((size_t)(nao * norb) * sizeof(double));
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, norb, nao, 1.0, ovlp, nao, cmo_in, norb, 0.0, sc, norb);
-
-    double *qa = gdft_take_zeros((size_t)natm * mm * sizeof(double));
-    for (int64_t mu = 0; mu < nao; mu++) {
-        const int64_t a = ao_atm[mu];
-        if (a < 0 || a >= natm)
-            continue;
-        double *qmat = qa + (size_t)a * mm;
-        const double *cm = cmo_in + mu * norb;
-        const double *sm = sc + mu * norb;
-        for (int64_t i = 0; i < norb; i++)
-            for (int64_t j = 0; j < norb; j++)
-                qmat[i * norb + j] += 0.5 * (cm[i] * sm[j] + sm[i] * cm[j]);
+    int64_t *atm_off = gdft_take_zeros((size_t)(natm + 1) * sizeof(int64_t));
+    int64_t *atm_cur = gdft_take_zeros((size_t)natm * sizeof(int64_t));
+    int64_t *atm_ao = gdft_take((size_t)nao * sizeof(int64_t));
+    double *c_loc = gdft_take_zeros((size_t)(norb * nao) * sizeof(double));
+    double *sc_loc = gdft_take_zeros((size_t)(norb * nao) * sizeof(double));
+    double *qii_a = gdft_take_zeros((size_t)(norb * natm) * sizeof(double));
+    double *sum_q2 = gdft_take_zeros((size_t)norb * sizeof(double));
+    uint64_t *masks = gdft_take_zeros((size_t)(norb * nwords) * sizeof(uint64_t));
+    double *u = u_out ? gdft_take_zeros(mm * sizeof(double)) : NULL;
+    if (!sc || !atm_off || !atm_cur || !atm_ao || !c_loc || !sc_loc || !qii_a || !sum_q2 || !masks || (u_out && !u)) {
+        gdft_arena_free(mark);
+        return -1;
     }
 
-    double *u = gdft_take_zeros(mm * sizeof(double));
-    for (int64_t i = 0; i < norb; i++)
-        u[i * norb + i] = 1.0;
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, norb, nao, 1.0, ovlp, nao, cmo_in, norb, 0.0, sc, norb);
+
+    for (int64_t mu = 0; mu < nao; mu++) {
+        const int64_t a = ao_atm[mu];
+        if (a >= 0 && a < natm)
+            atm_off[a + 1]++;
+    }
+    for (int a = 0; a < natm; a++)
+        atm_off[a + 1] += atm_off[a];
+    for (int64_t mu = 0; mu < nao; mu++) {
+        const int64_t a = ao_atm[mu];
+        if (a >= 0 && a < natm)
+            atm_ao[atm_off[a] + atm_cur[a]++] = mu;
+    }
+
+    for (int64_t i = 0; i < norb; i++) {
+        double *ci = c_loc + i * nao;
+        double *sci = sc_loc + i * nao;
+        double *qi = qii_a + i * natm;
+        uint64_t *mi = masks + i * nwords;
+        double s2 = 0.0;
+        for (int a = 0; a < natm; a++) {
+            const int64_t p0 = atm_off[a], p1 = atm_off[a + 1];
+            double q = 0.0, nrm = 0.0;
+            for (int64_t p = p0; p < p1; p++) {
+                const int64_t mu = atm_ao[p];
+                const double cv = cmo_in[mu * norb + i];
+                const double sv = sc[mu * norb + i];
+                ci[p] = cv;
+                sci[p] = sv;
+                q += cv * sv;
+                nrm += cv * cv + sv * sv;
+            }
+            qi[a] = q;
+            s2 += q * q;
+            if (nrm > 1e-28 || fabs(q) > 1e-14)
+                mi[a >> 6] |= 1ULL << (a & 63);
+        }
+        sum_q2[i] = s2;
+        if (u)
+            u[i * norb + i] = 1.0;
+    }
 
     int converged = (norb <= 1);
     int it = 0;
-    double cur_l = 0.0;
     for (it = 0; it < lim && !converged; it++) {
         double max_s = 0.0;
         for (int64_t i = 0; i < norb; i++) {
+            double *ci = c_loc + i * nao;
+            double *sci = sc_loc + i * nao;
+            double *qi = qii_a + i * natm;
+            uint64_t *mi = masks + i * nwords;
             for (int64_t j = i + 1; j < norb; j++) {
-                double a_ij = 0.0, b_ij = 0.0;
-                for (int a = 0; a < natm; a++) {
-                    const double *qm = qa + (size_t)a * mm;
-                    const double qii = qm[i * norb + i], qjj = qm[j * norb + j], qij = qm[i * norb + j];
-                    const double diff = qii - qjj;
-                    a_ij += qij * qij - 0.25 * diff * diff;
-                    b_ij += qij * diff;
+                uint64_t *mj = masks + j * nwords;
+                double sum_qij2 = 0.0, sum_qq = 0.0, b_ij = 0.0;
+                int has_ovlp = 0;
+                const double *cj = c_loc + j * nao;
+                const double *scj = sc_loc + j * nao;
+                const double *qj = qii_a + j * natm;
+                for (int w = 0; w < nwords; w++) {
+                    uint64_t ov = mi[w] & mj[w];
+                    while (ov) {
+                        const int bit = ibo_ctz64(ov);
+                        ov &= ov - 1ULL;
+                        const int a = (w << 6) + bit;
+                        if (a >= natm)
+                            break;
+                        has_ovlp = 1;
+                        const int64_t p0 = atm_off[a], p1 = atm_off[a + 1];
+                        double qij = 0.0;
+                        for (int64_t p = p0; p < p1; p++)
+                            qij += ci[p] * scj[p] + sci[p] * cj[p];
+                        qij *= 0.5;
+                        const double qia = qi[a], qja = qj[a];
+                        sum_qij2 += qij * qij;
+                        sum_qq += qia * qja;
+                        b_ij += qij * (qia - qja);
+                    }
                 }
+                if (!has_ovlp)
+                    continue;
+                const double a_ij = sum_qij2 - 0.25 * (sum_q2[i] + sum_q2[j] - 2.0 * sum_qq);
                 if (fabs(b_ij) < 1e-14 && a_ij <= 0.0)
                     continue;
                 const double theta = 0.25 * atan2(b_ij, -a_ij);
@@ -468,27 +593,15 @@ int gdft_ibo_localize(const gdft_blas *blas, int64_t nao, int64_t norb, int natm
                     max_s = fabs(s);
                 if (fabs(s) < 1e-12)
                     continue;
-                for (int a = 0; a < natm; a++) {
-                    double *qm = qa + (size_t)a * mm;
-                    const double qii = qm[i * norb + i], qjj = qm[j * norb + j], qij = qm[i * norb + j];
-                    const double c2 = c * c, s2 = s * s, cs2 = 2.0 * c * s;
+                ibo_rot_pair(nao, natm, nwords, atm_off, c, s, ci, sci,
+                    c_loc + j * nao, sc_loc + j * nao, qi, qii_a + j * natm,
+                    &sum_q2[i], &sum_q2[j], mi, mj);
+                if (u) {
                     for (int64_t k = 0; k < norb; k++) {
-                        if (k == i || k == j)
-                            continue;
-                        const double qki = qm[k * norb + i], qkj = qm[k * norb + j];
-                        const double ni = c * qki + s * qkj;
-                        const double nj = -s * qki + c * qkj;
-                        qm[k * norb + i] = qm[i * norb + k] = ni;
-                        qm[k * norb + j] = qm[j * norb + k] = nj;
+                        const double uki = u[k * norb + i], ukj = u[k * norb + j];
+                        u[k * norb + i] = c * uki + s * ukj;
+                        u[k * norb + j] = -s * uki + c * ukj;
                     }
-                    qm[i * norb + i] = c2 * qii + s2 * qjj + cs2 * qij;
-                    qm[j * norb + j] = s2 * qii + c2 * qjj - cs2 * qij;
-                    qm[i * norb + j] = qm[j * norb + i] = (c2 - s2) * qij + c * s * (qjj - qii);
-                }
-                for (int64_t k = 0; k < norb; k++) {
-                    const double uki = u[k * norb + i], ukj = u[k * norb + j];
-                    u[k * norb + i] = c * uki + s * ukj;
-                    u[k * norb + j] = -s * uki + c * ukj;
                 }
             }
         }
@@ -498,13 +611,20 @@ int gdft_ibo_localize(const gdft_blas *blas, int64_t nao, int64_t norb, int natm
             break;
         }
     }
+
+    double cur_l = 0.0;
     for (int64_t i = 0; i < norb; i++)
         for (int a = 0; a < natm; a++) {
-            const double qii = qa[(size_t)a * mm + i * norb + i];
-            cur_l += qii * qii;
+            const double q = qii_a[i * natm + a];
+            cur_l += q * q;
         }
-
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, norb, norb, 1.0, cmo_in, norb, u, norb, 0.0, lmo_out, norb);
+    memset(lmo_out, 0, (size_t)(nao * norb) * sizeof(double));
+    const int64_t n_mapped = atm_off[natm];
+    for (int64_t i = 0; i < norb; i++) {
+        const double *ci = c_loc + i * nao;
+        for (int64_t p = 0; p < n_mapped; p++)
+            lmo_out[atm_ao[p] * norb + i] = ci[p];
+    }
     if (u_out)
         memcpy(u_out, u, mm * sizeof(double));
     if (spread_out)

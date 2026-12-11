@@ -913,36 +913,142 @@ int gdft_soc_ao_ints(const gdft_job *job, const double *dm_ao, gdft_soc_mode mod
         return -1;
 
     const int64_t n = m.nao, nn = n * n;
-    const int64_t shs[2] = { 0, m.nbas };
     const double pre = 0.5 * _EPR_ALPHA * _EPR_ALPHA;
     const int nth = job->nthreads > 0 ? job->nthreads : 1;
+    (void)nth;
     enum { _SOC_PTR_RINV = 4 };
+    const double soc_ovlp_cut = 42.0;
+    const double soc_nuc_cut = 1e-15;
 
     const gdft_mark am = gdft_arena_mark();
-    double *w_a = gdft_take_zeros((size_t)(3 * nn) * sizeof(double));
-    double *env_a = gdft_take((size_t)m.env_len * sizeof(double));
-    if (!w_a || !env_a) {
+    double *sh_emin = gdft_take((size_t)m.nbas * sizeof(double));
+    double *atm_fac = gdft_take((size_t)m.natm * sizeof(double));
+    int *pair_i = gdft_take((size_t)((int64_t)m.nbas * (m.nbas + 1) / 2) * sizeof(int));
+    int *pair_j = gdft_take((size_t)((int64_t)m.nbas * (m.nbas + 1) / 2) * sizeof(int));
+    double *pair_px = gdft_take((size_t)((int64_t)m.nbas * (m.nbas + 1) / 2) * sizeof(double));
+    double *pair_py = gdft_take((size_t)((int64_t)m.nbas * (m.nbas + 1) / 2) * sizeof(double));
+    double *pair_pz = gdft_take((size_t)((int64_t)m.nbas * (m.nbas + 1) / 2) * sizeof(double));
+    double *pair_env = gdft_take((size_t)((int64_t)m.nbas * (m.nbas + 1) / 2) * sizeof(double));
+    if (!sh_emin || !atm_fac || !pair_i || !pair_j || !pair_px || !pair_py || !pair_pz || !pair_env) {
         gdft_arena_free(am);
         gdft_mol_free(&m);
         return -1;
     }
 
-    memset(h_so_xyz, 0, (size_t)(3 * nn) * sizeof(double));
-    memcpy(env_a, m.env, (size_t)m.env_len * sizeof(double));
-    const int64_t wso_sz = gdft_query_work(job->ci->prinvxp, 2, m.atm, m.natm, m.bas, m.nbas, env_a);
-
-    /* 1-electron Breit-Pauli or Koseki Z_eff spin-orbit integrals: W_1e = -(alpha^2/2) sum_A Z_A prinvxp(R_A). */
+    int64_t max_sh_n = 1;
+    for (int s = 0; s < m.nbas; s++) {
+        const int np = m.bas[s * 8 + 2], pe = m.bas[s * 8 + 5];
+        double emin = np > 0 ? m.env[pe] : 1.0;
+        for (int p = 1; p < np; p++)
+            if (m.env[pe + p] < emin)
+                emin = m.env[pe + p];
+        sh_emin[s] = emin > 1e-12 ? emin : 1e-12;
+        const int64_t ns = m.ao_offs[s + 1] - m.ao_offs[s];
+        if (ns > max_sh_n)
+            max_sh_n = ns;
+    }
     for (int A = 0; A < m.natm; A++) {
-        env_a[_SOC_PTR_RINV + 0] = m.xyz_d[3 * A + 0];
-        env_a[_SOC_PTR_RINV + 1] = m.xyz_d[3 * A + 1];
-        env_a[_SOC_PTR_RINV + 2] = m.xyz_d[3 * A + 2];
-        memset(w_a, 0, (size_t)(3 * nn) * sizeof(double));
-        gdft_int_mat(job->ci->prinvxp, 0, wso_sz, w_a, m.ao_offs, shs, shs, 0, 3, n, n,
-            m.atm, m.natm, m.bas, m.nbas, env_a, nth);
         const double zA = (mode == GDFT_SOC_ZEFF) ? _soc_zeff(m.zval[A]) : (double)m.zval[A];
-        const double fac = -pre * zA;
-        for (int64_t e = 0; e < 3 * nn; e++)
-            h_so_xyz[e] += fac * w_a[e];
+        atm_fac[A] = -pre * zA;
+    }
+
+    int64_t npair = 0;
+    for (int si = 0; si < m.nbas; si++) {
+        const double *ri = m.xyz_d + 3 * m.sh_atm[si];
+        const double ei = sh_emin[si];
+        for (int sj = si; sj < m.nbas; sj++) {
+            const double *rj = m.xyz_d + 3 * m.sh_atm[sj];
+            const double ej = sh_emin[sj];
+            const double dx = ri[0] - rj[0], dy = ri[1] - rj[1], dz = ri[2] - rj[2];
+            const double r2 = dx * dx + dy * dy + dz * dz;
+            const double g = ei + ej;
+            const double eta = (ei * ej / g) * r2;
+            if (eta > soc_ovlp_cut)
+                continue;
+            const double inv_g = 1.0 / g;
+            pair_i[npair] = si;
+            pair_j[npair] = sj;
+            pair_px[npair] = (ei * ri[0] + ej * rj[0]) * inv_g;
+            pair_py[npair] = (ei * ri[1] + ej * rj[1]) * inv_g;
+            pair_pz[npair] = (ei * ri[2] + ej * rj[2]) * inv_g;
+            pair_env[npair] = exp(-eta) * (1.0 + r2);
+            npair++;
+        }
+    }
+
+    memset(h_so_xyz, 0, (size_t)(3 * nn) * sizeof(double));
+    const int64_t wso_sz = gdft_query_work(job->ci->prinvxp, 2, m.atm, m.natm, m.bas, m.nbas, m.env);
+    const _soc_cint4_fn fn2 = (_soc_cint4_fn)(uintptr_t)job->ci->prinvxp;
+    int bad1e = 0;
+
+    /* Screened 1-electron Breit-Pauli or Koseki Z_eff spin-orbit integrals: W_1e = -(alpha^2/2) sum_A Z_A prinvxp(R_A). */
+#pragma omp parallel num_threads(nth) reduction(| : bad1e)
+    {
+        GDFT_SPAN_WORK("prop");
+        const gdft_mark tm = gdft_arena_mark();
+        double *env_t = gdft_take((size_t)m.env_len * sizeof(double));
+        double *blk = gdft_take((size_t)(3 * max_sh_n * max_sh_n) * sizeof(double));
+        double *acc = gdft_take((size_t)(3 * max_sh_n * max_sh_n) * sizeof(double));
+        double *work = gdft_take((size_t)(wso_sz > 0 ? wso_sz : 1) * sizeof(double));
+        const int ok = (env_t != NULL && blk != NULL && acc != NULL && work != NULL);
+        if (!ok)
+            bad1e = 1;
+        else
+            memcpy(env_t, m.env, (size_t)m.env_len * sizeof(double));
+#pragma omp for schedule(guided)
+        for (int64_t ip = 0; ip < npair; ip++) {
+            if (!ok)
+                continue;
+            const int si = pair_i[ip], sj = pair_j[ip];
+            const int64_t oi = m.ao_offs[si], oj = m.ao_offs[sj];
+            const int64_t ni = m.ao_offs[si + 1] - oi, nj = m.ao_offs[sj + 1] - oj;
+            const int64_t nblk = 3 * ni * nj;
+            const double px = pair_px[ip], py = pair_py[ip], pz = pair_pz[ip];
+            const double penv = pair_env[ip];
+            const int shls[2] = { si, sj };
+            memset(acc, 0, (size_t)nblk * sizeof(double));
+            int touched = 0;
+            for (int A = 0; A < m.natm; A++) {
+                const double fac = atm_fac[A];
+                if (fac == 0.0)
+                    continue;
+                const double ax = m.xyz_d[3 * A + 0] - px;
+                const double ay = m.xyz_d[3 * A + 1] - py;
+                const double az = m.xyz_d[3 * A + 2] - pz;
+                const double d2 = ax * ax + ay * ay + az * az;
+                if (fabs(fac) * penv < soc_nuc_cut * (1.0 + d2))
+                    continue;
+                env_t[_SOC_PTR_RINV + 0] = m.xyz_d[3 * A + 0];
+                env_t[_SOC_PTR_RINV + 1] = m.xyz_d[3 * A + 1];
+                env_t[_SOC_PTR_RINV + 2] = m.xyz_d[3 * A + 2];
+                if (!fn2(blk, NULL, shls, m.atm, m.natm, m.bas, (int)m.nbas, env_t, NULL, work))
+                    continue;
+                touched = 1;
+                for (int64_t e = 0; e < nblk; e++)
+                    acc[e] += fac * blk[e];
+            }
+            if (!touched)
+                continue;
+            for (int c = 0; c < 3; c++) {
+                double *hc = h_so_xyz + c * nn;
+                const double *ac = acc + c * ni * nj;
+                for (int64_t a = 0; a < ni; a++) {
+                    double *row_i = hc + (oi + a) * n + oj;
+                    for (int64_t b = 0; b < nj; b++) {
+                        const double v = ac[b * ni + a];
+                        row_i[b] = v;
+                        if (si != sj)
+                            hc[(oj + b) * n + (oi + a)] = -v;
+                    }
+                }
+            }
+        }
+        gdft_arena_free(tm);
+    }
+    if (bad1e) {
+        gdft_arena_free(am);
+        gdft_mol_free(&m);
+        return -1;
     }
 
     /* 2-electron 1-center atomic mean-field SOMF-1X screening via int2e_p1vxp1. */
