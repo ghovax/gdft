@@ -402,6 +402,67 @@ int gdft_cube_mep(int64_t ngrid, int64_t natm, int64_t nao, const double *restri
 int gdft_h1_ao2mo(const void *blas, int64_t nao, int64_t nmo, const double *h1_ao,
     const double *mo_c, double *h1_mo);
 
+/**
+ * @brief Compute symmetric matrix square root S^{1/2} via eigendecomposition in double precision.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table, or NULL for default.
+ * @param[in] nao Matrix dimension `(nao, nao)`.
+ * @param[in] ovlp Input symmetric overlap matrix, shape `(nao, nao)` row-major.
+ * @param[out] s_half_out Output S^{1/2}, shape `(nao, nao)` row-major.
+ * @return 0 on success, or non-zero on invalid arguments or eigensolver failure.
+ */
+int gdft_ovlp_sqrt(const void *blas, int64_t nao, const double *ovlp, double *s_half_out);
+
+/**
+ * @brief Compute Lowdin orbital populations diag(S^{1/2} D S^{1/2}) and atomic charges.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table, or NULL for default.
+ * @param[in] nspin Number of spin channels (1 for restricted, 2 for unrestricted).
+ * @param[in] natom Number of atoms.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] ao_atm Atom index per AO, length `nao`.
+ * @param[in] zeff Nuclear charges per atom, length `natom` (required if `q_out != NULL`).
+ * @param[in] dens AO density matrices, shape `(nspin, nao, nao)` row-major.
+ * @param[in] ovlp AO overlap matrix, shape `(nao, nao)` row-major.
+ * @param[out] orb_pop_out Optional orbital populations, shape `(nspin, nao)` row-major.
+ * @param[out] q_out Optional atomic Lowdin charges, length `natom`.
+ * @return 0 on success, or non-zero on invalid arguments or eigensolver failure.
+ */
+int gdft_lowdin_pop(const void *blas, int64_t nspin, int64_t natom, int64_t nao,
+    const int64_t *ao_atm, const double *zeff, const double *dens, const double *ovlp,
+    double *orb_pop_out, double *q_out);
+
+/**
+ * @brief Compute electric quadrupole tensor with analytic origin shift in O(nao^2) without 4D materialization.
+ * @param[in] natm Number of atoms.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] z Nuclear charges, length `natm`.
+ * @param[in] xyz_bohr Nuclear coordinates in bohr, shape `(natm, 3)`.
+ * @param[in] origin Gauge origin in bohr (length 3, or NULL for origin).
+ * @param[in] rr_ao Second-moment integrals `int1e_rr`, shape `(9, nao, nao)` row-major.
+ * @param[in] r_ao Optional dipole integrals `int1e_r`, shape `(3, nao, nao)` (used when origin is non-zero).
+ * @param[in] s_ao Optional overlap integrals `int1e_ovlp`, shape `(nao, nao)` (used when origin is non-zero).
+ * @param[in] dm_tot Total AO density matrix, shape `(nao, nao)` row-major.
+ * @param[out] quad_out Output raw quadrupole tensor `(nuc - elec)`, length 9 row-major.
+ * @return 0 on success, or `-1` on invalid arguments.
+ */
+int gdft_quad_moment_shift(int natm, int nao, const int *z, const double *xyz_bohr,
+    const double *origin, const double *rr_ao, const double *r_ao, const double *s_ao,
+    const double *dm_tot, double quad_out[9]);
+
+/**
+ * @brief Batched interleaved complex128 matrix multiplication C[b] = A[b] * B[b].
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`), or NULL for default.
+ * @param[in] nbatch Number of matrices in the batch.
+ * @param[in] m Rows of A[b] and C[b].
+ * @param[in] n Columns of B[b] and C[b].
+ * @param[in] k Shared inner dimension.
+ * @param[in] a_z Interleaved complex128 input A, shape `(nbatch, m, k, 2)`.
+ * @param[in] b_z Interleaved complex128 input B, shape `(nbatch, k, n, 2)`.
+ * @param[out] c_z Interleaved complex128 output C, shape `(nbatch, m, n, 2)`.
+ * @return 0 on success, or `-1` on invalid arguments or allocation failure.
+ */
+int gdft_zgemm_batch(const void *blas, int64_t nbatch, int64_t m, int64_t n, int64_t k,
+    const double *a_z, const double *b_z, double *c_z);
+
 #ifdef __cplusplus
 }
 #endif

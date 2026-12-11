@@ -378,6 +378,22 @@ int gdft_scf_energy_elec(int nao, int unres, const double *dm_a, const double *d
 int gdft_scf_orb_grad(int nao, int nocc, int nvirt, const double *c_occ, const double *c_virt,
     const double *fock, const gdft_blas *bl, double *grad_out);
 
+/**
+ * @brief Compute unrestricted spin expectation value <S^2> and multiplicity 2S+1 in double precision.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`), or NULL for default.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] na Number of occupied alpha MOs.
+ * @param[in] nb Number of occupied beta MOs.
+ * @param[in] mo_a Occupied alpha MO coefficients, shape `(nao, na)` row-major.
+ * @param[in] mo_b Occupied beta MO coefficients, shape `(nao, nb)` row-major.
+ * @param[in] ovlp AO overlap matrix, shape `(nao, nao)` row-major.
+ * @param[out] s2_out Output <S^2> expectation value.
+ * @param[out] mult_out Optional output multiplicity `sqrt(max(0, 1 + 4 * <S^2>))`.
+ * @return 0 on success, or `-1` on invalid arguments or allocation failure.
+ */
+int gdft_scf_sspin_d(const void *blas, int64_t nao, int64_t na, int64_t nb,
+    const double *mo_a, const double *mo_b, const double *ovlp, double *s2_out, double *mult_out);
+
 #ifdef __cplusplus
 }
 #endif

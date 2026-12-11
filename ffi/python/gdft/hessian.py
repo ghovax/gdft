@@ -6,6 +6,7 @@ All nuclear Hessians are returned in atomic units (:math:`\mathrm{Hartree}/\math
 from __future__ import annotations
 
 import ctypes
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -572,4 +573,85 @@ mp2 = SimpleNamespace(Hessian=lambda mp_obj: Hessian(mp_obj._scf if hasattr(mp_o
 ccsd = SimpleNamespace(Hessian=lambda cc_obj: Hessian(cc_obj._scf if hasattr(cc_obj, "_scf") else cc_obj))
 tdscf = SimpleNamespace(Hessian=lambda td_obj: Hessian(td_obj._scf if hasattr(td_obj, "_scf") else td_obj))
 
-__all__ = ["RHF", "RKS", "UHF", "UKS", "Hessian", "ccsd", "mp2", "rhf", "rks", "tdscf", "thermo", "uhf", "uks"]
+
+@dataclass
+class ModeTrackConfig:
+    """Configuration for Davidson mode-tracking vibrational analysis (``gdft_mode_track_cfg``)."""
+
+    max_iter: int = 20
+    track_lowest: bool = True
+    res_tol: float = 1e-6
+    fd_step: float = 1e-4
+    use_analytic_hv: bool = True
+
+    def to_c(self) -> ffi.gdft_mode_track_cfg:
+        """Convert to a C11 ``gdft_mode_track_cfg`` structure."""
+        c = ffi.gdft_mode_track_cfg()
+        c.max_iter = int(self.max_iter)
+        c.track_lowest = int(bool(self.track_lowest))
+        c.res_tol = float(self.res_tol)
+        c.fd_step = float(self.fd_step)
+        c.use_analytic_hv = int(bool(self.use_analytic_hv))
+        return c
+
+
+@dataclass
+class HutchPPConfig:
+    """Configuration for stochastic Hutch++ zero-point energy estimation (``gdft_hutchpp_cfg``)."""
+
+    n_sketch: int = 12
+    n_probes: int = 12
+    lanczos_steps: int = 14
+    rng_seed: int = 0
+    fd_step: float = 1e-4
+
+    def to_c(self) -> ffi.gdft_hutchpp_cfg:
+        """Convert to a C11 ``gdft_hutchpp_cfg`` structure."""
+        c = ffi.gdft_hutchpp_cfg()
+        c.n_sketch = int(self.n_sketch)
+        c.n_probes = int(self.n_probes)
+        c.lanczos_steps = int(self.lanczos_steps)
+        c.rng_seed = int(self.rng_seed)
+        c.fd_step = float(self.fd_step)
+        return c
+
+
+@dataclass
+class TTVibConfig:
+    """Configuration for Tensor-Train vibrational CI / vDMRG solver (``gdft_tt_vib_cfg``)."""
+
+    d_modal: int = 8
+    max_rank: int = 16
+    n_sweeps: int = 4
+    n_states: int = 1
+    target_cm: float = 0.0
+
+    def to_c(self) -> ffi.gdft_tt_vib_cfg:
+        """Convert to a C11 ``gdft_tt_vib_cfg`` structure."""
+        c = ffi.gdft_tt_vib_cfg()
+        c.d_modal = int(self.d_modal)
+        c.max_rank = int(self.max_rank)
+        c.n_sweeps = int(self.n_sweeps)
+        c.n_states = int(self.n_states)
+        c.target_cm = float(self.target_cm)
+        return c
+
+
+__all__ = [
+    "RHF",
+    "RKS",
+    "UHF",
+    "UKS",
+    "Hessian",
+    "HutchPPConfig",
+    "ModeTrackConfig",
+    "TTVibConfig",
+    "ccsd",
+    "mp2",
+    "rhf",
+    "rks",
+    "tdscf",
+    "thermo",
+    "uhf",
+    "uks",
+]

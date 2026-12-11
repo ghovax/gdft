@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import ctypes
 import math
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any, Self
 
@@ -1078,6 +1079,160 @@ ADC = ADC2
 SOC = soc_matrix
 
 
+@dataclass
+class VibronicConfig:
+    """Configuration for time-dependent Franck-Condon / Herzberg-Teller vibronic spectra (``gdft_vibronic_cfg``)."""
+
+    nmodes: int = 0
+    n_grid: int = 1024
+    use_ht: bool = False
+    is_emission: bool = False
+    nthreads: int = 0
+    temp_k: float = 300.0
+    e_00: float = 0.0
+    gamma_lor: float = 0.001
+    sigma_gauss: float = 0.0
+    w_min: float = -0.05
+    w_max: float = 0.15
+    dt_corr: float = 0.0
+    K_shift: np.ndarray | None = None
+
+    def to_c(
+        self,
+        *,
+        w_init: Any = None,
+        w_final: Any = None,
+        J_dusch: Any = None,
+        mu_0: Any = None,
+        m_0: Any = None,
+        dmu_dq: Any = None,
+    ) -> tuple[ffi.gdft_vibronic_cfg, list[np.ndarray]]:
+        """Convert to a C11 ``gdft_vibronic_cfg`` structure and keep-alive buffer list."""
+        keep: list[np.ndarray] = []
+        c = ffi.gdft_vibronic_cfg()
+        c.nmodes = int(self.nmodes)
+        c.n_grid = int(self.n_grid)
+        c.use_ht = int(bool(self.use_ht))
+        c.is_emission = int(bool(self.is_emission))
+        c.nthreads = int(self.nthreads)
+        c.temp_k = float(self.temp_k)
+        c.e_00 = float(self.e_00)
+        c.gamma_lor = float(self.gamma_lor)
+        c.sigma_gauss = float(self.sigma_gauss)
+        c.w_min = float(self.w_min)
+        c.w_max = float(self.w_max)
+        c.dt_corr = float(self.dt_corr)
+        for name, val in (
+            ("w_init", w_init),
+            ("w_final", w_final),
+            ("J_dusch", J_dusch),
+            ("K_shift", self.K_shift),
+            ("dmu_dq", dmu_dq),
+        ):
+            if val is not None:
+                arr = np.ascontiguousarray(val, dtype=np.float64)
+                keep.append(arr)
+                setattr(c, name, arr.ctypes.data_as(_C_DBL_P))
+        if mu_0 is not None:
+            for i in range(3):
+                c.mu_0[i] = float(mu_0[i])
+        if m_0 is not None:
+            for i in range(3):
+                c.m_0[i] = float(m_0[i])
+        return c, keep
+
+
+@dataclass
+class CVSConfig:
+    """Configuration for Core-Valence Separated TDDFT XAS / RIXS (``gdft_cvs_cfg``)."""
+
+    core_lo: int = 0
+    core_hi: int = 0
+    atom_idx: int = -1
+    shell_l: int = 0
+    nstates: int = 5
+    paired: bool = False
+    triplet: bool = False
+    use_rel_shift: bool = False
+    n_rixs_out: int = 0
+    rixs_w_in: float = 0.0
+    rixs_w_min: float = 0.0
+    rixs_w_max: float = 0.0
+    rixs_gamma: float = 0.005
+
+    def to_c(self) -> ffi.gdft_cvs_cfg:
+        """Convert to a C11 ``gdft_cvs_cfg`` structure."""
+        c = ffi.gdft_cvs_cfg()
+        c.core_lo = int(self.core_lo)
+        c.core_hi = int(self.core_hi)
+        c.atom_idx = int(self.atom_idx)
+        c.shell_l = int(self.shell_l)
+        c.nstates = int(self.nstates)
+        c.paired = int(bool(self.paired))
+        c.triplet = int(bool(self.triplet))
+        c.use_rel_shift = int(bool(self.use_rel_shift))
+        c.n_rixs_out = int(self.n_rixs_out)
+        c.rixs_w_in = float(self.rixs_w_in)
+        c.rixs_w_min = float(self.rixs_w_min)
+        c.rixs_w_max = float(self.rixs_w_max)
+        c.rixs_gamma = float(self.rixs_gamma)
+        return c
+
+
+@dataclass
+class DavidsonConfig:
+    """Configuration for block-Davidson Hermitian eigensolver (``gdft_dav_cfg``)."""
+
+    nroots: int = 1
+    ntrack: int = 1
+    maxsub: int = 64
+    maxit: int = 100
+    tol: float = 1e-6
+    precond_flr: float = 1e-4
+    orth_tol: float = 1e-12
+    probe_tol: float = 0.0
+    use_max_norm: bool = False
+    nthreads: int = 0
+
+    def to_c(self) -> ffi.gdft_dav_cfg:
+        """Convert to a C11 ``gdft_dav_cfg`` structure."""
+        c = ffi.gdft_dav_cfg()
+        c.nroots = int(self.nroots)
+        c.ntrack = int(self.ntrack)
+        c.maxsub = int(self.maxsub)
+        c.maxit = int(self.maxit)
+        c.tol = float(self.tol)
+        c.precond_flr = float(self.precond_flr)
+        c.orth_tol = float(self.orth_tol)
+        c.probe_tol = float(self.probe_tol)
+        c.use_max_norm = int(bool(self.use_max_norm))
+        c.nthreads = int(self.nthreads)
+        return c
+
+
+@dataclass
+class BPCGConfig:
+    """Configuration for block Preconditioned Conjugate Gradient solver (``gdft_bpcg_cfg``)."""
+
+    maxit: int = 100
+    tol: float = 1e-8
+    denom_flr: float = 1e-30
+    use_max_norm: bool = False
+    rel_tol: bool = True
+    nthreads: int = 0
+
+    def to_c(self) -> ffi.gdft_bpcg_cfg:
+        """Convert to a C11 ``gdft_bpcg_cfg`` structure."""
+        c = ffi.gdft_bpcg_cfg()
+        c.maxit = int(self.maxit)
+        c.tol = float(self.tol)
+        c.denom_flr = float(self.denom_flr)
+        c.use_max_norm = int(bool(self.use_max_norm))
+        c.rel_tol = int(bool(self.rel_tol))
+        c.nthreads = int(self.nthreads)
+        return c
+
+
 __all__ = [
     "ADC",
     "ADC2",
@@ -1087,6 +1242,10 @@ __all__ = [
     "TDA",
     "TDDFT",
     "TDHF",
+    "BPCGConfig",
+    "CVSConfig",
+    "DavidsonConfig",
+    "VibronicConfig",
     "dRPA",
     "dTDA",
     "rhf",

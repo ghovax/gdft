@@ -82,6 +82,19 @@ int gdft_pg_soao_build(int natm, const int *z, const double *xyz, int nsh, const
 void gdft_pg_soao_free(gdft_soao *so);
 /* Symmetrize an AO matrix `in` under the point-group operators in `so`, writing the result to `out`. */
 void gdft_pg_sym_mat(const gdft_soao *so, const double *in, double *out);
+/* Assign dominant Abelian irrep index and projection weight fraction per MO column via S-metric projection. */
+int gdft_pg_label_mo(const gdft_blas *bl, int64_t nao, int64_t nmo, int nirr,
+    const int64_t *blk_off, const double *soao_blk, const double *ovlp,
+    const double *mo, int *best_out, double *frac_out);
+/* Project each MO column onto its target Abelian irrep SOAO subspace and S-normalize. */
+int gdft_pg_symmetrize_mo(const gdft_blas *bl, int64_t nao, int64_t nmo, int nirr,
+    const int64_t *blk_off, const double *soao_blk, const double *ovlp,
+    const double *mo, const int *irrep_idx, double *mo_out);
+/* Symmetrize an orbital space into symmetry-adapted Abelian irreps and match original ordering. */
+int gdft_pg_symmetrize_space(const gdft_blas *bl, int64_t nao, int64_t nmo, int nirr,
+    const int64_t *blk_off, const double *soao_blk, const double *ovlp,
+    const double *mo, int check_orth, double tol, int proj_soao,
+    double *mo_out, int64_t *nmo_out);
 
 
 /* Direct-Product Decomposition (DPD) Abelian XOR symmetry block engine (Stanton et al. 1991). */

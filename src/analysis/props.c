@@ -58,28 +58,31 @@ void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const double
     gdft_arena_free(mark);
 }
 
-int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64_t *ao_atm,
-    const double *zeff, const double *dens, const double *ovlp,
-    double *q_out) {
+int gdft_ovlp_sqrt(const void *blas, int64_t nao, const double *ovlp, double *s_half_out) {
     GDFT_SPAN_FN("analysis");
     GDFT_SPAN_N("nao", nao);
-    GDFT_SPAN_N("natom", natom);
-    if (nao <= 0)
+    if (nao < 0 || (nao > 0 && (!ovlp || !s_half_out)))
+        return 1;
+    if (nao == 0)
         return 0;
+    const gdft_blas *b = blas ? (const gdft_blas *)blas : gdft_default_blas();
+    if (!b || !b->dgemm || !b->dsyevd)
+        return 1;
     const gdft_mark mark = gdft_arena_mark();
-    double *atom_pop = gdft_take_zeros((size_t)natom * sizeof(double));
-    const size_t nn = (size_t)(nao * nao);
+    const size_t nn = (size_t)nao * (size_t)nao;
     double *s_d = gdft_take(nn * sizeof(double));
     double *evals_d = gdft_take((size_t)nao * sizeof(double));
     double *v_scl = gdft_take(nn * sizeof(double));
-    double *s_half = gdft_take(nn * sizeof(double));
-    if (!atom_pop || !s_d || !evals_d || !v_scl || !s_half) {
+    if (!s_d || !evals_d || !v_scl) {
         gdft_arena_free(mark);
         return 1;
     }
-
-    memcpy(s_d, ovlp, nn * sizeof(double));
-    if (gdft_eigh(blas, nao, s_d, evals_d)) {
+    for (int64_t i = 0; i < nao; i++) {
+        for (int64_t j = 0; j < nao; j++) {
+            s_d[i * nao + j] = 0.5 * (ovlp[i * nao + j] + ovlp[j * nao + i]);
+        }
+    }
+    if (gdft_eigh(b, nao, s_d, evals_d)) {
         gdft_arena_free(mark);
         return 1;
     }
@@ -90,25 +93,75 @@ int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64
         for (int64_t i = 0; i < nao; i++)
             dst[i] = row[i] * root;
     }
-    blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nao, nao, nao, 1.0, v_scl, nao, s_d, nao, 0.0, s_half, nao);
-    /* Overwrite dead s_d buffer with S^{1/2} * D to avoid a 4th N x N allocation. */
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nao, nao, 1.0, s_half, nao, dens, nao, 0.0, s_d, nao);
+    b->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nao, nao, nao, 1.0, v_scl, nao, s_d, nao, 0.0, s_half_out, nao);
+    gdft_arena_free(mark);
+    return 0;
+}
 
-    for (int64_t i = 0; i < nao; i++) {
-        double pop = 0.0;
-        const double *sd_row = s_d + i * nao;
-        const double *sh_row = s_half + i * nao;
-        for (int64_t j = 0; j < nao; j++)
-            pop += sd_row[j] * sh_row[j];
-        const int64_t atom = ao_atm[i];
-        if (atom >= 0 && atom < natom)
-            atom_pop[atom] += pop;
+int gdft_lowdin_pop(const void *blas, int64_t nspin, int64_t natom, int64_t nao,
+    const int64_t *ao_atm, const double *zeff, const double *dens, const double *ovlp,
+    double *orb_pop_out, double *q_out) {
+    GDFT_SPAN_FN("analysis");
+    GDFT_SPAN_N("nao", nao);
+    GDFT_SPAN_N("natom", natom);
+    if (nspin <= 0 || natom < 0 || nao < 0)
+        return 1;
+    if (nao == 0) {
+        if (q_out && zeff) {
+            for (int64_t a = 0; a < natom; a++)
+                q_out[a] = zeff[a];
+        }
+        return 0;
     }
-    for (int64_t a = 0; a < natom; a++) {
-        q_out[a] = zeff[a] - (double)atom_pop[a];
+    if (!dens || !ovlp || (q_out && (!ao_atm || !zeff)))
+        return 1;
+    const gdft_blas *b = blas ? (const gdft_blas *)blas : gdft_default_blas();
+    if (!b || !b->dgemm || !b->dsyevd)
+        return 1;
+    const gdft_mark mark = gdft_arena_mark();
+    const size_t nn = (size_t)nao * (size_t)nao;
+    double *s_half = gdft_take(nn * sizeof(double));
+    double *sd = gdft_take(nn * sizeof(double));
+    double *atom_pop = q_out ? gdft_take_zeros((size_t)natom * sizeof(double)) : NULL;
+    if (!s_half || !sd || (q_out && !atom_pop)) {
+        gdft_arena_free(mark);
+        return 1;
+    }
+    if (gdft_ovlp_sqrt(b, nao, ovlp, s_half) != 0) {
+        gdft_arena_free(mark);
+        return 1;
+    }
+    for (int64_t s = 0; s < nspin; s++) {
+        const double *ds = dens + (size_t)s * nn;
+        b->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nao, nao, 1.0, s_half, nao, ds, nao, 0.0, sd, nao);
+        double *op = orb_pop_out ? orb_pop_out + s * nao : NULL;
+        for (int64_t i = 0; i < nao; i++) {
+            double pop = 0.0;
+            const double *sd_row = sd + i * nao;
+            const double *sh_row = s_half + i * nao;
+            for (int64_t j = 0; j < nao; j++)
+                pop += sd_row[j] * sh_row[j];
+            if (op)
+                op[i] = pop;
+            if (atom_pop) {
+                const int64_t atom = ao_atm[i];
+                if (atom >= 0 && atom < natom)
+                    atom_pop[atom] += pop;
+            }
+        }
+    }
+    if (q_out) {
+        for (int64_t a = 0; a < natom; a++)
+            q_out[a] = zeff[a] - atom_pop[a];
     }
     gdft_arena_free(mark);
     return 0;
+}
+
+int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64_t *ao_atm,
+    const double *zeff, const double *dens, const double *ovlp,
+    double *q_out) {
+    return gdft_lowdin_pop(blas, 1, natom, nao, ao_atm, zeff, dens, ovlp, NULL, q_out);
 }
 
 void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t nidx, int64_t nao,
@@ -293,8 +346,9 @@ int gdft_chelpg(const gdft_blas *blas, int64_t natom, int64_t npts, const double
     return 0;
 }
 
-int gdft_quad_moment(int natm, int nao, const int *z, const double *xyz_bohr,
-    const double *origin, const double *rr_ao, const double *dm_tot, double quad_out[9]) {
+int gdft_quad_moment_shift(int natm, int nao, const int *z, const double *xyz_bohr,
+    const double *origin, const double *rr_ao, const double *r_ao, const double *s_ao,
+    const double *dm_tot, double quad_out[9]) {
     GDFT_SPAN_FN("analysis");
     if (natm < 0 || nao < 0 || !quad_out)
         return -1;
@@ -302,11 +356,26 @@ int gdft_quad_moment(int natm, int nao, const int *z, const double *xyz_bohr,
         return -1;
     if (nao > 0 && (!rr_ao || !dm_tot))
         return -1;
-    const double ox = origin ? origin[0] : 0.0;
-    const double oy = origin ? origin[1] : 0.0;
-    const double oz = origin ? origin[2] : 0.0;
-    const double ovec[3] = { ox, oy, oz };
+    const double ovec[3] = {
+        origin ? origin[0] : 0.0,
+        origin ? origin[1] : 0.0,
+        origin ? origin[2] : 0.0,
+    };
+    const int has_shift = (ovec[0] != 0.0 || ovec[1] != 0.0 || ovec[2] != 0.0) && r_ao && s_ao;
     const size_t nn = (size_t)nao * (size_t)nao;
+    double r_el[3] = { 0.0, 0.0, 0.0 };
+    double s_el = 0.0;
+    if (has_shift && nn > 0) {
+        for (int a = 0; a < 3; a++) {
+            const double *ra = r_ao + (size_t)a * nn;
+            double acc = 0.0;
+            for (size_t idx = 0; idx < nn; idx++)
+                acc += ra[idx] * dm_tot[idx];
+            r_el[a] = acc;
+        }
+        for (size_t idx = 0; idx < nn; idx++)
+            s_el += s_ao[idx] * dm_tot[idx];
+    }
     for (int a = 0; a < 3; a++) {
         for (int b = 0; b < 3; b++) {
             double nuc = 0.0;
@@ -320,10 +389,17 @@ int gdft_quad_moment(int natm, int nao, const int *z, const double *xyz_bohr,
             for (size_t idx = 0; idx < nn; idx++) {
                 elec += rr_ab[idx] * dm_tot[idx];
             }
+            if (has_shift)
+                elec += -ovec[a] * r_el[b] - ovec[b] * r_el[a] + ovec[a] * ovec[b] * s_el;
             quad_out[a * 3 + b] = nuc - elec;
         }
     }
     return 0;
+}
+
+int gdft_quad_moment(int natm, int nao, const int *z, const double *xyz_bohr,
+    const double *origin, const double *rr_ao, const double *dm_tot, double quad_out[9]) {
+    return gdft_quad_moment_shift(natm, nao, z, xyz_bohr, origin, rr_ao, NULL, NULL, dm_tot, quad_out);
 }
 
 int gdft_dip_origin(int natm, int nao, const int *z, const double *xyz_bohr,
@@ -711,5 +787,60 @@ int gdft_h1_ao2mo(const void *blas, int64_t nao, int64_t nmo, const double *h1_a
     bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nmo, nao, 1.0, h1_ao, nao, mo_c, nmo, 0.0, tmp, nmo);
     bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, nao, 1.0, mo_c, nmo, tmp, nmo, 0.0, h1_mo, nmo);
     gdft_arena_free(mk);
+    return 0;
+}
+
+int gdft_zgemm_batch(const void *blas, int64_t nbatch, int64_t m, int64_t n, int64_t k,
+    const double *a_z, const double *b_z, double *c_z) {
+    GDFT_SPAN_FN("analysis");
+    if (nbatch < 0 || m < 0 || n < 0 || k < 0)
+        return -1;
+    if (nbatch == 0 || m == 0 || n == 0)
+        return 0;
+    if (!c_z || (k > 0 && (!a_z || !b_z)))
+        return -1;
+    const size_t mn = (size_t)m * (size_t)n;
+    if (k == 0) {
+        memset(c_z, 0, (size_t)nbatch * mn * 2 * sizeof(double));
+        return 0;
+    }
+    const gdft_blas *bl = blas ? (const gdft_blas *)blas : gdft_default_blas();
+    if (!bl || !bl->dgemm)
+        return -1;
+    const size_t mk = (size_t)m * (size_t)k;
+    const size_t kn = (size_t)k * (size_t)n;
+    const gdft_mark mark = gdft_arena_mark();
+    double *ar = gdft_take(mk * sizeof(double));
+    double *ai = gdft_take(mk * sizeof(double));
+    double *br = gdft_take(kn * sizeof(double));
+    double *bi = gdft_take(kn * sizeof(double));
+    double *cr = gdft_take(mn * sizeof(double));
+    double *ci = gdft_take(mn * sizeof(double));
+    if (!ar || !ai || !br || !bi || !cr || !ci) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int64_t b = 0; b < nbatch; b++) {
+        const double *ab = a_z + (size_t)b * mk * 2;
+        const double *bb = b_z + (size_t)b * kn * 2;
+        double *cb = c_z + (size_t)b * mn * 2;
+        for (size_t idx = 0; idx < mk; idx++) {
+            ar[idx] = ab[2 * idx];
+            ai[idx] = ab[2 * idx + 1];
+        }
+        for (size_t idx = 0; idx < kn; idx++) {
+            br[idx] = bb[2 * idx];
+            bi[idx] = bb[2 * idx + 1];
+        }
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, 1.0, ar, k, br, n, 0.0, cr, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, -1.0, ai, k, bi, n, 1.0, cr, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, 1.0, ar, k, bi, n, 0.0, ci, n);
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, m, n, k, 1.0, ai, k, br, n, 1.0, ci, n);
+        for (size_t idx = 0; idx < mn; idx++) {
+            cb[2 * idx] = cr[idx];
+            cb[2 * idx + 1] = ci[idx];
+        }
+    }
+    gdft_arena_free(mark);
     return 0;
 }

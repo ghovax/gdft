@@ -978,9 +978,52 @@ class _SCFBase:
                 raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
             c = np.asarray(c_src, dtype=np.float64)
             o = np.asarray(o_src, dtype=np.float64)
+            lib = require_lib_gdft()
+            bl = lib.gdft_default_blas()
+            dbl_p = ctypes.POINTER(ctypes.c_double)
+            i64_p = ctypes.POINTER(ctypes.c_int64)
+
+            def _dens_c11(c_mat: np.ndarray, occ_vec: np.ndarray) -> np.ndarray:
+                c_c = np.ascontiguousarray(c_mat, dtype=np.float64)
+                nao_i, nmo_i = int(c_c.shape[0]), int(c_c.shape[1])
+                dens = np.zeros((nao_i, nao_i), dtype=np.float64)
+                pos_idx = np.flatnonzero(occ_vec > 0.0).astype(np.int64)
+                if pos_idx.size > 0:
+                    wts = np.ascontiguousarray(np.sqrt(occ_vec[pos_idx]), dtype=np.float64)
+                    fac = np.empty((nao_i, int(pos_idx.size)), dtype=np.float64)
+                    lib.gdft_scf_dens_d(
+                        bl,
+                        nao_i,
+                        nmo_i,
+                        int(pos_idx.size),
+                        c_c.ctypes.data_as(dbl_p),
+                        pos_idx.ctypes.data_as(i64_p),
+                        wts.ctypes.data_as(dbl_p),
+                        fac.ctypes.data_as(dbl_p),
+                        dens.ctypes.data_as(dbl_p),
+                    )
+                neg_idx = np.flatnonzero(occ_vec < 0.0).astype(np.int64)
+                if neg_idx.size > 0:
+                    wts_n = np.ascontiguousarray(np.sqrt(-occ_vec[neg_idx]), dtype=np.float64)
+                    fac_n = np.empty((nao_i, int(neg_idx.size)), dtype=np.float64)
+                    dens_n = np.zeros((nao_i, nao_i), dtype=np.float64)
+                    lib.gdft_scf_dens_d(
+                        bl,
+                        nao_i,
+                        nmo_i,
+                        int(neg_idx.size),
+                        c_c.ctypes.data_as(dbl_p),
+                        neg_idx.ctypes.data_as(i64_p),
+                        wts_n.ctypes.data_as(dbl_p),
+                        fac_n.ctypes.data_as(dbl_p),
+                        dens_n.ctypes.data_as(dbl_p),
+                    )
+                    dens -= dens_n
+                return dens
+
             if c.ndim == 3:
-                return np.stack([(c[s] * o[s]) @ c[s].T for s in range(c.shape[0])], axis=0)
-            return (c * o) @ c.T
+                return np.stack([_dens_c11(c[s], o[s]) for s in range(c.shape[0])], axis=0)
+            return _dens_c11(c, o)
         if self._dm is None:
             raise GDFTValidationError("SCF has not been run yet", code=ffi.GDFT_ERR_STATE, field="mf")
         return self._dm.copy()
@@ -1564,10 +1607,29 @@ class _SCFBase:
                 na, nb = self.mol.nelec
                 mo_a = mo_a[:, :na]
                 mo_b = mo_b[:, :nb]
-            na_i, nb_i = int(mo_a.shape[1]), int(mo_b.shape[1])
-            s_ab = mo_a.T @ ovlp @ mo_b
-            ss = ((na_i - nb_i) * 0.5) ** 2 + (na_i + nb_i) * 0.5 - float(np.sum(s_ab * s_ab))
-            return (float(ss), float(np.sqrt(max(0.0, 1.0 + 4.0 * ss))))
+            mo_a_c = np.ascontiguousarray(mo_a, dtype=np.float64)
+            mo_b_c = np.ascontiguousarray(mo_b, dtype=np.float64)
+            ovlp_c = np.ascontiguousarray(ovlp, dtype=np.float64)
+            nao_i, na_i, nb_i = int(mo_a_c.shape[0]), int(mo_a_c.shape[1]), int(mo_b_c.shape[1])
+            s2_out = ctypes.c_double(0.0)
+            mult_out = ctypes.c_double(0.0)
+            dbl_p = ctypes.POINTER(ctypes.c_double)
+            rc = int(
+                require_lib_gdft().gdft_scf_sspin_d(
+                    None,
+                    nao_i,
+                    na_i,
+                    nb_i,
+                    mo_a_c.ctypes.data_as(dbl_p) if na_i > 0 else None,
+                    mo_b_c.ctypes.data_as(dbl_p) if nb_i > 0 else None,
+                    ovlp_c.ctypes.data_as(dbl_p),
+                    ctypes.byref(s2_out),
+                    ctypes.byref(mult_out),
+                )
+            )
+            if rc != 0:
+                check_rc(rc)
+            return (float(s2_out.value), float(mult_out.value))
         return (0.0, 1.0)
 
     def dip_moment(
@@ -1645,29 +1707,24 @@ class _SCFBase:
         if orig.shape != (3,):
             raise GDFTValidationError("origin must have shape (3,)", code=ffi.GDFT_ERR_PARAM, field="origin")
         nao = int(m.nao)
-        rr = m.intor("int1e_rr").reshape(3, 3, nao, nao)
-        if np.any(orig != 0.0):
-            r_int = m.intor("int1e_r").reshape(3, nao, nao)
-            s_int = m.intor("int1e_ovlp")
-            rr = (
-                rr
-                - orig[:, None, None, None] * r_int[None, :, :, :]
-                - orig[None, :, None, None] * r_int[:, None, :, :]
-                + np.outer(orig, orig)[:, :, None, None] * s_int[None, None, :, :]
-            )
-        rr = np.ascontiguousarray(rr, dtype=np.float64)
+        rr = np.ascontiguousarray(m.intor("int1e_rr"), dtype=np.float64)
+        has_shift = bool(np.any(orig != 0.0))
+        r_int = np.ascontiguousarray(m.intor("int1e_r"), dtype=np.float64) if has_shift else None
+        s_int = np.ascontiguousarray(m.intor("int1e_ovlp"), dtype=np.float64) if has_shift else None
         charges = np.ascontiguousarray(m.atom_charges(), dtype=np.int32)
         coords = np.ascontiguousarray(m.atom_coords(), dtype=np.float64)
         quad_raw = np.empty(9, dtype=np.float64)
         dbl_p = ctypes.POINTER(ctypes.c_double)
         int_p = ctypes.POINTER(ctypes.c_int)
-        rc = require_lib_gdft().gdft_quad_moment(
+        rc = require_lib_gdft().gdft_quad_moment_shift(
             int(m.natm),
             nao,
             charges.ctypes.data_as(int_p),
             coords.ctypes.data_as(dbl_p),
             orig.ctypes.data_as(dbl_p),
             rr.ctypes.data_as(dbl_p),
+            r_int.ctypes.data_as(dbl_p) if r_int is not None else None,
+            s_int.ctypes.data_as(dbl_p) if s_int is not None else None,
             dm_tot.ctypes.data_as(dbl_p),
             quad_raw.ctypes.data_as(dbl_p),
         )
@@ -1729,21 +1786,38 @@ class _SCFBase:
         """Compute Löwdin/meta-Löwdin atomic populations and charges matching PySCF."""
         del verbose, pre_orth_method, kwargs
         m = mol or self.mol
-        ovlp = np.asarray(s, dtype=np.float64) if s is not None else self.get_ovlp(m)
-        dm_arr = np.asarray(dm, dtype=np.float64) if dm is not None else self.make_rdm1()
-        evals, evecs = np.linalg.eigh(ovlp)
-        s_half = (evecs * np.sqrt(np.maximum(evals, 0.0))) @ evecs.T
+        ovlp = np.ascontiguousarray(s if s is not None else self.get_ovlp(m), dtype=np.float64)
+        dm_arr = np.ascontiguousarray(dm if dm is not None else self.make_rdm1(), dtype=np.float64)
+        nao = int(ovlp.shape[0])
+        natm = int(m.natm)
         slices = m.aoslice_by_atom()
-        z_chg = m.atom_charges().astype(np.float64)
-        if dm_arr.ndim == 3:
-            pop_a = np.diag(s_half @ dm_arr[0] @ s_half)
-            pop_b = np.diag(s_half @ dm_arr[1] @ s_half)
-            pop_tot = pop_a + pop_b
-            chg = np.array([z_chg[a] - float(np.sum(pop_tot[slices[a, 2] : slices[a, 3]])) for a in range(m.natm)])
-            return (pop_a, pop_b), chg
-        pop = np.diag(s_half @ dm_arr @ s_half)
-        chg = np.array([z_chg[a] - float(np.sum(pop[slices[a, 2] : slices[a, 3]])) for a in range(m.natm)])
-        return pop, chg
+        ao_atm = np.full(nao, -1, dtype=np.int64)
+        for a in range(natm):
+            ao_atm[int(slices[a, 2]) : int(slices[a, 3])] = a
+        z_chg = np.ascontiguousarray(m.atom_charges(), dtype=np.float64)
+        nspin = int(dm_arr.shape[0]) if dm_arr.ndim == 3 else 1
+        orb_pop = np.empty((nspin, nao), dtype=np.float64)
+        chg = np.empty(natm, dtype=np.float64)
+        dbl_p = ctypes.POINTER(ctypes.c_double)
+        rc = int(
+            require_lib_gdft().gdft_lowdin_pop(
+                None,
+                nspin,
+                natm,
+                nao,
+                ao_atm.ctypes.data_as(ctypes.POINTER(ctypes.c_int64)),
+                z_chg.ctypes.data_as(dbl_p),
+                dm_arr.ctypes.data_as(dbl_p),
+                ovlp.ctypes.data_as(dbl_p),
+                orb_pop.ctypes.data_as(dbl_p),
+                chg.ctypes.data_as(dbl_p),
+            )
+        )
+        if rc != 0:
+            check_rc(rc)
+        if nspin == 2:
+            return (orb_pop[0], orb_pop[1]), chg
+        return orb_pop[0], chg
 
     def _copy_settings_to(self, target: _SCFBase) -> _SCFBase:
         for attr in (

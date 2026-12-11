@@ -6,6 +6,7 @@ All multiconfigurational energies, state-averaged energies, reduced density matr
 from __future__ import annotations
 
 import ctypes
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -47,6 +48,9 @@ class CASSCF:
         max_cycle_macro: int = 0,
         conv_tol: float = 0.0,
         fcisolver: str = "fci",
+        eps1: float = 1e-4,
+        eps2: float = 1e-7,
+        max_sweeps: int = 12,
     ) -> None:
         self._scf = mf
         self.mol = mf.mol
@@ -58,6 +62,9 @@ class CASSCF:
         self.max_cycle_macro = int(max_cycle_macro)
         self.conv_tol = float(conv_tol)
         self.fcisolver = _normalize_fcisolver(fcisolver)
+        self.eps1 = float(eps1)
+        self.eps2 = float(eps2)
+        self.max_sweeps = int(max_sweeps)
         self.ncore = ncore
         self.frozen = frozen
         self.mo_coeff: Any = getattr(mf, "mo_coeff", None)
@@ -69,18 +76,23 @@ class CASSCF:
         self.e_tot: float = 0.0
         self.converged: bool = False
 
-    def DMRG(self) -> CASSCF:
+    def DMRG(self, *, max_sweeps: int | None = None) -> CASSCF:
         """Select explicit DMRG active-space solver on a cloned CASSCF object."""
         return type(self)(
             self._scf,
             self.ncas,
             self.nelecas,
+            ncore=self.ncore,
+            frozen=self.frozen,
             max_cycle_macro=self.max_cycle_macro,
             conv_tol=self.conv_tol,
             fcisolver="dmrg",
+            eps1=self.eps1,
+            eps2=self.eps2,
+            max_sweeps=self.max_sweeps if max_sweeps is None else int(max_sweeps),
         )
 
-    def SHCI(self) -> CASSCF:
+    def SHCI(self, *, eps1: float | None = None, eps2: float | None = None) -> CASSCF:
         """Select explicit SHCI active-space solver on a cloned CASSCF object."""
         return type(self)(
             self._scf,
@@ -91,6 +103,9 @@ class CASSCF:
             max_cycle_macro=self.max_cycle_macro,
             conv_tol=self.conv_tol,
             fcisolver="shci",
+            eps1=self.eps1 if eps1 is None else float(eps1),
+            eps2=self.eps2 if eps2 is None else float(eps2),
+            max_sweeps=self.max_sweeps,
         )
 
     def state_average_(self, weights: tuple[float, ...] | list[float] = (0.5, 0.5), wfnsym: Any = None) -> CASSCF:
@@ -406,12 +421,62 @@ def state_average_(
     return casscf.state_average_(weights=weights, wfnsym=wfnsym)
 
 
+@dataclass
+class SHCIOptions:
+    """Configuration for Semistochastic Heat-Bath CI solver (``gdft_shci_opts``)."""
+
+    n_act_e: int = 0
+    n_act_o: int = 0
+    eps1: float = 1e-4
+    eps2: float = 1e-7
+    max_dets: int = 65536
+    max_iter: int = 12
+    n_roots: int = 1
+
+    def to_c(self) -> ffi.gdft_shci_opts:
+        """Convert to a C11 ``gdft_shci_opts`` structure."""
+        c = ffi.gdft_shci_opts()
+        c.n_act_e = int(self.n_act_e)
+        c.n_act_o = int(self.n_act_o)
+        c.eps1 = float(self.eps1)
+        c.eps2 = float(self.eps2)
+        c.max_dets = int(self.max_dets)
+        c.max_iter = int(self.max_iter)
+        c.n_roots = int(self.n_roots)
+        return c
+
+
+@dataclass
+class DMRGOptions:
+    """Configuration for two-site DMRG active-space solver (``gdft_dmrg_opts``)."""
+
+    n_act_e: int = 0
+    n_act_o: int = 0
+    max_bond: int = 64
+    max_sweeps: int = 12
+    tol: float = 1e-8
+    svd_cut: float = 1e-10
+
+    def to_c(self) -> ffi.gdft_dmrg_opts:
+        """Convert to a C11 ``gdft_dmrg_opts`` structure."""
+        c = ffi.gdft_dmrg_opts()
+        c.n_act_e = int(self.n_act_e)
+        c.n_act_o = int(self.n_act_o)
+        c.max_bond = int(self.max_bond)
+        c.max_sweeps = int(self.max_sweeps)
+        c.tol = float(self.tol)
+        c.svd_cut = float(self.svd_cut)
+        return c
+
+
 __all__ = [
     "CASCI",
     "CASSCF",
     "MRCI",
     "UCASSCF",
     "XMSCASPT2",
+    "DMRGOptions",
+    "SHCIOptions",
     "casci",
     "casscf",
     "state_average",

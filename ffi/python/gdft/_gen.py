@@ -168,9 +168,10 @@ def generate() -> str:
     includes = [ROOT / "include", ROOT / "include/gdft"]
     pp_gdft = preprocess(ROOT / "include/gdft.h", includes)
     pp_posthf = preprocess(ROOT / "include/gdft/gdft_posthf.h", includes)
-    decls = split_top_decls(pp_gdft) + split_top_decls(pp_posthf)
+    pp_la = preprocess(ROOT / "include/gdft/gdft_la.h", includes)
+    decls = split_top_decls(pp_gdft) + split_top_decls(pp_posthf) + split_top_decls(pp_la)
 
-    consts = parse_enums(pp_gdft + pp_posthf)
+    consts = parse_enums(pp_gdft + pp_posthf + pp_la)
     enums: set[str] = set()
     structs: set[str] = set()
     fnptrs: set[str] = set()

@@ -17,7 +17,7 @@ import numpy as np
 from .. import _ffi as ffi
 from .. import _units
 from .._bridge import require_lib_gdft
-from ..errors import GDFTValidationError, check_rc
+from ..errors import GDFTError, GDFTValidationError, check_rc
 from ..scf import _resolve_nthreads
 from .gto import Cell
 from .mp import _init_pbc_c_job
@@ -1231,7 +1231,29 @@ class Wannier:
 
         self.loc_res = localize(m_loc, sh.b_cart, sh.wb, sh.nn_k, cfg=self.cfg)
         if eigvals is not None:
-            u_tot = self.loc_res.u if u_dis is None else np.einsum("kij,kjl->kil", u_dis, self.loc_res.u)
+            if u_dis is None:
+                u_tot = self.loc_res.u
+            else:
+                u_a = np.ascontiguousarray(u_dis, dtype=np.complex128)
+                u_b = np.ascontiguousarray(self.loc_res.u, dtype=np.complex128)
+                nk_b, m_dim, k_dim = int(u_a.shape[0]), int(u_a.shape[1]), int(u_a.shape[2])
+                n_dim = int(u_b.shape[2])
+                u_tot = np.empty((nk_b, m_dim, n_dim), dtype=np.complex128)
+                dbl_p = ctypes.POINTER(ctypes.c_double)
+                rc = int(
+                    require_lib_gdft().gdft_zgemm_batch(
+                        None,
+                        nk_b,
+                        m_dim,
+                        n_dim,
+                        k_dim,
+                        u_a.ctypes.data_as(dbl_p),
+                        u_b.ctypes.data_as(dbl_p),
+                        u_tot.ctypes.data_as(dbl_p),
+                    )
+                )
+                if rc != 0:
+                    raise GDFTError(f"gdft_zgemm_batch failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
             self.ham = ham_r(self.a_lat, self.nk, eigvals, u_tot)
         return self.loc_res
 

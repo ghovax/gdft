@@ -1345,6 +1345,43 @@ double gdft_scf_tr_f(int64_t cnt, const double *a, const double *b) {
     return sum;
 }
 
+
+int gdft_scf_sspin_d(const void *blas, int64_t nao, int64_t na, int64_t nb,
+    const double *mo_a, const double *mo_b, const double *ovlp, double *s2_out, double *mult_out) {
+    GDFT_SPAN_FN("scf");
+    if (nao <= 0 || na < 0 || nb < 0 || !ovlp || !s2_out)
+        return -1;
+    if ((na > 0 && !mo_a) || (nb > 0 && !mo_b))
+        return -1;
+    double ov_sq = 0.0;
+    if (na > 0 && nb > 0) {
+        const gdft_blas *b = blas ? (const gdft_blas *)blas : gdft_default_blas();
+        if (!b || !b->dgemm)
+            return -1;
+        const gdft_mark mark = gdft_arena_mark();
+        double *tmp = gdft_take((size_t)(nao * nb) * sizeof(double));
+        double *s_ab = gdft_take((size_t)(na * nb) * sizeof(double));
+        if (!tmp || !s_ab) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        b->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nb, nao, 1.0, ovlp, nao, mo_b, nb, 0.0, tmp, nb);
+        b->dgemm(ROW_MAJOR, TRANS, NO_TRANS, na, nb, nao, 1.0, mo_a, na, tmp, nb, 0.0, s_ab, nb);
+        const int64_t nab = na * nb;
+        for (int64_t k = 0; k < nab; k++)
+            ov_sq += s_ab[k] * s_ab[k];
+        gdft_arena_free(mark);
+    }
+    const double diff = 0.5 * (double)(na - nb);
+    const double s2 = diff * diff + 0.5 * (double)(na + nb) - ov_sq;
+    *s2_out = s2;
+    if (mult_out) {
+        const double disc = 1.0 + 4.0 * s2;
+        *mult_out = sqrt(disc > 0.0 ? disc : 0.0);
+    }
+    return 0;
+}
+
 void gdft_scf_sspin_f(int64_t nspin, int64_t nn, const double *a, double *out) {
     GDFT_SPAN_FN("scf");
     if (nspin <= 0)

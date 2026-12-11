@@ -6,6 +6,7 @@ All internal coordinates, energies, gradients, and reaction-path steps are retur
 from __future__ import annotations
 
 import ctypes
+from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
 
@@ -372,10 +373,65 @@ berny_solver = SimpleNamespace(
     as_pyscf_solver=as_pyscf_solver,
 )
 
+
+@dataclass
+class MECIConfig:
+    """Configuration for Minimum-Energy Conical Intersection optimization (``gdft_meci_cfg``)."""
+
+    state_i: int = 0
+    state_j: int = 1
+    nstates: int = 2
+    max_steps: int = 80
+    gap_tol: float = 1e-4
+    gmax_tol: float = 1e-3
+    max_step: float = 0.15
+
+    def to_c(self) -> ffi.gdft_meci_cfg:
+        """Convert to a C11 ``gdft_meci_cfg`` structure."""
+        c = ffi.gdft_meci_cfg()
+        c.state_i = int(self.state_i)
+        c.state_j = int(self.state_j)
+        c.nstates = int(self.nstates)
+        c.max_steps = int(self.max_steps)
+        c.gap_tol = float(self.gap_tol)
+        c.gmax_tol = float(self.gmax_tol)
+        c.max_step = float(self.max_step)
+        return c
+
+
+@dataclass
+class SellaConfig:
+    """Configuration for Sella geodesic transition-state optimization (``gdft_sella_cfg``)."""
+
+    dof: int = 0
+    max_iter: int = 100
+    diag_iter: int = 12
+    nthreads: int = 0
+    tol_gmax: float = 1e-6
+    tol_grms: float = 3e-7
+    trust_r: float = 0.15
+    fd_step: float = 1e-4
+
+    def to_c(self) -> ffi.gdft_sella_cfg:
+        """Convert to a C11 ``gdft_sella_cfg`` structure."""
+        c = ffi.gdft_sella_cfg()
+        c.dof = int(self.dof)
+        c.max_iter = int(self.max_iter)
+        c.diag_iter = int(self.diag_iter)
+        c.nthreads = int(self.nthreads)
+        c.tol_gmax = float(self.tol_gmax)
+        c.tol_grms = float(self.tol_grms)
+        c.trust_r = float(self.trust_r)
+        c.fd_step = float(self.fd_step)
+        return c
+
+
 __all__ = [
     "IRC",
+    "MECIConfig",
     "Optimizer",
     "Scan",
+    "SellaConfig",
     "angle_scan_mod",
     "as_pyscf_solver",
     "berny_solver",

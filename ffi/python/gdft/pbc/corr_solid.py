@@ -498,9 +498,19 @@ def lowdin_projectors(ovlp: np.ndarray, ao_slices: Sequence[tuple[int, int]]) ->
         List of projector arrays ``P_I`` of shape ``(nao, ao_stop - ao_start)``.
     """
     s_mat = np.ascontiguousarray(ovlp, dtype=np.float64)
-    w, v = np.linalg.eigh(0.5 * (s_mat + s_mat.T))
-    w_clip = np.clip(w, 0.0, None)
-    s_half = (v * np.sqrt(w_clip)) @ v.T
+    nao = int(s_mat.shape[0])
+    s_half = np.empty((nao, nao), dtype=np.float64)
+    dbl_p = ctypes.POINTER(ctypes.c_double)
+    rc = int(
+        require_lib_gdft().gdft_ovlp_sqrt(
+            None,
+            nao,
+            s_mat.ctypes.data_as(dbl_p),
+            s_half.ctypes.data_as(dbl_p),
+        )
+    )
+    if rc != 0:
+        raise GDFTError(f"gdft_ovlp_sqrt failed (rc={rc})", code=ffi.GDFT_ERR_RUNTIME)
     return [np.ascontiguousarray(s_half[:, int(a) : int(b)], dtype=np.float64) for a, b in ao_slices]
 
 
