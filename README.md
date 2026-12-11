@@ -7,23 +7,47 @@
 
 ## Quickstart (Python)
 
+All `gdft` numerical outputs are returned in **atomic units** (energies in Hartree $\mathrm{E_h}$, coordinates and lengths in bohr $a_0$, gradients in $\mathrm{E_h} / a_0$, Hessians in $\mathrm{E_h} / a_0^2$, dipole moments in $e \cdot a_0$, polarizabilities in $e^2 a_0^2 / \mathrm{E_h}$, and internal vibrational frequencies in $\mathrm{E_h} / \hbar$). `gdft` accepts duck-typed `pint.Quantity` inputs at Python boundaries and interoperates directly with any user-created `pint.UnitRegistry()` for output conversions ($\mathrm{kcal\,mol}^{-1}$, $\mathrm{eV}$, $\mathrm{kJ\,mol}^{-1}$, $\mathrm{cm}^{-1}$, $\text{\AA}$, Debye):
+
 ```python
 import gdft
+import numpy as np
+import pint
 from gdft import diel, g16, hessian, qcschema
 
+ureg = pint.UnitRegistry()
+ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
+
+# Duck-typed pint.Quantity coordinates passed directly into gdft.M
 mol = gdft.M(
-    atom="O 0 0 0.1173; H 0 0.7572 -0.4692; H 0 -0.7572 -0.4692",
+    atom=[
+        ("O", (0.0, 0.0, 0.1173) * ureg.angstrom),
+        ("H", (0.0, 0.7572, -0.4692) * ureg.angstrom),
+        ("H", (0.0, -0.7572, -0.4692) * ureg.angstrom),
+    ],
     basis="def2-svp",
 )
 
 # PySCF-compatible SCF/DFT, modifiers, gradients, analytic Hessian, and RRHO thermo
 mf = mol.RKS(xc="b3lyp").density_fit().ddCOSMO(solvent="water").D3().run()
 grad = mf.Gradients().kernel()
-hess = mf.Hessian().kernel()
-harm = hessian.thermo.harmonic_analysis(mol, hess)
+hess = mf.Hessian(
+    temp_k=ureg.Quantity(25.0, "degC"),
+    press_atm=1.01325 * ureg.bar,
+).run()
+harm = hessian.thermo.harmonic_analysis(mol, hess.de)
 thermo = hessian.thermo.thermo(mf, harm["freq_au"])
 
-# Post-HF, excited states, and Shimazaki dielectric/DDH kernels
+# Convert atomic-unit outputs with the same external UnitRegistry
+e_kcal = (mf.e_tot * ureg.hartree).to("kcal/mol")
+zpe_kj = (hess.zpe * ureg.hartree).to("kJ/mol")
+dip_debye = (
+    float(np.linalg.norm(mf.dip_moment(unit="au")))
+    * ureg.elementary_charge
+    * ureg.bohr
+).to("debye")
+
+# Post-HF and Shimazaki dielectric/DDH kernels
 hf = mol.RHF().density_fit().run()
 e_mp2_corr, _ = hf.MP2().kernel()
 mycc = hf.CCSD().run()
@@ -42,46 +66,6 @@ qc_res = qcschema.compute(
         "molecule": qcschema.qcschema_mol(mol),
     }
 )
-```
-
-## Atomic Units and `pint` Interoperability
-
-All `gdft` numerical outputs are returned in **atomic units** (energies in Hartree $\mathrm{E_h}$, coordinates and lengths in bohr $a_0$, gradients in $\mathrm{E_h} / a_0$, Hessians in $\mathrm{E_h} / a_0^2$, dipole moments in $e \cdot a_0$, polarizabilities in $e^2 a_0^2 / \mathrm{E_h}$, and internal vibrational frequencies in $\mathrm{E_h} / \hbar$). `gdft` accepts duck-typed `pint.Quantity` inputs at Python boundaries and interoperates directly with any user-created `pint.UnitRegistry()` for output conversions ($\mathrm{kcal\,mol}^{-1}$, $\mathrm{eV}$, $\mathrm{cm}^{-1}$, $\text{\AA}$, Debye):
-
-```python
-import gdft
-import numpy as np
-import pint
-
-ureg = pint.UnitRegistry()
-ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
-
-# Pass duck-typed pint.Quantity coordinates directly into gdft.M
-mol = gdft.M(
-    atom=[
-        ("O", (0.0, 0.0, 0.1173) * ureg.angstrom),
-        ("H", (0.0, 0.7572, -0.4692) * ureg.angstrom),
-        ("H", (0.0, -0.7572, -0.4692) * ureg.angstrom),
-    ],
-    basis="def2-svp",
-)
-mf = mol.RKS(xc="b3lyp").run()
-
-# Pass duck-typed temperature and pressure quantities directly into Hessian
-hess = mf.Hessian(
-    temp_k=ureg.Quantity(25.0, "degC"),
-    press_atm=1.01325 * ureg.bar,
-).run()
-
-# Convert atomic-unit outputs using the same user-owned UnitRegistry
-e_kcal = (mf.e_tot * ureg.hartree).to("kcal/mol")
-e_ev = (mf.e_tot * ureg.hartree).to("eV")
-zpe_kj = (hess.zpe * ureg.hartree).to("kJ/mol")
-dip_debye = (
-    float(np.linalg.norm(mf.dip_moment(unit="au")))
-    * ureg.elementary_charge
-    * ureg.bohr
-).to("debye")
 ```
 
 See the 41 self-contained runnable walkthroughs in [`examples/README.md`](examples/README.md) (including `examples/dft_rks_uks.py`, `examples/units_pint.py`, `examples/protein_xtb_qmmm.py`, and 38 additional domain walkthroughs).
