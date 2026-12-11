@@ -1478,7 +1478,8 @@ typedef struct {
 
 enum {
     _OS_BOYS_N = 1024,
-    _OS_BOYS_STRIDE = 18,
+    _OS_BOYS_NF = 18,
+    _OS_BOYS_STRIDE = 19,
     _MD_NLC = 7
 };
 static const int _MD_OFF[14] = { 0, 1, 4, 10, 20, 35, 56, 84, 120, 165, 220, 286, 364, 455 };
@@ -1552,33 +1553,39 @@ static const uint8_t _OS_D1[84] = { 0, 0, 0, 0, 1, 2, 3, 2, 3, 3, 4, 5, 6, 7, 8,
 static const uint8_t _OS_UP[56][3] = { {1,2,3}, {4,5,6}, {5,7,8}, {6,8,9}, {10,11,12}, {11,13,14}, {12,14,15}, {13,16,17}, {14,17,18}, {15,18,19}, {20,21,22}, {21,23,24}, {22,24,25}, {23,26,27}, {24,27,28}, {25,28,29}, {26,30,31}, {27,31,32}, {28,32,33}, {29,33,34}, {35,36,37}, {36,38,39}, {37,39,40}, {38,41,42}, {39,42,43}, {40,43,44}, {41,45,46}, {42,46,47}, {43,47,48}, {44,48,49}, {45,50,51}, {46,51,52}, {47,52,53}, {48,53,54}, {49,54,55}, {56,57,58}, {57,59,60}, {58,60,61}, {59,62,63}, {60,63,64}, {61,64,65}, {62,66,67}, {63,67,68}, {64,68,69}, {65,69,70}, {66,71,72}, {67,72,73}, {68,73,74}, {69,74,75}, {70,75,76}, {71,77,78}, {72,78,79}, {73,79,80}, {74,80,81}, {75,81,82}, {76,82,83} };
 static const uint8_t _OS_POW[84][3] = { {0,0,0}, {1,0,0}, {0,1,0}, {0,0,1}, {2,0,0}, {1,1,0}, {1,0,1}, {0,2,0}, {0,1,1}, {0,0,2}, {3,0,0}, {2,1,0}, {2,0,1}, {1,2,0}, {1,1,1}, {1,0,2}, {0,3,0}, {0,2,1}, {0,1,2}, {0,0,3}, {4,0,0}, {3,1,0}, {3,0,1}, {2,2,0}, {2,1,1}, {2,0,2}, {1,3,0}, {1,2,1}, {1,1,2}, {1,0,3}, {0,4,0}, {0,3,1}, {0,2,2}, {0,1,3}, {0,0,4}, {5,0,0}, {4,1,0}, {4,0,1}, {3,2,0}, {3,1,1}, {3,0,2}, {2,3,0}, {2,2,1}, {2,1,2}, {2,0,3}, {1,4,0}, {1,3,1}, {1,2,2}, {1,1,3}, {1,0,4}, {0,5,0}, {0,4,1}, {0,3,2}, {0,2,3}, {0,1,4}, {0,0,5}, {6,0,0}, {5,1,0}, {5,0,1}, {4,2,0}, {4,1,1}, {4,0,2}, {3,3,0}, {3,2,1}, {3,1,2}, {3,0,3}, {2,4,0}, {2,3,1}, {2,2,2}, {2,1,3}, {2,0,4}, {1,5,0}, {1,4,1}, {1,3,2}, {1,2,3}, {1,1,4}, {1,0,5}, {0,6,0}, {0,5,1}, {0,4,2}, {0,3,3}, {0,2,4}, {0,1,5}, {0,0,6} };
 
+static const double _OS_INV_ODD[14] = {
+    1.0, 1.0 / 3.0, 1.0 / 5.0, 1.0 / 7.0, 1.0 / 9.0, 1.0 / 11.0, 1.0 / 13.0,
+    1.0 / 15.0, 1.0 / 17.0, 1.0 / 19.0, 1.0 / 21.0, 1.0 / 23.0, 1.0 / 25.0, 1.0 / 27.0
+};
+
 static void os_boys_init_tbl(double *tbl) {
     for (int i = 0; i <= _OS_BOYS_N; i++) {
         const double t = (double)i * _OS_BOYS_DT;
         double *row = tbl + i * _OS_BOYS_STRIDE;
+        const double et = exp(-t);
         if (t < 1e-8) {
-            for (int m = 0; m < _OS_BOYS_STRIDE; m++)
+            for (int m = 0; m < _OS_BOYS_NF; m++)
                 row[m] = 1.0 / (double)(2 * m + 1) - t / (double)(2 * m + 3) + 0.5 * t * t / (double)(2 * m + 5);
         } else {
-            const double et = exp(-t);
             const double st = sqrt(t);
             const double f0 = 0.5 * sqrt(_MARIJ_PI) * erf(st) / st;
             if (t >= 15.0) {
                 row[0] = f0;
                 const double inv_2t = 0.5 / t;
-                for (int m = 1; m < _OS_BOYS_STRIDE; m++)
+                for (int m = 1; m < _OS_BOYS_NF; m++)
                     row[m] = ((double)(2 * m - 1) * row[m - 1] - et) * inv_2t;
             } else {
                 double f = 0.0;
                 const double two_t = 2.0 * t;
                 for (int m = 48; m >= 0; m--) {
                     f = (two_t * f + et) / (double)(2 * m + 1);
-                    if (m < _OS_BOYS_STRIDE)
+                    if (m < _OS_BOYS_NF)
                         row[m] = f;
                 }
                 row[0] = f0;
             }
         }
+        row[_OS_BOYS_NF] = et;
     }
 }
 
@@ -1588,11 +1595,21 @@ static inline void os_boys_eval(const double *restrict tbl, int mmax, double t, 
         const double h = t - (double)idx * _OS_BOYS_DT;
         const double *restrict row = tbl + idx * _OS_BOYS_STRIDE;
         const double h2 = 0.5 * h * h;
-        const double h3 = -(1.0 / 6.0) * h * h * h;
-        const double h4 = (1.0 / 24.0) * h * h * h * h;
-        const double h5 = -(1.0 / 120.0) * h * h * h * h * h;
-        for (int m = 0; m <= mmax; m++)
-            f[m] = row[m] - h * row[m + 1] + h2 * row[m + 2] + h3 * row[m + 3] + h4 * row[m + 4] + h5 * row[m + 5];
+        const double h3 = -(1.0 / 3.0) * h2 * h;
+        const double h4 = -0.25 * h3 * h;
+        const double h5 = -0.2 * h4 * h;
+        const double *restrict rm = row + mmax;
+        double fm = rm[0] - h * rm[1] + h2 * rm[2] + h3 * rm[3] + h4 * rm[4] + h5 * rm[5];
+        f[mmax] = fm;
+        if (mmax > 0) {
+            const double h6 = -(1.0 / 6.0) * h5 * h;
+            const double et = row[_OS_BOYS_NF] * (1.0 - h + h2 + h3 + h4 + h5 + h6);
+            const double two_t = 2.0 * t;
+            for (int m = mmax - 1; m >= 0; m--) {
+                fm = (two_t * fm + et) * _OS_INV_ODD[m];
+                f[m] = fm;
+            }
+        }
     } else {
         const double inv_t = 1.0 / t;
         double fm = 0.5 * sqrt(_MARIJ_PI * inv_t);
@@ -2343,6 +2360,56 @@ static inline void md_r_eval_w1(const gdft_df_stream *s, int ltot, int lmin,
     }
 }
 
+/* Single-pass O(ltot^3) Cartesian derivatives of scale / r using Leibniz + Laplace (t >= 2). */
+static inline void md_r_eval_asym(int ltot, double pcx, double pcy, double pcz,
+    double inv_r2, double r0_val, double *restrict r) {
+    r[0] = r0_val;
+    if (ltot == 0) return;
+    const double nx = -pcx * inv_r2, ny = -pcy * inv_r2, nz = -pcz * inv_r2;
+    const double mr2 = -inv_r2;
+    r[1] = nx * r0_val;
+    r[2] = ny * r0_val;
+    r[3] = nz * r0_val;
+    for (int l = 2; l <= ltot; l++) {
+        const int o = _MD_OFF[l], om1 = _MD_OFF[l - 1], om2 = _MD_OFF[l - 2];
+        /* t = 0: u = 0..l (v = l - u), stored at o + l*(l+1)/2 + (l - u) */
+        const int t0_base = o + (l * (l + 1)) / 2;
+        const int t0_m1 = om1 + ((l - 1) * l) / 2;
+        const int t0_m2 = om2 + ((l - 2) * (l - 1)) / 2;
+        r[t0_base + l] = (double)(2 * l - 1) * nz * r[t0_m1 + (l - 1)]
+            + (double)((l - 1) * (l - 1)) * mr2 * r[t0_m2 + (l - 2)];
+        for (int u = 1; u <= l; u++) {
+            const int v = l - u;
+            double val = (double)(2 * u - 1) * ny * r[t0_m1 + v];
+            if (u >= 2) val += (double)((u - 1) * (u - 1)) * mr2 * r[t0_m2 + v];
+            if (v >= 1) val += (double)(2 * v) * nz * r[t0_m1 + (v - 1)];
+            if (v >= 2) val += (double)(v * (v - 1)) * mr2 * r[t0_m2 + (v - 2)];
+            r[t0_base + v] = val;
+        }
+        /* t = 1: u = 0..l-1 (v = l - 1 - u), stored at o + (l-1)*l/2 + v */
+        const int t1_base = o + ((l - 1) * l) / 2;
+        const int t1_m1 = om1 + ((l - 2) * (l - 1)) / 2;
+        const int t1_m2 = (l >= 3) ? (om2 + ((l - 3) * (l - 2)) / 2) : 0;
+        for (int u = 0; u <= l - 1; u++) {
+            const int v = l - 1 - u;
+            double val = nx * r[t0_m1 + v];
+            if (u >= 1) val += (double)(2 * u) * ny * r[t1_m1 + v];
+            if (u >= 2) val += (double)(u * (u - 1)) * mr2 * r[t1_m2 + v];
+            if (v >= 1) val += (double)(2 * v) * nz * r[t1_m1 + (v - 1)];
+            if (v >= 2) val += (double)(v * (v - 1)) * mr2 * r[t1_m2 + (v - 2)];
+            r[t1_base + v] = val;
+        }
+        /* t >= 2: Laplace's equation D[t,u,v] = -(D[t-2,u+2,v] + D[t-2,u,v+2]) */
+        for (int t = 2; t <= l; t++) {
+            const int k = l - t;
+            const int tb = o + (k * (k + 1)) / 2;
+            const int tm2 = o + ((k + 2) * (k + 3)) / 2;
+            for (int v = 0; v <= k; v++)
+                r[tb + v] = -(r[tm2 + v] + r[tm2 + v + 2]);
+        }
+    }
+}
+
 static inline void md_boys_eval_w2(const double *restrict tbl, int mmax, double z, double r2,
     os_v2_t val, os_v2_t vfac, os_v2_t *restrict b) {
     const os_v2_t vz = os_v2_set1(z);
@@ -2371,16 +2438,22 @@ static inline void md_boys_eval_w2(const double *restrict tbl, int mmax, double 
         const os_v2_t vh5 = os_v2_mul(os_v2_set1(-0.2), os_v2_mul(vh4, vh));
         const double *restrict r0 = tbl + i0 * _OS_BOYS_STRIDE;
         const double *restrict r1 = tbl + i1 * _OS_BOYS_STRIDE;
-        os_v2_t rt[20];
-        for (int m = 0; m <= mmax + 5; m++)
-            rt[m] = os_v2_set2(r0[m], r1[m]);
-        for (int m = 0; m <= mmax; m++) {
-            os_v2_t v = os_v2_sub(rt[m], os_v2_mul(vh, rt[m + 1]));
-            v = os_v2_fma(v, vh2, rt[m + 2]);
-            v = os_v2_fma(v, vh3, rt[m + 3]);
-            v = os_v2_fma(v, vh4, rt[m + 4]);
-            v = os_v2_fma(v, vh5, rt[m + 5]);
-            f[m] = v;
+        const double *restrict m0 = r0 + mmax, *restrict m1 = r1 + mmax;
+        os_v2_t fm = os_v2_sub(os_v2_set2(m0[0], m1[0]), os_v2_mul(vh, os_v2_set2(m0[1], m1[1])));
+        fm = os_v2_fma(fm, vh2, os_v2_set2(m0[2], m1[2]));
+        fm = os_v2_fma(fm, vh3, os_v2_set2(m0[3], m1[3]));
+        fm = os_v2_fma(fm, vh4, os_v2_set2(m0[4], m1[4]));
+        fm = os_v2_fma(fm, vh5, os_v2_set2(m0[5], m1[5]));
+        f[mmax] = fm;
+        if (mmax > 0) {
+            const os_v2_t vh6 = os_v2_mul(os_v2_set1(-1.0 / 6.0), os_v2_mul(vh5, vh));
+            const os_v2_t vep = os_v2_add(os_v2_add(os_v2_sub(os_v2_set1(1.0), vh), os_v2_add(vh2, vh3)), os_v2_add(os_v2_add(vh4, vh5), vh6));
+            const os_v2_t vet = os_v2_mul(os_v2_set2(r0[_OS_BOYS_NF], r1[_OS_BOYS_NF]), vep);
+            const os_v2_t v2t = os_v2_add(vt, vt);
+            for (int m = mmax - 1; m >= 0; m--) {
+                fm = os_v2_mul(os_v2_fma(vet, v2t, fm), os_v2_set1(_OS_INV_ODD[m]));
+                f[m] = fm;
+            }
         }
     } else {
         double f0[14], f1[14];
@@ -2429,16 +2502,23 @@ static inline void md_boys_eval_w4(const double *restrict tbl, int mmax, double 
         const double *restrict r1 = tbl + i1 * _OS_BOYS_STRIDE;
         const double *restrict r2p = tbl + i2 * _OS_BOYS_STRIDE;
         const double *restrict r3 = tbl + i3 * _OS_BOYS_STRIDE;
-        os_v4_t rt[20];
-        for (int m = 0; m <= mmax + 5; m++)
-            rt[m] = os_v4_set4(r0[m], r1[m], r2p[m], r3[m]);
-        for (int m = 0; m <= mmax; m++) {
-            os_v4_t v = os_v4_sub(rt[m], os_v4_mul(vh, rt[m + 1]));
-            v = os_v4_fma(v, vh2, rt[m + 2]);
-            v = os_v4_fma(v, vh3, rt[m + 3]);
-            v = os_v4_fma(v, vh4, rt[m + 4]);
-            v = os_v4_fma(v, vh5, rt[m + 5]);
-            f[m] = v;
+        const double *restrict m0 = r0 + mmax, *restrict m1 = r1 + mmax;
+        const double *restrict m2 = r2p + mmax, *restrict m3 = r3 + mmax;
+        os_v4_t fm = os_v4_sub(os_v4_set4(m0[0], m1[0], m2[0], m3[0]), os_v4_mul(vh, os_v4_set4(m0[1], m1[1], m2[1], m3[1])));
+        fm = os_v4_fma(fm, vh2, os_v4_set4(m0[2], m1[2], m2[2], m3[2]));
+        fm = os_v4_fma(fm, vh3, os_v4_set4(m0[3], m1[3], m2[3], m3[3]));
+        fm = os_v4_fma(fm, vh4, os_v4_set4(m0[4], m1[4], m2[4], m3[4]));
+        fm = os_v4_fma(fm, vh5, os_v4_set4(m0[5], m1[5], m2[5], m3[5]));
+        f[mmax] = fm;
+        if (mmax > 0) {
+            const os_v4_t vh6 = os_v4_mul(os_v4_set1(-1.0 / 6.0), os_v4_mul(vh5, vh));
+            const os_v4_t vep = os_v4_add(os_v4_add(os_v4_sub(os_v4_set1(1.0), vh), os_v4_add(vh2, vh3)), os_v4_add(os_v4_add(vh4, vh5), vh6));
+            const os_v4_t vet = os_v4_mul(os_v4_set4(r0[_OS_BOYS_NF], r1[_OS_BOYS_NF], r2p[_OS_BOYS_NF], r3[_OS_BOYS_NF]), vep);
+            const os_v4_t v2t = os_v4_add(vt, vt);
+            for (int m = mmax - 1; m >= 0; m--) {
+                fm = os_v4_mul(os_v4_fma(vet, v2t, fm), os_v4_set1(_OS_INV_ODD[m]));
+                f[m] = fm;
+            }
         }
     } else {
         double fl[4][14];
@@ -5591,7 +5671,8 @@ static inline void md_proj_asym_hi(const gdft_df_stream *s, int le, int lc_min, 
     const int32_t acc_off[_MD_NLC], double *restrict acc_buf) {
     const int nh = _MD_OFF[le + 1], ltot = le + lc_max;
     double r_as[455];
-    md_r_eval_w1(s, ltot, lc_min, pcx, pcy, pcz, b_as, r_as);
+    const double inv_r2 = 1.0 / (pcx * pcx + pcy * pcy + pcz * pcz);
+    md_r_eval_asym(ltot, pcx, pcy, pcz, inv_r2, b_as[0], r_as);
     const uint16_t *restrict add_t = s->md_add_t;
     for (int lc = lc_min; lc <= lc_max; lc++) {
         const int ka = k_as[lc];
@@ -6423,7 +6504,8 @@ static inline void md_acc_asym_hi(const gdft_df_stream *s, int le, int lc_min, i
     const double *restrict cc_m, double *restrict jh) {
     const int nh = _MD_OFF[le + 1], ltot = le + lc_max;
     double r_as[455];
-    md_r_eval_w1(s, ltot, lc_min, pcx, pcy, pcz, b_as, r_as);
+    const double inv_r2 = 1.0 / (pcx * pcx + pcy * pcy + pcz * pcz);
+    md_r_eval_asym(ltot, pcx, pcy, pcz, inv_r2, b_as[0], r_as);
     const uint16_t *restrict md_add = s->md_add;
     for (int lc = lc_min; lc <= lc_max; lc++) {
         const int ka = k_as[lc];

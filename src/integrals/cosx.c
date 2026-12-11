@@ -31,12 +31,12 @@ enum { PTR_RINV = 4,
     COSX_OS_VLEN = 16,
     COSX_HI_VLEN = 8,
     _COSX_MAX_NP = 256 };
-static const double _COSX_BOYS_ASYMP = 40.0;
+static const double _COSX_BOYS_ASYMP = 34.0;
 static const double _COSX_HALF_SQRT_PI = 0.8862269254527580;
 static const double _COSX_D_TINY = 1e-18;
 static const double _COSX_EFF_TOL_MIN = 1e-13;
-static const double _COSX_MP_ERR_FAC = 0.01;
-static const double _COSX_PRIM_SCREEN_FAC = 0.01;
+static const double _COSX_MP_ERR_FAC = 0.02;
+static const double _COSX_PRIM_SCREEN_FAC = 0.02;
 static const double _COSX_TIGHT_P_RATIO = 4.0;
 static const double _COSX_CHOL_DIAG_TOL = 1e-15;
 static inline int thr_idx(void) {
@@ -369,6 +369,30 @@ static inline void boys_blk_eval(int mmax, int vl, const double *restrict Tv, co
         boys_blk_lt40(mmax, vl, Tv, qpow, F_out);
         return;
     }
+    double tmin = Tv[0];
+    for (int k = 1; k < vl; k++)
+        if (Tv[k] < tmin) tmin = Tv[k];
+    if (tmin >= _COSX_BOYS_ASYMP) {
+        double irv[COSX_OS_VLEN];
+        cosx_inv_sqrt_blk(vl, Tv, irv);
+        const double q0 = qpow[0] * _COSX_HALF_SQRT_PI;
+#pragma omp simd
+        for (int k = 0; k < vl; k++)
+            F_out[0][k] = q0 * irv[k];
+        if (mmax >= 1) {
+            double inv2t[COSX_OS_VLEN];
+#pragma omp simd
+            for (int k = 0; k < vl; k++)
+                inv2t[k] = 0.5 * irv[k] * irv[k];
+            for (int m = 1; m <= mmax; m++) {
+                const double c = (double)(2 * m - 1) * (qpow[m] / qpow[m - 1]);
+#pragma omp simd
+                for (int k = 0; k < vl; k++)
+                    F_out[m][k] = F_out[m - 1][k] * c * inv2t[k];
+            }
+        }
+        return;
+    }
     for (int k = 0; k < vl; k++) {
         const double t = Tv[k];
         if (t >= _COSX_BOYS_ASYMP) {
@@ -617,11 +641,44 @@ static void c2s_2d(int la, int lb, const double *restrict cart, double *restrict
 static void c2s_2d_blk(int la, int lb, int ng, const double cart[][COSX_BLK_NP], double sph[][COSX_BLK_NP]) {
     const int nca = (la + 1) * (la + 2) / 2;
     const int nsb = 2 * lb + 1;
-    if (la == 0 && lb == 0) {
-        const double c = (double)(_C2S_0[0][0] * _C2S_0[0][0]);
+    if (la <= 1 && lb <= 1) {
+        const double ca = (la == 0) ? (double)_C2S_0[0][0] : (double)_C2S_1[0][0];
+        const double cb = (lb == 0) ? (double)_C2S_0[0][0] : (double)_C2S_1[0][0];
+        const double c = ca * cb;
+        const int ntot = nca * nsb;
+        for (int idx = 0; idx < ntot; idx++) {
 #pragma omp simd
-        for (int k = 0; k < ng; k++)
-            sph[0][k] = c * cart[0][k];
+            for (int k = 0; k < ng; k++)
+                sph[idx][k] = c * cart[idx][k];
+        }
+        return;
+    }
+    if (la <= 1 && lb == 2) {
+        const double ca = (la == 0) ? (double)_C2S_0[0][0] : (double)_C2S_1[0][0];
+        for (int ia = 0; ia < nca; ia++) {
+            for (int s = 0; s < 5; s++) {
+                const double c0 = ca * (double)_C2S_2[0][s], c1 = ca * (double)_C2S_2[1][s], c2 = ca * (double)_C2S_2[2][s];
+                const double c3 = ca * (double)_C2S_2[3][s], c4 = ca * (double)_C2S_2[4][s], c5 = ca * (double)_C2S_2[5][s];
+#pragma omp simd
+                for (int k = 0; k < ng; k++)
+                    sph[ia * 5 + s][k] = c0 * cart[ia * 6 + 0][k] + c1 * cart[ia * 6 + 1][k] + c2 * cart[ia * 6 + 2][k]
+                        + c3 * cart[ia * 6 + 3][k] + c4 * cart[ia * 6 + 4][k] + c5 * cart[ia * 6 + 5][k];
+            }
+        }
+        return;
+    }
+    if (la == 2 && lb <= 1) {
+        const double cb = (lb == 0) ? (double)_C2S_0[0][0] : (double)_C2S_1[0][0];
+        for (int jb = 0; jb < nsb; jb++) {
+            for (int s = 0; s < 5; s++) {
+                const double c0 = cb * (double)_C2S_2[0][s], c1 = cb * (double)_C2S_2[1][s], c2 = cb * (double)_C2S_2[2][s];
+                const double c3 = cb * (double)_C2S_2[3][s], c4 = cb * (double)_C2S_2[4][s], c5 = cb * (double)_C2S_2[5][s];
+#pragma omp simd
+                for (int k = 0; k < ng; k++)
+                    sph[s * nsb + jb][k] = c0 * cart[0 * nsb + jb][k] + c1 * cart[1 * nsb + jb][k] + c2 * cart[2 * nsb + jb][k]
+                        + c3 * cart[3 * nsb + jb][k] + c4 * cart[4 * nsb + jb][k] + c5 * cart[5 * nsb + jb][k];
+            }
+        }
         return;
     }
     double tmp[6 * 5][COSX_BLK_NP];

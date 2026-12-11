@@ -44,9 +44,9 @@ static const double _XC_DENS_CUT = 1.0e-12;
 static const double _XC_OCC_CUT = 1.0e-7;
 static const double _XC_EXP_CUT = -87.0;
 static const double _XC_VPOT_ROW_CUT = 1.0e-11;
-static const double _XC_VPOT_INC_ROW_CUT = 1.0e-15;
-static const double _XC_INC_DW_CUT = 1.0e-15;
-static const double _XC_INC_DD_CUT = 1.0e-13;
+static const double _XC_VPOT_INC_ROW_CUT = 1.0e-13;
+static const double _XC_INC_DW_CUT = 1.0e-13;
+static const double _XC_INC_DD_CUT = 1.0e-12;
 static const double _XC_WT_SCALE_REF = 0.1;
 static const double _XC_WT_SCALE_MIN = 1.0e-5;
 static const double _XC_RHO_SKIP = 1.0e-14;
@@ -6223,30 +6223,33 @@ static void vpot_mgga_blk(const gdft_blas *restrict blas, eval_t *restrict e, de
     }
     blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n_use, n_use, np_use, 1.0, phi_use, np_use, z, np_use, 0.0, vsub, n_use);
     sym_lower_add(vsub, n_use);
-    double scl[CHUNK] _XC_ALIGN;
-    int64_t npos = 0, nneg = 0;
-    for (int64_t p = 0; p < np_use; p++) {
-        const double vt = 0.5 * wtd->vt[p];
-        if (vt > 0.0) npos++;
-        else if (vt < 0.0) nneg++;
-    }
-    if (nneg == 0 && npos > 0) {
-        SIMD for (int64_t p = 0; p < np_use; p++) scl[p] = sqrt(wtd->vt[p] > 0.0 ? 0.5 * wtd->vt[p] : 0.0);
-        mgga_syrk_contig(blas, phi, na, row_idx, n_use, np_use, scl, 1.0, z, vsub);
-    } else if (npos == 0 && nneg > 0) {
-        SIMD for (int64_t p = 0; p < np_use; p++) scl[p] = sqrt(wtd->vt[p] < 0.0 ? -0.5 * wtd->vt[p] : 0.0);
-        mgga_syrk_contig(blas, phi, na, row_idx, n_use, np_use, scl, -1.0, z, vsub);
-    } else if (npos > 0 || nneg > 0) {
-        int64_t pos_idx[CHUNK], neg_idx[CHUNK];
-        double pos_s[CHUNK] _XC_ALIGN, neg_s[CHUNK] _XC_ALIGN;
-        int64_t np_c = 0, nn_c = 0;
+    if (vtmax * gtop * gtop >= thr_r) {
+        const double vt_pt_cut = (gtop > 0.0) ? (thr_r / (gtop * gtop)) : 0.0;
+        double scl[CHUNK] _XC_ALIGN;
+        int64_t npos = 0, nneg = 0;
         for (int64_t p = 0; p < np_use; p++) {
             const double vt = 0.5 * wtd->vt[p];
-            if (vt > 0.0) { pos_idx[np_c] = p; pos_s[np_c++] = sqrt(vt); }
-            else if (vt < 0.0) { neg_idx[nn_c] = p; neg_s[nn_c++] = sqrt(-vt); }
+            if (vt >= vt_pt_cut) npos++;
+            else if (vt <= -vt_pt_cut) nneg++;
         }
-        if (np_c > 0) mgga_syrk_masked(blas, phi, na, row_idx, n_use, np_use, np_c, pos_idx, pos_s, 1.0, z, vsub);
-        if (nn_c > 0) mgga_syrk_masked(blas, phi, na, row_idx, n_use, np_use, nn_c, neg_idx, neg_s, -1.0, z, vsub);
+        if (nneg == 0 && npos == np_use) {
+            SIMD for (int64_t p = 0; p < np_use; p++) scl[p] = sqrt(0.5 * wtd->vt[p]);
+            mgga_syrk_contig(blas, phi, na, row_idx, n_use, np_use, scl, 1.0, z, vsub);
+        } else if (npos == 0 && nneg == np_use) {
+            SIMD for (int64_t p = 0; p < np_use; p++) scl[p] = sqrt(-0.5 * wtd->vt[p]);
+            mgga_syrk_contig(blas, phi, na, row_idx, n_use, np_use, scl, -1.0, z, vsub);
+        } else if (npos > 0 || nneg > 0) {
+            int64_t pos_idx[CHUNK], neg_idx[CHUNK];
+            double pos_s[CHUNK] _XC_ALIGN, neg_s[CHUNK] _XC_ALIGN;
+            int64_t np_c = 0, nn_c = 0;
+            for (int64_t p = 0; p < np_use; p++) {
+                const double vt = 0.5 * wtd->vt[p];
+                if (vt >= vt_pt_cut) { pos_idx[np_c] = p; pos_s[np_c++] = sqrt(vt); }
+                else if (vt <= -vt_pt_cut) { neg_idx[nn_c] = p; neg_s[nn_c++] = sqrt(-vt); }
+            }
+            if (np_c > 0) mgga_syrk_masked(blas, phi, na, row_idx, n_use, np_use, np_c, pos_idx, pos_s, 1.0, z, vsub);
+            if (nn_c > 0) mgga_syrk_masked(blas, phi, na, row_idx, n_use, np_use, nn_c, neg_idx, neg_s, -1.0, z, vsub);
+        }
     }
     if (n_use == n) {
         for (int64_t i = 0; i < n; i++) {
