@@ -36,15 +36,27 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `tests/`, `tests/matri
 - **Compact technical naming & docs sync:** Use scientific domain names (`gdft_scf_state`, `gdft_scf_init_mode`) and canonical lowercase strings (`"b3lyp"`, `"pbe"`, `"def2-svp"`, `"6-31g*"`). Forbidden: operational/meta-slang (`warm`, `cold`, `fast`, `slow`, `cached`, `reuse`, `reusable`, `fallback`, `helper`, `wrapper`, `clean`, `legacy`, `_v2`/`_v3`/`_impl`/`_ext`), prepositions/conjunctions in function names (`_and_`, `_of_`, `_for_`, `_with_`, `_to_`, `_from_`), numbered section comments (`# 1.`, `// 1.`), `P0`/`P1`/`P2` labels (use `Critical`/`Blocking`/`Minor`), arrows in Markdown/docstrings, `\n`-joined multi-line strings (use `"""..."""`), and absolute user home paths. Keep `include/`, `ffi/`, `docs/`, and `examples/` in 100% sync.
 - **Optimization hierarchy:** (1) asymptotic collapse ($O(N^2..N^7)$ to linear $O(N)$ / sub-linear), (2) data layout & `peak_rss_mb` collapse, (3) BLAS-3 / SIMD (`NEON`/`AVX2`/portable `#else`) / GPU Ozaki FP64, (4) LLVM IR (`-S -emit-llvm`, `-Rpass-missed=loop-vectorize`) on surviving hot loops.
 
-## Testing, Matrix & Workflow Commands
+## Testing, Matrix & Diagnostics
 
-- Always use the `/python` skill (`uv run --no-sync python`, zero raw `grep`/`rg`/`sed`/`cat`/`ls`/`find`).
-- C unit tests: `ctest --test-dir build --output-on-failure -j`
-- Python tests (strictly in-memory, `0` disk writes): `OMP_NUM_THREADS=2 uv run --no-sync pytest tests/ -q`
-- Verification matrix CLI: `uv run --no-sync python -m tests.matrix --out <dir> [--workers N] [--timeout 180]` (writes `<dir>/<arch>.jsonl` and `<dir>/traces/*.json`; per-arch PySCF refs live in `tests/matrix/refs/<host>.json` with no host key inside the JSON).
-- Regenerate FFI bindings after any `include/` edit: `uv run --no-sync python ffi/python/gdft/_gen.py`
-- Sanitizers: `cmake -B build_asan -DCMAKE_BUILD_TYPE=Debug -DGDFT_ASAN=ON && cmake --build build_asan -j2 && ctest --test-dir build_asan --output-on-failure`
-- Commits: explicit paths (never `git add -A`), imperative capitalized subject without `feat:`/`fix:` prefixes, concise `- ` bullets with measured numbers.
+- **Python workflow:** Always use the `/python` skill (`uv run --no-sync python`, zero raw `grep`/`rg`/`sed`/`cat`/`ls`/`find`).
+- **Unit & sanitizer suites:**
+  - C unit tests: `ctest --test-dir build --output-on-failure -j`
+  - Python tests (strictly in-memory, `0` disk writes): `OMP_NUM_THREADS=2 uv run --no-sync pytest tests/ -q`
+  - Regenerate FFI bindings after any `include/` edit: `uv run --no-sync python ffi/python/gdft/_gen.py`
+  - ASan/UBSan: `cmake -B build_asan -DCMAKE_BUILD_TYPE=Debug -DGDFT_ASAN=ON && cmake --build build_asan -j2 && ctest --test-dir build_asan --output-on-failure`
+  - TSan: `cmake -B build_tsan -DCMAKE_BUILD_TYPE=Debug -DGDFT_TSAN=ON && cmake --build build_tsan -j2 && ctest --test-dir build_tsan --output-on-failure`
+- **Verification matrix (`tests/matrix/`):**
+  - CLI: `uv run --no-sync python -m tests.matrix --out <dir> [--workers N] [--timeout 180]` (writes `<dir>/<arch>.jsonl` and `<dir>/traces/*.json`; per-arch PySCF refs live in `tests/matrix/refs/<host>.json` with no host key inside the JSON).
+  - Python API: `tests.matrix.{select_molecules,select_calcs,build_matrix,RunnerConfig,run_matrix,load_results,hotspots,load_pyscf_refs,record_pyscf_refs}`.
+  - Coverage: `Z=1..86`, GenECP dicts, 6D/10F, high-L (`def2-tzvp`/`def2-qzvp`/`cc-pvqz`), diffuse (`daug-cc-pvdz`, `epr-iii`), UPF/PAW, proteins/biomolecules (QM/MM, CPCM/SMD, EDA, GBSA), strictly asymmetric `C1`/`P1` systems, `intermediate_scale` (60–350 atoms), and `frontier_scale` (500–2,163+ atoms).
+- **Performance diagnostics:**
+  - Vectorization & LLVM IR: `-Rpass=loop-vectorize`, `-Rpass-missed=loop-vectorize`, `-Rpass=loop-unroll`, `-S -emit-llvm`.
+  - Memory & threading: check `peak_rss_mb`, trace dropped-event counts, `gdft_scratch.h`/`gdft_arena.h` reuse, `OMP_WAIT_POLICY=PASSIVE`, `OPENBLAS_NUM_THREADS`, and `gdft_blas_single_thr()` inside parallel regions.
+- **Unifying architectural pillars:**
+  - Strict basis/grid/cutoff provenance in `gdft_job_init` and canonical lowercase library strings.
+  - Shared density-fitting (RI) and matrix-free operator interfaces (`gdft_fock_op`, `gdft_krylov_*`) across molecular, PBC, response, and GPU paths.
+  - First-class forward/reverse AD and implicit differentiation hooks; zero-overhead composability with Array API, PyTorch, JAX, ML-XC, MLIPs, and ASE.
+- **Commits:** Explicit paths (never `git add -A`), imperative capitalized subject without `feat:`/`fix:` prefixes, concise `- ` bullets with measured numbers.
 
 ## Gaussian 16 Baseline Comparison
 
