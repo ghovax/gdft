@@ -18,7 +18,6 @@
 
 #define GEOM_VFLR 1.0e-12
 #define GEOM_LINCOS 0.999999
-#define GDFT_TRIC_SPARSE_NATM 40
 #define GDFT_TRIC_PCG_TOL 1.0e-12
 #define GDFT_TRIC_PCG_MAXIT 1000
 
@@ -31,7 +30,7 @@ typedef struct {
     double *val;
 } gdft_csr;
 #define GEOM_TINY 1.0e-14
-#define GEOM_SEC_TOL 1.0e-6
+#define GEOM_SEC_TOL 1.0e-12
 #define GEOM_SHFT_OFF 1.0e-5
 #define GEOM_MINSHIFT -1.0e8
 #define GEOM_SEC_NITER 80
@@ -514,67 +513,6 @@ int gdft_geom_bmat_csr(int64_t n_atoms, const double *xyz, int64_t n_int, const 
     return 0;
 }
 
-/* Build up to 6 orthonormal rigid-body mode vectors (translations + rotations) in O(N). */
-static int geom_rigid_basis(int64_t n_atoms, const double *xyz, double *basis) {
-    const int64_t n_dof = 3 * n_atoms;
-    double com[3] = { 0.0, 0.0, 0.0 };
-    for (int64_t a = 0; a < n_atoms; a++)
-        for (int k = 0; k < 3; k++)
-            com[k] += xyz[3 * a + k];
-    const double inv_n = 1.0 / (double)n_atoms;
-    for (int k = 0; k < 3; k++)
-        com[k] *= inv_n;
-    int nr = 0;
-    for (int axis = 0; axis < 6; axis++) {
-        double *v = basis + (size_t)nr * (size_t)n_dof;
-        memset(v, 0, (size_t)n_dof * sizeof(double));
-        if (axis < 3) {
-            for (int64_t a = 0; a < n_atoms; a++)
-                v[3 * a + axis] = 1.0;
-        } else {
-            const int r = axis - 3;
-            for (int64_t a = 0; a < n_atoms; a++) {
-                const double dx = xyz[3 * a + 0] - com[0];
-                const double dy = xyz[3 * a + 1] - com[1];
-                const double dz = xyz[3 * a + 2] - com[2];
-                if (r == 0) {
-                    v[3 * a + 1] = -dz;
-                    v[3 * a + 2] = dy;
-                } else if (r == 1) {
-                    v[3 * a + 0] = dz;
-                    v[3 * a + 2] = -dx;
-                } else {
-                    v[3 * a + 0] = -dy;
-                    v[3 * a + 1] = dx;
-                }
-            }
-        }
-        for (int j = 0; j < nr; j++) {
-            const double *u = basis + (size_t)j * (size_t)n_dof;
-            const double d = fdot(u, v, n_dof);
-            for (int64_t i = 0; i < n_dof; i++)
-                v[i] -= d * u[i];
-        }
-        const double nrm = geom_norm_n(v, n_dof);
-        if (nrm > 1.0e-10) {
-            const double sc = 1.0 / nrm;
-            for (int64_t i = 0; i < n_dof; i++)
-                v[i] *= sc;
-            nr++;
-        }
-    }
-    return nr;
-}
-
-static void geom_project_out_rigid(int64_t n_dof, int nr, const double *rigid, double *v) {
-    for (int j = 0; j < nr; j++) {
-        const double *u = rigid + (size_t)j * (size_t)n_dof;
-        const double d = fdot(u, v, n_dof);
-        for (int64_t i = 0; i < n_dof; i++)
-            v[i] -= d * u[i];
-    }
-}
-
 /* Solve (B^T B) x = B^T dq via range-preserving Conjugate Gradient (strictly inside range(B^T) = null(B)^perp),
  * matching exact Moore-Penrose B^+ dq to < 1e-12 even when B is rank-deficient, in O(nnz) per iteration. */
 static int geom_csr_btb_cg(const gdft_csr *B, const double *rhs_bt, double tol, int max_iter, double *x) {
@@ -721,6 +659,10 @@ int gdft_tric_backtransform(int64_t n_atoms, double *xyz, int64_t n_int, const i
     int64_t *row_ptr = gdft_take((size_t)(n_int + 1) * sizeof(int64_t));
     int32_t *col_idx = gdft_take((size_t)cap * sizeof(int32_t));
     double *val = gdft_take((size_t)cap * sizeof(double));
+    if (!tgt || !cur_q || !res || !step || !row_ptr || !col_idx || !val) {
+        gdft_arena_free(mark);
+        return -1;
+    }
 
     gdft_geom_q(n_atoms, xyz, n_int, specs, tgt);
     for (int64_t i = 0; i < n_int; i++)
@@ -747,38 +689,9 @@ int gdft_tric_backtransform(int64_t n_atoms, double *xyz, int64_t n_int, const i
 /* Iterative Newton-Raphson back-transformation of delta_internal into Cartesian coords (n_atoms, 3). */
 int gdft_geom_bxf(const gdft_blas *blas, int64_t n_atoms, double *xyz, int64_t n_int, const int32_t *specs,
     const double *delta_int, int max_iter, double tol, double rcond) {
-    GDFT_SPAN_FN("geom");
-    if (n_atoms >= GDFT_TRIC_SPARSE_NATM)
-        return gdft_tric_backtransform(n_atoms, xyz, n_int, specs, delta_int, max_iter, tol);
-    const int64_t n_dof = 3 * n_atoms;
-    const gdft_mark mark = gdft_arena_mark();
-    double *tgt = gdft_take((size_t)n_int * sizeof(double));
-    double *cur_q = gdft_take((size_t)n_int * sizeof(double));
-    double *res = gdft_take((size_t)n_int * sizeof(double));
-    double *B = gdft_take((size_t)(n_int * n_dof) * sizeof(double));
-    double *B_pinv = gdft_take((size_t)(n_dof * n_int) * sizeof(double));
-    double *step = gdft_take((size_t)n_dof * sizeof(double));
-
-    gdft_geom_q(n_atoms, xyz, n_int, specs, tgt);
-    for (int64_t i = 0; i < n_int; i++)
-        tgt[i] += delta_int[i];
-
-    double last_res = 1.0e30;
-    for (int iter = 0; iter < max_iter; iter++) {
-        gdft_geom_q(n_atoms, xyz, n_int, specs, cur_q);
-        gdft_geom_dq(n_int, specs, tgt, cur_q, res);
-        const double rnorm = geom_norm_n(res, n_int);
-        if (rnorm <= tol || (iter > 0 && rnorm > 2.0 * last_res))
-            break;
-        last_res = rnorm;
-        gdft_geom_bmat(n_atoms, xyz, n_int, specs, B);
-        gdft_geom_pinv(n_int, n_dof, B, rcond, B_pinv);
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_dof, 1, n_int, 1.0, B_pinv, n_int, res, 1, 0.0, step, 1);
-        for (int64_t k = 0; k < n_dof; k++)
-            xyz[k] += step[k];
-    }
-    gdft_arena_free(mark);
-    return 0;
+    (void)blas;
+    (void)rcond;
+    return gdft_tric_backtransform(n_atoms, xyz, n_int, specs, delta_int, max_iter, tol);
 }
 
 /* Compute tangent-space projector I - B^+ B (n_dof, n_dof) and constraint residual (n_int,). */

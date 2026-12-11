@@ -677,6 +677,33 @@ static void gdft_big_release(void) {
     }
 }
 
+#ifndef _WIN32
+static _Thread_local int _big_slot_armed;
+static pthread_key_t _big_slot_key;
+static pthread_once_t _big_slot_once = PTHREAD_ONCE_INIT;
+
+static void _big_slot_done(void *p) {
+    (void)p;
+    gdft_big_release();
+    _big_slot_armed = 0;
+    pthread_setspecific(_big_slot_key, NULL);
+}
+
+static void _big_slot_key_init(void) {
+    pthread_key_create(&_big_slot_key, _big_slot_done);
+}
+
+static void _big_slot_arm(void) {
+    if (!_big_slot_armed) {
+        pthread_once(&_big_slot_once, _big_slot_key_init);
+        pthread_setspecific(_big_slot_key, (void *)(uintptr_t)1);
+        _big_slot_armed = 1;
+    }
+}
+#else
+static void _big_slot_arm(void) { }
+#endif
+
 void *gdft_big_alloc(size_t bytes) {
     GDFT_MEM(GDFT_MEM_BIG, bytes);
     const size_t page = (size_t)_BIG_PAGE, align = bytes >= page ? page : (size_t)_BIG_ALIGN;
@@ -714,6 +741,7 @@ void *gdft_big_alloc(size_t bytes) {
         big_raw_free(spare->mem);
         *spare = (slot_t) { mem, size, 1 };
         gdft_arena_arm();
+        _big_slot_arm();
     }
     return mem;
 }

@@ -1,4 +1,5 @@
 /* libcint, libxc, BLAS and basis tables of a molecular job. */
+#include <pthread.h>
 #include "cint.h"
 #include "cint_funcs.h"
 #include "gdft/gdft_api.h"
@@ -1712,6 +1713,8 @@ enum { DYN_MAXSET = 128 };
 static libset DYN_SETS[DYN_MAXSET];
 static char DYN_KEYS[DYN_MAXSET][64];
 static int DYN_NSET;
+static pthread_mutex_t DYN_MTX = PTHREAD_MUTEX_INITIALIZER;
+static pthread_mutex_t SETS_MTX = PTHREAD_MUTEX_INITIALIZER;
 
 static const libset *load_set(const char *key, char *err, size_t cap);
 
@@ -1757,7 +1760,7 @@ static void sort_elem_shells(gdft_sh *shs, int nsh) {
     }
 }
 
-static const libset *compose_dynamic_set(const char *key, char *err, size_t cap) {
+static const libset *compose_dynamic_set_locked(const char *key, char *err, size_t cap) {
     for (int i = 0; i < DYN_NSET; i++)
         if (!strcmp(DYN_KEYS[i], key))
             return &DYN_SETS[i];
@@ -1964,6 +1967,13 @@ static const libset *compose_dynamic_set(const char *key, char *err, size_t cap)
     return snprintf(err, cap, "unknown basis set %s", key), NULL;
 }
 
+static const libset *compose_dynamic_set(const char *key, char *err, size_t cap) {
+    pthread_mutex_lock(&DYN_MTX);
+    const libset *res = compose_dynamic_set_locked(key, err, cap);
+    pthread_mutex_unlock(&DYN_MTX);
+    return res;
+}
+
 /* the set named key, or null with its path in err when the file cannot be read */
 static const libset *load_set(const char *key, char *err, size_t cap) {
     libset *set = SETS;
@@ -1971,14 +1981,19 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
         set++;
     if (set == SETS + sizeof(SETS) / sizeof(SETS[0]))
         return compose_dynamic_set(key, err, cap);
-    if (set->nelem)
+    pthread_mutex_lock(&SETS_MTX);
+    if (set->nelem) {
+        pthread_mutex_unlock(&SETS_MTX);
         return set;
+    }
     const char *bdir = gdft_basis_dir();
     char path[GDFT_PATH];
     snprintf(path, sizeof(path), "%s/%s", bdir, set->file);
     char *text = file_text(path);
-    if (!text)
+    if (!text) {
+        pthread_mutex_unlock(&SETS_MTX);
         return snprintf(err, cap, "cannot read the basis set file %s", path), NULL;
+    }
     const char *cur = text;
     gdft_gbs_block blk;
     int got;
@@ -1990,13 +2005,19 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
         set->elems[set->nelem++] = (gdft_elem) { blk.ctr[0], set->key, blk.nshell, blk.shs, NULL };
     }
     free(text);
-    if (got)
-        return set->nelem = 0, NULL;
+    if (got) {
+        set->nelem = 0;
+        pthread_mutex_unlock(&SETS_MTX);
+        return NULL;
+    }
     if (set->ecp_file) {
         snprintf(path, sizeof(path), "%s/%s", bdir, set->ecp_file);
         char *etext = file_text(path);
-        if (!etext)
-            return snprintf(err, cap, "cannot read the ECP file %s", path), set->nelem = 0, NULL;
+        if (!etext) {
+            set->nelem = 0;
+            pthread_mutex_unlock(&SETS_MTX);
+            return snprintf(err, cap, "cannot read the ECP file %s", path), NULL;
+        }
         const char *ecur = etext;
         int neb = 0;
         while ((got = gdft_gbs_enext(&ecur, &set->eblks[neb], err, cap)) == 1 && neb < SET_MAXZ) {
@@ -2006,9 +2027,13 @@ static const libset *load_set(const char *key, char *err, size_t cap) {
                     set->elems[e].ecp = &eb->ecp;
         }
         free(etext);
-        if (got)
-            return set->nelem = 0, NULL;
+        if (got) {
+            set->nelem = 0;
+            pthread_mutex_unlock(&SETS_MTX);
+            return NULL;
+        }
     }
+    pthread_mutex_unlock(&SETS_MTX);
     return set;
 }
 
@@ -2750,39 +2775,42 @@ static int job_load_sets(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, gdft
 }
 
 static gdft_blas GDFT_DFLT_BLAS;
-static int GDFT_DFLT_BLAS_INIT;
+static pthread_once_t GDFT_DFLT_BLAS_ONCE = PTHREAD_ONCE_INIT;
+
+static void init_default_blas_once(void) {
+    GDFT_DFLT_BLAS = setup_default_blas();
+}
 
 const gdft_blas *gdft_default_blas(void) {
-    if (!GDFT_DFLT_BLAS_INIT) {
-        GDFT_DFLT_BLAS = setup_default_blas();
-        GDFT_DFLT_BLAS_INIT = 1;
-    }
+    pthread_once(&GDFT_DFLT_BLAS_ONCE, init_default_blas_once);
     return &GDFT_DFLT_BLAS;
 }
 
-static void init_cint_tables(gdft_cint *sph, gdft_cint *cart) {
-    static int inited;
-    static gdft_cint s_sph, s_cart;
-    if (!inited) {
-        s_sph = (gdft_cint)CINT_TBL(sph);
-        s_cart = (gdft_cint)CINT_TBL(cart);
-        s_cart.eri2c = (int64_t)gdft_eri2c_mixed;
-        s_cart.eri3c = (int64_t)gdft_eri3c_mixed;
-        s_cart.iperi2c = (int64_t)gdft_iperi2c_mixed;
-        s_cart.iperi3c = (int64_t)gdft_iperi3c_mixed;
-        s_cart.eri3c_ipip = (int64_t)gdft_eri3c_ipip_mixed;
-        s_cart.eri3c_ipvip = (int64_t)gdft_eri3c_ipvip_mixed;
-        s_cart.eri2c_ipip = (int64_t)gdft_eri2c_ipip_mixed;
-        s_cart.eri2c_ipvip = (int64_t)gdft_eri2c_ipvip_mixed;
-        inited = 1;
-    }
-    *sph = s_sph;
-    *cart = s_cart;
+static gdft_cint GDFT_CINT_SPH, GDFT_CINT_CART;
+static pthread_once_t GDFT_CINT_ONCE = PTHREAD_ONCE_INIT;
+
+static void init_cint_tables_once(void) {
+    GDFT_CINT_SPH = (gdft_cint)CINT_TBL(sph);
+    GDFT_CINT_CART = (gdft_cint)CINT_TBL(cart);
+    GDFT_CINT_CART.eri2c = (int64_t)gdft_eri2c_mixed;
+    GDFT_CINT_CART.eri3c = (int64_t)gdft_eri3c_mixed;
+    GDFT_CINT_CART.iperi2c = (int64_t)gdft_iperi2c_mixed;
+    GDFT_CINT_CART.iperi3c = (int64_t)gdft_iperi3c_mixed;
+    GDFT_CINT_CART.eri3c_ipip = (int64_t)gdft_eri3c_ipip_mixed;
+    GDFT_CINT_CART.eri3c_ipvip = (int64_t)gdft_eri3c_ipvip_mixed;
+    GDFT_CINT_CART.eri2c_ipip = (int64_t)gdft_eri2c_ipip_mixed;
+    GDFT_CINT_CART.eri2c_ipvip = (int64_t)gdft_eri2c_ipvip_mixed;
+}
+
+static void init_cint_tables(const gdft_cint **sph, const gdft_cint **cart) {
+    pthread_once(&GDFT_CINT_ONCE, init_cint_tables_once);
+    *sph = &GDFT_CINT_SPH;
+    *cart = &GDFT_CINT_CART;
 }
 
 int gdft_job_setup(gdft_job *job, const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_func_handle *f,
     int nthreads, int *ncore_out, char *err, size_t cap) {
-    static gdft_cint sph, cart;
+    const gdft_cint *sph = NULL, *cart = NULL;
     init_cint_tables(&sph, &cart);
     const gdft_blas *bl = gdft_default_blas();
     if (!job || !mol || !f)
@@ -2829,7 +2857,7 @@ int gdft_job_setup(gdft_job *job, const gdft_mol_spec *mol, const gdft_scf_cfg *
     job->aux_ri = fit_ri ? fit_ri->elems : NULL;
     job->naux_ri = fit_ri ? fit_ri->nelem : 0;
     job->bl = bl;
-    job->ci = mol->cart ? &cart : &sph;
+    job->ci = mol->cart ? cart : sph;
     job->func = gdft_func_get(f, unres || rohf);
     job->nfrozen = nfrozen;
     job->nthreads = nthreads > 0 ? nthreads : 1;

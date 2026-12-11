@@ -6,6 +6,7 @@
  * SCF, gradient, and correlated legs consume. */
 static const double _DFIT_TOL = 1e-11, _DFIT_METRIC_TOL = 1e-10, _DFIT_GRAD_TOL = 1e-11;
 /* Density-fitting setup and gradient over a caller-supplied auxiliary basis. */
+#include <pthread.h>
 #include <stdatomic.h>
 #include "gdft_gbs.h"
 #include "gdft_parallel.h"
@@ -46,11 +47,12 @@ static void df_store_rc_release(df_store_rc_t *rc) {
     }
 }
 
-/* Geometry- and basis-keyed in-memory DF cache (8-slot LRU, thread-safe, atexit-cleaned).
+/* Geometry- and basis-keyed in-memory DF cache (process-wide 8-slot LRU, mutex-guarded, atexit-cleaned).
  * Reuses factored metric and 3-center tensors across Opt Freq, Link1, Counterpoise, and ONIOM. */
 enum {
-    _DF_CACHE_CAP = 64
+    _DF_CACHE_CAP = 8
 };
+static const size_t _DF_CACHE_BUDGET = 256ULL << 20;
 typedef struct {
     int valid;
     uint64_t hash;
@@ -65,9 +67,10 @@ typedef struct {
     uint64_t stamp;
 } df_cache_slot_t;
 
-static _Thread_local df_cache_slot_t _df_cache[_DF_CACHE_CAP];
-static _Thread_local uint64_t _df_cache_tick = 0;
-static _Thread_local int _df_cache_atexit_set = 0;
+static df_cache_slot_t _df_cache[_DF_CACHE_CAP];
+static uint64_t _df_cache_tick = 0;
+static pthread_mutex_t _df_cache_mtx = PTHREAD_MUTEX_INITIALIZER;
+static pthread_once_t _df_cache_atexit_once = PTHREAD_ONCE_INIT;
 
 static uint64_t fnv1a_bytes(uint64_t h, const void *data, size_t len) {
     const uint8_t *p = (const uint8_t *)data;
@@ -87,8 +90,14 @@ static void df_cache_slot_free(df_cache_slot_t *s) {
 }
 
 static void df_cache_clear(void) {
+    pthread_mutex_lock(&_df_cache_mtx);
     for (int i = 0; i < _DF_CACHE_CAP; i++)
         df_cache_slot_free(&_df_cache[i]);
+    pthread_mutex_unlock(&_df_cache_mtx);
+}
+
+static void df_cache_register_atexit(void) {
+    atexit(df_cache_clear);
 }
 
 void gdft_dfit_free(gdft_dfit *d) {
@@ -184,20 +193,34 @@ static void dfit_cache_insert(uint64_t key_h, int64_t nsh, int64_t env_len, int6
     int64_t nbas_orb, int cartd, int necp, gdft_df_store_kind req_kind, double omega, double tol,
     double metric_tol, int64_t kept, int64_t store_len, const int *bas, const double *env,
     const int64_t *offs, df_store_rc_t *store_rc) {
-    const int cache_slots = 8 < _DF_CACHE_CAP ? 8 : _DF_CACHE_CAP;
-    const size_t lru_budget = 256ULL << 20;
+    if (store_len <= 0)
+        return;
     const size_t store_bytes = (size_t)store_len * sizeof(double);
-    if (!_df_cache_atexit_set) {
-        atexit(df_cache_clear);
-        _df_cache_atexit_set = 1;
+    if (store_bytes > _DF_CACHE_BUDGET)
+        return;
+    pthread_once(&_df_cache_atexit_once, df_cache_register_atexit);
+    pthread_mutex_lock(&_df_cache_mtx);
+    for (int i = 0; i < _DF_CACHE_CAP; i++) {
+        df_cache_slot_t *sl = &_df_cache[i];
+        if (sl->valid && sl->hash == key_h && sl->nsh == nsh && sl->env_len == env_len
+            && sl->naux == naux && sl->nao == n && sl->nbas == nbas_orb && sl->store_kind == req_kind
+            && sl->cartd == cartd && sl->necp == necp && sl->omega == omega
+            && sl->tol == tol && sl->metric_tol == metric_tol
+            && memcmp(sl->bas, bas, (size_t)(nsh * BAS_SLOTS) * sizeof(int)) == 0
+            && memcmp(sl->env, env, (size_t)env_len * sizeof(double)) == 0
+            && memcmp(sl->offs, offs, (size_t)(nsh + 1) * sizeof(int64_t)) == 0) {
+            sl->stamp = ++_df_cache_tick;
+            pthread_mutex_unlock(&_df_cache_mtx);
+            return;
+        }
     }
     size_t used_bytes = 0;
-    for (int i = 0; i < cache_slots; i++)
+    for (int i = 0; i < _DF_CACHE_CAP; i++)
         if (_df_cache[i].valid)
             used_bytes += (size_t)_df_cache[i].store_len * sizeof(double);
-    while (used_bytes + store_bytes > lru_budget) {
+    while (used_bytes + store_bytes > _DF_CACHE_BUDGET) {
         int oldest = -1;
-        for (int i = 0; i < cache_slots; i++)
+        for (int i = 0; i < _DF_CACHE_CAP; i++)
             if (_df_cache[i].valid && (oldest < 0 || _df_cache[i].stamp < _df_cache[oldest].stamp))
                 oldest = i;
         if (oldest < 0)
@@ -206,7 +229,7 @@ static void dfit_cache_insert(uint64_t key_h, int64_t nsh, int64_t env_len, int6
         df_cache_slot_free(&_df_cache[oldest]);
     }
     int victim = 0;
-    for (int i = 0; i < cache_slots; i++) {
+    for (int i = 0; i < _DF_CACHE_CAP; i++) {
         if (!_df_cache[i].valid) {
             victim = i;
             break;
@@ -235,6 +258,7 @@ static void dfit_cache_insert(uint64_t key_h, int64_t nsh, int64_t env_len, int6
         free(sl->bas), free(sl->env), free(sl->offs);
         memset(sl, 0, sizeof(*sl));
     }
+    pthread_mutex_unlock(&_df_cache_mtx);
 }
 
 gdft_df_store *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mol *m, const double *schwarz,
@@ -255,8 +279,7 @@ gdft_df_store *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     if (dfit_build_aux_tables(job, m, omega, aux_elems, aux_nelem, &nsh, &env_len, &bas, &env, &offs) != 0)
         return NULL;
 
-    const int cache_slots = 8 < _DF_CACHE_CAP ? 8 : _DF_CACHE_CAP;
-    const size_t lru_budget = 256ULL << 20;
+
     const int64_t n = m->nao, naux = offs[nsh] - n;
     const int force_pack = (mode == GDFT_DFIT_PACK);
     const int lazy_ri = (mode == GDFT_DFIT_LAZY_RI);
@@ -287,7 +310,8 @@ gdft_df_store *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
     gdft_metfac mf = { 0 };
     int64_t kept = 0;
     int cache_hit = 0;
-    for (int i = 0; i < cache_slots; i++) {
+    pthread_mutex_lock(&_df_cache_mtx);
+    for (int i = 0; i < _DF_CACHE_CAP; i++) {
         df_cache_slot_t *sl = &_df_cache[i];
         if (sl->valid && sl->hash == key_h && sl->nsh == nsh && sl->env_len == env_len
             && sl->naux == naux && sl->nao == n && sl->nbas == nbas_orb && sl->store_kind == req_kind
@@ -307,17 +331,16 @@ gdft_df_store *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             break;
         }
     }
-
     if (!cache_hit) {
         const int64_t est_len = (req_kind == GDFT_DF_STORE_STREAM) ? (naux * naux) : (naux * (n * (n + 1) / 2));
         const size_t est_bytes = (size_t)est_len * sizeof(double);
         size_t pre_used = 0;
-        for (int i = 0; i < cache_slots; i++)
+        for (int i = 0; i < _DF_CACHE_CAP; i++)
             if (_df_cache[i].valid)
                 pre_used += (size_t)_df_cache[i].store_len * sizeof(double);
-        while (pre_used > 0 && pre_used + est_bytes > lru_budget) {
+        while (pre_used > 0 && pre_used + est_bytes > _DF_CACHE_BUDGET) {
             int oldest = -1;
-            for (int i = 0; i < cache_slots; i++)
+            for (int i = 0; i < _DF_CACHE_CAP; i++)
                 if (_df_cache[i].valid && (oldest < 0 || _df_cache[i].stamp < _df_cache[oldest].stamp))
                     oldest = i;
             if (oldest < 0)
@@ -325,6 +348,10 @@ gdft_df_store *gdft_dfit_init(gdft_dfit *ctx, const gdft_job *job, const gdft_mo
             pre_used -= (size_t)_df_cache[oldest].store_len * sizeof(double);
             df_cache_slot_free(&_df_cache[oldest]);
         }
+    }
+    pthread_mutex_unlock(&_df_cache_mtx);
+
+    if (!cache_hit) {
         gdft_df_store raw_store = { 0 };
         void *opt = NULL;
         const int64_t w2 = gdft_query_work(ci->eri2c, 2, (int *)m->atm, m->natm, bas, nsh, env);

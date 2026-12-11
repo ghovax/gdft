@@ -461,15 +461,18 @@ gdft_tid();
     const gdft_mark fmark = gdft_arena_mark();
     int64_t *tmp_fns = gdft_take((size_t)(g->nblk * m->nao) * sizeof(int64_t));
     g->xc_grid = (gdft_xcgrid) { g->nblk, g->blks, g->pts, g->wts, g->act, tmp_fns, g->starts, g->offs, NULL, cache_ord };
-    const int sc_err = gdft_xc_select_cache(&m->xc_basis, &g->xc_grid, nth, ao_cut, tmp_fns, g->act, g->starts, g->offs, &g->fns, &g->cache);
+    double *unused_cache = NULL;
+    const int sc_err = gdft_xc_select_cache(&m->xc_basis, &g->xc_grid, nth, ao_cut, tmp_fns, g->act, g->starts, g->offs, &g->fns, &unused_cache);
+    free(unused_cache);
     gdft_arena_free(fmark);
     if (sc_err) {
         gdft_grid_free(g);
         memset(g, 0, sizeof(*g));
         return;
     }
+    g->cache = NULL;
     g->xc_grid.fns = g->fns;
-    g->xc_grid.cache = g->cache;
+    g->xc_grid.cache = NULL;
 }
 
 static const double LEB302[302][4];

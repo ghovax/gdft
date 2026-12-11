@@ -3189,13 +3189,11 @@ static void cosx_dgemm_nt(int64_t na, int64_t n, int64_t np, const double *restr
 }
 
 /* Build symmetric overlap-fitting matrix Q = S^{1/2} (S^{-1/2} M S^{-1/2})^{-1/2} S^{-1/2} on grid. */
-/* Return cached AO values for block blk, or evaluate on the fly when grid->offs[blk] < 0 (_XC_CACHE_BUDGET overflow). */
+/* Evaluate AO values for block blk on the fly. */
 static const double *cosx_blk_phi(const gdft_xcbas *restrict xb, const gdft_xcgrid *restrict grid,
     int64_t blk, int64_t na, int64_t np, const int64_t *restrict fns,
     int64_t *restrict shs_tmp, int64_t *restrict geom_tmp, double *restrict pts_soa,
     double *restrict raw_tmp, double *restrict phi_buf) {
-    if (grid->cache && grid->offs[blk] >= 0)
-        return grid->cache + grid->offs[blk];
     if (!xb || !shs_tmp || !geom_tmp || !pts_soa || !raw_tmp || !phi_buf)
         return NULL;
     int64_t nsh = 0, ngeom = 0, fi = 0;
@@ -3336,7 +3334,7 @@ static int cosx_build_qmat(int64_t n, const gdft_blas *restrict bl, const gdft_x
         const int64_t bnp = grid->blks[blk + 1] - grid->blks[blk];
         if (bnp > max_np)
             max_np = bnp;
-        if (grid->act[blk] > 0 && (!grid->cache || grid->offs[blk] < 0))
+        if (grid->act[blk] > 0)
             any_uncached = 1;
     }
     if (any_uncached && !xcbas) {
@@ -4225,26 +4223,23 @@ static int64_t cosx_blk_active_cols(int nbas, int64_t n, int64_t na, int64_t np_
     return nc;
 }
 
+static const double _COSX_T_ASYM_MIN = 10.0;
+static const double _COSX_T_ASYM_REF = 20.0;
+static const double _COSX_T_ASYM_MAX = 36.0;
+
 static inline void cosx_t_asym_sel(double xb_val, double eff_tol, double *t_asym, double *s_asym) {
-    if (eff_tol > 0.0) {
-        if (xb_val < 1e2 * eff_tol) {
-            *t_asym = 11.0;
-            *s_asym = 0.7416198487095663;
-            return;
-        }
-        if (xb_val < 1e4 * eff_tol) {
-            *t_asym = 15.0;
-            *s_asym = 0.8660254037844386;
-            return;
-        }
-        if (xb_val < 1e6 * eff_tol) {
-            *t_asym = 18.0;
-            *s_asym = 0.9486832980505138;
-            return;
-        }
+    double t = _COSX_T_ASYM_REF;
+    if (eff_tol > 0.0 && xb_val > 0.0) {
+        const double ratio = xb_val / eff_tol;
+        /* Continuous Boys tail bound: e^{-T} <= eff_tol / xb_val => T = log(xb_val / eff_tol). */
+        t = (ratio > 1.0) ? log(ratio) : _COSX_T_ASYM_MIN;
+        if (t < _COSX_T_ASYM_MIN)
+            t = _COSX_T_ASYM_MIN;
+        else if (t > _COSX_T_ASYM_MAX)
+            t = _COSX_T_ASYM_MAX;
     }
-    *t_asym = 20.0;
-    *s_asym = 1.0;
+    *t_asym = t;
+    *s_asym = sqrt(t / _COSX_T_ASYM_REF);
 }
 
 static inline void cosx_touch_y_sh(int32_t sh, int64_t ao0, int nsh_ao, int64_t np,
@@ -4708,7 +4703,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
         const int64_t bnp = grid->blks[blk + 1] - grid->blks[blk];
         if (bnp > max_np)
             max_np = bnp;
-        if (grid->act[blk] > 0 && (!grid->cache || grid->offs[blk] < 0))
+        if (grid->act[blk] > 0)
             any_uncached = 1;
     }
     const gdft_xcbas *xcbas = (tbl && tbl->has_xcbas) ? &tbl->xcbas : NULL;
@@ -5124,7 +5119,7 @@ int gdft_cosx_ex_mo(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, 
         const int64_t bnp = grid->blks[blk + 1] - grid->blks[blk];
         if (bnp > max_np)
             max_np = bnp;
-        if (grid->act[blk] > 0 && (!grid->cache || grid->offs[blk] < 0))
+        if (grid->act[blk] > 0)
             any_uncached = 1;
     }
     const gdft_xcbas *xcbas = (tbl && tbl->has_xcbas) ? &tbl->xcbas : NULL;
