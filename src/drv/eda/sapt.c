@@ -958,59 +958,73 @@ static void sapt_disp20(const gdft_blas *bl, const gdft_sapt_in *in, const gdft_
     gdft_arena_free(mk);
 }
 
-/* Compute intramonomer MP2 amplitudes theta, unrelaxed P_oo/P_vv, and Y_Q = B_ov_act * theta^T. */
-static void sapt_mp2_rdm(const gdft_blas *bl, const gdft_sapt_cfg *cfg,
+/* Stream intramonomer MP2 unrelaxed P_oo/P_vv, Y_Q = B_ov_act * theta^T, and tw = theta * w_ov. */
+static int sapt_mp2_rdm(const gdft_blas *bl, const gdft_sapt_cfg *cfg,
     int64_t nfit, int64_t o, int64_t f_core, int64_t v,
     const double *e_o, const double *e_v, const double *b_ov_act,
-    double *p_oo, double *p_vv, double *yq, double *th) {
-    const int64_t ov = o * v;
+    const double *w_ov, double *p_oo, double *p_vv, double *yq, double *tw_out) {
+    const int64_t ov = o * v, vv = v * v;
     const double flr = cfg->denom_flr;
     const gdft_mark mk = gdft_arena_mark();
-    double *v_ovov = gdft_take((size_t)(ov * ov) * sizeof(double));
-    double *t2 = gdft_take((size_t)(ov * ov) * sizeof(double));
-    sapt_gemm(bl, TRANS, NO_TRANS, ov, ov, nfit, 1.0, b_ov_act, ov, b_ov_act, ov, 0.0, v_ovov, ov);
-    for (int64_t a1 = 0; a1 < o; a1++)
-        for (int64_t r1 = 0; r1 < v; r1++) {
-            const double e1 = e_o[f_core + a1] - e_v[r1];
-            const int64_t i1 = a1 * v + r1;
-            for (int64_t a2 = 0; a2 < o; a2++)
+    double *b_ovq = gdft_take((size_t)(ov * nfit) * sizeof(double));
+    double *y_ovq = gdft_take_zeros((size_t)(ov * nfit) * sizeof(double));
+    double *t_sl = gdft_take((size_t)(o * vv) * sizeof(double));
+    double *th_sl = gdft_take((size_t)(o * vv) * sizeof(double));
+    if (!b_ovq || !y_ovq || !t_sl || !th_sl) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t q = 0; q < nfit; q++) {
+        const double *bq = b_ov_act + q * ov;
+        for (int64_t ar = 0; ar < ov; ar++)
+            b_ovq[ar * nfit + q] = bq[ar];
+    }
+    memset(p_oo, 0, (size_t)(o * o) * sizeof(double));
+    memset(p_vv, 0, (size_t)vv * sizeof(double));
+    if (tw_out)
+        memset(tw_out, 0, (size_t)ov * sizeof(double));
+    for (int64_t ap = 0; ap < o; ap++) {
+        const double *b_ap = b_ovq + (ap * v) * nfit;
+        sapt_gemm(bl, NO_TRANS, TRANS, ov, v, nfit, 1.0, b_ovq, nfit, b_ap, nfit, 0.0, t_sl, v);
+        const double e_ap = e_o[f_core + ap];
+        for (int64_t a1 = 0; a1 < o; a1++) {
+            const double ea = e_o[f_core + a1] + e_ap;
+            double *ta = t_sl + a1 * vv;
+            for (int64_t r1 = 0; r1 < v; r1++) {
+                const double e1 = ea - e_v[r1];
+                double *tr = ta + r1 * v;
                 for (int64_t r2 = 0; r2 < v; r2++) {
-                    double d = e1 + e_o[f_core + a2] - e_v[r2];
+                    double d = e1 - e_v[r2];
                     if (fabs(d) < flr)
                         d = (d >= 0.0) ? flr : -flr;
-                    t2[i1 * ov + a2 * v + r2] = v_ovov[i1 * ov + a2 * v + r2] / d;
+                    tr[r2] /= d;
                 }
+            }
         }
-    for (int64_t a1 = 0; a1 < o; a1++)
-        for (int64_t r1 = 0; r1 < v; r1++)
-            for (int64_t a2 = 0; a2 < o; a2++)
+        for (int64_t a1 = 0; a1 < o; a1++) {
+            const double *ta = t_sl + a1 * vv;
+            double *tha = th_sl + a1 * vv;
+            for (int64_t r1 = 0; r1 < v; r1++) {
+                const double *tr = ta + r1 * v;
+                double *thr = tha + r1 * v;
                 for (int64_t r2 = 0; r2 < v; r2++)
-                    th[(a1 * v + r1) * ov + a2 * v + r2] =
-                        2.0 * t2[(a1 * v + r1) * ov + a2 * v + r2]
-                        - t2[(a1 * v + r2) * ov + a2 * v + r1];
-
-    memset(p_vv, 0, (size_t)(v * v) * sizeof(double));
-    memset(p_oo, 0, (size_t)(o * o) * sizeof(double));
-    for (int64_t a1 = 0; a1 < o; a1++)
-        for (int64_t a2 = 0; a2 < o; a2++)
-            for (int64_t r1 = 0; r1 < v; r1++)
-                for (int64_t r2 = 0; r2 < v; r2++) {
-                    double sv = 0.0;
-                    for (int64_t rp = 0; rp < v; rp++)
-                        sv += th[(a1 * v + r1) * ov + a2 * v + rp] * t2[(a1 * v + r2) * ov + a2 * v + rp];
-                    p_vv[r1 * v + r2] += 2.0 * sv;
-                }
-    for (int64_t a1 = 0; a1 < o; a1++)
-        for (int64_t a2 = 0; a2 < o; a2++) {
-            double so = 0.0;
-            for (int64_t ap = 0; ap < o; ap++)
-                for (int64_t r1 = 0; r1 < v; r1++)
-                    for (int64_t r2 = 0; r2 < v; r2++)
-                        so += th[(a1 * v + r1) * ov + ap * v + r2] * t2[(a2 * v + r1) * ov + ap * v + r2];
-            p_oo[a1 * o + a2] = -2.0 * so;
+                    thr[r2] = 2.0 * tr[r2] - ta[r2 * v + r1];
+            }
         }
-    sapt_gemm(bl, NO_TRANS, TRANS, nfit, ov, ov, 1.0, b_ov_act, ov, th, ov, 0.0, yq, ov);
+        sapt_gemm(bl, NO_TRANS, TRANS, o, o, vv, -2.0, th_sl, vv, t_sl, vv, 1.0, p_oo, o);
+        for (int64_t a1 = 0; a1 < o; a1++)
+            sapt_gemm(bl, NO_TRANS, TRANS, v, v, v, 2.0, th_sl + a1 * vv, v, t_sl + a1 * vv, v, 1.0, p_vv, v);
+        sapt_gemm(bl, NO_TRANS, NO_TRANS, ov, nfit, v, 1.0, th_sl, v, b_ap, nfit, 1.0, y_ovq, nfit);
+        if (w_ov && tw_out)
+            sapt_gemm(bl, NO_TRANS, NO_TRANS, ov, 1, v, 1.0, th_sl, v, w_ov + ap * v, 1, 1.0, tw_out, 1);
+    }
+    for (int64_t q = 0; q < nfit; q++) {
+        double *yq_q = yq + q * ov;
+        for (int64_t ar = 0; ar < ov; ar++)
+            yq_q[ar] = y_ovq[ar * nfit + q];
+    }
     gdft_arena_free(mk);
+    return 0;
 }
 
 /* Compute relaxed intramonomer MP2 AO 1-RDM correction via shared CPHF Krylov solver. */
@@ -1018,34 +1032,41 @@ static int sapt_monomer_mp2(const gdft_blas *bl, const gdft_sapt_cfg *cfg,
     int64_t nao, int64_t nfit, int64_t o_all, int64_t f_core, int64_t v,
     const double *c_o, const double *c_v, const double *e_o, const double *e_v,
     const double *df_b, const double *b_oo_all, const double *b_ov_all, const double *b_ov_act,
-    double *p_oo_out, double *p_vv_out, double *yq_out, double *d2_ao_out, double *theta_out) {
+    const double *w_ov, double *p_oo_out, double *p_vv_out, double *yq_out, double *d2_ao_out, double *tw_out) {
     const int64_t o = o_all - f_core, ov = o * v, nn = nao * nao;
     memset(d2_ao_out, 0, (size_t)nn * sizeof(double));
     if (o <= 0 || v <= 0)
         return 0;
-    sapt_mp2_rdm(bl, cfg, nfit, o, f_core, v, e_o, e_v, b_ov_act, p_oo_out, p_vv_out, yq_out, theta_out);
+    if (sapt_mp2_rdm(bl, cfg, nfit, o, f_core, v, e_o, e_v, b_ov_act, w_ov, p_oo_out, p_vv_out, yq_out, tw_out) != 0)
+        return -1;
 
     const gdft_mark mk = gdft_arena_mark();
     double *c_act = gdft_take((size_t)(nao * o) * sizeof(double));
+    double *tmp = gdft_take((size_t)(nao * (v > o ? v : o)) * sizeof(double));
+    double *jd2 = gdft_take((size_t)nn * sizeof(double));
+    double *kd2 = gdft_take((size_t)nn * sizeof(double));
+    double *lag = gdft_take_zeros((size_t)(o_all * v) * sizeof(double));
+    double *b_vv_q = gdft_take((size_t)(v * v) * sizeof(double));
+    double *tmp_vv = gdft_take((size_t)(nao * v) * sizeof(double));
+    double *zvec = gdft_take_zeros((size_t)(o_all * v) * sizeof(double));
+    double *dz = gdft_take((size_t)nn * sizeof(double));
+    if (!c_act || !tmp || !jd2 || !kd2 || !lag || !b_vv_q || !tmp_vv || !zvec || !dz) {
+        gdft_arena_free(mk);
+        return -1;
+    }
     for (int64_t mu = 0; mu < nao; mu++)
         memcpy(c_act + mu * o, c_o + mu * o_all + f_core, (size_t)o * sizeof(double));
-    double *tmp = gdft_take((size_t)(nao * (v > o ? v : o)) * sizeof(double));
     sapt_gemm(bl, NO_TRANS, NO_TRANS, nao, o, o, 1.0, c_act, o, p_oo_out, o, 0.0, tmp, o);
     sapt_gemm(bl, NO_TRANS, TRANS, nao, nao, o, 1.0, tmp, o, c_act, o, 0.0, d2_ao_out, nao);
     sapt_gemm(bl, NO_TRANS, NO_TRANS, nao, v, v, 1.0, c_v, v, p_vv_out, v, 0.0, tmp, v);
     sapt_gemm(bl, NO_TRANS, TRANS, nao, nao, v, 1.0, tmp, v, c_v, v, 1.0, d2_ao_out, nao);
 
-    double *jd2 = gdft_take((size_t)nn * sizeof(double));
-    double *kd2 = gdft_take((size_t)nn * sizeof(double));
     sapt_df_j(bl, nfit, nao, df_b, d2_ao_out, jd2);
     sapt_df_k(bl, nfit, nao, df_b, d2_ao_out, kd2);
     for (int64_t i = 0; i < nn; i++)
         jd2[i] = 2.0 * jd2[i] - kd2[i];
-    double *lag = gdft_take_zeros((size_t)(o_all * v) * sizeof(double));
     sapt_ao_mo(bl, nao, o_all, v, jd2, c_o, c_v, lag);
 
-    double *b_vv_q = gdft_take((size_t)(v * v) * sizeof(double));
-    double *tmp_vv = gdft_take((size_t)(nao * v) * sizeof(double));
     for (int64_t q = 0; q < nfit; q++) {
         const double *yq = yq_out + q * ov;
         const double *bq = df_b + q * nn;
@@ -1059,11 +1080,9 @@ static int sapt_monomer_mp2(const gdft_blas *bl, const gdft_sapt_cfg *cfg,
         lag[i] = -lag[i];
 
     sapt_cphf_ctx cctx = { bl, nao, nfit, o_all, v, c_o, c_v, e_o, e_v, df_b, b_oo_all, b_ov_all, cfg->nthreads };
-    double *zvec = gdft_take_zeros((size_t)(o_all * v) * sizeof(double));
     int z_iters = 0;
     int rc = sapt_solve_cphf(&cctx, cfg, lag, zvec, &z_iters);
     if (rc == 0) {
-        double *dz = gdft_take((size_t)nn * sizeof(double));
         sapt_gemm(bl, NO_TRANS, NO_TRANS, nao, v, o_all, 1.0, c_o, o_all, zvec, v, 0.0, tmp_vv, v);
         sapt_gemm(bl, NO_TRANS, TRANS, nao, nao, v, 1.0, tmp_vv, v, c_v, v, 0.0, dz, nao);
         for (int64_t i = 0; i < nao; i++)
@@ -1174,36 +1193,30 @@ static double sapt_e30_disp(const gdft_blas *bl, const gdft_sapt_in *in, int64_t
 
 /* Compute E^(22)_ind, E^(22)_exch-ind, E^(21)_disp, and E^(22)_disp from MP2 intermediates. */
 static void sapt_e22_ind_disp(const gdft_blas *bl, const gdft_sapt_in *in, const gdft_sapt_cfg *cfg,
-    int64_t fa, int64_t fb, const double *ca_act, const double *cb_act,
-    const double *wa, const double *wb, const double *b_ar_act, const double *b_bs_act,
+    int64_t fa, int64_t fb, const double *wb_ar, const double *wa_bs,
+    const double *b_ar_act, const double *b_bs_act,
     const double *c_ind_a, const double *c_ind_b, const double *t_disp,
-    const double *p_oo_a, const double *p_vv_a, const double *yq_a, const double *th_a,
-    const double *p_oo_b, const double *p_vv_b, const double *yq_b, const double *th_b,
+    const double *p_oo_a, const double *p_vv_a, const double *yq_a, const double *tw_a,
+    const double *p_oo_b, const double *p_vv_b, const double *yq_b, const double *tw_b,
     gdft_sapt_res *out) {
-    const int64_t nao = in->nao, nfit = in->nfit;
+    const int64_t nfit = in->nfit;
     const int64_t oa = in->oa - fa, ob = in->ob - fb, va = in->va, vb = in->vb;
     const int64_t oav = oa * va, obv = ob * vb;
     const double flr = cfg->denom_flr;
     const gdft_mark mk = gdft_arena_mark();
 
-    double *wb_ar = gdft_take((size_t)oav * sizeof(double));
-    double *wa_bs = gdft_take((size_t)obv * sizeof(double));
-    sapt_ao_mo(bl, nao, oa, va, wb, ca_act, in->ca_v, wb_ar);
-    sapt_ao_mo(bl, nao, ob, vb, wa, cb_act, in->cb_v, wa_bs);
-
     double *c_act_a = gdft_take((size_t)oav * sizeof(double));
     double *c_act_b = gdft_take((size_t)obv * sizeof(double));
+    double *pw_a = gdft_take((size_t)oav * sizeof(double));
+    double *pw_b = gdft_take((size_t)obv * sizeof(double));
+    if (!c_act_a || !c_act_b || !pw_a || !pw_b) {
+        gdft_arena_free(mk);
+        return;
+    }
     for (int64_t a = 0; a < oa; a++)
         memcpy(c_act_a + a * va, c_ind_a + (fa + a) * va, (size_t)va * sizeof(double));
     for (int64_t b = 0; b < ob; b++)
         memcpy(c_act_b + b * vb, c_ind_b + (fb + b) * vb, (size_t)vb * sizeof(double));
-
-    double *tw_a = gdft_take((size_t)oav * sizeof(double));
-    double *tw_b = gdft_take((size_t)obv * sizeof(double));
-    double *pw_a = gdft_take((size_t)oav * sizeof(double));
-    double *pw_b = gdft_take((size_t)obv * sizeof(double));
-    sapt_gemm(bl, NO_TRANS, NO_TRANS, oav, 1, oav, 1.0, th_a, oav, wb_ar, 1, 0.0, tw_a, 1);
-    sapt_gemm(bl, NO_TRANS, NO_TRANS, obv, 1, obv, 1.0, th_b, obv, wa_bs, 1, 0.0, tw_b, 1);
     sapt_gemm(bl, NO_TRANS, NO_TRANS, oa, va, va, 1.0, wb_ar, va, p_vv_a, va, 0.0, pw_a, va);
     sapt_gemm(bl, NO_TRANS, NO_TRANS, oa, va, oa, -1.0, p_oo_a, oa, wb_ar, va, 1.0, pw_a, va);
     sapt_gemm(bl, NO_TRANS, NO_TRANS, ob, vb, vb, 1.0, wa_bs, vb, p_vv_b, vb, 0.0, pw_b, vb);
@@ -1266,24 +1279,39 @@ static int sapt_corr_2p3(const gdft_blas *bl, const gdft_sapt_in *in, const gdft
         return 0;
 
     const gdft_mark mk = gdft_arena_mark();
+    double *ca_act = gdft_take((size_t)(nao * oa) * sizeof(double));
+    double *cb_act = gdft_take((size_t)(nao * ob) * sizeof(double));
+    double *wb_ar = gdft_take((size_t)oav * sizeof(double));
+    double *wa_bs = gdft_take((size_t)obv * sizeof(double));
     double *p_oo_a = gdft_take((size_t)(oa * oa) * sizeof(double));
     double *p_vv_a = gdft_take((size_t)(va * va) * sizeof(double));
     double *yq_a = gdft_take((size_t)(nfit * oav) * sizeof(double));
     double *d2_a = gdft_take((size_t)nn * sizeof(double));
-    double *th_a = gdft_take((size_t)(oav * oav) * sizeof(double));
+    double *tw_a = gdft_take((size_t)oav * sizeof(double));
     double *p_oo_b = gdft_take((size_t)(ob * ob) * sizeof(double));
     double *p_vv_b = gdft_take((size_t)(vb * vb) * sizeof(double));
     double *yq_b = gdft_take((size_t)(nfit * obv) * sizeof(double));
     double *d2_b = gdft_take((size_t)nn * sizeof(double));
-    double *th_b = gdft_take((size_t)(obv * obv) * sizeof(double));
+    double *tw_b = gdft_take((size_t)obv * sizeof(double));
+    if (!ca_act || !cb_act || !wb_ar || !wa_bs || !p_oo_a || !p_vv_a || !yq_a || !d2_a || !tw_a
+        || !p_oo_b || !p_vv_b || !yq_b || !d2_b || !tw_b) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t mu = 0; mu < nao; mu++) {
+        memcpy(ca_act + mu * oa, in->ca_o + mu * oa_all + fa, (size_t)oa * sizeof(double));
+        memcpy(cb_act + mu * ob, in->cb_o + mu * ob_all + fb, (size_t)ob * sizeof(double));
+    }
+    sapt_ao_mo(bl, nao, oa, va, wb, ca_act, in->ca_v, wb_ar);
+    sapt_ao_mo(bl, nao, ob, vb, wa, cb_act, in->cb_v, wa_bs);
 
     int rc = sapt_monomer_mp2(bl, cfg, nao, nfit, oa_all, fa, va,
         in->ca_o, in->ca_v, in->ea_o, in->ea_v, in->df_b, b_oo_a, b_ov_a, b_ar_act,
-        p_oo_a, p_vv_a, yq_a, d2_a, th_a);
+        wb_ar, p_oo_a, p_vv_a, yq_a, d2_a, tw_a);
     if (rc == 0)
         rc = sapt_monomer_mp2(bl, cfg, nao, nfit, ob_all, fb, vb,
             in->cb_o, in->cb_v, in->eb_o, in->eb_v, in->df_b, b_oo_b, b_ov_b, b_bs_act,
-            p_oo_b, p_vv_b, yq_b, d2_b, th_b);
+            wa_bs, p_oo_b, p_vv_b, yq_b, d2_b, tw_b);
     if (rc != 0) {
         gdft_arena_free(mk);
         return rc;
@@ -1292,27 +1320,24 @@ static int sapt_corr_2p3(const gdft_blas *bl, const gdft_sapt_in *in, const gdft
     out->e12_elst_r = sapt_trace_ab(nao, d2_a, wb) + sapt_trace_ab(nao, d2_b, wa);
     out->e12_exch = -sapt_trace_ab(nao, d2_a, kb) - sapt_trace_ab(nao, d2_b, ka);
 
-    double *ca_act = gdft_take((size_t)(nao * oa) * sizeof(double));
-    double *cb_act = gdft_take((size_t)(nao * ob) * sizeof(double));
-    for (int64_t mu = 0; mu < nao; mu++) {
-        memcpy(ca_act + mu * oa, in->ca_o + mu * oa_all + fa, (size_t)oa * sizeof(double));
-        memcpy(cb_act + mu * ob, in->cb_o + mu * ob_all + fb, (size_t)ob * sizeof(double));
-    }
-
     double *sab_all = gdft_take((size_t)(oa_all * ob_all) * sizeof(double));
     double *srb_all = gdft_take((size_t)(va * ob_all) * sizeof(double));
     double *sas_all = gdft_take((size_t)(oa_all * vb) * sizeof(double));
+    double *bh_ar = gdft_take((size_t)(nfit * oav) * sizeof(double));
+    double *bh_bs = gdft_take((size_t)(nfit * obv) * sizeof(double));
+    if (!sab_all || !srb_all || !sas_all || !bh_ar || !bh_bs) {
+        gdft_arena_free(mk);
+        return -1;
+    }
     sapt_ao_mo(bl, nao, oa_all, ob_all, in->ovlp, in->ca_o, in->cb_o, sab_all);
     sapt_ao_mo(bl, nao, va, ob_all, in->ovlp, in->ca_v, in->cb_o, srb_all);
     sapt_ao_mo(bl, nao, oa_all, vb, in->ovlp, in->ca_o, in->cb_v, sas_all);
 
-    double *bh_ar = gdft_take((size_t)(nfit * oav) * sizeof(double));
-    double *bh_bs = gdft_take((size_t)(nfit * obv) * sizeof(double));
     sapt_disp_exch_facs(bl, in, oa, ob, ca_act, cb_act, sab_all, srb_all, sas_all, NULL, NULL, bh_ar, bh_bs);
     out->e11_exch = -2.0 * (sapt_dot(nfit * oav, yq_a, bh_ar) + sapt_dot(nfit * obv, yq_b, bh_bs));
 
-    sapt_e22_ind_disp(bl, in, cfg, fa, fb, ca_act, cb_act, wa, wb, b_ar_act, b_bs_act,
-        c_ind_a, c_ind_b, t_disp, p_oo_a, p_vv_a, yq_a, th_a, p_oo_b, p_vv_b, yq_b, th_b, out);
+    sapt_e22_ind_disp(bl, in, cfg, fa, fb, wb_ar, wa_bs, b_ar_act, b_bs_act,
+        c_ind_a, c_ind_b, t_disp, p_oo_a, p_vv_a, yq_a, tw_a, p_oo_b, p_vv_b, yq_b, tw_b, out);
     out->e30_disp = sapt_e30_disp(bl, in, fa, fb, ca_act, cb_act, wa, wb, b_oo_a, b_oo_b, t_disp);
 
     gdft_arena_free(mk);

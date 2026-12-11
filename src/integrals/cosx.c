@@ -3,6 +3,7 @@
 #include "gdft/gdft_bcsr.h"
 #include "gdft_linalg.h"
 #include "gdft_hint.h"
+#include <float.h>
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -3005,8 +3006,7 @@ static void eval_rinv_mp_acc(cosx_mp_cache_t *restrict mc, const cosx_pair_t *re
 
 static const double _COSX_PAIR_TOL = 1e-12;
 /* Relative overlap-eigenvalue cutoff and orthonormal grid-overlap spectral floor for symmetric COSX overlap fitting. */
-static const double _COSX_OVLP_REL_TOL = 1e-12;
-static const double _COSX_MORTH_FLOOR = 0.1;
+
 /* Shell-pair and multipole screening threshold inside the COSX grid contraction. */
 static const double _COSX_SCREEN_TOL = 1e-8;
 
@@ -3243,6 +3243,85 @@ static const double *cosx_blk_phi(const gdft_xcbas *restrict xb, const gdft_xcgr
     return phi_buf;
 }
 
+static int cosx_qmat_ns(int64_t n, const gdft_blas *restrict bl, const double *S_d, double *M, double *Q) {
+    const int64_t nn = n * n;
+    memcpy(Q, S_d, (size_t)nn * sizeof(double));
+    if (gdft_chol(bl, n, Q) != 0)
+        return 1;
+    bl->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, n, n, 1.0, Q, n, M, n);
+    bl->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, TRANS, NON_UNIT, n, n, 1.0, Q, n, M, n);
+    double anorm = 0.0;
+    for (int64_t i = 0; i < n; i++) {
+        for (int64_t j = 0; j < i; j++) {
+            const double v = 0.5 * (M[i * n + j] + M[j * n + i]);
+            M[i * n + j] = v;
+            M[j * n + i] = v;
+        }
+    }
+    for (int64_t i = 0; i < n; i++) {
+        const double *restrict mr = M + i * n;
+        double rsum = 0.0;
+        for (int64_t j = 0; j < n; j++)
+            rsum += fabs(mr[j]);
+        if (rsum > anorm)
+            anorm = rsum;
+    }
+    if (!(anorm > 0.0) || !isfinite(anorm))
+        return 1;
+    const gdft_mark mark = gdft_arena_mark();
+    double *Z = gdft_take((size_t)nn * sizeof(double));
+    double *T = gdft_take((size_t)nn * sizeof(double));
+    double *W = gdft_take((size_t)nn * sizeof(double));
+    if (!Z || !T || !W) {
+        gdft_arena_free(mark);
+        return 1;
+    }
+    const double alpha = 1.0 / anorm;
+    const double tol = (double)n * DBL_EPSILON;
+    for (int64_t i = 0; i < n; i++) {
+        const double *restrict mr = M + i * n;
+        double *restrict zr = Z + i * n;
+#pragma omp simd
+        for (int64_t j = 0; j < n; j++)
+            zr[j] = -0.5 * alpha * mr[j];
+        zr[i] += 1.5;
+    }
+    double prev_err = HUGE_VAL;
+    for (;;) {
+        bl->dsyrk(ROW_MAJOR, LOWER, NO_TRANS, n, n, 1.0, Z, n, 0.0, T, n);
+        for (int64_t i = 0; i < n; i++)
+            for (int64_t j = 0; j < i; j++)
+                T[j * n + i] = T[i * n + j];
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, -0.5 * alpha, M, n, T, n, 0.0, W, n);
+        double err = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            W[i * n + i] += 1.5;
+            const double *restrict wr = W + i * n;
+            for (int64_t j = 0; j < n; j++) {
+                const double d = fabs(wr[j] - (i == j ? 1.0 : 0.0));
+                if (d > err)
+                    err = d;
+            }
+        }
+        if (!isfinite(err)) {
+            gdft_arena_free(mark);
+            return 1;
+        }
+        if (err <= tol || err >= prev_err)
+            break;
+        prev_err = err;
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, 1.0, Z, n, W, n, 0.0, T, n);
+        double *swp = Z;
+        Z = T;
+        T = swp;
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, n, n, sqrt(alpha), Q, n, Z, n, 0.0, T, n);
+    bl->dtrsm(ROW_MAJOR, SIDE_RIGHT, LOWER, NO_TRANS, NON_UNIT, n, n, 1.0, Q, n, T, n);
+    memcpy(Q, T, (size_t)nn * sizeof(double));
+    gdft_arena_free(mark);
+    return 0;
+}
+
 static int cosx_build_qmat(int64_t n, const gdft_blas *restrict bl, const gdft_xcbas *restrict xcbas,
     const gdft_xcgrid *restrict grid, const double *S_d, int nthreads, double *Q) {
     const int64_t nn = n * n;
@@ -3335,61 +3414,9 @@ static int cosx_build_qmat(int64_t n, const gdft_blas *restrict bl, const gdft_x
     for (int64_t i = 0; i < n; i++)
         for (int64_t j = 0; j < i; j++)
             M[j * n + i] = M[i * n + j];
-    int rc_eig = 0;
-    double *U_s = gdft_take((size_t)nn * sizeof(double));
-    double *lam_s = gdft_take((size_t)n * sizeof(double));
-    double *X_s = gdft_take((size_t)nn * sizeof(double));
-    double *Y_s = gdft_take((size_t)nn * sizeof(double));
-    double *T_s = gdft_take((size_t)nn * sizeof(double));
-    double *M_o = gdft_take((size_t)nn * sizeof(double));
-    double *sig_m = gdft_take((size_t)n * sizeof(double));
-    if (!U_s || !lam_s || !X_s || !Y_s || !T_s || !M_o || !sig_m) {
-        gdft_arena_free(mark);
-        return 1;
-    }
-    memcpy(U_s, S_d, (size_t)nn * sizeof(double));
-    rc_eig = gdft_eigh(bl, n, U_s, lam_s);
-    int64_t nkeep = 0;
-    if (!rc_eig) {
-        const double lmax = lam_s[n - 1] > 0.0 ? lam_s[n - 1] : 1.0;
-        const double lcut = _COSX_OVLP_REL_TOL * lmax;
-        int64_t k0 = 0;
-        while (k0 < n && lam_s[k0] <= lcut)
-            k0++;
-        nkeep = n - k0;
-        if (nkeep <= 0)
-            rc_eig = 1;
-        else {
-            for (int64_t c = 0; c < nkeep; c++) {
-                const double ev = lam_s[k0 + c];
-                const double s_ev = sqrt(ev), inv_s = 1.0 / s_ev;
-                const double *ucol = U_s + (k0 + c) * n;
-                for (int64_t r = 0; r < n; r++) {
-                    X_s[r * nkeep + c] = ucol[r] * inv_s;
-                    Y_s[r * nkeep + c] = ucol[r] * s_ev;
-                }
-            }
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nkeep, n, 1.0, M, n, X_s, nkeep, 0.0, T_s, nkeep);
-            bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nkeep, nkeep, n, 1.0, X_s, nkeep, T_s, nkeep, 0.0, M_o, nkeep);
-            rc_eig = gdft_eigh(bl, nkeep, M_o, sig_m);
-        }
-    }
-    if (!rc_eig) {
-        double *V_scl = M;
-        for (int64_t c = 0; c < nkeep; c++) {
-            const double se = sig_m[c] > _COSX_MORTH_FLOOR ? sig_m[c] : _COSX_MORTH_FLOOR;
-            const double isq = 1.0 / sqrt(se);
-            const double *restrict vrow = M_o + c * nkeep;
-            double *restrict drow = V_scl + c * nkeep;
-            for (int64_t r = 0; r < nkeep; r++)
-                drow[r] = vrow[r] * isq;
-        }
-        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nkeep, nkeep, nkeep, 1.0, M_o, nkeep, V_scl, nkeep, 0.0, U_s, nkeep);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, nkeep, nkeep, 1.0, Y_s, nkeep, U_s, nkeep, 0.0, T_s, nkeep);
-        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, n, n, nkeep, 1.0, T_s, nkeep, X_s, nkeep, 0.0, Q, n);
-    }
+    const int rc = cosx_qmat_ns(n, bl, S_d, M, Q);
     gdft_arena_free(mark);
-    return rc_eig;
+    return rc;
 }
 
 int gdft_cosx_regrid(gdft_cosx *restrict cx, const gdft_blas *restrict bl, const gdft_xcgrid *restrict grid,
@@ -4531,9 +4558,9 @@ static int32_t cosx_subblk_pairs(const cosx_table_t *restrict tbl, const gdft_ci
 }
 
 static void cosx_subblk_k_acc(const gdft_blas *restrict bl, int use_blas,
-    int nbas, int64_t n, int64_t na, int64_t np, int64_t np_tot,
+    int64_t n, int64_t na, int64_t np, int64_t np_tot,
     const int64_t *restrict fns, const int64_t *restrict sh_ao,
-    const double *restrict F_sub, double *restrict Y, double *restrict XY_c,
+    const double *restrict F_sub, const double *restrict Y, double *restrict XY_c,
     double *restrict K_tile, int32_t *restrict nz_idx, uint8_t *restrict y_mark, const int32_t *restrict y_shs,
     int32_t ny_sh, double *restrict K_mine) {
     int64_t ny = 0;
@@ -4542,21 +4569,10 @@ static void cosx_subblk_k_acc(const gdft_blas *restrict bl, int use_blas,
         y_mark[sh] = 0;
         ny += sh_ao[sh + 1] - sh_ao[sh];
     }
-    const int dense_y = (ny * 2 >= n);
+    if (ny <= 0)
+        return;
     const double *Y_src = Y;
-    int64_t ny_eff = n;
-    if (dense_y) {
-        if (ny < n) {
-            for (int32_t yi = 0; yi < ny_sh; yi++)
-                y_mark[y_shs[yi]] = 1;
-            for (int sh = 0; sh < nbas; sh++) {
-                if (!y_mark[sh])
-                    memset(Y + sh_ao[sh] * np, 0, (size_t)((sh_ao[sh + 1] - sh_ao[sh]) * np) * sizeof(double));
-                else
-                    y_mark[sh] = 0;
-            }
-        }
-    } else {
+    if (ny < n) {
         int64_t row = 0;
         for (int32_t yi = 0; yi < ny_sh; yi++) {
             const int32_t sh = y_shs[yi];
@@ -4565,16 +4581,15 @@ static void cosx_subblk_k_acc(const gdft_blas *restrict bl, int use_blas,
             row += rlen;
         }
         Y_src = XY_c;
-        ny_eff = ny;
     }
     const int64_t tile_m = 2 * COSX_BLK_NP;
     for (int64_t mu0 = 0; mu0 < na; mu0 += tile_m) {
         const int64_t mlen = na - mu0 < tile_m ? na - mu0 : tile_m;
         if (use_blas)
-            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mlen, ny_eff, np, 1.0, F_sub + mu0 * np_tot, np_tot, Y_src, np, 0.0, K_tile, ny_eff);
+            bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mlen, ny, np, 1.0, F_sub + mu0 * np_tot, np_tot, Y_src, np, 0.0, K_tile, ny);
         else
-            cosx_dgemm_nt(mlen, ny_eff, np, F_sub + mu0 * np_tot, np_tot, Y_src, 0.0, K_tile, nz_idx);
-        if (dense_y) {
+            cosx_dgemm_nt(mlen, ny, np, F_sub + mu0 * np_tot, np_tot, Y_src, 0.0, K_tile, nz_idx);
+        if (ny == n) {
             for (int64_t k = 0; k < mlen; k++) {
                 double *restrict kr = K_mine + fns[mu0 + k] * n;
                 const double *restrict kt = K_tile + k * n;
@@ -4585,7 +4600,7 @@ static void cosx_subblk_k_acc(const gdft_blas *restrict bl, int use_blas,
         } else {
             for (int64_t k = 0; k < mlen; k++) {
                 double *restrict kr = K_mine + fns[mu0 + k] * n;
-                const double *restrict kt = K_tile + k * ny_eff;
+                const double *restrict kt = K_tile + k * ny;
                 int64_t c = 0;
                 for (int32_t yi = 0; yi < ny_sh; yi++) {
                     const int32_t sh = y_shs[yi];
@@ -4851,7 +4866,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
                     cenv, cbuf, ccache, pts, np, bx, by, bz, brad, cx_n, cy_n, cz_n,
                     sh_max, atm_max, atm_act, act_atms, omega, eff_tol, X, Y, y_mark, y_shs);
                 if (ny_sh > 0)
-                    cosx_subblk_k_acc(bl, use_blas, nbas, n, na, np, np_tot, fns, sh_ao,
+                    cosx_subblk_k_acc(bl, use_blas, n, na, np, np_tot, fns, sh_ao,
                         F_blk + p0, Y, XY_c, K_tile, nz_idx, y_mark, y_shs, ny_sh, K_mine);
             }
             gdft_arena_free(bmark);
@@ -5281,7 +5296,7 @@ int gdft_cosx_ex_mo(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, 
                     cenv, cbuf, ccache, pts, np, bx, by, bz, brad, cx_n, cy_n, cz_n,
                     sh_max, atm_max, atm_act, act_atms, omega, eff_tol, X, Y, y_mark, y_shs);
                 if (ny_sh > 0)
-                    cosx_subblk_k_acc(bl, use_blas, nbas, n, na, np, np_tot, fns, sh_ao,
+                    cosx_subblk_k_acc(bl, use_blas, n, na, np, np_tot, fns, sh_ao,
                         F_blk + p0, Y, XY_c, K_tile, nz_idx, y_mark, y_shs, ny_sh, K_mine);
             }
             gdft_arena_free(bmark);
