@@ -218,6 +218,7 @@ def _rotation_const(
 def _harmonic_analysis(
     mol_or_hess: Mole | Hessian,
     hess: np.ndarray | None = None,
+    *,
     exclude_trans: bool = True,
     exclude_rot: bool = True,
     imaginary_freq: bool = True,

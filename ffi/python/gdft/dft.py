@@ -205,18 +205,12 @@ def _bind_xc_vxc_grid_fn(lib: Any) -> Any:
     return fn
 
 
-_DFT_BLAS_CACHE: Any = None
-
-
 def _dft_blas_ptr(mol: Mole | None) -> Any:
-    global _DFT_BLAS_CACHE
-    from ._intor import get_blas_ptr
+    from ._intor import default_blas_ptr, get_blas_ptr
 
     if mol is not None:
         return get_blas_ptr(mol)
-    if _DFT_BLAS_CACHE is None:
-        _DFT_BLAS_CACHE = get_blas_ptr(Mole(atom="H 0 0 0", basis="sto-3g", spin=1).build())
-    return _DFT_BLAS_CACHE
+    return default_blas_ptr()
 
 
 def _eval_xc_c11(
