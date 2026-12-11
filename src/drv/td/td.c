@@ -21,7 +21,7 @@ extern int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, 
 enum { _TD_SPAN = 8,
     _TD_MAXIT = 80,
     _TD_PAD = 4,
-    _TD_OPCAP = 32 };
+    _TD_OPCAP = 16 };
 static const double _TD_RESID = 1e-7;
 /* residual below which an extra tracked root is trusted to lie where it is */
 static const double _TD_PROBE = 2e-3;
@@ -96,16 +96,17 @@ static int td_mo_ex_svd(const td_op *op, int64_t len, const double *x, int paire
     const gdft_blas *bl = op->job->bl;
     const gdft_wfn *w = op->w;
     const int64_t n = op->n, o = op->o, v = op->v, nn = n * n, dim = o * v;
-    const int64_t nfit = w->df.mf.nfit, lo = len * o, lon = lo * n, lod = len * dim;
+    const int64_t nfit = w->df.mf.nfit, lo = len * o, lon = lo * n;
     const int nth = op->nthreads > 1 ? op->nthreads : 1;
     const gdft_mark am = gdft_arena_mark();
     int64_t *rc_arr = gdft_take((size_t)len * sizeof(int64_t));
     int64_t *ro_arr = gdft_take((size_t)len * sizeof(int64_t));
     double *u_all = gdft_take((size_t)(len * o * o) * sizeof(double));
-    double *w_all = gdft_take((size_t)(len * o * n) * sizeof(double));
+    double *w_ao = gdft_take((size_t)(len * o * n) * sizeof(double));
+    double *w_mo = paired ? gdft_take((size_t)(len * o * v) * sizeof(double)) : NULL;
     double *gram = gdft_take((size_t)(o * o) * sizeof(double));
     double *evals = gdft_take((size_t)o * sizeof(double));
-    if (!rc_arr || !ro_arr || !u_all || !w_all || !gram || !evals) {
+    if (!rc_arr || !ro_arr || !u_all || !w_ao || (paired && !w_mo) || !gram || !evals) {
         gdft_arena_free(am);
         return -1;
     }
@@ -119,7 +120,7 @@ static int td_mo_ex_svd(const td_op *op, int64_t len, const double *x, int paire
             return -1;
         }
         const double lmax = evals[o - 1] > 0.0 ? evals[o - 1] : 0.0;
-        const double cut = 1e-16 * (lmax > 1e-30 ? lmax : 1e-30);
+        const double cut = 1e-12 * (lmax > 1e-30 ? lmax : 1e-30);
         int64_t rc = 0;
         for (int64_t k = 0; k < o; k++)
             if (evals[k] > cut)
@@ -132,18 +133,19 @@ static int td_mo_ex_svd(const td_op *op, int64_t len, const double *x, int paire
             for (int64_t r = 0; r < o; r++)
                 for (int64_t j = 0; j < rc; j++)
                     uc[r * rc + j] = gram[(k0 + j) * o + r];
-            bl->dgemm(101, 112, 111, rc, n, o, 1.0, uc, rc, lc, n, 0.0, w_all + r_tot * n, n);
+            bl->dgemm(101, 112, 111, rc, n, o, 1.0, uc, rc, lc, n, 0.0, w_ao + r_tot * n, n);
+            if (paired)
+                bl->dgemm(101, 112, 111, rc, v, o, 1.0, uc, rc, xc, v, 0.0, w_mo + r_tot * v, v);
             r_tot += rc;
         }
     }
-    if (r_tot == 0 && !paired) {
+    if (r_tot == 0) {
         gdft_arena_free(am);
         return 0;
     }
-    double *v_parts = gdft_take_zeros((size_t)nth * (size_t)lon * sizeof(double));
-    double *t2_parts = paired ? gdft_take_zeros((size_t)nth * (size_t)lod * sizeof(double)) : NULL;
+    double *v_out = gdft_take_zeros((size_t)lon * sizeof(double));
     int *fail_pad = gdft_take_zeros((size_t)nth * 16 * sizeof(int));
-    if (!v_parts || (paired && !t2_parts) || !fail_pad) {
+    if (!v_out || !fail_pad) {
         gdft_arena_free(am);
         return -1;
     }
@@ -158,44 +160,55 @@ static int td_mo_ex_svd(const td_op *op, int64_t len, const double *x, int paire
         const int tid = 0;
 #endif
         const gdft_mark tm = gdft_arena_mark();
-        double *y_blk = r_tot > 0 ? gdft_take((size_t)(lon) * sizeof(double)) : NULL;
-        double *m_blk = r_tot > 0 ? gdft_take((size_t)(o * o) * sizeof(double)) : NULL;
-        double *p_blk = paired ? gdft_take((size_t)(o * lo) * sizeof(double)) : NULL;
+        double *y_blk = gdft_take((size_t)(r_tot * n) * sizeof(double));
+        double *m_blk = gdft_take((size_t)(o * o) * sizeof(double));
+        double *z_blk = paired ? gdft_take((size_t)(o * r_tot) * sizeof(double)) : NULL;
+        double *ub_blk = paired ? gdft_take((size_t)(o * v) * sizeof(double)) : NULL;
+        double *v_loc = gdft_take_zeros((size_t)lon * sizeof(double));
+        double *t2_loc = paired ? gdft_take_zeros((size_t)(len * dim) * sizeof(double)) : NULL;
         double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
-        if ((r_tot > 0 && (!y_blk || !m_blk)) || (paired && !p_blk) || (gdft_df_store_is_pk(w->dfb) && !bfull)) {
+        const int ok = y_blk && m_blk && (!paired || (z_blk && ub_blk && t2_loc)) && v_loc
+            && (!gdft_df_store_is_pk(w->dfb) || bfull);
+        if (!ok)
             fail_pad[tid * 16] = 1;
-        } else {
-            double *v_loc = v_parts + (size_t)tid * (size_t)lon;
-            double *t2_loc = paired ? t2_parts + (size_t)tid * (size_t)lod : NULL;
 #pragma omp for schedule(static)
-            for (int64_t q = 0; q < nfit; q++) {
-                if (r_tot > 0) {
-                    const double *bq = gdft_df_slice_ptr(w->dfb, q, n, bfull);
-                    const double *boo_q = op->b_oo + q * o * o;
-                    if (r_tot * 4 < lo * 3) {
-                        bl->dgemm(101, 111, 111, r_tot, n, n, 1.0, w_all, n, bq, n, 0.0, y_blk, n);
-                        for (int64_t c = 0; c < len; c++) {
-                            const int64_t rc = rc_arr[c];
-                            if (rc <= 0)
-                                continue;
-                            const double *uc = u_all + ro_arr[c] * o;
-                            const double *yc = y_blk + ro_arr[c] * n;
-                            bl->dgemm(101, 111, 111, o, rc, o, 1.0, boo_q, o, uc, rc, 0.0, m_blk, rc);
-                            bl->dgemm(101, 111, 111, o, n, rc, 1.0, m_blk, rc, yc, n, 1.0, v_loc + c * o * n, n);
-                        }
-                    } else {
-                        for (int64_t c = 0; c < len; c++)
-                            bl->dgemm(101, 111, 111, o, n, o, 1.0, boo_q, o, op->left + c * o * n, n, 0.0,
-                                y_blk + c * o * n, n);
-                        bl->dgemm(101, 111, 111, lo, n, n, 1.0, y_blk, n, bq, n, 1.0, v_loc, n);
-                    }
+        for (int64_t q = 0; q < nfit; q++) {
+            if (!ok)
+                continue;
+            const double *bq = gdft_df_slice_ptr(w->dfb, q, n, bfull);
+            const double *boo_q = op->b_oo + q * o * o;
+            bl->dgemm(101, 111, 111, r_tot, n, n, 1.0, w_ao, n, bq, n, 0.0, y_blk, n);
+            for (int64_t c = 0; c < len; c++) {
+                const int64_t rc = rc_arr[c];
+                if (rc <= 0)
+                    continue;
+                const double *uc = u_all + ro_arr[c] * o;
+                const double *yc = y_blk + ro_arr[c] * n;
+                bl->dgemm(101, 111, 111, o, rc, o, 1.0, boo_q, o, uc, rc, 0.0, m_blk, rc);
+                bl->dgemm(101, 111, 111, o, n, rc, 1.0, m_blk, rc, yc, n, 1.0, v_loc + c * o * n, n);
+            }
+            if (paired) {
+                const double *bov_q = op->b_ov + q * o * v;
+                bl->dgemm(101, 111, 112, o, r_tot, v, 1.0, bov_q, v, w_mo, v, 0.0, z_blk, r_tot);
+                for (int64_t c = 0; c < len; c++) {
+                    const int64_t rc = rc_arr[c], ro = ro_arr[c];
+                    if (rc <= 0)
+                        continue;
+                    const double *uc = u_all + ro * o;
+                    bl->dgemm(101, 112, 111, rc, v, o, 1.0, uc, rc, bov_q, v, 0.0, ub_blk, v);
+                    bl->dgemm(101, 111, 111, o, v, rc, 1.0, z_blk + ro, r_tot, ub_blk, v, 1.0,
+                        t2_loc + c * dim, v);
                 }
-                if (paired) {
-                    const double *bov_q = op->b_ov + q * o * v;
-                    bl->dgemm(101, 111, 112, o, lo, v, 1.0, bov_q, v, x, v, 0.0, p_blk, lo);
-                    for (int64_t c = 0; c < len; c++)
-                        bl->dgemm(101, 111, 111, o, v, o, 1.0, p_blk + c * o, lo, bov_q, v, 1.0, t2_loc + c * dim, v);
-                }
+            }
+        }
+        if (ok) {
+#pragma omp critical
+            {
+                for (int64_t e = 0; e < lon; e++)
+                    v_out[e] += v_loc[e];
+                if (paired)
+                    for (int64_t e = 0; e < len * dim; e++)
+                        tr[e] += op->hyb * t2_loc[e];
             }
         }
         gdft_arena_free(tm);
@@ -209,29 +222,10 @@ static int td_mo_ex_svd(const td_op *op, int64_t len, const double *x, int paire
         gdft_arena_free(am);
         return -1;
     }
-    if (r_tot > 0) {
-#pragma omp parallel for num_threads(nth) schedule(static)
-        for (int64_t e = 0; e < lon; e++) {
-            double acc = v_parts[e];
-            for (int t_i = 1; t_i < nth; t_i++)
-                acc += v_parts[(size_t)t_i * (size_t)lon + e];
-            v_parts[e] = acc;
-        }
-        bl->dgemm(101, 111, 111, lo, v, n, op->hyb, v_parts, n, op->virt, v, 1.0, dir, v);
-    }
-    if (paired) {
-#pragma omp parallel for num_threads(nth) schedule(static)
-        for (int64_t e = 0; e < lod; e++) {
-            double acc = t2_parts[e];
-            for (int t_i = 1; t_i < nth; t_i++)
-                acc += t2_parts[(size_t)t_i * (size_t)lod + e];
-            tr[e] += op->hyb * acc;
-        }
-    }
+    bl->dgemm(101, 111, 111, lo, v, n, op->hyb, v_out, n, op->virt, v, 1.0, dir, v);
     gdft_arena_free(am);
     return 0;
 }
-
 typedef struct {
     gdft_xcgrid grid;
     int64_t *blks, *act, *starts, *offs;
@@ -325,7 +319,7 @@ static int td_xc_pruned_init(const td_op *op, int triplet, td_xc_pruned *p) {
     return 0;
 }
 
-/* Fast MO-projected full TDA/TDDFT response operator: MO-basis DF-J, MO-projected XC, SVD-MO DF-K. */
+/* MO-projected TDA/TDDFT response operator: MO-basis DF-J, AO-screened XC, SVD-MO DF-K. */
 static int td_mo_apply_xc(td_op *op, const td_xc_pruned *xp, int64_t cnt, const double *vecs, int triplet, int paired, double *sum, double *diff) {
     if (op->is_ris || !op->w->dfb)
         return td_apply(op, cnt, vecs, triplet, paired, sum, diff);
@@ -341,7 +335,7 @@ static int td_mo_apply_xc(td_op *op, const td_xc_pruned *xp, int64_t cnt, const 
     const int use_mo_k = with_k && op->hyb != 0.0 && op->b_oo != NULL && op->b_ov != NULL;
     const int has_lr_k = with_k && op->hyb_lr != 0.0 && w->df_lr.store != NULL;
     const int need_ao_k = with_k && (!use_mo_k || has_lr_k);
-    const int need_sym = (with_j && !use_mo_j) || (with_j && w->solv != NULL);
+    const int need_sym = (with_j && !use_mo_j) || (with_j && w->solv != NULL) || with_xc;
     double *coul = op->mo, *dir = coul + op->cap * dim, *tr = dir + op->cap * dim, *xc = tr + op->cap * dim;
     for (int64_t first = 0; first < cnt; first += op->cap) {
         const int64_t len = cnt - first < op->cap ? cnt - first : op->cap;
@@ -420,15 +414,18 @@ static int td_mo_apply_xc(td_op *op, const td_xc_pruned *xp, int64_t cnt, const 
                 td_mo_ao_proj(op, op->coul + c * nn, 0, coul + c * dim);
         }
         if (with_xc) {
-            const double *occ[1] = { op->occ }, *left[1] = { op->left };
-            double *out[1] = { op->xcout };
-            const int64_t no[1] = { o };
             const gdft_xcgrid *xg = (xp && xp->active) ? &xp->grid : &op->grid->xc_grid;
             const double *xm = (xp && xp->active) ? xp->map : op->map[triplet];
-            if (gdft_xc_resp(&op->m->xc_basis, xg, bl, op->job->func->level, 1, occ, no, len, left,
-                    xm, op->nthreads, 32, out))
+            const gdft_mark xmk = gdft_arena_mark();
+            double *fx_ao = gdft_take((size_t)(len * nn) * sizeof(double));
+            if (!fx_ao || gdft_xc_resp_ao(&op->m->xc_basis, xg, bl, op->job->func->level, 1, len,
+                    op->sym, xm, op->nthreads, len, fx_ao)) {
+                gdft_arena_free(xmk);
                 return -1;
-            bl->dgemm(101, 111, 111, len * o, v, n, 1.0, op->xcout, n, op->virt, v, 0.0, xc, v);
+            }
+            for (int64_t c = 0; c < len; c++)
+                td_mo_ao_proj(op, fx_ao + c * nn, 0, xc + c * dim);
+            gdft_arena_free(xmk);
         }
         if (with_k) {
             if (need_ao_k) {
@@ -484,80 +481,164 @@ static int td_mo_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, 
     return td_mo_apply_xc(op, NULL, cnt, vecs, triplet, paired, sum, diff);
 }
 
-/* Shifted RIS minimum-residual preconditioner: refines diagonal Davidson corrections using fast TDDFT-ris matvecs. */
+/* Shifted RIS minimum-residual preconditioner for TDA and coupled paired Casida RPA Davidson steps. */
+static void td_ris_precond_rpa(td_op *rop, int triplet, int64_t track, int64_t dim,
+    const double *energy, const int8_t *pending, const double *gaps, const double *res_p, const double *res_m,
+    double *corr, int64_t *ncorr_out) {
+    int64_t m = 0;
+    for (int64_t s = 0; s < track; s++)
+        if (pending[s])
+            m++;
+    if (m <= 0) {
+        *ncorr_out = 0;
+        return;
+    }
+    const gdft_mark pm = gdft_arena_mark();
+    int64_t *sidx = gdft_take((size_t)m * sizeof(int64_t));
+    double *dp = gdft_take((size_t)(m * dim) * sizeof(double));
+    double *dm = gdft_take((size_t)(m * dim) * sizeof(double));
+    double *rcp = gdft_take((size_t)(m * dim) * sizeof(double));
+    double *rcm = gdft_take((size_t)(m * dim) * sizeof(double));
+    double *ap = gdft_take((size_t)(m * dim) * sizeof(double));
+    double *am = gdft_take((size_t)(m * dim) * sizeof(double));
+    double *zp = gdft_take((size_t)(m * dim) * sizeof(double));
+    double *zm = gdft_take((size_t)(m * dim) * sizeof(double));
+    if (!sidx || !dp || !dm || !rcp || !rcm || !ap || !am || !zp || !zm) {
+        gdft_arena_free(pm);
+        gdft_dav_corr(track, dim, 1, rop->nthreads, 0.1, energy, pending, gaps, res_p, res_m, corr, ncorr_out);
+        return;
+    }
+    int64_t ci = 0;
+    for (int64_t s = 0; s < track; s++)
+        if (pending[s])
+            sidx[ci++] = s;
+    for (int64_t c = 0; c < m; c++) {
+        const int64_t s = sidx[c];
+        const double w = energy[s];
+        const double *rp = res_p + s * dim, *rm = res_m + s * dim;
+        double *dpc = dp + c * dim, *dmc = dm + c * dim;
+        for (int64_t k = 0; k < dim; k++) {
+            const double g = gaps[k];
+            double dg = g - w;
+            if (fabs(dg) < 0.1)
+                dg = copysign(0.1, dg);
+            const double sp = g + w > 0.1 ? g + w : 0.1;
+            const double inv = -1.0 / (dg * sp);
+            dpc[k] = (g * rp[k] + w * rm[k]) * inv;
+            dmc[k] = (w * rp[k] + g * rm[k]) * inv;
+        }
+    }
+    for (int step = 0; step < 3; step++) {
+        if (td_apply(rop, m, dp, triplet, 1, ap, NULL) != 0 || td_apply(rop, m, dm, triplet, 1, NULL, am) != 0)
+            break;
+        for (int64_t c = 0; c < m; c++) {
+            const int64_t s = sidx[c];
+            const double w = energy[s];
+            const double *rp = res_p + s * dim, *rm = res_m + s * dim;
+            const double *dpc = dp + c * dim, *dmc = dm + c * dim;
+            const double *apc = ap + c * dim, *amc = am + c * dim;
+            double *rcpc = rcp + c * dim, *rcmc = rcm + c * dim;
+            double *zpc = zp + c * dim, *zmc = zm + c * dim;
+            for (int64_t k = 0; k < dim; k++) {
+                const double rpk = rp[k] + apc[k] - w * dmc[k];
+                const double rmk = rm[k] + amc[k] - w * dpc[k];
+                rcpc[k] = rpk;
+                rcmc[k] = rmk;
+                const double g = gaps[k];
+                double dg = g - w;
+                if (fabs(dg) < 0.02)
+                    dg = copysign(0.02, dg);
+                const double sp = g + w > 0.02 ? g + w : 0.02;
+                const double inv = -1.0 / (dg * sp);
+                zpc[k] = (g * rpk + w * rmk) * inv;
+                zmc[k] = (w * rpk + g * rmk) * inv;
+            }
+        }
+        if (td_apply(rop, m, zp, triplet, 1, ap, NULL) != 0 || td_apply(rop, m, zm, triplet, 1, NULL, am) != 0)
+            break;
+        for (int64_t c = 0; c < m; c++) {
+            const int64_t s = sidx[c];
+            const double w = energy[s];
+            const double *rcpc = rcp + c * dim, *rcmc = rcm + c * dim;
+            const double *zpc = zp + c * dim, *zmc = zm + c * dim;
+            const double *apc = ap + c * dim, *amc = am + c * dim;
+            double *dpc = dp + c * dim, *dmc = dm + c * dim;
+            double num = 0.0, den = 0.0;
+            for (int64_t k = 0; k < dim; k++) {
+                const double pp = apc[k] - w * zmc[k];
+                const double pmm = amc[k] - w * zpc[k];
+                num += rcpc[k] * pp + rcmc[k] * pmm;
+                den += pp * pp + pmm * pmm;
+            }
+            if (den > 1e-30) {
+                const double alpha = -num / den;
+                for (int64_t k = 0; k < dim; k++) {
+                    dpc[k] += alpha * zpc[k];
+                    dmc[k] += alpha * zmc[k];
+                }
+            }
+        }
+    }
+    int64_t row = 0;
+    for (int64_t c = 0; c < m; c++) {
+        const int64_t s = sidx[c];
+        const double *rp = res_p + s * dim, *rm = res_m + s * dim;
+        double np = 0.0, nm = 0.0;
+        for (int64_t k = 0; k < dim; k++) {
+            np += rp[k] * rp[k];
+            nm += rm[k] * rm[k];
+        }
+        np = sqrt(np);
+        nm = sqrt(nm);
+        const double *dpc = dp + c * dim, *dmc = dm + c * dim;
+        if (np >= nm) {
+            memcpy(corr + row * dim, dpc, (size_t)dim * sizeof(double));
+            row++;
+            if (nm >= 0.5 * np) {
+                double pp = 0.0, mm = 0.0, pm_dot = 0.0;
+                for (int64_t k = 0; k < dim; k++) {
+                    pp += dpc[k] * dpc[k];
+                    mm += dmc[k] * dmc[k];
+                    pm_dot += dpc[k] * dmc[k];
+                }
+                if (pp > 1e-30 && mm > 1e-30 && (pm_dot * pm_dot) < 0.85 * pp * mm) {
+                    memcpy(corr + row * dim, dmc, (size_t)dim * sizeof(double));
+                    row++;
+                }
+            }
+        } else {
+            memcpy(corr + row * dim, dmc, (size_t)dim * sizeof(double));
+            row++;
+            if (np >= 0.5 * nm) {
+                double pp = 0.0, mm = 0.0, pm_dot = 0.0;
+                for (int64_t k = 0; k < dim; k++) {
+                    pp += dpc[k] * dpc[k];
+                    mm += dmc[k] * dmc[k];
+                    pm_dot += dpc[k] * dmc[k];
+                }
+                if (pp > 1e-30 && mm > 1e-30 && (pm_dot * pm_dot) < 0.85 * pp * mm) {
+                    memcpy(corr + row * dim, dpc, (size_t)dim * sizeof(double));
+                    row++;
+                }
+            }
+        }
+    }
+    *ncorr_out = row;
+    gdft_arena_free(pm);
+}
+
 static void td_ris_precond(td_op *rop, int triplet, int paired, int64_t track, int64_t dim,
     const double *energy, const int8_t *pending, const double *gaps, const double *res_p, const double *res_m,
     double *corr, int64_t *ncorr_out) {
+    if (paired && rop && rop->is_ris) {
+        td_ris_precond_rpa(rop, triplet, track, dim, energy, pending, gaps, res_p, res_m, corr, ncorr_out);
+        return;
+    }
     int64_t ncorr = 0;
     gdft_dav_corr(track, dim, paired, rop->nthreads, 0.1, energy, pending, gaps, res_p, res_m, corr, &ncorr);
     *ncorr_out = ncorr;
     if (!rop || !rop->is_ris || ncorr <= 0)
         return;
-    if (paired) {
-        const int64_t npend = ncorr / 2;
-        if (npend <= 0)
-            return;
-        const gdft_mark pm = gdft_arena_mark();
-        int64_t *sidx = gdft_take((size_t)npend * sizeof(int64_t));
-        double *r_cur = gdft_take((size_t)(npend * dim) * sizeof(double));
-        double *ad = gdft_take((size_t)(npend * dim) * sizeof(double));
-        double *z = gdft_take((size_t)(npend * dim) * sizeof(double));
-        double *az = gdft_take((size_t)(npend * dim) * sizeof(double));
-        if (sidx && r_cur && ad && z && az) {
-            int64_t m = 0;
-            for (int64_t s = 0; s < track && m < npend; s++)
-                if (pending[s])
-                    sidx[m++] = s;
-            for (int step = 0; step < 3; step++) {
-                if (td_apply(rop, m, corr, triplet, 1, ad, NULL) != 0)
-                    break;
-                for (int64_t c = 0; c < m; c++) {
-                    const int64_t s = sidx[c];
-                    const double w = energy[s];
-                    const double *rp = res_p + s * dim;
-                    const double *dc = corr + c * dim;
-                    const double *adc = ad + c * dim;
-                    double *rc = r_cur + c * dim;
-                    double *zc = z + c * dim;
-                    for (int64_t k = 0; k < dim; k++) {
-                        const double rk = rp[k] + adc[k] - w * dc[k];
-                        rc[k] = rk;
-                        double den = gaps[k] - w;
-                        if (fabs(den) < 0.1)
-                            den = den >= 0.0 ? 0.1 : -0.1;
-                        zc[k] = -rk / den;
-                    }
-                }
-                if (td_apply(rop, m, z, triplet, 1, az, NULL) != 0)
-                    break;
-                for (int64_t c = 0; c < m; c++) {
-                    const int64_t s = sidx[c];
-                    const double w = energy[s];
-                    const double *rc = r_cur + c * dim;
-                    const double *zc = z + c * dim;
-                    const double *azc = az + c * dim;
-                    double *dc = corr + c * dim;
-                    double num = 0.0, den = 0.0;
-                    for (int64_t k = 0; k < dim; k++) {
-                        const double pk = azc[k] - w * zc[k];
-                        num += rc[k] * pk;
-                        den += pk * pk;
-                    }
-                    if (den > 1e-24) {
-                        double alpha = -num / den;
-                        if (alpha > 2.0)
-                            alpha = 2.0;
-                        else if (alpha < -2.0)
-                            alpha = -2.0;
-                        for (int64_t k = 0; k < dim; k++)
-                            dc[k] += alpha * zc[k];
-                    }
-                }
-            }
-        }
-        gdft_arena_free(pm);
-        return;
-    }
     const gdft_mark am = gdft_arena_mark();
     int64_t *sidx = gdft_take((size_t)ncorr * sizeof(int64_t));
     double *r_cur = gdft_take((size_t)(ncorr * dim) * sizeof(double));
@@ -666,7 +747,7 @@ static void td_tda_iter_cb(void *vctx, int iter, int64_t sub_dim, int64_t nnew, 
 
 static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *out);
 
-/* Initialize TDDFT-ris preconditioner operator and warm-start eigenvectors for full TDA/TDDFT Davidson. */
+/* Initialize TDDFT-ris operator and initial eigenvectors for TDA/TDDFT Davidson. */
 static int64_t td_ris_seed_op(const td_op *op, int64_t want, int64_t cap, int triplet, int paired,
     gdft_job *rjob_out, td_op *rop_out, double *basis) {
     memset(rop_out, 0, sizeof(*rop_out));
@@ -689,8 +770,17 @@ static int64_t td_ris_seed_op(const td_op *op, int64_t want, int64_t cap, int tr
     int64_t nadd = 0;
     if (rc == 0 && rroots.cnt > 0 && rroots.plus) {
         const gdft_mark am = gdft_arena_mark();
-        double *work = gdft_take((size_t)(rroots.cnt * dim) * sizeof(double));
-        if (work && gdft_dav_orth(op->job->bl, rroots.cnt, 0, dim, op->nthreads, _TD_ORTH, rroots.plus, NULL, work, &nadd) == 0) {
+        const int64_t nraw = (paired && rroots.minus) ? 2 * rroots.cnt : rroots.cnt;
+        double *raw = (paired && rroots.minus) ? gdft_take((size_t)(nraw * dim) * sizeof(double)) : NULL;
+        double *work = gdft_take((size_t)(nraw * dim) * sizeof(double));
+        const double *src = rroots.plus;
+        if (paired && rroots.minus && raw) {
+            memcpy(raw, rroots.plus, (size_t)(rroots.cnt * dim) * sizeof(double));
+            memcpy(raw + rroots.cnt * dim, rroots.minus, (size_t)(rroots.cnt * dim) * sizeof(double));
+            src = raw;
+        }
+        if (work && (!paired || !rroots.minus || raw)
+            && gdft_dav_orth(op->job->bl, nraw, 0, dim, op->nthreads, _TD_ORTH, src, NULL, work, &nadd) == 0) {
             if (nadd > cap)
                 nadd = cap;
             if (nadd > 0)
@@ -744,11 +834,14 @@ static int davidson(td_op *op, int64_t want, int triplet, int paired, td_roots *
         goto done;
     const int64_t ris_track = (ns + 2 < track) ? (ns + 2) : track;
     int64_t size = td_ris_seed_op(op, ris_track, gcap, triplet, paired, &rjob, &rop, basis), fresh = 0;
-    if (!size)
+    if (size > 0) {
+        track = ris_track < size ? ris_track : size;
+    } else {
         size = guess_vecs(op, track, gcap, basis);
-    if (!size)
-        goto done;
-    track = size;
+        if (!size)
+            goto done;
+        track = size;
+    }
     if (!op->is_ris && td_xc_pruned_init(op, triplet, &xp) != 0) {
         td_op_free(&rop);
         goto done;
@@ -1796,8 +1889,8 @@ static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, double *s
     double *ex_a = (with_k && da > 0) ? gdft_take((size_t)(u->cap * nn) * sizeof(double)) : NULL;
     double *ex_b = (with_k && db > 0) ? gdft_take((size_t)(u->cap * nn) * sizeof(double)) : NULL;
     double *ex_lr = (with_k && u->hyb_lr != 0.0 && w->df_lr.store) ? gdft_take((size_t)(u->cap * nn) * sizeof(double)) : NULL;
-    double *xcout_a = (with_xc && da > 0) ? gdft_take((size_t)(u->cap * oa * n) * sizeof(double)) : NULL;
-    double *xcout_b = (with_xc && db > 0) ? gdft_take((size_t)(u->cap * ob * n) * sizeof(double)) : NULL;
+    double *sym_s = with_xc ? gdft_take((size_t)(2 * u->cap * nn) * sizeof(double)) : NULL;
+    double *fx_ao = with_xc ? gdft_take((size_t)(2 * u->cap * nn) * sizeof(double)) : NULL;
     double *mo_j = gdft_take((size_t)(u->cap * dim) * sizeof(double));
     double *mo_k = with_k ? gdft_take_zeros((size_t)(u->cap * dim) * sizeof(double)) : NULL;
     double *mo_kt = (with_k && paired) ? gdft_take_zeros((size_t)(u->cap * dim) * sizeof(double)) : NULL;
@@ -1805,13 +1898,16 @@ static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, double *s
     int st = !sym || !coul || !tmp || !mo_j || (da > 0 && !left_a) || (db > 0 && !left_b)
         || (with_k && ((da > 0 && (!right_a || !ex_a)) || (db > 0 && (!right_b || !ex_b)) || !mo_k || (paired && !mo_kt)))
         || (with_k && u->hyb_lr != 0.0 && w->df_lr.store && !ex_lr)
-        || (with_xc && ((da > 0 && !xcout_a) || (db > 0 && !xcout_b) || !mo_xc));
+        || (with_xc && (!sym_s || !fx_ao || !mo_xc));
     for (int64_t first = 0; first < cnt && !st; first += u->cap) {
         const int64_t len = cnt - first < u->cap ? cnt - first : u->cap;
         const double *x = vecs + first * dim;
         memset(sym, 0, (size_t)(len * nn) * sizeof(double));
+        if (with_xc)
+            memset(sym_s, 0, (size_t)(2 * len * nn) * sizeof(double));
         for (int64_t c = 0; c < len; c++) {
             const double *xc = x + c * dim;
+            double *sc = sym + c * nn;
             if (da > 0) {
                 bl->dgemm(101, 111, 112, oa, n, va, 1.0, xc, va, u->virt[0], va, 0.0, left_a + c * oa * n, n);
                 if (right_a) {
@@ -1822,10 +1918,14 @@ static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, double *s
                             ra[r * oa + i] = la[i * n + r];
                 }
                 bl->dgemm(101, 111, 111, n, n, oa, 1.0, u->occ[0], oa, left_a + c * oa * n, n, 0.0, tmp, n);
-                double *sc = sym + c * nn;
-                for (int64_t p = 0; p < n; p++)
-                    for (int64_t q = 0; q < n; q++)
-                        sc[p * n + q] += 0.5 * (tmp[p * n + q] + tmp[q * n + p]);
+                double *sa = with_xc ? sym_s + c * nn : NULL;
+                for (int64_t p_i = 0; p_i < n; p_i++)
+                    for (int64_t q_i = 0; q_i < n; q_i++) {
+                        const double val = 0.5 * (tmp[p_i * n + q_i] + tmp[q_i * n + p_i]);
+                        sc[p_i * n + q_i] += val;
+                        if (sa)
+                            sa[p_i * n + q_i] = val;
+                    }
             }
             if (db > 0) {
                 bl->dgemm(101, 111, 112, ob, n, vb, 1.0, xc + da, vb, u->virt[1], vb, 0.0, left_b + c * ob * n, n);
@@ -1837,10 +1937,14 @@ static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, double *s
                             rb[r * ob + i] = lb[i * n + r];
                 }
                 bl->dgemm(101, 111, 111, n, n, ob, 1.0, u->occ[1], ob, left_b + c * ob * n, n, 0.0, tmp, n);
-                double *sc = sym + c * nn;
-                for (int64_t p = 0; p < n; p++)
-                    for (int64_t q = 0; q < n; q++)
-                        sc[p * n + q] += 0.5 * (tmp[p * n + q] + tmp[q * n + p]);
+                double *sb = with_xc ? sym_s + (len + c) * nn : NULL;
+                for (int64_t p_i = 0; p_i < n; p_i++)
+                    for (int64_t q_i = 0; q_i < n; q_i++) {
+                        const double val = 0.5 * (tmp[p_i * n + q_i] + tmp[q_i * n + p_i]);
+                        sc[p_i * n + q_i] += val;
+                        if (sb)
+                            sb[p_i * n + q_i] = val;
+                    }
             }
         }
         gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, sym, len, NULL, coul, u->nthreads);
@@ -1867,39 +1971,16 @@ static int utd_apply(const utd_op *u, int64_t cnt, const double *vecs, double *s
             }
         }
         if (!st && with_xc) {
-            if (da > 0 && db > 0) {
-                const double *occ_p[2] = { u->occ[0], u->occ[1] };
-                const double *left_p[2] = { left_a, left_b };
-                double *out_p[2] = { xcout_a, xcout_b };
-                const int64_t no_p[2] = { oa, ob };
-                st = gdft_xc_resp(&u->m->xc_basis, &u->grid->xc_grid, bl, u->job->func->level, 2, occ_p, no_p, len,
-                    left_p, u->umap, u->nthreads, 32, out_p);
-            } else if (da > 0) {
-                const double *occ_p[1] = { u->occ[0] };
-                const double *left_p[1] = { left_a };
-                double *out_p[1] = { xcout_a };
-                const int64_t no_p[1] = { oa };
-                /* extract (nc, nc) aa block from (2*nc, 2*nc) umap */
-                const int64_t nc = u->nc, np = u->np;
-                double *map_aa = gdft_take((size_t)(nc * nc * np) * sizeof(double));
-                if (!map_aa) {
-                    st = -1;
-                } else {
-                    for (int64_t r = 0; r < nc; r++)
-                        for (int64_t c = 0; c < nc; c++)
-                            memcpy(map_aa + (r * nc + c) * np, u->umap + (r * 2 * nc + c) * np, (size_t)np * sizeof(double));
-                    st = gdft_xc_resp(&u->m->xc_basis, &u->grid->xc_grid, bl, u->job->func->level, 1, occ_p, no_p, len,
-                        left_p, map_aa, u->nthreads, 32, out_p);
+            st = gdft_xc_resp_ao(&u->m->xc_basis, &u->grid->xc_grid, bl, u->job->func->level, 2, len,
+                sym_s, u->umap, u->nthreads, len, fx_ao);
+            for (int64_t c = 0; c < len; c++) {
+                if (da > 0) {
+                    bl->dgemm(101, 112, 111, oa, n, n, 1.0, u->occ[0], oa, fx_ao + c * nn, n, 0.0, tmp, n);
+                    bl->dgemm(101, 111, 111, oa, va, n, 1.0, tmp, n, u->virt[0], va, 0.0, mo_xc + c * dim, va);
                 }
-            }
-            if (!st) {
-                for (int64_t c = 0; c < len; c++) {
-                    if (da > 0)
-                        bl->dgemm(101, 111, 111, oa, va, n, 1.0, xcout_a + c * oa * n, n, u->virt[0], va, 0.0,
-                            mo_xc + c * dim, va);
-                    if (db > 0)
-                        bl->dgemm(101, 111, 111, ob, vb, n, 1.0, xcout_b + c * ob * n, n, u->virt[1], vb, 0.0,
-                            mo_xc + c * dim + da, vb);
+                if (db > 0) {
+                    bl->dgemm(101, 112, 111, ob, n, n, 1.0, u->occ[1], ob, fx_ao + (len + c) * nn, n, 0.0, tmp, n);
+                    bl->dgemm(101, 111, 111, ob, vb, n, 1.0, tmp, n, u->virt[1], vb, 0.0, mo_xc + c * dim + da, vb);
                 }
             }
         }

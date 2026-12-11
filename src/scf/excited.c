@@ -231,7 +231,7 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, double flr
         nm = sqrt(nm);
         const int keep_p = np >= 0.5 * nm;
         const int keep_m = nm >= 0.5 * np;
-        const double e = energies[k], e2 = e * e;
+        const double e = energies[k];
         double *restrict dst_p = keep_p ? out + (row++) * dim : NULL;
         double *restrict dst_m = keep_m ? out + (row++) * dim : NULL;
 #pragma omp parallel num_threads(nthreads)
@@ -240,10 +240,11 @@ int gdft_dav_corr(int64_t blk, int64_t dim, int paired, int nthreads, double flr
 #pragma omp for schedule(static) nowait
             for (int64_t j = 0; j < dim; j++) {
                 const double g = gaps[j];
-                double d = g * g - e2;
-                if (fabs(d) < flr_val)
-                    d = copysign(flr_val, d);
-                const double inv = 1.0 / d;
+                double dg = g - e;
+                if (fabs(dg) < flr_val)
+                    dg = copysign(flr_val, dg);
+                const double sp = g + e > flr_val ? g + e : flr_val;
+                const double inv = 1.0 / (dg * sp);
                 if (dst_p)
                     dst_p[j] = (g * rp[j] + e * rm[j]) * inv;
                 if (dst_m)
@@ -1646,15 +1647,15 @@ int gdft_exg_tmom(const gdft_blas *blas, int64_t n, int64_t o, int64_t v, int64_
 int gdft_ris_apply(const void *blas_p, int64_t naux, int64_t o, int64_t v, int64_t cnt, int triplet, int paired,
     int nthreads, double hyb, const double *gaps, const double *b_oo, const double *b_ov, const double *b_vv,
     const double *vecs, double *sum, double *diff) {
-    const gdft_blas *blas = blas_p;
     GDFT_SPAN_FN("excited");
     GDFT_SPAN_N("count", cnt);
+    const gdft_blas *blas = (const gdft_blas *)blas_p;
     const int64_t dim = o * v;
-    if (naux <= 0 || o <= 0 || v <= 0 || cnt <= 0 || !blas || !gaps || !b_ov || !vecs || !sum)
-        return 1;
-    const int with_j = !triplet;
-    const int with_k = hyb != 0.0 && b_oo != NULL && b_vv != NULL;
+    if (cnt <= 0 || dim <= 0 || (!sum && !diff))
+        return 0;
     const int nth = nthreads > 1 ? nthreads : 1;
+    const int with_j = sum != NULL && !triplet && b_ov != NULL && naux > 0;
+    const int with_k = hyb != 0.0 && b_oo != NULL && b_vv != NULL && (!paired || b_ov != NULL) && naux > 0;
     const gdft_mark am = gdft_arena_mark();
     double *coul = with_j ? gdft_take((size_t)(cnt * dim) * sizeof(double)) : NULL;
     double *gamma = with_j ? gdft_take((size_t)(cnt * naux) * sizeof(double)) : NULL;
@@ -1671,53 +1672,61 @@ int gdft_ris_apply(const void *blas_p, int64_t naux, int64_t o, int64_t v, int64
         blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, cnt, naux, dim, 1.0, vecs, dim, b_ov, dim, 0.0, gamma, naux);
         blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, cnt, dim, naux, 1.0, gamma, naux, b_ov, dim, 0.0, coul, dim);
     }
+    int failed = 0;
     if (with_k) {
         const int64_t lo = cnt * o, lod = cnt * dim;
-        const int par = nth > 1 && naux >= 4;
-        const int pthr = par ? (nth < (int)naux ? nth : (int)naux) : 1;
-        double *dir_parts = par ? gdft_take_zeros((size_t)pthr * (size_t)lod * sizeof(double)) : dir;
-        double *tr_parts = (paired && par) ? gdft_take_zeros((size_t)pthr * (size_t)lod * sizeof(double)) : tr;
-        if (!dir_parts || (paired && !tr_parts)) {
+        const int pthr = nth < (int)naux ? nth : (int)naux;
+        double *dir_parts = gdft_take_zeros((size_t)pthr * (size_t)lod * sizeof(double));
+        double *tr_parts = paired ? gdft_take_zeros((size_t)pthr * (size_t)lod * sizeof(double)) : NULL;
+        int *fail_pad = gdft_take_zeros((size_t)pthr * 16 * sizeof(int));
+        if (!dir_parts || (paired && !tr_parts) || !fail_pad) {
             if (blas->set_threads && saved > 0)
                 blas->set_threads(saved);
             gdft_arena_free(am);
             return 1;
         }
         if (blas->set_threads)
-            blas->set_threads(par ? 1 : nth);
+            blas->set_threads(pthr > 1 ? 1 : nth);
 #pragma omp parallel num_threads(pthr)
         {
 #ifdef _OPENMP
-            const int tid = par ? omp_get_thread_num() : 0;
+            const int tid = omp_get_thread_num();
 #else
             const int tid = 0;
 #endif
             const gdft_mark tm = gdft_arena_mark();
             double *w_blk = gdft_take((size_t)lod * sizeof(double));
             double *m_blk = paired ? gdft_take((size_t)(o * lo) * sizeof(double)) : NULL;
+            const int ok = w_blk && (!paired || m_blk);
+            if (!ok)
+                fail_pad[tid * 16] = 1;
             double *d_loc = dir_parts + (size_t)tid * (size_t)lod;
             double *t_loc = paired ? tr_parts + (size_t)tid * (size_t)lod : NULL;
 #pragma omp for schedule(static)
             for (int64_t p = 0; p < naux; p++) {
+                if (!ok)
+                    continue;
                 const double *boo_p = b_oo + p * o * o;
-                const double *bvv_p = b_vv + p * v * v;
-                for (int64_t c = 0; c < cnt; c++) {
-                    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, 1.0, boo_p, o, vecs + c * dim, v, 0.0,
-                        w_blk + c * dim, v);
-                    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, v, hyb, w_blk + c * dim, v, bvv_p, v, 1.0,
-                        d_loc + c * dim, v);
+                    const double *bvv_p = b_vv + p * v * v;
+                    for (int64_t c = 0; c < cnt; c++) {
+                        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, 1.0, boo_p, o, vecs + c * dim, v, 0.0,
+                            w_blk + c * dim, v);
+                        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, v, hyb, w_blk + c * dim, v, bvv_p, v, 1.0,
+                            d_loc + c * dim, v);
+                    }
+                    if (paired) {
+                        const double *bov_p = b_ov + p * o * v;
+                        blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, lo, v, 1.0, bov_p, v, vecs, v, 0.0, m_blk, lo);
+                        for (int64_t c = 0; c < cnt; c++)
+                            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, hyb, m_blk + c * o, lo, bov_p, v, 1.0,
+                                t_loc + c * dim, v);
+                    }
                 }
-                if (paired) {
-                    const double *bov_p = b_ov + p * o * v;
-                    blas->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, lo, v, 1.0, bov_p, v, vecs, v, 0.0, m_blk, lo);
-                    for (int64_t c = 0; c < cnt; c++)
-                        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, o, v, o, hyb, m_blk + c * o, lo, bov_p, v, 1.0,
-                            t_loc + c * dim, v);
-                }
-            }
             gdft_arena_free(tm);
         }
-        if (par) {
+        for (int t = 0; t < pthr; t++)
+            failed |= fail_pad[t * 16];
+        if (!failed) {
 #pragma omp parallel for num_threads(nth) schedule(static)
             for (int64_t e = 0; e < lod; e++) {
                 double acc = dir_parts[e];
@@ -1738,11 +1747,17 @@ int gdft_ris_apply(const void *blas_p, int64_t naux, int64_t o, int64_t v, int64
     }
     if (blas->set_threads && saved > 0)
         blas->set_threads(saved);
+    if (failed) {
+        gdft_arena_free(am);
+        return 1;
+    }
     const double cx = with_k ? 1.0 : 0.0;
     if (!paired) {
-        gdft_mo_comb(cnt, dim, nth, gaps, vecs, 2.0, coul, -cx, dir, 0.0, NULL, 0.0, NULL, sum);
+        if (sum)
+            gdft_mo_comb(cnt, dim, nth, gaps, vecs, 2.0, coul, -cx, dir, 0.0, NULL, 0.0, NULL, sum);
     } else {
-        gdft_mo_comb(cnt, dim, nth, gaps, vecs, 4.0, coul, -cx, dir, -cx, tr, 0.0, NULL, sum);
+        if (sum)
+            gdft_mo_comb(cnt, dim, nth, gaps, vecs, 4.0, coul, -cx, dir, -cx, tr, 0.0, NULL, sum);
         if (diff)
             gdft_mo_comb(cnt, dim, nth, gaps, vecs, 0.0, NULL, -cx, dir, cx, tr, 0.0, NULL, diff);
     }

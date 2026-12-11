@@ -1,5 +1,8 @@
 /* Linear response of a converged closed-shell wave function: the XC kernel on the grid, and the Coulomb, exchange and
  * XC products that excited states and their gradients share. */
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "gdft_arena.h"
 #include "td.h"
 
@@ -238,8 +241,7 @@ int td_kern_dir(const gdft_xcfxc *f, int64_t np, const double *rho, const double
     return status ? -1 : 0;
 }
 
-/* map (nin nc, nin nc, np) from a change of (density, gradient) of every spin to (potential, vector), read off unit
- * changes; one spin (nin 1) changes beta = sign * alpha */
+/* Streamed L2-resident (B=256) XC kernel map (nin*nc, nin*nc, np) without global unit materialization. */
 int td_kern_map(const td_kern *k, const double *ground, int64_t np, int64_t nc, int nin, double sign, int nthreads,
     double *map) {
     const int64_t dim = nin * nc;
@@ -251,83 +253,125 @@ int td_kern_map(const td_kern *k, const double *ground, int64_t np, int64_t nc, 
                 memcpy(map + (s * 2 + t) * np, k->rr + (s + t) * np, (size_t)np * sizeof(double));
         return 0;
     }
-    const gdft_mark umark = gdft_arena_mark();
-    double *unit = gdft_take_zeros((size_t)(8 * nin * dim * np) * sizeof(double));
-    if (!unit) {
-        gdft_arena_free(umark);
+    const int64_t blk = 256;
+    const int64_t ntile = (np + blk - 1) / blk;
+    const int nth = nthreads > 1 ? nthreads : 1;
+    const gdft_mark fmk = gdft_arena_mark();
+    int *fail_pad = gdft_take_zeros((size_t)nth * 16 * sizeof(int));
+    if (!fail_pad) {
+        gdft_arena_free(fmk);
         return -1;
     }
-    double *rho = unit, *grad = rho + nin * dim * np, *vpot = grad + 3 * nin * dim * np, *vec = vpot + nin * dim * np;
-    for (int64_t j = 0; j < dim; j++) {
-        const int64_t t = j / nc, q = j % nc;
-        if (q < 4) {
-            double *one = q ? grad + ((t * dim + j) * 3 + q - 1) * np : rho + (t * dim + j) * np;
-            for (int64_t p = 0; p < np; p++)
-                one[p] = 1.0;
-        }
-    }
-    gdft_xc_rvec(k->h0, k->rr, k->rs, k->ss, ground, nin, dim, np, sign, rho, grad, nthreads, vpot, vec);
-#pragma omp parallel for collapse(2) num_threads(nthreads) schedule(static) if (nthreads > 1)
-    for (int64_t u = 0; u < dim; u++)
-        for (int64_t j = 0; j < dim; j++) {
-            const int64_t uc = u % nc, jc = j % nc, s = u / nc, t = j / nc;
-            double *dst = map + (u * dim + j) * np;
-            if (uc < 4 && jc < 4) {
-                const int64_t at = s * dim + j;
-                const double *src = uc ? vec + (at * 3 + uc - 1) * np : vpot + at * np;
-                memcpy(dst, src, (size_t)np * sizeof(double));
-            } else if (nc == 5) {
-                memset(dst, 0, (size_t)np * sizeof(double));
-                const double bfac = nin == 1 ? sign : 0.0;
-                if (uc == 4 && jc == 4) {
-                    const double *t_st = k->tt + (s + t) * np;
-                    const double *t_sb = bfac != 0.0 ? k->tt + (s + 1) * np : NULL;
-                    for (int64_t p = 0; p < np; p++)
-                        dst[p] = t_st[p] + (t_sb ? bfac * t_sb[p] : 0.0);
-                } else if (uc == 4 && jc == 0) {
-                    const double *r_ts = k->rt + (t * 2 + s) * np;
-                    const double *r_bs = bfac != 0.0 ? k->rt + (1 * 2 + s) * np : NULL;
-                    for (int64_t p = 0; p < np; p++)
-                        dst[p] = r_ts[p] + (r_bs ? bfac * r_bs[p] : 0.0);
-                } else if (uc == 0 && jc == 4) {
-                    const double *r_st = k->rt + (s * 2 + t) * np;
-                    const double *r_sb = bfac != 0.0 ? k->rt + (s * 2 + 1) * np : NULL;
-                    for (int64_t p = 0; p < np; p++)
-                        dst[p] = r_st[p] + (r_sb ? bfac * r_sb[p] : 0.0);
-                } else if (uc == 4 && jc >= 1 && jc <= 3) {
-                    const int x = (int)(jc - 1);
-                    const double *ga = ground + (t * 3 + x) * np, *gb = ground + ((1 - t) * 3 + x) * np;
-                    const double *st_ss = k->st + ((2 * t) * 2 + s) * np;
-                    const double *st_ab = k->st + (1 * 2 + s) * np;
-                    if (bfac == 0.0) {
-                        for (int64_t p = 0; p < np; p++)
-                            dst[p] = 2.0 * st_ss[p] * ga[p] + st_ab[p] * gb[p];
-                    } else {
-                        const double *st_bb = k->st + (2 * 2 + s) * np;
-                        for (int64_t p = 0; p < np; p++)
-                            dst[p] = (2.0 * st_ss[p] + bfac * st_ab[p]) * ga[p]
-                                + (st_ab[p] + bfac * 2.0 * st_bb[p]) * gb[p];
+#pragma omp parallel num_threads(nth)
+    {
+#ifdef _OPENMP
+        const int tid = omp_get_thread_num();
+#else
+        const int tid = 0;
+#endif
+        const gdft_mark tm = gdft_arena_mark();
+        const int64_t ksz = 24 * blk;
+        double *kb = gdft_take((size_t)ksz * sizeof(double));
+        double *unit = gdft_take((size_t)(8 * nin * dim * blk) * sizeof(double));
+        const int ok = kb && unit;
+        if (!ok)
+            fail_pad[tid * 16] = 1;
+        double *h0b = kb, *rrb = ok ? h0b + 3 * blk : NULL, *rsb = ok ? rrb + 3 * blk : NULL;
+        double *ssb = ok ? rsb + 6 * blk : NULL, *gb = ok ? ssb + 6 * blk : NULL;
+#pragma omp for schedule(static)
+        for (int64_t ti = 0; ti < ntile; ti++) {
+            if (!ok)
+                continue;
+            const int64_t p0 = ti * blk;
+                const int64_t bl = np - p0 < blk ? np - p0 : blk;
+                for (int a = 0; a < 3; a++) {
+                    memcpy(h0b + a * bl, k->h0 + a * np + p0, (size_t)bl * sizeof(double));
+                    memcpy(rrb + a * bl, k->rr + a * np + p0, (size_t)bl * sizeof(double));
+                }
+                for (int a = 0; a < 6; a++) {
+                    memcpy(rsb + a * bl, k->rs + a * np + p0, (size_t)bl * sizeof(double));
+                    memcpy(ssb + a * bl, k->ss + a * np + p0, (size_t)bl * sizeof(double));
+                    memcpy(gb + a * bl, ground + a * np + p0, (size_t)bl * sizeof(double));
+                }
+                memset(unit, 0, (size_t)(8 * nin * dim * bl) * sizeof(double));
+                double *rho = unit, *grad = rho + nin * dim * bl;
+                double *vpot = grad + 3 * nin * dim * bl, *vec = vpot + nin * dim * bl;
+                for (int64_t j = 0; j < dim; j++) {
+                    const int64_t t = j / nc, q = j % nc;
+                    if (q < 4) {
+                        double *one = q ? grad + ((t * dim + j) * 3 + q - 1) * bl : rho + (t * dim + j) * bl;
+                        for (int64_t p = 0; p < bl; p++)
+                            one[p] = 1.0;
                     }
-                } else if (uc >= 1 && uc <= 3 && jc == 4) {
-                    const int x = (int)(uc - 1);
-                    const double *ga = ground + (s * 3 + x) * np, *gb = ground + ((1 - s) * 3 + x) * np;
-                    const double *st_ss = k->st + ((2 * s) * 2 + t) * np;
-                    const double *st_ab = k->st + (1 * 2 + t) * np;
-                    if (bfac == 0.0) {
-                        for (int64_t p = 0; p < np; p++)
-                            dst[p] = 2.0 * st_ss[p] * ga[p] + st_ab[p] * gb[p];
-                    } else {
-                        const double *st_sb = k->st + ((2 * s) * 2 + 1) * np;
-                        const double *st_abb = k->st + (1 * 2 + 1) * np;
-                        for (int64_t p = 0; p < np; p++)
-                            dst[p] = 2.0 * (st_ss[p] + bfac * st_sb[p]) * ga[p]
-                                + (st_ab[p] + bfac * st_abb[p]) * gb[p];
+                }
+                gdft_xc_rvec(h0b, rrb, rsb, ssb, gb, nin, dim, bl, sign, rho, grad, 1, vpot, vec);
+                for (int64_t u = 0; u < dim; u++) {
+                    for (int64_t j = 0; j < dim; j++) {
+                        const int64_t uc = u % nc, jc = j % nc, s = u / nc, t = j / nc;
+                        double *dst = map + (u * dim + j) * np + p0;
+                        if (uc < 4 && jc < 4) {
+                            const int64_t at = s * dim + j;
+                            const double *src = uc ? vec + (at * 3 + uc - 1) * bl : vpot + at * bl;
+                            memcpy(dst, src, (size_t)bl * sizeof(double));
+                        } else if (nc == 5) {
+                            memset(dst, 0, (size_t)bl * sizeof(double));
+                            const double bfac = nin == 1 ? sign : 0.0;
+                            if (uc == 4 && jc == 4) {
+                                const double *t_st = k->tt + (s + t) * np + p0;
+                                const double *t_sb = bfac != 0.0 ? k->tt + (s + 1) * np + p0 : NULL;
+                                for (int64_t p = 0; p < bl; p++)
+                                    dst[p] = t_st[p] + (t_sb ? bfac * t_sb[p] : 0.0);
+                            } else if (uc == 4 && jc == 0) {
+                                const double *r_ts = k->rt + (t * 2 + s) * np + p0;
+                                const double *r_bs = bfac != 0.0 ? k->rt + (2 + s) * np + p0 : NULL;
+                                for (int64_t p = 0; p < bl; p++)
+                                    dst[p] = r_ts[p] + (r_bs ? bfac * r_bs[p] : 0.0);
+                            } else if (uc == 0 && jc == 4) {
+                                const double *r_st = k->rt + (s * 2 + t) * np + p0;
+                                const double *r_sb = bfac != 0.0 ? k->rt + (s * 2 + 1) * np + p0 : NULL;
+                                for (int64_t p = 0; p < bl; p++)
+                                    dst[p] = r_st[p] + (r_sb ? bfac * r_sb[p] : 0.0);
+                            } else if (uc == 4 && jc >= 1 && jc <= 3) {
+                                const int x = (int)(jc - 1);
+                                const double *ga = gb + (t * 3 + x) * bl, *gb_p = gb + ((1 - t) * 3 + x) * bl;
+                                const double *st_ss = k->st + ((2 * t) * 2 + s) * np + p0;
+                                const double *st_ab = k->st + (2 + s) * np + p0;
+                                if (bfac == 0.0) {
+                                    for (int64_t p = 0; p < bl; p++)
+                                        dst[p] = 2.0 * st_ss[p] * ga[p] + st_ab[p] * gb_p[p];
+                                } else {
+                                    const double *st_bb = k->st + (4 + s) * np + p0;
+                                    for (int64_t p = 0; p < bl; p++)
+                                        dst[p] = (2.0 * st_ss[p] + bfac * st_ab[p]) * ga[p]
+                                            + (st_ab[p] + bfac * 2.0 * st_bb[p]) * gb_p[p];
+                                }
+                            } else if (uc >= 1 && uc <= 3 && jc == 4) {
+                                const int x = (int)(uc - 1);
+                                const double *ga = gb + (s * 3 + x) * bl, *gb_p = gb + ((1 - s) * 3 + x) * bl;
+                                const double *st_ss = k->st + ((2 * s) * 2 + t) * np + p0;
+                                const double *st_ab = k->st + (2 + t) * np + p0;
+                                if (bfac == 0.0) {
+                                    for (int64_t p = 0; p < bl; p++)
+                                        dst[p] = 2.0 * st_ss[p] * ga[p] + st_ab[p] * gb_p[p];
+                                } else {
+                                    const double *st_sb = k->st + ((2 * s) * 2 + 1) * np + p0;
+                                    const double *st_abb = k->st + 3 * np + p0;
+                                    for (int64_t p = 0; p < bl; p++)
+                                        dst[p] = 2.0 * (st_ss[p] + bfac * st_sb[p]) * ga[p]
+                                            + (st_ab[p] + bfac * st_abb[p]) * gb_p[p];
+                                }
+                            }
+                        }
                     }
                 }
             }
-        }
-    gdft_arena_free(umark);
-    return 0;
+        gdft_arena_free(tm);
+    }
+    int failed = 0;
+    for (int t = 0; t < nth; t++)
+        failed |= fail_pad[t * 16];
+    gdft_arena_free(fmk);
+    return failed ? -1 : 0;
 }
 
 static int kernel_setup(td_op *op) {
@@ -479,11 +523,11 @@ int td_op_init_window(td_op *op, const gdft_wfn *w, const gdft_job *job, const g
     op->right = malloc((size_t)(cap * n * o) * sizeof(double));
     op->sym = malloc((size_t)(cap * nn) * sizeof(double));
     op->coul = malloc((size_t)(cap * nn) * sizeof(double));
-    op->ex = malloc((size_t)(2 * cap * nn) * sizeof(double));
+    op->ex = malloc((size_t)(cap * nn) * sizeof(double));
     op->tmp = malloc((size_t)(2 * nn) * sizeof(double));
-    op->xcout = malloc((size_t)(cap * o * n) * sizeof(double));
+    op->xcout = NULL;
     op->mo = malloc((size_t)(4 * cap * dim) * sizeof(double));
-    if (!op->occ || !op->virt || !op->gaps || !op->left || !op->right || !op->sym || !op->coul || !op->ex || !op->tmp || !op->xcout || !op->mo)
+    if (!op->occ || !op->virt || !op->gaps || !op->left || !op->right || !op->sym || !op->coul || !op->ex || !op->tmp || !op->mo)
         return -1;
     for (int64_t r = 0; r < n; r++) {
         for (int64_t i = 0; i < o; i++)
@@ -689,9 +733,9 @@ int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired
     for (int64_t first = 0; first < cnt; first += op->cap) {
         const int64_t len = cnt - first < op->cap ? cnt - first : op->cap;
         const double *x = vecs + first * dim;
-        /* left = X C_virt^T (o, n) and right = left^T (n, o) — avoids len redundant n*o*v sgemms! */
         bl->dgemm(101, 111, 112, len * o, n, v, 1.0, x, v, op->virt, v, 0.0, op->left, n);
-#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (op->nthreads > 1 && len > 1)
+        const int nth = op->nthreads > 1 ? op->nthreads : 1;
+#pragma omp parallel for num_threads(nth) schedule(static)
         for (int64_t c = 0; c < len; c++) {
             const double *restrict lc = op->left + c * o * n;
             double *restrict rc = op->right + c * n * o;
@@ -699,35 +743,44 @@ int td_apply(td_op *op, int64_t cnt, const double *vecs, int triplet, int paired
                 for (int64_t i = 0; i < o; i++)
                     rc[r * o + i] = lc[i * n + r];
         }
-        if (with_j || !op->w->dfb) {
-            const int par_c = op->nthreads > 1 && len > 1;
-            const int sv_c = (par_c && bl->get_threads) ? bl->get_threads() : 0;
-            if (par_c && bl->set_threads)
+        if (with_j || with_xc || !op->w->dfb) {
+            const int sv_c = (nth > 1 && bl->get_threads) ? bl->get_threads() : 0;
+            if (nth > 1 && bl->set_threads)
                 bl->set_threads(1);
-#pragma omp parallel for num_threads(op->nthreads) schedule(static) if (par_c)
+            int sym_oom = 0;
+#pragma omp parallel for num_threads(nth) schedule(static) reduction(| : sym_oom)
             for (int64_t c = 0; c < len; c++) {
                 const gdft_mark cm = gdft_arena_mark();
                 double *tmp_c = gdft_take((size_t)nn * sizeof(double));
-                bl->dgemm(101, 111, 111, n, n, o, 1.0, op->occ, o, op->left + c * o * n, n, 0.0, tmp_c, n);
-                double *restrict sc = op->sym + c * nn;
-                for (int64_t a = 0; a < n; a++)
-                    for (int64_t b = 0; b < n; b++)
-                        sc[a * n + b] = 0.5 * ((double)tmp_c[a * n + b] + (double)tmp_c[b * n + a]);
+                if (!tmp_c) {
+                    sym_oom = 1;
+                } else {
+                    bl->dgemm(101, 111, 111, n, n, o, 1.0, op->occ, o, op->left + c * o * n, n, 0.0, tmp_c, n);
+                    double *restrict sc = op->sym + c * nn;
+                    for (int64_t a = 0; a < n; a++)
+                        for (int64_t b = 0; b < n; b++)
+                            sc[a * n + b] = 0.5 * (tmp_c[a * n + b] + tmp_c[b * n + a]);
+                }
                 gdft_arena_free(cm);
             }
-            if (par_c && bl->set_threads && sv_c > 0)
+            if (nth > 1 && bl->set_threads && sv_c > 0)
                 bl->set_threads(sv_c);
+            if (sym_oom)
+                return -1;
         }
         if ((with_j || with_k) && two_elec(op, len, with_j, with_k))
             return -1;
         if (with_xc) {
-            const double *occ[1] = { op->occ }, *left[1] = { op->left };
-            double *out[1] = { op->xcout };
-            const int64_t no[1] = { o };
-            if (gdft_xc_resp(&op->m->xc_basis, &op->grid->xc_grid, bl, op->job->func->level, 1, occ, no, len, left,
-                    op->map[triplet], op->nthreads, RESP_BATCH, out))
+            const gdft_mark xmk = gdft_arena_mark();
+            double *fx_ao = gdft_take((size_t)(len * nn) * sizeof(double));
+            if (!fx_ao || gdft_xc_resp_ao(&op->m->xc_basis, &op->grid->xc_grid, bl, op->job->func->level, 1, len,
+                    op->sym, op->map[triplet], op->nthreads, len, fx_ao)) {
+                gdft_arena_free(xmk);
                 return -1;
-            bl->dgemm(101, 111, 111, len * o, v, n, 1.0, op->xcout, n, op->virt, v, 0.0, xc, v);
+            }
+            for (int64_t c = 0; c < len; c++)
+                ao_mo_xform(op, fx_ao + c * nn, 0, xc + c * dim);
+            gdft_arena_free(xmk);
         }
         const int use_mo_k = with_k && op->w->dfb && op->hyb != 0.0 && op->b_oo != NULL && op->b_ov != NULL;
         const int has_lr_k = with_k && op->w->dfb && op->hyb_lr != 0.0 && op->w->df_lr.store != NULL;
