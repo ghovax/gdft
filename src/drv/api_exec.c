@@ -305,6 +305,143 @@ int gdft_exec_scf(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_
     return rc;
 }
 
+static int api_compute_schwarz(const gdft_job *job, const gdft_mol *m, double *schwarz);
+
+/* True when a converged parent mf can populate gdft_wfn directly without re-running SCF. */
+static int api_mf_reusable(const gdft_job *job, const gdft_mol *m, const gdft_mf_res *mf) {
+    if (!job || !m || !mf || !mf->converged || !mf->mo_coeff || !mf->mo_energy || !mf->dm)
+        return 0;
+    if (mf->nao != m->nao || mf->nmo <= 0 || mf->nmo > m->nao || job->ref != NULL)
+        return 0;
+    if (m->nspin == 1)
+        return !mf->unres;
+    return mf->unres && mf->mo_coeff_b && mf->mo_energy_b && mf->dm_b;
+}
+
+/* Populate a gdft_warm density guess from a converged parent mf when available. */
+static void api_mf_warm(const gdft_mf_res *mf, int nao, int nspin, gdft_warm *warm) {
+    memset(warm, 0, sizeof(*warm));
+    if (!mf || !mf->converged || !mf->dm || mf->nao != nao)
+        return;
+    const size_t nn = (size_t)nao * (size_t)nao;
+    const size_t ns = (nspin == 2) ? 2 : 1;
+    warm->dens = malloc(ns * nn * sizeof(double));
+    if (!warm->dens)
+        return;
+    warm->size = (int64_t)(ns * nn);
+    memcpy(warm->dens, mf->dm, nn * sizeof(double));
+    if (nspin == 2)
+        memcpy(warm->dens + nn, mf->dm_b ? mf->dm_b : mf->dm, nn * sizeof(double));
+}
+
+/* Construct a complete gdft_wfn directly from a converged parent mf without re-running SCF. */
+static int api_mf_wfn(gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_mf_res *mf,
+    int need_df, int need_df_lr, int need_df_ri, gdft_res *res) {
+    memset(w, 0, sizeof(*w));
+    const int64_t n = m->nao, nn = n * n, nmo = mf->nmo;
+    const int ns = m->nspin;
+    double *C_d = calloc((size_t)(ns * nn), sizeof(double));
+    double *eps_d = calloc((size_t)(ns * n), sizeof(double));
+    double *C_f = calloc((size_t)(ns * n * nmo), sizeof(double));
+    double *D_d = calloc((size_t)(ns * nn), sizeof(double));
+    double *Dt_d = (ns == 2) ? calloc((size_t)nn, sizeof(double)) : D_d;
+    double *D_f = calloc((size_t)nn, sizeof(double));
+    double *Ds_f = calloc((size_t)(ns * nn), sizeof(double));
+    double *C_occ = calloc((size_t)(ns * nn), sizeof(double));
+    double *schwarz = calloc((size_t)((int64_t)m->nbas * m->nbas), sizeof(double));
+    if (!C_d || !eps_d || !C_f || !D_d || !Dt_d || !D_f || !Ds_f || !C_occ || !schwarz) {
+        if (Dt_d != D_d)
+            free(Dt_d);
+        free(C_d), free(eps_d), free(C_f), free(D_d), free(D_f), free(Ds_f), free(C_occ), free(schwarz);
+        return -1;
+    }
+    for (int s = 0; s < ns; s++) {
+        const double *cs = (s == 0) ? mf->mo_coeff : mf->mo_coeff_b;
+        const double *es = (s == 0) ? mf->mo_energy : mf->mo_energy_b;
+        const double *ds = (s == 0) ? mf->dm : mf->dm_b;
+        memcpy(C_f + (int64_t)s * n * nmo, cs, (size_t)(n * nmo) * sizeof(double));
+        for (int64_t r = 0; r < n; r++)
+            memcpy(C_d + (int64_t)s * nn + r * n, cs + r * nmo, (size_t)nmo * sizeof(double));
+        memcpy(eps_d + (int64_t)s * nmo, es, (size_t)nmo * sizeof(double));
+        memcpy(D_d + (int64_t)s * nn, ds, (size_t)nn * sizeof(double));
+        const int64_t no = m->nel[s];
+        double *co = C_occ + (int64_t)s * n * m->nocc;
+        for (int64_t r = 0; r < n; r++)
+            for (int64_t k = 0; k < no && k < nmo; k++)
+                co[r * no + k] = cs[r * nmo + k];
+    }
+    if (ns == 2) {
+        for (int64_t i = 0; i < nn; i++)
+            Dt_d[i] = D_d[i] + D_d[nn + i];
+    }
+    memcpy(D_f, Dt_d, (size_t)nn * sizeof(double));
+    memcpy(Ds_f, D_d, (size_t)(ns * nn) * sizeof(double));
+
+    w->n = n;
+    w->nmo = nmo;
+    w->C = C_d;
+    w->eps = eps_d;
+    w->D = Dt_d;
+    w->schwarz = schwarz;
+    w->C_f = C_f;
+    w->D_f = D_f;
+    w->C_occ = C_occ;
+    w->Ds = D_d;
+    w->Ds_f = Ds_f;
+    w->tbls = (gdft_tbls) { m->natm, m->nbas, n, m->atm, m->bas, m->env, m->ao_offs, m->sh_atm };
+
+    if (api_compute_schwarz(job, m, schwarz) != 0) {
+        gdft_wfn_free(w, job);
+        memset(w, 0, sizeof(*w));
+        return -1;
+    }
+    const int use_ri = (need_df_ri && job->aux_ri && job->naux_ri > 0);
+    if (need_df || !use_ri) {
+        w->dfb = gdft_dfit_init(&w->df, job, m, schwarz, NULL);
+        if (!w->dfb) {
+            gdft_wfn_free(w, job);
+            memset(w, 0, sizeof(*w));
+            return -1;
+        }
+    }
+    if (need_df_lr && job->func && job->func->hyb_lr != 0.0 && job->func->omega > 0.0) {
+        if (!gdft_dfit_init(&w->df_lr, job, m, schwarz, &(gdft_dfit_opts) { .omega = job->func->omega })) {
+            gdft_wfn_free(w, job);
+            memset(w, 0, sizeof(*w));
+            return -1;
+        }
+    }
+    if (use_ri) {
+        if (!gdft_dfit_init(&w->df_ri, job, m, schwarz,
+                &(gdft_dfit_opts) { .mode = GDFT_DFIT_LAZY_RI, .aux = job->aux_ri, .naux = job->naux_ri })) {
+            gdft_wfn_free(w, job);
+            memset(w, 0, sizeof(*w));
+            return -1;
+        }
+        if (!w->dfb)
+            w->dfb = w->df_ri.store;
+    }
+    if (job->eps > 1.0) {
+        w->solv = gdft_solv_open(job, m);
+        const gdft_mark sm = gdft_arena_mark();
+        double *v_solv = gdft_take((size_t)nn * sizeof(double));
+        double e_solv = 0.0;
+        int src_s = (!w->solv || !v_solv) ? -1 : gdft_solv_fock(w->solv, m, Dt_d, v_solv, &e_solv);
+        gdft_arena_free(sm);
+        if (src_s != 0) {
+            gdft_wfn_free(w, job);
+            memset(w, 0, sizeof(*w));
+            return -1;
+        }
+    }
+    if (res) {
+        res->energy = mf->e_tot;
+        res->scf_unconv = 0;
+        res->nmo = nmo;
+    }
+    return 0;
+}
+
 int gdft_exec_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_mf_res *mf,
     const gdft_grad_cfg *cfg, gdft_grad_res *out, gdft_diag *diag) {
     if (!out)
@@ -340,7 +477,57 @@ int gdft_exec_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     }
     gdft_res res = { 0 };
     res.grad = out->grad;
-    int jrc = (mol->n_tv > 0) ? gdft_pbc_run(&ctx.job, GDFT_FORCE, &res) : gdft_job_run(&ctx.job, GDFT_FORCE, NULL, &res);
+    int jrc = 0;
+    if (mol->n_tv > 0) {
+        jrc = gdft_pbc_run(&ctx.job, GDFT_FORCE, &res);
+    } else if (mf && mf->converged && ctx.job.func && ctx.job.func->mp2_wt == 0.0) {
+        const gdft_blas *bl_s = ctx.job.bl;
+        gdft_blas_clamp_enter(bl_s);
+        gdft_pin_threads(ctx.job.nthreads);
+        gdft_mol m;
+        if (gdft_mol_init(&m, &ctx.job) == 0 && api_mf_reusable(&ctx.job, &m, mf)) {
+            gdft_grid grid = { 0 };
+            int grid_live = 0;
+            if (ctx.job.func->is_dft) {
+                gdft_grid_init_job(&grid, &m, &ctx.job, ctx.job.func->level > 0 ? 1 : 0, ctx.job.nthreads);
+                grid_live = 1;
+            }
+            gdft_wfn w = { 0 };
+            double mark = 0.0;
+            jrc = api_mf_wfn(&w, &ctx.job, &m, mf, 1, 1, 0, &res);
+            if (!jrc)
+                jrc = gdft_grad_run(&w, &ctx.job, &m, grid_live ? &grid : NULL, &res, &mark);
+            if (!jrc && ctx.job.smd)
+                jrc = gdft_smd_cds(&ctx.job, &m, NULL, res.grad);
+            if (!jrc && ctx.job.disp)
+                jrc = gdft_disp_d3(&ctx.job, &m, NULL, res.grad);
+            if (!jrc && ctx.job.root > 0)
+                jrc = gdft_td_run(&w, &ctx.job, &m, grid_live ? &grid : NULL, !ctx.job.root_tda, &res);
+            if (!jrc && res.grad) {
+                res.grad_max = 0.0;
+                for (int i = 0; i < 3 * m.natm; i++)
+                    res.grad_max = fmax(res.grad_max, fabs(res.grad[i]));
+            }
+            gdft_wfn_free(&w, &ctx.job);
+            if (grid_live)
+                gdft_grid_free(&grid);
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+        } else {
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+            gdft_warm warm = { 0 };
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+            jrc = gdft_job_run(&ctx.job, GDFT_FORCE, warm.dens ? &warm : NULL, &res);
+            free(warm.dens);
+        }
+    } else {
+        gdft_warm warm = { 0 };
+        if (mf)
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+        jrc = gdft_job_run(&ctx.job, GDFT_FORCE, warm.dens ? &warm : NULL, &res);
+        free(warm.dens);
+    }
     exec_ctx_free(&ctx);
     if (jrc != 0) {
         gdft_grad_res_free(out);
@@ -382,7 +569,51 @@ static int exec_hess_core(exec_ctx *ctx, const gdft_mol_spec *mol, const gdft_mf
     res.grad = out->grad;
     res.freq = &freq;
 
-    int jrc = gdft_job_run(&ctx->job, GDFT_FREQ, NULL, &res);
+    int jrc = 0;
+    if (mf && mf->converged && ctx->job.post_hf == 0 && ctx->job.root == 0 && ctx->job.func
+        && ctx->job.func->mp2_wt == 0.0) {
+        const gdft_blas *bl_s = ctx->job.bl;
+        gdft_blas_clamp_enter(bl_s);
+        gdft_pin_threads(ctx->job.nthreads);
+        gdft_mol m;
+        if (gdft_mol_init(&m, &ctx->job) == 0 && api_mf_reusable(&ctx->job, &m, mf)) {
+            gdft_grid grid = { 0 };
+            int grid_live = 0;
+            if (ctx->job.func->is_dft) {
+                gdft_grid_init_job(&grid, &m, &ctx->job, ctx->job.func->level > 0 ? 1 : 0, ctx->job.nthreads);
+                grid_live = 1;
+            }
+            gdft_wfn w = { 0 };
+            double mark = 0.0;
+            jrc = api_mf_wfn(&w, &ctx->job, &m, mf, 1, 1, 0, &res);
+            if (!jrc)
+                jrc = gdft_grad_run(&w, &ctx->job, &m, grid_live ? &grid : NULL, &res, &mark);
+            if (!jrc && ctx->job.smd)
+                jrc = gdft_smd_cds(&ctx->job, &m, NULL, res.grad);
+            if (!jrc && ctx->job.disp)
+                jrc = gdft_disp_d3(&ctx->job, &m, NULL, res.grad);
+            if (!jrc)
+                jrc = gdft_hess_run(&w, &ctx->job, &m, grid_live ? &grid : NULL, res.freq);
+            gdft_wfn_free(&w, &ctx->job);
+            if (grid_live)
+                gdft_grid_free(&grid);
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+        } else {
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+            gdft_warm warm = { 0 };
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+            jrc = gdft_job_run(&ctx->job, GDFT_FREQ, warm.dens ? &warm : NULL, &res);
+            free(warm.dens);
+        }
+    } else {
+        gdft_warm warm = { 0 };
+        if (mf)
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+        jrc = gdft_job_run(&ctx->job, GDFT_FREQ, warm.dens ? &warm : NULL, &res);
+        free(warm.dens);
+    }
     if (jrc != 0) {
         gdft_hess_res_free(out);
         exec_ctx_free(ctx);
@@ -542,7 +773,36 @@ int gdft_exec_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_
     }
 
     gdft_res res = { 0 };
-    int jrc = gdft_job_run(&ctx.job, GDFT_SP, NULL, &res);
+    int jrc = 0;
+    if (mf && mf->converged) {
+        const gdft_blas *bl_s = ctx.job.bl;
+        gdft_blas_clamp_enter(bl_s);
+        gdft_pin_threads(ctx.job.nthreads);
+        gdft_mol m;
+        if (gdft_mol_init(&m, &ctx.job) == 0 && api_mf_reusable(&ctx.job, &m, mf)) {
+            gdft_wfn w = { 0 };
+            double e_corr = 0.0;
+            jrc = api_mf_wfn(&w, &ctx.job, &m, mf, 0, 0, 1, &res);
+            if (!jrc)
+                jrc = gdft_mp2_run(&w, &ctx.job, &m, &e_corr);
+            if (!jrc) {
+                res.e_corr = e_corr;
+                res.energy = mf->e_tot + e_corr;
+            }
+            gdft_wfn_free(&w, &ctx.job);
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+        } else {
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+            gdft_warm warm = { 0 };
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+            jrc = gdft_job_run(&ctx.job, GDFT_SP, warm.dens ? &warm : NULL, &res);
+            free(warm.dens);
+        }
+    } else {
+        jrc = gdft_job_run(&ctx.job, GDFT_SP, NULL, &res);
+    }
     exec_ctx_free(&ctx);
     if (jrc != 0)
         return set_diag(diag, GDFT_ERR_RUNTIME, "mp2", "MP2 execution failed");
@@ -583,8 +843,17 @@ int gdft_exec_dlpno_mp2(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const
     double mark_t = 0.0;
     double e_corr = 0.0;
     int jrc = gdft_mol_init(&m, &ctx.job);
-    if (!jrc)
-        jrc = gdft_scf_run(&w, &ctx.job, &m, NULL, NULL, 0, &sres, &mark_t);
+    if (!jrc) {
+        if (api_mf_reusable(&ctx.job, &m, mf)) {
+            jrc = api_mf_wfn(&w, &ctx.job, &m, mf, 0, 0, 1, &sres);
+        } else {
+            gdft_warm warm = { 0 };
+            if (mf)
+                api_mf_warm(mf, m.nao, m.nspin, &warm);
+            jrc = gdft_scf_run(&w, &ctx.job, &m, NULL, warm.dens ? &warm : NULL, 0, &sres, &mark_t);
+            free(warm.dens);
+        }
+    }
     if (!jrc && !sres.scf_unconv) {
         gdft_dlpno_mp2_opts opts;
         memset(&opts, 0, sizeof(opts));
@@ -636,8 +905,17 @@ int gdft_exec_dlpno_mp2_grad(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, 
     double e_corr = 0.0;
     double *grad = NULL;
     int jrc = gdft_mol_init(&m, &ctx.job);
-    if (!jrc)
-        jrc = gdft_scf_run(&w, &ctx.job, &m, NULL, NULL, 0, &sres, &mark_t);
+    if (!jrc) {
+        if (api_mf_reusable(&ctx.job, &m, mf)) {
+            jrc = api_mf_wfn(&w, &ctx.job, &m, mf, 1, 0, 1, &sres);
+        } else {
+            gdft_warm warm = { 0 };
+            if (mf)
+                api_mf_warm(mf, m.nao, m.nspin, &warm);
+            jrc = gdft_scf_run(&w, &ctx.job, &m, NULL, warm.dens ? &warm : NULL, 0, &sres, &mark_t);
+            free(warm.dens);
+        }
+    }
     if (!jrc && !sres.scf_unconv) {
         grad = calloc((size_t)(3 * m.natm), sizeof(double));
         double *g_dlp = calloc((size_t)(3 * m.natm), sizeof(double));
@@ -726,7 +1004,40 @@ int gdft_exec_cc(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_m
         res.state_cap = ns;
     }
 
-    int jrc = gdft_job_run(&ctx.job, GDFT_SP, NULL, &res);
+    int jrc = 0;
+    if (mf && mf->converged && (cfg->kind == GDFT_CC_CCSD || cfg->kind == GDFT_CC_CCSDT)) {
+        const gdft_blas *bl_s = ctx.job.bl;
+        gdft_blas_clamp_enter(bl_s);
+        gdft_pin_threads(ctx.job.nthreads);
+        gdft_mol m;
+        if (gdft_mol_init(&m, &ctx.job) == 0 && api_mf_reusable(&ctx.job, &m, mf)) {
+            gdft_wfn w = { 0 };
+            double e_corr = 0.0;
+            jrc = api_mf_wfn(&w, &ctx.job, &m, mf, 0, 0, 1, &res);
+            if (!jrc)
+                jrc = gdft_cc_run(&w, &ctx.job, &m, cfg->kind == GDFT_CC_CCSDT ? 1 : 0, &e_corr);
+            if (!jrc) {
+                res.e_corr = e_corr;
+                res.energy = mf->e_tot + e_corr;
+            }
+            gdft_wfn_free(&w, &ctx.job);
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+        } else {
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+            gdft_warm warm = { 0 };
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+            jrc = gdft_job_run(&ctx.job, GDFT_SP, warm.dens ? &warm : NULL, &res);
+            free(warm.dens);
+        }
+    } else {
+        gdft_warm warm = { 0 };
+        if (mf)
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+        jrc = gdft_job_run(&ctx.job, GDFT_SP, warm.dens ? &warm : NULL, &res);
+        free(warm.dens);
+    }
     exec_ctx_free(&ctx);
     if (jrc != 0) {
         free(states);
@@ -789,7 +1100,39 @@ int gdft_exec_td(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_m
     res.states = states;
     res.state_cap = cap;
     const gdft_work work = cfg->tda ? GDFT_TDA : GDFT_RPA;
-    int jrc = gdft_job_run(&ctx.job, work, NULL, &res);
+    int jrc = 0;
+    if (mf && mf->converged) {
+        const gdft_blas *bl_s = ctx.job.bl;
+        gdft_blas_clamp_enter(bl_s);
+        gdft_pin_threads(ctx.job.nthreads);
+        gdft_mol m;
+        if (gdft_mol_init(&m, &ctx.job) == 0 && api_mf_reusable(&ctx.job, &m, mf)) {
+            gdft_grid grid = { 0 };
+            int grid_live = 0;
+            if (ctx.job.func->is_dft) {
+                gdft_grid_init_job(&grid, &m, &ctx.job, ctx.job.func->level > 0 ? 1 : 0, ctx.job.nthreads);
+                grid_live = 1;
+            }
+            gdft_wfn w = { 0 };
+            jrc = api_mf_wfn(&w, &ctx.job, &m, mf, 1, 1, 0, &res);
+            if (!jrc)
+                jrc = gdft_td_run(&w, &ctx.job, &m, grid_live ? &grid : NULL, work == GDFT_RPA, &res);
+            gdft_wfn_free(&w, &ctx.job);
+            if (grid_live)
+                gdft_grid_free(&grid);
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+        } else {
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+            gdft_warm warm = { 0 };
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+            jrc = gdft_job_run(&ctx.job, work, warm.dens ? &warm : NULL, &res);
+            free(warm.dens);
+        }
+    } else {
+        jrc = gdft_job_run(&ctx.job, work, NULL, &res);
+    }
     exec_ctx_free(&ctx);
     if (jrc != 0) {
         free(states);
@@ -905,6 +1248,7 @@ int gdft_exec_td_xy(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdf
 
     const int use_ris_reuse = (ris != 0 && m.nspin == 1 && mf && mf->converged && mf->mo_coeff && mf->mo_energy
         && !mf->unres && mf->nao == (int)m.nao && mf->nmo > 0);
+    const int use_mf_reuse = (!use_ris_reuse && api_mf_reusable(&ctx.job, &m, mf));
     gdft_grid grid = { 0 };
     int grid_live = 0;
     gdft_wfn w = { 0 };
@@ -925,23 +1269,20 @@ int gdft_exec_td_xy(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdf
             res.energy = mf->e_tot;
             res.scf_unconv = 0;
         }
+    } else if (use_mf_reuse) {
+        if (ctx.job.func->is_dft) {
+            gdft_grid_init_job(&grid, &m, &ctx.job, ctx.job.func->level > 0 ? 1 : 0, ctx.job.nthreads);
+            grid_live = 1;
+        }
+        jrc = api_mf_wfn(&w, &ctx.job, &m, mf, 1, 1, 0, &res);
     } else {
         if (ctx.job.func->is_dft) {
             gdft_grid_init_job(&grid, &m, &ctx.job, ctx.job.func->level > 0 ? 1 : 0, ctx.job.nthreads);
             grid_live = 1;
         }
         gdft_warm td_warm = { 0 };
-        if (mf && mf->converged && mf->dm && mf->nao == (int)m.nao) {
-            const size_t nn = (size_t)m.nao * (size_t)m.nao;
-            const size_t ns_w = (m.nspin == 2) ? 2 : 1;
-            td_warm.dens = malloc(ns_w * nn * sizeof(double));
-            if (td_warm.dens) {
-                td_warm.size = (int64_t)(ns_w * nn);
-                memcpy(td_warm.dens, mf->dm, nn * sizeof(double));
-                if (m.nspin == 2)
-                    memcpy(td_warm.dens + nn, mf->dm_b ? mf->dm_b : mf->dm, nn * sizeof(double));
-            }
-        }
+        if (mf)
+            api_mf_warm(mf, m.nao, m.nspin, &td_warm);
         double mark = 0.0;
         jrc = gdft_scf_run(&w, &ctx.job, &m, grid_live ? &grid : NULL, td_warm.dens ? &td_warm : NULL, 0, &res, &mark);
         free(td_warm.dens);
@@ -968,7 +1309,7 @@ int gdft_exec_td_xy(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdf
         res.state_cap = cap;
         jrc = gdft_td_solve_xy(&w, &ctx.job, &m, grid_live ? &grid : NULL, cfg->tda ? 0 : 1, &res, x_buf, y_buf);
     }
-    if (!jrc && !use_ris_reuse && res.n_ex > 0 && mf && mf->converged && mf->mo_coeff
+    if (!jrc && !use_ris_reuse && !use_mf_reuse && res.n_ex > 0 && mf && mf->converged && mf->mo_coeff
         && mf->nao == (int)m.nao && mf->nmo == (int)w.nmo && ctx.job.ci && ctx.job.ci->ovlp) {
         const gdft_blas *bl = ctx.job.bl;
         const int64_t n = m.nao, nmo = w.nmo;
@@ -1437,7 +1778,36 @@ int gdft_exec_cas(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft_
         ctx.job.cas_conv = cfg->conv_tol;
 
     gdft_res res = { 0 };
-    int jrc = gdft_job_run(&ctx.job, GDFT_SP, NULL, &res);
+    int jrc = 0;
+    if (mf && mf->converged) {
+        const gdft_blas *bl_s = ctx.job.bl;
+        gdft_blas_clamp_enter(bl_s);
+        gdft_pin_threads(ctx.job.nthreads);
+        gdft_mol m;
+        if (gdft_mol_init(&m, &ctx.job) == 0 && api_mf_reusable(&ctx.job, &m, mf)) {
+            gdft_wfn w = { 0 };
+            double e_post = 0.0, e_corr = 0.0;
+            jrc = api_mf_wfn(&w, &ctx.job, &m, mf, 0, 0, 1, &res);
+            if (!jrc)
+                jrc = gdft_cas_run_grad(&w, &ctx.job, &m, cfg->mrci ? 1 : 0, &e_post, &e_corr, NULL);
+            if (!jrc) {
+                res.energy = e_post;
+                res.e_corr = e_corr;
+            }
+            gdft_wfn_free(&w, &ctx.job);
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+        } else {
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+            gdft_warm warm = { 0 };
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+            jrc = gdft_job_run(&ctx.job, GDFT_SP, warm.dens ? &warm : NULL, &res);
+            free(warm.dens);
+        }
+    } else {
+        jrc = gdft_job_run(&ctx.job, GDFT_SP, NULL, &res);
+    }
     exec_ctx_free(&ctx);
     if (jrc != 0)
         return set_diag(diag, GDFT_ERR_RUNTIME, "cas", "CASSCF/MRCI execution failed");
@@ -1656,7 +2026,11 @@ int gdft_exec_stab(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     ctx.job.ck_path = NULL;
     gdft_res res = { 0 };
     const gdft_work work = (cfg && cfg->opt_wfn) ? GDFT_STAB_OPT : GDFT_STAB;
-    int jrc = gdft_job_run(&ctx.job, work, NULL, &res);
+    gdft_warm warm = { 0 };
+    if (mf)
+        api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+    int jrc = gdft_job_run(&ctx.job, work, warm.dens ? &warm : NULL, &res);
+    free(warm.dens);
     if (jrc != 0) {
         gdft_ckpt_free(&ck);
         exec_ctx_free(&ctx);
@@ -1712,7 +2086,35 @@ int gdft_exec_prop(const gdft_mol_spec *mol, const gdft_scf_cfg *scf, const gdft
     gdft_res res = { 0 };
     res.prop = &prop;
     res.spec = spec;
-    int jrc = gdft_job_run(&ctx.job, GDFT_SP, NULL, &res);
+    int jrc = 0;
+    if (mf && mf->converged && cfg->flags == 0) {
+        const gdft_blas *bl_s = ctx.job.bl;
+        gdft_blas_clamp_enter(bl_s);
+        gdft_pin_threads(ctx.job.nthreads);
+        gdft_mol m;
+        if (gdft_mol_init(&m, &ctx.job) == 0 && api_mf_reusable(&ctx.job, &m, mf)) {
+            gdft_wfn w = { 0 };
+            jrc = api_mf_wfn(&w, &ctx.job, &m, mf, 0, 0, 0, &res);
+            if (!jrc)
+                jrc = gdft_prop_run(&w, &ctx.job, &m, res.prop);
+            gdft_wfn_free(&w, &ctx.job);
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+        } else {
+            gdft_mol_free(&m);
+            gdft_blas_clamp_leave(bl_s);
+            gdft_warm warm = { 0 };
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+            jrc = gdft_job_run(&ctx.job, GDFT_SP, warm.dens ? &warm : NULL, &res);
+            free(warm.dens);
+        }
+    } else {
+        gdft_warm warm = { 0 };
+        if (mf)
+            api_mf_warm(mf, mf->nao, mf->unres ? 2 : 1, &warm);
+        jrc = gdft_job_run(&ctx.job, GDFT_SP, warm.dens ? &warm : NULL, &res);
+        free(warm.dens);
+    }
     exec_ctx_free(&ctx);
     if (jrc != 0) {
         free(prop.eps), free(prop.irr), free(prop.cond), free(prop.eps_b), free(prop.irr_b), free(prop.spin), free(spec);
