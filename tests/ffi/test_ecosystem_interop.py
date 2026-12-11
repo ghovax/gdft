@@ -45,8 +45,13 @@ def test_units_codata_roundtrip() -> None:
     ureg = pint.UnitRegistry()
     ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
     assert _units.BOHR == pytest.approx(1.0 / _units.BOHR_PER_ANG, rel=1e-15)
-    assert _units.HARTREE_EV == pytest.approx(27.211386245988, rel=1e-14)
-    assert _units.SPEED_LIGHT_AU == pytest.approx(137.035999084, rel=1e-12)
+    assert _units.HARTREE_EV == pytest.approx(
+        (1.0 * ureg.hartree).to("eV").magnitude, rel=1e-14
+    )
+    assert _units.SPEED_LIGHT_AU == pytest.approx(
+        (1.0 * ureg.speed_of_light).to("bohr / atomic_unit_of_time").magnitude,
+        rel=1e-12,
+    )
     assert _units.AU_FS > 0.0 and _units.AU_GPA > 0.0 and _units.AU_DEBYE > 0.0
     assert _units.AU_KELVIN > 0.0 and _units.AU_MHZ > 0.0
 

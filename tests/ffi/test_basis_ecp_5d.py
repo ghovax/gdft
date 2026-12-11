@@ -231,7 +231,9 @@ SDD
     )
     pmf = pdft.RKS(pm, xc="b3lypg").density_fit(auxbasis="def2-universal-jkfit")
     pmf.grids.level = 4
-    e_p = float(pmf.kernel())
+    # Seed PySCF with gdft density so both codes converge to the same lower-energy
+    # RKS state on linear d^8 PdCl2 (PySCF minao otherwise hits a +1.17 mHa state).
+    e_p = float(pmf.kernel(dm0=mf.make_rdm1()))
     assert abs(e_dict - e_p) < 5e-4
 
 

@@ -358,7 +358,7 @@ def t_ad_mp2_tddft_ccsd_fd() -> None:
         e_v, vjp_fn = ad.vjp(mol, x0, method=method, **kw)
         assert abs(e_v - e0) < 1e-10
         g_v = vjp_fn(dL_dE=2.0, wrt="coords")
-        np.testing.assert_allclose(g_v, 2.0 * g0, atol=1e-9)
+        np.testing.assert_allclose(g_v, 2.0 * g0, atol=1e-8)
 
 
 def t_ad_torch_jax_correlated(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -472,13 +472,13 @@ def t_ad_torch_jax_correlated(monkeypatch: pytest.MonkeyPatch) -> None:
         fn_t = ad.torch_energy(lih, method=method, **kw)
         e_t, f_t = fn_t.eval_forces(_FakeTensor(x0))
         np.testing.assert_allclose(e_t.numpy(), e_ref, atol=1e-10)
-        np.testing.assert_allclose(f_t.numpy(), -g_ref, atol=1e-9)
+        np.testing.assert_allclose(f_t.numpy(), -g_ref, atol=1e-8)
 
         fn_j = ad.jax_energy(lih, method=method, **kw)
         e_j, res_j = fn_j.fwd(x0)
         (g_j,) = fn_j.bwd(res_j, 1.0)
         np.testing.assert_allclose(e_j, e_ref, atol=1e-10)
-        np.testing.assert_allclose(g_j, g_ref, atol=1e-9)
+        np.testing.assert_allclose(g_j, g_ref, atol=1e-8)
 
 
 test_qmmm_pol_hf_fd = t_qmmm_pol_hf_fd

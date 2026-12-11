@@ -46,7 +46,10 @@ def test_codata_pint_parity() -> None:
     assert _units.AU_GPA == pytest.approx(
         (1.0 * ureg.hartree / ureg.bohr**3).to("GPa").magnitude, rel=1e-7
     )
-    assert _units.SPEED_LIGHT_AU == pytest.approx(137.035999084, rel=1e-12)
+    assert _units.SPEED_LIGHT_AU == pytest.approx(
+        (1.0 * ureg.speed_of_light).to("bohr / atomic_unit_of_time").magnitude,
+        rel=1e-12,
+    )
 
 
 @pytest.mark.parametrize(

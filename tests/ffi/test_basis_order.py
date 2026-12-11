@@ -66,7 +66,9 @@ def test_diffuse_after_pol_sp_order(cart: bool) -> None:
 def test_mo_orthonorm_pyscf_ovlp(geom: str, basis: str) -> None:
     """Verify gdft MO coefficients are orthonormal under PySCF overlap matrix."""
     pm = pgto.M(atom=geom, basis=basis, cart=False, verbose=0)
-    gm = gdft.M(atom=geom, basis=basis, cart=False)
+    coords_bohr = pm.atom_coords(unit="Bohr")
+    bohr_atom = [(pm.atom_symbol(i), coords_bohr[i]) for i in range(pm.natm)]
+    gm = gdft.M(atom=bohr_atom, unit="Bohr", basis=basis, cart=False)
     mf = gdft.scf.RHF(gm)
     mf.kernel()
     assert mf.converged
