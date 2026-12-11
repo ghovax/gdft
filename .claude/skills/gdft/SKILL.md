@@ -26,7 +26,7 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `tests/`, `tests/matri
     - Hidden tolerance relaxations (`grid_floor`, silent floors) and local magic tolerances.
     - Replace with parameter-free first-principles solvers (exact/Armijo energy & free-energy $A = E - TS$ line search, coupled ADIIS/EDIIS + trust-region SOSCF, preconditioned GMRES/PCG, Nocedal–Wright trust-region + exact secular RFO, Eisenstat–Walker forcing).
   - **Vertical-integration bypasses & leftovers:**
-    - Bypassing core drivers/primitives (`gdft_job_run`, `gdft_scf_run`, `gdft_grid_init_job`, `gdft_linalg.h`, `gdft_fft.h`, `gdft_krylov_*`, `gdft_diis_extrap`, `gdft_fock_op`) with duplicated call-site `if/else` forks or custom LU/Jacobi/Cholesky/DIIS silos.
+    - Bypassing core drivers/primitives (`gdft_job_run`, `gdft_scf_run`, `gdft_grid_init_job`, `gdft_linalg.h`, `gdft_fft.h`, `gdft_krylov_*`, `gdft_diis_extrap`, `gdft_fock_op`) with duplicated call-site `if/else` forks or ad-hoc LU/Jacobi/Cholesky/DIIS silos.
     - Stateless per-call C11 rebuilds in repeated-call APIs.
     - Leftover dead/superseded helpers, fields, wrappers, or obsolete tests (Zero-Leftovers Cleanup Gate).
   - **Silent caps, safety & concurrency bugs:**
@@ -37,7 +37,7 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `tests/`, `tests/matri
     - Hardware/memory-budget API knobs (`max_memory`, tile bytes) and wrappers shadowing external libraries (`ase`, `pint`).
     - Python hot numerics (`np.einsum`, `scipy.linalg`, Python loops), Python `_cache_*`/`chkfile` side-channels, or incomplete PySCF explicit-`dm`/ECP semantics.
   - **Naming, comment & doc hygiene:**
-    - Operational/meta-slang (`warm`, `cold`, `fast`, `slow`, `cached`, `reuse`, `fallback`, `helper`, `wrapper`, `clean`, `legacy`, `fin`, `_v2`/`_impl`/`_ext`).
+    - Operational/meta-slang (`custom`, `warm`, `cold`, `fast`, `slow`, `cached`, `reuse`, `fallback`, `helper`, `wrapper`, `clean`, `legacy`, `refined`, `fin`, `_v2`/`_impl`/`_ext`; prefer exact technical names like `xc_cb`/`xc_eval` while preserving upstream API identifiers such as `jax.custom_vjp`).
     - Prepositions/conjunctions in function names (`_and_`/`_of_`/`_for_`/`_with_`/`_to_`/`_from_`) and verbose sentence test names (`> 36` chars).
     - Numbered comments (`# 1.`, `// 1.`), `P0`/`P1`/`P2` labels (use `Critical`/`Blocking`/`Minor`), arrows in Markdown/docstrings, `\n`-joined multi-line strings (use `"""..."""`), non-canonical uppercase XC/basis strings, `"matrix cells"`/cycle meta-prose, and absolute user home paths.
 - **Compiled C11 `float64` core & zero legacy constraints:** Every hot loop and numerical contraction lives in pure C11 under `src/` in `float64` (only `src/gpu/` uses FP32 hardware primitives with Ozaki FP64 refinement), traced only via `gdft_trc.h`, with full freedom to delete or rewrite superseded designs. Use PySCF and Gaussian 16 strictly as offline oracles.
