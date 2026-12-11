@@ -387,7 +387,7 @@ def run_cell(
     )
 
 
-_PYSCF_REFS_PATH = Path(__file__).resolve().parent / "pyscf_refs.json"
+_PYSCF_REFS_DIR = Path(__file__).resolve().parent / "refs"
 
 
 def _cpu_brand() -> str:
@@ -456,19 +456,19 @@ def load_pyscf_refs(
     path: Path | None = None, *, host: str | None = None
 ) -> dict[str, dict[str, float]]:
     """Load cached PySCF reference energies and wall times for ``host`` (default: current machine)."""
-    p = path or _PYSCF_REFS_PATH
+    hid = host or host_id()
+    if path is None:
+        p = _PYSCF_REFS_DIR / f"{hid}.json"
+    elif path.is_dir():
+        p = path / f"{hid}.json"
+    else:
+        p = path
     if not p.exists():
         return {}
     raw = json.loads(p.read_text(encoding="utf-8"))
-    if not raw:
+    if not raw or not isinstance(raw, dict):
         return {}
-    hid = host or host_id()
-    if hid in raw and isinstance(raw[hid], dict):
-        return raw[hid]
-    first_val = next(iter(raw.values()))
-    if isinstance(first_val, dict) and "energy_ha" in first_val:
-        return raw
-    return {}
+    return raw
 
 
 def _eval_pyscf_cell(
@@ -507,24 +507,24 @@ def record_pyscf_refs(
     host: str | None = None,
     merge: bool = True,
 ) -> dict[str, dict[str, float]]:
-    """Regenerate or extend tests/matrix/pyscf_refs.json for ``host`` (default: current machine)."""
+    """Regenerate or extend ``tests/matrix/refs/<host>.json`` for ``host`` (default: current machine)."""
     from pyscf import lib as pyscf_lib
 
     nthreads = int(threads) if threads > 0 else default_threads(default_workers())
     pyscf_lib.num_threads(nthreads)
 
     hid = host or host_id()
-    target_path = out_path or _PYSCF_REFS_PATH
-    all_refs: dict[str, dict[str, dict[str, float]]] = {}
-    if target_path.exists():
+    if out_path is None:
+        target_path = _PYSCF_REFS_DIR / f"{hid}.json"
+    elif out_path.is_dir():
+        target_path = out_path / f"{hid}.json"
+    else:
+        target_path = out_path
+    refs: dict[str, dict[str, float]] = {}
+    if merge and target_path.exists():
         loaded = json.loads(target_path.read_text(encoding="utf-8"))
-        if (
-            loaded
-            and isinstance(next(iter(loaded.values())), dict)
-            and "energy_ha" not in next(iter(loaded.values()))
-        ):
-            all_refs = loaded
-    refs: dict[str, dict[str, float]] = dict(all_refs.get(hid, {})) if merge else {}
+        if isinstance(loaded, dict):
+            refs = dict(loaded)
     target_cells = list(cells) if cells is not None else build_matrix()
 
     for cell in target_cells:
@@ -534,10 +534,9 @@ def record_pyscf_refs(
         if rec is not None:
             refs[key] = rec
 
-    all_refs[hid] = refs
     target_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = target_path.with_suffix(target_path.suffix + ".tmp")
-    tmp.write_text(json.dumps(all_refs, indent=2) + "\n", encoding="utf-8")
+    tmp.write_text(json.dumps(refs, indent=2) + "\n", encoding="utf-8")
     os.replace(tmp, target_path)
     return refs
 
