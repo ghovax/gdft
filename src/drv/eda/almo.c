@@ -738,8 +738,8 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
     memcpy(D_prev_j, D_frz, (size_t)nn * sizeof(double));
     memcpy(J_prev, J_frz, (size_t)nn * sizeof(double));
     double e_prev = e_frz_tot, e_cur = e_frz_tot, gmax = 1.0;
-    double vshift = cfg->level_shift > 0.0 ? cfg->level_shift : 0.0, damp = 0.0;
-    int inc_cnt = 0, diis_cnt = 0, diis_pos = 0, converged = 0, it = 0;
+    const double vshift = cfg->level_shift > 0.0 ? cfg->level_shift : 0.0;
+    int diis_cnt = 0, diis_pos = 0, converged = 0, it = 0;
     int use_coarse = use_two_grid, fine_iters = 0, inc_steps = 0;
 
     for (it = 0; it < max_it; it++) {
@@ -793,7 +793,6 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
             use_coarse = 0;
             diis_cnt = 0;
             diis_pos = 0;
-            inc_cnt = 0;
             inc_steps = 8;
             e_prev = e_cur;
             continue;
@@ -805,24 +804,7 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
             break;
         }
 
-        if (it > 0 && e_cur > e_prev + cfg->osc_de_tol) {
-            inc_cnt++;
-            if (inc_cnt >= 2) {
-                vshift = vshift < cfg->shift_step ? cfg->shift_step : fmin(vshift + cfg->shift_step, cfg->shift_max);
-                damp = damp < cfg->damp_init ? cfg->damp_init : fmin(damp + cfg->damp_step, cfg->damp_max);
-                if (inc_cnt >= 4) {
-                    diis_cnt = 0;
-                    diis_pos = 0;
-                }
-            }
-        } else if (it > 0 && e_cur <= e_prev) {
-            inc_cnt = 0;
-            if (gmax < cfg->shift_relax_grad && vshift > cfg->level_shift)
-                vshift = fmax(cfg->level_shift, 0.5 * vshift);
-            if (gmax < cfg->damp_relax_grad)
-                damp = 0.0;
-        }
-
+        const int uphill = (it > 0 && e_cur > e_prev + cfg->osc_de_tol);
         memcpy(F_use, F_cur, (size_t)nn * sizeof(double));
         if (diis_cap > 0) {
             const int slot = diis_cnt < diis_cap ? diis_cnt : diis_pos;
@@ -831,7 +813,7 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
             if (diis_cnt < diis_cap)
                 diis_cnt++;
             diis_pos = (slot + 1) % diis_cap;
-            if (diis_cnt >= 2 && damp == 0.0) {
+            if (!uphill && diis_cnt >= 2) {
                 for (int k = 0; k < diis_cnt; k++) {
                     f_ptrs[k] = diis_f + (int64_t)k * nn;
                     e_ptrs[k] = diis_e + (int64_t)k * nn;
@@ -840,10 +822,9 @@ static int almo_run_miscf(const almo_ctx *ctx, const almo_frag_map *fm, const gd
                     memcpy(F_use, F_cur, (size_t)nn * sizeof(double));
             }
         }
-        if (damp > 0.0 && it > 0) {
-            const double keep = 1.0 - damp;
+        if (uphill) {
             for (int64_t i = 0; i < nn; i++)
-                F_use[i] = keep * F_use[i] + damp * F_prev[i];
+                F_use[i] = 0.5 * (F_cur[i] + F_prev[i]);
         }
         memcpy(F_prev, F_cur, (size_t)nn * sizeof(double));
 

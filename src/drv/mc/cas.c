@@ -791,6 +791,103 @@ static int cas_orb_hvec(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, i
 }
 
 /* Second-order Augmented Hessian orbital step via matrix-free preconditioned Davidson microiterations. */
+/* Solve the subspace augmented-Hessian secular equation with exact trust-region root finding. */
+static int cas_ah_subspace_solve(const gdft_blas *bl, int m, int max_sub, const double *Hproj,
+    const double *v_g, double h_trust, double *hsub, double *eval, double *c_out, double *mu_out) {
+    for (int a = 0; a < m; a++)
+        for (int b = 0; b < m; b++)
+            hsub[a * m + b] = Hproj[a * max_sub + b];
+    if (gdft_eigh(bl, m, hsub, eval))
+        return -1;
+    double gt[CAS_AH_MAXSUB];
+    double g2 = 0.0;
+    for (int k = 0; k < m; k++) {
+        double dot = 0.0;
+        const double *qk = hsub + (size_t)k * (size_t)m;
+        for (int a = 0; a < m; a++)
+            dot += qk[a] * v_g[a];
+        gt[k] = dot;
+        g2 += dot * dot;
+    }
+    if (g2 <= 0.0) {
+        memset(c_out, 0, (size_t)m * sizeof(double));
+        *mu_out = 0.0;
+        return 0;
+    }
+    const double gnorm = sqrt(g2);
+    const double mu_cap = eval[0] < 0.0 ? eval[0] : 0.0;
+    double hi = mu_cap;
+    double lo = mu_cap - gnorm - 1.0;
+    for (int k = 0; k < 64; k++) {
+        double f = lo;
+        for (int j = 0; j < m; j++)
+            f += (gt[j] * gt[j]) / (eval[j] - lo);
+        if (f <= 0.0)
+            break;
+        lo = mu_cap - 2.0 * (mu_cap - lo);
+    }
+    double mu = 0.5 * (lo + hi);
+    for (int it = 0; it < 64; it++) {
+        double f = mu, df = 1.0;
+        for (int j = 0; j < m; j++) {
+            const double d = eval[j] - mu;
+            const double g2j = gt[j] * gt[j];
+            f += g2j / d;
+            df += g2j / (d * d);
+        }
+        if (fabs(f) <= 1e-13 * (1.0 + fabs(mu)) || (hi - lo) <= 1e-13 * (1.0 + fabs(mu)))
+            break;
+        if (f < 0.0) lo = mu;
+        else hi = mu;
+        const double cand = mu - f / df;
+        mu = (cand > lo && cand < hi) ? cand : 0.5 * (lo + hi);
+    }
+    double nrm2 = 0.0;
+    for (int j = 0; j < m; j++) {
+        const double d = eval[j] - mu;
+        if (fabs(d) > 1e-15) {
+            const double t = gt[j] / d;
+            nrm2 += t * t;
+        }
+    }
+    if (sqrt(nrm2) > h_trust) {
+        hi = mu;
+        lo = mu_cap - gnorm / h_trust;
+        if (lo > hi) lo = hi - gnorm / h_trust;
+        const double inv_tr = 1.0 / h_trust;
+        mu = 0.5 * (lo + hi);
+        for (int it = 0; it < 64; it++) {
+            double s2 = 0.0, s3 = 0.0;
+            for (int j = 0; j < m; j++) {
+                const double d = eval[j] - mu;
+                const double g2j = gt[j] * gt[j];
+                s2 += g2j / (d * d);
+                s3 += g2j / (d * d * d);
+            }
+            const double kn = sqrt(s2);
+            const double phi = (kn > 0.0 ? (1.0 / kn) : 1e30) - inv_tr;
+            if (fabs(phi) <= 1e-12 * inv_tr || (hi - lo) <= 1e-13 * (1.0 + fabs(mu)))
+                break;
+            if (phi > 0.0) lo = mu;
+            else hi = mu;
+            const double dphi = (s2 > 0.0) ? (-s3 / (kn * s2)) : 0.0;
+            const double cand = (dphi < 0.0) ? (mu - phi / dphi) : 0.5 * (lo + hi);
+            mu = (cand > lo && cand < hi) ? cand : 0.5 * (lo + hi);
+        }
+    }
+    memset(c_out, 0, (size_t)m * sizeof(double));
+    for (int k = 0; k < m; k++) {
+        const double d = eval[k] - mu;
+        if (fabs(d) <= 1e-15) continue;
+        const double ck = gt[k] / d;
+        const double *qk = hsub + (size_t)k * (size_t)m;
+        for (int a = 0; a < m; a++)
+            c_out[a] += ck * qk[a];
+    }
+    *mu_out = mu;
+    return 0;
+}
+
 static int cas_ah_step(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, int64_t nfit,
     const double *restrict bpq, const double *restrict b_act_rows, const double *restrict fcore,
     const double *restrict fact, const double *restrict fgen, const double *restrict rdm1,
@@ -837,7 +934,8 @@ static int cas_ah_step(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, in
         V[r] /= nrm;
 
     int m = 1;
-    double alpha = 1.0, mu_best = 0.0;
+    double mu_best = 0.0;
+    double csub[CAS_AH_MAXSUB];
     const double rtol = fmax(1e-7, 1e-3 * gnorm);
 
     for (int it = 0; it < CAS_AH_MAXIT; it++) {
@@ -860,40 +958,13 @@ static int cas_ah_step(const gdft_blas *bl, int64_t nmo, int ncore, int ncas, in
             Hproj[(m - 1) * max_sub + a] = dot;
         }
 
-        const int dim = m + 1;
-        alpha = 1.0;
-        for (int tr = 0; tr < 12; tr++) {
-            memset(hsub, 0, (size_t)dim * (size_t)dim * sizeof(double));
-            for (int a = 0; a < m; a++) {
-                hsub[0 * dim + (a + 1)] = -alpha * v_g[a];
-                hsub[(a + 1) * dim + 0] = -alpha * v_g[a];
-                for (int b = 0; b < m; b++)
-                    hsub[(a + 1) * dim + (b + 1)] = Hproj[a * max_sub + b];
-            }
-            if (gdft_eigh(bl, dim, hsub, eval))
-                return gdft_arena_free(mark), -1;
-            const double c0 = hsub[0];
-            mu_best = eval[0];
-            if (fabs(c0) < 1e-6) {
-                alpha *= 0.25;
-                continue;
-            }
-            double s2 = 0.0;
-            for (int a = 0; a < m; a++) {
-                const double ca = hsub[a + 1] / (c0 * alpha);
-                s2 += ca * ca;
-            }
-            const double knorm = sqrt(s2);
-            if (knorm <= h_trust * 1.02 || alpha < 1e-4)
-                break;
-            alpha *= fmin(0.8, h_trust / knorm);
-        }
+        if (cas_ah_subspace_solve(bl, m, max_sub, Hproj, v_g, h_trust, hsub, eval, csub, &mu_best))
+            return gdft_arena_free(mark), -1;
 
-        const double c0 = fabs(hsub[0]) > 1e-10 ? hsub[0] : (hsub[0] >= 0.0 ? 1e-10 : -1e-10);
         memset(kvec, 0, (size_t)nrot * sizeof(double));
         memset(hkvec, 0, (size_t)nrot * sizeof(double));
         for (int a = 0; a < m; a++) {
-            const double ca = hsub[a + 1] / (c0 * alpha);
+            const double ca = csub[a];
             const double *va = V + (size_t)a * (size_t)nrot;
             const double *hva = HV + (size_t)a * (size_t)nrot;
             for (int r = 0; r < nrot; r++) {

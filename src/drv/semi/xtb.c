@@ -808,21 +808,11 @@ static double xtb_scc_energy(const _xtb_ctx *c, const double *q_sh_out, const do
     return e_ies + e_3rd + e_spin;
 }
 
-static void xtb_scc_diis(const _xtb_ctx *c, int it, int nmix, double qrms, double *prev_qrms,
-    double *beta_mix, int *diis_n, double **x_hist, double **r_hist, double *x_nxt,
+static void xtb_scc_diis(const _xtb_ctx *c, int nmix, double qrms, double *prev_qrms,
+    int *diis_n, double **x_hist, double **r_hist, double *x_nxt,
     double *q_sh, double *m_sh, const double *q_sh_out, const double *m_sh_out) {
     const int nsh = c->nsh;
     const int diis_max = c->cfg.diis_max;
-    if (it > 1 && qrms > 1.5 * (*prev_qrms)) {
-        *beta_mix *= 0.5;
-        if (*beta_mix < 0.05)
-            *beta_mix = 0.05;
-        *diis_n = 0;
-    } else if (qrms < 0.5 * (*prev_qrms) && *beta_mix < 0.5) {
-        *beta_mix *= 1.1;
-        if (*beta_mix > 0.5)
-            *beta_mix = 0.5;
-    }
     *prev_qrms = qrms;
 
     int slot = *diis_n;
@@ -845,10 +835,27 @@ static void xtb_scc_diis(const _xtb_ctx *c, int it, int nmix, double qrms, doubl
             r_hist[slot][nsh + s] = m_sh_out[s] - m_sh[s];
         }
     }
-    if (gdft_diis_extrap(NULL, *diis_n, nmix, (const double *const *)x_hist, NULL,
-            (const double *const *)r_hist, NULL, *beta_mix, c->cfg.diis_reg, x_nxt, NULL) != 0) {
+    double beta = 0.5;
+    if (*diis_n >= 2) {
+        const double *xp = x_hist[slot - 1], *xc = x_hist[slot];
+        const double *rp = r_hist[slot - 1], *rc = r_hist[slot];
+        double dxdr = 0.0, dr2 = 0.0;
+        for (int i = 0; i < nmix; i++) {
+            const double dx = xc[i] - xp[i];
+            const double dr = rc[i] - rp[i];
+            dxdr += dx * dr;
+            dr2 += dr * dr;
+        }
+        if (dr2 > 0.0 && dxdr < 0.0) {
+            beta = -dxdr / dr2;
+            if (beta > 1.0) beta = 1.0;
+            if (beta < 1e-2) beta = 1e-2;
+        }
+    }
+    if (*diis_n < 2 || gdft_diis_extrap(NULL, *diis_n, nmix, (const double *const *)x_hist, NULL,
+            (const double *const *)r_hist, NULL, beta, c->cfg.diis_reg, x_nxt, NULL) != 0) {
         for (int i = 0; i < nmix; i++)
-            x_nxt[i] = x_hist[*diis_n - 1][i] + (*beta_mix) * r_hist[*diis_n - 1][i];
+            x_nxt[i] = x_hist[slot][i] + beta * r_hist[slot][i];
     }
     memcpy(q_sh, x_nxt, (size_t)nsh * sizeof(double));
     if (c->unrestricted)
@@ -965,7 +972,7 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const gdft_bcsr *S, g
 
     int diis_n = 0, it = 0, conv = 0;
     double e_el = 0.0, e_el_prev = 0.0, e_h0 = 0.0, e_scc = 0.0;
-    double beta_mix = 0.4, prev_qrms = 1e30;
+    double prev_qrms = 1e30;
     const double beta_ha = (temp_k > 0.0) ? (1.0 / (_XTB_KB_HA * temp_k)) : 0.0;
 
     for (it = 1; it <= max_iter; it++) {
@@ -1079,7 +1086,7 @@ static int xtb_scc(const gdft_blas *bl, const _xtb_ctx *c, const gdft_bcsr *S, g
             break;
         }
         e_el_prev = e_el;
-        xtb_scc_diis(c, it, nmix, qrms, &prev_qrms, &beta_mix, &diis_n, x_hist, r_hist, x_nxt,
+        xtb_scc_diis(c, nmix, qrms, &prev_qrms, &diis_n, x_hist, r_hist, x_nxt,
             q_sh, m_sh, q_sh_out, m_sh_out);
     }
 
