@@ -922,46 +922,8 @@ static int td_irrep_id(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_ABEL], int6
     return -1;
 }
 
-/* Exact cyclic Jacobi eigensolver for small symmetric matrices (k <= 6); columns of V are eigenvectors. */
-static void jacobi_small(int64_t k, double *A, double *V) {
-    memset(V, 0, (size_t)(k * k) * sizeof(double));
-    for (int64_t i = 0; i < k; i++)
-        V[i * k + i] = 1.0;
-    for (int sw = 0; sw < 50; sw++) {
-        double off = 0.0;
-        for (int64_t p = 0; p < k; p++)
-            for (int64_t q = p + 1; q < k; q++)
-                off += fabs(A[p * k + q]);
-        if (off < 1e-14)
-            break;
-        for (int64_t p = 0; p < k; p++) {
-            for (int64_t q = p + 1; q < k; q++) {
-                const double apq = A[p * k + q];
-                if (fabs(apq) < 1e-15)
-                    continue;
-                const double tau = (A[q * k + q] - A[p * k + p]) / (2.0 * apq);
-                const double t = (tau >= 0.0 ? 1.0 : -1.0) / (fabs(tau) + sqrt(1.0 + tau * tau));
-                const double c = 1.0 / sqrt(1.0 + t * t), s = t * c;
-                A[p * k + p] -= t * apq;
-                A[q * k + q] += t * apq;
-                A[p * k + q] = A[q * k + p] = 0.0;
-                for (int64_t r = 0; r < k; r++) {
-                    if (r != p && r != q) {
-                        const double arp = A[r * k + p], arq = A[r * k + q];
-                        A[r * k + p] = A[p * k + r] = c * arp - s * arq;
-                        A[r * k + q] = A[q * k + r] = s * arp + c * arq;
-                    }
-                    const double vrp = V[r * k + p], vrq = V[r * k + q];
-                    V[r * k + p] = c * vrp - s * vrq;
-                    V[r * k + q] = s * vrp + c * vrq;
-                }
-            }
-        }
-    }
-}
-
 /* Rotate degenerate MO clusters into pure Abelian irreps when allow_rot is set. */
-static void td_sym_classify_mos(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_ABEL],
+static void td_sym_classify_mos(const gdft_blas *bl, int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_ABEL],
     int64_t base, int64_t np, int64_t n, int64_t nmo, const double *eps, int allow_rot,
     double *C_mo, double *val_mo, int *irr) {
     for (int64_t p = 0; p < nmo; p++)
@@ -978,7 +940,7 @@ static void td_sym_classify_mos(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_AB
             if (irr[q] < 0)
                 need = 1;
         if (need && k >= 2 && k <= 6) {
-            double H[36] = { 0 }, U[36] = { 0 };
+            double H[36] = { 0 }, evals[6] = { 0 };
             for (int r = 0; r < nirr; r++) {
                 const double wt = (double)(r + 1) * (double)(r + 1);
                 for (int64_t a = 0; a < k; a++) {
@@ -1001,9 +963,8 @@ static void td_sym_classify_mos(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_AB
             for (int64_t a = 0; a < k; a++)
                 for (int64_t b = 0; b < a; b++)
                     H[a * k + b] = H[b * k + a];
-            jacobi_small(k, H, U);
-            {
-                /* U columns are eigenvectors (row-major: U[a * k + col]) */
+            if (gdft_eigh(bl, k, H, evals) == 0) {
+                /* gdft_eigh stores eigenvectors as rows of H (H[j * k + a]) */
                 const gdft_mark cm_mk = gdft_arena_mark();
                 double *c_new = gdft_take((size_t)(n * k) * sizeof(double));
                 double *v_new = gdft_take((size_t)(k * np) * sizeof(double));
@@ -1012,14 +973,14 @@ static void td_sym_classify_mos(int nirr, const int chi[GDFT_PG_ABEL][GDFT_PG_AB
                         for (int64_t j = 0; j < k; j++) {
                             double s = 0.0;
                             for (int64_t a = 0; a < k; a++)
-                                s += C_mo[r * nmo + p0 + a] * U[a * k + j];
+                                s += C_mo[r * nmo + p0 + a] * H[j * k + a];
                             c_new[r * k + j] = s;
                         }
                     for (int64_t j = 0; j < k; j++)
                         for (int64_t pt = 0; pt < np; pt++) {
                             double s = 0.0;
                             for (int64_t a = 0; a < k; a++)
-                                s += U[a * k + j] * val_mo[(p0 + a) * np + pt];
+                                s += H[j * k + a] * val_mo[(p0 + a) * np + pt];
                             v_new[j * np + pt] = s;
                         }
                     int all_ok = 1;
@@ -1098,8 +1059,8 @@ int td_sym_setup(td_op *op, int64_t core, int allow_rot, td_sym_blk *sb) {
     if (ok) {
         bl->dgemm(101, 112, 111, op->o, np, n, 1.0, op->occ, op->o, phi, np, 0.0, val_o, np);
         bl->dgemm(101, 112, 111, op->v, np, n, 1.0, op->virt, op->v, phi, np, 0.0, val_v, np);
-        td_sym_classify_mos(nirr, chi, base, np, n, op->o, op->w->eps + core, allow_rot, op->occ, val_o, irr_o);
-        td_sym_classify_mos(nirr, chi, base, np, n, op->v, op->w->eps + m->nocc, allow_rot, op->virt, val_v, irr_v);
+        td_sym_classify_mos(bl, nirr, chi, base, np, n, op->o, op->w->eps + core, allow_rot, op->occ, val_o, irr_o);
+        td_sym_classify_mos(bl, nirr, chi, base, np, n, op->v, op->w->eps + m->nocc, allow_rot, op->virt, val_v, irr_v);
         for (int64_t i = 0; i < op->o && ok; i++)
             if (irr_o[i] < 0)
                 ok = 0;

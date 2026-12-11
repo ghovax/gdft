@@ -988,22 +988,6 @@ int gdft_mlip_bayes_frame(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int n
     return rc;
 }
 
-static void mlip_chol_solve_vec(int n, const double *l, const double *rhs, double *x) {
-    for (int i = 0; i < n; i++) {
-        double sum = rhs[i];
-        const double *row = l + (size_t)i * (size_t)n;
-        for (int k = 0; k < i; k++)
-            sum -= row[k] * x[k];
-        x[i] = sum / row[i];
-    }
-    for (int i = n - 1; i >= 0; i--) {
-        double sum = x[i];
-        for (int k = i + 1; k < n; k++)
-            sum -= l[(size_t)k * (size_t)n + (size_t)i] * x[k];
-        x[i] = sum / l[(size_t)i * (size_t)n + (size_t)i];
-    }
-}
-
 int gdft_mlip_bayes_solve(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int n_obs,
     const double *phi_rows, const double *targets, const double *precisions, double *weights,
     double *cov) {
@@ -1021,6 +1005,10 @@ int gdft_mlip_bayes_solve(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int n
     const gdft_mark mark = gdft_arena_mark();
     double *a_mat = gdft_take_zeros((size_t)d * (size_t)d * sizeof(double));
     double *rhs = gdft_take_zeros((size_t)d * sizeof(double));
+    if (!a_mat || !rhs) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_RUNTIME;
+    }
 
     for (int i = 0; i < d; i++)
         a_mat[(size_t)i * (size_t)d + (size_t)i] = c.prior_alpha + c.diag_jitter;
@@ -1038,14 +1026,16 @@ int gdft_mlip_bayes_solve(const gdft_blas *blas, const gdft_mlip_cfg *cfg, int n
     }
 
     int rc = GDFT_OK;
-    if (!blas->dpotrf || !blas->dtrtri) {
+    if (!blas->dpotrf || !blas->dtrtri || !blas->dtrsm) {
         gdft_arena_free(mark);
         return GDFT_ERR_PARAM;
     }
     if (gdft_chol(blas, (int64_t)d, a_mat) != 0)
         rc = GDFT_ERR_RUNTIME;
     if (rc == GDFT_OK) {
-        mlip_chol_solve_vec(d, a_mat, rhs, weights);
+        memcpy(weights, rhs, (size_t)d * sizeof(double));
+        blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, (int64_t)d, 1, 1.0, a_mat, (int64_t)d, weights, 1);
+        blas->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, (int64_t)d, 1, 1.0, a_mat, (int64_t)d, weights, 1);
         if (gdft_inv_lower(blas, (int64_t)d, a_mat) != 0)
             rc = GDFT_ERR_RUNTIME;
         else

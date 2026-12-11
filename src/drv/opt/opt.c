@@ -635,22 +635,25 @@ static void matern52_eval(int dim, const double *a, const double *b, double ell,
     }
 }
 
-/* Dense Cholesky factorization A = L L^T (row-major lower triangle L); returns 0 on success. */
-static int gpr_cholesky(int n, const double *A, double *L) {
-    memset(L, 0, (size_t)n * (size_t)n * sizeof(double));
+/* In-place Cholesky factorization A = L L^T via gdft_chol when BLAS is available. */
+static int opt_chol_factor(const gdft_blas *bl, int n, double *a) {
+    if (bl && bl->dpotrf)
+        return gdft_chol(bl, (int64_t)n, a);
     for (int i = 0; i < n; i++) {
         for (int j = 0; j <= i; j++) {
-            double s = A[i * n + j];
+            double s = a[(size_t)i * n + j];
             for (int k = 0; k < j; k++)
-                s -= L[i * n + k] * L[j * n + k];
+                s -= a[(size_t)i * n + k] * a[(size_t)j * n + k];
             if (i == j) {
                 if (s <= 1.0e-15 || !isfinite(s))
                     return -1;
-                L[i * n + i] = sqrt(s);
+                a[(size_t)i * n + i] = sqrt(s);
             } else {
-                L[i * n + j] = s / L[j * n + j];
+                a[(size_t)i * n + j] = s / a[(size_t)j * n + j];
             }
         }
+        for (int j = i + 1; j < n; j++)
+            a[(size_t)i * n + j] = 0.0;
     }
     return 0;
 }
@@ -659,8 +662,8 @@ static void gpr_solve_l(int n, const double *L, const double *b, double *x) {
     for (int i = 0; i < n; i++) {
         double s = b[i];
         for (int j = 0; j < i; j++)
-            s -= L[i * n + j] * x[j];
-        x[i] = s / L[i * n + i];
+            s -= L[(size_t)i * n + j] * x[j];
+        x[i] = s / L[(size_t)i * n + i];
     }
 }
 
@@ -668,9 +671,21 @@ static void gpr_solve_lt(int n, const double *L, const double *b, double *x) {
     for (int i = n - 1; i >= 0; i--) {
         double s = b[i];
         for (int j = i + 1; j < n; j++)
-            s -= L[j * n + i] * x[j];
-        x[i] = s / L[i * n + i];
+            s -= L[(size_t)j * n + i] * x[j];
+        x[i] = s / L[(size_t)i * n + i];
     }
+}
+
+/* Solve L * L^T * x = b via CBLAS dtrsm when available, or scalar triangular solves. */
+static void opt_chol_solve(const gdft_blas *bl, int n, const double *L, const double *b, double *x) {
+    if (bl && bl->dtrsm) {
+        memcpy(x, b, (size_t)n * sizeof(double));
+        bl->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, NO_TRANS, NON_UNIT, (int64_t)n, 1, 1.0, L, (int64_t)n, x, 1);
+        bl->dtrsm(ROW_MAJOR, SIDE_LEFT, LOWER, TRANS, NON_UNIT, (int64_t)n, 1, 1.0, L, (int64_t)n, x, 1);
+        return;
+    }
+    gpr_solve_l(n, L, b, x);
+    gpr_solve_lt(n, L, x, x);
 }
 
 int gdft_gpr_init(gdft_gpr *gp, int dim, int max_obs, double length_scale, double sigma_f) {
@@ -718,10 +733,12 @@ int gdft_gpr_add(gdft_gpr *gp, const double *q, double e, const double *g) {
     return 0;
 }
 
-int gdft_gpr_fit(gdft_gpr *gp) {
+static int gpr_fit_core(const gdft_blas *bl, gdft_gpr *gp) {
     const gdft_mark _am = gdft_arena_mark();
-    if (!gp || gp->n_obs <= 0)
-        { gdft_arena_free(_am); return -1; }
+    if (!gp || gp->n_obs <= 0) {
+        gdft_arena_free(_am);
+        return -1;
+    }
     const int n = gp->n_obs, d = gp->dim, blk = 1 + d;
     const int M = n * blk;
     double mean_e = 0.0;
@@ -731,7 +748,6 @@ int gdft_gpr_fit(gdft_gpr *gp) {
 
     double *K = gdft_take_zeros(((size_t)M * (size_t)M) * sizeof(double));
     double *y = gdft_take_zeros(((size_t)M) * sizeof(double));
-    double *z = gdft_take_zeros(((size_t)M) * sizeof(double));
     double *dk = gdft_take((size_t)d * sizeof(double));
     double *d2k = gdft_take((size_t)d * (size_t)d * sizeof(double));
     free(gp->chol_L);
@@ -739,8 +755,9 @@ int gdft_gpr_fit(gdft_gpr *gp) {
     gp->chol_L = calloc((size_t)M * (size_t)M, sizeof(double));
     gp->alpha = calloc((size_t)M, sizeof(double));
     gp->m_tot = M;
-    if (!K || !y || !z || !dk || !d2k || !gp->chol_L || !gp->alpha) {
-        { gdft_arena_free(_am); return -1; }
+    if (!K || !y || !dk || !d2k || !gp->chol_L || !gp->alpha) {
+        gdft_arena_free(_am);
+        return -1;
     }
 
     const double sf2 = gp->sigma_f * gp->sigma_f;
@@ -777,19 +794,25 @@ int gdft_gpr_fit(gdft_gpr *gp) {
             K[(i * blk + 1 + a) * M + (i * blk + 1 + a)] += gp->noise_g;
     }
 
-    int rc = gpr_cholesky(M, K, gp->chol_L);
+    const size_t mm_bytes = (size_t)M * (size_t)M * sizeof(double);
+    memcpy(gp->chol_L, K, mm_bytes);
+    int rc = opt_chol_factor(bl, M, gp->chol_L);
     double jitter = 1.0e-6;
     for (int retry = 0; rc != 0 && retry < 6; retry++) {
         for (int i = 0; i < M; i++)
-            K[i * M + i] += jitter;
-        rc = gpr_cholesky(M, K, gp->chol_L);
+            K[(size_t)i * M + i] += jitter;
+        memcpy(gp->chol_L, K, mm_bytes);
+        rc = opt_chol_factor(bl, M, gp->chol_L);
         jitter *= 10.0;
     }
-    if (rc == 0) {
-        gpr_solve_l(M, gp->chol_L, y, z);
-        gpr_solve_lt(M, gp->chol_L, z, gp->alpha);
-    }
-    { gdft_arena_free(_am); return rc; }
+    if (rc == 0)
+        opt_chol_solve(bl, M, gp->chol_L, y, gp->alpha);
+    gdft_arena_free(_am);
+    return rc;
+}
+
+int gdft_gpr_fit(gdft_gpr *gp) {
+    return gpr_fit_core(NULL, gp);
 }
 
 int gdft_gpr_predict(const gdft_gpr *gp, const double *q, double *e_pred, double *g_pred,
@@ -953,7 +976,7 @@ int gdft_opt_gpr_run(const gdft_job *job, const gdft_opt_gpr_cfg *cfg, double *x
             break;
         }
         gdft_gpr_add(&gp, x, e_cur, g);
-        int gpr_ok = (gp.n_obs >= 2 && gdft_gpr_fit(&gp) == 0);
+        int gpr_ok = (gp.n_obs >= 2 && gpr_fit_core(bl, &gp) == 0);
         if (gpr_ok) {
             /* Relax on the Kriging surrogate surface via micro-RFO/P-RFO steps inside variance-controlled trust radius. */
             memcpy(x_try, x, (size_t)dof * sizeof(double));
@@ -1511,44 +1534,6 @@ static inline double gpr_matern52_d2r2(double r, double ell, double sf2) {
     return (25.0 / (12.0 * ell * ell * ell * ell)) * sf2 * exp(-u);
 }
 
-static int gpr_chol_factor(int n, double *A) {
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j <= i; j++) {
-            double s = A[i * n + j];
-            for (int k = 0; k < j; k++) s -= A[i * n + k] * A[j * n + k];
-            if (i == j) {
-                if (s <= 1e-10) s = 1e-10;
-                A[i * n + j] = sqrt(s);
-            } else {
-                A[i * n + j] = s / A[j * n + j];
-            }
-        }
-        for (int j = i + 1; j < n; j++) A[i * n + j] = 0.0;
-    }
-    return 0;
-}
-
-static void gpr_chol_solve_vec(int n, const double *L, const double *b, double *x) {
-    for (int i = 0; i < n; i++) {
-        double s = b[i];
-        for (int k = 0; k < i; k++) s -= L[i * n + k] * x[k];
-        x[i] = s / L[i * n + i];
-    }
-    for (int i = n - 1; i >= 0; i--) {
-        double s = x[i];
-        for (int k = i + 1; k < n; k++) s -= L[k * n + i] * x[k];
-        x[i] = s / L[i * n + i];
-    }
-}
-
-static void gpr_trsv_lower(int n, const double *L, const double *b, double *x) {
-    for (int i = 0; i < n; i++) {
-        double s = b[i];
-        for (int k = 0; k < i; k++) s -= L[i * n + k] * x[k];
-        x[i] = s / L[i * n + i];
-    }
-}
-
 int gdft_gpr_sparse_init(gdft_gpr_sparse *gp, int dim, int cap_obs, int max_ind,
     double ell, double sigma_f) {
     if (!gp || dim < 1 || cap_obs < 1) return -1;
@@ -1655,8 +1640,13 @@ int gdft_gpr_sparse_fit(const gdft_blas *bl, gdft_gpr_sparse *gp, int nthreads) 
     for (int a = 0; a < m; a++)
         memcpy(gp->z_ind + (size_t)a * dim, gp->q_obs + (size_t)sel[a] * dim, (size_t)dim * sizeof(double));
 
-    /* Build K_UU (m x m) and factorize L_UU in O(m^3) = O(1) */
+    /* Build K_UU (m x m) and factorize L_UU via shared Cholesky helper */
     double *kuu = gp->k_uu_chol;
+    double *kuu_raw = gdft_take((size_t)m * (size_t)m * sizeof(double));
+    if (!kuu_raw) {
+        gdft_arena_free(am);
+        return -1;
+    }
     for (int a = 0; a < m; a++) {
         const double *za = gp->z_ind + (size_t)a * dim;
         for (int b = 0; b <= a; b++) {
@@ -1665,11 +1655,24 @@ int gdft_gpr_sparse_fit(const gdft_blas *bl, gdft_gpr_sparse *gp, int nthreads) 
             for (int d = 0; d < dim; d++) { const double df = za[d] - zb[d]; d2 += df * df; }
             double v = gpr_matern52(sqrt(d2), gp->ell, gp->sf2);
             if (a == b) v += 1e-9 * gp->sf2;
-            kuu[a * m + b] = v;
-            kuu[b * m + a] = v;
+            kuu_raw[(size_t)a * m + b] = v;
+            kuu_raw[(size_t)b * m + a] = v;
         }
     }
-    gpr_chol_factor(m, kuu);
+    memcpy(kuu, kuu_raw, (size_t)m * (size_t)m * sizeof(double));
+    int kuu_rc = opt_chol_factor(bl, m, kuu);
+    double kuu_jit = 1e-8 * gp->sf2;
+    for (int retry = 0; kuu_rc != 0 && retry < 8; retry++) {
+        for (int a = 0; a < m; a++)
+            kuu_raw[(size_t)a * m + a] += kuu_jit;
+        memcpy(kuu, kuu_raw, (size_t)m * (size_t)m * sizeof(double));
+        kuu_rc = opt_chol_factor(bl, m, kuu);
+        kuu_jit *= 10.0;
+    }
+    if (kuu_rc != 0) {
+        gdft_arena_free(am);
+        return -1;
+    }
 
     /* Build K_XU (n_tot x m) and exact FITC diagonal diag_fitc in O(n_obs * dim * m) parallel! */
     const double k_gg_diag = (5.0 / (3.0 * gp->ell * gp->ell)) * gp->sf2;
@@ -1688,7 +1691,7 @@ int gdft_gpr_sparse_fit(const gdft_blas *bl, gdft_gpr_sparse *gp, int nthreads) 
             for (int d = 0; d < dim; d++) { const double df = qi[d] - za[d]; d2 += df * df; }
             gp->k_xu[(size_t)row0 * m + a] = gpr_matern52(sqrt(d2), gp->ell, gp->sf2);
         }
-        gpr_trsv_lower(m, kuu, gp->k_xu + (size_t)row0 * m, v_tmp);
+        gpr_solve_l(m, kuu, gp->k_xu + (size_t)row0 * m, v_tmp);
         double qf = 0.0;
         for (int a = 0; a < m; a++) qf += v_tmp[a] * v_tmp[a];
         double lam = gp->sf2 - qf + gp->sn2;
@@ -1704,7 +1707,7 @@ int gdft_gpr_sparse_fit(const gdft_blas *bl, gdft_gpr_sparse *gp, int nthreads) 
                 const double dkdr2 = gpr_matern52_dr2(sqrt(d2), gp->ell, gp->sf2);
                 gp->k_xu[(size_t)row * m + a] = 2.0 * dkdr2 * (qi[d] - za[d]);
             }
-            gpr_trsv_lower(m, kuu, gp->k_xu + (size_t)row * m, v_tmp);
+            gpr_solve_l(m, kuu, gp->k_xu + (size_t)row * m, v_tmp);
             double qfg = 0.0;
             for (int a = 0; a < m; a++) qfg += v_tmp[a] * v_tmp[a];
             const double g_flr = 1e-2 * k_gg_diag + gp->sn2;
@@ -1716,8 +1719,12 @@ int gdft_gpr_sparse_fit(const gdft_blas *bl, gdft_gpr_sparse *gp, int nthreads) 
 
     /* Woodbury linear solve:
      * A = K_UU + K_UX * Lambda^-1 * K_XU (m x m), strictly O(n_obs * dim * m^2) = O(N_steps * N_dim)! */
-    double *A = gdft_take_zeros((size_t)(m * m) * sizeof(double));
+    double *A = gdft_take_zeros((size_t)m * (size_t)m * sizeof(double));
     double *rhs_u = gdft_take_zeros((size_t)m * sizeof(double));
+    if (!A || !rhs_u) {
+        gdft_arena_free(am);
+        return -1;
+    }
     for (int a = 0; a < m; a++) {
         for (int b = 0; b <= a; b++) {
             double s = 0.0;
@@ -1741,6 +1748,10 @@ int gdft_gpr_sparse_fit(const gdft_blas *bl, gdft_gpr_sparse *gp, int nthreads) 
         for (int b = a + 1; b < m; b++) A[a * m + b] = A[b * m + a];
 
     double *a_ev = gdft_take((size_t)m * sizeof(double));
+    if (!a_ev) {
+        gdft_arena_free(am);
+        return -1;
+    }
     for (int a = 0; a < m; a++) A[a * m + a] += 1e-8 * gp->sf2;
     if (bl && gdft_eigh(bl, m, A, a_ev) == 0) {
         const double ev_flr = fmax(1e-13 * fabs(a_ev[m - 1]), 1e-14);
@@ -1754,8 +1765,11 @@ int gdft_gpr_sparse_fit(const gdft_blas *bl, gdft_gpr_sparse *gp, int nthreads) 
             for (int i = 0; i < m; i++) gp->w_ind[i] += c * vk[i];
         }
     } else {
-        gpr_chol_factor(m, A);
-        gpr_chol_solve_vec(m, A, rhs_u, gp->w_ind);
+        if (opt_chol_factor(bl, m, A) != 0) {
+            gdft_arena_free(am);
+            return -1;
+        }
+        opt_chol_solve(bl, m, A, rhs_u, gp->w_ind);
     }
 
     /* Dual weights alpha = Lambda^-1 * (y - K_XU * w_ind) */

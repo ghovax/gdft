@@ -2,6 +2,7 @@
 #include "../../../include/gdft/gdft_nlr.h"
 #include "../../../include/gdft/gdft_arena.h"
 #include "../../../include/gdft/gdft_la.h"
+#include "../../../include/gdft/gdft_linalg.h"
 #include "../../../include/gdft/gdft_scf.h"
 #include "../../../include/gdft/gdft_trc.h"
 #include "../../../include/gdft/gdft_xc.h"
@@ -469,55 +470,6 @@ static int nlr_mv_coul_only(void *vctx, int64_t nvec, const double *x, double *a
     return 0;
 }
 
-/* Solve m x m dense linear system A * X = B (A is m x m row-major, B is nrhs x m row-major) with partial pivoting. */
-static int nlr_lu_solve(int64_t m, int64_t nrhs, double *a, double *b) {
-    for (int64_t k = 0; k < m; k++) {
-        int64_t piv = k;
-        double best = fabs(a[k * m + k]);
-        for (int64_t i = k + 1; i < m; i++) {
-            const double v = fabs(a[i * m + k]);
-            if (v > best) {
-                best = v;
-                piv = i;
-            }
-        }
-        if (best < 1e-15)
-            return -1;
-        if (piv != k) {
-            for (int64_t j = k; j < m; j++) {
-                const double t = a[k * m + j];
-                a[k * m + j] = a[piv * m + j];
-                a[piv * m + j] = t;
-            }
-            for (int64_t r = 0; r < nrhs; r++) {
-                const double t = b[r * m + k];
-                b[r * m + k] = b[r * m + piv];
-                b[r * m + piv] = t;
-            }
-        }
-        const double inv = 1.0 / a[k * m + k];
-        for (int64_t i = k + 1; i < m; i++) {
-            const double fac = a[i * m + k] * inv;
-            if (fac == 0.0)
-                continue;
-            for (int64_t j = k + 1; j < m; j++)
-                a[i * m + j] -= fac * a[k * m + j];
-            for (int64_t r = 0; r < nrhs; r++)
-                b[r * m + i] -= fac * b[r * m + k];
-        }
-    }
-    for (int64_t k = m - 1; k >= 0; k--) {
-        const double inv = 1.0 / a[k * m + k];
-        for (int64_t r = 0; r < nrhs; r++) {
-            double s = b[r * m + k];
-            for (int64_t j = k + 1; j < m; j++)
-                s -= a[k * m + j] * b[r * m + j];
-            b[r * m + k] = s * inv;
-        }
-    }
-    return 0;
-}
-
 /* Precondition nact_f residuals r_act via matrix-free Hartree/RPA inner Krylov (D(w) + 4 K_J) z = r. */
 static void nlr_precond_rpa(nlr_ctx *ctx, double omega, int64_t nact_f, const double *diag_f,
     const double *r_act, gdft_krylov_recycle *coul_rec, double *z_act) {
@@ -761,7 +713,7 @@ static int nlr_solve_pure_multi(nlr_ctx *ctx, int nfreq, const double *freqs, co
                         h_red[i * m + j] = g_ab[i * cap + j] - w2 * g_d[i * cap + j];
                 const double *bf = b_scl + roff * ov;
                 bl->dgemm(_ROW, _NT, _TR, nf, m, ov, 1.0, bf, ov, v_bas, ov, 0.0, cf, m);
-                if (nlr_lu_solve(m, nf, h_red, cf) != 0) {
+                if (gdft_solve(bl, m, nf, h_red, cf) != 0) {
                     status = -1;
                     break;
                 }

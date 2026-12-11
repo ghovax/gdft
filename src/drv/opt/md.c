@@ -1763,6 +1763,10 @@ int gdft_mash_respa_step(gdft_na_pes_fn qm_fn, void *qm_ctx, gdft_na_pes_fn ref_
     double *e_ref = gdft_take((size_t)nst * sizeof(double));
     double *g_ref = gdft_take((size_t)(nst * dof) * sizeof(double));
     double *nac_ref = gdft_take((size_t)(nst * nst * dof) * sizeof(double));
+    if (!e_qm || !g_qm || !nac_qm || !e_ref || !g_ref || !nac_ref) {
+        gdft_arena_free(am);
+        return -1;
+    }
 
     /* Outer RESPA half-kick: slow residual force dF = -(g_qm - g_ref) */
     if (qm_fn(dof, nst, xyz, e_qm, g_qm, nac_qm, qm_ctx) != 0) { gdft_arena_free(am); return -1; }
@@ -1772,8 +1776,8 @@ int gdft_mash_respa_step(gdft_na_pes_fn qm_fn, void *qm_ctx, gdft_na_pes_fn ref_
 
     const int s0 = ctx->active_state;
     for (int i = 0; i < dof; i++) {
-        const double df_slow = -(g_qm[s0 * dof + i] - g_ref[s0 * dof + i]);
-        vel[i] += 0.5 * dt_out * df_slow / ctx->mass_au[i];
+        const double df_direct = -(g_qm[s0 * dof + i] - g_ref[s0 * dof + i]);
+        vel[i] += 0.5 * dt_out * df_direct / ctx->mass_au[i];
     }
 
     /* n_respa fast inner Verlet + unitary MASH electronic steps (gap-gated exact QM near CI!) */
@@ -1849,8 +1853,8 @@ int gdft_mash_respa_step(gdft_na_pes_fn qm_fn, void *qm_ctx, gdft_na_pes_fn ref_
     ctx->qm_eval_count++;
     const int sf = ctx->active_state;
     for (int i = 0; i < dof; i++) {
-        const double df_slow = -(g_qm[sf * dof + i] - g_ref[sf * dof + i]);
-        vel[i] += 0.5 * dt_out * df_slow / ctx->mass_au[i];
+        const double df_direct = -(g_qm[sf * dof + i] - g_ref[sf * dof + i]);
+        vel[i] += 0.5 * dt_out * df_direct / ctx->mass_au[i];
     }
     /* XL-BOMD auxiliary state update */
     const int xd = (ctx->xl_dim < dof) ? ctx->xl_dim : dof;

@@ -19,65 +19,6 @@
 enum { _X2C_PTR_RINV = 4 };
 static const double _X2C_C = 137.035999084;
 static const double _X2C_EIG_TOL = 1e-12;
-static const double _X2C_DEG_TOL = 1e-10;
-static const double _X2C_AU_CM = 219474.6313705;
-
-/* Solve A * X = B in place (B overwritten with X), A is n x n, B is n x nrhs, row-major. */
-static int x2c_lu_solve(int64_t n, int64_t nrhs, const double *A_in, double *B) {
-    const gdft_mark mark = gdft_arena_mark();
-    double *A = gdft_take((size_t)(n * n) * sizeof(double));
-    if (!A) {
-        gdft_arena_free(mark);
-        return -1;
-    }
-    memcpy(A, A_in, (size_t)(n * n) * sizeof(double));
-    for (int64_t k = 0; k < n; k++) {
-        int64_t piv = k;
-        double best = fabs(A[k * n + k]);
-        for (int64_t i = k + 1; i < n; i++) {
-            const double cur = fabs(A[i * n + k]);
-            if (cur > best) {
-                best = cur;
-                piv = i;
-            }
-        }
-        if (best < 1e-15) {
-            gdft_arena_free(mark);
-            return -1;
-        }
-        if (piv != k) {
-            for (int64_t j = k; j < n; j++) {
-                const double t = A[k * n + j];
-                A[k * n + j] = A[piv * n + j];
-                A[piv * n + j] = t;
-            }
-            for (int64_t j = 0; j < nrhs; j++) {
-                const double t = B[k * nrhs + j];
-                B[k * nrhs + j] = B[piv * nrhs + j];
-                B[piv * nrhs + j] = t;
-            }
-        }
-        const double diag = A[k * n + k];
-        for (int64_t i = k + 1; i < n; i++) {
-            const double f = A[i * n + k] / diag;
-            for (int64_t j = k + 1; j < n; j++)
-                A[i * n + j] -= f * A[k * n + j];
-            for (int64_t j = 0; j < nrhs; j++)
-                B[i * nrhs + j] -= f * B[k * nrhs + j];
-        }
-    }
-    for (int64_t k = n - 1; k >= 0; k--) {
-        const double diag = A[k * n + k];
-        for (int64_t r = 0; r < nrhs; r++) {
-            double acc = B[k * nrhs + r];
-            for (int64_t j = k + 1; j < n; j++)
-                acc -= A[k * n + j] * B[j * nrhs + r];
-            B[k * nrhs + r] = acc / diag;
-        }
-    }
-    gdft_arena_free(mark);
-    return 0;
-}
 
 /* Symmetric matrix power A^p from eigendecomposition A = Q^T diag(w) Q (gdft_eigh row-wise). */
 static int x2c_sym_pow(const gdft_blas *bl, int64_t n, const double *A, double power,
@@ -173,18 +114,12 @@ static int x2c_build_state(const gdft_blas *bl, int64_t n, const double *S, cons
                 st->CL[i * n + j] = st->C_dirac[i * n2 + (n + j)];
                 CS[i * n + j] = st->C_dirac[(n + i) * n2 + (n + j)];
             }
-        /* Solve X * CL = CS  <=>  CL^T * X^T = CS^T. */
+        /* Solve X * CL = CS via CL^T * X^T = CS^T (rows of CS / X are RHS / solution vectors). */
         for (int64_t i = 0; i < n; i++)
-            for (int64_t j = 0; j < n; j++) {
+            for (int64_t j = 0; j < n; j++)
                 tmp[i * n + j] = st->CL[j * n + i];
-                tmp_b[i * n + j] = CS[j * n + i];
-            }
-        status = x2c_lu_solve(n, n, tmp, tmp_b);
-        if (!status) {
-            for (int64_t i = 0; i < n; i++)
-                for (int64_t j = 0; j < n; j++)
-                    st->X[i * n + j] = tmp_b[j * n + i];
-        }
+        memcpy(st->X, CS, (size_t)nn * sizeof(double));
+        status = gdft_solve(bl, n, n, tmp, st->X);
     }
     if (!status) {
         /* S_tilde = S + (1/(2c^2)) X^T T X. */
@@ -310,6 +245,7 @@ int gdft_x2c_so_amfi(const gdft_job *job, double *h_sf, double *h_so_xyz) {
                         m.atm, m.natm, m.bas, m.nbas, env_a, job->nthreads);
                     const double zA = (double)m.zval[A];
                     const int nth_so = job->nthreads > 1 ? job->nthreads : 1;
+                    (void)nth_so;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth_so)
 #endif
