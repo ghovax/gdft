@@ -168,16 +168,26 @@ def _rotation_const(
     unit: str = "GHz",
 ) -> np.ndarray:
     """Compute principal rotational constants from atomic masses (amu) and coordinates (bohr or ``pint.Quantity``)."""
-    m = np.asarray(mass, dtype=np.float64).reshape(-1)
-    xyz = np.asarray(_bohr_value(atom_coords, 1.0), dtype=np.float64).reshape(-1, 3)
-    tot_m = float(np.sum(m))
-    if tot_m <= 0.0:
+    m = np.ascontiguousarray(mass, dtype=np.float64).reshape(-1)
+    xyz = np.ascontiguousarray(_bohr_value(atom_coords, 1.0), dtype=np.float64).reshape(-1, 3)
+    if m.size == 0 or float(np.sum(m)) <= 0.0:
         return np.zeros(3, dtype=np.float64)
-    com = np.sum(m[:, None] * xyz, axis=0) / tot_m
-    rel = xyz - com[None, :]
-    r2 = np.sum(rel * rel, axis=1)
-    inertia = np.sum(m * r2) * np.eye(3) - (m[:, None] * rel).T @ rel
-    moments = np.linalg.eigvalsh(0.5 * (inertia + inertia.T))
+    lib = require_lib_gdft()
+    bl = ctypes.cast(lib.gdft_default_blas(), ctypes.c_void_p)
+    moments = np.zeros(3, dtype=np.float64)
+    axes = np.zeros((3, 3), dtype=np.float64)
+    rc = int(
+        lib.gdft_inertia(
+            bl,
+            int(m.size),
+            m.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            moments.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            axes.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+    )
+    if rc != 0:
+        return np.zeros(3, dtype=np.float64)
     # Convert amu * bohr^2 to rotational constant B = h / (8 * pi^2 * I)
     # 1 amu * bohr^2 in kg * m^2: AMU_KG * BOHR_M^2
     amu_kg = 1.66053906660e-27
@@ -257,63 +267,68 @@ def _harmonic_analysis(
             code=ffi.GDFT_ERR_PARAM,
             field="hess",
         )
-    h2d = 0.5 * (h2d + h2d.T)
-
+    h2d = np.ascontiguousarray(h2d, dtype=np.float64)
     masses = np.ascontiguousarray(
         (mol.atom_mass_list() if mass is None else np.asarray(mass, dtype=np.float64)), dtype=np.float64
     )
+    masses_au = np.ascontiguousarray(masses * _AMU_TO_AU, dtype=np.float64)
     xyz = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
-    inv_sqrt_m = np.repeat(1.0 / np.sqrt(masses * _AMU_TO_AU), 3)
-    mw_h = (inv_sqrt_m[:, None] * h2d) * inv_sqrt_m[None, :]
-
+    lib = require_lib_gdft()
+    bl = get_blas_ptr(mol)
+    basis = np.zeros((6, ncoord), dtype=np.float64)
+    nrigid = 0
     if exclude_trans or exclude_rot:
-        bl = get_blas_ptr(mol)
-        basis = np.zeros((6, ncoord), dtype=np.float64)
         rank = ctypes.c_int64(0)
-        rc = require_lib_gdft().gdft_rigid_modes(
-            bl,
-            ncoord // 3,
-            masses.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            1e-8,
-            basis.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
-            ctypes.byref(rank),
+        rc_rig = int(
+            lib.gdft_rigid_modes(
+                bl,
+                natm,
+                masses.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                1e-8,
+                basis.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                ctypes.byref(rank),
+            )
         )
-        nrigid = int(rank.value) if rc == 0 else 0
-        if nrigid > 0:
-            q_rig = basis[:nrigid]
-            proj = np.eye(ncoord, dtype=np.float64) - q_rig.T @ q_rig
-            mw_h = proj @ mw_h @ proj
-            mw_h = 0.5 * (mw_h + mw_h.T)
-            evals, evecs = np.linalg.eigh(mw_h)
-            # Drop the nrigid eigenvalues closest to zero (projected rigid-body modes)
-            order_abs = np.argsort(np.abs(evals))
-            keep_mask = np.ones(ncoord, dtype=bool)
-            keep_mask[order_abs[:nrigid]] = False
-            evals = evals[keep_mask]
-            evecs = evecs[:, keep_mask]
-        else:
-            evals, evecs = np.linalg.eigh(mw_h)
-    else:
-        evals, evecs = np.linalg.eigh(mw_h)
+        nrigid = int(rank.value) if rc_rig == 0 else 0
 
-    # Signed or complex frequencies matching PySCF
+    nmodes = max(0, ncoord - nrigid)
+    wnums = np.zeros(nmodes, dtype=np.float64)
+    modes_flat = np.zeros((nmodes, ncoord), dtype=np.float64)
+    zpe_c = ctypes.c_double(0.0)
+    rc_harm = int(
+        lib.gdft_harm(
+            bl,
+            natm,
+            masses_au.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            h2d.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            basis.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if nrigid > 0 else None,
+            nrigid,
+            None,
+            1.0,
+            1.0,
+            0.0,
+            wnums.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if nmodes > 0 else None,
+            modes_flat.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if nmodes > 0 else None,
+            ctypes.byref(zpe_c),
+            None,
+        )
+    )
+    if rc_harm != 0:
+        raise GDFTValidationError(f"gdft_harm failed with status {rc_harm}", code=ffi.GDFT_ERR_RUNTIME, field="hess")
+
+    evals = np.where(wnums >= 0.0, wnums * wnums, -(wnums * wnums))
     if imaginary_freq:
-        freq_au = np.where(evals >= 0.0, np.sqrt(np.maximum(evals, 0.0)), 1j * np.sqrt(np.maximum(-evals, 0.0)))
-        if not np.any(evals < 0.0):
+        freq_au = np.where(wnums >= 0.0, wnums, 1j * np.abs(wnums))
+        if not np.any(wnums < 0.0):
             freq_au = freq_au.real
     else:
-        freq_au = np.sign(evals) * np.sqrt(np.abs(evals))
+        freq_au = wnums
 
     freq_cm = freq_au * CM_PER_HARTREE
-    # Cartesian normal modes & reduced masses (in AMU)
-    inv_sqrt_amu = np.repeat(1.0 / np.sqrt(masses), 3)
-    cart_modes = inv_sqrt_amu[:, None] * evecs  # (ncoord, nmode)
-    norms_sq = np.sum(cart_modes * cart_modes, axis=0)
-    reduced_mass = np.where(norms_sq > 0.0, 1.0 / norms_sq, 0.0)
-    norm_mode = (cart_modes * np.sqrt(reduced_mass)[None, :]).T.reshape(-1, natm, 3)
-
-    force_const_au = np.real(evals) * (reduced_mass * _AMU_TO_AU)
+    norm_mode = modes_flat.reshape(nmodes, natm, 3)
+    reduced_mass = np.sum(masses[None, :, None] * (norm_mode * norm_mode), axis=(1, 2))
+    force_const_au = evals * (reduced_mass * _AMU_TO_AU)
     force_const_dyne = force_const_au * _DYNE_PER_AU
     vib_temp = np.real(freq_au) / _KB_AU
 
@@ -382,13 +397,21 @@ def _thermo_dict(
     h_trans = 2.5 * kt
     g_trans = h_trans - t_k * s_trans
 
-    # Rotational contribution via C11 gdft_rot_terms + inertia tensor
+    # Rotational contribution via C11 gdft_inertia + gdft_rot_terms
     xyz = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
-    com = (masses[:, None] * xyz).sum(axis=0) / masses.sum()
-    rel = xyz - com
-    r2 = np.sum(rel * rel, axis=1)
-    inertia = np.sum(masses * r2) * np.eye(3) - (rel.T * masses) @ rel
-    inertia_au = np.linalg.eigvalsh(inertia) * _AMU_TO_AU
+    bl = get_blas_ptr(mol)
+    lib = require_lib_gdft()
+    moments_amu = np.zeros(3, dtype=np.float64)
+    axes_tmp = np.zeros((3, 3), dtype=np.float64)
+    lib.gdft_inertia(
+        bl,
+        mol.natm,
+        masses.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        xyz.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        moments_amu.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        axes_tmp.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+    )
+    inertia_au = moments_amu * _AMU_TO_AU
     safe_inertia = np.where(inertia_au > 1e-8, inertia_au, 1.0)
     rot_const_ghz = np.where(inertia_au > 1e-8, _GHZ_PER_AU_ROT / (4.0 * np.pi * safe_inertia), 0.0)
     rot_const_ghz = np.sort(rot_const_ghz)[::-1]
@@ -396,8 +419,7 @@ def _thermo_dict(
     sym_num = 1
     e_rot_c = ctypes.c_double(0.0)
     s_rot_c = ctypes.c_double(0.0)
-    bl = get_blas_ptr(mol)
-    require_lib_gdft().gdft_rot_terms(
+    lib.gdft_rot_terms(
         bl,
         mol.natm,
         masses.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),

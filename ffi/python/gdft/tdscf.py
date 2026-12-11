@@ -6,6 +6,7 @@ All excitation energies, transition dipoles, and excited-state nuclear gradients
 from __future__ import annotations
 
 import ctypes
+import math
 from types import SimpleNamespace
 from typing import Any, Self
 
@@ -511,50 +512,51 @@ class _TDBase:
                 field="mo_coeff",
             )
 
-        def _phase(mat: np.ndarray) -> np.ndarray:
-            if mat.size == 0:
-                return mat
-            idx = np.argmax(np.abs(mat), axis=0)
-            flip = mat[idx, np.arange(mat.shape[1])] < 0.0
-            mat[:, flip] *= -1.0
-            return mat
+        lib = require_lib_gdft()
+        bl = None
+
+        def _nto_spin(
+            t_arr: np.ndarray, mo_arr: np.ndarray, occ_arr: np.ndarray, scl: float
+        ) -> tuple[np.ndarray, np.ndarray]:
+            t_c = np.ascontiguousarray(t_arr, dtype=np.float64)
+            mo_c = np.ascontiguousarray(mo_arr, dtype=np.float64)
+            nao, nmo = int(mo_c.shape[0]), int(mo_c.shape[1])
+            nocc_tot = int(np.sum(np.asarray(occ_arr, dtype=np.float64) > 0.5))
+            occ0 = int(self.frozen)
+            nocc_act = int(t_c.shape[0])
+            nvir = int(t_c.shape[1])
+            weights = np.zeros(min(nocc_act, nvir), dtype=np.float64)
+            nto_coeff = np.zeros((nao, nocc_act + nvir), dtype=np.float64)
+            rc = int(
+                lib.gdft_td_nto(
+                    bl,
+                    nao,
+                    nmo,
+                    occ0,
+                    nocc_act,
+                    nocc_tot,
+                    nvir,
+                    scl,
+                    t_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if t_c.size > 0 else None,
+                    mo_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    weights.ctypes.data_as(ctypes.POINTER(ctypes.c_double)) if weights.size > 0 else None,
+                    nto_coeff.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                )
+            )
+            check_rc(rc)
+            return weights, nto_coeff
 
         x_state = self.xy[state_id][0]
         if isinstance(x_state, tuple):
-            xa, xb = np.asarray(x_state[0], dtype=np.float64), np.asarray(x_state[1], dtype=np.float64)
-            norm = float(np.sqrt(np.sum(xa * xa) + np.sum(xb * xb)))
-            t1a = xa / norm if norm > 0.0 else xa.copy()
-            t1b = xb / norm if norm > 0.0 else xb.copy()
-            ua, sa, vta = np.linalg.svd(t1a)
-            ub, sb, vtb = np.linalg.svd(t1b)
-            nto_oa, nto_va = _phase(ua), _phase(vta.T)
-            nto_ob, nto_vb = _phase(ub), _phase(vtb.T)
-            mo_a, mo_b = (
-                np.asarray(self._scf.mo_coeff[0], dtype=np.float64),
-                np.asarray(self._scf.mo_coeff[1], dtype=np.float64),
-            )
-            occ_a, occ_b = (
-                np.asarray(self._scf.mo_occ[0], dtype=np.float64),
-                np.asarray(self._scf.mo_occ[1], dtype=np.float64),
-            )
-            na_occ = int(np.sum(occ_a > 0.5))
-            nb_occ = int(np.sum(occ_b > 0.5))
-            ca = np.hstack((mo_a[:, self.frozen : na_occ] @ nto_oa, mo_a[:, na_occ:] @ nto_va))
-            cb = np.hstack((mo_b[:, self.frozen : nb_occ] @ nto_ob, mo_b[:, nb_occ:] @ nto_vb))
-            return (sa * sa, sb * sb), (ca, cb)
+            xa = np.ascontiguousarray(x_state[0], dtype=np.float64)
+            xb = np.ascontiguousarray(x_state[1], dtype=np.float64)
+            norm = math.sqrt(float(np.dot(xa.ravel(), xa.ravel()) + np.dot(xb.ravel(), xb.ravel())))
+            scl = 1.0 / norm if norm > 0.0 else 0.0
+            wa, ca = _nto_spin(xa, self._scf.mo_coeff[0], self._scf.mo_occ[0], scl)
+            wb, cb = _nto_spin(xb, self._scf.mo_coeff[1], self._scf.mo_occ[1], scl)
+            return (wa, wb), (ca, cb)
 
-        t1 = np.asarray(x_state, dtype=np.float64)
-        norm = float(np.linalg.norm(t1))
-        t1 = t1 / norm if norm > 0.0 else t1.copy()
-        u, s, vt = np.linalg.svd(t1)
-        nto_o, nto_v = _phase(u), _phase(vt.T)
-        mo = np.asarray(self._scf.mo_coeff, dtype=np.float64)
-        occ = np.asarray(self._scf.mo_occ, dtype=np.float64)
-        nocc = int(np.sum(occ > 0.5))
-        orbo = mo[:, self.frozen : nocc]
-        orbv = mo[:, nocc:]
-        nto_coeff = np.hstack((orbo @ nto_o, orbv @ nto_v))
-        return s * s, nto_coeff
+        return _nto_spin(np.asarray(x_state, dtype=np.float64), self._scf.mo_coeff, self._scf.mo_occ, 0.0)
 
     def apply(self, cls: Any, *args: Any, **kwargs: Any) -> Any:
         """Instantiate a downstream method ``cls`` bound to this excited-state object."""

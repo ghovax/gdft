@@ -338,6 +338,70 @@ int gdft_dip_origin(int natm, int nao, const int *z, const double *xyz_bohr,
  */
 int gdft_eri_ao2mo_4q(const void *blas, int64_t nao, int64_t nmo, const double *eri_ao, const double *mo_c, double *eri_mo);
 
+/**
+ * @brief Compute Natural Transition Orbitals (NTOs) via Gram eigendecomposition and BLAS-3 DGEMM.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`, `dsyevd`), or NULL for default.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] nmo Total number of MOs in `mo_c`.
+ * @param[in] occ0 First active occupied MO column index in `mo_c`.
+ * @param[in] nocc Number of active occupied orbitals (rows of `t1`).
+ * @param[in] vir0 First virtual MO column index in `mo_c`.
+ * @param[in] nvir Number of virtual orbitals (columns of `t1`).
+ * @param[in] scale Optional amplitude scaling factor (`<= 0.0` normalizes `t1` to unit Frobenius norm).
+ * @param[in] t1 Excitation amplitude matrix `X`, shape `(nocc, nvir)` row-major.
+ * @param[in] mo_c Reference MO coefficient matrix, shape `(nao, nmo)` row-major.
+ * @param[out] weights_out Descending NTO weights `s^2`, length `min(nocc, nvir)`.
+ * @param[out] nto_out Output AO-basis NTO coefficients `[C_occ O, C_vir V]`, shape `(nao, nocc + nvir)` row-major.
+ * @return 0 on success, or non-zero on invalid arguments or allocation failure.
+ */
+int gdft_td_nto(const void *blas, int64_t nao, int64_t nmo, int64_t occ0, int64_t nocc,
+    int64_t vir0, int64_t nvir, double scale, const double *t1, const double *mo_c,
+    double *weights_out, double *nto_out);
+
+/**
+ * @brief Evaluate orbital values on a 3D volumetric grid via OpenMP block-streamed contraction.
+ * @param[in] ngrid Number of grid points.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] ao AO values on grid points, shape `(ngrid, nao)` row-major.
+ * @param[in] coeff Orbital coefficient vector, length `nao`.
+ * @param[in] nthreads Number of OpenMP worker threads.
+ * @param[out] out Output orbital values on grid, length `ngrid`.
+ * @return 0 on success, or `-1` on invalid arguments.
+ */
+int gdft_cube_eval(int64_t ngrid, int64_t nao, const double *restrict ao, const double *restrict coeff,
+    int nthreads, double *restrict out);
+
+/**
+ * @brief Evaluate molecular electrostatic potential (MEP) on a 3D grid via OpenMP block streaming.
+ * @param[in] ngrid Number of grid points.
+ * @param[in] natm Number of nuclei.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] pts Grid coordinates in bohr, shape `(ngrid, 3)` row-major.
+ * @param[in] coords Nuclear coordinates in bohr, shape `(natm, 3)` row-major.
+ * @param[in] charges Nuclear charges, length `natm`.
+ * @param[in] v_grids Electronic grid potential integrals `<mu|1/|r-R_g||nu>`, shape `(ngrid, nao, nao)` row-major.
+ * @param[in] dm_tot Total AO density matrix, shape `(nao, nao)` row-major.
+ * @param[in] nthreads Number of OpenMP worker threads.
+ * @param[out] mep_out Output MEP values `V_nuc(r) - Tr(P V(r))` in atomic units, length `ngrid`.
+ * @return 0 on success, or `-1` on invalid arguments.
+ */
+int gdft_cube_mep(int64_t ngrid, int64_t natm, int64_t nao, const double *restrict pts,
+    const double *restrict coords, const double *restrict charges, const double *restrict v_grids,
+    const double *restrict dm_tot, int nthreads, double *restrict mep_out);
+
+/**
+ * @brief Transform a 1-electron AO matrix to the MO basis `C^T H C` via BLAS-3 DGEMM.
+ * @param[in] blas Pointer to the `gdft_blas` dispatch table (`dgemm`), or NULL for default.
+ * @param[in] nao Number of AO basis functions.
+ * @param[in] nmo Number of MO orbitals.
+ * @param[in] h1_ao AO matrix, shape `(nao, nao)` row-major.
+ * @param[in] mo_c MO coefficient matrix, shape `(nao, nmo)` row-major.
+ * @param[out] h1_mo Output MO matrix, shape `(nmo, nmo)` row-major.
+ * @return 0 on success, or non-zero on invalid arguments or allocation failure.
+ */
+int gdft_h1_ao2mo(const void *blas, int64_t nao, int64_t nmo, const double *h1_ao,
+    const double *mo_c, double *h1_mo);
+
 #ifdef __cplusplus
 }
 #endif

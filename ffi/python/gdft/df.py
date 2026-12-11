@@ -5,6 +5,7 @@ All density-fitting three-center and two-center integral tensors are returned in
 
 from __future__ import annotations
 
+import ctypes
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -12,8 +13,9 @@ from typing import Any
 import numpy as np
 
 from . import _ffi as ffi
+from ._bridge import require_lib_gdft
 from ._intor import _df_reconstruct_c11, build_df_factors
-from .errors import GDFTValidationError
+from .errors import GDFTError, GDFTValidationError
 from .gto import Mole
 
 
@@ -72,28 +74,53 @@ class DF:
             raise GDFTValidationError("dm must have 2 or 3 dimensions", code=ffi.GDFT_ERR_PARAM, field="dm")
         if not with_j and not with_k:
             return None, None
-        facs_2d = facs.reshape(naux, nao * nao)
-        if d.ndim == 2:
-            vj = ((facs_2d @ d.reshape(nao * nao)) @ facs_2d).reshape(nao, nao) if with_j else None
-            if with_k:
-                tmp = (facs.reshape(naux * nao, nao) @ d).reshape(naux, nao, nao)
-                tmp_i = np.ascontiguousarray(tmp.transpose(1, 0, 2)).reshape(nao, naux * nao)
-                facs_j = np.ascontiguousarray(facs.transpose(1, 0, 2)).reshape(nao, naux * nao)
-                vk = tmp_i @ facs_j.T
-            else:
-                vk = None
-            return vj, vk
-        ndm = int(d.shape[0])
-        vj = ((d.reshape(ndm, nao * nao) @ facs_2d.T) @ facs_2d).reshape(ndm, nao, nao) if with_j else None
+        is_2d = d.ndim == 2
+        d_batch = np.ascontiguousarray(d[None, :, :] if is_2d else d, dtype=np.float64)
+        ndm = int(d_batch.shape[0])
+        lib = require_lib_gdft()
+        bl = ctypes.cast(lib.gdft_default_blas(), ctypes.c_void_p)
+        vj: np.ndarray | None = None
+        vk: np.ndarray | None = None
+        if with_j:
+            mf_c = ffi.gdft_metfac()
+            mf_c.naux = naux
+            mf_c.nfit = naux
+            vj_buf = np.zeros((ndm, nao, nao), dtype=np.float64)
+            lib.gdft_df_coul(
+                bl,
+                facs.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                ctypes.byref(mf_c),
+                nao,
+                0,
+                d_batch.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                ndm,
+                None,
+                vj_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                1,
+            )
+            vj = vj_buf[0] if is_2d else vj_buf
         if with_k:
-            facs_m = facs.reshape(naux * nao, nao)
-            facs_jt = np.ascontiguousarray(facs.transpose(1, 0, 2)).reshape(nao, naux * nao).T
-            vk = np.empty((ndm, nao, nao), dtype=np.float64)
-            for s in range(ndm):
-                tmp = (facs_m @ d[s]).reshape(naux, nao, nao)
-                vk[s] = np.ascontiguousarray(tmp.transpose(1, 0, 2)).reshape(nao, naux * nao) @ facs_jt
-        else:
-            vk = None
+            eye = np.ascontiguousarray(np.eye(nao, dtype=np.float64))
+            d_rhs = np.ascontiguousarray(d_batch.swapaxes(1, 2), dtype=np.float64)
+            vk_buf = np.zeros((ndm, nao, nao), dtype=np.float64)
+            rc = int(
+                lib.gdft_df_tk(
+                    bl,
+                    facs.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    naux,
+                    nao,
+                    eye.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    nao,
+                    d_rhs.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    ndm,
+                    32,
+                    vk_buf.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+                    1,
+                )
+            )
+            if rc != 0:
+                raise GDFTError(f"gdft_df_tk failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+            vk = vk_buf[0] if is_2d else vk_buf
         return vj, vk
 
     def to_dict(self) -> dict[str, Any]:

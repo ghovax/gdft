@@ -289,8 +289,23 @@ def _cubegen_orbital(
 
     cc = Cube(mol, nx=nx, ny=ny, nz=nz, resolution=resolution, margin=margin)
     pts = cc.get_coords()
-    ao = numint.eval_ao(mol, pts, deriv=0)
-    val = (ao @ np.asarray(coeff, dtype=np.float64)).reshape(cc.nx, cc.ny, cc.nz)
+    ao = np.ascontiguousarray(numint.eval_ao(mol, pts, deriv=0), dtype=np.float64)
+    c_arr = np.ascontiguousarray(coeff, dtype=np.float64).reshape(-1)
+    ngrid, nao = int(ao.shape[0]), int(ao.shape[1])
+    out = np.zeros(ngrid, dtype=np.float64)
+    rc = int(
+        require_lib_gdft().gdft_cube_eval(
+            ngrid,
+            nao,
+            ao.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            c_arr.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            0,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+    )
+    if rc != 0:
+        raise GDFTError(f"gdft_cube_eval failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+    val = out.reshape(cc.nx, cc.ny, cc.nz)
     if outfile is not None:
         cc.write(val, outfile, comment="Orbital value in real space (1/Bohr^3)")
     return val
@@ -311,16 +326,32 @@ def _cubegen_mep(
     pts = cc.get_coords()
     dm_arr = np.asarray(dm, dtype=np.float64)
     dm_tot = dm_arr[0] + dm_arr[1] if dm_arr.ndim == 3 else dm_arr
-    coords = mol.atom_coords(unit="Bohr")
-    charges = mol.atom_charges().astype(np.float64)
-    # Nuclear potential sum_A Z_A / |r - R_A|
-    dist = np.linalg.norm(pts[:, None, :] - coords[None, :, :], axis=-1)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        vnuc = np.sum(np.where(dist > 1e-12, charges[None, :] / dist, 0.0), axis=1)
-    # Electronic potential -Tr(P * <mu | 1/|r - R_g| | nu>) via C11 int1e_grids
-    v_g = mol.intor("int1e_grids", grids=pts)
-    velec = v_g.reshape(v_g.shape[0], -1) @ dm_tot.ravel()
-    mep = (vnuc - velec).reshape(cc.nx, cc.ny, cc.nz)
+    pts_c = np.ascontiguousarray(pts, dtype=np.float64)
+    coords = np.ascontiguousarray(mol.atom_coords(unit="Bohr"), dtype=np.float64)
+    charges = np.ascontiguousarray(mol.atom_charges(), dtype=np.float64)
+    dm_c = np.ascontiguousarray(dm_tot, dtype=np.float64)
+    v_g = np.ascontiguousarray(mol.intor("int1e_grids", grids=pts_c), dtype=np.float64)
+    ngrid = int(pts_c.shape[0])
+    natm = int(coords.shape[0])
+    nao = int(dm_c.shape[0])
+    out = np.zeros(ngrid, dtype=np.float64)
+    rc = int(
+        require_lib_gdft().gdft_cube_mep(
+            ngrid,
+            natm,
+            nao,
+            pts_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            coords.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            charges.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            v_g.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            dm_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            0,
+            out.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+    )
+    if rc != 0:
+        raise GDFTError(f"gdft_cube_mep failed with status {rc}", code=ffi.GDFT_ERR_RUNTIME)
+    mep = out.reshape(cc.nx, cc.ny, cc.nz)
     if outfile is not None:
         cc.write(mep, outfile, comment="Molecular electrostatic potential in real space")
     return mep
@@ -578,8 +609,24 @@ def _fcidump_scf(
     if mf.mo_coeff is None:
         raise GDFTValidationError("SCF must be converged before FCIDUMP export", code=ffi.GDFT_ERR_STATE, field="mf")
     c = mf.mo_coeff[0] if mf.mo_coeff.ndim == 3 else mf.mo_coeff
-    h1_ao = mf.mol.get_hcore()
-    h1_mo = c.T @ h1_ao @ c
+    from ._intor import get_blas_ptr
+
+    h1_ao = np.ascontiguousarray(mf.mol.get_hcore(), dtype=np.float64)
+    c_c = np.ascontiguousarray(c, dtype=np.float64)
+    nao, nmo = int(c_c.shape[0]), int(c_c.shape[1])
+    h1_mo = np.zeros((nmo, nmo), dtype=np.float64)
+    rc_h1 = int(
+        require_lib_gdft().gdft_h1_ao2mo(
+            get_blas_ptr(mf.mol),
+            nao,
+            nmo,
+            h1_ao.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            c_c.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+            h1_mo.ctypes.data_as(ctypes.POINTER(ctypes.c_double)),
+        )
+    )
+    if rc_h1 != 0:
+        raise GDFTError(f"gdft_h1_ao2mo failed with status {rc_h1}", code=ffi.GDFT_ERR_RUNTIME)
     eri_ao = mf.mol.intor("int2e")
     eri_mo = _eri_ao2mo_4q_c11(mf.mol, eri_ao, c)
     return _fcidump_int(

@@ -1,5 +1,9 @@
 /* Dipole moments and atomic charges. */
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 #include "../../include/gdft/gdft_trc.h"
+#include "../../include/gdft_drv.h"
 #include "gdft_arena.h"
 #include "gdft_blas.h"
 #include "gdft_common.h"
@@ -389,6 +393,323 @@ int gdft_eri_ao2mo_4q(const void *blas, int64_t nao, int64_t nmo, const double *
         bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, m2, nao, 1.0, mo_c, nmo,
             t3 + (size_t)i * (size_t)nao * (size_t)m2, m2, 0.0, eri_mo + (size_t)i * (size_t)m3, m2);
     }
+    gdft_arena_free(mk);
+    return 0;
+}
+
+
+enum { _CUBE_BLK = 256 };
+static const double _NTO_SV_TOL = 1.0e-12;
+static const double _MEP_DIST_CUT = 1.0e-12;
+
+static void _nto_phase_cols(int64_t nr, int64_t nc, double *mat) {
+    for (int64_t j = 0; j < nc; j++) {
+        int64_t best = 0;
+        double best_abs = -1.0;
+        for (int64_t i = 0; i < nr; i++) {
+            const double a = fabs(mat[i * nc + j]);
+            if (a > best_abs) {
+                best_abs = a;
+                best = i;
+            }
+        }
+        if (best_abs > 0.0 && mat[best * nc + j] < 0.0) {
+            for (int64_t i = 0; i < nr; i++)
+                mat[i * nc + j] = -mat[i * nc + j];
+        }
+    }
+}
+
+static int _nto_orth_complete(int64_t n, int64_t rank, double *q) {
+    if (rank >= n)
+        return 0;
+    const gdft_mark mk = gdft_arena_mark();
+    double *col = gdft_take((size_t)n * sizeof(double));
+    double *proj_sq = gdft_take_zeros((size_t)n * sizeof(double));
+    if (!col || !proj_sq) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t i = 0; i < n; i++) {
+        double s = 0.0;
+        for (int64_t c = 0; c < rank; c++) {
+            const double v = q[i * n + c];
+            s += v * v;
+        }
+        proj_sq[i] = s;
+    }
+    for (int64_t c = rank; c < n; c++) {
+        int64_t best = 0;
+        double best_res = -1.0;
+        for (int64_t i = 0; i < n; i++) {
+            const double r = 1.0 - proj_sq[i];
+            if (r > best_res) {
+                best_res = r;
+                best = i;
+            }
+        }
+        memset(col, 0, (size_t)n * sizeof(double));
+        col[best] = 1.0;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int64_t prev = 0; prev < c; prev++) {
+                double dot = 0.0;
+                for (int64_t i = 0; i < n; i++)
+                    dot += q[i * n + prev] * col[i];
+                for (int64_t i = 0; i < n; i++)
+                    col[i] -= dot * q[i * n + prev];
+            }
+        }
+        double nrm2 = 0.0;
+        for (int64_t i = 0; i < n; i++)
+            nrm2 += col[i] * col[i];
+        const double inv_nrm = nrm2 > 0.0 ? 1.0 / sqrt(nrm2) : 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            const double v = col[i] * inv_nrm;
+            q[i * n + c] = v;
+            proj_sq[i] += v * v;
+        }
+    }
+    gdft_arena_free(mk);
+    return 0;
+}
+
+static int _nto_svd_rect(const gdft_blas *bl, int64_t m, int64_t n, const double *a, int trans_a,
+    double *w_out, double *u_out, double *v_out) {
+    const gdft_mark mk = gdft_arena_mark();
+    double *gram = gdft_take((size_t)(m * m) * sizeof(double));
+    double *evals = gdft_take((size_t)m * sizeof(double));
+    double *u_asc = gdft_take((size_t)(m * m) * sizeof(double));
+    double *v_raw = gdft_take((size_t)(n * m) * sizeof(double));
+    if (!gram || !evals || !u_asc || !v_raw) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    if (!trans_a)
+        bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, m, m, n, 1.0, a, n, a, n, 0.0, gram, m);
+    else
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, m, m, n, 1.0, a, m, a, m, 0.0, gram, m);
+    if (gdft_eigh_cols(bl, m, gram, evals, u_asc) != 0) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    for (int64_t p = 0; p < m; p++) {
+        const double ev = evals[m - 1 - p];
+        w_out[p] = ev > 0.0 ? ev : 0.0;
+        for (int64_t i = 0; i < m; i++)
+            u_out[i * m + p] = u_asc[i * m + (m - 1 - p)];
+    }
+    if (!trans_a)
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, n, m, m, 1.0, a, n, u_out, m, 0.0, v_raw, m);
+    else
+        bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n, m, m, 1.0, a, m, u_out, m, 0.0, v_raw, m);
+    memset(v_out, 0, (size_t)(n * n) * sizeof(double));
+    int64_t rank = 0;
+    for (int64_t p = 0; p < m; p++) {
+        const double sv = sqrt(w_out[p]);
+        if (sv <= _NTO_SV_TOL)
+            break;
+        const double inv_sv = 1.0 / sv;
+        for (int64_t i = 0; i < n; i++)
+            v_out[i * n + rank] = v_raw[i * m + p] * inv_sv;
+        for (int pass = 0; pass < 2; pass++) {
+            for (int64_t prev = 0; prev < rank; prev++) {
+                double dot = 0.0;
+                for (int64_t i = 0; i < n; i++)
+                    dot += v_out[i * n + prev] * v_out[i * n + rank];
+                for (int64_t i = 0; i < n; i++)
+                    v_out[i * n + rank] -= dot * v_out[i * n + prev];
+            }
+        }
+        double nrm2 = 0.0;
+        for (int64_t i = 0; i < n; i++) {
+            const double val = v_out[i * n + rank];
+            nrm2 += val * val;
+        }
+        if (nrm2 > _NTO_SV_TOL * _NTO_SV_TOL) {
+            const double inv_nrm = 1.0 / sqrt(nrm2);
+            for (int64_t i = 0; i < n; i++)
+                v_out[i * n + rank] *= inv_nrm;
+            rank++;
+        }
+    }
+    const int rc = _nto_orth_complete(n, rank, v_out);
+    gdft_arena_free(mk);
+    return rc;
+}
+
+int gdft_td_nto(const void *blas, int64_t nao, int64_t nmo, int64_t occ0, int64_t nocc,
+    int64_t vir0, int64_t nvir, double scale, const double *t1, const double *mo_c,
+    double *weights_out, double *nto_out) {
+    GDFT_SPAN_FN("analysis");
+    const gdft_blas *bl = blas ? (const gdft_blas *)blas : gdft_default_blas();
+    if (!bl || !bl->dgemm || nao < 0 || nmo < 0 || occ0 < 0 || nocc < 0 || vir0 < 0 || nvir < 0)
+        return -1;
+    if (occ0 + nocc > nmo || vir0 + nvir > nmo)
+        return -1;
+    if (nao == 0 || (nocc == 0 && nvir == 0))
+        return 0;
+    if (!mo_c || !nto_out)
+        return -1;
+    const int64_t ntot = nocc + nvir;
+    if (nocc == 0 || nvir == 0) {
+        for (int64_t i = 0; i < nao; i++) {
+            if (nocc > 0)
+                memcpy(nto_out + i * ntot, mo_c + i * nmo + occ0, (size_t)nocc * sizeof(double));
+            if (nvir > 0)
+                memcpy(nto_out + i * ntot + nocc, mo_c + i * nmo + vir0, (size_t)nvir * sizeof(double));
+        }
+        return 0;
+    }
+    if (!t1 || !weights_out)
+        return -1;
+    const gdft_mark mk = gdft_arena_mark();
+    double *t_norm = gdft_take((size_t)(nocc * nvir) * sizeof(double));
+    double *u_mat = gdft_take((size_t)(nocc * nocc) * sizeof(double));
+    double *v_mat = gdft_take((size_t)(nvir * nvir) * sizeof(double));
+    if (!t_norm || !u_mat || !v_mat) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    double scl = scale;
+    if (scl <= 0.0) {
+        double norm2 = 0.0;
+        for (int64_t i = 0; i < nocc * nvir; i++)
+            norm2 += t1[i] * t1[i];
+        scl = norm2 > 0.0 ? 1.0 / sqrt(norm2) : 0.0;
+    }
+    for (int64_t i = 0; i < nocc * nvir; i++)
+        t_norm[i] = t1[i] * scl;
+    int rc = 0;
+    if (nocc <= nvir)
+        rc = _nto_svd_rect(bl, nocc, nvir, t_norm, 0, weights_out, u_mat, v_mat);
+    else
+        rc = _nto_svd_rect(bl, nvir, nocc, t_norm, 1, weights_out, v_mat, u_mat);
+    if (rc != 0) {
+        gdft_arena_free(mk);
+        return rc;
+    }
+    _nto_phase_cols(nocc, nocc, u_mat);
+    _nto_phase_cols(nvir, nvir, v_mat);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nocc, nocc, 1.0, mo_c + occ0, nmo, u_mat, nocc, 0.0,
+        nto_out, ntot);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nvir, nvir, 1.0, mo_c + vir0, nmo, v_mat, nvir, 0.0,
+        nto_out + nocc, ntot);
+    gdft_arena_free(mk);
+    return 0;
+}
+
+int gdft_cube_eval(int64_t ngrid, int64_t nao, const double *restrict ao, const double *restrict coeff,
+    int nthreads, double *restrict out) {
+    GDFT_SPAN_FN("analysis");
+    if (ngrid < 0 || nao < 0)
+        return -1;
+    if (ngrid == 0)
+        return 0;
+    if (!out || (nao > 0 && (!ao || !coeff)))
+        return -1;
+    if (nao == 0) {
+        memset(out, 0, (size_t)ngrid * sizeof(double));
+        return 0;
+    }
+#ifdef _OPENMP
+    const int nth = nthreads > 0 ? nthreads : omp_get_max_threads();
+#else
+    (void)nthreads;
+    const int nth = 1;
+#endif
+    (void)nth;
+    const int64_t nblk = (ngrid + _CUBE_BLK - 1) / _CUBE_BLK;
+#pragma omp parallel num_threads(nth)
+    {
+#pragma omp for schedule(static)
+        for (int64_t b = 0; b < nblk; b++) {
+            const int64_t g0 = b * _CUBE_BLK;
+            const int64_t g1 = g0 + _CUBE_BLK < ngrid ? g0 + _CUBE_BLK : ngrid;
+            for (int64_t g = g0; g < g1; g++) {
+                const double *row = ao + g * nao;
+                double acc = 0.0;
+                for (int64_t mu = 0; mu < nao; mu++)
+                    acc += row[mu] * coeff[mu];
+                out[g] = acc;
+            }
+        }
+    }
+    return 0;
+}
+
+int gdft_cube_mep(int64_t ngrid, int64_t natm, int64_t nao, const double *restrict pts,
+    const double *restrict coords, const double *restrict charges, const double *restrict v_grids,
+    const double *restrict dm_tot, int nthreads, double *restrict mep_out) {
+    GDFT_SPAN_FN("analysis");
+    if (ngrid < 0 || natm < 0 || nao < 0)
+        return -1;
+    if (ngrid == 0)
+        return 0;
+    if (!pts || !mep_out)
+        return -1;
+    if (natm > 0 && (!coords || !charges))
+        return -1;
+    if (nao > 0 && (!v_grids || !dm_tot))
+        return -1;
+    const int64_t nn = nao * nao;
+#ifdef _OPENMP
+    const int nth = nthreads > 0 ? nthreads : omp_get_max_threads();
+#else
+    (void)nthreads;
+    const int nth = 1;
+#endif
+    (void)nth;
+    const int64_t nblk = (ngrid + _CUBE_BLK - 1) / _CUBE_BLK;
+#pragma omp parallel num_threads(nth)
+    {
+#pragma omp for schedule(static)
+        for (int64_t b = 0; b < nblk; b++) {
+            const int64_t g0 = b * _CUBE_BLK;
+            const int64_t g1 = g0 + _CUBE_BLK < ngrid ? g0 + _CUBE_BLK : ngrid;
+            for (int64_t g = g0; g < g1; g++) {
+                const double px = pts[g * 3 + 0];
+                const double py = pts[g * 3 + 1];
+                const double pz = pts[g * 3 + 2];
+                double vnuc = 0.0;
+                for (int64_t a = 0; a < natm; a++) {
+                    const double dx = px - coords[a * 3 + 0];
+                    const double dy = py - coords[a * 3 + 1];
+                    const double dz = pz - coords[a * 3 + 2];
+                    const double dist = sqrt(dx * dx + dy * dy + dz * dz);
+                    if (dist > _MEP_DIST_CUT)
+                        vnuc += charges[a] / dist;
+                }
+                double velec = 0.0;
+                if (nn > 0) {
+                    const double *vg = v_grids + g * nn;
+                    for (int64_t p = 0; p < nn; p++)
+                        velec += vg[p] * dm_tot[p];
+                }
+                mep_out[g] = vnuc - velec;
+            }
+        }
+    }
+    return 0;
+}
+
+int gdft_h1_ao2mo(const void *blas, int64_t nao, int64_t nmo, const double *h1_ao,
+    const double *mo_c, double *h1_mo) {
+    GDFT_SPAN_FN("analysis");
+    const gdft_blas *bl = blas ? (const gdft_blas *)blas : gdft_default_blas();
+    if (!bl || !bl->dgemm || nao < 0 || nmo < 0)
+        return -1;
+    if (nao == 0 || nmo == 0)
+        return 0;
+    if (!h1_ao || !mo_c || !h1_mo)
+        return -1;
+    const gdft_mark mk = gdft_arena_mark();
+    double *tmp = gdft_take((size_t)(nao * nmo) * sizeof(double));
+    if (!tmp) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nmo, nao, 1.0, h1_ao, nao, mo_c, nmo, 0.0, tmp, nmo);
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nmo, nmo, nao, 1.0, mo_c, nmo, tmp, nmo, 0.0, h1_mo, nmo);
     gdft_arena_free(mk);
     return 0;
 }
