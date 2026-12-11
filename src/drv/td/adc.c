@@ -20,7 +20,7 @@ static const double _ADC_ORTH_TOL = 1e-7;
 static const double _ADC_STEP_CAP = 0.25;
 static const double _ADC_DEFAULT_TOL = 1e-6;
 static const double _ADC_DEG_TOL = 1e-5;
-enum { _ADC_DEFAULT_MAXIT = 80, _ADC_DEFAULT_MACRO = 12 };
+enum { _ADC_DEFAULT_MAXIT = 80, _ADC_DEFAULT_MACRO = 12, _ADC_QBLK = 64 };
 
 typedef struct {
     const gdft_blas *bl;
@@ -40,10 +40,11 @@ typedef struct {
     double *by_buf;   /* (par_thr, o * o) */
     double *w_naux;   /* (naux, dim) */
     double *w_t;      /* (dim, naux) */
-    double *z_t;      /* (par_thr, dim * naux) */
+    double *z_tile;   /* (par_thr, dim * _ADC_QBLK) */
     double *z_naux;   /* (naux, dim) */
     double *vv_scr;   /* (par_thr, 4 * v * v) */
     double *ov_thr;   /* (par_thr, max_nvec * dim) */
+    double *xkc_thr;  /* (par_thr, max_nvec * dim) */
 } _adc2_ctx;
 
 static inline double _safe_denom(double d) {
@@ -237,14 +238,24 @@ static void _adc2_doubles_fold_ex(const _adc2_ctx *c, int64_t nvec, const double
         double *ov = ax + iv * dim;
 
         _adc2_build_w(c, yv);
-        memset(c->z_t, 0, (size_t)(par_thr * dim * naux) * sizeof(double));
+        memset(c->z_naux, 0, (size_t)(naux * dim) * sizeof(double));
         double r2_sum = 0.0;
+#ifdef _OPENMP
+        const gdft_mark lmk = gdft_arena_mark();
+        omp_lock_t *row_locks = gdft_take((size_t)o * sizeof(omp_lock_t));
+        if (!row_locks) {
+            gdft_arena_free(lmk);
+            return;
+        }
+        for (int64_t l = 0; l < o; l++)
+            omp_init_lock(&row_locks[l]);
+#endif
 
         gdft_blas_clamp_enter(bl);
 #pragma omp parallel num_threads(par_thr) reduction(+ : r2_sum)
         {
             const int tid = gdft_tid();
-            double *loc_z = c->z_t + (int64_t)tid * dim * naux;
+            double *ztile = c->z_tile + (int64_t)tid * dim * _ADC_QBLK;
             double *base = c->vv_scr + (int64_t)tid * scr_blk;
             double *u_all = base;
             double *v_all = u_all + o * vv;
@@ -348,33 +359,53 @@ static void _adc2_doubles_fold_ex(const _adc2_ctx *c, int64_t nvec, const double
                 }
                 r2_sum += loc_r2;
 
-                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, naux, lv, 1.0, rt_i, lv, b_tail, naux,
-                    1.0, loc_z + i * v * naux, naux);
-                if (len > 1) {
-                    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, (len - 1) * v, naux, v, 1.0, rt_j, v, bi, naux,
-                        1.0, loc_z + (i + 1) * v * naux, naux);
+                /* Stream auxiliary panels directly in (qb, v) layout for unit-stride SIMD scatter into z_naux. */
+                for (int64_t q0 = 0; q0 < naux; q0 += _ADC_QBLK) {
+                    const int64_t qb = (q0 + _ADC_QBLK <= naux) ? _ADC_QBLK : (naux - q0);
+                    const int64_t mv = (len - 1) * v;
+                    bl->dgemm(ROW_MAJOR, TRANS, TRANS, qb, v, lv, 1.0,
+                        b_tail + q0, naux, rt_i, lv, 0.0, ztile, v);
+                    if (len > 1) {
+                        bl->dgemm(ROW_MAJOR, TRANS, TRANS, qb, mv, v, 1.0,
+                            bi + q0, naux, rt_j, v, 0.0, ztile + qb * v, mv);
+                    }
+#ifdef _OPENMP
+                    omp_set_lock(&row_locks[i]);
+#endif
+                    for (int64_t dq = 0; dq < qb; dq++) {
+                        double *dst = c->z_naux + (q0 + dq) * dim + i * v;
+                        const double *src = ztile + dq * v;
+                        for (int64_t a = 0; a < v; a++)
+                            dst[a] += src[a];
+                    }
+#ifdef _OPENMP
+                    omp_unset_lock(&row_locks[i]);
+#endif
+                    for (int64_t dj = 1; dj < len; dj++) {
+                        const int64_t j = i + dj;
+#ifdef _OPENMP
+                        omp_set_lock(&row_locks[j]);
+#endif
+                        for (int64_t dq = 0; dq < qb; dq++) {
+                            double *dst = c->z_naux + (q0 + dq) * dim + j * v;
+                            const double *src = ztile + qb * v + dq * mv + (dj - 1) * v;
+                            for (int64_t a = 0; a < v; a++)
+                                dst[a] += src[a];
+                        }
+#ifdef _OPENMP
+                        omp_unset_lock(&row_locks[j]);
+#endif
+                    }
                 }
             }
         }
         gdft_blas_clamp_leave(bl);
+#ifdef _OPENMP
+        for (int64_t l = 0; l < o; l++)
+            omp_destroy_lock(&row_locks[l]);
+        gdft_arena_free(lmk);
+#endif
         if (r2_out) r2_out[iv] = r2_sum;
-
-        /* Reduce z_t across threads into z_t[0] contiguously, then transpose (dim, naux) -> (naux, dim). */
-        if (par_thr > 1) {
-#pragma omp parallel for schedule(static) num_threads(c->nthreads)
-            for (int64_t idx = 0; idx < dim * naux; idx++) {
-                double sum = c->z_t[idx];
-                for (int t = 1; t < par_thr; t++)
-                    sum += c->z_t[(int64_t)t * dim * naux + idx];
-                c->z_t[idx] = sum;
-            }
-        }
-#pragma omp parallel for schedule(static) num_threads(c->nthreads)
-        for (int64_t p = 0; p < naux; p++) {
-            double *dst = c->z_naux + p * dim;
-            for (int64_t ia = 0; ia < dim; ia++)
-                dst[ia] = c->z_t[ia * naux + p];
-        }
 
         double *ov_thr = c->ov_thr;
         memset(ov_thr, 0, (size_t)(par_thr * dim) * sizeof(double));
@@ -463,8 +494,7 @@ static int _adc2_m11_matvec(_adc2_ctx *c, int64_t nvec, const double *x, double 
 
     /* 2nd-order particle-hole M2_ph: compute K_ik(a,c) ONCE per (i<=k) pair for all nvec vectors! */
     memset(c->ov_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
-    /* Reuse z_t as thread-local xkc_thr (size par_thr * nvec * dim <= par_thr * dim * naux if nvec <= naux). */
-    double *xkc_thr = (nvec <= naux) ? c->z_t : NULL;
+    double *xkc_thr = c->xkc_thr;
     if (xkc_thr)
         memset(xkc_thr, 0, (size_t)(par_thr * nvec * dim) * sizeof(double));
     memset(c->xkc_buf, 0, (size_t)(nvec * dim) * sizeof(double));
@@ -659,14 +689,24 @@ static int _adc2_build_self_energy(_adc2_ctx *ctx, double *s_oo, double *s_vv, d
     const double *b_ov_t = ctx->b_ov_t;
     double *svv_thr = gdft_take_zeros((size_t)(par_thr * vv) * sizeof(double));
     if (!ctx->cp_buf || !ctx->jy_buf || !ctx->s1_buf || !ctx->xkc_buf || !ctx->by_buf ||
-        !ctx->w_naux || !ctx->w_t || !ctx->z_t || !ctx->z_naux || !ctx->vv_scr ||
-        !ctx->ov_thr || !svv_thr) {
+        !ctx->w_naux || !ctx->w_t || !ctx->z_tile || !ctx->z_naux || !ctx->vv_scr ||
+        !ctx->ov_thr || !ctx->xkc_thr || !svv_thr) {
         return -1;
     }
 
     /* Precompute 2nd-order self-energies s_oo and s_vv in O(N_aux O^2 V^2) without O^2 V^2 RAM. */
     const int64_t npair = o * (o + 1) / 2;
-    memset(ctx->z_t, 0, (size_t)(par_thr * dim * naux) * sizeof(double));
+    memset(ctx->w_t, 0, (size_t)(dim * naux) * sizeof(double));
+#ifdef _OPENMP
+    const gdft_mark lmk = gdft_arena_mark();
+    omp_lock_t *row_locks = gdft_take((size_t)o * sizeof(omp_lock_t));
+    if (!row_locks) {
+        gdft_arena_free(lmk);
+        return -1;
+    }
+    for (int64_t l = 0; l < o; l++)
+        omp_init_lock(&row_locks[l]);
+#endif
     if (par_thr > 1)
         gdft_blas_clamp_enter(bl);
 #ifdef _OPENMP
@@ -678,7 +718,7 @@ static int _adc2_build_self_energy(_adc2_ctx *ctx, double *s_oo, double *s_vv, d
         tid = omp_get_thread_num();
 #endif
         double *l_svv = svv_thr + (int64_t)tid * vv;
-        double *l_z = ctx->z_t + (int64_t)tid * dim * naux;
+        double *ztile = ctx->z_tile + (int64_t)tid * dim * _ADC_QBLK;
         double *k_ij = ctx->vv_scr + (int64_t)tid * 4 * vv;
         double *tt_ij = k_ij + vv;
 #ifdef _OPENMP
@@ -706,22 +746,49 @@ static int _adc2_build_self_energy(_adc2_ctx *ctx, double *s_oo, double *s_vv, d
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, v, v, v, -0.5, tt_ij, v, k_ij, v, 1.0, l_svv, v);
             if (i != j)
                 bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, v, v, -0.5, tt_ij, v, k_ij, v, 1.0, l_svv, v);
-            /* Accumulate T_t(i, a, P) += sum_b tt_ij(a, b) * B_ov_t(j, b, P) for s_oo in O(O^2 V^2 N_aux). */
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, naux, v, 1.0, tt_ij, v, bj, naux, 1.0, l_z + i * v * naux, naux);
-            if (i != j)
-                bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, naux, v, 1.0, tt_ij, v, bi, naux, 1.0, l_z + j * v * naux, naux);
+            /* Stream T_t(i, a, P) += sum_b tt_ij(a, b) * B_ov_t(j, b, P) into shared ctx->w_t. */
+            for (int64_t q0 = 0; q0 < naux; q0 += _ADC_QBLK) {
+                const int64_t qb = (q0 + _ADC_QBLK <= naux) ? _ADC_QBLK : (naux - q0);
+                bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, v, qb, v, 1.0,
+                    tt_ij, v, bj + q0, naux, 0.0, ztile, qb);
+#ifdef _OPENMP
+                omp_set_lock(&row_locks[i]);
+#endif
+                for (int64_t a = 0; a < v; a++) {
+                    double *dst = ctx->w_t + (i * v + a) * naux + q0;
+                    const double *src = ztile + a * qb;
+                    for (int64_t dq = 0; dq < qb; dq++)
+                        dst[dq] += src[dq];
+                }
+#ifdef _OPENMP
+                omp_unset_lock(&row_locks[i]);
+#endif
+                if (i != j) {
+                    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, v, qb, v, 1.0,
+                        tt_ij, v, bi + q0, naux, 0.0, ztile, qb);
+#ifdef _OPENMP
+                    omp_set_lock(&row_locks[j]);
+#endif
+                    for (int64_t a = 0; a < v; a++) {
+                        double *dst = ctx->w_t + (j * v + a) * naux + q0;
+                        const double *src = ztile + a * qb;
+                        for (int64_t dq = 0; dq < qb; dq++)
+                            dst[dq] += src[dq];
+                    }
+#ifdef _OPENMP
+                    omp_unset_lock(&row_locks[j]);
+#endif
+                }
+            }
         }
     }
     if (par_thr > 1)
         gdft_blas_clamp_leave(bl);
-
-    /* Reduce thread-local T_t into ctx->w_t and form s_oo(i, l) = -0.5 * (T_t @ B_ov_t^T + sym). */
-    for (int64_t e = 0; e < dim * naux; e++) {
-        double acc = 0.0;
-        for (int t = 0; t < par_thr; t++)
-            acc += ctx->z_t[(int64_t)t * dim * naux + e];
-        ctx->w_t[e] = acc;
-    }
+#ifdef _OPENMP
+    for (int64_t l = 0; l < o; l++)
+        omp_destroy_lock(&row_locks[l]);
+    gdft_arena_free(lmk);
+#endif
     bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, o, o, v * naux, -0.5, ctx->w_t, v * naux, b_ov_t, v * naux, 0.0, s_oo, o);
     for (int64_t i = 0; i < o; i++) {
         s_oo[i * o + i] *= 2.0;
@@ -1030,13 +1097,14 @@ static int _adc2_alloc_ctx(_adc2_ctx *ctx, const gdft_blas *bl, int64_t naux, in
     ctx->by_buf = gdft_take((size_t)(par_thr * o * o) * sizeof(double));
     ctx->w_naux = gdft_take((size_t)(naux * dim) * sizeof(double));
     ctx->w_t = gdft_take((size_t)(dim * naux) * sizeof(double));
-    ctx->z_t = gdft_take((size_t)(par_thr * dim * naux) * sizeof(double));
+    ctx->z_tile = gdft_take((size_t)(par_thr * dim * _ADC_QBLK) * sizeof(double));
     ctx->z_naux = gdft_take((size_t)(naux * dim) * sizeof(double));
     const int64_t scr_blk = (2 * o * vv > 4 * vv) ? (2 * o * vv) : (4 * vv);
     ctx->vv_scr = gdft_take((size_t)(par_thr * scr_blk) * sizeof(double));
     ctx->ov_thr = gdft_take((size_t)(par_thr * max_nvec * dim) * sizeof(double));
+    ctx->xkc_thr = gdft_take((size_t)(par_thr * max_nvec * dim) * sizeof(double));
     if (!ctx->cp_buf || !ctx->jy_buf || !ctx->s1_buf || !ctx->xkc_buf || !ctx->by_buf || !ctx->w_naux
-        || !ctx->w_t || !ctx->z_t || !ctx->z_naux || !ctx->vv_scr || !ctx->ov_thr)
+        || !ctx->w_t || !ctx->z_tile || !ctx->z_naux || !ctx->vv_scr || !ctx->ov_thr || !ctx->xkc_thr)
         return -1;
     return 0;
 }

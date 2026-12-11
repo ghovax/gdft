@@ -7,6 +7,7 @@
 #include "gdft_arena.h"
 #include "gdft_linalg.h"
 #include "gdft_scratch.h"
+#include "gdft/gdft_parallel.h"
 #if !defined(_WIN32) && !defined(__EMSCRIPTEN__)
 #include <dlfcn.h>
 #endif
@@ -39,6 +40,143 @@ static int64_t nmr_sym(const char *name) {
 #endif
 }
 
+/* Precompute Schwarz-screened off-atom AO shell-pair CSR lists for GIAO int3c2e_ig1. */
+static int64_t nmr_build_pairs(const gdft_wfn *w, const gdft_mol *m, int norb,
+    int64_t *pair_off, int *pair_jsh) {
+    int64_t np = 0;
+    for (int ish = 0; ish < norb; ish++) {
+        pair_off[ish] = np;
+        const int ai = m->sh_atm[ish];
+        for (int jsh = ish + 1; jsh < norb; jsh++) {
+            if (m->sh_atm[jsh] == ai)
+                continue;
+            if (w->schwarz && w->schwarz[(int64_t)ish * norb + jsh] < _NMR_SCHWARZ_CUT)
+                continue;
+            pair_jsh[np++] = jsh;
+        }
+    }
+    pair_off[norb] = np;
+    return np;
+}
+
+typedef struct {
+    const gdft_blas *bl;
+    const gdft_wfn *w;
+    const gdft_mol *m;
+    double *df_env;
+    void *cint_opt;
+    _cint_fn fn3;
+    const double *cj;
+    const double *occ;
+    const int64_t *pair_off;
+    const int *pair_jsh;
+    int64_t n, nn, o, k0_base, ko;
+    int norb, nsh, do_k;
+    double *r_blk;
+} nmr_g1_ctx;
+
+/* Contract one auxiliary shell ksh against all Schwarz-screened (ish, jsh) pairs via BLAS-3 dgemm. */
+static void nmr_df_g1_ksh(const nmr_g1_ctx *ctx, int ksh, double *gloc, double *buf, double *jblk,
+    double *a_ish, double *b_ish, double *occ_act, int *act_jsh, double *rmu_out, double *rnu_out) {
+    const int64_t *offs = ctx->w->df.offs;
+    const int64_t n = ctx->n, nn = ctx->nn, o = ctx->o, ko = ctx->ko;
+    const int64_t k0 = offs[ksh] - n, dk = offs[ksh + 1] - offs[ksh];
+    const int64_t kloc = k0 - ctx->k0_base;
+    const int64_t n_bk = 3 * dk;
+
+    for (int ish = 0; ish < ctx->norb; ish++) {
+        const int64_t p0 = ctx->pair_off[ish], p1 = ctx->pair_off[ish + 1];
+        if (p0 == p1)
+            continue;
+        const int64_t i0 = offs[ish], di = offs[ish + 1] - offs[ish];
+        int64_t nj = 0;
+        int n_act = 0;
+
+        for (int64_t pidx = p0; pidx < p1; pidx++) {
+            const int jsh = ctx->pair_jsh[pidx];
+            const int64_t j0 = offs[jsh], dj = offs[jsh + 1] - offs[jsh];
+            int shls[3] = { ish, jsh, ksh };
+            if (!ctx->fn3(buf, NULL, shls, ctx->m->atm, ctx->m->natm, ctx->w->df.bas, ctx->nsh,
+                    ctx->df_env, ctx->cint_opt, NULL))
+                continue;
+            const int64_t dji = dj * di;
+            const int64_t ijk = dji * dk;
+            for (int b = 0; b < 3; b++) {
+                const double *src = buf + (size_t)b * (size_t)ijk;
+                double *dst_b = gloc + (size_t)b * (size_t)nn;
+                memset(jblk, 0, (size_t)dji * sizeof(double));
+                for (int64_t kk = 0; kk < dk; kk++) {
+                    const double ck = ctx->cj[k0 + kk];
+                    const double *sk = src + kk * dji;
+                    for (int64_t e = 0; e < dji; e++)
+                        jblk[e] += ck * sk[e];
+                }
+                for (int64_t jj = 0; jj < dj; jj++) {
+                    const int64_t j_idx = j0 + jj;
+                    for (int64_t ii = 0; ii < di; ii++) {
+                        const int64_t i_idx = i0 + ii;
+                        const double cv = jblk[jj * di + ii];
+                        dst_b[i_idx * n + j_idx] += cv;
+                        dst_b[j_idx * n + i_idx] -= cv;
+                    }
+                }
+            }
+            if (ctx->do_k) {
+                act_jsh[n_act++] = jsh;
+                memcpy(occ_act + nj * o, ctx->occ + j0 * o, (size_t)(dj * o) * sizeof(double));
+                memcpy(b_ish + nj * n_bk * di, buf, (size_t)(n_bk * dji) * sizeof(double));
+                for (int64_t bk = 0; bk < n_bk; bk++) {
+                    const double *sk = buf + bk * dji;
+                    double *ak = a_ish + bk * di * n + nj;
+                    for (int64_t jj = 0; jj < dj; jj++) {
+                        for (int64_t ii = 0; ii < di; ii++)
+                            ak[ii * n + jj] = sk[jj * di + ii];
+                    }
+                }
+                nj += dj;
+            }
+        }
+
+        if (ctx->do_k && nj > 0) {
+            ctx->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_bk * di, o, nj,
+                1.0, a_ish, n, occ_act, o, 0.0, rmu_out, o);
+            for (int b = 0; b < 3; b++) {
+                double *rb_b = ctx->r_blk + (size_t)b * (size_t)(n * ko);
+                for (int64_t kk = 0; kk < dk; kk++) {
+                    const int64_t bk = (int64_t)b * dk + kk;
+                    const int64_t koff = (kloc + kk) * o;
+                    for (int64_t ii = 0; ii < di; ii++) {
+                        double *rmu = rb_b + (i0 + ii) * ko + koff;
+                        const double *src_r = rmu_out + (bk * di + ii) * o;
+                        for (int64_t i = 0; i < o; i++)
+                            rmu[i] += src_r[i];
+                    }
+                }
+            }
+            ctx->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, n_bk * nj, o, di,
+                1.0, b_ish, di, ctx->occ + i0 * o, o, 0.0, rnu_out, o);
+            int64_t row_off = 0;
+            for (int m_sh = 0; m_sh < n_act; m_sh++) {
+                const int jsh = act_jsh[m_sh];
+                const int64_t j0 = offs[jsh], dj = offs[jsh + 1] - offs[jsh];
+                for (int b = 0; b < 3; b++) {
+                    double *rb_b = ctx->r_blk + (size_t)b * (size_t)(n * ko);
+                    for (int64_t kk = 0; kk < dk; kk++) {
+                        const int64_t koff = (kloc + kk) * o;
+                        for (int64_t jj = 0; jj < dj; jj++) {
+                            double *rnu = rb_b + (j0 + jj) * ko + koff;
+                            const double *src_r = rnu_out + row_off * o;
+                            for (int64_t i = 0; i < o; i++)
+                                rnu[i] -= src_r[i];
+                            row_off++;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /* Batched DF 2e GIAO Fock derivative G^(1),b[D] = J^(1),b[D] - 0.5*hyb_x*(K_raw - K_raw^T) via int3c2e_ig1. */
 static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, const double *env,
     const double *occ, int64_t o, double hyb_x, int64_t fn_3c_ig1, int nthreads, double *g1_out) {
@@ -46,7 +184,7 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
         return 0;
     GDFT_SPAN_STAGE(sp_g1, "nmr", "df_g1");
     const int64_t n = w->n, nn = n * n, naux = w->df.naux, nfit = w->df.nfit;
-    const int norb = m->nbas, nsh = (int)w->df.nsh;
+    const int norb = m->nbas, nsh = (int)w->df.nsh, naux_sh = nsh - norb;
     const gdft_mark smk = gdft_arena_mark();
 
     int64_t df_env_len = m->env_len;
@@ -61,7 +199,11 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
     }
     double *df_env = gdft_take((size_t)df_env_len * sizeof(double));
     double *cj = gdft_take_zeros((size_t)naux * sizeof(double));
-    if (!df_env || !cj) {
+    int64_t *pair_off = gdft_take((size_t)(norb + 1) * sizeof(int64_t));
+    int *pair_jsh = gdft_take((size_t)((int64_t)norb * norb / 2 + 1) * sizeof(int));
+    double *aux_cmax = gdft_take_zeros((size_t)(naux_sh > 0 ? naux_sh : 1) * sizeof(double));
+    double *aux_tmax = gdft_take_zeros((size_t)(naux_sh > 0 ? naux_sh : 1) * sizeof(double));
+    if (!df_env || !cj || !pair_off || !pair_jsh || !aux_cmax || !aux_tmax) {
         gdft_arena_free(smk);
         return -1;
     }
@@ -71,6 +213,11 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
     df_env[3] = env[3];
 
     gdft_df_coul_store(bl, w->dfb, &w->df.mf, n, w->df.pack, w->D_f, 1, cj, NULL, nthreads);
+    const int64_t npairs = nmr_build_pairs(w, m, norb, pair_off, pair_jsh);
+    if (npairs == 0) {
+        gdft_arena_free(smk);
+        return 0;
+    }
 
     const _cint_fn fn3 = (_cint_fn)(uintptr_t)fn_3c_ig1;
     void *cint_opt = NULL;
@@ -91,10 +238,7 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
     const gdft_metfac *mf = &w->df.mf;
     const int do_k = (hyb_x != 0.0 && !w->df.pack && o > 0 && ((mf->lowf && nfit == naux) || mf->rm12 != NULL));
 
-    double *t_mat = NULL;
-    double *kraw = NULL;
-    double *r_blk = NULL;
-    double *t_blk = NULL;
+    double *t_mat = NULL, *kraw = NULL, *r_blk = NULL, *t_blk = NULL;
     const int64_t kblk_cap = (int64_t)_NMR_K_AUX_BLK + max_sh;
     const size_t g_stride = ((size_t)(3 * nn) + 15u) & ~(size_t)15u;
     double *g_parts = gdft_take_zeros((size_t)nth_g * g_stride * sizeof(double));
@@ -131,6 +275,31 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
         }
     }
 
+    for (int ksh = norb; ksh < nsh; ksh++) {
+        const int64_t k0 = offs[ksh] - n, dk = offs[ksh + 1] - offs[ksh];
+        double cm = 0.0, tm = 0.0;
+        for (int64_t kk = 0; kk < dk; kk++) {
+            const double av = fabs(cj[k0 + kk]);
+            if (av > cm)
+                cm = av;
+            if (do_k) {
+                const double *tq = t_mat + (k0 + kk) * n * o;
+                for (int64_t e = 0; e < n * o; e++) {
+                    const double tv = fabs(tq[e]);
+                    if (tv > tm)
+                        tm = tv;
+                }
+            }
+        }
+        aux_cmax[ksh - norb] = cm;
+        aux_tmax[ksh - norb] = tm;
+    }
+
+    nmr_g1_ctx gctx = {
+        bl, w, m, df_env, cint_opt, fn3, cj, occ, pair_off, pair_jsh,
+        n, nn, o, 0, 0, norb, nsh, do_k, r_blk
+    };
+
     int ks0 = norb;
     while (ks0 < nsh) {
         int ks1 = ks0;
@@ -139,91 +308,47 @@ static int nmr_df_g1(const gdft_blas *bl, const gdft_wfn *w, const gdft_mol *m, 
             kcnt += offs[ks1 + 1] - offs[ks1];
             ks1++;
         }
-        const int64_t k0_base = offs[ks0] - n;
-        const int64_t ko = kcnt * o;
+        gctx.k0_base = offs[ks0] - n;
+        gctx.ko = kcnt * o;
         if (do_k)
-            memset(r_blk, 0, (size_t)(3 * n * ko) * sizeof(double));
+            memset(r_blk, 0, (size_t)(3 * n * gctx.ko) * sizeof(double));
 
-        /* Parallelize over aux shells ksh in [ks0, ks1): each thread writes disjoint kloc columns of r_blk
-         * and uses exact (ish, jsh) antisymmetry (ig1 jsh ish | P) = -(ig1 ish jsh | P) and R_i == R_j => 0. */
+        if (do_k)
+            gdft_blas_clamp_enter(bl);
 #ifdef _OPENMP
 #pragma omp parallel num_threads(nth_g)
 #endif
         {
-#ifdef _OPENMP
-            const int tid = omp_get_thread_num();
-#else
-            const int tid = 0;
-#endif
+            const int tid = gdft_tid();
             double *gloc = g_parts + (size_t)tid * g_stride;
             const gdft_mark tmk = gdft_arena_mark();
             double *buf = gdft_take(buf_cnt * sizeof(double));
+            double *jblk = gdft_take((size_t)(max_sh * max_sh) * sizeof(double));
+            double *a_ish = do_k ? gdft_take((size_t)(3 * max_sh * max_sh * n) * sizeof(double)) : NULL;
+            double *b_ish = do_k ? gdft_take((size_t)(3 * max_sh * max_sh * n) * sizeof(double)) : NULL;
+            double *occ_act = do_k ? gdft_take((size_t)(n * o) * sizeof(double)) : NULL;
+            int *act_jsh = do_k ? gdft_take((size_t)norb * sizeof(int)) : NULL;
+            double *rmu_out = do_k ? gdft_take((size_t)(3 * max_sh * max_sh * o) * sizeof(double)) : NULL;
+            double *rnu_out = do_k ? gdft_take((size_t)(3 * max_sh * n * o) * sizeof(double)) : NULL;
+            const int ok_mem = buf && jblk && (!do_k || (a_ish && b_ish && occ_act && act_jsh && rmu_out && rnu_out));
 #ifdef _OPENMP
 #pragma omp for schedule(dynamic, 1)
 #endif
             for (int ksh = ks0; ksh < ks1; ksh++) {
-                if (!buf) { continue; }
-                const int64_t k0 = offs[ksh] - n, dk = offs[ksh + 1] - offs[ksh];
-                    const int64_t kloc = k0 - k0_base;
-                    if (!do_k) {
-                        double cmax = 0.0;
-                        for (int64_t kk = 0; kk < dk; kk++) {
-                            const double av = fabs(cj[k0 + kk]);
-                            if (av > cmax)
-                                cmax = av;
-                        }
-                        if (cmax < _NMR_SCHWARZ_CUT)
-                            continue;
-                    }
-                    for (int ish = 0; ish < norb; ish++) {
-                        const int64_t i0 = offs[ish], di = offs[ish + 1] - offs[ish];
-                        const int ai = m->sh_atm[ish];
-                        for (int jsh = ish + 1; jsh < norb; jsh++) {
-                            if (m->sh_atm[jsh] == ai)
-                                continue;
-                            if (w->schwarz && w->schwarz[(int64_t)ish * norb + jsh] < _NMR_SCHWARZ_CUT)
-                                continue;
-                            const int64_t j0 = offs[jsh], dj = offs[jsh + 1] - offs[jsh];
-                            int shls[3] = { ish, jsh, ksh };
-                            if (!fn3(buf, NULL, shls, m->atm, m->natm, w->df.bas, nsh, df_env, cint_opt, NULL))
-                                continue;
-                            const int64_t ijk = di * dj * dk;
-                            for (int b = 0; b < 3; b++) {
-                                const double *src = buf + (size_t)b * (size_t)ijk;
-                                double *dst_b = gloc + (size_t)b * (size_t)nn;
-                                double *rb_b = do_k ? (r_blk + (size_t)b * (size_t)(n * ko)) : NULL;
-                                for (int64_t kk = 0; kk < dk; kk++) {
-                                    const double ck = cj[k0 + kk];
-                                    const int64_t koff = (kloc + kk) * o;
-                                    for (int64_t jj = 0; jj < dj; jj++) {
-                                        const int64_t j_idx = j0 + jj;
-                                        const double *oj = do_k ? (occ + j_idx * o) : NULL;
-                                        for (int64_t ii = 0; ii < di; ii++) {
-                                            const double val = src[(kk * dj + jj) * di + ii];
-                                            const int64_t i_idx = i0 + ii;
-                                            const double cval = ck * val;
-                                            dst_b[i_idx * n + j_idx] += cval;
-                                            dst_b[j_idx * n + i_idx] -= cval;
-                                            if (rb_b) {
-                                                double *rmu = rb_b + i_idx * ko + koff;
-                                                double *rnu = rb_b + j_idx * ko + koff;
-                                                const double *oi = occ + i_idx * o;
-                                                for (int64_t i = 0; i < o; i++) {
-                                                    rmu[i] += val * oj[i];
-                                                    rnu[i] -= val * oi[i];
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                if (!ok_mem)
+                    continue;
+                if (aux_cmax[ksh - norb] < _NMR_SCHWARZ_CUT && (!do_k || aux_tmax[ksh - norb] < _NMR_SCHWARZ_CUT))
+                    continue;
+                nmr_df_g1_ksh(&gctx, ksh, gloc, buf, jblk, a_ish, b_ish, occ_act, act_jsh, rmu_out, rnu_out);
             }
             gdft_arena_free(tmk);
         }
+        if (do_k)
+            gdft_blas_clamp_leave(bl);
 
         if (do_k) {
+            const int64_t ko = gctx.ko;
+            const int64_t k0_base = gctx.k0_base;
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) num_threads(nth_g)
 #endif

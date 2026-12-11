@@ -3,6 +3,8 @@
  * with exact libcint electron-proton integrals and exact analytic nuclear gradients (< 1e-7 Ha/bohr). */
 #include "gdft/gdft_spec_nqd.h"
 #include "gdft_arena.h"
+#include "gdft/gdft_la.h"
+#undef I
 #include "gdft/gdft_trc.h"
 #include "../priv.h"
 #include <math.h>
@@ -18,6 +20,10 @@ static const double _NEO_PI = 3.14159265358979323846;
 static const double _EPC17_A = 2.35;
 static const double _EPC17_B = 2.40;
 static const double _EPC17_C = 6.60;
+static const double _NEO_TD_TOL = 1e-10;
+static const double _NEO_TD_PRECOND_FLR = 1e-3;
+static const double _NEO_TD_ORTH_TOL = 1e-12;
+enum { _NEO_TD_MAXIT = 100 };
 
 typedef int (*neo_cint_fn)(double *out, int *dims, int *shls, int *atm, int natm,
     int *bas, int nbas, double *env, void *opt, double *cache);
@@ -441,75 +447,93 @@ void gdft_neo_res_free(gdft_neo_res *res) {
 }
 
 /* Simultaneous Electronic + Quantum-Proton NEO-HF / NEO-DFT(epc17-2) / NEO-MP2 / NEO-TDDFT + Analytic Gradient. */
-static void neo_run_mp2(int ne, int np, int nocc_e, int nvirt_e, int nocc_p, int nvirt_p, int nth, double e_neo,
-    const double *ce, const double *cp, const double *epse, const double *epsp,
+/* Quarter-transform AO electron-electron ERIs (mu nu | la si) into MO (i a | j b) via BLAS-3 dgemm. */
+static int neo_xform_ee(const gdft_blas *bl, int ne, int oe, int ve,
+    const double *ce, const double *eri_ee, double *mo_ee) {
+    const int64_t ne2 = (int64_t)ne * ne, ne3 = ne2 * ne, ov_e = (int64_t)oe * ve;
+    const gdft_mark mk = gdft_arena_mark();
+    double *t1 = gdft_take((size_t)((int64_t)oe * ne3) * sizeof(double));
+    double *t2 = gdft_take((size_t)(ov_e * ne2) * sizeof(double));
+    double *t3 = gdft_take((size_t)(ov_e * oe * ne) * sizeof(double));
+    if (!t1 || !t2 || !t3) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, oe, ne3, ne, 1.0, ce, ne, eri_ee, ne3, 0.0, t1, ne3);
+    for (int i = 0; i < oe; i++)
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ve, ne2, ne, 1.0, ce + oe, ne,
+            t1 + (int64_t)i * ne3, ne2, 0.0, t2 + (int64_t)i * ve * ne2, ne2);
+    for (int64_t ia = 0; ia < ov_e; ia++)
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, oe, ne, ne, 1.0, ce, ne,
+            t2 + ia * ne2, ne, 0.0, t3 + ia * oe * ne, ne);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ov_e * oe, ve, ne, 1.0, t3, ne, ce + oe, ne, 0.0, mo_ee, ve);
+    gdft_arena_free(mk);
+    return 0;
+}
+
+/* Quarter-transform AO electron-proton ERIs (mu nu | P Q) into MO (i a | I A) via BLAS-3 dgemm. */
+static int neo_xform_ep(const gdft_blas *bl, int ne, int np, int oe, int ve, int op, int vp,
+    const double *ce, const double *cp, const double *eri_ep, double *mo_ep) {
+    const int64_t np2 = (int64_t)np * np, ov_e = (int64_t)oe * ve;
+    const gdft_mark mk = gdft_arena_mark();
+    double *t1 = gdft_take((size_t)((int64_t)oe * ne * np2) * sizeof(double));
+    double *t2 = gdft_take((size_t)(ov_e * np2) * sizeof(double));
+    double *t3 = gdft_take((size_t)(ov_e * op * np) * sizeof(double));
+    if (!t1 || !t2 || !t3) {
+        gdft_arena_free(mk);
+        return -1;
+    }
+    bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, oe, (int64_t)ne * np2, ne, 1.0, ce, ne,
+        eri_ep, (int64_t)ne * np2, 0.0, t1, (int64_t)ne * np2);
+    for (int i = 0; i < oe; i++)
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, ve, np2, ne, 1.0, ce + oe, ne,
+            t1 + (int64_t)i * ne * np2, np2, 0.0, t2 + (int64_t)i * ve * np2, np2);
+    for (int64_t ia = 0; ia < ov_e; ia++)
+        bl->dgemm(ROW_MAJOR, TRANS, NO_TRANS, op, np, np, 1.0, cp, np,
+            t2 + ia * np2, np, 0.0, t3 + ia * op * np, np);
+    bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, ov_e * op, vp, np, 1.0, t3, np, cp + op, np, 0.0, mo_ep, vp);
+    gdft_arena_free(mk);
+    return 0;
+}
+
+static void neo_run_mp2(const gdft_blas *bl, int ne, int np, int nocc_e, int nvirt_e, int nocc_p, int nvirt_p,
+    int nth, double e_neo, const double *ce, const double *cp, const double *epse, const double *epsp,
     const double *eri_ee, const double *eri_ep, gdft_neo_res *out) {
     (void)nth;
-    const size_t ne2 = (size_t)ne * (size_t)ne, np2 = (size_t)np * (size_t)np;
     const gdft_mark mk = gdft_arena_mark();
     if (nvirt_e > 0) {
         const int oe = nocc_e, ve_n = nvirt_e, op_n = nocc_p, vp_n = nvirt_p;
-        /* Transform (ia|jb)_ee */
-        double *mo_ee = gdft_take_zeros((size_t)((size_t)(oe * ve_n * oe * ve_n)) * sizeof(double));
-        double *mo_ep = vp_n > 0 ? gdft_take_zeros((size_t)((size_t)(oe * ve_n * op_n * vp_n)) * sizeof(double)) : NULL;
-        if (mo_ee) {
-            /* 4-index MO transform for (i a | j b)_ee. */
-            for (int i = 0; i < oe; i++)
-                for (int a = 0; a < ve_n; a++)
-                    for (int j = 0; j < oe; j++)
-                        for (int b = 0; b < ve_n; b++) {
-                            double s = 0.0;
-                            for (int mu = 0; mu < ne; mu++) {
-                                const double cmi = ce[mu * ne + i];
-                                for (int nu = 0; nu < ne; nu++) {
-                                    const double cmn = cmi * ce[nu * ne + (oe + a)];
-                                    const double *ee_mn = eri_ee + ((size_t)mu * (size_t)ne + (size_t)nu) * ne2;
-                                    for (int la = 0; la < ne; la++) {
-                                        const double clj = ce[la * ne + j];
-                                        for (int si = 0; si < ne; si++)
-                                            s += cmn * clj * ce[si * ne + (oe + b)] * ee_mn[la * ne + si];
-                                    }
-                                }
-                            }
-                            mo_ee[((i * ve_n + a) * oe + j) * ve_n + b] = s;
-                        }
+        const int64_t ov_e = (int64_t)oe * ve_n;
+        const int64_t ov_p = (int64_t)op_n * vp_n;
+        double *mo_ee = gdft_take((size_t)(ov_e * ov_e) * sizeof(double));
+        double *mo_ep = vp_n > 0 ? gdft_take((size_t)(ov_e * ov_p) * sizeof(double)) : NULL;
+        if (mo_ee && neo_xform_ee(bl, ne, oe, ve_n, ce, eri_ee, mo_ee) == 0) {
             double e_ee = 0.0;
             for (int i = 0; i < oe; i++)
                 for (int j = 0; j < oe; j++)
                     for (int a = 0; a < ve_n; a++)
                         for (int b = 0; b < ve_n; b++) {
-                            const double iajb = mo_ee[((i * ve_n + a) * oe + j) * ve_n + b];
-                            const double ibja = mo_ee[((i * ve_n + b) * oe + j) * ve_n + a];
+                            const double iajb = mo_ee[((int64_t)(i * ve_n + a) * oe + j) * ve_n + b];
+                            const double ibja = mo_ee[((int64_t)(i * ve_n + b) * oe + j) * ve_n + a];
                             const double den = epse[i] + epse[j] - epse[oe + a] - epse[oe + b];
                             e_ee += iajb * (2.0 * iajb - ibja) / den;
                         }
             out->e_mp2_ee = e_ee;
         }
-        if (mo_ep && vp_n > 0) {
+        if (mo_ep && vp_n > 0 && neo_xform_ep(bl, ne, np, oe, ve_n, op_n, vp_n, ce, cp, eri_ep, mo_ep) == 0) {
             /* Exact electron-proton MP2: E_c^{ep} = 2 * sum_{i,a,I,A} |(ia|IA)|^2 / (e_i + e_I - e_a - e_A). */
             double e_ep_mp2 = 0.0;
-#pragma omp parallel for schedule(static) reduction(+ : e_ep_mp2) num_threads(nth) if (nth > 1 && oe * ve_n > 2)
-            for (int ia = 0; ia < oe * ve_n; ia++) {
-                const int i = ia / ve_n, a = ia % ve_n;
-                for (int I = 0; I < op_n; I++)
-                    for (int A = 0; A < vp_n; A++) {
-                        double s = 0.0;
-                        for (int mu = 0; mu < ne; mu++) {
-                            const double cmi = ce[mu * ne + i];
-                            for (int nu = 0; nu < ne; nu++) {
-                                const double cmn = cmi * ce[nu * ne + (oe + a)];
-                                const double *ep_mn = eri_ep + ((size_t)mu * (size_t)ne + (size_t)nu) * np2;
-                                for (int P = 0; P < np; P++) {
-                                    const double cpI = cp[P * np + I];
-                                    for (int Q = 0; Q < np; Q++)
-                                        s += cmn * cpI * cp[Q * np + (op_n + A)] * ep_mn[P * np + Q];
-                                }
-                            }
+            for (int i = 0; i < oe; i++)
+                for (int a = 0; a < ve_n; a++) {
+                    const double *row = mo_ep + (int64_t)(i * ve_n + a) * ov_p;
+                    const double eia = epse[i] - epse[oe + a];
+                    for (int I = 0; I < op_n; I++)
+                        for (int A = 0; A < vp_n; A++) {
+                            const double s = row[I * vp_n + A];
+                            const double den = eia + epsp[I] - epsp[op_n + A];
+                            e_ep_mp2 += 2.0 * (s * s) / den;
                         }
-                        const double den = epse[i] + epsp[I] - epse[oe + a] - epsp[op_n + A];
-                        e_ep_mp2 += 2.0 * (s * s) / den;
-                    }
-            }
+                }
             out->e_mp2_ep = e_ep_mp2;
         }
         out->e_mp2_pp = 0.0; /* Single quantum proton has zero proton-proton correlation. */
@@ -518,52 +542,82 @@ static void neo_run_mp2(int ne, int np, int nocc_e, int nvirt_e, int nocc_p, int
     gdft_arena_free(mk);
 }
 
+typedef struct {
+    const gdft_blas *bl;
+    int64_t de_dim;
+    int64_t dp_dim;
+    int64_t dim;
+    const double *diag;
+    const double *mo_ep;
+} neo_td_ctx;
+
+static int neo_tddft_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    const neo_td_ctx *tc = (const neo_td_ctx *)vctx;
+    const int64_t de = tc->de_dim, dp = tc->dp_dim, dim = tc->dim;
+    const double ep_scale = -sqrt(2.0);
+    tc->bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, nvec, de, dp, ep_scale, x + de, dim, tc->mo_ep, dp, 0.0, ax, dim);
+    tc->bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nvec, dp, de, ep_scale, x, dim, tc->mo_ep, dp, 0.0, ax + de, dim);
+    for (int64_t iv = 0; iv < nvec; iv++) {
+        const double *xv = x + iv * dim;
+        double *axv = ax + iv * dim;
+        for (int64_t k = 0; k < dim; k++)
+            axv[k] += tc->diag[k] * xv[k];
+    }
+    return 0;
+}
+
 static void neo_run_tddft(const gdft_job *job, const gdft_neo_cfg *cfg, int ne, int np,
     int nocc_e, int nvirt_e, int nocc_p, int nvirt_p,
     const double *ce, const double *cp, const double *epse, const double *epsp,
     const double *eri_ee, const double *eri_ep, const double *eri_pp, gdft_neo_res *out) {
     (void)eri_ee;
     (void)eri_pp;
-    const size_t np2 = (size_t)np * (size_t)np;
     const gdft_mark mk = gdft_arena_mark();
     if (nvirt_e > 0 && nvirt_p > 0) {
-        const int de_dim = nocc_e * nvirt_e;
-        const int dp_dim = nocc_p * nvirt_p;
-        const int dim = de_dim + dp_dim;
-        double *amat = gdft_take_zeros((size_t)((size_t)dim * (size_t)dim) * sizeof(double));
-        double *ev = gdft_take_zeros((size_t)((size_t)dim) * sizeof(double));
-        double *vec = gdft_take_zeros((size_t)((size_t)dim * (size_t)dim) * sizeof(double));
-        if (amat && ev && vec) {
-            /* Diagonal orbital energy gaps + exact proton-proton and electron-proton coupling blocks. */
+        const int64_t de_dim = (int64_t)nocc_e * nvirt_e;
+        const int64_t dp_dim = (int64_t)nocc_p * nvirt_p;
+        const int64_t dim = de_dim + dp_dim;
+        const int nst = (cfg->tddft_nstates > 0 && cfg->tddft_nstates < dim)
+            ? cfg->tddft_nstates : (int)(dim < 6 ? dim : 6);
+        int64_t ntrack = nst + 4;
+        if (ntrack > dim)
+            ntrack = dim;
+        int64_t maxsub = ntrack * 8;
+        if (maxsub < 32)
+            maxsub = 32;
+        if (maxsub > dim)
+            maxsub = dim;
+        double *mo_ep = gdft_take((size_t)(de_dim * dp_dim) * sizeof(double));
+        double *diag = gdft_take((size_t)dim * sizeof(double));
+        double *ev = gdft_take_zeros((size_t)nst * sizeof(double));
+        double *vec = gdft_take_zeros((size_t)((int64_t)nst * dim) * sizeof(double));
+        if (mo_ep && diag && ev && vec
+            && neo_xform_ep(job->bl, ne, np, nocc_e, nvirt_e, nocc_p, nvirt_p, ce, cp, eri_ep, mo_ep) == 0) {
             for (int i = 0; i < nocc_e; i++)
                 for (int a = 0; a < nvirt_e; a++)
-                    amat[(i * nvirt_e + a) * dim + (i * nvirt_e + a)] = epse[nocc_e + a] - epse[i];
+                    diag[(int64_t)i * nvirt_e + a] = epse[nocc_e + a] - epse[i];
             for (int I = 0; I < nocc_p; I++)
                 for (int A = 0; A < nvirt_p; A++)
-                    amat[(de_dim + I * nvirt_p + A) * dim + (de_dim + I * nvirt_p + A)] = epsp[nocc_p + A] - epsp[I];
-            /* Electron-proton coupling block A^{ep}_{ia, IA} = -sqrt(2) * (ia | IA)^{ep}. */
-            for (int i = 0; i < nocc_e; i++)
-                for (int a = 0; a < nvirt_e; a++) {
-                    const int r = i * nvirt_e + a;
-                    for (int I = 0; I < nocc_p; I++)
-                        for (int A = 0; A < nvirt_p; A++) {
-                            const int c = de_dim + I * nvirt_p + A;
-                            double s = 0.0;
-                            for (int mu = 0; mu < ne; mu++)
-                                for (int nu = 0; nu < ne; nu++) {
-                                    const double cmn = ce[mu * ne + i] * ce[nu * ne + (nocc_e + a)];
-                                    const double *ep_mn = eri_ep + ((size_t)mu * (size_t)ne + (size_t)nu) * np2;
-                                    for (int P = 0; P < np; P++)
-                                        for (int Q = 0; Q < np; Q++)
-                                            s += cmn * cp[P * np + I] * cp[Q * np + (nocc_p + A)] * ep_mn[P * np + Q];
-                                }
-                            const double val = -sqrt(2.0) * s;
-                            amat[r * dim + c] = val;
-                            amat[c * dim + r] = val;
-                        }
-                }
-            if (gdft_eigh_cols(job->bl, dim, amat, ev, vec) == 0) {
-                const int nst = (cfg->tddft_nstates > 0 && cfg->tddft_nstates < dim) ? cfg->tddft_nstates : (dim < 6 ? dim : 6);
+                    diag[de_dim + (int64_t)I * nvirt_p + A] = epsp[nocc_p + A] - epsp[I];
+            neo_td_ctx tctx = { job->bl, de_dim, dp_dim, dim, diag, mo_ep };
+            const int nth = cfg->nthreads > 0 ? cfg->nthreads : (job->nthreads > 0 ? job->nthreads : 1);
+            gdft_dav_cfg dcfg = {
+                .nroots = nst,
+                .ntrack = ntrack,
+                .maxsub = maxsub,
+                .maxit = _NEO_TD_MAXIT,
+                .tol = _NEO_TD_TOL,
+                .precond_flr = _NEO_TD_PRECOND_FLR,
+                .orth_tol = _NEO_TD_ORTH_TOL,
+                .probe_tol = 0.0,
+                .use_max_norm = 0,
+                .nthreads = nth,
+                .on_iter = NULL,
+                .on_iter_ctx = NULL,
+            };
+            int iters = 0, nconv = 0;
+            if (gdft_krylov_davidson(job->bl, dim, neo_tddft_matvec, &tctx, diag, NULL, 0,
+                    &dcfg, ev, vec, &iters, &nconv) == 0) {
                 out->tddft_n = nst;
                 out->tddft_e = calloc((size_t)nst, sizeof(double));
                 if (out->tddft_e)
@@ -1365,7 +1419,7 @@ int gdft_neo_run(const gdft_job *job, const gdft_neo_cfg *cfg, gdft_neo_res *out
         if (out->p_eps)
             memcpy(out->p_eps, epsp, (size_t)np * sizeof(double));
         if (cfg->do_mp2)
-            neo_run_mp2(ne, np, nocc_e, nvirt_e, nocc_p, nvirt_p, nth, e_neo, ce, cp, epse, epsp, eri_ee, eri_ep, out);
+            neo_run_mp2(job->bl, ne, np, nocc_e, nvirt_e, nocc_p, nvirt_p, nth, e_neo, ce, cp, epse, epsp, eri_ee, eri_ep, out);
         if (cfg->do_tddft)
             neo_run_tddft(job, cfg, ne, np, nocc_e, nvirt_e, nocc_p, nvirt_p, ce, cp, epse, epsp, eri_ee, eri_ep, eri_pp, out);
         if (cfg->do_grad)
