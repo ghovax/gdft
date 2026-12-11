@@ -3133,24 +3133,19 @@ static inline void cosx_dot2x2(int64_t np, const double *restrict f0, const doub
 }
 
 static void cosx_dgemm_nt(int64_t na, int64_t n, int64_t np, const double *restrict F, int64_t ldf,
-    const double *restrict Y, double beta, double *restrict K_sub) {
+    const double *restrict Y, double beta, double *restrict K_sub, int32_t *restrict nz_idx) {
     if (beta == 0.0)
         memset(K_sub, 0, (size_t)(na * n) * sizeof(double));
-    int32_t nz_idx[4096];
-    const int use_nz = (n <= 4096);
     int64_t nz_cnt = 0;
-    if (use_nz) {
-        for (int64_t nu = 0; nu < n; nu++) {
-            const double *restrict yn = Y + nu * np;
-            double y2 = 0.0;
+    for (int64_t nu = 0; nu < n; nu++) {
+        const double *restrict yn = Y + nu * np;
+        double y2 = 0.0;
 #pragma omp simd reduction(+ : y2)
-            for (int64_t g = 0; g < np; g++)
-                y2 += yn[g] * yn[g];
-            if (y2 > 0.0)
-                nz_idx[nz_cnt++] = (int32_t)nu;
-        }
+        for (int64_t g = 0; g < np; g++)
+            y2 += yn[g] * yn[g];
+        if (y2 > 0.0)
+            nz_idx[nz_cnt++] = (int32_t)nu;
     }
-    const int64_t n_eff = use_nz ? nz_cnt : n;
     int64_t mu = 0;
     for (; mu + 2 <= na; mu += 2) {
         const double *restrict f0 = F + (mu + 0) * ldf;
@@ -3158,16 +3153,16 @@ static void cosx_dgemm_nt(int64_t na, int64_t n, int64_t np, const double *restr
         double *restrict k0 = K_sub + (mu + 0) * n;
         double *restrict k1 = K_sub + (mu + 1) * n;
         int64_t j = 0;
-        for (; j + 2 <= n_eff; j += 2) {
-            const int64_t nu0 = use_nz ? (int64_t)nz_idx[j + 0] : j + 0;
-            const int64_t nu1 = use_nz ? (int64_t)nz_idx[j + 1] : j + 1;
+        for (; j + 2 <= nz_cnt; j += 2) {
+            const int64_t nu0 = (int64_t)nz_idx[j + 0];
+            const int64_t nu1 = (int64_t)nz_idx[j + 1];
             double c00, c01, c10, c11;
             cosx_dot2x2(np, f0, f1, Y + nu0 * np, Y + nu1 * np, &c00, &c01, &c10, &c11);
             k0[nu0] += c00; k0[nu1] += c01;
             k1[nu0] += c10; k1[nu1] += c11;
         }
-        for (; j < n_eff; j++) {
-            const int64_t nu = use_nz ? (int64_t)nz_idx[j] : j;
+        for (; j < nz_cnt; j++) {
+            const int64_t nu = (int64_t)nz_idx[j];
             const double *restrict yn = Y + nu * np;
             double c0 = 0.0, c1 = 0.0;
 #pragma omp simd reduction(+ : c0, c1)
@@ -3181,8 +3176,8 @@ static void cosx_dgemm_nt(int64_t na, int64_t n, int64_t np, const double *restr
     for (; mu < na; mu++) {
         const double *restrict fm = F + mu * ldf;
         double *restrict km = K_sub + mu * n;
-        for (int64_t j = 0; j < n_eff; j++) {
-            const int64_t nu = use_nz ? (int64_t)nz_idx[j] : j;
+        for (int64_t j = 0; j < nz_cnt; j++) {
+            const int64_t nu = (int64_t)nz_idx[j];
             const double *restrict yn = Y + nu * np;
             double s = 0.0;
 #pragma omp simd reduction(+ : s)
@@ -4539,7 +4534,7 @@ static void cosx_subblk_k_acc(const gdft_blas *restrict bl, int use_blas,
     int nbas, int64_t n, int64_t na, int64_t np, int64_t np_tot,
     const int64_t *restrict fns, const int64_t *restrict sh_ao,
     const double *restrict F_sub, double *restrict Y, double *restrict XY_c,
-    double *restrict K_tile, uint8_t *restrict y_mark, const int32_t *restrict y_shs,
+    double *restrict K_tile, int32_t *restrict nz_idx, uint8_t *restrict y_mark, const int32_t *restrict y_shs,
     int32_t ny_sh, double *restrict K_mine) {
     int64_t ny = 0;
     for (int32_t yi = 0; yi < ny_sh; yi++) {
@@ -4578,7 +4573,7 @@ static void cosx_subblk_k_acc(const gdft_blas *restrict bl, int use_blas,
         if (use_blas)
             bl->dgemm(ROW_MAJOR, NO_TRANS, TRANS, mlen, ny_eff, np, 1.0, F_sub + mu0 * np_tot, np_tot, Y_src, np, 0.0, K_tile, ny_eff);
         else
-            cosx_dgemm_nt(mlen, ny_eff, np, F_sub + mu0 * np_tot, np_tot, Y_src, 0.0, K_tile);
+            cosx_dgemm_nt(mlen, ny_eff, np, F_sub + mu0 * np_tot, np_tot, Y_src, 0.0, K_tile, nz_idx);
         if (dense_y) {
             for (int64_t k = 0; k < mlen; k++) {
                 double *restrict kr = K_mine + fns[mu0 + k] * n;
@@ -4753,6 +4748,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
         int32_t *x_shs = gdft_take((size_t)(nbas > 0 ? nbas : 1) * sizeof(int32_t));
         int32_t *y_shs = gdft_take((size_t)(nbas > 0 ? nbas : 1) * sizeof(int32_t));
         int32_t *x_cols = gdft_take((size_t)n * sizeof(int32_t));
+        int32_t *nz_idx = gdft_take((size_t)n * sizeof(int32_t));
         uint8_t *y_mark = gdft_take_zeros((size_t)(nbas > 0 ? nbas : 1));
         uint8_t *atm_act = gdft_take((size_t)(natm > 0 ? natm : 1));
         int32_t *act_atms = gdft_take((size_t)(natm > 0 ? natm : 1) * sizeof(int32_t));
@@ -4768,7 +4764,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
         double *cbuf = cx->has_high_l ? gdft_take(_COSX_MAX_NP * sizeof(double)) : NULL;
         double *ccache = (cx->has_high_l && rinv_w > 0) ? gdft_take((size_t)rinv_w * sizeof(double)) : NULL;
         if (!X || !Y || !XY_c || !K_tile || !sh_max || !atm_max
-            || !f_sh_sum || !blk_shs || !x_shs || !y_shs || !x_cols || !y_mark || !atm_act || !act_atms
+            || !f_sh_sum || !blk_shs || !x_shs || !y_shs || !x_cols || !nz_idx || !y_mark || !atm_act || !act_atms
             || (any_uncached && (!shs_tmp || !geom_tmp || !pts_soa || !raw_tmp || !phi_buf))
             || (cx->has_high_l && (!cenv || !cbuf || (rinv_w > 0 && !ccache))))
             loc_fail = 1;
@@ -4856,7 +4852,7 @@ int gdft_cosx_ex_tol(const gdft_cosx *restrict cx, const gdft_blas *restrict bl,
                     sh_max, atm_max, atm_act, act_atms, omega, eff_tol, X, Y, y_mark, y_shs);
                 if (ny_sh > 0)
                     cosx_subblk_k_acc(bl, use_blas, nbas, n, na, np, np_tot, fns, sh_ao,
-                        F_blk + p0, Y, XY_c, K_tile, y_mark, y_shs, ny_sh, K_mine);
+                        F_blk + p0, Y, XY_c, K_tile, nz_idx, y_mark, y_shs, ny_sh, K_mine);
             }
             gdft_arena_free(bmark);
         }
@@ -5205,6 +5201,7 @@ int gdft_cosx_ex_mo(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, 
         int32_t *x_shs = gdft_take((size_t)(nbas > 0 ? nbas : 1) * sizeof(int32_t));
         int32_t *y_shs = gdft_take((size_t)(nbas > 0 ? nbas : 1) * sizeof(int32_t));
         int32_t *x_cols = gdft_take((size_t)n * sizeof(int32_t));
+        int32_t *nz_idx = gdft_take((size_t)n * sizeof(int32_t));
         uint8_t *y_mark = gdft_take_zeros((size_t)(nbas > 0 ? nbas : 1));
         uint8_t *atm_act = gdft_take((size_t)(natm > 0 ? natm : 1));
         int32_t *act_atms = gdft_take((size_t)(natm > 0 ? natm : 1) * sizeof(int32_t));
@@ -5220,7 +5217,7 @@ int gdft_cosx_ex_mo(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, 
         double *cbuf = cx->has_high_l ? gdft_take(_COSX_MAX_NP * sizeof(double)) : NULL;
         double *ccache = (cx->has_high_l && rinv_w > 0) ? gdft_take((size_t)rinv_w * sizeof(double)) : NULL;
         if (!X || !Y || !XY_c || !K_tile || !QL_sub || !L_sub || !psi_blk || !sh_max || !atm_max
-            || !f_sh_sum || !ql_bmax || !loc_idx || !blk_shs || !x_shs || !y_shs || !x_cols
+            || !f_sh_sum || !ql_bmax || !loc_idx || !blk_shs || !x_shs || !y_shs || !x_cols || !nz_idx
             || !y_mark || !atm_act || !act_atms
             || (any_uncached && (!shs_tmp || !geom_tmp || !pts_soa || !raw_tmp || !phi_buf))
             || (cx->has_high_l && (!cenv || !cbuf || (rinv_w > 0 && !ccache))))
@@ -5285,7 +5282,7 @@ int gdft_cosx_ex_mo(const gdft_cosx *restrict cx, const gdft_blas *restrict bl, 
                     sh_max, atm_max, atm_act, act_atms, omega, eff_tol, X, Y, y_mark, y_shs);
                 if (ny_sh > 0)
                     cosx_subblk_k_acc(bl, use_blas, nbas, n, na, np, np_tot, fns, sh_ao,
-                        F_blk + p0, Y, XY_c, K_tile, y_mark, y_shs, ny_sh, K_mine);
+                        F_blk + p0, Y, XY_c, K_tile, nz_idx, y_mark, y_shs, ny_sh, K_mine);
             }
             gdft_arena_free(bmark);
         }

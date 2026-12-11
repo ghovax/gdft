@@ -5,7 +5,7 @@
  * operations. The loops run over points, and every jet operation is inlined into them.
  *
  * Jet variables are scaled by their natural size (a density by itself, a sigma by its density squared), so that the
- * intermediate derivatives of the far tail, where the unscaled ones leave single precision, stay representable. */
+ * intermediate derivatives of the far tail stay well-conditioned. */
 #include "../../include/gdft.h"
 #include "../../include/gdft/gdft_trc.h"
 #include "gdft_vmath.h"
@@ -15,8 +15,8 @@
 enum { FXC_CHUNK = 512,
     NVAR = 3,
     NSEC = 6 };
-/* total densities below this carry no weight in the quadrature, and their derivatives overflow single precision */
-static const double DENS_CUT = 1e-8;
+/* total densities below this carry negligible weight in the quadrature */
+static const double DENS_CUT = 1e-12;
 static const double _XC_RHO_MIN = 1e-12;
 /* floor of one spin density for well-conditioned inverse density powers */
 static const double SPIN_FLR = 1e-12;

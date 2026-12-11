@@ -272,10 +272,12 @@ void gdft_inter_lists(const double *src_ctrs, const double *src_rad, const int64
     GDFT_SPAN_FN("ints");
     const tree_t src = { src_ctrs, src_rad, src_children, src_starts, src_stops, src_ord };
     const tree_t tgt = { tgt_ctrs, tgt_rad, tgt_children, tgt_starts, tgt_stops, tgt_ord };
-    /* Depth-first: each split adds at most 7 pairs per level of either tree, far below this bound for octrees. */
-    enum { CAP = 4096 };
+    /* Depth-first traversal with an initial stack buffer that grows dynamically on deep trees. */
+    enum { INIT_CAP = 4096 };
+    int64_t stack_buf[2 * INIT_CAP];
+    int64_t *stack = stack_buf;
+    int64_t cap = INIT_CAP;
     int64_t depth = 0, far = 0, near = 0;
-    int64_t stack[2 * CAP];
     stack[0] = stack[1] = 0;
     depth = 1;
     while (depth) {
@@ -303,8 +305,25 @@ void gdft_inter_lists(const double *src_ctrs, const double *src_rad, const int64
             continue;
         }
         const int split_src = !src_leaf && (tgt_leaf || src.rad[a] >= tgt.rad[b]);
-        if (depth + 8 > CAP)
-            abort();
+        if (depth + 8 > cap) {
+            int64_t new_cap = cap * 2;
+            while (depth + 8 > new_cap)
+                new_cap *= 2;
+            int64_t *ns = (stack == stack_buf)
+                ? (int64_t *)malloc((size_t)(2 * new_cap) * sizeof(int64_t))
+                : (int64_t *)realloc(stack, (size_t)(2 * new_cap) * sizeof(int64_t));
+            if (!ns) {
+                if (stack != stack_buf)
+                    free(stack);
+                cnts[0] = -1;
+                cnts[1] = -1;
+                return;
+            }
+            if (stack == stack_buf)
+                memcpy(ns, stack_buf, (size_t)(2 * depth) * sizeof(int64_t));
+            stack = ns;
+            cap = new_cap;
+        }
         for (int c = 0; c < 8; c++) {
             const int64_t child = split_src ? src.children[8 * a + c] : tgt.children[8 * b + c];
             if (child < 0)
@@ -314,6 +333,8 @@ void gdft_inter_lists(const double *src_ctrs, const double *src_rad, const int64
             depth++;
         }
     }
+    if (stack != stack_buf)
+        free(stack);
     cnts[0] = far;
     cnts[1] = near;
 }
