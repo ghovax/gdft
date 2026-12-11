@@ -15,6 +15,7 @@ import numpy as np
 import pint
 from gdft import diel, g16, hessian, qcschema
 
+# Define the molecule using duck-typed pint.Quantity coordinates
 ureg = pint.UnitRegistry()
 ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
 
@@ -27,6 +28,7 @@ mol = gdft.M(
     basis="def2-svp",
 )
 
+# Run DFT with density fitting, solvation, dispersion, gradients, and analytic Hessian
 mf = mol.RKS(xc="b3lyp").density_fit().ddCOSMO(solvent="water").D3().run()
 grad = mf.Gradients().kernel()
 hess = mf.Hessian(
@@ -36,6 +38,7 @@ hess = mf.Hessian(
 harm = hessian.thermo.harmonic_analysis(mol, hess.de)
 thermo = hessian.thermo.thermo(mf, harm["freq_au"])
 
+# Convert atomic-unit outputs with the external UnitRegistry
 e_kcal = (mf.e_tot * ureg.hartree).to("kcal/mol")
 zpe_kj = (hess.zpe * ureg.hartree).to("kJ/mol")
 dip_debye = (
@@ -44,15 +47,18 @@ dip_debye = (
     * ureg.bohr
 ).to("debye")
 
+# Run post-HF (MP2, CCSD(T)) and dielectric-dependent hybrid calculations
 hf = mol.RHF().density_fit().run()
 e_mp2_corr, _ = hf.MP2().kernel()
 mycc = hf.CCSD().run()
 e_ccsd_t = mycc.e_tot + mycc.ccsd_t()
 diel_res = diel.dielectric(mol, method="b3lyp")
 
+# Run a structured Gaussian 16 job
 job = g16.G16Job.from_mol(mol, method="b3lyp", opt=True, freq=True, nproc=8)
 res = job.run()
 
+# Run a MolSSI QCSchema v1 single-point calculation
 qc_res = qcschema.compute(
     {
         "driver": "energy",
