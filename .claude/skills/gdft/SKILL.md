@@ -11,22 +11,54 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `tests/`, `tests/matri
 
 ## Priority Order & Anti-Pattern Generalization Mandate
 
-- **Four-pillar priority order:** (1) `< 1e-6` oracle accuracy vs PySCF/G16 across every computed quantity (never relax accuracy for speed), (2) `100.0%` convergence across every case (`0` unconverged, `0` errors, `0` timeouts), (3) hardware-roofline wall time via unified linear $O(N)$ or sub-linear ($O(\log N)$/$O(1)$) algorithms paired with SIMD and GPU Ozaki FP64, driving continuous orders-of-magnitude (`100x–1000x+`) speedups all the way to the machine's memory-bandwidth and FLOP roofline, and (4) minimal physical working-set `peak_rss_mb` across all scaling axes.
-- **Generalize every anti-pattern class (never treat examples as a literal string list):** Whenever auditing or editing, recognize and eradicate the **entire underlying structural class** across `src/`, `include/`, `ffi/`, `tests/`, `docs/`, and `examples/`:
-  - **Algorithmic forks & non-linearities:** size/thread/element/density/byte-budget switches (`natm >`, `nao >`, `nthreads > 8`, `Z > 18`, `<< 20`), cache-vs-direct fallbacks, solver/SOSCF lockouts, and super-linear $O(N^2..N^7)$ materializations (`(naux, naux)`, `(npts, nao)`, `O^2 V^2`, dense supercells).
-  - **Hand-tuned magic constants & heuristic ladders:** fixed damping/mixing/trust-radius ladders (`alpha_f`, `beta_mix`, `damp = 0.7`, multi-tier ladders), iteration/error switching hacks, hidden tolerance relaxations (`grid_floor`, silent floors), and local magic tolerances. Replace with parameter-free, mathematically general solvers (exact/Armijo energy & free-energy $A = E - TS$ line search, coupled ADIIS/EDIIS + trust-region SOSCF, preconditioned GMRES/PCG, textbook Nocedal–Wright trust-region + exact secular RFO, Eisenstat–Walker forcing).
-  - **Vertical-integration bypasses & leftovers:** bypassing core drivers/primitives (`gdft_job_run`, `gdft_scf_run`, `gdft_grid_init_job`, `gdft_linalg.h`, `gdft_fft.h`, `gdft_krylov_*`, `gdft_diis_extrap`, `gdft_fock_op`) with duplicated call-site `if/else` forks, custom LU/Jacobi/Cholesky/DIIS silos, stateless per-call C11 rebuilds, or leftover dead/superseded code.
-  - **Silent caps, safety & concurrency bugs:** fixed-size truncations (`128`/`256`/`512`/`4096`), `abort()`, unchecked `malloc`/`gdft_take`, hot-path `malloc`, conditional OpenMP `if(...)` or `#pragma omp for` inside `if`/`else`, `getenv`/`os.environ` side channels, or fake `converged = 1`.
-  - **Type, API & Python-boundary leaks:** boolean-overloaded structs (use explicit `enum`), stacked positional boolean flags (`foo(..., 1, 1, 0)`), pointer-punning, hardware/memory-budget API knobs (`max_memory`, tile bytes), Python hot numerics (`np.einsum`, `scipy.linalg`, Python loops), Python `_cache_*`/`chkfile` side-channels, wrappers shadowing external libraries (`ase`, `pint`), or incomplete PySCF explicit-`dm`/ECP semantics.
-  - **Naming, comment & doc hygiene:** operational/meta-slang (`warm`, `cold`, `fast`, `slow`, `cached`, `reuse`, `fallback`, `helper`, `wrapper`, `clean`, `legacy`, `fin`, `_v2`/`_impl`/`_ext`), prepositions/conjunctions in function names (`_and_`/`_of_`/`_for_`/`_with_`/`_to_`/`_from_`), verbose sentence test names (`> 36` chars), numbered comments (`# 1.`, `// 1.`), `P0`/`P1`/`P2` labels (use `Critical`/`Blocking`/`Minor`), arrows in Markdown/docstrings, `\n`-joined multi-line strings (use `"""..."""`), non-canonical uppercase XC/basis strings, `"matrix cells"`/cycle meta-prose, and absolute user home paths.
+- **Four-pillar priority order:**
+  1. `< 1e-6` oracle accuracy vs PySCF/G16 across every computed quantity (never relax accuracy for speed).
+  2. `100.0%` convergence across every case (`0` unconverged, `0` errors, `0` timeouts).
+  3. Hardware-roofline wall time via unified linear $O(N)$ or sub-linear ($O(\log N)$/$O(1)$) algorithms paired with SIMD and GPU Ozaki FP64, driving continuous orders-of-magnitude (`100x–1000x+`) speedups all the way to the machine's memory-bandwidth and FLOP roofline.
+  4. Minimal physical working-set `peak_rss_mb` across all scaling axes via L2/L3-resident streaming (`0` hot-path `malloc`).
+- **Generalize every anti-pattern class (never treat examples as a literal string list):** Eradicate the **entire underlying structural class** across `src/`, `include/`, `ffi/`, `tests/`, `docs/`, and `examples/`:
+  - **Algorithmic forks & non-linearities:**
+    - Size, thread, element, density, or byte-budget switches (`natm >`, `nao >`, `nthreads > 8`, `Z > 18`, `<< 20`).
+    - Cache-vs-direct fallbacks and solver/SOSCF/accelerator lockouts.
+    - Super-linear $O(N^2..N^7)$ materializations (`(naux, naux)`, `(npts, nao)`, `(nfit, oo)`, `O^2 V^2`, dense supercells).
+  - **Hand-tuned magic constants & heuristic ladders:**
+    - Fixed damping, mixing, occupation, or trust-radius ladders (`alpha_f`, `beta_mix`, `damp = 0.7`, multi-tier ladders) and iteration/error switching hacks.
+    - Hidden tolerance relaxations (`grid_floor`, silent floors) and local magic tolerances.
+    - Replace with parameter-free first-principles solvers (exact/Armijo energy & free-energy $A = E - TS$ line search, coupled ADIIS/EDIIS + trust-region SOSCF, preconditioned GMRES/PCG, Nocedal–Wright trust-region + exact secular RFO, Eisenstat–Walker forcing).
+  - **Vertical-integration bypasses & leftovers:**
+    - Bypassing core drivers/primitives (`gdft_job_run`, `gdft_scf_run`, `gdft_grid_init_job`, `gdft_linalg.h`, `gdft_fft.h`, `gdft_krylov_*`, `gdft_diis_extrap`, `gdft_fock_op`) with duplicated call-site `if/else` forks or custom LU/Jacobi/Cholesky/DIIS silos.
+    - Stateless per-call C11 rebuilds in repeated-call APIs.
+    - Leftover dead/superseded helpers, fields, wrappers, or obsolete tests (Zero-Leftovers Cleanup Gate).
+  - **Silent caps, safety & concurrency bugs:**
+    - Fixed-size truncations (`128`/`256`/`512`/`4096`), `abort()`, unchecked `malloc`/`gdft_take`, hot-path `malloc`, or silent OOM skips.
+    - Conditional OpenMP `if(...)` or `#pragma omp for` inside `if`/`else`, `getenv`/`os.environ` side channels, or fake `converged = 1`.
+  - **Type, API & Python-boundary leaks:**
+    - Boolean-overloaded structs (use explicit `enum`), stacked positional boolean flags (`foo(..., 1, 1, 0)`), and pointer-punning.
+    - Hardware/memory-budget API knobs (`max_memory`, tile bytes) and wrappers shadowing external libraries (`ase`, `pint`).
+    - Python hot numerics (`np.einsum`, `scipy.linalg`, Python loops), Python `_cache_*`/`chkfile` side-channels, or incomplete PySCF explicit-`dm`/ECP semantics.
+  - **Naming, comment & doc hygiene:**
+    - Operational/meta-slang (`warm`, `cold`, `fast`, `slow`, `cached`, `reuse`, `fallback`, `helper`, `wrapper`, `clean`, `legacy`, `fin`, `_v2`/`_impl`/`_ext`).
+    - Prepositions/conjunctions in function names (`_and_`/`_of_`/`_for_`/`_with_`/`_to_`/`_from_`) and verbose sentence test names (`> 36` chars).
+    - Numbered comments (`# 1.`, `// 1.`), `P0`/`P1`/`P2` labels (use `Critical`/`Blocking`/`Minor`), arrows in Markdown/docstrings, `\n`-joined multi-line strings (use `"""..."""`), non-canonical uppercase XC/basis strings, `"matrix cells"`/cycle meta-prose, and absolute user home paths.
 - **Compiled C11 `float64` core & zero legacy constraints:** Every hot loop and numerical contraction lives in pure C11 under `src/` in `float64` (only `src/gpu/` uses FP32 hardware primitives with Ozaki FP64 refinement), traced only via `gdft_trc.h`, with full freedom to delete or rewrite superseded designs. Use PySCF and Gaussian 16 strictly as offline oracles.
 
 ## Closed-Loop Operational Procedure
 
-1. **Orthogonal fresh read-only audits:** Run independent auditors in parallel (never reusing stale long-context auditors) covering: (a) vertical integration & zero-leftovers cleanup, (b) non-linearity & asymptotic complexity, (c) algorithmic forks, silent caps & hand-tuned magic constants, (d) PySCF/ASE/Pint/VASP/G16 API semantics & stateless per-call rebuilds, and (e) C11 safety/portability/LLVM-IR roofline & Python/tests/docs/naming hygiene.
-2. **Disjoint vertical breakthrough waves:** Run throttled waves of 4 workers (`cmake --build build -j2`, `OMP_NUM_THREADS=1..2`, disjoint `workspace:"share"`) implementing shared fixes at the lowest C11 core layer so every method above inherits the gain automatically. Delete 100% of superseded code immediately (Zero-Leftovers Cleanup Gate).
-3. **Owner-verified matrix proof & two-tier gates:** Every convergence, scaling, or algorithmic commit runs the exact impacted `tests.matrix` cases head-to-head against `main` (`wall_s`, `peak_rss_mb`, `conv=True`, oracle `err_ha`), passes a rotated fresh `code-auditor` (`0 Critical / 0 Blocking / 0 Minor`) and `verifier` (Release `0` warnings, `-U_OPENMP` & `-U_OPENMP -U__ARM_NEON` `0` warnings, `ctest` 100%, ASan clean, `ruff`, `py_compile -W error::SyntaxWarning`, strictly in-memory `pytest`).
-4. **Repeat to full green, then benchmark:** Repeat steps 1–3 on selective problematic cases until all fresh independent retrospective auditors report `0 Critical / 0 Blocking / 0 Minor` and selective cases converge with breakthrough speedups. Then run the uncontended full-core (`8T`) `@bench` sweep alone into `benchmarks/<arch>.jsonl`, update `docs/benchmarks.md` (absolute measurements, Peak RSS in GB, sorted slowest-first, zero `Converged` columns, zero failure-reporting lines, zero `"matrix cells"` or cycle refs), prune `/tmp/gdft*` retaining the latest 10 runs, and compact the cycle into the master plan.
+1. **Orthogonal fresh read-only audits** (never reusing stale long-context auditors):
+   - Vertical integration & zero-leftovers cleanup.
+   - Non-linearity & asymptotic complexity (core/DFT, response/correlation, PBC/embedding/Python).
+   - Algorithmic forks, silent caps & hand-tuned magic constants.
+   - PySCF/ASE/Pint/VASP/G16 API semantics & stateless per-call rebuilds.
+   - C11 safety/portability/LLVM-IR roofline & Python/tests/docs/naming hygiene.
+2. **Disjoint vertical breakthrough waves:**
+   - Throttled waves of 4 workers (`cmake --build build -j2`, `OMP_NUM_THREADS=1..2`, disjoint `workspace:"share"`).
+   - Implement shared fixes once at the lowest C11 core layer so every method above inherits the gain automatically; delete 100% of superseded code immediately.
+3. **Owner-verified matrix proof & two-tier gates:**
+   - Every convergence, scaling, or algorithmic commit runs exact impacted `tests.matrix` cases head-to-head against `main` (`wall_s`, `peak_rss_mb`, `conv=True`, oracle `err_ha`).
+   - Passes a rotated fresh `code-auditor` (`0 Critical / 0 Blocking / 0 Minor`) and `verifier` (Release `0`w, `-U_OPENMP` & `-U_OPENMP -U__ARM_NEON` `0`w, `ctest` 100%, ASan clean, `ruff`, `py_compile -W error::SyntaxWarning`, strictly in-memory `pytest`).
+4. **Repeat to full green, then benchmark:**
+   - Repeat steps 1–3 on selective problematic cases until all fresh independent retrospective auditors report `0 Critical / 0 Blocking / 0 Minor` and selective cases converge with breakthrough speedups.
+   - Run the uncontended full-core (`8T`) `@bench` sweep alone into `benchmarks/<arch>.jsonl`, update `docs/benchmarks.md` (Peak RSS in GB, sorted slowest-first, zero `Converged` columns / failure-reporting lines / `"matrix cells"` / cycle refs), prune `/tmp/gdft*` retaining the latest 10 runs, and compact the cycle into the master plan.
 
 ## Architectural & Anti-Pattern Standards
 
