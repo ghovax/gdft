@@ -9,7 +9,7 @@ import numpy as np
 from gdft.pbc.pw import PWDFT, UPF, ibz_reduce, tetra_dos
 
 
-def _make_upf_v2_xml(
+def _make_upf2_xml(
     symbol: str,
     z_val: float,
     r_loc: float,
@@ -127,9 +127,9 @@ def _al_fcc_cell(
     return lat, [("Al", (0.0, 0.0, 0.0))]
 
 
-def test_upf_v2_paw_xml() -> None:
+def test_upf2_paw_xml() -> None:
     """Verify zero-dep in-memory UPF v2 and PAW-XML parsers."""
-    si_xml = _make_upf_v2_xml("Si", 4.0, 0.50, -4.5, 0.60, 18.0, 0.55, 2.0)
+    si_xml = _make_upf2_xml("Si", 4.0, 0.50, -4.5, 0.60, 18.0, 0.55, 2.0)
     u_si = UPF.from_string(si_xml)
     assert u_si.symbol == "Si"
     assert u_si.z == 14
@@ -170,7 +170,7 @@ def test_ibz_symmetry_reduction_counts() -> None:
 
 def test_si_diamond_kb_ibz_bands() -> None:
     """Verify bulk diamond Si with nonlocal KB UPF: IBZ vs full-BZ < 1e-11 Ha, forces/stress vs FD < 1e-6."""
-    si_upf = _make_upf_v2_xml("Si", 4.0, 0.50, -4.5, 0.60, 18.0, 0.55, 2.0)
+    si_upf = _make_upf2_xml("Si", 4.0, 0.50, -4.5, 0.60, 18.0, 0.55, 2.0)
     lat, atoms = _si_diamond_cell()
 
     t0 = time.perf_counter()
@@ -390,7 +390,7 @@ def test_si_diamond_kb_ibz_bands() -> None:
 
 def test_al_fcc_kb_ibz_dos() -> None:
     """Verify bulk fcc metallic Al with nonlocal KB, IBZ reduction, Fermi-Dirac & Bloechl tetrahedron DOS."""
-    al_upf = _make_upf_v2_xml("Al", 3.0, 0.65, -1.5, 0.60, 1.2, 0.65, 0.4)
+    al_upf = _make_upf2_xml("Al", 3.0, 0.65, -1.5, 0.60, 1.2, 0.65, 0.4)
     lat, atoms = _al_fcc_cell()
 
     pw_full = PWDFT(

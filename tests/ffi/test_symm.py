@@ -293,7 +293,7 @@ _ALL_PG_CASES = _build_all_point_group_cases()
 @pytest.mark.parametrize(
     ("case_name", "expected", "atoms"), _ALL_PG_CASES, ids=[c[0] for c in _ALL_PG_CASES]
 )
-def test_pg_oracle_and_se3_invariance(
+def test_pg_oracle_se3_invariance(
     case_name: str,
     expected: str,
     atoms: list[tuple[str, tuple[float, float, float]]],
@@ -333,7 +333,7 @@ def test_pg_oracle_and_se3_invariance(
         assert float(np.max(np.abs(std[:, :2]))) < 1e-9
 
 
-def test_pg_odd_electron_and_heavy_elements() -> None:
+def test_pg_odd_elec_heavy_elems() -> None:
     """Verify raw atom specs work without basis/spin restrictions, including radicals and heavy elements."""
     for atoms, expected in [
         ("O 0 0 0; H 0 0 0.97", "Coov"),
@@ -357,7 +357,7 @@ def test_pg_odd_electron_and_heavy_elements() -> None:
         assert gp == expected
 
 
-def test_pg_perturbation_tolerance_and_element_sensitivity() -> None:
+def test_pg_perturb_tol_elem_sens() -> None:
     """Verify symmetry-breaking perturbations, tolerance control, and element substitution."""
     h2o_broken = [
         ("O", (0.0, 0.0, 0.0)),
@@ -415,7 +415,7 @@ def test_pg_perturbation_tolerance_and_element_sensitivity() -> None:
     )
 
 
-def test_subgroup_and_geom_helpers() -> None:
+def test_subgroup_geom_ops() -> None:
     """Verify Abelian subgroup reduction and geom utility helpers."""
     eye = np.eye(3)
     for full, abel in [
@@ -496,7 +496,7 @@ def test_subgroup_and_geom_helpers() -> None:
         ),
     ],
 )
-def test_soao_label_and_symmetrize_rotated(
+def test_soao_label_symm_rotated(
     name: str,
     atoms: list[tuple[str, tuple[float, float, float]]],
     basis: str,

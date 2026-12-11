@@ -193,7 +193,7 @@ def test_dict_basis_ecp_pdcl_open_shell() -> None:
     assert np.isfinite(e_g)
 
 
-def test_g16_named_ecp_genecp_matches_dict() -> None:
+def test_g16_named_ecp_dict_parity() -> None:
     """Verify #P b3lyp/genecp with named SDD ECP block matches dict gdft.M RKS B3LYP."""
     gjf = """#P b3lyp/genecp
 
@@ -235,7 +235,7 @@ SDD
     assert abs(e_dict - e_p) < 5e-4
 
 
-def test_dict_basis_ecp_validation_errors() -> None:
+def test_dict_basis_ecp_validation() -> None:
     """Verify invalid dict basis and ecp specifications raise GDFTValidationError."""
     with pytest.raises(GDFTValidationError):
         gdft.M(atom=_PDCL2, basis={"Pd": "sdd"})

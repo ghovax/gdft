@@ -42,7 +42,7 @@ def _rot_matrix(theta: float = 0.73, phi: float = 1.19) -> np.ndarray:
         ("H 0 0 0; F 0 0 0.917", "sto-3g"),
     ],
 )
-def test_dcb_coulomb_gaunt_breit_vs_pyscf(atom: str, basis: str) -> None:
+def test_dcb_coulomb_gaunt_breit_pyscf(atom: str, basis: str) -> None:
     """Verify 4c Dirac-Coulomb, Gaunt, and Breit energies against PySCF scf.DHF to < 1e-6 Ha."""
     pmol = pyscf_gto.M(atom=atom, basis=basis, verbose=0)
     gmol = gdft.M(atom=atom, basis=basis)
@@ -79,7 +79,7 @@ def test_dcb_coulomb_gaunt_breit_vs_pyscf(atom: str, basis: str) -> None:
         ("Li 0 0 0; H 0 0 1.595", "sto-3g"),
     ],
 )
-def test_dcb_nonrelativistic_limit_matches_rhf(atom: str, basis: str) -> None:
+def test_dcb_nr_limit_rhf(atom: str, basis: str) -> None:
     """Verify 4c-DCB at c = 1e5 converges to non-relativistic RHF within < 1e-7 Ha."""
     pmol = pyscf_gto.M(atom=atom, basis=basis, verbose=0)
     e_rhf = float(pyscf_scf.RHF(pmol).run().e_tot)
@@ -89,7 +89,7 @@ def test_dcb_nonrelativistic_limit_matches_rhf(atom: str, basis: str) -> None:
     assert abs(out["e_tot"] - e_rhf) < 1e-7
 
 
-def test_epr_gtensor_oh_rotational_invariance() -> None:
+def test_epr_gtensor_oh_rot_inv() -> None:
     """Verify relativistic EPR g-tensor principal values on OH doublet are rotationally invariant (< 1e-10)."""
     rmat = _rot_matrix()
     oh1 = gdft.M(
@@ -111,7 +111,7 @@ def test_epr_gtensor_oh_rotational_invariance() -> None:
     assert g1["g_princ"][0] > 1.99 and g1["g_princ"][2] < 2.10
 
 
-def test_epr_zfs_o2_triplet_rotational_invariance() -> None:
+def test_epr_zfs_o2_rot_inv() -> None:
     """Verify Pederson-Khanna and coupled-perturbed Neese ZFS D-tensors on O2 triplet are axial and rotationally invariant."""
     rmat = _rot_matrix()
     o2_1 = gdft.M(

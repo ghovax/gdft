@@ -136,7 +136,7 @@ def test_xms_caspt2_mp2_limit(basis: str) -> None:
     assert abs(float(e_tot[0]) - e_mp2_ref) < 1e-10
 
 
-def test_xms_caspt2_closed_shell_active_limits() -> None:
+def test_xms_caspt2_closed_active() -> None:
     """Closed-shell active spaces (ncas=1,nelecas=2 and ncas=1,nelecas=0) must also recover exact RMP2."""
     pmf, h1_mo, b_mo, e_nuc = _pyscf_mo_ints(_H2O, "sto-3g")
     e_mp2_ref = float(pmp.MP2(pmf).run().e_tot)
@@ -169,7 +169,7 @@ def test_xms_caspt2_native_scf() -> None:
     assert float(xms.e_tot[0]) < float(xms.e_cas[0])
 
 
-def test_xms_caspt2_state_rotation_invariance() -> None:
+def test_xms_caspt2_rot_invariance() -> None:
     """Multi-state XMS-CASPT2 energies must be invariant to arbitrary orthogonal reference rotations."""
     _pmf, h1_mo, b_mo, e_nuc = _pyscf_mo_ints(_H2O_STRETCH, "sto-3g")
     mol = gto.M(atom=_H2O_STRETCH, basis="sto-3g")

@@ -17,7 +17,7 @@ def test_no_public_gdft_units_module() -> None:
         assert not hasattr(_units, removed)
 
 
-def test_internal_codata_constants_match_external_pint() -> None:
+def test_codata_pint_parity() -> None:
     """Verify private C-boundary CODATA constants agree with an external Pint registry."""
     ureg = pint.UnitRegistry()
     ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
@@ -69,7 +69,7 @@ def test_internal_codata_constants_match_external_pint() -> None:
         ("electron_mass", "amu"),
     ],
 )
-def test_external_pint_roundtrip_scalar_and_array(src_unit: str, dst_unit: str) -> None:
+def test_pint_scalar_array_roundtrip(src_unit: str, dst_unit: str) -> None:
     """Verify external Pint scalar and ndarray round-trips across physical dimensions."""
     ureg = pint.UnitRegistry()
     ureg.enable_contexts("energy", "spectroscopy", "boltzmann")
@@ -84,7 +84,7 @@ def test_external_pint_roundtrip_scalar_and_array(src_unit: str, dst_unit: str) 
     np.testing.assert_allclose(back_arr, arr, rtol=1e-14, atol=1e-15)
 
 
-def test_mole_accepts_any_user_pint_registry() -> None:
+def test_mole_user_pint_registry() -> None:
     """Verify gdft.M and Mole.set_geom_ accept quantities from independent user registries."""
     ureg_a = pint.UnitRegistry()
     ureg_b = pint.UnitRegistry()

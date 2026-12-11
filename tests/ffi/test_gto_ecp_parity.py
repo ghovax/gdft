@@ -23,7 +23,7 @@ def _pyscf_hcore(pmol) -> np.ndarray:
     return np.asarray(hcore, dtype=np.float64)
 
 
-def test_all_electron_h2o_def2_svp_parity() -> None:
+def test_ae_h2o_def2_svp_parity() -> None:
     """All-electron H2O/def2-svp matches PySCF atom_charges, energy_nuc, and get_hcore."""
     geom = "O 0 0 0; H 0 1.4305227 1.1073795; H 0 -1.4305227 1.1073795"
     mol = gto.M(atom=geom, basis="def2-svp", unit="Bohr")
@@ -88,7 +88,7 @@ def test_ecp_ghost_atom_charges() -> None:
     assert mol.atom_charge(1) == 0
 
 
-def test_ad_fxc_op_closes_c_func_and_rejects_rsh(
+def test_ad_fxc_op_close_rsh(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """_build_ks_fxc_op always calls gdft_func_close and rejects range-separated hybrids cleanly."""

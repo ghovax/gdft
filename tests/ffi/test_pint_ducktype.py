@@ -12,7 +12,7 @@ import pytest
 from gdft import hessian
 
 
-def test_no_internal_unit_registry_in_package() -> None:
+def test_no_internal_unit_registry() -> None:
     """Verify ffi/python/gdft/ never imports pint or calls UnitRegistry."""
     pkg_dir = pathlib.Path(gdft.__file__).resolve().parent
     for py_file in sorted(pkg_dir.rglob("*.py")):
@@ -43,7 +43,7 @@ def test_no_internal_unit_registry_in_package() -> None:
     assert not hasattr(gdft, "units")
 
 
-def test_mole_coordinates_bohr_angstrom_nm_match_raw_floats() -> None:
+def test_mole_coords_pint_units() -> None:
     """Verify duck-typed pint coordinate inputs produce identical SCF energies to raw floats."""
     ureg = pint.UnitRegistry()
     coords_bohr = np.array(
@@ -146,7 +146,7 @@ def test_mole_coordinates_bohr_angstrom_nm_match_raw_floats() -> None:
     )
 
 
-def test_mole_point_charges_and_energy_nuc_pint_quantities() -> None:
+def test_mole_point_charges_pint() -> None:
     """Verify point_charges and energy_nuc accept duck-typed pint.Quantity coordinates."""
     ureg = pint.UnitRegistry()
     chg_bohr = np.array([[0.0, 0.0, 4.0], [0.0, 0.0, -4.0]], dtype=np.float64)
@@ -181,9 +181,7 @@ def test_mole_point_charges_and_energy_nuc_pint_quantities() -> None:
         ("298.15 kelvin", "101325.0 Pa"),
     ],
 )
-def test_hessian_and_thermo_pint_temperature_pressure(
-    temp_spec: str, press_spec: str
-) -> None:
+def test_hessian_thermo_pint_tp(temp_spec: str, press_spec: str) -> None:
     """Verify Hessian and RRHO thermo accept duck-typed temperature and pressure quantities."""
     ureg = pint.UnitRegistry()
     t_val, t_unit = temp_spec.split()
@@ -234,7 +232,7 @@ def test_hessian_and_thermo_pint_temperature_pressure(
     np.testing.assert_allclose(rot_q, rot_raw, rtol=1e-12, atol=1e-12)
 
 
-def test_independent_user_registries_interoperate() -> None:
+def test_independent_pint_registries() -> None:
     """Verify distinct caller-owned UnitRegistry instances work simultaneously."""
     ureg_geom = pint.UnitRegistry()
     ureg_thermo = pint.UnitRegistry()

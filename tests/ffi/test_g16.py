@@ -16,7 +16,7 @@ import gdft
 from gdft import GDFTValidationError, diel, g16, gto, hessian, qcschema, scf
 
 
-def test_legacy_shims_purged() -> None:
+def test_g16_shims_purged() -> None:
     assert not hasattr(gdft, "run_raw")
     assert not hasattr(gdft, "eval_gjf_mem")
     assert hasattr(gdft, "g16")
@@ -47,7 +47,7 @@ def test_g16_reject_malformed() -> None:
         g16.run("#P HF/STO-3G\n\noverlap\n\n0 1\nH 0 0 0\nH 0 0 0.001\n\n")
 
 
-def test_scan_wfn_reuse() -> None:
+def test_scan_wfn_guess() -> None:
     """Custom bottom-up PES scan reusing converged wavefunction checkpoints across points."""
     distances_ang = [0.74, 0.76, 0.78, 0.80]
     prev_mf = None
@@ -495,7 +495,7 @@ def test_g16_genecp_heavy() -> None:
     assert abs(res_au.e_tot - e_au_ref) < 1e-8
 
 
-def test_g16_opt_freq_td_scrf_mp2_ccsdt_cart() -> None:
+def test_g16_post_hf_opt_td_cart() -> None:
     """Verify Opt+Freq, TD, SCRF=CPCM, MP2, CCSD(T), and 6D/10F dispatch through gdft Python API."""
     h2o_geom = "0 1\nO 0.0 0.0 0.1173\nH 0.0 0.7572 -0.4692\nH 0.0 -0.7572 -0.4692\n\n"
 
@@ -931,7 +931,7 @@ def test_dynamic_atom_counts_no_caps() -> None:
         bad_job.validate()
 
 
-def test_g16_solvents_and_formchk() -> None:
+def test_g16_solvents_formchk() -> None:
     """Verify pure-Python g16.solvents database and g16.formchk module exports."""
     assert g16.solvents.solvent_exists("water") is True
     assert g16.solvents.solvent_exists("Acetonitrile") is True

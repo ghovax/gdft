@@ -184,7 +184,7 @@ def _h2_box_poscar(
     )
 
 
-def test_incar_aimd_and_syntax() -> None:
+def test_incar_aimd_syntax() -> None:
     """Verify INCAR parsing of production AIMD, hybrid, vdW, LDA+U, comments, repeats, and booleans."""
     incar_text = """
     # Production AIMD + hybrid + vdW + LDA+U INCAR test
@@ -526,7 +526,7 @@ Gamma
         )
 
 
-def test_relax_selective_dynamics_and_cell() -> None:
+def test_relax_sel_dyn_cell() -> None:
     """Verify IBRION=2 ionic relaxation honors Selective dynamics and ISIF=3 relaxes cell volume."""
     sd = np.array([[False, False, False], [True, True, True]], dtype=bool)
     poscar = _h2_box_poscar(box_ang=3.6, bond_ang=0.95, sd=sd)
@@ -689,7 +689,7 @@ ISIF = 2
     assert calcs[0].find("./dos/i[@name='efermi']") is not None
 
 
-def test_outfmt_ase_roundtrip_static_and_stress() -> None:
+def test_outfmt_ase_static_stress() -> None:
     """Verify real ase.io.read parses OUTCAR, vasprun.xml, and CONTCAR accurately in memory."""
     ase_io = pytest.importorskip("ase.io")
     from ase.constraints import FixAtoms, FixScaled
@@ -783,7 +783,7 @@ ISIF = 2
     assert len(first_band_cols) == 5 and first_band_cols[0] == "1"
 
 
-def test_outfmt_multistep_relax_and_aimd_ase() -> None:
+def test_outfmt_ase_relax_aimd() -> None:
     """Verify multi-step ISIF=3 relaxation and IBRION=0 AIMD trajectories parse via ase.io.read(..., index=':')."""
     ase_io = pytest.importorskip("ase.io")
 
@@ -857,7 +857,7 @@ SIGMA = 0.05
         assert np.allclose(md_xml[idx].get_positions(), st.positions, atol=1.0e-5)
 
 
-def test_eigenval_kpoints_and_parser_edge_cases() -> None:
+def test_eigenval_kpts_parser_edge() -> None:
     """Verify multi-k-point EIGENVAL blocks, multi-species OUTCAR POTCAR parsing, and parser edge cases."""
     ase_io = pytest.importorskip("ase.io")
 

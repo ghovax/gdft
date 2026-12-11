@@ -67,7 +67,7 @@ def test_thread_resolver_defaults() -> None:
     assert anharm.AnharmConfig().nthreads == 0
 
 
-def test_explicit_job_fields_and_zero_env_side_channels() -> None:
+def test_explicit_job_fields_no_env() -> None:
     """Verify explicit C gdft_job fields carry solver options with zero os.environ mutation."""
     env_before = dict(os.environ)
 
@@ -146,7 +146,7 @@ def _run_casscf() -> float:
     return float(mc.e_tot)
 
 
-def test_concurrent_threadpool_all_methods() -> None:
+def test_concurrent_threadpool_methods() -> None:
     """Run RKS, RIJCOSX, MP2, TDDFT, and CASSCF concurrently and match serial to < 1e-10 Ha."""
     env_before = dict(os.environ)
     tasks = {
@@ -174,7 +174,7 @@ def test_concurrent_threadpool_all_methods() -> None:
         assert key not in os.environ
 
 
-def test_runtime_after_fork_and_custom_xc_callback() -> None:
+def test_fork_reset_custom_xc_cb() -> None:
     """Verify fork-reset hook and serialized Python CFUNCTYPE custom XC callback."""
     lib = require_lib_gdft()
     lib.gdft_runtime_after_fork()

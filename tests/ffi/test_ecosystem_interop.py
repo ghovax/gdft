@@ -198,7 +198,7 @@ def test_unrestricted_trexio_molden() -> None:
 # C11 PLUMED & i-PI bridge verification (gdft.bridge)
 
 
-def test_plumed_bridge_umbrella_and_validation() -> None:
+def test_plumed_umbrella_validation() -> None:
     """Verify C11 PLUMEDBridge umbrella CVs (distance, angle, coordination) and error handling."""
     plumed = bridge.PLUMEDBridge()
     coords = np.array(

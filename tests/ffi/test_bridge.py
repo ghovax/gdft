@@ -325,7 +325,7 @@ def test_wannier_hr_trexio_roundtrip() -> None:
     assert float(np.max(np.abs(tx_loaded["ham_r"] - ham_r))) == 0.0
 
 
-def test_rks_h2o_bridge_frame_and_calculator_live() -> None:
+def test_rks_h2o_bridge_calc_live() -> None:
     coords_ang = np.array(
         [
             [0.0, 0.0, 0.0],

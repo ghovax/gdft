@@ -185,7 +185,7 @@ def test_mpi2d_owner_slab() -> None:
 
 
 @pytest.mark.parametrize(("prow", "pcol"), [(1, 1), (2, 1), (1, 2), (2, 2)])
-def test_mpi2d_summa_dfk_dfmp2_bit_identical(prow: int, pcol: int) -> None:
+def test_mpi2d_summa_dfk_dfmp2_exact(prow: int, pcol: int) -> None:
     """Verify SUMMA dgemm, 2D DF-K slab, and 2D DF-MP2 slab match exact references to < 1e-13."""
     lib = _lib()
     rng = np.random.default_rng(2026)
@@ -290,7 +290,7 @@ def _ci2d_eval(x: float, y: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return e, g, nac
 
 
-def test_fssh_conical_intersection_2d_edc() -> None:
+def test_fssh_ci_2d_edc() -> None:
     """Verify S1 to S0 FSSH across a 2D conical intersection with EDC decoherence, norm < 1e-12, drift < 1e-5 Ha."""
     lib = _lib()
 
@@ -356,7 +356,7 @@ def test_fssh_conical_intersection_2d_edc() -> None:
     assert hops_s0 >= 3, f"Expected S1->S0 CI hops, got {hops_s0}/20"
 
 
-def test_fssh_ab_initio_lih_tddft_avoided_crossing() -> None:
+def test_fssh_lih_tddft_crossing() -> None:
     """Verify ab-initio LiH TD-DFT FSSH trajectory near stretched avoided crossing."""
     lib = _lib()
     fn_handle = lib.gdft_func_open(0)
@@ -467,7 +467,7 @@ def test_fssh_ab_initio_lih_tddft_avoided_crossing() -> None:
         lib.gdft_func_close(fn_handle)
 
 
-def test_aims_conical_intersection_spawning() -> None:
+def test_aims_ci_2d_spawning() -> None:
     """Verify modularized AIMS spawns child TBFs across the 2D CI seam and preserves norm."""
     lib = _lib()
 

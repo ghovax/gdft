@@ -30,7 +30,7 @@ _C6H6 = (
 
 
 @pytest.mark.parametrize("basis", ["def2-svp", "6-31g*"])
-def test_get_jk_exact_parity_single_and_batched(basis: str) -> None:
+def test_get_jk_single_batched_parity(basis: str) -> None:
     """Verify compiled C11 mf.get_jk/get_j/get_k matches PySCF to < 1e-8 for hermi=1 and hermi=0."""
     gmol = gto.M(atom=_H2O, basis=basis)
     gmf = scf.RHF(gmol, nthreads=2)
@@ -76,7 +76,7 @@ def test_get_jk_exact_parity_single_and_batched(basis: str) -> None:
         assert np.max(np.abs(vkb - pkb)) < 1e-8
 
 
-def test_get_jk_density_fit_and_validation() -> None:
+def test_get_jk_df_validation() -> None:
     """Verify explicit density_fit().get_jk() path and input shape validation."""
     gmol = gto.M(atom=_H2O, basis="def2-svp")
     gdf = scf.RHF(gmol, nthreads=2).density_fit()
@@ -97,7 +97,7 @@ def test_get_jk_density_fit_and_validation() -> None:
         gdf.get_jk(gmol, np.zeros((2, 2)))
 
 
-def test_td_xy_and_nto_rks_and_uks() -> None:
+def test_td_xy_nto_rks_uks() -> None:
     """Verify td.xy PySCF normalization and td.get_nto() for RHF/TDA, TDHF, and UKS/TDA."""
     gmol = gto.M(atom=_H2CO, basis="def2-svp")
     gmf = scf.RHF(gmol, nthreads=2).run()
@@ -148,7 +148,7 @@ def test_td_xy_and_nto_rks_and_uks() -> None:
         tda.get_nto(state=99)
 
 
-def test_td_ris_singlet_triplet_and_speedup() -> None:
+def test_td_ris_singlet_triplet() -> None:
     """Verify TDA/TDDFT with ris=True reuses converged SCF orbitals, populates xy/NTO, and accelerates over full TDA."""
     mol = gto.M(atom=_C6H6, basis="6-31g*")
     mf = dft.RKS(mol, xc="b3lyp", nthreads=2).run()

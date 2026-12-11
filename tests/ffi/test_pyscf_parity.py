@@ -69,7 +69,7 @@ def test_eval_gto_parity() -> None:
         )
 
 
-def test_intor_and_shell_metadata_parity() -> None:
+def test_intor_shell_meta_parity() -> None:
     """Verify intor kwargs, ao_loc_nr, aoslice_by_atom, offset_ao_by_atom, and bas_* against PySCF."""
     gm, pm = _make_h2o("def2-svp")
     assert np.array_equal(gm.ao_loc_nr(), pm.ao_loc_nr())
@@ -122,7 +122,7 @@ def test_intor_and_shell_metadata_parity() -> None:
     assert float(np.max(np.abs(sh_g - sh_p))) < 1e-10
 
 
-def test_mole_symmetry_and_minor_sigs() -> None:
+def test_mole_symm_minor_sigs() -> None:
     """Verify Mole symmetry properties, ao_labels, energy_nuc, atom_mass_list, and copy."""
     gm, pm = _make_h2o("def2-svp", symmetry=True)
     assert gm.topgroup == pm.topgroup == "C2v"
@@ -146,7 +146,7 @@ def test_mole_symmetry_and_minor_sigs() -> None:
     assert gm.copy(deep=False).natm == 3
 
 
-def test_dft_grids_and_numint_parity() -> None:
+def test_dft_grids_numint_parity() -> None:
     """Verify Grids attrs/build, NumInt.eval_rho2, nr_rks, and nr_uks against PySCF."""
     gm, pm = _make_h2o("sto-3g")
     mf_p = pscf.RHF(pm).run()
@@ -209,7 +209,7 @@ def test_mp_cc_mcscf_api_parity() -> None:
     assert mcscf.state_average(mc_obj, weights=(0.5, 0.5)).weights == (0.5, 0.5)
 
 
-def test_lo_tools_hessian_geomopt_symm_parity() -> None:
+def test_lo_tools_hess_opt_symm_parity() -> None:
     """Verify lo, tools (in-memory StringIO), hessian.thermo, geomopt, and symm parity against PySCF."""
     gm, pm = _make_h2o("sto-3g", symmetry=True)
     mf_p = pscf.RHF(pm).run()

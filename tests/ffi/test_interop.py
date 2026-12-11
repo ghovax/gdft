@@ -34,7 +34,7 @@ def test_removed_modules_absent() -> None:
             importlib.import_module(f"gdft.{sub}")
 
 
-def test_ase_calculator_molecular_and_periodic() -> None:
+def test_ase_calc_mol_pbc() -> None:
     """Verify GDFTCalculator and GFN2XTBCalculator subclass real ASE Calculator for molecules and PBC."""
     calc = gdft.GDFTCalculator(xc="pbe", basis="sto-3g", nthreads=2)
     assert isinstance(calc, Calculator)
@@ -90,7 +90,7 @@ def test_dlpack_tensor_zero_copy() -> None:
         ad.GDFTDLPackTensor.from_array(arr.ctypes.data)
 
 
-def test_ml_batch_run_sp_and_force() -> None:
+def test_ml_batch_run_sp_force() -> None:
     """Verify ml.batch_run executes C11 gdft_api_batch_run concurrently for SP and forces."""
     m1 = gdft.M(atom="H 0 0 0; H 0 0 0.74", basis="sto-3g")
     m2 = gdft.M(atom="H 0 0 0; H 0 0 0.90", basis="sto-3g")
@@ -108,7 +108,7 @@ def test_ml_batch_run_sp_and_force() -> None:
     assert ml.batch_run([], task="sp") == []
 
 
-def test_tools_xyz_molden_trexio_fchk_roundtrip() -> None:
+def test_tools_io_formats_roundtrip() -> None:
     """Verify vectorized in-memory XYZ, Molden, TREXIO, and FCHK round-trips in gdft.tools."""
     mol = _h2o_mol("sto-3g")
     mf = dft.RKS(mol, xc="pbe", nthreads=2).run()

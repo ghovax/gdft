@@ -64,7 +64,7 @@ def _format_gjf_atoms(spec: Any) -> str:
     return "\n".join(out)
 
 
-def test_sac_registry_geometries_and_routing() -> None:
+def test_sac_registry_geom_routing() -> None:
     """Verify all 14 SAC molecules have valid geometries, zero clashes, and exact matrix routing."""
     mol_by_name = {m.name: m for m in MOLECULES}
     for mname in _SAC_MOLS:
@@ -154,7 +154,7 @@ def test_g16_parse_exact_sac_td_route() -> None:
     assert job.ecp_dict == {"Pt": "lanl2dz"}
 
 
-def test_g16_run_sac_pocket_genecp_and_td() -> None:
+def test_g16_sac_pocket_genecp_td() -> None:
     """Execute exact Gaussian GenECP+GD3+Fermi and TD routes in memory on a compact Pt-N2 pocket."""
     gjf_sp = (
         "#p UB3LYP/genECP EmpiricalDispersion=GD3 scf=(xqc,fermi) IOp(2/15=3)\n\n"

@@ -154,7 +154,7 @@ def test_mlip_forces_fd_h2o_dimer(l_max: int) -> None:
     assert np.max(np.abs(f_ana - f_fd)) < 1e-8
 
 
-def test_mlip_periodic_lih_forces_stress_fd() -> None:
+def test_mlip_pbc_lih_force_stress_fd() -> None:
     cell = np.array(
         [
             [7.40, 0.25, 0.00],
@@ -224,7 +224,7 @@ def test_mlip_periodic_lih_forces_stress_fd() -> None:
     assert np.max(np.abs(s_ana - s_fd)) < 1e-8
 
 
-def test_mlip_linear_scaling_water_clusters() -> None:
+def test_mlip_linear_water_clusters() -> None:
     sp_small, xyz_small = _water_cluster(36)
     sp_large, xyz_large = _water_cluster(334)
     assert sp_small.size == 108
@@ -256,7 +256,7 @@ def test_mlip_linear_scaling_water_clusters() -> None:
     assert (dt_large / max(dt_small, 1e-6)) < 15.0
 
 
-def test_mlip_bayes_online_matches_batch_monotonic_unc() -> None:
+def test_mlip_bayes_online_batch_unc() -> None:
     species, xyz0 = _h2o_dimer_geom()
     cfg = MLIPConfig(
         r_cut=8.0, n_rad=4, l_max=2, prior_alpha=1e-1, noise_beta=1e2, force_weight=1.0
@@ -357,7 +357,7 @@ def test_mlip_bayes_online_matches_batch_monotonic_unc() -> None:
     assert rc_upd == ffi.GDFT_ERR_PARAM
 
 
-def test_mlip_active_learning_aimd_h2o_pbe() -> None:
+def test_mlip_al_aimd_h2o_pbe() -> None:
     mol = gto.M(
         atom=[
             ("O", (0.0, 0.0, 0.0)),

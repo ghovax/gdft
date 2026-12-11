@@ -364,7 +364,7 @@ def test_rt_gauss_hhg_cw() -> None:
     assert np.allclose(spec["hhg"], res.hhg, rtol=1e-12, atol=1e-14)
 
 
-def test_rt_ehrenfest_h2_energy_conservation() -> None:
+def test_rt_ehrenfest_h2_energy() -> None:
     """Verify Velocity-Verlet Ehrenfest dynamics conserves total energy on stretched H2."""
     mol = gdft.M(atom="H 0 0 0; H 0 0 0.85", basis="def2-svp", unit="Angstrom")
     mf = gdft.scf.RHF(mol)

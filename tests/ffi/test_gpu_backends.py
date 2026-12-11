@@ -213,7 +213,7 @@ def test_backend_discovery_info(gpu_lib: ctypes.CDLL) -> None:
         gpu_lib.gdft_gpu_shutdown(dev)
 
 
-def test_vtable_source_parity_cuda_hip_metal() -> None:
+def test_vtable_parity_cuda_hip_metal() -> None:
     hdr = (_REPO_ROOT / "include" / "gdft" / "gdft_gpu.h").read_text()
     m = re.search(
         r"typedef struct gdft_gpu_ops \{(.*?)\} gdft_gpu_ops;", hdr, re.DOTALL

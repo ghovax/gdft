@@ -140,7 +140,7 @@ def test_scf_make_rdm2_parity() -> None:
     assert gmf_ro.make_rdm2().shape == dm2_pro.shape
 
 
-def test_scf_quad_and_dip_moment_parity() -> None:
+def test_scf_quad_dip_parity() -> None:
     gm, pm = _pair_mols(_H2O_ATOM)
     gmf = scf.RHF(gm, nthreads=2).run()
     pmf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
@@ -180,7 +180,7 @@ def test_scf_quad_and_dip_moment_parity() -> None:
     )
 
 
-def test_scf_mulliken_meta_analyze_and_energy_parity() -> None:
+def test_scf_mulliken_analyze_parity() -> None:
     gm, pm = _pair_mols(_H2O_ATOM)
     gmf = scf.RHF(gm, nthreads=2)
     assert not hasattr(gmf, "chkfile")
@@ -242,7 +242,7 @@ def test_scf_mulliken_meta_analyze_and_energy_parity() -> None:
     assert abs(gmf_4c.energy_tot(dm=dm_p) - pmf_4c.energy_tot(dm=dm_p)) < 1e-8
 
 
-def test_scf_signatures_fock_jk_solv_stab_df_factories() -> None:
+def test_scf_sigs_jk_solv_stab_df() -> None:
     gm, pm = _pair_mols(_H2O_ATOM)
     gmf = scf.RHF(gm, nthreads=2).run()
     pmf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
@@ -301,7 +301,7 @@ def test_scf_signatures_fock_jk_solv_stab_df_factories() -> None:
     assert gmf.CCSD(frozen=0) is not None
 
 
-def test_tdscf_multipoles_oscillator_converged_analyze_grad_parity() -> None:
+def test_tdscf_props_analyze_grad_parity() -> None:
     gm, pm = _pair_mols(_H2O_ATOM)
     gmf = scf.RHF(gm, nthreads=2).run()
     pmf = pscf.RHF(pm).density_fit(auxbasis="def2-universal-jkfit").run()
@@ -393,7 +393,7 @@ def test_tdscf_multipoles_oscillator_converged_analyze_grad_parity() -> None:
         assert len(e_g) == 2 and len(xy_g) == 2
 
 
-def test_tdscf_tddft_and_unrestricted_parity() -> None:
+def test_tdscf_tddft_uks_parity() -> None:
     gm, pm = _pair_mols(_HF_ATOM)
     gks = dft.RKS(gm, xc="pbe0", nthreads=2).run()
     pks = pdft.RKS(pm, xc="pbe0").run()

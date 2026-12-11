@@ -306,7 +306,7 @@ def test_tab_pp_stress_match_fd(xc: str) -> None:
     assert max_err < 1.0e-6, f"{xc} stress max_err={max_err:.3e}"
 
 
-def test_vasp_runner_uses_tabulated_potcar_and_falls_back_to_gth() -> None:
+def test_vasp_potcar_gth_dispatch() -> None:
     """Verify gdft.vasp runs user POTCAR natively in C11 and falls back to GTH when potcar=None."""
     incar = """SYSTEM = Si tabulated POTCAR
 ENCUT = 120.0
@@ -374,7 +374,7 @@ Gamma
     assert callable(vasp_main.main)
 
 
-def test_vectorized_potcar_1mb_speed_and_accuracy() -> None:
+def test_potcar_1mb_parse_parity() -> None:
     """Prove 1 MB+ 5-species POTCAR parses cleanly in < 50 ms (target < 10 ms)."""
     qmax = 20.0
     q_loc = np.linspace(0.0, qmax, 1000)
@@ -421,7 +421,7 @@ def test_vectorized_potcar_1mb_speed_and_accuracy() -> None:
     )
 
 
-def test_vectorized_poscar_fchk_log_and_gjf_parsers() -> None:
+def test_poscar_fchk_log_gjf_parsers() -> None:
     """Verify vectorized np.fromstring paths in POSCAR, .fchk, .log, and .gjf parsers."""
     # POSCAR with 500 atoms
     natm = 500

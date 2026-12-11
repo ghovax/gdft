@@ -218,7 +218,7 @@ def test_linewidth_kappa_high_t() -> None:
     assert np.allclose(kap_si, kap_lo * anharm.AU_KAPPA_WMK, rtol=1e-12)
 
 
-def test_linewidth_coalescence_interference() -> None:
+def test_linewidth_coalescence() -> None:
     masses = np.array([1.0], dtype=np.float64)
     q_idx = np.arange(3)
     qpts = np.array(
