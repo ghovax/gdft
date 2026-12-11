@@ -8801,3 +8801,205 @@ def calc_sp_um06_d3_fermi_genecp(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str
         "converged": bool(mf.converged),
         "nao": int(mol_g.nao),
     }
+
+
+def _pyscf_gen_stress_sp(
+    xc: str | None,
+) -> Callable[[Any, MoleculeSpec], dict[str, Any]]:
+    def _oracle(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+        from pyscf import dft, scf
+
+        if xc is None:
+            mf = scf.RHF(m) if spec.spin == 0 else scf.UHF(m)
+        else:
+            mf = dft.RKS(m, xc=xc) if spec.spin == 0 else dft.UKS(m, xc=xc)
+        mf = mf.density_fit(
+            auxbasis="aug-cc-pvtz-jkfit"
+            if spec.basis == "aug-cc-pvdz"
+            else "def2-universal-jkfit"
+        )
+        mf.conv_tol = 1e-10
+        mf.run()
+        return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
+
+    return _oracle
+
+
+def _pyscf_gen_stress_grad(m: Any, spec: MoleculeSpec) -> dict[str, Any]:
+    from pyscf import scf
+
+    mf = (scf.RHF(m) if spec.spin == 0 else scf.UHF(m)).density_fit(
+        auxbasis="aug-cc-pvtz-jkfit"
+        if spec.basis == "aug-cc-pvdz"
+        else "def2-universal-jkfit"
+    )
+    mf.conv_tol = 1e-10
+    mf.run()
+    grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "grad_rms": float(np.sqrt(np.mean(grad * grad))),
+        "grad_max": float(np.max(np.abs(grad))),
+    }
+
+
+@register_calc(
+    "sp_b3lyp_gen_stress",
+    category="scf",
+    tags=("gen_stress",),
+    applies=lambda m: "gen_stress" in m.tags and "chromophore" not in m.tags,
+    default_timeout=300.0,
+    cost_rank=24,
+    pyscf_fn=_pyscf_gen_stress_sp("b3lyp"),
+)
+def calc_sp_b3lyp_gen_stress(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Adversarial generalization B3LYP single point across TM, biradicaloid, and diffuse stress."""
+    del spec
+    mf = _make_mf(mol, "b3lyp").run()
+    return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
+
+
+@register_calc(
+    "sp_hf_gen_stress",
+    category="scf",
+    tags=("gen_stress",),
+    applies=lambda m: (
+        "gen_stress" in m.tags and "chromophore" not in m.tags and m.spin == 0
+    ),
+    default_timeout=240.0,
+    cost_rank=22,
+    pyscf_fn=_pyscf_gen_stress_sp(None),
+)
+def calc_sp_hf_gen_stress(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Adversarial generalization DF-HF single point with tight PySCF parity oracle."""
+    del spec
+    mf = _make_mf(mol, None)
+    mf.conv_tol = 1e-10
+    mf.run()
+    return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
+
+
+@register_calc(
+    "grad_hf_gen_stress",
+    category="grad",
+    tags=("gen_stress",),
+    applies=lambda m: "gen_stress" in m.tags and m.spin == 0 and m.natm <= 11,
+    default_timeout=300.0,
+    cost_rank=32,
+    pyscf_fn=_pyscf_gen_stress_grad,
+)
+def calc_grad_hf_gen_stress(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Adversarial generalization analytic DF-HF gradient on compact stress systems."""
+    del spec
+    mf = _make_mf(mol, None)
+    mf.conv_tol = 1e-10
+    mf.run()
+    grad = np.asarray(mf.nuc_grad_method().kernel(), dtype=np.float64)
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged),
+        "grad_rms": float(np.sqrt(np.mean(grad * grad))),
+        "grad_max": float(np.max(np.abs(grad))),
+    }
+
+
+@register_calc(
+    "cpcm_b3lyp_diffuse_stress",
+    category="solv",
+    tags=("gen_stress", "diffuse"),
+    applies=lambda m: "gen_stress" in m.tags and "diffuse" in m.tags,
+    default_timeout=240.0,
+    cost_rank=34,
+)
+def calc_cpcm_b3lyp_diffuse_stress(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """CPCM water solvation B3LYP on diffuse-basis anions and zwitterions."""
+    del spec
+    mf = gdft.solvent.PCM(_make_mf(mol, "b3lyp"), solvent="water", method="cpcm").run()
+    return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
+
+
+@register_calc(
+    "smd_b3lyp_diffuse_stress",
+    category="solv",
+    tags=("gen_stress", "diffuse"),
+    applies=lambda m: "gen_stress" in m.tags and "diffuse" in m.tags,
+    default_timeout=240.0,
+    cost_rank=36,
+)
+def calc_smd_b3lyp_diffuse_stress(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """SMD water solvation B3LYP on diffuse-basis anions and zwitterions."""
+    del spec
+    mf = gdft.solvent.SMD(_make_mf(mol, "b3lyp"), solvent="water").run()
+    return {"energy_ha": float(mf.e_tot), "converged": bool(mf.converged)}
+
+
+@register_calc(
+    "tda_b3lyp_chromophore",
+    category="td",
+    tags=("gen_stress", "chromophore"),
+    applies=lambda m: m.name in ("bf2_diket_nh2_no2_0_c1", "bf2_diket_nh2_cn_45_c1"),
+    default_timeout=600.0,
+    cost_rank=62,
+)
+def calc_tda_b3lyp_chromophore(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full RKS + TDA B3LYP excited-state calculation on twisted donor-acceptor chromophores."""
+    nstates = 1 if spec.name == "bf2_diket_nh2_no2_0_c1" else 3
+    mf = gdft.dft.RKS(mol, xc="b3lyp").run()
+    td = gdft.tdscf.TDA(mf, nstates=nstates).run()
+    e_ev = [float(x * 27.211386245988) for x in td.e]
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "s1_ev": float(e_ev[0]),
+    }
+
+
+@register_calc(
+    "tda_cam_b3lyp_chromophore",
+    category="td",
+    tags=("gen_stress", "chromophore"),
+    applies=lambda m: m.name in ("bf2_diket_ome_cn_45_c1", "bf2_diket_ome_h_90_c1"),
+    default_timeout=600.0,
+    cost_rank=64,
+)
+def calc_tda_cam_b3lyp_chromophore(
+    mol: gdft.Mole, spec: MoleculeSpec
+) -> dict[str, Any]:
+    """Full RKS + TDA/TDDFT CAM-B3LYP on twisted donor-acceptor chromophores."""
+    mf = gdft.dft.RKS(mol, xc="cam-b3lyp").run()
+    if spec.name == "bf2_diket_ome_cn_45_c1":
+        td = gdft.tdscf.TDA(mf, nstates=2).run()
+    else:
+        td = gdft.tdscf.TDDFT(mf, nstates=1).run()
+    e_ev = [float(x * 27.211386245988) for x in td.e]
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "s1_ev": float(e_ev[0]),
+    }
+
+
+@register_calc(
+    "tddft_wb97xd_chromophore",
+    category="td",
+    tags=("gen_stress", "chromophore"),
+    applies=lambda m: m.name == "bf2_diket_h_no2_90_c1",
+    default_timeout=600.0,
+    cost_rank=66,
+)
+def calc_tddft_wb97xd_chromophore(mol: gdft.Mole, spec: MoleculeSpec) -> dict[str, Any]:
+    """Full RKS + TDDFT wB97X-D excited-state calculation on orthogonal H/NO2 chromophore."""
+    del spec
+    mf = gdft.dft.RKS(mol, xc="wb97xd").run()
+    td = gdft.tdscf.TDDFT(mf, nstates=2).run()
+    e_ev = [float(x * 27.211386245988) for x in td.e]
+    return {
+        "energy_ha": float(mf.e_tot),
+        "converged": bool(mf.converged and np.all(td.converged)),
+        "nstates": len(e_ev),
+        "s1_ev": float(e_ev[0]),
+    }
