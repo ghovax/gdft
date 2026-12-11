@@ -664,37 +664,12 @@ static int gipaw_zgeev(const gdft_blas *bl, int n, const double *F_z, const doub
     return 0;
 }
 
-/* Transform AO complex operator A_z into eigenbasis M_z = C^H * A_z * C. */
-static void gipaw_ao_mo(int n, const double *C_z, const double *A_z, double *work, double *M_z) {
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            double sr = 0.0, si = 0.0;
-            for (int k = 0; k < n; k++) {
-                const size_t pa = (size_t)i * (size_t)n + (size_t)k;
-                const size_t pb = (size_t)k * (size_t)n + (size_t)j;
-                sr += A_z[2 * pa] * C_z[2 * pb] - A_z[2 * pa + 1] * C_z[2 * pb + 1];
-                si += A_z[2 * pa] * C_z[2 * pb + 1] + A_z[2 * pa + 1] * C_z[2 * pb];
-            }
-            const size_t p = (size_t)i * (size_t)n + (size_t)j;
-            work[2 * p] = sr;
-            work[2 * p + 1] = si;
-        }
-    }
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            double sr = 0.0, si = 0.0;
-            for (int k = 0; k < n; k++) {
-                const size_t pa = (size_t)k * (size_t)n + (size_t)i;
-                const size_t pb = (size_t)k * (size_t)n + (size_t)j;
-                const double ar = C_z[2 * pa], ai = -C_z[2 * pa + 1];
-                sr += ar * work[2 * pb] - ai * work[2 * pb + 1];
-                si += ar * work[2 * pb + 1] + ai * work[2 * pb];
-            }
-            const size_t p = (size_t)i * (size_t)n + (size_t)j;
-            M_z[2 * p] = sr;
-            M_z[2 * p + 1] = si;
-        }
-    }
+/* Transform AO complex operator A_z into eigenbasis M_z = C^H * A_z * C via BLAS-3. */
+static int gipaw_ao_mo(const gdft_blas *bl, int n, const double *C_z, const double *A_z,
+    double *work, double *M_z) {
+    if (gipaw_zgemm(bl, n, 0, 0, A_z, C_z, work) != 0)
+        return -1;
+    return gipaw_zgemm(bl, n, 1, 0, C_z, work, M_z);
 }
 
 /* Build supercell real-space S(R) and F(R) matrices for a periodic gdft_job. */
@@ -888,24 +863,29 @@ int gdft_gipaw_nmr_pbc(const gdft_job *job, const gdft_gipaw_cfg *cfg,
 
     double a_lat[9], b_lat[9];
     gipaw_job_lat(job, a_lat);
-    gipaw_recip_lat(a_lat, lc.eps, b_lat);
+    const double vol = gipaw_recip_lat(a_lat, lc.eps, b_lat);
+    if (vol < lc.eps) {
+        gdft_arena_free(mk);
+        return -1;
+    }
 
     const int nk_tot = nk[0] * nk[1] * nk[2];
     const size_t nn = (size_t)n * (size_t)n;
-    double *kpts_wgt = gdft_take((size_t)nk_tot * sizeof(double));
-    double *eig = gdft_take((size_t)nk_tot * (size_t)n * sizeof(double));
-    double *occ = gdft_take_zeros((size_t)nk_tot * (size_t)n * sizeof(double));
-    double *v_mat = gdft_take_zeros((size_t)nk_tot * 3 * 2 * nn * sizeof(double));
-    double *h_pso = gdft_take_zeros((size_t)natm * (size_t)nk_tot * 3 * 2 * nn * sizeof(double));
+    double *ek = gdft_take((size_t)n * sizeof(double));
+    double *fk = gdft_take_zeros((size_t)n * sizeof(double));
     double *Fk = gdft_take(2 * nn * sizeof(double));
     double *Sk = gdft_take(2 * nn * sizeof(double));
     double *Ck = gdft_take(2 * nn * sizeof(double));
     double *Vk_ao = gdft_take(3 * 2 * nn * sizeof(double));
+    double *Vk_mo = gdft_take(3 * 2 * nn * sizeof(double));
+    double *Wk_mo = gdft_take(3 * 2 * nn * sizeof(double));
     double *Hk_ao = gdft_take(2 * nn * sizeof(double));
+    double *Hk_mo = gdft_take(2 * nn * sizeof(double));
     double *work = gdft_take(2 * nn * sizeof(double));
     double *w_at = gdft_take((size_t)(3 * natm * n) * sizeof(double));
-    if (!kpts_wgt || !eig || !occ || !v_mat || !h_pso || !Fk || !Sk || !Ck
-        || !Vk_ao || !Hk_ao || !work || !w_at) {
+    double *spara_all = gdft_take_zeros((size_t)(9 * natm) * sizeof(double));
+    if (!ek || !fk || !Fk || !Sk || !Ck || !Vk_ao || !Vk_mo || !Wk_mo
+        || !Hk_ao || !Hk_mo || !work || !w_at || !spara_all) {
         gdft_arena_free(mk);
         return -1;
     }
@@ -923,17 +903,19 @@ int gdft_gipaw_nmr_pbc(const gdft_job *job, const gdft_gipaw_cfg *cfg,
         }
     }
 
-    const double wk = 1.0 / (double)nk_tot;
-    for (int ik = 0; ik < nk_tot; ik++) {
-        kpts_wgt[ik] = wk;
-        for (int b = 0; b < nocc && b < n; b++)
-            occ[(size_t)ik * (size_t)n + (size_t)b] = 2.0;
-    }
+    for (int b = 0; b < nocc && b < n; b++)
+        fk[b] = 2.0;
 
-    int ik = 0;
+    const double wk = 1.0 / (double)nk_tot;
+    const double a2 = _GIPAW_ALPHA_FS * _GIPAW_ALPHA_FS;
+    const double chi_pref = -a2 / (6.0 * vol);
+    double chi0[9] = { 0 };
+    static const int eps_b[3] = { 1, 2, 0 };
+    static const int eps_g[3] = { 2, 0, 1 };
+
     for (int i0 = 0; i0 < nk[0]; i0++) {
         for (int i1 = 0; i1 < nk[1]; i1++) {
-            for (int i2 = 0; i2 < nk[2]; i2++, ik++) {
+            for (int i2 = 0; i2 < nk[2]; i2++) {
                 double kc[3] = { 0.0, 0.0, 0.0 };
                 const double f[3] = { (double)i0 / nk[0], (double)i1 / nk[1], (double)i2 / nk[2] };
                 for (int d = 0; d < 3; d++)
@@ -964,17 +946,47 @@ int gdft_gipaw_nmr_pbc(const gdft_job *job, const gdft_gipaw_cfg *cfg,
                         }
                     }
                 }
-                if (gipaw_zgeev(job->bl, n, Fk, Sk, lc.zero_tol, eig + (size_t)ik * (size_t)n, Ck) != 0) {
+                if (gipaw_zgeev(job->bl, n, Fk, Sk, lc.zero_tol, ek, Ck) != 0) {
                     gdft_arena_free(mk);
                     return -1;
                 }
                 for (int a = 0; a < 3; a++) {
-                    double *v_dst = v_mat + ((size_t)ik * 3 + (size_t)a) * 2 * nn;
-                    gipaw_ao_mo(n, Ck, Vk_ao + (size_t)a * 2 * nn, work, v_dst);
+                    if (gipaw_ao_mo(job->bl, n, Ck, Vk_ao + (size_t)a * 2 * nn, work,
+                            Vk_mo + (size_t)a * 2 * nn) != 0) {
+                        gdft_arena_free(mk);
+                        return -1;
+                    }
                 }
-                static const int eps_b[3] = { 1, 2, 0 };
-                static const int eps_g[3] = { 2, 0, 1 };
+                memset(Wk_mo, 0, 3 * 2 * nn * sizeof(double));
+                for (int ib = 0; ib < n; ib++) {
+                    for (int jb = 0; jb < n; jb++) {
+                        const double df = fk[ib] - fk[jb];
+                        const double de_chi = ek[jb] - ek[ib];
+                        if (fabs(df) < lc.eps || fabs(de_chi) < lc.deg_tol)
+                            continue;
+                        const size_t p_nm = (size_t)ib * (size_t)n + (size_t)jb;
+                        const size_t p_mn = (size_t)jb * (size_t)n + (size_t)ib;
+                        const double w_chi = chi_pref * wk * df / (de_chi * de_chi);
+                        const double w_para = a2 * _GIPAW_PPM * wk * (df / (ek[ib] - ek[jb]));
+                        for (int a = 0; a < 3; a++) {
+                            const double *va = Vk_mo + (size_t)a * 2 * nn;
+                            const double ar = va[2 * p_nm], ai = va[2 * p_nm + 1];
+                            for (int b = 0; b < 3; b++) {
+                                const double *vb = Vk_mo + (size_t)b * 2 * nn;
+                                const double br = vb[2 * p_mn], bi = vb[2 * p_mn + 1];
+                                chi0[3 * a + b] += w_chi * (ar * br - ai * bi);
+                            }
+                        }
+                        for (int b = 0; b < 3; b++) {
+                            const double *vb = Vk_mo + (size_t)b * 2 * nn;
+                            double *wb = Wk_mo + (size_t)b * 2 * nn;
+                            wb[2 * p_nm] = w_para * vb[2 * p_mn];
+                            wb[2 * p_nm + 1] = w_para * vb[2 * p_mn + 1];
+                        }
+                    }
+                }
                 for (int at = 0; at < natm; at++) {
+                    double *spara = spara_all + (size_t)at * 9;
                     for (int a = 0; a < 3; a++) {
                         const int b = eps_b[a], g = eps_g[a];
                         const double *vb = Vk_ao + (size_t)b * 2 * nn;
@@ -992,18 +1004,45 @@ int gdft_gipaw_nmr_pbc(const gdft_job *job, const gdft_gipaw_cfg *cfg,
                                 Hk_ao[2 * p + 1] = wb_avg * vg[2 * p + 1] - wg_avg * vb[2 * p + 1];
                             }
                         }
-                        double *h_dst = h_pso + (((size_t)at * (size_t)nk_tot + (size_t)ik) * 3 + (size_t)a) * 2 * nn;
-                        gipaw_ao_mo(n, Ck, Hk_ao, work, h_dst);
+                        if (gipaw_ao_mo(job->bl, n, Ck, Hk_ao, work, Hk_mo) != 0) {
+                            gdft_arena_free(mk);
+                            return -1;
+                        }
+                        for (int cb = 0; cb < 3; cb++) {
+                            const double *wb = Wk_mo + (size_t)cb * 2 * nn;
+                            double acc = 0.0;
+                            for (size_t p = 0; p < nn; p++)
+                                acc += Hk_mo[2 * p] * wb[2 * p] - Hk_mo[2 * p + 1] * wb[2 * p + 1];
+                            spara[3 * a + cb] += acc;
+                        }
                     }
                 }
             }
         }
     }
 
-    const int rc = gdft_gipaw_nmr(&lc, a_lat, natm, job->z, nk_tot, n, kpts_wgt,
-        eig, occ, v_mat, h_pso, NULL, NULL, NULL, NULL, out, chi0_out);
+    if (chi0_out)
+        memcpy(chi0_out, chi0, 9 * sizeof(double));
+    double sig_macro[9];
+    for (int k = 0; k < 9; k++)
+        sig_macro[k] = -(8.0 * _GIPAW_PI / 3.0) * chi0[k] * _GIPAW_PPM;
+    for (int at = 0; at < natm; at++) {
+        memset(&out[at], 0, sizeof(gdft_gipaw_nmr_atom));
+        const double lamb = gipaw_lamb_ppm(job->z[at]);
+        out[at].sigma_dia[0] = lamb;
+        out[at].sigma_dia[4] = lamb;
+        out[at].sigma_dia[8] = lamb;
+        memcpy(out[at].sigma_para, spara_all + (size_t)at * 9, 9 * sizeof(double));
+        memcpy(out[at].sigma_macro, sig_macro, 9 * sizeof(double));
+        for (int k = 0; k < 9; k++)
+            out[at].sigma[k] = out[at].sigma_dia[k] + out[at].sigma_para[k] + out[at].sigma_macro[k];
+        if (gipaw_nmr_invariants(out[at].sigma, lc.zero_tol, &out[at]) != 0) {
+            gdft_arena_free(mk);
+            return -1;
+        }
+    }
     gdft_arena_free(mk);
-    return rc;
+    return 0;
 }
 
 /* Populate EELS peak and trapezoidal f-sum rule summary scalars. */

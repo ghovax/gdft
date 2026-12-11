@@ -253,6 +253,10 @@ static int negf_zinv(int n, const double *a, double *a_inv) {
     const size_t nn = (size_t)n * (size_t)n;
     double *lu = gdft_take(2 * nn * sizeof(double));
     int *piv = gdft_take((size_t)n * sizeof(int));
+    if (!lu || !piv) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     memcpy(lu, a, 2 * nn * sizeof(double));
     if (negf_zlu_factor(n, lu, piv) != 0) {
         gdft_arena_free(mark);
@@ -478,12 +482,223 @@ int gdft_negf_self_energy(const gdft_blas *blas, int nd, int nb, const double *v
     return GDFT_OK;
 }
 
+/* Detect exact minimal principal-layer block-tridiagonal partition of nd x nd complex matrix A. */
+static int negf_layer_partition(int nd, const double *mat, int *offsets, int *sizes) {
+    const gdft_mark mark = gdft_arena_mark();
+    int *rmax = gdft_take((size_t)nd * sizeof(int));
+    if (!rmax) {
+        gdft_arena_free(mark);
+        offsets[0] = 0;
+        sizes[0] = nd;
+        return 1;
+    }
+    int nb_min = 1;
+    for (int i = 0; i < nd; i++) {
+        int rm = i;
+        for (int j = i + 1; j < nd; j++) {
+            const size_t ij = (size_t)i * (size_t)nd + (size_t)j;
+            const size_t ji = (size_t)j * (size_t)nd + (size_t)i;
+            if (mat[2 * ij] != 0.0 || mat[2 * ij + 1] != 0.0
+                || mat[2 * ji] != 0.0 || mat[2 * ji + 1] != 0.0)
+                rm = j;
+        }
+        rmax[i] = rm;
+        const int req = (rm - i + 1) / 2;
+        if (req > nb_min)
+            nb_min = req;
+    }
+    int nb = nd;
+    for (int cand = nb_min; cand < nd; cand++) {
+        int ok = 1;
+        for (int i = 0; i < nd; i++) {
+            if (rmax[i] / cand > i / cand + 1) {
+                ok = 0;
+                break;
+            }
+        }
+        if (ok) {
+            nb = cand;
+            break;
+        }
+    }
+    gdft_arena_free(mark);
+    int n_layer = 0;
+    for (int pos = 0; pos < nd; pos += nb) {
+        offsets[n_layer] = pos;
+        sizes[n_layer] = (pos + nb <= nd) ? nb : (nd - pos);
+        n_layer++;
+    }
+    return n_layer;
+}
+
+static void negf_blk_extract(int nd, const double *full, int r0, int nr, int c0, int nc, double *blk) {
+    for (int i = 0; i < nr; i++) {
+        const double *src = full + 2 * ((size_t)(r0 + i) * (size_t)nd + (size_t)c0);
+        memcpy(blk + 2 * (size_t)i * (size_t)nc, src, 2 * (size_t)nc * sizeof(double));
+    }
+}
+
+static void negf_blk_insert(int nd, double *full, int r0, int nr, int c0, int nc, const double *blk) {
+    for (int i = 0; i < nr; i++) {
+        double *dst = full + 2 * ((size_t)(r0 + i) * (size_t)nd + (size_t)c0);
+        memcpy(dst, blk + 2 * (size_t)i * (size_t)nc, 2 * (size_t)nc * sizeof(double));
+    }
+}
+
+static int negf_blk_confined(int nd, const double *mat, int r0, int nr) {
+    const int r1 = r0 + nr;
+    for (int i = 0; i < nd; i++) {
+        const int in_r = (i >= r0 && i < r1);
+        const double *row = mat + 2 * (size_t)i * (size_t)nd;
+        for (int j = 0; j < nd; j++) {
+            if (in_r && j >= r0 && j < r1)
+                continue;
+            if (row[2 * j] != 0.0 || row[2 * j + 1] != 0.0)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+/* Recursive Green's Function forward/backward sweeps for block-tridiagonal matrix A.
+ * Populates left-connected blocks gl[k] and exact diagonal blocks gdiag[k] in caller arena. */
+static int negf_rgf_sweep(const gdft_blas *blas, int nd, const double *mat, int n_layer,
+    const int *off, const int *sz, double **gl_out, double **gdiag_out) {
+    int max_s = 0;
+    for (int k = 0; k < n_layer; k++) {
+        if (sz[k] > max_s)
+            max_s = sz[k];
+    }
+    const size_t mb2 = (size_t)max_s * (size_t)max_s;
+    const gdft_mark wmark = gdft_arena_mark();
+    double *dk = gdft_take(2 * mb2 * sizeof(double));
+    double *uk = gdft_take(2 * mb2 * sizeof(double));
+    double *lk = gdft_take(2 * mb2 * sizeof(double));
+    double *tmp1 = gdft_take(2 * mb2 * sizeof(double));
+    double *tmp2 = gdft_take(2 * mb2 * sizeof(double));
+    if (!dk || !uk || !lk || !tmp1 || !tmp2) {
+        gdft_arena_free(wmark);
+        return -1;
+    }
+
+    for (int k = 0; k < n_layer; k++) {
+        const int sk = sz[k];
+        negf_blk_extract(nd, mat, off[k], sk, off[k], sk, dk);
+        if (k > 0) {
+            const int sp = sz[k - 1];
+            negf_blk_extract(nd, mat, off[k], sk, off[k - 1], sp, lk);
+            negf_blk_extract(nd, mat, off[k - 1], sp, off[k], sk, uk);
+            negf_zgemm(blas, sk, sp, sp, 0, 0, 1.0, lk, gl_out[k - 1], 0.0, tmp1);
+            negf_zgemm(blas, sk, sk, sp, 0, 0, -1.0, tmp1, uk, 1.0, dk);
+        }
+        if (negf_zinv(sk, dk, gl_out[k]) != 0) {
+            gdft_arena_free(wmark);
+            return -1;
+        }
+    }
+
+    const int last = n_layer - 1;
+    memcpy(gdiag_out[last], gl_out[last], 2 * (size_t)sz[last] * (size_t)sz[last] * sizeof(double));
+    for (int k = last - 1; k >= 0; k--) {
+        const int sk = sz[k];
+        const int sn = sz[k + 1];
+        negf_blk_extract(nd, mat, off[k], sk, off[k + 1], sn, uk);
+        negf_blk_extract(nd, mat, off[k + 1], sn, off[k], sk, lk);
+        negf_zgemm(blas, sk, sn, sk, 0, 0, 1.0, gl_out[k], uk, 0.0, tmp1);
+        negf_zgemm(blas, sk, sn, sn, 0, 0, 1.0, tmp1, gdiag_out[k + 1], 0.0, tmp2);
+        negf_zgemm(blas, sk, sk, sn, 0, 0, 1.0, tmp2, lk, 0.0, tmp1);
+        memcpy(gdiag_out[k], gl_out[k], 2 * (size_t)sk * (size_t)sk * sizeof(double));
+        negf_zgemm(blas, sk, sk, sk, 0, 0, 1.0, tmp1, gl_out[k], 1.0, gdiag_out[k]);
+    }
+    gdft_arena_free(wmark);
+    return 0;
+}
+
+/* Invert block-tridiagonal complex matrix A into full G^r via unified RGF. */
+static int negf_rgf_inv(const gdft_blas *blas, int nd, const double *mat, double *g_r) {
+    const gdft_mark mark = gdft_arena_mark();
+    int *off = gdft_take((size_t)nd * sizeof(int));
+    int *sz = gdft_take((size_t)nd * sizeof(int));
+    if (!off || !sz) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    const int n_layer = negf_layer_partition(nd, mat, off, sz);
+    if (n_layer == 1) {
+        const int rc = negf_zinv(nd, mat, g_r);
+        gdft_arena_free(mark);
+        return rc;
+    }
+
+    double **gl = gdft_take((size_t)n_layer * sizeof(double *));
+    double **gdiag = gdft_take((size_t)n_layer * sizeof(double *));
+    if (!gl || !gdiag) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    int max_s = 0;
+    for (int k = 0; k < n_layer; k++) {
+        const size_t s2 = (size_t)sz[k] * (size_t)sz[k];
+        gl[k] = gdft_take(2 * s2 * sizeof(double));
+        gdiag[k] = gdft_take(2 * s2 * sizeof(double));
+        if (!gl[k] || !gdiag[k]) {
+            gdft_arena_free(mark);
+            return -1;
+        }
+        if (sz[k] > max_s)
+            max_s = sz[k];
+    }
+    if (negf_rgf_sweep(blas, nd, mat, n_layer, off, sz, gl, gdiag) != 0) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int k = 0; k < n_layer; k++)
+        negf_blk_insert(nd, g_r, off[k], sz[k], off[k], sz[k], gdiag[k]);
+
+    const size_t mb2 = (size_t)max_s * (size_t)max_s;
+    double *blk_c = gdft_take(2 * mb2 * sizeof(double));
+    double *cur = gdft_take(2 * mb2 * sizeof(double));
+    double *nxt = gdft_take(2 * mb2 * sizeof(double));
+    double *tmp = gdft_take(2 * mb2 * sizeof(double));
+    if (!blk_c || !cur || !nxt || !tmp) {
+        gdft_arena_free(mark);
+        return -1;
+    }
+    for (int j = n_layer - 1; j >= 1; j--) {
+        const int sj = sz[j];
+        memcpy(cur, gdiag[j], 2 * (size_t)sj * (size_t)sj * sizeof(double));
+        for (int i = j - 1; i >= 0; i--) {
+            const int si = sz[i];
+            const int si1 = sz[i + 1];
+            negf_blk_extract(nd, mat, off[i], si, off[i + 1], si1, blk_c);
+            negf_zgemm(blas, si, si1, si, 0, 0, -1.0, gl[i], blk_c, 0.0, tmp);
+            negf_zgemm(blas, si, sj, si1, 0, 0, 1.0, tmp, cur, 0.0, nxt);
+            negf_blk_insert(nd, g_r, off[i], si, off[j], sj, nxt);
+            memcpy(cur, nxt, 2 * (size_t)si * (size_t)sj * sizeof(double));
+        }
+    }
+    for (int i = n_layer - 1; i >= 1; i--) {
+        const int si = sz[i];
+        memcpy(cur, gdiag[i], 2 * (size_t)si * (size_t)si * sizeof(double));
+        for (int j = i - 1; j >= 0; j--) {
+            const int sj = sz[j];
+            const int sj1 = sz[j + 1];
+            negf_blk_extract(nd, mat, off[j + 1], sj1, off[j], sj, blk_c);
+            negf_zgemm(blas, si, sj, sj1, 0, 0, -1.0, cur, blk_c, 0.0, tmp);
+            negf_zgemm(blas, si, sj, sj, 0, 0, 1.0, tmp, gl[j], 0.0, nxt);
+            negf_blk_insert(nd, g_r, off[i], si, off[j], sj, nxt);
+            memcpy(cur, nxt, 2 * (size_t)si * (size_t)sj * sizeof(double));
+        }
+    }
+    gdft_arena_free(mark);
+    return 0;
+}
+
 int gdft_negf_device_gf(const gdft_blas *blas, int nd, const double *h_d, const double *s_d,
     const double *sigma_l, const double *sigma_r, double energy, const gdft_negf_cfg *cfg,
     double *g_r) {
     GDFT_SPAN_FN("negf");
-    (void)blas;
-    if (nd <= 0 || !h_d || !g_r || !isfinite(energy))
+    if (!blas || !blas->dgemm || nd <= 0 || !h_d || !g_r || !isfinite(energy))
         return GDFT_ERR_PARAM;
     const gdft_negf_cfg c = negf_resolve_cfg(cfg);
     if (!negf_valid_cfg(&c))
@@ -492,6 +707,10 @@ int gdft_negf_device_gf(const gdft_blas *blas, int nd, const double *h_d, const 
     const gdft_mark mark = gdft_arena_mark();
     const size_t nn = (size_t)nd * (size_t)nd;
     double *mat = gdft_take(2 * nn * sizeof(double));
+    if (!mat) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_RUNTIME;
+    }
     negf_build_onsite(nd, energy, c.eta_dev, h_d, s_d, mat);
     if (sigma_l) {
         for (size_t i = 0; i < 2 * nn; i++)
@@ -501,7 +720,7 @@ int gdft_negf_device_gf(const gdft_blas *blas, int nd, const double *h_d, const 
         for (size_t i = 0; i < 2 * nn; i++)
             mat[i] -= sigma_r[i];
     }
-    const int rc = negf_zinv(nd, mat, g_r);
+    const int rc = negf_rgf_inv(blas, nd, mat, g_r);
     gdft_arena_free(mark);
     return rc == 0 ? GDFT_OK : GDFT_ERR_RUNTIME;
 }
@@ -621,6 +840,196 @@ int gdft_negf_trans_point(const gdft_blas *blas, int nd, const double *g_r, cons
     return rc;
 }
 
+/* Compute transmission, DOS, and eigenchannels directly via O(N_layer * N_b^3) RGF sweeps. */
+static int negf_rgf_transport(const gdft_blas *blas, int nd, const double *mat, const double *s_d,
+    const double *gam_l, const double *gam_r, double *trans_out, double *dos_out, double *channels_out) {
+    const gdft_mark mark = gdft_arena_mark();
+    int *off = gdft_take((size_t)nd * sizeof(int));
+    int *sz = gdft_take((size_t)nd * sizeof(int));
+    if (!off || !sz) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_RUNTIME;
+    }
+    const int n_layer = negf_layer_partition(nd, mat, off, sz);
+    const int last = n_layer - 1;
+    if (n_layer == 1 || !negf_blk_confined(nd, gam_l, off[0], sz[0])
+        || !negf_blk_confined(nd, gam_r, off[last], sz[last])) {
+        double *g_d = gdft_take(2 * (size_t)nd * (size_t)nd * sizeof(double));
+        if (!g_d) {
+            gdft_arena_free(mark);
+            return GDFT_ERR_RUNTIME;
+        }
+        int rc = (negf_rgf_inv(blas, nd, mat, g_d) == 0) ? GDFT_OK : GDFT_ERR_RUNTIME;
+        if (rc == GDFT_OK)
+            rc = gdft_negf_trans_point(blas, nd, g_d, s_d, gam_l, gam_r, trans_out, dos_out, channels_out);
+        gdft_arena_free(mark);
+        return rc;
+    }
+
+    double **gl = gdft_take((size_t)n_layer * sizeof(double *));
+    double **gdiag = gdft_take((size_t)n_layer * sizeof(double *));
+    if (!gl || !gdiag) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_RUNTIME;
+    }
+    int max_s = 0;
+    for (int k = 0; k < n_layer; k++) {
+        const size_t s2 = (size_t)sz[k] * (size_t)sz[k];
+        gl[k] = gdft_take(2 * s2 * sizeof(double));
+        gdiag[k] = gdft_take(2 * s2 * sizeof(double));
+        if (!gl[k] || !gdiag[k]) {
+            gdft_arena_free(mark);
+            return GDFT_ERR_RUNTIME;
+        }
+        if (sz[k] > max_s)
+            max_s = sz[k];
+    }
+    if (negf_rgf_sweep(blas, nd, mat, n_layer, off, sz, gl, gdiag) != 0) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_RUNTIME;
+    }
+
+    const size_t mb2 = (size_t)max_s * (size_t)max_s;
+    double *blk1 = gdft_take(2 * mb2 * sizeof(double));
+    double *blk2 = gdft_take(2 * mb2 * sizeof(double));
+    double *tmp1 = gdft_take(2 * mb2 * sizeof(double));
+    double *tmp2 = gdft_take(2 * mb2 * sizeof(double));
+    if (!blk1 || !blk2 || !tmp1 || !tmp2) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_RUNTIME;
+    }
+
+    int rc = GDFT_OK;
+    if (trans_out || channels_out) {
+        const int s0 = sz[0];
+        const int sL = sz[last];
+        memcpy(blk1, gdiag[last], 2 * (size_t)sL * (size_t)sL * sizeof(double));
+        for (int k = last - 1; k >= 0; k--) {
+            const int sk = sz[k];
+            const int sn = sz[k + 1];
+            negf_blk_extract(nd, mat, off[k], sk, off[k + 1], sn, blk2);
+            negf_zgemm(blas, sk, sn, sk, 0, 0, -1.0, gl[k], blk2, 0.0, tmp1);
+            negf_zgemm(blas, sk, sL, sn, 0, 0, 1.0, tmp1, blk1, 0.0, tmp2);
+            memcpy(blk1, tmp2, 2 * (size_t)sk * (size_t)sL * sizeof(double));
+        }
+        double *gl0 = gdft_take(2 * (size_t)s0 * (size_t)s0 * sizeof(double));
+        double *grL = gdft_take(2 * (size_t)sL * (size_t)sL * sizeof(double));
+        if (!gl0 || !grL) {
+            gdft_arena_free(mark);
+            return GDFT_ERR_RUNTIME;
+        }
+        negf_blk_extract(nd, gam_l, off[0], s0, off[0], s0, gl0);
+        negf_blk_extract(nd, gam_r, off[last], sL, off[last], sL, grL);
+        if (trans_out) {
+            negf_zgemm(blas, s0, sL, s0, 0, 0, 1.0, gl0, blk1, 0.0, tmp1);
+            negf_zgemm(blas, sL, s0, sL, 0, 1, 1.0, grL, blk1, 0.0, tmp2);
+            double tr_re = 0.0;
+            for (int i = 0; i < s0; i++) {
+                for (int j = 0; j < sL; j++) {
+                    const size_t ij = (size_t)i * (size_t)sL + (size_t)j;
+                    const size_t ji = (size_t)j * (size_t)s0 + (size_t)i;
+                    tr_re += tmp1[2 * ij] * tmp2[2 * ji] - tmp1[2 * ij + 1] * tmp2[2 * ji + 1];
+                }
+            }
+            *trans_out = tr_re;
+        }
+        if (channels_out) {
+            double *w = gdft_take((size_t)s0 * sizeof(double));
+            double *u = gdft_take(2 * (size_t)s0 * (size_t)s0 * sizeof(double));
+            double *glh = gdft_take(2 * (size_t)s0 * (size_t)s0 * sizeof(double));
+            double *tmat = gdft_take(2 * (size_t)s0 * (size_t)s0 * sizeof(double));
+            if (!w || !u || !glh || !tmat) {
+                gdft_arena_free(mark);
+                return GDFT_ERR_RUNTIME;
+            }
+            if (gdft_zheev_z(blas, s0, gl0, w, u, 1) != 0) {
+                gdft_arena_free(mark);
+                return GDFT_ERR_RUNTIME;
+            }
+            for (int i = 0; i < s0; i++) {
+                for (int k = 0; k < s0; k++) {
+                    const double sw = w[k] > 0.0 ? sqrt(w[k]) : 0.0;
+                    const size_t idx = (size_t)i * (size_t)s0 + (size_t)k;
+                    tmp1[2 * idx] = u[2 * idx] * sw;
+                    tmp1[2 * idx + 1] = u[2 * idx + 1] * sw;
+                }
+            }
+            negf_zgemm(blas, s0, s0, s0, 0, 1, 1.0, tmp1, u, 0.0, glh);
+            negf_zgemm(blas, s0, sL, s0, 0, 0, 1.0, glh, blk1, 0.0, tmp1);
+            negf_zgemm(blas, s0, sL, sL, 0, 0, 1.0, tmp1, grL, 0.0, tmp2);
+            negf_zgemm(blas, s0, s0, sL, 0, 1, 1.0, tmp2, tmp1, 0.0, tmat);
+            for (int i = 0; i < s0; i++) {
+                for (int j = i; j < s0; j++) {
+                    const size_t ij = (size_t)i * (size_t)s0 + (size_t)j;
+                    const size_t ji = (size_t)j * (size_t)s0 + (size_t)i;
+                    const double mr = 0.5 * (tmat[2 * ij] + tmat[2 * ji]);
+                    const double mi = 0.5 * (tmat[2 * ij + 1] - tmat[2 * ji + 1]);
+                    tmat[2 * ij] = mr;
+                    tmat[2 * ij + 1] = mi;
+                    tmat[2 * ji] = mr;
+                    tmat[2 * ji + 1] = -mi;
+                }
+            }
+            if (gdft_zheev_z(blas, s0, tmat, w, NULL, 1) != 0)
+                rc = GDFT_ERR_RUNTIME;
+            else {
+                for (int i = 0; i < s0; i++)
+                    channels_out[i] = w[s0 - 1 - i];
+                for (int i = s0; i < nd; i++)
+                    channels_out[i] = 0.0;
+            }
+        }
+    }
+
+    if (dos_out && rc == GDFT_OK) {
+        double im_tr = 0.0;
+        if (!s_d) {
+            for (int k = 0; k < n_layer; k++) {
+                const int sk = sz[k];
+                for (int i = 0; i < sk; i++)
+                    im_tr += gdiag[k][2 * ((size_t)i * (size_t)sk + (size_t)i) + 1];
+            }
+        } else {
+            for (int k = 0; k < n_layer; k++) {
+                const int sk = sz[k];
+                negf_blk_extract(nd, s_d, off[k], sk, off[k], sk, blk1);
+                double part = 0.0;
+                negf_ztrace_prod(sk, gdiag[k], blk1, NULL, &part);
+                im_tr += part;
+                if (k + 1 < n_layer) {
+                    const int sn = sz[k + 1];
+                    negf_blk_extract(nd, mat, off[k], sk, off[k + 1], sn, blk1);
+                    negf_zgemm(blas, sk, sn, sk, 0, 0, -1.0, gl[k], blk1, 0.0, tmp1);
+                    negf_zgemm(blas, sk, sn, sn, 0, 0, 1.0, tmp1, gdiag[k + 1], 0.0, blk2);
+                    negf_blk_extract(nd, s_d, off[k + 1], sn, off[k], sk, blk1);
+                    for (int i = 0; i < sk; i++) {
+                        for (int j = 0; j < sn; j++) {
+                            const size_t ij = (size_t)i * (size_t)sn + (size_t)j;
+                            const size_t ji = (size_t)j * (size_t)sk + (size_t)i;
+                            im_tr += blk2[2 * ij] * blk1[2 * ji + 1] + blk2[2 * ij + 1] * blk1[2 * ji];
+                        }
+                    }
+                    negf_blk_extract(nd, mat, off[k + 1], sn, off[k], sk, blk1);
+                    negf_zgemm(blas, sn, sk, sn, 0, 0, -1.0, gdiag[k + 1], blk1, 0.0, tmp1);
+                    negf_zgemm(blas, sn, sk, sk, 0, 0, 1.0, tmp1, gl[k], 0.0, blk2);
+                    negf_blk_extract(nd, s_d, off[k], sk, off[k + 1], sn, blk1);
+                    for (int i = 0; i < sn; i++) {
+                        for (int j = 0; j < sk; j++) {
+                            const size_t ij = (size_t)i * (size_t)sk + (size_t)j;
+                            const size_t ji = (size_t)j * (size_t)sn + (size_t)i;
+                            im_tr += blk2[2 * ij] * blk1[2 * ji + 1] + blk2[2 * ij + 1] * blk1[2 * ji];
+                        }
+                    }
+                }
+            }
+        }
+        *dos_out = -im_tr / GDFT_NEGF_PI;
+    }
+
+    gdft_arena_free(mark);
+    return rc;
+}
+
 /* Evaluate one energy point for a full two-terminal junction. */
 static int negf_eval_energy(const gdft_blas *blas, int nd, int nl, int nr, const double *h_d,
     const double *s_d, const double *hl0, const double *sl0, const double *hl1, const double *sl1,
@@ -628,13 +1037,18 @@ static int negf_eval_energy(const gdft_blas *blas, int nd, int nl, int nr, const
     const double *sr1, const double *v_dr, const double *s_dr, double energy,
     const gdft_negf_cfg *cfg, double *trans_out, double *dos_out, double *channels_out) {
     const gdft_mark mark = gdft_arena_mark();
+    const size_t nn = (size_t)nd * (size_t)nd;
     double *gl = gdft_take(2 * (size_t)nl * (size_t)nl * sizeof(double));
     double *gr = gdft_take(2 * (size_t)nr * (size_t)nr * sizeof(double));
-    double *sig_l = gdft_take(2 * (size_t)nd * (size_t)nd * sizeof(double));
-    double *sig_r = gdft_take(2 * (size_t)nd * (size_t)nd * sizeof(double));
-    double *gam_l = gdft_take(2 * (size_t)nd * (size_t)nd * sizeof(double));
-    double *gam_r = gdft_take(2 * (size_t)nd * (size_t)nd * sizeof(double));
-    double *g_d = gdft_take(2 * (size_t)nd * (size_t)nd * sizeof(double));
+    double *sig_l = gdft_take(2 * nn * sizeof(double));
+    double *sig_r = gdft_take(2 * nn * sizeof(double));
+    double *gam_l = gdft_take(2 * nn * sizeof(double));
+    double *gam_r = gdft_take(2 * nn * sizeof(double));
+    double *mat = gdft_take(2 * nn * sizeof(double));
+    if (!gl || !gr || !sig_l || !sig_r || !gam_l || !gam_r || !mat) {
+        gdft_arena_free(mark);
+        return GDFT_ERR_RUNTIME;
+    }
 
     int rc = gdft_negf_surface_gf(blas, nl, hl0, sl0, hl1, sl1, energy, GDFT_NEGF_LEAD_LEFT, cfg, gl, NULL);
     if (rc == GDFT_OK)
@@ -643,10 +1057,13 @@ static int negf_eval_energy(const gdft_blas *blas, int nd, int nl, int nr, const
         rc = gdft_negf_self_energy(blas, nd, nl, v_dl, s_dl, gl, energy, cfg, sig_l, gam_l);
     if (rc == GDFT_OK)
         rc = gdft_negf_self_energy(blas, nd, nr, v_dr, s_dr, gr, energy, cfg, sig_r, gam_r);
-    if (rc == GDFT_OK)
-        rc = gdft_negf_device_gf(blas, nd, h_d, s_d, sig_l, sig_r, energy, cfg, g_d);
-    if (rc == GDFT_OK)
-        rc = gdft_negf_trans_point(blas, nd, g_d, s_d, gam_l, gam_r, trans_out, dos_out, channels_out);
+    if (rc == GDFT_OK) {
+        const gdft_negf_cfg c = negf_resolve_cfg(cfg);
+        negf_build_onsite(nd, energy, c.eta_dev, h_d, s_d, mat);
+        for (size_t i = 0; i < 2 * nn; i++)
+            mat[i] -= sig_l[i] + sig_r[i];
+        rc = negf_rgf_transport(blas, nd, mat, s_d, gam_l, gam_r, trans_out, dos_out, channels_out);
+    }
 
     gdft_arena_free(mark);
     return rc;

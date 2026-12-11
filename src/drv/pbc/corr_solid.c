@@ -2,6 +2,7 @@
 #include "gdft/gdft_corr_solid.h"
 #include "../priv.h"
 #include "gdft/gdft_arena.h"
+#include "gdft/gdft_la.h"
 #include "gdft/gdft_linalg.h"
 #include "gdft/gdft_trc.h"
 #include <math.h>
@@ -1139,6 +1140,52 @@ static void cs_build_fci_sector(int n_orb, int n_imp, const double *h1, double u
     }
 }
 
+typedef struct {
+    int64_t src;
+    int64_t dst;
+    double val;
+} cs_fci_hop;
+
+typedef struct {
+    int64_t da;
+    int64_t db;
+    int64_t dim;
+    int64_t na_hop;
+    int64_t nb_hop;
+    const double *diag;
+    const cs_fci_hop *ahop;
+    const cs_fci_hop *bhop;
+} cs_fci_ctx;
+
+/* Matrix-free FCI Hamiltonian action H * X for nvec row-major CI vectors. */
+static int cs_fci_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    const cs_fci_ctx *ctx = (const cs_fci_ctx *)vctx;
+    const int64_t da = ctx->da;
+    const int64_t db = ctx->db;
+    const int64_t dim = ctx->dim;
+    for (int64_t iv = 0; iv < nvec; iv++) {
+        const double *xv = x + iv * dim;
+        double *axv = ax + iv * dim;
+        for (int64_t i = 0; i < dim; i++)
+            axv[i] = ctx->diag[i] * xv[i];
+        for (int64_t k = 0; k < ctx->na_hop; k++) {
+            const double val = ctx->ahop[k].val;
+            const double *src = xv + ctx->ahop[k].src * db;
+            double *dst = axv + ctx->ahop[k].dst * db;
+            for (int64_t ib = 0; ib < db; ib++)
+                dst[ib] += val * src[ib];
+        }
+        for (int64_t k = 0; k < ctx->nb_hop; k++) {
+            const double val = ctx->bhop[k].val;
+            const int64_t s = ctx->bhop[k].src;
+            const int64_t d = ctx->bhop[k].dst;
+            for (int64_t ia = 0; ia < da; ia++)
+                axv[ia * db + d] += val * xv[ia * db + s];
+        }
+    }
+    return 0;
+}
+
 static int cs_fci_ground_rdm1(const gdft_blas *blas, int n_orb, int n_imp, int n_a, int n_b, const double *h1,
     double u_val, double *e0_out, double *e2_out, double *rdm1_out) {
     const int64_t da = cs_comb(n_orb, n_a);
@@ -1147,28 +1194,95 @@ static int cs_fci_ground_rdm1(const gdft_blas *blas, int n_orb, int n_imp, int n
     if (dim <= 0)
         return -1;
     const gdft_mark mark = gdft_arena_mark();
+    const int64_t max_ah = (da * (int64_t)n_a * (int64_t)(n_orb - n_a)) + 1;
+    const int64_t max_bh = (db * (int64_t)n_b * (int64_t)(n_orb - n_b)) + 1;
     uint32_t *dets_a = gdft_take((size_t)da * sizeof(uint32_t));
     uint32_t *dets_b = gdft_take((size_t)db * sizeof(uint32_t));
-    double *ham = gdft_take((size_t)(dim * dim) * sizeof(double));
-    double *evals = gdft_take((size_t)dim * sizeof(double));
-    double *evecs = gdft_take((size_t)(dim * dim) * sizeof(double));
+    double *diag = gdft_take((size_t)dim * sizeof(double));
+    double *psi = gdft_take((size_t)dim * sizeof(double));
+    cs_fci_hop *ahop = gdft_take((size_t)max_ah * sizeof(cs_fci_hop));
+    cs_fci_hop *bhop = gdft_take((size_t)max_bh * sizeof(cs_fci_hop));
+    if (!dets_a || !dets_b || !diag || !psi || !ahop || !bhop) {
+        gdft_arena_free(mark);
+        return -1;
+    }
     int64_t ca = 0;
     int64_t cb = 0;
     cs_gen_dets(n_orb, n_a, dets_a, &ca);
     cs_gen_dets(n_orb, n_b, dets_b, &cb);
 
-    cs_build_fci_sector(n_orb, n_imp, h1, u_val, dets_a, da, dets_b, db, ham);
-    if (gdft_eigh_cols(blas, dim, ham, evals, evecs) != 0) {
+    const uint32_t imp_mask = (n_imp > 0) ? ((1u << (unsigned)n_imp) - 1u) : 0u;
+    for (int64_t ia = 0; ia < da; ia++) {
+        uint32_t sa = dets_a[ia];
+        double e1a = 0.0;
+        for (int p = 0; p < n_orb; p++)
+            if (sa & (1u << (unsigned)p))
+                e1a += h1[p * n_orb + p];
+        for (int64_t ib = 0; ib < db; ib++) {
+            uint32_t sb = dets_b[ib];
+            double e1b = 0.0;
+            for (int p = 0; p < n_orb; p++)
+                if (sb & (1u << (unsigned)p))
+                    e1b += h1[p * n_orb + p];
+            double eu = u_val * (double)cs_popcount32((sa & sb) & imp_mask);
+            diag[ia * db + ib] = e1a + e1b + eu;
+        }
+    }
+
+    int64_t na_hop = 0;
+    int64_t nb_hop = 0;
+    for (int p = 0; p < n_orb; p++) {
+        for (int q = 0; q < n_orb; q++) {
+            if (p == q)
+                continue;
+            double hpq = h1[p * n_orb + q];
+            if (hpq == 0.0)
+                continue;
+            uint32_t bp = 1u << (unsigned)p;
+            uint32_t bq = 1u << (unsigned)q;
+            for (int64_t ia = 0; ia < da; ia++) {
+                uint32_t sa = dets_a[ia];
+                if (!(sa & bq) || (sa & bp))
+                    continue;
+                int64_t ja = cs_det_find(dets_a, da, (sa ^ bq) | bp);
+                ahop[na_hop].src = ia;
+                ahop[na_hop].dst = ja;
+                ahop[na_hop].val = cs_fermi_sign(sa, p, q) * hpq;
+                na_hop++;
+            }
+            for (int64_t ib = 0; ib < db; ib++) {
+                uint32_t sb = dets_b[ib];
+                if (!(sb & bq) || (sb & bp))
+                    continue;
+                int64_t jb = cs_det_find(dets_b, db, (sb ^ bq) | bp);
+                bhop[nb_hop].src = ib;
+                bhop[nb_hop].dst = jb;
+                bhop[nb_hop].val = cs_fermi_sign(sb, p, q) * hpq;
+                nb_hop++;
+            }
+        }
+    }
+
+    cs_fci_ctx fci_ctx = { da, db, dim, na_hop, nb_hop, diag, ahop, bhop };
+    gdft_dav_cfg dcfg;
+    memset(&dcfg, 0, sizeof(dcfg));
+    dcfg.nroots = 1;
+    dcfg.ntrack = (dim >= 4) ? 2 : 1;
+    dcfg.maxsub = (dim < 32) ? dim : 32;
+    dcfg.maxit = 200;
+    dcfg.tol = 1e-12;
+    dcfg.precond_flr = 1e-6;
+    dcfg.orth_tol = 1e-12;
+    dcfg.nthreads = 1;
+    double e0_val = 0.0;
+    int dav_iters = 0;
+    int dav_conv = 0;
+    if (gdft_krylov_davidson(blas, dim, cs_fci_matvec, &fci_ctx, diag, NULL, 0, &dcfg,
+            &e0_val, psi, &dav_iters, &dav_conv) != 0 || dav_conv < 1) {
         gdft_arena_free(mark);
         return -1;
     }
 
-    /* Ground-state wavefunction is column 0 of evecs. */
-    double *psi = gdft_take((size_t)dim * sizeof(double));
-    for (int64_t i = 0; i < dim; i++)
-        psi[i] = evecs[i * dim + 0];
-
-    const uint32_t imp_mask = (n_imp > 0) ? ((1u << (unsigned)n_imp) - 1u) : 0u;
     double e2 = 0.0;
     memset(rdm1_out, 0, (size_t)(n_orb * n_orb) * sizeof(double));
     for (int64_t ia = 0; ia < da; ia++) {
@@ -1216,7 +1330,7 @@ static int cs_fci_ground_rdm1(const gdft_blas *blas, int n_orb, int n_imp, int n
     }
 
     if (e0_out)
-        *e0_out = evals[0];
+        *e0_out = e0_val;
     if (e2_out)
         *e2_out = e2;
     gdft_arena_free(mark);

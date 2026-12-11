@@ -34,6 +34,10 @@ void gdft_mull_q(int64_t natom, int64_t nao, const int64_t *ao_atm, const double
     GDFT_SPAN_N("natom", natom);
     const gdft_mark mark = gdft_arena_mark();
     double *atom_pop = gdft_take_zeros((size_t)natom * sizeof(double));
+    if (!atom_pop) {
+        gdft_arena_free(mark);
+        return;
+    }
     for (int64_t i = 0; i < nao; i++) {
         double pop = 0.0;
         const double *d_row = dens + i * nao;
@@ -65,7 +69,10 @@ int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64
     double *evals_d = gdft_take((size_t)nao * sizeof(double));
     double *v_scl = gdft_take(nn * sizeof(double));
     double *s_half = gdft_take(nn * sizeof(double));
-    double *sd = gdft_take(nn * sizeof(double));
+    if (!atom_pop || !s_d || !evals_d || !v_scl || !s_half) {
+        gdft_arena_free(mark);
+        return 1;
+    }
 
     memcpy(s_d, ovlp, nn * sizeof(double));
     if (gdft_eigh(blas, nao, s_d, evals_d)) {
@@ -80,11 +87,12 @@ int gdft_lowdin_q(const gdft_blas *blas, int64_t natom, int64_t nao, const int64
             dst[i] = row[i] * root;
     }
     blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, nao, nao, nao, 1.0, v_scl, nao, s_d, nao, 0.0, s_half, nao);
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nao, nao, 1.0, s_half, nao, dens, nao, 0.0, sd, nao);
+    /* Overwrite dead s_d buffer with S^{1/2} * D to avoid a 4th N x N allocation. */
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, nao, nao, 1.0, s_half, nao, dens, nao, 0.0, s_d, nao);
 
     for (int64_t i = 0; i < nao; i++) {
         double pop = 0.0;
-        const double *sd_row = sd + i * nao;
+        const double *sd_row = s_d + i * nao;
         const double *sh_row = s_half + i * nao;
         for (int64_t j = 0; j < nao; j++)
             pop += sd_row[j] * sh_row[j];
@@ -109,10 +117,16 @@ void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t n
     GDFT_SPAN_N("ngrid", ngrid);
     GDFT_SPAN_N("natom", natom);
     const gdft_mark mark = gdft_arena_mark();
-    double *d_sub = gdft_take((size_t)(nidx * nidx) * sizeof(double));
-    double *d_val = gdft_take((size_t)(nidx * ngrid) * sizeof(double));
-    double *rho = gdft_take((size_t)ngrid * sizeof(double));
-    double *pops = gdft_take_zeros((size_t)natom * sizeof(double));
+    const int64_t blk = 256;
+    const int64_t bcap = ngrid < blk ? (ngrid > 0 ? ngrid : 1) : blk;
+    double *d_sub = gdft_take((size_t)(nidx * nidx > 0 ? nidx * nidx : 1) * sizeof(double));
+    double *d_val = gdft_take((size_t)(nidx > 0 ? nidx * bcap : 1) * sizeof(double));
+    double *rho = gdft_take((size_t)(ngrid > 0 ? ngrid : 1) * sizeof(double));
+    double *pops = gdft_take_zeros((size_t)(natom > 0 ? natom : 1) * sizeof(double));
+    if (!d_sub || !d_val || !rho || !pops) {
+        gdft_arena_free(mark);
+        return;
+    }
 
     for (int64_t i = 0; i < nidx; i++) {
         const int64_t ii = idx[i];
@@ -121,15 +135,21 @@ void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t n
         }
     }
     if (nidx > 0 && ngrid > 0) {
-        blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nidx, ngrid, nidx, 1.0, d_sub, nidx, vals, ngrid, 0.0, d_val,
-            ngrid);
-    }
-    for (int64_t p = 0; p < ngrid; p++) {
-        double val = 0.0;
-        for (int64_t i = 0; i < nidx; i++) {
-            val += (double)vals[i * ngrid + p] * (double)d_val[i * ngrid + p];
+        for (int64_t p0 = 0; p0 < ngrid; p0 += bcap) {
+            const int64_t np = (p0 + bcap <= ngrid) ? bcap : (ngrid - p0);
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nidx, np, nidx, 1.0, d_sub, nidx,
+                vals + p0, ngrid, 0.0, d_val, np);
+            for (int64_t p = 0; p < np; p++) {
+                double val = 0.0;
+                for (int64_t i = 0; i < nidx; i++) {
+                    val += vals[i * ngrid + p0 + p] * d_val[i * np + p];
+                }
+                rho[p0 + p] = val * grid_wts[p0 + p];
+            }
         }
-        rho[p] = (double)val * grid_wts[p];
+    } else {
+        for (int64_t p = 0; p < ngrid; p++)
+            rho[p] = 0.0;
     }
 
     /* Spatial cell-list radial cutoff for promolecular stockholder weights: O(G * A) -> O(G). */
@@ -159,6 +179,10 @@ void gdft_stock_q(const gdft_blas *blas, int64_t natom, int64_t ngrid, int64_t n
     int64_t *acz = gdft_take((size_t)natom * sizeof(int64_t));
     int64_t *near_a = gdft_take((size_t)natom * sizeof(int64_t));
     double *near_ad = gdft_take((size_t)natom * sizeof(double));
+    if (!pref_a || !rcut2_a || !head || !next || !acx || !acy || !acz || !near_a || !near_ad) {
+        gdft_arena_free(mark);
+        return;
+    }
     for (int64_t b = 0; b < nbuck; b++)
         head[b] = -1;
     for (int64_t a = 0; a < natom; a++) {
@@ -232,6 +256,10 @@ int gdft_chelpg(const gdft_blas *blas, int64_t natom, int64_t npts, const double
     double *normal_f = gdft_take((size_t)(natom * natom) * sizeof(double));
     double *sys = gdft_take_zeros((size_t)(m * m) * sizeof(double));
     double *rhs = gdft_take_zeros((size_t)m * sizeof(double));
+    if (!normal_f || !sys || !rhs) {
+        gdft_arena_free(mark);
+        return 1;
+    }
 
     blas->dgemm(ROW_MAJOR, TRANS, NO_TRANS, natom, natom, npts, 2.0, inv_dist, natom, inv_dist, natom, 0.0, normal_f,
         natom);

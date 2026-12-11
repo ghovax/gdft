@@ -173,28 +173,104 @@ static int64_t comp_count(int order) {
     return (int64_t)(order + 1) * (order + 2) * (order + 3) / 6;
 }
 
-/* Evaluate density quantities on a batch of np <= batch_size points given as (3, np).
- * Scratch slots 0 (phi) and 1 (w) are thread-local and persistent across calls. */
-static int eval_batch(const gdft_xcbas *bas, const gdft_blas *blas, const int64_t *shs,
+static void topo_sh_radii2(const gdft_xcbas *bas, double *rad2) {
+    const double ecut = bas->exp_cut > 0.0 ? bas->exp_cut : 36.0;
+    for (int64_t s = 0; s < bas->nshell; s++) {
+        const double me = bas->min_exp ? bas->min_exp[s] : 0.0;
+        rad2[s] = (me > 1e-12) ? (ecut / me) : 1e30;
+    }
+}
+
+static int64_t topo_screen_shells(const gdft_xcbas *bas, const double *rad2, const double *pts_3xn,
+    int64_t np, int64_t *sh_act, int64_t *nao_act_out) {
+    double xmin = pts_3xn[0], xmax = xmin;
+    double ymin = pts_3xn[np], ymax = ymin;
+    double zmin = pts_3xn[2 * np], zmax = zmin;
+    for (int64_t p = 1; p < np; p++) {
+        const double x = pts_3xn[p], y = pts_3xn[np + p], z = pts_3xn[2 * np + p];
+        if (x < xmin) xmin = x;
+        if (x > xmax) xmax = x;
+        if (y < ymin) ymin = y;
+        if (y > ymax) ymax = y;
+        if (z < zmin) zmin = z;
+        if (z > zmax) zmax = z;
+    }
+    int64_t nsh = 0, nao_act = 0;
+    for (int64_t s = 0; s < bas->nshell; s++) {
+        const double cx = bas->ctrs[3 * s], cy = bas->ctrs[3 * s + 1], cz = bas->ctrs[3 * s + 2];
+        const double dx = (cx < xmin) ? (xmin - cx) : ((cx > xmax) ? (cx - xmax) : 0.0);
+        const double dy = (cy < ymin) ? (ymin - cy) : ((cy > ymax) ? (cy - ymax) : 0.0);
+        const double dz = (cz < zmin) ? (zmin - cz) : ((cz > zmax) ? (cz - zmax) : 0.0);
+        if (dx * dx + dy * dy + dz * dz <= rad2[s]) {
+            sh_act[nsh++] = s;
+            nao_act += bas->nfn[s];
+        }
+    }
+    *nao_act_out = nao_act;
+    return nsh;
+}
+
+/* Evaluate density quantities on a batch of np <= batch_size points given as (3, np)
+ * using active-AO spatial shell screening. Scratch slots 0 (phi), 1 (w), 2 (dm_sub) are thread-local. */
+static int eval_batch(const gdft_xcbas *bas, const gdft_blas *blas, const double *rad2,
     const double *dm_sym, const double *pts_3xn, int64_t np, int order, int need_w1,
+    int64_t *sh_act, int64_t *ao_act,
     double *rho, double *grad_3xn, double *hess_6xn, double *tau) {
+    int64_t nao_act = 0;
+    const int64_t nsh_act = topo_screen_shells(bas, rad2, pts_3xn, np, sh_act, &nao_act);
+    if (nsh_act == 0 || nao_act == 0) {
+        if (rho)
+            memset(rho, 0, (size_t)np * sizeof(double));
+        if (grad_3xn && order >= 1)
+            memset(grad_3xn, 0, (size_t)(3 * np) * sizeof(double));
+        if (tau && order >= 1 && need_w1)
+            memset(tau, 0, (size_t)np * sizeof(double));
+        if (hess_6xn && order >= 2 && need_w1)
+            memset(hess_6xn, 0, (size_t)(6 * np) * sizeof(double));
+        return 0;
+    }
     const int64_t nao = bas->nao;
     const int64_t ncomp = comp_count(order);
-    double *phi = scr(0, ncomp * nao * np);
-    double *w = scr(1, (need_w1 ? 4 : 1) * nao * np);
-    if (gdft_xc_bas_eval(bas, pts_3xn, np, np, order, shs, bas->nshell, nao, 1, phi) != 0)
+    double *phi = scr(0, ncomp * nao_act * np);
+    double *w = scr(1, (need_w1 ? 4 : 1) * nao_act * np);
+    if (!phi || !w)
         return -1;
-    const int64_t stride = nao * np;
-    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, np, nao, 1.0, dm_sym, nao, phi, np, 0.0, w, np);
+    if (gdft_xc_bas_eval(bas, pts_3xn, np, np, order, sh_act, nsh_act, nao_act, 1, phi) != 0)
+        return -1;
+
+    const double *dm_use = dm_sym;
+    if (nsh_act < bas->nshell) {
+        int64_t off = 0;
+        for (int64_t k = 0; k < nsh_act; k++) {
+            const int64_t s = sh_act[k];
+            const int64_t a0 = bas->fn0[s];
+            const int64_t nf = bas->nfn[s];
+            for (int64_t f = 0; f < nf; f++)
+                ao_act[off++] = a0 + f;
+        }
+        double *dm_sub = scr(2, nao_act * nao_act);
+        if (!dm_sub)
+            return -1;
+        for (int64_t i = 0; i < nao_act; i++) {
+            const double *src = dm_sym + ao_act[i] * nao;
+            double *dst = dm_sub + i * nao_act;
+            for (int64_t j = 0; j < nao_act; j++)
+                dst[j] = src[ao_act[j]];
+        }
+        dm_use = dm_sub;
+    }
+
+    const int64_t stride = nao_act * np;
+    blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao_act, np, nao_act, 1.0, dm_use, nao_act, phi, np, 0.0, w, np);
     if (need_w1 && order >= 1) {
         for (int c = 1; c <= 3; c++) {
-            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao, np, nao, 1.0, dm_sym, nao,
+            blas->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, nao_act, np, nao_act, 1.0, dm_use, nao_act,
                 phi + c * stride, np, 0.0, w + c * stride, np);
         }
     }
     if (rho) {
         memset(rho, 0, (size_t)np * sizeof(double));
-        for (int64_t i = 0; i < nao; i++) {
+        for (int64_t i = 0; i < nao_act; i++) {
             const double *p0 = phi + i * np;
             const double *w0 = w + i * np;
             for (int64_t p = 0; p < np; p++)
@@ -206,7 +282,7 @@ static int eval_batch(const gdft_xcbas *bas, const gdft_blas *blas, const int64_
         for (int c = 0; c < 3; c++) {
             double *gout = grad_3xn + c * np;
             const double *pc_base = phi + (c + 1) * stride;
-            for (int64_t i = 0; i < nao; i++) {
+            for (int64_t i = 0; i < nao_act; i++) {
                 const double *pc = pc_base + i * np;
                 const double *w0 = w + i * np;
                 for (int64_t p = 0; p < np; p++)
@@ -219,7 +295,7 @@ static int eval_batch(const gdft_xcbas *bas, const gdft_blas *blas, const int64_
         for (int c = 1; c <= 3; c++) {
             const double *pc_base = phi + c * stride;
             const double *wc_base = w + c * stride;
-            for (int64_t i = 0; i < nao; i++) {
+            for (int64_t i = 0; i < nao_act; i++) {
                 const double *pc = pc_base + i * np;
                 const double *wc = wc_base + i * np;
                 for (int64_t p = 0; p < np; p++)
@@ -237,7 +313,7 @@ static int eval_batch(const gdft_xcbas *bas, const gdft_blas *blas, const int64_
             const double *p2_base = phi + (4 + k) * stride;
             const double *pa_base = phi + h_a[k] * stride;
             const double *wb_base = w + h_b[k] * stride;
-            for (int64_t i = 0; i < nao; i++) {
+            for (int64_t i = 0; i < nao_act; i++) {
                 const double *p2 = p2_base + i * np;
                 const double *w0 = w + i * np;
                 const double *pa = pa_base + i * np;
@@ -248,13 +324,6 @@ static int eval_batch(const gdft_xcbas *bas, const gdft_blas *blas, const int64_
         }
     }
     return 0;
-}
-
-static int64_t *build_all_shells(int64_t nsh) {
-    int64_t *shs = gdft_take((size_t)nsh * sizeof(int64_t));
-    for (int64_t s = 0; s < nsh; s++)
-        shs[s] = s;
-    return shs;
 }
 
 static int topo_nthreads(const gdft_job *job) {
@@ -312,18 +381,26 @@ int gdft_topo_eval(const gdft_job *job, const gdft_topo_cfg *cfg, int nspin, con
     const int64_t nao = m.xc_basis.nao;
     double *dm_tot = gdft_take((size_t)(nao * nao) * sizeof(double));
     sym_dm(nspin, -1, nao, dm, dm_tot);
-    int64_t *shs = build_all_shells(m.xc_basis.nshell);
-
-    const gdft_blas *blas = job->bl;
-    const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
-    if (blas->set_threads)
-        blas->set_threads(1);
-
+    const int64_t nsh = m.xc_basis.nshell;
+    double *rad2 = gdft_take((size_t)nsh * sizeof(double));
     const int nthr = topo_nthreads(job);
     const int64_t bs = rcfg.batch_size;
     const int64_t nblk = (npt + bs - 1) / bs;
     const size_t thr_stride = (size_t)(14 * bs);
     double *thr_buf = gdft_take((size_t)nthr * thr_stride * sizeof(double));
+    int64_t *thr_sh = gdft_take((size_t)nthr * (size_t)nsh * sizeof(int64_t));
+    int64_t *thr_ao = gdft_take((size_t)nthr * (size_t)nao * sizeof(int64_t));
+    if (!rad2 || !thr_buf || !thr_sh || !thr_ao) {
+        gdft_arena_free(mark);
+        gdft_mol_free(&m);
+        return -1;
+    }
+    topo_sh_radii2(&m.xc_basis, rad2);
+
+    const gdft_blas *blas = job->bl;
+    const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
+    if (blas->set_threads)
+        blas->set_threads(1);
     int err = 0;
 
 #ifdef _OPENMP
@@ -344,7 +421,8 @@ int gdft_topo_eval(const gdft_job *job, const gdft_topo_cfg *cfg, int nspin, con
             pts_3xn[np + p] = pts[3 * (p0 + p) + 1];
             pts_3xn[2 * np + p] = pts[3 * (p0 + p) + 2];
         }
-        if (eval_batch(&m.xc_basis, blas, shs, dm_tot, pts_3xn, np, order, need_w1,
+        if (eval_batch(&m.xc_basis, blas, rad2, dm_tot, pts_3xn, np, order, need_w1,
+                thr_sh + (size_t)tid * (size_t)nsh, thr_ao + (size_t)tid * (size_t)nao,
                 rho ? b_rho : NULL, need_g ? b_grad : NULL, need_h ? b_hess : NULL,
                 need_t ? b_tau : NULL) != 0) {
             err = 1;
@@ -424,18 +502,26 @@ int gdft_topo_elf(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
         sym_dm(2, 0, nao, dm, dm_s);
         sym_dm(2, 1, nao, dm, dm_s + n2);
     }
-    int64_t *shs = build_all_shells(m.xc_basis.nshell);
-
-    const gdft_blas *blas = job->bl;
-    const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
-    if (blas->set_threads)
-        blas->set_threads(1);
-
+    const int64_t nsh = m.xc_basis.nshell;
+    double *rad2 = gdft_take((size_t)nsh * sizeof(double));
     const int nthr = topo_nthreads(job);
     const int64_t bs = cfg.batch_size;
     const int64_t nblk = (npt + bs - 1) / bs;
     const size_t thr_stride = (size_t)((nspin == 1 ? 8 : 13) * bs);
     double *thr_buf = gdft_take((size_t)nthr * thr_stride * sizeof(double));
+    int64_t *thr_sh = gdft_take((size_t)nthr * (size_t)nsh * sizeof(int64_t));
+    int64_t *thr_ao = gdft_take((size_t)nthr * (size_t)nao * sizeof(int64_t));
+    if (!rad2 || !thr_buf || !thr_sh || !thr_ao) {
+        gdft_arena_free(mark);
+        gdft_mol_free(&m);
+        return -1;
+    }
+    topo_sh_radii2(&m.xc_basis, rad2);
+
+    const gdft_blas *blas = job->bl;
+    const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
+    if (blas->set_threads)
+        blas->set_threads(1);
     int err = 0;
 
 #ifdef _OPENMP
@@ -456,7 +542,8 @@ int gdft_topo_elf(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
             double *b_rho = pts_3xn + 3 * bs;
             double *b_grad = b_rho + bs;
             double *b_tau = b_grad + 3 * bs;
-            if (eval_batch(&m.xc_basis, blas, shs, dm_s, pts_3xn, np, 1, 1,
+            if (eval_batch(&m.xc_basis, blas, rad2, dm_s, pts_3xn, np, 1, 1,
+                    thr_sh + (size_t)tid * (size_t)nsh, thr_ao + (size_t)tid * (size_t)nao,
                     b_rho, b_grad, NULL, b_tau) != 0) {
                 err = 1;
                 continue;
@@ -483,8 +570,10 @@ int gdft_topo_elf(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
             double *rb = ta + bs;
             double *gb = rb + bs;
             double *tb_spin = gb + 3 * bs;
-            if (eval_batch(&m.xc_basis, blas, shs, dm_s, pts_3xn, np, 1, 1, ra, ga, NULL, ta) != 0 ||
-                eval_batch(&m.xc_basis, blas, shs, dm_s + n2, pts_3xn, np, 1, 1, rb, gb, NULL, tb_spin) != 0) {
+            int64_t *sh_t = thr_sh + (size_t)tid * (size_t)nsh;
+            int64_t *ao_t = thr_ao + (size_t)tid * (size_t)nao;
+            if (eval_batch(&m.xc_basis, blas, rad2, dm_s, pts_3xn, np, 1, 1, sh_t, ao_t, ra, ga, NULL, ta) != 0 ||
+                eval_batch(&m.xc_basis, blas, rad2, dm_s + n2, pts_3xn, np, 1, 1, sh_t, ao_t, rb, gb, NULL, tb_spin) != 0) {
                 err = 1;
                 continue;
             }
@@ -545,18 +634,26 @@ int gdft_topo_nci(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
     const int64_t nao = m.xc_basis.nao;
     double *dm_tot = gdft_take((size_t)(nao * nao) * sizeof(double));
     sym_dm(nspin, -1, nao, dm, dm_tot);
-    int64_t *shs = build_all_shells(m.xc_basis.nshell);
-
-    const gdft_blas *blas = job->bl;
-    const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
-    if (blas->set_threads)
-        blas->set_threads(1);
-
+    const int64_t nsh = m.xc_basis.nshell;
+    double *rad2 = gdft_take((size_t)nsh * sizeof(double));
     const int nthr = topo_nthreads(job);
     const int64_t bs = cfg.batch_size;
     const int64_t nblk = (npt + bs - 1) / bs;
     const size_t thr_stride = (size_t)(13 * bs);
     double *thr_buf = gdft_take((size_t)nthr * thr_stride * sizeof(double));
+    int64_t *thr_sh = gdft_take((size_t)nthr * (size_t)nsh * sizeof(int64_t));
+    int64_t *thr_ao = gdft_take((size_t)nthr * (size_t)nao * sizeof(int64_t));
+    if (!rad2 || !thr_buf || !thr_sh || !thr_ao) {
+        gdft_arena_free(mark);
+        gdft_mol_free(&m);
+        return -1;
+    }
+    topo_sh_radii2(&m.xc_basis, rad2);
+
+    const gdft_blas *blas = job->bl;
+    const int prev_bt = blas->get_threads ? blas->get_threads() : 1;
+    if (blas->set_threads)
+        blas->set_threads(1);
     const int need_h = (sign_l2_rho != NULL) ? 1 : 0;
     const int order = need_h ? 2 : 1;
     int err = 0;
@@ -578,7 +675,8 @@ int gdft_topo_nci(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
             pts_3xn[np + p] = pts[3 * (p0 + p) + 1];
             pts_3xn[2 * np + p] = pts[3 * (p0 + p) + 2];
         }
-        if (eval_batch(&m.xc_basis, blas, shs, dm_tot, pts_3xn, np, order, need_h,
+        if (eval_batch(&m.xc_basis, blas, rad2, dm_tot, pts_3xn, np, order, need_h,
+                thr_sh + (size_t)tid * (size_t)nsh, thr_ao + (size_t)tid * (size_t)nao,
                 b_rho, rdg ? b_grad : NULL, need_h ? b_hess : NULL, NULL) != 0) {
             err = 1;
             continue;
@@ -618,18 +716,18 @@ int gdft_topo_nci(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspin, c
 }
 
 /* Evaluate density, gradient, Hessian, and tau at a single 3D point. */
-static int eval_single(const gdft_xcbas *bas, const gdft_blas *blas, const int64_t *shs,
-    const double *dm_tot, const double r[3], int order, int need_w1,
+static int eval_single(const gdft_xcbas *bas, const gdft_blas *blas, const double *rad2,
+    const double *dm_tot, int64_t *sh_act, int64_t *ao_act, const double r[3], int order, int need_w1,
     double *rho, double g[3], double h6[6], double *tau) {
     double pt[3] = { r[0], r[1], r[2] };
-    return eval_batch(bas, blas, shs, dm_tot, pt, 1, order, need_w1, rho, g, h6, tau);
+    return eval_batch(bas, blas, rad2, dm_tot, pt, 1, order, need_w1, sh_act, ao_act, rho, g, h6, tau);
 }
 
 /* Compute unit gradient vector at a single point; returns 0 if gradient norm is negligible. */
-static int unit_grad_single(const gdft_xcbas *bas, const gdft_blas *blas, const int64_t *shs,
-    const double *dm_tot, const double r[3], double u[3]) {
+static int unit_grad_single(const gdft_xcbas *bas, const gdft_blas *blas, const double *rad2,
+    const double *dm_tot, int64_t *sh_act, int64_t *ao_act, const double r[3], double u[3]) {
     double g[3];
-    if (eval_single(bas, blas, shs, dm_tot, r, 1, 0, NULL, g, NULL, NULL) != 0)
+    if (eval_single(bas, blas, rad2, dm_tot, sh_act, ao_act, r, 1, 0, NULL, g, NULL, NULL) != 0)
         return 0;
     double nrm = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
     if (nrm <= 1e-18)
@@ -642,8 +740,9 @@ static int unit_grad_single(const gdft_xcbas *bas, const gdft_blas *blas, const 
 }
 
 /* Trace a single RK4 steepest-ascent trajectory to its nuclear attractor. */
-static int trace_ascent_single(const gdft_mol *m, const gdft_blas *blas, const int64_t *shs,
-    const double *dm_tot, const gdft_topo_cfg *cfg, const double *cap_r, const double r0[3]) {
+static int trace_ascent_single(const gdft_mol *m, const gdft_blas *blas, const double *rad2,
+    const double *dm_tot, int64_t *sh_act, int64_t *ao_act, const gdft_topo_cfg *cfg,
+    const double *cap_r, const double r0[3]) {
     double r[3] = { r0[0], r0[1], r0[2] };
     for (int step = 0; step < cfg->ascent_max_steps; step++) {
         double dmin = 0.0;
@@ -656,19 +755,19 @@ static int trace_ascent_single(const gdft_mol *m, const gdft_blas *blas, const i
         if (h < cfg->ascent_step_min)
             h = cfg->ascent_step_min;
         double k1[3], k2[3], k3[3], k4[3], tmp[3];
-        if (!unit_grad_single(&m->xc_basis, blas, shs, dm_tot, r, k1))
+        if (!unit_grad_single(&m->xc_basis, blas, rad2, dm_tot, sh_act, ao_act, r, k1))
             return na;
         for (int c = 0; c < 3; c++)
             tmp[c] = r[c] + 0.5 * h * k1[c];
-        if (!unit_grad_single(&m->xc_basis, blas, shs, dm_tot, tmp, k2))
+        if (!unit_grad_single(&m->xc_basis, blas, rad2, dm_tot, sh_act, ao_act, tmp, k2))
             return nearest_atom(m, tmp, NULL);
         for (int c = 0; c < 3; c++)
             tmp[c] = r[c] + 0.5 * h * k2[c];
-        if (!unit_grad_single(&m->xc_basis, blas, shs, dm_tot, tmp, k3))
+        if (!unit_grad_single(&m->xc_basis, blas, rad2, dm_tot, sh_act, ao_act, tmp, k3))
             return nearest_atom(m, tmp, NULL);
         for (int c = 0; c < 3; c++)
             tmp[c] = r[c] + h * k3[c];
-        if (!unit_grad_single(&m->xc_basis, blas, shs, dm_tot, tmp, k4))
+        if (!unit_grad_single(&m->xc_basis, blas, rad2, dm_tot, sh_act, ao_act, tmp, k4))
             return nearest_atom(m, tmp, NULL);
         for (int c = 0; c < 3; c++)
             r[c] += (h / 6.0) * (k1[c] + 2.0 * k2[c] + 2.0 * k3[c] + k4[c]);
@@ -695,12 +794,13 @@ static void compute_capture_radii(const gdft_mol *m, double base_r, double *cap_
 }
 
 /* Run trust-region Newton-Raphson search from one seed; returns 1 if converged to a valid CP. */
-static int newton_cp(const gdft_xcbas *bas, const gdft_blas *blas, const int64_t *shs,
-    const double *dm_tot, const gdft_topo_cfg *cfg, const double seed[3], double out_r[3]) {
+static int newton_cp(const gdft_xcbas *bas, const gdft_blas *blas, const double *rad2,
+    const double *dm_tot, int64_t *sh_act, int64_t *ao_act, const gdft_topo_cfg *cfg,
+    const double seed[3], double out_r[3]) {
     double r[3] = { seed[0], seed[1], seed[2] };
     for (int it = 0; it < cfg->cp_max_iter; it++) {
         double rho = 0.0, g[3], h6[6];
-        if (eval_single(bas, blas, shs, dm_tot, r, 2, 1, &rho, g, h6, NULL) != 0)
+        if (eval_single(bas, blas, rad2, dm_tot, sh_act, ao_act, r, 2, 1, &rho, g, h6, NULL) != 0)
             return 0;
         double gnorm = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
         double gtol = cfg->cp_grad_tol * (rho > 1.0 ? rho : 1.0);
@@ -742,7 +842,7 @@ static int newton_cp(const gdft_xcbas *bas, const gdft_blas *blas, const int64_t
             r_try[1] = r[1] + scale * step[1];
             r_try[2] = r[2] + scale * step[2];
             double g_try[3];
-            if (eval_single(bas, blas, shs, dm_tot, r_try, 1, 0, NULL, g_try, NULL, NULL) != 0)
+            if (eval_single(bas, blas, rad2, dm_tot, sh_act, ao_act, r_try, 1, 0, NULL, g_try, NULL, NULL) != 0)
                 return 0;
             double gn_try = sqrt(g_try[0] * g_try[0] + g_try[1] * g_try[1] + g_try[2] * g_try[2]);
             if (gn_try <= 2.0 * gnorm || bt == 3)
@@ -754,7 +854,7 @@ static int newton_cp(const gdft_xcbas *bas, const gdft_blas *blas, const int64_t
         r[2] = r_try[2];
     }
     double rho = 0.0, g[3];
-    if (eval_single(bas, blas, shs, dm_tot, r, 1, 0, &rho, g, NULL, NULL) != 0)
+    if (eval_single(bas, blas, rad2, dm_tot, sh_act, ao_act, r, 1, 0, &rho, g, NULL, NULL) != 0)
         return 0;
     double gnorm = sqrt(g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
     double gtol = cfg->cp_grad_tol * (rho > 1.0 ? rho : 1.0);
@@ -899,8 +999,18 @@ int gdft_topo_cp_find(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspi
     const int64_t nao = m.xc_basis.nao;
     double *dm_tot = gdft_take((size_t)(nao * nao) * sizeof(double));
     sym_dm(nspin, -1, nao, dm, dm_tot);
-    int64_t *shs = build_all_shells(m.xc_basis.nshell);
+    const int64_t nsh = m.xc_basis.nshell;
+    const int nthr_cp = topo_nthreads(job);
+    double *rad2 = gdft_take((size_t)nsh * sizeof(double));
+    int64_t *thr_sh = gdft_take((size_t)nthr_cp * (size_t)nsh * sizeof(int64_t));
+    int64_t *thr_ao = gdft_take((size_t)nthr_cp * (size_t)nao * sizeof(int64_t));
     double *cap_r = gdft_take((size_t)m.natm * sizeof(double));
+    if (!rad2 || !thr_sh || !thr_ao || !cap_r) {
+        gdft_arena_free(mark);
+        gdft_mol_free(&m);
+        return -1;
+    }
+    topo_sh_radii2(&m.xc_basis, rad2);
     compute_capture_radii(&m, cfg.basin_capture_bohr, cap_r);
 
     const int64_t nseed = gen_seeds(&m, cfg.seed_bond_max, cfg.max_nbr_quad, NULL);
@@ -921,7 +1031,8 @@ int gdft_topo_cp_find(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspi
 #pragma omp parallel for schedule(dynamic, 4) num_threads(nthr)
 #endif
     for (int64_t s = 0; s < nseed; s++) {
-        cand_ok[s] = newton_cp(&m.xc_basis, blas, shs, dm_tot, &cfg, seeds + 3 * s, cand_xyz + 3 * s);
+        const int tid = THREAD_ID();
+        cand_ok[s] = newton_cp(&m.xc_basis, blas, rad2, dm_tot, thr_sh + (size_t)tid * (size_t)nsh, thr_ao + (size_t)tid * (size_t)nao, &cfg, seeds + 3 * s, cand_xyz + 3 * s);
     }
 
     const double dedup2 = cfg.cp_dedup_bohr * cfg.cp_dedup_bohr;
@@ -943,7 +1054,7 @@ int gdft_topo_cp_find(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspi
         if (dup)
             continue;
         double rho = 0.0, g[3], h6[6], tau = 0.0;
-        if (eval_single(&m.xc_basis, blas, shs, dm_tot, r, 2, 1, &rho, g, h6, &tau) != 0)
+        if (eval_single(&m.xc_basis, blas, rad2, dm_tot, thr_sh, thr_ao, r, 2, 1, &rho, g, h6, &tau) != 0)
             continue;
         double eig[3], vec[9];
         sym3_eigh(h6, cfg.jacobi_max_iter, eig, vec);
@@ -991,8 +1102,8 @@ int gdft_topo_cp_find(const gdft_job *job, const gdft_topo_cfg *cfg_in, int nspi
                 rp[c] = r[c] + cfg.bond_disp_bohr * vec[c * 3 + 2];
                 rm[c] = r[c] - cfg.bond_disp_bohr * vec[c * 3 + 2];
             }
-            int aa = trace_ascent_single(&m, blas, shs, dm_tot, &cfg, cap_r, rp);
-            int ab = trace_ascent_single(&m, blas, shs, dm_tot, &cfg, cap_r, rm);
+            int aa = trace_ascent_single(&m, blas, rad2, dm_tot, thr_sh, thr_ao, &cfg, cap_r, rp);
+            int ab = trace_ascent_single(&m, blas, rad2, dm_tot, thr_sh, thr_ao, &cfg, cap_r, rm);
             if (aa > ab) {
                 int tmp = aa;
                 aa = ab;
@@ -1069,43 +1180,6 @@ static int topo_dm_factorize(const gdft_blas *blas, int64_t nao, const double *d
     fac->l_mat = l_mat;
     fac->sgn = sgn;
     return 0;
-}
-
-static void topo_sh_radii2(const gdft_xcbas *bas, double *rad2) {
-    const double ecut = bas->exp_cut > 0.0 ? bas->exp_cut : 36.0;
-    for (int64_t s = 0; s < bas->nshell; s++) {
-        const double me = bas->min_exp ? bas->min_exp[s] : 0.0;
-        rad2[s] = (me > 1e-12) ? (ecut / me) : 1e30;
-    }
-}
-
-static int64_t topo_screen_shells(const gdft_xcbas *bas, const double *rad2, const double *pts_3xn,
-    int64_t np, int64_t *sh_act, int64_t *nao_act_out) {
-    double xmin = pts_3xn[0], xmax = xmin;
-    double ymin = pts_3xn[np], ymax = ymin;
-    double zmin = pts_3xn[2 * np], zmax = zmin;
-    for (int64_t p = 1; p < np; p++) {
-        const double x = pts_3xn[p], y = pts_3xn[np + p], z = pts_3xn[2 * np + p];
-        if (x < xmin) xmin = x;
-        if (x > xmax) xmax = x;
-        if (y < ymin) ymin = y;
-        if (y > ymax) ymax = y;
-        if (z < zmin) zmin = z;
-        if (z > zmax) zmax = z;
-    }
-    int64_t nsh = 0, nao_act = 0;
-    for (int64_t s = 0; s < bas->nshell; s++) {
-        const double cx = bas->ctrs[3 * s], cy = bas->ctrs[3 * s + 1], cz = bas->ctrs[3 * s + 2];
-        const double dx = (cx < xmin) ? (xmin - cx) : ((cx > xmax) ? (cx - xmax) : 0.0);
-        const double dy = (cy < ymin) ? (ymin - cy) : ((cy > ymax) ? (cy - ymax) : 0.0);
-        const double dz = (cz < zmin) ? (zmin - cz) : ((cz > zmax) ? (cz - zmax) : 0.0);
-        if (dx * dx + dy * dy + dz * dz <= rad2[s]) {
-            sh_act[nsh++] = s;
-            nao_act += bas->nfn[s];
-        }
-    }
-    *nao_act_out = nao_act;
-    return nsh;
 }
 
 static int eval_batch_fac(const gdft_xcbas *bas, const gdft_blas *blas, const double *rad2,
