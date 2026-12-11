@@ -740,7 +740,8 @@ int gdft_nmr_cphf(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, int
     return gdft_nmr_cphf_grid(w, job, m, NULL, force_cosx, u_vo_out, s1_oo_out, s1_ao_out);
 }
 
-int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
+int gdft_nmr_run_grid(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, const gdft_grid *pre_grid,
+    gdft_spec *spec) {
     const gdft_cint *ci = job->ci;
     const gdft_blas *bl = job->bl;
     if (!ci->prinvxp || !ci->giao_irjxp || !ci->igovlp || !ci->igkin || !ci->ignuc || m->nspin != 1)
@@ -768,7 +769,7 @@ int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     memcpy(env, m->env, (size_t)m->env_len * sizeof(double));
     env[1] = env[2] = env[3] = 0.0;
 
-    if (gdft_nmr_cphf(w, job, m, 0, u_vo, s1_oo, NULL) != 0) {
+    if (gdft_nmr_cphf_grid(w, job, m, pre_grid, 0, u_vo, s1_oo, NULL) != 0) {
         gdft_arena_free(amark);
         return -1;
     }
@@ -822,4 +823,8 @@ int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft
     }
     gdft_arena_free(amark);
     return 0;
+}
+
+int gdft_nmr_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m, gdft_spec *spec) {
+    return gdft_nmr_run_grid(w, job, m, NULL, spec);
 }

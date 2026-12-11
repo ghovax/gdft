@@ -1,6 +1,7 @@
 /* Relativistic EPR Fermi-contact A_iso, Coupled-Perturbed g-Tensor (RMC + GC + OZ/SOC),
  * Pederson-Khanna / Neese D-Tensor Zero-Field Splitting (SOC + SS), and Faraday A/B/C-Term MCD. */
 #include "../../../include/gdft/gdft_resp.h"
+#include "gdft/gdft_la.h"
 #include "gdft/gdft_trc.h"
 #include "gdft/gdft_x2c.h"
 #include "../../../include/gdft/gdft_spec_nqd.h"
@@ -13,7 +14,9 @@
 #include <omp.h>
 #endif
 
-enum { _EPR_MAXATM = 512 };
+enum { _EPR_MAXATM = 512, _EPR_TK_BLK = 64, _EPR_CPKS_MAXIT = 64 };
+static const double _EPR_CPKS_TOL = 1e-10;
+static const double _EPR_GAP_CUT = 1e-10;
 static const double _EPR_MHZ = 4476.307;
 static const double _EPR_PI = 3.14159265358979323846;
 static const double _EPR_GE = 2.00231930436256;
@@ -107,78 +110,118 @@ static void epr_ao2mo(const gdft_blas *bl, int64_t n, int64_t nl, int64_t nr, in
     gdft_arena_free(am);
 }
 
-/* Solve imaginary-perturbation magnetic CPKS equation for one spin channel:
- *   (eps_a - eps_i) U_{ai} - hyb * K_{ai}[U] = -L_{ai}
- * using preconditioned conjugate gradient with exact DF exchange when hyb != 0. */
+typedef struct {
+    const gdft_wfn *w;
+    const gdft_blas *bl;
+    const double *occ, *virt, *eps;
+    int64_t n, o, v, ov, nn;
+    double hyb;
+    int nth;
+    double *tmp, *right, *ex_d, *k_ao, *k_mo;
+} epr_cpks_ctx;
+
+static int epr_cpks_matvec(void *vctx, int64_t nvec, const double *x, double *ax) {
+    epr_cpks_ctx *ctx = vctx;
+    const gdft_wfn *w = ctx->w;
+    const gdft_blas *bl = ctx->bl;
+    const int64_t n = ctx->n, o = ctx->o, v = ctx->v, ov = ctx->ov, nn = ctx->nn;
+    for (int64_t b = 0; b < nvec; b++)
+        bl->dgemm(101, 111, 112, n, o, v, 1.0, ctx->virt, v, x + b * ov, v, 0.0, ctx->right + b * n * o, o);
+    memset(ctx->ex_d, 0, (size_t)(nvec * nn) * sizeof(double));
+    if (gdft_df_tk_store(bl, w->dfb, w->df.mf.nfit, n, ctx->occ, o, ctx->right, nvec, _EPR_TK_BLK, ctx->ex_d, ctx->nth) != 0)
+        return -1;
+    for (int64_t b = 0; b < nvec; b++) {
+        const double *exb = ctx->ex_d + b * nn;
+        double *kb = ctx->k_ao + b * nn;
+        for (int64_t i = 0; i < n; i++) {
+            kb[i * n + i] = 0.0;
+            for (int64_t j = i + 1; j < n; j++) {
+                const double val = exb[i * n + j] - exb[j * n + i];
+                kb[i * n + j] = val;
+                kb[j * n + i] = -val;
+            }
+        }
+        bl->dgemm(101, 111, 111, n, v, n, 1.0, kb, n, ctx->virt, v, 0.0, ctx->tmp, v);
+        bl->dgemm(101, 112, 111, o, v, n, 1.0, ctx->occ, o, ctx->tmp, v, 0.0, ctx->k_mo + b * ov, v);
+        const double *xb = x + b * ov;
+        const double *kmb = ctx->k_mo + b * ov;
+        double *axb = ax + b * ov;
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t a = 0; a < v; a++) {
+                const int64_t idx = i * v + a;
+                const double de = ctx->eps[o + a] - ctx->eps[i];
+                axb[idx] = de * xb[idx] - ctx->hyb * kmb[idx];
+            }
+    }
+    return 0;
+}
+
+/* Solve batched magnetic CPKS equations across all 3 B-field directions for one spin channel:
+ *   (eps_a - eps_i) U_{ia} - hyb * K_{ia}[U] = -L_{ia}
+ * using block preconditioned conjugate gradient with factored DF exchange. */
 static void epr_solve_mag_cpks(const gdft_wfn *w, const gdft_job *job, int64_t n, int64_t nmo,
     int64_t nocc, int64_t nvirt, const double *c_occ, const double *c_virt, const double *eps,
-    const double *l_ov, double *u_ov) {
-    const int64_t dim = nocc * nvirt;
-    if (dim <= 0)
+    const double *l_mo, double *u_mo) {
+    const int64_t ov = nocc * nvirt;
+    if (ov <= 0)
         return;
-    /* Uncoupled (exact for pure DFT where imaginary density response vanishes) initial guess. */
-    for (int64_t i = 0; i < nocc; i++)
-        for (int64_t a = 0; a < nvirt; a++) {
-            const double de = eps[nocc + a] - eps[i];
-            u_ov[i * nvirt + a] = fabs(de) > 1e-10 ? -l_ov[i * nvirt + a] / de : 0.0;
-        }
+    for (int b = 0; b < 3; b++)
+        for (int64_t i = 0; i < nocc; i++)
+            for (int64_t a = 0; a < nvirt; a++) {
+                const int64_t idx = b * ov + i * nvirt + a;
+                const double de = eps[nocc + a] - eps[i];
+                u_mo[idx] = fabs(de) > _EPR_GAP_CUT ? -l_mo[idx] / de : 0.0;
+            }
     const double hyb = job->func ? job->func->hyb_x : 0.0;
     if (fabs(hyb) < 1e-12 || !w->dfb || w->df.mf.nfit <= 0 || w->df.pack)
         return;
 
-    /* Coupled-perturbed iterations with exact DF skew-symmetric exchange response K[P_im]. */
     const gdft_blas *bl = job->bl;
-    const int64_t nn = n * n, nfit = w->df.mf.nfit;
+    const int64_t nn = n * n;
+    const int nth = job->nthreads > 0 ? job->nthreads : 1;
     const gdft_mark am = gdft_arena_mark();
-    double *r = gdft_take((size_t)dim * sizeof(double));
-    double *p = gdft_take((size_t)dim * sizeof(double));
-    double *z = gdft_take((size_t)dim * sizeof(double));
-    double *ap = gdft_take((size_t)dim * sizeof(double));
-    double *p_ao = gdft_take((size_t)nn * sizeof(double));
-    double *k_ao = gdft_take((size_t)nn * sizeof(double));
-    double *tmp = gdft_take((size_t)nn * sizeof(double));
-    double *bp = gdft_take((size_t)nn * sizeof(double));
-    if (!r || !p || !z || !ap || !p_ao || !k_ao || !tmp || !bp) {
+    double *occ = gdft_take((size_t)(n * nocc) * sizeof(double));
+    double *virt = gdft_take((size_t)(n * nvirt) * sizeof(double));
+    double *tmp = gdft_take((size_t)(n * nvirt) * sizeof(double));
+    double *right = gdft_take((size_t)(3 * n * nocc) * sizeof(double));
+    double *ex_d = gdft_take((size_t)(3 * nn) * sizeof(double));
+    double *k_ao = gdft_take((size_t)(3 * nn) * sizeof(double));
+    double *k_mo = gdft_take((size_t)(3 * ov) * sizeof(double));
+    double *precond = gdft_take((size_t)ov * sizeof(double));
+    double *neg_rhs = gdft_take((size_t)(3 * ov) * sizeof(double));
+    if (!occ || !virt || !tmp || !right || !ex_d || !k_ao || !k_mo || !precond || !neg_rhs) {
         gdft_arena_free(am);
         return;
     }
-
-    /* Fixed-point / DIIS-free Richardson-CG refinement for (D - hyb*K_im) U = -L. */
-    for (int it = 0; it < 16; it++) {
-        /* Build skew-symmetric AO response density P_ao = C_o U C_v^T - C_v U^T C_o^T. */
-        bl->dgemm(101, 111, 111, n, nvirt, nocc, 1.0, c_occ, nmo, u_ov, nvirt, 0.0, tmp, nvirt);
-        bl->dgemm(101, 111, 112, n, n, nvirt, 1.0, tmp, nvirt, c_virt, nmo, 0.0, p_ao, n);
-        for (int64_t mu = 0; mu < n; mu++)
-            for (int64_t nu = mu; nu < n; nu++) {
-                const double sk = p_ao[mu * n + nu] - p_ao[nu * n + mu];
-                p_ao[mu * n + nu] = sk;
-                p_ao[nu * n + mu] = -sk;
-            }
-        memset(k_ao, 0, (size_t)nn * sizeof(double));
-        const gdft_mark qmk = gdft_arena_mark();
-        double *bfull = gdft_df_store_is_pk(w->dfb) ? gdft_take((size_t)nn * sizeof(double)) : NULL;
-        for (int64_t Q = 0; Q < nfit; Q++) {
-            const double *B = gdft_df_slice_ptr(w->dfb, Q, n, bfull);
-            bl->dgemm(101, 111, 111, n, n, n, 1.0, B, n, p_ao, n, 0.0, bp, n);
-            bl->dgemm(101, 111, 111, n, n, n, 1.0, bp, n, B, n, 1.0, k_ao, n);
-        }
-        gdft_arena_free(qmk);
-        epr_ao2mo(bl, n, nocc, nvirt, nmo, nmo, c_occ, c_virt, k_ao, ap);
-        double max_du = 0.0;
-        for (int64_t i = 0; i < nocc; i++) {
-            for (int64_t a = 0; a < nvirt; a++) {
-                const int64_t idx = i * nvirt + a;
-                const double de = eps[nocc + a] - eps[i];
-                const double u_new = fabs(de) > 1e-10 ? (-l_ov[idx] + hyb * ap[idx]) / de : 0.0;
-                const double du = fabs(u_new - u_ov[idx]);
-                if (du > max_du)
-                    max_du = du;
-                u_ov[idx] = 0.5 * u_ov[idx] + 0.5 * u_new;
-            }
-        }
-        if (max_du < 1e-10)
-            break;
+    for (int64_t mu = 0; mu < n; mu++) {
+        for (int64_t i = 0; i < nocc; i++)
+            occ[mu * nocc + i] = c_occ[mu * nmo + i];
+        for (int64_t a = 0; a < nvirt; a++)
+            virt[mu * nvirt + a] = c_virt[mu * nmo + a];
     }
+    for (int64_t i = 0; i < nocc; i++)
+        for (int64_t a = 0; a < nvirt; a++) {
+            const double de = eps[nocc + a] - eps[i];
+            precond[i * nvirt + a] = fabs(de) > _EPR_GAP_CUT ? 1.0 / de : 0.0;
+        }
+    for (int64_t k = 0; k < 3 * ov; k++)
+        neg_rhs[k] = -l_mo[k];
+
+    epr_cpks_ctx ctx = {
+        .w = w, .bl = bl, .occ = occ, .virt = virt, .eps = eps,
+        .n = n, .o = nocc, .v = nvirt, .ov = ov, .nn = nn,
+        .hyb = hyb, .nth = nth,
+        .tmp = tmp, .right = right, .ex_d = ex_d, .k_ao = k_ao, .k_mo = k_mo,
+    };
+    const gdft_bpcg_cfg cfg = {
+        .maxit = _EPR_CPKS_MAXIT,
+        .tol = _EPR_CPKS_TOL,
+        .denom_flr = 1e-30,
+        .use_max_norm = 1,
+        .rel_tol = 1,
+        .nthreads = nth,
+    };
+    gdft_krylov_bpcg(bl, ov, 3, epr_cpks_matvec, &ctx, precond, neg_rhs, &cfg, u_mo, NULL);
     gdft_arena_free(am);
 }
 
@@ -282,11 +325,7 @@ static int epr_gtensor_wfn(const gdft_wfn *w, const gdft_job *job, const gdft_mo
                     epr_ao2mo(job->bl, n, nocc, nvirt, nmo, nmo, c_occ, c_virt, l_ao + c * nn, l_mo + c * nocc * nvirt);
                     epr_ao2mo(job->bl, n, nocc, nvirt, nmo, nmo, c_occ, c_virt, h_so + c * nn, so_mo + c * nocc * nvirt);
                 }
-#pragma omp parallel for schedule(static) num_threads(nth) if (nth > 1)
-                for (int nu = 0; nu < 3; nu++) {
-                    epr_solve_mag_cpks(w, job, n, nmo, nocc, nvirt, c_occ, c_virt, eps_sp,
-                        l_mo + nu * nocc * nvirt, u_mo + nu * nocc * nvirt);
-                }
+                epr_solve_mag_cpks(w, job, n, nmo, nocc, nvirt, c_occ, c_virt, eps_sp, l_mo, u_mo);
                 for (int mu = 0; mu < 3; mu++) {
                     for (int nu = 0; nu < 3; nu++) {
                         double dot = 0.0;
