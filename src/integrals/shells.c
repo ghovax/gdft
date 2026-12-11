@@ -5672,7 +5672,7 @@ static inline void md_proj_lc_prim(const gdft_df_stream *s, int le, int lc,
 
 static inline void md_proj_asym_hi(const gdft_df_stream *s, int le, int lc_min, int lc_max,
     double pcx, double pcy, double pcz, const double *restrict b_as, const double *restrict dh,
-    const int k_as[_MD_NLC], double (*restrict s_fas)[128], int32_t (*restrict s_loc)[128],
+    const int k_as[_MD_NLC], double *const *restrict s_fas, int32_t *const *restrict s_loc,
     const int32_t acc_off[_MD_NLC], double *restrict acc_buf) {
     const int nh = _MD_OFF[le + 1], ltot = le + lc_max;
     double r_as[455];
@@ -5707,30 +5707,48 @@ static inline void md_proj_asym_hi(const gdft_df_stream *s, int le, int lc_min, 
 }
 
 typedef struct {
-    int32_t sh_ak[_MD_NLC][64], ap_loc[_MD_NLC][128], acc_off[_MD_NLC];
-    double ap_al[_MD_NLC][128], ap_fac[_MD_NLC][128], ap_fas[_MD_NLC][128];
+    int32_t *sh_ak[_MD_NLC], *ap_loc[_MD_NLC], acc_off[_MD_NLC];
+    double *ap_al[_MD_NLC], *ap_fac[_MD_NLC], *ap_fas[_MD_NLC];
     double min_qk[_MD_NLC], min_mp[_MD_NLC], max_mp[_MD_NLC], min_ext[_MD_NLC], max_ext[_MD_NLC];
     uint8_t bmask[_MD_NLC];
     int ap_n[_MD_NLC], nsh[_MD_NLC];
-    int32_t tot_acc;
+    int32_t tot_acc, tot_ap;
+    int32_t *i_buf;
+    double *d_buf;
 } md_proj_atm_t;
 
-static void stream_md_proj_prep_atm(const stream_md_ap_t *ap_all, const int32_t *bnds, int nlc, md_proj_atm_t *a) {
-    memset(a->nsh, 0, sizeof(a->nsh));
-    memset(a->ap_n, 0, sizeof(a->ap_n));
-    memset(a->bmask, 0, sizeof(a->bmask));
-    int32_t tot_acc = 0;
+static int stream_md_proj_prep_atm(const stream_md_ap_t *ap_all, const int32_t *bnds, int nlc, md_proj_atm_t *a) {
+    memset(a, 0, sizeof(*a));
+    int32_t tot_ap = 0;
+    for (int lc = 0; lc < nlc; lc++)
+        if (bnds[lc + 1] > bnds[lc]) tot_ap += bnds[lc + 1] - bnds[lc];
+    if (tot_ap <= 0) return 0;
+    a->i_buf = malloc((size_t)(2 * tot_ap) * sizeof(int32_t));
+    a->d_buf = malloc((size_t)(3 * tot_ap) * sizeof(double));
+    if (!a->i_buf || !a->d_buf) {
+        free(a->i_buf); free(a->d_buf);
+        a->i_buf = NULL; a->d_buf = NULL;
+        return -1;
+    }
+    a->tot_ap = tot_ap;
+    int32_t off = 0, tot_acc = 0;
     for (int lc = 0; lc < nlc; lc++) {
         const int32_t ab0 = bnds[lc], ab1 = bnds[lc + 1];
+        const int32_t na = ab1 > ab0 ? (ab1 - ab0) : 0;
+        a->sh_ak[lc] = a->i_buf + off;
+        a->ap_loc[lc] = a->i_buf + tot_ap + off;
+        a->ap_al[lc] = a->d_buf + off;
+        a->ap_fac[lc] = a->d_buf + tot_ap + off;
+        a->ap_fas[lc] = a->d_buf + 2 * tot_ap + off;
+        off += na;
         double mq_min = 1e300, mp_min = 1e300, mp_max = 0.0, ex_min = 1e300, ex_max = 0.0;
         uint8_t bm = 0;
-        int cnt_a = 0;
-        for (int32_t i = 0; i < ab1 - ab0 && i < 128; i++) {
+        for (int32_t i = 0; i < na; i++) {
             const stream_md_ap_t ap = ap_all[ab0 + i];
             int found = -1;
             for (int u = 0; u < a->nsh[lc]; u++)
                 if (a->sh_ak[lc][u] == ap.ak) { found = u; break; }
-            if (found < 0 && a->nsh[lc] < 64) { found = a->nsh[lc]; a->sh_ak[lc][a->nsh[lc]++] = ap.ak; }
+            if (found < 0) { found = a->nsh[lc]; a->sh_ak[lc][a->nsh[lc]++] = ap.ak; }
             a->ap_loc[lc][i] = found;
             a->ap_al[lc][i] = ap.al;
             a->ap_fac[lc][i] = ap.fac_md;
@@ -5741,19 +5759,19 @@ static void stream_md_proj_prep_atm(const stream_md_ap_t *ap_all, const int32_t 
             if (ap.ext < ex_min) ex_min = ap.ext;
             if (ap.ext > ex_max) ex_max = ap.ext;
             if (ap.bin < _MARIJ_NBINS) bm |= (uint8_t)(1u << ap.bin);
-            cnt_a++;
         }
-        a->ap_n[lc] = cnt_a;
-        a->min_qk[lc] = cnt_a ? mq_min : 0.0;
-        a->min_mp[lc] = cnt_a ? mp_min : 0.0;
+        a->ap_n[lc] = (int)na;
+        a->min_qk[lc] = na ? mq_min : 0.0;
+        a->min_mp[lc] = na ? mp_min : 0.0;
         a->max_mp[lc] = mp_max;
-        a->min_ext[lc] = cnt_a ? ex_min : 0.0;
+        a->min_ext[lc] = na ? ex_min : 0.0;
         a->max_ext[lc] = ex_max;
         a->bmask[lc] = bm;
         a->acc_off[lc] = tot_acc;
         tot_acc += a->nsh[lc] * _MD_CART_N[lc];
     }
     a->tot_acc = tot_acc;
+    return 0;
 }
 
 static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
@@ -5777,9 +5795,26 @@ static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
     const int nlc = s->md_nlc_max;
 
     md_proj_atm_t at;
-    stream_md_proj_prep_atm(ap_all, bnds, nlc, &at);
-    const int32_t tot_acc = at.tot_acc;
-    double acc_buf[4096];
+    if (stream_md_proj_prep_atm(ap_all, bnds, nlc, &at) != 0 || at.tot_acc <= 0 || at.tot_ap <= 0) {
+        free(at.i_buf); free(at.d_buf);
+        return;
+    }
+    const int32_t tot_acc = at.tot_acc, tot_ap = at.tot_ap;
+    double *acc_buf = malloc((size_t)(tot_acc + 3 * tot_ap) * sizeof(double));
+    int32_t *s_loc_buf = malloc((size_t)tot_ap * sizeof(int32_t));
+    if (!acc_buf || !s_loc_buf) {
+        free(acc_buf); free(s_loc_buf); free(at.i_buf); free(at.d_buf);
+        return;
+    }
+    double *s_al[_MD_NLC], *s_fac[_MD_NLC], *s_fas[_MD_NLC];
+    int32_t *s_loc[_MD_NLC];
+    for (int lc = 0, off = 0; lc < nlc; lc++) {
+        s_al[lc] = acc_buf + tot_acc + off;
+        s_fac[lc] = acc_buf + tot_acc + tot_ap + off;
+        s_fas[lc] = acc_buf + tot_acc + 2 * tot_ap + off;
+        s_loc[lc] = s_loc_buf + off;
+        off += at.ap_n[lc];
+    }
     for (int64_t m = 0; m < cnt; m++) {
         memset(acc_buf, 0, (size_t)tot_acc * sizeof(double));
         for (int64_t r = 0; r < np; r++) {
@@ -5819,9 +5854,7 @@ static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
                         continue;
                 }
             }
-            double s_al[_MD_NLC][128], s_fac[_MD_NLC][128], s_fas[_MD_NLC][128];
             double lc_mp[_MD_NLC] = { 0 }, lc_rad[_MD_NLC] = { 0 };
-            int32_t s_loc[_MD_NLC][128];
             int ns[_MD_NLC] = { 0 }, any = 0;
             for (int lc = 0; lc < nlc; lc++) {
                 const int32_t ab0 = bnds[lc], ab1 = bnds[lc + 1];
@@ -5988,6 +6021,7 @@ static void stream_md_proj_atom(const gdft_df_stream *s, int32_t atm_id,
             }
         }
     }
+    free(acc_buf); free(s_loc_buf); free(at.i_buf); free(at.d_buf);
 }
 void gdft_3c_stream_proj(const gdft_blas *blas, const void *stream, const double *dens, int64_t cnt, double *proj, int64_t nthreads) {
     GDFT_SPAN_FN("ints");

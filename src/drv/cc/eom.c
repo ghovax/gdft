@@ -1478,7 +1478,7 @@ static int eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job
                 double rn2 = 0.0;
 #pragma omp simd reduction(+ : rn2)
                 for (int64_t k = 0; k < namp; k++) rn2 += rv[k] * rv[k];
-                if (sqrt(rn2) > (tol > 1e-5 ? tol : 1e-5)) {
+                if (sqrt(rn2) > tol) {
                     conv = 0;
                     if (n_cur + n_add < max_sub) {
                         double *restrict bn = B + (size_t)(n_cur + n_add) * (size_t)namp;
@@ -1493,6 +1493,15 @@ static int eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job
                             eom_cvs_project(o, v, cvs_ncore, s1_tmp, s2_tmp);
                             eom_pack_vec(nth, o, v, s1_tmp, s2_tmp, bn);
                         }
+                        double pre_nrm = 0.0;
+#pragma omp simd reduction(+ : pre_nrm)
+                        for (int64_t k = 0; k < namp; k++) pre_nrm += bn[k] * bn[k];
+                        pre_nrm = sqrt(pre_nrm);
+                        if (pre_nrm > 0.0) {
+                            const double pinv = 1.0 / pre_nrm;
+#pragma omp simd
+                            for (int64_t k = 0; k < namp; k++) bn[k] *= pinv;
+                        }
                         const int n_orth = n_cur + n_add;
                         for (int pass = 0; pass < 2; pass++) {
                             eom_dgemm_mt(bl, nth, NO_TRANS, NO_TRANS, n_orth, 1, namp, 1.0, B, namp, bn, 1, 0.0, gs_h, 1);
@@ -1502,7 +1511,7 @@ static int eom_davidson(const eom_ctx *c, const gdft_wfn *w, const gdft_job *job
 #pragma omp simd reduction(+ : nrm)
                         for (int64_t k = 0; k < namp; k++) nrm += bn[k] * bn[k];
                         nrm = sqrt(nrm);
-                        if (nrm > 1e-10) {
+                        if (nrm > 1e-4) {
                             const double inv = 1.0 / nrm;
 #pragma omp simd
                             for (int64_t k = 0; k < namp; k++) bn[k] *= inv;
@@ -2364,6 +2373,194 @@ static void eom_ea_sigma(const eom_hbar *hb, const double *t2, int nth,
 }
 
 /* IP-EOM-CCSD, EA-EOM-CCSD, and Spin-Flip SF-EOM-CCSD solver */
+static int eom_ipea_davidson(const eom_hbar *hb, const double *t2, int mode, int nth, int64_t o, int64_t v,
+    int nroots, double *evals_ha, double *r1_out) {
+    const int64_t dim = (mode == GDFT_EOM_IP) ? (o + o * o * v) : (v + o * v * v);
+    const int64_t n1 = (mode == GDFT_EOM_IP) ? o : v;
+    const int max_sub = (dim < 128) ? (int)dim : 128;
+    const gdft_mark dm = gdft_arena_mark();
+    double *V = gdft_take_zeros((size_t)((int64_t)max_sub * dim) * sizeof(double));
+    double *AV = gdft_take_zeros((size_t)((int64_t)max_sub * dim) * sizeof(double));
+    double *diag = gdft_take((size_t)dim * sizeof(double));
+    double *Hsub = gdft_take_zeros((size_t)((int64_t)max_sub * max_sub) * sizeof(double));
+    double *wr = gdft_take((size_t)max_sub * sizeof(double));
+    double *wi = gdft_take((size_t)max_sub * sizeof(double));
+    double *vr = gdft_take((size_t)((int64_t)max_sub * max_sub) * sizeof(double));
+    double *res_v = gdft_take((size_t)dim * sizeof(double));
+    double *raw_r = gdft_take((size_t)dim * sizeof(double));
+    int64_t *dord = gdft_take((size_t)dim * sizeof(int64_t));
+    int *idx_arr = gdft_take((size_t)max_sub * sizeof(int));
+    if (!V || !AV || !diag || !Hsub || !wr || !wi || !vr || !res_v || !raw_r || !dord || !idx_arr) {
+        gdft_arena_free(dm);
+        return -1;
+    }
+    if (mode == GDFT_EOM_IP) {
+        for (int64_t i = 0; i < o; i++) diag[i] = -hb->f_oo[i * o + i];
+        for (int64_t i = 0; i < o; i++)
+            for (int64_t j = 0; j < o; j++)
+                for (int64_t b = 0; b < v; b++)
+                    diag[o + (i * o + j) * v + b] = hb->f_vv[b * v + b] - hb->f_oo[i * o + i] - hb->f_oo[j * o + j];
+    } else {
+        for (int64_t a = 0; a < v; a++) diag[a] = hb->f_vv[a * v + a];
+        for (int64_t j = 0; j < o; j++)
+            for (int64_t a = 0; a < v; a++)
+                for (int64_t b = 0; b < v; b++)
+                    diag[v + j * v * v + a * v + b] = hb->f_vv[a * v + a] + hb->f_vv[b * v + b] - hb->f_oo[j * o + j];
+    }
+    int nsub = nroots + 4;
+    if (nsub < 4) nsub = 4;
+    if (nsub > (int)n1) nsub = (int)n1;
+    if (nroots > nsub && nroots <= (int)dim) nsub = nroots;
+    if (nsub > max_sub) nsub = max_sub;
+    if (nsub < 1) nsub = 1;
+    for (int64_t p = 0; p < dim; p++) dord[p] = p;
+    for (int64_t a = 0; a < n1; a++)
+        for (int64_t b = a + 1; b < n1; b++)
+            if (diag[dord[b]] < diag[dord[a]]) { int64_t t = dord[a]; dord[a] = dord[b]; dord[b] = t; }
+    if (nsub > (int)n1) {
+        for (int64_t a = n1; a < nsub; a++) {
+            int64_t best = a;
+            for (int64_t b = a + 1; b < dim; b++)
+                if (diag[dord[b]] < diag[dord[best]]) best = b;
+            int64_t t = dord[a]; dord[a] = dord[best]; dord[best] = t;
+        }
+    }
+    for (int s = 0; s < nsub; s++) {
+        V[(int64_t)s * dim + dord[s]] = 1.0;
+        if (mode == GDFT_EOM_IP) eom_ip_sigma(hb, t2, nth, V + (int64_t)s * dim, AV + (int64_t)s * dim);
+        else eom_ea_sigma(hb, t2, nth, V + (int64_t)s * dim, AV + (int64_t)s * dim);
+    }
+    int nr = 0, nsub_last = nsub;
+    for (int it = 0; it < 60; it++) {
+        nsub_last = nsub;
+        for (int p = 0; p < nsub; p++)
+            for (int q = 0; q < nsub; q++) {
+                double dot = 0.0;
+                const double *vp = V + (int64_t)p * dim, *avq = AV + (int64_t)q * dim;
+                for (int64_t k = 0; k < dim; k++) dot += vp[k] * avq[k];
+                Hsub[p * nsub + q] = dot;
+            }
+        if (eom_hqr2(nsub, Hsub, wr, wi, vr) != 0) break;
+        nr = 0;
+        for (int k = 0; k < nsub; k++) if (fabs(wi[k]) < 1e-4) idx_arr[nr++] = k;
+        for (int a = 0; a < nr; a++)
+            for (int b = a + 1; b < nr; b++)
+                if (wr[idx_arr[b]] < wr[idx_arr[a]]) { int t = idx_arr[a]; idx_arr[a] = idx_arr[b]; idx_arr[b] = t; }
+        double max_res = 0.0;
+        int added = 0;
+        const int check_n = nroots < nr ? nroots : nr;
+        for (int r = 0; r < check_n; r++) {
+            const int ri = idx_arr[r];
+            const double lam = wr[ri];
+            memset(raw_r, 0, (size_t)dim * sizeof(double));
+            for (int p = 0; p < nsub; p++) {
+                const double cp = vr[p * nsub + ri];
+                const double *vp = V + (int64_t)p * dim, *avp = AV + (int64_t)p * dim;
+                for (int64_t k = 0; k < dim; k++) raw_r[k] += cp * (avp[k] - lam * vp[k]);
+            }
+            double rnrm = 0.0;
+            for (int64_t k = 0; k < dim; k++) rnrm += raw_r[k] * raw_r[k];
+            rnrm = sqrt(rnrm);
+            if (rnrm > max_res) max_res = rnrm;
+            if (rnrm > 1e-7 && nsub + added < max_sub) {
+                for (int64_t k = 0; k < dim; k++) {
+                    double d = lam - diag[k];
+                    if (fabs(d) < 1e-2) d = (d >= 0.0) ? 1e-2 : -1e-2;
+                    res_v[k] = raw_r[k] / d;
+                }
+                for (int pass = 0; pass < 2; pass++) {
+                    for (int p = 0; p < nsub + added; p++) {
+                        const double *vp = V + (int64_t)p * dim;
+                        double dot = 0.0;
+                        for (int64_t k = 0; k < dim; k++) dot += vp[k] * res_v[k];
+                        for (int64_t k = 0; k < dim; k++) res_v[k] -= dot * vp[k];
+                    }
+                }
+                double nrm = 0.0;
+                for (int64_t k = 0; k < dim; k++) nrm += res_v[k] * res_v[k];
+                nrm = sqrt(nrm);
+                if (nrm <= 1e-8 && nsub + added < (int)dim) {
+                    memcpy(res_v, raw_r, (size_t)dim * sizeof(double));
+                    for (int pass = 0; pass < 2; pass++) {
+                        for (int p = 0; p < nsub + added; p++) {
+                            const double *vp = V + (int64_t)p * dim;
+                            double dot = 0.0;
+                            for (int64_t k = 0; k < dim; k++) dot += vp[k] * res_v[k];
+                            for (int64_t k = 0; k < dim; k++) res_v[k] -= dot * vp[k];
+                        }
+                    }
+                    nrm = 0.0;
+                    for (int64_t k = 0; k < dim; k++) nrm += res_v[k] * res_v[k];
+                    nrm = sqrt(nrm);
+                }
+                if (nrm > 1e-10) {
+                    double *vnew = V + (int64_t)(nsub + added) * dim;
+                    const double inv = 1.0 / nrm;
+                    for (int64_t k = 0; k < dim; k++) vnew[k] = res_v[k] * inv;
+                    if (mode == GDFT_EOM_IP) eom_ip_sigma(hb, t2, nth, vnew, AV + (int64_t)(nsub + added) * dim);
+                    else eom_ea_sigma(hb, t2, nth, vnew, AV + (int64_t)(nsub + added) * dim);
+                    added++;
+                }
+            }
+        }
+        if (max_res <= 1e-7 || (added == 0 && nsub == (int)dim)) break;
+        if (nsub + added >= max_sub && max_sub < (int)dim) {
+            const int keep_max = (nroots + 4 < nr) ? (nroots + 4) : nr;
+            int keep = 0;
+            for (int r = 0; r < keep_max; r++) {
+                double *dst = AV + (int64_t)keep * dim;
+                memset(dst, 0, (size_t)dim * sizeof(double));
+                for (int p = 0; p < nsub; p++) {
+                    const double cp = vr[p * nsub + idx_arr[r]];
+                    const double *vp = V + (int64_t)p * dim;
+                    for (int64_t k = 0; k < dim; k++) dst[k] += cp * vp[k];
+                }
+                for (int pass = 0; pass < 2; pass++) {
+                    for (int q = 0; q < keep; q++) {
+                        const double *vq = AV + (int64_t)q * dim;
+                        double dot = 0.0;
+                        for (int64_t k = 0; k < dim; k++) dot += vq[k] * dst[k];
+                        for (int64_t k = 0; k < dim; k++) dst[k] -= dot * vq[k];
+                    }
+                }
+                double nrm = 0.0;
+                for (int64_t k = 0; k < dim; k++) nrm += dst[k] * dst[k];
+                nrm = sqrt(nrm);
+                if (nrm > 1e-10) {
+                    const double inv = 1.0 / nrm;
+                    for (int64_t k = 0; k < dim; k++) dst[k] *= inv;
+                    keep++;
+                }
+            }
+            if (keep == 0) break;
+            memcpy(V, AV, (size_t)((int64_t)keep * dim) * sizeof(double));
+            for (int s = 0; s < keep; s++) {
+                if (mode == GDFT_EOM_IP) eom_ip_sigma(hb, t2, nth, V + (int64_t)s * dim, AV + (int64_t)s * dim);
+                else eom_ea_sigma(hb, t2, nth, V + (int64_t)s * dim, AV + (int64_t)s * dim);
+            }
+            nsub = keep;
+        } else if (added == 0) {
+            break;
+        } else {
+            nsub += added;
+        }
+    }
+    const int take = nroots < nr ? nroots : nr;
+    for (int r = 0; r < take; r++) {
+        evals_ha[r] = wr[idx_arr[r]];
+        if (r1_out) {
+            memset(r1_out + (int64_t)r * n1, 0, (size_t)n1 * sizeof(double));
+            for (int p = 0; p < nsub_last; p++) {
+                const double cp = vr[p * nsub_last + idx_arr[r]];
+                for (int64_t k = 0; k < n1; k++)
+                    r1_out[(int64_t)r * n1 + k] += cp * V[(int64_t)p * dim + k];
+            }
+        }
+    }
+    gdft_arena_free(dm);
+    return 0;
+}
+
 int gdft_eom_ipeasf_run(const void *wfn_v, const gdft_job *job, const void *mol_v,
     int mode, int nroots, double *evals_ha, double *r1_out) {
     const gdft_wfn *w = (const gdft_wfn *)wfn_v;
@@ -2548,169 +2745,10 @@ int gdft_eom_ipeasf_run(const void *wfn_v, const gdft_job *job, const void *mol_
         return -1;
     }
 
-    const int64_t dim = (mode == GDFT_EOM_IP) ? (o + o * o * v) : (v + o * v * v);
-    const int64_t n1 = (mode == GDFT_EOM_IP) ? o : v;
-    const int max_sub = (dim < 64) ? (int)dim : 64;
-
-    if (dim <= 120) {
-        /* Exact full matrix construction and non-Hermitian QR eigensolver (eom_hqr2) */
-        double *hmat = gdft_take_zeros((size_t)(dim * dim) * sizeof(double));
-        double *unit = gdft_take_zeros((size_t)dim * sizeof(double));
-        double *sig = gdft_take_zeros((size_t)dim * sizeof(double));
-        double *wr = gdft_take((size_t)dim * sizeof(double));
-        double *wi = gdft_take((size_t)dim * sizeof(double));
-        double *vr = gdft_take((size_t)(dim * dim) * sizeof(double));
-        if (!hmat || !unit || !sig || !wr || !wi || !vr) { gdft_arena_free(am); return -1; }
-        for (int64_t col = 0; col < dim; col++) {
-            unit[col] = 1.0;
-            if (mode == GDFT_EOM_IP) eom_ip_sigma(&hb, t2, nth, unit, sig);
-            else eom_ea_sigma(&hb, t2, nth, unit, sig);
-            unit[col] = 0.0;
-            for (int64_t row = 0; row < dim; row++) hmat[row * dim + col] = sig[row];
-        }
-        if (eom_hqr2((int)dim, hmat, wr, wi, vr) != 0) {
-            gdft_arena_free(am);
-            return -1;
-        }
-        /* Sort real eigenvalues ascending, favoring states with significant 1h/1p character */
-        int64_t *ord = gdft_take((size_t)dim * sizeof(int64_t));
-        int64_t n_real = 0;
-        for (int64_t k = 0; k < dim; k++) {
-            if (fabs(wi[k]) < 1e-4) ord[n_real++] = k;
-        }
-        for (int64_t a = 0; a < n_real; a++)
-            for (int64_t b = a + 1; b < n_real; b++)
-                if (wr[ord[b]] < wr[ord[a]]) {
-                    int64_t t = ord[a]; ord[a] = ord[b]; ord[b] = t;
-                }
-        const int take = nroots < (int)n_real ? nroots : (int)n_real;
-        for (int r = 0; r < take; r++) {
-            const int64_t idx = ord[r];
-            evals_ha[r] = wr[idx];
-            if (r1_out) {
-                for (int64_t p = 0; p < n1; p++) r1_out[(int64_t)r * n1 + p] = vr[p * dim + idx];
-            }
-        }
-    } else {
-        /* Non-Hermitian Davidson subspace solver for larger dimensions */
-        double *V = gdft_take_zeros((size_t)((int64_t)max_sub * dim) * sizeof(double));
-        double *AV = gdft_take_zeros((size_t)((int64_t)max_sub * dim) * sizeof(double));
-        double *diag = gdft_take((size_t)dim * sizeof(double));
-        double *Hsub = gdft_take_zeros((size_t)(max_sub * max_sub) * sizeof(double));
-        double *wr = gdft_take((size_t)max_sub * sizeof(double));
-        double *wi = gdft_take((size_t)max_sub * sizeof(double));
-        double *vr = gdft_take((size_t)(max_sub * max_sub) * sizeof(double));
-        double *res_v = gdft_take((size_t)dim * sizeof(double));
-        if (!V || !AV || !diag || !Hsub || !wr || !wi || !vr || !res_v) {
-            gdft_arena_free(am);
-            return -1;
-        }
-        if (mode == GDFT_EOM_IP) {
-            for (int64_t i = 0; i < o; i++) diag[i] = -hb.f_oo[i * o + i];
-            for (int64_t i = 0; i < o; i++)
-                for (int64_t j = 0; j < o; j++)
-                    for (int64_t b = 0; b < v; b++)
-                        diag[o + (i * o + j) * v + b] = hb.f_vv[b * v + b] - hb.f_oo[i * o + i] - hb.f_oo[j * o + j];
-        } else {
-            for (int64_t a = 0; a < v; a++) diag[a] = hb.f_vv[a * v + a];
-            for (int64_t j = 0; j < o; j++)
-                for (int64_t a = 0; a < v; a++)
-                    for (int64_t b = 0; b < v; b++)
-                        diag[v + j * v * v + a * v + b] = hb.f_vv[a * v + a] + hb.f_vv[b * v + b] - hb.f_oo[j * o + j];
-        }
-        /* Seed with lowest n1 diagonal 1h/1p unit vectors */
-        int nsub = nroots < (int)n1 ? nroots : (int)n1;
-        if (nsub < 4 && (int)n1 >= 4) nsub = 4;
-        if (nsub > max_sub / 2) nsub = max_sub / 2;
-        int64_t *dord = gdft_take((size_t)n1 * sizeof(int64_t));
-        for (int64_t p = 0; p < n1; p++) dord[p] = p;
-        for (int64_t a = 0; a < n1; a++)
-            for (int64_t b = a + 1; b < n1; b++)
-                if (diag[dord[b]] < diag[dord[a]]) { int64_t t = dord[a]; dord[a] = dord[b]; dord[b] = t; }
-        for (int s = 0; s < nsub; s++) {
-            V[(int64_t)s * dim + dord[s]] = 1.0;
-            if (mode == GDFT_EOM_IP) eom_ip_sigma(&hb, t2, nth, V + (int64_t)s * dim, AV + (int64_t)s * dim);
-            else eom_ea_sigma(&hb, t2, nth, V + (int64_t)s * dim, AV + (int64_t)s * dim);
-        }
-
-        for (int it = 0; it < 25; it++) {
-            for (int p = 0; p < nsub; p++)
-                for (int q = 0; q < nsub; q++) {
-                    double dot = 0.0;
-                    const double *vp = V + (int64_t)p * dim, *avq = AV + (int64_t)q * dim;
-                    for (int64_t k = 0; k < dim; k++) dot += vp[k] * avq[k];
-                    Hsub[p * nsub + q] = dot;
-                }
-            if (eom_hqr2(nsub, Hsub, wr, wi, vr) != 0) break;
-            int idx_arr[64];
-            int nr = 0;
-            for (int k = 0; k < nsub; k++) if (fabs(wi[k]) < 1e-4) idx_arr[nr++] = k;
-            for (int a = 0; a < nr; a++)
-                for (int b = a + 1; b < nr; b++)
-                    if (wr[idx_arr[b]] < wr[idx_arr[a]]) { int t = idx_arr[a]; idx_arr[a] = idx_arr[b]; idx_arr[b] = t; }
-
-            double max_res = 0.0;
-            int added = 0;
-            const int check_n = nroots < nr ? nroots : nr;
-            for (int r = 0; r < check_n; r++) {
-                const int ri = idx_arr[r];
-                const double lam = wr[ri];
-                memset(res_v, 0, (size_t)dim * sizeof(double));
-                for (int p = 0; p < nsub; p++) {
-                    const double cp = vr[p * nsub + ri];
-                    const double *vp = V + (int64_t)p * dim, *avp = AV + (int64_t)p * dim;
-                    for (int64_t k = 0; k < dim; k++) res_v[k] += cp * (avp[k] - lam * vp[k]);
-                }
-                double rnrm = 0.0;
-                for (int64_t k = 0; k < dim; k++) rnrm += res_v[k] * res_v[k];
-                rnrm = sqrt(rnrm);
-                if (rnrm > max_res) max_res = rnrm;
-                if (rnrm > 1e-6 && nsub + added < max_sub) {
-                    for (int64_t k = 0; k < dim; k++) {
-                        double d = lam - diag[k];
-                        if (fabs(d) < 1e-2) d = (d >= 0.0) ? 1e-2 : -1e-2;
-                        res_v[k] /= d;
-                    }
-                    /* MGS orthogonalize against V */
-                    for (int p = 0; p < nsub + added; p++) {
-                        const double *vp = V + (int64_t)p * dim;
-                        double dot = 0.0;
-                        for (int64_t k = 0; k < dim; k++) dot += vp[k] * res_v[k];
-                        for (int64_t k = 0; k < dim; k++) res_v[k] -= dot * vp[k];
-                    }
-                    double nrm = 0.0;
-                    for (int64_t k = 0; k < dim; k++) nrm += res_v[k] * res_v[k];
-                    nrm = sqrt(nrm);
-                    if (nrm > 1e-8) {
-                        double *vnew = V + (int64_t)(nsub + added) * dim;
-                        for (int64_t k = 0; k < dim; k++) vnew[k] = res_v[k] / nrm;
-                        if (mode == GDFT_EOM_IP) eom_ip_sigma(&hb, t2, nth, vnew, AV + (int64_t)(nsub + added) * dim);
-                        else eom_ea_sigma(&hb, t2, nth, vnew, AV + (int64_t)(nsub + added) * dim);
-                        added++;
-                    }
-                }
-            }
-            nsub += added;
-            if (max_res < 1e-6 || added == 0) {
-                for (int r = 0; r < check_n; r++) {
-                    evals_ha[r] = wr[idx_arr[r]];
-                    if (r1_out) {
-                        memset(r1_out + (int64_t)r * n1, 0, (size_t)n1 * sizeof(double));
-                        for (int p = 0; p < nsub - added; p++) {
-                            const double cp = vr[p * (nsub - added) + idx_arr[r]];
-                            for (int64_t k = 0; k < n1; k++)
-                                r1_out[(int64_t)r * n1 + k] += cp * V[(int64_t)p * dim + k];
-                        }
-                    }
-                }
-                break;
-            }
-        }
-    }
-
+    const int rc = eom_ipea_davidson(&hb, t2, mode, nth, o, v, nroots, evals_ha, r1_out);
     free(t1); free(t2);
     gdft_arena_free(am);
-    return 0;
+    return rc;
 }
 
 /* Complex linear solve (A_re + i A_im) x = b for GFCCSD */

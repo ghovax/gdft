@@ -1615,15 +1615,17 @@ int gdft_bcsr_sp2(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, 
     gdft_bcsr_eye(F_orth->n, F_orth->blk_sz, 1.0, &I_mat);
     gdft_bcsr_axpy(emax / span, &I_mat, -1.0 / span, F_orth, tau_blk, &X);
 
-    int it = 0;
+    int it = 0, conv = 0;
     for (it = 0; it < lim; it++) {
         gdft_bcsr X2, diff;
         gdft_bcsr_gemm(blas, &X, &X, 1.0, tau_blk, &X2, nthreads);
         gdft_bcsr_axpy(1.0, &X, -1.0, &X2, 0.0, &diff);
         const double idem = gdft_bcsr_frob(&diff);
         const double tr = gdft_bcsr_trace(&X);
-        if (idem < eps && fabs(tr - (double)nocc) < eps * 10.0)
+        if (idem < eps && fabs(tr - (double)nocc) < eps * 10.0) {
+            conv = 1;
             break;
+        }
         if (tr > (double)nocc) {
             X = X2;
         } else {
@@ -1635,7 +1637,7 @@ int gdft_bcsr_sp2(const gdft_blas *blas, int64_t nocc, const gdft_bcsr *F_orth, 
     *P_out = X;
     if (iters_out)
         *iters_out = it;
-    return 0;
+    return conv ? 0 : -1;
 }
 
 /* 4th-order Trace-Resetting Purification (TRS4, Niklasson-Tymczak-Challacombe 2003) in BCSR. */

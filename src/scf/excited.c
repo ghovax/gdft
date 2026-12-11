@@ -1635,28 +1635,16 @@ int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const doub
         return -1;
     const int k = nroots < (int)dim ? nroots : (int)dim;
     const gdft_mark mk = gdft_arena_mark();
-    if (dim <= 64 || k * 4 >= dim) {
-        double *Ac = gdft_take((size_t)(dim * dim) * sizeof(double));
-        double *ev = gdft_take((size_t)dim * sizeof(double));
-        if (!Ac || !ev) { gdft_arena_free(mk); return -1; }
-        memcpy(Ac, A, (size_t)(dim * dim) * sizeof(double));
-        const int rc = gdft_eigh(bl, dim, Ac, ev);
-        if (rc == 0) {
-            memcpy(evals, ev, (size_t)k * sizeof(double));
-            if (evecs) memcpy(evecs, Ac, (size_t)((int64_t)k * dim) * sizeof(double));
-        }
-        gdft_arena_free(mk);
-        return rc;
-    }
     const int mcap = (k * 8 + 16 < (int)dim) ? (k * 8 + 16) : (int)dim;
     double *V = gdft_take_zeros((size_t)((int64_t)mcap * dim) * sizeof(double));
     double *AV = gdft_take_zeros((size_t)((int64_t)mcap * dim) * sizeof(double));
     double *Hsub = gdft_take((size_t)((int64_t)mcap * mcap) * sizeof(double));
     double *ev = gdft_take((size_t)mcap * sizeof(double));
     double *rvec = gdft_take((size_t)dim * sizeof(double));
+    double *raw_r = gdft_take((size_t)dim * sizeof(double));
     double *diag = gdft_take((size_t)dim * sizeof(double));
     int64_t *ord = gdft_take((size_t)dim * sizeof(int64_t));
-    if (!V || !AV || !Hsub || !ev || !rvec || !diag || !ord) {
+    if (!V || !AV || !Hsub || !ev || !rvec || !raw_r || !diag || !ord) {
         gdft_arena_free(mk);
         return -1;
     }
@@ -1664,7 +1652,7 @@ int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const doub
         diag[i] = A[i * dim + i];
         ord[i] = i;
     }
-    const int k0 = (k + 4 < mcap) ? (k + 4) : k;
+    const int k0 = (k + 4 <= mcap) ? (k + 4) : mcap;
     for (int r = 0; r < k0; r++) {
         int64_t best = r;
         for (int64_t j = r + 1; j < dim; j++)
@@ -1698,7 +1686,7 @@ int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const doub
                     vp += cr[j] * V[(int64_t)j * dim + p];
                 }
                 const double rp = avp - w * vp;
-                rvec[p] = rp;
+                raw_r[p] = rp;
                 rn2 += rp * rp;
             }
             const double rn = sqrt(rn2);
@@ -1707,7 +1695,7 @@ int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const doub
                 for (int64_t p = 0; p < dim; p++) {
                     double den = diag[p] - w;
                     if (fabs(den) < 1e-3) den = (den >= 0.0) ? 1e-3 : -1e-3;
-                    rvec[p] /= den;
+                    rvec[p] = raw_r[p] / den;
                 }
                 for (int pass = 0; pass < 2; pass++) {
                     for (int j = 0; j < nsub + nadd; j++) {
@@ -1719,6 +1707,19 @@ int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const doub
                 }
                 double n2 = 0.0;
                 for (int64_t p = 0; p < dim; p++) n2 += rvec[p] * rvec[p];
+                if (n2 <= 1e-18 && nsub + nadd < (int)dim) {
+                    memcpy(rvec, raw_r, (size_t)dim * sizeof(double));
+                    for (int pass = 0; pass < 2; pass++) {
+                        for (int j = 0; j < nsub + nadd; j++) {
+                            const double *vj = V + (int64_t)j * dim;
+                            double dot = 0.0;
+                            for (int64_t p = 0; p < dim; p++) dot += vj[p] * rvec[p];
+                            for (int64_t p = 0; p < dim; p++) rvec[p] -= dot * vj[p];
+                        }
+                    }
+                    n2 = 0.0;
+                    for (int64_t p = 0; p < dim; p++) n2 += rvec[p] * rvec[p];
+                }
                 if (n2 > 1e-18) {
                     const double inv = 1.0 / sqrt(n2);
                     double *dst = V + (int64_t)(nsub + nadd) * dim;
@@ -1727,7 +1728,7 @@ int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const doub
                 }
             }
         }
-        if (max_res <= 1e-8 || nadd == 0) {
+        if (max_res <= 1e-8 || (nadd == 0 && nsub == (int)dim)) {
             memcpy(evals, ev, (size_t)k * sizeof(double));
             if (evecs) {
                 bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, k, dim, nsub, 1.0, Hsub, nsub, V, dim, 0.0, evecs, dim);
@@ -1735,15 +1736,14 @@ int gdft_dav_sym_lowest(const gdft_blas *bl, int64_t dim, int nroots, const doub
             gdft_arena_free(mk);
             return 0;
         }
-        if (nsub + nadd >= mcap) {
-            /* Subspace collapse to lowest k+2 Ritz vectors */
+        if (nsub + nadd >= mcap && mcap < (int)dim) {
             const int keep = (k + 2 < nsub) ? (k + 2) : nsub;
-            double *Vnew = gdft_take((size_t)((int64_t)keep * dim) * sizeof(double));
-            if (!Vnew) { gdft_arena_free(mk); return -1; }
-            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, dim, nsub, 1.0, Hsub, nsub, V, dim, 0.0, Vnew, dim);
-            memcpy(V, Vnew, (size_t)((int64_t)keep * dim) * sizeof(double));
+            bl->dgemm(ROW_MAJOR, NO_TRANS, NO_TRANS, keep, dim, nsub, 1.0, Hsub, nsub, V, dim, 0.0, AV, dim);
+            memcpy(V, AV, (size_t)((int64_t)keep * dim) * sizeof(double));
             nsub = keep;
             ndone = 0;
+        } else if (nadd == 0) {
+            break;
         } else {
             nsub += nadd;
         }

@@ -68,15 +68,19 @@ int gdft_diel_prop_run(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m
             }
         }
         if (!status) {
-            spec->diel_eps_inf = eps_sum / 3.0;
-            const int cap = natm < 512 ? natm : 512;
-            for (int a = 0; a < cap; a++)
-                spec->diel_eps_atm[a] = (double)(eps_a_sum[a] / 3.0); /* api double */
-            if (job->ci && job->ci->r) {
-                double *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
-                if (dip) {
-                    spec->diel_eps_sos = gdft_diel_sos(job->bl, n, nmo, ns, nocc, w->C_f, evals_f, dip, vol, NULL);
-                    free(dip);
+            const int max_atm = (int)(sizeof(spec->diel_eps_atm) / sizeof(spec->diel_eps_atm[0]));
+            if (natm > max_atm) {
+                status = -1;
+            } else {
+                spec->diel_eps_inf = eps_sum / 3.0;
+                for (int a = 0; a < natm; a++)
+                    spec->diel_eps_atm[a] = (double)(eps_a_sum[a] / 3.0); /* api double */
+                if (job->ci && job->ci->r) {
+                    double *dip = gdft_vec_ints(job->ci->r, m, m->env, 3, job->nthreads);
+                    if (dip) {
+                        spec->diel_eps_sos = gdft_diel_sos(job->bl, n, nmo, ns, nocc, w->C_f, evals_f, dip, vol, NULL);
+                        free(dip);
+                    }
                 }
             }
         }

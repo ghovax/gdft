@@ -2392,10 +2392,24 @@ static int _ddc_oct_build(const double *ctrs, const double *chgs, int *perm, int
 }
 
 /* Evaluate far-field / near-field electrostatic potential at point pt[3] from octree (O(log N) per point). */
+static int *_pcm_oct_grow_stack(int *stack, int *stack_buf, int *cap) {
+    const int ncap = (*cap) * 2;
+    int *ns = (stack == stack_buf)
+        ? malloc((size_t)ncap * sizeof(int))
+        : realloc(stack, (size_t)ncap * sizeof(int));
+    if (!ns)
+        return NULL;
+    if (stack == stack_buf)
+        memcpy(ns, stack_buf, (size_t)(*cap) * sizeof(int));
+    *cap = ncap;
+    return ns;
+}
+
 static double _ddc_oct_eval_pot(const _ddc_oct_node *nodes, int root, const double *ctrs, const double *chgs,
     const int *perm, const double pt[3], double theta) {
-    int stack[128];
-    int top = 0;
+    int stack_buf[128];
+    int *stack = stack_buf;
+    int cap = 128, top = 0;
     stack[top++] = root;
     double pot = 0.0;
     while (top > 0) {
@@ -2430,11 +2444,20 @@ static double _ddc_oct_eval_pot(const _ddc_oct_node *nodes, int root, const doub
                     pot += chgs[idx] / sr;
             }
         } else {
-            for (int c = 0; c < 8; c++)
-                if (nd->child[c] >= 0 && top < 128)
+            for (int c = 0; c < 8; c++) {
+                if (nd->child[c] >= 0) {
+                    if (top >= cap) {
+                        int *ns = _pcm_oct_grow_stack(stack, stack_buf, &cap);
+                        if (!ns) break;
+                        stack = ns;
+                    }
                     stack[top++] = nd->child[c];
+                }
+            }
         }
     }
+    if (stack != stack_buf)
+        free(stack);
     return pot;
 }
 
@@ -3016,11 +3039,15 @@ static void _pcm_s_matvec_tree(const _pcm_oct_node *nodes, int root, const int *
     const double *x, double *y) {
     const double diag = sqrt(2.0 / (double)M_PI);
     const int threads __attribute__((unused)) = fork_thrs(n * 64, nthreads);
-#pragma omp parallel for num_threads((threads) > 0 ? (threads) : 1) schedule(static)
+#pragma omp parallel num_threads((threads) > 0 ? (threads) : 1)
+    {
+    int stack_buf[128];
+    int *stack = stack_buf;
+    int cap = 128;
+#pragma omp for schedule(static)
     for (int64_t i = 0; i < n; i++) {
         const double px = pts[3 * i + 0], py = pts[3 * i + 1], pz = pts[3 * i + 2];
         const double ei = expn[i], ei2 = ei * ei;
-        int stack[128];
         int top = 0;
         stack[top++] = root;
         double acc = ei * diag / sw[i] * x[i];
@@ -3054,12 +3081,22 @@ static void _pcm_s_matvec_tree(const _pcm_oct_node *nodes, int root, const int *
                     acc += (val / sr) * x[j];
                 }
             } else {
-                for (int c = 0; c < 8; c++)
-                    if (nd->child[c] >= 0 && top < 128)
+                for (int c = 0; c < 8; c++) {
+                    if (nd->child[c] >= 0) {
+                        if (top >= cap) {
+                            int *ns = _pcm_oct_grow_stack(stack, stack_buf, &cap);
+                            if (!ns) break;
+                            stack = ns;
+                        }
                         stack[top++] = nd->child[c];
+                    }
+                }
             }
         }
         y[i] = acc;
+    }
+    if (stack != stack_buf)
+        free(stack);
     }
 }
 
@@ -3068,12 +3105,16 @@ static void _pcm_d_matvec_tree(const _pcm_oct_node *nodes, int root, const int *
     int64_t trans, int nthreads, const double *x, double *y) {
     const double diag = sqrt(2.0 / (double)M_PI);
     const int threads __attribute__((unused)) = fork_thrs(n * 64, nthreads);
-#pragma omp parallel for num_threads((threads) > 0 ? (threads) : 1) schedule(static)
+#pragma omp parallel num_threads((threads) > 0 ? (threads) : 1)
+    {
+    int stack_buf[128];
+    int *stack = stack_buf;
+    int cap = 128;
+#pragma omp for schedule(static)
     for (int64_t i = 0; i < n; i++) {
         const double px = pts[3 * i + 0], py = pts[3 * i + 1], pz = pts[3 * i + 2];
         const double nx = nrms[3 * i + 0], ny = nrms[3 * i + 1], nz = nrms[3 * i + 2];
         const double ei = expn[i], ei2 = ei * ei;
-        int stack[128];
         int top = 0;
         stack[top++] = root;
         double acc = (-ei * diag / (2.0 * rad[i])) * x[i];
@@ -3129,12 +3170,22 @@ static void _pcm_d_matvec_tree(const _pcm_oct_node *nodes, int root, const int *
                     acc += (proj * shape * inv * inv * inv) * x[j];
                 }
             } else {
-                for (int c = 0; c < 8; c++)
-                    if (nd->child[c] >= 0 && top < 128)
+                for (int c = 0; c < 8; c++) {
+                    if (nd->child[c] >= 0) {
+                        if (top >= cap) {
+                            int *ns = _pcm_oct_grow_stack(stack, stack_buf, &cap);
+                            if (!ns) break;
+                            stack = ns;
+                        }
                         stack[top++] = nd->child[c];
+                    }
+                }
             }
         }
         y[i] = acc;
+    }
+    if (stack != stack_buf)
+        free(stack);
     }
 }
 

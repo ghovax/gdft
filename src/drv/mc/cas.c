@@ -1525,7 +1525,6 @@ int gdft_cas_run_grad(const gdft_wfn *w, const gdft_job *job, const gdft_mol *m,
             memcpy(C, C_best, (size_t)(n * nmo) * sizeof(double));
             if (h_trust < 1e-4) {
                 e_cas = e_best;
-                conv = 1;
                 break;
             }
             continue;
