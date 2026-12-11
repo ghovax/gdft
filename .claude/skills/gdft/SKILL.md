@@ -35,6 +35,7 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `tests/`, `tests/matri
   - **Type, API & Python-boundary leaks:**
     - Boolean-overloaded structs (use explicit `enum`), stacked positional boolean flags (`foo(..., 1, 1, 0)`), and pointer-punning.
     - Hardware/memory-budget API knobs (`max_memory`, tile bytes) and wrappers shadowing external libraries (`ase`, `pint`).
+    - Silent defaults or C-only solver knobs (`max_iter`, tolerances, screening cutoffs, thresholds) missing from the Python API surface.
     - Python hot numerics (`np.einsum`, `scipy.linalg`, Python loops), Python `_cache_*`/`chkfile` side-channels, or incomplete PySCF explicit-`dm`/ECP semantics.
   - **Naming, comment & doc hygiene:**
     - Operational/meta-slang (`custom`, `warm`, `cold`, `fast`, `slow`, `cached`, `reuse`, `fallback`, `helper`, `wrapper`, `clean`, `legacy`, `refined`, `fin`, `_v2`/`_impl`/`_ext`; prefer exact technical names like `xc_cb`/`xc_eval` while preserving upstream API identifiers such as `jax.custom_vjp`).
