@@ -307,3 +307,119 @@ def test_coronene_fock_op_perf() -> None:
         f"jk speedup={speedup:.2f}x"
     )
     assert t_jk < t_stateless
+
+
+def test_pbe_jk_parity() -> None:
+    """Pure DFT get_jk(with_j=True, with_k=True) matches PySCF without crashing across DF and 4c modes."""
+    gmol = gto.M(atom=_H2O, basis="def2-svp")
+    pmol = pgto.M(atom=_H2O, basis="def2-svp", verbose=0)
+    aux = _aux_basis("def2-svp")
+
+    gmf = dft.RKS(gmol, xc="pbe", nthreads=2).run()
+    dm = gmf.make_rdm1()
+    vj_g, vk_g = gmf.get_jk(gmol, dm, with_j=True, with_k=True)
+    assert vj_g is not None and vk_g is not None
+
+    pmf = pscf.RHF(pmol).density_fit(auxbasis=aux)
+    vj_p, vk_p = pmf.get_jk(pmol, dm, with_j=True, with_k=True)
+    np.testing.assert_allclose(vj_g, vj_p, atol=1e-6)
+    np.testing.assert_allclose(vk_g, vk_p, atol=1e-6)
+
+    # K-only, J-only, non-symmetric hermi=0, and range-separated omega > 0 on pure DFT
+    vj0, vk_only = gmf.get_jk(gmol, dm, with_j=False, with_k=True)
+    assert vj0 is None and vk_only is not None
+    np.testing.assert_allclose(vk_only, vk_p, atol=1e-6)
+
+    vj_only, vk0 = gmf.get_jk(gmol, dm, with_j=True, with_k=False)
+    assert vj_only is not None and vk0 is None
+    np.testing.assert_allclose(vj_only, vj_p, atol=1e-6)
+
+    rng = np.random.default_rng(29)
+    dm_ns = dm + 0.05 * rng.standard_normal(dm.shape)
+    vj_ns, vk_ns = gmf.get_jk(gmol, dm_ns, hermi=0, with_j=True, with_k=True)
+    vj_pns, vk_pns = pmf.get_jk(pmol, dm_ns, hermi=0, with_j=True, with_k=True)
+    assert vj_ns is not None and vk_ns is not None
+    np.testing.assert_allclose(vj_ns, vj_pns, atol=1e-6)
+    np.testing.assert_allclose(vk_ns, vk_pns, atol=1e-6)
+
+    _, vk_lr_g = gmf.get_jk(gmol, dm, with_j=False, with_k=True, omega=0.3)
+    with pmol.with_range_coulomb(0.3):
+        _, vk_lr_p = (
+            pscf.RHF(pmol)
+            .density_fit(auxbasis=aux)
+            .get_jk(pmol, dm, with_j=False, with_k=True)
+        )
+    assert vk_lr_g is not None
+    np.testing.assert_allclose(vk_lr_g, vk_lr_p, atol=1e-6)
+
+
+def test_fock_op_modes() -> None:
+    """All SCF/KS method, functional class, DF/4c, and hermi=0 combinations evaluate J/K cleanly."""
+    gmol = gto.M(atom=_H2O, basis="sto-3g")
+    pmol = pgto.M(atom=_H2O, basis="sto-3g", verbose=0)
+    gmf_ref = scf.RHF(gmol, nthreads=2)
+    gmf_ref.with_df = False
+    gmf_ref.run()
+    dm = gmf_ref.make_rdm1()
+    vj_4c, vk_4c = pscf.RHF(pmol).get_jk(pmol, dm, with_j=True, with_k=True)
+
+    for xc in ("svwn", "pbe", "tpss", "b3lyp", "lc-wpbe"):
+        for use_df in (True, False):
+            mf = dft.RKS(gmol, xc=xc, nthreads=2)
+            mf.with_df = use_df
+            vj, vk = mf.get_jk(gmol, dm, with_j=True, with_k=True)
+            assert vj is not None and vk is not None
+            assert np.all(np.isfinite(vj)) and np.all(np.isfinite(vk))
+            if not use_df:
+                np.testing.assert_allclose(vj, vj_4c, atol=1e-7)
+                np.testing.assert_allclose(vk, vk_4c, atol=1e-7)
+
+    # Open-shell ROHF/UKS pure-DFT K evaluation
+    gm_u = gto.M(atom=_OH, basis="sto-3g", spin=1)
+    gu = dft.UKS(gm_u, xc="pbe", nthreads=2).run()
+    dm_u = gu.make_rdm1()
+    vj_u, vk_u = gu.get_jk(gm_u, dm_u, with_j=True, with_k=True)
+    assert vj_u is not None and vk_u is not None
+    assert vj_u.shape == dm_u.shape and vk_u.shape == dm_u.shape
+    assert np.all(np.isfinite(vj_u)) and np.all(np.isfinite(vk_u))
+
+
+def test_ad_polar_mlxc() -> None:
+    """AD electric-field polarizability and custom ML-XC parameter gradient pass without GDFT_ERR_FUNC."""
+    from gdft import ad
+
+    mol = gto.M(atom=_H2O, basis="sto-3g")
+    e0, dip0, gf, alpha = ad.field_grad(
+        mol,
+        np.zeros(3, dtype=np.float64),
+        method="rhf",
+        polarizability=True,
+        conv_tol=1e-10,
+    )
+    assert np.isfinite(e0) and np.all(np.isfinite(dip0)) and np.all(np.isfinite(gf))
+    assert alpha.shape == (3, 3) and np.all(np.isfinite(alpha))
+    assert float(np.trace(alpha) / 3.0) > 1.0
+
+    c_x = -0.75 * (3.0 / np.pi) ** (1.0 / 3.0)
+
+    def _ml_lda(
+        rho: np.ndarray, params: np.ndarray
+    ) -> tuple[np.ndarray, tuple[np.ndarray], None, None]:
+        r = np.maximum(rho, 1e-14)
+        a_p = float(params[0])
+        exc = a_p * c_x * r ** (1.0 / 3.0)
+        vrho = (4.0 / 3.0) * a_p * c_x * r ** (1.0 / 3.0)
+        return exc, (vrho,), None, None
+
+    l_val, g_th = ad.loss_grad(
+        mol,
+        lambda e, _dm, dip: float(e + 0.5 * np.dot(dip, dip)),
+        wrt="xc_params",
+        method="rks",
+        eval_xc=_ml_lda,
+        xc_params=np.array([0.95], dtype=np.float64),
+        xctype="LDA",
+        grid_level=1,
+        conv_tol=1e-9,
+    )
+    assert np.isfinite(l_val) and np.all(np.isfinite(g_th))

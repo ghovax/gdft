@@ -561,16 +561,27 @@ def grad(
 
 
 def _jk_operator(mf: _SCFBase) -> Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]]:
-    """Build an exact four-center Coulomb/exchange (J, K) operator backed by compiled C11 integrals."""
+    """Build a Coulomb/exchange (J, K) operator backed by compiled C11 integrals."""
+    use_df = bool(mf.with_df)
+    df_mode = (1 if use_df else 2) if getattr(mf, "_c_scf_ran", False) else (1 if use_df else 0)
+    if getattr(mf, "_custom_xc", None) is not None:
+        jk_mf: _SCFBase = scf.UHF(mf.mol) if mf.mol.spin != 0 else scf.RHF(mf.mol)
+        jk_mf.with_df = use_df
+        jk_mf.auxbasis = mf.auxbasis
+        jk_mf.nthreads = mf.nthreads
+        jk_mf._cosx = mf._cosx
+        jk_mf.dfit_tol = mf.dfit_tol
+        jk_mf.dfit_metric_tol = mf.dfit_metric_tol
+        jk_mf.cosx_screen_tol = mf.cosx_screen_tol
+    else:
+        jk_mf = mf
 
-    df_mode = (1 if mf.with_df else 2) if getattr(mf, "_c_scf_ran", False) else None
-
-    def _exact_jk(dm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        vj, vk = mf.get_jk(dm=np.ascontiguousarray(dm, dtype=np.float64), _df_mode=df_mode)
+    def _eval_jk(dm: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        vj, vk = jk_mf.get_jk(dm=np.ascontiguousarray(dm, dtype=np.float64), _df_mode=df_mode)
         assert vj is not None and vk is not None
         return vj, vk
 
-    return _exact_jk
+    return _eval_jk
 
 
 def _eval_vxc_matrix(

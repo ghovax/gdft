@@ -40,6 +40,8 @@ struct gdft_fock_op {
     double *schwarz;
     gdft_dfit df;
     gdft_df_store *dfb;
+    gdft_dfit df_k;
+    gdft_df_store *dfb_k;
     gdft_dfit df_lr;
     gdft_df_store *dfb_lr;
     gdft_grid *cosx_grid;
@@ -528,6 +530,8 @@ void gdft_fock_op_free(gdft_fock_op *op) {
     }
     if (op->dfb_lr)
         gdft_dfit_free(&op->df_lr);
+    if (op->dfb_k)
+        gdft_dfit_free(&op->df_k);
     if (op->dfb)
         gdft_dfit_free(&op->df);
     if (op->grid_ready)
@@ -574,7 +578,9 @@ int gdft_fock_op_new(const gdft_mol_spec *mol, const gdft_scf_cfg *cfg, gdft_foc
 
     char ebuf[256] = "";
     const int nthr = cfg->nthreads > 0 ? cfg->nthreads : 4;
-    if (gdft_job_setup(&op->job, mol, cfg, op->func, nthr, op->ncore, ebuf, sizeof(ebuf)) != 0) {
+    gdft_scf_cfg setup_cfg = *cfg;
+    setup_cfg.density_fit = (cfg->density_fit == 1) ? 1 : 0;
+    if (gdft_job_setup(&op->job, mol, &setup_cfg, op->func, nthr, op->ncore, ebuf, sizeof(ebuf)) != 0) {
         gdft_fock_op_free(op);
         return GDFT_ERR_BASIS;
     }
@@ -649,9 +655,26 @@ int gdft_fock_op_new(const gdft_mol_spec *mol, const gdft_scf_cfg *cfg, gdft_foc
     return GDFT_OK;
 }
 
+static int fock_op_ensure_df_k(gdft_fock_op *op) {
+    if (!op || !op->job.func)
+        return -1;
+    if (op->dfb && op->dfb->kind != GDFT_DF_STORE_STREAM)
+        return 0;
+    if (op->dfb_k)
+        return 0;
+    gdft_job kjob = op->job;
+    gdft_func kfunc = *op->job.func;
+    kfunc.hyb_x = 1.0;
+    kjob.func = &kfunc;
+    op->dfb_k = gdft_dfit_init(&op->df_k, &kjob, &op->m, op->schwarz, NULL);
+    return (op->dfb_k && op->dfb_k->kind != GDFT_DF_STORE_STREAM) ? 0 : -1;
+}
+
 static int fock_op_jk_store(gdft_fock_op *op, const gdft_dfit *dctx, const gdft_df_store *dfb, const double *dm,
     int ndm, int with_j, int with_k, double omega, const double *const *occ_l, const int64_t *occ_no,
     const int *is_psd, double *vj_out, double *vk_out) {
+    if (!op || !dctx || !dfb)
+        return -1;
     const int64_t n = op->m.nao, nn = n * n;
     const int nth = op->job.nthreads > 1 ? op->job.nthreads : 1;
     const gdft_blas *bl = op->job.bl;
@@ -692,8 +715,16 @@ static int fock_op_jk_store(gdft_fock_op *op, const gdft_dfit *dctx, const gdft_
             /* COSX requires symmetric density; evaluate non-symmetric K via direct 4-center ERI. */
             return fock_op_direct_jk(&op->job, &op->m, op->schwarz, ndm, dm, 0, 1, omega, NULL, vk_out);
         }
+        const gdft_df_store *k_dfb = dfb;
+        int64_t k_nfit = dctx->nfit;
+        if (k_dfb->kind == GDFT_DF_STORE_STREAM) {
+            if (omega != 0.0 || fock_op_ensure_df_k(op) != 0)
+                return -1;
+            k_dfb = op->dfb_k;
+            k_nfit = op->df_k.nfit;
+        }
         if (occ_l && occ_no && is_psd) {
-            status = fock_op_df_k_eval(bl, dfb, dctx->nfit, n, ndm, dm, nth, occ_l, occ_no, is_psd, vk_out);
+            status = fock_op_df_k_eval(bl, k_dfb, k_nfit, n, ndm, dm, nth, occ_l, occ_no, is_psd, vk_out);
         } else {
             const gdft_mark am = gdft_arena_mark();
             double *l_buf = gdft_take((size_t)ndm * (size_t)nn * sizeof(double));
@@ -709,7 +740,7 @@ static int fock_op_jk_store(gdft_fock_op *op, const gdft_dfit *dctx, const gdft_
                 l_psd[d] = fock_op_chol_factor(bl, n, dm + (size_t)d * (size_t)nn, l_buf + (size_t)d * (size_t)nn,
                     &l_no[d]);
             }
-            status = fock_op_df_k_eval(bl, dfb, dctx->nfit, n, ndm, dm, nth, l_ptrs, l_no, l_psd, vk_out);
+            status = fock_op_df_k_eval(bl, k_dfb, k_nfit, n, ndm, dm, nth, l_ptrs, l_no, l_psd, vk_out);
             gdft_arena_free(am);
         }
     }
@@ -745,7 +776,14 @@ int gdft_fock_op_jk_omega(gdft_fock_op *op, const double *dm, int ndm, gdft_jk_f
         rc = fock_op_jk_store(op, &op->df_lr, op->dfb_lr, dm, ndm, with_j, with_k, omega, NULL, NULL, NULL,
             vj_out, vk_out);
     } else if (op->use_cosx && op->cosx && !with_j && with_k) {
-        rc = fock_op_cosx_k(op, dm, ndm, omega, vk_out);
+        const int64_t n = op->m.nao, nn = n * n;
+        int all_sym = 1;
+        for (int d = 0; d < ndm && all_sym; d++)
+            all_sym = fock_op_is_sym(n, dm + (size_t)d * (size_t)nn, NULL);
+        if (all_sym)
+            rc = fock_op_cosx_k(op, dm, ndm, omega, vk_out);
+        else
+            rc = fock_op_direct_jk(&op->job, &op->m, op->schwarz, ndm, dm, 0, 1, omega, NULL, vk_out);
     } else {
         gdft_dfit df_tmp = { 0 };
         const gdft_dfit_opts lr_opts = { .omega = omega };
