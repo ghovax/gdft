@@ -1,13 +1,13 @@
 ---
 name: gdft
 description: >
-  Verification, trace-driven matrix optimization, and <cluster> cluster benchmarking handbook for libgdft. Use for
-  gdft development, PySCF oracle validation, matrix tracing, and cluster x86_64/AVX2 build or Gaussian 16 comparison.
+  Verification, trace-driven matrix optimization, and benchmarking handbook for libgdft. Use for
+  gdft development, PySCF oracle validation, matrix tracing, and Gaussian 16 comparison.
 ---
 
 # `gdft` Handbook
 
-Use this skill for work on `libgdft` (`src/`, `include/`, `tests/`, `tests/matrix/`, `tools/`, `ffi/`, `docs/`) and for building, testing, and benchmarking on the <cluster> Group Slurm cluster.
+Use this skill for work on `libgdft` (`src/`, `include/`, `tests/`, `tests/matrix/`, `tools/`, `ffi/`, `docs/`).
 
 ## Priority Order & Anti-Pattern Generalization Mandate
 
@@ -46,18 +46,6 @@ Use this skill for work on `libgdft` (`src/`, `include/`, `tests/`, `tests/matri
 - Sanitizers: `cmake -B build_asan -DCMAKE_BUILD_TYPE=Debug -DGDFT_ASAN=ON && cmake --build build_asan -j2 && ctest --test-dir build_asan --output-on-failure`
 - Commits: explicit paths (never `git add -A`), imperative capitalized subject without `feat:`/`fix:` prefixes, concise `- ` bullets with measured numbers.
 
-## Cluster Benchmarking & Gaussian 16 Comparison (<cluster> Slurm)
+## Gaussian 16 Baseline Comparison
 
-- Only run cluster jobs on explicit user request. Compile (`-march=native`) and benchmark on compute nodes (`<compute-node-01>`..`<compute-node-09>`, dual EPYC 7443, 48 cores, 190 GB RAM, AVX2+FMA3) via `sbatch` (never on login node `<login-node>`).
-- Connection: direct `ssh -o BatchMode=yes <user>@<cluster-host>` (or off-campus via FortiClient VPN + `-J <jump-user>@<jump-host>`).
-- Cluster matrix run (`<cluster-scratch>`):
-  ```sh
-  ssh -o BatchMode=yes <user>@<cluster-host> "sbatch --wait -p r01 -n 1 -c 48 --mem=64G -t 15 -o <cluster-scratch>/gdft-matrix-%j.out --wrap='
-    set -eu
-    REPO=<cluster-home>/libraries/gdft
-    export PYTHONPATH=\"\$REPO:\$REPO/ffi/python\"
-    cd \"\$REPO\"
-    \$HOME/.local/bin/uv run --no-project --with numpy python -m tests.matrix --out <cluster-scratch>/gdft-matrix --workers 24 --timeout 180
-  '"
-  ```
-- Stock Gaussian 16 (`/opt/g16/g16`): run with `env -i` and `source /opt/g16/bsd/g16.profile` into an isolated `GAUSS_SCRDIR=/tmp/g16-scr-$$`, comparing matched cores, memory, basis, functional, grid, and tolerances and recording the git SHA with every ratio.
+- Compare `gdft.g16` against Gaussian 16 serially on the same machine on identical `.gjf` inputs with matched core counts, memory, basis, functional, grid, and tolerances; record the git commit hash with every timing ratio.
